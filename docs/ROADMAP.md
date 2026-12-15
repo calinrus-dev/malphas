@@ -1,0 +1,132 @@
+# Engine Roadmap
+
+Milestone plan for Malphas Engine. Milestones are ordered by the dominant end-to-end frame cost across CPU simulation, CPU-to-GPU transfer, GPU culling and rendering, and real-time GI. Each milestone keeps the standalone libraries in `src/` isolated, follows the external library policy below, and closes only when every exit gate passes.
+
+---
+
+## Overview
+
+| Milestone | Focus | Status | Benchmarks / Gates |
+| :--- | :--- | :--- | :--- |
+| **Baseline** | Standalone libraries (`math`, `ecs`, `vfs`, `ui`, `sirius`), Planar ECS, GPU scene mirror, Sirius GI data path, cross-platform PAL, Malphas Workbench | **Shipped** | `5/5` standalone gate, `#01`–`#24` |
+| **Phase 2A** | Offline asset baker (`cgltf`/`meshoptimizer`/KTX2), C11 TLSF VRAM allocator, render graph, 2-phase Hi-Z indirect culling | **Next** | `#25` |
+| **Phase 2B** | Opt-in hybrid GPU-resident ECS (`GPU_SWARM`) with 3-tier UMA / ReBAR / async-DMA transfer | Planned (opt-in) | `#27` |
+| **Phase 3** | Multi-bounce Sirius GI: PBR visibility-buffer resolve, Tier 1 TLAS/ray query, Tier 0 `128^3` SDF clipmap, ReSTIR DI+PT, denoiser | Planned | `#26` |
+| **Phase 4** | Workbench and assets: asset browser over `malphas_vfs`, rotate/scale gizmos, baked MTSDF fonts, live DAG + GPU profiler | Planned | — |
+| **Phase 5** | Action/axis input, SoA Jolt physics bridge, `miniaudio` spatial audio, `.mpak` shipping bundles | Planned | — |
+
+---
+
+## External Library Policy
+
+| Location | Allowed Dependencies | Forbidden |
+| :--- | :--- | :--- |
+| **`src/` (Freestanding Mojo Core & Standalone Libraries)** | Mojo core/math/sys/bit/reflection intrinsics only. | Any C/C++/Python library, OS `stdlib` I/O, coroutine `parallelize`, CUDA/vendor-locked SDKs, JSON/image/mesh parsers, third-party GUI/physics/audio headers. |
+| **`pal/` (C11 Platform Boundary)** | C11 stdlib, OS APIs (`wayland`/`xcb`/`win32`/`Metal`/`Android`), dynamic Vulkan 1.3+ loader, custom C11 TLSF VRAM allocator (`pal/vk_alloc.c`), and audited leaf C/C-ABI shims (`miniaudio`, `zstd`, opaque C bridge for Jolt in Phase 5). | C++ STL/exceptions leaking across ABI, heavyweight frameworks (`SDL`, `Qt`, `Boost`), C++ VMA bloat, FreeType/HarfBuzz. |
+| **`tools/` (Offline Build/Bake CLI)** | Offline converters and optimizers (`cgltf`, `meshoptimizer`, `Basis Universal`/`libktx`, `msdfgen`, `slangc`, `spirv-val`, `zstd`). | Linking any `tools/` artifact directly into `src/` or runtime `pal/` binaries. |
+| **`bench/` (Comparative Harness)** | Ephemeral cached references (`Flecs`, `Bevy`) inside gitignored `bench/.cache/`. | Committing vendored third-party source trees, build artifacts, or host-private paths. |
+
+---
+
+## Baseline *(Shipped)*
+
+### Deliverables
+- **Standalone libraries** (`scripts/check_standalone_crates.py` → `5/5 PASS`): `malphas_math`, `malphas_vfs`, and `malphas_ui` with no internal dependencies; `malphas_ecs` and `malphas_sirius` depending only on `math`.
+- **Planar ECS:** `comptime` `PlanarSchema[T]` (`std.reflection.reflect`), True Per-Field SoA (`STORAGE_TABLE_PLANAR_SOA` + `PlanarView[T]`, bit-identical to `GpuPlanarLayoutDesc`), `Cold[T]` sibling chunks, fixed-tile chunks (`8 -> 64 -> 512`), `uniform_epoch` O(1) + 4-channel dirty masks, self-healing depth-wave hierarchy, non-fragmenting `SparsePool`, M:N `RelationStore`, compile-time `AccessSpec` scheduling, unfragmented `(IsA, Prefab)`, packed 32B `Aabb32` `SpatialGrid`, SoA `BoneStreamArena`, exact-handle binary snapshots (`SNAP_FLAG_EXACT_HANDLES` + `ecs_world_reset`), and `RESIDENCY_CPU_HOT` / `RESIDENCY_GPU_SWARM` archetype hooks.
+- **GPU scene mirror:** `W = 8` SIMD transforms (`src/math/xform.mojo`), `FRAMES_IN_FLIGHT = 2`, ReBAR / `VK_QUEUE_TRANSFER_BIT` probing, write-only SIMD `UploadRing[2]`, split BDA tables (`GpuInstanceXform`, `GpuInstanceMeta`, `GpuMeshAsset`), and `shaders/scene_scatter.slang`.
+- **Sirius GI:** lossless invertible 64-bit spatial key (`floor()`), 2-choice `fmix64` bucket hashing, bounded 4-peel wave-coalesced lookup, lock-free `cs_sirius_update` (2-choice LRU + temporal EMA + `>= 1` bin floor) and `cs_sirius_invalidate` (`DirtyWorldAabb[]` soft decay), 9/9 `spirv-val`-clean SPIR-V modules.
+- **Cross-platform PAL:** native Wayland (`pal/pal_wayland.c`) with XCB fallback (`pal/pal_xcb.c`), Win32 input/DPI/file I/O (`pal/pal_win32.c`), 16-thread lock-free `JobPool`, typed `192 B` `MalphasFrameState` + `32 B` `MalphasHostIoTable`, `2 MiB` (`65,536` cells) Sirius VRAM, `16,384` UI primitive capacity, and `pick_drain_frames` race-free `0.0%` idle wait.
+- **Malphas Workbench (`src/editor/`):** dockable layout on `malphas_ui`, dark/light themes with selectable accent, DFS scene tree (`REL_CHILDOF`), `FieldDesc` inspector, 3D viewport camera + translation gizmos, snapshot undo/redo, Play-in-Editor sandbox, and `.mscene` save/load via `MalphasHostIoTable` — with `0` bytes in `src/entry_player.mojo`.
+
+### Exit Gates *(Verified)*
+- `python3 scripts/check_standalone_crates.py`: **5/5 PASS** (`math`, `vfs`, `ui`, `sirius`, `ecs`).
+- `python3 scripts/check_hygiene.py`: **0** size, layering, freestanding, link, or nomenclature errors (`0` warnings).
+- `python3 scripts/verify_abi.py --compile-pal`: **PASS** (Linux Clang/GCC and Win64 MSVC `-Werror`/`/WX`, ASan/UBSan 16-thread `test_pal_stress`, `< 0.001%` stratified and `< 0.01%` R2 Sirius furnace bias).
+- `pixi run test`, `pixi run build-shaders`, `pixi run build-editor`, `pixi run build-player` (`0` editor symbols in player), and 24/24 `Float64` checksum benchmark parity (`tests/test_subsystems.mojo`, Benchmarks `#01`–`#24`).
+
+---
+
+## Phase 2A — Offline Baker, TLSF Allocator, Render Graph & 2-Phase Hi-Z Culling *(Next)*
+
+**Branch:** `phase-2a/baker-tlsf-rendergraph-hiz`
+
+### Deliverables
+- **Offline Asset Baker (`tools/malphas_baker`):** CLI ingesting glTF 2.0/GLB (`cgltf`), running `meshoptimizer` vertex-cache/overdraw optimization + LOD + meshlets, and compressing textures to KTX2 BC7/ASTC (`Basis Universal`/`libktx`) into 64B-aligned `.mmesh`, `.mtex`, and `.mpak` blobs (via `malphas_vfs`), paired with PAL async file streaming (`io_uring` / Win32 overlapped I/O).
+- **C11 TLSF VRAM Allocator (`pal/vk_alloc.c`):** Focused `<= 600`-line C11 Two-Level Segregated Fit GPU sub-allocator replacing per-resource `vkAllocateMemory` calls (zero C++ VMA dependency).
+- **Declarative Render Graph (`src/rhi/`):** Compiles frame passes into minimal Vulkan 1.3 `synchronization2` (`VkDependencyInfo`) barriers and transient attachment/buffer aliasing with zero per-frame heap allocation, paired with a global `UPDATE_AFTER_BIND` bindless descriptor table.
+- **2-Phase Hi-Z Indirect GPU Culling:** Compute frustum + two-phase Hi-Z occlusion culling reading split BDA tables and emitting `vkCmdDrawIndexedIndirectCount` draw packets.
+- **Native Win32 & MoltenVK/Android Swapchains:** Native `VK_KHR_win32_surface` swapchain in `pal/pal_win32.c` alongside Linux Wayland/XCB and Android surface parity.
+- **Benchmark `#25` (`25_render_graph_hiz_culling_100k`):** Render Graph + 2-phase Hi-Z indirect GPU culling at 100k instances.
+
+### Exit Gates
+- Baking and async-streaming a `>= 1M`-triangle glTF scene (Sponza/Bistro) loads warm from NVMe in `< 250 ms` (`< 2 ms` peak main-thread hitch) with `0` byte growth across 50 load/unload cycles.
+- Opaque geometry pass submits `<= 2` CPU indirect calls; combined 2-phase Hi-Z culling + Visibility Buffer raster runs in `< 1.0 ms` at `1440p` on mid-range desktop GPU with `0` Vulkan validation warnings on Linux (Wayland + XCB) and Win32.
+
+---
+
+## Phase 2B — Experimental Opt-In: Hybrid GPU-Resident ECS (`GPU_SWARM`)
+
+**Branch:** `phase-2b/exp-hybrid-gpu-swarm`
+
+### Deliverables
+- **Explicit Dual-Residency Model (Opt-In, Zero Cost When Unused):** `RESIDENCY_CPU_HOT` remains the default; opt-in `RESIDENCY_GPU_SWARM` archetypes store their `PlanarSchema[T]` (`GpuPlanarLayoutDesc`) columns in GPU BDA SoA buffers for `100k–5M` parallel agents with strictly `0` bytes and `0` cycles overhead when unused.
+- **Portable Vulkan 1.3 Compute (Zero CUDA Lock-In):** Identical Slang compute kernels across NVIDIA, AMD, Intel, Apple (MoltenVK), and mobile GPUs.
+- **Adaptive 3-Tier Hardware Transfer (from `MalphasVkCaps`):** (1) UMA zero-copy (`unified_memory == 1`), (2) Discrete + ReBAR write-only SIMD `UploadRing[2]` (zero WC BAR reads), (3) Discrete staging + dedicated `VK_QUEUE_TRANSFER_BIT` async DMA over timeline semaphores.
+- **Spike-Free GPU Lifecycle & Non-Blocking Coupling:** O(1) `alive_bitset` + atomic GPU free-list + frame-budgeted incremental compaction (avoiding periodic whole-pool compaction drops and per-frame radix-sort spikes), `N+1` `GpuToCpuEventRing`, bounded CPU↔GPU Simulation LOD handoff, and unified Visibility Buffer `bit 31` picking.
+- **Benchmark `#27` (`27_hybrid_gpu_swarm_1m`):** 1,000,000 hybrid `CPU_HOT` + `GPU_SWARM` entities tracking GPU compute time and p99 frame-time variance.
+
+### Exit Gates
+- `RESIDENCY_CPU_HOT`-only worlds show `0.0%` regression across Benchmarks `#01`–`#25` and `0` GPU swarm allocations.
+- Benchmark `#27` simulates and renders `1,000,000` `GPU_SWARM` entities at `<= 2.0 ms` GPU compute time with p99 spike `< 0.3 ms` under sustained spawn/despawn churn; all 3 transfer tiers pass validation with `0` WC BAR reads and `0` sync stalls.
+
+---
+
+## Phase 3 — Full Sirius Multi-Bounce Ray/SDF GI
+
+**Branch:** `phase-3/sirius-multibounce-gi`
+
+### Deliverables
+- **PBR Visibility Buffer Resolve:** Analytic barycentric screen-space partial derivatives for mip selection, GGX metallic-roughness BRDF, normal mapping, and bindless KTX2 sampling from `R32G32_UINT`.
+- **Closed-Loop `DirtyWorldAabb[]` Multi-Consumer Invalidation:**
+  - **Tier 1 (`SPEC_HW_RAY_QUERY = 1`):** Incremental TLAS refit / BLAS updates traced via `VK_KHR_ray_query`.
+  - **Tier 0 (`SPEC_HW_RAY_QUERY = 0`):** Incremental `128^3` 3-cascade Global SDF Clipmap brick updates + software sphere/cone tracing for non-RT and mobile TBDR GPUs.
+  - **Sirius 32B `LightGuideCell` Soft Decay:** Localized sample aging via `cs_sirius_invalidate` without global cache wipes.
+- **ReSTIR DI + Guided ReSTIR PT & Denoiser:** Primary-bounce NEE + ReSTIR DI (`bounce 0`), secondary-bounce (`bounce >= 1`) ReSTIR PT steered by 32B `LightGuideCell` (`4x4` Clarberg weights, detached `rr_throughput`, zero-cost `SPEC_SIRIUS_GUIDING = 0` parity), spatiotemporal variance-guided denoiser, and AgX/ACES tone mapping.
+- **Benchmark `#26` (`26_sirius_gi_closed_loop`):** Dynamic-scene equal-time MSE convergence and GI GPU frame budget across Tier 1 RQ and Tier 0 SDF.
+
+### Exit Gates
+- White-furnace relative bias `< 0.001%` (stratified) / `< 0.01%` (R2), spherical PDF integral $= 1.0 \pm 10^{-5}$, and `0` `NaN`/`Inf` pixels across a 10,000-frame soak test.
+- `SPEC_SIRIUS_GUIDING = 0` compiles out guiding reads with bit-identical unguided output and zero overhead.
+- Benchmark `#26` achieves `>= 1.5x` equal-time MSE reduction over unguided path tracing on indirect-dominant dynamic scenes within `<= 4.5 ms` GI GPU budget at `1080p` internal resolution.
+
+---
+
+## Phase 4 — Advanced Workbench & Assets
+
+**Branch:** `phase-4/advanced-workbench-assets`
+
+### Deliverables
+- **Asset Browser over `malphas_vfs`:** Live `.mpak` / filesystem asset browser, drag-and-drop prefab/mesh instantiation, and hot-reload status badges driven by `AssetRegistry`.
+- **Full 3D Gizmos & Baked `64 KiB` MTSDF Typography:** Extend translation gizmos with Rotate rings and Scale handles; add offline `tools/bake_mtsdf` (`msdfgen` / `stb_truetype` strictly offline) for high-DPI custom font atlases while keeping `malphas_ui`'s zero-dep embedded atlas as instant fallback.
+- **Live ECS DAG Wave + GPU Timestamp Profiler Overlay:** Real-time visualization of `EcsSchedule` parallel waves, dirty-tile counts, Sirius cache occupancy, and Vulkan `vkCmdWriteTimestamp` pass timings inside the Workbench.
+
+### Exit Gates
+- `0.00 ms` CPU UI work when `ch3_editor == 0` and `pick_drain_frames == 0`; entire Workbench UI renders in a single instanced draw call.
+- Sharp subpixel MTSDF text across `0.5x`–`4.0x` DPI scale; `500`-step randomized Undo/Redo fuzz test across planar, `STORAGE_TABLE_PLANAR_SOA`, cold, sparse, and M:N relations restores byte-identical binary snapshot state.
+
+---
+
+## Phase 5 — Action/Axis Input, SoA Jolt Physics, `miniaudio` & `.mpak` Shipping
+
+**Branch:** `phase-5/input-physics-audio-shipping`
+
+### Deliverables
+- **Action/Axis Input (`src/input/`):** Context-layered bindings across keyboard, mouse, and gamepads (over `pal/pal_keys.h`) with deadzones and live rebinding.
+- **Bulk 64B SoA Jolt Physics Bridge (`pal/pal_physics.c` + `src/physics/`):** Rigid-body simulation behind an opaque C11 bridge honoring the `<= 4`-scalar-arg ABI and bulk 64B-aligned SoA transform sync buffers; **sleeping bodies consume 0 CPU sync cycles** via `ch0_xform`/`ch1_kinematics` dirty-mask filtering.
+- **Spatial Audio (`pal/pal_audio.c` + `src/audio/`):** Lock-free audio command ring from ECS driving single-header `miniaudio` for 3D spatial voices, bus mixing, and streamed music.
+- **Standalone `.mpak` Shipping Bundles (`tools/malphas_pack` + `pal/pal_pak.c`):** Extends `malphas_vfs` `.mpak` archives with zstd frame compression, SHA-256 integrity manifests, and memory-mapped PAL loading to produce distributable player bundles with strictly **0 bytes of `src/editor/`** and zero Mojo SDK requirement.
+
+### Exit Gates
+- `10,000` active rigid bodies synchronize bidirectionally with ECS in `< 2.5 ms/frame` (`100,000` sleeping bodies incur `0` sync writes) with `0` ASan/UBSan violations across the C ABI boundary.
+- `64` concurrent spatial audio voices stream with `0` buffer underruns during asset streaming and physics bursts.
+- Standalone `.mpak` bundle boots cleanly on fresh Linux and Windows machines with zero Mojo SDK, `0` editor symbols/bytes, and verified SHA-256 manifest integrity.

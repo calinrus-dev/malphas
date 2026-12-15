@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-abi-and-gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Repository Hygiene & Layering Gate
+        run: python3 scripts/check_hygiene.py
+      - name: Compile C11 PAL & Run ABI / Radiometric / ASan-UBSan Stress Gates
+        run: python3 scripts/verify_abi.py --compile-pal
+
+  verify-win64-pal:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Repository Hygiene & Layering Gate
+        run: python scripts/check_hygiene.py
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+      - name: Compile Win64 PAL & Run ABI / Radiometric Gates
+        run: python scripts/verify_abi.py --compile-pal

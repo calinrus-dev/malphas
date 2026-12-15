@@ -1,0 +1,211 @@
+# Technical Architecture
+
+This document describes Malphas Engine's standalone Mojo libraries and layer graph, the C11 platform layer (`pal/`), **Planar ECS** (`src/ecs/`), **Pack & Scene Archive** (`src/vfs/`), the Vulkan 1.3 RHI (`src/rhi/`), **Sirius GI** (`src/sirius/`), the **GPU-Agnostic SDF UI** (`src/ui/`), and **Malphas Workbench** (`src/editor/`). Naming follows [`NAMING_GUIDE.md`](NAMING_GUIDE.md).
+
+---
+
+## 1. Standalone Libraries & Unidirectional Layering
+
+Malphas splits `src/` into **five physically isolated standalone Mojo libraries** (`math`, `vfs`, `ui`, `sirius`, `ecs`) plus thin engine integration layers (`abi`, `rhi`, `entry_player.mojo`, and isolated `editor/` / `entry_editor.mojo`). Offline asset tooling (planned under `tools/`) is never linked into runtime binaries.
+
+```text
+                        +---------------------------------------+
+                        |            tools/ (offline)           |
+                        | glTF / meshopt / KTX2 / shader baking |
+                        +---------------------------------------+
+                                            | (baked blobs / SPIR-V)
+                                            v
++----------------------------------------------------------------------------------+
+| pal/  (C11 PAL: Wayland + XCB fallback, Win32, Android, 16-thread JobPool,       |
+|        Vulkan 1.3 Dynamic Rendering, File I/O, Schema-Checked Hot-Reload)        |
++----------------------------------------------------------------------------------+
+                       ^                                      |
+                       | MalphasHostTable (64 B)              | MalphasFrameState (192 B)
+                       | MalphasHostIoTable (32 B)            | (<= 4 scalar C-ABI args)
+                       v                                      v
++----------------------------------------------------------------------------------+
+| src/  (Freestanding Mojo shared library: libmalphas_core.{so,dylib} / .dll)      |
+|                                                                                  |
+|   Standalone Layer 0 (0 internal deps — drop into any Mojo project):             |
+|     malphas_math (math/)     malphas_vfs (vfs/)     malphas_ui (ui/)   [abi/]    |
+|            |                                                                     |
+|            +------------------------+                                            |
+|            v                        v                                            |
+|   Standalone Layer 1 (math only — 0 abi/pal/rhi/ui/vfs/editor deps):             |
+|     malphas_ecs (ecs/)       malphas_sirius (sirius/)                            |
+|            \                        /   \                                        |
+|             +----------+-----------+     +------> (ABI + RHI assembly)           |
+|                        v                                                         |
+|   Engine Layer 2:    rhi/   (reads abi, math, ecs, sirius)                       |
+|                        |                                                         |
+|   Engine Layer 3:  entry_player.mojo     |  Isolated Workbench (0 B in player):  |
+|                    (standalone runtime)  |    editor/  --->  entry_editor.mojo   |
++----------------------------------------------------------------------------------+
+```
+
+### Standalone Library Matrix
+
+Every standalone library compiles and passes its test suite inside a clean temporary `-I` directory containing **only** its allowed package(s) — verified by [`scripts/check_standalone_crates.py`](../scripts/check_standalone_crates.py) (`pixi run test-standalone`):
+
+| Library / Layer | Path | Allowed Engine Imports | Isolation Contract |
+| :--- | :--- | :--- | :--- |
+| **`malphas_math`** *(Standalone)* | `src/math/` | `math` only | Zero internal deps. Deterministic `W = 8` SIMD math, floating-origin, Clarberg oct, `RGB9E5`. |
+| **`malphas_vfs`** *(Standalone)* | `src/vfs/` | `vfs` only | Zero internal deps. `.mpak` archives, generational `AssetRegistry`, `.mscene` binary scenes (uses caller-supplied C-ABI alloc/IO fn pointers). |
+| **`malphas_ui`** *(Standalone)* | `src/ui/` | `ui` only | Zero internal deps. GPU-agnostic 64B SDF/MTSDF primitives, `256x128` embedded SDF atlas, flex layout, scroll, splitters, widgets, Z-overlays. |
+| **`malphas_sirius`** *(Standalone)* | `src/sirius/` | `math`, `sirius` | Depends only on `math`. 32B `LightGuideCell`, lossless invertible spatial key, 2-choice `fmix64`, EMA, defensive MIS, furnace verification. |
+| **`malphas_ecs`** *(Standalone)* | `src/ecs/` | `math`, `ecs` | Depends only on `math`. Planar SoA ECS, `AccessSpec` auto-DAG, `(IsA, Prefab)`, packed 32B `Aabb32` `SpatialGrid`, `BoneStreamArena`, exact-handle binary snapshots. |
+| **Platform ABI** | `src/abi/` | `abi` only | Binary ABI mirrors (`MalphasHostTable`, `MalphasHostIoTable`, `MalphasFrameState`, `MalphasVkCaps`, `MalphasInputEvent`) and `comptime` assertions. |
+| **Vulkan RHI** | `src/rhi/` | `abi`, `math`, `ecs`, `sirius`, `rhi` | Zero-extract GPU scene mirror (`UploadRing[2]`), `FramePushConstants128`, Visibility Buffer & 3D gizmo projection. Never imports `editor`. |
+| **Standalone Player** | `src/entry_player.mojo` | `abi`, `math`, `vfs`, `ui`, `ecs`, `sirius`, `rhi` | Strictly **0 bytes** of `src/editor/` in compiled player binaries. |
+| **Visual Workbench** | `src/editor/`, `src/entry_editor.mojo` | All runtime layers + `editor` | Never imported by any runtime layer or `entry_player.mojo`. |
+
+Static import layering, freestanding rules, file-size caps, and clean nomenclature are audited automatically by [`scripts/check_hygiene.py`](../scripts/check_hygiene.py), [`scripts/verify_abi.py`](../scripts/verify_abi.py), and [`scripts/check_standalone_crates.py`](../scripts/check_standalone_crates.py).
+
+---
+
+## 2. Cross-Platform PAL & Binary ABI (`pal/` <-> `src/`)
+
+### 2.1. Freestanding Core Contract & Typed ABI Layouts
+All engine logic in `src/` compiles into a freestanding shared library (`libmalphas_core.so`, `libmalphas_core.dylib`, or `malphas_core.dll`) loaded dynamically by `pal/`:
+
+1. **4-Register Cross-ABI Invariant:** Every `@export(..., ABI="C")` entrypoint (`malphas_init`, `malphas_tick`, `malphas_reload`, `malphas_shutdown`) and every callback in `MalphasHostTable` / `MalphasHostIoTable` takes **at most 4 integer/pointer scalar arguments** (`void*`, `uint64_t`, `uint32_t`, `int32_t`) and returns `int32_t` or `void`. Structs and floats never cross register boundaries by value.
+2. **LP64 / LLP64 Header Portability:** Headers in `pal/*.h` (`malphas_abi.h`, `pal_keys.h`, `pal_jobs.h`, `pal_wayland.h`, `pal_xcb.h`, `vk_bootstrap.h`, `vk_types.h`, `vk_internal.h`) use `<stdint.h>` fixed-width types exclusively. `long`, `bool`, `_Bool`, `wchar_t`, raw C `enum`, and bitfields are rejected by `scripts/verify_abi.py`.
+3. **Freestanding Symbol Whitelist (`llvm-nm -u`):** `src/` never calls Python interop, OS `stdlib` I/O, or Mojo's coroutine `parallelize`. Undefined symbols are restricted to `memcpy`/`memset`/`memmove`, LLVM math intrinsics, and `KGEN_CompilerRT_AlignedAlloc`/`KGEN_CompilerRT_AlignedFree` (provided by `pal/kgen_rt_shim.c`).
+4. **Verified ABI Struct Sizes (`pal/malphas_abi.h` <-> `src/abi/host.mojo`):**
+   - `MalphasHostTable`: `64 B` (`alignas(64)`, 1 cache line: `alloc_pages`, `free_pages`, `dispatch_jobs`, `register_schema`, `log_msg`, `frame_state`, `vk_caps`)
+   - `MalphasHostIoTable`: `32 B` (`alignas(8)`, pointed to by `frame_state->io_table_ptr`: `read_file`, `write_file` — query size with `out_buf == NULL`, returns `-2` on buffer overflow)
+   - `MalphasFrameState`: `192 B` (`alignas(64)`, zero `reserved` bit-packing):
+     - `0..95`: `frame_index`, `dt_seconds`, `time_seconds`, `fb_width`, `fb_height`, `dpi_scale`, `input_count`, `mouse_x`, `mouse_y`, `request_idle_wait`, `ui_primitive_count`, `active_entity_count`, `sirius_guiding_enabled` (`@52`), `ray_tier`, `frame_flags`, `world_state_ptr` (`@64`), `input_events_ptr`, `ui_primitives_ptr`, `light_guides_ptr`
+     - `96..191`: `upload_ring_ptr`, `camera_gpu_ptr`, `io_table_ptr`, `ui_atlas_rgba_ptr`, `upload_ring_capacity`, `dirty_packet_count`, `ui_primitive_capacity`, `selected_entity_id`, `vp_x`, `vp_y`, `vp_w`, `vp_h`, `cursor_shape`, `key_modifiers`, `pick_drain_frames`, `ui_atlas_dirty`, `reserved[2]`
+   - `MalphasVkCaps`: `64 B` (`alignas(64)`, probes `hw_ray_query`, `subgroup_size`, `unified_memory`, `vram_bytes`, `ReBAR` / `VK_QUEUE_TRANSFER_BIT` flags, `max_instances`)
+   - `MalphasUIPrimitive`: `64 B` (`alignas(64)`)
+   - `MalphasLightGuideCell`: `32 B` (`alignas(32)`)
+   - `MalphasComponentSchema`: `32 B` (binary-identical to standalone `ecs.types.PlanarSchemaInfo`)
+   - `MalphasInputEvent`: `16 B` (`TEXT_CHAR = 5`, `POINTER_SCROLL = 6`, `KEY_UP = 7`, cross-platform `MALPHAS_KEY_*` / `MALPHAS_MOD_*` / `MALPHAS_CURSOR_*` in `pal/pal_keys.h`)
+
+### 2.2. Native Cross-Platform Windowing & Race-Free `0.0%` Idle
+- **Linux Native Wayland + XCB Fallback (`pal/pal_posix.c`, `pal/pal_wayland.c`, `pal/pal_xcb.c`):** Automatically selects native Wayland (`wl_display` + `xdg_wm_base` + `VK_KHR_wayland_surface`) when `WAYLAND_DISPLAY` is set (unless `MALPHAS_BACKEND=xcb`) and falls back silently to XCB (`VK_KHR_xcb_surface`). Uses proper `wl_display_prepare_read`/`flush`/`poll`/`read_events`/`cancel_read` idle waiting; `Escape` is never intercepted as app exit.
+- **Win32 (`pal/pal_win32.c`):** Full normalized keyboard/text/mouse/scroll input, per-monitor DPI (`GetDpiForWindow`), Win32 `CreateFileA` binary `MalphasHostIoTable`, `CopyFileA` + `LoadLibraryA` hot-reload, and `WaitMessage()` `0.0%` idle wait.
+- **`pick_drain_frames` Idle Race Fix:** Under `FRAMES_IN_FLIGHT = 2`, PAL never enters blocking `poll(-1)` / `WaitMessage()` while `frame.pick_drain_frames > 0`, decrementing it once per presented frame so Visibility Buffer pick readbacks always land cleanly before idling.
+
+### 2.3. Lock-Free 16-Thread `JobPool` (`pal/pal_jobs.c`) & Target Lowering
+- **16-Thread Work-Stealing Pool:** Scales up to `16` concurrent execution threads (`JOB_POOL_MAX_WORKERS = 15` background workers + calling main thread as worker `0`), auto-detected from `sysconf(_SC_NPROCESSORS_ONLN)` and clampable via `MALPHAS_MAX_THREADS`. Uses a 64B-isolated `_Atomic uint64_t next_item` cursor and C11 `memory_order_seq_cst` Dekker spin-then-park (`0.0%` idle CPU), verified race-free under Clang/GCC ASan+UBSan and Clang TSan.
+- **Schema-Checked Hot-Reload & Cross-Compilation (`scripts/build_core.py`):**
+  - Linux `inotify` + private `/tmp/malphas_core_<pid>_<gen>.so` staging validates 64-bit `schema_hash` descriptors before swapping function pointers in place.
+  - **Windows (`x86_64`):** Freestanding LLVM IR scrubbed to `x86_64-pc-windows-msvc` (`m:w` COFF datalayout, zero `@__gxx_personality`), compiled via `clang` + `lld -Wl,/NOENTRY` + `kgen_rt_shim.c` into `malphas_core.dll`.
+  - **Android (`arm64-v8a`, API 31+):** Lowered to `aarch64-linux-android31` PIC object linked with `pal/pal_android.c` + `pal/kgen_rt_shim.c`.
+
+---
+
+## 3. Planar ECS (`src/ecs/`, `malphas_ecs`)
+
+`malphas_ecs` separates the **cold control plane** (compile-time reflection registration, edge-cached O(1) archetype graph, schema migration, DAG scheduling) from the **hot SIMD data plane** (64B-aligned True Per-Field SoA columns, fixed `W = 8` vector tiles, Hot/Cold sibling chunk splitting, contiguous chunk pointer arrays). It imports **only** `std.*`, `math.*`, and `ecs.*` — zero coupling to `abi`, `pal`, `rhi`, `sirius`, `ui`, `vfs`, or `editor`.
+
+### 3.1. True Per-Field SoA (`STORAGE_TABLE_PLANAR_SOA`) & Compile-Time `PlanarSchema[T]`
+- **`PlanarSchema[T]` (`src/ecs/planar_meta.mojo`, `src/ecs/planar_typed.mojo`):** Uses Mojo `comptime` reflection (`std.reflection.reflect`) to recursively flatten arbitrary user structs into typed leaf scalar columns (`Float32`, `Float64`, `Int32`, `UInt32`, `Int64`, `UInt64`, `Int16`, `UInt16`, `Int8`, `UInt8`, `Bool`), emitting:
+  - Deterministic compile-time FNV-1a 64-bit `schema_hash_of[T]()` (`PlanarSchemaInfo` `32 B` matching `MalphasComponentSchema`).
+  - Dotted nested `FieldDesc` reflection metadata (`pos.x`, `FIELD_FLAG_PLANAR_SOA`, `FIELD_FLAG_UI_SLIDER/COLOR/ANGLE/READONLY/VEC3_GROUP/CHECKBOX`) + `CompNameEntry` (`256 * 32 B`) for zero-boilerplate Workbench Property Inspector introspection.
+  - **`GpuPlanarLayoutDesc` (`col_offsets_64` in 64B blocks):** Overflow-safe per-leaf `align_up_64(entity_cap * leaf_size)` layout serving as the exact shared CPU/GPU contract for the planned `GPU_SWARM` residency.
+- **Automatic Per-Field SoA (`STORAGE_TABLE_PLANAR_SOA = 5`) & `PlanarView[T]`:**
+  - `ecs_register_typed[T]` automatically routes hot scalar POD structs (`LEAF_COUNT <= 16`) into **True Per-Field SoA** columns (`CompPlanarLayout` side-table inside `POOL_ARCHETYPES_BYTES`, preserving `Archetype == 512 B` and `SlabHeader == 128 B`).
+  - `ecs_arch_planar_view[T](arch, slab_addr, comp_id) -> PlanarView[T]` returns 64B-aligned per-leaf column pointers (`col_f32/u32/i32`, `load_f32_tile`, `store_f32_tile`, `load_tile`, `store_tile`) with layout bit-identical to `GpuPlanarLayoutDesc`.
+- **Six Storage Backends + `CompMask256` (`MAX_COMPONENTS = 256`):**
+  1. `STORAGE_PLANAR_SOA`: Built-in 64B-aligned `W = 8` SIMD core columns (`Transform`, `Velocity`, `WorldTransform`, `Render`, `Data`).
+  2. `STORAGE_TABLE_PLANAR_SOA`: User-defined True Per-Field SoA structs with `W = 8` SIMD leaf columns.
+  3. `STORAGE_TABLE_BLOB`: Hot inline dynamic columns stored inside the primary archetype chunk.
+  4. `STORAGE_TABLE_COLD`: Cold dynamic columns tagged with `Cold[T]` in a lazily allocated **sibling cold chunk** (`cold_slab_ptr`) so hot sweeps touch zero cold cache lines.
+  5. `STORAGE_SPARSE_SET`: Non-fragmenting paged `SparsePool` (`64 B` header) for O(1) insert/remove/get/dense-iteration with zero archetype fragmentation.
+  6. `STORAGE_TAG_ZERO`: Zero-byte marker tags (`COMP_PREFAB`, `COMP_DISABLED`, user tags).
+
+### 3.2. Compile-Time `AccessSpec` Auto-DAG (`src/ecs/access.mojo`)
+- Typed system/query access tokens (`Read[T]`, `Mut[T]`, `With[T]`, `Without[T]`, `CoreTransform..CoreData`) validate aliasing **at compile time** via `assert_disjoint_access[*Ts]` — rejecting `Mut+Read`, `Mut+Mut`, and `With+Without` conflicts before codegen.
+- `ecs_schedule_add_typed[*Ts]` and `ecs_make_query_typed[*Ts]` derive exact read/write/filter `CompMask256` masks automatically, feeding `schedule_build` conflict-free parallel DAG waves dispatched across the 16-thread `JobPool`.
+
+### 3.3. Fixed-Tile Chunks (`8 -> 64 -> 512`), Unfragmented `(IsA, Prefab)` & M:N Relations
+- **Fixed-Tile Chunks (`8 -> 64 -> 512`):** Every chunk holds `1`, `8`, or `64` `W = 8` SIMD tiles so one `UInt64` bitmask always covers the entire chunk. Lightweight chunks (`<= 16 KiB`) carve from `64 KiB` `SlabArena` super-blocks; complex 20–30 component chunks allocate exact 64B-aligned PAL pages directly (zero `16 KiB` collapse cliff, zero leaks). Contiguous per-archetype `slab_ptrs` arrays eliminate linked-list walks and the `4096`-slab cap.
+- **Unfragmented Lazy Prefabs (`(IsA, Prefab)`, `src/ecs/world_prefab.mojo`):** `ecs_instantiate_prefab` strips `COMP_PREFAB` and `STORAGE_TABLE_COLD`, spawns instances into a single dense unfragmented archetype, and links `(inst, REL_ISA, prefab)` (`REL_FLAG_EXCLUSIVE | REL_FLAG_ON_DELETE_REMOVE`). `ecs_get_inherited[T]` resolves instance overrides first, then walks the O(1) `REL_ISA` chain (copy-on-write via `ecs_set_typed[T]`).
+- **Bidirectional M:N `RelationStore`:** Up to `32` relation types backed by `48 B` `RelationEdge` pools with intrusive source/target chains, `REL_FLAG_EXCLUSIVE`, `REL_FLAG_ON_DELETE_REMOVE`, and `REL_FLAG_ON_DELETE_CASCADE` — zero archetype fragmentation.
+
+### 3.4. `uniform_epoch` O(1), 4-Channel Dirty Masks, Depth-Wave Hierarchy, SpatialGrid & BoneStreamArena
+- **`uniform_epoch` O(1) + 4-Channel Dirty Masks:** `SlabHeader` stamps whole-chunk sweeps in `8 B` O(1) (`max(uniform_epoch, tile_epoch[t])` preserves per-tile `0.5 B/entity` granularity). Four `UInt64` tile bitmasks (`ch0_xform`, `ch1_kinematics`, `ch2_render`, `ch3_editor`) wake only affected consumers.
+- **Self-Healing 32-Level Depth-Wave Hierarchy:** `(ChildOf, parent)` never splits archetypes. `depth_clean[d]` recomputes contiguous sibling runs in `HierarchyNode.flags` after structural churn so subsequent frames recover full `W = 8` SIMD propagation.
+- **Packed 32B `Aabb32` `SpatialGrid` (`src/ecs/spatial.mojo`):** Tile-dirty incremental spatial broadphase (15% Fat-AABB hysteresis, static bodies incur `0` update cycles) storing 2 packed `32 B` `Aabb32` entries per 64B cache line with 8-wide SIMD AABB and sphere overlap queries.
+- **SoA `BoneStreamArena` (`src/ecs/anim.mojo`):** Contiguous 64B-aligned `AnimRigPool` skeleton streams with 8-wide SIMD frustum culling (`anim_cull_rigs_frustum_simd`) and batched shortest-path quaternion NLERP skinning (`anim_evaluate_visible_rigs_simd`) — never entity-per-bone.
+- **Binary Snapshots (`"MALPSNAP"`) & `ecs_world_reset`:** Two-pass validated binary serialization covering planar SoA columns, `STORAGE_TABLE_PLANAR_SOA` leaves, hot blobs, cold sibling blobs, `SparsePool`s, and M:N `RelationStore`. `SNAP_FLAG_EXACT_HANDLES` preserves exact `(index, generation)` handles and free-list state across `ecs_world_reset` for lossless Undo/Redo and Play-in-Editor.
+
+### 3.5. Hybrid CPU+GPU ECS (`GPU_SWARM`) *(Planned, Opt-In)*
+
+> **Status:** Residency hooks (`RESIDENCY_CPU_HOT = 0`, `RESIDENCY_GPU_SWARM = 1`, `gpu_swarm_pool_idx`) and `GpuPlanarLayoutDesc` are already embedded in `Archetype` (`0` allocations, `0.0%` overhead when unused). Compute pools are planned as an opt-in milestone ([`ROADMAP.md`](ROADMAP.md)).
+
+- **Single `PlanarSchema[T]` Contract (Portable Vulkan 1.3 Compute — Zero CUDA Lock-In):** Identical 64B-aligned scalar-layout SoA views in Mojo (CPU) and Slang (GPU BDA compute) across NVIDIA, AMD, Intel, Apple (MoltenVK), and mobile GPUs.
+- **Adaptive 3-Tier Hardware Transfer (from `MalphasVkCaps`):** (A) UMA zero-copy (`unified_memory == 1`), (B) Discrete + ReBAR write-only SIMD `UploadRing[2]` (zero WC BAR reads), (C) Discrete staging + dedicated `VK_QUEUE_TRANSFER_BIT` timeline-semaphore async DMA.
+- **Spike-Free GPU Lifecycle & Unified Picking:** O(1) `alive_bitset` + atomic GPU free-list + frame-budgeted incremental compaction (avoiding periodic whole-pool compaction drops and per-frame radix-sort latency spikes), asynchronous `N+1` `GpuToCpuEventRing`, bounded CPU↔GPU Simulation LOD handoff, and unified Visibility Buffer `bit 31` (`1 = GPU_SWARM`) picking.
+
+---
+
+## 4. Pack & Scene Archive (`src/vfs/`, `malphas_vfs`)
+
+Zero-dependency freestanding binary asset & scene layer communicating exclusively through caller-provided `VfsAllocFn`/`VfsFreeFn`/`VfsReadFn`/`VfsWriteFn` pointers (binary-compatible with `MalphasHostTable` and `MalphasHostIoTable`):
+
+- **`.mpak` Binary Archive (`src/vfs/archive.mojo`):** `64 B` `MpakHeader` (`MPAK_MAGIC`) + FNV-1a-sorted `32 B` `MpakTocEntry` table + TOC checksum, O(log N) binary lookup, zero-copy bounds-checked `MpakSlice`, and strict rejection of truncated, unsorted, overlapping, or corrupt archives.
+- **Generational `AssetRegistry` (`src/vfs/handles.mojo`):** `8 B` `AssetHandle(index, generation, kind, flags)` + `64 B` `AssetSlot` with open-addressed hash lookup, tombstone reuse, automatic rehash, reference counting, ABA stale-handle rejection, and `ASSET_FLAG_RELOADED` hot-reload signaling.
+- **`.mscene` Binary Scene Format (`src/vfs/scene_fmt.mojo`):** `96 B` `MsceneHeader` (`"MSCENE01"`, FNV-1a body checksum, `sirius_flags`, `env_flags`), `40 B` `MsceneCamera`, `48 B` `MsceneSchemaEntry[]` table, and opaque ECS binary snapshot payload.
+
+---
+
+## 5. Vulkan 1.3+ RHI & Slang Pipeline (`pal/vk_*`, `src/rhi/`, `shaders/`)
+
+- **Baseline:** Vulkan 1.3 (or 1.2 + `dynamic_rendering`, `synchronization2`, `buffer_device_address`, `descriptor_indexing`; `MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=1` on macOS).
+- **Zero Legacy RenderPass / Zero Descriptor Churn:** `128 B` `FramePushConstants128` passes 64-bit `VkDeviceAddress` pointers (`bda_camera`, `bda_instances`, `bda_materials`, `bda_sirius_globals` `@48`, `bda_reservoirs`, `bda_sdf_clipmap`, `bda_ui_primitives`, `bda_pick_readback`, `sirius_guiding_enabled` `@88`). Descriptor set `0` binds only `binding 0` (`g_vis_buffer`, `SAMPLED_IMAGE`) and `binding 1` (`g_ui_atlas`, `COMBINED_IMAGE_SAMPLER`).
+- **Zero-Extract GPU Scene Mirror (`FRAMES_IN_FLIGHT = 2`):** `rhi_step_and_sync` scans `ch0_xform` / `ch2_render` via hardware CTZ, writes sequential 64B-aligned SIMD `DirtyXformPacket`s write-only into double-buffered `UploadRing[2]` (zero WC BAR reads), and dispatches `scene_scatter.comp.spv` (`shaders/scene_scatter.slang`) to update split BDA tables (`GpuInstanceXform` `64 B`, `GpuInstanceMeta` `16 B`, `GpuMeshAsset` `48 B`) while emitting Arvo prev+curr `DirtyWorldAabb[]` (`32 B`) for Sirius invalidation.
+- **Visibility Buffer & Entity ID Bit Partition (`shaders/visibility.slang`):** Single-pass `R32G32_UINT` (`x = entity_id`, `y = (prim_id & 0xFFFFFF) | (material_id << 24)`) + `D32_SFLOAT` depth with `0.00 ms` cursor picking (`bda_pick_readback[0]`):
+  - `bit 31 = 1`: `GPU_SWARM` handle (planned)
+  - `bit 30 = 1`: `EDITOR_GIZMO` overlay (unlit axis tint + always-on-top depth)
+  - `bits 0..29`: `CPU_HOT` ECS entity index
+- **9 Validated Slang -> SPIR-V 1.5 Modules (`scripts/build_shaders.py`):** `ui_sdf.{vert,frag}`, `visibility.{vert,frag}`, `visibility_resolve.{vert,frag}`, `scene_scatter.comp`, `sirius_guide.comp`, `sirius_invalidate.comp` — compiled with `-profile spirv_1_5 -emit-spirv-directly -fvk-use-scalar-layout`, optimized via `slangc -O2` / `spirv-opt -O`, and validated with `spirv-val --target-env vulkan1.3 --scalar-block-layout`.
+
+---
+
+## 6. Sirius GI (`src/sirius/`, `shaders/sirius_guide.slang`)
+
+Sirius is Malphas's **Radiance-Cached Path Guiding (RCPG)** system, authored with bit-identical math in standalone `malphas_sirius` (Mojo) and `shaders/sirius_guide.slang` (Slang SPIR-V):
+
+### 6.1. Lossless Invertible 64-Bit Spatial Key & 2-Choice `fmix64` Hashing
+- **Invertible Spatial Key (`64 bit`, `key == 0` reserved for empty):**
+  - `bit 0`: `1` (occupied sentinel)
+  - `bits 1..6`: 6-bit quantized surface normal (`nx | (ny << 3)`)
+  - `bits 7..9`: 3-bit cascade index (`0..7`)
+  - `bits 10..27`, `28..45`, `46..63`: signed 18-bit `iz`, `iy`, `ix` cell coordinates computed via true `floor()` (zero sign discontinuity across origin)
+  - `unpack_spatial_guide_key` recovers exact `(ix, iy, iz, cascade)` on GPU so `cs_sirius_invalidate` can test cell bounds directly against `DirtyWorldAabb[]` with zero auxiliary coordinate storage.
+- **2-Choice `fmix64` & Wave-Coalesced Lookup:** `sirius_hash_bucket_pair` maps keys to two `128 B` buckets (`4` x `32 B` `LightGuideCell` slots = 1 GPU L2 sector each) across a `2 MiB` (`65,536` cells) `DEVICE_LOCAL` table. `lookup_light_guide_cell` uses a bounded 4-peel subgroup-size-agnostic loop (`WaveReadLaneFirst` + `WaveActiveBallot` + `WaveIsFirstLane`) to coalesce identical-key memory transactions across the wave.
+
+### 6.2. 32-Byte Unified Cell (`LightGuideCell`, `alignas(32)`) & 2-Stage GPU Update
+
+| Byte Range | Type | Field & Invariant |
+| :--- | :--- | :--- |
+| `0..7` | `uint64_t` | `key`: lossless invertible `(ix \| iy \| iz \| cascade \| normal6) \| 1ULL` (`0ULL` = empty). |
+| `8..9` | `uint16_t` | `sample_count`: accumulated sample count (guiding activates at `>= 16`; soft-decayed to `min(N, 4)` inside `DirtyWorldAabb[]`). |
+| `10..11` | `uint16_t` | `frame_age`: last touched frame for 2-choice 4-way approximate LRU eviction. |
+| `12..27` | `uint32_t[4]` (`uint8_t[16]`) | `bins_u8x16`: `4x4` world-space **Clarberg (2008) equal-area octahedral** weights ($J \equiv 4\pi$), clamped to `>= 1` (`total_sum` $\in [16, 4080]$). |
+| `28..31` | `uint32_t` | `radiance_rgb9e5`: fused diffuse world-cache radiance estimate (1 read for World Cache + Light Guide). |
+
+- **2-Stage Lock-Free Update & Invalidation:**
+  1. `cs_sirius_invalidate`: Unpacks `(ix, iy, iz, cascade)` for active cells, tests overlap against `DirtyWorldAabb[]` emitted by `scene_scatter.slang`, and soft-decays `sample_count = min(N, 4)` without wiping directional history.
+  2. `cs_sirius_update`: Performs 2-choice LRU insertion/update with temporal EMA $\alpha = \max(1 / \min(N + k, 32), 0.04)$, enforces the `>= 1` bin floor, and mirrors telemetry cells to `bda_guide_readback`.
+- **Radiometric Guarantees:** Exact integer row sums yield `0.0000%` quantization bias with $p(\omega) = \frac{\text{bin}_{r,c}}{\text{total\_sum}} \cdot \frac{16}{4\pi}$, defensive MIS weight $\alpha_{\text{BSDF}} = 0.25$, detached `rr_throughput` (`PathThroughput`), and specialization constants `SPEC_HW_RAY_QUERY` (id 0) and `SPEC_SIRIUS_GUIDING` (id 1, zero-cost `OFF` parity). Verified to **`< 0.001%` stratified Hammersley** (`0.000300%`) and **`< 0.01%` R2** (`0.000526%`) white-furnace bias in `tests/test_sirius_standalone.mojo` and `tests/test_abi_and_furnace.c`.
+
+---
+
+## 7. GPU-Agnostic SDF UI & Malphas Workbench (`src/ui/`, `src/editor/`)
+
+- **Standalone `malphas_ui` (`src/ui/`, 0 deps):**
+  - Emits `64 B` instanced `UIPrimitive` records (`UI_KIND_RECT_SDF = 0`, `UI_KIND_GLYPH_MTSDF = 1`, `UI_KIND_VIEWPORT_HOLE = 2`, `UI_KIND_LINE_SDF = 3`, `UI_KIND_IMAGE_TEX = 4`, `UI_FLAG_CLIP_ACTIVE = 1`) rendered in a single instanced draw call (`shaders/ui_sdf.slang`, capacity `16,384` primitives).
+  - Zero-dependency analytic `256x128` (`16x8` cells, `131,072 B` RGBA8) embedded SDF font+icon atlas (`ui_build_embedded_sdf_atlas`: 96 ASCII glyphs + 18 vector icons), auto-uploaded by PAL to `g_ui_atlas` (`set 0, binding 1`) whenever `frame.ui_atlas_dirty != 0`.
+  - `UiTheme` dark and light palettes with a selectable accent color; every widget reads colors from the active theme.
+  - Complete retained/immediate toolkit: flex Row/Col layout (`ui_begin_col/row`), 16-level `UiClipStack`, `UiScrollState`, `ui_splitter`, `ui_float_scrubber` (drag + Shift 0.1x precision + click numeric edit + Undo coalescing), `ui_vec3_row`, `ui_checkbox`, `ui_text_input`, `ui_tree_row`, `ui_tab_bar`, `ui_context_menu_item`, `ui_line_2d`, and deferred Z-overlays.
+- **Malphas Workbench (`src/editor/`):**
+  - **DFS Scene Tree:** Pre-order traversal over `RelationStore` (`REL_CHILDOF`) with expand/collapse carets, scroll virtualization, search filter, GPU pick sync, and entity creation/duplication/deletion.
+  - **Dynamic `FieldDesc` Property Inspector:** Auto-generates collapsible component cards and typed controls (`Vec3`, float scrubber, checkbox) from `ecs_get_comp_name` + `FieldDesc` for core (`cid 0..7`) and arbitrary user `PlanarSchema[T]` components, plus live Sirius 32B & Planar ECS telemetry.
+  - **3D Viewport & Projected Gizmos:** Orbit, Shift/Middle Pan, Scroll Dolly, `WASD+QE` Fly, `F` Focus, and XYZ Translation Gizmos (`UI_KIND_LINE_SDF`) with hover/axis-constrained drag and `bit 31` (`GPU_SWARM`) / `bit 30` (`EDITOR_GIZMO`) pick decoding.
+  - **Snapshot Undo/Redo, PIE Sandbox & `.mscene` I/O:** Deterministic Undo/Redo (`SNAP_FLAG_EXACT_HANDLES` + `ecs_world_reset` + drag merge-key coalescing), Play-in-Editor sandbox restore, and `.mscene` Save/Load via `malphas_vfs` + `MalphasHostIoTable`.
+  - **Strict Runtime Exclusion:** `src/entry_player.mojo` never imports `src/editor/`, shipping `0` bytes of workbench code in standalone player binaries.

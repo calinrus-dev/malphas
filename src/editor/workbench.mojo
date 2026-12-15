@@ -1,0 +1,469 @@
+from std.sys import size_of
+from abi.host import (
+    AllocPagesFn,
+    ComponentSchema,
+    DispatchJobsFn,
+    FrameState,
+    FreePagesFn,
+    InputEvent,
+    VkCaps,
+    EVENT_KEY,
+    EVENT_KEY_UP,
+    EVENT_RESIZE,
+    FRAME_FLAG_SHOW_GUIDES_OVERLAY,
+    KEY_BACKSPACE,
+    KEY_DELETE,
+    KEY_ESC,
+    KEY_SPACE,
+    MOD_CTRL,
+    MOD_SHIFT,
+)
+from ecs.archetype import INVALID_ENTITY, HierarchyNode, entity_index
+from ecs.slab import COMP_VELOCITY
+from ecs.world import (
+    ECS_WORLD_SCHEMA_HASH,
+    EcsWorld,
+    ecs_any_editor_dirty,
+    ecs_clear_all_editor_dirty,
+    ecs_get_telemetry,
+    ecs_is_alive,
+    ecs_populate_default_scene,
+    ecs_spawn_next_workbench_entity,
+    ecs_transition_component,
+    ecs_world_destroy,
+    ecs_world_init,
+)
+from rhi.planner import build_orbit_camera_gpu, rhi_step_and_sync
+from ui.ui import (
+    UI_ATLAS_BYTES,
+    UI_ATLAS_H,
+    UI_ATLAS_W,
+    UI_BTN_LEFT,
+    UIPrimitive,
+    UiInputEvent,
+    ui_begin_frame,
+    ui_build_embedded_sdf_atlas,
+    ui_ctx_destroy,
+    ui_ctx_init,
+    ui_end_frame,
+)
+from editor.docking import (
+    compute_dock_layout,
+    draw_console_panel,
+    draw_splitters_and_viewport_hole,
+    draw_status_bar,
+    draw_topbar,
+)
+from editor.gizmos import (
+    gizmo_focus_selected,
+    gizmo_interact_and_draw,
+    resolve_picked_entity,
+    viewport_update_camera,
+)
+from editor.inspector import draw_inspector_panel
+from editor.play_session import (
+    pie_destroy,
+    pie_enter,
+    pie_stop,
+    pie_toggle_pause,
+    scene_load_default,
+    scene_save_default,
+)
+from editor.scene_tree import (
+    draw_scene_tree_panel,
+    scene_delete_selected,
+    scene_duplicate_selected,
+)
+from editor.state import (
+    EDITOR_MODE_EDIT,
+    FLY_KEY_A,
+    FLY_KEY_D,
+    FLY_KEY_E,
+    FLY_KEY_Q,
+    FLY_KEY_S,
+    FLY_KEY_W,
+    GIZMO_AXIS_NONE,
+    GIZMO_MODE_MOVE,
+    GIZMO_MODE_ROTATE,
+    GIZMO_MODE_SCALE,
+    HIERARCHY_SCHEMA_HASH,
+    VP_DRAG_NONE,
+    WORKBENCH_SCHEMA_HASH,
+    EditorWorldState,
+    editor_set_status,
+    editor_toggle_theme,
+)
+from editor.undo import (
+    undo_apply_redo,
+    undo_apply_undo,
+    undo_capture_baseline,
+    undo_destroy,
+    undo_push,
+)
+
+
+def build_editor_schemas(out_schemas: Pointer[ComponentSchema, MutUntrackedOrigin]) -> UInt32:
+    out_schemas[unsafe_offset=0] = ComponentSchema(
+        WORKBENCH_SCHEMA_HASH, 1, UInt32(size_of[EditorWorldState]()), 64, 1, 0
+    )
+    out_schemas[unsafe_offset=1] = ComponentSchema(
+        ECS_WORLD_SCHEMA_HASH, 2, UInt32(size_of[EcsWorld]()), 64, 1, 0
+    )
+    out_schemas[unsafe_offset=2] = ComponentSchema(
+        HIERARCHY_SCHEMA_HASH, 3, UInt32(size_of[HierarchyNode]()), 8, 1, 0
+    )
+    return 3
+
+
+def editor_world_init(
+    mut state: EditorWorldState,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+    extra_ring_count: Int = 0,
+) -> Int32:
+    """Initializes EditorWorldState, EcsWorld, UiContext, 256x128 SDF atlas, and Undo baseline (0 leaks on fail)."""
+    state = EditorWorldState()
+    if ecs_world_init(state.ecs, alloc_fn, 0, 4096, free_fn) != 0:
+        return -4
+
+    var e1 = ecs_populate_default_scene(state.ecs, alloc_fn, free_fn, extra_ring_count)
+    state.selected_entity_id = e1
+
+    if ui_ctx_init(state.ui_ctx, alloc_fn, 2048) != 0:
+        ecs_world_destroy(state.ecs, free_fn)
+        return -5
+
+    var atlas_bytes = UInt64((UI_ATLAS_BYTES + 4095) & ~4095)
+    var atlas_mem = alloc_fn(atlas_bytes, 64)
+    if not atlas_mem:
+        ui_ctx_destroy(state.ui_ctx, free_fn)
+        ecs_world_destroy(state.ecs, free_fn)
+        return -6
+    var atlas_u8 = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(atlas_mem.value()))
+    _ = ui_build_embedded_sdf_atlas(atlas_u8, UI_ATLAS_W, UI_ATLAS_H)
+    state.ui_atlas_ptr = UInt64(Int(atlas_mem.value()))
+    state.ui_atlas_bytes = atlas_bytes
+    state.atlas_uploaded = 0
+
+    _ = undo_capture_baseline(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn)
+    editor_set_status(state, "Ready")
+    return 0
+
+
+def editor_world_destroy(mut state: EditorWorldState, free_fn: FreePagesFn):
+    """Releases all PAL memory owned by EditorWorldState (0 leaks)."""
+    pie_destroy(state, free_fn)
+    undo_destroy(state.undo, free_fn)
+    ui_ctx_destroy(state.ui_ctx, free_fn)
+    if state.ui_atlas_ptr != 0 and state.ui_atlas_bytes > 0:
+        free_fn(
+            OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(state.ui_atlas_ptr)),
+            state.ui_atlas_bytes,
+        )
+        state.ui_atlas_ptr = 0
+        state.ui_atlas_bytes = 0
+    ecs_world_destroy(state.ecs, free_fn)
+
+
+def _fly_key_bit(code: UInt32) -> UInt32:
+    if code == 87 or code == 119:
+        return FLY_KEY_W
+    if code == 83 or code == 115:
+        return FLY_KEY_S
+    if code == 65 or code == 97:
+        return FLY_KEY_A
+    if code == 68 or code == 100:
+        return FLY_KEY_D
+    if code == 81 or code == 113:
+        return FLY_KEY_Q
+    if code == 69 or code == 101:
+        return FLY_KEY_E
+    return 0
+
+
+def _update_held_keys_and_resize(mut state: EditorWorldState, frame: FrameState):
+    if frame.input_count == 0 or frame.input_events_ptr == 0:
+        return
+    var events = Pointer[InputEvent, ImmutAnyOrigin](unsafe_from_address=Int(frame.input_events_ptr))
+    var n_ev = min(Int(frame.input_count), 64)
+    for i in range(n_ev):
+        var ev = events[unsafe_offset=i]
+        if ev.kind == EVENT_RESIZE:
+            state.layout_dirty = 1
+        elif ev.kind == EVENT_KEY:
+            var fb = _fly_key_bit(ev.code)
+            if fb != 0:
+                state.keys_held_mask |= fb
+        elif ev.kind == EVENT_KEY_UP:
+            var fb = _fly_key_bit(ev.code)
+            if fb != 0:
+                state.keys_held_mask &= ~fb
+
+
+def _process_shortcuts(
+    mut state: EditorWorldState,
+    mut frame: FrameState,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+):
+    """Processes normalized cross-platform workbench shortcuts directly from frame input queue."""
+    if frame.input_count == 0 or frame.input_events_ptr == 0 or state.ui_ctx.input.keyboard_consumed:
+        return
+    var events = Pointer[InputEvent, ImmutAnyOrigin](unsafe_from_address=Int(frame.input_events_ptr))
+    var n_ev = min(Int(frame.input_count), 64)
+    var mods = frame.key_modifiers
+    var ctrl = (mods & MOD_CTRL) != 0
+    var shift = (mods & MOD_SHIFT) != 0
+    var batch_spawned = 0
+
+    for i in range(n_ev):
+        var ev = events[unsafe_offset=i]
+        if ev.kind != EVENT_KEY:
+            continue
+        var c = ev.code
+        if ctrl:
+            if c == 90 or c == 122:  # Ctrl+Z / Ctrl+Shift+Z
+                if state.mode == EDITOR_MODE_EDIT:
+                    if shift:
+                        if undo_apply_redo(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn):
+                            state.layout_dirty = 1
+                            editor_set_status(state, "Redo")
+                    else:
+                        if undo_apply_undo(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn):
+                            state.layout_dirty = 1
+                            editor_set_status(state, "Undo")
+            elif c == 89 or c == 121:  # Ctrl+Y
+                if state.mode == EDITOR_MODE_EDIT:
+                    if undo_apply_redo(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn):
+                        state.layout_dirty = 1
+                        editor_set_status(state, "Redo")
+            elif c == 83 or c == 115:  # Ctrl+S
+                _ = scene_save_default(state, frame, alloc_fn, free_fn)
+                state.layout_dirty = 1
+            elif c == 79 or c == 111:  # Ctrl+O
+                _ = scene_load_default(state, frame, alloc_fn, free_fn)
+                state.layout_dirty = 1
+            elif c == 68 or c == 100:  # Ctrl+D
+                _ = scene_duplicate_selected(state, alloc_fn, free_fn)
+            continue
+
+        if c == 71 or c == 103:  # 'G' Sirius GI
+            frame.sirius_guiding_enabled = 0 if frame.sirius_guiding_enabled != 0 else 1
+            state.layout_dirty = 1
+            editor_set_status(state, "Sirius GI ON" if frame.sirius_guiding_enabled != 0 else "Sirius GI OFF")
+        elif c == 76 or c == 108:  # 'L' Sirius 4x4 lobes overlay
+            state.show_light_guide_lobes = 0 if state.show_light_guide_lobes != 0 else 1
+            state.layout_dirty = 1
+        elif c == KEY_SPACE or c == 32:  # Space Play / Pause PIE
+            if state.mode == EDITOR_MODE_EDIT:
+                _ = pie_enter(state, alloc_fn, free_fn)
+            else:
+                pie_toggle_pause(state)
+        elif c == KEY_ESC:
+            if state.mode != EDITOR_MODE_EDIT:
+                _ = pie_stop(state, alloc_fn, free_fn)
+        elif c == 70 or c == 102:  # 'F' Focus selected entity
+            gizmo_focus_selected(state)
+        elif (c == 87 or c == 119) and state.vp_drag_mode == VP_DRAG_NONE:  # 'W' Move
+            state.gizmo_mode = GIZMO_MODE_MOVE
+            state.layout_dirty = 1
+        elif (c == 69 or c == 101) and state.vp_drag_mode == VP_DRAG_NONE:  # 'E' Rotate
+            state.gizmo_mode = GIZMO_MODE_ROTATE
+            state.layout_dirty = 1
+        elif c == 82 or c == 114:  # 'R' Scale
+            state.gizmo_mode = GIZMO_MODE_SCALE
+            state.layout_dirty = 1
+        elif c == 84 or c == 116:  # 'T' Dark / Light theme
+            editor_toggle_theme(state)
+        elif c == 96 or c == 126:  # '`' Console drawer
+            state.console_open = 0 if state.console_open != 0 else 1
+            state.console_scroll.scroll_y = 1e9
+            state.layout_dirty = 1
+        elif c == KEY_DELETE or c == KEY_BACKSPACE:
+            _ = scene_delete_selected(state, alloc_fn, free_fn)
+        elif c == 78 or c == 110:  # 'N' Spawn next prefab entity (also supports --spawn-n N bursts)
+            var spawned = ecs_spawn_next_workbench_entity(state.ecs, alloc_fn, free_fn)
+            if spawned != INVALID_ENTITY:
+                state.selected_entity_id = spawned
+                batch_spawned += 1
+                state.layout_dirty = 1
+        elif c == 86 or c == 118:  # 'V' Toggle Velocity archetype transition
+            var tel = ecs_get_telemetry(state.ecs, state.selected_entity_id)
+            if tel.alive != 0:
+                if ecs_transition_component(state.ecs, alloc_fn, free_fn, state.selected_entity_id, COMP_VELOCITY, tel.has_velocity):
+                    if state.mode == EDITOR_MODE_EDIT:
+                        _ = undo_push(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn, 0)
+                    state.layout_dirty = 1
+
+    if batch_spawned > 0:
+        if state.mode == EDITOR_MODE_EDIT:
+            _ = undo_push(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn, 0)
+        editor_set_status(state, "Spawned entity")
+
+
+def step_workbench_world(
+    mut state: EditorWorldState,
+    mut frame: FrameState,
+    caps: VkCaps,
+    out_prims: Pointer[UIPrimitive, MutUntrackedOrigin],
+    max_prims: Int,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+    dispatch_fn: Optional[DispatchJobsFn],
+    has_dispatch: Bool,
+) -> UInt32:
+    """
+    Godot-Class Modular Workbench Orchestrator:
+    - Embedded 256x128 SDF atlas upload to PAL (set 0, binding 1) on frame 0
+    - Standalone src/ui/ dockable layout (Topbar, DFS Scene Tree, Live Viewport + 3D Gizmos, Dynamic FieldDesc Inspector, Status Bar)
+    - Exact-handle binary snapshot Undo/Redo + Play-in-Editor Sandbox + .mscene VFS Save/Load
+    - pick_drain_frames=2 race-free GPU pick readback + 0.0% idle poll() gate
+    """
+    # Ensure PAL receives embedded 256x128 SDF UI atlas on initial frame / reload
+    if state.atlas_uploaded == 0 and state.ui_atlas_ptr != 0:
+        frame.ui_atlas_rgba_ptr = state.ui_atlas_ptr
+        frame.ui_atlas_dirty = 1
+        state.atlas_uploaded = 1
+
+    var fb_w = Float32(max(frame.fb_width, UInt32(640)))
+    var fb_h = Float32(max(frame.fb_height, UInt32(360)))
+    if frame.fb_width != state.last_fb_width or frame.fb_height != state.last_fb_height:
+        state.last_fb_width = frame.fb_width
+        state.last_fb_height = frame.fb_height
+        state.layout_dirty = 1
+
+    if not ecs_is_alive(state.ecs, state.selected_entity_id):
+        state.selected_entity_id = state.ecs.root_entity_id
+
+    _update_held_keys_and_resize(state, frame)
+    state.now_s = frame.time_seconds
+    var console_before = _console_h(state)
+
+    var picked_live = resolve_picked_entity(state.ecs, caps.picked_entity_id)
+    if state.pending_pick_click != 0:
+        if picked_live != INVALID_ENTITY:
+            state.selected_entity_id = picked_live
+            state.hovered_entity_id = picked_live
+            state.pending_pick_click = 0
+            state.layout_dirty = 1
+        elif frame.pick_drain_frames == 0:
+            state.pending_pick_click = 0
+    elif picked_live != INVALID_ENTITY and picked_live != state.hovered_entity_id:
+        state.hovered_entity_id = picked_live
+        state.layout_dirty = 1
+
+    var layout = compute_dock_layout(fb_w, fb_h, state.ui_ctx.theme, state.left_w, state.right_w, state.bottom_h, _console_h(state))
+    var vp = layout.viewport
+    frame.vp_x = UInt32(max(Int(vp.x), 0))
+    frame.vp_y = UInt32(max(Int(vp.y), 0))
+    frame.vp_w = UInt32(max(Int(vp.w), 1))
+    frame.vp_h = UInt32(max(Int(vp.h), 1))
+
+    # True 0.0% idle gate fast-path: skip UI rebuild when completely idle and drain finished
+    var can_try_idle = (
+        state.ecs.sim_running == 0
+        and frame.input_count == 0
+        and state.layout_dirty == 0
+        and frame.pick_drain_frames == 0
+        and state.pending_pick_click == 0
+        and state.keys_held_mask == 0
+        and state.gizmo_drag_axis == GIZMO_AXIS_NONE
+        and state.vp_drag_mode == VP_DRAG_NONE
+        and not ecs_any_editor_dirty(state.ecs)
+        and frame.frame_index > 1
+    )
+    if can_try_idle:
+        rhi_step_and_sync(state.ecs, frame, vp.w, vp.h, dispatch_fn, has_dispatch)
+        frame.selected_entity_id = entity_index(state.selected_entity_id)
+        if state.show_light_guide_lobes != 0:
+            frame.frame_flags |= FRAME_FLAG_SHOW_GUIDES_OVERLAY
+        else:
+            frame.frame_flags &= ~FRAME_FLAG_SHOW_GUIDES_OVERLAY
+        if frame.dirty_packet_count == 0:
+            frame.request_idle_wait = 1
+            return frame.ui_primitive_count
+
+    var ui_cap = min(max_prims, Int(frame.ui_primitive_capacity)) if frame.ui_primitive_capacity > 0 else max_prims
+    var ev_opt = Optional[Pointer[UiInputEvent, ImmutAnyOrigin]](
+        Pointer[UiInputEvent, ImmutAnyOrigin](unsafe_from_address=Int(frame.input_events_ptr))
+    ) if (frame.input_events_ptr != 0 and frame.input_count > 0) else None
+    ui_begin_frame(
+        state.ui_ctx, fb_w, fb_h, frame.dpi_scale, out_prims, ui_cap,
+        ev_opt, Int(frame.input_count), frame.time_seconds, frame.key_modifiers,
+    )
+    if frame.input_count == 0 and frame.frame_index == 0:
+        state.ui_ctx.input.mouse_x = frame.mouse_x
+        state.ui_ctx.input.mouse_y = frame.mouse_y
+
+    # Recompute dock layout after DPI theme refresh
+    layout = compute_dock_layout(fb_w, fb_h, state.ui_ctx.theme, state.left_w, state.right_w, state.bottom_h, _console_h(state))
+    vp = layout.viewport
+    var theme_key = _theme_key(state)
+
+    # 1. Dock chrome & panels
+    draw_topbar(state, frame, layout.topbar, alloc_fn, free_fn)
+    draw_splitters_and_viewport_hole(state, layout, fb_w)
+    draw_scene_tree_panel(state, layout.left_panel, alloc_fn, free_fn)
+    draw_inspector_panel(state, frame, caps, layout.right_panel, alloc_fn, free_fn)
+    draw_console_panel(state, layout.console)
+
+    # 2. Shortcuts (suppressed when text input / float scrubber owns keyboard)
+    _process_shortcuts(state, frame, alloc_fn, free_fn)
+
+    # 3. Viewport camera + 3D Gizmo interaction & overlay + GPU pick drain
+    viewport_update_camera(state, vp, frame.dt_seconds)
+    var aspect = vp.w / max(vp.h, Float32(1.0))
+    state.last_cam = build_orbit_camera_gpu(
+        aspect, state.ecs.cam_yaw, state.ecs.cam_pitch, state.ecs.cam_dist,
+        state.ecs.cam_target_x, state.ecs.cam_target_y, state.ecs.cam_target_z,
+    )
+    gizmo_interact_and_draw(state, vp, alloc_fn, free_fn)
+
+    if (
+        not state.ui_ctx.input.hover_consumed
+        and state.gizmo_drag_axis == GIZMO_AXIS_NONE
+        and state.vp_drag_mode == VP_DRAG_NONE
+        and vp.contains(state.ui_ctx.input.mouse_x, state.ui_ctx.input.mouse_y)
+        and state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT)
+    ):
+        # Fix FRAMES_IN_FLIGHT=2 pick readback race: keep PAL awake for 2 frames to drain pick buffer
+        frame.pick_drain_frames = 2
+        state.pending_pick_click = 1
+        if picked_live != INVALID_ENTITY:
+            state.selected_entity_id = picked_live
+            state.hovered_entity_id = picked_live
+            state.pending_pick_click = 0
+        state.layout_dirty = 1
+
+    # 4. Step ECS simulation + sync dirty UploadRing packets & camera to GPU
+    frame.vp_x = UInt32(max(Int(vp.x), 0))
+    frame.vp_y = UInt32(max(Int(vp.y), 0))
+    frame.vp_w = UInt32(max(Int(vp.w), 1))
+    frame.vp_h = UInt32(max(Int(vp.h), 1))
+    rhi_step_and_sync(state.ecs, frame, vp.w, vp.h, dispatch_fn, has_dispatch)
+
+    # 5. Bottom Status/Profiler Bar (reflects live post-step dirty_packet_count & prim count)
+    draw_status_bar(state, frame, caps, layout.bottom_bar)
+
+    frame.selected_entity_id = entity_index(state.selected_entity_id)
+    frame.cursor_shape = state.ui_ctx.input.cursor_shape
+    if state.show_light_guide_lobes != 0:
+        frame.frame_flags |= FRAME_FLAG_SHOW_GUIDES_OVERLAY
+    else:
+        frame.frame_flags &= ~FRAME_FLAG_SHOW_GUIDES_OVERLAY
+
+    frame.request_idle_wait = 0
+    # Theme/console changes mid-frame repaint once more so every panel picks up the new palette/layout
+    state.layout_dirty = 1 if (_theme_key(state) != theme_key or _console_h(state) != console_before) else 0
+    ecs_clear_all_editor_dirty(state.ecs)
+    return ui_end_frame(state.ui_ctx)
+
+
+@always_inline
+def _console_h(state: EditorWorldState) -> Float32:
+    return state.console_h if state.console_open != 0 else Float32(0.0)
+
+
+@always_inline
+def _theme_key(state: EditorWorldState) -> UInt32:
+    return state.ui_ctx.theme.accent_id * 2 + (UInt32(1) if state.ui_ctx.theme.is_light else UInt32(0))

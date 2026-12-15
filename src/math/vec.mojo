@@ -1,0 +1,143 @@
+from std.math import sqrt, cos, sin, atan2
+
+# Cross-platform deterministic SIMD width (1 AVX2 reg / 2 NEON regs / 32 bytes)
+comptime TILE_WIDTH: Int = 8
+comptime TileF32 = SIMD[DType.float32, TILE_WIDTH]
+comptime PI: Float32 = 3.14159265358979323846
+comptime FOUR_PI: Float32 = 12.56637061435917295385
+comptime INV_FOUR_PI: Float32 = 0.07957747154594766788
+comptime HALF_PI: Float32 = 1.57079632679489661923
+comptime QUARTER_PI: Float32 = 0.78539816339744830962
+
+
+@fieldwise_init
+struct Vec2f(TrivialRegisterPassable):
+    var x: Float32
+    var y: Float32
+
+
+@fieldwise_init
+struct Vec3f(TrivialRegisterPassable):
+    var x: Float32
+    var y: Float32
+    var z: Float32
+
+    @always_inline
+    def dot(self, other: Self) -> Float32:
+        return self.x * other.x + self.y * other.y + self.z * other.z
+
+    @always_inline
+    def normalized(self) -> Self:
+        var len_sq = self.dot(self)
+        if len_sq <= 1e-20:
+            return Self(0.0, 0.0, 1.0)
+        var inv = 1.0 / sqrt(len_sq)
+        return Self(self.x * inv, self.y * inv, self.z * inv)
+
+
+@fieldwise_init
+struct FloatingOriginPos(TrivialRegisterPassable):
+    """1 km integer sector + local f32 offset for jitter-free planetary/room scale."""
+    var sector_x: Int64
+    var sector_y: Int64
+    var sector_z: Int64
+    var local: Vec3f
+
+    @always_inline
+    def relative_to_camera(self, cam_sx: Int64, cam_sy: Int64, cam_sz: Int64, cam_local: Vec3f) -> Vec3f:
+        var dx = Float32(self.sector_x - cam_sx) * 1000.0 + (self.local.x - cam_local.x)
+        var dy = Float32(self.sector_y - cam_sy) * 1000.0 + (self.local.y - cam_local.y)
+        var dz = Float32(self.sector_z - cam_sz) * 1000.0 + (self.local.z - cam_local.z)
+        return Vec3f(dx, dy, dz)
+
+
+@always_inline
+def clarberg_oct_encode(dir: Vec3f) -> Vec2f:
+    """
+    Clarberg (2008) Fast Equal-Area Mapping of the (Hemi)Sphere using SIMD.
+    Maps unit sphere S^2 -> [0, 1]^2 with constant Jacobian J == 4*pi everywhere.
+    """
+    var d = dir.normalized()
+    var ax = abs(d.x)
+    var ay = abs(d.y)
+    var az = abs(d.z)
+    var r = sqrt(max(Float32(0.0), Float32(1.0) - az))
+    var phi = atan2(min(ax, ay), max(max(ax, ay), Float32(1e-20)))
+    var v = r * phi * (Float32(2.0) / PI)
+    var u = r - v
+
+    if d.z < 0.0:
+        var tmp = u
+        u = Float32(1.0) - v
+        v = Float32(1.0) - tmp
+
+    if ax < ay:
+        var swap = u
+        u = v
+        v = swap
+
+    var su = u if d.x >= 0.0 else -u
+    var sv = v if d.y >= 0.0 else -v
+    return Vec2f(
+        min(max(su * 0.5 + 0.5, Float32(0.0)), Float32(1.0)),
+        min(max(sv * 0.5 + 0.5, Float32(0.0)), Float32(1.0)),
+    )
+
+
+@always_inline
+def clarberg_oct_decode(uv: Vec2f) -> Vec3f:
+    """
+    Inverse Clarberg (2008) Equal-Area Mapping [0, 1]^2 -> S^2 (J == 4*pi).
+    """
+    var su = uv.x * 2.0 - 1.0
+    var sv = uv.y * 2.0 - 1.0
+    var u = abs(su)
+    var v = abs(sv)
+    var signed_dist = Float32(1.0) - (u + v)
+    var d = abs(signed_dist)
+    var r = Float32(1.0) - d
+
+    var phi: Float32 = 0.0
+    if r > 1e-12:
+        phi = ((v - u) / r + 1.0) * QUARTER_PI
+
+    var z_mag = Float32(1.0) - r * r
+    var z = z_mag if signed_dist >= 0.0 else -z_mag
+    var sin_theta = r * sqrt(max(Float32(0.0), Float32(2.0) - r * r))
+    var x = cos(phi) * sin_theta
+    var y = sin(phi) * sin_theta
+    if su < 0.0:
+        x = -x
+    if sv < 0.0:
+        y = -y
+    return Vec3f(x, y, z).normalized()
+
+
+@always_inline
+def pack_rgb9e5(r_in: Float32, g_in: Float32, b_in: Float32) -> UInt32:
+    """Packs non-negative linear HDR RGB into shared-exponent 32-bit RGB9E5."""
+    comptime MAX_RGB9E5: Float32 = 65408.0
+    var r = min(max(r_in, Float32(0.0)), MAX_RGB9E5)
+    var g = min(max(g_in, Float32(0.0)), MAX_RGB9E5)
+    var b = min(max(b_in, Float32(0.0)), MAX_RGB9E5)
+    var max_c = max(r, max(g, b))
+    if max_c < 1.52587890625e-5:
+        return 0
+
+    var exp_shared: Int = 0
+    var denom: Float32 = 1.0
+    if max_c >= 1.0:
+        while denom <= max_c and exp_shared < 16:
+            denom *= 2.0
+            exp_shared += 1
+    else:
+        while max_c < denom * 0.5 and exp_shared > -15:
+            denom *= 0.5
+            exp_shared -= 1
+
+    var scale = Float32(512.0) / denom
+    var rm = UInt32(min(Int(r * scale + 0.5), 511))
+    var gm = UInt32(min(Int(g * scale + 0.5), 511))
+    var bm = UInt32(min(Int(b * scale + 0.5), 511))
+    var eb = UInt32(exp_shared + 15)
+    return rm | (gm << 9) | (bm << 18) | (eb << 27)

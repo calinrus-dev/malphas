@@ -1,0 +1,23 @@
+# Agent Guidelines (`AGENTS.md`)
+
+Rules for AI coding agents and automated contributors working in `malphas-engine`:
+
+1. **Maintainer Mindset (Zero Bloat):**
+   - Touch only the lines strictly required for the requested change. Review `git diff --stat` and `git diff` before finishing and prune anything non-essential.
+   - Do not add manifesto prose, speculative abstractions, unused config knobs, or defensive guards for impossible states.
+   - Keep code, identifiers, comments, and documentation in concise technical English. Follow [`docs/NAMING_GUIDE.md`](docs/NAMING_GUIDE.md): canonical names (`Sirius` GI, `Planar ECS`, `Malphas Workbench`), library prefixes (`ecs_`, `ui_`, `sirius_`, `rhi_`, `vfs_`), no opaque abbreviations (`Mgr`, `Util`, `Helper`).
+   - **No versioning in names or prose:** never add internal version labels (`<Subsystem> vN`), versioned file or identifier suffixes (`*_vN`, `*_new`, `*_old`), or devlog milestone labels. Replace code in place instead of adding a versioned sibling. `scripts/check_hygiene.py` rejects these.
+
+2. **Hard Architectural Invariants (Never Violate):**
+   - **Standalone Library Isolation:** Keep `src/math/` (0 deps), `src/vfs/` (0 deps), `src/ui/` (0 deps), `src/sirius/` (`math` only), and `src/ecs/` (`math` only) physically isolated from `abi`, `pal`, `rhi`, `editor`, and sibling subsystems. Every standalone crate must compile and pass `python3 scripts/check_standalone_crates.py` with only its allowed `-I` package(s).
+   - **C ABI (`pal/` <-> `src/`):** Every `@export(..., ABI="C")` function and `MalphasHostTable` / `MalphasHostIoTable` callback must take $\le 4$ integer/pointer scalar arguments and return `Int32` or `None`/`void`. Never pass structs or floats by value across FFI. Never use `long`, `bool`, raw `enum`, or bitfields in `pal/*.h`. Preserve `MalphasHostTable` (`64 B`), `MalphasHostIoTable` (`32 B`), and `MalphasFrameState` (`192 B`, `alignas(64)`).
+   - **Languages:** `src/` is Mojo 1.2.0+ with current idioms (`comptime`, `mut`/`out`/`read`/`deinit`); `pal/` is C11. **Zero Python** in `src/` or `pal/`.
+   - **Freestanding Core:** Never call Python interop, OS `stdlib` I/O, or Mojo's coroutine `parallelize` inside `src/`. Route memory, threads, file I/O, and Vulkan calls through PAL function pointers (`MalphasHostTable` / `MalphasHostIoTable`).
+   - **Editor Isolation:** `src/editor/` and `src/entry_editor.mojo` must never be imported by runtime modules or `src/entry_player.mojo` (`0` editor bytes in standalone player builds).
+   - **Planar ECS:** Preserve 64-byte column alignment, deterministic `W = 8` SIMD tile width, True Per-Field SoA (`STORAGE_TABLE_PLANAR_SOA`) layout parity with `GpuPlanarLayoutDesc`, compile-time `AccessSpec` disjointness checks, `depth_level`-partitioned `HierarchyNode` (never `(ChildOf, entity)` archetype splitting), unfragmented `(IsA, Prefab)` inheritance, packed 32B `Aabb32` `SpatialGrid`, and 4-channel dirty masks (`ch0_xform`..`ch3_editor`).
+   - **Sirius GI:** Preserve the 32-byte `LightGuideCell` layout (`128 B` 4-slot `LightGuideBucket128`), lossless invertible 64-bit spatial key (`bit 0 = 1`, true `floor()`), 2-choice `fmix64` bucket hashing, Clarberg equal-area $4\pi$ mapping, `bin >= 1` floor, exact integer row sums, fused `radiance_rgb9e5`, detached `rr_throughput`, and zero-cost `SPEC_SIRIUS_GUIDING = 0` parity.
+
+3. **Testing Budget & Blind QA Separation:**
+   - Write compact, table-driven, output-oriented tests (`<= 1.5x` production diff lines where practical).
+   - Run `python3 scripts/check_hygiene.py`, `python3 scripts/verify_abi.py --compile-pal`, `python3 scripts/check_standalone_crates.py`, and `pixi run test` before declaring completion.
+   - If delegating review to a QA subagent, restrict QA strictly to reproducible bugs, UB, ABI mismatches, standalone isolation regressions, or radiometric bias violations (`>= 0.001%` stratified / `>= 0.01%` R2 furnace bias), followed by a final diff prune.

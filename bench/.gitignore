@@ -1,0 +1,18 @@
+# Cached external sources (Flecs amalgamation fetched by run_all.py)
+.cache/
+
+# Compiled binaries, object files, and shared libraries
+build/
+target/
+bevy/target/
+bevy/Cargo.lock
+*.bin
+*.so
+*.dylib
+*.dll
+*.o
+*.a
+
+# Python bytecode
+__pycache__/
+*.pyc

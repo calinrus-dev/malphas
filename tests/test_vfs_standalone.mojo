@@ -1,0 +1,502 @@
+from std.ffi import external_call
+from std.testing import assert_almost_equal, assert_equal, assert_true, TestSuite
+from vfs.vfs import (
+    VFS_OK, VFS_ERR_NULL, VFS_ERR_MAGIC, VFS_ERR_VERSION, VFS_ERR_TRUNCATED,
+    VFS_ERR_OVERFLOW, VFS_ERR_CAPACITY, VFS_ERR_NOT_FOUND, VFS_ERR_CORRUPT,
+    VFS_ERR_DUPLICATE, VFS_ERR_STALE,
+    MPAK_MAGIC, MPAK_HEADER_BYTES, MPAK_ENTRY_FLAG_RAW,
+    MpakTocEntry, MpakSlice, MpakReader, MpakWriter,
+    vfs_fnv1a_64, mpak_write_begin, mpak_write_abort, mpak_write_add_entry,
+    mpak_write_add_entry_path, mpak_write_finish, mpak_open, mpak_find,
+    mpak_read_slice, mpak_entry_at, mpak_load_via_io, mpak_unload_io,
+    ASSET_KIND_MESH, ASSET_KIND_TEXTURE, ASSET_KIND_SHADER, ASSET_FLAG_RELOADED,
+    INVALID_ASSET_HANDLE, AssetHandle, AssetSlot, AssetRegistry,
+    asset_reg_init, asset_reg_destroy, asset_is_valid, asset_find_by_hash,
+    asset_register, asset_acquire, asset_release, asset_get_slot,
+    asset_set_payload, asset_mark_reloaded, asset_needs_reload,
+    asset_clear_reloaded_flag,
+    MSCENE_MAGIC, MSCENE_SIRIUS_GUIDING, MSCENE_ENV_SKY_ENABLED,
+    MsceneCamera, MsceneSchemaEntry, MsceneView,
+    mscene_required_size, mscene_save, mscene_load, mscene_read_schema,
+    mscene_save_io, mscene_load_io, verify_vfs_layouts,
+)
+from vfs.archive import vfs_wr_u32_le, vfs_wr_u64_le, vfs_fnv1a_64_bytes
+
+
+# --- Exact PAL allocation/free leak tracker + in-memory mock IO ---
+def _env_key() -> List[UInt8]:
+    var k = List[UInt8](capacity=20)
+    # "MALPHAS_VFS_TRACK\0"
+    var s = String("MALPHAS_VFS_TRACK")
+    var b = s.as_bytes()
+    for i in range(len(b)):
+        k.append(b[i])
+    k.append(0)
+    return k^
+
+
+def _tracker_addr() -> Int:
+    var key = _env_key()
+    var kp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(key.unsafe_ptr()))
+    var val_addr = external_call["getenv", Int](kp)
+    _ = key[0]
+    if val_addr == 0:
+        return 0
+    var val = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=val_addr)
+    var addr: UInt64 = 0
+    var i = 0
+    while True:
+        var ch = val[unsafe_offset=i]
+        if ch == 0:
+            break
+        addr = addr * 10 + UInt64(ch - 48)
+        i += 1
+    return Int(addr)
+
+
+def _tracker_begin() -> Pointer[UInt64, MutUntrackedOrigin]:
+    # [0]=alloc_cnt, [1]=free_cnt, [2]=alloc_bytes, [3]=free_bytes, [4]=io_buf_ptr, [5]=io_buf_cap, [6]=io_written
+    var blk_addr = external_call["aligned_alloc", Int](UInt64(64), UInt64(64))
+    var blk = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=blk_addr)
+    for i in range(8):
+        blk[unsafe_offset=i] = 0
+    var addr = UInt64(Int(blk))
+    var buf = List[UInt8](capacity=32)
+    var rev = List[UInt8](capacity=32)
+    for _ in range(32):
+        buf.append(0)
+        rev.append(0)
+    var n = 0
+    var tmp = addr
+    while tmp > 0:
+        rev[n] = UInt8(48 + (tmp % 10))
+        tmp //= 10
+        n += 1
+    for i in range(n):
+        buf[i] = rev[n - 1 - i]
+    buf[n] = 0
+    var key = _env_key()
+    var kp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(key.unsafe_ptr()))
+    var vp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
+    _ = external_call["setenv", Int32](kp, vp, Int32(1))
+    _ = key[0]
+    _ = buf[0]
+    return blk
+
+
+def _tracker_end(blk: Pointer[UInt64, MutUntrackedOrigin]):
+    var key = _env_key()
+    var kp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(key.unsafe_ptr()))
+    _ = external_call["unsetenv", Int32](kp)
+    _ = key[0]
+    external_call["free", NoneType](OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(blk)))
+
+
+def _mock_alloc(size_bytes: UInt64, align_bytes: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
+    var align = UInt64(align_bytes) if align_bytes >= 64 else UInt64(64)
+    var rounded = ((size_bytes + align - 1) // align) * align
+    var p = external_call["aligned_alloc", Int](align, rounded)
+    if p == 0:
+        return None
+    var tr = _tracker_addr()
+    if tr != 0:
+        var blk = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=tr)
+        blk[unsafe_offset=0] += 1
+        blk[unsafe_offset=2] += size_bytes
+    return OpaquePointer[MutUntrackedOrigin](unsafe_from_address=p)
+
+
+def _mock_free(ptr: OpaquePointer[MutUntrackedOrigin], size_bytes: UInt64) abi("C"):
+    var tr = _tracker_addr()
+    if tr != 0:
+        var blk = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=tr)
+        blk[unsafe_offset=1] += 1
+        blk[unsafe_offset=3] += size_bytes
+    external_call["free", NoneType](ptr)
+
+
+def _mock_write(
+    path: Pointer[UInt8, ImmutAnyOrigin], data: OpaquePointer[ImmutAnyOrigin],
+    size_bytes: UInt64, flags: UInt32,
+) abi("C") -> Int32:
+    var tr = _tracker_addr()
+    if tr == 0:
+        return -1
+    var blk = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=tr)
+    var dst_addr = blk[unsafe_offset=4]
+    var cap = blk[unsafe_offset=5]
+    if dst_addr == 0 or size_bytes > cap:
+        return -2
+    var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(dst_addr))
+    var src = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(data))
+    for i in range(Int(size_bytes)):
+        dst[unsafe_offset=i] = src[unsafe_offset=i]
+    blk[unsafe_offset=6] = size_bytes
+    return 0
+
+
+def _mock_read(
+    path: Pointer[UInt8, ImmutAnyOrigin], out_buf: OpaquePointer[MutUntrackedOrigin],
+    max_bytes: UInt64, out_size: Pointer[UInt64, MutUntrackedOrigin],
+) abi("C") -> Int32:
+    var tr = _tracker_addr()
+    if tr == 0:
+        return -1
+    var blk = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=tr)
+    var src_addr = blk[unsafe_offset=4]
+    var sz = blk[unsafe_offset=6]
+    if src_addr == 0 or sz > max_bytes:
+        return -2
+    var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(out_buf))
+    var src = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(src_addr))
+    for i in range(Int(sz)):
+        dst[unsafe_offset=i] = src[unsafe_offset=i]
+    out_size[] = sz
+    return 0
+
+
+def test_mpak_build_lookup_and_io() raises:
+    verify_vfs_layouts()
+    var blk = _tracker_begin()
+    var buf = List[UInt8](capacity=65536)
+    for _ in range(65536):
+        buf.append(0)
+    var out_ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
+
+    var w = MpakWriter.empty()
+    assert_equal(mpak_write_begin(w, out_ptr, 65536, 128, _mock_alloc), VFS_OK)
+
+    # Insert 96 entries in reverse/scrambled hash order to exercise TOC heapsort + binary search
+    var payload = List[UInt8](capacity=64)
+    for i in range(64):
+        payload.append(UInt8(i))
+    for idx in range(96):
+        var name = String("assets/mesh_") + String(95 - idx) + String(".bin")
+        var n_bytes = (idx % 37) + 1
+        for k in range(n_bytes):
+            payload[k] = UInt8((idx * 17 + k * 7) & 0xFF)
+        var p_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(payload.unsafe_ptr()))
+        assert_equal(mpak_write_add_entry_path(w, name, UInt32(ASSET_KIND_MESH), MPAK_ENTRY_FLAG_RAW, p_im, UInt64(n_bytes)), VFS_OK)
+
+    var total_bytes: UInt64 = 0
+    assert_equal(mpak_write_finish(w, _mock_free, total_bytes), VFS_OK)
+    assert_true(total_bytes > MPAK_HEADER_BYTES)
+
+    var im_buf = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
+    var reader = MpakReader.empty()
+    assert_equal(mpak_open(im_buf, total_bytes, reader), VFS_OK)
+    assert_equal(reader.entry_count, UInt32(96))
+
+    for idx in range(96):
+        var name = String("assets/mesh_") + String(95 - idx) + String(".bin")
+        var sl = MpakSlice.empty()
+        assert_equal(mpak_read_slice(reader, name, sl), VFS_OK)
+        var expected_len = (idx % 37) + 1
+        assert_equal(sl.size, UInt64(expected_len))
+        assert_equal(sl.kind, UInt32(ASSET_KIND_MESH))
+        var sp = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(sl.data_ptr))
+        for k in range(expected_len):
+            assert_equal(sp[unsafe_offset=k], UInt8((idx * 17 + k * 7) & 0xFF))
+
+    var missing = MpakTocEntry.empty()
+    assert_equal(mpak_find(reader, String("assets/does_not_exist.bin"), missing), VFS_ERR_NOT_FOUND)
+
+    # Test duplicate path rejection + 0 leaks
+    var w2 = MpakWriter.empty()
+    assert_equal(mpak_write_begin(w2, out_ptr, 65536, 8, _mock_alloc), VFS_OK)
+    var p_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(payload.unsafe_ptr()))
+    assert_equal(mpak_write_add_entry_path(w2, String("dup.bin"), 1, 0, p_im, 4), VFS_OK)
+    assert_equal(mpak_write_add_entry_path(w2, String("dup.bin"), 1, 0, p_im, 4), VFS_OK)
+    var dup_bytes: UInt64 = 0
+    assert_equal(mpak_write_finish(w2, _mock_free, dup_bytes), VFS_ERR_DUPLICATE)
+
+    # Test empty archive (0 entries) + 0-byte entry with None pointer
+    var w0 = MpakWriter.empty()
+    assert_equal(mpak_write_begin(w0, out_ptr, 65536, 4, _mock_alloc), VFS_OK)
+    assert_equal(mpak_write_add_entry_path(w0, String("empty.tag"), 8, 0, None, 0), VFS_OK)
+    var empty_sz: UInt64 = 0
+    assert_equal(mpak_write_finish(w0, _mock_free, empty_sz), VFS_OK)
+    var er = MpakReader.empty()
+    assert_equal(mpak_open(im_buf, empty_sz, er), VFS_OK)
+    assert_equal(er.entry_count, UInt32(1))
+    var esl = MpakSlice.empty()
+    assert_equal(mpak_read_slice(er, String("empty.tag"), esl), VFS_OK)
+    assert_equal(esl.size, UInt64(0))
+
+    # Test mpak_load_via_io / mpak_unload_io
+    var w3 = MpakWriter.empty()
+    assert_equal(mpak_write_begin(w3, out_ptr, 65536, 4, _mock_alloc), VFS_OK)
+    assert_equal(mpak_write_add_entry_path(w3, String("hello.txt"), 8, 0, p_im, 12), VFS_OK)
+    var io_sz: UInt64 = 0
+    assert_equal(mpak_write_finish(w3, _mock_free, io_sz), VFS_OK)
+    blk[unsafe_offset=4] = UInt64(Int(buf.unsafe_ptr()))
+    blk[unsafe_offset=5] = 65536
+    blk[unsafe_offset=6] = io_sz
+    var cpath = String("test.mpak\0")
+    var cpath_p = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(cpath.as_bytes().unsafe_ptr()))
+    var io_r = MpakReader.empty()
+    var alloc_p: UInt64 = 0
+    var alloc_b: UInt64 = 0
+    assert_equal(mpak_load_via_io(_mock_read, _mock_alloc, _mock_free, cpath_p, 8192, io_r, alloc_p, alloc_b), VFS_OK)
+    assert_equal(io_r.entry_count, UInt32(1))
+    mpak_unload_io(_mock_free, alloc_p, alloc_b)
+
+    assert_equal(blk[unsafe_offset=0], blk[unsafe_offset=1])
+    assert_equal(blk[unsafe_offset=2], blk[unsafe_offset=3])
+    _ = buf[0]
+    _ = payload[0]
+    _ = cpath
+    _tracker_end(blk)
+
+
+def test_mpak_corrupt_and_fuzz_rejection() raises:
+    var blk = _tracker_begin()
+    var buf = List[UInt8](capacity=4096)
+    for _ in range(4096):
+        buf.append(0)
+    var out_ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
+    var im_ptr = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
+
+    var w = MpakWriter.empty()
+    assert_equal(mpak_write_begin(w, out_ptr, 4096, 8, _mock_alloc), VFS_OK)
+    var data = List[UInt8](capacity=16)
+    for i in range(16):
+        data.append(UInt8(65 + i))
+    var dp = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(data.unsafe_ptr()))
+    assert_equal(mpak_write_add_entry_path(w, String("a.dat"), 1, 0, dp, 16), VFS_OK)
+    assert_equal(mpak_write_add_entry_path(w, String("b.dat"), 1, 0, dp, 16), VFS_OK)
+    var sz: UInt64 = 0
+    assert_equal(mpak_write_finish(w, _mock_free, sz), VFS_OK)
+
+    var r = MpakReader.empty()
+    # 1. Truncated header & truncated payload
+    assert_equal(mpak_open(im_ptr, 32, r), VFS_ERR_TRUNCATED)
+    assert_equal(mpak_open(im_ptr, sz - 1, r), VFS_ERR_TRUNCATED)
+
+    # 2. Bad magic
+    var copy = buf.copy()
+    copy[0] ^= 0xFF
+    var cp_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
+    assert_equal(mpak_open(cp_im, sz, r), VFS_ERR_MAGIC)
+
+    # 3. Bad version
+    copy = buf.copy()
+    copy[8] = 99
+    cp_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
+    assert_equal(mpak_open(cp_im, sz, r), VFS_ERR_VERSION)
+
+    # 4. Flipped bit in TOC -> checksum rejection
+    copy = buf.copy()
+    copy[Int(sz) - 10] ^= 0x01
+    cp_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
+    assert_equal(mpak_open(cp_im, sz, r), VFS_ERR_CORRUPT)
+
+    # 5. Forged checksum with overflowing entry data_size (UInt64.MAX)
+    copy = buf.copy()
+    var cp_mut = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
+    cp_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
+    var valid_r = MpakReader.empty()
+    assert_equal(mpak_open(im_ptr, sz, valid_r), VFS_OK)
+    vfs_wr_u64_le(cp_mut, Int(valid_r.toc_offset) + 16, UInt64(0xFFFFFFFFFFFFFFF0))
+    var toc_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()) + Int(valid_r.toc_offset))
+    vfs_wr_u64_le(cp_mut, 48, vfs_fnv1a_64_bytes(toc_im, Int(valid_r.entry_count) * 32))
+    assert_equal(mpak_open(cp_im, sz, r), VFS_ERR_TRUNCATED)
+
+    # 6. Forged checksum with unsorted TOC hashes
+    copy = buf.copy()
+    cp_mut = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
+    cp_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
+    vfs_wr_u64_le(cp_mut, Int(valid_r.toc_offset), UInt64(999999))
+    vfs_wr_u64_le(cp_mut, Int(valid_r.toc_offset) + 32, UInt64(100))
+    toc_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()) + Int(valid_r.toc_offset))
+    vfs_wr_u64_le(cp_mut, 48, vfs_fnv1a_64_bytes(toc_im, Int(valid_r.entry_count) * 32))
+    assert_equal(mpak_open(cp_im, sz, r), VFS_ERR_CORRUPT)
+
+    # 7. Overflow entry_count
+    copy = buf.copy()
+    cp_mut = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
+    cp_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
+    vfs_wr_u32_le(cp_mut, 16, UInt32(0x7FFFFFFF))
+    assert_equal(mpak_open(cp_im, sz, r), VFS_ERR_OVERFLOW)
+
+    assert_equal(blk[unsafe_offset=0], blk[unsafe_offset=1])
+    assert_equal(blk[unsafe_offset=2], blk[unsafe_offset=3])
+    _ = buf[0]
+    _ = copy[0]
+    _ = data[0]
+    _tracker_end(blk)
+
+
+def test_asset_registry_generational_refcount_reload() raises:
+    var blk = _tracker_begin()
+    var reg = AssetRegistry.empty()
+    assert_equal(asset_reg_init(reg, _mock_alloc, 64), VFS_OK)
+
+    var h_hash = vfs_fnv1a_64(String("textures/albedo.ktx2"))
+    var h1 = asset_register(reg, h_hash, ASSET_KIND_TEXTURE, 0x1000, 4096, 100)
+    assert_true(h1.is_valid())
+    assert_true(asset_is_valid(reg, h1))
+    assert_true(AssetHandle.from_u64(h1.to_u64()).equals(h1))
+
+    # Deduplication bumps refcount; kind mismatch rejected
+    var h1_dup = asset_register(reg, h_hash, ASSET_KIND_TEXTURE, 0x1000, 4096, 100)
+    assert_true(h1_dup.equals(h1))
+    assert_true(not asset_register(reg, h_hash, ASSET_KIND_MESH, 0x1000, 4096, 100).is_valid())
+    assert_equal(asset_acquire(reg, h1), 3)
+
+    # Reload tracking & mtime detection
+    assert_true(not asset_needs_reload(reg, h1, 100))
+    assert_true(asset_needs_reload(reg, h1, 250))
+    assert_equal(asset_mark_reloaded(reg, h1, 0x2000, 8192, 250), 2)
+    var slot = AssetSlot.empty()
+    assert_equal(asset_get_slot(reg, h1, slot), VFS_OK)
+    assert_equal(slot.data_ptr, UInt64(0x2000))
+    assert_equal(slot.reload_version, UInt32(2))
+    assert_true((slot.flags & ASSET_FLAG_RELOADED) != 0)
+    assert_equal(asset_clear_reloaded_flag(reg, h1), VFS_OK)
+
+    # Release down to 0 -> eviction & ABA stale rejection
+    var evicted: UInt64 = 0
+    assert_equal(asset_release(reg, h1, evicted), 2)
+    assert_equal(evicted, UInt64(0))
+    assert_equal(asset_release(reg, h1, evicted), 1)
+    assert_equal(asset_release(reg, h1, evicted), 0)
+    assert_equal(evicted, UInt64(0x2000))
+    assert_true(not asset_is_valid(reg, h1))
+    assert_equal(asset_acquire(reg, h1), VFS_ERR_STALE)
+    assert_equal(asset_mark_reloaded(reg, h1, 0x3000, 128, 300), VFS_ERR_STALE)
+
+    # Reuse slot -> generation bumped -> old handle stays stale!
+    var h2 = asset_register(reg, h_hash, ASSET_KIND_TEXTURE, 0x4000, 512, 400)
+    assert_equal(h2.index, h1.index)
+    assert_true(h2.generation != h1.generation)
+    assert_true(not asset_is_valid(reg, h1))
+    assert_true(asset_is_valid(reg, h2))
+    assert_true(asset_find_by_hash(reg, h_hash).equals(h2))
+    assert_equal(asset_release(reg, h2, evicted), 0)
+
+    # Churn 600 register/release cycles (triggers tombstone reuse + rehash)
+    for c in range(600):
+        var ph = vfs_fnv1a_64(String("churn_") + String(c))
+        var hc = asset_register(reg, ph, ASSET_KIND_SHADER, UInt64(0x5000 + c), 64, UInt64(c))
+        assert_true(hc.is_valid())
+        assert_equal(asset_release(reg, hc, evicted), 0)
+        assert_equal(evicted, UInt64(0x5000 + c))
+    assert_equal(reg.live_count, UInt32(0))
+
+    asset_reg_destroy(reg, _mock_free)
+    assert_equal(blk[unsafe_offset=0], blk[unsafe_offset=1])
+    assert_equal(blk[unsafe_offset=2], blk[unsafe_offset=3])
+    _tracker_end(blk)
+
+
+def test_mscene_roundtrip_io_and_fuzz() raises:
+    var blk = _tracker_begin()
+    var cam = MsceneCamera(1.5, 2.75, -4.25, 0.0, 0.72, 0.25, 0.4, -0.25, 6.2, 55.0)
+    var schemas = List[MsceneSchemaEntry](capacity=4)
+    schemas.append(MsceneSchemaEntry.from_name(0, 16, 1, 0xAAA1, String("Transform")))
+    schemas.append(MsceneSchemaEntry.from_name(1, 12, 1, 0xBBB2, String("Velocity")))
+    schemas.append(MsceneSchemaEntry.from_name(64, 32, 2, 0xCCC3, String("LightProbe")))
+
+    var payload = List[UInt8](capacity=512)
+    for i in range(512):
+        payload.append(UInt8((i * 29 + 13) & 0xFF))
+
+    var need = mscene_required_size(3, 512)
+    var out = List[UInt8](capacity=Int(need) + 64)
+    for _ in range(Int(need) + 64):
+        out.append(0)
+    var sp = Pointer[MsceneSchemaEntry, ImmutAnyOrigin](unsafe_from_address=Int(schemas.unsafe_ptr()))
+    var pp = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(payload.unsafe_ptr()))
+    var op = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(out.unsafe_ptr()))
+    var written: UInt64 = 0
+    assert_equal(
+        mscene_save(cam, MSCENE_SIRIUS_GUIDING, MSCENE_ENV_SKY_ENABLED, sp, 3, pp, 512, op, need + 64, written),
+        VFS_OK,
+    )
+    assert_equal(written, need)
+
+    var im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(out.unsafe_ptr()))
+    var view = MsceneView.empty()
+    assert_equal(mscene_load(im, written, view), VFS_OK)
+    assert_equal(view.header.magic, MSCENE_MAGIC)
+    assert_equal(view.header.sirius_flags, MSCENE_SIRIUS_GUIDING)
+    assert_equal(view.header.env_flags, MSCENE_ENV_SKY_ENABLED)
+    assert_equal(view.header.schema_count, UInt32(3))
+    assert_almost_equal(view.header.camera.eye_x, Float32(1.5), atol=1e-6)
+    assert_almost_equal(view.header.camera.target_y, Float32(0.72), atol=1e-6)
+    assert_almost_equal(view.header.camera.fov_deg, Float32(55.0), atol=1e-6)
+
+    var se = MsceneSchemaEntry.empty()
+    assert_equal(mscene_read_schema(view, 0, se), VFS_OK)
+    assert_true(se.name_equals(String("Transform")))
+    assert_equal(se.schema_hash, UInt64(0xAAA1))
+    assert_equal(mscene_read_schema(view, 2, se), VFS_OK)
+    assert_true(se.name_equals(String("LightProbe")))
+    assert_equal(se.comp_id, UInt16(64))
+
+    var loaded_p = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(view.payload_ptr))
+    for i in range(512):
+        assert_equal(loaded_p[unsafe_offset=i], payload[i])
+
+    # Fuzz rejections
+    var bad = MsceneView.empty()
+    assert_equal(mscene_load(im, 48, bad), VFS_ERR_TRUNCATED)
+    assert_equal(mscene_load(im, written - 1, bad), VFS_ERR_TRUNCATED)
+
+    var mut_copy = out.copy()
+    mut_copy[0] ^= 0x10
+    assert_equal(mscene_load(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(mut_copy.unsafe_ptr())), written, bad), VFS_ERR_MAGIC)
+
+    mut_copy = out.copy()
+    mut_copy[Int(written) - 5] ^= 0x80
+    assert_equal(mscene_load(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(mut_copy.unsafe_ptr())), written, bad), VFS_ERR_CORRUPT)
+
+    mut_copy = out.copy()
+    var mc_p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(mut_copy.unsafe_ptr()))
+    vfs_wr_u32_le(mc_p, 16, UInt32(0x7FC00000))  # NaN eye_x
+    assert_equal(mscene_load(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(mut_copy.unsafe_ptr())), written, bad), VFS_ERR_CORRUPT)
+
+    mut_copy = out.copy()
+    mc_p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(mut_copy.unsafe_ptr()))
+    vfs_wr_u64_le(mc_p, 80, UInt64(0xFFFFFFFFFFFFFFF0))  # payload_size overflow
+    assert_equal(mscene_load(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(mut_copy.unsafe_ptr())), written, bad), VFS_ERR_TRUNCATED)
+
+    # Empty scene (0 schemas, 0 payload, None pointers)
+    var empty_written: UInt64 = 0
+    assert_equal(mscene_save(cam, 0, 0, None, 0, None, 0, op, need + 64, empty_written), VFS_OK)
+    var empty_view = MsceneView.empty()
+    assert_equal(mscene_load(im, empty_written, empty_view), VFS_OK)
+    assert_equal(empty_view.header.schema_count, UInt32(0))
+    assert_equal(empty_view.payload_size, UInt64(0))
+
+    # IO callback roundtrip (0 leaks)
+    var io_store = List[UInt8](capacity=8192)
+    for _ in range(8192):
+        io_store.append(0)
+    blk[unsafe_offset=4] = UInt64(Int(io_store.unsafe_ptr()))
+    blk[unsafe_offset=5] = 8192
+    blk[unsafe_offset=6] = 0
+    var cpath = String("demo.mscene\0")
+    var cpath_p = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(cpath.as_bytes().unsafe_ptr()))
+    assert_equal(mscene_save_io(_mock_write, _mock_alloc, _mock_free, cpath_p, cam, 1, 1, sp, 3, pp, 512), VFS_OK)
+    var io_view = MsceneView.empty()
+    var io_ap: UInt64 = 0
+    var io_ab: UInt64 = 0
+    assert_equal(mscene_load_io(_mock_read, _mock_alloc, _mock_free, cpath_p, 8192, io_view, io_ap, io_ab), VFS_OK)
+    assert_equal(io_view.payload_size, UInt64(512))
+    mpak_unload_io(_mock_free, io_ap, io_ab)
+
+    assert_equal(blk[unsafe_offset=0], blk[unsafe_offset=1])
+    assert_equal(blk[unsafe_offset=2], blk[unsafe_offset=3])
+    _ = schemas[0]
+    _ = payload[0]
+    _ = out[0]
+    _ = mut_copy[0]
+    _ = io_store[0]
+    _ = cpath
+    _tracker_end(blk)
+
+
+def main() raises:
+    TestSuite.discover_tests[__functions_in_module()]().run()

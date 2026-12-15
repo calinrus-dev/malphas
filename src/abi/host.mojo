@@ -1,0 +1,175 @@
+from std.sys import size_of
+
+comptime MALPHAS_ABI_VERSION: UInt32 = 1
+comptime PLATFORM_WIN64: UInt32 = 1
+comptime PLATFORM_LINUX: UInt32 = 2
+comptime PLATFORM_MACOS: UInt32 = 3
+comptime PLATFORM_ANDROID: UInt32 = 4
+
+comptime EVENT_NONE: UInt32 = 0
+comptime EVENT_POINTER_MOV: UInt32 = 1
+comptime EVENT_POINTER_BTN: UInt32 = 2
+comptime EVENT_KEY: UInt32 = 3
+comptime EVENT_RESIZE: UInt32 = 4
+comptime EVENT_TEXT_CHAR: UInt32 = 5
+comptime EVENT_POINTER_SCROLL: UInt32 = 6
+comptime EVENT_KEY_UP: UInt32 = 7
+
+comptime KEY_NONE: UInt32 = 0
+comptime KEY_ESC: UInt32 = 1
+comptime KEY_ENTER: UInt32 = 2
+comptime KEY_BACKSPACE: UInt32 = 3
+comptime KEY_DELETE: UInt32 = 4
+comptime KEY_TAB: UInt32 = 5
+comptime KEY_SPACE: UInt32 = 6
+comptime KEY_LEFT: UInt32 = 7
+comptime KEY_RIGHT: UInt32 = 8
+comptime KEY_UP: UInt32 = 9
+comptime KEY_DOWN: UInt32 = 10
+comptime KEY_HOME: UInt32 = 11
+comptime KEY_END: UInt32 = 12
+
+comptime MOD_SHIFT: UInt32 = 1
+comptime MOD_CTRL: UInt32 = 2
+comptime MOD_ALT: UInt32 = 4
+
+comptime MOUSE_LEFT: UInt32 = 1
+comptime MOUSE_MIDDLE: UInt32 = 2
+comptime MOUSE_RIGHT: UInt32 = 3
+comptime MOUSE_RELEASE_BIT: UInt32 = 0x100
+
+comptime CURSOR_DEFAULT: UInt32 = 0
+comptime CURSOR_POINTER: UInt32 = 1
+comptime CURSOR_TEXT: UInt32 = 2
+comptime CURSOR_RESIZE_EW: UInt32 = 3
+comptime CURSOR_RESIZE_NS: UInt32 = 4
+
+comptime FRAME_FLAG_CAMERA_WRITTEN: UInt32 = 1
+comptime FRAME_FLAG_SHOW_GUIDES_OVERLAY: UInt32 = 2
+comptime FRAME_FLAG_SIM_RUNNING: UInt32 = 4
+
+comptime VK_CAP_UMA_COHERENT: UInt32 = 1
+comptime VK_CAP_REBAR: UInt32 = 2
+comptime VK_CAP_ASYNC_TRANSFER: UInt32 = 4
+
+comptime AllocPagesFn = def(UInt64, UInt32) thin abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]
+comptime FreePagesFn = def(OpaquePointer[MutUntrackedOrigin], UInt64) thin abi("C") -> None
+comptime DispatchJobsFn = def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None
+comptime RegisterSchemaFn = def(OpaquePointer[ImmutAnyOrigin], UInt32) thin abi("C") -> Int32
+comptime LogMsgFn = def(UInt32, Pointer[UInt8, ImmutAnyOrigin], UInt32) thin abi("C") -> None
+comptime ReadFileFn = def(
+    Pointer[UInt8, ImmutAnyOrigin],
+    OpaquePointer[MutUntrackedOrigin],
+    UInt64,
+    Pointer[UInt64, MutUntrackedOrigin],
+) thin abi("C") -> Int32
+comptime WriteFileFn = def(
+    Pointer[UInt8, ImmutAnyOrigin],
+    OpaquePointer[ImmutAnyOrigin],
+    UInt64,
+    UInt32,
+) thin abi("C") -> Int32
+
+
+@fieldwise_init
+struct InputEvent(TrivialRegisterPassable):
+    var kind: UInt32
+    var code: UInt32
+    var x: Float32
+    var y: Float32
+
+
+@fieldwise_init
+struct ComponentSchema(TrivialRegisterPassable):
+    var schema_hash: UInt64
+    var type_id: UInt32
+    var element_size: UInt32
+    var alignment: UInt32
+    var flags: UInt32
+    var reserved: UInt64
+
+
+@fieldwise_init
+struct HostIoTable(TrivialRegisterPassable):
+    var read_file_fn: ReadFileFn
+    var write_file_fn: WriteFileFn
+    var reserved0: UInt64
+    var reserved1: UInt64
+
+
+@fieldwise_init
+struct VkCaps(TrivialRegisterPassable):
+    var api_version: UInt32
+    var hw_ray_query: UInt32
+    var subgroup_size: UInt32
+    var unified_memory: UInt32
+    var vram_bytes: UInt64
+    var picked_entity_id: UInt64
+    var bda_ui_primitives: UInt64
+    var bda_light_guides: UInt64
+    var device_name_hash: UInt64
+    var transfer_caps: UInt32
+    var max_gpu_instances: UInt32
+
+
+@fieldwise_init
+struct FrameState(TrivialRegisterPassable):
+    var frame_index: UInt64
+    var dt_seconds: Float32
+    var time_seconds: Float32
+    var fb_width: UInt32
+    var fb_height: UInt32
+    var dpi_scale: Float32
+    var input_count: UInt32
+    var mouse_x: Float32
+    var mouse_y: Float32
+    var request_idle_wait: UInt32
+    var ui_primitive_count: UInt32
+    var active_entity_count: UInt32
+    var sirius_guiding_enabled: UInt32
+    var ray_tier: UInt32
+    var frame_flags: UInt32
+    var world_state_ptr: UInt64
+    var input_events_ptr: UInt64
+    var ui_primitives_ptr: UInt64
+    var light_guides_ptr: UInt64
+    var upload_ring_ptr: UInt64
+    var camera_gpu_ptr: UInt64
+    var io_table_ptr: UInt64
+    var ui_atlas_rgba_ptr: UInt64
+    var upload_ring_capacity: UInt32
+    var dirty_packet_count: UInt32
+    var ui_primitive_capacity: UInt32
+    var selected_entity_id: UInt32
+    var vp_x: UInt32
+    var vp_y: UInt32
+    var vp_w: UInt32
+    var vp_h: UInt32
+    var cursor_shape: UInt32
+    var key_modifiers: UInt32
+    var pick_drain_frames: UInt32
+    var ui_atlas_dirty: UInt32
+    var reserved0: UInt64
+    var reserved1: UInt64
+
+
+@fieldwise_init
+struct HostTable(TrivialRegisterPassable):
+    var abi_version: UInt32
+    var platform_id: UInt32
+    var alloc_pages_fn: AllocPagesFn
+    var free_pages_fn: FreePagesFn
+    var dispatch_jobs_fn: DispatchJobsFn
+    var register_schema_fn: RegisterSchemaFn
+    var log_msg_fn: LogMsgFn
+    var vk_caps: Pointer[VkCaps, MutUntrackedOrigin]
+    var frame_state: Pointer[FrameState, MutUntrackedOrigin]
+
+
+def verify_abi_sizes():
+    comptime assert size_of[InputEvent]() == 16, "InputEvent must be 16 bytes"
+    comptime assert size_of[ComponentSchema]() == 32, "ComponentSchema must be 32 bytes"
+    comptime assert size_of[HostIoTable]() == 32, "HostIoTable must be 32 bytes"
+    comptime assert size_of[VkCaps]() == 64, "VkCaps must be 64 bytes"
+    comptime assert size_of[FrameState]() == 192, "FrameState must be 192 bytes"
+    comptime assert size_of[HostTable]() == 64, "HostTable must be 64 bytes"

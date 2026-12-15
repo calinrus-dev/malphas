@@ -1,0 +1,489 @@
+from std.utils import StaticTuple
+from abi.host import AllocPagesFn, FreePagesFn
+from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
+from ecs.slab import (
+    COL_DATA_0,
+    COL_LOCAL_X,
+    COL_LOCAL_Y,
+    COL_LOCAL_Z,
+    COL_PACKED_META,
+    COL_SCALE_X,
+    COL_SCALE_Y,
+    COL_SCALE_Z,
+    COL_VEL_X,
+    COL_VEL_Y,
+    COL_VEL_Z,
+    COL_YAW,
+    COMP_DATA,
+    COMP_DISABLED,
+    COMP_PREFAB,
+    COMP_RENDER,
+    COMP_VELOCITY,
+    slab_col_f32,
+    slab_col_u32,
+    slab_has_col,
+    slab_header,
+    unpack_material_id,
+)
+from ecs.world import (
+    EcsWorld,
+    PREFAB_MONOLITH,
+    ecs_despawn_recursive,
+    ecs_get_telemetry,
+    ecs_is_alive,
+    ecs_query_relation_sources,
+    ecs_query_relation_targets,
+    ecs_spawn_archetype,
+    ecs_spawn_from_prefab,
+    ecs_spawn_next_workbench_entity,
+    ecs_transition_component,
+)
+from ui.ui import (
+    ICON_CHILD,
+    ICON_CUBE,
+    ICON_DUP,
+    ICON_EYE,
+    ICON_EYE_OFF,
+    ICON_PLUS,
+    ICON_TRASH,
+    UiRect,
+    ui_icon_button,
+    ui_id,
+    ui_id_u64,
+    ui_next_rect,
+    ui_panel,
+    ui_scroll_begin,
+    ui_scroll_end,
+    ui_text_input,
+    ui_tree_row,
+    ui_measure_bytes_px,
+)
+from editor.gizmos import gizmo_focus_selected
+from editor.state import (
+    EDITOR_MODE_EDIT,
+    EXPANDED_WORDS,
+    LOG_ERR,
+    EditorWorldState,
+    ascii_contains_ci,
+    editor_is_expanded,
+    editor_set_expanded,
+    editor_set_status,
+    editor_toggle_expanded,
+    fmt_str,
+    fmt_string,
+    fmt_u64,
+    prefab_display_name,
+    ui_label_bytes,
+)
+from editor.undo import undo_push
+
+comptime MAX_TREE_ROWS: Int = 512
+comptime MAX_CHILDREN_PER_NODE: Int = 128
+
+
+@fieldwise_init
+struct TreeRow(TrivialRegisterPassable):
+    """One pre-order DFS row in the Scene Tree over RelationStore REL_CHILDOF edges."""
+    var entity_id: UInt64
+    var depth: UInt16
+    var has_children: UInt8
+    var expanded: UInt8
+
+    @staticmethod
+    @always_inline
+    def empty() -> Self:
+        return Self(INVALID_ENTITY, 0, 0, 0)
+
+
+def _sort_eids_by_index(buf: Pointer[UInt64, MutUntrackedOrigin], n: Int):
+    for i in range(1, n):
+        var key = buf[unsafe_offset=i]
+        var k_idx = entity_index(key)
+        var j = i - 1
+        while j >= 0 and entity_index(buf[unsafe_offset=j]) > k_idx:
+            buf[unsafe_offset=j + 1] = buf[unsafe_offset=j]
+            j -= 1
+        buf[unsafe_offset=j + 1] = key
+
+
+def _is_expanded_bits(collapsed_bits: StaticTuple[UInt64, EXPANDED_WORDS], entity_id: UInt64) -> Bool:
+    var idx = Int(entity_index(entity_id))
+    var word = idx >> 6
+    if word < 0 or word >= EXPANDED_WORDS:
+        return True
+    return ((collapsed_bits[word] >> UInt64(idx & 63)) & 1) == 0
+
+
+def _entity_matches_filter(
+    world: EcsWorld,
+    eid: UInt64,
+    needle_ptr: Pointer[UInt8, ImmutAnyOrigin],
+    needle_len: Int,
+) -> Bool:
+    if needle_len <= 0:
+        return True
+    var tel = ecs_get_telemetry(world, eid)
+    var buf = Array[UInt8, 48](fill=0)
+    var p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
+    var n = 0
+    fmt_str(p, n, 48, "#")
+    fmt_u64(p, n, 48, UInt64(entity_index(eid)))
+    fmt_str(p, n, 48, " ")
+    var pname = prefab_display_name(tel.prefab_id)
+    fmt_string(p, n, 48, pname)
+    var im_p = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p))
+    var matched = ascii_contains_ci(im_p, n, needle_ptr, needle_len)
+    _ = buf.unsafe_ptr()
+    return matched
+
+
+def build_scene_tree_dfs(
+    world: EcsWorld,
+    collapsed_bits: StaticTuple[UInt64, EXPANDED_WORDS],
+    search_ptr: Pointer[UInt8, ImmutAnyOrigin],
+    search_len: Int,
+    out_rows: Pointer[TreeRow, MutUntrackedOrigin],
+    max_rows: Int,
+) -> Int:
+    """
+    Deterministic iterative DFS pre-order traversal over RelationStore REL_CHILDOF edges.
+    Roots are alive non-prefab entities with no alive REL_CHILDOF target.
+    Children of each node are sorted by entity_index ascending for flicker-free ordering.
+    """
+    var cap = min(max_rows, MAX_TREE_ROWS)
+    if cap <= 0 or world.entities_ptr == 0:
+        return 0
+
+    var stack_eid_arr = Array[UInt64, MAX_TREE_ROWS](fill=INVALID_ENTITY)
+    var stack_dep_arr = Array[UInt16, MAX_TREE_ROWS](fill=0)
+    var roots_arr = Array[UInt64, MAX_TREE_ROWS](fill=INVALID_ENTITY)
+    var stack_eid = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(stack_eid_arr.unsafe_ptr()))
+    var stack_dep = Pointer[UInt16, MutUntrackedOrigin](unsafe_from_address=Int(stack_dep_arr.unsafe_ptr()))
+    var roots = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(roots_arr.unsafe_ptr()))
+    var n_roots = 0
+
+    var rel_childof = world.childof_rel_id
+    var ents = world.entities()
+    var archs = world.archetypes()
+    var lim = min(Int(world.next_entity_index), Int(world.max_entities))
+    var par_arr = Array[UInt64, 4](fill=INVALID_ENTITY)
+    var par_ptr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(par_arr.unsafe_ptr()))
+
+    for idx in range(1, lim):
+        var rec = ents[unsafe_offset=idx]
+        if not rec.is_alive():
+            continue
+        var arch = archs[unsafe_offset=Int(rec.archetype_idx)]
+        if (arch.comp_mask & COMP_PREFAB) != 0:
+            continue
+        var eid = make_entity_id(UInt32(idx), rec.generation)
+        var has_alive_parent = False
+        if rel_childof != 0:
+            var np = ecs_query_relation_targets(world, eid, rel_childof, par_ptr, 4)
+            for k in range(np):
+                if ecs_is_alive(world, par_ptr[unsafe_offset=k]):
+                    has_alive_parent = True
+                    break
+        if not has_alive_parent and n_roots < MAX_TREE_ROWS:
+            roots[unsafe_offset=n_roots] = eid
+            n_roots += 1
+
+    # Push roots in reverse order onto DFS stack so ascending order pops first
+    var sp = 0
+    for i in range(n_roots - 1, -1, -1):
+        if sp < MAX_TREE_ROWS:
+            stack_eid[unsafe_offset=sp] = roots[unsafe_offset=i]
+            stack_dep[unsafe_offset=sp] = 0
+            sp += 1
+
+    var kids_arr = Array[UInt64, MAX_CHILDREN_PER_NODE](fill=INVALID_ENTITY)
+    var kids_ptr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(kids_arr.unsafe_ptr()))
+    var out_n = 0
+    var filtering = search_len > 0
+
+    while sp > 0 and out_n < cap:
+        sp -= 1
+        var cur = stack_eid[unsafe_offset=sp]
+        var dep = stack_dep[unsafe_offset=sp]
+        if not ecs_is_alive(world, cur):
+            continue
+
+        var n_raw = ecs_query_relation_sources(world, rel_childof, cur, kids_ptr, MAX_CHILDREN_PER_NODE) if rel_childof != 0 else 0
+        var n_kids = 0
+        for k in range(n_raw):
+            var kid = kids_ptr[unsafe_offset=k]
+            if ecs_is_alive(world, kid):
+                kids_ptr[unsafe_offset=n_kids] = kid
+                n_kids += 1
+        if n_kids > 1:
+            _sort_eids_by_index(kids_ptr, n_kids)
+
+        var exp = _is_expanded_bits(collapsed_bits, cur)
+        if (not filtering) or _entity_matches_filter(world, cur, search_ptr, search_len):
+            out_rows[unsafe_offset=out_n] = TreeRow(
+                cur, dep, UInt8(1 if n_kids > 0 else 0), UInt8(1 if exp else 0)
+            )
+            out_n += 1
+
+        if n_kids > 0 and (exp or filtering):
+            for k in range(n_kids - 1, -1, -1):
+                if sp < MAX_TREE_ROWS:
+                    stack_eid[unsafe_offset=sp] = kids_ptr[unsafe_offset=k]
+                    stack_dep[unsafe_offset=sp] = dep + 1
+                    sp += 1
+
+    _ = stack_eid_arr.unsafe_ptr()
+    _ = stack_dep_arr.unsafe_ptr()
+    _ = roots_arr.unsafe_ptr()
+    _ = par_arr.unsafe_ptr()
+    _ = kids_arr.unsafe_ptr()
+    return out_n
+
+
+def scene_spawn_entity(
+    mut state: EditorWorldState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn
+) -> UInt64:
+    var spawned = ecs_spawn_next_workbench_entity(state.ecs, alloc_fn, free_fn)
+    if spawned != INVALID_ENTITY:
+        state.selected_entity_id = spawned
+        state.layout_dirty = 1
+        if state.mode == EDITOR_MODE_EDIT:
+            _ = undo_push(state.undo, state.ecs, spawned, alloc_fn, free_fn, 0)
+        editor_set_status(state, "Spawned entity")
+    return spawned
+
+
+def scene_spawn_child_of_selected(
+    mut state: EditorWorldState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn
+) -> UInt64:
+    var parent = state.selected_entity_id if ecs_is_alive(state.ecs, state.selected_entity_id) else state.ecs.root_entity_id
+    var pf_id = UInt32((Int(state.ecs.spawn_cursor) % 3) + 1)
+    state.ecs.spawn_cursor += 1
+    var child = ecs_spawn_from_prefab(state.ecs, alloc_fn, free_fn, pf_id, parent, 0.85, 0.45, 0.0, 0.35)
+    if child != INVALID_ENTITY:
+        var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(child))]
+        var r = Int(rec.row_in_slab)
+        slab_col_f32(rec.slab_ptr, COL_SCALE_X)[unsafe_offset=r] = 0.55
+        slab_col_f32(rec.slab_ptr, COL_SCALE_Y)[unsafe_offset=r] = 0.55
+        slab_col_f32(rec.slab_ptr, COL_SCALE_Z)[unsafe_offset=r] = 0.55
+        editor_set_expanded(state, parent, True)
+        state.selected_entity_id = child
+        state.layout_dirty = 1
+        if state.mode == EDITOR_MODE_EDIT:
+            _ = undo_push(state.undo, state.ecs, child, alloc_fn, free_fn, 0)
+        editor_set_status(state, "Spawned child entity")
+    return child
+
+
+def scene_duplicate_selected(
+    mut state: EditorWorldState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn
+) -> UInt64:
+    var src = state.selected_entity_id
+    if not ecs_is_alive(state.ecs, src):
+        return INVALID_ENTITY
+    var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(src))]
+    var arch = state.ecs.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
+    var hdr = slab_header(rec.slab_ptr)[]
+    var r = Int(rec.row_in_slab)
+
+    var par_arr = Array[UInt64, 2](fill=INVALID_ENTITY)
+    var par_ptr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(par_arr.unsafe_ptr()))
+    var parent = INVALID_ENTITY
+    if state.ecs.childof_rel_id != 0:
+        if ecs_query_relation_targets(state.ecs, src, state.ecs.childof_rel_id, par_ptr, 2) > 0:
+            if ecs_is_alive(state.ecs, par_ptr[unsafe_offset=0]):
+                parent = par_ptr[unsafe_offset=0]
+    _ = par_arr.unsafe_ptr()
+
+    var lx = slab_col_f32(rec.slab_ptr, COL_LOCAL_X)[unsafe_offset=r] if slab_has_col(hdr, COL_LOCAL_X) else Float32(0.0)
+    var ly = slab_col_f32(rec.slab_ptr, COL_LOCAL_Y)[unsafe_offset=r] if slab_has_col(hdr, COL_LOCAL_Y) else Float32(0.0)
+    var lz = slab_col_f32(rec.slab_ptr, COL_LOCAL_Z)[unsafe_offset=r] if slab_has_col(hdr, COL_LOCAL_Z) else Float32(0.0)
+    var vx = slab_col_f32(rec.slab_ptr, COL_VEL_X)[unsafe_offset=r] if (hdr.comp_mask & COMP_VELOCITY) != 0 else Float32(0.0)
+    var vy = slab_col_f32(rec.slab_ptr, COL_VEL_Y)[unsafe_offset=r] if (hdr.comp_mask & COMP_VELOCITY) != 0 else Float32(0.0)
+    var vz = slab_col_f32(rec.slab_ptr, COL_VEL_Z)[unsafe_offset=r] if (hdr.comp_mask & COMP_VELOCITY) != 0 else Float32(0.0)
+    var sx = slab_col_f32(rec.slab_ptr, COL_SCALE_X)[unsafe_offset=r] if (hdr.comp_mask & COMP_RENDER) != 0 else Float32(1.0)
+    var sy = slab_col_f32(rec.slab_ptr, COL_SCALE_Y)[unsafe_offset=r] if (hdr.comp_mask & COMP_RENDER) != 0 else Float32(1.0)
+    var sz = slab_col_f32(rec.slab_ptr, COL_SCALE_Z)[unsafe_offset=r] if (hdr.comp_mask & COMP_RENDER) != 0 else Float32(1.0)
+    var yaw = slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=r] if (hdr.comp_mask & COMP_RENDER) != 0 else Float32(0.0)
+    var mat = unpack_material_id(slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=r]) if (hdr.comp_mask & COMP_RENDER) != 0 else UInt32(1)
+    var d0 = slab_col_f32(rec.slab_ptr, COL_DATA_0)[unsafe_offset=r] if (hdr.comp_mask & COMP_DATA) != 0 else Float32(0.0)
+
+    var clone = ecs_spawn_archetype(
+        state.ecs, alloc_fn, free_fn,
+        arch.comp_mask, arch.prefab_pair, parent,
+        lx + Float32(0.65), ly, lz, vx, vy, vz, sx, sy, sz, yaw, mat, d0,
+    )
+    if clone != INVALID_ENTITY:
+        state.selected_entity_id = clone
+        state.layout_dirty = 1
+        if state.mode == EDITOR_MODE_EDIT:
+            _ = undo_push(state.undo, state.ecs, clone, alloc_fn, free_fn, 0)
+        editor_set_status(state, "Duplicated entity")
+    return clone
+
+
+def scene_delete_selected(
+    mut state: EditorWorldState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn
+) -> Bool:
+    var eid = state.selected_entity_id
+    if not ecs_is_alive(state.ecs, eid) or eid == state.ecs.root_entity_id:
+        return False
+    var removed = ecs_despawn_recursive(state.ecs, eid)
+    if removed == 0:
+        return False
+    state.selected_entity_id = state.ecs.root_entity_id
+    state.layout_dirty = 1
+    if state.mode == EDITOR_MODE_EDIT:
+        _ = undo_push(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn, 0)
+    editor_set_status(state, "Deleted entity subtree")
+    return True
+
+
+def scene_is_hidden(state: EditorWorldState, eid: UInt64) -> Bool:
+    if not ecs_is_alive(state.ecs, eid):
+        return False
+    var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
+    return (state.ecs.archetypes()[unsafe_offset=Int(rec.archetype_idx)].comp_mask & COMP_DISABLED) != 0
+
+
+def scene_toggle_visibility(
+    mut state: EditorWorldState, eid: UInt64, alloc_fn: AllocPagesFn, free_fn: FreePagesFn
+) -> Bool:
+    """Toggles the COMP_DISABLED tag (queries and the GPU packer skip disabled archetypes)."""
+    if not ecs_is_alive(state.ecs, eid):
+        return False
+    var hidden = scene_is_hidden(state, eid)
+    if not ecs_transition_component(state.ecs, alloc_fn, free_fn, eid, COMP_DISABLED, UInt32(1) if hidden else UInt32(0)):
+        editor_set_status(state, "Visibility toggle failed", LOG_ERR)
+        return False
+    state.layout_dirty = 1
+    if state.mode == EDITOR_MODE_EDIT:
+        _ = undo_push(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn, 0)
+    editor_set_status(state, "Entity shown" if hidden else "Entity hidden")
+    return True
+
+
+def draw_scene_tree_panel(
+    mut state: EditorWorldState,
+    rect: UiRect,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+):
+    """Left docked panel: DFS pre-order Scene Tree with search, icon toolbar, visibility toggles, and scroll virtualization."""
+    var th = state.ui_ctx.theme
+    ui_panel(state.ui_ctx, rect, th.bg_panel, 0, 0, 0)
+    var pad = th.pad_sm
+    var gap = th.pad_xs
+    var hdr_h = th.header_height + th.scaled(4.0)
+    var row_h = th.row_height
+
+    # Panel header: title + count, icon toolbar on the right
+    var hdr_r = UiRect(rect.x, rect.y, rect.w, hdr_h)
+    var hbuf = Array[UInt8, 32](fill=0)
+    var hp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(hbuf.unsafe_ptr()))
+    var hn = 0
+    fmt_str(hp, hn, 32, "SCENE  ")
+    fmt_u64(hp, hn, 32, UInt64(state.ecs.alive_entity_count))
+    ui_label_bytes(
+        state.ui_ctx, hdr_r.inset_xy(th.pad_md, 0.0),
+        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(hp)),
+        hn, th.text_secondary, th.font_sm,
+    )
+    _ = hbuf.unsafe_ptr()
+    var bsz = th.scaled(24.0)
+    var bx = rect.x1() - th.pad_sm - bsz * 4.0 - gap * 3.0
+    var by = rect.y + (hdr_h - bsz) * 0.5
+    if ui_icon_button(state.ui_ctx, ui_id("tree_add_ent"), UiRect(bx, by, bsz, bsz), ICON_PLUS, False, 0, String("Add entity  N")):
+        _ = scene_spawn_entity(state, alloc_fn, free_fn)
+    bx += bsz + gap
+    if ui_icon_button(state.ui_ctx, ui_id("tree_add_child"), UiRect(bx, by, bsz, bsz), ICON_CHILD, False, 0, String("Add child")):
+        _ = scene_spawn_child_of_selected(state, alloc_fn, free_fn)
+    bx += bsz + gap
+    if ui_icon_button(state.ui_ctx, ui_id("tree_dup"), UiRect(bx, by, bsz, bsz), ICON_DUP, False, 0, String("Duplicate  Ctrl+D")):
+        _ = scene_duplicate_selected(state, alloc_fn, free_fn)
+    bx += bsz + gap
+    if ui_icon_button(state.ui_ctx, ui_id("tree_del"), UiRect(bx, by, bsz, bsz), ICON_TRASH, False, 0, String("Delete  Del")):
+        _ = scene_delete_selected(state, alloc_fn, free_fn)
+
+    # Search filter input
+    var body = UiRect(rect.x, rect.y + hdr_h, rect.w, max(rect.h - hdr_h, Float32(0.0)))
+    var search_r = UiRect(body.x + pad, body.y, max(body.w - pad * 2.0, Float32(0.0)), th.scaled(26.0))
+    var s_ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.tree_search_buf)))
+    var s_res = ui_text_input(
+        state.ui_ctx, ui_id("tree_search"), search_r, s_ptr, state.tree_search_len, 64, String("Search")
+    )
+    if s_res.changed or s_res.committed:
+        state.layout_dirty = 1
+
+    # Remaining height -> virtualized scroll list
+    var list_y = search_r.y1() + gap
+    var list_vp = UiRect(body.x + pad * 0.5, list_y, max(body.w - pad, Float32(0.0)), max(body.y1() - list_y - pad * 0.5, Float32(24.0)))
+
+    # Build DFS pre-order tree rows
+    var rows_arr = Array[TreeRow, MAX_TREE_ROWS](fill=TreeRow.empty())
+    var rows_ptr = Pointer[TreeRow, MutUntrackedOrigin](unsafe_from_address=Int(rows_arr.unsafe_ptr()))
+    var s_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.tree_search_buf)))
+    var total_rows = build_scene_tree_dfs(state.ecs, state.collapsed_bits, s_im, Int(state.tree_search_len), rows_ptr, MAX_TREE_ROWS)
+
+    _ = ui_scroll_begin(state.ui_ctx, ui_id("tree_scroll"), list_vp, state.tree_scroll, Float32(2.0), Float32(2.0))
+    var row_gap = Float32(2.0)
+    var stride = row_h + row_gap
+    var first_vis = max(Int(state.tree_scroll.scroll_y / max(stride, Float32(1.0))) - 1, 0)
+    var vis_count = Int(list_vp.h / max(stride, Float32(1.0))) + 3
+    var last_vis = min(first_vis + vis_count, total_rows)
+
+    if first_vis > 0:
+        _ = ui_next_rect(state.ui_ctx, 0.0, max(Float32(first_vis) * stride - row_gap, Float32(0.0)))
+
+    var base_id = ui_id("tree_row")
+    var clicked_eye = INVALID_ENTITY
+    for i in range(first_vis, last_vis):
+        var tr = rows_ptr[unsafe_offset=i]
+        var tel = ecs_get_telemetry(state.ecs, tr.entity_id)
+        var hidden = scene_is_hidden(state, tr.entity_id)
+        var r_rect = ui_next_rect(state.ui_ctx, 0.0, row_h)
+        var res = ui_tree_row(
+            state.ui_ctx,
+            ui_id_u64(base_id, tr.entity_id),
+            r_rect,
+            Int(tr.depth),
+            tr.has_children != 0,
+            tr.expanded != 0,
+            tr.entity_id == state.selected_entity_id,
+            ICON_CUBE,
+            prefab_display_name(tel.prefab_id),
+            String(""),
+            ICON_EYE_OFF if hidden else ICON_EYE,
+            hidden,
+        )
+        # Freestanding zero-alloc #id label, left of the visibility toggle
+        var bbuf = Array[UInt8, 16](fill=0)
+        var bp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(bbuf.unsafe_ptr()))
+        var bn = 0
+        fmt_str(bp, bn, 16, "#")
+        fmt_u64(bp, bn, 16, UInt64(entity_index(tr.entity_id)))
+        var im_bp = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(bp))
+        var bw_px = ui_measure_bytes_px(im_bp, bn, th.font_sm)
+        var trail_w = r_rect.h - th.scaled(6.0) + th.pad_xs * 2.0
+        var br = UiRect(r_rect.x1() - trail_w - bw_px - th.pad_xs, r_rect.y, bw_px, r_rect.h)
+        ui_label_bytes(state.ui_ctx, br, im_bp, bn, th.text_muted, th.font_sm, True, False)
+        _ = bbuf.unsafe_ptr()
+        if res.trailing_clicked:
+            clicked_eye = tr.entity_id
+        elif res.toggled_expand:
+            editor_toggle_expanded(state, tr.entity_id)
+            state.layout_dirty = 1
+        elif res.clicked:
+            state.selected_entity_id = tr.entity_id
+            state.layout_dirty = 1
+        if res.double_clicked:
+            state.selected_entity_id = tr.entity_id
+            gizmo_focus_selected(state)
+
+    if last_vis < total_rows:
+        _ = ui_next_rect(state.ui_ctx, 0.0, max(Float32(total_rows - last_vis) * stride - row_gap, Float32(0.0)))
+
+    _ = rows_arr.unsafe_ptr()
+    ui_scroll_end(state.ui_ctx, state.tree_scroll)
+    if clicked_eye != INVALID_ENTITY:
+        _ = scene_toggle_visibility(state, clicked_eye, alloc_fn, free_fn)

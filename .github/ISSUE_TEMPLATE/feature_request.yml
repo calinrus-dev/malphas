@@ -1,0 +1,18 @@
+name: Feature / Architecture Proposal
+description: Propose a focused capability, optimization, or subsystem design
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Concrete Problem & Constraints
+      description: What capability or bottleneck does this solve? Include memory/frame-time budget targets.
+    validations:
+      required: true
+  - type: textarea
+    id: design
+    attributes:
+      label: Proposed Data Layout & API
+      description: Specify exact structs, alignment, and how this avoids adding bloat to unrelated modules.
+    validations:
+      required: true

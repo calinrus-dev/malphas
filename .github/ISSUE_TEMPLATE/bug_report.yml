@@ -1,0 +1,41 @@
+name: Bug Report
+description: Report a reproducible crash, ABI mismatch, rendering artifact, or correctness bug
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Defect Summary
+      description: Concise description of the incorrect behavior.
+    validations:
+      required: true
+  - type: dropdown
+    id: subsystem
+    attributes:
+      label: Subsystem
+      options:
+        - pal (Win32 / POSIX / Android / Vulkan loader)
+        - ecs (Slabs / SoA / Hierarchy / Hot-reload)
+        - rhi (Visibility Buffer / BDA / Synchronization)
+        - sirius (Light Guides / World Cache / Ray Query / SDF Tier 0)
+        - ui (Layout / SDF-MTSDF Primitives)
+        - editor (Workbench / Picking / Inspector)
+        - build (Cross-compilation / LLVM IR lowering)
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Target OS, Architecture & GPU
+      placeholder: "e.g. Windows 11 x64, RTX 3070 Ti (Vulkan 1.4.357, driver 621.40)"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal Reproduction Steps
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true

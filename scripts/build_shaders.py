@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Compiles Slang shaders to optimized Vulkan 1.3 SPIR-V and validates with spirv-val."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+OUT_DIR = ROOT / "build" / "shaders"
+
+TARGETS = (
+    ("shaders/ui_sdf.slang", "vs_ui", "vertex", "ui_sdf.vert.spv"),
+    ("shaders/ui_sdf.slang", "fs_ui", "fragment", "ui_sdf.frag.spv"),
+    ("shaders/visibility.slang", "vs_main", "vertex", "visibility.vert.spv"),
+    ("shaders/visibility.slang", "fs_main", "fragment", "visibility.frag.spv"),
+    ("shaders/visibility.slang", "vs_resolve", "vertex", "visibility_resolve.vert.spv"),
+    ("shaders/visibility.slang", "fs_resolve", "fragment", "visibility_resolve.frag.spv"),
+    ("shaders/scene_scatter.slang", "cs_apply_dirty_instances", "compute", "scene_scatter.comp.spv"),
+    ("shaders/sirius_guide.slang", "cs_sirius_update", "compute", "sirius_guide.comp.spv"),
+    ("shaders/sirius_guide.slang", "cs_sirius_invalidate", "compute", "sirius_invalidate.comp.spv"),
+)
+
+
+def main() -> int:
+    slangc = shutil.which("slangc")
+    if not slangc:
+        print("error: 'slangc' not found in PATH (install via pixi).", file=sys.stderr)
+        return 1
+
+    spirv_opt = shutil.which("spirv-opt")
+    spirv_val = shutil.which("spirv-val")
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+
+    use_external_opt = False
+    opt_mode = "slangc -O2"
+
+    for src_rel, entry, stage, out_name in TARGETS:
+        src = ROOT / src_rel
+        dst = OUT_DIR / out_name
+        base_cmd = [
+            slangc,
+            str(src),
+            "-target", "spirv",
+            "-profile", "spirv_1_5",
+            "-capability", "spvGroupNonUniform+spvGroupNonUniformBallot",
+            "-emit-spirv-directly",
+            "-fvk-use-scalar-layout",
+        ]
+        tail_cmd = [
+            "-entry", entry,
+            "-stage", stage,
+            "-o", str(dst),
+        ]
+
+        if not use_external_opt:
+            cmd = [*base_cmd, "-O2", *tail_cmd]
+            print("+", " ".join(cmd))
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            if res.returncode != 0:
+                if "failed to load downstream compiler 'spirv-opt'" in res.stderr:
+                    use_external_opt = True
+                    opt_mode = "spirv-opt -O" if spirv_opt else "slangc -O0 (no spirv-opt)"
+                else:
+                    if res.stdout:
+                        sys.stdout.write(res.stdout)
+                    if res.stderr:
+                        sys.stderr.write(res.stderr)
+                    return res.returncode
+
+        if use_external_opt:
+            cmd = [*base_cmd, "-O0", *tail_cmd]
+            print("+", " ".join(cmd))
+            subprocess.run(cmd, check=True)
+            if spirv_opt:
+                opt_cmd = [
+                    spirv_opt,
+                    "-O",
+                    "--target-env=vulkan1.3",
+                    "--scalar-block-layout",
+                    str(dst),
+                    "-o", str(dst),
+                ]
+                print("+", " ".join(opt_cmd))
+                subprocess.run(opt_cmd, check=True)
+
+        if spirv_val:
+            subprocess.run(
+                [spirv_val, "--target-env", "vulkan1.3", "--scalar-block-layout", str(dst)],
+                check=True,
+            )
+
+    print(
+        f"PASS SHADERS | compiled {len(TARGETS)} SPIR-V modules ({opt_mode}) "
+        f"into {OUT_DIR.relative_to(ROOT)}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

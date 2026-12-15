@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""Physical isolated-compilation gate for Malphas standalone Mojo libraries."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+MATH_SMOKE_MOJO = """\"\"\"Standalone smoke test for malphas_math (compiles with ONLY math/).\"\"\"
+
+from std.testing import assert_almost_equal, assert_equal, assert_true, TestSuite
+from math.vec import (
+    FOUR_PI,
+    HALF_PI,
+    INV_FOUR_PI,
+    PI,
+    TILE_WIDTH,
+    FloatingOriginPos,
+    TileF32,
+    Vec2f,
+    Vec3f,
+    clarberg_oct_decode,
+    clarberg_oct_encode,
+    pack_rgb9e5,
+)
+from math.xform import (
+    AabbTile,
+    FrustumSIMD,
+    Mat3x4,
+    Mat3x4Tile,
+    QuatTile,
+    aabb_overlap_tile,
+    aabb_sphere_overlap_tile,
+    aabb_transform_tile,
+    frustum_test_aabb_tile,
+    mat3x4_mul_tile,
+    quat_from_yaw_tile,
+    quat_mul_tile,
+    quat_nlerp_tile,
+    quat_rotate_vec3_tile,
+    quat_to_mat3x4_tile,
+    sincos_tile_fast,
+    verify_xform_layouts,
+)
+
+
+def test_math_vec_and_oct_roundtrip() raises:
+    verify_xform_layouts()
+    assert_equal(TILE_WIDTH, 8)
+    assert_almost_equal(FOUR_PI * INV_FOUR_PI, Float32(1.0), atol=1e-6)
+
+    var p = FloatingOriginPos(2, -1, 3, Vec3f(10.0, 5.0, -2.0))
+    var rel = p.relative_to_camera(1, -1, 3, Vec3f(4.0, 1.0, 2.0))
+    assert_almost_equal(rel.x, Float32(1006.0), atol=1e-4)
+    assert_almost_equal(rel.y, Float32(4.0), atol=1e-4)
+    assert_almost_equal(rel.z, Float32(-4.0), atol=1e-4)
+
+    var dirs = [
+        Vec3f(1.0, 0.0, 0.0),
+        Vec3f(0.0, 1.0, 0.0),
+        Vec3f(0.0, 0.0, -1.0),
+        Vec3f(0.3, -0.7, 0.65).normalized(),
+        Vec3f(-0.5, 0.5, -0.7).normalized(),
+    ]
+    for i in range(len(dirs)):
+        var d = dirs[i]
+        var uv = clarberg_oct_encode(d)
+        var dec = clarberg_oct_decode(uv)
+        assert_true(d.dot(dec) > Float32(0.9999))
+
+    assert_equal(pack_rgb9e5(0.0, 0.0, 0.0), UInt32(0))
+    assert_true(pack_rgb9e5(1.0, 0.5, 0.25) != UInt32(0))
+
+
+def test_math_xform_simd_kernels() raises:
+    var angles = TileF32(-3.0, -1.5, -0.5, 0.0, 0.25, HALF_PI, PI, 5.0)
+    var sc = sincos_tile_fast(angles)
+    var unit_err = abs(sc[0] * sc[0] + sc[1] * sc[1] - TileF32(1.0))
+    for i in range(TILE_WIDTH):
+        assert_true(unit_err[i] < Float32(1e-5))
+
+    var q_yaw = quat_from_yaw_tile(TileF32(HALF_PI))
+    var rot = quat_rotate_vec3_tile(q_yaw, TileF32(1.0), TileF32(0.0), TileF32(0.0))
+    assert_almost_equal(rot[0][0], Float32(0.0), atol=1e-5)
+    assert_almost_equal(rot[1][0], Float32(0.0), atol=1e-5)
+    assert_almost_equal(rot[2][0], Float32(-1.0), atol=1e-5)
+
+    var q_id = QuatTile.identity()
+    var q_mid = quat_nlerp_tile(q_id, q_yaw, TileF32(0.5))
+    var q_full = quat_mul_tile(q_mid, q_mid)
+    assert_almost_equal(abs(q_full.y[0]), abs(q_yaw.y[0]), atol=1e-4)
+
+    var parent = quat_to_mat3x4_tile(
+        q_id, TileF32(10.0), TileF32(0.0), TileF32(0.0),
+        TileF32(1.0), TileF32(1.0), TileF32(1.0),
+    )
+    var child = quat_to_mat3x4_tile(
+        q_yaw, TileF32(2.0), TileF32(3.0), TileF32(4.0),
+        TileF32(2.0), TileF32(2.0), TileF32(2.0),
+    )
+    var world = mat3x4_mul_tile(parent, child)
+    var lane0 = world.extract_lane(0)
+    assert_almost_equal(lane0.c3x, Float32(12.0), atol=1e-5)
+    assert_almost_equal(lane0.c3y, Float32(3.0), atol=1e-5)
+    assert_almost_equal(lane0.c3z, Float32(4.0), atol=1e-5)
+
+    var unit_box = AabbTile(
+        TileF32(-1.0), TileF32(-1.0), TileF32(-1.0),
+        TileF32(1.0), TileF32(1.0), TileF32(1.0),
+    )
+    var xf_box = aabb_transform_tile(world, unit_box)
+    assert_almost_equal(xf_box.min_x[0], Float32(10.0), atol=1e-4)
+    assert_almost_equal(xf_box.max_x[0], Float32(14.0), atol=1e-4)
+    assert_true(aabb_overlap_tile(xf_box, xf_box)[0])
+    assert_true(aabb_sphere_overlap_tile(xf_box, TileF32(12.0), TileF32(3.0), TileF32(4.0), TileF32(0.25))[0])
+
+    var frustum = FrustumSIMD.from_box(0.0, -5.0, -5.0, 20.0, 10.0, 10.0)
+    assert_true(frustum_test_aabb_tile(frustum, xf_box)[0])
+    var far_box = AabbTile(
+        TileF32(50.0), TileF32(50.0), TileF32(50.0),
+        TileF32(52.0), TileF32(52.0), TileF32(52.0),
+    )
+    assert_true(not frustum_test_aabb_tile(frustum, far_box)[0])
+
+
+def main() raises:
+    TestSuite.discover_tests[__functions_in_module()]().run()
+"""
+
+
+@dataclass(frozen=True)
+class StandaloneCrate:
+    crate_name: str
+    short_name: str
+    allowed_pkgs: tuple[str, ...]
+    test_relpath: str | None  # None -> use MATH_SMOKE_MOJO
+
+
+CRATES: tuple[StandaloneCrate, ...] = (
+    StandaloneCrate("malphas_math", "math", ("math",), None),
+    StandaloneCrate("malphas_vfs", "vfs", ("vfs",), "tests/test_vfs_standalone.mojo"),
+    StandaloneCrate("malphas_ui", "ui", ("ui",), "tests/test_ui_standalone.mojo"),
+    StandaloneCrate("malphas_sirius", "sirius", ("math", "sirius"), "tests/test_sirius_standalone.mojo"),
+    StandaloneCrate("malphas_ecs", "ecs", ("math", "ecs"), "tests/test_ecs_standalone.mojo"),
+)
+
+
+def resolve_mojo_executable(root: Path) -> list[str]:
+    mojo = shutil.which("mojo")
+    if mojo:
+        return [mojo]
+    pixi = shutil.which("pixi")
+    if not pixi:
+        candidate = Path.home() / ".pixi" / "bin" / "pixi"
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            pixi = str(candidate)
+    if pixi:
+        return [pixi, "run", "--manifest-path", str(root / "pixi.toml"), "mojo"]
+    raise RuntimeError("mojo compiler not found in PATH and pixi is unavailable")
+
+
+def verify_crate(root: Path, mojo_cmd: list[str], crate: StandaloneCrate) -> tuple[bool, float, str]:
+    t0 = time.perf_counter()
+    with tempfile.TemporaryDirectory(prefix=f"malphas_isolated_{crate.short_name}_") as tmp_str:
+        tmp_root = Path(tmp_str)
+        inc_dir = tmp_root / "inc"
+        run_dir = tmp_root / "runner"
+        inc_dir.mkdir(parents=True, exist_ok=True)
+        run_dir.mkdir(parents=True, exist_ok=True)
+
+        for pkg in crate.allowed_pkgs:
+            src_pkg = root / "src" / pkg
+            if not src_pkg.is_dir():
+                return False, 0.0, f"missing source package directory: {src_pkg}"
+            shutil.copytree(
+                src_pkg,
+                inc_dir / pkg,
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+            )
+
+        if crate.test_relpath is None:
+            entry_path = run_dir / "test_math_standalone.mojo"
+            entry_path.write_text(MATH_SMOKE_MOJO, encoding="utf-8")
+        else:
+            src_test = root / crate.test_relpath
+            if not src_test.is_file():
+                return False, 0.0, f"missing standalone test file: {src_test}"
+            entry_path = run_dir / src_test.name
+            shutil.copy2(src_test, entry_path)
+
+        cmd = [*mojo_cmd, "run", "-I", str(inc_dir), str(entry_path)]
+        res = subprocess.run(
+            cmd,
+            cwd=str(tmp_root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        elapsed = time.perf_counter() - t0
+        if res.returncode != 0:
+            detail = (res.stdout + "\n" + res.stderr).strip()
+            return False, elapsed, detail
+        return True, elapsed, (res.stdout.strip() or "ok")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Verify that every Malphas standalone Mojo library compiles and passes tests in isolation."
+    )
+    parser.add_argument("--root", type=Path, default=ROOT, help="Repository root directory")
+    args = parser.parse_args()
+
+    root = args.root.resolve()
+    try:
+        mojo_cmd = resolve_mojo_executable(root)
+    except RuntimeError as exc:
+        print(f"FAIL STANDALONE CRATES | {exc}", file=sys.stderr)
+        return 1
+
+    print("=== Standalone Isolated Mojo Crate Verification ===")
+    passed = 0
+    failed_names: list[str] = []
+
+    for idx, crate in enumerate(CRATES, start=1):
+        deps_str = ", ".join(crate.allowed_pkgs)
+        ok, elapsed, detail = verify_crate(root, mojo_cmd, crate)
+        if ok:
+            passed += 1
+            print(f"  [{idx}/{len(CRATES)}] {crate.crate_name:<15} (isolated -I: {deps_str:<13}) PASS ({elapsed:.2f}s)")
+        else:
+            failed_names.append(crate.crate_name)
+            print(
+                f"  [{idx}/{len(CRATES)}] {crate.crate_name:<15} (isolated -I: {deps_str:<13}) FAIL ({elapsed:.2f}s)",
+                file=sys.stderr,
+            )
+            print(f"--- {crate.crate_name} failure output ---\n{detail}\n---", file=sys.stderr)
+
+    names_csv = ", ".join(c.short_name for c in CRATES)
+    if failed_names:
+        print(
+            f"\nFAIL STANDALONE CRATES | {passed}/{len(CRATES)} isolated Mojo libraries verified "
+            f"(failed: {', '.join(failed_names)})",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(
+        f"\nPASS STANDALONE CRATES | {passed}/{len(CRATES)} isolated Mojo libraries verified ({names_csv})"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

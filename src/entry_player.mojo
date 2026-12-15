@@ -1,0 +1,185 @@
+from std.math import sqrt
+from std.sys import size_of
+from abi.host import (
+    ComponentSchema, HostTable, InputEvent, MALPHAS_ABI_VERSION,
+    EVENT_POINTER_MOV, EVENT_POINTER_BTN, EVENT_POINTER_SCROLL, EVENT_KEY,
+    KEY_SPACE, MOD_SHIFT, MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_RELEASE_BIT,
+    CURSOR_DEFAULT, FRAME_FLAG_SHOW_GUIDES_OVERLAY, verify_abi_sizes,
+)
+from math.vec import TileF32
+from ecs.query import sincos_tile
+from ecs.world import (
+    ECS_WORLD_SCHEMA_HASH, EcsWorld, ecs_populate_default_scene,
+    ecs_world_destroy, ecs_world_init, verify_ecs_layouts,
+)
+from rhi.planner import rhi_step_and_sync, verify_rhi_layouts
+from sirius.light_guide import verify_sirius_layouts
+from vfs.vfs import verify_vfs_layouts
+
+# Standalone game runtime entrypoint: STRICTLY zero imports from src/editor/.
+comptime PLAYER_PAGE_BYTES: UInt64 = 4096
+comptime DRAG_NONE: UInt32 = 0
+comptime DRAG_ORBIT: UInt32 = 1
+comptime DRAG_PAN: UInt32 = 2
+
+
+@fieldwise_init
+struct PlayerWorldState(Copyable, Movable):
+    var ecs: EcsWorld
+    var drag_mode: UInt32
+    var show_guides: UInt32
+    var drag_x: Float32
+    var drag_y: Float32
+
+
+def _register_player_schema(host: Pointer[HostTable, MutUntrackedOrigin]) -> Int32:
+    var schema = ComponentSchema(ECS_WORLD_SCHEMA_HASH, 1, UInt32(size_of[PlayerWorldState]()), 64, 1, 0)
+    var sref = Pointer(to=schema)
+    var rc = host[].register_schema_fn(OpaquePointer[ImmutAnyOrigin](unsafe_from_address=Int(sref)), 1)
+    return -4 if sref[].schema_hash == 0 else rc
+
+
+def _pan_player_camera(mut ecs: EcsWorld, dx: Float32, dy: Float32):
+    var sc = sincos_tile(TileF32(ecs.cam_pitch, ecs.cam_yaw, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
+    var sp = sc[0][0]; var cp = sc[1][0]; var sy = sc[0][1]; var cy = sc[1][1]
+    var fx = -(cp * sy); var fy = -sp; var fz = -(cp * cy)
+    var sx = -fz; var sz = fx
+    var inv_sl = Float32(1.0) / sqrt(max(sx * sx + sz * sz, Float32(1e-12)))
+    sx *= inv_sl; sz *= inv_sl
+    var scale = max(ecs.cam_dist, Float32(1.0)) * Float32(0.0022)
+    ecs.cam_target_x += (-dx * sx + dy * (-(sz * fy))) * scale
+    ecs.cam_target_y += (dy * (sz * fx - sx * fz)) * scale
+    ecs.cam_target_z += (-dx * sz + dy * (sx * fy)) * scale
+
+
+@export("malphas_init")
+def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C") -> Int32:
+    verify_abi_sizes()
+    verify_ecs_layouts()
+    verify_rhi_layouts()
+    verify_sirius_layouts()
+    verify_vfs_layouts()
+    comptime assert size_of[PlayerWorldState]() <= Int(PLAYER_PAGE_BYTES), "PlayerWorldState must fit 4 KiB"
+    if not host:
+        return -1
+    var h = host.value()
+    if h[].abi_version != MALPHAS_ABI_VERSION:
+        return -1
+    if _register_player_schema(h) < 0:
+        return -2
+    var mem = h[].alloc_pages_fn(PLAYER_PAGE_BYTES, 64)
+    if not mem:
+        return -3
+
+    var ecs = EcsWorld.empty()
+    if ecs_world_init(ecs, h[].alloc_pages_fn, 1, 4096, h[].free_pages_fn) != 0:
+        h[].free_pages_fn(mem.value(), PLAYER_PAGE_BYTES)
+        return -4
+
+    _ = ecs_populate_default_scene(ecs, h[].alloc_pages_fn, h[].free_pages_fn, 8)
+    var world_ptr = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(mem.value()))
+    world_ptr[] = PlayerWorldState(ecs^, DRAG_NONE, 0, 0.0, 0.0)
+    h[].frame_state[].world_state_ptr = UInt64(Int(world_ptr))
+    h[].frame_state[].sirius_guiding_enabled = 1
+    h[].frame_state[].request_idle_wait = 0
+    h[].frame_state[].ui_primitive_count = 0
+    h[].frame_state[].selected_entity_id = 0
+    h[].frame_state[].cursor_shape = CURSOR_DEFAULT
+    return 0
+
+
+@export("malphas_tick")
+def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C") -> Int32:
+    if not host:
+        return -1
+    var h = host.value()
+    var fp = h[].frame_state
+    if fp[].world_state_ptr == 0:
+        return -2
+
+    var wp = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(fp[].world_state_ptr))
+    var mods = fp[].key_modifiers
+    if fp[].input_count > 0 and fp[].input_events_ptr != 0:
+        var events = Pointer[InputEvent, MutUntrackedOrigin](unsafe_from_address=Int(fp[].input_events_ptr))
+        var n_ev = min(Int(fp[].input_count), 64)
+        for i in range(n_ev):
+            var ev = events[unsafe_offset=i]
+            if ev.kind == EVENT_KEY:
+                if ev.code == KEY_SPACE or ev.code == 32:
+                    wp[].ecs.sim_running = 0 if wp[].ecs.sim_running != 0 else 1
+                elif ev.code == 71 or ev.code == 103:
+                    fp[].sirius_guiding_enabled = 0 if fp[].sirius_guiding_enabled != 0 else 1
+                elif ev.code == 76 or ev.code == 108:
+                    wp[].show_guides = 0 if wp[].show_guides != 0 else 1
+            elif ev.kind == EVENT_POINTER_SCROLL:
+                wp[].ecs.cam_dist = min(max(wp[].ecs.cam_dist - ev.y * Float32(0.55), Float32(2.0)), Float32(24.0))
+            elif ev.kind == EVENT_POINTER_BTN:
+                var is_rel = (ev.code & MOUSE_RELEASE_BIT) != 0
+                var btn = ev.code & 0xFF
+                if is_rel:
+                    wp[].drag_mode = DRAG_NONE
+                elif btn == 4 or btn == 5:
+                    var d: Float32 = -0.45 if btn == 4 else 0.45
+                    wp[].ecs.cam_dist = min(max(wp[].ecs.cam_dist + d, Float32(2.0)), Float32(24.0))
+                elif btn == MOUSE_MIDDLE or ((btn == MOUSE_LEFT or btn == MOUSE_RIGHT) and (mods & MOD_SHIFT) != 0):
+                    wp[].drag_mode = DRAG_PAN; wp[].drag_x = ev.x; wp[].drag_y = ev.y
+                elif btn == MOUSE_LEFT or btn == MOUSE_RIGHT:
+                    wp[].drag_mode = DRAG_ORBIT; wp[].drag_x = ev.x; wp[].drag_y = ev.y
+            elif ev.kind == EVENT_POINTER_MOV and wp[].drag_mode != DRAG_NONE:
+                var dx = ev.x - wp[].drag_x; var dy = ev.y - wp[].drag_y
+                wp[].drag_x = ev.x; wp[].drag_y = ev.y
+                if wp[].drag_mode == DRAG_ORBIT:
+                    wp[].ecs.cam_yaw -= dx * Float32(0.008)
+                    wp[].ecs.cam_pitch = min(max(wp[].ecs.cam_pitch + dy * Float32(0.006), Float32(-1.2)), Float32(1.35))
+                elif wp[].drag_mode == DRAG_PAN:
+                    _pan_player_camera(wp[].ecs, dx, dy)
+
+    var fb_w = max(fp[].fb_width, UInt32(640))
+    var fb_h = max(fp[].fb_height, UInt32(360))
+    fp[].vp_x = 0; fp[].vp_y = 0; fp[].vp_w = fb_w; fp[].vp_h = fb_h
+    rhi_step_and_sync(wp[].ecs, fp[], Float32(fb_w), Float32(fb_h), h[].dispatch_jobs_fn, True)
+
+    if wp[].show_guides != 0:
+        fp[].frame_flags |= FRAME_FLAG_SHOW_GUIDES_OVERLAY
+    else:
+        fp[].frame_flags &= ~FRAME_FLAG_SHOW_GUIDES_OVERLAY
+
+    fp[].ui_primitive_count = 0
+    fp[].selected_entity_id = 0
+    fp[].cursor_shape = CURSOR_DEFAULT
+    var is_idle = (
+        wp[].ecs.sim_running == 0 and fp[].dirty_packet_count == 0
+        and fp[].input_count == 0 and fp[].pick_drain_frames == 0 and fp[].frame_index > 1
+    )
+    fp[].request_idle_wait = 1 if is_idle else 0
+    return 0
+
+
+@export("malphas_reload")
+def malphas_reload(host: Optional[Pointer[HostTable, MutUntrackedOrigin]], prev_world_ptr: UInt64) abi("C") -> Int32:
+    if not host:
+        return -1
+    var h = host.value()
+    if h[].abi_version != MALPHAS_ABI_VERSION or _register_player_schema(h) < 0:
+        return -2
+    if prev_world_ptr != 0:
+        var wp = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(prev_world_ptr))
+        if wp[].ecs.schema_hash != ECS_WORLD_SCHEMA_HASH:
+            return -3
+        h[].frame_state[].world_state_ptr = prev_world_ptr
+        h[].frame_state[].request_idle_wait = 0
+        return 0
+    return malphas_init(host)
+
+
+@export("malphas_shutdown")
+def malphas_shutdown(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"):
+    if not host:
+        return
+    var h = host.value()
+    var ptr = h[].frame_state[].world_state_ptr
+    if ptr != 0:
+        var wp = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(ptr))
+        ecs_world_destroy(wp[].ecs, h[].free_pages_fn)
+        h[].free_pages_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(ptr)), PLAYER_PAGE_BYTES)
+        h[].frame_state[].world_state_ptr = 0

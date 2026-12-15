@@ -1,0 +1,707 @@
+#if !defined(_WIN32) && !defined(__ANDROID__)
+
+#define _DEFAULT_SOURCE
+#define _POSIX_C_SOURCE 200809L
+
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#if defined(__linux__)
+  #include <sys/inotify.h>
+  #include "pal_wayland.h"
+  #include "pal_xcb.h"
+#endif
+
+#include "malphas_abi.h"
+#include "pal_jobs.h"
+#include "vk_bootstrap.h"
+
+/* =========================================================================
+ * Host Callbacks (Strict <= 4 Scalar Args C ABI)
+ * ========================================================================= */
+#define MAX_REGISTERED_SCHEMAS 32u
+
+static MalphasComponentSchema g_schemas[MAX_REGISTERED_SCHEMAS];
+static uint32_t g_schema_count = 0u;
+static int32_t  g_schema_validating_reload = 0;
+
+static void* host_alloc_pages(uint64_t size_bytes, uint32_t align_bytes) {
+    (void)align_bytes;
+    void* p = mmap(NULL, (size_t)size_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return (p == MAP_FAILED) ? NULL : p;
+}
+
+static void host_free_pages(void* ptr, uint64_t size_bytes) {
+    if (ptr && size_bytes > 0ULL) munmap(ptr, (size_t)size_bytes);
+}
+
+static int32_t host_register_schema(const void* schema_ptr, uint32_t count) {
+    if (!schema_ptr || count == 0u || count > MAX_REGISTERED_SCHEMAS) return -1;
+    const MalphasComponentSchema* incoming = (const MalphasComponentSchema*)schema_ptr;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (incoming[i].schema_hash == 0ULL || incoming[i].element_size == 0u) return -1;
+    }
+    if (g_schema_validating_reload && g_schema_count > 0u) {
+        if (count != g_schema_count) return -2;
+        for (uint32_t i = 0; i < count; ++i) {
+            if (incoming[i].schema_hash != g_schemas[i].schema_hash ||
+                incoming[i].element_size != g_schemas[i].element_size ||
+                incoming[i].alignment != g_schemas[i].alignment) {
+                return -2;
+            }
+        }
+        return (int32_t)count;
+    }
+    memcpy(g_schemas, incoming, (size_t)count * sizeof(MalphasComponentSchema));
+    g_schema_count = count;
+    return (int32_t)count;
+}
+
+static void host_log_msg(uint32_t level, const char* utf8_ptr, uint32_t byte_len) {
+    (void)level;
+    if (utf8_ptr && byte_len > 0u) {
+        fwrite(utf8_ptr, 1u, (size_t)byte_len, stdout);
+        fputc('\n', stdout);
+    }
+}
+
+static int32_t host_read_file(const char* path, void* out_buf, uint64_t max_bytes, uint64_t* out_size) {
+    if (!path || path[0] == '\0' || !out_size) return -1;
+    *out_size = 0ULL;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
+        close(fd);
+        return -1;
+    }
+    const uint64_t fsz = (uint64_t)st.st_size;
+    *out_size = fsz;
+    if (!out_buf) {
+        close(fd);
+        return 0;
+    }
+    if (fsz > max_bytes) {
+        close(fd);
+        return -2;
+    }
+    uint8_t* dst = (uint8_t*)out_buf;
+    uint64_t off = 0ULL;
+    while (off < fsz) {
+        const size_t chunk = (fsz - off > 65536ULL) ? 65536u : (size_t)(fsz - off);
+        ssize_t n = read(fd, dst + off, chunk);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return -3;
+        }
+        if (n == 0) break;
+        off += (uint64_t)n;
+    }
+    close(fd);
+    *out_size = off;
+    return (off == fsz) ? 0 : -4;
+}
+
+static int32_t host_write_file(const char* path, const void* data, uint64_t size_bytes, uint32_t flags) {
+    (void)flags;
+    if (!path || path[0] == '\0' || (!data && size_bytes > 0ULL)) return -1;
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return -1;
+    const uint8_t* src = (const uint8_t*)data;
+    uint64_t off = 0ULL;
+    while (off < size_bytes) {
+        const size_t chunk = (size_bytes - off > 65536ULL) ? 65536u : (size_t)(size_bytes - off);
+        ssize_t w = write(fd, src + off, chunk);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return -2;
+        }
+        off += (uint64_t)w;
+    }
+    return (close(fd) == 0) ? 0 : -3;
+}
+
+/* =========================================================================
+ * Hot-Reloadable Freestanding Core Module (mtime + schema_hash validated)
+ * ========================================================================= */
+typedef struct CoreModule {
+    void*             handle;
+    MalphasInitFn     init_fn;
+    MalphasTickFn     tick_fn;
+    MalphasReloadFn   reload_fn;
+    MalphasShutdownFn shutdown_fn;
+    uint64_t          mtime_ns;
+    uint64_t          file_size;
+    uint32_t          generation;
+    char              staged_path[256];
+} CoreModule;
+
+static int stat_core_file(const char* path, uint64_t* out_mtime_ns, uint64_t* out_size) {
+    struct stat st;
+    if (stat(path, &st) != 0) return -1;
+#if defined(__APPLE__)
+    *out_mtime_ns = (uint64_t)st.st_mtimespec.tv_sec * 1000000000ULL + (uint64_t)st.st_mtimespec.tv_nsec;
+#else
+    *out_mtime_ns = (uint64_t)st.st_mtim.tv_sec * 1000000000ULL + (uint64_t)st.st_mtim.tv_nsec;
+#endif
+    *out_size = (uint64_t)st.st_size;
+    return 0;
+}
+
+static int copy_file_bytes(const char* src, const char* dst) {
+    int in_fd = open(src, O_RDONLY);
+    if (in_fd < 0) return -1;
+    int out_fd = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0700);
+    if (out_fd < 0) { close(in_fd); return -2; }
+    uint8_t buf[16384];
+    ssize_t n;
+    int rc = 0;
+    while ((n = read(in_fd, buf, sizeof(buf))) > 0) {
+        ssize_t off = 0;
+        while (off < n) {
+            ssize_t w = write(out_fd, buf + off, (size_t)(n - off));
+            if (w <= 0) { rc = -3; break; }
+            off += w;
+        }
+        if (rc != 0) break;
+    }
+    if (n < 0) rc = -4;
+    close(out_fd);
+    close(in_fd);
+    return rc;
+}
+
+#define LOAD_CORE_SYM(dst, h, name) \
+    do { void* _sym = dlsym((h), (name)); memcpy(&(dst), &_sym, sizeof(dst)); } while (0)
+
+static int core_load_staged(const char* src_path, uint32_t gen, CoreModule* out) {
+    memset(out, 0, sizeof(*out));
+    if (stat_core_file(src_path, &out->mtime_ns, &out->file_size) != 0 || out->file_size == 0ULL) {
+        return -1;
+    }
+    snprintf(out->staged_path, sizeof(out->staged_path), "/tmp/malphas_core_%d_%u.so", (int)getpid(), gen);
+    if (copy_file_bytes(src_path, out->staged_path) != 0) {
+        unlink(out->staged_path);
+        return -2;
+    }
+    void* h = dlopen(out->staged_path, RTLD_NOW | RTLD_LOCAL);
+    if (!h) {
+        unlink(out->staged_path);
+        return -3;
+    }
+    out->handle     = h;
+    out->generation = gen;
+    LOAD_CORE_SYM(out->init_fn,     h, "malphas_init");
+    LOAD_CORE_SYM(out->tick_fn,     h, "malphas_tick");
+    LOAD_CORE_SYM(out->reload_fn,   h, "malphas_reload");
+    LOAD_CORE_SYM(out->shutdown_fn, h, "malphas_shutdown");
+    if (!out->init_fn || !out->tick_fn || !out->reload_fn || !out->shutdown_fn) {
+        dlclose(h);
+        unlink(out->staged_path);
+        memset(out, 0, sizeof(*out));
+        return -4;
+    }
+    return 0;
+}
+
+static void core_unload(CoreModule* m) {
+    if (!m) return;
+    if (m->handle) {
+        dlclose(m->handle);
+        m->handle = NULL;
+    }
+    if (m->staged_path[0] != '\0') {
+        unlink(m->staged_path);
+        m->staged_path[0] = '\0';
+    }
+}
+
+#if defined(__linux__)
+
+static int core_try_hot_reload(const char* core_path, CoreModule* active, MalphasHostTable* host) {
+    uint64_t mtime_ns = 0ULL, fsize = 0ULL;
+    if (stat_core_file(core_path, &mtime_ns, &fsize) != 0) return 0;
+    if (mtime_ns == active->mtime_ns && fsize == active->file_size) return 0;
+
+    CoreModule candidate;
+    if (core_load_staged(core_path, active->generation + 1u, &candidate) != 0) {
+        return -1;
+    }
+    const uint64_t prev_world = host->frame_state->world_state_ptr;
+    g_schema_validating_reload = 1;
+    const int32_t rc = candidate.reload_fn(host, prev_world);
+    g_schema_validating_reload = 0;
+
+    if (rc != 0) {
+        fprintf(stderr, "HOT-RELOAD REJECTED | schema_hash mismatch or reload rc=%d (keeping gen=%u)\n", rc, active->generation);
+        core_unload(&candidate);
+        active->mtime_ns  = mtime_ns;
+        active->file_size = fsize;
+        return -2;
+    }
+
+    core_unload(active);
+    *active = candidate;
+    printf("HOT-RELOAD OK | gen=%u schemas=%u world=0x%llx\n",
+           active->generation, g_schema_count, (unsigned long long)host->frame_state->world_state_ptr);
+    fflush(stdout);
+    return 1;
+}
+
+static int setup_inotify_watch(const char* core_path) {
+    int ifd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (ifd < 0) return -1;
+    char dir[512];
+    const char* slash = strrchr(core_path, '/');
+    if (slash && (size_t)(slash - core_path) < sizeof(dir) - 1u) {
+        size_t len = (size_t)(slash - core_path);
+        memcpy(dir, core_path, len);
+        dir[len] = '\0';
+        if (len == 0u) strcpy(dir, "/");
+    } else {
+        strcpy(dir, ".");
+    }
+    inotify_add_watch(ifd, dir, IN_CLOSE_WRITE | IN_MOVED_TO | IN_ATTRIB);
+    return ifd;
+}
+
+static void drain_inotify(int ifd) {
+    if (ifd < 0) return;
+    char buf[1024];
+    while (read(ifd, buf, sizeof(buf)) > 0) {}
+}
+
+static double now_monotonic_sec(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+static double now_process_cpu_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec * 1e-6;
+}
+
+static int32_t wait_for_os_or_reload(
+    int use_wayland, MalphasWaylandWindow* wl_win, MalphasXcbWindow* xcb_win,
+    int inotify_fd, int32_t timeout_ms, uint32_t* out_reload_ready
+) {
+    if (out_reload_ready) *out_reload_ready = 0u;
+    if (use_wayland) {
+        return pal_wl_prepare_and_poll(wl_win, (int32_t)inotify_fd, timeout_ms, out_reload_ready);
+    }
+    if (xcb_win->flush) xcb_win->flush(xcb_win->conn);
+    struct pollfd pfds[2];
+    nfds_t nfds = 1;
+    pfds[0].fd = (int)xcb_win->fd; pfds[0].events = POLLIN; pfds[0].revents = 0;
+    if (inotify_fd >= 0) {
+        pfds[1].fd = inotify_fd; pfds[1].events = POLLIN; pfds[1].revents = 0;
+        nfds = 2;
+    }
+    int prc = poll(pfds, nfds, (int)timeout_ms);
+    if (prc < 0 && errno == EINTR) return 0;
+    if (out_reload_ready && prc > 0 && inotify_fd >= 0 && (pfds[1].revents & POLLIN)) {
+        *out_reload_ready = 1u;
+    }
+    return (int32_t)prc;
+}
+
+#endif /* __linux__ */
+
+int main(int argc, char** argv) {
+    int         headless       = 0;
+    uint32_t    max_frames     = 0u;
+    uint32_t    verify_idle_ms = 0u;
+    const char* screenshot_ppm = NULL;
+    const char* shader_dir     = "./build/shaders";
+    int         has_pick_at    = 0;
+    float       pick_at_x      = 0.0f;
+    float       pick_at_y      = 0.0f;
+    int         has_click_at   = 0;
+    float       click_at_x     = 0.0f;
+    float       click_at_y     = 0.0f;
+    int         force_guides   = 0;
+    uint32_t    spawn_n        = 0u;
+
+#if defined(__APPLE__)
+    const char* core_lib = "./build/host-editor/libmalphas_core.dylib";
+    const uint32_t plat  = MALPHAS_PLATFORM_MACOS;
+#else
+    const char* core_lib = "./build/host-editor/libmalphas_core.so";
+    const uint32_t plat  = MALPHAS_PLATFORM_LINUX;
+#endif
+
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--headless-check") == 0) headless = 1;
+        else if (strcmp(argv[i], "--core") == 0 && i + 1 < argc) core_lib = argv[++i];
+        else if (strcmp(argv[i], "--shaders") == 0 && i + 1 < argc) shader_dir = argv[++i];
+        else if (strcmp(argv[i], "--max-frames") == 0 && i + 1 < argc) max_frames = (uint32_t)strtoul(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) screenshot_ppm = argv[++i];
+        else if (strcmp(argv[i], "--verify-idle-ms") == 0 && i + 1 < argc) verify_idle_ms = (uint32_t)strtoul(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--pick-at") == 0 && i + 1 < argc) {
+            if (sscanf(argv[++i], "%f,%f", &pick_at_x, &pick_at_y) == 2) has_pick_at = 1;
+        } else if (strcmp(argv[i], "--click-at") == 0 && i + 1 < argc) {
+            if (sscanf(argv[++i], "%f,%f", &click_at_x, &click_at_y) == 2) has_click_at = 1;
+        } else if (strcmp(argv[i], "--guides-overlay") == 0) {
+            force_guides = 1;
+        } else if (strcmp(argv[i], "--spawn-n") == 0 && i + 1 < argc) {
+            spawn_n = (uint32_t)strtoul(argv[++i], NULL, 10);
+        } else {
+            core_lib = argv[i];
+        }
+    }
+
+#if !defined(__linux__)
+    (void)max_frames; (void)verify_idle_ms; (void)screenshot_ppm; (void)shader_dir;
+    (void)has_pick_at; (void)pick_at_x; (void)pick_at_y;
+    (void)has_click_at; (void)click_at_x; (void)click_at_y;
+    (void)force_guides; (void)spawn_n;
+#endif
+
+    MALPHAS_ALIGN(64) MalphasVkCaps      vk_caps;
+    MALPHAS_ALIGN(64) MalphasFrameState  frame;
+    MALPHAS_ALIGN(64) MalphasHostTable   host;
+    MalphasHostIoTable io_table;
+    MalphasVkRuntime   vk_rt;
+
+    memset(&frame, 0, sizeof(frame));
+    memset(&host, 0, sizeof(host));
+    memset(&io_table, 0, sizeof(io_table));
+    io_table.read_file  = host_read_file;
+    io_table.write_file = host_write_file;
+    frame.io_table_ptr  = (uint64_t)(uintptr_t)&io_table;
+    frame.dpi_scale     = 1.0f;
+
+    const int32_t vk_rc = malphas_vk_probe(&vk_rt, &vk_caps);
+
+    host.abi_version     = MALPHAS_ABI_VERSION;
+    host.platform_id     = plat;
+    host.alloc_pages     = host_alloc_pages;
+    host.free_pages      = host_free_pages;
+    host.dispatch_jobs   = malphas_job_pool_dispatch;
+    host.register_schema = host_register_schema;
+    host.log_msg         = host_log_msg;
+    host.vk_caps         = &vk_caps;
+    host.frame_state     = &frame;
+
+    if (headless) {
+        printf("PAL=posix(%u) ABI=%u VK_RC=%d GPU=\"%s\" TIER=%u SUBGROUP=%u VRAM=%lluMiB XFER=0x%x MAX_INST=%u WL=%u XCB=%u\n",
+               plat, host.abi_version, vk_rc,
+               vk_rc == 0 ? vk_rt.device_name : "none",
+               vk_caps.hw_ray_query, vk_caps.subgroup_size,
+               (unsigned long long)(vk_caps.vram_bytes / (1024ULL * 1024ULL)),
+               vk_caps.transfer_caps, vk_caps.max_gpu_instances,
+               vk_rt.has_wayland_surface, vk_rt.has_xcb_surface);
+        malphas_vk_unload(&vk_rt);
+        return 0;
+    }
+
+    CoreModule core;
+    if (core_load_staged(core_lib, 0u, &core) != 0) {
+        fprintf(stderr, "error: failed to load freestanding core '%s'\n", core_lib);
+        malphas_vk_unload(&vk_rt);
+        return 1;
+    }
+
+    if (core.init_fn(&host) != 0) {
+        fprintf(stderr, "error: malphas_init failed\n");
+        core_unload(&core);
+        malphas_vk_unload(&vk_rt);
+        return 2;
+    }
+
+#if defined(__linux__)
+    MalphasWaylandWindow wl_win;
+    MalphasXcbWindow     xcb_win;
+    memset(&wl_win, 0, sizeof(wl_win));
+    memset(&xcb_win, 0, sizeof(xcb_win));
+    xcb_win.fd = -1;
+
+    void* vk_renderer = NULL;
+    int use_wayland = 0;
+    int have_window = 0;
+    const char* title = "Malphas Engine — Visual Workbench (Vulkan 1.3)";
+    const char* force_backend = getenv("MALPHAS_BACKEND");
+    const char* wl_disp = getenv("WAYLAND_DISPLAY");
+    const int try_wl  = (wl_disp != NULL && wl_disp[0] != '\0') &&
+                        (force_backend == NULL || strcmp(force_backend, "xcb") != 0);
+    const int try_xcb = (force_backend == NULL || strcmp(force_backend, "wayland") != 0);
+
+    if (vk_rc == 0 && try_wl && vk_rt.has_wayland_surface != 0u) {
+        if (pal_wl_open(&wl_win, 1280u, 720u, title) == 0) {
+            if (malphas_vk_renderer_create_wayland(
+                    &vk_rt, &vk_caps, wl_win.display, wl_win.surface,
+                    wl_win.width, wl_win.height, shader_dir, &vk_renderer) == 0) {
+                use_wayland = 1;
+                have_window = 1;
+            } else {
+                pal_wl_close(&wl_win);
+            }
+        }
+    }
+
+    if (!have_window && vk_rc == 0 && try_xcb && vk_rt.has_xcb_surface != 0u) {
+        if (malphas_xcb_window_create(&xcb_win, 1280u, 720u, title) == 0) {
+            const int32_t rrc = malphas_vk_renderer_create_xcb(
+                &vk_rt, &vk_caps, xcb_win.conn, xcb_win.win,
+                xcb_win.width, xcb_win.height, shader_dir, &vk_renderer
+            );
+            if (rrc != 0) {
+                fprintf(stderr, "error: Vulkan 1.3 Dynamic Rendering init failed (rc=%d, shaders=%s)\n", rrc, shader_dir);
+                malphas_xcb_window_destroy(&xcb_win);
+                core.shutdown_fn(&host);
+                core_unload(&core);
+                malphas_vk_unload(&vk_rt);
+                return 3;
+            }
+            use_wayland = 0;
+            have_window = 1;
+        }
+    }
+
+    if (have_window) {
+        const int inotify_fd = setup_inotify_watch(core_lib);
+        MalphasInputEvent events[64];
+        uint32_t win_w = use_wayland ? wl_win.width : xcb_win.width;
+        uint32_t win_h = use_wayland ? wl_win.height : xcb_win.height;
+
+        frame.fb_width              = win_w;
+        frame.fb_height             = win_h;
+        frame.dpi_scale             = use_wayland ? (float)wl_win.dpi_scale : 1.0f;
+        frame.input_events_ptr      = (uint64_t)(uintptr_t)events;
+        frame.io_table_ptr          = (uint64_t)(uintptr_t)&io_table;
+        frame.upload_ring_capacity  = malphas_vk_renderer_upload_ring_capacity(vk_renderer);
+        frame.ui_primitive_capacity = malphas_vk_renderer_ui_capacity(vk_renderer);
+
+        printf("WORKBENCH LIVE | BACKEND=%s GPU=\"%s\" VK=1.%u TIER=%u SG=%u VRAM=%lluMiB XFER=0x%x(REBAR=%u,ASYNC=%u,UMA=%u) MAX_INST=%u UI_CAP=%u SCHEMAS=%u UI_BDA=0x%llx\n",
+               use_wayland ? "wayland" : "xcb",
+               vk_rt.device_name,
+               (vk_caps.api_version >> 12u) & 0x3FFu,
+               vk_caps.hw_ray_query, vk_caps.subgroup_size,
+               (unsigned long long)(vk_caps.vram_bytes / (1024ULL * 1024ULL)),
+               vk_caps.transfer_caps,
+               (vk_caps.transfer_caps & MALPHAS_VK_CAP_REBAR) ? 1u : 0u,
+               (vk_caps.transfer_caps & MALPHAS_VK_CAP_ASYNC_TRANSFER) ? 1u : 0u,
+               (vk_caps.transfer_caps & MALPHAS_VK_CAP_UMA_COHERENT) ? 1u : 0u,
+               vk_caps.max_gpu_instances,
+               frame.ui_primitive_capacity,
+               g_schema_count,
+               (unsigned long long)vk_caps.bda_ui_primitives);
+        fflush(stdout);
+
+        const double t_start = now_monotonic_sec();
+        double t_prev = t_start;
+        uint32_t rendered_frames = 0u;
+        uint32_t idle_entries = 0u;
+        uint32_t last_sel_id = 0u;
+        int running = 1;
+        int idle_verified = 0;
+
+        while (running) {
+            uint32_t need_resize = 0u;
+            uint32_t closed = 0u;
+            uint32_t ev_count = use_wayland
+                ? pal_wl_drain_events(&wl_win, events, 64u, &need_resize, &closed)
+                : malphas_xcb_drain_events(&xcb_win, events, 64u, &need_resize, &closed);
+
+            if (closed) { running = 0; break; }
+
+            win_w = use_wayland ? wl_win.width : xcb_win.width;
+            win_h = use_wayland ? wl_win.height : xcb_win.height;
+            frame.fb_width      = win_w;
+            frame.fb_height     = win_h;
+            frame.dpi_scale     = use_wayland ? (float)(wl_win.dpi_scale > 0u ? wl_win.dpi_scale : 1u) : 1.0f;
+            frame.mouse_x       = use_wayland ? wl_win.mouse_x : xcb_win.mouse_x;
+            frame.mouse_y       = use_wayland ? wl_win.mouse_y : xcb_win.mouse_y;
+            frame.key_modifiers = use_wayland ? wl_win.key_modifiers : xcb_win.key_modifiers;
+
+            if (need_resize) {
+                malphas_vk_renderer_resize(vk_renderer, win_w, win_h);
+            }
+
+            if (has_pick_at) {
+                if ((rendered_frames == 1u || rendered_frames == 2u) && ev_count < 64u) {
+                    frame.mouse_x = pick_at_x;
+                    frame.mouse_y = pick_at_y;
+                    events[ev_count++] = (MalphasInputEvent){ MALPHAS_EVENT_POINTER_MOV, 0u, pick_at_x, pick_at_y };
+                } else if (rendered_frames == 3u && ev_count < 63u) {
+                    frame.mouse_x = pick_at_x;
+                    frame.mouse_y = pick_at_y;
+                    events[ev_count++] = (MalphasInputEvent){ MALPHAS_EVENT_POINTER_BTN, MALPHAS_MOUSE_LEFT, pick_at_x, pick_at_y };
+                    events[ev_count++] = (MalphasInputEvent){ MALPHAS_EVENT_POINTER_BTN, MALPHAS_MOUSE_LEFT | MALPHAS_MOUSE_RELEASE_BIT, pick_at_x, pick_at_y };
+                }
+            }
+            if (has_click_at && rendered_frames == 4u && ev_count < 63u) {
+                frame.mouse_x = click_at_x;
+                frame.mouse_y = click_at_y;
+                events[ev_count++] = (MalphasInputEvent){ MALPHAS_EVENT_POINTER_BTN, MALPHAS_MOUSE_LEFT, click_at_x, click_at_y };
+                events[ev_count++] = (MalphasInputEvent){ MALPHAS_EVENT_POINTER_BTN, MALPHAS_MOUSE_LEFT | MALPHAS_MOUSE_RELEASE_BIT, click_at_x, click_at_y };
+            }
+            if (force_guides && rendered_frames == 1u && ev_count < 64u) {
+                events[ev_count++] = (MalphasInputEvent){ MALPHAS_EVENT_KEY, (uint32_t)'L', 0.0f, 0.0f };
+            }
+            if (spawn_n > 0u && rendered_frames == 1u) {
+                while (spawn_n > 0u && ev_count < 64u) {
+                    events[ev_count++] = (MalphasInputEvent){ MALPHAS_EVENT_KEY, (uint32_t)'N', 0.0f, 0.0f };
+                    --spawn_n;
+                }
+            }
+
+            const int reloaded = core_try_hot_reload(core_lib, &core, &host);
+            if (reloaded > 0 && ev_count < 64u) {
+                events[ev_count++] = (MalphasInputEvent){ MALPHAS_EVENT_RESIZE, 0u, (float)win_w, (float)win_h };
+            }
+
+            const double t_now = now_monotonic_sec();
+            frame.dt_seconds   = (float)(t_now - t_prev);
+            frame.time_seconds = (float)(t_now - t_start);
+            frame.input_count  = ev_count;
+            t_prev = t_now;
+
+            /* Sync frame N-2 slot & coherent pick readback before core writes double-buffered GPU slices */
+            malphas_vk_renderer_begin_frame(vk_renderer, frame.frame_index, &vk_caps);
+            frame.input_events_ptr      = (uint64_t)(uintptr_t)events;
+            frame.ui_primitives_ptr     = (uint64_t)(uintptr_t)malphas_vk_renderer_ui_buffer_ptr(vk_renderer, frame.frame_index);
+            frame.light_guides_ptr      = (uint64_t)(uintptr_t)malphas_vk_renderer_guides_readback_ptr(vk_renderer, frame.frame_index);
+            frame.upload_ring_ptr       = (uint64_t)(uintptr_t)malphas_vk_renderer_upload_ring_ptr(vk_renderer, frame.frame_index);
+            frame.camera_gpu_ptr        = (uint64_t)(uintptr_t)malphas_vk_renderer_camera_buffer_ptr(vk_renderer, frame.frame_index);
+            frame.io_table_ptr          = (uint64_t)(uintptr_t)&io_table;
+            frame.upload_ring_capacity  = malphas_vk_renderer_upload_ring_capacity(vk_renderer);
+            frame.ui_primitive_capacity = malphas_vk_renderer_ui_capacity(vk_renderer);
+            frame.dirty_packet_count    = 0u;
+
+            core.tick_fn(&host);
+
+            /* Upload embedded/updated SDF UI atlas whenever core marks ui_atlas_dirty */
+            if (frame.ui_atlas_dirty != 0u && frame.ui_atlas_rgba_ptr != 0ULL) {
+                uint32_t aw = 256u;
+                uint32_t ah = 128u;
+                if (frame.ui_atlas_dirty > 1u) {
+                    const uint32_t pw = frame.ui_atlas_dirty & 0xFFFFu;
+                    const uint32_t ph = (frame.ui_atlas_dirty >> 16u) & 0xFFFFu;
+                    if (pw >= 16u && ph >= 16u) { aw = pw; ah = ph; }
+                }
+                if (malphas_vk_renderer_upload_ui_atlas(
+                        vk_renderer, (const void*)(uintptr_t)frame.ui_atlas_rgba_ptr, aw, ah) == 0) {
+                    frame.ui_atlas_dirty = 0u;
+                }
+            }
+
+            /* Never block in idle poll(-1) while GPU pick readback frames are still draining */
+            if (frame.request_idle_wait != 0u && frame.pick_drain_frames == 0u) {
+                ++idle_entries;
+                uint32_t reload_ready = 0u;
+
+                if (verify_idle_ms > 0u && !idle_verified) {
+                    const double cpu0 = now_process_cpu_ms();
+                    const double w0   = now_monotonic_sec();
+                    const uint32_t f0 = rendered_frames;
+                    int32_t prc = wait_for_os_or_reload(
+                        use_wayland, &wl_win, &xcb_win, inotify_fd, (int32_t)verify_idle_ms, &reload_ready
+                    );
+                    const double cpu_delta = now_process_cpu_ms() - cpu0;
+                    const double wall_ms   = (now_monotonic_sec() - w0) * 1000.0;
+                    const double cpu_pct   = wall_ms > 0.0 ? (cpu_delta / wall_ms) * 100.0 : 0.0;
+                    if (prc > 0) {
+                        if (reload_ready) drain_inotify(inotify_fd);
+                        continue;
+                    }
+                    printf("IDLE_VERIFY | wall=%.1fms cpu=%.3fms (%.3f%%) gpu_frames_during_idle=%u poll_rc=%d\n",
+                           wall_ms, cpu_delta, cpu_pct, rendered_frames - f0, prc);
+                    fflush(stdout);
+                    idle_verified = 1;
+                    if (max_frames > 0u) break;
+                    continue;
+                }
+
+                int32_t prc = wait_for_os_or_reload(
+                    use_wayland, &wl_win, &xcb_win, inotify_fd, -1, &reload_ready
+                );
+                if (prc < 0) { running = 0; break; }
+                if (reload_ready) drain_inotify(inotify_fd);
+                continue;
+            }
+
+            const uint32_t sel_id      = frame.selected_entity_id;
+            const uint32_t show_guides = (frame.frame_flags & MALPHAS_FRAME_FLAG_SHOW_GUIDES) ? 1u : 0u;
+            last_sel_id = sel_id;
+
+            const int capture_now = (screenshot_ppm != NULL) &&
+                                    ((max_frames == 0u && rendered_frames == 1u) ||
+                                     (max_frames > 0u && rendered_frames + 1u == max_frames));
+
+            int32_t drc = malphas_vk_renderer_draw_frame(
+                vk_renderer, &frame, &vk_caps, sel_id, show_guides,
+                frame.vp_x, frame.vp_y, frame.vp_w, frame.vp_h,
+                capture_now ? screenshot_ppm : NULL
+            );
+            if (drc == 1) {
+                drc = malphas_vk_renderer_draw_frame(
+                    vk_renderer, &frame, &vk_caps, sel_id, show_guides,
+                    frame.vp_x, frame.vp_y, frame.vp_w, frame.vp_h,
+                    capture_now ? screenshot_ppm : NULL
+                );
+            }
+            if (drc < 0) {
+                fprintf(stderr, "error: Vulkan draw_frame failed (rc=%d)\n", drc);
+                break;
+            }
+            if (drc == 0) {
+                ++rendered_frames;
+                ++frame.frame_index;
+                if (frame.pick_drain_frames > 0u) frame.pick_drain_frames -= 1u;
+            }
+
+            if (has_pick_at && rendered_frames == 4u) {
+                printf("PICK_VERIFY | cursor=(%.0f,%.0f) picked_entity=%llu selected_entity=%u ui_prims=%u\n",
+                       pick_at_x, pick_at_y,
+                       (unsigned long long)vk_caps.picked_entity_id,
+                       last_sel_id, frame.ui_primitive_count);
+                fflush(stdout);
+            }
+
+            if (max_frames > 0u && rendered_frames >= max_frames && verify_idle_ms == 0u) {
+                break;
+            }
+        }
+
+        printf("WORKBENCH EXIT | backend=%s rendered_frames=%u idle_waits=%u selected=%u picked=%llu ui_prims=%u reloads=%u\n",
+               use_wayland ? "wayland" : "xcb",
+               rendered_frames, idle_entries, last_sel_id,
+               (unsigned long long)vk_caps.picked_entity_id,
+               frame.ui_primitive_count, core.generation);
+
+        if (inotify_fd >= 0) close(inotify_fd);
+        malphas_vk_renderer_destroy(vk_renderer);
+        if (use_wayland) pal_wl_close(&wl_win);
+        else malphas_xcb_window_destroy(&xcb_win);
+    } else
+#endif
+    {
+        core.tick_fn(&host);
+    }
+
+    core.shutdown_fn(&host);
+    core_unload(&core);
+    malphas_job_pool_shutdown();
+    malphas_vk_unload(&vk_rt);
+    return 0;
+}
+
+#else
+
+typedef int malphas_pal_posix_nonempty_tu;
+
+#endif /* !_WIN32 && !__ANDROID__ */

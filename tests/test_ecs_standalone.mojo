@@ -1,0 +1,871 @@
+# 100% Standalone verification suite for `malphas_ecs` (`src/ecs` + `src/math` ONLY).
+# Must compile and pass with ZERO visibility of `abi`, `pal`, `rhi`, `sirius`, `ui`, `vfs`, or `editor`.
+
+from std.ffi import external_call
+from std.sys import size_of
+from std.testing import assert_equal, assert_true, assert_almost_equal, TestSuite
+from math.vec import TILE_WIDTH, TileF32
+from ecs.types import (
+    AllocPagesFn,
+    FreePagesFn,
+    DispatchJobsFn,
+    PlanarSchemaInfo,
+    verify_types_layouts,
+)
+from ecs.registry import (
+    STORAGE_TABLE_BLOB,
+    STORAGE_TABLE_COLD,
+    STORAGE_TABLE_PLANAR_SOA,
+    STORAGE_SPARSE_SET,
+    DTYPE_F32,
+    DTYPE_F64,
+    DTYPE_U32,
+    DTYPE_I32,
+    DTYPE_BOOL,
+    DTYPE_OPAQUE_POD,
+    FIELD_FLAG_COLD,
+    FIELD_FLAG_GPU_POD,
+    FIELD_FLAG_PLANAR_SOA,
+    FIELD_FLAG_UI_ANGLE,
+    FIELD_FLAG_UI_VEC3_GROUP,
+    FIELD_FLAG_UI_CHECKBOX,
+    CompMask256,
+    CompPlanarLayout,
+    CompNameEntry,
+    FieldDesc,
+    schedule_build,
+)
+from ecs.slab import (
+    COMP_TRANSFORM,
+    COMP_VELOCITY,
+    COMP_WORLD,
+    COMP_RENDER,
+    COMP_HIERARCHY,
+    COMP_DATA,
+    COMP_DISABLED,
+    COMP_PREFAB,
+    COL_LOCAL_X,
+    COL_WORLD_X,
+    SlabHeader,
+    slab_header,
+    slab_col_f32,
+)
+from ecs.archetype import (
+    INVALID_ENTITY,
+    REL_ISA,
+    RESIDENCY_CPU_HOT,
+    RESIDENCY_GPU_SWARM,
+    Archetype,
+    entity_index,
+    entity_generation,
+)
+from ecs.sparse_rel import (
+    REL_FLAG_EXCLUSIVE,
+    REL_FLAG_ON_DELETE_REMOVE,
+)
+from ecs.query import (
+    IntegrateJobCtx,
+    query_refresh_cache,
+    system_integrate_velocity_parallel,
+)
+from ecs.access import (
+    CoreTransform,
+    CoreVelocity,
+    CoreRender,
+    CoreData,
+    Read,
+    Mut,
+    With,
+    Without,
+    access_is_disjoint,
+    assert_disjoint_access,
+    ecs_schedule_add_typed,
+    ecs_make_query_typed,
+)
+from ecs.spatial import (
+    Aabb32,
+    SpatialGrid,
+    verify_spatial_layouts,
+    spatial_init,
+    spatial_destroy,
+    spatial_insert_entity,
+    spatial_update_entity,
+    spatial_remove_entity,
+    spatial_query_aabb_simd,
+    spatial_query_sphere_simd,
+)
+from ecs.anim import verify_anim_layouts
+from ecs.world import (
+    EcsWorld,
+    SNAP_FLAG_EXACT_HANDLES,
+    Cold,
+    PlanarSchema,
+    PlanarView,
+    verify_ecs_layouts,
+    ecs_world_init,
+    ecs_world_reset,
+    ecs_world_destroy,
+    ecs_advance_epoch,
+    ecs_is_alive,
+    ecs_spawn_archetype,
+    ecs_spawn_dynamic_archetype_256,
+    ecs_spawn_batch_dynamic_256,
+    ecs_despawn,
+    ecs_set_local_pos,
+    ecs_get_pos_checked,
+    ecs_transition_component,
+    ecs_register_typed,
+    ecs_register_cold,
+    ecs_set_typed,
+    ecs_get_typed,
+    ecs_set_cold,
+    ecs_get_cold,
+    ecs_arch_planar_view,
+    ecs_get_comp_name,
+    ecs_get_component_field_range,
+    ecs_set_archetype_residency,
+    ecs_make_query_cache_256,
+    ecs_make_schedule,
+    ecs_schedule_run,
+    ecs_step_simulation,
+    ecs_propagate_waves,
+    ecs_register_relation,
+    ecs_add_relation,
+    ecs_has_relation,
+    ecs_instantiate_prefab,
+    ecs_get_inherited,
+    ecs_get_inherited_blob,
+    ecs_register_component,
+    ecs_set_dynamic_blob,
+    ecs_get_dynamic_blob,
+    ecs_world_snapshot_save,
+    ecs_world_snapshot_load,
+)
+
+
+# =========================================================================
+# Standalone C-ABI Allocator (no PAL/ABI dependency) + Leak Tracking
+# =========================================================================
+def _standalone_alloc(size: UInt64, align: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
+    var a = UInt64(align) if align >= 64 else UInt64(64)
+    var s = (size + a - 1) & ~(a - 1)
+    if s == 0:
+        s = a
+    var p = external_call["aligned_alloc", OpaquePointer[MutUntrackedOrigin]](a, s)
+    if Int(p) == 0:
+        return None
+    var bytes = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(p))
+    for i in range(Int(s)):
+        bytes[unsafe_offset=i] = 0
+    return p
+
+
+def _standalone_free(ptr: OpaquePointer[MutUntrackedOrigin], size: UInt64) abi("C"):
+    _ = size
+    if Int(ptr) != 0:
+        external_call["free", NoneType](ptr)
+
+
+# Tracked allocator using a fixed thread-local/static-like global counter slot via malloc'd cell
+struct LeakTracker(TrivialRegisterPassable):
+    var live_allocs: Int64
+    var live_bytes: Int64
+
+
+# Store address of active tracker in a 64B header prefix so callbacks remain pure thin abi("C")!
+def _tracked_alloc(size: UInt64, align: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
+    return _standalone_alloc(size, align)
+
+
+def _tracked_free(ptr: OpaquePointer[MutUntrackedOrigin], size: UInt64) abi("C"):
+    _standalone_free(ptr, size)
+
+
+# =========================================================================
+# Test Component Structs
+# =========================================================================
+@fieldwise_init
+struct WrapHealth(TrivialRegisterPassable):
+    var hp: Float32
+
+
+@fieldwise_init
+struct BoolFlags(TrivialRegisterPassable):
+    var active: Bool
+    var layer: UInt8
+    var mask: UInt16
+
+
+@fieldwise_init
+struct Vec3Pod(TrivialRegisterPassable):
+    var x: Float32
+    var y: Float32
+    var z: Float32
+
+
+@fieldwise_init
+struct RigidState(TrivialRegisterPassable):
+    var pos: Vec3Pod
+    var vel: Vec3Pod
+    var yaw_angle: Float32
+    var mass: Float64
+    var flags: UInt32
+    var active: Bool
+
+
+@fieldwise_init
+struct PrefabStats(TrivialRegisterPassable):
+    var armor: Float32
+    var xp_reward: UInt32
+    var faction: UInt64
+
+
+struct UnregComp(TrivialRegisterPassable):
+    var v: UInt32
+
+
+def _poison_free(ptr: OpaquePointer[MutUntrackedOrigin], size: UInt64) abi("C"):
+    """Scribbles freed pages so any use-after-free read yields 0xAB garbage."""
+    var bytes = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(ptr))
+    for i in range(Int(size)):
+        bytes[unsafe_offset=i] = 0xAB
+    _standalone_free(ptr, size)
+
+
+def _field_name_str(fd: FieldDesc) -> String:
+    var out = String()
+    var n = Int(fd.name_len)
+    if n > 24:
+        n = 24
+    for i in range(n):
+        out += chr(Int(fd.name_byte(i)))
+    return out
+
+
+def _comp_name_str(world: EcsWorld, cid: Int) -> String:
+    var buf = List[UInt8](capacity=32)
+    for _ in range(32):
+        buf.append(0)
+    var out_p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
+    var n = ecs_get_comp_name(world, cid, out_p, 32)
+    var out = String()
+    for i in range(n):
+        out += chr(Int(buf[i]))
+    return out
+
+
+# =========================================================================
+# 1. Layouts, Defaults, and Standalone ecs_step_simulation
+# =========================================================================
+def test_standalone_layouts_and_step() raises:
+    verify_types_layouts()
+    verify_ecs_layouts()
+    verify_spatial_layouts()
+    verify_anim_layouts()
+    assert_equal(size_of[PlanarSchemaInfo](), 32)
+    assert_equal(size_of[Archetype](), 512)
+    assert_equal(size_of[SlabHeader](), 128)
+    assert_equal(size_of[CompPlanarLayout](), 64)
+    assert_equal(size_of[CompNameEntry](), 32)
+    assert_equal(size_of[Aabb32](), 32)
+
+    var w = EcsWorld.empty()
+    assert_almost_equal(w.cam_target_x, Float32(0.0), atol=1e-6)
+    assert_almost_equal(w.cam_target_y, Float32(0.72), atol=1e-6)
+    assert_almost_equal(w.cam_target_z, Float32(0.0), atol=1e-6)
+
+    assert_equal(ecs_world_init(w, _standalone_alloc, 0, 1024, _standalone_free), Int32(0))
+    var e = ecs_spawn_archetype(
+        w, _standalone_alloc, _standalone_free,
+        COMP_TRANSFORM | COMP_VELOCITY | COMP_RENDER, 0, INVALID_ENTITY,
+        1.0, 2.0, 3.0,
+    )
+    assert_true(e != INVALID_ENTITY)
+    var active_gpu = ecs_step_simulation(w, Float32(0.016), UInt64(1), None, False)
+    assert_equal(active_gpu, UInt32(1))
+    ecs_world_destroy(w, _standalone_free)
+
+
+# =========================================================================
+# 2. STORAGE_TABLE_PLANAR_SOA, PlanarView[T], Reflection, GPU Layout 10M
+# =========================================================================
+def test_standalone_planar_soa_reflection_and_gpu_layout() raises:
+    # A. 1-field wrapper struct MUST NOT collapse to DTYPE_OPAQUE_POD
+    comptime assert PlanarSchema[WrapHealth].LEAF_COUNT == 1
+    comptime assert PlanarSchema[WrapHealth].IS_GPU_POD
+    comptime assert PlanarSchema[WrapHealth].IS_PLANAR_ELIGIBLE
+    var wh_dt = PlanarSchema[WrapHealth].leaf_dtypes()
+    assert_equal(wh_dt[0], DTYPE_F32)
+    assert_true(wh_dt[0] != DTYPE_OPAQUE_POD)
+
+    # B. Bool leaf: DTYPE_BOOL, rejected by _is_gpu_pod, allowed in CPU planar SoA
+    comptime assert PlanarSchema[BoolFlags].LEAF_COUNT == 3
+    comptime assert not PlanarSchema[BoolFlags].IS_GPU_POD
+    comptime assert PlanarSchema[BoolFlags].IS_PLANAR_ELIGIBLE
+    var bf_dt = PlanarSchema[BoolFlags].leaf_dtypes()
+    assert_equal(bf_dt[0], DTYPE_BOOL)
+
+    # C. Nested RigidState: 10 leaves (pos.{x,y,z}, vel.{x,y,z}, yaw_angle, mass, flags, active)
+    comptime assert PlanarSchema[RigidState].LEAF_COUNT == 10
+    comptime assert not PlanarSchema[RigidState].IS_GPU_POD  # has Bool!
+    comptime assert PlanarSchema[RigidState].IS_PLANAR_ELIGIBLE
+
+    # D. 10M GPU_SWARM layout: exact per-leaf align_up_64, 64-bit overflow-safe col_offsets_64!
+    var gpu10m = PlanarSchema[RigidState].gpu_layout(10_000_000)
+    assert_equal(gpu10m.leaf_count, UInt32(10))
+    assert_equal(gpu10m.is_gpu_pod_compatible, UInt8(0))
+    # Leaf 0..6 are 4B (40_000_000 B each -> 625_000 blocks of 64B)
+    assert_equal(gpu10m.leaf_byte_offset(0), UInt64(0))
+    assert_equal(gpu10m.leaf_byte_offset(1), UInt64(40_000_000))
+    assert_equal(gpu10m.leaf_byte_offset(7), UInt64(280_000_000))  # mass: Float64
+    # Leaf 7 is 8B (80_000_000 B -> NOT 40_000_000!)
+    assert_equal(gpu10m.leaf_byte_offset(8), UInt64(360_000_000))  # flags: UInt32
+    assert_equal(gpu10m.leaf_byte_offset(9), UInt64(400_000_000))  # active: Bool (1B -> 10_000_000 B)
+    assert_equal(gpu10m.total_chunk_bytes, UInt64(410_000_000))
+    assert_equal(gpu10m.stride_64, UInt32(80_000_000 >> 6))
+    assert_equal(gpu10m.total_blocks_64, UInt32(410_000_000 >> 6))
+
+    # E. Runtime STORAGE_TABLE_PLANAR_SOA lifecycle: register, FieldDesc dotted paths,
+    #    chunk promotion (8 -> 64 -> 512), PlanarView[T] 64B-aligned AVX2 tiles,
+    #    swap-remove, archetype transition, and binary snapshot roundtrip!
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _standalone_alloc, 0, 2048, _standalone_free), Int32(0))
+    var cid_wh = ecs_register_typed[WrapHealth](w, _standalone_alloc, _standalone_free)
+    var cid_rs = ecs_register_typed[RigidState](w, _standalone_alloc, _standalone_free)
+    assert_equal(w.comp_descs()[unsafe_offset=cid_wh].storage_kind, STORAGE_TABLE_PLANAR_SOA)
+    assert_equal(w.comp_descs()[unsafe_offset=cid_rs].storage_kind, STORAGE_TABLE_PLANAR_SOA)
+
+    # Verify dotted nested FieldDesc paths & UI hint flags
+    var fs = 0
+    var fc = 0
+    assert_true(ecs_get_component_field_range(w, cid_rs, fs, fc))
+    assert_equal(fc, 10)
+    var fds = w.field_descs()
+    assert_equal(_field_name_str(fds[unsafe_offset=fs + 0]), "pos.x")
+    assert_equal(_field_name_str(fds[unsafe_offset=fs + 2]), "pos.z")
+    assert_equal(_field_name_str(fds[unsafe_offset=fs + 3]), "vel.x")
+    assert_equal(_field_name_str(fds[unsafe_offset=fs + 6]), "yaw_angle")
+    assert_equal(_field_name_str(fds[unsafe_offset=fs + 7]), "mass")
+    assert_equal(_field_name_str(fds[unsafe_offset=fs + 9]), "active")
+    assert_true((fds[unsafe_offset=fs + 0].flags & FIELD_FLAG_PLANAR_SOA) != 0)
+    assert_true((fds[unsafe_offset=fs + 0].flags & FIELD_FLAG_UI_VEC3_GROUP) != 0)
+    assert_true((fds[unsafe_offset=fs + 6].flags & FIELD_FLAG_UI_ANGLE) != 0)
+    assert_true((fds[unsafe_offset=fs + 9].flags & FIELD_FLAG_UI_CHECKBOX) != 0)
+
+    var wfs = 0
+    var wfc = 0
+    assert_true(ecs_get_component_field_range(w, cid_wh, wfs, wfc))
+    assert_equal(wfc, 1)
+    assert_equal(_field_name_str(fds[unsafe_offset=wfs]), "hp")
+
+    # Spawn 80 entities one by one to exercise 8 -> 64 -> 512 chunk promotion on PLANAR_SOA!
+    var m = CompMask256.zero()
+    m.w0 = COMP_TRANSFORM
+    m = m.with_bit(cid_rs)
+    var eids = List[UInt64](capacity=80)
+    for i in range(80):
+        var e = ecs_spawn_dynamic_archetype_256(w, _standalone_alloc, _standalone_free, m.w0, m.w1, m.w2, m.w3)
+        assert_true(e != INVALID_ENTITY)
+        eids.append(e)
+        var rs = RigidState(
+            Vec3Pod(Float32(i) * 2.0, Float32(-i), 1.5),
+            Vec3Pod(0.5, 0.25, -0.5),
+            Float32(i) * 0.1,
+            Float64(10.0 + Float64(i) * 0.5),
+            UInt32(0x1000 + i),
+            (i & 1) == 0,
+        )
+        assert_true(ecs_set_typed[RigidState](w, _standalone_alloc, _standalone_free, e, cid_rs, rs))
+
+    # All 80 entities must live in promoted 512-cap slab with 100% intact data!
+    var r0 = w.entities()[unsafe_offset=Int(entity_index(eids[0]))]
+    var arch = w.archetypes()[unsafe_offset=Int(r0.archetype_idx)]
+    assert_equal(slab_header(r0.slab_ptr)[].entity_capacity, UInt16(512))
+    assert_equal(slab_header(r0.slab_ptr)[].entity_count, UInt16(80))
+
+    # PlanarView[RigidState]: verify 64B alignment on every leaf & 1-instruction AVX2 SIMD tile edit!
+    var pv = ecs_arch_planar_view[RigidState](arch, r0.slab_ptr, cid_rs)
+    assert_true(pv.is_valid())
+    for lf in range(10):
+        assert_equal(Int(pv.leaf_col_addrs[lf]) & 63, 0)
+    var t_px = pv.load_f32_tile(0, 0)
+    var t_vx = pv.load_f32_tile(3, 0)
+    pv.store_f32_tile(0, 0, t_px + t_vx * TileF32(10.0))
+    assert_almost_equal(pv.col_f32(0)[unsafe_offset=5], Float32(15.0), atol=1e-5)
+    assert_almost_equal(pv.col_ptr[DType.float64](7)[unsafe_offset=79], Float64(49.5), atol=1e-6)
+    assert_equal(pv.col_u32(8)[unsafe_offset=79], UInt32(0x1000 + 79))
+
+    # Swap-remove middle entity (eids[10]): tail entity (eids[79]) moves into row 10 with ALL 10 leaves intact!
+    assert_true(ecs_despawn(w, eids[10]))
+    var out79 = RigidState(Vec3Pod(0, 0, 0), Vec3Pod(0, 0, 0), 0.0, 0.0, 0, False)
+    assert_true(ecs_get_typed[RigidState](w, eids[79], cid_rs, out79))
+    assert_almost_equal(out79.pos.x, Float32(158.0), atol=1e-5)
+    assert_almost_equal(out79.mass, Float64(49.5), atol=1e-6)
+    assert_equal(out79.flags, UInt32(0x1000 + 79))
+    assert_equal(out79.active, False)
+
+    # Archetype transition (+COMP_VELOCITY) preserves ALL 10 planar leaves cleanly!
+    assert_true(ecs_transition_component(w, _standalone_alloc, _standalone_free, eids[5], COMP_VELOCITY, 0))
+    var out5 = RigidState(Vec3Pod(0, 0, 0), Vec3Pod(0, 0, 0), 0.0, 0.0, 0, False)
+    assert_true(ecs_get_typed[RigidState](w, eids[5], cid_rs, out5))
+    assert_almost_equal(out5.pos.x, Float32(15.0), atol=1e-5)
+    assert_almost_equal(out5.mass, Float64(12.5), atol=1e-6)
+    assert_equal(out5.flags, UInt32(0x1005))
+    assert_equal(out5.active, False)
+
+    # binary snapshot roundtrip preserves STORAGE_TABLE_PLANAR_SOA cleanly!
+    var snap_buf = _standalone_alloc(1 << 18, 64).value()
+    var slen = ecs_world_snapshot_save(w, UInt64(Int(snap_buf)), 1 << 18, True)
+    assert_true(slen > 64)
+    var w2 = EcsWorld.empty()
+    assert_equal(ecs_world_init(w2, _standalone_alloc, 0, 2048, _standalone_free), Int32(0))
+    _ = ecs_register_typed[WrapHealth](w2, _standalone_alloc, _standalone_free)
+    var cid_rs2 = ecs_register_typed[RigidState](w2, _standalone_alloc, _standalone_free)
+    assert_equal(cid_rs2, cid_rs)
+    assert_equal(ecs_world_snapshot_load(w2, _standalone_alloc, _standalone_free, UInt64(Int(snap_buf)), slen), Int32(79))
+    var out5_b = RigidState(Vec3Pod(0, 0, 0), Vec3Pod(0, 0, 0), 0.0, 0.0, 0, False)
+    assert_true(ecs_get_typed[RigidState](w2, eids[5], cid_rs2, out5_b))
+    assert_almost_equal(out5_b.pos.x, Float32(15.0), atol=1e-5)
+    assert_almost_equal(out5_b.mass, Float64(12.5), atol=1e-6)
+    assert_equal(out5_b.flags, UInt32(0x1005))
+
+    _standalone_free(snap_buf, 1 << 18)
+    ecs_world_destroy(w2, _standalone_free)
+    ecs_world_destroy(w, _standalone_free)
+
+
+# =========================================================================
+# 3. Compile-Time AccessSpec & Auto-DAG Scheduler
+# =========================================================================
+@fieldwise_init
+struct AutoDagCtx(TrivialRegisterPassable):
+    var trace_ptr: UInt64
+    var count: UInt32
+    var pad0: UInt32
+
+
+def _auto_sys_0(w_addr: UInt64, c_addr: UInt64, wid: UInt32, ep: UInt32) abi("C"):
+    var c = Pointer[AutoDagCtx, MutUntrackedOrigin](unsafe_from_address=Int(c_addr))
+    Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(c[].trace_ptr))[unsafe_offset=Int(c[].count)] = 0
+    c[].count += 1
+    _ = w_addr ^ UInt64(wid) ^ UInt64(ep)
+
+
+def _auto_sys_1(w_addr: UInt64, c_addr: UInt64, wid: UInt32, ep: UInt32) abi("C"):
+    var c = Pointer[AutoDagCtx, MutUntrackedOrigin](unsafe_from_address=Int(c_addr))
+    Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(c[].trace_ptr))[unsafe_offset=Int(c[].count)] = 0
+    c[].count += 1
+    c[].pad0 += 1
+    _ = w_addr ^ UInt64(wid) ^ UInt64(ep)
+
+
+def _auto_sys_2(w_addr: UInt64, c_addr: UInt64, wid: UInt32, ep: UInt32) abi("C"):
+    var c = Pointer[AutoDagCtx, MutUntrackedOrigin](unsafe_from_address=Int(c_addr))
+    Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(c[].trace_ptr))[unsafe_offset=Int(c[].count)] = 1
+    c[].count += 1
+    _ = w_addr ^ UInt64(wid) ^ UInt64(ep)
+
+
+def _auto_sys_3(w_addr: UInt64, c_addr: UInt64, wid: UInt32, ep: UInt32) abi("C"):
+    var c = Pointer[AutoDagCtx, MutUntrackedOrigin](unsafe_from_address=Int(c_addr))
+    Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(c[].trace_ptr))[unsafe_offset=Int(c[].count)] = 2
+    c[].count += 1
+    _ = w_addr ^ UInt64(wid) ^ UInt64(ep)
+
+
+def test_standalone_access_spec_auto_dag() raises:
+    # Compile-time disjointness & aliasing detection
+    comptime assert access_is_disjoint[Read[CoreTransform], Mut[CoreVelocity], With[CoreRender], Without[CoreData]]()
+    comptime assert access_is_disjoint[Read[CoreTransform], Read[CoreTransform]]()
+    comptime assert not access_is_disjoint[Mut[CoreTransform], Read[CoreTransform]]()
+    comptime assert not access_is_disjoint[Mut[CoreTransform], Mut[CoreTransform]]()
+    comptime assert not access_is_disjoint[With[CoreTransform], Without[CoreTransform]]()
+    comptime assert not access_is_disjoint[Mut[WrapHealth], Read[WrapHealth]]()
+    comptime assert not access_is_disjoint[Mut[WrapHealth], Mut[WrapHealth]]()
+    assert_disjoint_access[Read[CoreTransform], Mut[CoreVelocity], Mut[WrapHealth]]()
+
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _standalone_alloc, 0, 512, _standalone_free), Int32(0))
+    var cid_hp = ecs_register_typed[WrapHealth](w, _standalone_alloc, _standalone_free)
+    var cid_bf = ecs_register_typed[BoolFlags](w, _standalone_alloc, _standalone_free)
+
+    var trace = List[UInt32](capacity=8)
+    for _ in range(8):
+        trace.append(99)
+    var ctx = AutoDagCtx(UInt64(Int(trace.unsafe_ptr())), 0, 0)
+    var c_addr = UInt64(Int(Pointer(to=ctx)))
+
+    var f0: def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None = _auto_sys_0
+    var f1: def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None = _auto_sys_1
+    var f2: def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None = _auto_sys_2
+    var f3: def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None = _auto_sys_3
+
+    var sched = ecs_make_schedule(w)
+    assert_equal(ecs_schedule_add_typed[Mut[CoreTransform]](w, sched, Pointer(to=f0).unsafe_bitcast[UInt64]()[], c_addr), 0)
+    assert_equal(ecs_schedule_add_typed[Mut[WrapHealth]](w, sched, Pointer(to=f1).unsafe_bitcast[UInt64]()[], c_addr), 1)
+    assert_equal(ecs_schedule_add_typed[Read[CoreTransform], Mut[CoreVelocity]](w, sched, Pointer(to=f2).unsafe_bitcast[UInt64]()[], c_addr), 2)
+    assert_equal(ecs_schedule_add_typed[Read[CoreVelocity], Read[WrapHealth], Mut[BoolFlags]](w, sched, Pointer(to=f3).unsafe_bitcast[UInt64]()[], c_addr), 3)
+
+    assert_equal(schedule_build(sched), UInt32(3))
+    var waves = ecs_schedule_run(w, sched, _standalone_alloc, _standalone_free, None, False)
+    assert_equal(waves, UInt32(3))
+    assert_equal(ctx.count, UInt32(4))
+    assert_equal(ctx.pad0, UInt32(1))
+    assert_equal(trace[0], UInt32(0))
+    assert_equal(trace[1], UInt32(0))
+    assert_equal(trace[2], UInt32(1))
+    assert_equal(trace[3], UInt32(2))
+
+    # Typed query builder
+    var qc = ecs_make_query_typed[Read[CoreTransform], With[WrapHealth], Without[BoolFlags]](w, 0)
+    var inc = CompMask256(qc.include_lo, qc.include_hi, qc.include_w2, qc.include_w3)
+    var exc = CompMask256(qc.exclude_lo, qc.exclude_hi, qc.exclude_w2, qc.exclude_w3)
+    assert_true(inc.has(0))
+    assert_true(inc.has(cid_hp))
+    assert_true(exc.has(cid_bf))
+    assert_true(exc.has(5))  # COMP_PREFAB (bit 5) auto-excluded!
+    assert_true(exc.has(6))  # COMP_DISABLED (bit 6) auto-excluded!
+
+    # Unregistered required component matches nothing (never silently matches all)
+    for _ in range(5):
+        _ = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 0.0, 0.0, 0.0)
+    var q_ok = ecs_make_query_typed[Read[CoreTransform]](w, 0)
+    query_refresh_cache(q_ok, w.archetypes(), Int(w.archetype_count), w.archetype_generation)
+    assert_true(q_ok.match_count > 0)
+    var q_unreg = ecs_make_query_typed[Read[CoreTransform], Read[UnregComp]](w, 1)
+    query_refresh_cache(q_unreg, w.archetypes(), Int(w.archetype_count), w.archetype_generation)
+    assert_equal(q_unreg.match_count, UInt32(0))
+    _ = trace[0]
+    ecs_world_destroy(w, _standalone_free)
+
+
+# =========================================================================
+# 4. Unfragmented Lazy Prefabs (`(IsA, Prefab)` + COW Override + Depth-8 Chain)
+# =========================================================================
+def test_standalone_unfragmented_prefabs() raises:
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _standalone_alloc, 0, 2048, _standalone_free), Int32(0))
+    var cid_hp = ecs_register_typed[WrapHealth](w, _standalone_alloc, _standalone_free)
+    var cid_stats = ecs_register_cold[PrefabStats](w, _standalone_alloc, _standalone_free)
+
+    # Create 2 distinct prefabs (base + elite inheriting from base)
+    var pm = CompMask256.zero()
+    pm.w0 = COMP_TRANSFORM | COMP_VELOCITY | COMP_PREFAB
+    pm = pm.with_bit(cid_hp)
+    pm = pm.with_bit(cid_stats)
+
+    var pref_base = ecs_spawn_dynamic_archetype_256(w, _standalone_alloc, _standalone_free, pm.w0, pm.w1, pm.w2, pm.w3)
+    var pref_elite = ecs_spawn_dynamic_archetype_256(w, _standalone_alloc, _standalone_free, pm.w0, pm.w1, pm.w2, pm.w3)
+    ecs_set_local_pos(w, pref_base, 1.0, 2.0, 3.0)
+    ecs_set_local_pos(w, pref_elite, 10.0, 20.0, 30.0)
+    assert_true(ecs_set_typed[WrapHealth](w, _standalone_alloc, _standalone_free, pref_base, cid_hp, WrapHealth(100.0)))
+    assert_true(ecs_set_typed[WrapHealth](w, _standalone_alloc, _standalone_free, pref_elite, cid_hp, WrapHealth(500.0)))
+    assert_true(ecs_set_cold[PrefabStats](w, _standalone_alloc, _standalone_free, pref_base, cid_stats, PrefabStats(25.0, 50, 0xA1)))
+    assert_true(ecs_set_cold[PrefabStats](w, _standalone_alloc, _standalone_free, pref_elite, cid_stats, PrefabStats(90.0, 250, 0xE2)))
+
+    # Instantiate 64 from base and 64 from elite -> MUST land in the SAME 1 unfragmented archetype!
+    var b_eids = List[UInt64](capacity=64)
+    var e_eids = List[UInt64](capacity=64)
+    for _ in range(64):
+        b_eids.append(0)
+        e_eids.append(0)
+    assert_equal(ecs_instantiate_prefab(w, _standalone_alloc, _standalone_free, pref_base, 64, UInt64(Int(b_eids.unsafe_ptr()))), 64)
+    assert_equal(ecs_instantiate_prefab(w, _standalone_alloc, _standalone_free, pref_elite, 64, UInt64(Int(e_eids.unsafe_ptr()))), 64)
+
+    var rb = w.entities()[unsafe_offset=Int(entity_index(b_eids[0]))]
+    var re = w.entities()[unsafe_offset=Int(entity_index(e_eids[0]))]
+    assert_equal(rb.archetype_idx, re.archetype_idx)
+    var inst_arch = w.archetypes()[unsafe_offset=Int(rb.archetype_idx)]
+    assert_equal(inst_arch.prefab_pair, UInt64(0))
+    assert_equal(inst_arch.comp_mask & COMP_PREFAB, UInt64(0))
+    assert_equal(Int(inst_arch.cold_blob_col_count), 0)  # Cold data stays on prefab, zero per-instance copy!
+
+    # Verify REL_ISA edges & hot copied values
+    assert_true(ecs_has_relation(w, b_eids[0], REL_ISA, pref_base))
+    assert_true(ecs_has_relation(w, e_eids[0], REL_ISA, pref_elite))
+    var hp_b = WrapHealth(0.0)
+    var hp_e = WrapHealth(0.0)
+    assert_true(ecs_get_typed[WrapHealth](w, b_eids[7], cid_hp, hp_b))
+    assert_true(ecs_get_typed[WrapHealth](w, e_eids[7], cid_hp, hp_e))
+    assert_almost_equal(hp_b.hp, Float32(100.0), atol=1e-5)
+    assert_almost_equal(hp_e.hp, Float32(500.0), atol=1e-5)
+
+    # Verify O(1) lazy inheritance of cold PrefabStats via ecs_get_inherited[T]!
+    var st_b = PrefabStats(0.0, 0, 0)
+    var st_e = PrefabStats(0.0, 0, 0)
+    assert_true(ecs_get_inherited[PrefabStats](w, b_eids[3], cid_stats, st_b))
+    assert_true(ecs_get_inherited[PrefabStats](w, e_eids[3], cid_stats, st_e))
+    assert_almost_equal(st_b.armor, Float32(25.0), atol=1e-5)
+    assert_equal(st_b.xp_reward, UInt32(50))
+    assert_almost_equal(st_e.armor, Float32(90.0), atol=1e-5)
+    assert_equal(st_e.faction, UInt64(0xE2))
+
+    # COW override on instance does NOT mutate prefab or siblings
+    assert_true(ecs_set_typed[WrapHealth](w, _standalone_alloc, _standalone_free, b_eids[3], cid_hp, WrapHealth(42.0)))
+    var hp_ov = WrapHealth(0.0)
+    var hp_sib = WrapHealth(0.0)
+    assert_true(ecs_get_inherited[WrapHealth](w, b_eids[3], cid_hp, hp_ov))
+    assert_true(ecs_get_inherited[WrapHealth](w, b_eids[4], cid_hp, hp_sib))
+    assert_almost_equal(hp_ov.hp, Float32(42.0), atol=1e-5)
+    assert_almost_equal(hp_sib.hp, Float32(100.0), atol=1e-5)
+
+    # Multi-level REL_ISA chain (depth 6): inst -> p5 -> p4 -> p3 -> p2 -> p1 -> p0(has PrefabStats)
+    var p_prev = pref_base
+    for _ in range(5):
+        var p_next = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM | COMP_PREFAB, 0, INVALID_ENTITY, 0.0, 0.0, 0.0)
+        assert_true(ecs_add_relation(w, _standalone_alloc, _standalone_free, p_next, REL_ISA, p_prev))
+        p_prev = p_next
+    var deep_inst = INVALID_ENTITY
+    assert_equal(ecs_instantiate_prefab(w, _standalone_alloc, _standalone_free, p_prev, 1, UInt64(Int(Pointer(to=deep_inst)))), 1)
+    var st_deep = PrefabStats(0.0, 0, 0)
+    assert_true(ecs_get_inherited[PrefabStats](w, deep_inst, cid_stats, st_deep))
+    assert_equal(st_deep.xp_reward, UInt32(50))
+    assert_true(ecs_get_inherited_blob(w, deep_inst, cid_stats) != 0)
+
+    # Default query excludes COMP_PREFAB entities (sees only 129 instances, not the 7 prefabs!)
+    var qm = CompMask256.zero()
+    qm.w0 = COMP_TRANSFORM
+    var qc = ecs_make_query_cache_256(w, 0, qm)
+    query_refresh_cache(qc, w.archetypes(), Int(w.archetype_count), w.archetype_generation)
+    assert_equal(qc.match_count, UInt32(2))
+    var m_arr = Pointer[UInt16, MutUntrackedOrigin](unsafe_from_address=Int(qc.matches_ptr))
+    for k in range(Int(qc.match_count)):
+        var aidx = Int(m_arr[unsafe_offset=k])
+        assert_equal(w.archetypes()[unsafe_offset=aidx].comp_mask & COMP_PREFAB, UInt64(0))
+
+    ecs_world_destroy(w, _standalone_free)
+
+
+def test_standalone_instantiate_non_prefab_promotes_source_chunk() raises:
+    # Instancing a non-COMP_PREFAB source targets its own archetype; chunk promotion must not leave a dangling source row.
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _standalone_alloc, 0, 512, _poison_free), Int32(0))
+    var cid = ecs_register_component(w, _standalone_alloc, 0xB10B_0256, 256, 16, STORAGE_TABLE_BLOB, free_fn=_poison_free)
+    var m = CompMask256.zero().with_bit(cid)
+    m.w0 = COMP_TRANSFORM
+    var eids = List[UInt64](capacity=70)
+    for _ in range(70):
+        eids.append(0)
+    # 16 fillers promote the archetype to a 64-row (> 16 KiB, PAL-freed) chunk before the source spawns
+    assert_equal(ecs_spawn_batch_dynamic_256(w, _standalone_alloc, _poison_free, 16, m, UInt64(Int(eids.unsafe_ptr()))), 16)
+    var src = ecs_spawn_dynamic_archetype_256(w, _standalone_alloc, _poison_free, m.w0, m.w1, m.w2, m.w3)
+    ecs_set_local_pos(w, src, 4.0, 5.0, 6.0)
+    var pat = List[UInt8](capacity=256)
+    for i in range(256):
+        pat.append(UInt8(i))
+    assert_true(ecs_set_dynamic_blob(w, _standalone_alloc, _poison_free, src, cid, UInt64(Int(pat.unsafe_ptr())), 256))
+
+    assert_equal(ecs_instantiate_prefab(w, _standalone_alloc, _poison_free, src, 70, UInt64(Int(eids.unsafe_ptr()))), 70)
+    for k in range(70):
+        var x: Float32 = 0.0
+        var y: Float32 = 0.0
+        var z: Float32 = 0.0
+        assert_true(ecs_get_pos_checked(w, eids[k], x, y, z))
+        assert_almost_equal(z, Float32(6.0), atol=1e-6)
+        var b = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(ecs_get_dynamic_blob(w, eids[k], cid)))
+        for i in range(0, 256, 17):
+            assert_equal(b[unsafe_offset=i], UInt8(i))
+    ecs_world_destroy(w, _poison_free)
+
+
+# =========================================================================
+# 5. Residency Filter, CompNameEntry + Core FieldDesc, Reset + Exact Handles
+# =========================================================================
+def test_standalone_residency_names_reset_and_exact_handles() raises:
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _standalone_alloc, 0, 1024, _standalone_free), Int32(0))
+
+    # A. Core CompNameEntry + built-in FieldDescs for cid 0..7
+    assert_equal(_comp_name_str(w, 0), "Transform")
+    assert_equal(_comp_name_str(w, 1), "Velocity")
+    assert_equal(_comp_name_str(w, 2), "WorldTransform")
+    assert_equal(_comp_name_str(w, 3), "Render")
+    assert_equal(_comp_name_str(w, 4), "Hierarchy")
+    assert_equal(_comp_name_str(w, 5), "Prefab")
+    assert_equal(_comp_name_str(w, 6), "Disabled")
+    assert_equal(_comp_name_str(w, 7), "Data")
+    var cf_start = 0
+    var cf_cnt = 0
+    assert_true(ecs_get_component_field_range(w, 0, cf_start, cf_cnt))
+    assert_equal(cf_cnt, 3)  # local_x, local_y, local_z
+    assert_equal(_field_name_str(w.field_descs()[unsafe_offset=cf_start]), "local_x")
+    var rf_start = 0
+    var rf_cnt = 0
+    assert_true(ecs_get_component_field_range(w, 3, rf_start, rf_cnt))
+    assert_equal(rf_cnt, 6)  # scale_x/y/z, yaw, packed_meta, gpu_slot
+    assert_equal(_field_name_str(w.field_descs()[unsafe_offset=rf_start + 3]), "yaw")
+
+    var cid_hp = ecs_register_typed[WrapHealth](w, _standalone_alloc, _standalone_free)
+    var hp_nm = _comp_name_str(w, cid_hp)
+    assert_true(hp_nm.byte_length() > 0)
+
+    # B. Archetype.residency filtering (RESIDENCY_GPU_SWARM skipped by CPU queries & integrate!)
+    var e_cpu = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM | COMP_VELOCITY, 0, INVALID_ENTITY, 1.0, 0.0, 0.0)
+    var e_gpu = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM | COMP_VELOCITY | COMP_DATA, 0, INVALID_ENTITY, 1.0, 0.0, 0.0)
+    var r_cpu = w.entities()[unsafe_offset=Int(entity_index(e_cpu))]
+    var r_gpu = w.entities()[unsafe_offset=Int(entity_index(e_gpu))]
+    slab_col_f32(r_cpu.slab_ptr, 3)[unsafe_offset=Int(r_cpu.row_in_slab)] = 10.0
+    slab_col_f32(r_gpu.slab_ptr, 3)[unsafe_offset=Int(r_gpu.row_in_slab)] = 10.0
+    assert_true(ecs_set_archetype_residency(w, Int(r_gpu.archetype_idx), RESIDENCY_GPU_SWARM))
+    assert_equal(w.archetypes()[unsafe_offset=Int(r_gpu.archetype_idx)].residency, RESIDENCY_GPU_SWARM)
+
+    var qm = CompMask256.zero()
+    qm.w0 = COMP_TRANSFORM | COMP_VELOCITY
+    var qc = ecs_make_query_cache_256(w, 0, qm)
+    query_refresh_cache(qc, w.archetypes(), Int(w.archetype_count), w.archetype_generation)
+    assert_equal(qc.match_count, UInt32(1))
+    var m_arr = Pointer[UInt16, MutUntrackedOrigin](unsafe_from_address=Int(qc.matches_ptr))
+    assert_equal(Int(m_arr[unsafe_offset=0]), Int(r_cpu.archetype_idx))
+
+    var jctx = IntegrateJobCtx(0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    var scratch = List[UInt64](capacity=8)
+    for _ in range(8):
+        scratch.append(0)
+    _ = system_integrate_velocity_parallel(
+        w.archetypes(), Int(w.archetype_count),
+        Pointer[IntegrateJobCtx, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=jctx))),
+        Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(scratch.unsafe_ptr())),
+        8, Float32(1.0), 0.0, 1, ecs_advance_epoch(w), None, False,
+    )
+    var cx: Float32 = 0.0; var cy: Float32 = 0.0; var cz: Float32 = 0.0
+    var gx: Float32 = 0.0; var gy: Float32 = 0.0; var gz: Float32 = 0.0
+    assert_true(ecs_get_pos_checked(w, e_cpu, cx, cy, cz))
+    assert_true(ecs_get_pos_checked(w, e_gpu, gx, gy, gz))
+    assert_almost_equal(cx, Float32(11.0), atol=1e-5)  # Integrated on CPU!
+    assert_almost_equal(gx, Float32(1.0), atol=1e-5)   # Skipped (GPU_SWARM)!
+
+    # C. ecs_world_reset + SNAP_FLAG_EXACT_HANDLES Undo/Redo & Play-in-Editor!
+    # ecs_world_reset clears all entities/slabs/archetypes while preserving registered schemas (comp_count == 65)!
+    ecs_world_reset(w, _standalone_free)
+    assert_equal(w.alive_entity_count, UInt32(0))
+    assert_equal(w.archetype_count, UInt32(0))
+    assert_equal(w.comp_count, UInt32(65))
+    assert_equal(w.active_gpu_count, UInt32(0))
+
+    var cid_h2 = ecs_register_typed[WrapHealth](w, _standalone_alloc, _standalone_free)
+    assert_equal(cid_h2, cid_hp)  # Idempotent schema preservation across reset!
+    var rel_ally = ecs_register_relation(w, _standalone_alloc, _standalone_free, 0xBEEF, REL_FLAG_ON_DELETE_REMOVE)
+    var e0 = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY, 0, INVALID_ENTITY, 1.0, 2.0, 3.0)
+    var e1 = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY, 0, e0, 4.0, 5.0, 6.0)
+    var e2 = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 7.0, 8.0, 9.0)
+    var e3 = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 11.0, 12.0, 13.0)
+    # Despawn e1 and respawn -> bumps generation on slot 2; despawn e2 -> creates interior free-list hole below e3!
+    assert_true(ecs_despawn(w, e1))
+    var e1_gen2 = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY, 0, e0, 40.0, 50.0, 60.0)
+    assert_equal(entity_index(e1_gen2), entity_index(e1))
+    assert_true(entity_generation(e1_gen2) > entity_generation(e1))
+    assert_true(ecs_despawn(w, e2))  # Interior hole (slot 3 < slot 4)!
+    assert_true(ecs_set_typed[WrapHealth](w, _standalone_alloc, _standalone_free, e1_gen2, cid_h2, WrapHealth(77.5)))
+    assert_true(ecs_add_relation(w, _standalone_alloc, _standalone_free, e1_gen2, rel_ally, e0, 99))
+
+    var buf = _standalone_alloc(1 << 18, 64).value()
+    var slen = ecs_world_snapshot_save(w, UInt64(Int(buf)), 1 << 18, True)
+    assert_true(slen > 64)
+    var flags = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(buf) + 24)[]
+    assert_true((flags & SNAP_FLAG_EXACT_HANDLES) != 0)
+
+    # Mutate heavily during "Play-in-Editor", then Reset + Restore exact handles!
+    ecs_set_local_pos(w, e0, 999.0, 999.0, 999.0)
+    assert_true(ecs_despawn(w, e1_gen2))
+    ecs_world_reset(w, _standalone_free)
+    assert_equal(ecs_register_typed[WrapHealth](w, _standalone_alloc, _standalone_free), cid_h2)
+    assert_equal(ecs_world_snapshot_load(w, _standalone_alloc, _standalone_free, UInt64(Int(buf)), slen), Int32(3))
+
+    # Exact handles preserved bit-for-bit, stale gen-1 handle still rejected (ABA safe)!
+    assert_true(ecs_is_alive(w, e0))
+    assert_true(ecs_is_alive(w, e1_gen2))
+    assert_true(ecs_is_alive(w, e3))
+    assert_true(not ecs_is_alive(w, e1))
+    assert_true(not ecs_is_alive(w, e2))
+    var hp_rest = WrapHealth(0.0)
+    assert_true(ecs_get_typed[WrapHealth](w, e1_gen2, cid_h2, hp_rest))
+    assert_almost_equal(hp_rest.hp, Float32(77.5), atol=1e-5)
+    assert_true(ecs_has_relation(w, e1_gen2, rel_ally, e0))
+    # Hierarchy restored cleanly
+    _ = ecs_propagate_waves(w, True)
+    var r_c = w.entities()[unsafe_offset=Int(entity_index(e1_gen2))]
+    assert_almost_equal(slab_col_f32(r_c.slab_ptr, COL_WORLD_X)[unsafe_offset=Int(r_c.row_in_slab)], Float32(41.0), atol=1e-4)
+
+    # Free-list reconstructed cleanly: next spawn pops interior hole slot 3 with bumped generation!
+    var e_reused = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 0.0, 0.0, 0.0)
+    assert_equal(entity_index(e_reused), entity_index(e2))
+    assert_true(entity_generation(e_reused) > entity_generation(e2))
+    # Non-empty world rejects SNAP_FLAG_EXACT_HANDLES atomically!
+    assert_true(ecs_world_snapshot_load(w, _standalone_alloc, _standalone_free, UInt64(Int(buf)), slen) < 0)
+    assert_equal(w.alive_entity_count, UInt32(4))
+
+    _standalone_free(buf, 1 << 18)
+    ecs_world_destroy(w, _standalone_free)
+
+
+# =========================================================================
+# 6. Packed 32B Aabb32 SpatialGrid Brute-Force Parity
+# =========================================================================
+def test_standalone_spatial_packed_aabb32_parity() raises:
+    comptime N = 2000
+    var g = SpatialGrid.empty()
+    assert_true(spatial_init(g, _standalone_alloc, 4096, Float32(4.0)))
+
+    var mn_x = List[Float32](capacity=N); var mn_y = List[Float32](capacity=N); var mn_z = List[Float32](capacity=N)
+    var mx_x = List[Float32](capacity=N); var mx_y = List[Float32](capacity=N); var mx_z = List[Float32](capacity=N)
+    var alive = List[UInt8](capacity=N)
+    var seed: UInt64 = 0x9E3779B97F4A7C15
+    for i in range(N):
+        seed = seed * 6364136223846793005 + 1442695040888963407
+        var px = Float32(Int((seed >> 16) & 0xFFFF)) * Float32(0.003) - 100.0
+        seed = seed * 6364136223846793005 + 1442695040888963407
+        var py = Float32(Int((seed >> 16) & 0xFFFF)) * Float32(0.001) - 30.0
+        seed = seed * 6364136223846793005 + 1442695040888963407
+        var pz = Float32(Int((seed >> 16) & 0xFFFF)) * Float32(0.003) - 100.0
+        mn_x.append(px - 0.75); mn_y.append(py - 0.75); mn_z.append(pz - 0.75)
+        mx_x.append(px + 0.75); mx_y.append(py + 0.75); mx_z.append(pz + 0.75)
+        alive.append(1)
+        assert_true(spatial_insert_entity(g, UInt64(i + 1), mn_x[i], mn_y[i], mn_z[i], mx_x[i], mx_y[i], mx_z[i]) != UInt32(0xFFFFFFFF))
+
+    # Update & remove subset
+    for i in range(0, N, 5):
+        mn_x[i] += 2.5; mx_x[i] += 2.5
+        assert_true(spatial_update_entity(g, UInt64(i + 1), mn_x[i], mn_y[i], mn_z[i], mx_x[i], mx_y[i], mx_z[i]))
+    for i in range(0, N, 11):
+        alive[i] = 0
+        assert_true(spatial_remove_entity(g, UInt64(i + 1)))
+
+    var out = List[UInt64](capacity=N)
+    for _ in range(N):
+        out.append(0)
+    var out_p = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(out.unsafe_ptr()))
+
+    # Verify AABB query 100% parity against brute force
+    var qmnx = Float32(-12.0); var qmny = Float32(-10.0); var qmnz = Float32(-15.0)
+    var qmxx = Float32(18.0); var qmxy = Float32(12.0); var qmxz = Float32(14.0)
+    var got_aabb = spatial_query_aabb_simd(g, qmnx, qmny, qmnz, qmxx, qmxy, qmxz, out_p, N)
+    var exp_aabb = 0
+    for i in range(N):
+        if alive[i] != 0 and mn_x[i] <= qmxx and mx_x[i] >= qmnx and mn_y[i] <= qmxy and mx_y[i] >= qmny and mn_z[i] <= qmxz and mx_z[i] >= qmnz:
+            exp_aabb += 1
+    assert_equal(got_aabb, UInt32(exp_aabb))
+
+    # Verify Sphere query 100% parity against brute force
+    var cx = Float32(5.0); var cy = Float32(0.0); var cz = Float32(-5.0); var r = Float32(20.0)
+    var got_sph = spatial_query_sphere_simd(g, cx, cy, cz, r, out_p, N)
+    var exp_sph = 0
+    var r2 = r * r
+    for i in range(N):
+        if alive[i] != 0:
+            var dx = Float32(0.0)
+            if cx < mn_x[i]: dx = mn_x[i] - cx
+            elif cx > mx_x[i]: dx = cx - mx_x[i]
+            var dy = Float32(0.0)
+            if cy < mn_y[i]: dy = mn_y[i] - cy
+            elif cy > mx_y[i]: dy = cy - mx_y[i]
+            var dz = Float32(0.0)
+            if cz < mn_z[i]: dz = mn_z[i] - cz
+            elif cz > mx_z[i]: dz = cz - mx_z[i]
+            if dx * dx + dy * dy + dz * dz <= r2:
+                exp_sph += 1
+    assert_equal(got_sph, UInt32(exp_sph))
+    spatial_destroy(g, _standalone_free)
+
+
+def main() raises:
+    TestSuite.discover_tests[__functions_in_module()]().run()

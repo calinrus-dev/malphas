@@ -1,0 +1,932 @@
+from std.ffi import external_call
+from std.math import cos, sin, sqrt
+from std.testing import assert_almost_equal, assert_equal, assert_true, TestSuite
+from math.vec import PI, TILE_WIDTH, TileF32
+from math.xform import (
+    AabbTile,
+    FrustumSIMD,
+    Mat3x4,
+    Mat3x4Tile,
+    QuatTile,
+    aabb_overlap_tile,
+    aabb_sphere_overlap_tile,
+    aabb_transform_tile,
+    frustum_test_aabb_tile,
+    mat3x4_mul_tile,
+    quat_from_yaw_tile,
+    quat_mul_tile,
+    quat_nlerp_tile,
+    quat_normalize_tile,
+    quat_rotate_vec3_tile,
+    quat_to_mat3x4_tile,
+    sincos_tile_fast,
+    verify_xform_layouts,
+)
+from ecs.spatial import (
+    INVALID_SPATIAL_SLOT,
+    SpatialGrid,
+    spatial_destroy,
+    spatial_init,
+    spatial_insert_batch,
+    spatial_insert_entity,
+    spatial_lookup_slot,
+    spatial_query_aabb_simd,
+    spatial_query_sphere_simd,
+    spatial_remove_entity,
+    spatial_reset_stats,
+    spatial_update_entity,
+    spatial_update_slot,
+    verify_spatial_layouts,
+)
+from ecs.anim import (
+    AnimClipAsset,
+    AnimRigPool,
+    SkeletonAsset,
+    anim_advance_times_simd,
+    anim_clip_destroy,
+    anim_clip_init,
+    anim_clip_set_keyframe,
+    anim_cull_rigs_frustum_simd,
+    anim_evaluate_visible_rigs_simd,
+    anim_pool_destroy,
+    anim_pool_init,
+    anim_pool_palettes,
+    anim_pool_set_rig,
+    anim_rig_is_visible,
+    anim_rig_palette_slot,
+    skeleton_destroy,
+    skeleton_init,
+    skeleton_set_bone,
+    verify_anim_layouts,
+)
+
+
+# --- Exact PAL allocation/free leak tracker (works across abi("C") callbacks) ---
+
+def _tracker_key() -> List[UInt8]:
+    # "MALPHAS_P1B_PAL_TRACK\0"
+    var k = List[UInt8](capacity=22)
+    k.append(77); k.append(65); k.append(76); k.append(80); k.append(72); k.append(65); k.append(83); k.append(95)
+    k.append(80); k.append(49); k.append(66); k.append(95); k.append(80); k.append(65); k.append(76); k.append(95)
+    k.append(84); k.append(82); k.append(65); k.append(67); k.append(75); k.append(0)
+    return k^
+
+
+def _tracker_get_addr() -> Int:
+    var key = _tracker_key()
+    var kp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(key.unsafe_ptr()))
+    var val_addr = external_call["getenv", Int](kp)
+    _ = key[0]
+    if val_addr == 0:
+        return 0
+    var val = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=val_addr)
+    var addr: UInt64 = 0
+    var i = 0
+    while True:
+        var ch = val[unsafe_offset=i]
+        if ch == 0:
+            break
+        addr = addr * 10 + UInt64(ch - 48)
+        i += 1
+    return Int(addr)
+
+
+def _tracker_begin() -> Pointer[UInt64, MutUntrackedOrigin]:
+    var blk_addr = external_call["aligned_alloc", Int](UInt64(64), UInt64(64))
+    var blk = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=blk_addr)
+    for i in range(8):
+        blk[unsafe_offset=i] = 0
+    var addr = UInt64(Int(blk))
+    var buf = List[UInt8](capacity=32)
+    var rev = List[UInt8](capacity=32)
+    for _ in range(32):
+        buf.append(0)
+        rev.append(0)
+    var n = 0
+    var tmp = addr
+    if tmp == 0:
+        rev[0] = 48
+        n = 1
+    else:
+        while tmp > 0:
+            rev[n] = UInt8(48 + (tmp % 10))
+            tmp //= 10
+            n += 1
+    for i in range(n):
+        buf[i] = rev[n - 1 - i]
+    buf[n] = 0
+    var key = _tracker_key()
+    var kp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(key.unsafe_ptr()))
+    var vp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
+    _ = external_call["setenv", Int32](kp, vp, Int32(1))
+    _ = key[0]
+    _ = buf[0]
+    return blk
+
+
+def _tracker_end(blk: Pointer[UInt64, MutUntrackedOrigin]):
+    var key = _tracker_key()
+    var kp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(key.unsafe_ptr()))
+    _ = external_call["unsetenv", Int32](kp)
+    _ = key[0]
+    external_call["free", NoneType](OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(blk)))
+
+
+def _tracked_alloc(size_bytes: UInt64, align_bytes: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
+    var align = max(UInt64(align_bytes), UInt64(64))
+    var eff_size = (size_bytes + align - 1) & ~(align - 1)
+    var p_addr = external_call["aligned_alloc", Int](align, eff_size)
+    if p_addr == 0:
+        return None
+    var tr_addr = _tracker_get_addr()
+    if tr_addr != 0:
+        var tr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=tr_addr)
+        tr[unsafe_offset=0] += 1            # allocs
+        tr[unsafe_offset=2] += size_bytes   # live_bytes
+    return OpaquePointer[MutUntrackedOrigin](unsafe_from_address=p_addr)
+
+
+def _tracked_free(ptr: OpaquePointer[MutUntrackedOrigin], size_bytes: UInt64) abi("C"):
+    var tr_addr = _tracker_get_addr()
+    if tr_addr != 0:
+        var tr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=tr_addr)
+        tr[unsafe_offset=1] += 1            # frees
+        tr[unsafe_offset=2] -= size_bytes   # live_bytes
+    external_call["free", NoneType](ptr)
+
+
+# --- Deterministic LCG PRNG ---
+
+@always_inline
+def _lcg_next(mut state: UInt64) -> UInt32:
+    state = state * UInt64(6364136223846793005) + UInt64(1442695040888963407)
+    return UInt32(state >> 32)
+
+
+@always_inline
+def _lcg_f32(mut state: UInt64) -> Float32:
+    return Float32(_lcg_next(state) & 0xFFFFFF) / Float32(16777216.0)
+
+
+# --- Scalar reference helpers for exact parity checks ---
+
+def _scalar_quat_to_mat3x4(
+    qx: Float32, qy: Float32, qz: Float32, qw: Float32,
+    px: Float32, py: Float32, pz: Float32,
+    sx: Float32, sy: Float32, sz: Float32,
+) -> Mat3x4:
+    var x2 = qx + qx; var y2 = qy + qy; var z2 = qz + qz
+    var xx = qx * x2; var yy = qy * y2; var zz = qz * z2
+    var xy = qx * y2; var xz = qx * z2; var yz = qy * z2
+    var wx = qw * x2; var wy = qw * y2; var wz = qw * z2
+    return Mat3x4(
+        (Float32(1.0) - (yy + zz)) * sx, (xy + wz) * sx, (xz - wy) * sx,
+        (xy - wz) * sy, (Float32(1.0) - (xx + zz)) * sy, (yz + wx) * sy,
+        (xz + wy) * sz, (yz - wx) * sz, (Float32(1.0) - (xx + yy)) * sz,
+        px, py, pz,
+    )
+
+
+def _scalar_mat3x4_mul(a: Mat3x4, b: Mat3x4) -> Mat3x4:
+    return Mat3x4(
+        a.c0x * b.c0x + a.c1x * b.c0y + a.c2x * b.c0z,
+        a.c0y * b.c0x + a.c1y * b.c0y + a.c2y * b.c0z,
+        a.c0z * b.c0x + a.c1z * b.c0y + a.c2z * b.c0z,
+        a.c0x * b.c1x + a.c1x * b.c1y + a.c2x * b.c1z,
+        a.c0y * b.c1x + a.c1y * b.c1y + a.c2y * b.c1z,
+        a.c0z * b.c1x + a.c1z * b.c1y + a.c2z * b.c1z,
+        a.c0x * b.c2x + a.c1x * b.c2y + a.c2x * b.c2z,
+        a.c0y * b.c2x + a.c1y * b.c2y + a.c2y * b.c2z,
+        a.c0z * b.c2x + a.c1z * b.c2y + a.c2z * b.c2z,
+        a.c0x * b.c3x + a.c1x * b.c3y + a.c2x * b.c3z + a.c3x,
+        a.c0y * b.c3x + a.c1y * b.c3y + a.c2y * b.c3z + a.c3y,
+        a.c0z * b.c3x + a.c1z * b.c3y + a.c2z * b.c3z + a.c3z,
+    )
+
+
+def _verify_query_hits(
+    out_p: Pointer[UInt64, MutUntrackedOrigin],
+    got_n: Int,
+    eids_p: Pointer[UInt64, MutUntrackedOrigin],
+    seen_p: Pointer[UInt32, MutUntrackedOrigin],
+    n: Int,
+    cur_check: UInt32,
+) -> Tuple[Bool, UInt64, UInt64]:
+    var gx: UInt64 = 0
+    var gs: UInt64 = 0
+    for i in range(got_n):
+        var eid = out_p[unsafe_offset=i]
+        var idx = Int(eid & 0xFFFFFFFF)
+        if idx >= n or eids_p[unsafe_offset=idx] != eid or seen_p[unsafe_offset=idx] == cur_check:
+            return (False, 0, 0)
+        seen_p[unsafe_offset=idx] = cur_check
+        gx ^= eid
+        gs += eid
+    return (True, gx, gs)
+
+
+def _brute_aabb_ref(
+    eids_p: Pointer[UInt64, MutUntrackedOrigin],
+    mx0: Pointer[Float32, MutUntrackedOrigin], my0: Pointer[Float32, MutUntrackedOrigin], mz0: Pointer[Float32, MutUntrackedOrigin],
+    mx1: Pointer[Float32, MutUntrackedOrigin], my1: Pointer[Float32, MutUntrackedOrigin], mz1: Pointer[Float32, MutUntrackedOrigin],
+    n: Int,
+    qx0: Float32, qy0: Float32, qz0: Float32, qx1: Float32, qy1: Float32, qz1: Float32,
+) -> Tuple[Int, UInt64, UInt64]:
+    var rn = 0
+    var rx: UInt64 = 0
+    var rs: UInt64 = 0
+    for i in range(n):
+        if (
+            mx0[unsafe_offset=i] <= qx1 and mx1[unsafe_offset=i] >= qx0
+            and my0[unsafe_offset=i] <= qy1 and my1[unsafe_offset=i] >= qy0
+            and mz0[unsafe_offset=i] <= qz1 and mz1[unsafe_offset=i] >= qz0
+        ):
+            var e = eids_p[unsafe_offset=i]
+            rn += 1
+            rx ^= e
+            rs += e
+    return (rn, rx, rs)
+
+
+def _brute_sphere_ref(
+    eids_p: Pointer[UInt64, MutUntrackedOrigin],
+    mx0: Pointer[Float32, MutUntrackedOrigin], my0: Pointer[Float32, MutUntrackedOrigin], mz0: Pointer[Float32, MutUntrackedOrigin],
+    mx1: Pointer[Float32, MutUntrackedOrigin], my1: Pointer[Float32, MutUntrackedOrigin], mz1: Pointer[Float32, MutUntrackedOrigin],
+    n: Int,
+    cx: Float32, cy: Float32, cz: Float32, r2: Float32,
+) -> Tuple[Int, UInt64, UInt64]:
+    var rn = 0
+    var rx: UInt64 = 0
+    var rs: UInt64 = 0
+    for i in range(n):
+        var px = min(max(cx, mx0[unsafe_offset=i]), mx1[unsafe_offset=i])
+        var py = min(max(cy, my0[unsafe_offset=i]), my1[unsafe_offset=i])
+        var pz = min(max(cz, mz0[unsafe_offset=i]), mz1[unsafe_offset=i])
+        var dx = cx - px; var dy = cy - py; var dz = cz - pz
+        if dx * dx + dy * dy + dz * dz <= r2:
+            var e = eids_p[unsafe_offset=i]
+            rn += 1
+            rx ^= e
+            rs += e
+    return (rn, rx, rs)
+
+
+def _mat3x4_is_close(got: Mat3x4, exp: Mat3x4, tol: Float32) -> Bool:
+    return (
+        abs(got.c0x - exp.c0x) <= tol and abs(got.c0y - exp.c0y) <= tol and abs(got.c0z - exp.c0z) <= tol
+        and abs(got.c1x - exp.c1x) <= tol and abs(got.c1y - exp.c1y) <= tol and abs(got.c1z - exp.c1z) <= tol
+        and abs(got.c2x - exp.c2x) <= tol and abs(got.c2y - exp.c2y) <= tol and abs(got.c2z - exp.c2z) <= tol
+        and abs(got.c3x - exp.c3x) <= tol and abs(got.c3y - exp.c3y) <= tol and abs(got.c3z - exp.c3z) <= tol
+    )
+
+
+def _assert_mat3x4_close(got: Mat3x4, exp: Mat3x4, tol: Float64 = 1e-5) raises:
+    if not _mat3x4_is_close(got, exp, Float32(tol)):
+        assert_almost_equal(got.c0x, exp.c0x, atol=tol)
+        assert_almost_equal(got.c0y, exp.c0y, atol=tol)
+        assert_almost_equal(got.c0z, exp.c0z, atol=tol)
+        assert_almost_equal(got.c1x, exp.c1x, atol=tol)
+        assert_almost_equal(got.c1y, exp.c1y, atol=tol)
+        assert_almost_equal(got.c1z, exp.c1z, atol=tol)
+        assert_almost_equal(got.c2x, exp.c2x, atol=tol)
+        assert_almost_equal(got.c2y, exp.c2y, atol=tol)
+        assert_almost_equal(got.c2z, exp.c2z, atol=tol)
+        assert_almost_equal(got.c3x, exp.c3x, atol=tol)
+        assert_almost_equal(got.c3y, exp.c3y, atol=tol)
+        assert_almost_equal(got.c3z, exp.c3z, atol=tol)
+
+
+# ==============================================================================
+# Test 1: xform.mojo - sincos_tile_fast accuracy (< 2e-7)
+# ==============================================================================
+def test_xform_sincos_accuracy() raises:
+    verify_xform_layouts()
+    verify_spatial_layouts()
+    verify_anim_layouts()
+
+    var max_sin_err: Float64 = 0.0
+    var max_cos_err: Float64 = 0.0
+    # 2,000 points spanning [-100*pi, 100*pi]
+    var n_tiles = 250
+    for t in range(n_tiles):
+        var vx = TileF32(0.0)
+        for lane in range(TILE_WIDTH):
+            var idx = t * TILE_WIDTH + lane
+            var frac = Float64(idx) / Float64(n_tiles * TILE_WIDTH - 1)
+            vx[lane] = Float32((frac * 2.0 - 1.0) * 100.0 * Float64(PI))
+        var sc = sincos_tile_fast(vx)
+        for lane in range(TILE_WIDTH):
+            var x64 = Float64(vx[lane])
+            var es = abs(Float64(sc[0][lane]) - sin(x64))
+            var ec = abs(Float64(sc[1][lane]) - cos(x64))
+            if es > max_sin_err:
+                max_sin_err = es
+            if ec > max_cos_err:
+                max_cos_err = ec
+
+    # Also test cardinal angles & large magnitudes
+    var special = TileF32(0.0, PI * 0.5, -PI * 0.5, PI, -PI, 2.0 * PI, 500.0, -500.0)
+    var sp_sc = sincos_tile_fast(special)
+    for lane in range(TILE_WIDTH):
+        var x64 = Float64(special[lane])
+        var es = abs(Float64(sp_sc[0][lane]) - sin(x64))
+        var ec = abs(Float64(sp_sc[1][lane]) - cos(x64))
+        assert_true(es < 2e-7)
+        assert_true(ec < 2e-7)
+
+    assert_true(max_sin_err < 2e-7)
+    assert_true(max_cos_err < 2e-7)
+
+
+# ==============================================================================
+# Test 2: xform.mojo - QuatTile + Mat3x4Tile exact parity & shortest-path NLERP
+# ==============================================================================
+def test_xform_quat_and_mat3x4_parity() raises:
+    # Degenerate zero quaternion normalization -> identity (0, 0, 0, 1)
+    var q_deg = quat_normalize_tile(QuatTile(
+        TileF32(0.0, 2.0, 0.0, 0.0, 1.0, 3.0, -4.0, 0.0),
+        TileF32(0.0, 0.0, 3.0, 0.0, 2.0, 4.0, 0.0, 0.0),
+        TileF32(0.0, 0.0, 0.0, 4.0, 3.0, 0.0, 3.0, 0.0),
+        TileF32(0.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0),
+    ))
+    assert_almost_equal(q_deg.w[0], Float32(1.0), atol=1e-6)
+    assert_almost_equal(q_deg.w[7], Float32(1.0), atol=1e-6)
+    assert_almost_equal(q_deg.x[1], Float32(1.0), atol=1e-6)
+    assert_almost_equal(q_deg.y[2], Float32(1.0), atol=1e-6)
+    assert_almost_equal(q_deg.z[3], Float32(1.0), atol=1e-6)
+
+    # Shortest-path NLERP sign flip: nlerp(a, -b, t) must equal nlerp(a, b, t)
+    var yaw_a = TileF32(0.0, 0.2, 0.5, 1.0, -0.4, 2.1, -1.7, 0.9)
+    var yaw_b = yaw_a + TileF32(0.3, -0.25, 0.4, -0.5, 0.6, -0.35, 0.2, -0.15)
+    var qa = quat_from_yaw_tile(yaw_a)
+    var qb = quat_from_yaw_tile(yaw_b)
+    var qb_neg = QuatTile(-qb.x, -qb.y, -qb.z, -qb.w)
+    var t_vec = TileF32(0.0, 0.15, 0.35, 0.5, 0.65, 0.8, 0.95, 1.0)
+    var n_pos = quat_nlerp_tile(qa, qb, t_vec)
+    var n_neg = quat_nlerp_tile(qa, qb_neg, t_vec)
+    for lane in range(TILE_WIDTH):
+        # Shortest path guarantees positive dot and identical quaternion!
+        var dot = (
+            n_pos.x[lane] * n_neg.x[lane] + n_pos.y[lane] * n_neg.y[lane]
+            + n_pos.z[lane] * n_neg.z[lane] + n_pos.w[lane] * n_neg.w[lane]
+        )
+        assert_almost_equal(abs(dot), Float32(1.0), atol=1e-5)
+        assert_almost_equal(n_pos.x[lane], n_neg.x[lane], atol=1e-5)
+        assert_almost_equal(n_pos.y[lane], n_neg.y[lane], atol=1e-5)
+        assert_almost_equal(n_pos.z[lane], n_neg.z[lane], atol=1e-5)
+        assert_almost_equal(n_pos.w[lane], n_neg.w[lane], atol=1e-5)
+
+    # quat_mul_tile + quat_rotate_vec3_tile consistency with matrix rotation
+    var rng: UInt64 = 0x123456789ABCDEF
+    var p_q = QuatTile(TileF32(0.0), TileF32(0.0), TileF32(0.0), TileF32(1.0))
+    var c_q = QuatTile(TileF32(0.0), TileF32(0.0), TileF32(0.0), TileF32(1.0))
+    var p_px = TileF32(0.0); var p_py = TileF32(0.0); var p_pz = TileF32(0.0)
+    var p_sx = TileF32(1.0); var p_sy = TileF32(1.0); var p_sz = TileF32(1.0)
+    var c_px = TileF32(0.0); var c_py = TileF32(0.0); var c_pz = TileF32(0.0)
+    var c_sx = TileF32(1.0); var c_sy = TileF32(1.0); var c_sz = TileF32(1.0)
+    for lane in range(TILE_WIDTH):
+        p_q.x[lane] = _lcg_f32(rng) * 2.0 - 1.0
+        p_q.y[lane] = _lcg_f32(rng) * 2.0 - 1.0
+        p_q.z[lane] = _lcg_f32(rng) * 2.0 - 1.0
+        p_q.w[lane] = _lcg_f32(rng) * 2.0 - 1.0
+        c_q.x[lane] = _lcg_f32(rng) * 2.0 - 1.0
+        c_q.y[lane] = _lcg_f32(rng) * 2.0 - 1.0
+        c_q.z[lane] = _lcg_f32(rng) * 2.0 - 1.0
+        c_q.w[lane] = _lcg_f32(rng) * 2.0 - 1.0
+        p_px[lane] = (_lcg_f32(rng) - 0.5) * 20.0
+        p_py[lane] = (_lcg_f32(rng) - 0.5) * 20.0
+        p_pz[lane] = (_lcg_f32(rng) - 0.5) * 20.0
+        p_sx[lane] = 0.5 + _lcg_f32(rng) * 2.0
+        p_sy[lane] = 0.5 + _lcg_f32(rng) * 2.0
+        p_sz[lane] = 0.5 + _lcg_f32(rng) * 2.0
+        c_px[lane] = (_lcg_f32(rng) - 0.5) * 10.0
+        c_py[lane] = (_lcg_f32(rng) - 0.5) * 10.0
+        c_pz[lane] = (_lcg_f32(rng) - 0.5) * 10.0
+        c_sx[lane] = 0.5 + _lcg_f32(rng) * 1.5
+        c_sy[lane] = 0.5 + _lcg_f32(rng) * 1.5
+        c_sz[lane] = 0.5 + _lcg_f32(rng) * 1.5
+    p_q = quat_normalize_tile(p_q)
+    c_q = quat_normalize_tile(c_q)
+
+    # Check R(p_q * c_q) * v == quat_rotate_vec3_tile(p_q * c_q, v)
+    var q_prod = quat_mul_tile(p_q, c_q)
+    var vx = TileF32(1.0, -2.0, 0.5, 3.0, -1.5, 0.25, 4.0, -0.75)
+    var vy = TileF32(0.5, 1.0, -3.0, 0.2, 2.5, -1.2, 0.1, 3.3)
+    var vz = TileF32(-1.0, 0.5, 2.0, -2.5, 0.8, 3.1, -1.7, 0.4)
+    var rot_v = quat_rotate_vec3_tile(q_prod, vx, vy, vz)
+    var m_rot = quat_to_mat3x4_tile(
+        q_prod, TileF32(0.0), TileF32(0.0), TileF32(0.0), TileF32(1.0), TileF32(1.0), TileF32(1.0)
+    )
+    for lane in range(TILE_WIDTH):
+        var ml = m_rot.extract_lane(lane)
+        var mx = ml.c0x * vx[lane] + ml.c1x * vy[lane] + ml.c2x * vz[lane]
+        var my = ml.c0y * vx[lane] + ml.c1y * vy[lane] + ml.c2y * vz[lane]
+        var mz = ml.c0z * vx[lane] + ml.c1z * vy[lane] + ml.c2z * vz[lane]
+        assert_almost_equal(rot_v[0][lane], mx, atol=1e-5)
+        assert_almost_equal(rot_v[1][lane], my, atol=1e-5)
+        assert_almost_equal(rot_v[2][lane], mz, atol=1e-5)
+
+    # Check quat_to_mat3x4_tile + mat3x4_mul_tile vs scalar reference
+    var mp = quat_to_mat3x4_tile(p_q, p_px, p_py, p_pz, p_sx, p_sy, p_sz)
+    var mc = quat_to_mat3x4_tile(c_q, c_px, c_py, c_pz, c_sx, c_sy, c_sz)
+    var mw = mat3x4_mul_tile(mp, mc)
+    for lane in range(TILE_WIDTH):
+        var sp = _scalar_quat_to_mat3x4(
+            p_q.x[lane], p_q.y[lane], p_q.z[lane], p_q.w[lane],
+            p_px[lane], p_py[lane], p_pz[lane], p_sx[lane], p_sy[lane], p_sz[lane],
+        )
+        var sc = _scalar_quat_to_mat3x4(
+            c_q.x[lane], c_q.y[lane], c_q.z[lane], c_q.w[lane],
+            c_px[lane], c_py[lane], c_pz[lane], c_sx[lane], c_sy[lane], c_sz[lane],
+        )
+        var sw = _scalar_mat3x4_mul(sp, sc)
+        _assert_mat3x4_close(mw.extract_lane(lane), sw, 1e-4)
+
+
+# ==============================================================================
+# Test 3: xform.mojo - aabb_transform_tile (Arvo) & frustum_test_aabb_tile
+# ==============================================================================
+def test_xform_aabb_and_frustum() raises:
+    # Arvo AABB transform: compare transformed AABB against brute-force 8 transformed corners
+    var yaws = TileF32(0.0, PI * 0.25, PI * 0.5, PI * 0.75, -0.6, 1.3, 2.2, -1.9)
+    var q = quat_from_yaw_tile(yaws)
+    var m = quat_to_mat3x4_tile(
+        q,
+        TileF32(1.0, -3.0, 5.0, 0.0, 2.0, -4.0, 7.0, -1.0),
+        TileF32(2.0, 1.0, -2.0, 4.0, -5.0, 3.0, 0.5, 6.0),
+        TileF32(-1.0, 4.0, 0.0, -3.0, 1.5, 2.5, -6.0, 8.0),
+        TileF32(1.0, 2.0, -1.5, 0.5, 3.0, -2.0, 1.2, 0.8),
+        TileF32(1.0, 0.5, 2.0, -1.0, 1.5, 2.5, -0.7, 1.3),
+        TileF32(1.0, 1.5, 0.7, 2.0, -1.2, 0.9, 1.8, -2.5),
+    )
+    var src = AabbTile(
+        TileF32(-1.0, -2.0, 0.0, -1.5, -0.5, -3.0, 1.0, -2.0),
+        TileF32(-1.0, -1.0, -2.0, 0.5, -1.0, -0.5, -2.0, -1.5),
+        TileF32(-1.0, 0.0, -1.0, -2.0, 0.5, -1.5, -0.5, 1.0),
+        TileF32(1.0, 3.0, 2.0, 1.5, 2.5, 1.0, 4.0, 0.5),
+        TileF32(1.0, 2.0, 1.0, 3.5, 1.0, 2.5, 0.5, 2.0),
+        TileF32(1.0, 2.0, 3.0, 1.0, 2.0, 0.5, 3.5, 4.0),
+    )
+    var dst = aabb_transform_tile(m, src)
+    for lane in range(TILE_WIDTH):
+        var ml = m.extract_lane(lane)
+        var r_min_x: Float32 = 1e30; var r_min_y: Float32 = 1e30; var r_min_z: Float32 = 1e30
+        var r_max_x: Float32 = -1e30; var r_max_y: Float32 = -1e30; var r_max_z: Float32 = -1e30
+        for ci in range(8):
+            var cx = src.max_x[lane] if (ci & 1) != 0 else src.min_x[lane]
+            var cy = src.max_y[lane] if (ci & 2) != 0 else src.min_y[lane]
+            var cz = src.max_z[lane] if (ci & 4) != 0 else src.min_z[lane]
+            var tx = ml.c0x * cx + ml.c1x * cy + ml.c2x * cz + ml.c3x
+            var ty = ml.c0y * cx + ml.c1y * cy + ml.c2y * cz + ml.c3y
+            var tz = ml.c0z * cx + ml.c1z * cy + ml.c2z * cz + ml.c3z
+            r_min_x = min(r_min_x, tx); r_max_x = max(r_max_x, tx)
+            r_min_y = min(r_min_y, ty); r_max_y = max(r_max_y, ty)
+            r_min_z = min(r_min_z, tz); r_max_z = max(r_max_z, tz)
+        assert_almost_equal(dst.min_x[lane], r_min_x, atol=1e-4)
+        assert_almost_equal(dst.min_y[lane], r_min_y, atol=1e-4)
+        assert_almost_equal(dst.min_z[lane], r_min_z, atol=1e-4)
+        assert_almost_equal(dst.max_x[lane], r_max_x, atol=1e-4)
+        assert_almost_equal(dst.max_y[lane], r_max_y, atol=1e-4)
+        assert_almost_equal(dst.max_z[lane], r_max_z, atol=1e-4)
+
+    # Frustum culling: inside, outside each of 6 planes, straddling, giant enclosing
+    var fr = FrustumSIMD.from_box(-10.0, -10.0, 1.0, 10.0, 10.0, 50.0)
+    var test_boxes = AabbTile(
+        # lanes: 0=inside, 1=out-left, 2=out-right, 3=out-bottom, 4=out-top, 5=out-near, 6=straddle-far, 7=giant-enclosing
+        TileF32(-2.0, -15.0, 11.0, -1.0, -1.0, -1.0, -1.0, -100.0),
+        TileF32(-2.0, -1.0, -1.0, -15.0, 11.0, -1.0, -1.0, -100.0),
+        TileF32(5.0, 5.0, 5.0, 5.0, 5.0, -5.0, 49.0, -100.0),
+        TileF32(2.0, -11.0, 15.0, 1.0, 1.0, 1.0, 1.0, 100.0),
+        TileF32(2.0, 1.0, 1.0, -11.0, 15.0, 1.0, 1.0, 100.0),
+        TileF32(10.0, 10.0, 10.0, 10.0, 10.0, 0.5, 55.0, 100.0),
+    )
+    var fmask = frustum_test_aabb_tile(fr, test_boxes)
+    assert_true(fmask[0])       # inside
+    assert_true(not fmask[1])   # outside left
+    assert_true(not fmask[2])   # outside right
+    assert_true(not fmask[3])   # outside bottom
+    assert_true(not fmask[4])   # outside top
+    assert_true(not fmask[5])   # outside near
+    assert_true(fmask[6])       # straddling far plane
+    assert_true(fmask[7])       # giant enclosing box
+
+    # Also test Gribb-Hartmann from_view_proj (symmetric 90-deg Vulkan perspective looking down -Z, near=1, far=100)
+    # Col-major: c0=(1,0,0,0), c1=(0,1,0,0), c2=(0,0,-100/99,-1), c3=(0,0,-100/99,0)
+    var f_vp = FrustumSIMD.from_view_proj(
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, Float32(-100.0 / 99.0), -1.0,
+        0.0, 0.0, Float32(-100.0 / 99.0), 0.0,
+        True,
+    )
+    # At z = -10, frustum spans x,y in [-10, 10]. At z = +5, behind camera!
+    var vp_boxes = AabbTile(
+        TileF32(-1.0, 15.0, -1.0, -1.0, -1.0, -12.0, -1.0, -1.0),
+        TileF32(-1.0, -1.0, 15.0, -1.0, -1.0, -1.0, -1.0, -1.0),
+        TileF32(-11.0, -11.0, -11.0, 2.0, -120.0, -11.0, -50.0, -1.5),
+        TileF32(1.0, 18.0, 1.0, 1.0, 1.0, -9.0, 1.0, 1.0),
+        TileF32(1.0, 1.0, 18.0, 1.0, 1.0, 1.0, 1.0, 1.0),
+        TileF32(-9.0, -9.0, -9.0, 5.0, -110.0, -9.0, -48.0, -0.5),
+    )
+    var vpm = frustum_test_aabb_tile(f_vp, vp_boxes)
+    assert_true(vpm[0])         # centered at z=-10 -> inside
+    assert_true(not vpm[1])     # x in [15,18] at z=-10 -> outside right
+    assert_true(not vpm[2])     # y in [15,18] at z=-10 -> outside top
+    assert_true(not vpm[3])     # z in [2,5] -> behind camera
+    assert_true(not vpm[4])     # z in [-120,-110] -> beyond far=100
+    assert_true(vpm[5])         # straddling left plane at z=-10
+    assert_true(vpm[6])         # centered at z=-49 -> inside
+    assert_true(vpm[7])         # straddling near plane z=-1 -> inside
+
+    # AABB & sphere overlap primitives
+    var a1 = AabbTile(TileF32(0.0), TileF32(0.0), TileF32(0.0), TileF32(2.0), TileF32(2.0), TileF32(2.0))
+    var b1 = AabbTile(
+        TileF32(1.0, 2.0, 2.01, -3.0, 0.0, 0.0, 0.0, 1.99),
+        TileF32(1.0, 0.0, 0.0, 0.0, 2.01, 0.0, 0.0, 0.0),
+        TileF32(1.0, 0.0, 0.0, 0.0, 0.0, 2.01, -2.5, 0.0),
+        TileF32(3.0, 4.0, 4.0, -1.0, 2.0, 2.0, 2.0, 3.0),
+        TileF32(3.0, 2.0, 2.0, 2.0, 4.0, 2.0, 2.0, 2.0),
+        TileF32(3.0, 2.0, 2.0, 2.0, 2.0, 4.0, -0.1, 2.0),
+    )
+    var om = aabb_overlap_tile(a1, b1)
+    assert_true(om[0] and om[1] and (not om[2]) and (not om[3]) and (not om[4]) and (not om[5]) and (not om[6]) and om[7])
+    var sm = aabb_sphere_overlap_tile(
+        b1, TileF32(0.0), TileF32(0.0), TileF32(0.0), TileF32(4.0)
+    )
+    assert_true(sm[0] and sm[1] and (not sm[2]) and sm[3] and (not sm[4]) and (not sm[5]) and sm[6] and sm[7])
+
+
+# ==============================================================================
+# Test 4: spatial.mojo - 50,000 entities, 5% moving, 100% brute-force parity + 0 leaks
+# ==============================================================================
+def test_spatial_50k_parity_and_leaks() raises:
+    var tr = _tracker_begin()
+    var grid = SpatialGrid.empty()
+    comptime N: Int = 50000
+    assert_true(spatial_init(grid, _tracked_alloc, N, Float32(4.0), Float32(0.15)))
+    assert_true(tr[unsafe_offset=0] >= 1)
+
+    var eids = List[UInt64](capacity=N)
+    var min_x = List[Float32](capacity=N); var min_y = List[Float32](capacity=N); var min_z = List[Float32](capacity=N)
+    var max_x = List[Float32](capacity=N); var max_y = List[Float32](capacity=N); var max_z = List[Float32](capacity=N)
+
+    var rng: UInt64 = 0xCAFEBABE12345678
+    for i in range(N):
+        # Mix generational upper bits into entity_id to test arbitrary 64-bit ID hashing
+        var eid = (UInt64((i % 17) + 1) << 32) | UInt64(i)
+        var px = _lcg_f32(rng) * 200.0
+        var py = _lcg_f32(rng) * 200.0
+        var pz = _lcg_f32(rng) * 200.0
+        var hx = 0.5 + _lcg_f32(rng) * 1.0
+        var hy = 0.5 + _lcg_f32(rng) * 1.0
+        var hz = 0.5 + _lcg_f32(rng) * 1.0
+        eids.append(eid)
+        min_x.append(px - hx); min_y.append(py - hy); min_z.append(pz - hz)
+        max_x.append(px + hx); max_y.append(py + hy); max_z.append(pz + hz)
+
+    # Make entity 0 a giant entity (>64 cells) to verify large-entity overflow list parity!
+    min_x[0] = 10.0; min_y[0] = 10.0; min_z[0] = 10.0
+    max_x[0] = 40.0; max_y[0] = 40.0; max_z[0] = 40.0
+
+    var ins = spatial_insert_batch(
+        grid,
+        Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(eids.unsafe_ptr())),
+        Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(min_x.unsafe_ptr())),
+        Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(min_y.unsafe_ptr())),
+        Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(min_z.unsafe_ptr())),
+        Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(max_x.unsafe_ptr())),
+        Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(max_y.unsafe_ptr())),
+        Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(max_z.unsafe_ptr())),
+        N,
+    )
+    assert_equal(ins, UInt32(N))
+    assert_equal(grid.active_count, UInt32(N))
+    assert_equal(grid.large_count, UInt32(1))
+
+    # Duplicate rejection & remove/re-insert churn (backward-shift hash map verification)
+    assert_equal(spatial_insert_entity(grid, eids[42], 0.0, 0.0, 0.0, 1.0, 1.0, 1.0), INVALID_SPATIAL_SLOT)
+    for k in range(100, 350):
+        assert_true(spatial_remove_entity(grid, eids[k]))
+        assert_equal(spatial_lookup_slot(grid, eids[k]), INVALID_SPATIAL_SLOT)
+    assert_equal(grid.active_count, UInt32(N - 250))
+    for k in range(100, 350):
+        var slot = spatial_insert_entity(grid, eids[k], min_x[k], min_y[k], min_z[k], max_x[k], max_y[k], max_z[k])
+        assert_true(slot != INVALID_SPATIAL_SLOT)
+        assert_equal(spatial_lookup_slot(grid, eids[k]), slot)
+    assert_equal(grid.active_count, UInt32(N))
+
+    # 10 frames: 5% moving per frame (2,500 entities/frame) by small delta (0.05, -0.03, 0.04)
+    spatial_reset_stats(grid)
+    comptime MOVE_BATCH: Int = 2500
+    for frame in range(10):
+        var start_i = (frame * MOVE_BATCH) % N
+        for k in range(MOVE_BATCH):
+            var idx = (start_i + k) % N
+            if idx == 0:
+                continue
+            min_x[idx] += 0.05; max_x[idx] += 0.05
+            min_y[idx] -= 0.03; max_y[idx] -= 0.03
+            min_z[idx] += 0.04; max_z[idx] += 0.04
+            assert_true(spatial_update_entity(
+                grid, eids[idx],
+                min_x[idx], min_y[idx], min_z[idx],
+                max_x[idx], max_y[idx], max_z[idx],
+            ))
+
+    # Fat-AABB avoidance ratio on small incremental moves must be > 95%
+    assert_equal(grid.inplace_updates + grid.rebucket_updates, grid.total_updates)
+    var avoid_ratio = Float64(grid.inplace_updates) / Float64(grid.total_updates)
+    assert_true(avoid_ratio > 0.95)
+
+    # Also force 500 large-displacement teleports so re-bucket path is thoroughly tested
+    var pre_rebucket = grid.rebucket_updates
+    for k in range(1, 501):
+        var idx = k * 97
+        min_x[idx] += 12.5; max_x[idx] += 12.5
+        min_y[idx] -= 8.0; max_y[idx] -= 8.0
+        min_z[idx] += 6.2; max_z[idx] += 6.2
+        var slot = spatial_lookup_slot(grid, eids[idx])
+        assert_true(spatial_update_slot(
+            grid, slot,
+            min_x[idx], min_y[idx], min_z[idx],
+            max_x[idx], max_y[idx], max_z[idx],
+        ))
+    assert_true(grid.rebucket_updates >= pre_rebucket + 500)
+
+    # Verify 100% exact parity against brute-force O(N) on 100 random AABB & 100 random sphere queries
+    var out_buf = List[UInt64](capacity=N)
+    var seen_stamp = List[UInt32](capacity=N)
+    for _ in range(N):
+        out_buf.append(0)
+        seen_stamp.append(0)
+    var out_ptr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(out_buf.unsafe_ptr()))
+    var seen_ptr = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(seen_stamp.unsafe_ptr()))
+    var eids_ptr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(eids.unsafe_ptr()))
+    var mx0 = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(min_x.unsafe_ptr()))
+    var my0 = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(min_y.unsafe_ptr()))
+    var mz0 = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(min_z.unsafe_ptr()))
+    var mx1 = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(max_x.unsafe_ptr()))
+    var my1 = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(max_y.unsafe_ptr()))
+    var mz1 = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(max_z.unsafe_ptr()))
+    var cur_check: UInt32 = 0
+
+    for q in range(100):
+        var qx = _lcg_f32(rng) * 204.0 - 2.0
+        var qy = _lcg_f32(rng) * 204.0 - 2.0
+        var qz = _lcg_f32(rng) * 204.0 - 2.0
+        var qhalf = Float32(2.0) if q < 80 else (Float32(8.0) if q < 99 else Float32(150.0))
+        var qmin_x = qx - qhalf; var qmin_y = qy - qhalf; var qmin_z = qz - qhalf
+        var qmax_x = qx + qhalf; var qmax_y = qy + qhalf; var qmax_z = qz + qhalf
+
+        var got_n = Int(spatial_query_aabb_simd(
+            grid, qmin_x, qmin_y, qmin_z, qmax_x, qmax_y, qmax_z, out_ptr, N
+        ))
+        cur_check += 1
+        var gv = _verify_query_hits(out_ptr, got_n, eids_ptr, seen_ptr, N, cur_check)
+        var rv = _brute_aabb_ref(eids_ptr, mx0, my0, mz0, mx1, my1, mz1, N, qmin_x, qmin_y, qmin_z, qmax_x, qmax_y, qmax_z)
+        assert_true(gv[0])
+        assert_equal(got_n, rv[0])
+        assert_equal(gv[1], rv[1])
+        assert_equal(gv[2], rv[2])
+
+    for q in range(100):
+        var cx = _lcg_f32(rng) * 204.0 - 2.0
+        var cy = _lcg_f32(rng) * 204.0 - 2.0
+        var cz = _lcg_f32(rng) * 204.0 - 2.0
+        var rad: Float32 = 2.0 + _lcg_f32(rng) * 8.0
+        if q == 99:
+            rad = 140.0  # exercise linear SIMD sphere fallback
+        var r2 = rad * rad
+
+        var got_n = Int(spatial_query_sphere_simd(grid, cx, cy, cz, rad, out_ptr, N))
+        cur_check += 1
+        var gv = _verify_query_hits(out_ptr, got_n, eids_ptr, seen_ptr, N, cur_check)
+        var rv = _brute_sphere_ref(eids_ptr, mx0, my0, mz0, mx1, my1, mz1, N, cx, cy, cz, r2)
+        assert_true(gv[0])
+        assert_equal(got_n, rv[0])
+        assert_equal(gv[1], rv[1])
+        assert_equal(gv[2], rv[2])
+    _ = out_buf[0]; _ = seen_stamp[0]; _ = eids[0]
+    _ = min_x[0]; _ = min_y[0]; _ = min_z[0]; _ = max_x[0]; _ = max_y[0]; _ = max_z[0]
+
+    spatial_destroy(grid, _tracked_free)
+    assert_equal(tr[unsafe_offset=0], UInt64(1))            # 1 PAL allocation observed
+    assert_equal(tr[unsafe_offset=0], tr[unsafe_offset=1])  # allocs == frees
+    assert_equal(tr[unsafe_offset=2], UInt64(0))            # live_bytes == 0
+    _tracker_end(tr)
+
+
+# ==============================================================================
+# Test 5: anim.mojo - 2,000 rigs x 64 hierarchical bones (128k joints) + 0 leaks
+# ==============================================================================
+def _scalar_eval_rig_64(
+    parents: List[Int16],
+    k0_p: List[Float32], k0_q: List[Float32], k0_s: List[Float32],
+    k1_p: List[Float32], k1_q: List[Float32], k1_s: List[Float32],
+    time: Float32,
+    duration: Float32,
+    mut out_world: List[Mat3x4],
+):
+    var norm = time / duration
+    var fl = Float32(Int32(norm) - Int32(1 if Float32(Int32(norm)) > norm else 0))
+    var alpha = min(max(norm - fl, Float32(0.0)), Float32(1.0))
+    var one_m_a = Float32(1.0) - alpha
+    var n_bones = len(parents)
+    for b in range(n_bones):
+        var p3 = b * 3; var q4 = b * 4
+        var q0x = k0_q[q4]; var q0y = k0_q[q4 + 1]; var q0z = k0_q[q4 + 2]; var q0w = k0_q[q4 + 3]
+        var q1x = k1_q[q4]; var q1y = k1_q[q4 + 1]; var q1z = k1_q[q4 + 2]; var q1w = k1_q[q4 + 3]
+        var dot = q0x * q1x + q0y * q1y + q0z * q1z + q0w * q1w
+        if dot < 0.0:
+            q1x = -q1x; q1y = -q1y; q1z = -q1z; q1w = -q1w
+        var rx = q0x * one_m_a + q1x * alpha
+        var ry = q0y * one_m_a + q1y * alpha
+        var rz = q0z * one_m_a + q1z * alpha
+        var rw = q0w * one_m_a + q1w * alpha
+        var lsq = rx * rx + ry * ry + rz * rz + rw * rw
+        if lsq > 1e-20:
+            var inv = Float32(1.0) / sqrt(lsq)
+            rx *= inv; ry *= inv; rz *= inv; rw *= inv
+        else:
+            rx = 0.0; ry = 0.0; rz = 0.0; rw = 1.0
+        var px = k0_p[p3] * one_m_a + k1_p[p3] * alpha
+        var py = k0_p[p3 + 1] * one_m_a + k1_p[p3 + 1] * alpha
+        var pz = k0_p[p3 + 2] * one_m_a + k1_p[p3 + 2] * alpha
+        var sx = k0_s[p3] * one_m_a + k1_s[p3] * alpha
+        var sy = k0_s[p3 + 1] * one_m_a + k1_s[p3 + 1] * alpha
+        var sz = k0_s[p3 + 2] * one_m_a + k1_s[p3 + 2] * alpha
+        var loc = _scalar_quat_to_mat3x4(rx, ry, rz, rw, px, py, pz, sx, sy, sz)
+        var pi = Int(parents[b])
+        out_world[b] = loc if pi < 0 else _scalar_mat3x4_mul(out_world[pi], loc)
+
+
+def test_anim_2k_rigs_64_bones_parity_and_leaks() raises:
+    var tr = _tracker_begin()
+    comptime N_RIGS: Int = 2000
+    comptime N_BONES: Int = 64
+
+    var skel = SkeletonAsset.empty()
+    var clip = AnimClipAsset.empty()
+    var pool = AnimRigPool.empty()
+    assert_true(skeleton_init(skel, _tracked_alloc, N_BONES))
+    assert_true(anim_clip_init(clip, _tracked_alloc, N_BONES, 2, Float32(1.0), True))
+    assert_true(anim_pool_init(pool, _tracked_alloc, N_RIGS, N_BONES))
+
+    # Reject non-topological parent (parent >= bone)
+    assert_true(not skeleton_set_bone(skel, 5, Int16(5), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0))
+    assert_true(not skeleton_set_bone(skel, 5, Int16(9), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0))
+
+    # Build 64-bone branching hierarchy (depth 8..12, parent[b] < b)
+    var parents = List[Int16](capacity=N_BONES)
+    var k0_p = List[Float32](capacity=N_BONES * 3)
+    var k0_q = List[Float32](capacity=N_BONES * 4)
+    var k0_s = List[Float32](capacity=N_BONES * 3)
+    var k1_p = List[Float32](capacity=N_BONES * 3)
+    var k1_q = List[Float32](capacity=N_BONES * 4)
+    var k1_s = List[Float32](capacity=N_BONES * 3)
+
+    var rng: UInt64 = 0xDEADBEEF87654321
+    for b in range(N_BONES):
+        var p_idx: Int16
+        if b == 0:
+            p_idx = -1
+        elif b < 12:
+            p_idx = Int16(b - 1)             # 12-deep spine chain
+        else:
+            var branch = (b - 12) % 4
+            var step = (b - 12) // 4
+            p_idx = Int16(2 + branch * 2) if step == 0 else Int16(b - 4)
+        parents.append(p_idx)
+        assert_true(skeleton_set_bone(skel, b, p_idx, 0.0, 0.2, 0.0, 0.0, 0.0, 0.0, 1.0))
+
+        # Generate normalized k0 and k1 quaternions (negate every 3rd bone k1 to stress shortest-path!)
+        var a0x = _lcg_f32(rng) * 2.0 - 1.0; var a0y = _lcg_f32(rng) * 2.0 - 1.0
+        var a0z = _lcg_f32(rng) * 2.0 - 1.0; var a0w = 1.0 + _lcg_f32(rng)
+        var inv0 = Float32(1.0) / sqrt(a0x * a0x + a0y * a0y + a0z * a0z + a0w * a0w)
+        a0x *= inv0; a0y *= inv0; a0z *= inv0; a0w *= inv0
+
+        var a1x = a0x + (_lcg_f32(rng) - 0.5) * 0.4
+        var a1y = a0y + (_lcg_f32(rng) - 0.5) * 0.4
+        var a1z = a0z + (_lcg_f32(rng) - 0.5) * 0.4
+        var a1w = a0w + (_lcg_f32(rng) - 0.5) * 0.4
+        var inv1 = Float32(1.0) / sqrt(a1x * a1x + a1y * a1y + a1z * a1z + a1w * a1w)
+        a1x *= inv1; a1y *= inv1; a1z *= inv1; a1w *= inv1
+        if (b % 3) == 0:
+            a1x = -a1x; a1y = -a1y; a1z = -a1z; a1w = -a1w  # force dot(q0, q1) < 0
+
+        var p0x = (_lcg_f32(rng) - 0.5) * 0.5; var p0y = 0.1 + _lcg_f32(rng) * 0.3; var p0z = (_lcg_f32(rng) - 0.5) * 0.5
+        var p1x = p0x + (_lcg_f32(rng) - 0.5) * 0.2; var p1y = p0y + (_lcg_f32(rng) - 0.5) * 0.2; var p1z = p0z + (_lcg_f32(rng) - 0.5) * 0.2
+        var s0x = 0.9 + _lcg_f32(rng) * 0.2; var s0y = 0.9 + _lcg_f32(rng) * 0.2; var s0z = 0.9 + _lcg_f32(rng) * 0.2
+        var s1x = 0.9 + _lcg_f32(rng) * 0.2; var s1y = 0.9 + _lcg_f32(rng) * 0.2; var s1z = 0.9 + _lcg_f32(rng) * 0.2
+
+        k0_p.append(p0x); k0_p.append(p0y); k0_p.append(p0z)
+        k0_q.append(a0x); k0_q.append(a0y); k0_q.append(a0z); k0_q.append(a0w)
+        k0_s.append(s0x); k0_s.append(s0y); k0_s.append(s0z)
+        k1_p.append(p1x); k1_p.append(p1y); k1_p.append(p1z)
+        k1_q.append(a1x); k1_q.append(a1y); k1_q.append(a1z); k1_q.append(a1w)
+        k1_s.append(s1x); k1_s.append(s1y); k1_s.append(s1z)
+
+        assert_true(anim_clip_set_keyframe(clip, 0, b, p0x, p0y, p0z, a0x, a0y, a0z, a0w, s0x, s0y, s0z))
+        assert_true(anim_clip_set_keyframe(clip, 1, b, p1x, p1y, p1z, a1x, a1y, a1z, a1w, s1x, s1y, s1z))
+
+    # Populate 2,000 rigs: exactly 60% (1,200) inside frustum [-50, 50]^3, 40% (800) outside
+    var frustum = FrustumSIMD.from_box(-50.0, -50.0, -50.0, 50.0, 50.0, 50.0)
+    var rig_times = List[Float32](capacity=N_RIGS)
+    for r in range(N_RIGS):
+        var t0 = Float32(r) * Float32(0.0137)
+        rig_times.append(t0)
+        var inside = (r % 5) < 3  # exact 60% visible, 40% culled
+        var cx: Float32 = (Float32(r % 90) - 45.0) if inside else (80.0 + Float32(r % 40))
+        var cy: Float32 = (Float32((r // 5) % 90) - 45.0) if inside else 0.0
+        var cz: Float32 = (Float32((r // 25) % 90) - 45.0) if inside else 0.0
+        assert_true(anim_pool_set_rig(pool, r, t0, 0, cx - 1.0, cy - 1.0, cz - 1.0, cx + 1.0, cy + 1.0, cz + 1.0))
+
+    # Advance times via SIMD and cull
+    anim_advance_times_simd(pool, Float32(0.016))
+    for r in range(N_RIGS):
+        rig_times[r] += Float32(0.016)
+
+    var vis = anim_cull_rigs_frustum_simd(pool, frustum)
+    assert_equal(vis, UInt32(1200))
+    for r in range(N_RIGS):
+        var exp_vis = (r % 5) < 3
+        assert_equal(anim_rig_is_visible(pool, r), exp_vis)
+        if exp_vis:
+            assert_true(anim_rig_palette_slot(pool, r) >= 0)
+        else:
+            assert_equal(anim_rig_palette_slot(pool, r), Int32(-1))
+
+    var palettes = anim_pool_palettes(pool)
+    var eval_cnt = anim_evaluate_visible_rigs_simd(pool, skel, clip, palettes)
+    assert_equal(eval_cnt, UInt32(1200))
+
+    # Exact Float32 matrix parity against scalar reference for root, mid-chain, and leaf bones
+    var ref_world = List[Mat3x4](capacity=N_BONES)
+    for _ in range(N_BONES):
+        ref_world.append(Mat3x4.identity())
+
+    var simd_chk: Float64 = 0.0
+    var ref_chk: Float64 = 0.0
+    for r in range(N_RIGS):
+        var pslot = Int(anim_rig_palette_slot(pool, r))
+        if pslot < 0:
+            continue
+        _scalar_eval_rig_64(parents, k0_p, k0_q, k0_s, k1_p, k1_q, k1_s, rig_times[r], Float32(1.0), ref_world)
+        var base = pslot * N_BONES
+        # Root (0), spine mid (6), branch mid (15, 31), branch leaves (60..63)
+        _assert_mat3x4_close(palettes[unsafe_offset=base + 0], ref_world[0], 1e-4)
+        _assert_mat3x4_close(palettes[unsafe_offset=base + 6], ref_world[6], 1e-4)
+        _assert_mat3x4_close(palettes[unsafe_offset=base + 15], ref_world[15], 1e-4)
+        _assert_mat3x4_close(palettes[unsafe_offset=base + 31], ref_world[31], 1e-4)
+        for leaf in range(60, 64):
+            var gm = palettes[unsafe_offset=base + leaf]
+            var rm = ref_world[leaf]
+            _assert_mat3x4_close(gm, rm, 1e-4)
+            simd_chk += Float64(gm.c0x) + Float64(gm.c1y) + Float64(gm.c2z) + Float64(gm.c3x)
+            ref_chk += Float64(rm.c0x) + Float64(rm.c1y) + Float64(rm.c2z) + Float64(rm.c3x)
+    assert_true(abs(simd_chk - ref_chk) < 1e-2)
+
+    # Multi-keyframe clip (4 keyframes, non-looping clamped endpoint) sanity check
+    var clip4 = AnimClipAsset.empty()
+    assert_true(anim_clip_init(clip4, _tracked_alloc, 2, 4, Float32(3.0), False))
+    for k in range(4):
+        assert_true(anim_clip_set_keyframe(clip4, k, 0, Float32(k * 10), 0.0, 0.0, 0.0, 0.0, 0.0, 1.0))
+        assert_true(anim_clip_set_keyframe(clip4, k, 1, 0.0, Float32(k * 2), 0.0, 0.0, 0.0, 0.0, 1.0))
+    var skel2 = SkeletonAsset.empty()
+    assert_true(skeleton_init(skel2, _tracked_alloc, 2))
+    assert_true(skeleton_set_bone(skel2, 0, Int16(-1), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0))
+    assert_true(skeleton_set_bone(skel2, 1, Int16(0), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0))
+    var pool2 = AnimRigPool.empty()
+    assert_true(anim_pool_init(pool2, _tracked_alloc, 11, 2))
+    assert_true(anim_pool_set_rig(pool2, 0, Float32(0.0), 0, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0))
+    assert_true(anim_pool_set_rig(pool2, 1, Float32(1.5), 0, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0))
+    assert_true(anim_pool_set_rig(pool2, 2, Float32(3.0), 0, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0))
+    assert_true(anim_pool_set_rig(pool2, 3, Float32(5.0), 0, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0))
+    # Add 7 more visible rigs (total 11 -> tests non-multiple-of-8 tail batch v=8, batch_n=3!)
+    for r in range(4, 11):
+        assert_true(anim_pool_set_rig(pool2, r, Float32(1.5), 0, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0))
+    assert_equal(anim_cull_rigs_frustum_simd(pool2, frustum), UInt32(11))
+    var pal2 = anim_pool_palettes(pool2)
+    assert_equal(anim_evaluate_visible_rigs_simd(pool2, skel2, clip4, pal2), UInt32(11))
+    assert_almost_equal(pal2[unsafe_offset=0 * 2 + 1].c3x, Float32(0.0), atol=1e-5)
+    assert_almost_equal(pal2[unsafe_offset=1 * 2 + 1].c3x, Float32(15.0), atol=1e-5)
+    assert_almost_equal(pal2[unsafe_offset=1 * 2 + 1].c3y, Float32(3.0), atol=1e-5)
+    assert_almost_equal(pal2[unsafe_offset=2 * 2 + 1].c3x, Float32(30.0), atol=1e-5)
+    assert_almost_equal(pal2[unsafe_offset=3 * 2 + 1].c3x, Float32(30.0), atol=1e-5)
+    assert_almost_equal(pal2[unsafe_offset=10 * 2 + 1].c3x, Float32(15.0), atol=1e-5)
+    assert_almost_equal(pal2[unsafe_offset=10 * 2 + 1].c3y, Float32(3.0), atol=1e-5)
+
+    anim_pool_destroy(pool2, _tracked_free)
+    skeleton_destroy(skel2, _tracked_free)
+    anim_clip_destroy(clip4, _tracked_free)
+    anim_pool_destroy(pool, _tracked_free)
+    anim_clip_destroy(clip, _tracked_free)
+    skeleton_destroy(skel, _tracked_free)
+    assert_equal(tr[unsafe_offset=0], UInt64(6))            # 6 PAL allocations observed
+    assert_equal(tr[unsafe_offset=0], tr[unsafe_offset=1])  # allocs == frees
+    assert_equal(tr[unsafe_offset=2], UInt64(0))            # live_bytes == 0
+    _tracker_end(tr)
+
+
+def main() raises:
+    TestSuite.discover_tests[__functions_in_module()]().run()

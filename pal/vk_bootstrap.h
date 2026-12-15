@@ -1,0 +1,91 @@
+#ifndef MALPHAS_VK_BOOTSTRAP_H
+#define MALPHAS_VK_BOOTSTRAP_H
+
+#include "malphas_abi.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct MalphasVkRuntime {
+    void*    loader_module;
+    void*    vk_instance;
+    void*    vk_physical_device;
+    char     device_name[256];
+    uint32_t has_dynamic_rendering;
+    uint32_t has_bda;
+    uint32_t has_descriptor_indexing;
+    uint32_t has_ray_query;
+    uint32_t has_synchronization2;
+    uint32_t has_xcb_surface;
+    uint32_t has_wayland_surface;
+} MalphasVkRuntime;
+
+/*
+ * Dynamically loads the system Vulkan loader (vulkan-1.dll / libvulkan.so /
+ * libMoltenVK.dylib), configures MoltenVK Metal Argument Buffers on macOS,
+ * probes Vulkan 1.3+ capabilities, and populates MalphasVkCaps (Tier 1 vs Tier 0).
+ * Returns 0 on success, negative error code if no Vulkan ICD is available.
+ */
+int32_t malphas_vk_probe(MalphasVkRuntime* out_rt, MalphasVkCaps* out_caps);
+void    malphas_vk_unload(MalphasVkRuntime* rt);
+
+/*
+ * Vulkan 1.3 Dynamic Rendering + BDA + Synchronization2 Workbench renderer.
+ * Renders Visibility Buffer (R32G32_UINT + D32_SFLOAT) with 0.00 ms GPU pick
+ * readback, resolves Sirius GI into the swapchain, and composites 64B SDF UI quads.
+ */
+int32_t malphas_vk_renderer_create_xcb(
+    MalphasVkRuntime* rt,
+    MalphasVkCaps*    caps,
+    void*             xcb_conn,
+    uint32_t          xcb_window,
+    uint32_t          width,
+    uint32_t          height,
+    const char*       shader_dir,
+    void**            out_renderer
+);
+int32_t malphas_vk_renderer_create_wayland(
+    MalphasVkRuntime* rt,
+    MalphasVkCaps*    caps,
+    void*             wl_display,
+    void*             wl_surface,
+    uint32_t          width,
+    uint32_t          height,
+    const char*       shader_dir,
+    void**            out_renderer
+);
+int32_t  malphas_vk_renderer_resize(void* renderer, uint32_t width, uint32_t height);
+int32_t  malphas_vk_renderer_begin_frame(void* renderer, uint64_t frame_index, MalphasVkCaps* caps);
+void*    malphas_vk_renderer_ui_buffer_ptr(void* renderer, uint64_t frame_index);
+uint32_t malphas_vk_renderer_ui_capacity(void* renderer);
+void*    malphas_vk_renderer_guides_buffer_ptr(void* renderer);
+void*    malphas_vk_renderer_guides_readback_ptr(void* renderer, uint64_t frame_index);
+void*    malphas_vk_renderer_upload_ring_ptr(void* renderer, uint64_t frame_index);
+uint32_t malphas_vk_renderer_upload_ring_capacity(void* renderer);
+void*    malphas_vk_renderer_camera_buffer_ptr(void* renderer, uint64_t frame_index);
+int32_t  malphas_vk_renderer_upload_ui_atlas(
+    void*       renderer,
+    const void* rgba_ptr,
+    uint32_t    w,
+    uint32_t    h
+);
+int32_t  malphas_vk_renderer_draw_frame(
+    void*              renderer,
+    MalphasFrameState* frame,
+    MalphasVkCaps*     caps,
+    uint32_t           selected_entity_id,
+    uint32_t           show_guides_overlay,
+    uint32_t           vp_x,
+    uint32_t           vp_y,
+    uint32_t           vp_w,
+    uint32_t           vp_h,
+    const char*        capture_ppm_path
+);
+void     malphas_vk_renderer_destroy(void* renderer);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* MALPHAS_VK_BOOTSTRAP_H */

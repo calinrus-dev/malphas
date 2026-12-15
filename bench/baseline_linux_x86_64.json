@@ -1,0 +1,1340 @@
+{
+  "schema_version": 1,
+  "generated_at_utc": "2026-12-15T10:01:14Z",
+  "git_commit": "61eac26",
+  "hardware": {
+    "cpu_model": "12th Gen Intel(R) Core(TM) i7-12700H",
+    "arch": "x86_64",
+    "logical_cpus": 20,
+    "pinned_cores": "0,2,4,6,8,10",
+    "memory_gib": 15.3,
+    "os": "Linux 7.3.8-1-cachyos"
+  },
+  "toolchains": {
+    "gcc": "gcc (GCC) 16.2.1 20261122",
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "mojo": "Mojo 1.2.0 (2016d0cd)",
+    "flecs": "v4.2.0",
+    "bevy_ecs": "0.20.1"
+  },
+  "config": {
+    "mode": "full",
+    "trials": 5,
+    "engines": [
+      "flecs",
+      "bevy",
+      "malphas"
+    ],
+    "pin_cores": "0,2,4,6,8,10",
+    "checksum_rel_tol": 1e-05,
+    "checksum_abs_tol": 0.01,
+    "compiler_flags": {
+      "flecs": "-O3 -march=native -DNDEBUG -DFLECS_NDEBUG -flto=auto -std=gnu11",
+      "bevy": "cargo --release (lto=thin, codegen-units=1) RUSTFLAGS='-C target-cpu=native'",
+      "malphas": "mojo build -I src --emit shared-lib (+ gcc -O3 -march=native driver)"
+    }
+  },
+  "checksum_verification": "PASS",
+  "perf_telemetry": {
+    "requested": true,
+    "available": false,
+    "target_benchmark": "21_complex_entity_24comp_hot_cold_50k",
+    "events": [
+      "L1-dcache-load-misses",
+      "LLC-load-misses",
+      "dTLB-load-misses",
+      "instructions",
+      "cycles"
+    ],
+    "perf_event_paranoid": 2,
+    "reason": "'perf' binary not found in PATH (kernel perf_event_paranoid=2)",
+    "engines": {}
+  },
+  "benchmarks": [
+    {
+      "id": "01_simple_insert_10k",
+      "category": "Spawn",
+      "description": "10k entity spawn (Pos, Vel) one-by-one",
+      "shared": true,
+      "checksum_status": "PASS",
+      "checksum_max_rel_diff": 0.0,
+      "results": {
+        "flecs": {
+          "median_us": 833.011,
+          "min_us": 828.699,
+          "p95_us": 850.508,
+          "trials_us": [
+            854.462,
+            829.031,
+            828.699,
+            833.011,
+            834.692
+          ],
+          "checksum": 499949.98883,
+          "extra": {}
+        },
+        "bevy": {
+          "median_us": 620.215,
+          "min_us": 576.386,
+          "p95_us": 659.3846,
+          "trials_us": [
+            603.045,
+            576.386,
+            627.503,
+            620.215,
+            667.355
+          ],
+          "checksum": 499949.98883,
+          "extra": {}
+        },
+        "malphas": {
+          "median_us": 164.237,
+          "min_us": 154.431,
+          "p95_us": 177.2324,
+          "trials_us": [
+            180.233,
+            165.23,
+            164.237,
+            154.431,
+            160.264
+          ],
+          "checksum": 499949.98883,
+          "extra": {}
+        }
+      },
+      "speedup_vs_flecs": 5.07,
+      "speedup_vs_bevy": 3.78
+    },
+    {
+      "id": "02_batch_insert_10k",
+      "category": "Bulk Ingest",
+      "description": "10k batch spawn from external AoS RAM buffers (240 KB)",
+      "shared": true,
+      "checksum_status": "PASS",
+      "checksum_max_rel_diff": 0.0,
+      "results": {
+        "flecs": {
+          "median_us": 109.511,
+          "min_us": 108.469,
+          "p95_us": 113.3438,
+          "trials_us": [
+            109.479,
+            108.469,
+            113.771,
+            111.635,
+            109.511
+          ],
+          "checksum": 499949.98883,
+          "extra": {}
+        },
+        "bevy": {
+          "median_us": 341.671,
+          "min_us": 326.709,
+          "p95_us": 346.781,
+          "trials_us": [
+            344.321,
+            326.709,
+            341.671,
+            347.396,
+            330.438
+          ],
+          "checksum": 499949.98883,
+          "extra": {}
+        },
+        "malphas": {
+          "median_us": 89.61,
+          "min_us": 87.247,
+          "p95_us": 102.788,
+          "trials_us": [
+            87.247,
+            103.523,
+            89.61,
+            99.848,
+            89.127
+          ],
+          "checksum": 499949.98883,
+          "extra": {}
+        }
+      },
+      "speedup_vs_flecs": 1.22,
+      "speedup_vs_bevy": 3.81
+    },
+    {
+      "id": "03_simple_iter_10k",
+      "category": "Dense Iter",
+      "description": "10k dense Pos += Vel * dt (L1/L2 regime)",
+      "shared": true,
+      "checksum_status": "PASS",
+      "checksum_max_rel_diff": 0.0,
+      "results": {
+        "flecs": {
+          "median_us": 2.7382,
+          "min_us": 2.7159,
+          "p95_us": 2.7726,
+          "trials_us": [
+            2.7799,
+            2.7433,
+            2.7375,
+            2.7382,
+            2.7159
+          ],
+          "checksum": 827932.122936,
+          "extra": {}
+        },
+        "bevy": {
+          "median_us": 3.6747,
+          "min_us": 3.5056,
+          "p95_us": 3.7042,
+          "trials_us": [
+            3.5056,
+            3.6755,
+            3.6278,
+            3.7114,
+            3.6747
+          ],
+          "checksum": 827932.122936,
+          "extra": {}
+        },
+        "malphas": {
+          "median_us": 2.363,
+          "min_us": 2.322,
+          "p95_us": 2.5228,
+          "trials_us": [
+            2.466,
+            2.322,
+            2.537,
+            2.333,
+            2.363
+          ],
+          "checksum": 827932.122936,
+          "extra": {}
+        }
+      },
+      "speedup_vs_flecs": 1.16,
+      "speedup_vs_bevy": 1.56
+    },
+    {
+      "id": "04_frag_iter_26x64",
+      "category": "Fragmentation",
+      "description": "26 tag-fragmented archetypes x 64 entities scale",
+      "shared": true,
+      "checksum_status": "PASS",
+      "checksum_max_rel_diff": 2.21147815052883e-09,
+      "results": {
+        "flecs": {
+          "median_us": 1.0021,
+          "min_us": 1.0002,
+          "p95_us": 1.0094,
+          "trials_us": [
+            1.0015,
+            1.0021,
+            1.0027,
+            1.0002,
+            1.0111
+          ],
+          "checksum": 14267380.378018,
+          "extra": {}
+        },
+        "bevy": {
+          "median_us": 0.9674,
+          "min_us": 0.9656,
+          "p95_us": 1.002,
+          "trials_us": [
+            0.9674,
+            0.9674,
+            0.9744,
+            1.0089,
+            0.9656
+          ],
+          "checksum": 14267380.346466,
+          "extra": {}
+        },
+        "malphas": {
+          "median_us": 0.235,
+          "min_us": 0.221,
+          "p95_us": 0.2738,
+          "trials_us": [
+            0.224,
+            0.235,
+            0.245,
+            0.221,
+            0.281
+          ],
+          "checksum": 14267380.379608,
+          "extra": {}
+        }
+      },
+      "speedup_vs_flecs": 4.26,
+      "speedup_vs_bevy": 4.12
+    },
+    {
+      "id": "05_heavy_math_10k",
+      "category": "Compute SIMD",
+      "description": "10k integrate + identical Cody-Waite sincos rotation",
+      "shared": true,
+      "checksum_status": "PASS",
+      "checksum_max_rel_diff": 1.3622877950052972e-08,
+      "results": {
+        "flecs": {
+          "median_us": 27.1885,
+          "min_us": 27.0958,
+          "p95_us": 27.4812,
+          "trials_us": [
+            27.2062,
+            27.1419,
+            27.1885,
+            27.5499,
+            27.0958
+          ],
+          "checksum": 28494272.174892,
+          "extra": {}
+        },
+        "bevy": {
+          "median_us": 52.9083,
+          "min_us": 51.6838,
+          "p95_us": 53.0702,
+          "trials_us": [
+            53.0968,
+            51.6966,
+            52.9636,
+            52.9083,
+            51.6838
+          ],
+          "checksum": 28494272.174892,
+          "extra": {}
+        },
+        "malphas": {
+          "median_us": 8.508,
+          "min_us": 8.437,
+          "p95_us": 8.9186,
+          "trials_us": [
+            8.981,
+            8.437,
+            8.508,
+            8.669,
+            8.471
+          ],
+          "checksum": 28494272.563066,
+          "extra": {}
+        }
+      },
+      "speedup_vs_flecs": 3.2,
+      "speedup_vs_bevy": 6.22
+    },
+    {
+      "id": "06_sparse_changed_2rdrs",
+      "category": "Change Detect",
+      "description": "10k world, 1% clustered dirty, 2 non-destructive readers",
+      "shared": true,
+      "checksum_status": "PASS",
+      "checksum_max_rel_diff": 0.0,
+      "results": {
+        "flecs": {
+          "median_us": 10.8284,
+          "min_us": 10.7877,
+          "p95_us": 10.8825,
+          "trials_us": [
+            10.8284,
+            10.8878,
+            10.7877,
+            10.815,
+            10.8612
+          ],
+          "checksum": 500900.488831,
+          "extra": {}
+        },
+        "bevy": {
+          "median_us": 8.1699,
+          "min_us": 8.094,
+          "p95_us": 8.2342,
+          "trials_us": [
+            8.2109,
+            8.094,
+            8.1699,
+            8.1543,
+            8.24
+          ],
+          "checksum": 500900.488831,
+          "extra": {}
+        },
+        "malphas": {
+          "median_us": 0.214,
+          "min_us": 0.206,
+          "p95_us": 0.2234,
+          "trials_us": [
+            0.221,
+            0.206,
+            0.224,
+            0.214,
+            0.206
+          ],
+          "checksum": 500900.488831,
+          "extra": {}
+        }
+      },
+      "speedup_vs_flecs": 50.6,
+      "speedup_vs_bevy": 38.18
+    },
+    {
+      "id": "07_hierarchy_4lvl_10k",
+      "category": "Hierarchy",
+      "description": "10k 4-level scene graph transform propagation",
+      "shared": true,
+      "checksum_status": "PASS",
+      "checksum_max_rel_diff": 0.0,
+      "results": {
+        "flecs": {
+          "median_us": 166.9542,
+          "min_us": 163.3609,
+          "p95_us": 167.735,
+          "trials_us": [
+            167.316,
+            165.8306,
+            166.9542,
+            163.3609,
+            167.8398
+          ],
+          "checksum": 16099.64984,
+          "extra": {}
+        },
+        "bevy": {
+          "median_us": 122.4232,
+          "min_us": 119.8404,
+          "p95_us": 154.7492,
+          "trials_us": [
+            122.2985,
+            122.4232,
+            134.7806,
+            159.7413,
+            119.8404
+          ],
+          "checksum": 16099.64984,
+          "extra": {}
+        },
+        "malphas": {
+          "median_us": 13.279,
+          "min_us": 13.035,
+          "p95_us": 14.0816,
+          "trials_us": [
+            14.153,
+            13.035,
+            13.279,
+            13.796,
+            13.207
+          ],
+          "checksum": 16099.64984,
+          "extra": {}
+        }
+      },
+      "speedup_vs_flecs": 12.57,
+      "speedup_vs_bevy": 9.22
+    },
+    {
+      "id": "08_add_remove_10k",
+      "category": "Transitions",
+      "description": "10k archetype add+remove Vel roundtrip",
+      "shared": true,
+      "checksum_status": "PASS",
+      "checksum_max_rel_diff": 0.0,
+      "results": {
+        "flecs": {
+          "median_us": 489.097,
+          "min_us": 486.759,
+          "p95_us": 502.3048,
+          "trials_us": [
+            505.366,
+            486.759,
+            489.097,
+            490.06,
+            487.81
+          ],
+          "checksum": 499949.98883,
+          "extra": {}
+        },
+        "bevy": {
+          "median_us": 798.397,
+          "min_us": 793.094,
+          "p95_us": 802.897,
+          "trials_us": [
+            802.149,
+            793.858,
+            803.084,
+            793.094,
+            798.397
+          ],
+          "checksum": 499949.98883,
+          "extra": {}
+        },
+        "malphas": {
+          "median_us": 390.945,
+          "min_us": 385.838,
+          "p95_us": 394.1798,
+          "trials_us": [
+            394.793,
+            388.387,
+            385.838,
+            390.945,
+            391.727
+          ],
+          "checksum": 499949.98883,
+          "extra": {}
+        }
+      },
+      "speedup_vs_flecs": 1.25,
+      "speedup_vs_bevy": 2.04
+    },
+    {
+      "id": "09_random_lookup_10k",
+      "category": "Random Access",
+      "description": "10k checked random entity Pos lookups (xorshift32)",
+      "shared": true,
+      "checksum_status": "PASS",
+      "checksum_max_rel_diff": 0.0,
+      "results": {
+        "flecs": {
+          "median_us": 41.6677,
+          "min_us": 41.4545,
+          "p95_us": 41.9714,
+          "trials_us": [
+            41.7957,
+            41.5059,
+            41.6677,
+            41.4545,
+            42.0153
+          ],
+          "checksum": 264597219.493032,
+          "extra": {}
+        },
+        "bevy": {
+          "median_us": 65.0857,
+          "min_us": 64.3999,
+          "p95_us": 65.6496,
+          "trials_us": [
+            65.23,
+            64.9665,
+            65.0857,
+            64.3999,
+            65.7545
+          ],
+          "checksum": 264597219.493032,
+          "extra": {}
+        },
+        "malphas": {
+          "median_us": 34.396,
+          "min_us": 33.434,
+          "p95_us": 34.473,
+          "trials_us": [
+            33.434,
+            33.879,
+            34.396,
+            34.484,
+            34.429
+          ],
+          "checksum": 264597219.493032,
+          "extra": {}
+        }
+      },
+      "speedup_vs_flecs": 1.21,
+      "speedup_vs_bevy": 1.89
+    },
+    {
+      "id": "10_parallel_iter_64k",
+      "category": "Parallel 64K",
+      "description": "65,536 dense Pos += Vel * dt across 6 P-cores",
+      "shared": true,
+      "checksum_status": "PASS",
+      "checksum_max_rel_diff": 0.0,
+      "results": {
+        "flecs": {
+          "median_us": 16.1831,
+          "min_us": 15.6893,
+          "p95_us": 16.3788,
+          "trials_us": [
+            16.0875,
+            16.3356,
+            16.1831,
+            16.3896,
+            15.6893
+          ],
+          "checksum": 21914792.101334,
+          "extra": {}
+        },
+        "bevy": {
+          "median_us": 23.588,
+          "min_us": 23.0941,
+          "p95_us": 23.7315,
+          "trials_us": [
+            23.7549,
+            23.6377,
+            23.0941,
+            23.5451,
+            23.588
+          ],
+          "checksum": 21914792.101334,
+          "extra": {}
+        },
+        "malphas": {
+          "median_us": 7.522,
+          "min_us": 7.06,
+          "p95_us": 7.8908,
+          "trials_us": [
+            7.901,
+            7.06,
+            7.522,
+            7.85,
+            7.416
+          ],
+          "checksum": 21914792.101334,
+          "extra": {}
+        }
+      },
+      "speedup_vs_flecs": 2.15,
+      "speedup_vs_bevy": 3.14
+    },
+    {
+      "id": "11_dynamic_blobs_10k",
+      "category": "Dynamic Blobs",
+      "description": "10k heterogeneous variable-size components (4/12/32/64B)",
+      "shared": true,
+      "checksum_status": "PASS",
+      "checksum_max_rel_diff": 9.230334101891756e-11,
+      "results": {
+        "flecs": {
+          "median_us": 5.4763,
+          "min_us": 5.4484,
+          "p95_us": 5.6721,
+          "trials_us": [
+            5.6903,
+            5.4484,
+            5.4763,
+            5.5993,
+            5.4519
+          ],
+          "checksum": 706247501.106372,
+          "extra": {}
+        },
+        "bevy": {
+          "median_us": 6.2256,
+          "min_us": 5.9818,
+          "p95_us": 6.5985,
+          "trials_us": [
+            6.6346,
+            5.9818,
+            6.4543,
+            6.2256,
+            6.1026
+          ],
+          "checksum": 706247501.171561,
+          "extra": {}
+        },
+        "malphas": {
+          "median_us": 1.432,
+          "min_us": 1.428,
+          "p95_us": 1.4702,
+          "trials_us": [
+            1.455,
+            1.43,
+            1.428,
+            1.474,
+            1.432
+          ],
+          "checksum": 706247501.106372,
+          "extra": {}
+        }
+      },
+      "speedup_vs_flecs": 3.82,
+      "speedup_vs_bevy": 4.35
+    },
+    {
+      "id": "12_sparse_dontfrag_10k",
+      "category": "SparseSet",
+      "description": "10k non-fragmenting sparse add + get + remove",
+      "shared": true,
+      "checksum_status": "PASS",
+      "checksum_max_rel_diff": 0.0,
+      "results": {
+        "flecs": {
+          "median_us": 1141.611,
+          "min_us": 1136.883,
+          "p95_us": 1152.5666,
+          "trials_us": [
+            1153.594,
+            1136.883,
+            1141.611,
+            1148.457,
+            1141.111
+          ],
+          "checksum": 8280.0,
+          "extra": {}
+        },
+        "bevy": {
+          "median_us": 627.101,
+          "min_us": 624.071,
+          "p95_us": 644.6528,
+          "trials_us": [
+            643.964,
+            624.071,
+            627.101,
+            625.616,
+            644.825
+          ],
+          "checksum": 8280.0,
+          "extra": {}
+        },
+        "malphas": {
+          "median_us": 175.303,
+          "min_us": 170.913,
+          "p95_us": 176.9676,
+          "trials_us": [
+            177.076,
+            176.534,
+            171.553,
+            170.913,
+            175.303
+          ],
+          "checksum": 8280.0,
+          "extra": {}
+        }
+      },
+      "speedup_vs_flecs": 6.51,
+      "speedup_vs_bevy": 3.58
+    },
+    {
+      "id": "13_mn_relations_10k",
+      "category": "M:N Relations",
+      "description": "20k M:N Likes edges + wildcard query + 500 target deletes",
+      "shared": true,
+      "checksum_status": "PASS",
+      "checksum_max_rel_diff": 0.0,
+      "results": {
+        "flecs": {
+          "median_us": 47560.248,
+          "min_us": 46744.46,
+          "p95_us": 56392.205,
+          "trials_us": [
+            47808.849,
+            46744.46,
+            58538.044,
+            47560.248,
+            47459.62
+          ],
+          "checksum": 19290.0,
+          "extra": {}
+        },
+        "bevy": {
+          "median_us": 420.353,
+          "min_us": 414.976,
+          "p95_us": 423.9978,
+          "trials_us": [
+            414.976,
+            420.353,
+            415.071,
+            421.837,
+            424.538
+          ],
+          "checksum": 19290.0,
+          "extra": {}
+        },
+        "malphas": {
+          "median_us": 217.374,
+          "min_us": 202.979,
+          "p95_us": 222.7072,
+          "trials_us": [
+            219.612,
+            223.481,
+            202.979,
+            212.999,
+            217.374
+          ],
+          "checksum": 19290.0,
+          "extra": {}
+        }
+      },
+      "speedup_vs_flecs": 218.79,
+      "speedup_vs_bevy": 1.93
+    },
+    {
+      "id": "14_deep_12lvl_dfs_10k",
+      "category": "Deep Hierarchy",
+      "description": "10k 12-level DFS chains + 100 reparents + propagation",
+      "shared": true,
+      "checksum_status": "PASS",
+      "checksum_max_rel_diff": 0.0,
+      "results": {
+        "flecs": {
+          "median_us": 663.4497,
+          "min_us": 654.1679,
+          "p95_us": 675.0461,
+          "trials_us": [
+            660.7088,
+            670.6206,
+            654.1679,
+            663.4497,
+            676.1525
+          ],
+          "checksum": 62578.0,
+          "extra": {}
+        },
+        "bevy": {
+          "median_us": 150.818,
+          "min_us": 148.892,
+          "p95_us": 151.8434,
+          "trials_us": [
+            148.892,
+            150.818,
+            152.0452,
+            149.8518,
+            151.0364
+          ],
+          "checksum": 62578.0,
+          "extra": {}
+        },
+        "malphas": {
+          "median_us": 36.364,
+          "min_us": 35.194,
+          "p95_us": 36.6588,
+          "trials_us": [
+            35.194,
+            36.704,
+            36.478,
+            36.364,
+            36.286
+          ],
+          "checksum": 62578.0,
+          "extra": {}
+        }
+      },
+      "speedup_vs_flecs": 18.24,
+      "speedup_vs_bevy": 4.15
+    },
+    {
+      "id": "15_scale_iter_100k",
+      "category": "Scale 100K",
+      "description": "100k dense Pos += Vel * dt (L2/L3 cache regime)",
+      "shared": true,
+      "checksum_status": "PASS",
+      "checksum_max_rel_diff": 0.0,
+      "results": {
+        "flecs": {
+          "median_us": 63.5538,
+          "min_us": 57.8237,
+          "p95_us": 64.5554,
+          "trials_us": [
+            63.8942,
+            63.5538,
+            57.8237,
+            64.7207,
+            58.8881
+          ],
+          "checksum": 50511312.164937,
+          "extra": {}
+        },
+        "bevy": {
+          "median_us": 69.7668,
+          "min_us": 67.8618,
+          "p95_us": 70.7275,
+          "trials_us": [
+            67.8618,
+            69.7668,
+            70.3495,
+            68.4118,
+            70.822
+          ],
+          "checksum": 50511312.164937,
+          "extra": {}
+        },
+        "malphas": {
+          "median_us": 63.202,
+          "min_us": 62.591,
+          "p95_us": 63.753,
+          "trials_us": [
+            62.591,
+            62.864,
+            63.202,
+            63.409,
+            63.839
+          ],
+          "checksum": 50511312.164937,
+          "extra": {}
+        }
+      },
+      "speedup_vs_flecs": 1.01,
+      "speedup_vs_bevy": 1.1
+    },
+    {
+      "id": "16_scale_parallel_250k",
+      "category": "Parallel 250K",
+      "description": "250k parallel Pos += Vel * dt across 6 P-cores (L3/DRAM)",
+      "shared": true,
+      "checksum_status": "PASS",
+      "checksum_max_rel_diff": 0.0,
+      "results": {
+        "flecs": {
+          "median_us": 34.0063,
+          "min_us": 30.2344,
+          "p95_us": 34.635,
+          "trials_us": [
+            30.2344,
+            32.6338,
+            34.4781,
+            34.6742,
+            34.0063
+          ],
+          "checksum": 313139324.206788,
+          "extra": {}
+        },
+        "bevy": {
+          "median_us": 52.8363,
+          "min_us": 49.8714,
+          "p95_us": 58.184,
+          "trials_us": [
+            50.3175,
+            57.0778,
+            49.8714,
+            58.4605,
+            52.8363
+          ],
+          "checksum": 313139324.206788,
+          "extra": {}
+        },
+        "malphas": {
+          "median_us": 26.876,
+          "min_us": 25.896,
+          "p95_us": 27.2198,
+          "trials_us": [
+            27.283,
+            25.896,
+            26.967,
+            26.397,
+            26.876
+          ],
+          "checksum": 313139324.206788,
+          "extra": {}
+        }
+      },
+      "speedup_vs_flecs": 1.27,
+      "speedup_vs_bevy": 1.97
+    },
+    {
+      "id": "17_sparse_changed_uniform_1pct",
+      "category": "Change Detect",
+      "description": "10k world, 1% uniformly scattered (i%100==0), 2 readers",
+      "shared": true,
+      "checksum_status": "PASS",
+      "checksum_max_rel_diff": 0.0,
+      "results": {
+        "flecs": {
+          "median_us": 10.9308,
+          "min_us": 10.826,
+          "p95_us": 11.8324,
+          "trials_us": [
+            10.9028,
+            10.9308,
+            10.9895,
+            10.826,
+            12.0431
+          ],
+          "checksum": 495999.98883,
+          "extra": {}
+        },
+        "bevy": {
+          "median_us": 9.5381,
+          "min_us": 9.4367,
+          "p95_us": 9.6285,
+          "trials_us": [
+            9.4986,
+            9.6424,
+            9.4367,
+            9.5729,
+            9.5381
+          ],
+          "checksum": 495999.98883,
+          "extra": {}
+        },
+        "malphas": {
+          "median_us": 1.946,
+          "min_us": 1.917,
+          "p95_us": 2.074,
+          "trials_us": [
+            1.946,
+            1.931,
+            1.917,
+            2.102,
+            1.962
+          ],
+          "checksum": 495999.98883,
+          "extra": {}
+        }
+      },
+      "speedup_vs_flecs": 5.62,
+      "speedup_vs_bevy": 4.9
+    },
+    {
+      "id": "18_churn_spawn_despawn_50k",
+      "category": "Entity Churn",
+      "description": "50k spawn + 25k interleaved despawn + 25k respawn + iter",
+      "shared": true,
+      "checksum_status": "PASS",
+      "checksum_max_rel_diff": 0.0,
+      "results": {
+        "flecs": {
+          "median_us": 6318.413,
+          "min_us": 6260.937,
+          "p95_us": 6386.7776,
+          "trials_us": [
+            6369.44,
+            6318.413,
+            6391.112,
+            6267.337,
+            6260.937
+          ],
+          "checksum": 21874874.510308,
+          "extra": {}
+        },
+        "bevy": {
+          "median_us": 3700.558,
+          "min_us": 3666.395,
+          "p95_us": 3794.1304,
+          "trials_us": [
+            3666.395,
+            3776.0,
+            3700.558,
+            3798.663,
+            3700.099
+          ],
+          "checksum": 21874874.510308,
+          "extra": {}
+        },
+        "malphas": {
+          "median_us": 1659.649,
+          "min_us": 1650.979,
+          "p95_us": 1694.7916,
+          "trials_us": [
+            1685.85,
+            1659.649,
+            1654.618,
+            1650.979,
+            1697.027
+          ],
+          "checksum": 21874874.510308,
+          "extra": {}
+        }
+      },
+      "speedup_vs_flecs": 3.81,
+      "speedup_vs_bevy": 2.23
+    },
+    {
+      "id": "19_mixed_frame_sim_50k",
+      "category": "Mixed Frame",
+      "description": "50k frame: 30k move + 10k hierarchy + 1% dirty + 2k cmds",
+      "shared": true,
+      "checksum_status": "PASS",
+      "checksum_max_rel_diff": 0.0,
+      "results": {
+        "flecs": {
+          "median_us": 315.1648,
+          "min_us": 314.5577,
+          "p95_us": 348.285,
+          "trials_us": [
+            314.835,
+            348.8173,
+            315.1648,
+            346.1558,
+            314.5577
+          ],
+          "checksum": 4572323.006538,
+          "extra": {}
+        },
+        "bevy": {
+          "median_us": 203.2035,
+          "min_us": 200.1003,
+          "p95_us": 207.1765,
+          "trials_us": [
+            200.1003,
+            203.2035,
+            206.0027,
+            201.5398,
+            207.4699
+          ],
+          "checksum": 4572323.006538,
+          "extra": {}
+        },
+        "malphas": {
+          "median_us": 92.668,
+          "min_us": 92.512,
+          "p95_us": 94.0408,
+          "trials_us": [
+            92.512,
+            93.944,
+            92.668,
+            92.578,
+            94.065
+          ],
+          "checksum": 4572323.006538,
+          "extra": {}
+        }
+      },
+      "speedup_vs_flecs": 3.4,
+      "speedup_vs_bevy": 2.19
+    },
+    {
+      "id": "20_snapshot_roundtrip_50k",
+      "category": "Snapshot",
+      "description": "50k binary world snapshot save + restore + checksum (Malphas)",
+      "shared": false,
+      "checksum_status": "PASS",
+      "checksum_max_rel_diff": 0.0,
+      "results": {
+        "flecs": null,
+        "bevy": null,
+        "malphas": {
+          "median_us": 709.625,
+          "min_us": 690.651,
+          "p95_us": 714.2814,
+          "trials_us": [
+            709.625,
+            714.307,
+            714.179,
+            690.651,
+            697.56
+          ],
+          "checksum": 25049499.440809,
+          "extra": {
+            "bytes": 1800092,
+            "mb_s": 2536.68
+          }
+        }
+      },
+      "speedup_vs_flecs": null,
+      "speedup_vs_bevy": null
+    },
+    {
+      "id": "21_complex_entity_24comp_hot_cold_50k",
+      "category": "Hot/Cold 24C",
+      "description": "50k complex 24-comp (~416B/ent): 100% hot + 10% med + 0.5% cold",
+      "shared": true,
+      "checksum_status": "PASS",
+      "checksum_max_rel_diff": 0.0,
+      "results": {
+        "flecs": {
+          "median_us": 89.0369,
+          "min_us": 88.5013,
+          "p95_us": 114.3064,
+          "trials_us": [
+            89.0369,
+            88.5013,
+            90.4515,
+            120.2701,
+            88.7821
+          ],
+          "checksum": 18852815.636797,
+          "extra": {}
+        },
+        "bevy": {
+          "median_us": 126.5332,
+          "min_us": 120.3843,
+          "p95_us": 129.3174,
+          "trials_us": [
+            123.7768,
+            129.6015,
+            120.3843,
+            126.5332,
+            128.1809
+          ],
+          "checksum": 18852815.636797,
+          "extra": {}
+        },
+        "malphas": {
+          "median_us": 77.33,
+          "min_us": 76.184,
+          "p95_us": 88.233,
+          "trials_us": [
+            76.184,
+            77.341,
+            90.956,
+            77.33,
+            76.338
+          ],
+          "checksum": 18852815.636797,
+          "extra": {}
+        }
+      },
+      "speedup_vs_flecs": 1.15,
+      "speedup_vs_bevy": 1.64
+    },
+    {
+      "id": "22_dirty_tile_broadphase_spatial_50k",
+      "category": "Spatial 50K",
+      "description": "50k incremental Fat-AABB broadphase (5% moving) + 2,000 4x4x4 overlap queries",
+      "shared": true,
+      "checksum_status": "PASS",
+      "checksum_max_rel_diff": 0.0,
+      "results": {
+        "flecs": {
+          "median_us": 1371.0262,
+          "min_us": 1370.5418,
+          "p95_us": 1402.5834,
+          "trials_us": [
+            1406.8344,
+            1370.5418,
+            1385.5793,
+            1371.0262,
+            1370.7387
+          ],
+          "checksum": 3256555432.0,
+          "extra": {}
+        },
+        "bevy": {
+          "median_us": 1475.2543,
+          "min_us": 1452.8959,
+          "p95_us": 1496.3234,
+          "trials_us": [
+            1459.9542,
+            1499.4212,
+            1483.9322,
+            1475.2543,
+            1452.8959
+          ],
+          "checksum": 3256555432.0,
+          "extra": {}
+        },
+        "malphas": {
+          "median_us": 1192.201,
+          "min_us": 1181.4,
+          "p95_us": 1207.243,
+          "trials_us": [
+            1210.531,
+            1189.72,
+            1181.4,
+            1194.091,
+            1192.201
+          ],
+          "checksum": 3256555432.0,
+          "extra": {}
+        }
+      },
+      "speedup_vs_flecs": 1.15,
+      "speedup_vs_bevy": 1.24
+    },
+    {
+      "id": "23_skeletal_hierarchy_skinning_2k_rigs",
+      "category": "Skeletal 128K",
+      "description": "2,000 rigs x 64 bones (128k joints): frustum cull (~60% vis) + NLERP + Mat3x4",
+      "shared": true,
+      "checksum_status": "PASS",
+      "checksum_max_rel_diff": 4.803186744316639e-09,
+      "results": {
+        "flecs": {
+          "median_us": 1473.0179,
+          "min_us": 1462.3278,
+          "p95_us": 1475.5866,
+          "trials_us": [
+            1475.7773,
+            1462.3602,
+            1462.3278,
+            1474.8239,
+            1473.0179
+          ],
+          "checksum": 60792.971944,
+          "extra": {}
+        },
+        "bevy": {
+          "median_us": 1520.3444,
+          "min_us": 1517.595,
+          "p95_us": 1525.3684,
+          "trials_us": [
+            1525.6383,
+            1524.2887,
+            1517.595,
+            1520.0687,
+            1520.3444
+          ],
+          "checksum": 60792.971652,
+          "extra": {}
+        },
+        "malphas": {
+          "median_us": 405.73,
+          "min_us": 398.447,
+          "p95_us": 416.4362,
+          "trials_us": [
+            401.046,
+            398.447,
+            418.382,
+            408.653,
+            405.73
+          ],
+          "checksum": 60792.972013,
+          "extra": {}
+        }
+      },
+      "speedup_vs_flecs": 3.63,
+      "speedup_vs_bevy": 3.75
+    },
+    {
+      "id": "24_ecs_to_gpu_scene_mirror_100k",
+      "category": "GPU Mirror 100K",
+      "description": "100k renderables (2% move + 200 churn) -> write-only 80B DirtyXformPacket ring",
+      "shared": true,
+      "checksum_status": "PASS",
+      "checksum_max_rel_diff": 4.062479663854755e-09,
+      "results": {
+        "flecs": {
+          "median_us": 72.9134,
+          "min_us": 71.5313,
+          "p95_us": 82.2961,
+          "trials_us": [
+            79.1523,
+            71.5313,
+            71.6184,
+            83.0821,
+            72.9134
+          ],
+          "checksum": 600864.534124,
+          "extra": {
+            "packets": 2100,
+            "bytes": 168000,
+            "kib_frame": 164.06
+          }
+        },
+        "bevy": {
+          "median_us": 145.9983,
+          "min_us": 144.3806,
+          "p95_us": 150.7166,
+          "trials_us": [
+            147.017,
+            145.6878,
+            144.3806,
+            145.9983,
+            151.6415
+          ],
+          "checksum": 600864.536565,
+          "extra": {
+            "packets": 2100,
+            "bytes": 168000,
+            "kib_frame": 164.06
+          }
+        },
+        "malphas": {
+          "median_us": 27.559,
+          "min_us": 25.841,
+          "p95_us": 29.4598,
+          "trials_us": [
+            27.587,
+            29.928,
+            26.595,
+            25.841,
+            27.559
+          ],
+          "checksum": 600864.534124,
+          "extra": {
+            "packets": 2100,
+            "bytes": 168000,
+            "kib_frame": 164.06
+          }
+        }
+      },
+      "speedup_vs_flecs": 2.65,
+      "speedup_vs_bevy": 5.3
+    }
+  ]
+}

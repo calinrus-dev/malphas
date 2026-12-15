@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""Static ABI/isolation auditor and native C11 PAL + White-Furnace gate runner."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+import build_core  # noqa: E402
+
+
+def verify_editor_isolation() -> None:
+    runtime_files = [
+        *(ROOT / "src" / "abi").glob("*.mojo"),
+        *(ROOT / "src" / "math").glob("*.mojo"),
+        *(ROOT / "src" / "vfs").glob("*.mojo"),
+        *(ROOT / "src" / "ui").glob("*.mojo"),
+        *(ROOT / "src" / "ecs").glob("*.mojo"),
+        *(ROOT / "src" / "sirius").glob("*.mojo"),
+        *(ROOT / "src" / "rhi").glob("*.mojo"),
+        ROOT / "src" / "entry_player.mojo",
+    ]
+    for path in runtime_files:
+        text = path.read_text(encoding="utf-8")
+        if re.search(r"\bfrom\s+editor\b|\bimport\s+editor\b", text):
+            raise AssertionError(f"Editor isolation violated in {path.relative_to(ROOT)}")
+
+
+def verify_c_abi_header_rules() -> None:
+    for header in (ROOT / "pal").glob("*.h"):
+        raw = header.read_text(encoding="utf-8")
+        stripped = re.sub(r"/\*.*?\*/", "", raw, flags=re.DOTALL)
+        stripped = re.sub(r"//.*", "", stripped)
+        if re.search(r"\b(unsigned\s+long|long|bool|_Bool|wchar_t)\b", stripped):
+            raise AssertionError(f"Forbidden non-portable type in {header.name}")
+
+    # Verify entry exports satisfy <= 4 scalar/pointer args rule and abi("C")
+    for entry in ("entry_editor.mojo", "entry_player.mojo"):
+        text = (ROOT / "src" / entry).read_text(encoding="utf-8")
+        exports = list(re.finditer(r'@export\([^\)]+\)\s*(?:fn|def)\s+(\w+)\(([^\)]*)\)([^\n:]*)', text))
+        if not exports:
+            raise AssertionError(f"{entry}: no @export functions found")
+        for match in exports:
+            fn_name, params_raw, tail = match.group(1), match.group(2).strip(), match.group(3)
+            params = [p.strip() for p in params_raw.split(",") if p.strip()]
+            if len(params) > 4:
+                raise AssertionError(f"{entry}:{fn_name} exceeds 4-register ABI invariant ({len(params)} args)")
+            if 'abi("C")' not in tail and 'ABI="C"' not in match.group(0):
+                raise AssertionError(f"{entry}:{fn_name} missing C ABI specifier")
+
+
+def verify_ir_scrubber() -> None:
+    sample_ir = (
+        'target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"\n'
+        'target triple = "x86_64-unknown-linux-gnu"\n'
+        "define i32 @malphas_tick(ptr %0) {\n  ret i32 0\n}\n"
+    )
+    out = build_core.scrub_llvm_ir_for_win64(sample_ir)
+    assert 'target triple = "x86_64-pc-windows-msvc"' in out
+    assert "m:w-" in out and "m:e" not in out
+
+
+def find_msvc_vcvars64() -> Path | None:
+    if os.name != "nt":
+        return None
+    vswhere = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+    if not vswhere.exists():
+        return None
+    res = subprocess.run(
+        [
+            str(vswhere),
+            "-latest",
+            "-products", "*",
+            "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+            "-property", "installationPath",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    inst = res.stdout.strip()
+    if not inst:
+        return None
+    vcvars = Path(inst) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
+    return vcvars if vcvars.exists() else None
+
+
+def compile_and_run_c_gates() -> bool:
+    build_dir = ROOT / "build" / "verify"
+    build_dir.mkdir(parents=True, exist_ok=True)
+
+    cc = shutil.which("clang") or shutil.which("gcc") or shutil.which("cc")
+    if os.name == "nt" and shutil.which("cl"):
+        exe_test = build_dir / "test_abi_and_furnace.exe"
+        exe_pal = build_dir / "pal_win32.exe"
+        subprocess.run(
+            [
+                "cl", "/nologo", "/std:c11", "/W4", "/WX", "/O2",
+                f"/I{ROOT / 'pal'}",
+                str(ROOT / "tests" / "test_abi_and_furnace.c"),
+                str(ROOT / "pal" / "kgen_rt_shim.c"),
+                str(ROOT / "pal" / "vk_bootstrap.c"),
+                f"/Fe:{exe_test}",
+                f"/Fo:{build_dir}\\",
+            ],
+            check=True,
+        )
+        subprocess.run(
+            [
+                "cl", "/nologo", "/std:c11", "/W4", "/WX", "/O2",
+                f"/I{ROOT / 'pal'}",
+                str(ROOT / "pal" / "pal_win32.c"),
+                str(ROOT / "pal" / "kgen_rt_shim.c"),
+                str(ROOT / "pal" / "vk_bootstrap.c"),
+                str(ROOT / "pal" / "vk_device.c"),
+                str(ROOT / "pal" / "vk_pipelines.c"),
+                str(ROOT / "pal" / "vk_renderer.c"),
+                "user32.lib",
+                f"/Fe:{exe_pal}",
+                f"/Fo:{build_dir}\\",
+            ],
+            check=True,
+        )
+        subprocess.run([str(exe_test)], check=True)
+        subprocess.run([str(exe_pal), "--headless-check"], check=True)
+        return True
+
+    vcvars = find_msvc_vcvars64()
+    if vcvars is not None:
+        exe_test = build_dir / "test_abi_and_furnace.exe"
+        exe_pal = build_dir / "pal_win32.exe"
+        batch = build_dir / "compile_msvc.cmd"
+        batch.write_text(
+            "@echo off\r\n"
+            f'call "{vcvars}" >nul || exit /b 1\r\n'
+            f'cl /nologo /std:c11 /W4 /WX /O2 /I"{ROOT / "pal"}" '
+            f'"{ROOT / "tests" / "test_abi_and_furnace.c"}" '
+            f'"{ROOT / "pal" / "kgen_rt_shim.c"}" '
+            f'"{ROOT / "pal" / "vk_bootstrap.c"}" '
+            f'/Fe:"{exe_test}" /Fo:"{build_dir}\\\\" || exit /b 1\r\n'
+            f'cl /nologo /std:c11 /W4 /WX /O2 /I"{ROOT / "pal"}" '
+            f'"{ROOT / "pal" / "pal_win32.c"}" '
+            f'"{ROOT / "pal" / "kgen_rt_shim.c"}" '
+            f'"{ROOT / "pal" / "vk_bootstrap.c"}" '
+            f'"{ROOT / "pal" / "vk_device.c"}" '
+            f'"{ROOT / "pal" / "vk_pipelines.c"}" '
+            f'"{ROOT / "pal" / "vk_renderer.c"}" user32.lib '
+            f'/Fe:"{exe_pal}" /Fo:"{build_dir}\\\\" || exit /b 1\r\n',
+            encoding="utf-8",
+        )
+        subprocess.run(["cmd.exe", "/d", "/c", str(batch)], check=True)
+        subprocess.run([str(exe_test)], check=True)
+        subprocess.run([str(exe_pal), "--headless-check"], check=True)
+        return True
+
+    if cc is not None and os.name != "nt":
+        exe_test = build_dir / "test_abi_and_furnace"
+        exe_pal = build_dir / "pal_posix"
+        exe_stress = build_dir / "test_pal_stress"
+        extra_libs = ["-lm"] if platform.system() == "Darwin" else ["-lm", "-ldl", "-lpthread"]
+        subprocess.run(
+            [
+                cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+                f"-I{ROOT / 'pal'}",
+                str(ROOT / "tests" / "test_abi_and_furnace.c"),
+                str(ROOT / "pal" / "kgen_rt_shim.c"),
+                str(ROOT / "pal" / "vk_bootstrap.c"),
+                *extra_libs,
+                "-o", str(exe_test),
+            ],
+            check=True,
+        )
+        subprocess.run(
+            [
+                cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+                f"-I{ROOT / 'pal'}",
+                str(ROOT / "pal" / "pal_posix.c"),
+                str(ROOT / "pal" / "pal_jobs.c"),
+                str(ROOT / "pal" / "pal_xcb.c"),
+                str(ROOT / "pal" / "pal_wayland.c"),
+                str(ROOT / "pal" / "kgen_rt_shim.c"),
+                str(ROOT / "pal" / "vk_bootstrap.c"),
+                str(ROOT / "pal" / "vk_device.c"),
+                str(ROOT / "pal" / "vk_pipelines.c"),
+                str(ROOT / "pal" / "vk_renderer.c"),
+                *extra_libs,
+                "-o", str(exe_pal),
+            ],
+            check=True,
+        )
+        stress_flags = (
+            ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+            if platform.system() == "Linux"
+            else []
+        )
+        subprocess.run(
+            [
+                cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+                *stress_flags,
+                f"-I{ROOT / 'pal'}",
+                str(ROOT / "tests" / "test_pal_stress.c"),
+                str(ROOT / "pal" / "pal_jobs.c"),
+                str(ROOT / "pal" / "kgen_rt_shim.c"),
+                *extra_libs,
+                "-o", str(exe_stress),
+            ],
+            check=True,
+        )
+        subprocess.run([str(exe_test)], check=True)
+        subprocess.run([str(exe_pal), "--headless-check"], check=True)
+        subprocess.run([str(exe_stress)], check=True)
+        return True
+
+    return False
+
+
+def main() -> int:
+    import platform as _plat  # local import keeps top tidy
+    globals()["platform"] = _plat
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--compile-pal", action="store_true", help="Fail if no native C11 compiler is found")
+    args = parser.parse_args()
+
+    verify_editor_isolation()
+    verify_c_abi_header_rules()
+    verify_ir_scrubber()
+    print("PASS STATIC GATES | editor isolation, <=4-reg ABI contract, <stdint.h> portability, Win64 IR scrubber")
+
+    compiled = compile_and_run_c_gates()
+    if not compiled and args.compile_pal:
+        print("error: --compile-pal requested but no C11 compiler found", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,438 @@
+#if defined(_WIN32)
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdio.h>
+#include <string.h>
+#include "malphas_abi.h"
+#include "vk_bootstrap.h"
+
+#ifndef WM_MOUSEHWHEEL
+  #define WM_MOUSEHWHEEL 0x020Eu
+#endif
+#ifndef WM_DPICHANGED
+  #define WM_DPICHANGED 0x02E0u
+#endif
+
+typedef UINT (WINAPI *PFN_GetDpiForWindow)(HWND);
+
+/* =========================================================================
+ * Host Callbacks & Win32 Binary File I/O Table
+ * ========================================================================= */
+static void* host_alloc_pages(uint64_t size_bytes, uint32_t align_bytes) {
+    (void)align_bytes;
+    return VirtualAlloc(NULL, (SIZE_T)size_bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+}
+
+static void host_free_pages(void* ptr, uint64_t size_bytes) {
+    (void)size_bytes;
+    if (ptr) VirtualFree(ptr, 0, MEM_RELEASE);
+}
+
+static void host_dispatch_jobs(void* job_fn_ptr, void* job_ctx, uint32_t item_count, uint32_t grain_size) {
+    if (!job_fn_ptr || item_count == 0u) return;
+    MalphasJobFn fn = (MalphasJobFn)job_fn_ptr;
+    const uint32_t step = grain_size == 0u ? item_count : grain_size;
+    for (uint32_t i = 0; i < item_count; i += step) {
+        const uint32_t end = (i + step < item_count) ? (i + step) : item_count;
+        fn(job_ctx, i, end, 0u);
+    }
+}
+
+static int32_t host_register_schema(const void* schema_ptr, uint32_t count) {
+    (void)schema_ptr;
+    return (int32_t)count;
+}
+
+static void host_log_msg(uint32_t level, const char* utf8_ptr, uint32_t byte_len) {
+    (void)level;
+    if (utf8_ptr && byte_len > 0u) {
+        fwrite(utf8_ptr, 1u, (size_t)byte_len, stdout);
+        fputc('\n', stdout);
+    }
+}
+
+static int32_t host_read_file(const char* path, void* out_buf, uint64_t max_bytes, uint64_t* out_size) {
+    if (!path || path[0] == '\0' || !out_size) return -1;
+    *out_size = 0ULL;
+    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    LARGE_INTEGER li;
+    if (!GetFileSizeEx(h, &li) || li.QuadPart < 0) {
+        CloseHandle(h);
+        return -1;
+    }
+    const uint64_t fsz = (uint64_t)li.QuadPart;
+    *out_size = fsz;
+    if (!out_buf) {
+        CloseHandle(h);
+        return 0;
+    }
+    if (fsz > max_bytes) {
+        CloseHandle(h);
+        return -2;
+    }
+    uint8_t* dst = (uint8_t*)out_buf;
+    uint64_t off = 0ULL;
+    while (off < fsz) {
+        const DWORD chunk = (fsz - off > 0x40000000ULL) ? 0x40000000u : (DWORD)(fsz - off);
+        DWORD got = 0u;
+        if (!ReadFile(h, dst + off, chunk, &got, NULL)) {
+            CloseHandle(h);
+            return -3;
+        }
+        if (got == 0u) break;
+        off += (uint64_t)got;
+    }
+    CloseHandle(h);
+    *out_size = off;
+    return (off == fsz) ? 0 : -4;
+}
+
+static int32_t host_write_file(const char* path, const void* data, uint64_t size_bytes, uint32_t flags) {
+    (void)flags;
+    if (!path || path[0] == '\0' || (!data && size_bytes > 0ULL)) return -1;
+    HANDLE h = CreateFileA(path, GENERIC_WRITE, 0u, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    const uint8_t* src = (const uint8_t*)data;
+    uint64_t off = 0ULL;
+    while (off < size_bytes) {
+        const DWORD chunk = (size_bytes - off > 0x40000000ULL) ? 0x40000000u : (DWORD)(size_bytes - off);
+        DWORD put = 0u;
+        if (!WriteFile(h, src + off, chunk, &put, NULL) || put == 0u) {
+            CloseHandle(h);
+            return -2;
+        }
+        off += (uint64_t)put;
+    }
+    return CloseHandle(h) ? 0 : -3;
+}
+
+/* =========================================================================
+ * Hot-Reload Core DLL
+ * ========================================================================= */
+typedef struct Win32CoreLib {
+    HMODULE           module;
+    FILETIME          last_write;
+    MalphasInitFn     init_fn;
+    MalphasTickFn     tick_fn;
+    MalphasReloadFn   reload_fn;
+    MalphasShutdownFn shutdown_fn;
+} Win32CoreLib;
+
+static int32_t reload_core_dll(Win32CoreLib* lib, const char* dll_path, MalphasHostTable* host) {
+    WIN32_FILE_ATTRIBUTE_DATA attr;
+    if (!GetFileAttributesExA(dll_path, GetFileExInfoStandard, &attr)) {
+        return -1;
+    }
+    if (lib->module && CompareFileTime(&attr.ftLastWriteTime, &lib->last_write) == 0) {
+        return 0;
+    }
+
+    const uint64_t prev_world = host->frame_state->world_state_ptr;
+    if (lib->module) {
+        FreeLibrary(lib->module);
+        memset(lib, 0, sizeof(*lib));
+    }
+
+    CopyFileA(dll_path, "malphas_core.live.dll", FALSE);
+    HMODULE m = LoadLibraryA("malphas_core.live.dll");
+    if (!m) return -2;
+
+    lib->module      = m;
+    lib->last_write  = attr.ftLastWriteTime;
+    lib->init_fn     = (MalphasInitFn)(void*)GetProcAddress(m, "malphas_init");
+    lib->tick_fn     = (MalphasTickFn)(void*)GetProcAddress(m, "malphas_tick");
+    lib->reload_fn   = (MalphasReloadFn)(void*)GetProcAddress(m, "malphas_reload");
+    lib->shutdown_fn = (MalphasShutdownFn)(void*)GetProcAddress(m, "malphas_shutdown");
+
+    if (prev_world != 0ULL && lib->reload_fn) {
+        return lib->reload_fn(host, prev_world);
+    }
+    return lib->init_fn ? lib->init_fn(host) : 0;
+}
+
+/* =========================================================================
+ * Win32 Input Normalization & Dynamic DPI Query
+ * ========================================================================= */
+#define WIN32_EVENT_CAP 64u
+
+typedef struct Win32InputState {
+    int               running;
+    float             mouse_x;
+    float             mouse_y;
+    float             dpi_scale;
+    uint32_t          mod_bits;
+    uint32_t          ev_count;
+    MalphasInputEvent events[WIN32_EVENT_CAP];
+} Win32InputState;
+
+static Win32InputState g_win32;
+
+static uint32_t win32_query_mods(void) {
+    uint32_t m = 0u;
+    if ((GetKeyState(VK_SHIFT)   & 0x8000) != 0) m |= MALPHAS_MOD_SHIFT;
+    if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) m |= MALPHAS_MOD_CTRL;
+    if ((GetKeyState(VK_MENU)    & 0x8000) != 0) m |= MALPHAS_MOD_ALT;
+    return m;
+}
+
+static uint32_t win32_vk_to_key(WPARAM wp) {
+    if (wp >= (WPARAM)'A' && wp <= (WPARAM)'Z') return (uint32_t)wp;
+    if (wp >= (WPARAM)'0' && wp <= (WPARAM)'9') return (uint32_t)wp;
+    if (wp >= VK_NUMPAD0 && wp <= VK_NUMPAD9) return (uint32_t)'0' + (uint32_t)(wp - VK_NUMPAD0);
+    switch (wp) {
+        case VK_ESCAPE: return MALPHAS_KEY_ESC;
+        case VK_RETURN: return MALPHAS_KEY_ENTER;
+        case VK_BACK:   return MALPHAS_KEY_BACKSPACE;
+        case VK_DELETE: return MALPHAS_KEY_DELETE;
+        case VK_TAB:    return MALPHAS_KEY_TAB;
+        case VK_SPACE:  return MALPHAS_KEY_SPACE;
+        case VK_LEFT:   return MALPHAS_KEY_LEFT;
+        case VK_RIGHT:  return MALPHAS_KEY_RIGHT;
+        case VK_UP:     return MALPHAS_KEY_UP;
+        case VK_DOWN:   return MALPHAS_KEY_DOWN;
+        case VK_HOME:   return MALPHAS_KEY_HOME;
+        case VK_END:    return MALPHAS_KEY_END;
+        default:        return MALPHAS_KEY_NONE;
+    }
+}
+
+static void win32_push_ev(uint32_t kind, uint32_t code, float x, float y) {
+    if (g_win32.ev_count < WIN32_EVENT_CAP) {
+        g_win32.events[g_win32.ev_count++] = (MalphasInputEvent){ kind, code, x, y };
+    }
+}
+
+static float win32_query_dpi_scale(HWND hwnd) {
+    HMODULE u32 = GetModuleHandleA("user32.dll");
+    if (u32) {
+        PFN_GetDpiForWindow fn_dpi = (PFN_GetDpiForWindow)(void*)GetProcAddress(u32, "GetDpiForWindow");
+        if (fn_dpi) {
+            const UINT dpi = fn_dpi(hwnd);
+            if (dpi >= 48u && dpi <= 480u) return (float)dpi / 96.0f;
+        }
+    }
+    return 1.0f;
+}
+
+static LRESULT CALLBACK malphas_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_DESTROY:
+        case WM_CLOSE:
+            g_win32.running = 0;
+            PostQuitMessage(0);
+            return 0;
+
+        case WM_SIZE: {
+            const uintptr_t ulp = (uintptr_t)lp;
+            const float w = (float)(uint16_t)(ulp & 0xFFFFu);
+            const float h = (float)(uint16_t)((ulp >> 16u) & 0xFFFFu);
+            if (w > 0.0f && h > 0.0f) win32_push_ev(MALPHAS_EVENT_RESIZE, 0u, w, h);
+            return 0;
+        }
+
+        case WM_DPICHANGED: {
+            const uint32_t dpi = (uint32_t)((uintptr_t)wp & 0xFFFFu);
+            if (dpi >= 48u && dpi <= 480u) g_win32.dpi_scale = (float)dpi / 96.0f;
+            return 0;
+        }
+
+        case WM_MOUSEMOVE: {
+            const uintptr_t ulp = (uintptr_t)lp;
+            g_win32.mouse_x = (float)(int16_t)(uint16_t)(ulp & 0xFFFFu);
+            g_win32.mouse_y = (float)(int16_t)(uint16_t)((ulp >> 16u) & 0xFFFFu);
+            g_win32.mod_bits = win32_query_mods();
+            win32_push_ev(MALPHAS_EVENT_POINTER_MOV, 0u, g_win32.mouse_x, g_win32.mouse_y);
+            return 0;
+        }
+
+        case WM_LBUTTONDOWN:
+        case WM_MBUTTONDOWN:
+        case WM_RBUTTONDOWN:
+        case WM_LBUTTONUP:
+        case WM_MBUTTONUP:
+        case WM_RBUTTONUP: {
+            const uintptr_t ulp = (uintptr_t)lp;
+            g_win32.mouse_x = (float)(int16_t)(uint16_t)(ulp & 0xFFFFu);
+            g_win32.mouse_y = (float)(int16_t)(uint16_t)((ulp >> 16u) & 0xFFFFu);
+            g_win32.mod_bits = win32_query_mods();
+            uint32_t btn = (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP) ? MALPHAS_MOUSE_LEFT :
+                           ((msg == WM_MBUTTONDOWN || msg == WM_MBUTTONUP) ? MALPHAS_MOUSE_MIDDLE : MALPHAS_MOUSE_RIGHT);
+            const uint32_t is_up = (msg == WM_LBUTTONUP || msg == WM_MBUTTONUP || msg == WM_RBUTTONUP) ? 1u : 0u;
+            win32_push_ev(MALPHAS_EVENT_POINTER_BTN, is_up ? (btn | MALPHAS_MOUSE_RELEASE_BIT) : btn,
+                          g_win32.mouse_x, g_win32.mouse_y);
+            return 0;
+        }
+
+        case WM_MOUSEWHEEL: {
+            const float dy = (float)(int16_t)(uint16_t)(((uintptr_t)wp >> 16u) & 0xFFFFu) / 120.0f;
+            win32_push_ev(MALPHAS_EVENT_POINTER_SCROLL, 0u, 0.0f, dy);
+            return 0;
+        }
+
+        case WM_MOUSEHWHEEL: {
+            const float dx = (float)(int16_t)(uint16_t)(((uintptr_t)wp >> 16u) & 0xFFFFu) / 120.0f;
+            win32_push_ev(MALPHAS_EVENT_POINTER_SCROLL, 0u, dx, 0.0f);
+            return 0;
+        }
+
+        case WM_KEYDOWN:
+        case WM_SYSKEYDOWN: {
+            g_win32.mod_bits = win32_query_mods();
+            const uint32_t mk = win32_vk_to_key(wp);
+            if (mk != MALPHAS_KEY_NONE) {
+                win32_push_ev(MALPHAS_EVENT_KEY, mk, g_win32.mouse_x, g_win32.mouse_y);
+            }
+            return 0;
+        }
+
+        case WM_KEYUP:
+        case WM_SYSKEYUP: {
+            g_win32.mod_bits = win32_query_mods();
+            const uint32_t mk = win32_vk_to_key(wp);
+            if (mk != MALPHAS_KEY_NONE) {
+                win32_push_ev(MALPHAS_EVENT_KEY_UP, mk, g_win32.mouse_x, g_win32.mouse_y);
+            }
+            return 0;
+        }
+
+        case WM_CHAR: {
+            g_win32.mod_bits = win32_query_mods();
+            if (wp >= 32u && wp <= 126u && (g_win32.mod_bits & (MALPHAS_MOD_CTRL | MALPHAS_MOD_ALT)) == 0u) {
+                win32_push_ev(MALPHAS_EVENT_TEXT_CHAR, (uint32_t)wp, g_win32.mouse_x, g_win32.mouse_y);
+            }
+            return 0;
+        }
+
+        default:
+            break;
+    }
+    return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+int main(int argc, char** argv) {
+    int headless = 0;
+    const char* core_dll = "malphas_core.dll";
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--headless-check") == 0) headless = 1;
+        else core_dll = argv[i];
+    }
+
+    MALPHAS_ALIGN(64) MalphasVkCaps      vk_caps;
+    MALPHAS_ALIGN(64) MalphasFrameState  frame;
+    MALPHAS_ALIGN(64) MalphasHostTable   host;
+    MalphasHostIoTable io_table;
+    MalphasVkRuntime   vk_rt;
+
+    memset(&frame, 0, sizeof(frame));
+    memset(&host, 0, sizeof(host));
+    memset(&io_table, 0, sizeof(io_table));
+    memset(&g_win32, 0, sizeof(g_win32));
+    g_win32.running   = 1;
+    g_win32.dpi_scale = 1.0f;
+
+    io_table.read_file  = host_read_file;
+    io_table.write_file = host_write_file;
+    frame.io_table_ptr  = (uint64_t)(uintptr_t)&io_table;
+    frame.dpi_scale     = 1.0f;
+
+    const int32_t vk_rc = malphas_vk_probe(&vk_rt, &vk_caps);
+
+    host.abi_version     = MALPHAS_ABI_VERSION;
+    host.platform_id     = MALPHAS_PLATFORM_WIN64;
+    host.alloc_pages     = host_alloc_pages;
+    host.free_pages      = host_free_pages;
+    host.dispatch_jobs   = host_dispatch_jobs;
+    host.register_schema = host_register_schema;
+    host.log_msg         = host_log_msg;
+    host.vk_caps         = &vk_caps;
+    host.frame_state     = &frame;
+
+    if (headless) {
+        printf("PAL=win64 ABI=%u VK_RC=%d GPU=\"%s\" TIER=%u SUBGROUP=%u\n",
+               host.abi_version, vk_rc,
+               vk_rc == 0 ? vk_rt.device_name : "none",
+               vk_caps.hw_ray_query, vk_caps.subgroup_size);
+        malphas_vk_unload(&vk_rt);
+        return 0;
+    }
+
+    WNDCLASSEXA wc;
+    memset(&wc, 0, sizeof(wc));
+    wc.cbSize        = sizeof(wc);
+    wc.lpfnWndProc   = malphas_wndproc;
+    wc.hInstance     = GetModuleHandleA(NULL);
+    wc.lpszClassName = "MalphasWindowClass";
+    RegisterClassExA(&wc);
+
+    HWND hwnd = CreateWindowExA(
+        0, wc.lpszClassName, "Malphas Engine", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+        CW_USEDEFAULT, CW_USEDEFAULT, 1440, 900, NULL, NULL, wc.hInstance, NULL
+    );
+    if (!hwnd) {
+        malphas_vk_unload(&vk_rt);
+        return 1;
+    }
+
+    g_win32.dpi_scale = win32_query_dpi_scale(hwnd);
+
+    Win32CoreLib core;
+    memset(&core, 0, sizeof(core));
+    reload_core_dll(&core, core_dll, &host);
+
+    LARGE_INTEGER freq, prev;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&prev);
+
+    while (g_win32.running) {
+        if (frame.request_idle_wait != 0u && frame.pick_drain_frames == 0u) {
+            WaitMessage(); /* 0.0% CPU & GPU idle block until OS event arrives */
+        }
+
+        g_win32.ev_count = 0u;
+        MSG msg;
+        while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) g_win32.running = 0;
+            TranslateMessage(&msg);
+            DispatchMessageA(&msg);
+        }
+        if (!g_win32.running) break;
+
+        reload_core_dll(&core, core_dll, &host);
+
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        LARGE_INTEGER now;
+        QueryPerformanceCounter(&now);
+        frame.dt_seconds       = (float)(now.QuadPart - prev.QuadPart) / (float)freq.QuadPart;
+        frame.time_seconds    += frame.dt_seconds;
+        frame.fb_width         = (uint32_t)(rc.right - rc.left);
+        frame.fb_height        = (uint32_t)(rc.bottom - rc.top);
+        frame.dpi_scale        = g_win32.dpi_scale;
+        frame.mouse_x          = g_win32.mouse_x;
+        frame.mouse_y          = g_win32.mouse_y;
+        frame.key_modifiers    = g_win32.mod_bits;
+        frame.input_count      = g_win32.ev_count;
+        frame.input_events_ptr = (uint64_t)(uintptr_t)g_win32.events;
+        frame.io_table_ptr     = (uint64_t)(uintptr_t)&io_table;
+        prev                   = now;
+
+        if (core.tick_fn) {
+            core.tick_fn(&host);
+        }
+        if (frame.pick_drain_frames > 0u) frame.pick_drain_frames -= 1u;
+        frame.frame_index += 1ULL;
+    }
+
+    if (core.shutdown_fn) core.shutdown_fn(&host);
+    if (core.module) FreeLibrary(core.module);
+    malphas_vk_unload(&vk_rt);
+    return 0;
+}
+
+#else
+
+typedef int malphas_pal_win32_nonempty_tu;
+
+#endif /* _WIN32 */

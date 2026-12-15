@@ -1,0 +1,705 @@
+from std.bit import pop_count
+from std.sys import size_of
+from ecs.types import AllocPagesFn, FreePagesFn
+from math.vec import TILE_WIDTH, TileF32
+from ecs.registry import CompMask256
+from ecs.sparse_rel import (
+    relation_store_ensure_edge_cap,
+    relation_add_pair,
+)
+from ecs.slab import (
+    align_up_64,
+    SLAB_HEADER_BYTES,
+    SLAB_SMALL_BYTES,
+    SLAB_MEDIUM_BYTES,
+    SLAB_LARGE_BYTES,
+    CHUNK_TIER_0_TILES,
+    CHUNK_TIER_1_TILES,
+    CHUNK_TIER_2_TILES,
+    DIRTY_CH_XFORM,
+    DIRTY_CH_RENDER,
+    DIRTY_CH_EDITOR,
+    COMP_TRANSFORM,
+    COMP_VELOCITY,
+    COMP_WORLD,
+    COMP_RENDER,
+    COMP_HIERARCHY,
+    COMP_DATA,
+    COL_LOCAL_X,
+    COL_LOCAL_Y,
+    COL_LOCAL_Z,
+    COL_VEL_X,
+    COL_VEL_Y,
+    COL_VEL_Z,
+    COL_WORLD_X,
+    COL_WORLD_Y,
+    COL_WORLD_Z,
+    COL_SCALE_X,
+    COL_SCALE_Y,
+    COL_SCALE_Z,
+    COL_YAW,
+    COL_PACKED_META,
+    COL_GPU_SLOT,
+    COL_DATA_0,
+    INVALID_GPU_SLOT,
+    slab_header,
+    slab_col0_block,
+    slab_col_entity_ids,
+    slab_col_f32,
+    slab_col_u32,
+    slab_blob_col_addr,
+    slab_mark_row_epoch,
+    slab_mark_all_epochs,
+    pack_render_meta,
+)
+from ecs.slab_ops import cold_slab_zero_row
+from ecs.archetype import (
+    INVALID_ENTITY,
+    REL_ISA,
+    MAX_DEPTH_LEVELS,
+    OBS_ON_ADD,
+    EntityRecord,
+    Archetype,
+    make_depth_alive,
+    entity_index,
+    entity_generation,
+    make_schema_pair,
+)
+from ecs.world_core import (
+    EcsWorld,
+    _zero_raw_bytes,
+    ecs_is_alive,
+    _alloc_entity_handle,
+    _release_unused_entity_slot,
+    _fire_observers,
+    _fire_comp_lifecycle,
+    _fire_lo_comp_lifecycles,
+)
+from ecs.world_arena import (
+    _find_or_create_archetype_256,
+    _find_or_create_archetype,
+)
+from ecs.world_chunk import (
+    _ensure_cold_slab,
+    _ensure_slab_capacity,
+)
+from ecs.world_storage import _ensure_relations_init
+from ecs.world_hierarchy import _depth_bucket_add
+
+
+def ecs_spawn_dynamic_archetype_256(
+    mut world: EcsWorld,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+    w0: UInt64,
+    w1: UInt64,
+    w2: UInt64 = 0,
+    w3: UInt64 = 0,
+    prefab_pair: UInt64 = 0,
+) -> UInt64:
+    """Spawns an entity directly into any 256-bit planar + hot-blob + cold-blob archetype."""
+    var eid = _alloc_entity_handle(world)
+    if eid == INVALID_ENTITY:
+        return INVALID_ENTITY
+    var idx = Int(entity_index(eid))
+    var gen = entity_generation(eid)
+    var arch_idx = _find_or_create_archetype_256(world, w0, w1, w2, w3, prefab_pair)
+    if arch_idx < 0:
+        _release_unused_entity_slot(world, UInt32(idx))
+        return INVALID_ENTITY
+    var slab = _ensure_slab_capacity(world, arch_idx, alloc_fn, free_fn)
+    if slab == 0:
+        _release_unused_entity_slot(world, UInt32(idx))
+        return INVALID_ENTITY
+    var hdr = slab_header(slab)
+    var h_val = hdr[]
+    var row = Int(h_val.entity_count)
+    hdr[].entity_count = UInt16(row + 1)
+    slab_col_entity_ids(slab)[unsafe_offset=row] = eid
+
+    var p_cols = Int(pop_count(h_val.active_col_mask))
+    if p_cols > 0:
+        var p_base = Int(slab) + SLAB_HEADER_BYTES + Int(h_val.epoch_col_bytes) + Int(h_val.ent_col_bytes)
+        var stride = Int(h_val.col_stride_64) << 6
+        for c in range(p_cols):
+            Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=p_base + c * stride)[unsafe_offset=row] = 0
+    if (w0 & COMP_RENDER) != 0:
+        var gpu_slot: UInt32 = INVALID_GPU_SLOT
+        if world.active_gpu_count < world.max_entities and world.active_gpu_count < INVALID_GPU_SLOT:
+            gpu_slot = world.active_gpu_count
+            world.gpu_slot_owners()[unsafe_offset=Int(gpu_slot)] = eid
+            world.active_gpu_count += 1
+        slab_col_f32(slab, COL_SCALE_X)[unsafe_offset=row] = 1.0
+        slab_col_f32(slab, COL_SCALE_Y)[unsafe_offset=row] = 1.0
+        slab_col_f32(slab, COL_SCALE_Z)[unsafe_offset=row] = 1.0
+        slab_col_u32(slab, COL_PACKED_META)[unsafe_offset=row] = pack_render_meta(1)
+        slab_col_u32(slab, COL_GPU_SLOT)[unsafe_offset=row] = gpu_slot
+
+    var arch_p = Pointer[Archetype, MutUntrackedOrigin](
+        unsafe_from_address=Int(world.archetypes()) + arch_idx * size_of[Archetype]()
+    )
+    var n_blobs = Int(arch_p[].blob_col_count)
+    if n_blobs > 0:
+        var b_sizes = arch_p[].blob_elem_sizes
+        var p_mask = arch_p[].blob_planar_mask
+        var layouts = world.comp_planar_layouts()
+        var cap = Int(h_val.entity_capacity)
+        for b in range(n_blobs):
+            var slot_base = slab_blob_col_addr(slab, h_val, b, b_sizes, p_mask)
+            if ((p_mask >> UInt32(b)) & 1) != 0:
+                var lay = layouts[unsafe_offset=Int(arch_p[].blob_comp_ids[b])]
+                var lb = slot_base
+                for lk in range(Int(lay.leaf_count)):
+                    var lsz = Int(lay.leaf_sizes[lk])
+                    _zero_raw_bytes(lb + UInt64(row * lsz), lsz)
+                    lb += UInt64(align_up_64(cap * lsz))
+            else:
+                var eb = Int(b_sizes[b])
+                _zero_raw_bytes(slot_base + UInt64(row * eb), eb)
+    if h_val.cold_slab_ptr != 0 and arch_p[].cold_blob_col_count > 0:
+        cold_slab_zero_row(
+            h_val.cold_slab_ptr, Int(h_val.entity_capacity), row,
+            Int(arch_p[].cold_blob_col_count), arch_p[].cold_blob_elem_sizes,
+        )
+
+    var dirty_ch = (DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR) if (w0 & COMP_RENDER) != 0 else (DIRTY_CH_XFORM | DIRTY_CH_EDITOR)
+    slab_mark_row_epoch(slab, row, world.change_epoch, dirty_ch)
+    arch_p[].entity_count += 1
+    world.entities()[unsafe_offset=idx] = EntityRecord(
+        slab, UInt16(arch_idx), UInt16(row), gen, slab_col0_block(h_val), make_depth_alive(0, 1)
+    )
+    world.alive_entity_count += 1
+    _fire_observers(world, w0, OBS_ON_ADD, eid)
+    if (world.comp_hook_mask_lo & w0) != 0:
+        _fire_lo_comp_lifecycles(world, w0, OBS_ON_ADD, eid)
+    for b in range(n_blobs):
+        _fire_comp_lifecycle(world, Int(arch_p[].blob_comp_ids[b]), OBS_ON_ADD, eid)
+    for cb in range(Int(arch_p[].cold_blob_col_count)):
+        _fire_comp_lifecycle(world, Int(arch_p[].cold_blob_comp_ids[cb]), OBS_ON_ADD, eid)
+    return eid
+
+
+@always_inline
+def ecs_spawn_dynamic_archetype(
+    mut world: EcsWorld,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+    comp_mask_lo: UInt64,
+    comp_mask_hi: UInt64,
+    prefab_pair: UInt64 = 0,
+) -> UInt64:
+    """Backwards-compatible 128-bit wrapper over ecs_spawn_dynamic_archetype_256."""
+    return ecs_spawn_dynamic_archetype_256(world, alloc_fn, free_fn, comp_mask_lo, comp_mask_hi, 0, 0, prefab_pair)
+
+
+def ecs_spawn_batch_dynamic_256(
+    mut world: EcsWorld,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+    count: Int,
+    mask: CompMask256,
+    out_entities_ptr: UInt64 = 0,
+) -> Int:
+    """High-throughput zero-initialized bulk spawner for complex 256-bit hot+cold archetypes (512-ent chunks)."""
+    if count <= 0:
+        return 0
+    var arch_idx = _find_or_create_archetype_256(world, mask.w0, mask.w1, mask.w2, mask.w3, 0)
+    if arch_idx < 0:
+        return 0
+    var arch_p = Pointer[Archetype, MutUntrackedOrigin](
+        unsafe_from_address=Int(world.archetypes()) + arch_idx * size_of[Archetype]()
+    )
+    var ents = world.entities()
+    var out_eids = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(out_entities_ptr)) if out_entities_ptr != 0 else Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=64)
+    var init_tiles = CHUNK_TIER_2_TILES if count > 64 else (CHUNK_TIER_1_TILES if count > 8 else CHUNK_TIER_0_TILES)
+    var init_bytes = SLAB_LARGE_BYTES if count > 56 else SLAB_SMALL_BYTES
+    var n_blobs = Int(arch_p[].blob_col_count)
+    var b_sizes = arch_p[].blob_elem_sizes
+    var c_cols = Int(arch_p[].cold_blob_col_count)
+    var c_sizes = arch_p[].cold_blob_elem_sizes
+    var spawned = 0
+
+    while spawned < count:
+        var slab = _ensure_slab_capacity(world, arch_idx, alloc_fn, free_fn, init_bytes, init_tiles)
+        if slab == 0:
+            break
+        var hdr = slab_header(slab)
+        var h = hdr[]
+        var start_row = Int(h.entity_count)
+        var avail = Int(h.entity_capacity) - start_row
+        var batch = min(count - spawned, avail)
+        var col0_blk = slab_col0_block(h)
+        var eids_p = slab_col_entity_ids(slab)
+
+        var actual = 0
+        for k in range(batch):
+            var eid = _alloc_entity_handle(world)
+            if eid == INVALID_ENTITY:
+                break
+            var row = start_row + k
+            var eidx = Int(entity_index(eid))
+            eids_p[unsafe_offset=row] = eid
+            if out_entities_ptr != 0:
+                out_eids[unsafe_offset=spawned + k] = eid
+            ents[unsafe_offset=eidx] = EntityRecord(
+                slab, UInt16(arch_idx), UInt16(row), entity_generation(eid), col0_blk, make_depth_alive(0, 1)
+            )
+            actual += 1
+        if actual == 0:
+            break
+
+        var p_cols = Int(pop_count(h.active_col_mask))
+        if p_cols > 0:
+            var p_base = Int(slab) + SLAB_HEADER_BYTES + Int(h.epoch_col_bytes) + Int(h.ent_col_bytes)
+            var stride = Int(h.col_stride_64) << 6
+            for c in range(p_cols):
+                _zero_raw_bytes(UInt64(p_base + c * stride + start_row * 4), actual * 4)
+        var has_render = (mask.w0 & COMP_RENDER) != 0
+        if has_render:
+            var sx = slab_col_f32(slab, COL_SCALE_X)
+            var sy = slab_col_f32(slab, COL_SCALE_Y)
+            var sz = slab_col_f32(slab, COL_SCALE_Z)
+            var pm = slab_col_u32(slab, COL_PACKED_META)
+            var gs = slab_col_u32(slab, COL_GPU_SLOT)
+            var owners = world.gpu_slot_owners()
+            for k in range(actual):
+                var r = start_row + k
+                var gpu_slot: UInt32 = INVALID_GPU_SLOT
+                if world.active_gpu_count < world.max_entities and world.active_gpu_count < INVALID_GPU_SLOT:
+                    gpu_slot = world.active_gpu_count
+                    owners[unsafe_offset=Int(gpu_slot)] = eids_p[unsafe_offset=r]
+                    world.active_gpu_count += 1
+                sx[unsafe_offset=r] = 1.0
+                sy[unsafe_offset=r] = 1.0
+                sz[unsafe_offset=r] = 1.0
+                pm[unsafe_offset=r] = pack_render_meta(1)
+                gs[unsafe_offset=r] = gpu_slot
+        var p_mask = arch_p[].blob_planar_mask
+        var layouts = world.comp_planar_layouts()
+        var cap = Int(h.entity_capacity)
+        for b in range(n_blobs):
+            var slot_base = slab_blob_col_addr(slab, h, b, b_sizes, p_mask)
+            if ((p_mask >> UInt32(b)) & 1) != 0:
+                var lay = layouts[unsafe_offset=Int(arch_p[].blob_comp_ids[b])]
+                var lb = slot_base
+                for lk in range(Int(lay.leaf_count)):
+                    var lsz = Int(lay.leaf_sizes[lk])
+                    _zero_raw_bytes(lb + UInt64(start_row * lsz), actual * lsz)
+                    lb += UInt64(align_up_64(cap * lsz))
+            else:
+                var eb = Int(b_sizes[b])
+                _zero_raw_bytes(slot_base + UInt64(start_row * eb), actual * eb)
+        if h.cold_slab_ptr != 0 and c_cols > 0:
+            for k in range(actual):
+                cold_slab_zero_row(h.cold_slab_ptr, Int(h.entity_capacity), start_row + k, c_cols, c_sizes)
+
+        hdr[].entity_count = UInt16(start_row + actual)
+        var d_ch = (DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR) if has_render else (DIRTY_CH_XFORM | DIRTY_CH_EDITOR)
+        slab_mark_all_epochs(slab, start_row + actual, world.change_epoch, d_ch)
+        arch_p[].entity_count += UInt32(actual)
+        world.alive_entity_count += UInt32(actual)
+        spawned += actual
+    return spawned
+
+
+def ecs_spawn_archetype(
+    mut world: EcsWorld,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+    comp_mask: UInt64,
+    prefab_pair: UInt64,
+    parent_entity: UInt64,
+    lx: Float32,
+    ly: Float32,
+    lz: Float32,
+    vx: Float32 = 0.0,
+    vy: Float32 = 0.0,
+    vz: Float32 = 0.0,
+    sx: Float32 = 1.0,
+    sy: Float32 = 1.0,
+    sz: Float32 = 1.0,
+    yaw: Float32 = 0.0,
+    material_id: UInt32 = 1,
+    data0: Float32 = 0.0,
+) -> UInt64:
+    """General-purpose O(1) spawn into any compact per-archetype slab."""
+    var eid = _alloc_entity_handle(world)
+    if eid == INVALID_ENTITY:
+        return INVALID_ENTITY
+    var idx = Int(entity_index(eid))
+    var gen = entity_generation(eid)
+
+    var arch_idx = _find_or_create_archetype(world, comp_mask, prefab_pair)
+    if arch_idx < 0:
+        _release_unused_entity_slot(world, UInt32(idx))
+        return INVALID_ENTITY
+
+    var slab = _ensure_slab_capacity(world, arch_idx, alloc_fn, free_fn)
+    if slab == 0:
+        _release_unused_entity_slot(world, UInt32(idx))
+        return INVALID_ENTITY
+
+    var hdr = slab_header(slab)
+    var h_val = hdr[]
+    var row = Int(h_val.entity_count)
+    hdr[].entity_count = UInt16(row + 1)
+    slab_col_entity_ids(slab)[unsafe_offset=row] = eid
+    var col0_blk = slab_col0_block(h_val)
+
+    if (comp_mask & COMP_TRANSFORM) != 0:
+        slab_col_f32(slab, COL_LOCAL_X)[unsafe_offset=row] = lx
+        slab_col_f32(slab, COL_LOCAL_Y)[unsafe_offset=row] = ly
+        slab_col_f32(slab, COL_LOCAL_Z)[unsafe_offset=row] = lz
+    if (comp_mask & COMP_VELOCITY) != 0:
+        slab_col_f32(slab, COL_VEL_X)[unsafe_offset=row] = vx
+        slab_col_f32(slab, COL_VEL_Y)[unsafe_offset=row] = vy
+        slab_col_f32(slab, COL_VEL_Z)[unsafe_offset=row] = vz
+    if (comp_mask & COMP_WORLD) != 0:
+        slab_col_f32(slab, COL_WORLD_X)[unsafe_offset=row] = lx
+        slab_col_f32(slab, COL_WORLD_Y)[unsafe_offset=row] = ly
+        slab_col_f32(slab, COL_WORLD_Z)[unsafe_offset=row] = lz
+    if (comp_mask & COMP_RENDER) != 0:
+        var gpu_slot: UInt32 = INVALID_GPU_SLOT
+        if world.active_gpu_count < world.max_entities and world.active_gpu_count < INVALID_GPU_SLOT:
+            gpu_slot = world.active_gpu_count
+            world.gpu_slot_owners()[unsafe_offset=Int(gpu_slot)] = eid
+            world.active_gpu_count += 1
+        slab_col_f32(slab, COL_SCALE_X)[unsafe_offset=row] = sx
+        slab_col_f32(slab, COL_SCALE_Y)[unsafe_offset=row] = sy
+        slab_col_f32(slab, COL_SCALE_Z)[unsafe_offset=row] = sz
+        slab_col_f32(slab, COL_YAW)[unsafe_offset=row] = yaw
+        slab_col_u32(slab, COL_PACKED_META)[unsafe_offset=row] = pack_render_meta(material_id)
+        slab_col_u32(slab, COL_GPU_SLOT)[unsafe_offset=row] = gpu_slot
+    if (comp_mask & COMP_DATA) != 0:
+        slab_col_f32(slab, COL_DATA_0)[unsafe_offset=row] = data0
+
+    var dirty_ch = (DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR) if (comp_mask & COMP_RENDER) != 0 else (DIRTY_CH_XFORM | DIRTY_CH_EDITOR)
+    slab_mark_row_epoch(slab, row, world.change_epoch, dirty_ch)
+
+    var arch_p = Pointer[Archetype, MutUntrackedOrigin](
+        unsafe_from_address=Int(world.archetypes()) + arch_idx * size_of[Archetype]()
+    )
+    arch_p[].entity_count += 1
+
+    var depth: Int = 0
+    var ents = world.entities()
+    if (comp_mask & COMP_HIERARCHY) != 0:
+        var p_slab: UInt64 = 0
+        var p_row: UInt16 = 0
+        var valid_parent = parent_entity != INVALID_ENTITY and ecs_is_alive(world, parent_entity)
+        if valid_parent:
+            var prec = ents[unsafe_offset=Int(entity_index(parent_entity))]
+            depth = min(prec.depth() + 1, MAX_DEPTH_LEVELS - 1)
+            p_slab = prec.slab_ptr
+            p_row = prec.row_in_slab
+        var ws = _depth_bucket_add(
+            world, alloc_fn, free_fn, eid, parent_entity if valid_parent else INVALID_ENTITY,
+            slab, UInt16(row), p_slab, p_row, depth,
+        )
+        world.wave_slots()[unsafe_offset=idx] = UInt32(ws + 1) if ws >= 0 else UInt32(0)
+        if valid_parent and _ensure_relations_init(world, alloc_fn, free_fn):
+            if world.relations.free_edge_head < 0 and world.relations.edge_used >= world.relations.edge_cap:
+                _ = relation_store_ensure_edge_cap(world.relations, alloc_fn, free_fn)
+            _ = relation_add_pair(world.relations, eid, world.childof_rel_id, parent_entity)
+
+    ents[unsafe_offset=idx] = EntityRecord(
+        slab, UInt16(arch_idx), UInt16(row), gen, col0_blk, make_depth_alive(depth, 1)
+    )
+    world.alive_entity_count += 1
+    _fire_observers(world, comp_mask, OBS_ON_ADD, eid)
+    if (world.comp_hook_mask_lo & comp_mask) != 0:
+        _fire_lo_comp_lifecycles(world, comp_mask, OBS_ON_ADD, eid)
+    return eid
+
+
+def ecs_spawn_batch_from_buffers(
+    mut world: EcsWorld,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+    count: Int,
+    comp_mask: UInt64,
+    pos_aos_ptr: UInt64,
+    vel_aos_ptr: UInt64,
+    out_entities_ptr: UInt64,
+) -> Int:
+    """
+    Bulk external-buffer spawner:
+    ingests external AoS Float32[count * 3] position & velocity buffers from RAM,
+    transposes them into 64B-aligned planar W=8 slabs, writes handles to out_entities_ptr,
+    marks O(1) uniform_epoch, and fires OBS_ON_ADD if observers are registered.
+    """
+    var arch_idx = _find_or_create_archetype(world, comp_mask, 0)
+    if arch_idx < 0:
+        return 0
+    var ents = world.entities()
+    var arch_p = Pointer[Archetype, MutUntrackedOrigin](
+        unsafe_from_address=Int(world.archetypes()) + arch_idx * size_of[Archetype]()
+    )
+    var has_vel = (comp_mask & COMP_VELOCITY) != 0 and vel_aos_ptr != 0
+    var has_world = (comp_mask & COMP_WORLD) != 0
+    var has_render = (comp_mask & COMP_RENDER) != 0
+    var has_data = (comp_mask & COMP_DATA) != 0
+    var has_obs = (world.observer_mask & comp_mask) != 0
+    var has_hooks = (world.comp_hook_mask_lo & comp_mask) != 0
+    var pos_in = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(pos_aos_ptr)) if pos_aos_ptr != 0 else Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
+    var vel_in = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(vel_aos_ptr)) if vel_aos_ptr != 0 else Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
+    var out_eids = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(out_entities_ptr)) if out_entities_ptr != 0 else Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=64)
+    var init_tier = SLAB_LARGE_BYTES if count > 56 else SLAB_SMALL_BYTES
+    var spawned = 0
+
+    while spawned < count:
+        var slab = _ensure_slab_capacity(world, arch_idx, alloc_fn, free_fn, init_tier)
+        if slab == 0:
+            break
+        var hdr = slab_header(slab)
+        var h = hdr[]
+        var start_row = Int(h.entity_count)
+        var avail = Int(h.entity_capacity) - start_row
+        var batch = min(count - spawned, avail)
+        var col0_blk = slab_col0_block(h)
+        var eids_p = slab_col_entity_ids(slab)
+
+        if world.free_count == 0:
+            var rem_cap = Int(world.max_entities) - Int(world.next_entity_index)
+            if batch > rem_cap:
+                batch = rem_cap
+            if batch <= 0:
+                break
+            var base_eidx = Int(world.next_entity_index)
+            world.next_entity_index = UInt32(base_eidx + batch)
+            var a16 = UInt16(arch_idx)
+            var da = make_depth_alive(0, 1)
+            var ke = 0
+            var lane_u64 = SIMD[DType.uint64, 4](0, 1, 2, 3)
+            while ke + 4 <= batch:
+                var b_eid = UInt64(base_eidx + ke)
+                var vec_e = SIMD[DType.uint64, 4](b_eid) + lane_u64
+                eids_p.unsafe_store(start_row + ke, vec_e)
+                if out_entities_ptr != 0:
+                    out_eids.unsafe_store(spawned + ke, vec_e)
+                ents[unsafe_offset=base_eidx + ke] = EntityRecord(slab, a16, UInt16(start_row + ke), 0, col0_blk, da)
+                ents[unsafe_offset=base_eidx + ke + 1] = EntityRecord(slab, a16, UInt16(start_row + ke + 1), 0, col0_blk, da)
+                ents[unsafe_offset=base_eidx + ke + 2] = EntityRecord(slab, a16, UInt16(start_row + ke + 2), 0, col0_blk, da)
+                ents[unsafe_offset=base_eidx + ke + 3] = EntityRecord(slab, a16, UInt16(start_row + ke + 3), 0, col0_blk, da)
+                ke += 4
+            while ke < batch:
+                var eidx = base_eidx + ke
+                var row = start_row + ke
+                eids_p[unsafe_offset=row] = UInt64(eidx)
+                if out_entities_ptr != 0:
+                    out_eids[unsafe_offset=spawned + ke] = UInt64(eidx)
+                ents[unsafe_offset=eidx] = EntityRecord(slab, a16, UInt16(row), 0, col0_blk, da)
+                ke += 1
+        else:
+            for k in range(batch):
+                var eid = _alloc_entity_handle(world)
+                if eid == INVALID_ENTITY:
+                    batch = k
+                    break
+                var row = start_row + k
+                var eidx = Int(entity_index(eid))
+                eids_p[unsafe_offset=row] = eid
+                if out_entities_ptr != 0:
+                    out_eids[unsafe_offset=spawned + k] = eid
+                ents[unsafe_offset=eidx] = EntityRecord(
+                    slab, UInt16(arch_idx), UInt16(row), entity_generation(eid), col0_blk, make_depth_alive(0, 1)
+                )
+
+        if (comp_mask & COMP_TRANSFORM) != 0 and pos_aos_ptr != 0:
+            var lx_p = slab_col_f32(slab, COL_LOCAL_X)
+            var ly_p = slab_col_f32(slab, COL_LOCAL_Y)
+            var lz_p = slab_col_f32(slab, COL_LOCAL_Z)
+            var base_i = spawned * 3
+            var k = 0
+            while k + 8 <= batch:
+                var s0 = base_i + k * 3
+                var vx = TileF32(
+                    pos_in[unsafe_offset=s0], pos_in[unsafe_offset=s0 + 3], pos_in[unsafe_offset=s0 + 6], pos_in[unsafe_offset=s0 + 9],
+                    pos_in[unsafe_offset=s0 + 12], pos_in[unsafe_offset=s0 + 15], pos_in[unsafe_offset=s0 + 18], pos_in[unsafe_offset=s0 + 21],
+                )
+                var vy = TileF32(
+                    pos_in[unsafe_offset=s0 + 1], pos_in[unsafe_offset=s0 + 4], pos_in[unsafe_offset=s0 + 7], pos_in[unsafe_offset=s0 + 10],
+                    pos_in[unsafe_offset=s0 + 13], pos_in[unsafe_offset=s0 + 16], pos_in[unsafe_offset=s0 + 19], pos_in[unsafe_offset=s0 + 22],
+                )
+                var vz = TileF32(
+                    pos_in[unsafe_offset=s0 + 2], pos_in[unsafe_offset=s0 + 5], pos_in[unsafe_offset=s0 + 8], pos_in[unsafe_offset=s0 + 11],
+                    pos_in[unsafe_offset=s0 + 14], pos_in[unsafe_offset=s0 + 17], pos_in[unsafe_offset=s0 + 20], pos_in[unsafe_offset=s0 + 23],
+                )
+                var r = start_row + k
+                lx_p.unsafe_store(r, vx)
+                ly_p.unsafe_store(r, vy)
+                lz_p.unsafe_store(r, vz)
+                k += 8
+            while k < batch:
+                var r = start_row + k
+                var s3 = base_i + k * 3
+                lx_p[unsafe_offset=r] = pos_in[unsafe_offset=s3]
+                ly_p[unsafe_offset=r] = pos_in[unsafe_offset=s3 + 1]
+                lz_p[unsafe_offset=r] = pos_in[unsafe_offset=s3 + 2]
+                k += 1
+        if has_vel:
+            var vx_p = slab_col_f32(slab, COL_VEL_X)
+            var vy_p = slab_col_f32(slab, COL_VEL_Y)
+            var vz_p = slab_col_f32(slab, COL_VEL_Z)
+            var base_i = spawned * 3
+            var k = 0
+            while k + 8 <= batch:
+                var s0 = base_i + k * 3
+                var vx = TileF32(
+                    vel_in[unsafe_offset=s0], vel_in[unsafe_offset=s0 + 3], vel_in[unsafe_offset=s0 + 6], vel_in[unsafe_offset=s0 + 9],
+                    vel_in[unsafe_offset=s0 + 12], vel_in[unsafe_offset=s0 + 15], vel_in[unsafe_offset=s0 + 18], vel_in[unsafe_offset=s0 + 21],
+                )
+                var vy = TileF32(
+                    vel_in[unsafe_offset=s0 + 1], vel_in[unsafe_offset=s0 + 4], vel_in[unsafe_offset=s0 + 7], vel_in[unsafe_offset=s0 + 10],
+                    vel_in[unsafe_offset=s0 + 13], vel_in[unsafe_offset=s0 + 16], vel_in[unsafe_offset=s0 + 19], vel_in[unsafe_offset=s0 + 22],
+                )
+                var vz = TileF32(
+                    vel_in[unsafe_offset=s0 + 2], vel_in[unsafe_offset=s0 + 5], vel_in[unsafe_offset=s0 + 8], vel_in[unsafe_offset=s0 + 11],
+                    vel_in[unsafe_offset=s0 + 14], vel_in[unsafe_offset=s0 + 17], vel_in[unsafe_offset=s0 + 20], vel_in[unsafe_offset=s0 + 23],
+                )
+                var r = start_row + k
+                vx_p.unsafe_store(r, vx)
+                vy_p.unsafe_store(r, vy)
+                vz_p.unsafe_store(r, vz)
+                k += 8
+            while k < batch:
+                var r = start_row + k
+                var s3 = base_i + k * 3
+                vx_p[unsafe_offset=r] = vel_in[unsafe_offset=s3]
+                vy_p[unsafe_offset=r] = vel_in[unsafe_offset=s3 + 1]
+                vz_p[unsafe_offset=r] = vel_in[unsafe_offset=s3 + 2]
+                k += 1
+        if has_world and (comp_mask & COMP_TRANSFORM) != 0:
+            var lx_p = slab_col_f32(slab, COL_LOCAL_X)
+            var ly_p = slab_col_f32(slab, COL_LOCAL_Y)
+            var lz_p = slab_col_f32(slab, COL_LOCAL_Z)
+            var wx_p = slab_col_f32(slab, COL_WORLD_X)
+            var wy_p = slab_col_f32(slab, COL_WORLD_Y)
+            var wz_p = slab_col_f32(slab, COL_WORLD_Z)
+            for k in range(batch):
+                var r = start_row + k
+                wx_p[unsafe_offset=r] = lx_p[unsafe_offset=r]
+                wy_p[unsafe_offset=r] = ly_p[unsafe_offset=r]
+                wz_p[unsafe_offset=r] = lz_p[unsafe_offset=r]
+        if has_render:
+            var sx = slab_col_f32(slab, COL_SCALE_X)
+            var sy = slab_col_f32(slab, COL_SCALE_Y)
+            var sz = slab_col_f32(slab, COL_SCALE_Z)
+            var yw = slab_col_f32(slab, COL_YAW)
+            var pm = slab_col_u32(slab, COL_PACKED_META)
+            var gs = slab_col_u32(slab, COL_GPU_SLOT)
+            var owners = world.gpu_slot_owners()
+            for k in range(batch):
+                var r = start_row + k
+                var gpu_slot: UInt32 = INVALID_GPU_SLOT
+                if world.active_gpu_count < world.max_entities and world.active_gpu_count < INVALID_GPU_SLOT:
+                    gpu_slot = world.active_gpu_count
+                    owners[unsafe_offset=Int(gpu_slot)] = eids_p[unsafe_offset=r]
+                    world.active_gpu_count += 1
+                sx[unsafe_offset=r] = 1.0
+                sy[unsafe_offset=r] = 1.0
+                sz[unsafe_offset=r] = 1.0
+                yw[unsafe_offset=r] = 0.0
+                pm[unsafe_offset=r] = pack_render_meta(1)
+                gs[unsafe_offset=r] = gpu_slot
+        if has_data:
+            var d_p = slab_col_f32(slab, COL_DATA_0)
+            for k in range(batch):
+                d_p[unsafe_offset=start_row + k] = 1.0
+
+        hdr[].entity_count = UInt16(start_row + batch)
+        var d_ch = (DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR) if has_render else (DIRTY_CH_XFORM | DIRTY_CH_EDITOR)
+        slab_mark_all_epochs(slab, start_row + batch, world.change_epoch, d_ch)
+        arch_p[].entity_count += UInt32(batch)
+        world.alive_entity_count += UInt32(batch)
+        if has_obs or has_hooks:
+            for k in range(batch):
+                var ek = eids_p[unsafe_offset=start_row + k]
+                if has_obs:
+                    _fire_observers(world, comp_mask, OBS_ON_ADD, ek)
+                if has_hooks:
+                    _fire_lo_comp_lifecycles(world, comp_mask, OBS_ON_ADD, ek)
+        spawned += batch
+        if batch == 0:
+            break
+    return spawned
+
+
+def ecs_spawn_batch_pos_vel(
+    mut world: EcsWorld,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+    count: Int,
+    comp_mask: UInt64,
+    vx: Float32,
+    vy: Float32,
+    vz: Float32,
+    mut out_first_id: UInt64,
+) -> Int:
+    """Convenience bulk spawner for internal tests & scene generation."""
+    var spawned = ecs_spawn_batch_from_buffers(world, alloc_fn, free_fn, count, comp_mask, 0, 0, 0)
+    if spawned <= 0:
+        return 0
+    var arch_idx = _find_or_create_archetype(world, comp_mask, 0)
+    var cur = world.archetypes()[unsafe_offset=arch_idx].head_slab_ptr
+    var g = 0
+    var has_vel = (comp_mask & COMP_VELOCITY) != 0
+    var has_world = (comp_mask & COMP_WORLD) != 0
+    while cur != 0:
+        var hdr = slab_header(cur)
+        var n_ent = Int(hdr[].entity_count)
+        if g == 0 and n_ent > 0:
+            out_first_id = slab_col_entity_ids(cur)[unsafe_offset=0]
+        var lx = slab_col_f32(cur, COL_LOCAL_X)
+        var ly = slab_col_f32(cur, COL_LOCAL_Y)
+        var lz = slab_col_f32(cur, COL_LOCAL_Z)
+        for r in range(n_ent):
+            var fi = Float32(g + r)
+            lx[unsafe_offset=r] = fi * 0.01
+            ly[unsafe_offset=r] = fi * 0.02
+            lz[unsafe_offset=r] = fi * 0.03
+        if has_vel:
+            var vxp = slab_col_f32(cur, COL_VEL_X)
+            var vyp = slab_col_f32(cur, COL_VEL_Y)
+            var vzp = slab_col_f32(cur, COL_VEL_Z)
+            for r in range(n_ent):
+                vxp[unsafe_offset=r] = vx
+                vyp[unsafe_offset=r] = vy
+                vzp[unsafe_offset=r] = vz
+        if has_world:
+            var wx = slab_col_f32(cur, COL_WORLD_X)
+            var wy = slab_col_f32(cur, COL_WORLD_Y)
+            var wz = slab_col_f32(cur, COL_WORLD_Z)
+            for r in range(n_ent):
+                wx[unsafe_offset=r] = lx[unsafe_offset=r]
+                wy[unsafe_offset=r] = ly[unsafe_offset=r]
+                wz[unsafe_offset=r] = lz[unsafe_offset=r]
+        g += n_ent
+        cur = hdr[].next_slab_ptr
+    return spawned
+
+
+def ecs_spawn_from_prefab(
+    mut world: EcsWorld,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+    prefab_id: UInt32,
+    parent_entity: UInt64,
+    lx: Float32,
+    ly: Float32,
+    lz: Float32,
+    yaw_override: Float32 = 999.0,
+) -> UInt64:
+    var pf_idx = Int(prefab_id) - 1
+    if pf_idx < 0 or pf_idx >= Int(world.prefab_count):
+        pf_idx = 0
+    var pf = world.prefabs()[unsafe_offset=pf_idx]
+    var pair = make_schema_pair(REL_ISA, pf.prefab_id)
+    var eff_yaw = pf.default_yaw if yaw_override > 900.0 else yaw_override
+    return ecs_spawn_archetype(
+        world, alloc_fn, free_fn,
+        pf.default_comp_mask, pair, parent_entity,
+        lx, ly, lz, 0.0, 0.0, 0.0,
+        pf.scale_x, pf.scale_y, pf.scale_z,
+        eff_yaw, pf.material_id, 0.0,
+    )
