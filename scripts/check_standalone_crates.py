@@ -151,6 +151,7 @@ CRATES: tuple[StandaloneCrate, ...] = (
     StandaloneCrate("malphas_vfs", "vfs", ("vfs",), "tests/test_vfs_standalone.mojo"),
     StandaloneCrate("malphas_input", "input", ("input",), "tests/test_input_standalone.mojo"),
     StandaloneCrate("stolas_ui", "ui", ("ui",), "deps/stolas/tests/test_ui_standalone.mojo", "deps/stolas/src"),
+    StandaloneCrate("phoenix_audio", "phx_audio", ("phx_audio",), "deps/phoenix/tests/test_audio.mojo", "deps/phoenix/src"),
     StandaloneCrate("malphas_sirius", "sirius", ("math", "sirius"), "tests/test_sirius_standalone.mojo"),
     StandaloneCrate("malphas_ecs", "ecs", ("math", "ecs"), "tests/test_ecs_standalone.mojo"),
     StandaloneCrate("malphas_physics", "physics", ("math", "physics"), "tests/test_physics_standalone.mojo"),

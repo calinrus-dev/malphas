@@ -1,5 +1,6 @@
 from std.sys import size_of
 from abi.host import ComponentSchema, HostTable, MALPHAS_ABI_VERSION, verify_abi_sizes
+from audio import verify_audio_layouts
 from ecs.world import verify_ecs_layouts
 from input import verify_input_layouts
 from physics import verify_physics_layouts
@@ -44,6 +45,7 @@ def _register_schemas(host: Pointer[HostTable, MutUntrackedOrigin]) -> Int32:
 def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C") -> Int32:
     verify_abi_sizes()
     verify_input_layouts()
+    verify_audio_layouts()
     verify_physics_layouts()
     verify_ecs_layouts()
     verify_rhi_layouts()

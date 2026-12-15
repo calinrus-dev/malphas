@@ -25,6 +25,7 @@ STANDALONE_PACKAGES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("vfs", "src", ()),
     ("input", "src", ()),
     ("ui", "deps/stolas/src", ()),
+    ("phx_audio", "deps/phoenix/src", ()),
     ("sirius", "src", ("math",)),
     ("ecs", "src", ("math",)),
     ("physics", "src", ("math",)),
@@ -37,6 +38,7 @@ from math import Vec3f, TILE_WIDTH, verify_xform_layouts
 from vfs import MpakReader, MpakSlice, VFS_OK, mpak_open, mpak_read_slice, verify_vfs_layouts
 from input import InputActionMap, verify_input_layouts
 from ui import UI_ATLAS_W, UI_ATLAS_H, verify_all_ui_layouts
+from phx_audio import AcousticEnvProbe, AudioArena, Fdtd2DSolver
 from sirius import LightGuideCell, make_spatial_guide_key, verify_sirius_layouts
 from ecs import EcsWorld, verify_ecs_layouts
 from physics import PhysicsWorld, verify_physics_layouts
@@ -53,8 +55,10 @@ def main() raises:
     var v = Vec3f(1.0, 2.0, 3.0)
     var imap = InputActionMap.empty()
     var pworld = PhysicsWorld.empty()
+    var probe = AcousticEnvProbe.default_room()
     _ = imap.axis(0)
     _ = pworld.body_count
+    _ = probe.rt60_mid
     comptime assert TILE_WIDTH == 8 and UI_ATLAS_W == 512 and UI_ATLAS_H == 512
     var key = make_spatial_guide_key(v, Vec3f(0.0, 1.0, 0.0), Float32(0.5), UInt32(0))
     if (key & 1) == 0:
@@ -77,7 +81,7 @@ def main() raises:
     if mpak_read_slice(rdr, "mesh/0.mmesh", sl) != VFS_OK or sl.size < 64:
         raise Error("missing mesh/0.mmesh in bundled showcase.mpak")
     external_call["free", NoneType](OpaquePointer[MutUntrackedOrigin](unsafe_from_address=buf))
-    print("PASS EXTERNAL PACKAGE CONSUMER | imported 7 .mojoc packages & verified bundled showcase.mpak")
+    print("PASS EXTERNAL PACKAGE CONSUMER | imported 8 .mojoc packages & verified bundled showcase.mpak")
 """
 
 
@@ -208,10 +212,12 @@ def build_release_bundle() -> tuple[Path, Path]:
     for spv in spv_files:
         shutil.copy2(spv, stage / "share" / "malphas" / "shaders" / spv.name)
 
-    for hdr in ("malphas_abi.h", "vk_alloc.h", "vk_graph.h", "vk_mesh.h", "vk_tex.h", "vk_rt.h", "vk_swarm.h", "vk_bootstrap.h"):
+    for hdr in ("malphas_abi.h", "pal_audio.h", "vk_alloc.h", "vk_graph.h", "vk_mesh.h", "vk_tex.h", "vk_rt.h", "vk_swarm.h", "vk_bootstrap.h"):
         shutil.copy2(ROOT / "pal" / hdr, stage / "include" / "malphas" / hdr)
     for stolas_hdr in ("stolas_abi.h", "stolas_vk_alloc.h"):
         shutil.copy2(ROOT / "deps" / "stolas" / "pal" / stolas_hdr, stage / "include" / "malphas" / stolas_hdr)
+    for phx_hdr in ("phx_audio_abi.h", "phx_vk_fdtd.h"):
+        shutil.copy2(ROOT / "deps" / "phoenix" / "pal" / phx_hdr, stage / "include" / "malphas" / phx_hdr)
 
     for pkg_name, _, _ in STANDALONE_PACKAGES:
         shutil.copy2(pkg_dir / f"{pkg_name}.mojoc", stage / "packages" / f"{pkg_name}.mojoc")

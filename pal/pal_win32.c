@@ -7,6 +7,7 @@
 #include <string.h>
 #include "malphas_abi.h"
 #include "pal_ai.h"
+#include "pal_audio.h"
 #include "vk_bootstrap.h"
 
 #ifndef WM_MOUSEHWHEEL
@@ -373,6 +374,7 @@ int main(int argc, char** argv) {
 
     io_table.read_file  = host_read_file;
     io_table.write_file = host_write_file;
+    MalphasAudioHost* audio_host = pal_audio_attach(&io_table);
     frame.io_table_ptr  = (uint64_t)(uintptr_t)&io_table;
     frame.dpi_scale     = 1.0f;
 
@@ -393,6 +395,7 @@ int main(int argc, char** argv) {
                host.abi_version, vk_rc,
                vk_rc == 0 ? vk_rt.device_name : "none",
                vk_caps.hw_ray_query, vk_caps.subgroup_size, vk_rt.has_win32_surface);
+        pal_audio_detach(audio_host);
         malphas_vk_unload(&vk_rt);
         return 0;
     }
@@ -410,6 +413,7 @@ int main(int argc, char** argv) {
         CW_USEDEFAULT, CW_USEDEFAULT, 1440, 900, NULL, NULL, wc.hInstance, NULL
     );
     if (!hwnd) {
+        pal_audio_detach(audio_host);
         malphas_vk_unload(&vk_rt);
         return 1;
     }
@@ -543,6 +547,7 @@ int main(int argc, char** argv) {
     if (core.shutdown_fn) core.shutdown_fn(&host);
     if (vk_renderer) malphas_vk_renderer_destroy(vk_renderer);
     if (ai_rt) pal_ai_destroy(ai_rt);
+    pal_audio_detach(audio_host);
     if (core.module) FreeLibrary(core.module);
     malphas_vk_unload(&vk_rt);
     return 0;

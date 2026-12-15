@@ -1,3 +1,6 @@
 [submodule "deps/stolas"]
 	path = deps/stolas
 	url = https://github.com/calinrus-dev/stolas.git
+[submodule "deps/phoenix"]
+	path = deps/phoenix
+	url = https://github.com/calinrus-dev/phoenix.git

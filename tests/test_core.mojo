@@ -151,6 +151,8 @@ from vfs.vfs import VFS_OK, verify_vfs_layouts
 from std.sys import size_of
 from editor.ai_bridge import ai_execute_tool_json
 from editor.commands import (
+    CMD_AUDIO_BAKE_FDTD,
+    CMD_AUDIO_IMPACT,
     CMD_CHECKPOINT_RESTORE,
     CMD_CHECKPOINT_SAVE,
     CMD_DELETE,
@@ -667,7 +669,7 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     assert_almost_equal(state.ecs.cam_yaw, Float32(1.25), atol=1e-5)
     assert_almost_equal(state.ecs.cam_target_x, Float32(3.5), atol=1e-5)
     assert_equal(frame.sirius_guiding_enabled, UInt32(0))
-    _ = io_tbl.reserved0
+    _ = io_tbl.audio_table_ptr
     _ = path_str.as_bytes()[0]
 
     # 5. DFS Pre-Order Scene Tree across multi-branch hierarchy (root -> A -> {A1, A2}, root -> B -> {B1})
@@ -1396,7 +1398,19 @@ def test_workbench_gizmos_assets_and_profiler() raises:
     var n_ab = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
     assert_true(n_ab > n_prof + 30)
 
+    # Verify bilingual CMD_AUDIO_IMPACT and CMD_AUDIO_BAKE_FDTD commands (Phoenix spatial audio + FDTD)
+    var acmd = EditorCommand.make(CMD_AUDIO_IMPACT, CMD_SRC_AGENT)
+    acmd.arg0 = 0; acmd.f0 = 1.5; acmd.f1 = 0.5; acmd.f2 = -1.0; acmd.f3 = 0.85; acmd.f4 = 1.0
+    assert_true(editor_dispatch_command(state, frame, acmd, _test_alloc_pages, _test_free_pages).ok)
+    assert_true(state.audio.modal_rem_frames[0] > 0)
+    var fcmd = EditorCommand.make(CMD_AUDIO_BAKE_FDTD, CMD_SRC_AGENT)
+    fcmd.arg0 = 128
+    var fres = editor_dispatch_command(state, frame, fcmd, _test_alloc_pages, _test_free_pages)
+    assert_true(fres.ok and fres.val_u32 == UInt32(128))
+    assert_equal(state.audio.fdtd_ir_len, UInt32(128))
+
     # Verify steady-state 0.0% CPU idle gate still engages cleanly with Profiler + Asset Browser open!
+    state.audio.modal_rem_frames[0] = 0
     frame.frame_index = 9; frame.dirty_packet_count = 0
     _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
     assert_equal(frame.request_idle_wait, UInt32(1))

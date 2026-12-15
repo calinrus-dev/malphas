@@ -1,4 +1,5 @@
 from abi.host import AllocPagesFn, FrameState, FreePagesFn, HostIoTable
+from audio import AUDIO_MAT_STONE, audio_trigger_modal_impact
 from ecs.archetype import INVALID_ENTITY, make_entity_id
 from ecs.query import sincos_tile
 from ecs.registry import MAX_COMPONENTS
@@ -108,7 +109,7 @@ def _pie_populate_physics(mut state: EditorWorldState, alloc_fn: AllocPagesFn, f
 
 
 def pie_step_physics(mut state: EditorWorldState, dt_sec: Float32):
-    """Steps Play-in-Editor SoA physics and syncs ONLY awake dynamic bodies back to ECS."""
+    """Steps Play-in-Editor SoA physics, triggers modal impact audio on contacts, and syncs awake bodies."""
     if state.mode != EDITOR_MODE_PLAY or state.pie_physics_enabled == 0 or state.physics.storage_ptr == 0:
         return
     physics_step(state.physics, dt_sec)
@@ -117,15 +118,22 @@ def pie_step_physics(mut state: EditorWorldState, dt_sec: Float32):
     var wpx = state.physics.f32_col(state.physics.off_px)
     var wpy = state.physics.f32_col(state.physics.off_py)
     var wpz = state.physics.f32_col(state.physics.off_pz)
+    var impact_triggered = False
     for idx in range(state.physics.high_water):
         var flg = wfl[unsafe_offset=idx]
         if (flg & (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC | BODY_FLAG_DIRTY_OUT)) != (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC | BODY_FLAG_DIRTY_OUT):
             continue
         if (flg & BODY_FLAG_SLEEPING) != 0:
             continue
+        var px = wpx[unsafe_offset=idx]
+        var py = wpy[unsafe_offset=idx]
+        var pz = wpz[unsafe_offset=idx]
+        if not impact_triggered and state.physics.stats.contact_count > 0 and py <= Float32(0.65):
+            _ = audio_trigger_modal_impact(state.audio, Int32(idx % 4), Vec3f(px, py, pz), Float32(0.72), Float32(1.0))
+            impact_triggered = True
         var eid = went[unsafe_offset=idx]
         if eid != 0 and ecs_is_alive(state.ecs, eid):
-            ecs_set_local_pos(state.ecs, eid, wpx[unsafe_offset=idx], wpy[unsafe_offset=idx], wpz[unsafe_offset=idx])
+            ecs_set_local_pos(state.ecs, eid, px, py, pz)
         wfl[unsafe_offset=idx] = flg & ~BODY_FLAG_DIRTY_OUT
 
 

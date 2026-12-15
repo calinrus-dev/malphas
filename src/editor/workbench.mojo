@@ -21,7 +21,9 @@ from abi.host import (
     MOD_CTRL,
     MOD_SHIFT,
 )
+from audio import audio_tick_host, audio_world_destroy, audio_world_init
 from ecs.archetype import INVALID_ENTITY, HierarchyNode, entity_index
+from math.vec import Vec3f
 from ecs.slab import COMP_VELOCITY
 from ecs.world import (
     ECS_WORLD_SCHEMA_HASH,
@@ -184,12 +186,14 @@ def editor_world_init(
     state.atlas_uploaded = 0
 
     _ = undo_capture_baseline(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn)
+    _ = audio_world_init(state.audio, alloc_fn, free_fn)
     editor_set_status(state, "Ready")
     return 0
 
 
 def editor_world_destroy(mut state: EditorWorldState, free_fn: FreePagesFn):
     """Releases all PAL memory owned by EditorWorldState (0 leaks)."""
+    audio_world_destroy(state.audio, free_fn)
     pie_destroy(state, free_fn)
     checkpoint_bank_destroy(state.checkpoints, free_fn)
     undo_destroy(state.undo, free_fn)
@@ -664,9 +668,20 @@ def step_workbench_world(
             state.pending_pick_click = 0
         state.layout_dirty = 1
 
-    # 4. Step PIE SoA physics + ECS simulation + sync dirty UploadRing packets & camera to GPU
+    # 4. Step PIE SoA physics + spatial audio + ECS simulation + sync dirty UploadRing packets & camera
     if state.mode == EDITOR_MODE_PLAY:
         pie_step_physics(state, frame.dt_seconds)
+    var audio_active = (
+        state.mode == EDITOR_MODE_PLAY
+        or state.audio.active_voice_count > 0
+        or state.audio.modal_rem_frames[0] > 0
+        or state.audio.modal_rem_frames[1] > 0
+        or state.audio.modal_rem_frames[2] > 0
+        or state.audio.modal_rem_frames[3] > 0
+    )
+    if audio_active:
+        var lpos = Vec3f(state.ecs.cam_target_x, state.ecs.cam_target_y, state.ecs.cam_target_z)
+        _ = audio_tick_host(state.audio, frame, lpos, state.ecs.cam_yaw, state.ecs.cam_pitch, 4)
     frame.vp_x = UInt32(max(Int(vp.x), 0))
     frame.vp_y = UInt32(max(Int(vp.y), 0))
     frame.vp_w = UInt32(max(Int(vp.w), 1))

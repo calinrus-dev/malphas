@@ -25,6 +25,7 @@
 
 #include "malphas_abi.h"
 #include "pal_ai.h"
+#include "pal_audio.h"
 #include "pal_jobs.h"
 #include "vk_bootstrap.h"
 
@@ -396,11 +397,10 @@ int main(int argc, char** argv) {
     MalphasHostIoTable io_table;
     MalphasVkRuntime   vk_rt;
 
-    memset(&frame, 0, sizeof(frame));
-    memset(&host, 0, sizeof(host));
-    memset(&io_table, 0, sizeof(io_table));
+    memset(&frame, 0, sizeof(frame)); memset(&host, 0, sizeof(host)); memset(&io_table, 0, sizeof(io_table));
     io_table.read_file  = host_read_file;
     io_table.write_file = host_write_file;
+    MalphasAudioHost* audio_host = pal_audio_attach(&io_table);
     frame.io_table_ptr  = (uint64_t)(uintptr_t)&io_table;
     frame.dpi_scale     = 1.0f;
 
@@ -424,6 +424,7 @@ int main(int argc, char** argv) {
                (unsigned long long)(vk_caps.vram_bytes / (1024ULL * 1024ULL)),
                vk_caps.transfer_caps, vk_caps.max_gpu_instances,
                vk_rt.has_wayland_surface, vk_rt.has_xcb_surface);
+        pal_audio_detach(audio_host);
         malphas_vk_unload(&vk_rt);
         return 0;
     }
@@ -431,14 +432,13 @@ int main(int argc, char** argv) {
     CoreModule core;
     if (core_load_staged(core_lib, 0u, &core) != 0) {
         fprintf(stderr, "error: failed to load freestanding core '%s'\n", core_lib);
-        malphas_vk_unload(&vk_rt);
+        pal_audio_detach(audio_host); malphas_vk_unload(&vk_rt);
         return 1;
     }
 
     if (core.init_fn(&host) != 0) {
         fprintf(stderr, "error: malphas_init failed\n");
-        core_unload(&core);
-        malphas_vk_unload(&vk_rt);
+        core_unload(&core); pal_audio_detach(audio_host); malphas_vk_unload(&vk_rt);
         return 2;
     }
 
@@ -785,6 +785,7 @@ int main(int argc, char** argv) {
 
     core.shutdown_fn(&host);
     core_unload(&core);
+    pal_audio_detach(audio_host);
     malphas_job_pool_shutdown();
     malphas_vk_unload(&vk_rt);
     return 0;
