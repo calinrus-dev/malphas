@@ -565,7 +565,7 @@ void malphas_vk_hiz_record_cull(
     pc.bda_draw_counts   = r->buf_draw_counts[fi].bda;
     pc.bda_vis_flags     = r->buf_vis_flags.bda;
     pc.instance_count    = draw_instances;
-    pc.max_draws         = MAX_SCENE_INSTANCES;
+    pc.max_draws         = r->instance_capacity > 0u ? r->instance_capacity : MAX_SCENE_INSTANCES;
     pc.hiz_tex_slot      = r->hiz_tex_slot;
     pc.hiz_width         = r->hiz_w;
     pc.hiz_height        = r->hiz_h;

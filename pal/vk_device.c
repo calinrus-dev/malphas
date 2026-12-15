@@ -670,15 +670,17 @@ int32_t malphas_vk_alloc_renderer_buffers(MalphasVkRenderer* r, MalphasVkCaps* c
         }
     }
 
+    r->instance_capacity = MAX_SCENE_INSTANCES;
     if (caps) {
         caps->bda_ui_primitives = r->buf_ui[0].bda;
         caps->bda_light_guides  = r->buf_guides.bda;
-        caps->max_gpu_instances = MAX_SCENE_INSTANCES;
+        caps->max_gpu_instances = r->instance_capacity;
     }
     return 0;
 }
 
 void malphas_vk_destroy_renderer_buffers(MalphasVkRenderer* r) {
+    malphas_vk_swarm_destroy(r);
     malphas_vk_mesh_pool_destroy(r);
     malphas_vk_destroy_bda_buffer(r, &r->buf_mesh_assets);
     malphas_vk_destroy_bda_buffer(r, &r->buf_inst_xform);

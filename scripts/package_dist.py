@@ -190,12 +190,12 @@ def build_release_bundle() -> tuple[Path, Path]:
     shutil.copy2(required_files["showcase_pak"], stage / "share" / "malphas" / "assets" / "showcase.mpak")
 
     spv_files = sorted(required_files["shaders_dir"].glob("*.spv"))
-    if len(spv_files) < 12:
-        raise RuntimeError(f"Expected >= 12 compiled SPIR-V shaders, found {len(spv_files)}")
+    if len(spv_files) < 14:
+        raise RuntimeError(f"Expected >= 14 compiled SPIR-V shaders, found {len(spv_files)}")
     for spv in spv_files:
         shutil.copy2(spv, stage / "share" / "malphas" / "shaders" / spv.name)
 
-    for hdr in ("malphas_abi.h", "vk_alloc.h", "vk_graph.h", "vk_mesh.h", "vk_bootstrap.h"):
+    for hdr in ("malphas_abi.h", "vk_alloc.h", "vk_graph.h", "vk_mesh.h", "vk_tex.h", "vk_swarm.h", "vk_bootstrap.h"):
         shutil.copy2(ROOT / "pal" / hdr, stage / "include" / "malphas" / hdr)
 
     for pkg_name, _ in STANDALONE_PACKAGES:

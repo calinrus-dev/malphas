@@ -354,11 +354,12 @@ static uint8_t* read_file_bounded(const char* path, size_t* out_size) {
 }
 
 static int32_t upload_mesh_pool(
-    MalphasVkRenderer*   r,
-    const TempMesh*      meshes,
-    uint32_t             mesh_count,
-    const GpuMaterial32* mats,
-    uint32_t             mat_count
+    MalphasVkRenderer*     r,
+    const TempMesh*        meshes,
+    uint32_t               mesh_count,
+    const GpuMaterial32*   mats,
+    uint32_t               mat_count,
+    const MalphasMpakView* mpak
 ) {
     if (!r || !meshes || mesh_count == 0u || mesh_count > MAX_MESH_ASSETS) return -1;
 
@@ -391,7 +392,7 @@ static int32_t upload_mesh_pool(
     const VkDeviceSize a_bytes = (VkDeviceSize)total_verts * sizeof(GpuVertexAttr32);
     const VkDeviceSize i_bytes = (VkDeviceSize)total_indices * sizeof(uint32_t);
     const VkDeviceSize b_bytes = (VkDeviceSize)MAX_MESH_ASSETS * sizeof(GpuMeshBounds32);
-    const VkDeviceSize m_bytes = (VkDeviceSize)MALPHAS_MAX_GPU_MATERIALS * sizeof(GpuMaterial32);
+    const VkDeviceSize m_bytes = (VkDeviceSize)MALPHAS_MAX_GPU_MATERIALS * (sizeof(GpuMaterial32) + sizeof(GpuMaterialTexInfo16));
 
     if (malphas_vk_create_bda_buffer_ex(r, v_bytes, ssbo, host_rebar, host_vis, 1u, &n_verts) != 0 ||
         malphas_vk_create_bda_buffer_ex(r, a_bytes, ssbo, host_rebar, host_vis, 1u, &n_attrs) != 0 ||
@@ -439,6 +440,9 @@ static int32_t upload_mesh_pool(
     }
     malphas_vk_mesh_pool_destroy(r);
 
+    GpuMaterialTexInfo16* dst_tex = (GpuMaterialTexInfo16*)((uint8_t*)n_mats.mapped + (size_t)MALPHAS_MAX_GPU_MATERIALS * sizeof(GpuMaterial32));
+    (void)malphas_vk_tex_load_from_mpak(r, mpak, final_mats, dst_tex);
+
     r->buf_verts       = n_verts;
     r->buf_attrs       = n_attrs;
     r->buf_indices     = n_indices;
@@ -463,6 +467,7 @@ static int32_t upload_mesh_pool(
 
 void malphas_vk_mesh_pool_destroy(MalphasVkRenderer* r) {
     if (!r) return;
+    malphas_vk_tex_destroy_all(r);
     malphas_vk_destroy_bda_buffer(r, &r->buf_verts);
     malphas_vk_destroy_bda_buffer(r, &r->buf_attrs);
     malphas_vk_destroy_bda_buffer(r, &r->buf_indices);
@@ -542,7 +547,7 @@ static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
         count++;
     }
 
-    int32_t rc = (count > 0u) ? upload_mesh_pool(r, loaded, count, mats, mat_count) : -4;
+    int32_t rc = (count > 0u) ? upload_mesh_pool(r, loaded, count, mats, mat_count, &mpak) : -4;
     free_temp_meshes(loaded, count);
     free(raw);
     if (rc == 0) {
@@ -572,7 +577,7 @@ int32_t malphas_vk_mesh_pool_init(MalphasVkRenderer* r, const char* pak_path) {
     if (rc == 0) rc = build_proc_torus(&proc[2], 24u, 12u);
     if (rc == 0) rc = build_proc_cube(&proc[3]);
     if (rc == 0) {
-        rc = upload_mesh_pool(r, proc, 4u, NULL, 0u);
+        rc = upload_mesh_pool(r, proc, 4u, NULL, 0u, NULL);
     }
     free_temp_meshes(proc, 4u);
     return rc;

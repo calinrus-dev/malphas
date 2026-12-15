@@ -1,6 +1,7 @@
 #include "vk_alloc.h"
 #include "vk_graph.h"
 #include "vk_mesh.h"
+#include "vk_tex.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -352,7 +353,52 @@ int main(void) {
         pak[off_toc + 24u] ^= 1u;
         CHECK(malphas_mpak_open_mem(pak, tot_sz, &pv) != 0, "corrupt toc rejected");
         free(pak);
-        printf("PASS VK_MESH C11 | mpak+mmesh+mmat parser & corruption gates OK\n");
+
+        /* MTEX0001 mipmapped texture parser + corruption rejection gate */
+        {
+            const size_t mip_bytes = 4u * 4u * 4u + 2u * 2u * 4u + 1u * 1u * 4u; /* 84 B */
+            uint8_t tex_blob[sizeof(MtexHeaderC) + 84u];
+            memset(tex_blob, 0x7Fu, sizeof(tex_blob));
+            MtexHeaderC th;
+            memset(&th, 0, sizeof(th));
+            th.magic     = MALPHAS_MTEX_MAGIC_U64;
+            th.version   = MALPHAS_ASSET_VERSION_U32;
+            th.width     = 4u;
+            th.height    = 4u;
+            th.mip_count = 3u;
+            th.format    = MALPHAS_MTEX_FMT_RGBA8_SRGB;
+            th.data_size = (uint64_t)mip_bytes;
+            memcpy(tex_blob, &th, sizeof(th));
+
+            MalphasMtexView tv;
+            CHECK(malphas_mtex_parse(tex_blob, sizeof(tex_blob), &tv) == 0, "valid mtex srgb parse");
+            CHECK(tv.mip_offsets[0] == 0ULL && tv.mip_offsets[1] == 64ULL && tv.mip_offsets[2] == 80ULL, "mtex mip offsets");
+            CHECK(tv.mip_widths[2] == 1u && tv.mip_heights[2] == 1u, "mtex mip2 dims");
+            CHECK(tv.mip_data == tex_blob + sizeof(MtexHeaderC), "mtex mip_data ptr");
+
+            /* Truncated payload must fail */
+            CHECK(malphas_mtex_parse(tex_blob, sizeof(tex_blob) - 1u, &tv) != 0, "reject truncated mtex");
+
+            /* Bad format must fail */
+            th.format = 99u;
+            memcpy(tex_blob, &th, sizeof(th));
+            CHECK(malphas_mtex_parse(tex_blob, sizeof(tex_blob), &tv) != 0, "reject bad mtex fmt");
+
+            /* Valid UNORM must pass */
+            th.format = MALPHAS_MTEX_FMT_RGBA8_UNORM;
+            memcpy(tex_blob, &th, sizeof(th));
+            CHECK(malphas_mtex_parse(tex_blob, sizeof(tex_blob), &tv) == 0, "valid mtex unorm parse");
+
+            /* Zero/oversized dimensions or corrupt magic must fail */
+            th.width = 0u;
+            memcpy(tex_blob, &th, sizeof(th));
+            CHECK(malphas_mtex_parse(tex_blob, sizeof(tex_blob), &tv) != 0, "reject zero width mtex");
+            th.width = 4u;
+            th.magic ^= 1ULL;
+            memcpy(tex_blob, &th, sizeof(th));
+            CHECK(malphas_mtex_parse(tex_blob, sizeof(tex_blob), &tv) != 0, "reject bad mtex magic");
+        }
+        printf("PASS VK_MESH C11 | mpak+mmesh+mmat+mtex parser & corruption gates OK\n");
     }
     return 0;
 }

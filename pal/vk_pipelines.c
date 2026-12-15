@@ -527,6 +527,7 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
 
             cpci.stage.module = cull2_cs;
             if (pipe_ok == 0 && r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &r->cull_hiz_p2_pipe) != VK_SUCCESS) pipe_ok = -28;
+            if (pipe_ok == 0 && malphas_vk_swarm_create_pipelines(r, shader_dir) != 0) pipe_ok = -29;
         }
     }
 
@@ -547,6 +548,7 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
 
 void malphas_vk_destroy_pipelines(MalphasVkRenderer* r) {
     if (!r || !r->device) return;
+    malphas_vk_swarm_destroy_pipelines(r);
     if (r->vis_pipe)               r->destroy_pipe(r->device, r->vis_pipe, NULL);
     if (r->resolve_pipe)           r->destroy_pipe(r->device, r->resolve_pipe, NULL);
     if (r->ui_pipe)                r->destroy_pipe(r->device, r->ui_pipe, NULL);

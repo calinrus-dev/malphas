@@ -9,6 +9,8 @@
 #include "vk_bootstrap.h"
 #include "vk_graph.h"
 #include "vk_mesh.h"
+#include "vk_swarm.h"
+#include "vk_tex.h"
 #include "vk_types.h"
 
 typedef struct VkPushConstantRange { VkFlags stageFlags; uint32_t offset; uint32_t size; } VkPushConstantRange;
@@ -565,6 +567,7 @@ typedef struct MalphasVkRenderer {
     VkPipelineLayout  scatter_layout;
     VkPipelineLayout  hiz_build_layout;
     VkPipelineLayout  cull_hiz_layout;
+    VkPipelineLayout  swarm_layout;
     VkPipeline        vis_pipe;
     VkPipeline        resolve_pipe;
     VkPipeline        ui_pipe;
@@ -575,6 +578,8 @@ typedef struct MalphasVkRenderer {
     VkPipeline        hiz_build_pipe;
     VkPipeline        cull_hiz_p1_pipe;
     VkPipeline        cull_hiz_p2_pipe;
+    VkPipeline        swarm_init_pipe;
+    VkPipeline        swarm_step_pipe;
 
     BdaBuffer         buf_verts;
     BdaBuffer         buf_attrs;
@@ -584,6 +589,19 @@ typedef struct MalphasVkRenderer {
     BdaBuffer         buf_mesh_assets;
     uint32_t          mesh_count;
     uint32_t          material_count;
+    uint32_t          instance_capacity;
+    uint32_t          swarm_count;
+    uint32_t          swarm_base_slot;
+    uint32_t          swarm_mode;
+    uint32_t          swarm_needs_init;
+    BdaBuffer         buf_swarm_pos;
+    BdaBuffer         buf_swarm_vel;
+    BdaBuffer         buf_swarm_meta;
+    VkImage           pbr_tex_images[MALPHAS_MAX_PBR_TEXTURES];
+    MalphasVramAlloc  pbr_tex_allocs[MALPHAS_MAX_PBR_TEXTURES];
+    VkImageView       pbr_tex_views[MALPHAS_MAX_PBR_TEXTURES];
+    uint32_t          pbr_tex_slots[MALPHAS_MAX_PBR_TEXTURES];
+    uint32_t          pbr_tex_count;
     BdaBuffer         buf_inst_xform;
     BdaBuffer         buf_inst_meta;
     BdaBuffer         buf_dirty_aabbs;

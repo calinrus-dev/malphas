@@ -7,6 +7,14 @@ A data-oriented game engine written in **Mojo 1.2.0**, built around a freestandi
 > [!IMPORTANT]
 > **Honest Project Status:** Malphas is an actively engineered systems engine under rapid development. The **live Vulkan 1.3 visual renderer and Workbench currently run on Linux (native Wayland + XCB fallback)**. Windows x64 and Android arm64 have CI-verified freestanding Mojo cores (`malphas_core.dll` and `malphas_core_android.o`) and C11 host/input/I/O PAL harnesses (`pal_win32.c`, `pal_android.c`), **not** native Win32/Android Vulkan swapchains yet. See [Platform & Capability Matrix](#platform--capability-matrix) and [`docs/ROADMAP.md`](docs/ROADMAP.md) for exact verified vs. planned scope.
 
+<p align="center">
+  <img src="docs/assets/workbench_pbr_sirius.png" alt="Malphas 3-Panel SDF Workbench rendering the Bindless Mipmapped PBR + Sirius GI Gallery on RTX 3070 Ti" width="49%" />
+  <img src="docs/assets/gpu_swarm_100k.png" alt="100,000 Opt-In GPU_SWARM Entities + 2-Phase Hi-Z Indirect Culling + Bindless PBR + Sirius GI at 4K on RTX 3070 Ti" width="49%" />
+</p>
+<p align="center">
+  <sub><em>Live 4K Wayland captures on RTX 3070 Ti: (left) 3-panel SDF Workbench with bindless mipmapped PBR & multi-bounce Sirius GI (6.43 ms @ 4K); (right) 100,000 opt-in <code>GPU_SWARM</code> entities simulated in 78.8 us & Hi-Z culled in 308.2 us via &lt;= 2 CPU indirect draws (12.38 ms @ 4K). See <a href="bench/GPU_RESULTS.md">bench/GPU_RESULTS.md</a>.</em></sub>
+</p>
+
 ---
 
 ## Platform & Capability Matrix
@@ -16,9 +24,9 @@ Every row marked **Verified** is compiled and tested automatically by [`.github/
 | Area | Status | What Actually Works Today | Honest Limitations / Next |
 | :--- | :--- | :--- | :--- |
 | **5 Standalone Mojo Libraries** (`math`, `vfs`, `ui`, `sirius`, `ecs`) | **Verified** | Isolated compilation (`pixi run test-standalone`), `--Werror` `.mojoc` precompilation (`pixi run build-packages`), out-of-tree external consumer import, source tarball (`malphas-libs-src-*.tar.gz`). | `.mojoc` binaries are pinned to the exact Mojo compiler version; use the source tarball across compiler upgrades. |
-| **Planar ECS (`malphas_ecs`)** | **Verified** | Compile-time `PlanarSchema[T]` reflection, `STORAGE_TABLE_PLANAR_SOA`, `Cold[T]` sibling chunks, `AccessSpec` auto-DAG, `(IsA, Prefab)`, sparse sets, M:N relations, `SpatialGrid`, `AnimRigPool`, exact-handle binary snapshots. Leads Flecs v4.2.0 on **19/22** and Bevy 0.20.1 on **22/22** shared benchmarks ([`bench/RESULTS.md`](bench/RESULTS.md)). | Flecs still leads on 3/22 benchmarks: `02_batch_insert_10k` (AoS→SoA transpose + `out_eids` copy vs AoS `memcpy`), `03_simple_iter_10k` (`2.44` vs `2.26 us`), and `15_scale_iter_100k` (`63.24` vs `57.62 us`); opt-in `GPU_SWARM` Vulkan compute pools are next. |
-| **Offline glTF 2.0 / GLB Baker** (`scripts/malphas_baker.py`) | **Verified** | Stdlib-only `.glb`/`.gltf` parser -> smooth normals/tangents, `64v/124t` spatial meshlets, PBR metallic-roughness + emissive `.mmat`, 64B-aligned `.mmesh`, canonical `MPAK0001` `.mpak` readable by both C11 (`pal/vk_mesh.c`) and Mojo (`src/vfs/archive.mojo`). | No KTX2/BC7 texture compression or skinned-mesh/animation baking yet; materials are scalar PBR factors + emissive. |
-| **Vulkan 1.3 Renderer & Sirius GI** (Linux Wayland/XCB) | **Verified** | C11 TLSF VRAM sub-allocator (`0` leaks over 50 churn cycles), declarative 10-pass Render Graph (`synchronization2` + transient aliasing + GPU timestamps), 2-phase Hi-Z indirect culling (`<= 2` CPU draw calls), multi-mesh BDA pool (`--pak`), barycentric GGX PBR resolve, soft ray-OBB/sphere shadows, real surface multi-bounce Sirius GI (trilinear spatial + bilinear normal lookup, `DirtyWorldAabb[]` soft invalidation, `0.0003%` stratified furnace bias). | Secondary bounce rays currently trace analytical per-instance OBB/sphere proxies rather than hardware `VK_KHR_ray_query` TLAS/BLAS or `128^3` SDF clipmaps; no ReSTIR denoiser or bindless KTX2 textures yet. |
+| **Planar ECS (`malphas_ecs`) + Opt-In `GPU_SWARM`** | **Verified** | Compile-time `PlanarSchema[T]` reflection, `STORAGE_TABLE_PLANAR_SOA`, `Cold[T]` sibling chunks, `AccessSpec` auto-DAG, `(IsA, Prefab)`, sparse sets, M:N relations, `SpatialGrid`, `AnimRigPool`, exact-handle binary snapshots. Leads Flecs v4.2.0 on **19/22** and Bevy 0.20.1 on **22/22** CPU benchmarks ([`bench/RESULTS.md`](bench/RESULTS.md)). Opt-in Vulkan 1.3 compute `GPU_SWARM` (`--swarm N`) simulates **1,000,000 entities in `586.8 us`** (`1.70B` entity-steps/s, `45.78 MiB` SoA state VRAM, Bit-31 picking, strictly `0 B` & `0` dispatches when unused; [`bench/GPU_RESULTS.md`](bench/GPU_RESULTS.md)). | Flecs still leads on 3/22 CPU benchmarks (`02_batch_insert_10k`, `03_simple_iter_10k`, `15_scale_iter_100k`). `GPU_SWARM` currently runs deterministic kinematic/orbital simulation without CPU-GPU `GpuToCpuEventRing` gameplay handoff yet. |
+| **Offline glTF 2.0 / GLB & PBR Texture Baker** (`scripts/malphas_baker.py`) | **Verified** | Stdlib-only `.glb`/`.gltf` parser -> smooth normals/tangents, `64v/124t` spatial meshlets, PBR metallic-roughness + emissive `.mmat`, 64B-aligned `.mmesh`, and full mipmapped RGBA8_SRGB/UNORM PBR `.mtex` (`MTEX0001`, 20 textures in `showcase.mpak`) inside canonical `MPAK0001` `.mpak` readable by C11 (`pal/vk_mesh.c`, `pal/vk_tex.c`) and Mojo (`src/vfs/archive.mojo`). | `.mtex` currently stores uncompressed mipmapped RGBA8 (no BC7/ASTC KTX2 block compression or skinned-mesh/animation baking yet). |
+| **Vulkan 1.3 Renderer & Sirius GI** (Linux Wayland/XCB) | **Verified** | C11 TLSF VRAM sub-allocator (`0` leaks over 50 churn cycles), declarative 10–11 pass Render Graph (`synchronization2` + transient aliasing + per-pass GPU timestamps), 2-phase Hi-Z indirect culling (`<= 2` CPU draws, `308.2 us` at `100k` instances), multi-mesh BDA pool (`--pak`), global `UPDATE_AFTER_BIND` bindless mipmapped PBR textures (`SampleGrad` with analytic barycentric UV derivatives), barycentric GGX PBR + soft shadows, real surface multi-bounce Sirius GI (`N_geom` trilinear spatial + adaptive curved-surface bilinear normal lookup, `0.0003%` stratified furnace bias). | Secondary bounce rays currently trace analytical per-instance OBB/sphere proxies for the active CPU studio set rather than hardware `VK_KHR_ray_query` TLAS/BLAS or `128^3` SDF clipmaps; no ReSTIR denoiser yet. |
 | **Malphas Workbench & Bilingual Agent Bus** (`src/editor/`) | **Verified** | Dark/light fluent themes, `512x512` embedded SDF font/icon atlas, dockable scene tree/viewport/inspector/AI panel (`F11` maximize), 3D gizmos, single 64B `EditorCommand` chokepoint, 8-slot RAM checkpoints (`auto:pre-agent`), `spatial_view` + on-demand viewport capture, `pixi run ctl`, `0` editor symbols in `host-player` and `win64-player`. | Gizmos cover translation (rotate/scale rings planned); no visual Asset Browser panel yet. |
 | **Linux x86_64 Runtime & Release Bundle** | **Verified** | Native Wayland + XCB fallback, 16-thread lock-free `JobPool`, `0.0%` CPU idle wait, relocatable FHS `.tar.gz` bundle + `pkg-config` C ABI SDK + `SHA256SUMS` (`pixi run dist`). | Requires Vulkan 1.3 driver for live window rendering (`--headless-check` works without a GPU). |
 | **Windows x64 (`win64`)** | **Partial (Core + Headless PAL)** | Cross-compiles freestanding zero-CRT `malphas_core.dll` (`44 KiB` player / `825 KiB` editor) from Linux via `pixi run build-win64`; native MSVC `/W4 /WX` CI compiles `pal_win32.c` + TLSF + Render Graph + MPAK/MMESH parsers and runs `--headless-check`. | Native `VK_KHR_win32_surface` swapchain presentation is **not wired yet** (`vk_renderer.c` is Linux-gated). |
@@ -92,8 +100,9 @@ pixi run ctl status
 pixi run ctl spatial
 pixi run ctl screenshot --out viewport.png
 
-# 6. Run the comparative ECS benchmark suite against Flecs v4.2.0 and Bevy 0.20.1
+# 6. Run the comparative CPU ECS benchmark suite (Flecs v4.2.0 & Bevy 0.20.1) and live GPU benchmarks (#25 & #27)
 python3 bench/run_all.py --full
+pixi run bench-gpu
 ```
 
 ---
@@ -105,7 +114,7 @@ All commands below are verified in CI (`pixi run dist`):
 - **Linux Host (`x86_64`)**: `pixi run build-editor`, `pixi run build-player`, `pixi run build-pal` → `libmalphas_core.so` (`0` editor symbols in player) + `pal_posix`.
 - **Windows x64 Freestanding Core**: `pixi run build-win64` / `pixi run build-win64-player` → zero-CRT `malphas_core.dll` (`44 KiB` player, `825 KiB` editor, 4 C ABI exports, `/NOENTRY`) cross-linked from Linux without a Windows SDK.
 - **Android arm64 (API 31+) Core**: `pixi run build-android` → freestanding `malphas_core_android.o` (`36 KiB` AArch64 PIC object verified by `llvm-nm -u`).
-- **Relocatable Bundle (`pixi run dist`)**: Assembles `dist/malphas-engine-0.1.0-linux-x86_64.tar.gz` (`~2.3 MiB`) containing relocatable launchers (`bin/malphas-editor`, `bin/malphas-player`, `bin/malphas-baker`, `bin/malphas-ctl`), shared cores, 12 SPIR-V shaders, baked `showcase.mpak`, all 5 `.mojoc` packages, C11 ABI SDK headers + `lib/pkgconfig/malphas-abi.pc`, cross-compiled cores, `manifest.json`, and `SHA256SUMS` — automatically extracted and smoke-tested out-of-tree in `/tmp`.
+- **Relocatable Bundle (`pixi run dist`)**: Assembles `dist/malphas-engine-0.1.0-linux-x86_64.tar.gz` containing relocatable launchers (`bin/malphas-editor`, `bin/malphas-player`, `bin/malphas-baker`, `bin/malphas-ctl`), shared cores, 14 SPIR-V shaders, baked textured `showcase.mpak`, all 5 `.mojoc` packages, C11 ABI SDK headers + `lib/pkgconfig/malphas-abi.pc`, cross-compiled cores, `manifest.json`, and `SHA256SUMS` — automatically extracted and smoke-tested out-of-tree in `/tmp`.
 
 ---
 
@@ -113,11 +122,11 @@ All commands below are verified in CI (`pixi run dist`):
 
 | Path | Contents |
 | :--- | :--- |
-| [`pal/`](pal/) | C11 platform boundary: Wayland/XCB/Win32/Android hosts, 16-thread `JobPool`, TLSF VRAM allocator (`vk_alloc.c`), render graph (`vk_graph.c`), MPAK/MMESH/MMAT loader (`vk_mesh.c`), Vulkan 1.3 dynamic renderer (`vk_renderer.c`), and hardened AI/IPC bridge (`pal_ai.c`, `pal_ai_tools.c`). |
+| [`pal/`](pal/) | C11 platform boundary: Wayland/XCB/Win32/Android hosts, 16-thread `JobPool`, TLSF VRAM allocator (`vk_alloc.c`), render graph (`vk_graph.c`), MPAK/MMESH/MMAT/MTEX loaders (`vk_mesh.c`, `vk_tex.c`), opt-in `GPU_SWARM` manager (`vk_swarm.c`), Vulkan 1.3 dynamic renderer (`vk_renderer.c`), and hardened AI/IPC bridge (`pal_ai.c`, `pal_ai_tools.c`). |
 | [`src/`](src/) | Freestanding Mojo 1.2 core (`abi/`, `math/`, `vfs/`, `ui/`, `sirius/`, `ecs/`, `rhi/`, `editor/`, `entry_player.mojo`, `entry_editor.mojo`). |
-| [`shaders/`](shaders/) | Slang sources compiled to 12 `spirv-val`-verified SPIR-V 1.5 modules (UI SDF, Visibility Buffer + barycentric GGX PBR resolve, scene scatter, Hi-Z build + 2-phase indirect cull, Sirius GI update + invalidation). |
+| [`shaders/`](shaders/) | Slang sources compiled to 14 `spirv-val`-verified SPIR-V 1.5 modules (UI SDF, Visibility Buffer + barycentric GGX bindless PBR resolve, scene scatter, `GPU_SWARM` init/step compute, Hi-Z build + 2-phase indirect cull, Sirius GI update + invalidation). |
 | [`scripts/`](scripts/) | Build, baking, packaging, CLI control, and static audit scripts (`build_core.py`, `build_shaders.py`, `malphas_baker.py`, `package_dist.py`, `malphas_ctl.py`, `check_hygiene.py`, `verify_abi.py`, `check_standalone_crates.py`). |
-| [`bench/`](bench/) | Reproducible 24-benchmark comparative harness against Flecs v4.2.0 and Bevy 0.20.1 with 100% `Float64` checksum verification ([`bench/RESULTS.md`](bench/RESULTS.md)). |
+| [`bench/`](bench/) | Reproducible 24-benchmark CPU ECS suite against Flecs v4.2.0 and Bevy 0.20.1 ([`bench/RESULTS.md`](bench/RESULTS.md)) plus live Vulkan 1.3 GPU benchmarks `#25` & `#27` up to 1,000,000 entities ([`bench/GPU_RESULTS.md`](bench/GPU_RESULTS.md)). |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Layer graph, binary C ABI, Planar ECS, VFS, RHI, Sirius GI, UI, and Workbench internals. |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | Shipped capabilities, honest remaining gaps, planned milestones, and external dependency policy. |
 | [`docs/NAMING_GUIDE.md`](docs/NAMING_GUIDE.md) | Module names, symbol prefixes, Mojo idioms, and no-versioning rules. |

@@ -171,38 +171,13 @@ int32_t malphas_vk_renderer_begin_frame(void* renderer, uint64_t frame_index, Ma
     return 0;
 }
 
-void* malphas_vk_renderer_ui_buffer_ptr(void* renderer, uint64_t frame_index) {
-    MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
-    return r ? r->buf_ui[frame_index & 1ULL].mapped : NULL;
-}
-
-uint32_t malphas_vk_renderer_ui_capacity(void* renderer) {
-    return renderer ? UI_BUFFER_CAPACITY : 0u;
-}
-
-void* malphas_vk_renderer_guides_buffer_ptr(void* renderer) {
-    MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
-    return r ? r->buf_guide_readback[0].mapped : NULL;
-}
-
-void* malphas_vk_renderer_guides_readback_ptr(void* renderer, uint64_t frame_index) {
-    MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
-    return r ? r->buf_guide_readback[frame_index & 1ULL].mapped : NULL;
-}
-
-void* malphas_vk_renderer_upload_ring_ptr(void* renderer, uint64_t frame_index) {
-    MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
-    return r ? r->buf_upload_ring[frame_index & 1ULL].mapped : NULL;
-}
-
-uint32_t malphas_vk_renderer_upload_ring_capacity(void* renderer) {
-    return renderer ? UPLOAD_RING_CAPACITY : 0u;
-}
-
-void* malphas_vk_renderer_camera_buffer_ptr(void* renderer, uint64_t frame_index) {
-    MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
-    return r ? r->buf_camera[frame_index & 1ULL].mapped : NULL;
-}
+void* malphas_vk_renderer_ui_buffer_ptr(void* renderer, uint64_t fi) { return renderer ? ((MalphasVkRenderer*)renderer)->buf_ui[fi & 1ULL].mapped : NULL; }
+uint32_t malphas_vk_renderer_ui_capacity(void* renderer) { return renderer ? UI_BUFFER_CAPACITY : 0u; }
+void* malphas_vk_renderer_guides_buffer_ptr(void* renderer) { return renderer ? ((MalphasVkRenderer*)renderer)->buf_guide_readback[0].mapped : NULL; }
+void* malphas_vk_renderer_guides_readback_ptr(void* renderer, uint64_t fi) { return renderer ? ((MalphasVkRenderer*)renderer)->buf_guide_readback[fi & 1ULL].mapped : NULL; }
+void* malphas_vk_renderer_upload_ring_ptr(void* renderer, uint64_t fi) { return renderer ? ((MalphasVkRenderer*)renderer)->buf_upload_ring[fi & 1ULL].mapped : NULL; }
+uint32_t malphas_vk_renderer_upload_ring_capacity(void* renderer) { return renderer ? UPLOAD_RING_CAPACITY : 0u; }
+void* malphas_vk_renderer_camera_buffer_ptr(void* renderer, uint64_t fi) { return renderer ? ((MalphasVkRenderer*)renderer)->buf_camera[fi & 1ULL].mapped : NULL; }
 
 int32_t malphas_vk_renderer_upload_ui_atlas(void* renderer, const void* rgba_ptr, uint32_t w, uint32_t h) {
     MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
@@ -299,9 +274,14 @@ int32_t malphas_vk_renderer_draw_frame(
         dirty_count = 4u;
     }
 
+    const uint32_t inst_cap = r->instance_capacity > 0u ? r->instance_capacity : MAX_SCENE_INSTANCES;
     uint32_t draw_instances = frame->active_entity_count;
     if (draw_instances == 0u) draw_instances = 4u;
-    if (draw_instances > MAX_SCENE_INSTANCES) draw_instances = MAX_SCENE_INSTANCES;
+    if (r->swarm_count > 0u) {
+        uint32_t sw_end = r->swarm_base_slot + r->swarm_count;
+        if (sw_end > draw_instances) draw_instances = sw_end;
+    }
+    if (draw_instances > inst_cap) draw_instances = inst_cap;
 
     uint32_t dirty_aabb_count = dirty_count * 2u;
     if (dirty_aabb_count > DIRTY_AABB_CAPACITY) dirty_aabb_count = DIRTY_AABB_CAPACITY;
@@ -330,6 +310,7 @@ int32_t malphas_vk_renderer_draw_frame(
     sg->pad[0]                  = r->material_count;
     sg->pad[1]                  = (vp_x & 0xFFFFu) | ((vp_y & 0xFFFFu) << 16u);
     sg->pad[2]                  = (vp_w & 0xFFFFu) | ((vp_h & 0xFFFFu) << 16u);
+    sg->pad[3]                  = inst_cap;
 
     uint32_t cx = frame->mouse_x < 0.0f ? 0u : (uint32_t)frame->mouse_x;
     uint32_t cy = frame->mouse_y < 0.0f ? 0u : (uint32_t)frame->mouse_y;
@@ -452,6 +433,12 @@ int32_t malphas_vk_renderer_draw_frame(
     const uint32_t p_scatter = malphas_rg_add_pass(rg, "SceneScatter", MALPHAS_RG_PASS_COMPUTE, 1u);
     malphas_rg_pass_use(rg, p_scatter, r_scene, MALPHAS_RG_USAGE_COMPUTE_WRITE);
 
+    uint32_t p_swarm = UINT32_MAX;
+    if (r->swarm_count > 0u) {
+        p_swarm = malphas_rg_add_pass(rg, "GpuSwarmStep", MALPHAS_RG_PASS_COMPUTE, 1u);
+        malphas_rg_pass_use(rg, p_swarm, r_scene, MALPHAS_RG_USAGE_COMPUTE_RW);
+    }
+
     const uint32_t p_cull1   = malphas_rg_add_pass(rg, "HiZCullP1", MALPHAS_RG_PASS_COMPUTE, 1u);
     malphas_rg_pass_use(rg, p_cull1, r_scene, MALPHAS_RG_USAGE_COMPUTE_READ);
     malphas_rg_pass_use(rg, p_cull1, r_ind_p1, MALPHAS_RG_USAGE_COMPUTE_WRITE);
@@ -512,7 +499,7 @@ int32_t malphas_vk_renderer_draw_frame(
         spc.bda_dirty_aabbs = r->buf_dirty_aabbs.bda;
         spc.bda_mesh_assets = r->buf_mesh_assets.bda;
         spc.packet_count    = dirty_count;
-        spc.max_instances   = MAX_SCENE_INSTANCES;
+        spc.max_instances   = inst_cap;
         spc.max_mesh_assets = MAX_MESH_ASSETS;
         spc.max_dirty_aabbs = DIRTY_AABB_CAPACITY;
         r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->scatter_pipe);
@@ -520,6 +507,14 @@ int32_t malphas_vk_renderer_draw_frame(
         r->cmd_dispatch(cb, (dirty_count + 63u) / 64u, 1u, 1u);
     }
     malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_scatter].ts_end, 1u);
+
+    /* Opt-In Pass: Hybrid GPU_SWARM Compute ECS (strictly 0 dispatches when swarm_count == 0) */
+    if (p_swarm != UINT32_MAX) {
+        malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_swarm);
+        malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_swarm].ts_begin, 0u);
+        malphas_vk_swarm_record_pass(r, cb, frame->dt_seconds > 0.0f ? frame->dt_seconds : 0.016f, (float)frame->frame_index * 0.016f);
+        malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_swarm].ts_end, 1u);
+    }
 
     /* Pass 1: 2-Phase Hi-Z Indirect Cull — Phase 1 (Frustum + Previous-Frame Hi-Z) */
     malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_cull1);
@@ -568,7 +563,7 @@ int32_t malphas_vk_renderer_draw_frame(
     r->cmd_push_constants(cb, r->vis_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0u, 128u, &pc);
     r->cmd_draw_indexed_indirect_count(
         cb, r->buf_indirect_p1.buf, 0ULL, r->buf_draw_counts[fi].buf, 0ULL,
-        MAX_SCENE_INSTANCES, (uint32_t)sizeof(VkDrawIndexedIndirectCommand)
+        inst_cap, (uint32_t)sizeof(VkDrawIndexedIndirectCommand)
     );
     r->cmd_end_rendering(cb);
     malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_vis1].ts_end, 1u);
@@ -598,7 +593,7 @@ int32_t malphas_vk_renderer_draw_frame(
     r->cmd_push_constants(cb, r->vis_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0u, 128u, &pc);
     r->cmd_draw_indexed_indirect_count(
         cb, r->buf_indirect_p2.buf, 0ULL, r->buf_draw_counts[fi].buf, 4ULL,
-        MAX_SCENE_INSTANCES, (uint32_t)sizeof(VkDrawIndexedIndirectCommand)
+        inst_cap, (uint32_t)sizeof(VkDrawIndexedIndirectCommand)
     );
     r->cmd_end_rendering(cb);
     malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_vis2].ts_end, 1u);
@@ -761,13 +756,18 @@ void malphas_vk_renderer_destroy(void* renderer) {
         malphas_vram_get_stats(&r->vram, &vst);
         fprintf(stderr,
                 "GPU_TELEMETRY | vram_used=%.2fMiB vram_res=%.2fMiB blocks=%u allocs=%u frag=%.3f | "
-                "rg_passes=%u rg_gpu=%.1fus | hiz_p1=%u hiz_p2=%u frust_cull=%u hiz_occ=%u\n",
+                "rg_passes=%u rg_gpu=%.1fus | swarm=%u pbr_tex=%u | hiz_p1=%u hiz_p2=%u frust_cull=%u hiz_occ=%u",
                 (double)vst.used_bytes / (1024.0 * 1024.0),
                 (double)vst.reserved_bytes / (1024.0 * 1024.0),
                 vst.active_blocks, vst.active_allocations, vst.fragmentation_ratio,
                 r->rg_timings.pass_count, r->rg_timings.total_gpu_us,
+                r->swarm_count, r->pbr_tex_count,
                 r->rg_timings.draw_p1_count, r->rg_timings.draw_p2_count,
                 r->rg_timings.frustum_culled, r->rg_timings.hiz_occluded);
+        for (uint32_t p = 0u; p < r->rg_timings.pass_count && p < r->rg_plan.pass_count; ++p) {
+            fprintf(stderr, " %s=%.1fus", r->rg_plan.passes[p].name, r->rg_timings.pass_us[p]);
+        }
+        fputc('\n', stderr);
     }
     if (r->device) {
         malphas_vk_destroy_swapchain_resources(r);
