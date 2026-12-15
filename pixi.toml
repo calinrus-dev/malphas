@@ -23,6 +23,7 @@ run-editor = { cmd = "./build/verify/pal_posix --core build/host-editor/libmalph
 run-player = { cmd = "./build/verify/pal_posix --core build/host-player/libmalphas_core.so --shaders build/shaders --pak build/assets/showcase.mpak", depends-on = ["build-shaders", "build-player", "build-pal", "bake-showcase"] }
 baker = "python3 scripts/malphas_baker.py"
 ctl = "python3 scripts/malphas_ctl.py"
+bench-gpu = { cmd = "python3 bench/run_gpu_bench.py", depends-on = ["build-shaders", "build-player", "build-pal", "bake-showcase"] }
 
 # Authoritative verification suites (executed in full by GitHub Actions CI)
 test-hygiene = "python3 scripts/check_hygiene.py"

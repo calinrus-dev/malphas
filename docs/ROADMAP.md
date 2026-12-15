@@ -9,8 +9,8 @@ Milestone plan for Malphas Engine. Milestones are ordered by the dominant end-to
 | Milestone | Focus | Status | Benchmarks / Gates |
 | :--- | :--- | :--- | :--- |
 | **Baseline** | Standalone libraries (`math`, `ecs`, `vfs`, `ui`, `sirius`) + `.mojoc` & relocatable release packaging (`pixi run dist`), Planar ECS, GPU scene mirror, Sirius GI data path, Linux Wayland/XCB + Win32/Android core PAL, Malphas Workbench + Bilingual Agent Bus | **Shipped** | `pixi run test`, `pixi run dist`, `#01`–`#24` |
-| **Phase 2A** | Offline glTF 2.0/GLB baker (`scripts/malphas_baker.py`), C11 TLSF VRAM allocator, declarative render graph, 2-phase Hi-Z indirect culling, multi-mesh BDA pool & barycentric GGX PBR + real surface multi-bounce Sirius GI | **Core Shipped** (Win32/Android swapchains, KTX2 textures & `#25` remaining) | `PASS VK_MESH`, `PASS BAKER`, `12/12` SPIR-V, live 4K Wayland A/B |
-| **Phase 2B** | Opt-in hybrid GPU-resident ECS (`GPU_SWARM`) with 3-tier UMA / ReBAR / async-DMA transfer | Planned (opt-in) | `#27` |
+| **Phase 2A** | Offline glTF 2.0/GLB & mipmapped `.mtex` PBR baker (`scripts/malphas_baker.py`), C11 TLSF VRAM allocator, declarative render graph, 2-phase Hi-Z indirect culling, multi-mesh BDA pool, global bindless PBR textures (`SampleGrad`), and real surface multi-bounce Sirius GI | **Core Shipped** (BC7/ASTC KTX2 compression, async `io_uring`/Win32 streaming, and Win32/Android swapchains remaining) | `PASS VK_MESH`, `PASS BAKER`, `14/14` SPIR-V, live 4K Wayland proofs, `#25` (`308.2 us` Hi-Z cull @ 100k) |
+| **Phase 2B** | Opt-in hybrid GPU-resident ECS (`GPU_SWARM`) in portable Vulkan 1.3 Slang compute with zero-cost opt-in, dynamic TLSF scaling up to 1M+ entities, and Bit-31 Visibility Buffer picking | **Core Shipped** (`GpuToCpuEventRing` & incremental compaction remaining) | `#27` (`586.8 us` @ 1M entities, `0 B` when unused, Bit-31 pick verified; [`bench/GPU_RESULTS.md`](../bench/GPU_RESULTS.md)) |
 | **Phase 3** | Multi-bounce Sirius GI: PBR visibility-buffer resolve, Tier 1 TLAS/ray query, Tier 0 `128^3` SDF clipmap, ReSTIR DI+PT, denoiser | Planned | `#26` |
 | **Phase 4** | Workbench and assets: asset browser over `malphas_vfs`, rotate/scale gizmos, baked MTSDF fonts, live DAG + GPU profiler | Planned | — |
 | **Phase 5** | Action/axis input, SoA Jolt physics bridge, `miniaudio` spatial audio, `.mpak` shipping bundles | Planned | — |
@@ -53,12 +53,12 @@ Milestone plan for Malphas Engine. Milestones are ordered by the dominant end-to
 - **C11 TLSF VRAM Allocator (`pal/vk_alloc.c`):** Pure C11 Two-Level Segregated Fit GPU sub-allocator (`50`-cycle churn, `0` leaks) replacing per-resource `vkAllocateMemory` calls (zero C++ VMA dependency).
 - **Declarative Render Graph (`src/rhi/`, `pal/vk_graph.c`):** Compiles 10–11 frame passes into minimal Vulkan 1.3 `synchronization2` (`VkDependencyInfo`) barriers with dead-pass culling, transient VRAM aliasing (`33%` reduction verified), GPU pass timestamps, and global `UPDATE_AFTER_BIND` bindless descriptors.
 - **2-Phase Hi-Z Indirect GPU Culling (`shaders/hiz_build.slang`, `shaders/cull_hiz.slang`):** Compute frustum + two-phase Hi-Z occlusion culling emitting multi-mesh `vkCmdDrawIndexedIndirectCount` draws (`<= 2` CPU indirect calls/frame).
-- **Multi-Mesh BDA Pool, Barycentric GGX PBR & Real Multi-Bounce Sirius GI (`pal/vk_mesh.c`, `shaders/visibility.slang`, `shaders/sirius_guide.slang`):** Streams baked `.mpak` meshes & PBR material tables into TLSF mega-buffers (`--pak <path.mpak>` + procedural smooth fallback), resolves exact per-pixel perspective-correct barycentric world position/normals with Cook-Torrance GGX PBR + soft shadows + ACES Filmic sRGB, and traces real screen-space + surface multi-bounce Sirius GI with continuous trilinear spatial + bilinear normal filtering and zero-popping `DirtyWorldAabb[]` soft invalidation.
+- **Multi-Mesh BDA Pool, Global Bindless Mipmapped PBR Textures & Real Multi-Bounce Sirius GI (`pal/vk_mesh.c`, `pal/vk_tex.c`, `shaders/visibility.slang`, `shaders/sirius_guide.slang`):** Streams baked `.mpak` meshes, PBR material tables, and full mipmapped `MTEX0001` RGBA8_SRGB/UNORM textures (`20` textures in `showcase.mpak`) into TLSF VRAM + global `UPDATE_AFTER_BIND` bindless descriptors; resolves exact per-pixel perspective-correct barycentric world position/normals/tangents + analytic UV gradients (`SampleGrad`, zero Visibility Buffer triangle-edge mip halos), Cook-Torrance GGX PBR + soft shadows + ACES Filmic sRGB, and real surface multi-bounce Sirius GI with `N_geom` trilinear spatial + adaptive curved-surface bilinear normal filtering.
+- **Benchmark `#25` Verified on RTX 3070 Ti (`bench/GPU_RESULTS.md`):** `100,000` live animated PBR instances culled in `308.2 us` (`94.0%` culled: `86,587` frustum + `7,423` Hi-Z occluded) using `<= 2` CPU indirect draws (`12.38 ms` full 4K frame).
 
 ### Remaining Phase 2A Extensions
-- **KTX2 Texture Compression & Async Streaming:** Add offline BC7/ASTC KTX2 texture baking + `io_uring` / Win32 overlapped async `.mpak` streaming for `>= 1M`-triangle scenes (Sponza/Bistro).
+- **KTX2 (BC7/ASTC) Block Compression & Async Streaming:** Add offline BC7/ASTC KTX2 texture compression alongside `MTEX0001` + `io_uring` / Win32 overlapped async `.mpak` streaming for `>= 1M`-triangle scenes (Sponza/Bistro).
 - **Native Win32 & MoltenVK/Android Swapchains:** Native `VK_KHR_win32_surface` swapchain in `pal/pal_win32.c` alongside Linux Wayland/XCB and Android surface parity.
-- **Benchmark `#25` (`25_render_graph_hiz_culling_100k`):** Render Graph + 2-phase Hi-Z indirect GPU culling at 100k instances.
 
 ### Exit Gates
 - Baking and async-streaming a `>= 1M`-triangle glTF scene (Sponza/Bistro) loads warm from NVMe in `< 250 ms` (`< 2 ms` peak main-thread hitch) with `0` byte growth across 50 load/unload cycles.
@@ -66,16 +66,15 @@ Milestone plan for Malphas Engine. Milestones are ordered by the dominant end-to
 
 ---
 
-## Phase 2B — Experimental Opt-In: Hybrid GPU-Resident ECS (`GPU_SWARM`)
+## Phase 2B — Experimental Opt-In: Hybrid GPU-Resident ECS (`GPU_SWARM`) *(Core Shipped)*
 
-**Branch:** `phase-2b/exp-hybrid-gpu-swarm`
+### Shipped in This Milestone
+- **Explicit Dual-Residency Model (Opt-In, Verified Zero Cost When Unused):** `RESIDENCY_CPU_HOT` remains the default; opt-in `--swarm N` (`pal/vk_swarm.c`, `shaders/gpu_swarm.slang`) allocates 3× `float4` SoA BDA buffers (`pos_scale`, `vel_phase`, `meta`) dynamically in TLSF VRAM and inserts the `GpuSwarmStep` Render Graph pass only when `swarm_count > 0` (strictly `0 B` VRAM and `0` dispatches at `swarm=0`, verified by `bench/run_gpu_bench.py`).
+- **Portable Vulkan 1.3 Compute & Direct Hi-Z/VisBuffer Integration:** `cs_swarm_init` + `cs_swarm_step` write `GpuInstanceXform` (64 B) + `GpuInstanceMeta` (16 B) directly in VRAM (no CPU round-trip) with `VIS_ENTITY_GPU_SWARM_BIT` (`bit 31`) entity IDs feeding directly into 2-phase Hi-Z indirect culling, Visibility Buffer resolve, and zero-latency Bit-31 picking (`0x8009A06F` verified at `1,000,000` entities).
+- **Benchmark `#27` Verified on RTX 3070 Ti (`bench/GPU_RESULTS.md`):** `100k` (`78.8 us`, `1.27B/s`), `250k` (`171.0 us`, `1.46B/s`), and **`1,000,000` GPU-resident entities (`586.8 us`, `1.70B` entity-steps/s, `45.78 MiB` SoA state VRAM, `27.33 ms` full 4K frame)**.
 
-### Deliverables
-- **Explicit Dual-Residency Model (Opt-In, Zero Cost When Unused):** `RESIDENCY_CPU_HOT` remains the default; opt-in `RESIDENCY_GPU_SWARM` archetypes store their `PlanarSchema[T]` (`GpuPlanarLayoutDesc`) columns in GPU BDA SoA buffers for `100k–5M` parallel agents with strictly `0` bytes and `0` cycles overhead when unused.
-- **Portable Vulkan 1.3 Compute (Zero CUDA Lock-In):** Identical Slang compute kernels across NVIDIA, AMD, Intel, Apple (MoltenVK), and mobile GPUs.
-- **Adaptive 3-Tier Hardware Transfer (from `MalphasVkCaps`):** (1) UMA zero-copy (`unified_memory == 1`), (2) Discrete + ReBAR write-only SIMD `UploadRing[2]` (zero WC BAR reads), (3) Discrete staging + dedicated `VK_QUEUE_TRANSFER_BIT` async DMA over timeline semaphores.
-- **Spike-Free GPU Lifecycle & Non-Blocking Coupling:** O(1) `alive_bitset` + atomic GPU free-list + frame-budgeted incremental compaction (avoiding periodic whole-pool compaction drops and per-frame radix-sort spikes), `N+1` `GpuToCpuEventRing`, bounded CPU↔GPU Simulation LOD handoff, and unified Visibility Buffer `bit 31` picking.
-- **Benchmark `#27` (`27_hybrid_gpu_swarm_1m`):** 1,000,000 hybrid `CPU_HOT` + `GPU_SWARM` entities tracking GPU compute time and p99 frame-time variance.
+### Remaining Phase 2B Extensions
+- **Dynamic GPU Lifecycle & Non-Blocking CPU Coupling:** Add O(1) `alive_bitset` + atomic GPU free-list + frame-budgeted incremental compaction, `N+1` `GpuToCpuEventRing`, and bounded CPU↔GPU Simulation LOD handoff alongside the shipped 3-tier hardware transfer probe (`MalphasVkCaps`).
 
 ### Exit Gates
 - `RESIDENCY_CPU_HOT`-only worlds show `0.0%` regression across Benchmarks `#01`–`#25` and `0` GPU swarm allocations.

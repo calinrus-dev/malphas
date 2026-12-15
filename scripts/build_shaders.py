@@ -24,6 +24,8 @@ TARGETS = (
     ("shaders/cull_hiz.slang", "cs_cull_phase2", "compute", "cull_hiz_p2.comp.spv"),
     ("shaders/sirius_guide.slang", "cs_sirius_update", "compute", "sirius_guide.comp.spv"),
     ("shaders/sirius_guide.slang", "cs_sirius_invalidate", "compute", "sirius_invalidate.comp.spv"),
+    ("shaders/gpu_swarm.slang", "cs_swarm_init", "compute", "gpu_swarm_init.comp.spv"),
+    ("shaders/gpu_swarm.slang", "cs_swarm_step", "compute", "gpu_swarm_step.comp.spv"),
 )
 
 

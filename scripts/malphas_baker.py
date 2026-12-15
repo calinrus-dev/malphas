@@ -27,11 +27,16 @@ MPAK_TOC_ENTRY_BYTES = 32
 MBAK_MAGIC = 0x313030304B41424D   # "MBAK0001"
 MMSH_MAGIC = 0x3130303048534D4D   # "MMSH0001"
 MMAT_MAGIC = 0x3130303054414D4D   # "MMAT0001"
+MTEX_MAGIC = 0x313030305845544D   # "MTEX0001"
 ASSET_VERSION = 1
+
+MTEX_FMT_RGBA8_SRGB = 1
+MTEX_FMT_RGBA8_UNORM = 2
 
 MPAK_KIND_MMESH = 1
 MPAK_KIND_MMAT = 2
 MPAK_KIND_MANIFEST = 3
+MPAK_KIND_MTEX = 4
 
 GLB_MAGIC = 0x46546C67            # "glTF"
 GLB_VERSION = 2
@@ -294,6 +299,257 @@ def pack_manifest(mesh_count: int, material_count: int) -> bytes:
     hdr = struct.pack("<QIIII10I", MBAK_MAGIC, ASSET_VERSION, mesh_count, material_count, 0, *([0] * 10))
     assert len(hdr) == 64
     return hdr
+
+
+_SRGB_TO_LIN: tuple[float, ...] = tuple(
+    (c / 12.92) if c <= 0.04045 else (((c + 0.055) / 1.055) ** 2.4)
+    for c in (i / 255.0 for i in range(256))
+)
+
+
+def _lin_to_srgb_u8(val: float) -> int:
+    c = 0.0 if val <= 0.0 else (1.0 if val >= 1.0 else val)
+    s = (c * 12.92) if c <= 0.0031308 else (1.055 * (c ** (1.0 / 2.4)) - 0.055)
+    return int(s * 255.0 + 0.5)
+
+
+def _clamp_u8(val: float) -> int:
+    if val <= 0.0:
+        return 0
+    if val >= 1.0:
+        return 255
+    return int(val * 255.0 + 0.5)
+
+
+def pack_mtex(width: int, height: int, fmt: int, mip0_rgba: bytes | bytearray) -> bytes:
+    """Packs a full mipmapped RGBA8 texture into the 64B-header MTEX0001 binary layout."""
+    assert len(mip0_rgba) == width * height * 4
+    is_srgb = (fmt == MTEX_FMT_RGBA8_SRGB)
+    mip_buf = bytearray(mip0_rgba)
+    cur = mip0_rgba
+    w, h = width, height
+    mip_count = 1
+    s2l = _SRGB_TO_LIN
+
+    while w > 1 or h > 1:
+        nw = max(1, w >> 1)
+        nh = max(1, h >> 1)
+        nxt = bytearray(nw * nh * 4)
+        row_stride = w * 4
+        for y in range(nh):
+            y0 = (y * 2) * row_stride
+            y1 = (min(y * 2 + 1, h - 1)) * row_stride
+            dst_row = y * nw * 4
+            for x in range(nw):
+                x0 = (x * 2) * 4
+                x1 = (min(x * 2 + 1, w - 1)) * 4
+                i00 = y0 + x0
+                i10 = y0 + x1
+                i01 = y1 + x0
+                i11 = y1 + x1
+                d = dst_row + x * 4
+                if is_srgb:
+                    r = 0.25 * (s2l[cur[i00]] + s2l[cur[i10]] + s2l[cur[i01]] + s2l[cur[i11]])
+                    g = 0.25 * (s2l[cur[i00 + 1]] + s2l[cur[i10 + 1]] + s2l[cur[i01 + 1]] + s2l[cur[i11 + 1]])
+                    b = 0.25 * (s2l[cur[i00 + 2]] + s2l[cur[i10 + 2]] + s2l[cur[i01 + 2]] + s2l[cur[i11 + 2]])
+                    a = (cur[i00 + 3] + cur[i10 + 3] + cur[i01 + 3] + cur[i11 + 3] + 2) >> 2
+                    nxt[d] = _lin_to_srgb_u8(r)
+                    nxt[d + 1] = _lin_to_srgb_u8(g)
+                    nxt[d + 2] = _lin_to_srgb_u8(b)
+                    nxt[d + 3] = a
+                else:
+                    nxt[d] = (cur[i00] + cur[i10] + cur[i01] + cur[i11] + 2) >> 2
+                    nxt[d + 1] = (cur[i00 + 1] + cur[i10 + 1] + cur[i01 + 1] + cur[i11 + 1] + 2) >> 2
+                    nxt[d + 2] = (cur[i00 + 2] + cur[i10 + 2] + cur[i01 + 2] + cur[i11 + 2] + 2) >> 2
+                    nxt[d + 3] = (cur[i00 + 3] + cur[i10 + 3] + cur[i01 + 3] + cur[i11 + 3] + 2) >> 2
+        mip_buf.extend(nxt)
+        cur = nxt
+        w, h = nw, nh
+        mip_count += 1
+
+    hdr = struct.pack(
+        "<QIIIIIIQ6I",
+        MTEX_MAGIC, ASSET_VERSION, width, height, mip_count, fmt, 0, len(mip_buf),
+        0, 0, 0, 0, 0, 0,
+    )
+    assert len(hdr) == 64
+    return bytes(hdr + mip_buf)
+
+
+def _tile_noise_grid(period: int, seed: int) -> list[float]:
+    grid = [0.0] * (period * period)
+    for y in range(period):
+        for x in range(period):
+            h = ((x * 374761393) ^ (y * 668265263) ^ (seed * 1274126177)) & 0xFFFFFFFF
+            h = ((h ^ (h >> 13)) * 1274126177) & 0xFFFFFFFF
+            grid[y * period + x] = ((h ^ (h >> 16)) & 0xFFFF) / 65535.0
+    return grid
+
+
+def _sample_tile_noise(grid: list[float], period: int, u: float, v: float) -> float:
+    fx = (u * period) % period
+    fy = (v * period) % period
+    x0 = int(fx)
+    y0 = int(fy)
+    tx = fx - x0
+    ty = fy - y0
+    tx = tx * tx * (3.0 - 2.0 * tx)
+    ty = ty * ty * (3.0 - 2.0 * ty)
+    x1 = (x0 + 1) % period
+    y1 = (y0 + 1) % period
+    row0 = y0 * period
+    row1 = y1 * period
+    v0 = grid[row0 + x0] * (1.0 - tx) + grid[row0 + x1] * tx
+    v1 = grid[row1 + x0] * (1.0 - tx) + grid[row1 + x1] * tx
+    return v0 * (1.0 - ty) + v1 * ty
+
+
+def synthesize_pbr_mtex_pair(mat_idx: int, mat: BakedMaterial, size: int = 128) -> tuple[bytes, bytes]:
+    """Synthesizes seamless tileable mipmapped PBR albedo (sRGB) + nrm_arm (UNORM) .mtex maps."""
+    g8 = _tile_noise_grid(8, 17 + mat_idx * 31)
+    g16 = _tile_noise_grid(16, 101 + mat_idx * 47)
+    g32 = _tile_noise_grid(32, 257 + mat_idx * 71)
+
+    br, bg, bb = mat.albedo
+    base_rough = max(min(mat.roughness, 0.96), 0.06)
+    base_metal = max(min(mat.metallic, 1.0), 0.0)
+
+    albedo_px = bytearray(size * size * 4)
+    heights = [0.0] * (size * size)
+    rough_map = [base_rough] * (size * size)
+    metal_map = [base_metal] * (size * size)
+    inv_sz = 1.0 / float(size)
+    tau = 2.0 * math.pi
+
+    for y in range(size):
+        v = y * inv_sz
+        row = y * size
+        for x in range(size):
+            u = x * inv_sz
+            n1 = _sample_tile_noise(g8, 8, u, v)
+            n2 = _sample_tile_noise(g16, 16, u, v)
+            n3 = _sample_tile_noise(g32, 32, u, v)
+            fbm = 0.55 * n1 + 0.30 * n2 + 0.15 * n3
+
+            r, g, b = br, bg, bb
+            h = fbm
+            rg = base_rough
+            mt = base_metal
+
+            if mat_idx in (0, 8, 9):
+                # Ultra-fine anisotropic brushed titanium / gold / chrome metal
+                streak = _sample_tile_noise(g32, 32, u * 0.25, v * 2.0) * 0.70 + n3 * 0.30
+                fine = 0.5 + 0.5 * math.sin(tau * (v * 32.0 + n1 * 0.25))
+                mval = 0.94 + 0.09 * streak + 0.03 * fine
+                r, g, b = br * mval, bg * mval, bb * mval
+                h = 0.65 * streak + 0.35 * fine
+                rg = base_rough + (0.04 - 0.07 * streak)
+            elif mat_idx == 1:
+                # Satin spun copper with delicate warm patina
+                grain = _sample_tile_noise(g16, 16, u * 0.5, v * 2.0)
+                patina = 0.94 + 0.10 * (0.6 * grain + 0.4 * fbm)
+                r = br * patina
+                g = bg * (patina * (0.97 + 0.05 * n1))
+                b = bb * (patina * (0.95 + 0.06 * n2))
+                h = 0.55 * grain + 0.45 * n3
+                rg = base_rough + (0.04 - 0.07 * grain)
+            elif mat_idx == 2:
+                # Polished veined emerald jade ceramic
+                vein = abs(math.sin(tau * (u * 2.0 + v * 1.0 + 0.42 * fbm)))
+                vein_mask = vein ** 0.32
+                r = br * (0.68 + 0.38 * vein_mask)
+                g = bg * (0.74 + 0.32 * vein_mask)
+                b = bb * (0.70 + 0.36 * vein_mask)
+                h = 0.60 * vein_mask + 0.40 * n2
+                rg = base_rough + 0.08 * (1.0 - vein_mask)
+            elif mat_idx == 3:
+                # Honed architectural travertine limestone ashlar floor/plinth tiles (4x4)
+                tx = (u * 4.0) % 1.0
+                ty = (v * 4.0) % 1.0
+                tile_id = int(u * 4.0) * 5 + int(v * 4.0) * 11
+                tile_tint = 0.95 + 0.08 * (((tile_id * 37) & 15) / 15.0)
+                grout_d = min(min(tx, 1.0 - tx), min(ty, 1.0 - ty))
+                grout = 1.0 if grout_d > 0.022 else (grout_d / 0.022)
+                strata = 0.5 + 0.5 * math.sin(tau * (v * 6.0 + 0.25 * fbm))
+                stone = tile_tint * (0.93 + 0.07 * fbm + 0.04 * strata)
+                mix_g = 0.68 + 0.32 * grout
+                r = br * stone * mix_g
+                g = bg * stone * mix_g
+                b = bb * stone * mix_g * 0.99
+                h = grout * (0.78 + 0.14 * fbm + 0.08 * strata)
+                rg = base_rough + 0.14 * (1.0 - grout) + 0.04 * (0.5 - strata)
+            elif mat_idx in (4, 5, 6):
+                # Silky Venetian architectural lime-plaster (crimson / teal / ivory gallery walls)
+                trowel = _sample_tile_noise(g8, 8, u + 0.12 * n1, v + 0.12 * n2)
+                mottle = 0.94 + 0.10 * (0.60 * trowel + 0.40 * fbm)
+                seam = 1.0
+                if mat_idx == 6:
+                    sy = (v * 2.0) % 1.0
+                    sd = min(sy, 1.0 - sy)
+                    if sd < 0.012:
+                        seam = 0.91 + 0.09 * (sd / 0.012)
+                r = br * mottle * seam
+                g = bg * mottle * seam
+                b = bb * mottle * seam
+                h = (0.60 * trowel + 0.40 * n2) * seam
+                rg = base_rough + 0.05 * (0.5 - trowel)
+            elif mat_idx == 7:
+                # Warm alabaster / architectural skylight diffuser ribs
+                rib = 0.5 + 0.5 * math.sin(tau * u * 8.0)
+                m = 0.95 + 0.07 * rib
+                r, g, b = br * m, bg * m, bb * m
+                h = 0.8 * rib + 0.2 * n2
+            else:
+                m = 0.90 + 0.18 * fbm
+                r, g, b = br * m, bg * m, bb * m
+                h = fbm
+
+            idx = row + x
+            heights[idx] = h
+            rough_map[idx] = max(0.06, min(0.98, rg))
+            metal_map[idx] = max(0.0, min(1.0, mt))
+            p = idx * 4
+            albedo_px[p] = _lin_to_srgb_u8(r)
+            albedo_px[p + 1] = _lin_to_srgb_u8(g)
+            albedo_px[p + 2] = _lin_to_srgb_u8(b)
+            albedo_px[p + 3] = 255
+
+    # Periodic Sobel tangent-space normal map + roughness (B) + metallic (A)
+    # Normalized by Sobel weight sum (4.0) for crisp, physically-plausible architectural micro-relief
+    nrm_px = bytearray(size * size * 4)
+    strength = (
+        0.28 if mat_idx == 3 else (
+        0.13 if mat_idx in (4, 5, 6) else (
+        0.12 if mat_idx == 2 else 0.07))
+    ) * 0.25
+    mask = size - 1
+    for y in range(size):
+        ym = ((y - 1) & mask) * size
+        yc = y * size
+        yp = ((y + 1) & mask) * size
+        for x in range(size):
+            xm = (x - 1) & mask
+            xp = (x + 1) & mask
+            gx = (
+                (heights[ym + xp] + 2.0 * heights[yc + xp] + heights[yp + xp])
+                - (heights[ym + xm] + 2.0 * heights[yc + xm] + heights[yp + xm])
+            ) * strength
+            gy = (
+                (heights[yp + xm] + 2.0 * heights[yp + x] + heights[yp + xp])
+                - (heights[ym + xm] + 2.0 * heights[ym + x] + heights[ym + xp])
+            ) * strength
+            nx, ny, nz = vec_norm(-gx, -gy, 1.0)
+            idx = yc + x
+            p = idx * 4
+            nrm_px[p] = _clamp_u8(nx * 0.5 + 0.5)
+            nrm_px[p + 1] = _clamp_u8(ny * 0.5 + 0.5)
+            nrm_px[p + 2] = _clamp_u8(rough_map[idx])
+            nrm_px[p + 3] = _clamp_u8(metal_map[idx])
+
+    return (
+        pack_mtex(size, size, MTEX_FMT_RGBA8_SRGB, albedo_px),
+        pack_mtex(size, size, MTEX_FMT_RGBA8_UNORM, nrm_px),
+    )
 
 
 def write_mpak(entries: list[tuple[str, int, bytes]], out_path: Path) -> int:
@@ -823,10 +1079,18 @@ def bake_gltf_to_mpak(in_path: Path, out_mpak: Path, normalize_unit: bool = Fals
         total_verts += len(mesh.positions)
         total_tris += len(mesh.indices) // 3
 
+    tex_count = 0
+    for midx, mat in enumerate(materials[:MAX_GPU_MATERIALS]):
+        alb_mtex, nrm_mtex = synthesize_pbr_mtex_pair(midx, mat, size=128)
+        entries.append((f"tex/{midx}_albedo.mtex", MPAK_KIND_MTEX, alb_mtex))
+        entries.append((f"tex/{midx}_nrm_arm.mtex", MPAK_KIND_MTEX, nrm_mtex))
+        tex_count += 2
+
     total_bytes = write_mpak(entries, out_mpak)
     return {
         "meshes": len(meshes),
         "materials": len(materials),
+        "textures": tex_count,
         "vertices": total_verts,
         "triangles": total_tris,
         "bytes": total_bytes,
@@ -873,7 +1137,7 @@ def main() -> int:
         stats = bake_gltf_to_mpak(args.emit_glb, out_mpak, normalize_unit=False)
         print(
             f"PASS BAKER | glb={args.emit_glb} -> mpak={out_mpak} "
-            f"meshes={stats['meshes']} mats={stats['materials']} "
+            f"meshes={stats['meshes']} mats={stats['materials']} tex={stats['textures']} "
             f"verts={stats['vertices']} tris={stats['triangles']} size={stats['bytes']}B"
         )
         return 0
@@ -884,7 +1148,7 @@ def main() -> int:
     stats = bake_gltf_to_mpak(args.in_path, args.out_path, normalize_unit=args.normalize_unit)
     print(
         f"PASS BAKER | in={args.in_path} -> mpak={args.out_path} "
-        f"meshes={stats['meshes']} mats={stats['materials']} "
+        f"meshes={stats['meshes']} mats={stats['materials']} tex={stats['textures']} "
         f"verts={stats['vertices']} tris={stats['triangles']} size={stats['bytes']}B"
     )
     return 0

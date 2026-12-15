@@ -341,6 +341,10 @@ int main(int argc, char** argv) {
     int         force_ai_open  = 0;
     const char* ai_ipc_path    = NULL;
     uint32_t    spawn_n        = 0u;
+    uint32_t    swarm_n        = 0u;
+    uint32_t    swarm_mode     = 0u;
+    const char* env_swarm      = getenv("MALPHAS_SWARM_COUNT");
+    if (env_swarm && env_swarm[0] != '\0') swarm_n = (uint32_t)strtoul(env_swarm, NULL, 10);
 
 #if defined(__APPLE__)
     const char* core_lib = "./build/host-editor/libmalphas_core.dylib";
@@ -370,6 +374,10 @@ int main(int argc, char** argv) {
             ai_ipc_path = argv[++i];
         } else if (strcmp(argv[i], "--spawn-n") == 0 && i + 1 < argc) {
             spawn_n = (uint32_t)strtoul(argv[++i], NULL, 10);
+        } else if (strcmp(argv[i], "--swarm") == 0 && i + 1 < argc) {
+            swarm_n = (uint32_t)strtoul(argv[++i], NULL, 10);
+        } else if (strcmp(argv[i], "--swarm-mode") == 0 && i + 1 < argc) {
+            swarm_mode = (uint32_t)strtoul(argv[++i], NULL, 10);
         } else {
             core_lib = argv[i];
         }
@@ -379,7 +387,7 @@ int main(int argc, char** argv) {
     (void)max_frames; (void)verify_idle_ms; (void)screenshot_ppm; (void)shader_dir; (void)pak_path;
     (void)has_pick_at; (void)pick_at_x; (void)pick_at_y;
     (void)has_click_at; (void)click_at_x; (void)click_at_y;
-    (void)force_guides; (void)force_ai_open; (void)ai_ipc_path; (void)spawn_n;
+    (void)force_guides; (void)force_ai_open; (void)ai_ipc_path; (void)spawn_n; (void)swarm_n; (void)swarm_mode;
 #endif
 
     MALPHAS_ALIGN(64) MalphasVkCaps      vk_caps;
@@ -487,6 +495,11 @@ int main(int argc, char** argv) {
         if (pak_path && pak_path[0] != '\0') {
             if (malphas_vk_renderer_load_pak(vk_renderer, pak_path) != 0) {
                 fprintf(stderr, "warn: failed to load --pak '%s' (using fallback mesh pool)\n", pak_path);
+            }
+        }
+        if (swarm_n > 0u) {
+            if (malphas_vk_renderer_set_swarm(vk_renderer, swarm_n, swarm_mode) != 0) {
+                fprintf(stderr, "warn: failed to configure --swarm %u\n", swarm_n);
             }
         }
         const int inotify_fd = setup_inotify_watch(core_lib);
