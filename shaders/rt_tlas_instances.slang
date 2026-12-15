@@ -65,8 +65,8 @@ void cs_build_tlas_instances(uint3 gid : SV_DispatchThreadID) {
     uint mid = (m.mesh_asset_id < pc.mesh_count) ? m.mesh_asset_id : 0u;
     uint64_t blas = pc.bda_blas_table[mid];
 
-    // Mask bit 0 (0x01) = sun shadow caster; bit 1 (0x02) = Sirius GI surface (skylight canopy = 0x02 only)
-    uint mask = (m.mesh_asset_id == 5u) ? 0x02u : 0x03u;
+    // Mask bit 0 (0x01) = sun shadow caster; bit 1 (0x02) = Sirius GI surface (Sanctum skylight canopy = 0x02 only)
+    uint mask = (pc.mesh_count <= 16u && m.mesh_asset_id == 5u) ? 0x02u : 0x03u;
     if (blas == 0ULL) mask = 0u;
 
     dst.row0 = xf.world_rel_cam[0];

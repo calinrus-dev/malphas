@@ -868,6 +868,7 @@ bool try_shade_overlay_or_bg(
         float3 bg = lerp(top_col, bot_col, saturate(vp_uv.y));
         float2 g = abs(frac(frag_xy * (1.0f / 40.0f)) - 0.5f);
         float grid = (min(g.x, g.y) < 0.018f) ? 0.010f : 0.0f;
+        if (has_g && ((pc.bda_sirius_globals[0].flags & 2u) != 0u)) discard;
         out_col = float4(bg + grid, 1.0f);
         handled = true;
     }
@@ -955,7 +956,7 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
         float2 sdy  = duv_dy  * ti.uv_scale;
         if ((ti.flags & 1u) != 0u && ti.albedo_slot < 4096u) {
             float3 tex_alb = sample_bindless_pbr(ti.albedo_slot, suv, sdx, sdy).rgb;
-            mat.albedo = lerp(mat.albedo, tex_alb, 0.85f);
+            mat.albedo = ((pc.bda_sirius_globals[0].flags & 2u) != 0u) ? (mat.albedo * tex_alb) : lerp(mat.albedo, tex_alb, 0.85f);
         }
         if ((ti.flags & 2u) != 0u && ti.nrm_arm_slot < 4096u) {
             float4 na = sample_bindless_pbr(ti.nrm_arm_slot, suv, sdx, sdy);
@@ -994,7 +995,7 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
     float3 kD_env = (float3(1.0f, 1.0f, 1.0f) - F_env) * (1.0f - mat.metallic);
 
     float3 base_sky = lerp(float3(0.022f, 0.026f, 0.036f), float3(0.055f, 0.072f, 0.105f), N.y * 0.5f + 0.5f);
-    hdr += kD_env * mat.albedo * (base_sky * 0.38f);
+    hdr += kD_env * mat.albedo * (base_sky * ((has_g && ((pc.bda_sirius_globals[0].flags & 2u) != 0u)) ? 2.5f : 0.38f));
 
     // Architectural studio environment reflection (obsidian floor + warm travertine rim + overhead skylight strip)
     float3 env_refl = lerp(float3(0.015f, 0.020f, 0.030f), float3(0.72f, 0.64f, 0.52f), saturate(R.y * 0.5f + 0.5f));

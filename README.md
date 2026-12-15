@@ -24,10 +24,10 @@ A data-oriented game engine written in **Mojo 1.2.0**, built around a freestandi
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/workbench_sanctum_light.png" />
     <img src="docs/assets/workbench_pbr_sirius.png" alt="Malphas Workbench rendering The Malphas Sanctum at 4K with hardware VK_KHR_ray_query shadows, Sirius GI, Kawase frosted-glass overlays, and 1024px SDF typography on RTX 3070 Ti" width="49%" />
   </picture>
-  <img src="docs/assets/gpu_swarm_100k.png" alt="100,000 Opt-In GPU_SWARM Entities + 2-Phase Hi-Z Indirect Culling + Bindless PBR + Sirius GI at 4K on RTX 3070 Ti" width="49%" />
+  <img src="docs/assets/bistro_exterior_rt1.jpg" alt="Amazon Lumberyard Bistro Exterior (2.83M tris, 1,591 BLAS/instances, 132 PBR materials, 264 BC7 KTX2 textures) rendered live on Malphas Vulkan 1.3 with Tier-1 VK_KHR_ray_query, Sirius GI, ALPHA_MASK foliage, and 2-phase Hi-Z culling at 182–240 FPS @ 1080p in 750 MiB VRAM" width="49%" />
 </p>
 <p align="center">
-  <sub><em>Live 4K Wayland captures on RTX 3070 Ti: (left, adapts to dark/light mode) Malphas Workbench rendering the 11-mesh / 26,884-triangle Malphas Sanctum showcase with hardware <code>VK_KHR_ray_query</code> shadows, half-res Sirius ReSTIR PT + spatiotemporal denoiser, GPU Kawase frosted-glass overlays, and <code>1024x1024</code> baked SDF typography (10.26 ms @ native 4K with full Phase 3 ReSTIR+Denoise); (right) 100,000 opt-in <code>GPU_SWARM</code> entities simulated in 72.7 us &amp; Hi-Z culled in 286.2 us via &lt;= 2 CPU indirect draws (12.02 ms @ 4K). See <a href="bench/GPU_RESULTS.md">bench/GPU_RESULTS.md</a>.</em></sub>
+  <sub><em>Live Vulkan 1.3 captures on RTX 3070 Ti: (left, adapts to dark/light mode) Malphas Workbench rendering the Malphas Sanctum at 4K with hardware <code>VK_KHR_ray_query</code>, Sirius ReSTIR PT + denoiser, and Kawase frosted-glass SDF UI (10.26 ms @ 4K; 100k <code>GPU_SWARM</code> at 12.02 ms @ 4K — see <a href="bench/GPU_RESULTS.md">bench/GPU_RESULTS.md</a>); (right) <strong>Amazon Lumberyard Bistro Exterior</strong> (CC-BY 4.0, 2.83M tris, 1,591 BLAS/instances, 132 materials, 264 mipmapped BC7 KTX2 textures, <code>ALPHA_MASK</code> foliage) rendered 100% headless at <strong>181.8–239.6 FPS (4.17–5.50 ms) @ 1080p in 750 MiB VRAM</strong> (see <a href="bench/BISTRO_RESULTS.md">bench/BISTRO_RESULTS.md</a>).</em></sub>
 </p>
 
 ---
@@ -119,9 +119,10 @@ pixi run ctl status
 pixi run ctl spatial
 pixi run ctl screenshot --out viewport.png
 
-# 6. Run the comparative CPU ECS benchmark suite (Flecs v4.2.0 & Bevy 0.20.1) and live GPU benchmarks (#25 & #27)
+# 6. Run the comparative CPU ECS benchmark suite (Flecs v4.2.0 & Bevy 0.20.1), live GPU benchmarks (#25 & #27), and Amazon Bistro 3-camera benchmark
 python3 bench/run_all.py --full
 pixi run bench-gpu
+pixi run bench-bistro
 ```
 
 ---
@@ -150,7 +151,7 @@ All commands below are verified in CI (`pixi run dist`):
 | [`shaders/`](shaders/) | Engine Slang sources (combined with Stolas UI SDF & Kawase blur shaders into 22 `spirv-val`-verified SPIR-V 1.5 modules: Visibility Buffer + barycentric GGX bindless PBR resolve [Tier-0 & Tier-1 `VK_KHR_ray_query`], scene scatter, GPU TLAS instance builder, `GPU_SWARM` init/step compute with atomic free-list + `GpuToCpuEventRing`, Hi-Z build + 2-phase indirect cull, Sirius GI guide/invalidate/ReSTIR PT/spatiotemporal denoiser/Tier-0 Global SDF Clipmap). |
 | [`assets/`](assets/) | Committed source showcase asset: [`malphas_sanctum.glb`](assets/malphas_sanctum.glb) (11-mesh Blender-authored showcase); baked `ui_atlas.mui` is sourced from `deps/stolas/assets/ui_atlas.mui`. |
 | [`scripts/`](scripts/) | Build, baking, brand/scene authoring, packaging, CLI control, and static audit scripts (`build_core.py`, `build_shaders.py`, `malphas_baker.py`, `build_sanctum_scene.py`, `gen_brand_assets.py`, `package_dist.py`, `malphas_ctl.py`, `check_hygiene.py`, `verify_abi.py`, `check_standalone_crates.py`). |
-| [`bench/`](bench/) | Reproducible 24-benchmark CPU ECS suite against Flecs v4.2.0 and Bevy 0.20.1 ([`bench/RESULTS.md`](bench/RESULTS.md)) plus live Vulkan 1.3 GPU benchmarks `#25` & `#27` up to 1,000,000 entities ([`bench/GPU_RESULTS.md`](bench/GPU_RESULTS.md)). |
+| [`bench/`](bench/) | Reproducible 24-benchmark CPU ECS suite against Flecs v4.2.0 and Bevy 0.20.1 ([`bench/RESULTS.md`](bench/RESULTS.md)), live Vulkan 1.3 GPU benchmarks `#25` & `#27` up to 1,000,000 entities ([`bench/GPU_RESULTS.md`](bench/GPU_RESULTS.md)), and the 3-camera Amazon Lumberyard Bistro Exterior benchmark ([`bench/BISTRO_RESULTS.md`](bench/BISTRO_RESULTS.md), [`bench/colab_l4_bistro.sh`](bench/colab_l4_bistro.sh)). |
 | [`docs/brand/`](docs/brand/) | Official minimalist Raven-Architect M brand suite: dark/light SVG & PNG marks, architectural circular seals, app icon, and GitHub hero headers. |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Layer graph, binary C ABI, Planar ECS, VFS, RHI, Sirius GI, UI, and Workbench internals. |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | Shipped capabilities, honest remaining gaps, planned milestones, and external dependency policy. |

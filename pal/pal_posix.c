@@ -26,6 +26,7 @@
 #include "malphas_abi.h"
 #include "pal_ai.h"
 #include "pal_audio.h"
+#include "pal_bench.h"
 #include "pal_jobs.h"
 #include "vk_bootstrap.h"
 
@@ -326,27 +327,12 @@ static int32_t wait_for_os_or_reload(
 
 int main(int argc, char** argv) {
     (void)signal(SIGPIPE, SIG_IGN);
-    int         headless       = 0;
-    int         headless_ren   = 0;
-    uint32_t    req_w          = 1280u;
-    uint32_t    req_h          = 720u;
-    uint32_t    max_frames     = 0u;
-    uint32_t    verify_idle_ms = 0u;
-    const char* screenshot_ppm = NULL;
-    const char* shader_dir     = "./build/shaders";
-    const char* pak_path       = NULL;
-    int         has_pick_at    = 0;
-    float       pick_at_x      = 0.0f;
-    float       pick_at_y      = 0.0f;
-    int         has_click_at   = 0;
-    float       click_at_x     = 0.0f;
-    float       click_at_y     = 0.0f;
-    int         force_guides   = 0;
-    int         force_ai_open  = 0;
-    const char* ai_ipc_path    = NULL;
-    uint32_t    spawn_n        = 0u;
-    uint32_t    swarm_n        = 0u;
-    uint32_t    swarm_mode     = 0u;
+    int headless = 0, headless_ren = 0, has_pick_at = 0, has_click_at = 0, force_guides = 0, force_ai_open = 0;
+    uint32_t req_w = 1280u, req_h = 720u, max_frames = 0u, verify_idle_ms = 0u, spawn_n = 0u, swarm_n = 0u, swarm_mode = 0u;
+    float pick_at_x = 0.0f, pick_at_y = 0.0f, click_at_x = 0.0f, click_at_y = 0.0f;
+    const char *screenshot_ppm = NULL, *shader_dir = "./build/shaders", *pak_path = NULL, *ai_ipc_path = NULL;
+    MalphasBenchConfig bench;
+    malphas_bench_config_init(&bench);
     const char* env_swarm      = getenv("MALPHAS_SWARM_COUNT");
     if (env_swarm && env_swarm[0] != '\0') swarm_n = (uint32_t)strtoul(env_swarm, NULL, 10);
 
@@ -373,25 +359,19 @@ int main(int argc, char** argv) {
             if (sscanf(argv[++i], "%f,%f", &pick_at_x, &pick_at_y) == 2) has_pick_at = 1;
         } else if (strcmp(argv[i], "--click-at") == 0 && i + 1 < argc) {
             if (sscanf(argv[++i], "%f,%f", &click_at_x, &click_at_y) == 2) has_click_at = 1;
-        } else if (strcmp(argv[i], "--guides-overlay") == 0) {
-            force_guides = 1;
-        } else if (strcmp(argv[i], "--ai-open") == 0) {
-            force_ai_open = 1;
-        } else if (strcmp(argv[i], "--ai-ipc") == 0 && i + 1 < argc) {
-            ai_ipc_path = argv[++i];
-        } else if (strcmp(argv[i], "--spawn-n") == 0 && i + 1 < argc) {
-            spawn_n = (uint32_t)strtoul(argv[++i], NULL, 10);
-        } else if (strcmp(argv[i], "--swarm") == 0 && i + 1 < argc) {
-            swarm_n = (uint32_t)strtoul(argv[++i], NULL, 10);
-        } else if (strcmp(argv[i], "--swarm-mode") == 0 && i + 1 < argc) {
-            swarm_mode = (uint32_t)strtoul(argv[++i], NULL, 10);
-        } else {
-            core_lib = argv[i];
-        }
+        } else if (strcmp(argv[i], "--guides-overlay") == 0) { force_guides = 1;
+        } else if (strcmp(argv[i], "--ai-open") == 0) { force_ai_open = 1;
+        } else if (strcmp(argv[i], "--ai-ipc") == 0 && i + 1 < argc) { ai_ipc_path = argv[++i];
+        } else if (strcmp(argv[i], "--spawn-n") == 0 && i + 1 < argc) { spawn_n = (uint32_t)strtoul(argv[++i], NULL, 10);
+        } else if (strcmp(argv[i], "--swarm") == 0 && i + 1 < argc) { swarm_n = (uint32_t)strtoul(argv[++i], NULL, 10);
+        } else if (strcmp(argv[i], "--swarm-mode") == 0 && i + 1 < argc) { swarm_mode = (uint32_t)strtoul(argv[++i], NULL, 10);
+        } else if (malphas_bench_parse_arg(&bench, argc, argv, &i)) {
+        } else { core_lib = argv[i]; }
     }
+    if (bench.bench_frames > 0u && max_frames == 0u) max_frames = bench.warmup_frames + bench.bench_frames + 2u;
 
 #if !defined(__linux__)
-    (void)headless_ren; (void)req_w; (void)req_h;
+    (void)headless_ren; (void)req_w; (void)req_h; (void)bench;
     (void)max_frames; (void)verify_idle_ms; (void)screenshot_ppm; (void)shader_dir; (void)pak_path;
     (void)has_pick_at; (void)pick_at_x; (void)pick_at_y;
     (void)has_click_at; (void)click_at_x; (void)click_at_y;
@@ -496,11 +476,12 @@ int main(int argc, char** argv) {
                 fprintf(stderr, "warn: failed to load --pak '%s' (using fallback mesh pool)\n", pak_path);
             }
         }
-        if (swarm_n > 0u) {
-            if (malphas_vk_renderer_set_swarm(vk_renderer, swarm_n, swarm_mode) != 0) {
-                fprintf(stderr, "warn: failed to configure --swarm %u\n", swarm_n);
-            }
+        if (swarm_n > 0u && malphas_vk_renderer_set_swarm(vk_renderer, swarm_n, swarm_mode) != 0) {
+            fprintf(stderr, "warn: failed to configure --swarm %u\n", swarm_n);
         }
+        malphas_vk_renderer_set_env(vk_renderer, bench.outdoor_sky, bench.sun_override ? bench.sun_dir : NULL);
+        MalphasBenchStats bench_stats;
+        malphas_bench_stats_init(&bench_stats, bench.bench_frames);
         const int inotify_fd = setup_inotify_watch(core_lib);
         const int is_player  = (strstr(core_lib, "player") != NULL);
         MalphasAiRuntime* ai_rt = is_player ? NULL : pal_ai_create(NULL, ai_ipc_path);
@@ -622,7 +603,12 @@ int main(int argc, char** argv) {
             t_prev = t_now;
 
             /* Sync frame N-2 slot & coherent pick readback before core writes double-buffered GPU slices */
+            const double frame_t0 = now_monotonic_sec();
             malphas_vk_renderer_begin_frame(vk_renderer, frame.frame_index, &vk_caps);
+            if (bench.bench_frames > 0u && rendered_frames >= 2u) {
+                malphas_bench_stats_record(&bench_stats, bench.warmup_frames,
+                    malphas_vk_renderer_last_gpu_us(vk_renderer), (frame_t0 - t_prev) * 1e6);
+            }
             frame.input_events_ptr      = (uint64_t)(uintptr_t)events;
             frame.ui_primitives_ptr     = (uint64_t)(uintptr_t)malphas_vk_renderer_ui_buffer_ptr(vk_renderer, frame.frame_index);
             frame.light_guides_ptr      = (uint64_t)(uintptr_t)malphas_vk_renderer_guides_readback_ptr(vk_renderer, frame.frame_index);
@@ -636,6 +622,11 @@ int main(int argc, char** argv) {
             frame.dirty_packet_count    = 0u;
 
             core.tick_fn(&host);
+            if (bench.hide_ui) { frame.ui_primitive_count = 0u; frame.vp_x = 0u; frame.vp_y = 0u; frame.vp_w = win_w; frame.vp_h = win_h; }
+            if (bench.cam_override != 0u && frame.camera_gpu_ptr != 0ULL) {
+                malphas_bench_write_camera(&bench, frame.vp_w ? frame.vp_w : win_w, frame.vp_h ? frame.vp_h : win_h, (void*)(uintptr_t)frame.camera_gpu_ptr);
+                frame.frame_flags |= MALPHAS_FRAME_FLAG_CAMERA_WRITTEN;
+            }
 
             if (!use_headless) {
                 if (use_wayland) pal_wl_set_cursor(&wl_win, frame.cursor_shape);
@@ -760,6 +751,8 @@ int main(int argc, char** argv) {
             }
         }
 
+        malphas_bench_stats_print(&bench_stats, &bench, win_w, win_h);
+        malphas_bench_stats_destroy(&bench_stats);
         printf("WORKBENCH EXIT | backend=%s rendered_frames=%u idle_waits=%u selected=%u picked=%llu ui_prims=%u reloads=%u\n",
                be_name,
                rendered_frames, idle_entries, last_sel_id,

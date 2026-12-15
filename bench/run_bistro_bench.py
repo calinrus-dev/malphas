@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""Reproducible 3-camera Amazon Lumberyard Bistro (CC-BY 4.0) GPU benchmark harness.
+
+Uses the exact 3 official camera poses, 60-degree vertical FOV, 1920x1080 resolution, and
+directional sun vector from Bevy's `examples/large_scenes/bistro/src/main.rs` so results are
+directly comparable 1:1 on the same hardware (local desktop Wayland/XCB or headless cloud L4).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_PAK = ROOT / "bench" / ".cache" / "bistro" / "bistro_exterior.mpak"
+DEFAULT_OUT_MD = ROOT / "bench" / "BISTRO_RESULTS.md"
+DEFAULT_CAP_DIR = ROOT / "bench" / ".cache" / "bistro" / "captures"
+
+# Exact Bevy `examples/large_scenes/bistro/src/main.rs` CameraPositions[0..2] (fov = PI/3 = 60 deg)
+BEVY_BISTRO_CAMERAS = (
+    (
+        "cam1_street",
+        "Street Hero View (Bevy Cam 1)",
+        "-10.5,1.7,-1.0,-0.05678932,0.7372272,-0.062454797,-0.670351,60.0",
+    ),
+    (
+        "cam2_boulevard",
+        "Far Boulevard Overview (Bevy Cam 2)",
+        "56.23809,2.9985719,28.96291,0.0020175162,0.35272083,-0.0007605003,0.93572617,60.0",
+    ),
+    (
+        "cam3_intersection",
+        "Le Petit Coin Intersection (Bevy Anim Cam 1)",
+        "-14.752817,6.279289,5.691277,-0.031593435,-0.516736,-0.019086324,0.8553488,60.0",
+    ),
+)
+
+# Exact Bevy Bistro sun vector: R_x(-0.35*PI) * R_y(-0.13*PI) * (0, 0, +1)
+BEVY_BISTRO_SUN = "-0.3971,0.8178,0.4167"
+
+RE_LIVE = re.compile(r'WORKBENCH LIVE \| BACKEND=(\S+) GPU="([^"]+)" VK=(\S+) TIER=(\d+) SG=(\d+) VRAM=(\d+)MiB')
+RE_MESH = re.compile(r"MESH POOL \| source=\S+ meshes=(\d+) mats=(\d+) insts=(\d+) verts=(\d+) tris=(\d+)")
+RE_SUMMARY = re.compile(
+    r"BENCH_SUMMARY \| label=(\S+) res=(\d+)x(\d+) frames=(\d+) "
+    r"avg_gpu_ms=([0-9.]+) p50_gpu_ms=([0-9.]+) p95_gpu_ms=([0-9.]+) p99_gpu_ms=([0-9.]+) "
+    r"low1_gpu_ms=([0-9.]+) avg_gpu_fps=([0-9.]+) low1_gpu_fps=([0-9.]+) "
+    r"avg_wall_ms=([0-9.]+) p99_wall_ms=([0-9.]+)"
+)
+RE_TEL = re.compile(
+    r"GPU_TELEMETRY \| vram_used=([0-9.]+)MiB vram_res=([0-9.]+)MiB blocks=(\d+) allocs=(\d+) frag=([0-9.]+) \| "
+    r"rg_passes=(\d+) rg_gpu=([0-9.]+)us \| swarm=(\d+)\(evts=(\d+)\) pbr_tex=(\d+) rt=(\d+)\(blas=(\d+)\) \| "
+    r"hiz_p1=(\d+) hiz_p2=(\d+) frust_cull=(\d+) hiz_occ=(\d+)(.*)"
+)
+
+
+def parse_passes(tail: str) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for tok in tail.strip().split():
+        if "=" in tok and tok.endswith("us"):
+            k, v = tok.split("=", 1)
+            try:
+                out[k] = float(v[:-2])
+            except ValueError:
+                pass
+    return out
+
+
+def run_camera(
+    pal_bin: Path,
+    core_lib: Path,
+    shaders_dir: Path,
+    pak_path: Path,
+    label: str,
+    cam_quat: str,
+    width: int,
+    height: int,
+    frames: int,
+    warmup: int,
+    headless: bool,
+    disable_rt: bool,
+    screenshot_ppm: Path | None,
+) -> dict:
+    cmd = [
+        str(pal_bin),
+        "--core", str(core_lib),
+        "--shaders", str(shaders_dir),
+        "--pak", str(pak_path),
+        "--width", str(width),
+        "--height", str(height),
+        "--cam-quat", cam_quat,
+        "--sun", BEVY_BISTRO_SUN,
+        "--outdoor-sky",
+        "--hide-ui",
+        "--bench-frames", str(frames),
+        "--bench-warmup", str(warmup),
+        "--bench-label", label,
+    ]
+    if headless:
+        cmd.append("--headless-render")
+    if screenshot_ppm is not None:
+        screenshot_ppm.parent.mkdir(parents=True, exist_ok=True)
+        cmd.extend(["--screenshot", str(screenshot_ppm)])
+
+    env = os.environ.copy()
+    env["MALPHAS_GPU_TELEMETRY"] = "1"
+    if headless:
+        env.pop("WAYLAND_DISPLAY", None)
+        env.pop("DISPLAY", None)
+    if disable_rt:
+        env["MALPHAS_DISABLE_RT"] = "1"
+    else:
+        env.pop("MALPHAS_DISABLE_RT", None)
+
+    print(f"+ [{label}] {'Tier-0 SDF' if disable_rt else 'Tier-1 RT'} ({width}x{height}, {frames}f)...", flush=True)
+    proc = subprocess.run(cmd, env=env, capture_output=True, text=True, check=True)
+    combined = proc.stdout + "\n" + proc.stderr
+
+    m_live = RE_LIVE.search(combined)
+    m_mesh = list(RE_MESH.finditer(combined))
+    m_sum = RE_SUMMARY.search(combined)
+    m_tel = RE_TEL.search(combined)
+    if not m_sum or not m_tel:
+        raise RuntimeError(f"Missing BENCH_SUMMARY or GPU_TELEMETRY for {label}:\n{combined[-1200:]}")
+
+    res = {
+        "label": m_sum.group(1),
+        "tier": 0 if disable_rt else (int(m_live.group(4)) if m_live else 1),
+        "backend": m_live.group(1) if m_live else "unknown",
+        "gpu": m_live.group(2) if m_live else "unknown",
+        "vk": m_live.group(3) if m_live else "1.3",
+        "vram_total_mib": int(m_live.group(6)) if m_live else 0,
+        "width": int(m_sum.group(2)),
+        "height": int(m_sum.group(3)),
+        "frames": int(m_sum.group(4)),
+        "avg_gpu_ms": float(m_sum.group(5)),
+        "p50_gpu_ms": float(m_sum.group(6)),
+        "p95_gpu_ms": float(m_sum.group(7)),
+        "p99_gpu_ms": float(m_sum.group(8)),
+        "low1_gpu_ms": float(m_sum.group(9)),
+        "avg_gpu_fps": float(m_sum.group(10)),
+        "low1_gpu_fps": float(m_sum.group(11)),
+        "avg_wall_ms": float(m_sum.group(12)),
+        "p99_wall_ms": float(m_sum.group(13)),
+        "vram_used_mib": float(m_tel.group(1)),
+        "vram_res_mib": float(m_tel.group(2)),
+        "pbr_tex": int(m_tel.group(10)),
+        "rt_enabled": int(m_tel.group(11)),
+        "blas_count": int(m_tel.group(12)),
+        "hiz_p1": int(m_tel.group(13)),
+        "hiz_p2": int(m_tel.group(14)),
+        "frust_cull": int(m_tel.group(15)),
+        "hiz_occ": int(m_tel.group(16)),
+        "passes_us": parse_passes(m_tel.group(17)),
+    }
+    if m_mesh:
+        lm = m_mesh[-1]
+        res["scene"] = {
+            "meshes": int(lm.group(1)),
+            "mats": int(lm.group(2)),
+            "insts": int(lm.group(3)),
+            "verts": int(lm.group(4)),
+            "tris": int(lm.group(5)),
+        }
+    if screenshot_ppm is not None and screenshot_ppm.is_file():
+        try:
+            from PIL import Image
+
+            png_path = screenshot_ppm.with_suffix(".png")
+            Image.open(screenshot_ppm).save(png_path)
+            screenshot_ppm.unlink(missing_ok=True)
+            res["capture_png"] = str(png_path)
+        except Exception:
+            res["capture_ppm"] = str(screenshot_ppm)
+    print(
+        f"  -> avg_gpu={res['avg_gpu_ms']:.2f}ms ({res['avg_gpu_fps']:.1f} FPS) "
+        f"p50={res['p50_gpu_ms']:.2f}ms p99={res['p99_gpu_ms']:.2f}ms 1%low={res['low1_gpu_fps']:.1f} FPS "
+        f"| Hi-Z P1={res['hiz_p1']} P2={res['hiz_p2']} frust={res['frust_cull']} occ={res['hiz_occ']} "
+        f"| VRAM={res['vram_used_mib']:.1f}MiB",
+        flush=True,
+    )
+    return res
+
+
+def render_markdown(results: list[dict], pak_path: Path) -> str:
+    r0 = results[0]
+    sc = r0.get("scene", {})
+    lines = [
+        "# Amazon Lumberyard Bistro — Live Vulkan 1.3 GPU Benchmark Results",
+        "",
+        "Measured live on the **Amazon Lumberyard Bistro Exterior** scene (ORCA v5.2, CC-BY 4.0) using the **exact 3 official camera poses, 60° vertical FOV, and directional sun vector** from Bevy's `examples/large_scenes/bistro/src/main.rs`.",
+        "",
+        "## Hardware & Scene Configuration",
+        "",
+        f"- **GPU:** `{r0['gpu']}` (Vulkan `{r0['vk']}`, `{r0['vram_total_mib']} MiB` VRAM)",
+        f"- **Host OS / Arch:** `{platform.system()} {platform.release()} ({platform.machine()})`",
+        f"- **Backend / Resolution:** `{r0['backend']}` @ `{r0['width']}x{r0['height']}` (`--hide-ui`, pure fullscreen 3D viewport)",
+        f"- **Scene (`{pak_path.name}`):** `{sc.get('tris', 0):,}` triangles, `{sc.get('verts', 0):,}` vertices, `{sc.get('meshes', 0)}` unique meshes/BLASes, `{sc.get('insts', 0)}` `MINST001` instances, `{sc.get('mats', 0)}` PBR materials, `{r0['pbr_tex']}` mipmapped BC7 KTX2 bindless textures, `ALPHA_MASK` foliage cutout enabled",
+        f"- **Measurement:** `{r0['frames']}` hardware Vulkan timestamped frames per pose after warmup (`1% low FPS = 1000 / mean(worst 1% GPU frame ms)`)",
+        "",
+        "## Per-Camera GPU Performance (3 Official Bevy Bistro Poses)",
+        "",
+        "| Camera Pose | Ray Tier | Avg GPU (ms) | Avg FPS | p50 (ms) | p99 (ms) | 1% Low FPS | Hi-Z P1+P2 Drawn | Frustum / Hi-Z Culled | TLSF VRAM (MiB) |",
+        "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for r in results:
+        tier_s = f"Tier {r['tier']} ({'HW RayQuery' if r['rt_enabled'] else 'SDF Clipmap'})"
+        drawn = f"{r['hiz_p1']}+{r['hiz_p2']}"
+        culled = f"{r['frust_cull']} / {r['hiz_occ']}"
+        lines.append(
+            f"| `{r['label']}` | {tier_s} | **{r['avg_gpu_ms']:.2f}** | **{r['avg_gpu_fps']:.1f}** | "
+            f"{r['p50_gpu_ms']:.2f} | {r['p99_gpu_ms']:.2f} | {r['low1_gpu_fps']:.1f} | "
+            f"{drawn} | {culled} | {r['vram_used_mib']:.1f} |"
+        )
+
+    lines.extend([
+        "",
+        "## Per-Pass Render Graph GPU Breakdown (Last Frame, us)",
+        "",
+        "| Camera Pose | Tier | TlasBuild | HiZCull P1+P2 | VisRaster P1+P2 | HiZBuild P1+P2 | Sirius GI | Resolve |",
+        "| :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ])
+    for r in results:
+        p = r["passes_us"]
+        cull = p.get("HiZCullP1", 0.0) + p.get("HiZCullP2", 0.0)
+        vis = p.get("VisRasterP1", 0.0) + p.get("VisRasterP2", 0.0)
+        hiz = p.get("HiZBuildP1", 0.0) + p.get("HiZBuildP2", 0.0)
+        sir = p.get("SiriusInvalidate", 0.0) + p.get("SiriusUpdate", 0.0) + p.get("SiriusReSTIR", 0.0) + p.get("SiriusDenoise", 0.0)
+        res_us = p.get("ResolveAndUI", 0.0)
+        lines.append(
+            f"| `{r['label']}` | T{r['tier']} | {p.get('TlasBuild', 0.0):.1f} us | {cull:.1f} us | "
+            f"{vis:.1f} us | {hiz:.1f} us | {sir:.1f} us | {res_us:.1f} us |"
+        )
+
+    lines.extend([
+        "",
+        "## Reproducibility",
+        "",
+        "```bash",
+        "# 1. Fetch & bake Amazon Lumberyard Bistro Exterior (CC-BY 4.0) into gitignored bench/.cache/bistro/",
+        "python3 scripts/fetch_bistro.py --bake --max-tex 1024",
+        "",
+        "# 2. Run the 3-camera benchmark (works locally and headless on cloud GPUs such as Google Colab L4)",
+        "python3 bench/run_bistro_bench.py --headless --frames 60 --write-md",
+        "```",
+        "",
+        "> **Scope Note:** Malphas runs the Bistro Exterior (`2.83M` tris, `1,591` instances, `132` materials, `264` BC7 KTX2 textures) with a single directional sun + Sirius RCPG multi-bounce GI + hardware `VK_KHR_ray_query` shadows + 2-phase Hi-Z indirect culling (`<= 2` CPU draws) and no TAA/Bloom/IBL skybox yet. Multi-light BDA + emissive triangle ReSTIR DI + HDRI skybox IBL are scheduled for the next milestone.",
+        "",
+    ])
+    return "\n".join(lines)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Run 3-camera Amazon Lumberyard Bistro Vulkan 1.3 benchmark")
+    ap.add_argument("--pak", type=Path, default=DEFAULT_PAK)
+    ap.add_argument("--pal", type=Path, default=ROOT / "build" / "verify" / "pal_posix")
+    ap.add_argument("--core", type=Path, default=ROOT / "build" / "host-player" / "libmalphas_core.so")
+    ap.add_argument("--shaders", type=Path, default=ROOT / "build" / "shaders")
+    ap.add_argument("--width", type=int, default=1920)
+    ap.add_argument("--height", type=int, default=1080)
+    ap.add_argument("--frames", type=int, default=60)
+    ap.add_argument("--warmup", type=int, default=10)
+    ap.add_argument("--headless", action="store_true", help="Force display-less --headless-render (ideal for Colab/CI GPUs)")
+    ap.add_argument("--include-tier0", action="store_true", help="Also benchmark Tier-0 Global SDF Clipmap fallback")
+    ap.add_argument("--captures-dir", type=Path, default=DEFAULT_CAP_DIR)
+    ap.add_argument("--no-captures", action="store_true")
+    ap.add_argument("--write-md", action="store_true", help="Write bench/BISTRO_RESULTS.md")
+    ap.add_argument("--out-json", type=Path, default=None)
+    args = ap.parse_args()
+
+    if not args.pak.is_file():
+        print(f"error: Bistro .mpak not found at {args.pak}. Run: python3 scripts/fetch_bistro.py --bake", file=sys.stderr)
+        return 1
+
+    results: list[dict] = []
+    tiers = [False, True] if args.include_tier0 else [False]
+    for disable_rt in tiers:
+        for cam_id, _desc, cam_quat in BEVY_BISTRO_CAMERAS:
+            tag = f"{cam_id}_t0" if disable_rt else cam_id
+            cap = None if args.no_captures else (args.captures_dir / f"{tag}.ppm")
+            res = run_camera(
+                args.pal, args.core, args.shaders, args.pak,
+                tag, cam_quat, args.width, args.height, args.frames, args.warmup,
+                args.headless, disable_rt, cap,
+            )
+            results.append(res)
+
+    if args.out_json:
+        args.out_json.parent.mkdir(parents=True, exist_ok=True)
+        args.out_json.write_text(json.dumps(results, indent=2), encoding="utf-8")
+    if args.write_md:
+        DEFAULT_OUT_MD.write_text(render_markdown(results, args.pak), encoding="utf-8")
+        print(f"Wrote {DEFAULT_OUT_MD.relative_to(ROOT)}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

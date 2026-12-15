@@ -698,6 +698,7 @@ int32_t malphas_vk_device_init_headless(MalphasVkRenderer* r, MalphasVkRuntime* 
 
 int32_t malphas_vk_alloc_renderer_buffers(MalphasVkRenderer* r, MalphasVkCaps* caps) {
     r->mesh_vcounts   = (uint32_t*)calloc(MAX_MESH_ASSETS, sizeof(uint32_t));
+    r->mesh_bounds    = (GpuMeshBounds32*)calloc(MAX_MESH_ASSETS, sizeof(GpuMeshBounds32));
     r->rt_blas        = (VkAccelerationStructureKHR*)calloc(MALPHAS_RT_MAX_BLAS, sizeof(VkAccelerationStructureKHR));
     r->rt_blas_bda    = (uint64_t*)calloc(MALPHAS_RT_MAX_BLAS, sizeof(uint64_t));
     r->buf_rt_blas    = (BdaBuffer*)calloc(MALPHAS_RT_MAX_BLAS, sizeof(BdaBuffer));
@@ -705,7 +706,7 @@ int32_t malphas_vk_alloc_renderer_buffers(MalphasVkRenderer* r, MalphasVkCaps* c
     r->pbr_tex_allocs = (MalphasVramAlloc*)calloc(MALPHAS_MAX_PBR_TEXTURES, sizeof(MalphasVramAlloc));
     r->pbr_tex_views  = (VkImageView*)calloc(MALPHAS_MAX_PBR_TEXTURES, sizeof(VkImageView));
     r->pbr_tex_slots  = (uint32_t*)calloc(MALPHAS_MAX_PBR_TEXTURES, sizeof(uint32_t));
-    if (!r->mesh_vcounts || !r->rt_blas || !r->rt_blas_bda || !r->buf_rt_blas ||
+    if (!r->mesh_vcounts || !r->mesh_bounds || !r->rt_blas || !r->rt_blas_bda || !r->buf_rt_blas ||
         !r->pbr_tex_images || !r->pbr_tex_allocs || !r->pbr_tex_views || !r->pbr_tex_slots) return -15;
     const VkFlags ssbo       = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     const VkFlags ssbo_clr   = ssbo | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -769,6 +770,8 @@ void malphas_vk_destroy_renderer_buffers(MalphasVkRenderer* r) {
         malphas_vk_destroy_bda_buffer(r, &r->buf_draw_counts[i]);
     }
     free(r->mesh_vcounts);   r->mesh_vcounts   = NULL;
+    free(r->mesh_bounds);    r->mesh_bounds    = NULL;
+    free(r->pak_insts);      r->pak_insts      = NULL;
     free(r->rt_blas);        r->rt_blas        = NULL;
     free(r->rt_blas_bda);    r->rt_blas_bda    = NULL;
     free(r->buf_rt_blas);    r->buf_rt_blas    = NULL;

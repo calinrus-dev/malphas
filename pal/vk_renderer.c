@@ -181,6 +181,15 @@ void* malphas_vk_renderer_guides_readback_ptr(void* renderer, uint64_t fi) { ret
 void* malphas_vk_renderer_upload_ring_ptr(void* renderer, uint64_t fi) { return renderer ? ((MalphasVkRenderer*)renderer)->buf_upload_ring[fi & 1ULL].mapped : NULL; }
 uint32_t malphas_vk_renderer_upload_ring_capacity(void* renderer) { return renderer ? UPLOAD_RING_CAPACITY : 0u; }
 void* malphas_vk_renderer_camera_buffer_ptr(void* renderer, uint64_t fi) { return renderer ? ((MalphasVkRenderer*)renderer)->buf_camera[fi & 1ULL].mapped : NULL; }
+void malphas_vk_renderer_set_env(void* renderer, uint32_t outdoor_sky, const float* sun_dir3) {
+    MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
+    if (!r) return;
+    r->outdoor_sky = outdoor_sky ? 1u : 0u;
+    if (sun_dir3) { r->sun_override_active = 1u; memcpy(r->sun_override_dir, sun_dir3, 12u); }
+}
+double malphas_vk_renderer_last_gpu_us(void* renderer) {
+    return renderer ? ((const MalphasVkRenderer*)renderer)->rg_timings.total_gpu_us : 0.0;
+}
 
 int32_t malphas_vk_renderer_upload_ui_atlas(void* renderer, const void* rgba_ptr, uint32_t w, uint32_t h) {
     MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
@@ -279,6 +288,7 @@ int32_t malphas_vk_renderer_draw_frame(
     const uint32_t inst_cap = r->instance_capacity > 0u ? r->instance_capacity : MAX_SCENE_INSTANCES;
     uint32_t draw_instances = frame->active_entity_count;
     if (draw_instances == 0u) draw_instances = 4u;
+    malphas_vk_mesh_seed_pak_instances(r, fi, &dirty_count, &draw_instances);
     if (r->swarm_count > 0u) {
         uint32_t sw_end = r->swarm_base_slot + r->swarm_count;
         if (sw_end > draw_instances) draw_instances = sw_end;
@@ -309,7 +319,7 @@ int32_t malphas_vk_renderer_draw_frame(
     sg->cascade_count           = 4u;
     sg->selected_entity_id      = selected_entity_id;
     sg->frame_index             = (uint32_t)frame->frame_index;
-    sg->flags                   = frame->sirius_guiding_enabled ? 1u : 0u;
+    sg->flags                   = (frame->sirius_guiding_enabled ? 1u : 0u) | (r->outdoor_sky ? 2u : 0u);
     sg->pad[0]                  = r->material_count;
     sg->pad[1]                  = (vp_x & 0xFFFFu) | ((vp_y & 0xFFFFu) << 16u);
     sg->pad[2]                  = (vp_w & 0xFFFFu) | ((vp_h & 0xFFFFu) << 16u);
@@ -337,9 +347,9 @@ int32_t malphas_vk_renderer_draw_frame(
     pc.ray_tier                = r->rt_enabled;
     pc.sirius_guiding_enabled  = frame->sirius_guiding_enabled;
     pc.cursor_packed_xy        = (cx & 0xFFFFu) | ((cy & 0xFFFFu) << 16u);
-    pc.sun_dir[0]              = -0.70f;
-    pc.sun_dir[1]              = 0.52f;
-    pc.sun_dir[2]              = 0.48f;
+    pc.sun_dir[0]              = r->sun_override_active ? r->sun_override_dir[0] : -0.70f;
+    pc.sun_dir[1]              = r->sun_override_active ? r->sun_override_dir[1] :  0.52f;
+    pc.sun_dir[2]              = r->sun_override_active ? r->sun_override_dir[2] :  0.48f;
     pc.sun_illuminance_lux     = 80000.0f;
     pc.exposure_ev100          = 0.0f;
     pc.pad[0]                  = selected_entity_id;
@@ -638,8 +648,8 @@ int32_t malphas_vk_renderer_draw_frame(
     sw_att.imageLayout                 = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     sw_att.loadOp                      = VK_ATTACHMENT_LOAD_OP_CLEAR;
     sw_att.storeOp                     = VK_ATTACHMENT_STORE_OP_STORE;
-    sw_att.clearValue.color.float32[0] = 0.043f; sw_att.clearValue.color.float32[1] = 0.047f;
-    sw_att.clearValue.color.float32[2] = 0.063f; sw_att.clearValue.color.float32[3] = 1.00f;
+    sw_att.clearValue.color.float32[0] = r->outdoor_sky ? 0.56f : 0.043f; sw_att.clearValue.color.float32[1] = r->outdoor_sky ? 0.74f : 0.047f;
+    sw_att.clearValue.color.float32[2] = r->outdoor_sky ? 0.93f : 0.063f; sw_att.clearValue.color.float32[3] = 1.00f;
 
     VkRenderingInfo ri2;
     memset(&ri2, 0, sizeof(ri2));
