@@ -4,6 +4,8 @@
 #endif
 #include "flecs.h"
 #include <math.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -115,11 +117,13 @@ static void bench_01_simple_insert_10k(void) {
         ecs_world_t* w = ecs_init();
         ECS_COMPONENT(w, Pos);
         ECS_COMPONENT(w, Vel);
+        ecs_dim(w, N);
+        ecs_table_t* tbl = ecs_table_add_id(w, ecs_table_add_id(w, NULL, ecs_id(Pos)), ecs_id(Vel));
         double t0 = now_ns();
         for (int i = 0; i < N; ++i) {
-            ecs_entity_t e = ecs_new(w);
-            ecs_set(w, e, Pos, { i * 0.01f, i * 0.02f, i * 0.03f });
-            ecs_set(w, e, Vel, { 1.0f, -0.5f, 0.25f });
+            ecs_entity_t e = ecs_new_w_table(w, tbl);
+            *ecs_get_mut(w, e, Pos) = (Pos){ i * 0.01f, i * 0.02f, i * 0.03f };
+            *ecs_get_mut(w, e, Vel) = (Vel){ 1.0f, -0.5f, 0.25f };
             sink += e;
         }
         samples[it] = now_ns() - t0;
@@ -152,6 +156,7 @@ static void bench_02_batch_insert_10k(void) {
         ecs_world_t* w = ecs_init();
         ECS_COMPONENT(w, Pos);
         ECS_COMPONENT(w, Vel);
+        ecs_dim(w, N);
         double t0 = now_ns();
         const ecs_entity_t* ents = ecs_bulk_init(w, &(ecs_bulk_desc_t){
             .count = N,
@@ -199,8 +204,8 @@ static void bench_03_simple_iter_10k(void) {
     for (int k = 0; k < ITERS; ++k) {
         ecs_iter_t it = ecs_query_iter(w, q);
         while (ecs_query_next(&it)) {
-            Pos* p = ecs_field(&it, Pos, 0);
-            const Vel* v = ecs_field(&it, Vel, 1);
+            Pos* restrict p = ecs_field(&it, Pos, 0);
+            const Vel* restrict v = ecs_field(&it, Vel, 1);
             for (int i = 0; i < it.count; ++i) {
                 p[i].x += v[i].x * 0.016f;
                 p[i].y += v[i].y * 0.016f;
@@ -241,19 +246,23 @@ static void bench_04_frag_iter_26x64(void) {
             for (int i = 0; i < it.count; ++i) d[i].v *= 1.0001f;
         }
     }
-    double chk = 0.0;
     double t0 = now_ns();
     for (int k = 0; k < ITERS; ++k) {
         ecs_iter_t it = ecs_query_iter(w, q);
         while (ecs_query_next(&it)) {
-            DataVal* d = ecs_field(&it, DataVal, 0);
-            for (int i = 0; i < it.count; ++i) {
-                d[i].v *= 1.0001f;
-                chk += (double)d[i].v;
-            }
+            DataVal* restrict d = ecs_field(&it, DataVal, 0);
+            for (int i = 0; i < it.count; ++i) d[i].v *= 1.0001f;
         }
     }
     double avg = (now_ns() - t0) / (double)ITERS;
+    double chk = 0.0;
+    {
+        ecs_iter_t it = ecs_query_iter(w, q);
+        while (ecs_query_next(&it)) {
+            const DataVal* d = ecs_field(&it, DataVal, 0);
+            for (int i = 0; i < it.count; ++i) chk += (double)d[i].v;
+        }
+    }
     emit_bench("04_frag_iter_26x64", avg / 1e3, chk);
     ecs_query_fini(q);
     ecs_fini(w);
@@ -293,14 +302,13 @@ static void bench_05_heavy_math_10k(void) {
             }
         }
     }
-    double chk = 0.0;
     double t0 = now_ns();
     for (int k = 0; k < ITERS; ++k) {
         ecs_iter_t it = ecs_query_iter(w, q);
         while (ecs_query_next(&it)) {
-            Pos* p = ecs_field(&it, Pos, 0);
-            const Vel* v = ecs_field(&it, Vel, 1);
-            WorldPos* wp = ecs_field(&it, WorldPos, 2);
+            Pos* restrict p = ecs_field(&it, Pos, 0);
+            const Vel* restrict v = ecs_field(&it, Vel, 1);
+            WorldPos* restrict wp = ecs_field(&it, WorldPos, 2);
             for (int i = 0; i < it.count; ++i) {
                 p[i].x = fmaf(v[i].x, 0.016f, p[i].x);
                 p[i].y = fmaf(v[i].y, 0.016f, p[i].y);
@@ -310,11 +318,18 @@ static void bench_05_heavy_math_10k(void) {
                 wp[i].x = fmaf(p[i].x, c, -(p[i].z * s));
                 wp[i].y = p[i].y;
                 wp[i].z = fmaf(p[i].x, s, p[i].z * c);
-                chk += (double)wp[i].x;
             }
         }
     }
     double avg = (now_ns() - t0) / (double)ITERS;
+    double chk = 0.0;
+    {
+        ecs_iter_t it = ecs_query_iter(w, q);
+        while (ecs_query_next(&it)) {
+            const WorldPos* wp = ecs_field(&it, WorldPos, 2);
+            for (int i = 0; i < it.count; ++i) chk += (double)wp[i].x;
+        }
+    }
     emit_bench("05_heavy_math_10k", avg / 1e3, chk);
     ecs_query_fini(q);
     ecs_fini(w);
@@ -369,22 +384,26 @@ static void run_sparse_changed_bench(const char* name, int uniform_scatter) {
         ecs_iter_t ia = ecs_query_iter(w, q1);
         while (ecs_query_next(&ia)) {
             if (!ecs_iter_changed(&ia)) { ecs_iter_skip(&ia); continue; }
-            const Pos* p = ecs_field(&ia, Pos, 0);
-            WorldPos* wp = ecs_field(&ia, WorldPos, 1);
+            const Pos* restrict p = ecs_field(&ia, Pos, 0);
+            WorldPos* restrict wp = ecs_field(&ia, WorldPos, 1);
+            float local_sum = 0.0f;
             for (int i = 0; i < ia.count; ++i) {
                 wp[i] = (WorldPos){ p[i].x, p[i].y, p[i].z };
-                r1_acc += (double)wp[i].x;
+                local_sum += wp[i].x;
             }
+            r1_acc += (double)local_sum;
         }
         ecs_iter_t ib = ecs_query_iter(w, q2);
         while (ecs_query_next(&ib)) {
             if (!ecs_iter_changed(&ib)) { ecs_iter_skip(&ib); continue; }
-            const Pos* p = ecs_field(&ib, Pos, 0);
-            WorldPos* wp = ecs_field(&ib, WorldPos, 1);
+            const Pos* restrict p = ecs_field(&ib, Pos, 0);
+            WorldPos* restrict wp = ecs_field(&ib, WorldPos, 1);
+            float local_sum = 0.0f;
             for (int i = 0; i < ib.count; ++i) {
                 wp[i] = (WorldPos){ p[i].x, p[i].y, p[i].z };
-                r2_acc += (double)wp[i].x;
+                local_sum += wp[i].x;
             }
+            r2_acc += (double)local_sum;
         }
         total_ns += (now_ns() - t0);
     }
@@ -419,7 +438,7 @@ static void bench_07_hierarchy_4lvl_10k(void) {
     int idx1 = 0;
     for (int i = 0; i < 125; ++i)
         for (int c = 0; c < 5; ++c) {
-            d1[idx1] = ecs_new_w_pair(w, EcsChildOf, d0[i]);
+            d1[idx1] = ecs_new_w_parent(w, d0[i], NULL);
             ecs_set(w, d1[idx1], Pos, { 0.2f * c, 0.1f, 0.3f });
             ecs_set(w, d1[idx1], WorldPos, { 0, 0, 0 });
             idx1++;
@@ -427,7 +446,7 @@ static void bench_07_hierarchy_4lvl_10k(void) {
     int idx2 = 0;
     for (int i = 0; i < 625; ++i)
         for (int c = 0; c < 5; ++c) {
-            d2[idx2] = ecs_new_w_pair(w, EcsChildOf, d1[i]);
+            d2[idx2] = ecs_new_w_parent(w, d1[i], NULL);
             ecs_set(w, d2[idx2], Pos, { 0.1f * c, 0.2f, -0.1f });
             ecs_set(w, d2[idx2], WorldPos, { 0, 0, 0 });
             idx2++;
@@ -435,7 +454,7 @@ static void bench_07_hierarchy_4lvl_10k(void) {
     int c3 = 0;
     for (int i = 0; i < 3125 && c3 < 6125; ++i)
         for (int c = 0; c < 2 && c3 < 6125; ++c) {
-            ecs_entity_t e = ecs_new_w_pair(w, EcsChildOf, d2[i]);
+            ecs_entity_t e = ecs_new_w_parent(w, d2[i], NULL);
             ecs_set(w, e, Pos, { 0.05f, 0.05f, 0.05f });
             ecs_set(w, e, WorldPos, { 0, 0, 0 });
             c3++;
@@ -444,30 +463,57 @@ static void bench_07_hierarchy_4lvl_10k(void) {
         .terms = {
             { .id = ecs_id(Pos), .inout = EcsIn },
             { .id = ecs_id(WorldPos), .inout = EcsOut },
-            { .id = ecs_id(WorldPos), .inout = EcsIn, .oper = EcsOptional,
-              .src.id = EcsCascade | EcsUp, .trav = EcsChildOf }
+            { .id = ecs_id(EcsParent), .inout = EcsIn, .oper = EcsOptional }
         },
+        .group_by = EcsParentDepth,
+        .flags = EcsQueryGroupByOrdered,
         .cache_kind = EcsQueryCacheAuto
     });
     for (int k = 0; k < 10; ++k) {
         ecs_iter_t it = ecs_query_iter(w, q);
         while (ecs_query_next(&it)) {
-            const Pos* p = ecs_field(&it, Pos, 0);
-            WorldPos* wp = ecs_field(&it, WorldPos, 1);
-            const WorldPos* pwp = ecs_field(&it, WorldPos, 2);
-            if (!pwp) { for (int i = 0; i < it.count; ++i) wp[i] = (WorldPos){ p[i].x, p[i].y, p[i].z }; }
-            else { float px = pwp->x, py = pwp->y, pz = pwp->z; for (int i = 0; i < it.count; ++i) wp[i] = (WorldPos){ px + p[i].x, py + p[i].y, pz + p[i].z }; }
+            const Pos* restrict p = ecs_field(&it, Pos, 0);
+            WorldPos* restrict wp = ecs_field(&it, WorldPos, 1);
+            const EcsParent* restrict par = ecs_field(&it, EcsParent, 2);
+            if (!par) {
+                for (int i = 0; i < it.count; ++i) wp[i] = (WorldPos){ p[i].x, p[i].y, p[i].z };
+            } else {
+                ecs_entity_t last_pe = 0;
+                float px = 0.0f, py = 0.0f, pz = 0.0f;
+                for (int i = 0; i < it.count; ++i) {
+                    ecs_entity_t pe = par[i].value;
+                    if (pe != last_pe) {
+                        const WorldPos* pwp = ecs_get(w, pe, WorldPos);
+                        px = pwp->x; py = pwp->y; pz = pwp->z;
+                        last_pe = pe;
+                    }
+                    wp[i] = (WorldPos){ px + p[i].x, py + p[i].y, pz + p[i].z };
+                }
+            }
         }
     }
     double t0 = now_ns();
     for (int k = 0; k < ITERS; ++k) {
         ecs_iter_t it = ecs_query_iter(w, q);
         while (ecs_query_next(&it)) {
-            const Pos* p = ecs_field(&it, Pos, 0);
-            WorldPos* wp = ecs_field(&it, WorldPos, 1);
-            const WorldPos* pwp = ecs_field(&it, WorldPos, 2);
-            if (!pwp) { for (int i = 0; i < it.count; ++i) wp[i] = (WorldPos){ p[i].x, p[i].y, p[i].z }; }
-            else { float px = pwp->x, py = pwp->y, pz = pwp->z; for (int i = 0; i < it.count; ++i) wp[i] = (WorldPos){ px + p[i].x, py + p[i].y, pz + p[i].z }; }
+            const Pos* restrict p = ecs_field(&it, Pos, 0);
+            WorldPos* restrict wp = ecs_field(&it, WorldPos, 1);
+            const EcsParent* restrict par = ecs_field(&it, EcsParent, 2);
+            if (!par) {
+                for (int i = 0; i < it.count; ++i) wp[i] = (WorldPos){ p[i].x, p[i].y, p[i].z };
+            } else {
+                ecs_entity_t last_pe = 0;
+                float px = 0.0f, py = 0.0f, pz = 0.0f;
+                for (int i = 0; i < it.count; ++i) {
+                    ecs_entity_t pe = par[i].value;
+                    if (pe != last_pe) {
+                        const WorldPos* pwp = ecs_get(w, pe, WorldPos);
+                        px = pwp->x; py = pwp->y; pz = pwp->z;
+                        last_pe = pe;
+                    }
+                    wp[i] = (WorldPos){ px + p[i].x, py + p[i].y, pz + p[i].z };
+                }
+            }
         }
     }
     double avg = (now_ns() - t0) / (double)ITERS;
@@ -543,19 +589,120 @@ static void bench_09_random_lookup_10k(void) {
     ecs_fini(w);
 }
 
-static void sys_move_par(ecs_iter_t* it) {
-    Pos* p = ecs_field(it, Pos, 0);
-    const Vel* v = ecs_field(it, Vel, 1);
-    for (int i = 0; i < it->count; ++i) {
-        p[i].x += v[i].x * 0.016f;
-        p[i].y += v[i].y * 0.016f;
-        p[i].z += v[i].z * 0.016f;
+/* Identical 6-thread (main + 5 workers) C11 spin-pool to bench_malphas_driver.c
+ * for apples-to-apples parallel query dispatch via Flecs's official ecs_worker_iter API. */
+#define FLECS_PAR_WORKERS 5u
+#define FLECS_PAR_THREADS 6u
+typedef void (*FlecsParFn)(void*, uint32_t, uint32_t);
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t  cv;
+    pthread_t       th[FLECS_PAR_WORKERS];
+    int             init;
+    FlecsParFn      fn;
+    void*           ctx;
+    _Alignas(64) _Atomic uint32_t stop;
+    _Atomic uint32_t gen;
+    _Atomic uint32_t sleeping;
+    _Alignas(64) _Atomic uint32_t remaining;
+} FlecsSpinPool;
+static FlecsSpinPool g_par_pool;
+
+static inline void flecs_cpu_pause(void) {
+#if defined(__x86_64__) || defined(__i386__)
+    __asm__ volatile("pause" ::: "memory");
+#elif defined(__aarch64__)
+    __asm__ volatile("yield" ::: "memory");
+#endif
+}
+
+static void* flecs_pool_worker(void* arg) {
+    uint32_t tid = (uint32_t)(uintptr_t)arg;
+    uint32_t seen = 0u;
+    for (;;) {
+        uint32_t g = atomic_load_explicit(&g_par_pool.gen, memory_order_acquire);
+        if (g == seen) {
+            for (uint32_t spin = 0u; spin < 512u; ++spin) {
+                flecs_cpu_pause();
+                g = atomic_load_explicit(&g_par_pool.gen, memory_order_acquire);
+                if (g != seen || atomic_load_explicit(&g_par_pool.stop, memory_order_acquire)) break;
+            }
+            if (g == seen && !atomic_load_explicit(&g_par_pool.stop, memory_order_acquire)) {
+                pthread_mutex_lock(&g_par_pool.mu);
+                atomic_fetch_add_explicit(&g_par_pool.sleeping, 1u, memory_order_seq_cst);
+                while (!atomic_load_explicit(&g_par_pool.stop, memory_order_seq_cst) &&
+                       (g = atomic_load_explicit(&g_par_pool.gen, memory_order_seq_cst)) == seen) {
+                    pthread_cond_wait(&g_par_pool.cv, &g_par_pool.mu);
+                }
+                atomic_fetch_sub_explicit(&g_par_pool.sleeping, 1u, memory_order_relaxed);
+                pthread_mutex_unlock(&g_par_pool.mu);
+            }
+        }
+        if (atomic_load_explicit(&g_par_pool.stop, memory_order_acquire)) break;
+        seen = g;
+        g_par_pool.fn(g_par_pool.ctx, tid, FLECS_PAR_THREADS);
+        atomic_fetch_sub_explicit(&g_par_pool.remaining, 1u, memory_order_release);
+    }
+    return NULL;
+}
+
+static void flecs_pool_init(void) {
+    if (g_par_pool.init) return;
+    memset(&g_par_pool, 0, sizeof(g_par_pool));
+    pthread_mutex_init(&g_par_pool.mu, NULL);
+    pthread_cond_init(&g_par_pool.cv, NULL);
+    for (uint32_t i = 0u; i < FLECS_PAR_WORKERS; ++i)
+        pthread_create(&g_par_pool.th[i], NULL, flecs_pool_worker, (void*)(uintptr_t)(i + 1u));
+    g_par_pool.init = 1;
+}
+
+static void flecs_pool_fini(void) {
+    if (!g_par_pool.init) return;
+    atomic_store_explicit(&g_par_pool.stop, 1u, memory_order_seq_cst);
+    pthread_mutex_lock(&g_par_pool.mu);
+    pthread_cond_broadcast(&g_par_pool.cv);
+    pthread_mutex_unlock(&g_par_pool.mu);
+    for (uint32_t i = 0u; i < FLECS_PAR_WORKERS; ++i) pthread_join(g_par_pool.th[i], NULL);
+    g_par_pool.init = 0;
+}
+
+static void flecs_pool_dispatch(FlecsParFn fn, void* ctx) {
+    flecs_pool_init();
+    g_par_pool.fn = fn;
+    g_par_pool.ctx = ctx;
+    atomic_store_explicit(&g_par_pool.remaining, FLECS_PAR_WORKERS, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_par_pool.gen, 1u, memory_order_seq_cst);
+    if (atomic_load_explicit(&g_par_pool.sleeping, memory_order_seq_cst) > 0u) {
+        pthread_mutex_lock(&g_par_pool.mu);
+        pthread_cond_broadcast(&g_par_pool.cv);
+        pthread_mutex_unlock(&g_par_pool.mu);
+    }
+    fn(ctx, 0u, FLECS_PAR_THREADS);
+    while (atomic_load_explicit(&g_par_pool.remaining, memory_order_acquire) > 0u) {
+        flecs_cpu_pause();
+    }
+}
+
+typedef struct { ecs_world_t* w; ecs_query_t* q; } ParMoveCtx;
+static void flecs_par_move_worker(void* arg, uint32_t tid, uint32_t nthreads) {
+    ParMoveCtx* c = (ParMoveCtx*)arg;
+    ecs_world_t* st = ecs_get_stage(c->w, (int32_t)tid);
+    ecs_iter_t qit = ecs_query_iter(st, c->q);
+    ecs_iter_t wit = ecs_worker_iter(&qit, (int32_t)tid, (int32_t)nthreads);
+    while (ecs_worker_next(&wit)) {
+        Pos* restrict p = ecs_field(&wit, Pos, 0);
+        const Vel* restrict v = ecs_field(&wit, Vel, 1);
+        for (int i = 0; i < wit.count; ++i) {
+            p[i].x += v[i].x * 0.016f;
+            p[i].y += v[i].y * 0.016f;
+            p[i].z += v[i].z * 0.016f;
+        }
     }
 }
 
 static void run_parallel_bench(const char* name, int n_entities, int warmup, int iters) {
     ecs_world_t* w = ecs_init();
-    ecs_set_threads(w, 6);
+    ecs_set_stage_count(w, (int32_t)FLECS_PAR_THREADS);
     ECS_COMPONENT(w, Pos);
     ECS_COMPONENT(w, Vel);
     Pos* pos = malloc(sizeof(Pos) * (size_t)n_entities);
@@ -571,19 +718,16 @@ static void run_parallel_bench(const char* name, int n_entities, int warmup, int
     });
     free(pos);
     free(vel);
-    ecs_entity_t sys = ecs_system(w, {
-        .phase = EcsOnUpdate,
-        .query.terms = { { ecs_id(Pos) }, { ecs_id(Vel), .inout = EcsIn } },
-        .callback = sys_move_par,
-        .multi_threaded = true
+    ecs_query_t* q = ecs_query(w, {
+        .terms = { { ecs_id(Pos) }, { ecs_id(Vel), .inout = EcsIn } },
+        .cache_kind = EcsQueryCacheAuto
     });
-    (void)sys;
-    for (int k = 0; k < warmup; ++k) ecs_progress(w, 0.016f);
+    ParMoveCtx pctx = { w, q };
+    for (int k = 0; k < warmup; ++k) flecs_pool_dispatch(flecs_par_move_worker, &pctx);
     double t0 = now_ns();
-    for (int k = 0; k < iters; ++k) ecs_progress(w, 0.016f);
+    for (int k = 0; k < iters; ++k) flecs_pool_dispatch(flecs_par_move_worker, &pctx);
     double avg = (now_ns() - t0) / (double)iters;
     double chk = 0.0;
-    ecs_query_t* q = ecs_query(w, { .terms = { { ecs_id(Pos), .inout = EcsIn } } });
     ecs_iter_t it = ecs_query_iter(w, q);
     while (ecs_query_next(&it)) {
         const Pos* p = ecs_field(&it, Pos, 0);
@@ -624,20 +768,24 @@ static void bench_11_dynamic_blobs_10k(void) {
             for (int i = 0; i < it.count; ++i) a[i].a += b[i].v[0];
         }
     }
-    double chk = 0.0;
     double t0 = now_ns();
     for (int k = 0; k < ITERS; ++k) {
         ecs_iter_t it = ecs_query_iter(w, q);
         while (ecs_query_next(&it)) {
-            Blob4* a = ecs_field(&it, Blob4, 0);
-            const Blob64* b = ecs_field(&it, Blob64, 1);
-            for (int i = 0; i < it.count; ++i) {
-                a[i].a += b[i].v[0];
-                chk += (double)a[i].a;
-            }
+            Blob4* restrict a = ecs_field(&it, Blob4, 0);
+            const Blob64* restrict b = ecs_field(&it, Blob64, 1);
+            for (int i = 0; i < it.count; ++i) a[i].a += b[i].v[0];
         }
     }
     double avg = (now_ns() - t0) / (double)ITERS;
+    double chk = 0.0;
+    {
+        ecs_iter_t it = ecs_query_iter(w, q);
+        while (ecs_query_next(&it)) {
+            const Blob4* a = ecs_field(&it, Blob4, 0);
+            for (int i = 0; i < it.count; ++i) chk += (double)a[i].a;
+        }
+    }
     emit_bench("11_dynamic_blobs_10k", avg / 1e3, chk);
     ecs_query_fini(q);
     ecs_fini(w);
@@ -651,7 +799,7 @@ static void bench_12_sparse_dontfrag_10k(void) {
     ECS_COMPONENT(w, Vel);
     ECS_COMPONENT(w, WorldPos);
     ECS_COMPONENT(w, SparseTagData);
-    ecs_add_id(w, ecs_id(SparseTagData), EcsSparse);
+    ecs_add_id(w, ecs_id(SparseTagData), EcsDontFragment);
     ecs_entity_t* ents = malloc(sizeof(ecs_entity_t) * N);
     for (int i = 0; i < N; ++i) {
         ents[i] = ecs_new(w);
@@ -660,14 +808,18 @@ static void bench_12_sparse_dontfrag_10k(void) {
         ecs_set(w, ents[i], WorldPos, { 0, 0, 0 });
     }
     for (int k = 0; k < 5; ++k) {
-        for (int i = 0; i < N; ++i) ecs_set(w, ents[i], SparseTagData, { (uint64_t)i, 7 });
+        for (int i = 0; i < N; ++i) *ecs_ensure(w, ents[i], SparseTagData) = (SparseTagData){ (uint64_t)i, 7 };
         for (int i = 0; i < N; ++i) ecs_remove(w, ents[i], SparseTagData);
     }
     uint64_t chk = 0;
     for (int k = 0; k < ROUNDS; ++k) {
         double t0 = now_ns();
-        for (int i = 0; i < N; ++i) ecs_set(w, ents[i], SparseTagData, { (uint64_t)i, (uint64_t)k });
-        for (int i = 0; i < N; ++i) chk += ecs_get(w, ents[i], SparseTagData)->a;
+        for (int i = 0; i < N; ++i) *ecs_ensure(w, ents[i], SparseTagData) = (SparseTagData){ (uint64_t)i, (uint64_t)k };
+        for (int i = 0; i < N; ++i) {
+            const SparseTagData* s = (const SparseTagData*)ecs_get_sparse_id(
+                w, ents[i], ecs_id(SparseTagData), sizeof(SparseTagData));
+            chk += s->a;
+        }
         for (int i = 0; i < N; ++i) ecs_remove(w, ents[i], SparseTagData);
         samples[k] = now_ns() - t0;
     }
@@ -682,6 +834,7 @@ static void bench_13_mn_relations_10k(void) {
     uint64_t pre_cnt = 0, post_cnt = 0;
     for (int r = 0; r < ROUNDS; ++r) {
         ecs_world_t* w = ecs_init();
+        ecs_dim(w, N + NT);
         ecs_entity_t Likes = ecs_new(w);
         ecs_add_id(w, Likes, EcsDontFragment);
         ecs_entity_t* tgts = malloc(sizeof(ecs_entity_t) * NT);
@@ -695,14 +848,14 @@ static void bench_13_mn_relations_10k(void) {
             ecs_add_pair(w, srcs[i], Likes, tgts[(i * 7 + 3) % NT]);
         }
         for (int i = 0; i < N; ++i) {
-            if (ecs_has_pair(w, srcs[i], Likes, EcsWildcard)) r_pre++;
+            if (ecs_get_target(w, srcs[i], Likes, 0) != 0) r_pre++;
         }
         for (int i = 0; i < 500; ++i) ecs_delete(w, tgts[i]);
         samples[r] = now_ns() - t0;
         if (r == ROUNDS - 1) {
             pre_cnt = r_pre;
             for (int i = 0; i < N; ++i) {
-                if (ecs_has_pair(w, srcs[i], Likes, EcsWildcard)) post_cnt++;
+                if (ecs_get_target(w, srcs[i], Likes, 0) != 0) post_cnt++;
             }
         }
         free(tgts);
@@ -722,7 +875,7 @@ static void bench_14_deep_12lvl_dfs_10k(void) {
     for (int ch = 0; ch < 833; ++ch) {
         ecs_entity_t par = 0;
         for (int lv = 0; lv < 12; ++lv) {
-            ecs_entity_t e = par ? ecs_new_w_pair(w, EcsChildOf, par) : ecs_new(w);
+            ecs_entity_t e = par ? ecs_new_w_parent(w, par, NULL) : ecs_new(w);
             ecs_set(w, e, Pos, { 1.0f, 0.25f, -0.1f });
             ecs_set(w, e, WorldPos, { 0, 0, 0 });
             all[created++] = e;
@@ -736,36 +889,63 @@ static void bench_14_deep_12lvl_dfs_10k(void) {
         all[created++] = e;
     }
     for (int k = 0; k < 100; ++k) {
-        ecs_add_pair(w, all[k * 12 + 6], EcsChildOf, all[((k + 1) % 833) * 12 + 1]);
+        ecs_set(w, all[k * 12 + 6], EcsParent, { all[((k + 1) % 833) * 12 + 1] });
     }
     ecs_query_t* q = ecs_query(w, {
         .terms = {
             { .id = ecs_id(Pos), .inout = EcsIn },
             { .id = ecs_id(WorldPos), .inout = EcsOut },
-            { .id = ecs_id(WorldPos), .inout = EcsIn, .oper = EcsOptional,
-              .src.id = EcsCascade | EcsUp, .trav = EcsChildOf }
+            { .id = ecs_id(EcsParent), .inout = EcsIn, .oper = EcsOptional }
         },
+        .group_by = EcsParentDepth,
+        .flags = EcsQueryGroupByOrdered,
         .cache_kind = EcsQueryCacheAuto
     });
     for (int k = 0; k < 5; ++k) {
         ecs_iter_t it = ecs_query_iter(w, q);
         while (ecs_query_next(&it)) {
-            const Pos* p = ecs_field(&it, Pos, 0);
-            WorldPos* wp = ecs_field(&it, WorldPos, 1);
-            const WorldPos* pwp = ecs_field(&it, WorldPos, 2);
-            if (!pwp) { for (int i = 0; i < it.count; ++i) wp[i] = (WorldPos){ p[i].x, p[i].y, p[i].z }; }
-            else { float px = pwp->x, py = pwp->y, pz = pwp->z; for (int i = 0; i < it.count; ++i) wp[i] = (WorldPos){ px + p[i].x, py + p[i].y, pz + p[i].z }; }
+            const Pos* restrict p = ecs_field(&it, Pos, 0);
+            WorldPos* restrict wp = ecs_field(&it, WorldPos, 1);
+            const EcsParent* restrict par = ecs_field(&it, EcsParent, 2);
+            if (!par) {
+                for (int i = 0; i < it.count; ++i) wp[i] = (WorldPos){ p[i].x, p[i].y, p[i].z };
+            } else {
+                ecs_entity_t last_pe = 0;
+                float px = 0.0f, py = 0.0f, pz = 0.0f;
+                for (int i = 0; i < it.count; ++i) {
+                    ecs_entity_t pe = par[i].value;
+                    if (pe != last_pe) {
+                        const WorldPos* pwp = ecs_get(w, pe, WorldPos);
+                        px = pwp->x; py = pwp->y; pz = pwp->z;
+                        last_pe = pe;
+                    }
+                    wp[i] = (WorldPos){ px + p[i].x, py + p[i].y, pz + p[i].z };
+                }
+            }
         }
     }
     double t0 = now_ns();
     for (int k = 0; k < ITERS; ++k) {
         ecs_iter_t it = ecs_query_iter(w, q);
         while (ecs_query_next(&it)) {
-            const Pos* p = ecs_field(&it, Pos, 0);
-            WorldPos* wp = ecs_field(&it, WorldPos, 1);
-            const WorldPos* pwp = ecs_field(&it, WorldPos, 2);
-            if (!pwp) { for (int i = 0; i < it.count; ++i) wp[i] = (WorldPos){ p[i].x, p[i].y, p[i].z }; }
-            else { float px = pwp->x, py = pwp->y, pz = pwp->z; for (int i = 0; i < it.count; ++i) wp[i] = (WorldPos){ px + p[i].x, py + p[i].y, pz + p[i].z }; }
+            const Pos* restrict p = ecs_field(&it, Pos, 0);
+            WorldPos* restrict wp = ecs_field(&it, WorldPos, 1);
+            const EcsParent* restrict par = ecs_field(&it, EcsParent, 2);
+            if (!par) {
+                for (int i = 0; i < it.count; ++i) wp[i] = (WorldPos){ p[i].x, p[i].y, p[i].z };
+            } else {
+                ecs_entity_t last_pe = 0;
+                float px = 0.0f, py = 0.0f, pz = 0.0f;
+                for (int i = 0; i < it.count; ++i) {
+                    ecs_entity_t pe = par[i].value;
+                    if (pe != last_pe) {
+                        const WorldPos* pwp = ecs_get(w, pe, WorldPos);
+                        px = pwp->x; py = pwp->y; pz = pwp->z;
+                        last_pe = pe;
+                    }
+                    wp[i] = (WorldPos){ px + p[i].x, py + p[i].y, pz + p[i].z };
+                }
+            }
         }
     }
     double avg = (now_ns() - t0) / (double)ITERS;
@@ -819,8 +999,8 @@ static void bench_15_scale_iter_100k(void) {
     for (int k = 0; k < ITERS; ++k) {
         ecs_iter_t it = ecs_query_iter(w, q);
         while (ecs_query_next(&it)) {
-            Pos* p = ecs_field(&it, Pos, 0);
-            const Vel* v = ecs_field(&it, Vel, 1);
+            Pos* restrict p = ecs_field(&it, Pos, 0);
+            const Vel* restrict v = ecs_field(&it, Vel, 1);
             for (int i = 0; i < it.count; ++i) {
                 p[i].x += v[i].x * 0.016f;
                 p[i].y += v[i].y * 0.016f;
@@ -857,24 +1037,26 @@ static void bench_18_churn_spawn_despawn_50k(void) {
         ecs_world_t* w = ecs_init();
         ECS_COMPONENT(w, Pos);
         ECS_COMPONENT(w, Vel);
+        ecs_dim(w, N);
+        ecs_table_t* tbl = ecs_table_add_id(w, ecs_table_add_id(w, NULL, ecs_id(Pos)), ecs_id(Vel));
         ecs_query_t* q = ecs_query(w, {
             .terms = { { ecs_id(Pos), .inout = EcsIn }, { ecs_id(Vel), .inout = EcsIn } },
             .cache_kind = EcsQueryCacheAuto
         });
         double t0 = now_ns();
         for (int i = 0; i < N; ++i) {
-            ecs_entity_t e = ecs_new(w);
-            ecs_set(w, e, Pos, { i * 0.01f, 0.0f, 0.0f });
-            ecs_set(w, e, Vel, { 1.0f, -0.5f, 0.25f });
+            ecs_entity_t e = ecs_new_w_table(w, tbl);
+            *ecs_get_mut(w, e, Pos) = (Pos){ i * 0.01f, 0.0f, 0.0f };
+            *ecs_get_mut(w, e, Vel) = (Vel){ 1.0f, -0.5f, 0.25f };
             ents[i] = e;
         }
         for (int i = 0; i < N; i += 2) {
             ecs_delete(w, ents[i]);
         }
         for (int j = 0; j < N / 2; ++j) {
-            ecs_entity_t e = ecs_new(w);
-            ecs_set(w, e, Pos, { (float)(N + j) * 0.01f, 0.0f, 0.0f });
-            ecs_set(w, e, Vel, { 1.0f, -0.5f, 0.25f });
+            ecs_entity_t e = ecs_new_w_table(w, tbl);
+            *ecs_get_mut(w, e, Pos) = (Pos){ (float)(N + j) * 0.01f, 0.0f, 0.0f };
+            *ecs_get_mut(w, e, Vel) = (Vel){ 1.0f, -0.5f, 0.25f };
             ents[j * 2] = e;
         }
         double round_chk = 0.0;
@@ -930,7 +1112,7 @@ static void bench_19_mixed_frame_sim_50k(void) {
     int idx1 = 0;
     for (int i = 0; i < 125; ++i)
         for (int c = 0; c < 5; ++c) {
-            d1[idx1] = ecs_new_w_pair(w, EcsChildOf, d0[i]);
+            d1[idx1] = ecs_new_w_parent(w, d0[i], NULL);
             ecs_set(w, d1[idx1], Pos, { 0.2f * c, 0.1f, 0.3f });
             ecs_set(w, d1[idx1], WorldPos, { 0, 0, 0 });
             ecs_add_id(w, d1[idx1], HierTag);
@@ -939,7 +1121,7 @@ static void bench_19_mixed_frame_sim_50k(void) {
     int idx2 = 0;
     for (int i = 0; i < 625; ++i)
         for (int c = 0; c < 5; ++c) {
-            d2[idx2] = ecs_new_w_pair(w, EcsChildOf, d1[i]);
+            d2[idx2] = ecs_new_w_parent(w, d1[i], NULL);
             ecs_set(w, d2[idx2], Pos, { 0.1f * c, 0.2f, -0.1f });
             ecs_set(w, d2[idx2], WorldPos, { 0, 0, 0 });
             ecs_add_id(w, d2[idx2], HierTag);
@@ -948,7 +1130,7 @@ static void bench_19_mixed_frame_sim_50k(void) {
     int c3 = 0;
     for (int i = 0; i < 3125 && c3 < 6125; ++i)
         for (int c = 0; c < 2 && c3 < 6125; ++c) {
-            ecs_entity_t e = ecs_new_w_pair(w, EcsChildOf, d2[i]);
+            ecs_entity_t e = ecs_new_w_parent(w, d2[i], NULL);
             ecs_set(w, e, Pos, { 0.05f, 0.05f, 0.05f });
             ecs_set(w, e, WorldPos, { 0, 0, 0 });
             ecs_add_id(w, e, HierTag);
@@ -973,10 +1155,11 @@ static void bench_19_mixed_frame_sim_50k(void) {
         .terms = {
             { .id = ecs_id(Pos), .inout = EcsIn },
             { .id = ecs_id(WorldPos), .inout = EcsOut },
-            { .id = ecs_id(WorldPos), .inout = EcsIn, .oper = EcsOptional,
-              .src.id = EcsCascade | EcsUp, .trav = EcsChildOf },
+            { .id = ecs_id(EcsParent), .inout = EcsIn, .oper = EcsOptional },
             { .id = HierTag, .inout = EcsInOutNone }
         },
+        .group_by = EcsParentDepth,
+        .flags = EcsQueryGroupByOrdered,
         .cache_kind = EcsQueryCacheAuto
     });
     ecs_query_t* q_sens = ecs_query(w, {
@@ -1025,14 +1208,23 @@ static void bench_19_mixed_frame_sim_50k(void) {
         {
             ecs_iter_t it = ecs_query_iter(w, q_hier);
             while (ecs_query_next(&it)) {
-                const Pos* p = ecs_field(&it, Pos, 0);
-                WorldPos* wp = ecs_field(&it, WorldPos, 1);
-                const WorldPos* pwp = ecs_field(&it, WorldPos, 2);
-                if (!pwp) {
+                const Pos* restrict p = ecs_field(&it, Pos, 0);
+                WorldPos* restrict wp = ecs_field(&it, WorldPos, 1);
+                const EcsParent* restrict par = ecs_field(&it, EcsParent, 2);
+                if (!par) {
                     for (int i = 0; i < it.count; ++i) wp[i] = (WorldPos){ p[i].x, p[i].y, p[i].z };
                 } else {
-                    float px = pwp->x, py = pwp->y, pz = pwp->z;
-                    for (int i = 0; i < it.count; ++i) wp[i] = (WorldPos){ px + p[i].x, py + p[i].y, pz + p[i].z };
+                    ecs_entity_t last_pe = 0;
+                    float px = 0.0f, py = 0.0f, pz = 0.0f;
+                    for (int i = 0; i < it.count; ++i) {
+                        ecs_entity_t pe = par[i].value;
+                        if (pe != last_pe) {
+                            const WorldPos* pwp = ecs_get(w, pe, WorldPos);
+                            px = pwp->x; py = pwp->y; pz = pwp->z;
+                            last_pe = pe;
+                        }
+                        wp[i] = (WorldPos){ px + p[i].x, py + p[i].y, pz + p[i].z };
+                    }
                 }
             }
         }
@@ -1047,12 +1239,14 @@ static void bench_19_mixed_frame_sim_50k(void) {
             ecs_iter_t it = ecs_query_iter(w, q_sens);
             while (ecs_query_next(&it)) {
                 if (!ecs_iter_changed(&it)) { ecs_iter_skip(&it); continue; }
-                const Pos* p = ecs_field(&it, Pos, 0);
-                WorldPos* wp = ecs_field(&it, WorldPos, 1);
+                const Pos* restrict p = ecs_field(&it, Pos, 0);
+                WorldPos* restrict wp = ecs_field(&it, WorldPos, 1);
+                float local_sum = 0.0f;
                 for (int i = 0; i < it.count; ++i) {
                     wp[i] = (WorldPos){ p[i].x, p[i].y, p[i].z };
-                    sensor_sink += (double)wp[i].x;
+                    local_sum += wp[i].x;
                 }
+                sensor_sink += (double)local_sum;
             }
         }
 
@@ -1248,10 +1442,10 @@ static void bench_21_complex_entity_24comp_hot_cold_50k(void) {
         {
             ecs_iter_t it = ecs_query_iter(w, q_hot);
             while (ecs_query_next(&it)) {
-                Pos* p = ecs_field(&it, Pos, 0);
-                const Vel* v = ecs_field(&it, Vel, 1);
-                WorldPos* wpos = ecs_field(&it, WorldPos, 2);
-                const AabbExt* ext = ecs_field(&it, AabbExt, 3);
+                Pos* restrict p = ecs_field(&it, Pos, 0);
+                const Vel* restrict v = ecs_field(&it, Vel, 1);
+                WorldPos* restrict wpos = ecs_field(&it, WorldPos, 2);
+                const AabbExt* restrict ext = ecs_field(&it, AabbExt, 3);
                 for (int i = 0; i < it.count; ++i) {
                     p[i].x += v[i].x * 0.016f;
                     p[i].y += v[i].y * 0.016f;
@@ -2028,18 +2222,27 @@ static void bench_24_ecs_to_gpu_scene_mirror_100k(void) {
     memcpy(persist, p_bulk, sizeof(ecs_entity_t) * (size_t)N_PERSIST);
     free(rt_in); free(gm_in); free(dm_in);
 
+    ecs_table_t* trans_tbl = ecs_table_add_id(
+        w,
+        ecs_table_add_id(
+            w,
+            ecs_table_add_id(
+                w,
+                ecs_table_add_id(w, NULL, ecs_id(RenderTransform)),
+                ecs_id(GpuRenderMeta)),
+            ecs_id(DirtyMark)),
+        TransientTag);
     ecs_entity_t transient[100];
     for (int j = 0; j < N_CHURN; ++j) {
         int idx = N_PERSIST + j;
-        ecs_entity_t e = ecs_new(w);
-        ecs_set(w, e, RenderTransform, {
+        ecs_entity_t e = ecs_new_w_table(w, trans_tbl);
+        *ecs_get_mut(w, e, RenderTransform) = (RenderTransform){
             (float)idx * 0.01f, (float)(idx & 255) * 0.1f, (float)(idx >> 8) * 0.1f,
             (float)(idx & 1023) * 0.006f,
             1.0f + (float)(idx & 7) * 0.05f, 1.0f, 1.0f + (float)((idx >> 3) & 7) * 0.05f
-        });
-        ecs_set(w, e, GpuRenderMeta, { (uint32_t)idx, (uint32_t)(idx & 15), (uint32_t)(idx & 63) });
-        ecs_set(w, e, DirtyMark, { 0 });
-        ecs_add_id(w, e, TransientTag);
+        };
+        *ecs_get_mut(w, e, GpuRenderMeta) = (GpuRenderMeta){ (uint32_t)idx, (uint32_t)(idx & 15), (uint32_t)(idx & 63) };
+        ecs_get_mut(w, e, DirtyMark)->dirty = 0;
         transient[j] = e;
     }
 
@@ -2091,19 +2294,19 @@ static void bench_24_ecs_to_gpu_scene_mirror_100k(void) {
         }
         for (int j = 0; j < N_CHURN; ++j) {
             int idx = N_PERSIST + j;
-            ecs_entity_t e = ecs_new(w);
-            ecs_set(w, e, RenderTransform, {
+            ecs_entity_t e = ecs_new_w_table(w, trans_tbl);
+            *ecs_get_mut(w, e, RenderTransform) = (RenderTransform){
                 (float)idx * 0.01f + (float)(f + 1) * 0.1f,
                 (float)(idx & 255) * 0.1f,
                 (float)(idx >> 8) * 0.1f,
                 (float)((idx + f) & 1023) * 0.006f,
                 1.0f + (float)(idx & 7) * 0.05f, 1.0f, 1.0f + (float)((idx >> 3) & 7) * 0.05f
-            });
-            ecs_set(w, e, GpuRenderMeta, { (uint32_t)idx, (uint32_t)(idx & 15), (uint32_t)(idx & 63) });
-            ecs_set(w, e, DirtyMark, { 1 });
-            ecs_add_id(w, e, TransientTag);
+            };
+            *ecs_get_mut(w, e, GpuRenderMeta) = (GpuRenderMeta){ (uint32_t)idx, (uint32_t)(idx & 15), (uint32_t)(idx & 63) };
+            ecs_get_mut(w, e, DirtyMark)->dirty = 1;
             transient[j] = e;
         }
+        ecs_modified(w, transient[0], RenderTransform);
 
         /* 3. Extract/pack all dirty entities write-only sequentially into UploadRing[f & 1] */
         DirtyXformPacket* dst = rings[f & 1];
@@ -2196,5 +2399,6 @@ int main(int argc, char** argv) {
     if (should_run(only, "22_dirty_tile_broadphase_spatial_50k")) bench_22_dirty_tile_broadphase_spatial_50k();
     if (should_run(only, "23_skeletal_hierarchy_skinning_2k_rigs")) bench_23_skeletal_hierarchy_skinning_2k_rigs();
     if (should_run(only, "24_ecs_to_gpu_scene_mirror_100k")) bench_24_ecs_to_gpu_scene_mirror_100k();
+    flecs_pool_fini();
     return 0;
 }

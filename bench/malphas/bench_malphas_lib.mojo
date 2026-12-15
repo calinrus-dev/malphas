@@ -32,6 +32,7 @@ from ecs.slab import (
     COL_YAW,
     COL_PACKED_META,
     COL_GPU_SLOT,
+    COL_DATA_0,
     DIRTY_CH_XFORM,
     DIRTY_CH_KINEMATICS,
     DIRTY_CH_RENDER,
@@ -314,11 +315,12 @@ def mb_04_frag_iter_26x64(
     for _ in range(50):
         _ = query_frag_data_scale(qc, w.archetypes(), Int(w.archetype_count), w.archetype_generation, 1.0001, w.change_epoch)
     comptime ITERS = 5000
-    var chk: Float64 = 0.0
     var t0 = h.clock_ns_fn()
     for _ in range(ITERS):
-        chk += query_frag_data_scale(qc, w.archetypes(), Int(w.archetype_count), w.archetype_generation, 1.0001, w.change_epoch)
+        _ = query_frag_data_scale(qc, w.archetypes(), Int(w.archetype_count), w.archetype_generation, 1.0001, w.change_epoch)
     var avg = (h.clock_ns_fn() - t0) // UInt64(ITERS)
+    var cnt = 0
+    var chk = _sum_query_col_f32(qc, w, COL_DATA_0, cnt)
     ecs_world_destroy(w, h.free_fn)
     _write_out(out_ns_raw, out_chk_raw, out_bytes_raw, avg, chk)
     return 0
@@ -337,11 +339,12 @@ def mb_05_heavy_math_10k(
     for _ in range(20):
         _ = query_heavy_transform_simd(qc, w.archetypes(), Int(w.archetype_count), w.archetype_generation, 0.016, w.change_epoch)
     comptime ITERS = 500
-    var chk: Float64 = 0.0
     var t0 = h.clock_ns_fn()
     for _ in range(ITERS):
-        chk += query_heavy_transform_simd(qc, w.archetypes(), Int(w.archetype_count), w.archetype_generation, 0.016, w.change_epoch)
+        _ = query_heavy_transform_simd(qc, w.archetypes(), Int(w.archetype_count), w.archetype_generation, 0.016, w.change_epoch)
     var avg = (h.clock_ns_fn() - t0) // UInt64(ITERS)
+    var cnt = 0
+    var chk = _sum_query_col_f32(qc, w, COL_WORLD_X, cnt)
     ecs_world_destroy(w, h.free_fn)
     _write_out(out_ns_raw, out_chk_raw, out_bytes_raw, avg, chk)
     return 0
@@ -819,11 +822,22 @@ def mb_11_dynamic_blobs_10k(
     for _ in range(20):
         _ = _bench11_planar_add_step[False](qc, w, c4, c64)
     comptime ITERS = 500
-    var chk: Float64 = 0.0
     var t0 = h.clock_ns_fn()
     for _ in range(ITERS):
-        chk += _bench11_planar_add_step[True](qc, w, c4, c64)
+        _ = _bench11_planar_add_step[False](qc, w, c4, c64)
     var avg = (h.clock_ns_fn() - t0) // UInt64(ITERS)
+    var chk: Float64 = 0.0
+    var m11 = Pointer[UInt16, MutUntrackedOrigin](unsafe_from_address=Int(qc.matches_ptr))
+    for mi in range(Int(qc.match_count)):
+        var arch = w.archetypes()[unsafe_offset=Int(m11[unsafe_offset=mi])]
+        var s_ptrs = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))
+        for si in range(Int(arch.slab_count)):
+            var s_addr = s_ptrs[unsafe_offset=si]
+            var n_ent = Int(slab_header(s_addr)[].entity_count)
+            if n_ent > 0:
+                var a_col = ecs_arch_planar_view[BenchBlob4](arch, s_addr, c4).col_f32(0)
+                for r in range(n_ent):
+                    chk += Float64(a_col[unsafe_offset=r])
     ecs_world_destroy(w, h.free_fn)
     _write_out(out_ns_raw, out_chk_raw, out_bytes_raw, avg, chk)
     return 0

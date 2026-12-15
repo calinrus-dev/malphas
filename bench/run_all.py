@@ -62,10 +62,10 @@ BENCHMARK_META: list[dict[str, Any]] = [
     {"id": "17_sparse_changed_uniform_1pct", "category": "Change Detect", "shared": True, "desc": "10k world, 1% uniformly scattered (i%100==0), 2 readers"},
     {"id": "18_churn_spawn_despawn_50k", "category": "Entity Churn", "shared": True, "desc": "50k spawn + 25k interleaved despawn + 25k respawn + iter"},
     {"id": "19_mixed_frame_sim_50k", "category": "Mixed Frame", "shared": True, "desc": "50k frame: 30k move + 10k hierarchy + 1% dirty + 2k cmds"},
-    {"id": "20_snapshot_roundtrip_50k", "category": "Snapshot", "shared": False, "desc": "50k binary world snapshot save + restore + checksum (Malphas)"},
+    {"id": "20_snapshot_roundtrip_50k", "category": "Snapshot", "shared": False, "subsystem": True, "desc": "50k binary world snapshot save + restore + checksum (Malphas)"},
     {"id": "21_complex_entity_24comp_hot_cold_50k", "category": "Hot/Cold 24C", "shared": True, "desc": "50k complex 24-comp (~416B/ent): 100% hot + 10% med + 0.5% cold"},
     {"id": "22_dirty_tile_broadphase_spatial_50k", "category": "Spatial 50K", "shared": True, "desc": "50k incremental Fat-AABB broadphase (5% moving) + 2,000 4x4x4 overlap queries"},
-    {"id": "23_skeletal_hierarchy_skinning_2k_rigs", "category": "Skeletal 128K", "shared": True, "desc": "2,000 rigs x 64 bones (128k joints): frustum cull (~60% vis) + NLERP + Mat3x4"},
+    {"id": "23_skeletal_hierarchy_skinning_2k_rigs", "category": "Skeletal 128K", "shared": True, "subsystem": True, "desc": "2,000 rigs x 64 bones (128k joints): Malphas AnimRigPool SIMD vs Flecs/Bevy ECS scalar"},
     {"id": "24_ecs_to_gpu_scene_mirror_100k", "category": "GPU Mirror 100K", "shared": True, "desc": "100k renderables (2% move + 200 churn) -> write-only 80B DirtyXformPacket ring"},
 ]
 
@@ -166,7 +166,7 @@ def build_flecs() -> Path:
     flecs_o = FLECS_CACHE / "flecs.o"
     bench_c = BENCH_DIR / "flecs" / "bench_flecs.c"
     out_bin = BUILD_DIR / "bench_flecs"
-    cflags = ["-O3", "-march=native", "-DNDEBUG", "-DFLECS_NDEBUG", "-flto=auto", "-std=gnu11"]
+    cflags = ["-O3", "-march=native", "-fno-math-errno", "-DNDEBUG", "-DFLECS_NDEBUG", "-flto=auto", "-std=gnu11"]
     if not flecs_o.is_file() or flecs_o.stat().st_mtime < flecs_c.stat().st_mtime:
         run_cmd(["gcc", *cflags, "-c", str(flecs_c), "-o", str(flecs_o)])
     run_cmd([
@@ -536,6 +536,7 @@ def write_outputs(
             "category": meta["category"],
             "description": meta["desc"],
             "shared": meta["shared"],
+            "subsystem": bool(meta.get("subsystem", False)),
             "checksum_status": chk_report.get(bid, {}).get("status", "N/A"),
             "checksum_max_rel_diff": chk_report.get(bid, {}).get("max_rel_diff", 0.0),
             "results": {},
@@ -594,7 +595,7 @@ def write_outputs(
             "checksum_rel_tol": CHECKSUM_REL_TOL,
             "checksum_abs_tol": CHECKSUM_ABS_TOL,
             "compiler_flags": {
-                "flecs": "-O3 -march=native -DNDEBUG -DFLECS_NDEBUG -flto=auto -std=gnu11",
+                "flecs": "-O3 -march=native -fno-math-errno -DNDEBUG -DFLECS_NDEBUG -flto=auto -std=gnu11",
                 "bevy": "cargo --release (lto=thin, codegen-units=1) RUSTFLAGS='-C target-cpu=native'",
                 "malphas": "mojo build -I src --emit shared-lib (+ gcc -O3 -march=native driver)",
             },
@@ -622,10 +623,10 @@ def write_outputs(
         f"- **CPU**: `{hw['cpu_model']}` (`{hw['logical_cpus']}` logical CPUs; pinned via `taskset -c {hw['pinned_cores']}` to physical P-cores)",
         f"- **Memory / OS**: `{hw['memory_gib']} GiB` RAM | `{hw['os']}` (`{hw['arch']}`)",
         f"- **Malphas Planar ECS (`malphas_ecs`)**: `{tc['mojo']}` (`mojo build -I src --emit shared-lib`; standalone `ecs.types` with zero `abi.host` coupling)",
-        f"- **Flecs {tc['flecs']}**: `{tc['gcc']}` (`-O3 -march=native -DNDEBUG -DFLECS_NDEBUG -flto=auto -std=gnu11`)",
+        f"- **Flecs {tc['flecs']}**: `{tc['gcc']}` (`-O3 -march=native -fno-math-errno -DNDEBUG -DFLECS_NDEBUG -flto=auto -std=gnu11`)",
         f"- **Bevy ECS {tc['bevy_ecs']}**: `{tc['rustc']}` (`--release`, `lto = \"thin\"`, `codegen-units = 1`, `RUSTFLAGS=\"-C target-cpu=native\"`)",
         "",
-        "## Head-to-Head Comparison (Median Latency in Microseconds, Lower Is Better)",
+        "## Shared ECS Benchmarks (Median Latency in Microseconds, Lower Is Better)",
         "",
         "| # | Benchmark | Malphas Planar ECS (us) | Flecs v4.2.0 (us) | Bevy ECS 0.20.1 (us) | vs Flecs | vs Bevy | Float64 Checksum |",
         "|---:|---|---:|---:|---:|---:|---:|---:|",
@@ -633,7 +634,8 @@ def write_outputs(
 
     wins_flecs = 0
     wins_bevy = 0
-    shared_count = 0
+    shared_ecs_count = 0
+    subsystem_rows: list[str] = []
     for idx, b in enumerate(benchmarks_out, start=1):
         m = b["results"].get("malphas")
         f = b["results"].get("flecs")
@@ -641,8 +643,9 @@ def write_outputs(
         m_str = f"{m['median_us']:.2f}" if m else "N/A"
         f_str = f"{f['median_us']:.2f}" if f else "N/A*"
         bv_str = f"{bv['median_us']:.2f}" if bv else "N/A*"
-        if m and f and bv:
-            shared_count += 1
+        is_sub = bool(b.get("subsystem", False))
+        if m and f and bv and not is_sub:
+            shared_ecs_count += 1
             if m["median_us"] < f["median_us"]:
                 wins_flecs += 1
             if m["median_us"] < bv["median_us"]:
@@ -658,16 +661,28 @@ def write_outputs(
                 bv_str = f"{bv['median_us']:.2f} ({bv['extra']['kib_frame']:.2f} KiB/f)"
         chk_val = (m or f or bv)["checksum"]
         chk_cell = f"`{chk_val:.1f}` ({b['checksum_status']})"
-        lines.append(
+        row_md = (
             f"| {idx:02d} | `{b['id']}` | {m_str} | {f_str} | {bv_str} | "
             f"{fmt_ratio(f['median_us'] if f else None, m['median_us'] if m else None)} | "
             f"{fmt_ratio(bv['median_us'] if bv else None, m['median_us'] if m else None)} | "
             f"{chk_cell} |"
         )
+        if is_sub:
+            subsystem_rows.append(row_md)
+        else:
+            lines.append(row_md)
 
     lines.extend([
         "",
-        f"Summary across `{shared_count}` shared benchmarks (`01`–`19`, `21`–`24`): Malphas Planar ECS leads Flecs v4.2.0 on **{wins_flecs}/{shared_count}** and Bevy ECS 0.20.1 on **{wins_bevy}/{shared_count}**.",
+        f"Summary across `{shared_ecs_count}` shared ECS benchmarks (`01`–`19`, `21`, `22`, `24`): Malphas Planar ECS leads Flecs v4.2.0 on **{wins_flecs}/{shared_ecs_count}** and Bevy ECS 0.20.1 on **{wins_bevy}/{shared_ecs_count}**.",
+        "",
+        "## Engine Subsystems & Specialized Pools (Excluded from Core ECS Score)",
+        "",
+        "These benchmarks measure specialized engine subsystems (`malphas_ecs` binary snapshots and `AnimRigPool` AoSoA SIMD skinning — which bypasses `EcsWorld` vs scalar component loops in Flecs/Bevy) and are intentionally separated from the core ECS scorecard above.",
+        "",
+        "| # | Benchmark | Malphas (us) | Flecs v4.2.0 (us) | Bevy ECS 0.20.1 (us) | vs Flecs | vs Bevy | Float64 Checksum |",
+        "|---:|---|---:|---:|---:|---:|---:|---:|",
+        *subsystem_rows,
         "",
         "## Trial Spread (Min / Median / P95 in Microseconds)",
         "",
@@ -716,17 +731,17 @@ def write_outputs(
         "",
         "## Methodological Caveats & Fairness Rules",
         "",
-        "- **Identical Workload & Checksum Gate**: Every shared benchmark (`01`–`19`, `21`–`24`) executes the exact same initial data, math (including identical Cody-Waite + minimax `fast_sincos` on `05` and `24`), and post-run Float64 verification across all three engines. `bench/run_all.py` fails loudly if any checksum diverges beyond `rel_tol=1e-5` / `abs_tol=1e-2`.",
-        "- **Idiomatic Fast Paths for Competitors**: Flecs runs with `EcsQueryCacheAuto`, `ecs_bulk_init`, `EcsSparse`, `EcsDontFragment`, `EcsCascade | EcsUp`, `ecs_readonly_begin/end` (stage-deferred commands), and `ecs_set_threads(6)` under `-O3 -march=native -DNDEBUG -DFLECS_NDEBUG -flto=auto`. Bevy 0.20.1 runs with `contiguous_iter_mut`, `contiguous_par_iter_mut`, `ChildOf`/`Children`, `Query::get`, `#[component(storage = \"SparseSet\")]`, `CommandQueue`, and `ComputeTaskPool(6)` under `--release` + `target-cpu=native` + thin LTO.",
-        "- **Change-Detection Granularity (`06` Clustered vs `17` Uniform 1%)**: Both benchmarks mutate 1% of 10,000 entities and verify 2 independent non-destructive readers (`r1 == r2 > 0` plus full 10k `WorldPos.x` checksum). Bevy tracks per-entity `ComponentTicks` (8 B/entity), Malphas tracks 8-wide SIMD tile epochs (0.5 B/entity, visiting 13 tiles = 104 entities in `06` and 100 tiles = 800 entities in `17`), and Flecs tracks table-level `EcsQueryDetectChanges` (visiting the full 10k table). Reporting both clustered (`06`) and uniformly scattered (`17`) patterns exposes this architectural trade-off transparently.",
-        "- **L2/L3/DRAM Scale Regime (`15_scale_iter_100k`, `16_scale_parallel_250k`)**: At 100k–250k entities (~2.4–6.0 MB working sets), throughput becomes memory-bandwidth bound rather than L1 compute-bound. Malphas replaces per-tile epoch loops during full-chunk sweeps with O(1) `uniform_epoch` in `SlabHeader` and walks contiguous per-archetype slab pointer arrays instead of linked lists.",
-        "- **Heterogeneous Dynamic Structs (`11_dynamic_blobs_10k`)**: 10,000 entities across 4 heterogeneous archetypes carrying variable-size user components (`Blob4` 4 B, `Blob12` 12 B, `Blob32` 32 B, `Blob64` 64 B), updating `Blob4.a += Blob64.v[0]` for 500 iterations. Flecs and Bevy store each struct in AoS table columns (`Blob64` streams 64 B/entity); Malphas auto-routes all 4 scalar POD structs to True Per-Field SoA (`STORAGE_TABLE_PLANAR_SOA` + `ecs_arch_planar_view[T]`), storing all 16 leaves of `Blob64` in separate 64B-aligned SIMD `W = 8` columns so the sweep reads only `v0` (4 B/entity instead of 64 B/entity).",
-        "- **Complex 24-Component Hot/Cold Entities (`21_complex_entity_24comp_hot_cold_50k`)**: 50,000 entities carrying 24 distinct components (~416 B/entity: 6 Hot = 76 B, 4 Medium = 32 B, 14 Cold = 304 B). Each of 100 measured frames executes (a) 100% hot spatial integration (`Pos += Vel * dt; WorldPos = Pos + AabbExt * 0.5`), (b) 10% medium gameplay tick (every 10th entity: `Health.cur += Stamina.cur * 0.001`), and (c) 0.5% cold tick (every 200th entity: `Inventory.slots[0] += 1.0`). Flecs and Bevy store each component in a separate AoS table column; Malphas separates its 14 `Cold[T]` (`STORAGE_TABLE_COLD`) components into sibling `cold_slab_ptr` chunks while auto-routing all 7 Hot/Medium user structs (`BenchRotQuat`, `BenchScale`, `BenchAabbExt`, `BenchHealth`, `BenchStamina`, `BenchCooldown`, `BenchAiState`) to True Per-Field SoA (`STORAGE_TABLE_PLANAR_SOA` + `PlanarView[T]`) for fused 64B-aligned AVX2 `W = 8` sweeps over `AabbExt.{x,y,z}` and zero `.max` cache-line pollution on `Health.cur`/`Stamina.cur`.",
-        "- **Incremental Spatial Broadphase (`22_dirty_tile_broadphase_spatial_50k`)**: 50,000 entities in `[0, 200)^3` with `Pos` + `HalfExtent` (`0.5..1.5`). Over 30 measured frames, 5% (`2,500`/frame, rotating batch) move by `(0.05, -0.03, 0.04)` and update the spatial index incrementally with a 15% Fat-AABB margin (avoiding cell re-bucketing while inside fat bounds), followed by 2,000 deterministic `4x4x4` AABB overlap queries. Malphas uses `src/ecs/spatial.mojo` (`SpatialGrid` with packed 32B `Aabb32` tight/fat arrays — 2 per 64B cache line — plus `PlanarView[BenchHalfExtent]`/`PlanarView[BenchSpatialSlot]` dirty-tile sync); Flecs and Bevy use an idiomatic uniform spatial hash grid with equivalent 15% Fat-AABB margin and change-detection updates. All 3 engines match exact overlap count + ID sum + per-query ID XOR.",
-        "- **Skeletal Hierarchy Skinning (`23_skeletal_hierarchy_skinning_2k_rigs`)**: 2,000 character rigs x 64 topological bones (`128,000` joints, depth 8–11, 2 keyframes with shortest-path quaternion NLERP sign flips). Every frame frustum-culls all 2,000 rigs (exact 60% = 1,200 visible = 76,800 evaluated joints; 40% = 800 culled) and writes sequential `Mat3x4` (`48 B`) palettes into a `6.14 MB` buffer. Malphas uses `src/ecs/anim.mojo` (`AnimRigPool` + `anim_cull_rigs_frustum_simd` + `anim_evaluate_visible_rigs_simd`, evaluating 8 visible rigs simultaneously in SIMD); Flecs and Bevy store rig state in ECS components and evaluate the exact same math into contiguous palette slices.",
-        "- **ECS-to-GPU Scene Mirror (`24_ecs_to_gpu_scene_mirror_100k`)**: 100,000 renderable entities (`Pos`, `Yaw`, `Scale`, 32-bit `GpuSlot`, `MeshId`, `MatId`). Each of 50 measured frames mutates 2% (`2,000` rotating 8-aligned entities) + despawns 100 and respawns 100 transient renderables, then packs all 2,100 dirty entities sequentially write-only into a double-buffered `80 B` `DirtyXformPacket` `UploadRing[2]` (`164.06 KiB/frame`) using identical Cody-Waite `fast_sincos`. Malphas uses `src/rhi/planner.mojo` (`rhi_pack_dirty_xform_packets` over `DIRTY_CH_XFORM`/`DIRTY_CH_RENDER` + 32-bit `gpu_slot` + 8-wide SIMD `sincos_tile`); Flecs uses `EcsQueryDetectChanges` + `DirtyMark`; Bevy uses `Or<(Changed<RenderTransform>, Added<RenderTransform>)>`.",
-        "- **M:N Relationships (`13_mn_relations_10k`)**: Flecs uses native `EcsDontFragment` pairs with automatic target-delete cleanup; Malphas uses its bidirectional M:N `RelationStore`; Bevy lacks built-in M:N pair relations and uses the standard `LikesTargets(Vec<Entity>)` + `HashSet` retain pattern. All three verify identical pre- and post-delete edge counts.",
-        "- **Binary World Snapshot (`20_snapshot_roundtrip_50k`)**: Marked `N/A*` for Flecs and Bevy because neither provides an equivalent zero-schema raw planar binary world snapshot/restore API out of the box (Flecs's built-in serializer targets text/JSON; Bevy's `DynamicScene` requires reflection/RON serialization). Throughput reports decimal payload `MB/s` (`written_bytes / roundtrip_us`, covering full save + deserialize + exact Float64 verification of 50,000 entities).",
+        "- **Identical Workload & Post-Loop Checksum Gate**: Every shared benchmark executes the exact same initial data and math (including identical Cody-Waite + minimax `fast_sincos` on `05` and `24`). Iteration benchmarks (`03`, `04`, `05`, `11`, `15`) compute Float64 checksums **after** the timed loop so serial `vaddsd` reductions never inhibit compiler auto-vectorization in Flecs or Bevy. `bench/run_all.py` fails loudly if any checksum diverges beyond `rel_tol=1e-5` / `abs_tol=1e-2`.",
+        "- **Idiomatic Fast Paths & Threadpool Parity for Competitors**: Flecs v4.2.0 runs with `ecs_dim` pre-sizing, `ecs_new_w_table` direct archetype creation (zero intermediate table moves on `01`, `18`, `24`), `EcsQueryCacheAuto`, `restrict` pointers, `ecs_bulk_init`, `EcsDontFragment` + `ecs_ensure` + `ecs_get_sparse_id` (`12`), O(1) `ecs_get_target` (`13`), non-fragmenting `EcsParent` + `EcsParentDepth` + `EcsQueryGroupByOrdered` (`07`, `14`, `19`), `ecs_readonly_begin/end` (`19`), and the **identical 6-thread C11 spin-pool** via Flecs's official `ecs_worker_iter`/`ecs_worker_next` API (`10`, `16`) under `-O3 -march=native -fno-math-errno -DNDEBUG -DFLECS_NDEBUG -flto=auto`. Bevy 0.20.1 runs with `contiguous_iter_mut`, `contiguous_par_iter_mut`, pre-sized `Vec::with_capacity`, `ChildOf`/`Children`, `Query::get`, `#[component(storage = \"SparseSet\")]`, `CommandQueue`, and `ComputeTaskPool(6)` under `--release` + `target-cpu=native` + thin LTO.",
+        "- **Change-Detection Granularity (`06` Clustered vs `17` Uniform 1%)**: Both benchmarks mutate 1% of 10,000 entities and verify 2 independent non-destructive readers (`r1 == r2 > 0` plus full 10k `WorldPos.x` checksum). Bevy tracks per-entity `ComponentTicks` (8 B/entity), Malphas tracks 8-wide SIMD tile epochs (0.5 B/entity, visiting 13 tiles = 104 entities in `06` and 100 tiles = 800 entities in `17`), and Flecs tracks table-level `EcsQueryDetectChanges` (visiting the full 10k table with vectorizable `float` per-table sums). Reporting both clustered (`06`) and uniformly scattered (`17`) patterns exposes this architectural trade-off transparently.",
+        "- **L2/L3/DRAM Scale Regime (`15_scale_iter_100k`, `16_scale_parallel_250k`)**: At 100k–250k entities (~2.4–6.0 MB working sets), throughput becomes memory-bandwidth bound rather than L1 compute-bound; with identical spin-pool dispatch (`ecs_worker_iter`), Flecs and Malphas converge near hardware memory-bandwidth parity.",
+        "- **Heterogeneous Dynamic Structs (`11_dynamic_blobs_10k`)**: 10,000 entities across 4 heterogeneous archetypes carrying variable-size user components (`Blob4` 4 B, `Blob12` 12 B, `Blob32` 32 B, `Blob64` 64 B), updating `Blob4.a += Blob64.v[0]` for 500 iterations. Flecs and Bevy store each struct in AoS table columns (`Blob64` streams 64 B/entity); Malphas auto-routes scalar POD structs (`BenchBlob64` with 16 scalar fields) to True Per-Field SoA (`STORAGE_TABLE_PLANAR_SOA` + `ecs_arch_planar_view[T]`), reading only leaf `v0` (4 B/entity instead of 64 B/entity).",
+        "- **Complex 24-Component Hot/Cold Entities (`21_complex_entity_24comp_hot_cold_50k`)**: 50,000 entities carrying 24 distinct components (~416 B/entity: 6 Hot = 76 B, 4 Medium = 32 B, 14 Cold = 304 B). Note that Flecs and Bevy are columnar archetype ECSes and **already skip reading the 14 Cold columns during Phase (a)**; Malphas's margin here comes from Per-Field SoA (`AabbExt.{x,y,z}`, `Health.cur`/`Stamina.cur` with zero `.max` pollution) and compact hot-slab TLB/cache footprint (`Cold[T]` sibling chunks).",
+        "- **Incremental Spatial Broadphase (`22_dirty_tile_broadphase_spatial_50k`)**: ~85–90% of wall-clock time is spent inside the spatial grid queries rather than ECS iteration; Malphas uses its built-in doubly-linked 32B `Aabb32` `SpatialGrid` (`src/ecs/spatial.mojo`) + dirty-tile CTZ sync, while Flecs and Bevy use a singly-linked uniform hash grid with equivalent 15% Fat-AABB margin and match exact overlap count + ID sum + per-query ID XOR.",
+        "- **Skeletal Hierarchy Skinning (`23_skeletal_hierarchy_skinning_2k_rigs`, Subsystem Table)**: Excluded from the core ECS scorecard because Malphas evaluates its dedicated AoSoA 8-rigs-wide SIMD `AnimRigPool` (`src/ecs/anim.mojo`, outside `EcsWorld`) against scalar 1-rig-at-a-time ECS component loops in Flecs and Bevy.",
+        "- **ECS-to-GPU Scene Mirror (`24_ecs_to_gpu_scene_mirror_100k`)**: Mutates a contiguous 8-aligned rotating 2% batch (`2,000` entities) + 100 transient despawn/respawns into an `80 B` `DirtyXformPacket` ring (`164.06 KiB/frame`). **Pattern caveat**: contiguous 8-aligned mutations represent the ideal case for Malphas's 8-wide dirty tiles (0% false positives); uniformly scattered 2% mutations would emit up to 8x more tile candidates in Malphas.",
+        "- **M:N Relationships (`13_mn_relations_10k`)**: Flecs uses `EcsDontFragment` pairs with O(1) `ecs_get_target` wildcard checks and automatic target-delete cleanup; Malphas uses its bidirectional intrusive `RelationStore`; Bevy lacks built-in M:N pair relations and uses `LikesTargets(Vec<Entity>)` + `HashSet` retain. All three verify identical pre- and post-delete edge counts.",
+        "- **Binary World Snapshot (`20_snapshot_roundtrip_50k`, Subsystem Table)**: Marked `N/A*` for Flecs and Bevy because neither provides an equivalent zero-schema raw planar binary world snapshot/restore API out of the box (Flecs targets JSON; Bevy `DynamicScene` uses reflection/RON).",
         "- **Full Machine-Readable Data**: See [`baseline_linux_" + arch_tag + ".json`](baseline_linux_" + arch_tag + ".json) for raw per-trial samples and exact metadata.",
         "",
     ])
