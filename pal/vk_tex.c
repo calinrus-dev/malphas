@@ -176,9 +176,81 @@ static int32_t mtex_to_vk_format(uint32_t fmt) {
     return VK_FORMAT_R8G8B8A8_UNORM;
 }
 
-static uint32_t upload_single_mtex(MalphasVkRenderer* r, const MalphasMtexView* tv) {
-    if (!r || !tv || !r->pbr_tex_images || !r->pbr_tex_allocs || !r->pbr_tex_views || !r->pbr_tex_slots ||
+#define MALPHAS_TEX_BATCH_STAGING_BYTES (32ULL * 1024ULL * 1024ULL)
+
+typedef struct TexUploadBatch {
+    BdaBuffer       staging;
+    uint64_t        cap;
+    uint64_t        used;
+    VkCommandBuffer cb;
+    uint32_t        pending_count;
+    uint32_t        flush_count;
+    int             recording;
+} TexUploadBatch;
+
+static void tex_batch_flush(MalphasVkRenderer* r, TexUploadBatch* batch) {
+    if (!r || !batch || !batch->recording) return;
+    r->end_cmd_buf(batch->cb);
+    if (batch->pending_count > 0u) {
+        VkSubmitInfo si;
+        memset(&si, 0, sizeof(si));
+        si.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        si.commandBufferCount = 1u;
+        si.pCommandBuffers    = &batch->cb;
+        r->queue_submit(r->queue, 1u, &si, 0);
+        r->device_wait_idle(r->device);
+        batch->flush_count++;
+    }
+    batch->used          = 0ULL;
+    batch->pending_count = 0u;
+    batch->recording     = 0;
+}
+
+static int32_t tex_batch_ensure(MalphasVkRenderer* r, TexUploadBatch* batch, uint64_t need_bytes) {
+    if (batch->cap > 0ULL && batch->used + need_bytes > batch->cap) {
+        tex_batch_flush(r, batch);
+    }
+    if (need_bytes > batch->cap) {
+        tex_batch_flush(r, batch);
+        if (batch->staging.buf) malphas_vk_destroy_bda_buffer(r, &batch->staging);
+        uint64_t alloc_sz = need_bytes > MALPHAS_TEX_BATCH_STAGING_BYTES ? need_bytes : MALPHAS_TEX_BATCH_STAGING_BYTES;
+        alloc_sz = (alloc_sz + 15ULL) & ~15ULL;
+        const VkFlags host_vis = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        if (malphas_vk_create_bda_buffer_ex(
+                r, alloc_sz, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                host_vis, host_vis, 1u, &batch->staging) != 0) {
+            batch->cap = 0ULL;
+            return -1;
+        }
+        batch->cap  = alloc_sz;
+        batch->used = 0ULL;
+    }
+    if (!batch->recording) {
+        r->reset_cmd_buf(batch->cb, 0u);
+        VkCommandBufferBeginInfo cbbi = {
+            VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL
+        };
+        r->begin_cmd_buf(batch->cb, &cbbi);
+        batch->recording = 1;
+    }
+    return 0;
+}
+
+static uint32_t upload_mtex_batched(MalphasVkRenderer* r, TexUploadBatch* batch, const MalphasMtexView* tv) {
+    if (!r || !batch || !tv || !r->pbr_tex_images || !r->pbr_tex_allocs || !r->pbr_tex_views || !r->pbr_tex_slots ||
         r->pbr_tex_count >= MALPHAS_MAX_PBR_TEXTURES) return MALPHAS_BINDLESS_INVALID_SLOT;
+
+    uint64_t mip_rel_off[MALPHAS_MTEX_MAX_MIPS];
+    uint64_t tex_bytes = 0ULL;
+    for (uint32_t m = 0u; m < tv->header.mip_count; ++m) {
+        mip_rel_off[m] = tex_bytes;
+        const uint64_t sz = tv->mip_sizes[m] > 0ULL
+            ? tv->mip_sizes[m] : malphas_mtex_mip_bytes(tv->header.format, tv->mip_widths[m], tv->mip_heights[m]);
+        tex_bytes += (sz + 15ULL) & ~15ULL;
+    }
+    if (tex_bytes == 0ULL) return MALPHAS_BINDLESS_INVALID_SLOT;
+
+    if (tex_batch_ensure(r, batch, tex_bytes) != 0) return MALPHAS_BINDLESS_INVALID_SLOT;
 
     const int32_t vk_fmt = mtex_to_vk_format(tv->header.format);
     const VkFlags usage  = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -194,40 +266,12 @@ static uint32_t upload_single_mtex(MalphasVkRenderer* r, const MalphasMtexView* 
         return MALPHAS_BINDLESS_INVALID_SLOT;
     }
 
-    uint64_t staging_offsets[MALPHAS_MTEX_MAX_MIPS];
-    uint64_t staging_bytes = 0ULL;
-    for (uint32_t m = 0u; m < tv->header.mip_count; ++m) {
-        staging_offsets[m] = staging_bytes;
-        const uint64_t sz = tv->mip_sizes[m] > 0ULL
-            ? tv->mip_sizes[m] : malphas_mtex_mip_bytes(tv->header.format, tv->mip_widths[m], tv->mip_heights[m]);
-        staging_bytes += (sz + 15ULL) & ~15ULL;
-    }
-
-    BdaBuffer staging;
-    memset(&staging, 0, sizeof(staging));
-    const VkFlags host_vis = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    if (malphas_vk_create_bda_buffer_ex(
-            r, staging_bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-            host_vis, host_vis, 1u, &staging) != 0) {
-        r->destroy_image_view(r->device, view, NULL);
-        r->destroy_image(r->device, img, NULL);
-        malphas_vram_free(&r->vram, &alloc);
-        return MALPHAS_BINDLESS_INVALID_SLOT;
-    }
+    const uint64_t base_off = batch->used;
     for (uint32_t m = 0u; m < tv->header.mip_count; ++m) {
         const uint64_t sz = tv->mip_sizes[m] > 0ULL
             ? tv->mip_sizes[m] : malphas_mtex_mip_bytes(tv->header.format, tv->mip_widths[m], tv->mip_heights[m]);
-        memcpy((uint8_t*)staging.mapped + staging_offsets[m], tv->mip_data + tv->mip_offsets[m], (size_t)sz);
+        memcpy((uint8_t*)batch->staging.mapped + base_off + mip_rel_off[m], tv->mip_data + tv->mip_offsets[m], (size_t)sz);
     }
-
-    /* One-shot synchronous upload using frame slot 0 command buffer (called only on pool load) */
-    VkCommandBuffer cb = r->cmd_buf[0];
-    if (r->device_wait_idle) r->device_wait_idle(r->device);
-    r->reset_cmd_buf(cb, 0u);
-    VkCommandBufferBeginInfo cbbi = {
-        VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL
-    };
-    r->begin_cmd_buf(cb, &cbbi);
 
     VkImageMemoryBarrier2 b;
     malphas_vk_fill_image_barrier2(
@@ -238,12 +282,12 @@ static uint32_t upload_single_mtex(MalphasVkRenderer* r, const MalphasMtexView* 
     );
     b.subresourceRange.levelCount = tv->header.mip_count;
     VkDependencyInfo dep = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 0u, NULL, 0u, NULL, 1u, &b };
-    r->cmd_barrier2(cb, &dep);
+    r->cmd_barrier2(batch->cb, &dep);
 
     VkBufferImageCopy copies[MALPHAS_MTEX_MAX_MIPS];
     memset(copies, 0, sizeof(copies));
     for (uint32_t m = 0u; m < tv->header.mip_count; ++m) {
-        copies[m].bufferOffset                    = staging_offsets[m];
+        copies[m].bufferOffset                    = base_off + mip_rel_off[m];
         copies[m].imageSubresource.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
         copies[m].imageSubresource.mipLevel       = m;
         copies[m].imageSubresource.layerCount     = 1u;
@@ -251,7 +295,7 @@ static uint32_t upload_single_mtex(MalphasVkRenderer* r, const MalphasMtexView* 
         copies[m].imageExtent.height              = tv->mip_heights[m];
         copies[m].imageExtent.depth               = 1u;
     }
-    r->cmd_copy_buf_to_img(cb, staging.buf, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, tv->header.mip_count, copies);
+    r->cmd_copy_buf_to_img(batch->cb, batch->staging.buf, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, tv->header.mip_count, copies);
 
     malphas_vk_fill_image_barrier2(
         &b, img, VK_IMAGE_ASPECT_COLOR_BIT,
@@ -260,26 +304,19 @@ static uint32_t upload_single_mtex(MalphasVkRenderer* r, const MalphasMtexView* 
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
     );
     b.subresourceRange.levelCount = tv->header.mip_count;
-    r->cmd_barrier2(cb, &dep);
-    r->end_cmd_buf(cb);
-
-    VkSubmitInfo si;
-    memset(&si, 0, sizeof(si));
-    si.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    si.commandBufferCount = 1u;
-    si.pCommandBuffers    = &cb;
-    r->queue_submit(r->queue, 1u, &si, 0);
-    r->device_wait_idle(r->device);
-    malphas_vk_destroy_bda_buffer(r, &staging);
+    r->cmd_barrier2(batch->cb, &dep);
 
     const uint32_t slot = malphas_vk_bindless_register_texture(r, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     if (slot == MALPHAS_BINDLESS_INVALID_SLOT) {
+        tex_batch_flush(r, batch);
         r->destroy_image_view(r->device, view, NULL);
         r->destroy_image(r->device, img, NULL);
         malphas_vram_free(&r->vram, &alloc);
         return MALPHAS_BINDLESS_INVALID_SLOT;
     }
 
+    batch->used += tex_bytes;
+    batch->pending_count++;
     const uint32_t idx = r->pbr_tex_count++;
     r->pbr_tex_images[idx] = img;
     r->pbr_tex_allocs[idx] = alloc;
@@ -303,7 +340,13 @@ int32_t malphas_vk_tex_load_from_mpak(
     }
     if (!r || !mpak || !r->device) return 0;
 
+    if (r->device_wait_idle) r->device_wait_idle(r->device);
     malphas_vk_tex_destroy_all(r);
+
+    TexUploadBatch batch;
+    memset(&batch, 0, sizeof(batch));
+    batch.cb = r->cmd_buf[0];
+
     uint32_t loaded_cnt = 0u;
     const uint32_t n = material_count < MALPHAS_MAX_GPU_MATERIALS ? material_count : MALPHAS_MAX_GPU_MATERIALS;
     for (uint32_t m = 0u; m < n; ++m) {
@@ -318,7 +361,7 @@ int32_t malphas_vk_tex_load_from_mpak(
             found_alb = (malphas_mpak_find_path(mpak, path, &sl) == 0);
         }
         if (found_alb && malphas_mtex_parse(sl.data, (size_t)sl.size, &tv) == 0) {
-            uint32_t slot = upload_single_mtex(r, &tv);
+            uint32_t slot = upload_mtex_batched(r, &batch, &tv);
             if (slot != MALPHAS_BINDLESS_INVALID_SLOT) {
                 out_tex_info[m].albedo_slot = slot;
                 out_tex_info[m].uv_scale    = (tv.header.flags & 1u) ? 2.0f : 1.0f;
@@ -334,7 +377,7 @@ int32_t malphas_vk_tex_load_from_mpak(
             found_nrm = (malphas_mpak_find_path(mpak, path, &sl) == 0);
         }
         if (found_nrm && malphas_mtex_parse(sl.data, (size_t)sl.size, &tv) == 0) {
-            uint32_t slot = upload_single_mtex(r, &tv);
+            uint32_t slot = upload_mtex_batched(r, &batch, &tv);
             if (slot != MALPHAS_BINDLESS_INVALID_SLOT) {
                 out_tex_info[m].nrm_arm_slot = slot;
                 if ((out_tex_info[m].flags & 1u) == 0u) {
@@ -345,6 +388,9 @@ int32_t malphas_vk_tex_load_from_mpak(
             }
         }
     }
+    tex_batch_flush(r, &batch);
+    if (batch.staging.buf) malphas_vk_destroy_bda_buffer(r, &batch.staging);
+
     /* Optional per-material alpha-mask / double-sided / cutoff metadata (uint32_t per material) */
     MalphasMpakSlice fsl;
     if (malphas_mpak_find_path(mpak, "materials_flags.bin", &fsl) == 0 && fsl.size >= 4ULL) {
@@ -362,7 +408,8 @@ int32_t malphas_vk_tex_load_from_mpak(
         }
     }
     if (loaded_cnt > 0u) {
-        fprintf(stderr, "BINDLESS PBR | uploaded %u mipmapped .mtex textures across %u materials\n", loaded_cnt, n);
+        fprintf(stderr, "BINDLESS PBR | uploaded %u mipmapped textures across %u materials (%u GPU submits)\n",
+                loaded_cnt, n, batch.flush_count);
     }
     return (int32_t)loaded_cnt;
 }

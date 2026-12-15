@@ -130,13 +130,15 @@ def strip_mojo_comments_and_strings(text: str) -> str:
     return "".join(out)
 
 
-def collect_source_files(root: Path) -> tuple[list[Path], list[Path]]:
+def collect_source_files(root: Path) -> tuple[list[Path], list[Path], list[Path]]:
     mojo_files = sorted((root / "src").rglob("*.mojo")) if (root / "src").is_dir() else []
     pal_dir = root / "pal"
     pal_files: list[Path] = []
     if pal_dir.is_dir():
         pal_files = sorted([*pal_dir.rglob("*.c"), *pal_dir.rglob("*.h")])
-    return mojo_files, pal_files
+    sh_dir = root / "shaders"
+    shader_files = sorted(sh_dir.rglob("*.slang")) if sh_dir.is_dir() else []
+    return mojo_files, pal_files, shader_files
 
 
 def check_file_sizes(
@@ -355,8 +357,8 @@ def main() -> int:
     args = parser.parse_args()
 
     root = args.root.resolve()
-    mojo_files, pal_files = collect_source_files(root)
-    all_src_files = [*mojo_files, *pal_files]
+    mojo_files, pal_files, shader_files = collect_source_files(root)
+    all_src_files = [*mojo_files, *pal_files, *shader_files]
 
     size_entries, size_warns, size_fails = check_file_sizes(
         root, all_src_files, args.warn_lines, args.max_lines
@@ -367,7 +369,7 @@ def main() -> int:
     nomen_checked, nomen_fails = check_clean_nomenclature(root)
 
     print(f"=== [1/5] File-Size Budget (warn > {args.warn_lines}, fail > {args.max_lines}) ===")
-    print(f"Scanned {len(mojo_files)} Mojo files in src/ and {len(pal_files)} C11 files in pal/.")
+    print(f"Scanned {len(mojo_files)} Mojo files in src/, {len(pal_files)} C11 files in pal/, and {len(shader_files)} Slang shaders in shaders/.")
     print("Top 10 largest source files:")
     for rank, entry in enumerate(size_entries[:10], start=1):
         status = "FAIL" if entry.lines > args.max_lines else ("WARN" if entry.lines > args.warn_lines else "OK")

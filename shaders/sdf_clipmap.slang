@@ -67,9 +67,10 @@ ConstantBuffer<SdfUpdatePush64> spc;
 float eval_scene_sdf(float3 p, uint inst_cap) {
     // Analytical ground plane at y = 0.0 as baseline receiver
     float best_d = abs(p.y + 0.05f);
+    bool small_studio = (inst_cap <= 16u);
     for (uint j = 0u; j < inst_cap; ++j) {
         SdfInstanceMeta m = spc.bda_inst_meta[j];
-        bool ok = (m.flags != 0u) && ((m.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) == 0u) && (m.mesh_asset_id != 5u);
+        bool ok = (m.flags != 0u) && ((m.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) == 0u) && (!small_studio || m.mesh_asset_id != 5u);
         if (ok) {
             SdfInstanceXform xf = spc.bda_instances[j];
             float bs_d = length(p - xf.bound_sphere.xyz) - max(xf.bound_sphere.w, 0.05f);
@@ -88,7 +89,7 @@ float eval_scene_sdf(float3 p, uint inst_cap) {
                     float min_s = min(sx, min(sy, sz));
 
                     float d_local;
-                    if (m.mesh_asset_id == 1u) {
+                    if (small_studio && m.mesh_asset_id == 1u) {
                         d_local = length(lp) - 0.5f;
                     } else {
                         float3 bmin = float3(-0.5f, -0.5f, -0.5f);

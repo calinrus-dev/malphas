@@ -132,6 +132,7 @@ def compile_and_run_c_gates() -> bool:
                 str(ROOT / "pal" / "vk_graph.c"),
                 str(ROOT / "pal" / "vk_mesh.c"),
                 str(ROOT / "pal" / "vk_tex.c"),
+                str(ROOT / "pal" / "pal_bench.c"),
                 f"/Fe:{exe_alloc}",
                 f"/Fo:{build_dir}\\",
             ],
@@ -164,6 +165,7 @@ def compile_and_run_c_gates() -> bool:
                 f"/I{stolas_pal}",
                 f"/I{phoenix_pal}",
                 str(ROOT / "pal" / "pal_win32.c"),
+                str(ROOT / "pal" / "pal_bench.c"),
                 str(ROOT / "pal" / "pal_ai.c"),
                 str(ROOT / "pal" / "pal_ai_tools.c"),
                 str(ROOT / "pal" / "pal_audio.c"),
@@ -177,6 +179,7 @@ def compile_and_run_c_gates() -> bool:
                 str(stolas_pal / "stolas_vk_alloc.c"),
                 str(ROOT / "pal" / "vk_graph.c"),
                 str(ROOT / "pal" / "vk_device.c"),
+                str(ROOT / "pal" / "vk_swapchain.c"),
                 str(ROOT / "pal" / "vk_win32.c"),
                 str(ROOT / "pal" / "vk_mesh.c"),
                 str(ROOT / "pal" / "vk_tex.c"),
@@ -234,6 +237,7 @@ def compile_and_run_c_gates() -> bool:
             f'"{ROOT / "pal" / "vk_graph.c"}" '
             f'"{ROOT / "pal" / "vk_mesh.c"}" '
             f'"{ROOT / "pal" / "vk_tex.c"}" '
+            f'"{ROOT / "pal" / "pal_bench.c"}" '
             f'/Fe:"{exe_alloc}" /Fo:"{build_dir}\\\\" || exit /b 1\r\n'
             f'cl /nologo /std:c11 /experimental:c11atomics /W4 /WX /O2 /D_CRT_SECURE_NO_WARNINGS '
             f'/I"{ROOT / "pal"}" /I"{stolas_pal}" /I"{phoenix_pal}" '
@@ -248,6 +252,7 @@ def compile_and_run_c_gates() -> bool:
             f'cl /nologo /std:c11 /experimental:c11atomics /W4 /WX /O2 /D_CRT_SECURE_NO_WARNINGS '
             f'/I"{ROOT / "pal"}" /I"{stolas_pal}" /I"{phoenix_pal}" '
             f'"{ROOT / "pal" / "pal_win32.c"}" '
+            f'"{ROOT / "pal" / "pal_bench.c"}" '
             f'"{ROOT / "pal" / "pal_ai.c"}" '
             f'"{ROOT / "pal" / "pal_ai_tools.c"}" '
             f'"{ROOT / "pal" / "pal_audio.c"}" '
@@ -261,6 +266,7 @@ def compile_and_run_c_gates() -> bool:
             f'"{stolas_pal / "stolas_vk_alloc.c"}" '
             f'"{ROOT / "pal" / "vk_graph.c"}" '
             f'"{ROOT / "pal" / "vk_device.c"}" '
+            f'"{ROOT / "pal" / "vk_swapchain.c"}" '
             f'"{ROOT / "pal" / "vk_win32.c"}" '
             f'"{ROOT / "pal" / "vk_mesh.c"}" '
             f'"{ROOT / "pal" / "vk_tex.c"}" '
@@ -330,6 +336,7 @@ def compile_and_run_c_gates() -> bool:
                 str(stolas_pal / "stolas_vk_alloc.c"),
                 str(ROOT / "pal" / "vk_graph.c"),
                 str(ROOT / "pal" / "vk_device.c"),
+                str(ROOT / "pal" / "vk_swapchain.c"),
                 str(ROOT / "pal" / "vk_win32.c"),
                 str(ROOT / "pal" / "vk_mesh.c"),
                 str(ROOT / "pal" / "vk_tex.c"),
@@ -359,6 +366,7 @@ def compile_and_run_c_gates() -> bool:
                 str(ROOT / "pal" / "vk_graph.c"),
                 str(ROOT / "pal" / "vk_mesh.c"),
                 str(ROOT / "pal" / "vk_tex.c"),
+                str(ROOT / "pal" / "pal_bench.c"),
                 *extra_libs,
                 "-o", str(exe_alloc),
             ],

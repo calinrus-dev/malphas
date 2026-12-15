@@ -441,6 +441,7 @@ int main(int argc, char** argv) {
     const char* title = "Malphas Engine — Visual Workbench (Vulkan 1.3)";
     const char* force_backend = getenv("MALPHAS_BACKEND");
     const char* wl_disp = getenv("WAYLAND_DISPLAY");
+    if (pak_path && pak_path[0] != '\0') (void)setenv("MALPHAS_PAK", pak_path, 1);
     if (headless_ren && vk_rc == 0) {
         if (malphas_vk_renderer_create_headless(&vk_rt, &vk_caps, req_w, req_h, shader_dir, &vk_renderer) == 0) {
             use_headless = 1; have_window = 1;
@@ -471,11 +472,6 @@ int main(int argc, char** argv) {
     }
 
     if (have_window) {
-        if (pak_path && pak_path[0] != '\0') {
-            if (malphas_vk_renderer_load_pak(vk_renderer, pak_path) != 0) {
-                fprintf(stderr, "warn: failed to load --pak '%s' (using fallback mesh pool)\n", pak_path);
-            }
-        }
         if (swarm_n > 0u && malphas_vk_renderer_set_swarm(vk_renderer, swarm_n, swarm_mode) != 0) {
             fprintf(stderr, "warn: failed to configure --swarm %u\n", swarm_n);
         }
