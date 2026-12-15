@@ -474,8 +474,8 @@ def _job_run_schedule_wave(
 
 @fieldwise_init
 struct EcsSchedule(TrivialRegisterPassable):
-    """
-    Automatic parallel DAG System Scheduler backed by PAL memory:
+    """Automatic parallel DAG System Scheduler backed by PAL memory.
+
     - Computes conflict-free waves in O(S^2) on build (zero per-frame graph allocation)
     - Dispatches multi-system waves concurrently via host_dispatch_jobs (<=4 C ABI args)
     - Inserts deterministic command flush barriers between waves

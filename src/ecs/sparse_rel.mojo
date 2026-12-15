@@ -226,8 +226,8 @@ def sparse_pool_remove(mut pool: SparsePoolHeader, entity_idx: Int) -> Bool:
 # =========================================================================
 @fieldwise_init
 struct RelationEdge(TrivialRegisterPassable):
-    """
-    40-byte doubly-indexed relationship edge linking (source_entity, rel_id, target_entity):
+    """40-byte doubly-indexed relationship edge linking (source, rel, target).
+
     - O(1) source adjacency traversal: (Entity, Rel, *)
     - O(1) target reverse traversal:   (*, Rel, Target) & O(deg) OnDelete cleanup/cascade
     - O(1) add/remove via intrusive slot freelist (zero per-edge malloc)

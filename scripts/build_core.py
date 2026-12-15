@@ -25,11 +25,26 @@ ALLOWED_UNDEF_PREFIXES = (
     "atan2f",
     "exp2f",
     "log2f",
+    "chkstk",
     "__chkstk",
+    "fltused",
     "_fltused",
     "KGEN_CompilerRT_AlignedAlloc",
     "KGEN_CompilerRT_AlignedFree",
 )
+
+ANDROID_AARCH64_DATALAYOUT = (
+    "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32"
+)
+
+
+def _rewrite_cpu_attrs(ir_text: str, cpu_name: str) -> str:
+    """Rewrites host-specific target-cpu/target-features to portable baseline ISA for cross-target codegen."""
+    ir_text = re.sub(r'"target-cpu"="[^"]*"', f'"target-cpu"="{cpu_name}"', ir_text)
+    ir_text = re.sub(r'\s*"target-features"="[^"]*"', "", ir_text)
+    ir_text = re.sub(r'\s*"tune-cpu"="[^"]*"', "", ir_text)
+    ir_text = re.sub(r'attributes\s+(#\d+)\s*=\s*\{\s*\}', r'attributes \1 = { nounwind }', ir_text)
+    return ir_text
 
 
 def scrub_llvm_ir_for_win64(ir_text: str) -> str:
@@ -37,6 +52,7 @@ def scrub_llvm_ir_for_win64(ir_text: str) -> str:
     if "@__gxx_personality" in ir_text:
         raise RuntimeError("Forbidden Itanium EH personality found in freestanding IR")
 
+    ir_text = _rewrite_cpu_attrs(ir_text, "x86-64-v3")
     ir_text = re.sub(
         r'target triple\s*=\s*"[^"]+"',
         'target triple = "x86_64-pc-windows-msvc"',
@@ -57,6 +73,27 @@ def scrub_llvm_ir_for_win64(ir_text: str) -> str:
     return ir_text
 
 
+def scrub_llvm_ir_for_android_arm64(ir_text: str) -> str:
+    """Rewrites freestanding LLVM IR to clean portable aarch64-linux-android31 without host x86 attributes."""
+    if "@__gxx_personality" in ir_text:
+        raise RuntimeError("Forbidden Itanium EH personality found in freestanding IR")
+
+    ir_text = _rewrite_cpu_attrs(ir_text, "generic")
+    ir_text = re.sub(
+        r'target triple\s*=\s*"[^"]+"',
+        'target triple = "aarch64-unknown-linux-android31"',
+        ir_text,
+        count=1,
+    )
+    ir_text = re.sub(
+        r'target datalayout\s*=\s*"[^"]+"',
+        f'target datalayout = "{ANDROID_AARCH64_DATALAYOUT}"',
+        ir_text,
+        count=1,
+    )
+    return ir_text
+
+
 ALLOWED_WEAK_CRT_SYMBOLS = frozenset({
     "_ITM_deregisterTMCloneTable",
     "_ITM_registerTMCloneTable",
@@ -66,9 +103,11 @@ ALLOWED_WEAK_CRT_SYMBOLS = frozenset({
 })
 
 
-def check_symbol_whitelist(obj_path: Path) -> None:
+def check_symbol_whitelist(obj_path: Path, require_tool: bool = True) -> None:
     nm = shutil.which("llvm-nm") or shutil.which("nm")
     if not nm:
+        if require_tool:
+            raise RuntimeError("llvm-nm / nm not found; cannot verify freestanding symbol whitelist")
         return
     res = subprocess.run([nm, "-u", str(obj_path)], check=True, capture_output=True, text=True)
     violations: list[str] = []
@@ -83,7 +122,7 @@ def check_symbol_whitelist(obj_path: Path) -> None:
         if sym_type == "w" and raw_sym in ALLOWED_WEAK_CRT_SYMBOLS:
             continue
         sym = raw_sym.lstrip("_")
-        if not sym.startswith(ALLOWED_UNDEF_PREFIXES):
+        if not (raw_sym.startswith(ALLOWED_UNDEF_PREFIXES) or sym.startswith(ALLOWED_UNDEF_PREFIXES)):
             violations.append(raw_sym)
     if violations:
         raise RuntimeError(f"Non-freestanding undefined symbols in {obj_path.name}: {violations}")
@@ -122,7 +161,11 @@ def main() -> int:
         return 1
 
     ir_file = build_dir / "malphas_core.ll"
-    run_cmd([mojo, "build", "-I", str(ROOT / "src"), "--emit", "llvm", str(entry_file), "-o", str(ir_file)])
+    run_cmd([
+        mojo, "build", "-I", str(ROOT / "src"),
+        "-D", "ASSERT=none",
+        "--emit", "llvm", str(entry_file), "-o", str(ir_file),
+    ])
 
     if args.target == "win64":
         win_ir = build_dir / "malphas_core.win64.ll"
@@ -132,24 +175,49 @@ def main() -> int:
         shim_obj = build_dir / "kgen_rt_shim.obj"
         out_dll = build_dir / "malphas_core.dll"
 
-        run_cmd([clang, "--target=x86_64-pc-windows-msvc", "-O3", "-fno-stack-protector", "-c", str(win_ir), "-o", str(obj_file)])
-        check_symbol_whitelist(obj_file)
-        run_cmd([clang, "--target=x86_64-pc-windows-msvc", "-O3", "-I", str(ROOT / "pal"), "-c", str(ROOT / "pal" / "kgen_rt_shim.c"), "-o", str(shim_obj)])
         run_cmd([
-            clang, "--target=x86_64-pc-windows-msvc", "-fuse-ld=lld", "-shared",
-            str(obj_file), str(shim_obj),
-            "-Wl,/NOENTRY",
-            "-Wl,/EXPORT:malphas_init",
-            "-Wl,/EXPORT:malphas_tick",
-            "-Wl,/EXPORT:malphas_reload",
-            "-Wl,/EXPORT:malphas_shutdown",
-            "-o", str(out_dll),
+            clang, "--target=x86_64-pc-windows-msvc", "-O3", "-fno-stack-protector",
+            "-Wno-override-module", "-c", str(win_ir), "-o", str(obj_file),
         ])
+        check_symbol_whitelist(obj_file)
+        run_cmd([
+            clang, "--target=x86_64-pc-windows-msvc", "-O2", "-ffreestanding",
+            "-fno-builtin", "-fno-stack-protector", "-DMALPHAS_WIN64_FREESTANDING_DLL",
+            "-I", str(ROOT / "pal"),
+            "-c", str(ROOT / "pal" / "kgen_rt_shim.c"), "-o", str(shim_obj),
+        ])
+        lld_link = shutil.which("lld-link")
+        if lld_link:
+            run_cmd([
+                lld_link, "/DLL", "/NOENTRY", "/MACHINE:X64",
+                "/EXPORT:malphas_init",
+                "/EXPORT:malphas_tick",
+                "/EXPORT:malphas_reload",
+                "/EXPORT:malphas_shutdown",
+                f"/OUT:{out_dll}",
+                str(obj_file), str(shim_obj),
+            ])
+        else:
+            run_cmd([
+                clang, "--target=x86_64-pc-windows-msvc", "-fuse-ld=lld", "-shared",
+                str(obj_file), str(shim_obj),
+                "-Wl,/NOENTRY",
+                "-Wl,/EXPORT:malphas_init",
+                "-Wl,/EXPORT:malphas_tick",
+                "-Wl,/EXPORT:malphas_reload",
+                "-Wl,/EXPORT:malphas_shutdown",
+                "-o", str(out_dll),
+            ])
         return 0
 
     if args.target == "android-arm64":
+        arm_ir = build_dir / "malphas_core.android.ll"
+        arm_ir.write_text(scrub_llvm_ir_for_android_arm64(ir_file.read_text(encoding="utf-8")), encoding="utf-8")
         obj_file = build_dir / "malphas_core_android.o"
-        run_cmd([clang, "--target=aarch64-linux-android31", "-O3", "-fPIC", "-fno-stack-protector", "-c", str(ir_file), "-o", str(obj_file)])
+        run_cmd([
+            clang, "--target=aarch64-linux-android31", "-O3", "-fPIC", "-fno-stack-protector",
+            "-Wno-override-module", "-c", str(arm_ir), "-o", str(obj_file),
+        ])
         check_symbol_whitelist(obj_file)
         return 0
 

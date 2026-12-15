@@ -135,8 +135,8 @@ def ecs_register_component(
     hook_ctx: UInt64 = 0,
     free_fn: Optional[FreePagesFn] = None,
 ) -> Int:
-    """
-    Registers an arbitrary runtime component (up to 256 IDs):
+    """Registers an arbitrary runtime component (up to 256 IDs).
+
     - IDs 0..7 are built-in planar SIMD core components
     - IDs 8..63 hold zero-byte tags (56 slots in w0)
     - IDs 64..255 hold STORAGE_TABLE_BLOB (hot), STORAGE_TABLE_COLD (cold sibling), or STORAGE_SPARSE_SET
