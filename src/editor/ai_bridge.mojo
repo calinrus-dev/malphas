@@ -23,9 +23,16 @@ from ecs.slab import (
 )
 from ecs.world import (
     PREFAB_AMBER,
+    PREFAB_CHROME_ORB,
+    PREFAB_COLUMN,
     PREFAB_EMERALD,
+    PREFAB_GOLD_ORB,
+    PREFAB_LIGHT_CANOPY,
     PREFAB_MONOLITH,
     PREFAB_PEDESTAL,
+    PREFAB_WALL_BACK,
+    PREFAB_WALL_CRIMSON,
+    PREFAB_WALL_TEAL,
     ecs_get_telemetry,
     ecs_is_alive,
 )
@@ -528,9 +535,16 @@ def ai_execute_tool_json(
         var pim = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(pp))
         if plen > 0:
             if _bytes_eq(pim, plen, "monolith"): cmd.arg0 = PREFAB_MONOLITH
-            elif _bytes_eq(pim, plen, "amber"): cmd.arg0 = PREFAB_AMBER
-            elif _bytes_eq(pim, plen, "emerald"): cmd.arg0 = PREFAB_EMERALD
+            elif _bytes_eq(pim, plen, "amber") or _bytes_eq(pim, plen, "sphere"): cmd.arg0 = PREFAB_AMBER
+            elif _bytes_eq(pim, plen, "emerald") or _bytes_eq(pim, plen, "torus"): cmd.arg0 = PREFAB_EMERALD
             elif _bytes_eq(pim, plen, "pedestal"): cmd.arg0 = PREFAB_PEDESTAL
+            elif _bytes_eq(pim, plen, "column"): cmd.arg0 = PREFAB_COLUMN
+            elif _bytes_eq(pim, plen, "canopy") or _bytes_eq(pim, plen, "light"): cmd.arg0 = PREFAB_LIGHT_CANOPY
+            elif _bytes_eq(pim, plen, "chrome"): cmd.arg0 = PREFAB_CHROME_ORB
+            elif _bytes_eq(pim, plen, "gold"): cmd.arg0 = PREFAB_GOLD_ORB
+            elif _bytes_eq(pim, plen, "crimson_wall"): cmd.arg0 = PREFAB_WALL_CRIMSON
+            elif _bytes_eq(pim, plen, "teal_wall"): cmd.arg0 = PREFAB_WALL_TEAL
+            elif _bytes_eq(pim, plen, "back_wall"): cmd.arg0 = PREFAB_WALL_BACK
         if _json_get_f32(req_ptr, req_len, "x", cmd.f0): cmd.flags |= CMD_FLAG_HAS_X
         if _json_get_f32(req_ptr, req_len, "y", cmd.f1): cmd.flags |= CMD_FLAG_HAS_Y
         if _json_get_f32(req_ptr, req_len, "z", cmd.f2): cmd.flags |= CMD_FLAG_HAS_Z

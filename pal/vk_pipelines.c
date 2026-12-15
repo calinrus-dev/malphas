@@ -150,7 +150,7 @@ int32_t malphas_vk_create_descriptors(MalphasVkRenderer* r) {
     binds[0].binding         = 0u;
     binds[0].descriptorType  = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     binds[0].descriptorCount = 1u;
-    binds[0].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT;
+    binds[0].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
     binds[1].binding         = 1u;
     binds[1].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     binds[1].descriptorCount = 1u;
@@ -230,34 +230,6 @@ VkShaderModule malphas_vk_load_spv_module(MalphasVkRenderer* r, const char* dir,
     if (r->create_shader_module(r->device, &smci, NULL, &mod) != VK_SUCCESS) mod = 0;
     free(code);
     return mod;
-}
-
-void malphas_vk_populate_scene_geometry(MalphasVkRenderer* r) {
-    static const float cube_verts[24] = {
-        -0.5f, -0.5f,  0.5f,   0.5f, -0.5f,  0.5f,   0.5f,  0.5f,  0.5f,  -0.5f,  0.5f,  0.5f,
-        -0.5f, -0.5f, -0.5f,   0.5f, -0.5f, -0.5f,   0.5f,  0.5f, -0.5f,  -0.5f,  0.5f, -0.5f,
-    };
-    static const uint32_t cube_indices[36] = {
-        0,1,2, 0,2,3,
-        5,4,7, 5,7,6,
-        1,5,6, 1,6,2,
-        4,0,3, 4,3,7,
-        3,2,6, 3,6,7,
-        4,5,1, 4,1,0,
-    };
-    memcpy(r->buf_verts.mapped, cube_verts, sizeof(cube_verts));
-    memcpy(r->buf_indices.mapped, cube_indices, sizeof(cube_indices));
-
-    GpuMeshAsset* assets = (GpuMeshAsset*)r->buf_mesh_assets.mapped;
-    for (uint32_t i = 0; i < MAX_MESH_ASSETS; ++i) {
-        assets[i].vertex_pos_bda     = r->buf_verts.bda;
-        assets[i].vertex_attr_bda    = 0ULL;
-        assets[i].index_bda          = r->buf_indices.bda;
-        assets[i].meshlet_desc_bda   = 0ULL;
-        assets[i].meshlet_bounds_bda = 0ULL;
-        assets[i].index_count        = 36u;
-        assets[i].meshlet_count      = 0u;
-    }
 }
 
 void malphas_vk_destroy_ui_atlas(MalphasVkRenderer* r) {
@@ -462,10 +434,14 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
     VkPipelineLayoutCreateInfo pl_sir;
     memset(&pl_sir, 0, sizeof(pl_sir));
     pl_sir.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    pl_sir.setLayoutCount         = 1u;
+    pl_sir.pSetLayouts            = &r->desc_layout;
     pl_sir.pushConstantRangeCount = 1u;
     pl_sir.pPushConstantRanges    = &pcr128c;
 
     VkPipelineLayoutCreateInfo pl_scat = pl_sir;
+    pl_scat.setLayoutCount      = 0u;
+    pl_scat.pSetLayouts         = NULL;
     pl_scat.pPushConstantRanges = &pcr64c;
 
     VkPipelineLayoutCreateInfo pl_hiz = pl_sir;

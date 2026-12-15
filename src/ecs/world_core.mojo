@@ -133,6 +133,13 @@ comptime PREFAB_MONOLITH: UInt32 = 1
 comptime PREFAB_AMBER: UInt32 = 2
 comptime PREFAB_EMERALD: UInt32 = 3
 comptime PREFAB_PEDESTAL: UInt32 = 4
+comptime PREFAB_WALL_CRIMSON: UInt32 = 5
+comptime PREFAB_WALL_TEAL: UInt32 = 6
+comptime PREFAB_WALL_BACK: UInt32 = 7
+comptime PREFAB_COLUMN: UInt32 = 8
+comptime PREFAB_LIGHT_CANOPY: UInt32 = 9
+comptime PREFAB_CHROME_ORB: UInt32 = 10
+comptime PREFAB_GOLD_ORB: UInt32 = 11
 
 
 @always_inline
@@ -561,7 +568,7 @@ def ecs_world_init(
         RelationStore.empty(),
         0, 0, UInt32(cap), 1, 0, 0, 0, 0, 1, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         1, 0, 0, 0, 1, sim_running,
-        0.0, 0.048, 0.34, 6.70, 0.0, 0.72, 0.0, INVALID_ENTITY, 0, 0,
+        0.0, 0.048, 0.24, 6.85, 0.0, 1.05, 0.0, INVALID_ENTITY, 0, 0,
         0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, -1, 0,
     )
@@ -579,11 +586,18 @@ def ecs_world_init(
     var base_dyn = COMP_TRANSFORM | COMP_VELOCITY | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
     var base_static = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
     var pfs = world.prefabs()
-    pfs[unsafe_offset=0] = PrefabTemplate(PREFAB_MONOLITH, 1, base_dyn, 1.25, 1.50, 1.25, 0.48)
-    pfs[unsafe_offset=1] = PrefabTemplate(PREFAB_AMBER, 2, base_dyn, 1.05, 1.10, 1.05, -0.35)
-    pfs[unsafe_offset=2] = PrefabTemplate(PREFAB_EMERALD, 3, base_dyn, 0.95, 0.90, 0.95, 0.72)
-    pfs[unsafe_offset=3] = PrefabTemplate(PREFAB_PEDESTAL, 4, base_static, 5.80, 0.36, 4.20, 0.00)
-    world.prefab_count = 4
+    pfs[unsafe_offset=0]  = PrefabTemplate(PREFAB_MONOLITH,     1, 0, base_dyn,    0.95, 1.48, 0.95,  0.42)
+    pfs[unsafe_offset=1]  = PrefabTemplate(PREFAB_AMBER,        2, 1, base_dyn,    1.12, 1.12, 1.12,  0.00)
+    pfs[unsafe_offset=2]  = PrefabTemplate(PREFAB_EMERALD,      3, 2, base_dyn,    1.22, 1.22, 1.22, -0.52)
+    pfs[unsafe_offset=3]  = PrefabTemplate(PREFAB_PEDESTAL,     4, 3, base_static, 6.20, 0.36, 4.60,  0.00)
+    pfs[unsafe_offset=4]  = PrefabTemplate(PREFAB_WALL_CRIMSON, 5, 3, base_static, 0.28, 3.10, 4.50,  0.00)
+    pfs[unsafe_offset=5]  = PrefabTemplate(PREFAB_WALL_TEAL,    6, 3, base_static, 0.28, 3.10, 4.50,  0.00)
+    pfs[unsafe_offset=6]  = PrefabTemplate(PREFAB_WALL_BACK,    7, 3, base_static, 6.20, 3.10, 0.28,  0.00)
+    pfs[unsafe_offset=7]  = PrefabTemplate(PREFAB_COLUMN,       7, 4, base_static, 0.62, 2.95, 0.62,  0.00)
+    pfs[unsafe_offset=8]  = PrefabTemplate(PREFAB_LIGHT_CANOPY, 8, 5, base_static, 2.80, 0.14, 1.65,  0.00)
+    pfs[unsafe_offset=9]  = PrefabTemplate(PREFAB_CHROME_ORB,  10, 1, base_dyn,    0.76, 0.76, 0.76,  0.00)
+    pfs[unsafe_offset=10] = PrefabTemplate(PREFAB_GOLD_ORB,     9, 1, base_dyn,    0.68, 0.68, 0.68,  0.00)
+    world.prefab_count = 11
     return 0
 
 

@@ -82,6 +82,7 @@ int32_t  malphas_vk_renderer_draw_frame(
     uint32_t           vp_h,
     const char*        capture_ppm_path
 );
+int32_t  malphas_vk_renderer_load_pak(void* renderer, const char* pak_path);
 void     malphas_vk_renderer_destroy(void* renderer);
 
 #ifdef __cplusplus

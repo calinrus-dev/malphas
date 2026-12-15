@@ -39,6 +39,7 @@ from ecs.slab import (
     slab_header,
     slab_mark_row_epoch,
     unpack_material_id,
+    unpack_mesh_asset_id,
 )
 from ecs.world import (
     EcsWorld,
@@ -275,11 +276,13 @@ def _cmd_duplicate_entity(mut state: EditorWorldState, src: UInt64, alloc_fn: Al
     var sy = slab_col_f32(rec.slab_ptr, COL_SCALE_Y)[unsafe_offset=r] if (hdr.comp_mask & COMP_RENDER) != 0 else Float32(1.0)
     var sz = slab_col_f32(rec.slab_ptr, COL_SCALE_Z)[unsafe_offset=r] if (hdr.comp_mask & COMP_RENDER) != 0 else Float32(1.0)
     var yaw = slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=r] if (hdr.comp_mask & COMP_RENDER) != 0 else Float32(0.0)
-    var mat = unpack_material_id(slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=r]) if (hdr.comp_mask & COMP_RENDER) != 0 else UInt32(1)
+    var meta_raw = slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=r] if (hdr.comp_mask & COMP_RENDER) != 0 else UInt32(1)
+    var mat = unpack_material_id(meta_raw)
+    var mesh_id = unpack_mesh_asset_id(meta_raw)
     var d0 = slab_col_f32(rec.slab_ptr, COL_DATA_0)[unsafe_offset=r] if (hdr.comp_mask & COMP_DATA) != 0 else Float32(0.0)
     return ecs_spawn_archetype(
         state.ecs, alloc_fn, free_fn, arch.comp_mask, arch.prefab_pair, parent,
-        lx + Float32(0.65), ly, lz, vx, vy, vz, sx, sy, sz, yaw, mat, d0,
+        lx + Float32(0.65), ly, lz, vx, vy, vz, sx, sy, sz, yaw, mat, d0, mesh_id,
     )
 
 
@@ -458,9 +461,11 @@ def editor_dispatch_command(
         if not slab_has_col(hdr, COL_PACKED_META):
             return CommandResult.fail(CMD_ERR_FAILED)
         var r = Int(rec.row_in_slab)
-        var cur_m = unpack_material_id(slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=r])
-        var nxt_m = cmd.arg0 if cmd.arg0 > 0 else UInt32((Int(cur_m) % 4) + 1)
-        slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=r] = pack_render_meta(nxt_m)
+        var cur_meta = slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=r]
+        var cur_m = unpack_material_id(cur_meta)
+        var cur_mesh = unpack_mesh_asset_id(cur_meta)
+        var nxt_m = cmd.arg0 if cmd.arg0 > 0 else UInt32((Int(cur_m) % 10) + 1)
+        slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=r] = pack_render_meta(nxt_m, cur_mesh)
         slab_mark_row_epoch(rec.slab_ptr, r, state.ecs.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
         if state.mode == EDITOR_MODE_EDIT:
             _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, 0)

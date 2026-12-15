@@ -9,7 +9,7 @@ Milestone plan for Malphas Engine. Milestones are ordered by the dominant end-to
 | Milestone | Focus | Status | Benchmarks / Gates |
 | :--- | :--- | :--- | :--- |
 | **Baseline** | Standalone libraries (`math`, `ecs`, `vfs`, `ui`, `sirius`), Planar ECS, GPU scene mirror, Sirius GI data path, cross-platform PAL, Malphas Workbench | **Shipped** | `5/5` standalone gate, `#01`–`#24` |
-| **Phase 2A** | Offline asset baker (`cgltf`/`meshoptimizer`/KTX2), C11 TLSF VRAM allocator, render graph, 2-phase Hi-Z indirect culling | **Next** | `#25` |
+| **Phase 2A** | Offline glTF 2.0/GLB baker (`scripts/malphas_baker.py`), C11 TLSF VRAM allocator, declarative render graph, 2-phase Hi-Z indirect culling, multi-mesh BDA pool & barycentric PBR + real Sirius bounce GI | **Shipped** (Win32/MoltenVK swapchain & KTX2 streaming next) | `PASS VK_MESH`, `PASS BAKER`, `12/12` SPIR-V, live 4K Wayland A/B |
 | **Phase 2B** | Opt-in hybrid GPU-resident ECS (`GPU_SWARM`) with 3-tier UMA / ReBAR / async-DMA transfer | Planned (opt-in) | `#27` |
 | **Phase 3** | Multi-bounce Sirius GI: PBR visibility-buffer resolve, Tier 1 TLAS/ray query, Tier 0 `128^3` SDF clipmap, ReSTIR DI+PT, denoiser | Planned | `#26` |
 | **Phase 4** | Workbench and assets: asset browser over `malphas_vfs`, rotate/scale gizmos, baked MTSDF fonts, live DAG + GPU profiler | Planned | — |
@@ -46,15 +46,17 @@ Milestone plan for Malphas Engine. Milestones are ordered by the dominant end-to
 
 ---
 
-## Phase 2A — Offline Baker, TLSF Allocator, Render Graph & 2-Phase Hi-Z Culling *(Next)*
+## Phase 2A — Offline glTF/GLB Baker, TLSF Allocator, Render Graph, Hi-Z & Sirius PBR Bounce *(Core Shipped)*
 
-**Branch:** `phase-2a/baker-tlsf-rendergraph-hiz`
+### Shipped in This Milestone
+- **Offline glTF 2.0 / GLB Asset Baker (`scripts/malphas_baker.py`):** Stdlib-only offline CLI parsing real `.glb` and `.gltf` 2.0 scenes, generating smooth vertex normals & tangents, 64-vertex/124-triangle spatial meshlet clusters, and PBR metallic-roughness + emissive materials into 64B-aligned `.mmesh` (`MMSH0001`), `.mmat` (`MMAT0001`), and canonical `MPAK0001` `.mpak` archives bit-compatible with `src/vfs/archive.mojo` (`pixi run bake-showcase`).
+- **C11 TLSF VRAM Allocator (`pal/vk_alloc.c`):** Pure C11 Two-Level Segregated Fit GPU sub-allocator (`50`-cycle churn, `0` leaks) replacing per-resource `vkAllocateMemory` calls (zero C++ VMA dependency).
+- **Declarative Render Graph (`src/rhi/`, `pal/vk_graph.c`):** Compiles 10–11 frame passes into minimal Vulkan 1.3 `synchronization2` (`VkDependencyInfo`) barriers with dead-pass culling, transient VRAM aliasing (`33%` reduction verified), GPU pass timestamps, and global `UPDATE_AFTER_BIND` bindless descriptors.
+- **2-Phase Hi-Z Indirect GPU Culling (`shaders/hiz_build.slang`, `shaders/cull_hiz.slang`):** Compute frustum + two-phase Hi-Z occlusion culling emitting multi-mesh `vkCmdDrawIndexedIndirectCount` draws (`<= 2` CPU indirect calls/frame).
+- **Multi-Mesh BDA Pool, Barycentric GGX PBR & Real Multi-Bounce Sirius GI (`pal/vk_mesh.c`, `shaders/visibility.slang`, `shaders/sirius_guide.slang`):** Streams baked `.mpak` meshes & PBR material tables into TLSF mega-buffers (`--pak <path.mpak>` + procedural smooth fallback), resolves exact per-pixel perspective-correct barycentric world position/normals with Cook-Torrance GGX PBR + soft shadows + ACES Filmic sRGB, and traces real screen-space + surface multi-bounce Sirius GI with continuous trilinear spatial + bilinear normal filtering and zero-popping `DirtyWorldAabb[]` soft invalidation.
 
-### Deliverables
-- **Offline Asset Baker (`tools/malphas_baker`):** CLI ingesting glTF 2.0/GLB (`cgltf`), running `meshoptimizer` vertex-cache/overdraw optimization + LOD + meshlets, and compressing textures to KTX2 BC7/ASTC (`Basis Universal`/`libktx`) into 64B-aligned `.mmesh`, `.mtex`, and `.mpak` blobs (via `malphas_vfs`), paired with PAL async file streaming (`io_uring` / Win32 overlapped I/O).
-- **C11 TLSF VRAM Allocator (`pal/vk_alloc.c`):** Focused `<= 600`-line C11 Two-Level Segregated Fit GPU sub-allocator replacing per-resource `vkAllocateMemory` calls (zero C++ VMA dependency).
-- **Declarative Render Graph (`src/rhi/`):** Compiles frame passes into minimal Vulkan 1.3 `synchronization2` (`VkDependencyInfo`) barriers and transient attachment/buffer aliasing with zero per-frame heap allocation, paired with a global `UPDATE_AFTER_BIND` bindless descriptor table.
-- **2-Phase Hi-Z Indirect GPU Culling:** Compute frustum + two-phase Hi-Z occlusion culling reading split BDA tables and emitting `vkCmdDrawIndexedIndirectCount` draw packets.
+### Remaining Phase 2A Extensions
+- **KTX2 Texture Compression & Async Streaming:** Add offline BC7/ASTC KTX2 texture baking + `io_uring` / Win32 overlapped async `.mpak` streaming for `>= 1M`-triangle scenes (Sponza/Bistro).
 - **Native Win32 & MoltenVK/Android Swapchains:** Native `VK_KHR_win32_surface` swapchain in `pal/pal_win32.c` alongside Linux Wayland/XCB and Android surface parity.
 - **Benchmark `#25` (`25_render_graph_hiz_culling_100k`):** Render Graph + 2-phase Hi-Z indirect GPU culling at 100k instances.
 

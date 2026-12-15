@@ -8,6 +8,13 @@ from ecs.world import (
     PREFAB_AMBER,
     PREFAB_EMERALD,
     PREFAB_PEDESTAL,
+    PREFAB_WALL_CRIMSON,
+    PREFAB_WALL_TEAL,
+    PREFAB_WALL_BACK,
+    PREFAB_COLUMN,
+    PREFAB_LIGHT_CANOPY,
+    PREFAB_CHROME_ORB,
+    PREFAB_GOLD_ORB,
 )
 from rhi.planner import CameraDataGPU
 from ui.ui import (
@@ -684,11 +691,25 @@ def prefab_display_name(prefab_id: UInt32) -> String:
     if prefab_id == PREFAB_MONOLITH:
         return String("Monolith")
     if prefab_id == PREFAB_AMBER:
-        return String("Amber")
+        return String("Copper Sphere")
     if prefab_id == PREFAB_EMERALD:
-        return String("Emerald")
+        return String("Jade Torus")
     if prefab_id == PREFAB_PEDESTAL:
-        return String("Pedestal")
+        return String("Gallery Stage")
+    if prefab_id == PREFAB_WALL_CRIMSON:
+        return String("Crimson Wall")
+    if prefab_id == PREFAB_WALL_TEAL:
+        return String("Teal Wall")
+    if prefab_id == PREFAB_WALL_BACK:
+        return String("Ivory Wall")
+    if prefab_id == PREFAB_COLUMN:
+        return String("Fluted Column")
+    if prefab_id == PREFAB_LIGHT_CANOPY:
+        return String("Light Canopy")
+    if prefab_id == PREFAB_CHROME_ORB:
+        return String("Chrome Orb")
+    if prefab_id == PREFAB_GOLD_ORB:
+        return String("Gold Orb")
     return String("Entity")
 
 

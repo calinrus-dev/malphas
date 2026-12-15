@@ -330,6 +330,7 @@ int main(int argc, char** argv) {
     uint32_t    verify_idle_ms = 0u;
     const char* screenshot_ppm = NULL;
     const char* shader_dir     = "./build/shaders";
+    const char* pak_path       = NULL;
     int         has_pick_at    = 0;
     float       pick_at_x      = 0.0f;
     float       pick_at_y      = 0.0f;
@@ -353,6 +354,7 @@ int main(int argc, char** argv) {
         if (strcmp(argv[i], "--headless-check") == 0) headless = 1;
         else if (strcmp(argv[i], "--core") == 0 && i + 1 < argc) core_lib = argv[++i];
         else if (strcmp(argv[i], "--shaders") == 0 && i + 1 < argc) shader_dir = argv[++i];
+        else if (strcmp(argv[i], "--pak") == 0 && i + 1 < argc) pak_path = argv[++i];
         else if (strcmp(argv[i], "--max-frames") == 0 && i + 1 < argc) max_frames = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) screenshot_ppm = argv[++i];
         else if (strcmp(argv[i], "--verify-idle-ms") == 0 && i + 1 < argc) verify_idle_ms = (uint32_t)strtoul(argv[++i], NULL, 10);
@@ -374,7 +376,7 @@ int main(int argc, char** argv) {
     }
 
 #if !defined(__linux__)
-    (void)max_frames; (void)verify_idle_ms; (void)screenshot_ppm; (void)shader_dir;
+    (void)max_frames; (void)verify_idle_ms; (void)screenshot_ppm; (void)shader_dir; (void)pak_path;
     (void)has_pick_at; (void)pick_at_x; (void)pick_at_y;
     (void)has_click_at; (void)click_at_x; (void)click_at_y;
     (void)force_guides; (void)force_ai_open; (void)ai_ipc_path; (void)spawn_n;
@@ -482,6 +484,11 @@ int main(int argc, char** argv) {
     }
 
     if (have_window) {
+        if (pak_path && pak_path[0] != '\0') {
+            if (malphas_vk_renderer_load_pak(vk_renderer, pak_path) != 0) {
+                fprintf(stderr, "warn: failed to load --pak '%s' (using fallback mesh pool)\n", pak_path);
+            }
+        }
         const int inotify_fd = setup_inotify_watch(core_lib);
         const int is_player  = (strstr(core_lib, "player") != NULL);
         MalphasAiRuntime* ai_rt = is_player ? NULL : pal_ai_create(NULL, ai_ipc_path);
