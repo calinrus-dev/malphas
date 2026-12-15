@@ -369,6 +369,15 @@ struct EditorWorldState(Copyable, Movable):
     var asset_scroll: UiScrollState
     var asset_filter: UInt32
     var asset_spawn_seq: UInt32
+    var asset_drag_active: UInt32
+    var asset_drag_idx: Int32
+    var asset_drag_wx: Float32
+    var asset_drag_wy: Float32
+    var asset_drag_wz: Float32
+    var ecs_dag_built: UInt32
+    var ecs_dag_waves: UInt32
+    var ecs_dag_sys_count: UInt32
+    var ecs_dag_wave_counts: StaticTuple[UInt8, 8]
     var pak_scanned: UInt32
     var pak_ok: UInt32
     var pak_entry_count: UInt32
@@ -470,6 +479,15 @@ struct EditorWorldState(Copyable, Movable):
         self.asset_scroll = UiScrollState.init()
         self.asset_filter = ASSET_FILTER_ALL
         self.asset_spawn_seq = 0
+        self.asset_drag_active = 0
+        self.asset_drag_idx = -1
+        self.asset_drag_wx = 0.0
+        self.asset_drag_wy = 0.75
+        self.asset_drag_wz = 0.0
+        self.ecs_dag_built = 0
+        self.ecs_dag_waves = 0
+        self.ecs_dag_sys_count = 0
+        self.ecs_dag_wave_counts = StaticTuple[UInt8, 8](fill=0)
         self.pak_scanned = 0
         self.pak_ok = 0
         self.pak_entry_count = 0

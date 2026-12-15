@@ -656,7 +656,8 @@ typedef struct MalphasVkRenderer {
     BdaBuffer         buf_pick[FRAMES_IN_FLIGHT];
     BdaBuffer         buf_sirius_globals[FRAMES_IN_FLIGHT];
     BdaBuffer         buf_guide_readback[FRAMES_IN_FLIGHT];
-    struct MalphasVkSirius* sirius_p3;
+    struct MalphasVkSirius*   sirius_p3;
+    struct MalphasVkSwarmExt* swarm_ext;
     PFN_vkDestroySurfaceKHR                      destroy_surface;
     PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR get_surf_caps;
     PFN_vkGetPhysicalDeviceSurfaceFormatsKHR     get_surf_fmts;

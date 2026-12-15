@@ -14,12 +14,16 @@
 extern "C" {
 #endif
 
-#define MALPHAS_MTEX_MAGIC_U64     0x313030305845544DULL /* "MTEX0001" */
-#define MALPHAS_MTEX_FMT_RGBA8_SRGB  1u
-#define MALPHAS_MTEX_FMT_RGBA8_UNORM 2u
-#define MALPHAS_MTEX_MAX_DIM       4096u
-#define MALPHAS_MTEX_MAX_MIPS      13u
-#define MALPHAS_MAX_PBR_TEXTURES   128u
+#define MALPHAS_MTEX_MAGIC_U64          0x313030305845544DULL /* "MTEX0001" */
+#define MALPHAS_MTEX_FMT_RGBA8_SRGB     1u
+#define MALPHAS_MTEX_FMT_RGBA8_UNORM    2u
+#define MALPHAS_MTEX_FMT_BC7_SRGB       3u
+#define MALPHAS_MTEX_FMT_BC7_UNORM      4u
+#define MALPHAS_MTEX_FMT_ASTC4X4_SRGB   5u
+#define MALPHAS_MTEX_FMT_ASTC4X4_UNORM  6u
+#define MALPHAS_MTEX_MAX_DIM            4096u
+#define MALPHAS_MTEX_MAX_MIPS           13u
+#define MALPHAS_MAX_PBR_TEXTURES        128u
 
 typedef struct MtexHeaderC {
     uint64_t magic;
@@ -46,12 +50,15 @@ typedef struct MalphasMtexView {
     MtexHeaderC    header;
     const uint8_t* mip_data;
     uint64_t       mip_offsets[MALPHAS_MTEX_MAX_MIPS];
+    uint64_t       mip_sizes[MALPHAS_MTEX_MAX_MIPS];
     uint32_t       mip_widths[MALPHAS_MTEX_MAX_MIPS];
     uint32_t       mip_heights[MALPHAS_MTEX_MAX_MIPS];
 } MalphasMtexView;
 
-/* Pure C11 cross-platform MTEX parser */
-int32_t malphas_mtex_parse(const uint8_t* data, size_t size, MalphasMtexView* out);
+/* Pure C11 cross-platform MTEX0001 + KTX2 (RGBA8 / BC7 / ASTC 4x4) parsers */
+uint64_t malphas_mtex_mip_bytes(uint32_t fmt, uint32_t w, uint32_t h);
+int32_t  malphas_ktx2_parse(const uint8_t* data, size_t size, MalphasMtexView* out);
+int32_t  malphas_mtex_parse(const uint8_t* data, size_t size, MalphasMtexView* out);
 
 /* Vulkan 1.3 TLSF + Bindless PBR texture loader (Linux Vulkan backend) */
 struct MalphasVkRenderer;

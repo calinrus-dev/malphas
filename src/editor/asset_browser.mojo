@@ -1,6 +1,8 @@
+from std.math import cos, sin, tan
 from abi.host import AllocPagesFn, FrameState, FreePagesFn, GpuTelemetry, HostIoTable
 from ecs.query import sincos_tile
 from math.vec import TileF32
+from rhi.planner import project_world_to_screen
 from ecs.world import (
     PREFAB_AMBER,
     PREFAB_CHROME_ORB,
@@ -21,6 +23,7 @@ from ui.ui import (
     ICON_OPEN,
     ICON_SPHERE,
     UI_BTN_LEFT,
+    UI_CURSOR_GRABBING,
     UI_CURSOR_POINTER,
     UIPrimitive,
     UiRect,
@@ -31,6 +34,7 @@ from ui.ui import (
     ui_id,
     ui_id_u64,
     ui_label,
+    ui_line_2d,
     ui_next_rect,
     ui_panel,
     ui_push_prim,
@@ -60,6 +64,7 @@ from editor.state import (
     ASSET_FILTER_ARCH,
     ASSET_FILTER_GEOM,
     ASSET_FILTER_ORBS,
+    VIEW_MODE_3D,
     EditorWorldState,
     editor_set_status,
     fmt_f32,
@@ -365,9 +370,14 @@ def draw_asset_browser_body(
                 state.ui_ctx.input.cursor_shape = UI_CURSOR_POINTER
                 if state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT):
                     state.ui_ctx.input.active_id = cid
+                    state.asset_drag_active = 1
+                    state.asset_drag_idx = Int32(idx)
+                    state.layout_dirty = 1
             if state.ui_ctx.input.active_id == cid and state.ui_ctx.input.mouse_released(UI_BTN_LEFT):
                 if hov:
                     clicked = True
+                    state.asset_drag_active = 0
+                    state.asset_drag_idx = -1
                 state.ui_ctx.input.active_id = 0
 
             if state.ui_ctx.clip.rect_visible(cr):
@@ -408,3 +418,144 @@ def draw_asset_browser_body(
 
     _ = vis_idx.unsafe_ptr()
     ui_scroll_end(state.ui_ctx, state.asset_scroll)
+
+
+def _project_cursor_to_ground(
+    state: EditorWorldState,
+    vp: UiRect,
+    mx: Float32,
+    my: Float32,
+    ground_y: Float32,
+) -> Tuple[Float32, Float32, Float32]:
+    """Unprojects cursor screen coordinate onto the horizontal placement plane y = ground_y."""
+    var aspect = vp.w / max(vp.h, Float32(1.0))
+    var ndc_x = ((mx - vp.x) / max(vp.w, Float32(1.0))) * Float32(2.0) - Float32(1.0)
+    var ndc_y = Float32(1.0) - ((my - vp.y) / max(vp.h, Float32(1.0))) * Float32(2.0)
+    if state.view_mode != VIEW_MODE_3D:
+        var wx = state.ortho_pan_x + ndc_x * state.ortho_zoom * aspect
+        var wy = state.ortho_pan_y + ndc_y * state.ortho_zoom
+        return (wx, wy, Float32(0.0))
+
+    var cy = cos(state.ecs.cam_yaw)
+    var sy = sin(state.ecs.cam_yaw)
+    var cp = cos(state.ecs.cam_pitch)
+    var sp = sin(state.ecs.cam_pitch)
+    var dist = max(state.ecs.cam_dist, Float32(0.5))
+    var ex = state.ecs.cam_target_x + sy * cp * dist
+    var ey = state.ecs.cam_target_y + sp * dist
+    var ez = state.ecs.cam_target_z + cy * cp * dist
+
+    # Camera orthonormal basis (matching build_orbit_camera_gpu)
+    var fx = -sy * cp
+    var fy = -sp
+    var fz = -cy * cp
+    var rx = cy
+    var ry = Float32(0.0)
+    var rz = -sy
+    var ux = fy * rz - fz * ry
+    var uy = fz * rx - fx * rz
+    var uz = fx * ry - fy * rx
+
+    var half_h = tan(Float32(0.5235987756)) # tan(fov_y / 2), fov_y = 60 deg
+    var half_w = half_h * aspect
+    var dx = fx + rx * (ndc_x * half_w) + ux * (ndc_y * half_h)
+    var dy = fy + ry * (ndc_x * half_w) + uy * (ndc_y * half_h)
+    var dz = fz + rz * (ndc_x * half_w) + uz * (ndc_y * half_h)
+
+    var t = Float32(5.0)
+    if dy < Float32(-1e-4) or dy > Float32(1e-4):
+        var t_hit = (ground_y - ey) / dy
+        if t_hit > Float32(0.25) and t_hit < Float32(45.0):
+            t = t_hit
+    var wx = max(min(ex + dx * t, Float32(24.0)), Float32(-24.0))
+    var wz = max(min(ez + dz * t, Float32(24.0)), Float32(-24.0))
+    return (wx, ground_y, wz)
+
+
+def asset_drag_interact_and_draw(
+    mut state: EditorWorldState,
+    mut frame: FrameState,
+    vp: UiRect,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+):
+    """Handles Asset Browser -> Viewport drag-and-drop with 3D ghost footprint preview & bilingual CMD_SPAWN."""
+    if state.asset_drag_active == 0:
+        return
+    var idx = Int(state.asset_drag_idx)
+    if idx < 0 or idx >= ASSET_CATALOG_COUNT:
+        state.asset_drag_active = 0
+        state.asset_drag_idx = -1
+        return
+
+    var spec = _asset_card_spec(idx)
+    var mx = state.ui_ctx.input.mouse_x
+    var my = state.ui_ctx.input.mouse_y
+    var in_vp = vp.contains(mx, my)
+    var gy = Float32(0.75) if spec.prefab_id != PREFAB_LIGHT_CANOPY else Float32(2.65)
+    var pos = _project_cursor_to_ground(state, vp, mx, my, gy)
+    state.asset_drag_wx = pos[0]
+    state.asset_drag_wy = pos[1]
+    state.asset_drag_wz = pos[2]
+    state.ui_ctx.input.cursor_shape = UI_CURSOR_GRABBING
+
+    if state.ui_ctx.input.mouse_released(UI_BTN_LEFT):
+        state.asset_drag_active = 0
+        state.asset_drag_idx = -1
+        state.ui_ctx.input.active_id = 0
+        if in_vp:
+            var cmd = EditorCommand.make(CMD_SPAWN, CMD_SRC_HUMAN)
+            cmd.arg0 = spec.prefab_id
+            cmd.flags = CMD_FLAG_HAS_X | CMD_FLAG_HAS_Y | CMD_FLAG_HAS_Z
+            cmd.f0 = pos[0]
+            cmd.f1 = pos[1]
+            cmd.f2 = pos[2]
+            var res = editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn)
+            if res.ok:
+                editor_set_status(state, "Dropped asset into viewport")
+            state.layout_dirty = 1
+        return
+
+    # Draw 3D wireframe placement ghost inside viewport + floating frosted cursor pill
+    var th = state.ui_ctx.theme
+    if in_vp:
+        state.ui_ctx.clip.push(vp)
+        var half = Float32(0.55)
+        var c0 = project_world_to_screen(state.last_cam, pos[0] - half, Float32(0.02), pos[2] - half, vp.x, vp.y, vp.w, vp.h)
+        var c1 = project_world_to_screen(state.last_cam, pos[0] + half, Float32(0.02), pos[2] - half, vp.x, vp.y, vp.w, vp.h)
+        var c2 = project_world_to_screen(state.last_cam, pos[0] + half, Float32(0.02), pos[2] + half, vp.x, vp.y, vp.w, vp.h)
+        var c3 = project_world_to_screen(state.last_cam, pos[0] - half, Float32(0.02), pos[2] + half, vp.x, vp.y, vp.w, vp.h)
+        var cp = project_world_to_screen(state.last_cam, pos[0], Float32(0.02), pos[2], vp.x, vp.y, vp.w, vp.h)
+        var ct = project_world_to_screen(state.last_cam, pos[0], pos[1] + Float32(0.65), pos[2], vp.x, vp.y, vp.w, vp.h)
+        var gcol = th.accent
+        if c0.visible and c1.visible and c2.visible and c3.visible:
+            ui_line_2d(state.ui_ctx, c0.sx, c0.sy, c1.sx, c1.sy, UInt8(2), gcol)
+            ui_line_2d(state.ui_ctx, c1.sx, c1.sy, c2.sx, c2.sy, UInt8(2), gcol)
+            ui_line_2d(state.ui_ctx, c2.sx, c2.sy, c3.sx, c3.sy, UInt8(2), gcol)
+            ui_line_2d(state.ui_ctx, c3.sx, c3.sy, c0.sx, c0.sy, UInt8(2), gcol)
+        if cp.visible and ct.visible:
+            ui_line_2d(state.ui_ctx, cp.sx, cp.sy, ct.sx, ct.sy, UInt8(2), gcol)
+        state.ui_ctx.clip.pop()
+
+    # Floating cursor drag badge (works across bottom drawer -> viewport boundary)
+    var bw = th.scaled(192.0)
+    var bh = th.scaled(28.0)
+    var br = UiRect(mx + th.scaled(14.0), my - bh - th.scaled(6.0), bw, bh)
+    ui_panel(state.ui_ctx, br, th.bg_overlay, th.accent if in_vp else th.border, th.radius_md, th.border_px, th.shadow_px)
+    var cl_b = state.ui_ctx.clip.current().intersect(br)
+    var isz = th.scaled(14.0)
+    _ = ui_emit_icon_ctx(state.ui_ctx, br.x + th.pad_sm, br.y + (bh - isz) * 0.5, isz, spec.icon_id, th.accent, cl_b)
+    var lbuf = Array[UInt8, 64](fill=0)
+    var lp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(lbuf.unsafe_ptr()))
+    var ln = 0
+    if in_vp:
+        fmt_str(lp, ln, 64, "Drop (")
+        fmt_f32(lp, ln, 64, pos[0], 1); fmt_str(lp, ln, 64, ", ")
+        fmt_f32(lp, ln, 64, pos[2], 1); fmt_str(lp, ln, 64, ")")
+    else:
+        fmt_str(lp, ln, 64, "Drag to Viewport...")
+    ui_label_bytes(
+        state.ui_ctx, UiRect(br.x + th.pad_sm + isz + th.pad_xs, br.y, bw - isz - th.pad_md * 2.0, bh),
+        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(lp)), ln, th.text_primary, th.font_sm * Float32(0.90),
+    )
+    _ = lbuf.unsafe_ptr()

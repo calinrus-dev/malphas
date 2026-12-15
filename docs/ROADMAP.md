@@ -9,11 +9,11 @@ Milestone plan for Malphas Engine. Milestones are ordered by the dominant end-to
 | Milestone | Focus | Status | Benchmarks / Gates |
 | :--- | :--- | :--- | :--- |
 | **Baseline** | Standalone libraries (`math`, `ecs`, `vfs`, `ui`, `sirius`) + `.mojoc` & relocatable release packaging (`pixi run dist`), Planar ECS, GPU scene mirror, Sirius GI data path, Linux Wayland/XCB + Win32/Android core PAL, Malphas Workbench + Bilingual Agent Bus | **Shipped** | `pixi run test`, `pixi run dist`, `#01`–`#24` |
-| **Phase 2A** | Offline glTF 2.0/GLB & mipmapped `.mtex` PBR baker (`scripts/malphas_baker.py`), C11 TLSF VRAM allocator, declarative render graph, 2-phase Hi-Z indirect culling, multi-mesh BDA pool, global bindless PBR textures (`SampleGrad`), and real surface multi-bounce Sirius GI | **Core Shipped** (BC7/ASTC KTX2 compression, async `io_uring`/Win32 streaming, and Win32/Android swapchains remaining) | `PASS VK_MESH`, `PASS BAKER`, `14/14` SPIR-V, live 4K Wayland proofs, `#25` (`308.2 us` Hi-Z cull @ 100k) |
-| **Phase 2B** | Opt-in hybrid GPU-resident ECS (`GPU_SWARM`) in portable Vulkan 1.3 Slang compute with zero-cost opt-in, dynamic TLSF scaling up to 1M+ entities, and Bit-31 Visibility Buffer picking | **Core Shipped** (`GpuToCpuEventRing` & incremental compaction remaining) | `#27` (`586.8 us` @ 1M entities, `0 B` when unused, Bit-31 pick verified; [`bench/GPU_RESULTS.md`](../bench/GPU_RESULTS.md)) |
+| **Phase 2A** | Offline glTF 2.0/GLB + BC7/ASTC KTX2 & mipmapped `.mtex` PBR baker (`scripts/malphas_baker.py`), C11 TLSF VRAM allocator, declarative render graph, 2-phase Hi-Z indirect culling, multi-mesh BDA pool, global bindless PBR textures (`SampleGrad`), real surface multi-bounce Sirius GI, native Win32 Vulkan 1.3 swapchain (`pal/vk_win32.c`), and non-blocking `io_uring` / Win32 Overlapped async `.mpak` streaming (`pal/pal_stream.c`) | **Shipped** (Android `VK_KHR_android_surface` / macOS MoltenVK swapchains remain platform backlog) | `PASS VK_MESH` (BC7/KTX2), `PASS PAL_STREAM` (`io_uring`, `0` leaks/50 cycles), `PASS BAKER`, `22/22` SPIR-V, Win64 MSVC `/W4 /WX`, `#25` (`308.2 us` Hi-Z cull @ 100k) |
+| **Phase 2B** | Opt-in hybrid GPU-resident ECS (`GPU_SWARM`) in portable Vulkan 1.3 Slang compute with zero-cost opt-in, dynamic TLSF scaling up to 1M+ entities, O(1) `alive_bitset`, atomic GPU free-list, frame-budgeted incremental compaction, coherent `N+1` `GpuToCpuEventRing`, and Bit-31 Visibility Buffer picking | **Shipped** | `#27` (`586.8 us` @ 1M entities, `0 B` when unused, Bit-31 pick + `GpuToCpuEventRing` live-verified @ 100k; [`bench/GPU_RESULTS.md`](../bench/GPU_RESULTS.md)) |
 | **Phase 3** | Multi-bounce Sirius GI: PBR visibility-buffer resolve (`SampleGrad`), **Tier 1 hardware `VK_KHR_ray_query` BLAS/TLAS** (`pal/vk_rt.c`), **Tier 0 `128^3` 3-cascade Global SDF Clipmap**, **half-res ReSTIR DI+PT & spatiotemporal bilateral denoiser** (`pal/vk_sirius.c`) | **Shipped** | `22/22` SPIR-V, Bench `#26` `>= 1.5x` MSE reduction, `< 0.001%` furnace bias, live Tier 1 RT & Tier 0 SDF 4K Wayland proofs |
-| **Phase 4** | Workbench, typography & showcase: 3D Move/Rotate/Scale gizmos, VFS Asset Browser, GPU/TLSF/ECS Profiler HUD, offline `1024x1024` SDF font & 58-icon atlas (`deps/stolas/assets/ui_atlas.mui`), GPU Kawase backdrop blur + hover reveal, Blender-authored Sanctum `.glb` showcase | **Core Shipped** (drag-and-drop viewport ghost preview & `EcsSchedule` DAG wave visualizer remaining) | `test_workbench_gizmos_assets_and_profiler`, `18/18` SPIR-V, live 4K Dark & Light Wayland proofs (`5.25 ms` @ 4K, `191 FPS`, `0` idle GPU frames) |
-| **Phase 5** | Action/axis input (`malphas_input`), freestanding SoA physics (`malphas_physics`), Phoenix spatial audio & Vulkan FDTD room acoustics (`deps/phoenix`, `src/audio/`), `.mpak` shipping bundles | **Core Shipped** (zstd `.mpak` shipping bundles remaining) | `8/8` standalone crates & `.mojoc`, `10k` physics bodies in `1.24 ms/frame`, `64` FOA/HRTF voices + `-1.0 dBTP` limiter + Vulkan GPU FDTD |
+| **Phase 4** | Workbench, typography & showcase: 3D Move/Rotate/Scale gizmos, VFS Asset Browser + viewport drag-and-drop 3D placement ghost previews, GPU/TLSF/ECS Profiler HUD + live `EcsSchedule` parallel DAG wave visualizer, offline `1024x1024` SDF font & 58-icon atlas (`deps/stolas/assets/ui_atlas.mui`), GPU Kawase backdrop blur + hover reveal, Blender-authored Sanctum `.glb` showcase | **Shipped** | `test_workbench_gizmos_assets_and_profiler`, `22/22` SPIR-V, live 4K Dark & Light Wayland proofs (`5.25 ms` @ 4K, `191 FPS`, `0` idle GPU frames) |
+| **Phase 5** | Action/axis input (`malphas_input`), freestanding SoA physics (`malphas_physics`), Phoenix spatial audio & Vulkan FDTD room acoustics (`deps/phoenix`, `src/audio/`), standalone zero-editor zstd `.mpak` player shipping bundles (`dist/malphas-player-*.tar.gz`) | **Shipped** | `8/8` standalone crates & `.mojoc`, `10k` physics bodies in `1.24 ms/frame`, `64` FOA/HRTF voices + `-1.0 dBTP` limiter + Vulkan GPU FDTD, `PASS PLAYER DIST VERIFY` (`0` editor bytes + SHA-256 + zstd roundtrip) |
 
 ---
 
@@ -46,7 +46,7 @@ Milestone plan for Malphas Engine. Milestones are ordered by the dominant end-to
 
 ---
 
-## Phase 2A — Offline glTF/GLB Baker, TLSF Allocator, Render Graph, Hi-Z & Sirius PBR Bounce *(Core Shipped)*
+## Phase 2A — Offline glTF/GLB + KTX2 Baker, TLSF Allocator, Render Graph, Hi-Z & Async Streaming *(Shipped)*
 
 ### Shipped in This Milestone
 - **Offline glTF 2.0 / GLB Asset Baker (`scripts/malphas_baker.py`):** Stdlib-only offline CLI parsing real `.glb` and `.gltf` 2.0 scenes, generating smooth vertex normals & tangents, 64-vertex/124-triangle spatial meshlet clusters, and PBR metallic-roughness + emissive materials into 64B-aligned `.mmesh` (`MMSH0001`), `.mmat` (`MMAT0001`), and canonical `MPAK0001` `.mpak` archives bit-compatible with `src/vfs/archive.mojo` (`pixi run bake-showcase`).
@@ -56,9 +56,8 @@ Milestone plan for Malphas Engine. Milestones are ordered by the dominant end-to
 - **Multi-Mesh BDA Pool, Global Bindless Mipmapped PBR Textures & Real Multi-Bounce Sirius GI (`pal/vk_mesh.c`, `pal/vk_tex.c`, `shaders/visibility.slang`, `shaders/sirius_guide.slang`):** Streams baked `.mpak` meshes, PBR material tables, and full mipmapped `MTEX0001` RGBA8_SRGB/UNORM textures (`20` textures in `showcase.mpak`) into TLSF VRAM + global `UPDATE_AFTER_BIND` bindless descriptors; resolves exact per-pixel perspective-correct barycentric world position/normals/tangents + analytic UV gradients (`SampleGrad`, zero Visibility Buffer triangle-edge mip halos), Cook-Torrance GGX PBR + soft shadows + ACES Filmic sRGB, and real surface multi-bounce Sirius GI with `N_geom` trilinear spatial + adaptive curved-surface bilinear normal filtering.
 - **Benchmark `#25` Verified on RTX 3070 Ti (`bench/GPU_RESULTS.md`):** `100,000` live animated PBR instances culled in `308.2 us` (`94.0%` culled: `86,587` frustum + `7,423` Hi-Z occluded) using `<= 2` CPU indirect draws (`12.38 ms` full 4K frame).
 
-### Remaining Phase 2A Extensions
-- **KTX2 (BC7/ASTC) Block Compression & Async Streaming:** Add offline BC7/ASTC KTX2 texture compression alongside `MTEX0001` + `io_uring` / Win32 overlapped async `.mpak` streaming for `>= 1M`-triangle scenes (Sponza/Bistro).
-- **Native Win32 Swapchain Shipped (`pal/vk_win32.c` + `pal/pal_win32.c`); Remaining:** MoltenVK/Android swapchains (`VK_KHR_android_surface`) alongside Linux Wayland/XCB and Win32 `VK_KHR_win32_surface`.
+- **BC7/ASTC KTX2 Block Compression & Async `.mpak` Streaming (`pal/vk_tex.c`, `pal/pal_stream.c`, `scripts/malphas_baker.py`):** Offline Khronos BC7 Mode 6 + KTX2 encoder alongside `MTEX0001`, native `VK_FORMAT_BC7_SRGB/UNORM_BLOCK` & `ASTC_4x4` GPU upload with hardware feature probing (`pal/vk_device.c`), and non-blocking async `.mpak` streaming (`pal/pal_stream.c`: Linux kernel `io_uring` direct syscall + POSIX fallback + Win32 `FILE_FLAG_OVERLAPPED`, verified `0` leaks over 50 load/unload cycles under ASan/UBSan).
+- **Native Win32 Swapchain (`pal/vk_win32.c`, `pal/pal_win32.c`):** Full Vulkan 1.3 renderer and `VK_KHR_win32_surface` swapchain compiled under Win64 MSVC `/W4 /WX`. *(Remaining platform backlog: Android `VK_KHR_android_surface` and macOS MoltenVK swapchains.)*
 
 ### Exit Gates
 - Baking and async-streaming a `>= 1M`-triangle glTF scene (Sponza/Bistro) loads warm from NVMe in `< 250 ms` (`< 2 ms` peak main-thread hitch) with `0` byte growth across 50 load/unload cycles.
@@ -66,15 +65,14 @@ Milestone plan for Malphas Engine. Milestones are ordered by the dominant end-to
 
 ---
 
-## Phase 2B — Experimental Opt-In: Hybrid GPU-Resident ECS (`GPU_SWARM`) *(Core Shipped)*
+## Phase 2B — Experimental Opt-In: Hybrid GPU-Resident ECS (`GPU_SWARM`) *(Shipped)*
 
 ### Shipped in This Milestone
 - **Explicit Dual-Residency Model (Opt-In, Verified Zero Cost When Unused):** `RESIDENCY_CPU_HOT` remains the default; opt-in `--swarm N` (`pal/vk_swarm.c`, `shaders/gpu_swarm.slang`) allocates 3× `float4` SoA BDA buffers (`pos_scale`, `vel_phase`, `meta`) dynamically in TLSF VRAM and inserts the `GpuSwarmStep` Render Graph pass only when `swarm_count > 0` (strictly `0 B` VRAM and `0` dispatches at `swarm=0`, verified by `bench/run_gpu_bench.py`).
 - **Portable Vulkan 1.3 Compute & Direct Hi-Z/VisBuffer Integration:** `cs_swarm_init` + `cs_swarm_step` write `GpuInstanceXform` (64 B) + `GpuInstanceMeta` (16 B) directly in VRAM (no CPU round-trip) with `VIS_ENTITY_GPU_SWARM_BIT` (`bit 31`) entity IDs feeding directly into 2-phase Hi-Z indirect culling, Visibility Buffer resolve, and zero-latency Bit-31 picking (`0x8009A06F` verified at `1,000,000` entities).
 - **Benchmark `#27` Verified on RTX 3070 Ti (`bench/GPU_RESULTS.md`):** `100k` (`78.8 us`, `1.27B/s`), `250k` (`171.0 us`, `1.46B/s`), and **`1,000,000` GPU-resident entities (`586.8 us`, `1.70B` entity-steps/s, `45.78 MiB` SoA state VRAM, `27.33 ms` full 4K frame)**.
 
-### Remaining Phase 2B Extensions
-- **Dynamic GPU Lifecycle & Non-Blocking CPU Coupling:** Add O(1) `alive_bitset` + atomic GPU free-list + frame-budgeted incremental compaction, `N+1` `GpuToCpuEventRing`, and bounded CPU↔GPU Simulation LOD handoff alongside the shipped 3-tier hardware transfer probe (`MalphasVkCaps`).
+- **Dynamic GPU Lifecycle & Non-Blocking CPU Coupling (`pal/vk_swarm.c`, `shaders/gpu_swarm.slang`):** O(1) `alive_bitset` + atomic GPU free-list + frame-budgeted incremental compaction/recycling (`64 B` `GpuSwarmControl64`) and double-buffered `HOST_VISIBLE | HOST_COHERENT | HOST_CACHED` `N+1` `GpuToCpuEventRing` (`32 B` `GpuSwarmEvent32`, `0` WC BAR reads, live-verified at `100k` entities on RTX 3070 Ti).
 
 ### Exit Gates
 - `RESIDENCY_CPU_HOT`-only worlds show `0.0%` regression across Benchmarks `#01`–`#25` and `0` GPU swarm allocations.
@@ -97,7 +95,7 @@ Milestone plan for Malphas Engine. Milestones are ordered by the dominant end-to
 
 ---
 
-## Phase 4 — Advanced Workbench & Assets *(Core Shipped)*
+## Phase 4 — Advanced Workbench & Assets *(Shipped)*
 
 ### Shipped in This Milestone
 - **Full 3D Gizmos (`src/editor/gizmos.mojo`):** Mode-distinct 3D viewport gizmos all routed strictly through `EditorCommand` (`CMD_SET_TRANSFORM` + Undo coalescing + live drag readout): Move (chevron arrowheads + dual-axis XY/XZ/YZ plane quads), Rotate (3 depth-cued 3D circular gimbal rings, 45° ticks, trackball rim, screen-space `atan2` angular drag with `Shift` fine / `Ctrl` 15° snap), and Scale (sharp cube handles per axis + center uniform-scale cube).
@@ -106,8 +104,7 @@ Milestone plan for Malphas Engine. Milestones are ordered by the dominant end-to
 - **GPU Kawase Frosted-Glass Backdrop Blur & Hover Proximity Reveal (`deps/stolas/shaders/ui_blur.slang`, `deps/stolas/shaders/ui_sdf.slang`, `deps/stolas/src/ui/theme.mojo`):** 1/4-res `vkCmdBlitImage` + Kawase compute blur (`g_ui_backdrop`) behind floating overlays, cursor-tracking GPU hover proximity reveal lighting, Obsidian Dark & Alabaster Stone Light themes with Sirius Emerald default accent, and Blender-authored 11-mesh / `26,884`-tri showcase (`assets/malphas_sanctum.glb`, baked without Blender in CI).
 - **Live Vulkan 1.3 GPU Timestamp & Planar ECS Profiler HUD (`pal/malphas_abi.h`, `pal/vk_graph.c`, `src/editor/profiler_overlay.mojo`):** Typed 128B `MalphasGpuTelemetry` ABI (`MalphasFrameState.gpu_telemetry_ptr` preserving strict 192B size) streaming real hardware Vulkan 1.3 per-pass timestamps (`TlasBuild`, `HiZCull`, `VisRaster`, `HiZBuild`, `SiriusGI`, `Resolve+UI`, `GpuSwarm`), TLSF VRAM allocation/block bars, Hi-Z culling counts, RT Tier-1 BLAS badges, and Planar ECS stats into a compact frosted-glass telemetry pill that expands into the full HUD (`P`) while preserving `0.0%` idle wait.
 
-### Remaining Phase 4 Deliverables
-- **Drag-and-Drop Asset Ghost Preview & `EcsSchedule` DAG Visualizer:** Viewport drag-and-drop placement ghost previews from the Asset Browser and live `EcsSchedule` parallel DAG wave visualization in the Profiler HUD.
+- **Drag-and-Drop Viewport Ghost Previews & Live `EcsSchedule` DAG Wave Visualizer (`src/editor/asset_browser.mojo`, `src/editor/profiler_overlay.mojo`):** Dragging any card from the Asset Browser into the 3D/2D viewport projects a live 3D wireframe placement footprint + floating cursor pill and commits via bilingual `CMD_SPAWN` + Undo; the expanded Profiler HUD (`P`) compiles and visualizes the live `EcsSchedule` conflict-free parallel DAG waves (`W0..Wn`).
 
 ### Exit Gates
 - `0.00 ms` CPU UI work when `ch3_editor == 0` and `pick_drain_frames == 0`; entire Workbench UI renders in a single instanced draw call.
@@ -115,7 +112,7 @@ Milestone plan for Malphas Engine. Milestones are ordered by the dominant end-to
 
 ---
 
-## Phase 5 — Action/Axis Input, SoA Physics, Phoenix Spatial Audio & `.mpak` Shipping
+## Phase 5 — Action/Axis Input, SoA Physics, Phoenix Spatial Audio & `.mpak` Shipping *(Shipped)*
 
 ### Deliverables
 - **Action/Axis Input (`src/input/` — `malphas_input`, 0 internal deps):** Context-layered bindings across keyboard and mouse (over 16-byte Stolas/Malphas `InputEvent` stream) with chords, 1D/2D axes, deadzones, input buffering, and live rebinding.

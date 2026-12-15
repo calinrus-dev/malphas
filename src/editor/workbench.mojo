@@ -60,6 +60,7 @@ from ui.ui import (
 )
 from editor.ai_bridge import ai_poll_and_sync
 from editor.ai_panel import draw_ai_panel
+from editor.asset_browser import asset_drag_interact_and_draw
 from editor.commands import (
     CMD_DELETE,
     CMD_DUPLICATE,
@@ -586,6 +587,7 @@ def step_workbench_world(
         and state.keys_held_mask == 0
         and state.gizmo_drag_axis == GIZMO_AXIS_NONE
         and state.vp_drag_mode == VP_DRAG_NONE
+        and state.asset_drag_active == 0
         and not ecs_any_editor_dirty(state.ecs)
         and frame.frame_index > 1
     )
@@ -650,12 +652,14 @@ def step_workbench_world(
             state.ecs.cam_target_x, state.ecs.cam_target_y, state.ecs.cam_target_z,
         )
     gizmo_interact_and_draw(state, frame, vp, alloc_fn, free_fn)
+    asset_drag_interact_and_draw(state, frame, vp, alloc_fn, free_fn)
     draw_profiler_overlay(state, frame, caps, vp)
 
     if (
         not state.ui_ctx.input.hover_consumed
         and state.gizmo_drag_axis == GIZMO_AXIS_NONE
         and state.vp_drag_mode == VP_DRAG_NONE
+        and state.asset_drag_active == 0
         and vp.contains(state.ui_ctx.input.mouse_x, state.ui_ctx.input.mouse_y)
         and state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT)
     ):

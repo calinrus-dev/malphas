@@ -35,6 +35,13 @@ ASSET_VERSION = 1
 
 MTEX_FMT_RGBA8_SRGB = 1
 MTEX_FMT_RGBA8_UNORM = 2
+MTEX_FMT_BC7_SRGB = 3
+MTEX_FMT_BC7_UNORM = 4
+KTX2_IDENTIFIER = b"\xABKTX 20\xBB\r\n\x1A\n"
+VK_FORMAT_RGBA8_UNORM = 37
+VK_FORMAT_RGBA8_SRGB = 43
+VK_FORMAT_BC7_UNORM_BLOCK = 145
+VK_FORMAT_BC7_SRGB_BLOCK = 146
 
 MPAK_KIND_MMESH = 1
 MPAK_KIND_MMAT = 2
@@ -379,6 +386,138 @@ def pack_mtex(width: int, height: int, fmt: int, mip0_rgba: bytes | bytearray, f
     )
     assert len(hdr) == 64
     return bytes(hdr + mip_buf)
+
+
+_BC7_W4: tuple[int, ...] = (0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64)
+
+
+def encode_bc7_mode6_block(rgba4x4: list[tuple[int, int, int, int]]) -> bytes:
+    """Encodes a 4x4 RGBA block into a Khronos-spec 16-byte BC7 Mode 6 block (7.1-bit RGBA + 4-bit idx)."""
+    # Bounding-box endpoints along principal luminance-weighted diagonal
+    r0 = min(p[0] for p in rgba4x4); r1 = max(p[0] for p in rgba4x4)
+    g0 = min(p[1] for p in rgba4x4); g1 = max(p[1] for p in rgba4x4)
+    b0 = min(p[2] for p in rgba4x4); b1 = max(p[2] for p in rgba4x4)
+    a0 = min(p[3] for p in rgba4x4); a1 = max(p[3] for p in rgba4x4)
+    dr = r1 - r0; dg = g1 - g0; db = b1 - b0; da = a1 - a0
+    denom = float(dr * dr + dg * dg + db * db + da * da)
+    idxs = [0] * 16
+    if denom > 1e-6:
+        inv_d = 15.0 / denom
+        for i, (r, g, b, a) in enumerate(rgba4x4):
+            t = ((r - r0) * dr + (g - g0) * dg + (b - b0) * db + (a - a0) * da) * inv_d
+            idxs[i] = 0 if t <= 0.0 else (15 if t >= 15.0 else int(t + 0.5))
+    # BC7 Mode 6 anchor pixel 0 omits MSB -> ensure idxs[0] < 8 by swapping endpoints if needed
+    if idxs[0] >= 8:
+        r0, r1 = r1, r0; g0, g1 = g1, g0; b0, b1 = b1, b0; a0, a1 = a1, a0
+        idxs = [15 - v for v in idxs]
+    p0 = (r0 + g0 + b0 + a0) & 1
+    p1 = (r1 + g1 + b1 + a1) & 1
+    bits = 0x40  # Mode 6 = 0b1000000 (7 bits)
+    pos = 7
+    for val in (r0 >> 1, r1 >> 1, g0 >> 1, g1 >> 1, b0 >> 1, b1 >> 1, a0 >> 1, a1 >> 1):
+        bits |= (val & 0x7F) << pos
+        pos += 7
+    bits |= (p0 & 1) << 63
+    bits |= (p1 & 1) << 64
+    bits |= (idxs[0] & 7) << 65
+    pos = 68
+    for i in range(1, 16):
+        bits |= (idxs[i] & 0xF) << pos
+        pos += 4
+    return bits.to_bytes(16, "little")
+
+
+def encode_bc7_mip(width: int, height: int, rgba: bytes | bytearray) -> bytes:
+    """Encodes an RGBA8 mip level into tightly packed 16-byte BC7 Mode 6 4x4 blocks."""
+    bx_cnt = max(1, (width + 3) >> 2)
+    by_cnt = max(1, (height + 3) >> 2)
+    out = bytearray(bx_cnt * by_cnt * 16)
+    o = 0
+    for by in range(by_cnt):
+        for bx in range(bx_cnt):
+            blk: list[tuple[int, int, int, int]] = []
+            for py in range(4):
+                sy = min(by * 4 + py, height - 1)
+                row = sy * width * 4
+                for px in range(4):
+                    sx = min(bx * 4 + px, width - 1)
+                    p = row + sx * 4
+                    blk.append((rgba[p], rgba[p + 1], rgba[p + 2], rgba[p + 3]))
+            out[o : o + 16] = encode_bc7_mode6_block(blk)
+            o += 16
+    return bytes(out)
+
+
+def pack_ktx2(width: int, height: int, is_srgb: bool, mip0_rgba: bytes | bytearray, compress_bc7: bool = True) -> bytes:
+    """Builds a standard Khronos KTX2 container (BC7 Mode 6 or RGBA8) with full mip chain."""
+    mips_rgba: list[tuple[int, int, bytes]] = [(width, height, bytes(mip0_rgba))]
+    cur = mip0_rgba
+    w, h = width, height
+    s2l = _SRGB_TO_LIN
+    while w > 1 or h > 1:
+        nw = max(1, w >> 1); nh = max(1, h >> 1)
+        nxt = bytearray(nw * nh * 4)
+        stride = w * 4
+        for y in range(nh):
+            y0 = (y * 2) * stride; y1 = min(y * 2 + 1, h - 1) * stride
+            dst_r = y * nw * 4
+            for x in range(nw):
+                x0 = (x * 2) * 4; x1 = min(x * 2 + 1, w - 1) * 4
+                i00, i10, i01, i11 = y0 + x0, y0 + x1, y1 + x0, y1 + x1
+                d = dst_r + x * 4
+                if is_srgb:
+                    nxt[d]     = _lin_to_srgb_u8(0.25 * (s2l[cur[i00]] + s2l[cur[i10]] + s2l[cur[i01]] + s2l[cur[i11]]))
+                    nxt[d + 1] = _lin_to_srgb_u8(0.25 * (s2l[cur[i00 + 1]] + s2l[cur[i10 + 1]] + s2l[cur[i01 + 1]] + s2l[cur[i11 + 1]]))
+                    nxt[d + 2] = _lin_to_srgb_u8(0.25 * (s2l[cur[i00 + 2]] + s2l[cur[i10 + 2]] + s2l[cur[i01 + 2]] + s2l[cur[i11 + 2]]))
+                    nxt[d + 3] = (cur[i00 + 3] + cur[i10 + 3] + cur[i01 + 3] + cur[i11 + 3] + 2) >> 2
+                else:
+                    for ch in range(4):
+                        nxt[d + ch] = (cur[i00 + ch] + cur[i10 + ch] + cur[i01 + ch] + cur[i11 + ch] + 2) >> 2
+        mips_rgba.append((nw, nh, bytes(nxt)))
+        cur = nxt; w, h = nw, nh
+
+    mip_blobs = [encode_bc7_mip(mw, mh, raw) if compress_bc7 else raw for mw, mh, raw in mips_rgba]
+    vk_fmt = (
+        (VK_FORMAT_BC7_SRGB_BLOCK if is_srgb else VK_FORMAT_BC7_UNORM_BLOCK)
+        if compress_bc7 else (VK_FORMAT_RGBA8_SRGB if is_srgb else VK_FORMAT_RGBA8_UNORM)
+    )
+    hdr = bytearray(80)
+    hdr[0:12] = KTX2_IDENTIFIER
+    struct.pack_into(
+        "<IIIIIIIIII", hdr, 12,
+        vk_fmt, 1 if not compress_bc7 else 1, width, height, 0, 0, 1, len(mip_blobs), 0, 0,
+    )
+    level_idx_len = len(mip_blobs) * 24
+    data_start = align_up(80 + level_idx_len, 16)
+    level_idx = bytearray()
+    payload = bytearray()
+    cur_off = data_start
+    for blob in mip_blobs:
+        aligned = align_up(cur_off, 16)
+        if aligned > cur_off:
+            payload.extend(b"\x00" * (aligned - cur_off))
+            cur_off = aligned
+        level_idx.extend(struct.pack("<QQQ", cur_off, len(blob), len(blob)))
+        payload.extend(blob)
+        cur_off += len(blob)
+    pad_hdr = b"\x00" * (data_start - (80 + level_idx_len))
+    return bytes(hdr + level_idx + pad_hdr + payload)
+
+
+def compress_mpak_zstd(src_mpak: Path, dst_zst: Path) -> tuple[int, int, str]:
+    """Compresses an MPAK archive with zstd CLI (or zlib fallback) and returns (raw_sz, cmp_sz, codec)."""
+    import shutil as _shutil
+    import subprocess as _sp
+    raw_sz = src_mpak.stat().st_size
+    zstd_bin = _shutil.which("zstd")
+    if zstd_bin:
+        _sp.run([zstd_bin, "-q", "-f", "-9", str(src_mpak), "-o", str(dst_zst)], check=True)
+        return raw_sz, dst_zst.stat().st_size, "zstd"
+    # Portable stdlib fallback if zstd CLI is absent
+    data = src_mpak.read_bytes()
+    cmp_bytes = zlib.compress(data, level=9)
+    dst_zst.write_bytes(cmp_bytes)
+    return raw_sz, len(cmp_bytes), "zlib"
 
 
 def _tile_noise_grid(period: int, seed: int) -> list[float]:
@@ -1606,7 +1745,16 @@ def run_baker_self_test() -> int:
 
         st = bake_gltf_to_mpak(glb_path, pak_path)
         assert st["embedded_textures"] == 2 and inspect_mpak(pak_path) == 0
-        print("PASS BAKER SELF-TEST | glTF 2.0 node T*R*S hierarchy + embedded PNG albedo/normal/MR -> MTEX0001 verified")
+
+        # Verify BC7 Mode 6 + KTX2 mipmapped packing (4x4 -> 16B, 8x8 -> 4+1+1 = 96B blocks)
+        raw_8x8 = bytes([((x * 31 + y * 17) & 255) for y in range(8) for x in range(8) for _ in range(4)])
+        ktx2_bc7 = pack_ktx2(8, 8, True, raw_8x8, compress_bc7=True)
+        assert ktx2_bc7[:12] == KTX2_IDENTIFIER
+        k_fmt, _, kw, kh, _, _, _, kmips = struct.unpack_from("<IIIIIIII", ktx2_bc7, 12)
+        assert k_fmt == VK_FORMAT_BC7_SRGB_BLOCK and kw == 8 and kh == 8 and kmips == 4
+        lv0_off, lv0_len, _ = struct.unpack_from("<QQQ", ktx2_bc7, 80)
+        assert lv0_len == 64 and lv0_off + lv0_len <= len(ktx2_bc7)
+        print("PASS BAKER SELF-TEST | glTF 2.0 node T*R*S + PNG -> MTEX0001 + BC7/KTX2 verified")
     return 0
 
 

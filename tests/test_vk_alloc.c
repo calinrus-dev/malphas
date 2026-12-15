@@ -397,8 +397,40 @@ int main(void) {
             th.magic ^= 1ULL;
             memcpy(tex_blob, &th, sizeof(th));
             CHECK(malphas_mtex_parse(tex_blob, sizeof(tex_blob), &tv) != 0, "reject bad mtex magic");
+
+            /* BC7 block-compressed MTEX0001 (8x8 -> 4x4 + 2x2 + 1x1 = 4+1+1 = 6 blocks = 96 B) */
+            uint8_t bc7_blob[sizeof(MtexHeaderC) + 96u];
+            memset(bc7_blob, 0xA5u, sizeof(bc7_blob));
+            memset(&th, 0, sizeof(th));
+            th.magic     = MALPHAS_MTEX_MAGIC_U64;
+            th.version   = MALPHAS_ASSET_VERSION_U32;
+            th.width     = 8u;
+            th.height    = 8u;
+            th.mip_count = 3u;
+            th.format    = MALPHAS_MTEX_FMT_BC7_SRGB;
+            th.data_size = 96ULL;
+            memcpy(bc7_blob, &th, sizeof(th));
+            CHECK(malphas_mtex_parse(bc7_blob, sizeof(bc7_blob), &tv) == 0, "valid bc7 mtex parse");
+            CHECK(tv.mip_offsets[0] == 0ULL && tv.mip_sizes[0] == 64ULL && tv.mip_offsets[1] == 64ULL && tv.mip_offsets[2] == 80ULL, "bc7 mtex mip offsets");
+
+            /* KTX2 container parser (BC7_SRGB 8x8 with 2 mips: 80B header + 48B level index + 80B blocks) */
+            uint8_t ktx2_blob[80u + 48u + 80u];
+            memset(ktx2_blob, 0, sizeof(ktx2_blob));
+            static const uint8_t ktx2_magic[12] = { 0xABu, 0x4Bu, 0x54u, 0x58u, 0x20u, 0x32u, 0x30u, 0xBBu, 0x0Du, 0x0Au, 0x1Au, 0x0Au };
+            memcpy(ktx2_blob, ktx2_magic, 12u);
+            uint32_t k_fmt = 146u, k_w = 8u, k_h = 8u, k_mips = 2u;
+            memcpy(ktx2_blob + 12u, &k_fmt, 4u);
+            memcpy(ktx2_blob + 20u, &k_w, 4u);
+            memcpy(ktx2_blob + 24u, &k_h, 4u);
+            memcpy(ktx2_blob + 40u, &k_mips, 4u);
+            uint64_t lv0_off = 128ULL, lv0_len = 64ULL, lv1_off = 192ULL, lv1_len = 16ULL;
+            memcpy(ktx2_blob + 80u,  &lv0_off, 8u); memcpy(ktx2_blob + 88u,  &lv0_len, 8u);
+            memcpy(ktx2_blob + 104u, &lv1_off, 8u); memcpy(ktx2_blob + 112u, &lv1_len, 8u);
+            CHECK(malphas_mtex_parse(ktx2_blob, sizeof(ktx2_blob), &tv) == 0, "valid ktx2 bc7 parse");
+            CHECK(tv.header.format == MALPHAS_MTEX_FMT_BC7_SRGB && tv.mip_offsets[0] == 128ULL && tv.mip_sizes[1] == 16ULL, "ktx2 bc7 fields");
+            CHECK(malphas_mtex_parse(ktx2_blob, sizeof(ktx2_blob) - 1u, &tv) != 0, "reject truncated ktx2");
         }
-        printf("PASS VK_MESH C11 | mpak+mmesh+mmat+mtex parser & corruption gates OK\n");
+        printf("PASS VK_MESH C11 | mpak+mmesh+mmat+mtex+bc7+ktx2 parser & corruption gates OK\n");
     }
     return 0;
 }
