@@ -11,19 +11,23 @@
 #endif
 
 #include "../pal/malphas_abi.h"
+#include "../pal/pal_ai.h"
 #include "../pal/pal_jobs.h"
 #include "../pal/pal_keys.h"
 #include "../pal/vk_internal.h"
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdalign.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #if !defined(MAP_ANONYMOUS) && defined(MAP_ANON)
   #define MAP_ANONYMOUS MAP_ANON
 #endif
@@ -138,7 +142,9 @@ MALPHAS_STATIC_ASSERT(offsetof(MalphasFrameState, cursor_shape) == 160, "Frame.c
 MALPHAS_STATIC_ASSERT(offsetof(MalphasFrameState, key_modifiers) == 164, "Frame.key_modifiers");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasFrameState, pick_drain_frames) == 168, "Frame.pick_drain_frames");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasFrameState, ui_atlas_dirty) == 172, "Frame.ui_atlas_dirty");
-MALPHAS_STATIC_ASSERT(offsetof(MalphasFrameState, reserved) == 176, "Frame.reserved");
+MALPHAS_STATIC_ASSERT(offsetof(MalphasFrameState, ai_bridge_ptr) == 176, "Frame.ai_bridge_ptr");
+MALPHAS_STATIC_ASSERT(sizeof(MalphasAiStatus) == 64, "MalphasAiStatus size");
+MALPHAS_STATIC_ASSERT(sizeof(MalphasAiBridgeTable) == 64, "MalphasAiBridgeTable size");
 
 MALPHAS_STATIC_ASSERT(offsetof(FramePushConstants128GPU, bda_sirius_globals) == 48, "FramePC.bda_sirius_globals");
 MALPHAS_STATIC_ASSERT(offsetof(FramePushConstants128GPU, sirius_guiding_enabled) == 88, "FramePC.sirius_guiding_enabled");
@@ -691,9 +697,117 @@ static int test_page_and_kgen_allocators(void) {
     return 0;
 }
 
+typedef struct IpcClientReq {
+    char sock_path[128];
+    char req_line[256];
+    char resp_line[512];
+    int  ok;
+} IpcClientReq;
+
+static void* ipc_client_thread(void* arg) {
+    IpcClientReq* r = (IpcClientReq*)arg;
+    r->ok = 0;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return NULL;
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", r->sock_path);
+    if (connect(fd, (struct sockaddr*)&addr, sizeof(addr)) == 0) {
+        ssize_t w = write(fd, r->req_line, strlen(r->req_line));
+        (void)w;
+        size_t n = 0u;
+        while (n + 1u < sizeof(r->resp_line)) {
+            ssize_t k = read(fd, r->resp_line + n, sizeof(r->resp_line) - 1u - n);
+            if (k <= 0) break;
+            n += (size_t)k;
+            r->resp_line[n] = '\0';
+            if (strchr(r->resp_line, '\n') != NULL) break;
+        }
+        r->ok = (n > 0u) ? 1 : 0;
+    }
+    close(fd);
+    return NULL;
+}
+
+static int test_ai_runtime_and_ipc(void) {
+    char ws_dir[128], sock_path[128];
+    snprintf(ws_dir, sizeof(ws_dir), "/tmp/malphas_ai_ws_%d", (int)getpid());
+    snprintf(sock_path, sizeof(sock_path), "/tmp/malphas_ai_test_%d.sock", (int)getpid());
+    (void)mkdir(ws_dir, 0700);
+
+    /* 1. Workspace path sandbox prevents escape, allows valid relative file tools */
+    char abs_p[512], res[1024];
+    CHECK(pal_ai_resolve_workspace_path(ws_dir, "../etc/passwd", abs_p, (uint32_t)sizeof(abs_p)) == 0, "traversal blocked");
+    CHECK(pal_ai_resolve_workspace_path(ws_dir, "/etc/passwd", abs_p, (uint32_t)sizeof(abs_p)) == 0, "absolute blocked");
+    CHECK(pal_ai_exec_workspace_tool(ws_dir, "{\"tool\":\"write_file\",\"path\":\"hello.mojo\",\"content\":\"def f(): pass\"}", res, (uint32_t)sizeof(res)) == 1, "write_file tool");
+    CHECK(strstr(res, "\"ok\":true") != NULL, "write_file ok");
+    CHECK(pal_ai_exec_workspace_tool(ws_dir, "{\"tool\":\"read_file\",\"path\":\"hello.mojo\"}", res, (uint32_t)sizeof(res)) == 1, "read_file tool");
+    CHECK(strstr(res, "def f(): pass") != NULL, "read_file content");
+    CHECK(pal_ai_exec_workspace_tool(ws_dir, "{\"tool\":\"list_files\",\"path\":\".\"}", res, (uint32_t)sizeof(res)) == 1, "list_files tool");
+    CHECK(strstr(res, "hello.mojo") != NULL, "list_files entry");
+
+    /* 2. Background AI runtime: configure + queue/steer + Antigravity IPC response + live socket tool round-trip */
+    MalphasAiRuntime* rt = pal_ai_create(ws_dir, sock_path);
+    CHECK(rt != NULL, "pal_ai_create");
+    MalphasAiBridgeTable br;
+    pal_ai_fill_bridge(rt, &br);
+    CHECK(br.ctx == rt && br.submit_prompt != NULL && br.poll_tool_req != NULL, "bridge populated");
+
+    const char* cfg = "{\"provider_id\":7,\"model\":\"antigravity\",\"temperature\":0.1,\"max_tokens\":1024}";
+    CHECK(br.configure(br.ctx, cfg, (uint32_t)strlen(cfg), 0u) == 0, "ai configure");
+    const char* p0 = "inspect current scene";
+    CHECK(br.submit_prompt(br.ctx, p0, (uint32_t)strlen(p0), MALPHAS_AI_SUBMIT_STEER) == 0, "ai submit steer");
+
+    MalphasAiStatus st;
+    char txt[512];
+    int got_resp = 0;
+    for (int i = 0; i < 60; ++i) {
+        (void)br.poll_state(br.ctx, &st, txt, (uint32_t)sizeof(txt));
+        if (st.response_seq > 0u && strstr(txt, "Antigravity IPC Bridge LIVE") != NULL) {
+            got_resp = 1;
+            break;
+        }
+        sleep_ms(10u);
+    }
+    CHECK(got_resp == 1, "antigravity provider response");
+
+    /* 3. Live Unix socket IPC -> Editor tool handshake round-trip */
+    IpcClientReq creq;
+    memset(&creq, 0, sizeof(creq));
+    snprintf(creq.sock_path, sizeof(creq.sock_path), "%s", sock_path);
+    snprintf(creq.req_line, sizeof(creq.req_line), "{\"tool\":\"inspect_scene\"}\n");
+    pthread_t ctid;
+    CHECK(pthread_create(&ctid, NULL, ipc_client_thread, &creq) == 0, "spawn ipc client");
+
+    int serviced = 0;
+    for (int i = 0; i < 100; ++i) {
+        uint32_t rid = 0u;
+        char tbuf[512];
+        if (br.poll_tool_req(br.ctx, &rid, tbuf, (uint32_t)sizeof(tbuf)) == 1) {
+            CHECK(strstr(tbuf, "inspect_scene") != NULL, "ipc tool req json");
+            CHECK(br.submit_tool_result(br.ctx, rid, 1, "{\"ok\":true,\"entities\":4}") == 0, "submit tool res");
+            serviced = 1;
+            break;
+        }
+        sleep_ms(10u);
+    }
+    pthread_join(ctid, NULL);
+    CHECK(serviced == 1 && creq.ok == 1, "ipc tool roundtrip serviced");
+    CHECK(strstr(creq.resp_line, "\"entities\":4") != NULL, "ipc tool response payload");
+
+    pal_ai_destroy(rt);
+    char hello_abs[256];
+    snprintf(hello_abs, sizeof(hello_abs), "%s/hello.mojo", ws_dir);
+    unlink(hello_abs);
+    rmdir(ws_dir);
+    return 0;
+}
+
 int main(void) {
     if (test_abi_layouts() != 0) return 1;
     if (test_keys_and_io_table() != 0) return 4;
+    if (test_ai_runtime_and_ipc() != 0) return 5;
     uint64_t total_jobs = 0ULL;
     uint32_t parked_wakeups = 0u;
     uint32_t workers_seen = 0u;
@@ -701,7 +815,7 @@ int main(void) {
     if (test_job_pool_stress(&total_jobs, &parked_wakeups, &workers_seen, &env_cases) != 0) return 2;
     if (test_page_and_kgen_allocators() != 0) return 3;
 
-    printf("PASS PAL_STRESS | abi_structs=18 | frame=192B | io=32B | threads=16 (seen=%u/16) | jobs=%llu | dekker_park_wakeups=%u | env_clamps=%u | keys+io+mmap+kgen=OK\n",
+    printf("PASS PAL_STRESS | abi_structs=18 | frame=192B | io=32B | ai_ipc=OK | threads=16 (seen=%u/16) | jobs=%llu | dekker_park_wakeups=%u | env_clamps=%u | keys+io+mmap+kgen=OK\n",
            workers_seen,
            (unsigned long long)total_jobs,
            parked_wakeups,

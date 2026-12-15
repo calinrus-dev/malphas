@@ -188,7 +188,7 @@ def ui_begin_frame(
     ctx.fb_width = max(fb_width, Float32(1.0)); ctx.fb_height = max(fb_height, Float32(1.0))
     var s = max(dpi_scale, Float32(0.5))
     if abs(ctx.theme.dpi_scale - s) > 1e-4:
-        ctx.theme = UiTheme.make(s, ctx.theme.is_light, ctx.theme.accent_id)
+        ctx.theme = UiTheme.make(s, ctx.theme.is_light, ctx.theme.accent_id, ctx.theme.custom_accent)
     ctx.out_prims_ptr = UInt64(Int(out_prims)); ctx.out_cap = max(out_cap, 0)
     ctx.prim_count = 0; ctx.overlay_count = 0; ctx.in_overlay = False
     ctx.layout_depth = 0; ctx.scroll_depth = 0
@@ -196,9 +196,9 @@ def ui_begin_frame(
     ui_input_begin_frame(ctx.input, events_ptr, event_count, time_seconds, modifiers)
 
 
-def ui_set_theme(mut ctx: UiContext, light: Bool, accent_id: UInt32):
-    """Switches Dark/Light mode and accent while preserving the current DPI scale."""
-    ctx.theme = UiTheme.make(ctx.theme.dpi_scale, light, accent_id)
+def ui_set_theme(mut ctx: UiContext, light: Bool, accent_id: UInt32, custom_accent_rgba: UInt32 = 0):
+    """Switches Dark/Light mode and accent (preset or custom #RRGGBB) while preserving DPI scale."""
+    ctx.theme = UiTheme.make(ctx.theme.dpi_scale, light, accent_id, custom_accent_rgba)
 
 
 def ui_end_frame(mut ctx: UiContext) -> UInt32:

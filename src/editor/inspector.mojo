@@ -60,6 +60,8 @@ from sirius.light_guide import LightGuideCell
 from ui.ui import (
     ICON_CARET_DOWN,
     ICON_CARET_RIGHT,
+    ICON_COLOR_PICK,
+    ICON_PANEL_RIGHT,
     ICON_SIRIUS,
     UI_BTN_LEFT,
     UI_CURSOR_POINTER,
@@ -67,10 +69,12 @@ from ui.ui import (
     ui_begin_row,
     ui_button,
     ui_checkbox,
+    ui_color_picker,
     ui_emit_icon_ctx,
     ui_end_container,
     ui_float_scrubber,
     ui_hit_test,
+    ui_icon_button,
     ui_id,
     ui_id_u64,
     ui_label,
@@ -409,7 +413,9 @@ def draw_inspector_panel(
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
 ):
-    """Right docked panel: Dynamic FieldDesc Inspector + Component transitions + Sirius 32B telemetry."""
+    """Right docked panel: Dynamic FieldDesc Inspector + Component transitions + Color Picker + Sirius 32B telemetry."""
+    if rect.w <= 1.0 or rect.h <= 1.0:
+        return
     ui_panel(state.ui_ctx, rect, state.ui_ctx.theme.bg_panel, 0, 0, 0)
     var pad = state.ui_ctx.theme.pad_sm
     var gap = state.ui_ctx.theme.pad_xs
@@ -417,6 +423,10 @@ def draw_inspector_panel(
 
     var hdr_r = UiRect(rect.x, rect.y, rect.w, hdr_h)
     ui_label(state.ui_ctx, hdr_r.inset_xy(state.ui_ctx.theme.pad_md, 0.0), String("INSPECTOR"), state.ui_ctx.theme.text_secondary, state.ui_ctx.theme.font_sm)
+    var bsz = state.ui_ctx.theme.scaled(22.0)
+    if ui_icon_button(state.ui_ctx, ui_id("insp_hide"), UiRect(rect.x1() - pad - bsz, rect.y + (hdr_h - bsz) * 0.5, bsz, bsz), ICON_PANEL_RIGHT, False, 0, String("Hide Inspector  Ctrl+2")):
+        state.right_collapsed = 1
+        state.layout_dirty = 1
 
     var scroll_vp = UiRect(rect.x, rect.y + hdr_h, rect.w, max(rect.h - hdr_h, Float32(24.0)))
     _ = ui_scroll_begin(state.ui_ctx, ui_id("insp_scroll"), scroll_vp, state.insp_scroll, gap, pad)
@@ -491,6 +501,17 @@ def draw_inspector_panel(
                     _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, 0)
                 state.layout_dirty = 1
         _ = ui_end_container(state.ui_ctx)
+
+        # Material / Albedo Tint Color Picker (#RRGGBB + Visual HSV)
+        var col_card = ui_next_rect(state.ui_ctx, 0.0, state.ui_ctx.theme.scaled(56.0))
+        ui_panel(state.ui_ctx, col_card, state.ui_ctx.theme.bg_card, state.ui_ctx.theme.border_subtle, state.ui_ctx.theme.radius_md, 1)
+        var ccl = state.ui_ctx.clip.current().intersect(col_card)
+        var cico = state.ui_ctx.theme.scaled(13.0)
+        _ = ui_emit_icon_ctx(state.ui_ctx, col_card.x + pad, col_card.y + state.ui_ctx.theme.scaled(6.0), cico, ICON_COLOR_PICK, state.ui_ctx.theme.accent, ccl)
+        ui_label(state.ui_ctx, UiRect(col_card.x + pad + cico + gap, col_card.y + state.ui_ctx.theme.scaled(4.0), col_card.w - pad * 2.0, state.ui_ctx.theme.scaled(16.0)), String("ALBEDO TINT  #HEX / HSV"), state.ui_ctx.theme.text_secondary, state.ui_ctx.theme.font_sm)
+        var pr = UiRect(col_card.x + pad, col_card.y + state.ui_ctx.theme.scaled(25.0), max(col_card.w - pad * 2.0, Float32(80.0)), state.ui_ctx.theme.scaled(24.0))
+        if ui_color_picker(state.ui_ctx, ui_id_u64(ui_id("insp_mat_col"), eid), pr, state.mat_tint_rgba, state.mat_picker):
+            state.layout_dirty = 1
     else:
         ui_label(state.ui_ctx, ui_next_rect(state.ui_ctx, 0.0, 24.0), String("No entity selected"), state.ui_ctx.theme.text_muted)
 

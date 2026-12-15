@@ -60,6 +60,9 @@ extern "C" {
 #define MALPHAS_KEY_DOWN      10u
 #define MALPHAS_KEY_HOME      11u
 #define MALPHAS_KEY_END       12u
+#define MALPHAS_KEY_F1        13u
+#define MALPHAS_KEY_F11       14u
+#define MALPHAS_KEY_F12       15u
 
 /* Modifier bitmask (MalphasFrameState.key_modifiers) */
 #define MALPHAS_MOD_SHIFT 1u
@@ -78,6 +81,21 @@ extern "C" {
 #define MALPHAS_CURSOR_TEXT      2u
 #define MALPHAS_CURSOR_RESIZE_EW 3u
 #define MALPHAS_CURSOR_RESIZE_NS 4u
+#define MALPHAS_CURSOR_GRAB      5u
+#define MALPHAS_CURSOR_GRABBING  6u
+#define MALPHAS_CURSOR_CROSSHAIR 7u
+
+/* AI Assistant runtime states & submit modes (MalphasAiBridgeTable) */
+#define MALPHAS_AI_STATE_IDLE       0u
+#define MALPHAS_AI_STATE_THINKING   1u
+#define MALPHAS_AI_STATE_STREAMING  2u
+#define MALPHAS_AI_STATE_TOOL_WAIT  3u
+#define MALPHAS_AI_STATE_ERROR      4u
+
+#define MALPHAS_AI_SUBMIT_QUEUE     0u
+#define MALPHAS_AI_SUBMIT_STEER     1u
+#define MALPHAS_AI_SUBMIT_CANCEL    2u
+#define MALPHAS_AI_SUBMIT_CLEAR     3u
 
 /*
  * Cross-ABI FFI Invariant:
@@ -115,6 +133,49 @@ typedef int32_t (*MalphasWriteFileFn)(
     uint64_t    size_bytes,
     uint32_t    flags
 );
+
+/* AI Assistant host bridge callbacks (strict <= 4 scalar/pointer args per call) */
+typedef int32_t (*MalphasAiSubmitFn)(void* ctx, const char* utf8_ptr, uint32_t byte_len, uint32_t mode);
+typedef int32_t (*MalphasAiConfigFn)(void* ctx, const char* cfg_json_ptr, uint32_t byte_len, uint32_t flags);
+typedef int32_t (*MalphasAiPollStateFn)(void* ctx, void* out_status, char* out_text_buf, uint32_t text_cap);
+typedef int32_t (*MalphasAiPollToolFn)(void* ctx, uint32_t* out_req_id, char* out_json_buf, uint32_t json_cap);
+typedef int32_t (*MalphasAiToolResultFn)(void* ctx, uint32_t req_id, int32_t ok_code, const char* res_json_ptr);
+typedef int32_t (*MalphasAiPublishCtxFn)(void* ctx, const char* scene_json_ptr, uint32_t byte_len, uint32_t flags);
+
+/* 64-byte live AI runtime telemetry block */
+typedef struct MALPHAS_ALIGN(8) MalphasAiStatus {
+    uint32_t state;
+    uint32_t queued_count;
+    uint32_t response_seq;
+    uint32_t text_len;
+    uint32_t prompt_tokens;
+    uint32_t completion_tokens;
+    uint32_t total_tokens;
+    uint32_t est_cost_microusd;
+    uint32_t provider_id;
+    uint32_t ipc_clients;
+    uint32_t active_tool_count;
+    uint32_t error_code;
+    uint64_t reserved0;
+    uint64_t reserved1;
+} MalphasAiStatus;
+
+MALPHAS_STATIC_ASSERT(sizeof(MalphasAiStatus) == 64, "MalphasAiStatus must be 64 bytes");
+
+/* 64-byte Host AI Bridge vtable (pointed to by frame_state->ai_bridge_ptr; NULL in Player) */
+typedef struct MALPHAS_ALIGN(8) MalphasAiBridgeTable {
+    void*                 ctx;
+    MalphasAiSubmitFn     submit_prompt;
+    MalphasAiConfigFn     configure;
+    MalphasAiPollStateFn  poll_state;
+    MalphasAiPollToolFn   poll_tool_req;
+    MalphasAiToolResultFn submit_tool_result;
+    MalphasAiPublishCtxFn publish_scene_ctx;
+    uint64_t              reserved0;
+} MalphasAiBridgeTable;
+
+MALPHAS_STATIC_ASSERT(sizeof(MalphasAiBridgeTable) == 64 || sizeof(void*) != 8,
+                      "MalphasAiBridgeTable must be 64 bytes on 64-bit targets");
 
 /* 16-byte input event */
 typedef struct MalphasInputEvent {
@@ -240,7 +301,8 @@ typedef struct MALPHAS_ALIGN(64) MalphasFrameState {
     uint32_t key_modifiers;
     uint32_t pick_drain_frames;
     uint32_t ui_atlas_dirty;
-    uint64_t reserved[2];
+    uint64_t ai_bridge_ptr;
+    uint64_t reserved1;
 } MalphasFrameState;
 
 MALPHAS_STATIC_ASSERT(sizeof(MalphasFrameState) == 192, "MalphasFrameState must be 192 bytes");
@@ -250,7 +312,7 @@ MALPHAS_STATIC_ASSERT(offsetof(MalphasFrameState, upload_ring_ptr) == 96, "uploa
 MALPHAS_STATIC_ASSERT(offsetof(MalphasFrameState, upload_ring_capacity) == 128, "upload_ring_capacity must start at byte 128");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasFrameState, vp_x) == 144, "vp_x must start at byte 144");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasFrameState, cursor_shape) == 160, "cursor_shape must start at byte 160");
-MALPHAS_STATIC_ASSERT(offsetof(MalphasFrameState, reserved) == 176, "reserved must start at byte 176");
+MALPHAS_STATIC_ASSERT(offsetof(MalphasFrameState, ai_bridge_ptr) == 176, "ai_bridge_ptr must start at byte 176");
 
 /* 64-byte Host -> Core ABI table (1 L1 cache line, zero implicit padding) */
 typedef struct MALPHAS_ALIGN(64) MalphasHostTable {

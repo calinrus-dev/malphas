@@ -11,6 +11,9 @@ from abi.host import (
     EVENT_POINTER_BTN,
     FRAME_FLAG_CAMERA_WRITTEN,
     FRAME_FLAG_SHOW_GUIDES_OVERLAY,
+    KEY_F1,
+    KEY_F11,
+    MOD_CTRL,
     MOUSE_LEFT,
     MOUSE_RELEASE_BIT,
     VK_CAP_REBAR,
@@ -134,19 +137,23 @@ from rhi.planner import (
     CameraDataGPU,
     DirtyXformPacket,
     build_orbit_camera_gpu,
+    build_ortho_2d_camera_gpu,
     project_world_to_screen,
     rhi_pack_dirty_xform_packets,
     rhi_step_and_sync,
     verify_rhi_layouts,
 )
 from sirius.light_guide import LightGuideCell, PathThroughput, make_spatial_guide_key, verify_sirius_layouts
-from ui.ui import UIPrimitive, verify_all_ui_layouts
+from ui.ui import UI_ATLAS_H, UI_ATLAS_W, UI_CURSOR_DEFAULT, UIPrimitive, rgba8, verify_all_ui_layouts
 from vfs.vfs import VFS_OK, verify_vfs_layouts
+from editor.ai_bridge import ai_execute_tool_json
 from editor.state import (
     EDITOR_MODE_EDIT,
     EDITOR_MODE_PAUSED,
     EDITOR_MODE_PLAY,
     GIZMO_AXIS_X,
+    VIEW_MODE_2D,
+    VIEW_MODE_3D,
     VIS_ENTITY_EDITOR_GIZMO_BIT,
     VIS_ENTITY_GPU_SWARM_BIT,
     EditorWorldState,
@@ -540,7 +547,8 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
         state, frame, caps, prim_ptr, 16384, _test_alloc_pages, _test_free_pages, None, False
     )
     assert_true(frame.ui_primitive_count > 80)
-    assert_equal(frame.ui_atlas_dirty, UInt32(1))
+    assert_equal(frame.ui_atlas_dirty, (UInt32(UI_ATLAS_H) << 16) | UInt32(UI_ATLAS_W))
+    assert_equal(frame.cursor_shape, UI_CURSOR_DEFAULT)
     assert_equal(frame.ui_atlas_rgba_ptr, state.ui_atlas_ptr)
     assert_true(frame.vp_w >= 400 and frame.vp_h >= 400)
     assert_equal(frame.request_idle_wait, UInt32(0))
@@ -994,6 +1002,107 @@ def test_planar_ecs_dynamic_sparse_relations_resources_events_dag_snapshot() rai
     _test_free_pages(snap_mem, 65536)
     ecs_world_destroy(ecs2, _test_free_pages)
     ecs_world_destroy(ecs, _test_free_pages)
+
+
+def test_ai_scene_tools_panel_maximize_2d_ortho_and_custom_hex() raises:
+    var trk = _trk_begin()
+    var state = EditorWorldState()
+    assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages, 0), Int32(0))
+
+    var prims = List[UIPrimitive](capacity=16384)
+    for _ in range(16384):
+        prims.append(UIPrimitive.panel(0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0))
+    var prim_ptr = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(prims.unsafe_ptr()))
+    var caps = VkCaps(0, 1, 32, 0, 0, 0, 0, 0, 0, VK_CAP_REBAR, 65536)
+    var frame = _make_empty_frame()
+    frame.ui_primitives_ptr = UInt64(Int(prim_ptr))
+
+    # 1. Baseline 3-panel layout -> Ctrl+I opens AI panel, F11 maximizes viewport, F1 opens shortcuts
+    _ = step_workbench_world(state, frame, caps, prim_ptr, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    var base_vp_w = frame.vp_w
+
+    var ai_ev = [InputEvent(EVENT_KEY, 73, 0.0, 0.0)]  # Ctrl+I
+    frame.key_modifiers = MOD_CTRL
+    frame.input_count = 1
+    frame.input_events_ptr = UInt64(Int(ai_ev.unsafe_ptr()))
+    frame.frame_index = 1
+    _ = step_workbench_world(state, frame, caps, prim_ptr, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    assert_equal(state.ai.open, UInt32(1))
+    frame.key_modifiers = 0
+    frame.input_count = 0
+    frame.frame_index = 2
+    var ai_prims = step_workbench_world(state, frame, caps, prim_ptr, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    assert_true(ai_prims > 100)
+    assert_true(frame.vp_w < base_vp_w)
+
+    # F11 maximizes viewport to full framebuffer width
+    var max_ev = [InputEvent(EVENT_KEY, KEY_F11, 0.0, 0.0)]
+    frame.input_count = 1
+    frame.input_events_ptr = UInt64(Int(max_ev.unsafe_ptr()))
+    frame.frame_index = 3
+    _ = step_workbench_world(state, frame, caps, prim_ptr, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    assert_equal(state.viewport_maximized, UInt32(1))
+    frame.input_count = 0
+    frame.frame_index = 4
+    _ = step_workbench_world(state, frame, caps, prim_ptr, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    assert_equal(frame.vp_w, frame.fb_width)
+
+    # F1 toggles Shortcuts overlay
+    var f1_ev = [InputEvent(EVENT_KEY, KEY_F1, 0.0, 0.0)]
+    frame.input_count = 1
+    frame.input_events_ptr = UInt64(Int(f1_ev.unsafe_ptr()))
+    frame.frame_index = 5
+    _ = step_workbench_world(state, frame, caps, prim_ptr, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    assert_equal(state.shortcuts_open, UInt32(1))
+
+    # 2. Live AI tools: spawn_entity, set_transform, set_view_mode(2d), set_theme(#FF8822), undo
+    var res_buf = Array[UInt8, 1024](fill=0)
+    var rp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(res_buf.unsafe_ptr()))
+    var before_alive = state.ecs.alive_entity_count
+
+    var q_spawn = String('{"tool":"spawn_entity","prefab":"amber","x":2.5,"y":1.25,"z":-1.0,"scale":1.5}')
+    var sb = q_spawn.as_bytes()
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(sb.unsafe_ptr())), len(sb), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
+    assert_equal(state.ecs.alive_entity_count, before_alive + 1)
+    var tel_s = ecs_get_telemetry(state.ecs, state.selected_entity_id)
+    assert_almost_equal(tel_s.local_x, Float32(2.5), atol=1e-4)
+    assert_almost_equal(tel_s.local_y, Float32(1.25), atol=1e-4)
+
+    var q_mv = String('{"tool":"set_transform","x":-4.0,"y":3.0,"z":0.5}')
+    var mb = q_mv.as_bytes()
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(mb.unsafe_ptr())), len(mb), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
+    assert_almost_equal(ecs_get_telemetry(state.ecs, state.selected_entity_id).local_x, Float32(-4.0), atol=1e-4)
+
+    var q_2d = String('{"tool":"set_view_mode","mode":"2d"}')
+    var b2 = q_2d.as_bytes()
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(b2.unsafe_ptr())), len(b2), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
+    assert_equal(state.view_mode, VIEW_MODE_2D)
+
+    # Verify orthographic 2D camera projection puts (pan_x, pan_y, 0) at exact viewport center
+    var ocam = build_ortho_2d_camera_gpu(16.0 / 9.0, 4.0, 1.0, 2.0)
+    var oproj = project_world_to_screen(ocam, 1.0, 2.0, 0.0, 100.0, 50.0, 800.0, 450.0)
+    assert_true(oproj.visible)
+    assert_almost_equal(oproj.sx, Float32(500.0), atol=1e-3)
+    assert_almost_equal(oproj.sy, Float32(275.0), atol=1e-3)
+
+    var q_th = String('{"tool":"set_theme","light":1,"accent_hex":"#FF8822"}')
+    var bt = q_th.as_bytes()
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(bt.unsafe_ptr())), len(bt), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
+    assert_true(state.ui_ctx.theme.is_light)
+    assert_equal(state.custom_accent_rgba, rgba8(0xFF, 0x88, 0x22))
+
+    # AI undo reverts set_transform atomically back to x=2.5
+    var q_un = String('{"tool":"undo"}')
+    var bu = q_un.as_bytes()
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(bu.unsafe_ptr())), len(bu), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
+    assert_almost_equal(ecs_get_telemetry(state.ecs, state.selected_entity_id).local_x, Float32(2.5), atol=1e-4)
+
+    _ = ai_ev[0].kind; _ = max_ev[0].kind; _ = f1_ev[0].kind; _ = res_buf.unsafe_ptr()
+    editor_world_destroy(state, _test_free_pages)
+    assert_true(trk[unsafe_offset=0] > 0)
+    assert_equal(trk[unsafe_offset=0], trk[unsafe_offset=1])
+    assert_equal(trk[unsafe_offset=2], trk[unsafe_offset=3])
+    _trk_end(trk)
 
 
 def main() raises:

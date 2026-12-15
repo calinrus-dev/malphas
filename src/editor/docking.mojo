@@ -1,4 +1,9 @@
 from abi.host import (
+    AI_STATE_ERROR,
+    AI_STATE_IDLE,
+    AI_STATE_STREAMING,
+    AI_STATE_THINKING,
+    AI_STATE_TOOL_WAIT,
     AllocPagesFn,
     FrameState,
     FreePagesFn,
@@ -8,18 +13,24 @@ from abi.host import (
     VkCaps,
 )
 from ui.ui import (
-    ICON_ACCENT_DOT,
+    ICON_AI_SPARK,
     ICON_CARET_DOWN,
+    ICON_CLOSE,
     ICON_CONSOLE,
     ICON_GIZMO_MOVE,
     ICON_GIZMO_ROTATE,
     ICON_GIZMO_SCALE,
     ICON_GRID,
+    ICON_KEYS,
+    ICON_MAXIMIZE,
     ICON_OPEN,
+    ICON_PANEL_LEFT,
+    ICON_PANEL_RIGHT,
     ICON_PAUSE,
     ICON_PLAY,
     ICON_PLUS,
     ICON_REDO,
+    ICON_RESTORE,
     ICON_SAVE,
     ICON_SIRIUS,
     ICON_STOP,
@@ -27,19 +38,24 @@ from ui.ui import (
     ICON_THEME_SUN,
     ICON_TRASH,
     ICON_UNDO,
+    UI_BTN_LEFT,
     UIPrimitive,
     UiRect,
     UiTheme,
+    ui_color_picker,
     ui_emit_icon_ctx,
     ui_icon_button,
     ui_id,
     ui_label,
     ui_measure_text_px,
     ui_next_rect,
+    ui_overlay_begin,
+    ui_overlay_end,
     ui_panel,
     ui_push_prim,
     ui_scroll_begin,
     ui_scroll_end,
+    ui_segmented_3,
     ui_split_h,
     ui_splitter,
 )
@@ -60,10 +76,13 @@ from editor.state import (
     GIZMO_MODE_SCALE,
     LOG_ERR,
     LOG_WARN,
+    VIEW_MODE_2D,
+    VIEW_MODE_3D,
+    VIEW_MODE_UI,
     EditorWorldState,
-    editor_cycle_accent,
     editor_log_at,
     editor_log_count,
+    editor_set_custom_accent,
     editor_set_status,
     editor_toggle_theme,
     fmt_f32,
@@ -76,13 +95,15 @@ from editor.undo import undo_apply_redo, undo_apply_undo, undo_can_redo, undo_ca
 
 @fieldwise_init
 struct DockLayout(TrivialRegisterPassable):
-    """Dockable workbench geometry: topbar, side panels, viewport, optional console drawer, status bar."""
+    """Dockable workbench geometry: topbar, collapsible/resizable side panels, viewport, AI panel, console, status bar."""
     var topbar: UiRect
     var left_panel: UiRect
     var left_splitter: UiRect
     var viewport: UiRect
     var right_splitter: UiRect
     var right_panel: UiRect
+    var ai_splitter: UiRect
+    var ai_panel: UiRect
     var console: UiRect
     var bottom_bar: UiRect
 
@@ -93,45 +114,95 @@ def compute_dock_layout(
     theme: UiTheme,
     mut left_w: Float32,
     mut right_w: Float32,
+    mut ai_w: Float32,
     bottom_h: Float32,
     console_h: Float32 = 0.0,
+    left_open: Bool = True,
+    right_open: Bool = True,
+    ai_open: Bool = False,
+    viewport_maximized: Bool = False,
 ) -> DockLayout:
     var s = theme.dpi_scale
     var top_h = theme.topbar_height
     var bot_h = min(max(bottom_h * s, Float32(24.0)), Float32(96.0))
     var sp_w = theme.splitter_w
 
-    var min_l = Float32(220.0) * s
-    var max_l = max(fb_w * Float32(0.32), min_l)
-    var min_r = Float32(280.0) * s
-    var max_r = max(fb_w * Float32(0.36), min_r)
-
-    var lw_px = min(max(left_w * s, min_l), max_l)
-    var rw_px = min(max(right_w * s, min_r), max_r)
-    if lw_px + rw_px + sp_w * 2.0 + Float32(240.0) * s > fb_w:
-        var avail = max(fb_w - sp_w * 2.0 - Float32(160.0), Float32(120.0))
-        lw_px = avail * Float32(0.42)
-        rw_px = avail * Float32(0.58)
-    left_w = lw_px / s
-    right_w = rw_px / s
-
     var topbar = UiRect(0.0, 0.0, fb_w, top_h)
     var bottom = UiRect(0.0, max(fb_h - bot_h, top_h), fb_w, bot_h)
+    var empty = UiRect.empty()
+
+    if viewport_maximized:
+        var full_vp = UiRect(0.0, top_h, fb_w, max(bottom.y - top_h, Float32(80.0)))
+        return DockLayout(topbar, empty, empty, full_vp, empty, empty, empty, empty, empty, bottom)
+
     var con_px = min(max(console_h * s, Float32(0.0)), max(bottom.y - top_h - Float32(160.0) * s, Float32(0.0)))
     var console = UiRect(0.0, bottom.y - con_px, fb_w, con_px)
     var mid = UiRect(0.0, top_h, fb_w, max(console.y - top_h, Float32(80.0)))
 
-    var s_left = ui_split_h(mid, lw_px, sp_w)
-    var vp_w = max(s_left.second.w - rw_px - sp_w, Float32(120.0))
-    var s_right = ui_split_h(s_left.second, vp_w, sp_w)
+    var min_l = Float32(210.0) * s
+    var max_l = max(fb_w * Float32(0.30), min_l)
+    var min_r = Float32(260.0) * s
+    var max_r = max(fb_w * Float32(0.32), min_r)
+    var min_a = Float32(280.0) * s
+    var max_a = max(fb_w * Float32(0.38), min_a)
+
+    var lw_px = min(max(left_w * s, min_l), max_l) if left_open else Float32(0.0)
+    var rw_px = min(max(right_w * s, min_r), max_r) if right_open else Float32(0.0)
+    var aw_px = min(max(ai_w * s, min_a), max_a) if ai_open else Float32(0.0)
+
+    var n_splits = (1 if left_open else 0) + (1 if right_open else 0) + (1 if ai_open else 0)
+    var min_vp = Float32(220.0) * s
+    var total_side = lw_px + rw_px + aw_px
+    var max_side = max(fb_w - Float32(n_splits) * sp_w - min_vp, Float32(0.0))
+    if total_side > max_side and total_side > 1.0:
+        var ratio = max_side / total_side
+        lw_px *= ratio
+        rw_px *= ratio
+        aw_px *= ratio
+
+    if left_open:
+        left_w = lw_px / s
+    if right_open:
+        right_w = rw_px / s
+    if ai_open:
+        ai_w = aw_px / s
+
+    var rem = mid
+    var left_panel = empty
+    var left_splitter = empty
+    if left_open:
+        var sl = ui_split_h(rem, lw_px, sp_w)
+        left_panel = sl.first
+        left_splitter = sl.splitter
+        rem = sl.second
+
+    var ai_splitter = empty
+    var ai_panel = empty
+    if ai_open:
+        var before_ai = max(rem.w - aw_px - sp_w, Float32(80.0))
+        var sa = ui_split_h(rem, before_ai, sp_w)
+        ai_splitter = sa.splitter
+        ai_panel = sa.second
+        rem = sa.first
+
+    var right_splitter = empty
+    var right_panel = empty
+    if right_open:
+        var vp_w = max(rem.w - rw_px - sp_w, Float32(80.0))
+        var sr = ui_split_h(rem, vp_w, sp_w)
+        right_splitter = sr.splitter
+        right_panel = sr.second
+        rem = sr.first
 
     return DockLayout(
         topbar,
-        s_left.first,
-        s_left.splitter,
-        s_right.first,
-        s_right.splitter,
-        s_right.second,
+        left_panel,
+        left_splitter,
+        rem,
+        right_splitter,
+        right_panel,
+        ai_splitter,
+        ai_panel,
         console,
         bottom,
     )
@@ -216,6 +287,15 @@ def draw_topbar(
         state.layout_dirty = 1
     _vsep(state, x, cy)
 
+    # 3D | 2D | UI scene viewport mode switcher
+    var seg_w = th.scaled(96.0)
+    if ui_segmented_3(state.ui_ctx, ui_id("tb_vmode"), UiRect(x, y, seg_w, sz), String("3D"), String("2D"), String("UI"), state.view_mode):
+        state.layout_dirty = 1
+        var mlbl = String("View: 3D Perspective") if state.view_mode == VIEW_MODE_3D else (String("View: 2D Orthographic") if state.view_mode == VIEW_MODE_2D else String("View: UI Canvas"))
+        editor_set_status(state, mlbl)
+    x += seg_w
+    _vsep(state, x, cy)
+
     if _tb_button(state, x, y, sz, ui_id("tb_sirius"), ICON_SIRIUS, frame.sirius_guiding_enabled != 0, String("Sirius GI  G")):
         frame.sirius_guiding_enabled = 0 if frame.sirius_guiding_enabled != 0 else 1
         state.layout_dirty = 1
@@ -238,35 +318,135 @@ def draw_topbar(
         if _tb_button(state, tx, y, sz, ui_id("tb_stop"), ICON_STOP, False, String("Stop  Esc")):
             _ = pie_stop(state, alloc_fn, free_fn)
 
-    # Right group: add entity | theme | accent swatch
-    var rx = rect.x1() - th.pad_md - sz * 3.0 - th.pad_xs * 2.0 - th.pad_sm * 2.0 - 1.0
+    # Right group: panels + maximize + AI | add | theme + #RRGGBB accent picker + shortcuts
+    var pick_w = th.scaled(102.0)
+    var sep_w = th.pad_sm * 2.0 + 1.0
+    var total_rw = sz * 7.0 + th.pad_xs * 7.0 + pick_w + sep_w * 2.0
+    var rx = max(rect.x1() - th.pad_md - total_rw, tx + th.pad_sm)
+
+    if _tb_button(state, rx, y, sz, ui_id("tb_left_pan"), ICON_PANEL_LEFT, state.left_collapsed == 0 and state.viewport_maximized == 0, String("Scene Tree  Ctrl+1")):
+        state.viewport_maximized = 0
+        state.left_collapsed = 0 if state.left_collapsed != 0 else 1
+        state.layout_dirty = 1
+    if _tb_button(state, rx, y, sz, ui_id("tb_right_pan"), ICON_PANEL_RIGHT, state.right_collapsed == 0 and state.viewport_maximized == 0, String("Inspector  Ctrl+2")):
+        state.viewport_maximized = 0
+        state.right_collapsed = 0 if state.right_collapsed != 0 else 1
+        state.layout_dirty = 1
+    var is_max = state.viewport_maximized != 0
+    if _tb_button(state, rx, y, sz, ui_id("tb_max_vp"), ICON_RESTORE if is_max else ICON_MAXIMIZE, is_max, String("Restore Layout  F11") if is_max else String("Maximize Scene  F11")):
+        state.viewport_maximized = 0 if is_max else 1
+        state.layout_dirty = 1
+        editor_set_status(state, "Viewport maximized" if state.viewport_maximized != 0 else "Layout restored")
+    if _tb_button(state, rx, y, sz, ui_id("tb_ai"), ICON_AI_SPARK, state.ai.open != 0 and state.viewport_maximized == 0, String("AI Assistant  Ctrl+I"), th.accent if state.ai.open != 0 else UInt32(0)):
+        state.viewport_maximized = 0
+        state.ai.open = 0 if state.ai.open != 0 else 1
+        state.layout_dirty = 1
+        editor_set_status(state, "AI Assistant opened" if state.ai.open != 0 else "AI Assistant hidden")
+    _vsep(state, rx, cy)
+
     if _tb_button(state, rx, y, sz, ui_id("tb_add"), ICON_PLUS, False, String("Add entity  N")):
         _ = scene_spawn_entity(state, alloc_fn, free_fn)
     _vsep(state, rx, cy)
+
     var light = th.is_light
     if _tb_button(state, rx, y, sz, ui_id("tb_theme"), ICON_THEME_MOON if light else ICON_THEME_SUN, False, String("Dark theme  T") if light else String("Light theme  T")):
         editor_toggle_theme(state)
-    if _tb_button(state, rx, y, sz, ui_id("tb_accent"), ICON_ACCENT_DOT, False, String("Accent color"), th.accent):
-        editor_cycle_accent(state)
+    var acc_col = th.accent
+    if ui_color_picker(state.ui_ctx, ui_id("tb_accent_pick"), UiRect(rx, y, pick_w, sz), acc_col, state.accent_picker):
+        editor_set_custom_accent(state, acc_col)
+    rx += pick_w + th.pad_xs
+    if _tb_button(state, rx, y, sz, ui_id("tb_keys"), ICON_KEYS, state.shortcuts_open != 0, String("Shortcuts  F1")):
+        state.shortcuts_open = 0 if state.shortcuts_open != 0 else 1
+        state.layout_dirty = 1
 
 
 def draw_splitters_and_viewport_hole(mut state: EditorWorldState, layout: DockLayout, fb_w: Float32):
-    """Draws resizable dock splitters and punches the central Vulkan 3D viewport hole."""
+    """Draws resizable dock splitters (Scene Tree, Inspector, AI Panel) and punches the central Vulkan viewport hole."""
     var s = state.ui_ctx.theme.dpi_scale
-    var lw_px = state.left_w * s
-    var rw_px = state.right_w * s
-    if ui_splitter(state.ui_ctx, ui_id("split_left"), layout.left_splitter, True, lw_px, Float32(220.0) * s, max(fb_w * Float32(0.32), Float32(220.0) * s), False):
-        state.left_w = lw_px / s
-        state.layout_dirty = 1
-    if ui_splitter(state.ui_ctx, ui_id("split_right"), layout.right_splitter, True, rw_px, Float32(280.0) * s, max(fb_w * Float32(0.36), Float32(280.0) * s), True):
-        state.right_w = rw_px / s
-        state.layout_dirty = 1
+    if not layout.left_splitter.is_empty():
+        var lw_px = state.left_w * s
+        if ui_splitter(state.ui_ctx, ui_id("split_left"), layout.left_splitter, True, lw_px, Float32(210.0) * s, max(fb_w * Float32(0.30), Float32(210.0) * s), False):
+            state.left_w = lw_px / s
+            state.layout_dirty = 1
+    if not layout.right_splitter.is_empty():
+        var rw_px = state.right_w * s
+        if ui_splitter(state.ui_ctx, ui_id("split_right"), layout.right_splitter, True, rw_px, Float32(260.0) * s, max(fb_w * Float32(0.32), Float32(260.0) * s), True):
+            state.right_w = rw_px / s
+            state.layout_dirty = 1
+    if not layout.ai_splitter.is_empty():
+        var aw_px = state.ai.panel_w * s
+        if ui_splitter(state.ui_ctx, ui_id("split_ai"), layout.ai_splitter, True, aw_px, Float32(280.0) * s, max(fb_w * Float32(0.38), Float32(280.0) * s), True):
+            state.ai.panel_w = aw_px / s
+            state.layout_dirty = 1
 
     var vp = layout.viewport
     var th = state.ui_ctx.theme
     var vp_border = th.accent if state.mode == EDITOR_MODE_PLAY else (th.warning if state.mode == EDITOR_MODE_PAUSED else th.border_subtle)
     var vp_bpx = UInt8(1) if state.mode == EDITOR_MODE_EDIT else UInt8(min(max(Int(Float32(2.0) * s + 0.5), 2), 6))
     ui_push_prim(state.ui_ctx, UIPrimitive.viewport_hole(vp.x, vp.y, vp.x1(), vp.y1(), vp_border, vp_bpx))
+
+
+def _draw_shortcut_row(mut state: EditorWorldState, x: Float32, y: Float32, w: Float32, h: Float32, key_lbl: String, desc: String):
+    var th = state.ui_ctx.theme
+    var kw = th.scaled(104.0)
+    var kr = UiRect(x, y + th.scaled(2.0), kw, max(h - th.scaled(4.0), Float32(14.0)))
+    ui_panel(state.ui_ctx, kr, th.bg_card, th.border_subtle, th.radius_sm, th.border_px)
+    ui_label(state.ui_ctx, kr, key_lbl, th.accent, th.font_sm, False, True)
+    ui_label(state.ui_ctx, UiRect(x + kw + th.pad_sm, y, max(w - kw - th.pad_sm, Float32(40.0)), h), desc, th.text_primary, th.font_sm)
+
+
+def draw_shortcuts_overlay(mut state: EditorWorldState, fb_w: Float32, fb_h: Float32):
+    """Floating Fluent Keyboard Shortcuts reference overlay toggled with F1."""
+    if state.shortcuts_open == 0:
+        return
+    var th = state.ui_ctx.theme
+    ui_overlay_begin(state.ui_ctx)
+    var mw = min(th.scaled(620.0), fb_w - th.scaled(32.0))
+    var mh = min(th.scaled(368.0), fb_h - th.scaled(48.0))
+    var modal = UiRect((fb_w - mw) * 0.5, (fb_h - mh) * 0.5, mw, mh)
+    ui_panel(state.ui_ctx, modal, th.bg_overlay, th.border, th.radius_lg, th.border_px, th.shadow_px)
+
+    var pad = th.pad_md
+    var hdr_h = th.scaled(34.0)
+    ui_label(state.ui_ctx, UiRect(modal.x + pad, modal.y, mw - pad * 2.0, hdr_h), String("KEYBOARD SHORTCUTS"), th.text_primary, th.font_md)
+    var bsz = th.scaled(24.0)
+    if ui_icon_button(state.ui_ctx, ui_id("sc_close"), UiRect(modal.x1() - pad - bsz, modal.y + (hdr_h - bsz) * 0.5, bsz, bsz), ICON_CLOSE, False, 0, String("Close  Esc")):
+        state.shortcuts_open = 0
+        state.layout_dirty = 1
+    _hairline(state, modal.x, modal.y + hdr_h, modal.x1(), modal.y + hdr_h + 1.0, th.border_subtle)
+
+    var col_w = (mw - pad * 3.0) * 0.5
+    var rh = th.scaled(26.0)
+    var y0 = modal.y + hdr_h + th.pad_sm
+    var x0 = modal.x + pad
+    var x1 = x0 + col_w + pad
+
+    _draw_shortcut_row(state, x0, y0 + rh * 0.0, col_w, rh, String("W / E / R"), String("Move / Rotate / Scale gizmo"))
+    _draw_shortcut_row(state, x0, y0 + rh * 1.0, col_w, rh, String("RMB + WASD/QE"), String("Orbit & fly 3D camera"))
+    _draw_shortcut_row(state, x0, y0 + rh * 2.0, col_w, rh, String("MMB / Wheel"), String("Pan & zoom (3D / 2D)"))
+    _draw_shortcut_row(state, x0, y0 + rh * 3.0, col_w, rh, String("F"), String("Focus selected entity"))
+    _draw_shortcut_row(state, x0, y0 + rh * 4.0, col_w, rh, String("N / Ctrl+D / Del"), String("Spawn / Duplicate / Delete"))
+    _draw_shortcut_row(state, x0, y0 + rh * 5.0, col_w, rh, String("Ctrl+Z / Ctrl+Y"), String("Undo / Redo snapshot"))
+    _draw_shortcut_row(state, x0, y0 + rh * 6.0, col_w, rh, String("Ctrl+S / Ctrl+O"), String("Save / Load .mscene"))
+    _draw_shortcut_row(state, x0, y0 + rh * 7.0, col_w, rh, String("Space / Esc"), String("Play / Pause / Stop PIE"))
+    _draw_shortcut_row(state, x0, y0 + rh * 8.0, col_w, rh, String("G / L"), String("Sirius GI / 4x4 Guide lobes"))
+    _draw_shortcut_row(state, x0, y0 + rh * 9.0, col_w, rh, String("T"), String("Toggle Dark / Light theme"))
+
+    _draw_shortcut_row(state, x1, y0 + rh * 0.0, col_w, rh, String("Ctrl+I"), String("Toggle AI Assistant panel"))
+    _draw_shortcut_row(state, x1, y0 + rh * 1.0, col_w, rh, String("Enter (AI)"), String("Send or Queue prompt"))
+    _draw_shortcut_row(state, x1, y0 + rh * 2.0, col_w, rh, String("Ctrl+Enter (AI)"), String("Steer / Interrupt active AI"))
+    _draw_shortcut_row(state, x1, y0 + rh * 3.0, col_w, rh, String("F11 / Shift+Spc"), String("Maximize / Restore viewport"))
+    _draw_shortcut_row(state, x1, y0 + rh * 4.0, col_w, rh, String("Ctrl+1 / Ctrl+2"), String("Toggle Scene / Inspector"))
+    _draw_shortcut_row(state, x1, y0 + rh * 5.0, col_w, rh, String("2 / 3"), String("Switch 2D Ortho / 3D Persp"))
+    _draw_shortcut_row(state, x1, y0 + rh * 6.0, col_w, rh, String("` (Backtick)"), String("Toggle Console drawer"))
+    _draw_shortcut_row(state, x1, y0 + rh * 7.0, col_w, rh, String("V"), String("Toggle Velocity component"))
+    _draw_shortcut_row(state, x1, y0 + rh * 8.0, col_w, rh, String("F1"), String("Toggle this shortcuts panel"))
+    _draw_shortcut_row(state, x1, y0 + rh * 9.0, col_w, rh, String("Drag Splitters"), String("Resize all docked panels"))
+
+    if state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT) and not modal.contains(state.ui_ctx.input.mouse_x, state.ui_ctx.input.mouse_y):
+        state.shortcuts_open = 0
+        state.layout_dirty = 1
+    ui_overlay_end(state.ui_ctx)
 
 
 def draw_console_panel(mut state: EditorWorldState, rect: UiRect):
@@ -382,6 +562,16 @@ def draw_status_bar(
         fmt_str(sp, sn, 128, "STAGED")
     fmt_str(sp, sn, 128, "   UI "); fmt_u64(sp, sn, 128, UInt64(state.ui_ctx.prim_count))
     fmt_str(sp, sn, 128, "/"); fmt_u64(sp, sn, 128, UInt64(state.ui_ctx.out_cap))
+    fmt_str(sp, sn, 128, "   ")
+    fmt_str(sp, sn, 128, "3D" if state.view_mode == VIEW_MODE_3D else ("2D" if state.view_mode == VIEW_MODE_2D else "UI"))
+    if state.ai.last_status.total_tokens > 0 or state.ai.last_status.state != AI_STATE_IDLE or state.ai.last_status.queued_count > 0:
+        fmt_str(sp, sn, 128, "   AI:")
+        var ast = state.ai.last_status.state
+        fmt_str(sp, sn, 128, "THINK" if ast == AI_STATE_THINKING else ("STREAM" if ast == AI_STATE_STREAMING else ("TOOL" if ast == AI_STATE_TOOL_WAIT else ("ERR" if ast == AI_STATE_ERROR else "OK"))))
+        if state.ai.last_status.queued_count > 0:
+            fmt_str(sp, sn, 128, " Q"); fmt_u64(sp, sn, 128, UInt64(state.ai.last_status.queued_count))
+        if state.ai.last_status.total_tokens > 0:
+            fmt_str(sp, sn, 128, " "); fmt_u64(sp, sn, 128, UInt64(state.ai.last_status.total_tokens)); fmt_str(sp, sn, 128, "tok")
     fmt_str(sp, sn, 128, "   R"); fmt_u64(sp, sn, 128, UInt64(state.reload_count))
 
     var right_msg_w = th.scaled(260.0)

@@ -130,6 +130,8 @@ def compile_and_run_c_gates() -> bool:
                 "cl", "/nologo", "/std:c11", "/W4", "/WX", "/O2",
                 f"/I{ROOT / 'pal'}",
                 str(ROOT / "pal" / "pal_win32.c"),
+                str(ROOT / "pal" / "pal_ai.c"),
+                str(ROOT / "pal" / "pal_ai_tools.c"),
                 str(ROOT / "pal" / "kgen_rt_shim.c"),
                 str(ROOT / "pal" / "vk_bootstrap.c"),
                 str(ROOT / "pal" / "vk_alloc.c"),
@@ -169,6 +171,8 @@ def compile_and_run_c_gates() -> bool:
             f'/Fe:"{exe_alloc}" /Fo:"{build_dir}\\\\" || exit /b 1\r\n'
             f'cl /nologo /std:c11 /W4 /WX /O2 /I"{ROOT / "pal"}" '
             f'"{ROOT / "pal" / "pal_win32.c"}" '
+            f'"{ROOT / "pal" / "pal_ai.c"}" '
+            f'"{ROOT / "pal" / "pal_ai_tools.c"}" '
             f'"{ROOT / "pal" / "kgen_rt_shim.c"}" '
             f'"{ROOT / "pal" / "vk_bootstrap.c"}" '
             f'"{ROOT / "pal" / "vk_alloc.c"}" '
@@ -208,6 +212,8 @@ def compile_and_run_c_gates() -> bool:
                 cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
                 f"-I{ROOT / 'pal'}",
                 str(ROOT / "pal" / "pal_posix.c"),
+                str(ROOT / "pal" / "pal_ai.c"),
+                str(ROOT / "pal" / "pal_ai_tools.c"),
                 str(ROOT / "pal" / "pal_jobs.c"),
                 str(ROOT / "pal" / "pal_xcb.c"),
                 str(ROOT / "pal" / "pal_wayland.c"),
@@ -247,6 +253,8 @@ def compile_and_run_c_gates() -> bool:
                 *stress_flags,
                 f"-I{ROOT / 'pal'}",
                 str(ROOT / "tests" / "test_pal_stress.c"),
+                str(ROOT / "pal" / "pal_ai.c"),
+                str(ROOT / "pal" / "pal_ai_tools.c"),
                 str(ROOT / "pal" / "pal_jobs.c"),
                 str(ROOT / "pal" / "kgen_rt_shim.c"),
                 *extra_libs,

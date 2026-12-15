@@ -16,12 +16,14 @@
 #include <unistd.h>
 
 #if defined(__linux__)
+  #include <sys/epoll.h>
   #include <sys/inotify.h>
   #include "pal_wayland.h"
   #include "pal_xcb.h"
 #endif
 
 #include "malphas_abi.h"
+#include "pal_ai.h"
 #include "pal_jobs.h"
 #include "vk_bootstrap.h"
 
@@ -333,6 +335,8 @@ int main(int argc, char** argv) {
     float       click_at_x     = 0.0f;
     float       click_at_y     = 0.0f;
     int         force_guides   = 0;
+    int         force_ai_open  = 0;
+    const char* ai_ipc_path    = NULL;
     uint32_t    spawn_n        = 0u;
 
 #if defined(__APPLE__)
@@ -356,6 +360,10 @@ int main(int argc, char** argv) {
             if (sscanf(argv[++i], "%f,%f", &click_at_x, &click_at_y) == 2) has_click_at = 1;
         } else if (strcmp(argv[i], "--guides-overlay") == 0) {
             force_guides = 1;
+        } else if (strcmp(argv[i], "--ai-open") == 0) {
+            force_ai_open = 1;
+        } else if (strcmp(argv[i], "--ai-ipc") == 0 && i + 1 < argc) {
+            ai_ipc_path = argv[++i];
         } else if (strcmp(argv[i], "--spawn-n") == 0 && i + 1 < argc) {
             spawn_n = (uint32_t)strtoul(argv[++i], NULL, 10);
         } else {
@@ -367,7 +375,7 @@ int main(int argc, char** argv) {
     (void)max_frames; (void)verify_idle_ms; (void)screenshot_ppm; (void)shader_dir;
     (void)has_pick_at; (void)pick_at_x; (void)pick_at_y;
     (void)has_click_at; (void)click_at_x; (void)click_at_y;
-    (void)force_guides; (void)spawn_n;
+    (void)force_guides; (void)force_ai_open; (void)ai_ipc_path; (void)spawn_n;
 #endif
 
     MALPHAS_ALIGN(64) MalphasVkCaps      vk_caps;
@@ -473,6 +481,27 @@ int main(int argc, char** argv) {
 
     if (have_window) {
         const int inotify_fd = setup_inotify_watch(core_lib);
+        const int is_player  = (strstr(core_lib, "player") != NULL);
+        MalphasAiRuntime* ai_rt = is_player ? NULL : pal_ai_create(NULL, ai_ipc_path);
+        MalphasAiBridgeTable ai_bridge;
+        memset(&ai_bridge, 0, sizeof(ai_bridge));
+        if (ai_rt) {
+            pal_ai_fill_bridge(ai_rt, &ai_bridge);
+            frame.ai_bridge_ptr = (uint64_t)(uintptr_t)&ai_bridge;
+        }
+        int wake_mux_fd = epoll_create1(EPOLL_CLOEXEC);
+        if (wake_mux_fd >= 0) {
+            if (inotify_fd >= 0) {
+                struct epoll_event ev = { EPOLLIN, { .fd = inotify_fd } };
+                (void)epoll_ctl(wake_mux_fd, EPOLL_CTL_ADD, inotify_fd, &ev);
+            }
+            const int ai_fd = pal_ai_wake_fd(ai_rt);
+            if (ai_fd >= 0) {
+                struct epoll_event ev = { EPOLLIN, { .fd = ai_fd } };
+                (void)epoll_ctl(wake_mux_fd, EPOLL_CTL_ADD, ai_fd, &ev);
+            }
+        }
+        const int poll_extra_fd = (wake_mux_fd >= 0) ? wake_mux_fd : inotify_fd;
         MalphasInputEvent events[64];
         uint32_t win_w = use_wayland ? wl_win.width : xcb_win.width;
         uint32_t win_h = use_wayland ? wl_win.height : xcb_win.height;
@@ -552,6 +581,10 @@ int main(int argc, char** argv) {
             if (force_guides && rendered_frames == 1u && ev_count < 64u) {
                 events[ev_count++] = (MalphasInputEvent){ MALPHAS_EVENT_KEY, (uint32_t)'L', 0.0f, 0.0f };
             }
+            if (force_ai_open && rendered_frames == 1u && ev_count < 64u) {
+                frame.key_modifiers |= MALPHAS_MOD_CTRL;
+                events[ev_count++] = (MalphasInputEvent){ MALPHAS_EVENT_KEY, (uint32_t)'I', 0.0f, 0.0f };
+            }
             if (spawn_n > 0u && rendered_frames == 1u) {
                 while (spawn_n > 0u && ev_count < 64u) {
                     events[ev_count++] = (MalphasInputEvent){ MALPHAS_EVENT_KEY, (uint32_t)'N', 0.0f, 0.0f };
@@ -578,11 +611,15 @@ int main(int argc, char** argv) {
             frame.upload_ring_ptr       = (uint64_t)(uintptr_t)malphas_vk_renderer_upload_ring_ptr(vk_renderer, frame.frame_index);
             frame.camera_gpu_ptr        = (uint64_t)(uintptr_t)malphas_vk_renderer_camera_buffer_ptr(vk_renderer, frame.frame_index);
             frame.io_table_ptr          = (uint64_t)(uintptr_t)&io_table;
+            frame.ai_bridge_ptr         = ai_rt ? (uint64_t)(uintptr_t)&ai_bridge : 0ULL;
             frame.upload_ring_capacity  = malphas_vk_renderer_upload_ring_capacity(vk_renderer);
             frame.ui_primitive_capacity = malphas_vk_renderer_ui_capacity(vk_renderer);
             frame.dirty_packet_count    = 0u;
 
             core.tick_fn(&host);
+
+            if (use_wayland) pal_wl_set_cursor(&wl_win, frame.cursor_shape);
+            else malphas_xcb_set_cursor(&xcb_win, frame.cursor_shape);
 
             /* Upload embedded/updated SDF UI atlas whenever core marks ui_atlas_dirty */
             if (frame.ui_atlas_dirty != 0u && frame.ui_atlas_rgba_ptr != 0ULL) {
@@ -609,13 +646,13 @@ int main(int argc, char** argv) {
                     const double w0   = now_monotonic_sec();
                     const uint32_t f0 = rendered_frames;
                     int32_t prc = wait_for_os_or_reload(
-                        use_wayland, &wl_win, &xcb_win, inotify_fd, (int32_t)verify_idle_ms, &reload_ready
+                        use_wayland, &wl_win, &xcb_win, poll_extra_fd, (int32_t)verify_idle_ms, &reload_ready
                     );
                     const double cpu_delta = now_process_cpu_ms() - cpu0;
                     const double wall_ms   = (now_monotonic_sec() - w0) * 1000.0;
                     const double cpu_pct   = wall_ms > 0.0 ? (cpu_delta / wall_ms) * 100.0 : 0.0;
                     if (prc > 0) {
-                        if (reload_ready) drain_inotify(inotify_fd);
+                        if (reload_ready) { drain_inotify(inotify_fd); pal_ai_drain_wake(ai_rt); }
                         continue;
                     }
                     printf("IDLE_VERIFY | wall=%.1fms cpu=%.3fms (%.3f%%) gpu_frames_during_idle=%u poll_rc=%d\n",
@@ -627,10 +664,10 @@ int main(int argc, char** argv) {
                 }
 
                 int32_t prc = wait_for_os_or_reload(
-                    use_wayland, &wl_win, &xcb_win, inotify_fd, -1, &reload_ready
+                    use_wayland, &wl_win, &xcb_win, poll_extra_fd, -1, &reload_ready
                 );
                 if (prc < 0) { running = 0; break; }
-                if (reload_ready) drain_inotify(inotify_fd);
+                if (reload_ready) { drain_inotify(inotify_fd); pal_ai_drain_wake(ai_rt); }
                 continue;
             }
 
@@ -683,7 +720,9 @@ int main(int argc, char** argv) {
                (unsigned long long)vk_caps.picked_entity_id,
                frame.ui_primitive_count, core.generation);
 
+        if (wake_mux_fd >= 0) close(wake_mux_fd);
         if (inotify_fd >= 0) close(inotify_fd);
+        if (ai_rt) pal_ai_destroy(ai_rt);
         malphas_vk_renderer_destroy(vk_renderer);
         if (use_wayland) pal_wl_close(&wl_win);
         else malphas_xcb_window_destroy(&xcb_win);

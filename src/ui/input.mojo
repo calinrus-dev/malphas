@@ -39,6 +39,8 @@ comptime UI_CURSOR_TEXT: UInt32 = 2
 comptime UI_CURSOR_RESIZE_EW: UInt32 = 3
 comptime UI_CURSOR_RESIZE_NS: UInt32 = 4
 comptime UI_CURSOR_GRAB: UInt32 = 5
+comptime UI_CURSOR_GRABBING: UInt32 = 6
+comptime UI_CURSOR_CROSSHAIR: UInt32 = 7
 comptime UI_TEXT_CAP: Int = 256
 
 

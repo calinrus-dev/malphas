@@ -2,15 +2,15 @@ from std.math import sqrt
 from std.utils import StaticTuple
 from ui.primitive import UIPrimitive, f32_to_fp16
 
-# Embedded 256x128 SDF font (96 ASCII 32..126 + fallback) & 29 single-stroke vector icons.
+# Embedded 512x512 high-resolution SDF font (96 ASCII 32..126) & 48 single-stroke 32x32 technical icons.
 # Zero FreeType deps; writes RGBA8 (R=G=B=A=sdf_u8) for median(r,g,b) shaders.
-comptime UI_ATLAS_W: Int = 256
-comptime UI_ATLAS_H: Int = 128
-comptime UI_ATLAS_CELL: Int = 16
+comptime UI_ATLAS_W: Int = 512
+comptime UI_ATLAS_H: Int = 512
+comptime UI_ATLAS_CELL: Int = 32
 comptime UI_ATLAS_COLS: Int = 16
-comptime UI_ATLAS_ROWS: Int = 8
+comptime UI_ATLAS_ROWS: Int = 16
 comptime UI_ATLAS_BYTES: Int = UI_ATLAS_W * UI_ATLAS_H * 4
-comptime SDF_SPREAD_PX: Float32 = 2.6
+comptime SDF_SPREAD_PX: Float32 = 2.0
 
 comptime ICON_PLAY: UInt32 = 96
 comptime ICON_PAUSE: UInt32 = 97
@@ -41,8 +41,26 @@ comptime ICON_DUP: UInt32 = 121
 comptime ICON_CHILD: UInt32 = 122
 comptime ICON_STOP: UInt32 = 123
 comptime ICON_GRID: UInt32 = 124
+comptime ICON_AI_SPARK: UInt32 = 125
+comptime ICON_SEND: UInt32 = 126
+comptime ICON_QUEUE: UInt32 = 127
+comptime ICON_STEER: UInt32 = 128
+comptime ICON_SETTINGS: UInt32 = 129
+comptime ICON_MAXIMIZE: UInt32 = 130
+comptime ICON_RESTORE: UInt32 = 131
+comptime ICON_PANEL_LEFT: UInt32 = 132
+comptime ICON_PANEL_RIGHT: UInt32 = 133
+comptime ICON_VIEW_3D: UInt32 = 134
+comptime ICON_VIEW_2D: UInt32 = 135
+comptime ICON_COLOR_PICK: UInt32 = 136
+comptime ICON_KEYS: UInt32 = 137
+comptime ICON_CODE: UInt32 = 138
+comptime ICON_SPHERE: UInt32 = 139
+comptime ICON_CAMERA: UInt32 = 140
+comptime ICON_LIGHT: UInt32 = 141
+comptime ICON_CLOSE: UInt32 = 142
 comptime ICON_OPEN: UInt32 = ICON_LOAD
-comptime ICON_LAST: UInt32 = ICON_GRID
+comptime ICON_LAST: UInt32 = ICON_CLOSE
 
 
 @fieldwise_init
@@ -235,16 +253,16 @@ def _rasterize_ascii_sdf_cell(out_rgba: Pointer[UInt8, MutUntrackedOrigin], atla
             if not linked and n_dot < 35:
                 dot_x[n_dot] = x0; dot_y[n_dot] = y0; n_dot += 1
     for ly in range(UI_ATLAS_CELL):
-        var py = Float32(ly) + 0.5
+        var py = (Float32(ly) + 0.5) * Float32(0.5)
         for lx in range(UI_ATLAS_CELL):
-            var px = Float32(lx) + 0.5
+            var px = (Float32(lx) + 0.5) * Float32(0.5)
             var d: Float32 = 32.0
             for s in range(n_seg):
                 d = min(d, _sd_seg(px, py, seg_ax[s], seg_ay[s], seg_bx[s], seg_by[s]))
             for k in range(n_dot):
                 var dx = px - dot_x[k]; var dy = py - dot_y[k]
                 d = min(d, sqrt(dx * dx + dy * dy))
-            _write_cell_px(out_rgba, atlas_w, cx, cy, lx, ly, _sdf_to_u8(d - Float32(0.86)))
+            _write_cell_px(out_rgba, atlas_w, cx, cy, lx, ly, _sdf_to_u8(d - Float32(0.80)))
 
 
 # Single-stroke icon kit on a 16px grid: uniform 1.5px pen, round caps/joins.
@@ -339,6 +357,72 @@ def _eval_icon_sdf(icon_id: UInt32, px: Float32, py: Float32) -> Float32:
     if icon_id == ICON_SEARCH: return min(_ring(_sd_circle(px, py, 6.8, 6.8, 3.6)), _ln(px, py, 9.6, 9.6, 12.8, 12.8))
     if icon_id == ICON_SOLID: return Float32(-10.0)
     if icon_id == ICON_CHECK: return _ln3(px, py, 3.6, 8.4, 6.6, 11.4, 12.4, 4.6)
+    if icon_id == ICON_AI_SPARK:
+        var s0 = min(_ln(px, py, 7.2, 2.2, 8.2, 6.2), _ln(px, py, 8.2, 6.2, 12.2, 7.2))
+        var s1 = min(_ln(px, py, 12.2, 7.2, 8.2, 8.2), _ln(px, py, 8.2, 8.2, 7.2, 12.2))
+        var s2 = min(_ln(px, py, 7.2, 12.2, 6.2, 8.2), _ln(px, py, 6.2, 8.2, 2.2, 7.2))
+        var s3 = min(_ln(px, py, 2.2, 7.2, 6.2, 6.2), _ln(px, py, 6.2, 6.2, 7.2, 2.2))
+        var mini = min(_ln(px, py, 12.4, 10.2, 12.4, 13.8), _ln(px, py, 10.6, 12.0, 14.2, 12.0))
+        return min(min(min(s0, s1), min(s2, s3)), mini)
+    if icon_id == ICON_SEND:
+        var body = min(_ln(px, py, 2.6, 8.0, 13.4, 8.0), _ln3(px, py, 8.8, 3.6, 13.4, 8.0, 8.8, 12.4))
+        return body
+    if icon_id == ICON_QUEUE:
+        var bars = min(_ln(px, py, 2.8, 4.2, 11.0, 4.2), min(_ln(px, py, 2.8, 8.0, 9.0, 8.0), _ln(px, py, 2.8, 11.8, 7.6, 11.8)))
+        var pl = min(_ln(px, py, 11.6, 9.2, 11.6, 13.6), _ln(px, py, 9.4, 11.4, 13.8, 11.4))
+        return min(bars, pl)
+    if icon_id == ICON_STEER:
+        var bolt = min(_ln3(px, py, 9.4, 2.2, 4.4, 8.4, 8.6, 8.4), _ln(px, py, 8.6, 8.4, 6.6, 13.8))
+        return min(bolt, _ln(px, py, 6.6, 13.8, 11.6, 7.6))
+    if icon_id == ICON_SETTINGS:
+        var hub = _ring(_sd_circle(px, py, 8.0, 8.0, 2.4))
+        var rim = _ring(_sd_circle(px, py, 8.0, 8.0, 5.0))
+        var t0 = min(_ln(px, py, 8.0, 1.8, 8.0, 3.2), _ln(px, py, 8.0, 12.8, 8.0, 14.2))
+        var t1 = min(_ln(px, py, 1.8, 8.0, 3.2, 8.0), _ln(px, py, 12.8, 8.0, 14.2, 8.0))
+        return min(min(hub, rim), min(t0, t1))
+    if icon_id == ICON_MAXIMIZE:
+        var c0 = _ln3(px, py, 3.0, 6.2, 3.0, 3.0, 6.2, 3.0)
+        var c1 = _ln3(px, py, 9.8, 3.0, 13.0, 3.0, 13.0, 6.2)
+        var c2 = _ln3(px, py, 13.0, 9.8, 13.0, 13.0, 9.8, 13.0)
+        var c3 = _ln3(px, py, 6.2, 13.0, 3.0, 13.0, 3.0, 9.8)
+        return min(min(c0, c1), min(c2, c3))
+    if icon_id == ICON_RESTORE:
+        var c0 = _ln3(px, py, 6.2, 3.0, 6.2, 6.2, 3.0, 6.2)
+        var c1 = _ln3(px, py, 9.8, 3.0, 9.8, 6.2, 13.0, 6.2)
+        var c2 = _ln3(px, py, 13.0, 9.8, 9.8, 9.8, 9.8, 13.0)
+        var c3 = _ln3(px, py, 3.0, 9.8, 6.2, 9.8, 6.2, 13.0)
+        return min(min(c0, c1), min(c2, c3))
+    if icon_id == ICON_PANEL_LEFT:
+        return min(_ring(_sd_box(px, py, 8.0, 8.0, 5.2, 4.6, 1.0)), _ln(px, py, 6.2, 3.6, 6.2, 12.4))
+    if icon_id == ICON_PANEL_RIGHT:
+        return min(_ring(_sd_box(px, py, 8.0, 8.0, 5.2, 4.6, 1.0)), _ln(px, py, 9.8, 3.6, 9.8, 12.4))
+    if icon_id == ICON_VIEW_3D:
+        var axes = min(_ln(px, py, 8.0, 8.6, 8.0, 2.6), min(_ln(px, py, 8.0, 8.6, 3.0, 12.0), _ln(px, py, 8.0, 8.6, 13.0, 12.0)))
+        return min(axes, _sd_circle(px, py, 8.0, 8.6, 1.1))
+    if icon_id == ICON_VIEW_2D:
+        var axes = min(_ln(px, py, 3.4, 3.0, 3.4, 12.6), _ln(px, py, 3.4, 12.6, 13.0, 12.6))
+        return min(axes, _ring(_sd_box(px, py, 9.2, 7.2, 2.6, 2.6, 0.4)))
+    if icon_id == ICON_COLOR_PICK:
+        return min(_ring(_sd_circle(px, py, 8.0, 9.6, 3.6)), min(_ln(px, py, 5.0, 7.6, 8.0, 2.6), _ln(px, py, 11.0, 7.6, 8.0, 2.6)))
+    if icon_id == ICON_KEYS:
+        var frame = _ring(_sd_box(px, py, 8.0, 8.0, 5.4, 3.8, 1.0))
+        var row0 = min(_ln(px, py, 4.6, 6.6, 5.6, 6.6), min(_ln(px, py, 7.5, 6.6, 8.5, 6.6), _ln(px, py, 10.4, 6.6, 11.4, 6.6)))
+        return min(frame, min(row0, _ln(px, py, 5.4, 9.6, 10.6, 9.6)))
+    if icon_id == ICON_CODE:
+        return min(_ln3(px, py, 5.6, 4.4, 2.6, 8.0, 5.6, 11.6), min(_ln3(px, py, 10.4, 4.4, 13.4, 8.0, 10.4, 11.6), _ln(px, py, 9.0, 3.8, 7.0, 12.2)))
+    if icon_id == ICON_SPHERE:
+        var c = _ring(_sd_circle(px, py, 8.0, 8.0, 5.0))
+        var eq = _ln(px, py, 3.2, 8.0, 12.8, 8.0)
+        var mer = _ln(px, py, 8.0, 3.2, 8.0, 12.8)
+        return min(c, min(eq, mer))
+    if icon_id == ICON_CAMERA:
+        var body = _ring(_sd_box(px, py, 6.6, 8.0, 3.8, 3.2, 0.8))
+        return min(body, _ln3(px, py, 10.6, 7.0, 13.4, 5.0, 13.4, 11.0))
+    if icon_id == ICON_LIGHT:
+        var bulb = _ring(_sd_circle(px, py, 8.0, 6.8, 3.2))
+        return min(bulb, min(_ln(px, py, 6.2, 11.6, 9.8, 11.6), _ln(px, py, 6.8, 13.4, 9.2, 13.4)))
+    if icon_id == ICON_CLOSE:
+        return min(_ln(px, py, 4.2, 4.2, 11.8, 11.8), _ln(px, py, 11.8, 4.2, 4.2, 11.8))
     return Float32(10.0)
 
 
@@ -347,18 +431,18 @@ def ui_build_embedded_sdf_atlas(out_rgba_ptr: Pointer[UInt8, MutUntrackedOrigin]
         return -1
     for i in range(96):
         _rasterize_ascii_sdf_cell(out_rgba_ptr, atlas_w, i, _ascii_bitmap_5x7(32 + i))
-    for cell in range(96, 128):
+    for cell in range(96, 160):
         var cx = cell & 15; var cy = cell >> 4; var cid = UInt32(cell)
         for ly in range(UI_ATLAS_CELL):
-            var py = Float32(ly) + 0.5
+            var py = (Float32(ly) + 0.5) * Float32(0.5)
             for lx in range(UI_ATLAS_CELL):
-                _write_cell_px(out_rgba_ptr, atlas_w, cx, cy, lx, ly, _sdf_to_u8(_eval_icon_sdf(cid, Float32(lx) + 0.5, py)))
+                _write_cell_px(out_rgba_ptr, atlas_w, cx, cy, lx, ly, _sdf_to_u8(_eval_icon_sdf(cid, (Float32(lx) + 0.5) * Float32(0.5), py)))
     return 0
 
 
 @always_inline
 def ui_glyph_metric(cell_id: UInt32) -> GlyphMetric:
-    var c = Int(cell_id) if cell_id < 128 else 95
+    var c = Int(cell_id) if cell_id < 256 else 95
     var cx = Float32(c & 15); var cy = Float32(c >> 4)
     var inv_w = Float32(1.0) / Float32(UI_ATLAS_W); var inv_h = Float32(1.0) / Float32(UI_ATLAS_H)
     return GlyphMetric(

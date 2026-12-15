@@ -3,7 +3,7 @@ from abi.host import ComponentSchema, HostTable, MALPHAS_ABI_VERSION, verify_abi
 from ecs.world import verify_ecs_layouts
 from rhi.planner import verify_rhi_layouts
 from sirius.light_guide import verify_sirius_layouts
-from ui.ui import UIPrimitive, verify_all_ui_layouts
+from ui.ui import UI_ATLAS_H, UI_ATLAS_W, UIPrimitive, verify_all_ui_layouts
 from vfs.vfs import verify_vfs_layouts
 from editor.state import WORKBENCH_SCHEMA_HASH, EditorWorldState
 from editor.workbench import (
@@ -13,7 +13,7 @@ from editor.workbench import (
     step_workbench_world,
 )
 
-comptime WORLD_PAGE_BYTES: UInt64 = 16384
+comptime WORLD_PAGE_BYTES: UInt64 = 32768
 comptime DEFAULT_UI_MAX_PRIMS: Int = 16384
 
 
@@ -70,7 +70,7 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     h[].frame_state[].world_state_ptr = UInt64(Int(state_ptr))
     h[].frame_state[].sirius_guiding_enabled = 1
     h[].frame_state[].ui_atlas_rgba_ptr = state_ptr[].ui_atlas_ptr
-    h[].frame_state[].ui_atlas_dirty = 1
+    h[].frame_state[].ui_atlas_dirty = (UInt32(UI_ATLAS_H) << 16) | UInt32(UI_ATLAS_W)
     h[].frame_state[].request_idle_wait = 0
     return 0
 

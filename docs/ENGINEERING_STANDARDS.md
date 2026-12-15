@@ -52,7 +52,7 @@ All memory in `src/` originates from PAL virtual page pools (`alloc_pages` / `fr
 
 1. **`Persistent` Arena:**
    - **Lifetime:** Entire process (preserved across live `malphas_reload`).
-   - **Contents:** `EditorWorldState`/`PlayerWorldState`, `EcsWorld` metadata pools, entity table, component/relation/resource registries, `FieldDesc` & `CompNameEntry` tables, `AssetRegistry`, embedded `256x128` SDF atlas, swapchain/pipeline state.
+   - **Contents:** `EditorWorldState`/`PlayerWorldState`, `EcsWorld` metadata pools, entity table, component/relation/resource registries, `FieldDesc` & `CompNameEntry` tables, `AssetRegistry`, embedded `512x512` (32px cell) SDF atlas, swapchain/pipeline state.
 2. **`Level` Arena:**
    - **Lifetime:** Active scene or level; reclaimed in bulk on level unload/reset (`ecs_world_reset`).
    - **Contents:** Scene-scoped `.mpak`/`.mscene` buffers, baked geometry/texture GPU allocations (via the planned C11 TLSF allocator `pal/vk_alloc.c`), `BoneStreamArena` streams, `SpatialGrid` tables, level entity populations.

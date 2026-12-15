@@ -27,7 +27,10 @@ from ecs.slab import (
 )
 from ecs.world import (
     EcsWorld,
+    PREFAB_AMBER,
+    PREFAB_EMERALD,
     PREFAB_MONOLITH,
+    PREFAB_PEDESTAL,
     ecs_despawn_recursive,
     ecs_get_telemetry,
     ecs_is_alive,
@@ -39,12 +42,16 @@ from ecs.world import (
     ecs_transition_component,
 )
 from ui.ui import (
+    ICON_CAMERA,
     ICON_CHILD,
     ICON_CUBE,
     ICON_DUP,
     ICON_EYE,
     ICON_EYE_OFF,
+    ICON_LIGHT,
+    ICON_PANEL_LEFT,
     ICON_PLUS,
+    ICON_SPHERE,
     ICON_TRASH,
     UiRect,
     ui_icon_button,
@@ -363,6 +370,16 @@ def scene_toggle_visibility(
     return True
 
 
+def _prefab_icon(prefab_id: UInt32) -> UInt32:
+    if prefab_id == PREFAB_AMBER:
+        return ICON_SPHERE
+    if prefab_id == PREFAB_EMERALD:
+        return ICON_LIGHT
+    if prefab_id == PREFAB_PEDESTAL:
+        return ICON_CAMERA
+    return ICON_CUBE
+
+
 def draw_scene_tree_panel(
     mut state: EditorWorldState,
     rect: UiRect,
@@ -370,6 +387,8 @@ def draw_scene_tree_panel(
     free_fn: FreePagesFn,
 ):
     """Left docked panel: DFS pre-order Scene Tree with search, icon toolbar, visibility toggles, and scroll virtualization."""
+    if rect.w <= 1.0 or rect.h <= 1.0:
+        return
     var th = state.ui_ctx.theme
     ui_panel(state.ui_ctx, rect, th.bg_panel, 0, 0, 0)
     var pad = th.pad_sm
@@ -377,7 +396,7 @@ def draw_scene_tree_panel(
     var hdr_h = th.header_height + th.scaled(4.0)
     var row_h = th.row_height
 
-    # Panel header: title + count, icon toolbar on the right
+    # Panel header: title + count, icon toolbar + collapse toggle on the right
     var hdr_r = UiRect(rect.x, rect.y, rect.w, hdr_h)
     var hbuf = Array[UInt8, 32](fill=0)
     var hp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(hbuf.unsafe_ptr()))
@@ -390,8 +409,8 @@ def draw_scene_tree_panel(
         hn, th.text_secondary, th.font_sm,
     )
     _ = hbuf.unsafe_ptr()
-    var bsz = th.scaled(24.0)
-    var bx = rect.x1() - th.pad_sm - bsz * 4.0 - gap * 3.0
+    var bsz = th.scaled(22.0)
+    var bx = rect.x1() - th.pad_sm - bsz * 5.0 - gap * 4.0
     var by = rect.y + (hdr_h - bsz) * 0.5
     if ui_icon_button(state.ui_ctx, ui_id("tree_add_ent"), UiRect(bx, by, bsz, bsz), ICON_PLUS, False, 0, String("Add entity  N")):
         _ = scene_spawn_entity(state, alloc_fn, free_fn)
@@ -404,6 +423,10 @@ def draw_scene_tree_panel(
     bx += bsz + gap
     if ui_icon_button(state.ui_ctx, ui_id("tree_del"), UiRect(bx, by, bsz, bsz), ICON_TRASH, False, 0, String("Delete  Del")):
         _ = scene_delete_selected(state, alloc_fn, free_fn)
+    bx += bsz + gap
+    if ui_icon_button(state.ui_ctx, ui_id("tree_hide"), UiRect(bx, by, bsz, bsz), ICON_PANEL_LEFT, False, 0, String("Hide Scene  Ctrl+1")):
+        state.left_collapsed = 1
+        state.layout_dirty = 1
 
     # Search filter input
     var body = UiRect(rect.x, rect.y + hdr_h, rect.w, max(rect.h - hdr_h, Float32(0.0)))
@@ -450,7 +473,7 @@ def draw_scene_tree_panel(
             tr.has_children != 0,
             tr.expanded != 0,
             tr.entity_id == state.selected_entity_id,
-            ICON_CUBE,
+            _prefab_icon(tel.prefab_id),
             prefab_display_name(tel.prefab_id),
             String(""),
             ICON_EYE_OFF if hidden else ICON_EYE,
