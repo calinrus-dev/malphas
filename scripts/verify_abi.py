@@ -314,6 +314,7 @@ def compile_and_run_c_gates() -> bool:
                 f"-I{stolas_pal}",
                 f"-I{phoenix_pal}",
                 str(ROOT / "pal" / "pal_posix.c"),
+                str(ROOT / "pal" / "pal_bench.c"),
                 str(ROOT / "pal" / "pal_ai.c"),
                 str(ROOT / "pal" / "pal_ai_tools.c"),
                 str(ROOT / "pal" / "pal_audio.c"),

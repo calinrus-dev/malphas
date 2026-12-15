@@ -193,7 +193,7 @@ uint32_t malphas_default_pbr_materials(GpuMaterial32* out_mats, uint32_t max_cou
 
 #include "vk_internal.h"
 
-#define MALPHAS_MPAK_MAX_FILE_BYTES (1024ULL * 1024ULL * 1024ULL)
+#define MALPHAS_MPAK_MAX_FILE_BYTES (2048ULL * 1024ULL * 1024ULL)
 #define MALPHAS_PI_F 3.14159265358979323846f
 
 typedef struct TempMesh {
@@ -485,6 +485,7 @@ static int32_t upload_mesh_pool(
         assets[i].index_count        = meshes[src].icount;
         assets[i].meshlet_count      = meshes[src].meshlet_count;
         r->mesh_vcounts[i]           = meshes[src].vcount;
+        if (r->mesh_bounds) r->mesh_bounds[i] = meshes[src].bounds;
     }
     free(v_offsets);
     free(i_offsets);
@@ -587,14 +588,74 @@ static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
     }
 
     int32_t rc = (count > 0u) ? upload_mesh_pool(r, loaded, count, mats, mat_count, &mpak) : -4;
+    if (rc == 0) {
+        free(r->pak_insts); r->pak_insts = NULL;
+        r->pak_inst_count = 0u; r->pak_insts_seeded = 0u;
+        MalphasMpakSlice isl;
+        const MinstRecord64* insts = NULL;
+        uint32_t icnt = 0u;
+        if (malphas_mpak_find_path(&mpak, "instances.minst", &isl) == 0 &&
+            malphas_minst_parse(isl.data, (size_t)isl.size, &insts, &icnt) == 0 && icnt > 0u) {
+            r->pak_insts = (MinstRecord64*)malloc((size_t)icnt * sizeof(MinstRecord64));
+            if (r->pak_insts) {
+                memcpy(r->pak_insts, insts, (size_t)icnt * sizeof(MinstRecord64));
+                r->pak_inst_count = icnt;
+            }
+        }
+    }
     free_temp_meshes(loaded, count);
     free(loaded);
     free(raw);
     if (rc == 0) {
-        fprintf(stderr, "MESH POOL | source=%s meshes=%u mats=%u verts=%u tris=%u\n",
-                path, count, r->material_count, total_verts, total_tris);
+        fprintf(stderr, "MESH POOL | source=%s meshes=%u mats=%u insts=%u verts=%u tris=%u\n",
+                path, count, r->material_count, r->pak_inst_count, total_verts, total_tris);
     }
     return rc;
+}
+
+void malphas_vk_mesh_seed_pak_instances(MalphasVkRenderer* r, uint32_t fi, uint32_t* io_dirty, uint32_t* io_draw) {
+    if (!r || !io_dirty || !io_draw || !r->pak_insts || r->pak_inst_count == 0u) return;
+    if (r->pak_inst_count > *io_draw) *io_draw = r->pak_inst_count;
+    if (r->pak_insts_seeded >= r->pak_inst_count) {
+        *io_dirty = 0u;
+        return;
+    }
+    DirtyXformPacket* pkts = (DirtyXformPacket*)r->buf_upload_ring[fi].mapped;
+    if (!pkts) return;
+    const uint32_t start = r->pak_insts_seeded;
+    uint32_t batch = r->pak_inst_count - start;
+    if (batch > UPLOAD_RING_CAPACITY) batch = UPLOAD_RING_CAPACITY;
+    for (uint32_t k = 0u; k < batch; ++k) {
+        const uint32_t idx = start + k;
+        const MinstRecord64* rec = &r->pak_insts[idx];
+        const uint32_t mid = (rec->mesh_id < r->mesh_count) ? rec->mesh_id : 0u;
+        const float* w = rec->world; /* row-major 3x4 -> column-major 3x4 (c0, c1, c2, t) */
+        DirtyXformPacket* p = &pkts[k];
+        p->world_rel_cam[0]  = w[0]; p->world_rel_cam[1]  = w[4]; p->world_rel_cam[2]  = w[8];
+        p->world_rel_cam[3]  = w[1]; p->world_rel_cam[4]  = w[5]; p->world_rel_cam[5]  = w[9];
+        p->world_rel_cam[6]  = w[2]; p->world_rel_cam[7]  = w[6]; p->world_rel_cam[8]  = w[10];
+        p->world_rel_cam[9]  = w[3]; p->world_rel_cam[10] = w[7]; p->world_rel_cam[11] = w[11];
+        float lcx = 0.0f, lcy = 0.0f, lcz = 0.0f, lhx = 0.5f, lhy = 0.5f, lhz = 0.5f;
+        if (r->mesh_bounds) {
+            const GpuMeshBounds32* b = &r->mesh_bounds[mid];
+            lcx = 0.5f * (b->min_p[0] + b->max_p[0]); lcy = 0.5f * (b->min_p[1] + b->max_p[1]); lcz = 0.5f * (b->min_p[2] + b->max_p[2]);
+            lhx = 0.5f * (b->max_p[0] - b->min_p[0]); lhy = 0.5f * (b->max_p[1] - b->min_p[1]); lhz = 0.5f * (b->max_p[2] - b->min_p[2]);
+        }
+        p->bound_sphere[0] = w[3]  + w[0] * lcx + w[1] * lcy + w[2]  * lcz;
+        p->bound_sphere[1] = w[7]  + w[4] * lcx + w[5] * lcy + w[6]  * lcz;
+        p->bound_sphere[2] = w[11] + w[8] * lcx + w[9] * lcy + w[10] * lcz;
+        const float whx = fabsf(w[0]) * lhx + fabsf(w[1]) * lhy + fabsf(w[2])  * lhz;
+        const float why = fabsf(w[4]) * lhx + fabsf(w[5]) * lhy + fabsf(w[6])  * lhz;
+        const float whz = fabsf(w[8]) * lhx + fabsf(w[9]) * lhy + fabsf(w[10]) * lhz;
+        const float rad = sqrtf(whx * whx + why * why + whz * whz);
+        p->bound_sphere[3] = rad > 0.01f ? rad : 0.01f;
+        p->gpu_slot        = idx;
+        p->mesh_asset_id   = mid;
+        p->material_id     = rec->material_id;
+        p->entity_id       = idx + 1u;
+    }
+    r->pak_insts_seeded = start + batch;
+    *io_dirty = batch;
 }
 
 int32_t malphas_vk_mesh_pool_init(MalphasVkRenderer* r, const char* pak_path) {

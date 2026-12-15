@@ -614,9 +614,11 @@ typedef struct MalphasVkRenderer {
     BdaBuffer         buf_mesh_bounds;
     BdaBuffer         buf_materials;
     BdaBuffer         buf_mesh_assets;
-    uint32_t          mesh_count;
-    uint32_t          material_count;
+    uint32_t          mesh_count, material_count, pak_inst_count, pak_insts_seeded, outdoor_sky, sun_override_active;
     uint32_t*         mesh_vcounts;
+    GpuMeshBounds32*  mesh_bounds;
+    MinstRecord64*    pak_insts;
+    float             sun_override_dir[3];
     uint32_t          rt_enabled;
     uint32_t          rt_blas_count;
     uint32_t          rt_tlas_capacity;
@@ -781,17 +783,11 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
 void    malphas_vk_destroy_pipelines(MalphasVkRenderer* r);
 VkShaderModule malphas_vk_load_spv_module(MalphasVkRenderer* r, const char* dir, const char* file);
 void malphas_vk_fill_image_barrier2(
-    VkImageMemoryBarrier2* out,
-    VkImage                image,
-    VkFlags                aspect_mask,
-    VkFlags64              src_stage,
-    VkFlags64              src_access,
-    VkFlags64              dst_stage,
-    VkFlags64              dst_access,
-    uint32_t               old_layout,
-    uint32_t               new_layout
+    VkImageMemoryBarrier2* out, VkImage image, VkFlags aspect_mask,
+    VkFlags64 src_stage, VkFlags64 src_access, VkFlags64 dst_stage, VkFlags64 dst_access,
+    uint32_t old_layout, uint32_t new_layout
 );
-
 int32_t malphas_vk_device_init_common(MalphasVkRenderer* r, MalphasVkCaps* caps, PFN_vkGetInstanceProcAddr gipa);
 int32_t malphas_vk_renderer_create_finish(MalphasVkRenderer* r, MalphasVkCaps* caps, uint32_t width, uint32_t height, const char* shader_dir, void** out_renderer);
+void    malphas_vk_mesh_seed_pak_instances(MalphasVkRenderer* r, uint32_t fi, uint32_t* io_dirty, uint32_t* io_draw);
 #endif /* MALPHAS_VK_INTERNAL_H */
