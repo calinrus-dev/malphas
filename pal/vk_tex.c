@@ -200,6 +200,7 @@ int32_t malphas_vk_tex_load_from_mpak(
             uint32_t slot = upload_single_mtex(r, &tv);
             if (slot != MALPHAS_BINDLESS_INVALID_SLOT) {
                 out_tex_info[m].albedo_slot = slot;
+                out_tex_info[m].uv_scale    = (tv.header.flags & 1u) ? 2.0f : 1.0f;
                 out_tex_info[m].flags |= 1u;
                 loaded_cnt++;
             }
@@ -211,13 +212,18 @@ int32_t malphas_vk_tex_load_from_mpak(
             uint32_t slot = upload_single_mtex(r, &tv);
             if (slot != MALPHAS_BINDLESS_INVALID_SLOT) {
                 out_tex_info[m].nrm_arm_slot = slot;
+                if ((out_tex_info[m].flags & 1u) == 0u) {
+                    out_tex_info[m].uv_scale = (tv.header.flags & 1u) ? 2.0f : 1.0f;
+                }
                 out_tex_info[m].flags |= 2u;
                 loaded_cnt++;
             }
         }
     }
-    for (uint32_t m = n; m < MALPHAS_MAX_GPU_MATERIALS; ++m) {
-        out_tex_info[m] = out_tex_info[m % (n > 0u ? n : 1u)];
+    if (n >= 6u) {
+        for (uint32_t m = n; m < MALPHAS_MAX_GPU_MATERIALS; ++m) {
+            out_tex_info[m] = out_tex_info[m % n];
+        }
     }
     if (loaded_cnt > 0u) {
         fprintf(stderr, "BINDLESS PBR | uploaded %u mipmapped .mtex textures across %u materials\n", loaded_cnt, n);

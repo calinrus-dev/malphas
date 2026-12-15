@@ -331,7 +331,7 @@ int32_t malphas_vk_renderer_draw_frame(
     pc.frame_index             = (uint32_t)frame->frame_index;
     pc.ui_primitive_count      = frame->ui_primitive_count;
     pc.light_guide_bucket_mask = (GUIDE_BUFFER_CAP / 4u) - 1u;
-    pc.ray_tier                = caps->hw_ray_query;
+    pc.ray_tier                = r->rt_enabled;
     pc.sirius_guiding_enabled  = frame->sirius_guiding_enabled;
     pc.cursor_packed_xy        = (cx & 0xFFFFu) | ((cy & 0xFFFFu) << 16u);
     pc.sun_dir[0]              = 0.55f;
@@ -438,6 +438,11 @@ int32_t malphas_vk_renderer_draw_frame(
         p_swarm = malphas_rg_add_pass(rg, "GpuSwarmStep", MALPHAS_RG_PASS_COMPUTE, 1u);
         malphas_rg_pass_use(rg, p_swarm, r_scene, MALPHAS_RG_USAGE_COMPUTE_RW);
     }
+    uint32_t p_tlas = UINT32_MAX;
+    if (r->rt_enabled && r->rt_tlas) {
+        p_tlas = malphas_rg_add_pass(rg, "TlasBuild", MALPHAS_RG_PASS_COMPUTE, 1u);
+        malphas_rg_pass_use(rg, p_tlas, r_scene, MALPHAS_RG_USAGE_COMPUTE_READ);
+    }
 
     const uint32_t p_cull1   = malphas_rg_add_pass(rg, "HiZCullP1", MALPHAS_RG_PASS_COMPUTE, 1u);
     malphas_rg_pass_use(rg, p_cull1, r_scene, MALPHAS_RG_USAGE_COMPUTE_READ);
@@ -514,6 +519,12 @@ int32_t malphas_vk_renderer_draw_frame(
         malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_swarm].ts_begin, 0u);
         malphas_vk_swarm_record_pass(r, cb, frame->dt_seconds > 0.0f ? frame->dt_seconds : 0.016f, (float)frame->frame_index * 0.016f);
         malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_swarm].ts_end, 1u);
+    }
+    if (p_tlas != UINT32_MAX) {
+        malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_tlas);
+        malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_tlas].ts_begin, 0u);
+        malphas_vk_rt_record_tlas_build(r, cb, frame->active_entity_count > 0u ? frame->active_entity_count : 4u);
+        malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_tlas].ts_end, 1u);
     }
 
     /* Pass 1: 2-Phase Hi-Z Indirect Cull — Phase 1 (Frustum + Previous-Frame Hi-Z) */
@@ -756,14 +767,11 @@ void malphas_vk_renderer_destroy(void* renderer) {
         malphas_vram_get_stats(&r->vram, &vst);
         fprintf(stderr,
                 "GPU_TELEMETRY | vram_used=%.2fMiB vram_res=%.2fMiB blocks=%u allocs=%u frag=%.3f | "
-                "rg_passes=%u rg_gpu=%.1fus | swarm=%u pbr_tex=%u | hiz_p1=%u hiz_p2=%u frust_cull=%u hiz_occ=%u",
-                (double)vst.used_bytes / (1024.0 * 1024.0),
-                (double)vst.reserved_bytes / (1024.0 * 1024.0),
+                "rg_passes=%u rg_gpu=%.1fus | swarm=%u pbr_tex=%u rt=%u(blas=%u) | hiz_p1=%u hiz_p2=%u frust_cull=%u hiz_occ=%u",
+                (double)vst.used_bytes / (1024.0 * 1024.0), (double)vst.reserved_bytes / (1024.0 * 1024.0),
                 vst.active_blocks, vst.active_allocations, vst.fragmentation_ratio,
-                r->rg_timings.pass_count, r->rg_timings.total_gpu_us,
-                r->swarm_count, r->pbr_tex_count,
-                r->rg_timings.draw_p1_count, r->rg_timings.draw_p2_count,
-                r->rg_timings.frustum_culled, r->rg_timings.hiz_occluded);
+                r->rg_timings.pass_count, r->rg_timings.total_gpu_us, r->swarm_count, r->pbr_tex_count, r->rt_enabled, r->rt_blas_count,
+                r->rg_timings.draw_p1_count, r->rg_timings.draw_p2_count, r->rg_timings.frustum_culled, r->rg_timings.hiz_occluded);
         for (uint32_t p = 0u; p < r->rg_timings.pass_count && p < r->rg_plan.pass_count; ++p) {
             fprintf(stderr, " %s=%.1fus", r->rg_plan.passes[p].name, r->rg_timings.pass_us[p]);
         }

@@ -513,6 +513,44 @@ static int32_t device_init_common(
     f13.fields[9]  = VK_TRUE; /* synchronization2 */
     f13.fields[12] = VK_TRUE; /* dynamicRendering */
 
+    /* Probe hardware VK_KHR_acceleration_structure + VK_KHR_ray_query (Tier 1) */
+    uint32_t want_rt = (caps && caps->hw_ray_query != 0u && getenv("MALPHAS_DISABLE_RT") == NULL) ? 1u : 0u;
+    if (want_rt) {
+        PFN_vkEnumerateDeviceExtensionProperties enum_dexts =
+            (PFN_vkEnumerateDeviceExtensionProperties)gipa(r->instance, "vkEnumerateDeviceExtensionProperties");
+        uint32_t cnt = 0u, h_as = 0u, h_rq = 0u, h_dh = 0u;
+        if (enum_dexts && enum_dexts(r->phys, NULL, &cnt, NULL) == VK_SUCCESS && cnt > 0u) {
+            VkExtensionProperties* exts = (VkExtensionProperties*)malloc((size_t)cnt * sizeof(VkExtensionProperties));
+            if (exts) {
+                if (enum_dexts(r->phys, NULL, &cnt, exts) == VK_SUCCESS) {
+                    for (uint32_t i = 0u; i < cnt; ++i) {
+                        if (strcmp(exts[i].extensionName, "VK_KHR_acceleration_structure") == 0) h_as = 1u;
+                        else if (strcmp(exts[i].extensionName, "VK_KHR_ray_query") == 0) h_rq = 1u;
+                        else if (strcmp(exts[i].extensionName, "VK_KHR_deferred_host_operations") == 0) h_dh = 1u;
+                    }
+                }
+                free(exts);
+            }
+        }
+        want_rt = (h_as && h_rq && h_dh) ? 1u : 0u;
+    }
+
+    VkPhysicalDeviceRayQueryFeaturesKHR f_rq;
+    memset(&f_rq, 0, sizeof(f_rq));
+    f_rq.sType    = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+    f_rq.rayQuery = VK_TRUE;
+
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR f_as;
+    memset(&f_as, 0, sizeof(f_as));
+    f_as.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+    f_as.pNext = &f_rq;
+    f_as.accelerationStructure = VK_TRUE;
+    f_as.descriptorBindingAccelerationStructureUpdateAfterBind = VK_TRUE;
+    if (want_rt) {
+        f13.pNext = &f_as;
+        r->rt_enabled = 1u;
+    }
+
     VkPhysicalDeviceVulkan12Features f12;
     memset(&f12, 0, sizeof(f12));
     f12.sType      = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
@@ -535,20 +573,26 @@ static int32_t device_init_common(
     f11.pNext      = &f12;
     f11.fields[11] = VK_TRUE; /* shaderDrawParameters (BaseInstance/BaseVertex) */
 
-    const char* dev_exts[1] = { "VK_KHR_swapchain" };
+    const char* dev_exts[4] = {
+        "VK_KHR_swapchain",
+        "VK_KHR_acceleration_structure",
+        "VK_KHR_ray_query",
+        "VK_KHR_deferred_host_operations"
+    };
     VkDeviceCreateInfo dci;
     memset(&dci, 0, sizeof(dci));
     dci.sType                   = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     dci.pNext                   = &f11;
     dci.queueCreateInfoCount    = 1u;
     dci.pQueueCreateInfos       = &dqci;
-    dci.enabledExtensionCount   = 1u;
+    dci.enabledExtensionCount   = r->rt_enabled ? 4u : 1u;
     dci.ppEnabledExtensionNames = dev_exts;
 
     if (create_dev(r->phys, &dci, NULL, &r->device) != VK_SUCCESS || !r->device) return -7;
 
     int32_t rc = load_device_dispatch(r, gdpa, chosen_q);
     if (rc != 0) return rc;
+    if (r->rt_enabled) (void)malphas_vk_rt_load_dispatch(r, gdpa);
 
     MalphasVkMemBackend vram_be = { vk_vram_alloc_cb, vk_vram_free_cb, vk_vram_map_cb, vk_vram_unmap_cb, r };
     if (malphas_vram_init(&r->vram, &vram_be, MALPHAS_VRAM_DEFAULT_DEVICE_BLOCK, MALPHAS_VRAM_DEFAULT_HOST_BLOCK) != 0) {
@@ -680,6 +724,7 @@ int32_t malphas_vk_alloc_renderer_buffers(MalphasVkRenderer* r, MalphasVkCaps* c
 }
 
 void malphas_vk_destroy_renderer_buffers(MalphasVkRenderer* r) {
+    malphas_vk_rt_destroy(r);
     malphas_vk_swarm_destroy(r);
     malphas_vk_mesh_pool_destroy(r);
     malphas_vk_destroy_bda_buffer(r, &r->buf_mesh_assets);

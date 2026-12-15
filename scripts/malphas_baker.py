@@ -11,11 +11,14 @@ from __future__ import annotations
 
 import argparse
 import base64
+import io
 import json
 import math
 import struct
 import sys
-from dataclasses import dataclass
+import tempfile
+import zlib
+from dataclasses import dataclass, field
 from pathlib import Path
 
 # Binary magic constants (little-endian 8-byte tags)
@@ -65,6 +68,8 @@ class BakedMaterial:
     roughness: float
     emissive: tuple[float, float, float]
     metallic: float
+    albedo_mtex: bytes | None = field(default=None, repr=False)
+    nrm_arm_mtex: bytes | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -321,7 +326,7 @@ def _clamp_u8(val: float) -> int:
     return int(val * 255.0 + 0.5)
 
 
-def pack_mtex(width: int, height: int, fmt: int, mip0_rgba: bytes | bytearray) -> bytes:
+def pack_mtex(width: int, height: int, fmt: int, mip0_rgba: bytes | bytearray, flags: int = 0) -> bytes:
     """Packs a full mipmapped RGBA8 texture into the 64B-header MTEX0001 binary layout."""
     assert len(mip0_rgba) == width * height * 4
     is_srgb = (fmt == MTEX_FMT_RGBA8_SRGB)
@@ -369,7 +374,7 @@ def pack_mtex(width: int, height: int, fmt: int, mip0_rgba: bytes | bytearray) -
 
     hdr = struct.pack(
         "<QIIIIIIQ6I",
-        MTEX_MAGIC, ASSET_VERSION, width, height, mip_count, fmt, 0, len(mip_buf),
+        MTEX_MAGIC, ASSET_VERSION, width, height, mip_count, fmt, flags, len(mip_buf),
         0, 0, 0, 0, 0, 0,
     )
     assert len(hdr) == 64
@@ -547,8 +552,8 @@ def synthesize_pbr_mtex_pair(mat_idx: int, mat: BakedMaterial, size: int = 128) 
             nrm_px[p + 3] = _clamp_u8(metal_map[idx])
 
     return (
-        pack_mtex(size, size, MTEX_FMT_RGBA8_SRGB, albedo_px),
-        pack_mtex(size, size, MTEX_FMT_RGBA8_UNORM, nrm_px),
+        pack_mtex(size, size, MTEX_FMT_RGBA8_SRGB, albedo_px, flags=1),
+        pack_mtex(size, size, MTEX_FMT_RGBA8_UNORM, nrm_px, flags=1),
     )
 
 
@@ -650,7 +655,264 @@ def _decode_accessor(gltf: dict, buffers: list[bytes], acc_idx: int) -> list[tup
     return out
 
 
-def load_gltf_or_glb(path: Path, normalize_unit: bool = False) -> tuple[list[BakedMesh], list[BakedMaterial]]:
+def _decode_png_rgba(raw: bytes) -> tuple[int, int, bytearray] | None:
+    """Pure Python stdlib 8-bit PNG decoder (Gray, RGB, Palette, GrayAlpha, RGBA; all 5 filters)."""
+    if len(raw) < 33 or raw[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    pos = 8
+    w = h = bit_depth = color_type = interlace = 0
+    palette: bytes = b""
+    trns: bytes = b""
+    idat = bytearray()
+    while pos + 8 <= len(raw):
+        clen, ctype = struct.unpack_from(">I4s", raw, pos)
+        pos += 8
+        cdata = raw[pos : pos + clen]
+        pos += clen + 4  # skip CRC
+        if ctype == b"IHDR" and clen >= 13:
+            w, h, bit_depth, color_type, _comp, _filt, interlace = struct.unpack_from(">IIBBBBB", cdata, 0)
+        elif ctype == b"PLTE":
+            palette = cdata
+        elif ctype == b"tRNS":
+            trns = cdata
+        elif ctype == b"IDAT":
+            idat.extend(cdata)
+        elif ctype == b"IEND":
+            break
+    if w <= 0 or h <= 0 or bit_depth != 8 or interlace != 0:
+        return None
+    bpp_map = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+    bpp = bpp_map.get(color_type)
+    if bpp is None:
+        return None
+    try:
+        decomp = zlib.decompress(bytes(idat))
+    except zlib.error:
+        return None
+    stride = w * bpp
+    if len(decomp) < h * (stride + 1):
+        return None
+
+    prev = bytearray(stride)
+    recon = bytearray(h * stride)
+    src = 0
+    for y in range(h):
+        ftype = decomp[src]
+        src += 1
+        row = bytearray(decomp[src : src + stride])
+        src += stride
+        if ftype == 1:  # Sub
+            for i in range(bpp, stride):
+                row[i] = (row[i] + row[i - bpp]) & 0xFF
+        elif ftype == 2:  # Up
+            for i in range(stride):
+                row[i] = (row[i] + prev[i]) & 0xFF
+        elif ftype == 3:  # Average
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((a + prev[i]) >> 1)) & 0xFF
+        elif ftype == 4:  # Paeth
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                row[i] = (row[i] + pr) & 0xFF
+        recon[y * stride : (y + 1) * stride] = row
+        prev = row
+
+    if color_type == 6:
+        return w, h, recon
+    out = bytearray(w * h * 4)
+    if color_type == 2:
+        for i in range(w * h):
+            s = i * 3
+            d = i * 4
+            out[d] = recon[s]
+            out[d + 1] = recon[s + 1]
+            out[d + 2] = recon[s + 2]
+            out[d + 3] = 255
+    elif color_type == 0:
+        for i in range(w * h):
+            g = recon[i]
+            d = i * 4
+            out[d] = out[d + 1] = out[d + 2] = g
+            out[d + 3] = 255
+    elif color_type == 4:
+        for i in range(w * h):
+            g = recon[i * 2]
+            d = i * 4
+            out[d] = out[d + 1] = out[d + 2] = g
+            out[d + 3] = recon[i * 2 + 1]
+    elif color_type == 3:
+        plen = len(palette) // 3
+        for i in range(w * h):
+            pi = recon[i]
+            d = i * 4
+            if pi < plen:
+                out[d] = palette[pi * 3]
+                out[d + 1] = palette[pi * 3 + 1]
+                out[d + 2] = palette[pi * 3 + 2]
+                out[d + 3] = trns[pi] if pi < len(trns) else 255
+            else:
+                out[d + 3] = 255
+    return w, h, out
+
+
+def _decode_image_rgba(raw: bytes) -> tuple[int, int, bytearray] | None:
+    """Decodes PNG (stdlib) or JPEG/WebP (optional Pillow fallback) into RGBA8."""
+    res = _decode_png_rgba(raw)
+    if res is not None:
+        return res
+    try:
+        from PIL import Image  # type: ignore
+        with Image.open(io.BytesIO(raw)) as im:
+            im = im.convert("RGBA")
+            return im.width, im.height, bytearray(im.tobytes())
+    except Exception:
+        return None
+
+
+def _nearest_pot(n: int, max_dim: int) -> int:
+    p = 1
+    while p < n and p < max_dim:
+        p <<= 1
+    return min(p, max_dim)
+
+
+def _resize_rgba(w: int, h: int, rgba: bytearray, nw: int, nh: int) -> bytearray:
+    if w == nw and h == nh:
+        return rgba
+    out = bytearray(nw * nh * 4)
+    sx = float(w) / float(nw)
+    sy = float(h) / float(nh)
+    for y in range(nh):
+        fy = (y + 0.5) * sy - 0.5
+        y0 = max(0, min(h - 1, int(math.floor(fy))))
+        y1 = min(h - 1, y0 + 1)
+        ty = max(0.0, min(1.0, fy - y0))
+        r0 = y0 * w * 4
+        r1 = y1 * w * 4
+        dst_r = y * nw * 4
+        for x in range(nw):
+            fx = (x + 0.5) * sx - 0.5
+            x0 = max(0, min(w - 1, int(math.floor(fx))))
+            x1 = min(w - 1, x0 + 1)
+            tx = max(0.0, min(1.0, fx - x0))
+            i00 = r0 + x0 * 4
+            i10 = r0 + x1 * 4
+            i01 = r1 + x0 * 4
+            i11 = r1 + x1 * 4
+            d = dst_r + x * 4
+            w00 = (1.0 - tx) * (1.0 - ty)
+            w10 = tx * (1.0 - ty)
+            w01 = (1.0 - tx) * ty
+            w11 = tx * ty
+            for c in range(4):
+                v = rgba[i00 + c] * w00 + rgba[i10 + c] * w10 + rgba[i01 + c] * w01 + rgba[i11 + c] * w11
+                out[d + c] = int(v + 0.5)
+    return out
+
+
+def _read_gltf_images(gltf: dict, buffers: list[bytes], base_dir: Path) -> list[tuple[int, int, bytearray] | None]:
+    decoded: list[tuple[int, int, bytearray] | None] = []
+    for img in gltf.get("images", []):
+        raw_bytes: bytes | None = None
+        if "bufferView" in img:
+            bv = gltf["bufferViews"][int(img["bufferView"])]
+            buf = buffers[int(bv["buffer"])]
+            off = int(bv.get("byteOffset", 0))
+            ln = int(bv["byteLength"])
+            raw_bytes = buf[off : off + ln]
+        elif "uri" in img:
+            uri = str(img["uri"])
+            if uri.startswith("data:"):
+                _, b64 = uri.split(",", 1)
+                raw_bytes = base64.b64decode(b64)
+            else:
+                p = base_dir / uri
+                if p.is_file():
+                    raw_bytes = p.read_bytes()
+        decoded.append(_decode_image_rgba(raw_bytes) if raw_bytes else None)
+    return decoded
+
+
+def _mat4_ident() -> list[float]:
+    return [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+
+
+def _mat4_mul(a: list[float], b: list[float]) -> list[float]:
+    """Column-major 4x4 matrix multiply (glTF 2.0 convention)."""
+    out = [0.0] * 16
+    for c in range(4):
+        c4 = c * 4
+        b0, b1, b2, b3 = b[c4], b[c4 + 1], b[c4 + 2], b[c4 + 3]
+        for r in range(4):
+            out[c4 + r] = a[r] * b0 + a[4 + r] * b1 + a[8 + r] * b2 + a[12 + r] * b3
+    return out
+
+
+def _mat4_from_node(node: dict) -> list[float]:
+    if "matrix" in node:
+        return [float(v) for v in node["matrix"]]
+    t = node.get("translation", [0.0, 0.0, 0.0])
+    q = node.get("rotation", [0.0, 0.0, 0.0, 1.0])
+    s = node.get("scale", [1.0, 1.0, 1.0])
+    qx, qy, qz, qw = float(q[0]), float(q[1]), float(q[2]), float(q[3])
+    sx, sy, sz = float(s[0]), float(s[1]), float(s[2])
+    xx, yy, zz = qx * qx, qy * qy, qz * qz
+    xy, xz, yz = qx * qy, qx * qz, qy * qz
+    wx, wy, wz = qw * qx, qw * qy, qw * qz
+    return [
+        (1.0 - 2.0 * (yy + zz)) * sx, (2.0 * (xy + wz)) * sx, (2.0 * (xz - wy)) * sx, 0.0,
+        (2.0 * (xy - wz)) * sy, (1.0 - 2.0 * (xx + zz)) * sy, (2.0 * (yz + wx)) * sy, 0.0,
+        (2.0 * (xz + wy)) * sz, (2.0 * (yz - wx)) * sz, (1.0 - 2.0 * (xx + yy)) * sz, 0.0,
+        float(t[0]), float(t[1]), float(t[2]), 1.0,
+    ]
+
+
+def _mat4_pos(m: list[float], p: tuple[float, float, float]) -> tuple[float, float, float]:
+    x, y, z = p
+    return (
+        m[0] * x + m[4] * y + m[8] * z + m[12],
+        m[1] * x + m[5] * y + m[9] * z + m[13],
+        m[2] * x + m[6] * y + m[10] * z + m[14],
+    )
+
+
+def _mat4_dir(m: list[float], d: tuple[float, float, float]) -> tuple[float, float, float]:
+    x, y, z = d
+    return vec_norm(
+        m[0] * x + m[4] * y + m[8] * z,
+        m[1] * x + m[5] * y + m[9] * z,
+        m[2] * x + m[6] * y + m[10] * z,
+    )
+
+
+def _mat4_normal_cofactor(m: list[float], n: tuple[float, float, float]) -> tuple[float, float, float]:
+    c0 = (m[0], m[1], m[2])
+    c1 = (m[4], m[5], m[6])
+    c2 = (m[8], m[9], m[10])
+    r0 = (c1[1] * c2[2] - c1[2] * c2[1], c1[2] * c2[0] - c1[0] * c2[2], c1[0] * c2[1] - c1[1] * c2[0])
+    r1 = (c2[1] * c0[2] - c2[2] * c0[1], c2[2] * c0[0] - c2[0] * c0[2], c2[0] * c0[1] - c2[1] * c0[0])
+    r2 = (c0[1] * c1[2] - c0[2] * c1[1], c0[2] * c1[0] - c0[0] * c1[2], c0[0] * c1[1] - c0[1] * c1[0])
+    return vec_norm(
+        r0[0] * n[0] + r1[0] * n[1] + r2[0] * n[2],
+        r0[1] * n[0] + r1[1] * n[1] + r2[1] * n[2],
+        r0[2] * n[0] + r1[2] * n[1] + r2[2] * n[2],
+    )
+
+
+def _is_identity_mat4(m: list[float]) -> bool:
+    ident = _mat4_ident()
+    return all(abs(m[i] - ident[i]) <= 1e-6 for i in range(16))
+
+
+def load_gltf_or_glb(
+    path: Path, normalize_unit: bool = False, max_tex_size: int = 256
+) -> tuple[list[BakedMesh], list[BakedMaterial]]:
     raw = path.read_bytes()
     glb_bin: bytes | None = None
 
@@ -675,6 +937,19 @@ def load_gltf_or_glb(path: Path, normalize_unit: bool = False) -> tuple[list[Bak
         gltf = json.loads(raw.decode("utf-8"))
 
     buffers = _read_gltf_buffers(gltf, path.parent, glb_bin)
+    images = _read_gltf_images(gltf, buffers, path.parent)
+    textures = gltf.get("textures", [])
+
+    def resolve_tex_image(tex_info: dict | None) -> tuple[int, int, bytearray] | None:
+        if not tex_info or "index" not in tex_info:
+            return None
+        tidx = int(tex_info["index"])
+        if tidx < 0 or tidx >= len(textures):
+            return None
+        sidx = textures[tidx].get("source")
+        if sidx is None or int(sidx) < 0 or int(sidx) >= len(images):
+            return None
+        return images[int(sidx)]
 
     materials: list[BakedMaterial] = []
     for mdesc in gltf.get("materials", []):
@@ -682,23 +957,106 @@ def load_gltf_or_glb(path: Path, normalize_unit: bool = False) -> tuple[list[Bak
         bc = pbr.get("baseColorFactor", [0.8, 0.8, 0.8, 1.0])
         rough = float(pbr.get("roughnessFactor", 0.55))
         metal = float(pbr.get("metallicFactor", 0.0))
-        em = mdesc.get("emissiveFactor", [0.0, 0.0, 0.0])
+        em = [0.0, 0.0, 0.0] if mdesc.get("emissiveTexture") is not None else mdesc.get("emissiveFactor", [0.0, 0.0, 0.0])
         em_ext = mdesc.get("extensions", {}).get("KHR_materials_emissive_strength", {})
         em_str = float(em_ext.get("emissiveStrength", 1.0))
+
+        albedo_mtex: bytes | None = None
+        bc_img = resolve_tex_image(pbr.get("baseColorTexture"))
+        if bc_img is not None:
+            iw, ih, irgba = bc_img
+            tw, th = _nearest_pot(iw, max_tex_size), _nearest_pot(ih, max_tex_size)
+            px = _resize_rgba(iw, ih, irgba, tw, th)
+            fr, fg, fb = float(bc[0]), float(bc[1]), float(bc[2])
+            if abs(fr - 1.0) > 1e-3 or abs(fg - 1.0) > 1e-3 or abs(fb - 1.0) > 1e-3:
+                s2l = _SRGB_TO_LIN
+                for i in range(0, len(px), 4):
+                    px[i] = _lin_to_srgb_u8(s2l[px[i]] * fr)
+                    px[i + 1] = _lin_to_srgb_u8(s2l[px[i + 1]] * fg)
+                    px[i + 2] = _lin_to_srgb_u8(s2l[px[i + 2]] * fb)
+            albedo_mtex = pack_mtex(tw, th, MTEX_FMT_RGBA8_SRGB, px)
+
+        nrm_arm_mtex: bytes | None = None
+        nrm_info = mdesc.get("normalTexture")
+        nrm_img = resolve_tex_image(nrm_info)
+        mr_img = resolve_tex_image(pbr.get("metallicRoughnessTexture"))
+        if nrm_img is not None or mr_img is not None:
+            ref_w = max(nrm_img[0] if nrm_img else 1, mr_img[0] if mr_img else 1)
+            ref_h = max(nrm_img[1] if nrm_img else 1, mr_img[1] if mr_img else 1)
+            tw, th = _nearest_pot(ref_w, max_tex_size), _nearest_pot(ref_h, max_tex_size)
+            nrm_px = _resize_rgba(nrm_img[0], nrm_img[1], nrm_img[2], tw, th) if nrm_img else None
+            mr_px = _resize_rgba(mr_img[0], mr_img[1], mr_img[2], tw, th) if mr_img else None
+            nscale = float(nrm_info.get("scale", 1.0)) if nrm_info else 1.0
+            out_na = bytearray(tw * th * 4)
+            def_r = _clamp_u8(max(0.06, min(0.98, rough)))
+            def_m = _clamp_u8(max(0.0, min(1.0, metal)))
+            for i in range(0, tw * th * 4, 4):
+                if nrm_px is not None:
+                    nx = ((nrm_px[i] / 255.0) * 2.0 - 1.0) * nscale
+                    ny = ((nrm_px[i + 1] / 255.0) * 2.0 - 1.0) * nscale
+                    out_na[i] = _clamp_u8(nx * 0.5 + 0.5)
+                    out_na[i + 1] = _clamp_u8(ny * 0.5 + 0.5)
+                else:
+                    out_na[i] = 128
+                    out_na[i + 1] = 128
+                if mr_px is not None:
+                    # glTF 2.0 spec: metallicRoughnessTexture G = roughness, B = metallic
+                    out_na[i + 2] = _clamp_u8(max(0.06, min(0.98, (mr_px[i + 1] / 255.0) * rough)))
+                    out_na[i + 3] = _clamp_u8(max(0.0, min(1.0, (mr_px[i + 2] / 255.0) * metal)))
+                else:
+                    out_na[i + 2] = def_r
+                    out_na[i + 3] = def_m
+            nrm_arm_mtex = pack_mtex(tw, th, MTEX_FMT_RGBA8_UNORM, out_na)
+
         materials.append(
             BakedMaterial(
                 albedo=(float(bc[0]), float(bc[1]), float(bc[2])),
                 roughness=rough,
                 emissive=(float(em[0]) * em_str, float(em[1]) * em_str, float(em[2]) * em_str),
                 metallic=metal,
+                albedo_mtex=albedo_mtex,
+                nrm_arm_mtex=nrm_arm_mtex,
             )
         )
     if not materials:
         materials.append(BakedMaterial((0.72, 0.74, 0.78), 0.45, (0.0, 0.0, 0.0), 0.05))
 
+    # Build (mesh_index, world_mat4, label) list from glTF 2.0 scene node hierarchy
+    node_instances: list[tuple[int, list[float], str]] = []
+    gltf_nodes = gltf.get("nodes", [])
+    gltf_scenes = gltf.get("scenes", [])
+    if gltf_nodes:
+        roots: list[int] = []
+        if gltf_scenes:
+            sc_idx = int(gltf.get("scene", 0))
+            roots = [int(r) for r in gltf_scenes[sc_idx].get("nodes", [])]
+        if not roots:
+            child_set = {int(c) for n in gltf_nodes for c in n.get("children", [])}
+            roots = [i for i in range(len(gltf_nodes)) if i not in child_set]
+
+        def visit(nidx: int, parent_m: list[float]) -> None:
+            node = gltf_nodes[nidx]
+            world_m = _mat4_mul(parent_m, _mat4_from_node(node))
+            if "mesh" in node:
+                node_instances.append((int(node["mesh"]), world_m, str(node.get("name", f"node_{nidx}"))))
+            for ch in node.get("children", []):
+                visit(int(ch), world_m)
+
+        for ridx in roots:
+            visit(ridx, _mat4_ident())
+
+    if not node_instances:
+        for mi, mdesc in enumerate(gltf.get("meshes", [])):
+            node_instances.append((mi, _mat4_ident(), str(mdesc.get("name", f"mesh_{mi}"))))
+
+    gltf_meshes = gltf.get("meshes", [])
     meshes: list[BakedMesh] = []
-    for mi, mdesc in enumerate(gltf.get("meshes", [])):
-        mname = str(mdesc.get("name", f"mesh_{mi}"))
+    for mi, world_m, label in node_instances:
+        if len(meshes) >= MAX_MESH_ASSETS or mi < 0 or mi >= len(gltf_meshes):
+            continue
+        mdesc = gltf_meshes[mi]
+        mname = str(mdesc.get("name", label))
+        apply_xf = not _is_identity_mat4(world_m)
         for pi, prim in enumerate(mdesc.get("primitives", [])):
             if len(meshes) >= MAX_MESH_ASSETS:
                 break
@@ -710,13 +1068,8 @@ def load_gltf_or_glb(path: Path, normalize_unit: bool = False) -> tuple[list[Bak
                 continue
             pos_raw = _decode_accessor(gltf, buffers, int(attrs["POSITION"]))
             positions = [(p[0], p[1], p[2]) for p in pos_raw]
-
-            if normalize_unit and positions:
-                mn = [min(p[k] for p in positions) for k in range(3)]
-                mx = [max(p[k] for p in positions) for k in range(3)]
-                ext = max(mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2], 1e-5)
-                cx, cy, cz = (mn[0] + mx[0]) * 0.5, (mn[1] + mx[1]) * 0.5, (mn[2] + mx[2]) * 0.5
-                positions = [((p[0] - cx) / ext, (p[1] - cy) / ext, (p[2] - cz) / ext) for p in positions]
+            if apply_xf:
+                positions = [_mat4_pos(world_m, p) for p in positions]
 
             if "indices" in prim:
                 idx_raw = _decode_accessor(gltf, buffers, int(prim["indices"]))
@@ -726,7 +1079,10 @@ def load_gltf_or_glb(path: Path, normalize_unit: bool = False) -> tuple[list[Bak
 
             if "NORMAL" in attrs:
                 nrm_raw = _decode_accessor(gltf, buffers, int(attrs["NORMAL"]))
-                normals = [vec_norm(n[0], n[1], n[2]) for n in nrm_raw]
+                normals = [
+                    _mat4_normal_cofactor(world_m, (n[0], n[1], n[2])) if apply_xf else vec_norm(n[0], n[1], n[2])
+                    for n in nrm_raw
+                ]
             else:
                 normals = compute_smooth_normals(positions, indices)
 
@@ -738,13 +1094,26 @@ def load_gltf_or_glb(path: Path, normalize_unit: bool = False) -> tuple[list[Bak
 
             if "TANGENT" in attrs:
                 tan_raw = _decode_accessor(gltf, buffers, int(attrs["TANGENT"]))
-                tangents = [vec_norm(t[0], t[1], t[2]) for t in tan_raw]
+                tangents = [
+                    _mat4_dir(world_m, (t[0], t[1], t[2])) if apply_xf else vec_norm(t[0], t[1], t[2])
+                    for t in tan_raw
+                ]
             else:
                 tangents = compute_tangents(positions, normals, uvs, indices)
 
             mat_idx = int(prim.get("material", 0)) + 1
             sub_name = mname if pi == 0 else f"{mname}_{pi}"
             meshes.append(BakedMesh(sub_name, positions, normals, uvs, tangents, indices, mat_idx))
+
+    if normalize_unit and meshes:
+        all_pos = [p for m in meshes for p in m.positions]
+        if all_pos:
+            mn = [min(p[k] for p in all_pos) for k in range(3)]
+            mx = [max(p[k] for p in all_pos) for k in range(3)]
+            ext = max(mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2], 1e-5)
+            cx, cy, cz = (mn[0] + mx[0]) * 0.5, (mn[1] + mx[1]) * 0.5, (mn[2] + mx[2]) * 0.5
+            for m in meshes:
+                m.positions = [((p[0] - cx) / ext, (p[1] - cy) / ext, (p[2] - cz) / ext) for p in m.positions]
 
     return meshes, materials
 
@@ -1063,8 +1432,10 @@ def write_showcase_glb(out_glb: Path) -> None:
     out_glb.write_bytes(glb)
 
 
-def bake_gltf_to_mpak(in_path: Path, out_mpak: Path, normalize_unit: bool = False) -> dict:
-    meshes, materials = load_gltf_or_glb(in_path, normalize_unit=normalize_unit)
+def bake_gltf_to_mpak(
+    in_path: Path, out_mpak: Path, normalize_unit: bool = False, max_tex_size: int = 256
+) -> dict:
+    meshes, materials = load_gltf_or_glb(in_path, normalize_unit=normalize_unit, max_tex_size=max_tex_size)
     if not meshes:
         raise ValueError(f"No triangle meshes found in {in_path}")
 
@@ -1080,8 +1451,16 @@ def bake_gltf_to_mpak(in_path: Path, out_mpak: Path, normalize_unit: bool = Fals
         total_tris += len(mesh.indices) // 3
 
     tex_count = 0
+    embedded_tex = 0
     for midx, mat in enumerate(materials[:MAX_GPU_MATERIALS]):
-        alb_mtex, nrm_mtex = synthesize_pbr_mtex_pair(midx, mat, size=128)
+        if mat.albedo_mtex is not None and mat.nrm_arm_mtex is not None:
+            alb_mtex, nrm_mtex = mat.albedo_mtex, mat.nrm_arm_mtex
+            embedded_tex += 2
+        else:
+            synth_alb, synth_nrm = synthesize_pbr_mtex_pair(midx, mat, size=128)
+            alb_mtex = mat.albedo_mtex if mat.albedo_mtex is not None else synth_alb
+            nrm_mtex = mat.nrm_arm_mtex if mat.nrm_arm_mtex is not None else synth_nrm
+            embedded_tex += int(mat.albedo_mtex is not None) + int(mat.nrm_arm_mtex is not None)
         entries.append((f"tex/{midx}_albedo.mtex", MPAK_KIND_MTEX, alb_mtex))
         entries.append((f"tex/{midx}_nrm_arm.mtex", MPAK_KIND_MTEX, nrm_mtex))
         tex_count += 2
@@ -1091,10 +1470,116 @@ def bake_gltf_to_mpak(in_path: Path, out_mpak: Path, normalize_unit: bool = Fals
         "meshes": len(meshes),
         "materials": len(materials),
         "textures": tex_count,
+        "embedded_textures": embedded_tex,
         "vertices": total_verts,
         "triangles": total_tris,
         "bytes": total_bytes,
     }
+
+
+def _encode_png_rgba(w: int, h: int, rgba: bytes) -> bytes:
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    rows = b"".join(b"\x00" + rgba[y * w * 4 : (y + 1) * w * 4] for y in range(h))
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(rows, 6))
+        + chunk(b"IEND", b"")
+    )
+
+
+def run_baker_self_test() -> int:
+    """Roundtrips a multi-node hierarchical glTF 2.0 .glb with real embedded PNG PBR textures."""
+    with tempfile.TemporaryDirectory(prefix="malphas_baker_selftest_") as td:
+        tmp = Path(td)
+        glb_path = tmp / "hier_tex.glb"
+        pak_path = tmp / "hier_tex.mpak"
+
+        # 4x4 distinct embedded PNGs: albedo (warm crimson), normal (flat +Z), metallicRoughness (G=102, B=204)
+        alb_png = _encode_png_rgba(4, 4, bytes([210, 64, 48, 255] * 16))
+        nrm_png = _encode_png_rgba(4, 4, bytes([128, 128, 255, 255] * 16))
+        mr_png = _encode_png_rgba(4, 4, bytes([0, 102, 204, 255] * 16))
+
+        pos_b = struct.pack("<9f", 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+        uv_b = struct.pack("<6f", 0.0, 0.0, 1.0, 0.0, 0.0, 1.0)
+        idx_b = struct.pack("<3I", 0, 1, 2)
+
+        bin_blob = bytearray()
+        bvs: list[dict] = []
+
+        def add_bv(data: bytes) -> int:
+            off = align_up(len(bin_blob), 4)
+            bin_blob.extend(b"\x00" * (off - len(bin_blob)))
+            bin_blob.extend(data)
+            bvs.append({"buffer": 0, "byteOffset": off, "byteLength": len(data)})
+            return len(bvs) - 1
+
+        bv_p, bv_u, bv_i = add_bv(pos_b), add_bv(uv_b), add_bv(idx_b)
+        bv_alb, bv_nrm, bv_mr = add_bv(alb_png), add_bv(nrm_png), add_bv(mr_png)
+
+        # Parent rotates +90 deg around Y (x -> -z) and translates (+2, 0, 0); child scales X by 2
+        s45 = math.sin(math.pi * 0.25)
+        c45 = math.cos(math.pi * 0.25)
+        doc = {
+            "asset": {"version": "2.0"},
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [
+                {"name": "parent", "translation": [2.0, 0.0, 0.0], "rotation": [0.0, s45, 0.0, c45], "children": [1]},
+                {"name": "child", "scale": [2.0, 1.0, 1.0], "mesh": 0},
+            ],
+            "meshes": [{
+                "name": "tri",
+                "primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1}, "indices": 2, "material": 0, "mode": 4}],
+            }],
+            "materials": [{
+                "pbrMetallicRoughness": {
+                    "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+                    "baseColorTexture": {"index": 0},
+                    "metallicFactor": 1.0,
+                    "roughnessFactor": 1.0,
+                    "metallicRoughnessTexture": {"index": 2},
+                },
+                "normalTexture": {"index": 1},
+            }],
+            "textures": [{"source": 0}, {"source": 1}, {"source": 2}],
+            "images": [
+                {"bufferView": bv_alb, "mimeType": "image/png"},
+                {"bufferView": bv_nrm, "mimeType": "image/png"},
+                {"bufferView": bv_mr, "mimeType": "image/png"},
+            ],
+            "accessors": [
+                {"bufferView": bv_p, "componentType": 5126, "count": 3, "type": "VEC3"},
+                {"bufferView": bv_u, "componentType": 5126, "count": 3, "type": "VEC2"},
+                {"bufferView": bv_i, "componentType": 5125, "count": 3, "type": "SCALAR"},
+            ],
+            "bufferViews": bvs,
+            "buffers": [{"byteLength": len(bin_blob)}],
+        }
+        jbytes = json.dumps(doc, separators=(",", ":")).encode("utf-8")
+        jbytes += b" " * (align_up(len(jbytes), 4) - len(jbytes))
+        bin_blob.extend(b"\x00" * (align_up(len(bin_blob), 4) - len(bin_blob)))
+        tot = 12 + 8 + len(jbytes) + 8 + len(bin_blob)
+        glb_path.write_bytes(
+            struct.pack("<3I", GLB_MAGIC, GLB_VERSION, tot)
+            + struct.pack("<2I", len(jbytes), GLB_CHUNK_JSON) + jbytes
+            + struct.pack("<2I", len(bin_blob), GLB_CHUNK_BIN) + bytes(bin_blob)
+        )
+
+        meshes, mats = load_gltf_or_glb(glb_path, normalize_unit=False)
+        assert len(meshes) == 1 and len(mats) == 1
+        # Vertex 1 was (1, 0, 0) -> child scale (2, 0, 0) -> parent rot +90Y (0, 0, -2) -> translate (2, 0, -2)
+        p1 = meshes[0].positions[1]
+        assert abs(p1[0] - 2.0) < 1e-4 and abs(p1[1]) < 1e-4 and abs(p1[2] + 2.0) < 1e-4, f"bad node xf: {p1}"
+        assert mats[0].albedo_mtex is not None and mats[0].nrm_arm_mtex is not None
+        assert mats[0].albedo_mtex[64:68] == bytes([210, 64, 48, 255]), "albedo PNG mismatch"
+        assert mats[0].nrm_arm_mtex[64:68] == bytes([128, 128, 102, 204]), "nrm_arm PNG mismatch"
+
+        st = bake_gltf_to_mpak(glb_path, pak_path)
+        assert st["embedded_textures"] == 2 and inspect_mpak(pak_path) == 0
+        print("PASS BAKER SELF-TEST | glTF 2.0 node T*R*S hierarchy + embedded PNG albedo/normal/MR -> MTEX0001 verified")
+    return 0
 
 
 def inspect_mpak(path: Path) -> int:
@@ -1125,8 +1610,13 @@ def main() -> int:
     parser.add_argument("--generate-showcase", action="store_true", help="Generate and bake the Sirius Gallery PBR .glb showcase")
     parser.add_argument("--emit-glb", type=Path, default=Path("build/assets/sirius_gallery.glb"), help="Path for generated showcase .glb")
     parser.add_argument("--normalize-unit", action="store_true", help="Normalize imported meshes into [-0.5, 0.5]^3 unit bounds")
+    parser.add_argument("--max-tex-size", type=int, default=256, help="Max power-of-two dimension for decoded glTF PBR textures")
     parser.add_argument("--inspect", type=Path, help="Verify and inspect an existing .mpak archive")
+    parser.add_argument("--self-test", action="store_true", help="Run glTF 2.0 node hierarchy + embedded PNG texture roundtrip test")
     args = parser.parse_args()
+
+    if args.self_test:
+        return run_baker_self_test()
 
     if args.inspect:
         return inspect_mpak(args.inspect)
@@ -1134,7 +1624,7 @@ def main() -> int:
     if args.generate_showcase:
         out_mpak = args.out_path or Path("build/assets/showcase.mpak")
         write_showcase_glb(args.emit_glb)
-        stats = bake_gltf_to_mpak(args.emit_glb, out_mpak, normalize_unit=False)
+        stats = bake_gltf_to_mpak(args.emit_glb, out_mpak, normalize_unit=False, max_tex_size=args.max_tex_size)
         print(
             f"PASS BAKER | glb={args.emit_glb} -> mpak={out_mpak} "
             f"meshes={stats['meshes']} mats={stats['materials']} tex={stats['textures']} "
@@ -1143,12 +1633,12 @@ def main() -> int:
         return 0
 
     if not args.in_path or not args.out_path:
-        parser.error("Provide --in <file.glb|.gltf> --out <out.mpak>, --generate-showcase, or --inspect <file.mpak>")
+        parser.error("Provide --in <file.glb|.gltf> --out <out.mpak>, --generate-showcase, --inspect, or --self-test")
 
-    stats = bake_gltf_to_mpak(args.in_path, args.out_path, normalize_unit=args.normalize_unit)
+    stats = bake_gltf_to_mpak(args.in_path, args.out_path, normalize_unit=args.normalize_unit, max_tex_size=args.max_tex_size)
     print(
         f"PASS BAKER | in={args.in_path} -> mpak={args.out_path} "
-        f"meshes={stats['meshes']} mats={stats['materials']} tex={stats['textures']} "
+        f"meshes={stats['meshes']} mats={stats['materials']} tex={stats['textures']} (embedded={stats['embedded_textures']}) "
         f"verts={stats['vertices']} tris={stats['triangles']} size={stats['bytes']}B"
     )
     return 0

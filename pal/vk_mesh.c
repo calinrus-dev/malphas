@@ -376,7 +376,9 @@ static int32_t upload_mesh_pool(
     }
 
     const VkFlags ssbo       = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-    const VkFlags idx_usage  = ssbo | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+    const VkFlags rt_in      = r->rt_enabled ? VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR : 0u;
+    const VkFlags v_usage    = ssbo | rt_in;
+    const VkFlags idx_usage  = ssbo | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | rt_in;
     const VkFlags dev_local  = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     const VkFlags host_vis   = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     const VkFlags host_rebar = dev_local | host_vis;
@@ -394,7 +396,7 @@ static int32_t upload_mesh_pool(
     const VkDeviceSize b_bytes = (VkDeviceSize)MAX_MESH_ASSETS * sizeof(GpuMeshBounds32);
     const VkDeviceSize m_bytes = (VkDeviceSize)MALPHAS_MAX_GPU_MATERIALS * (sizeof(GpuMaterial32) + sizeof(GpuMaterialTexInfo16));
 
-    if (malphas_vk_create_bda_buffer_ex(r, v_bytes, ssbo, host_rebar, host_vis, 1u, &n_verts) != 0 ||
+    if (malphas_vk_create_bda_buffer_ex(r, v_bytes, v_usage, host_rebar, host_vis, 1u, &n_verts) != 0 ||
         malphas_vk_create_bda_buffer_ex(r, a_bytes, ssbo, host_rebar, host_vis, 1u, &n_attrs) != 0 ||
         malphas_vk_create_bda_buffer_ex(r, i_bytes, idx_usage, host_rebar, host_vis, 1u, &n_indices) != 0 ||
         malphas_vk_create_bda_buffer_ex(r, b_bytes, ssbo, host_rebar, host_vis, 1u, &n_bounds) != 0 ||
@@ -461,7 +463,9 @@ static int32_t upload_mesh_pool(
         assets[i].meshlet_bounds_bda = r->buf_mesh_bounds.bda + (VkDeviceAddress)src * (VkDeviceAddress)sizeof(GpuMeshBounds32);
         assets[i].index_count        = meshes[src].icount;
         assets[i].meshlet_count      = meshes[src].meshlet_count;
+        r->mesh_vcounts[i]           = meshes[src].vcount;
     }
+    if (r->rt_enabled) (void)malphas_vk_rt_rebuild_blas(r);
     return 0;
 }
 
@@ -545,6 +549,16 @@ static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
         total_verts += mv.header.vertex_count;
         total_tris  += mv.header.index_count / 3u;
         count++;
+    }
+
+    /* Keep studio stage geometry in remaining slots when loading a single/few-mesh external .glb */
+    if (count > 0u && count < 6u) {
+        if (count <= 1u && build_proc_sphere(&loaded[1], 24u, 14u) == 0) count = 2u;
+        if (count <= 2u && build_proc_torus(&loaded[2], 24u, 12u) == 0) count = 3u;
+        while (count < 6u) {
+            if (build_proc_cube(&loaded[count]) != 0) break;
+            count++;
+        }
     }
 
     int32_t rc = (count > 0u) ? upload_mesh_pool(r, loaded, count, mats, mat_count, &mpak) : -4;

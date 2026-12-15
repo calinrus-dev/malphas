@@ -141,6 +141,7 @@ def compile_and_run_c_gates() -> bool:
                 str(ROOT / "pal" / "vk_device.c"),
                 str(ROOT / "pal" / "vk_mesh.c"),
                 str(ROOT / "pal" / "vk_tex.c"),
+                str(ROOT / "pal" / "vk_rt.c"),
                 str(ROOT / "pal" / "vk_swarm.c"),
                 str(ROOT / "pal" / "vk_pipelines.c"),
                 str(ROOT / "pal" / "vk_renderer.c"),
@@ -187,6 +188,7 @@ def compile_and_run_c_gates() -> bool:
             f'"{ROOT / "pal" / "vk_device.c"}" '
             f'"{ROOT / "pal" / "vk_mesh.c"}" '
             f'"{ROOT / "pal" / "vk_tex.c"}" '
+            f'"{ROOT / "pal" / "vk_rt.c"}" '
             f'"{ROOT / "pal" / "vk_swarm.c"}" '
             f'"{ROOT / "pal" / "vk_pipelines.c"}" '
             f'"{ROOT / "pal" / "vk_renderer.c"}" user32.lib '
@@ -234,6 +236,7 @@ def compile_and_run_c_gates() -> bool:
                 str(ROOT / "pal" / "vk_device.c"),
                 str(ROOT / "pal" / "vk_mesh.c"),
                 str(ROOT / "pal" / "vk_tex.c"),
+                str(ROOT / "pal" / "vk_rt.c"),
                 str(ROOT / "pal" / "vk_swarm.c"),
                 str(ROOT / "pal" / "vk_pipelines.c"),
                 str(ROOT / "pal" / "vk_renderer.c"),

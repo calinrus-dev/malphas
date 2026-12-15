@@ -31,7 +31,7 @@ jobs:
           activate-environment: true
       - name: Run Authoritative Full Test Suite (pixi run test)
         run: pixi run test
-      - name: Build & Validate All 14 SPIR-V Shaders, Freestanding Cores, Cross-Targets & Relocatable Bundle (pixi run dist)
+      - name: Build & Validate All 17 SPIR-V Shaders, Freestanding Cores, Cross-Targets & Relocatable Bundle (pixi run dist)
         run: pixi run dist
       - name: Verify Zero Editor Symbols in Host & Win64 Player Binaries
         run: |

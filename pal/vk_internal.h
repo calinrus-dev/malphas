@@ -9,6 +9,7 @@
 #include "vk_bootstrap.h"
 #include "vk_graph.h"
 #include "vk_mesh.h"
+#include "vk_rt.h"
 #include "vk_swarm.h"
 #include "vk_tex.h"
 #include "vk_types.h"
@@ -589,6 +590,21 @@ typedef struct MalphasVkRenderer {
     BdaBuffer         buf_mesh_assets;
     uint32_t          mesh_count;
     uint32_t          material_count;
+    uint32_t          mesh_vcounts[MAX_MESH_ASSETS];
+    uint32_t          rt_enabled;
+    uint32_t          rt_blas_count;
+    uint32_t          rt_tlas_capacity;
+    uint32_t          rt_tlas_valid;
+    VkPipelineLayout  rt_tlas_inst_layout;
+    VkPipeline        rt_tlas_inst_pipe;
+    VkAccelerationStructureKHR rt_blas[MALPHAS_RT_MAX_BLAS];
+    uint64_t          rt_blas_bda[MALPHAS_RT_MAX_BLAS];
+    BdaBuffer         buf_rt_blas[MALPHAS_RT_MAX_BLAS];
+    BdaBuffer         buf_rt_blas_table;
+    VkAccelerationStructureKHR rt_tlas;
+    BdaBuffer         buf_rt_tlas;
+    BdaBuffer         buf_rt_tlas_scratch;
+    BdaBuffer         buf_rt_tlas_instances;
     uint32_t          instance_capacity;
     uint32_t          swarm_count;
     uint32_t          swarm_base_slot;
@@ -690,6 +706,11 @@ typedef struct MalphasVkRenderer {
     PFN_vkCmdResetQueryPool                      cmd_reset_query_pool;
     PFN_vkCmdWriteTimestamp                      cmd_write_timestamp;
     PFN_vkGetQueryPoolResults                    get_query_pool_results;
+    PFN_vkCreateAccelerationStructureKHR         create_as;
+    PFN_vkDestroyAccelerationStructureKHR        destroy_as;
+    PFN_vkGetAccelerationStructureBuildSizesKHR  get_as_sizes;
+    PFN_vkGetAccelerationStructureDeviceAddressKHR get_as_bda;
+    PFN_vkCmdBuildAccelerationStructuresKHR      cmd_build_as;
 } MalphasVkRenderer;
 
 /* Internal cross-TU helpers (implemented in vk_bootstrap.c / vk_device.c) */

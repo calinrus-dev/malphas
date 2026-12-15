@@ -145,7 +145,7 @@ int32_t malphas_vk_create_descriptors(MalphasVkRenderer* r) {
                                VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
                                VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT;
 
-    VkDescriptorSetLayoutBinding binds[5];
+    VkDescriptorSetLayoutBinding binds[6];
     memset(binds, 0, sizeof(binds));
     binds[0].binding         = 0u;
     binds[0].descriptorType  = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
@@ -167,10 +167,15 @@ int32_t malphas_vk_create_descriptors(MalphasVkRenderer* r) {
     binds[4].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     binds[4].descriptorCount = MALPHAS_BINDLESS_MAX_STORAGE_IMAGES;
     binds[4].stageFlags      = all_stages;
+    binds[5].binding         = 5u;
+    binds[5].descriptorType  = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+    binds[5].descriptorCount = 1u;
+    binds[5].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 
-    const VkFlags bind_flags[5] = { 0u, 0u, uab_flags, VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT, uab_flags };
+    const uint32_t bind_cnt = r->rt_enabled ? 6u : 5u;
+    const VkFlags bind_flags[6] = { 0u, 0u, uab_flags, VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT, uab_flags, uab_flags };
     VkDescriptorSetLayoutBindingFlagsCreateInfo bfci = {
-        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO, NULL, 5u, bind_flags
+        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO, NULL, bind_cnt, bind_flags
     };
 
     VkDescriptorSetLayoutCreateInfo dslci;
@@ -178,21 +183,22 @@ int32_t malphas_vk_create_descriptors(MalphasVkRenderer* r) {
     dslci.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
     dslci.pNext        = &bfci;
     dslci.flags        = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
-    dslci.bindingCount = 5u;
+    dslci.bindingCount = bind_cnt;
     dslci.pBindings    = binds;
 
-    VkDescriptorPoolSize dps[4] = {
+    VkDescriptorPoolSize dps[5] = {
         { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1u + MALPHAS_BINDLESS_MAX_TEXTURES },
         { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1u },
         { VK_DESCRIPTOR_TYPE_SAMPLER, MALPHAS_BINDLESS_MAX_SAMPLERS },
         { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, MALPHAS_BINDLESS_MAX_STORAGE_IMAGES },
+        { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1u },
     };
     VkDescriptorPoolCreateInfo dpci;
     memset(&dpci, 0, sizeof(dpci));
     dpci.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     dpci.flags         = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
     dpci.maxSets       = 1u;
-    dpci.poolSizeCount = 4u;
+    dpci.poolSizeCount = r->rt_enabled ? 5u : 4u;
     dpci.pPoolSizes    = dps;
 
     if (r->create_desc_layout(r->device, &dslci, NULL, &r->desc_layout) != VK_SUCCESS ||
@@ -465,10 +471,17 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
     VkShaderModule vis_vs   = malphas_vk_load_spv_module(r, shader_dir, "visibility.vert.spv");
     VkShaderModule vis_fs   = malphas_vk_load_spv_module(r, shader_dir, "visibility.frag.spv");
     VkShaderModule res_vs   = malphas_vk_load_spv_module(r, shader_dir, "visibility_resolve.vert.spv");
-    VkShaderModule res_fs   = malphas_vk_load_spv_module(r, shader_dir, "visibility_resolve.frag.spv");
+    VkShaderModule res_fs   = r->rt_enabled ? malphas_vk_load_spv_module(r, shader_dir, "visibility_resolve_rt.frag.spv") : 0;
     VkShaderModule ui_vs    = malphas_vk_load_spv_module(r, shader_dir, "ui_sdf.vert.spv");
     VkShaderModule ui_fs    = malphas_vk_load_spv_module(r, shader_dir, "ui_sdf.frag.spv");
-    VkShaderModule sir_cs   = malphas_vk_load_spv_module(r, shader_dir, "sirius_guide.comp.spv");
+    VkShaderModule sir_cs   = r->rt_enabled ? malphas_vk_load_spv_module(r, shader_dir, "sirius_guide_rt.comp.spv") : 0;
+    if (!res_fs || !sir_cs) {
+        if (res_fs) { r->destroy_shader_module(r->device, res_fs, NULL); res_fs = 0; }
+        if (sir_cs) { r->destroy_shader_module(r->device, sir_cs, NULL); sir_cs = 0; }
+        r->rt_enabled = 0u;
+        res_fs = malphas_vk_load_spv_module(r, shader_dir, "visibility_resolve.frag.spv");
+        sir_cs = malphas_vk_load_spv_module(r, shader_dir, "sirius_guide.comp.spv");
+    }
     VkShaderModule inv_cs   = malphas_vk_load_spv_module(r, shader_dir, "sirius_invalidate.comp.spv");
     VkShaderModule scat_cs  = malphas_vk_load_spv_module(r, shader_dir, "scene_scatter.comp.spv");
     VkShaderModule hiz_cs   = malphas_vk_load_spv_module(r, shader_dir, "hiz_build.comp.spv");
@@ -528,6 +541,7 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
             cpci.stage.module = cull2_cs;
             if (pipe_ok == 0 && r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &r->cull_hiz_p2_pipe) != VK_SUCCESS) pipe_ok = -28;
             if (pipe_ok == 0 && malphas_vk_swarm_create_pipelines(r, shader_dir) != 0) pipe_ok = -29;
+            if (pipe_ok == 0 && malphas_vk_rt_create_pipeline(r, shader_dir) != 0) pipe_ok = -30;
         }
     }
 
@@ -548,6 +562,7 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
 
 void malphas_vk_destroy_pipelines(MalphasVkRenderer* r) {
     if (!r || !r->device) return;
+    malphas_vk_rt_destroy_pipeline(r);
     malphas_vk_swarm_destroy_pipelines(r);
     if (r->vis_pipe)               r->destroy_pipe(r->device, r->vis_pipe, NULL);
     if (r->resolve_pipe)           r->destroy_pipe(r->device, r->resolve_pipe, NULL);

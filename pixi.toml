@@ -29,7 +29,7 @@ bench-gpu = { cmd = "python3 bench/run_gpu_bench.py", depends-on = ["build-shade
 test-hygiene = "python3 scripts/check_hygiene.py"
 test-abi = "python3 scripts/verify_abi.py --compile-pal"
 test-standalone = "python3 scripts/check_standalone_crates.py"
-test-baker = "python3 scripts/malphas_baker.py --generate-showcase && python3 scripts/malphas_baker.py --inspect build/assets/showcase.mpak"
+test-baker = "python3 scripts/malphas_baker.py --self-test && python3 scripts/malphas_baker.py --generate-showcase && python3 scripts/malphas_baker.py --inspect build/assets/showcase.mpak"
 test-packages = { cmd = "python3 scripts/package_dist.py --packages", depends-on = ["test-baker"] }
 test-mojo = "mojo run -I src tests/test_core.mojo"
 test-render-graph = "mojo run -I src tests/test_render_graph.mojo"

@@ -18,6 +18,11 @@ static const uint VIS_ENTITY_ID_MASK          = 0x3FFFFFFFu;
 [[vk::binding(0, 0)]]
 Texture2D<uint2> g_vis_buffer;
 
+#ifdef USE_HW_RAY_QUERY
+[[vk::binding(5, 0)]]
+RaytracingAccelerationStructure g_tlas;
+#endif
+
 struct LightGuideCellGPU {
     uint64_t key;              // bytes 0..7   (0 == empty; valid keys enforce bit 0 == 1)
     uint     count_and_age;    // bytes 8..11  (low16 = sample_count, high16 = frame_age)
@@ -362,8 +367,19 @@ bool reconstruct_vis_probe(
     return true;
 }
 
-// Fast analytic shadow ray test (zero out-params, minimal VGPR pressure)
+// Shadow ray test: Tier 1 hardware VK_KHR_ray_query per-triangle BVH, Tier 0 analytic fallback
 bool test_shadow_ray_sirius(float3 ro, float3 rd, uint ignore_inst, uint inst_cap) {
+#ifdef USE_HW_RAY_QUERY
+    RayDesc ray;
+    ray.Origin    = ro;
+    ray.Direction = rd;
+    ray.TMin      = 0.012f;
+    ray.TMax      = 64.0f;
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> q;
+    q.TraceRayInline(g_tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE, 0x01u, ray);
+    q.Proceed();
+    return (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT);
+#else
     for (uint j = 0u; j < inst_cap; ++j) {
         if (j == ignore_inst) continue;
         SiriusInstanceMetaGPU m = spc.bda_inst_meta[j];
@@ -416,9 +432,10 @@ bool test_shadow_ray_sirius(float3 ro, float3 rd, uint ignore_inst, uint inst_ca
         }
     }
     return false;
+#endif
 }
 
-// Real analytic ray-scene intersection (OBB / Sphere per instance) for secondary GI bounces
+// Secondary GI bounce ray intersection: Tier 1 hardware per-triangle BVH, Tier 0 analytic fallback
 bool trace_scene_ray(
     float3 ro, float3 rd, uint ignore_inst, uint inst_cap,
     out uint out_hit_inst, out float3 out_hit_p, out float3 out_hit_n, out uint out_hit_mat
@@ -427,6 +444,50 @@ bool trace_scene_ray(
     out_hit_p = float3(0.0f, 0.0f, 0.0f);
     out_hit_n = float3(0.0f, 1.0f, 0.0f);
     out_hit_mat = 1u;
+#ifdef USE_HW_RAY_QUERY
+    RayDesc ray;
+    ray.Origin    = ro;
+    ray.Direction = rd;
+    ray.TMin      = 0.012f;
+    ray.TMax      = 64.0f;
+    RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+    q.TraceRayInline(g_tlas, RAY_FLAG_FORCE_OPAQUE, 0xFFu, ray);
+    q.Proceed();
+    if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
+
+    uint hit_i = q.CommittedInstanceID();
+    uint prim  = q.CommittedPrimitiveIndex();
+    float2 bc  = q.CommittedTriangleBarycentrics();
+    float t    = q.CommittedRayT();
+
+    SiriusInstanceMetaGPU m = spc.bda_inst_meta[hit_i];
+    SiriusInstanceXformGPU xf = spc.bda_instances[hit_i];
+    out_hit_inst = hit_i;
+    out_hit_p    = ro + rd * t;
+    out_hit_mat  = (m.material_id != 0u) ? m.material_id : (hit_i + 1u);
+
+    float3 b = float3(1.0f - bc.x - bc.y, bc.x, bc.y);
+    uint mid = (m.mesh_asset_id < 64u) ? m.mesh_asset_id : 0u;
+    if (spc.bda_mesh_assets != 0ULL) {
+        SiriusMeshAssetGPU* mtbl = (SiriusMeshAssetGPU*)spc.bda_mesh_assets;
+        SiriusMeshAssetGPU mesh = mtbl[mid];
+        if (mesh.index_bda != 0ULL && prim * 3u + 2u < mesh.index_count) {
+            uint* idxs = (uint*)mesh.index_bda;
+            uint i0 = idxs[prim * 3u], i1 = idxs[prim * 3u + 1u], i2 = idxs[prim * 3u + 2u];
+            if (mesh.vertex_attr_bda != 0ULL) {
+                SiriusVertexAttr32* attrs = (SiriusVertexAttr32*)mesh.vertex_attr_bda;
+                float3 ln = attrs[i0].normal * b.x + attrs[i1].normal * b.y + attrs[i2].normal * b.z;
+                out_hit_n = transform_normal_sirius(xf, ln);
+            } else if (mesh.vertex_pos_bda != 0ULL) {
+                float3* verts = (float3*)mesh.vertex_pos_bda;
+                float3 fn = cross(verts[i1] - verts[i0], verts[i2] - verts[i0]);
+                out_hit_n = transform_normal_sirius(xf, fn);
+            }
+        }
+    }
+    if (dot(out_hit_n, rd) > 0.0f) out_hit_n = -out_hit_n;
+    return true;
+#else
     float best_t = 1e20f;
     bool hit_any = false;
 
@@ -511,6 +572,7 @@ bool trace_scene_ray(
         }
     }
     return hit_any;
+#endif
 }
 
 float3 eval_studio_sky(float3 rd, float3 sun) {
