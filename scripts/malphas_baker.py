@@ -31,6 +31,7 @@ MBAK_MAGIC = 0x313030304B41424D   # "MBAK0001"
 MMSH_MAGIC = 0x3130303048534D4D   # "MMSH0001"
 MMAT_MAGIC = 0x3130303054414D4D   # "MMAT0001"
 MTEX_MAGIC = 0x313030305845544D   # "MTEX0001"
+MINST_MAGIC = 0x3130303054534E49  # "MINST001"
 ASSET_VERSION = 1
 
 MTEX_FMT_RGBA8_SRGB = 1
@@ -47,14 +48,19 @@ MPAK_KIND_MMESH = 1
 MPAK_KIND_MMAT = 2
 MPAK_KIND_MANIFEST = 3
 MPAK_KIND_MTEX = 4
+MPAK_KIND_MINST = 5
+MPAK_KIND_MAT_FLAGS = 6
+
+MAT_FLAG_ALPHA_MASK = 4
+MAT_FLAG_DOUBLE_SIDED = 8
 
 GLB_MAGIC = 0x46546C67            # "glTF"
 GLB_VERSION = 2
 GLB_CHUNK_JSON = 0x4E4F534A       # "JSON"
 GLB_CHUNK_BIN = 0x004E4942        # "BIN\0"
 
-MAX_MESH_ASSETS = 64
-MAX_GPU_MATERIALS = 64
+MAX_MESH_ASSETS = 2048
+MAX_GPU_MATERIALS = 512
 MESHLET_MAX_VERTS = 64
 MESHLET_MAX_TRIS = 124
 
@@ -77,6 +83,19 @@ class BakedMaterial:
     metallic: float
     albedo_mtex: bytes | None = field(default=None, repr=False)
     nrm_arm_mtex: bytes | None = field(default=None, repr=False)
+    albedo_ktx2: bytes | None = field(default=None, repr=False)
+    nrm_arm_ktx2: bytes | None = field(default=None, repr=False)
+    alpha_mask: bool = False
+    double_sided: bool = False
+    alpha_cutoff: float = 0.5
+
+
+@dataclass
+class BakedInstance:
+    world_3x4: tuple[float, ...]  # 12 floats (row-major 3x4)
+    mesh_id: int
+    material_id: int
+    flags: int = 1
 
 
 @dataclass
@@ -983,8 +1002,11 @@ def _resize_rgba(w: int, h: int, rgba: bytearray, nw: int, nh: int) -> bytearray
     return out
 
 
-def _read_gltf_images(gltf: dict, buffers: list[bytes], base_dir: Path) -> list[tuple[int, int, bytearray] | None]:
+def _read_gltf_images(
+    gltf: dict, buffers: list[bytes], base_dir: Path
+) -> tuple[list[tuple[int, int, bytearray] | None], list[bytes | None]]:
     decoded: list[tuple[int, int, bytearray] | None] = []
+    ktx2_raw: list[bytes | None] = []
     for img in gltf.get("images", []):
         raw_bytes: bytes | None = None
         if "bufferView" in img:
@@ -1002,8 +1024,13 @@ def _read_gltf_images(gltf: dict, buffers: list[bytes], base_dir: Path) -> list[
                 p = base_dir / uri
                 if p.is_file():
                     raw_bytes = p.read_bytes()
-        decoded.append(_decode_image_rgba(raw_bytes) if raw_bytes else None)
-    return decoded
+        if raw_bytes and len(raw_bytes) >= 80 and raw_bytes[:12] == KTX2_IDENTIFIER:
+            decoded.append(None)
+            ktx2_raw.append(raw_bytes)
+        else:
+            decoded.append(_decode_image_rgba(raw_bytes) if raw_bytes else None)
+            ktx2_raw.append(None)
+    return decoded, ktx2_raw
 
 
 def _mat4_ident() -> list[float]:
@@ -1077,9 +1104,17 @@ def _is_identity_mat4(m: list[float]) -> bool:
     return all(abs(m[i] - ident[i]) <= 1e-6 for i in range(16))
 
 
-def load_gltf_or_glb(
-    path: Path, normalize_unit: bool = False, max_tex_size: int = 256
-) -> tuple[list[BakedMesh], list[BakedMaterial]]:
+def _mat4_to_row3x4(m: list[float]) -> tuple[float, ...]:
+    return (
+        m[0], m[4], m[8], m[12],
+        m[1], m[5], m[9], m[13],
+        m[2], m[6], m[10], m[14],
+    )
+
+
+def load_gltf_or_glb_instanced(
+    path: Path, normalize_unit: bool = False, max_tex_size: int = 256, instanced: bool = False
+) -> tuple[list[BakedMesh], list[BakedMaterial], list[BakedInstance]]:
     raw = path.read_bytes()
     glb_bin: bytes | None = None
 
@@ -1104,19 +1139,30 @@ def load_gltf_or_glb(
         gltf = json.loads(raw.decode("utf-8"))
 
     buffers = _read_gltf_buffers(gltf, path.parent, glb_bin)
-    images = _read_gltf_images(gltf, buffers, path.parent)
+    images, images_ktx2 = _read_gltf_images(gltf, buffers, path.parent)
     textures = gltf.get("textures", [])
 
-    def resolve_tex_image(tex_info: dict | None) -> tuple[int, int, bytearray] | None:
+    def resolve_tex_source(tex_info: dict | None) -> int | None:
         if not tex_info or "index" not in tex_info:
             return None
         tidx = int(tex_info["index"])
         if tidx < 0 or tidx >= len(textures):
             return None
-        sidx = textures[tidx].get("source")
+        tdesc = textures[tidx]
+        sidx = tdesc.get("extensions", {}).get("KHR_texture_basisu", {}).get("source")
+        if sidx is None:
+            sidx = tdesc.get("source")
         if sidx is None or int(sidx) < 0 or int(sidx) >= len(images):
             return None
-        return images[int(sidx)]
+        return int(sidx)
+
+    def resolve_tex_image(tex_info: dict | None) -> tuple[int, int, bytearray] | None:
+        sidx = resolve_tex_source(tex_info)
+        return images[sidx] if sidx is not None else None
+
+    def resolve_tex_ktx2(tex_info: dict | None) -> bytes | None:
+        sidx = resolve_tex_source(tex_info)
+        return images_ktx2[sidx] if sidx is not None else None
 
     materials: list[BakedMaterial] = []
     for mdesc in gltf.get("materials", []):
@@ -1127,9 +1173,13 @@ def load_gltf_or_glb(
         em = [0.0, 0.0, 0.0] if mdesc.get("emissiveTexture") is not None else mdesc.get("emissiveFactor", [0.0, 0.0, 0.0])
         em_ext = mdesc.get("extensions", {}).get("KHR_materials_emissive_strength", {})
         em_str = float(em_ext.get("emissiveStrength", 1.0))
+        alpha_mask = str(mdesc.get("alphaMode", "OPAQUE")).upper() == "MASK"
+        alpha_cutoff = max(0.0, min(1.0, float(mdesc.get("alphaCutoff", 0.5))))
+        double_sided = bool(mdesc.get("doubleSided", False))
 
         albedo_mtex: bytes | None = None
-        bc_img = resolve_tex_image(pbr.get("baseColorTexture"))
+        albedo_ktx2 = resolve_tex_ktx2(pbr.get("baseColorTexture"))
+        bc_img = None if albedo_ktx2 is not None else resolve_tex_image(pbr.get("baseColorTexture"))
         if bc_img is not None:
             iw, ih, irgba = bc_img
             tw, th = _nearest_pot(iw, max_tex_size), _nearest_pot(ih, max_tex_size)
@@ -1145,8 +1195,9 @@ def load_gltf_or_glb(
 
         nrm_arm_mtex: bytes | None = None
         nrm_info = mdesc.get("normalTexture")
-        nrm_img = resolve_tex_image(nrm_info)
-        mr_img = resolve_tex_image(pbr.get("metallicRoughnessTexture"))
+        nrm_arm_ktx2 = resolve_tex_ktx2(nrm_info)
+        nrm_img = None if nrm_arm_ktx2 is not None else resolve_tex_image(nrm_info)
+        mr_img = None if nrm_arm_ktx2 is not None else resolve_tex_image(pbr.get("metallicRoughnessTexture"))
         if nrm_img is not None or mr_img is not None:
             ref_w = max(nrm_img[0] if nrm_img else 1, mr_img[0] if mr_img else 1)
             ref_h = max(nrm_img[1] if nrm_img else 1, mr_img[1] if mr_img else 1)
@@ -1183,6 +1234,11 @@ def load_gltf_or_glb(
                 metallic=metal,
                 albedo_mtex=albedo_mtex,
                 nrm_arm_mtex=nrm_arm_mtex,
+                albedo_ktx2=albedo_ktx2,
+                nrm_arm_ktx2=nrm_arm_ktx2,
+                alpha_mask=alpha_mask,
+                double_sided=double_sided,
+                alpha_cutoff=alpha_cutoff,
             )
         )
     if not materials:
@@ -1218,18 +1274,26 @@ def load_gltf_or_glb(
 
     gltf_meshes = gltf.get("meshes", [])
     meshes: list[BakedMesh] = []
+    instances: list[BakedInstance] = []
+    unique_map: dict[tuple[int, int], tuple[int, int]] = {}
+
     for mi, world_m, label in node_instances:
-        if len(meshes) >= MAX_MESH_ASSETS or mi < 0 or mi >= len(gltf_meshes):
+        if mi < 0 or mi >= len(gltf_meshes):
             continue
         mdesc = gltf_meshes[mi]
         mname = str(mdesc.get("name", label))
-        apply_xf = not _is_identity_mat4(world_m)
+        apply_xf = (not instanced) and (not _is_identity_mat4(world_m))
         for pi, prim in enumerate(mdesc.get("primitives", [])):
-            if len(meshes) >= MAX_MESH_ASSETS:
-                break
             mode = int(prim.get("mode", 4))
             if mode != 4:
                 continue  # TRIANGLES only
+            key = (mi, pi)
+            if instanced and key in unique_map:
+                uid, u_mat = unique_map[key]
+                instances.append(BakedInstance(_mat4_to_row3x4(world_m), uid, u_mat, 1))
+                continue
+            if len(meshes) >= MAX_MESH_ASSETS:
+                break
             attrs = prim.get("attributes", {})
             if "POSITION" not in attrs:
                 continue
@@ -1270,9 +1334,13 @@ def load_gltf_or_glb(
 
             mat_idx = int(prim.get("material", 0)) + 1
             sub_name = mname if pi == 0 else f"{mname}_{pi}"
+            new_id = len(meshes)
             meshes.append(BakedMesh(sub_name, positions, normals, uvs, tangents, indices, mat_idx))
+            if instanced:
+                unique_map[key] = (new_id, mat_idx)
+                instances.append(BakedInstance(_mat4_to_row3x4(world_m), new_id, mat_idx, 1))
 
-    if normalize_unit and meshes:
+    if normalize_unit and meshes and not instanced:
         all_pos = [p for m in meshes for p in m.positions]
         if all_pos:
             mn = [min(p[k] for p in all_pos) for k in range(3)]
@@ -1282,6 +1350,13 @@ def load_gltf_or_glb(
             for m in meshes:
                 m.positions = [((p[0] - cx) / ext, (p[1] - cy) / ext, (p[2] - cz) / ext) for p in m.positions]
 
+    return meshes, materials, instances
+
+
+def load_gltf_or_glb(
+    path: Path, normalize_unit: bool = False, max_tex_size: int = 256
+) -> tuple[list[BakedMesh], list[BakedMaterial]]:
+    meshes, materials, _ = load_gltf_or_glb_instanced(path, normalize_unit=normalize_unit, max_tex_size=max_tex_size, instanced=False)
     return meshes, materials
 
 
@@ -1599,10 +1674,35 @@ def write_showcase_glb(out_glb: Path) -> None:
     out_glb.write_bytes(glb)
 
 
+def pack_mat_flags(materials: list[BakedMaterial]) -> bytes:
+    out = bytearray()
+    for mat in materials[:MAX_GPU_MATERIALS]:
+        fl = 0
+        if mat.alpha_mask:
+            fl |= MAT_FLAG_ALPHA_MASK
+        if mat.double_sided:
+            fl |= MAT_FLAG_DOUBLE_SIDED
+        cutoff_u8 = max(0, min(255, int(round(mat.alpha_cutoff * 255.0))))
+        fl |= cutoff_u8 << 8
+        out.extend(struct.pack("<I", fl))
+    return bytes(out)
+
+
+def pack_minst(instances: list[BakedInstance]) -> bytes:
+    hdr = struct.pack("<QII4I", MINST_MAGIC, ASSET_VERSION, len(instances), 0, 0, 0, 0)
+    body = bytearray(hdr)
+    for inst in instances:
+        body.extend(struct.pack("<12f4I", *inst.world_3x4, inst.mesh_id, inst.material_id, inst.flags, 0))
+    return bytes(body)
+
+
 def bake_gltf_to_mpak(
-    in_path: Path, out_mpak: Path, normalize_unit: bool = False, max_tex_size: int = 256
+    in_path: Path, out_mpak: Path, normalize_unit: bool = False, max_tex_size: int = 256,
+    instanced: bool = False,
 ) -> dict:
-    meshes, materials = load_gltf_or_glb(in_path, normalize_unit=normalize_unit, max_tex_size=max_tex_size)
+    meshes, materials, instances = load_gltf_or_glb_instanced(
+        in_path, normalize_unit=normalize_unit, max_tex_size=max_tex_size, instanced=instanced
+    )
     if not meshes:
         raise ValueError(f"No triangle meshes found in {in_path}")
 
@@ -1610,6 +1710,12 @@ def bake_gltf_to_mpak(
         ("manifest.mbak", MPAK_KIND_MANIFEST, pack_manifest(len(meshes), len(materials))),
         ("materials.mmat", MPAK_KIND_MMAT, pack_mmat(materials)),
     ]
+    if any(m.alpha_mask or m.double_sided for m in materials[:MAX_GPU_MATERIALS]):
+        entries.append(("materials_flags.bin", MPAK_KIND_MAT_FLAGS, pack_mat_flags(materials)))
+
+    if instanced and instances:
+        entries.append(("instances.minst", MPAK_KIND_MINST, pack_minst(instances)))
+
     total_verts = 0
     total_tris = 0
     for idx, mesh in enumerate(meshes):
@@ -1619,25 +1725,41 @@ def bake_gltf_to_mpak(
 
     tex_count = 0
     embedded_tex = 0
+    ktx2_pass = 0
     for midx, mat in enumerate(materials[:MAX_GPU_MATERIALS]):
-        if mat.albedo_mtex is not None and mat.nrm_arm_mtex is not None:
-            alb_mtex, nrm_mtex = mat.albedo_mtex, mat.nrm_arm_mtex
-            embedded_tex += 2
-        else:
+        has_alb = (mat.albedo_ktx2 is not None) or (mat.albedo_mtex is not None)
+        has_nrm = (mat.nrm_arm_ktx2 is not None) or (mat.nrm_arm_mtex is not None)
+        synth_alb = synth_nrm = None
+        if not (has_alb and has_nrm):
             synth_alb, synth_nrm = synthesize_pbr_mtex_pair(midx, mat, size=256)
-            alb_mtex = mat.albedo_mtex if mat.albedo_mtex is not None else synth_alb
-            nrm_mtex = mat.nrm_arm_mtex if mat.nrm_arm_mtex is not None else synth_nrm
-            embedded_tex += int(mat.albedo_mtex is not None) + int(mat.nrm_arm_mtex is not None)
-        entries.append((f"tex/{midx}_albedo.mtex", MPAK_KIND_MTEX, alb_mtex))
-        entries.append((f"tex/{midx}_nrm_arm.mtex", MPAK_KIND_MTEX, nrm_mtex))
+
+        if mat.albedo_ktx2 is not None:
+            entries.append((f"tex/{midx}_albedo.ktx2", MPAK_KIND_MTEX, mat.albedo_ktx2))
+            embedded_tex += 1; ktx2_pass += 1
+        elif mat.albedo_mtex is not None:
+            entries.append((f"tex/{midx}_albedo.mtex", MPAK_KIND_MTEX, mat.albedo_mtex))
+            embedded_tex += 1
+        else:
+            entries.append((f"tex/{midx}_albedo.mtex", MPAK_KIND_MTEX, synth_alb or b""))
+
+        if mat.nrm_arm_ktx2 is not None:
+            entries.append((f"tex/{midx}_nrm_arm.ktx2", MPAK_KIND_MTEX, mat.nrm_arm_ktx2))
+            embedded_tex += 1; ktx2_pass += 1
+        elif mat.nrm_arm_mtex is not None:
+            entries.append((f"tex/{midx}_nrm_arm.mtex", MPAK_KIND_MTEX, mat.nrm_arm_mtex))
+            embedded_tex += 1
+        else:
+            entries.append((f"tex/{midx}_nrm_arm.mtex", MPAK_KIND_MTEX, synth_nrm or b""))
         tex_count += 2
 
     total_bytes = write_mpak(entries, out_mpak)
     return {
         "meshes": len(meshes),
         "materials": len(materials),
+        "instances": len(instances),
         "textures": tex_count,
         "embedded_textures": embedded_tex,
+        "ktx2_passthrough": ktx2_pass,
         "vertices": total_verts,
         "triangles": total_tris,
         "bytes": total_bytes,
@@ -1754,7 +1876,50 @@ def run_baker_self_test() -> int:
         assert k_fmt == VK_FORMAT_BC7_SRGB_BLOCK and kw == 8 and kh == 8 and kmips == 4
         lv0_off, lv0_len, _ = struct.unpack_from("<QQQ", ktx2_bc7, 80)
         assert lv0_len == 64 and lv0_off + lv0_len <= len(ktx2_bc7)
-        print("PASS BAKER SELF-TEST | glTF 2.0 node T*R*S + PNG -> MTEX0001 + BC7/KTX2 verified")
+
+        # Verify external .gltf + KHR_texture_basisu KTX2 passthrough + ALPHA_MASK + true node instancing (2 nodes -> 1 mesh, 2 instances)
+        (tmp / "leaf.ktx2").write_bytes(ktx2_bc7)
+        (tmp / "tri.bin").write_bytes(pos_b + uv_b + idx_b)
+        gltf_inst = {
+            "asset": {"version": "2.0"},
+            "extensionsUsed": ["KHR_texture_basisu"],
+            "scene": 0,
+            "scenes": [{"nodes": [0, 1]}],
+            "nodes": [
+                {"name": "leaf_a", "translation": [1.0, 0.0, 0.0], "mesh": 0},
+                {"name": "leaf_b", "translation": [-2.0, 0.5, 3.0], "mesh": 0},
+            ],
+            "meshes": [{
+                "name": "leaf_card",
+                "primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1}, "indices": 2, "material": 0, "mode": 4}],
+            }],
+            "materials": [{
+                "alphaMode": "MASK",
+                "alphaCutoff": 0.45,
+                "doubleSided": True,
+                "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, "roughnessFactor": 0.8, "metallicFactor": 0.0},
+            }],
+            "textures": [{"extensions": {"KHR_texture_basisu": {"source": 0}}}],
+            "images": [{"uri": "leaf.ktx2", "mimeType": "image/ktx2"}],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
+                {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC2"},
+                {"bufferView": 2, "componentType": 5125, "count": 3, "type": "SCALAR"},
+            ],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": len(pos_b)},
+                {"buffer": 0, "byteOffset": len(pos_b), "byteLength": len(uv_b)},
+                {"buffer": 0, "byteOffset": len(pos_b) + len(uv_b), "byteLength": len(idx_b)},
+            ],
+            "buffers": [{"uri": "tri.bin", "byteLength": len(pos_b) + len(uv_b) + len(idx_b)}],
+        }
+        gltf_p = tmp / "inst_ktx2.gltf"
+        gltf_p.write_text(json.dumps(gltf_inst), encoding="utf-8")
+        inst_pak = tmp / "inst_ktx2.mpak"
+        ist = bake_gltf_to_mpak(gltf_p, inst_pak, instanced=True)
+        assert ist["meshes"] == 1 and ist["instances"] == 2 and ist["ktx2_passthrough"] == 1
+        assert inspect_mpak(inst_pak) == 0
+        print("PASS BAKER SELF-TEST | glTF 2.0 node T*R*S + PNG + KTX2 passthrough + ALPHA_MASK + MINST001 instancing verified")
     return 0
 
 
@@ -1786,6 +1951,7 @@ def main() -> int:
     parser.add_argument("--generate-showcase", action="store_true", help="Generate and bake the Sirius Gallery PBR .glb showcase")
     parser.add_argument("--emit-glb", type=Path, default=Path("build/assets/sirius_gallery.glb"), help="Path for generated showcase .glb")
     parser.add_argument("--normalize-unit", action="store_true", help="Normalize imported meshes into [-0.5, 0.5]^3 unit bounds")
+    parser.add_argument("--instanced", action="store_true", help="Deduplicate glTF meshes and emit MINST001 instances.minst")
     parser.add_argument("--max-tex-size", type=int, default=256, help="Max power-of-two dimension for decoded glTF PBR textures")
     parser.add_argument("--inspect", type=Path, help="Verify and inspect an existing .mpak archive")
     parser.add_argument("--self-test", action="store_true", help="Run glTF 2.0 node hierarchy + embedded PNG texture roundtrip test")
@@ -1816,10 +1982,14 @@ def main() -> int:
     if not args.in_path or not args.out_path:
         parser.error("Provide --in <file.glb|.gltf> --out <out.mpak>, --generate-showcase, --inspect, or --self-test")
 
-    stats = bake_gltf_to_mpak(args.in_path, args.out_path, normalize_unit=args.normalize_unit, max_tex_size=args.max_tex_size)
+    stats = bake_gltf_to_mpak(
+        args.in_path, args.out_path, normalize_unit=args.normalize_unit,
+        max_tex_size=args.max_tex_size, instanced=args.instanced,
+    )
     print(
         f"PASS BAKER | in={args.in_path} -> mpak={args.out_path} "
-        f"meshes={stats['meshes']} mats={stats['materials']} tex={stats['textures']} (embedded={stats['embedded_textures']}) "
+        f"meshes={stats['meshes']} insts={stats['instances']} mats={stats['materials']} "
+        f"tex={stats['textures']} (embedded={stats['embedded_textures']} ktx2={stats['ktx2_passthrough']}) "
         f"verts={stats['vertices']} tris={stats['triangles']} size={stats['bytes']}B"
     )
     return 0

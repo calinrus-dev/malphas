@@ -118,7 +118,7 @@ void write_swarm_instance(uint id, float4 ps, float yaw, uint packed_mm, uint ac
     xf.world_rel_cam[2] = float4(-s * sc, 0.0f,  c * sc, ps.z);
 
     float local_r = 0.88f;
-    if (pc.bda_mesh_bounds != 0ULL && mesh_id < 64u) {
+    if (pc.bda_mesh_bounds != 0ULL && mesh_id < 2048u) {
         GpuMeshBounds32* bnds = (GpuMeshBounds32*)pc.bda_mesh_bounds;
         GpuMeshBounds32 mb = bnds[mesh_id];
         float3 ext = max(abs(mb.min_p), abs(mb.max_p));

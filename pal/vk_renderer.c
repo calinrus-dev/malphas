@@ -105,17 +105,11 @@ int32_t malphas_vk_renderer_create_xcb(
     MalphasVkRuntime* rt, MalphasVkCaps* caps, void* xcb_conn, uint32_t xcb_window,
     uint32_t width, uint32_t height, const char* shader_dir, void** out_renderer
 ) {
-    if (!rt || !rt->loader_module || !rt->vk_instance || !rt->vk_physical_device || !rt->has_xcb_surface) {
-        return -1;
-    }
+    if (!rt || !rt->loader_module || !rt->vk_instance || !rt->vk_physical_device || !rt->has_xcb_surface) return -1;
     MalphasVkRenderer* r = (MalphasVkRenderer*)calloc(1u, sizeof(MalphasVkRenderer));
     if (!r) return -3;
-
     int32_t rc = malphas_vk_device_init_xcb(r, rt, caps, xcb_conn, xcb_window);
-    if (rc != 0) {
-        malphas_vk_renderer_destroy(r);
-        return rc;
-    }
+    if (rc != 0) { malphas_vk_renderer_destroy(r); return rc; }
     return malphas_vk_renderer_create_finish(r, caps, width, height, shader_dir, out_renderer);
 }
 
@@ -123,17 +117,23 @@ int32_t malphas_vk_renderer_create_wayland(
     MalphasVkRuntime* rt, MalphasVkCaps* caps, void* wl_display, void* wl_surface,
     uint32_t width, uint32_t height, const char* shader_dir, void** out_renderer
 ) {
-    if (!rt || !rt->loader_module || !rt->vk_instance || !rt->vk_physical_device || !rt->has_wayland_surface) {
-        return -1;
-    }
+    if (!rt || !rt->loader_module || !rt->vk_instance || !rt->vk_physical_device || !rt->has_wayland_surface) return -1;
     MalphasVkRenderer* r = (MalphasVkRenderer*)calloc(1u, sizeof(MalphasVkRenderer));
     if (!r) return -3;
-
     int32_t rc = malphas_vk_device_init_wayland(r, rt, caps, wl_display, wl_surface);
-    if (rc != 0) {
-        malphas_vk_renderer_destroy(r);
-        return rc;
-    }
+    if (rc != 0) { malphas_vk_renderer_destroy(r); return rc; }
+    return malphas_vk_renderer_create_finish(r, caps, width, height, shader_dir, out_renderer);
+}
+
+int32_t malphas_vk_renderer_create_headless(
+    MalphasVkRuntime* rt, MalphasVkCaps* caps, uint32_t width, uint32_t height,
+    const char* shader_dir, void** out_renderer
+) {
+    if (!rt || !rt->loader_module || !rt->vk_instance || !rt->vk_physical_device) return -1;
+    MalphasVkRenderer* r = (MalphasVkRenderer*)calloc(1u, sizeof(MalphasVkRenderer));
+    if (!r) return -3;
+    int32_t rc = malphas_vk_device_init_headless(r, rt, caps);
+    if (rc != 0) { malphas_vk_renderer_destroy(r); return rc; }
     return malphas_vk_renderer_create_finish(r, caps, width, height, shader_dir, out_renderer);
 }
 
@@ -245,13 +245,12 @@ int32_t malphas_vk_renderer_draw_frame(
     }
     r->slot_waited[fi] = 0u;
 
-    uint32_t img_idx = 0u;
-    VkResult acq = r->acquire_next_image(r->device, r->swapchain, UINT64_MAX, r->sem_acquire[fi], 0, &img_idx);
-    if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
-        malphas_vk_build_swapchain_resources(r, r->width, r->height);
-        return 1;
+    uint32_t img_idx = fi;
+    if (!r->headless) {
+        VkResult acq = r->acquire_next_image(r->device, r->swapchain, UINT64_MAX, r->sem_acquire[fi], 0, &img_idx);
+        if (acq == VK_ERROR_OUT_OF_DATE_KHR) { malphas_vk_build_swapchain_resources(r, r->width, r->height); return 1; }
+        if ((acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) || img_idx >= r->swap_count) return -2;
     }
-    if ((acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) || img_idx >= r->swap_count) return -2;
     r->reset_fences(r->device, 1u, &r->fence[fi]);
     r->frame_submitted[fi] = 0u;
 
@@ -491,8 +490,7 @@ int32_t malphas_vk_renderer_draw_frame(
     malphas_rg_pass_use(rg, p_resolve, r_swap, MALPHAS_RG_USAGE_COLOR_WRITE);
 
     const uint32_t p_present = malphas_rg_add_pass(rg, "Present", MALPHAS_RG_PASS_TRANSFER, 1u);
-    malphas_rg_pass_use(rg, p_present, r_swap,
-                        capture_buf.buf ? MALPHAS_RG_USAGE_TRANSFER_SRC : MALPHAS_RG_USAGE_PRESENT);
+    malphas_rg_pass_use(rg, p_present, r_swap, (capture_buf.buf || r->headless) ? MALPHAS_RG_USAGE_TRANSFER_SRC : MALPHAS_RG_USAGE_PRESENT);
 
     malphas_rg_compile(rg);
 
@@ -578,6 +576,7 @@ int32_t malphas_vk_renderer_draw_frame(
     r->cmd_set_viewport(cb, 0u, 1u, &vp_3d);
     r->cmd_set_scissor(cb, 0u, 1u, &sc_3d);
     r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, r->vis_pipe);
+    r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, r->vis_layout, 0u, 1u, &r->desc_set, 0u, NULL);
     r->cmd_bind_index_buf(cb, r->buf_indices.buf, 0ULL, VK_INDEX_TYPE_UINT32);
     r->cmd_push_constants(cb, r->vis_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0u, 128u, &pc);
     r->cmd_draw_indexed_indirect_count(
@@ -608,6 +607,7 @@ int32_t malphas_vk_renderer_draw_frame(
     r->cmd_set_viewport(cb, 0u, 1u, &vp_3d);
     r->cmd_set_scissor(cb, 0u, 1u, &sc_3d);
     r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, r->vis_pipe);
+    r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, r->vis_layout, 0u, 1u, &r->desc_set, 0u, NULL);
     r->cmd_bind_index_buf(cb, r->buf_indices.buf, 0ULL, VK_INDEX_TYPE_UINT32);
     r->cmd_push_constants(cb, r->vis_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0u, 128u, &pc);
     r->cmd_draw_indexed_indirect_count(
@@ -687,16 +687,15 @@ int32_t malphas_vk_renderer_draw_frame(
         bic.imageExtent.height          = r->height;
         bic.imageExtent.depth           = 1u;
         r->cmd_copy_img_to_buf(cb, r->swap_images[img_idx], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, capture_buf.buf, 1u, &bic);
-
-        VkImageMemoryBarrier2 bc;
-        malphas_vk_fill_image_barrier2(
-            &bc, r->swap_images[img_idx], VK_IMAGE_ASPECT_COLOR_BIT,
-            VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
-            VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
-            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
-        );
-        VkDependencyInfo depc = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 0u, NULL, 0u, NULL, 1u, &bc };
-        r->cmd_barrier2(cb, &depc);
+        if (!r->headless) {
+            VkImageMemoryBarrier2 bc;
+            malphas_vk_fill_image_barrier2(&bc, r->swap_images[img_idx], VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+                VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+            VkDependencyInfo depc = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 0u, NULL, 0u, NULL, 1u, &bc };
+            r->cmd_barrier2(cb, &depc);
+        }
     }
 
     r->end_cmd_buf(cb);
@@ -704,14 +703,13 @@ int32_t malphas_vk_renderer_draw_frame(
     VkFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     VkSubmitInfo si;
     memset(&si, 0, sizeof(si));
-    si.sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    si.waitSemaphoreCount   = 1u;
-    si.pWaitSemaphores      = &r->sem_acquire[fi];
-    si.pWaitDstStageMask    = &wait_stage;
-    si.commandBufferCount   = 1u;
-    si.pCommandBuffers      = &cb;
-    si.signalSemaphoreCount = 1u;
-    si.pSignalSemaphores    = &r->sem_render[img_idx];
+    si.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    si.commandBufferCount = 1u;
+    si.pCommandBuffers    = &cb;
+    if (!r->headless) {
+        si.waitSemaphoreCount = 1u; si.pWaitSemaphores = &r->sem_acquire[fi]; si.pWaitDstStageMask = &wait_stage;
+        si.signalSemaphoreCount = 1u; si.pSignalSemaphores = &r->sem_render[img_idx];
+    }
     if (r->queue_submit(r->queue, 1u, &si, r->fence[fi]) != VK_SUCCESS) {
         if (capture_buf.buf) malphas_vk_destroy_bda_buffer(r, &capture_buf);
         return -3;
@@ -721,10 +719,7 @@ int32_t malphas_vk_renderer_draw_frame(
     r->scene_buffers_cleared       = 1u;
     r->hiz_valid                   = 1u;
     if (dirty_count > 0u) r->scene_seeded = 1u;
-    if (do_atlas_upload) {
-        r->ui_atlas_upload_pending = 0u;
-        r->ui_atlas_initialized = 1u;
-    }
+    if (do_atlas_upload) { r->ui_atlas_upload_pending = 0u; r->ui_atlas_initialized = 1u; }
 
     if (capture_buf.buf) {
         r->wait_fences(r->device, 1u, &r->fence[fi], VK_TRUE, UINT64_MAX);
@@ -733,17 +728,14 @@ int32_t malphas_vk_renderer_draw_frame(
         malphas_vk_destroy_bda_buffer(r, &capture_buf);
     }
 
-    VkPresentInfoKHR pi;
-    memset(&pi, 0, sizeof(pi));
-    pi.sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-    pi.waitSemaphoreCount = 1u;
-    pi.pWaitSemaphores    = &r->sem_render[img_idx];
-    pi.swapchainCount     = 1u;
-    pi.pSwapchains        = &r->swapchain;
-    pi.pImageIndices      = &img_idx;
-    VkResult pres = r->queue_present(r->queue, &pi);
-    if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR) {
-        malphas_vk_build_swapchain_resources(r, r->width, r->height);
+    if (!r->headless) {
+        VkPresentInfoKHR pi;
+        memset(&pi, 0, sizeof(pi));
+        pi.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+        pi.waitSemaphoreCount = 1u; pi.pWaitSemaphores = &r->sem_render[img_idx];
+        pi.swapchainCount = 1u; pi.pSwapchains = &r->swapchain; pi.pImageIndices = &img_idx;
+        VkResult pres = r->queue_present(r->queue, &pi);
+        if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR) malphas_vk_build_swapchain_resources(r, r->width, r->height);
     }
     return 0;
 }

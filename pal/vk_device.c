@@ -202,6 +202,7 @@ void malphas_vk_destroy_swapchain_resources(MalphasVkRenderer* r) {
     for (uint32_t i = 0; i < MAX_SWAPCHAIN_IMAGES; ++i) {
         if (r->sem_render[i]) { r->destroy_semaphore(r->device, r->sem_render[i], NULL); r->sem_render[i] = 0; }
         if (r->swap_views[i]) { r->destroy_image_view(r->device, r->swap_views[i], NULL); r->swap_views[i] = 0; }
+        if (r->headless && r->swap_images[i]) { r->destroy_image(r->device, r->swap_images[i], NULL); r->swap_images[i] = 0; malphas_vram_free(&r->vram, &r->swap_allocs[i]); }
     }
     r->swap_count = 0u;
     if (r->swapchain) { r->destroy_swapchain(r->device, r->swapchain, NULL); r->swapchain = 0; }
@@ -210,80 +211,64 @@ void malphas_vk_destroy_swapchain_resources(MalphasVkRenderer* r) {
 int32_t malphas_vk_build_swapchain_resources(MalphasVkRenderer* r, uint32_t req_w, uint32_t req_h) {
     r->device_wait_idle(r->device);
     malphas_vk_destroy_swapchain_resources(r);
-
+    uint32_t w = req_w > 0u ? req_w : 1920u;
+    uint32_t h = req_h > 0u ? req_h : 1080u;
+    if (r->headless) {
+        r->swap_format = VK_FORMAT_B8G8R8A8_UNORM; r->width = w; r->height = h;
+        r->swap_can_transfer_src = 1u; r->swap_count = FRAMES_IN_FLIGHT;
+        const VkFlags u = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        for (uint32_t i = 0u; i < FRAMES_IN_FLIGHT; ++i) {
+            if (malphas_vk_create_image_2d(r, w, h, r->swap_format, u, VK_IMAGE_ASPECT_COLOR_BIT, &r->swap_images[i], &r->swap_allocs[i], &r->swap_views[i]) != 0) return -3;
+        }
+    } else {
     VkSurfaceCapabilitiesKHR caps;
     if (r->get_surf_caps(r->phys, r->surface, &caps) != VK_SUCCESS) return -1;
-
     uint32_t fmt_count = 0u;
     if (r->get_surf_fmts(r->phys, r->surface, &fmt_count, NULL) != VK_SUCCESS || fmt_count == 0u) return -2;
     VkSurfaceFormatKHR fmts[32];
     if (fmt_count > 32u) fmt_count = 32u;
     r->get_surf_fmts(r->phys, r->surface, &fmt_count, fmts);
-
     VkSurfaceFormatKHR chosen = fmts[0];
     for (uint32_t i = 0; i < fmt_count; ++i) {
-        if (fmts[i].format == VK_FORMAT_B8G8R8A8_UNORM || fmts[i].format == VK_FORMAT_R8G8B8A8_UNORM) {
-            chosen = fmts[i];
-            break;
-        }
+        if (fmts[i].format == VK_FORMAT_B8G8R8A8_UNORM || fmts[i].format == VK_FORMAT_R8G8B8A8_UNORM) { chosen = fmts[i]; break; }
     }
     r->swap_format = chosen.format;
-
-    uint32_t w = (caps.currentExtent.width != 0xFFFFFFFFu) ? caps.currentExtent.width : req_w;
-    uint32_t h = (caps.currentExtent.height != 0xFFFFFFFFu) ? caps.currentExtent.height : req_h;
+    w = (caps.currentExtent.width != 0xFFFFFFFFu) ? caps.currentExtent.width : req_w;
+    h = (caps.currentExtent.height != 0xFFFFFFFFu) ? caps.currentExtent.height : req_h;
     if (w < caps.minImageExtent.width)  w = caps.minImageExtent.width;
     if (h < caps.minImageExtent.height) h = caps.minImageExtent.height;
     if (w > caps.maxImageExtent.width)  w = caps.maxImageExtent.width;
     if (h > caps.maxImageExtent.height) h = caps.maxImageExtent.height;
     if (w == 0u) w = 1u;
     if (h == 0u) h = 1u;
-    r->width = w;
-    r->height = h;
-
+    r->width = w; r->height = h;
     uint32_t img_count = caps.minImageCount + 1u;
     if (caps.maxImageCount > 0u && img_count > caps.maxImageCount) img_count = caps.maxImageCount;
     if (img_count > MAX_SWAPCHAIN_IMAGES) img_count = MAX_SWAPCHAIN_IMAGES;
-
     r->swap_can_transfer_src = (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ? 1u : 0u;
-    VkFlags swap_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                         (r->swap_can_transfer_src ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0u);
-
+    VkFlags swap_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | (r->swap_can_transfer_src ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0u);
     VkSwapchainCreateInfoKHR sci;
     memset(&sci, 0, sizeof(sci));
-    sci.sType              = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
-    sci.surface            = r->surface;
-    sci.minImageCount      = img_count;
-    sci.imageFormat        = chosen.format;
-    sci.imageColorSpace    = chosen.colorSpace;
-    sci.imageExtent.width  = w;
-    sci.imageExtent.height = h;
-    sci.imageArrayLayers   = 1u;
-    sci.imageUsage         = swap_usage;
-    sci.imageSharingMode   = VK_SHARING_MODE_EXCLUSIVE;
-    sci.preTransform       = caps.currentTransform;
-    sci.compositeAlpha     = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    sci.presentMode        = VK_PRESENT_MODE_FIFO_KHR;
-    sci.clipped            = VK_TRUE;
-
+    sci.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR; sci.surface = r->surface;
+    sci.minImageCount = img_count; sci.imageFormat = chosen.format; sci.imageColorSpace = chosen.colorSpace;
+    sci.imageExtent.width = w; sci.imageExtent.height = h; sci.imageArrayLayers = 1u;
+    sci.imageUsage = swap_usage; sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    sci.preTransform = caps.currentTransform; sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    sci.presentMode = VK_PRESENT_MODE_FIFO_KHR; sci.clipped = VK_TRUE;
     if (r->create_swapchain(r->device, &sci, NULL, &r->swapchain) != VK_SUCCESS) return -3;
-
     uint32_t sc_count = MAX_SWAPCHAIN_IMAGES;
     if (r->get_swap_images(r->device, r->swapchain, &sc_count, r->swap_images) != VK_SUCCESS) return -4;
     r->swap_count = sc_count;
-
     VkSemaphoreCreateInfo smi = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, NULL, 0u, 0u };
     for (uint32_t i = 0; i < sc_count; ++i) {
         VkImageViewCreateInfo vci;
         memset(&vci, 0, sizeof(vci));
-        vci.sType                       = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        vci.image                       = r->swap_images[i];
-        vci.viewType                    = VK_IMAGE_VIEW_TYPE_2D;
-        vci.format                      = chosen.format;
-        vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        vci.subresourceRange.levelCount = 1u;
-        vci.subresourceRange.layerCount = 1u;
+        vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO; vci.image = r->swap_images[i];
+        vci.viewType = VK_IMAGE_VIEW_TYPE_2D; vci.format = chosen.format;
+        vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; vci.subresourceRange.levelCount = 1u; vci.subresourceRange.layerCount = 1u;
         if (r->create_image_view(r->device, &vci, NULL, &r->swap_views[i]) != VK_SUCCESS) return -5;
         if (r->create_semaphore(r->device, &smi, NULL, &r->sem_render[i]) != VK_SUCCESS) return -5;
+    }
     }
 
     if (malphas_vk_create_image_2d(
@@ -359,11 +344,13 @@ static int32_t load_device_dispatch(MalphasVkRenderer* r, PFN_vkGetDeviceProcAdd
     PFN_vkGetDeviceQueue get_queue = (PFN_vkGetDeviceQueue)gdpa(r->device, "vkGetDeviceQueue");
     r->destroy_device = (PFN_vkDestroyDevice)gdpa(r->device, "vkDestroyDevice");
     LOAD_DEV(device_wait_idle,      PFN_vkDeviceWaitIdle,             "vkDeviceWaitIdle");
-    LOAD_DEV(create_swapchain,      PFN_vkCreateSwapchainKHR,         "vkCreateSwapchainKHR");
-    LOAD_DEV(destroy_swapchain,     PFN_vkDestroySwapchainKHR,        "vkDestroySwapchainKHR");
-    LOAD_DEV(get_swap_images,       PFN_vkGetSwapchainImagesKHR,      "vkGetSwapchainImagesKHR");
-    LOAD_DEV(acquire_next_image,    PFN_vkAcquireNextImageKHR,        "vkAcquireNextImageKHR");
-    LOAD_DEV(queue_present,         PFN_vkQueuePresentKHR,            "vkQueuePresentKHR");
+    if (!r->headless) {
+        LOAD_DEV(create_swapchain,      PFN_vkCreateSwapchainKHR,         "vkCreateSwapchainKHR");
+        LOAD_DEV(destroy_swapchain,     PFN_vkDestroySwapchainKHR,        "vkDestroySwapchainKHR");
+        LOAD_DEV(get_swap_images,       PFN_vkGetSwapchainImagesKHR,      "vkGetSwapchainImagesKHR");
+        LOAD_DEV(acquire_next_image,    PFN_vkAcquireNextImageKHR,        "vkAcquireNextImageKHR");
+        LOAD_DEV(queue_present,         PFN_vkQueuePresentKHR,            "vkQueuePresentKHR");
+    }
     LOAD_DEV(create_image,          PFN_vkCreateImage,                "vkCreateImage");
     LOAD_DEV(destroy_image,         PFN_vkDestroyImage,               "vkDestroyImage");
     LOAD_DEV(get_img_mem_req,       PFN_vkGetImageMemoryRequirements, "vkGetImageMemoryRequirements");
@@ -463,10 +450,8 @@ int32_t malphas_vk_device_init_common(
     r->destroy_surface = (PFN_vkDestroySurfaceKHR)gipa(r->instance, "vkDestroySurfaceKHR");
     r->get_surf_caps   = (PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR)gipa(r->instance, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
     r->get_surf_fmts   = (PFN_vkGetPhysicalDeviceSurfaceFormatsKHR)gipa(r->instance, "vkGetPhysicalDeviceSurfaceFormatsKHR");
-    if (!get_qfp || !get_surf_sup || !get_mp || !create_dev || !gdpa ||
-        !r->destroy_surface || !r->get_surf_caps || !r->get_surf_fmts) {
-        return -4;
-    }
+    if (!get_qfp || !get_mp || !create_dev || !gdpa) return -4;
+    if (!r->headless && (!get_surf_sup || !r->destroy_surface || !r->get_surf_caps || !r->get_surf_fmts)) return -4;
 
     uint32_t qcount = 0u;
     get_qfp(r->phys, &qcount, NULL);
@@ -476,12 +461,9 @@ int32_t malphas_vk_device_init_common(
 
     uint32_t chosen_q = UINT32_MAX;
     for (uint32_t i = 0; i < qcount; ++i) {
-        VkBool32 present_ok = VK_FALSE;
-        get_surf_sup(r->phys, i, r->surface, &present_ok);
-        if ((qfps[i].queueFlags & 0x1u) && present_ok) {
-            chosen_q = i;
-            break;
-        }
+        VkBool32 present_ok = r->headless ? VK_TRUE : VK_FALSE;
+        if (!r->headless) get_surf_sup(r->phys, i, r->surface, &present_ok);
+        if ((qfps[i].queueFlags & 0x1u) && present_ok) { chosen_q = i; break; }
     }
     if (chosen_q == UINT32_MAX) return -6;
     r->queue_family = chosen_q;
@@ -595,20 +577,22 @@ int32_t malphas_vk_device_init_common(
         if (supp_f10[51]) want_f10[51] = VK_TRUE; /* shaderInt64 */
     }
 
-    const char* dev_exts[4] = {
-        "VK_KHR_swapchain",
-        "VK_KHR_acceleration_structure",
-        "VK_KHR_ray_query",
-        "VK_KHR_deferred_host_operations"
-    };
+    const char* dev_exts[4];
+    uint32_t dev_ext_cnt = 0u;
+    if (!r->headless) dev_exts[dev_ext_cnt++] = "VK_KHR_swapchain";
+    if (r->rt_enabled) {
+        dev_exts[dev_ext_cnt++] = "VK_KHR_acceleration_structure";
+        dev_exts[dev_ext_cnt++] = "VK_KHR_ray_query";
+        dev_exts[dev_ext_cnt++] = "VK_KHR_deferred_host_operations";
+    }
     VkDeviceCreateInfo dci;
     memset(&dci, 0, sizeof(dci));
     dci.sType                   = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     dci.pNext                   = &f11;
     dci.queueCreateInfoCount    = 1u;
     dci.pQueueCreateInfos       = &dqci;
-    dci.enabledExtensionCount   = r->rt_enabled ? 4u : 1u;
-    dci.ppEnabledExtensionNames = dev_exts;
+    dci.enabledExtensionCount   = dev_ext_cnt;
+    dci.ppEnabledExtensionNames = dev_ext_cnt ? dev_exts : NULL;
     dci.pEnabledFeatures        = get_f10 ? want_f10 : NULL;
 
     if (create_dev(r->phys, &dci, NULL, &r->device) != VK_SUCCESS || !r->device) return -7;
@@ -705,7 +689,24 @@ int32_t malphas_vk_device_init_wayland(
     return malphas_vk_device_init_common(r, caps, gipa);
 }
 
+int32_t malphas_vk_device_init_headless(MalphasVkRenderer* r, MalphasVkRuntime* rt, MalphasVkCaps* caps) {
+    PFN_vkGetInstanceProcAddr gipa = malphas_vk_load_gipa(rt->loader_module);
+    if (!gipa) return -2;
+    r->rt = rt; r->instance = rt->vk_instance; r->phys = rt->vk_physical_device; r->headless = 1u;
+    return malphas_vk_device_init_common(r, caps, gipa);
+}
+
 int32_t malphas_vk_alloc_renderer_buffers(MalphasVkRenderer* r, MalphasVkCaps* caps) {
+    r->mesh_vcounts   = (uint32_t*)calloc(MAX_MESH_ASSETS, sizeof(uint32_t));
+    r->rt_blas        = (VkAccelerationStructureKHR*)calloc(MALPHAS_RT_MAX_BLAS, sizeof(VkAccelerationStructureKHR));
+    r->rt_blas_bda    = (uint64_t*)calloc(MALPHAS_RT_MAX_BLAS, sizeof(uint64_t));
+    r->buf_rt_blas    = (BdaBuffer*)calloc(MALPHAS_RT_MAX_BLAS, sizeof(BdaBuffer));
+    r->pbr_tex_images = (VkImage*)calloc(MALPHAS_MAX_PBR_TEXTURES, sizeof(VkImage));
+    r->pbr_tex_allocs = (MalphasVramAlloc*)calloc(MALPHAS_MAX_PBR_TEXTURES, sizeof(MalphasVramAlloc));
+    r->pbr_tex_views  = (VkImageView*)calloc(MALPHAS_MAX_PBR_TEXTURES, sizeof(VkImageView));
+    r->pbr_tex_slots  = (uint32_t*)calloc(MALPHAS_MAX_PBR_TEXTURES, sizeof(uint32_t));
+    if (!r->mesh_vcounts || !r->rt_blas || !r->rt_blas_bda || !r->buf_rt_blas ||
+        !r->pbr_tex_images || !r->pbr_tex_allocs || !r->pbr_tex_views || !r->pbr_tex_slots) return -15;
     const VkFlags ssbo       = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     const VkFlags ssbo_clr   = ssbo | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     const VkFlags ind_usage  = ssbo_clr | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
@@ -767,6 +768,14 @@ void malphas_vk_destroy_renderer_buffers(MalphasVkRenderer* r) {
         malphas_vk_destroy_bda_buffer(r, &r->buf_guide_readback[i]);
         malphas_vk_destroy_bda_buffer(r, &r->buf_draw_counts[i]);
     }
+    free(r->mesh_vcounts);   r->mesh_vcounts   = NULL;
+    free(r->rt_blas);        r->rt_blas        = NULL;
+    free(r->rt_blas_bda);    r->rt_blas_bda    = NULL;
+    free(r->buf_rt_blas);    r->buf_rt_blas    = NULL;
+    free(r->pbr_tex_images); r->pbr_tex_images = NULL;
+    free(r->pbr_tex_allocs); r->pbr_tex_allocs = NULL;
+    free(r->pbr_tex_views);  r->pbr_tex_views  = NULL;
+    free(r->pbr_tex_slots);  r->pbr_tex_slots  = NULL;
 }
 
 void malphas_vk_destroy_sync_and_cmds(MalphasVkRenderer* r) {

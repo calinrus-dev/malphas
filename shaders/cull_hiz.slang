@@ -166,7 +166,7 @@ uint evaluate_instance_visibility(GpuInstanceXform xf, GpuInstanceMeta meta) {
 }
 
 void emit_indirect_draw(uint inst_idx, GpuInstanceMeta meta, uint count_slot) {
-    uint mesh_id = (meta.mesh_asset_id < 64u) ? meta.mesh_asset_id : 0u;
+    uint mesh_id = (meta.mesh_asset_id < 2048u) ? meta.mesh_asset_id : 0u;
     GpuMeshAsset mesh  = pc.bda_mesh_assets[mesh_id];
     GpuMeshAsset mesh0 = pc.bda_mesh_assets[0];
     uint idx_cnt = mesh.index_count;

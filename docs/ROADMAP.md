@@ -14,6 +14,7 @@ Milestone plan for Malphas Engine. Milestones are ordered by the dominant end-to
 | **Phase 3** | Multi-bounce Sirius GI: PBR visibility-buffer resolve (`SampleGrad`), **Tier 1 hardware `VK_KHR_ray_query` BLAS/TLAS** (`pal/vk_rt.c`), **Tier 0 `128^3` 3-cascade Global SDF Clipmap**, **half-res ReSTIR DI+PT & spatiotemporal bilateral denoiser** (`pal/vk_sirius.c`) | **Shipped** | `22/22` SPIR-V, Bench `#26` `>= 1.5x` MSE reduction, `< 0.001%` furnace bias, live Tier 1 RT & Tier 0 SDF 4K Wayland proofs |
 | **Phase 4** | Workbench, typography & showcase: 3D Move/Rotate/Scale gizmos, VFS Asset Browser + viewport drag-and-drop 3D placement ghost previews, GPU/TLSF/ECS Profiler HUD + live `EcsSchedule` parallel DAG wave visualizer, offline `1024x1024` SDF font & 58-icon atlas (`deps/stolas/assets/ui_atlas.mui`), GPU Kawase backdrop blur + hover reveal, Blender-authored Sanctum `.glb` showcase | **Shipped** | `test_workbench_gizmos_assets_and_profiler`, `22/22` SPIR-V, live 4K Dark & Light Wayland proofs (`5.25 ms` @ 4K, `191 FPS`, `0` idle GPU frames) |
 | **Phase 5** | Action/axis input (`malphas_input`), freestanding SoA physics (`malphas_physics`), Phoenix spatial audio & Vulkan FDTD room acoustics (`deps/phoenix`, `src/audio/`), standalone zero-editor zstd `.mpak` player shipping bundles (`dist/malphas-player-*.tar.gz`) | **Shipped** | `8/8` standalone crates & `.mojoc`, `10k` physics bodies in `1.24 ms/frame`, `64` FOA/HRTF voices + `-1.0 dBTP` limiter + Vulkan GPU FDTD, `PASS PLAYER DIST VERIFY` (`0` editor bytes + SHA-256 + zstd roundtrip) |
+| **Phase 6** | AAA scene caps & headless cloud GPU rendering (`2,048` meshes/BLAS/textures, `512` materials, `8,192` TLAS, `1 GiB` `.mpak`, `KHR_texture_basisu` KTX2 passthrough, `ALPHA_MASK`, `MINST001` instancing, `--headless-render`), 1:1 Amazon Lumberyard Bistro & Beeple Zero-Day benchmarks vs Bevy, multi-light/emissive ReSTIR DI + HDRI IBL, and open-world city streaming (Tokyo PLATEAU / Intel Sponza 2022) | **In Progress** (AAA caps + KTX2/alpha/instancing + `--headless-render` shipped) | `PASS VK_MESH` (`minst`), `PASS BAKER` (KTX2 + `ALPHA_MASK` + `MINST001`), live zero-display `--headless-render` 1080p proof (`3.62 ms`), upcoming Bistro / Zero-Day / City suites |
 
 ---
 
@@ -124,3 +125,17 @@ Milestone plan for Malphas Engine. Milestones are ordered by the dominant end-to
 - `10,000` active rigid bodies step and synchronize bidirectionally with ECS (`100,000` sleeping bodies incur `0` sync writes) with `0` leaks and deterministic stacking/raycast parity.
 - `64` concurrent FOA/HRTF spatial audio voices stream via `phx_audio` with `0` buffer underruns during asset streaming and physics bursts.
 - Standalone `.mpak` bundle boots cleanly on fresh Linux and Windows machines with zero Mojo SDK, `0` editor symbols/bytes, and verified SHA-256 manifest integrity.
+
+---
+
+## Phase 6 — AAA Scene Benchmarks & Headless Cloud GPU Harness *(In Progress)*
+
+### Shipped in This Milestone
+- **AAA Scene Capacity Scaling (`pal/vk_internal.h`, `pal/vk_mesh.*`, `pal/vk_rt.*`, `pal/vk_tex.*`, `shaders/*.slang`):** Scaled heap-allocated GPU resource pools to `2,048` unique meshes/BLASes, `512` PBR materials, `2,048` bindless textures, `8,192` TLAS instances, `1 GiB` `.mpak` archives, and 10-bit `material_id` (`prim_id[21:0] | material_id[9:0] << 22`) in the Visibility Buffer with zero stack blowup.
+- **glTF 2.0 KTX2 Passthrough, `ALPHA_MASK` Cutout & True Instancing (`scripts/malphas_baker.py`, `pal/vk_mesh.c`, `pal/vk_tex.c`, `shaders/visibility.slang`):** Added `KHR_texture_basisu` zero-reencode KTX2 passthrough, per-material `ALPHA_MASK`/`alphaCutoff`/`doubleSided` (`materials_flags.bin`) cutout discard in the Visibility Buffer pass, and `--instanced` scene deduplication emitting `MINST001` (`instances.minst`, `64 B` `MinstRecord64`).
+- **Display-Less Vulkan 1.3 Offscreen Renderer (`pal/vk_device.c`, `pal/vk_renderer.c`, `pal/pal_posix.c`):** Added `malphas_vk_renderer_create_headless` (`--headless-render --width W --height H`) bypassing Wayland/XCB/`VK_KHR_swapchain` entirely to run full Tier-1 RT + Sirius GI + Workbench/Player benchmarks on headless cloud/server GPUs (e.g., Google Colab NVIDIA L4 24 GB) — live-verified at `1920x1080` (`3.62 ms`) and `1280x720` player (`2.38 ms`) with `WAYLAND_DISPLAY` and `DISPLAY` unset.
+
+### Next Deliverables
+- **Amazon Lumberyard Bistro 1:1 Benchmark vs Bevy:** Ephemeral downloader (`bench/.cache/bistro/`, CC-BY 4.0, 2.83M tris, ~1,188 instanced meshes, 132 materials) + reproducible 3-camera Bevy parity harness (`avg`/`p50`/`p99`/`1% low` + PNG captures on RTX 3070 Ti & Colab L4).
+- **Multi-Light BDA, Emissive Triangle ReSTIR DI & HDRI Skybox IBL:** Enables 1:1 Sirius GI vs Bevy ray-traced GI comparison on **Beeple Zero-Day** (CC-BY 4.0, ~10k emissive triangles) plus `many_lights` and `many_cubes`.
+- **Open-World City Streaming & Meshlet Benchmark:** MLIT Project PLATEAU Tokyo (CC-BY 4.0 GLB tiles) / Intel Sponza 2022 (3.7M–8.8M tris) showcasing `io_uring` streaming, floating origin, Hi-Z culling, and `GPU_SWARM` crowds.

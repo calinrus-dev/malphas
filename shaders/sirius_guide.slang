@@ -319,7 +319,7 @@ bool reconstruct_vis_probe(
 
     SiriusInstanceXformGPU xf = spc.bda_instances[inst_idx];
     SiriusInstanceMetaGPU meta = spc.bda_inst_meta[inst_idx];
-    uint mid = (meta.mesh_asset_id < 64u) ? meta.mesh_asset_id : 0u;
+    uint mid = (meta.mesh_asset_id < 2048u) ? meta.mesh_asset_id : 0u;
     SiriusMeshAssetGPU* mesh_tbl = (SiriusMeshAssetGPU*)spc.bda_mesh_assets;
     SiriusMeshAssetGPU mesh = mesh_tbl[mid];
     uint tri_base = prim_id * 3u;
@@ -413,7 +413,7 @@ bool test_shadow_ray_sirius(float3 ro, float3 rd, uint ignore_inst, uint inst_ca
         } else {
             float3 bmin = float3(-0.5f, -0.5f, -0.5f);
             float3 bmax = float3( 0.5f,  0.5f,  0.5f);
-            uint mid = (m.mesh_asset_id < 64u) ? m.mesh_asset_id : 0u;
+            uint mid = (m.mesh_asset_id < 2048u) ? m.mesh_asset_id : 0u;
             if (spc.bda_mesh_assets != 0ULL) {
                 SiriusMeshAssetGPU* mtbl = (SiriusMeshAssetGPU*)spc.bda_mesh_assets;
                 if (mtbl[mid].meshlet_bounds_bda != 0ULL) {
@@ -467,7 +467,7 @@ bool trace_scene_ray(
     out_hit_mat  = (m.material_id != 0u) ? m.material_id : (hit_i + 1u);
 
     float3 b = float3(1.0f - bc.x - bc.y, bc.x, bc.y);
-    uint mid = (m.mesh_asset_id < 64u) ? m.mesh_asset_id : 0u;
+    uint mid = (m.mesh_asset_id < 2048u) ? m.mesh_asset_id : 0u;
     if (spc.bda_mesh_assets != 0ULL) {
         SiriusMeshAssetGPU* mtbl = (SiriusMeshAssetGPU*)spc.bda_mesh_assets;
         SiriusMeshAssetGPU mesh = mtbl[mid];
@@ -533,7 +533,7 @@ bool trace_scene_ray(
         } else {
             float3 bmin = float3(-0.5f, -0.5f, -0.5f);
             float3 bmax = float3( 0.5f,  0.5f,  0.5f);
-            uint mid = (m.mesh_asset_id < 64u) ? m.mesh_asset_id : 0u;
+            uint mid = (m.mesh_asset_id < 2048u) ? m.mesh_asset_id : 0u;
             if (spc.bda_mesh_assets != 0ULL) {
                 SiriusMeshAssetGPU* mtbl = (SiriusMeshAssetGPU*)spc.bda_mesh_assets;
                 if (mtbl[mid].meshlet_bounds_bda != 0ULL) {
@@ -685,7 +685,7 @@ void cs_sirius_update(uint3 tid : SV_DispatchThreadID) {
         uint2 vis = g_vis_buffer.Load(int3(px, 0));
         entity_id = vis.x;
         if (entity_id == 0u || (entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u) return;
-        uint prim_id = vis.y & 0x00FFFFFFu;
+        uint prim_id = vis.y & 0x003FFFFFu;
         if (!resolve_inst_sirius(entity_id, trace_cap, self_inst)) return;
         float2 ndc_p = ((float2(px) + 0.5f - float2(float(vp_x), float(vp_y))) / float2(float(vp_w), float(vp_h))) * 2.0f - 1.0f;
         if (!reconstruct_vis_probe(self_inst, prim_id, ndc_p, probe_pos, world_n)) return;

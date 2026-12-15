@@ -144,7 +144,7 @@ int32_t malphas_mtex_parse(const uint8_t* data, size_t size, MalphasMtexView* ou
 #include "vk_internal.h"
 
 void malphas_vk_tex_destroy_all(MalphasVkRenderer* r) {
-    if (!r || !r->device) return;
+    if (!r || !r->device || !r->pbr_tex_images || !r->pbr_tex_allocs || !r->pbr_tex_views || !r->pbr_tex_slots) return;
     for (uint32_t i = 0u; i < r->pbr_tex_count; ++i) {
         if (r->pbr_tex_slots[i] != MALPHAS_BINDLESS_INVALID_SLOT) {
             malphas_vk_bindless_free_texture(r, r->pbr_tex_slots[i]);
@@ -177,7 +177,8 @@ static int32_t mtex_to_vk_format(uint32_t fmt) {
 }
 
 static uint32_t upload_single_mtex(MalphasVkRenderer* r, const MalphasMtexView* tv) {
-    if (!r || !tv || r->pbr_tex_count >= MALPHAS_MAX_PBR_TEXTURES) return MALPHAS_BINDLESS_INVALID_SLOT;
+    if (!r || !tv || !r->pbr_tex_images || !r->pbr_tex_allocs || !r->pbr_tex_views || !r->pbr_tex_slots ||
+        r->pbr_tex_count >= MALPHAS_MAX_PBR_TEXTURES) return MALPHAS_BINDLESS_INVALID_SLOT;
 
     const int32_t vk_fmt = mtex_to_vk_format(tv->header.format);
     const VkFlags usage  = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -342,6 +343,17 @@ int32_t malphas_vk_tex_load_from_mpak(
                 out_tex_info[m].flags |= 2u;
                 loaded_cnt++;
             }
+        }
+    }
+    /* Optional per-material alpha-mask / double-sided / cutoff metadata (uint32_t per material) */
+    MalphasMpakSlice fsl;
+    if (malphas_mpak_find_path(mpak, "materials_flags.bin", &fsl) == 0 && fsl.size >= 4ULL) {
+        const uint32_t fn = (uint32_t)(fsl.size / 4ULL);
+        const uint32_t lim = fn < n ? fn : n;
+        for (uint32_t m = 0u; m < lim; ++m) {
+            uint32_t mf = 0u;
+            memcpy(&mf, fsl.data + (size_t)m * 4u, 4u);
+            out_tex_info[m].flags |= (mf & ~3u);
         }
     }
     if (n >= 6u) {

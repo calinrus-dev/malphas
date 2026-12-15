@@ -23,7 +23,7 @@ extern "C" {
 #define MALPHAS_MTEX_FMT_ASTC4X4_UNORM  6u
 #define MALPHAS_MTEX_MAX_DIM            4096u
 #define MALPHAS_MTEX_MAX_MIPS           13u
-#define MALPHAS_MAX_PBR_TEXTURES        128u
+#define MALPHAS_MAX_PBR_TEXTURES        2048u
 
 typedef struct MtexHeaderC {
     uint64_t magic;

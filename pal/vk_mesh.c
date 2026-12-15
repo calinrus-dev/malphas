@@ -148,6 +148,24 @@ int32_t malphas_mmat_parse(const uint8_t* data, size_t size, const GpuMaterial32
     return 0;
 }
 
+int32_t malphas_minst_parse(const uint8_t* data, size_t size, const MinstRecord64** out_insts, uint32_t* out_count) {
+    if (!data || !out_insts || !out_count) return -1;
+    *out_insts = NULL;
+    *out_count = 0u;
+    if (size < sizeof(MinstHeaderC)) return -4;
+
+    MinstHeaderC h;
+    memcpy(&h, data, sizeof(h));
+    if (h.magic != MALPHAS_MINST_MAGIC_U64) return -2;
+    if (h.version != MALPHAS_ASSET_VERSION_U32) return -3;
+    if (h.instance_count > 65536u) return -5;
+    if (sizeof(MinstHeaderC) + (size_t)h.instance_count * sizeof(MinstRecord64) > size) return -4;
+
+    *out_insts = (const MinstRecord64*)(data + sizeof(MinstHeaderC));
+    *out_count = h.instance_count;
+    return 0;
+}
+
 uint32_t malphas_default_pbr_materials(GpuMaterial32* out_mats, uint32_t max_count) {
     static const GpuMaterial32 k_defaults[10] = {
         { { 0.20f, 0.23f, 0.29f }, 0.18f, { 0.00f, 0.00f, 0.00f }, 0.90f }, /* 1: Obsidian Titanium */
@@ -175,7 +193,7 @@ uint32_t malphas_default_pbr_materials(GpuMaterial32* out_mats, uint32_t max_cou
 
 #include "vk_internal.h"
 
-#define MALPHAS_MPAK_MAX_FILE_BYTES (64u * 1024u * 1024u)
+#define MALPHAS_MPAK_MAX_FILE_BYTES (1024ULL * 1024ULL * 1024ULL)
 #define MALPHAS_PI_F 3.14159265358979323846f
 
 typedef struct TempMesh {
@@ -361,10 +379,11 @@ static int32_t upload_mesh_pool(
     uint32_t               mat_count,
     const MalphasMpakView* mpak
 ) {
-    if (!r || !meshes || mesh_count == 0u || mesh_count > MAX_MESH_ASSETS) return -1;
+    if (!r || !meshes || mesh_count == 0u || mesh_count > MAX_MESH_ASSETS || !r->mesh_vcounts) return -1;
 
-    uint32_t v_offsets[MAX_MESH_ASSETS];
-    uint32_t i_offsets[MAX_MESH_ASSETS];
+    uint32_t* v_offsets = (uint32_t*)calloc(mesh_count, sizeof(uint32_t));
+    uint32_t* i_offsets = (uint32_t*)calloc(mesh_count, sizeof(uint32_t));
+    if (!v_offsets || !i_offsets) { free(v_offsets); free(i_offsets); return -2; }
     uint32_t total_verts = 0u;
     uint32_t total_indices = 0u;
     for (uint32_t i = 0u; i < mesh_count; ++i) {
@@ -406,6 +425,8 @@ static int32_t upload_mesh_pool(
         malphas_vk_destroy_bda_buffer(r, &n_indices);
         malphas_vk_destroy_bda_buffer(r, &n_bounds);
         malphas_vk_destroy_bda_buffer(r, &n_mats);
+        free(v_offsets);
+        free(i_offsets);
         return -2;
     }
 
@@ -465,6 +486,8 @@ static int32_t upload_mesh_pool(
         assets[i].meshlet_count      = meshes[src].meshlet_count;
         r->mesh_vcounts[i]           = meshes[src].vcount;
     }
+    free(v_offsets);
+    free(i_offsets);
     if (r->rt_enabled) (void)malphas_vk_rt_rebuild_blas(r);
     return 0;
 }
@@ -509,8 +532,9 @@ static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
         (void)malphas_mmat_parse(mat_sl.data, (size_t)mat_sl.size, &mats, &mat_count);
     }
 
-    TempMesh loaded[MAX_MESH_ASSETS];
-    memset(loaded, 0, sizeof(loaded));
+    const uint32_t loaded_cap = want_meshes > 6u ? want_meshes : 6u;
+    TempMesh* loaded = (TempMesh*)calloc(loaded_cap, sizeof(TempMesh));
+    if (!loaded) { free(raw); return -3; }
     uint32_t count = 0u;
     uint32_t total_verts = 0u;
     uint32_t total_tris = 0u;
@@ -532,6 +556,7 @@ static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
         loaded[count].idx           = (uint32_t*)malloc((size_t)mv.header.index_count * sizeof(uint32_t));
         if (!loaded[count].pos || !loaded[count].attr || !loaded[count].idx) {
             free_temp_meshes(loaded, count + 1u);
+            free(loaded);
             free(raw);
             return -3;
         }
@@ -563,6 +588,7 @@ static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
 
     int32_t rc = (count > 0u) ? upload_mesh_pool(r, loaded, count, mats, mat_count, &mpak) : -4;
     free_temp_meshes(loaded, count);
+    free(loaded);
     free(raw);
     if (rc == 0) {
         fprintf(stderr, "MESH POOL | source=%s meshes=%u mats=%u verts=%u tris=%u\n",

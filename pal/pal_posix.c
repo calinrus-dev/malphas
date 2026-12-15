@@ -327,6 +327,9 @@ static int32_t wait_for_os_or_reload(
 int main(int argc, char** argv) {
     (void)signal(SIGPIPE, SIG_IGN);
     int         headless       = 0;
+    int         headless_ren   = 0;
+    uint32_t    req_w          = 1280u;
+    uint32_t    req_h          = 720u;
     uint32_t    max_frames     = 0u;
     uint32_t    verify_idle_ms = 0u;
     const char* screenshot_ppm = NULL;
@@ -357,6 +360,9 @@ int main(int argc, char** argv) {
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--headless-check") == 0) headless = 1;
+        else if (strcmp(argv[i], "--headless-render") == 0) headless_ren = 1;
+        else if (strcmp(argv[i], "--width") == 0 && i + 1 < argc) req_w = (uint32_t)strtoul(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--height") == 0 && i + 1 < argc) req_h = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--core") == 0 && i + 1 < argc) core_lib = argv[++i];
         else if (strcmp(argv[i], "--shaders") == 0 && i + 1 < argc) shader_dir = argv[++i];
         else if (strcmp(argv[i], "--pak") == 0 && i + 1 < argc) pak_path = argv[++i];
@@ -385,6 +391,7 @@ int main(int argc, char** argv) {
     }
 
 #if !defined(__linux__)
+    (void)headless_ren; (void)req_w; (void)req_h;
     (void)max_frames; (void)verify_idle_ms; (void)screenshot_ppm; (void)shader_dir; (void)pak_path;
     (void)has_pick_at; (void)pick_at_x; (void)pick_at_y;
     (void)has_click_at; (void)click_at_x; (void)click_at_y;
@@ -450,44 +457,36 @@ int main(int argc, char** argv) {
     xcb_win.fd = -1;
 
     void* vk_renderer = NULL;
-    int use_wayland = 0;
-    int have_window = 0;
+    int use_wayland = 0, use_headless = 0, have_window = 0;
     const char* title = "Malphas Engine — Visual Workbench (Vulkan 1.3)";
     const char* force_backend = getenv("MALPHAS_BACKEND");
     const char* wl_disp = getenv("WAYLAND_DISPLAY");
-    const int try_wl  = (wl_disp != NULL && wl_disp[0] != '\0') &&
-                        (force_backend == NULL || strcmp(force_backend, "xcb") != 0);
-    const int try_xcb = (force_backend == NULL || strcmp(force_backend, "wayland") != 0);
+    if (headless_ren && vk_rc == 0) {
+        if (malphas_vk_renderer_create_headless(&vk_rt, &vk_caps, req_w, req_h, shader_dir, &vk_renderer) == 0) {
+            use_headless = 1; have_window = 1;
+            if (max_frames == 0u) max_frames = 3u;
+        }
+    }
+    const int try_wl  = !use_headless && (wl_disp != NULL && wl_disp[0] != '\0') && (force_backend == NULL || strcmp(force_backend, "xcb") != 0);
+    const int try_xcb = !use_headless && (force_backend == NULL || strcmp(force_backend, "wayland") != 0);
 
     if (vk_rc == 0 && try_wl && vk_rt.has_wayland_surface != 0u) {
-        if (pal_wl_open(&wl_win, 1280u, 720u, title) == 0) {
-            if (malphas_vk_renderer_create_wayland(
-                    &vk_rt, &vk_caps, wl_win.display, wl_win.surface,
-                    wl_win.width, wl_win.height, shader_dir, &vk_renderer) == 0) {
-                use_wayland = 1;
-                have_window = 1;
-            } else {
-                pal_wl_close(&wl_win);
-            }
+        if (pal_wl_open(&wl_win, req_w, req_h, title) == 0) {
+            if (malphas_vk_renderer_create_wayland(&vk_rt, &vk_caps, wl_win.display, wl_win.surface, wl_win.width, wl_win.height, shader_dir, &vk_renderer) == 0) {
+                use_wayland = 1; have_window = 1;
+            } else { pal_wl_close(&wl_win); }
         }
     }
 
     if (!have_window && vk_rc == 0 && try_xcb && vk_rt.has_xcb_surface != 0u) {
-        if (malphas_xcb_window_create(&xcb_win, 1280u, 720u, title) == 0) {
-            const int32_t rrc = malphas_vk_renderer_create_xcb(
-                &vk_rt, &vk_caps, xcb_win.conn, xcb_win.win,
-                xcb_win.width, xcb_win.height, shader_dir, &vk_renderer
-            );
+        if (malphas_xcb_window_create(&xcb_win, req_w, req_h, title) == 0) {
+            const int32_t rrc = malphas_vk_renderer_create_xcb(&vk_rt, &vk_caps, xcb_win.conn, xcb_win.win, xcb_win.width, xcb_win.height, shader_dir, &vk_renderer);
             if (rrc != 0) {
                 fprintf(stderr, "error: Vulkan 1.3 Dynamic Rendering init failed (rc=%d, shaders=%s)\n", rrc, shader_dir);
-                malphas_xcb_window_destroy(&xcb_win);
-                core.shutdown_fn(&host);
-                core_unload(&core);
-                malphas_vk_unload(&vk_rt);
+                malphas_xcb_window_destroy(&xcb_win); core.shutdown_fn(&host); core_unload(&core); malphas_vk_unload(&vk_rt);
                 return 3;
             }
-            use_wayland = 0;
-            have_window = 1;
+            use_wayland = 0; have_window = 1;
         }
     }
 
@@ -525,19 +524,20 @@ int main(int argc, char** argv) {
         }
         const int poll_extra_fd = (wake_mux_fd >= 0) ? wake_mux_fd : inotify_fd;
         MalphasInputEvent events[64];
-        uint32_t win_w = use_wayland ? wl_win.width : xcb_win.width;
-        uint32_t win_h = use_wayland ? wl_win.height : xcb_win.height;
+        const char* be_name = use_headless ? "headless_vk" : (use_wayland ? "wayland" : "xcb");
+        uint32_t win_w = use_headless ? req_w : (use_wayland ? wl_win.width : xcb_win.width);
+        uint32_t win_h = use_headless ? req_h : (use_wayland ? wl_win.height : xcb_win.height);
 
         frame.fb_width              = win_w;
         frame.fb_height             = win_h;
-        frame.dpi_scale             = use_wayland ? (float)wl_win.dpi_scale : 1.0f;
+        frame.dpi_scale             = (!use_headless && use_wayland) ? (float)wl_win.dpi_scale : 1.0f;
         frame.input_events_ptr      = (uint64_t)(uintptr_t)events;
         frame.io_table_ptr          = (uint64_t)(uintptr_t)&io_table;
         frame.upload_ring_capacity  = malphas_vk_renderer_upload_ring_capacity(vk_renderer);
         frame.ui_primitive_capacity = malphas_vk_renderer_ui_capacity(vk_renderer);
 
         printf("WORKBENCH LIVE | BACKEND=%s GPU=\"%s\" VK=1.%u TIER=%u SG=%u VRAM=%lluMiB XFER=0x%x(REBAR=%u,ASYNC=%u,UMA=%u) MAX_INST=%u UI_CAP=%u SCHEMAS=%u UI_BDA=0x%llx\n",
-               use_wayland ? "wayland" : "xcb",
+               be_name,
                vk_rt.device_name,
                (vk_caps.api_version >> 12u) & 0x3FFu,
                vk_caps.hw_ray_query, vk_caps.subgroup_size,
@@ -554,33 +554,26 @@ int main(int argc, char** argv) {
 
         const double t_start = now_monotonic_sec();
         double t_prev = t_start;
-        uint32_t rendered_frames = 0u;
-        uint32_t idle_entries = 0u;
-        uint32_t last_sel_id = 0u;
-        int running = 1;
-        int idle_verified = 0;
+        uint32_t rendered_frames = 0u, idle_entries = 0u, last_sel_id = 0u;
+        int running = 1, idle_verified = 0;
 
         while (running) {
-            uint32_t need_resize = 0u;
-            uint32_t closed = 0u;
-            uint32_t ev_count = use_wayland
-                ? pal_wl_drain_events(&wl_win, events, 64u, &need_resize, &closed)
-                : malphas_xcb_drain_events(&xcb_win, events, 64u, &need_resize, &closed);
-
-            if (closed) { running = 0; break; }
-
-            win_w = use_wayland ? wl_win.width : xcb_win.width;
-            win_h = use_wayland ? wl_win.height : xcb_win.height;
-            frame.fb_width      = win_w;
-            frame.fb_height     = win_h;
-            frame.dpi_scale     = use_wayland ? (float)(wl_win.dpi_scale > 0u ? wl_win.dpi_scale : 1u) : 1.0f;
-            frame.mouse_x       = use_wayland ? wl_win.mouse_x : xcb_win.mouse_x;
-            frame.mouse_y       = use_wayland ? wl_win.mouse_y : xcb_win.mouse_y;
-            frame.key_modifiers = use_wayland ? wl_win.key_modifiers : xcb_win.key_modifiers;
-
-            if (need_resize) {
-                malphas_vk_renderer_resize(vk_renderer, win_w, win_h);
+            uint32_t need_resize = 0u, closed = 0u, ev_count = 0u;
+            if (!use_headless) {
+                ev_count = use_wayland
+                    ? pal_wl_drain_events(&wl_win, events, 64u, &need_resize, &closed)
+                    : malphas_xcb_drain_events(&xcb_win, events, 64u, &need_resize, &closed);
+                if (closed) { running = 0; break; }
+                win_w = use_wayland ? wl_win.width : xcb_win.width;
+                win_h = use_wayland ? wl_win.height : xcb_win.height;
+                frame.dpi_scale     = use_wayland ? (float)(wl_win.dpi_scale > 0u ? wl_win.dpi_scale : 1u) : 1.0f;
+                frame.mouse_x       = use_wayland ? wl_win.mouse_x : xcb_win.mouse_x;
+                frame.mouse_y       = use_wayland ? wl_win.mouse_y : xcb_win.mouse_y;
+                frame.key_modifiers = use_wayland ? wl_win.key_modifiers : xcb_win.key_modifiers;
+                if (need_resize) malphas_vk_renderer_resize(vk_renderer, win_w, win_h);
             }
+            frame.fb_width  = win_w;
+            frame.fb_height = win_h;
 
             if (has_pick_at) {
                 if ((rendered_frames == 1u || rendered_frames == 2u) && ev_count < 64u) {
@@ -644,8 +637,10 @@ int main(int argc, char** argv) {
 
             core.tick_fn(&host);
 
-            if (use_wayland) pal_wl_set_cursor(&wl_win, frame.cursor_shape);
-            else malphas_xcb_set_cursor(&xcb_win, frame.cursor_shape);
+            if (!use_headless) {
+                if (use_wayland) pal_wl_set_cursor(&wl_win, frame.cursor_shape);
+                else malphas_xcb_set_cursor(&xcb_win, frame.cursor_shape);
+            }
 
             /* Upload embedded/updated SDF UI atlas whenever core marks ui_atlas_dirty */
             if (frame.ui_atlas_dirty != 0u && frame.ui_atlas_rgba_ptr != 0ULL) {
@@ -669,8 +664,8 @@ int main(int argc, char** argv) {
                 ai_rt, ai_cap_dst, (uint32_t)sizeof(ai_cap_dst), &ai_cap_win, &ai_cap_max_w
             );
 
-            /* Never block in idle poll(-1) while GPU pick readback or on-demand capture is pending */
-            if (frame.request_idle_wait != 0u && frame.pick_drain_frames == 0u && !has_ai_cap) {
+            /* Never block in idle poll(-1) while GPU pick readback, headless render, or capture is pending */
+            if (!use_headless && frame.request_idle_wait != 0u && frame.pick_drain_frames == 0u && !has_ai_cap) {
                 ++idle_entries;
                 uint32_t reload_ready = 0u;
 
@@ -766,7 +761,7 @@ int main(int argc, char** argv) {
         }
 
         printf("WORKBENCH EXIT | backend=%s rendered_frames=%u idle_waits=%u selected=%u picked=%llu ui_prims=%u reloads=%u\n",
-               use_wayland ? "wayland" : "xcb",
+               be_name,
                rendered_frames, idle_entries, last_sel_id,
                (unsigned long long)vk_caps.picked_entity_id,
                frame.ui_primitive_count, core.generation);
@@ -775,8 +770,10 @@ int main(int argc, char** argv) {
         if (inotify_fd >= 0) close(inotify_fd);
         if (ai_rt) pal_ai_destroy(ai_rt);
         malphas_vk_renderer_destroy(vk_renderer);
-        if (use_wayland) pal_wl_close(&wl_win);
-        else malphas_xcb_window_destroy(&xcb_win);
+        if (!use_headless) {
+            if (use_wayland) pal_wl_close(&wl_win);
+            else malphas_xcb_window_destroy(&xcb_win);
+        }
     } else
 #endif
     {
