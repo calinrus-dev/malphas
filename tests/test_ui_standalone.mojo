@@ -10,7 +10,10 @@ from ui.ui import (
     ICON_LOAD, ICON_PLUS, ICON_TRASH, ICON_CARET_RIGHT, ICON_CARET_DOWN,
     ICON_SIRIUS, ICON_EYE, ICON_CUBE, ICON_GIZMO_MOVE, ICON_SEARCH,
     ICON_SOLID, ICON_CHECK, ICON_LAST, ICON_THEME_SUN,
+    ICON_AI_SPARK, ICON_MAXIMIZE, ICON_CLOSE,
     ACCENT_COBALT, ACCENT_SAGE, ACCENT_COUNT, UiTheme, ui_set_theme, ui_tooltip,
+    ui_parse_hex_color, ui_format_hex_color, ui_hsv_to_rgba8, ui_rgba8_to_hsv,
+    UiColorPickerState, ui_color_picker, ui_segmented_3,
     ui_build_embedded_sdf_atlas, ui_glyph_uv_fp16, ui_measure_text_px,
     UI_EVENT_POINTER_MOV, UI_EVENT_POINTER_BTN, UI_EVENT_KEY,
     UI_EVENT_TEXT_CHAR, UI_EVENT_POINTER_SCROLL,
@@ -172,7 +175,7 @@ def test_layouts_fp16_and_embedded_sdf_atlas() raises:
             assert_equal(atlas[(ly * UI_ATLAS_W + lx) * 4], UInt8(0))
     var sx = Int(ICON_SOLID) & 15
     var sy = Int(ICON_SOLID) >> 4
-    assert_equal(atlas[((sy * 16 + 8) * UI_ATLAS_W + (sx * 16 + 8)) * 4], UInt8(255))
+    assert_equal(atlas[((sy * UI_ATLAS_CELL + UI_ATLAS_CELL // 2) * UI_ATLAS_W + (sx * UI_ATLAS_CELL + UI_ATLAS_CELL // 2)) * 4], UInt8(255))
 
     # Required ASCII glyphs: 'A', '0', '+', '=', '(', ')', plus lowercase & punctuation
     _check_sdf_cell(atlas, 65 - 32)  # 'A'
@@ -192,7 +195,7 @@ def test_layouts_fp16_and_embedded_sdf_atlas() raises:
     # Corner margin check on 'A' (no bleed to cell edge)
     var ax = (65 - 32) & 15
     var ay = (65 - 32) >> 4
-    assert_true(Int(atlas[((ay * 16) * UI_ATLAS_W + (ax * 16)) * 4]) < 128)
+    assert_true(Int(atlas[((ay * UI_ATLAS_CELL) * UI_ATLAS_W + (ax * UI_ATLAS_CELL)) * 4]) < 128)
 
     var uv_a = ui_glyph_uv_fp16(UInt32(65 - 32))
     assert_true(fp16_to_f32(uv_a[2]) > fp16_to_f32(uv_a[0]))
@@ -542,6 +545,75 @@ def test_fluent_themes_accent_and_tooltip_overlay() raises:
     assert_equal(blk[unsafe_offset=0], blk[unsafe_offset=1])
     _ = prims[0]
     _ = evs[0]
+    _tracker_end(blk)
+
+
+def test_color_hex_hsv_picker_and_segmented() raises:
+    # 1. Exact #RRGGBB parse & format round-trip
+    var col: UInt32 = 0
+    var s_hex = String("#4C9AEC")
+    var sb = s_hex.as_bytes()
+    assert_true(ui_parse_hex_color(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(sb.unsafe_ptr())), len(sb), col))
+    assert_equal(col, rgba8(0x4C, 0x9A, 0xEC, 0xFF))
+    var out_b = StaticTuple[UInt8, 16](fill=0)
+    var op = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=out_b)))
+    assert_equal(ui_format_hex_color(col, op, 16), 7)
+    var fmt_s = String()
+    for i in range(7):
+        fmt_s += chr(Int(out_b[i]))
+    assert_equal(fmt_s, String("#4C9AEC"))
+    # Invalid hex fails without mutating col
+    var bad = String("#ZZZZZZ")
+    var bb = bad.as_bytes()
+    assert_true(not ui_parse_hex_color(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(bb.unsafe_ptr())), len(bb), col))
+    assert_equal(col, rgba8(0x4C, 0x9A, 0xEC, 0xFF))
+
+    # 2. HSV round-trip accuracy
+    var hsv = ui_rgba8_to_hsv(col)
+    var back = ui_hsv_to_rgba8(hsv[0], hsv[1], hsv[2])
+    var dr = abs(Int((back >> 24) & 0xFF) - 0x4C)
+    var dg = abs(Int((back >> 16) & 0xFF) - 0x9A)
+    var db = abs(Int((back >> 8) & 0xFF) - 0xEC)
+    assert_true(dr <= 2 and dg <= 2 and db <= 2)
+
+    # 3. Interactive color picker popover + segmented 3D/2D/UI widget
+    var blk = _tracker_begin()
+    var ctx = UiContext()
+    assert_equal(ui_ctx_init(ctx, _mock_alloc, 512), 0)
+    var prims = List[UIPrimitive](capacity=512)
+    for _ in range(512):
+        prims.append(UIPrimitive.panel(0, 0, 0, 0, 0, 0))
+    var pp = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(prims.unsafe_ptr()))
+    var picker = UiColorPickerState()
+    var mode: UInt32 = 0
+
+    # Click swatch at (20, 20) to open HSV overlay (press + release)
+    var evs = [
+        UiInputEvent(UI_EVENT_POINTER_BTN, UI_BTN_LEFT, 20.0, 20.0),
+        UiInputEvent(UI_EVENT_POINTER_BTN, UI_BTN_LEFT | UI_BTN_RELEASE_BIT, 20.0, 20.0),
+    ]
+    ui_begin_frame(ctx, 800.0, 600.0, 1.0, pp, 512, Pointer[UiInputEvent, ImmutAnyOrigin](unsafe_from_address=Int(evs.unsafe_ptr())), 2, 0.1)
+    _ = ui_color_picker(ctx, ui_id(String("accent_pick")), UiRect(10.0, 10.0, 120.0, 24.0), col, picker)
+    assert_true(picker.open)
+    assert_true(ctx.overlay_count > 100)  # 12x8 SV grid + 18 hue steps + 6 presets
+    _ = ui_end_frame(ctx)
+
+    # Click middle segment ("2D") of ui_segmented_3
+    var evs2 = [
+        UiInputEvent(UI_EVENT_POINTER_BTN, UI_BTN_LEFT, 250.0, 20.0),
+        UiInputEvent(UI_EVENT_POINTER_BTN, UI_BTN_LEFT | UI_BTN_RELEASE_BIT, 250.0, 20.0),
+    ]
+    ui_begin_frame(ctx, 800.0, 600.0, 1.0, pp, 512, Pointer[UiInputEvent, ImmutAnyOrigin](unsafe_from_address=Int(evs2.unsafe_ptr())), 2, 0.2)
+    var seg_ch = ui_segmented_3(ctx, ui_id(String("vmode")), UiRect(200.0, 10.0, 100.0, 24.0), String("3D"), String("2D"), String("UI"), mode)
+    assert_true(seg_ch)
+    assert_equal(mode, UInt32(1))
+    _ = ui_end_frame(ctx)
+
+    ui_ctx_destroy(ctx, _mock_free)
+    assert_equal(blk[unsafe_offset=0], blk[unsafe_offset=1])
+    _ = prims[0]
+    _ = evs[0]
+    _ = evs2[0]
     _tracker_end(blk)
 
 

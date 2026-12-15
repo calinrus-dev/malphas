@@ -28,6 +28,9 @@ comptime KEY_UP: UInt32 = 9
 comptime KEY_DOWN: UInt32 = 10
 comptime KEY_HOME: UInt32 = 11
 comptime KEY_END: UInt32 = 12
+comptime KEY_F1: UInt32 = 13
+comptime KEY_F11: UInt32 = 14
+comptime KEY_F12: UInt32 = 15
 
 comptime MOD_SHIFT: UInt32 = 1
 comptime MOD_CTRL: UInt32 = 2
@@ -43,6 +46,21 @@ comptime CURSOR_POINTER: UInt32 = 1
 comptime CURSOR_TEXT: UInt32 = 2
 comptime CURSOR_RESIZE_EW: UInt32 = 3
 comptime CURSOR_RESIZE_NS: UInt32 = 4
+comptime CURSOR_GRAB: UInt32 = 5
+comptime CURSOR_GRABBING: UInt32 = 6
+comptime CURSOR_CROSSHAIR: UInt32 = 7
+
+comptime AI_STATE_IDLE: UInt32 = 0
+comptime AI_STATE_THINKING: UInt32 = 1
+comptime AI_STATE_STREAMING: UInt32 = 2
+comptime AI_STATE_TOOL_WAIT: UInt32 = 3
+comptime AI_STATE_ERROR: UInt32 = 4
+
+comptime AI_SUBMIT_QUEUE: UInt32 = 0
+comptime AI_SUBMIT_STEER: UInt32 = 1
+comptime AI_SUBMIT_CANCEL: UInt32 = 2
+comptime AI_SUBMIT_CLEAR: UInt32 = 3
+comptime AI_SUBMIT_HOST_OP: UInt32 = 4
 
 comptime FRAME_FLAG_CAMERA_WRITTEN: UInt32 = 1
 comptime FRAME_FLAG_SHOW_GUIDES_OVERLAY: UInt32 = 2
@@ -67,6 +85,42 @@ comptime WriteFileFn = def(
     Pointer[UInt8, ImmutAnyOrigin],
     OpaquePointer[ImmutAnyOrigin],
     UInt64,
+    UInt32,
+) thin abi("C") -> Int32
+comptime AiSubmitFn = def(
+    OpaquePointer[MutUntrackedOrigin],
+    Pointer[UInt8, ImmutAnyOrigin],
+    UInt32,
+    UInt32,
+) thin abi("C") -> Int32
+comptime AiConfigFn = def(
+    OpaquePointer[MutUntrackedOrigin],
+    Pointer[UInt8, ImmutAnyOrigin],
+    UInt32,
+    UInt32,
+) thin abi("C") -> Int32
+comptime AiPollStateFn = def(
+    OpaquePointer[MutUntrackedOrigin],
+    OpaquePointer[MutUntrackedOrigin],
+    Pointer[UInt8, MutUntrackedOrigin],
+    UInt32,
+) thin abi("C") -> Int32
+comptime AiPollToolFn = def(
+    OpaquePointer[MutUntrackedOrigin],
+    Pointer[UInt32, MutUntrackedOrigin],
+    Pointer[UInt8, MutUntrackedOrigin],
+    UInt32,
+) thin abi("C") -> Int32
+comptime AiToolResultFn = def(
+    OpaquePointer[MutUntrackedOrigin],
+    UInt32,
+    Int32,
+    Pointer[UInt8, ImmutAnyOrigin],
+) thin abi("C") -> Int32
+comptime AiPublishCtxFn = def(
+    OpaquePointer[MutUntrackedOrigin],
+    Pointer[UInt8, ImmutAnyOrigin],
+    UInt32,
     UInt32,
 ) thin abi("C") -> Int32
 
@@ -95,6 +149,41 @@ struct HostIoTable(TrivialRegisterPassable):
     var write_file_fn: WriteFileFn
     var reserved0: UInt64
     var reserved1: UInt64
+
+
+@fieldwise_init
+struct AiStatus(TrivialRegisterPassable):
+    var state: UInt32
+    var queued_count: UInt32
+    var response_seq: UInt32
+    var text_len: UInt32
+    var prompt_tokens: UInt32
+    var completion_tokens: UInt32
+    var total_tokens: UInt32
+    var est_cost_microusd: UInt32
+    var provider_id: UInt32
+    var ipc_clients: UInt32
+    var active_tool_count: UInt32
+    var error_code: UInt32
+    var reserved0: UInt64
+    var reserved1: UInt64
+
+    @staticmethod
+    @always_inline
+    def empty() -> Self:
+        return Self(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+
+
+@fieldwise_init
+struct AiBridgeTable(TrivialRegisterPassable):
+    var ctx: OpaquePointer[MutUntrackedOrigin]
+    var submit_prompt: AiSubmitFn
+    var configure: AiConfigFn
+    var poll_state: AiPollStateFn
+    var poll_tool_req: AiPollToolFn
+    var submit_tool_result: AiToolResultFn
+    var publish_scene_ctx: AiPublishCtxFn
+    var reserved0: UInt64
 
 
 @fieldwise_init
@@ -149,7 +238,7 @@ struct FrameState(TrivialRegisterPassable):
     var key_modifiers: UInt32
     var pick_drain_frames: UInt32
     var ui_atlas_dirty: UInt32
-    var reserved0: UInt64
+    var ai_bridge_ptr: UInt64
     var reserved1: UInt64
 
 
@@ -170,6 +259,8 @@ def verify_abi_sizes():
     comptime assert size_of[InputEvent]() == 16, "InputEvent must be 16 bytes"
     comptime assert size_of[ComponentSchema]() == 32, "ComponentSchema must be 32 bytes"
     comptime assert size_of[HostIoTable]() == 32, "HostIoTable must be 32 bytes"
+    comptime assert size_of[AiStatus]() == 64, "AiStatus must be 64 bytes"
+    comptime assert size_of[AiBridgeTable]() == 64, "AiBridgeTable must be 64 bytes"
     comptime assert size_of[VkCaps]() == 64, "VkCaps must be 64 bytes"
     comptime assert size_of[FrameState]() == 192, "FrameState must be 192 bytes"
     comptime assert size_of[HostTable]() == 64, "HostTable must be 64 bytes"

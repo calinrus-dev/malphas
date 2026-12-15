@@ -15,6 +15,10 @@ from ui.atlas import (
     ICON_SOLID, ICON_CHECK,
     ICON_GIZMO_ROTATE, ICON_GIZMO_SCALE, ICON_EYE_OFF, ICON_THEME_MOON, ICON_THEME_SUN,
     ICON_ACCENT_DOT, ICON_CONSOLE, ICON_DUP, ICON_CHILD, ICON_STOP, ICON_GRID,
+    ICON_AI_SPARK, ICON_SEND, ICON_QUEUE, ICON_STEER, ICON_SETTINGS,
+    ICON_MAXIMIZE, ICON_RESTORE, ICON_PANEL_LEFT, ICON_PANEL_RIGHT,
+    ICON_VIEW_3D, ICON_VIEW_2D, ICON_COLOR_PICK, ICON_KEYS, ICON_CODE,
+    ICON_SPHERE, ICON_CAMERA, ICON_LIGHT, ICON_CLOSE,
     ICON_OPEN, ICON_LAST,
     GlyphMetric, ui_build_embedded_sdf_atlas, ui_glyph_metric, ui_glyph_uv_fp16,
     ui_measure_bytes_px, ui_measure_text_px, ui_emit_text, ui_emit_text_bytes, ui_emit_icon,
@@ -22,6 +26,7 @@ from ui.atlas import (
 from ui.theme import (
     ACCENT_COBALT, ACCENT_STEEL, ACCENT_AMBER, ACCENT_SAGE, ACCENT_CRIMSON, ACCENT_COUNT,
     UiTheme, ui_accent_rgba8, ui_mix_rgba8,
+    ui_parse_hex_color, ui_format_hex_color, ui_hsv_to_rgba8, ui_rgba8_to_hsv,
 )
 from ui.input import (
     UI_EVENT_NONE, UI_EVENT_POINTER_MOV, UI_EVENT_POINTER_BTN, UI_EVENT_KEY,
@@ -32,6 +37,7 @@ from ui.input import (
     UI_BTN_LEFT, UI_BTN_MIDDLE, UI_BTN_RIGHT, UI_BTN_RELEASE_BIT,
     UI_CURSOR_DEFAULT, UI_CURSOR_POINTER, UI_CURSOR_TEXT,
     UI_CURSOR_RESIZE_EW, UI_CURSOR_RESIZE_NS, UI_CURSOR_GRAB,
+    UI_CURSOR_GRABBING, UI_CURSOR_CROSSHAIR,
     UiInputEvent, TextEditState, UiInputState,
     ui_id, ui_id_u64, ui_format_f32_into, ui_parse_f32_bytes,
     ui_input_begin_frame, ui_input_process_text_edit, verify_ui_input_layouts,
@@ -52,6 +58,9 @@ from ui.widgets import (
     ui_splitter, ui_float_scrubber, ui_vec3_row, ui_checkbox,
     ui_text_input, ui_tree_row, ui_tab_item, ui_tab_bar,
     ui_context_menu_item, ui_line_2d,
+)
+from ui.color_picker import (
+    UiColorPickerState, ui_color_picker, ui_segmented_3,
 )
 
 

@@ -41,14 +41,21 @@ MALPHAS_STATIC_ASSERT(sizeof(wl_argument) == 8, "wl_argument size");
 #define WL_REGISTRY_BIND             0u
 #define WL_COMPOSITOR_CREATE_SURFACE 0u
 #define WL_SURFACE_DESTROY           0u
+#define WL_SURFACE_ATTACH            1u
+#define WL_SURFACE_DAMAGE            2u
 #define WL_SURFACE_COMMIT            6u
 #define WL_SURFACE_SET_BUFFER_SCALE  8u
 #define WL_SEAT_GET_POINTER          0u
 #define WL_SEAT_GET_KEYBOARD         1u
 #define WL_SEAT_CAP_POINTER          1u
 #define WL_SEAT_CAP_KEYBOARD         2u
+#define WL_POINTER_SET_CURSOR        0u
 #define WL_POINTER_RELEASE           1u
 #define WL_KEYBOARD_RELEASE          0u
+#define WP_CSHAPE_MGR_DESTROY        0u
+#define WP_CSHAPE_MGR_GET_POINTER    1u
+#define WP_CSHAPE_DEV_DESTROY        0u
+#define WP_CSHAPE_DEV_SET_SHAPE      1u
 #define XDG_WM_BASE_DESTROY          0u
 #define XDG_WM_BASE_GET_XDG_SURFACE  2u
 #define XDG_WM_BASE_PONG             3u
@@ -128,15 +135,35 @@ typedef struct xdg_toplevel_listener {
     void (*close)(void*, void*);
 } xdg_toplevel_listener;
 
+struct wl_shm;
+struct wl_buffer;
+struct wl_cursor_theme;
+typedef struct wl_cursor_image {
+    uint32_t width, height, hotspot_x, hotspot_y, delay;
+} wl_cursor_image;
+typedef struct wl_cursor {
+    uint32_t          image_count;
+    wl_cursor_image** images;
+    char*             name;
+} wl_cursor;
+typedef struct wl_cursor_theme* (*PFN_wl_cursor_theme_load)(const char*, int, struct wl_shm*);
+typedef void                    (*PFN_wl_cursor_theme_destroy)(struct wl_cursor_theme*);
+typedef wl_cursor*              (*PFN_wl_cursor_theme_get_cursor)(struct wl_cursor_theme*, const char*);
+typedef struct wl_buffer*       (*PFN_wl_cursor_image_get_buffer)(wl_cursor_image*);
+
 #define PAL_WL_EVENT_QUEUE_CAP 64u
 
 typedef struct PalWlImpl {
     void*                            lib;
+    void*                            lib_cursor;
     MalphasWaylandWindow*            pub;
     struct wl_display*               display;
     struct wl_registry*              registry;
     struct wl_compositor*            compositor;
+    struct wl_shm*                   shm;
     struct wl_surface*               surface;
+    struct wl_surface*               cursor_surface;
+    struct wl_cursor_theme*          cursor_theme;
     struct wl_seat*                  seat;
     struct wl_pointer*               pointer;
     struct wl_keyboard*              keyboard;
@@ -144,9 +171,15 @@ typedef struct PalWlImpl {
     void*                            xdg_wm_base;
     void*                            xdg_surface;
     void*                            xdg_toplevel;
+    void*                            cshape_mgr;
+    void*                            cshape_dev;
     int32_t                          fd;
     uint32_t                         compositor_ver;
     uint32_t                         seat_ver;
+    uint32_t                         ptr_enter_serial;
+    uint32_t                         ptr_entered;
+    uint32_t                         cur_cursor_shape;
+    uint32_t                         cursor_applied;
     uint32_t                         logical_w;
     uint32_t                         logical_h;
     uint32_t                         pending_w;
@@ -180,20 +213,30 @@ typedef struct PalWlImpl {
     const wl_interface*              iface_pointer;
     const wl_interface*              iface_keyboard;
     const wl_interface*              iface_output;
+    const wl_interface*              iface_shm;
+    PFN_wl_cursor_theme_load         fn_ct_load;
+    PFN_wl_cursor_theme_destroy      fn_ct_destroy;
+    PFN_wl_cursor_theme_get_cursor   fn_ct_get;
+    PFN_wl_cursor_image_get_buffer   fn_ct_buf;
 
-    /* Per-instance xdg-shell v2 protocol descriptors (zero global mutable state) */
+    /* Per-instance xdg-shell v2 & wp_cursor_shape_v1 protocol descriptors */
     const wl_interface*              types_null[4];
     const wl_interface*              types_get_xdg_surface[2];
     const wl_interface*              types_get_toplevel[1];
+    const wl_interface*              types_get_cshape_dev[2];
     wl_message                       xdg_wm_base_reqs[4];
     wl_message                       xdg_wm_base_evs[1];
     wl_message                       xdg_surface_reqs[5];
     wl_message                       xdg_surface_evs[1];
     wl_message                       xdg_toplevel_reqs[14];
     wl_message                       xdg_toplevel_evs[2];
+    wl_message                       cshape_mgr_reqs[3];
+    wl_message                       cshape_dev_reqs[2];
     wl_interface                     iface_xdg_wm_base;
     wl_interface                     iface_xdg_surface;
     wl_interface                     iface_xdg_toplevel;
+    wl_interface                     iface_cshape_mgr;
+    wl_interface                     iface_cshape_dev;
 } PalWlImpl;
 
 #define LOAD_WL_SYM(dst, lib, name) \
@@ -286,10 +329,62 @@ static void wl_update_ptr_xy(PalWlImpl* w, wl_fixed_t sx, wl_fixed_t sy) {
     w->pub->mouse_y = ((float)sy / 256.0f) * sc;
     wl_push_ev(w, MALPHAS_EVENT_POINTER_MOV, 0u, w->pub->mouse_x, w->pub->mouse_y);
 }
-static void on_ptr_enter(void* d, struct wl_pointer* p, uint32_t s, struct wl_surface* sf, wl_fixed_t x, wl_fixed_t y) {
-    (void)p; (void)s; (void)sf; wl_update_ptr_xy((PalWlImpl*)d, x, y);
+static void wl_apply_cursor_now(PalWlImpl* w, uint32_t shape) {
+    if (!w || !w->pointer || !w->ptr_entered) return;
+    static const uint32_t wp_shapes[8] = { 1u, 4u, 9u, 26u, 27u, 16u, 17u, 8u };
+    static const char* const xcur_names[8] = {
+        "default", "pointer", "xterm", "ew-resize", "ns-resize", "grab", "grabbing", "crosshair"
+    };
+    const uint32_t s = shape < 8u ? shape : 0u;
+    if (w->cshape_dev) {
+        wl_argument a[2];
+        a[0].u = w->ptr_enter_serial;
+        a[1].u = wp_shapes[s];
+        wl_call(w, w->cshape_dev, WP_CSHAPE_DEV_SET_SHAPE, NULL, 0u, a);
+        w->fn_flush(w->display);
+        w->cur_cursor_shape = s;
+        w->cursor_applied   = 1u;
+        return;
+    }
+    if (w->cursor_theme && w->cursor_surface && w->fn_ct_get && w->fn_ct_buf) {
+        wl_cursor* cur = w->fn_ct_get(w->cursor_theme, xcur_names[s]);
+        if (!cur) cur = w->fn_ct_get(w->cursor_theme, "left_ptr");
+        if (cur && cur->image_count > 0u && cur->images[0]) {
+            wl_cursor_image* img = cur->images[0];
+            struct wl_buffer* buf = w->fn_ct_buf(img);
+            if (buf) {
+                wl_argument aa[3]; aa[0].o = buf; aa[1].i = 0; aa[2].i = 0;
+                wl_call(w, w->cursor_surface, WL_SURFACE_ATTACH, NULL, 0u, aa);
+                wl_argument ad[4]; ad[0].i = 0; ad[1].i = 0; ad[2].i = (int32_t)img->width; ad[3].i = (int32_t)img->height;
+                wl_call(w, w->cursor_surface, WL_SURFACE_DAMAGE, NULL, 0u, ad);
+                wl_call(w, w->cursor_surface, WL_SURFACE_COMMIT, NULL, 0u, NULL);
+                wl_argument ap[4];
+                ap[0].u = w->ptr_enter_serial;
+                ap[1].o = w->cursor_surface;
+                ap[2].i = (int32_t)img->hotspot_x;
+                ap[3].i = (int32_t)img->hotspot_y;
+                wl_call(w, w->pointer, WL_POINTER_SET_CURSOR, NULL, 0u, ap);
+                w->fn_flush(w->display);
+                w->cur_cursor_shape = s;
+                w->cursor_applied   = 1u;
+            }
+        }
+    }
 }
-static void on_ptr_leave(void* d, struct wl_pointer* p, uint32_t s, struct wl_surface* sf) { (void)d; (void)p; (void)s; (void)sf; }
+
+static void on_ptr_enter(void* d, struct wl_pointer* p, uint32_t s, struct wl_surface* sf, wl_fixed_t x, wl_fixed_t y) {
+    (void)p; (void)sf;
+    PalWlImpl* w = (PalWlImpl*)d;
+    w->ptr_enter_serial = s;
+    w->ptr_entered      = 1u;
+    w->cursor_applied   = 0u;
+    wl_apply_cursor_now(w, w->cur_cursor_shape);
+    wl_update_ptr_xy(w, x, y);
+}
+static void on_ptr_leave(void* d, struct wl_pointer* p, uint32_t s, struct wl_surface* sf) {
+    (void)p; (void)s; (void)sf;
+    ((PalWlImpl*)d)->ptr_entered = 0u;
+}
 static void on_ptr_motion(void* d, struct wl_pointer* p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
     (void)p; (void)t; wl_update_ptr_xy((PalWlImpl*)d, x, y);
 }
@@ -364,8 +459,18 @@ static void on_seat_caps(void* d, struct wl_seat* seat, uint32_t caps) {
     wl_argument a[1]; a[0].o = NULL;
     if ((caps & WL_SEAT_CAP_POINTER) && !w->pointer) {
         w->pointer = (struct wl_pointer*)wl_call(w, seat, WL_SEAT_GET_POINTER, w->iface_pointer, 0u, a);
-        if (w->pointer) wl_listen(w, w->pointer, &g_ptr_listener);
+        if (w->pointer) {
+            wl_listen(w, w->pointer, &g_ptr_listener);
+            if (w->cshape_mgr && !w->cshape_dev) {
+                wl_argument ac[2]; ac[0].o = NULL; ac[1].o = w->pointer;
+                w->cshape_dev = wl_call(w, w->cshape_mgr, WP_CSHAPE_MGR_GET_POINTER, &w->iface_cshape_dev, 0u, ac);
+            }
+        }
     } else if (!(caps & WL_SEAT_CAP_POINTER) && w->pointer) {
+        if (w->cshape_dev) {
+            wl_call(w, w->cshape_dev, WP_CSHAPE_DEV_DESTROY, NULL, WL_MARSHAL_FLAG_DESTROY, NULL);
+            w->cshape_dev = NULL;
+        }
         if (w->seat_ver >= 3u) wl_call(w, w->pointer, WL_POINTER_RELEASE, NULL, WL_MARSHAL_FLAG_DESTROY, NULL);
         else w->fn_proxy_destroy((struct wl_proxy*)w->pointer);
         w->pointer = NULL;
@@ -403,6 +508,10 @@ static void on_reg_global(void* d, struct wl_registry* reg, uint32_t name, const
     } else if (strcmp(iface, "wl_output") == 0 && !w->output) {
         w->output = (struct wl_output*)wl_bind_global(w, reg, name, w->iface_output, ver < 2u ? ver : 2u);
         if (w->output) wl_listen(w, w->output, &g_out_listener);
+    } else if (strcmp(iface, "wl_shm") == 0 && !w->shm && w->iface_shm) {
+        w->shm = (struct wl_shm*)wl_bind_global(w, reg, name, w->iface_shm, 1u);
+    } else if (strcmp(iface, "wp_cursor_shape_manager_v1") == 0 && !w->cshape_mgr) {
+        w->cshape_mgr = wl_bind_global(w, reg, name, &w->iface_cshape_mgr, 1u);
     }
 }
 static void on_reg_remove(void* d, struct wl_registry* r, uint32_t n) { (void)d; (void)r; (void)n; }
@@ -412,6 +521,16 @@ static void init_xdg_interfaces(PalWlImpl* w) {
     w->types_get_xdg_surface[0] = &w->iface_xdg_surface;
     w->types_get_xdg_surface[1] = w->iface_surface;
     w->types_get_toplevel[0]    = &w->iface_xdg_toplevel;
+    w->types_get_cshape_dev[0]  = &w->iface_cshape_dev;
+    w->types_get_cshape_dev[1]  = w->iface_pointer;
+
+    w->cshape_mgr_reqs[0] = (wl_message){ "destroy",           "",   w->types_null };
+    w->cshape_mgr_reqs[1] = (wl_message){ "get_pointer",       "no", w->types_get_cshape_dev };
+    w->cshape_mgr_reqs[2] = (wl_message){ "get_tablet_tool_v2","no", w->types_null };
+    w->cshape_dev_reqs[0] = (wl_message){ "destroy",           "",   w->types_null };
+    w->cshape_dev_reqs[1] = (wl_message){ "set_shape",         "uu", w->types_null };
+    w->iface_cshape_mgr   = (wl_interface){ "wp_cursor_shape_manager_v1", 1, 3, w->cshape_mgr_reqs, 0, NULL };
+    w->iface_cshape_dev   = (wl_interface){ "wp_cursor_shape_device_v1",  1, 2, w->cshape_dev_reqs, 0, NULL };
 
     w->xdg_wm_base_reqs[0] = (wl_message){ "destroy",           "",   w->types_null };
     w->xdg_wm_base_reqs[1] = (wl_message){ "create_positioner", "n",  w->types_null };
@@ -482,6 +601,14 @@ int32_t pal_wl_open(MalphasWaylandWindow* win, uint32_t width, uint32_t height, 
     w->iface_pointer    = (const wl_interface*)dlsym(lib, "wl_pointer_interface");
     w->iface_keyboard   = (const wl_interface*)dlsym(lib, "wl_keyboard_interface");
     w->iface_output     = (const wl_interface*)dlsym(lib, "wl_output_interface");
+    w->iface_shm        = (const wl_interface*)dlsym(lib, "wl_shm_interface");
+    w->lib_cursor       = dlopen("libwayland-cursor.so.0", RTLD_NOW | RTLD_LOCAL);
+    if (w->lib_cursor) {
+        LOAD_WL_SYM(w->fn_ct_load,    w->lib_cursor, "wl_cursor_theme_load");
+        LOAD_WL_SYM(w->fn_ct_destroy, w->lib_cursor, "wl_cursor_theme_destroy");
+        LOAD_WL_SYM(w->fn_ct_get,     w->lib_cursor, "wl_cursor_theme_get_cursor");
+        LOAD_WL_SYM(w->fn_ct_buf,     w->lib_cursor, "wl_cursor_image_get_buffer");
+    }
 
     win->impl = w; win->width = width; win->height = height; win->dpi_scale = 1u;
     if (!w->fn_connect || !w->fn_disconnect || !w->fn_get_fd || !w->fn_roundtrip ||
@@ -526,6 +653,14 @@ int32_t pal_wl_open(MalphasWaylandWindow* win, uint32_t width, uint32_t height, 
     wl_call(w, w->surface, WL_SURFACE_COMMIT, NULL, 0u, NULL);
 
     if (w->fn_roundtrip(w->display) < 0) { pal_wl_close(win); return -10; }
+    if (w->cshape_mgr && w->pointer && !w->cshape_dev) {
+        wl_argument ac[2]; ac[0].o = NULL; ac[1].o = w->pointer;
+        w->cshape_dev = wl_call(w, w->cshape_mgr, WP_CSHAPE_MGR_GET_POINTER, &w->iface_cshape_dev, 0u, ac);
+    }
+    if (!w->cshape_dev && w->shm && w->fn_ct_load) {
+        w->cursor_theme   = w->fn_ct_load(NULL, 24, w->shm);
+        w->cursor_surface = (struct wl_surface*)wl_call(w, w->compositor, WL_COMPOSITOR_CREATE_SURFACE, w->iface_surface, 0u, a1);
+    }
 
     w->resized = 0u; w->ev_count = 0u;
     win->display = w->display;
@@ -606,9 +741,22 @@ uint32_t pal_wl_drain_events(
     return count;
 }
 
+void pal_wl_set_cursor(MalphasWaylandWindow* win, uint32_t cursor_shape) {
+    if (!win || !win->impl) return;
+    PalWlImpl* w = (PalWlImpl*)win->impl;
+    const uint32_t s = cursor_shape < 8u ? cursor_shape : 0u;
+    if (s == w->cur_cursor_shape && w->cursor_applied) return;
+    w->cur_cursor_shape = s;
+    wl_apply_cursor_now(w, s);
+}
+
 void pal_wl_close(MalphasWaylandWindow* win) {
     if (!win || !win->impl) return;
     PalWlImpl* w = (PalWlImpl*)win->impl;
+    if (w->cshape_dev)   wl_call(w, w->cshape_dev, WP_CSHAPE_DEV_DESTROY, NULL, WL_MARSHAL_FLAG_DESTROY, NULL);
+    if (w->cshape_mgr)   wl_call(w, w->cshape_mgr, WP_CSHAPE_MGR_DESTROY, NULL, WL_MARSHAL_FLAG_DESTROY, NULL);
+    if (w->cursor_theme && w->fn_ct_destroy) w->fn_ct_destroy(w->cursor_theme);
+    if (w->cursor_surface) wl_call(w, w->cursor_surface, WL_SURFACE_DESTROY, NULL, WL_MARSHAL_FLAG_DESTROY, NULL);
     if (w->xdg_toplevel) wl_call(w, w->xdg_toplevel, XDG_TOPLEVEL_DESTROY, NULL, WL_MARSHAL_FLAG_DESTROY, NULL);
     if (w->xdg_surface)  wl_call(w, w->xdg_surface,  XDG_SURFACE_DESTROY,  NULL, WL_MARSHAL_FLAG_DESTROY, NULL);
     if (w->xdg_wm_base)  wl_call(w, w->xdg_wm_base,  XDG_WM_BASE_DESTROY,  NULL, WL_MARSHAL_FLAG_DESTROY, NULL);
@@ -624,8 +772,10 @@ void pal_wl_close(MalphasWaylandWindow* win) {
     if (w->seat)       w->fn_proxy_destroy((struct wl_proxy*)w->seat);
     if (w->output)     w->fn_proxy_destroy((struct wl_proxy*)w->output);
     if (w->compositor) w->fn_proxy_destroy((struct wl_proxy*)w->compositor);
+    if (w->shm)        w->fn_proxy_destroy((struct wl_proxy*)w->shm);
     if (w->registry)   w->fn_proxy_destroy((struct wl_proxy*)w->registry);
     if (w->display && w->fn_disconnect) w->fn_disconnect(w->display);
+    if (w->lib_cursor) dlclose(w->lib_cursor);
     if (w->lib) dlclose(w->lib);
     free(w);
     memset(win, 0, sizeof(*win));

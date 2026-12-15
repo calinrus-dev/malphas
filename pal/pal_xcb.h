@@ -118,6 +118,10 @@ typedef struct MalphasXcbWindow {
     PFN_xcb_disconnect     disconnect;
     PFN_xcb_flush          flush;
     PFN_xcb_poll_for_event poll_for_event;
+    void*                  fn_change_attrs;
+    void*                  fn_free_cursor;
+    uint32_t               cursors[8];
+    uint32_t               cur_cursor_shape;
 } MalphasXcbWindow;
 
 int32_t  malphas_xcb_window_create(MalphasXcbWindow* w, uint32_t width, uint32_t height, const char* title);
@@ -128,6 +132,7 @@ uint32_t malphas_xcb_drain_events(
     uint32_t*          out_resized,
     uint32_t*          out_closed
 );
+void     malphas_xcb_set_cursor(MalphasXcbWindow* w, uint32_t cursor_shape);
 void     malphas_xcb_window_destroy(MalphasXcbWindow* w);
 
 #ifdef __cplusplus

@@ -359,9 +359,8 @@ fn bench_02_batch_insert_10k() {
     for r in 0..21 {
         let mut world = World::new();
         let t0 = Instant::now();
-        let ents: Vec<Entity> = world
-            .spawn_batch(pos_in.iter().copied().zip(vel_in.iter().copied()))
-            .collect();
+        let mut ents = Vec::with_capacity(10000);
+        ents.extend(world.spawn_batch(pos_in.iter().copied().zip(vel_in.iter().copied())));
         samples.push(t0.elapsed().as_nanos() as f64 / 1e3);
         if r == 20 {
             chk = ents
@@ -462,17 +461,16 @@ fn bench_04_frag_iter_26x64() {
         }
     }
     let iters = 5000;
-    let mut chk = 0.0f64;
     let t0 = Instant::now();
     for _ in 0..iters {
         for mut ds in q.contiguous_iter_mut(&mut world).unwrap() {
             for d in (&mut *ds).iter_mut() {
                 d.0 *= 1.0001;
-                chk += d.0 as f64;
             }
         }
     }
     let avg = t0.elapsed().as_nanos() as f64 / iters as f64 / 1e3;
+    let chk: f64 = q.iter(&world).map(|d| d.0 as f64).sum();
     emit_bench("04_frag_iter_26x64", avg, chk);
 }
 
@@ -510,7 +508,6 @@ fn bench_05_heavy_math_10k() {
         }
     }
     let iters = 500;
-    let mut chk = 0.0f64;
     let t0 = Instant::now();
     for _ in 0..iters {
         for (mut ps, vs, mut wps) in q.contiguous_iter_mut(&mut world).unwrap() {
@@ -524,11 +521,11 @@ fn bench_05_heavy_math_10k() {
                 wp.x = p.x.mul_add(c, -(p.z * s));
                 wp.y = p.y;
                 wp.z = p.x.mul_add(s, p.z * c);
-                chk += wp.x as f64;
             }
         }
     }
     let avg = t0.elapsed().as_nanos() as f64 / iters as f64 / 1e3;
+    let chk: f64 = q.iter(&world).map(|(_, _, wp)| wp.x as f64).sum();
     emit_bench("05_heavy_math_10k", avg, chk);
 }
 
@@ -896,17 +893,16 @@ fn bench_11_dynamic_blobs_10k() {
         }
     }
     let iters = 500;
-    let mut chk = 0.0f64;
     let t0 = Instant::now();
     for _ in 0..iters {
         for (mut a, b) in q.contiguous_iter_mut(&mut world).unwrap() {
             for (x, y) in (&mut *a).iter_mut().zip(b.iter()) {
                 x.0 += y.0[0];
-                chk += x.0 as f64;
             }
         }
     }
     let avg = t0.elapsed().as_nanos() as f64 / iters as f64 / 1e3;
+    let chk: f64 = q.iter(&world).map(|(a, _)| a.0 as f64).sum();
     emit_bench("11_dynamic_blobs_10k", avg, chk);
 }
 

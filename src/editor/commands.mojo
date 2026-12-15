@@ -1,0 +1,600 @@
+from std.sys import size_of
+from std.utils import StaticTuple
+from abi.host import AllocPagesFn, FrameState, FreePagesFn
+from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
+from ecs.registry import (
+    DTYPE_BOOL,
+    DTYPE_F32,
+    FIELD_FLAG_UI_READONLY,
+    FIELD_LEAF_SHIFT,
+    MAX_COMPONENTS,
+    STORAGE_SPARSE_SET,
+    STORAGE_TABLE_PLANAR_SOA,
+    FieldDesc,
+)
+from ecs.slab import (
+    COL_DATA_0,
+    COL_LOCAL_X,
+    COL_LOCAL_Y,
+    COL_LOCAL_Z,
+    COL_PACKED_META,
+    COL_SCALE_X,
+    COL_SCALE_Y,
+    COL_SCALE_Z,
+    COL_VEL_X,
+    COL_VEL_Y,
+    COL_VEL_Z,
+    COL_YAW,
+    COMP_DATA,
+    COMP_DISABLED,
+    COMP_RENDER,
+    COMP_VELOCITY,
+    DIRTY_CH_EDITOR,
+    DIRTY_CH_RENDER,
+    DIRTY_CH_XFORM,
+    pack_render_meta,
+    slab_col_f32,
+    slab_col_u32,
+    slab_has_col,
+    slab_header,
+    slab_mark_row_epoch,
+    unpack_material_id,
+)
+from ecs.world import (
+    EcsWorld,
+    ecs_despawn_recursive,
+    ecs_get_component_field_range,
+    ecs_get_dynamic_blob,
+    ecs_get_planar_leaf_ptr,
+    ecs_get_sparse_component,
+    ecs_get_telemetry,
+    ecs_is_alive,
+    ecs_query_relation_targets,
+    ecs_set_local_pos,
+    ecs_spawn_archetype,
+    ecs_spawn_from_prefab,
+    ecs_spawn_next_workbench_entity,
+    ecs_transition_component,
+)
+from ui.ui import ui_set_theme
+from editor.play_session import (
+    pie_enter,
+    pie_stop,
+    pie_toggle_pause,
+    scene_load_default,
+    scene_save_default,
+)
+from editor.state import (
+    AI_ROLE_TOOL,
+    EDITOR_MODE_EDIT,
+    LOG_INFO,
+    LOG_WARN,
+    VIEW_MODE_2D,
+    VIEW_MODE_3D,
+    VIEW_MODE_UI,
+    EditorWorldState,
+    ai_chat_append_str,
+    editor_set_custom_accent,
+    editor_set_expanded,
+    editor_set_status,
+)
+from editor.undo import (
+    checkpoint_restore_by_id,
+    checkpoint_save_named,
+    checkpoint_save_pre_agent,
+    undo_apply_redo,
+    undo_apply_undo,
+    undo_push,
+)
+
+# =========================================================================
+# Bilingual Human + Agent Command Bus (Single Authoritative Mutation Path)
+# =========================================================================
+comptime CMD_SRC_HUMAN: UInt8 = 0
+comptime CMD_SRC_AGENT: UInt8 = 1
+comptime CMD_SRC_TEST: UInt8 = 2
+
+comptime CMD_NONE: UInt16 = 0
+comptime CMD_SPAWN: UInt16 = 1
+comptime CMD_SPAWN_CHILD: UInt16 = 2
+comptime CMD_DUPLICATE: UInt16 = 3
+comptime CMD_DELETE: UInt16 = 4
+comptime CMD_SET_TRANSFORM: UInt16 = 5
+comptime CMD_SET_FIELD_F32: UInt16 = 6
+comptime CMD_TOGGLE_VELOCITY: UInt16 = 7
+comptime CMD_TOGGLE_DATA: UInt16 = 8
+comptime CMD_CYCLE_MATERIAL: UInt16 = 9
+comptime CMD_SET_SELECTION: UInt16 = 10
+comptime CMD_SET_VISIBILITY: UInt16 = 11
+comptime CMD_SET_CAMERA: UInt16 = 12
+comptime CMD_FOCUS_SELECTED: UInt16 = 13
+comptime CMD_SET_VIEW_MODE: UInt16 = 14
+comptime CMD_SET_THEME: UInt16 = 15
+comptime CMD_UNDO: UInt16 = 16
+comptime CMD_REDO: UInt16 = 17
+comptime CMD_CHECKPOINT_SAVE: UInt16 = 18
+comptime CMD_CHECKPOINT_RESTORE: UInt16 = 19
+comptime CMD_PLAY_TOGGLE: UInt16 = 20
+comptime CMD_PLAY_STOP: UInt16 = 21
+comptime CMD_SAVE_SCENE: UInt16 = 22
+comptime CMD_LOAD_SCENE: UInt16 = 23
+comptime CMD_SET_SIRIUS_GI: UInt16 = 24
+
+comptime CMD_FLAG_HAS_X: UInt8 = 1 << 0
+comptime CMD_FLAG_HAS_Y: UInt8 = 1 << 1
+comptime CMD_FLAG_HAS_Z: UInt8 = 1 << 2
+comptime CMD_FLAG_HAS_SCALE: UInt8 = 1 << 3
+comptime CMD_FLAG_HAS_YAW: UInt8 = 1 << 4
+comptime CMD_FLAG_HAS_LIGHT: UInt8 = 1 << 5
+comptime CMD_FLAG_HAS_ACCENT: UInt8 = 1 << 6
+comptime CMD_FLAG_NON_UNIFORM_SCALE: UInt8 = 1 << 7
+
+comptime CMD_ERR_NONE: UInt32 = 0
+comptime CMD_ERR_WRITES_LOCKED: UInt32 = 1
+comptime CMD_ERR_PIE_ACTIVE: UInt32 = 2
+comptime CMD_ERR_INVALID_ENTITY: UInt32 = 3
+comptime CMD_ERR_NON_FINITE: UInt32 = 4
+comptime CMD_ERR_FAILED: UInt32 = 5
+
+
+@fieldwise_init
+struct EditorCommand(TrivialRegisterPassable):
+    """64-byte POD command shared identically by Human UI widgets, Shortcuts, AI/IPC Agents, and Tests."""
+    var kind: UInt16
+    var source: UInt8
+    var flags: UInt8
+    var arg0: UInt32
+    var arg1: UInt32
+    var tag_len: UInt32
+    var entity_id: UInt64
+    var merge_key: UInt64
+    var f0: Float32
+    var f1: Float32
+    var f2: Float32
+    var f3: Float32
+    var f4: Float32
+    var f5: Float32
+    var tag: StaticTuple[UInt8, 8]
+
+    @staticmethod
+    @always_inline
+    def make(kind: UInt16, source: UInt8 = CMD_SRC_HUMAN) -> Self:
+        return Self(
+            kind, source, 0, 0, 0, 0, INVALID_ENTITY, 0,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, StaticTuple[UInt8, 8](fill=0),
+        )
+
+
+@fieldwise_init
+struct CommandResult(TrivialRegisterPassable):
+    var ok: Bool
+    var entity_id: UInt64
+    var val_u32: UInt32
+    var err_code: UInt32
+
+    @staticmethod
+    @always_inline
+    def success(eid: UInt64 = INVALID_ENTITY, val: UInt32 = 0) -> Self:
+        return Self(True, eid, val, CMD_ERR_NONE)
+
+    @staticmethod
+    @always_inline
+    def fail(err: UInt32 = CMD_ERR_FAILED) -> Self:
+        return Self(False, INVALID_ENTITY, 0, err)
+
+
+@always_inline
+def _finite(v: Float32) -> Bool:
+    return v == v and v > Float32(-1e20) and v < Float32(1e20)
+
+
+@always_inline
+def _cmd_is_scene_mutation(kind: UInt16) -> Bool:
+    return (
+        kind == CMD_SPAWN or kind == CMD_SPAWN_CHILD or kind == CMD_DUPLICATE
+        or kind == CMD_DELETE or kind == CMD_SET_TRANSFORM or kind == CMD_SET_FIELD_F32
+        or kind == CMD_TOGGLE_VELOCITY or kind == CMD_TOGGLE_DATA or kind == CMD_CYCLE_MATERIAL
+        or kind == CMD_SET_VISIBILITY or kind == CMD_LOAD_SCENE or kind == CMD_SAVE_SCENE
+        or kind == CMD_UNDO or kind == CMD_REDO or kind == CMD_CHECKPOINT_RESTORE
+    )
+
+
+def _cmd_field_ptr(world: EcsWorld, eid: UInt64, comp_id: Int, fd: FieldDesc) -> UInt64:
+    if not ecs_is_alive(world, eid) or comp_id < 0 or comp_id >= MAX_COMPONENTS:
+        return 0
+    var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
+    var row = Int(rec.row_in_slab)
+    if comp_id < 8:
+        var col = Int((fd.flags >> FIELD_LEAF_SHIFT) & 0xFF)
+        var hdr = slab_header(rec.slab_ptr)[]
+        if not slab_has_col(hdr, col):
+            return 0
+        return UInt64(Int(slab_col_f32(rec.slab_ptr, col)) + row * 4)
+    var cd = world.comp_descs()[unsafe_offset=comp_id]
+    if cd.storage_kind == STORAGE_TABLE_PLANAR_SOA:
+        return ecs_get_planar_leaf_ptr(world, eid, comp_id, Int((fd.flags >> FIELD_LEAF_SHIFT) & 0xFF))
+    if cd.storage_kind == STORAGE_SPARSE_SET:
+        var sp = ecs_get_sparse_component(world, eid, comp_id)
+        return sp + UInt64(fd.byte_offset) if sp != 0 else 0
+    var base = ecs_get_dynamic_blob(world, eid, comp_id)
+    return base + UInt64(fd.byte_offset) if base != 0 else 0
+
+
+def _cmd_write_field_f32(mut world: EcsWorld, eid: UInt64, comp_id: Int, field_idx: Int, new_val: Float32) -> Bool:
+    if not _finite(new_val):
+        return False
+    var start = 0; var count = 0
+    if not ecs_get_component_field_range(world, comp_id, start, count) or field_idx < 0 or field_idx >= count:
+        return False
+    var fd = world.field_descs()[unsafe_offset=start + field_idx]
+    if fd.dtype_code != DTYPE_F32 or (fd.flags & FIELD_FLAG_UI_READONLY) != 0:
+        return False
+    if comp_id == 0 and field_idx < 3:
+        var tel = ecs_get_telemetry(world, eid)
+        if tel.alive == 0:
+            return False
+        var nx = new_val if field_idx == 0 else tel.local_x
+        var ny = new_val if field_idx == 1 else tel.local_y
+        var nz = new_val if field_idx == 2 else tel.local_z
+        ecs_set_local_pos(world, eid, nx, ny, nz)
+        world.waves_dirty = 1
+        return True
+    var addr = _cmd_field_ptr(world, eid, comp_id, fd)
+    if addr == 0:
+        return False
+    var val = max(new_val, Float32(0.08)) if (comp_id == 3 and field_idx < 3) else new_val
+    Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(addr))[] = val
+    var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
+    slab_mark_row_epoch(rec.slab_ptr, Int(rec.row_in_slab), world.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
+    if comp_id == 0 or comp_id == 3:
+        world.waves_dirty = 1
+    return True
+
+
+def _cmd_duplicate_entity(mut state: EditorWorldState, src: UInt64, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> UInt64:
+    if not ecs_is_alive(state.ecs, src):
+        return INVALID_ENTITY
+    var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(src))]
+    var arch = state.ecs.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
+    var hdr = slab_header(rec.slab_ptr)[]
+    var r = Int(rec.row_in_slab)
+    var par_arr = Array[UInt64, 2](fill=INVALID_ENTITY)
+    var par_ptr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(par_arr.unsafe_ptr()))
+    var parent = INVALID_ENTITY
+    if state.ecs.childof_rel_id != 0 and ecs_query_relation_targets(state.ecs, src, state.ecs.childof_rel_id, par_ptr, 2) > 0:
+        if ecs_is_alive(state.ecs, par_ptr[unsafe_offset=0]):
+            parent = par_ptr[unsafe_offset=0]
+    _ = par_arr.unsafe_ptr()
+    var lx = slab_col_f32(rec.slab_ptr, COL_LOCAL_X)[unsafe_offset=r] if slab_has_col(hdr, COL_LOCAL_X) else Float32(0.0)
+    var ly = slab_col_f32(rec.slab_ptr, COL_LOCAL_Y)[unsafe_offset=r] if slab_has_col(hdr, COL_LOCAL_Y) else Float32(0.0)
+    var lz = slab_col_f32(rec.slab_ptr, COL_LOCAL_Z)[unsafe_offset=r] if slab_has_col(hdr, COL_LOCAL_Z) else Float32(0.0)
+    var vx = slab_col_f32(rec.slab_ptr, COL_VEL_X)[unsafe_offset=r] if (hdr.comp_mask & COMP_VELOCITY) != 0 else Float32(0.0)
+    var vy = slab_col_f32(rec.slab_ptr, COL_VEL_Y)[unsafe_offset=r] if (hdr.comp_mask & COMP_VELOCITY) != 0 else Float32(0.0)
+    var vz = slab_col_f32(rec.slab_ptr, COL_VEL_Z)[unsafe_offset=r] if (hdr.comp_mask & COMP_VELOCITY) != 0 else Float32(0.0)
+    var sx = slab_col_f32(rec.slab_ptr, COL_SCALE_X)[unsafe_offset=r] if (hdr.comp_mask & COMP_RENDER) != 0 else Float32(1.0)
+    var sy = slab_col_f32(rec.slab_ptr, COL_SCALE_Y)[unsafe_offset=r] if (hdr.comp_mask & COMP_RENDER) != 0 else Float32(1.0)
+    var sz = slab_col_f32(rec.slab_ptr, COL_SCALE_Z)[unsafe_offset=r] if (hdr.comp_mask & COMP_RENDER) != 0 else Float32(1.0)
+    var yaw = slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=r] if (hdr.comp_mask & COMP_RENDER) != 0 else Float32(0.0)
+    var mat = unpack_material_id(slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=r]) if (hdr.comp_mask & COMP_RENDER) != 0 else UInt32(1)
+    var d0 = slab_col_f32(rec.slab_ptr, COL_DATA_0)[unsafe_offset=r] if (hdr.comp_mask & COMP_DATA) != 0 else Float32(0.0)
+    return ecs_spawn_archetype(
+        state.ecs, alloc_fn, free_fn, arch.comp_mask, arch.prefab_pair, parent,
+        lx + Float32(0.65), ly, lz, vx, vy, vz, sx, sy, sz, yaw, mat, d0,
+    )
+
+
+def editor_dispatch_command(
+    mut state: EditorWorldState,
+    mut frame: FrameState,
+    cmd: EditorCommand,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+) -> CommandResult:
+    """
+    Single Authoritative Bilingual Command Chokepoint:
+    1. Enforces real writes_locked kill-switch & PIE guard for Agent commands.
+    2. Sanitizes all numeric inputs against NaN/Inf/degenerate scales.
+    3. Captures un-evictable Slot 0 ('auto:pre-agent') RAM checkpoint before agent mutation bursts.
+    4. Executes mutation once, records atomic Undo (with merge-key coalescing), marks layout dirty.
+    """
+    comptime assert size_of[EditorCommand]() == 64, "EditorCommand must be 64 bytes (1 cache line)"
+    var is_mut = _cmd_is_scene_mutation(cmd.kind)
+
+    # 1. Agent kill-switch & PIE guard
+    if cmd.source == CMD_SRC_AGENT:
+        if state.ai.writes_locked != 0 and (is_mut or cmd.kind == CMD_SET_THEME or cmd.kind == CMD_SET_CAMERA or cmd.kind == CMD_SET_VIEW_MODE or cmd.kind == CMD_PLAY_TOGGLE):
+            return CommandResult.fail(CMD_ERR_WRITES_LOCKED)
+        if state.mode != EDITOR_MODE_EDIT and is_mut and cmd.kind != CMD_PLAY_TOGGLE and cmd.kind != CMD_PLAY_STOP:
+            return CommandResult.fail(CMD_ERR_PIE_ACTIVE)
+        # Auto-capture un-evictable Slot 0 before first agent mutation in a burst
+        if is_mut and cmd.kind != CMD_CHECKPOINT_RESTORE and cmd.kind != CMD_UNDO and state.ai.agent_burst_armed != 0:
+            _ = checkpoint_save_pre_agent(
+                state.checkpoints, state.ecs, state.selected_entity_id, state.view_mode, state.now_s, alloc_fn, free_fn
+            )
+            state.ai.agent_burst_armed = 0
+    elif cmd.source == CMD_SRC_HUMAN and is_mut:
+        state.ai.agent_burst_armed = 1
+
+    var eid = cmd.entity_id if cmd.entity_id != INVALID_ENTITY else state.selected_entity_id
+
+    # 2. Execute typed command deterministically
+    if cmd.kind == CMD_SPAWN:
+        if not (_finite(cmd.f0) and _finite(cmd.f1) and _finite(cmd.f2) and _finite(cmd.f3) and _finite(cmd.f4)):
+            return CommandResult.fail(CMD_ERR_NON_FINITE)
+        var pf_id = cmd.arg0
+        var has_pos = (cmd.flags & (CMD_FLAG_HAS_X | CMD_FLAG_HAS_Y | CMD_FLAG_HAS_Z)) != 0
+        var px = cmd.f0 if (cmd.flags & CMD_FLAG_HAS_X) != 0 else Float32(0.0)
+        var py = cmd.f1 if (cmd.flags & CMD_FLAG_HAS_Y) != 0 else Float32(0.72)
+        var pz = cmd.f2 if (cmd.flags & CMD_FLAG_HAS_Z) != 0 else Float32(0.0)
+        var yaw = cmd.f4 if (cmd.flags & CMD_FLAG_HAS_YAW) != 0 else Float32(0.0)
+        var sp = ecs_spawn_from_prefab(state.ecs, alloc_fn, free_fn, pf_id, state.ecs.root_entity_id, px, py, pz, yaw) if pf_id != 0 else ecs_spawn_next_workbench_entity(state.ecs, alloc_fn, free_fn)
+        if sp == INVALID_ENTITY:
+            return CommandResult.fail(CMD_ERR_FAILED)
+        if has_pos and pf_id == 0:
+            ecs_set_local_pos(state.ecs, sp, px, py, pz)
+            state.ecs.waves_dirty = 1
+        if (cmd.flags & CMD_FLAG_HAS_SCALE) != 0:
+            var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(sp))]
+            var hdr = slab_header(rec.slab_ptr)[]
+            if (hdr.comp_mask & COMP_RENDER) != 0 and slab_has_col(hdr, COL_SCALE_X):
+                var r = Int(rec.row_in_slab)
+                var sv = min(max(cmd.f3, Float32(0.08)), Float32(100.0))
+                slab_col_f32(rec.slab_ptr, COL_SCALE_X)[unsafe_offset=r] = sv
+                slab_col_f32(rec.slab_ptr, COL_SCALE_Y)[unsafe_offset=r] = sv
+                slab_col_f32(rec.slab_ptr, COL_SCALE_Z)[unsafe_offset=r] = sv
+                slab_mark_row_epoch(rec.slab_ptr, r, state.ecs.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
+        state.selected_entity_id = sp
+        if state.mode == EDITOR_MODE_EDIT and cmd.arg1 == 0:
+            _ = undo_push(state.undo, state.ecs, sp, alloc_fn, free_fn, cmd.merge_key)
+        state.layout_dirty = 1
+        editor_set_status(state, "Spawned entity")
+        return CommandResult.success(sp, entity_index(sp))
+
+    if cmd.kind == CMD_SPAWN_CHILD:
+        var parent = eid if ecs_is_alive(state.ecs, eid) else state.ecs.root_entity_id
+        var pf_id = UInt32((Int(state.ecs.spawn_cursor) % 3) + 1)
+        state.ecs.spawn_cursor += 1
+        var child = ecs_spawn_from_prefab(state.ecs, alloc_fn, free_fn, pf_id, parent, 0.85, 0.45, 0.0, 0.35)
+        if child == INVALID_ENTITY:
+            return CommandResult.fail(CMD_ERR_FAILED)
+        var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(child))]
+        var r = Int(rec.row_in_slab)
+        slab_col_f32(rec.slab_ptr, COL_SCALE_X)[unsafe_offset=r] = 0.55
+        slab_col_f32(rec.slab_ptr, COL_SCALE_Y)[unsafe_offset=r] = 0.55
+        slab_col_f32(rec.slab_ptr, COL_SCALE_Z)[unsafe_offset=r] = 0.55
+        editor_set_expanded(state, parent, True)
+        state.selected_entity_id = child
+        if state.mode == EDITOR_MODE_EDIT:
+            _ = undo_push(state.undo, state.ecs, child, alloc_fn, free_fn, 0)
+        state.layout_dirty = 1
+        editor_set_status(state, "Spawned child entity")
+        return CommandResult.success(child, entity_index(child))
+
+    if cmd.kind == CMD_DUPLICATE:
+        var clone = _cmd_duplicate_entity(state, eid, alloc_fn, free_fn)
+        if clone == INVALID_ENTITY:
+            return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
+        state.selected_entity_id = clone
+        if state.mode == EDITOR_MODE_EDIT:
+            _ = undo_push(state.undo, state.ecs, clone, alloc_fn, free_fn, 0)
+        state.layout_dirty = 1
+        editor_set_status(state, "Duplicated entity")
+        return CommandResult.success(clone, entity_index(clone))
+
+    if cmd.kind == CMD_DELETE:
+        if not ecs_is_alive(state.ecs, eid) or eid == state.ecs.root_entity_id:
+            return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
+        if ecs_despawn_recursive(state.ecs, eid) == 0:
+            return CommandResult.fail(CMD_ERR_FAILED)
+        state.selected_entity_id = state.ecs.root_entity_id
+        if state.mode == EDITOR_MODE_EDIT:
+            _ = undo_push(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn, 0)
+        state.layout_dirty = 1
+        editor_set_status(state, "Deleted entity subtree")
+        return CommandResult.success(state.selected_entity_id)
+
+    if cmd.kind == CMD_SET_TRANSFORM:
+        if not (_finite(cmd.f0) and _finite(cmd.f1) and _finite(cmd.f2) and _finite(cmd.f3) and _finite(cmd.f4) and _finite(cmd.f5)):
+            return CommandResult.fail(CMD_ERR_NON_FINITE)
+        var tel = ecs_get_telemetry(state.ecs, eid)
+        if tel.alive == 0:
+            return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
+        if (cmd.flags & (CMD_FLAG_HAS_X | CMD_FLAG_HAS_Y | CMD_FLAG_HAS_Z)) != 0:
+            var nx = cmd.f0 if (cmd.flags & CMD_FLAG_HAS_X) != 0 else tel.local_x
+            var ny = cmd.f1 if (cmd.flags & CMD_FLAG_HAS_Y) != 0 else tel.local_y
+            var nz = cmd.f2 if (cmd.flags & CMD_FLAG_HAS_Z) != 0 else tel.local_z
+            ecs_set_local_pos(state.ecs, eid, nx, ny, nz)
+            state.ecs.waves_dirty = 1
+        if (cmd.flags & (CMD_FLAG_HAS_SCALE | CMD_FLAG_HAS_YAW | CMD_FLAG_NON_UNIFORM_SCALE)) != 0:
+            var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
+            var hdr = slab_header(rec.slab_ptr)[]
+            if (hdr.comp_mask & COMP_RENDER) != 0 and slab_has_col(hdr, COL_SCALE_X):
+                var r = Int(rec.row_in_slab)
+                if (cmd.flags & CMD_FLAG_NON_UNIFORM_SCALE) != 0:
+                    slab_col_f32(rec.slab_ptr, COL_SCALE_X)[unsafe_offset=r] = min(max(cmd.f0, Float32(0.08)), Float32(100.0))
+                    slab_col_f32(rec.slab_ptr, COL_SCALE_Y)[unsafe_offset=r] = min(max(cmd.f1, Float32(0.08)), Float32(100.0))
+                    slab_col_f32(rec.slab_ptr, COL_SCALE_Z)[unsafe_offset=r] = min(max(cmd.f2, Float32(0.08)), Float32(100.0))
+                elif (cmd.flags & CMD_FLAG_HAS_SCALE) != 0:
+                    var sv = min(max(cmd.f3, Float32(0.08)), Float32(100.0))
+                    slab_col_f32(rec.slab_ptr, COL_SCALE_X)[unsafe_offset=r] = sv
+                    slab_col_f32(rec.slab_ptr, COL_SCALE_Y)[unsafe_offset=r] = sv
+                    slab_col_f32(rec.slab_ptr, COL_SCALE_Z)[unsafe_offset=r] = sv
+                if (cmd.flags & CMD_FLAG_HAS_YAW) != 0:
+                    slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=r] = cmd.f4
+                slab_mark_row_epoch(rec.slab_ptr, r, state.ecs.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
+                state.ecs.waves_dirty = 1
+        if state.mode == EDITOR_MODE_EDIT:
+            _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, cmd.merge_key)
+        state.layout_dirty = 1
+        return CommandResult.success(eid, entity_index(eid))
+
+    if cmd.kind == CMD_SET_FIELD_F32:
+        if not _cmd_write_field_f32(state.ecs, eid, Int(cmd.arg0), Int(cmd.arg1), cmd.f0):
+            return CommandResult.fail(CMD_ERR_FAILED)
+        if state.mode == EDITOR_MODE_EDIT:
+            _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, cmd.merge_key)
+        state.layout_dirty = 1
+        return CommandResult.success(eid)
+
+    if cmd.kind == CMD_TOGGLE_VELOCITY or cmd.kind == CMD_TOGGLE_DATA:
+        if not ecs_is_alive(state.ecs, eid):
+            return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
+        var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
+        var mask = state.ecs.archetypes()[unsafe_offset=Int(rec.archetype_idx)].comp_mask
+        var comp_bit = COMP_VELOCITY if cmd.kind == CMD_TOGGLE_VELOCITY else COMP_DATA
+        var remove_flag: UInt32 = 1 if (mask & comp_bit) != 0 else 0
+        if not ecs_transition_component(state.ecs, alloc_fn, free_fn, eid, comp_bit, remove_flag):
+            return CommandResult.fail(CMD_ERR_FAILED)
+        if state.mode == EDITOR_MODE_EDIT:
+            _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, 0)
+        state.layout_dirty = 1
+        return CommandResult.success(eid)
+
+    if cmd.kind == CMD_CYCLE_MATERIAL:
+        if not ecs_is_alive(state.ecs, eid):
+            return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
+        var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
+        var hdr = slab_header(rec.slab_ptr)[]
+        if not slab_has_col(hdr, COL_PACKED_META):
+            return CommandResult.fail(CMD_ERR_FAILED)
+        var r = Int(rec.row_in_slab)
+        var cur_m = unpack_material_id(slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=r])
+        var nxt_m = cmd.arg0 if cmd.arg0 > 0 else UInt32((Int(cur_m) % 4) + 1)
+        slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=r] = pack_render_meta(nxt_m)
+        slab_mark_row_epoch(rec.slab_ptr, r, state.ecs.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
+        if state.mode == EDITOR_MODE_EDIT:
+            _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, 0)
+        state.layout_dirty = 1
+        return CommandResult.success(eid, nxt_m)
+
+    if cmd.kind == CMD_SET_SELECTION:
+        if not ecs_is_alive(state.ecs, eid):
+            return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
+        state.selected_entity_id = eid
+        state.layout_dirty = 1
+        return CommandResult.success(eid, entity_index(eid))
+
+    if cmd.kind == CMD_SET_VISIBILITY:
+        if not ecs_is_alive(state.ecs, eid):
+            return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
+        var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
+        var hidden = (state.ecs.archetypes()[unsafe_offset=Int(rec.archetype_idx)].comp_mask & COMP_DISABLED) != 0
+        var want = cmd.arg0  # 0=hide, 1=show, 2=toggle
+        var need = (want == 2) or (want == 1 and hidden) or (want == 0 and not hidden)
+        if need:
+            if not ecs_transition_component(state.ecs, alloc_fn, free_fn, eid, COMP_DISABLED, UInt32(1) if hidden else UInt32(0)):
+                return CommandResult.fail(CMD_ERR_FAILED)
+            if state.mode == EDITOR_MODE_EDIT:
+                _ = undo_push(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn, 0)
+            state.layout_dirty = 1
+            editor_set_status(state, "Entity shown" if hidden else "Entity hidden")
+        return CommandResult.success(eid)
+
+    if cmd.kind == CMD_SET_CAMERA:
+        if not (_finite(cmd.f0) and _finite(cmd.f1) and _finite(cmd.f2) and _finite(cmd.f3) and _finite(cmd.f4) and _finite(cmd.f5)):
+            return CommandResult.fail(CMD_ERR_NON_FINITE)
+        if (cmd.flags & CMD_FLAG_HAS_X) != 0: state.ecs.cam_yaw = cmd.f0
+        if (cmd.flags & CMD_FLAG_HAS_Y) != 0: state.ecs.cam_pitch = min(max(cmd.f1, Float32(-1.45)), Float32(1.45))
+        if (cmd.flags & CMD_FLAG_HAS_Z) != 0: state.ecs.cam_dist = min(max(cmd.f2, Float32(0.5)), Float32(250.0))
+        if (cmd.flags & CMD_FLAG_HAS_SCALE) != 0:
+            state.ecs.cam_target_x = cmd.f3; state.ecs.cam_target_y = cmd.f4; state.ecs.cam_target_z = cmd.f5
+        if (cmd.flags & CMD_FLAG_HAS_YAW) != 0:
+            state.ortho_zoom = min(max(cmd.f5, Float32(0.4)), Float32(30.0))
+        state.layout_dirty = 1
+        return CommandResult.success()
+
+    if cmd.kind == CMD_FOCUS_SELECTED:
+        var tel = ecs_get_telemetry(state.ecs, eid)
+        if tel.alive == 0:
+            return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
+        state.ecs.cam_target_x = tel.world_x
+        state.ecs.cam_target_y = tel.world_y
+        state.ecs.cam_target_z = tel.world_z
+        state.ecs.cam_dist = min(max(state.ecs.cam_dist, Float32(2.6)), Float32(5.5))
+        state.layout_dirty = 1
+        editor_set_status(state, "Camera focused on selection")
+        return CommandResult.success(eid)
+
+    if cmd.kind == CMD_SET_VIEW_MODE:
+        state.view_mode = cmd.arg0 if cmd.arg0 <= VIEW_MODE_UI else VIEW_MODE_3D
+        state.layout_dirty = 1
+        editor_set_status(state, "View: 3D Perspective" if state.view_mode == VIEW_MODE_3D else ("View: 2D Orthographic" if state.view_mode == VIEW_MODE_2D else "View: UI Canvas"))
+        return CommandResult.success(INVALID_ENTITY, state.view_mode)
+
+    if cmd.kind == CMD_SET_THEME:
+        if (cmd.flags & CMD_FLAG_HAS_LIGHT) != 0:
+            ui_set_theme(state.ui_ctx, cmd.arg0 != 0, state.ui_ctx.theme.accent_id, state.custom_accent_rgba)
+        if (cmd.flags & CMD_FLAG_HAS_ACCENT) != 0:
+            editor_set_custom_accent(state, cmd.arg1)
+        state.layout_dirty = 1
+        return CommandResult.success()
+
+    if cmd.kind == CMD_UNDO:
+        if state.mode == EDITOR_MODE_EDIT and undo_apply_undo(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn):
+            state.layout_dirty = 1
+            editor_set_status(state, "Undo")
+            return CommandResult.success(state.selected_entity_id)
+        return CommandResult.fail(CMD_ERR_FAILED)
+
+    if cmd.kind == CMD_REDO:
+        if state.mode == EDITOR_MODE_EDIT and undo_apply_redo(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn):
+            state.layout_dirty = 1
+            editor_set_status(state, "Redo")
+            return CommandResult.success(state.selected_entity_id)
+        return CommandResult.fail(CMD_ERR_FAILED)
+
+    if cmd.kind == CMD_CHECKPOINT_SAVE:
+        var tlen = min(Int(cmd.tag_len), 8)
+        var tbuf = cmd.tag
+        var cid = checkpoint_save_named(
+            state.checkpoints, state.ecs, state.selected_entity_id, state.view_mode, state.now_s,
+            Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=tbuf))), tlen,
+            alloc_fn, free_fn,
+        )
+        _ = tbuf[0]
+        if cid == 0:
+            return CommandResult.fail(CMD_ERR_FAILED)
+        state.layout_dirty = 1
+        editor_set_status(state, "Saved RAM checkpoint")
+        return CommandResult.success(state.selected_entity_id, cid)
+
+    if cmd.kind == CMD_CHECKPOINT_RESTORE:
+        if state.mode != EDITOR_MODE_EDIT:
+            return CommandResult.fail(CMD_ERR_PIE_ACTIVE)
+        if not checkpoint_restore_by_id(state.checkpoints, cmd.arg0, state.ecs, state.selected_entity_id, state.view_mode, alloc_fn, free_fn):
+            return CommandResult.fail(CMD_ERR_FAILED)
+        _ = undo_push(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn, 0)
+        state.ai.agent_burst_armed = 1
+        state.layout_dirty = 1
+        editor_set_status(state, "Restored pre-agent checkpoint" if cmd.arg0 == 0 else "Restored RAM checkpoint")
+        return CommandResult.success(state.selected_entity_id, cmd.arg0)
+
+    if cmd.kind == CMD_PLAY_TOGGLE:
+        if state.mode == EDITOR_MODE_EDIT:
+            _ = pie_enter(state, alloc_fn, free_fn)
+        else:
+            pie_toggle_pause(state)
+        return CommandResult.success()
+
+    if cmd.kind == CMD_PLAY_STOP:
+        if state.mode != EDITOR_MODE_EDIT:
+            _ = pie_stop(state, alloc_fn, free_fn)
+        return CommandResult.success()
+
+    if cmd.kind == CMD_SAVE_SCENE:
+        var saved = scene_save_default(state, frame, alloc_fn, free_fn)
+        if saved: state.layout_dirty = 1
+        return CommandResult.success() if saved else CommandResult.fail(CMD_ERR_FAILED)
+
+    if cmd.kind == CMD_LOAD_SCENE:
+        var loaded = scene_load_default(state, frame, alloc_fn, free_fn)
+        if loaded: state.layout_dirty = 1
+        return CommandResult.success() if loaded else CommandResult.fail(CMD_ERR_FAILED)
+
+    if cmd.kind == CMD_SET_SIRIUS_GI:
+        frame.sirius_guiding_enabled = cmd.arg0 if cmd.arg0 <= 1 else (UInt32(0) if frame.sirius_guiding_enabled != 0 else UInt32(1))
+        state.layout_dirty = 1
+        editor_set_status(state, "Sirius GI ON" if frame.sirius_guiding_enabled != 0 else "Sirius GI OFF")
+        return CommandResult.success(INVALID_ENTITY, frame.sirius_guiding_enabled)
+
+    return CommandResult.fail(CMD_ERR_FAILED)

@@ -18,12 +18,46 @@ static uint32_t find_mem_type(const VkPhysicalDeviceMemoryProperties* mp, uint32
     return UINT32_MAX;
 }
 
+static int32_t vk_vram_alloc_cb(void* ctx, uint32_t mem_type, uint64_t size, uint32_t bda, uint64_t* out_mem) {
+    MalphasVkRenderer* r = (MalphasVkRenderer*)ctx;
+    VkMemoryAllocateFlagsInfo mafi;
+    memset(&mafi, 0, sizeof(mafi));
+    mafi.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO;
+    mafi.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+
+    VkMemoryAllocateInfo mai;
+    memset(&mai, 0, sizeof(mai));
+    mai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    mai.pNext           = bda ? &mafi : NULL;
+    mai.allocationSize  = size;
+    mai.memoryTypeIndex = mem_type;
+    VkDeviceMemory mem = 0;
+    if (r->alloc_mem(r->device, &mai, NULL, &mem) != VK_SUCCESS || mem == 0) return -1;
+    *out_mem = mem;
+    return 0;
+}
+
+static void vk_vram_free_cb(void* ctx, uint64_t mem) {
+    MalphasVkRenderer* r = (MalphasVkRenderer*)ctx;
+    if (r && r->device && mem) r->free_mem(r->device, (VkDeviceMemory)mem, NULL);
+}
+
+static int32_t vk_vram_map_cb(void* ctx, uint64_t mem, uint64_t size, void** out_ptr) {
+    MalphasVkRenderer* r = (MalphasVkRenderer*)ctx;
+    return r->map_mem(r->device, (VkDeviceMemory)mem, 0ULL, size, 0u, out_ptr) == VK_SUCCESS ? 0 : -1;
+}
+
+static void vk_vram_unmap_cb(void* ctx, uint64_t mem) {
+    MalphasVkRenderer* r = (MalphasVkRenderer*)ctx;
+    if (r && r->device && mem) r->unmap_mem(r->device, (VkDeviceMemory)mem);
+}
+
 void malphas_vk_destroy_bda_buffer(MalphasVkRenderer* r, BdaBuffer* b) {
-    if (b->mapped) { r->unmap_mem(r->device, b->mem); b->mapped = NULL; }
-    if (b->buf)    { r->destroy_buffer(r->device, b->buf, NULL); b->buf = 0; }
-    if (b->mem)    { r->free_mem(r->device, b->mem, NULL); b->mem = 0; }
-    b->bda  = 0ULL;
-    b->size = 0ULL;
+    if (b->buf) { r->destroy_buffer(r->device, b->buf, NULL); b->buf = 0; }
+    malphas_vram_free(&r->vram, &b->alloc);
+    b->mapped = NULL;
+    b->bda    = 0ULL;
+    b->size   = 0ULL;
 }
 
 int32_t malphas_vk_create_bda_buffer_ex(
@@ -52,53 +86,29 @@ int32_t malphas_vk_create_bda_buffer_ex(
     VkMemoryRequirements req;
     r->get_buf_mem_req(r->device, out->buf, &req);
     uint32_t mtype = find_mem_type(&r->mem_props, req.memoryTypeBits, preferred_props);
-    if (mtype == UINT32_MAX) {
-        mtype = find_mem_type(&r->mem_props, req.memoryTypeBits, required_props);
-    }
-    if (mtype == UINT32_MAX && !map_cpu) {
-        mtype = find_mem_type(&r->mem_props, req.memoryTypeBits, 0u);
-    }
-    if (mtype == UINT32_MAX) {
-        malphas_vk_destroy_bda_buffer(r, out);
-        return -2;
-    }
+    if (mtype == UINT32_MAX) mtype = find_mem_type(&r->mem_props, req.memoryTypeBits, required_props);
+    if (mtype == UINT32_MAX && !map_cpu) mtype = find_mem_type(&r->mem_props, req.memoryTypeBits, 0u);
+    if (mtype == UINT32_MAX) { malphas_vk_destroy_bda_buffer(r, out); return -2; }
 
-    VkMemoryAllocateFlagsInfo mafi;
-    memset(&mafi, 0, sizeof(mafi));
-    mafi.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO;
-    mafi.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
-
-    VkMemoryAllocateInfo mai;
-    memset(&mai, 0, sizeof(mai));
-    mai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    mai.pNext           = &mafi;
-    mai.allocationSize  = req.size;
-    mai.memoryTypeIndex = mtype;
-    if (r->alloc_mem(r->device, &mai, NULL, &out->mem) != VK_SUCCESS) {
+    uint32_t rclass = map_cpu ? MALPHAS_VRAM_CLASS_LINEAR_HOST : MALPHAS_VRAM_CLASS_LINEAR_DEV;
+    uint32_t aflags = MALPHAS_VRAM_ALLOC_FLAG_BDA | (map_cpu ? MALPHAS_VRAM_ALLOC_FLAG_HOST_VIS : 0u);
+    if (malphas_vram_alloc(&r->vram, mtype, rclass, req.size, req.alignment, aflags, &out->alloc) != 0) {
         malphas_vk_destroy_bda_buffer(r, out);
         return -3;
     }
-    if (r->bind_buf_mem(r->device, out->buf, out->mem, 0) != VK_SUCCESS) {
+    if (r->bind_buf_mem(r->device, out->buf, (VkDeviceMemory)out->alloc.device_memory, out->alloc.offset) != VK_SUCCESS) {
         malphas_vk_destroy_bda_buffer(r, out);
         return -4;
     }
     if (map_cpu) {
-        if (r->map_mem(r->device, out->mem, 0, size, 0, &out->mapped) != VK_SUCCESS) {
-            malphas_vk_destroy_bda_buffer(r, out);
-            return -5;
-        }
+        out->mapped = out->alloc.mapped;
+        if (!out->mapped) { malphas_vk_destroy_bda_buffer(r, out); return -5; }
         memset(out->mapped, 0, (size_t)size);
     }
 
-    VkBufferDeviceAddressInfo bdai;
-    memset(&bdai, 0, sizeof(bdai));
-    bdai.sType  = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
-    bdai.buffer = out->buf;
+    VkBufferDeviceAddressInfo bdai = { VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, NULL, out->buf };
     out->bda = r->get_buf_bda(r->device, &bdai);
-    if (out->bda == 0ULL) {
-        malphas_vk_destroy_bda_buffer(r, out);
-        return -6;
-    }
+    if (out->bda == 0ULL) { malphas_vk_destroy_bda_buffer(r, out); return -6; }
     return 0;
 }
 
@@ -109,13 +119,14 @@ int32_t malphas_vk_create_bda_buffer(
     return malphas_vk_create_bda_buffer_ex(r, size, usage, host_vis, host_vis, 1u, out);
 }
 
-int32_t malphas_vk_create_image_2d(
-    MalphasVkRenderer* r, uint32_t w, uint32_t h, int32_t fmt, VkFlags usage, VkFlags aspect,
-    VkImage* out_img, VkDeviceMemory* out_mem, VkImageView* out_view
+int32_t malphas_vk_create_image_2d_mips(
+    MalphasVkRenderer* r, uint32_t w, uint32_t h, uint32_t mips, int32_t fmt, VkFlags usage, VkFlags aspect,
+    VkImage* out_img, MalphasVramAlloc* out_alloc, VkImageView* out_view
 ) {
     *out_img  = 0;
-    *out_mem  = 0;
     *out_view = 0;
+    memset(out_alloc, 0, sizeof(*out_alloc));
+    if (mips == 0u) mips = 1u;
 
     VkImageCreateInfo ici;
     memset(&ici, 0, sizeof(ici));
@@ -125,7 +136,7 @@ int32_t malphas_vk_create_image_2d(
     ici.extent.width  = w;
     ici.extent.height = h;
     ici.extent.depth  = 1u;
-    ici.mipLevels     = 1u;
+    ici.mipLevels     = mips;
     ici.arrayLayers   = 1u;
     ici.samples       = VK_SAMPLE_COUNT_1_BIT;
     ici.tiling        = VK_IMAGE_TILING_OPTIMAL;
@@ -138,23 +149,15 @@ int32_t malphas_vk_create_image_2d(
     r->get_img_mem_req(r->device, *out_img, &req);
     uint32_t mtype = find_mem_type(&r->mem_props, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     if (mtype == UINT32_MAX) mtype = find_mem_type(&r->mem_props, req.memoryTypeBits, 0u);
-    if (mtype == UINT32_MAX) {
-        r->destroy_image(r->device, *out_img, NULL); *out_img = 0;
-        return -2;
-    }
+    if (mtype == UINT32_MAX) { r->destroy_image(r->device, *out_img, NULL); *out_img = 0; return -2; }
 
-    VkMemoryAllocateInfo mai;
-    memset(&mai, 0, sizeof(mai));
-    mai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    mai.allocationSize  = req.size;
-    mai.memoryTypeIndex = mtype;
-    if (r->alloc_mem(r->device, &mai, NULL, out_mem) != VK_SUCCESS) {
+    if (malphas_vram_alloc(&r->vram, mtype, MALPHAS_VRAM_CLASS_OPTIMAL, req.size, req.alignment, 0u, out_alloc) != 0) {
         r->destroy_image(r->device, *out_img, NULL); *out_img = 0;
         return -3;
     }
-    if (r->bind_img_mem(r->device, *out_img, *out_mem, 0) != VK_SUCCESS) {
+    if (r->bind_img_mem(r->device, *out_img, (VkDeviceMemory)out_alloc->device_memory, out_alloc->offset) != VK_SUCCESS) {
         r->destroy_image(r->device, *out_img, NULL); *out_img = 0;
-        r->free_mem(r->device, *out_mem, NULL);      *out_mem = 0;
+        malphas_vram_free(&r->vram, out_alloc);
         return -4;
     }
 
@@ -165,23 +168,35 @@ int32_t malphas_vk_create_image_2d(
     vci.viewType                    = VK_IMAGE_VIEW_TYPE_2D;
     vci.format                      = fmt;
     vci.subresourceRange.aspectMask = aspect;
-    vci.subresourceRange.levelCount = 1u;
+    vci.subresourceRange.levelCount = mips;
     vci.subresourceRange.layerCount = 1u;
     if (r->create_image_view(r->device, &vci, NULL, out_view) != VK_SUCCESS) {
         r->destroy_image(r->device, *out_img, NULL); *out_img = 0;
-        r->free_mem(r->device, *out_mem, NULL);      *out_mem = 0;
+        malphas_vram_free(&r->vram, out_alloc);
         return -5;
     }
     return 0;
 }
 
+int32_t malphas_vk_create_image_2d(
+    MalphasVkRenderer* r, uint32_t w, uint32_t h, int32_t fmt, VkFlags usage, VkFlags aspect,
+    VkImage* out_img, MalphasVramAlloc* out_alloc, VkImageView* out_view
+) {
+    return malphas_vk_create_image_2d_mips(r, w, h, 1u, fmt, usage, aspect, out_img, out_alloc, out_view);
+}
+
 void malphas_vk_destroy_swapchain_resources(MalphasVkRenderer* r) {
+    malphas_vk_hiz_destroy(r);
+    if (r->depth_bindless_slot != MALPHAS_BINDLESS_INVALID_SLOT) {
+        malphas_vk_bindless_free_texture(r, r->depth_bindless_slot);
+        r->depth_bindless_slot = MALPHAS_BINDLESS_INVALID_SLOT;
+    }
     if (r->vis_view)    { r->destroy_image_view(r->device, r->vis_view, NULL); r->vis_view = 0; }
     if (r->vis_image)   { r->destroy_image(r->device, r->vis_image, NULL); r->vis_image = 0; }
-    if (r->vis_mem)     { r->free_mem(r->device, r->vis_mem, NULL); r->vis_mem = 0; }
+    malphas_vram_free(&r->vram, &r->vis_alloc);
     if (r->depth_view)  { r->destroy_image_view(r->device, r->depth_view, NULL); r->depth_view = 0; }
     if (r->depth_image) { r->destroy_image(r->device, r->depth_image, NULL); r->depth_image = 0; }
-    if (r->depth_mem)   { r->free_mem(r->device, r->depth_mem, NULL); r->depth_mem = 0; }
+    malphas_vram_free(&r->vram, &r->depth_alloc);
     for (uint32_t i = 0; i < MAX_SWAPCHAIN_IMAGES; ++i) {
         if (r->sem_render[i]) { r->destroy_semaphore(r->device, r->sem_render[i], NULL); r->sem_render[i] = 0; }
         if (r->swap_views[i]) { r->destroy_image_view(r->device, r->swap_views[i], NULL); r->swap_views[i] = 0; }
@@ -273,16 +288,20 @@ int32_t malphas_vk_build_swapchain_resources(MalphasVkRenderer* r, uint32_t req_
             r, w, h, VK_FORMAT_R32G32_UINT,
             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
             VK_IMAGE_ASPECT_COLOR_BIT,
-            &r->vis_image, &r->vis_mem, &r->vis_view) != 0) {
+            &r->vis_image, &r->vis_alloc, &r->vis_view) != 0) {
         return -6;
     }
     if (malphas_vk_create_image_2d(
             r, w, h, VK_FORMAT_D32_SFLOAT,
-            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
             VK_IMAGE_ASPECT_DEPTH_BIT,
-            &r->depth_image, &r->depth_mem, &r->depth_view) != 0) {
+            &r->depth_image, &r->depth_alloc, &r->depth_view) != 0) {
         return -7;
     }
+    r->depth_bindless_slot = malphas_vk_bindless_register_texture(
+        r, r->depth_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+    );
+    if (malphas_vk_hiz_create(r, w, h) != 0) return -8;
 
     /* Update single global descriptor binding 0 = g_vis_buffer */
     VkDescriptorImageInfo dii;
@@ -393,8 +412,18 @@ static int32_t load_device_dispatch(MalphasVkRenderer* r, PFN_vkGetDeviceProcAdd
     LOAD_DEV(cmd_fill_buffer,       PFN_vkCmdFillBuffer,              "vkCmdFillBuffer");
     LOAD_DEV(cmd_copy_buf_to_img,   PFN_vkCmdCopyBufferToImage,       "vkCmdCopyBufferToImage");
     LOAD_DEV(cmd_copy_img_to_buf,   PFN_vkCmdCopyImageToBuffer,       "vkCmdCopyImageToBuffer");
+    LOAD_DEV(cmd_bind_index_buf,    PFN_vkCmdBindIndexBuffer,         "vkCmdBindIndexBuffer");
+    LOAD_DEV(create_query_pool,     PFN_vkCreateQueryPool,            "vkCreateQueryPool");
+    LOAD_DEV(destroy_query_pool,    PFN_vkDestroyQueryPool,           "vkDestroyQueryPool");
+    LOAD_DEV(cmd_reset_query_pool,  PFN_vkCmdResetQueryPool,          "vkCmdResetQueryPool");
+    LOAD_DEV(cmd_write_timestamp,   PFN_vkCmdWriteTimestamp,          "vkCmdWriteTimestamp");
+    LOAD_DEV(get_query_pool_results,PFN_vkGetQueryPoolResults,        "vkGetQueryPoolResults");
 #undef LOAD_DEV
 
+    r->cmd_draw_indexed_indirect_count = (PFN_vkCmdDrawIndexedIndirectCount)gdpa(r->device, "vkCmdDrawIndexedIndirectCount");
+    if (!r->cmd_draw_indexed_indirect_count) {
+        r->cmd_draw_indexed_indirect_count = (PFN_vkCmdDrawIndexedIndirectCount)gdpa(r->device, "vkCmdDrawIndexedIndirectCountKHR");
+    }
     r->get_buf_bda         = (PFN_vkGetBufferDeviceAddress)gdpa(r->device, "vkGetBufferDeviceAddress");
     if (!r->get_buf_bda)     r->get_buf_bda = (PFN_vkGetBufferDeviceAddress)gdpa(r->device, "vkGetBufferDeviceAddressKHR");
     r->cmd_barrier2        = (PFN_vkCmdPipelineBarrier2)gdpa(r->device, "vkCmdPipelineBarrier2");
@@ -404,7 +433,8 @@ static int32_t load_device_dispatch(MalphasVkRenderer* r, PFN_vkGetDeviceProcAdd
     r->cmd_end_rendering   = (PFN_vkCmdEndRendering)gdpa(r->device, "vkCmdEndRendering");
     if (!r->cmd_end_rendering)   r->cmd_end_rendering = (PFN_vkCmdEndRendering)gdpa(r->device, "vkCmdEndRenderingKHR");
 
-    if (!get_queue || !r->get_buf_bda || !r->cmd_barrier2 || !r->cmd_begin_rendering || !r->cmd_end_rendering) {
+    if (!get_queue || !r->get_buf_bda || !r->cmd_barrier2 || !r->cmd_begin_rendering ||
+        !r->cmd_end_rendering || !r->cmd_draw_indexed_indirect_count) {
         return -9;
     }
     get_queue(r->device, chosen_q, 0u, &r->queue);
@@ -420,6 +450,8 @@ static int32_t device_init_common(
         (PFN_vkGetPhysicalDeviceSurfaceSupportKHR)gipa(r->instance, "vkGetPhysicalDeviceSurfaceSupportKHR");
     PFN_vkGetPhysicalDeviceMemoryProperties get_mp =
         (PFN_vkGetPhysicalDeviceMemoryProperties)gipa(r->instance, "vkGetPhysicalDeviceMemoryProperties");
+    PFN_vkGetPhysicalDeviceProperties get_props =
+        (PFN_vkGetPhysicalDeviceProperties)gipa(r->instance, "vkGetPhysicalDeviceProperties");
     PFN_vkCreateDevice create_dev = (PFN_vkCreateDevice)gipa(r->instance, "vkCreateDevice");
     PFN_vkGetDeviceProcAddr gdpa  = (PFN_vkGetDeviceProcAddr)gipa(r->instance, "vkGetDeviceProcAddr");
 
@@ -449,6 +481,17 @@ static int32_t device_init_common(
     if (chosen_q == UINT32_MAX) return -6;
     r->queue_family = chosen_q;
     get_mp(r->phys, &r->mem_props);
+    r->timestamp_period_ns  = 1.0f;
+    r->timestamps_supported = (qfps[chosen_q].timestampValidBits >= 32u) ? 1u : 0u;
+    if (get_props) {
+        VkPhysicalDeviceProperties pdp;
+        memset(&pdp, 0, sizeof(pdp));
+        get_props(r->phys, &pdp);
+        float ts_ns = 0.0f;
+        memcpy(&ts_ns, ((const uint8_t*)&pdp) + 720u, sizeof(float));
+        if (ts_ns > 0.0f) r->timestamp_period_ns = ts_ns;
+        else r->timestamps_supported = 0u;
+    }
 
     uint64_t vram = 0ULL;
     for (uint32_t i = 0; i < r->mem_props.memoryHeapCount; ++i) {
@@ -467,22 +510,36 @@ static int32_t device_init_common(
     VkPhysicalDeviceVulkan13Features f13;
     memset(&f13, 0, sizeof(f13));
     f13.sType      = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
-    f13.fields[9]  = VK_TRUE; /* synchronization2 (offset 52) */
-    f13.fields[12] = VK_TRUE; /* dynamicRendering (offset 64) */
+    f13.fields[9]  = VK_TRUE; /* synchronization2 */
+    f13.fields[12] = VK_TRUE; /* dynamicRendering */
 
     VkPhysicalDeviceVulkan12Features f12;
     memset(&f12, 0, sizeof(f12));
     f12.sType      = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
     f12.pNext      = &f13;
-    f12.fields[9]  = VK_TRUE; /* descriptorIndexing (offset 52) */
-    f12.fields[31] = VK_TRUE; /* scalarBlockLayout  (offset 140) */
-    f12.fields[38] = VK_TRUE; /* bufferDeviceAddress(offset 168) */
+    f12.fields[1]  = VK_TRUE; /* drawIndirectCount */
+    f12.fields[9]  = VK_TRUE; /* descriptorIndexing */
+    f12.fields[14] = VK_TRUE; /* shaderSampledImageArrayNonUniformIndexing */
+    f12.fields[16] = VK_TRUE; /* shaderStorageImageArrayNonUniformIndexing */
+    f12.fields[21] = VK_TRUE; /* descriptorBindingSampledImageUpdateAfterBind */
+    f12.fields[22] = VK_TRUE; /* descriptorBindingStorageImageUpdateAfterBind */
+    f12.fields[26] = VK_TRUE; /* descriptorBindingUpdateUnusedWhilePending */
+    f12.fields[27] = VK_TRUE; /* descriptorBindingPartiallyBound */
+    f12.fields[29] = VK_TRUE; /* runtimeDescriptorArray */
+    f12.fields[31] = VK_TRUE; /* scalarBlockLayout */
+    f12.fields[38] = VK_TRUE; /* bufferDeviceAddress */
+
+    VkPhysicalDeviceVulkan11Features f11;
+    memset(&f11, 0, sizeof(f11));
+    f11.sType      = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
+    f11.pNext      = &f12;
+    f11.fields[11] = VK_TRUE; /* shaderDrawParameters (BaseInstance/BaseVertex) */
 
     const char* dev_exts[1] = { "VK_KHR_swapchain" };
     VkDeviceCreateInfo dci;
     memset(&dci, 0, sizeof(dci));
     dci.sType                   = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-    dci.pNext                   = &f12;
+    dci.pNext                   = &f11;
     dci.queueCreateInfoCount    = 1u;
     dci.pQueueCreateInfos       = &dqci;
     dci.enabledExtensionCount   = 1u;
@@ -493,6 +550,11 @@ static int32_t device_init_common(
     int32_t rc = load_device_dispatch(r, gdpa, chosen_q);
     if (rc != 0) return rc;
 
+    MalphasVkMemBackend vram_be = { vk_vram_alloc_cb, vk_vram_free_cb, vk_vram_map_cb, vk_vram_unmap_cb, r };
+    if (malphas_vram_init(&r->vram, &vram_be, MALPHAS_VRAM_DEFAULT_DEVICE_BLOCK, MALPHAS_VRAM_DEFAULT_HOST_BLOCK) != 0) {
+        return -9;
+    }
+
     VkCommandPoolCreateInfo cpci;
     memset(&cpci, 0, sizeof(cpci));
     cpci.sType            = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -501,6 +563,9 @@ static int32_t device_init_common(
 
     VkSemaphoreCreateInfo smi = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, NULL, 0u, 0u };
     VkFenceCreateInfo     fci = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, NULL, VK_FENCE_CREATE_SIGNALED_BIT, 0u };
+    VkQueryPoolCreateInfo qpi = {
+        VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0u, VK_QUERY_TYPE_TIMESTAMP, MALPHAS_RG_TIMESTAMP_MAX, 0u
+    };
 
     for (uint32_t i = 0; i < FRAMES_IN_FLIGHT; ++i) {
         if (r->create_cmd_pool(r->device, &cpci, NULL, &r->cmd_pool[i]) != VK_SUCCESS) return -10;
@@ -514,6 +579,11 @@ static int32_t device_init_common(
         if (r->create_semaphore(r->device, &smi, NULL, &r->sem_acquire[i]) != VK_SUCCESS ||
             r->create_fence(r->device, &fci, NULL, &r->fence[i]) != VK_SUCCESS) {
             return -12;
+        }
+        if (r->timestamps_supported) {
+            if (r->create_query_pool(r->device, &qpi, NULL, &r->timestamp_pool[i]) != VK_SUCCESS) {
+                r->timestamps_supported = 0u;
+            }
         }
     }
     return 0;
@@ -568,65 +638,26 @@ int32_t malphas_vk_device_init_wayland(
     return device_init_common(r, caps, gipa);
 }
 
-int32_t malphas_vk_create_descriptors(MalphasVkRenderer* r) {
-    VkDescriptorSetLayoutBinding binds[2];
-    memset(binds, 0, sizeof(binds));
-    binds[0].binding         = 0u;
-    binds[0].descriptorType  = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-    binds[0].descriptorCount = 1u;
-    binds[0].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT;
-    binds[1].binding         = 1u;
-    binds[1].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    binds[1].descriptorCount = 1u;
-    binds[1].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-    VkDescriptorSetLayoutCreateInfo dslci;
-    memset(&dslci, 0, sizeof(dslci));
-    dslci.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    dslci.bindingCount = 2u;
-    dslci.pBindings    = binds;
-
-    VkDescriptorPoolSize dps[2] = {
-        { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1u },
-        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1u },
-    };
-    VkDescriptorPoolCreateInfo dpci;
-    memset(&dpci, 0, sizeof(dpci));
-    dpci.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    dpci.maxSets       = 1u;
-    dpci.poolSizeCount = 2u;
-    dpci.pPoolSizes    = dps;
-
-    if (r->create_desc_layout(r->device, &dslci, NULL, &r->desc_layout) != VK_SUCCESS ||
-        r->create_desc_pool(r->device, &dpci, NULL, &r->desc_pool) != VK_SUCCESS) {
-        return -13;
-    }
-
-    VkDescriptorSetAllocateInfo dsai;
-    memset(&dsai, 0, sizeof(dsai));
-    dsai.sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    dsai.descriptorPool     = r->desc_pool;
-    dsai.descriptorSetCount = 1u;
-    dsai.pSetLayouts        = &r->desc_layout;
-    if (r->alloc_desc_sets(r->device, &dsai, &r->desc_set) != VK_SUCCESS) return -14;
-    return 0;
-}
-
 int32_t malphas_vk_alloc_renderer_buffers(MalphasVkRenderer* r, MalphasVkCaps* caps) {
     const VkFlags ssbo       = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     const VkFlags ssbo_clr   = ssbo | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    const VkFlags idx_usage  = ssbo | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+    const VkFlags ind_usage  = ssbo_clr | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
     const VkFlags dev_local  = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     const VkFlags host_vis   = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     const VkFlags host_rebar = dev_local | host_vis;
     const VkFlags host_read  = host_vis | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
 
     if (malphas_vk_create_bda_buffer_ex(r, 256u, ssbo, host_rebar, host_vis, 1u, &r->buf_verts) != 0 ||
-        malphas_vk_create_bda_buffer_ex(r, 256u, ssbo, host_rebar, host_vis, 1u, &r->buf_indices) != 0 ||
+        malphas_vk_create_bda_buffer_ex(r, 256u, idx_usage, host_rebar, host_vis, 1u, &r->buf_indices) != 0 ||
         malphas_vk_create_bda_buffer_ex(r, sizeof(GpuMeshAsset) * MAX_MESH_ASSETS, ssbo, host_rebar, host_vis, 1u, &r->buf_mesh_assets) != 0 ||
         malphas_vk_create_bda_buffer_ex(r, sizeof(GpuInstanceXform) * MAX_SCENE_INSTANCES, ssbo_clr, dev_local, dev_local, 0u, &r->buf_inst_xform) != 0 ||
         malphas_vk_create_bda_buffer_ex(r, sizeof(GpuInstanceMeta) * MAX_SCENE_INSTANCES, ssbo_clr, dev_local, dev_local, 0u, &r->buf_inst_meta) != 0 ||
         malphas_vk_create_bda_buffer_ex(r, sizeof(DirtyWorldAabb) * DIRTY_AABB_CAPACITY, ssbo_clr, dev_local, dev_local, 0u, &r->buf_dirty_aabbs) != 0 ||
-        malphas_vk_create_bda_buffer_ex(r, sizeof(MalphasLightGuideCell) * GUIDE_BUFFER_CAP, ssbo_clr, dev_local, dev_local, 0u, &r->buf_guides) != 0) {
+        malphas_vk_create_bda_buffer_ex(r, sizeof(MalphasLightGuideCell) * GUIDE_BUFFER_CAP, ssbo_clr, dev_local, dev_local, 0u, &r->buf_guides) != 0 ||
+        malphas_vk_create_bda_buffer_ex(r, sizeof(VkDrawIndexedIndirectCommand) * MAX_SCENE_INSTANCES, ind_usage, dev_local, dev_local, 0u, &r->buf_indirect_p1) != 0 ||
+        malphas_vk_create_bda_buffer_ex(r, sizeof(VkDrawIndexedIndirectCommand) * MAX_SCENE_INSTANCES, ind_usage, dev_local, dev_local, 0u, &r->buf_indirect_p2) != 0 ||
+        malphas_vk_create_bda_buffer_ex(r, sizeof(uint32_t) * MAX_SCENE_INSTANCES, ssbo_clr, dev_local, dev_local, 0u, &r->buf_vis_flags) != 0) {
         return -15;
     }
 
@@ -636,7 +667,8 @@ int32_t malphas_vk_alloc_renderer_buffers(MalphasVkRenderer* r, MalphasVkCaps* c
             malphas_vk_create_bda_buffer_ex(r, sizeof(DirtyXformPacket) * UPLOAD_RING_CAPACITY, ssbo, host_rebar, host_vis, 1u, &r->buf_upload_ring[i]) != 0 ||
             malphas_vk_create_bda_buffer_ex(r, 64u, ssbo, host_read, host_vis, 1u, &r->buf_pick[i]) != 0 ||
             malphas_vk_create_bda_buffer_ex(r, sizeof(SiriusGlobalsGPU), ssbo, host_vis, host_vis, 1u, &r->buf_sirius_globals[i]) != 0 ||
-            malphas_vk_create_bda_buffer_ex(r, sizeof(MalphasLightGuideCell) * GUIDE_READBACK_CAP, ssbo, host_read, host_vis, 1u, &r->buf_guide_readback[i]) != 0) {
+            malphas_vk_create_bda_buffer_ex(r, sizeof(MalphasLightGuideCell) * GUIDE_READBACK_CAP, ssbo, host_read, host_vis, 1u, &r->buf_guide_readback[i]) != 0 ||
+            malphas_vk_create_bda_buffer_ex(r, 64u, ind_usage, host_read, host_vis, 1u, &r->buf_draw_counts[i]) != 0) {
             return -15;
         }
     }
@@ -657,6 +689,9 @@ void malphas_vk_destroy_renderer_buffers(MalphasVkRenderer* r) {
     malphas_vk_destroy_bda_buffer(r, &r->buf_inst_meta);
     malphas_vk_destroy_bda_buffer(r, &r->buf_dirty_aabbs);
     malphas_vk_destroy_bda_buffer(r, &r->buf_guides);
+    malphas_vk_destroy_bda_buffer(r, &r->buf_indirect_p1);
+    malphas_vk_destroy_bda_buffer(r, &r->buf_indirect_p2);
+    malphas_vk_destroy_bda_buffer(r, &r->buf_vis_flags);
     for (uint32_t i = 0; i < FRAMES_IN_FLIGHT; ++i) {
         malphas_vk_destroy_bda_buffer(r, &r->buf_camera[i]);
         malphas_vk_destroy_bda_buffer(r, &r->buf_ui[i]);
@@ -664,67 +699,16 @@ void malphas_vk_destroy_renderer_buffers(MalphasVkRenderer* r) {
         malphas_vk_destroy_bda_buffer(r, &r->buf_pick[i]);
         malphas_vk_destroy_bda_buffer(r, &r->buf_sirius_globals[i]);
         malphas_vk_destroy_bda_buffer(r, &r->buf_guide_readback[i]);
+        malphas_vk_destroy_bda_buffer(r, &r->buf_draw_counts[i]);
     }
 }
 
 void malphas_vk_destroy_sync_and_cmds(MalphasVkRenderer* r) {
     for (uint32_t i = 0; i < FRAMES_IN_FLIGHT; ++i) {
-        if (r->fence[i])       { r->destroy_fence(r->device, r->fence[i], NULL); r->fence[i] = 0; }
-        if (r->sem_acquire[i]) { r->destroy_semaphore(r->device, r->sem_acquire[i], NULL); r->sem_acquire[i] = 0; }
-        if (r->cmd_pool[i])    { r->destroy_cmd_pool(r->device, r->cmd_pool[i], NULL); r->cmd_pool[i] = 0; }
-    }
-}
-
-VkShaderModule malphas_vk_load_spv_module(MalphasVkRenderer* r, const char* dir, const char* file) {
-    char path[512];
-    snprintf(path, sizeof(path), "%s/%s", dir, file);
-    FILE* f = fopen(path, "rb");
-    if (!f) return 0;
-    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
-    long sz = ftell(f);
-    if (sz <= 0 || (sz & 3L) != 0L) { fclose(f); return 0; }
-    rewind(f);
-    uint32_t* code = (uint32_t*)malloc((size_t)sz);
-    if (!code) { fclose(f); return 0; }
-    if (fread(code, 1u, (size_t)sz, f) != (size_t)sz) { free(code); fclose(f); return 0; }
-    fclose(f);
-
-    VkShaderModuleCreateInfo smci;
-    memset(&smci, 0, sizeof(smci));
-    smci.sType    = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-    smci.codeSize = (size_t)sz;
-    smci.pCode    = code;
-    VkShaderModule mod = 0;
-    if (r->create_shader_module(r->device, &smci, NULL, &mod) != VK_SUCCESS) mod = 0;
-    free(code);
-    return mod;
-}
-
-void malphas_vk_populate_scene_geometry(MalphasVkRenderer* r) {
-    static const float cube_verts[24] = {
-        -0.5f, -0.5f,  0.5f,   0.5f, -0.5f,  0.5f,   0.5f,  0.5f,  0.5f,  -0.5f,  0.5f,  0.5f,
-        -0.5f, -0.5f, -0.5f,   0.5f, -0.5f, -0.5f,   0.5f,  0.5f, -0.5f,  -0.5f,  0.5f, -0.5f,
-    };
-    static const uint32_t cube_indices[36] = {
-        0,1,2, 0,2,3,
-        5,4,7, 5,7,6,
-        1,5,6, 1,6,2,
-        4,0,3, 4,3,7,
-        3,2,6, 3,6,7,
-        4,5,1, 4,1,0,
-    };
-    memcpy(r->buf_verts.mapped, cube_verts, sizeof(cube_verts));
-    memcpy(r->buf_indices.mapped, cube_indices, sizeof(cube_indices));
-
-    GpuMeshAsset* assets = (GpuMeshAsset*)r->buf_mesh_assets.mapped;
-    for (uint32_t i = 0; i < MAX_MESH_ASSETS; ++i) {
-        assets[i].vertex_pos_bda     = r->buf_verts.bda;
-        assets[i].vertex_attr_bda    = 0ULL;
-        assets[i].index_bda          = r->buf_indices.bda;
-        assets[i].meshlet_desc_bda   = 0ULL;
-        assets[i].meshlet_bounds_bda = 0ULL;
-        assets[i].index_count        = 36u;
-        assets[i].meshlet_count      = 0u;
+        if (r->timestamp_pool[i]) { r->destroy_query_pool(r->device, r->timestamp_pool[i], NULL); r->timestamp_pool[i] = 0; }
+        if (r->fence[i])          { r->destroy_fence(r->device, r->fence[i], NULL); r->fence[i] = 0; }
+        if (r->sem_acquire[i])    { r->destroy_semaphore(r->device, r->sem_acquire[i], NULL); r->sem_acquire[i] = 0; }
+        if (r->cmd_pool[i])       { r->destroy_cmd_pool(r->device, r->cmd_pool[i], NULL); r->cmd_pool[i] = 0; }
     }
 }
 

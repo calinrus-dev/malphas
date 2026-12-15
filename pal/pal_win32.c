@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "malphas_abi.h"
+#include "pal_ai.h"
 #include "vk_bootstrap.h"
 
 #ifndef WM_MOUSEHWHEEL
@@ -163,6 +164,7 @@ typedef struct Win32InputState {
     float             mouse_y;
     float             dpi_scale;
     uint32_t          mod_bits;
+    uint32_t          cursor_shape;
     uint32_t          ev_count;
     MalphasInputEvent events[WIN32_EVENT_CAP];
 } Win32InputState;
@@ -194,6 +196,10 @@ static uint32_t win32_vk_to_key(WPARAM wp) {
         case VK_DOWN:   return MALPHAS_KEY_DOWN;
         case VK_HOME:   return MALPHAS_KEY_HOME;
         case VK_END:    return MALPHAS_KEY_END;
+        case VK_F1:     return MALPHAS_KEY_F1;
+        case VK_F11:    return MALPHAS_KEY_F11;
+        case VK_F12:    return MALPHAS_KEY_F12;
+        case VK_OEM_3:  return (uint32_t)'`';
         default:        return MALPHAS_KEY_NONE;
     }
 }
@@ -305,6 +311,25 @@ static LRESULT CALLBACK malphas_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             return 0;
         }
 
+        case WM_SETCURSOR: {
+            if (((uintptr_t)lp & 0xFFFFu) == (uintptr_t)HTCLIENT) {
+                LPCSTR idc = IDC_ARROW;
+                switch (g_win32.cursor_shape) {
+                    case MALPHAS_CURSOR_POINTER:   idc = IDC_HAND;    break;
+                    case MALPHAS_CURSOR_TEXT:      idc = IDC_IBEAM;   break;
+                    case MALPHAS_CURSOR_RESIZE_EW: idc = IDC_SIZEWE;  break;
+                    case MALPHAS_CURSOR_RESIZE_NS: idc = IDC_SIZENS;  break;
+                    case MALPHAS_CURSOR_GRAB:
+                    case MALPHAS_CURSOR_GRABBING:  idc = IDC_SIZEALL; break;
+                    case MALPHAS_CURSOR_CROSSHAIR: idc = IDC_CROSS;   break;
+                    default: break;
+                }
+                SetCursor(LoadCursorA(NULL, idc));
+                return TRUE;
+            }
+            break;
+        }
+
         default:
             break;
     }
@@ -379,6 +404,13 @@ int main(int argc, char** argv) {
 
     Win32CoreLib core;
     memset(&core, 0, sizeof(core));
+    MalphasAiRuntime* ai_rt = (strstr(core_dll, "player") != NULL) ? NULL : pal_ai_create(NULL, NULL);
+    MalphasAiBridgeTable ai_bridge;
+    memset(&ai_bridge, 0, sizeof(ai_bridge));
+    if (ai_rt) {
+        pal_ai_fill_bridge(ai_rt, &ai_bridge);
+        frame.ai_bridge_ptr = (uint64_t)(uintptr_t)&ai_bridge;
+    }
     reload_core_dll(&core, core_dll, &host);
 
     LARGE_INTEGER freq, prev;
@@ -416,16 +448,19 @@ int main(int argc, char** argv) {
         frame.input_count      = g_win32.ev_count;
         frame.input_events_ptr = (uint64_t)(uintptr_t)g_win32.events;
         frame.io_table_ptr     = (uint64_t)(uintptr_t)&io_table;
+        frame.ai_bridge_ptr    = ai_rt ? (uint64_t)(uintptr_t)&ai_bridge : 0ULL;
         prev                   = now;
 
         if (core.tick_fn) {
             core.tick_fn(&host);
+            g_win32.cursor_shape = frame.cursor_shape;
         }
         if (frame.pick_drain_frames > 0u) frame.pick_drain_frames -= 1u;
         frame.frame_index += 1ULL;
     }
 
     if (core.shutdown_fn) core.shutdown_fn(&host);
+    if (ai_rt) pal_ai_destroy(ai_rt);
     if (core.module) FreeLibrary(core.module);
     malphas_vk_unload(&vk_rt);
     return 0;

@@ -1,0 +1,125 @@
+from std.testing import TestSuite, assert_equal, assert_true
+from rhi.graph import (
+    RenderGraph,
+    RG_RES_BUFFER,
+    RG_RES_IMAGE_COLOR,
+    RG_RES_IMAGE_DEPTH,
+    RG_RES_SWAPCHAIN,
+    RG_USAGE_COMPUTE_READ,
+    RG_USAGE_COMPUTE_WRITE,
+    RG_USAGE_FRAGMENT_SAMPLED,
+    RG_USAGE_COLOR_WRITE,
+    RG_USAGE_PRESENT,
+    RG_PASS_COMPUTE,
+    RG_PASS_GRAPHICS,
+    RG_PASS_TRANSFER,
+    VK_LAYOUT_UNDEFINED,
+    VK_LAYOUT_COLOR_ATTACHMENT,
+    VK_LAYOUT_SHADER_READ_ONLY,
+    VK_LAYOUT_PRESENT_SRC,
+    rg_reset,
+    rg_add_resource,
+    rg_add_pass,
+    rg_pass_use,
+    rg_add_explicit_edge,
+    rg_compile,
+    rg_build_malphas_frame_graph,
+)
+
+
+def test_dead_pass_culling_and_transient_aliasing() raises:
+    var rg = RenderGraph()
+    var r_a = rg_add_resource(rg, RG_RES_IMAGE_COLOR, False, 2 << 20, 65536)
+    var r_b = rg_add_resource(rg, RG_RES_IMAGE_COLOR, False, 2 << 20, 65536)
+    var r_c = rg_add_resource(rg, RG_RES_IMAGE_COLOR, False, 2 << 20, 65536)
+    var r_dead = rg_add_resource(rg, RG_RES_IMAGE_COLOR, False, 8 << 20, 65536)
+    var r_swap = rg_add_resource(rg, RG_RES_SWAPCHAIN, True, 0, 65536)
+
+    var p0 = rg_add_pass(rg, 10, RG_PASS_GRAPHICS, False)
+    assert_equal(rg_pass_use(rg, p0, r_a, RG_USAGE_COLOR_WRITE), Int32(0))
+
+    var p_dead = rg_add_pass(rg, 99, RG_PASS_GRAPHICS, False)
+    assert_equal(rg_pass_use(rg, p_dead, r_dead, RG_USAGE_COLOR_WRITE), Int32(0))
+
+    var p1 = rg_add_pass(rg, 11, RG_PASS_GRAPHICS, False)
+    assert_equal(rg_pass_use(rg, p1, r_a, RG_USAGE_FRAGMENT_SAMPLED), Int32(0))
+    assert_equal(rg_pass_use(rg, p1, r_b, RG_USAGE_COLOR_WRITE), Int32(0))
+
+    var p2 = rg_add_pass(rg, 12, RG_PASS_GRAPHICS, False)
+    assert_equal(rg_pass_use(rg, p2, r_b, RG_USAGE_FRAGMENT_SAMPLED), Int32(0))
+    assert_equal(rg_pass_use(rg, p2, r_c, RG_USAGE_COLOR_WRITE), Int32(0))
+
+    var p3 = rg_add_pass(rg, 13, RG_PASS_GRAPHICS, False)
+    assert_equal(rg_pass_use(rg, p3, r_b, RG_USAGE_FRAGMENT_SAMPLED), Int32(0))
+    assert_equal(rg_pass_use(rg, p3, r_c, RG_USAGE_FRAGMENT_SAMPLED), Int32(0))
+    assert_equal(rg_pass_use(rg, p3, r_swap, RG_USAGE_COLOR_WRITE), Int32(0))
+
+    var p4 = rg_add_pass(rg, 14, RG_PASS_TRANSFER, True)
+    assert_equal(rg_pass_use(rg, p4, r_swap, RG_USAGE_PRESENT), Int32(0))
+
+    assert_equal(rg_compile(rg), Int32(0))
+    assert_equal(rg.live_pass_count, UInt32(5))
+    assert_equal(rg.passes[Int(p_dead)].is_live, UInt32(0))
+    assert_equal(rg.resources[Int(r_dead)].is_live, UInt32(0))
+
+    # r_a lifetime [0..1], r_b [1..3], r_c [2..3] -> r_c MUST alias onto r_a (peak 4 MiB vs 6 MiB unaliased)
+    assert_equal(rg.transient_unaliased_bytes, UInt64(6 << 20))
+    assert_equal(rg.transient_peak_bytes, UInt64(4 << 20))
+    assert_equal(rg.resources[Int(r_a)].alias_offset, rg.resources[Int(r_c)].alias_offset)
+    assert_true(rg.resources[Int(r_b)].alias_offset != rg.resources[Int(r_a)].alias_offset)
+
+    # Zero spurious barrier on r_b read-after-read in p3 (only r_c + r_swap transition)
+    assert_equal(rg.passes[Int(p3)].barrier_count, UInt32(2))
+
+    # Verify final present barrier layout
+    var pres_b = rg.barriers[Int(rg.passes[Int(p4)].barrier_start)]
+    assert_equal(pres_b.old_layout, VK_LAYOUT_COLOR_ATTACHMENT)
+    assert_equal(pres_b.new_layout, VK_LAYOUT_PRESENT_SRC)
+
+
+def test_cycle_detection_rejects_invalid_dag() raises:
+    var rg = RenderGraph()
+    var r0 = rg_add_resource(rg, RG_RES_BUFFER, True, 1024, 256)
+    var p0 = rg_add_pass(rg, 0, RG_PASS_COMPUTE, True)
+    var p1 = rg_add_pass(rg, 1, RG_PASS_COMPUTE, True)
+    assert_equal(rg_pass_use(rg, p0, r0, RG_USAGE_COMPUTE_WRITE), Int32(0))
+    assert_equal(rg_pass_use(rg, p1, r0, RG_USAGE_COMPUTE_READ), Int32(0))
+    assert_equal(rg_add_explicit_edge(rg, p1, p0), Int32(0))
+    assert_equal(rg_compile(rg), Int32(-3))
+
+
+def test_canonical_malphas_11pass_frame_graph_and_non_overlap() raises:
+    var rg = RenderGraph()
+    assert_equal(rg_build_malphas_frame_graph(rg, 2560, 1440, False), Int32(0))
+    assert_equal(rg.live_pass_count, UInt32(11))
+    assert_true(rg.barrier_count >= 12)
+    # r_ind1 (dies at exec 2) and r_ind2 (starts at exec 4) MUST alias in transient VRAM!
+    assert_true(rg.transient_peak_bytes < rg.transient_unaliased_bytes)
+
+    # Mathematical non-overlap proof across ALL pairs of live transient resources
+    for i in range(Int(rg.resource_count)):
+        var a = rg.resources[i]
+        if a.imported != 0 or a.is_live == 0 or a.size_bytes == 0:
+            continue
+        var a0 = a.alias_offset
+        var a1 = a0 + ((a.size_bytes + a.alignment - 1) & ~(a.alignment - 1))
+        assert_equal(a0 & (a.alignment - 1), UInt64(0))
+        for j in range(i + 1, Int(rg.resource_count)):
+            var b = rg.resources[j]
+            if b.imported != 0 or b.is_live == 0 or b.size_bytes == 0:
+                continue
+            var time_overlap = not (a.last_exec < b.first_exec or b.last_exec < a.first_exec)
+            if time_overlap:
+                var b0 = b.alias_offset
+                var b1 = b0 + ((b.size_bytes + b.alignment - 1) & ~(b.alignment - 1))
+                assert_true(a1 <= b0 or b1 <= a0)
+
+    # Frame >= 1 (hiz_valid=True) compiles cleanly with fewer initial layout transitions on Hi-Z
+    var b_f0 = rg.barrier_count
+    assert_equal(rg_build_malphas_frame_graph(rg, 2560, 1440, True), Int32(0))
+    assert_equal(rg.live_pass_count, UInt32(11))
+    assert_true(rg.barrier_count <= b_f0)
+
+
+def main() raises:
+    TestSuite.discover_tests[__functions_in_module()]().run()

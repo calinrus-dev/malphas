@@ -39,6 +39,7 @@ uint32_t pal_wl_drain_events(
     uint32_t*             out_resized,
     uint32_t*             out_closed
 );
+void     pal_wl_set_cursor(MalphasWaylandWindow* win, uint32_t cursor_shape);
 void     pal_wl_close(MalphasWaylandWindow* win);
 
 #ifdef __cplusplus

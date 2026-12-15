@@ -5,7 +5,9 @@
  * Internal Vulkan 1.3 pipeline/rendering structs, function pointer typedefs,
  * GPU BDA layouts, and MalphasVkRenderer shared across pal/vk_*.c.
  */
+#include "vk_alloc.h"
 #include "vk_bootstrap.h"
+#include "vk_graph.h"
 #include "vk_types.h"
 
 typedef struct VkPushConstantRange { VkFlags stageFlags; uint32_t offset; uint32_t size; } VkPushConstantRange;
@@ -321,6 +323,13 @@ typedef void     (VK_CALL *PFN_vkCmdDispatch)(VkCommandBuffer, uint32_t, uint32_
 typedef void     (VK_CALL *PFN_vkCmdFillBuffer)(VkCommandBuffer, VkBuffer, VkDeviceSize, VkDeviceSize, uint32_t);
 typedef void     (VK_CALL *PFN_vkCmdCopyBufferToImage)(VkCommandBuffer, VkBuffer, VkImage, uint32_t, uint32_t, const VkBufferImageCopy*);
 typedef void     (VK_CALL *PFN_vkCmdCopyImageToBuffer)(VkCommandBuffer, VkImage, uint32_t, VkBuffer, uint32_t, const VkBufferImageCopy*);
+typedef void     (VK_CALL *PFN_vkCmdBindIndexBuffer)(VkCommandBuffer, VkBuffer, VkDeviceSize, uint32_t);
+typedef void     (VK_CALL *PFN_vkCmdDrawIndexedIndirectCount)(VkCommandBuffer, VkBuffer, VkDeviceSize, VkBuffer, VkDeviceSize, uint32_t, uint32_t);
+typedef VkResult (VK_CALL *PFN_vkCreateQueryPool)(VkDevice, const VkQueryPoolCreateInfo*, const void*, VkQueryPool*);
+typedef void     (VK_CALL *PFN_vkDestroyQueryPool)(VkDevice, VkQueryPool, const void*);
+typedef void     (VK_CALL *PFN_vkCmdResetQueryPool)(VkCommandBuffer, VkQueryPool, uint32_t, uint32_t);
+typedef void     (VK_CALL *PFN_vkCmdWriteTimestamp)(VkCommandBuffer, VkFlags, VkQueryPool, uint32_t);
+typedef VkResult (VK_CALL *PFN_vkGetQueryPoolResults)(VkDevice, VkQueryPool, uint32_t, uint32_t, size_t, void*, VkDeviceSize, VkFlags);
 
 /* GPU BDA shader structs matching shaders/visibility.slang, scene_scatter.slang & ui_sdf.slang */
 typedef struct CameraDataGPU {
@@ -454,11 +463,11 @@ typedef struct UIPushGPU {
 MALPHAS_STATIC_ASSERT(sizeof(UIPushGPU) == 16, "UIPushGPU must be 16 bytes");
 
 typedef struct BdaBuffer {
-    VkBuffer        buf;
-    VkDeviceMemory  mem;
-    void*           mapped;
-    VkDeviceAddress bda;
-    VkDeviceSize    size;
+    VkBuffer         buf;
+    MalphasVramAlloc alloc;
+    void*            mapped;
+    VkDeviceAddress  bda;
+    VkDeviceSize     size;
 } BdaBuffer;
 
 #define FRAMES_IN_FLIGHT     2u
@@ -483,6 +492,14 @@ typedef struct MalphasVkRenderer {
     uint32_t          queue_family;
 
     VkPhysicalDeviceMemoryProperties mem_props;
+    MalphasVramAllocator             vram;
+    float                            timestamp_period_ns;
+    uint32_t                         timestamps_supported;
+    VkQueryPool                      timestamp_pool[FRAMES_IN_FLIGHT];
+    MalphasRgPlan                    rg_plan;
+    MalphasRgTimings                 rg_timings;
+    uint32_t                         rg_pass_count_submitted[FRAMES_IN_FLIGHT];
+
     VkSwapchainKHR    swapchain;
     int32_t           swap_format;
     uint32_t          swap_can_transfer_src;
@@ -493,15 +510,27 @@ typedef struct MalphasVkRenderer {
     VkImageView       swap_views[MAX_SWAPCHAIN_IMAGES];
 
     VkImage           vis_image;
-    VkDeviceMemory    vis_mem;
+    MalphasVramAlloc  vis_alloc;
     VkImageView       vis_view;
 
     VkImage           depth_image;
-    VkDeviceMemory    depth_mem;
+    MalphasVramAlloc  depth_alloc;
     VkImageView       depth_view;
+    uint32_t          depth_bindless_slot;
+
+    VkImage           hiz_image;
+    MalphasVramAlloc  hiz_alloc;
+    VkImageView       hiz_view_full;
+    VkImageView       hiz_mip_views[MALPHAS_HIZ_MAX_MIPS];
+    uint32_t          hiz_w;
+    uint32_t          hiz_h;
+    uint32_t          hiz_mips;
+    uint32_t          hiz_valid;
+    uint32_t          hiz_tex_slot;
+    uint32_t          hiz_mip_slots[MALPHAS_HIZ_MAX_MIPS];
 
     VkImage           ui_atlas_image;
-    VkDeviceMemory    ui_atlas_mem;
+    MalphasVramAlloc  ui_atlas_alloc;
     VkImageView       ui_atlas_view;
     VkSampler         ui_atlas_sampler;
     uint32_t          ui_atlas_w;
@@ -509,6 +538,10 @@ typedef struct MalphasVkRenderer {
     uint32_t          ui_atlas_initialized;
     uint32_t          ui_atlas_upload_pending;
     BdaBuffer         buf_ui_atlas_staging;
+
+    VkSampler         bindless_samplers[4];
+    uint32_t          bindless_tex_bitmap[MALPHAS_BINDLESS_MAX_TEXTURES / 32u];
+    uint64_t          bindless_img_bitmap;
 
     VkCommandPool     cmd_pool[FRAMES_IN_FLIGHT];
     VkCommandBuffer   cmd_buf[FRAMES_IN_FLIGHT];
@@ -529,6 +562,8 @@ typedef struct MalphasVkRenderer {
     VkPipelineLayout  ui_layout;
     VkPipelineLayout  sirius_layout;
     VkPipelineLayout  scatter_layout;
+    VkPipelineLayout  hiz_build_layout;
+    VkPipelineLayout  cull_hiz_layout;
     VkPipeline        vis_pipe;
     VkPipeline        resolve_pipe;
     VkPipeline        ui_pipe;
@@ -536,6 +571,9 @@ typedef struct MalphasVkRenderer {
     VkPipeline        sirius_pipe_off;
     VkPipeline        sirius_invalidate_pipe;
     VkPipeline        scatter_pipe;
+    VkPipeline        hiz_build_pipe;
+    VkPipeline        cull_hiz_p1_pipe;
+    VkPipeline        cull_hiz_p2_pipe;
 
     BdaBuffer         buf_verts;
     BdaBuffer         buf_indices;
@@ -544,6 +582,10 @@ typedef struct MalphasVkRenderer {
     BdaBuffer         buf_inst_meta;
     BdaBuffer         buf_dirty_aabbs;
     BdaBuffer         buf_guides;
+    BdaBuffer         buf_indirect_p1;
+    BdaBuffer         buf_indirect_p2;
+    BdaBuffer         buf_vis_flags;
+    BdaBuffer         buf_draw_counts[FRAMES_IN_FLIGHT];
     BdaBuffer         buf_camera[FRAMES_IN_FLIGHT];
     BdaBuffer         buf_ui[FRAMES_IN_FLIGHT];
     BdaBuffer         buf_upload_ring[FRAMES_IN_FLIGHT];
@@ -617,6 +659,13 @@ typedef struct MalphasVkRenderer {
     PFN_vkCmdFillBuffer                          cmd_fill_buffer;
     PFN_vkCmdCopyBufferToImage                   cmd_copy_buf_to_img;
     PFN_vkCmdCopyImageToBuffer                   cmd_copy_img_to_buf;
+    PFN_vkCmdBindIndexBuffer                     cmd_bind_index_buf;
+    PFN_vkCmdDrawIndexedIndirectCount            cmd_draw_indexed_indirect_count;
+    PFN_vkCreateQueryPool                        create_query_pool;
+    PFN_vkDestroyQueryPool                       destroy_query_pool;
+    PFN_vkCmdResetQueryPool                      cmd_reset_query_pool;
+    PFN_vkCmdWriteTimestamp                      cmd_write_timestamp;
+    PFN_vkGetQueryPoolResults                    get_query_pool_results;
 } MalphasVkRenderer;
 
 /* Internal cross-TU helpers (implemented in vk_bootstrap.c / vk_device.c) */
@@ -639,7 +688,11 @@ void malphas_vk_destroy_renderer_buffers(MalphasVkRenderer* r);
 void malphas_vk_destroy_sync_and_cmds(MalphasVkRenderer* r);
 int32_t malphas_vk_create_image_2d(
     MalphasVkRenderer* r, uint32_t w, uint32_t h, int32_t fmt, VkFlags usage, VkFlags aspect,
-    VkImage* out_img, VkDeviceMemory* out_mem, VkImageView* out_view
+    VkImage* out_img, MalphasVramAlloc* out_alloc, VkImageView* out_view
+);
+int32_t malphas_vk_create_image_2d_mips(
+    MalphasVkRenderer* r, uint32_t w, uint32_t h, uint32_t mips, int32_t fmt, VkFlags usage, VkFlags aspect,
+    VkImage* out_img, MalphasVramAlloc* out_alloc, VkImageView* out_view
 );
 void malphas_vk_destroy_swapchain_resources(MalphasVkRenderer* r);
 int32_t malphas_vk_build_swapchain_resources(MalphasVkRenderer* r, uint32_t req_w, uint32_t req_h);

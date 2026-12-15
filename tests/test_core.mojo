@@ -11,6 +11,9 @@ from abi.host import (
     EVENT_POINTER_BTN,
     FRAME_FLAG_CAMERA_WRITTEN,
     FRAME_FLAG_SHOW_GUIDES_OVERLAY,
+    KEY_F1,
+    KEY_F11,
+    MOD_CTRL,
     MOUSE_LEFT,
     MOUSE_RELEASE_BIT,
     VK_CAP_REBAR,
@@ -134,19 +137,43 @@ from rhi.planner import (
     CameraDataGPU,
     DirtyXformPacket,
     build_orbit_camera_gpu,
+    build_ortho_2d_camera_gpu,
     project_world_to_screen,
     rhi_pack_dirty_xform_packets,
     rhi_step_and_sync,
     verify_rhi_layouts,
 )
 from sirius.light_guide import LightGuideCell, PathThroughput, make_spatial_guide_key, verify_sirius_layouts
-from ui.ui import UIPrimitive, verify_all_ui_layouts
+from ui.ui import UI_ATLAS_H, UI_ATLAS_W, UI_CURSOR_DEFAULT, UIPrimitive, rgba8, verify_all_ui_layouts
 from vfs.vfs import VFS_OK, verify_vfs_layouts
+from std.sys import size_of
+from editor.ai_bridge import ai_execute_tool_json
+from editor.commands import (
+    CMD_CHECKPOINT_RESTORE,
+    CMD_CHECKPOINT_SAVE,
+    CMD_DELETE,
+    CMD_ERR_NON_FINITE,
+    CMD_ERR_PIE_ACTIVE,
+    CMD_ERR_WRITES_LOCKED,
+    CMD_FLAG_HAS_X,
+    CMD_FLAG_HAS_Y,
+    CMD_FLAG_HAS_Z,
+    CMD_PLAY_STOP,
+    CMD_PLAY_TOGGLE,
+    CMD_SET_TRANSFORM,
+    CMD_SPAWN as ED_CMD_SPAWN,
+    CMD_SRC_AGENT,
+    CMD_SRC_HUMAN,
+    EditorCommand,
+    editor_dispatch_command,
+)
 from editor.state import (
     EDITOR_MODE_EDIT,
     EDITOR_MODE_PAUSED,
     EDITOR_MODE_PLAY,
     GIZMO_AXIS_X,
+    VIEW_MODE_2D,
+    VIEW_MODE_3D,
     VIS_ENTITY_EDITOR_GIZMO_BIT,
     VIS_ENTITY_GPU_SWARM_BIT,
     EditorWorldState,
@@ -540,7 +567,8 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
         state, frame, caps, prim_ptr, 16384, _test_alloc_pages, _test_free_pages, None, False
     )
     assert_true(frame.ui_primitive_count > 80)
-    assert_equal(frame.ui_atlas_dirty, UInt32(1))
+    assert_equal(frame.ui_atlas_dirty, (UInt32(UI_ATLAS_H) << 16) | UInt32(UI_ATLAS_W))
+    assert_equal(frame.cursor_shape, UI_CURSOR_DEFAULT)
     assert_equal(frame.ui_atlas_rgba_ptr, state.ui_atlas_ptr)
     assert_true(frame.vp_w >= 400 and frame.vp_h >= 400)
     assert_equal(frame.request_idle_wait, UInt32(0))
@@ -994,6 +1022,282 @@ def test_planar_ecs_dynamic_sparse_relations_resources_events_dag_snapshot() rai
     _test_free_pages(snap_mem, 65536)
     ecs_world_destroy(ecs2, _test_free_pages)
     ecs_world_destroy(ecs, _test_free_pages)
+
+
+def test_ai_scene_tools_panel_maximize_2d_ortho_and_custom_hex() raises:
+    var trk = _trk_begin()
+    var state = EditorWorldState()
+    assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages, 0), Int32(0))
+
+    var prims = List[UIPrimitive](capacity=16384)
+    for _ in range(16384):
+        prims.append(UIPrimitive.panel(0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0))
+    var prim_ptr = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(prims.unsafe_ptr()))
+    var caps = VkCaps(0, 1, 32, 0, 0, 0, 0, 0, 0, VK_CAP_REBAR, 65536)
+    var frame = _make_empty_frame()
+    frame.ui_primitives_ptr = UInt64(Int(prim_ptr))
+
+    # 1. Baseline 3-panel layout -> Ctrl+I opens AI panel, F11 maximizes viewport, F1 opens shortcuts
+    _ = step_workbench_world(state, frame, caps, prim_ptr, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    var base_vp_w = frame.vp_w
+
+    var ai_ev = [InputEvent(EVENT_KEY, 73, 0.0, 0.0)]  # Ctrl+I
+    frame.key_modifiers = MOD_CTRL
+    frame.input_count = 1
+    frame.input_events_ptr = UInt64(Int(ai_ev.unsafe_ptr()))
+    frame.frame_index = 1
+    _ = step_workbench_world(state, frame, caps, prim_ptr, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    assert_equal(state.ai.open, UInt32(1))
+    frame.key_modifiers = 0
+    frame.input_count = 0
+    frame.frame_index = 2
+    var ai_prims = step_workbench_world(state, frame, caps, prim_ptr, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    assert_true(ai_prims > 100)
+    assert_true(frame.vp_w < base_vp_w)
+
+    # F11 maximizes viewport to full framebuffer width
+    var max_ev = [InputEvent(EVENT_KEY, KEY_F11, 0.0, 0.0)]
+    frame.input_count = 1
+    frame.input_events_ptr = UInt64(Int(max_ev.unsafe_ptr()))
+    frame.frame_index = 3
+    _ = step_workbench_world(state, frame, caps, prim_ptr, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    assert_equal(state.viewport_maximized, UInt32(1))
+    frame.input_count = 0
+    frame.frame_index = 4
+    _ = step_workbench_world(state, frame, caps, prim_ptr, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    assert_equal(frame.vp_w, frame.fb_width)
+
+    # F1 toggles Shortcuts overlay
+    var f1_ev = [InputEvent(EVENT_KEY, KEY_F1, 0.0, 0.0)]
+    frame.input_count = 1
+    frame.input_events_ptr = UInt64(Int(f1_ev.unsafe_ptr()))
+    frame.frame_index = 5
+    _ = step_workbench_world(state, frame, caps, prim_ptr, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    assert_equal(state.shortcuts_open, UInt32(1))
+
+    # 2. Live AI tools: spawn_entity, set_transform, set_view_mode(2d), set_theme(#FF8822), undo
+    var res_buf = Array[UInt8, 1024](fill=0)
+    var rp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(res_buf.unsafe_ptr()))
+    var before_alive = state.ecs.alive_entity_count
+
+    var q_spawn = String('{"tool":"spawn_entity","prefab":"amber","x":2.5,"y":1.25,"z":-1.0,"scale":1.5}')
+    var sb = q_spawn.as_bytes()
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(sb.unsafe_ptr())), len(sb), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
+    assert_equal(state.ecs.alive_entity_count, before_alive + 1)
+    var tel_s = ecs_get_telemetry(state.ecs, state.selected_entity_id)
+    assert_almost_equal(tel_s.local_x, Float32(2.5), atol=1e-4)
+    assert_almost_equal(tel_s.local_y, Float32(1.25), atol=1e-4)
+
+    var q_mv = String('{"tool":"set_transform","x":-4.0,"y":3.0,"z":0.5}')
+    var mb = q_mv.as_bytes()
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(mb.unsafe_ptr())), len(mb), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
+    assert_almost_equal(ecs_get_telemetry(state.ecs, state.selected_entity_id).local_x, Float32(-4.0), atol=1e-4)
+
+    var q_2d = String('{"tool":"set_view_mode","mode":"2d"}')
+    var b2 = q_2d.as_bytes()
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(b2.unsafe_ptr())), len(b2), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
+    assert_equal(state.view_mode, VIEW_MODE_2D)
+
+    # Verify orthographic 2D camera projection puts (pan_x, pan_y, 0) at exact viewport center
+    var ocam = build_ortho_2d_camera_gpu(16.0 / 9.0, 4.0, 1.0, 2.0)
+    var oproj = project_world_to_screen(ocam, 1.0, 2.0, 0.0, 100.0, 50.0, 800.0, 450.0)
+    assert_true(oproj.visible)
+    assert_almost_equal(oproj.sx, Float32(500.0), atol=1e-3)
+    assert_almost_equal(oproj.sy, Float32(275.0), atol=1e-3)
+
+    var q_th = String('{"tool":"set_theme","light":1,"accent_hex":"#FF8822"}')
+    var bt = q_th.as_bytes()
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(bt.unsafe_ptr())), len(bt), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
+    assert_true(state.ui_ctx.theme.is_light)
+    assert_equal(state.custom_accent_rgba, rgba8(0xFF, 0x88, 0x22))
+
+    # AI undo reverts set_transform atomically back to x=2.5
+    var q_un = String('{"tool":"undo"}')
+    var bu = q_un.as_bytes()
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(bu.unsafe_ptr())), len(bu), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
+    assert_almost_equal(ecs_get_telemetry(state.ecs, state.selected_entity_id).local_x, Float32(2.5), atol=1e-4)
+
+    _ = ai_ev[0].kind; _ = max_ev[0].kind; _ = f1_ev[0].kind; _ = res_buf.unsafe_ptr()
+    editor_world_destroy(state, _test_free_pages)
+    assert_true(trk[unsafe_offset=0] > 0)
+    assert_equal(trk[unsafe_offset=0], trk[unsafe_offset=1])
+    assert_equal(trk[unsafe_offset=2], trk[unsafe_offset=3])
+    _trk_end(trk)
+
+
+def _buf_contains(buf: Pointer[UInt8, ImmutAnyOrigin], needle: StaticString) -> Bool:
+    var nb = needle.as_bytes()
+    var nlen = len(nb)
+    if nlen == 0:
+        return True
+    var slen = 0
+    while slen < 4095 and buf[unsafe_offset=slen] != 0:
+        slen += 1
+    if slen < nlen:
+        return False
+    for i in range(slen - nlen + 1):
+        var ok = True
+        for j in range(nlen):
+            if buf[unsafe_offset=i + j] != nb[j]:
+                ok = False
+                break
+        if ok:
+            return True
+    return False
+
+
+def test_bilingual_command_bus_checkpoints_and_spatial_vision() raises:
+    assert_equal(size_of[EditorCommand](), 64)
+    var trk = _trk_begin()
+    var state = EditorWorldState()
+    assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages, 0), Int32(0))
+
+    var prims = List[UIPrimitive](capacity=16384)
+    for _ in range(16384):
+        prims.append(UIPrimitive.panel(0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0))
+    var prim_ptr = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(prims.unsafe_ptr()))
+    var caps = VkCaps(0, 1, 32, 0, 0, 0, 0, 0, 0, VK_CAP_REBAR, 65536)
+    var frame = _make_empty_frame()
+    frame.ui_primitives_ptr = UInt64(Int(prim_ptr))
+    _ = step_workbench_world(state, frame, caps, prim_ptr, 16384, _test_alloc_pages, _test_free_pages, None, False)
+
+    var out_buf = Array[UInt8, 4096](fill=0)
+    var op = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(out_buf.unsafe_ptr()))
+    var oim = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(out_buf.unsafe_ptr()))
+
+    # 1. Human command spawns an entity and sets known position + camera baseline
+    var hc = EditorCommand.make(ED_CMD_SPAWN, CMD_SRC_HUMAN)
+    hc.arg0 = PREFAB_EMERALD
+    hc.flags = CMD_FLAG_HAS_X | CMD_FLAG_HAS_Y | CMD_FLAG_HAS_Z
+    hc.f0 = 1.5; hc.f1 = 0.75; hc.f2 = -0.5
+    var hres = editor_dispatch_command(state, frame, hc, _test_alloc_pages, _test_free_pages)
+    assert_true(hres.ok)
+    var anchor_eid = hres.entity_id
+    var pre_agent_alive = state.ecs.alive_entity_count
+    state.ecs.cam_yaw = 0.42
+    state.ecs.cam_pitch = 0.28
+    state.ecs.cam_dist = 7.5
+    assert_equal(state.checkpoints.slots[0].occupied, UInt8(0))
+
+    # 2. NaN / Inf sanitization via single command chokepoint
+    var bad_nan = EditorCommand.make(CMD_SET_TRANSFORM, CMD_SRC_AGENT)
+    bad_nan.entity_id = anchor_eid
+    bad_nan.flags = CMD_FLAG_HAS_X
+    bad_nan.f0 = Float32(0.0) / Float32(0.0)
+    var r_nan = editor_dispatch_command(state, frame, bad_nan, _test_alloc_pages, _test_free_pages)
+    assert_true(not r_nan.ok)
+    assert_equal(r_nan.err_code, CMD_ERR_NON_FINITE)
+    assert_almost_equal(ecs_get_telemetry(state.ecs, anchor_eid).local_x, Float32(1.5), atol=1e-4)
+
+    var bad_inf = EditorCommand.make(CMD_SET_TRANSFORM, CMD_SRC_AGENT)
+    bad_inf.entity_id = anchor_eid
+    bad_inf.flags = CMD_FLAG_HAS_Y
+    bad_inf.f1 = Float32(1e30)
+    var r_inf = editor_dispatch_command(state, frame, bad_inf, _test_alloc_pages, _test_free_pages)
+    assert_true(not r_inf.ok)
+    assert_equal(r_inf.err_code, CMD_ERR_NON_FINITE)
+
+    # 3. writes_locked kill-switch: blocks agent mutations, allows agent read-only & human edits
+    state.ai.writes_locked = 1
+    var q_blk = StaticString('{"tool":"spawn_entity","prefab":"amber","x":3.0}').as_bytes()
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(q_blk.unsafe_ptr())), len(q_blk), op, 4095, _test_alloc_pages, _test_free_pages), Int32(0))
+    assert_true(_buf_contains(oim, "writes_locked"))
+    assert_equal(state.ecs.alive_entity_count, pre_agent_alive)
+
+    # Read-only spatial_view still succeeds while writes_locked == 1
+    var q_sp = StaticString('{"tool":"spatial_view"}').as_bytes()
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(q_sp.unsafe_ptr())), len(q_sp), op, 4095, _test_alloc_pages, _test_free_pages), Int32(1))
+    assert_true(_buf_contains(oim, '"ok":true'))
+    assert_true(_buf_contains(oim, '"grid":['))
+    assert_true(_buf_contains(oim, '"objects":['))
+    assert_true(_buf_contains(oim, '"in_frustum":1'))
+
+    # Human edit still succeeds while AI writes are locked
+    var hm = EditorCommand.make(CMD_SET_TRANSFORM, CMD_SRC_HUMAN)
+    hm.entity_id = anchor_eid
+    hm.flags = CMD_FLAG_HAS_X
+    hm.f0 = 2.25
+    assert_true(editor_dispatch_command(state, frame, hm, _test_alloc_pages, _test_free_pages).ok)
+    assert_almost_equal(ecs_get_telemetry(state.ecs, anchor_eid).local_x, Float32(2.25), atol=1e-4)
+    state.ai.writes_locked = 0
+
+    # 4. PIE guard blocks agent scene mutation while Play-in-Editor is active
+    assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_TOGGLE, CMD_SRC_HUMAN), _test_alloc_pages, _test_free_pages).ok)
+    var pie_ag = EditorCommand.make(CMD_DELETE, CMD_SRC_AGENT)
+    pie_ag.entity_id = anchor_eid
+    var r_pie = editor_dispatch_command(state, frame, pie_ag, _test_alloc_pages, _test_free_pages)
+    assert_true(not r_pie.ok)
+    assert_equal(r_pie.err_code, CMD_ERR_PIE_ACTIVE)
+    assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_STOP, CMD_SRC_HUMAN), _test_alloc_pages, _test_free_pages).ok)
+
+    # 5. Drunk-Agent stress: 36 mutations exceed UNDO_MAX_SLOTS (32), yet Slot 0 auto:pre-agent survives
+    for step_i in range(36):
+        var ac = EditorCommand.make(ED_CMD_SPAWN, CMD_SRC_AGENT)
+        ac.arg0 = PREFAB_AMBER
+        ac.flags = CMD_FLAG_HAS_X | CMD_FLAG_HAS_Y
+        ac.f0 = Float32(step_i) * 0.25
+        ac.f1 = Float32(0.5)
+        assert_true(editor_dispatch_command(state, frame, ac, _test_alloc_pages, _test_free_pages).ok)
+    assert_equal(state.ecs.alive_entity_count, pre_agent_alive + 36)
+    assert_equal(state.checkpoints.slots[0].occupied, UInt8(1))
+    state.ecs.cam_yaw = 2.9  # Mutate camera too
+
+    # Revert Slot 0 ("auto:pre-agent") -> bit-exact ECS + camera restoration!
+    var rev0 = EditorCommand.make(CMD_CHECKPOINT_RESTORE, CMD_SRC_HUMAN)
+    rev0.arg0 = 0
+    assert_true(editor_dispatch_command(state, frame, rev0, _test_alloc_pages, _test_free_pages).ok)
+    assert_equal(state.ecs.alive_entity_count, pre_agent_alive)
+    assert_almost_equal(ecs_get_telemetry(state.ecs, anchor_eid).local_x, Float32(2.25), atol=1e-4)
+    assert_almost_equal(state.ecs.cam_yaw, Float32(0.42), atol=1e-4)
+    assert_almost_equal(state.ecs.cam_dist, Float32(7.5), atol=1e-4)
+
+    # 6. Non-destructive Named RAM Checkpoints: jump backward (alpha) AND forward (beta)
+    var cp_a = EditorCommand.make(CMD_CHECKPOINT_SAVE, CMD_SRC_HUMAN)
+    var la = StaticString("alpha").as_bytes()
+    for k in range(len(la)): cp_a.tag[k] = la[k]
+    cp_a.tag_len = UInt32(len(la))
+    var ra = editor_dispatch_command(state, frame, cp_a, _test_alloc_pages, _test_free_pages)
+    assert_true(ra.ok and ra.val_u32 > 0)
+
+    var s1 = EditorCommand.make(ED_CMD_SPAWN, CMD_SRC_HUMAN)
+    s1.arg0 = PREFAB_PEDESTAL
+    assert_true(editor_dispatch_command(state, frame, s1, _test_alloc_pages, _test_free_pages).ok)
+    state.view_mode = VIEW_MODE_2D
+
+    var cp_b = EditorCommand.make(CMD_CHECKPOINT_SAVE, CMD_SRC_HUMAN)
+    var lb = StaticString("beta").as_bytes()
+    for k in range(len(lb)): cp_b.tag[k] = lb[k]
+    cp_b.tag_len = UInt32(len(lb))
+    var rb = editor_dispatch_command(state, frame, cp_b, _test_alloc_pages, _test_free_pages)
+    assert_true(rb.ok and rb.val_u32 > ra.val_u32)
+
+    # Travel backward to alpha
+    var go_a = EditorCommand.make(CMD_CHECKPOINT_RESTORE, CMD_SRC_HUMAN)
+    go_a.arg0 = ra.val_u32
+    assert_true(editor_dispatch_command(state, frame, go_a, _test_alloc_pages, _test_free_pages).ok)
+    assert_equal(state.ecs.alive_entity_count, pre_agent_alive)
+    assert_equal(state.view_mode, VIEW_MODE_3D)
+
+    # Travel forward to beta (non-destructive!)
+    var go_b = EditorCommand.make(CMD_CHECKPOINT_RESTORE, CMD_SRC_HUMAN)
+    go_b.arg0 = rb.val_u32
+    assert_true(editor_dispatch_command(state, frame, go_b, _test_alloc_pages, _test_free_pages).ok)
+    assert_equal(state.ecs.alive_entity_count, pre_agent_alive + 1)
+    assert_equal(state.view_mode, VIEW_MODE_2D)
+
+    # checkpoint_list JSON reports auto:pre-agent, alpha, beta
+    var q_cl = StaticString('{"tool":"checkpoint_list"}').as_bytes()
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(q_cl.unsafe_ptr())), len(q_cl), op, 4095, _test_alloc_pages, _test_free_pages), Int32(1))
+    assert_true(_buf_contains(oim, "auto:pre-agent"))
+    assert_true(_buf_contains(oim, "alpha"))
+    assert_true(_buf_contains(oim, "beta"))
+
+    _ = out_buf.unsafe_ptr()
+    editor_world_destroy(state, _test_free_pages)
+    assert_true(trk[unsafe_offset=0] > 0)
+    assert_equal(trk[unsafe_offset=0], trk[unsafe_offset=1])
+    assert_equal(trk[unsafe_offset=2], trk[unsafe_offset=3])
+    _trk_end(trk)
 
 
 def main() raises:

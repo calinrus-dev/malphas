@@ -43,6 +43,7 @@ static inline uint32_t malphas_evdev_to_key(uint32_t ev) {
         case 36u:  return (uint32_t)'J';
         case 37u:  return (uint32_t)'K';
         case 38u:  return (uint32_t)'L';
+        case 41u:  return (uint32_t)'`';
         case 44u:  return (uint32_t)'Z';
         case 45u:  return (uint32_t)'X';
         case 46u:  return (uint32_t)'C';
@@ -51,6 +52,7 @@ static inline uint32_t malphas_evdev_to_key(uint32_t ev) {
         case 49u:  return (uint32_t)'N';
         case 50u:  return (uint32_t)'M';
         case 57u:  return MALPHAS_KEY_SPACE;
+        case 59u:  return MALPHAS_KEY_F1;
         case 71u:  return (uint32_t)'7';
         case 72u:  return (uint32_t)'8';
         case 73u:  return (uint32_t)'9';
@@ -61,6 +63,8 @@ static inline uint32_t malphas_evdev_to_key(uint32_t ev) {
         case 80u:  return (uint32_t)'2';
         case 81u:  return (uint32_t)'3';
         case 82u:  return (uint32_t)'0';
+        case 87u:  return MALPHAS_KEY_F11;
+        case 88u:  return MALPHAS_KEY_F12;
         case 96u:  return MALPHAS_KEY_ENTER;
         case 102u: return MALPHAS_KEY_HOME;
         case 103u: return MALPHAS_KEY_UP;

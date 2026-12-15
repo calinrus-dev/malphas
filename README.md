@@ -11,10 +11,10 @@ Malphas is also **five standalone Mojo systems libraries** — `math`, `ecs`, `v
 
 ## Highlights
 
-- **Planar ECS** (`malphas_ecs`): compile-time per-field SoA from `std.reflection.reflect`, `Cold[T]` hot/cold chunk splitting, and a compile-time `AccessSpec` scheduler that builds the system DAG from declared access. Faster than Flecs v4.2.0 and Bevy 0.20.1 on **23/23** shared benchmarks, with matching `Float64` checksums ([results](bench/RESULTS.md)).
+- **Planar ECS** (`malphas_ecs`): compile-time per-field SoA from `std.reflection.reflect`, `Cold[T]` hot/cold chunk splitting, and a compile-time `AccessSpec` scheduler that builds the system DAG from declared access. Leads Flecs v4.2.0 on **14/22** and Bevy ECS 0.20.1 on **20/22** shared ECS benchmarks (all matching `Float64` checksums; Flecs uses its idiomatic `ecs_new_w_table`, `EcsDontFragment`, `EcsParentDepth`, and `ecs_worker_iter` fast paths — [results](bench/RESULTS.md)).
 - **Sirius GI** (`malphas_sirius`): a 32-byte radiance-cache cell fused with 4x4 Clarberg equal-area path-guiding bins. White-furnace bias stays under `0.001%`.
 - **Cross-platform PAL** (`pal/`): native Wayland with XCB fallback, Win32, and an Android bootstrap. Includes a 16-thread lock-free job pool and blocking idle wait (`0.0%` CPU when idle).
-- **Malphas Workbench** (`src/editor/`): Fluent-style dark and light themes with a customizable accent color, SDF icons with tooltips, a collapsible console, a scene tree, a `FieldDesc`-driven inspector, 3D gizmos, snapshot-based undo/redo, a Play-in-Editor sandbox, and `.mscene` save/load. Player builds contain **0 bytes** of editor code.
+- **Malphas Workbench** (`src/editor/`): Fluent-style dark and light themes with `#RRGGBB`/HSV accent picker, `512x512` SDF iconography, `3D | 2D | UI` views, resizable/maximizable dock (`F11`), scene tree with context menu, `FieldDesc`-driven inspector, 3D gizmos, bilingual 64B Human+Agent `EditorCommand` bus with 8-slot RAM checkpoints (`auto:pre-agent`), on-demand agent spatial vision (`spatial_view` + `capture_viewport`), and `pixi run ctl` CLI. Player builds contain **0 bytes** of editor code.
 
 ## Standalone Libraries
 
@@ -57,8 +57,8 @@ mojo run -I path/to/libs my_app.mojo   # libs/ contains ecs/ and math/
 | [`src/abi/`](src/abi/) | Mojo mirrors of the C ABI with compile-time layout assertions. |
 | [`src/rhi/`](src/rhi/) | Bindless Vulkan command planning: buffer device addresses, double-buffered upload ring, GPU scene mirror, visibility buffer. |
 | [`src/editor/`](src/editor/) | Malphas Workbench. Never imported by runtime code. |
-| [`shaders/`](shaders/) | Slang sources compiled to 9 validated SPIR-V 1.5 modules. |
-| [`bench/`](bench/) | Reproducible 24-benchmark ECS comparison against Flecs v4.2.0 and Bevy 0.20.1. |
+| [`shaders/`](shaders/) | Slang sources compiled to 12 validated SPIR-V 1.5 modules (including 2-phase Hi-Z indirect culling and Sirius GI). |
+| [`bench/`](bench/) | Reproducible 24-benchmark suite (22 shared ECS + 2 specialized subsystems) against Flecs v4.2.0 and Bevy 0.20.1. |
 
 ## Quick Start
 

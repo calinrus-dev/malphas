@@ -21,6 +21,11 @@ typedef xcb_void_cookie_t        (*PFN_xcb_map_window)(xcb_connection_t*, uint32
 typedef xcb_void_cookie_t        (*PFN_xcb_change_property)(xcb_connection_t*, uint8_t, uint32_t, uint32_t, uint32_t, uint8_t, uint32_t, const void*);
 typedef xcb_intern_atom_cookie_t (*PFN_xcb_intern_atom)(xcb_connection_t*, uint8_t, uint16_t, const char*);
 typedef xcb_intern_atom_reply_t* (*PFN_xcb_intern_atom_reply)(xcb_connection_t*, xcb_intern_atom_cookie_t, void**);
+typedef xcb_void_cookie_t        (*PFN_xcb_open_font)(xcb_connection_t*, uint32_t, uint16_t, const char*);
+typedef xcb_void_cookie_t        (*PFN_xcb_close_font)(xcb_connection_t*, uint32_t);
+typedef xcb_void_cookie_t        (*PFN_xcb_create_glyph_cursor)(xcb_connection_t*, uint32_t, uint32_t, uint32_t, uint16_t, uint16_t, uint16_t, uint16_t, uint16_t, uint16_t, uint16_t, uint16_t);
+typedef xcb_void_cookie_t        (*PFN_xcb_change_window_attributes)(xcb_connection_t*, uint32_t, uint32_t, const void*);
+typedef xcb_void_cookie_t        (*PFN_xcb_free_cursor)(xcb_connection_t*, uint32_t);
 
 #define LOAD_XCB_SYM(dst, lib, name) \
     do { void* _sym = dlsym((lib), (name)); memcpy(&(dst), &_sym, sizeof(dst)); } while (0)
@@ -121,11 +126,48 @@ int32_t malphas_xcb_window_create(MalphasXcbWindow* w, uint32_t width, uint32_t 
     free(r_del);
 
     fn_map(w->conn, w->win);
+
+    /* Load standard X11 glyph cursors so window never inherits terminal I-beam */
+    PFN_xcb_open_font fn_open_font = NULL;
+    PFN_xcb_close_font fn_close_font = NULL;
+    PFN_xcb_create_glyph_cursor fn_mk_cur = NULL;
+    LOAD_XCB_SYM(fn_open_font,       w->lib, "xcb_open_font");
+    LOAD_XCB_SYM(fn_close_font,      w->lib, "xcb_close_font");
+    LOAD_XCB_SYM(fn_mk_cur,          w->lib, "xcb_create_glyph_cursor");
+    LOAD_XCB_SYM(w->fn_change_attrs, w->lib, "xcb_change_window_attributes");
+    LOAD_XCB_SYM(w->fn_free_cursor,  w->lib, "xcb_free_cursor");
+    if (fn_open_font && fn_close_font && fn_mk_cur && w->fn_change_attrs) {
+        static const uint16_t x11_glyphs[8] = { 68u, 60u, 152u, 108u, 116u, 52u, 52u, 34u };
+        uint32_t font_id = fn_gen_id(w->conn);
+        fn_open_font(w->conn, font_id, 6u, "cursor");
+        for (uint32_t i = 0u; i < 8u; ++i) {
+            uint32_t cid = fn_gen_id(w->conn);
+            fn_mk_cur(w->conn, cid, font_id, font_id, x11_glyphs[i], (uint16_t)(x11_glyphs[i] + 1u),
+                      0u, 0u, 0u, 65535u, 65535u, 65535u);
+            w->cursors[i] = cid;
+        }
+        fn_close_font(w->conn, font_id);
+        w->cur_cursor_shape = 99u;
+        malphas_xcb_set_cursor(w, MALPHAS_CURSOR_DEFAULT);
+    }
+
     w->flush(w->conn);
     w->fd     = (int32_t)fn_get_fd(w->conn);
     w->width  = width;
     w->height = height;
     return 0;
+}
+
+void malphas_xcb_set_cursor(MalphasXcbWindow* w, uint32_t cursor_shape) {
+    if (!w || !w->conn || !w->fn_change_attrs) return;
+    const uint32_t s = cursor_shape < 8u ? cursor_shape : 0u;
+    if (s == w->cur_cursor_shape || w->cursors[s] == 0u) return;
+    PFN_xcb_change_window_attributes fn_attr = NULL;
+    memcpy(&fn_attr, &w->fn_change_attrs, sizeof(fn_attr));
+    uint32_t cid = w->cursors[s];
+    fn_attr(w->conn, w->win, 0x00004000u /* CW_CURSOR */, &cid);
+    w->flush(w->conn);
+    w->cur_cursor_shape = s;
 }
 
 uint32_t malphas_xcb_drain_events(
@@ -222,6 +264,13 @@ uint32_t malphas_xcb_drain_events(
 }
 
 void malphas_xcb_window_destroy(MalphasXcbWindow* w) {
+    if (w->conn && w->fn_free_cursor) {
+        PFN_xcb_free_cursor fn_fc = NULL;
+        memcpy(&fn_fc, &w->fn_free_cursor, sizeof(fn_fc));
+        for (uint32_t i = 0u; i < 8u; ++i) {
+            if (w->cursors[i]) fn_fc(w->conn, w->cursors[i]);
+        }
+    }
     if (w->conn && w->disconnect) w->disconnect(w->conn);
     if (w->lib) dlclose(w->lib);
     memset(w, 0, sizeof(*w));

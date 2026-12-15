@@ -1,5 +1,5 @@
 from std.math import sqrt
-from abi.host import AllocPagesFn, FreePagesFn
+from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
 from ecs.query import sincos_tile
 from ecs.slab import (
@@ -24,16 +24,29 @@ from ui.ui import (
     UI_BTN_MIDDLE,
     UI_BTN_RIGHT,
     UI_CURSOR_GRAB,
+    UI_CURSOR_GRABBING,
     UI_CURSOR_POINTER,
     UI_MOD_ALT,
     UI_MOD_SHIFT,
     UIPrimitive,
     UiRect,
+    rgba8_with_alpha,
     ui_id_u64,
     ui_label,
     ui_line_2d,
     ui_panel,
     ui_push_prim,
+)
+from editor.commands import (
+    CMD_FLAG_HAS_X,
+    CMD_FLAG_HAS_Y,
+    CMD_FLAG_HAS_YAW,
+    CMD_FLAG_HAS_Z,
+    CMD_FLAG_NON_UNIFORM_SCALE,
+    CMD_SET_TRANSFORM,
+    CMD_SRC_HUMAN,
+    EditorCommand,
+    editor_dispatch_command,
 )
 from editor.state import (
     EDITOR_MODE_EDIT,
@@ -50,6 +63,9 @@ from editor.state import (
     GIZMO_MODE_MOVE,
     GIZMO_MODE_ROTATE,
     GIZMO_MODE_SCALE,
+    VIEW_MODE_2D,
+    VIEW_MODE_3D,
+    VIEW_MODE_UI,
     VIS_ENTITY_EDITOR_GIZMO_BIT,
     VIS_ENTITY_GPU_SWARM_BIT,
     VIS_ENTITY_ID_MASK,
@@ -146,8 +162,9 @@ def viewport_update_camera(mut state: EditorWorldState, vp: UiRect, dt_seconds: 
 
     # Begin orbit or pan drag inside viewport (unless gizmo owns pointer)
     if state.gizmo_drag_axis == GIZMO_AXIS_NONE and in_vp:
+        var is_2d = state.view_mode != VIEW_MODE_3D
         if state.ui_ctx.input.mouse_pressed(UI_BTN_MIDDLE) or (
-            state.ui_ctx.input.mouse_pressed(UI_BTN_RIGHT) and (mods & UI_MOD_SHIFT) != 0
+            state.ui_ctx.input.mouse_pressed(UI_BTN_RIGHT) and ((mods & UI_MOD_SHIFT) != 0 or is_2d)
         ):
             state.vp_drag_mode = VP_DRAG_PAN
             state.vp_drag_last_x = mx
@@ -156,7 +173,7 @@ def viewport_update_camera(mut state: EditorWorldState, vp: UiRect, dt_seconds: 
         elif state.ui_ctx.input.mouse_pressed(UI_BTN_RIGHT) or (
             state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT) and (mods & UI_MOD_ALT) != 0
         ):
-            state.vp_drag_mode = VP_DRAG_ORBIT
+            state.vp_drag_mode = VP_DRAG_PAN if is_2d else VP_DRAG_ORBIT
             state.vp_drag_last_x = mx
             state.vp_drag_last_y = my
             state.layout_dirty = 1
@@ -166,7 +183,7 @@ def viewport_update_camera(mut state: EditorWorldState, vp: UiRect, dt_seconds: 
         if not (state.ui_ctx.input.mouse_down(UI_BTN_RIGHT) or state.ui_ctx.input.mouse_down(UI_BTN_LEFT)):
             state.vp_drag_mode = VP_DRAG_NONE
     elif state.vp_drag_mode == VP_DRAG_PAN:
-        if not (state.ui_ctx.input.mouse_down(UI_BTN_MIDDLE) or state.ui_ctx.input.mouse_down(UI_BTN_RIGHT)):
+        if not (state.ui_ctx.input.mouse_down(UI_BTN_MIDDLE) or state.ui_ctx.input.mouse_down(UI_BTN_RIGHT) or state.ui_ctx.input.mouse_down(UI_BTN_LEFT)):
             state.vp_drag_mode = VP_DRAG_NONE
 
     # Apply active orbit / pan mouse delta
@@ -175,10 +192,14 @@ def viewport_update_camera(mut state: EditorWorldState, vp: UiRect, dt_seconds: 
         var dy = my - state.vp_drag_last_y
         state.vp_drag_last_x = mx
         state.vp_drag_last_y = my
-        state.ui_ctx.input.cursor_shape = UI_CURSOR_GRAB
+        state.ui_ctx.input.cursor_shape = UI_CURSOR_GRABBING
         state.ui_ctx.input.hover_consumed = True
         if abs(dx) > 1e-4 or abs(dy) > 1e-4:
-            if state.vp_drag_mode == VP_DRAG_ORBIT:
+            if state.view_mode != VIEW_MODE_3D:
+                var units_per_px = (state.ortho_zoom * Float32(2.0)) / max(vp.h, Float32(1.0))
+                state.ortho_pan_x -= dx * units_per_px
+                state.ortho_pan_y += dy * units_per_px
+            elif state.vp_drag_mode == VP_DRAG_ORBIT:
                 state.ecs.cam_yaw -= dx * Float32(0.0075)
                 state.ecs.cam_pitch = min(
                     max(state.ecs.cam_pitch + dy * Float32(0.006), Float32(-1.35)), Float32(1.42)
@@ -194,10 +215,13 @@ def viewport_update_camera(mut state: EditorWorldState, vp: UiRect, dt_seconds: 
                 state.ecs.cam_target_z += (-dx * sz + dy * uz) * scale
             state.layout_dirty = 1
 
-    # Scroll dolly inside viewport
+    # Scroll dolly / 2D zoom inside viewport
     if in_vp and abs(state.ui_ctx.input.scroll_y) > 1e-4:
         var factor = Float32(1.0) - state.ui_ctx.input.scroll_y * Float32(0.12)
-        state.ecs.cam_dist = min(max(state.ecs.cam_dist * factor, Float32(1.5)), Float32(45.0))
+        if state.view_mode != VIEW_MODE_3D:
+            state.ortho_zoom = min(max(state.ortho_zoom * factor, Float32(0.4)), Float32(30.0))
+        else:
+            state.ecs.cam_dist = min(max(state.ecs.cam_dist * factor, Float32(1.5)), Float32(45.0))
         state.ui_ctx.input.hover_consumed = True
         state.layout_dirty = 1
 
@@ -279,6 +303,7 @@ def _write_entity_render_scale_yaw(
 
 def gizmo_interact_and_draw(
     mut state: EditorWorldState,
+    mut frame: FrameState,
     vp: UiRect,
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
@@ -289,6 +314,30 @@ def gizmo_interact_and_draw(
         return
 
     state.ui_ctx.clip.push(vp)
+
+    # 2D Orthographic coordinate grid & UI Canvas safe-frame guide
+    if state.view_mode == VIEW_MODE_2D:
+        var grid_col = rgba8_with_alpha(state.ui_ctx.theme.border, 96)
+        for g in range(-8, 9):
+            var gf = Float32(g)
+            var gx0 = project_world_to_screen(state.last_cam, gf, -8.0, 0.0, vp.x, vp.y, vp.w, vp.h)
+            var gx1 = project_world_to_screen(state.last_cam, gf, 8.0, 0.0, vp.x, vp.y, vp.w, vp.h)
+            var gy0 = project_world_to_screen(state.last_cam, -8.0, gf, 0.0, vp.x, vp.y, vp.w, vp.h)
+            var gy1 = project_world_to_screen(state.last_cam, 8.0, gf, 0.0, vp.x, vp.y, vp.w, vp.h)
+            var cx_col = rgba8_with_alpha(state.ui_ctx.theme.axis_y, 180) if g == 0 else grid_col
+            var cy_col = rgba8_with_alpha(state.ui_ctx.theme.axis_x, 180) if g == 0 else grid_col
+            var lw = UInt8(2) if g == 0 else UInt8(1)
+            ui_line_2d(state.ui_ctx, gx0.sx, gx0.sy, gx1.sx, gx1.sy, lw, cx_col)
+            ui_line_2d(state.ui_ctx, gy0.sx, gy0.sy, gy1.sx, gy1.sy, lw, cy_col)
+    elif state.view_mode == VIEW_MODE_UI:
+        var pad_u = min(vp.w, vp.h) * Float32(0.08)
+        var cw = min(vp.w - pad_u * 2.0, (vp.h - pad_u * 2.0) * Float32(16.0 / 9.0))
+        var ch = cw * Float32(9.0 / 16.0)
+        var cx = vp.x + (vp.w - cw) * 0.5
+        var cy = vp.y + (vp.h - ch) * 0.5
+        ui_panel(state.ui_ctx, UiRect(cx, cy, cw, ch), 0, rgba8_with_alpha(state.ui_ctx.theme.accent, 200), 2, 2)
+        ui_label(state.ui_ctx, UiRect(cx + 6.0, cy + 4.0, state.ui_ctx.theme.scaled(160.0), state.ui_ctx.theme.scaled(18.0)), String("UI CANVAS 16:9 SAFE"), state.ui_ctx.theme.accent, state.ui_ctx.theme.font_sm)
+
     var eid = state.selected_entity_id
     var tel = ecs_get_telemetry(state.ecs, eid)
 
@@ -354,7 +403,7 @@ def gizmo_interact_and_draw(
             if state.gizmo_drag_axis != GIZMO_AXIS_NONE:
                 if state.ui_ctx.input.mouse_down(UI_BTN_LEFT):
                     state.ui_ctx.input.hover_consumed = True
-                    state.ui_ctx.input.cursor_shape = UI_CURSOR_GRAB
+                    state.ui_ctx.input.cursor_shape = UI_CURSOR_GRABBING
                     var mdx = mx - state.gizmo_drag_start_mx
                     var mdy = my - state.gizmo_drag_start_my
                     var ax_sx = state.gizmo_axis_sx
@@ -364,27 +413,24 @@ def gizmo_interact_and_draw(
                     if (state.ui_ctx.input.modifiers & UI_MOD_SHIFT) != 0:
                         delta_w *= Float32(0.25)
 
+                    var mkey = ui_id_u64(eid, UInt64(0x6120 + state.gizmo_drag_axis + state.gizmo_mode * 8))
+                    var gcmd = EditorCommand.make(CMD_SET_TRANSFORM, CMD_SRC_HUMAN)
+                    gcmd.entity_id = eid
+                    gcmd.merge_key = mkey if (abs(mdx) > 1.0 or abs(mdy) > 1.0) else 0
                     if state.gizmo_mode == GIZMO_MODE_MOVE:
-                        var nx = state.gizmo_drag_start_x + (delta_w if state.gizmo_drag_axis == GIZMO_AXIS_X else Float32(0.0))
-                        var ny = state.gizmo_drag_start_y + (delta_w if state.gizmo_drag_axis == GIZMO_AXIS_Y else Float32(0.0))
-                        var nz = state.gizmo_drag_start_z + (delta_w if state.gizmo_drag_axis == GIZMO_AXIS_Z else Float32(0.0))
-                        ecs_set_local_pos(state.ecs, eid, nx, ny, nz)
-                        state.ecs.waves_dirty = 1
+                        gcmd.flags = CMD_FLAG_HAS_X | CMD_FLAG_HAS_Y | CMD_FLAG_HAS_Z
+                        gcmd.f0 = state.gizmo_drag_start_x + (delta_w if state.gizmo_drag_axis == GIZMO_AXIS_X else Float32(0.0))
+                        gcmd.f1 = state.gizmo_drag_start_y + (delta_w if state.gizmo_drag_axis == GIZMO_AXIS_Y else Float32(0.0))
+                        gcmd.f2 = state.gizmo_drag_start_z + (delta_w if state.gizmo_drag_axis == GIZMO_AXIS_Z else Float32(0.0))
                     elif state.gizmo_mode == GIZMO_MODE_SCALE:
-                        var sx = state.gizmo_drag_start_x + (delta_w * 0.5 if state.gizmo_drag_axis == GIZMO_AXIS_X else Float32(0.0))
-                        var sy = state.gizmo_drag_start_y + (delta_w * 0.5 if state.gizmo_drag_axis == GIZMO_AXIS_Y else Float32(0.0))
-                        var sz = state.gizmo_drag_start_z + (delta_w * 0.5 if state.gizmo_drag_axis == GIZMO_AXIS_Z else Float32(0.0))
-                        _write_entity_render_scale_yaw(state.ecs, eid, sx, sy, sz, state.gizmo_drag_start_yaw)
+                        gcmd.flags = CMD_FLAG_NON_UNIFORM_SCALE
+                        gcmd.f0 = state.gizmo_drag_start_x + (delta_w * 0.5 if state.gizmo_drag_axis == GIZMO_AXIS_X else Float32(0.0))
+                        gcmd.f1 = state.gizmo_drag_start_y + (delta_w * 0.5 if state.gizmo_drag_axis == GIZMO_AXIS_Y else Float32(0.0))
+                        gcmd.f2 = state.gizmo_drag_start_z + (delta_w * 0.5 if state.gizmo_drag_axis == GIZMO_AXIS_Z else Float32(0.0))
                     else:
-                        var nyaw = state.gizmo_drag_start_yaw + mdx * Float32(0.015)
-                        _write_entity_render_scale_yaw(
-                            state.ecs, eid,
-                            state.gizmo_drag_start_x, state.gizmo_drag_start_y, state.gizmo_drag_start_z, nyaw,
-                        )
-                    if state.mode == EDITOR_MODE_EDIT and (abs(mdx) > 1.0 or abs(mdy) > 1.0):
-                        var mkey = ui_id_u64(eid, UInt64(0x6120 + state.gizmo_drag_axis + state.gizmo_mode * 8))
-                        _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, mkey)
-                    state.layout_dirty = 1
+                        gcmd.flags = CMD_FLAG_HAS_YAW
+                        gcmd.f4 = state.gizmo_drag_start_yaw + mdx * Float32(0.015)
+                    _ = editor_dispatch_command(state, frame, gcmd, alloc_fn, free_fn)
                 else:
                     if state.mode == EDITOR_MODE_EDIT:
                         undo_seal_coalesce(state.undo)
@@ -429,22 +475,23 @@ def gizmo_interact_and_draw(
                 state.ui_ctx.theme.text_on_accent, state.ui_ctx.theme.accent, state.ui_ctx.theme.radius_sm, 1,
             ))
 
-    # Viewport overlay HUD pill (mode + pick readout)
+    # Viewport overlay HUD pill (view mode + transform mode + pick readout)
     var pad = state.ui_ctx.theme.pad_sm
-    var hud_r = UiRect(vp.x + pad, vp.y + pad, state.ui_ctx.theme.scaled(228.0), state.ui_ctx.theme.scaled(24.0))
+    var hud_r = UiRect(vp.x + pad, vp.y + pad, state.ui_ctx.theme.scaled(268.0), state.ui_ctx.theme.scaled(24.0))
     ui_panel(
         state.ui_ctx, hud_r,
         state.ui_ctx.theme.bg_overlay,
         state.ui_ctx.theme.border, state.ui_ctx.theme.radius_sm, 1, state.ui_ctx.theme.shadow_px,
     )
-    var hbuf = Array[UInt8, 48](fill=0)
+    var hbuf = Array[UInt8, 64](fill=0)
     var hp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(hbuf.unsafe_ptr()))
     var hn = 0
-    fmt_str(hp, hn, 48, "MOVE" if state.gizmo_mode == GIZMO_MODE_MOVE else ("ROT" if state.gizmo_mode == GIZMO_MODE_ROTATE else "SCALE"))
-    fmt_str(hp, hn, 48, " | PICK #")
+    fmt_str(hp, hn, 64, "3D | " if state.view_mode == VIEW_MODE_3D else ("2D | " if state.view_mode == VIEW_MODE_2D else "UI | "))
+    fmt_str(hp, hn, 64, "MOVE" if state.gizmo_mode == GIZMO_MODE_MOVE else ("ROT" if state.gizmo_mode == GIZMO_MODE_ROTATE else "SCALE"))
+    fmt_str(hp, hn, 64, " | PICK #")
     var disp_id = state.hovered_entity_id if state.hovered_entity_id != INVALID_ENTITY else state.selected_entity_id
-    fmt_u64(hp, hn, 48, UInt64(entity_index(disp_id)))
-    fmt_str(hp, hn, 48, " | RMB Orbit")
+    fmt_u64(hp, hn, 64, UInt64(entity_index(disp_id)))
+    fmt_str(hp, hn, 64, " | RMB Orbit" if state.view_mode == VIEW_MODE_3D else " | RMB Pan")
     var im_hp = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(hp))
     ui_label_bytes(state.ui_ctx, hud_r.inset_xy(pad, 0.0), im_hp, hn, state.ui_ctx.theme.text_secondary, state.ui_ctx.theme.font_sm)
     _ = hbuf.unsafe_ptr()

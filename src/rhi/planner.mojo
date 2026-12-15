@@ -286,6 +286,42 @@ def write_orbit_camera_gpu(
     cam_ptr[] = build_orbit_camera_gpu(aspect, yaw, pitch, distance, target_x, target_y, target_z)
 
 
+def build_ortho_2d_camera_gpu(
+    aspect: Float32,
+    zoom: Float32,
+    pan_x: Float32 = 0.0,
+    pan_y: Float32 = 0.72,
+) -> CameraDataGPU:
+    """Builds column-major Vulkan [0,1] Y-flipped orthographic projection on the XY plane (2D/UI mode)."""
+    var half_h = max(zoom, Float32(0.25))
+    var half_w = half_h * max(aspect, Float32(0.1))
+    comptime EYE_Z: Float32 = 20.0
+    comptime ZN: Float32 = 0.1
+    comptime ZF: Float32 = 64.0
+    var inv_w = Float32(1.0) / half_w
+    var inv_h = Float32(1.0) / half_h
+    var inv_dz = Float32(1.0) / (ZF - ZN)
+    return CameraDataGPU(
+        inv_w, 0.0, 0.0, 0.0,
+        0.0, -inv_h, 0.0, 0.0,
+        0.0, 0.0, -inv_dz, 0.0,
+        -pan_x * inv_w, pan_y * inv_h, (EYE_Z - ZN) * inv_dz, 1.0,
+        0, 0, 0, 0,
+        pan_x, pan_y, EYE_Z, 0.0,
+    )
+
+
+def write_ortho_2d_camera_gpu(
+    cam_ptr: Pointer[CameraDataGPU, MutUntrackedOrigin],
+    aspect: Float32,
+    zoom: Float32,
+    pan_x: Float32 = 0.0,
+    pan_y: Float32 = 0.72,
+):
+    """Writes column-major Vulkan [0,1] Y-flipped orthographic 2D camera directly to GPU BDA."""
+    cam_ptr[] = build_ortho_2d_camera_gpu(aspect, zoom, pan_x, pan_y)
+
+
 @always_inline
 def project_world_to_screen(
     cam: CameraDataGPU,
