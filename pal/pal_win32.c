@@ -312,7 +312,7 @@ static LRESULT CALLBACK malphas_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         }
 
         case WM_SETCURSOR: {
-            if ((lp & 0xFFFFu) == HTCLIENT) {
+            if (((uintptr_t)lp & 0xFFFFu) == (uintptr_t)HTCLIENT) {
                 LPCSTR idc = IDC_ARROW;
                 switch (g_win32.cursor_shape) {
                     case MALPHAS_CURSOR_POINTER:   idc = IDC_HAND;    break;

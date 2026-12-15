@@ -715,12 +715,14 @@ int32_t malphas_vram_validate(const MalphasVramAllocator* alloc) {
         if (seen_free != p->free_nodes) return -5;
         uint32_t bin_free = 0u;
         for (uint32_t fl = 0u; fl < MALPHAS_TLSF_FL_MAX; ++fl) {
-            uint32_t fl_set = (p->fl_bitmap & (1u << fl)) != 0u;
-            if (fl_set != (p->sl_bitmap[fl] != 0u)) return -6;
+            uint32_t fl_set = ((p->fl_bitmap & (1u << fl)) != 0u) ? 1u : 0u;
+            uint32_t sl_any = (p->sl_bitmap[fl] != 0u) ? 1u : 0u;
+            if (fl_set != sl_any) return -6;
             for (uint32_t sl = 0u; sl < MALPHAS_TLSF_SL_COUNT; ++sl) {
-                uint32_t sl_set = (p->sl_bitmap[fl] & (1u << sl)) != 0u;
+                uint32_t sl_set = ((p->sl_bitmap[fl] & (1u << sl)) != 0u) ? 1u : 0u;
                 uint32_t cur = p->bins[fl][sl];
-                if (sl_set != (cur != TLSF_NONE)) return -7;
+                uint32_t bin_any = (cur != TLSF_NONE) ? 1u : 0u;
+                if (sl_set != bin_any) return -7;
                 while (cur != TLSF_NONE) {
                     if (!p->nodes[cur].is_free) return -8;
                     bin_free += 1u;

@@ -1,3 +1,6 @@
+#if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)
+  #define _CRT_SECURE_NO_WARNINGS
+#endif
 #if !defined(_WIN32)
   #define _DEFAULT_SOURCE
   #define _POSIX_C_SOURCE 200809L
