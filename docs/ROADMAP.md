@@ -11,7 +11,7 @@ Milestone plan for Malphas Engine. Milestones are ordered by the dominant end-to
 | **Baseline** | Standalone libraries (`math`, `ecs`, `vfs`, `ui`, `sirius`) + `.mojoc` & relocatable release packaging (`pixi run dist`), Planar ECS, GPU scene mirror, Sirius GI data path, Linux Wayland/XCB + Win32/Android core PAL, Malphas Workbench + Bilingual Agent Bus | **Shipped** | `pixi run test`, `pixi run dist`, `#01`–`#24` |
 | **Phase 2A** | Offline glTF 2.0/GLB & mipmapped `.mtex` PBR baker (`scripts/malphas_baker.py`), C11 TLSF VRAM allocator, declarative render graph, 2-phase Hi-Z indirect culling, multi-mesh BDA pool, global bindless PBR textures (`SampleGrad`), and real surface multi-bounce Sirius GI | **Core Shipped** (BC7/ASTC KTX2 compression, async `io_uring`/Win32 streaming, and Win32/Android swapchains remaining) | `PASS VK_MESH`, `PASS BAKER`, `14/14` SPIR-V, live 4K Wayland proofs, `#25` (`308.2 us` Hi-Z cull @ 100k) |
 | **Phase 2B** | Opt-in hybrid GPU-resident ECS (`GPU_SWARM`) in portable Vulkan 1.3 Slang compute with zero-cost opt-in, dynamic TLSF scaling up to 1M+ entities, and Bit-31 Visibility Buffer picking | **Core Shipped** (`GpuToCpuEventRing` & incremental compaction remaining) | `#27` (`586.8 us` @ 1M entities, `0 B` when unused, Bit-31 pick verified; [`bench/GPU_RESULTS.md`](../bench/GPU_RESULTS.md)) |
-| **Phase 3** | Multi-bounce Sirius GI: PBR visibility-buffer resolve, Tier 1 TLAS/ray query, Tier 0 `128^3` SDF clipmap, ReSTIR DI+PT, denoiser | Planned | `#26` |
+| **Phase 3** | Multi-bounce Sirius GI: PBR visibility-buffer resolve (`SampleGrad`), **Tier 1 hardware `VK_KHR_ray_query` BLAS/TLAS** (`pal/vk_rt.c`), Tier 0 `128^3` SDF clipmap, ReSTIR DI+PT, spatiotemporal denoiser | **Tier 1 RT & PBR Resolve Shipped** (Tier 0 `128^3` SDF clipmap, ReSTIR & denoiser remaining) | `17/17` SPIR-V, `54.3 us` `TlasBuild`, `114.7 us` Sirius RT (`5.43 ms` @ 4K; [`bench/GPU_RESULTS.md`](../bench/GPU_RESULTS.md)) |
 | **Phase 4** | Workbench and assets: asset browser over `malphas_vfs`, rotate/scale gizmos, baked MTSDF fonts, live DAG + GPU profiler | Planned | — |
 | **Phase 5** | Action/axis input, SoA Jolt physics bridge, `miniaudio` spatial audio, `.mpak` shipping bundles | Planned | — |
 
@@ -82,18 +82,15 @@ Milestone plan for Malphas Engine. Milestones are ordered by the dominant end-to
 
 ---
 
-## Phase 3 — Full Sirius Multi-Bounce Ray/SDF GI
+## Phase 3 — Full Sirius Multi-Bounce Ray/SDF GI *(Tier 1 Hardware RT & PBR Resolve Shipped)*
 
-**Branch:** `phase-3/sirius-multibounce-gi`
+### Shipped in This Milestone
+- **PBR Visibility Buffer Resolve (`shaders/visibility.slang`, `pal/vk_tex.c`, `scripts/malphas_baker.py`):** Exact perspective-correct barycentric world position/normal/tangent + analytic screen-space UV gradients (`SampleGrad`, zero triangle-edge mip halos), Cook-Torrance GGX metallic-roughness BRDF, tangent normal mapping, and global `UPDATE_AFTER_BIND` bindless mipmapped `MTEX0001` sampling — including full glTF 2.0 node hierarchy `T*R*S` + embedded PNG/JPEG PBR texture extraction (verified on Khronos `DamagedHelmet.glb`).
+- **Tier 1 Hardware `VK_KHR_acceleration_structure` + `VK_KHR_ray_query` (`pal/vk_rt.c`, `shaders/rt_tlas_instances.slang`, `shaders/sirius_guide.slang`, `shaders/visibility.slang`):** Builds hardware BLASes directly from the TLSF BDA mesh pool (zero duplicate vertices), runs GPU-driven per-frame `TlasBuild` (`54.3 us`), and traces real per-triangle hardware RT sun shadows and multi-bounce Sirius GI secondary rays (`114.7 us` `SiriusUpdate`, `5.43 ms` full 4K frame — `1.22×` faster than Tier 0 analytic on RTX 3070 Ti), with automatic Tier 0 fallback (`MALPHAS_DISABLE_RT=1` or non-RT GPUs).
 
-### Deliverables
-- **PBR Visibility Buffer Resolve:** Analytic barycentric screen-space partial derivatives for mip selection, GGX metallic-roughness BRDF, normal mapping, and bindless KTX2 sampling from `R32G32_UINT`.
-- **Closed-Loop `DirtyWorldAabb[]` Multi-Consumer Invalidation:**
-  - **Tier 1 (`SPEC_HW_RAY_QUERY = 1`):** Incremental TLAS refit / BLAS updates traced via `VK_KHR_ray_query`.
-  - **Tier 0 (`SPEC_HW_RAY_QUERY = 0`):** Incremental `128^3` 3-cascade Global SDF Clipmap brick updates + software sphere/cone tracing for non-RT and mobile TBDR GPUs.
-  - **Sirius 32B `LightGuideCell` Soft Decay:** Localized sample aging via `cs_sirius_invalidate` without global cache wipes.
-- **ReSTIR DI + Guided ReSTIR PT & Denoiser:** Primary-bounce NEE + ReSTIR DI (`bounce 0`), secondary-bounce (`bounce >= 1`) ReSTIR PT steered by 32B `LightGuideCell` (`4x4` Clarberg weights, detached `rr_throughput`, zero-cost `SPEC_SIRIUS_GUIDING = 0` parity), spatiotemporal variance-guided denoiser, and AgX/ACES tone mapping.
-- **Benchmark `#26` (`26_sirius_gi_closed_loop`):** Dynamic-scene equal-time MSE convergence and GI GPU frame budget across Tier 1 RQ and Tier 0 SDF.
+### Remaining Phase 3 Deliverables
+- **Tier 0 (`SPEC_HW_RAY_QUERY = 0`) Global SDF Clipmap:** Incremental `128^3` 3-cascade Global SDF Clipmap brick updates + software sphere/cone tracing for non-RT and mobile TBDR GPUs.
+- **ReSTIR DI + Guided ReSTIR PT & Spatiotemporal Denoiser:** Primary-bounce NEE + ReSTIR DI (`bounce 0`), secondary-bounce (`bounce >= 1`) ReSTIR PT steered by 32B `LightGuideCell` (`4x4` Clarberg weights, detached `rr_throughput`, zero-cost `SPEC_SIRIUS_GUIDING = 0` parity), variance-guided denoiser, and Benchmark `#26` equal-time MSE convergence gate.
 
 ### Exit Gates
 - White-furnace relative bias `< 0.001%` (stratified) / `< 0.01%` (R2), spherical PDF integral $= 1.0 \pm 10^{-5}$, and `0` `NaN`/`Inf` pixels across a 10,000-frame soak test.

@@ -12,20 +12,23 @@ ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = ROOT / "build" / "shaders"
 
 TARGETS = (
-    ("shaders/ui_sdf.slang", "vs_ui", "vertex", "ui_sdf.vert.spv"),
-    ("shaders/ui_sdf.slang", "fs_ui", "fragment", "ui_sdf.frag.spv"),
-    ("shaders/visibility.slang", "vs_main", "vertex", "visibility.vert.spv"),
-    ("shaders/visibility.slang", "fs_main", "fragment", "visibility.frag.spv"),
-    ("shaders/visibility.slang", "vs_resolve", "vertex", "visibility_resolve.vert.spv"),
-    ("shaders/visibility.slang", "fs_resolve", "fragment", "visibility_resolve.frag.spv"),
-    ("shaders/scene_scatter.slang", "cs_apply_dirty_instances", "compute", "scene_scatter.comp.spv"),
-    ("shaders/hiz_build.slang", "cs_hiz_downsample", "compute", "hiz_build.comp.spv"),
-    ("shaders/cull_hiz.slang", "cs_cull_phase1", "compute", "cull_hiz_p1.comp.spv"),
-    ("shaders/cull_hiz.slang", "cs_cull_phase2", "compute", "cull_hiz_p2.comp.spv"),
-    ("shaders/sirius_guide.slang", "cs_sirius_update", "compute", "sirius_guide.comp.spv"),
-    ("shaders/sirius_guide.slang", "cs_sirius_invalidate", "compute", "sirius_invalidate.comp.spv"),
-    ("shaders/gpu_swarm.slang", "cs_swarm_init", "compute", "gpu_swarm_init.comp.spv"),
-    ("shaders/gpu_swarm.slang", "cs_swarm_step", "compute", "gpu_swarm_step.comp.spv"),
+    ("shaders/ui_sdf.slang", "vs_ui", "vertex", "ui_sdf.vert.spv", (), False),
+    ("shaders/ui_sdf.slang", "fs_ui", "fragment", "ui_sdf.frag.spv", (), False),
+    ("shaders/visibility.slang", "vs_main", "vertex", "visibility.vert.spv", (), False),
+    ("shaders/visibility.slang", "fs_main", "fragment", "visibility.frag.spv", (), False),
+    ("shaders/visibility.slang", "vs_resolve", "vertex", "visibility_resolve.vert.spv", (), False),
+    ("shaders/visibility.slang", "fs_resolve", "fragment", "visibility_resolve.frag.spv", (), False),
+    ("shaders/visibility.slang", "fs_resolve", "fragment", "visibility_resolve_rt.frag.spv", ("-DUSE_HW_RAY_QUERY=1",), True),
+    ("shaders/scene_scatter.slang", "cs_apply_dirty_instances", "compute", "scene_scatter.comp.spv", (), False),
+    ("shaders/hiz_build.slang", "cs_hiz_downsample", "compute", "hiz_build.comp.spv", (), False),
+    ("shaders/cull_hiz.slang", "cs_cull_phase1", "compute", "cull_hiz_p1.comp.spv", (), False),
+    ("shaders/cull_hiz.slang", "cs_cull_phase2", "compute", "cull_hiz_p2.comp.spv", (), False),
+    ("shaders/sirius_guide.slang", "cs_sirius_update", "compute", "sirius_guide.comp.spv", (), False),
+    ("shaders/sirius_guide.slang", "cs_sirius_update", "compute", "sirius_guide_rt.comp.spv", ("-DUSE_HW_RAY_QUERY=1",), True),
+    ("shaders/sirius_guide.slang", "cs_sirius_invalidate", "compute", "sirius_invalidate.comp.spv", (), False),
+    ("shaders/gpu_swarm.slang", "cs_swarm_init", "compute", "gpu_swarm_init.comp.spv", (), False),
+    ("shaders/gpu_swarm.slang", "cs_swarm_step", "compute", "gpu_swarm_step.comp.spv", (), False),
+    ("shaders/rt_tlas_instances.slang", "cs_build_tlas_instances", "compute", "rt_tlas_instances.comp.spv", (), False),
 )
 
 
@@ -42,15 +45,17 @@ def main() -> int:
     use_external_opt = False
     opt_mode = "slangc -O2"
 
-    for src_rel, entry, stage, out_name in TARGETS:
+    for src_rel, entry, stage, out_name, extra_args, needs_rq in TARGETS:
         src = ROOT / src_rel
         dst = OUT_DIR / out_name
+        caps = "spvGroupNonUniform+spvGroupNonUniformBallot" + ("+spvRayQueryKHR" if needs_rq else "")
         base_cmd = [
             slangc,
             str(src),
             "-target", "spirv",
             "-profile", "spirv_1_5",
-            "-capability", "spvGroupNonUniform+spvGroupNonUniformBallot",
+            "-capability", caps,
+            *extra_args,
             "-emit-spirv-directly",
             "-fvk-use-scalar-layout",
         ]
