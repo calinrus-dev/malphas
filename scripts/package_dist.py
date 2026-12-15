@@ -23,9 +23,11 @@ ENGINE_VERSION = "0.1.0"
 STANDALONE_PACKAGES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("math", "src", ()),
     ("vfs", "src", ()),
+    ("input", "src", ()),
     ("ui", "deps/stolas/src", ()),
     ("sirius", "src", ("math",)),
     ("ecs", "src", ("math",)),
+    ("physics", "src", ("math",)),
 )
 
 CONSUMER_SMOKE_MOJO = """\"\"\"Out-of-tree consumer smoke test using ONLY precompiled .mojoc packages (zero src/ access).\"\"\"
@@ -33,18 +35,26 @@ CONSUMER_SMOKE_MOJO = """\"\"\"Out-of-tree consumer smoke test using ONLY precom
 from std.ffi import external_call
 from math import Vec3f, TILE_WIDTH, verify_xform_layouts
 from vfs import MpakReader, MpakSlice, VFS_OK, mpak_open, mpak_read_slice, verify_vfs_layouts
+from input import InputActionMap, verify_input_layouts
 from ui import UI_ATLAS_W, UI_ATLAS_H, verify_all_ui_layouts
 from sirius import LightGuideCell, make_spatial_guide_key, verify_sirius_layouts
 from ecs import EcsWorld, verify_ecs_layouts
+from physics import PhysicsWorld, verify_physics_layouts
 
 
 def main() raises:
     verify_xform_layouts()
     verify_vfs_layouts()
+    verify_input_layouts()
     verify_all_ui_layouts()
     verify_sirius_layouts()
     verify_ecs_layouts()
+    verify_physics_layouts()
     var v = Vec3f(1.0, 2.0, 3.0)
+    var imap = InputActionMap.empty()
+    var pworld = PhysicsWorld.empty()
+    _ = imap.axis(0)
+    _ = pworld.body_count
     comptime assert TILE_WIDTH == 8 and UI_ATLAS_W == 512 and UI_ATLAS_H == 512
     var key = make_spatial_guide_key(v, Vec3f(0.0, 1.0, 0.0), Float32(0.5), UInt32(0))
     if (key & 1) == 0:
@@ -67,7 +77,7 @@ def main() raises:
     if mpak_read_slice(rdr, "mesh/0.mmesh", sl) != VFS_OK or sl.size < 64:
         raise Error("missing mesh/0.mmesh in bundled showcase.mpak")
     external_call["free", NoneType](OpaquePointer[MutUntrackedOrigin](unsafe_from_address=buf))
-    print("PASS EXTERNAL PACKAGE CONSUMER | imported 5 .mojoc packages & verified bundled showcase.mpak")
+    print("PASS EXTERNAL PACKAGE CONSUMER | imported 7 .mojoc packages & verified bundled showcase.mpak")
 """
 
 
@@ -138,7 +148,7 @@ def build_standalone_packages(out_dir: Path) -> list[Path]:
             if p.is_file():
                 tf.add(p, arcname=f"malphas-libs/{lic}")
 
-    print(f"PASS PACKAGES | precompiled {len(built)}/5 standalone .mojoc libraries into {out_dir.relative_to(ROOT)}")
+    print(f"PASS PACKAGES | precompiled {len(built)}/{len(STANDALONE_PACKAGES)} standalone .mojoc libraries into {out_dir.relative_to(ROOT)}")
     return built
 
 
@@ -286,7 +296,7 @@ def build_release_bundle() -> tuple[Path, Path]:
 
     print(
         f"PASS BUNDLE | {tar_path.relative_to(ROOT)} ({tar_path.stat().st_size // 1024} KiB) | "
-        f"shaders={len(spv_files)} packages=5 cross={len(cross_included)} files={len(checksum_lines)}"
+        f"shaders={len(spv_files)} packages={len(STANDALONE_PACKAGES)} cross={len(cross_included)} files={len(checksum_lines)}"
     )
     return stage, tar_path
 
@@ -318,7 +328,7 @@ def verify_release_tarball(tar_path: Path) -> None:
 
         # 3. Verify importing all 5 .mojoc packages from extracted bundle with ZERO repo access
         verify_external_packages(broot / "packages", broot / "share" / "malphas" / "assets" / "showcase.mpak")
-        print(f"PASS DIST VERIFY | extracted & verified relocatable bundle {tar_path.name} (SHA256 + headless + baker + 5 .mojoc)")
+        print(f"PASS DIST VERIFY | extracted & verified relocatable bundle {tar_path.name} (SHA256 + headless + baker + {len(STANDALONE_PACKAGES)} .mojoc)")
 
 
 def main() -> int:

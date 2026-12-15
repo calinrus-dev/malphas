@@ -21,6 +21,8 @@ def verify_editor_isolation() -> None:
         *(ROOT / "src" / "abi").glob("*.mojo"),
         *(ROOT / "src" / "math").glob("*.mojo"),
         *(ROOT / "src" / "vfs").glob("*.mojo"),
+        *(ROOT / "src" / "input").glob("*.mojo"),
+        *(ROOT / "src" / "physics").glob("*.mojo"),
         *(ROOT / "deps" / "stolas" / "src" / "ui").glob("*.mojo"),
         *(ROOT / "src" / "ecs").glob("*.mojo"),
         *(ROOT / "src" / "sirius").glob("*.mojo"),

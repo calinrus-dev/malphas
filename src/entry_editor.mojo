@@ -1,6 +1,8 @@
 from std.sys import size_of
 from abi.host import ComponentSchema, HostTable, MALPHAS_ABI_VERSION, verify_abi_sizes
 from ecs.world import verify_ecs_layouts
+from input import verify_input_layouts
+from physics import verify_physics_layouts
 from rhi.planner import verify_rhi_layouts
 from sirius.light_guide import verify_sirius_layouts
 from ui.ui import UI_ATLAS_H, UI_ATLAS_W, UIPrimitive, verify_all_ui_layouts
@@ -41,6 +43,8 @@ def _register_schemas(host: Pointer[HostTable, MutUntrackedOrigin]) -> Int32:
 @export("malphas_init")
 def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C") -> Int32:
     verify_abi_sizes()
+    verify_input_layouts()
+    verify_physics_layouts()
     verify_ecs_layouts()
     verify_rhi_layouts()
     verify_sirius_layouts()
