@@ -423,12 +423,12 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
     VkPipelineLayoutCreateInfo pl_vis;
     memset(&pl_vis, 0, sizeof(pl_vis));
     pl_vis.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    pl_vis.setLayoutCount         = 1u;
+    pl_vis.pSetLayouts            = &r->desc_layout;
     pl_vis.pushConstantRangeCount = 1u;
     pl_vis.pPushConstantRanges    = &pcr128;
 
     VkPipelineLayoutCreateInfo pl_res = pl_vis;
-    pl_res.setLayoutCount = 1u;
-    pl_res.pSetLayouts    = &r->desc_layout;
 
     VkPipelineLayoutCreateInfo pl_ui;
     memset(&pl_ui, 0, sizeof(pl_ui));

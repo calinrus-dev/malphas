@@ -1,5 +1,5 @@
 // Single-pass Visibility Buffer shader (Barycentric PBR + Soft Shadows + Sirius RCPG GI + 0.00ms Picking).
-// Output attachment: R32G32_UINT (x = entity_id, y = prim_id[23:0] | material_id[7:0] << 24) + D32_SFLOAT.
+// Output attachment: R32G32_UINT (x = entity_id, y = prim_id[21:0] | material_id[9:0] << 22) + D32_SFLOAT.
 // Entity ID partition:
 //   bit 31 (0x80000000): GPU_SWARM instance ID
 //   bit 30 (0x40000000): EDITOR_GIZMO handle ID (unlit axis tint + always-on-top depth bias)
@@ -114,6 +114,7 @@ ConstantBuffer<FramePushConstants128> pc;
 
 struct VSOut {
     float4 sv_pos : SV_Position;
+    float2 uv : TEXCOORD0;
     nointerpolation uint entity_id : ENTITY_ID;
     nointerpolation uint material_id : MATERIAL_ID;
 };
@@ -129,17 +130,23 @@ VSOut vs_main(
     if (meta.flags == 0u) {
         VSOut empty_o;
         empty_o.sv_pos = float4(2.0f, 2.0f, 2.0f, 1.0f);
+        empty_o.uv = float2(0.0f, 0.0f);
         empty_o.entity_id = 0u;
         empty_o.material_id = 0u;
         return empty_o;
     }
 
     GpuInstanceXform xf = pc.bda_instances[inst_idx];
-    uint mesh_id = (meta.mesh_asset_id < 64u) ? meta.mesh_asset_id : 0u;
+    uint mesh_id = (meta.mesh_asset_id < 2048u) ? meta.mesh_asset_id : 0u;
     GpuMeshAsset mesh = pc.bda_mesh_assets[mesh_id];
     float3* positions = (float3*)mesh.vertex_pos_bda;
 
     float3 local_p = positions[vertex_id];
+    float2 local_uv = float2(0.0f, 0.0f);
+    if (mesh.vertex_attr_bda != 0ULL) {
+        GpuVertexAttr32* attrs = (GpuVertexAttr32*)mesh.vertex_attr_bda;
+        local_uv = attrs[vertex_id].uv;
+    }
     float3 rel_p = mul(xf.world_rel_cam, float4(local_p, 1.0f));
     float4 clip = mul(pc.bda_camera->view_proj, float4(rel_p, 1.0f));
 
@@ -150,15 +157,10 @@ VSOut vs_main(
 
     VSOut o;
     o.sv_pos = clip;
+    o.uv = local_uv;
     o.entity_id = meta.entity_id;
     o.material_id = meta.material_id;
     return o;
-}
-
-[shader("fragment")]
-[earlydepthstencil]
-uint2 fs_main(VSOut input, uint prim_id : SV_PrimitiveID) : SV_Target0 {
-    return uint2(input.entity_id, (prim_id & 0x00FFFFFFu) | ((input.material_id & 0xFFu) << 24u));
 }
 
 [[vk::binding(0, 0)]]
@@ -186,6 +188,23 @@ struct GpuMaterialTexInfo16 {
     float uv_scale;
     uint  flags;
 };
+
+[shader("fragment")]
+uint2 fs_main(VSOut input, uint prim_id : SV_PrimitiveID) : SV_Target0 {
+    if (pc.bda_sirius_globals != nullptr && pc.bda_sirius_globals[0].bda_materials != 0ULL) {
+        uint mcnt = max(pc.bda_sirius_globals[0].pad.x, 1u);
+        uint midx = (input.material_id > 0u) ? ((input.material_id - 1u) % mcnt) : 0u;
+        GpuMaterialTexInfo16* tinfos = (GpuMaterialTexInfo16*)(pc.bda_sirius_globals[0].bda_materials + 512ULL * 32ULL);
+        GpuMaterialTexInfo16 ti = tinfos[midx];
+        if ((ti.flags & 4u) != 0u && (ti.flags & 1u) != 0u && ti.albedo_slot < 4096u) {
+            float cutoff = float((ti.flags >> 8u) & 0xFFu) * (1.0f / 255.0f);
+            float alpha = g_bindless_textures[NonUniformResourceIndex(ti.albedo_slot)]
+                .Sample(g_bindless_samplers[1], input.uv * ti.uv_scale).a;
+            if (alpha < cutoff) discard;
+        }
+    }
+    return uint2(input.entity_id, (prim_id & 0x003FFFFFu) | ((input.material_id & 0x3FFu) << 22u));
+}
 
 struct ResolveVSOut {
     float4 sv_pos : SV_Position;
@@ -355,7 +374,7 @@ bool lookup_light_guide_cell(
 }
 
 uint guide_bin_u8(LightGuideCellVis cell, uint row, uint col) {
-    return (cell.bins_packed_rows[row] >> (col * 8u)) & 0xFFu;
+    return bitfieldExtract(cell.bins_packed_rows[row], int(col * 8u), 8);
 }
 
 float eval_guide_lobe_norm(LightGuideCellVis cell, float3 dir) {
@@ -448,7 +467,7 @@ void reconstruct_barycentric_surface(
     out_duv_dy  = float2(0.0f, 0.002f);
 
     if (pc.bda_mesh_assets == nullptr || pc.bda_camera == nullptr) return;
-    uint mesh_id = (meta.mesh_asset_id < 64u) ? meta.mesh_asset_id : 0u;
+    uint mesh_id = (meta.mesh_asset_id < 2048u) ? meta.mesh_asset_id : 0u;
     GpuMeshAsset mesh = pc.bda_mesh_assets[mesh_id];
     uint tri_base = prim_id * 3u;
     if (mesh.index_bda == 0ULL || mesh.vertex_pos_bda == 0ULL || tri_base + 2u >= mesh.index_count) return;
@@ -584,7 +603,7 @@ bool test_shadow_ray(float3 ro, float3 rd, uint ignore_inst, uint inst_cap) {
         } else {
             float3 bmin = float3(-0.5f, -0.5f, -0.5f);
             float3 bmax = float3( 0.5f,  0.5f,  0.5f);
-            uint mid = (m.mesh_asset_id < 64u) ? m.mesh_asset_id : 0u;
+            uint mid = (m.mesh_asset_id < 2048u) ? m.mesh_asset_id : 0u;
             if (pc.bda_mesh_assets != nullptr && pc.bda_mesh_assets[mid].meshlet_bounds_bda != 0ULL) {
                 GpuMeshBounds32* mb = (GpuMeshBounds32*)pc.bda_mesh_assets[mid].meshlet_bounds_bda;
                 bmin = mb[0].min_p; bmax = mb[0].max_p;
@@ -870,8 +889,8 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
     int2 px = int2(frag_coord.xy);
     uint2 vis = g_vis_buffer.Load(int3(px, 0));
     uint entity_id = vis.x;
-    uint prim_id = vis.y & 0x00FFFFFFu;
-    uint material_id = (vis.y >> 24u) & 0xFFu;
+    uint prim_id = vis.y & 0x003FFFFFu;
+    uint material_id = (vis.y >> 22u) & 0x3FFu;
     if (material_id == 0u) material_id = entity_id & VIS_ENTITY_ID_MASK;
 
     uint2 cursor = uint2(pc.cursor_packed_xy & 0xFFFFu, pc.cursor_packed_xy >> 16u);
@@ -929,7 +948,7 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
     if (has_g && pc.bda_sirius_globals[0].bda_materials != 0ULL) {
         uint mcnt = max(pc.bda_sirius_globals[0].pad.x, 1u);
         uint midx = (material_id > 0u) ? ((material_id - 1u) % mcnt) : 0u;
-        GpuMaterialTexInfo16* tinfos = (GpuMaterialTexInfo16*)(pc.bda_sirius_globals[0].bda_materials + 64ULL * 32ULL);
+        GpuMaterialTexInfo16* tinfos = (GpuMaterialTexInfo16*)(pc.bda_sirius_globals[0].bda_materials + 512ULL * 32ULL);
         GpuMaterialTexInfo16 ti = tinfos[midx];
         float2 suv  = surf_uv * ti.uv_scale;
         float2 sdx  = duv_dx  * ti.uv_scale;

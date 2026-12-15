@@ -432,10 +432,10 @@ void cs_sirius_restir(uint3 tid : SV_DispatchThreadID) {
     float3 N = float3(0.0f, 1.0f, 0.0f);
     if (rpc.bda_mesh_assets != 0ULL) {
         RestirInstanceMeta meta = rpc.bda_inst_meta[inst_idx];
-        uint mid = (meta.mesh_asset_id < 64u) ? meta.mesh_asset_id : 0u;
+        uint mid = (meta.mesh_asset_id < 2048u) ? meta.mesh_asset_id : 0u;
         RestirMeshAssetGPU* mtbl = (RestirMeshAssetGPU*)rpc.bda_mesh_assets;
         RestirMeshAssetGPU mesh = mtbl[mid];
-        uint prim = vis.y & 0x00FFFFFFu;
+        uint prim = vis.y & 0x003FFFFFu;
         if (mesh.index_bda != 0ULL && mesh.vertex_pos_bda != 0ULL && prim * 3u + 2u < mesh.index_count) {
             uint* idxs = (uint*)mesh.index_bda;
             float3* verts = (float3*)mesh.vertex_pos_bda;

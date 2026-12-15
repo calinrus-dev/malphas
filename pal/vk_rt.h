@@ -14,8 +14,8 @@
 extern "C" {
 #endif
 
-#define MALPHAS_RT_MAX_BLAS            64u
-#define MALPHAS_RT_MAX_TLAS_INSTANCES  4096u
+#define MALPHAS_RT_MAX_BLAS            2048u
+#define MALPHAS_RT_MAX_TLAS_INSTANCES  8192u
 
 /* Exact Khronos Vulkan 1.3 KHR Ray Tracing constants */
 #define VK_FORMAT_R32G32B32_SFLOAT                                         106

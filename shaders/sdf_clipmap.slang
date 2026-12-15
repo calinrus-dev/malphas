@@ -93,7 +93,7 @@ float eval_scene_sdf(float3 p, uint inst_cap) {
                     } else {
                         float3 bmin = float3(-0.5f, -0.5f, -0.5f);
                         float3 bmax = float3( 0.5f,  0.5f,  0.5f);
-                        uint mid = (m.mesh_asset_id < 64u) ? m.mesh_asset_id : 0u;
+                        uint mid = (m.mesh_asset_id < 2048u) ? m.mesh_asset_id : 0u;
                         if (spc.bda_mesh_assets != 0ULL) {
                             SdfMeshAsset* mtbl = (SdfMeshAsset*)spc.bda_mesh_assets;
                             if (mtbl[mid].meshlet_bounds_bda != 0ULL) {

@@ -66,6 +66,14 @@ int32_t malphas_vk_renderer_create_win32(
     const char*       shader_dir,
     void**            out_renderer
 );
+int32_t malphas_vk_renderer_create_headless(
+    MalphasVkRuntime* rt,
+    MalphasVkCaps*    caps,
+    uint32_t          width,
+    uint32_t          height,
+    const char*       shader_dir,
+    void**            out_renderer
+);
 int32_t  malphas_vk_renderer_resize(void* renderer, uint32_t width, uint32_t height);
 int32_t  malphas_vk_renderer_begin_frame(void* renderer, uint64_t frame_index, MalphasVkCaps* caps);
 void*    malphas_vk_renderer_ui_buffer_ptr(void* renderer, uint64_t frame_index);

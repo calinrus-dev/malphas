@@ -429,8 +429,28 @@ int main(void) {
             CHECK(malphas_mtex_parse(ktx2_blob, sizeof(ktx2_blob), &tv) == 0, "valid ktx2 bc7 parse");
             CHECK(tv.header.format == MALPHAS_MTEX_FMT_BC7_SRGB && tv.mip_offsets[0] == 128ULL && tv.mip_sizes[1] == 16ULL, "ktx2 bc7 fields");
             CHECK(malphas_mtex_parse(ktx2_blob, sizeof(ktx2_blob) - 1u, &tv) != 0, "reject truncated ktx2");
+
+            /* MINST001 instancing table parser gate (2 instances = 32B header + 128B records) */
+            uint8_t inst_blob[sizeof(MinstHeaderC) + sizeof(MinstRecord64) * 2u];
+            memset(inst_blob, 0, sizeof(inst_blob));
+            MinstHeaderC ih;
+            memset(&ih, 0, sizeof(ih));
+            ih.magic = MALPHAS_MINST_MAGIC_U64;
+            ih.version = MALPHAS_ASSET_VERSION_U32;
+            ih.instance_count = 2u;
+            memcpy(inst_blob, &ih, sizeof(ih));
+            MinstRecord64 ir[2];
+            memset(ir, 0, sizeof(ir));
+            ir[0].mesh_id = 0u; ir[0].material_id = 1u; ir[0].flags = 1u;
+            ir[1].mesh_id = 1200u; ir[1].material_id = 300u; ir[1].flags = 1u;
+            memcpy(inst_blob + sizeof(MinstHeaderC), ir, sizeof(ir));
+            const MinstRecord64* parsed_ir = NULL;
+            uint32_t parsed_ir_n = 0u;
+            CHECK(malphas_minst_parse(inst_blob, sizeof(inst_blob), &parsed_ir, &parsed_ir_n) == 0, "valid minst parse");
+            CHECK(parsed_ir_n == 2u && parsed_ir[1].mesh_id == 1200u && parsed_ir[1].material_id == 300u, "minst fields");
+            CHECK(malphas_minst_parse(inst_blob, sizeof(inst_blob) - 4u, &parsed_ir, &parsed_ir_n) != 0, "reject truncated minst");
         }
-        printf("PASS VK_MESH C11 | mpak+mmesh+mmat+mtex+bc7+ktx2 parser & corruption gates OK\n");
+        printf("PASS VK_MESH C11 | mpak+mmesh+mmat+mtex+bc7+ktx2+minst parser & corruption gates OK\n");
     }
     return 0;
 }

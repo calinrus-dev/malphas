@@ -17,8 +17,13 @@ extern "C" {
 #define MALPHAS_MBAK_MAGIC_U64    0x313030304B41424DULL /* "MBAK0001" */
 #define MALPHAS_MMSH_MAGIC_U64    0x3130303048534D4DULL /* "MMSH0001" */
 #define MALPHAS_MMAT_MAGIC_U64    0x3130303054414D4DULL /* "MMAT0001" */
+#define MALPHAS_MINST_MAGIC_U64   0x3130303054534E49ULL /* "MINST001" */
 #define MALPHAS_ASSET_VERSION_U32 1u
-#define MALPHAS_MAX_GPU_MATERIALS 64u
+#define MALPHAS_MAX_GPU_MATERIALS 512u
+#define MALPHAS_MAT_FLAG_HAS_ALBEDO   1u
+#define MALPHAS_MAT_FLAG_HAS_NRM_ARM  2u
+#define MALPHAS_MAT_FLAG_ALPHA_MASK   4u
+#define MALPHAS_MAT_FLAG_DOUBLE_SIDED 8u
 
 typedef struct GpuVertexAttr32 {
     float normal[3];
@@ -99,6 +104,23 @@ typedef struct MmatHeaderC {
 } MmatHeaderC;
 MALPHAS_STATIC_ASSERT(sizeof(MmatHeaderC) == 32, "MmatHeaderC must be 32 bytes");
 
+typedef struct MinstHeaderC {
+    uint64_t magic;
+    uint32_t version;
+    uint32_t instance_count;
+    uint32_t reserved[4];
+} MinstHeaderC;
+MALPHAS_STATIC_ASSERT(sizeof(MinstHeaderC) == 32, "MinstHeaderC must be 32 bytes");
+
+typedef struct MinstRecord64 {
+    float    world[12];
+    uint32_t mesh_id;
+    uint32_t material_id;
+    uint32_t flags;
+    uint32_t pad0;
+} MinstRecord64;
+MALPHAS_STATIC_ASSERT(sizeof(MinstRecord64) == 64, "MinstRecord64 must be 64 bytes");
+
 typedef struct MalphasMpakView {
     const uint8_t* base;
     uint64_t       total_size;
@@ -129,6 +151,7 @@ int32_t  malphas_mpak_open_mem(const uint8_t* data, size_t size, MalphasMpakView
 int32_t  malphas_mpak_find_path(const MalphasMpakView* view, const char* path, MalphasMpakSlice* out);
 int32_t  malphas_mmesh_parse(const uint8_t* data, size_t size, MalphasMmeshView* out);
 int32_t  malphas_mmat_parse(const uint8_t* data, size_t size, const GpuMaterial32** out_mats, uint32_t* out_count);
+int32_t  malphas_minst_parse(const uint8_t* data, size_t size, const MinstRecord64** out_insts, uint32_t* out_count);
 uint32_t malphas_default_pbr_materials(GpuMaterial32* out_mats, uint32_t max_count);
 
 /* Internal Vulkan mesh pool helpers (Linux Vulkan backend) */

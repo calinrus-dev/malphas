@@ -486,7 +486,7 @@ typedef struct BdaBuffer {
 #define GUIDE_BUFFER_CAP     65536u
 #define GUIDE_READBACK_CAP   4u
 #define MAX_SCENE_INSTANCES  65536u
-#define MAX_MESH_ASSETS      64u
+#define MAX_MESH_ASSETS      2048u
 #define UPLOAD_RING_CAPACITY 4096u
 #define DIRTY_AABB_CAPACITY  (UPLOAD_RING_CAPACITY * 2u)
 #define UI_ATLAS_DEFAULT_W   256u
@@ -518,10 +518,12 @@ typedef struct MalphasVkRenderer {
     VkSwapchainKHR    swapchain;
     int32_t           swap_format;
     uint32_t          swap_can_transfer_src;
+    uint32_t          headless;
     uint32_t          width;
     uint32_t          height;
     uint32_t          swap_count;
     VkImage           swap_images[MAX_SWAPCHAIN_IMAGES];
+    MalphasVramAlloc  swap_allocs[MAX_SWAPCHAIN_IMAGES];
     VkImageView       swap_views[MAX_SWAPCHAIN_IMAGES];
 
     VkImage           vis_image;
@@ -614,16 +616,16 @@ typedef struct MalphasVkRenderer {
     BdaBuffer         buf_mesh_assets;
     uint32_t          mesh_count;
     uint32_t          material_count;
-    uint32_t          mesh_vcounts[MAX_MESH_ASSETS];
+    uint32_t*         mesh_vcounts;
     uint32_t          rt_enabled;
     uint32_t          rt_blas_count;
     uint32_t          rt_tlas_capacity;
     uint32_t          rt_tlas_valid;
     VkPipelineLayout  rt_tlas_inst_layout;
     VkPipeline        rt_tlas_inst_pipe;
-    VkAccelerationStructureKHR rt_blas[MALPHAS_RT_MAX_BLAS];
-    uint64_t          rt_blas_bda[MALPHAS_RT_MAX_BLAS];
-    BdaBuffer         buf_rt_blas[MALPHAS_RT_MAX_BLAS];
+    VkAccelerationStructureKHR* rt_blas;
+    uint64_t*         rt_blas_bda;
+    BdaBuffer*        buf_rt_blas;
     BdaBuffer         buf_rt_blas_table;
     VkAccelerationStructureKHR rt_tlas;
     BdaBuffer         buf_rt_tlas;
@@ -637,10 +639,10 @@ typedef struct MalphasVkRenderer {
     BdaBuffer         buf_swarm_pos;
     BdaBuffer         buf_swarm_vel;
     BdaBuffer         buf_swarm_meta;
-    VkImage           pbr_tex_images[MALPHAS_MAX_PBR_TEXTURES];
-    MalphasVramAlloc  pbr_tex_allocs[MALPHAS_MAX_PBR_TEXTURES];
-    VkImageView       pbr_tex_views[MALPHAS_MAX_PBR_TEXTURES];
-    uint32_t          pbr_tex_slots[MALPHAS_MAX_PBR_TEXTURES];
+    VkImage*          pbr_tex_images;
+    MalphasVramAlloc* pbr_tex_allocs;
+    VkImageView*      pbr_tex_views;
+    uint32_t*         pbr_tex_slots;
     uint32_t          pbr_tex_count;
     BdaBuffer         buf_inst_xform;
     BdaBuffer         buf_inst_meta;
@@ -768,14 +770,9 @@ int32_t malphas_vk_create_image_2d_mips(
 );
 void malphas_vk_destroy_swapchain_resources(MalphasVkRenderer* r);
 int32_t malphas_vk_build_swapchain_resources(MalphasVkRenderer* r, uint32_t req_w, uint32_t req_h);
-int32_t malphas_vk_device_init_xcb(
-    MalphasVkRenderer* r, MalphasVkRuntime* rt, MalphasVkCaps* caps,
-    void* xcb_conn, uint32_t xcb_window
-);
-int32_t malphas_vk_device_init_wayland(
-    MalphasVkRenderer* r, MalphasVkRuntime* rt, MalphasVkCaps* caps,
-    void* wl_display, void* wl_surface
-);
+int32_t malphas_vk_device_init_xcb(MalphasVkRenderer* r, MalphasVkRuntime* rt, MalphasVkCaps* caps, void* xcb_conn, uint32_t xcb_window);
+int32_t malphas_vk_device_init_wayland(MalphasVkRenderer* r, MalphasVkRuntime* rt, MalphasVkCaps* caps, void* wl_display, void* wl_surface);
+int32_t malphas_vk_device_init_headless(MalphasVkRenderer* r, MalphasVkRuntime* rt, MalphasVkCaps* caps);
 int32_t malphas_vk_create_descriptors(MalphasVkRenderer* r);
 int32_t malphas_vk_alloc_renderer_buffers(MalphasVkRenderer* r, MalphasVkCaps* caps);
 int32_t malphas_vk_create_ui_atlas(MalphasVkRenderer* r, uint32_t w, uint32_t h);
