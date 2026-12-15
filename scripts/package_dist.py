@@ -39,7 +39,13 @@ from vfs import MpakReader, MpakSlice, VFS_OK, mpak_open, mpak_read_slice, verif
 from input import InputActionMap, verify_input_layouts
 from ui import UI_ATLAS_W, UI_ATLAS_H, verify_all_ui_layouts
 from phx_audio import AcousticEnvProbe, AudioArena, Fdtd2DSolver
-from sirius import LightGuideCell, make_spatial_guide_key, verify_sirius_layouts
+from sirius import (
+    LightGuideCell,
+    SdfClipmapHeader,
+    SiriusReservoir,
+    make_spatial_guide_key,
+    verify_sirius_layouts,
+)
 from ecs import EcsWorld, verify_ecs_layouts
 from physics import PhysicsWorld, verify_physics_layouts
 
@@ -61,6 +67,10 @@ def main() raises:
     _ = probe.rt60_mid
     comptime assert TILE_WIDTH == 8 and UI_ATLAS_W == 512 and UI_ATLAS_H == 512
     var key = make_spatial_guide_key(v, Vec3f(0.0, 1.0, 0.0), Float32(0.5), UInt32(0))
+    var res = SiriusReservoir.empty()
+    var sdf_hdr = SdfClipmapHeader.default_at(Vec3f(0.0, 0.0, 0.0), Float32(0.125))
+    _ = res.sample_count()
+    _ = sdf_hdr.dim
     if (key & 1) == 0:
         raise Error("invalid sirius spatial key")
     var pak_path = String("__PAK_PATH__\0")
@@ -207,12 +217,12 @@ def build_release_bundle() -> tuple[Path, Path]:
         shutil.copy2(ui_atlas_src, stage / "share" / "malphas" / "assets" / "ui_atlas.mui")
 
     spv_files = sorted(required_files["shaders_dir"].glob("*.spv"))
-    if len(spv_files) < 18:
-        raise RuntimeError(f"Expected >= 18 compiled SPIR-V shaders, found {len(spv_files)}")
+    if len(spv_files) < 22:
+        raise RuntimeError(f"Expected >= 22 compiled SPIR-V shaders, found {len(spv_files)}")
     for spv in spv_files:
         shutil.copy2(spv, stage / "share" / "malphas" / "shaders" / spv.name)
 
-    for hdr in ("malphas_abi.h", "pal_audio.h", "vk_alloc.h", "vk_graph.h", "vk_mesh.h", "vk_tex.h", "vk_rt.h", "vk_swarm.h", "vk_bootstrap.h"):
+    for hdr in ("malphas_abi.h", "pal_audio.h", "vk_alloc.h", "vk_graph.h", "vk_mesh.h", "vk_tex.h", "vk_rt.h", "vk_sirius.h", "vk_swarm.h", "vk_bootstrap.h"):
         shutil.copy2(ROOT / "pal" / hdr, stage / "include" / "malphas" / hdr)
     for stolas_hdr in ("stolas_abi.h", "stolas_vk_alloc.h"):
         shutil.copy2(ROOT / "deps" / "stolas" / "pal" / stolas_hdr, stage / "include" / "malphas" / stolas_hdr)

@@ -949,6 +949,14 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
         }
     }
 
+    float4 gi_den_sample = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    if (has_g && pc.sirius_guiding_enabled != 0u && pc.bda_sirius_globals[0].staging_count < 4096u) {
+        gi_den_sample = sample_bindless_pbr(
+            pc.bda_sirius_globals[0].staging_count, saturate(vp_uv),
+            float2(0.0f, 0.0f), float2(0.0f, 0.0f)
+        );
+    }
+
     float3 cam_pos = (pc.bda_camera != nullptr) ? pc.bda_camera->cam_local_m : float3(0.0f, 2.5f, 6.5f);
     float3 V = normalize(cam_pos - P);
     float3 R = reflect(-V, N);
@@ -984,6 +992,9 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
                 table, pc.light_guide_bucket_mask, P, N_geom, R,
                 sirius_origin, base_cell, cascade_cnt, frag_coord.xy,
                 gi_irrad, spec_lobe, norm_lobe)) {
+            if (gi_den_sample.a > 0.5f) {
+                gi_irrad = lerp(gi_irrad, gi_den_sample.rgb, 0.30f);
+            }
             hdr += kD_env * mat.albedo * gi_irrad * 1.15f;
             float gloss = (1.0f - mat.roughness) * (1.0f - mat.roughness);
             hdr += F_env * gi_irrad * (0.45f + 1.15f * spec_lobe) * gloss;

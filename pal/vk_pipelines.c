@@ -551,6 +551,7 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
             }
             if (pipe_ok == 0 && malphas_vk_swarm_create_pipelines(r, shader_dir) != 0) pipe_ok = -29;
             if (pipe_ok == 0 && malphas_vk_rt_create_pipeline(r, shader_dir) != 0) pipe_ok = -30;
+            if (pipe_ok == 0) (void)malphas_vk_sirius_create_pipelines(r, caps, shader_dir);
         }
     }
 
@@ -572,6 +573,7 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
 
 void malphas_vk_destroy_pipelines(MalphasVkRenderer* r) {
     if (!r || !r->device) return;
+    malphas_vk_sirius_destroy_pipelines(r);
     malphas_vk_rt_destroy_pipeline(r);
     malphas_vk_swarm_destroy_pipelines(r);
     if (r->vis_pipe)               r->destroy_pipe(r->device, r->vis_pipe, NULL);
