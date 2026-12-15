@@ -1,7 +1,11 @@
 from std.sys import size_of
 from std.utils import StaticTuple
 from ui.primitive import UIPrimitive
-from ui.atlas import ui_emit_text, ui_emit_text_bytes, ui_emit_icon
+from ui.atlas import (
+    UiFontMetrics,
+    ui_emit_text_ex, ui_emit_text_bytes_ex, ui_emit_icon,
+    ui_measure_text_px_ex, ui_measure_bytes_px_ex,
+)
 from ui.theme import UiTheme
 from ui.input import (
     UiInputEvent, UiInputState, UI_BTN_LEFT, UI_BTN_MIDDLE, UI_BTN_RIGHT,
@@ -133,6 +137,7 @@ struct UiContext(Copyable, Movable):
     var fb_width: Float32
     var fb_height: Float32
     var theme: UiTheme
+    var font_metrics: UiFontMetrics
     var input: UiInputState
     var clip: UiClipStack
     var layout_stack: StaticTuple[UiCursor, UI_MAX_LAYOUT_DEPTH]
@@ -150,7 +155,7 @@ struct UiContext(Copyable, Movable):
 
     def __init__(out self):
         self.fb_width = 1280.0; self.fb_height = 720.0
-        self.theme = UiTheme.dark(1.0); self.input = UiInputState(); self.clip = UiClipStack()
+        self.theme = UiTheme.dark(1.0); self.font_metrics = UiFontMetrics(); self.input = UiInputState(); self.clip = UiClipStack()
         self.layout_stack = StaticTuple[UiCursor, UI_MAX_LAYOUT_DEPTH](fill=UiCursor(UiRect.empty(), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, UI_DIR_COL, 0))
         self.layout_depth = 0
         self.scroll_stack = StaticTuple[UiScrollFrame, UI_MAX_SCROLL_DEPTH](fill=UiScrollFrame(0, UiRect.empty(), 0.0, 0.0))
@@ -227,24 +232,34 @@ def ui_push_prim(mut ctx: UiContext, prim: UIPrimitive):
         ctx.prim_count += 1
 
 
+@always_inline
+def ui_measure_text_ctx(ctx: UiContext, text: String, font_size: Float32) -> Float32:
+    return ui_measure_text_px_ex(text, font_size, ctx.font_metrics)
+
+
+@always_inline
+def ui_measure_bytes_ctx(ctx: UiContext, bytes_ptr: Pointer[UInt8, ImmutAnyOrigin], length: Int, font_size: Float32) -> Float32:
+    return ui_measure_bytes_px_ex(bytes_ptr, length, font_size, ctx.font_metrics)
+
+
 def ui_emit_text_ctx(mut ctx: UiContext, x: Float32, y: Float32, text: String, font_size: Float32, color: UInt32, clip_r: UiRect) -> Int:
     if ctx.in_overlay:
         if ctx.overlay_buf_ptr == 0:
             return 0
-        return ui_emit_text(Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(ctx.overlay_buf_ptr)), ctx.overlay_count, ctx.overlay_cap, x, y, text, font_size, color, clip_r.x, clip_r.y, clip_r.x1(), clip_r.y1())
+        return ui_emit_text_ex(Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(ctx.overlay_buf_ptr)), ctx.overlay_count, ctx.overlay_cap, x, y, text, font_size, color, clip_r.x, clip_r.y, clip_r.x1(), clip_r.y1(), ctx.font_metrics)
     if ctx.out_prims_ptr == 0:
         return 0
-    return ui_emit_text(Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(ctx.out_prims_ptr)), ctx.prim_count, ctx.out_cap, x, y, text, font_size, color, clip_r.x, clip_r.y, clip_r.x1(), clip_r.y1())
+    return ui_emit_text_ex(Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(ctx.out_prims_ptr)), ctx.prim_count, ctx.out_cap, x, y, text, font_size, color, clip_r.x, clip_r.y, clip_r.x1(), clip_r.y1(), ctx.font_metrics)
 
 
 def ui_emit_bytes_ctx(mut ctx: UiContext, x: Float32, y: Float32, bytes_ptr: Pointer[UInt8, ImmutAnyOrigin], length: Int, font_size: Float32, color: UInt32, clip_r: UiRect) -> Int:
     if ctx.in_overlay:
         if ctx.overlay_buf_ptr == 0:
             return 0
-        return ui_emit_text_bytes(Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(ctx.overlay_buf_ptr)), ctx.overlay_count, ctx.overlay_cap, x, y, bytes_ptr, length, font_size, color, clip_r.x, clip_r.y, clip_r.x1(), clip_r.y1())
+        return ui_emit_text_bytes_ex(Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(ctx.overlay_buf_ptr)), ctx.overlay_count, ctx.overlay_cap, x, y, bytes_ptr, length, font_size, color, clip_r.x, clip_y0=clip_r.y, clip_x1=clip_r.x1(), clip_y1=clip_r.y1(), metrics=ctx.font_metrics)
     if ctx.out_prims_ptr == 0:
         return 0
-    return ui_emit_text_bytes(Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(ctx.out_prims_ptr)), ctx.prim_count, ctx.out_cap, x, y, bytes_ptr, length, font_size, color, clip_r.x, clip_r.y, clip_r.x1(), clip_r.y1())
+    return ui_emit_text_bytes_ex(Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(ctx.out_prims_ptr)), ctx.prim_count, ctx.out_cap, x, y, bytes_ptr, length, font_size, color, clip_r.x, clip_r.y, clip_r.x1(), clip_r.y1(), ctx.font_metrics)
 
 
 def ui_emit_icon_ctx(mut ctx: UiContext, x: Float32, y: Float32, size_px: Float32, icon_id: UInt32, color: UInt32, clip_r: UiRect) -> Int:

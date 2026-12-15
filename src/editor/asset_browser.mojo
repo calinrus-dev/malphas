@@ -88,26 +88,26 @@ struct AssetCardSpec(Copyable, Movable):
 
 def _asset_card_spec(index: Int) -> AssetCardSpec:
     if index == 0:
-        return AssetCardSpec(PREFAB_MONOLITH, 0, ASSET_FILTER_GEOM, ICON_CUBE, rgba8(72, 78, 92), String("Monolith"), String("Mesh #0 | Obsidian"))
+        return AssetCardSpec(PREFAB_MONOLITH, 0, ASSET_FILTER_GEOM, ICON_CUBE, rgba8(84, 96, 114), String("Raven Monolith"), String("Mesh #0 | Titanium"))
     if index == 1:
-        return AssetCardSpec(PREFAB_AMBER, 1, ASSET_FILTER_ORBS, ICON_SPHERE, rgba8(214, 134, 78), String("Copper Sphere"), String("Mesh #1 | Copper"))
+        return AssetCardSpec(PREFAB_AMBER, 1, ASSET_FILTER_ORBS, ICON_SPHERE, rgba8(224, 158, 62), String("Armillary Gyro"), String("Mesh #1 | Brass"))
     if index == 2:
-        return AssetCardSpec(PREFAB_EMERALD, 2, ASSET_FILTER_GEOM, ICON_CUBE, rgba8(64, 168, 132), String("Jade Torus"), String("Mesh #2 | Jade"))
+        return AssetCardSpec(PREFAB_EMERALD, 2, ASSET_FILTER_GEOM, ICON_CUBE, rgba8(28, 168, 118), String("Jade Toroid"), String("Mesh #2 | Jade"))
     if index == 3:
-        return AssetCardSpec(PREFAB_COLUMN, 4, ASSET_FILTER_ARCH, ICON_CUBE, rgba8(198, 188, 168), String("Fluted Column"), String("Mesh #4 | Limestone"))
+        return AssetCardSpec(PREFAB_COLUMN, 4, ASSET_FILTER_ARCH, ICON_CUBE, rgba8(92, 96, 106), String("Fluted Pilaster"), String("Mesh #4 | Basalt"))
     if index == 4:
-        return AssetCardSpec(PREFAB_LIGHT_CANOPY, 5, ASSET_FILTER_ARCH, ICON_LIGHT, rgba8(248, 224, 174), String("Light Canopy"), String("Mesh #5 | Softbox"))
+        return AssetCardSpec(PREFAB_LIGHT_CANOPY, 5, ASSET_FILTER_ARCH, ICON_LIGHT, rgba8(248, 220, 174), String("Skylight Cove"), String("Mesh #5 | Cove"))
     if index == 5:
-        return AssetCardSpec(PREFAB_CHROME_ORB, 1, ASSET_FILTER_ORBS, ICON_SPHERE, rgba8(204, 212, 224), String("Chrome Orb"), String("Mesh #1 | Chrome"))
+        return AssetCardSpec(PREFAB_CHROME_ORB, 9, ASSET_FILTER_ARCH, ICON_GRID, rgba8(24, 28, 36), String("Obsidian Basin"), String("Mesh #9 | Mirror"))
     if index == 6:
-        return AssetCardSpec(PREFAB_GOLD_ORB, 1, ASSET_FILTER_ORBS, ICON_SPHERE, rgba8(232, 188, 86), String("Gold Orb"), String("Mesh #1 | Gold"))
+        return AssetCardSpec(PREFAB_GOLD_ORB, 10, ASSET_FILTER_ARCH, ICON_GRID, rgba8(218, 160, 68), String("Brass Inlays"), String("Mesh #10 | Brass"))
     if index == 7:
-        return AssetCardSpec(PREFAB_PEDESTAL, 3, ASSET_FILTER_ARCH, ICON_GRID, rgba8(168, 158, 142), String("Gallery Stage"), String("Mesh #3 | Travertine"))
+        return AssetCardSpec(PREFAB_PEDESTAL, 3, ASSET_FILTER_ARCH, ICON_GRID, rgba8(108, 112, 120), String("Sanctum Floor"), String("Mesh #3 | Basalt"))
     if index == 8:
-        return AssetCardSpec(PREFAB_WALL_CRIMSON, 0, ASSET_FILTER_ARCH, ICON_GRID, rgba8(186, 54, 62), String("Crimson Wall"), String("Mesh #0 | Crimson GI"))
+        return AssetCardSpec(PREFAB_WALL_CRIMSON, 6, ASSET_FILTER_ARCH, ICON_GRID, rgba8(72, 76, 86), String("Brise-Soleil Wall"), String("Mesh #6 | Basalt"))
     if index == 9:
-        return AssetCardSpec(PREFAB_WALL_TEAL, 0, ASSET_FILTER_ARCH, ICON_GRID, rgba8(46, 146, 154), String("Teal Wall"), String("Mesh #0 | Teal GI"))
-    return AssetCardSpec(PREFAB_WALL_BACK, 0, ASSET_FILTER_ARCH, ICON_GRID, rgba8(214, 210, 198), String("Ivory Wall"), String("Mesh #0 | Ivory"))
+        return AssetCardSpec(PREFAB_WALL_TEAL, 7, ASSET_FILTER_ARCH, ICON_GRID, rgba8(214, 138, 64), String("Travertine Wall"), String("Mesh #7 | Ochre"))
+    return AssetCardSpec(PREFAB_WALL_BACK, 8, ASSET_FILTER_ARCH, ICON_GRID, rgba8(34, 92, 76), String("Emerald Apse"), String("Mesh #8 | Bronze"))
 
 
 def _copy_pak_name(mut state: EditorWorldState, s: StringSlice):
@@ -376,22 +376,28 @@ def draw_asset_browser_body(
                 var bd = th.accent if hov else th.border
                 ui_panel(state.ui_ctx, cr, bg, bd, th.radius_sm, th.border_px)
 
-                # Left material color stripe
+                # Recessed Obsidian thumbnail well + subtle material swatch dot
                 var cl = cl_base.intersect(cr)
-                var sw = th.scaled(5.0)
+                var well_s = cr.h - th.scaled(12.0)
+                var well_x = cr.x + th.scaled(6.0)
+                var well_y = cr.y + (cr.h - well_s) * 0.5
                 ui_push_prim(state.ui_ctx, UIPrimitive.panel_clipped(
-                    cr.x + 1.0, cr.y + 1.0, cr.x + 1.0 + sw, cr.y1() - 1.0,
-                    cl.x, cl.y, cl.x1(), cl.y1(), spec.swatch_rgba, 0, UInt8(1), 0,
+                    well_x, well_y, well_x + well_s, well_y + well_s,
+                    cl.x, cl.y, cl.x1(), cl.y1(), th.bg_input, th.border_subtle, th.radius_sm, 1,
+                ))
+                var isz = th.scaled(20.0)
+                var ix = well_x + (well_s - isz) * 0.5
+                var iy = well_y + (well_s - isz) * 0.5
+                _ = ui_emit_icon_ctx(state.ui_ctx, ix, iy, isz, spec.icon_id, th.text_primary if hov else th.text_secondary, cl)
+                var dot_s = th.scaled(7.0)
+                ui_push_prim(state.ui_ctx, UIPrimitive.panel_clipped(
+                    well_x + well_s - dot_s - 3.0, well_y + 3.0,
+                    well_x + well_s - 3.0, well_y + 3.0 + dot_s,
+                    cl.x, cl.y, cl.x1(), cl.y1(), spec.swatch_rgba, 0, UInt8(4), 0,
                 ))
 
-                # Asset icon badge
-                var isz = th.scaled(22.0)
-                var ix = cr.x + sw + pad
-                var iy = cr.y + (cr.h - isz) * 0.5
-                _ = ui_emit_icon_ctx(state.ui_ctx, ix, iy, isz, spec.icon_id, spec.swatch_rgba, cl)
-
                 # Asset title & subtitle
-                var tx = ix + isz + pad
+                var tx = well_x + well_s + pad
                 var tw = max(cr.x1() - tx - pad, Float32(20.0))
                 var title_h = cr.h * Float32(0.52)
                 ui_label(state.ui_ctx, UiRect(tx, cr.y + th.scaled(4.0), tw, title_h), spec.name, th.text_primary, th.font_sm)

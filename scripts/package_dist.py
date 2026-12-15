@@ -188,10 +188,13 @@ def build_release_bundle() -> tuple[Path, Path]:
     shutil.copy2(required_files["editor_lib"], stage / "lib" / f"libmalphas_editor{lib_ext}")
     shutil.copy2(required_files["player_lib"], stage / "lib" / f"libmalphas_player{lib_ext}")
     shutil.copy2(required_files["showcase_pak"], stage / "share" / "malphas" / "assets" / "showcase.mpak")
+    ui_atlas_src = ROOT / "assets" / "ui_atlas.mui"
+    if ui_atlas_src.is_file():
+        shutil.copy2(ui_atlas_src, stage / "share" / "malphas" / "assets" / "ui_atlas.mui")
 
     spv_files = sorted(required_files["shaders_dir"].glob("*.spv"))
-    if len(spv_files) < 17:
-        raise RuntimeError(f"Expected >= 17 compiled SPIR-V shaders, found {len(spv_files)}")
+    if len(spv_files) < 18:
+        raise RuntimeError(f"Expected >= 18 compiled SPIR-V shaders, found {len(spv_files)}")
     for spv in spv_files:
         shutil.copy2(spv, stage / "share" / "malphas" / "shaders" / spv.name)
 
@@ -221,6 +224,7 @@ def build_release_bundle() -> tuple[Path, Path]:
             "#!/usr/bin/env sh\n"
             "set -eu\n"
             'ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"\n'
+            'cd "$ROOT/share/malphas"\n'
             f'exec "$ROOT/libexec/malphas_pal" \\\n'
             f'  --core "$ROOT/lib/{lib_name}" \\\n'
             '  --shaders "$ROOT/share/malphas/shaders" \\\n'

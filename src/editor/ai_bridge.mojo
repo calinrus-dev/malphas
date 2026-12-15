@@ -95,7 +95,6 @@ from editor.state import (
     fmt_f32,
     fmt_i32,
     fmt_str,
-    fmt_string,
     fmt_u64,
     prefab_display_name,
 )
@@ -324,7 +323,7 @@ def ai_serialize_scene_json(
         if emitted > 0:
             fmt_str(out_buf, pos, cap, ",")
         fmt_str(out_buf, pos, cap, "{\"id\":"); fmt_u64(out_buf, pos, cap, UInt64(idx))
-        fmt_str(out_buf, pos, cap, ",\"name\":\""); fmt_string(out_buf, pos, cap, prefab_display_name(tel.prefab_id))
+        fmt_str(out_buf, pos, cap, ",\"name\":\""); fmt_str(out_buf, pos, cap, prefab_display_name(tel.prefab_id))
         fmt_str(out_buf, pos, cap, "\",\"pos\":[")
         fmt_f32(out_buf, pos, cap, tel.local_x, 2); fmt_str(out_buf, pos, cap, ",")
         fmt_f32(out_buf, pos, cap, tel.local_y, 2); fmt_str(out_buf, pos, cap, ",")
@@ -433,7 +432,7 @@ def ai_serialize_spatial_view_json(
         fmt_str(out_buf, pos, cap, ",\"sym\":\"")
         if pos < cap:
             out_buf[unsafe_offset=pos] = sym; pos += 1
-        fmt_str(out_buf, pos, cap, "\",\"name\":\""); fmt_string(out_buf, pos, cap, prefab_display_name(tel.prefab_id))
+        fmt_str(out_buf, pos, cap, "\",\"name\":\""); fmt_str(out_buf, pos, cap, prefab_display_name(tel.prefab_id))
         fmt_str(out_buf, pos, cap, "\",\"in_frustum\":"); fmt_u64(out_buf, pos, cap, UInt64(1 if in_frustum else 0))
         fmt_str(out_buf, pos, cap, ",\"depth\":"); fmt_f32(out_buf, pos, cap, min_z if any_vis else Float32(1.0), 3)
         fmt_str(out_buf, pos, cap, ",\"cov\":"); fmt_f32(out_buf, pos, cap, cov, 3)
@@ -694,7 +693,10 @@ def ai_execute_tool_json(
     if not res.ok:
         fmt_str(lp2, ln, 96, _err_str(res.err_code))
     ai_chat_append_bytes(state, AI_ROLE_TOOL, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(lp2)), ln)
-    editor_set_status(state, "Agent executed tool" if res.ok else "Agent tool blocked/failed", LOG_INFO if res.ok else LOG_WARN)
+    if not res.ok:
+        editor_set_status(state, "Agent tool blocked/failed", LOG_WARN)
+    elif cmd.kind != CMD_SET_SIRIUS_GI and cmd.kind != CMD_SET_THEME and cmd.kind != CMD_SET_SELECTION:
+        editor_set_status(state, "Ready", LOG_INFO)
     _ = tname_arr[0]; _ = log_arr[0]
     return 1 if res.ok else 0
 

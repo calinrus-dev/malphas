@@ -52,10 +52,10 @@ All memory in `src/` originates from PAL virtual page pools (`alloc_pages` / `fr
 
 1. **`Persistent` Arena:**
    - **Lifetime:** Entire process (preserved across live `malphas_reload`).
-   - **Contents:** `EditorWorldState`/`PlayerWorldState`, `EcsWorld` metadata pools, entity table, component/relation/resource registries, `FieldDesc` & `CompNameEntry` tables, `AssetRegistry`, embedded `512x512` (32px cell) SDF atlas, swapchain/pipeline state.
+   - **Contents:** `EditorWorldState`/`PlayerWorldState`, `EcsWorld` metadata pools, entity table, component/relation/resource registries, `FieldDesc` & `CompNameEntry` tables, `AssetRegistry`, baked `1024x1024` `MUIA0001` SDF atlas (`assets/ui_atlas.mui`, with embedded `512x512` fallback), swapchain/pipeline state.
 2. **`Level` Arena:**
    - **Lifetime:** Active scene or level; reclaimed in bulk on level unload/reset (`ecs_world_reset`).
-   - **Contents:** Scene-scoped `.mpak`/`.mscene` buffers, baked geometry/texture GPU allocations (via the planned C11 TLSF allocator `pal/vk_alloc.c`), `BoneStreamArena` streams, `SpatialGrid` tables, level entity populations.
+   - **Contents:** Scene-scoped `.mpak`/`.mscene` buffers, baked geometry/texture GPU allocations (via the C11 TLSF VRAM allocator `pal/vk_alloc.c`), `BoneStreamArena` streams, `SpatialGrid` tables, level entity populations.
 3. **`FrameScratch` Arena:**
    - **Lifetime:** Single frame; O(1) linear bump allocation reset to byte `0` at frame end.
    - **Contents:** Per-frame UI primitive staging (up to `16,384` primitives), render-graph barrier/pass lists, transient query or cascade scratch lists.
@@ -77,8 +77,8 @@ All memory in `src/` originates from PAL virtual page pools (`alloc_pages` / `fr
 
 ### 5.1. C11 PAL Gate (`pal/`)
 - **Strict Compiler Flags:** Zero warnings allowed under both:
-  - Linux/macOS: `clang` and `gcc` with `-std=c11 -Wall -Wextra -Werror -Wpedantic -O2` (covering `pal_posix.c`, `pal_jobs.c`, `pal_xcb.c`, `pal_wayland.c`, `kgen_rt_shim.c`, `vk_bootstrap.c`, `vk_device.c`, `vk_pipelines.c`, `vk_renderer.c`)
-  - Windows: MSVC `cl /nologo /std:c11 /W4 /WX /O2` (covering `pal_win32.c`, `kgen_rt_shim.c`, `vk_bootstrap.c`, `vk_device.c`, `vk_pipelines.c`, `vk_renderer.c`; guard against `C4206`, `C4100`, `C4244`, `C4996`).
+  - Linux/macOS: `clang` and `gcc` with `-std=c11 -Wall -Wextra -Werror -Wpedantic -O2` (covering `pal_posix.c`, `pal_jobs.c`, `pal_xcb.c`, `pal_wayland.c`, `pal_ai.c`, `pal_ai_tools.c`, `kgen_rt_shim.c`, `vk_bootstrap.c`, `vk_alloc.c`, `vk_graph.c`, `vk_mesh.c`, `vk_tex.c`, `vk_rt.c`, `vk_swarm.c`, `vk_device.c`, `vk_pipelines.c`, `vk_renderer.c`)
+  - Windows: MSVC `cl /nologo /std:c11 /W4 /WX /O2` (covering `pal_win32.c`, `kgen_rt_shim.c`, `vk_bootstrap.c`, `vk_alloc.c`, `vk_graph.c`, `vk_mesh.c`, `vk_tex.c`, `vk_rt.c`, `vk_swarm.c`, `vk_device.c`, `vk_pipelines.c`, `vk_renderer.c`; guard against `C4206`, `C4100`, `C4244`, `C4996`).
 - **ABI Header Rules (`pal/*.h`):** `<stdint.h>` fixed-width types only; zero `long`, `bool`, `_Bool`, `wchar_t`, raw `enum`, or bitfields; every exported entrypoint and `MalphasHostTable`/`MalphasHostIoTable` callback takes `<= 4` integer/pointer scalars and returns `int32_t` or `void`.
 - **Sanitizers:** Compile and run `tests/test_pal_stress.c` (18 ABI structs, `192 B` frame, `32 B` IO table, 16-thread Dekker `JobPool`, `kgen_rt_shim`) under **Clang ASan+UBSan**, **GCC ASan+UBSan**, and **Clang TSan (`-fsanitize=thread`)** for any `pal/` allocator or concurrency edit. Zero findings permitted.
 

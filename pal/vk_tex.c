@@ -231,6 +231,153 @@ int32_t malphas_vk_tex_load_from_mpak(
     return (int32_t)loaded_cnt;
 }
 
+typedef struct UiBlurPushGPU {
+    uint32_t src_slot;
+    uint32_t dst_slot;
+    uint32_t width;
+    uint32_t height;
+    float    radius_px;
+    uint32_t pad0;
+} UiBlurPushGPU;
+MALPHAS_STATIC_ASSERT(sizeof(UiBlurPushGPU) == 24, "UiBlurPushGPU must be 24 bytes");
+
+void malphas_vk_ui_backdrop_destroy(struct MalphasVkRenderer* r) {
+    if (!r || !r->device) return;
+    if (r->ui_blur_src_slot != MALPHAS_BINDLESS_INVALID_SLOT && r->ui_blur_src_view) {
+        malphas_vk_bindless_free_texture(r, r->ui_blur_src_slot);
+    }
+    if (r->ui_blur_dst_tex_slot != MALPHAS_BINDLESS_INVALID_SLOT && r->ui_blur_dst_view) {
+        malphas_vk_bindless_free_texture(r, r->ui_blur_dst_tex_slot);
+    }
+    if (r->ui_blur_dst_img_slot != MALPHAS_BINDLESS_INVALID_SLOT && r->ui_blur_dst_view) {
+        malphas_vk_bindless_free_storage_image(r, r->ui_blur_dst_img_slot);
+    }
+    r->ui_blur_src_slot     = MALPHAS_BINDLESS_INVALID_SLOT;
+    r->ui_blur_dst_tex_slot = MALPHAS_BINDLESS_INVALID_SLOT;
+    r->ui_blur_dst_img_slot = MALPHAS_BINDLESS_INVALID_SLOT;
+    if (r->ui_blur_src_view) { r->destroy_image_view(r->device, r->ui_blur_src_view, NULL); r->ui_blur_src_view = 0; }
+    if (r->ui_blur_src_img)  { r->destroy_image(r->device, r->ui_blur_src_img, NULL); r->ui_blur_src_img = 0; }
+    malphas_vram_free(&r->vram, &r->ui_blur_src_alloc);
+    if (r->ui_blur_dst_view) { r->destroy_image_view(r->device, r->ui_blur_dst_view, NULL); r->ui_blur_dst_view = 0; }
+    if (r->ui_blur_dst_img)  { r->destroy_image(r->device, r->ui_blur_dst_img, NULL); r->ui_blur_dst_img = 0; }
+    malphas_vram_free(&r->vram, &r->ui_blur_dst_alloc);
+    r->ui_blur_w = 0u;
+    r->ui_blur_h = 0u;
+}
+
+int32_t malphas_vk_ui_backdrop_create(struct MalphasVkRenderer* r, uint32_t fb_w, uint32_t fb_h) {
+    if (!r || fb_w == 0u || fb_h == 0u) return -1;
+    malphas_vk_ui_backdrop_destroy(r);
+    uint32_t bw = fb_w / 4u; if (bw < 64u) bw = 64u;
+    uint32_t bh = fb_h / 4u; if (bh < 64u) bh = 64u;
+    if (malphas_vk_create_image_2d(
+            r, bw, bh, VK_FORMAT_R8G8B8A8_UNORM,
+            VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+            VK_IMAGE_ASPECT_COLOR_BIT,
+            &r->ui_blur_src_img, &r->ui_blur_src_alloc, &r->ui_blur_src_view) != 0) {
+        return -1;
+    }
+    if (malphas_vk_create_image_2d(
+            r, bw, bh, VK_FORMAT_R8G8B8A8_UNORM,
+            VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+            VK_IMAGE_ASPECT_COLOR_BIT,
+            &r->ui_blur_dst_img, &r->ui_blur_dst_alloc, &r->ui_blur_dst_view) != 0) {
+        malphas_vk_ui_backdrop_destroy(r);
+        return -2;
+    }
+    r->ui_blur_src_slot     = malphas_vk_bindless_register_texture(r, r->ui_blur_src_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    r->ui_blur_dst_tex_slot = malphas_vk_bindless_register_texture(r, r->ui_blur_dst_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    r->ui_blur_dst_img_slot = malphas_vk_bindless_register_storage_image(r, r->ui_blur_dst_view);
+    if (r->ui_blur_src_slot == MALPHAS_BINDLESS_INVALID_SLOT ||
+        r->ui_blur_dst_tex_slot == MALPHAS_BINDLESS_INVALID_SLOT ||
+        r->ui_blur_dst_img_slot == MALPHAS_BINDLESS_INVALID_SLOT) {
+        malphas_vk_ui_backdrop_destroy(r);
+        return -3;
+    }
+    r->ui_blur_w = bw;
+    r->ui_blur_h = bh;
+    return 0;
+}
+
+uint32_t malphas_vk_ui_backdrop_record(struct MalphasVkRenderer* r, void* cb_ptr, uint64_t swap_image) {
+    VkCommandBuffer cb = (VkCommandBuffer)cb_ptr;
+    if (!r || !cb || !swap_image || !r->swap_can_transfer_src || !r->cmd_blit_img ||
+        !r->ui_blur_pipe || !r->ui_blur_src_img || !r->ui_blur_dst_img ||
+        r->ui_blur_w == 0u || r->ui_blur_h == 0u) {
+        return UINT32_MAX;
+    }
+
+    VkImageMemoryBarrier2 b0[2];
+    malphas_vk_fill_image_barrier2(
+        &b0[0], (VkImage)swap_image, VK_IMAGE_ASPECT_COLOR_BIT,
+        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+    );
+    malphas_vk_fill_image_barrier2(
+        &b0[1], r->ui_blur_src_img, VK_IMAGE_ASPECT_COLOR_BIT,
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_NONE,
+        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
+    );
+    VkDependencyInfo d0 = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 0u, NULL, 0u, NULL, 2u, b0 };
+    r->cmd_barrier2(cb, &d0);
+
+    VkImageBlit bl;
+    memset(&bl, 0, sizeof(bl));
+    bl.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    bl.srcSubresource.layerCount = 1u;
+    bl.srcOffsets[1].x = (int32_t)r->width;
+    bl.srcOffsets[1].y = (int32_t)r->height;
+    bl.srcOffsets[1].z = 1;
+    bl.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    bl.dstSubresource.layerCount = 1u;
+    bl.dstOffsets[1].x = (int32_t)r->ui_blur_w;
+    bl.dstOffsets[1].y = (int32_t)r->ui_blur_h;
+    bl.dstOffsets[1].z = 1;
+    r->cmd_blit_img(cb, (VkImage)swap_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    r->ui_blur_src_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &bl, VK_FILTER_LINEAR);
+
+    VkImageMemoryBarrier2 b1[3];
+    malphas_vk_fill_image_barrier2(
+        &b1[0], (VkImage)swap_image, VK_IMAGE_ASPECT_COLOR_BIT,
+        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+    );
+    malphas_vk_fill_image_barrier2(
+        &b1[1], r->ui_blur_src_img, VK_IMAGE_ASPECT_COLOR_BIT,
+        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+    );
+    malphas_vk_fill_image_barrier2(
+        &b1[2], r->ui_blur_dst_img, VK_IMAGE_ASPECT_COLOR_BIT,
+        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_NONE,
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL
+    );
+    VkDependencyInfo d1 = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 0u, NULL, 0u, NULL, 3u, b1 };
+    r->cmd_barrier2(cb, &d1);
+
+    UiBlurPushGPU bpc = { r->ui_blur_src_slot, r->ui_blur_dst_img_slot, r->ui_blur_w, r->ui_blur_h, 2.2f, 0u };
+    r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->ui_blur_pipe);
+    r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->ui_blur_layout, 0u, 1u, &r->desc_set, 0u, NULL);
+    r->cmd_push_constants(cb, r->ui_blur_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(bpc), &bpc);
+    r->cmd_dispatch(cb, (r->ui_blur_w + 7u) / 8u, (r->ui_blur_h + 7u) / 8u, 1u);
+
+    VkImageMemoryBarrier2 b2;
+    malphas_vk_fill_image_barrier2(
+        &b2, r->ui_blur_dst_img, VK_IMAGE_ASPECT_COLOR_BIT,
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+        VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+    );
+    VkDependencyInfo d2 = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 0u, NULL, 0u, NULL, 1u, &b2 };
+    r->cmd_barrier2(cb, &d2);
+    return r->ui_blur_dst_tex_slot;
+}
+
 #else
 
 int32_t malphas_vk_tex_load_from_mpak(
@@ -252,5 +399,8 @@ int32_t malphas_vk_tex_load_from_mpak(
 }
 
 void malphas_vk_tex_destroy_all(struct MalphasVkRenderer* r) { (void)r; }
+int32_t  malphas_vk_ui_backdrop_create(struct MalphasVkRenderer* r, uint32_t fb_w, uint32_t fb_h) { (void)r; (void)fb_w; (void)fb_h; return 0; }
+void     malphas_vk_ui_backdrop_destroy(struct MalphasVkRenderer* r) { (void)r; }
+uint32_t malphas_vk_ui_backdrop_record(struct MalphasVkRenderer* r, void* cb_ptr, uint64_t swap_image) { (void)r; (void)cb_ptr; (void)swap_image; return UINT32_MAX; }
 
 #endif /* !_WIN32 && !__APPLE__ && !__ANDROID__ && !MALPHAS_RG_STANDALONE */

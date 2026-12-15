@@ -1,6 +1,10 @@
 // Single-draw instanced AABB SDF + MTSDF UI renderer (64 bytes per UIPrimitive via BDA).
-// Supports rounded rect SDF + border + shadow, MTSDF/SDF atlas glyphs & icons, viewport holes,
-// anti-aliased line segment SDFs (2D/3D gizmo axes/connectors), and tinted atlas textures.
+// Features:
+// - Rounded rect SDF + crisp border + multi-layer soft ambient shadow
+// - Real GPU Kawase frosted-glass backdrop blur behind translucent overlays
+// - Windows 11 Fluent / Linear Hover Proximity Reveal border & surface lighting
+// - High-res 64x64 Euclidean SDF typography & technical icons with optical sharpening
+// - Anti-aliased line segment SDFs (3D gizmos / guides) & rounded atlas images
 
 static const uint UI_KIND_RECT_SDF      = 0u;
 static const uint UI_KIND_GLYPH_MTSDF   = 1u;
@@ -24,10 +28,19 @@ struct UIPrimitiveGPU {
 [[vk::binding(1, 0)]]
 Sampler2D g_ui_atlas;
 
+[[vk::binding(2, 0)]]
+Texture2D<float4> g_bindless_textures[];
+
+[[vk::binding(3, 0)]]
+SamplerState g_bindless_samplers[];
+
 [[vk::push_constant]]
 cbuffer UIPush {
     UIPrimitiveGPU* bda_ui_primitives;
     float2          inv_fb_size;
+    float2          mouse_px;
+    float           dpi_scale;
+    uint            backdrop_tex_slot;
 };
 
 struct UIVSOut {
@@ -90,6 +103,12 @@ float sd_segment(float2 p, float2 a, float2 b) {
     return length(pa - ba * h);
 }
 
+float ui_hash_grain(float2 px) {
+    float3 p3 = frac(float3(px.x, px.y, px.x) * 0.1031f);
+    p3 += dot(p3, p3.yzx + 33.33f);
+    return frac((p3.x + p3.y) * p3.z) - 0.5f;
+}
+
 [shader("vertex")]
 UIVSOut vs_ui(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     UIPrimitiveGPU prim = bda_ui_primitives[iid];
@@ -103,13 +122,12 @@ UIVSOut vs_ui(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         mx = max(prim.rect.xy, prim.rect.zw) + half_w;
     } else {
         float shadow_pad = (kind == UI_KIND_RECT_SDF)
-            ? (float((prim.style_packed >> 8u) & 0xFFu) * 2.0f + 1.0f)
+            ? (float((prim.style_packed >> 8u) & 0xFFu) * 2.2f + 1.0f)
             : 1.0f;
         mn = prim.rect.xy - shadow_pad;
         mx = prim.rect.zw + shadow_pad;
     }
 
-    // Clamp vertex quad directly against clip_rect when UI_FLAG_CLIP_ACTIVE is set
     if ((flags & UI_FLAG_CLIP_ACTIVE) != 0u) {
         mn = max(mn, prim.clip_rect.xy);
         mx = min(mx, prim.clip_rect.zw);
@@ -165,10 +183,11 @@ float4 fs_ui(UIVSOut input) : SV_Target0 {
         }
 
         float4 s = g_ui_atlas.Sample(lerp(uv0, uv1, local_uv));
-        float sd = median3(s.r, s.g, s.b) - 0.5f;
-        float px_dist = sd / max(fwidth(sd), 1e-4f);
-        float cov = saturate(px_dist + 0.5f);
-        if (cov <= 0.001f) discard;
+        // Slight optical weight & edge contrast lift for crisp 11px-18px UI typography
+        float sd = median3(s.r, s.g, s.b) - 0.492f;
+        float aa = max(fwidth(sd) * 0.85f, 1e-4f);
+        float cov = smoothstep(-aa, aa, sd);
+        if (cov <= 0.002f) discard;
 
         float4 fg = unpack_rgba8(prim.fg_rgba8);
         return float4(fg.rgb, fg.a * cov);
@@ -177,8 +196,8 @@ float4 fs_ui(UIVSOut input) : SV_Target0 {
     if (kind == UI_KIND_LINE_SDF) {
         float half_thick = max(float(prim.radii_packed & 0xFFu), 1.0f) * 0.5f;
         float d = sd_segment(input.screen_px, prim.rect.xy, prim.rect.zw) - half_thick;
-        float cov = saturate(0.5f - d);
-        if (cov <= 0.001f) discard;
+        float cov = smoothstep(0.65f, -0.55f, d);
+        if (cov <= 0.002f) discard;
         float4 fg = unpack_rgba8(prim.fg_rgba8);
         return float4(fg.rgb, fg.a * cov);
     }
@@ -230,20 +249,66 @@ float4 fs_ui(UIVSOut input) : SV_Target0 {
     float d = sd_rounded_box(input.screen_px - center, half_ext, radii);
     float outer_cov = saturate(0.5f - d);
     float inner_cov = saturate(0.5f - (d + border_w));
+    float border_ring = saturate(outer_cov - inner_cov);
 
     float4 bg = (kind == UI_KIND_VIEWPORT_HOLE) ? float4(0.0f, 0.0f, 0.0f, 0.0f) : unpack_rgba8(prim.bg_rgba8);
     float4 bd = unpack_rgba8(prim.border_rgba8);
+
+    // Real GPU Kawase Frosted Glass Backdrop Blur behind translucent elevated overlays!
+    if (kind == UI_KIND_RECT_SDF && shadow_blur > 0.0f && bg.a > 0.05f && bg.a < 0.98f && backdrop_tex_slot != 0xFFFFFFFFu) {
+        float2 uv = saturate(input.screen_px * inv_fb_size);
+        SamplerState lin = g_bindless_samplers[0];
+        float2 tap = inv_fb_size * (2.5f * max(dpi_scale, 1.0f));
+        float3 b0 = g_bindless_textures[NonUniformResourceIndex(backdrop_tex_slot)].SampleLevel(lin, uv, 0.0f).rgb;
+        float3 b1 = g_bindless_textures[NonUniformResourceIndex(backdrop_tex_slot)].SampleLevel(lin, uv + float2( tap.x,  tap.y), 0.0f).rgb;
+        float3 b2 = g_bindless_textures[NonUniformResourceIndex(backdrop_tex_slot)].SampleLevel(lin, uv + float2(-tap.x,  tap.y), 0.0f).rgb;
+        float3 b3 = g_bindless_textures[NonUniformResourceIndex(backdrop_tex_slot)].SampleLevel(lin, uv + float2( tap.x, -tap.y), 0.0f).rgb;
+        float3 b4 = g_bindless_textures[NonUniformResourceIndex(backdrop_tex_slot)].SampleLevel(lin, uv + float2(-tap.x, -tap.y), 0.0f).rgb;
+        float3 blurred = (b0 * 2.0f + b1 + b2 + b3 + b4) * (1.0f / 6.0f);
+        // Subtle desaturated obsidian glass composite + micro-grain anti-banding
+        float luma = dot(blurred, float3(0.2126f, 0.7152f, 0.0722f));
+        float3 frosted = lerp(float3(luma, luma, luma), blurred, 0.78f);
+        float grain = ui_hash_grain(input.screen_px) * (1.1f / 255.0f);
+        bg.rgb = saturate(lerp(frosted, bg.rgb, bg.a) + grain);
+        bg.a = 0.99f;
+    }
+
+    // GPU Hover Proximity Reveal Lighting (Fluent / Linear cursor-aware border & subtle surface lift)
+    if (kind == UI_KIND_RECT_SDF && border_w > 0.0f && (prim.border_rgba8 & 0xFFu) > 0u) {
+        float sc = max(dpi_scale, 1.0f);
+        float dist_m = length(input.screen_px - mouse_px);
+        float reveal = saturate(1.0f - dist_m / (96.0f * sc));
+        reveal = reveal * reveal;
+        bool is_dark = dot(bg.rgb, float3(0.299f, 0.587f, 0.114f)) < 0.45f;
+        float3 rev_tint = is_dark ? float3(0.62f, 0.92f, 0.80f) : float3(0.06f, 0.55f, 0.40f);
+        bd.rgb = lerp(bd.rgb, rev_tint, 0.34f * reveal);
+        bd.a = saturate(bd.a + 0.24f * reveal);
+        if (bg.a > 0.25f) {
+            float lift = is_dark ? 0.036f : -0.022f;
+            bg.rgb = saturate(bg.rgb + lift * reveal);
+        }
+    }
+
+    // Subtle 1px top-edge architectural catchlight on bordered dark cards/overlays
+    if (kind == UI_KIND_RECT_SDF && border_w > 0.0f && bg.a > 0.3f) {
+        float top_dist = input.screen_px.y - prim.rect.y - border_w;
+        float top_hl = saturate(1.0f - abs(top_dist - 0.5f)) * inner_cov;
+        float str_hl = (shadow_blur > 0.0f) ? 0.12f : 0.045f;
+        bg.rgb = lerp(bg.rgb, float3(1.0f, 1.0f, 1.0f), str_hl * top_hl);
+    }
+
     float4 col = lerp(bd, bg, inner_cov);
+    // Keep border ring razor-sharp even when bg is near-opaque
+    col.rgb = lerp(col.rgb, bd.rgb, border_ring * bd.a);
     col.a *= outer_cov;
 
-    // Elevated surfaces (tooltips, menus, flyouts): crisp 1px top-edge specular hairline inside the
-    // border plus a soft, slightly downward-offset ambient shadow composited under translucent mica fills.
+    // Multi-layered soft ambient drop shadow under floating glass panels, menus & tooltips
     if (shadow_blur > 0.0f && kind != UI_KIND_VIEWPORT_HOLE) {
-        float top = input.screen_px.y - prim.rect.y - border_w;
-        float hl = saturate(1.0f - abs(top - 0.5f)) * inner_cov;
-        col.rgb = lerp(col.rgb, float3(1.0f, 1.0f, 1.0f), 0.10f * hl);
-        float ds = sd_rounded_box(input.screen_px - center - float2(0.0f, shadow_blur * 0.25f), half_ext, radii);
-        float s = (ds > 0.0f) ? exp(-0.5f * (ds * ds) / max(shadow_blur * shadow_blur * 0.5f, 1.0f)) * 0.22f : 0.22f;
+        float ds = sd_rounded_box(input.screen_px - center - float2(0.0f, shadow_blur * 0.32f), half_ext, radii);
+        float sigma2 = max(shadow_blur * shadow_blur * 0.55f, 1.0f);
+        float s_wide = (ds > 0.0f) ? exp(-0.5f * (ds * ds) / sigma2) * 0.32f : 0.32f;
+        float s_tight = (ds > 0.0f) ? exp(-0.5f * (ds * ds) / max(sigma2 * 0.16f, 0.5f)) * 0.18f : 0.18f;
+        float s = min(s_wide + s_tight, 0.46f);
         float a = col.a + s * (1.0f - col.a);
         col = float4(col.rgb * (col.a / max(a, 1e-4f)), a);
     }

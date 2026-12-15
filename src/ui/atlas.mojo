@@ -59,8 +59,52 @@ comptime ICON_SPHERE: UInt32 = 139
 comptime ICON_CAMERA: UInt32 = 140
 comptime ICON_LIGHT: UInt32 = 141
 comptime ICON_CLOSE: UInt32 = 142
+comptime ICON_MALPHAS: UInt32 = 143
+comptime ICON_TRANSFORM: UInt32 = 144
+comptime ICON_VELOCITY: UInt32 = 145
+comptime ICON_WORLD: UInt32 = 146
+comptime ICON_RENDER: UInt32 = 147
+comptime ICON_MATERIAL: UInt32 = 148
+comptime ICON_PROFILER: UInt32 = 149
+comptime ICON_ASSETS: UInt32 = 150
+comptime ICON_GPU_SLOT: UInt32 = 151
+comptime ICON_YAW: UInt32 = 152
 comptime ICON_OPEN: UInt32 = ICON_LOAD
-comptime ICON_LAST: UInt32 = ICON_CLOSE
+comptime ICON_LAST: UInt32 = ICON_YAW
+comptime UI_BAKED_QUAD_SCALE: Float32 = 1.40
+
+
+struct UiFontMetrics(Copyable, Movable):
+    """Per-glyph normalized advances (ASCII 32..126) for embedded or baked `.mui` SDF fonts."""
+    var advances: StaticTuple[Float32, 96]
+    var quad_scale_w: Float32
+    var quad_scale_h: Float32
+    var centered: Bool
+
+    def __init__(out self):
+        self.advances = StaticTuple[Float32, 96](fill=Float32(0.62))
+        self.quad_scale_w = Float32(0.78)
+        self.quad_scale_h = Float32(1.0)
+        self.centered = False
+
+    def load_baked(mut self, adv_ptr: Pointer[Float32, ImmutAnyOrigin]):
+        var dst = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=self.advances)))
+        for i in range(96):
+            var v = adv_ptr[unsafe_offset=i]
+            dst[unsafe_offset=i] = v if (v > 0.15 and v < 1.5) else Float32(0.54)
+        self.quad_scale_w = UI_BAKED_QUAD_SCALE
+        self.quad_scale_h = UI_BAKED_QUAD_SCALE
+        self.centered = True
+
+    @always_inline
+    def advance_norm(self, ch: Int) -> Float32:
+        if not self.centered:
+            return Float32(0.62)
+        var idx = ch - 32
+        if idx < 0 or idx >= 96:
+            return Float32(0.54)
+        var src = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=self.advances)))
+        return src[unsafe_offset=idx]
 
 
 @fieldwise_init
@@ -423,6 +467,45 @@ def _eval_icon_sdf(icon_id: UInt32, px: Float32, py: Float32) -> Float32:
         return min(bulb, min(_ln(px, py, 6.2, 11.6, 9.8, 11.6), _ln(px, py, 6.8, 13.4, 9.2, 13.4)))
     if icon_id == ICON_CLOSE:
         return min(_ln(px, py, 4.2, 4.2, 11.8, 11.8), _ln(px, py, 11.8, 4.2, 4.2, 11.8))
+    if icon_id == ICON_MALPHAS:
+        var left_col = _sd_box(px, py, 3.4, 9.6, 1.0, 2.6, 0.1)
+        var right_col = _sd_box(px, py, 12.6, 9.6, 1.0, 2.6, 0.1)
+        var spine = _sd_box(px, py, 8.0, 11.6, 1.0, 2.0, 0.1)
+        var brow = min(_ln(px, py, 2.8, 4.8, 8.0, 7.6), _ln(px, py, 13.2, 4.8, 8.0, 7.6))
+        var beak = _ln(px, py, 8.2, 6.6, 11.2, 9.0)
+        return min(min(left_col, right_col), min(spine, min(brow, beak)))
+    if icon_id == ICON_TRANSFORM:
+        var ax = min(_ln(px, py, 5.0, 11.0, 5.0, 3.2), min(_ln(px, py, 5.0, 11.0, 12.8, 11.0), _ln(px, py, 5.0, 11.0, 2.8, 13.2)))
+        return min(ax, min(_ln3(px, py, 3.6, 4.8, 5.0, 3.2, 6.4, 4.8), _ln3(px, py, 11.2, 9.6, 12.8, 11.0, 11.2, 12.4)))
+    if icon_id == ICON_VELOCITY:
+        var arr = min(_ln(px, py, 6.0, 8.0, 13.2, 8.0), _ln3(px, py, 9.8, 4.8, 13.2, 8.0, 9.8, 11.2))
+        return min(arr, min(_ln(px, py, 2.6, 5.2, 6.8, 5.2), min(_ln(px, py, 2.0, 8.0, 4.2, 8.0), _ln(px, py, 2.6, 10.8, 6.8, 10.8))))
+    if icon_id == ICON_WORLD:
+        return min(_ring(_sd_circle(px, py, 8.0, 8.0, 5.2)), min(_ln(px, py, 2.8, 8.0, 13.2, 8.0), _ring(_sd_box(px, py, 8.0, 8.0, 2.2, 5.1, 2.1))))
+    if icon_id == ICON_RENDER:
+        var top = min(_ln3(px, py, 8.0, 2.6, 13.2, 5.8, 8.0, 9.0), _ln3(px, py, 8.0, 9.0, 2.8, 5.8, 8.0, 2.6))
+        return min(top, min(_ln3(px, py, 2.8, 8.8, 8.0, 12.0, 13.2, 8.8), _ln3(px, py, 2.8, 11.4, 8.0, 14.4, 13.2, 11.4)))
+    if icon_id == ICON_MATERIAL:
+        return min(_ring(_sd_circle(px, py, 8.0, 8.0, 5.0)), min(_ln(px, py, 4.6, 11.4, 11.4, 4.6), _sd_circle(px, py, 6.4, 6.2, 1.35)))
+    if icon_id == ICON_PROFILER:
+        var b0 = _sd_box(px, py, 4.6, 10.4, 0.9, 2.2, 0.2)
+        var b1 = _sd_box(px, py, 8.0, 7.6, 0.9, 5.0, 0.2)
+        var b2 = _sd_box(px, py, 11.4, 9.2, 0.9, 3.4, 0.2)
+        return min(_ln(px, py, 2.6, 12.8, 13.4, 12.8), min(b0, min(b1, b2)))
+    if icon_id == ICON_ASSETS:
+        return min(_ring(_sd_box(px, py, 8.0, 8.6, 5.0, 4.2, 0.9)), min(_ln(px, py, 3.0, 6.2, 13.0, 6.2), _ln(px, py, 6.2, 9.2, 9.8, 9.2)))
+    if icon_id == ICON_GPU_SLOT:
+        var core = _ring(_sd_box(px, py, 8.0, 8.0, 3.4, 3.4, 0.6))
+        var p0 = min(_ln(px, py, 6.4, 2.6, 6.4, 4.4), _ln(px, py, 9.6, 2.6, 9.6, 4.4))
+        var p1 = min(_ln(px, py, 6.4, 11.6, 6.4, 13.4), _ln(px, py, 9.6, 11.6, 9.6, 13.4))
+        var p2 = min(_ln(px, py, 2.6, 6.4, 4.4, 6.4), _ln(px, py, 2.6, 9.6, 4.4, 9.6))
+        var p3 = min(_ln(px, py, 11.6, 6.4, 13.4, 6.4), _ln(px, py, 11.6, 9.6, 13.4, 9.6))
+        return min(core, min(min(p0, p1), min(p2, p3)))
+    if icon_id == ICON_YAW:
+        var arc = _ring(_sd_circle(px, py, 3.4, 12.2, 6.4))
+        if px < 3.4 or py > 12.2:
+            arc = Float32(10.0)
+        return min(min(_ln(px, py, 3.4, 12.2, 12.6, 12.2), _ln(px, py, 3.4, 12.2, 11.2, 4.4)), arc)
     return Float32(10.0)
 
 
@@ -465,25 +548,55 @@ def ui_measure_text_px(text: String, font_size_px: Float32) -> Float32:
     return Float32(len(text.as_bytes())) * font_size_px * Float32(0.62)
 
 
-def ui_emit_text_bytes(
+def ui_measure_bytes_px_ex(ptr: Pointer[UInt8, ImmutAnyOrigin], length: Int, font_size_px: Float32, metrics: UiFontMetrics) -> Float32:
+    if length <= 0 or Int(ptr) == 0:
+        return Float32(0.0)
+    if not metrics.centered:
+        return Float32(length) * font_size_px * Float32(0.62)
+    var total: Float32 = 0.0
+    for i in range(length):
+        total += metrics.advance_norm(Int(ptr[unsafe_offset=i]))
+    return total * font_size_px
+
+
+def ui_measure_text_px_ex(text: String, font_size_px: Float32, metrics: UiFontMetrics) -> Float32:
+    var span = text.as_bytes()
+    if len(span) == 0:
+        return Float32(0.0)
+    var w = ui_measure_bytes_px_ex(
+        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(span.unsafe_ptr())),
+        len(span), font_size_px, metrics,
+    )
+    _ = span[0]
+    return w
+
+
+def ui_emit_text_bytes_ex(
     out_prims: Pointer[UIPrimitive, MutUntrackedOrigin], mut prim_count: Int, max_prims: Int,
     x: Float32, y: Float32, bytes_ptr: Pointer[UInt8, ImmutAnyOrigin], length: Int,
     font_size_px: Float32, fg_rgba8: UInt32,
     clip_x0: Float32, clip_y0: Float32, clip_x1: Float32, clip_y1: Float32,
+    metrics: UiFontMetrics,
 ) -> Int:
-    if length <= 0 or Int(bytes_ptr) == 0 or clip_x1 <= clip_x0 or clip_y1 <= clip_y0 or y + font_size_px <= clip_y0 or y >= clip_y1:
+    if length <= 0 or Int(bytes_ptr) == 0 or clip_x1 <= clip_x0 or clip_y1 <= clip_y0:
         return 0
-    var gw = font_size_px * Float32(0.78); var adv = font_size_px * Float32(0.62)
+    var qw = font_size_px * metrics.quad_scale_w
+    var qh = font_size_px * metrics.quad_scale_h
+    var gy0 = y + (font_size_px - qh) * Float32(0.5) if metrics.centered else y
+    if gy0 + qh <= clip_y0 or gy0 >= clip_y1:
+        return 0
     var cur_x = x; var emitted = 0
     for i in range(length):
         if prim_count >= max_prims:
             break
         var ch = Int(bytes_ptr[unsafe_offset=i])
-        if ch > 32 and cur_x + gw > clip_x0 and cur_x < clip_x1:
+        var adv = font_size_px * metrics.advance_norm(ch)
+        var gx0 = cur_x + (adv - qw) * Float32(0.5) if metrics.centered else cur_x
+        if ch > 32 and gx0 + qw > clip_x0 and gx0 < clip_x1:
             var cell = UInt32(ch - 32) if ch <= 126 else UInt32(95)
             var uv = ui_glyph_uv_fp16(cell)
             out_prims[unsafe_offset=prim_count] = UIPrimitive.glyph_uv(
-                cur_x, y, cur_x + gw, y + font_size_px, clip_x0, clip_y0, clip_x1, clip_y1,
+                gx0, gy0, gx0 + qw, gy0 + qh, clip_x0, clip_y0, clip_x1, clip_y1,
                 uv[0], uv[1], uv[2], uv[3], fg_rgba8, cell,
             )
             prim_count += 1; emitted += 1
@@ -491,21 +604,47 @@ def ui_emit_text_bytes(
     return emitted
 
 
+def ui_emit_text_ex(
+    out_prims: Pointer[UIPrimitive, MutUntrackedOrigin], mut prim_count: Int, max_prims: Int,
+    x: Float32, y: Float32, text: String, font_size_px: Float32, fg_rgba8: UInt32,
+    clip_x0: Float32, clip_y0: Float32, clip_x1: Float32, clip_y1: Float32,
+    metrics: UiFontMetrics,
+) -> Int:
+    var span = text.as_bytes()
+    if len(span) == 0:
+        return 0
+    var emitted = ui_emit_text_bytes_ex(
+        out_prims, prim_count, max_prims, x, y,
+        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(span.unsafe_ptr())),
+        len(span), font_size_px, fg_rgba8, clip_x0, clip_y0, clip_x1, clip_y1, metrics,
+    )
+    _ = span[0]
+    return emitted
+
+
+def ui_emit_text_bytes(
+    out_prims: Pointer[UIPrimitive, MutUntrackedOrigin], mut prim_count: Int, max_prims: Int,
+    x: Float32, y: Float32, bytes_ptr: Pointer[UInt8, ImmutAnyOrigin], length: Int,
+    font_size_px: Float32, fg_rgba8: UInt32,
+    clip_x0: Float32, clip_y0: Float32, clip_x1: Float32, clip_y1: Float32,
+) -> Int:
+    var m = UiFontMetrics()
+    return ui_emit_text_bytes_ex(
+        out_prims, prim_count, max_prims, x, y, bytes_ptr, length,
+        font_size_px, fg_rgba8, clip_x0, clip_y0, clip_x1, clip_y1, m,
+    )
+
+
 def ui_emit_text(
     out_prims: Pointer[UIPrimitive, MutUntrackedOrigin], mut prim_count: Int, max_prims: Int,
     x: Float32, y: Float32, text: String, font_size_px: Float32, fg_rgba8: UInt32,
     clip_x0: Float32, clip_y0: Float32, clip_x1: Float32, clip_y1: Float32,
 ) -> Int:
-    var span = text.as_bytes()
-    if len(span) == 0:
-        return 0
-    var emitted = ui_emit_text_bytes(
-        out_prims, prim_count, max_prims, x, y,
-        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(span.unsafe_ptr())),
-        len(span), font_size_px, fg_rgba8, clip_x0, clip_y0, clip_x1, clip_y1,
+    var m = UiFontMetrics()
+    return ui_emit_text_ex(
+        out_prims, prim_count, max_prims, x, y, text, font_size_px,
+        fg_rgba8, clip_x0, clip_y0, clip_x1, clip_y1, m,
     )
-    _ = span[0]
-    return emitted
 
 
 def ui_emit_icon(

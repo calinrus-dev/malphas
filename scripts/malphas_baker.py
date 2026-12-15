@@ -441,69 +441,97 @@ def synthesize_pbr_mtex_pair(mat_idx: int, mat: BakedMaterial, size: int = 128) 
             rg = base_rough
             mt = base_metal
 
-            if mat_idx in (0, 8, 9):
-                # Ultra-fine anisotropic brushed titanium / gold / chrome metal
-                streak = _sample_tile_noise(g32, 32, u * 0.25, v * 2.0) * 0.70 + n3 * 0.30
-                fine = 0.5 + 0.5 * math.sin(tau * (v * 32.0 + n1 * 0.25))
-                mval = 0.94 + 0.09 * streak + 0.03 * fine
+            if mat_idx == 0:
+                # Anodized brushed gunmetal titanium (fine horizontal machining grain + subtle metallic sheen)
+                streak = _sample_tile_noise(g32, 32, u * 0.25, v * 2.8) * 0.72 + n3 * 0.28
+                fine = 0.5 + 0.5 * math.sin(tau * (v * 42.0 + n1 * 0.20))
+                mval = 0.91 + 0.14 * streak + 0.04 * fine
                 r, g, b = br * mval, bg * mval, bb * mval
                 h = 0.65 * streak + 0.35 * fine
-                rg = base_rough + (0.04 - 0.07 * streak)
+                rg = base_rough + (0.045 - 0.065 * streak)
+            elif mat_idx == 9:
+                # Ultra-smooth liquid-black polished obsidian mirror glass (zero tiles, zero brush streaks!)
+                ripple = 0.5 + 0.5 * (fbm - 0.5) * 0.12
+                mval = 0.98 + 0.04 * fbm
+                r, g, b = br * mval, bg * mval, bb * mval
+                h = ripple
+                rg = 0.035
             elif mat_idx == 1:
-                # Satin spun copper with delicate warm patina
-                grain = _sample_tile_noise(g16, 16, u * 0.5, v * 2.0)
-                patina = 0.94 + 0.10 * (0.6 * grain + 0.4 * fbm)
+                # Machined satin amber brass with micro-lathe turning marks
+                grain = _sample_tile_noise(g32, 32, u * 0.35, v * 3.0)
+                turn = 0.5 + 0.5 * math.sin(tau * (v * 28.0 + n2 * 0.18))
+                patina = 0.93 + 0.11 * (0.65 * grain + 0.35 * turn)
                 r = br * patina
-                g = bg * (patina * (0.97 + 0.05 * n1))
+                g = bg * (patina * (0.98 + 0.04 * n1))
                 b = bb * (patina * (0.95 + 0.06 * n2))
-                h = 0.55 * grain + 0.45 * n3
+                h = 0.60 * grain + 0.40 * turn
                 rg = base_rough + (0.04 - 0.07 * grain)
             elif mat_idx == 2:
-                # Polished veined emerald jade ceramic
+                # Deep polished veined Imperial Emerald Jade stone
                 vein = abs(math.sin(tau * (u * 2.0 + v * 1.0 + 0.42 * fbm)))
-                vein_mask = vein ** 0.32
-                r = br * (0.68 + 0.38 * vein_mask)
-                g = bg * (0.74 + 0.32 * vein_mask)
-                b = bb * (0.70 + 0.36 * vein_mask)
-                h = 0.60 * vein_mask + 0.40 * n2
-                rg = base_rough + 0.08 * (1.0 - vein_mask)
+                vein_mask = vein ** 0.36
+                r = br * (0.62 + 0.42 * vein_mask)
+                g = bg * (0.68 + 0.36 * vein_mask)
+                b = bb * (0.66 + 0.38 * vein_mask)
+                h = 0.55 * vein_mask + 0.45 * n2
+                rg = base_rough + 0.06 * (1.0 - vein_mask)
             elif mat_idx == 3:
-                # Honed architectural travertine limestone ashlar floor/plinth tiles (4x4)
-                tx = (u * 4.0) % 1.0
-                ty = (v * 4.0) % 1.0
-                tile_id = int(u * 4.0) * 5 + int(v * 4.0) * 11
-                tile_tint = 0.95 + 0.08 * (((tile_id * 37) & 15) / 15.0)
+                # Monolithic dark honed architectural black basalt slabs (wide 2x2 subtle joints, zero busy grid!)
+                tx = (u * 2.0) % 1.0
+                ty = (v * 2.0) % 1.0
+                tile_id = int(u * 2.0) * 5 + int(v * 2.0) * 11
+                tile_tint = 0.96 + 0.06 * (((tile_id * 37) & 15) / 15.0)
                 grout_d = min(min(tx, 1.0 - tx), min(ty, 1.0 - ty))
-                grout = 1.0 if grout_d > 0.022 else (grout_d / 0.022)
-                strata = 0.5 + 0.5 * math.sin(tau * (v * 6.0 + 0.25 * fbm))
-                stone = tile_tint * (0.93 + 0.07 * fbm + 0.04 * strata)
-                mix_g = 0.68 + 0.32 * grout
+                grout = 1.0 if grout_d > 0.010 else (grout_d / 0.010)
+                strata = 0.5 + 0.5 * math.sin(tau * (v * 3.0 + 0.25 * fbm))
+                stone = tile_tint * (0.92 + 0.10 * fbm + 0.04 * strata)
+                mix_g = 0.84 + 0.16 * grout
                 r = br * stone * mix_g
                 g = bg * stone * mix_g
-                b = bb * stone * mix_g * 0.99
-                h = grout * (0.78 + 0.14 * fbm + 0.08 * strata)
-                rg = base_rough + 0.14 * (1.0 - grout) + 0.04 * (0.5 - strata)
-            elif mat_idx in (4, 5, 6):
-                # Silky Venetian architectural lime-plaster (crimson / teal / ivory gallery walls)
-                trowel = _sample_tile_noise(g8, 8, u + 0.12 * n1, v + 0.12 * n2)
-                mottle = 0.94 + 0.10 * (0.60 * trowel + 0.40 * fbm)
-                seam = 1.0
-                if mat_idx == 6:
-                    sy = (v * 2.0) % 1.0
-                    sd = min(sy, 1.0 - sy)
-                    if sd < 0.012:
-                        seam = 0.91 + 0.09 * (sd / 0.012)
-                r = br * mottle * seam
-                g = bg * mottle * seam
-                b = bb * mottle * seam
-                h = (0.60 * trowel + 0.40 * n2) * seam
-                rg = base_rough + 0.05 * (0.5 - trowel)
+                b = bb * stone * mix_g * 1.02
+                h = grout * (0.84 + 0.10 * fbm + 0.06 * strata)
+                rg = base_rough + 0.10 * (1.0 - grout) + 0.04 * (0.5 - strata)
+            elif mat_idx in (4, 5):
+                # Board-formed architectural dark basalt concrete (columns & brise-soleil louvers)
+                plank = (u * 6.0) % 1.0
+                seam_d = min(plank, 1.0 - plank)
+                seam = 1.0 if seam_d > 0.032 else (0.76 + 0.24 * (seam_d / 0.032))
+                grain = _sample_tile_noise(g32, 32, u * 2.0, v * 0.5)
+                cast = 0.90 + 0.14 * (0.55 * grain + 0.45 * fbm)
+                r = br * cast * seam
+                g = bg * cast * seam
+                b = bb * cast * seam
+                h = seam * (0.55 * grain + 0.45 * fbm)
+                rg = base_rough + 0.08 * (1.0 - seam) + 0.06 * (0.5 - grain)
+            elif mat_idx == 6:
+                # Warm fluted ochre Mediterranean travertine stone (organic strata + warm Sirius GI reflector)
+                trowel = _sample_tile_noise(g8, 8, u + 0.14 * n1, v + 0.10 * n2)
+                strata = 0.5 + 0.5 * math.sin(tau * (v * 9.0 + 0.30 * fbm))
+                ashlar_y = (v * 3.0) % 1.0
+                sd = min(ashlar_y, 1.0 - ashlar_y)
+                seam = 1.0 if sd > 0.015 else (0.86 + 0.14 * (sd / 0.015))
+                mottle = (0.91 + 0.12 * trowel + 0.06 * strata) * seam
+                r = br * mottle
+                g = bg * mottle * (0.98 + 0.03 * strata)
+                b = bb * mottle * 0.96
+                h = (0.55 * strata + 0.45 * trowel) * seam
+                rg = base_rough + 0.08 * (0.5 - strata)
             elif mat_idx == 7:
-                # Warm alabaster / architectural skylight diffuser ribs
+                # Warm 3000K alabaster skylight diffuser ribs
                 rib = 0.5 + 0.5 * math.sin(tau * u * 8.0)
                 m = 0.95 + 0.07 * rib
                 r, g, b = br * m, bg * m, bb * m
                 h = 0.8 * rib + 0.2 * n2
+            elif mat_idx == 8:
+                # Patinated dark emerald architectural bronze (brushed metal + subtle verdigris veins)
+                brush = _sample_tile_noise(g32, 32, u * 0.4, v * 2.2)
+                patina_m = max(0.0, (fbm - 0.45) * 1.8)
+                r = br * (0.88 + 0.18 * brush) * (1.0 - 0.18 * patina_m)
+                g = bg * (0.92 + 0.16 * brush + 0.22 * patina_m)
+                b = bb * (0.90 + 0.16 * brush + 0.18 * patina_m)
+                h = 0.65 * brush + 0.35 * fbm
+                rg = base_rough + 0.22 * patina_m - 0.06 * brush
+                mt = max(0.0, base_metal - 0.28 * patina_m)
             else:
                 m = 0.90 + 0.18 * fbm
                 r, g, b = br * m, bg * m, bb * m
@@ -523,9 +551,9 @@ def synthesize_pbr_mtex_pair(mat_idx: int, mat: BakedMaterial, size: int = 128) 
     # Normalized by Sobel weight sum (4.0) for crisp, physically-plausible architectural micro-relief
     nrm_px = bytearray(size * size * 4)
     strength = (
-        0.28 if mat_idx == 3 else (
-        0.13 if mat_idx in (4, 5, 6) else (
-        0.12 if mat_idx == 2 else 0.07))
+        0.34 if mat_idx == 3 else (
+        0.26 if mat_idx in (4, 5, 6) else (
+        0.16 if mat_idx in (2, 8) else 0.09))
     ) * 0.25
     mask = size - 1
     for y in range(size):
@@ -1457,7 +1485,7 @@ def bake_gltf_to_mpak(
             alb_mtex, nrm_mtex = mat.albedo_mtex, mat.nrm_arm_mtex
             embedded_tex += 2
         else:
-            synth_alb, synth_nrm = synthesize_pbr_mtex_pair(midx, mat, size=128)
+            synth_alb, synth_nrm = synthesize_pbr_mtex_pair(midx, mat, size=256)
             alb_mtex = mat.albedo_mtex if mat.albedo_mtex is not None else synth_alb
             nrm_mtex = mat.nrm_arm_mtex if mat.nrm_arm_mtex is not None else synth_nrm
             embedded_tex += int(mat.albedo_mtex is not None) + int(mat.nrm_arm_mtex is not None)
@@ -1623,10 +1651,15 @@ def main() -> int:
 
     if args.generate_showcase:
         out_mpak = args.out_path or Path("build/assets/showcase.mpak")
-        write_showcase_glb(args.emit_glb)
-        stats = bake_gltf_to_mpak(args.emit_glb, out_mpak, normalize_unit=False, max_tex_size=args.max_tex_size)
+        sanctum_glb = Path(__file__).resolve().parent.parent / "assets" / "malphas_sanctum.glb"
+        if sanctum_glb.is_file():
+            src_glb = sanctum_glb
+        else:
+            write_showcase_glb(args.emit_glb)
+            src_glb = args.emit_glb
+        stats = bake_gltf_to_mpak(src_glb, out_mpak, normalize_unit=False, max_tex_size=args.max_tex_size)
         print(
-            f"PASS BAKER | glb={args.emit_glb} -> mpak={out_mpak} "
+            f"PASS BAKER | glb={src_glb} -> mpak={out_mpak} "
             f"meshes={stats['meshes']} mats={stats['materials']} tex={stats['textures']} "
             f"verts={stats['vertices']} tris={stats['triangles']} size={stats['bytes']}B"
         )

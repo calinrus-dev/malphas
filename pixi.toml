@@ -15,6 +15,8 @@ build-win64-player = "python3 scripts/build_core.py --target win64 --entry playe
 build-android = "python3 scripts/build_core.py --target android-arm64 --entry player"
 build-pal = "python3 scripts/verify_abi.py --compile-pal"
 bake-showcase = "python3 scripts/malphas_baker.py --generate-showcase"
+bake-ui-atlas = "python3 scripts/bake_ui_atlas.py --out assets/ui_atlas.mui"
+build-sanctum = "env -i HOME=\"$HOME\" PATH=\"/usr/bin:/bin\" /usr/bin/blender --background --python scripts/build_sanctum_scene.py && python3 scripts/malphas_baker.py --generate-showcase"
 build-packages = { cmd = "python3 scripts/package_dist.py --packages", depends-on = ["bake-showcase"] }
 dist = { cmd = "python3 scripts/package_dist.py", depends-on = ["build-shaders", "build-editor", "build-player", "build-pal", "bake-showcase", "build-win64", "build-win64-player", "build-android"] }
 

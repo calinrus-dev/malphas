@@ -417,7 +417,8 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
     VkPushConstantRange pcr64c  = { VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(ScatterPushConstantsGPU) };
     VkPushConstantRange pcr_hiz = { VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(HizBuildPushGPU) };
     VkPushConstantRange pcr_cul = { VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(CullHizPushGPU) };
-    VkPushConstantRange pcr16   = { VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0u, 16u };
+    VkPushConstantRange pcr32   = { VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0u, 32u };
+    VkPushConstantRange pcr24c  = { VK_SHADER_STAGE_COMPUTE_BIT, 0u, 24u };
 
     VkPipelineLayoutCreateInfo pl_vis;
     memset(&pl_vis, 0, sizeof(pl_vis));
@@ -435,7 +436,7 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
     pl_ui.setLayoutCount         = 1u;
     pl_ui.pSetLayouts            = &r->desc_layout;
     pl_ui.pushConstantRangeCount = 1u;
-    pl_ui.pPushConstantRanges    = &pcr16;
+    pl_ui.pPushConstantRanges    = &pcr32;
 
     VkPipelineLayoutCreateInfo pl_sir;
     memset(&pl_sir, 0, sizeof(pl_sir));
@@ -457,6 +458,8 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
 
     VkPipelineLayoutCreateInfo pl_cull = pl_hiz;
     pl_cull.pPushConstantRanges = &pcr_cul;
+    VkPipelineLayoutCreateInfo pl_ublur = pl_hiz;
+    pl_ublur.pPushConstantRanges = &pcr24c;
 
     if (r->create_pipe_layout(r->device, &pl_vis,  NULL, &r->vis_layout)       != VK_SUCCESS ||
         r->create_pipe_layout(r->device, &pl_res,  NULL, &r->resolve_layout)   != VK_SUCCESS ||
@@ -464,7 +467,8 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
         r->create_pipe_layout(r->device, &pl_sir,  NULL, &r->sirius_layout)    != VK_SUCCESS ||
         r->create_pipe_layout(r->device, &pl_scat, NULL, &r->scatter_layout)   != VK_SUCCESS ||
         r->create_pipe_layout(r->device, &pl_hiz,  NULL, &r->hiz_build_layout) != VK_SUCCESS ||
-        r->create_pipe_layout(r->device, &pl_cull, NULL, &r->cull_hiz_layout)  != VK_SUCCESS) {
+        r->create_pipe_layout(r->device, &pl_cull, NULL, &r->cull_hiz_layout)  != VK_SUCCESS ||
+        r->create_pipe_layout(r->device, &pl_ublur,NULL, &r->ui_blur_layout)   != VK_SUCCESS) {
         return -17;
     }
 
@@ -487,6 +491,7 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
     VkShaderModule hiz_cs   = malphas_vk_load_spv_module(r, shader_dir, "hiz_build.comp.spv");
     VkShaderModule cull1_cs = malphas_vk_load_spv_module(r, shader_dir, "cull_hiz_p1.comp.spv");
     VkShaderModule cull2_cs = malphas_vk_load_spv_module(r, shader_dir, "cull_hiz_p2.comp.spv");
+    VkShaderModule ublur_cs = malphas_vk_load_spv_module(r, shader_dir, "ui_blur.comp.spv");
     int32_t pipe_ok = 0;
 
     if (!vis_vs || !vis_fs || !res_vs || !res_fs || !ui_vs || !ui_fs ||
@@ -540,6 +545,10 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
 
             cpci.stage.module = cull2_cs;
             if (pipe_ok == 0 && r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &r->cull_hiz_p2_pipe) != VK_SUCCESS) pipe_ok = -28;
+            if (pipe_ok == 0 && ublur_cs) {
+                cpci.stage.module = ublur_cs; cpci.layout = r->ui_blur_layout;
+                (void)r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &r->ui_blur_pipe);
+            }
             if (pipe_ok == 0 && malphas_vk_swarm_create_pipelines(r, shader_dir) != 0) pipe_ok = -29;
             if (pipe_ok == 0 && malphas_vk_rt_create_pipeline(r, shader_dir) != 0) pipe_ok = -30;
         }
@@ -557,6 +566,7 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
     if (hiz_cs)   r->destroy_shader_module(r->device, hiz_cs,   NULL);
     if (cull1_cs) r->destroy_shader_module(r->device, cull1_cs, NULL);
     if (cull2_cs) r->destroy_shader_module(r->device, cull2_cs, NULL);
+    if (ublur_cs) r->destroy_shader_module(r->device, ublur_cs, NULL);
     return pipe_ok;
 }
 
@@ -567,6 +577,7 @@ void malphas_vk_destroy_pipelines(MalphasVkRenderer* r) {
     if (r->vis_pipe)               r->destroy_pipe(r->device, r->vis_pipe, NULL);
     if (r->resolve_pipe)           r->destroy_pipe(r->device, r->resolve_pipe, NULL);
     if (r->ui_pipe)                r->destroy_pipe(r->device, r->ui_pipe, NULL);
+    if (r->ui_blur_pipe)           r->destroy_pipe(r->device, r->ui_blur_pipe, NULL);
     if (r->sirius_pipe_on)         r->destroy_pipe(r->device, r->sirius_pipe_on, NULL);
     if (r->sirius_pipe_off)        r->destroy_pipe(r->device, r->sirius_pipe_off, NULL);
     if (r->sirius_invalidate_pipe) r->destroy_pipe(r->device, r->sirius_invalidate_pipe, NULL);
@@ -581,6 +592,7 @@ void malphas_vk_destroy_pipelines(MalphasVkRenderer* r) {
     if (r->scatter_layout)         r->destroy_pipe_layout(r->device, r->scatter_layout, NULL);
     if (r->hiz_build_layout)       r->destroy_pipe_layout(r->device, r->hiz_build_layout, NULL);
     if (r->cull_hiz_layout)        r->destroy_pipe_layout(r->device, r->cull_hiz_layout, NULL);
+    if (r->ui_blur_layout)         r->destroy_pipe_layout(r->device, r->ui_blur_layout, NULL);
 }
 
 #else

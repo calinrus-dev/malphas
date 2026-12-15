@@ -19,12 +19,15 @@ from ui.atlas import (
     ICON_MAXIMIZE, ICON_RESTORE, ICON_PANEL_LEFT, ICON_PANEL_RIGHT,
     ICON_VIEW_3D, ICON_VIEW_2D, ICON_COLOR_PICK, ICON_KEYS, ICON_CODE,
     ICON_SPHERE, ICON_CAMERA, ICON_LIGHT, ICON_CLOSE,
+    ICON_MALPHAS, ICON_TRANSFORM, ICON_VELOCITY, ICON_WORLD, ICON_RENDER,
+    ICON_MATERIAL, ICON_PROFILER, ICON_ASSETS, ICON_GPU_SLOT, ICON_YAW,
     ICON_OPEN, ICON_LAST,
-    GlyphMetric, ui_build_embedded_sdf_atlas, ui_glyph_metric, ui_glyph_uv_fp16,
-    ui_measure_bytes_px, ui_measure_text_px, ui_emit_text, ui_emit_text_bytes, ui_emit_icon,
+    GlyphMetric, UiFontMetrics, ui_build_embedded_sdf_atlas, ui_glyph_metric, ui_glyph_uv_fp16,
+    ui_measure_bytes_px, ui_measure_text_px, ui_measure_bytes_px_ex, ui_measure_text_px_ex,
+    ui_emit_text, ui_emit_text_bytes, ui_emit_text_ex, ui_emit_text_bytes_ex, ui_emit_icon,
 )
 from ui.theme import (
-    ACCENT_COBALT, ACCENT_STEEL, ACCENT_AMBER, ACCENT_SAGE, ACCENT_CRIMSON, ACCENT_COUNT,
+    ACCENT_EMERALD, ACCENT_COBALT, ACCENT_STEEL, ACCENT_AMBER, ACCENT_SAGE, ACCENT_CRIMSON, ACCENT_COUNT,
     UiTheme, ui_accent_rgba8, ui_mix_rgba8,
     ui_parse_hex_color, ui_format_hex_color, ui_hsv_to_rgba8, ui_rgba8_to_hsv,
 )
@@ -48,6 +51,7 @@ from ui.layout import (
     ui_split_h, ui_split_v, ui_ctx_init, ui_ctx_destroy,
     ui_begin_frame, ui_end_frame, ui_push_prim, ui_set_theme,
     ui_emit_text_ctx, ui_emit_bytes_ctx, ui_emit_icon_ctx,
+    ui_measure_text_ctx, ui_measure_bytes_ctx,
     ui_hit_test, ui_overlay_begin, ui_overlay_end,
     ui_begin_col, ui_begin_row, ui_end_container, ui_next_rect,
     ui_scroll_begin, ui_scroll_end,

@@ -4,8 +4,6 @@ from ui.atlas import (
     ICON_CARET_DOWN,
     ICON_CARET_RIGHT,
     ICON_CHECK,
-    ui_measure_bytes_px,
-    ui_measure_text_px,
 )
 from ui.input import (
     UI_BTN_LEFT,
@@ -26,6 +24,8 @@ from ui.layout import (
     ui_emit_icon_ctx,
     ui_emit_text_ctx,
     ui_hit_test,
+    ui_measure_bytes_ctx,
+    ui_measure_text_ctx,
     ui_overlay_begin,
     ui_overlay_end,
     ui_push_prim,
@@ -91,7 +91,7 @@ def ui_label(
         return
     var fs = ctx.theme.font_md if font_size <= 0.0 else font_size
     var col = ctx.theme.text_primary if color_rgba8 == 0 else color_rgba8
-    var tw = ui_measure_text_px(text, fs)
+    var tw = ui_measure_text_ctx(ctx, text, fs)
     var tx = rect.x
     if align_center:
         tx = rect.x + max((rect.w - tw) * 0.5, Float32(0.0))
@@ -144,7 +144,7 @@ def ui_tooltip(mut ctx: UiContext, anchor: UiRect, text: String):
     if vis.is_empty() or not vis.contains(ctx.input.mouse_x, ctx.input.mouse_y):
         return
     var fs = ctx.theme.font_sm
-    var w = ui_measure_text_px(text, fs) + ctx.theme.pad_sm * 2.0
+    var w = ui_measure_text_ctx(ctx, text, fs) + ctx.theme.pad_sm * 2.0
     var h = fs + ctx.theme.pad_xs * 2.0 + ctx.theme.scaled(4.0)
     var x = min(max(anchor.x + (anchor.w - w) * 0.5, Float32(2.0)), max(ctx.fb_width - w - 2.0, Float32(2.0)))
     var y = anchor.y1() + ctx.theme.scaled(6.0)
@@ -359,31 +359,32 @@ def ui_float_scrubber(
 
     var text_x = rect.x + ctx.theme.pad_xs
     if accent_rgba != 0:
-        var bar_w = ctx.theme.scaled(3.5)
+        var bar_w = ctx.theme.scaled(3.0)
+        var bar_pad = ctx.theme.scaled(3.0)
         ui_push_prim(ctx, UIPrimitive.panel_clipped(
-            rect.x + 1.0, rect.y + 2.0, rect.x + 1.0 + bar_w, rect.y1() - 2.0,
-            cl.x, cl.y, cl.x1(), cl.y1(), accent_rgba, 0, 2, 0,
+            rect.x + ctx.theme.scaled(2.0), rect.y + bar_pad, rect.x + ctx.theme.scaled(2.0) + bar_w, rect.y1() - bar_pad,
+            cl.x, cl.y, cl.x1(), cl.y1(), accent_rgba, 0, UInt8(2), 0,
         ))
-        text_x += bar_w + ctx.theme.pad_xs
+        text_x += bar_w + ctx.theme.pad_xs + ctx.theme.scaled(1.0)
 
     var fs = ctx.theme.font_sm
     var ty = rect.y + (rect.h - fs) * 0.5
     if len(label.as_bytes()) > 0 and not is_editing:
-        var lw = ui_measure_text_px(label, fs)
+        var lw = ui_measure_text_ctx(ctx, label, fs)
         _ = ui_emit_text_ctx(ctx, text_x, ty, label, fs, ctx.theme.text_muted, cl)
         text_x += lw + ctx.theme.pad_xs
 
     if is_editing:
         var bp = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=ctx.input.text_edit.buf)))
         _ = ui_emit_bytes_ctx(ctx, text_x, ty, bp, Int(ctx.input.text_edit.length), fs, ctx.theme.text_primary, cl)
-        var caret_x = text_x + ui_measure_bytes_px(bp, Int(ctx.input.text_edit.cursor), fs)
+        var caret_x = text_x + ui_measure_bytes_ctx(ctx, bp, Int(ctx.input.text_edit.cursor), fs)
         ui_push_prim(ctx, UIPrimitive.panel_clipped(caret_x, ty, caret_x + 1.5, ty + fs, cl.x, cl.y, cl.x1(), cl.y1(), ctx.theme.border_focus, 0, 0, 0))
     else:
         var num_buf = StaticTuple[UInt8, 32](fill=0)
         var np = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=num_buf)))
         var n_len = ui_format_f32_into(value, decimals, np, 31)
         var im_np = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=num_buf)))
-        var nw = ui_measure_bytes_px(im_np, n_len, fs)
+        var nw = ui_measure_bytes_ctx(ctx, im_np, n_len, fs)
         var nx = max(text_x, rect.x1() - ctx.theme.pad_xs - nw)
         _ = ui_emit_bytes_ctx(ctx, nx, ty, im_np, n_len, fs, ctx.theme.text_primary, cl)
         _ = num_buf[0]
@@ -495,7 +496,7 @@ def ui_text_input(
     if is_focused:
         var bp = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=ctx.input.text_edit.buf)))
         _ = ui_emit_bytes_ctx(ctx, tx, ty, bp, Int(ctx.input.text_edit.length), fs, ctx.theme.text_primary, cl)
-        var cx = tx + ui_measure_bytes_px(bp, Int(ctx.input.text_edit.cursor), fs)
+        var cx = tx + ui_measure_bytes_ctx(ctx, bp, Int(ctx.input.text_edit.cursor), fs)
         ui_push_prim(ctx, UIPrimitive.panel_clipped(cx, ty, cx + 1.5, ty + fs, cl.x, cl.y, cl.x1(), cl.y1(), ctx.theme.border_focus, 0, 0, 0))
     elif buf_len > 0:
         var im_p = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(buf_ptr))
@@ -508,7 +509,7 @@ def ui_text_input(
 def ui_tree_row(
     mut ctx: UiContext, id: UInt64, rect: UiRect, depth: Int,
     has_children: Bool, expanded: Bool, selected: Bool,
-    icon_id: UInt32, label: String, badge: String = String(""),
+    icon_id: UInt32, label: StringSlice, badge: StringSlice = "",
     trailing_icon: UInt32 = 0, dimmed: Bool = False,
 ) -> UiTreeRowResult:
     """Hierarchy row: neutral hover, accent-tinted selection with leading indicator, optional trailing toggle icon."""
@@ -572,13 +573,25 @@ def ui_tree_row(
         right_x = trail_r.x - ctx.theme.pad_xs
 
     var badge_w: Float32 = 0.0
-    if len(badge.as_bytes()) > 0:
-        badge_w = ui_measure_text_px(badge, ctx.theme.font_sm) + ctx.theme.pad_sm * 2.0
+    var bb = badge.as_bytes()
+    if len(bb) > 0:
+        var bp = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(bb.unsafe_ptr()))
+        var bw_t = ui_measure_bytes_ctx(ctx, bp, len(bb), ctx.theme.font_sm)
+        badge_w = bw_t + ctx.theme.pad_sm * 2.0
         var br = UiRect(right_x - badge_w - ctx.theme.pad_xs, rect.y + 3.0, badge_w, max(rect.h - 6.0, Float32(10.0)))
-        ui_label(ctx, br, badge, ctx.theme.text_muted, ctx.theme.font_sm, False, True)
+        var bcl = ctx.clip.current().intersect(br)
+        var bx = br.x + max((br.w - bw_t) * 0.5, Float32(0.0))
+        var by = br.y + (br.h - ctx.theme.font_sm) * 0.5
+        _ = ui_emit_bytes_ctx(ctx, bx, by, bp, len(bb), ctx.theme.font_sm, ctx.theme.text_muted, bcl)
 
     var lbl_w = max(right_x - cx - badge_w - ctx.theme.pad_sm, Float32(0.0))
-    ui_label(ctx, UiRect(cx, rect.y, lbl_w, rect.h), label, fg, ctx.theme.font_sm)
+    var lb = label.as_bytes()
+    if len(lb) > 0:
+        var lr = UiRect(cx, rect.y, lbl_w, rect.h)
+        var ty = lr.y + (lr.h - ctx.theme.font_sm) * 0.5
+        var lcl = ctx.clip.current().intersect(lr)
+        var lp = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(lb.unsafe_ptr()))
+        _ = ui_emit_bytes_ctx(ctx, lr.x, ty, lp, len(lb), ctx.theme.font_sm, fg, lcl)
     return res
 
 
@@ -648,7 +661,7 @@ def ui_context_menu_item(
         cx += isz + ctx.theme.pad_sm
     var right_w: Float32 = 0.0
     if len(shortcut.as_bytes()) > 0:
-        right_w = ui_measure_text_px(shortcut, ctx.theme.font_sm) + ctx.theme.pad_sm
+        right_w = ui_measure_text_ctx(ctx, shortcut, ctx.theme.font_sm) + ctx.theme.pad_sm
         ui_label(ctx, UiRect(rect.x1() - right_w - ctx.theme.pad_xs, rect.y, right_w, rect.h), shortcut, ctx.theme.text_muted, ctx.theme.font_sm, True, False)
     ui_label(ctx, UiRect(cx, rect.y, max(rect.x1() - cx - right_w - ctx.theme.pad_xs, Float32(0.0)), rect.h), label, fg, ctx.theme.font_sm)
     return clicked

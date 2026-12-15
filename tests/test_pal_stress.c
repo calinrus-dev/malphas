@@ -198,7 +198,7 @@ static int test_abi_layouts(void) {
         { "ScatterPushConstantsGPU", sizeof(ScatterPushConstantsGPU), 64u,  alignof(ScatterPushConstantsGPU), 8u  },
         { "SiriusGlobalsGPU",        sizeof(SiriusGlobalsGPU),        128u, alignof(SiriusGlobalsGPU),        8u  },
         { "FramePushConstants128GPU",sizeof(FramePushConstants128GPU),128u, alignof(FramePushConstants128GPU),8u  },
-        { "UIPushGPU",               sizeof(UIPushGPU),               16u,  alignof(UIPushGPU),               8u  },
+        { "UIPushGPU",               sizeof(UIPushGPU),               32u,  alignof(UIPushGPU),               8u  },
     };
     const size_t n = sizeof(table) / sizeof(table[0]);
     for (size_t i = 0; i < n; ++i) {

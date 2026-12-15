@@ -498,28 +498,28 @@ def ecs_populate_default_scene(
     free_fn: FreePagesFn,
     extra_ring_count: Int = 0,
 ) -> UInt64:
-    var root = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_PEDESTAL, INVALID_ENTITY, 0.0, -0.18, 0.0)
+    var root = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_PEDESTAL, INVALID_ENTITY, 0.0, -0.05, 0.25)
     world.root_entity_id = root
-    var e1 = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_MONOLITH, root, 0.0, 0.92, -0.35)
-    _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_AMBER, root, -1.45, 0.74, 0.35)
-    _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_EMERALD, root, 1.48, 0.78, 0.22)
+    var e1 = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_MONOLITH, root, 0.0, 1.44, -0.42)
+    _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_AMBER, root, -2.26, 0.74, 0.20)
+    _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_EMERALD, root, 2.22, 0.855, 0.0)
 
     if extra_ring_count >= 1:
-        _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_WALL_CRIMSON, root, -2.96, 1.73, 0.0)
+        _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_WALL_CRIMSON, root, -3.72, 2.43, 0.0)
     if extra_ring_count >= 2:
-        _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_WALL_TEAL, root, 2.96, 1.73, 0.0)
+        _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_WALL_TEAL, root, 3.62, 2.43, 0.0)
     if extra_ring_count >= 3:
-        _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_WALL_BACK, root, 0.0, 1.73, -2.16)
+        _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_WALL_BACK, root, 0.0, 2.43, -3.35)
     if extra_ring_count >= 4:
-        _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_LIGHT_CANOPY, root, 0.0, 3.16, -0.25)
+        _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_LIGHT_CANOPY, root, 0.0, 4.65, -0.40)
     if extra_ring_count >= 5:
-        _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_COLUMN, root, -2.15, 1.66, -1.55)
+        _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_COLUMN, root, -2.52, 2.28, -2.42)
     if extra_ring_count >= 6:
-        _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_COLUMN, root, 2.15, 1.66, -1.55)
+        _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_COLUMN, root, 2.52, 2.28, -2.42)
     if extra_ring_count >= 7:
-        _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_CHROME_ORB, root, -0.56, 0.56, 1.15)
+        _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_CHROME_ORB, root, 0.0, 0.015, -0.35)
     if extra_ring_count >= 8:
-        _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_GOLD_ORB, root, 0.64, 0.52, 1.22)
+        _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_GOLD_ORB, root, -0.1291, 0.186, -0.35)
 
     for i in range(8, extra_ring_count):
         var pf_id = UInt32(((i - 8) % 3) + 1)
