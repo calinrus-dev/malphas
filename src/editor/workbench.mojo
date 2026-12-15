@@ -97,6 +97,7 @@ from editor.profiler_overlay import draw_profiler_overlay
 from editor.play_session import (
     pie_destroy,
     pie_enter,
+    pie_step_physics,
     pie_stop,
     pie_toggle_pause,
     scene_load_default,
@@ -111,6 +112,7 @@ from editor.state import (
     BOTTOM_TAB_ASSETS,
     BOTTOM_TAB_CONSOLE,
     EDITOR_MODE_EDIT,
+    EDITOR_MODE_PLAY,
     FLY_KEY_A,
     FLY_KEY_D,
     FLY_KEY_E,
@@ -662,7 +664,9 @@ def step_workbench_world(
             state.pending_pick_click = 0
         state.layout_dirty = 1
 
-    # 4. Step ECS simulation + sync dirty UploadRing packets & camera to GPU
+    # 4. Step PIE SoA physics + ECS simulation + sync dirty UploadRing packets & camera to GPU
+    if state.mode == EDITOR_MODE_PLAY:
+        pie_step_physics(state, frame.dt_seconds)
     frame.vp_x = UInt32(max(Int(vp.x), 0))
     frame.vp_y = UInt32(max(Int(vp.y), 0))
     frame.vp_w = UInt32(max(Int(vp.w), 1))

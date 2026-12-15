@@ -207,6 +207,7 @@ from editor.undo import (
 )
 from editor.play_session import (
     pie_enter,
+    pie_step_physics,
     pie_stop,
     pie_toggle_pause,
     scene_load_mscene_path,
@@ -624,11 +625,13 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     assert_equal(state.ecs.alive_entity_count, UInt32(4))
     assert_equal(state.selected_entity_id, orig_sel)
 
-    # 3. Play-in-Editor (PIE) Sandbox: enter -> mutate -> pause -> stop restores exact authored world
+    # 3. Play-in-Editor (PIE) Sandbox: enter -> step SoA physics -> mutate -> pause -> stop restores exact authored world
     var authored_x = ecs_get_telemetry(state.ecs, orig_sel).local_x
     assert_true(pie_enter(state, _test_alloc_pages, _test_free_pages))
     assert_equal(state.mode, EDITOR_MODE_PLAY)
     assert_equal(state.ecs.sim_running, UInt32(1))
+    assert_true(state.physics.body_count >= 2)
+    pie_step_physics(state, Float32(1.0 / 60.0))
     ecs_set_local_pos(state.ecs, orig_sel, 99.5, 4.0, -3.0)
     var temp_play = scene_spawn_entity(state, _test_alloc_pages, _test_free_pages)
     assert_true(ecs_is_alive(state.ecs, temp_play))
@@ -636,6 +639,7 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     assert_equal(state.mode, EDITOR_MODE_PAUSED)
     assert_equal(state.ecs.sim_running, UInt32(0))
     assert_true(pie_stop(state, _test_alloc_pages, _test_free_pages))
+    assert_equal(state.physics.storage_ptr, 0)
     assert_equal(state.mode, EDITOR_MODE_EDIT)
     assert_equal(state.ecs.alive_entity_count, UInt32(4))
     assert_true(not ecs_is_alive(state.ecs, temp_play))

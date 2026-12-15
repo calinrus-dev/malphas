@@ -17,13 +17,15 @@ LAYER_ALLOWED_DEPS: dict[str, frozenset[str]] = {
     "abi": frozenset({"abi"}),
     "math": frozenset({"math"}),
     "vfs": frozenset({"vfs"}),
+    "input": frozenset({"input"}),
     "ui": frozenset({"ui"}),
     "ecs": frozenset({"math", "ecs"}),
     "sirius": frozenset({"math", "sirius"}),
+    "physics": frozenset({"math", "physics"}),
     "rhi": frozenset({"abi", "math", "ecs", "sirius", "rhi"}),
-    "entry_player": frozenset({"abi", "math", "ecs", "vfs", "ui", "sirius", "rhi"}),
-    "editor": frozenset({"abi", "math", "ecs", "vfs", "ui", "sirius", "rhi", "editor"}),
-    "entry_editor": frozenset({"abi", "math", "ecs", "vfs", "ui", "sirius", "rhi", "editor"}),
+    "entry_player": frozenset({"abi", "math", "ecs", "vfs", "input", "physics", "ui", "sirius", "rhi"}),
+    "editor": frozenset({"abi", "math", "ecs", "vfs", "input", "physics", "ui", "sirius", "rhi", "editor"}),
+    "entry_editor": frozenset({"abi", "math", "ecs", "vfs", "input", "physics", "ui", "sirius", "rhi", "editor"}),
 }
 
 # Tokens are split so this file never matches its own rules.

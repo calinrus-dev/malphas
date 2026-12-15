@@ -13,7 +13,7 @@ Milestone plan for Malphas Engine. Milestones are ordered by the dominant end-to
 | **Phase 2B** | Opt-in hybrid GPU-resident ECS (`GPU_SWARM`) in portable Vulkan 1.3 Slang compute with zero-cost opt-in, dynamic TLSF scaling up to 1M+ entities, and Bit-31 Visibility Buffer picking | **Core Shipped** (`GpuToCpuEventRing` & incremental compaction remaining) | `#27` (`586.8 us` @ 1M entities, `0 B` when unused, Bit-31 pick verified; [`bench/GPU_RESULTS.md`](../bench/GPU_RESULTS.md)) |
 | **Phase 3** | Multi-bounce Sirius GI: PBR visibility-buffer resolve (`SampleGrad`), **Tier 1 hardware `VK_KHR_ray_query` BLAS/TLAS** (`pal/vk_rt.c`), Tier 0 `128^3` SDF clipmap, ReSTIR DI+PT, spatiotemporal denoiser | **Tier 1 RT & PBR Resolve Shipped** (Tier 0 `128^3` SDF clipmap, ReSTIR & denoiser remaining) | `18/18` SPIR-V, `54.3 us` `TlasBuild`, `114.7 us` Sirius RT (`5.25 ms` @ 4K; [`bench/GPU_RESULTS.md`](../bench/GPU_RESULTS.md)) |
 | **Phase 4** | Workbench, typography & showcase: 3D Move/Rotate/Scale gizmos, VFS Asset Browser, GPU/TLSF/ECS Profiler HUD, offline `1024x1024` SDF font & 58-icon atlas (`deps/stolas/assets/ui_atlas.mui`), GPU Kawase backdrop blur + hover reveal, Blender-authored Sanctum `.glb` showcase | **Core Shipped** (drag-and-drop viewport ghost preview & `EcsSchedule` DAG wave visualizer remaining) | `test_workbench_gizmos_assets_and_profiler`, `18/18` SPIR-V, live 4K Dark & Light Wayland proofs (`5.25 ms` @ 4K, `191 FPS`, `0` idle GPU frames) |
-| **Phase 5** | Action/axis input, SoA Jolt physics bridge, `miniaudio` spatial audio, `.mpak` shipping bundles | Planned | — |
+| **Phase 5** | Action/axis input (`malphas_input`), freestanding SoA physics (`malphas_physics`), Phoenix spatial audio & Vulkan FDTD room acoustics (`deps/phoenix`), `.mpak` shipping bundles | **In Progress** | — |
 
 ---
 
@@ -22,7 +22,7 @@ Milestone plan for Malphas Engine. Milestones are ordered by the dominant end-to
 | Location | Allowed Dependencies | Forbidden |
 | :--- | :--- | :--- |
 | **`src/` (Freestanding Mojo Core & Standalone Libraries)** | Mojo core/math/sys/bit/reflection intrinsics only. | Any C/C++/Python library, OS `stdlib` I/O, coroutine `parallelize`, CUDA/vendor-locked SDKs, JSON/image/mesh parsers, third-party GUI/physics/audio headers. |
-| **`pal/` (C11 Platform Boundary)** | C11 stdlib, shared universal PAL submodule (`deps/stolas`: Wayland/XCB, lock-free `JobPool`, TLSF VRAM allocator, KGEN shim), dynamic Vulkan 1.3+ loader, and audited leaf C/C-ABI shims (`zstd`, Phoenix audio, opaque C bridge for Jolt in Phase 5). | C++ STL/exceptions leaking across ABI, heavyweight frameworks (`SDL`, `Qt`, `Boost`), C++ VMA bloat, FreeType/HarfBuzz. |
+| **`pal/` (C11 Platform Boundary)** | C11 stdlib, shared universal PAL submodule (`deps/stolas`: Wayland/XCB, lock-free `JobPool`, TLSF VRAM allocator, KGEN shim), dynamic Vulkan 1.3+ loader, and audited leaf C/C-ABI shims (`deps/phoenix` PipeWire/ALSA/WASAPI audio + FDTD, `zstd`, optional opaque physics bridge). | C++ STL/exceptions leaking across ABI, heavyweight frameworks (`SDL`, `Qt`, `Boost`), C++ VMA bloat, FreeType/HarfBuzz, `miniaudio`/FMOD/Wwise. |
 | **`tools/` (Offline Build/Bake CLI)** | Offline converters and optimizers (`cgltf`, `meshoptimizer`, `Basis Universal`/`libktx`, `msdfgen`, `slangc`, `spirv-val`, `zstd`). | Linking any `tools/` artifact directly into `src/` or runtime `pal/` binaries. |
 | **`bench/` (Comparative Harness)** | Ephemeral cached references (`Flecs`, `Bevy`) inside gitignored `bench/.cache/`. | Committing vendored third-party source trees, build artifacts, or host-private paths. |
 
@@ -117,17 +117,15 @@ Milestone plan for Malphas Engine. Milestones are ordered by the dominant end-to
 
 ---
 
-## Phase 5 — Action/Axis Input, SoA Jolt Physics, `miniaudio` & `.mpak` Shipping
-
-**Branch:** `phase-5/input-physics-audio-shipping`
+## Phase 5 — Action/Axis Input, SoA Physics, Phoenix Spatial Audio & `.mpak` Shipping
 
 ### Deliverables
-- **Action/Axis Input (`src/input/`):** Context-layered bindings across keyboard, mouse, and gamepads (over `pal/pal_keys.h`) with deadzones and live rebinding.
-- **Bulk 64B SoA Jolt Physics Bridge (`pal/pal_physics.c` + `src/physics/`):** Rigid-body simulation behind an opaque C11 bridge honoring the `<= 4`-scalar-arg ABI and bulk 64B-aligned SoA transform sync buffers; **sleeping bodies consume 0 CPU sync cycles** via `ch0_xform`/`ch1_kinematics` dirty-mask filtering.
-- **Spatial Audio (`pal/pal_audio.c` + `src/audio/`):** Lock-free audio command ring from ECS driving single-header `miniaudio` for 3D spatial voices, bus mixing, and streamed music.
-- **Standalone `.mpak` Shipping Bundles (`tools/malphas_pack` + `pal/pal_pak.c`):** Extends `malphas_vfs` `.mpak` archives with zstd frame compression, SHA-256 integrity manifests, and memory-mapped PAL loading to produce distributable player bundles with strictly **0 bytes of `src/editor/`** and zero Mojo SDK requirement.
+- **Action/Axis Input (`src/input/` — `malphas_input`, 0 internal deps):** Context-layered bindings across keyboard and mouse (over 16-byte Stolas/Malphas `InputEvent` stream) with chords, 1D/2D axes, deadzones, input buffering, and live rebinding.
+- **Freestanding SoA Rigid-Body Physics (`src/physics/` — `malphas_physics`, `math` only):** 64B-aligned Planar SoA rigid-body simulation (Sphere, Box, Capsule, StaticPlane; SIMD broadphase, Sequential Impulse solver with Baumgarte stabilization and Coulomb friction, raycasts/sphere-casts, sleeping islands) with bulk 64B SoA ECS sync honoring `ch0_xform` dirty masks so **sleeping bodies consume 0 CPU sync cycles**, plus live Play-in-Editor Workbench simulation.
+- **Spatial Audio & Physical Room Acoustics (`deps/phoenix` `phx_audio` + `phx_vk_fdtd`):** Zero-heap freestanding Mojo RT audio engine + C11 PipeWire/ALSA/WASAPI `dlopen` PAL (`phx_audio_abi.h`, `<= 4` scalar args, zero `miniaudio`) driving 3D FOA/HRTF spatial voices, DAW bus mixing, and 2D/3D Vulkan FDTD room impulse-response baking from `.mpak` scene geometry.
+- **Standalone `.mpak` Shipping Bundles (`scripts/malphas_baker.py` + `pal/`):** Extends `malphas_vfs` `.mpak` archives with zstd frame compression, SHA-256 integrity manifests, and memory-mapped PAL loading to produce distributable player bundles with strictly **0 bytes of `src/editor/`** and zero Mojo SDK requirement.
 
 ### Exit Gates
-- `10,000` active rigid bodies synchronize bidirectionally with ECS in `< 2.5 ms/frame` (`100,000` sleeping bodies incur `0` sync writes) with `0` ASan/UBSan violations across the C ABI boundary.
-- `64` concurrent spatial audio voices stream with `0` buffer underruns during asset streaming and physics bursts.
+- `10,000` active rigid bodies step and synchronize bidirectionally with ECS (`100,000` sleeping bodies incur `0` sync writes) with `0` leaks and deterministic stacking/raycast parity.
+- `64` concurrent FOA/HRTF spatial audio voices stream via `phx_audio` with `0` buffer underruns during asset streaming and physics bursts.
 - Standalone `.mpak` bundle boots cleanly on fresh Linux and Windows machines with zero Mojo SDK, `0` editor symbols/bytes, and verified SHA-256 manifest integrity.

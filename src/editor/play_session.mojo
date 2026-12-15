@@ -1,9 +1,27 @@
 from abi.host import AllocPagesFn, FrameState, FreePagesFn, HostIoTable
-from ecs.archetype import INVALID_ENTITY
+from ecs.archetype import INVALID_ENTITY, make_entity_id
 from ecs.query import sincos_tile
 from ecs.registry import MAX_COMPONENTS
-from ecs.world import ecs_is_alive, ecs_world_snapshot_save
-from math.vec import TileF32
+from ecs.slab import (
+    COL_LOCAL_X, COL_LOCAL_Y, COL_LOCAL_Z,
+    COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z,
+    COL_VEL_X, COL_VEL_Y, COL_VEL_Z,
+    COMP_VELOCITY,
+    slab_col_f32, slab_has_col, slab_header,
+)
+from ecs.world import ecs_is_alive, ecs_set_local_pos, ecs_world_snapshot_save
+from math.vec import TileF32, Vec3f
+from physics import (
+    BODY_FLAG_ALIVE,
+    BODY_FLAG_DIRTY_OUT,
+    BODY_FLAG_DYNAMIC,
+    BODY_FLAG_SLEEPING,
+    BodyDesc,
+    physics_spawn_body,
+    physics_step,
+    physics_world_destroy,
+    physics_world_init,
+)
 from vfs.vfs import (
     MSCENE_ENV_SKY_ENABLED,
     MSCENE_MAX_SCHEMAS,
@@ -41,6 +59,7 @@ def _default_scene_path() -> Array[UInt8, 16]:
 
 
 def pie_destroy(mut state: EditorWorldState, free_fn: FreePagesFn):
+    physics_world_destroy(state.physics, free_fn)
     if state.pie_snapshot_ptr != 0 and state.pie_snapshot_cap > 0:
         free_fn(
             OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(state.pie_snapshot_ptr)),
@@ -49,6 +68,65 @@ def pie_destroy(mut state: EditorWorldState, free_fn: FreePagesFn):
     state.pie_snapshot_ptr = 0
     state.pie_snapshot_cap = 0
     state.pie_snapshot_len = 0
+
+
+def _pie_populate_physics(mut state: EditorWorldState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn):
+    physics_world_destroy(state.physics, free_fn)
+    if state.pie_physics_enabled == 0:
+        return
+    if physics_world_init(state.physics, alloc_fn, max(Int(state.ecs.alive_entity_count) + 64, 256), 2.0) != 0:
+        return
+    _ = physics_spawn_body(state.physics, BodyDesc.static_plane(Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 1.0, 0.0), 0.25, 0.7))
+    var ents = state.ecs.entities()
+    for idx in range(1, Int(state.ecs.next_entity_index)):
+        var rec = ents[unsafe_offset=idx]
+        if not rec.is_alive() or rec.slab_ptr == 0:
+            continue
+        var eid = make_entity_id(UInt32(idx), rec.generation)
+        var s = rec.slab_ptr
+        var r = Int(rec.row_in_slab)
+        var hdr = slab_header(s)[]
+        if not slab_has_col(hdr, COL_LOCAL_X):
+            continue
+        var px = slab_col_f32(s, COL_LOCAL_X)[unsafe_offset=r]
+        var py = slab_col_f32(s, COL_LOCAL_Y)[unsafe_offset=r]
+        var pz = slab_col_f32(s, COL_LOCAL_Z)[unsafe_offset=r]
+        var sx = max(abs(slab_col_f32(s, COL_SCALE_X)[unsafe_offset=r]) * 0.5, Float32(0.15)) if slab_has_col(hdr, COL_SCALE_X) else Float32(0.5)
+        var sy = max(abs(slab_col_f32(s, COL_SCALE_Y)[unsafe_offset=r]) * 0.5, Float32(0.15)) if slab_has_col(hdr, COL_SCALE_Y) else Float32(0.5)
+        var sz = max(abs(slab_col_f32(s, COL_SCALE_Z)[unsafe_offset=r]) * 0.5, Float32(0.15)) if slab_has_col(hdr, COL_SCALE_Z) else Float32(0.5)
+        if (hdr.comp_mask & COMP_VELOCITY) != 0:
+            var d = BodyDesc.dynamic_box(Vec3f(px, py, pz), Vec3f(sx, sy, sz), 1.0, 0.35, 0.55, eid)
+            if slab_has_col(hdr, COL_VEL_X):
+                d.vel = Vec3f(
+                    slab_col_f32(s, COL_VEL_X)[unsafe_offset=r],
+                    slab_col_f32(s, COL_VEL_Y)[unsafe_offset=r],
+                    slab_col_f32(s, COL_VEL_Z)[unsafe_offset=r],
+                )
+            _ = physics_spawn_body(state.physics, d)
+        elif py > -0.2:
+            _ = physics_spawn_body(state.physics, BodyDesc.static_box(Vec3f(px, py, pz), Vec3f(sx, sy, sz), 0.2, 0.7, eid))
+
+
+def pie_step_physics(mut state: EditorWorldState, dt_sec: Float32):
+    """Steps Play-in-Editor SoA physics and syncs ONLY awake dynamic bodies back to ECS."""
+    if state.mode != EDITOR_MODE_PLAY or state.pie_physics_enabled == 0 or state.physics.storage_ptr == 0:
+        return
+    physics_step(state.physics, dt_sec)
+    var wfl = state.physics.u32_col(state.physics.off_flags)
+    var went = state.physics.u64_col(state.physics.off_entity)
+    var wpx = state.physics.f32_col(state.physics.off_px)
+    var wpy = state.physics.f32_col(state.physics.off_py)
+    var wpz = state.physics.f32_col(state.physics.off_pz)
+    for idx in range(state.physics.high_water):
+        var flg = wfl[unsafe_offset=idx]
+        if (flg & (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC | BODY_FLAG_DIRTY_OUT)) != (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC | BODY_FLAG_DIRTY_OUT):
+            continue
+        if (flg & BODY_FLAG_SLEEPING) != 0:
+            continue
+        var eid = went[unsafe_offset=idx]
+        if eid != 0 and ecs_is_alive(state.ecs, eid):
+            ecs_set_local_pos(state.ecs, eid, wpx[unsafe_offset=idx], wpy[unsafe_offset=idx], wpz[unsafe_offset=idx])
+        wfl[unsafe_offset=idx] = flg & ~BODY_FLAG_DIRTY_OUT
 
 
 def pie_enter(
@@ -88,8 +166,9 @@ def pie_enter(
     state.pie_saved_tz = state.ecs.cam_target_z
     state.mode = EDITOR_MODE_PLAY
     state.ecs.sim_running = 1
+    _pie_populate_physics(state, alloc_fn, free_fn)
     state.layout_dirty = 1
-    editor_set_status(state, "PIE: Playing sandbox")
+    editor_set_status(state, "PIE: Playing sandbox (SoA Physics)")
     return True
 
 
@@ -116,6 +195,7 @@ def pie_stop(
         return False
     state.ecs.sim_running = 0
     state.mode = EDITOR_MODE_EDIT
+    physics_world_destroy(state.physics, free_fn)
     if state.pie_snapshot_ptr == 0 or state.pie_snapshot_len == 0:
         state.layout_dirty = 1
         return False

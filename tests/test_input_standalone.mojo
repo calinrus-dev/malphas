@@ -1,0 +1,124 @@
+"""Standalone isolated test suite for malphas_input (zero internal dependencies)."""
+
+from std.testing import assert_almost_equal, assert_equal, assert_false, assert_true, TestSuite
+from std.utils import StaticTuple
+from input import (
+    INPUT_CTX_GAMEPLAY,
+    INPUT_CTX_UI,
+    INPUT_DEV_MOUSE_DX,
+    INPUT_DEV_SCROLL_Y,
+    INPUT_EVENT_KEY,
+    INPUT_EVENT_KEY_UP,
+    INPUT_EVENT_POINTER_BTN,
+    INPUT_EVENT_POINTER_MOV,
+    INPUT_EVENT_POINTER_SCROLL,
+    INPUT_KEY_SPACE,
+    INPUT_MOD_CTRL,
+    INPUT_MOD_SHIFT,
+    INPUT_MOUSE_LEFT,
+    INPUT_MOUSE_RELEASE_BIT,
+    InputActionMap,
+    RawInputEvent,
+    verify_input_layouts,
+)
+
+
+def test_input_actions_chords_and_buffering() raises:
+    verify_input_layouts()
+    var inp = InputActionMap.empty()
+    comptime ACT_JUMP: Int = 0
+    comptime ACT_SAVE: Int = 1
+    comptime ACT_FIRE: Int = 2
+
+    assert_true(inp.bind_key_action(ACT_JUMP, INPUT_KEY_SPACE))
+    assert_true(inp.bind_key_action(ACT_SAVE, UInt32(ord("s")), INPUT_CTX_GAMEPLAY, INPUT_MOD_CTRL, 0))
+    assert_true(inp.bind_mouse_action(ACT_FIRE, INPUT_MOUSE_LEFT))
+    inp.set_action_buffer_window(ACT_JUMP, 0.15)
+
+    # Frame 1: Space down + Ctrl+S down + LMB down
+    inp.begin_frame(0.016, INPUT_MOD_CTRL)
+    var evs = StaticTuple[RawInputEvent, 3](
+        RawInputEvent(INPUT_EVENT_KEY, 32, 0.0, 0.0),
+        RawInputEvent(INPUT_EVENT_KEY, UInt32(ord("S")), 0.0, 0.0),
+        RawInputEvent(INPUT_EVENT_POINTER_BTN, INPUT_MOUSE_LEFT, 10.0, 20.0),
+    )
+    var ev_ptr = Pointer[RawInputEvent, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=evs)))
+    inp.ingest_events(ev_ptr, 3)
+    inp.evaluate(0.016)
+
+    assert_true(inp.action_down(ACT_JUMP))
+    assert_true(inp.action_just_pressed(ACT_JUMP))
+    assert_true(inp.action_down(ACT_SAVE))
+    assert_true(inp.action_down(ACT_FIRE))
+
+    # Frame 2: Release Space & Ctrl, verify input buffer stays hot for 0.15s
+    inp.begin_frame(0.05, 0)
+    inp.push_event(INPUT_EVENT_KEY_UP, INPUT_KEY_SPACE, 0.0, 0.0)
+    inp.push_event(INPUT_EVENT_POINTER_BTN, INPUT_MOUSE_LEFT | INPUT_MOUSE_RELEASE_BIT, 10.0, 20.0)
+    inp.evaluate(0.05)
+
+    assert_false(inp.action_down(ACT_JUMP))
+    assert_true(inp.action_just_released(ACT_JUMP))
+    assert_false(inp.action_down(ACT_SAVE))  # Ctrl modifier missing
+    assert_true(inp.action_buffered(ACT_JUMP))
+    assert_true(inp.consume_buffered(ACT_JUMP))
+    assert_false(inp.action_buffered(ACT_JUMP))
+
+    # Live rebinding
+    assert_true(inp.rebind_key_action(ACT_JUMP, UInt32(ord("K"))))
+    inp.begin_frame(0.016, 0)
+    inp.push_event(INPUT_EVENT_KEY, INPUT_KEY_SPACE, 0.0, 0.0)
+    inp.evaluate(0.016)
+    assert_false(inp.action_down(ACT_JUMP))
+    inp.begin_frame(0.016, 0)
+    inp.push_event(INPUT_EVENT_KEY, UInt32(ord("k")), 0.0, 0.0)
+    inp.evaluate(0.016)
+    assert_true(inp.action_down(ACT_JUMP))
+
+
+def test_input_context_priority_and_axes() raises:
+    var inp = InputActionMap.empty()
+    comptime ACT_GAME_SPACE: Int = 0
+    comptime ACT_UI_CONFIRM: Int = 1
+    comptime AXIS_X: Int = 0
+    comptime AXIS_Y: Int = 1
+    comptime AXIS_LOOK_X: Int = 2
+    comptime AXIS_ZOOM: Int = 3
+
+    assert_true(inp.bind_key_action(ACT_GAME_SPACE, INPUT_KEY_SPACE, INPUT_CTX_GAMEPLAY, 0, 0, True))
+    assert_true(inp.bind_key_action(ACT_UI_CONFIRM, INPUT_KEY_SPACE, INPUT_CTX_UI, 0, 0, True))
+    assert_true(inp.bind_key_axis(AXIS_X, UInt32(ord("D")), UInt32(ord("A"))))
+    assert_true(inp.bind_key_axis(AXIS_Y, UInt32(ord("W")), UInt32(ord("S"))))
+    assert_true(inp.bind_pointer_axis(AXIS_LOOK_X, INPUT_DEV_MOUSE_DX, INPUT_CTX_GAMEPLAY, 0.5, 1.0))
+    assert_true(inp.bind_pointer_axis(AXIS_ZOOM, INPUT_DEV_SCROLL_Y, INPUT_CTX_GAMEPLAY, 1.0, 0.0))
+
+    # Enable UI context: Space should be consumed by UI and blocked from Gameplay
+    inp.set_context_enabled(INPUT_CTX_UI, True)
+    inp.begin_frame(0.016, 0)
+    inp.push_event(INPUT_EVENT_KEY, INPUT_KEY_SPACE, 0.0, 0.0)
+    inp.push_event(INPUT_EVENT_KEY, UInt32(ord("W")), 0.0, 0.0)
+    inp.push_event(INPUT_EVENT_KEY, UInt32(ord("D")), 0.0, 0.0)
+    inp.push_event(INPUT_EVENT_POINTER_MOV, 0, 100.0, 50.0)
+    inp.push_event(INPUT_EVENT_POINTER_MOV, 0, 110.0, 50.0)
+    inp.push_event(INPUT_EVENT_POINTER_SCROLL, 0, 0.0, 2.0)
+    inp.evaluate(0.016)
+
+    assert_true(inp.action_down(ACT_UI_CONFIRM))
+    assert_false(inp.action_down(ACT_GAME_SPACE))
+
+    # 2D diagonal movement clamped to unit circle (0.7071, 0.7071)
+    var move = inp.axis_2d(AXIS_X, AXIS_Y, True)
+    assert_almost_equal(move[0], Float32(0.70710678), atol=1e-4)
+    assert_almost_equal(move[1], Float32(0.70710678), atol=1e-4)
+    assert_almost_equal(inp.axis(AXIS_LOOK_X), Float32(5.0), atol=1e-4)
+    assert_almost_equal(inp.axis(AXIS_ZOOM), Float32(2.0), atol=1e-4)
+
+    # Deadzone filter on tiny mouse delta (0.5 <= deadzone 1.0 -> 0)
+    inp.begin_frame(0.016, 0)
+    inp.push_event(INPUT_EVENT_POINTER_MOV, 0, 110.5, 50.0)
+    inp.evaluate(0.016)
+    assert_almost_equal(inp.axis(AXIS_LOOK_X), Float32(0.0), atol=1e-6)
+
+
+def main() raises:
+    TestSuite.discover_tests[__functions_in_module()]().run()

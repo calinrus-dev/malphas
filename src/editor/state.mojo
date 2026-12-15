@@ -16,6 +16,7 @@ from ecs.world import (
     PREFAB_CHROME_ORB,
     PREFAB_GOLD_ORB,
 )
+from physics import PhysicsWorld
 from rhi.planner import CameraDataGPU
 from ui.ui import (
     ACCENT_COUNT,
@@ -351,6 +352,8 @@ struct EditorWorldState(Copyable, Movable):
     var pie_saved_tx: Float32
     var pie_saved_ty: Float32
     var pie_saved_tz: Float32
+    var pie_physics_enabled: UInt32
+    var physics: PhysicsWorld
 
     var status_buf: StaticTuple[UInt8, 96]
     var status_len: Int32
@@ -451,6 +454,8 @@ struct EditorWorldState(Copyable, Movable):
         self.pie_saved_tx = 0.18
         self.pie_saved_ty = 1.08
         self.pie_saved_tz = -0.45
+        self.pie_physics_enabled = 1
+        self.physics = PhysicsWorld.empty()
         self.status_buf = StaticTuple[UInt8, 96](fill=0)
         self.status_len = 0
         self.now_s = 0.0
