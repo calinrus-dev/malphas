@@ -19,6 +19,7 @@ typedef struct MalphasVkRuntime {
     uint32_t has_synchronization2;
     uint32_t has_xcb_surface;
     uint32_t has_wayland_surface;
+    uint32_t has_win32_surface;
 } MalphasVkRuntime;
 
 /*
@@ -50,6 +51,16 @@ int32_t malphas_vk_renderer_create_wayland(
     MalphasVkCaps*    caps,
     void*             wl_display,
     void*             wl_surface,
+    uint32_t          width,
+    uint32_t          height,
+    const char*       shader_dir,
+    void**            out_renderer
+);
+int32_t malphas_vk_renderer_create_win32(
+    MalphasVkRuntime* rt,
+    MalphasVkCaps*    caps,
+    void*             hinstance,
+    void*             hwnd,
     uint32_t          width,
     uint32_t          height,
     const char*       shader_dir,

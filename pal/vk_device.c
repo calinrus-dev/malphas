@@ -1,6 +1,6 @@
-#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__ANDROID__)
+#if !defined(__APPLE__) && !defined(__ANDROID__)
 
-#if !defined(_POSIX_C_SOURCE)
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
   #define _POSIX_C_SOURCE 200809L
 #endif
 
@@ -444,7 +444,7 @@ static int32_t load_device_dispatch(MalphasVkRenderer* r, PFN_vkGetDeviceProcAdd
     return 0;
 }
 
-static int32_t device_init_common(
+int32_t malphas_vk_device_init_common(
     MalphasVkRenderer* r, MalphasVkCaps* caps, PFN_vkGetInstanceProcAddr gipa
 ) {
     PFN_vkGetPhysicalDeviceQueueFamilyProperties get_qfp =
@@ -657,7 +657,7 @@ int32_t malphas_vk_device_init_xcb(
     xsci.connection = xcb_conn;
     xsci.window     = xcb_window;
     if (create_xcb(r->instance, &xsci, NULL, &r->surface) != VK_SUCCESS) return -5;
-    return device_init_common(r, caps, gipa);
+    return malphas_vk_device_init_common(r, caps, gipa);
 }
 
 int32_t malphas_vk_device_init_wayland(
@@ -682,7 +682,7 @@ int32_t malphas_vk_device_init_wayland(
     wsci.display = wl_display;
     wsci.surface = wl_surface;
     if (create_wl(r->instance, &wsci, NULL, &r->surface) != VK_SUCCESS) return -5;
-    return device_init_common(r, caps, gipa);
+    return malphas_vk_device_init_common(r, caps, gipa);
 }
 
 int32_t malphas_vk_alloc_renderer_buffers(MalphasVkRenderer* r, MalphasVkCaps* caps) {
@@ -762,4 +762,4 @@ void malphas_vk_destroy_sync_and_cmds(MalphasVkRenderer* r) {
 
 typedef int malphas_vk_device_nonempty_tu;
 
-#endif /* !_WIN32 && !__APPLE__ && !__ANDROID__ */
+#endif /* !__APPLE__ && !__ANDROID__ */

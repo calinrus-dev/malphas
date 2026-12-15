@@ -134,7 +134,7 @@ def compile_and_run_c_gates() -> bool:
         )
         subprocess.run(
             [
-                "cl", "/nologo", "/std:c11", "/W4", "/WX", "/O2",
+                "cl", "/nologo", "/std:c11", "/W4", "/WX", "/O2", "/D_CRT_SECURE_NO_WARNINGS",
                 f"/I{ROOT / 'pal'}",
                 f"/I{stolas_pal}",
                 str(ROOT / "pal" / "pal_win32.c"),
@@ -145,6 +145,7 @@ def compile_and_run_c_gates() -> bool:
                 str(stolas_pal / "stolas_vk_alloc.c"),
                 str(ROOT / "pal" / "vk_graph.c"),
                 str(ROOT / "pal" / "vk_device.c"),
+                str(ROOT / "pal" / "vk_win32.c"),
                 str(ROOT / "pal" / "vk_mesh.c"),
                 str(ROOT / "pal" / "vk_tex.c"),
                 str(ROOT / "pal" / "vk_rt.c"),
@@ -183,7 +184,7 @@ def compile_and_run_c_gates() -> bool:
             f'"{ROOT / "pal" / "vk_mesh.c"}" '
             f'"{ROOT / "pal" / "vk_tex.c"}" '
             f'/Fe:"{exe_alloc}" /Fo:"{build_dir}\\\\" || exit /b 1\r\n'
-            f'cl /nologo /std:c11 /W4 /WX /O2 /I"{ROOT / "pal"}" /I"{stolas_pal}" '
+            f'cl /nologo /std:c11 /W4 /WX /O2 /D_CRT_SECURE_NO_WARNINGS /I"{ROOT / "pal"}" /I"{stolas_pal}" '
             f'"{ROOT / "pal" / "pal_win32.c"}" '
             f'"{ROOT / "pal" / "pal_ai.c"}" '
             f'"{ROOT / "pal" / "pal_ai_tools.c"}" '
@@ -192,6 +193,7 @@ def compile_and_run_c_gates() -> bool:
             f'"{stolas_pal / "stolas_vk_alloc.c"}" '
             f'"{ROOT / "pal" / "vk_graph.c"}" '
             f'"{ROOT / "pal" / "vk_device.c"}" '
+            f'"{ROOT / "pal" / "vk_win32.c"}" '
             f'"{ROOT / "pal" / "vk_mesh.c"}" '
             f'"{ROOT / "pal" / "vk_tex.c"}" '
             f'"{ROOT / "pal" / "vk_rt.c"}" '
@@ -242,6 +244,7 @@ def compile_and_run_c_gates() -> bool:
                 str(stolas_pal / "stolas_vk_alloc.c"),
                 str(ROOT / "pal" / "vk_graph.c"),
                 str(ROOT / "pal" / "vk_device.c"),
+                str(ROOT / "pal" / "vk_win32.c"),
                 str(ROOT / "pal" / "vk_mesh.c"),
                 str(ROOT / "pal" / "vk_tex.c"),
                 str(ROOT / "pal" / "vk_rt.c"),

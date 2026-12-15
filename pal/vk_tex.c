@@ -45,7 +45,7 @@ int32_t malphas_mtex_parse(const uint8_t* data, size_t size, MalphasMtexView* ou
  * Part 2: Vulkan 1.3 TLSF Mipmapped Upload + Global Bindless Registration
  * ========================================================================= */
 
-#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__ANDROID__) && !defined(MALPHAS_RG_STANDALONE)
+#if !defined(__APPLE__) && !defined(__ANDROID__) && !defined(MALPHAS_RG_STANDALONE)
 
 #include "vk_internal.h"
 
@@ -403,4 +403,4 @@ int32_t  malphas_vk_ui_backdrop_create(struct MalphasVkRenderer* r, uint32_t fb_
 void     malphas_vk_ui_backdrop_destroy(struct MalphasVkRenderer* r) { (void)r; }
 uint32_t malphas_vk_ui_backdrop_record(struct MalphasVkRenderer* r, void* cb_ptr, uint64_t swap_image) { (void)r; (void)cb_ptr; (void)swap_image; return UINT32_MAX; }
 
-#endif /* !_WIN32 && !__APPLE__ && !__ANDROID__ && !MALPHAS_RG_STANDALONE */
+#endif /* !__APPLE__ && !__ANDROID__ && !MALPHAS_RG_STANDALONE */

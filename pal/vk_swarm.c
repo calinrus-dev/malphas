@@ -5,7 +5,7 @@
 #include "vk_swarm.h"
 #include "vk_bootstrap.h"
 
-#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__ANDROID__) && !defined(MALPHAS_RG_STANDALONE)
+#if !defined(__APPLE__) && !defined(__ANDROID__) && !defined(MALPHAS_RG_STANDALONE)
 
 #include "vk_internal.h"
 #include <stdio.h>
@@ -205,4 +205,4 @@ int32_t malphas_vk_renderer_set_swarm(void* renderer, uint32_t count, uint32_t m
     return -1;
 }
 
-#endif /* !_WIN32 && !__APPLE__ && !__ANDROID__ && !MALPHAS_RG_STANDALONE */
+#endif /* !__APPLE__ && !__ANDROID__ && !MALPHAS_RG_STANDALONE */

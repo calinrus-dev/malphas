@@ -4,7 +4,7 @@
 
 #include "vk_rt.h"
 
-#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__ANDROID__) && !defined(MALPHAS_RG_STANDALONE)
+#if !defined(__APPLE__) && !defined(__ANDROID__) && !defined(MALPHAS_RG_STANDALONE)
 
 #include "vk_internal.h"
 #include <stdio.h>
@@ -402,4 +402,4 @@ void    malphas_vk_rt_record_tlas_build(struct MalphasVkRenderer* r, VkCommandBu
 void    malphas_vk_rt_destroy_blas(struct MalphasVkRenderer* r) { (void)r; }
 void    malphas_vk_rt_destroy(struct MalphasVkRenderer* r) { (void)r; }
 
-#endif /* !_WIN32 && !__APPLE__ && !__ANDROID__ && !MALPHAS_RG_STANDALONE */
+#endif /* !__APPLE__ && !__ANDROID__ && !MALPHAS_RG_STANDALONE */

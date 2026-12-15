@@ -795,4 +795,6 @@ void malphas_vk_fill_image_barrier2(
     uint32_t               new_layout
 );
 
+int32_t malphas_vk_device_init_common(MalphasVkRenderer* r, MalphasVkCaps* caps, PFN_vkGetInstanceProcAddr gipa);
+int32_t malphas_vk_renderer_create_finish(MalphasVkRenderer* r, MalphasVkCaps* caps, uint32_t width, uint32_t height, const char* shader_dir, void** out_renderer);
 #endif /* MALPHAS_VK_INTERNAL_H */

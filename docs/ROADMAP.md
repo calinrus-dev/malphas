@@ -58,7 +58,7 @@ Milestone plan for Malphas Engine. Milestones are ordered by the dominant end-to
 
 ### Remaining Phase 2A Extensions
 - **KTX2 (BC7/ASTC) Block Compression & Async Streaming:** Add offline BC7/ASTC KTX2 texture compression alongside `MTEX0001` + `io_uring` / Win32 overlapped async `.mpak` streaming for `>= 1M`-triangle scenes (Sponza/Bistro).
-- **Native Win32 & MoltenVK/Android Swapchains:** Native `VK_KHR_win32_surface` swapchain in `pal/pal_win32.c` alongside Linux Wayland/XCB and Android surface parity.
+- **Native Win32 Swapchain Shipped (`pal/vk_win32.c` + `pal/pal_win32.c`); Remaining:** MoltenVK/Android swapchains (`VK_KHR_android_surface`) alongside Linux Wayland/XCB and Win32 `VK_KHR_win32_surface`.
 
 ### Exit Gates
 - Baking and async-streaming a `>= 1M`-triangle glTF scene (Sponza/Bistro) loads warm from NVMe in `< 250 ms` (`< 2 ms` peak main-thread hitch) with `0` byte growth across 50 load/unload cycles.
