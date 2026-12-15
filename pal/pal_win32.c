@@ -3,6 +3,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "malphas_abi.h"
 #include "pal_ai.h"
@@ -339,8 +340,21 @@ static LRESULT CALLBACK malphas_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 int main(int argc, char** argv) {
     int headless = 0;
     const char* core_dll = "malphas_core.dll";
+    const char* shader_dir = "build/shaders";
+    const char* pak_path = NULL;
+    const char* screenshot_ppm = NULL;
+    uint32_t max_frames = 0u;
+    uint32_t swarm_n = 0u;
+    uint32_t swarm_mode = 0u;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--headless-check") == 0) headless = 1;
+        else if (strcmp(argv[i], "--core") == 0 && i + 1 < argc) core_dll = argv[++i];
+        else if (strcmp(argv[i], "--shaders") == 0 && i + 1 < argc) shader_dir = argv[++i];
+        else if (strcmp(argv[i], "--pak") == 0 && i + 1 < argc) pak_path = argv[++i];
+        else if (strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) screenshot_ppm = argv[++i];
+        else if (strcmp(argv[i], "--max-frames") == 0 && i + 1 < argc) max_frames = (uint32_t)strtoul(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--swarm") == 0 && i + 1 < argc) swarm_n = (uint32_t)strtoul(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--swarm-mode") == 0 && i + 1 < argc) swarm_mode = (uint32_t)strtoul(argv[++i], NULL, 10);
         else core_dll = argv[i];
     }
 
@@ -375,10 +389,10 @@ int main(int argc, char** argv) {
     host.frame_state     = &frame;
 
     if (headless) {
-        printf("PAL=win64 ABI=%u VK_RC=%d GPU=\"%s\" TIER=%u SUBGROUP=%u\n",
+        printf("PAL=win64 ABI=%u VK_RC=%d GPU=\"%s\" TIER=%u SUBGROUP=%u WIN32_SURF=%u\n",
                host.abi_version, vk_rc,
                vk_rc == 0 ? vk_rt.device_name : "none",
-               vk_caps.hw_ray_query, vk_caps.subgroup_size);
+               vk_caps.hw_ray_query, vk_caps.subgroup_size, vk_rt.has_win32_surface);
         malphas_vk_unload(&vk_rt);
         return 0;
     }
@@ -402,6 +416,28 @@ int main(int argc, char** argv) {
 
     g_win32.dpi_scale = win32_query_dpi_scale(hwnd);
 
+    RECT init_rc;
+    GetClientRect(hwnd, &init_rc);
+    uint32_t last_w = (uint32_t)(init_rc.right - init_rc.left);
+    uint32_t last_h = (uint32_t)(init_rc.bottom - init_rc.top);
+    if (last_w == 0u) last_w = 1440u;
+    if (last_h == 0u) last_h = 900u;
+
+    void* vk_renderer = NULL;
+    if (vk_rc == 0 && vk_rt.has_win32_surface) {
+        if (malphas_vk_renderer_create_win32(
+                &vk_rt, &vk_caps, wc.hInstance, hwnd, last_w, last_h, shader_dir, &vk_renderer) == 0) {
+            if (pak_path && pak_path[0] != '\0') {
+                (void)malphas_vk_renderer_load_pak(vk_renderer, pak_path);
+            }
+            if (swarm_n > 0u) {
+                (void)malphas_vk_renderer_set_swarm(vk_renderer, swarm_n, swarm_mode);
+            }
+            frame.upload_ring_capacity  = malphas_vk_renderer_upload_ring_capacity(vk_renderer);
+            frame.ui_primitive_capacity = malphas_vk_renderer_ui_capacity(vk_renderer);
+        }
+    }
+
     Win32CoreLib core;
     memset(&core, 0, sizeof(core));
     MalphasAiRuntime* ai_rt = (strstr(core_dll, "player") != NULL) ? NULL : pal_ai_create(NULL, NULL);
@@ -416,6 +452,7 @@ int main(int argc, char** argv) {
     LARGE_INTEGER freq, prev;
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&prev);
+    uint32_t rendered_frames = 0u;
 
     while (g_win32.running) {
         if (frame.request_idle_wait != 0u && frame.pick_drain_frames == 0u) {
@@ -435,12 +472,20 @@ int main(int argc, char** argv) {
 
         RECT rc;
         GetClientRect(hwnd, &rc);
+        uint32_t cur_w = (uint32_t)(rc.right - rc.left);
+        uint32_t cur_h = (uint32_t)(rc.bottom - rc.top);
+        if (vk_renderer && cur_w > 0u && cur_h > 0u && (cur_w != last_w || cur_h != last_h)) {
+            (void)malphas_vk_renderer_resize(vk_renderer, cur_w, cur_h);
+            last_w = cur_w;
+            last_h = cur_h;
+        }
+
         LARGE_INTEGER now;
         QueryPerformanceCounter(&now);
         frame.dt_seconds       = (float)(now.QuadPart - prev.QuadPart) / (float)freq.QuadPart;
         frame.time_seconds    += frame.dt_seconds;
-        frame.fb_width         = (uint32_t)(rc.right - rc.left);
-        frame.fb_height        = (uint32_t)(rc.bottom - rc.top);
+        frame.fb_width         = cur_w;
+        frame.fb_height        = cur_h;
         frame.dpi_scale        = g_win32.dpi_scale;
         frame.mouse_x          = g_win32.mouse_x;
         frame.mouse_y          = g_win32.mouse_y;
@@ -451,15 +496,52 @@ int main(int argc, char** argv) {
         frame.ai_bridge_ptr    = ai_rt ? (uint64_t)(uintptr_t)&ai_bridge : 0ULL;
         prev                   = now;
 
+        if (vk_renderer) {
+            (void)malphas_vk_renderer_begin_frame(vk_renderer, frame.frame_index, &vk_caps);
+            frame.ui_primitives_ptr     = (uint64_t)(uintptr_t)malphas_vk_renderer_ui_buffer_ptr(vk_renderer, frame.frame_index);
+            frame.light_guides_ptr      = (uint64_t)(uintptr_t)malphas_vk_renderer_guides_readback_ptr(vk_renderer, frame.frame_index);
+            frame.upload_ring_ptr       = (uint64_t)(uintptr_t)malphas_vk_renderer_upload_ring_ptr(vk_renderer, frame.frame_index);
+            frame.camera_gpu_ptr        = (uint64_t)(uintptr_t)malphas_vk_renderer_camera_buffer_ptr(vk_renderer, frame.frame_index);
+            frame.gpu_telemetry_ptr     = (uint64_t)(uintptr_t)malphas_vk_renderer_telemetry_ptr(vk_renderer);
+            frame.upload_ring_capacity  = malphas_vk_renderer_upload_ring_capacity(vk_renderer);
+            frame.ui_primitive_capacity = malphas_vk_renderer_ui_capacity(vk_renderer);
+        }
+
         if (core.tick_fn) {
             core.tick_fn(&host);
             g_win32.cursor_shape = frame.cursor_shape;
         }
+
+        if (vk_renderer && frame.ui_atlas_dirty != 0u && frame.ui_atlas_rgba_ptr != 0ULL) {
+            uint32_t aw = frame.ui_atlas_dirty & 0xFFFFu;
+            uint32_t ah = (frame.ui_atlas_dirty >> 16u) & 0xFFFFu;
+            if (aw == 0u) aw = 512u;
+            if (ah == 0u) ah = 512u;
+            if (malphas_vk_renderer_upload_ui_atlas(
+                    vk_renderer, (const void*)(uintptr_t)frame.ui_atlas_rgba_ptr, aw, ah) == 0) {
+                frame.ui_atlas_dirty = 0u;
+            }
+        }
+
+        if (vk_renderer && cur_w > 0u && cur_h > 0u) {
+            const uint32_t show_guides = (frame.frame_flags & MALPHAS_FRAME_FLAG_SHOW_GUIDES) != 0u ? 1u : 0u;
+            const char* cap_path = (max_frames > 0u && rendered_frames + 1u == max_frames) ? screenshot_ppm : NULL;
+            (void)malphas_vk_renderer_draw_frame(
+                vk_renderer, &frame, &vk_caps, frame.selected_entity_id, show_guides,
+                frame.vp_x, frame.vp_y, frame.vp_w, frame.vp_h, cap_path
+            );
+            rendered_frames += 1u;
+            if (max_frames > 0u && rendered_frames >= max_frames) {
+                g_win32.running = 0;
+            }
+        }
+
         if (frame.pick_drain_frames > 0u) frame.pick_drain_frames -= 1u;
         frame.frame_index += 1ULL;
     }
 
     if (core.shutdown_fn) core.shutdown_fn(&host);
+    if (vk_renderer) malphas_vk_renderer_destroy(vk_renderer);
     if (ai_rt) pal_ai_destroy(ai_rt);
     if (core.module) FreeLibrary(core.module);
     malphas_vk_unload(&vk_rt);

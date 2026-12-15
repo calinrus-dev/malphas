@@ -96,6 +96,7 @@ typedef void (VK_CALL *PFN_vkVoidFunction)(void);
 #define VK_STRUCTURE_TYPE_PRESENT_INFO_KHR 1000001001
 #define VK_STRUCTURE_TYPE_XCB_SURFACE_CREATE_INFO_KHR 1000005000
 #define VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR 1000006000
+#define VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR 1000009000
 #define VK_STRUCTURE_TYPE_RENDERING_INFO 1000044000
 #define VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO 1000044001
 #define VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO 1000044002
@@ -742,5 +743,18 @@ typedef struct VkDrawIndexedIndirectCommand {
     uint32_t firstInstance;
 } VkDrawIndexedIndirectCommand;
 MALPHAS_STATIC_ASSERT(sizeof(VkDrawIndexedIndirectCommand) == 20, "DrawIndexedIndirectCommand size");
+
+typedef struct VkWin32SurfaceCreateInfoKHR {
+    int32_t     sType;
+    const void* pNext;
+    VkFlags     flags;
+    void*       hinstance;
+    void*       hwnd;
+} VkWin32SurfaceCreateInfoKHR;
+MALPHAS_STATIC_ASSERT(sizeof(VkWin32SurfaceCreateInfoKHR) == 40 || sizeof(void*) != 8, "Win32SurfaceCreateInfo size");
+
+typedef VkResult (VK_CALL *PFN_vkCreateWin32SurfaceKHR)(
+    VkInstance, const VkWin32SurfaceCreateInfoKHR*, const void*, VkSurfaceKHR*
+);
 
 #endif /* MALPHAS_VK_TYPES_H */

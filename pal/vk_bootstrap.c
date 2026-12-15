@@ -101,7 +101,31 @@ int32_t malphas_vk_probe(MalphasVkRuntime* out_rt, MalphasVkCaps* out_caps) {
 #if defined(__APPLE__)
     inst_exts[inst_ext_count++] = "VK_KHR_portability_enumeration";
     ci.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
-#elif !defined(_WIN32) && !defined(__ANDROID__)
+#elif defined(_WIN32)
+    PFN_vkEnumerateInstanceExtensionProperties enum_iexts =
+        (PFN_vkEnumerateInstanceExtensionProperties)gipa(NULL, "vkEnumerateInstanceExtensionProperties");
+    uint32_t avail_iext_count = 0u;
+    uint32_t has_khr_surface = 0u;
+    uint32_t has_khr_win32 = 0u;
+    if (enum_iexts && enum_iexts(NULL, &avail_iext_count, NULL) == VK_SUCCESS && avail_iext_count > 0u) {
+        VkExtensionProperties* iexts =
+            (VkExtensionProperties*)malloc((size_t)avail_iext_count * sizeof(VkExtensionProperties));
+        if (iexts) {
+            if (enum_iexts(NULL, &avail_iext_count, iexts) == VK_SUCCESS) {
+                for (uint32_t i = 0; i < avail_iext_count; ++i) {
+                    if (strcmp(iexts[i].extensionName, "VK_KHR_surface") == 0) has_khr_surface = 1u;
+                    else if (strcmp(iexts[i].extensionName, "VK_KHR_win32_surface") == 0) has_khr_win32 = 1u;
+                }
+            }
+            free(iexts);
+        }
+    }
+    if (has_khr_surface && has_khr_win32) {
+        inst_exts[inst_ext_count++] = "VK_KHR_surface";
+        inst_exts[inst_ext_count++] = "VK_KHR_win32_surface";
+        out_rt->has_win32_surface = 1u;
+    }
+#elif !defined(__ANDROID__)
     PFN_vkEnumerateInstanceExtensionProperties enum_iexts =
         (PFN_vkEnumerateInstanceExtensionProperties)gipa(NULL, "vkEnumerateInstanceExtensionProperties");
     uint32_t avail_iext_count = 0u;
@@ -302,7 +326,7 @@ void malphas_vk_unload(MalphasVkRuntime* rt) {
     }
 }
 
-#if defined(_WIN32) || defined(__APPLE__) || defined(__ANDROID__)
+#if defined(__APPLE__) || defined(__ANDROID__)
 
 int32_t malphas_vk_renderer_create_xcb(
     MalphasVkRuntime* rt, MalphasVkCaps* caps, void* xcb_conn, uint32_t xcb_window,
@@ -357,4 +381,4 @@ int32_t malphas_vk_renderer_draw_frame(
 const MalphasGpuTelemetry* malphas_vk_renderer_telemetry_ptr(void* renderer) { (void)renderer; return NULL; }
 void malphas_vk_renderer_destroy(void* renderer) { (void)renderer; }
 
-#endif /* _WIN32 || __APPLE__ || __ANDROID__ */
+#endif /* __APPLE__ || __ANDROID__ */

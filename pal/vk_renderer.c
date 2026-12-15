@@ -1,6 +1,6 @@
-#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__ANDROID__)
+#if !defined(__APPLE__) && !defined(__ANDROID__)
 
-#if !defined(_POSIX_C_SOURCE)
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
   #define _POSIX_C_SOURCE 200809L
 #endif
 
@@ -76,7 +76,7 @@ static void fill_dirty_packet(
     pkt->entity_id         = entity_id;
 }
 
-static int32_t renderer_create_finish(
+int32_t malphas_vk_renderer_create_finish(
     MalphasVkRenderer* r,
     MalphasVkCaps*     caps,
     uint32_t           width,
@@ -116,7 +116,7 @@ int32_t malphas_vk_renderer_create_xcb(
         malphas_vk_renderer_destroy(r);
         return rc;
     }
-    return renderer_create_finish(r, caps, width, height, shader_dir, out_renderer);
+    return malphas_vk_renderer_create_finish(r, caps, width, height, shader_dir, out_renderer);
 }
 
 int32_t malphas_vk_renderer_create_wayland(
@@ -134,7 +134,7 @@ int32_t malphas_vk_renderer_create_wayland(
         malphas_vk_renderer_destroy(r);
         return rc;
     }
-    return renderer_create_finish(r, caps, width, height, shader_dir, out_renderer);
+    return malphas_vk_renderer_create_finish(r, caps, width, height, shader_dir, out_renderer);
 }
 
 int32_t malphas_vk_renderer_resize(void* renderer, uint32_t width, uint32_t height) {
@@ -797,4 +797,4 @@ void malphas_vk_renderer_destroy(void* renderer) {
 
 typedef int malphas_vk_renderer_nonempty_tu;
 
-#endif /* !_WIN32 && !__APPLE__ && !__ANDROID__ */
+#endif /* !__APPLE__ && !__ANDROID__ */
