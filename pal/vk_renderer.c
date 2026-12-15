@@ -296,6 +296,7 @@ int32_t malphas_vk_renderer_draw_frame(
     sg->ema_min_alpha           = 0.04f;
     sg->defensive_bsdf_prob     = 0.25f;
     sg->dirty_aabb_count        = dirty_aabb_count;
+    sg->staging_count           = frame->sirius_guiding_enabled ? malphas_vk_sirius_denoised_slot(r) : MALPHAS_BINDLESS_INVALID_SLOT;
     sg->active_instance_count   = draw_instances;
     sg->total_cell_count        = GUIDE_BUFFER_CAP;
     sg->bucket_mask             = (GUIDE_BUFFER_CAP / 4u) - 1u;
@@ -615,28 +616,10 @@ int32_t malphas_vk_renderer_draw_frame(
     malphas_vk_hiz_record_build(r, cb);
     malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_hiz2].ts_end, 1u);
 
-    /* Pass 7: Sirius Compute Stage 1 — Closed-Loop Soft Invalidation */
-    malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_sir_inv);
-    malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_sir_inv].ts_begin, 0u);
-    if (dirty_count > 0u && frame->sirius_guiding_enabled != 0u) {
-        r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->sirius_invalidate_pipe);
-        r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->sirius_layout, 0u, 1u, &r->desc_set, 0u, NULL);
-        r->cmd_push_constants(cb, r->sirius_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u, &pc);
-        r->cmd_dispatch(cb, (GUIDE_BUFFER_CAP + 63u) / 64u, 1u, 1u);
-    }
-    malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_sir_inv].ts_end, 1u);
-
-    /* Pass 8: Sirius Compute Stage 2 — 32B Fused World Cache + 4x4 Clarberg Light Guide Update */
-    malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_sir_upd);
-    malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_sir_upd].ts_begin, 0u);
-    VkPipeline sir_pipe = (frame->sirius_guiding_enabled != 0u) ? r->sirius_pipe_on : r->sirius_pipe_off;
-    uint32_t probe_inst = draw_instances > 4096u ? 4096u : draw_instances;
-    uint32_t guide_wg   = (probe_inst * 6u + 1536u + 63u) / 64u;
-    r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sir_pipe);
-    r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->sirius_layout, 0u, 1u, &r->desc_set, 0u, NULL);
-    r->cmd_push_constants(cb, r->sirius_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u, &pc);
-    r->cmd_dispatch(cb, guide_wg, 1u, 1u);
-    malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_sir_upd].ts_end, 1u);
+    /* Passes 7 & 8: Sirius Soft Invalidation, Tier 0 SDF Clipmap, World Cache, ReSTIR PT & Denoiser */
+    malphas_vk_sirius_record_passes(
+        r, cb, fi, &pc, frame, dirty_count, draw_instances, p_sir_inv, p_sir_upd
+    );
 
     /* Pass 9: Swapchain Dynamic Rendering — Visibility Resolve + Instanced GPU SDF/MTSDF UI */
     malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_resolve);
@@ -782,6 +765,7 @@ void malphas_vk_renderer_destroy(void* renderer) {
         malphas_vk_destroy_ui_atlas(r);
         malphas_vk_destroy_renderer_buffers(r);
         malphas_vk_destroy_pipelines(r);
+        malphas_vk_sirius_destroy(r);
         malphas_vk_bindless_destroy(r);
         if (r->desc_pool)   r->destroy_desc_pool(r->device, r->desc_pool, NULL);
         if (r->desc_layout) r->destroy_desc_layout(r->device, r->desc_layout, NULL);

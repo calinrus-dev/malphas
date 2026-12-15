@@ -10,6 +10,7 @@
 #include "vk_graph.h"
 #include "vk_mesh.h"
 #include "vk_rt.h"
+#include "vk_sirius.h"
 #include "vk_swarm.h"
 #include "vk_tex.h"
 #include "vk_types.h"
@@ -655,7 +656,7 @@ typedef struct MalphasVkRenderer {
     BdaBuffer         buf_pick[FRAMES_IN_FLIGHT];
     BdaBuffer         buf_sirius_globals[FRAMES_IN_FLIGHT];
     BdaBuffer         buf_guide_readback[FRAMES_IN_FLIGHT];
-
+    struct MalphasVkSirius* sirius_p3;
     PFN_vkDestroySurfaceKHR                      destroy_surface;
     PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR get_surf_caps;
     PFN_vkGetPhysicalDeviceSurfaceFormatsKHR     get_surf_fmts;
@@ -752,9 +753,7 @@ int32_t malphas_vk_create_bda_buffer_ex(
     uint32_t           map_cpu,
     BdaBuffer*         out
 );
-int32_t malphas_vk_create_bda_buffer(
-    MalphasVkRenderer* r, VkDeviceSize size, VkFlags usage, BdaBuffer* out
-);
+int32_t malphas_vk_create_bda_buffer(MalphasVkRenderer* r, VkDeviceSize size, VkFlags usage, BdaBuffer* out);
 void malphas_vk_destroy_bda_buffer(MalphasVkRenderer* r, BdaBuffer* b);
 void malphas_vk_destroy_renderer_buffers(MalphasVkRenderer* r);
 void malphas_vk_destroy_sync_and_cmds(MalphasVkRenderer* r);

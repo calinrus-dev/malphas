@@ -186,6 +186,7 @@ int32_t malphas_vk_create_image_2d(
 }
 
 void malphas_vk_destroy_swapchain_resources(MalphasVkRenderer* r) {
+    malphas_vk_sirius_destroy_screen(r);
     malphas_vk_ui_backdrop_destroy(r);
     malphas_vk_hiz_destroy(r);
     if (r->depth_bindless_slot != MALPHAS_BINDLESS_INVALID_SLOT) {
@@ -304,6 +305,7 @@ int32_t malphas_vk_build_swapchain_resources(MalphasVkRenderer* r, uint32_t req_
     );
     if (malphas_vk_hiz_create(r, w, h) != 0) return -8;
     (void)malphas_vk_ui_backdrop_create(r, w, h);
+    (void)malphas_vk_sirius_resize(r, w, h);
 
     /* Update single global descriptor binding 0 = g_vis_buffer */
     VkDescriptorImageInfo dii;

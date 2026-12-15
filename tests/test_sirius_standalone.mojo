@@ -30,6 +30,21 @@ from sirius.sirius import (
     unpack_rgb9e5,
     unpack_spatial_guide_key,
     verify_sirius_layouts,
+    DenoiseMomentState,
+    SiriusReservoir,
+    SdfClipmapHeader,
+    eval_bilateral_denoise_weight,
+    pack_oct_unorm16x2,
+    reservoir_combine,
+    sample_sirius_bounce_direction,
+    sdf_box_signed_distance,
+    sdf_clipmap_sphere_trace,
+    sdf_quantize_snorm8,
+    sdf_select_cascade,
+    sirius_luminance,
+    unpack_oct_unorm16x2,
+    verify_restir_layouts,
+    verify_sdf_clipmap_layouts,
 )
 
 
@@ -285,6 +300,173 @@ def test_ema_soft_invalidation_rgb9e5_and_rr_detachment() raises:
     for r in range(4):
         for c in range(4):
             assert_true(cell.bin_weight(r, c) >= 1)
+
+
+@always_inline
+def _lcg_u01(mut state: UInt32) -> Float32:
+    state = state * 1664525 + 1013904223
+    return Float32((state >> 8) & 0x00FFFFFF) * Float32(1.0 / 16777216.0)
+
+
+def test_restir_unbiased_furnace_and_mse_convergence() raises:
+    verify_restir_layouts()
+    verify_sdf_clipmap_layouts()
+
+    # 1. Octahedral 16:16 direction pack/unpack roundtrip
+    var d_in = Vec3f(0.35, 0.72, -0.599).normalized()
+    var d_rt = unpack_oct_unorm16x2(pack_oct_unorm16x2(d_in))
+    assert_true(d_in.dot(d_rt) > Float32(0.9999))
+
+    # 2. Online-Learned Sirius LightGuideCell -> Unbiased ReSTIR WRS Convergence (Bench #26)
+    var key = make_spatial_guide_key(Vec3f(0.2, 0.5, -0.3), Vec3f(0.0, 1.0, 0.0), 0.5, 0)
+    var cell = LightGuideCell.empty()
+    cell.key = key
+
+    # Indirect-dominant test radiance field: bright directional window/portal centered on bin (1,1)
+    # Solid angle of cone cos(theta) >= 0.90 is 2*pi*(1 - 0.90) = 0.2*pi -> avg over 4*pi = 0.05
+    var lobe_dir = clarberg_oct_decode(Vec2f(Float32(1.5 / 4.0), Float32(1.5 / 4.0)))
+    var rng: UInt32 = 0x51A7F00D
+    var gt_irrad: Float64 = 0.05 * 20.0 + 0.95 * 0.1
+
+    # Train 32B LightGuideCell online via closed-loop bin radiance accumulation + EMA
+    var hist = SIMD[DType.float32, 16](0.0)
+    var counts = SIMD[DType.float32, 16](0.0)
+    for _ in range(1024):
+        var d_tr = clarberg_oct_decode(Vec2f(_lcg_u01(rng), _lcg_u01(rng)))
+        var lv_tr = Float32(20.0) if d_tr.dot(lobe_dir) >= Float32(0.90) else Float32(0.1)
+        var uv_tr = clarberg_oct_encode(d_tr)
+        var col_tr = min(max(Int(uv_tr.x * Float32(4.0)), 0), 3)
+        var row_tr = min(max(Int(uv_tr.y * Float32(4.0)), 0), 3)
+        var bi = row_tr * 4 + col_tr
+        hist[bi] += lv_tr
+        counts[bi] += Float32(1.0)
+    var max_avg = Float32(1e-4)
+    for b in range(16):
+        if counts[b] > Float32(0.0):
+            hist[b] /= counts[b]
+        if hist[b] > max_avg:
+            max_avg = hist[b]
+    var learned_bins = SIMD[DType.uint8, 16](1)
+    for b in range(16):
+        var q = min(max(Int(hist[b] / max_avg * Float32(255.0) + Float32(0.5)), 1), 255)
+        learned_bins[b] = UInt8(q)
+    cell.accumulate_ema(learned_bins, Vec3f(Float32(gt_irrad), Float32(gt_irrad), Float32(gt_irrad)), UInt16(64), UInt16(1))
+
+    comptime N_TRIALS = 8192
+    var guided_mse: Float64 = 0.0
+    var unguided_mse: Float64 = 0.0
+    var guided_mean: Float64 = 0.0
+    var unguided_mean: Float64 = 0.0
+
+    for _ in range(N_TRIALS):
+        # Unguided 4-sample ReSTIR PT (SPEC_SIRIUS_GUIDING = 0)
+        var r_off = SiriusReservoir.empty()
+        for _ in range(4):
+            var u1 = _lcg_u01(rng)
+            var u2 = _lcg_u01(rng)
+            var pdf: Float32 = 0.0
+            var d = sample_sirius_bounce_direction(cell, False, 0.5, u1, u2, pdf)
+            var lv = Float32(20.0) if d.dot(lobe_dir) >= Float32(0.90) else Float32(0.1)
+            var rad = Vec3f(lv, lv, lv)
+            _ = r_off.update(d, rad, lv, Float32(INV_FOUR_PI) / pdf, Float32(2.0), Vec3f(0.0, 1.0, 0.0), _lcg_u01(rng))
+        r_off.finalize()
+        var est_off = Float64(r_off.estimate_radiance().x)
+        unguided_mean += est_off
+        var e_off = est_off - gt_irrad
+        unguided_mse += e_off * e_off
+
+        # Guided 4-sample ReSTIR PT (SPEC_SIRIUS_GUIDING = 1, 32B LightGuideCell + Defensive MIS)
+        var r_on = SiriusReservoir.empty()
+        for _ in range(4):
+            var um = _lcg_u01(rng)
+            var u1 = _lcg_u01(rng)
+            var u2 = _lcg_u01(rng)
+            var pdf: Float32 = 0.0
+            var d = sample_sirius_bounce_direction(cell, True, um, u1, u2, pdf)
+            var lv = Float32(20.0) if d.dot(lobe_dir) >= Float32(0.90) else Float32(0.1)
+            var rad = Vec3f(lv, lv, lv)
+            _ = r_on.update(d, rad, lv, Float32(INV_FOUR_PI) / pdf, Float32(2.0), Vec3f(0.0, 1.0, 0.0), _lcg_u01(rng))
+        r_on.finalize()
+        var est_on = Float64(r_on.estimate_radiance().x)
+        guided_mean += est_on
+        var e_on = est_on - gt_irrad
+        guided_mse += e_on * e_on
+
+    guided_mean /= Float64(N_TRIALS)
+    unguided_mean /= Float64(N_TRIALS)
+    guided_mse /= Float64(N_TRIALS)
+    unguided_mse /= Float64(N_TRIALS)
+    var mse_ratio = unguided_mse / max(guided_mse, 1e-9)
+    # Benchmark #26 Gate: >= 1.5x equal-time MSE reduction AND unbiased convergence to gt_irrad!
+    assert_true(abs(guided_mean - gt_irrad) < 0.08)
+    assert_true(mse_ratio >= 1.5)
+
+    # 3. Pairwise reservoir_combine & Variance-Guided Bilateral Denoiser check
+    var r_a = SiriusReservoir.empty()
+    _ = r_a.update(Vec3f(0.0, 1.0, 0.0), Vec3f(2.0, 1.5, 1.0), Float32(1.5), Float32(1.0), Float32(1.5), Vec3f(0.0, 1.0, 0.0), Float32(0.1))
+    r_a.finalize()
+    var r_b = SiriusReservoir.empty()
+    _ = r_b.update(Vec3f(0.0, 1.0, 0.0), Vec3f(2.0, 1.5, 1.0), Float32(1.5), Float32(1.0), Float32(1.5), Vec3f(0.0, 1.0, 0.0), Float32(0.1))
+    r_b.finalize()
+    _ = reservoir_combine(r_a, r_b, Float32(1.5), Float32(1.0), Float32(0.4))
+    r_a.finalize()
+    assert_equal(r_a.sample_count(), UInt32(2))
+    assert_almost_equal(r_a.weight_W, Float32(1.0), atol=1e-4)
+
+    var mom = DenoiseMomentState.empty()
+    for _ in range(16):
+        mom.accumulate(sirius_luminance(Vec3f(1.2, 1.0, 0.8)))
+    var w_same = eval_bilateral_denoise_weight(
+        Vec3f(0.0, 1.0, 0.0), Vec3f(0.0, 1.0, 0.0), Float32(4.0), Float32(4.01), Float32(1.0), Float32(1.02), mom.variance
+    )
+    var w_edge = eval_bilateral_denoise_weight(
+        Vec3f(0.0, 1.0, 0.0), Vec3f(1.0, 0.0, 0.0), Float32(4.0), Float32(4.0), Float32(1.0), Float32(1.0), mom.variance
+    )
+    assert_true(w_same > Float32(0.5) and w_edge < Float32(1e-4))
+    print("PASS BENCH #26 RESTIR CONVERGENCE | mse_ratio=", mse_ratio, "x guided_mean=", guided_mean, "gt=", gt_irrad)
+
+
+def test_tier0_sdf_clipmap_sphere_trace() raises:
+    # Small 16^3 x 3 test clipmap validating cascade selection, SNORM8 quantization, and sphere-trace hit!
+    var hdr = SdfClipmapHeader.default_at(Vec3f(0.0, 0.0, 0.0), Float32(0.25))
+    hdr.dim = UInt32(16)
+    assert_equal(sdf_select_cascade(Vec3f(0.5, 0.2, -0.5), hdr), 0)
+    assert_equal(sdf_select_cascade(Vec3f(2.5, 0.0, 0.0), hdr), 1)
+    assert_equal(sdf_select_cascade(Vec3f(5.0, 0.0, 0.0), hdr), 2)
+
+    var n_vox = 16 * 16 * 16 * 3
+    var buf = List[Int8](capacity=n_vox)
+    for _ in range(n_vox):
+        buf.append(Int8(127))
+
+    var box_c = Vec3f(0.0, 0.0, -0.9)
+    var box_h = Vec3f(0.45, 0.45, 0.25)
+    for cas in range(3):
+        var vsize = hdr.base_voxel_size * Float32(1 << cas)
+        var max_d = vsize * hdr.range_voxels
+        var base = cas * 16 * 16 * 16
+        for z in range(16):
+            for y in range(16):
+                for x in range(16):
+                    var wp = Vec3f(
+                        (Float32(x) + Float32(0.5) - Float32(8.0)) * vsize,
+                        (Float32(y) + Float32(0.5) - Float32(8.0)) * vsize,
+                        (Float32(z) + Float32(0.5) - Float32(8.0)) * vsize,
+                    )
+                    var d = sdf_box_signed_distance(wp, box_c, box_h)
+                    buf[base + z * 256 + y * 16 + x] = sdf_quantize_snorm8(d, max_d)
+
+    var vptr = Pointer[Int8, ImmutAnyOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
+    var hit_t: Float32 = 0.0
+    var hit = sdf_clipmap_sphere_trace(vptr, hdr, Vec3f(0.0, 0.0, 0.5), Vec3f(0.0, 0.0, -1.0), Float32(0.05), Float32(6.0), hit_t)
+    assert_true(hit)
+    # Front face of box at z = -0.9 + 0.25 = -0.65 -> expected distance from z=0.5 is 1.15m
+    assert_almost_equal(hit_t, Float32(1.15), atol=0.18)
+
+    var miss_t: Float32 = 0.0
+    var miss = sdf_clipmap_sphere_trace(vptr, hdr, Vec3f(0.0, 0.0, 0.5), Vec3f(0.0, 1.0, 0.0), Float32(0.05), Float32(6.0), miss_t)
+    assert_true(not miss)
+    _ = buf[0]
 
 
 def main() raises:
