@@ -84,6 +84,7 @@ int32_t  malphas_vk_renderer_draw_frame(
 );
 int32_t  malphas_vk_renderer_load_pak(void* renderer, const char* pak_path);
 int32_t  malphas_vk_renderer_set_swarm(void* renderer, uint32_t count, uint32_t mode);
+const MalphasGpuTelemetry* malphas_vk_renderer_telemetry_ptr(void* renderer);
 void     malphas_vk_renderer_destroy(void* renderer);
 
 #ifdef __cplusplus

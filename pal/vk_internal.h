@@ -502,6 +502,7 @@ typedef struct MalphasVkRenderer {
     VkQueryPool                      timestamp_pool[FRAMES_IN_FLIGHT];
     MalphasRgPlan                    rg_plan;
     MalphasRgTimings                 rg_timings;
+    MalphasGpuTelemetry              gpu_telemetry;
     uint32_t                         rg_pass_count_submitted[FRAMES_IN_FLIGHT];
 
     VkSwapchainKHR    swapchain;

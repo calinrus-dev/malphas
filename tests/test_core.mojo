@@ -4,10 +4,12 @@ from std.testing import assert_equal, assert_true, assert_almost_equal, TestSuit
 from std.utils import StaticTuple
 from abi.host import (
     FrameState,
+    GpuTelemetry,
     HostIoTable,
     InputEvent,
     VkCaps,
     EVENT_KEY,
+    EVENT_KEY_UP,
     EVENT_POINTER_BTN,
     FRAME_FLAG_CAMERA_WRITTEN,
     FRAME_FLAG_SHOW_GUIDES_OVERLAY,
@@ -155,23 +157,33 @@ from editor.commands import (
     CMD_ERR_NON_FINITE,
     CMD_ERR_PIE_ACTIVE,
     CMD_ERR_WRITES_LOCKED,
+    CMD_FLAG_HAS_SCALE,
     CMD_FLAG_HAS_X,
     CMD_FLAG_HAS_Y,
+    CMD_FLAG_HAS_YAW,
     CMD_FLAG_HAS_Z,
+    CMD_FLAG_NON_UNIFORM_SCALE,
     CMD_PLAY_STOP,
     CMD_PLAY_TOGGLE,
+    CMD_REDO,
     CMD_SET_TRANSFORM,
     CMD_SPAWN as ED_CMD_SPAWN,
     CMD_SRC_AGENT,
     CMD_SRC_HUMAN,
+    CMD_UNDO,
     EditorCommand,
     editor_dispatch_command,
 )
 from editor.state import (
+    BOTTOM_TAB_ASSETS,
+    BOTTOM_TAB_CONSOLE,
     EDITOR_MODE_EDIT,
     EDITOR_MODE_PAUSED,
     EDITOR_MODE_PLAY,
     GIZMO_AXIS_X,
+    GIZMO_MODE_MOVE,
+    GIZMO_MODE_ROTATE,
+    GIZMO_MODE_SCALE,
     VIEW_MODE_2D,
     VIEW_MODE_3D,
     VIS_ENTITY_EDITOR_GIZMO_BIT,
@@ -1295,6 +1307,99 @@ def test_bilingual_command_bus_checkpoints_and_spatial_vision() raises:
     _ = out_buf.unsafe_ptr()
     editor_world_destroy(state, _test_free_pages)
     assert_true(trk[unsafe_offset=0] > 0)
+    assert_equal(trk[unsafe_offset=0], trk[unsafe_offset=1])
+    assert_equal(trk[unsafe_offset=2], trk[unsafe_offset=3])
+    _trk_end(trk)
+
+
+def test_workbench_gizmos_assets_and_profiler() raises:
+    var trk = _trk_begin()
+    var state = EditorWorldState()
+    assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages, 0), Int32(0))
+
+    var prim_mem = _test_alloc_pages(UInt64(16384 * 64), 64)
+    assert_true(Bool(prim_mem))
+    var prims = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(prim_mem.value()))
+    var caps = VkCaps(0, 1, 32, 0, 8192 * 1024 * 1024, 0, 0, 0, 0, VK_CAP_REBAR, 65536)
+    var gt = GpuTelemetry(
+        5430.0, 12.0, 0.0, 54.3, 42.0, 310.0, 185.0, 114.7, 4712.0, 0.04,
+        12, 18, 0, 2, 1, 1,
+        64 * 1024 * 1024, 128 * 1024 * 1024, 2, 19, 1, 6, 6, 10, 4, 0, 0, 0, 0,
+    )
+    var frame = FrameState(
+        0, 0.016, 0.016, 1920, 1080, 1.0, 0, 960.0, 540.0, 0, 0, 0, 1, 1, 0,
+        0, 0, UInt64(Int(prims)), 0, 0, 0, 0, 0, 4096, 0, 16384, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        UInt64(Int(Pointer(to=gt))),
+    )
+
+    # Frame 0 baseline (Move gizmo)
+    var n_move = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    assert_true(n_move > 50)
+    assert_equal(state.gizmo_mode, GIZMO_MODE_MOVE)
+
+    # Switch to Rotate ('E' down + up) -> 3x32-segment 3D rings emit substantially more primitives than Move
+    var ev_rot = StaticTuple[InputEvent, 2](InputEvent(EVENT_KEY, 69, 0.0, 0.0), InputEvent(EVENT_KEY_UP, 69, 0.0, 0.0))
+    frame.frame_index = 1; frame.input_count = 2; frame.input_events_ptr = UInt64(Int(Pointer(to=ev_rot)))
+    _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    _ = ev_rot[0].code
+    assert_equal(state.gizmo_mode, GIZMO_MODE_ROTATE)
+    frame.frame_index = 2; frame.input_count = 0; frame.input_events_ptr = 0
+    var n_rot = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    assert_true(n_rot > n_move + 60)
+
+    # Switch to Scale ('R') -> cube handles + center uniform-scale cube
+    var ev_scl = InputEvent(EVENT_KEY, 82, 0.0, 0.0)
+    frame.frame_index = 3; frame.input_count = 1; frame.input_events_ptr = UInt64(Int(Pointer(to=ev_scl)))
+    _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    _ = ev_scl.code
+    assert_equal(state.gizmo_mode, GIZMO_MODE_SCALE)
+    frame.frame_index = 4; frame.input_count = 0; frame.input_events_ptr = 0
+    var n_scl = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    assert_true(n_scl > 50)
+
+    # Verify bilingual CMD_SET_TRANSFORM for Rotate (yaw) + Non-uniform Scale + Uniform Scale + Undo/Redo
+    var sel = state.selected_entity_id
+    var rcmd = EditorCommand.make(CMD_SET_TRANSFORM, CMD_SRC_HUMAN)
+    rcmd.entity_id = sel; rcmd.flags = CMD_FLAG_HAS_YAW; rcmd.f4 = Float32(1.25)
+    assert_true(editor_dispatch_command(state, frame, rcmd, _test_alloc_pages, _test_free_pages).ok)
+    var scmd = EditorCommand.make(CMD_SET_TRANSFORM, CMD_SRC_HUMAN)
+    scmd.entity_id = sel; scmd.flags = CMD_FLAG_NON_UNIFORM_SCALE; scmd.f0 = 1.5; scmd.f1 = 2.0; scmd.f2 = 0.75
+    assert_true(editor_dispatch_command(state, frame, scmd, _test_alloc_pages, _test_free_pages).ok)
+    var ucmd = EditorCommand.make(CMD_SET_TRANSFORM, CMD_SRC_HUMAN)
+    ucmd.entity_id = sel; ucmd.flags = CMD_FLAG_HAS_SCALE; ucmd.f3 = 1.8
+    assert_true(editor_dispatch_command(state, frame, ucmd, _test_alloc_pages, _test_free_pages).ok)
+    assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_UNDO, CMD_SRC_HUMAN), _test_alloc_pages, _test_free_pages).ok)
+    assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_REDO, CMD_SRC_HUMAN), _test_alloc_pages, _test_free_pages).ok)
+
+    # Open Live GPU & ECS Profiler ('P') -> adds HUD bar primitives
+    var ev_p = InputEvent(EVENT_KEY, 80, 0.0, 0.0)
+    frame.frame_index = 5; frame.input_count = 1; frame.input_events_ptr = UInt64(Int(Pointer(to=ev_p)))
+    _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    _ = ev_p.code
+    assert_equal(state.profiler_open, UInt32(1))
+    frame.frame_index = 6; frame.input_count = 0; frame.input_events_ptr = 0
+    var n_prof = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    assert_true(n_prof > n_scl + 25)
+
+    # Open Asset Browser ('B') -> opens bottom drawer on BOTTOM_TAB_ASSETS & renders asset cards
+    var ev_b = InputEvent(EVENT_KEY, 66, 0.0, 0.0)
+    frame.frame_index = 7; frame.input_count = 1; frame.input_events_ptr = UInt64(Int(Pointer(to=ev_b)))
+    _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    _ = ev_b.code
+    assert_equal(state.console_open, UInt32(1))
+    assert_equal(state.bottom_tab, BOTTOM_TAB_ASSETS)
+    frame.frame_index = 8; frame.input_count = 0; frame.input_events_ptr = 0
+    var n_ab = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    assert_true(n_ab > n_prof + 30)
+
+    # Verify steady-state 0.0% CPU idle gate still engages cleanly with Profiler + Asset Browser open!
+    frame.frame_index = 9; frame.dirty_packet_count = 0
+    _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    assert_equal(frame.request_idle_wait, UInt32(1))
+
+    _ = gt.total_gpu_us
+    _test_free_pages(prim_mem.value(), UInt64(16384 * 64))
+    editor_world_destroy(state, _test_free_pages)
     assert_equal(trk[unsafe_offset=0], trk[unsafe_offset=1])
     assert_equal(trk[unsafe_offset=2], trk[unsafe_offset=3])
     _trk_end(trk)

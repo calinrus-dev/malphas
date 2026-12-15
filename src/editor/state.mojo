@@ -31,7 +31,7 @@ from ui.ui import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C7068617307
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C7068617308
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x6869657261726304
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
@@ -68,6 +68,18 @@ comptime GIZMO_AXIS_NONE: UInt32 = 0
 comptime GIZMO_AXIS_X: UInt32 = 1
 comptime GIZMO_AXIS_Y: UInt32 = 2
 comptime GIZMO_AXIS_Z: UInt32 = 3
+comptime GIZMO_AXIS_XY: UInt32 = 4
+comptime GIZMO_AXIS_XZ: UInt32 = 5
+comptime GIZMO_AXIS_YZ: UInt32 = 6
+comptime GIZMO_AXIS_UNIFORM: UInt32 = 7
+
+comptime BOTTOM_TAB_CONSOLE: UInt32 = 0
+comptime BOTTOM_TAB_ASSETS: UInt32 = 1
+
+comptime ASSET_FILTER_ALL: UInt32 = 0
+comptime ASSET_FILTER_GEOM: UInt32 = 1
+comptime ASSET_FILTER_ORBS: UInt32 = 2
+comptime ASSET_FILTER_ARCH: UInt32 = 3
 
 comptime VP_DRAG_NONE: UInt32 = 0
 comptime VP_DRAG_ORBIT: UInt32 = 1
@@ -317,8 +329,11 @@ struct EditorWorldState(Copyable, Movable):
     var gizmo_drag_start_y: Float32
     var gizmo_drag_start_z: Float32
     var gizmo_drag_start_yaw: Float32
+    var gizmo_drag_start_angle: Float32
     var gizmo_axis_sx: Float32
     var gizmo_axis_sy: Float32
+    var gizmo_axis2_sx: Float32
+    var gizmo_axis2_sy: Float32
     var vp_drag_mode: UInt32
     var vp_drag_last_x: Float32
     var vp_drag_last_y: Float32
@@ -342,8 +357,22 @@ struct EditorWorldState(Copyable, Movable):
 
     var now_s: Float32
     var console_open: UInt32
+    var bottom_tab: UInt32
+    var profiler_open: UInt32
     var console_h: Float32
     var console_scroll: UiScrollState
+    var asset_scroll: UiScrollState
+    var asset_filter: UInt32
+    var asset_spawn_seq: UInt32
+    var pak_scanned: UInt32
+    var pak_ok: UInt32
+    var pak_entry_count: UInt32
+    var pak_mesh_count: UInt32
+    var pak_tex_count: UInt32
+    var pak_mat_count: UInt32
+    var pak_total_bytes: UInt64
+    var pak_name_buf: StaticTuple[UInt8, 48]
+    var pak_name_len: Int32
     var log_lines: StaticTuple[LogLine, LOG_CAP]
     var log_total: UInt32
 
@@ -401,8 +430,11 @@ struct EditorWorldState(Copyable, Movable):
         self.gizmo_drag_start_y = 0.0
         self.gizmo_drag_start_z = 0.0
         self.gizmo_drag_start_yaw = 0.0
+        self.gizmo_drag_start_angle = 0.0
         self.gizmo_axis_sx = 1.0
         self.gizmo_axis_sy = 0.0
+        self.gizmo_axis2_sx = 0.0
+        self.gizmo_axis2_sy = 1.0
         self.vp_drag_mode = VP_DRAG_NONE
         self.vp_drag_last_x = 0.0
         self.vp_drag_last_y = 0.0
@@ -423,8 +455,22 @@ struct EditorWorldState(Copyable, Movable):
         self.status_len = 0
         self.now_s = 0.0
         self.console_open = 0
-        self.console_h = 176.0
+        self.bottom_tab = BOTTOM_TAB_CONSOLE
+        self.profiler_open = 0
+        self.console_h = 196.0
         self.console_scroll = UiScrollState.init()
+        self.asset_scroll = UiScrollState.init()
+        self.asset_filter = ASSET_FILTER_ALL
+        self.asset_spawn_seq = 0
+        self.pak_scanned = 0
+        self.pak_ok = 0
+        self.pak_entry_count = 0
+        self.pak_mesh_count = 0
+        self.pak_tex_count = 0
+        self.pak_mat_count = 0
+        self.pak_total_bytes = 0
+        self.pak_name_buf = StaticTuple[UInt8, 48](fill=0)
+        self.pak_name_len = 0
         self.log_lines = StaticTuple[LogLine, LOG_CAP](fill=LogLine.empty())
         self.log_total = 0
         self.ctx_menu_open = 0

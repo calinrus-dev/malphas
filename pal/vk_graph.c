@@ -654,9 +654,61 @@ void malphas_vk_rg_write_timestamp(
     r->cmd_write_timestamp(cb, stage, r->timestamp_pool[fi], query_idx);
 }
 
+static void vk_sync_gpu_telemetry_snapshot(MalphasVkRenderer* r, uint32_t has_timestamps) {
+    if (!r) return;
+    MalphasGpuTelemetry* t = &r->gpu_telemetry;
+    MalphasVramStats vst;
+    malphas_vram_get_stats(&r->vram, &vst);
+    t->vram_used_bytes     = vst.used_bytes;
+    t->vram_reserved_bytes = vst.reserved_bytes;
+    t->vram_active_blocks  = vst.active_blocks;
+    t->vram_active_allocs  = vst.active_allocations;
+    t->vram_frag_ratio     = vst.fragmentation_ratio;
+    t->rt_enabled          = r->rt_enabled;
+    t->rt_blas_count       = r->rt_blas_count;
+    t->mesh_count          = r->mesh_count;
+    t->material_count      = r->material_count;
+    t->pbr_tex_count       = r->pbr_tex_count;
+    t->swarm_count         = r->swarm_count;
+    t->draw_p1_count       = r->rg_timings.draw_p1_count;
+    t->draw_p2_count       = r->rg_timings.draw_p2_count;
+    t->frustum_culled      = r->rg_timings.frustum_culled;
+    t->hiz_occluded        = r->rg_timings.hiz_occluded;
+    if (!has_timestamps) return;
+
+    t->total_gpu_us     = r->rg_timings.total_gpu_us;
+    t->rg_pass_count    = r->rg_timings.pass_count;
+    t->scene_scatter_us = 0.0f;
+    t->swarm_step_us    = 0.0f;
+    t->tlas_build_us    = 0.0f;
+    t->hiz_cull_us      = 0.0f;
+    t->vis_raster_us    = 0.0f;
+    t->hiz_build_us     = 0.0f;
+    t->sirius_us        = 0.0f;
+    t->resolve_ui_us    = 0.0f;
+    uint32_t np = r->rg_timings.pass_count;
+    if (np > r->rg_plan.pass_count) np = r->rg_plan.pass_count;
+    for (uint32_t p = 0u; p < np; ++p) {
+        const char* nm = r->rg_plan.passes[p].name;
+        const float us = r->rg_timings.pass_us[p];
+        if (!nm) continue;
+        if (strcmp(nm, "SceneScatter") == 0) t->scene_scatter_us += us;
+        else if (strcmp(nm, "GpuSwarmStep") == 0) t->swarm_step_us += us;
+        else if (strcmp(nm, "TlasBuild") == 0) t->tlas_build_us += us;
+        else if (strcmp(nm, "HiZCullP1") == 0 || strcmp(nm, "HiZCullP2") == 0) t->hiz_cull_us += us;
+        else if (strcmp(nm, "VisRasterP1") == 0 || strcmp(nm, "VisRasterP2") == 0) t->vis_raster_us += us;
+        else if (strcmp(nm, "HiZBuildP1") == 0 || strcmp(nm, "HiZBuildP2") == 0) t->hiz_build_us += us;
+        else if (strcmp(nm, "SiriusInvalidate") == 0 || strcmp(nm, "SiriusUpdate") == 0) t->sirius_us += us;
+        else if (strcmp(nm, "ResolveAndUI") == 0) t->resolve_ui_us += us;
+    }
+    t->telemetry_valid = 1u;
+}
+
 void malphas_vk_rg_read_timestamps(MalphasVkRenderer* r, uint32_t fi, uint32_t pass_count) {
-    if (!r || !r->timestamps_supported || !r->timestamp_pool[fi] ||
+    if (!r) return;
+    if (!r->timestamps_supported || !r->timestamp_pool[fi] ||
         !r->get_query_pool_results || pass_count == 0u) {
+        vk_sync_gpu_telemetry_snapshot(r, 0u);
         return;
     }
     uint32_t np = pass_count > MALPHAS_RG_MAX_PASSES ? MALPHAS_RG_MAX_PASSES : pass_count;
@@ -666,6 +718,7 @@ void malphas_vk_rg_read_timestamps(MalphasVkRenderer* r, uint32_t fi, uint32_t p
             r->device, r->timestamp_pool[fi], 0u, np * 2u,
             (size_t)(np * 2u) * sizeof(uint64_t), ticks, sizeof(uint64_t),
             VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) {
+        vk_sync_gpu_telemetry_snapshot(r, 0u);
         return;
     }
     float total = 0.0f;
@@ -678,6 +731,14 @@ void malphas_vk_rg_read_timestamps(MalphasVkRenderer* r, uint32_t fi, uint32_t p
     }
     r->rg_timings.pass_count   = np;
     r->rg_timings.total_gpu_us = total;
+    vk_sync_gpu_telemetry_snapshot(r, 1u);
+}
+
+const MalphasGpuTelemetry* malphas_vk_renderer_telemetry_ptr(void* renderer) {
+    MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
+    if (!r) return NULL;
+    vk_sync_gpu_telemetry_snapshot(r, 0u);
+    return &r->gpu_telemetry;
 }
 
 #endif /* !_WIN32 && !__APPLE__ && !__ANDROID__ */

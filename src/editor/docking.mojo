@@ -7,6 +7,7 @@ from abi.host import (
     AllocPagesFn,
     FrameState,
     FreePagesFn,
+    GpuTelemetry,
     VK_CAP_ASYNC_TRANSFER,
     VK_CAP_REBAR,
     VK_CAP_UMA_COHERENT,
@@ -16,7 +17,9 @@ from ui.ui import (
     ICON_AI_SPARK,
     ICON_CARET_DOWN,
     ICON_CLOSE,
+    ICON_CODE,
     ICON_CONSOLE,
+    ICON_CUBE,
     ICON_GIZMO_MOVE,
     ICON_GIZMO_ROTATE,
     ICON_GIZMO_SCALE,
@@ -58,7 +61,9 @@ from ui.ui import (
     ui_segmented_3,
     ui_split_h,
     ui_splitter,
+    ui_toggle_pill,
 )
+from editor.asset_browser import ASSET_CATALOG_COUNT, draw_asset_browser_body
 from editor.commands import (
     CMD_FLAG_HAS_ACCENT,
     CMD_FLAG_HAS_LIGHT,
@@ -77,6 +82,8 @@ from editor.commands import (
     editor_dispatch_command,
 )
 from editor.state import (
+    BOTTOM_TAB_ASSETS,
+    BOTTOM_TAB_CONSOLE,
     EDITOR_MODE_EDIT,
     EDITOR_MODE_PAUSED,
     EDITOR_MODE_PLAY,
@@ -307,6 +314,18 @@ def draw_topbar(
     if _tb_button(state, x, y, sz, ui_id("tb_lobes"), ICON_GRID, state.show_light_guide_lobes != 0, String("Guide lobes  L")):
         state.show_light_guide_lobes = 0 if state.show_light_guide_lobes != 0 else 1
         state.layout_dirty = 1
+    if _tb_button(state, x, y, sz, ui_id("tb_prof"), ICON_CODE, state.profiler_open != 0, String("GPU & ECS Profiler  P")):
+        state.profiler_open = 0 if state.profiler_open != 0 else 1
+        state.layout_dirty = 1
+        editor_set_status(state, "GPU & ECS Profiler ON" if state.profiler_open != 0 else "GPU & ECS Profiler OFF")
+    var assets_vis = state.console_open != 0 and state.bottom_tab == BOTTOM_TAB_ASSETS
+    if _tb_button(state, x, y, sz, ui_id("tb_assets"), ICON_CUBE, assets_vis, String("Asset Browser  B")):
+        if assets_vis:
+            state.console_open = 0
+        else:
+            state.console_open = 1
+            state.bottom_tab = BOTTOM_TAB_ASSETS
+        state.layout_dirty = 1
     var left_end = x
 
     # Centered transport
@@ -442,10 +461,10 @@ def draw_shortcuts_overlay(mut state: EditorWorldState, fb_w: Float32, fb_h: Flo
     _draw_shortcut_row(state, x1, y0 + rh * 1.0, col_w, rh, String("Enter (AI)"), String("Send or Queue prompt"))
     _draw_shortcut_row(state, x1, y0 + rh * 2.0, col_w, rh, String("Ctrl+Enter (AI)"), String("Steer / Interrupt active AI"))
     _draw_shortcut_row(state, x1, y0 + rh * 3.0, col_w, rh, String("F11 / Shift+Spc"), String("Maximize / Restore viewport"))
-    _draw_shortcut_row(state, x1, y0 + rh * 4.0, col_w, rh, String("Ctrl+1 / Ctrl+2"), String("Toggle Scene / Inspector"))
+    _draw_shortcut_row(state, x1, y0 + rh * 4.0, col_w, rh, String("Ctrl+1 / 2 / 3"), String("Scene / Inspector / Assets"))
     _draw_shortcut_row(state, x1, y0 + rh * 5.0, col_w, rh, String("2 / 3"), String("Switch 2D Ortho / 3D Persp"))
-    _draw_shortcut_row(state, x1, y0 + rh * 6.0, col_w, rh, String("` (Backtick)"), String("Toggle Console drawer"))
-    _draw_shortcut_row(state, x1, y0 + rh * 7.0, col_w, rh, String("V"), String("Toggle Velocity component"))
+    _draw_shortcut_row(state, x1, y0 + rh * 6.0, col_w, rh, String("` / B"), String("Console / Asset Browser"))
+    _draw_shortcut_row(state, x1, y0 + rh * 7.0, col_w, rh, String("P"), String("Toggle GPU & ECS Profiler"))
     _draw_shortcut_row(state, x1, y0 + rh * 8.0, col_w, rh, String("F1"), String("Toggle this shortcuts panel"))
     _draw_shortcut_row(state, x1, y0 + rh * 9.0, col_w, rh, String("Drag Splitters"), String("Resize all docked panels"))
 
@@ -455,39 +474,66 @@ def draw_shortcuts_overlay(mut state: EditorWorldState, fb_w: Float32, fb_h: Flo
     ui_overlay_end(state.ui_ctx)
 
 
-def draw_console_panel(mut state: EditorWorldState, rect: UiRect):
-    """Collapsible bottom Console drawer over the fixed Console ring buffer (newest at the bottom)."""
+def draw_console_panel(
+    mut state: EditorWorldState,
+    mut frame: FrameState,
+    rect: UiRect,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+):
+    """Collapsible tabbed bottom drawer: Console log ring buffer | VFS Asset Browser."""
     if rect.h <= 1.0:
         return
     var th = state.ui_ctx.theme
     var s = th.dpi_scale
     var h_px = state.console_h * s
-    if ui_splitter(state.ui_ctx, ui_id("split_console"), UiRect(rect.x, rect.y - 3.0, rect.w, 6.0), False, h_px, Float32(96.0) * s, Float32(480.0) * s, True):
+    if ui_splitter(state.ui_ctx, ui_id("split_console"), UiRect(rect.x, rect.y - 3.0, rect.w, 6.0), False, h_px, Float32(112.0) * s, Float32(480.0) * s, True):
         state.console_h = h_px / s
         state.layout_dirty = 1
     ui_panel(state.ui_ctx, rect, th.bg_panel, 0, 0, 0)
     _hairline(state, rect.x, rect.y, rect.x1(), rect.y + 1.0, th.border)
 
-    var hdr_h = th.scaled(28.0)
+    var hdr_h = th.scaled(30.0)
     var pad = th.pad_sm
     var n = editor_log_count(state)
-    var hbuf = Array[UInt8, 32](fill=0)
-    var hp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(hbuf.unsafe_ptr()))
-    var hn = 0
-    fmt_str(hp, hn, 32, "CONSOLE  "); fmt_u64(hp, hn, 32, UInt64(n))
-    ui_label_bytes(state.ui_ctx, UiRect(rect.x + th.pad_md, rect.y, rect.w * 0.5, hdr_h), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(hp)), hn, th.text_secondary, th.font_sm)
-    _ = hbuf.unsafe_ptr()
+    var tx = rect.x + th.pad_md
+    var ty = rect.y + (hdr_h - th.scaled(22.0)) * 0.5
+    var th_btn = th.scaled(22.0)
+    var tab_w = th.scaled(108.0)
+    if ui_toggle_pill(state.ui_ctx, ui_id("bot_tab_con"), UiRect(tx, ty, tab_w, th_btn), String("Console"), state.bottom_tab == BOTTOM_TAB_CONSOLE, ICON_CONSOLE):
+        state.bottom_tab = BOTTOM_TAB_CONSOLE
+        state.layout_dirty = 1
+    tx += tab_w + th.pad_xs
+    if ui_toggle_pill(state.ui_ctx, ui_id("bot_tab_ast"), UiRect(tx, ty, tab_w, th_btn), String("Assets"), state.bottom_tab == BOTTOM_TAB_ASSETS, ICON_CUBE):
+        state.bottom_tab = BOTTOM_TAB_ASSETS
+        state.layout_dirty = 1
+    tx += tab_w + pad
+    var cbuf = Array[UInt8, 32](fill=0)
+    var cp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(cbuf.unsafe_ptr()))
+    var cn = 0
+    if state.bottom_tab == BOTTOM_TAB_ASSETS:
+        fmt_u64(cp, cn, 32, UInt64(ASSET_CATALOG_COUNT)); fmt_str(cp, cn, 32, " assets | Click to spawn")
+    else:
+        fmt_u64(cp, cn, 32, UInt64(n)); fmt_str(cp, cn, 32, " events")
+    ui_label_bytes(state.ui_ctx, UiRect(tx, rect.y, th.scaled(220.0), hdr_h), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(cp)), cn, th.text_muted, th.font_sm)
+    _ = cbuf.unsafe_ptr()
+
     var bsz = th.scaled(22.0)
     var bx = rect.x1() - th.pad_md - bsz * 2.0 - th.pad_xs
     var by = rect.y + (hdr_h - bsz) * 0.5
-    if ui_icon_button(state.ui_ctx, ui_id("con_clear"), UiRect(bx, by, bsz, bsz), ICON_TRASH, False, 0, String("Clear console")):
-        state.log_total = 0
-        state.layout_dirty = 1
-    if ui_icon_button(state.ui_ctx, ui_id("con_hide"), UiRect(bx + bsz + th.pad_xs, by, bsz, bsz), ICON_CARET_DOWN, False, 0, String("Hide console")):
+    if state.bottom_tab == BOTTOM_TAB_CONSOLE:
+        if ui_icon_button(state.ui_ctx, ui_id("con_clear"), UiRect(bx, by, bsz, bsz), ICON_TRASH, False, 0, String("Clear console")):
+            state.log_total = 0
+            state.layout_dirty = 1
+    if ui_icon_button(state.ui_ctx, ui_id("con_hide"), UiRect(bx + bsz + th.pad_xs, by, bsz, bsz), ICON_CARET_DOWN, False, 0, String("Hide drawer")):
         state.console_open = 0
         state.layout_dirty = 1
+    _hairline(state, rect.x, rect.y + hdr_h, rect.x1(), rect.y + hdr_h + 1.0, th.border_subtle)
 
-    var list_vp = UiRect(rect.x, rect.y + hdr_h, rect.w, max(rect.h - hdr_h, Float32(0.0)))
+    var list_vp = UiRect(rect.x, rect.y + hdr_h + 1.0, rect.w, max(rect.h - hdr_h - 1.0, Float32(0.0)))
+    if state.bottom_tab == BOTTOM_TAB_ASSETS:
+        draw_asset_browser_body(state, frame, list_vp, alloc_fn, free_fn)
+        return
     _ = ui_scroll_begin(state.ui_ctx, ui_id("console_scroll"), list_vp, state.console_scroll, Float32(0.0), pad)
     var line_h = th.scaled(18.0)
     var first_vis = max(Int(state.console_scroll.scroll_y / line_h) - 1, 0)
@@ -535,9 +581,27 @@ def draw_status_bar(
     var pad = th.pad_sm
     var bsz = max(rect.h - th.scaled(6.0), Float32(16.0))
     var x = rect.x + th.pad_xs
-    if ui_icon_button(state.ui_ctx, ui_id("sb_console"), UiRect(x, rect.y + (rect.h - bsz) * 0.5, bsz, bsz), ICON_CONSOLE, state.console_open != 0, 0, String("Console")):
-        state.console_open = 0 if state.console_open != 0 else 1
-        state.console_scroll.scroll_y = 1e9
+    var con_on = state.console_open != 0 and state.bottom_tab == BOTTOM_TAB_CONSOLE
+    if ui_icon_button(state.ui_ctx, ui_id("sb_console"), UiRect(x, rect.y + (rect.h - bsz) * 0.5, bsz, bsz), ICON_CONSOLE, con_on, 0, String("Console  `")):
+        if con_on:
+            state.console_open = 0
+        else:
+            state.console_open = 1
+            state.bottom_tab = BOTTOM_TAB_CONSOLE
+            state.console_scroll.scroll_y = 1e9
+        state.layout_dirty = 1
+    x += bsz + th.pad_xs
+    var ast_on = state.console_open != 0 and state.bottom_tab == BOTTOM_TAB_ASSETS
+    if ui_icon_button(state.ui_ctx, ui_id("sb_assets"), UiRect(x, rect.y + (rect.h - bsz) * 0.5, bsz, bsz), ICON_CUBE, ast_on, 0, String("Asset Browser  B")):
+        if ast_on:
+            state.console_open = 0
+        else:
+            state.console_open = 1
+            state.bottom_tab = BOTTOM_TAB_ASSETS
+        state.layout_dirty = 1
+    x += bsz + th.pad_xs
+    if ui_icon_button(state.ui_ctx, ui_id("sb_prof"), UiRect(x, rect.y + (rect.h - bsz) * 0.5, bsz, bsz), ICON_CODE, state.profiler_open != 0, 0, String("GPU & ECS Profiler  P")):
+        state.profiler_open = 0 if state.profiler_open != 0 else 1
         state.layout_dirty = 1
     x += bsz + pad
 
@@ -570,6 +634,11 @@ def draw_status_bar(
     fmt_str(sp, sn, 128, "/"); fmt_u64(sp, sn, 128, UInt64(state.ui_ctx.out_cap))
     fmt_str(sp, sn, 128, "   ")
     fmt_str(sp, sn, 128, "3D" if state.view_mode == VIEW_MODE_3D else ("2D" if state.view_mode == VIEW_MODE_2D else "UI"))
+    if frame.gpu_telemetry_ptr != 0:
+        var gt = Pointer[GpuTelemetry, ImmutAnyOrigin](unsafe_from_address=Int(frame.gpu_telemetry_ptr))[]
+        if gt.telemetry_valid != 0:
+            fmt_str(sp, sn, 128, "   "); fmt_f32(sp, sn, 128, gt.total_gpu_us * Float32(0.001), 2); fmt_str(sp, sn, 128, "ms ")
+            fmt_str(sp, sn, 128, "RT-1" if gt.rt_enabled != 0 else "T0")
     if state.ai.last_status.total_tokens > 0 or state.ai.last_status.state != AI_STATE_IDLE or state.ai.last_status.queued_count > 0:
         fmt_str(sp, sn, 128, "   AI:")
         var ast = state.ai.last_status.state

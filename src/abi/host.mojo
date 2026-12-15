@@ -202,6 +202,48 @@ struct VkCaps(TrivialRegisterPassable):
 
 
 @fieldwise_init
+struct GpuTelemetry(TrivialRegisterPassable):
+    var total_gpu_us: Float32
+    var scene_scatter_us: Float32
+    var swarm_step_us: Float32
+    var tlas_build_us: Float32
+    var hiz_cull_us: Float32
+    var vis_raster_us: Float32
+    var hiz_build_us: Float32
+    var sirius_us: Float32
+    var resolve_ui_us: Float32
+    var vram_frag_ratio: Float32
+    var rg_pass_count: UInt32
+    var draw_p1_count: UInt32
+    var draw_p2_count: UInt32
+    var frustum_culled: UInt32
+    var hiz_occluded: UInt32
+    var telemetry_valid: UInt32
+    var vram_used_bytes: UInt64
+    var vram_reserved_bytes: UInt64
+    var vram_active_blocks: UInt32
+    var vram_active_allocs: UInt32
+    var rt_enabled: UInt32
+    var rt_blas_count: UInt32
+    var mesh_count: UInt32
+    var material_count: UInt32
+    var pbr_tex_count: UInt32
+    var swarm_count: UInt32
+    var reserved0: UInt32
+    var reserved1: UInt32
+    var reserved2: UInt64
+
+    @staticmethod
+    @always_inline
+    def empty() -> Self:
+        return Self(
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        )
+
+
+@fieldwise_init
 struct FrameState(TrivialRegisterPassable):
     var frame_index: UInt64
     var dt_seconds: Float32
@@ -239,7 +281,7 @@ struct FrameState(TrivialRegisterPassable):
     var pick_drain_frames: UInt32
     var ui_atlas_dirty: UInt32
     var ai_bridge_ptr: UInt64
-    var reserved1: UInt64
+    var gpu_telemetry_ptr: UInt64
 
 
 @fieldwise_init
@@ -262,5 +304,6 @@ def verify_abi_sizes():
     comptime assert size_of[AiStatus]() == 64, "AiStatus must be 64 bytes"
     comptime assert size_of[AiBridgeTable]() == 64, "AiBridgeTable must be 64 bytes"
     comptime assert size_of[VkCaps]() == 64, "VkCaps must be 64 bytes"
+    comptime assert size_of[GpuTelemetry]() == 128, "GpuTelemetry must be 128 bytes"
     comptime assert size_of[FrameState]() == 192, "FrameState must be 192 bytes"
     comptime assert size_of[HostTable]() == 64, "HostTable must be 64 bytes"

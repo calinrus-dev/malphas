@@ -12,7 +12,7 @@ Milestone plan for Malphas Engine. Milestones are ordered by the dominant end-to
 | **Phase 2A** | Offline glTF 2.0/GLB & mipmapped `.mtex` PBR baker (`scripts/malphas_baker.py`), C11 TLSF VRAM allocator, declarative render graph, 2-phase Hi-Z indirect culling, multi-mesh BDA pool, global bindless PBR textures (`SampleGrad`), and real surface multi-bounce Sirius GI | **Core Shipped** (BC7/ASTC KTX2 compression, async `io_uring`/Win32 streaming, and Win32/Android swapchains remaining) | `PASS VK_MESH`, `PASS BAKER`, `14/14` SPIR-V, live 4K Wayland proofs, `#25` (`308.2 us` Hi-Z cull @ 100k) |
 | **Phase 2B** | Opt-in hybrid GPU-resident ECS (`GPU_SWARM`) in portable Vulkan 1.3 Slang compute with zero-cost opt-in, dynamic TLSF scaling up to 1M+ entities, and Bit-31 Visibility Buffer picking | **Core Shipped** (`GpuToCpuEventRing` & incremental compaction remaining) | `#27` (`586.8 us` @ 1M entities, `0 B` when unused, Bit-31 pick verified; [`bench/GPU_RESULTS.md`](../bench/GPU_RESULTS.md)) |
 | **Phase 3** | Multi-bounce Sirius GI: PBR visibility-buffer resolve (`SampleGrad`), **Tier 1 hardware `VK_KHR_ray_query` BLAS/TLAS** (`pal/vk_rt.c`), Tier 0 `128^3` SDF clipmap, ReSTIR DI+PT, spatiotemporal denoiser | **Tier 1 RT & PBR Resolve Shipped** (Tier 0 `128^3` SDF clipmap, ReSTIR & denoiser remaining) | `17/17` SPIR-V, `54.3 us` `TlasBuild`, `114.7 us` Sirius RT (`5.43 ms` @ 4K; [`bench/GPU_RESULTS.md`](../bench/GPU_RESULTS.md)) |
-| **Phase 4** | Workbench and assets: asset browser over `malphas_vfs`, rotate/scale gizmos, baked MTSDF fonts, live DAG + GPU profiler | Planned | — |
+| **Phase 4** | Workbench and assets: full 3D Move/Rotate/Scale gizmos, Asset Browser over `malphas_vfs`, live Vulkan 1.3 GPU timestamp + TLSF VRAM + Planar ECS profiler HUD, baked MTSDF fonts | **Core Shipped** (offline `tools/bake_mtsdf` font baking & drag-and-drop preview remaining) | `test_workbench_gizmos_assets_and_profiler`, live 4K Wayland proofs (`5.75 ms` @ 4K, `0` idle GPU frames) |
 | **Phase 5** | Action/axis input, SoA Jolt physics bridge, `miniaudio` spatial audio, `.mpak` shipping bundles | Planned | — |
 
 ---
@@ -99,14 +99,15 @@ Milestone plan for Malphas Engine. Milestones are ordered by the dominant end-to
 
 ---
 
-## Phase 4 — Advanced Workbench & Assets
+## Phase 4 — Advanced Workbench & Assets *(Core Shipped)*
 
-**Branch:** `phase-4/advanced-workbench-assets`
+### Shipped in This Milestone
+- **Full 3D Gizmos (`src/editor/gizmos.mojo`):** Mode-distinct 3D viewport gizmos all routed strictly through `EditorCommand` (`CMD_SET_TRANSFORM` + Undo coalescing + live drag readout): Move (chevron arrowheads + dual-axis XY/XZ/YZ plane quads), Rotate (3 depth-cued 3D circular gimbal rings, 45° ticks, trackball rim, screen-space `atan2` angular drag with `Shift` fine / `Ctrl` 15° snap), and Scale (sharp cube handles per axis + center uniform-scale cube).
+- **Asset Browser over `malphas_vfs` (`src/editor/asset_browser.mojo`):** Collapsible tabbed bottom drawer (`Console` | `Assets`, `B` / `Ctrl+3`) inspecting live `MPAK0001` archives via `HostIoTable` + `mpak_load_via_io` (zero resident RAM kept), category filters (`All`, `Meshes`, `Orbs`, `Studio`), GPU pool readouts, and 1-click prefab instantiation via bilingual `CMD_SPAWN`.
+- **Live Vulkan 1.3 GPU Timestamp & Planar ECS Profiler HUD (`pal/malphas_abi.h`, `pal/vk_graph.c`, `src/editor/profiler_overlay.mojo`):** Typed 128B `MalphasGpuTelemetry` ABI (`MalphasFrameState.gpu_telemetry_ptr` preserving strict 192B size) streaming real hardware Vulkan 1.3 per-pass timestamps (`TlasBuild`, `HiZCull`, `VisRaster`, `HiZBuild`, `SiriusGI`, `Resolve+UI`, `GpuSwarm`), TLSF VRAM allocation/block bars, Hi-Z culling counts, RT Tier-1 BLAS badges, and Planar ECS stats into a translucent viewport overlay (`P`) and footer telemetry readout while preserving `0.0%` idle wait.
 
-### Deliverables
-- **Asset Browser over `malphas_vfs`:** Live `.mpak` / filesystem asset browser, drag-and-drop prefab/mesh instantiation, and hot-reload status badges driven by `AssetRegistry`.
-- **Full 3D Gizmos & Baked `64 KiB` MTSDF Typography:** Extend translation gizmos with Rotate rings and Scale handles; add offline `tools/bake_mtsdf` (`msdfgen` / `stb_truetype` strictly offline) for high-DPI custom font atlases while keeping `malphas_ui`'s zero-dep embedded atlas as instant fallback.
-- **Live ECS DAG Wave + GPU Timestamp Profiler Overlay:** Real-time visualization of `EcsSchedule` parallel waves, dirty-tile counts, Sirius cache occupancy, and Vulkan `vkCmdWriteTimestamp` pass timings inside the Workbench.
+### Remaining Phase 4 Deliverables
+- **Offline `64 KiB` MTSDF Typography & Drag-and-Drop Asset Preview:** Add offline `tools/bake_mtsdf` (`msdfgen` / `stb_truetype` strictly offline) for custom high-DPI font atlases alongside the zero-dep embedded `512x512` SDF atlas, drag-and-drop viewport ghost previews, and live `EcsSchedule` parallel DAG wave visualization.
 
 ### Exit Gates
 - `0.00 ms` CPU UI work when `ch3_editor == 0` and `pick_drain_frames == 0`; entire Workbench UI renders in a single instanced draw call.
