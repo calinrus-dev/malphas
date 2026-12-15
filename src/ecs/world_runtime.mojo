@@ -388,8 +388,8 @@ def ecs_schedule_run(
     dispatch_jobs: Optional[DispatchJobsFn],
     has_dispatch: Bool,
 ) -> UInt32:
-    """
-    Executes all scheduled DAG waves:
+    """Executes all scheduled DAG waves with deterministic command barriers.
+
     - Conflict-free multi-system waves run concurrently over host_dispatch_jobs (<=4 C ABI args)
     - Deterministic per-worker command flush executes between waves automatically
     - Updates each system's independent last_run_epoch for non-destructive Change Detection

@@ -1,0 +1,351 @@
+#!/usr/bin/env python3
+"""Staff-grade packaging, standalone Mojo .mojoc precompilation, and relocatable bundle verifier."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DIST_DIR = ROOT / "dist"
+ENGINE_VERSION = "0.1.0"
+
+STANDALONE_PACKAGES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("math", ()),
+    ("vfs", ()),
+    ("ui", ()),
+    ("sirius", ("math",)),
+    ("ecs", ("math",)),
+)
+
+CONSUMER_SMOKE_MOJO = """\"\"\"Out-of-tree consumer smoke test using ONLY precompiled .mojoc packages (zero src/ access).\"\"\"
+
+from std.ffi import external_call
+from math import Vec3f, TILE_WIDTH, verify_xform_layouts
+from vfs import MpakReader, MpakSlice, VFS_OK, mpak_open, mpak_read_slice, verify_vfs_layouts
+from ui import UI_ATLAS_W, UI_ATLAS_H, verify_all_ui_layouts
+from sirius import LightGuideCell, make_spatial_guide_key, verify_sirius_layouts
+from ecs import EcsWorld, verify_ecs_layouts
+
+
+def main() raises:
+    verify_xform_layouts()
+    verify_vfs_layouts()
+    verify_all_ui_layouts()
+    verify_sirius_layouts()
+    verify_ecs_layouts()
+    var v = Vec3f(1.0, 2.0, 3.0)
+    comptime assert TILE_WIDTH == 8 and UI_ATLAS_W == 512 and UI_ATLAS_H == 512
+    var key = make_spatial_guide_key(v, Vec3f(0.0, 1.0, 0.0), Float32(0.5), UInt32(0))
+    if (key & 1) == 0:
+        raise Error("invalid sirius spatial key")
+    var pak_path = String("__PAK_PATH__\0")
+    var mode = String("rb\0")
+    var fp = external_call["fopen", Int](pak_path.as_bytes().unsafe_ptr(), mode.as_bytes().unsafe_ptr())
+    if fp == 0:
+        raise Error("cannot open bundled showcase.mpak")
+    _ = external_call["fseek", Int32](fp, Int64(0), Int32(2))
+    var sz = external_call["ftell", Int64](fp)
+    _ = external_call["fseek", Int32](fp, Int64(0), Int32(0))
+    var buf = external_call["malloc", Int](Int(sz))
+    var rd = external_call["fread", Int](buf, Int(1), Int(sz), fp)
+    _ = external_call["fclose", Int32](fp)
+    var rdr = MpakReader.empty()
+    if mpak_open(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=buf), UInt64(rd), rdr) != VFS_OK:
+        raise Error("mpak_open failed on bundled showcase.mpak")
+    var sl = MpakSlice.empty()
+    if mpak_read_slice(rdr, "mesh/0.mmesh", sl) != VFS_OK or sl.size < 64:
+        raise Error("missing mesh/0.mmesh in bundled showcase.mpak")
+    external_call["free", NoneType](OpaquePointer[MutUntrackedOrigin](unsafe_from_address=buf))
+    print("PASS EXTERNAL PACKAGE CONSUMER | imported 5 .mojoc packages & verified bundled showcase.mpak")
+"""
+
+
+def _run(cmd: list[str], cwd: Path | None = None) -> None:
+    print("+", " ".join(cmd))
+    subprocess.run(cmd, cwd=str(cwd) if cwd else None, check=True)
+
+
+def _capture(cmd: list[str]) -> str:
+    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    return res.stdout.strip() if res.returncode == 0 else "unknown"
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _make_executable(path: Path) -> None:
+    mode = path.stat().st_mode
+    path.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def build_standalone_packages(out_dir: Path) -> list[Path]:
+    """Precompiles each standalone Mojo package in strict isolation into .mojoc archives."""
+    mojo = shutil.which("mojo")
+    if not mojo:
+        raise RuntimeError("'mojo' compiler not found in PATH (run via pixi)")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    built: list[Path] = []
+
+    for pkg_name, deps in STANDALONE_PACKAGES:
+        src_pkg = ROOT / "src" / pkg_name
+        if not (src_pkg / "__init__.mojo").is_file():
+            raise RuntimeError(f"Missing {src_pkg.relative_to(ROOT)}/__init__.mojo")
+
+        with tempfile.TemporaryDirectory(prefix=f"malphas_pkg_{pkg_name}_") as td:
+            stage = Path(td)
+            # Only copy the target package + already-built dependency .mojoc files into isolated stage
+            shutil.copytree(src_pkg, stage / pkg_name)
+            for dep in deps:
+                dep_mojoc = out_dir / f"{dep}.mojoc"
+                if not dep_mojoc.is_file():
+                    raise RuntimeError(f"Dependency package missing: {dep_mojoc}")
+                shutil.copy2(dep_mojoc, stage / f"{dep}.mojoc")
+
+            out_mojoc = out_dir / f"{pkg_name}.mojoc"
+            _run([
+                mojo, "precompile",
+                "--Werror",
+                "-I", str(stage),
+                str(stage / pkg_name),
+                "-o", str(out_mojoc),
+            ])
+            built.append(out_mojoc)
+
+    # Also build compiler-version-independent source archive of all 5 standalone libraries
+    src_tar = out_dir.parent / f"malphas-libs-src-{ENGINE_VERSION}.tar.gz"
+    with tarfile.open(src_tar, "w:gz") as tf:
+        for pkg_name, _ in STANDALONE_PACKAGES:
+            tf.add(ROOT / "src" / pkg_name, arcname=f"malphas-libs/{pkg_name}")
+        for lic in ("LICENSE-MIT", "LICENSE-APACHE"):
+            p = ROOT / lic
+            if p.is_file():
+                tf.add(p, arcname=f"malphas-libs/{lic}")
+
+    print(f"PASS PACKAGES | precompiled {len(built)}/5 standalone .mojoc libraries into {out_dir.relative_to(ROOT)}")
+    return built
+
+
+def verify_external_packages(pkg_dir: Path, pak_path: Path) -> None:
+    """Verifies consuming all 5 .mojoc packages from an external temp directory with ZERO src/ access."""
+    mojo = shutil.which("mojo")
+    if not mojo:
+        raise RuntimeError("'mojo' compiler not found in PATH")
+
+    with tempfile.TemporaryDirectory(prefix="malphas_consumer_") as td:
+        tmp = Path(td)
+        app = tmp / "consumer.mojo"
+        app.write_text(CONSUMER_SMOKE_MOJO.replace("__PAK_PATH__", str(pak_path.resolve())), encoding="utf-8")
+        _run([mojo, "run", "-I", str(pkg_dir.resolve()), str(app)], cwd=tmp)
+
+
+def build_release_bundle() -> tuple[Path, Path]:
+    """Assembles a relocatable FHS release directory, pkg-config SDK, SHA256SUMS, and .tar.gz."""
+    sys_name = platform.system().lower()
+    arch = platform.machine().lower()
+    lib_ext = ".dylib" if sys_name == "darwin" else ".so"
+    bundle_name = f"malphas-engine-{ENGINE_VERSION}-{sys_name}-{arch}"
+    stage = DIST_DIR / bundle_name
+    if stage.exists():
+        shutil.rmtree(stage)
+
+    pkg_dir = DIST_DIR / "packages"
+    if not all((pkg_dir / f"{p}.mojoc").is_file() for p, _ in STANDALONE_PACKAGES):
+        build_standalone_packages(pkg_dir)
+
+    required_files = {
+        "pal": ROOT / "build" / "verify" / "pal_posix",
+        "editor_lib": ROOT / "build" / "host-editor" / f"libmalphas_core{lib_ext}",
+        "player_lib": ROOT / "build" / "host-player" / f"libmalphas_core{lib_ext}",
+        "showcase_pak": ROOT / "build" / "assets" / "showcase.mpak",
+        "shaders_dir": ROOT / "build" / "shaders",
+    }
+    for label, path in required_files.items():
+        if not path.exists():
+            raise RuntimeError(f"Missing build artifact '{label}' at {path}; run build-pal, build-shaders, build-editor, build-player, bake-showcase first")
+
+    for sub in ("bin", "libexec", "lib/pkgconfig", "include/malphas", "packages", "share/malphas/shaders", "share/malphas/assets"):
+        (stage / sub).mkdir(parents=True, exist_ok=True)
+
+    shutil.copy2(required_files["pal"], stage / "libexec" / "malphas_pal")
+    _make_executable(stage / "libexec" / "malphas_pal")
+    shutil.copy2(required_files["editor_lib"], stage / "lib" / f"libmalphas_editor{lib_ext}")
+    shutil.copy2(required_files["player_lib"], stage / "lib" / f"libmalphas_player{lib_ext}")
+    shutil.copy2(required_files["showcase_pak"], stage / "share" / "malphas" / "assets" / "showcase.mpak")
+
+    spv_files = sorted(required_files["shaders_dir"].glob("*.spv"))
+    if len(spv_files) < 12:
+        raise RuntimeError(f"Expected >= 12 compiled SPIR-V shaders, found {len(spv_files)}")
+    for spv in spv_files:
+        shutil.copy2(spv, stage / "share" / "malphas" / "shaders" / spv.name)
+
+    for hdr in ("malphas_abi.h", "vk_alloc.h", "vk_graph.h", "vk_mesh.h", "vk_bootstrap.h"):
+        shutil.copy2(ROOT / "pal" / hdr, stage / "include" / "malphas" / hdr)
+
+    for pkg_name, _ in STANDALONE_PACKAGES:
+        shutil.copy2(pkg_dir / f"{pkg_name}.mojoc", stage / "packages" / f"{pkg_name}.mojoc")
+
+    # Optional cross-compiled core artifacts
+    cross_candidates = (
+        (ROOT / "build" / "win64-editor" / "malphas_core.dll", "malphas_core_win64_editor.dll"),
+        (ROOT / "build" / "win64-player" / "malphas_core.dll", "malphas_core_win64_player.dll"),
+        (ROOT / "build" / "android-arm64-player" / "malphas_core_android.o", "malphas_core_android_arm64_player.o"),
+    )
+    cross_included: list[str] = []
+    for src_c, dst_name in cross_candidates:
+        if src_c.is_file():
+            (stage / "share" / "malphas" / "cross").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_c, stage / "share" / "malphas" / "cross" / dst_name)
+            cross_included.append(dst_name)
+
+    # Relocatable POSIX launchers
+    for mode, lib_name in (("editor", f"libmalphas_editor{lib_ext}"), ("player", f"libmalphas_player{lib_ext}")):
+        launcher = stage / "bin" / f"malphas-{mode}"
+        launcher.write_text(
+            "#!/usr/bin/env sh\n"
+            "set -eu\n"
+            'ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"\n'
+            f'exec "$ROOT/libexec/malphas_pal" \\\n'
+            f'  --core "$ROOT/lib/{lib_name}" \\\n'
+            '  --shaders "$ROOT/share/malphas/shaders" \\\n'
+            '  --pak "$ROOT/share/malphas/assets/showcase.mpak" \\\n'
+            '  "$@"\n',
+            encoding="utf-8",
+        )
+        _make_executable(launcher)
+
+    for cli_src, cli_name in (("malphas_baker.py", "malphas-baker"), ("malphas_ctl.py", "malphas-ctl")):
+        dst_cli = stage / "bin" / cli_name
+        shutil.copy2(ROOT / "scripts" / cli_src, dst_cli)
+        _make_executable(dst_cli)
+
+    # Standard pkg-config descriptor for C ABI consumers
+    pc_file = stage / "lib" / "pkgconfig" / "malphas-abi.pc"
+    pc_file.write_text(
+        "prefix=${pcfiledir}/../..\n"
+        "includedir=${prefix}/include/malphas\n"
+        "libdir=${prefix}/lib\n\n"
+        "Name: malphas-abi\n"
+        "Description: Malphas Engine freestanding C11/Mojo ABI headers and shared cores\n"
+        f"Version: {ENGINE_VERSION}\n"
+        "Cflags: -I${includedir}\n",
+        encoding="utf-8",
+    )
+
+    for doc_name in ("LICENSE-MIT", "LICENSE-APACHE", "README.md"):
+        p = ROOT / doc_name
+        if p.is_file():
+            shutil.copy2(p, stage / doc_name)
+
+    # Manifest + deterministic SHA256SUMS
+    git_sha = _capture(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"])
+    mojo_ver = _capture(["mojo", "--version"])
+    manifest = {
+        "name": "malphas-engine",
+        "version": ENGINE_VERSION,
+        "git_sha": git_sha,
+        "platform": f"{sys_name}-{arch}",
+        "mojo_version": mojo_ver,
+        "shader_count": len(spv_files),
+        "standalone_packages": [f"{p}.mojoc" for p, _ in STANDALONE_PACKAGES],
+        "cross_artifacts": cross_included,
+    }
+    (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+    checksum_lines: list[str] = []
+    for fpath in sorted(p for p in stage.rglob("*") if p.is_file() and p.name != "SHA256SUMS"):
+        rel = fpath.relative_to(stage).as_posix()
+        checksum_lines.append(f"{_sha256_file(fpath)}  {rel}")
+    (stage / "SHA256SUMS").write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
+
+    tar_path = DIST_DIR / f"{bundle_name}.tar.gz"
+    with tarfile.open(tar_path, "w:gz") as tf:
+        tf.add(stage, arcname=bundle_name)
+
+    print(
+        f"PASS BUNDLE | {tar_path.relative_to(ROOT)} ({tar_path.stat().st_size // 1024} KiB) | "
+        f"shaders={len(spv_files)} packages=5 cross={len(cross_included)} files={len(checksum_lines)}"
+    )
+    return stage, tar_path
+
+
+def verify_release_tarball(tar_path: Path) -> None:
+    """Extracts the release tarball into an isolated /tmp directory and runs full end-to-end checks."""
+    with tempfile.TemporaryDirectory(prefix="malphas_dist_verify_") as td:
+        tmp = Path(td)
+        with tarfile.open(tar_path, "r:gz") as tf:
+            tf.extractall(tmp)
+        roots = [p for p in tmp.iterdir() if p.is_dir()]
+        if len(roots) != 1:
+            raise RuntimeError(f"Expected 1 root dir in tarball, found {roots}")
+        broot = roots[0]
+
+        # 1. Verify every SHA-256 entry
+        for line in (broot / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+            expected, rel = line.split("  ", 1)
+            actual = _sha256_file(broot / rel)
+            if actual != expected:
+                raise RuntimeError(f"SHA256 mismatch for {rel}")
+
+        # 2. Verify relocatable player launcher (--headless-check) & baker CLI
+        _run([str(broot / "bin" / "malphas-player"), "--headless-check"], cwd=tmp)
+        _run([
+            sys.executable, str(broot / "bin" / "malphas-baker"),
+            "--inspect", str(broot / "share" / "malphas" / "assets" / "showcase.mpak"),
+        ], cwd=tmp)
+
+        # 3. Verify importing all 5 .mojoc packages from extracted bundle with ZERO repo access
+        verify_external_packages(broot / "packages", broot / "share" / "malphas" / "assets" / "showcase.mpak")
+        print(f"PASS DIST VERIFY | extracted & verified relocatable bundle {tar_path.name} (SHA256 + headless + baker + 5 .mojoc)")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Malphas Engine Staff-grade package & release bundle builder.")
+    parser.add_argument("--packages", action="store_true", help="Precompile & verify the 5 standalone .mojoc packages")
+    parser.add_argument("--bundle", action="store_true", help="Build relocatable FHS release bundle + tarball")
+    parser.add_argument("--verify-bundle", action="store_true", help="Extract & verify the release tarball out-of-tree")
+    args = parser.parse_args()
+
+    if not (args.packages or args.bundle or args.verify_bundle):
+        args.packages = True
+        args.bundle = True
+        args.verify_bundle = True
+
+    if args.packages:
+        build_standalone_packages(DIST_DIR / "packages")
+        pak = ROOT / "build" / "assets" / "showcase.mpak"
+        if pak.is_file():
+            verify_external_packages(DIST_DIR / "packages", pak)
+
+    tar_path: Path | None = None
+    if args.bundle:
+        _, tar_path = build_release_bundle()
+
+    if args.verify_bundle:
+        if tar_path is None:
+            sys_name = platform.system().lower()
+            arch = platform.machine().lower()
+            tar_path = DIST_DIR / f"malphas-engine-{ENGINE_VERSION}-{sys_name}-{arch}.tar.gz"
+        verify_release_tarball(tar_path)
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

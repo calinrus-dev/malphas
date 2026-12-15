@@ -6,7 +6,7 @@ This document describes Malphas Engine's standalone Mojo libraries and layer gra
 
 ## 1. Standalone Libraries & Unidirectional Layering
 
-Malphas splits `src/` into **five physically isolated standalone Mojo libraries** (`math`, `vfs`, `ui`, `sirius`, `ecs`) plus thin engine integration layers (`abi`, `rhi`, `entry_player.mojo`, and isolated `editor/` / `entry_editor.mojo`). Offline asset tooling (planned under `tools/`) is never linked into runtime binaries.
+Malphas splits `src/` into **five physically isolated standalone Mojo libraries** (`math`, `vfs`, `ui`, `sirius`, `ecs`) with `__init__.mojo` package entrypoints (precompiled to `.mojoc` via `pixi run build-packages`) plus thin engine integration layers (`abi`, `rhi`, `entry_player.mojo`, and isolated `editor/` / `entry_editor.mojo`). Offline asset baking (`scripts/malphas_baker.py`) and release bundling (`scripts/package_dist.py`) are never linked into runtime binaries.
 
 ```text
                         +---------------------------------------+
@@ -86,15 +86,15 @@ All engine logic in `src/` compiles into a freestanding shared library (`libmalp
 
 ### 2.2. Native Cross-Platform Windowing & Race-Free `0.0%` Idle
 - **Linux Native Wayland + XCB Fallback (`pal/pal_posix.c`, `pal/pal_wayland.c`, `pal/pal_xcb.c`):** Automatically selects native Wayland (`wl_display` + `xdg_wm_base` + `VK_KHR_wayland_surface`) when `WAYLAND_DISPLAY` is set (unless `MALPHAS_BACKEND=xcb`) and falls back silently to XCB (`VK_KHR_xcb_surface`). Applies native OS cursor shapes (`wp_cursor_shape_manager_v1` with `libwayland-cursor.so.0` fallback on Wayland, X11 glyph cursors on XCB, `WM_SETCURSOR` on Win32). Uses `epoll` multiplexing (`inotify` + `pal_ai` wake pipe) with `wl_display_prepare_read`/`flush`/`poll` for true `0.0%` CPU idle wait; `Escape` is never intercepted as app exit.
-- **Win32 (`pal/pal_win32.c`):** Full normalized keyboard/text/mouse/scroll input, per-monitor DPI (`GetDpiForWindow`), Win32 `CreateFileA` binary `MalphasHostIoTable`, `CopyFileA` + `LoadLibraryA` hot-reload, and `WaitMessage()` `0.0%` idle wait.
+- **Win32 (`pal/pal_win32.c`):** Full normalized keyboard/text/mouse/scroll input, per-monitor DPI (`GetDpiForWindow`), Win32 `CreateFileA` binary `MalphasHostIoTable`, `CopyFileA` + `LoadLibraryA` hot-reload, and `WaitMessage()` `0.0%` idle wait (compiled and tested under MSVC `/W4 /WX` in CI). **Limitation:** native `VK_KHR_win32_surface` Vulkan swapchain presentation is not wired yet; live visual rendering currently runs on Linux (Wayland/XCB).
 - **`pick_drain_frames` Idle Race Fix:** Under `FRAMES_IN_FLIGHT = 2`, PAL never enters blocking `poll(-1)` / `WaitMessage()` while `frame.pick_drain_frames > 0`, decrementing it once per presented frame so Visibility Buffer pick readbacks always land cleanly before idling.
 
 ### 2.3. Lock-Free 16-Thread `JobPool` (`pal/pal_jobs.c`) & Target Lowering
 - **16-Thread Work-Stealing Pool:** Scales up to `16` concurrent execution threads (`JOB_POOL_MAX_WORKERS = 15` background workers + calling main thread as worker `0`), auto-detected from `sysconf(_SC_NPROCESSORS_ONLN)` and clampable via `MALPHAS_MAX_THREADS`. Uses a 64B-isolated `_Atomic uint64_t next_item` cursor and C11 `memory_order_seq_cst` Dekker spin-then-park (`0.0%` idle CPU), verified race-free under Clang/GCC ASan+UBSan and Clang TSan.
 - **Schema-Checked Hot-Reload & Cross-Compilation (`scripts/build_core.py`):**
   - Linux `inotify` + private `/tmp/malphas_core_<pid>_<gen>.so` staging validates 64-bit `schema_hash` descriptors before swapping function pointers in place.
-  - **Windows (`x86_64`):** Freestanding LLVM IR scrubbed to `x86_64-pc-windows-msvc` (`m:w` COFF datalayout, zero `@__gxx_personality`), compiled via `clang` + `lld -Wl,/NOENTRY` + `kgen_rt_shim.c` into `malphas_core.dll`.
-  - **Android (`arm64-v8a`, API 31+):** Lowered to `aarch64-linux-android31` PIC object linked with `pal/pal_android.c` + `pal/kgen_rt_shim.c`.
+  - **Windows (`x86_64`):** Freestanding LLVM IR (`-D ASSERT=none`, portable `x86-64-v3` attributes) scrubbed to `x86_64-pc-windows-msvc` (`m:w` COFF datalayout, zero `@__gxx_personality`), compiled via `clang` + `lld-link /DLL /NOENTRY` + freestanding `kgen_rt_shim.c` (`-DMALPHAS_WIN64_FREESTANDING_DLL`) into zero-CRT `malphas_core.dll` (`44 KiB` player / `825 KiB` editor) directly from Linux without a Windows SDK (verified in CI).
+  - **Android (`arm64-v8a`, API 31+):** Freestanding LLVM IR scrubbed to `aarch64-unknown-linux-android31` (portable `generic` CPU, AArch64 datalayout) and compiled to `malphas_core_android.o` (`36 KiB` PIC object, verified by `llvm-nm -u` in CI) for linking with `pal/pal_android.c` (native `VK_KHR_android_surface` swapchain planned).
 
 ---
 

@@ -5,6 +5,7 @@
 __pycache__/
 *.pyc
 *.mojopkg
+*.mojoc
 *.o
 *.obj
 *.ll

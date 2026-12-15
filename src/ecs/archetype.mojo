@@ -174,8 +174,8 @@ struct ArchetypeEdge(TrivialRegisterPassable):
 
 @fieldwise_init
 struct Archetype(TrivialRegisterPassable):
-    """
-    Strictly 512-byte contiguous archetype supporting:
+    """Strictly 512-byte contiguous archetype with hot/cold chunks and inline edges.
+
     - 256-bit CompMask256 (w0..w3)
     - Flat contiguous PAL-backed slab_ptrs array (zero linked-list walk, zero 4096-slab truncation)
     - Fixed-tile chunks (8 -> 64 -> 512) for complex entities & L1-packed 1K..16K chunks for lightweight entities

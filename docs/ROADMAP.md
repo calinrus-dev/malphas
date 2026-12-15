@@ -8,8 +8,8 @@ Milestone plan for Malphas Engine. Milestones are ordered by the dominant end-to
 
 | Milestone | Focus | Status | Benchmarks / Gates |
 | :--- | :--- | :--- | :--- |
-| **Baseline** | Standalone libraries (`math`, `ecs`, `vfs`, `ui`, `sirius`), Planar ECS, GPU scene mirror, Sirius GI data path, cross-platform PAL, Malphas Workbench | **Shipped** | `5/5` standalone gate, `#01`–`#24` |
-| **Phase 2A** | Offline glTF 2.0/GLB baker (`scripts/malphas_baker.py`), C11 TLSF VRAM allocator, declarative render graph, 2-phase Hi-Z indirect culling, multi-mesh BDA pool & barycentric PBR + real Sirius bounce GI | **Shipped** (Win32/MoltenVK swapchain & KTX2 streaming next) | `PASS VK_MESH`, `PASS BAKER`, `12/12` SPIR-V, live 4K Wayland A/B |
+| **Baseline** | Standalone libraries (`math`, `ecs`, `vfs`, `ui`, `sirius`) + `.mojoc` & relocatable release packaging (`pixi run dist`), Planar ECS, GPU scene mirror, Sirius GI data path, Linux Wayland/XCB + Win32/Android core PAL, Malphas Workbench + Bilingual Agent Bus | **Shipped** | `pixi run test`, `pixi run dist`, `#01`–`#24` |
+| **Phase 2A** | Offline glTF 2.0/GLB baker (`scripts/malphas_baker.py`), C11 TLSF VRAM allocator, declarative render graph, 2-phase Hi-Z indirect culling, multi-mesh BDA pool & barycentric GGX PBR + real surface multi-bounce Sirius GI | **Core Shipped** (Win32/Android swapchains, KTX2 textures & `#25` remaining) | `PASS VK_MESH`, `PASS BAKER`, `12/12` SPIR-V, live 4K Wayland A/B |
 | **Phase 2B** | Opt-in hybrid GPU-resident ECS (`GPU_SWARM`) with 3-tier UMA / ReBAR / async-DMA transfer | Planned (opt-in) | `#27` |
 | **Phase 3** | Multi-bounce Sirius GI: PBR visibility-buffer resolve, Tier 1 TLAS/ray query, Tier 0 `128^3` SDF clipmap, ReSTIR DI+PT, denoiser | Planned | `#26` |
 | **Phase 4** | Workbench and assets: asset browser over `malphas_vfs`, rotate/scale gizmos, baked MTSDF fonts, live DAG + GPU profiler | Planned | — |

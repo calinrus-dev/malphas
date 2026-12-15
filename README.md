@@ -2,26 +2,37 @@
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
 
-A data-oriented game engine written in **Mojo 1.2.0**, with a freestanding core, a C11 platform layer, and a Vulkan 1.3 renderer.
+A data-oriented game engine written in **Mojo 1.2.0**, built around a freestanding shared-library core, a C11 platform layer (`pal/`), a Vulkan 1.3 dynamic-rendering backend, and **five physically isolated standalone Mojo systems libraries** (`math`, `vfs`, `ui`, `sirius`, `ecs`).
 
-Malphas is also **five standalone Mojo systems libraries** — `math`, `ecs`, `vfs`, `ui`, and `sirius` — that have no dependency on the platform layer, Vulkan, or the editor. Use any of them on its own.
+> [!IMPORTANT]
+> **Honest Project Status:** Malphas is an actively engineered systems engine under rapid development. The **live Vulkan 1.3 visual renderer and Workbench currently run on Linux (native Wayland + XCB fallback)**. Windows x64 and Android arm64 have CI-verified freestanding Mojo cores (`malphas_core.dll` and `malphas_core_android.o`) and C11 host/input/I/O PAL harnesses (`pal_win32.c`, `pal_android.c`), **not** native Win32/Android Vulkan swapchains yet. See [Platform & Capability Matrix](#platform--capability-matrix) and [`docs/ROADMAP.md`](docs/ROADMAP.md) for exact verified vs. planned scope.
 
-> [!NOTE]
-> Malphas is under active development. APIs change without notice. See the [roadmap](docs/ROADMAP.md) for what ships today and what is planned.
+---
 
-## Highlights
+## Platform & Capability Matrix
 
-- **Planar ECS** (`malphas_ecs`): compile-time per-field SoA from `std.reflection.reflect`, `Cold[T]` hot/cold chunk splitting, and a compile-time `AccessSpec` scheduler that builds the system DAG from declared access. Leads Flecs v4.2.0 on **14/22** and Bevy ECS 0.20.1 on **20/22** shared ECS benchmarks (all matching `Float64` checksums; Flecs uses its idiomatic `ecs_new_w_table`, `EcsDontFragment`, `EcsParentDepth`, and `ecs_worker_iter` fast paths — [results](bench/RESULTS.md)).
-- **Sirius GI** (`malphas_sirius`): a 32-byte radiance-cache cell fused with 4x4 Clarberg equal-area path-guiding bins. White-furnace bias stays under `0.001%`.
-- **Cross-platform PAL** (`pal/`): native Wayland with XCB fallback, Win32, and an Android bootstrap. Includes a 16-thread lock-free job pool and blocking idle wait (`0.0%` CPU when idle).
-- **Malphas Workbench** (`src/editor/`): Fluent-style dark and light themes with `#RRGGBB`/HSV accent picker, `512x512` SDF iconography, `3D | 2D | UI` views, resizable/maximizable dock (`F11`), scene tree with context menu, `FieldDesc`-driven inspector, 3D gizmos, bilingual 64B Human+Agent `EditorCommand` bus with 8-slot RAM checkpoints (`auto:pre-agent`), on-demand agent spatial vision (`spatial_view` + `capture_viewport`), and `pixi run ctl` CLI. Player builds contain **0 bytes** of editor code.
+Every row marked **Verified** is compiled and tested automatically by [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (`pixi run test` and `pixi run dist`).
 
-## Standalone Libraries
+| Area | Status | What Actually Works Today | Honest Limitations / Next |
+| :--- | :--- | :--- | :--- |
+| **5 Standalone Mojo Libraries** (`math`, `vfs`, `ui`, `sirius`, `ecs`) | **Verified** | Isolated compilation (`pixi run test-standalone`), `--Werror` `.mojoc` precompilation (`pixi run build-packages`), out-of-tree external consumer import, source tarball (`malphas-libs-src-*.tar.gz`). | `.mojoc` binaries are pinned to the exact Mojo compiler version; use the source tarball across compiler upgrades. |
+| **Planar ECS (`malphas_ecs`)** | **Verified** | Compile-time `PlanarSchema[T]` reflection, `STORAGE_TABLE_PLANAR_SOA`, `Cold[T]` sibling chunks, `AccessSpec` auto-DAG, `(IsA, Prefab)`, sparse sets, M:N relations, `SpatialGrid`, `AnimRigPool`, exact-handle binary snapshots. Leads Flecs v4.2.0 on **14/22** and Bevy 0.20.1 on **20/22** shared benchmarks ([`bench/RESULTS.md`](bench/RESULTS.md)). | Flecs still leads on 7/22 benchmarks (notably `02_batch_insert`, `10_parallel_iter_64k`, `14_deep_12lvl_dfs`, `22_spatial`); opt-in `GPU_SWARM` Vulkan compute pools are planned (residency hooks only today). |
+| **Offline glTF 2.0 / GLB Baker** (`scripts/malphas_baker.py`) | **Verified** | Stdlib-only `.glb`/`.gltf` parser -> smooth normals/tangents, `64v/124t` spatial meshlets, PBR metallic-roughness + emissive `.mmat`, 64B-aligned `.mmesh`, canonical `MPAK0001` `.mpak` readable by both C11 (`pal/vk_mesh.c`) and Mojo (`src/vfs/archive.mojo`). | No KTX2/BC7 texture compression or skinned-mesh/animation baking yet; materials are scalar PBR factors + emissive. |
+| **Vulkan 1.3 Renderer & Sirius GI** (Linux Wayland/XCB) | **Verified** | C11 TLSF VRAM sub-allocator (`0` leaks over 50 churn cycles), declarative 10-pass Render Graph (`synchronization2` + transient aliasing + GPU timestamps), 2-phase Hi-Z indirect culling (`<= 2` CPU draw calls), multi-mesh BDA pool (`--pak`), barycentric GGX PBR resolve, soft ray-OBB/sphere shadows, real surface multi-bounce Sirius GI (trilinear spatial + bilinear normal lookup, `DirtyWorldAabb[]` soft invalidation, `0.0003%` stratified furnace bias). | Secondary bounce rays currently trace analytical per-instance OBB/sphere proxies rather than hardware `VK_KHR_ray_query` TLAS/BLAS or `128^3` SDF clipmaps; no ReSTIR denoiser or bindless KTX2 textures yet. |
+| **Malphas Workbench & Bilingual Agent Bus** (`src/editor/`) | **Verified** | Dark/light fluent themes, `512x512` embedded SDF font/icon atlas, dockable scene tree/viewport/inspector/AI panel (`F11` maximize), 3D gizmos, single 64B `EditorCommand` chokepoint, 8-slot RAM checkpoints (`auto:pre-agent`), `spatial_view` + on-demand viewport capture, `pixi run ctl`, `0` editor symbols in `host-player` and `win64-player`. | Gizmos cover translation (rotate/scale rings planned); no visual Asset Browser panel yet. |
+| **Linux x86_64 Runtime & Release Bundle** | **Verified** | Native Wayland + XCB fallback, 16-thread lock-free `JobPool`, `0.0%` CPU idle wait, relocatable FHS `.tar.gz` bundle + `pkg-config` C ABI SDK + `SHA256SUMS` (`pixi run dist`). | Requires Vulkan 1.3 driver for live window rendering (`--headless-check` works without a GPU). |
+| **Windows x64 (`win64`)** | **Partial (Core + Headless PAL)** | Cross-compiles freestanding zero-CRT `malphas_core.dll` (`44 KiB` player / `825 KiB` editor) from Linux via `pixi run build-win64`; native MSVC `/W4 /WX` CI compiles `pal_win32.c` + TLSF + Render Graph + MPAK/MMESH parsers and runs `--headless-check`. | Native `VK_KHR_win32_surface` swapchain presentation is **not wired yet** (`vk_renderer.c` is Linux-gated). |
+| **Android arm64 & macOS** | **Partial (Bootstrap)** | `pixi run build-android` cross-compiles freestanding AArch64 `malphas_core_android.o` (`36 KiB`) verified by `llvm-nm -u`; `pal_android.c` provides host bootstrap. | No Android `VK_KHR_android_surface` or macOS MoltenVK swapchain yet. |
+| **Physics, Audio & Networking** | **Planned** | Not implemented yet. | Jolt SoA physics bridge and `miniaudio` spatial audio are planned in Phase 5. |
 
-Each library compiles and passes its test suite in an isolated include directory that contains only its allowed packages. CI checks this with `pixi run test-standalone`.
+---
+
+## Standalone Mojo Libraries (Use Without the Engine)
+
+Each library has a proper `__init__.mojo` package interface, compiles in strict isolation (`pixi run test-standalone`), and precompiles under `mojo precompile --Werror` into standalone `.mojoc` packages (`pixi run build-packages`).
 
 ```text
-   No internal dependencies             Depends on math only
+   Layer 0 (0 internal deps)           Layer 1 (depends on math only)
   +---------------+                   +----------------+
   | malphas_math  |<------------------+  malphas_ecs   |   Planar ECS
   +---------------+<---------+        +----------------+
@@ -35,76 +46,83 @@ Each library compiles and passes its test suite in an isolated include directory
                                                   \-> editor/ -> entry_editor.mojo
 ```
 
-| Library | Path | Depends on | Provides |
-| :--- | :--- | :--- | :--- |
-| `malphas_math` | [`src/math/`](src/math/) | — | `W = 8` SIMD transforms (`QuatTile`, `Mat3x4Tile`, `AabbTile`, `FrustumSIMD`), floating origin, Clarberg octahedral mapping, `RGB9E5`. |
-| `malphas_ecs` | [`src/ecs/`](src/ecs/) | `math` | Planar ECS: per-field SoA (`PlanarView[T]`), `AccessSpec` scheduling, `(IsA, Prefab)` inheritance, sparse sets, M:N relations, `SpatialGrid`, `BoneStreamArena`, exact-handle binary snapshots. |
-| `malphas_vfs` | [`src/vfs/`](src/vfs/) | — | Pack & Scene Archive: `.mpak` archives with sorted TOC and zero-copy slices, generational `AssetRegistry`, `.mscene` scene format. |
-| `malphas_ui` | [`src/ui/`](src/ui/) | — | GPU-agnostic SDF UI: 64-byte draw primitives, embedded SDF font and icon atlas, flex layout, clipping, scrolling, themes, widgets. |
-| `malphas_sirius` | [`src/sirius/`](src/sirius/) | `math` | Sirius GI: invertible 64-bit spatial keys, 2-choice bucket hashing, 32-byte `LightGuideCell`, EMA update, defensive MIS. |
+| Package | Path | Artifact | Depends On | Provides |
+| :--- | :--- | :--- | :--- | :--- |
+| **`malphas_math`** | [`src/math/`](src/math/) | `dist/packages/math.mojoc` | — | `W = 8` SIMD transforms (`QuatTile`, `Mat3x4Tile`, `AabbTile`, `FrustumSIMD`), floating origin, Clarberg equal-area oct, `RGB9E5`. |
+| **`malphas_vfs`** | [`src/vfs/`](src/vfs/) | `dist/packages/vfs.mojoc` | — | `MPAK0001` archive reader/writer with sorted FNV-1a TOC and zero-copy slices, generational `AssetRegistry`, `.mscene` binary scene format. |
+| **`malphas_ui`** | [`src/ui/`](src/ui/) | `dist/packages/ui.mojoc` | — | GPU-agnostic 64B SDF primitives, `512x512` embedded SDF font/icon atlas, flex layout, clipping, scroll, themes, color picker, widgets. |
+| **`malphas_sirius`** | [`src/sirius/`](src/sirius/) | `dist/packages/sirius.mojoc` | `math` | 32B fused `LightGuideCell`, lossless invertible 64-bit spatial keys, 2-choice `fmix64` probing, EMA, Clarberg CDF + defensive MIS. |
+| **`malphas_ecs`** | [`src/ecs/`](src/ecs/) | `dist/packages/ecs.mojoc` | `math` | Planar ECS: per-field SoA (`PlanarView[T]`), `Cold[T]`, `AccessSpec` auto-DAG, `(IsA, Prefab)`, sparse sets, M:N relations, `SpatialGrid`, `AnimRigPool`, binary snapshots. |
 
-To use a library in your own project, copy its directory (and `src/math/` if required) into your include path:
+### Consuming Standalone Libraries
 
 ```bash
-mojo run -I path/to/libs my_app.mojo   # libs/ contains ecs/ and math/
+# Option A: Precompiled .mojoc packages (fast builds, same Mojo 1.2.x version)
+pixi run build-packages
+mojo run -I dist/packages my_app.mojo
+
+# Option B: Version-independent source archive (generated by build-packages)
+tar -xzf dist/malphas-libs-src-0.1.0.tar.gz
+mojo run -I malphas-libs my_app.mojo
 ```
 
-## Engine Layout
-
-| Path | Contents |
-| :--- | :--- |
-| [`pal/`](pal/) | C11 platform layer: windowing, input, DPI, file I/O, job pool, hot reload, Vulkan 1.3 dynamic-rendering backend. Shares typed ABI tables with the core (`MalphasHostTable` 64 B, `MalphasHostIoTable` 32 B, `MalphasFrameState` 192 B). |
-| [`src/abi/`](src/abi/) | Mojo mirrors of the C ABI with compile-time layout assertions. |
-| [`src/rhi/`](src/rhi/) | Bindless Vulkan command planning: buffer device addresses, double-buffered upload ring, GPU scene mirror, visibility buffer. |
-| [`src/editor/`](src/editor/) | Malphas Workbench. Never imported by runtime code. |
-| [`shaders/`](shaders/) | Slang sources compiled to 12 validated SPIR-V 1.5 modules (including 2-phase Hi-Z indirect culling and Sirius GI). |
-| [`bench/`](bench/) | Reproducible 24-benchmark suite (22 shared ECS + 2 specialized subsystems) against Flecs v4.2.0 and Bevy 0.20.1. |
+---
 
 ## Quick Start
 
-Requires [`pixi`](https://pixi.sh/), which provisions Mojo, Clang/LLD, Slang, and Python. Running the engine requires a Vulkan 1.3 driver.
+Requires [`pixi`](https://pixi.sh/) (provisions Mojo 1.2, Clang/LLD, LLVM tools, Slang, and Python 3.11+). Live rendering requires a Linux desktop with a Vulkan 1.3 driver (Wayland or X11/XCB).
 
 ```bash
-# Verify: hygiene, C ABI + PAL, standalone libraries, full test suite
+# 1. Run the authoritative test suite (identical to GitHub Actions CI)
 pixi run test
 
-# Build shaders and the core library
-pixi run build-shaders
-pixi run build-editor        # or: pixi run build-player
-
-# Run the Workbench or the standalone player
+# 2. Bake the architectural glTF 2.0 showcase and launch the Workbench or Player
 pixi run run-editor
 pixi run run-player
 
-# Run the ECS benchmark suite (add --perf for hardware counters)
+# 3. Bake any custom .glb / .gltf asset into an .mpak and inspect it
+pixi run baker --in path/to/model.glb --out build/assets/custom.mpak --normalize-unit
+pixi run baker --inspect build/assets/custom.mpak
+
+# 4. Build all targets + relocatable release tarball (dist/malphas-engine-*.tar.gz)
+pixi run dist
+
+# 5. Control a running Workbench instance from CLI or an external agent
+pixi run ctl status
+pixi run ctl spatial
+pixi run ctl screenshot --out viewport.png
+
+# 6. Run the comparative ECS benchmark suite against Flecs v4.2.0 and Bevy 0.20.1
 python3 bench/run_all.py --full
 ```
 
-Cross-compilation targets:
+---
 
-- **Linux / macOS:** `pixi run build-editor`, `pixi run build-player` → `libmalphas_core.so` / `.dylib`.
-- **Windows x64:** `pixi run build-win64` → `malphas_core.dll`, hosted by `pal/pal_win32.c`.
-- **Android arm64 (API 31+):** `pixi run build-android` → PIC object linked with `pal/pal_android.c`.
+## Cross-Compilation & Release Packaging
 
-## Documentation
+All commands below are verified in CI (`pixi run dist`):
 
-| Document | Covers |
+- **Linux Host (`x86_64`)**: `pixi run build-editor`, `pixi run build-player`, `pixi run build-pal` → `libmalphas_core.so` (`0` editor symbols in player) + `pal_posix`.
+- **Windows x64 Freestanding Core**: `pixi run build-win64` / `pixi run build-win64-player` → zero-CRT `malphas_core.dll` (`44 KiB` player, `825 KiB` editor, 4 C ABI exports, `/NOENTRY`) cross-linked from Linux without a Windows SDK.
+- **Android arm64 (API 31+) Core**: `pixi run build-android` → freestanding `malphas_core_android.o` (`36 KiB` AArch64 PIC object verified by `llvm-nm -u`).
+- **Relocatable Bundle (`pixi run dist`)**: Assembles `dist/malphas-engine-0.1.0-linux-x86_64.tar.gz` (`~2.3 MiB`) containing relocatable launchers (`bin/malphas-editor`, `bin/malphas-player`, `bin/malphas-baker`, `bin/malphas-ctl`), shared cores, 12 SPIR-V shaders, baked `showcase.mpak`, all 5 `.mojoc` packages, C11 ABI SDK headers + `lib/pkgconfig/malphas-abi.pc`, cross-compiled cores, `manifest.json`, and `SHA256SUMS` — automatically extracted and smoke-tested out-of-tree in `/tmp`.
+
+---
+
+## Repository Layout & Documentation
+
+| Path | Contents |
 | :--- | :--- |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Layer graph, C ABI, Planar ECS, VFS, RHI, Sirius GI, UI and Workbench. |
-| [`docs/NAMING_GUIDE.md`](docs/NAMING_GUIDE.md) | Library names, symbol prefixes, Mojo idioms, versioning rules. |
-| [`docs/ENGINEERING_STANDARDS.md`](docs/ENGINEERING_STANDARDS.md) | File-size budgets, isolation rules, cache and transfer discipline, memory arenas, sanitizers. |
-| [`docs/ROADMAP.md`](docs/ROADMAP.md) | Shipped baseline, planned milestones, exit gates, dependency policy. |
-| [`bench/RESULTS.md`](bench/RESULTS.md) | Benchmark results, hardware, and methodology. |
+| [`pal/`](pal/) | C11 platform boundary: Wayland/XCB/Win32/Android hosts, 16-thread `JobPool`, TLSF VRAM allocator (`vk_alloc.c`), render graph (`vk_graph.c`), MPAK/MMESH/MMAT loader (`vk_mesh.c`), Vulkan 1.3 dynamic renderer (`vk_renderer.c`), and hardened AI/IPC bridge (`pal_ai.c`, `pal_ai_tools.c`). |
+| [`src/`](src/) | Freestanding Mojo 1.2 core (`abi/`, `math/`, `vfs/`, `ui/`, `sirius/`, `ecs/`, `rhi/`, `editor/`, `entry_player.mojo`, `entry_editor.mojo`). |
+| [`shaders/`](shaders/) | Slang sources compiled to 12 `spirv-val`-verified SPIR-V 1.5 modules (UI SDF, Visibility Buffer + barycentric GGX PBR resolve, scene scatter, Hi-Z build + 2-phase indirect cull, Sirius GI update + invalidation). |
+| [`scripts/`](scripts/) | Build, baking, packaging, CLI control, and static audit scripts (`build_core.py`, `build_shaders.py`, `malphas_baker.py`, `package_dist.py`, `malphas_ctl.py`, `check_hygiene.py`, `verify_abi.py`, `check_standalone_crates.py`). |
+| [`bench/`](bench/) | Reproducible 24-benchmark comparative harness against Flecs v4.2.0 and Bevy 0.20.1 with 100% `Float64` checksum verification ([`bench/RESULTS.md`](bench/RESULTS.md)). |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Layer graph, binary C ABI, Planar ECS, VFS, RHI, Sirius GI, UI, and Workbench internals. |
+| [`docs/ROADMAP.md`](docs/ROADMAP.md) | Shipped capabilities, honest remaining gaps, planned milestones, and external dependency policy. |
+| [`docs/NAMING_GUIDE.md`](docs/NAMING_GUIDE.md) | Module names, symbol prefixes, Mojo idioms, and no-versioning rules. |
+| [`docs/ENGINEERING_STANDARDS.md`](docs/ENGINEERING_STANDARDS.md) | File-size budgets (`<= 800` lines), isolation rules, cache discipline, and sanitizer requirements. |
 
-## Contributing
+## Contributing & License
 
-See [`CONTRIBUTING.md`](CONTRIBUTING.md). Automated contributors must also follow [`AGENTS.md`](AGENTS.md).
-
-## License
-
-Dual-licensed under either of:
-
-- **MIT License** ([`LICENSE-MIT`](LICENSE-MIT))
-- **Apache License, Version 2.0** ([`LICENSE-APACHE`](LICENSE-APACHE))
-
-at your option.
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) (and [`AGENTS.md`](AGENTS.md) for automated contributors). Dual-licensed under either **MIT** ([`LICENSE-MIT`](LICENSE-MIT)) or **Apache-2.0** ([`LICENSE-APACHE`](LICENSE-APACHE)), at your option.

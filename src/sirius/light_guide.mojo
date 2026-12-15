@@ -97,7 +97,8 @@ def pack_spatial_guide_key(
     nx: UInt32,
     ny: UInt32,
 ) -> UInt64:
-    """Lossless, invertible 64-bit Sirius spatial-normal key:
+    """Packs a lossless, invertible 64-bit Sirius spatial-normal hash key.
+
       bit  0     : 1 (occupied sentinel; 0 == empty slot)
       bits 1..6  : 3-bit nx | (3-bit ny << 3)
       bits 7..9  : 3-bit cascade (0..7)

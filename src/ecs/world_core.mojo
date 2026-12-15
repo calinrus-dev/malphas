@@ -169,13 +169,11 @@ struct EntityTelemetry(TrivialRegisterPassable):
 
 @fieldwise_init
 struct EcsWorld(Copyable, Movable):
-    """
-    Malphas Planar ECS — Standalone Freestanding Production ECS World:
-    - 256-bit dynamic component registry (planar W=8 SIMD + per-field STORAGE_TABLE_PLANAR_SOA + AoS + Cold + SparsePool)
-    - Fixed-tile chunks (8 -> 64 -> 512) + true Hot/Cold sibling chunks + GPU_SWARM residency hooks
-    - O(1) uniform_epoch + 4-channel dirty masks + flat contiguous slab_ptrs arrays per Archetype
-    - 16-worker lock-free deferred commands + payload arena + self-healing 32-level depth waves
-    - Complete atomic binary World Snapshot (planar + per-field SoA + hot/cold + sparse + M:N relations + exact handles)
+    """Malphas Planar ECS standalone freestanding world container.
+
+    Supports 256-bit dynamic components (planar SIMD, per-field SoA, AoS, cold siblings,
+    sparse pools), fixed-tile chunks, 16-worker deferred commands, 32-level depth waves,
+    and atomic exact-handle binary snapshots.
     """
     var schema_hash: UInt64
     var entities_ptr: UInt64
