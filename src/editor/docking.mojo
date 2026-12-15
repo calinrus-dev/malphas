@@ -15,16 +15,16 @@ from abi.host import (
 )
 from ui.ui import (
     ICON_AI_SPARK,
+    ICON_ASSETS,
     ICON_CARET_DOWN,
     ICON_CLOSE,
-    ICON_CODE,
     ICON_CONSOLE,
-    ICON_CUBE,
     ICON_GIZMO_MOVE,
     ICON_GIZMO_ROTATE,
     ICON_GIZMO_SCALE,
     ICON_GRID,
     ICON_KEYS,
+    ICON_MALPHAS,
     ICON_MAXIMIZE,
     ICON_OPEN,
     ICON_PANEL_LEFT,
@@ -32,6 +32,7 @@ from ui.ui import (
     ICON_PAUSE,
     ICON_PLAY,
     ICON_PLUS,
+    ICON_PROFILER,
     ICON_REDO,
     ICON_RESTORE,
     ICON_SAVE,
@@ -50,7 +51,7 @@ from ui.ui import (
     ui_icon_button,
     ui_id,
     ui_label,
-    ui_measure_text_px,
+    ui_measure_text_ctx,
     ui_next_rect,
     ui_overlay_begin,
     ui_overlay_end,
@@ -263,13 +264,13 @@ def draw_topbar(
     var cy = rect.y + rect.h * 0.5
     var x = rect.x + th.pad_md
 
-    # Brand: Sirius mark + wordmark
-    var mark = th.font_lg
-    _ = ui_emit_icon_ctx(state.ui_ctx, x, cy - mark * 0.5, mark, ICON_SIRIUS, th.accent, state.ui_ctx.clip.current())
+    # Brand: Minimalist Raven-Architect M mark + geometric wordmark
+    var mark = th.scaled(20.0)
+    _ = ui_emit_icon_ctx(state.ui_ctx, x, cy - mark * 0.5, mark, ICON_MALPHAS, th.text_primary, state.ui_ctx.clip.current())
     x += mark + th.pad_sm
-    var brand_w = ui_measure_text_px(String("Malphas"), th.font_md)
-    ui_label(state.ui_ctx, UiRect(x, rect.y, brand_w, rect.h), String("Malphas"), th.text_primary, th.font_md)
-    x += brand_w
+    var brand_w = ui_measure_text_ctx(state.ui_ctx, String("MALPHAS"), th.font_md)
+    ui_label(state.ui_ctx, UiRect(x, rect.y, brand_w + th.pad_xs, rect.h), String("MALPHAS"), th.text_primary, th.font_md)
+    x += brand_w + th.pad_xs
     _vsep(state, x, cy)
 
     if _tb_button(state, x, y, sz, ui_id("tb_save"), ICON_SAVE, False, String("Save  Ctrl+S")):
@@ -314,12 +315,12 @@ def draw_topbar(
     if _tb_button(state, x, y, sz, ui_id("tb_lobes"), ICON_GRID, state.show_light_guide_lobes != 0, String("Guide lobes  L")):
         state.show_light_guide_lobes = 0 if state.show_light_guide_lobes != 0 else 1
         state.layout_dirty = 1
-    if _tb_button(state, x, y, sz, ui_id("tb_prof"), ICON_CODE, state.profiler_open != 0, String("GPU & ECS Profiler  P")):
+    if _tb_button(state, x, y, sz, ui_id("tb_prof"), ICON_PROFILER, state.profiler_open != 0, String("GPU & ECS Profiler  P")):
         state.profiler_open = 0 if state.profiler_open != 0 else 1
         state.layout_dirty = 1
         editor_set_status(state, "GPU & ECS Profiler ON" if state.profiler_open != 0 else "GPU & ECS Profiler OFF")
     var assets_vis = state.console_open != 0 and state.bottom_tab == BOTTOM_TAB_ASSETS
-    if _tb_button(state, x, y, sz, ui_id("tb_assets"), ICON_CUBE, assets_vis, String("Asset Browser  B")):
+    if _tb_button(state, x, y, sz, ui_id("tb_assets"), ICON_ASSETS, assets_vis, String("Asset Browser  B")):
         if assets_vis:
             state.console_open = 0
         else:
@@ -342,7 +343,7 @@ def draw_topbar(
             _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_STOP, CMD_SRC_HUMAN), alloc_fn, free_fn)
 
     # Right group: panels + maximize + AI | add | theme + #RRGGBB accent picker + shortcuts
-    var pick_w = th.scaled(102.0)
+    var pick_w = th.scaled(104.0)
     var sep_w = th.pad_sm * 2.0 + 1.0
     var total_rw = sz * 7.0 + th.pad_xs * 7.0 + pick_w + sep_w * 2.0
     var rx = max(rect.x1() - th.pad_md - total_rw, tx + th.pad_sm)
@@ -504,7 +505,7 @@ def draw_console_panel(
         state.bottom_tab = BOTTOM_TAB_CONSOLE
         state.layout_dirty = 1
     tx += tab_w + th.pad_xs
-    if ui_toggle_pill(state.ui_ctx, ui_id("bot_tab_ast"), UiRect(tx, ty, tab_w, th_btn), String("Assets"), state.bottom_tab == BOTTOM_TAB_ASSETS, ICON_CUBE):
+    if ui_toggle_pill(state.ui_ctx, ui_id("bot_tab_ast"), UiRect(tx, ty, tab_w, th_btn), String("Assets"), state.bottom_tab == BOTTOM_TAB_ASSETS, ICON_ASSETS):
         state.bottom_tab = BOTTOM_TAB_ASSETS
         state.layout_dirty = 1
     tx += tab_w + pad
@@ -592,7 +593,7 @@ def draw_status_bar(
         state.layout_dirty = 1
     x += bsz + th.pad_xs
     var ast_on = state.console_open != 0 and state.bottom_tab == BOTTOM_TAB_ASSETS
-    if ui_icon_button(state.ui_ctx, ui_id("sb_assets"), UiRect(x, rect.y + (rect.h - bsz) * 0.5, bsz, bsz), ICON_CUBE, ast_on, 0, String("Asset Browser  B")):
+    if ui_icon_button(state.ui_ctx, ui_id("sb_assets"), UiRect(x, rect.y + (rect.h - bsz) * 0.5, bsz, bsz), ICON_ASSETS, ast_on, 0, String("Asset Browser  B")):
         if ast_on:
             state.console_open = 0
         else:
@@ -600,7 +601,7 @@ def draw_status_bar(
             state.bottom_tab = BOTTOM_TAB_ASSETS
         state.layout_dirty = 1
     x += bsz + th.pad_xs
-    if ui_icon_button(state.ui_ctx, ui_id("sb_prof"), UiRect(x, rect.y + (rect.h - bsz) * 0.5, bsz, bsz), ICON_CODE, state.profiler_open != 0, 0, String("GPU & ECS Profiler  P")):
+    if ui_icon_button(state.ui_ctx, ui_id("sb_prof"), UiRect(x, rect.y + (rect.h - bsz) * 0.5, bsz, bsz), ICON_PROFILER, state.profiler_open != 0, 0, String("GPU & ECS Profiler  P")):
         state.profiler_open = 0 if state.profiler_open != 0 else 1
         state.layout_dirty = 1
     x += bsz + pad

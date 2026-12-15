@@ -26,12 +26,12 @@ from ui.ui import (
     rgba8,
     ui_emit_bytes_ctx,
     ui_format_f32_into,
-    ui_measure_bytes_px,
+    ui_measure_bytes_ctx,
     ui_set_theme,
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C7068617308
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C7068617309
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x6869657261726304
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
@@ -412,7 +412,7 @@ struct EditorWorldState(Copyable, Movable):
         self.ortho_pan_y = 0.85
         self.custom_accent_rgba = 0
         self.accent_picker = UiColorPickerState()
-        self.mat_tint_rgba = rgba8(76, 154, 236)
+        self.mat_tint_rgba = rgba8(16, 185, 129)
         self.mat_picker = UiColorPickerState()
         self.ai = AiUiState()
         self.tree_scroll = UiScrollState.init()
@@ -445,19 +445,19 @@ struct EditorWorldState(Copyable, Movable):
         self.pie_snapshot_cap = 0
         self.pie_snapshot_len = 0
         self.pie_saved_selected = INVALID_ENTITY
-        self.pie_saved_yaw = 0.048
-        self.pie_saved_pitch = 0.34
-        self.pie_saved_dist = 6.70
-        self.pie_saved_tx = 0.0
-        self.pie_saved_ty = 0.72
-        self.pie_saved_tz = 0.0
+        self.pie_saved_yaw = -0.26
+        self.pie_saved_pitch = 0.16
+        self.pie_saved_dist = 6.05
+        self.pie_saved_tx = 0.18
+        self.pie_saved_ty = 1.08
+        self.pie_saved_tz = -0.45
         self.status_buf = StaticTuple[UInt8, 96](fill=0)
         self.status_len = 0
         self.now_s = 0.0
         self.console_open = 0
         self.bottom_tab = BOTTOM_TAB_CONSOLE
         self.profiler_open = 0
-        self.console_h = 196.0
+        self.console_h = 168.0
         self.console_scroll = UiScrollState.init()
         self.asset_scroll = UiScrollState.init()
         self.asset_filter = ASSET_FILTER_ALL
@@ -721,7 +721,7 @@ def ui_label_bytes(
         return
     var fs = ctx.theme.font_sm if font_size <= 0.0 else font_size
     var col = ctx.theme.text_primary if color_rgba8 == 0 else color_rgba8
-    var tw = ui_measure_bytes_px(bytes_ptr, length, fs)
+    var tw = ui_measure_bytes_ctx(ctx, bytes_ptr, length, fs)
     var tx = rect.x
     if align_center:
         tx = rect.x + max((rect.w - tw) * 0.5, Float32(0.0))
@@ -733,30 +733,30 @@ def ui_label_bytes(
 
 
 @always_inline
-def prefab_display_name(prefab_id: UInt32) -> String:
+def prefab_display_name(prefab_id: UInt32) -> StaticString:
     if prefab_id == PREFAB_MONOLITH:
-        return String("Monolith")
+        return "Raven Monolith"
     if prefab_id == PREFAB_AMBER:
-        return String("Copper Sphere")
+        return "Armillary Gyro"
     if prefab_id == PREFAB_EMERALD:
-        return String("Jade Torus")
+        return "Jade Toroid"
     if prefab_id == PREFAB_PEDESTAL:
-        return String("Gallery Stage")
+        return "Sanctum Floor"
     if prefab_id == PREFAB_WALL_CRIMSON:
-        return String("Crimson Wall")
+        return "Brise-Soleil Wall"
     if prefab_id == PREFAB_WALL_TEAL:
-        return String("Teal Wall")
+        return "Travertine Wall"
     if prefab_id == PREFAB_WALL_BACK:
-        return String("Ivory Wall")
+        return "Emerald Apse"
     if prefab_id == PREFAB_COLUMN:
-        return String("Fluted Column")
+        return "Fluted Pilaster"
     if prefab_id == PREFAB_LIGHT_CANOPY:
-        return String("Light Canopy")
+        return "Skylight Cove"
     if prefab_id == PREFAB_CHROME_ORB:
-        return String("Chrome Orb")
+        return "Obsidian Basin"
     if prefab_id == PREFAB_GOLD_ORB:
-        return String("Gold Orb")
-    return String("Entity")
+        return "Brass Inlays"
+    return "Entity"
 
 
 @always_inline

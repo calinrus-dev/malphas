@@ -334,9 +334,9 @@ int32_t malphas_vk_renderer_draw_frame(
     pc.ray_tier                = r->rt_enabled;
     pc.sirius_guiding_enabled  = frame->sirius_guiding_enabled;
     pc.cursor_packed_xy        = (cx & 0xFFFFu) | ((cy & 0xFFFFu) << 16u);
-    pc.sun_dir[0]              = 0.55f;
-    pc.sun_dir[1]              = 0.78f;
-    pc.sun_dir[2]              = 0.30f;
+    pc.sun_dir[0]              = -0.70f;
+    pc.sun_dir[1]              = 0.52f;
+    pc.sun_dir[2]              = 0.48f;
     pc.sun_illuminance_lux     = 80000.0f;
     pc.exposure_ev100          = 0.0f;
     pc.pad[0]                  = selected_entity_id;
@@ -648,22 +648,16 @@ int32_t malphas_vk_renderer_draw_frame(
     sw_att.imageLayout                 = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     sw_att.loadOp                      = VK_ATTACHMENT_LOAD_OP_CLEAR;
     sw_att.storeOp                     = VK_ATTACHMENT_STORE_OP_STORE;
-    sw_att.clearValue.color.float32[0] = 0.07f;
-    sw_att.clearValue.color.float32[1] = 0.08f;
-    sw_att.clearValue.color.float32[2] = 0.10f;
-    sw_att.clearValue.color.float32[3] = 1.00f;
+    sw_att.clearValue.color.float32[0] = 0.043f; sw_att.clearValue.color.float32[1] = 0.047f;
+    sw_att.clearValue.color.float32[2] = 0.063f; sw_att.clearValue.color.float32[3] = 1.00f;
 
     VkRenderingInfo ri2;
     memset(&ri2, 0, sizeof(ri2));
-    ri2.sType                    = VK_STRUCTURE_TYPE_RENDERING_INFO;
-    ri2.renderArea.extent.width  = r->width;
-    ri2.renderArea.extent.height = r->height;
-    ri2.layerCount               = 1u;
-    ri2.colorAttachmentCount     = 1u;
-    ri2.pColorAttachments        = &sw_att;
+    ri2.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+    ri2.renderArea.extent.width = r->width; ri2.renderArea.extent.height = r->height;
+    ri2.layerCount = 1u; ri2.colorAttachmentCount = 1u; ri2.pColorAttachments = &sw_att;
 
     r->cmd_begin_rendering(cb, &ri2);
-
     VkViewport vp_full = { 0.0f, 0.0f, (float)r->width, (float)r->height, 0.0f, 1.0f };
     VkRect2D   sc_full = { { 0, 0 }, { r->width, r->height } };
     r->cmd_set_viewport(cb, 0u, 1u, &vp_full);
@@ -672,18 +666,24 @@ int32_t malphas_vk_renderer_draw_frame(
     r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, r->resolve_layout, 0u, 1u, &r->desc_set, 0u, NULL);
     r->cmd_push_constants(cb, r->resolve_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0u, 128u, &pc);
     r->cmd_draw(cb, 3u, 1u, 0u, 0u);
+    r->cmd_end_rendering(cb);
 
     uint32_t ui_cnt = frame->ui_primitive_count;
     if (ui_cnt > UI_BUFFER_CAPACITY) ui_cnt = UI_BUFFER_CAPACITY;
     if (ui_cnt > 0u) {
-        UIPushGPU uip = { r->buf_ui[fi].bda, 1.0f / (float)r->width, 1.0f / (float)r->height };
+        uint32_t bd_slot = malphas_vk_ui_backdrop_record(r, cb, (uint64_t)r->swap_images[img_idx]);
+        sw_att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        r->cmd_begin_rendering(cb, &ri2);
+        UIPushGPU uip = { r->buf_ui[fi].bda, 1.0f / (float)r->width, 1.0f / (float)r->height,
+                          frame->mouse_x, frame->mouse_y, frame->dpi_scale > 0.1f ? frame->dpi_scale : 1.0f, bd_slot };
+        r->cmd_set_viewport(cb, 0u, 1u, &vp_full);
         r->cmd_set_scissor(cb, 0u, 1u, &sc_full);
         r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, r->ui_pipe);
         r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, r->ui_layout, 0u, 1u, &r->desc_set, 0u, NULL);
-        r->cmd_push_constants(cb, r->ui_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0u, 16u, &uip);
+        r->cmd_push_constants(cb, r->ui_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0u, 32u, &uip);
         r->cmd_draw(cb, 6u, ui_cnt, 0u, 0u);
+        r->cmd_end_rendering(cb);
     }
-    r->cmd_end_rendering(cb);
     malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_resolve].ts_end, 1u);
 
     /* Pass 10: Present (or optional framebuffer capture -> Present) */

@@ -63,6 +63,11 @@ int32_t malphas_vk_tex_load_from_mpak(
 );
 void malphas_vk_tex_destroy_all(struct MalphasVkRenderer* r);
 
+/* Real-time 1/4-res Dual-Kawase UI frosted-glass backdrop blur */
+int32_t  malphas_vk_ui_backdrop_create(struct MalphasVkRenderer* r, uint32_t fb_w, uint32_t fb_h);
+void     malphas_vk_ui_backdrop_destroy(struct MalphasVkRenderer* r);
+uint32_t malphas_vk_ui_backdrop_record(struct MalphasVkRenderer* r, void* cb_ptr, uint64_t swap_image);
+
 #ifdef __cplusplus
 }
 #endif

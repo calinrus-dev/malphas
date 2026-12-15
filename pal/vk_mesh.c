@@ -150,16 +150,16 @@ int32_t malphas_mmat_parse(const uint8_t* data, size_t size, const GpuMaterial32
 
 uint32_t malphas_default_pbr_materials(GpuMaterial32* out_mats, uint32_t max_count) {
     static const GpuMaterial32 k_defaults[10] = {
-        { { 0.42f, 0.62f, 0.92f }, 0.24f, { 0.00f, 0.00f, 0.00f }, 0.78f }, /* 1: Brushed Cobalt */
-        { { 0.94f, 0.52f, 0.24f }, 0.22f, { 0.00f, 0.00f, 0.00f }, 0.62f }, /* 2: Satin Copper */
-        { { 0.18f, 0.80f, 0.58f }, 0.28f, { 0.00f, 0.00f, 0.00f }, 0.25f }, /* 3: Polished Jade */
-        { { 0.66f, 0.67f, 0.70f }, 0.76f, { 0.00f, 0.00f, 0.00f }, 0.02f }, /* 4: Honed Limestone */
-        { { 0.92f, 0.09f, 0.07f }, 0.90f, { 0.00f, 0.00f, 0.00f }, 0.00f }, /* 5: Crimson Plaster */
-        { { 0.06f, 0.76f, 0.54f }, 0.90f, { 0.00f, 0.00f, 0.00f }, 0.00f }, /* 6: Teal Plaster */
-        { { 0.76f, 0.75f, 0.73f }, 0.84f, { 0.00f, 0.00f, 0.00f }, 0.00f }, /* 7: Ivory Plaster */
-        { { 1.00f, 0.94f, 0.84f }, 0.40f, { 3.20f, 2.40f, 1.55f }, 0.00f }, /* 8: Warm Emissive */
-        { { 0.96f, 0.78f, 0.34f }, 0.18f, { 0.00f, 0.00f, 0.00f }, 0.92f }, /* 9: Brushed Gold */
-        { { 0.90f, 0.92f, 0.95f }, 0.12f, { 0.00f, 0.00f, 0.00f }, 0.95f }, /* 10: Mirror Chrome */
+        { { 0.20f, 0.23f, 0.29f }, 0.18f, { 0.00f, 0.00f, 0.00f }, 0.90f }, /* 1: Obsidian Titanium */
+        { { 0.88f, 0.64f, 0.26f }, 0.15f, { 0.00f, 0.00f, 0.00f }, 0.96f }, /* 2: Machined Amber Brass */
+        { { 0.04f, 0.34f, 0.24f }, 0.10f, { 0.00f, 0.00f, 0.00f }, 0.08f }, /* 3: Imperial Sirius Jade */
+        { { 0.11f, 0.12f, 0.14f }, 0.50f, { 0.00f, 0.00f, 0.00f }, 0.05f }, /* 4: Dark Honed Basalt Floor */
+        { { 0.16f, 0.17f, 0.20f }, 0.60f, { 0.00f, 0.00f, 0.00f }, 0.06f }, /* 5: Basalt Column */
+        { { 0.12f, 0.13f, 0.15f }, 0.70f, { 0.00f, 0.00f, 0.00f }, 0.04f }, /* 6: Basalt Brise-Soleil */
+        { { 0.76f, 0.44f, 0.17f }, 0.76f, { 0.00f, 0.00f, 0.00f }, 0.00f }, /* 7: Warm Ochre Travertine */
+        { { 1.00f, 0.76f, 0.42f }, 0.40f, { 3.20f, 1.95f, 0.85f }, 0.00f }, /* 8: Alabaster Cove 3000K */
+        { { 0.035f, 0.11f, 0.095f }, 0.40f, { 0.00f, 0.00f, 0.00f }, 0.48f }, /* 9: Obsidian Emerald Bronze */
+        { { 0.03f, 0.035f, 0.045f }, 0.04f, { 0.00f, 0.00f, 0.00f }, 0.90f }, /* 10: Mirror Obsidian Basin */
     };
     if (!out_mats || max_count == 0u) return 0u;
     const uint32_t n = max_count < 10u ? max_count : 10u;

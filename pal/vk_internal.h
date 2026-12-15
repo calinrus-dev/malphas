@@ -327,6 +327,7 @@ typedef void     (VK_CALL *PFN_vkCmdDispatch)(VkCommandBuffer, uint32_t, uint32_
 typedef void     (VK_CALL *PFN_vkCmdFillBuffer)(VkCommandBuffer, VkBuffer, VkDeviceSize, VkDeviceSize, uint32_t);
 typedef void     (VK_CALL *PFN_vkCmdCopyBufferToImage)(VkCommandBuffer, VkBuffer, VkImage, uint32_t, uint32_t, const VkBufferImageCopy*);
 typedef void     (VK_CALL *PFN_vkCmdCopyImageToBuffer)(VkCommandBuffer, VkImage, uint32_t, VkBuffer, uint32_t, const VkBufferImageCopy*);
+typedef void     (VK_CALL *PFN_vkCmdBlitImage)(VkCommandBuffer, VkImage, uint32_t, VkImage, uint32_t, uint32_t, const VkImageBlit*, uint32_t);
 typedef void     (VK_CALL *PFN_vkCmdBindIndexBuffer)(VkCommandBuffer, VkBuffer, VkDeviceSize, uint32_t);
 typedef void     (VK_CALL *PFN_vkCmdDrawIndexedIndirectCount)(VkCommandBuffer, VkBuffer, VkDeviceSize, VkBuffer, VkDeviceSize, uint32_t, uint32_t);
 typedef VkResult (VK_CALL *PFN_vkCreateQueryPool)(VkDevice, const VkQueryPoolCreateInfo*, const void*, VkQueryPool*);
@@ -463,8 +464,12 @@ typedef struct UIPushGPU {
     uint64_t bda_ui_primitives;
     float    inv_fb_w;
     float    inv_fb_h;
+    float    mouse_x;
+    float    mouse_y;
+    float    dpi_scale;
+    uint32_t backdrop_tex_slot;
 } UIPushGPU;
-MALPHAS_STATIC_ASSERT(sizeof(UIPushGPU) == 16, "UIPushGPU must be 16 bytes");
+MALPHAS_STATIC_ASSERT(sizeof(UIPushGPU) == 32, "UIPushGPU must be 32 bytes");
 
 typedef struct BdaBuffer {
     VkBuffer         buf;
@@ -547,6 +552,17 @@ typedef struct MalphasVkRenderer {
     uint32_t          ui_atlas_initialized;
     uint32_t          ui_atlas_upload_pending;
     BdaBuffer         buf_ui_atlas_staging;
+    VkImage           ui_blur_src_img;
+    MalphasVramAlloc  ui_blur_src_alloc;
+    VkImageView       ui_blur_src_view;
+    uint32_t          ui_blur_src_slot;
+    VkImage           ui_blur_dst_img;
+    MalphasVramAlloc  ui_blur_dst_alloc;
+    VkImageView       ui_blur_dst_view;
+    uint32_t          ui_blur_dst_tex_slot;
+    uint32_t          ui_blur_dst_img_slot;
+    uint32_t          ui_blur_w;
+    uint32_t          ui_blur_h;
 
     VkSampler         bindless_samplers[4];
     uint32_t          bindless_tex_bitmap[MALPHAS_BINDLESS_MAX_TEXTURES / 32u];
@@ -574,9 +590,11 @@ typedef struct MalphasVkRenderer {
     VkPipelineLayout  hiz_build_layout;
     VkPipelineLayout  cull_hiz_layout;
     VkPipelineLayout  swarm_layout;
+    VkPipelineLayout  ui_blur_layout;
     VkPipeline        vis_pipe;
     VkPipeline        resolve_pipe;
     VkPipeline        ui_pipe;
+    VkPipeline        ui_blur_pipe;
     VkPipeline        sirius_pipe_on;
     VkPipeline        sirius_pipe_off;
     VkPipeline        sirius_invalidate_pipe;
@@ -704,6 +722,7 @@ typedef struct MalphasVkRenderer {
     PFN_vkCmdFillBuffer                          cmd_fill_buffer;
     PFN_vkCmdCopyBufferToImage                   cmd_copy_buf_to_img;
     PFN_vkCmdCopyImageToBuffer                   cmd_copy_img_to_buf;
+    PFN_vkCmdBlitImage                           cmd_blit_img;
     PFN_vkCmdBindIndexBuffer                     cmd_bind_index_buf;
     PFN_vkCmdDrawIndexedIndirectCount            cmd_draw_indexed_indirect_count;
     PFN_vkCreateQueryPool                        create_query_pool;

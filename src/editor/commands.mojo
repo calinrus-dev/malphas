@@ -473,6 +473,10 @@ def editor_dispatch_command(
         return CommandResult.success(eid, nxt_m)
 
     if cmd.kind == CMD_SET_SELECTION:
+        if eid == INVALID_ENTITY:
+            state.selected_entity_id = INVALID_ENTITY
+            state.layout_dirty = 1
+            return CommandResult.success(INVALID_ENTITY, 0)
         if not ecs_is_alive(state.ecs, eid):
             return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
         state.selected_entity_id = eid

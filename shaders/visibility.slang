@@ -844,11 +844,11 @@ bool try_shade_overlay_or_bg(
         }
     }
     if (!handled && entity_id == 0u) {
-        float3 top_col = float3(0.055f, 0.068f, 0.095f);
-        float3 bot_col = float3(0.095f, 0.112f, 0.148f);
+        float3 top_col = float3(0.024f, 0.028f, 0.038f);
+        float3 bot_col = float3(0.046f, 0.054f, 0.070f);
         float3 bg = lerp(top_col, bot_col, saturate(vp_uv.y));
-        float2 g = abs(frac(frag_xy * (1.0f / 36.0f)) - 0.5f);
-        float grid = (min(g.x, g.y) < 0.020f) ? 0.018f : 0.0f;
+        float2 g = abs(frac(frag_xy * (1.0f / 40.0f)) - 0.5f);
+        float grid = (min(g.x, g.y) < 0.018f) ? 0.010f : 0.0f;
         out_col = float4(bg + grid, 1.0f);
         handled = true;
     }
@@ -955,10 +955,11 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
     float3 sun = normalize(pc.sun_dir);
 
     float sun_vis = eval_soft_sun_shadow(P, N_geom, sun, inst_idx, active_inst, entity_id);
-    float3 sun_rad = float3(2.65f, 2.42f, 2.08f);
+    // Warm golden-hour sculptural sunlight (~4800K) igniting brushed titanium chamfers & diagonal RT-1 shafts
+    float3 sun_rad = float3(5.85f, 4.45f, 2.75f);
     float3 hdr = eval_ggx_direct(N, V, sun, mat.albedo, mat.roughness, mat.metallic, sun_rad * sun_vis);
 
-    // Subtle grounded baseline fill (keeps shadowed side crisp & dark when Sirius GI is OFF)
+    // Deep museum chiaroscuro baseline fill (preserves rich obsidian shadows)
     float3 F0 = lerp(float3(0.04f, 0.04f, 0.04f), mat.albedo, mat.metallic);
     float ndv = max(dot(N, V), 0.02f);
     float r_inv = 1.0f - mat.roughness;
@@ -966,11 +967,11 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
     float3 kD_env = (float3(1.0f, 1.0f, 1.0f) - F_env) * (1.0f - mat.metallic);
 
     float3 base_sky = lerp(float3(0.022f, 0.026f, 0.036f), float3(0.055f, 0.072f, 0.105f), N.y * 0.5f + 0.5f);
-    hdr += kD_env * mat.albedo * base_sky;
+    hdr += kD_env * mat.albedo * (base_sky * 0.38f);
 
-    // Specular studio environment horizon reflection (subtle even without GI)
-    float3 env_refl = lerp(float3(0.04f, 0.05f, 0.07f), float3(0.24f, 0.30f, 0.40f), saturate(R.y * 0.5f + 0.5f));
-    hdr += F_env * env_refl * (1.0f - mat.roughness * 0.65f);
+    // Architectural studio environment reflection (obsidian floor + warm travertine rim + overhead skylight strip)
+    float3 env_refl = lerp(float3(0.015f, 0.020f, 0.030f), float3(0.72f, 0.64f, 0.52f), saturate(R.y * 0.5f + 0.5f));
+    hdr += F_env * env_refl * (1.22f - mat.roughness * 0.92f);
 
     float guide_heat = 0.0f;
     bool  has_heat   = false;
@@ -983,9 +984,9 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
                 table, pc.light_guide_bucket_mask, P, N_geom, R,
                 sirius_origin, base_cell, cascade_cnt, frag_coord.xy,
                 gi_irrad, spec_lobe, norm_lobe)) {
-            hdr += kD_env * mat.albedo * gi_irrad;
+            hdr += kD_env * mat.albedo * gi_irrad * 1.15f;
             float gloss = (1.0f - mat.roughness) * (1.0f - mat.roughness);
-            hdr += F_env * gi_irrad * (0.35f + 0.95f * spec_lobe) * gloss;
+            hdr += F_env * gi_irrad * (0.45f + 1.15f * spec_lobe) * gloss;
             if (show_guides_overlay != 0u) {
                 guide_heat = norm_lobe;
                 has_heat   = true;
@@ -999,7 +1000,7 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
         col = lerp(col, heatmap_sirius(guide_heat), 0.45f);
     } else if (selected_id != 0u && entity_id == selected_id) {
         bool edge = is_selection_edge(px, entity_id);
-        col = edge ? float3(0.98f, 0.74f, 0.22f) : lerp(col, float3(1.0f, 0.95f, 0.82f), 0.06f);
+        col = edge ? float3(0.10f, 0.78f, 0.56f) : lerp(col, float3(0.85f, 1.0f, 0.94f), 0.02f);
     }
     final_col = float4(saturate(col), 1.0f);
     }

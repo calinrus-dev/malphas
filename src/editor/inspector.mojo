@@ -27,6 +27,7 @@ from ecs.registry import (
     FieldDesc,
 )
 from ecs.slab import (
+    COL_GPU_SLOT,
     COL_PACKED_META,
     COL_SCALE_X,
     COL_SCALE_Y,
@@ -61,8 +62,15 @@ from ui.ui import (
     ICON_CARET_DOWN,
     ICON_CARET_RIGHT,
     ICON_COLOR_PICK,
+    ICON_GPU_SLOT,
+    ICON_MATERIAL,
     ICON_PANEL_RIGHT,
+    ICON_RENDER,
     ICON_SIRIUS,
+    ICON_TRANSFORM,
+    ICON_VELOCITY,
+    ICON_WORLD,
+    ICON_YAW,
     UI_BTN_LEFT,
     UI_CURSOR_POINTER,
     UiRect,
@@ -217,6 +225,18 @@ def _storage_badge(kind: UInt8) -> String:
     return String("TAG")
 
 
+def _comp_icon(comp_id: Int) -> UInt32:
+    if comp_id == 0:
+        return ICON_TRANSFORM
+    if comp_id == 1:
+        return ICON_VELOCITY
+    if comp_id == 2:
+        return ICON_WORLD
+    if comp_id == 3:
+        return ICON_RENDER
+    return ICON_GPU_SLOT
+
+
 def _draw_comp_header(
     mut state: EditorWorldState,
     comp_id: Int,
@@ -238,20 +258,26 @@ def _draw_comp_header(
     ui_panel(state.ui_ctx, rect, bg, state.ui_ctx.theme.border_subtle, state.ui_ctx.theme.radius_sm, 1)
     var cl = state.ui_ctx.clip.current().intersect(rect)
     var pad = state.ui_ctx.theme.pad_xs
-    var cs = state.ui_ctx.theme.scaled(12.0)
+    var cs = state.ui_ctx.theme.scaled(11.0)
     _ = ui_emit_icon_ctx(
         state.ui_ctx, rect.x + pad, rect.y + (rect.h - cs) * 0.5, cs,
         ICON_CARET_RIGHT if collapsed else ICON_CARET_DOWN,
-        state.ui_ctx.theme.text_secondary, cl,
+        state.ui_ctx.theme.text_muted, cl,
+    )
+    var ics = state.ui_ctx.theme.scaled(14.0)
+    var icx = rect.x + pad + cs + pad
+    _ = ui_emit_icon_ctx(
+        state.ui_ctx, icx, rect.y + (rect.h - ics) * 0.5, ics,
+        _comp_icon(comp_id), state.ui_ctx.theme.accent, cl,
     )
 
     var nbuf = Array[UInt8, 32](fill=0)
     var np = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(nbuf.unsafe_ptr()))
     var nlen = ecs_get_comp_name(state.ecs, comp_id, np, 31)
     var im_np = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(np))
-    var lbl_x = rect.x + pad + cs + pad
-    var bw = state.ui_ctx.theme.scaled(46.0)
-    var bh_pad = state.ui_ctx.theme.scaled(3.0)
+    var lbl_x = icx + ics + pad
+    var bw = state.ui_ctx.theme.scaled(42.0)
+    var bh_pad = state.ui_ctx.theme.scaled(4.0)
     ui_label_bytes(
         state.ui_ctx, UiRect(lbl_x, rect.y, max(rect.x1() - lbl_x - bw - pad * 2.0, Float32(20.0)), rect.h),
         im_np, nlen, state.ui_ctx.theme.text_primary, state.ui_ctx.theme.font_sm,
@@ -259,8 +285,8 @@ def _draw_comp_header(
     _ = nbuf.unsafe_ptr()
 
     var badge_r = UiRect(rect.x1() - bw - pad, rect.y + bh_pad, bw, max(rect.h - bh_pad * 2.0, Float32(12.0)))
-    ui_panel(state.ui_ctx, badge_r, state.ui_ctx.theme.bg_card, state.ui_ctx.theme.border_subtle, state.ui_ctx.theme.radius_sm, 1)
-    ui_label(state.ui_ctx, badge_r, _storage_badge(storage_kind), state.ui_ctx.theme.text_muted, state.ui_ctx.theme.font_sm, False, True)
+    ui_panel(state.ui_ctx, badge_r, state.ui_ctx.theme.bg_input, 0, state.ui_ctx.theme.radius_sm, 0)
+    ui_label(state.ui_ctx, badge_r, _storage_badge(storage_kind), state.ui_ctx.theme.text_muted, state.ui_ctx.theme.font_sm * Float32(0.80), False, True)
     return toggled
 
 
@@ -299,7 +325,7 @@ def _draw_component_fields(
             _ = inspector_read_field_f32(state.ecs, eid, comp_id, i + 1, vy)
             _ = inspector_read_field_f32(state.ecs, eid, comp_id, i + 2, vz)
             var r = ui_next_rect(state.ui_ctx, 0.0, row_h)
-            var grp_lbl = String("Pos") if comp_id == 0 else (String("Vel") if comp_id == 1 else (String("World") if comp_id == 2 else (String("Scale") if comp_id == 3 else String("Vec3"))))
+            var grp_lbl = String("Position") if comp_id == 0 else (String("Velocity") if comp_id == 1 else (String("World") if comp_id == 2 else (String("Scale") if comp_id == 3 else String("Vector"))))
 
             if is_ro:
                 var rbuf = Array[UInt8, 48](fill=0)
@@ -360,9 +386,18 @@ def _draw_component_fields(
                 ui_label_bytes(state.ui_ctx, r, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(vp)), vn, state.ui_ctx.theme.text_muted)
                 _ = vbuf.unsafe_ptr()
             else:
-                var spd = Float32(0.025) if (fd.flags & FIELD_FLAG_UI_ANGLE) != 0 else Float32(0.02)
+                var is_ang = (fd.flags & FIELD_FLAG_UI_ANGLE) != 0
+                var spd = Float32(0.025) if is_ang else Float32(0.02)
                 var lbl_w = min(r.w * Float32(0.38), state.ui_ctx.theme.scaled(96.0))
-                ui_label_bytes(state.ui_ctx, UiRect(r.x, r.y, lbl_w, r.h), fn_im, fn_len, state.ui_ctx.theme.text_secondary, state.ui_ctx.theme.font_sm)
+                var lx = r.x
+                if is_ang:
+                    var fico = state.ui_ctx.theme.scaled(12.0)
+                    var rcl = state.ui_ctx.clip.current().intersect(r)
+                    _ = ui_emit_icon_ctx(state.ui_ctx, lx, r.y + (r.h - fico) * 0.5, fico, ICON_YAW, state.ui_ctx.theme.text_muted, rcl)
+                    lx += fico + state.ui_ctx.theme.pad_xs
+                    ui_label(state.ui_ctx, UiRect(lx, r.y, max(lbl_w - (lx - r.x), Float32(16.0)), r.h), String("Yaw"), state.ui_ctx.theme.text_secondary, state.ui_ctx.theme.font_sm)
+                else:
+                    ui_label_bytes(state.ui_ctx, UiRect(lx, r.y, lbl_w, r.h), fn_im, fn_len, state.ui_ctx.theme.text_secondary, state.ui_ctx.theme.font_sm)
                 var sc_r = UiRect(r.x + lbl_w + 4.0, r.y, max(r.w - lbl_w - 4.0, Float32(36.0)), r.h)
                 var sres = ui_float_scrubber(state.ui_ctx, fid, sc_r, String(""), fv, spd, -1000.0, 1000.0, 0, 2)
                 if sres.changed:
@@ -392,27 +427,38 @@ def _draw_component_fields(
                 var col = Int((fd.flags >> FIELD_LEAF_SHIFT) & 0xFF)
                 if comp_id == 3 and col == COL_PACKED_META:
                     var mat_id = unpack_material_id(uval)
-                    var lbl_w = min(r.w * Float32(0.45), state.ui_ctx.theme.scaled(110.0))
+                    var lbl_w = min(r.w * Float32(0.48), state.ui_ctx.theme.scaled(118.0))
+                    var mico = state.ui_ctx.theme.scaled(12.0)
+                    var mcl = state.ui_ctx.clip.current().intersect(r)
+                    _ = ui_emit_icon_ctx(state.ui_ctx, r.x, r.y + (r.h - mico) * 0.5, mico, ICON_MATERIAL, state.ui_ctx.theme.text_muted, mcl)
                     var mbuf = Array[UInt8, 24](fill=0)
                     var mp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(mbuf.unsafe_ptr()))
                     var mn = 0
                     fmt_str(mp, mn, 24, "Material #"); fmt_u64(mp, mn, 24, UInt64(mat_id))
-                    ui_label_bytes(state.ui_ctx, UiRect(r.x, r.y, lbl_w, r.h), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(mp)), mn, state.ui_ctx.theme.text_secondary)
+                    var mx = r.x + mico + state.ui_ctx.theme.pad_xs
+                    ui_label_bytes(state.ui_ctx, UiRect(mx, r.y, max(lbl_w - (mx - r.x), Float32(20.0)), r.h), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(mp)), mn, state.ui_ctx.theme.text_secondary)
                     _ = mbuf.unsafe_ptr()
                     if ui_button(state.ui_ctx, fid, UiRect(r.x + lbl_w + 4.0, r.y, max(r.w - lbl_w - 4.0, Float32(48.0)), r.h), String("Cycle Mat")):
                         var mcmd = EditorCommand.make(CMD_CYCLE_MATERIAL, CMD_SRC_HUMAN)
                         mcmd.entity_id = eid
                         _ = editor_dispatch_command(state, frame, mcmd, alloc_fn, free_fn)
                 else:
+                    var gico = state.ui_ctx.theme.scaled(12.0)
+                    var gcl = state.ui_ctx.clip.current().intersect(r)
+                    _ = ui_emit_icon_ctx(state.ui_ctx, r.x, r.y + (r.h - gico) * 0.5, gico, ICON_GPU_SLOT, state.ui_ctx.theme.text_muted, gcl)
                     var vbuf = Array[UInt8, 48](fill=0)
                     var vp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(vbuf.unsafe_ptr()))
                     var vn = 0
-                    fmt_bytes(vp, vn, 48, fn_im, fn_len); fmt_str(vp, vn, 48, ": ")
+                    if comp_id == 3 and col == COL_GPU_SLOT:
+                        fmt_str(vp, vn, 48, "GPU Slot: ")
+                    else:
+                        fmt_bytes(vp, vn, 48, fn_im, fn_len); fmt_str(vp, vn, 48, ": ")
                     if fd.dtype_code == DTYPE_I32:
                         fmt_i32(vp, vn, 48, Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(addr))[])
                     else:
                         fmt_u64(vp, vn, 48, UInt64(uval))
-                    ui_label_bytes(state.ui_ctx, r, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(vp)), vn, state.ui_ctx.theme.text_muted)
+                    var gx = r.x + gico + state.ui_ctx.theme.pad_xs
+                    ui_label_bytes(state.ui_ctx, UiRect(gx, r.y, max(r.x1() - gx, Float32(20.0)), r.h), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(vp)), vn, state.ui_ctx.theme.text_muted)
                     _ = vbuf.unsafe_ptr()
         _ = fnbuf.unsafe_ptr()
         i += 1
@@ -435,7 +481,7 @@ def draw_inspector_panel(
     var hdr_h = state.ui_ctx.theme.header_height + state.ui_ctx.theme.scaled(4.0)
 
     var hdr_r = UiRect(rect.x, rect.y, rect.w, hdr_h)
-    ui_label(state.ui_ctx, hdr_r.inset_xy(state.ui_ctx.theme.pad_md, 0.0), String("INSPECTOR"), state.ui_ctx.theme.text_secondary, state.ui_ctx.theme.font_sm)
+    ui_label(state.ui_ctx, hdr_r.inset_xy(state.ui_ctx.theme.pad_md, 0.0), String("Inspector"), state.ui_ctx.theme.text_secondary, state.ui_ctx.theme.font_sm)
     var bsz = state.ui_ctx.theme.scaled(22.0)
     if ui_icon_button(state.ui_ctx, ui_id("insp_hide"), UiRect(rect.x1() - pad - bsz, rect.y + (hdr_h - bsz) * 0.5, bsz, bsz), ICON_PANEL_RIGHT, False, 0, String("Hide Inspector  Ctrl+2")):
         state.right_collapsed = 1
@@ -460,7 +506,7 @@ def draw_inspector_panel(
         var tp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(tbuf.unsafe_ptr()))
         var tn = 0
         fmt_str(tp, tn, 48, "#"); fmt_u64(tp, tn, 48, UInt64(entity_index(eid)))
-        fmt_str(tp, tn, 48, " "); fmt_string(tp, tn, 48, prefab_display_name(tel.prefab_id))
+        fmt_str(tp, tn, 48, " "); fmt_str(tp, tn, 48, prefab_display_name(tel.prefab_id))
         fmt_str(tp, tn, 48, " (g"); fmt_u64(tp, tn, 48, UInt64(rec.generation)); fmt_str(tp, tn, 48, ")")
         ui_label_bytes(state.ui_ctx, UiRect(card_r.x + pad, card_r.y + state.ui_ctx.theme.scaled(5.0), card_r.w - pad * 2.0, line_h), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(tp)), tn, state.ui_ctx.theme.text_primary, state.ui_ctx.theme.font_md)
         _ = tbuf.unsafe_ptr()
@@ -517,7 +563,9 @@ def draw_inspector_panel(
         var ccl = state.ui_ctx.clip.current().intersect(col_card)
         var cico = state.ui_ctx.theme.scaled(13.0)
         _ = ui_emit_icon_ctx(state.ui_ctx, col_card.x + pad, col_card.y + state.ui_ctx.theme.scaled(6.0), cico, ICON_COLOR_PICK, state.ui_ctx.theme.accent, ccl)
-        ui_label(state.ui_ctx, UiRect(col_card.x + pad + cico + gap, col_card.y + state.ui_ctx.theme.scaled(4.0), col_card.w - pad * 2.0, state.ui_ctx.theme.scaled(16.0)), String("ALBEDO TINT  #HEX / HSV"), state.ui_ctx.theme.text_secondary, state.ui_ctx.theme.font_sm)
+        var al_x = col_card.x + pad + cico + gap
+        ui_label(state.ui_ctx, UiRect(al_x, col_card.y + state.ui_ctx.theme.scaled(4.0), state.ui_ctx.theme.scaled(90.0), state.ui_ctx.theme.scaled(16.0)), String("Albedo Tint"), state.ui_ctx.theme.text_secondary, state.ui_ctx.theme.font_sm)
+        ui_label(state.ui_ctx, UiRect(al_x + state.ui_ctx.theme.scaled(74.0), col_card.y + state.ui_ctx.theme.scaled(4.0), max(col_card.x1() - al_x - state.ui_ctx.theme.scaled(82.0), Float32(40.0)), state.ui_ctx.theme.scaled(16.0)), String("#Hex / HSV"), state.ui_ctx.theme.text_muted, state.ui_ctx.theme.font_sm * Float32(0.88), True, False)
         var pr = UiRect(col_card.x + pad, col_card.y + state.ui_ctx.theme.scaled(25.0), max(col_card.w - pad * 2.0, Float32(80.0)), state.ui_ctx.theme.scaled(24.0))
         if ui_color_picker(state.ui_ctx, ui_id_u64(ui_id("insp_mat_col"), eid), pr, state.mat_tint_rgba, state.mat_picker):
             state.layout_dirty = 1
@@ -539,7 +587,7 @@ def draw_inspector_panel(
     ui_panel(state.ui_ctx, tel_r, state.ui_ctx.theme.bg_card, state.ui_ctx.theme.border_subtle, state.ui_ctx.theme.radius_md, 1)
     var cl = state.ui_ctx.clip.current().intersect(tel_r)
     _ = ui_emit_icon_ctx(state.ui_ctx, tel_r.x + pad, tel_r.y + state.ui_ctx.theme.scaled(7.0), ico_s, ICON_SIRIUS, state.ui_ctx.theme.accent, cl)
-    ui_label(state.ui_ctx, UiRect(tel_r.x + pad + ico_s + state.ui_ctx.theme.pad_xs, tel_r.y + state.ui_ctx.theme.scaled(5.0), tel_r.w - pad * 2.0 - ico_s - state.ui_ctx.theme.pad_xs, tl_h), String("SIRIUS GI & PLANAR ECS"), state.ui_ctx.theme.text_secondary, state.ui_ctx.theme.font_sm)
+    ui_label(state.ui_ctx, UiRect(tel_r.x + pad + ico_s + state.ui_ctx.theme.pad_xs, tel_r.y + state.ui_ctx.theme.scaled(5.0), tel_r.w - pad * 2.0 - ico_s - state.ui_ctx.theme.pad_xs, tl_h), String("Sirius GI & ECS"), state.ui_ctx.theme.text_secondary, state.ui_ctx.theme.font_sm)
 
     var l1 = Array[UInt8, 64](fill=0)
     var p1 = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(l1.unsafe_ptr()))
@@ -576,4 +624,5 @@ def draw_inspector_panel(
     ui_label_bytes(state.ui_ctx, UiRect(tel_r.x + pad, tel_r.y + state.ui_ctx.theme.scaled(72.0), tel_r.w - pad * 2.0, tl_h), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p3)), n3, state.ui_ctx.theme.text_muted)
     _ = l3.unsafe_ptr()
 
+    _ = ui_next_rect(state.ui_ctx, 0.0, state.ui_ctx.theme.scaled(10.0))
     ui_scroll_end(state.ui_ctx, state.insp_scroll)

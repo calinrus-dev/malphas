@@ -56,6 +56,7 @@ from ui.ui import (
     ICON_DUP,
     ICON_EYE,
     ICON_EYE_OFF,
+    ICON_GRID,
     ICON_LIGHT,
     ICON_PANEL_LEFT,
     ICON_PLUS,
@@ -75,7 +76,7 @@ from ui.ui import (
     ui_scroll_end,
     ui_text_input,
     ui_tree_row,
-    ui_measure_bytes_px,
+    ui_measure_bytes_ctx,
 )
 from editor.commands import (
     CMD_DELETE,
@@ -100,7 +101,6 @@ from editor.state import (
     editor_set_status,
     editor_toggle_expanded,
     fmt_str,
-    fmt_string,
     fmt_u64,
     prefab_display_name,
     ui_label_bytes,
@@ -160,7 +160,7 @@ def _entity_matches_filter(
     fmt_u64(p, n, 48, UInt64(entity_index(eid)))
     fmt_str(p, n, 48, " ")
     var pname = prefab_display_name(tel.prefab_id)
-    fmt_string(p, n, 48, pname)
+    fmt_str(p, n, 48, pname)
     var im_p = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p))
     var matched = ascii_contains_ci(im_p, n, needle_ptr, needle_len)
     _ = buf.unsafe_ptr()
@@ -396,14 +396,12 @@ def scene_toggle_visibility(
 
 
 def _prefab_icon(prefab_id: UInt32) -> UInt32:
-    if prefab_id == PREFAB_AMBER or prefab_id == PREFAB_CHROME_ORB or prefab_id == PREFAB_GOLD_ORB:
+    if prefab_id == PREFAB_AMBER or prefab_id == PREFAB_EMERALD:
         return ICON_SPHERE
     if prefab_id == PREFAB_LIGHT_CANOPY:
         return ICON_LIGHT
-    if prefab_id == PREFAB_EMERALD:
-        return ICON_SPHERE
-    if prefab_id == PREFAB_PEDESTAL:
-        return ICON_CAMERA
+    if prefab_id == PREFAB_PEDESTAL or prefab_id == PREFAB_CHROME_ORB or prefab_id == PREFAB_GOLD_ORB:
+        return ICON_GRID
     return ICON_CUBE
 
 
@@ -429,7 +427,7 @@ def draw_scene_tree_panel(
     var hbuf = Array[UInt8, 32](fill=0)
     var hp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(hbuf.unsafe_ptr()))
     var hn = 0
-    fmt_str(hp, hn, 32, "SCENE  ")
+    fmt_str(hp, hn, 32, "Scene  ")
     fmt_u64(hp, hn, 32, UInt64(state.ecs.alive_entity_count))
     ui_label_bytes(
         state.ui_ctx, hdr_r.inset_xy(th.pad_md, 0.0),
@@ -503,7 +501,7 @@ def draw_scene_tree_panel(
             tr.entity_id == state.selected_entity_id,
             _prefab_icon(tel.prefab_id),
             prefab_display_name(tel.prefab_id),
-            String(""),
+            "",
             ICON_EYE_OFF if hidden else ICON_EYE,
             hidden,
         )
@@ -514,7 +512,7 @@ def draw_scene_tree_panel(
         fmt_str(bp, bn, 16, "#")
         fmt_u64(bp, bn, 16, UInt64(entity_index(tr.entity_id)))
         var im_bp = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(bp))
-        var bw_px = ui_measure_bytes_px(im_bp, bn, th.font_sm)
+        var bw_px = ui_measure_bytes_ctx(state.ui_ctx, im_bp, bn, th.font_sm)
         var trail_w = r_rect.h - th.scaled(6.0) + th.pad_xs * 2.0
         var br = UiRect(r_rect.x1() - trail_w - bw_px - th.pad_xs, r_rect.y, bw_px, r_rect.h)
         ui_label_bytes(state.ui_ctx, br, im_bp, bn, th.text_muted, th.font_sm, True, False)

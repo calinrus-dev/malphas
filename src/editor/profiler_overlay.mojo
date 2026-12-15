@@ -1,11 +1,13 @@
 from abi.host import FrameState, GpuTelemetry, VkCaps
 from ui.ui import (
     ICON_CLOSE,
+    ICON_PROFILER,
     UI_BTN_LEFT,
+    UI_CURSOR_POINTER,
     UIPrimitive,
     UiRect,
     rgba8,
-    rgba8_with_alpha,
+    ui_emit_icon_ctx,
     ui_hit_test,
     ui_icon_button,
     ui_id,
@@ -90,21 +92,83 @@ def _draw_pass_bar_row(
     _ = vb.unsafe_ptr()
 
 
+def _draw_compact_telemetry_pill(
+    mut state: EditorWorldState,
+    gt: GpuTelemetry,
+    caps: VkCaps,
+    vp: UiRect,
+):
+    """Compact translucent frosted-glass GPU telemetry pill in top-right viewport corner (click to expand)."""
+    if vp.w < 220.0 or vp.h < 80.0:
+        return
+    var th = state.ui_ctx.theme
+    var pad = th.pad_sm
+    var pill_w = min(th.scaled(218.0), vp.w - pad * 2.0)
+    var pill_h = th.scaled(26.0)
+    var pill_r = UiRect(vp.x1() - pad - pill_w, vp.y + pad, pill_w, pill_h)
+
+    state.ui_ctx.clip.push(vp)
+    var pid = ui_id("prof_pill")
+    var hov = ui_hit_test(state.ui_ctx, pill_r)
+    if hov:
+        state.ui_ctx.input.hot_id = pid
+        state.ui_ctx.input.hover_consumed = True
+        state.ui_ctx.input.cursor_shape = UI_CURSOR_POINTER
+        if state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT):
+            state.profiler_open = 1
+            state.layout_dirty = 1
+
+    var bd = th.accent if hov else th.border
+    ui_panel(state.ui_ctx, pill_r, th.bg_overlay, bd, th.radius_md, th.border_px, th.shadow_px)
+
+    var total_ms = gt.total_gpu_us * Float32(0.001)
+    var fps = Float32(1000.0) / max(total_ms, Float32(0.05)) if gt.telemetry_valid != 0 else Float32(0.0)
+    var dot_col = th.accent if (gt.telemetry_valid == 0 or total_ms < 8.5) else (th.warning if total_ms < 16.6 else th.danger)
+
+    var cl = state.ui_ctx.clip.current().intersect(pill_r)
+    var isz = th.scaled(14.0)
+    _ = ui_emit_icon_ctx(state.ui_ctx, pill_r.x + pad, pill_r.y + (pill_h - isz) * 0.5, isz, ICON_PROFILER, dot_col, cl)
+
+    var buf = Array[UInt8, 48](fill=0)
+    var bp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
+    var bn = 0
+    var is_rt1 = gt.rt_enabled != 0 or caps.hw_ray_query != 0
+    if gt.telemetry_valid != 0:
+        fmt_f32(bp, bn, 48, total_ms, 2); fmt_str(bp, bn, 48, " ms  |  ")
+        fmt_u64(bp, bn, 48, UInt64(Int(fps + 0.5))); fmt_str(bp, bn, 48, " FPS  |  ")
+        fmt_str(bp, bn, 48, "RT-1" if is_rt1 else "T0")
+    else:
+        fmt_str(bp, bn, 48, "Vulkan 1.3  |  ")
+        fmt_str(bp, bn, 48, "RT-1" if is_rt1 else "Tier-0")
+    var tx = pill_r.x + pad + isz + th.pad_xs
+    ui_label_bytes(
+        state.ui_ctx, UiRect(tx, pill_r.y, max(pill_r.x1() - tx - pad, Float32(40.0)), pill_h),
+        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(bp)), bn,
+        th.text_primary, th.font_sm * Float32(0.92),
+    )
+    _ = buf.unsafe_ptr()
+    state.ui_ctx.clip.pop()
+
+
 def draw_profiler_overlay(
     mut state: EditorWorldState,
     frame: FrameState,
     caps: VkCaps,
     vp: UiRect,
 ):
-    """Live Vulkan 1.3 per-pass GPU timestamp, TLSF VRAM, Hi-Z culling, and Planar ECS HUD overlay."""
-    if state.profiler_open == 0 or vp.w < 200.0 or vp.h < 180.0:
+    """Live Vulkan 1.3 frosted-glass telemetry pill (default) or expanded GPU & Planar ECS Profiler HUD."""
+    var gt = GpuTelemetry.empty()
+    if frame.gpu_telemetry_ptr != 0:
+        gt = Pointer[GpuTelemetry, ImmutAnyOrigin](unsafe_from_address=Int(frame.gpu_telemetry_ptr))[]
+
+    if state.profiler_open == 0:
+        _draw_compact_telemetry_pill(state, gt, caps, vp)
+        return
+    if vp.w < 200.0 or vp.h < 180.0:
         return
 
     var th = state.ui_ctx.theme
     var pad = th.pad_sm
-    var gt = GpuTelemetry.empty()
-    if frame.gpu_telemetry_ptr != 0:
-        gt = Pointer[GpuTelemetry, ImmutAnyOrigin](unsafe_from_address=Int(frame.gpu_telemetry_ptr))[]
 
     var show_swarm = gt.swarm_count > 0 or gt.swarm_step_us > 0.1
     var n_pass_rows = 7 if show_swarm else 6
@@ -123,7 +187,7 @@ def draw_profiler_overlay(
 
     ui_panel(
         state.ui_ctx, panel_r,
-        rgba8_with_alpha(th.bg_overlay, 236),
+        th.bg_overlay,
         th.border, th.radius_md, th.border_px, th.shadow_px,
     )
 
@@ -131,8 +195,11 @@ def draw_profiler_overlay(
     var inner_w = max(pw - pad * 2.0, Float32(80.0))
     var y = panel_r.y
 
-    # 1. Header + RT Tier badge + close button
-    ui_label(state.ui_ctx, UiRect(x, y, inner_w * 0.54, hdr_h), String("GPU & ECS PROFILER"), th.text_primary, th.font_sm)
+    # 1. Header + Profiler icon + RT Tier badge + close button
+    var hdr_ico = th.scaled(14.0)
+    var hcl = state.ui_ctx.clip.current().intersect(panel_r)
+    _ = ui_emit_icon_ctx(state.ui_ctx, x, y + (hdr_h - hdr_ico) * 0.5, hdr_ico, ICON_PROFILER, th.accent, hcl)
+    ui_label(state.ui_ctx, UiRect(x + hdr_ico + th.pad_xs, y, inner_w * 0.54, hdr_h), String("GPU & ECS Profiler"), th.text_primary, th.font_sm)
     var bsz = th.scaled(20.0)
     var close_r = UiRect(panel_r.x1() - pad - bsz, y + (hdr_h - bsz) * 0.5, bsz, bsz)
     if ui_icon_button(state.ui_ctx, ui_id("prof_close"), close_r, ICON_CLOSE, False, 0, String("Close Profiler  P")):

@@ -708,6 +708,14 @@ typedef struct VkBufferImageCopy {
 } VkBufferImageCopy;
 MALPHAS_STATIC_ASSERT(sizeof(VkBufferImageCopy) == 56, "BufferImageCopy size");
 
+typedef struct VkImageBlit {
+    VkImageSubresourceLayers srcSubresource;
+    VkOffset3D               srcOffsets[2];
+    VkImageSubresourceLayers dstSubresource;
+    VkOffset3D               dstOffsets[2];
+} VkImageBlit;
+MALPHAS_STATIC_ASSERT(sizeof(VkImageBlit) == 80, "ImageBlit size");
+
 typedef struct VkDescriptorSetLayoutBindingFlagsCreateInfo {
     int32_t        sType;
     const void*    pNext;

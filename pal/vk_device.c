@@ -186,6 +186,7 @@ int32_t malphas_vk_create_image_2d(
 }
 
 void malphas_vk_destroy_swapchain_resources(MalphasVkRenderer* r) {
+    malphas_vk_ui_backdrop_destroy(r);
     malphas_vk_hiz_destroy(r);
     if (r->depth_bindless_slot != MALPHAS_BINDLESS_INVALID_SLOT) {
         malphas_vk_bindless_free_texture(r, r->depth_bindless_slot);
@@ -302,6 +303,7 @@ int32_t malphas_vk_build_swapchain_resources(MalphasVkRenderer* r, uint32_t req_
         r, r->depth_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
     );
     if (malphas_vk_hiz_create(r, w, h) != 0) return -8;
+    (void)malphas_vk_ui_backdrop_create(r, w, h);
 
     /* Update single global descriptor binding 0 = g_vis_buffer */
     VkDescriptorImageInfo dii;
@@ -412,6 +414,7 @@ static int32_t load_device_dispatch(MalphasVkRenderer* r, PFN_vkGetDeviceProcAdd
     LOAD_DEV(cmd_fill_buffer,       PFN_vkCmdFillBuffer,              "vkCmdFillBuffer");
     LOAD_DEV(cmd_copy_buf_to_img,   PFN_vkCmdCopyBufferToImage,       "vkCmdCopyBufferToImage");
     LOAD_DEV(cmd_copy_img_to_buf,   PFN_vkCmdCopyImageToBuffer,       "vkCmdCopyImageToBuffer");
+    LOAD_DEV(cmd_blit_img,          PFN_vkCmdBlitImage,               "vkCmdBlitImage");
     LOAD_DEV(cmd_bind_index_buf,    PFN_vkCmdBindIndexBuffer,         "vkCmdBindIndexBuffer");
     LOAD_DEV(create_query_pool,     PFN_vkCreateQueryPool,            "vkCreateQueryPool");
     LOAD_DEV(destroy_query_pool,    PFN_vkDestroyQueryPool,           "vkDestroyQueryPool");

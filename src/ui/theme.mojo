@@ -1,11 +1,12 @@
 from ui.primitive import rgba8, rgba8_with_alpha
 
-comptime ACCENT_COBALT: UInt32 = 0
-comptime ACCENT_STEEL: UInt32 = 1
-comptime ACCENT_AMBER: UInt32 = 2
-comptime ACCENT_SAGE: UInt32 = 3
+comptime ACCENT_EMERALD: UInt32 = 0
+comptime ACCENT_AMBER: UInt32 = 1
+comptime ACCENT_STEEL: UInt32 = 2
+comptime ACCENT_COBALT: UInt32 = 3
 comptime ACCENT_CRIMSON: UInt32 = 4
-comptime ACCENT_COUNT: UInt32 = 5
+comptime ACCENT_SAGE: UInt32 = 5
+comptime ACCENT_COUNT: UInt32 = 6
 
 
 @always_inline
@@ -126,16 +127,18 @@ def ui_rgba8_to_hsv(color_rgba8: UInt32) -> SIMD[DType.float32, 4]:
 
 @always_inline
 def ui_accent_rgba8(accent_id: UInt32, light: Bool) -> UInt32:
-    """Muted single accent; deeper tone on light surfaces for contrast."""
-    if accent_id == ACCENT_STEEL:
-        return rgba8(78, 108, 140) if light else rgba8(122, 152, 184)
+    """Malphas signature accents: Sirius Emerald default, deeper tones on light surfaces for contrast."""
     if accent_id == ACCENT_AMBER:
-        return rgba8(166, 104, 22) if light else rgba8(212, 158, 80)
-    if accent_id == ACCENT_SAGE:
-        return rgba8(68, 122, 88) if light else rgba8(120, 170, 136)
+        return rgba8(180, 83, 9) if light else rgba8(245, 158, 11)
+    if accent_id == ACCENT_STEEL:
+        return rgba8(71, 85, 105) if light else rgba8(148, 163, 184)
+    if accent_id == ACCENT_COBALT:
+        return rgba8(0, 103, 192) if light else rgba8(76, 154, 236)
     if accent_id == ACCENT_CRIMSON:
-        return rgba8(178, 52, 64) if light else rgba8(214, 104, 112)
-    return rgba8(0, 103, 192) if light else rgba8(76, 154, 236)
+        return rgba8(185, 28, 28) if light else rgba8(239, 68, 68)
+    if accent_id == ACCENT_SAGE:
+        return rgba8(46, 125, 72) if light else rgba8(102, 187, 138)
+    return rgba8(5, 150, 105) if light else rgba8(16, 185, 129)  # ACCENT_EMERALD (Sirius Emerald)
 
 
 @fieldwise_init
@@ -208,39 +211,39 @@ struct UiTheme(TrivialRegisterPassable):
         var s = max(dpi_scale, Float32(0.5))
         var acc_id = accent_id % ACCENT_COUNT
         var acc = custom_accent_rgba if custom_accent_rgba != 0 else ui_accent_rgba8(acc_id, light)
-        # Neutral ramps: (chrome, panel, header, card, input, hover, active, border, border_subtle)
-        var chrome = rgba8(238, 238, 240) if light else rgba8(28, 28, 31)
-        var panel = rgba8(248, 248, 249) if light else rgba8(36, 36, 39)
-        var header = rgba8(242, 242, 244) if light else rgba8(41, 41, 45)
-        var card = rgba8(255, 255, 255) if light else rgba8(46, 46, 50)
-        var input = rgba8(255, 255, 255) if light else rgba8(30, 30, 33)
-        var hover = rgba8(230, 230, 233) if light else rgba8(54, 54, 59)
-        var active = rgba8(220, 220, 224) if light else rgba8(62, 62, 68)
-        var border = rgba8(212, 212, 217) if light else rgba8(60, 60, 66)
-        var border_subtle = rgba8(228, 228, 232) if light else rgba8(47, 47, 52)
+        # Obsidian Malphas (Dark) & Alabaster Stone (Light) 4-plane neutral architecture
+        var chrome = rgba8(236, 238, 242) if light else rgba8(11, 12, 16)
+        var panel = rgba8(246, 247, 250) if light else rgba8(15, 17, 23)
+        var header = rgba8(240, 242, 246) if light else rgba8(20, 23, 32)
+        var card = rgba8(255, 255, 255) if light else rgba8(23, 27, 37)
+        var input = rgba8(251, 252, 254) if light else rgba8(8, 10, 14)
+        var hover = rgba8(228, 232, 238) if light else rgba8(29, 34, 48)
+        var active = rgba8(216, 222, 232) if light else rgba8(37, 44, 61)
+        var border = rgba8(206, 212, 222) if light else rgba8(44, 51, 66)
+        var border_subtle = rgba8(226, 230, 236) if light else rgba8(28, 33, 44)
         var black = rgba8(0, 0, 0); var white = rgba8(255, 255, 255)
         return Self(
             chrome, panel, header, card, input, hover, active,
-            ui_mix_rgba8(panel, acc, Float32(0.14) if light else Float32(0.24)),  # bg_selected
-            rgba8_with_alpha(rgba8(252, 252, 253) if light else rgba8(44, 44, 48), 236),  # bg_overlay (mica)
+            ui_mix_rgba8(panel, acc, Float32(0.14) if light else Float32(0.22)),  # bg_selected
+            rgba8_with_alpha(rgba8(248, 250, 252) if light else rgba8(13, 16, 22), UInt8(196) if light else UInt8(176)),  # bg_overlay (Kawase frosted glass)
             border, border_subtle,
             acc,  # border_focus
             border_subtle,  # splitter_idle
             acc,  # splitter_hover
             acc,
             ui_mix_rgba8(acc, black if light else white, 0.14),  # accent_hover
-            rgba8_with_alpha(acc, UInt8(40) if light else UInt8(56)),  # accent_soft
-            rgba8(46, 125, 72) if light else rgba8(108, 176, 124),  # success
-            rgba8(164, 112, 20) if light else rgba8(206, 162, 84),  # warning (muted amber)
-            rgba8(184, 52, 58) if light else rgba8(210, 104, 104),  # danger (muted crimson)
-            rgba8(150, 110, 30) if light else rgba8(214, 180, 104),  # sirius_gold
-            rgba8(200, 64, 64) if light else rgba8(222, 98, 98),  # axis_x (R)
-            rgba8(62, 142, 72) if light else rgba8(118, 184, 108),  # axis_y (G)
-            rgba8(46, 102, 196) if light else rgba8(96, 146, 226),  # axis_z (B)
-            rgba8(26, 26, 28) if light else rgba8(238, 238, 241),  # text_primary
-            rgba8(70, 70, 76) if light else rgba8(196, 196, 202),  # text_secondary
-            rgba8(116, 116, 124) if light else rgba8(142, 142, 150),  # text_muted
-            white,  # text_on_accent
+            rgba8_with_alpha(acc, UInt8(38) if light else UInt8(52)),  # accent_soft
+            rgba8(5, 150, 105) if light else rgba8(52, 211, 153),   # success
+            rgba8(180, 83, 9) if light else rgba8(245, 158, 11),    # warning (amber slab)
+            rgba8(185, 28, 28) if light else rgba8(239, 68, 68),    # danger
+            rgba8(168, 108, 18) if light else rgba8(245, 178, 56),  # sirius_gold
+            rgba8(200, 64, 64) if light else rgba8(234, 96, 96),    # axis_x (R)
+            rgba8(48, 148, 76) if light else rgba8(92, 206, 126),   # axis_y (G)
+            rgba8(38, 106, 206) if light else rgba8(96, 165, 250),  # axis_z (B)
+            rgba8(18, 22, 28) if light else rgba8(244, 246, 250),   # text_primary (Alabaster)
+            rgba8(68, 76, 88) if light else rgba8(178, 186, 200),   # text_secondary (Titanium)
+            rgba8(116, 124, 138) if light else rgba8(112, 122, 140),# text_muted (Monolith Steel)
+            white if (light or acc_id == ACCENT_COBALT or acc_id == ACCENT_CRIMSON) else rgba8(6, 19, 14),  # text_on_accent (AAA contrast)
             s,
             Float32(12.0) * s,    # font_sm
             Float32(13.0) * s,    # font_md
@@ -259,18 +262,18 @@ struct UiTheme(TrivialRegisterPassable):
             UInt8(min(max(Int(Float32(6.0) * s + 0.5), 2), 32)),
             UInt8(min(max(Int(Float32(8.0) * s + 0.5), 3), 40)),
             UInt8(min(max(Int(Float32(1.0) * s + 0.5), 1), 4)),
-            UInt8(min(max(Int(Float32(8.0) * s + 0.5), 2), 32)),
+            UInt8(min(max(Int(Float32(10.0) * s + 0.5), 2), 32)),
             light,
             acc_id,
             custom_accent_rgba,
         )
 
     @staticmethod
-    def dark(dpi_scale: Float32 = 1.0, accent_id: UInt32 = ACCENT_COBALT) -> Self:
+    def dark(dpi_scale: Float32 = 1.0, accent_id: UInt32 = ACCENT_EMERALD) -> Self:
         return Self.make(dpi_scale, False, accent_id)
 
     @staticmethod
-    def light(dpi_scale: Float32 = 1.0, accent_id: UInt32 = ACCENT_COBALT) -> Self:
+    def light(dpi_scale: Float32 = 1.0, accent_id: UInt32 = ACCENT_EMERALD) -> Self:
         return Self.make(dpi_scale, True, accent_id)
 
     @always_inline

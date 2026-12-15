@@ -74,7 +74,7 @@ def ui_color_picker(
         picker.sync_from_rgba(color_rgba8)
 
     var th = ctx.theme
-    var sw_sz = min(rect.h, th.scaled(24.0))
+    var sw_sz = min(max(rect.h - th.scaled(4.0), Float32(12.0)), th.scaled(20.0))
     var sw_r = UiRect(rect.x, rect.y + (rect.h - sw_sz) * 0.5, sw_sz, sw_sz)
     var hov_sw = ui_hit_test(ctx, sw_r)
     if hov_sw:
@@ -89,9 +89,9 @@ def ui_color_picker(
     var sw_border = th.accent if (hov_sw or (picker.open and picker.owner_id == id)) else th.border
     ui_panel(ctx, sw_r, color_rgba8, sw_border, th.radius_sm, th.border_px)
 
-    # Editable #RRGGBB hex field beside swatch
+    # Editable #RRGGBB hex field beside swatch (bounded cleanly inside rect)
     var hex_x = sw_r.x1() + th.pad_xs
-    var hex_w = max(rect.x1() - hex_x, th.scaled(72.0))
+    var hex_w = max(rect.x1() - hex_x, Float32(48.0))
     var hex_r = UiRect(hex_x, rect.y, hex_w, rect.h)
     var hex_ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=picker.hex_buf)))
     var hres = ui_text_input(ctx, hex_id, hex_r, hex_ptr, picker.hex_len, 8, String("#RRGGBB"))
