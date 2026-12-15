@@ -16,28 +16,32 @@ Malphas splits `src/` into **six physically isolated standalone Mojo libraries**
                                             | (baked blobs / SPIR-V)
                                             v
 +----------------------------------------------------------------------------------+
-| pal/  (C11 PAL: Wayland + XCB fallback, Win32, Android, 16-thread JobPool,       |
-|        Vulkan 1.3 Dynamic Rendering, File I/O, Schema-Checked Hot-Reload)        |
+| deps/stolas/pal/ + deps/phoenix/pal/ + pal/                                      |
+|  (C11 PAL: Wayland/XCB, Win32 Vulkan 1.3 swapchain, Android bootstrap, JobPool,  |
+|   TLSF VRAM, io_uring/Overlapped streaming, PipeWire/ALSA/WASAPI + Vulkan FDTD,  |
+|   Vulkan 1.3 Dynamic Rendering, File I/O, Schema-Checked Hot-Reload)             |
 +----------------------------------------------------------------------------------+
                        ^                                      |
                        | MalphasHostTable (64 B)              | MalphasFrameState (192 B)
-                       | MalphasHostIoTable (32 B)            | (<= 4 scalar C-ABI args)
+                       | MalphasHostIoTable (32 B)            | MalphasAudioTable (64 B)
+                       | MalphasGpuTelemetry (128 B)          | (<= 4 scalar C-ABI args)
                        v                                      v
 +----------------------------------------------------------------------------------+
 | src/  (Freestanding Mojo shared library: libmalphas_core.{so,dylib} / .dll)      |
 |                                                                                  |
 |   Standalone Layer 0 (0 internal deps — drop into any Mojo project):             |
-|     malphas_math (math/)     malphas_vfs (vfs/)     malphas_ui (ui/)   [abi/]    |
+|     malphas_math (math/)   malphas_vfs (vfs/)   malphas_input (input/)   [abi/]  |
+|     stolas_ui (deps/stolas/src/ui/)    phoenix_audio (deps/phoenix/src/phx_audio)|
 |            |                                                                     |
-|            +------------------------+                                            |
-|            v                        v                                            |
-|   Standalone Layer 1 (math only — 0 abi/pal/rhi/ui/vfs/editor deps):             |
-|     malphas_ecs (ecs/)       malphas_sirius (sirius/)                            |
-|            \                        /   \                                        |
-|             +----------+-----------+     +------> (ABI + RHI assembly)           |
-|                        v                                                         |
-|   Engine Layer 2:    rhi/   (reads abi, math, ecs, sirius)                       |
-|                        |                                                         |
+|            +------------------------+------------------------+                   |
+|            v                        v                        v                   |
+|   Standalone Layer 1 (math only — 0 abi/pal/rhi/ui/vfs/audio/editor deps):       |
+|     malphas_ecs (ecs/)     malphas_sirius (sirius/)   malphas_physics (physics/) |
+|            \                        |                        /                   |
+|             +-----------+-----------+-----------+-----------+                    |
+|                         v                       v                                |
+|   Engine Layer 2:     rhi/  (abi,math,ecs,sirius)    audio/ (abi,math,phx_audio) |
+|                         |                                                        |
 |   Engine Layer 3:  entry_player.mojo     |  Isolated Workbench (0 B in player):  |
 |                    (standalone runtime)  |    editor/  --->  entry_editor.mojo   |
 +----------------------------------------------------------------------------------+
@@ -73,7 +77,7 @@ Static import layering, freestanding rules, file-size caps, and clean nomenclatu
 All engine logic in `src/` compiles into a freestanding shared library (`libmalphas_core.so`, `libmalphas_core.dylib`, or `malphas_core.dll`) loaded dynamically by `pal/`:
 
 1. **4-Register Cross-ABI Invariant:** Every `@export(..., ABI="C")` entrypoint (`malphas_init`, `malphas_tick`, `malphas_reload`, `malphas_shutdown`) and every callback in `MalphasHostTable` / `MalphasHostIoTable` takes **at most 4 integer/pointer scalar arguments** (`void*`, `uint64_t`, `uint32_t`, `int32_t`) and returns `int32_t` or `void`. Structs and floats never cross register boundaries by value.
-2. **LP64 / LLP64 Header Portability:** Headers in `pal/*.h` (`malphas_abi.h`, `pal_keys.h`, `pal_jobs.h`, `pal_wayland.h`, `pal_xcb.h`, `vk_bootstrap.h`, `vk_types.h`, `vk_internal.h`) use `<stdint.h>` fixed-width types exclusively. `long`, `bool`, `_Bool`, `wchar_t`, raw C `enum`, and bitfields are rejected by `scripts/verify_abi.py`.
+2. **LP64 / LLP64 Header Portability:** Headers in `pal/*.h` (`malphas_abi.h`, `pal_audio.h`, `pal_stream.h`, `pal_keys.h`, `pal_jobs.h`, `pal_wayland.h`, `pal_xcb.h`, `vk_bootstrap.h`, `vk_types.h`, `vk_internal.h`, `vk_sirius.h`, `vk_swarm.h`, `vk_tex.h`, `vk_mesh.h`, `vk_rt.h`, `vk_graph.h`, `vk_alloc.h`) and external `deps/stolas/pal/stolas_*.h` / `deps/phoenix/pal/phx_*.h` use `<stdint.h>` fixed-width types exclusively. `long`, `bool`, `_Bool`, `wchar_t`, raw C `enum`, and bitfields are rejected by `scripts/verify_abi.py`.
 3. **Freestanding Symbol Whitelist (`llvm-nm -u`):** `src/` never calls Python interop, OS `stdlib` I/O, or Mojo's coroutine `parallelize`. Undefined symbols are restricted to `memcpy`/`memset`/`memmove`, LLVM math intrinsics, and `KGEN_CompilerRT_AlignedAlloc`/`KGEN_CompilerRT_AlignedFree` (provided by `deps/stolas/pal/stolas_kgen_shim.c`).
 4. **Verified ABI Struct Sizes (`pal/malphas_abi.h` <-> `src/abi/host.mojo`):**
    - `MalphasHostTable`: `64 B` (`alignas(64)`, 1 cache line: `alloc_pages`, `free_pages`, `dispatch_jobs`, `register_schema`, `log_msg`, `frame_state`, `vk_caps`)
@@ -91,11 +95,11 @@ All engine logic in `src/` compiles into a freestanding shared library (`libmalp
    - `MalphasInputEvent`: `16 B` (`TEXT_CHAR = 5`, `POINTER_SCROLL = 6`, `KEY_UP = 7`, cross-platform `MALPHAS_KEY_*` / `MALPHAS_MOD_*` / `MALPHAS_CURSOR_*` in `pal/pal_keys.h`)
 
 ### 2.2. Native Cross-Platform Windowing & Race-Free `0.0%` Idle
-- **Linux Native Wayland + XCB Fallback (`pal/pal_posix.c`, `pal/pal_wayland.c`, `pal/pal_xcb.c`):** Automatically selects native Wayland (`wl_display` + `xdg_wm_base` + `VK_KHR_wayland_surface`) when `WAYLAND_DISPLAY` is set (unless `MALPHAS_BACKEND=xcb`) and falls back silently to XCB (`VK_KHR_xcb_surface`). Applies native OS cursor shapes (`wp_cursor_shape_manager_v1` with `libwayland-cursor.so.0` fallback on Wayland, X11 glyph cursors on XCB, `WM_SETCURSOR` on Win32). Uses `epoll` multiplexing (`inotify` + `pal_ai` wake pipe) with `wl_display_prepare_read`/`flush`/`poll` for true `0.0%` CPU idle wait; `Escape` is never intercepted as app exit.
+- **Linux Native Wayland + XCB Fallback (`pal/pal_posix.c`, `deps/stolas/pal/stolas_wayland.c`, `deps/stolas/pal/stolas_xcb.c`):** Automatically selects native Wayland (`wl_display` + `xdg_wm_base` + `VK_KHR_wayland_surface`) when `WAYLAND_DISPLAY` is set (unless `MALPHAS_BACKEND=xcb`) and falls back silently to XCB (`VK_KHR_xcb_surface`). Applies native OS cursor shapes (`wp_cursor_shape_manager_v1` with `libwayland-cursor.so.0` fallback on Wayland, X11 glyph cursors on XCB, `WM_SETCURSOR` on Win32). Uses `epoll` multiplexing (`inotify` + `pal_ai` wake pipe) with `wl_display_prepare_read`/`flush`/`poll` for true `0.0%` CPU idle wait; `Escape` is never intercepted as app exit.
 - **Win32 (`pal/pal_win32.c`, `pal/vk_win32.c`):** Full normalized keyboard/text/mouse/scroll input, per-monitor DPI (`GetDpiForWindow`), Win32 `CreateFileA` binary `MalphasHostIoTable`, WASAPI `MalphasAudioTable` via `deps/phoenix`, native `VK_KHR_win32_surface` swapchain + full Vulkan 1.3 renderer, `CopyFileA` + `LoadLibraryA` hot-reload, and `WaitMessage()` `0.0%` idle wait (compiled and `--headless-check` verified under MSVC `/W4 /WX` in CI).
 - **`pick_drain_frames` Idle Race Fix:** Under `FRAMES_IN_FLIGHT = 2`, PAL never enters blocking `poll(-1)` / `WaitMessage()` while `frame.pick_drain_frames > 0`, decrementing it once per presented frame so Visibility Buffer pick readbacks always land cleanly before idling.
 
-### 2.3. Lock-Free 16-Thread `JobPool` (`pal/pal_jobs.c`) & Target Lowering
+### 2.3. Lock-Free 16-Thread `JobPool` (`deps/stolas/pal/stolas_jobs.c`) & Target Lowering
 - **16-Thread Work-Stealing Pool:** Scales up to `16` concurrent execution threads (`JOB_POOL_MAX_WORKERS = 15` background workers + calling main thread as worker `0`), auto-detected from `sysconf(_SC_NPROCESSORS_ONLN)` and clampable via `MALPHAS_MAX_THREADS`. Uses a 64B-isolated `_Atomic uint64_t next_item` cursor and C11 `memory_order_seq_cst` Dekker spin-then-park (`0.0%` idle CPU), verified race-free under Clang/GCC ASan+UBSan and Clang TSan.
 - **Schema-Checked Hot-Reload & Cross-Compilation (`scripts/build_core.py`):**
   - Linux `inotify` + private `/tmp/malphas_core_<pid>_<gen>.so` staging validates 64-bit `schema_hash` descriptors before swapping function pointers in place.
@@ -142,7 +146,7 @@ All engine logic in `src/` compiles into a freestanding shared library (`libmalp
 
 ### 3.5. Hybrid CPU+GPU ECS (`GPU_SWARM`) *(Shipped, Opt-In)*
 
-> **Status:** Opt-in Vulkan 1.3 compute simulation (`pal/vk_swarm.c`, `shaders/gpu_swarm.slang`, `--swarm N`) is shipped and verified up to `1,000,000` GPU-resident entities (`586.8 us` compute step, `45.78 MiB` SoA state VRAM, Bit-31 picking; [`bench/GPU_RESULTS.md`](../bench/GPU_RESULTS.md)), including O(1) `alive_bitset`, atomic GPU free-list + frame-budgeted incremental compaction, and double-buffered coherent `N+1` `GpuToCpuEventRing` (`32 B` `GpuSwarmEvent32`, `0` WC BAR reads). When `swarm_count == 0`, `RESIDENCY_CPU_HOT` incurs strictly `0 B` VRAM and `0` compute dispatches.
+> **Status:** Opt-in Vulkan 1.3 compute simulation (`pal/vk_swarm.c`, `shaders/gpu_swarm.slang`, `--swarm N`) is shipped and verified up to `1,000,000` GPU-resident entities (`551.9 us` compute step, `1.81B` entity-steps/s, `49.71 MiB` SoA state VRAM, Bit-31 picking; [`bench/GPU_RESULTS.md`](../bench/GPU_RESULTS.md)), including O(1) `alive_bitset`, atomic GPU free-list + frame-budgeted incremental compaction, and double-buffered coherent `N+1` `GpuToCpuEventRing` (`32 B` `GpuSwarmEvent32`, `0` WC BAR reads). When `swarm_count == 0`, `RESIDENCY_CPU_HOT` incurs strictly `0 B` VRAM and `0` compute dispatches.
 
 - **Single `PlanarSchema[T]` Contract (Portable Vulkan 1.3 Compute — Zero CUDA Lock-In):** Identical 64B-aligned scalar-layout SoA views in Mojo (CPU) and Slang (GPU BDA compute) across NVIDIA, AMD, Intel, Apple (MoltenVK), and mobile GPUs.
 - **Adaptive 3-Tier Hardware Transfer (from `MalphasVkCaps`):** (A) UMA zero-copy (`unified_memory == 1`), (B) Discrete + ReBAR write-only SIMD `UploadRing[2]` (zero WC BAR reads), (C) Discrete staging + dedicated `VK_QUEUE_TRANSFER_BIT` timeline-semaphore async DMA.
@@ -164,7 +168,7 @@ Zero-dependency freestanding binary asset & scene layer communicating exclusivel
 
 - **Baseline:** Vulkan 1.3 (or 1.2 + `dynamic_rendering`, `synchronization2`, `buffer_device_address`, `descriptor_indexing`; `MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=1` on macOS).
 - **Zero Legacy RenderPass / Zero Descriptor Churn:** `128 B` `FramePushConstants128` passes 64-bit `VkDeviceAddress` pointers (`bda_camera`, `bda_instances`, `bda_materials`, `bda_sirius_globals` `@48`, `bda_reservoirs`, `bda_sdf_clipmap`, `bda_ui_primitives`, `bda_pick_readback`, `sirius_guiding_enabled` `@88`); UI passes use `32 B` `UIPushGPU` (`bda_ui_primitives`, `fb_width`, `fb_height`, `mouse_x`, `mouse_y`, `flags`, `pad`). Global `UPDATE_AFTER_BIND` descriptor set `0` binds `0: g_vis_buffer`, `1: g_ui_atlas`, `2: g_bindless_textures[]` (mipmapped PBR `.mtex` slots), `3: g_bindless_samplers[16]`, `4: g_ui_backdrop` (1/4-res Kawase blurred scene), and `5: g_tlas` (Tier-1 hardware `VK_KHR_acceleration_structure`).
-- **TLSF VRAM Allocator & Declarative Render Graph (`pal/vk_alloc.c`, `pal/vk_graph.c`):** Pure C11 Two-Level Segregated Fit sub-allocator (`0` leaks across 50 churn cycles) paired with a 10–12 pass declarative Render Graph emitting minimal `synchronization2` barriers, transient image aliasing (`33%` reduction), and per-pass GPU timestamps mirrored into `MalphasGpuTelemetry` (`128 B`).
+- **TLSF VRAM Allocator & Declarative Render Graph (`deps/stolas/pal/stolas_vk_alloc.c`, `pal/vk_graph.c`):** Pure C11 Two-Level Segregated Fit sub-allocator (`0` leaks across 50 churn cycles) paired with a 10–12 pass declarative Render Graph emitting minimal `synchronization2` barriers, transient image aliasing (`33%` reduction), and per-pass GPU timestamps mirrored into `MalphasGpuTelemetry` (`128 B`).
 - **Zero-Extract GPU Scene Mirror (`FRAMES_IN_FLIGHT = 2`):** `rhi_step_and_sync` scans `ch0_xform` / `ch2_render` via hardware CTZ, writes sequential 64B-aligned SIMD `DirtyXformPacket`s write-only into double-buffered `UploadRing[2]` (zero WC BAR reads), and dispatches `scene_scatter.comp.spv` (`shaders/scene_scatter.slang`) to update split BDA tables (`GpuInstanceXform` `64 B`, `GpuInstanceMeta` `16 B`, `GpuMeshAsset` `48 B`) while emitting Arvo prev+curr `DirtyWorldAabb[]` (`32 B`) for Sirius invalidation.
 - **Visibility Buffer, 2-Phase Hi-Z Indirect Culling & Entity ID Bit Partition (`shaders/visibility.slang`, `shaders/hiz_build.slang`, `shaders/cull_hiz.slang`):** 2-phase Hi-Z indirect culling submits `<= 2` CPU `vkCmdDrawIndexedIndirectCount` draws into a single `R32G32_UINT` (`x = entity_id`, `y = (prim_id & 0xFFFFFF) | (material_id << 24)`) + `D32_SFLOAT` buffer with `0.00 ms` cursor picking (`bda_pick_readback[0]`) and perspective-correct barycentric Cook-Torrance GGX PBR + bindless `SampleGrad` + hardware `VK_KHR_ray_query` soft shadows (`pal/vk_rt.c`, automatic Tier-0 fallback):
   - `bit 31 = 1`: `GPU_SWARM` handle (opt-in Vulkan compute swarm)
@@ -208,12 +212,12 @@ Sirius is Malphas's **Radiance-Cached Path Guiding (RCPG)** system, authored wit
 
 ---
 
-## 7. GPU-Agnostic SDF UI & Malphas Workbench (`src/ui/`, `src/editor/`)
+## 7. GPU-Agnostic SDF UI & Malphas Workbench (`deps/stolas/src/ui/`, `src/editor/`)
 
-- **Standalone `malphas_ui` (`src/ui/`, 0 deps):**
-  - Emits `64 B` instanced `UIPrimitive` records (`UI_KIND_RECT_SDF = 0`, `UI_KIND_GLYPH_MTSDF = 1`, `UI_KIND_VIEWPORT_HOLE = 2`, `UI_KIND_LINE_SDF = 3`, `UI_KIND_IMAGE_TEX = 4`, flags: `UI_FLAG_CLIP_ACTIVE = 1`, `UI_FLAG_BACKDROP_BLUR = 4`, `UI_FLAG_HOVER_REVEAL = 8`) rendered in a single instanced draw call (`shaders/ui_sdf.slang`, capacity `16,384` primitives).
-  - Supports both the offline-baked `1024x1024` (`16x16` cells of `64x64` px) compact R8 Euclidean SDF font & icon atlas (`assets/ui_atlas.mui`, `MUIA0001`, `1.0 MiB` on disk, `FiraSans-Medium` proportional text + tabular digits + 58 uniform-stroke technical SDF icons including the `ICON_MALPHAS` Raven-Architect M mark, loaded via `HostIoTable` and expanded in-place with `UiFontMetrics`) and the zero-dependency analytic `512x512` embedded fallback (`ui_build_embedded_sdf_atlas`), auto-uploaded by PAL to `g_ui_atlas` (`set 0, binding 1`) using packed `(h << 16) | w` dimensions whenever `frame.ui_atlas_dirty != 0`.
-  - Real GPU **1/4-res Kawase Backdrop Blur** (`shaders/ui_blur.slang` + `vkCmdBlitImage` into `g_ui_backdrop` `set 0, binding 4`) behind translucent frosted-glass overlays (`UI_FLAG_BACKDROP_BLUR`) plus **GPU Hover Proximity Reveal Lighting** (`UI_FLAG_HOVER_REVEAL`) driven by `UIPushGPU.mouse_xy`, 1 px top catchlight, and micro-grain dither.
+- **External Standalone `stolas_ui` (`deps/stolas/src/ui/`, 0 deps):**
+  - Emits `64 B` instanced `UIPrimitive` records (`UI_KIND_RECT_SDF = 0`, `UI_KIND_GLYPH_MTSDF = 1`, `UI_KIND_VIEWPORT_HOLE = 2`, `UI_KIND_LINE_SDF = 3`, `UI_KIND_IMAGE_TEX = 4`, flags: `UI_FLAG_CLIP_ACTIVE = 1`, `UI_FLAG_BACKDROP_BLUR = 4`, `UI_FLAG_HOVER_REVEAL = 8`) rendered in a single instanced draw call (`deps/stolas/shaders/ui_sdf.slang`, capacity `16,384` primitives).
+  - Supports both the offline-baked `1024x1024` (`16x16` cells of `64x64` px) compact R8 Euclidean SDF font & icon atlas (`deps/stolas/assets/ui_atlas.mui`, `MUIA0001`, `1.0 MiB` on disk, `FiraSans-Medium` proportional text + tabular digits + 58 uniform-stroke technical SDF icons including `ICON_BRAND`, loaded via `HostIoTable` and expanded in-place with `UiFontMetrics`) and the zero-dependency analytic `512x512` embedded fallback (`ui_build_embedded_sdf_atlas`), auto-uploaded by PAL to `g_ui_atlas` (`set 0, binding 1`) using packed `(h << 16) | w` dimensions whenever `frame.ui_atlas_dirty != 0`.
+  - Real GPU **1/4-res Kawase Backdrop Blur** (`deps/stolas/shaders/ui_blur.slang` + `vkCmdBlitImage` into `g_ui_backdrop` `set 0, binding 4`) behind translucent frosted-glass overlays (`UI_FLAG_BACKDROP_BLUR`) plus **GPU Hover Proximity Reveal Lighting** (`UI_FLAG_HOVER_REVEAL`) driven by `UIPushGPU.mouse_xy`, 1 px top catchlight, and micro-grain dither.
   - `UiTheme` Obsidian Dark and Alabaster Stone Light palettes with Sirius Emerald default accent (`#10B981` / `#059669`), AAA ink contrast on active fills, and custom `#RRGGBB` / visual HSV accent selection (`ui_color_picker`); every widget reads colors from the active theme.
   - Complete retained/immediate toolkit: flex Row/Col layout (`ui_begin_col/row`), 16-level `UiClipStack`, `UiScrollState`, `ui_splitter`, `ui_float_scrubber` (drag + Shift 0.1x precision + click numeric edit + Undo coalescing), `ui_vec3_row`, `ui_checkbox`, `ui_text_input`, `ui_color_picker`, `ui_segmented_3`, `ui_tree_row`, `ui_tab_bar`, `ui_context_menu_item`, `ui_line_2d`, and deferred Z-overlays.
 - **Malphas Workbench (`src/editor/`):**

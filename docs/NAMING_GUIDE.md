@@ -11,8 +11,12 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 | `malphas_math` | `src/math/` | Malphas Math | *(type-led: `QuatTile`, `aabb_*`, `clarberg_*`)* | `W = 8` SIMD math, floating origin, octahedral mapping, `RGB9E5`. |
 | `malphas_ecs` | `src/ecs/` | **Planar ECS** | `ecs_*` (`slab_*`, `spatial_*`, `anim_*`, `relation_*` internally) | Entities, archetypes, planar SoA storage, scheduling, snapshots. |
 | `malphas_vfs` | `src/vfs/` | **Pack & Scene Archive** | `vfs_*`, `mpak_*`, `mscene_*`, `asset_*` | `.mpak` archives, `AssetRegistry`, `.mscene` scenes. |
+| `malphas_input` | `src/input/` | **Action/Axis Input** | `input_*` | Context-layered input maps, chords, 1D/2D axes, buffering, rebinding. |
 | `stolas_ui` *(external)* | `deps/stolas/src/ui/` | **GPU-Agnostic SDF UI** | `ui_*` | Layout, widgets, themes, SDF primitive emission (via `deps/stolas`). |
-| `malphas_sirius` | `src/sirius/` | **Sirius GI** | `sirius_*` | Radiance cache and path-guiding data structures. |
+| `phoenix_audio` *(external)* | `deps/phoenix/src/phx_audio/` | **Phoenix Spatial Audio** | `phx_*` / type-led | Zero-heap FOA/HRTF DSP, modal/waveguide synth, FDTD, true-peak limiter (via `deps/phoenix`). |
+| `malphas_sirius` | `src/sirius/` | **Sirius GI** | `sirius_*`, `sdf_*` | Radiance cache, ReSTIR DI/PT, denoiser, Global SDF Clipmap. |
+| `malphas_physics` | `src/physics/` | **SoA Physics** | `physics_*` | 64B Planar SoA rigid bodies, sleeping islands, Sequential Impulse, raycasts. |
+| `malphas_audio` | `src/audio/` | **Audio Bridge** | `audio_*` | 64-voice spatial audio world, PIE modal contacts, FDTD room IR calibration. |
 | `malphas_rhi` | `src/rhi/` | Malphas RHI | `rhi_*` | Vulkan command planning, GPU scene mirror. |
 | `malphas_pal` | `pal/` | Malphas PAL | `malphas_*` (exported ABI), `pal_*`, `vk_*` (internal) | OS windowing, input, threads, file I/O, Vulkan backend. |
 | — | `src/editor/` | **Malphas Workbench** | `editor_*`, `undo_*`, `pie_*` | Editor shell; never linked into player builds. |

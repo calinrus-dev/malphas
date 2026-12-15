@@ -28,7 +28,7 @@ TELEM_RE = re.compile(
     r"GPU_TELEMETRY \| vram_used=(?P<vram_used>[0-9.]+)MiB vram_res=(?P<vram_res>[0-9.]+)MiB "
     r"blocks=(?P<blocks>\d+) allocs=(?P<allocs>\d+) frag=(?P<frag>[0-9.]+) \| "
     r"rg_passes=(?P<rg_passes>\d+) rg_gpu=(?P<rg_gpu>[0-9.]+)us \| "
-    r"swarm=(?P<swarm>\d+) pbr_tex=(?P<pbr_tex>\d+) rt=(?P<rt>\d+)\(blas=(?P<blas>\d+)\) \| "
+    r"swarm=(?P<swarm>\d+)(?:\(evts=(?P<evts>\d+)\))? pbr_tex=(?P<pbr_tex>\d+) rt=(?P<rt>\d+)\(blas=(?P<blas>\d+)\) \| "
     r"hiz_p1=(?P<hiz_p1>\d+) hiz_p2=(?P<hiz_p2>\d+) frust_cull=(?P<frust_cull>\d+) hiz_occ=(?P<hiz_occ>\d+)(?P<passes>.*)"
 )
 SWARM_RE = re.compile(
@@ -97,6 +97,7 @@ def run_once(
         "rg_passes": int(telem_m.group("rg_passes")),
         "rg_gpu_us": float(telem_m.group("rg_gpu")),
         "swarm": int(telem_m.group("swarm")),
+        "swarm_evts": int(telem_m.group("evts")) if telem_m.group("evts") else 0,
         "pbr_tex": int(telem_m.group("pbr_tex")),
         "rt": int(telem_m.group("rt")),
         "blas": int(telem_m.group("blas")),
@@ -143,6 +144,7 @@ def main() -> int:
 
         row = {
             "swarm": count,
+            "swarm_evts": int(med("swarm_evts")),
             "rg_passes": samples[0]["rg_passes"],
             "pbr_tex": samples[0]["pbr_tex"],
             "rt": samples[0]["rt"],
@@ -215,16 +217,16 @@ def main() -> int:
         "",
         f"- **GPU:** `{meta['gpu']}` (`Vulkan {meta['vk']}`, `VRAM = {meta['vram_total_mib']} MiB`, `Subgroup = {meta['sg']}`, `XFER = {meta['xfer']}`)",
         f"- **Display / Backend:** Native `{meta['backend']}` 4K swapchain (`3840x2160`), `VK_KHR_dynamic_rendering`, `VK_KHR_synchronization2`, `VK_KHR_buffer_device_address`",
-        f"- **Scene & Textures:** `showcase.mpak` (6 architectural PBR `.mmesh` assets, 10 materials, **{base['pbr_tex']} mipmapped bindless `.mtex` PBR textures** sampled via `SampleGrad` with analytic barycentric UV derivatives)",
-        "- **GI & Culling:** Multi-bounce **Sirius RCPG** (`SiriusInvalidate` + `SiriusUpdate`) with hardware **`VK_KHR_ray_query` BLAS/TLAS** per-triangle tracing (`TlasBuild` pass) + 2-Phase **Hi-Z Indirect Occlusion Culling** (`<= 2` CPU indirect draw calls per frame)",
+        f"- **Scene & Textures:** `showcase.mpak` ({base['blas']} Blender-authored Malphas Sanctum PBR `.mmesh` assets, 26,884 triangles, 10 materials, **{base['pbr_tex']} mipmapped bindless `.mtex` PBR textures** sampled via `SampleGrad` with analytic barycentric UV derivatives)",
+        "- **GI & Culling:** Multi-bounce **Sirius GI** (`SiriusInvalidate` + `SiriusUpdate` half-res guided ReSTIR PT + spatiotemporal variance-guided bilateral À-Trous denoiser) with **Tier 1 hardware `VK_KHR_ray_query` BLAS/TLAS** (`TlasBuild` pass) and **Tier 0 incremental `128^3` 3-cascade Global SDF Clipmap** fallback + 2-Phase **Hi-Z Indirect Occlusion Culling** (`<= 2` CPU indirect draw calls per frame)",
         f"- **Trials:** {args.trials}-trial median per scale, {args.frames} rendered frames per trial (hardware Vulkan timestamp queries)",
         "",
-        "## Hardware `VK_KHR_ray_query` (Tier 1) vs. Analytic Fallback (Tier 0) A/B at Native 4K",
+        "## Hardware `VK_KHR_ray_query` (Tier 1) vs. Global SDF Clipmap Fallback (Tier 0) A/B at Native 4K",
         "",
-        "| Ray Tracing Tier | RG Passes | `TlasBuild` | `SiriusUpdate` (Multi-Bounce GI) | `ResolveAndUI` (4K PBR+Shadows+GI) | Total 4K GPU Frame | TLSF VRAM |",
+        "| Ray Tracing Tier | RG Passes | `TlasBuild` | `SiriusUpdate` (ReSTIR PT + Denoise) | `ResolveAndUI` (4K PBR+Shadows+GI) | Total 4K GPU Frame | TLSF VRAM |",
         "| :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
         f"| **Tier 1 (`VK_KHR_ray_query`, {base['blas']} BLASes)** | {base['rg_passes']} | {base['tlas_us']:.1f} us | **{base['sirius_us']:.1f} us** | **{base['resolve_us']/1000.0:.2f} ms** | **{base['rg_gpu_us']/1000.0:.2f} ms** ({1e6/base['rg_gpu_us']:.1f} FPS) | {base['vram_used']:.2f} MiB |",
-        f"| **Tier 0 (Analytic OBB/Sphere, `MALPHAS_DISABLE_RT=1`)** | {t0['rg_passes']} | 0.0 us | {t0['sirius_us']:.1f} us | {t0['resolve_us']/1000.0:.2f} ms | {t0['rg_gpu_us']/1000.0:.2f} ms ({1e6/t0['rg_gpu_us']:.1f} FPS) | {t0['vram_used']:.2f} MiB |",
+        f"| **Tier 0 (`128^3` 3-Cascade SDF Clipmap, `MALPHAS_DISABLE_RT=1`)** | {t0['rg_passes']} | 0.0 us | {t0['sirius_us']:.1f} us | {t0['resolve_us']/1000.0:.2f} ms | {t0['rg_gpu_us']/1000.0:.2f} ms ({1e6/t0['rg_gpu_us']:.1f} FPS) | {t0['vram_used']:.2f} MiB |",
         "",
         "## Results: Opt-In `GPU_SWARM` Scaling & 2-Phase Hi-Z Indirect Culling (4K, Tier 1 RT Active)",
         "",
@@ -256,16 +258,16 @@ def main() -> int:
         "## Verified Invariants",
         "",
         f"1. **Zero-Cost Opt-In (`swarm=0`):** `rg_passes = {base['rg_passes']}` (`0` swarm compute dispatches), `0.00 MiB` swarm VRAM, `{base['allocs']}` TLSF allocations.",
-        f"2. **Hardware `VK_KHR_ray_query` Per-Triangle RT (`rt={base['rt']}`, `{base['blas']}` BLASes):** Live per-frame GPU `TlasBuild` runs in `{base['tlas_us']:.1f} us`, cutting 4K frame time from `{t0['rg_gpu_us']/1000.0:.2f} ms` (Tier 0 analytic) to `{base['rg_gpu_us']/1000.0:.2f} ms` (Tier 1 hardware RT cores) with exact per-triangle shadows and Sirius multi-bounce hits.",
+        f"2. **Hardware `VK_KHR_ray_query` Per-Triangle RT (`rt={base['rt']}`, `{base['blas']}` BLASes):** Live per-frame GPU `TlasBuild` runs in `{base['tlas_us']:.1f} us`, running Tier 1 RT + half-res ReSTIR PT + spatiotemporal bilateral denoiser in `{base['rg_gpu_us']/1000.0:.2f} ms` vs. `{t0['rg_gpu_us']/1000.0:.2f} ms` on Tier 0 (`128^3` 3-cascade Global SDF Clipmap).",
         f"3. **Benchmark `#25` (100k Render Graph + 2-Phase Hi-Z Indirect):** At `100,000` live animated PBR instances, 2-phase Hi-Z culling runs in `{rows[2]['hiz_cull_us']:.1f} us` and culls `{rows[2]['frust_cull'] + rows[2]['hiz_occ']:,}` instances (`{rows[2]['hiz_occ']:,}` Hi-Z occluded) using `<= 2` CPU indirect draw calls, completing the entire 4K frame in `{rows[2]['rg_gpu_us']/1000.0:.2f} ms`.",
-        f"4. **Benchmark `#27` (1,000,000 GPU-Resident Entities):** `GpuSwarmStep` simulates `1,000,000` entities in `{rows[4]['swarm_step_us']:.1f} us` (`{(1_000_000 / (rows[4]['swarm_step_us'] * 1e-6)) / 1e9:.2f}` billion entity-steps/sec) in `{rows[4]['state_vram']:.2f} MiB` of SoA state VRAM (`{rows[4]['vram_used']:.2f} MiB` total TLSF VRAM).",
+        f"4. **Benchmark `#27` (1,000,000 GPU-Resident Entities + Dynamic Lifecycle):** `GpuSwarmStep` simulates `1,000,000` entities (with O(1) `alive_bitset`, atomic free-list, incremental recycling, and coherent `N+1` `GpuToCpuEventRing` emitting `{rows[4]['swarm_evts']}` events/frame) in `{rows[4]['swarm_step_us']:.1f} us` (`{(1_000_000 / (rows[4]['swarm_step_us'] * 1e-6)) / 1e9:.2f}` billion entity-steps/sec) in `{rows[4]['state_vram']:.2f} MiB` of SoA state VRAM (`{rows[4]['vram_used']:.2f} MiB` total TLSF VRAM).",
         f"5. **Zero-Latency Bit-31 Picking at 1M Entities:** Visibility Buffer pick readback returned `0x{pick_id:08X}` (`VIS_ENTITY_GPU_SWARM_BIT = 1`, instance slot `{pick_slot:,}`).",
         "",
         "## Honest Notes",
         "",
-        "- `GpuSwarmStep` executes deterministic orbital/kinematic SoA simulation and writes `GpuInstanceXform` (64 B) + `GpuInstanceMeta` (16 B) directly in VRAM without CPU round-trips; complex gameplay logic (relations, AI, scene hierarchy) remains on the CPU Planar ECS (`RESIDENCY_CPU_HOT`).",
-        "- All timings above are measured at full native **4K (`3840x2160`)** resolution; `ResolveAndUI` scales linearly with pixel count and is ~4× faster at `1920x1080`.",
-        "- The hardware TLAS currently covers the active CPU studio/hero scene instances (up to `4,096` instances per frame), while `100k–1M` `GPU_SWARM` instances bypass TLAS rebuilds so `TlasBuild` stays `< 0.1 ms`. ReSTIR temporal/spatial resampling and a spatiotemporal denoiser are planned next in Phase 3.",
+        "- `GpuSwarmStep` executes deterministic GPU-resident SoA simulation (with `alive_bitset`, atomic free-list recycling, and non-blocking `N+1` `GpuToCpuEventRing` readback) and writes `GpuInstanceXform` (64 B) + `GpuInstanceMeta` (16 B) directly in VRAM without CPU round-trips; complex gameplay logic (relations, AI, scene hierarchy) remains on the CPU Planar ECS (`RESIDENCY_CPU_HOT`).",
+        "- All timings above are measured at full native **4K (`3840x2160`)** resolution; `ResolveAndUI` and half-res ReSTIR/Denoise scale linearly with pixel count and run ~4× faster at `1920x1080`.",
+        "- The hardware TLAS covers the active CPU studio/hero scene instances (up to `4,096` instances per frame), while `100k–1M` `GPU_SWARM` instances bypass TLAS rebuilds so `TlasBuild` stays `< 0.1 ms`.",
         "",
     ])
     args.out.write_text("\n".join(lines), encoding="utf-8")
