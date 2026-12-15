@@ -11,9 +11,9 @@ Non-negotiable engineering budgets, standalone library isolation rules, whole-fr
   - **Target:** `<= 800` lines per source file (soft warning threshold in [`scripts/check_hygiene.py`](../scripts/check_hygiene.py)).
   - **Hard Cap:** `<= 850` lines per source file (CI failure threshold).
 - **Cohesive Splitting:** Split modules along architectural seams (cold control plane vs. hot SIMD data plane, Vulkan bootstrap vs. device vs. pipelines vs. renderer, Wayland vs. XCB vs. lock-free job pool, modular Workbench panels). Never split arbitrarily by line count.
-- **Stable Facades:** Keep thin facades (`src/ecs/world.mojo`, `src/vfs/vfs.mojo`, `src/ui/ui.mojo`, `src/sirius/sirius.mojo`) re-exporting public types and entrypoints so downstream consumers stay decoupled from internal file structure.
+- **Stable Facades:** Keep thin facades (`src/ecs/world.mojo`, `src/vfs/vfs.mojo`, `src/sirius/sirius.mojo`, and external `deps/stolas/src/ui/ui.mojo`) re-exporting public types and entrypoints so downstream consumers stay decoupled from internal file structure.
 - **Physical Standalone Isolation:**
-  - `src/math/`, `src/vfs/`, and `src/ui/` must have **zero** internal engine dependencies (`std.*` + own package only).
+  - `src/math/`, `src/vfs/`, and external `deps/stolas/src/ui/` must have **zero** internal engine dependencies (`std.*` + own package only).
   - `src/ecs/` and `src/sirius/` may import **only** `math` and their own package (zero `abi`, `pal`, `rhi`, `ui`, `vfs`, `editor`, or sibling imports).
   - Verified with the real Mojo compiler inside clean temporary `-I` directories by [`scripts/check_standalone_crates.py`](../scripts/check_standalone_crates.py) (`pixi run test-standalone`).
 - **Unidirectional Dependencies:** Follow the strict layer graph in [`docs/ARCHITECTURE.md`](ARCHITECTURE.md). Runtime modules and `src/entry_player.mojo` must never import `src/editor/`.
@@ -52,10 +52,10 @@ All memory in `src/` originates from PAL virtual page pools (`alloc_pages` / `fr
 
 1. **`Persistent` Arena:**
    - **Lifetime:** Entire process (preserved across live `malphas_reload`).
-   - **Contents:** `EditorWorldState`/`PlayerWorldState`, `EcsWorld` metadata pools, entity table, component/relation/resource registries, `FieldDesc` & `CompNameEntry` tables, `AssetRegistry`, baked `1024x1024` `MUIA0001` SDF atlas (`assets/ui_atlas.mui`, with embedded `512x512` fallback), swapchain/pipeline state.
+   - **Contents:** `EditorWorldState`/`PlayerWorldState`, `EcsWorld` metadata pools, entity table, component/relation/resource registries, `FieldDesc` & `CompNameEntry` tables, `AssetRegistry`, baked `1024x1024` `MUIA0001` SDF atlas (`deps/stolas/assets/ui_atlas.mui`, with embedded `512x512` fallback), swapchain/pipeline state.
 2. **`Level` Arena:**
    - **Lifetime:** Active scene or level; reclaimed in bulk on level unload/reset (`ecs_world_reset`).
-   - **Contents:** Scene-scoped `.mpak`/`.mscene` buffers, baked geometry/texture GPU allocations (via the C11 TLSF VRAM allocator `pal/vk_alloc.c`), `BoneStreamArena` streams, `SpatialGrid` tables, level entity populations.
+   - **Contents:** Scene-scoped `.mpak`/`.mscene` buffers, baked geometry/texture GPU allocations (via the C11 TLSF VRAM allocator in `deps/stolas/pal/stolas_vk_alloc.c`), `BoneStreamArena` streams, `SpatialGrid` tables, level entity populations.
 3. **`FrameScratch` Arena:**
    - **Lifetime:** Single frame; O(1) linear bump allocation reset to byte `0` at frame end.
    - **Contents:** Per-frame UI primitive staging (up to `16,384` primitives), render-graph barrier/pass lists, transient query or cascade scratch lists.
@@ -77,16 +77,16 @@ All memory in `src/` originates from PAL virtual page pools (`alloc_pages` / `fr
 
 ### 5.1. C11 PAL Gate (`pal/`)
 - **Strict Compiler Flags:** Zero warnings allowed under both:
-  - Linux/macOS: `clang` and `gcc` with `-std=c11 -Wall -Wextra -Werror -Wpedantic -O2` (covering `pal_posix.c`, `pal_jobs.c`, `pal_xcb.c`, `pal_wayland.c`, `pal_ai.c`, `pal_ai_tools.c`, `kgen_rt_shim.c`, `vk_bootstrap.c`, `vk_alloc.c`, `vk_graph.c`, `vk_mesh.c`, `vk_tex.c`, `vk_rt.c`, `vk_swarm.c`, `vk_device.c`, `vk_pipelines.c`, `vk_renderer.c`)
-  - Windows: MSVC `cl /nologo /std:c11 /W4 /WX /O2` (covering `pal_win32.c`, `kgen_rt_shim.c`, `vk_bootstrap.c`, `vk_alloc.c`, `vk_graph.c`, `vk_mesh.c`, `vk_tex.c`, `vk_rt.c`, `vk_swarm.c`, `vk_device.c`, `vk_pipelines.c`, `vk_renderer.c`; guard against `C4206`, `C4100`, `C4244`, `C4996`).
+  - Linux/macOS: `clang` and `gcc` with `-std=c11 -Wall -Wextra -Werror -Wpedantic -O2` (covering `pal/` + `deps/stolas/pal/` sources: `pal_posix.c`, `pal_ai.c`, `pal_ai_tools.c`, `stolas_jobs.c`, `stolas_xcb.c`, `stolas_wayland.c`, `stolas_kgen_shim.c`, `stolas_vk_alloc.c`, `vk_bootstrap.c`, `vk_graph.c`, `vk_mesh.c`, `vk_tex.c`, `vk_rt.c`, `vk_swarm.c`, `vk_device.c`, `vk_pipelines.c`, `vk_renderer.c`)
+  - Windows: MSVC `cl /nologo /std:c11 /W4 /WX /O2` (covering `pal_win32.c`, `stolas_kgen_shim.c`, `stolas_vk_alloc.c`, `vk_bootstrap.c`, `vk_graph.c`, `vk_mesh.c`, `vk_tex.c`, `vk_rt.c`, `vk_swarm.c`, `vk_device.c`, `vk_pipelines.c`, `vk_renderer.c`; guard against `C4206`, `C4100`, `C4244`, `C4996`).
 - **ABI Header Rules (`pal/*.h`):** `<stdint.h>` fixed-width types only; zero `long`, `bool`, `_Bool`, `wchar_t`, raw `enum`, or bitfields; every exported entrypoint and `MalphasHostTable`/`MalphasHostIoTable` callback takes `<= 4` integer/pointer scalars and returns `int32_t` or `void`.
 - **Sanitizers:** Compile and run `tests/test_pal_stress.c` (18 ABI structs, `192 B` frame, `32 B` IO table, 16-thread Dekker `JobPool`, `kgen_rt_shim`) under **Clang ASan+UBSan**, **GCC ASan+UBSan**, and **Clang TSan (`-fsanitize=thread`)** for any `pal/` allocator or concurrency edit. Zero findings permitted.
 
 ### 5.2. Freestanding Mojo Core, Isolated Libraries & Stress/Fuzzing (`src/`, `tests/`)
 - **Zero Non-Freestanding Symbols:** No Python interop, no OS `stdlib` I/O, no coroutine `parallelize` inside `src/`. Verified statically by [`scripts/check_hygiene.py`](../scripts/check_hygiene.py) and at link time via `llvm-nm -u` in [`scripts/build_core.py`](../scripts/build_core.py).
-- **Physical Isolated Compilation (`scripts/check_standalone_crates.py`):** All 5 standalone libraries (`malphas_math`, `malphas_vfs`, `malphas_ui`, `malphas_sirius`, `malphas_ecs`) must compile and pass their standalone test suites in isolated temporary `-I` directories.
+- **Physical Isolated Compilation (`scripts/check_standalone_crates.py`):** All 5 standalone libraries (`malphas_math`, `malphas_vfs`, `stolas_ui`, `malphas_sirius`, `malphas_ecs`) must compile and pass their standalone test suites in isolated temporary `-I` directories.
 - **Compile-Time Layout Parity & Aliasing Safety:** Every ABI, ECS, VFS, UI, and Sirius struct verifies exact byte size/offsets via `comptime assert size_of[T]() == N` in Mojo and `MALPHAS_STATIC_ASSERT` in C11. `AccessSpec` checks reject conflicting `Mut`/`Read` and `With`/`Without` access at compile time.
-- **Stress & Fuzz Tests:** Back structural, VFS, UI, spatial, and serialization code with fuzz/stress coverage (`tests/test_ecs_stress.mojo`, `tests/test_ecs_standalone.mojo`, `tests/test_vfs_standalone.mojo`, `tests/test_ui_standalone.mojo`, `tests/test_sirius_standalone.mojo`, `tests/test_subsystems.mojo`, `tests/test_core.mojo`):
+- **Stress & Fuzz Tests:** Back structural, VFS, UI, spatial, and serialization code with fuzz/stress coverage (`tests/test_ecs_stress.mojo`, `tests/test_ecs_standalone.mojo`, `tests/test_vfs_standalone.mojo`, `deps/stolas/tests/test_ui_standalone.mojo`, `tests/test_sirius_standalone.mojo`, `tests/test_subsystems.mojo`, `tests/test_core.mojo`):
   - High-volume lifecycle churn (`100k+`), complex 24-component Hot/Cold & True Per-Field SoA (`> 4096` chunks, `0` leaks), unfragmented `(IsA, Prefab)` overrides, and packed 32B `Aabb32` `SpatialGrid` brute-force parity.
   - Deep hierarchies (`24+` levels), `depth_clean[d]` self-healing, M:N cascade deletes, and 16-worker concurrent deferred commands.
   - Truncated/corrupt/overflow fuzzing of binary snapshots (`SNAP_FLAG_EXACT_HANDLES`), `.mpak` archives, and `.mscene` scenes returning clean errors with zero partial state mutation and `0` PAL leaks.

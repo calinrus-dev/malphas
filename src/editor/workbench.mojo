@@ -491,6 +491,8 @@ def _try_upgrade_baked_ui_atlas(
     if frame.io_table_ptr == 0:
         return
     var io_tbl = Pointer[HostIoTable, ImmutAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
+    if _try_load_baked_atlas_path(state, io_tbl, alloc_fn, free_fn, "deps/stolas/assets/ui_atlas.mui", out_w, out_h):
+        return
     if _try_load_baked_atlas_path(state, io_tbl, alloc_fn, free_fn, "assets/ui_atlas.mui", out_w, out_h):
         return
     if _try_load_baked_atlas_path(state, io_tbl, alloc_fn, free_fn, "build/assets/ui_atlas.mui", out_w, out_h):

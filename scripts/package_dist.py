@@ -20,12 +20,12 @@ ROOT = Path(__file__).resolve().parent.parent
 DIST_DIR = ROOT / "dist"
 ENGINE_VERSION = "0.1.0"
 
-STANDALONE_PACKAGES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("math", ()),
-    ("vfs", ()),
-    ("ui", ()),
-    ("sirius", ("math",)),
-    ("ecs", ("math",)),
+STANDALONE_PACKAGES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("math", "src", ()),
+    ("vfs", "src", ()),
+    ("ui", "deps/stolas/src", ()),
+    ("sirius", "src", ("math",)),
+    ("ecs", "src", ("math",)),
 )
 
 CONSUMER_SMOKE_MOJO = """\"\"\"Out-of-tree consumer smoke test using ONLY precompiled .mojoc packages (zero src/ access).\"\"\"
@@ -103,8 +103,8 @@ def build_standalone_packages(out_dir: Path) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     built: list[Path] = []
 
-    for pkg_name, deps in STANDALONE_PACKAGES:
-        src_pkg = ROOT / "src" / pkg_name
+    for pkg_name, src_root, deps in STANDALONE_PACKAGES:
+        src_pkg = ROOT / src_root / pkg_name
         if not (src_pkg / "__init__.mojo").is_file():
             raise RuntimeError(f"Missing {src_pkg.relative_to(ROOT)}/__init__.mojo")
 
@@ -131,8 +131,8 @@ def build_standalone_packages(out_dir: Path) -> list[Path]:
     # Also build compiler-version-independent source archive of all 5 standalone libraries
     src_tar = out_dir.parent / f"malphas-libs-src-{ENGINE_VERSION}.tar.gz"
     with tarfile.open(src_tar, "w:gz") as tf:
-        for pkg_name, _ in STANDALONE_PACKAGES:
-            tf.add(ROOT / "src" / pkg_name, arcname=f"malphas-libs/{pkg_name}")
+        for pkg_name, src_root, _ in STANDALONE_PACKAGES:
+            tf.add(ROOT / src_root / pkg_name, arcname=f"malphas-libs/{pkg_name}")
         for lic in ("LICENSE-MIT", "LICENSE-APACHE"):
             p = ROOT / lic
             if p.is_file():
@@ -166,7 +166,7 @@ def build_release_bundle() -> tuple[Path, Path]:
         shutil.rmtree(stage)
 
     pkg_dir = DIST_DIR / "packages"
-    if not all((pkg_dir / f"{p}.mojoc").is_file() for p, _ in STANDALONE_PACKAGES):
+    if not all((pkg_dir / f"{p}.mojoc").is_file() for p, _, _ in STANDALONE_PACKAGES):
         build_standalone_packages(pkg_dir)
 
     required_files = {
@@ -188,7 +188,7 @@ def build_release_bundle() -> tuple[Path, Path]:
     shutil.copy2(required_files["editor_lib"], stage / "lib" / f"libmalphas_editor{lib_ext}")
     shutil.copy2(required_files["player_lib"], stage / "lib" / f"libmalphas_player{lib_ext}")
     shutil.copy2(required_files["showcase_pak"], stage / "share" / "malphas" / "assets" / "showcase.mpak")
-    ui_atlas_src = ROOT / "assets" / "ui_atlas.mui"
+    ui_atlas_src = ROOT / "deps" / "stolas" / "assets" / "ui_atlas.mui"
     if ui_atlas_src.is_file():
         shutil.copy2(ui_atlas_src, stage / "share" / "malphas" / "assets" / "ui_atlas.mui")
 
@@ -200,8 +200,10 @@ def build_release_bundle() -> tuple[Path, Path]:
 
     for hdr in ("malphas_abi.h", "vk_alloc.h", "vk_graph.h", "vk_mesh.h", "vk_tex.h", "vk_rt.h", "vk_swarm.h", "vk_bootstrap.h"):
         shutil.copy2(ROOT / "pal" / hdr, stage / "include" / "malphas" / hdr)
+    for stolas_hdr in ("stolas_abi.h", "stolas_vk_alloc.h"):
+        shutil.copy2(ROOT / "deps" / "stolas" / "pal" / stolas_hdr, stage / "include" / "malphas" / stolas_hdr)
 
-    for pkg_name, _ in STANDALONE_PACKAGES:
+    for pkg_name, _, _ in STANDALONE_PACKAGES:
         shutil.copy2(pkg_dir / f"{pkg_name}.mojoc", stage / "packages" / f"{pkg_name}.mojoc")
 
     # Optional cross-compiled core artifacts
@@ -267,7 +269,7 @@ def build_release_bundle() -> tuple[Path, Path]:
         "platform": f"{sys_name}-{arch}",
         "mojo_version": mojo_ver,
         "shader_count": len(spv_files),
-        "standalone_packages": [f"{p}.mojoc" for p, _ in STANDALONE_PACKAGES],
+        "standalone_packages": [f"{p}.mojoc" for p, _, _ in STANDALONE_PACKAGES],
         "cross_artifacts": cross_included,
     }
     (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")

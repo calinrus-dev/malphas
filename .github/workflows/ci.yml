@@ -14,6 +14,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: recursive
       - name: Run Repository Hygiene & Layering Gate
         run: python3 scripts/check_hygiene.py
       - name: Compile C11 PAL & Run ABI / Radiometric / TLSF / MPAK-MMESH / ASan-UBSan Gates
@@ -24,6 +26,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: recursive
       - name: Set up Pixi (Mojo 1.2 + Slang + Clang/LLD + LLVM)
         uses: prefix-dev/setup-pixi@v0.11.3
         with:
@@ -31,7 +35,7 @@ jobs:
           activate-environment: true
       - name: Run Authoritative Full Test Suite (pixi run test)
         run: pixi run test
-      - name: Build & Validate All 17 SPIR-V Shaders, Freestanding Cores, Cross-Targets & Relocatable Bundle (pixi run dist)
+      - name: Build & Validate All 18 SPIR-V Shaders, Freestanding Cores, Cross-Targets & Relocatable Bundle (pixi run dist)
         run: pixi run dist
       - name: Verify Zero Editor Symbols in Host & Win64 Player Binaries
         run: |
@@ -50,6 +54,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: recursive
       - name: Run Repository Hygiene & Layering Gate
         run: python3 scripts/check_hygiene.py
       - name: Compile Win64 PAL & Run ABI / TLSF / RenderGraph / MPAK-MMESH Gates (MSVC /W4 /WX)

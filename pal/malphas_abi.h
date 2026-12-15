@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "stolas_abi.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -36,54 +37,54 @@ extern "C" {
 #define MALPHAS_FRAME_FLAG_SHOW_GUIDES    2u
 #define MALPHAS_FRAME_FLAG_SIM_RUNNING    4u
 
-/* Input event kinds (MalphasInputEvent.kind) */
-#define MALPHAS_EVENT_NONE           0u
-#define MALPHAS_EVENT_POINTER_MOV    1u
-#define MALPHAS_EVENT_POINTER_BTN    2u
-#define MALPHAS_EVENT_KEY            3u
-#define MALPHAS_EVENT_RESIZE         4u
-#define MALPHAS_EVENT_TEXT_CHAR      5u
-#define MALPHAS_EVENT_POINTER_SCROLL 6u
-#define MALPHAS_EVENT_KEY_UP         7u
+/* Input event kinds (forwarded from Stolas ABI) */
+#define MALPHAS_EVENT_NONE           STOLAS_EVENT_NONE
+#define MALPHAS_EVENT_POINTER_MOV    STOLAS_EVENT_POINTER_MOV
+#define MALPHAS_EVENT_POINTER_BTN    STOLAS_EVENT_POINTER_BTN
+#define MALPHAS_EVENT_KEY            STOLAS_EVENT_KEY
+#define MALPHAS_EVENT_RESIZE         STOLAS_EVENT_RESIZE
+#define MALPHAS_EVENT_TEXT_CHAR      STOLAS_EVENT_TEXT_CHAR
+#define MALPHAS_EVENT_POINTER_SCROLL STOLAS_EVENT_POINTER_SCROLL
+#define MALPHAS_EVENT_KEY_UP         STOLAS_EVENT_KEY_UP
 
-/* Normalized cross-platform key codes (letters use ASCII 'A'..'Z', digits '0'..'9') */
-#define MALPHAS_KEY_NONE      0u
-#define MALPHAS_KEY_ESC       1u
-#define MALPHAS_KEY_ENTER     2u
-#define MALPHAS_KEY_BACKSPACE 3u
-#define MALPHAS_KEY_DELETE    4u
-#define MALPHAS_KEY_TAB       5u
-#define MALPHAS_KEY_SPACE     6u
-#define MALPHAS_KEY_LEFT      7u
-#define MALPHAS_KEY_RIGHT     8u
-#define MALPHAS_KEY_UP        9u
-#define MALPHAS_KEY_DOWN      10u
-#define MALPHAS_KEY_HOME      11u
-#define MALPHAS_KEY_END       12u
-#define MALPHAS_KEY_F1        13u
-#define MALPHAS_KEY_F11       14u
-#define MALPHAS_KEY_F12       15u
+/* Normalized cross-platform key codes (forwarded from Stolas ABI) */
+#define MALPHAS_KEY_NONE      STOLAS_KEY_NONE
+#define MALPHAS_KEY_ESC       STOLAS_KEY_ESC
+#define MALPHAS_KEY_ENTER     STOLAS_KEY_ENTER
+#define MALPHAS_KEY_BACKSPACE STOLAS_KEY_BACKSPACE
+#define MALPHAS_KEY_DELETE    STOLAS_KEY_DELETE
+#define MALPHAS_KEY_TAB       STOLAS_KEY_TAB
+#define MALPHAS_KEY_SPACE     STOLAS_KEY_SPACE
+#define MALPHAS_KEY_LEFT      STOLAS_KEY_LEFT
+#define MALPHAS_KEY_RIGHT     STOLAS_KEY_RIGHT
+#define MALPHAS_KEY_UP        STOLAS_KEY_UP
+#define MALPHAS_KEY_DOWN      STOLAS_KEY_DOWN
+#define MALPHAS_KEY_HOME      STOLAS_KEY_HOME
+#define MALPHAS_KEY_END       STOLAS_KEY_END
+#define MALPHAS_KEY_F1        STOLAS_KEY_F1
+#define MALPHAS_KEY_F11       STOLAS_KEY_F11
+#define MALPHAS_KEY_F12       STOLAS_KEY_F12
 
-/* Modifier bitmask (MalphasFrameState.key_modifiers) */
-#define MALPHAS_MOD_SHIFT 1u
-#define MALPHAS_MOD_CTRL  2u
-#define MALPHAS_MOD_ALT   4u
+/* Modifier bitmask (forwarded from Stolas ABI) */
+#define MALPHAS_MOD_SHIFT STOLAS_MOD_SHIFT
+#define MALPHAS_MOD_CTRL  STOLAS_MOD_CTRL
+#define MALPHAS_MOD_ALT   STOLAS_MOD_ALT
 
-/* Pointer button codes (MalphasInputEvent.code for POINTER_BTN) */
-#define MALPHAS_MOUSE_LEFT        1u
-#define MALPHAS_MOUSE_MIDDLE      2u
-#define MALPHAS_MOUSE_RIGHT       3u
-#define MALPHAS_MOUSE_RELEASE_BIT 0x100u
+/* Pointer button codes (forwarded from Stolas ABI) */
+#define MALPHAS_MOUSE_LEFT        STOLAS_MOUSE_LEFT
+#define MALPHAS_MOUSE_MIDDLE      STOLAS_MOUSE_MIDDLE
+#define MALPHAS_MOUSE_RIGHT       STOLAS_MOUSE_RIGHT
+#define MALPHAS_MOUSE_RELEASE_BIT STOLAS_MOUSE_RELEASE_BIT
 
-/* Cursor shape hints (MalphasFrameState.cursor_shape) */
-#define MALPHAS_CURSOR_DEFAULT   0u
-#define MALPHAS_CURSOR_POINTER   1u
-#define MALPHAS_CURSOR_TEXT      2u
-#define MALPHAS_CURSOR_RESIZE_EW 3u
-#define MALPHAS_CURSOR_RESIZE_NS 4u
-#define MALPHAS_CURSOR_GRAB      5u
-#define MALPHAS_CURSOR_GRABBING  6u
-#define MALPHAS_CURSOR_CROSSHAIR 7u
+/* Cursor shape hints (forwarded from Stolas ABI) */
+#define MALPHAS_CURSOR_DEFAULT   STOLAS_CURSOR_DEFAULT
+#define MALPHAS_CURSOR_POINTER   STOLAS_CURSOR_POINTER
+#define MALPHAS_CURSOR_TEXT      STOLAS_CURSOR_TEXT
+#define MALPHAS_CURSOR_RESIZE_EW STOLAS_CURSOR_RESIZE_EW
+#define MALPHAS_CURSOR_RESIZE_NS STOLAS_CURSOR_RESIZE_NS
+#define MALPHAS_CURSOR_GRAB      STOLAS_CURSOR_GRAB
+#define MALPHAS_CURSOR_GRABBING  STOLAS_CURSOR_GRABBING
+#define MALPHAS_CURSOR_CROSSHAIR STOLAS_CURSOR_CROSSHAIR
 
 /* AI Assistant runtime states & submit modes (MalphasAiBridgeTable) */
 #define MALPHAS_AI_STATE_IDLE       0u
@@ -104,12 +105,7 @@ extern "C" {
  * scalars (uint64_t / uint32_t / int32_t / void*) and returns int32_t or void.
  * No structs, floats, booleans, or platform-width integers cross register boundaries.
  */
-typedef void (*MalphasJobFn)(
-    void* ctx,
-    uint32_t begin_index,
-    uint32_t end_index,
-    uint32_t worker_id
-);
+typedef StolasJobFn MalphasJobFn;
 
 typedef void* (*MalphasAllocPagesFn)(uint64_t size_bytes, uint32_t align_bytes);
 typedef void  (*MalphasFreePagesFn)(void* ptr, uint64_t size_bytes);
@@ -178,13 +174,8 @@ typedef struct MALPHAS_ALIGN(8) MalphasAiBridgeTable {
 MALPHAS_STATIC_ASSERT(sizeof(MalphasAiBridgeTable) == 64 || sizeof(void*) != 8,
                       "MalphasAiBridgeTable must be 64 bytes on 64-bit targets");
 
-/* 16-byte input event */
-typedef struct MalphasInputEvent {
-    uint32_t kind;
-    uint32_t code;
-    float    x;
-    float    y;
-} MalphasInputEvent;
+/* 16-byte input event (alias of StolasInputEvent) */
+typedef StolasInputEvent MalphasInputEvent;
 
 MALPHAS_STATIC_ASSERT(sizeof(MalphasInputEvent) == 16, "MalphasInputEvent must be 16 bytes");
 
@@ -231,18 +222,8 @@ MALPHAS_STATIC_ASSERT(sizeof(MalphasLightGuideCell) == 32, "MalphasLightGuideCel
 MALPHAS_STATIC_ASSERT(offsetof(MalphasLightGuideCell, bins_u8x16) == 12, "bins_u8x16 offset mismatch");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasLightGuideCell, radiance_rgb9e5) == 28, "radiance_rgb9e5 offset mismatch");
 
-/* 64-byte GPU instanced SDF + MTSDF UI primitive */
-typedef struct MALPHAS_ALIGN(64) MalphasUIPrimitive {
-    float    rect[4];
-    float    clip_rect[4];
-    uint16_t uv_fp16[4];
-    uint8_t  radii_px[4];
-    uint8_t  style_u8[4];
-    uint32_t bg_rgba8;
-    uint32_t fg_rgba8;
-    uint32_t border_rgba8;
-    uint32_t glyph_or_tex_id;
-} MalphasUIPrimitive;
+/* 64-byte GPU instanced SDF + MTSDF UI primitive (alias of StolasUIPrimitive) */
+typedef StolasUIPrimitive MalphasUIPrimitive;
 
 MALPHAS_STATIC_ASSERT(sizeof(MalphasUIPrimitive) == 64, "MalphasUIPrimitive must be 64 bytes");
 

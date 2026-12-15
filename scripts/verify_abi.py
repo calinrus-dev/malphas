@@ -21,7 +21,7 @@ def verify_editor_isolation() -> None:
         *(ROOT / "src" / "abi").glob("*.mojo"),
         *(ROOT / "src" / "math").glob("*.mojo"),
         *(ROOT / "src" / "vfs").glob("*.mojo"),
-        *(ROOT / "src" / "ui").glob("*.mojo"),
+        *(ROOT / "deps" / "stolas" / "src" / "ui").glob("*.mojo"),
         *(ROOT / "src" / "ecs").glob("*.mojo"),
         *(ROOT / "src" / "sirius").glob("*.mojo"),
         *(ROOT / "src" / "rhi").glob("*.mojo"),
@@ -95,6 +95,7 @@ def find_msvc_vcvars64() -> Path | None:
 def compile_and_run_c_gates() -> bool:
     build_dir = ROOT / "build" / "verify"
     build_dir.mkdir(parents=True, exist_ok=True)
+    stolas_pal = ROOT / "deps" / "stolas" / "pal"
 
     cc = shutil.which("clang") or shutil.which("gcc") or shutil.which("cc")
     if os.name == "nt" and shutil.which("cl"):
@@ -105,8 +106,9 @@ def compile_and_run_c_gates() -> bool:
             [
                 "cl", "/nologo", "/std:c11", "/W4", "/WX", "/O2",
                 f"/I{ROOT / 'pal'}",
+                f"/I{stolas_pal}",
                 str(ROOT / "tests" / "test_abi_and_furnace.c"),
-                str(ROOT / "pal" / "kgen_rt_shim.c"),
+                str(stolas_pal / "stolas_kgen_shim.c"),
                 str(ROOT / "pal" / "vk_bootstrap.c"),
                 f"/Fe:{exe_test}",
                 f"/Fo:{build_dir}\\",
@@ -117,8 +119,9 @@ def compile_and_run_c_gates() -> bool:
             [
                 "cl", "/nologo", "/std:c11", "/W4", "/WX", "/O2", "/DMALPHAS_RG_STANDALONE",
                 f"/I{ROOT / 'pal'}",
+                f"/I{stolas_pal}",
                 str(ROOT / "tests" / "test_vk_alloc.c"),
-                str(ROOT / "pal" / "vk_alloc.c"),
+                str(stolas_pal / "stolas_vk_alloc.c"),
                 str(ROOT / "pal" / "vk_graph.c"),
                 str(ROOT / "pal" / "vk_mesh.c"),
                 str(ROOT / "pal" / "vk_tex.c"),
@@ -131,12 +134,13 @@ def compile_and_run_c_gates() -> bool:
             [
                 "cl", "/nologo", "/std:c11", "/W4", "/WX", "/O2",
                 f"/I{ROOT / 'pal'}",
+                f"/I{stolas_pal}",
                 str(ROOT / "pal" / "pal_win32.c"),
                 str(ROOT / "pal" / "pal_ai.c"),
                 str(ROOT / "pal" / "pal_ai_tools.c"),
-                str(ROOT / "pal" / "kgen_rt_shim.c"),
+                str(stolas_pal / "stolas_kgen_shim.c"),
                 str(ROOT / "pal" / "vk_bootstrap.c"),
-                str(ROOT / "pal" / "vk_alloc.c"),
+                str(stolas_pal / "stolas_vk_alloc.c"),
                 str(ROOT / "pal" / "vk_graph.c"),
                 str(ROOT / "pal" / "vk_device.c"),
                 str(ROOT / "pal" / "vk_mesh.c"),
@@ -165,25 +169,25 @@ def compile_and_run_c_gates() -> bool:
         batch.write_text(
             "@echo off\r\n"
             f'call "{vcvars}" >nul || exit /b 1\r\n'
-            f'cl /nologo /std:c11 /W4 /WX /O2 /I"{ROOT / "pal"}" '
+            f'cl /nologo /std:c11 /W4 /WX /O2 /I"{ROOT / "pal"}" /I"{stolas_pal}" '
             f'"{ROOT / "tests" / "test_abi_and_furnace.c"}" '
-            f'"{ROOT / "pal" / "kgen_rt_shim.c"}" '
+            f'"{stolas_pal / "stolas_kgen_shim.c"}" '
             f'"{ROOT / "pal" / "vk_bootstrap.c"}" '
             f'/Fe:"{exe_test}" /Fo:"{build_dir}\\\\" || exit /b 1\r\n'
-            f'cl /nologo /std:c11 /W4 /WX /O2 /DMALPHAS_RG_STANDALONE /I"{ROOT / "pal"}" '
+            f'cl /nologo /std:c11 /W4 /WX /O2 /DMALPHAS_RG_STANDALONE /I"{ROOT / "pal"}" /I"{stolas_pal}" '
             f'"{ROOT / "tests" / "test_vk_alloc.c"}" '
-            f'"{ROOT / "pal" / "vk_alloc.c"}" '
+            f'"{stolas_pal / "stolas_vk_alloc.c"}" '
             f'"{ROOT / "pal" / "vk_graph.c"}" '
             f'"{ROOT / "pal" / "vk_mesh.c"}" '
             f'"{ROOT / "pal" / "vk_tex.c"}" '
             f'/Fe:"{exe_alloc}" /Fo:"{build_dir}\\\\" || exit /b 1\r\n'
-            f'cl /nologo /std:c11 /W4 /WX /O2 /I"{ROOT / "pal"}" '
+            f'cl /nologo /std:c11 /W4 /WX /O2 /I"{ROOT / "pal"}" /I"{stolas_pal}" '
             f'"{ROOT / "pal" / "pal_win32.c"}" '
             f'"{ROOT / "pal" / "pal_ai.c"}" '
             f'"{ROOT / "pal" / "pal_ai_tools.c"}" '
-            f'"{ROOT / "pal" / "kgen_rt_shim.c"}" '
+            f'"{stolas_pal / "stolas_kgen_shim.c"}" '
             f'"{ROOT / "pal" / "vk_bootstrap.c"}" '
-            f'"{ROOT / "pal" / "vk_alloc.c"}" '
+            f'"{stolas_pal / "stolas_vk_alloc.c"}" '
             f'"{ROOT / "pal" / "vk_graph.c"}" '
             f'"{ROOT / "pal" / "vk_device.c"}" '
             f'"{ROOT / "pal" / "vk_mesh.c"}" '
@@ -211,8 +215,9 @@ def compile_and_run_c_gates() -> bool:
             [
                 cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
                 f"-I{ROOT / 'pal'}",
+                f"-I{stolas_pal}",
                 str(ROOT / "tests" / "test_abi_and_furnace.c"),
-                str(ROOT / "pal" / "kgen_rt_shim.c"),
+                str(stolas_pal / "stolas_kgen_shim.c"),
                 str(ROOT / "pal" / "vk_bootstrap.c"),
                 *extra_libs,
                 "-o", str(exe_test),
@@ -223,15 +228,16 @@ def compile_and_run_c_gates() -> bool:
             [
                 cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
                 f"-I{ROOT / 'pal'}",
+                f"-I{stolas_pal}",
                 str(ROOT / "pal" / "pal_posix.c"),
                 str(ROOT / "pal" / "pal_ai.c"),
                 str(ROOT / "pal" / "pal_ai_tools.c"),
-                str(ROOT / "pal" / "pal_jobs.c"),
-                str(ROOT / "pal" / "pal_xcb.c"),
-                str(ROOT / "pal" / "pal_wayland.c"),
-                str(ROOT / "pal" / "kgen_rt_shim.c"),
+                str(stolas_pal / "stolas_jobs.c"),
+                str(stolas_pal / "stolas_xcb.c"),
+                str(stolas_pal / "stolas_wayland.c"),
+                str(stolas_pal / "stolas_kgen_shim.c"),
                 str(ROOT / "pal" / "vk_bootstrap.c"),
-                str(ROOT / "pal" / "vk_alloc.c"),
+                str(stolas_pal / "stolas_vk_alloc.c"),
                 str(ROOT / "pal" / "vk_graph.c"),
                 str(ROOT / "pal" / "vk_device.c"),
                 str(ROOT / "pal" / "vk_mesh.c"),
@@ -255,8 +261,9 @@ def compile_and_run_c_gates() -> bool:
                 cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-DMALPHAS_RG_STANDALONE",
                 *stress_flags,
                 f"-I{ROOT / 'pal'}",
+                f"-I{stolas_pal}",
                 str(ROOT / "tests" / "test_vk_alloc.c"),
-                str(ROOT / "pal" / "vk_alloc.c"),
+                str(stolas_pal / "stolas_vk_alloc.c"),
                 str(ROOT / "pal" / "vk_graph.c"),
                 str(ROOT / "pal" / "vk_mesh.c"),
                 str(ROOT / "pal" / "vk_tex.c"),
@@ -270,11 +277,12 @@ def compile_and_run_c_gates() -> bool:
                 cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
                 *stress_flags,
                 f"-I{ROOT / 'pal'}",
+                f"-I{stolas_pal}",
                 str(ROOT / "tests" / "test_pal_stress.c"),
                 str(ROOT / "pal" / "pal_ai.c"),
                 str(ROOT / "pal" / "pal_ai_tools.c"),
-                str(ROOT / "pal" / "pal_jobs.c"),
-                str(ROOT / "pal" / "kgen_rt_shim.c"),
+                str(stolas_pal / "stolas_jobs.c"),
+                str(stolas_pal / "stolas_kgen_shim.c"),
                 *extra_libs,
                 "-o", str(exe_stress),
             ],

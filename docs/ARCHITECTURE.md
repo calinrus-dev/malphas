@@ -1,12 +1,12 @@
 # Technical Architecture
 
-This document describes Malphas Engine's standalone Mojo libraries and layer graph, the C11 platform layer (`pal/`), **Planar ECS** (`src/ecs/`), **Pack & Scene Archive** (`src/vfs/`), the Vulkan 1.3 RHI (`src/rhi/`), **Sirius GI** (`src/sirius/`), the **GPU-Agnostic SDF UI** (`src/ui/`), and **Malphas Workbench** (`src/editor/`). Naming follows [`NAMING_GUIDE.md`](NAMING_GUIDE.md).
+This document describes Malphas Engine's standalone Mojo libraries and layer graph, the C11 platform layer (`pal/` + external [`deps/stolas`](https://github.com/calinrus-dev/stolas)), **Planar ECS** (`src/ecs/`), **Pack & Scene Archive** (`src/vfs/`), the Vulkan 1.3 RHI (`src/rhi/`), **Sirius GI** (`src/sirius/`), the **GPU-Agnostic SDF UI** (`deps/stolas/src/ui/`), and **Malphas Workbench** (`src/editor/`). Naming follows [`NAMING_GUIDE.md`](NAMING_GUIDE.md).
 
 ---
 
 ## 1. Standalone Libraries & Unidirectional Layering
 
-Malphas splits `src/` into **five physically isolated standalone Mojo libraries** (`math`, `vfs`, `ui`, `sirius`, `ecs`) with `__init__.mojo` package entrypoints (precompiled to `.mojoc` via `pixi run build-packages`) plus thin engine integration layers (`abi`, `rhi`, `entry_player.mojo`, and isolated `editor/` / `entry_editor.mojo`). Offline asset baking (`scripts/malphas_baker.py`) and release bundling (`scripts/package_dist.py`) are never linked into runtime binaries.
+Malphas splits `src/` into **four physically isolated standalone Mojo libraries** (`math`, `vfs`, `sirius`, `ecs`) plus consumes **`stolas_ui`** from `deps/stolas/src/ui/` — all with `__init__.mojo` package entrypoints (precompiled to `.mojoc` via `pixi run build-packages`) — alongside thin engine integration layers (`abi`, `rhi`, `entry_player.mojo`, and isolated `editor/` / `entry_editor.mojo`). Offline asset baking (`scripts/malphas_baker.py`) and release bundling (`scripts/package_dist.py`) are never linked into runtime binaries.
 
 ```text
                         +---------------------------------------+
@@ -51,7 +51,7 @@ Every standalone library compiles and passes its test suite inside a clean tempo
 | :--- | :--- | :--- | :--- |
 | **`malphas_math`** *(Standalone)* | `src/math/` | `math` only | Zero internal deps. Deterministic `W = 8` SIMD math, floating-origin, Clarberg oct, `RGB9E5`. |
 | **`malphas_vfs`** *(Standalone)* | `src/vfs/` | `vfs` only | Zero internal deps. `.mpak` archives, generational `AssetRegistry`, `.mscene` binary scenes (uses caller-supplied C-ABI alloc/IO fn pointers). |
-| **`malphas_ui`** *(Standalone)* | `src/ui/` | `ui` only | Zero internal deps. GPU-agnostic 64B SDF primitives (`UI_FLAG_BACKDROP_BLUR`, `UI_FLAG_HOVER_REVEAL`), `MUIA0001` `1024x1024` baked SDF font/icon atlas (`UiFontMetrics` + `512x512` embedded fallback), flex layout, scroll, splitters, `#RRGGBB`+HSV color picker, widgets, Z-overlays. |
+| **`stolas_ui`** *(External Submodule)* | `deps/stolas/src/ui/` | `ui` only | Zero internal deps. GPU-agnostic 64B SDF primitives (`UI_FLAG_BACKDROP_BLUR`, `UI_FLAG_HOVER_REVEAL`), `MUIA0001` `1024x1024` baked SDF font/icon atlas (`UiFontMetrics` + `512x512` embedded fallback), flex layout, scroll, splitters, `#RRGGBB`+HSV color picker, widgets, Z-overlays. |
 | **`malphas_sirius`** *(Standalone)* | `src/sirius/` | `math`, `sirius` | Depends only on `math`. 32B `LightGuideCell`, lossless invertible spatial key, 2-choice `fmix64`, EMA, defensive MIS, furnace verification. |
 | **`malphas_ecs`** *(Standalone)* | `src/ecs/` | `math`, `ecs` | Depends only on `math`. Planar SoA ECS, `AccessSpec` auto-DAG, `(IsA, Prefab)`, packed 32B `Aabb32` `SpatialGrid`, `BoneStreamArena`, exact-handle binary snapshots. |
 | **Platform ABI** | `src/abi/` | `abi` only | Binary ABI mirrors (`MalphasHostTable`, `MalphasHostIoTable`, `MalphasFrameState`, `MalphasVkCaps`, `MalphasInputEvent`) and `comptime` assertions. |
@@ -70,7 +70,7 @@ All engine logic in `src/` compiles into a freestanding shared library (`libmalp
 
 1. **4-Register Cross-ABI Invariant:** Every `@export(..., ABI="C")` entrypoint (`malphas_init`, `malphas_tick`, `malphas_reload`, `malphas_shutdown`) and every callback in `MalphasHostTable` / `MalphasHostIoTable` takes **at most 4 integer/pointer scalar arguments** (`void*`, `uint64_t`, `uint32_t`, `int32_t`) and returns `int32_t` or `void`. Structs and floats never cross register boundaries by value.
 2. **LP64 / LLP64 Header Portability:** Headers in `pal/*.h` (`malphas_abi.h`, `pal_keys.h`, `pal_jobs.h`, `pal_wayland.h`, `pal_xcb.h`, `vk_bootstrap.h`, `vk_types.h`, `vk_internal.h`) use `<stdint.h>` fixed-width types exclusively. `long`, `bool`, `_Bool`, `wchar_t`, raw C `enum`, and bitfields are rejected by `scripts/verify_abi.py`.
-3. **Freestanding Symbol Whitelist (`llvm-nm -u`):** `src/` never calls Python interop, OS `stdlib` I/O, or Mojo's coroutine `parallelize`. Undefined symbols are restricted to `memcpy`/`memset`/`memmove`, LLVM math intrinsics, and `KGEN_CompilerRT_AlignedAlloc`/`KGEN_CompilerRT_AlignedFree` (provided by `pal/kgen_rt_shim.c`).
+3. **Freestanding Symbol Whitelist (`llvm-nm -u`):** `src/` never calls Python interop, OS `stdlib` I/O, or Mojo's coroutine `parallelize`. Undefined symbols are restricted to `memcpy`/`memset`/`memmove`, LLVM math intrinsics, and `KGEN_CompilerRT_AlignedAlloc`/`KGEN_CompilerRT_AlignedFree` (provided by `deps/stolas/pal/stolas_kgen_shim.c`).
 4. **Verified ABI Struct Sizes (`pal/malphas_abi.h` <-> `src/abi/host.mojo`):**
    - `MalphasHostTable`: `64 B` (`alignas(64)`, 1 cache line: `alloc_pages`, `free_pages`, `dispatch_jobs`, `register_schema`, `log_msg`, `frame_state`, `vk_caps`)
    - `MalphasHostIoTable`: `32 B` (`alignas(8)`, pointed to by `frame_state->io_table_ptr`: `read_file`, `write_file` — query size with `out_buf == NULL`, returns `-2` on buffer overflow)

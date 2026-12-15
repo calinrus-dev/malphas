@@ -1,7 +1,7 @@
 [workspace]
 name = "malphas-engine"
 version = "0.1.0"
-description = "Data-oriented Mojo 1.2 game engine & five standalone Mojo systems libraries with Vulkan 1.3 RHI, GPU SDF UI, and Sirius GI"
+description = "Data-oriented Mojo 1.2 game engine & four standalone Mojo systems libraries with Vulkan 1.3 RHI, Sirius GI, and Stolas PAL/UI"
 channels = ["https://conda.modular.com/max", "conda-forge"]
 platforms = ["linux-64", "linux-aarch64", "osx-arm64"]
 
@@ -15,7 +15,7 @@ build-win64-player = "python3 scripts/build_core.py --target win64 --entry playe
 build-android = "python3 scripts/build_core.py --target android-arm64 --entry player"
 build-pal = "python3 scripts/verify_abi.py --compile-pal"
 bake-showcase = "python3 scripts/malphas_baker.py --generate-showcase"
-bake-ui-atlas = "python3 scripts/bake_ui_atlas.py --out assets/ui_atlas.mui"
+bake-ui-atlas = "python3 deps/stolas/scripts/bake_ui_atlas.py --out deps/stolas/assets/ui_atlas.mui"
 build-sanctum = "env -i HOME=\"$HOME\" PATH=\"/usr/bin:/bin\" /usr/bin/blender --background --python scripts/build_sanctum_scene.py && python3 scripts/malphas_baker.py --generate-showcase"
 build-packages = { cmd = "python3 scripts/package_dist.py --packages", depends-on = ["bake-showcase"] }
 dist = { cmd = "python3 scripts/package_dist.py", depends-on = ["build-shaders", "build-editor", "build-player", "build-pal", "bake-showcase", "build-win64", "build-win64-player", "build-android"] }
@@ -33,10 +33,10 @@ test-abi = "python3 scripts/verify_abi.py --compile-pal"
 test-standalone = "python3 scripts/check_standalone_crates.py"
 test-baker = "python3 scripts/malphas_baker.py --self-test && python3 scripts/malphas_baker.py --generate-showcase && python3 scripts/malphas_baker.py --inspect build/assets/showcase.mpak"
 test-packages = { cmd = "python3 scripts/package_dist.py --packages", depends-on = ["test-baker"] }
-test-mojo = "mojo run -I src tests/test_core.mojo"
-test-render-graph = "mojo run -I src tests/test_render_graph.mojo"
-test-stress = "mojo run -I src tests/test_ecs_stress.mojo"
-test-subsystems = "mojo run -I src tests/test_subsystems.mojo"
+test-mojo = "mojo run -I src -I deps/stolas/src tests/test_core.mojo"
+test-render-graph = "mojo run -I src -I deps/stolas/src tests/test_render_graph.mojo"
+test-stress = "mojo run -I src -I deps/stolas/src tests/test_ecs_stress.mojo"
+test-subsystems = "mojo run -I src -I deps/stolas/src tests/test_subsystems.mojo"
 test = { depends-on = ["test-hygiene", "test-abi", "test-standalone", "test-baker", "test-packages", "test-mojo", "test-render-graph", "test-stress", "test-subsystems"] }
 
 [dependencies]

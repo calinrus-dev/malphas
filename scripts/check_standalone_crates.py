@@ -143,12 +143,13 @@ class StandaloneCrate:
     short_name: str
     allowed_pkgs: tuple[str, ...]
     test_relpath: str | None  # None -> use MATH_SMOKE_MOJO
+    src_root: str = "src"
 
 
 CRATES: tuple[StandaloneCrate, ...] = (
     StandaloneCrate("malphas_math", "math", ("math",), None),
     StandaloneCrate("malphas_vfs", "vfs", ("vfs",), "tests/test_vfs_standalone.mojo"),
-    StandaloneCrate("malphas_ui", "ui", ("ui",), "tests/test_ui_standalone.mojo"),
+    StandaloneCrate("stolas_ui", "ui", ("ui",), "deps/stolas/tests/test_ui_standalone.mojo", "deps/stolas/src"),
     StandaloneCrate("malphas_sirius", "sirius", ("math", "sirius"), "tests/test_sirius_standalone.mojo"),
     StandaloneCrate("malphas_ecs", "ecs", ("math", "ecs"), "tests/test_ecs_standalone.mojo"),
 )
@@ -178,7 +179,7 @@ def verify_crate(root: Path, mojo_cmd: list[str], crate: StandaloneCrate) -> tup
         run_dir.mkdir(parents=True, exist_ok=True)
 
         for pkg in crate.allowed_pkgs:
-            src_pkg = root / "src" / pkg
+            src_pkg = root / crate.src_root / pkg
             if not src_pkg.is_dir():
                 return False, 0.0, f"missing source package directory: {src_pkg}"
             shutil.copytree(

@@ -11,7 +11,7 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 | `malphas_math` | `src/math/` | Malphas Math | *(type-led: `QuatTile`, `aabb_*`, `clarberg_*`)* | `W = 8` SIMD math, floating origin, octahedral mapping, `RGB9E5`. |
 | `malphas_ecs` | `src/ecs/` | **Planar ECS** | `ecs_*` (`slab_*`, `spatial_*`, `anim_*`, `relation_*` internally) | Entities, archetypes, planar SoA storage, scheduling, snapshots. |
 | `malphas_vfs` | `src/vfs/` | **Pack & Scene Archive** | `vfs_*`, `mpak_*`, `mscene_*`, `asset_*` | `.mpak` archives, `AssetRegistry`, `.mscene` scenes. |
-| `malphas_ui` | `src/ui/` | **GPU-Agnostic SDF UI** | `ui_*` | Layout, widgets, themes, SDF primitive emission. |
+| `stolas_ui` *(external)* | `deps/stolas/src/ui/` | **GPU-Agnostic SDF UI** | `ui_*` | Layout, widgets, themes, SDF primitive emission (via `deps/stolas`). |
 | `malphas_sirius` | `src/sirius/` | **Sirius GI** | `sirius_*` | Radiance cache and path-guiding data structures. |
 | `malphas_rhi` | `src/rhi/` | Malphas RHI | `rhi_*` | Vulkan command planning, GPU scene mirror. |
 | `malphas_pal` | `pal/` | Malphas PAL | `malphas_*` (exported ABI), `pal_*`, `vk_*` (internal) | OS windowing, input, threads, file I/O, Vulkan backend. |
@@ -48,7 +48,7 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 
 ## 4. Files and Directories
 
-- One library per directory under `src/`; the facade file matches the library (`src/ecs/world.mojo`, `src/ui/ui.mojo`, `src/sirius/sirius.mojo`, `src/vfs/vfs.mojo`).
+- One library per directory under `src/`; the facade file matches the library (`src/ecs/world.mojo`, `src/sirius/sirius.mojo`, `src/vfs/vfs.mojo`; external UI facade at `deps/stolas/src/ui/ui.mojo`).
 - Name files after what they contain (`world_snapshot.mojo`, `vk_renderer.c`), never after a version, milestone, or date (`*_v2.mojo`, `*_new.c`, `test_<milestone>_*.mojo`).
 - Tests are named for the library or behavior they cover: `tests/test_ecs_standalone.mojo`, `tests/test_subsystems.mojo`.
 

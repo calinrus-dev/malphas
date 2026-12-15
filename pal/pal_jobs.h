@@ -1,26 +1,94 @@
 #ifndef MALPHAS_PAL_JOBS_H
 #define MALPHAS_PAL_JOBS_H
 
+/*
+ * Thin forwarding adapter over deps/stolas/pal/stolas_jobs.h.
+ * Clamps Malphas pool size to [1, 16] threads and honors MALPHAS_MAX_THREADS
+ * (falling back to STOLAS_MAX_THREADS or online CPU count).
+ */
 #include "malphas_abi.h"
+#include "stolas_jobs.h"
+#if !defined(_WIN32)
+  #include <stdlib.h>
+  #include <unistd.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/*
- * Lock-free atomic work-stealing POSIX job pool with spin-then-park Dekker wakeup.
- * Supports up to 16 threads (15 background workers + calling thread = worker 0).
- * Optional MALPHAS_MAX_THREADS env var clamps total threads to [1, 16].
- * malphas_job_pool_dispatch matches MalphasDispatchJobsFn directly.
- */
 #define MALPHAS_JOB_POOL_MAX_WORKERS 15u
 #define MALPHAS_JOB_POOL_MAX_THREADS 16u
 
-void     malphas_job_pool_init(void);
-void     malphas_job_pool_dispatch(void* job_fn_ptr, void* job_ctx, uint32_t item_count, uint32_t grain_size);
-void     malphas_job_pool_shutdown(void);
-uint32_t malphas_job_pool_worker_count(void);
-uint32_t malphas_job_pool_sleeping_count(void);
+static inline uint32_t malphas_parse_max_threads_env(const char* env) {
+    if (!env || env[0] == '\0') return 0u;
+    const char* p = env;
+    while (*p == ' ' || *p == '\t') ++p;
+    int32_t neg = 0;
+    if (*p == '-') {
+        neg = 1;
+        ++p;
+    } else if (*p == '+') {
+        ++p;
+    }
+    if (*p < '0' || *p > '9') return 0u;
+    uint64_t acc = 0ULL;
+    while (*p >= '0' && *p <= '9') {
+        if (acc < 1000000ULL) {
+            acc = acc * 10ULL + (uint64_t)(*p - '0');
+        }
+        ++p;
+    }
+    if (*p != '\0') return 0u;
+    if (neg || acc <= 1ULL) return 1u;
+    if (acc >= (uint64_t)MALPHAS_JOB_POOL_MAX_THREADS) {
+        return MALPHAS_JOB_POOL_MAX_THREADS;
+    }
+    return (uint32_t)acc;
+}
+
+static inline void malphas_job_pool_init(void) {
+    uint32_t desired = 0u;
+#if !defined(_WIN32)
+    const char* env = getenv("MALPHAS_MAX_THREADS");
+    if (!env || env[0] == '\0') {
+        env = getenv("STOLAS_MAX_THREADS");
+    }
+    desired = malphas_parse_max_threads_env(env);
+    if (desired == 0u) {
+        int64_t ncpu = 2;
+#ifdef _SC_NPROCESSORS_ONLN
+        ncpu = (int64_t)sysconf(_SC_NPROCESSORS_ONLN);
+#endif
+        if (ncpu >= (int64_t)MALPHAS_JOB_POOL_MAX_THREADS) {
+            desired = MALPHAS_JOB_POOL_MAX_THREADS;
+        } else if (ncpu > 1) {
+            desired = (uint32_t)ncpu;
+        } else {
+            desired = 2u;
+        }
+    }
+#else
+    desired = 1u;
+#endif
+    stolas_job_pool_init_with_threads(desired);
+}
+
+static inline void malphas_job_pool_dispatch(
+    void*    job_fn_ptr,
+    void*    job_ctx,
+    uint32_t item_count,
+    uint32_t grain_size
+) {
+    if (stolas_job_pool_worker_count() == 0u) {
+        malphas_job_pool_init();
+    }
+    stolas_job_pool_dispatch(job_fn_ptr, job_ctx, item_count, grain_size);
+}
+
+#define malphas_job_pool_shutdown       stolas_job_pool_shutdown
+#define malphas_job_pool_worker_count   stolas_job_pool_worker_count
+#define malphas_job_pool_sleeping_count stolas_job_pool_sleeping_count
 
 #ifdef __cplusplus
 }
