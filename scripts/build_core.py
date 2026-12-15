@@ -18,6 +18,9 @@ ALLOWED_UNDEF_PREFIXES = (
     "memset",
     "memmove",
     "llvm.",
+    "sin",
+    "cos",
+    "sincos",
     "sinf",
     "cosf",
     "sincosf",
@@ -147,6 +150,7 @@ def main() -> int:
     entry_file = ROOT / "src" / f"entry_{args.entry}.mojo"
     stolas_src = ROOT / "deps" / "stolas" / "src"
     stolas_pal = ROOT / "deps" / "stolas" / "pal"
+    phoenix_src = ROOT / "deps" / "phoenix" / "src"
     build_dir = ROOT / "build" / f"{args.target}-{args.entry}"
     build_dir.mkdir(parents=True, exist_ok=True)
 
@@ -157,6 +161,7 @@ def main() -> int:
             mojo, "build",
             "-I", str(ROOT / "src"),
             "-I", str(stolas_src),
+            "-I", str(phoenix_src),
             "--emit", "shared-lib", str(entry_file), "-o", str(out_lib),
         ])
         check_symbol_whitelist(out_lib)
@@ -172,6 +177,7 @@ def main() -> int:
         mojo, "build",
         "-I", str(ROOT / "src"),
         "-I", str(stolas_src),
+        "-I", str(phoenix_src),
         "-D", "ASSERT=none",
         "--emit", "llvm", str(entry_file), "-o", str(ir_file),
     ])

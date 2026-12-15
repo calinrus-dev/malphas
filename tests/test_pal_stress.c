@@ -102,8 +102,11 @@ MALPHAS_STATIC_ASSERT(sizeof(MalphasHostIoTable) == 32, "MalphasHostIoTable size
 MALPHAS_STATIC_ASSERT(alignof(MalphasHostIoTable) == 8, "MalphasHostIoTable align");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasHostIoTable, read_file) == 0, "IoTable.read_file");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasHostIoTable, write_file) == 8, "IoTable.write_file");
-MALPHAS_STATIC_ASSERT(offsetof(MalphasHostIoTable, reserved0) == 16, "IoTable.reserved0");
+MALPHAS_STATIC_ASSERT(offsetof(MalphasHostIoTable, audio_table_ptr) == 16, "IoTable.audio_table_ptr");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasHostIoTable, reserved1) == 24, "IoTable.reserved1");
+MALPHAS_STATIC_ASSERT(sizeof(MalphasAudioTable) == 64, "MalphasAudioTable size");
+MALPHAS_STATIC_ASSERT(sizeof(MalphasAudioTelemetry) == 64, "MalphasAudioTelemetry size");
+MALPHAS_STATIC_ASSERT(sizeof(MalphasFdtdBakeDesc) == 64, "MalphasFdtdBakeDesc size");
 
 MALPHAS_STATIC_ASSERT(sizeof(MalphasFrameState) == 192, "MalphasFrameState size");
 MALPHAS_STATIC_ASSERT(alignof(MalphasFrameState) == 64, "MalphasFrameState align");

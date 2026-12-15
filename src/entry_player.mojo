@@ -15,6 +15,7 @@ from ecs.world import (
     ECS_WORLD_SCHEMA_HASH, EcsWorld, ecs_populate_default_scene,
     ecs_world_destroy, ecs_world_init, verify_ecs_layouts,
 )
+from audio import verify_audio_layouts
 from physics import verify_physics_layouts
 from rhi.planner import rhi_step_and_sync, verify_rhi_layouts
 from sirius.light_guide import verify_sirius_layouts
@@ -85,6 +86,7 @@ def _pan_player_camera(mut ecs: EcsWorld, dx: Float32, dy: Float32):
 def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C") -> Int32:
     verify_abi_sizes()
     verify_input_layouts()
+    verify_audio_layouts()
     verify_physics_layouts()
     verify_ecs_layouts()
     verify_rhi_layouts()

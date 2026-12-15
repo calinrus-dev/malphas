@@ -1,12 +1,12 @@
 # Technical Architecture
 
-This document describes Malphas Engine's standalone Mojo libraries and layer graph, the C11 platform layer (`pal/` + external [`deps/stolas`](https://github.com/calinrus-dev/stolas)), **Planar ECS** (`src/ecs/`), **Pack & Scene Archive** (`src/vfs/`), the Vulkan 1.3 RHI (`src/rhi/`), **Sirius GI** (`src/sirius/`), the **GPU-Agnostic SDF UI** (`deps/stolas/src/ui/`), and **Malphas Workbench** (`src/editor/`). Naming follows [`NAMING_GUIDE.md`](NAMING_GUIDE.md).
+This document describes Malphas Engine's standalone Mojo libraries and layer graph, the C11 platform layer (`pal/` + external [`deps/stolas`](https://github.com/calinrus-dev/stolas) and [`deps/phoenix`](https://github.com/calinrus-dev/phoenix)), **Planar ECS** (`src/ecs/`), **Pack & Scene Archive** (`src/vfs/`), **Action/Axis Input** (`src/input/`), **SoA Physics** (`src/physics/`), **Spatial Audio & FDTD Acoustics** (`src/audio/`), the Vulkan 1.3 RHI (`src/rhi/`), **Sirius GI** (`src/sirius/`), the **GPU-Agnostic SDF UI** (`deps/stolas/src/ui/`), and **Malphas Workbench** (`src/editor/`). Naming follows [`NAMING_GUIDE.md`](NAMING_GUIDE.md).
 
 ---
 
 ## 1. Standalone Libraries & Unidirectional Layering
 
-Malphas splits `src/` into **four physically isolated standalone Mojo libraries** (`math`, `vfs`, `sirius`, `ecs`) plus consumes **`stolas_ui`** from `deps/stolas/src/ui/` — all with `__init__.mojo` package entrypoints (precompiled to `.mojoc` via `pixi run build-packages`) — alongside thin engine integration layers (`abi`, `rhi`, `entry_player.mojo`, and isolated `editor/` / `entry_editor.mojo`). Offline asset baking (`scripts/malphas_baker.py`) and release bundling (`scripts/package_dist.py`) are never linked into runtime binaries.
+Malphas splits `src/` into **six physically isolated standalone Mojo libraries** (`math`, `vfs`, `input`, `sirius`, `ecs`, `physics`) plus consumes **`stolas_ui`** (`deps/stolas/src/ui/`) and **`phoenix_audio`** (`deps/phoenix/src/phx_audio/`) — all with `__init__.mojo` package entrypoints (precompiled to `.mojoc` via `pixi run build-packages`) — alongside thin engine integration layers (`abi`, `audio`, `rhi`, `entry_player.mojo`, and isolated `editor/` / `entry_editor.mojo`). Offline asset baking (`scripts/malphas_baker.py`) and release bundling (`scripts/package_dist.py`) are never linked into runtime binaries.
 
 ```text
                         +---------------------------------------+
@@ -51,12 +51,16 @@ Every standalone library compiles and passes its test suite inside a clean tempo
 | :--- | :--- | :--- | :--- |
 | **`malphas_math`** *(Standalone)* | `src/math/` | `math` only | Zero internal deps. Deterministic `W = 8` SIMD math, floating-origin, Clarberg oct, `RGB9E5`. |
 | **`malphas_vfs`** *(Standalone)* | `src/vfs/` | `vfs` only | Zero internal deps. `.mpak` archives, generational `AssetRegistry`, `.mscene` binary scenes (uses caller-supplied C-ABI alloc/IO fn pointers). |
+| **`malphas_input`** *(Standalone)* | `src/input/` | `input` only | Zero internal deps. Context-layered Action/Axis input, chords, deadzones, buffering, live rebinding over 16B `RawInputEvent`. |
 | **`stolas_ui`** *(External Submodule)* | `deps/stolas/src/ui/` | `ui` only | Zero internal deps. GPU-agnostic 64B SDF primitives (`UI_FLAG_BACKDROP_BLUR`, `UI_FLAG_HOVER_REVEAL`), `MUIA0001` `1024x1024` baked SDF font/icon atlas (`UiFontMetrics` + `512x512` embedded fallback), flex layout, scroll, splitters, `#RRGGBB`+HSV color picker, widgets, Z-overlays. |
+| **`phoenix_audio`** *(External Submodule)* | `deps/phoenix/src/phx_audio/` | `phx_audio` only | Zero internal deps. Zero-heap FOA/HRTF spatial DSP, 8x8 FDN reverb, `W=8` SIMD modal/waveguide physical synthesis, 2D/3D FDTD room acoustics, ITU-R BS.1770-4 true-peak limiter. |
 | **`malphas_sirius`** *(Standalone)* | `src/sirius/` | `math`, `sirius` | Depends only on `math`. 32B `LightGuideCell`, lossless invertible spatial key, 2-choice `fmix64`, EMA, defensive MIS, furnace verification. |
 | **`malphas_ecs`** *(Standalone)* | `src/ecs/` | `math`, `ecs` | Depends only on `math`. Planar SoA ECS, `AccessSpec` auto-DAG, `(IsA, Prefab)`, packed 32B `Aabb32` `SpatialGrid`, `BoneStreamArena`, exact-handle binary snapshots. |
-| **Platform ABI** | `src/abi/` | `abi` only | Binary ABI mirrors (`MalphasHostTable`, `MalphasHostIoTable`, `MalphasFrameState`, `MalphasVkCaps`, `MalphasInputEvent`) and `comptime` assertions. |
+| **`malphas_physics`** *(Standalone)* | `src/physics/` | `math`, `physics` | Depends only on `math`. 64B Planar SoA rigid-body dynamics, spatial hash broadphase, Sequential Impulse + Coulomb friction, `0`-write sleeping islands, 3D raycast/overlap. |
+| **Platform ABI** | `src/abi/` | `abi` only | Binary ABI mirrors (`MalphasHostTable`, `MalphasHostIoTable`, `MalphasAudioTable`, `MalphasFrameState`, `MalphasVkCaps`, `MalphasInputEvent`) and `comptime` assertions. |
+| **Spatial Audio Bridge** | `src/audio/` | `abi`, `math`, `phx_audio`, `audio` | PAL-backed 64-voice FOA/HRTF spatial world, 4× modal material impact banks, Vulkan GPU / CPU FDTD room IR baking & live `AcousticEnvProbe` calibration. Never imports `editor`. |
 | **Vulkan RHI** | `src/rhi/` | `abi`, `math`, `ecs`, `sirius`, `rhi` | Zero-extract GPU scene mirror (`UploadRing[2]`), `FramePushConstants128`, Visibility Buffer & 3D gizmo projection. Never imports `editor`. |
-| **Standalone Player** | `src/entry_player.mojo` | `abi`, `math`, `vfs`, `ui`, `ecs`, `sirius`, `rhi` | Strictly **0 bytes** of `src/editor/` in compiled player binaries. |
+| **Standalone Player** | `src/entry_player.mojo` | `abi`, `math`, `vfs`, `input`, `audio`, `phx_audio`, `physics`, `ui`, `ecs`, `sirius`, `rhi` | Strictly **0 bytes** of `src/editor/` in compiled player binaries. |
 | **Visual Workbench** | `src/editor/`, `src/entry_editor.mojo` | All runtime layers + `editor` | Never imported by any runtime layer or `entry_player.mojo`. |
 
 Static import layering, freestanding rules, file-size caps, and clean nomenclature are audited automatically by [`scripts/check_hygiene.py`](../scripts/check_hygiene.py), [`scripts/verify_abi.py`](../scripts/verify_abi.py), and [`scripts/check_standalone_crates.py`](../scripts/check_standalone_crates.py).
@@ -73,7 +77,8 @@ All engine logic in `src/` compiles into a freestanding shared library (`libmalp
 3. **Freestanding Symbol Whitelist (`llvm-nm -u`):** `src/` never calls Python interop, OS `stdlib` I/O, or Mojo's coroutine `parallelize`. Undefined symbols are restricted to `memcpy`/`memset`/`memmove`, LLVM math intrinsics, and `KGEN_CompilerRT_AlignedAlloc`/`KGEN_CompilerRT_AlignedFree` (provided by `deps/stolas/pal/stolas_kgen_shim.c`).
 4. **Verified ABI Struct Sizes (`pal/malphas_abi.h` <-> `src/abi/host.mojo`):**
    - `MalphasHostTable`: `64 B` (`alignas(64)`, 1 cache line: `alloc_pages`, `free_pages`, `dispatch_jobs`, `register_schema`, `log_msg`, `frame_state`, `vk_caps`)
-   - `MalphasHostIoTable`: `32 B` (`alignas(8)`, pointed to by `frame_state->io_table_ptr`: `read_file`, `write_file` — query size with `out_buf == NULL`, returns `-2` on buffer overflow)
+   - `MalphasHostIoTable`: `32 B` (`alignas(8)`, pointed to by `frame_state->io_table_ptr`: `read_file`, `write_file`, `audio_table_ptr` `@16` — query size with `out_buf == NULL`, returns `-2` on buffer overflow)
+   - `MalphasAudioTable` / `MalphasAudioTelemetry` / `MalphasFdtdBakeDesc`: `64 B` each (`alignas(8)`, pointed to by `io_table->audio_table_ptr`: bridges `src/audio/` to `deps/phoenix` wait-free 64B-aligned SPSC PipeWire/ALSA/WASAPI hardware audio & Vulkan 1.1+ SPIR-V compute 2D/3D FDTD IR baking with strict `<= 4` scalar args)
    - `MalphasFrameState`: `192 B` (`alignas(64)`, zero `reserved` bit-packing):
      - `0..95`: `frame_index`, `dt_seconds`, `time_seconds`, `fb_width`, `fb_height`, `dpi_scale`, `input_count`, `mouse_x`, `mouse_y`, `request_idle_wait`, `ui_primitive_count`, `active_entity_count`, `sirius_guiding_enabled` (`@52`), `ray_tier`, `frame_flags`, `world_state_ptr` (`@64`), `input_events_ptr`, `ui_primitives_ptr`, `light_guides_ptr`
      - `96..191`: `upload_ring_ptr`, `camera_gpu_ptr`, `io_table_ptr`, `ui_atlas_rgba_ptr`, `upload_ring_capacity`, `dirty_packet_count`, `ui_primitive_capacity`, `selected_entity_id`, `vp_x`, `vp_y`, `vp_w`, `vp_h`, `cursor_shape`, `key_modifiers`, `pick_drain_frames`, `ui_atlas_dirty`, `ai_bridge_ptr`, `gpu_telemetry_ptr`
@@ -87,7 +92,7 @@ All engine logic in `src/` compiles into a freestanding shared library (`libmalp
 
 ### 2.2. Native Cross-Platform Windowing & Race-Free `0.0%` Idle
 - **Linux Native Wayland + XCB Fallback (`pal/pal_posix.c`, `pal/pal_wayland.c`, `pal/pal_xcb.c`):** Automatically selects native Wayland (`wl_display` + `xdg_wm_base` + `VK_KHR_wayland_surface`) when `WAYLAND_DISPLAY` is set (unless `MALPHAS_BACKEND=xcb`) and falls back silently to XCB (`VK_KHR_xcb_surface`). Applies native OS cursor shapes (`wp_cursor_shape_manager_v1` with `libwayland-cursor.so.0` fallback on Wayland, X11 glyph cursors on XCB, `WM_SETCURSOR` on Win32). Uses `epoll` multiplexing (`inotify` + `pal_ai` wake pipe) with `wl_display_prepare_read`/`flush`/`poll` for true `0.0%` CPU idle wait; `Escape` is never intercepted as app exit.
-- **Win32 (`pal/pal_win32.c`):** Full normalized keyboard/text/mouse/scroll input, per-monitor DPI (`GetDpiForWindow`), Win32 `CreateFileA` binary `MalphasHostIoTable`, `CopyFileA` + `LoadLibraryA` hot-reload, and `WaitMessage()` `0.0%` idle wait (compiled and tested under MSVC `/W4 /WX` in CI). **Limitation:** native `VK_KHR_win32_surface` Vulkan swapchain presentation is not wired yet; live visual rendering currently runs on Linux (Wayland/XCB).
+- **Win32 (`pal/pal_win32.c`, `pal/vk_win32.c`):** Full normalized keyboard/text/mouse/scroll input, per-monitor DPI (`GetDpiForWindow`), Win32 `CreateFileA` binary `MalphasHostIoTable`, WASAPI `MalphasAudioTable` via `deps/phoenix`, native `VK_KHR_win32_surface` swapchain + full Vulkan 1.3 renderer, `CopyFileA` + `LoadLibraryA` hot-reload, and `WaitMessage()` `0.0%` idle wait (compiled and `--headless-check` verified under MSVC `/W4 /WX` in CI).
 - **`pick_drain_frames` Idle Race Fix:** Under `FRAMES_IN_FLIGHT = 2`, PAL never enters blocking `poll(-1)` / `WaitMessage()` while `frame.pick_drain_frames > 0`, decrementing it once per presented frame so Visibility Buffer pick readbacks always land cleanly before idling.
 
 ### 2.3. Lock-Free 16-Thread `JobPool` (`pal/pal_jobs.c`) & Target Lowering

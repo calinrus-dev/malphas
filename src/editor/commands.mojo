@@ -1,6 +1,8 @@
 from std.sys import size_of
 from std.utils import StaticTuple
-from abi.host import AllocPagesFn, FrameState, FreePagesFn
+from abi.host import AllocPagesFn, FrameState, FreePagesFn, HostIoTable
+from audio import audio_bake_room_fdtd, audio_trigger_modal_impact
+from math.vec import Vec3f
 from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
 from ecs.registry import (
     DTYPE_BOOL,
@@ -120,6 +122,8 @@ comptime CMD_PLAY_STOP: UInt16 = 21
 comptime CMD_SAVE_SCENE: UInt16 = 22
 comptime CMD_LOAD_SCENE: UInt16 = 23
 comptime CMD_SET_SIRIUS_GI: UInt16 = 24
+comptime CMD_AUDIO_IMPACT: UInt16 = 25
+comptime CMD_AUDIO_BAKE_FDTD: UInt16 = 26
 
 comptime CMD_FLAG_HAS_X: UInt8 = 1 << 0
 comptime CMD_FLAG_HAS_Y: UInt8 = 1 << 1
@@ -605,5 +609,25 @@ def editor_dispatch_command(
         state.layout_dirty = 1
         editor_set_status(state, "Sirius GI ON" if frame.sirius_guiding_enabled != 0 else "Sirius GI OFF")
         return CommandResult.success(INVALID_ENTITY, frame.sirius_guiding_enabled)
+
+    if cmd.kind == CMD_AUDIO_IMPACT:
+        var vel = cmd.f3 if cmd.f3 > Float32(0.0) else Float32(0.85)
+        var ps = cmd.f4 if cmd.f4 > Float32(0.0) else Float32(1.0)
+        var m = audio_trigger_modal_impact(state.audio, Int32(cmd.arg0), Vec3f(cmd.f0, cmd.f1, cmd.f2), vel, ps)
+        if m < 0:
+            return CommandResult.fail(CMD_ERR_FAILED)
+        editor_set_status(state, "Audio: Modal impact triggered")
+        return CommandResult.success(INVALID_ENTITY, UInt32(m))
+
+    if cmd.kind == CMD_AUDIO_BAKE_FDTD:
+        var aud_tbl_ptr: UInt64 = 0
+        if frame.io_table_ptr != 0:
+            aud_tbl_ptr = Pointer[HostIoTable, ImmutAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[].audio_table_ptr
+        var steps = Int(cmd.arg0) if cmd.arg0 >= 64 and cmd.arg0 <= 2048 else 512
+        var brc = audio_bake_room_fdtd(state.audio, alloc_fn, free_fn, aud_tbl_ptr, 48, 48, 1, 24000, steps)
+        if brc != 0:
+            return CommandResult.fail(CMD_ERR_FAILED)
+        editor_set_status(state, "Audio: Baked GPU FDTD IR" if state.audio.fdtd_used_gpu != 0 else "Audio: Baked CPU FDTD IR")
+        return CommandResult.success(INVALID_ENTITY, state.audio.fdtd_ir_len)
 
     return CommandResult.fail(CMD_ERR_FAILED)

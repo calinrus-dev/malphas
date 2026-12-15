@@ -22,8 +22,10 @@ def verify_editor_isolation() -> None:
         *(ROOT / "src" / "math").glob("*.mojo"),
         *(ROOT / "src" / "vfs").glob("*.mojo"),
         *(ROOT / "src" / "input").glob("*.mojo"),
+        *(ROOT / "src" / "audio").glob("*.mojo"),
         *(ROOT / "src" / "physics").glob("*.mojo"),
         *(ROOT / "deps" / "stolas" / "src" / "ui").glob("*.mojo"),
+        *(ROOT / "deps" / "phoenix" / "src" / "phx_audio").glob("*.mojo"),
         *(ROOT / "src" / "ecs").glob("*.mojo"),
         *(ROOT / "src" / "sirius").glob("*.mojo"),
         *(ROOT / "src" / "rhi").glob("*.mojo"),
@@ -98,11 +100,13 @@ def compile_and_run_c_gates() -> bool:
     build_dir = ROOT / "build" / "verify"
     build_dir.mkdir(parents=True, exist_ok=True)
     stolas_pal = ROOT / "deps" / "stolas" / "pal"
+    phoenix_pal = ROOT / "deps" / "phoenix" / "pal"
 
     cc = shutil.which("clang") or shutil.which("gcc") or shutil.which("cc")
     if os.name == "nt" and shutil.which("cl"):
         exe_test = build_dir / "test_abi_and_furnace.exe"
         exe_alloc = build_dir / "test_vk_alloc.exe"
+        exe_audio = build_dir / "test_pal_audio.exe"
         exe_pal = build_dir / "pal_win32.exe"
         subprocess.run(
             [
@@ -134,13 +138,40 @@ def compile_and_run_c_gates() -> bool:
         )
         subprocess.run(
             [
-                "cl", "/nologo", "/std:c11", "/W4", "/WX", "/O2", "/D_CRT_SECURE_NO_WARNINGS",
+                "cl", "/nologo", "/std:c11", "/experimental:c11atomics", "/W4", "/WX", "/O2",
+                "/D_CRT_SECURE_NO_WARNINGS",
                 f"/I{ROOT / 'pal'}",
                 f"/I{stolas_pal}",
+                f"/I{phoenix_pal}",
+                str(ROOT / "tests" / "test_pal_audio.c"),
+                str(ROOT / "pal" / "pal_audio.c"),
+                str(stolas_pal / "stolas_os.c"),
+                str(stolas_pal / "stolas_jobs.c"),
+                str(phoenix_pal / "phx_audio_io.c"),
+                str(phoenix_pal / "phx_audio_backends.c"),
+                str(phoenix_pal / "phx_vk_fdtd.c"),
+                f"/Fe:{exe_audio}",
+                f"/Fo:{build_dir}\\",
+            ],
+            check=True,
+        )
+        subprocess.run(
+            [
+                "cl", "/nologo", "/std:c11", "/experimental:c11atomics", "/W4", "/WX", "/O2",
+                "/D_CRT_SECURE_NO_WARNINGS",
+                f"/I{ROOT / 'pal'}",
+                f"/I{stolas_pal}",
+                f"/I{phoenix_pal}",
                 str(ROOT / "pal" / "pal_win32.c"),
                 str(ROOT / "pal" / "pal_ai.c"),
                 str(ROOT / "pal" / "pal_ai_tools.c"),
+                str(ROOT / "pal" / "pal_audio.c"),
+                str(stolas_pal / "stolas_os.c"),
+                str(stolas_pal / "stolas_jobs.c"),
                 str(stolas_pal / "stolas_kgen_shim.c"),
+                str(phoenix_pal / "phx_audio_io.c"),
+                str(phoenix_pal / "phx_audio_backends.c"),
+                str(phoenix_pal / "phx_vk_fdtd.c"),
                 str(ROOT / "pal" / "vk_bootstrap.c"),
                 str(stolas_pal / "stolas_vk_alloc.c"),
                 str(ROOT / "pal" / "vk_graph.c"),
@@ -160,6 +191,7 @@ def compile_and_run_c_gates() -> bool:
         )
         subprocess.run([str(exe_test)], check=True)
         subprocess.run([str(exe_alloc)], check=True)
+        subprocess.run([str(exe_audio)], check=True)
         subprocess.run([str(exe_pal), "--headless-check"], check=True)
         return True
 
@@ -167,6 +199,7 @@ def compile_and_run_c_gates() -> bool:
     if vcvars is not None:
         exe_test = build_dir / "test_abi_and_furnace.exe"
         exe_alloc = build_dir / "test_vk_alloc.exe"
+        exe_audio = build_dir / "test_pal_audio.exe"
         exe_pal = build_dir / "pal_win32.exe"
         batch = build_dir / "compile_msvc.cmd"
         batch.write_text(
@@ -184,11 +217,28 @@ def compile_and_run_c_gates() -> bool:
             f'"{ROOT / "pal" / "vk_mesh.c"}" '
             f'"{ROOT / "pal" / "vk_tex.c"}" '
             f'/Fe:"{exe_alloc}" /Fo:"{build_dir}\\\\" || exit /b 1\r\n'
-            f'cl /nologo /std:c11 /W4 /WX /O2 /D_CRT_SECURE_NO_WARNINGS /I"{ROOT / "pal"}" /I"{stolas_pal}" '
+            f'cl /nologo /std:c11 /experimental:c11atomics /W4 /WX /O2 /D_CRT_SECURE_NO_WARNINGS '
+            f'/I"{ROOT / "pal"}" /I"{stolas_pal}" /I"{phoenix_pal}" '
+            f'"{ROOT / "tests" / "test_pal_audio.c"}" '
+            f'"{ROOT / "pal" / "pal_audio.c"}" '
+            f'"{stolas_pal / "stolas_os.c"}" '
+            f'"{stolas_pal / "stolas_jobs.c"}" '
+            f'"{phoenix_pal / "phx_audio_io.c"}" '
+            f'"{phoenix_pal / "phx_audio_backends.c"}" '
+            f'"{phoenix_pal / "phx_vk_fdtd.c"}" '
+            f'/Fe:"{exe_audio}" /Fo:"{build_dir}\\\\" || exit /b 1\r\n'
+            f'cl /nologo /std:c11 /experimental:c11atomics /W4 /WX /O2 /D_CRT_SECURE_NO_WARNINGS '
+            f'/I"{ROOT / "pal"}" /I"{stolas_pal}" /I"{phoenix_pal}" '
             f'"{ROOT / "pal" / "pal_win32.c"}" '
             f'"{ROOT / "pal" / "pal_ai.c"}" '
             f'"{ROOT / "pal" / "pal_ai_tools.c"}" '
+            f'"{ROOT / "pal" / "pal_audio.c"}" '
+            f'"{stolas_pal / "stolas_os.c"}" '
+            f'"{stolas_pal / "stolas_jobs.c"}" '
             f'"{stolas_pal / "stolas_kgen_shim.c"}" '
+            f'"{phoenix_pal / "phx_audio_io.c"}" '
+            f'"{phoenix_pal / "phx_audio_backends.c"}" '
+            f'"{phoenix_pal / "phx_vk_fdtd.c"}" '
             f'"{ROOT / "pal" / "vk_bootstrap.c"}" '
             f'"{stolas_pal / "stolas_vk_alloc.c"}" '
             f'"{ROOT / "pal" / "vk_graph.c"}" '
@@ -206,12 +256,14 @@ def compile_and_run_c_gates() -> bool:
         subprocess.run(["cmd.exe", "/d", "/c", str(batch)], check=True)
         subprocess.run([str(exe_test)], check=True)
         subprocess.run([str(exe_alloc)], check=True)
+        subprocess.run([str(exe_audio)], check=True)
         subprocess.run([str(exe_pal), "--headless-check"], check=True)
         return True
 
     if cc is not None and os.name != "nt":
         exe_test = build_dir / "test_abi_and_furnace"
         exe_alloc = build_dir / "test_vk_alloc"
+        exe_audio = build_dir / "test_pal_audio"
         exe_pal = build_dir / "pal_posix"
         exe_stress = build_dir / "test_pal_stress"
         extra_libs = ["-lm"] if platform.system() == "Darwin" else ["-lm", "-ldl", "-lpthread"]
@@ -233,13 +285,19 @@ def compile_and_run_c_gates() -> bool:
                 cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
                 f"-I{ROOT / 'pal'}",
                 f"-I{stolas_pal}",
+                f"-I{phoenix_pal}",
                 str(ROOT / "pal" / "pal_posix.c"),
                 str(ROOT / "pal" / "pal_ai.c"),
                 str(ROOT / "pal" / "pal_ai_tools.c"),
+                str(ROOT / "pal" / "pal_audio.c"),
+                str(stolas_pal / "stolas_os.c"),
                 str(stolas_pal / "stolas_jobs.c"),
                 str(stolas_pal / "stolas_xcb.c"),
                 str(stolas_pal / "stolas_wayland.c"),
                 str(stolas_pal / "stolas_kgen_shim.c"),
+                str(phoenix_pal / "phx_audio_io.c"),
+                str(phoenix_pal / "phx_audio_backends.c"),
+                str(phoenix_pal / "phx_vk_fdtd.c"),
                 str(ROOT / "pal" / "vk_bootstrap.c"),
                 str(stolas_pal / "stolas_vk_alloc.c"),
                 str(ROOT / "pal" / "vk_graph.c"),
@@ -283,6 +341,25 @@ def compile_and_run_c_gates() -> bool:
                 *stress_flags,
                 f"-I{ROOT / 'pal'}",
                 f"-I{stolas_pal}",
+                f"-I{phoenix_pal}",
+                str(ROOT / "tests" / "test_pal_audio.c"),
+                str(ROOT / "pal" / "pal_audio.c"),
+                str(stolas_pal / "stolas_os.c"),
+                str(stolas_pal / "stolas_jobs.c"),
+                str(phoenix_pal / "phx_audio_io.c"),
+                str(phoenix_pal / "phx_audio_backends.c"),
+                str(phoenix_pal / "phx_vk_fdtd.c"),
+                *extra_libs,
+                "-o", str(exe_audio),
+            ],
+            check=True,
+        )
+        subprocess.run(
+            [
+                cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+                *stress_flags,
+                f"-I{ROOT / 'pal'}",
+                f"-I{stolas_pal}",
                 str(ROOT / "tests" / "test_pal_stress.c"),
                 str(ROOT / "pal" / "pal_ai.c"),
                 str(ROOT / "pal" / "pal_ai_tools.c"),
@@ -295,6 +372,14 @@ def compile_and_run_c_gates() -> bool:
         )
         subprocess.run([str(exe_test)], check=True)
         subprocess.run([str(exe_alloc)], check=True)
+        audio_env = dict(os.environ)
+        # System libdbus / PipeWire / Vulkan ICD drivers keep process-lifetime caches after dlclose()
+        audio_env["ASAN_OPTIONS"] = (
+            f"{audio_env['ASAN_OPTIONS']}:detect_leaks=0"
+            if audio_env.get("ASAN_OPTIONS")
+            else "detect_leaks=0"
+        )
+        subprocess.run([str(exe_audio)], env=audio_env, check=True)
         subprocess.run([str(exe_pal), "--headless-check"], check=True)
         subprocess.run([str(exe_stress)], check=True)
         return True

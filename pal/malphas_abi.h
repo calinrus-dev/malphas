@@ -191,16 +191,101 @@ typedef struct MalphasComponentSchema {
 
 MALPHAS_STATIC_ASSERT(sizeof(MalphasComponentSchema) == 32, "MalphasComponentSchema must be 32 bytes");
 
-/* 32-byte host binary file I/O table (pointed to by frame_state->io_table_ptr) */
+/* 32-byte host binary file I/O & audio service table (pointed to by frame_state->io_table_ptr) */
 typedef struct MALPHAS_ALIGN(8) MalphasHostIoTable {
     MalphasReadFileFn  read_file;
     MalphasWriteFileFn write_file;
-    uint64_t           reserved0;
+    uint64_t           audio_table_ptr;
     uint64_t           reserved1;
 } MalphasHostIoTable;
 
 MALPHAS_STATIC_ASSERT(sizeof(MalphasHostIoTable) == 32 || sizeof(void*) != 8,
                       "MalphasHostIoTable must be 32 bytes on 64-bit targets");
+
+/* 64-byte Phoenix spatial audio real-time telemetry snapshot */
+typedef struct MALPHAS_ALIGN(8) MalphasAudioTelemetry {
+    uint64_t callbacks_total;
+    uint64_t frames_total;
+    uint64_t xruns;
+    uint32_t sample_rate;
+    uint32_t channels;
+    uint32_t latency_frames;
+    uint32_t backend_id;
+    uint32_t cpu_load_x100;
+    uint32_t is_running;
+    uint32_t ftz_daz_active;
+    uint32_t ring_fill_frames;
+    uint32_t device_count;
+    uint32_t fdtd_gpu_bakes;
+} MalphasAudioTelemetry;
+
+MALPHAS_STATIC_ASSERT(sizeof(MalphasAudioTelemetry) == 64, "MalphasAudioTelemetry must be 64 bytes");
+
+/* 64-byte Vulkan 2D/3D acoustic FDTD impulse response bake descriptor (matches PhxFdtdBakeDesc) */
+typedef struct MALPHAS_ALIGN(8) MalphasFdtdBakeDesc {
+    uint32_t nx;
+    uint32_t ny;
+    uint32_t nz;
+    uint32_t sample_rate;
+    uint32_t num_steps;
+    uint32_t pml_width;
+    uint32_t src_x;
+    uint32_t src_y;
+    uint32_t src_z;
+    uint32_t dst_x;
+    uint32_t dst_y;
+    uint32_t dst_z;
+    float    dx_m;
+    float    speed_of_sound;
+    uint32_t normalize_ir;
+    uint32_t reserved;
+} MalphasFdtdBakeDesc;
+
+MALPHAS_STATIC_ASSERT(sizeof(MalphasFdtdBakeDesc) == 64, "MalphasFdtdBakeDesc must be 64 bytes");
+
+/* Phoenix real-time hardware audio + Vulkan FDTD callback signatures (all <= 4 args) */
+typedef int32_t  (*MalphasAudioOpenFn)(
+    void*    ctx,
+    uint32_t sample_rate,
+    uint32_t channels,
+    uint32_t backend_pref
+);
+typedef void     (*MalphasAudioCloseFn)(void* ctx);
+typedef uint32_t (*MalphasAudioPushPcmFn)(
+    void*        ctx,
+    const float* interleaved_f32,
+    uint32_t     num_frames
+);
+typedef int32_t  (*MalphasAudioTelemetryFn)(
+    void* ctx,
+    void* out_telemetry_64b
+);
+typedef int32_t  (*MalphasAudioBakeFdtdFn)(
+    void*          ctx,
+    const void*    desc_64b,
+    const uint8_t* voxel_mat,
+    float*         out_ir
+);
+typedef int32_t  (*MalphasAudioNullPumpFn)(
+    void*    ctx,
+    float*   out_interleaved_f32,
+    uint32_t num_frames
+);
+
+/* 64-byte Host -> Core Phoenix audio bridge table (pointed to by io_table->audio_table_ptr) */
+typedef struct MALPHAS_ALIGN(8) MalphasAudioTable {
+    void*                   ctx;
+    MalphasAudioOpenFn      open_stream;
+    MalphasAudioCloseFn     close_stream;
+    MalphasAudioPushPcmFn   push_pcm;
+    MalphasAudioTelemetryFn get_telemetry;
+    MalphasAudioBakeFdtdFn  bake_fdtd_ir;
+    MalphasAudioNullPumpFn  pump_null;
+    uint64_t                reserved0;
+} MalphasAudioTable;
+
+MALPHAS_STATIC_ASSERT(sizeof(MalphasAudioTable) == 64 || sizeof(void*) != 8,
+                      "MalphasAudioTable must be 64 bytes on 64-bit targets");
 
 /*
  * 32-byte Fused Sirius World Cache + 4x4 Clarberg Equal-Area Light Guide Cell.

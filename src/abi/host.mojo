@@ -123,6 +123,33 @@ comptime AiPublishCtxFn = def(
     UInt32,
     UInt32,
 ) thin abi("C") -> Int32
+comptime AudioOpenFn = def(
+    OpaquePointer[MutUntrackedOrigin],
+    UInt32,
+    UInt32,
+    UInt32,
+) thin abi("C") -> Int32
+comptime AudioCloseFn = def(OpaquePointer[MutUntrackedOrigin]) thin abi("C") -> None
+comptime AudioPushPcmFn = def(
+    OpaquePointer[MutUntrackedOrigin],
+    Pointer[Float32, ImmutAnyOrigin],
+    UInt32,
+) thin abi("C") -> UInt32
+comptime AudioTelemetryFn = def(
+    OpaquePointer[MutUntrackedOrigin],
+    OpaquePointer[MutUntrackedOrigin],
+) thin abi("C") -> Int32
+comptime AudioBakeFdtdFn = def(
+    OpaquePointer[MutUntrackedOrigin],
+    OpaquePointer[ImmutAnyOrigin],
+    Optional[Pointer[UInt8, ImmutAnyOrigin]],
+    Pointer[Float32, MutUntrackedOrigin],
+) thin abi("C") -> Int32
+comptime AudioNullPumpFn = def(
+    OpaquePointer[MutUntrackedOrigin],
+    Pointer[Float32, MutUntrackedOrigin],
+    UInt32,
+) thin abi("C") -> Int32
 
 
 @fieldwise_init
@@ -147,8 +174,62 @@ struct ComponentSchema(TrivialRegisterPassable):
 struct HostIoTable(TrivialRegisterPassable):
     var read_file_fn: ReadFileFn
     var write_file_fn: WriteFileFn
-    var reserved0: UInt64
+    var audio_table_ptr: UInt64
     var reserved1: UInt64
+
+
+@fieldwise_init
+struct AudioTelemetry(TrivialRegisterPassable):
+    var callbacks_total: UInt64
+    var frames_total: UInt64
+    var xruns: UInt64
+    var sample_rate: UInt32
+    var channels: UInt32
+    var latency_frames: UInt32
+    var backend_id: UInt32
+    var cpu_load_x100: UInt32
+    var is_running: UInt32
+    var ftz_daz_active: UInt32
+    var ring_fill_frames: UInt32
+    var device_count: UInt32
+    var fdtd_gpu_bakes: UInt32
+
+    @staticmethod
+    @always_inline
+    def empty() -> Self:
+        return Self(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+
+
+@fieldwise_init
+struct FdtdBakeDesc(TrivialRegisterPassable):
+    var nx: UInt32
+    var ny: UInt32
+    var nz: UInt32
+    var sample_rate: UInt32
+    var num_steps: UInt32
+    var pml_width: UInt32
+    var src_x: UInt32
+    var src_y: UInt32
+    var src_z: UInt32
+    var dst_x: UInt32
+    var dst_y: UInt32
+    var dst_z: UInt32
+    var dx_m: Float32
+    var speed_of_sound: Float32
+    var normalize_ir: UInt32
+    var reserved: UInt32
+
+
+@fieldwise_init
+struct AudioTable(TrivialRegisterPassable):
+    var ctx: OpaquePointer[MutUntrackedOrigin]
+    var open_stream: AudioOpenFn
+    var close_stream: AudioCloseFn
+    var push_pcm: AudioPushPcmFn
+    var get_telemetry: AudioTelemetryFn
+    var bake_fdtd_ir: AudioBakeFdtdFn
+    var pump_null: AudioNullPumpFn
+    var reserved0: UInt64
 
 
 @fieldwise_init
@@ -301,6 +382,9 @@ def verify_abi_sizes():
     comptime assert size_of[InputEvent]() == 16, "InputEvent must be 16 bytes"
     comptime assert size_of[ComponentSchema]() == 32, "ComponentSchema must be 32 bytes"
     comptime assert size_of[HostIoTable]() == 32, "HostIoTable must be 32 bytes"
+    comptime assert size_of[AudioTelemetry]() == 64, "AudioTelemetry must be 64 bytes"
+    comptime assert size_of[FdtdBakeDesc]() == 64, "FdtdBakeDesc must be 64 bytes"
+    comptime assert size_of[AudioTable]() == 64, "AudioTable must be 64 bytes"
     comptime assert size_of[AiStatus]() == 64, "AiStatus must be 64 bytes"
     comptime assert size_of[AiBridgeTable]() == 64, "AiBridgeTable must be 64 bytes"
     comptime assert size_of[VkCaps]() == 64, "VkCaps must be 64 bytes"
