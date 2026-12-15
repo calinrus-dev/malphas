@@ -600,17 +600,20 @@ int main(int argc, char** argv) {
                 events[ev_count++] = (MalphasInputEvent){ MALPHAS_EVENT_POINTER_BTN, MALPHAS_MOUSE_LEFT, click_at_x, click_at_y };
                 events[ev_count++] = (MalphasInputEvent){ MALPHAS_EVENT_POINTER_BTN, MALPHAS_MOUSE_LEFT | MALPHAS_MOUSE_RELEASE_BIT, click_at_x, click_at_y };
             }
-            if (force_guides && rendered_frames == 1u && ev_count < 64u) {
+            if (force_guides && rendered_frames == 1u && ev_count < 64u)
                 events[ev_count++] = (MalphasInputEvent){ MALPHAS_EVENT_KEY, (uint32_t)'L', 0.0f, 0.0f };
-            }
             if (force_ai_open && rendered_frames == 1u && ev_count < 64u) {
                 frame.key_modifiers |= MALPHAS_MOD_CTRL;
                 events[ev_count++] = (MalphasInputEvent){ MALPHAS_EVENT_KEY, (uint32_t)'I', 0.0f, 0.0f };
             }
             if (spawn_n > 0u && rendered_frames == 1u) {
-                while (spawn_n > 0u && ev_count < 64u) {
-                    events[ev_count++] = (MalphasInputEvent){ MALPHAS_EVENT_KEY, (uint32_t)'N', 0.0f, 0.0f };
-                    --spawn_n;
+                while (spawn_n > 0u && ev_count < 64u) { events[ev_count++] = (MalphasInputEvent){ MALPHAS_EVENT_KEY, (uint32_t)'N', 0.0f, 0.0f }; --spawn_n; }
+            }
+            const char* init_keys = getenv("MALPHAS_INIT_KEYS");
+            if (init_keys && rendered_frames == 1u) {
+                for (const char* kp = init_keys; *kp && ev_count < 63u; ++kp) {
+                    events[ev_count++] = (MalphasInputEvent){ MALPHAS_EVENT_KEY, (uint32_t)(unsigned char)*kp, 0.0f, 0.0f };
+                    events[ev_count++] = (MalphasInputEvent){ MALPHAS_EVENT_KEY_UP, (uint32_t)(unsigned char)*kp, 0.0f, 0.0f };
                 }
             }
 
@@ -634,6 +637,7 @@ int main(int argc, char** argv) {
             frame.camera_gpu_ptr        = (uint64_t)(uintptr_t)malphas_vk_renderer_camera_buffer_ptr(vk_renderer, frame.frame_index);
             frame.io_table_ptr          = (uint64_t)(uintptr_t)&io_table;
             frame.ai_bridge_ptr         = ai_rt ? (uint64_t)(uintptr_t)&ai_bridge : 0ULL;
+            frame.gpu_telemetry_ptr     = (uint64_t)(uintptr_t)malphas_vk_renderer_telemetry_ptr(vk_renderer);
             frame.upload_ring_capacity  = malphas_vk_renderer_upload_ring_capacity(vk_renderer);
             frame.ui_primitive_capacity = malphas_vk_renderer_ui_capacity(vk_renderer);
             frame.dirty_packet_count    = 0u;

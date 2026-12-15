@@ -486,6 +486,10 @@ typedef struct BdaBuffer {
 #define UI_ATLAS_DEFAULT_W   256u
 #define UI_ATLAS_DEFAULT_H   128u
 
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable: 4324) /* intentional 64B cache-line alignment of embedded MalphasGpuTelemetry */
+#endif
 typedef struct MalphasVkRenderer {
     MalphasVkRuntime* rt;
     VkInstance        instance;
@@ -502,6 +506,7 @@ typedef struct MalphasVkRenderer {
     VkQueryPool                      timestamp_pool[FRAMES_IN_FLIGHT];
     MalphasRgPlan                    rg_plan;
     MalphasRgTimings                 rg_timings;
+    MalphasGpuTelemetry              gpu_telemetry;
     uint32_t                         rg_pass_count_submitted[FRAMES_IN_FLIGHT];
 
     VkSwapchainKHR    swapchain;
@@ -712,6 +717,9 @@ typedef struct MalphasVkRenderer {
     PFN_vkGetAccelerationStructureDeviceAddressKHR get_as_bda;
     PFN_vkCmdBuildAccelerationStructuresKHR      cmd_build_as;
 } MalphasVkRenderer;
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 
 /* Internal cross-TU helpers (implemented in vk_bootstrap.c / vk_device.c) */
 PFN_vkGetInstanceProcAddr malphas_vk_load_gipa(void* loader_module);

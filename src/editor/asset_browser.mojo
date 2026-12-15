@@ -1,0 +1,404 @@
+from abi.host import AllocPagesFn, FrameState, FreePagesFn, GpuTelemetry, HostIoTable
+from ecs.query import sincos_tile
+from math.vec import TileF32
+from ecs.world import (
+    PREFAB_AMBER,
+    PREFAB_CHROME_ORB,
+    PREFAB_COLUMN,
+    PREFAB_EMERALD,
+    PREFAB_GOLD_ORB,
+    PREFAB_LIGHT_CANOPY,
+    PREFAB_MONOLITH,
+    PREFAB_PEDESTAL,
+    PREFAB_WALL_BACK,
+    PREFAB_WALL_CRIMSON,
+    PREFAB_WALL_TEAL,
+)
+from ui.ui import (
+    ICON_CUBE,
+    ICON_GRID,
+    ICON_LIGHT,
+    ICON_OPEN,
+    ICON_SPHERE,
+    UI_BTN_LEFT,
+    UI_CURSOR_POINTER,
+    UIPrimitive,
+    UiRect,
+    rgba8,
+    ui_button,
+    ui_emit_icon_ctx,
+    ui_hit_test,
+    ui_id,
+    ui_id_u64,
+    ui_label,
+    ui_next_rect,
+    ui_panel,
+    ui_push_prim,
+    ui_scroll_begin,
+    ui_scroll_end,
+    ui_toggle_pill,
+)
+from vfs.vfs import (
+    MpakReader,
+    MpakTocEntry,
+    VFS_OK,
+    mpak_entry_at,
+    mpak_load_via_io,
+    mpak_unload_io,
+)
+from editor.commands import (
+    CMD_FLAG_HAS_X,
+    CMD_FLAG_HAS_Y,
+    CMD_FLAG_HAS_Z,
+    CMD_SPAWN,
+    CMD_SRC_HUMAN,
+    EditorCommand,
+    editor_dispatch_command,
+)
+from editor.state import (
+    ASSET_FILTER_ALL,
+    ASSET_FILTER_ARCH,
+    ASSET_FILTER_GEOM,
+    ASSET_FILTER_ORBS,
+    EditorWorldState,
+    editor_set_status,
+    fmt_f32,
+    fmt_str,
+    fmt_u64,
+    ui_label_bytes,
+)
+
+comptime ASSET_CATALOG_COUNT: Int = 11
+comptime MPAK_SCAN_MAX_BYTES: UInt64 = 64 * 1024 * 1024
+comptime MPAK_KIND_MMESH: UInt32 = 1
+comptime MPAK_KIND_MMAT: UInt32 = 2
+comptime MPAK_KIND_MTEX: UInt32 = 4
+
+
+@fieldwise_init
+struct AssetCardSpec(Copyable, Movable):
+    var prefab_id: UInt32
+    var mesh_id: UInt32
+    var category: UInt32
+    var icon_id: UInt32
+    var swatch_rgba: UInt32
+    var name: String
+    var detail: String
+
+
+def _asset_card_spec(index: Int) -> AssetCardSpec:
+    if index == 0:
+        return AssetCardSpec(PREFAB_MONOLITH, 0, ASSET_FILTER_GEOM, ICON_CUBE, rgba8(72, 78, 92), String("Monolith"), String("Mesh #0 | Obsidian"))
+    if index == 1:
+        return AssetCardSpec(PREFAB_AMBER, 1, ASSET_FILTER_ORBS, ICON_SPHERE, rgba8(214, 134, 78), String("Copper Sphere"), String("Mesh #1 | Copper"))
+    if index == 2:
+        return AssetCardSpec(PREFAB_EMERALD, 2, ASSET_FILTER_GEOM, ICON_CUBE, rgba8(64, 168, 132), String("Jade Torus"), String("Mesh #2 | Jade"))
+    if index == 3:
+        return AssetCardSpec(PREFAB_COLUMN, 4, ASSET_FILTER_ARCH, ICON_CUBE, rgba8(198, 188, 168), String("Fluted Column"), String("Mesh #4 | Limestone"))
+    if index == 4:
+        return AssetCardSpec(PREFAB_LIGHT_CANOPY, 5, ASSET_FILTER_ARCH, ICON_LIGHT, rgba8(248, 224, 174), String("Light Canopy"), String("Mesh #5 | Softbox"))
+    if index == 5:
+        return AssetCardSpec(PREFAB_CHROME_ORB, 1, ASSET_FILTER_ORBS, ICON_SPHERE, rgba8(204, 212, 224), String("Chrome Orb"), String("Mesh #1 | Chrome"))
+    if index == 6:
+        return AssetCardSpec(PREFAB_GOLD_ORB, 1, ASSET_FILTER_ORBS, ICON_SPHERE, rgba8(232, 188, 86), String("Gold Orb"), String("Mesh #1 | Gold"))
+    if index == 7:
+        return AssetCardSpec(PREFAB_PEDESTAL, 3, ASSET_FILTER_ARCH, ICON_GRID, rgba8(168, 158, 142), String("Gallery Stage"), String("Mesh #3 | Travertine"))
+    if index == 8:
+        return AssetCardSpec(PREFAB_WALL_CRIMSON, 0, ASSET_FILTER_ARCH, ICON_GRID, rgba8(186, 54, 62), String("Crimson Wall"), String("Mesh #0 | Crimson GI"))
+    if index == 9:
+        return AssetCardSpec(PREFAB_WALL_TEAL, 0, ASSET_FILTER_ARCH, ICON_GRID, rgba8(46, 146, 154), String("Teal Wall"), String("Mesh #0 | Teal GI"))
+    return AssetCardSpec(PREFAB_WALL_BACK, 0, ASSET_FILTER_ARCH, ICON_GRID, rgba8(214, 210, 198), String("Ivory Wall"), String("Mesh #0 | Ivory"))
+
+
+def _copy_pak_name(mut state: EditorWorldState, s: StringSlice):
+    var b = s.as_bytes()
+    var n = min(len(b), 47)
+    for i in range(n):
+        state.pak_name_buf[i] = b[i]
+    state.pak_name_buf[n] = 0
+    state.pak_name_len = Int32(n)
+
+
+def _try_scan_pak_path(
+    mut state: EditorWorldState,
+    io_tbl: HostIoTable,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+    path_str: StringSlice,
+    display_name: StringSlice,
+) -> Bool:
+    var pbuf = Array[UInt8, 96](fill=0)
+    var pw = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(pbuf.unsafe_ptr()))
+    var b = path_str.as_bytes()
+    var n = min(len(b), 95)
+    for i in range(n):
+        pw[unsafe_offset=i] = b[i]
+    pw[unsafe_offset=n] = 0
+    var cptr = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(pbuf.unsafe_ptr()))
+
+    # Probe exact file size first via non-null 0-cap read (returns -2 with *out_size = fsz)
+    var fsz: UInt64 = 0
+    var dummy: UInt8 = 0
+    var probe_rc = io_tbl.read_file_fn(
+        cptr,
+        OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=dummy))),
+        0,
+        Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=fsz))),
+    )
+    _ = dummy
+    if (probe_rc != 0 and probe_rc != -2) or fsz < 64 or fsz > MPAK_SCAN_MAX_BYTES:
+        _ = pbuf.unsafe_ptr()
+        return False
+
+    var reader = MpakReader.empty()
+    var alloc_ptr: UInt64 = 0
+    var alloc_bytes: UInt64 = 0
+    var rc = mpak_load_via_io(
+        io_tbl.read_file_fn, alloc_fn, free_fn, cptr, fsz,
+        reader, alloc_ptr, alloc_bytes,
+    )
+    _ = pbuf.unsafe_ptr()
+    if rc != VFS_OK:
+        return False
+
+    var meshes: UInt32 = 0
+    var texs: UInt32 = 0
+    var mats: UInt32 = 0
+    for i in range(Int(reader.entry_count)):
+        var ent = MpakTocEntry.empty()
+        if mpak_entry_at(reader, UInt32(i), ent) == VFS_OK:
+            if ent.kind == MPAK_KIND_MMESH:
+                meshes += 1
+            elif ent.kind == MPAK_KIND_MTEX:
+                texs += 1
+            elif ent.kind == MPAK_KIND_MMAT:
+                mats += 1
+
+    state.pak_ok = 1
+    state.pak_entry_count = reader.entry_count
+    state.pak_mesh_count = meshes
+    state.pak_tex_count = texs
+    state.pak_mat_count = mats
+    state.pak_total_bytes = reader.total_size
+    _copy_pak_name(state, display_name)
+    mpak_unload_io(free_fn, alloc_ptr, alloc_bytes)
+    return True
+
+
+def asset_browser_scan_pak(
+    mut state: EditorWorldState,
+    frame: FrameState,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+):
+    """Inspects local MPAK0001 archives through malphas_vfs + HostIoTable (0 resident memory kept)."""
+    state.pak_scanned = 1
+    state.pak_ok = 0
+    state.pak_entry_count = 0
+    state.pak_mesh_count = 0
+    state.pak_tex_count = 0
+    state.pak_mat_count = 0
+    state.pak_total_bytes = 0
+    _copy_pak_name(state, "procedural-pool")
+
+    if frame.io_table_ptr == 0:
+        return
+    var io_tbl = Pointer[HostIoTable, ImmutAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
+    if _try_scan_pak_path(state, io_tbl, alloc_fn, free_fn, "build/assets/showcase.mpak", "build/assets/showcase.mpak"):
+        return
+    if _try_scan_pak_path(state, io_tbl, alloc_fn, free_fn, "assets/showcase.mpak", "assets/showcase.mpak"):
+        return
+    _ = _try_scan_pak_path(state, io_tbl, alloc_fn, free_fn, "showcase.mpak", "showcase.mpak")
+
+
+def _spawn_asset_card(
+    mut state: EditorWorldState,
+    mut frame: FrameState,
+    spec: AssetCardSpec,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+):
+    """Emits a bilingual CMD_SPAWN command placing the chosen asset near the viewport focus."""
+    var seq = Float32(state.asset_spawn_seq)
+    var ang = seq * Float32(1.18)
+    var sc = sincos_tile(TileF32(ang, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
+    var ring = Float32(1.15) + Float32(Int(state.asset_spawn_seq) % 3) * Float32(0.45)
+    var px = state.ecs.cam_target_x + sc[1][0] * ring
+    var py = Float32(0.75) if spec.prefab_id != PREFAB_LIGHT_CANOPY else Float32(2.65)
+    var pz = state.ecs.cam_target_z + sc[0][0] * ring
+    state.asset_spawn_seq += 1
+
+    var cmd = EditorCommand.make(CMD_SPAWN, CMD_SRC_HUMAN)
+    cmd.arg0 = spec.prefab_id
+    cmd.flags = CMD_FLAG_HAS_X | CMD_FLAG_HAS_Y | CMD_FLAG_HAS_Z
+    cmd.f0 = px
+    cmd.f1 = py
+    cmd.f2 = pz
+    var res = editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn)
+    if res.ok:
+        editor_set_status(state, "Spawned asset from browser")
+
+
+def draw_asset_browser_body(
+    mut state: EditorWorldState,
+    mut frame: FrameState,
+    rect: UiRect,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+):
+    """Renders the VFS .mpak summary ribbon, category filters, and 1-click spawn Asset Browser grid."""
+    if rect.h <= 4.0 or rect.w <= 4.0:
+        return
+    if state.pak_scanned == 0:
+        asset_browser_scan_pak(state, frame, alloc_fn, free_fn)
+
+    var th = state.ui_ctx.theme
+    var pad = th.pad_sm
+    var bar_h = th.scaled(28.0)
+
+    # 1. Sub-header ribbon: category filters (left) + live VFS .mpak & GPU pool info + Rescan button (right)
+    var bar_r = UiRect(rect.x, rect.y, rect.w, bar_h)
+    ui_panel(state.ui_ctx, bar_r, th.bg_header, 0, 0, 0)
+    var fx = bar_r.x + th.pad_md
+    var fy = bar_r.y + (bar_h - th.scaled(22.0)) * 0.5
+    var fh = th.scaled(22.0)
+
+    var fw0 = th.scaled(54.0)
+    if ui_toggle_pill(state.ui_ctx, ui_id("ab_f_all"), UiRect(fx, fy, fw0, fh), String("All"), state.asset_filter == ASSET_FILTER_ALL):
+        state.asset_filter = ASSET_FILTER_ALL; state.layout_dirty = 1
+    fx += fw0 + th.pad_xs
+    var fw1 = th.scaled(72.0)
+    if ui_toggle_pill(state.ui_ctx, ui_id("ab_f_geom"), UiRect(fx, fy, fw1, fh), String("Meshes"), state.asset_filter == ASSET_FILTER_GEOM):
+        state.asset_filter = ASSET_FILTER_GEOM; state.layout_dirty = 1
+    fx += fw1 + th.pad_xs
+    var fw2 = th.scaled(58.0)
+    if ui_toggle_pill(state.ui_ctx, ui_id("ab_f_orbs"), UiRect(fx, fy, fw2, fh), String("Orbs"), state.asset_filter == ASSET_FILTER_ORBS):
+        state.asset_filter = ASSET_FILTER_ORBS; state.layout_dirty = 1
+    fx += fw2 + th.pad_xs
+    var fw3 = th.scaled(68.0)
+    if ui_toggle_pill(state.ui_ctx, ui_id("ab_f_arch"), UiRect(fx, fy, fw3, fh), String("Studio"), state.asset_filter == ASSET_FILTER_ARCH):
+        state.asset_filter = ASSET_FILTER_ARCH; state.layout_dirty = 1
+    fx += fw3 + th.pad_md
+
+    # Right-side Rescan VFS button
+    var rescan_w = th.scaled(72.0)
+    var rescan_r = UiRect(bar_r.x1() - th.pad_md - rescan_w, fy, rescan_w, fh)
+    if ui_button(state.ui_ctx, ui_id("ab_rescan"), rescan_r, String("Rescan"), False):
+        asset_browser_scan_pak(state, frame, alloc_fn, free_fn)
+        editor_set_status(state, "Rescanned VFS .mpak archive" if state.pak_ok != 0 else "No .mpak found (procedural pool)")
+        state.layout_dirty = 1
+
+    # Center-right VFS .mpak + GPU pool readout
+    var info_w = max(rescan_r.x - fx - pad, Float32(40.0))
+    var ibuf = Array[UInt8, 128](fill=0)
+    var ip = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(ibuf.unsafe_ptr()))
+    var in_len = 0
+    if state.pak_ok != 0:
+        fmt_str(ip, in_len, 128, "VFS MPAK0001 | ")
+        var p_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.pak_name_buf)))
+        var pn = Int(state.pak_name_len)
+        for k in range(min(pn, 36)):
+            if in_len < 128:
+                ip[unsafe_offset=in_len] = p_im[unsafe_offset=k]
+                in_len += 1
+        fmt_str(ip, in_len, 128, " | ")
+        fmt_u64(ip, in_len, 128, UInt64(state.pak_entry_count))
+        fmt_str(ip, in_len, 128, " entries (")
+        fmt_u64(ip, in_len, 128, UInt64(state.pak_mesh_count)); fmt_str(ip, in_len, 128, "m ")
+        fmt_u64(ip, in_len, 128, UInt64(state.pak_tex_count)); fmt_str(ip, in_len, 128, "t) | ")
+        fmt_f32(ip, in_len, 128, Float32(state.pak_total_bytes) / Float32(1024.0), 1)
+        fmt_str(ip, in_len, 128, " KiB")
+    else:
+        fmt_str(ip, in_len, 128, "VFS | Built-in Procedural Pool")
+    if frame.gpu_telemetry_ptr != 0:
+        var gt = Pointer[GpuTelemetry, ImmutAnyOrigin](unsafe_from_address=Int(frame.gpu_telemetry_ptr))[]
+        if gt.mesh_count > 0:
+            fmt_str(ip, in_len, 128, " | GPU ")
+            fmt_u64(ip, in_len, 128, UInt64(gt.mesh_count)); fmt_str(ip, in_len, 128, "m ")
+            fmt_u64(ip, in_len, 128, UInt64(gt.material_count)); fmt_str(ip, in_len, 128, "mat ")
+            fmt_u64(ip, in_len, 128, UInt64(gt.pbr_tex_count)); fmt_str(ip, in_len, 128, "tex")
+    ui_label_bytes(
+        state.ui_ctx, UiRect(fx, bar_r.y, info_w, bar_h),
+        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ip)),
+        in_len, th.accent if state.pak_ok != 0 else th.text_muted, th.font_sm, True, False,
+    )
+    _ = ibuf.unsafe_ptr()
+
+    # 2. Scrollable responsive card grid
+    var grid_vp = UiRect(rect.x, rect.y + bar_h, rect.w, max(rect.h - bar_h, Float32(0.0)))
+    _ = ui_scroll_begin(state.ui_ctx, ui_id("asset_grid_scroll"), grid_vp, state.asset_scroll, pad, pad)
+
+    var card_min_w = th.scaled(204.0)
+    var card_h = th.scaled(58.0)
+    var avail_w = max(grid_vp.w - pad * 2.0 - th.scaled(10.0), card_min_w)
+    var cols = max(Int((avail_w + pad) / (card_min_w + pad)), 1)
+    var card_w = (avail_w - pad * Float32(cols - 1)) / Float32(cols)
+
+    # Collect filtered indices into stack array via unsafe_offset (zero debug_assert / freestanding)
+    var vis_idx = Array[Int, ASSET_CATALOG_COUNT](fill=0)
+    var vptr = Pointer[Int, MutUntrackedOrigin](unsafe_from_address=Int(vis_idx.unsafe_ptr()))
+    var vis_cnt = 0
+    for i in range(ASSET_CATALOG_COUNT):
+        var sp = _asset_card_spec(i)
+        if state.asset_filter == ASSET_FILTER_ALL or sp.category == state.asset_filter:
+            vptr[unsafe_offset=vis_cnt] = i
+            vis_cnt += 1
+
+    var rows = (vis_cnt + cols - 1) // cols
+    var cl_base = state.ui_ctx.clip.current()
+    for row in range(rows):
+        var row_r = ui_next_rect(state.ui_ctx, 0.0, card_h)
+        for col in range(cols):
+            var k = row * cols + col
+            if k >= vis_cnt:
+                break
+            var idx = vptr[unsafe_offset=k]
+            var spec = _asset_card_spec(idx)
+            var cx = row_r.x + Float32(col) * (card_w + pad)
+            var cr = UiRect(cx, row_r.y, card_w, card_h)
+            var cid = ui_id_u64(UInt64(0xA55E7000 + idx), UInt64(spec.prefab_id))
+            var hov = ui_hit_test(state.ui_ctx, cr)
+            var clicked = False
+            if hov:
+                state.ui_ctx.input.hot_id = cid
+                state.ui_ctx.input.hover_consumed = True
+                state.ui_ctx.input.cursor_shape = UI_CURSOR_POINTER
+                if state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT):
+                    state.ui_ctx.input.active_id = cid
+            if state.ui_ctx.input.active_id == cid and state.ui_ctx.input.mouse_released(UI_BTN_LEFT):
+                if hov:
+                    clicked = True
+                state.ui_ctx.input.active_id = 0
+
+            if state.ui_ctx.clip.rect_visible(cr):
+                var is_act = state.ui_ctx.input.active_id == cid
+                var bg = th.bg_active if is_act else (th.bg_hover if hov else th.bg_card)
+                var bd = th.accent if hov else th.border
+                ui_panel(state.ui_ctx, cr, bg, bd, th.radius_sm, th.border_px)
+
+                # Left material color stripe
+                var cl = cl_base.intersect(cr)
+                var sw = th.scaled(5.0)
+                ui_push_prim(state.ui_ctx, UIPrimitive.panel_clipped(
+                    cr.x + 1.0, cr.y + 1.0, cr.x + 1.0 + sw, cr.y1() - 1.0,
+                    cl.x, cl.y, cl.x1(), cl.y1(), spec.swatch_rgba, 0, UInt8(1), 0,
+                ))
+
+                # Asset icon badge
+                var isz = th.scaled(22.0)
+                var ix = cr.x + sw + pad
+                var iy = cr.y + (cr.h - isz) * 0.5
+                _ = ui_emit_icon_ctx(state.ui_ctx, ix, iy, isz, spec.icon_id, spec.swatch_rgba, cl)
+
+                # Asset title & subtitle
+                var tx = ix + isz + pad
+                var tw = max(cr.x1() - tx - pad, Float32(20.0))
+                var title_h = cr.h * Float32(0.52)
+                ui_label(state.ui_ctx, UiRect(tx, cr.y + th.scaled(4.0), tw, title_h), spec.name, th.text_primary, th.font_sm)
+                ui_label(state.ui_ctx, UiRect(tx, cr.y + title_h, tw, cr.h - title_h - th.scaled(4.0)), spec.detail, th.text_muted, th.font_sm * Float32(0.88))
+
+            if clicked:
+                _spawn_asset_card(state, frame, spec, alloc_fn, free_fn)
+
+    _ = vis_idx.unsafe_ptr()
+    ui_scroll_end(state.ui_ctx, state.asset_scroll)

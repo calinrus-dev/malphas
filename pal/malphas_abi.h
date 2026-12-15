@@ -265,6 +265,42 @@ MALPHAS_STATIC_ASSERT(sizeof(MalphasVkCaps) == 64, "MalphasVkCaps must be 64 byt
 MALPHAS_STATIC_ASSERT(offsetof(MalphasVkCaps, transfer_caps) == 56, "transfer_caps offset mismatch");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasVkCaps, max_gpu_instances) == 60, "max_gpu_instances offset mismatch");
 
+/* 128-byte live Vulkan 1.3 per-pass GPU timestamp, culling, RT & TLSF VRAM telemetry */
+typedef struct MALPHAS_ALIGN(64) MalphasGpuTelemetry {
+    float    total_gpu_us;
+    float    scene_scatter_us;
+    float    swarm_step_us;
+    float    tlas_build_us;
+    float    hiz_cull_us;
+    float    vis_raster_us;
+    float    hiz_build_us;
+    float    sirius_us;
+    float    resolve_ui_us;
+    float    vram_frag_ratio;
+    uint32_t rg_pass_count;
+    uint32_t draw_p1_count;
+    uint32_t draw_p2_count;
+    uint32_t frustum_culled;
+    uint32_t hiz_occluded;
+    uint32_t telemetry_valid;
+    uint64_t vram_used_bytes;
+    uint64_t vram_reserved_bytes;
+    uint32_t vram_active_blocks;
+    uint32_t vram_active_allocs;
+    uint32_t rt_enabled;
+    uint32_t rt_blas_count;
+    uint32_t mesh_count;
+    uint32_t material_count;
+    uint32_t pbr_tex_count;
+    uint32_t swarm_count;
+    uint32_t reserved0;
+    uint32_t reserved1;
+    uint64_t reserved2;
+} MalphasGpuTelemetry;
+
+MALPHAS_STATIC_ASSERT(sizeof(MalphasGpuTelemetry) == 128, "MalphasGpuTelemetry must be 128 bytes");
+MALPHAS_STATIC_ASSERT(offsetof(MalphasGpuTelemetry, vram_used_bytes) == 64, "vram_used_bytes must start at byte 64");
+
 /* 192-byte typed per-frame state block (3 cache lines, zero bit-packed reserved fields) */
 typedef struct MALPHAS_ALIGN(64) MalphasFrameState {
     uint64_t frame_index;
@@ -303,7 +339,7 @@ typedef struct MALPHAS_ALIGN(64) MalphasFrameState {
     uint32_t pick_drain_frames;
     uint32_t ui_atlas_dirty;
     uint64_t ai_bridge_ptr;
-    uint64_t reserved1;
+    uint64_t gpu_telemetry_ptr;
 } MalphasFrameState;
 
 MALPHAS_STATIC_ASSERT(sizeof(MalphasFrameState) == 192, "MalphasFrameState must be 192 bytes");
@@ -314,6 +350,7 @@ MALPHAS_STATIC_ASSERT(offsetof(MalphasFrameState, upload_ring_capacity) == 128, 
 MALPHAS_STATIC_ASSERT(offsetof(MalphasFrameState, vp_x) == 144, "vp_x must start at byte 144");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasFrameState, cursor_shape) == 160, "cursor_shape must start at byte 160");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasFrameState, ai_bridge_ptr) == 176, "ai_bridge_ptr must start at byte 176");
+MALPHAS_STATIC_ASSERT(offsetof(MalphasFrameState, gpu_telemetry_ptr) == 184, "gpu_telemetry_ptr must start at byte 184");
 
 /* 64-byte Host -> Core ABI table (1 L1 cache line, zero implicit padding) */
 typedef struct MALPHAS_ALIGN(64) MalphasHostTable {

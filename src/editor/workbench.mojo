@@ -92,6 +92,7 @@ from editor.gizmos import (
     viewport_update_camera,
 )
 from editor.inspector import draw_inspector_panel
+from editor.profiler_overlay import draw_profiler_overlay
 from editor.play_session import (
     pie_destroy,
     pie_enter,
@@ -106,6 +107,8 @@ from editor.scene_tree import (
     scene_duplicate_selected,
 )
 from editor.state import (
+    BOTTOM_TAB_ASSETS,
+    BOTTOM_TAB_CONSOLE,
     EDITOR_MODE_EDIT,
     FLY_KEY_A,
     FLY_KEY_D,
@@ -278,6 +281,13 @@ def _process_shortcuts(
                 state.viewport_maximized = 0
                 state.right_collapsed = 0 if state.right_collapsed != 0 else 1
                 state.layout_dirty = 1
+            elif c == 51:  # Ctrl+3 Toggle Asset Browser
+                if state.console_open != 0 and state.bottom_tab == BOTTOM_TAB_ASSETS:
+                    state.console_open = 0
+                else:
+                    state.console_open = 1
+                    state.bottom_tab = BOTTOM_TAB_ASSETS
+                state.layout_dirty = 1
             continue
 
         if c == KEY_F1:  # F1 Keyboard Shortcuts overlay
@@ -330,9 +340,24 @@ def _process_shortcuts(
             tcmd.arg0 = 0 if state.ui_ctx.theme.is_light else 1
             _ = editor_dispatch_command(state, frame, tcmd, alloc_fn, free_fn)
         elif c == 96 or c == 126:  # '`' Console drawer
-            state.console_open = 0 if state.console_open != 0 else 1
-            state.console_scroll.scroll_y = 1e9
+            if state.console_open != 0 and state.bottom_tab == BOTTOM_TAB_CONSOLE:
+                state.console_open = 0
+            else:
+                state.console_open = 1
+                state.bottom_tab = BOTTOM_TAB_CONSOLE
+                state.console_scroll.scroll_y = 1e9
             state.layout_dirty = 1
+        elif c == 66 or c == 98:  # 'B' Asset Browser drawer
+            if state.console_open != 0 and state.bottom_tab == BOTTOM_TAB_ASSETS:
+                state.console_open = 0
+            else:
+                state.console_open = 1
+                state.bottom_tab = BOTTOM_TAB_ASSETS
+            state.layout_dirty = 1
+        elif c == 80 or c == 112:  # 'P' GPU & ECS Profiler HUD
+            state.profiler_open = 0 if state.profiler_open != 0 else 1
+            state.layout_dirty = 1
+            editor_set_status(state, "GPU & ECS Profiler ON" if state.profiler_open != 0 else "GPU & ECS Profiler OFF")
         elif c == KEY_DELETE or c == KEY_BACKSPACE:
             _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_DELETE, CMD_SRC_HUMAN), alloc_fn, free_fn)
         elif c == 78 or c == 110:  # 'N' Spawn next prefab entity (also supports --spawn-n N bursts)
@@ -470,7 +495,7 @@ def step_workbench_world(
     draw_scene_tree_panel(state, frame, layout.left_panel, alloc_fn, free_fn)
     draw_inspector_panel(state, frame, caps, layout.right_panel, alloc_fn, free_fn)
     draw_ai_panel(state, frame, layout.ai_panel, alloc_fn, free_fn)
-    draw_console_panel(state, layout.console)
+    draw_console_panel(state, frame, layout.console, alloc_fn, free_fn)
     draw_shortcuts_overlay(state, fb_w, fb_h)
 
     # 2. Shortcuts (suppressed when text input / float scrubber owns keyboard)
@@ -487,6 +512,7 @@ def step_workbench_world(
             state.ecs.cam_target_x, state.ecs.cam_target_y, state.ecs.cam_target_z,
         )
     gizmo_interact_and_draw(state, frame, vp, alloc_fn, free_fn)
+    draw_profiler_overlay(state, frame, caps, vp)
 
     if (
         not state.ui_ctx.input.hover_consumed
@@ -548,5 +574,8 @@ def _theme_key(state: EditorWorldState) -> UInt64:
     bits |= UInt64(state.viewport_maximized & 1) << 8
     bits |= UInt64(state.view_mode & 3) << 9
     bits |= UInt64(state.shortcuts_open & 1) << 11
+    bits |= UInt64(state.profiler_open & 1) << 12
+    bits |= UInt64(state.bottom_tab & 1) << 13
+    bits |= UInt64(state.gizmo_mode & 3) << 14
     bits |= UInt64(state.custom_accent_rgba) << 16
     return bits

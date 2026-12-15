@@ -143,6 +143,10 @@ MALPHAS_STATIC_ASSERT(offsetof(MalphasFrameState, key_modifiers) == 164, "Frame.
 MALPHAS_STATIC_ASSERT(offsetof(MalphasFrameState, pick_drain_frames) == 168, "Frame.pick_drain_frames");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasFrameState, ui_atlas_dirty) == 172, "Frame.ui_atlas_dirty");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasFrameState, ai_bridge_ptr) == 176, "Frame.ai_bridge_ptr");
+MALPHAS_STATIC_ASSERT(offsetof(MalphasFrameState, gpu_telemetry_ptr) == 184, "Frame.gpu_telemetry_ptr");
+MALPHAS_STATIC_ASSERT(sizeof(MalphasGpuTelemetry) == 128, "MalphasGpuTelemetry size");
+MALPHAS_STATIC_ASSERT(alignof(MalphasGpuTelemetry) == 64, "MalphasGpuTelemetry align");
+MALPHAS_STATIC_ASSERT(offsetof(MalphasGpuTelemetry, vram_used_bytes) == 64, "GpuTelemetry.vram_used_bytes");
 MALPHAS_STATIC_ASSERT(sizeof(MalphasAiStatus) == 64, "MalphasAiStatus size");
 MALPHAS_STATIC_ASSERT(sizeof(MalphasAiBridgeTable) == 64, "MalphasAiBridgeTable size");
 
@@ -182,6 +186,7 @@ static int test_abi_layouts(void) {
         { "MalphasLightGuideCell",   sizeof(MalphasLightGuideCell),   32u,  alignof(MalphasLightGuideCell),   32u },
         { "MalphasUIPrimitive",      sizeof(MalphasUIPrimitive),      64u,  alignof(MalphasUIPrimitive),      64u },
         { "MalphasVkCaps",           sizeof(MalphasVkCaps),           64u,  alignof(MalphasVkCaps),           64u },
+        { "MalphasGpuTelemetry",     sizeof(MalphasGpuTelemetry),     128u, alignof(MalphasGpuTelemetry),     64u },
         { "MalphasFrameState",       sizeof(MalphasFrameState),       192u, alignof(MalphasFrameState),       64u },
         { "MalphasHostTable",        sizeof(MalphasHostTable),        64u,  alignof(MalphasHostTable),        64u },
         { "CameraDataGPU",           sizeof(CameraDataGPU),           96u,  alignof(CameraDataGPU),           4u  },

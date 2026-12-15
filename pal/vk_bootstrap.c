@@ -354,6 +354,7 @@ int32_t malphas_vk_renderer_draw_frame(
     return -1;
 }
 
+const MalphasGpuTelemetry* malphas_vk_renderer_telemetry_ptr(void* renderer) { (void)renderer; return NULL; }
 void malphas_vk_renderer_destroy(void* renderer) { (void)renderer; }
 
 #endif /* _WIN32 || __APPLE__ || __ANDROID__ */
