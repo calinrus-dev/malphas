@@ -20,6 +20,7 @@ from ecs.slab import (
     COL_WORLD_Y,
     COL_WORLD_Z,
     slab_header,
+    slab_planar_base,
     slab_col_f32,
     slab_mark_row_epoch,
 )
@@ -100,6 +101,8 @@ def _depth_bucket_add(
     bucket[unsafe_offset=cnt] = HierarchyNode(
         entity_id, parent_entity, self_slab, parent_slab, UInt16(d), self_row, parent_row, run
     )
+    if run >= 2:
+        world.depth_clean()[unsafe_offset=32 + d] = 1
     counts[unsafe_offset=d] = UInt32(cnt + 1)
     return Int32(cnt)
 
@@ -133,10 +136,12 @@ def _heal_depth_bucket(mut world: EcsWorld, d: Int):
     var cnt = Int(world.depth_counts()[unsafe_offset=d])
     if cnt <= 0 or world.depth_level_ptrs()[unsafe_offset=d] == 0:
         world.depth_clean()[unsafe_offset=d] = 1
+        world.depth_clean()[unsafe_offset=32 + d] = 0
         return
     var bucket = world.depth_bucket_at(d)
     var prev = bucket[unsafe_offset=0]
     var run = 1
+    var max_run = 1
     prev.flags = UInt16(1)
     bucket[unsafe_offset=0] = prev
     for i in range(1, cnt):
@@ -155,12 +160,15 @@ def _heal_depth_bucket(mut world: EcsWorld, d: Int):
             )
         if same_run:
             run = min(run + 1, 65535)
+            if run > max_run:
+                max_run = run
         else:
             run = 1
         cur.flags = UInt16(run)
         bucket[unsafe_offset=i] = cur
         prev = cur
     world.depth_clean()[unsafe_offset=d] = 1
+    world.depth_clean()[unsafe_offset=32 + d] = UInt8(1) if max_run >= 2 else UInt8(0)
 
 
 @always_inline
@@ -398,38 +406,66 @@ def ecs_propagate_waves(mut world: EcsWorld, force_all: Bool = False) -> UInt32:
     if d0_cnt > 0 and d_ptrs[unsafe_offset=0] != 0:
         if d_clean[unsafe_offset=0] == 0:
             _heal_depth_bucket(world, 0)
+        var d0_runs = d_clean[unsafe_offset=32] != 0
         var b0 = world.depth_bucket_at(0)
         var i0 = 0
-        while i0 < d0_cnt:
-            var node = b0[unsafe_offset=i0]
-            var s = node.self_slab
-            if s == 0:
+        if force_all and not d0_runs:
+            while i0 < d0_cnt:
+                var node = b0[unsafe_offset=i0]
+                var s = node.self_slab
+                if s != 0:
+                    if s != c0_s:
+                        c0_s = s
+                        var sh = slab_header(s)[]
+                        if sh.active_col_mask == 0x1C7:
+                            var sb = slab_planar_base(s, sh)
+                            var st = Int(sh.col_stride_64) << 6
+                            c0_lx = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb)
+                            c0_ly = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st)
+                            c0_lz = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st * 2)
+                            c0_wx = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st * 3)
+                            c0_wy = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st * 4)
+                            c0_wz = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st * 5)
+                        else:
+                            c0_lx = slab_col_f32(s, COL_LOCAL_X); c0_ly = slab_col_f32(s, COL_LOCAL_Y); c0_lz = slab_col_f32(s, COL_LOCAL_Z)
+                            c0_wx = slab_col_f32(s, COL_WORLD_X); c0_wy = slab_col_f32(s, COL_WORLD_Y); c0_wz = slab_col_f32(s, COL_WORLD_Z)
+                    var r = Int(node.self_row)
+                    c0_wx[unsafe_offset=r] = c0_lx[unsafe_offset=r]
+                    c0_wy[unsafe_offset=r] = c0_ly[unsafe_offset=r]
+                    c0_wz[unsafe_offset=r] = c0_lz[unsafe_offset=r]
+                    updated += 1
                 i0 += 1
-                continue
-            var r = Int(node.self_row)
-            if not force_all and (slab_header(s)[].dirty_pos.changed_sim_mask & (UInt64(1) << UInt64((r >> 3) & 63))) == 0:
+        else:
+            while i0 < d0_cnt:
+                var node = b0[unsafe_offset=i0]
+                var s = node.self_slab
+                if s == 0:
+                    i0 += 1
+                    continue
+                var r = Int(node.self_row)
+                if not force_all and (slab_header(s)[].dirty_pos.changed_sim_mask & (UInt64(1) << UInt64((r >> 3) & 63))) == 0:
+                    i0 += 1
+                    continue
+                if s != c0_s:
+                    c0_s = s
+                    c0_lx = slab_col_f32(s, COL_LOCAL_X)
+                    c0_ly = slab_col_f32(s, COL_LOCAL_Y)
+                    c0_lz = slab_col_f32(s, COL_LOCAL_Z)
+                    c0_wx = slab_col_f32(s, COL_WORLD_X)
+                    c0_wy = slab_col_f32(s, COL_WORLD_Y)
+                    c0_wz = slab_col_f32(s, COL_WORLD_Z)
+                if i0 + TILE_WIDTH <= d0_cnt and b0[unsafe_offset=i0 + TILE_WIDTH - 1].flags >= UInt16(TILE_WIDTH):
+                    c0_wx.unsafe_store(r, c0_lx.unsafe_load[width=TILE_WIDTH](r))
+                    c0_wy.unsafe_store(r, c0_ly.unsafe_load[width=TILE_WIDTH](r))
+                    c0_wz.unsafe_store(r, c0_lz.unsafe_load[width=TILE_WIDTH](r))
+                    updated += UInt32(TILE_WIDTH)
+                    i0 += TILE_WIDTH
+                    continue
+                c0_wx[unsafe_offset=r] = c0_lx[unsafe_offset=r]
+                c0_wy[unsafe_offset=r] = c0_ly[unsafe_offset=r]
+                c0_wz[unsafe_offset=r] = c0_lz[unsafe_offset=r]
+                updated += 1
                 i0 += 1
-                continue
-            if s != c0_s:
-                c0_s = s
-                c0_lx = slab_col_f32(s, COL_LOCAL_X)
-                c0_ly = slab_col_f32(s, COL_LOCAL_Y)
-                c0_lz = slab_col_f32(s, COL_LOCAL_Z)
-                c0_wx = slab_col_f32(s, COL_WORLD_X)
-                c0_wy = slab_col_f32(s, COL_WORLD_Y)
-                c0_wz = slab_col_f32(s, COL_WORLD_Z)
-            if i0 + TILE_WIDTH <= d0_cnt and b0[unsafe_offset=i0 + TILE_WIDTH - 1].flags >= UInt16(TILE_WIDTH):
-                c0_wx.unsafe_store(r, c0_lx.unsafe_load[width=TILE_WIDTH](r))
-                c0_wy.unsafe_store(r, c0_ly.unsafe_load[width=TILE_WIDTH](r))
-                c0_wz.unsafe_store(r, c0_lz.unsafe_load[width=TILE_WIDTH](r))
-                updated += UInt32(TILE_WIDTH)
-                i0 += TILE_WIDTH
-                continue
-            c0_wx[unsafe_offset=r] = c0_lx[unsafe_offset=r]
-            c0_wy[unsafe_offset=r] = c0_ly[unsafe_offset=r]
-            c0_wz[unsafe_offset=r] = c0_lz[unsafe_offset=r]
-            updated += 1
-            i0 += 1
 
     var cs: UInt64 = 0
     var cps: UInt64 = 0
@@ -449,9 +485,77 @@ def ecs_propagate_waves(mut world: EcsWorld, force_all: Bool = False) -> UInt32:
             continue
         if d_clean[unsafe_offset=d] == 0:
             _heal_depth_bucket(world, d)
+        var has_runs = d_clean[unsafe_offset=32 + d] != 0
         var bd = world.depth_bucket_at(d)
         var i = 0
-        if force_all:
+        if force_all and not has_runs:
+            while i < cnt:
+                var node = bd[unsafe_offset=i]
+                var s = node.self_slab
+                var ps = node.parent_slab
+                if s != 0:
+                    if s != cs:
+                        cs = s
+                        var sh = slab_header(s)[]
+                        if sh.active_col_mask == 0x1C7:
+                            var sb = slab_planar_base(s, sh)
+                            var st = Int(sh.col_stride_64) << 6
+                            s_lx = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb)
+                            s_ly = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st)
+                            s_lz = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st * 2)
+                            s_wx = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st * 3)
+                            s_wy = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st * 4)
+                            s_wz = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st * 5)
+                        else:
+                            s_lx = slab_col_f32(s, COL_LOCAL_X); s_ly = slab_col_f32(s, COL_LOCAL_Y); s_lz = slab_col_f32(s, COL_LOCAL_Z)
+                            s_wx = slab_col_f32(s, COL_WORLD_X); s_wy = slab_col_f32(s, COL_WORLD_Y); s_wz = slab_col_f32(s, COL_WORLD_Z)
+                    var r = Int(node.self_row)
+                    if ps != 0:
+                        if ps != cps:
+                            cps = ps
+                            if ps == cs:
+                                p_wx = s_wx; p_wy = s_wy; p_wz = s_wz
+                            else:
+                                var ph = slab_header(ps)[]
+                                if ph.active_col_mask == 0x1C7:
+                                    var pb = slab_planar_base(ps, ph)
+                                    var pst = Int(ph.col_stride_64) << 6
+                                    p_wx = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=pb + pst * 3)
+                                    p_wy = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=pb + pst * 4)
+                                    p_wz = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=pb + pst * 5)
+                                else:
+                                    p_wx = slab_col_f32(ps, COL_WORLD_X); p_wy = slab_col_f32(ps, COL_WORLD_Y); p_wz = slab_col_f32(ps, COL_WORLD_Z)
+                        var pr = Int(node.parent_row)
+                        s_wx[unsafe_offset=r] = p_wx[unsafe_offset=pr] + s_lx[unsafe_offset=r]
+                        s_wy[unsafe_offset=r] = p_wy[unsafe_offset=pr] + s_ly[unsafe_offset=r]
+                        s_wz[unsafe_offset=r] = p_wz[unsafe_offset=pr] + s_lz[unsafe_offset=r]
+                        updated += 1
+                        i += 1
+                        while i + 1 < cnt:
+                            var n0 = bd[unsafe_offset=i]
+                            var n1 = bd[unsafe_offset=i + 1]
+                            if n0.self_slab != cs or n0.parent_slab != cps or n1.self_slab != cs or n1.parent_slab != cps:
+                                break
+                            var r0 = Int(n0.self_row); var pr0 = Int(n0.parent_row)
+                            var r1 = Int(n1.self_row); var pr1 = Int(n1.parent_row)
+                            var ox0 = p_wx[unsafe_offset=pr0] + s_lx[unsafe_offset=r0]
+                            var oy0 = p_wy[unsafe_offset=pr0] + s_ly[unsafe_offset=r0]
+                            var oz0 = p_wz[unsafe_offset=pr0] + s_lz[unsafe_offset=r0]
+                            var ox1 = p_wx[unsafe_offset=pr1] + s_lx[unsafe_offset=r1]
+                            var oy1 = p_wy[unsafe_offset=pr1] + s_ly[unsafe_offset=r1]
+                            var oz1 = p_wz[unsafe_offset=pr1] + s_lz[unsafe_offset=r1]
+                            s_wx[unsafe_offset=r0] = ox0; s_wy[unsafe_offset=r0] = oy0; s_wz[unsafe_offset=r0] = oz0
+                            s_wx[unsafe_offset=r1] = ox1; s_wy[unsafe_offset=r1] = oy1; s_wz[unsafe_offset=r1] = oz1
+                            updated += 2
+                            i += 2
+                        continue
+                    else:
+                        s_wx[unsafe_offset=r] = s_lx[unsafe_offset=r]
+                        s_wy[unsafe_offset=r] = s_ly[unsafe_offset=r]
+                        s_wz[unsafe_offset=r] = s_lz[unsafe_offset=r]
+                    updated += 1
+                i += 1
+        elif force_all:
             while i < cnt:
                 var node = bd[unsafe_offset=i]
                 var s = node.self_slab

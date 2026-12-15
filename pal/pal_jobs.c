@@ -109,13 +109,20 @@ static void* job_pool_worker(void* arg) {
         MalphasJobFn fn     = g_job_pool.fn;
         void* ctx           = g_job_pool.ctx;
         const uint64_t cnt  = (uint64_t)g_job_pool.item_count;
-        const uint64_t step = g_job_pool.grain_size == 0u ? 1ULL : (uint64_t)g_job_pool.grain_size;
-        for (;;) {
-            const uint64_t begin = atomic_fetch_add_explicit(&g_job_pool.next_item, step, memory_order_relaxed);
-            if (begin >= cnt) break;
-            uint64_t end = begin + step;
-            if (end > cnt) end = cnt;
-            fn(ctx, (uint32_t)begin, (uint32_t)end, wid);
+        const uint64_t step = (uint64_t)g_job_pool.grain_size;
+        if (step == 0ULL) {
+            const uint64_t nthr  = (uint64_t)g_job_pool.worker_count + 1ULL;
+            const uint64_t begin = (cnt * (uint64_t)wid) / nthr;
+            const uint64_t end   = (cnt * ((uint64_t)wid + 1ULL)) / nthr;
+            if (begin < end) fn(ctx, (uint32_t)begin, (uint32_t)end, wid);
+        } else {
+            for (;;) {
+                const uint64_t begin = atomic_fetch_add_explicit(&g_job_pool.next_item, step, memory_order_relaxed);
+                if (begin >= cnt) break;
+                uint64_t end = begin + step;
+                if (end > cnt) end = cnt;
+                fn(ctx, (uint32_t)begin, (uint32_t)end, wid);
+            }
         }
         atomic_fetch_sub_explicit(&g_job_pool.active_workers, 1u, memory_order_acq_rel);
     }
@@ -173,15 +180,22 @@ void malphas_job_pool_dispatch(void* job_fn_ptr, void* job_ctx, uint32_t item_co
     if (!job_fn_ptr || item_count == 0u) return;
     MalphasJobFn fn = NULL;
     memcpy(&fn, &job_fn_ptr, sizeof(fn));
-    const uint32_t step = grain_size == 0u ? item_count : grain_size;
-    if (item_count <= step) {
+    if (grain_size > 0u && item_count <= grain_size) {
+        fn(job_ctx, 0u, item_count, 0u);
+        return;
+    }
+    if (grain_size == 0u && item_count <= 1u) {
         fn(job_ctx, 0u, item_count, 0u);
         return;
     }
     malphas_job_pool_init();
     if (g_job_pool.worker_count == 0u) {
+        if (grain_size == 0u) {
+            fn(job_ctx, 0u, item_count, 0u);
+            return;
+        }
         const uint64_t cnt = (uint64_t)item_count;
-        const uint64_t st  = (uint64_t)step;
+        const uint64_t st  = (uint64_t)grain_size;
         for (uint64_t i = 0ULL; i < cnt; i += st) {
             const uint64_t end = (i + st < cnt) ? (i + st) : cnt;
             fn(job_ctx, (uint32_t)i, (uint32_t)end, 0u);
@@ -192,7 +206,7 @@ void malphas_job_pool_dispatch(void* job_fn_ptr, void* job_ctx, uint32_t item_co
     g_job_pool.fn         = fn;
     g_job_pool.ctx        = job_ctx;
     g_job_pool.item_count = item_count;
-    g_job_pool.grain_size = step;
+    g_job_pool.grain_size = grain_size;
     atomic_store_explicit(&g_job_pool.next_item, 0ULL, memory_order_relaxed);
     atomic_store_explicit(&g_job_pool.active_workers, g_job_pool.worker_count, memory_order_relaxed);
     atomic_fetch_add_explicit(&g_job_pool.generation, 1u, memory_order_seq_cst);
@@ -204,13 +218,19 @@ void malphas_job_pool_dispatch(void* job_fn_ptr, void* job_ctx, uint32_t item_co
 
     /* Main thread participates as worker 0 for zero wasted latency */
     const uint64_t cnt = (uint64_t)item_count;
-    const uint64_t st  = (uint64_t)step;
-    for (;;) {
-        const uint64_t begin = atomic_fetch_add_explicit(&g_job_pool.next_item, st, memory_order_relaxed);
-        if (begin >= cnt) break;
-        uint64_t end = begin + st;
-        if (end > cnt) end = cnt;
-        fn(job_ctx, (uint32_t)begin, (uint32_t)end, 0u);
+    if (grain_size == 0u) {
+        const uint64_t nthr = (uint64_t)g_job_pool.worker_count + 1ULL;
+        const uint64_t end  = cnt / nthr;
+        if (end > 0ULL) fn(job_ctx, 0u, (uint32_t)end, 0u);
+    } else {
+        const uint64_t st = (uint64_t)grain_size;
+        for (;;) {
+            const uint64_t begin = atomic_fetch_add_explicit(&g_job_pool.next_item, st, memory_order_relaxed);
+            if (begin >= cnt) break;
+            uint64_t end = begin + st;
+            if (end > cnt) end = cnt;
+            fn(job_ctx, (uint32_t)begin, (uint32_t)end, 0u);
+        }
     }
     while (atomic_load_explicit(&g_job_pool.active_workers, memory_order_acquire) > 0u) {
         pal_cpu_pause();

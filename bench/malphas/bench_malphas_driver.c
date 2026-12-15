@@ -89,12 +89,19 @@ static void* worker_main(void* arg) {
         void* ctx = g_pool.ctx;
         uint32_t cnt = g_pool.count;
         uint32_t gr  = g_pool.grain;
-        for (;;) {
-            uint32_t b = atomic_fetch_add_explicit(&g_pool.next, gr, memory_order_relaxed);
-            if (b >= cnt) break;
-            uint32_t e = b + gr;
-            if (e > cnt) e = cnt;
-            fn(ctx, b, e, wid);
+        if (gr == 0u) {
+            uint64_t nthr = (uint64_t)N_WORKERS + 1ULL;
+            uint32_t b = (uint32_t)(((uint64_t)cnt * (uint64_t)wid) / nthr);
+            uint32_t e = (uint32_t)(((uint64_t)cnt * ((uint64_t)wid + 1ULL)) / nthr);
+            if (b < e) fn(ctx, b, e, wid);
+        } else {
+            for (;;) {
+                uint32_t b = atomic_fetch_add_explicit(&g_pool.next, gr, memory_order_relaxed);
+                if (b >= cnt) break;
+                uint32_t e = b + gr;
+                if (e > cnt) e = cnt;
+                fn(ctx, b, e, wid);
+            }
         }
         atomic_fetch_sub_explicit(&g_pool.remaining, 1u, memory_order_release);
     }
@@ -124,8 +131,8 @@ static void host_dispatch(void* fn_ptr, void* ctx, uint32_t count, uint32_t grai
     if (!fn_ptr || !count) return;
     JobFn job_fn = NULL;
     memcpy(&job_fn, &fn_ptr, sizeof(job_fn));
-    if (grain == 0u) grain = 1u;
-    if (count <= grain) { job_fn(ctx, 0u, count, 0u); return; }
+    if (grain > 0u && count <= grain) { job_fn(ctx, 0u, count, 0u); return; }
+    if (grain == 0u && count <= 1u) { job_fn(ctx, 0u, count, 0u); return; }
     pool_init();
     g_pool.fn = job_fn;
     g_pool.ctx = ctx;
@@ -139,12 +146,18 @@ static void host_dispatch(void* fn_ptr, void* ctx, uint32_t count, uint32_t grai
         pthread_cond_broadcast(&g_pool.cv_work);
         pthread_mutex_unlock(&g_pool.mu);
     }
-    for (;;) {
-        uint32_t b = atomic_fetch_add_explicit(&g_pool.next, grain, memory_order_relaxed);
-        if (b >= count) break;
-        uint32_t e = b + grain;
-        if (e > count) e = count;
-        job_fn(ctx, b, e, 0u);
+    if (grain == 0u) {
+        uint64_t nthr = (uint64_t)N_WORKERS + 1ULL;
+        uint32_t e = (uint32_t)((uint64_t)count / nthr);
+        if (e > 0u) job_fn(ctx, 0u, e, 0u);
+    } else {
+        for (;;) {
+            uint32_t b = atomic_fetch_add_explicit(&g_pool.next, grain, memory_order_relaxed);
+            if (b >= count) break;
+            uint32_t e = b + grain;
+            if (e > count) e = count;
+            job_fn(ctx, b, e, 0u);
+        }
     }
     while (atomic_load_explicit(&g_pool.remaining, memory_order_acquire) > 0u) {
         cpu_pause();

@@ -57,4 +57,4 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 - Concise technical English. Describe what the code does and the contract it holds, not its history.
 - **No internal version labels** (`<Subsystem> vN`, e.g. "ECS vN" or "Snapshot vN") and **no devlog milestone labels or codenames** in code, shaders, tests, scripts, or docs. **(gated)** Forward-looking milestones live only in [`ROADMAP.md`](ROADMAP.md).
 - External tool and standard versions are facts and stay explicit: `Vulkan 1.3`, `SPIR-V 1.5`, `C11`, `Mojo 1.2.0`, `glTF 2.0`, `Flecs v4.2.0`, `Bevy 0.20.1`.
-- No marketing adjectives ("revolutionary", "blazing", "ultimate") or style-by-association labels ("Swiss-watch", "X-class"). State numbers with their benchmark or test: "14/22 shared ECS benchmarks vs Flecs v4.2.0 and 20/22 vs Bevy 0.20.1 ([`RESULTS.md`](../bench/RESULTS.md))".
+- No marketing adjectives ("revolutionary", "blazing", "ultimate") or style-by-association labels ("Swiss-watch", "X-class"). State numbers with their benchmark or test: "19/22 shared ECS benchmarks vs Flecs v4.2.0 and 22/22 vs Bevy 0.20.1 ([`RESULTS.md`](../bench/RESULTS.md))".
