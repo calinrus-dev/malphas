@@ -167,8 +167,13 @@ uint evaluate_instance_visibility(GpuInstanceXform xf, GpuInstanceMeta meta) {
 
 void emit_indirect_draw(uint inst_idx, GpuInstanceMeta meta, uint count_slot) {
     uint mesh_id = (meta.mesh_asset_id < 64u) ? meta.mesh_asset_id : 0u;
-    uint idx_cnt = pc.bda_mesh_assets[mesh_id].index_count;
+    GpuMeshAsset mesh  = pc.bda_mesh_assets[mesh_id];
+    GpuMeshAsset mesh0 = pc.bda_mesh_assets[0];
+    uint idx_cnt = mesh.index_count;
     if (idx_cnt == 0u) return;
+
+    uint first_idx = (mesh.index_bda >= mesh0.index_bda)
+        ? uint((mesh.index_bda - mesh0.index_bda) >> 2u) : 0u;
 
     uint draw_slot = 0u;
     InterlockedAdd(pc.bda_draw_counts[count_slot], 1u, draw_slot);
@@ -176,7 +181,7 @@ void emit_indirect_draw(uint inst_idx, GpuInstanceMeta meta, uint count_slot) {
         DrawIndexedIndirectCmd cmd;
         cmd.index_count    = idx_cnt;
         cmd.instance_count = 1u;
-        cmd.first_index    = 0u;
+        cmd.first_index    = first_idx;
         cmd.vertex_offset  = 0;
         cmd.first_instance = inst_idx;
         pc.bda_indirect_cmds[draw_slot] = cmd;

@@ -8,6 +8,7 @@
 #include "vk_alloc.h"
 #include "vk_bootstrap.h"
 #include "vk_graph.h"
+#include "vk_mesh.h"
 #include "vk_types.h"
 
 typedef struct VkPushConstantRange { VkFlags stageFlags; uint32_t offset; uint32_t size; } VkPushConstantRange;
@@ -406,7 +407,7 @@ typedef struct SiriusGlobalsGPU {
     uint64_t bda_dirty_aabbs;
     uint64_t bda_guide_readback;
     uint64_t bda_radiance_staging;
-    uint64_t bda_reserved0;
+    uint64_t bda_materials;
     float    base_cell_size;
     float    inv_base_cell_size;
     float    ema_min_alpha;
@@ -576,8 +577,13 @@ typedef struct MalphasVkRenderer {
     VkPipeline        cull_hiz_p2_pipe;
 
     BdaBuffer         buf_verts;
+    BdaBuffer         buf_attrs;
     BdaBuffer         buf_indices;
+    BdaBuffer         buf_mesh_bounds;
+    BdaBuffer         buf_materials;
     BdaBuffer         buf_mesh_assets;
+    uint32_t          mesh_count;
+    uint32_t          material_count;
     BdaBuffer         buf_inst_xform;
     BdaBuffer         buf_inst_meta;
     BdaBuffer         buf_dirty_aabbs;
@@ -711,7 +717,6 @@ void    malphas_vk_destroy_ui_atlas(MalphasVkRenderer* r);
 int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* caps, const char* shader_dir);
 void    malphas_vk_destroy_pipelines(MalphasVkRenderer* r);
 VkShaderModule malphas_vk_load_spv_module(MalphasVkRenderer* r, const char* dir, const char* file);
-void malphas_vk_populate_scene_geometry(MalphasVkRenderer* r);
 void malphas_vk_fill_image_barrier2(
     VkImageMemoryBarrier2* out,
     VkImage                image,

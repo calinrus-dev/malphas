@@ -321,6 +321,7 @@ def ecs_spawn_archetype(
     yaw: Float32 = 0.0,
     material_id: UInt32 = 1,
     data0: Float32 = 0.0,
+    mesh_asset_id: UInt32 = 0,
 ) -> UInt64:
     """General-purpose O(1) spawn into any compact per-archetype slab."""
     var eid = _alloc_entity_handle(world)
@@ -368,7 +369,7 @@ def ecs_spawn_archetype(
         slab_col_f32(slab, COL_SCALE_Y)[unsafe_offset=row] = sy
         slab_col_f32(slab, COL_SCALE_Z)[unsafe_offset=row] = sz
         slab_col_f32(slab, COL_YAW)[unsafe_offset=row] = yaw
-        slab_col_u32(slab, COL_PACKED_META)[unsafe_offset=row] = pack_render_meta(material_id)
+        slab_col_u32(slab, COL_PACKED_META)[unsafe_offset=row] = pack_render_meta(material_id, mesh_asset_id)
         slab_col_u32(slab, COL_GPU_SLOT)[unsafe_offset=row] = gpu_slot
     if (comp_mask & COMP_DATA) != 0:
         slab_col_f32(slab, COL_DATA_0)[unsafe_offset=row] = data0
@@ -701,5 +702,5 @@ def ecs_spawn_from_prefab(
         pf.default_comp_mask, pair, parent_entity,
         lx, ly, lz, 0.0, 0.0, 0.0,
         pf.scale_x, pf.scale_y, pf.scale_z,
-        eff_yaw, pf.material_id, 0.0,
+        eff_yaw, UInt32(pf.material_id), 0.0, UInt32(pf.mesh_asset_id),
     )

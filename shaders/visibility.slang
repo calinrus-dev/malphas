@@ -1,4 +1,4 @@
-// Single-pass Visibility Buffer shader (TBDR GMEM-friendly + 0.00ms Editor picking + Sirius RCPG).
+// Single-pass Visibility Buffer shader (Barycentric PBR + Soft Shadows + Sirius RCPG GI + 0.00ms Picking).
 // Output attachment: R32G32_UINT (x = entity_id, y = prim_id[23:0] | material_id[7:0] << 24) + D32_SFLOAT.
 // Entity ID partition:
 //   bit 31 (0x80000000): GPU_SWARM instance ID
@@ -40,11 +40,31 @@ struct GpuMeshAsset {
     uint     meshlet_count;
 };
 
+struct GpuVertexAttr32 {
+    float3 normal;
+    float2 uv;
+    float3 tangent;
+};
+
+struct GpuMaterial32 {
+    float3 albedo;
+    float  roughness;
+    float3 emissive;
+    float  metallic;
+};
+
+struct GpuMeshBounds32 {
+    float3 min_p;
+    float  pad0;
+    float3 max_p;
+    float  pad1;
+};
+
 struct SiriusGlobalsGPU {
     uint64_t bda_dirty_aabbs;
     uint64_t bda_guide_readback;
     uint64_t bda_radiance_staging;
-    uint64_t bda_reserved0;
+    uint64_t bda_materials;
     float    base_cell_size;
     float    inv_base_cell_size;
     float    ema_min_alpha;
@@ -63,7 +83,7 @@ struct SiriusGlobalsGPU {
     uint     frame_index;
     uint     flags;
     uint     staging_count;
-    uint4    pad;
+    uint4    pad; // x=material_count, y=(vp_x | vp_y<<16), z=(vp_w | vp_h<<16)
 };
 
 struct FramePushConstants128 {
@@ -120,10 +140,9 @@ VSOut vs_main(
     float3* positions = (float3*)mesh.vertex_pos_bda;
 
     float3 local_p = positions[vertex_id];
-    float3 rel_p = mul(xf.world_rel_cam, float4(local_p, 1.0));
-    float4 clip = mul(pc.bda_camera->view_proj, float4(rel_p, 1.0));
+    float3 rel_p = mul(xf.world_rel_cam, float4(local_p, 1.0f));
+    float4 clip = mul(pc.bda_camera->view_proj, float4(rel_p, 1.0f));
 
-    // Always-on-top depth mapping for 3D EDITOR_GIZMO handles (preserves inter-gizmo sorting)
     if ((meta.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u && clip.w > 1e-5f) {
         float ndc_z = saturate(clip.z / clip.w);
         clip.z = ndc_z * 0.002f * clip.w;
@@ -157,23 +176,34 @@ ResolveVSOut vs_resolve(uint vid : SV_VertexID) {
     return o;
 }
 
-float3 entity_palette(uint entity_id) {
-    uint idx = entity_id % 6u;
-    if (idx == 1u) return float3(0.27f, 0.56f, 0.94f);
-    if (idx == 2u) return float3(0.92f, 0.45f, 0.24f);
-    if (idx == 3u) return float3(0.24f, 0.78f, 0.58f);
-    if (idx == 4u) return float3(0.30f, 0.34f, 0.42f);
-    if (idx == 5u) return float3(0.92f, 0.76f, 0.26f);
-    return float3(0.55f, 0.60f, 0.68f);
+GpuMaterial32 load_pbr_material(uint material_id) {
+    if (pc.bda_sirius_globals != nullptr && pc.bda_sirius_globals[0].bda_materials != 0ULL) {
+        uint mcnt = max(pc.bda_sirius_globals[0].pad.x, 1u);
+        uint idx = (material_id > 0u) ? ((material_id - 1u) % mcnt) : 0u;
+        GpuMaterial32* mats = (GpuMaterial32*)pc.bda_sirius_globals[0].bda_materials;
+        return mats[idx];
+    }
+    GpuMaterial32 fallback;
+    uint idx = material_id % 6u;
+    fallback.albedo = (idx == 1u) ? float3(0.42f, 0.62f, 0.92f)
+        : (idx == 2u) ? float3(0.94f, 0.52f, 0.24f)
+        : (idx == 3u) ? float3(0.18f, 0.80f, 0.58f)
+        : (idx == 4u) ? float3(0.76f, 0.77f, 0.80f)
+        : (idx == 5u) ? float3(0.88f, 0.14f, 0.11f)
+        : float3(0.72f, 0.74f, 0.78f);
+    fallback.roughness = (idx == 4u || idx == 5u) ? 0.78f : 0.28f;
+    fallback.emissive  = float3(0.0f, 0.0f, 0.0f);
+    fallback.metallic  = (idx == 1u) ? 0.75f : (idx == 2u ? 0.55f : 0.05f);
+    return fallback;
 }
 
 float3 gizmo_axis_color(uint entity_id, uint material_id) {
     uint handle = entity_id & VIS_ENTITY_ID_MASK;
     uint axis = (material_id > 0u) ? (material_id & 3u) : (handle & 3u);
-    if (axis == 1u) return float3(0.95f, 0.26f, 0.26f); // X axis
-    if (axis == 2u) return float3(0.22f, 0.86f, 0.42f); // Y axis
-    if (axis == 3u) return float3(0.26f, 0.56f, 0.98f); // Z axis
-    return float3(0.98f, 0.82f, 0.22f);                 // Uniform / center handle
+    if (axis == 1u) return float3(0.95f, 0.26f, 0.26f);
+    if (axis == 2u) return float3(0.22f, 0.86f, 0.42f);
+    if (axis == 3u) return float3(0.26f, 0.56f, 0.98f);
+    return float3(0.98f, 0.82f, 0.22f);
 }
 
 struct LightGuideCellVis {
@@ -191,11 +221,7 @@ float3 unpack_rgb9e5_vis(uint p) {
     if (p == 0u) return float3(0.0f, 0.0f, 0.0f);
     int exp_s = int((p >> 27u) & 0x1Fu) - 15 - 9;
     float scale = exp2(float(exp_s));
-    return float3(
-        float(p & 0x1FFu),
-        float((p >> 9u) & 0x1FFu),
-        float((p >> 18u) & 0x1FFu)
-    ) * scale;
+    return float3(float(p & 0x1FFu), float((p >> 9u) & 0x1FFu), float((p >> 18u) & 0x1FFu)) * scale;
 }
 
 float2 clarberg_encode_vis(float3 dir) {
@@ -207,13 +233,11 @@ float2 clarberg_encode_vis(float3 dir) {
     float u = r - v;
     if (d.z < 0.0f) { float t = u; u = 1.0f - v; v = 1.0f - t; }
     if (ax < ay) { float s = u; u = v; v = s; }
-    float2 sgn = float2((d.x >= 0.0f) ? u : -u, (d.y >= 0.0f) ? v : -v);
-    return saturate(sgn * 0.5f + 0.5f);
+    return saturate(float2((d.x >= 0.0f) ? u : -u, (d.y >= 0.0f) ? v : -v) * 0.5f + 0.5f);
 }
 
 int floor_i32_18b_vis(float x) {
-    float cx = clamp(x, -131072.0f, 131071.0f);
-    return clamp(int(floor(cx)), -131072, 131071);
+    return clamp(int(floor(clamp(x, -131072.0f, 131071.0f))), -131072, 131071);
 }
 
 uint64_t make_spatial_guide_key_vis(float3 pos, float3 normal, float cell_size, uint cascade) {
@@ -225,85 +249,54 @@ uint64_t make_spatial_guide_key_vis(float3 pos, float3 normal, float cell_size, 
     uint nx = min(uint(nuv.x * 8.0f), 7u);
     uint ny = min(uint(nuv.y * 8.0f), 7u);
     uint64_t nb = uint64_t((nx & 7u) | ((ny & 7u) << 3u));
-    uint64_t cb = uint64_t(cascade & 7u);
-    return (ux << 46u) | (uy << 28u) | (uz << 10u) | (cb << 7u) | (nb << 1u) | 1ULL;
+    return (ux << 46u) | (uy << 28u) | (uz << 10u) | (uint64_t(cascade & 7u) << 7u) | (nb << 1u) | 1ULL;
 }
 
 uint2 sirius_hash_bucket_pair_vis(uint64_t key, uint bucket_mask) {
     uint64_t h = key;
-    h ^= h >> 33u;
-    h *= 0xFF51AFD7ED558CCDULL;
-    h ^= h >> 33u;
-    h *= 0xC4CEB9FE1A85EC53ULL;
+    h ^= h >> 33u; h *= 0xFF51AFD7ED558CCDULL;
+    h ^= h >> 33u; h *= 0xC4CEB9FE1A85EC53ULL;
     h ^= h >> 33u;
     uint b0 = uint(h & 0xFFFFFFFFULL) & bucket_mask;
     uint b1 = uint(h >> 32u) & bucket_mask;
-    if (b1 == b0 && bucket_mask != 0u) {
-        b1 = (b0 + 1u) & bucket_mask;
-    }
+    if (b1 == b0 && bucket_mask != 0u) b1 = (b0 + 1u) & bucket_mask;
     return uint2(b0, b1);
 }
 
 uint select_sirius_cascade_vis(float3 pos, float3 origin, float base_cell_size, uint cascade_count) {
     float d = length(pos - origin);
     float r = max(base_cell_size, 0.1f) * 32.0f;
-    uint c = 0u;
-    uint max_c = min(max(cascade_count, 1u), 8u) - 1u;
-    [unroll]
-    for (uint k = 0u; k < 7u; ++k) {
-        if (c < max_c && d > r) {
-            c += 1u;
-            r *= 2.0f;
-        }
-    }
+    uint c = 0u, max_c = min(max(cascade_count, 1u), 8u) - 1u;
+    [unroll] for (uint k = 0u; k < 7u; ++k) { if (c < max_c && d > r) { c += 1u; r *= 2.0f; } }
     return c;
 }
 
 bool probe_bucket_pair_vis(
-    LightGuideBucketVis* table,
-    uint bucket_mask,
-    uint64_t key,
-    out LightGuideCellVis out_cell
+    LightGuideBucketVis* table, uint bucket_mask, uint64_t key, out LightGuideCellVis out_cell
 ) {
     out_cell = (LightGuideCellVis)0;
     if ((key & 1ULL) == 0ULL) return false;
     uint2 bp = sirius_hash_bucket_pair_vis(key, bucket_mask);
-
     LightGuideBucketVis b0 = table[bp.x];
-    [unroll]
-    for (uint i = 0u; i < 4u; ++i) {
-        if (b0.slots[i].key == key) {
-            out_cell = b0.slots[i];
-            return true;
-        }
+    [unroll] for (uint i = 0u; i < 4u; ++i) {
+        if (b0.slots[i].key == key) { out_cell = b0.slots[i]; return true; }
     }
     if (bp.y != bp.x) {
         LightGuideBucketVis b1 = table[bp.y];
-        [unroll]
-        for (uint i = 0u; i < 4u; ++i) {
-            if (b1.slots[i].key == key) {
-                out_cell = b1.slots[i];
-                return true;
-            }
+        [unroll] for (uint i = 0u; i < 4u; ++i) {
+            if (b1.slots[i].key == key) { out_cell = b1.slots[i]; return true; }
         }
     }
     return false;
 }
 
-// Canonical wave-coalesced 2-choice Sirius lookup (peels up to 4 unique keys/wave)
 bool lookup_light_guide_cell(
-    LightGuideBucketVis* table,
-    uint bucket_mask,
-    uint64_t key,
-    out LightGuideCellVis out_cell
+    LightGuideBucketVis* table, uint bucket_mask, uint64_t key, out LightGuideCellVis out_cell
 ) {
     out_cell = (LightGuideCellVis)0;
     if (table == nullptr || (key & 1ULL) == 0ULL) return false;
-
-    bool done = false;
-    bool matched = false;
-    uint key_lo = uint(key & 0xFFFFFFFFULL);
-    uint key_hi = uint(key >> 32u);
+    bool done = false, matched = false;
+    uint key_lo = uint(key & 0xFFFFFFFFULL), key_hi = uint(key >> 32u);
 
     [unroll]
     for (uint iter = 0u; iter < 4u; ++iter) {
@@ -313,7 +306,6 @@ bool lookup_light_guide_cell(
             uint64_t leader_key = (uint64_t(lead_hi) << 32u) | uint64_t(lead_lo);
             bool is_match = (key == leader_key);
             uint4 ballot = WaveActiveBallot(is_match);
-
             if (any(ballot != uint4(0u, 0u, 0u, 0u))) {
                 LightGuideCellVis lcell = (LightGuideCellVis)0;
                 uint lhit = 0u;
@@ -331,20 +323,12 @@ bool lookup_light_guide_cell(
                 bcast.bins_packed_rows.w = WaveReadLaneFirst(lcell.bins_packed_rows.w);
                 bcast.radiance_rgb9e5    = WaveReadLaneFirst(lcell.radiance_rgb9e5);
                 bool bhit                = (WaveReadLaneFirst(lhit) != 0u);
-
-                if (is_match) {
-                    out_cell = bcast;
-                    matched = bhit;
-                    done = true;
-                }
+                if (is_match) { out_cell = bcast; matched = bhit; done = true; }
             }
         }
     }
-
-    if (!done) {
-        matched = probe_bucket_pair_vis(table, bucket_mask, key, out_cell);
-    }
-    return matched && ((out_cell.count_and_age & 0xFFFFu) >= 16u);
+    if (!done) matched = probe_bucket_pair_vis(table, bucket_mask, key, out_cell);
+    return matched && ((out_cell.count_and_age & 0xFFFFu) >= 8u);
 }
 
 uint guide_bin_u8(LightGuideCellVis cell, uint row, uint col) {
@@ -352,11 +336,15 @@ uint guide_bin_u8(LightGuideCellVis cell, uint row, uint col) {
 }
 
 float eval_guide_lobe_norm(LightGuideCellVis cell, float3 dir) {
-    float2 uv = clarberg_encode_vis(dir);
-    uint col = min(uint(uv.x * 4.0f), 3u);
-    uint row = min(uint(uv.y * 4.0f), 3u);
-    uint w = guide_bin_u8(cell, row, col);
-    return float(w) * (1.0f / 255.0f);
+    float2 g = clarberg_encode_vis(dir) * 4.0f - 0.5f;
+    int2 b0 = clamp(int2(floor(g)), int2(0, 0), int2(3, 3));
+    int2 b1 = min(b0 + int2(1, 1), int2(3, 3));
+    float2 f = saturate(g - float2(b0));
+    float v00 = float(guide_bin_u8(cell, uint(b0.y), uint(b0.x)));
+    float v10 = float(guide_bin_u8(cell, uint(b0.y), uint(b1.x)));
+    float v01 = float(guide_bin_u8(cell, uint(b1.y), uint(b0.x)));
+    float v11 = float(guide_bin_u8(cell, uint(b1.y), uint(b1.x)));
+    return lerp(lerp(v00, v10, f.x), lerp(v01, v11, f.x), f.y) * (1.0f / 255.0f);
 }
 
 float3 heatmap_sirius(float t) {
@@ -366,33 +354,23 @@ float3 heatmap_sirius(float t) {
     return (t < 0.5f) ? lerp(a, b, t * 2.0f) : lerp(b, c, (t - 0.5f) * 2.0f);
 }
 
-float3 transform_face_normal_vis(GpuInstanceXform xf, uint face) {
-    float3 c0 = float3(xf.world_rel_cam[0][0], xf.world_rel_cam[1][0], xf.world_rel_cam[2][0]);
-    float3 c1 = float3(xf.world_rel_cam[0][1], xf.world_rel_cam[1][1], xf.world_rel_cam[2][1]);
-    float3 c2 = float3(xf.world_rel_cam[0][2], xf.world_rel_cam[1][2], xf.world_rel_cam[2][2]);
-    float3 v = float3(0.0f, 1.0f, 0.0f);
-    if (face == 0u) v = c2;
-    else if (face == 1u) v = -c2;
-    else if (face == 2u) v = c0;
-    else if (face == 3u) v = -c0;
-    else if (face == 4u) v = c1;
-    else v = -c1;
-    float l2 = dot(v, v);
-    return (l2 > 1e-12f) ? (v * rsqrt(l2)) : float3(0.0f, 1.0f, 0.0f);
-}
-
-bool resolve_instance_xform(uint entity_id, out GpuInstanceXform out_xf) {
+bool resolve_instance_full(
+    uint entity_id,
+    out uint out_inst_idx,
+    out GpuInstanceXform out_xf,
+    out GpuInstanceMeta out_meta
+) {
+    out_inst_idx = 0u;
     out_xf = (GpuInstanceXform)0;
+    out_meta = (GpuInstanceMeta)0;
     if (pc.bda_instances == nullptr || pc.bda_inst_meta == nullptr) return false;
     uint raw_id = entity_id & VIS_ENTITY_ID_MASK;
     uint guess = ((entity_id & VIS_ENTITY_GPU_SWARM_BIT) != 0u)
-        ? raw_id
-        : ((raw_id > 0u) ? (raw_id - 1u) : 0u);
+        ? raw_id : ((raw_id > 0u) ? (raw_id - 1u) : 0u);
     if (guess < 65536u) {
         GpuInstanceMeta m = pc.bda_inst_meta[guess];
         if (m.flags != 0u && m.entity_id == entity_id) {
-            out_xf = pc.bda_instances[guess];
-            return true;
+            out_inst_idx = guess; out_xf = pc.bda_instances[guess]; out_meta = m; return true;
         }
     }
     uint scan_max = 64u;
@@ -402,11 +380,320 @@ bool resolve_instance_xform(uint entity_id, out GpuInstanceXform out_xf) {
     for (uint i = 0u; i < scan_max; ++i) {
         GpuInstanceMeta m = pc.bda_inst_meta[i];
         if (m.flags != 0u && m.entity_id == entity_id) {
-            out_xf = pc.bda_instances[i];
-            return true;
+            out_inst_idx = i; out_xf = pc.bda_instances[i]; out_meta = m; return true;
         }
     }
     return false;
+}
+
+float3 transform_normal_cofactor(GpuInstanceXform xf, float3 ln) {
+    float3 c0 = float3(xf.world_rel_cam[0][0], xf.world_rel_cam[1][0], xf.world_rel_cam[2][0]);
+    float3 c1 = float3(xf.world_rel_cam[0][1], xf.world_rel_cam[1][1], xf.world_rel_cam[2][1]);
+    float3 c2 = float3(xf.world_rel_cam[0][2], xf.world_rel_cam[1][2], xf.world_rel_cam[2][2]);
+    float3 n0 = cross(c1, c2);
+    float3 n1 = cross(c2, c0);
+    float3 n2 = cross(c0, c1);
+    float sgn = (dot(c0, n0) < 0.0f) ? -1.0f : 1.0f;
+    float3 wn = (n0 * ln.x + n1 * ln.y + n2 * ln.z) * sgn;
+    float l2 = dot(wn, wn);
+    return (l2 > 1e-12f) ? (wn * rsqrt(l2)) : float3(0.0f, 1.0f, 0.0f);
+}
+
+// Perspective-correct Visibility Buffer barycentric surface reconstruction from mesh BDA
+void reconstruct_barycentric_surface(
+    GpuInstanceXform xf,
+    GpuInstanceMeta  meta,
+    uint             prim_id,
+    float2           ndc_p,
+    out float3       out_world_p,
+    out float3       out_world_n,
+    out float2       out_uv
+) {
+    out_world_p = float3(xf.world_rel_cam[0][3], xf.world_rel_cam[1][3], xf.world_rel_cam[2][3]);
+    out_world_n = float3(0.0f, 1.0f, 0.0f);
+    out_uv      = float2(0.0f, 0.0f);
+
+    if (pc.bda_mesh_assets == nullptr || pc.bda_camera == nullptr) return;
+    uint mesh_id = (meta.mesh_asset_id < 64u) ? meta.mesh_asset_id : 0u;
+    GpuMeshAsset mesh = pc.bda_mesh_assets[mesh_id];
+    uint tri_base = prim_id * 3u;
+    if (mesh.index_bda == 0ULL || mesh.vertex_pos_bda == 0ULL || tri_base + 2u >= mesh.index_count) return;
+
+    uint*   indices   = (uint*)mesh.index_bda;
+    float3* positions = (float3*)mesh.vertex_pos_bda;
+    uint i0 = indices[tri_base + 0u];
+    uint i1 = indices[tri_base + 1u];
+    uint i2 = indices[tri_base + 2u];
+
+    float3 wp0 = mul(xf.world_rel_cam, float4(positions[i0], 1.0f));
+    float3 wp1 = mul(xf.world_rel_cam, float4(positions[i1], 1.0f));
+    float3 wp2 = mul(xf.world_rel_cam, float4(positions[i2], 1.0f));
+
+    float4x4 vp = pc.bda_camera->view_proj;
+    float4 c0 = mul(vp, float4(wp0, 1.0f));
+    float4 c1 = mul(vp, float4(wp1, 1.0f));
+    float4 c2 = mul(vp, float4(wp2, 1.0f));
+
+    float inv_w0 = 1.0f / max(abs(c0.w), 1e-5f);
+    float inv_w1 = 1.0f / max(abs(c1.w), 1e-5f);
+    float inv_w2 = 1.0f / max(abs(c2.w), 1e-5f);
+    float2 s0 = c0.xy * inv_w0;
+    float2 s1 = c1.xy * inv_w1;
+    float2 s2 = c2.xy * inv_w2;
+
+    float2 e1 = s1 - s0;
+    float2 e2 = s2 - s0;
+    float2 ep = ndc_p - s0;
+    float det = e1.x * e2.y - e1.y * e2.x;
+    float3 b = float3(1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f);
+    if (abs(det) > 1e-12f) {
+        float inv_det = 1.0f / det;
+        float l1 = (ep.x * e2.y - ep.y * e2.x) * inv_det;
+        float l2 = (e1.x * ep.y - e1.y * ep.x) * inv_det;
+        float l0 = 1.0f - l1 - l2;
+        l0 = clamp(l0, -0.25f, 1.25f);
+        l1 = clamp(l1, -0.25f, 1.25f);
+        l2 = clamp(l2, -0.25f, 1.25f);
+        float pw0 = l0 * inv_w0;
+        float pw1 = l1 * inv_w1;
+        float pw2 = l2 * inv_w2;
+        float psum = pw0 + pw1 + pw2;
+        if (abs(psum) > 1e-8f) b = float3(pw0, pw1, pw2) * (1.0f / psum);
+    }
+
+    out_world_p = wp0 * b.x + wp1 * b.y + wp2 * b.z;
+    if (mesh.vertex_attr_bda != 0ULL) {
+        GpuVertexAttr32* attrs = (GpuVertexAttr32*)mesh.vertex_attr_bda;
+        GpuVertexAttr32 a0 = attrs[i0], a1 = attrs[i1], a2 = attrs[i2];
+        float3 ln = a0.normal * b.x + a1.normal * b.y + a2.normal * b.z;
+        out_world_n = transform_normal_cofactor(xf, ln);
+        out_uv = a0.uv * b.x + a1.uv * b.y + a2.uv * b.z;
+    } else {
+        float3 fn = cross(wp1 - wp0, wp2 - wp0);
+        float fl2 = dot(fn, fn);
+        out_world_n = (fl2 > 1e-12f) ? (fn * rsqrt(fl2)) : float3(0.0f, 1.0f, 0.0f);
+    }
+}
+
+// Fast analytic ray-OBB / ray-sphere shadow occlusion test for crisp architectural grounding
+bool test_shadow_ray(float3 ro, float3 rd, uint ignore_inst, uint inst_cap) {
+    for (uint j = 0u; j < inst_cap; ++j) {
+        if (j == ignore_inst) continue;
+        GpuInstanceMeta m = pc.bda_inst_meta[j];
+        if (m.flags == 0u || (m.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u) continue;
+        // Skip emissive skylight canopy from blocking sunlight onto the gallery floor
+        if (m.mesh_asset_id == 5u) continue;
+
+        GpuInstanceXform xf = pc.bda_instances[j];
+        float3 oc = ro - xf.bound_sphere.xyz;
+        float bs = dot(oc, rd);
+        float rs = max(xf.bound_sphere.w, 0.05f) + 0.04f;
+        float cs = dot(oc, oc) - rs * rs;
+        if (cs > 0.0f && bs > 0.0f) continue;
+        if (bs * bs - cs < 0.0f) continue;
+
+        float3 c0 = float3(xf.world_rel_cam[0][0], xf.world_rel_cam[1][0], xf.world_rel_cam[2][0]);
+        float3 c1 = float3(xf.world_rel_cam[0][1], xf.world_rel_cam[1][1], xf.world_rel_cam[2][1]);
+        float3 c2 = float3(xf.world_rel_cam[0][2], xf.world_rel_cam[1][2], xf.world_rel_cam[2][2]);
+        float3 tr = float3(xf.world_rel_cam[0][3], xf.world_rel_cam[1][3], xf.world_rel_cam[2][3]);
+        float3 n0 = cross(c1, c2), n1 = cross(c2, c0), n2 = cross(c0, c1);
+        float det = dot(c0, n0);
+        if (abs(det) < 1e-9f) continue;
+        float inv_det = 1.0f / det;
+        float3 d_ro = ro - tr;
+        float3 lo = float3(dot(n0, d_ro), dot(n1, d_ro), dot(n2, d_ro)) * inv_det;
+        float3 ld = float3(dot(n0, rd),   dot(n1, rd),   dot(n2, rd))   * inv_det;
+
+        if (m.mesh_asset_id == 1u) {
+            float qa = dot(ld, ld);
+            float qb = dot(lo, ld);
+            float qc = dot(lo, lo) - 0.25f;
+            float disc = qb * qb - qa * qc;
+            if (disc >= 0.0f) {
+                float t_far = (-qb + sqrt(disc)) / max(qa, 1e-8f);
+                if (t_far > 0.005f) return true;
+            }
+        } else {
+            float3 bmin = float3(-0.5f, -0.5f, -0.5f);
+            float3 bmax = float3( 0.5f,  0.5f,  0.5f);
+            uint mid = (m.mesh_asset_id < 64u) ? m.mesh_asset_id : 0u;
+            if (pc.bda_mesh_assets != nullptr && pc.bda_mesh_assets[mid].meshlet_bounds_bda != 0ULL) {
+                GpuMeshBounds32* mb = (GpuMeshBounds32*)pc.bda_mesh_assets[mid].meshlet_bounds_bda;
+                bmin = mb[0].min_p; bmax = mb[0].max_p;
+            }
+            float3 safe_ld = select(abs(ld) > float3(1e-7f, 1e-7f, 1e-7f), ld, float3(1e-7f, 1e-7f, 1e-7f));
+            float3 inv_ld = float3(1.0f, 1.0f, 1.0f) / safe_ld;
+            float3 t0 = (bmin - lo) * inv_ld;
+            float3 t1 = (bmax - lo) * inv_ld;
+            float3 tsm = min(t0, t1);
+            float3 tbg = max(t0, t1);
+            float tmin = max(max(tsm.x, tsm.y), tsm.z);
+            float tmax = min(min(tbg.x, tbg.y), tbg.z);
+            if (tmax >= max(tmin, 0.005f)) return true;
+        }
+    }
+    return false;
+}
+
+float eval_soft_sun_shadow(float3 P, float3 N, float3 sun, uint self_inst, uint inst_cap) {
+    float3 up = (abs(sun.y) > 0.9f) ? float3(1.0f, 0.0f, 0.0f) : float3(0.0f, 1.0f, 0.0f);
+    float3 st = normalize(cross(up, sun));
+    float3 sb = cross(sun, st);
+    float3 ro = P + N * 0.028f;
+    float lit = 0.0f;
+    lit += test_shadow_ray(ro, sun, self_inst, inst_cap) ? 0.0f : 1.0f;
+    lit += test_shadow_ray(ro, normalize(sun + st * 0.026f + sb * 0.015f), self_inst, inst_cap) ? 0.0f : 1.0f;
+    lit += test_shadow_ray(ro, normalize(sun - st * 0.022f - sb * 0.018f), self_inst, inst_cap) ? 0.0f : 1.0f;
+    return lit * (1.0f / 3.0f);
+}
+
+uint64_t pack_guide_key_raw_vis(int3 c, uint cascade, uint nx, uint ny) {
+    uint64_t ux = uint64_t(uint(c.x) & 0x3FFFFu);
+    uint64_t uy = uint64_t(uint(c.y) & 0x3FFFFu);
+    uint64_t uz = uint64_t(uint(c.z) & 0x3FFFFu);
+    uint64_t nb = uint64_t((nx & 7u) | ((ny & 7u) << 3u));
+    return (ux << 46u) | (uy << 28u) | (uz << 10u) | (uint64_t(cascade & 7u) << 7u) | (nb << 1u) | 1ULL;
+}
+
+// Continuous C1 trilinear spatial + bilinear normal Sirius GI lookup (zero voxel seams or facets)
+bool sample_sirius_gi_smooth(
+    LightGuideBucketVis* table,
+    uint   bucket_mask,
+    float3 P,
+    float3 N,
+    float3 R,
+    float3 origin,
+    float  base_cell,
+    uint   cascade_cnt,
+    float2 px_f,
+    out float3 out_irrad,
+    out float  out_spec_lobe,
+    out float  out_norm_lobe
+) {
+    out_irrad = float3(0.0f, 0.0f, 0.0f);
+    out_spec_lobe = 0.5f;
+    out_norm_lobe = 0.5f;
+    if (table == nullptr) return false;
+
+    uint base_c = select_sirius_cascade_vis(P, origin, base_cell, cascade_cnt);
+    float csz = base_cell * float(1u << base_c);
+    float inv_c = 1.0f / max(csz, 1e-4f);
+
+    float3 fp = P * inv_c - 0.5f;
+    int3 p0 = int3(floor_i32_18b_vis(fp.x), floor_i32_18b_vis(fp.y), floor_i32_18b_vis(fp.z));
+    float3 pw = saturate(fp - float3(p0));
+
+    float2 ng = clarberg_encode_vis(N) * 8.0f - 0.5f;
+    int2 n0 = clamp(int2(floor(ng)), int2(0, 0), int2(7, 7));
+    int2 n1 = min(n0 + int2(1, 1), int2(7, 7));
+    float2 nw = saturate(ng - float2(n0));
+
+    float3 rad_sum = float3(0.0f, 0.0f, 0.0f);
+    float  sl_sum = 0.0f;
+    float  nl_sum = 0.0f;
+    float  w_sum  = 0.0f;
+
+    // Exact 8-corner spatial trilinear interpolation paired with bilinear normal neighborhood
+    [unroll]
+    for (uint ci = 0u; ci < 8u; ++ci) {
+        uint dx = ci & 1u;
+        uint dy = (ci >> 1u) & 1u;
+        uint dz = (ci >> 2u) & 1u;
+        float sw = ((dx != 0u) ? pw.x : (1.0f - pw.x))
+                 * ((dy != 0u) ? pw.y : (1.0f - pw.y))
+                 * ((dz != 0u) ? pw.z : (1.0f - pw.z));
+        if (sw < 0.02f) continue;
+
+        int3 cc = p0 + int3(int(dx), int(dy), int(dz));
+        // Bilinearly blend the 2x2 Clarberg normal bins at each spatial corner (smooth spheres & toruses!)
+        float3 corner_rad = float3(0.0f, 0.0f, 0.0f);
+        float  corner_sl  = 0.0f;
+        float  corner_nl  = 0.0f;
+        float  corner_w   = 0.0f;
+
+        [unroll]
+        for (uint ni = 0u; ni < 4u; ++ni) {
+            uint nx_sel = ni & 1u;
+            uint ny_sel = (ni >> 1u) & 1u;
+            uint qx = uint((nx_sel != 0u) ? n1.x : n0.x);
+            uint qy = uint((ny_sel != 0u) ? n1.y : n0.y);
+            float nwt = ((nx_sel != 0u) ? nw.x : (1.0f - nw.x))
+                      * ((ny_sel != 0u) ? nw.y : (1.0f - nw.y));
+            if (nwt < 0.04f) continue;
+
+            uint64_t key = pack_guide_key_raw_vis(cc, base_c, qx, qy);
+            LightGuideCellVis cell;
+            if (probe_bucket_pair_vis(table, bucket_mask, key, cell) && ((cell.count_and_age & 0xFFFFu) >= 1u)) {
+                corner_rad += unpack_rgb9e5_vis(cell.radiance_rgb9e5) * nwt;
+                corner_sl  += eval_guide_lobe_norm(cell, R) * nwt;
+                corner_nl  += eval_guide_lobe_norm(cell, N) * nwt;
+                corner_w   += nwt;
+            }
+        }
+        if (corner_w > 0.0f) {
+            float inv_cw = 1.0f / corner_w;
+            rad_sum += (corner_rad * inv_cw) * sw;
+            sl_sum  += (corner_sl  * inv_cw) * sw;
+            nl_sum  += (corner_nl  * inv_cw) * sw;
+            w_sum   += sw;
+        }
+    }
+
+    if (w_sum <= 1e-4f) {
+        // Fallback to exact cell or coarse cascade
+        uint64_t fkey = make_spatial_guide_key_vis(P, N, csz, base_c);
+        LightGuideCellVis fcell;
+        bool ok = probe_bucket_pair_vis(table, bucket_mask, fkey, fcell) && ((fcell.count_and_age & 0xFFFFu) >= 1u);
+        if (!ok && base_c + 1u < cascade_cnt) {
+            uint64_t ckey = make_spatial_guide_key_vis(P, N, csz * 2.0f, base_c + 1u);
+            ok = probe_bucket_pair_vis(table, bucket_mask, ckey, fcell) && ((fcell.count_and_age & 0xFFFFu) >= 1u);
+        }
+        if (!ok) return false;
+        out_irrad     = unpack_rgb9e5_vis(fcell.radiance_rgb9e5);
+        out_spec_lobe = eval_guide_lobe_norm(fcell, R);
+        out_norm_lobe = eval_guide_lobe_norm(fcell, N);
+        return true;
+    }
+
+    float inv_w = 1.0f / w_sum;
+    out_irrad     = rad_sum * inv_w;
+    out_spec_lobe = sl_sum * inv_w;
+    out_norm_lobe = nl_sum * inv_w;
+    return true;
+}
+
+// Cook-Torrance GGX Metallic-Roughness direct lighting
+float3 eval_ggx_direct(float3 N, float3 V, float3 L, float3 albedo, float roughness, float metallic, float3 light_rad) {
+    float ndl = max(dot(N, L), 0.0f);
+    if (ndl <= 0.0f) return float3(0.0f, 0.0f, 0.0f);
+    float ndv = max(dot(N, V), 0.02f);
+    float3 H  = normalize(V + L);
+    float ndh = max(dot(N, H), 0.0f);
+    float hdv = max(dot(H, V), 0.0f);
+
+    float a  = max(roughness * roughness, 0.002f);
+    float a2 = a * a;
+    float d_den = ndh * ndh * (a2 - 1.0f) + 1.0f;
+    float D = a2 / max(PI * d_den * d_den, 1e-6f);
+
+    float k = (roughness + 1.0f);
+    k = (k * k) * 0.125f;
+    float gv = ndv / (ndv * (1.0f - k) + k);
+    float gl = ndl / (ndl * (1.0f - k) + k);
+    float G  = gv * gl;
+
+    float3 F0 = lerp(float3(0.04f, 0.04f, 0.04f), albedo, metallic);
+    float3 F  = F0 + (1.0f - F0) * pow(1.0f - hdv, 5.0f);
+
+    float3 spec = (D * G * F) / max(4.0f * ndv * ndl, 1e-4f);
+    float3 kD   = (float3(1.0f, 1.0f, 1.0f) - F) * (1.0f - metallic);
+    return (kD * albedo * (1.0f / PI) + spec) * light_rad * ndl;
+}
+
+float3 aces_tonemap_srgb(float3 hdr) {
+    float3 x = max(hdr, float3(0.0f, 0.0f, 0.0f));
+    float3 mapped = saturate((x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f));
+    return pow(mapped, float3(1.0f / 2.2f, 1.0f / 2.2f, 1.0f / 2.2f));
 }
 
 bool is_selection_edge(int2 px, uint entity_id) {
@@ -438,65 +725,60 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
 
     bool has_g = (pc.bda_sirius_globals != nullptr);
     float base_cell = (has_g && pc.bda_sirius_globals[0].base_cell_size > 1e-4f)
-        ? pc.bda_sirius_globals[0].base_cell_size : 0.5f;
+        ? pc.bda_sirius_globals[0].base_cell_size : 0.45f;
     float3 sirius_origin = has_g ? pc.bda_sirius_globals[0].origin : float3(0.0f, 0.0f, 0.0f);
     uint cascade_cnt = (has_g && pc.bda_sirius_globals[0].cascade_count > 0u)
         ? pc.bda_sirius_globals[0].cascade_count : 4u;
+    uint active_inst = (has_g && pc.bda_sirius_globals[0].active_instance_count > 0u)
+        ? min(pc.bda_sirius_globals[0].active_instance_count, 48u) : 4u;
 
-    // Live 4x4 Clarberg Sirius Light Guide octahedral cell inspector inset (bottom-left of viewport)
+    float vp_x = has_g ? float(pc.bda_sirius_globals[0].pad.y & 0xFFFFu) : 0.0f;
+    float vp_y = has_g ? float((pc.bda_sirius_globals[0].pad.y >> 16u) & 0xFFFFu) : 0.0f;
+    float vp_w = (has_g && (pc.bda_sirius_globals[0].pad.z & 0xFFFFu) > 0u)
+        ? float(pc.bda_sirius_globals[0].pad.z & 0xFFFFu) : max(float(pc.fb_width), 1.0f);
+    float vp_h = (has_g && ((pc.bda_sirius_globals[0].pad.z >> 16u) & 0xFFFFu) > 0u)
+        ? float((pc.bda_sirius_globals[0].pad.z >> 16u) & 0xFFFFu) : max(float(pc.fb_height), 1.0f);
+
+    // Live 4x4 Clarberg Sirius Light Guide octahedral cell inspector inset
     if (show_guides_overlay != 0u && pc.bda_light_guides != 0ULL && vp_bottom_y > 120u) {
         int gx0 = int(vp_origin_x) + 14;
         int gy0 = int(vp_bottom_y) - 110;
         int gsize = 96;
         if (px.x >= gx0 && px.x < gx0 + gsize && px.y >= gy0 && px.y < gy0 + gsize) {
-            uint rel_x = uint(px.x - gx0);
-            uint rel_y = uint(px.y - gy0);
+            uint rel_x = uint(px.x - gx0), rel_y = uint(px.y - gy0);
             if (rel_x < 2u || rel_y < 2u || rel_x >= uint(gsize - 2) || rel_y >= uint(gsize - 2)) {
                 return float4(0.23f, 0.51f, 0.96f, 1.0f);
             }
             uint cell_col = min((rel_x * 4u) / uint(gsize), 3u);
             uint cell_row = min((rel_y * 4u) / uint(gsize), 3u);
-            uint local_x = (rel_x * 4u) % uint(gsize);
-            uint local_y = (rel_y * 4u) % uint(gsize);
-            if (local_x < 4u || local_y < 4u) {
+            if (((rel_x * 4u) % uint(gsize)) < 4u || ((rel_y * 4u) % uint(gsize)) < 4u) {
                 return float4(0.08f, 0.10f, 0.14f, 1.0f);
             }
-            LightGuideBucketVis* table = (LightGuideBucketVis*)pc.bda_light_guides;
-            uint inspect_eid = (selected_id != 0u && (selected_id & VIS_ENTITY_EDITOR_GIZMO_BIT) == 0u)
-                ? selected_id : 1u;
-            GpuInstanceXform sel_xf;
-            float3 sel_pos = float3(0.0f, 0.5f, 0.0f);
-            float3 sel_n = float3(0.0f, 1.0f, 0.0f);
-            if (resolve_instance_xform(inspect_eid, sel_xf)) {
-                sel_pos = float3(sel_xf.world_rel_cam[0][3], sel_xf.world_rel_cam[1][3], sel_xf.world_rel_cam[2][3]);
-                sel_n = transform_face_normal_vis(sel_xf, 4u);
-            }
-            uint sc = select_sirius_cascade_vis(sel_pos, sirius_origin, base_cell, cascade_cnt);
-            uint64_t skey = make_spatial_guide_key_vis(sel_pos, sel_n, base_cell * float(1u << sc), sc);
-            LightGuideCellVis icell;
             float w_norm = 0.05f;
-            if (probe_bucket_pair_vis(table, pc.light_guide_bucket_mask, skey, icell)) {
-                w_norm = float(guide_bin_u8(icell, cell_row, cell_col)) * (1.0f / 255.0f);
+            if (has_g && pc.bda_sirius_globals[0].bda_guide_readback != 0ULL) {
+                LightGuideCellVis* rb = (LightGuideCellVis*)pc.bda_sirius_globals[0].bda_guide_readback;
+                LightGuideCellVis icell = rb[0];
+                if ((icell.key & 1ULL) != 0ULL) {
+                    w_norm = float(guide_bin_u8(icell, cell_row, cell_col)) * (1.0f / 255.0f);
+                }
             }
             return float4(heatmap_sirius(w_norm), 1.0f);
         }
     }
 
-    float2 uv = frag_coord.xy / max(float2(float(pc.fb_width), float(pc.fb_height)), float2(1.0f, 1.0f));
+    float2 vp_uv = (frag_coord.xy - float2(vp_x, vp_y)) / float2(vp_w, vp_h);
     if (entity_id == 0u) {
-        float3 top_col = float3(0.06f, 0.08f, 0.11f);
-        float3 bot_col = float3(0.11f, 0.13f, 0.18f);
-        float3 bg = lerp(top_col, bot_col, uv.y);
-        float2 g = abs(frac(frag_coord.xy * (1.0f / 32.0f)) - 0.5f);
-        float grid = (min(g.x, g.y) < 0.025f) ? 0.035f : 0.0f;
+        float3 top_col = float3(0.055f, 0.068f, 0.095f);
+        float3 bot_col = float3(0.095f, 0.112f, 0.148f);
+        float3 bg = lerp(top_col, bot_col, saturate(vp_uv.y));
+        float2 g = abs(frac(frag_coord.xy * (1.0f / 36.0f)) - 0.5f);
+        float grid = (min(g.x, g.y) < 0.020f) ? 0.018f : 0.0f;
         return float4(bg + grid, 1.0f);
     }
 
-    // Partition bit 30: EDITOR_GIZMO handles render with crisp unlit axis tint & highlight
     if ((entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u) {
         float3 gcol = gizmo_axis_color(entity_id, material_id);
-        bool active_gizmo = (selected_id != 0u && entity_id == selected_id)
-            || ((entity_id & 0x100u) != 0u);
+        bool active_gizmo = (selected_id != 0u && entity_id == selected_id) || ((entity_id & 0x100u) != 0u);
         if (active_gizmo) {
             bool edge = is_selection_edge(px, entity_id);
             gcol = edge ? float3(1.0f, 0.96f, 0.72f) : lerp(gcol, float3(1.0f, 0.96f, 0.85f), 0.30f);
@@ -504,47 +786,74 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
         return float4(saturate(gcol), 1.0f);
     }
 
-    uint face = (prim_id >> 1u) % 6u;
-    float3 n = float3(0.0f, 1.0f, 0.0f);
-    if (face == 0u) n = float3(0.0f, 0.0f, 1.0f);
-    else if (face == 1u) n = float3(0.0f, 0.0f, -1.0f);
-    else if (face == 2u) n = float3(1.0f, 0.0f, 0.0f);
-    else if (face == 3u) n = float3(-1.0f, 0.0f, 0.0f);
-    else if (face == 4u) n = float3(0.0f, 1.0f, 0.0f);
-    else n = float3(0.0f, -1.0f, 0.0f);
-
+    uint inst_idx = 0u;
     GpuInstanceXform inst_xf;
-    float3 probe_pos = float3(0.0f, 0.5f, 0.0f);
-    if (resolve_instance_xform(entity_id, inst_xf)) {
-        probe_pos = float3(inst_xf.world_rel_cam[0][3], inst_xf.world_rel_cam[1][3], inst_xf.world_rel_cam[2][3]);
-        n = transform_face_normal_vis(inst_xf, face);
+    GpuInstanceMeta  inst_meta;
+    float3 P = float3(0.0f, 0.5f, 0.0f);
+    float3 N = float3(0.0f, 1.0f, 0.0f);
+    float2 surf_uv = float2(0.0f, 0.0f);
+
+    if (resolve_instance_full(entity_id, inst_idx, inst_xf, inst_meta)) {
+        float2 ndc_p = vp_uv * 2.0f - 1.0f;
+        reconstruct_barycentric_surface(inst_xf, inst_meta, prim_id, ndc_p, P, N, surf_uv);
     }
 
-    float3 sun = normalize(pc.sun_dir);
-    float ndl = max(dot(n, sun), 0.0f);
-    float hemi = 0.24f + 0.14f * (n.y * 0.5f + 0.5f);
-    float3 base = entity_palette(material_id);
-    float3 col = base * (hemi + 0.72f * ndl);
+    GpuMaterial32 mat = load_pbr_material(material_id);
+    // Subtle tactile architectural stone/plaster micro-grain on matte surfaces
+    if (mat.roughness > 0.62f && max(mat.emissive.x, max(mat.emissive.y, mat.emissive.z)) <= 0.01f) {
+        float grain = sin(P.x * 19.0f + P.z * 17.0f) * cos(P.y * 23.0f - P.x * 11.0f);
+        mat.albedo *= (1.0f + grain * 0.025f);
+    }
 
-    // Canonical Sirius RCPG fused 32-byte World Cache + Light Guide wave-coalesced lookup
+    float3 cam_pos = (pc.bda_camera != nullptr) ? pc.bda_camera->cam_local_m : float3(0.0f, 2.5f, 6.5f);
+    float3 V = normalize(cam_pos - P);
+    float3 R = reflect(-V, N);
+    float3 sun = normalize(pc.sun_dir);
+
+    float sun_vis = eval_soft_sun_shadow(P, N, sun, inst_idx, active_inst);
+    float3 sun_rad = float3(2.65f, 2.42f, 2.08f);
+    float3 hdr = eval_ggx_direct(N, V, sun, mat.albedo, mat.roughness, mat.metallic, sun_rad * sun_vis);
+
+    // Subtle grounded baseline fill (keeps shadowed side crisp & dark when Sirius GI is OFF)
+    float3 F0 = lerp(float3(0.04f, 0.04f, 0.04f), mat.albedo, mat.metallic);
+    float ndv = max(dot(N, V), 0.02f);
+    float r_inv = 1.0f - mat.roughness;
+    float3 F_env = F0 + (max(float3(r_inv, r_inv, r_inv), F0) - F0) * pow(1.0f - ndv, 5.0f);
+    float3 kD_env = (float3(1.0f, 1.0f, 1.0f) - F_env) * (1.0f - mat.metallic);
+
+    float3 base_sky = lerp(float3(0.022f, 0.026f, 0.036f), float3(0.055f, 0.072f, 0.105f), N.y * 0.5f + 0.5f);
+    hdr += kD_env * mat.albedo * base_sky;
+
+    // Specular studio environment horizon reflection (subtle even without GI)
+    float3 env_refl = lerp(float3(0.04f, 0.05f, 0.07f), float3(0.24f, 0.30f, 0.40f), saturate(R.y * 0.5f + 0.5f));
+    hdr += F_env * env_refl * (1.0f - mat.roughness * 0.65f);
+
+    // Real Surface-to-Surface Sirius RCPG Indirect GI (Diffuse Color Bleed + Glossy Bounce)
     if (pc.sirius_guiding_enabled != 0u && pc.bda_light_guides != 0ULL) {
         LightGuideBucketVis* table = (LightGuideBucketVis*)pc.bda_light_guides;
-        uint cascade = select_sirius_cascade_vis(probe_pos, sirius_origin, base_cell, cascade_cnt);
-        uint64_t gkey = make_spatial_guide_key_vis(probe_pos, n, base_cell * float(1u << cascade), cascade);
-        LightGuideCellVis cell;
-        if (lookup_light_guide_cell(table, pc.light_guide_bucket_mask, gkey, cell)) {
-            float3 cached_rad = unpack_rgb9e5_vis(cell.radiance_rgb9e5);
-            float lobe = eval_guide_lobe_norm(cell, n);
-            col += base * cached_rad * (0.28f + 0.42f * lobe);
+        float3 gi_irrad;
+        float  spec_lobe, norm_lobe;
+        if (sample_sirius_gi_smooth(
+                table, pc.light_guide_bucket_mask, P, N, R,
+                sirius_origin, base_cell, cascade_cnt, frag_coord.xy,
+                gi_irrad, spec_lobe, norm_lobe)) {
+            hdr += kD_env * mat.albedo * gi_irrad;
+            float gloss = (1.0f - mat.roughness) * (1.0f - mat.roughness);
+            hdr += F_env * gi_irrad * (0.35f + 0.95f * spec_lobe) * gloss;
             if (show_guides_overlay != 0u) {
-                col = lerp(col, heatmap_sirius(lobe), 0.48f);
+                float3 srgb_tmp = aces_tonemap_srgb(hdr + mat.emissive);
+                srgb_tmp = lerp(srgb_tmp, heatmap_sirius(norm_lobe), 0.45f);
+                return float4(saturate(srgb_tmp), 1.0f);
             }
         }
     }
 
+    hdr += mat.emissive;
+    float3 col = aces_tonemap_srgb(hdr);
+
     if (selected_id != 0u && entity_id == selected_id) {
         bool edge = is_selection_edge(px, entity_id);
-        col = edge ? float3(0.98f, 0.74f, 0.22f) : lerp(col, float3(1.0f, 0.94f, 0.78f), 0.10f);
+        col = edge ? float3(0.98f, 0.74f, 0.22f) : lerp(col, float3(1.0f, 0.95f, 0.82f), 0.06f);
     }
 
     return float4(saturate(col), 1.0f);

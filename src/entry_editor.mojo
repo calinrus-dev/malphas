@@ -62,7 +62,7 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
         return -3
 
     var state_ptr = Pointer[EditorWorldState, MutUntrackedOrigin](unsafe_from_address=Int(mem.value()))
-    var rc = editor_world_init(state_ptr[], h[].alloc_pages_fn, h[].free_pages_fn, 0)
+    var rc = editor_world_init(state_ptr[], h[].alloc_pages_fn, h[].free_pages_fn, 8)
     if rc != 0:
         h[].free_pages_fn(mem.value(), WORLD_PAGE_BYTES)
         return rc

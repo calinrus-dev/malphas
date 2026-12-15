@@ -1,5 +1,6 @@
 #include "vk_alloc.h"
 #include "vk_graph.h"
+#include "vk_mesh.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -258,5 +259,100 @@ int main(void) {
            rg.live_pass_count, rg.pass_count, rg.barrier_count,
            (double)rg.transient_unaliased_bytes / (1024.0 * 1024.0),
            (double)rg.transient_peak_bytes / (1024.0 * 1024.0));
+
+    /* C11 MPAK / MMESH / MMAT binary parser + corruption rejection gate */
+    {
+        GpuMaterial32 def_mats[16];
+        const uint32_t def_n = malphas_default_pbr_materials(def_mats, 16u);
+        CHECK(def_n == 10u, "default pbr material count");
+        CHECK(def_mats[7].emissive[0] > 1.0f, "default emissive panel radiance");
+
+        /* Build minimal valid 1-triangle MMSH0001 blob in memory (64B aligned sections) */
+        uint8_t mesh_blob[64u + 64u + 128u + 64u];
+        memset(mesh_blob, 0, sizeof(mesh_blob));
+        MmeshHeaderC mh;
+        memset(&mh, 0, sizeof(mh));
+        mh.magic = MALPHAS_MMSH_MAGIC_U64;
+        mh.version = MALPHAS_ASSET_VERSION_U32;
+        mh.vertex_count = 3u;
+        mh.index_count = 3u;
+        mh.meshlet_count = 0u;
+        mh.material_index = 1u;
+        mh.aabb_min[0] = -0.5f; mh.aabb_min[1] = -0.5f; mh.aabb_min[2] = -0.5f;
+        mh.aabb_max[0] =  0.5f; mh.aabb_max[1] =  0.5f; mh.aabb_max[2] =  0.5f;
+        mh.bound_radius = 0.87f;
+        memcpy(mesh_blob, &mh, sizeof(mh));
+        uint32_t tri_idx[3] = { 0u, 1u, 2u };
+        memcpy(mesh_blob + 64u + 64u + 128u, tri_idx, sizeof(tri_idx));
+
+        MalphasMmeshView mv;
+        CHECK(malphas_mmesh_parse(mesh_blob, sizeof(mesh_blob), &mv) == 0, "valid mmesh parse");
+        CHECK(mv.header.vertex_count == 3u && mv.indices[2] == 2u, "mmesh fields");
+
+        /* Out-of-bounds vertex index must be rejected */
+        uint32_t bad_idx[3] = { 0u, 1u, 99u };
+        memcpy(mesh_blob + 64u + 64u + 128u, bad_idx, sizeof(bad_idx));
+        CHECK(malphas_mmesh_parse(mesh_blob, sizeof(mesh_blob), &mv) != 0, "reject bad index");
+        memcpy(mesh_blob + 64u + 64u + 128u, tri_idx, sizeof(tri_idx));
+
+        /* Build minimal valid MMAT0001 blob */
+        uint8_t mat_blob[sizeof(MmatHeaderC) + sizeof(GpuMaterial32) * 2u];
+        memset(mat_blob, 0, sizeof(mat_blob));
+        MmatHeaderC mth;
+        memset(&mth, 0, sizeof(mth));
+        mth.magic = MALPHAS_MMAT_MAGIC_U64;
+        mth.version = MALPHAS_ASSET_VERSION_U32;
+        mth.material_count = 2u;
+        memcpy(mat_blob, &mth, sizeof(mth));
+        memcpy(mat_blob + sizeof(MmatHeaderC), def_mats, sizeof(GpuMaterial32) * 2u);
+
+        const GpuMaterial32* parsed_mats = NULL;
+        uint32_t parsed_mcount = 0u;
+        CHECK(malphas_mmat_parse(mat_blob, sizeof(mat_blob), &parsed_mats, &parsed_mcount) == 0, "valid mmat parse");
+        CHECK(parsed_mcount == 2u && parsed_mats != NULL, "mmat count");
+
+        /* Pack both into a valid MPAK0001 archive and verify binary-search lookup + checksum tampering */
+        const size_t off_mesh = 64u;
+        const size_t off_mat  = off_mesh + sizeof(mesh_blob);
+        const size_t off_toc  = off_mat + sizeof(mat_blob);
+        const size_t tot_sz   = off_toc + 2u * sizeof(MpakTocEntryC);
+        uint8_t* pak = (uint8_t*)calloc(1u, tot_sz);
+        CHECK(pak != NULL, "pak alloc");
+        memcpy(pak + off_mesh, mesh_blob, sizeof(mesh_blob));
+        memcpy(pak + off_mat,  mat_blob,  sizeof(mat_blob));
+
+        MpakTocEntryC toc[2];
+        memset(toc, 0, sizeof(toc));
+        const uint64_t h_mesh = malphas_fnv1a_64("mesh/0.mmesh", 12u);
+        const uint64_t h_mat  = malphas_fnv1a_64("materials.mmat", 14u);
+        const int mesh_first = (h_mesh < h_mat) ? 1 : 0;
+        toc[mesh_first ? 0 : 1] = (MpakTocEntryC){ h_mesh, off_mesh, sizeof(mesh_blob), 1u, 0u };
+        toc[mesh_first ? 1 : 0] = (MpakTocEntryC){ h_mat,  off_mat,  sizeof(mat_blob),  2u, 0u };
+        memcpy(pak + off_toc, toc, sizeof(toc));
+
+        MpakHeaderC ph;
+        memset(&ph, 0, sizeof(ph));
+        ph.magic        = MALPHAS_MPAK_MAGIC_U64;
+        ph.version      = MALPHAS_ASSET_VERSION_U32;
+        ph.entry_count  = 2u;
+        ph.toc_offset   = off_toc;
+        ph.data_offset  = 64u;
+        ph.total_size   = tot_sz;
+        ph.toc_checksum = malphas_fnv1a_64(pak + off_toc, sizeof(toc));
+        memcpy(pak, &ph, sizeof(ph));
+
+        MalphasMpakView pv;
+        MalphasMpakSlice sl;
+        CHECK(malphas_mpak_open_mem(pak, tot_sz, &pv) == 0, "valid mpak open");
+        CHECK(malphas_mpak_find_path(&pv, "mesh/0.mmesh", &sl) == 0 && sl.size == sizeof(mesh_blob), "find mesh");
+        CHECK(malphas_mpak_find_path(&pv, "materials.mmat", &sl) == 0 && sl.size == sizeof(mat_blob), "find mats");
+        CHECK(malphas_mpak_find_path(&pv, "missing.mmesh", &sl) != 0, "miss rejected");
+
+        /* Flip 1 bit in TOC -> checksum mismatch must reject */
+        pak[off_toc + 24u] ^= 1u;
+        CHECK(malphas_mpak_open_mem(pak, tot_sz, &pv) != 0, "corrupt toc rejected");
+        free(pak);
+        printf("PASS VK_MESH C11 | mpak+mmesh+mmat parser & corruption gates OK\n");
+    }
     return 0;
 }

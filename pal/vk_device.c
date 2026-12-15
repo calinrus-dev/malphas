@@ -641,16 +641,13 @@ int32_t malphas_vk_device_init_wayland(
 int32_t malphas_vk_alloc_renderer_buffers(MalphasVkRenderer* r, MalphasVkCaps* caps) {
     const VkFlags ssbo       = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     const VkFlags ssbo_clr   = ssbo | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    const VkFlags idx_usage  = ssbo | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
     const VkFlags ind_usage  = ssbo_clr | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
     const VkFlags dev_local  = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     const VkFlags host_vis   = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     const VkFlags host_rebar = dev_local | host_vis;
     const VkFlags host_read  = host_vis | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
 
-    if (malphas_vk_create_bda_buffer_ex(r, 256u, ssbo, host_rebar, host_vis, 1u, &r->buf_verts) != 0 ||
-        malphas_vk_create_bda_buffer_ex(r, 256u, idx_usage, host_rebar, host_vis, 1u, &r->buf_indices) != 0 ||
-        malphas_vk_create_bda_buffer_ex(r, sizeof(GpuMeshAsset) * MAX_MESH_ASSETS, ssbo, host_rebar, host_vis, 1u, &r->buf_mesh_assets) != 0 ||
+    if (malphas_vk_create_bda_buffer_ex(r, sizeof(GpuMeshAsset) * MAX_MESH_ASSETS, ssbo, host_rebar, host_vis, 1u, &r->buf_mesh_assets) != 0 ||
         malphas_vk_create_bda_buffer_ex(r, sizeof(GpuInstanceXform) * MAX_SCENE_INSTANCES, ssbo_clr, dev_local, dev_local, 0u, &r->buf_inst_xform) != 0 ||
         malphas_vk_create_bda_buffer_ex(r, sizeof(GpuInstanceMeta) * MAX_SCENE_INSTANCES, ssbo_clr, dev_local, dev_local, 0u, &r->buf_inst_meta) != 0 ||
         malphas_vk_create_bda_buffer_ex(r, sizeof(DirtyWorldAabb) * DIRTY_AABB_CAPACITY, ssbo_clr, dev_local, dev_local, 0u, &r->buf_dirty_aabbs) != 0 ||
@@ -682,8 +679,7 @@ int32_t malphas_vk_alloc_renderer_buffers(MalphasVkRenderer* r, MalphasVkCaps* c
 }
 
 void malphas_vk_destroy_renderer_buffers(MalphasVkRenderer* r) {
-    malphas_vk_destroy_bda_buffer(r, &r->buf_verts);
-    malphas_vk_destroy_bda_buffer(r, &r->buf_indices);
+    malphas_vk_mesh_pool_destroy(r);
     malphas_vk_destroy_bda_buffer(r, &r->buf_mesh_assets);
     malphas_vk_destroy_bda_buffer(r, &r->buf_inst_xform);
     malphas_vk_destroy_bda_buffer(r, &r->buf_inst_meta);

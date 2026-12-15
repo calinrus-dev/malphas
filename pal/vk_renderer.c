@@ -88,8 +88,8 @@ static int32_t renderer_create_finish(
     if (rc == 0) rc = malphas_vk_alloc_renderer_buffers(r, caps);
     if (rc == 0 && malphas_vk_create_ui_atlas(r, UI_ATLAS_DEFAULT_W, UI_ATLAS_DEFAULT_H) != 0) rc = -15;
     if (rc == 0) {
-        malphas_vk_populate_scene_geometry(r);
-        if (malphas_vk_build_swapchain_resources(r, width, height) != 0) rc = -16;
+        if (malphas_vk_mesh_pool_init(r, NULL) != 0) rc = -15;
+        if (rc == 0 && malphas_vk_build_swapchain_resources(r, width, height) != 0) rc = -16;
     }
     if (rc == 0) rc = malphas_vk_create_pipelines(r, caps, shader_dir);
 
@@ -310,8 +310,9 @@ int32_t malphas_vk_renderer_draw_frame(
     memset(sg, 0, sizeof(*sg));
     sg->bda_dirty_aabbs         = r->buf_dirty_aabbs.bda;
     sg->bda_guide_readback      = r->buf_guide_readback[fi].bda;
-    sg->base_cell_size          = 0.5f;
-    sg->inv_base_cell_size      = 2.0f;
+    sg->bda_materials           = r->buf_materials.bda;
+    sg->base_cell_size          = 0.45f;
+    sg->inv_base_cell_size      = 1.0f / 0.45f;
     sg->ema_min_alpha           = 0.04f;
     sg->defensive_bsdf_prob     = 0.25f;
     sg->dirty_aabb_count        = dirty_aabb_count;
@@ -326,6 +327,9 @@ int32_t malphas_vk_renderer_draw_frame(
     sg->selected_entity_id      = selected_entity_id;
     sg->frame_index             = (uint32_t)frame->frame_index;
     sg->flags                   = frame->sirius_guiding_enabled ? 1u : 0u;
+    sg->pad[0]                  = r->material_count;
+    sg->pad[1]                  = (vp_x & 0xFFFFu) | ((vp_y & 0xFFFFu) << 16u);
+    sg->pad[2]                  = (vp_w & 0xFFFFu) | ((vp_h & 0xFFFFu) << 16u);
 
     uint32_t cx = frame->mouse_x < 0.0f ? 0u : (uint32_t)frame->mouse_x;
     uint32_t cy = frame->mouse_y < 0.0f ? 0u : (uint32_t)frame->mouse_y;
@@ -481,6 +485,7 @@ int32_t malphas_vk_renderer_draw_frame(
     malphas_rg_pass_use(rg, p_sir_inv, r_sirius, MALPHAS_RG_USAGE_COMPUTE_RW);
 
     const uint32_t p_sir_upd = malphas_rg_add_pass(rg, "SiriusUpdate", MALPHAS_RG_PASS_COMPUTE, 1u);
+    malphas_rg_pass_use(rg, p_sir_upd, r_vis, MALPHAS_RG_USAGE_COMPUTE_READ);
     malphas_rg_pass_use(rg, p_sir_upd, r_sirius, MALPHAS_RG_USAGE_COMPUTE_RW);
 
     const uint32_t p_resolve = malphas_rg_add_pass(rg, "ResolveAndUI", MALPHAS_RG_PASS_GRAPHICS, 1u);
@@ -609,6 +614,7 @@ int32_t malphas_vk_renderer_draw_frame(
     malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_sir_inv].ts_begin, 0u);
     if (dirty_count > 0u && frame->sirius_guiding_enabled != 0u) {
         r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->sirius_invalidate_pipe);
+        r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->sirius_layout, 0u, 1u, &r->desc_set, 0u, NULL);
         r->cmd_push_constants(cb, r->sirius_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u, &pc);
         r->cmd_dispatch(cb, (GUIDE_BUFFER_CAP + 63u) / 64u, 1u, 1u);
     }
@@ -619,9 +625,9 @@ int32_t malphas_vk_renderer_draw_frame(
     malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_sir_upd].ts_begin, 0u);
     VkPipeline sir_pipe = (frame->sirius_guiding_enabled != 0u) ? r->sirius_pipe_on : r->sirius_pipe_off;
     uint32_t probe_inst = draw_instances > 4096u ? 4096u : draw_instances;
-    uint32_t guide_wg   = (probe_inst * 6u + 63u) / 64u;
-    if (guide_wg == 0u) guide_wg = 1u;
+    uint32_t guide_wg   = (probe_inst * 6u + 1536u + 63u) / 64u;
     r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sir_pipe);
+    r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->sirius_layout, 0u, 1u, &r->desc_set, 0u, NULL);
     r->cmd_push_constants(cb, r->sirius_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u, &pc);
     r->cmd_dispatch(cb, guide_wg, 1u, 1u);
     malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_sir_upd].ts_end, 1u);

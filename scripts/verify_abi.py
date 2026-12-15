@@ -120,6 +120,7 @@ def compile_and_run_c_gates() -> bool:
                 str(ROOT / "tests" / "test_vk_alloc.c"),
                 str(ROOT / "pal" / "vk_alloc.c"),
                 str(ROOT / "pal" / "vk_graph.c"),
+                str(ROOT / "pal" / "vk_mesh.c"),
                 f"/Fe:{exe_alloc}",
                 f"/Fo:{build_dir}\\",
             ],
@@ -137,6 +138,7 @@ def compile_and_run_c_gates() -> bool:
                 str(ROOT / "pal" / "vk_alloc.c"),
                 str(ROOT / "pal" / "vk_graph.c"),
                 str(ROOT / "pal" / "vk_device.c"),
+                str(ROOT / "pal" / "vk_mesh.c"),
                 str(ROOT / "pal" / "vk_pipelines.c"),
                 str(ROOT / "pal" / "vk_renderer.c"),
                 "user32.lib",
@@ -168,6 +170,7 @@ def compile_and_run_c_gates() -> bool:
             f'"{ROOT / "tests" / "test_vk_alloc.c"}" '
             f'"{ROOT / "pal" / "vk_alloc.c"}" '
             f'"{ROOT / "pal" / "vk_graph.c"}" '
+            f'"{ROOT / "pal" / "vk_mesh.c"}" '
             f'/Fe:"{exe_alloc}" /Fo:"{build_dir}\\\\" || exit /b 1\r\n'
             f'cl /nologo /std:c11 /W4 /WX /O2 /I"{ROOT / "pal"}" '
             f'"{ROOT / "pal" / "pal_win32.c"}" '
@@ -178,6 +181,7 @@ def compile_and_run_c_gates() -> bool:
             f'"{ROOT / "pal" / "vk_alloc.c"}" '
             f'"{ROOT / "pal" / "vk_graph.c"}" '
             f'"{ROOT / "pal" / "vk_device.c"}" '
+            f'"{ROOT / "pal" / "vk_mesh.c"}" '
             f'"{ROOT / "pal" / "vk_pipelines.c"}" '
             f'"{ROOT / "pal" / "vk_renderer.c"}" user32.lib '
             f'/Fe:"{exe_pal}" /Fo:"{build_dir}\\\\" || exit /b 1\r\n',
@@ -222,6 +226,7 @@ def compile_and_run_c_gates() -> bool:
                 str(ROOT / "pal" / "vk_alloc.c"),
                 str(ROOT / "pal" / "vk_graph.c"),
                 str(ROOT / "pal" / "vk_device.c"),
+                str(ROOT / "pal" / "vk_mesh.c"),
                 str(ROOT / "pal" / "vk_pipelines.c"),
                 str(ROOT / "pal" / "vk_renderer.c"),
                 *extra_libs,
@@ -242,6 +247,7 @@ def compile_and_run_c_gates() -> bool:
                 str(ROOT / "tests" / "test_vk_alloc.c"),
                 str(ROOT / "pal" / "vk_alloc.c"),
                 str(ROOT / "pal" / "vk_graph.c"),
+                str(ROOT / "pal" / "vk_mesh.c"),
                 *extra_libs,
                 "-o", str(exe_alloc),
             ],

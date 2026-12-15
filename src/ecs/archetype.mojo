@@ -154,7 +154,8 @@ struct EntityRecord(TrivialRegisterPassable):
 struct PrefabTemplate(TrivialRegisterPassable):
     """32-byte zero-copy (IsA, Prefab) template inherited by spawned instances."""
     var prefab_id: UInt32
-    var material_id: UInt32
+    var material_id: UInt16
+    var mesh_asset_id: UInt16
     var default_comp_mask: UInt64
     var scale_x: Float32
     var scale_y: Float32

@@ -24,13 +24,21 @@ from ecs.slab import (
     slab_has_col,
     slab_header,
     unpack_material_id,
+    unpack_mesh_asset_id,
 )
 from ecs.world import (
     EcsWorld,
     PREFAB_AMBER,
+    PREFAB_CHROME_ORB,
+    PREFAB_COLUMN,
     PREFAB_EMERALD,
+    PREFAB_GOLD_ORB,
+    PREFAB_LIGHT_CANOPY,
     PREFAB_MONOLITH,
     PREFAB_PEDESTAL,
+    PREFAB_WALL_BACK,
+    PREFAB_WALL_CRIMSON,
+    PREFAB_WALL_TEAL,
     ecs_despawn_recursive,
     ecs_get_telemetry,
     ecs_is_alive,
@@ -327,13 +335,15 @@ def scene_duplicate_selected(
     var sy = slab_col_f32(rec.slab_ptr, COL_SCALE_Y)[unsafe_offset=r] if (hdr.comp_mask & COMP_RENDER) != 0 else Float32(1.0)
     var sz = slab_col_f32(rec.slab_ptr, COL_SCALE_Z)[unsafe_offset=r] if (hdr.comp_mask & COMP_RENDER) != 0 else Float32(1.0)
     var yaw = slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=r] if (hdr.comp_mask & COMP_RENDER) != 0 else Float32(0.0)
-    var mat = unpack_material_id(slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=r]) if (hdr.comp_mask & COMP_RENDER) != 0 else UInt32(1)
+    var meta_raw = slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=r] if (hdr.comp_mask & COMP_RENDER) != 0 else UInt32(1)
+    var mat = unpack_material_id(meta_raw)
+    var mesh_id = unpack_mesh_asset_id(meta_raw)
     var d0 = slab_col_f32(rec.slab_ptr, COL_DATA_0)[unsafe_offset=r] if (hdr.comp_mask & COMP_DATA) != 0 else Float32(0.0)
 
     var clone = ecs_spawn_archetype(
         state.ecs, alloc_fn, free_fn,
         arch.comp_mask, arch.prefab_pair, parent,
-        lx + Float32(0.65), ly, lz, vx, vy, vz, sx, sy, sz, yaw, mat, d0,
+        lx + Float32(0.65), ly, lz, vx, vy, vz, sx, sy, sz, yaw, mat, d0, mesh_id,
     )
     if clone != INVALID_ENTITY:
         state.selected_entity_id = clone
@@ -386,10 +396,12 @@ def scene_toggle_visibility(
 
 
 def _prefab_icon(prefab_id: UInt32) -> UInt32:
-    if prefab_id == PREFAB_AMBER:
+    if prefab_id == PREFAB_AMBER or prefab_id == PREFAB_CHROME_ORB or prefab_id == PREFAB_GOLD_ORB:
         return ICON_SPHERE
-    if prefab_id == PREFAB_EMERALD:
+    if prefab_id == PREFAB_LIGHT_CANOPY:
         return ICON_LIGHT
+    if prefab_id == PREFAB_EMERALD:
+        return ICON_SPHERE
     if prefab_id == PREFAB_PEDESTAL:
         return ICON_CAMERA
     return ICON_CUBE
