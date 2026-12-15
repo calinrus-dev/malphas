@@ -145,13 +145,20 @@ def main() -> int:
         return 1
 
     entry_file = ROOT / "src" / f"entry_{args.entry}.mojo"
+    stolas_src = ROOT / "deps" / "stolas" / "src"
+    stolas_pal = ROOT / "deps" / "stolas" / "pal"
     build_dir = ROOT / "build" / f"{args.target}-{args.entry}"
     build_dir.mkdir(parents=True, exist_ok=True)
 
     if args.target == "host":
         ext = ".dylib" if platform.system() == "Darwin" else ".so"
         out_lib = build_dir / f"libmalphas_core{ext}"
-        run_cmd([mojo, "build", "-I", str(ROOT / "src"), "--emit", "shared-lib", str(entry_file), "-o", str(out_lib)])
+        run_cmd([
+            mojo, "build",
+            "-I", str(ROOT / "src"),
+            "-I", str(stolas_src),
+            "--emit", "shared-lib", str(entry_file), "-o", str(out_lib),
+        ])
         check_symbol_whitelist(out_lib)
         return 0
 
@@ -162,7 +169,9 @@ def main() -> int:
 
     ir_file = build_dir / "malphas_core.ll"
     run_cmd([
-        mojo, "build", "-I", str(ROOT / "src"),
+        mojo, "build",
+        "-I", str(ROOT / "src"),
+        "-I", str(stolas_src),
         "-D", "ASSERT=none",
         "--emit", "llvm", str(entry_file), "-o", str(ir_file),
     ])
@@ -182,9 +191,10 @@ def main() -> int:
         check_symbol_whitelist(obj_file)
         run_cmd([
             clang, "--target=x86_64-pc-windows-msvc", "-O2", "-ffreestanding",
-            "-fno-builtin", "-fno-stack-protector", "-DMALPHAS_WIN64_FREESTANDING_DLL",
+            "-fno-builtin", "-fno-stack-protector", "-DSTOLAS_WIN64_FREESTANDING_DLL",
+            "-I", str(stolas_pal),
             "-I", str(ROOT / "pal"),
-            "-c", str(ROOT / "pal" / "kgen_rt_shim.c"), "-o", str(shim_obj),
+            "-c", str(stolas_pal / "stolas_kgen_shim.c"), "-o", str(shim_obj),
         ])
         lld_link = shutil.which("lld-link")
         if lld_link:

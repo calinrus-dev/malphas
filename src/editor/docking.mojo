@@ -24,7 +24,7 @@ from ui.ui import (
     ICON_GIZMO_SCALE,
     ICON_GRID,
     ICON_KEYS,
-    ICON_MALPHAS,
+    ICON_BRAND,
     ICON_MAXIMIZE,
     ICON_OPEN,
     ICON_PANEL_LEFT,
@@ -266,7 +266,7 @@ def draw_topbar(
 
     # Brand: Minimalist Raven-Architect M mark + geometric wordmark
     var mark = th.scaled(20.0)
-    _ = ui_emit_icon_ctx(state.ui_ctx, x, cy - mark * 0.5, mark, ICON_MALPHAS, th.text_primary, state.ui_ctx.clip.current())
+    _ = ui_emit_icon_ctx(state.ui_ctx, x, cy - mark * 0.5, mark, ICON_BRAND, th.text_primary, state.ui_ctx.clip.current())
     x += mark + th.pad_sm
     var brand_w = ui_measure_text_ctx(state.ui_ctx, String("MALPHAS"), th.font_md)
     ui_label(state.ui_ctx, UiRect(x, rect.y, brand_w + th.pad_xs, rect.h), String("MALPHAS"), th.text_primary, th.font_md)
