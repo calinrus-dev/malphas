@@ -43,6 +43,7 @@ from ecs.slab import (
     COL_DATA_0,
     INVALID_GPU_SLOT,
     slab_header,
+    slab_planar_base,
     slab_col0_block,
     slab_col_entity_ids,
     slab_col_f32,
@@ -470,18 +471,29 @@ def ecs_spawn_batch_from_buffers(
             world.next_entity_index = UInt32(base_eidx + batch)
             var a16 = UInt16(arch_idx)
             var da = make_depth_alive(0, 1)
+            comptime assert size_of[EntityRecord]() == 16, "EntityRecord must be 16 bytes for SIMD batch store"
+            var ents_u64 = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(ents))
+            var base_meta = UInt64(a16) | (UInt64(col0_blk) << 48) | (UInt64(da) << 56)
             var ke = 0
             var lane_u64 = SIMD[DType.uint64, 4](0, 1, 2, 3)
+            var rec_step = SIMD[DType.uint64, 4](0, UInt64(2) << 16, 0, UInt64(2) << 16)
+            var rec_lo = SIMD[DType.uint64, 4](
+                slab, base_meta | (UInt64(start_row) << 16),
+                slab, base_meta | (UInt64(start_row + 1) << 16),
+            )
+            var rec_hi = rec_lo + rec_step
+            var rec_step4 = SIMD[DType.uint64, 4](0, UInt64(4) << 16, 0, UInt64(4) << 16)
             while ke + 4 <= batch:
                 var b_eid = UInt64(base_eidx + ke)
                 var vec_e = SIMD[DType.uint64, 4](b_eid) + lane_u64
                 eids_p.unsafe_store(start_row + ke, vec_e)
                 if out_entities_ptr != 0:
                     out_eids.unsafe_store(spawned + ke, vec_e)
-                ents[unsafe_offset=base_eidx + ke] = EntityRecord(slab, a16, UInt16(start_row + ke), 0, col0_blk, da)
-                ents[unsafe_offset=base_eidx + ke + 1] = EntityRecord(slab, a16, UInt16(start_row + ke + 1), 0, col0_blk, da)
-                ents[unsafe_offset=base_eidx + ke + 2] = EntityRecord(slab, a16, UInt16(start_row + ke + 2), 0, col0_blk, da)
-                ents[unsafe_offset=base_eidx + ke + 3] = EntityRecord(slab, a16, UInt16(start_row + ke + 3), 0, col0_blk, da)
+                var eu = (base_eidx + ke) << 1
+                ents_u64.unsafe_store(eu, rec_lo)
+                ents_u64.unsafe_store(eu + 4, rec_hi)
+                rec_lo += rec_step4
+                rec_hi += rec_step4
                 ke += 4
             while ke < batch:
                 var eidx = base_eidx + ke
@@ -506,30 +518,25 @@ def ecs_spawn_batch_from_buffers(
                     slab, UInt16(arch_idx), UInt16(row), entity_generation(eid), col0_blk, make_depth_alive(0, 1)
                 )
 
-        if (comp_mask & COMP_TRANSFORM) != 0 and pos_aos_ptr != 0:
-            var lx_p = slab_col_f32(slab, COL_LOCAL_X)
-            var ly_p = slab_col_f32(slab, COL_LOCAL_Y)
-            var lz_p = slab_col_f32(slab, COL_LOCAL_Z)
+        var has_pos_in = (comp_mask & COMP_TRANSFORM) != 0 and pos_aos_ptr != 0
+        var fast_pv = (h.active_col_mask & 0x3F) == 0x3F
+        var p_base = slab_planar_base(slab, h)
+        var p_st = Int(h.col_stride_64) << 6
+        if has_pos_in:
+            var lx_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=p_base) if fast_pv else slab_col_f32(slab, COL_LOCAL_X)
+            var ly_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=p_base + p_st) if fast_pv else slab_col_f32(slab, COL_LOCAL_Y)
+            var lz_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=p_base + p_st * 2) if fast_pv else slab_col_f32(slab, COL_LOCAL_Z)
             var base_i = spawned * 3
             var k = 0
             while k + 8 <= batch:
                 var s0 = base_i + k * 3
-                var vx = TileF32(
-                    pos_in[unsafe_offset=s0], pos_in[unsafe_offset=s0 + 3], pos_in[unsafe_offset=s0 + 6], pos_in[unsafe_offset=s0 + 9],
-                    pos_in[unsafe_offset=s0 + 12], pos_in[unsafe_offset=s0 + 15], pos_in[unsafe_offset=s0 + 18], pos_in[unsafe_offset=s0 + 21],
-                )
-                var vy = TileF32(
-                    pos_in[unsafe_offset=s0 + 1], pos_in[unsafe_offset=s0 + 4], pos_in[unsafe_offset=s0 + 7], pos_in[unsafe_offset=s0 + 10],
-                    pos_in[unsafe_offset=s0 + 13], pos_in[unsafe_offset=s0 + 16], pos_in[unsafe_offset=s0 + 19], pos_in[unsafe_offset=s0 + 22],
-                )
-                var vz = TileF32(
-                    pos_in[unsafe_offset=s0 + 2], pos_in[unsafe_offset=s0 + 5], pos_in[unsafe_offset=s0 + 8], pos_in[unsafe_offset=s0 + 11],
-                    pos_in[unsafe_offset=s0 + 14], pos_in[unsafe_offset=s0 + 17], pos_in[unsafe_offset=s0 + 20], pos_in[unsafe_offset=s0 + 23],
-                )
+                var a0 = pos_in.unsafe_load[width=8](s0)
+                var a1 = pos_in.unsafe_load[width=8](s0 + 8)
+                var a2 = pos_in.unsafe_load[width=8](s0 + 16)
                 var r = start_row + k
-                lx_p.unsafe_store(r, vx)
-                ly_p.unsafe_store(r, vy)
-                lz_p.unsafe_store(r, vz)
+                lx_p.unsafe_store(r, a0.shuffle[0, 3, 6, 9, 12, 15, 0, 0](a1).shuffle[0, 1, 2, 3, 4, 5, 10, 13](a2))
+                ly_p.unsafe_store(r, a0.shuffle[1, 4, 7, 10, 13, 0, 0, 0](a1).shuffle[0, 1, 2, 3, 4, 8, 11, 14](a2))
+                lz_p.unsafe_store(r, a0.shuffle[2, 5, 8, 11, 14, 0, 0, 0](a1).shuffle[0, 1, 2, 3, 4, 9, 12, 15](a2))
                 k += 8
             while k < batch:
                 var r = start_row + k
@@ -539,29 +546,20 @@ def ecs_spawn_batch_from_buffers(
                 lz_p[unsafe_offset=r] = pos_in[unsafe_offset=s3 + 2]
                 k += 1
         if has_vel:
-            var vx_p = slab_col_f32(slab, COL_VEL_X)
-            var vy_p = slab_col_f32(slab, COL_VEL_Y)
-            var vz_p = slab_col_f32(slab, COL_VEL_Z)
+            var vx_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=p_base + p_st * 3) if fast_pv else slab_col_f32(slab, COL_VEL_X)
+            var vy_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=p_base + p_st * 4) if fast_pv else slab_col_f32(slab, COL_VEL_Y)
+            var vz_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=p_base + p_st * 5) if fast_pv else slab_col_f32(slab, COL_VEL_Z)
             var base_i = spawned * 3
             var k = 0
             while k + 8 <= batch:
                 var s0 = base_i + k * 3
-                var vx = TileF32(
-                    vel_in[unsafe_offset=s0], vel_in[unsafe_offset=s0 + 3], vel_in[unsafe_offset=s0 + 6], vel_in[unsafe_offset=s0 + 9],
-                    vel_in[unsafe_offset=s0 + 12], vel_in[unsafe_offset=s0 + 15], vel_in[unsafe_offset=s0 + 18], vel_in[unsafe_offset=s0 + 21],
-                )
-                var vy = TileF32(
-                    vel_in[unsafe_offset=s0 + 1], vel_in[unsafe_offset=s0 + 4], vel_in[unsafe_offset=s0 + 7], vel_in[unsafe_offset=s0 + 10],
-                    vel_in[unsafe_offset=s0 + 13], vel_in[unsafe_offset=s0 + 16], vel_in[unsafe_offset=s0 + 19], vel_in[unsafe_offset=s0 + 22],
-                )
-                var vz = TileF32(
-                    vel_in[unsafe_offset=s0 + 2], vel_in[unsafe_offset=s0 + 5], vel_in[unsafe_offset=s0 + 8], vel_in[unsafe_offset=s0 + 11],
-                    vel_in[unsafe_offset=s0 + 14], vel_in[unsafe_offset=s0 + 17], vel_in[unsafe_offset=s0 + 20], vel_in[unsafe_offset=s0 + 23],
-                )
+                var a0 = vel_in.unsafe_load[width=8](s0)
+                var a1 = vel_in.unsafe_load[width=8](s0 + 8)
+                var a2 = vel_in.unsafe_load[width=8](s0 + 16)
                 var r = start_row + k
-                vx_p.unsafe_store(r, vx)
-                vy_p.unsafe_store(r, vy)
-                vz_p.unsafe_store(r, vz)
+                vx_p.unsafe_store(r, a0.shuffle[0, 3, 6, 9, 12, 15, 0, 0](a1).shuffle[0, 1, 2, 3, 4, 5, 10, 13](a2))
+                vy_p.unsafe_store(r, a0.shuffle[1, 4, 7, 10, 13, 0, 0, 0](a1).shuffle[0, 1, 2, 3, 4, 8, 11, 14](a2))
+                vz_p.unsafe_store(r, a0.shuffle[2, 5, 8, 11, 14, 0, 0, 0](a1).shuffle[0, 1, 2, 3, 4, 9, 12, 15](a2))
                 k += 8
             while k < batch:
                 var r = start_row + k
@@ -577,11 +575,19 @@ def ecs_spawn_batch_from_buffers(
             var wx_p = slab_col_f32(slab, COL_WORLD_X)
             var wy_p = slab_col_f32(slab, COL_WORLD_Y)
             var wz_p = slab_col_f32(slab, COL_WORLD_Z)
-            for k in range(batch):
-                var r = start_row + k
+            var kw = 0
+            while kw + 8 <= batch:
+                var r = start_row + kw
+                wx_p.unsafe_store(r, lx_p.unsafe_load[width=8](r))
+                wy_p.unsafe_store(r, ly_p.unsafe_load[width=8](r))
+                wz_p.unsafe_store(r, lz_p.unsafe_load[width=8](r))
+                kw += 8
+            while kw < batch:
+                var r = start_row + kw
                 wx_p[unsafe_offset=r] = lx_p[unsafe_offset=r]
                 wy_p[unsafe_offset=r] = ly_p[unsafe_offset=r]
                 wz_p[unsafe_offset=r] = lz_p[unsafe_offset=r]
+                kw += 1
         if has_render:
             var sx = slab_col_f32(slab, COL_SCALE_X)
             var sy = slab_col_f32(slab, COL_SCALE_Y)

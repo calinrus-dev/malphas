@@ -374,8 +374,14 @@ def slab_init_tiles(
     if epoch_bytes > 0:
         var ep = slab_tile_epochs(slab_addr)
         var n_u32 = epoch_bytes >> 2
-        for i in range(n_u32):
+        var z8 = SIMD[DType.uint32, 8](0)
+        var i = 0
+        while i + 8 <= n_u32:
+            ep.unsafe_store(i, z8)
+            i += 8
+        while i < n_u32:
             ep[unsafe_offset=i] = 0
+            i += 1
 
 
 @always_inline
@@ -488,9 +494,9 @@ def slab_mark_all_epochs(
             hdr[].dirty_pos.changed_sim_mask |= m
         if (channel_mask & DIRTY_CH_EDITOR) != 0:
             hdr[].dirty_pos.changed_editor_mask |= m
-        if (channel_mask & DIRTY_CH_KINEMATICS) != 0:
+        if (channel_mask & DIRTY_CH_KINEMATICS) != 0 and (hdr[].dirty_ch1_kinematics & m) != m:
             hdr[].dirty_ch1_kinematics |= m
-        if (channel_mask & DIRTY_CH_RENDER) != 0:
+        if (channel_mask & DIRTY_CH_RENDER) != 0 and (hdr[].dirty_ch2_render & m) != m:
             hdr[].dirty_ch2_render |= m
     if epoch > hdr[].uniform_epoch:
         hdr[].uniform_epoch = epoch

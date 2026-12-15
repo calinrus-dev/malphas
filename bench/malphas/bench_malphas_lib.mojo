@@ -313,11 +313,11 @@ def mb_04_frag_iter_26x64(
             )
     var qc = ecs_make_query_cache(w, 0, COMP_DATA)
     for _ in range(50):
-        _ = query_frag_data_scale(qc, w.archetypes(), Int(w.archetype_count), w.archetype_generation, 1.0001, w.change_epoch)
+        _ = query_frag_data_scale[False](qc, w.archetypes(), Int(w.archetype_count), w.archetype_generation, 1.0001, w.change_epoch)
     comptime ITERS = 5000
     var t0 = h.clock_ns_fn()
     for _ in range(ITERS):
-        _ = query_frag_data_scale(qc, w.archetypes(), Int(w.archetype_count), w.archetype_generation, 1.0001, w.change_epoch)
+        _ = query_frag_data_scale[False](qc, w.archetypes(), Int(w.archetype_count), w.archetype_generation, 1.0001, w.change_epoch)
     var avg = (h.clock_ns_fn() - t0) // UInt64(ITERS)
     var cnt = 0
     var chk = _sum_query_col_f32(qc, w, COL_DATA_0, cnt)
@@ -610,13 +610,13 @@ def _run_parallel_bench(
         1.0, -0.5, 0.25, first_id,
     )
     for _ in range(warmup):
-        _ = system_integrate_velocity_parallel(
+        _ = system_integrate_velocity_parallel[False](
             w.archetypes(), Int(w.archetype_count), w.job_ctx(), w.slab_scratch(),
             MAX_SLAB_SCRATCH, 0.016, 0.0, 1, w.change_epoch, h.dispatch_fn, True,
         )
     var t0 = h.clock_ns_fn()
     for _ in range(iters):
-        _ = system_integrate_velocity_parallel(
+        _ = system_integrate_velocity_parallel[False](
             w.archetypes(), Int(w.archetype_count), w.job_ctx(), w.slab_scratch(),
             MAX_SLAB_SCRATCH, 0.016, 0.0, 1, w.change_epoch, h.dispatch_fn, True,
         )

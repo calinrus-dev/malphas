@@ -83,8 +83,8 @@ def _zero_aligned64(addr: UInt64, n_bytes: UInt64):
 @fieldwise_init
 struct Aabb32(TrivialRegisterPassable):
     """
-    32-byte packed AABB (2 per 64B cache line): scattered spatial hash queries fetch
-    1 cache line per candidate instead of 6 separate SoA arrays.
+    32-byte packed AABB (2 per 64B cache line): embeds per-query dedup stamp inline
+    so scattered spatial hash queries touch 1 single cache line per candidate (zero separate stamp miss).
     """
     var min_x: Float32
     var min_y: Float32
@@ -92,13 +92,13 @@ struct Aabb32(TrivialRegisterPassable):
     var max_x: Float32
     var max_y: Float32
     var max_z: Float32
-    var entity_slot: UInt32
+    var query_stamp: UInt32
     var flags: UInt32
 
     @staticmethod
     @always_inline
     def empty() -> Self:
-        return Self(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, INVALID_SPATIAL_SLOT, 0)
+        return Self(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0)
 
 
 @fieldwise_init
@@ -404,7 +404,7 @@ def spatial_insert_entity(
     grid.active_count += 1
     _ptr[UInt64](grid.entity_ids_ptr)[unsafe_offset=s] = entity_id
     grid.packed_aabbs()[unsafe_offset=s] = Aabb32(
-        min_x, min_y, min_z, max_x, max_y, max_z, slot, AABB32_FLAG_ALIVE
+        min_x, min_y, min_z, max_x, max_y, max_z, 0, AABB32_FLAG_ALIVE
     )
 
     var m = grid.fat_margin
@@ -414,7 +414,7 @@ def spatial_insert_entity(
     var fx0 = min_x - px; var fy0 = min_y - py; var fz0 = min_z - pz
     var fx1 = max_x + px; var fy1 = max_y + py; var fz1 = max_z + pz
     grid.fat_aabbs()[unsafe_offset=s] = Aabb32(
-        fx0, fy0, fz0, fx1, fy1, fz1, slot, AABB32_FLAG_ALIVE
+        fx0, fy0, fz0, fx1, fy1, fz1, 0, AABB32_FLAG_ALIVE
     )
 
     _link_slot_cells(grid, slot, fx0, fy0, fz0, fx1, fy1, fz1)
@@ -464,14 +464,14 @@ def spatial_update_slot(
         and min_y >= fat.min_y and max_y <= fat.max_y
         and min_z >= fat.min_z and max_z <= fat.max_z
     ):
-        packed[unsafe_offset=s] = Aabb32(min_x, min_y, min_z, max_x, max_y, max_z, slot, cur.flags)
+        packed[unsafe_offset=s] = Aabb32(min_x, min_y, min_z, max_x, max_y, max_z, cur.query_stamp, cur.flags)
         grid.inplace_updates += 1
         return True
 
     var dx = ((min_x + max_x) - (cur.min_x + cur.max_x)) * Float32(0.5)
     var dy = ((min_y + max_y) - (cur.min_y + cur.max_y)) * Float32(0.5)
     var dz = ((min_z + max_z) - (cur.min_z + cur.max_z)) * Float32(0.5)
-    packed[unsafe_offset=s] = Aabb32(min_x, min_y, min_z, max_x, max_y, max_z, slot, cur.flags)
+    packed[unsafe_offset=s] = Aabb32(min_x, min_y, min_z, max_x, max_y, max_z, cur.query_stamp, cur.flags)
 
     var m = grid.fat_margin; var cs = grid.cell_size
     var fx0 = min_x; var fy0 = min_y; var fz0 = min_z
@@ -487,7 +487,7 @@ def spatial_update_slot(
         fy0 = min_y - py - (vy if dy < 0.0 else Float32(0.0)); fy1 = max_y + py + (vy if dy > 0.0 else Float32(0.0))
         fz0 = min_z - pz - (vz if dz < 0.0 else Float32(0.0)); fz1 = max_z + pz + (vz if dz > 0.0 else Float32(0.0))
 
-    fats[unsafe_offset=s] = Aabb32(fx0, fy0, fz0, fx1, fy1, fz1, slot, cur.flags)
+    fats[unsafe_offset=s] = Aabb32(fx0, fy0, fz0, fx1, fy1, fz1, 0, cur.flags)
     _unlink_slot_cells(grid, slot)
     _link_slot_cells(grid, slot, fx0, fy0, fz0, fx1, fy1, fz1)
     grid.rebucket_updates += 1
@@ -534,7 +534,9 @@ def spatial_remove_entity(mut grid: SpatialGrid, entity_id: UInt64) -> Bool:
 def _next_query_stamp(mut grid: SpatialGrid) -> UInt32:
     grid.query_stamp += 1
     if grid.query_stamp == 0:
-        _zero_aligned64(grid.query_stamps_ptr, _align64(UInt64(grid.capacity) * 4))
+        var packed = grid.packed_aabbs()
+        for i in range(Int(grid.capacity)):
+            packed[unsafe_offset=i].query_stamp = 0
         grid.query_stamp = 1
     return grid.query_stamp
 
@@ -552,7 +554,6 @@ def _eval_cand_mask[is_sphere: Bool](
 @always_inline
 def _test_packed_cand[is_sphere: Bool](
     slot: UInt32, stamp: UInt32,
-    stamps: Pointer[UInt32, MutUntrackedOrigin],
     packed: Pointer[Aabb32, MutUntrackedOrigin],
     min_x: Float32, min_y: Float32, min_z: Float32,
     max_x: Float32, max_y: Float32, max_z: Float32,
@@ -561,11 +562,8 @@ def _test_packed_cand[is_sphere: Bool](
     out_ids_ptr: Pointer[UInt64, MutUntrackedOrigin],
     max_out: Int, mut out_cnt: Int,
 ) -> Bool:
-    """Single-cache-line (32B Aabb32) deduplicated overlap test with early axis rejection."""
+    """Single-cache-line (32B Aabb32) read-only rejection: only writes inline query_stamp on hits."""
     var s = Int(slot)
-    if stamps[unsafe_offset=s] == stamp:
-        return False
-    stamps[unsafe_offset=s] = stamp
     var b = packed[unsafe_offset=s]
     var hit: Bool
     comptime if is_sphere:
@@ -580,11 +578,12 @@ def _test_packed_cand[is_sphere: Bool](
             and b.min_y <= max_y and b.max_y >= min_y
             and b.min_z <= max_z and b.max_z >= min_z
         )
-    if hit:
-        out_ids_ptr[unsafe_offset=out_cnt] = eids[unsafe_offset=s]
-        out_cnt += 1
-        return out_cnt >= max_out
-    return False
+    if not hit or b.query_stamp == stamp:
+        return False
+    packed[unsafe_offset=s].query_stamp = stamp
+    out_ids_ptr[unsafe_offset=out_cnt] = eids[unsafe_offset=s]
+    out_cnt += 1
+    return out_cnt >= max_out
 
 
 def _query_linear_simd[is_sphere: Bool](
@@ -644,7 +643,6 @@ def _query_grid_simd[is_sphere: Bool](
         )
 
     var stamp = _next_query_stamp(grid)
-    var stamps = _ptr[UInt32](grid.query_stamps_ptr)
     var bkt_head = _ptr[Int32](grid.bucket_head_ptr)
     var n_links = _ptr[UInt64](grid.node_links_ptr)
     var eids = _ptr[UInt64](grid.entity_ids_ptr)
@@ -662,7 +660,7 @@ def _query_grid_simd[is_sphere: Bool](
                     var lk = n_links[unsafe_offset=Int(node)]
                     node = _link_next(lk)
                     if _test_packed_cand[is_sphere](
-                        _link_slot(lk), stamp, stamps, packed,
+                        _link_slot(lk), stamp, packed,
                         min_x, min_y, min_z, max_x, max_y, max_z,
                         cx, cy, cz, r2, eids, out_ids_ptr, max_out, out_cnt,
                     ):
@@ -672,7 +670,7 @@ def _query_grid_simd[is_sphere: Bool](
         var large_slots = _ptr[UInt32](grid.large_slots_ptr)
         for i in range(Int(grid.large_count)):
             if _test_packed_cand[is_sphere](
-                large_slots[unsafe_offset=i], stamp, stamps, packed,
+                large_slots[unsafe_offset=i], stamp, packed,
                 min_x, min_y, min_z, max_x, max_y, max_z,
                 cx, cy, cz, r2, eids, out_ids_ptr, max_out, out_cnt,
             ):
