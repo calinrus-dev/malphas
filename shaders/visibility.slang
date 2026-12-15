@@ -99,8 +99,13 @@ struct VSOut {
 };
 
 [shader("vertex")]
-VSOut vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
-    GpuInstanceMeta meta = pc.bda_inst_meta[instance_id];
+VSOut vs_main(
+    uint vertex_id : SV_VertexID,
+    uint instance_id : SV_InstanceID,
+    uint base_instance : SV_StartInstanceLocation
+) {
+    uint inst_idx = instance_id + base_instance;
+    GpuInstanceMeta meta = pc.bda_inst_meta[inst_idx];
     if (meta.flags == 0u) {
         VSOut empty_o;
         empty_o.sv_pos = float4(2.0f, 2.0f, 2.0f, 1.0f);
@@ -109,13 +114,12 @@ VSOut vs_main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
         return empty_o;
     }
 
-    GpuInstanceXform xf = pc.bda_instances[instance_id];
+    GpuInstanceXform xf = pc.bda_instances[inst_idx];
     uint mesh_id = (meta.mesh_asset_id < 64u) ? meta.mesh_asset_id : 0u;
     GpuMeshAsset mesh = pc.bda_mesh_assets[mesh_id];
-    uint* indices = (uint*)mesh.index_bda;
     float3* positions = (float3*)mesh.vertex_pos_bda;
 
-    float3 local_p = positions[indices[vertex_id]];
+    float3 local_p = positions[vertex_id];
     float3 rel_p = mul(xf.world_rel_cam, float4(local_p, 1.0));
     float4 clip = mul(pc.bda_camera->view_proj, float4(rel_p, 1.0));
 

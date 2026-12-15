@@ -5,14 +5,267 @@
 #endif
 
 #include "vk_internal.h"
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+int32_t malphas_vk_bindless_init(MalphasVkRenderer* r) {
+    if (!r || !r->device) return -1;
+    memset(r->bindless_tex_bitmap, 0, sizeof(r->bindless_tex_bitmap));
+    r->bindless_img_bitmap = 0ULL;
+    r->depth_bindless_slot = MALPHAS_BINDLESS_INVALID_SLOT;
+    r->hiz_tex_slot        = MALPHAS_BINDLESS_INVALID_SLOT;
+    for (uint32_t m = 0u; m < MALPHAS_HIZ_MAX_MIPS; ++m) {
+        r->hiz_mip_slots[m] = MALPHAS_BINDLESS_INVALID_SLOT;
+    }
+
+    static const uint32_t filters[4] = { VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_FILTER_NEAREST, VK_FILTER_NEAREST };
+    static const uint32_t mips[4]    = { VK_SAMPLER_MIPMAP_MODE_LINEAR, VK_SAMPLER_MIPMAP_MODE_LINEAR,
+                                         VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_MIPMAP_MODE_NEAREST };
+    static const uint32_t addrs[4]   = { VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_REPEAT,
+                                         VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_REPEAT };
+
+    VkDescriptorImageInfo infos[4];
+    memset(infos, 0, sizeof(infos));
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        VkSamplerCreateInfo sci;
+        memset(&sci, 0, sizeof(sci));
+        sci.sType        = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        sci.magFilter    = filters[i];
+        sci.minFilter    = filters[i];
+        sci.mipmapMode   = mips[i];
+        sci.addressModeU = addrs[i];
+        sci.addressModeV = addrs[i];
+        sci.addressModeW = addrs[i];
+        sci.maxLod       = 16.0f;
+        sci.borderColor  = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+        if (r->create_sampler(r->device, &sci, NULL, &r->bindless_samplers[i]) != VK_SUCCESS) {
+            malphas_vk_bindless_destroy(r);
+            return -2;
+        }
+        infos[i].sampler = r->bindless_samplers[i];
+    }
+
+    VkWriteDescriptorSet wds;
+    memset(&wds, 0, sizeof(wds));
+    wds.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    wds.dstSet          = r->desc_set;
+    wds.dstBinding      = 3u;
+    wds.dstArrayElement = 0u;
+    wds.descriptorCount = 4u;
+    wds.descriptorType  = VK_DESCRIPTOR_TYPE_SAMPLER;
+    wds.pImageInfo      = infos;
+    r->update_desc_sets(r->device, 1u, &wds, 0u, NULL);
+    return 0;
+}
+
+void malphas_vk_bindless_destroy(MalphasVkRenderer* r) {
+    if (!r || !r->device) return;
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        if (r->bindless_samplers[i]) {
+            r->destroy_sampler(r->device, r->bindless_samplers[i], NULL);
+            r->bindless_samplers[i] = 0;
+        }
+    }
+}
+
+void malphas_vk_bindless_update_texture(MalphasVkRenderer* r, uint32_t slot, VkImageView view, uint32_t layout) {
+    if (!r || !r->desc_set || slot >= MALPHAS_BINDLESS_MAX_TEXTURES || !view) return;
+    VkDescriptorImageInfo dii;
+    memset(&dii, 0, sizeof(dii));
+    dii.imageView   = view;
+    dii.imageLayout = layout;
+
+    VkWriteDescriptorSet wds;
+    memset(&wds, 0, sizeof(wds));
+    wds.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    wds.dstSet          = r->desc_set;
+    wds.dstBinding      = 2u;
+    wds.dstArrayElement = slot;
+    wds.descriptorCount = 1u;
+    wds.descriptorType  = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    wds.pImageInfo      = &dii;
+    r->update_desc_sets(r->device, 1u, &wds, 0u, NULL);
+}
+
+uint32_t malphas_vk_bindless_register_texture(MalphasVkRenderer* r, VkImageView view, uint32_t layout) {
+    if (!r || !view) return MALPHAS_BINDLESS_INVALID_SLOT;
+    for (uint32_t w = 0u; w < (MALPHAS_BINDLESS_MAX_TEXTURES / 32u); ++w) {
+        uint32_t free_bits = ~r->bindless_tex_bitmap[w];
+        if (free_bits == 0u) continue;
+        uint32_t bit = 0u;
+        while (((free_bits >> bit) & 1u) == 0u) ++bit;
+        r->bindless_tex_bitmap[w] |= (1u << bit);
+        uint32_t slot = w * 32u + bit;
+        malphas_vk_bindless_update_texture(r, slot, view, layout);
+        return slot;
+    }
+    return MALPHAS_BINDLESS_INVALID_SLOT;
+}
+
+void malphas_vk_bindless_free_texture(MalphasVkRenderer* r, uint32_t slot) {
+    if (!r || slot >= MALPHAS_BINDLESS_MAX_TEXTURES) return;
+    r->bindless_tex_bitmap[slot >> 5u] &= ~(1u << (slot & 31u));
+}
+
+uint32_t malphas_vk_bindless_register_storage_image(MalphasVkRenderer* r, VkImageView view) {
+    if (!r || !view) return MALPHAS_BINDLESS_INVALID_SLOT;
+    uint64_t free_bits = ~r->bindless_img_bitmap;
+    if (free_bits == 0ULL) return MALPHAS_BINDLESS_INVALID_SLOT;
+    uint32_t slot = 0u;
+    while (((free_bits >> slot) & 1ULL) == 0ULL) ++slot;
+    r->bindless_img_bitmap |= (1ULL << slot);
+
+    VkDescriptorImageInfo dii;
+    memset(&dii, 0, sizeof(dii));
+    dii.imageView   = view;
+    dii.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+
+    VkWriteDescriptorSet wds;
+    memset(&wds, 0, sizeof(wds));
+    wds.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    wds.dstSet          = r->desc_set;
+    wds.dstBinding      = 4u;
+    wds.dstArrayElement = slot;
+    wds.descriptorCount = 1u;
+    wds.descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    wds.pImageInfo      = &dii;
+    r->update_desc_sets(r->device, 1u, &wds, 0u, NULL);
+    return slot;
+}
+
+void malphas_vk_bindless_free_storage_image(MalphasVkRenderer* r, uint32_t slot) {
+    if (!r || slot >= MALPHAS_BINDLESS_MAX_STORAGE_IMAGES) return;
+    r->bindless_img_bitmap &= ~(1ULL << slot);
+}
+
+int32_t malphas_vk_create_descriptors(MalphasVkRenderer* r) {
+    const VkFlags all_stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+    const VkFlags uab_flags  = VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT |
+                               VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
+                               VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT;
+
+    VkDescriptorSetLayoutBinding binds[5];
+    memset(binds, 0, sizeof(binds));
+    binds[0].binding         = 0u;
+    binds[0].descriptorType  = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    binds[0].descriptorCount = 1u;
+    binds[0].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT;
+    binds[1].binding         = 1u;
+    binds[1].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    binds[1].descriptorCount = 1u;
+    binds[1].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT;
+    binds[2].binding         = 2u;
+    binds[2].descriptorType  = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    binds[2].descriptorCount = MALPHAS_BINDLESS_MAX_TEXTURES;
+    binds[2].stageFlags      = all_stages;
+    binds[3].binding         = 3u;
+    binds[3].descriptorType  = VK_DESCRIPTOR_TYPE_SAMPLER;
+    binds[3].descriptorCount = MALPHAS_BINDLESS_MAX_SAMPLERS;
+    binds[3].stageFlags      = all_stages;
+    binds[4].binding         = 4u;
+    binds[4].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    binds[4].descriptorCount = MALPHAS_BINDLESS_MAX_STORAGE_IMAGES;
+    binds[4].stageFlags      = all_stages;
+
+    const VkFlags bind_flags[5] = { 0u, 0u, uab_flags, VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT, uab_flags };
+    VkDescriptorSetLayoutBindingFlagsCreateInfo bfci = {
+        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO, NULL, 5u, bind_flags
+    };
+
+    VkDescriptorSetLayoutCreateInfo dslci;
+    memset(&dslci, 0, sizeof(dslci));
+    dslci.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    dslci.pNext        = &bfci;
+    dslci.flags        = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
+    dslci.bindingCount = 5u;
+    dslci.pBindings    = binds;
+
+    VkDescriptorPoolSize dps[4] = {
+        { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1u + MALPHAS_BINDLESS_MAX_TEXTURES },
+        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1u },
+        { VK_DESCRIPTOR_TYPE_SAMPLER, MALPHAS_BINDLESS_MAX_SAMPLERS },
+        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, MALPHAS_BINDLESS_MAX_STORAGE_IMAGES },
+    };
+    VkDescriptorPoolCreateInfo dpci;
+    memset(&dpci, 0, sizeof(dpci));
+    dpci.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    dpci.flags         = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
+    dpci.maxSets       = 1u;
+    dpci.poolSizeCount = 4u;
+    dpci.pPoolSizes    = dps;
+
+    if (r->create_desc_layout(r->device, &dslci, NULL, &r->desc_layout) != VK_SUCCESS ||
+        r->create_desc_pool(r->device, &dpci, NULL, &r->desc_pool) != VK_SUCCESS) {
+        return -13;
+    }
+
+    VkDescriptorSetAllocateInfo dsai = {
+        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, r->desc_pool, 1u, &r->desc_layout
+    };
+    if (r->alloc_desc_sets(r->device, &dsai, &r->desc_set) != VK_SUCCESS) return -14;
+    return malphas_vk_bindless_init(r);
+}
+
+VkShaderModule malphas_vk_load_spv_module(MalphasVkRenderer* r, const char* dir, const char* file) {
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s", dir, file);
+    FILE* f = fopen(path, "rb");
+    if (!f) return 0;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
+    long sz = ftell(f);
+    if (sz <= 0 || (sz & 3L) != 0L) { fclose(f); return 0; }
+    rewind(f);
+    uint32_t* code = (uint32_t*)malloc((size_t)sz);
+    if (!code) { fclose(f); return 0; }
+    if (fread(code, 1u, (size_t)sz, f) != (size_t)sz) { free(code); fclose(f); return 0; }
+    fclose(f);
+
+    VkShaderModuleCreateInfo smci;
+    memset(&smci, 0, sizeof(smci));
+    smci.sType    = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+    smci.codeSize = (size_t)sz;
+    smci.pCode    = code;
+    VkShaderModule mod = 0;
+    if (r->create_shader_module(r->device, &smci, NULL, &mod) != VK_SUCCESS) mod = 0;
+    free(code);
+    return mod;
+}
+
+void malphas_vk_populate_scene_geometry(MalphasVkRenderer* r) {
+    static const float cube_verts[24] = {
+        -0.5f, -0.5f,  0.5f,   0.5f, -0.5f,  0.5f,   0.5f,  0.5f,  0.5f,  -0.5f,  0.5f,  0.5f,
+        -0.5f, -0.5f, -0.5f,   0.5f, -0.5f, -0.5f,   0.5f,  0.5f, -0.5f,  -0.5f,  0.5f, -0.5f,
+    };
+    static const uint32_t cube_indices[36] = {
+        0,1,2, 0,2,3,
+        5,4,7, 5,7,6,
+        1,5,6, 1,6,2,
+        4,0,3, 4,3,7,
+        3,2,6, 3,6,7,
+        4,5,1, 4,1,0,
+    };
+    memcpy(r->buf_verts.mapped, cube_verts, sizeof(cube_verts));
+    memcpy(r->buf_indices.mapped, cube_indices, sizeof(cube_indices));
+
+    GpuMeshAsset* assets = (GpuMeshAsset*)r->buf_mesh_assets.mapped;
+    for (uint32_t i = 0; i < MAX_MESH_ASSETS; ++i) {
+        assets[i].vertex_pos_bda     = r->buf_verts.bda;
+        assets[i].vertex_attr_bda    = 0ULL;
+        assets[i].index_bda          = r->buf_indices.bda;
+        assets[i].meshlet_desc_bda   = 0ULL;
+        assets[i].meshlet_bounds_bda = 0ULL;
+        assets[i].index_count        = 36u;
+        assets[i].meshlet_count      = 0u;
+    }
+}
 
 void malphas_vk_destroy_ui_atlas(MalphasVkRenderer* r) {
     if (!r || !r->device) return;
     if (r->ui_atlas_sampler) { r->destroy_sampler(r->device, r->ui_atlas_sampler, NULL); r->ui_atlas_sampler = 0; }
     if (r->ui_atlas_view)    { r->destroy_image_view(r->device, r->ui_atlas_view, NULL); r->ui_atlas_view = 0; }
     if (r->ui_atlas_image)   { r->destroy_image(r->device, r->ui_atlas_image, NULL); r->ui_atlas_image = 0; }
-    if (r->ui_atlas_mem)     { r->free_mem(r->device, r->ui_atlas_mem, NULL); r->ui_atlas_mem = 0; }
+    malphas_vram_free(&r->vram, &r->ui_atlas_alloc);
     malphas_vk_destroy_bda_buffer(r, &r->buf_ui_atlas_staging);
     r->ui_atlas_w = 0u;
     r->ui_atlas_h = 0u;
@@ -28,7 +281,7 @@ int32_t malphas_vk_create_ui_atlas(MalphasVkRenderer* r, uint32_t w, uint32_t h)
             r, w, h, VK_FORMAT_R8G8B8A8_UNORM,
             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
             VK_IMAGE_ASPECT_COLOR_BIT,
-            &r->ui_atlas_image, &r->ui_atlas_mem, &r->ui_atlas_view) != 0) {
+            &r->ui_atlas_image, &r->ui_atlas_alloc, &r->ui_atlas_view) != 0) {
         return -1;
     }
 
@@ -184,6 +437,8 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
     VkPushConstantRange pcr128  = { VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0u, 128u };
     VkPushConstantRange pcr128c = { VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u };
     VkPushConstantRange pcr64c  = { VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(ScatterPushConstantsGPU) };
+    VkPushConstantRange pcr_hiz = { VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(HizBuildPushGPU) };
+    VkPushConstantRange pcr_cul = { VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(CullHizPushGPU) };
     VkPushConstantRange pcr16   = { VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0u, 16u };
 
     VkPipelineLayoutCreateInfo pl_vis;
@@ -213,26 +468,40 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
     VkPipelineLayoutCreateInfo pl_scat = pl_sir;
     pl_scat.pPushConstantRanges = &pcr64c;
 
-    if (r->create_pipe_layout(r->device, &pl_vis,  NULL, &r->vis_layout)     != VK_SUCCESS ||
-        r->create_pipe_layout(r->device, &pl_res,  NULL, &r->resolve_layout) != VK_SUCCESS ||
-        r->create_pipe_layout(r->device, &pl_ui,   NULL, &r->ui_layout)      != VK_SUCCESS ||
-        r->create_pipe_layout(r->device, &pl_sir,  NULL, &r->sirius_layout)  != VK_SUCCESS ||
-        r->create_pipe_layout(r->device, &pl_scat, NULL, &r->scatter_layout) != VK_SUCCESS) {
+    VkPipelineLayoutCreateInfo pl_hiz = pl_sir;
+    pl_hiz.setLayoutCount      = 1u;
+    pl_hiz.pSetLayouts         = &r->desc_layout;
+    pl_hiz.pPushConstantRanges = &pcr_hiz;
+
+    VkPipelineLayoutCreateInfo pl_cull = pl_hiz;
+    pl_cull.pPushConstantRanges = &pcr_cul;
+
+    if (r->create_pipe_layout(r->device, &pl_vis,  NULL, &r->vis_layout)       != VK_SUCCESS ||
+        r->create_pipe_layout(r->device, &pl_res,  NULL, &r->resolve_layout)   != VK_SUCCESS ||
+        r->create_pipe_layout(r->device, &pl_ui,   NULL, &r->ui_layout)        != VK_SUCCESS ||
+        r->create_pipe_layout(r->device, &pl_sir,  NULL, &r->sirius_layout)    != VK_SUCCESS ||
+        r->create_pipe_layout(r->device, &pl_scat, NULL, &r->scatter_layout)   != VK_SUCCESS ||
+        r->create_pipe_layout(r->device, &pl_hiz,  NULL, &r->hiz_build_layout) != VK_SUCCESS ||
+        r->create_pipe_layout(r->device, &pl_cull, NULL, &r->cull_hiz_layout)  != VK_SUCCESS) {
         return -17;
     }
 
-    VkShaderModule vis_vs  = malphas_vk_load_spv_module(r, shader_dir, "visibility.vert.spv");
-    VkShaderModule vis_fs  = malphas_vk_load_spv_module(r, shader_dir, "visibility.frag.spv");
-    VkShaderModule res_vs  = malphas_vk_load_spv_module(r, shader_dir, "visibility_resolve.vert.spv");
-    VkShaderModule res_fs  = malphas_vk_load_spv_module(r, shader_dir, "visibility_resolve.frag.spv");
-    VkShaderModule ui_vs   = malphas_vk_load_spv_module(r, shader_dir, "ui_sdf.vert.spv");
-    VkShaderModule ui_fs   = malphas_vk_load_spv_module(r, shader_dir, "ui_sdf.frag.spv");
-    VkShaderModule sir_cs  = malphas_vk_load_spv_module(r, shader_dir, "sirius_guide.comp.spv");
-    VkShaderModule inv_cs  = malphas_vk_load_spv_module(r, shader_dir, "sirius_invalidate.comp.spv");
-    VkShaderModule scat_cs = malphas_vk_load_spv_module(r, shader_dir, "scene_scatter.comp.spv");
+    VkShaderModule vis_vs   = malphas_vk_load_spv_module(r, shader_dir, "visibility.vert.spv");
+    VkShaderModule vis_fs   = malphas_vk_load_spv_module(r, shader_dir, "visibility.frag.spv");
+    VkShaderModule res_vs   = malphas_vk_load_spv_module(r, shader_dir, "visibility_resolve.vert.spv");
+    VkShaderModule res_fs   = malphas_vk_load_spv_module(r, shader_dir, "visibility_resolve.frag.spv");
+    VkShaderModule ui_vs    = malphas_vk_load_spv_module(r, shader_dir, "ui_sdf.vert.spv");
+    VkShaderModule ui_fs    = malphas_vk_load_spv_module(r, shader_dir, "ui_sdf.frag.spv");
+    VkShaderModule sir_cs   = malphas_vk_load_spv_module(r, shader_dir, "sirius_guide.comp.spv");
+    VkShaderModule inv_cs   = malphas_vk_load_spv_module(r, shader_dir, "sirius_invalidate.comp.spv");
+    VkShaderModule scat_cs  = malphas_vk_load_spv_module(r, shader_dir, "scene_scatter.comp.spv");
+    VkShaderModule hiz_cs   = malphas_vk_load_spv_module(r, shader_dir, "hiz_build.comp.spv");
+    VkShaderModule cull1_cs = malphas_vk_load_spv_module(r, shader_dir, "cull_hiz_p1.comp.spv");
+    VkShaderModule cull2_cs = malphas_vk_load_spv_module(r, shader_dir, "cull_hiz_p2.comp.spv");
     int32_t pipe_ok = 0;
 
-    if (!vis_vs || !vis_fs || !res_vs || !res_fs || !ui_vs || !ui_fs || !sir_cs || !inv_cs || !scat_cs) {
+    if (!vis_vs || !vis_fs || !res_vs || !res_fs || !ui_vs || !ui_fs ||
+        !sir_cs || !inv_cs || !scat_cs || !hiz_cs || !cull1_cs || !cull2_cs) {
         pipe_ok = -18;
     } else {
         if (build_gfx_pipeline(r, vis_vs, vis_fs, r->vis_layout, VK_FORMAT_R32G32_UINT, VK_FORMAT_D32_SFLOAT, 1u, 0u, &r->vis_pipe) != 0) pipe_ok = -19;
@@ -271,18 +540,32 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
             cpci.stage.pSpecializationInfo = NULL;
             cpci.layout                    = r->scatter_layout;
             if (pipe_ok == 0 && r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &r->scatter_pipe) != VK_SUCCESS) pipe_ok = -24;
+
+            cpci.stage.module = hiz_cs;
+            cpci.layout       = r->hiz_build_layout;
+            if (pipe_ok == 0 && r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &r->hiz_build_pipe) != VK_SUCCESS) pipe_ok = -26;
+
+            cpci.stage.module = cull1_cs;
+            cpci.layout       = r->cull_hiz_layout;
+            if (pipe_ok == 0 && r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &r->cull_hiz_p1_pipe) != VK_SUCCESS) pipe_ok = -27;
+
+            cpci.stage.module = cull2_cs;
+            if (pipe_ok == 0 && r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &r->cull_hiz_p2_pipe) != VK_SUCCESS) pipe_ok = -28;
         }
     }
 
-    if (vis_vs)  r->destroy_shader_module(r->device, vis_vs,  NULL);
-    if (vis_fs)  r->destroy_shader_module(r->device, vis_fs,  NULL);
-    if (res_vs)  r->destroy_shader_module(r->device, res_vs,  NULL);
-    if (res_fs)  r->destroy_shader_module(r->device, res_fs,  NULL);
-    if (ui_vs)   r->destroy_shader_module(r->device, ui_vs,   NULL);
-    if (ui_fs)   r->destroy_shader_module(r->device, ui_fs,   NULL);
-    if (sir_cs)  r->destroy_shader_module(r->device, sir_cs,  NULL);
-    if (inv_cs)  r->destroy_shader_module(r->device, inv_cs,  NULL);
-    if (scat_cs) r->destroy_shader_module(r->device, scat_cs, NULL);
+    if (vis_vs)   r->destroy_shader_module(r->device, vis_vs,   NULL);
+    if (vis_fs)   r->destroy_shader_module(r->device, vis_fs,   NULL);
+    if (res_vs)   r->destroy_shader_module(r->device, res_vs,   NULL);
+    if (res_fs)   r->destroy_shader_module(r->device, res_fs,   NULL);
+    if (ui_vs)    r->destroy_shader_module(r->device, ui_vs,    NULL);
+    if (ui_fs)    r->destroy_shader_module(r->device, ui_fs,    NULL);
+    if (sir_cs)   r->destroy_shader_module(r->device, sir_cs,   NULL);
+    if (inv_cs)   r->destroy_shader_module(r->device, inv_cs,   NULL);
+    if (scat_cs)  r->destroy_shader_module(r->device, scat_cs,  NULL);
+    if (hiz_cs)   r->destroy_shader_module(r->device, hiz_cs,   NULL);
+    if (cull1_cs) r->destroy_shader_module(r->device, cull1_cs, NULL);
+    if (cull2_cs) r->destroy_shader_module(r->device, cull2_cs, NULL);
     return pipe_ok;
 }
 
@@ -295,11 +578,16 @@ void malphas_vk_destroy_pipelines(MalphasVkRenderer* r) {
     if (r->sirius_pipe_off)        r->destroy_pipe(r->device, r->sirius_pipe_off, NULL);
     if (r->sirius_invalidate_pipe) r->destroy_pipe(r->device, r->sirius_invalidate_pipe, NULL);
     if (r->scatter_pipe)           r->destroy_pipe(r->device, r->scatter_pipe, NULL);
+    if (r->hiz_build_pipe)         r->destroy_pipe(r->device, r->hiz_build_pipe, NULL);
+    if (r->cull_hiz_p1_pipe)       r->destroy_pipe(r->device, r->cull_hiz_p1_pipe, NULL);
+    if (r->cull_hiz_p2_pipe)       r->destroy_pipe(r->device, r->cull_hiz_p2_pipe, NULL);
     if (r->vis_layout)             r->destroy_pipe_layout(r->device, r->vis_layout, NULL);
     if (r->resolve_layout)         r->destroy_pipe_layout(r->device, r->resolve_layout, NULL);
     if (r->ui_layout)              r->destroy_pipe_layout(r->device, r->ui_layout, NULL);
     if (r->sirius_layout)          r->destroy_pipe_layout(r->device, r->sirius_layout, NULL);
     if (r->scatter_layout)         r->destroy_pipe_layout(r->device, r->scatter_layout, NULL);
+    if (r->hiz_build_layout)       r->destroy_pipe_layout(r->device, r->hiz_build_layout, NULL);
+    if (r->cull_hiz_layout)        r->destroy_pipe_layout(r->device, r->cull_hiz_layout, NULL);
 }
 
 #else

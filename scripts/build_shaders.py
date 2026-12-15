@@ -19,6 +19,9 @@ TARGETS = (
     ("shaders/visibility.slang", "vs_resolve", "vertex", "visibility_resolve.vert.spv"),
     ("shaders/visibility.slang", "fs_resolve", "fragment", "visibility_resolve.frag.spv"),
     ("shaders/scene_scatter.slang", "cs_apply_dirty_instances", "compute", "scene_scatter.comp.spv"),
+    ("shaders/hiz_build.slang", "cs_hiz_downsample", "compute", "hiz_build.comp.spv"),
+    ("shaders/cull_hiz.slang", "cs_cull_phase1", "compute", "cull_hiz_p1.comp.spv"),
+    ("shaders/cull_hiz.slang", "cs_cull_phase2", "compute", "cull_hiz_p2.comp.spv"),
     ("shaders/sirius_guide.slang", "cs_sirius_update", "compute", "sirius_guide.comp.spv"),
     ("shaders/sirius_guide.slang", "cs_sirius_invalidate", "compute", "sirius_invalidate.comp.spv"),
 )

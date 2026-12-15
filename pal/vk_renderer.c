@@ -143,6 +143,22 @@ int32_t malphas_vk_renderer_resize(void* renderer, uint32_t width, uint32_t heig
     return malphas_vk_build_swapchain_resources(r, width, height);
 }
 
+static void read_completed_frame_telemetry(MalphasVkRenderer* r, uint32_t fi, MalphasVkCaps* caps) {
+    if (caps && r->buf_pick[fi].mapped) {
+        caps->picked_entity_id = (uint64_t)(((const uint32_t*)r->buf_pick[fi].mapped)[0]);
+    }
+    if (r->buf_draw_counts[fi].mapped) {
+        const uint32_t* cnts = (const uint32_t*)r->buf_draw_counts[fi].mapped;
+        r->rg_timings.draw_p1_count  = cnts[0];
+        r->rg_timings.draw_p2_count  = cnts[1];
+        r->rg_timings.frustum_culled = cnts[2];
+        r->rg_timings.hiz_occluded   = cnts[3];
+    }
+    if (r->rg_pass_count_submitted[fi] > 0u) {
+        malphas_vk_rg_read_timestamps(r, fi, r->rg_pass_count_submitted[fi]);
+    }
+}
+
 int32_t malphas_vk_renderer_begin_frame(void* renderer, uint64_t frame_index, MalphasVkCaps* caps) {
     MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
     if (!r) return -1;
@@ -150,9 +166,7 @@ int32_t malphas_vk_renderer_begin_frame(void* renderer, uint64_t frame_index, Ma
     if (r->frame_submitted[fi] && !r->slot_waited[fi]) {
         r->wait_fences(r->device, 1u, &r->fence[fi], VK_TRUE, UINT64_MAX);
         r->slot_waited[fi] = 1u;
-        if (caps) {
-            caps->picked_entity_id = (uint64_t)(((const uint32_t*)r->buf_pick[fi].mapped)[0]);
-        }
+        read_completed_frame_telemetry(r, fi, caps);
     }
     return 0;
 }
@@ -249,7 +263,7 @@ int32_t malphas_vk_renderer_draw_frame(
     const uint32_t fi = (uint32_t)(frame->frame_index & 1ULL);
     if (r->frame_submitted[fi] && !r->slot_waited[fi]) {
         r->wait_fences(r->device, 1u, &r->fence[fi], VK_TRUE, UINT64_MAX);
-        caps->picked_entity_id = (uint64_t)(((const uint32_t*)r->buf_pick[fi].mapped)[0]);
+        read_completed_frame_telemetry(r, fi, caps);
     }
     r->slot_waited[fi] = 0u;
 
@@ -357,22 +371,18 @@ int32_t malphas_vk_renderer_draw_frame(
     r->reset_cmd_buf(cb, 0u);
     VkCommandBufferBeginInfo cbbi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL };
     r->begin_cmd_buf(cb, &cbbi);
+    malphas_vk_rg_begin_timestamps(r, cb, fi);
 
-    /* One-time GPU zero-init of DEVICE_LOCAL scene + Sirius guide VRAM tables */
+    /* One-time GPU zero-init of DEVICE_LOCAL scene + Hi-Z indirect + Sirius VRAM tables */
     if (!r->scene_buffers_cleared) {
         r->cmd_fill_buffer(cb, r->buf_inst_xform.buf,  0ULL, VK_WHOLE_SIZE, 0u);
         r->cmd_fill_buffer(cb, r->buf_inst_meta.buf,   0ULL, VK_WHOLE_SIZE, 0u);
         r->cmd_fill_buffer(cb, r->buf_dirty_aabbs.buf, 0ULL, VK_WHOLE_SIZE, 0u);
         r->cmd_fill_buffer(cb, r->buf_guides.buf,      0ULL, VK_WHOLE_SIZE, 0u);
-        VkMemoryBarrier2 mb_clr = {
-            VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, NULL,
-            VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-            VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
-        };
-        VkDependencyInfo dep_clr = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 1u, &mb_clr, 0u, NULL, 0u, NULL };
-        r->cmd_barrier2(cb, &dep_clr);
+        r->cmd_fill_buffer(cb, r->buf_vis_flags.buf,   0ULL, VK_WHOLE_SIZE, 0u);
     }
+    /* Zero per-frame indirect draw count buffer [p1, p2, frustum_culled, hiz_occluded] */
+    r->cmd_fill_buffer(cb, r->buf_draw_counts[fi].buf, 0ULL, 64ULL, 0u);
 
     /* Upload pending SDF UI atlas texture to DEVICE_LOCAL image */
     const uint32_t do_atlas_upload = r->ui_atlas_upload_pending && r->ui_atlas_image && r->buf_ui_atlas_staging.buf;
@@ -405,18 +415,89 @@ int32_t malphas_vk_renderer_draw_frame(
         r->cmd_barrier2(cb, &depa);
     }
 
-    /* Unconditional cross-frame SSBO barrier for shared buf_guides, buf_dirty_aabbs, buf_inst_* */
+    /* Cross-frame + clear barrier ensuring transfer clears and prior-frame SSBO writes are visible */
     VkMemoryBarrier2 mb_pre = {
         VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, NULL,
-        VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-        VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-        VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
+        VK_PIPELINE_STAGE_2_TRANSFER_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+        VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT,
+        VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT
     };
     VkDependencyInfo dep_pre = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 1u, &mb_pre, 0u, NULL, 0u, NULL };
     r->cmd_barrier2(cb, &dep_pre);
 
-    /* Compute Scatter Pass: UploadRing[fi] -> DEVICE_LOCAL Xform + Meta + prev/curr DirtyWorldAabbs */
+    /* Compile Declarative Render Graph for the frame (minimal sync2 barriers + GPU pass timestamps) */
+    MalphasRgPlan* rg = &r->rg_plan;
+    malphas_rg_reset(rg);
+    const uint32_t r_scene   = malphas_rg_add_resource(rg, MALPHAS_RG_RES_BUFFER, 1u, 0ULL, 256ULL, 0, 0u, 1u, VK_IMAGE_LAYOUT_UNDEFINED);
+    const uint32_t r_ind_p1  = malphas_rg_add_resource(rg, MALPHAS_RG_RES_BUFFER, 1u, 0ULL, 256ULL, 0, 0u, 1u, VK_IMAGE_LAYOUT_UNDEFINED);
+    const uint32_t r_ind_p2  = malphas_rg_add_resource(rg, MALPHAS_RG_RES_BUFFER, 1u, 0ULL, 256ULL, 0, 0u, 1u, VK_IMAGE_LAYOUT_UNDEFINED);
+    const uint32_t r_sirius  = malphas_rg_add_resource(rg, MALPHAS_RG_RES_BUFFER, 1u, 0ULL, 256ULL, 0, 0u, 1u, VK_IMAGE_LAYOUT_UNDEFINED);
+    const uint32_t r_vis     = malphas_rg_add_resource(rg, MALPHAS_RG_RES_IMAGE_COLOR, 1u, 0ULL, 65536ULL,
+                                                       r->vis_image, VK_IMAGE_ASPECT_COLOR_BIT, 1u, VK_IMAGE_LAYOUT_UNDEFINED);
+    const uint32_t r_depth   = malphas_rg_add_resource(rg, MALPHAS_RG_RES_IMAGE_DEPTH, 1u, 0ULL, 65536ULL,
+                                                       r->depth_image, VK_IMAGE_ASPECT_DEPTH_BIT, 1u, VK_IMAGE_LAYOUT_UNDEFINED);
+    const uint32_t r_hiz     = malphas_rg_add_resource(rg, MALPHAS_RG_RES_IMAGE_HIZ, 1u, 0ULL, 65536ULL,
+                                                       r->hiz_image, VK_IMAGE_ASPECT_COLOR_BIT, r->hiz_mips,
+                                                       r->hiz_valid ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED);
+    const uint32_t r_swap    = malphas_rg_add_resource(rg, MALPHAS_RG_RES_SWAPCHAIN, 1u, 0ULL, 65536ULL,
+                                                       r->swap_images[img_idx], VK_IMAGE_ASPECT_COLOR_BIT, 1u, VK_IMAGE_LAYOUT_UNDEFINED);
+
+    const uint32_t p_scatter = malphas_rg_add_pass(rg, "SceneScatter", MALPHAS_RG_PASS_COMPUTE, 1u);
+    malphas_rg_pass_use(rg, p_scatter, r_scene, MALPHAS_RG_USAGE_COMPUTE_WRITE);
+
+    const uint32_t p_cull1   = malphas_rg_add_pass(rg, "HiZCullP1", MALPHAS_RG_PASS_COMPUTE, 1u);
+    malphas_rg_pass_use(rg, p_cull1, r_scene, MALPHAS_RG_USAGE_COMPUTE_READ);
+    malphas_rg_pass_use(rg, p_cull1, r_ind_p1, MALPHAS_RG_USAGE_COMPUTE_WRITE);
+    if (r->hiz_valid) malphas_rg_pass_use(rg, p_cull1, r_hiz, MALPHAS_RG_USAGE_COMPUTE_READ);
+
+    const uint32_t p_vis1    = malphas_rg_add_pass(rg, "VisRasterP1", MALPHAS_RG_PASS_GRAPHICS, 1u);
+    malphas_rg_pass_use(rg, p_vis1, r_ind_p1, MALPHAS_RG_USAGE_INDIRECT_READ);
+    malphas_rg_pass_use(rg, p_vis1, r_scene, MALPHAS_RG_USAGE_VERTEX_READ);
+    malphas_rg_pass_use(rg, p_vis1, r_vis, MALPHAS_RG_USAGE_COLOR_WRITE);
+    malphas_rg_pass_use(rg, p_vis1, r_depth, MALPHAS_RG_USAGE_DEPTH_WRITE);
+
+    const uint32_t p_hiz1    = malphas_rg_add_pass(rg, "HiZBuildP1", MALPHAS_RG_PASS_COMPUTE, 1u);
+    malphas_rg_pass_use(rg, p_hiz1, r_depth, MALPHAS_RG_USAGE_COMPUTE_READ);
+    malphas_rg_pass_use(rg, p_hiz1, r_hiz, MALPHAS_RG_USAGE_COMPUTE_WRITE);
+
+    const uint32_t p_cull2   = malphas_rg_add_pass(rg, "HiZCullP2", MALPHAS_RG_PASS_COMPUTE, 1u);
+    malphas_rg_pass_use(rg, p_cull2, r_hiz, MALPHAS_RG_USAGE_COMPUTE_READ);
+    malphas_rg_pass_use(rg, p_cull2, r_ind_p2, MALPHAS_RG_USAGE_COMPUTE_WRITE);
+
+    const uint32_t p_vis2    = malphas_rg_add_pass(rg, "VisRasterP2", MALPHAS_RG_PASS_GRAPHICS, 1u);
+    malphas_rg_pass_use(rg, p_vis2, r_ind_p2, MALPHAS_RG_USAGE_INDIRECT_READ);
+    malphas_rg_pass_use(rg, p_vis2, r_vis, MALPHAS_RG_USAGE_COLOR_WRITE);
+    malphas_rg_pass_use(rg, p_vis2, r_depth, MALPHAS_RG_USAGE_DEPTH_WRITE);
+
+    const uint32_t p_hiz2    = malphas_rg_add_pass(rg, "HiZBuildP2", MALPHAS_RG_PASS_COMPUTE, 1u);
+    malphas_rg_pass_use(rg, p_hiz2, r_depth, MALPHAS_RG_USAGE_COMPUTE_READ);
+    malphas_rg_pass_use(rg, p_hiz2, r_hiz, MALPHAS_RG_USAGE_COMPUTE_WRITE);
+
+    const uint32_t p_sir_inv = malphas_rg_add_pass(rg, "SiriusInvalidate", MALPHAS_RG_PASS_COMPUTE, 1u);
+    malphas_rg_pass_use(rg, p_sir_inv, r_scene, MALPHAS_RG_USAGE_COMPUTE_READ);
+    malphas_rg_pass_use(rg, p_sir_inv, r_sirius, MALPHAS_RG_USAGE_COMPUTE_RW);
+
+    const uint32_t p_sir_upd = malphas_rg_add_pass(rg, "SiriusUpdate", MALPHAS_RG_PASS_COMPUTE, 1u);
+    malphas_rg_pass_use(rg, p_sir_upd, r_sirius, MALPHAS_RG_USAGE_COMPUTE_RW);
+
+    const uint32_t p_resolve = malphas_rg_add_pass(rg, "ResolveAndUI", MALPHAS_RG_PASS_GRAPHICS, 1u);
+    malphas_rg_pass_use(rg, p_resolve, r_vis, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
+    malphas_rg_pass_use(rg, p_resolve, r_hiz, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
+    malphas_rg_pass_use(rg, p_resolve, r_sirius, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
+    malphas_rg_pass_use(rg, p_resolve, r_swap, MALPHAS_RG_USAGE_COLOR_WRITE);
+
+    const uint32_t p_present = malphas_rg_add_pass(rg, "Present", MALPHAS_RG_PASS_TRANSFER, 1u);
+    malphas_rg_pass_use(rg, p_present, r_swap,
+                        capture_buf.buf ? MALPHAS_RG_USAGE_TRANSFER_SRC : MALPHAS_RG_USAGE_PRESENT);
+
+    malphas_rg_compile(rg);
+
+    /* Pass 0: Scene Scatter (UploadRing[fi] -> DEVICE_LOCAL Xform + Meta + DirtyWorldAabbs) */
+    malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_scatter);
+    malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_scatter].ts_begin, 0u);
     if (dirty_count > 0u) {
         ScatterPushConstantsGPU spc;
         memset(&spc, 0, sizeof(spc));
@@ -433,38 +514,17 @@ int32_t malphas_vk_renderer_draw_frame(
         r->cmd_push_constants(cb, r->scatter_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(spc), &spc);
         r->cmd_dispatch(cb, (dirty_count + 63u) / 64u, 1u, 1u);
     }
+    malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_scatter].ts_end, 1u);
 
-    /* Barrier 1: scatter compute -> vis/Sirius + vis_image/depth_image layout transitions */
-    VkMemoryBarrier2 mb_scat = {
-        VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, NULL,
-        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-        VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-        VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
-    };
-    VkImageMemoryBarrier2 b1[2];
-    malphas_vk_fill_image_barrier2(
-        &b1[0], r->vis_image, VK_IMAGE_ASPECT_COLOR_BIT,
-        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-        VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
-    );
-    malphas_vk_fill_image_barrier2(
-        &b1[1], r->depth_image, VK_IMAGE_ASPECT_DEPTH_BIT,
-        VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_RW_BIT,
-        VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_RW_BIT,
-        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
-    );
-    VkDependencyInfo dep1 = {
-        VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u,
-        dirty_count > 0u ? 1u : 0u, dirty_count > 0u ? &mb_scat : NULL,
-        0u, NULL, 2u, b1
-    };
-    r->cmd_barrier2(cb, &dep1);
+    /* Pass 1: 2-Phase Hi-Z Indirect Cull — Phase 1 (Frustum + Previous-Frame Hi-Z) */
+    malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_cull1);
+    malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_cull1].ts_begin, 0u);
+    malphas_vk_hiz_record_cull(r, cb, fi, draw_instances, 0u, vp_x, vp_y, vp_w, vp_h);
+    malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_cull1].ts_end, 1u);
 
-    /* Pass 1: Single-Pass Dynamic Rendering Visibility Buffer (R32G32_UINT + D32_SFLOAT) */
+    /* Pass 2: Visibility Buffer Raster — Phase 1 (1 CPU Indirect-Count Draw Call) */
+    malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_vis1);
+    malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_vis1].ts_begin, 0u);
     VkRenderingAttachmentInfo vis_att;
     memset(&vis_att, 0, sizeof(vis_att));
     vis_att.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
@@ -479,7 +539,7 @@ int32_t malphas_vk_renderer_draw_frame(
     dep_att.imageView                     = r->depth_view;
     dep_att.imageLayout                   = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     dep_att.loadOp                        = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    dep_att.storeOp                       = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    dep_att.storeOp                       = VK_ATTACHMENT_STORE_OP_STORE;
     dep_att.clearValue.depthStencil.depth = 1.0f;
 
     VkRenderingInfo ri1;
@@ -492,33 +552,71 @@ int32_t malphas_vk_renderer_draw_frame(
     ri1.pColorAttachments        = &vis_att;
     ri1.pDepthAttachment         = &dep_att;
 
-    r->cmd_begin_rendering(cb, &ri1);
     VkViewport vp_3d = { (float)vp_x, (float)vp_y, (float)vp_w, (float)vp_h, 0.0f, 1.0f };
     VkRect2D   sc_3d = { { (int32_t)vp_x, (int32_t)vp_y }, { vp_w, vp_h } };
+
+    r->cmd_begin_rendering(cb, &ri1);
     r->cmd_set_viewport(cb, 0u, 1u, &vp_3d);
     r->cmd_set_scissor(cb, 0u, 1u, &sc_3d);
     r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, r->vis_pipe);
+    r->cmd_bind_index_buf(cb, r->buf_indices.buf, 0ULL, VK_INDEX_TYPE_UINT32);
     r->cmd_push_constants(cb, r->vis_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0u, 128u, &pc);
-    r->cmd_draw(cb, 36u, draw_instances, 0u, 0u);
+    r->cmd_draw_indexed_indirect_count(
+        cb, r->buf_indirect_p1.buf, 0ULL, r->buf_draw_counts[fi].buf, 0ULL,
+        MAX_SCENE_INSTANCES, (uint32_t)sizeof(VkDrawIndexedIndirectCommand)
+    );
     r->cmd_end_rendering(cb);
+    malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_vis1].ts_end, 1u);
 
-    /* Sirius Compute Stage 1: Closed-loop soft invalidation for moving DirtyWorldAabbs */
+    /* Pass 3: Hi-Z Depth Pyramid Build (Phase 1 Occluders) */
+    malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_hiz1);
+    malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_hiz1].ts_begin, 0u);
+    malphas_vk_hiz_record_build(r, cb);
+    malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_hiz1].ts_end, 1u);
+
+    /* Pass 4: 2-Phase Hi-Z Indirect Cull — Phase 2 (Disocclusion Rescue) */
+    malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_cull2);
+    malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_cull2].ts_begin, 0u);
+    malphas_vk_hiz_record_cull(r, cb, fi, draw_instances, 1u, vp_x, vp_y, vp_w, vp_h);
+    malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_cull2].ts_end, 1u);
+
+    /* Pass 5: Visibility Buffer Raster — Phase 2 (2nd CPU Indirect-Count Draw Call, LOAD_OP_LOAD) */
+    malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_vis2);
+    malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_vis2].ts_begin, 0u);
+    vis_att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    dep_att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    r->cmd_begin_rendering(cb, &ri1);
+    r->cmd_set_viewport(cb, 0u, 1u, &vp_3d);
+    r->cmd_set_scissor(cb, 0u, 1u, &sc_3d);
+    r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, r->vis_pipe);
+    r->cmd_bind_index_buf(cb, r->buf_indices.buf, 0ULL, VK_INDEX_TYPE_UINT32);
+    r->cmd_push_constants(cb, r->vis_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0u, 128u, &pc);
+    r->cmd_draw_indexed_indirect_count(
+        cb, r->buf_indirect_p2.buf, 0ULL, r->buf_draw_counts[fi].buf, 4ULL,
+        MAX_SCENE_INSTANCES, (uint32_t)sizeof(VkDrawIndexedIndirectCommand)
+    );
+    r->cmd_end_rendering(cb);
+    malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_vis2].ts_end, 1u);
+
+    /* Pass 6: Hi-Z Pyramid Refresh (Final Depth -> Next Frame Phase 1 Occluders) */
+    malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_hiz2);
+    malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_hiz2].ts_begin, 0u);
+    malphas_vk_hiz_record_build(r, cb);
+    malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_hiz2].ts_end, 1u);
+
+    /* Pass 7: Sirius Compute Stage 1 — Closed-Loop Soft Invalidation */
+    malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_sir_inv);
+    malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_sir_inv].ts_begin, 0u);
     if (dirty_count > 0u && frame->sirius_guiding_enabled != 0u) {
         r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->sirius_invalidate_pipe);
         r->cmd_push_constants(cb, r->sirius_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u, &pc);
         r->cmd_dispatch(cb, (GUIDE_BUFFER_CAP + 63u) / 64u, 1u, 1u);
-
-        VkMemoryBarrier2 mb_inv = {
-            VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, NULL,
-            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-            VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
-        };
-        VkDependencyInfo dep_inv = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 1u, &mb_inv, 0u, NULL, 0u, NULL };
-        r->cmd_barrier2(cb, &dep_inv);
     }
+    malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_sir_inv].ts_end, 1u);
 
-    /* Sirius Compute Stage 2: Update 32B fused World Cache + 4x4 Clarberg Light Guide cells */
+    /* Pass 8: Sirius Compute Stage 2 — 32B Fused World Cache + 4x4 Clarberg Light Guide Update */
+    malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_sir_upd);
+    malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_sir_upd].ts_begin, 0u);
     VkPipeline sir_pipe = (frame->sirius_guiding_enabled != 0u) ? r->sirius_pipe_on : r->sirius_pipe_off;
     uint32_t probe_inst = draw_instances > 4096u ? 4096u : draw_instances;
     uint32_t guide_wg   = (probe_inst * 6u + 63u) / 64u;
@@ -526,30 +624,11 @@ int32_t malphas_vk_renderer_draw_frame(
     r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sir_pipe);
     r->cmd_push_constants(cb, r->sirius_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u, &pc);
     r->cmd_dispatch(cb, guide_wg, 1u, 1u);
+    malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_sir_upd].ts_end, 1u);
 
-    /* Barrier 2: vis_image -> SHADER_READ_ONLY, swapchain -> COLOR_ATTACHMENT, Sirius compute -> fragment */
-    VkMemoryBarrier2 mb_sir = {
-        VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, NULL,
-        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT
-    };
-    VkImageMemoryBarrier2 b2[2];
-    malphas_vk_fill_image_barrier2(
-        &b2[0], r->vis_image, VK_IMAGE_ASPECT_COLOR_BIT,
-        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
-        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-    );
-    malphas_vk_fill_image_barrier2(
-        &b2[1], r->swap_images[img_idx], VK_IMAGE_ASPECT_COLOR_BIT,
-        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_NONE,
-        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
-    );
-    VkDependencyInfo dep2 = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 1u, &mb_sir, 0u, NULL, 2u, b2 };
-    r->cmd_barrier2(cb, &dep2);
-
-    /* Pass 2: Dynamic Rendering Swapchain -> Viewport Resolve + Instanced GPU SDF/MTSDF UI */
+    /* Pass 9: Swapchain Dynamic Rendering — Visibility Resolve + Instanced GPU SDF/MTSDF UI */
+    malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_resolve);
+    malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_resolve].ts_begin, 0u);
     VkRenderingAttachmentInfo sw_att;
     memset(&sw_att, 0, sizeof(sw_att));
     sw_att.sType                       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
@@ -592,21 +671,12 @@ int32_t malphas_vk_renderer_draw_frame(
         r->cmd_push_constants(cb, r->ui_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0u, 16u, &uip);
         r->cmd_draw(cb, 6u, ui_cnt, 0u, 0u);
     }
-
     r->cmd_end_rendering(cb);
+    malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_resolve].ts_end, 1u);
 
-    /* Optional GPU framebuffer capture before PRESENT transition */
+    /* Pass 10: Present (or optional framebuffer capture -> Present) */
+    malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_present);
     if (capture_buf.buf) {
-        VkImageMemoryBarrier2 bc;
-        malphas_vk_fill_image_barrier2(
-            &bc, r->swap_images[img_idx], VK_IMAGE_ASPECT_COLOR_BIT,
-            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
-            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
-        );
-        VkDependencyInfo depc = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 0u, NULL, 0u, NULL, 1u, &bc };
-        r->cmd_barrier2(cb, &depc);
-
         VkBufferImageCopy bic;
         memset(&bic, 0, sizeof(bic));
         bic.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -616,23 +686,15 @@ int32_t malphas_vk_renderer_draw_frame(
         bic.imageExtent.depth           = 1u;
         r->cmd_copy_img_to_buf(cb, r->swap_images[img_idx], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, capture_buf.buf, 1u, &bic);
 
+        VkImageMemoryBarrier2 bc;
         malphas_vk_fill_image_barrier2(
             &bc, r->swap_images[img_idx], VK_IMAGE_ASPECT_COLOR_BIT,
             VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
             VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
         );
+        VkDependencyInfo depc = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 0u, NULL, 0u, NULL, 1u, &bc };
         r->cmd_barrier2(cb, &depc);
-    } else {
-        VkImageMemoryBarrier2 b3;
-        malphas_vk_fill_image_barrier2(
-            &b3, r->swap_images[img_idx], VK_IMAGE_ASPECT_COLOR_BIT,
-            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
-            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
-        );
-        VkDependencyInfo dep3 = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 0u, NULL, 0u, NULL, 1u, &b3 };
-        r->cmd_barrier2(cb, &dep3);
     }
 
     r->end_cmd_buf(cb);
@@ -652,8 +714,10 @@ int32_t malphas_vk_renderer_draw_frame(
         if (capture_buf.buf) malphas_vk_destroy_bda_buffer(r, &capture_buf);
         return -3;
     }
-    r->frame_submitted[fi] = 1u;
-    r->scene_buffers_cleared = 1u;
+    r->frame_submitted[fi]         = 1u;
+    r->rg_pass_count_submitted[fi] = p_resolve + 1u;
+    r->scene_buffers_cleared       = 1u;
+    r->hiz_valid                   = 1u;
     if (dirty_count > 0u) r->scene_seeded = 1u;
     if (do_atlas_upload) {
         r->ui_atlas_upload_pending = 0u;
@@ -662,7 +726,7 @@ int32_t malphas_vk_renderer_draw_frame(
 
     if (capture_buf.buf) {
         r->wait_fences(r->device, 1u, &r->fence[fi], VK_TRUE, UINT64_MAX);
-        caps->picked_entity_id = (uint64_t)pick_mem[0];
+        read_completed_frame_telemetry(r, fi, caps);
         write_ppm_from_bgra_or_rgba(capture_ppm_path, (const uint8_t*)capture_buf.mapped, r->width, r->height, r->swap_format);
         malphas_vk_destroy_bda_buffer(r, &capture_buf);
     }
@@ -686,13 +750,28 @@ void malphas_vk_renderer_destroy(void* renderer) {
     MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
     if (!r) return;
     if (r->device && r->device_wait_idle) r->device_wait_idle(r->device);
+    if (getenv("MALPHAS_GPU_TELEMETRY") != NULL) {
+        MalphasVramStats vst;
+        malphas_vram_get_stats(&r->vram, &vst);
+        fprintf(stderr,
+                "GPU_TELEMETRY | vram_used=%.2fMiB vram_res=%.2fMiB blocks=%u allocs=%u frag=%.3f | "
+                "rg_passes=%u rg_gpu=%.1fus | hiz_p1=%u hiz_p2=%u frust_cull=%u hiz_occ=%u\n",
+                (double)vst.used_bytes / (1024.0 * 1024.0),
+                (double)vst.reserved_bytes / (1024.0 * 1024.0),
+                vst.active_blocks, vst.active_allocations, vst.fragmentation_ratio,
+                r->rg_timings.pass_count, r->rg_timings.total_gpu_us,
+                r->rg_timings.draw_p1_count, r->rg_timings.draw_p2_count,
+                r->rg_timings.frustum_culled, r->rg_timings.hiz_occluded);
+    }
     if (r->device) {
         malphas_vk_destroy_swapchain_resources(r);
         malphas_vk_destroy_ui_atlas(r);
         malphas_vk_destroy_renderer_buffers(r);
         malphas_vk_destroy_pipelines(r);
+        malphas_vk_bindless_destroy(r);
         if (r->desc_pool)   r->destroy_desc_pool(r->device, r->desc_pool, NULL);
         if (r->desc_layout) r->destroy_desc_layout(r->device, r->desc_layout, NULL);
+        malphas_vram_destroy(&r->vram);
         malphas_vk_destroy_sync_and_cmds(r);
         if (r->destroy_device) r->destroy_device(r->device, NULL);
     }

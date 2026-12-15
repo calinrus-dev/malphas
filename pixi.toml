@@ -18,9 +18,10 @@ test-hygiene = "python3 scripts/check_hygiene.py"
 test-abi = "python3 scripts/verify_abi.py"
 test-standalone = "python3 scripts/check_standalone_crates.py"
 test-mojo = "mojo run -I src tests/test_core.mojo"
+test-render-graph = "mojo run -I src tests/test_render_graph.mojo"
 test-stress = "mojo run -I src tests/test_ecs_stress.mojo"
 test-subsystems = "mojo run -I src tests/test_subsystems.mojo"
-test = { depends-on = ["test-hygiene", "test-abi", "test-standalone", "test-mojo", "test-stress", "test-subsystems"] }
+test = { depends-on = ["test-hygiene", "test-abi", "test-standalone", "test-mojo", "test-render-graph", "test-stress", "test-subsystems"] }
 
 [dependencies]
 mojo = ">=1.0"

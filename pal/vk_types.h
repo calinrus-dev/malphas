@@ -43,6 +43,7 @@ typedef VkHandle64 VkPipeline;
 typedef VkHandle64 VkRenderPass;
 typedef VkHandle64 VkPipelineCache;
 typedef VkHandle64 VkSampler;
+typedef VkHandle64 VkQueryPool;
 typedef void (VK_CALL *PFN_vkVoidFunction)(void);
 
 #define VK_SUCCESS 0
@@ -63,6 +64,7 @@ typedef void (VK_CALL *PFN_vkVoidFunction)(void);
 #define VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO 5
 #define VK_STRUCTURE_TYPE_FENCE_CREATE_INFO 8
 #define VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO 9
+#define VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO 11
 #define VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO 12
 #define VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO 14
 #define VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO 15
@@ -87,6 +89,7 @@ typedef void (VK_CALL *PFN_vkVoidFunction)(void);
 #define VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO 39
 #define VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO 40
 #define VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO 42
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES 49
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES 51
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES 53
 #define VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR 1000001000
@@ -99,6 +102,7 @@ typedef void (VK_CALL *PFN_vkVoidFunction)(void);
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 1000059001
 #define VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO 1000060000
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES 1000094000
+#define VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO 1000161000
 #define VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO 1000244001
 #define VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 1000314000
 #define VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 1000314002
@@ -109,15 +113,18 @@ typedef void (VK_CALL *PFN_vkVoidFunction)(void);
 #define VK_FORMAT_R8G8B8A8_UNORM 37
 #define VK_FORMAT_B8G8R8A8_UNORM 44
 #define VK_FORMAT_B8G8R8A8_SRGB  50
+#define VK_FORMAT_R32_SFLOAT     100
 #define VK_FORMAT_R32G32_UINT    101
 #define VK_FORMAT_D32_SFLOAT     126
 
 #define VK_IMAGE_LAYOUT_UNDEFINED                        0
+#define VK_IMAGE_LAYOUT_GENERAL                          1
 #define VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL         2
 #define VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL 3
 #define VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL         5
 #define VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL             6
 #define VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL             7
+#define VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL          1000241001
 #define VK_IMAGE_LAYOUT_PRESENT_SRC_KHR                  1000001002
 
 #define VK_IMAGE_ASPECT_COLOR_BIT 0x00000001u
@@ -126,12 +133,15 @@ typedef void (VK_CALL *PFN_vkVoidFunction)(void);
 #define VK_IMAGE_USAGE_TRANSFER_SRC_BIT             0x00000001u
 #define VK_IMAGE_USAGE_TRANSFER_DST_BIT             0x00000002u
 #define VK_IMAGE_USAGE_SAMPLED_BIT                  0x00000004u
+#define VK_IMAGE_USAGE_STORAGE_BIT                  0x00000008u
 #define VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT         0x00000010u
 #define VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT 0x00000020u
 
 #define VK_BUFFER_USAGE_TRANSFER_SRC_BIT           0x00000001u
 #define VK_BUFFER_USAGE_TRANSFER_DST_BIT           0x00000002u
 #define VK_BUFFER_USAGE_STORAGE_BUFFER_BIT         0x00000020u
+#define VK_BUFFER_USAGE_INDEX_BUFFER_BIT           0x00000040u
+#define VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT        0x00000100u
 #define VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT  0x00020000u
 
 #define VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT  0x00000001u
@@ -146,6 +156,9 @@ typedef void (VK_CALL *PFN_vkVoidFunction)(void);
 #define VK_QUEUE_TRANSFER_BIT 0x00000004u
 
 #define VK_PIPELINE_STAGE_2_NONE                           0ULL
+#define VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT                1ULL
+#define VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT              2ULL
+#define VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT               4ULL
 #define VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT              8ULL
 #define VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT            128ULL
 #define VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT       256ULL
@@ -153,9 +166,15 @@ typedef void (VK_CALL *PFN_vkVoidFunction)(void);
 #define VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT    1024ULL
 #define VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT             2048ULL
 #define VK_PIPELINE_STAGE_2_TRANSFER_BIT                   4096ULL
+#define VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT             8192ULL
+#define VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT                0x1000000000ULL
 
 #define VK_ACCESS_2_NONE                                   0ULL
+#define VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT              1ULL
+#define VK_ACCESS_2_INDEX_READ_BIT                         2ULL
 #define VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT             256ULL
+#define VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT      512ULL
+#define VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT     1024ULL
 #define VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_RW_BIT        1536ULL
 #define VK_ACCESS_2_TRANSFER_READ_BIT                      2048ULL
 #define VK_ACCESS_2_TRANSFER_WRITE_BIT                     4096ULL
@@ -166,11 +185,27 @@ typedef void (VK_CALL *PFN_vkVoidFunction)(void);
 #define VK_SHADER_STAGE_VERTEX_BIT   0x00000001u
 #define VK_SHADER_STAGE_FRAGMENT_BIT 0x00000010u
 #define VK_SHADER_STAGE_COMPUTE_BIT  0x00000020u
+#define VK_DESCRIPTOR_TYPE_SAMPLER                0u
 #define VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER 1u
-#define VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE 2u
-#define VK_FILTER_LINEAR 1u
-#define VK_SAMPLER_MIPMAP_MODE_LINEAR 1u
+#define VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE          2u
+#define VK_DESCRIPTOR_TYPE_STORAGE_IMAGE          3u
+#define VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT           0x00000001u
+#define VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT 0x00000002u
+#define VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT             0x00000004u
+#define VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT       0x00000002u
+#define VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT 0x00000002u
+#define VK_FILTER_NEAREST 0u
+#define VK_FILTER_LINEAR  1u
+#define VK_SAMPLER_MIPMAP_MODE_NEAREST 0u
+#define VK_SAMPLER_MIPMAP_MODE_LINEAR  1u
+#define VK_SAMPLER_ADDRESS_MODE_REPEAT        0u
 #define VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE 2u
+#define VK_INDEX_TYPE_UINT32 1u
+#define VK_QUERY_TYPE_TIMESTAMP 2u
+#define VK_QUERY_RESULT_64_BIT  1u
+#define VK_QUERY_RESULT_WAIT_BIT 2u
+#define VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT    0x00000001u
+#define VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT 0x00002000u
 #define VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK 0u
 #define VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST 3u
 #define VK_POLYGON_MODE_FILL 0u
@@ -346,6 +381,13 @@ typedef struct VkDeviceCreateInfo {
     const void*                    pEnabledFeatures;
 } VkDeviceCreateInfo;
 MALPHAS_STATIC_ASSERT(sizeof(VkDeviceCreateInfo) == 72, "VkDeviceCreateInfo size");
+
+typedef struct VkPhysicalDeviceVulkan11Features {
+    int32_t  sType;
+    void*    pNext;
+    VkBool32 fields[12];
+} VkPhysicalDeviceVulkan11Features;
+MALPHAS_STATIC_ASSERT(sizeof(VkPhysicalDeviceVulkan11Features) == 64, "Vulkan11Features size");
 
 typedef struct VkPhysicalDeviceVulkan12Features {
     int32_t  sType;
@@ -664,5 +706,32 @@ typedef struct VkBufferImageCopy {
     VkExtent3D               imageExtent;
 } VkBufferImageCopy;
 MALPHAS_STATIC_ASSERT(sizeof(VkBufferImageCopy) == 56, "BufferImageCopy size");
+
+typedef struct VkDescriptorSetLayoutBindingFlagsCreateInfo {
+    int32_t        sType;
+    const void*    pNext;
+    uint32_t       bindingCount;
+    const VkFlags* pBindingFlags;
+} VkDescriptorSetLayoutBindingFlagsCreateInfo;
+MALPHAS_STATIC_ASSERT(sizeof(VkDescriptorSetLayoutBindingFlagsCreateInfo) == 32, "BindingFlagsCreateInfo size");
+
+typedef struct VkQueryPoolCreateInfo {
+    int32_t     sType;
+    const void* pNext;
+    VkFlags     flags;
+    uint32_t    queryType;
+    uint32_t    queryCount;
+    VkFlags     pipelineStatistics;
+} VkQueryPoolCreateInfo;
+MALPHAS_STATIC_ASSERT(sizeof(VkQueryPoolCreateInfo) == 32, "QueryPoolCreateInfo size");
+
+typedef struct VkDrawIndexedIndirectCommand {
+    uint32_t indexCount;
+    uint32_t instanceCount;
+    uint32_t firstIndex;
+    int32_t  vertexOffset;
+    uint32_t firstInstance;
+} VkDrawIndexedIndirectCommand;
+MALPHAS_STATIC_ASSERT(sizeof(VkDrawIndexedIndirectCommand) == 20, "DrawIndexedIndirectCommand size");
 
 #endif /* MALPHAS_VK_TYPES_H */

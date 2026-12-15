@@ -99,6 +99,7 @@ def compile_and_run_c_gates() -> bool:
     cc = shutil.which("clang") or shutil.which("gcc") or shutil.which("cc")
     if os.name == "nt" and shutil.which("cl"):
         exe_test = build_dir / "test_abi_and_furnace.exe"
+        exe_alloc = build_dir / "test_vk_alloc.exe"
         exe_pal = build_dir / "pal_win32.exe"
         subprocess.run(
             [
@@ -114,11 +115,25 @@ def compile_and_run_c_gates() -> bool:
         )
         subprocess.run(
             [
+                "cl", "/nologo", "/std:c11", "/W4", "/WX", "/O2", "/DMALPHAS_RG_STANDALONE",
+                f"/I{ROOT / 'pal'}",
+                str(ROOT / "tests" / "test_vk_alloc.c"),
+                str(ROOT / "pal" / "vk_alloc.c"),
+                str(ROOT / "pal" / "vk_graph.c"),
+                f"/Fe:{exe_alloc}",
+                f"/Fo:{build_dir}\\",
+            ],
+            check=True,
+        )
+        subprocess.run(
+            [
                 "cl", "/nologo", "/std:c11", "/W4", "/WX", "/O2",
                 f"/I{ROOT / 'pal'}",
                 str(ROOT / "pal" / "pal_win32.c"),
                 str(ROOT / "pal" / "kgen_rt_shim.c"),
                 str(ROOT / "pal" / "vk_bootstrap.c"),
+                str(ROOT / "pal" / "vk_alloc.c"),
+                str(ROOT / "pal" / "vk_graph.c"),
                 str(ROOT / "pal" / "vk_device.c"),
                 str(ROOT / "pal" / "vk_pipelines.c"),
                 str(ROOT / "pal" / "vk_renderer.c"),
@@ -129,12 +144,14 @@ def compile_and_run_c_gates() -> bool:
             check=True,
         )
         subprocess.run([str(exe_test)], check=True)
+        subprocess.run([str(exe_alloc)], check=True)
         subprocess.run([str(exe_pal), "--headless-check"], check=True)
         return True
 
     vcvars = find_msvc_vcvars64()
     if vcvars is not None:
         exe_test = build_dir / "test_abi_and_furnace.exe"
+        exe_alloc = build_dir / "test_vk_alloc.exe"
         exe_pal = build_dir / "pal_win32.exe"
         batch = build_dir / "compile_msvc.cmd"
         batch.write_text(
@@ -145,10 +162,17 @@ def compile_and_run_c_gates() -> bool:
             f'"{ROOT / "pal" / "kgen_rt_shim.c"}" '
             f'"{ROOT / "pal" / "vk_bootstrap.c"}" '
             f'/Fe:"{exe_test}" /Fo:"{build_dir}\\\\" || exit /b 1\r\n'
+            f'cl /nologo /std:c11 /W4 /WX /O2 /DMALPHAS_RG_STANDALONE /I"{ROOT / "pal"}" '
+            f'"{ROOT / "tests" / "test_vk_alloc.c"}" '
+            f'"{ROOT / "pal" / "vk_alloc.c"}" '
+            f'"{ROOT / "pal" / "vk_graph.c"}" '
+            f'/Fe:"{exe_alloc}" /Fo:"{build_dir}\\\\" || exit /b 1\r\n'
             f'cl /nologo /std:c11 /W4 /WX /O2 /I"{ROOT / "pal"}" '
             f'"{ROOT / "pal" / "pal_win32.c"}" '
             f'"{ROOT / "pal" / "kgen_rt_shim.c"}" '
             f'"{ROOT / "pal" / "vk_bootstrap.c"}" '
+            f'"{ROOT / "pal" / "vk_alloc.c"}" '
+            f'"{ROOT / "pal" / "vk_graph.c"}" '
             f'"{ROOT / "pal" / "vk_device.c"}" '
             f'"{ROOT / "pal" / "vk_pipelines.c"}" '
             f'"{ROOT / "pal" / "vk_renderer.c"}" user32.lib '
@@ -157,11 +181,13 @@ def compile_and_run_c_gates() -> bool:
         )
         subprocess.run(["cmd.exe", "/d", "/c", str(batch)], check=True)
         subprocess.run([str(exe_test)], check=True)
+        subprocess.run([str(exe_alloc)], check=True)
         subprocess.run([str(exe_pal), "--headless-check"], check=True)
         return True
 
     if cc is not None and os.name != "nt":
         exe_test = build_dir / "test_abi_and_furnace"
+        exe_alloc = build_dir / "test_vk_alloc"
         exe_pal = build_dir / "pal_posix"
         exe_stress = build_dir / "test_pal_stress"
         extra_libs = ["-lm"] if platform.system() == "Darwin" else ["-lm", "-ldl", "-lpthread"]
@@ -187,6 +213,8 @@ def compile_and_run_c_gates() -> bool:
                 str(ROOT / "pal" / "pal_wayland.c"),
                 str(ROOT / "pal" / "kgen_rt_shim.c"),
                 str(ROOT / "pal" / "vk_bootstrap.c"),
+                str(ROOT / "pal" / "vk_alloc.c"),
+                str(ROOT / "pal" / "vk_graph.c"),
                 str(ROOT / "pal" / "vk_device.c"),
                 str(ROOT / "pal" / "vk_pipelines.c"),
                 str(ROOT / "pal" / "vk_renderer.c"),
@@ -202,6 +230,19 @@ def compile_and_run_c_gates() -> bool:
         )
         subprocess.run(
             [
+                cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-DMALPHAS_RG_STANDALONE",
+                *stress_flags,
+                f"-I{ROOT / 'pal'}",
+                str(ROOT / "tests" / "test_vk_alloc.c"),
+                str(ROOT / "pal" / "vk_alloc.c"),
+                str(ROOT / "pal" / "vk_graph.c"),
+                *extra_libs,
+                "-o", str(exe_alloc),
+            ],
+            check=True,
+        )
+        subprocess.run(
+            [
                 cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
                 *stress_flags,
                 f"-I{ROOT / 'pal'}",
@@ -214,6 +255,7 @@ def compile_and_run_c_gates() -> bool:
             check=True,
         )
         subprocess.run([str(exe_test)], check=True)
+        subprocess.run([str(exe_alloc)], check=True)
         subprocess.run([str(exe_pal), "--headless-check"], check=True)
         subprocess.run([str(exe_stress)], check=True)
         return True
