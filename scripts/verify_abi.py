@@ -107,6 +107,7 @@ def compile_and_run_c_gates() -> bool:
         exe_test = build_dir / "test_abi_and_furnace.exe"
         exe_alloc = build_dir / "test_vk_alloc.exe"
         exe_audio = build_dir / "test_pal_audio.exe"
+        exe_stream = build_dir / "test_pal_stream.exe"
         exe_pal = build_dir / "pal_win32.exe"
         subprocess.run(
             [
@@ -190,9 +191,24 @@ def compile_and_run_c_gates() -> bool:
             ],
             check=True,
         )
+        subprocess.run(
+            [
+                "cl", "/nologo", "/std:c11", "/W4", "/WX", "/O2", "/DMALPHAS_RG_STANDALONE",
+                "/D_CRT_SECURE_NO_WARNINGS",
+                f"/I{ROOT / 'pal'}",
+                f"/I{stolas_pal}",
+                str(ROOT / "tests" / "test_pal_stream.c"),
+                str(ROOT / "pal" / "pal_stream.c"),
+                str(ROOT / "pal" / "vk_mesh.c"),
+                f"/Fe:{exe_stream}",
+                f"/Fo:{build_dir}\\",
+            ],
+            check=True,
+        )
         subprocess.run([str(exe_test)], check=True)
         subprocess.run([str(exe_alloc)], check=True)
         subprocess.run([str(exe_audio)], check=True)
+        subprocess.run([str(exe_stream)], check=True)
         subprocess.run([str(exe_pal), "--headless-check"], check=True)
         return True
 
@@ -201,6 +217,7 @@ def compile_and_run_c_gates() -> bool:
         exe_test = build_dir / "test_abi_and_furnace.exe"
         exe_alloc = build_dir / "test_vk_alloc.exe"
         exe_audio = build_dir / "test_pal_audio.exe"
+        exe_stream = build_dir / "test_pal_stream.exe"
         exe_pal = build_dir / "pal_win32.exe"
         batch = build_dir / "compile_msvc.cmd"
         batch.write_text(
@@ -252,13 +269,20 @@ def compile_and_run_c_gates() -> bool:
             f'"{ROOT / "pal" / "vk_swarm.c"}" '
             f'"{ROOT / "pal" / "vk_pipelines.c"}" '
             f'"{ROOT / "pal" / "vk_renderer.c"}" user32.lib '
-            f'/Fe:"{exe_pal}" /Fo:"{build_dir}\\\\" || exit /b 1\r\n',
+            f'/Fe:"{exe_pal}" /Fo:"{build_dir}\\\\" || exit /b 1\r\n'
+            f'cl /nologo /std:c11 /W4 /WX /O2 /DMALPHAS_RG_STANDALONE /D_CRT_SECURE_NO_WARNINGS '
+            f'/I"{ROOT / "pal"}" /I"{stolas_pal}" '
+            f'"{ROOT / "tests" / "test_pal_stream.c"}" '
+            f'"{ROOT / "pal" / "pal_stream.c"}" '
+            f'"{ROOT / "pal" / "vk_mesh.c"}" '
+            f'/Fe:"{exe_stream}" /Fo:"{build_dir}\\\\" || exit /b 1\r\n',
             encoding="utf-8",
         )
         subprocess.run(["cmd.exe", "/d", "/c", str(batch)], check=True)
         subprocess.run([str(exe_test)], check=True)
         subprocess.run([str(exe_alloc)], check=True)
         subprocess.run([str(exe_audio)], check=True)
+        subprocess.run([str(exe_stream)], check=True)
         subprocess.run([str(exe_pal), "--headless-check"], check=True)
         return True
 
@@ -266,6 +290,7 @@ def compile_and_run_c_gates() -> bool:
         exe_test = build_dir / "test_abi_and_furnace"
         exe_alloc = build_dir / "test_vk_alloc"
         exe_audio = build_dir / "test_pal_audio"
+        exe_stream = build_dir / "test_pal_stream"
         exe_pal = build_dir / "pal_posix"
         exe_stress = build_dir / "test_pal_stress"
         extra_libs = ["-lm"] if platform.system() == "Darwin" else ["-lm", "-ldl", "-lpthread"]
@@ -373,8 +398,23 @@ def compile_and_run_c_gates() -> bool:
             ],
             check=True,
         )
+        subprocess.run(
+            [
+                cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-DMALPHAS_RG_STANDALONE",
+                *stress_flags,
+                f"-I{ROOT / 'pal'}",
+                f"-I{stolas_pal}",
+                str(ROOT / "tests" / "test_pal_stream.c"),
+                str(ROOT / "pal" / "pal_stream.c"),
+                str(ROOT / "pal" / "vk_mesh.c"),
+                *extra_libs,
+                "-o", str(exe_stream),
+            ],
+            check=True,
+        )
         subprocess.run([str(exe_test)], check=True)
         subprocess.run([str(exe_alloc)], check=True)
+        subprocess.run([str(exe_stream)], check=True)
         audio_env = dict(os.environ)
         # System libdbus / PipeWire / Vulkan ICD drivers keep process-lifetime caches after dlclose()
         audio_env["ASAN_OPTIONS"] = (

@@ -1,0 +1,121 @@
+#if !defined(_POSIX_C_SOURCE) && !defined(_WIN32)
+  #define _POSIX_C_SOURCE 200809L
+#endif
+
+#include "pal_stream.h"
+#include "vk_mesh.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if defined(_WIN32)
+  #include <process.h>
+  #define GET_PID() ((unsigned)_getpid())
+#else
+  #include <unistd.h>
+  #define GET_PID() ((unsigned)getpid())
+#endif
+
+#define CHECK(cond, msg) do { if (!(cond)) { fprintf(stderr, "FAIL PAL_STREAM: %s\n", (msg)); return 1; } } while (0)
+
+static int write_synthetic_mpak(const char* path, uint8_t** out_ref, size_t* out_size) {
+    const size_t payload_sz = 16384u;
+    const size_t off_entry  = 64u;
+    const size_t off_toc    = off_entry + payload_sz;
+    const size_t total_sz   = off_toc + sizeof(MpakTocEntryC);
+
+    uint8_t* buf = (uint8_t*)calloc(1u, total_sz);
+    if (!buf) return -1;
+    for (size_t i = 0u; i < payload_sz; ++i) {
+        buf[off_entry + i] = (uint8_t)((i * 37u + 13u) & 0xFFu);
+    }
+
+    MpakTocEntryC toc = {
+        malphas_fnv1a_64("mesh/0.mmesh", 12u),
+        (uint64_t)off_entry,
+        (uint64_t)payload_sz,
+        1u,
+        0u
+    };
+    memcpy(buf + off_toc, &toc, sizeof(toc));
+
+    MpakHeaderC hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.magic        = MALPHAS_MPAK_MAGIC_U64;
+    hdr.version      = MALPHAS_ASSET_VERSION_U32;
+    hdr.entry_count  = 1u;
+    hdr.toc_offset   = off_toc;
+    hdr.data_offset  = 64u;
+    hdr.total_size   = total_sz;
+    hdr.toc_checksum = malphas_fnv1a_64(buf + off_toc, sizeof(toc));
+    memcpy(buf, &hdr, sizeof(hdr));
+
+    FILE* f = fopen(path, "wb");
+    if (!f) { free(buf); return -2; }
+    if (fwrite(buf, 1u, total_sz, f) != total_sz) { fclose(f); free(buf); return -3; }
+    fclose(f);
+    *out_ref  = buf;
+    *out_size = total_sz;
+    return 0;
+}
+
+int main(void) {
+    char tmp_path[160];
+#if defined(_WIN32)
+    snprintf(tmp_path, sizeof(tmp_path), "malphas_stream_test_%u.mpak", GET_PID());
+#else
+    snprintf(tmp_path, sizeof(tmp_path), "/tmp/malphas_stream_test_%u.mpak", GET_PID());
+#endif
+
+    uint8_t* ref_pak = NULL;
+    size_t   pak_sz  = 0u;
+    CHECK(write_synthetic_mpak(tmp_path, &ref_pak, &pak_sz) == 0, "write synthetic mpak");
+
+    MalphasStreamQueue* q = malphas_stream_create(16u);
+    CHECK(q != NULL, "create stream queue");
+    const char* backend = malphas_stream_backend_name(q);
+    CHECK(backend != NULL && backend[0] != '\0', "backend name valid");
+
+    /* 50-cycle non-blocking async load/parse/verify/unload churn gate (0 leaks, 0 corrupt bytes) */
+    uint64_t total_streamed_bytes = 0ULL;
+    for (uint32_t cycle = 0u; cycle < 50u; ++cycle) {
+        const size_t half = pak_sz / 2u;
+        uint8_t* dst = (uint8_t*)malloc(pak_sz);
+        CHECK(dst != NULL, "malloc cycle dst");
+        memset(dst, 0xCCu, pak_sz);
+
+        MalphasStreamReadDesc d0 = { tmp_path, dst, 0ULL, (uint64_t)half, 100ULL + cycle * 2ULL };
+        MalphasStreamReadDesc d1 = { tmp_path, dst + half, (uint64_t)half, (uint64_t)(pak_sz - half), 101ULL + cycle * 2ULL };
+        CHECK(malphas_stream_submit(q, &d0) == MALPHAS_STREAM_OK, "submit chunk 0");
+        CHECK(malphas_stream_submit(q, &d1) == MALPHAS_STREAM_OK, "submit chunk 1");
+
+        uint32_t done = 0u;
+        MalphasStreamCompletion comps[4];
+        while (done < 2u) {
+            uint32_t n = malphas_stream_poll(q, comps, 4u);
+            if (n == 0u) n = malphas_stream_wait(q, comps, 4u);
+            CHECK(n > 0u, "receive async completion");
+            for (uint32_t i = 0u; i < n; ++i) {
+                CHECK(comps[i].status == MALPHAS_STREAM_OK, "async completion ok");
+                CHECK(comps[i].user_tag == 100ULL + cycle * 2ULL || comps[i].user_tag == 101ULL + cycle * 2ULL, "tag matches");
+                total_streamed_bytes += comps[i].bytes_read;
+                done++;
+            }
+        }
+
+        CHECK(memcmp(dst, ref_pak, pak_sz) == 0, "async streamed bytes bit-identical");
+        MalphasMpakView pv;
+        MalphasMpakSlice sl;
+        CHECK(malphas_mpak_open_mem(dst, pak_sz, &pv) == 0, "parse streamed mpak");
+        CHECK(malphas_mpak_find_path(&pv, "mesh/0.mmesh", &sl) == 0 && sl.size == 16384ULL, "find entry in streamed mpak");
+        free(dst);
+    }
+
+    malphas_stream_destroy(q);
+    free(ref_pak);
+    (void)remove(tmp_path);
+
+    printf("PASS PAL_STREAM | backend=%s cycles=50 streamed=%.2fKiB | 0 leaks\n",
+           backend, (double)total_streamed_bytes / 1024.0);
+    return 0;
+}

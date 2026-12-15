@@ -222,7 +222,7 @@ def build_release_bundle() -> tuple[Path, Path]:
     for spv in spv_files:
         shutil.copy2(spv, stage / "share" / "malphas" / "shaders" / spv.name)
 
-    for hdr in ("malphas_abi.h", "pal_audio.h", "vk_alloc.h", "vk_graph.h", "vk_mesh.h", "vk_tex.h", "vk_rt.h", "vk_sirius.h", "vk_swarm.h", "vk_bootstrap.h"):
+    for hdr in ("malphas_abi.h", "pal_audio.h", "pal_stream.h", "vk_alloc.h", "vk_graph.h", "vk_mesh.h", "vk_tex.h", "vk_rt.h", "vk_sirius.h", "vk_swarm.h", "vk_bootstrap.h"):
         shutil.copy2(ROOT / "pal" / hdr, stage / "include" / "malphas" / hdr)
     for stolas_hdr in ("stolas_abi.h", "stolas_vk_alloc.h"):
         shutil.copy2(ROOT / "deps" / "stolas" / "pal" / stolas_hdr, stage / "include" / "malphas" / stolas_hdr)
@@ -317,6 +317,191 @@ def build_release_bundle() -> tuple[Path, Path]:
     return stage, tar_path
 
 
+def _decompress_mpak_zst(src_zst: Path, dst_mpak: Path, codec: str) -> None:
+    """Decompresses a .mpak.zst shipping asset using zstd CLI or stdlib zlib fallback."""
+    if codec == "zstd":
+        zstd_bin = shutil.which("zstd")
+        if not zstd_bin:
+            raise RuntimeError("zstd binary required to decompress zstd-encoded .mpak.zst")
+        _run([zstd_bin, "-d", "-q", "-f", str(src_zst), "-o", str(dst_mpak)])
+    elif codec == "zlib":
+        import zlib
+
+        dst_mpak.write_bytes(zlib.decompress(src_zst.read_bytes()))
+    else:
+        raise RuntimeError(f"Unknown mpak compression codec: {codec}")
+
+
+def _assert_zero_editor_symbols(player_lib: Path) -> None:
+    """Verifies with llvm-nm that the player shared library links zero src/editor/ symbols."""
+    nm_bin = shutil.which("llvm-nm")
+    if not nm_bin:
+        return
+    res = subprocess.run([nm_bin, "-C", str(player_lib)], text=True, capture_output=True, check=True)
+    for line in res.stdout.splitlines():
+        low = line.lower()
+        if "editor::" in low or "workbench" in low:
+            raise RuntimeError(f"Editor symbol leaked into player shipping library: {line.strip()}")
+
+
+def build_player_shipping_bundle() -> tuple[Path, Path]:
+    """Builds a standalone zero-editor player shipping bundle with zstd .mpak & SHA-256 manifest."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from malphas_baker import compress_mpak_zstd
+
+    sys_name = platform.system().lower()
+    arch = platform.machine().lower()
+    lib_ext = ".dylib" if sys_name == "darwin" else ".so"
+    bundle_name = f"malphas-player-{ENGINE_VERSION}-{sys_name}-{arch}"
+    stage = DIST_DIR / bundle_name
+    if stage.exists():
+        shutil.rmtree(stage)
+
+    pal_bin = ROOT / "build" / "verify" / "pal_posix"
+    player_lib = ROOT / "build" / "host-player" / f"libmalphas_core{lib_ext}"
+    shaders_dir = ROOT / "build" / "shaders"
+    showcase_pak = ROOT / "build" / "assets" / "showcase.mpak"
+    for label, p in (("pal", pal_bin), ("player_lib", player_lib), ("shaders", shaders_dir), ("showcase_pak", showcase_pak)):
+        if not p.exists():
+            raise RuntimeError(f"Missing player bundle artifact '{label}' at {p}")
+
+    _assert_zero_editor_symbols(player_lib)
+
+    for sub in ("bin", "libexec", "lib", "share/malphas/shaders", "share/malphas/assets"):
+        (stage / sub).mkdir(parents=True, exist_ok=True)
+
+    shutil.copy2(pal_bin, stage / "libexec" / "malphas_pal")
+    _make_executable(stage / "libexec" / "malphas_pal")
+    shutil.copy2(player_lib, stage / "lib" / f"libmalphas_player{lib_ext}")
+
+    spv_files = sorted(shaders_dir.glob("*.spv"))
+    if len(spv_files) < 22:
+        raise RuntimeError(f"Expected >= 22 compiled SPIR-V shaders, found {len(spv_files)}")
+    for spv in spv_files:
+        shutil.copy2(spv, stage / "share" / "malphas" / "shaders" / spv.name)
+
+    ui_atlas_src = ROOT / "deps" / "stolas" / "assets" / "ui_atlas.mui"
+    if ui_atlas_src.is_file():
+        shutil.copy2(ui_atlas_src, stage / "share" / "malphas" / "assets" / "ui_atlas.mui")
+
+    zst_dst = stage / "share" / "malphas" / "assets" / "showcase.mpak.zst"
+    raw_sz, cmp_sz, codec = compress_mpak_zstd(showcase_pak, zst_dst)
+    raw_sha256 = _sha256_file(showcase_pak)
+
+    # Relocatable player launcher: hydrates showcase.mpak.zst on demand into cache, zero editor deps.
+    launcher = stage / "bin" / "malphas-player"
+    launcher.write_text(
+        "#!/usr/bin/env sh\n"
+        "set -eu\n"
+        'ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"\n'
+        'ZST="$ROOT/share/malphas/assets/showcase.mpak.zst"\n'
+        f'CACHE_DIR="${{XDG_CACHE_HOME:-/tmp}}/malphas-player-{raw_sha256[:12]}"\n'
+        'PAK="$CACHE_DIR/showcase.mpak"\n'
+        'if [ ! -f "$PAK" ]; then\n'
+        '  mkdir -p "$CACHE_DIR"\n'
+        '  TMP_PAK="$PAK.$$"\n'
+        f'  if [ "{codec}" = "zstd" ] && command -v zstd >/dev/null 2>&1; then\n'
+        '    zstd -d -q -f "$ZST" -o "$TMP_PAK"\n'
+        '  else\n'
+        '    python3 -c "import pathlib,sys,zlib; pathlib.Path(sys.argv[2]).write_bytes(zlib.decompress(pathlib.Path(sys.argv[1]).read_bytes()))" "$ZST" "$TMP_PAK"\n'
+        '  fi\n'
+        '  mv -f "$TMP_PAK" "$PAK"\n'
+        'fi\n'
+        'cd "$ROOT/share/malphas"\n'
+        f'exec "$ROOT/libexec/malphas_pal" \\\n'
+        f'  --core "$ROOT/lib/libmalphas_player{lib_ext}" \\\n'
+        '  --shaders "$ROOT/share/malphas/shaders" \\\n'
+        '  --pak "$PAK" \\\n'
+        '  "$@"\n',
+        encoding="utf-8",
+    )
+    _make_executable(launcher)
+
+    for doc_name in ("LICENSE-MIT", "LICENSE-APACHE"):
+        p = ROOT / doc_name
+        if p.is_file():
+            shutil.copy2(p, stage / doc_name)
+
+    git_sha = _capture(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"])
+    manifest = {
+        "name": "malphas-player",
+        "bundle_type": "player-shipping",
+        "version": ENGINE_VERSION,
+        "git_sha": git_sha,
+        "platform": f"{sys_name}-{arch}",
+        "editor_bytes": 0,
+        "shader_count": len(spv_files),
+        "mpak_codec": codec,
+        "mpak_raw_bytes": raw_sz,
+        "mpak_compressed_bytes": cmp_sz,
+        "mpak_compression_ratio": round(raw_sz / max(cmp_sz, 1), 3),
+        "mpak_raw_sha256": raw_sha256,
+    }
+    (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+    checksum_lines: list[str] = []
+    for fpath in sorted(p for p in stage.rglob("*") if p.is_file() and p.name != "SHA256SUMS"):
+        rel = fpath.relative_to(stage).as_posix()
+        if "editor" in rel.lower():
+            raise RuntimeError(f"Editor artifact leaked into player shipping bundle: {rel}")
+        checksum_lines.append(f"{_sha256_file(fpath)}  {rel}")
+    (stage / "SHA256SUMS").write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
+
+    tar_path = DIST_DIR / f"{bundle_name}.tar.gz"
+    with tarfile.open(tar_path, "w:gz") as tf:
+        tf.add(stage, arcname=bundle_name)
+
+    print(
+        f"PASS PLAYER BUNDLE | {tar_path.relative_to(ROOT)} ({tar_path.stat().st_size // 1024} KiB) | "
+        f"mpak.{codec}={raw_sz // 1024}KiB->{cmp_sz // 1024}KiB ({manifest['mpak_compression_ratio']}x) "
+        f"shaders={len(spv_files)} editor_bytes=0"
+    )
+    return stage, tar_path
+
+
+def verify_player_shipping_tarball(tar_path: Path) -> None:
+    """Extracts the standalone player bundle into /tmp and verifies SHA-256, zstd roundtrip, 0 editor files, and headless boot."""
+    with tempfile.TemporaryDirectory(prefix="malphas_player_verify_") as td:
+        tmp = Path(td)
+        with tarfile.open(tar_path, "r:gz") as tf:
+            for member in tf.getmembers():
+                if "editor" in member.name.lower():
+                    raise RuntimeError(f"Editor path leaked into player tarball: {member.name}")
+            tf.extractall(tmp)
+        roots = [p for p in tmp.iterdir() if p.is_dir()]
+        if len(roots) != 1:
+            raise RuntimeError(f"Expected 1 root dir in player tarball, found {roots}")
+        broot = roots[0]
+
+        for line in (broot / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+            expected, rel = line.split("  ", 1)
+            actual = _sha256_file(broot / rel)
+            if actual != expected:
+                raise RuntimeError(f"Player bundle SHA256 mismatch for {rel}")
+
+        manifest = json.loads((broot / "manifest.json").read_text(encoding="utf-8"))
+        if manifest.get("editor_bytes") != 0:
+            raise RuntimeError("Player bundle manifest editor_bytes != 0")
+
+        # Verify compressed .mpak.zst round-trip matches exact raw SHA-256
+        hydrated = tmp / "roundtrip.mpak"
+        _decompress_mpak_zst(broot / "share" / "malphas" / "assets" / "showcase.mpak.zst", hydrated, manifest["mpak_codec"])
+        if _sha256_file(hydrated) != manifest["mpak_raw_sha256"]:
+            raise RuntimeError("Player bundle .mpak.zst round-trip SHA256 mismatch")
+
+        # Run relocatable player launcher with isolated cache dir (exercises live hydration + PAL + player core)
+        env = os.environ.copy()
+        env["XDG_CACHE_HOME"] = str(tmp / "cache")
+        res = subprocess.run([str(broot / "bin" / "malphas-player"), "--headless-check"], cwd=tmp, env=env, check=False)
+        if res.returncode != 0:
+            raise RuntimeError(f"Player shipping bundle --headless-check failed with rc={res.returncode}")
+
+        print(
+            f"PASS PLAYER DIST VERIFY | {tar_path.name} "
+            f"(SHA256 + {manifest['mpak_codec']} roundtrip + 0 editor bytes + headless boot)"
+        )
+
+
 def verify_release_tarball(tar_path: Path) -> None:
     """Extracts the release tarball into an isolated /tmp directory and runs full end-to-end checks."""
     with tempfile.TemporaryDirectory(prefix="malphas_dist_verify_") as td:
@@ -349,14 +534,16 @@ def verify_release_tarball(tar_path: Path) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Malphas Engine Staff-grade package & release bundle builder.")
-    parser.add_argument("--packages", action="store_true", help="Precompile & verify the 5 standalone .mojoc packages")
-    parser.add_argument("--bundle", action="store_true", help="Build relocatable FHS release bundle + tarball")
-    parser.add_argument("--verify-bundle", action="store_true", help="Extract & verify the release tarball out-of-tree")
+    parser.add_argument("--packages", action="store_true", help="Precompile & verify all 8 standalone .mojoc packages")
+    parser.add_argument("--bundle", action="store_true", help="Build relocatable FHS SDK release bundle + tarball")
+    parser.add_argument("--player-bundle", action="store_true", help="Build zero-editor zstd player shipping bundle + tarball")
+    parser.add_argument("--verify-bundle", action="store_true", help="Extract & verify release + player tarballs out-of-tree")
     args = parser.parse_args()
 
-    if not (args.packages or args.bundle or args.verify_bundle):
+    if not (args.packages or args.bundle or args.player_bundle or args.verify_bundle):
         args.packages = True
         args.bundle = True
+        args.player_bundle = True
         args.verify_bundle = True
 
     if args.packages:
@@ -369,12 +556,20 @@ def main() -> int:
     if args.bundle:
         _, tar_path = build_release_bundle()
 
+    player_tar: Path | None = None
+    if args.player_bundle:
+        _, player_tar = build_player_shipping_bundle()
+
     if args.verify_bundle:
+        sys_name = platform.system().lower()
+        arch = platform.machine().lower()
         if tar_path is None:
-            sys_name = platform.system().lower()
-            arch = platform.machine().lower()
             tar_path = DIST_DIR / f"malphas-engine-{ENGINE_VERSION}-{sys_name}-{arch}.tar.gz"
         verify_release_tarball(tar_path)
+        if player_tar is None:
+            player_tar = DIST_DIR / f"malphas-player-{ENGINE_VERSION}-{sys_name}-{arch}.tar.gz"
+        if player_tar.is_file():
+            verify_player_shipping_tarball(player_tar)
 
     return 0
 

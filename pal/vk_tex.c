@@ -7,11 +7,103 @@
 #include <string.h>
 
 /* =========================================================================
- * Part 1: Pure C11 MTEX0001 Mipmapped Texture Parser (Cross-Platform)
+ * Part 1: Pure C11 MTEX0001 & KTX2 (RGBA8 / BC7 / ASTC 4x4) Parsers
  * ========================================================================= */
+
+#define VK_FMT_RGBA8_UNORM_C       37u
+#define VK_FMT_RGBA8_SRGB_C        43u
+#define VK_FMT_BC7_UNORM_BLOCK_C   145u
+#define VK_FMT_BC7_SRGB_BLOCK_C    146u
+#define VK_FMT_ASTC_4X4_UNORM_C    157u
+#define VK_FMT_ASTC_4X4_SRGB_C     158u
+
+static int is_valid_mtex_format(uint32_t fmt) {
+    return fmt >= MALPHAS_MTEX_FMT_RGBA8_SRGB && fmt <= MALPHAS_MTEX_FMT_ASTC4X4_UNORM;
+}
+
+uint64_t malphas_mtex_mip_bytes(uint32_t fmt, uint32_t w, uint32_t h) {
+    if (fmt >= MALPHAS_MTEX_FMT_BC7_SRGB && fmt <= MALPHAS_MTEX_FMT_ASTC4X4_UNORM) {
+        uint64_t bw = ((uint64_t)w + 3ULL) >> 2u;
+        uint64_t bh = ((uint64_t)h + 3ULL) >> 2u;
+        return bw * bh * 16ULL;
+    }
+    return (uint64_t)w * (uint64_t)h * 4ULL;
+}
+
+static uint32_t rd_u32_le(const uint8_t* p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8u) | ((uint32_t)p[2] << 16u) | ((uint32_t)p[3] << 24u);
+}
+
+static uint64_t rd_u64_le(const uint8_t* p) {
+    return (uint64_t)rd_u32_le(p) | ((uint64_t)rd_u32_le(p + 4u) << 32u);
+}
+
+int32_t malphas_ktx2_parse(const uint8_t* data, size_t size, MalphasMtexView* out) {
+    static const uint8_t ktx2_id[12] = { 0xABu, 0x4Bu, 0x54u, 0x58u, 0x20u, 0x32u, 0x30u, 0xBBu, 0x0Du, 0x0Au, 0x1Au, 0x0Au };
+    if (!data || !out) return -1;
+    memset(out, 0, sizeof(*out));
+    if (size < 80u) return -4;
+    if (memcmp(data, ktx2_id, 12u) != 0) return -2;
+
+    const uint32_t vk_fmt   = rd_u32_le(data + 12u);
+    const uint32_t w        = rd_u32_le(data + 20u);
+    const uint32_t h        = rd_u32_le(data + 24u);
+    const uint32_t depth    = rd_u32_le(data + 28u);
+    const uint32_t layers   = rd_u32_le(data + 32u);
+    const uint32_t faces    = rd_u32_le(data + 36u);
+    uint32_t       mips     = rd_u32_le(data + 40u);
+    const uint32_t supercmp = rd_u32_le(data + 44u);
+    if (mips == 0u) mips = 1u;
+    if (w == 0u || h == 0u || w > MALPHAS_MTEX_MAX_DIM || h > MALPHAS_MTEX_MAX_DIM) return -5;
+    if (depth > 1u || layers > 1u || faces > 1u || mips > MALPHAS_MTEX_MAX_MIPS) return -5;
+    if (supercmp != 0u) return -7;
+
+    uint32_t mfmt = 0u;
+    if (vk_fmt == VK_FMT_RGBA8_SRGB_C)          mfmt = MALPHAS_MTEX_FMT_RGBA8_SRGB;
+    else if (vk_fmt == VK_FMT_RGBA8_UNORM_C)    mfmt = MALPHAS_MTEX_FMT_RGBA8_UNORM;
+    else if (vk_fmt == VK_FMT_BC7_SRGB_BLOCK_C) mfmt = MALPHAS_MTEX_FMT_BC7_SRGB;
+    else if (vk_fmt == VK_FMT_BC7_UNORM_BLOCK_C)mfmt = MALPHAS_MTEX_FMT_BC7_UNORM;
+    else if (vk_fmt == VK_FMT_ASTC_4X4_SRGB_C)  mfmt = MALPHAS_MTEX_FMT_ASTC4X4_SRGB;
+    else if (vk_fmt == VK_FMT_ASTC_4X4_UNORM_C) mfmt = MALPHAS_MTEX_FMT_ASTC4X4_UNORM;
+    else return -6;
+
+    const size_t level_idx_end = 80u + (size_t)mips * 24u;
+    if (level_idx_end > size) return -4;
+
+    uint64_t total_mip_bytes = 0ULL;
+    uint32_t mw = w, mh = h;
+    for (uint32_t m = 0u; m < mips; ++m) {
+        const uint8_t* lv = data + 80u + (size_t)m * 24u;
+        const uint64_t boff = rd_u64_le(lv + 0u);
+        const uint64_t blen = rd_u64_le(lv + 8u);
+        const uint64_t expected = malphas_mtex_mip_bytes(mfmt, mw, mh);
+        if (blen < expected || boff > (uint64_t)size || blen > (uint64_t)size - boff) return -4;
+        out->mip_offsets[m] = boff;
+        out->mip_sizes[m]   = expected;
+        out->mip_widths[m]  = mw;
+        out->mip_heights[m] = mh;
+        total_mip_bytes += (expected + 15ULL) & ~15ULL;
+        mw = mw > 1u ? (mw >> 1u) : 1u;
+        mh = mh > 1u ? (mh >> 1u) : 1u;
+    }
+
+    out->header.magic     = MALPHAS_MTEX_MAGIC_U64;
+    out->header.version   = MALPHAS_ASSET_VERSION_U32;
+    out->header.width     = w;
+    out->header.height    = h;
+    out->header.mip_count = mips;
+    out->header.format    = mfmt;
+    out->header.flags     = 0u;
+    out->header.data_size = total_mip_bytes;
+    out->mip_data         = data; /* mip_offsets are relative to KTX2 file start */
+    return 0;
+}
 
 int32_t malphas_mtex_parse(const uint8_t* data, size_t size, MalphasMtexView* out) {
     if (!data || !out) return -1;
+    if (size >= 12u && data[0] == 0xABu && data[1] == 0x4Bu && data[2] == 0x54u && data[3] == 0x58u) {
+        return malphas_ktx2_parse(data, size, out);
+    }
     memset(out, 0, sizeof(*out));
     if (size < sizeof(MtexHeaderC)) return -4;
 
@@ -21,16 +113,18 @@ int32_t malphas_mtex_parse(const uint8_t* data, size_t size, MalphasMtexView* ou
     if (h.version != MALPHAS_ASSET_VERSION_U32) return -3;
     if (h.width == 0u || h.height == 0u || h.width > MALPHAS_MTEX_MAX_DIM || h.height > MALPHAS_MTEX_MAX_DIM) return -5;
     if (h.mip_count == 0u || h.mip_count > MALPHAS_MTEX_MAX_MIPS) return -5;
-    if (h.format != MALPHAS_MTEX_FMT_RGBA8_SRGB && h.format != MALPHAS_MTEX_FMT_RGBA8_UNORM) return -6;
+    if (!is_valid_mtex_format(h.format)) return -6;
 
     uint64_t off = 0ULL;
     uint32_t mw = h.width;
     uint32_t mh = h.height;
     for (uint32_t m = 0u; m < h.mip_count; ++m) {
+        const uint64_t mbytes = malphas_mtex_mip_bytes(h.format, mw, mh);
         out->mip_offsets[m] = off;
+        out->mip_sizes[m]   = mbytes;
         out->mip_widths[m]  = mw;
         out->mip_heights[m] = mh;
-        off += (uint64_t)mw * (uint64_t)mh * 4ULL;
+        off += mbytes;
         mw = mw > 1u ? (mw >> 1u) : 1u;
         mh = mh > 1u ? (mh >> 1u) : 1u;
     }
@@ -72,11 +166,20 @@ void malphas_vk_tex_destroy_all(MalphasVkRenderer* r) {
     r->pbr_tex_count = 0u;
 }
 
+static int32_t mtex_to_vk_format(uint32_t fmt) {
+    if (fmt == MALPHAS_MTEX_FMT_RGBA8_SRGB)    return VK_FORMAT_R8G8B8A8_SRGB;
+    if (fmt == MALPHAS_MTEX_FMT_RGBA8_UNORM)   return VK_FORMAT_R8G8B8A8_UNORM;
+    if (fmt == MALPHAS_MTEX_FMT_BC7_SRGB)      return (int32_t)VK_FMT_BC7_SRGB_BLOCK_C;
+    if (fmt == MALPHAS_MTEX_FMT_BC7_UNORM)     return (int32_t)VK_FMT_BC7_UNORM_BLOCK_C;
+    if (fmt == MALPHAS_MTEX_FMT_ASTC4X4_SRGB)  return (int32_t)VK_FMT_ASTC_4X4_SRGB_C;
+    if (fmt == MALPHAS_MTEX_FMT_ASTC4X4_UNORM) return (int32_t)VK_FMT_ASTC_4X4_UNORM_C;
+    return VK_FORMAT_R8G8B8A8_UNORM;
+}
+
 static uint32_t upload_single_mtex(MalphasVkRenderer* r, const MalphasMtexView* tv) {
     if (!r || !tv || r->pbr_tex_count >= MALPHAS_MAX_PBR_TEXTURES) return MALPHAS_BINDLESS_INVALID_SLOT;
 
-    const int32_t vk_fmt = (tv->header.format == MALPHAS_MTEX_FMT_RGBA8_SRGB)
-        ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+    const int32_t vk_fmt = mtex_to_vk_format(tv->header.format);
     const VkFlags usage  = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 
     VkImage          img   = 0;
@@ -90,18 +193,31 @@ static uint32_t upload_single_mtex(MalphasVkRenderer* r, const MalphasMtexView* 
         return MALPHAS_BINDLESS_INVALID_SLOT;
     }
 
+    uint64_t staging_offsets[MALPHAS_MTEX_MAX_MIPS];
+    uint64_t staging_bytes = 0ULL;
+    for (uint32_t m = 0u; m < tv->header.mip_count; ++m) {
+        staging_offsets[m] = staging_bytes;
+        const uint64_t sz = tv->mip_sizes[m] > 0ULL
+            ? tv->mip_sizes[m] : malphas_mtex_mip_bytes(tv->header.format, tv->mip_widths[m], tv->mip_heights[m]);
+        staging_bytes += (sz + 15ULL) & ~15ULL;
+    }
+
     BdaBuffer staging;
     memset(&staging, 0, sizeof(staging));
     const VkFlags host_vis = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     if (malphas_vk_create_bda_buffer_ex(
-            r, tv->header.data_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            r, staging_bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
             host_vis, host_vis, 1u, &staging) != 0) {
         r->destroy_image_view(r->device, view, NULL);
         r->destroy_image(r->device, img, NULL);
         malphas_vram_free(&r->vram, &alloc);
         return MALPHAS_BINDLESS_INVALID_SLOT;
     }
-    memcpy(staging.mapped, tv->mip_data, (size_t)tv->header.data_size);
+    for (uint32_t m = 0u; m < tv->header.mip_count; ++m) {
+        const uint64_t sz = tv->mip_sizes[m] > 0ULL
+            ? tv->mip_sizes[m] : malphas_mtex_mip_bytes(tv->header.format, tv->mip_widths[m], tv->mip_heights[m]);
+        memcpy((uint8_t*)staging.mapped + staging_offsets[m], tv->mip_data + tv->mip_offsets[m], (size_t)sz);
+    }
 
     /* One-shot synchronous upload using frame slot 0 command buffer (called only on pool load) */
     VkCommandBuffer cb = r->cmd_buf[0];
@@ -126,7 +242,7 @@ static uint32_t upload_single_mtex(MalphasVkRenderer* r, const MalphasMtexView* 
     VkBufferImageCopy copies[MALPHAS_MTEX_MAX_MIPS];
     memset(copies, 0, sizeof(copies));
     for (uint32_t m = 0u; m < tv->header.mip_count; ++m) {
-        copies[m].bufferOffset                    = tv->mip_offsets[m];
+        copies[m].bufferOffset                    = staging_offsets[m];
         copies[m].imageSubresource.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
         copies[m].imageSubresource.mipLevel       = m;
         copies[m].imageSubresource.layerCount     = 1u;
@@ -194,9 +310,13 @@ int32_t malphas_vk_tex_load_from_mpak(
         MalphasMpakSlice sl;
         MalphasMtexView  tv;
 
-        snprintf(path, sizeof(path), "tex/%u_albedo.mtex", m);
-        if (malphas_mpak_find_path(mpak, path, &sl) == 0 &&
-            malphas_mtex_parse(sl.data, (size_t)sl.size, &tv) == 0) {
+        snprintf(path, sizeof(path), "tex/%u_albedo.ktx2", m);
+        int found_alb = (malphas_mpak_find_path(mpak, path, &sl) == 0);
+        if (!found_alb) {
+            snprintf(path, sizeof(path), "tex/%u_albedo.mtex", m);
+            found_alb = (malphas_mpak_find_path(mpak, path, &sl) == 0);
+        }
+        if (found_alb && malphas_mtex_parse(sl.data, (size_t)sl.size, &tv) == 0) {
             uint32_t slot = upload_single_mtex(r, &tv);
             if (slot != MALPHAS_BINDLESS_INVALID_SLOT) {
                 out_tex_info[m].albedo_slot = slot;
@@ -206,9 +326,13 @@ int32_t malphas_vk_tex_load_from_mpak(
             }
         }
 
-        snprintf(path, sizeof(path), "tex/%u_nrm_arm.mtex", m);
-        if (malphas_mpak_find_path(mpak, path, &sl) == 0 &&
-            malphas_mtex_parse(sl.data, (size_t)sl.size, &tv) == 0) {
+        snprintf(path, sizeof(path), "tex/%u_nrm_arm.ktx2", m);
+        int found_nrm = (malphas_mpak_find_path(mpak, path, &sl) == 0);
+        if (!found_nrm) {
+            snprintf(path, sizeof(path), "tex/%u_nrm_arm.mtex", m);
+            found_nrm = (malphas_mpak_find_path(mpak, path, &sl) == 0);
+        }
+        if (found_nrm && malphas_mtex_parse(sl.data, (size_t)sl.size, &tv) == 0) {
             uint32_t slot = upload_single_mtex(r, &tv);
             if (slot != MALPHAS_BINDLESS_INVALID_SLOT) {
                 out_tex_info[m].nrm_arm_slot = slot;

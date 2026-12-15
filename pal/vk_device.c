@@ -578,6 +578,23 @@ int32_t malphas_vk_device_init_common(
     f11.pNext      = &f12;
     f11.fields[11] = VK_TRUE; /* shaderDrawParameters (BaseInstance/BaseVertex) */
 
+    uint32_t supp_f10[55];
+    uint32_t want_f10[55];
+    memset(supp_f10, 0, sizeof(supp_f10));
+    memset(want_f10, 0, sizeof(want_f10));
+    typedef void (*PFN_vkGetPhysicalDeviceFeaturesLocal)(VkPhysicalDevice, void*);
+    PFN_vkGetPhysicalDeviceFeaturesLocal get_f10 = NULL;
+    {
+        PFN_vkVoidFunction vf = gipa(r->instance, "vkGetPhysicalDeviceFeatures");
+        memcpy(&get_f10, &vf, sizeof(get_f10));
+    }
+    if (get_f10) {
+        get_f10(r->phys, supp_f10);
+        if (supp_f10[26]) want_f10[26] = VK_TRUE; /* textureCompressionASTC_LDR */
+        if (supp_f10[27]) want_f10[27] = VK_TRUE; /* textureCompressionBC (BC7) */
+        if (supp_f10[51]) want_f10[51] = VK_TRUE; /* shaderInt64 */
+    }
+
     const char* dev_exts[4] = {
         "VK_KHR_swapchain",
         "VK_KHR_acceleration_structure",
@@ -592,6 +609,7 @@ int32_t malphas_vk_device_init_common(
     dci.pQueueCreateInfos       = &dqci;
     dci.enabledExtensionCount   = r->rt_enabled ? 4u : 1u;
     dci.ppEnabledExtensionNames = dev_exts;
+    dci.pEnabledFeatures        = get_f10 ? want_f10 : NULL;
 
     if (create_dev(r->phys, &dci, NULL, &r->device) != VK_SUCCESS || !r->device) return -7;
 

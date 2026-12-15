@@ -9,7 +9,18 @@
 
 #include "vk_internal.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+struct MalphasVkSwarmExt {
+    BdaBuffer buf_alive_bitset;
+    BdaBuffer buf_free_stack;
+    BdaBuffer buf_control[FRAMES_IN_FLIGHT];
+    BdaBuffer buf_event_ring[FRAMES_IN_FLIGHT];
+    uint32_t  last_event_count;
+    uint32_t  last_alive_count;
+    uint32_t  total_events_drained;
+};
 
 int32_t malphas_vk_swarm_create_pipelines(MalphasVkRenderer* r, const char* shader_dir) {
     if (!r || !r->device || !shader_dir) return -1;
@@ -30,7 +41,6 @@ int32_t malphas_vk_swarm_create_pipelines(MalphasVkRenderer* r, const char* shad
     VkShaderModule step_cs = malphas_vk_load_spv_module(r, shader_dir, "gpu_swarm_step.comp.spv");
     int32_t rc = 0;
     if (!init_cs || !step_cs) {
-        /* Gracefully allow running without swarm SPIR-V when swarm_count == 0 */
         rc = 0;
     } else {
         VkComputePipelineCreateInfo cpci;
@@ -60,6 +70,16 @@ void malphas_vk_swarm_destroy_pipelines(MalphasVkRenderer* r) {
 
 void malphas_vk_swarm_destroy(MalphasVkRenderer* r) {
     if (!r) return;
+    if (r->swarm_ext) {
+        malphas_vk_destroy_bda_buffer(r, &r->swarm_ext->buf_alive_bitset);
+        malphas_vk_destroy_bda_buffer(r, &r->swarm_ext->buf_free_stack);
+        for (uint32_t i = 0u; i < FRAMES_IN_FLIGHT; ++i) {
+            malphas_vk_destroy_bda_buffer(r, &r->swarm_ext->buf_control[i]);
+            malphas_vk_destroy_bda_buffer(r, &r->swarm_ext->buf_event_ring[i]);
+        }
+        free(r->swarm_ext);
+        r->swarm_ext = NULL;
+    }
     malphas_vk_destroy_bda_buffer(r, &r->buf_swarm_pos);
     malphas_vk_destroy_bda_buffer(r, &r->buf_swarm_vel);
     malphas_vk_destroy_bda_buffer(r, &r->buf_swarm_meta);
@@ -127,55 +147,106 @@ int32_t malphas_vk_swarm_configure(MalphasVkRenderer* r, uint32_t count, uint32_
         if (grow_instance_buffers(r, need_cap) != 0) return -3;
     }
 
-    const VkFlags ssbo      = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    const VkFlags ssbo      = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     const VkFlags dev_local = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-    const VkDeviceSize soa_bytes = (VkDeviceSize)count * 16ULL;
+    /* Coherent host-cached system RAM for N+1 GpuToCpuEventRing (zero WC BAR reads) */
+    const VkFlags host_coh  = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    const VkFlags host_pref = host_coh | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+    const VkDeviceSize soa_bytes    = (VkDeviceSize)count * 16ULL;
+    const VkDeviceSize bitset_bytes = (VkDeviceSize)(((count + 31u) / 32u) * 4u);
+    const VkDeviceSize free_bytes   = (VkDeviceSize)count * 4ULL;
+    const VkDeviceSize ring_bytes   = (VkDeviceSize)MALPHAS_SWARM_EVENT_RING_CAP * sizeof(GpuSwarmEvent32);
+
+    r->swarm_ext = (struct MalphasVkSwarmExt*)calloc(1u, sizeof(struct MalphasVkSwarmExt));
+    if (!r->swarm_ext) return -4;
 
     if (malphas_vk_create_bda_buffer_ex(r, soa_bytes, ssbo, dev_local, dev_local, 0u, &r->buf_swarm_pos) != 0 ||
         malphas_vk_create_bda_buffer_ex(r, soa_bytes, ssbo, dev_local, dev_local, 0u, &r->buf_swarm_vel) != 0 ||
-        malphas_vk_create_bda_buffer_ex(r, soa_bytes, ssbo, dev_local, dev_local, 0u, &r->buf_swarm_meta) != 0) {
+        malphas_vk_create_bda_buffer_ex(r, soa_bytes, ssbo, dev_local, dev_local, 0u, &r->buf_swarm_meta) != 0 ||
+        malphas_vk_create_bda_buffer_ex(r, bitset_bytes, ssbo, dev_local, dev_local, 0u, &r->swarm_ext->buf_alive_bitset) != 0 ||
+        malphas_vk_create_bda_buffer_ex(r, free_bytes, ssbo, dev_local, dev_local, 0u, &r->swarm_ext->buf_free_stack) != 0) {
         malphas_vk_swarm_destroy(r);
         return -4;
     }
+    for (uint32_t i = 0u; i < FRAMES_IN_FLIGHT; ++i) {
+        if (malphas_vk_create_bda_buffer_ex(r, sizeof(GpuSwarmControl64), ssbo, host_pref, host_coh, 1u, &r->swarm_ext->buf_control[i]) != 0 ||
+            malphas_vk_create_bda_buffer_ex(r, ring_bytes, ssbo, host_pref, host_coh, 1u, &r->swarm_ext->buf_event_ring[i]) != 0) {
+            malphas_vk_swarm_destroy(r);
+            return -5;
+        }
+    }
 
-    r->swarm_count      = count;
-    r->swarm_base_slot  = base_slot;
-    r->swarm_mode       = mode;
-    r->swarm_needs_init = 1u;
-    fprintf(stderr, "GPU_SWARM | active=%u mode=%u base_slot=%u inst_cap=%u state_vram=%.2fMiB\n",
+    r->swarm_count                = count;
+    r->swarm_base_slot            = base_slot;
+    r->swarm_mode                 = mode;
+    r->swarm_needs_init           = 1u;
+    r->swarm_ext->last_alive_count = count;
+    fprintf(stderr, "GPU_SWARM | active=%u mode=%u base_slot=%u inst_cap=%u state_vram=%.2fMiB event_ring=%u\n",
             count, mode, base_slot, r->instance_capacity,
-            (double)(soa_bytes * 3ULL) / (1024.0 * 1024.0));
+            (double)(soa_bytes * 3ULL + bitset_bytes + free_bytes) / (1024.0 * 1024.0),
+            MALPHAS_SWARM_EVENT_RING_CAP);
     return 0;
 }
 
 void malphas_vk_swarm_record_pass(
     MalphasVkRenderer* r,
     void*              cmd_buf,
+    uint32_t           frame_slot,
+    uint32_t           frame_index,
     float              dt,
     float              sim_time
 ) {
-    if (!r || r->swarm_count == 0u || !r->swarm_step_pipe) return;
+    if (!r || r->swarm_count == 0u || !r->swarm_step_pipe || !r->swarm_ext) return;
     VkCommandBuffer cb = (VkCommandBuffer)cmd_buf;
+    const uint32_t fi  = frame_slot & 1u;
+
+    GpuSwarmControl64* ctrl = (GpuSwarmControl64*)r->swarm_ext->buf_control[fi].mapped;
+    if (ctrl) {
+        ctrl->alive_count      = r->swarm_count;
+        ctrl->free_head        = 0u;
+        ctrl->event_write_head = 0u;
+        ctrl->event_dropped    = 0u;
+        ctrl->despawn_count    = 0u;
+        ctrl->respawn_count    = 0u;
+        ctrl->frame_index      = frame_index;
+        if (r->swarm_needs_init) {
+            ctrl->compaction_cursor = 0u;
+        }
+    }
 
     SwarmPushConstantsGPU spc;
     memset(&spc, 0, sizeof(spc));
-    spc.bda_pos_scale   = r->buf_swarm_pos.bda;
-    spc.bda_vel_phase   = r->buf_swarm_vel.bda;
-    spc.bda_orbit_meta  = r->buf_swarm_meta.bda;
-    spc.bda_inst_xform  = r->buf_inst_xform.bda;
-    spc.bda_inst_meta   = r->buf_inst_meta.bda;
-    spc.bda_mesh_bounds = r->buf_mesh_bounds.bda;
-    spc.swarm_count     = r->swarm_count;
-    spc.inst_base_slot  = r->swarm_base_slot;
-    spc.mesh_count      = r->mesh_count > 0u ? r->mesh_count : 1u;
-    spc.material_count  = r->material_count > 0u ? r->material_count : 10u;
-    spc.dt              = dt;
-    spc.sim_time        = sim_time;
-    spc.seed            = 0x51A7F00Du;
-    spc.mode            = r->swarm_mode;
+    spc.bda_pos_scale    = r->buf_swarm_pos.bda;
+    spc.bda_vel_phase    = r->buf_swarm_vel.bda;
+    spc.bda_orbit_meta   = r->buf_swarm_meta.bda;
+    spc.bda_inst_xform   = r->buf_inst_xform.bda;
+    spc.bda_inst_meta    = r->buf_inst_meta.bda;
+    spc.bda_mesh_bounds  = r->buf_mesh_bounds.bda;
+    spc.bda_alive_bitset = r->swarm_ext->buf_alive_bitset.bda;
+    spc.bda_free_stack   = r->swarm_ext->buf_free_stack.bda;
+    spc.bda_control      = r->swarm_ext->buf_control[fi].bda;
+    spc.bda_event_ring   = r->swarm_ext->buf_event_ring[fi].bda;
+    spc.swarm_count      = r->swarm_count;
+    spc.inst_base_slot   = r->swarm_base_slot;
+    spc.mesh_count       = r->mesh_count > 0u ? r->mesh_count : 1u;
+    spc.material_count   = r->material_count > 0u ? r->material_count : 10u;
+    spc.dt               = dt;
+    spc.sim_time         = sim_time;
+    spc.seed             = 0x51A7F00Du;
+    spc.mode             = r->swarm_mode;
 
     const uint32_t wg = (r->swarm_count + 63u) / 64u;
     if (r->swarm_needs_init) {
+        r->cmd_fill_buffer(cb, r->swarm_ext->buf_alive_bitset.buf, 0ULL, VK_WHOLE_SIZE, 0xFFFFFFFFu);
+        r->cmd_fill_buffer(cb, r->swarm_ext->buf_free_stack.buf,   0ULL, VK_WHOLE_SIZE, 0u);
+        VkMemoryBarrier2 mb0 = {
+            VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, NULL,
+            VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
+        };
+        VkDependencyInfo dep0 = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 1u, &mb0, 0u, NULL, 0u, NULL };
+        r->cmd_barrier2(cb, &dep0);
+
         r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->swarm_init_pipe);
         r->cmd_push_constants(cb, r->swarm_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(spc), &spc);
         r->cmd_dispatch(cb, wg, 1u, 1u);
@@ -192,6 +263,37 @@ void malphas_vk_swarm_record_pass(
     r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->swarm_step_pipe);
     r->cmd_push_constants(cb, r->swarm_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(spc), &spc);
     r->cmd_dispatch(cb, wg, 1u, 1u);
+}
+
+uint32_t malphas_vk_swarm_drain_events(
+    MalphasVkRenderer* r,
+    uint32_t           completed_slot,
+    GpuSwarmEvent32*   out_events,
+    uint32_t           max_events,
+    uint32_t*          out_alive_count
+) {
+    if (!r || !r->swarm_ext || r->swarm_count == 0u) return 0u;
+    const uint32_t fi = completed_slot & 1u;
+    const GpuSwarmControl64* ctrl = (const GpuSwarmControl64*)r->swarm_ext->buf_control[fi].mapped;
+    const GpuSwarmEvent32*   ring = (const GpuSwarmEvent32*)r->swarm_ext->buf_event_ring[fi].mapped;
+    if (!ctrl || !ring) return 0u;
+
+    uint32_t cnt = ctrl->event_write_head;
+    if (cnt > MALPHAS_SWARM_EVENT_RING_CAP) cnt = MALPHAS_SWARM_EVENT_RING_CAP;
+    r->swarm_ext->last_event_count = cnt;
+    r->swarm_ext->last_alive_count = ctrl->alive_count;
+    r->swarm_ext->total_events_drained += cnt;
+    if (out_alive_count) *out_alive_count = ctrl->alive_count;
+    if (out_events && max_events > 0u && cnt > 0u) {
+        uint32_t n = cnt < max_events ? cnt : max_events;
+        memcpy(out_events, ring, (size_t)n * sizeof(GpuSwarmEvent32));
+        return n;
+    }
+    return cnt;
+}
+
+uint32_t malphas_vk_swarm_last_event_count(const MalphasVkRenderer* r) {
+    return (r && r->swarm_ext) ? r->swarm_ext->total_events_drained : 0u;
 }
 
 int32_t malphas_vk_renderer_set_swarm(void* renderer, uint32_t count, uint32_t mode) {

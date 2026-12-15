@@ -157,6 +157,9 @@ static void read_completed_frame_telemetry(MalphasVkRenderer* r, uint32_t fi, Ma
     if (r->rg_pass_count_submitted[fi] > 0u) {
         malphas_vk_rg_read_timestamps(r, fi, r->rg_pass_count_submitted[fi]);
     }
+    if (r->swarm_count > 0u) {
+        (void)malphas_vk_swarm_drain_events(r, fi, NULL, 0u, NULL);
+    }
 }
 
 int32_t malphas_vk_renderer_begin_frame(void* renderer, uint64_t frame_index, MalphasVkCaps* caps) {
@@ -518,7 +521,11 @@ int32_t malphas_vk_renderer_draw_frame(
     if (p_swarm != UINT32_MAX) {
         malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_swarm);
         malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_swarm].ts_begin, 0u);
-        malphas_vk_swarm_record_pass(r, cb, frame->dt_seconds > 0.0f ? frame->dt_seconds : 0.016f, (float)frame->frame_index * 0.016f);
+        malphas_vk_swarm_record_pass(
+            r, cb, fi, (uint32_t)frame->frame_index,
+            frame->dt_seconds > 0.0f ? frame->dt_seconds : 0.016f,
+            (float)frame->frame_index * 0.016f
+        );
         malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_swarm].ts_end, 1u);
     }
     if (p_tlas != UINT32_MAX) {
@@ -750,10 +757,11 @@ void malphas_vk_renderer_destroy(void* renderer) {
         malphas_vram_get_stats(&r->vram, &vst);
         fprintf(stderr,
                 "GPU_TELEMETRY | vram_used=%.2fMiB vram_res=%.2fMiB blocks=%u allocs=%u frag=%.3f | "
-                "rg_passes=%u rg_gpu=%.1fus | swarm=%u pbr_tex=%u rt=%u(blas=%u) | hiz_p1=%u hiz_p2=%u frust_cull=%u hiz_occ=%u",
+                "rg_passes=%u rg_gpu=%.1fus | swarm=%u(evts=%u) pbr_tex=%u rt=%u(blas=%u) | hiz_p1=%u hiz_p2=%u frust_cull=%u hiz_occ=%u",
                 (double)vst.used_bytes / (1024.0 * 1024.0), (double)vst.reserved_bytes / (1024.0 * 1024.0),
                 vst.active_blocks, vst.active_allocations, vst.fragmentation_ratio,
-                r->rg_timings.pass_count, r->rg_timings.total_gpu_us, r->swarm_count, r->pbr_tex_count, r->rt_enabled, r->rt_blas_count,
+                r->rg_timings.pass_count, r->rg_timings.total_gpu_us, r->swarm_count,
+                malphas_vk_swarm_last_event_count(r), r->pbr_tex_count, r->rt_enabled, r->rt_blas_count,
                 r->rg_timings.draw_p1_count, r->rg_timings.draw_p2_count, r->rg_timings.frustum_culled, r->rg_timings.hiz_occluded);
         for (uint32_t p = 0u; p < r->rg_timings.pass_count && p < r->rg_plan.pass_count; ++p) {
             fprintf(stderr, " %s=%.1fus", r->rg_plan.passes[p].name, r->rg_timings.pass_us[p]);

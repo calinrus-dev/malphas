@@ -4,6 +4,8 @@
 /*
  * Opt-in Hybrid GPU-Resident ECS (RESIDENCY_GPU_SWARM) Vulkan 1.3 compute backend.
  * Zero VRAM allocated and zero dispatches emitted when swarm_count == 0 (0.0% CPU_HOT tax).
+ * Phase 2B extensions: O(1) alive_bitset, atomic GPU free-list, incremental compaction,
+ * and coherent N+1 GpuToCpuEventRing (zero WC BAR reads).
  */
 #include "malphas_abi.h"
 #include <stdint.h>
@@ -12,8 +14,36 @@
 extern "C" {
 #endif
 
-#define MALPHAS_SWARM_MAX_ENTITIES 1048576u
-#define MALPHAS_SWARM_CPU_RESERVE  4096u
+#define MALPHAS_SWARM_MAX_ENTITIES    1048576u
+#define MALPHAS_SWARM_CPU_RESERVE     4096u
+#define MALPHAS_SWARM_EVENT_RING_CAP  1024u
+
+#define MALPHAS_SWARM_EVT_BOUNDARY    1u
+#define MALPHAS_SWARM_EVT_DESPAWN     2u
+#define MALPHAS_SWARM_EVT_RESPAWN     3u
+
+typedef struct GpuSwarmEvent32 {
+    uint32_t entity_id;
+    uint32_t event_kind;
+    uint32_t frame_index;
+    uint32_t payload_u32;
+    float    pos[3];
+    float    scalar;
+} GpuSwarmEvent32;
+MALPHAS_STATIC_ASSERT(sizeof(GpuSwarmEvent32) == 32, "GpuSwarmEvent32 must be 32 bytes");
+
+typedef struct GpuSwarmControl64 {
+    uint32_t alive_count;
+    uint32_t free_head;
+    uint32_t compaction_cursor;
+    uint32_t event_write_head;
+    uint32_t event_dropped;
+    uint32_t despawn_count;
+    uint32_t respawn_count;
+    uint32_t frame_index;
+    uint32_t pad[8];
+} GpuSwarmControl64;
+MALPHAS_STATIC_ASSERT(sizeof(GpuSwarmControl64) == 64, "GpuSwarmControl64 must be 64 bytes");
 
 typedef struct SwarmPushConstantsGPU {
     uint64_t bda_pos_scale;
@@ -22,6 +52,10 @@ typedef struct SwarmPushConstantsGPU {
     uint64_t bda_inst_xform;
     uint64_t bda_inst_meta;
     uint64_t bda_mesh_bounds;
+    uint64_t bda_alive_bitset;
+    uint64_t bda_free_stack;
+    uint64_t bda_control;
+    uint64_t bda_event_ring;
     uint32_t swarm_count;
     uint32_t inst_base_slot;
     uint32_t mesh_count;
@@ -31,20 +65,30 @@ typedef struct SwarmPushConstantsGPU {
     uint32_t seed;
     uint32_t mode;
 } SwarmPushConstantsGPU;
-MALPHAS_STATIC_ASSERT(sizeof(SwarmPushConstantsGPU) == 80, "SwarmPushConstantsGPU must be 80 bytes <= 128B");
+MALPHAS_STATIC_ASSERT(sizeof(SwarmPushConstantsGPU) == 112, "SwarmPushConstantsGPU must be 112 bytes <= 128B");
 
 struct MalphasVkRenderer;
 
-int32_t malphas_vk_swarm_create_pipelines(struct MalphasVkRenderer* r, const char* shader_dir);
-void    malphas_vk_swarm_destroy_pipelines(struct MalphasVkRenderer* r);
-int32_t malphas_vk_swarm_configure(struct MalphasVkRenderer* r, uint32_t count, uint32_t mode);
-void    malphas_vk_swarm_destroy(struct MalphasVkRenderer* r);
-void    malphas_vk_swarm_record_pass(
+int32_t  malphas_vk_swarm_create_pipelines(struct MalphasVkRenderer* r, const char* shader_dir);
+void     malphas_vk_swarm_destroy_pipelines(struct MalphasVkRenderer* r);
+int32_t  malphas_vk_swarm_configure(struct MalphasVkRenderer* r, uint32_t count, uint32_t mode);
+void     malphas_vk_swarm_destroy(struct MalphasVkRenderer* r);
+void     malphas_vk_swarm_record_pass(
     struct MalphasVkRenderer* r,
     void*                     cmd_buf,
+    uint32_t                  frame_slot,
+    uint32_t                  frame_index,
     float                     dt,
     float                     sim_time
 );
+uint32_t malphas_vk_swarm_drain_events(
+    struct MalphasVkRenderer* r,
+    uint32_t                  completed_slot,
+    GpuSwarmEvent32*          out_events,
+    uint32_t                  max_events,
+    uint32_t*                 out_alive_count
+);
+uint32_t malphas_vk_swarm_last_event_count(const struct MalphasVkRenderer* r);
 
 #ifdef __cplusplus
 }

@@ -1,4 +1,10 @@
 from abi.host import FrameState, GpuTelemetry, VkCaps
+from ecs.registry import (
+    CompMask256,
+    schedule_add_system_256,
+    schedule_build,
+)
+from ecs.world_runtime import ecs_make_schedule
 from ui.ui import (
     ICON_CLOSE,
     ICON_PROFILER,
@@ -150,6 +156,37 @@ def _draw_compact_telemetry_pill(
     state.ui_ctx.clip.pop()
 
 
+def _ensure_ecs_dag_compiled(mut state: EditorWorldState):
+    """Compiles the engine frame EcsSchedule via schedule_build() once to visualize real parallel DAG waves."""
+    if state.ecs_dag_built != 0 or state.ecs.archetypes_ptr == 0:
+        return
+    var sched = ecs_make_schedule(state.ecs)
+    var m_none = CompMask256(0, 0, 0, 0)
+    var m_xf = CompMask256.bit(0)
+    var m_vel = CompMask256.bit(1)
+    var m_wxf = CompMask256.bit(2)
+    var m_ren = CompMask256.bit(3)
+    var m_dat = CompMask256.bit(4)
+
+    _ = schedule_add_system_256(sched, 1, 0, m_none, m_none, 0, 1)                   # InputPoll
+    _ = schedule_add_system_256(sched, 2, 0, m_xf, m_xf.union(m_vel), 1, 2)          # PhysicsStep
+    _ = schedule_add_system_256(sched, 3, 0, m_ren, m_dat, 0, 4)                     # AnimSkin (parallel W0!)
+    _ = schedule_add_system_256(sched, 4, 0, m_xf, m_wxf, 0, 8)                      # HierarchySync (W1)
+    _ = schedule_add_system_256(sched, 5, 0, m_wxf, m_none, 0, 16)                   # SpatialBroadphase (W2)
+    _ = schedule_add_system_256(sched, 6, 0, m_wxf.union(m_vel), m_none, 0, 32)      # AudioFOA (parallel W2!)
+    _ = schedule_add_system_256(sched, 7, 0, m_wxf.union(m_ren), m_none, 0, 64)      # SiriusSync (parallel W2!)
+    _ = schedule_add_system_256(sched, 8, 0, m_wxf.union(m_ren), m_none, 0, 128)     # RhiMirror (parallel W2!)
+
+    var wc = schedule_build(sched)
+    var starts = Pointer[UInt16, ImmutAnyOrigin](unsafe_from_address=Int(sched.wave_starts_ptr))
+    state.ecs_dag_waves = wc
+    state.ecs_dag_sys_count = sched.system_count
+    for w in range(min(Int(wc), 8)):
+        var cnt = Int(starts[unsafe_offset=w + 1]) - Int(starts[unsafe_offset=w])
+        state.ecs_dag_wave_counts[w] = UInt8(max(cnt, 0))
+    state.ecs_dag_built = 1
+
+
 def draw_profiler_overlay(
     mut state: EditorWorldState,
     frame: FrameState,
@@ -176,7 +213,7 @@ def draw_profiler_overlay(
     var hdr_h = th.scaled(28.0)
     var row_h = th.scaled(17.0)
     var ph = min(
-        hdr_h + th.scaled(42.0) + Float32(n_pass_rows) * row_h + th.scaled(118.0),
+        hdr_h + th.scaled(42.0) + Float32(n_pass_rows) * row_h + th.scaled(162.0),
         vp.h - pad * 2.0,
     )
     var panel_r = UiRect(vp.x1() - pad - pw, vp.y + pad, pw, ph)
@@ -347,5 +384,41 @@ def draw_profiler_overlay(
     fmt_u64(up, un, 96, UInt64(state.ui_ctx.prim_count))
     ui_label_bytes(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(15.0)), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(up)), un, th.text_secondary, f_xs)
     _ = ubuf.unsafe_ptr()
+    y += th.scaled(18.0)
+
+    # 6. Live EcsSchedule Parallel DAG Wave Visualizer
+    _ensure_ecs_dag_compiled(state)
+    _prof_divider(state, x, y, x + inner_w, th.border_subtle)
+    y += th.scaled(4.0)
+    var dbuf = Array[UInt8, 80](fill=0)
+    var dp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(dbuf.unsafe_ptr()))
+    var dn = 0
+    fmt_str(dp, dn, 80, "DAG ")
+    fmt_u64(dp, dn, 80, UInt64(state.ecs_dag_sys_count)); fmt_str(dp, dn, 80, " sys -> ")
+    fmt_u64(dp, dn, 80, UInt64(state.ecs_dag_waves)); fmt_str(dp, dn, 80, " parallel waves")
+    ui_label_bytes(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(14.0)), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(dp)), dn, th.text_primary, f_xs)
+    _ = dbuf.unsafe_ptr()
+    y += th.scaled(16.0)
+
+    var n_waves = min(max(Int(state.ecs_dag_waves), 1), 6)
+    var wgap = th.pad_xs
+    var chip_w = max((inner_w - wgap * Float32(n_waves - 1)) / Float32(n_waves), th.scaled(28.0))
+    var chip_h = th.scaled(16.0)
+    for w in range(n_waves):
+        var cx = x + Float32(w) * (chip_w + wgap)
+        var wcnt = Int(state.ecs_dag_wave_counts[w])
+        var wcol = th.accent if wcnt >= 3 else (rgba8(88, 178, 224) if wcnt == 2 else rgba8(236, 178, 68))
+        var cr = UiRect(cx, y, chip_w, chip_h)
+        ui_push_prim(state.ui_ctx, UIPrimitive.panel_clipped(
+            cr.x, cr.y, cr.x1(), cr.y1(), cl.x, cl.y, cl.x1(), cl.y1(),
+            th.bg_card, wcol, th.radius_sm, 1,
+        ))
+        var wb = Array[UInt8, 16](fill=0)
+        var wp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(wb.unsafe_ptr()))
+        var wn = 0
+        fmt_str(wp, wn, 16, "W"); fmt_u64(wp, wn, 16, UInt64(w))
+        fmt_str(wp, wn, 16, " x"); fmt_u64(wp, wn, 16, UInt64(wcnt))
+        ui_label_bytes(state.ui_ctx, cr, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(wp)), wn, wcol, f_xs * Float32(0.92), False, True)
+        _ = wb.unsafe_ptr()
 
     state.ui_ctx.clip.pop()

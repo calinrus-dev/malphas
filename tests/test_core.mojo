@@ -1386,6 +1386,12 @@ def test_workbench_gizmos_assets_and_profiler() raises:
     frame.frame_index = 6; frame.input_count = 0; frame.input_events_ptr = 0
     var n_prof = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
     assert_true(n_prof > n_scl + 25)
+    # Verify live EcsSchedule parallel DAG wave compilation & visualization (W0:2, W1:1, W2:1, W3:4)
+    assert_equal(state.ecs_dag_built, UInt32(1))
+    assert_equal(state.ecs_dag_sys_count, UInt32(8))
+    assert_equal(state.ecs_dag_waves, UInt32(4))
+    assert_equal(state.ecs_dag_wave_counts[0], UInt8(2))
+    assert_equal(state.ecs_dag_wave_counts[3], UInt8(4))
 
     # Open Asset Browser ('B') -> opens bottom drawer on BOTTOM_TAB_ASSETS & renders asset cards
     var ev_b = InputEvent(EVENT_KEY, 66, 0.0, 0.0)
@@ -1397,6 +1403,25 @@ def test_workbench_gizmos_assets_and_profiler() raises:
     frame.frame_index = 8; frame.input_count = 0; frame.input_events_ptr = 0
     var n_ab = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
     assert_true(n_ab > n_prof + 30)
+
+    # Verify Asset Browser -> Viewport drag-and-drop 3D ghost preview + bilingual CMD_SPAWN drop
+    var alive_before_drop = state.ecs.alive_entity_count
+    state.asset_drag_active = 1
+    state.asset_drag_idx = 1
+    var ev_drag_mv = InputEvent(1, 0, 960.0, 420.0)  # EVENT_POINTER_MOVE inside viewport
+    frame.frame_index = 9; frame.input_count = 1; frame.input_events_ptr = UInt64(Int(Pointer(to=ev_drag_mv)))
+    var n_ghost = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    _ = ev_drag_mv.x
+    assert_true(n_ghost > n_ab)
+    assert_equal(state.asset_drag_active, UInt32(1))
+    var ev_drop = InputEvent(EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, 960.0, 420.0)
+    frame.frame_index = 10; frame.input_count = 1; frame.input_events_ptr = UInt64(Int(Pointer(to=ev_drop)))
+    _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    _ = ev_drop.code
+    assert_equal(state.asset_drag_active, UInt32(0))
+    assert_equal(state.ecs.alive_entity_count, alive_before_drop + 1)
+    assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_UNDO, CMD_SRC_HUMAN), _test_alloc_pages, _test_free_pages).ok)
+    assert_equal(state.ecs.alive_entity_count, alive_before_drop)
 
     # Verify bilingual CMD_AUDIO_IMPACT and CMD_AUDIO_BAKE_FDTD commands (Phoenix spatial audio + FDTD)
     var acmd = EditorCommand.make(CMD_AUDIO_IMPACT, CMD_SRC_AGENT)
@@ -1411,7 +1436,9 @@ def test_workbench_gizmos_assets_and_profiler() raises:
 
     # Verify steady-state 0.0% CPU idle gate still engages cleanly with Profiler + Asset Browser open!
     state.audio.modal_rem_frames[0] = 0
-    frame.frame_index = 9; frame.dirty_packet_count = 0
+    frame.frame_index = 11; frame.input_count = 0; frame.input_events_ptr = 0; frame.dirty_packet_count = 0
+    _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    frame.frame_index = 12; frame.dirty_packet_count = 0
     _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
     assert_equal(frame.request_idle_wait, UInt32(1))
 
