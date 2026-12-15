@@ -57,6 +57,26 @@ from ui.ui import (
 )
 from editor.ai_bridge import ai_poll_and_sync
 from editor.ai_panel import draw_ai_panel
+from editor.commands import (
+    CMD_DELETE,
+    CMD_DUPLICATE,
+    CMD_FLAG_HAS_LIGHT,
+    CMD_FOCUS_SELECTED,
+    CMD_LOAD_SCENE,
+    CMD_PLAY_STOP,
+    CMD_PLAY_TOGGLE,
+    CMD_REDO,
+    CMD_SAVE_SCENE,
+    CMD_SET_SIRIUS_GI,
+    CMD_SET_THEME,
+    CMD_SET_VIEW_MODE,
+    CMD_SPAWN,
+    CMD_SRC_HUMAN,
+    CMD_TOGGLE_VELOCITY,
+    CMD_UNDO,
+    EditorCommand,
+    editor_dispatch_command,
+)
 from editor.docking import (
     compute_dock_layout,
     draw_console_panel,
@@ -107,8 +127,7 @@ from editor.state import (
     editor_toggle_theme,
 )
 from editor.undo import (
-    undo_apply_redo,
-    undo_apply_undo,
+    checkpoint_bank_destroy,
     undo_capture_baseline,
     undo_destroy,
     undo_push,
@@ -166,6 +185,7 @@ def editor_world_init(
 def editor_world_destroy(mut state: EditorWorldState, free_fn: FreePagesFn):
     """Releases all PAL memory owned by EditorWorldState (0 leaks)."""
     pie_destroy(state, free_fn)
+    checkpoint_bank_destroy(state.checkpoints, free_fn)
     undo_destroy(state.undo, free_fn)
     ui_ctx_destroy(state.ui_ctx, free_fn)
     if state.ui_atlas_ptr != 0 and state.ui_atlas_bytes > 0:
@@ -236,28 +256,15 @@ def _process_shortcuts(
         var c = ev.code
         if ctrl:
             if c == 90 or c == 122:  # Ctrl+Z / Ctrl+Shift+Z
-                if state.mode == EDITOR_MODE_EDIT:
-                    if shift:
-                        if undo_apply_redo(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn):
-                            state.layout_dirty = 1
-                            editor_set_status(state, "Redo")
-                    else:
-                        if undo_apply_undo(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn):
-                            state.layout_dirty = 1
-                            editor_set_status(state, "Undo")
+                _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_REDO if shift else CMD_UNDO, CMD_SRC_HUMAN), alloc_fn, free_fn)
             elif c == 89 or c == 121:  # Ctrl+Y
-                if state.mode == EDITOR_MODE_EDIT:
-                    if undo_apply_redo(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn):
-                        state.layout_dirty = 1
-                        editor_set_status(state, "Redo")
+                _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_REDO, CMD_SRC_HUMAN), alloc_fn, free_fn)
             elif c == 83 or c == 115:  # Ctrl+S
-                _ = scene_save_default(state, frame, alloc_fn, free_fn)
-                state.layout_dirty = 1
+                _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_SAVE_SCENE, CMD_SRC_HUMAN), alloc_fn, free_fn)
             elif c == 79 or c == 111:  # Ctrl+O
-                _ = scene_load_default(state, frame, alloc_fn, free_fn)
-                state.layout_dirty = 1
+                _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_LOAD_SCENE, CMD_SRC_HUMAN), alloc_fn, free_fn)
             elif c == 68 or c == 100:  # Ctrl+D
-                _ = scene_duplicate_selected(state, alloc_fn, free_fn)
+                _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_DUPLICATE, CMD_SRC_HUMAN), alloc_fn, free_fn)
             elif c == 73 or c == 105:  # Ctrl+I Toggle AI Assistant panel
                 state.viewport_maximized = 0
                 state.ai.open = 0 if state.ai.open != 0 else 1
@@ -281,27 +288,24 @@ def _process_shortcuts(
             state.layout_dirty = 1
             editor_set_status(state, "Viewport maximized" if state.viewport_maximized != 0 else "Layout restored")
         elif c == 50:  # '2' Switch to 2D Orthographic view
-            state.view_mode = VIEW_MODE_2D
-            state.layout_dirty = 1
-            editor_set_status(state, "View: 2D Orthographic")
+            var vcmd = EditorCommand.make(CMD_SET_VIEW_MODE, CMD_SRC_HUMAN); vcmd.arg0 = VIEW_MODE_2D
+            _ = editor_dispatch_command(state, frame, vcmd, alloc_fn, free_fn)
         elif c == 51:  # '3' Switch to 3D Perspective view
-            state.view_mode = VIEW_MODE_3D
-            state.layout_dirty = 1
-            editor_set_status(state, "View: 3D Perspective")
+            var vcmd = EditorCommand.make(CMD_SET_VIEW_MODE, CMD_SRC_HUMAN); vcmd.arg0 = VIEW_MODE_3D
+            _ = editor_dispatch_command(state, frame, vcmd, alloc_fn, free_fn)
         elif c == 71 or c == 103:  # 'G' Sirius GI
-            frame.sirius_guiding_enabled = 0 if frame.sirius_guiding_enabled != 0 else 1
-            state.layout_dirty = 1
-            editor_set_status(state, "Sirius GI ON" if frame.sirius_guiding_enabled != 0 else "Sirius GI OFF")
+            var gcmd = EditorCommand.make(CMD_SET_SIRIUS_GI, CMD_SRC_HUMAN); gcmd.arg0 = 2
+            _ = editor_dispatch_command(state, frame, gcmd, alloc_fn, free_fn)
         elif c == 76 or c == 108:  # 'L' Sirius 4x4 lobes overlay
             state.show_light_guide_lobes = 0 if state.show_light_guide_lobes != 0 else 1
             state.layout_dirty = 1
         elif c == KEY_SPACE or c == 32:  # Space Play / Pause PIE
-            if state.mode == EDITOR_MODE_EDIT:
-                _ = pie_enter(state, alloc_fn, free_fn)
-            else:
-                pie_toggle_pause(state)
+            _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_TOGGLE, CMD_SRC_HUMAN), alloc_fn, free_fn)
         elif c == KEY_ESC:
-            if state.shortcuts_open != 0:
+            if state.ctx_menu_open != 0:
+                state.ctx_menu_open = 0
+                state.layout_dirty = 1
+            elif state.shortcuts_open != 0:
                 state.shortcuts_open = 0
                 state.layout_dirty = 1
             elif state.viewport_maximized != 0:
@@ -309,9 +313,9 @@ def _process_shortcuts(
                 state.layout_dirty = 1
                 editor_set_status(state, "Layout restored")
             elif state.mode != EDITOR_MODE_EDIT:
-                _ = pie_stop(state, alloc_fn, free_fn)
+                _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_STOP, CMD_SRC_HUMAN), alloc_fn, free_fn)
         elif c == 70 or c == 102:  # 'F' Focus selected entity
-            gizmo_focus_selected(state)
+            _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_FOCUS_SELECTED, CMD_SRC_HUMAN), alloc_fn, free_fn)
         elif (c == 87 or c == 119) and state.vp_drag_mode == VP_DRAG_NONE:  # 'W' Move
             state.gizmo_mode = GIZMO_MODE_MOVE
             state.layout_dirty = 1
@@ -322,26 +326,21 @@ def _process_shortcuts(
             state.gizmo_mode = GIZMO_MODE_SCALE
             state.layout_dirty = 1
         elif c == 84 or c == 116:  # 'T' Dark / Light theme
-            editor_toggle_theme(state)
+            var tcmd = EditorCommand.make(CMD_SET_THEME, CMD_SRC_HUMAN); tcmd.flags = CMD_FLAG_HAS_LIGHT
+            tcmd.arg0 = 0 if state.ui_ctx.theme.is_light else 1
+            _ = editor_dispatch_command(state, frame, tcmd, alloc_fn, free_fn)
         elif c == 96 or c == 126:  # '`' Console drawer
             state.console_open = 0 if state.console_open != 0 else 1
             state.console_scroll.scroll_y = 1e9
             state.layout_dirty = 1
         elif c == KEY_DELETE or c == KEY_BACKSPACE:
-            _ = scene_delete_selected(state, alloc_fn, free_fn)
+            _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_DELETE, CMD_SRC_HUMAN), alloc_fn, free_fn)
         elif c == 78 or c == 110:  # 'N' Spawn next prefab entity (also supports --spawn-n N bursts)
-            var spawned = ecs_spawn_next_workbench_entity(state.ecs, alloc_fn, free_fn)
-            if spawned != INVALID_ENTITY:
-                state.selected_entity_id = spawned
+            var scmd = EditorCommand.make(CMD_SPAWN, CMD_SRC_HUMAN); scmd.arg1 = 1  # coalesce burst undo below
+            if editor_dispatch_command(state, frame, scmd, alloc_fn, free_fn).ok:
                 batch_spawned += 1
-                state.layout_dirty = 1
         elif c == 86 or c == 118:  # 'V' Toggle Velocity archetype transition
-            var tel = ecs_get_telemetry(state.ecs, state.selected_entity_id)
-            if tel.alive != 0:
-                if ecs_transition_component(state.ecs, alloc_fn, free_fn, state.selected_entity_id, COMP_VELOCITY, tel.has_velocity):
-                    if state.mode == EDITOR_MODE_EDIT:
-                        _ = undo_push(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn, 0)
-                    state.layout_dirty = 1
+            _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_TOGGLE_VELOCITY, CMD_SRC_HUMAN), alloc_fn, free_fn)
 
     if batch_spawned > 0:
         if state.mode == EDITOR_MODE_EDIT:
@@ -468,9 +467,9 @@ def step_workbench_world(
     # 1. Dock chrome & panels
     draw_topbar(state, frame, layout.topbar, alloc_fn, free_fn)
     draw_splitters_and_viewport_hole(state, layout, fb_w)
-    draw_scene_tree_panel(state, layout.left_panel, alloc_fn, free_fn)
+    draw_scene_tree_panel(state, frame, layout.left_panel, alloc_fn, free_fn)
     draw_inspector_panel(state, frame, caps, layout.right_panel, alloc_fn, free_fn)
-    draw_ai_panel(state, frame, layout.ai_panel)
+    draw_ai_panel(state, frame, layout.ai_panel, alloc_fn, free_fn)
     draw_console_panel(state, layout.console)
     draw_shortcuts_overlay(state, fb_w, fb_h)
 
@@ -487,7 +486,7 @@ def step_workbench_world(
             aspect, state.ecs.cam_yaw, state.ecs.cam_pitch, state.ecs.cam_dist,
             state.ecs.cam_target_x, state.ecs.cam_target_y, state.ecs.cam_target_z,
         )
-    gizmo_interact_and_draw(state, vp, alloc_fn, free_fn)
+    gizmo_interact_and_draw(state, frame, vp, alloc_fn, free_fn)
 
     if (
         not state.ui_ctx.input.hover_consumed

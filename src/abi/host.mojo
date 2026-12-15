@@ -60,6 +60,7 @@ comptime AI_SUBMIT_QUEUE: UInt32 = 0
 comptime AI_SUBMIT_STEER: UInt32 = 1
 comptime AI_SUBMIT_CANCEL: UInt32 = 2
 comptime AI_SUBMIT_CLEAR: UInt32 = 3
+comptime AI_SUBMIT_HOST_OP: UInt32 = 4
 
 comptime FRAME_FLAG_CAMERA_WRITTEN: UInt32 = 1
 comptime FRAME_FLAG_SHOW_GUIDES_OVERLAY: UInt32 = 2

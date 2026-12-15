@@ -1,5 +1,5 @@
 from std.utils import StaticTuple
-from abi.host import AllocPagesFn, FreePagesFn
+from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
 from ecs.slab import (
     COL_DATA_0,
@@ -53,11 +53,15 @@ from ui.ui import (
     ICON_PLUS,
     ICON_SPHERE,
     ICON_TRASH,
+    UI_BTN_LEFT,
     UiRect,
+    ui_context_menu_item,
     ui_icon_button,
     ui_id,
     ui_id_u64,
     ui_next_rect,
+    ui_overlay_begin,
+    ui_overlay_end,
     ui_panel,
     ui_scroll_begin,
     ui_scroll_end,
@@ -65,7 +69,18 @@ from ui.ui import (
     ui_tree_row,
     ui_measure_bytes_px,
 )
-from editor.gizmos import gizmo_focus_selected
+from editor.commands import (
+    CMD_DELETE,
+    CMD_DUPLICATE,
+    CMD_FOCUS_SELECTED,
+    CMD_SET_SELECTION,
+    CMD_SET_VISIBILITY,
+    CMD_SPAWN,
+    CMD_SPAWN_CHILD,
+    CMD_SRC_HUMAN,
+    EditorCommand,
+    editor_dispatch_command,
+)
 from editor.state import (
     EDITOR_MODE_EDIT,
     EXPANDED_WORDS,
@@ -382,11 +397,12 @@ def _prefab_icon(prefab_id: UInt32) -> UInt32:
 
 def draw_scene_tree_panel(
     mut state: EditorWorldState,
+    mut frame: FrameState,
     rect: UiRect,
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
 ):
-    """Left docked panel: DFS pre-order Scene Tree with search, icon toolbar, visibility toggles, and scroll virtualization."""
+    """Left docked panel: DFS Scene Tree emitting EditorCommands + right-click Z-overlay context menu."""
     if rect.w <= 1.0 or rect.h <= 1.0:
         return
     var th = state.ui_ctx.theme
@@ -413,16 +429,16 @@ def draw_scene_tree_panel(
     var bx = rect.x1() - th.pad_sm - bsz * 5.0 - gap * 4.0
     var by = rect.y + (hdr_h - bsz) * 0.5
     if ui_icon_button(state.ui_ctx, ui_id("tree_add_ent"), UiRect(bx, by, bsz, bsz), ICON_PLUS, False, 0, String("Add entity  N")):
-        _ = scene_spawn_entity(state, alloc_fn, free_fn)
+        _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_SPAWN, CMD_SRC_HUMAN), alloc_fn, free_fn)
     bx += bsz + gap
     if ui_icon_button(state.ui_ctx, ui_id("tree_add_child"), UiRect(bx, by, bsz, bsz), ICON_CHILD, False, 0, String("Add child")):
-        _ = scene_spawn_child_of_selected(state, alloc_fn, free_fn)
+        _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_SPAWN_CHILD, CMD_SRC_HUMAN), alloc_fn, free_fn)
     bx += bsz + gap
     if ui_icon_button(state.ui_ctx, ui_id("tree_dup"), UiRect(bx, by, bsz, bsz), ICON_DUP, False, 0, String("Duplicate  Ctrl+D")):
-        _ = scene_duplicate_selected(state, alloc_fn, free_fn)
+        _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_DUPLICATE, CMD_SRC_HUMAN), alloc_fn, free_fn)
     bx += bsz + gap
     if ui_icon_button(state.ui_ctx, ui_id("tree_del"), UiRect(bx, by, bsz, bsz), ICON_TRASH, False, 0, String("Delete  Del")):
-        _ = scene_delete_selected(state, alloc_fn, free_fn)
+        _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_DELETE, CMD_SRC_HUMAN), alloc_fn, free_fn)
     bx += bsz + gap
     if ui_icon_button(state.ui_ctx, ui_id("tree_hide"), UiRect(bx, by, bsz, bsz), ICON_PANEL_LEFT, False, 0, String("Hide Scene  Ctrl+1")):
         state.left_collapsed = 1
@@ -497,11 +513,22 @@ def draw_scene_tree_panel(
             editor_toggle_expanded(state, tr.entity_id)
             state.layout_dirty = 1
         elif res.clicked:
-            state.selected_entity_id = tr.entity_id
+            var sel_cmd = EditorCommand.make(CMD_SET_SELECTION, CMD_SRC_HUMAN)
+            sel_cmd.entity_id = tr.entity_id
+            _ = editor_dispatch_command(state, frame, sel_cmd, alloc_fn, free_fn)
+        if res.right_clicked:
+            var sel_cmd = EditorCommand.make(CMD_SET_SELECTION, CMD_SRC_HUMAN)
+            sel_cmd.entity_id = tr.entity_id
+            _ = editor_dispatch_command(state, frame, sel_cmd, alloc_fn, free_fn)
+            state.ctx_menu_open = 1
+            state.ctx_menu_eid = tr.entity_id
+            state.ctx_menu_x = state.ui_ctx.input.mouse_x
+            state.ctx_menu_y = state.ui_ctx.input.mouse_y
             state.layout_dirty = 1
         if res.double_clicked:
-            state.selected_entity_id = tr.entity_id
-            gizmo_focus_selected(state)
+            var foc_cmd = EditorCommand.make(CMD_FOCUS_SELECTED, CMD_SRC_HUMAN)
+            foc_cmd.entity_id = tr.entity_id
+            _ = editor_dispatch_command(state, frame, foc_cmd, alloc_fn, free_fn)
 
     if last_vis < total_rows:
         _ = ui_next_rect(state.ui_ctx, 0.0, max(Float32(total_rows - last_vis) * stride - row_gap, Float32(0.0)))
@@ -509,4 +536,45 @@ def draw_scene_tree_panel(
     _ = rows_arr.unsafe_ptr()
     ui_scroll_end(state.ui_ctx, state.tree_scroll)
     if clicked_eye != INVALID_ENTITY:
-        _ = scene_toggle_visibility(state, clicked_eye, alloc_fn, free_fn)
+        var vcmd = EditorCommand.make(CMD_SET_VISIBILITY, CMD_SRC_HUMAN)
+        vcmd.entity_id = clicked_eye
+        vcmd.arg0 = 2
+        _ = editor_dispatch_command(state, frame, vcmd, alloc_fn, free_fn)
+
+    # Right-click Z-overlay Context Menu (all actions emit EditorCommand!)
+    if state.ctx_menu_open != 0:
+        ui_overlay_begin(state.ui_ctx)
+        var mw = th.scaled(168.0)
+        var ih = th.scaled(24.0)
+        var mh = ih * 5.0 + th.pad_xs * 2.0
+        var mx = min(state.ctx_menu_x, max(state.ui_ctx.fb_width - mw - 6.0, 6.0))
+        var my = min(state.ctx_menu_y, max(state.ui_ctx.fb_height - mh - 6.0, 6.0))
+        var mr = UiRect(mx, my, mw, mh)
+        ui_panel(state.ui_ctx, mr, th.bg_overlay, th.border, th.radius_md, th.border_px, th.shadow_px)
+        var ce = state.ctx_menu_eid
+        var iy = mr.y + th.pad_xs
+        var iw = mr.w - th.pad_xs * 2.0
+        if ui_context_menu_item(state.ui_ctx, ui_id("ctx_child"), UiRect(mr.x + th.pad_xs, iy, iw, ih), String("Add Child"), String(""), ICON_CHILD):
+            var c = EditorCommand.make(CMD_SPAWN_CHILD, CMD_SRC_HUMAN); c.entity_id = ce
+            _ = editor_dispatch_command(state, frame, c, alloc_fn, free_fn); state.ctx_menu_open = 0
+        iy += ih
+        if ui_context_menu_item(state.ui_ctx, ui_id("ctx_dup"), UiRect(mr.x + th.pad_xs, iy, iw, ih), String("Duplicate"), String("Ctrl+D"), ICON_DUP):
+            var c = EditorCommand.make(CMD_DUPLICATE, CMD_SRC_HUMAN); c.entity_id = ce
+            _ = editor_dispatch_command(state, frame, c, alloc_fn, free_fn); state.ctx_menu_open = 0
+        iy += ih
+        var chid = scene_is_hidden(state, ce)
+        if ui_context_menu_item(state.ui_ctx, ui_id("ctx_vis"), UiRect(mr.x + th.pad_xs, iy, iw, ih), String("Show") if chid else String("Hide"), String(""), ICON_EYE if chid else ICON_EYE_OFF):
+            var c = EditorCommand.make(CMD_SET_VISIBILITY, CMD_SRC_HUMAN); c.entity_id = ce; c.arg0 = 2
+            _ = editor_dispatch_command(state, frame, c, alloc_fn, free_fn); state.ctx_menu_open = 0
+        iy += ih
+        if ui_context_menu_item(state.ui_ctx, ui_id("ctx_foc"), UiRect(mr.x + th.pad_xs, iy, iw, ih), String("Focus Camera"), String("F"), ICON_CAMERA):
+            var c = EditorCommand.make(CMD_FOCUS_SELECTED, CMD_SRC_HUMAN); c.entity_id = ce
+            _ = editor_dispatch_command(state, frame, c, alloc_fn, free_fn); state.ctx_menu_open = 0
+        iy += ih
+        if ui_context_menu_item(state.ui_ctx, ui_id("ctx_del"), UiRect(mr.x + th.pad_xs, iy, iw, ih), String("Delete"), String("Del"), ICON_TRASH, True):
+            var c = EditorCommand.make(CMD_DELETE, CMD_SRC_HUMAN); c.entity_id = ce
+            _ = editor_dispatch_command(state, frame, c, alloc_fn, free_fn); state.ctx_menu_open = 0
+        if state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT) and not mr.contains(state.ui_ctx.input.mouse_x, state.ui_ctx.input.mouse_y):
+            state.ctx_menu_open = 0
+            state.layout_dirty = 1
+        ui_overlay_end(state.ui_ctx)

@@ -96,6 +96,7 @@ extern "C" {
 #define MALPHAS_AI_SUBMIT_STEER     1u
 #define MALPHAS_AI_SUBMIT_CANCEL    2u
 #define MALPHAS_AI_SUBMIT_CLEAR     3u
+#define MALPHAS_AI_SUBMIT_HOST_OP   4u
 
 /*
  * Cross-ABI FFI Invariant:

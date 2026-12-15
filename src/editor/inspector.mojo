@@ -84,6 +84,19 @@ from ui.ui import (
     ui_scroll_end,
     ui_vec3_row,
 )
+from editor.commands import (
+    CMD_CYCLE_MATERIAL,
+    CMD_FLAG_HAS_X,
+    CMD_FLAG_HAS_Y,
+    CMD_FLAG_HAS_Z,
+    CMD_SET_FIELD_F32,
+    CMD_SET_TRANSFORM,
+    CMD_SRC_HUMAN,
+    CMD_TOGGLE_DATA,
+    CMD_TOGGLE_VELOCITY,
+    EditorCommand,
+    editor_dispatch_command,
+)
 from editor.state import (
     EDITOR_MODE_EDIT,
     EditorWorldState,
@@ -253,6 +266,7 @@ def _draw_comp_header(
 
 def _draw_component_fields(
     mut state: EditorWorldState,
+    mut frame: FrameState,
     eid: UInt64,
     comp_id: Int,
     alloc_fn: AllocPagesFn,
@@ -308,15 +322,18 @@ def _draw_component_fields(
                 var sres = ui_vec3_row(state.ui_ctx, bid, r, grp_lbl, vx, vy, vz, 0.02, mn_v, 1000.0, 2)
                 if sres.changed:
                     if comp_id == 0:
-                        ecs_set_local_pos(state.ecs, eid, vx, vy, vz)
-                        state.ecs.waves_dirty = 1
+                        var tcmd = EditorCommand.make(CMD_SET_TRANSFORM, CMD_SRC_HUMAN)
+                        tcmd.entity_id = eid; tcmd.merge_key = bid
+                        tcmd.flags = CMD_FLAG_HAS_X | CMD_FLAG_HAS_Y | CMD_FLAG_HAS_Z
+                        tcmd.f0 = vx; tcmd.f1 = vy; tcmd.f2 = vz
+                        _ = editor_dispatch_command(state, frame, tcmd, alloc_fn, free_fn)
                     else:
-                        _ = inspector_write_field_f32(state.ecs, eid, comp_id, i, vx)
-                        _ = inspector_write_field_f32(state.ecs, eid, comp_id, i + 1, vy)
-                        _ = inspector_write_field_f32(state.ecs, eid, comp_id, i + 2, vz)
-                    if state.mode == EDITOR_MODE_EDIT:
-                        _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, bid)
-                    state.layout_dirty = 1
+                        var c0 = EditorCommand.make(CMD_SET_FIELD_F32, CMD_SRC_HUMAN); c0.entity_id = eid; c0.arg0 = UInt32(comp_id); c0.arg1 = UInt32(i); c0.f0 = vx; c0.merge_key = bid
+                        var c1 = EditorCommand.make(CMD_SET_FIELD_F32, CMD_SRC_HUMAN); c1.entity_id = eid; c1.arg0 = UInt32(comp_id); c1.arg1 = UInt32(i + 1); c1.f0 = vy; c1.merge_key = bid
+                        var c2 = EditorCommand.make(CMD_SET_FIELD_F32, CMD_SRC_HUMAN); c2.entity_id = eid; c2.arg0 = UInt32(comp_id); c2.arg1 = UInt32(i + 2); c2.f0 = vz; c2.merge_key = bid
+                        _ = editor_dispatch_command(state, frame, c0, alloc_fn, free_fn)
+                        _ = editor_dispatch_command(state, frame, c1, alloc_fn, free_fn)
+                        _ = editor_dispatch_command(state, frame, c2, alloc_fn, free_fn)
                 if sres.committed and state.mode == EDITOR_MODE_EDIT:
                     undo_seal_coalesce(state.undo)
                     state.layout_dirty = 1
@@ -349,10 +366,9 @@ def _draw_component_fields(
                 var sc_r = UiRect(r.x + lbl_w + 4.0, r.y, max(r.w - lbl_w - 4.0, Float32(36.0)), r.h)
                 var sres = ui_float_scrubber(state.ui_ctx, fid, sc_r, String(""), fv, spd, -1000.0, 1000.0, 0, 2)
                 if sres.changed:
-                    _ = inspector_write_field_f32(state.ecs, eid, comp_id, i, fv)
-                    if state.mode == EDITOR_MODE_EDIT:
-                        _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, fid)
-                    state.layout_dirty = 1
+                    var fcmd = EditorCommand.make(CMD_SET_FIELD_F32, CMD_SRC_HUMAN)
+                    fcmd.entity_id = eid; fcmd.arg0 = UInt32(comp_id); fcmd.arg1 = UInt32(i); fcmd.f0 = fv; fcmd.merge_key = fid
+                    _ = editor_dispatch_command(state, frame, fcmd, alloc_fn, free_fn)
                 if sres.committed and state.mode == EDITOR_MODE_EDIT:
                     undo_seal_coalesce(state.undo)
                     state.layout_dirty = 1
@@ -384,12 +400,9 @@ def _draw_component_fields(
                     ui_label_bytes(state.ui_ctx, UiRect(r.x, r.y, lbl_w, r.h), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(mp)), mn, state.ui_ctx.theme.text_secondary)
                     _ = mbuf.unsafe_ptr()
                     if ui_button(state.ui_ctx, fid, UiRect(r.x + lbl_w + 4.0, r.y, max(r.w - lbl_w - 4.0, Float32(48.0)), r.h), String("Cycle Mat")):
-                        var next_m = UInt32((Int(mat_id) % 4) + 1)
-                        Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(addr))[] = pack_render_meta(next_m)
-                        _mark_entity_field_dirty(state.ecs, eid, comp_id)
-                        if state.mode == EDITOR_MODE_EDIT:
-                            _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, 0)
-                        state.layout_dirty = 1
+                        var mcmd = EditorCommand.make(CMD_CYCLE_MATERIAL, CMD_SRC_HUMAN)
+                        mcmd.entity_id = eid
+                        _ = editor_dispatch_command(state, frame, mcmd, alloc_fn, free_fn)
                 else:
                     var vbuf = Array[UInt8, 48](fill=0)
                     var vp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(vbuf.unsafe_ptr()))
@@ -407,7 +420,7 @@ def _draw_component_fields(
 
 def draw_inspector_panel(
     mut state: EditorWorldState,
-    frame: FrameState,
+    mut frame: FrameState,
     caps: VkCaps,
     rect: UiRect,
     alloc_fn: AllocPagesFn,
@@ -482,24 +495,20 @@ def draw_inspector_panel(
                 state.layout_dirty = 1
                 is_col = not is_col
             if not is_col:
-                _draw_component_fields(state, eid, cid, alloc_fn, free_fn)
+                _draw_component_fields(state, frame, eid, cid, alloc_fn, free_fn)
 
-        # Archetype Component Transition Bar (+Add / -Remove Velocity & Data)
+        # Archetype Component Transition Bar (+Add / -Remove Velocity & Data via EditorCommand)
         var add_r = ui_next_rect(state.ui_ctx, 0.0, state.ui_ctx.theme.scaled(26.0))
         var hw = max((add_r.w - gap) * 0.5, Float32(40.0))
         ui_begin_row(state.ui_ctx, add_r, gap, 0.0)
         var has_vel = mask256.has(1)
         var has_data = mask256.has(7)
         if ui_button(state.ui_ctx, ui_id("insp_tog_vel"), ui_next_rect(state.ui_ctx, hw, 0.0), String("- Velocity") if has_vel else String("+ Add Velocity")):
-            if ecs_transition_component(state.ecs, alloc_fn, free_fn, eid, COMP_VELOCITY, UInt32(1) if has_vel else UInt32(0)):
-                if state.mode == EDITOR_MODE_EDIT:
-                    _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, 0)
-                state.layout_dirty = 1
+            var vcmd = EditorCommand.make(CMD_TOGGLE_VELOCITY, CMD_SRC_HUMAN); vcmd.entity_id = eid
+            _ = editor_dispatch_command(state, frame, vcmd, alloc_fn, free_fn)
         if ui_button(state.ui_ctx, ui_id("insp_tog_data"), ui_next_rect(state.ui_ctx, hw, 0.0), String("- Data") if has_data else String("+ Add Data")):
-            if ecs_transition_component(state.ecs, alloc_fn, free_fn, eid, COMP_DATA, UInt32(1) if has_data else UInt32(0)):
-                if state.mode == EDITOR_MODE_EDIT:
-                    _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, 0)
-                state.layout_dirty = 1
+            var dcmd = EditorCommand.make(CMD_TOGGLE_DATA, CMD_SRC_HUMAN); dcmd.entity_id = eid
+            _ = editor_dispatch_command(state, frame, dcmd, alloc_fn, free_fn)
         _ = ui_end_container(state.ui_ctx)
 
         # Material / Albedo Tint Color Picker (#RRGGBB + Visual HSV)

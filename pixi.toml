@@ -14,6 +14,7 @@ build-android = "python3 scripts/build_core.py --target android-arm64 --entry pl
 build-pal = "python3 scripts/verify_abi.py --compile-pal"
 run-editor = { cmd = "./build/verify/pal_posix --core build/host-editor/libmalphas_core.so --shaders build/shaders", depends-on = ["build-shaders", "build-editor", "build-pal"] }
 run-player = { cmd = "./build/verify/pal_posix --core build/host-player/libmalphas_core.so --shaders build/shaders", depends-on = ["build-shaders", "build-player", "build-pal"] }
+ctl = "python3 scripts/malphas_ctl.py"
 test-hygiene = "python3 scripts/check_hygiene.py"
 test-abi = "python3 scripts/verify_abi.py"
 test-standalone = "python3 scripts/check_standalone_crates.py"

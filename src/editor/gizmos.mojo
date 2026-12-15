@@ -1,5 +1,5 @@
 from std.math import sqrt
-from abi.host import AllocPagesFn, FreePagesFn
+from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
 from ecs.query import sincos_tile
 from ecs.slab import (
@@ -36,6 +36,17 @@ from ui.ui import (
     ui_line_2d,
     ui_panel,
     ui_push_prim,
+)
+from editor.commands import (
+    CMD_FLAG_HAS_X,
+    CMD_FLAG_HAS_Y,
+    CMD_FLAG_HAS_YAW,
+    CMD_FLAG_HAS_Z,
+    CMD_FLAG_NON_UNIFORM_SCALE,
+    CMD_SET_TRANSFORM,
+    CMD_SRC_HUMAN,
+    EditorCommand,
+    editor_dispatch_command,
 )
 from editor.state import (
     EDITOR_MODE_EDIT,
@@ -292,6 +303,7 @@ def _write_entity_render_scale_yaw(
 
 def gizmo_interact_and_draw(
     mut state: EditorWorldState,
+    mut frame: FrameState,
     vp: UiRect,
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
@@ -401,27 +413,24 @@ def gizmo_interact_and_draw(
                     if (state.ui_ctx.input.modifiers & UI_MOD_SHIFT) != 0:
                         delta_w *= Float32(0.25)
 
+                    var mkey = ui_id_u64(eid, UInt64(0x6120 + state.gizmo_drag_axis + state.gizmo_mode * 8))
+                    var gcmd = EditorCommand.make(CMD_SET_TRANSFORM, CMD_SRC_HUMAN)
+                    gcmd.entity_id = eid
+                    gcmd.merge_key = mkey if (abs(mdx) > 1.0 or abs(mdy) > 1.0) else 0
                     if state.gizmo_mode == GIZMO_MODE_MOVE:
-                        var nx = state.gizmo_drag_start_x + (delta_w if state.gizmo_drag_axis == GIZMO_AXIS_X else Float32(0.0))
-                        var ny = state.gizmo_drag_start_y + (delta_w if state.gizmo_drag_axis == GIZMO_AXIS_Y else Float32(0.0))
-                        var nz = state.gizmo_drag_start_z + (delta_w if state.gizmo_drag_axis == GIZMO_AXIS_Z else Float32(0.0))
-                        ecs_set_local_pos(state.ecs, eid, nx, ny, nz)
-                        state.ecs.waves_dirty = 1
+                        gcmd.flags = CMD_FLAG_HAS_X | CMD_FLAG_HAS_Y | CMD_FLAG_HAS_Z
+                        gcmd.f0 = state.gizmo_drag_start_x + (delta_w if state.gizmo_drag_axis == GIZMO_AXIS_X else Float32(0.0))
+                        gcmd.f1 = state.gizmo_drag_start_y + (delta_w if state.gizmo_drag_axis == GIZMO_AXIS_Y else Float32(0.0))
+                        gcmd.f2 = state.gizmo_drag_start_z + (delta_w if state.gizmo_drag_axis == GIZMO_AXIS_Z else Float32(0.0))
                     elif state.gizmo_mode == GIZMO_MODE_SCALE:
-                        var sx = state.gizmo_drag_start_x + (delta_w * 0.5 if state.gizmo_drag_axis == GIZMO_AXIS_X else Float32(0.0))
-                        var sy = state.gizmo_drag_start_y + (delta_w * 0.5 if state.gizmo_drag_axis == GIZMO_AXIS_Y else Float32(0.0))
-                        var sz = state.gizmo_drag_start_z + (delta_w * 0.5 if state.gizmo_drag_axis == GIZMO_AXIS_Z else Float32(0.0))
-                        _write_entity_render_scale_yaw(state.ecs, eid, sx, sy, sz, state.gizmo_drag_start_yaw)
+                        gcmd.flags = CMD_FLAG_NON_UNIFORM_SCALE
+                        gcmd.f0 = state.gizmo_drag_start_x + (delta_w * 0.5 if state.gizmo_drag_axis == GIZMO_AXIS_X else Float32(0.0))
+                        gcmd.f1 = state.gizmo_drag_start_y + (delta_w * 0.5 if state.gizmo_drag_axis == GIZMO_AXIS_Y else Float32(0.0))
+                        gcmd.f2 = state.gizmo_drag_start_z + (delta_w * 0.5 if state.gizmo_drag_axis == GIZMO_AXIS_Z else Float32(0.0))
                     else:
-                        var nyaw = state.gizmo_drag_start_yaw + mdx * Float32(0.015)
-                        _write_entity_render_scale_yaw(
-                            state.ecs, eid,
-                            state.gizmo_drag_start_x, state.gizmo_drag_start_y, state.gizmo_drag_start_z, nyaw,
-                        )
-                    if state.mode == EDITOR_MODE_EDIT and (abs(mdx) > 1.0 or abs(mdy) > 1.0):
-                        var mkey = ui_id_u64(eid, UInt64(0x6120 + state.gizmo_drag_axis + state.gizmo_mode * 8))
-                        _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, mkey)
-                    state.layout_dirty = 1
+                        gcmd.flags = CMD_FLAG_HAS_YAW
+                        gcmd.f4 = state.gizmo_drag_start_yaw + mdx * Float32(0.015)
+                    _ = editor_dispatch_command(state, frame, gcmd, alloc_fn, free_fn)
                 else:
                     if state.mode == EDITOR_MODE_EDIT:
                         undo_seal_coalesce(state.undo)

@@ -59,14 +59,23 @@ from ui.ui import (
     ui_split_h,
     ui_splitter,
 )
-from editor.play_session import (
-    pie_enter,
-    pie_stop,
-    pie_toggle_pause,
-    scene_load_default,
-    scene_save_default,
+from editor.commands import (
+    CMD_FLAG_HAS_ACCENT,
+    CMD_FLAG_HAS_LIGHT,
+    CMD_LOAD_SCENE,
+    CMD_PLAY_STOP,
+    CMD_PLAY_TOGGLE,
+    CMD_REDO,
+    CMD_SAVE_SCENE,
+    CMD_SET_SIRIUS_GI,
+    CMD_SET_THEME,
+    CMD_SET_VIEW_MODE,
+    CMD_SPAWN,
+    CMD_SRC_HUMAN,
+    CMD_UNDO,
+    EditorCommand,
+    editor_dispatch_command,
 )
-from editor.scene_tree import scene_spawn_entity
 from editor.state import (
     EDITOR_MODE_EDIT,
     EDITOR_MODE_PAUSED,
@@ -257,23 +266,19 @@ def draw_topbar(
     _vsep(state, x, cy)
 
     if _tb_button(state, x, y, sz, ui_id("tb_save"), ICON_SAVE, False, String("Save  Ctrl+S")):
-        _ = scene_save_default(state, frame, alloc_fn, free_fn)
-        state.layout_dirty = 1
+        _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_SAVE_SCENE, CMD_SRC_HUMAN), alloc_fn, free_fn)
     if _tb_button(state, x, y, sz, ui_id("tb_load"), ICON_OPEN, False, String("Open  Ctrl+O")):
-        _ = scene_load_default(state, frame, alloc_fn, free_fn)
-        state.layout_dirty = 1
+        _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_LOAD_SCENE, CMD_SRC_HUMAN), alloc_fn, free_fn)
     _vsep(state, x, cy)
 
     var can_u = state.mode == EDITOR_MODE_EDIT and undo_can_undo(state.undo)
     var can_r = state.mode == EDITOR_MODE_EDIT and undo_can_redo(state.undo)
     if _tb_button(state, x, y, sz, ui_id("tb_undo"), ICON_UNDO, False, String("Undo  Ctrl+Z"), UInt32(0) if can_u else th.text_muted):
-        if can_u and undo_apply_undo(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn):
-            state.layout_dirty = 1
-            editor_set_status(state, "Undo")
+        if can_u:
+            _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_UNDO, CMD_SRC_HUMAN), alloc_fn, free_fn)
     if _tb_button(state, x, y, sz, ui_id("tb_redo"), ICON_REDO, False, String("Redo  Ctrl+Y"), UInt32(0) if can_r else th.text_muted):
-        if can_r and undo_apply_redo(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn):
-            state.layout_dirty = 1
-            editor_set_status(state, "Redo")
+        if can_r:
+            _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_REDO, CMD_SRC_HUMAN), alloc_fn, free_fn)
     _vsep(state, x, cy)
 
     if _tb_button(state, x, y, sz, ui_id("tb_move"), ICON_GIZMO_MOVE, state.gizmo_mode == GIZMO_MODE_MOVE, String("Move  W")):
@@ -287,19 +292,18 @@ def draw_topbar(
         state.layout_dirty = 1
     _vsep(state, x, cy)
 
-    # 3D | 2D | UI scene viewport mode switcher
+    # 3D | 2D | UI scene viewport mode switcher (dispatches CMD_SET_VIEW_MODE)
     var seg_w = th.scaled(96.0)
-    if ui_segmented_3(state.ui_ctx, ui_id("tb_vmode"), UiRect(x, y, seg_w, sz), String("3D"), String("2D"), String("UI"), state.view_mode):
-        state.layout_dirty = 1
-        var mlbl = String("View: 3D Perspective") if state.view_mode == VIEW_MODE_3D else (String("View: 2D Orthographic") if state.view_mode == VIEW_MODE_2D else String("View: UI Canvas"))
-        editor_set_status(state, mlbl)
+    var vm = state.view_mode
+    if ui_segmented_3(state.ui_ctx, ui_id("tb_vmode"), UiRect(x, y, seg_w, sz), String("3D"), String("2D"), String("UI"), vm):
+        var vcmd = EditorCommand.make(CMD_SET_VIEW_MODE, CMD_SRC_HUMAN); vcmd.arg0 = vm
+        _ = editor_dispatch_command(state, frame, vcmd, alloc_fn, free_fn)
     x += seg_w
     _vsep(state, x, cy)
 
     if _tb_button(state, x, y, sz, ui_id("tb_sirius"), ICON_SIRIUS, frame.sirius_guiding_enabled != 0, String("Sirius GI  G")):
-        frame.sirius_guiding_enabled = 0 if frame.sirius_guiding_enabled != 0 else 1
-        state.layout_dirty = 1
-        editor_set_status(state, "Sirius GI ON" if frame.sirius_guiding_enabled != 0 else "Sirius GI OFF")
+        var gcmd = EditorCommand.make(CMD_SET_SIRIUS_GI, CMD_SRC_HUMAN); gcmd.arg0 = 2
+        _ = editor_dispatch_command(state, frame, gcmd, alloc_fn, free_fn)
     if _tb_button(state, x, y, sz, ui_id("tb_lobes"), ICON_GRID, state.show_light_guide_lobes != 0, String("Guide lobes  L")):
         state.show_light_guide_lobes = 0 if state.show_light_guide_lobes != 0 else 1
         state.layout_dirty = 1
@@ -309,14 +313,14 @@ def draw_topbar(
     var tx = max(rect.x + (rect.w - sz * 2.0 - th.pad_xs) * 0.5, left_end + th.pad_md)
     if state.mode == EDITOR_MODE_EDIT:
         if _tb_button(state, tx, y, sz, ui_id("tb_play"), ICON_PLAY, False, String("Play  Space")):
-            _ = pie_enter(state, alloc_fn, free_fn)
+            _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_TOGGLE, CMD_SRC_HUMAN), alloc_fn, free_fn)
         _ = _tb_button(state, tx, y, sz, ui_id("tb_stop"), ICON_STOP, False, String("Stop  Esc"), th.text_muted)
     else:
         var is_play = state.mode == EDITOR_MODE_PLAY
         if _tb_button(state, tx, y, sz, ui_id("tb_pause"), ICON_PAUSE if is_play else ICON_PLAY, is_play, String("Pause  Space") if is_play else String("Resume  Space")):
-            pie_toggle_pause(state)
+            _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_TOGGLE, CMD_SRC_HUMAN), alloc_fn, free_fn)
         if _tb_button(state, tx, y, sz, ui_id("tb_stop"), ICON_STOP, False, String("Stop  Esc")):
-            _ = pie_stop(state, alloc_fn, free_fn)
+            _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_STOP, CMD_SRC_HUMAN), alloc_fn, free_fn)
 
     # Right group: panels + maximize + AI | add | theme + #RRGGBB accent picker + shortcuts
     var pick_w = th.scaled(102.0)
@@ -345,15 +349,17 @@ def draw_topbar(
     _vsep(state, rx, cy)
 
     if _tb_button(state, rx, y, sz, ui_id("tb_add"), ICON_PLUS, False, String("Add entity  N")):
-        _ = scene_spawn_entity(state, alloc_fn, free_fn)
+        _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_SPAWN, CMD_SRC_HUMAN), alloc_fn, free_fn)
     _vsep(state, rx, cy)
 
     var light = th.is_light
     if _tb_button(state, rx, y, sz, ui_id("tb_theme"), ICON_THEME_MOON if light else ICON_THEME_SUN, False, String("Dark theme  T") if light else String("Light theme  T")):
-        editor_toggle_theme(state)
+        var tcmd = EditorCommand.make(CMD_SET_THEME, CMD_SRC_HUMAN); tcmd.flags = CMD_FLAG_HAS_LIGHT; tcmd.arg0 = 0 if light else 1
+        _ = editor_dispatch_command(state, frame, tcmd, alloc_fn, free_fn)
     var acc_col = th.accent
     if ui_color_picker(state.ui_ctx, ui_id("tb_accent_pick"), UiRect(rx, y, pick_w, sz), acc_col, state.accent_picker):
-        editor_set_custom_accent(state, acc_col)
+        var acmd = EditorCommand.make(CMD_SET_THEME, CMD_SRC_HUMAN); acmd.flags = CMD_FLAG_HAS_ACCENT; acmd.arg1 = acc_col
+        _ = editor_dispatch_command(state, frame, acmd, alloc_fn, free_fn)
     rx += pick_w + th.pad_xs
     if _tb_button(state, rx, y, sz, ui_id("tb_keys"), ICON_KEYS, state.shortcuts_open != 0, String("Shortcuts  F1")):
         state.shortcuts_open = 0 if state.shortcuts_open != 0 else 1

@@ -35,19 +35,24 @@
 
 #if !defined(_WIN32)
 
+#if !defined(MSG_NOSIGNAL)
+  #define MSG_NOSIGNAL 0
+#endif
+
 struct MalphasAiRuntime {
-    pthread_mutex_t mu;
-    pthread_cond_t  cv;
-    pthread_cond_t  tool_cv;
-    pthread_t       worker_tid;
-    pthread_t       ipc_tid;
-    int             worker_started;
-    int             ipc_started;
-    int             shutdown;
-    int             wake_fds[2];
-    int             ipc_listen_fd;
-    char            ipc_path[128];
-    char            workspace_root[512];
+    pthread_mutex_t      mu;
+    pthread_cond_t       cv;
+    pthread_cond_t       tool_cv;
+    pthread_t            worker_tid;
+    pthread_t            ipc_tid;
+    int                  worker_started;
+    int                  ipc_started;
+    int                  shutdown;
+    int                  wake_fds[2];
+    int                  ipc_listen_fd;
+    char                 ipc_path[128];
+    char                 workspace_root[512];
+    MalphasFileSnapRing* file_ring;
 
     uint32_t        provider_id;
     char            model[96];
@@ -74,6 +79,18 @@ struct MalphasAiRuntime {
     int32_t         tool_res_ok;
     char            tool_req_json[AI_TOOL_JSON_MAX];
     char            tool_res_json[AI_TOOL_JSON_MAX];
+
+    /* On-demand downsampled viewport capture handshake (0.00 ms when idle) */
+    int             cap_pending;
+    int             cap_ready;
+    int32_t         cap_ok;
+    uint32_t        cap_scope_window;
+    uint32_t        cap_max_w;
+    uint32_t        cap_out_w;
+    uint32_t        cap_out_h;
+    uint32_t        cap_seq;
+    char            cap_path[192];
+    char            cap_err[64];
 };
 
 static void ai_signal_wake(MalphasAiRuntime* rt) {
@@ -93,11 +110,16 @@ static void ai_set_response_locked(MalphasAiRuntime* rt, const char* text, uint3
     if (n >= AI_RESP_MAX) n = AI_RESP_MAX - 1u;
     if (n > 0u) memcpy(rt->response_buf, text, n);
     rt->response_buf[n] = '\0';
-    rt->status.state = st;
-    rt->status.text_len = (uint32_t)n;
-    rt->status.error_code = err;
-    rt->status.response_seq += 1u;
+    rt->status.state = st; rt->status.text_len = (uint32_t)n;
+    rt->status.error_code = err; rt->status.response_seq += 1u;
     ai_signal_wake(rt);
+}
+
+static void timespec_add_ms(struct timespec* ts, uint32_t ms) {
+    clock_gettime(CLOCK_REALTIME, ts);
+    ts->tv_sec += (time_t)(ms / 1000u);
+    ts->tv_nsec += (long)(ms % 1000u) * 1000000L;
+    if (ts->tv_nsec >= 1000000000L) { ts->tv_sec += 1; ts->tv_nsec -= 1000000000L; }
 }
 
 static int32_t run_child_capture(
@@ -106,115 +128,136 @@ static int32_t run_child_capture(
 ) {
     if (!out_buf || out_cap < 2u) return -1;
     out_buf[0] = '\0';
-    int in_pipe[2] = { -1, -1 }, out_pipe[2] = { -1, -1 };
-    if (pipe(out_pipe) != 0) return -1;
-    if (stdin_data && pipe(in_pipe) != 0) { close(out_pipe[0]); close(out_pipe[1]); return -1; }
-
+    int in_p[2] = { -1, -1 }, out_p[2] = { -1, -1 };
+    if (pipe(out_p) != 0) return -1;
+    (void)fcntl(out_p[0], F_SETFD, FD_CLOEXEC); (void)fcntl(out_p[1], F_SETFD, FD_CLOEXEC);
+    if (stdin_data) {
+        if (pipe(in_p) != 0) { close(out_p[0]); close(out_p[1]); return -1; }
+        (void)fcntl(in_p[0], F_SETFD, FD_CLOEXEC); (void)fcntl(in_p[1], F_SETFD, FD_CLOEXEC);
+    }
     pid_t pid = fork();
     if (pid < 0) {
-        close(out_pipe[0]); close(out_pipe[1]);
-        if (in_pipe[0] >= 0) { close(in_pipe[0]); close(in_pipe[1]); }
+        close(out_p[0]); close(out_p[1]);
+        if (in_p[0] >= 0) { close(in_p[0]); close(in_p[1]); }
         return -1;
     }
     if (pid == 0) {
-        if (in_pipe[0] >= 0) { dup2(in_pipe[0], STDIN_FILENO); close(in_pipe[0]); close(in_pipe[1]); }
-        dup2(out_pipe[1], STDOUT_FILENO);
-        dup2(out_pipe[1], STDERR_FILENO);
-        close(out_pipe[0]); close(out_pipe[1]);
-        execvp(argv[0], argv);
-        _exit(127);
+        if (in_p[0] >= 0) { dup2(in_p[0], STDIN_FILENO); close(in_p[0]); close(in_p[1]); }
+        else { int dn = open("/dev/null", O_RDONLY); if (dn >= 0) { dup2(dn, STDIN_FILENO); close(dn); } }
+        dup2(out_p[1], STDOUT_FILENO); dup2(out_p[1], STDERR_FILENO);
+        close(out_p[0]); close(out_p[1]);
+        execvp(argv[0], argv); _exit(127);
     }
-
-    close(out_pipe[1]);
-    if (in_pipe[0] >= 0) close(in_pipe[0]);
-
+    close(out_p[1]);
+    if (in_p[0] >= 0) close(in_p[0]);
     pthread_mutex_lock(&rt->mu);
     rt->active_child_pid = pid;
-    const int cancelled_early = rt->cancel_requested || rt->shutdown;
+    const int cancelled = rt->cancel_requested || rt->shutdown;
     pthread_mutex_unlock(&rt->mu);
-    if (cancelled_early) (void)kill(pid, SIGTERM);
-
-    if (in_pipe[1] >= 0) {
-        size_t off = 0u;
-        while (off < stdin_len) {
-            ssize_t w = write(in_pipe[1], stdin_data + off, stdin_len - off);
+    if (cancelled) (void)kill(pid, SIGTERM);
+    if (in_p[1] >= 0) {
+        for (size_t off = 0u; off < stdin_len; ) {
+            ssize_t w = write(in_p[1], stdin_data + off, stdin_len - off);
             if (w <= 0) break;
             off += (size_t)w;
         }
-        close(in_pipe[1]);
+        close(in_p[1]);
     }
-
-    size_t total = 0u;
-    for (;;) {
+    for (size_t total = 0u; ; ) {
         char tmp[1024];
-        ssize_t n = read(out_pipe[0], tmp, sizeof(tmp));
+        ssize_t n = read(out_p[0], tmp, sizeof(tmp));
         if (n < 0) { if (errno == EINTR) continue; break; }
         if (n == 0) break;
         if (total + 1u < out_cap) {
-            size_t avail = out_cap - 1u - total;
-            size_t cp = ((size_t)n < avail) ? (size_t)n : avail;
-            memcpy(out_buf + total, tmp, cp);
-            total += cp;
-            out_buf[total] = '\0';
+            size_t cp = ((size_t)n < out_cap - 1u - total) ? (size_t)n : (out_cap - 1u - total);
+            memcpy(out_buf + total, tmp, cp); total += cp; out_buf[total] = '\0';
         }
     }
-    close(out_pipe[0]);
+    close(out_p[0]);
+    int wst = 0;
+    while (waitpid(pid, &wst, 0) < 0 && errno == EINTR) {}
+    pthread_mutex_lock(&rt->mu); rt->active_child_pid = 0; pthread_mutex_unlock(&rt->mu);
+    return WIFEXITED(wst) ? (int32_t)WEXITSTATUS(wst) : -2;
+}
 
-    int wstatus = 0;
-    while (waitpid(pid, &wstatus, 0) < 0 && errno == EINTR) {}
+static int32_t dispatch_capture_viewport(
+    MalphasAiRuntime* rt, const char* req_json, char* out_res_json, size_t out_cap
+) {
+    char scope[24];
+    uint32_t scope_win = (pal_ai_json_find_str(req_json, "scope", scope, (uint32_t)sizeof(scope)) && strcmp(scope, "window") == 0) ? 1u : 0u;
+    uint32_t max_w = 640u;
+    (void)pal_ai_json_find_u32(req_json, "max_w", &max_w);
+    if (max_w < 64u) max_w = 64u;
+    if (max_w > 1920u) max_w = 1920u;
+
     pthread_mutex_lock(&rt->mu);
-    rt->active_child_pid = 0;
+    while (rt->cap_pending && !rt->shutdown) {
+        struct timespec ts; timespec_add_ms(&ts, 50u);
+        (void)pthread_cond_timedwait(&rt->tool_cv, &rt->mu, &ts);
+    }
+    if (rt->shutdown) { pthread_mutex_unlock(&rt->mu); snprintf(out_res_json, out_cap, "{\"ok\":false,\"error\":\"shutdown\"}"); return -1; }
+    const char* xdg = getenv("XDG_RUNTIME_DIR");
+    const uint32_t seq = ++rt->cap_seq;
+    if (xdg && xdg[0]) snprintf(rt->cap_path, sizeof(rt->cap_path), "%s/malphas-vp-%u.ppm", xdg, seq);
+    else snprintf(rt->cap_path, sizeof(rt->cap_path), "/tmp/malphas-vp-%u-%u.ppm", (unsigned)getuid(), seq);
+    rt->cap_scope_window = scope_win; rt->cap_max_w = max_w;
+    rt->cap_ok = 0; rt->cap_out_w = 0u; rt->cap_out_h = 0u; rt->cap_err[0] = '\0';
+    rt->cap_ready = 0; rt->cap_pending = 1;
+    ai_signal_wake(rt);
+
+    struct timespec dl; timespec_add_ms(&dl, 3000u);
+    while (!rt->cap_ready && !rt->shutdown) {
+        if (pthread_cond_timedwait(&rt->tool_cv, &rt->mu, &dl) == ETIMEDOUT) break;
+    }
+    int32_t rc = -1;
+    if (rt->cap_ready && rt->cap_ok) {
+        uint32_t pos = 0u; char hdr[160];
+        snprintf(hdr, sizeof(hdr), "{\"ok\":true,\"tool\":\"capture_viewport\",\"w\":%u,\"h\":%u,\"format\":\"ppm\",\"path\":\"", rt->cap_out_w, rt->cap_out_h);
+        pos = pal_ai_json_append_str(out_res_json, (uint32_t)out_cap, pos, hdr);
+        pos = pal_ai_json_append_escaped(out_res_json, (uint32_t)out_cap, pos, rt->cap_path, (uint32_t)strlen(rt->cap_path));
+        (void)pal_ai_json_append_str(out_res_json, (uint32_t)out_cap, pos, "\"}");
+        rc = 0;
+    } else {
+        snprintf(out_res_json, out_cap, "{\"ok\":false,\"tool\":\"capture_viewport\",\"error\":\"%s\"}", (rt->cap_ready && rt->cap_err[0]) ? rt->cap_err : "capture_timeout");
+    }
+    rt->cap_pending = 0; rt->cap_ready = 0;
+    pthread_cond_broadcast(&rt->tool_cv);
     pthread_mutex_unlock(&rt->mu);
-    return WIFEXITED(wstatus) ? (int32_t)WEXITSTATUS(wstatus) : -2;
+    return rc;
 }
 
 static int32_t dispatch_editor_tool(
     MalphasAiRuntime* rt, const char* req_json, char* out_res_json, size_t out_cap, uint32_t timeout_ms
 ) {
-    if (pal_ai_exec_workspace_tool(rt->workspace_root, req_json, out_res_json, (uint32_t)out_cap)) return 0;
+    char tname[48];
+    if (pal_ai_json_find_str(req_json, "tool", tname, (uint32_t)sizeof(tname)) && strcmp(tname, "capture_viewport") == 0) {
+        return dispatch_capture_viewport(rt, req_json, out_res_json, out_cap);
+    }
+    pthread_mutex_lock(&rt->mu);
+    const uint32_t locked = (rt->auto_approve == 0u) ? 1u : 0u;
+    pthread_mutex_unlock(&rt->mu);
+    if (pal_ai_exec_workspace_tool_ex(rt->file_ring, rt->workspace_root, req_json, locked, out_res_json, (uint32_t)out_cap)) return 0;
 
     pthread_mutex_lock(&rt->mu);
     while (rt->tool_req_pending && !rt->shutdown) {
-        struct timespec ts;
-        clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_nsec += 50000000L;
-        if (ts.tv_nsec >= 1000000000L) { ts.tv_sec += 1; ts.tv_nsec -= 1000000000L; }
+        struct timespec ts; timespec_add_ms(&ts, 50u);
         (void)pthread_cond_timedwait(&rt->tool_cv, &rt->mu, &ts);
     }
-    if (rt->shutdown) {
-        pthread_mutex_unlock(&rt->mu);
-        snprintf(out_res_json, out_cap, "{\"ok\":false,\"error\":\"shutdown\"}");
-        return -1;
-    }
-
+    if (rt->shutdown) { pthread_mutex_unlock(&rt->mu); snprintf(out_res_json, out_cap, "{\"ok\":false,\"error\":\"shutdown\"}"); return -1; }
     const uint32_t rid = ++rt->next_tool_req_id;
-    rt->tool_req_id = rid;
-    snprintf(rt->tool_req_json, sizeof(rt->tool_req_json), "%s", req_json);
-    rt->tool_req_pending = 1;
-    rt->tool_res_ready = 0;
-    rt->status.active_tool_count += 1u;
+    rt->tool_req_id = rid; snprintf(rt->tool_req_json, sizeof(rt->tool_req_json), "%s", req_json);
+    rt->tool_req_pending = 1; rt->tool_res_ready = 0; rt->status.active_tool_count += 1u;
     ai_signal_wake(rt);
 
-    struct timespec deadline;
-    clock_gettime(CLOCK_REALTIME, &deadline);
-    deadline.tv_sec += (time_t)(timeout_ms / 1000u);
-    deadline.tv_nsec += (long)(timeout_ms % 1000u) * 1000000L;
-    if (deadline.tv_nsec >= 1000000000L) { deadline.tv_sec += 1; deadline.tv_nsec -= 1000000000L; }
-
+    struct timespec dl; timespec_add_ms(&dl, timeout_ms);
     int timed_out = 0;
     while (!rt->tool_res_ready && !rt->shutdown) {
-        if (pthread_cond_timedwait(&rt->tool_cv, &rt->mu, &deadline) == ETIMEDOUT) { timed_out = 1; break; }
+        if (pthread_cond_timedwait(&rt->tool_cv, &rt->mu, &dl) == ETIMEDOUT) { timed_out = 1; break; }
     }
-
     int32_t rc = -1;
-    if (rt->tool_res_ready && rt->tool_req_id == rid) {
-        snprintf(out_res_json, out_cap, "%s", rt->tool_res_json);
-        rc = rt->tool_res_ok ? 0 : -1;
-    } else {
-        snprintf(out_res_json, out_cap, "{\"ok\":false,\"error\":\"%s\"}", timed_out ? "editor_tool_timeout" : "cancelled");
-    }
-    rt->tool_req_pending = 0;
-    rt->tool_res_ready = 0;
+    if (rt->tool_res_ready && rt->tool_req_id == rid) { snprintf(out_res_json, out_cap, "%s", rt->tool_res_json); rc = rt->tool_res_ok ? 0 : -1; }
+    else snprintf(out_res_json, out_cap, "{\"ok\":false,\"error\":\"%s\"}", timed_out ? "editor_tool_timeout" : "cancelled");
+    rt->tool_req_pending = 0; rt->tool_res_ready = 0;
     if (rt->status.active_tool_count > 0u) rt->status.active_tool_count -= 1u;
     pthread_cond_broadcast(&rt->tool_cv);
     pthread_mutex_unlock(&rt->mu);
@@ -232,11 +275,12 @@ static void ai_run_http_or_cli(
     int32_t rc = 0;
 
     static const char* SYS_PROMPT =
-        "You are the Malphas Engine AI Assistant with real-time scene, ECS, inspector, and project code control. "
+        "You are the Malphas Bilingual Engine AI Assistant with real-time scene, ECS, spatial vision, and project code control. "
         "Keep answers concise. To invoke an engine tool emit [[MALPHAS_TOOL:{\"tool\":\"NAME\",...}]]. "
-        "Tools: inspect_scene, spawn_entity, delete_entity, set_transform, set_field, toggle_velocity, "
-        "set_selection, set_visibility, set_camera, set_view_mode, set_theme, undo, redo, play_toggle, "
-        "save_scene, load_scene, read_file, write_file, list_files.";
+        "Tools: inspect_scene, spatial_view, capture_viewport, spawn_entity, delete_entity, set_transform, set_field, "
+        "toggle_velocity, set_selection, set_visibility, set_camera, set_view_mode, set_theme, undo, redo, "
+        "checkpoint_save, checkpoint_list, checkpoint_restore, play_toggle, save_scene, load_scene, "
+        "read_file, write_file, list_files, file_history, file_rollback.";
 
     if (provider_id == MALPHAS_AI_PROV_CODEX || provider_id == MALPHAS_AI_PROV_CLAUDE_CODE) {
         char combined[10240];
@@ -261,7 +305,7 @@ static void ai_run_http_or_cli(
         }
     } else if (provider_id == MALPHAS_AI_PROV_ANTIGRAVITY) {
         snprintf(parsed_text, sizeof(parsed_text),
-                 "Antigravity IPC Bridge LIVE at %s. External agents (Antigravity, Claude Code, Codex) can send JSON tools directly.",
+                 "Antigravity IPC Bridge LIVE at %s. Use `python3 scripts/malphas_ctl.py help-agent` from tmux or external agents.",
                  rt->ipc_path);
         p_tok = (uint32_t)(strlen(prompt) / 4u + 1u);
         c_tok = (uint32_t)(strlen(parsed_text) / 4u + 1u);
@@ -276,49 +320,39 @@ static void ai_run_http_or_cli(
             pthread_mutex_unlock(&rt->mu);
             return;
         }
-
-        char body[16384];
-        uint32_t pos = 0u;
-        const uint32_t bcap = (uint32_t)sizeof(body);
-        if (provider_id == MALPHAS_AI_PROV_ANTHROPIC) {
-            pos = pal_ai_json_append_str(body, bcap, pos, "{\"model\":\"");
-            pos = pal_ai_json_append_escaped(body, bcap, pos, model, (uint32_t)strlen(model));
-            pos += (uint32_t)snprintf(body + pos, (size_t)(bcap - pos),
-                                      "\",\"max_tokens\":%u,\"temperature\":%.2f,\"system\":\"",
-                                      max_tokens ? max_tokens : 1024u, (double)temperature);
-            pos = pal_ai_json_append_escaped(body, bcap, pos, SYS_PROMPT, (uint32_t)strlen(SYS_PROMPT));
-            pos = pal_ai_json_append_str(body, bcap, pos, " Live scene: ");
-            pos = pal_ai_json_append_escaped(body, bcap, pos, scene_ctx, (uint32_t)strlen(scene_ctx));
-            pos = pal_ai_json_append_str(body, bcap, pos, "\",\"messages\":[{\"role\":\"user\",\"content\":\"");
-            pos = pal_ai_json_append_escaped(body, bcap, pos, prompt, (uint32_t)strlen(prompt));
-            pos = pal_ai_json_append_str(body, bcap, pos, "\"}]}");
-        } else {
-            pos = pal_ai_json_append_str(body, bcap, pos, "{\"model\":\"");
-            pos = pal_ai_json_append_escaped(body, bcap, pos, model, (uint32_t)strlen(model));
-            pos += (uint32_t)snprintf(body + pos, (size_t)(bcap - pos),
-                                      "\",\"max_tokens\":%u,\"temperature\":%.2f,\"messages\":[{\"role\":\"system\",\"content\":\"",
-                                      max_tokens ? max_tokens : 1024u, (double)temperature);
-            pos = pal_ai_json_append_escaped(body, bcap, pos, SYS_PROMPT, (uint32_t)strlen(SYS_PROMPT));
-            pos = pal_ai_json_append_str(body, bcap, pos, " Live scene: ");
-            pos = pal_ai_json_append_escaped(body, bcap, pos, scene_ctx, (uint32_t)strlen(scene_ctx));
-            pos = pal_ai_json_append_str(body, bcap, pos, "\"},{\"role\":\"user\",\"content\":\"");
-            pos = pal_ai_json_append_escaped(body, bcap, pos, prompt, (uint32_t)strlen(prompt));
-            pos = pal_ai_json_append_str(body, bcap, pos, "\"}]}");
+        if (pal_ai_has_unsafe_cfg_chars(endpoint) || pal_ai_has_unsafe_cfg_chars(api_key) ||
+            (strncmp(endpoint, "https://", 8u) != 0 && strncmp(endpoint, "http://", 7u) != 0)) {
+            pthread_mutex_lock(&rt->mu);
+            ai_set_response_locked(rt, "Invalid HTTP/HTTPS endpoint or unsafe header characters.", MALPHAS_AI_STATE_ERROR, 400u);
+            pthread_mutex_unlock(&rt->mu);
+            return;
         }
+        char body[16384];
+        uint32_t pos = 0u, bcap = (uint32_t)sizeof(body);
+        const int is_anth = (provider_id == MALPHAS_AI_PROV_ANTHROPIC);
+        pos = pal_ai_json_append_str(body, bcap, pos, "{\"model\":\"");
+        pos = pal_ai_json_append_escaped(body, bcap, pos, model, (uint32_t)strlen(model));
+        pos += (uint32_t)snprintf(body + pos, (size_t)(bcap - pos),
+            is_anth ? "\",\"max_tokens\":%u,\"temperature\":%.2f,\"system\":\""
+                    : "\",\"max_tokens\":%u,\"temperature\":%.2f,\"messages\":[{\"role\":\"system\",\"content\":\"",
+            max_tokens ? max_tokens : 1024u, (double)temperature);
+        pos = pal_ai_json_append_escaped(body, bcap, pos, SYS_PROMPT, (uint32_t)strlen(SYS_PROMPT));
+        pos = pal_ai_json_append_str(body, bcap, pos, " Live scene: ");
+        pos = pal_ai_json_append_escaped(body, bcap, pos, scene_ctx, (uint32_t)strlen(scene_ctx));
+        pos = pal_ai_json_append_str(body, bcap, pos, is_anth ? "\",\"messages\":[{\"role\":\"user\",\"content\":\"" : "\"},{\"role\":\"user\",\"content\":\"");
+        pos = pal_ai_json_append_escaped(body, bcap, pos, prompt, (uint32_t)strlen(prompt));
+        pos = pal_ai_json_append_str(body, bcap, pos, "\"}]}");
 
         char cfg_path[] = "/tmp/malphas_ai_cfg_XXXXXX";
         int cfd = mkstemp(cfg_path);
         if (cfd < 0) {
-            pthread_mutex_lock(&rt->mu);
-            ai_set_response_locked(rt, "Failed to create temporary curl config.", MALPHAS_AI_STATE_ERROR, 500u);
-            pthread_mutex_unlock(&rt->mu);
-            return;
+            pthread_mutex_lock(&rt->mu); ai_set_response_locked(rt, "Failed to create curl config.", MALPHAS_AI_STATE_ERROR, 500u); pthread_mutex_unlock(&rt->mu); return;
         }
         (void)fchmod(cfd, 0600);
         FILE* cf = fdopen(cfd, "wb");
         if (cf) {
             fprintf(cf, "url = \"%s\"\nheader = \"Content-Type: application/json\"\n", endpoint);
-            if (provider_id == MALPHAS_AI_PROV_ANTHROPIC) {
+            if (is_anth) {
                 fprintf(cf, "header = \"anthropic-version: 2023-06-01\"\n");
                 if (api_key && api_key[0]) fprintf(cf, "header = \"x-api-key: %s\"\n", api_key);
             } else {
@@ -330,13 +364,11 @@ static void ai_run_http_or_cli(
             fclose(cf);
         } else { close(cfd); }
 
-        char* argv[] = { "curl", "-sS", "--max-time", "60", "-K", cfg_path, "--data-binary", "@-", NULL };
+        char* argv[] = { "curl", "-sS", "--proto", "=http,https", "--max-time", "60", "-K", cfg_path, "--data-binary", "@-", NULL };
         rc = run_child_capture(rt, argv, body, (size_t)pos, raw_out, sizeof(raw_out));
         (void)unlink(cfg_path);
-
-        if (rc != 0) {
-            snprintf(parsed_text, sizeof(parsed_text), "HTTP request failed (curl exit %d): %.240s", rc, raw_out);
-        } else {
+        if (rc != 0) snprintf(parsed_text, sizeof(parsed_text), "HTTP request failed (curl exit %d): %.240s", rc, raw_out);
+        else {
             if (!pal_ai_json_find_str(raw_out, "content", parsed_text, (uint32_t)sizeof(parsed_text)) &&
                 !pal_ai_json_find_str(raw_out, "text", parsed_text, (uint32_t)sizeof(parsed_text)) &&
                 !pal_ai_json_find_str(raw_out, "message", parsed_text, (uint32_t)sizeof(parsed_text))) {
@@ -347,20 +379,13 @@ static void ai_run_http_or_cli(
         }
     }
 
-    const char* tag = strstr(parsed_text, "[[MALPHAS_TOOL:");
-    if (tag) {
-        const char* jstart = tag + strlen("[[MALPHAS_TOOL:");
-        const char* jend = strstr(jstart, "]]");
-        if (jend && (size_t)(jend - jstart) < AI_TOOL_JSON_MAX) {
-            char tjson[AI_TOOL_JSON_MAX], tres[AI_TOOL_JSON_MAX];
-            size_t tlen = (size_t)(jend - jstart);
-            memcpy(tjson, jstart, tlen);
-            tjson[tlen] = '\0';
-            (void)dispatch_editor_tool(rt, tjson, tres, sizeof(tres), 3000u);
-            size_t cur_len = strlen(parsed_text);
-            if (cur_len + 32u < sizeof(parsed_text)) {
-                snprintf(parsed_text + cur_len, sizeof(parsed_text) - cur_len, "  [Tool -> %.240s]", tres);
-            }
+    char tjson[AI_TOOL_JSON_MAX];
+    if (pal_ai_extract_tool_json(parsed_text, tjson, (uint32_t)sizeof(tjson))) {
+        char tres[AI_TOOL_JSON_MAX];
+        (void)dispatch_editor_tool(rt, tjson, tres, sizeof(tres), 3000u);
+        size_t cur_len = strlen(parsed_text);
+        if (cur_len + 32u < sizeof(parsed_text)) {
+            snprintf(parsed_text + cur_len, sizeof(parsed_text) - cur_len, "  [Tool -> %.240s]", tres);
         }
     }
 
@@ -408,6 +433,21 @@ static void* ai_worker_main(void* arg) {
 static int32_t ai_submit_cb(void* ctx, const char* utf8_ptr, uint32_t byte_len, uint32_t mode) {
     MalphasAiRuntime* rt = (MalphasAiRuntime*)ctx;
     if (!rt) return -1;
+    if (mode == MALPHAS_AI_SUBMIT_HOST_OP) {
+        if (!utf8_ptr || byte_len == 0u) return -1;
+        char req[512], res[1024];
+        size_t n = (byte_len < sizeof(req) - 1u) ? (size_t)byte_len : (sizeof(req) - 1u);
+        memcpy(req, utf8_ptr, n); req[n] = '\0';
+        /* Fast pure-RAM host op (e.g. file_rollback triggered by human UI click -> bypasses agent lock) */
+        if (pal_ai_exec_workspace_tool_ex(rt->file_ring, rt->workspace_root, req, 0u, res, (uint32_t)sizeof(res))) {
+            pthread_mutex_lock(&rt->mu);
+            ai_set_response_locked(rt, res, MALPHAS_AI_STATE_IDLE, 0u);
+            pthread_mutex_unlock(&rt->mu);
+            return 0;
+        }
+        return -1;
+    }
+
     pthread_mutex_lock(&rt->mu);
     if (mode == MALPHAS_AI_SUBMIT_CANCEL || mode == MALPHAS_AI_SUBMIT_CLEAR) {
         ai_kill_active_locked(rt);
@@ -474,7 +514,8 @@ static int32_t ai_poll_state_cb(void* ctx, void* out_status, char* out_text_buf,
         out_text_buf[n] = '\0';
     }
     const int32_t active = (rt->status.state == MALPHAS_AI_STATE_THINKING ||
-                            rt->status.state == MALPHAS_AI_STATE_STREAMING || rt->tool_req_pending) ? 1 : 0;
+                            rt->status.state == MALPHAS_AI_STATE_STREAMING ||
+                            rt->tool_req_pending || rt->cap_pending) ? 1 : 0;
     pthread_mutex_unlock(&rt->mu);
     return active;
 }
@@ -534,9 +575,12 @@ static void ai_ipc_handle_client(MalphasAiRuntime* rt, int cfd) {
         if (strcmp(action, "status") == 0) {
             MalphasAiStatus st;
             (void)ai_poll_state_cb(rt, &st, NULL, 0u);
+            pthread_mutex_lock(&rt->mu);
+            const uint32_t locked = (rt->auto_approve == 0u) ? 1u : 0u;
+            pthread_mutex_unlock(&rt->mu);
             snprintf(reply, sizeof(reply),
-                     "{\"ok\":true,\"state\":%u,\"queued\":%u,\"tokens\":%u,\"provider_id\":%u,\"ipc\":\"%s\"}\n",
-                     st.state, st.queued_count, st.total_tokens, st.provider_id, rt->ipc_path);
+                     "{\"ok\":true,\"state\":%u,\"queued\":%u,\"tokens\":%u,\"provider_id\":%u,\"writes_locked\":%u,\"ipc\":\"%s\"}\n",
+                     st.state, st.queued_count, st.total_tokens, st.provider_id, locked, rt->ipc_path);
         } else if (strcmp(action, "prompt") == 0) {
             char text[AI_PROMPT_MAX], mode_s[16];
             if (pal_ai_json_find_str(req, "text", text, (uint32_t)sizeof(text)) && text[0]) {
@@ -555,7 +599,7 @@ static void ai_ipc_handle_client(MalphasAiRuntime* rt, int cfd) {
         (void)dispatch_editor_tool(rt, req, res, sizeof(res), 3000u);
         snprintf(reply, sizeof(reply), "%s\n", res);
     }
-    ssize_t wr = write(cfd, reply, strlen(reply));
+    ssize_t wr = send(cfd, reply, strlen(reply), MSG_NOSIGNAL);
     (void)wr;
 }
 
@@ -570,12 +614,43 @@ static void* ai_ipc_main(void* arg) {
         if (poll(&pfd, 1, 150) <= 0) continue;
         int cfd = accept(rt->ipc_listen_fd, NULL, NULL);
         if (cfd < 0) continue;
+        (void)fcntl(cfd, F_SETFD, FD_CLOEXEC);
         pthread_mutex_lock(&rt->mu); rt->status.ipc_clients += 1u; pthread_mutex_unlock(&rt->mu);
         ai_ipc_handle_client(rt, cfd);
         close(cfd);
         pthread_mutex_lock(&rt->mu); if (rt->status.ipc_clients > 0u) rt->status.ipc_clients -= 1u; pthread_mutex_unlock(&rt->mu);
     }
     return NULL;
+}
+
+int32_t pal_ai_poll_capture_req(
+    MalphasAiRuntime* rt, char* out_path, uint32_t path_cap,
+    uint32_t* out_scope_window, uint32_t* out_max_w
+) {
+    if (!rt) return 0;
+    pthread_mutex_lock(&rt->mu);
+    if (!rt->cap_pending || rt->cap_ready) { pthread_mutex_unlock(&rt->mu); return 0; }
+    if (out_path && path_cap > 0u) snprintf(out_path, (size_t)path_cap, "%s", rt->cap_path);
+    if (out_scope_window) *out_scope_window = rt->cap_scope_window;
+    if (out_max_w) *out_max_w = rt->cap_max_w;
+    pthread_mutex_unlock(&rt->mu);
+    return 1;
+}
+
+void pal_ai_complete_capture(
+    MalphasAiRuntime* rt, int32_t ok, uint32_t out_w, uint32_t out_h, const char* err_msg
+) {
+    if (!rt) return;
+    pthread_mutex_lock(&rt->mu);
+    if (rt->cap_pending) {
+        rt->cap_ok = ok;
+        rt->cap_out_w = out_w;
+        rt->cap_out_h = out_h;
+        snprintf(rt->cap_err, sizeof(rt->cap_err), "%s", err_msg ? err_msg : "");
+        rt->cap_ready = 1;
+        pthread_cond_broadcast(&rt->tool_cv);
+    }
+    pthread_mutex_unlock(&rt->mu);
 }
 
 MalphasAiRuntime* pal_ai_create(const char* workspace_root, const char* ipc_path) {
@@ -585,13 +660,16 @@ MalphasAiRuntime* pal_ai_create(const char* workspace_root, const char* ipc_path
     pthread_cond_init(&rt->cv, NULL);
     pthread_cond_init(&rt->tool_cv, NULL);
     rt->wake_fds[0] = -1; rt->wake_fds[1] = -1; rt->ipc_listen_fd = -1;
+    rt->file_ring = pal_ai_file_ring_create();
 
     if (workspace_root && workspace_root[0]) snprintf(rt->workspace_root, sizeof(rt->workspace_root), "%s", workspace_root);
     else if (!getcwd(rt->workspace_root, sizeof(rt->workspace_root))) strcpy(rt->workspace_root, ".");
     const char* env_ipc = getenv("MALPHAS_AI_IPC");
+    const char* xdg_dir = getenv("XDG_RUNTIME_DIR");
     if (ipc_path && ipc_path[0]) snprintf(rt->ipc_path, sizeof(rt->ipc_path), "%s", ipc_path);
     else if (env_ipc && env_ipc[0]) snprintf(rt->ipc_path, sizeof(rt->ipc_path), "%s", env_ipc);
-    else snprintf(rt->ipc_path, sizeof(rt->ipc_path), "/tmp/malphas-ai.sock");
+    else if (xdg_dir && xdg_dir[0]) snprintf(rt->ipc_path, sizeof(rt->ipc_path), "%s/malphas-ai.sock", xdg_dir);
+    else snprintf(rt->ipc_path, sizeof(rt->ipc_path), "/tmp/malphas-ai-%u.sock", (unsigned)getuid());
 
     rt->provider_id = MALPHAS_AI_PROV_OPENROUTER;
     strcpy(rt->model, "anthropic/claude-sonnet-4");
@@ -607,12 +685,16 @@ MalphasAiRuntime* pal_ai_create(const char* workspace_root, const char* ipc_path
 
     int sfd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (sfd >= 0) {
+        (void)fcntl(sfd, F_SETFD, FD_CLOEXEC);
         struct sockaddr_un addr;
         memset(&addr, 0, sizeof(addr));
         addr.sun_family = AF_UNIX;
         snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", rt->ipc_path);
         (void)unlink(rt->ipc_path);
-        if (bind(sfd, (struct sockaddr*)&addr, sizeof(addr)) == 0 && listen(sfd, 8) == 0) {
+        mode_t prev_um = umask(0077);
+        int brc = bind(sfd, (struct sockaddr*)&addr, sizeof(addr));
+        (void)umask(prev_um);
+        if (brc == 0 && listen(sfd, 8) == 0) {
             (void)chmod(rt->ipc_path, 0600);
             rt->ipc_listen_fd = sfd;
             if (pthread_create(&rt->ipc_tid, NULL, ai_ipc_main, rt) == 0) rt->ipc_started = 1;
@@ -650,6 +732,7 @@ void pal_ai_destroy(MalphasAiRuntime* rt) {
     if (rt->ipc_listen_fd >= 0) { close(rt->ipc_listen_fd); (void)unlink(rt->ipc_path); }
     if (rt->wake_fds[0] >= 0) close(rt->wake_fds[0]);
     if (rt->wake_fds[1] >= 0) close(rt->wake_fds[1]);
+    pal_ai_file_ring_destroy(rt->file_ring);
     pthread_cond_destroy(&rt->tool_cv); pthread_cond_destroy(&rt->cv); pthread_mutex_destroy(&rt->mu);
     free(rt);
 }
@@ -680,6 +763,8 @@ static int32_t win_ai_ptool(void* c, uint32_t* r, char* b, uint32_t n) { (void)c
 static int32_t win_ai_tres(void* c, uint32_t r, int32_t o, const char* s) { (void)c; (void)r; (void)o; (void)s; return 0; }
 static int32_t win_ai_pctx(void* c, const char* j, uint32_t l, uint32_t f) { (void)c; (void)j; (void)l; (void)f; return 0; }
 
+int32_t pal_ai_poll_capture_req(MalphasAiRuntime* r, char* p, uint32_t c, uint32_t* s, uint32_t* m) { (void)r; (void)p; (void)c; (void)s; (void)m; return 0; }
+void pal_ai_complete_capture(MalphasAiRuntime* r, int32_t o, uint32_t w, uint32_t h, const char* e) { (void)r; (void)o; (void)w; (void)h; (void)e; }
 MalphasAiRuntime* pal_ai_create(const char* w, const char* p) { (void)w; (void)p; return (MalphasAiRuntime*)calloc(1u, sizeof(MalphasAiRuntime)); }
 void pal_ai_fill_bridge(MalphasAiRuntime* rt, MalphasAiBridgeTable* b) {
     if (!b) return;

@@ -736,16 +736,53 @@ static int test_ai_runtime_and_ipc(void) {
     snprintf(sock_path, sizeof(sock_path), "/tmp/malphas_ai_test_%d.sock", (int)getpid());
     (void)mkdir(ws_dir, 0700);
 
-    /* 1. Workspace path sandbox prevents escape, allows valid relative file tools */
-    char abs_p[512], res[1024];
+    /* 1. Hardened workspace path sandbox: blocks .., absolute, .git/, dangling symlinks; allows foo..bar.txt */
+    char abs_p[512], res[2048];
     CHECK(pal_ai_resolve_workspace_path(ws_dir, "../etc/passwd", abs_p, (uint32_t)sizeof(abs_p)) == 0, "traversal blocked");
     CHECK(pal_ai_resolve_workspace_path(ws_dir, "/etc/passwd", abs_p, (uint32_t)sizeof(abs_p)) == 0, "absolute blocked");
-    CHECK(pal_ai_exec_workspace_tool(ws_dir, "{\"tool\":\"write_file\",\"path\":\"hello.mojo\",\"content\":\"def f(): pass\"}", res, (uint32_t)sizeof(res)) == 1, "write_file tool");
-    CHECK(strstr(res, "\"ok\":true") != NULL, "write_file ok");
-    CHECK(pal_ai_exec_workspace_tool(ws_dir, "{\"tool\":\"read_file\",\"path\":\"hello.mojo\"}", res, (uint32_t)sizeof(res)) == 1, "read_file tool");
-    CHECK(strstr(res, "def f(): pass") != NULL, "read_file content");
-    CHECK(pal_ai_exec_workspace_tool(ws_dir, "{\"tool\":\"list_files\",\"path\":\".\"}", res, (uint32_t)sizeof(res)) == 1, "list_files tool");
-    CHECK(strstr(res, "hello.mojo") != NULL, "list_files entry");
+    CHECK(pal_ai_resolve_workspace_path(ws_dir, ".git/config", abs_p, (uint32_t)sizeof(abs_p)) == 0, ".git blocked");
+    CHECK(pal_ai_resolve_workspace_path(ws_dir, "sub/.GIT/hooks/pre-commit", abs_p, (uint32_t)sizeof(abs_p)) == 0, ".GIT blocked");
+    CHECK(pal_ai_resolve_workspace_path(ws_dir, "foo..bar.txt", abs_p, (uint32_t)sizeof(abs_p)) == 1, "double-dot filename allowed");
+    char dlink[256];
+    snprintf(dlink, sizeof(dlink), "%s/escape_link", ws_dir);
+    (void)symlink("/tmp/malphas_nonexistent_outside_target", dlink);
+    CHECK(pal_ai_resolve_workspace_path(ws_dir, "escape_link", abs_p, (uint32_t)sizeof(abs_p)) == 0, "dangling symlink blocked");
+    (void)unlink(dlink);
+
+    /* String-aware JSON scanner ignores embedded keys inside string values */
+    char parsed_p[64];
+    const char* tricky = "{\"content\":\"fake \\\"path\\\":\\\"evil\\\"\",\"path\":\"real.mojo\"}";
+    CHECK(pal_ai_json_find_str(tricky, "path", parsed_p, (uint32_t)sizeof(parsed_p)) == 1 && strcmp(parsed_p, "real.mojo") == 0, "string-aware json");
+
+    /* Lossless RAM file snapshot ring + rollback + writes_locked enforcement */
+    MalphasFileSnapRing* ring = pal_ai_file_ring_create();
+    CHECK(ring != NULL, "file ring create");
+    CHECK(pal_ai_exec_workspace_tool_ex(ring, ws_dir, "{\"tool\":\"write_file\",\"path\":\"hello.mojo\",\"content\":\"v1\"}", 1u, res, (uint32_t)sizeof(res)) == 1 && strstr(res, "writes_locked") != NULL, "writes_locked blocks write");
+    CHECK(pal_ai_exec_workspace_tool_ex(ring, ws_dir, "{\"tool\":\"write_file\",\"path\":\"hello.mojo\",\"content\":\"def f(): pass\"}", 0u, res, (uint32_t)sizeof(res)) == 1, "write_file v1");
+    CHECK(strstr(res, "\"ok\":true") != NULL && strstr(res, "\"snap_id\":1") != NULL, "write_file snap 1");
+    CHECK(pal_ai_exec_workspace_tool_ex(ring, ws_dir, "{\"tool\":\"write_file\",\"path\":\"hello.mojo\",\"content\":\"CORRUPTED_BY_AGENT\"}", 0u, res, (uint32_t)sizeof(res)) == 1, "write_file v2");
+    CHECK(pal_ai_exec_workspace_tool_ex(ring, ws_dir, "{\"tool\":\"file_history\",\"path\":\"hello.mojo\"}", 0u, res, (uint32_t)sizeof(res)) == 1 && strstr(res, "\"id\":2") != NULL, "file_history");
+    CHECK(pal_ai_exec_workspace_tool_ex(ring, ws_dir, "{\"tool\":\"file_rollback\",\"path\":\"hello.mojo\"}", 0u, res, (uint32_t)sizeof(res)) == 1 && strstr(res, "\"ok\":true") != NULL, "file_rollback to v1");
+    CHECK(pal_ai_exec_workspace_tool_ex(ring, ws_dir, "{\"tool\":\"read_file\",\"path\":\"hello.mojo\"}", 0u, res, (uint32_t)sizeof(res)) == 1 && strstr(res, "def f(): pass") != NULL && strstr(res, "\"truncated\":false") != NULL, "read_file restored v1");
+    /* Rollback snap 1 (before file existed) removes agent-created file cleanly */
+    CHECK(pal_ai_exec_workspace_tool_ex(ring, ws_dir, "{\"tool\":\"file_rollback\",\"snap_id\":1}", 0u, res, (uint32_t)sizeof(res)) == 1 && strstr(res, "\"restored_existed\":0") != NULL, "rollback deletes new file");
+    CHECK(pal_ai_exec_workspace_tool_ex(ring, ws_dir, "{\"tool\":\"read_file\",\"path\":\"hello.mojo\"}", 0u, res, (uint32_t)sizeof(res)) == 1 && strstr(res, "file_not_found") != NULL, "file removed");
+    CHECK(pal_ai_exec_workspace_tool_ex(ring, ws_dir, "{\"tool\":\"write_file\",\"path\":\"hello.mojo\",\"content\":\"def f(): pass\"}", 0u, res, (uint32_t)sizeof(res)) == 1, "rewrite for list test");
+    CHECK(pal_ai_exec_workspace_tool_ex(ring, ws_dir, "{\"tool\":\"list_files\",\"path\":\".\"}", 0u, res, (uint32_t)sizeof(res)) == 1 && strstr(res, "hello.mojo") != NULL, "list_files entry");
+    pal_ai_file_ring_destroy(ring);
+
+    /* PPM crop + box-downsample test */
+    char ppm_in[256], ppm_out[256];
+    snprintf(ppm_in, sizeof(ppm_in), "%s/in.ppm", ws_dir);
+    snprintf(ppm_out, sizeof(ppm_out), "%s/out.ppm", ws_dir);
+    FILE* pf = fopen(ppm_in, "wb");
+    CHECK(pf != NULL, "open test ppm");
+    fprintf(pf, "P6\n160 80\n255\n");
+    for (int k = 0; k < 160 * 80; ++k) { uint8_t rgb[3] = { 60u, 140u, 220u }; (void)fwrite(rgb, 1u, 3u, pf); }
+    fclose(pf);
+    uint32_t dw = 0u, dh = 0u;
+    CHECK(pal_ai_crop_downsample_ppm(ppm_in, ppm_out, 20u, 10u, 128u, 64u, 64u, &dw, &dh) == 1 && dw == 64u && dh == 32u, "crop downsample ppm");
+    (void)unlink(ppm_in); (void)unlink(ppm_out);
 
     /* 2. Background AI runtime: configure + queue/steer + Antigravity IPC response + live socket tool round-trip */
     MalphasAiRuntime* rt = pal_ai_create(ws_dir, sock_path);

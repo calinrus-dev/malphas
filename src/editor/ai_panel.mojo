@@ -7,11 +7,21 @@ from abi.host import (
     AI_STATE_TOOL_WAIT,
     AI_SUBMIT_CANCEL,
     AI_SUBMIT_CLEAR,
+    AI_SUBMIT_HOST_OP,
     AI_SUBMIT_QUEUE,
     AI_SUBMIT_STEER,
     AiBridgeTable,
+    AllocPagesFn,
     FrameState,
+    FreePagesFn,
     MOD_CTRL,
+)
+from editor.commands import (
+    CMD_CHECKPOINT_RESTORE,
+    CMD_CHECKPOINT_SAVE,
+    CMD_SRC_HUMAN,
+    EditorCommand,
+    editor_dispatch_command,
 )
 from ui.ui import (
     ICON_AI_SPARK,
@@ -188,8 +198,14 @@ def _submit_prompt(mut state: EditorWorldState, frame: FrameState, mode: UInt32)
     state.layout_dirty = 1
 
 
-def draw_ai_panel(mut state: EditorWorldState, frame: FrameState, rect: UiRect):
-    """Dockable Agentic AI Assistant panel: provider/model selector, advanced config, token/cost bar, queue & steer."""
+def draw_ai_panel(
+    mut state: EditorWorldState,
+    mut frame: FrameState,
+    rect: UiRect,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+):
+    """Dockable Agentic AI Assistant panel: provider/model selector, safety/time-travel bar, token/cost, queue & steer."""
     if rect.w <= 1.0 or rect.h <= 1.0:
         return
     var th = state.ui_ctx.theme
@@ -269,6 +285,39 @@ def draw_ai_panel(mut state: EditorWorldState, frame: FrameState, rect: UiRect):
     _ = tbuf.unsafe_ptr()
     y += tok_r.h + gap
 
+    # 3b. Compact Safety & Time-Travel Bar: [Lock AI] [+Ckpt] [Revert AI] [File Undo]
+    var bar_h = th.scaled(22.0)
+    var bw4 = max((inner_w - gap * 3.0) / Float32(4.0), Float32(40.0))
+    var sx = rect.x + pad
+    var locked = state.ai.writes_locked != 0
+    if ui_button(state.ui_ctx, ui_id("ai_lock_btn"), UiRect(sx, y, bw4, bar_h), String("Locked") if locked else String("Lock AI"), locked):
+        state.ai.writes_locked = 0 if locked else 1
+        state.ai.auto_approve_tools = 0 if state.ai.writes_locked != 0 else 1
+        state.ai.config_dirty = 1
+        state.layout_dirty = 1
+        editor_set_status(state, "AI writes LOCKED (read-only)" if state.ai.writes_locked != 0 else "AI writes UNLOCKED")
+    sx += bw4 + gap
+    if ui_button(state.ui_ctx, ui_id("ai_ckpt_save"), UiRect(sx, y, bw4, bar_h), String("+Ckpt"), False):
+        var cmd = EditorCommand.make(CMD_CHECKPOINT_SAVE, CMD_SRC_HUMAN)
+        var lb = StaticString("manual").as_bytes()
+        for k in range(len(lb)): cmd.tag[k] = lb[k]
+        cmd.tag_len = UInt32(len(lb))
+        _ = editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn)
+    sx += bw4 + gap
+    var has_pre = state.checkpoints.slots[0].occupied != 0
+    if ui_button(state.ui_ctx, ui_id("ai_revert_pre"), UiRect(sx, y, bw4, bar_h), String("Revert AI"), has_pre):
+        var cmd = EditorCommand.make(CMD_CHECKPOINT_RESTORE, CMD_SRC_HUMAN)
+        cmd.arg0 = 0
+        _ = editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn)
+    sx += bw4 + gap
+    if ui_button(state.ui_ctx, ui_id("ai_file_undo"), UiRect(sx, y, bw4, bar_h), String("File Undo"), False):
+        if frame.ai_bridge_ptr != 0:
+            var br = Pointer[AiBridgeTable, ImmutAnyOrigin](unsafe_from_address=Int(frame.ai_bridge_ptr))[]
+            var ob = StaticString('{"tool":"file_rollback"}').as_bytes()
+            _ = br.submit_prompt(br.ctx, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ob.unsafe_ptr())), UInt32(len(ob)), AI_SUBMIT_HOST_OP)
+            editor_set_status(state, "Requested RAM file rollback")
+    y += bar_h + gap
+
     # 4. Collapsible Advanced Config Drawer (Endpoint, Key Env, Temp, Max Tokens, Auto-Tools, IPC)
     if state.ai.settings_open != 0:
         var cfg_h = th.scaled(124.0)
@@ -302,9 +351,10 @@ def draw_ai_panel(mut state: EditorWorldState, frame: FrameState, rect: UiRect):
             state.ai.max_tokens = Int32(mtok_f)
             state.ai.config_dirty = 1
         cy += th.scaled(26.0)
-        var auto_b = state.ai.auto_approve_tools != 0
-        if ui_checkbox(state.ui_ctx, ui_id("ai_auto"), UiRect(cfg_r.x + gap, cy, cw * 0.58, th.scaled(20.0)), String("Auto scene tools"), auto_b):
-            state.ai.auto_approve_tools = 1 if auto_b else 0
+        var allow_w = state.ai.writes_locked == 0
+        if ui_checkbox(state.ui_ctx, ui_id("ai_auto"), UiRect(cfg_r.x + gap, cy, cw * 0.58, th.scaled(20.0)), String("Allow AI writes"), allow_w):
+            state.ai.writes_locked = 0 if allow_w else 1
+            state.ai.auto_approve_tools = 1 if allow_w else 0
             state.ai.config_dirty = 1
         ui_label(state.ui_ctx, UiRect(cfg_r.x + gap + cw * 0.58, cy, cw * 0.42, th.scaled(20.0)), String("IPC: .sock"), th.success, th.font_sm, True, False)
         y += cfg_h + gap
@@ -323,9 +373,9 @@ def draw_ai_panel(mut state: EditorWorldState, frame: FrameState, rect: UiRect):
     if n_msg == 0:
         var empty_r = ui_next_rect(state.ui_ctx, 0.0, th.scaled(74.0))
         ui_panel(state.ui_ctx, empty_r, th.bg_card, th.border_subtle, th.radius_md, 1)
-        ui_label(state.ui_ctx, UiRect(empty_r.x + pad, empty_r.y + th.scaled(6.0), empty_r.w - pad * 2.0, line_h), String("Agentic Scene & Code Assistant"), th.text_primary, th.font_sm)
-        ui_label(state.ui_ctx, UiRect(empty_r.x + pad, empty_r.y + th.scaled(26.0), empty_r.w - pad * 2.0, line_h), String("Controls ECS, transforms, theme & files."), th.text_muted, th.font_sm)
-        ui_label(state.ui_ctx, UiRect(empty_r.x + pad, empty_r.y + th.scaled(46.0), empty_r.w - pad * 2.0, line_h), String("IPC: /tmp/malphas-ai.sock (Codex/AGY)"), th.accent, th.font_sm)
+        ui_label(state.ui_ctx, UiRect(empty_r.x + pad, empty_r.y + th.scaled(6.0), empty_r.w - pad * 2.0, line_h), String("Bilingual Human + Agent Assistant"), th.text_primary, th.font_sm)
+        ui_label(state.ui_ctx, UiRect(empty_r.x + pad, empty_r.y + th.scaled(26.0), empty_r.w - pad * 2.0, line_h), String("ECS, vision, RAM ckpts & file undo."), th.text_muted, th.font_sm)
+        ui_label(state.ui_ctx, UiRect(empty_r.x + pad, empty_r.y + th.scaled(46.0), empty_r.w - pad * 2.0, line_h), String("CLI: pixi run ctl (Codex/Claude/AGY)"), th.accent, th.font_sm)
     else:
         for i in range(n_msg):
             var msg = ai_chat_at(state, i)

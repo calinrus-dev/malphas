@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -323,6 +324,7 @@ static int32_t wait_for_os_or_reload(
 #endif /* __linux__ */
 
 int main(int argc, char** argv) {
+    (void)signal(SIGPIPE, SIG_IGN);
     int         headless       = 0;
     uint32_t    max_frames     = 0u;
     uint32_t    verify_idle_ms = 0u;
@@ -636,8 +638,15 @@ int main(int argc, char** argv) {
                 }
             }
 
-            /* Never block in idle poll(-1) while GPU pick readback frames are still draining */
-            if (frame.request_idle_wait != 0u && frame.pick_drain_frames == 0u) {
+            /* Check for on-demand AI agent viewport capture request before entering idle wait */
+            char ai_cap_dst[192], ai_cap_tmp[216];
+            uint32_t ai_cap_win = 0u, ai_cap_max_w = 640u;
+            const int has_ai_cap = pal_ai_poll_capture_req(
+                ai_rt, ai_cap_dst, (uint32_t)sizeof(ai_cap_dst), &ai_cap_win, &ai_cap_max_w
+            );
+
+            /* Never block in idle poll(-1) while GPU pick readback or on-demand capture is pending */
+            if (frame.request_idle_wait != 0u && frame.pick_drain_frames == 0u && !has_ai_cap) {
                 ++idle_entries;
                 uint32_t reload_ready = 0u;
 
@@ -678,18 +687,36 @@ int main(int argc, char** argv) {
             const int capture_now = (screenshot_ppm != NULL) &&
                                     ((max_frames == 0u && rendered_frames == 1u) ||
                                      (max_frames > 0u && rendered_frames + 1u == max_frames));
+            const char* active_ppm = capture_now ? screenshot_ppm : NULL;
+            if (!active_ppm && has_ai_cap) {
+                snprintf(ai_cap_tmp, sizeof(ai_cap_tmp), "%s.raw", ai_cap_dst);
+                active_ppm = ai_cap_tmp;
+            }
 
             int32_t drc = malphas_vk_renderer_draw_frame(
                 vk_renderer, &frame, &vk_caps, sel_id, show_guides,
                 frame.vp_x, frame.vp_y, frame.vp_w, frame.vp_h,
-                capture_now ? screenshot_ppm : NULL
+                active_ppm
             );
             if (drc == 1) {
                 drc = malphas_vk_renderer_draw_frame(
                     vk_renderer, &frame, &vk_caps, sel_id, show_guides,
                     frame.vp_x, frame.vp_y, frame.vp_w, frame.vp_h,
-                    capture_now ? screenshot_ppm : NULL
+                    active_ppm
                 );
+            }
+            if (has_ai_cap) {
+                uint32_t cw = 0u, ch = 0u;
+                const uint32_t cx = ai_cap_win ? 0u : frame.vp_x;
+                const uint32_t cy = ai_cap_win ? 0u : frame.vp_y;
+                const uint32_t c_w = ai_cap_win ? frame.fb_width : frame.vp_w;
+                const uint32_t c_h = ai_cap_win ? frame.fb_height : frame.vp_h;
+                const char* src_p = capture_now ? screenshot_ppm : ai_cap_tmp;
+                int32_t cok = (drc == 0) && pal_ai_crop_downsample_ppm(
+                    src_p, ai_cap_dst, cx, cy, c_w, c_h, ai_cap_max_w, &cw, &ch
+                );
+                if (!capture_now) (void)unlink(ai_cap_tmp);
+                pal_ai_complete_capture(ai_rt, cok, cw, ch, cok ? "" : "swapchain_capture_failed");
             }
             if (drc < 0) {
                 fprintf(stderr, "error: Vulkan draw_frame failed (rc=%d)\n", drc);

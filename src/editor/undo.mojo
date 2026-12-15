@@ -1,5 +1,7 @@
+from std.utils import StaticTuple
 from abi.host import AllocPagesFn, FreePagesFn
 from ecs.archetype import INVALID_ENTITY, MAX_DEPTH_LEVELS, make_entity_id
+from ecs.world_core import SNAPSHOT_MAGIC
 from ecs.world import (
     EcsWorld,
     ecs_is_alive,
@@ -10,9 +12,12 @@ from ecs.world import (
     ecs_world_snapshot_save,
 )
 from editor.state import (
+    CHECKPOINT_MAX_SLOTS,
     UNDO_DEFAULT_SNAP_BYTES,
     UNDO_MAX_SLOTS,
     UNDO_MAX_SNAP_BYTES,
+    CheckpointBank,
+    CheckpointEntry,
     UndoEntry,
     UndoStack,
 )
@@ -45,7 +50,11 @@ def restore_world_exact_snapshot(
     byte_len: UInt64,
 ) -> Bool:
     """Losslessly resets EcsWorld and restores exact (index, generation) handles from binary snapshot."""
-    if buf_ptr == 0 or byte_len < 32:
+    if buf_ptr == 0 or byte_len < 64:
+        return False
+    # Validate snapshot magic BEFORE resetting live EcsWorld so corrupt buffers never wipe the scene
+    var magic = Pointer[UInt64, ImmutAnyOrigin](unsafe_from_address=Int(buf_ptr))[]
+    if magic != SNAPSHOT_MAGIC:
         return False
     ecs_world_reset(world, free_fn)
     var rc = ecs_world_snapshot_load(world, alloc_fn, free_fn, buf_ptr, byte_len)
@@ -247,3 +256,150 @@ def undo_apply_redo(
     stack.cursor = Int32(target)
     selected_eid = entry.selected_eid if ecs_is_alive(world, entry.selected_eid) else world.root_entity_id
     return True
+
+
+# =========================================================================
+# Anchored 8-Slot RAM Checkpoint Bank (Slot 0 = Un-Evictable auto:pre-agent)
+# =========================================================================
+def _free_checkpoint(mut cp: CheckpointEntry, free_fn: FreePagesFn):
+    if cp.buf_ptr != 0 and cp.buf_cap > 0:
+        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(cp.buf_ptr)), cp.buf_cap)
+    cp = CheckpointEntry.empty()
+
+
+def checkpoint_bank_destroy(mut bank: CheckpointBank, free_fn: FreePagesFn):
+    """Frees every PAL snapshot buffer owned by the CheckpointBank (0 leaks)."""
+    for i in range(CHECKPOINT_MAX_SLOTS):
+        var cp = bank.slots[i]
+        _free_checkpoint(cp, free_fn)
+        bank.slots[i] = cp
+    bank.next_id = 1
+    bank.next_named_slot = 1
+
+
+def checkpoint_save_slot(
+    mut bank: CheckpointBank,
+    slot_idx: Int,
+    world: EcsWorld,
+    selected_eid: UInt64,
+    view_mode: UInt32,
+    time_s: Float32,
+    label_ptr: Pointer[UInt8, ImmutAnyOrigin],
+    label_len: Int,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+) -> UInt32:
+    """Captures exact-handle ECS + camera + view_mode into a specific RAM checkpoint slot."""
+    if slot_idx < 0 or slot_idx >= CHECKPOINT_MAX_SLOTS:
+        return 0
+    var cur = bank.slots[slot_idx]
+    var b_ptr = cur.buf_ptr
+    var b_cap = cur.buf_cap
+    var b_len: UInt64 = 0
+    if not _capture_snapshot_into(world, alloc_fn, free_fn, b_ptr, b_cap, b_len):
+        return 0
+    var lbl = StaticTuple[UInt8, 32](fill=0)
+    var ln = min(max(label_len, 0), 31)
+    for i in range(ln):
+        lbl[i] = label_ptr[unsafe_offset=i]
+    var cid = bank.next_id
+    bank.next_id += 1
+    bank.slots[slot_idx] = CheckpointEntry(
+        b_ptr, b_cap, b_len, selected_eid,
+        cid, world.alive_entity_count, view_mode, 1, UInt8(ln), 0,
+        world.cam_yaw, world.cam_pitch, world.cam_dist,
+        world.cam_target_x, world.cam_target_y, world.cam_target_z,
+        time_s, lbl,
+    )
+    return cid
+
+
+def checkpoint_save_pre_agent(
+    mut bank: CheckpointBank,
+    world: EcsWorld,
+    selected_eid: UInt64,
+    view_mode: UInt32,
+    time_s: Float32,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+) -> UInt32:
+    """Captures un-evictable Slot 0 ('auto:pre-agent') before an AI/IPC agent mutates the scene."""
+    var b = StaticString("auto:pre-agent").as_bytes()
+    return checkpoint_save_slot(
+        bank, 0, world, selected_eid, view_mode, time_s,
+        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(b.unsafe_ptr())), len(b),
+        alloc_fn, free_fn,
+    )
+
+
+def checkpoint_save_named(
+    mut bank: CheckpointBank,
+    world: EcsWorld,
+    selected_eid: UInt64,
+    view_mode: UInt32,
+    time_s: Float32,
+    label_ptr: Pointer[UInt8, ImmutAnyOrigin],
+    label_len: Int,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+) -> UInt32:
+    """Saves a named RAM checkpoint into slots 1..7 (NEVER overwrites Slot 0 auto:pre-agent)."""
+    var slot = Int(bank.next_named_slot)
+    if slot < 1 or slot >= CHECKPOINT_MAX_SLOTS:
+        slot = 1
+    var cid = checkpoint_save_slot(
+        bank, slot, world, selected_eid, view_mode, time_s,
+        label_ptr, label_len, alloc_fn, free_fn,
+    )
+    if cid != 0:
+        var nxt = slot + 1
+        if nxt >= CHECKPOINT_MAX_SLOTS:
+            nxt = 1
+        bank.next_named_slot = Int32(nxt)
+    return cid
+
+
+def checkpoint_restore_slot(
+    bank: CheckpointBank,
+    slot_idx: Int,
+    mut world: EcsWorld,
+    mut selected_eid: UInt64,
+    mut view_mode: UInt32,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+) -> Bool:
+    """Non-destructive RAM time-travel: restores exact ECS + camera + view_mode from slot_idx."""
+    if slot_idx < 0 or slot_idx >= CHECKPOINT_MAX_SLOTS:
+        return False
+    var cp = bank.slots[slot_idx]
+    if cp.occupied == 0 or cp.buf_ptr == 0 or cp.byte_len < 64:
+        return False
+    if not restore_world_exact_snapshot(world, alloc_fn, free_fn, cp.buf_ptr, cp.byte_len):
+        return False
+    selected_eid = cp.selected_eid if ecs_is_alive(world, cp.selected_eid) else world.root_entity_id
+    world.cam_yaw = cp.cam_yaw
+    world.cam_pitch = cp.cam_pitch
+    world.cam_dist = cp.cam_dist
+    world.cam_target_x = cp.cam_tx
+    world.cam_target_y = cp.cam_ty
+    world.cam_target_z = cp.cam_tz
+    view_mode = cp.view_mode
+    return True
+
+
+def checkpoint_restore_by_id(
+    bank: CheckpointBank,
+    cp_id: UInt32,
+    mut world: EcsWorld,
+    mut selected_eid: UInt64,
+    mut view_mode: UInt32,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+) -> Bool:
+    """Restores Slot 0 when cp_id == 0 (pre-agent), or matches exact checkpoint id across slots 0..7."""
+    if cp_id == 0:
+        return checkpoint_restore_slot(bank, 0, world, selected_eid, view_mode, alloc_fn, free_fn)
+    for i in range(CHECKPOINT_MAX_SLOTS):
+        if bank.slots[i].occupied != 0 and bank.slots[i].id == cp_id:
+            return checkpoint_restore_slot(bank, i, world, selected_eid, view_mode, alloc_fn, free_fn)
+    return False

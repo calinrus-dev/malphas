@@ -24,7 +24,7 @@ from ui.ui import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C7068617306
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C7068617307
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x6869657261726304
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
@@ -79,6 +79,7 @@ comptime VIS_ENTITY_EDITOR_GIZMO_BIT: UInt32 = 0x40000000
 comptime VIS_ENTITY_ID_MASK: UInt32 = 0x3FFFFFFF
 
 comptime UNDO_MAX_SLOTS: Int = 32
+comptime CHECKPOINT_MAX_SLOTS: Int = 8
 comptime UNDO_DEFAULT_SNAP_BYTES: UInt64 = 65536
 comptime UNDO_MAX_SNAP_BYTES: UInt64 = 4194304
 comptime PIE_DEFAULT_SNAP_BYTES: UInt64 = 131072
@@ -133,6 +134,49 @@ struct UndoStack(Copyable, Movable):
 
 
 @fieldwise_init
+struct CheckpointEntry(TrivialRegisterPassable):
+    """One anchored RAM scene+camera checkpoint (slot 0 = un-evictable auto:pre-agent, slots 1..7 = named)."""
+    var buf_ptr: UInt64
+    var buf_cap: UInt64
+    var byte_len: UInt64
+    var selected_eid: UInt64
+    var id: UInt32
+    var alive_count: UInt32
+    var view_mode: UInt32
+    var occupied: UInt8
+    var label_len: UInt8
+    var pad0: UInt16
+    var cam_yaw: Float32
+    var cam_pitch: Float32
+    var cam_dist: Float32
+    var cam_tx: Float32
+    var cam_ty: Float32
+    var cam_tz: Float32
+    var time_s: Float32
+    var label: StaticTuple[UInt8, 32]
+
+    @staticmethod
+    @always_inline
+    def empty() -> Self:
+        return Self(
+            0, 0, 0, INVALID_ENTITY, 0, 0, 0, 0, 0, 0,
+            0.0, 0.0, 6.7, 0.0, 0.72, 0.0, 0.0, StaticTuple[UInt8, 32](fill=0),
+        )
+
+
+struct CheckpointBank(Copyable, Movable):
+    """8-slot anchored RAM time-travel checkpoint bank (slot 0 never evicted by agent bursts)."""
+    var slots: StaticTuple[CheckpointEntry, CHECKPOINT_MAX_SLOTS]
+    var next_id: UInt32
+    var next_named_slot: Int32
+
+    def __init__(out self):
+        self.slots = StaticTuple[CheckpointEntry, CHECKPOINT_MAX_SLOTS](fill=CheckpointEntry.empty())
+        self.next_id = 1
+        self.next_named_slot = 1
+
+
+@fieldwise_init
 struct AiChatMessage(TrivialRegisterPassable):
     """One fixed-size AI chat transcript entry (user, assistant, tool, or system)."""
     var text: StaticTuple[UInt8, AI_MSG_CAP]
@@ -165,6 +209,8 @@ struct AiUiState(Copyable, Movable):
     var provider_id: UInt32
     var model_idx: UInt32
     var auto_approve_tools: UInt32
+    var writes_locked: UInt32
+    var agent_burst_armed: UInt32
     var config_dirty: UInt32
     var temperature: Float32
     var max_tokens: Int32
@@ -193,6 +239,8 @@ struct AiUiState(Copyable, Movable):
         self.provider_id = AI_PROVIDER_OPENROUTER
         self.model_idx = 0
         self.auto_approve_tools = 1
+        self.writes_locked = 0
+        self.agent_burst_armed = 1
         self.config_dirty = 1
         self.temperature = 0.2
         self.max_tokens = 2048
@@ -292,7 +340,13 @@ struct EditorWorldState(Copyable, Movable):
     var log_lines: StaticTuple[LogLine, LOG_CAP]
     var log_total: UInt32
 
+    var ctx_menu_open: UInt32
+    var ctx_menu_x: Float32
+    var ctx_menu_y: Float32
+    var ctx_menu_eid: UInt64
+
     var undo: UndoStack
+    var checkpoints: CheckpointBank
     var ui_ctx: UiContext
     var ecs: EcsWorld
 
@@ -366,7 +420,12 @@ struct EditorWorldState(Copyable, Movable):
         self.console_scroll = UiScrollState.init()
         self.log_lines = StaticTuple[LogLine, LOG_CAP](fill=LogLine.empty())
         self.log_total = 0
+        self.ctx_menu_open = 0
+        self.ctx_menu_x = 0.0
+        self.ctx_menu_y = 0.0
+        self.ctx_menu_eid = INVALID_ENTITY
         self.undo = UndoStack()
+        self.checkpoints = CheckpointBank()
         self.ui_ctx = UiContext()
         self.ecs = EcsWorld.empty()
 
