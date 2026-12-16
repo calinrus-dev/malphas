@@ -36,6 +36,7 @@ from ui.ui import (
     ICON_REDO,
     ICON_RESTORE,
     ICON_SAVE,
+    ICON_SEARCH,
     ICON_SIRIUS,
     ICON_STOP,
     ICON_THEME_MOON,
@@ -264,13 +265,18 @@ def draw_topbar(
     var cy = rect.y + rect.h * 0.5
     var x = rect.x + th.pad_md
 
-    # Brand: Minimalist Raven-Architect M mark + geometric wordmark
-    var mark = th.scaled(20.0)
-    _ = ui_emit_icon_ctx(state.ui_ctx, x, cy - mark * 0.5, mark, ICON_BRAND, th.text_primary, state.ui_ctx.clip.current())
-    x += mark + th.pad_sm
-    var brand_w = ui_measure_text_ctx(state.ui_ctx, String("MALPHAS"), th.font_md)
-    ui_label(state.ui_ctx, UiRect(x, rect.y, brand_w + th.pad_xs, rect.h), String("MALPHAS"), th.text_primary, th.font_md)
-    x += brand_w + th.pad_xs
+    # Minimalist Raven emblem as interactive File / App dropdown button (zero text wordmark)
+    if ui_icon_button(
+        state.ui_ctx, ui_id("tb_app_menu"), UiRect(x, y, sz, sz), ICON_BRAND,
+        state.app_menu_open != 0, th.text_primary if state.app_menu_open == 0 else UInt32(0),
+        String("File & App Menu"),
+    ):
+        state.app_menu_open = 0 if state.app_menu_open != 0 else 1
+        state.create_menu_open = 0
+        state.add_comp_open = 0
+        state.cmd_palette_open = 0
+        state.layout_dirty = 1
+    x += sz + th.pad_xs
     _vsep(state, x, cy)
 
     if _tb_button(state, x, y, sz, ui_id("tb_save"), ICON_SAVE, False, String("Save  Ctrl+S")):
@@ -342,10 +348,10 @@ def draw_topbar(
         if _tb_button(state, tx, y, sz, ui_id("tb_stop"), ICON_STOP, False, String("Stop  Esc")):
             _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_STOP, CMD_SRC_HUMAN), alloc_fn, free_fn)
 
-    # Right group: panels + maximize + AI | add | theme + #RRGGBB accent picker + shortcuts
+    # Right group: panels + maximize + AI | command palette + create | theme + #RRGGBB accent picker + shortcuts
     var pick_w = th.scaled(104.0)
     var sep_w = th.pad_sm * 2.0 + 1.0
-    var total_rw = sz * 7.0 + th.pad_xs * 7.0 + pick_w + sep_w * 2.0
+    var total_rw = sz * 8.0 + th.pad_xs * 8.0 + pick_w + sep_w * 2.0
     var rx = max(rect.x1() - th.pad_md - total_rw, tx + th.pad_sm)
 
     if _tb_button(state, rx, y, sz, ui_id("tb_left_pan"), ICON_PANEL_LEFT, state.left_collapsed == 0 and state.viewport_maximized == 0, String("Scene Tree  Ctrl+1")):
@@ -368,8 +374,16 @@ def draw_topbar(
         editor_set_status(state, "AI Assistant opened" if state.ai.open != 0 else "AI Assistant hidden")
     _vsep(state, rx, cy)
 
-    if _tb_button(state, rx, y, sz, ui_id("tb_add"), ICON_PLUS, False, String("Add entity  N")):
-        _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_SPAWN, CMD_SRC_HUMAN), alloc_fn, free_fn)
+    if _tb_button(state, rx, y, sz, ui_id("tb_cmd_pal"), ICON_SEARCH, state.cmd_palette_open != 0, String("Command Palette  Ctrl+K")):
+        state.cmd_palette_open = 0 if state.cmd_palette_open != 0 else 1
+        state.cmd_palette_len = 0
+        state.app_menu_open = 0
+        state.create_menu_open = 0
+        state.layout_dirty = 1
+    if _tb_button(state, rx, y, sz, ui_id("tb_add"), ICON_PLUS, state.create_menu_open != 0, String("Create Primitive / Light / Camera")):
+        state.create_menu_open = 0 if state.create_menu_open != 0 else 1
+        state.app_menu_open = 0
+        state.layout_dirty = 1
     _vsep(state, rx, cy)
 
     var light = th.is_light
@@ -458,9 +472,9 @@ def draw_shortcuts_overlay(mut state: EditorWorldState, fb_w: Float32, fb_h: Flo
     _draw_shortcut_row(state, x0, y0 + rh * 8.0, col_w, rh, String("G / L"), String("Sirius GI / 4x4 Guide lobes"))
     _draw_shortcut_row(state, x0, y0 + rh * 9.0, col_w, rh, String("T"), String("Toggle Dark / Light theme"))
 
-    _draw_shortcut_row(state, x1, y0 + rh * 0.0, col_w, rh, String("Ctrl+I"), String("Toggle AI Assistant panel"))
-    _draw_shortcut_row(state, x1, y0 + rh * 1.0, col_w, rh, String("Enter (AI)"), String("Send or Queue prompt"))
-    _draw_shortcut_row(state, x1, y0 + rh * 2.0, col_w, rh, String("Ctrl+Enter (AI)"), String("Steer / Interrupt active AI"))
+    _draw_shortcut_row(state, x1, y0 + rh * 0.0, col_w, rh, String("Ctrl+K"), String("Bilingual Command Palette"))
+    _draw_shortcut_row(state, x1, y0 + rh * 1.0, col_w, rh, String("Ctrl+I"), String("Toggle AI Assistant panel"))
+    _draw_shortcut_row(state, x1, y0 + rh * 2.0, col_w, rh, String("Enter / Ctrl+Ent"), String("Send / Steer AI prompt"))
     _draw_shortcut_row(state, x1, y0 + rh * 3.0, col_w, rh, String("F11 / Shift+Spc"), String("Maximize / Restore viewport"))
     _draw_shortcut_row(state, x1, y0 + rh * 4.0, col_w, rh, String("Ctrl+1 / 2 / 3"), String("Scene / Inspector / Assets"))
     _draw_shortcut_row(state, x1, y0 + rh * 5.0, col_w, rh, String("2 / 3"), String("Switch 2D Ortho / 3D Persp"))

@@ -57,15 +57,20 @@ from ecs.world import (
     ecs_set_local_pos,
     ecs_transition_component,
 )
+from rhi.scene_components import SceneCompIds, rhi_lookup_scene_comp_ids
 from sirius.light_guide import LightGuideCell
 from ui.ui import (
+    ICON_CAMERA,
     ICON_CARET_DOWN,
     ICON_CARET_RIGHT,
     ICON_COLOR_PICK,
     ICON_GPU_SLOT,
+    ICON_LIGHT,
     ICON_MATERIAL,
     ICON_PANEL_RIGHT,
+    ICON_PLUS,
     ICON_RENDER,
+    ICON_RESTORE,
     ICON_SIRIUS,
     ICON_TRANSFORM,
     ICON_VELOCITY,
@@ -78,6 +83,7 @@ from ui.ui import (
     ui_button,
     ui_checkbox,
     ui_color_picker,
+    ui_context_menu_item,
     ui_emit_icon_ctx,
     ui_end_container,
     ui_float_scrubber,
@@ -87,12 +93,15 @@ from ui.ui import (
     ui_id_u64,
     ui_label,
     ui_next_rect,
+    ui_overlay_begin,
+    ui_overlay_end,
     ui_panel,
     ui_scroll_begin,
     ui_scroll_end,
     ui_vec3_row,
 )
 from editor.commands import (
+    CMD_ATTACH_SCENE_COMP,
     CMD_CYCLE_MATERIAL,
     CMD_FLAG_HAS_X,
     CMD_FLAG_HAS_Y,
@@ -225,7 +234,7 @@ def _storage_badge(kind: UInt8) -> String:
     return String("TAG")
 
 
-def _comp_icon(comp_id: Int) -> UInt32:
+def _comp_icon(comp_id: Int, cids: SceneCompIds) -> UInt32:
     if comp_id == 0:
         return ICON_TRANSFORM
     if comp_id == 1:
@@ -234,12 +243,21 @@ def _comp_icon(comp_id: Int) -> UInt32:
         return ICON_WORLD
     if comp_id == 3:
         return ICON_RENDER
+    if comp_id == cids.light_cid:
+        return ICON_LIGHT
+    if comp_id == cids.material_cid:
+        return ICON_MATERIAL
+    if comp_id == cids.camera_cid:
+        return ICON_CAMERA
+    if comp_id == cids.env_cid:
+        return ICON_SIRIUS
     return ICON_GPU_SLOT
 
 
 def _draw_comp_header(
     mut state: EditorWorldState,
     comp_id: Int,
+    cids: SceneCompIds,
     rect: UiRect,
     collapsed: Bool,
     storage_kind: UInt8,
@@ -268,7 +286,7 @@ def _draw_comp_header(
     var icx = rect.x + pad + cs + pad
     _ = ui_emit_icon_ctx(
         state.ui_ctx, icx, rect.y + (rect.h - ics) * 0.5, ics,
-        _comp_icon(comp_id), state.ui_ctx.theme.accent, cl,
+        _comp_icon(comp_id, cids), state.ui_ctx.theme.accent, cl,
     )
 
     var nbuf = Array[UInt8, 32](fill=0)
@@ -497,8 +515,9 @@ def draw_inspector_panel(
         var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
         var arch = state.ecs.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
         var mask256 = arch.mask256()
+        var cids = rhi_lookup_scene_comp_ids(state.ecs)
 
-        # Entity Summary Card
+        # Entity Summary Card with live Archetype Signature Summary
         var line_h = state.ui_ctx.theme.scaled(20.0)
         var card_r = ui_next_rect(state.ui_ctx, 0.0, state.ui_ctx.theme.scaled(52.0))
         ui_panel(state.ui_ctx, card_r, state.ui_ctx.theme.bg_card, state.ui_ctx.theme.border_subtle, state.ui_ctx.theme.radius_md, 1)
@@ -506,22 +525,45 @@ def draw_inspector_panel(
         var tp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(tbuf.unsafe_ptr()))
         var tn = 0
         fmt_str(tp, tn, 48, "#"); fmt_u64(tp, tn, 48, UInt64(entity_index(eid)))
-        fmt_str(tp, tn, 48, " "); fmt_str(tp, tn, 48, prefab_display_name(tel.prefab_id))
-        fmt_str(tp, tn, 48, " (g"); fmt_u64(tp, tn, 48, UInt64(rec.generation)); fmt_str(tp, tn, 48, ")")
-        ui_label_bytes(state.ui_ctx, UiRect(card_r.x + pad, card_r.y + state.ui_ctx.theme.scaled(5.0), card_r.w - pad * 2.0, line_h), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(tp)), tn, state.ui_ctx.theme.text_primary, state.ui_ctx.theme.font_md)
+        fmt_str(tp, tn, 48, " ")
+        if tel.prefab_id != 0:
+            fmt_str(tp, tn, 48, prefab_display_name(tel.prefab_id))
+        elif cids.light_cid >= 0 and mask256.has(cids.light_cid):
+            fmt_str(tp, tn, 48, "Light")
+        elif cids.camera_cid >= 0 and mask256.has(cids.camera_cid):
+            fmt_str(tp, tn, 48, "Camera")
+        elif cids.env_cid >= 0 and mask256.has(cids.env_cid):
+            fmt_str(tp, tn, 48, "Environment")
+        else:
+            fmt_str(tp, tn, 48, "Entity")
+        ui_label_bytes(state.ui_ctx, UiRect(card_r.x + pad, card_r.y + state.ui_ctx.theme.scaled(5.0), card_r.w - pad * 2.0 - state.ui_ctx.theme.scaled(26.0), line_h), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(tp)), tn, state.ui_ctx.theme.text_primary, state.ui_ctx.theme.font_md)
         _ = tbuf.unsafe_ptr()
+        var rbtn = state.ui_ctx.theme.scaled(20.0)
+        if ui_icon_button(state.ui_ctx, ui_id("insp_reset_pos"), UiRect(card_r.x1() - pad - rbtn, card_r.y + state.ui_ctx.theme.scaled(5.0), rbtn, rbtn), ICON_RESTORE, False, 0, String("Reset Position (0,0,0)")):
+            var rcmd = EditorCommand.make(CMD_SET_TRANSFORM, CMD_SRC_HUMAN)
+            rcmd.entity_id = eid
+            rcmd.flags = CMD_FLAG_HAS_X | CMD_FLAG_HAS_Y | CMD_FLAG_HAS_Z
+            _ = editor_dispatch_command(state, frame, rcmd, alloc_fn, free_fn)
 
         var sbuf = Array[UInt8, 64](fill=0)
         var sp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(sbuf.unsafe_ptr()))
         var sn = 0
-        fmt_str(sp, sn, 64, "D"); fmt_u64(sp, sn, 64, UInt64(tel.depth_level))
-        fmt_str(sp, sn, 64, " | A"); fmt_u64(sp, sn, 64, UInt64(tel.archetype_idx))
+        fmt_str(sp, sn, 64, "A"); fmt_u64(sp, sn, 64, UInt64(tel.archetype_idx))
         fmt_str(sp, sn, 64, " | "); fmt_string(sp, sn, 64, slab_tier_name(tel.slab_bytes))
-        fmt_str(sp, sn, 64, " | GPU_SWARM" if arch.residency == RESIDENCY_GPU_SWARM else " | CPU_HOT")
+        if cids.light_cid >= 0 and mask256.has(cids.light_cid):
+            fmt_str(sp, sn, 64, " | Light")
+        if cids.camera_cid >= 0 and mask256.has(cids.camera_cid):
+            fmt_str(sp, sn, 64, " | Cam")
+        if cids.env_cid >= 0 and mask256.has(cids.env_cid):
+            fmt_str(sp, sn, 64, " | Env")
+        if cids.material_cid >= 0 and mask256.has(cids.material_cid):
+            fmt_str(sp, sn, 64, " | PBR")
+        if arch.residency == RESIDENCY_GPU_SWARM:
+            fmt_str(sp, sn, 64, " | SWARM")
         ui_label_bytes(state.ui_ctx, UiRect(card_r.x + pad, card_r.y + state.ui_ctx.theme.scaled(27.0), card_r.w - pad * 2.0, line_h), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(sp)), sn, state.ui_ctx.theme.text_muted, state.ui_ctx.theme.font_sm)
         _ = sbuf.unsafe_ptr()
 
-        # Dynamic FieldDesc-driven Component Cards (core cid 0..7 + user PlanarSchema[T])
+        # Dynamic FieldDesc-driven Component Cards (core cid 0..7 + SceneLight/PbrMaterial/SceneCamera/SceneEnvironment)
         var descs = state.ecs.comp_descs()
         var lim = min(Int(state.ecs.comp_count), MAX_COMPONENTS)
         for cid in range(lim):
@@ -536,26 +578,61 @@ def draw_inspector_panel(
             var cbit = UInt64(1) << UInt64(cid & 63)
             var is_col = (state.comp_collapsed_mask & cbit) != 0
             var ch_r = ui_next_rect(state.ui_ctx, 0.0, state.ui_ctx.theme.scaled(24.0))
-            if _draw_comp_header(state, cid, ch_r, is_col, cd.storage_kind):
+            if _draw_comp_header(state, cid, cids, ch_r, is_col, cd.storage_kind):
                 state.comp_collapsed_mask ^= cbit
                 state.layout_dirty = 1
                 is_col = not is_col
             if not is_col:
                 _draw_component_fields(state, frame, eid, cid, alloc_fn, free_fn)
 
-        # Archetype Component Transition Bar (+Add / -Remove Velocity & Data via EditorCommand)
+        # Clean "+ Add Component" Trigger + Data-Oriented Popover (all transitions via EditorCommand)
         var add_r = ui_next_rect(state.ui_ctx, 0.0, state.ui_ctx.theme.scaled(26.0))
-        var hw = max((add_r.w - gap) * 0.5, Float32(40.0))
-        ui_begin_row(state.ui_ctx, add_r, gap, 0.0)
-        var has_vel = mask256.has(1)
-        var has_data = mask256.has(7)
-        if ui_button(state.ui_ctx, ui_id("insp_tog_vel"), ui_next_rect(state.ui_ctx, hw, 0.0), String("- Velocity") if has_vel else String("+ Add Velocity")):
-            var vcmd = EditorCommand.make(CMD_TOGGLE_VELOCITY, CMD_SRC_HUMAN); vcmd.entity_id = eid
-            _ = editor_dispatch_command(state, frame, vcmd, alloc_fn, free_fn)
-        if ui_button(state.ui_ctx, ui_id("insp_tog_data"), ui_next_rect(state.ui_ctx, hw, 0.0), String("- Data") if has_data else String("+ Add Data")):
-            var dcmd = EditorCommand.make(CMD_TOGGLE_DATA, CMD_SRC_HUMAN); dcmd.entity_id = eid
-            _ = editor_dispatch_command(state, frame, dcmd, alloc_fn, free_fn)
-        _ = ui_end_container(state.ui_ctx)
+        if ui_button(state.ui_ctx, ui_id("insp_add_comp"), add_r, String("+ Add / Toggle Component")):
+            state.add_comp_open = 0 if state.add_comp_open != 0 else 1
+            state.layout_dirty = 1
+
+        if state.add_comp_open != 0:
+            var th = state.ui_ctx.theme
+            ui_overlay_begin(state.ui_ctx)
+            var mw = min(rect.w - pad * 2.0, th.scaled(232.0))
+            var ih = th.scaled(25.0)
+            var mh = ih * 6.0 + th.pad_xs * 2.0
+            var mx = rect.x + (rect.w - mw) * 0.5
+            var my = min(add_r.y1() + 4.0, max(state.ui_ctx.fb_height - mh - 8.0, Float32(8.0)))
+            var mr = UiRect(mx, my, mw, mh)
+            ui_panel(state.ui_ctx, mr, th.bg_overlay, th.border, th.radius_md, th.border_px, th.shadow_px)
+            var ix = mr.x + th.pad_xs
+            var iy = mr.y + th.pad_xs
+            var iw = mr.w - th.pad_xs * 2.0
+            if ui_context_menu_item(state.ui_ctx, ui_id("ac_light"), UiRect(ix, iy, iw, ih), String("SceneLight (Point)"), String("48B SoA"), ICON_LIGHT):
+                var c = EditorCommand.make(CMD_ATTACH_SCENE_COMP, CMD_SRC_HUMAN); c.entity_id = eid; c.arg0 = 1
+                _ = editor_dispatch_command(state, frame, c, alloc_fn, free_fn); state.add_comp_open = 0
+            iy += ih
+            if ui_context_menu_item(state.ui_ctx, ui_id("ac_mat"), UiRect(ix, iy, iw, ih), String("PbrMaterial"), String("48B SoA"), ICON_MATERIAL):
+                var c = EditorCommand.make(CMD_ATTACH_SCENE_COMP, CMD_SRC_HUMAN); c.entity_id = eid; c.arg0 = 2
+                _ = editor_dispatch_command(state, frame, c, alloc_fn, free_fn); state.add_comp_open = 0
+            iy += ih
+            if ui_context_menu_item(state.ui_ctx, ui_id("ac_cam"), UiRect(ix, iy, iw, ih), String("SceneCamera"), String("48B SoA"), ICON_CAMERA):
+                var c = EditorCommand.make(CMD_ATTACH_SCENE_COMP, CMD_SRC_HUMAN); c.entity_id = eid; c.arg0 = 3
+                _ = editor_dispatch_command(state, frame, c, alloc_fn, free_fn); state.add_comp_open = 0
+            iy += ih
+            if ui_context_menu_item(state.ui_ctx, ui_id("ac_env"), UiRect(ix, iy, iw, ih), String("SceneEnvironment"), String("48B SoA"), ICON_SIRIUS):
+                var c = EditorCommand.make(CMD_ATTACH_SCENE_COMP, CMD_SRC_HUMAN); c.entity_id = eid; c.arg0 = 4
+                _ = editor_dispatch_command(state, frame, c, alloc_fn, free_fn); state.add_comp_open = 0
+            iy += ih
+            var has_vel = mask256.has(1)
+            if ui_context_menu_item(state.ui_ctx, ui_id("ac_vel"), UiRect(ix, iy, iw, ih), String("Remove Velocity") if has_vel else String("Velocity"), String("SOA"), ICON_VELOCITY):
+                var vcmd = EditorCommand.make(CMD_TOGGLE_VELOCITY, CMD_SRC_HUMAN); vcmd.entity_id = eid
+                _ = editor_dispatch_command(state, frame, vcmd, alloc_fn, free_fn); state.add_comp_open = 0
+            iy += ih
+            var has_data = mask256.has(7)
+            if ui_context_menu_item(state.ui_ctx, ui_id("ac_data"), UiRect(ix, iy, iw, ih), String("Remove Custom Data") if has_data else String("Custom Data"), String("SOA"), ICON_GPU_SLOT):
+                var dcmd = EditorCommand.make(CMD_TOGGLE_DATA, CMD_SRC_HUMAN); dcmd.entity_id = eid
+                _ = editor_dispatch_command(state, frame, dcmd, alloc_fn, free_fn); state.add_comp_open = 0
+            if state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT) and not mr.contains(state.ui_ctx.input.mouse_x, state.ui_ctx.input.mouse_y):
+                state.add_comp_open = 0
+                state.layout_dirty = 1
+            ui_overlay_end(state.ui_ctx)
 
         # Material / Albedo Tint Color Picker (#RRGGBB + Visual HSV)
         var col_card = ui_next_rect(state.ui_ctx, 0.0, state.ui_ctx.theme.scaled(56.0))

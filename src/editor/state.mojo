@@ -73,6 +73,12 @@ comptime GIZMO_AXIS_UNIFORM: UInt32 = 7
 comptime BOTTOM_TAB_CONSOLE: UInt32 = 0
 comptime BOTTOM_TAB_ASSETS: UInt32 = 1
 
+comptime TREE_FILTER_ALL: UInt32 = 0
+comptime TREE_FILTER_MESH: UInt32 = 1
+comptime TREE_FILTER_LIGHT: UInt32 = 2
+comptime TREE_FILTER_CAM: UInt32 = 3
+comptime TREE_FILTER_DYN: UInt32 = 4
+
 comptime ASSET_FILTER_ALL: UInt32 = 0
 comptime ASSET_FILTER_GEOM: UInt32 = 1
 comptime ASSET_FILTER_ORBS: UInt32 = 2
@@ -390,6 +396,19 @@ struct EditorWorldState(Copyable, Movable):
     var ctx_menu_y: Float32
     var ctx_menu_eid: UInt64
 
+    var app_menu_open: UInt32
+    var create_menu_open: UInt32
+    var add_comp_open: UInt32
+    var cmd_palette_open: UInt32
+    var cmd_palette_buf: StaticTuple[UInt8, 64]
+    var cmd_palette_len: Int32
+    var tree_filter_chip: UInt32
+    var cam_anim_active: UInt32
+    var cam_anim_goal_tx: Float32
+    var cam_anim_goal_ty: Float32
+    var cam_anim_goal_tz: Float32
+    var cam_anim_goal_dist: Float32
+
     var undo: UndoStack
     var checkpoints: CheckpointBank
     var ui_ctx: UiContext
@@ -498,6 +517,18 @@ struct EditorWorldState(Copyable, Movable):
         self.ctx_menu_x = 0.0
         self.ctx_menu_y = 0.0
         self.ctx_menu_eid = INVALID_ENTITY
+        self.app_menu_open = 0
+        self.create_menu_open = 0
+        self.add_comp_open = 0
+        self.cmd_palette_open = 0
+        self.cmd_palette_buf = StaticTuple[UInt8, 64](fill=0)
+        self.cmd_palette_len = 0
+        self.tree_filter_chip = TREE_FILTER_ALL
+        self.cam_anim_active = 0
+        self.cam_anim_goal_tx = 0.18
+        self.cam_anim_goal_ty = 1.08
+        self.cam_anim_goal_tz = -0.45
+        self.cam_anim_goal_dist = 6.05
         self.undo = UndoStack()
         self.checkpoints = CheckpointBank()
         self.ui_ctx = UiContext()

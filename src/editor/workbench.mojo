@@ -67,6 +67,11 @@ from ui.ui import (
 from editor.ai_bridge import ai_poll_and_sync
 from editor.ai_panel import draw_ai_panel
 from editor.asset_browser import asset_drag_interact_and_draw
+from editor.command_palette import (
+    draw_app_file_menu,
+    draw_command_palette,
+    step_camera_focus_anim,
+)
 from editor.commands import (
     CMD_DELETE,
     CMD_DUPLICATE,
@@ -286,6 +291,13 @@ def _process_shortcuts(
                 _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_LOAD_SCENE, CMD_SRC_HUMAN), alloc_fn, free_fn)
             elif c == 68 or c == 100:  # Ctrl+D
                 _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_DUPLICATE, CMD_SRC_HUMAN), alloc_fn, free_fn)
+            elif c == 75 or c == 107:  # Ctrl+K Bilingual Command Palette
+                state.cmd_palette_open = 0 if state.cmd_palette_open != 0 else 1
+                state.cmd_palette_len = 0
+                state.app_menu_open = 0
+                state.create_menu_open = 0
+                state.add_comp_open = 0
+                state.layout_dirty = 1
             elif c == 73 or c == 105:  # Ctrl+I Toggle AI Assistant panel
                 state.viewport_maximized = 0
                 state.ai.open = 0 if state.ai.open != 0 else 1
@@ -330,8 +342,9 @@ def _process_shortcuts(
         elif c == KEY_SPACE or c == 32:  # Space Play / Pause PIE
             _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_TOGGLE, CMD_SRC_HUMAN), alloc_fn, free_fn)
         elif c == KEY_ESC:
-            if state.ctx_menu_open != 0:
-                state.ctx_menu_open = 0
+            if state.cmd_palette_open != 0 or state.app_menu_open != 0 or state.create_menu_open != 0 or state.add_comp_open != 0 or state.ctx_menu_open != 0:
+                state.cmd_palette_open = 0; state.app_menu_open = 0; state.create_menu_open = 0
+                state.add_comp_open = 0; state.ctx_menu_open = 0
                 state.layout_dirty = 1
             elif state.shortcuts_open != 0:
                 state.shortcuts_open = 0
@@ -590,6 +603,7 @@ def step_workbench_world(
     var can_try_idle = (
         state.ecs.sim_running == 0
         and not ai_active
+        and state.cam_anim_active == 0
         and frame.input_count == 0
         and state.layout_dirty == 0
         and frame.pick_drain_frames == 0
@@ -603,6 +617,7 @@ def step_workbench_world(
     )
     if can_try_idle:
         rhi_step_and_sync(state.ecs, frame, vp.w, vp.h, dispatch_fn, has_dispatch)
+        _ = rhi_sync_world_lights_and_env(state.ecs, frame.camera_gpu_ptr)
         if state.view_mode != VIEW_MODE_3D and frame.camera_gpu_ptr != 0:
             write_ortho_2d_camera_gpu(
                 Pointer[CameraDataGPU, MutUntrackedOrigin](unsafe_from_address=Int(frame.camera_gpu_ptr)),
@@ -646,13 +661,16 @@ def step_workbench_world(
     draw_inspector_panel(state, frame, caps, layout.right_panel, alloc_fn, free_fn)
     draw_ai_panel(state, frame, layout.ai_panel, alloc_fn, free_fn)
     draw_console_panel(state, frame, layout.console, alloc_fn, free_fn)
+    draw_app_file_menu(state, frame, layout.topbar.h, alloc_fn, free_fn)
+    draw_command_palette(state, frame, fb_w, fb_h, alloc_fn, free_fn)
     draw_shortcuts_overlay(state, fb_w, fb_h)
 
     # 2. Shortcuts (suppressed when text input / float scrubber owns keyboard)
     _process_shortcuts(state, frame, alloc_fn, free_fn)
 
-    # 3. Viewport camera + 3D/2D Gizmo interaction & overlay + GPU pick drain
+    # 3. Viewport camera + smooth eased focus + 3D/2D Gizmo interaction & overlay + GPU pick drain
     viewport_update_camera(state, vp, frame.dt_seconds)
+    _ = step_camera_focus_anim(state, frame.dt_seconds)
     var aspect = vp.w / max(vp.h, Float32(1.0))
     if state.view_mode != VIEW_MODE_3D:
         state.last_cam = build_ortho_2d_camera_gpu(aspect, state.ortho_zoom, state.ortho_pan_x, state.ortho_pan_y)
@@ -743,5 +761,10 @@ def _theme_key(state: EditorWorldState) -> UInt64:
     bits |= UInt64(state.profiler_open & 1) << 12
     bits |= UInt64(state.bottom_tab & 1) << 13
     bits |= UInt64(state.gizmo_mode & 3) << 14
-    bits |= UInt64(state.custom_accent_rgba) << 16
+    bits |= UInt64(state.app_menu_open & 1) << 16
+    bits |= UInt64(state.create_menu_open & 1) << 17
+    bits |= UInt64(state.add_comp_open & 1) << 18
+    bits |= UInt64(state.cmd_palette_open & 1) << 19
+    bits |= UInt64(state.tree_filter_chip & 7) << 20
+    bits |= UInt64(state.custom_accent_rgba) << 24
     return bits
