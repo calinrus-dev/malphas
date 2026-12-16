@@ -7,6 +7,7 @@
 // - Spatial reuse (cs_sirius_spatial): 4-tap R2 neighborhood with ReSTIR GI Jacobian |J| and pairwise MIS.
 
 #include "scene_common.slang"
+#include "sdf_distance.slang"
 
 [[vk::constant_id(0)]] const uint SPEC_HW_RAY_QUERY   = 1u;
 [[vk::constant_id(1)]] const uint SPEC_SIRIUS_GUIDING = 1u;
@@ -239,9 +240,7 @@ float sample_sdf_clipmap(float3 p, out uint out_cas) {
     int3 ic = clamp(int3(round(rel / vsize + float3(63.5f, 63.5f, 63.5f))), int3(0, 0, 0), int3(127, 127, 127));
     uint* words = (uint*)(rpc.bda_sdf_clipmap + 64ULL);
     uint widx = (cas * 128u * 128u * 32u) + (uint(ic.z) * 128u * 32u) + (uint(ic.y) * 32u) + (uint(ic.x) >> 2u);
-    uint byte_u = (words[widx] >> ((uint(ic.x) & 3u) * 8u)) & 0xFFu;
-    int s8 = (byte_u >= 128u) ? (int(byte_u) - 256) : int(byte_u);
-    return (float(s8) * (1.0f / 127.0f)) * (vsize * hdr[0].range_voxels);
+    return sdf_decode_snorm8(words[widx], uint(ic.x) & 3u) * (vsize * hdr[0].range_voxels);
 }
 
 bool alpha_mask_candidate_solid(uint ci, uint pid, float2 b) {

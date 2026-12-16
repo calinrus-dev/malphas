@@ -3,6 +3,7 @@
 // Tier-1 HW RayQuery / Tier-0 SDF Clipmap visibility + motion-reprojected temporal EMA.
 
 #include "scene_common.slang"
+#include "sdf_distance.slang"
 
 struct SdfClipmapHeaderVol {
     float3   origin;
@@ -82,9 +83,9 @@ float sample_sdf_vol(uint64_t bda_sdf, float3 p) {
     SdfClipmapHeaderVol* hdr = (SdfClipmapHeaderVol*)bda_sdf;
     uint dim = hdr[0].dim;
     uint cc  = hdr[0].cascade_count;
-    if (dim == 0u || cc == 0u) return 100.0f;
+    if (hdr[0].flags == 0u || dim == 0u || cc == 0u) return 100.0f;
     float half_n = float(dim) * 0.5f;
-    uint8_t* vox = (uint8_t*)(bda_sdf + 64ULL);
+    uint* words = (uint*)(bda_sdf + 64ULL);
     uint c_stride = dim * dim * dim;
     for (uint c = 0u; c < cc; ++c) {
         float vsz = hdr[0].base_voxel_size * exp2(float(c));
@@ -92,7 +93,7 @@ float sample_sdf_vol(uint64_t bda_sdf, float3 p) {
         if (all(g >= float3(0.5f, 0.5f, 0.5f)) && all(g < float3(float(dim) - 0.5f, float(dim) - 0.5f, float(dim) - 0.5f))) {
             uint3 ci = uint3(g);
             uint idx = c * c_stride + (ci.z * dim + ci.y) * dim + ci.x;
-            float sn = (float(vox[idx]) * (2.0f / 255.0f)) - 1.0f;
+            float sn = sdf_decode_snorm8(words[idx >> 2u], idx & 3u);
             return sn * (hdr[0].range_voxels * vsz);
         }
     }
