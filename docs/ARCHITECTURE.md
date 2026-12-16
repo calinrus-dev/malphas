@@ -4,9 +4,13 @@ This document describes Malphas Engine's standalone Mojo libraries and layer gra
 
 ---
 
-## 1. Standalone Libraries & Unidirectional Layering
+## 1. Standalone Packages, Multi-Language SDK & Unidirectional Layering
 
-Malphas splits `src/` into **eight physically isolated standalone Mojo libraries** (`math`, `vfs`, `input`, `rg`, `sirius`, `ecs`, `physics`, `anim`) plus consumes **`stolas_ui`** (`deps/stolas/src/ui/`) and **`phoenix_audio`** (`deps/phoenix/src/phx_audio/`) — all with `__init__.mojo` package entrypoints (precompiled to `.mojoc` via `pixi run build-packages`) — alongside thin engine integration layers (`abi`, `audio`, `rhi`, `entry_player.mojo`, and isolated `editor/` / `entry_editor.mojo`). Offline asset baking (`scripts/malphas_baker.py`) and release bundling (`scripts/package_dist.py`) are never linked into runtime binaries.
+Malphas splits its codebase into **four physically isolated layers**:
+- **`packages/`** — Eight standalone Mojo libraries (`math`, `vfs`, `input`, `render_graph`, `sirius`, `ecs`, `physics`, `animation`) plus external **`stolas_ui`** (`deps/stolas/src/ui/`) and **`phoenix_audio`** (`deps/phoenix/src/phx_audio/`), all precompiled to `.mojoc` via `pixi run build-packages` with strictly `0` engine, ABI, or workbench imports.
+- **`sdk/`** — Multi-language freestanding C11 ABI facades (`sdk/capi/malphas_{ecs,physics}_capi.mojo` -> `libmalphas_ecs.so` ~102 KiB & `libmalphas_physics.so` ~40 KiB) and pure `<stdint.h>` headers (`sdk/include/`) exposing zero-copy 64B-aligned Planar SoA slab views (`MecsSlabView`, `MphysSoaView`), exact-handle binary snapshots, raycast, CCD sphere sweep, and 3D character movement to C11, C++, Rust, Zig, and Python/NumPy (`pixi run test-sdk`).
+- **`modules/`** — Opt-in engine integration modules (`scene/`, `renderer/`, `anim_runtime/`, `audio/`) wiring standalone packages to ECS and the host ABI (`modules/scene/` depends only on `packages/{math,ecs}`, enabling headless servers without renderer/audio).
+- **`runtime/`** — Final composition (`abi/` host C-ABI mirror, `player/entry_player.mojo` zero-workbench player, `workbench/` Malphas Workbench SDF editor & bilingual command bus). Offline asset baking (`scripts/malphas_baker.py`) and release bundling (`scripts/package_dist.py`) are never linked into runtime binaries.
 
 ```text
                         +---------------------------------------+
@@ -28,31 +32,30 @@ Malphas splits `src/` into **eight physically isolated standalone Mojo libraries
                        | (<= 4 scalar C-ABI args)             | MalphasSkinDesc (96 B)
                        v                                      v
 +----------------------------------------------------------------------------------+
-| src/  (Freestanding Mojo shared library: libmalphas_core.{so,dylib} / .dll)      |
+| Freestanding Mojo Core (libmalphas_core.{so,dylib} / .dll)                       |
 |                                                                                  |
-|   Standalone Layer 0 (0 internal deps — drop into any Mojo project):             |
-|     malphas_math (math/)   malphas_vfs (vfs/)   malphas_input (input/)   [abi/]  |
-|     stolas_ui (deps/stolas/src/ui/)    phoenix_audio (deps/phoenix/src/phx_audio)|
+|   packages/ Layer 0 (0 internal deps)    ◄── sdk/ (C11 ABI -> Rust/C/Python):    |
+|     math/   vfs/   input/   render_graph/       libmalphas_ecs.so                |
+|     stolas/ui (ext)    phoenix/phx_audio (ext)  libmalphas_physics.so            |
 |            |                                                                     |
-|            +------------------------+------------------------+                   |
-|            v                        v                        v                   |
-|   Standalone Layer 1 (math only — 0 abi/pal/rhi/ui/vfs/audio/editor deps):       |
-|     malphas_ecs (ecs/)     malphas_sirius (sirius/)   malphas_physics (physics/) |
-|            \                        |                        /                   |
-|             +-----------+-----------+-----------+-----------+                    |
-|                         v                       v                                |
-|   Engine Layer 2:     rhi/  (abi,math,ecs,sirius)    audio/ (abi,math,phx_audio) |
-|                         |                                                        |
-|   Engine Layer 3:  entry_player.mojo     |  Isolated Workbench (0 B in player):  |
-|                    (standalone runtime)  |    editor/  --->  entry_editor.mojo   |
+|   packages/ Layer 1 (math only — 0 abi/pal/modules/workbench deps):              |
+|     ecs/      sirius/      physics/      animation/                              |
+|            |                                                                     |
+|   modules/ (opt-in engine bridges, 0 workbench deps):                            |
+|     scene/ (math,ecs) -> renderer/ (abi,scene,...)   anim_runtime/ (abi,scene)   |
+|     audio/ (abi,math,phx_audio)                                                  |
+|            |                                                                     |
+|   runtime/ (composition):                                                        |
+|     runtime/abi/  |  runtime/player/entry_player.mojo (0 B workbench)            |
+|                   |  runtime/workbench/  --->  entry_editor.mojo                 |
 +----------------------------------------------------------------------------------+
 ```
 
-### Standalone Library Matrix
+### Standalone Package & Module Matrix
 
 Every standalone package compiles and passes its test suite inside a clean temporary `-I` directory containing **only** its allowed package(s) — verified by [`scripts/check_standalone_packages.py`](../scripts/check_standalone_packages.py) (`pixi run test-standalone`):
 
-| Library / Layer | Path | Allowed Engine Imports | Isolation Contract |
+| Package / Module | Path | Allowed Engine Imports | Isolation Contract |
 | :--- | :--- | :--- | :--- |
 | **`malphas_math`** *(Standalone)* | `packages/math/` | `math` only | Zero internal deps. Deterministic `W = 8` SIMD math, floating-origin, Clarberg oct, `RGB9E5`. |
 | **`malphas_vfs`** *(Standalone)* | `packages/vfs/` | `vfs` only | Zero internal deps. `.mpak` archives, generational `AssetRegistry`, `.mscene` binary scenes (uses caller-supplied C-ABI alloc/IO fn pointers). |
@@ -61,14 +64,16 @@ Every standalone package compiles and passes its test suite inside a clean tempo
 | **`stolas_ui`** *(External Submodule)* | `deps/stolas/src/ui/` | `ui` only | Zero internal deps. GPU-agnostic 64B SDF primitives (`UI_FLAG_BACKDROP_BLUR`, `UI_FLAG_HOVER_REVEAL`), `MUIA0001` `1024x1024` baked SDF font/icon atlas (`UiFontMetrics` + `512x512` embedded fallback), flex layout, scroll, splitters, `#RRGGBB`+HSV color picker, widgets, Z-overlays. |
 | **`phoenix_audio`** *(External Submodule)* | `deps/phoenix/src/phx_audio/` | `phx_audio` only | Zero internal deps. Zero-heap FOA/HRTF spatial DSP, 8x8 FDN reverb, `W=8` SIMD modal/waveguide physical synthesis, 2D/3D FDTD room acoustics, ITU-R BS.1770-4 true-peak limiter. |
 | **`malphas_sirius`** *(Standalone)* | `packages/sirius/` | `math`, `sirius` | Depends only on `math`. 32B `LightGuideCell`, lossless invertible spatial key, 2-choice `fmix64`, EMA, defensive MIS, 32B `SiriusReservoir` ReSTIR WRS, bilateral denoiser weights, Tier 0 `128^3` 3-cascade Global SDF Clipmap. |
-| **`malphas_ecs`** *(Standalone)* | `packages/ecs/` | `math`, `ecs` | Depends only on `math`. Planar SoA ECS, `AccessSpec` auto-DAG, `(IsA, Prefab)`, packed 32B `Aabb32` `SpatialGrid`, `BoneStreamArena`, exact-handle binary snapshots. |
-| **`malphas_physics`** *(Standalone)* | `packages/physics/` | `math`, `physics` | Depends only on `math`. 64B Planar SoA rigid-body dynamics, zero-FFI buffer-backed init, spatial hash broadphase, Sequential Impulse + Coulomb friction, `Fixed`/`Distance`/`Hinge` joints, trigger/collision ECS event buffers, fixed-timestep interpolation, `0`-write sleeping islands, `TriMesh` ray/sphere colliders, 3D raycast/spherecast/overlap. |
-| **`malphas_animation`** *(Standalone)* | `packages/animation/` | `math`, `animation` | Depends only on `math`. `SkeletonAsset` (bind pose + inverse bind matrices, zero-FFI buffer-backed init), SoA `AnimClipAsset`, Hermite/Ease/Linear curves, `PoseBuffer`, `BoneMask` partial-body layers, crossfade/additive blending, loop-continuous `RootMotionDelta`, zero-heap `AnimStateMachine`, analytic Two-Bone IK & LookAt IK. |
-| **Platform ABI** | `runtime/abi/` | `abi` only | Binary ABI mirrors (`MalphasHostTable`, `MalphasHostIoTable`, `MalphasAudioTable`, `MalphasHostRenderTable`, `MalphasSkinDesc`, `MalphasFrameState`, `MalphasVkCaps`, `MalphasInputEvent`) and `comptime` assertions. |
-| **Spatial Audio Bridge** | `modules/audio/` | `abi`, `math`, `phx_audio`, `audio` | PAL-backed 64-voice FOA/HRTF spatial world, 4× modal material impact banks, Vulkan GPU / CPU FDTD room IR baking & live `AcousticEnvProbe` calibration. Never imports `editor`. |
-| **Vulkan RHI** | `modules/renderer/` | `abi`, `math`, `ecs`, `sirius`, `rhi` | Zero-extract GPU scene mirror (`UploadRing[2]`), `FramePushConstants128`, Visibility Buffer & 3D gizmo projection. Never imports `editor`. |
-| **Standalone Player** | `runtime/player/entry_player.mojo` | `abi`, `math`, `vfs`, `input`, `audio`, `phx_audio`, `physics`, `ui`, `ecs`, `sirius`, `rhi` | Strictly **0 bytes** of `runtime/workbench/` in compiled player binaries. |
-| **Visual Workbench** | `runtime/workbench/`, `runtime/workbench/entry_editor.mojo` | All runtime layers + `editor` | Never imported by any runtime layer or `entry_player.mojo`. |
+| **`malphas_ecs`** *(Standalone + C11 SDK)* | `packages/ecs/` + `sdk/` | `math`, `ecs` | Depends only on `math`. Planar SoA ECS, `AccessSpec` auto-DAG, `(IsA, Prefab)`, `SpatialGrid`, `BoneStreamArena`, binary snapshots; C11 ABI (`libmalphas_ecs.so`). |
+| **`malphas_physics`** *(Standalone + C11 SDK)* | `packages/physics/` + `sdk/` | `math`, `physics` | Depends only on `math`. 64B Planar SoA rigid-body dynamics, zero-FFI buffer-backed init, spatial hash broadphase, Sequential Impulse, joints, triggers, `TriMesh`, raycast, CCD sphere sweep & 3D Character Controller; C11 ABI (`libmalphas_physics.so`). |
+| **`malphas_animation`** *(Standalone)* | `packages/animation/` | `math`, `animation` | Depends only on `math`. `SkeletonAsset` + `Mat3x4` Inverse Bind Matrices, SoA clips, Hermite/Ease/Linear curves, `PoseBuffer`, `BoneMask` partial-body/additive layers, root motion, `AnimStateMachine`, Two-Bone & LookAt IK. |
+| **Platform ABI** | `runtime/abi/` | `abi` only | Binary ABI mirrors (`MalphasHostTable`, `MalphasHostIoTable`, `MalphasAudioTable`, `MalphasHostRenderTable`, `MalphasSkinDesc`, `MalphasAnimClipDesc`, `MalphasFrameState`, `MalphasVkCaps`, `MalphasInputEvent`) and `comptime` assertions. |
+| **Scene Module** | `modules/scene/` | `math`, `ecs`, `scene` | 48B/64B Planar SoA scene components (`SceneLight`, `PbrMaterial`, `SceneCamera`, `SceneEnvironment`, `SceneAnimator`). Zero renderer/ABI dependency. |
+| **Renderer Module** | `modules/renderer/` | `abi`, `math`, `ecs`, `sirius`, `render_graph`, `scene`, `renderer` | Zero-extract GPU scene mirror (`UploadRing[2]`), `FramePushConstants128`, camera projection, Visibility Buffer & 3D gizmo projection. Never imports `workbench`. |
+| **Anim Runtime Module** | `modules/anim_runtime/` | `abi`, `math`, `ecs`, `animation`, `scene`, `anim_runtime` | `SkinRuntime` + `SkinAnimGraph` (per-slot `AnimStateMachine`, `BoneMask`/additive layers, Two-Bone/LookAt IK, ECS `SceneAnimator` sync). Never imports `workbench`. |
+| **Spatial Audio Module** | `modules/audio/` | `abi`, `math`, `phx_audio`, `audio` | PAL-backed 64-voice FOA/HRTF spatial world, 4× modal material impact banks, Vulkan GPU / CPU FDTD room IR baking. Never imports `workbench`. |
+| **Standalone Player** | `runtime/player/` | `packages/*`, `modules/*`, `abi`, `player` | Strictly **0 bytes** of `runtime/workbench/` in compiled player binaries. |
+| **Visual Workbench** | `runtime/workbench/` | All runtime layers + `workbench` | Never imported by any package, module, or `runtime/player/`. |
 
 Static import layering, freestanding rules, file-size caps, and clean nomenclature are audited automatically by [`scripts/check_hygiene.py`](../scripts/check_hygiene.py), [`scripts/verify_abi.py`](../scripts/verify_abi.py), and [`scripts/check_standalone_packages.py`](../scripts/check_standalone_packages.py).
 

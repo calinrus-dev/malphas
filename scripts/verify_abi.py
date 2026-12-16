@@ -32,7 +32,7 @@ def verify_editor_isolation() -> None:
 
 
 def verify_c_abi_header_rules() -> None:
-    for header in (ROOT / "pal").glob("*.h"):
+    for header in [*(ROOT / "pal").glob("*.h"), *(ROOT / "sdk" / "include").glob("*.h")]:
         raw = header.read_text(encoding="utf-8")
         stripped = re.sub(r"/\*.*?\*/", "", raw, flags=re.DOTALL)
         stripped = re.sub(r"//.*", "", stripped)
