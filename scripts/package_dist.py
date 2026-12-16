@@ -25,19 +25,23 @@ STANDALONE_PACKAGES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("math", "src", ()),
     ("vfs", "src", ()),
     ("input", "src", ()),
+    ("rg", "src", ()),
     ("ui", "deps/stolas/src", ()),
     ("phx_audio", "deps/phoenix/src", ()),
     ("sirius", "src", ("math",)),
     ("ecs", "src", ("math",)),
     ("physics", "src", ("math",)),
+    ("anim", "src", ("math",)),
 )
 
 CONSUMER_SMOKE_MOJO = """\"\"\"Out-of-tree consumer smoke test using ONLY precompiled .mojoc packages (zero src/ access).\"\"\"
 
+from std.collections import List
 from std.ffi import external_call
-from math import Vec3f, TILE_WIDTH, verify_xform_layouts
+from math import Vec3f, Quat, TILE_WIDTH, verify_xform_layouts
 from vfs import MpakReader, MpakSlice, VFS_OK, mpak_open, mpak_read_slice, verify_vfs_layouts
 from input import InputActionMap, verify_input_layouts
+from rg import RenderGraph, rg_reset, verify_render_graph_layouts
 from ui import UI_ATLAS_W, UI_ATLAS_H, verify_all_ui_layouts
 from phx_audio import AcousticEnvProbe, AudioArena, Fdtd2DSolver
 from sirius import (
@@ -47,26 +51,47 @@ from sirius import (
     make_spatial_guide_key,
     verify_sirius_layouts,
 )
-from ecs import EcsWorld, verify_ecs_layouts
-from physics import PhysicsWorld, verify_physics_layouts
+from ecs import EcsWorld, AllocPagesFn, COMP_TRANSFORM, verify_ecs_layouts
+from physics import (
+    BodyDesc,
+    PhysicsWorld,
+    physics_spawn_body,
+    physics_step,
+    physics_world_init_in_buffer,
+    physics_world_required_bytes,
+    verify_physics_layouts,
+)
+from anim import AnimStateMachine, PoseBuffer, verify_anim_core_layouts
 
 
 def main() raises:
     verify_xform_layouts()
     verify_vfs_layouts()
     verify_input_layouts()
+    verify_render_graph_layouts()
     verify_all_ui_layouts()
     verify_sirius_layouts()
     verify_ecs_layouts()
     verify_physics_layouts()
-    var v = Vec3f(1.0, 2.0, 3.0)
+    verify_anim_core_layouts()
+    var v = Vec3f(1.0, 2.0, 3.0) + Vec3f(0.5, 0.0, -0.5)
     var imap = InputActionMap.empty()
+    var pbuf = List[UInt8](length=Int(physics_world_required_bytes(64)) + 64, fill=0)
     var pworld = PhysicsWorld.empty()
+    if physics_world_init_in_buffer(pworld, Int(pbuf.unsafe_ptr()), UInt64(len(pbuf)), 64) != 0:
+        raise Error("physics_world_init_in_buffer failed")
+    _ = physics_spawn_body(pworld, BodyDesc.dynamic_sphere(Vec3f(0.0, 4.0, 0.0), 0.5, 1.0))
+    physics_step(pworld, Float32(1.0 / 60.0))
+    var rg = RenderGraph()
+    rg_reset(rg)
+    var fsm = AnimStateMachine()
+    var pose = PoseBuffer(4)
+    _ = fsm.state_count + pose.bone_count
     var probe = AcousticEnvProbe.default_room()
     _ = imap.axis(0)
     _ = pworld.body_count
     _ = probe.rt60_mid
-    comptime assert TILE_WIDTH == 8 and UI_ATLAS_W == 512 and UI_ATLAS_H == 512
+    comptime assert TILE_WIDTH == 8 and UI_ATLAS_W == 512 and UI_ATLAS_H == 512 and COMP_TRANSFORM > 0
     var key = make_spatial_guide_key(v, Vec3f(0.0, 1.0, 0.0), Float32(0.5), UInt32(0))
     var res = SiriusReservoir.empty()
     var sdf_hdr = SdfClipmapHeader.default_at(Vec3f(0.0, 0.0, 0.0), Float32(0.125))
@@ -92,7 +117,7 @@ def main() raises:
     if mpak_read_slice(rdr, "mesh/0.mmesh", sl) != VFS_OK or sl.size < 64:
         raise Error("missing mesh/0.mmesh in bundled showcase.mpak")
     external_call["free", NoneType](OpaquePointer[MutUntrackedOrigin](unsafe_from_address=buf))
-    print("PASS EXTERNAL PACKAGE CONSUMER | imported 8 .mojoc packages & verified bundled showcase.mpak")
+    print("PASS EXTERNAL PACKAGE CONSUMER | imported 10 .mojoc packages & verified bundled showcase.mpak")
 """
 
 

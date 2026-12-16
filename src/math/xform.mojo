@@ -1,4 +1,4 @@
-from std.math import round, sqrt
+from std.math import cos, round, sin, sqrt
 from std.sys import size_of
 from math.vec import TILE_WIDTH, TileF32, Vec3f
 
@@ -49,6 +49,92 @@ def sincos_tile_fast(x: TileF32) -> Tuple[TileF32, TileF32]:
 
 
 @fieldwise_init
+struct Quat(TrivialRegisterPassable):
+    """Scalar unit quaternion (x, y, z, w) for freestanding 3D transforms & skeletal animation."""
+    var x: Float32
+    var y: Float32
+    var z: Float32
+    var w: Float32
+
+    @staticmethod
+    @always_inline
+    def identity() -> Self:
+        return Self(0.0, 0.0, 0.0, 1.0)
+
+    @staticmethod
+    @always_inline
+    def from_axis_angle(axis: Vec3f, angle_rad: Float32) -> Self:
+        var n = axis.normalized()
+        var half = angle_rad * Float32(0.5)
+        var s = sin(half)
+        var c = cos(half)
+        return Self(n.x * s, n.y * s, n.z * s, c)
+
+    @staticmethod
+    @always_inline
+    def from_yaw(yaw_rad: Float32) -> Self:
+        var half = yaw_rad * Float32(0.5)
+        return Self(0.0, sin(half), 0.0, cos(half))
+
+    @always_inline
+    def normalized(self) -> Self:
+        var l2 = self.x * self.x + self.y * self.y + self.z * self.z + self.w * self.w
+        if l2 <= Float32(1e-20):
+            return Self.identity()
+        var inv = Float32(1.0) / sqrt(l2)
+        return Self(self.x * inv, self.y * inv, self.z * inv, self.w * inv)
+
+    @always_inline
+    def conjugate(self) -> Self:
+        return Self(-self.x, -self.y, -self.z, self.w)
+
+    @always_inline
+    def mul(self, b: Self) -> Self:
+        return Self(
+            self.w * b.x + self.x * b.w + self.y * b.z - self.z * b.y,
+            self.w * b.y - self.x * b.z + self.y * b.w + self.z * b.x,
+            self.w * b.z + self.x * b.y - self.y * b.x + self.z * b.w,
+            self.w * b.w - self.x * b.x - self.y * b.y - self.z * b.z,
+        )
+
+    @always_inline
+    def nlerp(self, b: Self, t: Float32) -> Self:
+        var d = self.x * b.x + self.y * b.y + self.z * b.z + self.w * b.w
+        var s: Float32 = -1.0 if d < 0.0 else 1.0
+        var om = Float32(1.0) - t
+        return Self(
+            self.x * om + (b.x * s) * t,
+            self.y * om + (b.y * s) * t,
+            self.z * om + (b.z * s) * t,
+            self.w * om + (b.w * s) * t,
+        ).normalized()
+
+    @always_inline
+    def rotate_vec3(self, v: Vec3f) -> Vec3f:
+        var qv = Vec3f(self.x, self.y, self.z)
+        var t = qv.cross(v) * Float32(2.0)
+        return v + t * self.w + qv.cross(t)
+
+    @always_inline
+    def to_mat3x4(self, pos: Vec3f = Vec3f(0.0, 0.0, 0.0), scale: Vec3f = Vec3f(1.0, 1.0, 1.0)) -> Mat3x4:
+        var xx = self.x * self.x; var yy = self.y * self.y; var zz = self.z * self.z
+        var xy = self.x * self.y; var xz = self.x * self.z; var yz = self.y * self.z
+        var wx = self.w * self.x; var wy = self.w * self.y; var wz = self.w * self.z
+        return Mat3x4(
+            (Float32(1.0) - Float32(2.0) * (yy + zz)) * scale.x,
+            (Float32(2.0) * (xy + wz)) * scale.x,
+            (Float32(2.0) * (xz - wy)) * scale.x,
+            (Float32(2.0) * (xy - wz)) * scale.y,
+            (Float32(1.0) - Float32(2.0) * (xx + zz)) * scale.y,
+            (Float32(2.0) * (yz + wx)) * scale.y,
+            (Float32(2.0) * (xz + wy)) * scale.z,
+            (Float32(2.0) * (yz - wx)) * scale.z,
+            (Float32(1.0) - Float32(2.0) * (xx + yy)) * scale.z,
+            pos.x, pos.y, pos.z,
+        )
+
+
+@fieldwise_init
 struct QuatTile(TrivialRegisterPassable):
     """8-wide SoA unit quaternion tile (x, y, z, w)."""
     var x: TileF32
@@ -86,6 +172,39 @@ struct Mat3x4(TrivialRegisterPassable):
             0.0, 1.0, 0.0,
             0.0, 0.0, 1.0,
             0.0, 0.0, 0.0,
+        )
+
+    @always_inline
+    def mul(self, b: Self) -> Self:
+        return Self(
+            self.c0x * b.c0x + self.c1x * b.c0y + self.c2x * b.c0z,
+            self.c0y * b.c0x + self.c1y * b.c0y + self.c2y * b.c0z,
+            self.c0z * b.c0x + self.c1z * b.c0y + self.c2z * b.c0z,
+            self.c0x * b.c1x + self.c1x * b.c1y + self.c2x * b.c1z,
+            self.c0y * b.c1x + self.c1y * b.c1y + self.c2y * b.c1z,
+            self.c0z * b.c1x + self.c1z * b.c1y + self.c2z * b.c1z,
+            self.c0x * b.c2x + self.c1x * b.c2y + self.c2x * b.c2z,
+            self.c0y * b.c2x + self.c1y * b.c2y + self.c2y * b.c2z,
+            self.c0z * b.c2x + self.c1z * b.c2y + self.c2z * b.c2z,
+            self.c0x * b.c3x + self.c1x * b.c3y + self.c2x * b.c3z + self.c3x,
+            self.c0y * b.c3x + self.c1y * b.c3y + self.c2y * b.c3z + self.c3y,
+            self.c0z * b.c3x + self.c1z * b.c3y + self.c2z * b.c3z + self.c3z,
+        )
+
+    @always_inline
+    def transform_point(self, p: Vec3f) -> Vec3f:
+        return Vec3f(
+            self.c0x * p.x + self.c1x * p.y + self.c2x * p.z + self.c3x,
+            self.c0y * p.x + self.c1y * p.y + self.c2y * p.z + self.c3y,
+            self.c0z * p.x + self.c1z * p.y + self.c2z * p.z + self.c3z,
+        )
+
+    @always_inline
+    def transform_dir(self, d: Vec3f) -> Vec3f:
+        return Vec3f(
+            self.c0x * d.x + self.c1x * d.y + self.c2x * d.z,
+            self.c0y * d.x + self.c1y * d.y + self.c2y * d.z,
+            self.c0z * d.x + self.c1z * d.y + self.c2z * d.z,
         )
 
 

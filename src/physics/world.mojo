@@ -254,13 +254,34 @@ struct PhysicsWorld(Copyable, Movable):
         return Pointer[ContactManifold, MutUntrackedOrigin](unsafe_from_address=self.storage_ptr + self.off_contacts)
 
 
-def physics_world_init(
+def physics_world_required_bytes(max_bodies: Int = 16384) -> UInt64:
+    """Returns exact 4K-aligned backing bytes required for `physics_world_init_in_buffer`."""
+    var cap = _round_tile(max(max_bodies, 64))
+    var contact_cap = max(cap * 4, 256)
+    var hash_node_cap = max(cap * BROADPHASE_NODE_MULT, 1024)
+    var f32_bytes = _align64(cap * 4)
+    var u32_bytes = _align64(cap * 4)
+    var u64_bytes = _align64(cap * 8)
+    var cur = f32_bytes * 29 + u32_bytes * 5 + u64_bytes
+    cur += _align64(MAX_PLANE_BODIES * 4)
+    cur += _align64(contact_cap * size_of[ContactManifold]())
+    cur += _align64(HASH_TABLE_SIZE * 4)
+    cur += _align64(hash_node_cap * 4) * 2
+    return UInt64((cur + 4095) & ~4095)
+
+
+def physics_world_init_in_buffer(
     mut world: PhysicsWorld,
-    alloc_fn: PhysicsAllocFn,
+    base_addr: Int,
+    byte_len: UInt64,
     max_bodies: Int = 16384,
     cell_size: Float32 = 2.0,
 ) -> Int32:
-    """Allocates a single 64B-aligned Planar SoA backing slab for `max_bodies`."""
+    """Initializes a Planar SoA PhysicsWorld inside a caller-owned buffer (e.g. `List[UInt8]`, zero FFI)."""
+    var req = physics_world_required_bytes(max_bodies)
+    if base_addr == 0 or byte_len < req + 64:
+        return -1
+    var aligned = (base_addr + 63) & ~63
     var cap = _round_tile(max(max_bodies, 64))
     var contact_cap = max(cap * 4, 256)
     var hash_node_cap = max(cap * BROADPHASE_NODE_MULT, 1024)
@@ -317,15 +338,27 @@ def physics_world_init(
     world.off_hash_body = cur; cur += _align64(hash_node_cap * 4)
     world.off_pair_stamp = cur; cur += u32_bytes
 
-    var total_bytes = UInt64((cur + 4095) & ~4095)
+    world.storage_ptr = aligned
+    world.storage_bytes = req
+    physics_world_reset(world)
+    return 0
+
+
+def physics_world_init(
+    mut world: PhysicsWorld,
+    alloc_fn: PhysicsAllocFn,
+    max_bodies: Int = 16384,
+    cell_size: Float32 = 2.0,
+) -> Int32:
+    """Allocates a single 64B-aligned Planar SoA backing slab for `max_bodies`."""
+    var total_bytes = physics_world_required_bytes(max_bodies)
     var mem = alloc_fn(total_bytes, 64)
     if not mem:
         return -1
-
+    var rc = physics_world_init_in_buffer(world, Int(mem.value()), total_bytes + 64, max_bodies, cell_size)
     world.storage_ptr = Int(mem.value())
     world.storage_bytes = total_bytes
-    physics_world_reset(world)
-    return 0
+    return rc
 
 
 def physics_world_destroy(mut world: PhysicsWorld, free_fn: PhysicsFreeFn):

@@ -28,6 +28,8 @@ from .types import (
 )
 from .world import (
     PhysicsWorld,
+    physics_world_required_bytes,
+    physics_world_init_in_buffer,
     physics_world_init,
     physics_world_destroy,
     physics_world_reset,
