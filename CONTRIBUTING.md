@@ -22,6 +22,8 @@ Keep tests compact and output-oriented (target public contracts and observable m
 4. **Sirius Radiometric Unbiasedness Gate:** Any change touching `packages/sirius/` or `shaders/sirius_*.slang` must verify `< 0.001%` stratified Hammersley and `< 0.01%` R2 relative white-furnace bias, exact spherical PDF normalization ($\int_{S^2} p(\omega)\,d\omega = 1$), `0` `NaN`/`Inf` outputs, lossless invertible spatial-key parity, and identical `SPEC_SIRIUS_GUIDING = 0` behavior.
 5. **Full Mojo Test Suite & Packaging:** `pixi run test` and `pixi run dist` must pass with zero warnings (`0` editor symbols/bytes in player binaries and zstd shipping bundles).
 
+For skeletal import changes, extend the multi-clip fixture in `scripts/malphas_baker.py` and run `pixi run test-baker`. Check the emitted archive and the error path for a later invalid channel.
+
 ## Licensing
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in Malphas Engine is dual-licensed under `MIT OR Apache-2.0` ([LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE)), without additional terms or conditions.

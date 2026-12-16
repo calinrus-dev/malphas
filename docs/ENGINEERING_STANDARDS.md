@@ -75,6 +75,8 @@ All memory in `src/` originates from PAL virtual page pools (`alloc_pages` / `fr
 
 ## 5. C11, Sanitizer, Standalone & Fuzzing Discipline
 
+Run `pixi run test-baker` for asset importer changes. Implicit and explicit linear keys must produce identical archives. Unsupported joint interpolation and malformed keys must leave the last valid archive intact.
+
 ### 5.1. C11 PAL Gate (`pal/`)
 - **Strict Compiler Flags:** Zero warnings allowed under both:
   - Linux/macOS: `clang` and `gcc` with `-std=c11 -Wall -Wextra -Werror -Wpedantic -O2` (covering `pal/`, `deps/stolas/pal/`, and `deps/phoenix/pal/` sources: `pal_posix.c`, `pal_audio.c`, `pal_stream.c`, `pal_ai.c`, `pal_ai_tools.c`, `stolas_jobs.c`, `stolas_xcb.c`, `stolas_wayland.c`, `stolas_kgen_shim.c`, `stolas_vk_alloc.c`, `phx_audio_io.c`, `phx_audio_backends.c`, `phx_vk_fdtd.c`, `vk_bootstrap.c`, `vk_graph.c`, `vk_mesh.c`, `vk_tex.c`, `vk_rt.c`, `vk_sirius.c`, `vk_swarm.c`, `vk_device.c`, `vk_pipelines.c`, `vk_renderer.c`)

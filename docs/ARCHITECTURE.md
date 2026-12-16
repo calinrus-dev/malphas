@@ -251,6 +251,8 @@ Sirius is Malphas's **Radiance-Cached Path Guiding (RCPG)** system, authored wit
 
 ## Skeletal & Morph-Target Animation Data Flow
 
+Each joint channel stores one time and one four-float value per key. A three-component translation or scale has a zero fourth component. This layout carries neither an interpolation tag nor cubic tangents. The baker accepts dense linear channels only. The C and Mojo samplers normalize linearly blended rotation quaternions.
+
 ```text
 .mpak (MSKIN001 skin/*.mskin + MANIM001 anim/0..15.manim + MMORP001 morph/*.mmorph)
    -> pal/vk_skin.c: loads skeletons, up to 16 clips (MalphasAnimClipDesc 40 B), up to 8 morph

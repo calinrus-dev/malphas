@@ -1136,9 +1136,33 @@ def _mat4_to_row3x4(m: list[float]) -> tuple[float, ...]:
     )
 
 
+def _decode_joint_keys(
+    gltf: dict, buffers: list[bytes], samp: dict, rotation: bool, label: str,
+) -> tuple[list[tuple[float, ...]], list[tuple[float, ...]]]:
+    mode = samp.get("interpolation", "LINEAR")
+    if mode != "LINEAR":
+        raise ValueError(f"{label} uses unsupported interpolation {mode!r}. Export LINEAR keys.")
+    src, dst = samp.get("input", -1), samp.get("output", -1)
+    accessors = gltf["accessors"]
+    if any(not isinstance(i, int) or not 0 <= i < len(accessors) for i in (src, dst)):
+        raise ValueError(f"{label} has an invalid accessor index")
+    times, values = accessors[src], accessors[dst]
+    if "sparse" in times or "sparse" in values:
+        raise ValueError(f"{label} uses unsupported sparse animation data")
+    if times["type"] != "SCALAR" or times["componentType"] != 5126:
+        raise ValueError(f"{label} requires scalar float times")
+    shape = "VEC4" if rotation else "VEC3"
+    packed = rotation and values.get("normalized") and values["componentType"] in (5120, 5121, 5122, 5123)
+    if values["type"] != shape or (values["componentType"] != 5126 and not packed):
+        raise ValueError(f"{label} requires {shape} values with a valid component type")
+    if times["count"] < 1 or times["count"] != values["count"]:
+        raise ValueError(f"{label} requires one value per key and at least one key")
+    return _decode_accessor(gltf, buffers, src), _decode_accessor(gltf, buffers, dst)
+
+
 def load_gltf_or_glb_instanced(
     path: Path, normalize_unit: bool = False, max_tex_size: int = 256, instanced: bool = False
-) -> tuple[list[BakedMesh], list[BakedMaterial], list[BakedInstance]]:
+) -> tuple[list[BakedMesh], list[BakedMaterial], list[BakedInstance], list[bytes]]:
     raw = path.read_bytes()
     glb_bin: bytes | None = None
 
@@ -1491,40 +1515,35 @@ def load_gltf_or_glb_instanced(
     if primary_skin_joints and gltf_anims:
         node_to_joint = {nid: j for j, nid in enumerate(primary_skin_joints)}
         path_map = {"translation": 0, "rotation": 1, "scale": 2}
-        for anim_obj in gltf_anims[:16]:
+        for clip_idx, anim_obj in enumerate(gltf_anims[:16]):
             samplers = anim_obj.get("samplers", [])
             ch_recs: list[tuple[int, int, int, int]] = []
             all_times: list[float] = []
             all_vals: list[float] = []
             max_t = 0.0
-            for ch in anim_obj.get("channels", []):
+            for ch_idx, ch in enumerate(anim_obj.get("channels", [])):
                 tgt = ch.get("target", {})
                 if "node" not in tgt or tgt.get("path") not in path_map:
                     continue
                 jidx = node_to_joint.get(int(tgt["node"]))
-                s_i = int(ch.get("sampler", -1))
-                if jidx is None or s_i < 0 or s_i >= len(samplers):
+                if jidx is None:
                     continue
+                label = f"animation {clip_idx} ({anim_obj.get('name', 'unnamed')}), channel {ch_idx} ({tgt['path']})"
+                s_i = ch.get("sampler", -1)
+                if not isinstance(s_i, int) or not 0 <= s_i < len(samplers):
+                    raise ValueError(f"{label} has an invalid sampler index")
                 samp = samplers[s_i]
-                t_raw = _decode_accessor(gltf, buffers, int(samp["input"]))
-                v_raw = _decode_accessor(gltf, buffers, int(samp["output"]))
-                kcnt = min(len(t_raw), len(v_raw))
-                if kcnt == 0:
-                    continue
-                koff = len(all_times)
-                ch_recs.append((jidx, path_map[tgt["path"]], koff, kcnt))
-                for k in range(kcnt):
-                    tv = float(t_raw[k][0])
-                    if tv > max_t:
-                        max_t = tv
+                rotation = tgt["path"] == "rotation"
+                t_raw, v_raw = _decode_joint_keys(gltf, buffers, samp, rotation, label)
+                ch_recs.append((jidx, path_map[tgt["path"]], len(all_times), len(t_raw)))
+                for k, ((tv,), vr) in enumerate(zip(t_raw, v_raw)):
+                    if not math.isfinite(tv) or tv < 0 or (k and tv <= all_times[-1]):
+                        raise ValueError(f"{label} has invalid time at key {k}. Expected increasing nonnegative times.")
+                    if not all(map(math.isfinite, vr)) or (rotation and not any(vr)):
+                        raise ValueError(f"{label} has an invalid value at key {k}")
                     all_times.append(tv)
-                    vr = v_raw[k]
-                    all_vals.extend([
-                        float(vr[0]) if len(vr) > 0 else 0.0,
-                        float(vr[1]) if len(vr) > 1 else 0.0,
-                        float(vr[2]) if len(vr) > 2 else 0.0,
-                        float(vr[3]) if len(vr) > 3 else 0.0,
-                    ])
+                    all_vals.extend(vr if rotation else (*vr, 0.0))
+                max_t = max(max_t, all_times[-1])
             if ch_recs and all_times:
                 ab = bytearray(struct.pack("<QIIIfII", MANIM_MAGIC, ASSET_VERSION, len(ch_recs), len(all_times), max(max_t, 0.01), 1, 0))
                 for r_ch in ch_recs:
@@ -2134,7 +2153,9 @@ def run_baker_self_test() -> int:
         s_rot2 = struct.pack("<12f", 0.0, 0.0, 0.0, 1.0,  0.0, 0.0, -0.382683, 0.92388,  0.0, 0.0, 0.0, 1.0)
         s_morph0 = struct.pack("<12f", 0.0, 0.0, 0.0,  0.0, 0.0, 0.0,  0.15, 0.25, 0.0,  -0.15, 0.25, 0.0)
         s_morph1 = struct.pack("<12f", 0.0, 0.0, 0.0,  0.0, 0.0, 0.0,  0.0, 0.0, 0.2,  0.0, 0.0, -0.2)
-        s_chunks = (s_pos, s_idx, s_jnt, s_wgt, s_ibm, s_tim, s_rot, s_rot2, s_morph0, s_morph1)
+        cubic = b"".join(bytes(16) + s_rot2[i:i+16] + bytes(16) for i in range(0, len(s_rot2), 16))
+        s_chunks = (s_pos, s_idx, s_jnt, s_wgt, s_ibm, s_tim, s_rot, s_rot2, s_morph0, s_morph1,
+                    cubic, struct.pack("<3f", 0.0, 0.0, 1.0))
         s_bin = b"".join(s_chunks)
         (tmp / "skin.bin").write_bytes(s_bin)
         offs = [0]
@@ -2198,6 +2219,39 @@ def run_baker_self_test() -> int:
         sk_st = bake_gltf_to_mpak(skin_gltf, skin_pak, instanced=True)
         assert sk_st["skins"] == 1 and sk_st["morphs"] == 1 and sk_st["anim_clips"] == 2 and sk_st["has_anim"] is True
         assert inspect_mpak(skin_pak) == 0
+        original = skin_pak.read_bytes()
+        sampler = gltf_skin["animations"][1]["samplers"][0]
+        del sampler["interpolation"]
+        skin_gltf.write_text(json.dumps(gltf_skin), encoding="utf-8")
+        bake_gltf_to_mpak(skin_gltf, skin_pak, instanced=True)
+        assert skin_pak.read_bytes() == original  # glTF defaults to LINEAR
+
+        def expect_clip_error(message: str) -> None:
+            skin_gltf.write_text(json.dumps(gltf_skin), encoding="utf-8")
+            try:
+                bake_gltf_to_mpak(skin_gltf, skin_pak, instanced=True)
+            except ValueError as exc:
+                assert "bend_right" in str(exc) and "channel 0" in str(exc) and message in str(exc), exc
+            else:
+                raise AssertionError(f"Expected animation import error containing {message!r}")
+            assert skin_pak.read_bytes() == original
+
+        accessors = gltf_skin["accessors"]
+        accessors.append({**accessors[7], "bufferView": 10, "count": 9})
+        for mode in ("STEP", "CUBICSPLINE", "UNKNOWN"):
+            sampler["output"] = 10 if mode == "CUBICSPLINE" else 7
+            sampler["interpolation"] = mode
+            expect_clip_error(mode)
+        sampler["output"] = 7
+        del sampler["interpolation"]
+        for field, invalid, message in (("count", 2, "one value"), ("type", "VEC3", "VEC4"), ("sparse", {}, "sparse")):
+            output = accessors[7]
+            accessors[7] = {**output, field: invalid}
+            expect_clip_error(message)
+            accessors[7] = output
+        sampler["input"] = len(accessors)
+        accessors.append({**accessors[5], "bufferView": 11})
+        expect_clip_error("time at key 1")
         print("PASS BAKER SELF-TEST | glTF 2.0 T*R*S + PNG + KTX2 + ALPHA_MASK + ALPHA_BLEND + MSKIN001 + multi-clip MANIM001 + MMORP001 verified")
     return 0
 
@@ -2261,10 +2315,13 @@ def main() -> int:
     if not args.in_path or not args.out_path:
         parser.error("Provide --in <file.glb|.gltf> --out <out.mpak>, --generate-showcase, --inspect, or --self-test")
 
-    stats = bake_gltf_to_mpak(
-        args.in_path, args.out_path, normalize_unit=args.normalize_unit,
-        max_tex_size=args.max_tex_size, instanced=args.instanced,
-    )
+    try:
+        stats = bake_gltf_to_mpak(
+            args.in_path, args.out_path, normalize_unit=args.normalize_unit,
+            max_tex_size=args.max_tex_size, instanced=args.instanced,
+        )
+    except ValueError as exc:
+        parser.error(f"{args.in_path}: {exc}")
     print(
         f"PASS BAKER | in={args.in_path} -> mpak={args.out_path} "
         f"meshes={stats['meshes']} insts={stats['instances']} mats={stats['materials']} "

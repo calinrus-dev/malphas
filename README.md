@@ -118,7 +118,10 @@ pixi run test
 pixi run run-editor
 pixi run run-player
 
-# 3. Bake any custom .glb / .gltf asset into an .mpak and inspect it
+# 3. Bake a .glb / .gltf asset into .mpak and inspect it.
+# Joint animation accepts dense LINEAR keys (the glTF default).
+# STEP and CUBICSPLINE stop the bake before replacing the output.
+# Re-export affected source clips with sampled linear keys and check the poses.
 pixi run baker --in path/to/model.glb --out build/assets/custom.mpak --normalize-unit
 pixi run baker --inspect build/assets/custom.mpak
 

@@ -4,6 +4,15 @@ Milestone plan for Malphas Engine. Milestones are ordered by the dominant end-to
 
 ---
 
+## Integration order
+
+1. **Skeletal import.** Reject unsupported interpolation and mismatched keys before replacing a valid archive. Preserve implicit and explicit `LINEAR` output. Native step and cubic sampling require matching C and Mojo implementations.
+2. **Frame measurements.** Validate Linux loop intervals, actual render passes and swarm resources. Report GPU pass times separately from frame cadence.
+3. **SDK memory contracts.** Test caller-owned physics storage and partial ECS view queries from C. Document ownership and view lifetimes.
+4. **Linux SDK alpha.** Verify a relocatable library and header bundle with checksums and out-of-tree consumers before publishing.
+5. **Small playable game.** Exercise input, animation, physics, audio and packaging through a full play and restart cycle on desktop and Android.
+6. **Rust bindings.** Cover the calls exercised by the game and prevent structural changes while views are borrowed.
+
 ## Overview
 
 | Milestone | Focus | Status | Benchmarks / Gates |

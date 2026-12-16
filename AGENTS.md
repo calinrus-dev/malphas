@@ -23,4 +23,5 @@ Rules for AI coding agents and automated contributors working in `malphas-engine
 4. **Testing Budget & Blind QA Separation:**
    - Write compact, table-driven, output-oriented tests (`<= 1.5x` production diff lines where practical).
    - Run `python3 scripts/check_hygiene.py`, `python3 scripts/verify_abi.py --compile-pal`, `python3 scripts/check_standalone_packages.py`, and `pixi run test` before declaring completion.
+   - Keep joint sampler validation in the offline baker. Changes to interpolation support must cover both the C and Mojo samplers.
    - If delegating review to a QA subagent, restrict QA strictly to reproducible bugs, UB, ABI mismatches, standalone isolation regressions, or radiometric bias violations (`>= 0.001%` stratified / `>= 0.01%` R2 furnace bias), followed by a final diff prune.
