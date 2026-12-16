@@ -58,6 +58,7 @@ from ecs.world import (
     ecs_transition_component,
 )
 from rhi.scene_components import SceneCompIds, rhi_lookup_scene_comp_ids
+from rhi.skin_runtime import skin_runtime_get_slot
 from sirius.light_guide import LightGuideCell
 from ui.ui import (
     ICON_CAMERA,
@@ -106,6 +107,7 @@ from editor.commands import (
     CMD_FLAG_HAS_X,
     CMD_FLAG_HAS_Y,
     CMD_FLAG_HAS_Z,
+    CMD_SET_ANIM,
     CMD_SET_FIELD_F32,
     CMD_SET_TRANSFORM,
     CMD_SRC_HUMAN,
@@ -648,6 +650,49 @@ def draw_inspector_panel(
             state.layout_dirty = 1
     else:
         ui_label(state.ui_ctx, ui_next_rect(state.ui_ctx, 0.0, 24.0), String("No entity selected"), state.ui_ctx.theme.text_muted)
+
+    # Skeletal Animation & Morph Targets Card (bilingual CMD_SET_ANIM)
+    if state.skin.slot_count > 0:
+        var sl = skin_runtime_get_slot(state.skin, 0)
+        var n_clips = min(Int(sl.desc.clip_count) if sl.desc.clip_count > 0 else 1, 4)
+        var n_morphs = min(Int(sl.desc.morph_target_count), 4)
+        var row_h = state.ui_ctx.theme.scaled(22.0)
+        var card_h = state.ui_ctx.theme.scaled(56.0) + (row_h + gap if n_clips > 1 else Float32(0.0)) + Float32(n_morphs) * (row_h + gap)
+        var ar = ui_next_rect(state.ui_ctx, 0.0, card_h)
+        ui_panel(state.ui_ctx, ar, state.ui_ctx.theme.bg_card, state.ui_ctx.theme.border_subtle, state.ui_ctx.theme.radius_md, 1)
+        var ay = ar.y + state.ui_ctx.theme.scaled(5.0)
+        var aw = max(ar.w - pad * 2.0, Float32(80.0))
+        ui_label(state.ui_ctx, UiRect(ar.x + pad, ay, aw, state.ui_ctx.theme.scaled(16.0)), String("Animation & Morphs"), state.ui_ctx.theme.text_secondary, state.ui_ctx.theme.font_sm)
+        ay += state.ui_ctx.theme.scaled(21.0)
+        var play_w = state.ui_ctx.theme.scaled(58.0)
+        if ui_button(state.ui_ctx, ui_id("anim_play"), UiRect(ar.x + pad, ay, play_w, row_h), String("Pause") if sl.playing != 0 else String("Play")):
+            var ac = EditorCommand.make(CMD_SET_ANIM, CMD_SRC_HUMAN)
+            ac.arg0 = 0; ac.arg1 = 0; ac.f0 = Float32(0.0) if sl.playing != 0 else Float32(1.0)
+            _ = editor_dispatch_command(state, frame, ac, alloc_fn, free_fn)
+        var sp_v = sl.speed
+        var sp_r = UiRect(ar.x + pad + play_w + gap, ay, max(aw - play_w - gap, Float32(44.0)), row_h)
+        if ui_float_scrubber(state.ui_ctx, ui_id("anim_spd"), sp_r, String("x"), sp_v, 0.02, 0.0, 3.0, 0, 2).changed:
+            var sc = EditorCommand.make(CMD_SET_ANIM, CMD_SRC_HUMAN)
+            sc.arg0 = 0; sc.arg1 = 2; sc.f0 = sp_v
+            _ = editor_dispatch_command(state, frame, sc, alloc_fn, free_fn)
+        ay += row_h + gap
+        if n_clips > 1:
+            var cw = (aw - gap * Float32(n_clips - 1)) / Float32(n_clips)
+            for ci in range(n_clips):
+                var lbl = String("C0") if ci == 0 else (String("C1") if ci == 1 else (String("C2") if ci == 2 else String("C3")))
+                if ui_button(state.ui_ctx, ui_id_u64(ui_id("anim_c"), UInt64(ci)), UiRect(ar.x + pad + Float32(ci) * (cw + gap), ay, cw, row_h), lbl, sl.active_clip == UInt32(ci)):
+                    var cc = EditorCommand.make(CMD_SET_ANIM, CMD_SRC_HUMAN)
+                    cc.arg0 = 0; cc.arg1 = 1; cc.f0 = Float32(ci); cc.f1 = Float32(0.25)
+                    _ = editor_dispatch_command(state, frame, cc, alloc_fn, free_fn)
+            ay += row_h + gap
+        for mi in range(n_morphs):
+            var mw = sl.get_morph(mi)
+            var ml = String("M0") if mi == 0 else (String("M1") if mi == 1 else (String("M2") if mi == 2 else String("M3")))
+            if ui_float_scrubber(state.ui_ctx, ui_id_u64(ui_id("anim_m"), UInt64(mi)), UiRect(ar.x + pad, ay, aw, row_h), ml, mw, 0.02, -1.0, 1.5, 0, 2).changed:
+                var mc = EditorCommand.make(CMD_SET_ANIM, CMD_SRC_HUMAN)
+                mc.arg0 = 0; mc.arg1 = 3; mc.f0 = Float32(mi); mc.f1 = mw
+                _ = editor_dispatch_command(state, frame, mc, alloc_fn, free_fn)
+            ay += row_h + gap
 
     # Live Sirius 32B RCPG + Planar ECS Telemetry Card
     var live_samples: UInt64 = 0

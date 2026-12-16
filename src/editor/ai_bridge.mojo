@@ -61,6 +61,7 @@ from editor.commands import (
     CMD_PLAY_TOGGLE,
     CMD_REDO,
     CMD_SAVE_SCENE,
+    CMD_SET_ANIM,
     CMD_SET_CAMERA,
     CMD_SET_FIELD_F32,
     CMD_SET_SELECTION,
@@ -658,6 +659,14 @@ def ai_execute_tool_json(
         cmd.kind = CMD_SET_SIRIUS_GI
         cmd.arg0 = 2
         _ = _json_get_u32(req_ptr, req_len, "enabled", cmd.arg0)
+    elif _bytes_eq(tim, tlen, "set_animation"):
+        cmd.kind = CMD_SET_ANIM
+        _ = _json_get_u32(req_ptr, req_len, "slot", cmd.arg0)
+        _ = _json_get_u32(req_ptr, req_len, "action", cmd.arg1)
+        _ = _json_get_f32(req_ptr, req_len, "value", cmd.f0)
+        cmd.f1 = Float32(0.25) if cmd.arg1 == 1 else Float32(0.0)
+        _ = _json_get_f32(req_ptr, req_len, "blend", cmd.f1)
+        _ = _json_get_f32(req_ptr, req_len, "weight", cmd.f1)
     else:
         known = False
 

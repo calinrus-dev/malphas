@@ -104,12 +104,16 @@ MALPHAS_STATIC_ASSERT(offsetof(MalphasHostIoTable, read_file) == 0, "IoTable.rea
 MALPHAS_STATIC_ASSERT(offsetof(MalphasHostIoTable, write_file) == 8, "IoTable.write_file");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasHostIoTable, audio_table_ptr) == 16, "IoTable.audio_table_ptr");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasHostIoTable, render_table_ptr) == 24, "IoTable.render_table_ptr");
+MALPHAS_STATIC_ASSERT(sizeof(MalphasAnimClipDesc) == 40, "MalphasAnimClipDesc size");
 MALPHAS_STATIC_ASSERT(sizeof(MalphasSkinDesc) == 96, "MalphasSkinDesc size");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasSkinDesc, parents_ptr) == 16, "SkinDesc.parents_ptr");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasSkinDesc, clip_channel_count) == 64, "SkinDesc.clip_channel_count");
+MALPHAS_STATIC_ASSERT(offsetof(MalphasSkinDesc, clip_count) == 80, "SkinDesc.clip_count");
+MALPHAS_STATIC_ASSERT(offsetof(MalphasSkinDesc, clips_ptr) == 88, "SkinDesc.clips_ptr");
 MALPHAS_STATIC_ASSERT(sizeof(MalphasHostRenderTable) == 64, "MalphasHostRenderTable size");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasHostRenderTable, skin_set_palette) == 24, "RenderTable.skin_set_palette");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasHostRenderTable, skin_generation) == 32, "RenderTable.skin_generation");
+MALPHAS_STATIC_ASSERT(offsetof(MalphasHostRenderTable, skin_set_morph_weights) == 40, "RenderTable.skin_set_morph_weights");
 MALPHAS_STATIC_ASSERT(sizeof(MalphasAudioTable) == 64, "MalphasAudioTable size");
 MALPHAS_STATIC_ASSERT(sizeof(MalphasAudioTelemetry) == 64, "MalphasAudioTelemetry size");
 MALPHAS_STATIC_ASSERT(sizeof(MalphasFdtdBakeDesc) == 64, "MalphasFdtdBakeDesc size");

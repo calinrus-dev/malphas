@@ -34,6 +34,7 @@ MTEX_MAGIC = 0x313030305845544D   # "MTEX0001"
 MINST_MAGIC = 0x3130303054534E49  # "MINST001"
 MSKIN_MAGIC = 0x313030304E494B53  # "MSKIN001"
 MANIM_MAGIC = 0x313030304D494E41  # "MANIM001"
+MMORP_MAGIC = 0x31303050524F4D4D  # "MMORP001"
 ASSET_VERSION = 1
 
 MTEX_FMT_RGBA8_SRGB = 1
@@ -54,6 +55,7 @@ MPAK_KIND_MINST = 5
 MPAK_KIND_MAT_FLAGS = 6
 MPAK_KIND_MSKIN = 7
 MPAK_KIND_MANIM = 8
+MPAK_KIND_MMORP = 9
 
 MAT_FLAG_ALPHA_MASK = 4
 MAT_FLAG_DOUBLE_SIDED = 8
@@ -115,6 +117,7 @@ class BakedMesh:
     indices: list[int]
     material_index: int  # 1-based material ID (matches ECS convention)
     skin_blob: bytes | None = field(default=None, repr=False)
+    morph_blob: bytes | None = field(default=None, repr=False)
 
 
 def fnv1a_64(data: bytes) -> int:
@@ -1440,7 +1443,36 @@ def load_gltf_or_glb_instanced(
                 j_raw = _decode_accessor(gltf, buffers, int(attrs["JOINTS_0"]))
                 w_raw = _decode_accessor(gltf, buffers, int(attrs["WEIGHTS_0"]))
                 skin_blob = _pack_skin_blob(new_id, s_idx, j_raw, w_raw)
-            meshes.append(BakedMesh(sub_name, positions, normals, uvs, tangents, indices, mat_idx, skin_blob))
+            morph_blob: bytes | None = None
+            targets = prim.get("targets", [])[:8]
+            if targets:
+                vcount = len(positions)
+                tcount = len(targets)
+                def_w = mdesc.get("weights", [])
+                weights = [float(def_w[t]) if t < len(def_w) else 0.0 for t in range(tcount)]
+                pos_deltas: list[float] = []
+                nrm_deltas: list[float] = []
+                for tgt in targets:
+                    if "POSITION" in tgt:
+                        pd_raw = _decode_accessor(gltf, buffers, int(tgt["POSITION"]))
+                        for k in range(vcount):
+                            v = pd_raw[k] if k < len(pd_raw) else (0.0, 0.0, 0.0)
+                            pos_deltas.extend((float(v[0]), float(v[1]), float(v[2])))
+                    else:
+                        pos_deltas.extend([0.0] * (vcount * 3))
+                    if "NORMAL" in tgt:
+                        nd_raw = _decode_accessor(gltf, buffers, int(tgt["NORMAL"]))
+                        for k in range(vcount):
+                            v = nd_raw[k] if k < len(nd_raw) else (0.0, 0.0, 0.0)
+                            nrm_deltas.extend((float(v[0]), float(v[1]), float(v[2])))
+                    else:
+                        nrm_deltas.extend([0.0] * (vcount * 3))
+                mb = bytearray(struct.pack("<Q6I", MMORP_MAGIC, ASSET_VERSION, new_id, tcount, vcount, 0, 0))
+                mb.extend(struct.pack(f"<{tcount}f", *weights))
+                mb.extend(struct.pack(f"<{len(pos_deltas)}f", *pos_deltas))
+                mb.extend(struct.pack(f"<{len(nrm_deltas)}f", *nrm_deltas))
+                morph_blob = bytes(mb)
+            meshes.append(BakedMesh(sub_name, positions, normals, uvs, tangents, indices, mat_idx, skin_blob, morph_blob))
             if instanced:
                 unique_map[key] = (new_id, mat_idx)
                 instances.append(BakedInstance(_mat4_to_row3x4(world_m), new_id, mat_idx, 1))
@@ -1455,53 +1487,53 @@ def load_gltf_or_glb_instanced(
             for m in meshes:
                 m.positions = [((p[0] - cx) / ext, (p[1] - cy) / ext, (p[2] - cz) / ext) for p in m.positions]
 
-    anim_blob: bytes | None = None
+    anim_blobs: list[bytes] = []
     if primary_skin_joints and gltf_anims:
         node_to_joint = {nid: j for j, nid in enumerate(primary_skin_joints)}
-        anim0 = gltf_anims[0]
-        samplers = anim0.get("samplers", [])
         path_map = {"translation": 0, "rotation": 1, "scale": 2}
-        ch_recs: list[tuple[int, int, int, int]] = []
-        all_times: list[float] = []
-        all_vals: list[float] = []
-        max_t = 0.0
-        for ch in anim0.get("channels", []):
-            tgt = ch.get("target", {})
-            if "node" not in tgt or tgt.get("path") not in path_map:
-                continue
-            jidx = node_to_joint.get(int(tgt["node"]))
-            s_i = int(ch.get("sampler", -1))
-            if jidx is None or s_i < 0 or s_i >= len(samplers):
-                continue
-            samp = samplers[s_i]
-            t_raw = _decode_accessor(gltf, buffers, int(samp["input"]))
-            v_raw = _decode_accessor(gltf, buffers, int(samp["output"]))
-            kcnt = min(len(t_raw), len(v_raw))
-            if kcnt == 0:
-                continue
-            koff = len(all_times)
-            ch_recs.append((jidx, path_map[tgt["path"]], koff, kcnt))
-            for k in range(kcnt):
-                tv = float(t_raw[k][0])
-                if tv > max_t:
-                    max_t = tv
-                all_times.append(tv)
-                vr = v_raw[k]
-                all_vals.extend([
-                    float(vr[0]) if len(vr) > 0 else 0.0,
-                    float(vr[1]) if len(vr) > 1 else 0.0,
-                    float(vr[2]) if len(vr) > 2 else 0.0,
-                    float(vr[3]) if len(vr) > 3 else 0.0,
-                ])
-        if ch_recs and all_times:
-            ab = bytearray(struct.pack("<QIIIfII", MANIM_MAGIC, ASSET_VERSION, len(ch_recs), len(all_times), max(max_t, 0.01), 1, 0))
-            for r_ch in ch_recs:
-                ab.extend(struct.pack("<4I", *r_ch))
-            ab.extend(struct.pack(f"<{len(all_times)}f", *all_times))
-            ab.extend(struct.pack(f"<{len(all_vals)}f", *all_vals))
-            anim_blob = bytes(ab)
+        for anim_obj in gltf_anims[:16]:
+            samplers = anim_obj.get("samplers", [])
+            ch_recs: list[tuple[int, int, int, int]] = []
+            all_times: list[float] = []
+            all_vals: list[float] = []
+            max_t = 0.0
+            for ch in anim_obj.get("channels", []):
+                tgt = ch.get("target", {})
+                if "node" not in tgt or tgt.get("path") not in path_map:
+                    continue
+                jidx = node_to_joint.get(int(tgt["node"]))
+                s_i = int(ch.get("sampler", -1))
+                if jidx is None or s_i < 0 or s_i >= len(samplers):
+                    continue
+                samp = samplers[s_i]
+                t_raw = _decode_accessor(gltf, buffers, int(samp["input"]))
+                v_raw = _decode_accessor(gltf, buffers, int(samp["output"]))
+                kcnt = min(len(t_raw), len(v_raw))
+                if kcnt == 0:
+                    continue
+                koff = len(all_times)
+                ch_recs.append((jidx, path_map[tgt["path"]], koff, kcnt))
+                for k in range(kcnt):
+                    tv = float(t_raw[k][0])
+                    if tv > max_t:
+                        max_t = tv
+                    all_times.append(tv)
+                    vr = v_raw[k]
+                    all_vals.extend([
+                        float(vr[0]) if len(vr) > 0 else 0.0,
+                        float(vr[1]) if len(vr) > 1 else 0.0,
+                        float(vr[2]) if len(vr) > 2 else 0.0,
+                        float(vr[3]) if len(vr) > 3 else 0.0,
+                    ])
+            if ch_recs and all_times:
+                ab = bytearray(struct.pack("<QIIIfII", MANIM_MAGIC, ASSET_VERSION, len(ch_recs), len(all_times), max(max_t, 0.01), 1, 0))
+                for r_ch in ch_recs:
+                    ab.extend(struct.pack("<4I", *r_ch))
+                ab.extend(struct.pack(f"<{len(all_times)}f", *all_times))
+                ab.extend(struct.pack(f"<{len(all_vals)}f", *all_vals))
+                anim_blobs.append(bytes(ab))
 
-    return meshes, materials, instances, anim_blob
+    return meshes, materials, instances, anim_blobs
 
 
 def load_gltf_or_glb(
@@ -1854,7 +1886,7 @@ def bake_gltf_to_mpak(
     in_path: Path, out_mpak: Path, normalize_unit: bool = False, max_tex_size: int = 256,
     instanced: bool = False,
 ) -> dict:
-    meshes, materials, instances, anim_blob = load_gltf_or_glb_instanced(
+    meshes, materials, instances, anim_blobs = load_gltf_or_glb_instanced(
         in_path, normalize_unit=normalize_unit, max_tex_size=max_tex_size, instanced=instanced
     )
     if not meshes:
@@ -1873,15 +1905,19 @@ def bake_gltf_to_mpak(
     total_verts = 0
     total_tris = 0
     skin_count = 0
+    morph_count = 0
     for idx, mesh in enumerate(meshes):
         entries.append((f"mesh/{idx}.mmesh", MPAK_KIND_MMESH, pack_mmesh(mesh)))
         if mesh.skin_blob is not None:
             entries.append((f"skin/{idx}.mskin", MPAK_KIND_MSKIN, mesh.skin_blob))
             skin_count += 1
+        if mesh.morph_blob is not None:
+            entries.append((f"morph/{idx}.mmorph", MPAK_KIND_MMORP, mesh.morph_blob))
+            morph_count += 1
         total_verts += len(mesh.positions)
         total_tris += len(mesh.indices) // 3
-    if anim_blob is not None:
-        entries.append(("anim/0.manim", MPAK_KIND_MANIM, anim_blob))
+    for a_idx, ab in enumerate(anim_blobs):
+        entries.append((f"anim/{a_idx}.manim", MPAK_KIND_MANIM, ab))
 
     tex_count = 0
     embedded_tex = 0
@@ -1923,7 +1959,9 @@ def bake_gltf_to_mpak(
         "vertices": total_verts,
         "triangles": total_tris,
         "skins": skin_count,
-        "has_anim": anim_blob is not None,
+        "morphs": morph_count,
+        "anim_clips": len(anim_blobs),
+        "has_anim": len(anim_blobs) > 0,
         "bytes": total_bytes,
     }
 
@@ -2093,10 +2131,14 @@ def run_baker_self_test() -> int:
         )
         s_tim = struct.pack("<3f", 0.0, 0.5, 1.0)
         s_rot = struct.pack("<12f", 0.0, 0.0, 0.0, 1.0,  0.0, 0.0, 0.382683, 0.92388,  0.0, 0.0, 0.0, 1.0)
-        s_bin = s_pos + s_idx + s_jnt + s_wgt + s_ibm + s_tim + s_rot
+        s_rot2 = struct.pack("<12f", 0.0, 0.0, 0.0, 1.0,  0.0, 0.0, -0.382683, 0.92388,  0.0, 0.0, 0.0, 1.0)
+        s_morph0 = struct.pack("<12f", 0.0, 0.0, 0.0,  0.0, 0.0, 0.0,  0.15, 0.25, 0.0,  -0.15, 0.25, 0.0)
+        s_morph1 = struct.pack("<12f", 0.0, 0.0, 0.0,  0.0, 0.0, 0.0,  0.0, 0.0, 0.2,  0.0, 0.0, -0.2)
+        s_chunks = (s_pos, s_idx, s_jnt, s_wgt, s_ibm, s_tim, s_rot, s_rot2, s_morph0, s_morph1)
+        s_bin = b"".join(s_chunks)
         (tmp / "skin.bin").write_bytes(s_bin)
         offs = [0]
-        for chunk in (s_pos, s_idx, s_jnt, s_wgt, s_ibm, s_tim, s_rot):
+        for chunk in s_chunks:
             offs.append(offs[-1] + len(chunk))
         gltf_skin = {
             "asset": {"version": "2.0"},
@@ -2108,13 +2150,26 @@ def run_baker_self_test() -> int:
                 {"name": "tip_bone", "translation": [0.0, 0.5, 0.0]},
             ],
             "skins": [{"joints": [1, 2], "inverseBindMatrices": 4}],
-            "animations": [{
-                "channels": [{"sampler": 0, "target": {"node": 2, "path": "rotation"}}],
-                "samplers": [{"input": 5, "output": 6, "interpolation": "LINEAR"}],
-            }],
+            "animations": [
+                {
+                    "name": "bend_left",
+                    "channels": [{"sampler": 0, "target": {"node": 2, "path": "rotation"}}],
+                    "samplers": [{"input": 5, "output": 6, "interpolation": "LINEAR"}],
+                },
+                {
+                    "name": "bend_right",
+                    "channels": [{"sampler": 0, "target": {"node": 2, "path": "rotation"}}],
+                    "samplers": [{"input": 5, "output": 7, "interpolation": "LINEAR"}],
+                },
+            ],
             "meshes": [{
                 "name": "glass_arm",
-                "primitives": [{"attributes": {"POSITION": 0, "JOINTS_0": 2, "WEIGHTS_0": 3}, "indices": 1, "material": 0, "mode": 4}],
+                "weights": [0.25, 0.0],
+                "primitives": [{
+                    "attributes": {"POSITION": 0, "JOINTS_0": 2, "WEIGHTS_0": 3},
+                    "targets": [{"POSITION": 8}, {"POSITION": 9}],
+                    "indices": 1, "material": 0, "mode": 4,
+                }],
             }],
             "materials": [{
                 "alphaMode": "BLEND",
@@ -2128,9 +2183,12 @@ def run_baker_self_test() -> int:
                 {"bufferView": 4, "componentType": 5126, "count": 2, "type": "MAT4"},
                 {"bufferView": 5, "componentType": 5126, "count": 3, "type": "SCALAR"},
                 {"bufferView": 6, "componentType": 5126, "count": 3, "type": "VEC4"},
+                {"bufferView": 7, "componentType": 5126, "count": 3, "type": "VEC4"},
+                {"bufferView": 8, "componentType": 5126, "count": 4, "type": "VEC3"},
+                {"bufferView": 9, "componentType": 5126, "count": 4, "type": "VEC3"},
             ],
             "bufferViews": [
-                {"buffer": 0, "byteOffset": offs[i], "byteLength": offs[i + 1] - offs[i]} for i in range(7)
+                {"buffer": 0, "byteOffset": offs[i], "byteLength": offs[i + 1] - offs[i]} for i in range(len(s_chunks))
             ],
             "buffers": [{"uri": "skin.bin", "byteLength": len(s_bin)}],
         }
@@ -2138,9 +2196,9 @@ def run_baker_self_test() -> int:
         skin_gltf.write_text(json.dumps(gltf_skin), encoding="utf-8")
         skin_pak = tmp / "skin_arm.mpak"
         sk_st = bake_gltf_to_mpak(skin_gltf, skin_pak, instanced=True)
-        assert sk_st["skins"] == 1 and sk_st["has_anim"] is True
+        assert sk_st["skins"] == 1 and sk_st["morphs"] == 1 and sk_st["anim_clips"] == 2 and sk_st["has_anim"] is True
         assert inspect_mpak(skin_pak) == 0
-        print("PASS BAKER SELF-TEST | glTF 2.0 T*R*S + PNG + KTX2 + ALPHA_MASK + ALPHA_BLEND + MSKIN001 + MANIM001 verified")
+        print("PASS BAKER SELF-TEST | glTF 2.0 T*R*S + PNG + KTX2 + ALPHA_MASK + ALPHA_BLEND + MSKIN001 + multi-clip MANIM001 + MMORP001 verified")
     return 0
 
 

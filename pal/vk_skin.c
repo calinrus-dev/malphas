@@ -11,24 +11,29 @@
 
 #ifndef MALPHAS_RG_STANDALONE
 
-typedef struct SkinPush64 {
+typedef struct SkinPush128 {
     uint64_t bda_rest_pos;
     uint64_t bda_rest_attr;
     uint64_t bda_skin_verts;
     uint64_t bda_bone_palette;
     uint64_t bda_dst_pos;
     uint64_t bda_dst_attr;
+    uint64_t bda_morph_pos;
+    uint64_t bda_morph_nrm;
     uint32_t vertex_count;
     uint32_t bone_count;
+    uint32_t morph_count;
     uint32_t pad0;
-    uint32_t pad1;
-} SkinPush64;
-MALPHAS_STATIC_ASSERT(sizeof(SkinPush64) == 64, "SkinPush64 must be 64 bytes");
+    float    morph_weights[MALPHAS_SKIN_MAX_MORPHS];
+    uint32_t pad1[4];
+} SkinPush128;
+MALPHAS_STATIC_ASSERT(sizeof(SkinPush128) == 128, "SkinPush128 must be 128 bytes");
 
 typedef struct SkinnedMeshSlot {
     uint32_t  mesh_index;
     uint32_t  joint_count;
     uint32_t  vertex_count;
+    uint32_t  morph_target_count;
     int32_t*  parents;
     float*    inv_bind;   /* joint_count * 12 (row-major 3x4) */
     float*    bind_trs;   /* joint_count * 10 (tx,ty,tz, qx,qy,qz,qw, sx,sy,sz) */
@@ -36,6 +41,9 @@ typedef struct SkinnedMeshSlot {
     BdaBuffer buf_rest_attr;
     BdaBuffer buf_skin_verts;
     BdaBuffer buf_palette[FRAMES_IN_FLIGHT];
+    BdaBuffer buf_morph_pos;
+    BdaBuffer buf_morph_nrm;
+    float     morph_weights[MALPHAS_SKIN_MAX_MORPHS];
     float*    ext_palette;      /* optional Mojo malphas_animation Mat3x4[joint_count] override */
     uint32_t  ext_palette_bones;
 } SkinnedMeshSlot;
@@ -51,11 +59,13 @@ typedef struct SkinClipData {
 } SkinClipData;
 
 struct MalphasVkSkin {
-    VkPipelineLayout pipe_layout;
-    VkPipeline       pipe;
-    SkinnedMeshSlot  meshes[MALPHAS_SKIN_MAX_MESHES];
-    uint32_t         mesh_count;
-    SkinClipData     clip;
+    VkPipelineLayout    pipe_layout;
+    VkPipeline          pipe;
+    SkinnedMeshSlot     meshes[MALPHAS_SKIN_MAX_MESHES];
+    uint32_t            mesh_count;
+    SkinClipData        clips[MALPHAS_SKIN_MAX_CLIPS];
+    MalphasAnimClipDesc clip_descs[MALPHAS_SKIN_MAX_CLIPS];
+    uint32_t            clip_count;
 };
 
 static void mat3x4_from_trs(const float trs[10], float out[12]) {
@@ -150,7 +160,7 @@ int32_t malphas_vk_skin_create_pipeline(MalphasVkRenderer* r, const char* shader
     VkShaderModule cs = malphas_vk_load_spv_module(r, shader_dir, "skinning.comp.spv");
     if (!cs) return 0;
 
-    VkPushConstantRange pcr = { VK_SHADER_STAGE_COMPUTE_BIT, 0u, sizeof(SkinPush64) };
+    VkPushConstantRange pcr = { VK_SHADER_STAGE_COMPUTE_BIT, 0u, sizeof(SkinPush128) };
     VkPipelineLayoutCreateInfo plci = {
         VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0u, 0u, NULL, 1u, &pcr
     };
@@ -189,16 +199,22 @@ void malphas_vk_skin_unload(MalphasVkRenderer* r) {
         malphas_vk_destroy_bda_buffer(r, &m->buf_rest_pos);
         malphas_vk_destroy_bda_buffer(r, &m->buf_rest_attr);
         malphas_vk_destroy_bda_buffer(r, &m->buf_skin_verts);
+        malphas_vk_destroy_bda_buffer(r, &m->buf_morph_pos);
+        malphas_vk_destroy_bda_buffer(r, &m->buf_morph_nrm);
         for (uint32_t f = 0u; f < FRAMES_IN_FLIGHT; ++f) {
             malphas_vk_destroy_bda_buffer(r, &m->buf_palette[f]);
         }
         memset(m, 0, sizeof(*m));
     }
     sk->mesh_count = 0u;
-    free(sk->clip.channels);
-    free(sk->clip.times);
-    free(sk->clip.values);
-    memset(&sk->clip, 0, sizeof(sk->clip));
+    for (uint32_t c = 0u; c < sk->clip_count; ++c) {
+        free(sk->clips[c].channels);
+        free(sk->clips[c].times);
+        free(sk->clips[c].values);
+    }
+    memset(sk->clips, 0, sizeof(sk->clips));
+    memset(sk->clip_descs, 0, sizeof(sk->clip_descs));
+    sk->clip_count = 0u;
     r->render_table.skin_generation++;
 }
 
@@ -221,93 +237,143 @@ int32_t malphas_vk_skin_load_from_mpak(MalphasVkRenderer* r, const MalphasMpakVi
     const GpuMeshAsset* assets = (const GpuMeshAsset*)r->buf_mesh_assets.mapped;
 
     for (uint32_t mi = 0u; mi < r->mesh_count && sk->mesh_count < MALPHAS_SKIN_MAX_MESHES; ++mi) {
-        char path[64];
-        snprintf(path, sizeof(path), "skin/%u.mskin", mi);
-        MalphasMpakSlice sl;
-        if (malphas_mpak_find_path(mpak, path, &sl) != 0 || sl.size < sizeof(MskinHeader32)) continue;
+        char spath[64], mpath[64];
+        snprintf(spath, sizeof(spath), "skin/%u.mskin", mi);
+        snprintf(mpath, sizeof(mpath), "morph/%u.mmorph", mi);
+        MalphasMpakSlice sl, msl;
+        const int has_skin  = (malphas_mpak_find_path(mpak, spath, &sl) == 0 && sl.size >= sizeof(MskinHeader32));
+        const int has_morph = (malphas_mpak_find_path(mpak, mpath, &msl) == 0 && msl.size >= sizeof(MmorphHeader32));
+        if (!has_skin && !has_morph) continue;
 
-        MskinHeader32 hdr;
-        memcpy(&hdr, sl.data, sizeof(hdr));
-        if (hdr.magic != MALPHAS_MSKIN_MAGIC_U64 || hdr.version != MALPHAS_ASSET_VERSION_U32) continue;
-        if (hdr.joint_count == 0u || hdr.joint_count > MALPHAS_SKIN_MAX_BONES) continue;
-        if (hdr.vertex_count == 0u || hdr.vertex_count != r->mesh_vcounts[mi]) continue;
-
-        const size_t sz_par  = (size_t)hdr.joint_count * sizeof(int32_t);
-        const size_t sz_ibm  = (size_t)hdr.joint_count * 12u * sizeof(float);
-        const size_t sz_trs  = (size_t)hdr.joint_count * 10u * sizeof(float);
-        const size_t sz_sv   = (size_t)hdr.vertex_count * sizeof(GpuSkinVertex16);
-        const size_t need    = sizeof(MskinHeader32) + sz_par + sz_ibm + sz_trs + sz_sv;
-        if ((size_t)sl.size < need) continue;
-
+        const uint32_t vc = r->mesh_vcounts[mi];
+        if (vc == 0u) continue;
         SkinnedMeshSlot* slot = &sk->meshes[sk->mesh_count];
+        memset(slot, 0, sizeof(*slot));
         slot->mesh_index   = mi;
-        slot->joint_count  = hdr.joint_count;
-        slot->vertex_count = hdr.vertex_count;
-        slot->parents      = (int32_t*)malloc(sz_par);
-        slot->inv_bind     = (float*)malloc(sz_ibm);
-        slot->bind_trs     = (float*)malloc(sz_trs);
-        if (!slot->parents || !slot->inv_bind || !slot->bind_trs) {
-            malphas_vk_skin_unload(r);
-            return -2;
-        }
-        const uint8_t* ptr = sl.data + sizeof(MskinHeader32);
-        memcpy(slot->parents,  ptr, sz_par); ptr += sz_par;
-        memcpy(slot->inv_bind, ptr, sz_ibm); ptr += sz_ibm;
-        memcpy(slot->bind_trs, ptr, sz_trs); ptr += sz_trs;
+        slot->vertex_count = vc;
 
-        const VkDeviceSize pos_bytes  = (VkDeviceSize)hdr.vertex_count * 12ULL;
-        const VkDeviceSize attr_bytes = (VkDeviceSize)hdr.vertex_count * (VkDeviceSize)sizeof(GpuVertexAttr32);
-        const VkDeviceSize pal_bytes  = (VkDeviceSize)hdr.joint_count * 48ULL;
+        const VkDeviceSize pos_bytes  = (VkDeviceSize)vc * 12ULL;
+        const VkDeviceSize attr_bytes = (VkDeviceSize)vc * (VkDeviceSize)sizeof(GpuVertexAttr32);
+        int loaded_any = 0;
+
+        if (has_skin) {
+            MskinHeader32 hdr;
+            memcpy(&hdr, sl.data, sizeof(hdr));
+            if (hdr.magic == MALPHAS_MSKIN_MAGIC_U64 && hdr.version == MALPHAS_ASSET_VERSION_U32 &&
+                hdr.joint_count > 0u && hdr.joint_count <= MALPHAS_SKIN_MAX_BONES && hdr.vertex_count == vc) {
+                const size_t sz_par = (size_t)hdr.joint_count * sizeof(int32_t);
+                const size_t sz_ibm = (size_t)hdr.joint_count * 12u * sizeof(float);
+                const size_t sz_trs = (size_t)hdr.joint_count * 10u * sizeof(float);
+                const size_t sz_sv  = (size_t)vc * sizeof(GpuSkinVertex16);
+                if ((size_t)sl.size >= sizeof(MskinHeader32) + sz_par + sz_ibm + sz_trs + sz_sv) {
+                    slot->joint_count = hdr.joint_count;
+                    slot->parents     = (int32_t*)malloc(sz_par);
+                    slot->inv_bind    = (float*)malloc(sz_ibm);
+                    slot->bind_trs    = (float*)malloc(sz_trs);
+                    const VkDeviceSize pal_bytes = (VkDeviceSize)hdr.joint_count * 48ULL;
+                    if (!slot->parents || !slot->inv_bind || !slot->bind_trs ||
+                        malphas_vk_create_bda_buffer_ex(r, (VkDeviceSize)sz_sv, ssbo, host_vis, host_vis, 1u, &slot->buf_skin_verts) != 0 ||
+                        malphas_vk_create_bda_buffer_ex(r, pal_bytes, ssbo, host_vis, host_vis, 1u, &slot->buf_palette[0]) != 0 ||
+                        malphas_vk_create_bda_buffer_ex(r, pal_bytes, ssbo, host_vis, host_vis, 1u, &slot->buf_palette[1]) != 0) {
+                        malphas_vk_skin_unload(r);
+                        return -2;
+                    }
+                    const uint8_t* ptr = sl.data + sizeof(MskinHeader32);
+                    memcpy(slot->parents,  ptr, sz_par); ptr += sz_par;
+                    memcpy(slot->inv_bind, ptr, sz_ibm); ptr += sz_ibm;
+                    memcpy(slot->bind_trs, ptr, sz_trs); ptr += sz_trs;
+                    memcpy(slot->buf_skin_verts.mapped, ptr, sz_sv);
+                    loaded_any = 1;
+                }
+            }
+        }
+
+        if (has_morph) {
+            MmorphHeader32 mh;
+            memcpy(&mh, msl.data, sizeof(mh));
+            if (mh.magic == MALPHAS_MMORP_MAGIC_U64 && mh.version == MALPHAS_ASSET_VERSION_U32 &&
+                mh.target_count > 0u && mh.target_count <= MALPHAS_SKIN_MAX_MORPHS && mh.vertex_count == vc) {
+                const size_t sz_w = (size_t)mh.target_count * sizeof(float);
+                const size_t sz_d = (size_t)mh.target_count * (size_t)vc * 12u;
+                if ((size_t)msl.size >= sizeof(MmorphHeader32) + sz_w + sz_d * 2u) {
+                    if (malphas_vk_create_bda_buffer_ex(r, (VkDeviceSize)sz_d, ssbo, host_vis, host_vis, 1u, &slot->buf_morph_pos) != 0 ||
+                        malphas_vk_create_bda_buffer_ex(r, (VkDeviceSize)sz_d, ssbo, host_vis, host_vis, 1u, &slot->buf_morph_nrm) != 0) {
+                        malphas_vk_skin_unload(r);
+                        return -3;
+                    }
+                    const uint8_t* mp = msl.data + sizeof(MmorphHeader32);
+                    memcpy(slot->morph_weights, mp, sz_w); mp += sz_w;
+                    memcpy(slot->buf_morph_pos.mapped, mp, sz_d); mp += sz_d;
+                    memcpy(slot->buf_morph_nrm.mapped, mp, sz_d);
+                    slot->morph_target_count = mh.target_count;
+                    loaded_any = 1;
+                }
+            }
+        }
+        if (!loaded_any) continue;
 
         if (malphas_vk_create_bda_buffer_ex(r, pos_bytes, ssbo, host_vis, host_vis, 1u, &slot->buf_rest_pos) != 0 ||
-            malphas_vk_create_bda_buffer_ex(r, attr_bytes, ssbo, host_vis, host_vis, 1u, &slot->buf_rest_attr) != 0 ||
-            malphas_vk_create_bda_buffer_ex(r, (VkDeviceSize)sz_sv, ssbo, host_vis, host_vis, 1u, &slot->buf_skin_verts) != 0 ||
-            malphas_vk_create_bda_buffer_ex(r, pal_bytes, ssbo, host_vis, host_vis, 1u, &slot->buf_palette[0]) != 0 ||
-            malphas_vk_create_bda_buffer_ex(r, pal_bytes, ssbo, host_vis, host_vis, 1u, &slot->buf_palette[1]) != 0) {
+            malphas_vk_create_bda_buffer_ex(r, attr_bytes, ssbo, host_vis, host_vis, 1u, &slot->buf_rest_attr) != 0) {
             malphas_vk_skin_unload(r);
-            return -3;
+            return -4;
         }
-
         const size_t pos_off  = (size_t)(assets[mi].vertex_pos_bda - r->buf_verts.bda);
         const size_t attr_off = (size_t)(assets[mi].vertex_attr_bda - r->buf_attrs.bda);
         memcpy(slot->buf_rest_pos.mapped,  (const uint8_t*)r->buf_verts.mapped + pos_off,  (size_t)pos_bytes);
         memcpy(slot->buf_rest_attr.mapped, (const uint8_t*)r->buf_attrs.mapped + attr_off, (size_t)attr_bytes);
-        memcpy(slot->buf_skin_verts.mapped, ptr, sz_sv);
         sk->mesh_count++;
     }
 
-    /* Optional primary animation clip anim/0.manim */
-    MalphasMpakSlice asl;
-    if (sk->mesh_count > 0u && malphas_mpak_find_path(mpak, "anim/0.manim", &asl) == 0 &&
-        asl.size >= sizeof(ManimHeader32)) {
+    /* Load all baked animation clips anim/0.manim .. anim/15.manim */
+    for (uint32_t ci = 0u; sk->mesh_count > 0u && ci < MALPHAS_SKIN_MAX_CLIPS; ++ci) {
+        char apath[64];
+        snprintf(apath, sizeof(apath), "anim/%u.manim", ci);
+        MalphasMpakSlice asl;
+        if (malphas_mpak_find_path(mpak, apath, &asl) != 0 || asl.size < sizeof(ManimHeader32)) break;
         ManimHeader32 ah;
         memcpy(&ah, asl.data, sizeof(ah));
-        if (ah.magic == MALPHAS_MANIM_MAGIC_U64 && ah.version == MALPHAS_ASSET_VERSION_U32 &&
-            ah.channel_count > 0u && ah.keyframe_count > 0u && ah.channel_count <= 2048u && ah.keyframe_count <= 262144u) {
-            const size_t sz_ch = (size_t)ah.channel_count * sizeof(ManimChannel16);
-            const size_t sz_tm = (size_t)ah.keyframe_count * sizeof(float);
-            const size_t sz_vl = (size_t)ah.keyframe_count * 4u * sizeof(float);
-            if ((size_t)asl.size >= sizeof(ManimHeader32) + sz_ch + sz_tm + sz_vl) {
-                sk->clip.channels = (ManimChannel16*)malloc(sz_ch);
-                sk->clip.times    = (float*)malloc(sz_tm);
-                sk->clip.values   = (float*)malloc(sz_vl);
-                if (sk->clip.channels && sk->clip.times && sk->clip.values) {
-                    const uint8_t* p = asl.data + sizeof(ManimHeader32);
-                    memcpy(sk->clip.channels, p, sz_ch); p += sz_ch;
-                    memcpy(sk->clip.times,    p, sz_tm); p += sz_tm;
-                    memcpy(sk->clip.values,   p, sz_vl);
-                    sk->clip.channel_count  = ah.channel_count;
-                    sk->clip.keyframe_count = ah.keyframe_count;
-                    sk->clip.duration       = ah.duration > 1e-4f ? ah.duration : 1.0f;
-                    sk->clip.looping        = ah.looping;
-                }
-            }
+        if (ah.magic != MALPHAS_MANIM_MAGIC_U64 || ah.version != MALPHAS_ASSET_VERSION_U32 ||
+            ah.channel_count == 0u || ah.keyframe_count == 0u || ah.channel_count > 2048u || ah.keyframe_count > 262144u) {
+            continue;
         }
+        const size_t sz_ch = (size_t)ah.channel_count * sizeof(ManimChannel16);
+        const size_t sz_tm = (size_t)ah.keyframe_count * sizeof(float);
+        const size_t sz_vl = (size_t)ah.keyframe_count * 4u * sizeof(float);
+        if ((size_t)asl.size < sizeof(ManimHeader32) + sz_ch + sz_tm + sz_vl) continue;
+
+        SkinClipData* dst = &sk->clips[sk->clip_count];
+        dst->channels = (ManimChannel16*)malloc(sz_ch);
+        dst->times    = (float*)malloc(sz_tm);
+        dst->values   = (float*)malloc(sz_vl);
+        if (!dst->channels || !dst->times || !dst->values) {
+            free(dst->channels); free(dst->times); free(dst->values);
+            memset(dst, 0, sizeof(*dst));
+            continue;
+        }
+        const uint8_t* p = asl.data + sizeof(ManimHeader32);
+        memcpy(dst->channels, p, sz_ch); p += sz_ch;
+        memcpy(dst->times,    p, sz_tm); p += sz_tm;
+        memcpy(dst->values,   p, sz_vl);
+        dst->channel_count  = ah.channel_count;
+        dst->keyframe_count = ah.keyframe_count;
+        dst->duration       = ah.duration > 1e-4f ? ah.duration : 1.0f;
+        dst->looping        = ah.looping;
+
+        MalphasAnimClipDesc* cd = &sk->clip_descs[sk->clip_count];
+        cd->channels_ptr   = (uint64_t)(uintptr_t)dst->channels;
+        cd->times_ptr      = (uint64_t)(uintptr_t)dst->times;
+        cd->values_ptr     = (uint64_t)(uintptr_t)dst->values;
+        cd->channel_count  = dst->channel_count;
+        cd->keyframe_count = dst->keyframe_count;
+        cd->duration       = dst->duration;
+        cd->looping        = dst->looping;
+        sk->clip_count++;
     }
 
     if (sk->mesh_count > 0u) {
-        fprintf(stderr, "malphas-skin: loaded %u skinned mesh(es) (clip_channels=%u dur=%.2fs)\n",
-                sk->mesh_count, sk->clip.channel_count, sk->clip.duration);
+        fprintf(stderr, "malphas-skin: loaded %u animated mesh(es) (clips=%u morphs0=%u dur0=%.2fs)\n",
+                sk->mesh_count, sk->clip_count, sk->meshes[0].morph_target_count,
+                sk->clip_count > 0u ? sk->clips[0].duration : 0.0f);
     }
     r->render_table.skin_generation++;
     return (int32_t)sk->mesh_count;
@@ -327,23 +393,28 @@ static int32_t render_skin_describe(void* ctx, uint32_t slot, void* out_desc_96b
     const MalphasVkRenderer* r = (const MalphasVkRenderer*)ctx;
     if (!r || !out_desc_96b || !r->skin || slot >= r->skin->mesh_count) return -1;
     const SkinnedMeshSlot* m = &r->skin->meshes[slot];
-    const SkinClipData* c = &r->skin->clip;
     MalphasSkinDesc d;
     memset(&d, 0, sizeof(d));
-    d.mesh_index          = m->mesh_index;
-    d.joint_count         = m->joint_count;
-    d.vertex_count        = m->vertex_count;
-    d.generation          = (uint32_t)r->render_table.skin_generation;
-    d.parents_ptr         = (uint64_t)(uintptr_t)m->parents;
-    d.inv_bind_ptr        = (uint64_t)(uintptr_t)m->inv_bind;
-    d.bind_trs_ptr        = (uint64_t)(uintptr_t)m->bind_trs;
-    d.clip_channels_ptr   = (uint64_t)(uintptr_t)c->channels;
-    d.clip_times_ptr      = (uint64_t)(uintptr_t)c->times;
-    d.clip_values_ptr     = (uint64_t)(uintptr_t)c->values;
-    d.clip_channel_count  = c->channel_count;
-    d.clip_keyframe_count = c->keyframe_count;
-    d.clip_duration       = c->duration;
-    d.clip_looping        = c->looping;
+    d.mesh_index         = m->mesh_index;
+    d.joint_count        = m->joint_count;
+    d.vertex_count       = m->vertex_count;
+    d.generation         = (uint32_t)r->render_table.skin_generation;
+    d.parents_ptr        = (uint64_t)(uintptr_t)m->parents;
+    d.inv_bind_ptr       = (uint64_t)(uintptr_t)m->inv_bind;
+    d.bind_trs_ptr       = (uint64_t)(uintptr_t)m->bind_trs;
+    d.clip_count         = r->skin->clip_count;
+    d.morph_target_count = m->morph_target_count;
+    d.clips_ptr          = r->skin->clip_count > 0u ? (uint64_t)(uintptr_t)r->skin->clip_descs : 0ULL;
+    if (r->skin->clip_count > 0u) {
+        const SkinClipData* c = &r->skin->clips[0];
+        d.clip_channels_ptr   = (uint64_t)(uintptr_t)c->channels;
+        d.clip_times_ptr      = (uint64_t)(uintptr_t)c->times;
+        d.clip_values_ptr     = (uint64_t)(uintptr_t)c->values;
+        d.clip_channel_count  = c->channel_count;
+        d.clip_keyframe_count = c->keyframe_count;
+        d.clip_duration       = c->duration;
+        d.clip_looping        = c->looping;
+    }
     memcpy(out_desc_96b, &d, sizeof(d));
     return 0;
 }
@@ -352,14 +423,41 @@ static int32_t render_skin_set_palette(void* ctx, uint32_t slot, const float* ro
     return malphas_vk_skin_set_external_palette((MalphasVkRenderer*)ctx, slot, rows_3x4, bone_count);
 }
 
+static int32_t render_skin_set_morph_weights(void* ctx, uint32_t slot, const float* weights, uint32_t target_count) {
+    return malphas_vk_skin_set_morph_weights((MalphasVkRenderer*)ctx, slot, weights, target_count);
+}
+
 void* malphas_vk_renderer_render_table_ptr(void* renderer) {
     MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
     if (!r) return NULL;
-    r->render_table.ctx              = r;
-    r->render_table.skin_slot_count  = render_skin_slot_count;
-    r->render_table.skin_describe    = render_skin_describe;
-    r->render_table.skin_set_palette = render_skin_set_palette;
+    r->render_table.ctx                    = r;
+    r->render_table.skin_slot_count        = render_skin_slot_count;
+    r->render_table.skin_describe          = render_skin_describe;
+    r->render_table.skin_set_palette       = render_skin_set_palette;
+    r->render_table.skin_set_morph_weights = render_skin_set_morph_weights;
     return &r->render_table;
+}
+
+int32_t malphas_vk_skin_set_morph_weights(
+    MalphasVkRenderer* r,
+    uint32_t           skin_slot,
+    const float*       weights,
+    uint32_t           target_count
+) {
+    if (!r || !r->skin || skin_slot >= r->skin->mesh_count) return -1;
+    SkinnedMeshSlot* m = &r->skin->meshes[skin_slot];
+    if (!weights || target_count == 0u) {
+        memset(m->morph_weights, 0, sizeof(m->morph_weights));
+        return 0;
+    }
+    const uint32_t lim = target_count < MALPHAS_SKIN_MAX_MORPHS ? target_count : MALPHAS_SKIN_MAX_MORPHS;
+    for (uint32_t t = 0u; t < lim; ++t) {
+        float w = weights[t];
+        if (w < -2.0f) w = -2.0f;
+        if (w >  2.0f) w =  2.0f;
+        m->morph_weights[t] = w;
+    }
+    return 0;
 }
 
 int32_t malphas_vk_skin_set_external_palette(
@@ -395,59 +493,65 @@ void malphas_vk_skin_record(MalphasVkRenderer* r, void* cb_ptr, uint32_t fi, flo
     VkCommandBuffer cb = (VkCommandBuffer)cb_ptr;
     const GpuMeshAsset* assets = (const GpuMeshAsset*)r->buf_mesh_assets.mapped;
 
+    const SkinClipData* clip0 = (sk->clip_count > 0u) ? &sk->clips[0] : NULL;
     float t_eval = time_sec;
-    if (sk->clip.duration > 1e-4f) {
-        t_eval = fmodf(time_sec, sk->clip.duration);
-        if (t_eval < 0.0f) t_eval += sk->clip.duration;
+    if (clip0 && clip0->duration > 1e-4f) {
+        t_eval = fmodf(time_sec, clip0->duration);
+        if (t_eval < 0.0f) t_eval += clip0->duration;
     }
 
     r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sk->pipe);
     for (uint32_t i = 0u; i < sk->mesh_count; ++i) {
         SkinnedMeshSlot* m = &sk->meshes[i];
         const uint32_t nb = m->joint_count;
-        float local_trs[MALPHAS_SKIN_MAX_BONES * 10u];
-        float global_mat[MALPHAS_SKIN_MAX_BONES * 12u];
-        memcpy(local_trs, m->bind_trs, (size_t)nb * 10u * sizeof(float));
-
-        for (uint32_t c = 0u; c < sk->clip.channel_count; ++c) {
-            const ManimChannel16* ch = &sk->clip.channels[c];
-            if (ch->joint_index >= nb) continue;
-            float v[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
-            sample_clip_channel(&sk->clip, ch, t_eval, v);
-            float* dst = local_trs + (size_t)ch->joint_index * 10u;
-            if (ch->target_path == 0u)      { dst[0] = v[0]; dst[1] = v[1]; dst[2] = v[2]; }
-            else if (ch->target_path == 1u) { dst[3] = v[0]; dst[4] = v[1]; dst[5] = v[2]; dst[6] = v[3]; }
-            else if (ch->target_path == 2u) { dst[7] = v[0]; dst[8] = v[1]; dst[9] = v[2]; }
-        }
-
-        float* pal_out = (float*)m->buf_palette[fi].mapped;
-        if (m->ext_palette && m->ext_palette_bones > 0u) {
-            memcpy(pal_out, m->ext_palette, (size_t)m->ext_palette_bones * 12u * sizeof(float));
-        } else {
-            for (uint32_t b = 0u; b < nb; ++b) {
-                float lmat[12];
-                mat3x4_from_trs(local_trs + (size_t)b * 10u, lmat);
-                const int32_t par = m->parents[b];
-                if (par >= 0 && (uint32_t)par < b) {
-                    mat3x4_mul(global_mat + (size_t)par * 12u, lmat, global_mat + (size_t)b * 12u);
-                } else {
-                    memcpy(global_mat + (size_t)b * 12u, lmat, 12u * sizeof(float));
+        if (nb > 0u && m->buf_palette[fi].mapped) {
+            float* pal_out = (float*)m->buf_palette[fi].mapped;
+            if (m->ext_palette && m->ext_palette_bones > 0u) {
+                memcpy(pal_out, m->ext_palette, (size_t)m->ext_palette_bones * 12u * sizeof(float));
+            } else {
+                float local_trs[MALPHAS_SKIN_MAX_BONES * 10u];
+                float global_mat[MALPHAS_SKIN_MAX_BONES * 12u];
+                memcpy(local_trs, m->bind_trs, (size_t)nb * 10u * sizeof(float));
+                if (clip0) {
+                    for (uint32_t c = 0u; c < clip0->channel_count; ++c) {
+                        const ManimChannel16* ch = &clip0->channels[c];
+                        if (ch->joint_index >= nb) continue;
+                        float v[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+                        sample_clip_channel(clip0, ch, t_eval, v);
+                        float* dst = local_trs + (size_t)ch->joint_index * 10u;
+                        if (ch->target_path == 0u)      { dst[0] = v[0]; dst[1] = v[1]; dst[2] = v[2]; }
+                        else if (ch->target_path == 1u) { dst[3] = v[0]; dst[4] = v[1]; dst[5] = v[2]; dst[6] = v[3]; }
+                        else if (ch->target_path == 2u) { dst[7] = v[0]; dst[8] = v[1]; dst[9] = v[2]; }
+                    }
                 }
-                mat3x4_mul(global_mat + (size_t)b * 12u, m->inv_bind + (size_t)b * 12u, pal_out + (size_t)b * 12u);
+                for (uint32_t b = 0u; b < nb; ++b) {
+                    float lmat[12];
+                    mat3x4_from_trs(local_trs + (size_t)b * 10u, lmat);
+                    const int32_t par = m->parents[b];
+                    if (par >= 0 && (uint32_t)par < b) {
+                        mat3x4_mul(global_mat + (size_t)par * 12u, lmat, global_mat + (size_t)b * 12u);
+                    } else {
+                        memcpy(global_mat + (size_t)b * 12u, lmat, 12u * sizeof(float));
+                    }
+                    mat3x4_mul(global_mat + (size_t)b * 12u, m->inv_bind + (size_t)b * 12u, pal_out + (size_t)b * 12u);
+                }
             }
         }
 
-        SkinPush64 push;
+        SkinPush128 push;
+        memset(&push, 0, sizeof(push));
         push.bda_rest_pos     = m->buf_rest_pos.bda;
         push.bda_rest_attr    = m->buf_rest_attr.bda;
         push.bda_skin_verts   = m->buf_skin_verts.bda;
-        push.bda_bone_palette = m->buf_palette[fi].bda;
+        push.bda_bone_palette = nb > 0u ? m->buf_palette[fi].bda : 0ULL;
         push.bda_dst_pos      = assets[m->mesh_index].vertex_pos_bda;
         push.bda_dst_attr     = assets[m->mesh_index].vertex_attr_bda;
+        push.bda_morph_pos    = m->buf_morph_pos.bda;
+        push.bda_morph_nrm    = m->buf_morph_nrm.bda;
         push.vertex_count     = m->vertex_count;
         push.bone_count       = nb;
-        push.pad0             = 0u;
-        push.pad1             = 0u;
+        push.morph_count      = m->morph_target_count;
+        memcpy(push.morph_weights, m->morph_weights, sizeof(push.morph_weights));
         r->cmd_push_constants(cb, sk->pipe_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, sizeof(push), &push);
         r->cmd_dispatch(cb, (m->vertex_count + 63u) / 64u, 1u, 1u);
     }
