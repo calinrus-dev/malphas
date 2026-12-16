@@ -356,8 +356,8 @@ int32_t malphas_vk_build_gfx_pipeline(
     memset(&ds, 0, sizeof(ds));
     ds.sType            = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
     ds.depthTestEnable  = depth_enable ? VK_TRUE : VK_FALSE;
-    ds.depthWriteEnable = depth_enable ? VK_TRUE : VK_FALSE;
-    ds.depthCompareOp   = VK_COMPARE_OP_LESS;
+    ds.depthWriteEnable = (depth_enable == 1u) ? VK_TRUE : VK_FALSE;
+    ds.depthCompareOp   = (depth_enable == 2u) ? VK_COMPARE_OP_LESS_OR_EQUAL : VK_COMPARE_OP_LESS;
 
     VkPipelineColorBlendAttachmentState cba;
     memset(&cba, 0, sizeof(cba));
@@ -551,6 +551,7 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
             if (pipe_ok == 0 && malphas_vk_rt_create_pipeline(r, shader_dir) != 0) pipe_ok = -30;
             if (pipe_ok == 0) (void)malphas_vk_sirius_create_pipelines(r, caps, shader_dir);
             if (pipe_ok == 0) (void)malphas_vk_spec_create_pipelines(r, shader_dir);
+            if (pipe_ok == 0) (void)malphas_vk_skin_create_pipeline(r, shader_dir);
             if (pipe_ok == 0) (void)malphas_vk_taa_create_pipelines(r, shader_dir);
         }
     }
@@ -575,6 +576,7 @@ void malphas_vk_destroy_pipelines(MalphasVkRenderer* r) {
     if (!r || !r->device) return;
     malphas_vk_taa_destroy_pipelines(r);
     malphas_vk_spec_destroy_pipelines(r);
+    malphas_vk_skin_destroy_pipeline(r);
     malphas_vk_post_destroy_pipelines(r);
     malphas_vk_sirius_destroy_pipelines(r);
     malphas_vk_rt_destroy_pipeline(r);

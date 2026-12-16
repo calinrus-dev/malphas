@@ -1,4 +1,4 @@
-"""Standalone Malphas Declarative Render Graph Compiler (`malphas_rg`, 0 dependencies).
+"""Standalone Malphas Declarative Render Graph Compiler (`malphas_render_graph`, 0 dependencies).
 
 Compiles pass DAGs with dead-pass culling, topological sort, minimal Vulkan 1.3
 synchronization2 barriers, and greedy transient VRAM interval aliasing.

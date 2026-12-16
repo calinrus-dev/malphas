@@ -1,7 +1,7 @@
-"""Standalone Malphas Skeletal & Procedural Animation Library (`malphas_anim`, depends only on `math`).
+"""Standalone Malphas Skeletal & Procedural Animation Package (`malphas_animation`, depends only on `math`).
 
 Quick-start (zero FFI, backed by a plain `List[UInt8]`):
-    from anim import (
+    from animation import (
         SkeletonAsset, AnimClipAsset, PoseBuffer, AnimStateMachine,
         skeleton_required_bytes, skeleton_init_in_buffer, skeleton_set_bone,
         skeleton_compute_inv_bind_from_bind_pose, anim_solve_two_bone_ik,

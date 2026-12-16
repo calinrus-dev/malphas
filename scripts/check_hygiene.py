@@ -23,13 +23,13 @@ LAYER_ALLOWED_DEPS: dict[str, frozenset[str]] = {
     "ecs": frozenset({"math", "ecs"}),
     "sirius": frozenset({"math", "sirius"}),
     "physics": frozenset({"math", "physics"}),
-    "anim": frozenset({"math", "anim"}),
-    "rg": frozenset({"rg"}),
+    "animation": frozenset({"math", "animation"}),
+    "render_graph": frozenset({"render_graph"}),
     "audio": frozenset({"abi", "math", "phx_audio", "audio"}),
-    "rhi": frozenset({"abi", "math", "ecs", "sirius", "rg", "anim", "rhi"}),
-    "entry_player": frozenset({"abi", "math", "ecs", "vfs", "input", "audio", "phx_audio", "physics", "anim", "rg", "ui", "sirius", "rhi"}),
-    "editor": frozenset({"abi", "math", "ecs", "vfs", "input", "audio", "phx_audio", "physics", "anim", "rg", "ui", "sirius", "rhi", "editor"}),
-    "entry_editor": frozenset({"abi", "math", "ecs", "vfs", "input", "audio", "phx_audio", "physics", "anim", "rg", "ui", "sirius", "rhi", "editor"}),
+    "rhi": frozenset({"abi", "math", "ecs", "sirius", "render_graph", "animation", "rhi"}),
+    "entry_player": frozenset({"abi", "math", "ecs", "vfs", "input", "audio", "phx_audio", "physics", "animation", "render_graph", "ui", "sirius", "rhi"}),
+    "editor": frozenset({"abi", "math", "ecs", "vfs", "input", "audio", "phx_audio", "physics", "animation", "render_graph", "ui", "sirius", "rhi", "editor"}),
+    "entry_editor": frozenset({"abi", "math", "ecs", "vfs", "input", "audio", "phx_audio", "physics", "animation", "render_graph", "ui", "sirius", "rhi", "editor"}),
 }
 
 # Tokens are split so this file never matches its own rules.
@@ -51,6 +51,7 @@ VERSIONING_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("versioned identifier suffix", re.compile(r"\b[A-Za-z][A-Za-z0-9]*_v\d+\b")),
     ("devlog milestone label", re.compile(r"(?<![A-Za-z])pha" + r"se[\s_-]*(?:0|1[a-c])(?![0-9A-Za-z])", re.IGNORECASE)),
     ("devlog codename", re.compile(r"\bnext[\s-]gen\b|\bvan" + r"guard\b", re.IGNORECASE)),
+    ("Rust ecosystem term (use Mojo package)", re.compile(r"\bcra" + r"te(?:s(?!\.io\b))?\b", re.IGNORECASE)),
 )
 NOMENCLATURE_SKIP_SUFFIXES: frozenset[str] = frozenset({
     ".pyc", ".pyo", ".spv", ".o", ".obj", ".so", ".dylib", ".dll", ".exe", ".png", ".ppm",

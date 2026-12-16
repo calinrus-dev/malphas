@@ -471,11 +471,15 @@ bool try_shade_overlay_or_bg(
     out_col = float4(0.0f, 0.0f, 0.0f, 1.0f);
     if (entity_id == 0u) {
         GpuLightEnvHeader32 lh = (pc.bda_camera != nullptr) ? ((GpuLightEnvHeader32*)(uint64_t(pc.bda_camera) + 96ULL))[0] : (GpuLightEnvHeader32)0;
-        bool want_sky = (has_g && ((pc.bda_sirius_globals[0].flags & SIRIUS_FLAG_OUTDOOR_SKY) != 0u)) || (lh.sky_mode != 0u);
+        bool has_ibl = (ext != nullptr && ext[0].pad.x < 4096u && ext[0].pad.y > 0u);
+        bool want_sky = has_ibl || (has_g && ((pc.bda_sirius_globals[0].flags & SIRIUS_FLAG_OUTDOOR_SKY) != 0u)) || (lh.sky_mode != 0u);
         if (want_sky) {
             float3 ray_d = (ext != nullptr) ? unproject_camera_ray(ext[0].inv_unjit_view_proj, vp_uv)
                 : normalize(float3((vp_uv.x * 2.0f - 1.0f) * 1.15f, (1.0f - vp_uv.y * 2.0f) * 0.72f + 0.18f, -1.0f));
-            float3 sky_hdr = eval_physical_sky(ray_d, pc.sun_dir, lh.sky_mode);
+            float3 sky_hdr = has_ibl
+                ? g_bindless_textures[NonUniformResourceIndex(ext[0].pad.x)]
+                      .SampleLevel(g_bindless_samplers[1], equirect_uv_from_dir(ray_d), 0.0f).rgb
+                : eval_physical_sky(ray_d, pc.sun_dir, lh.sky_mode);
             if (hdr_mode) out_col = float4(max(sky_hdr, float3(0.0f, 0.0f, 0.0f)), 1.0f);
             else out_col = float4(apply_tonemap_srgb(sky_hdr * (((lh.flags & ENV_FLAG_EXPOSURE) != 0u) ? exp2(-lh.exposure_ev100) : 1.0f), lh.tonemap_mode), 1.0f);
         } else {
@@ -690,15 +694,23 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
         float3 kD_env = (float3(1.0f, 1.0f, 1.0f) - F_env) * (1.0f - mat.metallic);
         float3 ms_comp = eval_ggx_ms_compensation(ndv, mat.roughness, F0);
 
-        float3 base_sky = (outdoor || lh.sky_mode != 0u)
-            ? lerp(float3(0.14f, 0.12f, 0.10f), float3(0.24f, 0.38f, 0.66f), N.y * 0.5f + 0.5f)
-            : lerp(float3(0.022f, 0.026f, 0.036f), float3(0.055f, 0.072f, 0.105f), N.y * 0.5f + 0.5f) * 0.38f;
+        bool has_ibl = (ext_bda != 0ULL && ext[0].pad.x < 4096u && ext[0].pad.y > 0u);
+        float ibl_max_mip = has_ibl ? float(ext[0].pad.y - 1u) : 0.0f;
+        float3 base_sky = has_ibl
+            ? g_bindless_textures[NonUniformResourceIndex(ext[0].pad.x)]
+                  .SampleLevel(g_bindless_samplers[1], equirect_uv_from_dir(N), ibl_max_mip).rgb * 0.65f
+            : ((outdoor || lh.sky_mode != 0u)
+                ? lerp(float3(0.14f, 0.12f, 0.10f), float3(0.24f, 0.38f, 0.66f), N.y * 0.5f + 0.5f)
+                : lerp(float3(0.022f, 0.026f, 0.036f), float3(0.055f, 0.072f, 0.105f), N.y * 0.5f + 0.5f) * 0.38f);
         float base_sky_w = (gi_den_sample.a > 0.25f) ? 0.0f : 1.0f;
         hdr += kD_env * mat.albedo * base_sky * (amb_scale * base_sky_w * ao_diff);
 
-        float3 env_refl = (outdoor || lh.sky_mode != 0u)
-            ? eval_physical_sky(R, sun, lh.sky_mode) * 0.38f
-            : lerp(float3(0.015f, 0.020f, 0.030f), float3(0.72f, 0.64f, 0.52f), saturate(R.y * 0.5f + 0.5f));
+        float3 env_refl = has_ibl
+            ? g_bindless_textures[NonUniformResourceIndex(ext[0].pad.x)]
+                  .SampleLevel(g_bindless_samplers[1], equirect_uv_from_dir(R), mat.roughness * ibl_max_mip).rgb
+            : ((outdoor || lh.sky_mode != 0u)
+                ? eval_physical_sky(R, sun, lh.sky_mode) * 0.38f
+                : lerp(float3(0.015f, 0.020f, 0.030f), float3(0.72f, 0.64f, 0.52f), saturate(R.y * 0.5f + 0.5f)));
         float env_spec_w = (1.0f - mat.roughness) * (1.0f - mat.roughness);
         float spec_rt_blend = (spec_rt_sample.a > 0.01f) ? (spec_rt_sample.a * smoothstep(0.65f, 0.48f, mat.roughness)) : 0.0f;
         float3 final_spec_env = lerp(env_refl * (0.12f + 0.88f * env_spec_w) * amb_scale, spec_rt_sample.rgb, spec_rt_blend);

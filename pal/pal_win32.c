@@ -466,6 +466,7 @@ int main(int argc, char** argv) {
             (void)malphas_vk_renderer_set_swarm(vk_renderer, swarm_n, swarm_mode);
         }
         malphas_vk_renderer_set_env(vk_renderer, bench.outdoor_sky, bench.sun_override ? bench.sun_dir : NULL);
+        if (bench.hdri_path) (void)malphas_vk_renderer_load_hdri(vk_renderer, shader_dir, bench.hdri_path);
         frame.upload_ring_capacity  = malphas_vk_renderer_upload_ring_capacity(vk_renderer);
         frame.ui_primitive_capacity = malphas_vk_renderer_ui_capacity(vk_renderer);
     }

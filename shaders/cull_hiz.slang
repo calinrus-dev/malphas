@@ -74,6 +74,10 @@ ConstantBuffer<CullHizPush> pc;
 
 // Returns: 0 = frustum culled, 1 = visible, 2 = occluded by Hi-Z
 uint evaluate_instance_visibility(GpuInstanceXform xf, GpuInstanceMeta meta) {
+    // Translucent ALPHA_BLEND instances render in the sorted ForwardAlpha pass, not opaque VisBuffer
+    if ((meta.flags & 2u) != 0u) {
+        return 0u;
+    }
     // Editor gizmos always render (bypass frustum/Hi-Z occlusion for guaranteed handle picking)
     if ((meta.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u) {
         return 1u;

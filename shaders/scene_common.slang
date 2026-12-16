@@ -541,6 +541,14 @@ float3 eval_physical_sky(float3 ray_dir, float3 sun_dir, uint sky_mode) {
     return (sky * ((sky_mode == 2u) ? 0.85f : 1.38f)) + sun_tint * (mie_halo + sun_disc);
 }
 
+// Equirectangular UV projection for HDRI IBL sampling
+float2 equirect_uv_from_dir(float3 d) {
+    float3 n = normalize(d);
+    float u = atan2(n.z, n.x) * (1.0f / (2.0f * PI)) + 0.5f;
+    float v = acos(clamp(n.y, -1.0f, 1.0f)) * (1.0f / PI);
+    return float2(u, v);
+}
+
 // Physically-based glTF KHR_lights_punctual windowed inverse-square + spot cone falloff
 float eval_punctual_attenuation(float dist, float range_m) {
     float inv_d2 = 1.0f / max(dist * dist, 0.04f);
