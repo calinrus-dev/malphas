@@ -74,12 +74,15 @@ from ecs.keyframes import (
     eval_transform_curve,
     verify_keyframe_layouts,
 )
+from ecs.archetype import INVALID_ENTITY
+from ecs.slab import COMP_DISABLED, COMP_PREFAB, COMP_TRANSFORM
 from ecs.world import (
     EcsWorld,
     ecs_get_planar_leaf_ptr,
     ecs_get_telemetry,
     ecs_is_alive,
     ecs_set_typed,
+    ecs_spawn_archetype,
     ecs_world_destroy,
     ecs_world_init,
     ecs_world_reset,
@@ -115,6 +118,7 @@ from scene.scene_components import (
     ecs_spawn_primitive,
     rhi_lookup_scene_comp_ids,
     rhi_register_scene_components,
+    rhi_sync_lights_and_env_counts,
     rhi_sync_world_lights_and_env,
     verify_scene_component_layouts,
 )
@@ -1093,6 +1097,66 @@ def test_milestone9_scene_components_lights_camera_primitives_and_roundtrip() ra
 
     _tracked_free(snap_mem.value(), snap_cap)
     _tracked_free(cam_mem.value(), 20480)
+    ecs_world_destroy(w, _tracked_free)
+    assert_equal(tr[unsafe_offset=0], tr[unsafe_offset=1])
+    assert_equal(tr[unsafe_offset=2], UInt64(0))
+    _tracker_end(tr)
+
+
+def test_scene_light_counts_and_gpu_capacity() raises:
+    var tr = _tracker_begin()
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _tracked_alloc, 0, 512, _tracked_free), Int32(0))
+    var cids = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
+    # Disabled entities, prefabs and lights with the enabled flag cleared never consume a slot.
+    var excluded: List[UInt64] = [COMP_DISABLED, COMP_PREFAB, 0]
+    for mask in excluded:
+        var eid = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, COMP_TRANSFORM | mask, 0, INVALID_ENTITY, 0.0, 0.0, 0.0)
+        var light = SceneLight.point(1.0, 1.0, 1.0)
+        if mask == 0:
+            light.flags = 0
+        assert_true(ecs_set_typed[SceneLight](w, _tracked_alloc, _tracked_free, eid, cids.light_cid, light))
+
+    # Include a guard record after the 256 slots. Poison both runs independently.
+    comptime capacity = CAMERA_LIGHT_ARRAY_OFFSET + 257 * 64
+    var mem = _tracked_alloc(UInt64(capacity), 64).value()
+    var addr = UInt64(Int(mem))
+    var words = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(mem))
+    var hdr = Pointer[GpuLightEnvHeader32, ImmutAnyOrigin](unsafe_from_address=Int(mem) + CAMERA_LIGHT_HEADER_OFFSET)
+    var lights = Pointer[GpuLight64, ImmutAnyOrigin](unsafe_from_address=Int(mem) + CAMERA_LIGHT_ARRAY_OFFSET)
+    var cases: List[Int] = [0, 1, 16, 64, 256, 257]
+    var spawned = 0
+    for requested in cases:
+        while spawned < requested:
+            spawned += 1
+            var eid = ecs_spawn_primitive(w, cids, PRIM_POINT_LIGHT, Float32(spawned), 0.0, 0.0, _tracked_alloc, _tracked_free)
+            assert_true(ecs_is_alive(w, eid))
+            if spawned == 257:
+                # The light cap must not hide a later environment.
+                var env = SceneEnvironment.outdoor_daylight()
+                assert_true(ecs_set_typed[SceneEnvironment](w, _tracked_alloc, _tracked_free, eid, cids.env_cid, env))
+        var packed = min(requested, 256)
+        for run in range(2):
+            for i in range(capacity // 4):
+                words[unsafe_offset=i] = 0xDEADBEEF
+            if run == 0:
+                assert_equal(rhi_sync_world_lights_and_env(w, addr), UInt32(packed))
+            else:
+                var counts = rhi_sync_lights_and_env_counts(w, cids, addr)
+                assert_equal(counts.requested, UInt32(requested))
+                assert_equal(counts.packed, UInt32(packed))
+                assert_equal(counts.discarded, UInt32(requested - packed))
+            assert_equal(hdr[].light_count, UInt32(packed))
+            if requested == 257:
+                assert_equal(hdr[].sky_mode, SKY_MODE_ATMOSPHERE)
+            for i in range(packed):
+                assert_equal(lights[unsafe_offset=i].pos_x, Float32(i + 1))
+            for i in range(CAMERA_LIGHT_HEADER_OFFSET // 4):
+                assert_equal(words[unsafe_offset=i], UInt32(0xDEADBEEF))
+            for i in range((CAMERA_LIGHT_ARRAY_OFFSET + packed * 64) // 4, capacity // 4):
+                assert_equal(words[unsafe_offset=i], UInt32(0xDEADBEEF))
+
+    _tracked_free(mem, UInt64(capacity))
     ecs_world_destroy(w, _tracked_free)
     assert_equal(tr[unsafe_offset=0], tr[unsafe_offset=1])
     assert_equal(tr[unsafe_offset=2], UInt64(0))

@@ -421,20 +421,47 @@ def ecs_spawn_primitive(
     return eid
 
 
+@fieldwise_init
+struct SceneLightCounts(TrivialRegisterPassable):
+    """Enabled scene lights in entity index order, before and after the GPU cap."""
+    var requested: UInt32
+    var packed: UInt32
+    var discarded: UInt32
+
+
 def rhi_sync_lights_and_env(
     world: EcsWorld,
     cids: SceneCompIds,
     camera_gpu_ptr: UInt64,
 ) -> UInt32:
-    """Packs active SceneEnvironment & SceneLight ECS entities into BDA camera+light buffer."""
+    """Pack the first active environment and up to MAX_GPU_LIGHTS enabled lights."""
+    return _rhi_sync_lights_and_env[False](world, cids, camera_gpu_ptr).packed
+
+
+def rhi_sync_lights_and_env_counts(
+    world: EcsWorld,
+    cids: SceneCompIds,
+    camera_gpu_ptr: UInt64,
+) -> SceneLightCounts:
+    """Pack the same buffer and count enabled overflow. A null buffer skips the sync."""
+    return _rhi_sync_lights_and_env[True](world, cids, camera_gpu_ptr)
+
+
+@always_inline
+def _rhi_sync_lights_and_env[count_overflow: Bool](
+    world: EcsWorld,
+    cids: SceneCompIds,
+    camera_gpu_ptr: UInt64,
+) -> SceneLightCounts:
     if camera_gpu_ptr == 0:
-        return 0
+        return SceneLightCounts(0, 0, 0)
 
     var hdr = GpuLightEnvHeader32(0, SKY_MODE_STUDIO, TONEMAP_AGX, ENV_FLAG_LOCAL_RT_SHADOWS, 0.0, 1.0, 1.0, 0.0)
     var out_lights = Pointer[GpuLight64, MutUntrackedOrigin](
         unsafe_from_address=Int(camera_gpu_ptr) + CAMERA_LIGHT_ARRAY_OFFSET
     )
     var n_lights: UInt32 = 0
+    var discarded: UInt32 = 0
     var ents = world.entities()
     var archs = world.archetypes()
     var lim = min(Int(world.next_entity_index), Int(world.max_entities))
@@ -462,7 +489,10 @@ def rhi_sync_lights_and_env(
                 hdr.flags |= ENV_FLAG_EXPOSURE | ENV_FLAG_AMBIENT
                 found_env = True
 
-        if Int(n_lights) < MAX_GPU_LIGHTS and cids.light_cid >= 0 and arch.mask256().has(cids.light_cid):
+        comptime if not count_overflow:
+            if Int(n_lights) >= MAX_GPU_LIGHTS:
+                continue
+        if cids.light_cid >= 0 and arch.mask256().has(cids.light_cid):
             var eid = UInt64(idx) | (UInt64(rec.generation) << 32)
             var p_flags = ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 11)
             if p_flags == 0:
@@ -470,6 +500,10 @@ def rhi_sync_lights_and_env(
             var lflags = Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(p_flags))[]
             if (lflags & LIGHT_FLAG_ENABLED) == 0:
                 continue
+            comptime if count_overflow:
+                if Int(n_lights) >= MAX_GPU_LIGHTS:
+                    discarded += 1
+                    continue
             var lkind = Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 0)))[]
             var cr = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 1)))[]
             var cg = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 2)))[]
@@ -508,7 +542,7 @@ def rhi_sync_lights_and_env(
     Pointer[GpuLightEnvHeader32, MutUntrackedOrigin](
         unsafe_from_address=Int(camera_gpu_ptr) + CAMERA_LIGHT_HEADER_OFFSET
     )[] = hdr
-    return n_lights
+    return SceneLightCounts(n_lights + discarded, n_lights, discarded)
 
 
 def rhi_sync_world_lights_and_env(world: EcsWorld, camera_gpu_ptr: UInt64) -> UInt32:
