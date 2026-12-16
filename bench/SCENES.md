@@ -17,11 +17,15 @@ Omit `--require-rt` to allow a device with only the SDF path. Run `pixi run test
 | --- | ---: | --- |
 | [Amazon Lumberyard Bistro Exterior](BISTRO_RESULTS.md) | 1,591 | Three quaternion cameras, 60° vertical FOV |
 | [Intel Sample Library, Sponza 2022](SPONZA2022_RESULTS.md) | 401 | Three look-at cameras. The optional swarm runs separately |
-| [Synthetic hall](ZERODAY_RESULTS.md) | 141 | 80 panels × 32 cells × 4 triangles, verified against the packed geometry and the live Vose table |
+| [Synthetic hall](ZERODAY_RESULTS.md) | 141 | Four views, 80 panels × 32 cells × 4 triangles, verified against the packed geometry and the live Vose table |
+
+## Hall sight lines
+
+The ten-camera suite keeps the original nine poses. In the synthetic hall, `cam2_emissive_core` looks into a pillar 1.57 m away and remains an occlusion control. `cam4_ring_open` shifts X from −6.2 m to −2 m with the same target and 54° vertical FOV. The center line to the ring clears all 48 shafts. Compare these views separately. External packs supplied to the hall runner retain their three original poses.
 
 ## Reading a run
 
-The default `bench/.cache/scene-suite.json` contains three independent process runs per camera and path, rotating scene and camera order and reversing the tier order on alternate trials. Each sample measures 120 frames after 20 warmup frames at 1920 × 1080 without presentation, screenshots, local Player lights or swarm. For RT-capable devices the suite collects 54 samples. On SDF-only devices it collects 27. The summary takes the median of each per-run metric, including each run's p99. Keep the samples when publishing a comparison.
+The default `bench/.cache/scene-suite.json` contains three independent process runs per camera and path, rotating scene and camera order and reversing the tier order on alternate trials. Each sample measures 120 frames after 20 warmup frames at 1920 × 1080 without presentation, screenshots, local Player lights or swarm. For RT-capable devices the suite collects 60 samples. On SDF-only devices it collects 30. The summary takes the median of each per-run metric, including each run's p99. Keep the samples when publishing a comparison.
 
 The runner checks device, extent, pass list, instance counts, frame counts, and scene and executable hashes. Each frame submits only initialized scene slots to RT or SDF. Both exclude the raster swarm. The PAL reports the last submitted counts, total frame submissions and the one-based index of the last incomplete submission (zero if complete throughout). The runner rejects missing history, incomplete submissions after warmup and a truncated TLAS. The final two submissions drain the timing ring. A partial scene, unexpected light, missing trial or inconsistent fallback aborts publication. GPU times sum timestamped passes. Wall times measure intervals between frame starts. Individual pass entries describe the last completed sample only.
 

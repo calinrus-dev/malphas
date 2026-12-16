@@ -19,6 +19,6 @@ Median of 3 runs per camera and path. Each run measured 120 frames after 20 warm
 
 Pack SHA-256 `2f722aff161e94f04c6f377a2fe27e3fa59571f29d5d5043c39ff220e8a160ca`.
 
-Reproduce with `pixi run bench-scenes --write-md` after [scene preparation](SCENES.md). Earlier partial RT timings are withdrawn.
+This historical run has three views. The [current suite](SCENES.md#hall-sight-lines) preserves the obstructed `cam2_emissive_core` pose and adds `cam4_ring_open` separately. Earlier partial RT timings are withdrawn.
 
 The live Vose table indexed 10,240 emissive triangles. The synthetic scene is separate from the external Zero-Day asset.

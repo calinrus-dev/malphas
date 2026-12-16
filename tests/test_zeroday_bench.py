@@ -60,12 +60,30 @@ class EmissiveTest(unittest.TestCase):
 
         mat = offset("materials.mmat")
         inst = offset("instances.minst")
+        # Test both look-at segments against the 48 axis-aligned packed pillar shafts.
+        cams = {label: tuple(map(float, pose.split(","))) for label, _, pose in runner.ZERODAY_CAMERAS}
+        blocked, clear = cams["cam2_emissive_core"], cams["cam4_ring_open"]
+        self.assertEqual(blocked, (-6.2, 2.6, 6.8, 0, 3.8, 0, 54))
+        self.assertEqual(clear, (-2, *blocked[1:]))
+        vertices = [struct.unpack_from("<3f", data, offset("mesh/1.mmesh") + 64 + i * 12) for i in range(24)]
+        hits = [0, 0]
         total = 0
         for i in range(struct.unpack_from("<I", data, inst + 12)[0]):
             mid, material = struct.unpack_from("<II", data, inst + 32 + i * 64 + 48)
+            if mid == 1:
+                xf = struct.unpack_from("<12f", data, inst + 32 + i * 64)
+                self.assertEqual(xf[:3] + xf[4:7] + xf[8:11], (1, 0, 0, 0, 1, 0, 0, 0, 1))
+                for j, pose in enumerate((blocked, clear)):
+                    near, far = 0.0, 1.0
+                    for eye, aim, shift, coords in zip(pose, pose[3:], xf[3::4], zip(*vertices)):
+                        t = [(v + shift - eye) / (aim - eye) for v in (min(coords), max(coords))]
+                        near, far = max(near, min(t)), min(far, max(t))
+                    hits[j] += near <= far
             if any(struct.unpack_from("<3f", data, mat + material * 32 + 16)):
                 total += struct.unpack_from("<I", data, offset(f"mesh/{mid}.mmesh") + 20)[0] // 3
         self.assertEqual(total, 10_240)
+        self.assertGreater(hits[0], 0)
+        self.assertEqual(hits[1], 0)
 
     def test_invalid_sample(self):
         for before, after in [("tlas=141", "tlas=12"), ("10240", "5120"), ("SIRIUS VOSE", "unknown"), ("MESH POOL", "using fallback mesh pool"),
@@ -110,8 +128,9 @@ class EmissiveTest(unittest.TestCase):
                      patch.object(runner, "DEFAULT_OUT_MD", report), patch.object(subprocess, "run", side_effect=sample):
                     self.assertEqual(runner.main(), 0)
                 text = report.read_text()
-                self.assertEqual(text.count("Tier-0 SDF"), 3)
-                self.assertEqual(text.count("Tier-1 RT"), 3 if synthetic else 0)
+                self.assertEqual(text.count("Tier-0 SDF"), 4 if synthetic else 3)
+                self.assertEqual(text.count("Tier-1 RT"), 4 if synthetic else 0)
+                self.assertEqual("cam4_ring_open" in text, synthetic)
                 self.assertIn("10,240" if synthetic else "5,120", text)
                 self.assertEqual("--synthetic-emissive" in text, synthetic)
                 self.assertNotIn("ORCA", text)
