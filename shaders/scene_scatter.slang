@@ -2,6 +2,8 @@
 // directly into DEVICE_LOCAL GpuInstanceXform + GpuInstanceMeta tables and emits prev + curr
 // DirtyWorldAabbs using GpuMeshAsset bounds (fallback [-0.5, 0.5]^3) for Sirius GI invalidation.
 
+#include "mesh_flags.slang"
+
 struct GpuInstanceXform {
     float3x4 world_rel_cam; // 48 B (col-major c0..c3)
     float4   bound_sphere;  // 16 B (cx, cy, cz, radius)
@@ -26,7 +28,7 @@ struct GpuMeshAsset {
 
 struct MeshLocalBoundsGPU {
     float3 min_p;
-    float  pad0;
+    uint   proxy_flags;
     float3 max_p;
     float  pad1;
 };
@@ -64,15 +66,15 @@ struct ScatterPushConstants {
 [[vk::push_constant]]
 ConstantBuffer<ScatterPushConstants> spc;
 
-void load_mesh_local_bounds(uint mesh_id, out float3 local_min, out float3 local_max) {
+uint load_mesh_local_bounds(uint mesh_id, out float3 local_min, out float3 local_max) {
     local_min = float3(-0.5f, -0.5f, -0.5f);
     local_max = float3(0.5f, 0.5f, 0.5f);
     if (spc.bda_mesh_assets == nullptr || mesh_id >= spc.max_mesh_assets) {
-        return;
+        return 0u;
     }
     GpuMeshAsset asset = spc.bda_mesh_assets[mesh_id];
     if (asset.meshlet_bounds_bda == 0ULL) {
-        return;
+        return 0u;
     }
     MeshLocalBoundsGPU* b = (MeshLocalBoundsGPU*)asset.meshlet_bounds_bda;
     float3 mn = b[0].min_p;
@@ -82,6 +84,7 @@ void load_mesh_local_bounds(uint mesh_id, out float3 local_min, out float3 local
         local_min = mn;
         local_max = mx;
     }
+    return b[0].proxy_flags & (MESH_SPHERE_PROXY | MESH_SKYLIGHT);
 }
 
 // Exact Arvo transformed world AABB for arbitrary local bounds [local_min, local_max]
@@ -134,10 +137,9 @@ void cs_apply_dirty_instances(uint3 tid : SV_DispatchThreadID) {
     meta.material_id   = pkt.material_id & 0x7FFFFFFFu;
     meta.entity_id     = pkt.entity_id;
     meta.flags         = 1u | (((pkt.material_id & 0x80000000u) != 0u) ? 2u : 0u);
-    spc.bda_inst_meta[slot] = meta;
-
     float3 curr_lmin, curr_lmax, curr_wmin, curr_wmax;
-    load_mesh_local_bounds(curr_mesh_id, curr_lmin, curr_lmax);
+    meta.flags |= load_mesh_local_bounds(curr_mesh_id, curr_lmin, curr_lmax);
+    spc.bda_inst_meta[slot] = meta;
     arvo_world_aabb(pkt.world_rel_cam, curr_lmin, curr_lmax, curr_wmin, curr_wmax);
 
     DirtyWorldAabb curr_aabb;

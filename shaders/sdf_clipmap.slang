@@ -2,6 +2,8 @@
 // Packs 4 int8 SNORM distance voxels per aligned uint32 word along X (zero atomic contention).
 // Total VRAM = 64B header + 3 * 128^3 bytes = 6.00 MiB for hardware-independent Tier 0 tracing.
 
+#include "mesh_flags.slang"
+
 static const uint VIS_ENTITY_EDITOR_GIZMO_BIT = 0x40000000u;
 
 struct SdfClipmapHeader64 {
@@ -43,7 +45,7 @@ struct SdfMeshAsset {
 
 struct SdfMeshBounds32 {
     float3 min_p;
-    float  pad0;
+    uint   proxy_flags;
     float3 max_p;
     float  pad1;
 };
@@ -69,7 +71,7 @@ static const uint SDF_BATCH = 256u;
 groupshared uint candidates[SDF_BATCH];
 groupshared uint candidate_count;
 
-float proxy_distance(float3 p, SdfInstanceXform xf, uint mesh_id, bool small_studio, float max_d) {
+float proxy_distance(float3 p, SdfInstanceXform xf, uint mesh_id, uint flags, float max_d) {
     float3 c0 = float3(xf.world_rel_cam[0][0], xf.world_rel_cam[1][0], xf.world_rel_cam[2][0]);
     float3 c1 = float3(xf.world_rel_cam[0][1], xf.world_rel_cam[1][1], xf.world_rel_cam[2][1]);
     float3 c2 = float3(xf.world_rel_cam[0][2], xf.world_rel_cam[1][2], xf.world_rel_cam[2][2]);
@@ -84,7 +86,7 @@ float proxy_distance(float3 p, SdfInstanceXform xf, uint mesh_id, bool small_stu
         float min_s = min(sx, min(sy, sz));
 
         float d_local;
-        if (small_studio && mesh_id == 1u) {
+        if ((flags & MESH_SPHERE_PROXY) != 0u) {
             d_local = length(lp) - 0.5f;
         } else {
             float3 bmin = float3(-0.5f, -0.5f, -0.5f);
@@ -143,7 +145,6 @@ void cs_sdf_clipmap_update(uint3 tid : SV_DispatchThreadID, uint3 group : SV_Gro
 
     float vsize = max(spc.base_voxel_size, 0.05f) * float(1u << cascade);
     float max_d = vsize * 8.0f;
-    bool small_studio = spc.active_instances <= 16u;
     float3 tile_min = spc.origin + (float3(group.x * 32u, group.y * 8u, z) - 63.5f) * vsize;
     float3 half_tile = float3(15.5f, 3.5f, 0.0f) * vsize;
     float3 wp = spc.origin + (float3(x4 * 4u, y, z) - 63.5f) * vsize;
@@ -156,7 +157,7 @@ void cs_sdf_clipmap_update(uint3 tid : SV_DispatchThreadID, uint3 group : SV_Gro
         for (uint j = base + gid; j < end; j += 64u) {
             SdfInstanceMeta m = spc.bda_inst_meta[j];
             if (m.flags == 0u || (m.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u ||
-                (small_studio && m.mesh_asset_id == 5u)) continue;
+                (m.flags & MESH_SKYLIGHT) != 0u) continue;
             float4 sphere = spc.bda_instances[j].bound_sphere;
             float3 delta = max(abs(sphere.xyz - (tile_min + half_tile)) - half_tile, 0.0f);
             float radius = max(sphere.w, 0.05f) + max_d;
@@ -170,13 +171,13 @@ void cs_sdf_clipmap_update(uint3 tid : SV_DispatchThreadID, uint3 group : SV_Gro
         for (uint k = 0u; k < candidate_count; ++k) {
             uint j = candidates[k];
             SdfInstanceXform xf = spc.bda_instances[j];
-            uint mesh_id = spc.bda_inst_meta[j].mesh_asset_id;
+            SdfInstanceMeta meta = spc.bda_inst_meta[j];
             float radius = max(xf.bound_sphere.w, 0.05f) + max_d;
             for (uint lane = 0u; lane < 4u; ++lane) {
                 float3 p = wp + float3(float(lane) * vsize, 0.0f, 0.0f);
                 float3 delta = p - xf.bound_sphere.xyz;
                 if (dot(delta, delta) <= radius * radius) {
-                    best[lane] = min(best[lane], proxy_distance(p, xf, mesh_id, small_studio, max_d));
+                    best[lane] = min(best[lane], proxy_distance(p, xf, meta.mesh_asset_id, meta.flags, max_d));
                 }
             }
         }

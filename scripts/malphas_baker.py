@@ -266,7 +266,16 @@ def build_meshlets(
     return ordered_indices, meshlets
 
 
-def pack_mmesh(mesh: BakedMesh) -> bytes:
+# MMSH flags are opt-in. The showcase owns its lighting conventions.
+MESH_SPHERE_PROXY = 4
+MESH_SKYLIGHT = 8
+SHOWCASE_MESH_FLAGS = {
+    "01_armillary_gyro": MESH_SPHERE_PROXY, "uv_sphere_hi": MESH_SPHERE_PROXY,
+    "05_skylight_cove": MESH_SKYLIGHT, "emissive_canopy": MESH_SKYLIGHT,
+}
+
+
+def pack_mmesh(mesh: BakedMesh, flags: int = 0) -> bytes:
     """Packs a BakedMesh into the 64B-aligned MMSH0001 binary layout."""
     vcount = len(mesh.positions)
     ordered_idx, meshlets = build_meshlets(mesh.positions, mesh.indices)
@@ -295,7 +304,7 @@ def pack_mmesh(mesh: BakedMesh) -> bytes:
         "<QIIIIII4f3fI",
         MMSH_MAGIC,
         ASSET_VERSION,
-        0,
+        flags,
         vcount,
         icount,
         mcount,
@@ -1903,7 +1912,7 @@ def pack_minst(instances: list[BakedInstance]) -> bytes:
 
 def bake_gltf_to_mpak(
     in_path: Path, out_mpak: Path, normalize_unit: bool = False, max_tex_size: int = 256,
-    instanced: bool = False,
+    instanced: bool = False, mesh_flags: dict[str, int] | None = None,
 ) -> dict:
     meshes, materials, instances, anim_blobs = load_gltf_or_glb_instanced(
         in_path, normalize_unit=normalize_unit, max_tex_size=max_tex_size, instanced=instanced
@@ -1926,7 +1935,8 @@ def bake_gltf_to_mpak(
     skin_count = 0
     morph_count = 0
     for idx, mesh in enumerate(meshes):
-        entries.append((f"mesh/{idx}.mmesh", MPAK_KIND_MMESH, pack_mmesh(mesh)))
+        flags = mesh_flags.get(mesh.name, 0) if mesh_flags else 0
+        entries.append((f"mesh/{idx}.mmesh", MPAK_KIND_MMESH, pack_mmesh(mesh, flags)))
         if mesh.skin_blob is not None:
             entries.append((f"skin/{idx}.mskin", MPAK_KIND_MSKIN, mesh.skin_blob))
             skin_count += 1
@@ -2038,7 +2048,7 @@ def run_baker_self_test() -> int:
                 {"name": "child", "scale": [2.0, 1.0, 1.0], "mesh": 0},
             ],
             "meshes": [{
-                "name": "tri",
+                "name": "05_skylight_cove",
                 "primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1}, "indices": 2, "material": 0, "mode": 4}],
             }],
             "materials": [{
@@ -2086,6 +2096,15 @@ def run_baker_self_test() -> int:
 
         st = bake_gltf_to_mpak(glb_path, pak_path)
         assert st["embedded_textures"] == 2 and inspect_mpak(pak_path) == 0
+
+        # Imported names alone never opt into the showcase proxy flags.
+        def mesh_flags_in_pack() -> int:
+            data = pak_path.read_bytes()
+            return struct.unpack_from("<I", data, data.index(struct.pack("<Q", MMSH_MAGIC)) + 12)[0]
+
+        assert mesh_flags_in_pack() == 0
+        bake_gltf_to_mpak(glb_path, pak_path, mesh_flags=SHOWCASE_MESH_FLAGS)
+        assert mesh_flags_in_pack() == MESH_SKYLIGHT
 
         # Verify BC7 Mode 6 + KTX2 mipmapped packing (4x4 -> 16B, 8x8 -> 4+1+1 = 96B blocks)
         raw_8x8 = bytes([((x * 31 + y * 17) & 255) for y in range(8) for x in range(8) for _ in range(4)])
@@ -2304,7 +2323,7 @@ def main() -> int:
         else:
             write_showcase_glb(args.emit_glb)
             src_glb = args.emit_glb
-        stats = bake_gltf_to_mpak(src_glb, out_mpak, normalize_unit=False, max_tex_size=args.max_tex_size)
+        stats = bake_gltf_to_mpak(src_glb, out_mpak, max_tex_size=args.max_tex_size, mesh_flags=SHOWCASE_MESH_FLAGS)
         print(
             f"PASS BAKER | glb={src_glb} -> mpak={out_mpak} "
             f"meshes={stats['meshes']} mats={stats['materials']} tex={stats['textures']} "

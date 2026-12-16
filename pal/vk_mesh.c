@@ -218,7 +218,7 @@ static void free_temp_meshes(TempMesh* arr, uint32_t count) {
 static void fill_unit_bounds(GpuMeshBounds32* b, const float* pos, uint32_t vcount) {
     b->min_p[0] = b->min_p[1] = b->min_p[2] =  1e30f;
     b->max_p[0] = b->max_p[1] = b->max_p[2] = -1e30f;
-    b->pad0 = 0.0f; b->pad1 = 0.0f;
+    b->proxy_flags = 0u; b->pad1 = 0.0f;
     for (uint32_t i = 0u; i < vcount; ++i) {
         for (int k = 0; k < 3; ++k) {
             float v = pos[i * 3u + (uint32_t)k];
@@ -308,6 +308,7 @@ static int32_t build_proc_sphere(TempMesh* m, uint32_t slices, uint32_t stacks) 
         }
     }
     fill_unit_bounds(&m->bounds, m->pos, m->vcount);
+    m->bounds.proxy_flags = MALPHAS_MESH_SPHERE_PROXY;
     return 0;
 }
 
@@ -579,7 +580,7 @@ static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
         loaded[count].bounds.min_p[0] = mv.header.aabb_min[0];
         loaded[count].bounds.min_p[1] = mv.header.aabb_min[1];
         loaded[count].bounds.min_p[2] = mv.header.aabb_min[2];
-        loaded[count].bounds.pad0     = 0.0f;
+        loaded[count].bounds.proxy_flags = mv.header.flags & (MALPHAS_MESH_SPHERE_PROXY | MALPHAS_MESH_SKYLIGHT);
         loaded[count].bounds.max_p[0] = mv.header.aabb_max[0];
         loaded[count].bounds.max_p[1] = mv.header.aabb_max[1];
         loaded[count].bounds.max_p[2] = mv.header.aabb_max[2];

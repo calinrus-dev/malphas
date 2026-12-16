@@ -46,9 +46,12 @@ typedef struct GpuMaterial32 {
 } GpuMaterial32;
 MALPHAS_STATIC_ASSERT(sizeof(GpuMaterial32) == 32, "GpuMaterial32 must be 32 bytes");
 
+#define MALPHAS_MESH_SPHERE_PROXY 4u
+#define MALPHAS_MESH_SKYLIGHT     8u
+
 typedef struct GpuMeshBounds32 {
     float min_p[3];
-    float pad0;
+    uint32_t proxy_flags;
     float max_p[3];
     float pad1;
 } GpuMeshBounds32;

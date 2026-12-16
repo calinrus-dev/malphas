@@ -29,7 +29,9 @@ The runner checks device, extent, pass list, instance counts, frame counts, and 
 
 The former clipmap considered only the first 48 slots. Discard its timings when measuring the current path. Each 32 × 8 × 1 tile now tests every initialized slot in batches of 256. The tile keeps spheres within the eight-voxel distance range and takes the minimum over the surviving analytic proxies. The batch size limits shared storage. It imposes no limit on the number of batches. As each block of 4,096 packed instances arrives, the renderer rebuilds all slices before resuming incremental updates.
 
-The SDF count records slots submitted to the builder. Disabled objects, editor gizmos and the studio backdrop remain filtered. Box and sphere proxies can over-occlude openings or miss fine detail. Matching slot counts do not imply matching triangle visibility.
+The SDF count records slots submitted to the builder. Disabled objects, editor gizmos and explicitly marked skylights remain filtered. Box and sphere proxies can over-occlude openings or miss fine detail. Matching slot counts do not imply matching triangle visibility.
+
+The GPU regression permutes matching boxes across mesh IDs 1, 5 and 6 at 16 and 17 instances and checks the explicit sphere and skylight flags.
 
 For the optional shader regression, use a Linux Vulkan 1.3 GPU with buffer device addresses, scalar layout, 64-bit shader integers, the Vulkan development headers and loader. From the repository root run
 

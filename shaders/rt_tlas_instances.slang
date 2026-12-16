@@ -2,6 +2,8 @@
 // Converts live BDA scene tables (GpuInstanceXform + GpuInstanceMeta + BLAS BDAs)
 // directly into 64-byte VkAccelerationStructureInstanceKHR packets in VRAM.
 
+#include "mesh_flags.slang"
+
 static const uint VIS_ENTITY_EDITOR_GIZMO_BIT = 0x40000000u;
 
 struct GpuInstanceXform {
@@ -66,7 +68,7 @@ void cs_build_tlas_instances(uint3 gid : SV_DispatchThreadID) {
     uint64_t blas = pc.bda_blas_table[mid];
 
     // Mask bit 0 (0x01) = sun shadow caster; bit 1 (0x02) = Sirius GI surface (Sanctum skylight canopy = 0x02 only)
-    uint mask = (pc.mesh_count <= 16u && m.mesh_asset_id == 5u) ? 0x02u : 0x03u;
+    uint mask = (m.flags & MESH_SKYLIGHT) != 0u ? 0x02u : 0x03u;
     if (blas == 0ULL) mask = 0u;
 
     dst.row0 = xf.world_rel_cam[0];
