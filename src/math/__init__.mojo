@@ -18,10 +18,17 @@ from .vec import (
     TileF32,
     Vec2f,
     Vec3f,
+    Vec4f,
+    clamp_f32,
     clarberg_oct_decode,
     clarberg_oct_encode,
+    lerp_f32,
     pack_rgb9e5,
+    remap_f32,
+    saturate_f32,
+    smoothstep_f32,
 )
+from .mat4 import Mat4f, verify_mat4_layout
 from .xform import (
     AabbTile,
     FrustumSIMD,

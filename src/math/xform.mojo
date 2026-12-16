@@ -1,4 +1,4 @@
-from std.math import cos, round, sin, sqrt
+from std.math import acos, cos, round, sin, sqrt
 from std.sys import size_of
 from math.vec import TILE_WIDTH, TileF32, Vec3f
 
@@ -76,6 +76,23 @@ struct Quat(TrivialRegisterPassable):
         var half = yaw_rad * Float32(0.5)
         return Self(0.0, sin(half), 0.0, cos(half))
 
+    @staticmethod
+    @always_inline
+    def from_euler_xyz(pitch_x: Float32, yaw_y: Float32, roll_z: Float32) -> Self:
+        var sx = sin(pitch_x * Float32(0.5)); var cx = cos(pitch_x * Float32(0.5))
+        var sy = sin(yaw_y * Float32(0.5));   var cy = cos(yaw_y * Float32(0.5))
+        var sz = sin(roll_z * Float32(0.5));  var cz = cos(roll_z * Float32(0.5))
+        return Self(
+            sx * cy * cz + cx * sy * sz,
+            cx * sy * cz - sx * cy * sz,
+            cx * cy * sz + sx * sy * cz,
+            cx * cy * cz - sx * sy * sz,
+        ).normalized()
+
+    @always_inline
+    def dot(self, b: Self) -> Float32:
+        return self.x * b.x + self.y * b.y + self.z * b.z + self.w * b.w
+
     @always_inline
     def normalized(self) -> Self:
         var l2 = self.x * self.x + self.y * self.y + self.z * self.z + self.w * self.w
@@ -99,7 +116,7 @@ struct Quat(TrivialRegisterPassable):
 
     @always_inline
     def nlerp(self, b: Self, t: Float32) -> Self:
-        var d = self.x * b.x + self.y * b.y + self.z * b.z + self.w * b.w
+        var d = self.dot(b)
         var s: Float32 = -1.0 if d < 0.0 else 1.0
         var om = Float32(1.0) - t
         return Self(
@@ -107,6 +124,25 @@ struct Quat(TrivialRegisterPassable):
             self.y * om + (b.y * s) * t,
             self.z * om + (b.z * s) * t,
             self.w * om + (b.w * s) * t,
+        ).normalized()
+
+    @always_inline
+    def slerp(self, b: Self, t: Float32) -> Self:
+        """Exact spherical linear interpolation with shortest-arc hemisphere alignment."""
+        var d = self.dot(b)
+        var s: Float32 = -1.0 if d < 0.0 else 1.0
+        var ad = abs(d)
+        if ad > Float32(0.9995):
+            return self.nlerp(b, t)
+        var theta = acos(min(ad, Float32(1.0)))
+        var inv_sin = Float32(1.0) / sin(theta)
+        var w0 = sin((Float32(1.0) - t) * theta) * inv_sin
+        var w1 = sin(t * theta) * inv_sin * s
+        return Self(
+            self.x * w0 + b.x * w1,
+            self.y * w0 + b.y * w1,
+            self.z * w0 + b.z * w1,
+            self.w * w0 + b.w * w1,
         ).normalized()
 
     @always_inline

@@ -147,7 +147,8 @@ int32_t malphas_vk_rt_rebuild_blas(MalphasVkRenderer* r) {
 
         bgi[i].sType         = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
         bgi[i].type          = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-        bgi[i].flags         = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+        bgi[i].flags         = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR |
+                               VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
         bgi[i].mode          = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
         bgi[i].geometryCount = 1u;
         bgi[i].pGeometries   = &geos[i];
@@ -248,6 +249,64 @@ int32_t malphas_vk_rt_rebuild_blas(MalphasVkRenderer* r) {
     fprintf(stderr, "VK_RT BLAS | built %u hardware BLASes (%.2f KiB TLSF VRAM) + TLAS cap=%u\n",
             n, (double)total_blas_bytes / 1024.0, r->rt_tlas_capacity);
     return 0;
+}
+
+void malphas_vk_rt_refit_blas(MalphasVkRenderer* r, VkCommandBuffer cb, uint32_t mesh_index) {
+    if (!r || !cb || !r->rt_enabled || !r->cmd_build_as || !r->get_as_sizes ||
+        !r->rt_blas || mesh_index >= r->rt_blas_count || !r->rt_blas[mesh_index] ||
+        !r->buf_mesh_assets.mapped || !r->buf_rt_tlas_scratch.bda) {
+        return;
+    }
+    const GpuMeshAsset* assets = (const GpuMeshAsset*)r->buf_mesh_assets.mapped;
+    const uint32_t tri_cnt = assets[mesh_index].index_count / 3u;
+    const uint32_t v_cnt   = (r->mesh_vcounts && r->mesh_vcounts[mesh_index] > 0u) ? r->mesh_vcounts[mesh_index] : 1u;
+    if (tri_cnt == 0u || assets[mesh_index].vertex_pos_bda == 0ULL || assets[mesh_index].index_bda == 0ULL) return;
+
+    VkAccelerationStructureGeometryKHR geo;
+    memset(&geo, 0, sizeof(geo));
+    geo.sType        = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
+    geo.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
+    geo.flags        = (r->mesh_alpha_mask && (r->mesh_alpha_mask[mesh_index] & 1u) != 0u) ? 0u : VK_GEOMETRY_OPAQUE_BIT_KHR;
+    geo.geometry.triangles.sType                      = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
+    geo.geometry.triangles.vertexFormat               = VK_FORMAT_R32G32B32_SFLOAT;
+    geo.geometry.triangles.vertexData.deviceAddress   = assets[mesh_index].vertex_pos_bda;
+    geo.geometry.triangles.vertexStride               = 12ULL;
+    geo.geometry.triangles.maxVertex                  = v_cnt - 1u;
+    geo.geometry.triangles.indexType                  = VK_INDEX_TYPE_UINT32;
+    geo.geometry.triangles.indexData.deviceAddress    = assets[mesh_index].index_bda;
+
+    VkAccelerationStructureBuildGeometryInfoKHR bgi;
+    memset(&bgi, 0, sizeof(bgi));
+    bgi.sType                    = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
+    bgi.type                     = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+    bgi.flags                    = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR |
+                                   VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
+    bgi.mode                     = VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR;
+    bgi.srcAccelerationStructure = r->rt_blas[mesh_index];
+    bgi.dstAccelerationStructure = r->rt_blas[mesh_index];
+    bgi.geometryCount            = 1u;
+    bgi.pGeometries              = &geo;
+
+    VkAccelerationStructureBuildSizesInfoKHR sz;
+    memset(&sz, 0, sizeof(sz));
+    sz.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR;
+    r->get_as_sizes(r->device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &bgi, &tri_cnt, &sz);
+    if (sz.updateScratchSize > r->buf_rt_tlas_scratch.size) return;
+
+    bgi.scratchData.deviceAddress = r->buf_rt_tlas_scratch.bda;
+    VkAccelerationStructureBuildRangeInfoKHR range = { tri_cnt, 0u, 0u, 0u };
+    const VkAccelerationStructureBuildRangeInfoKHR* p_range = &range;
+    r->cmd_build_as(cb, 1u, &bgi, &p_range);
+
+    VkMemoryBarrier2 mb = {
+        VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, NULL,
+        VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+        VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
+        VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+        VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR
+    };
+    VkDependencyInfo dep = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 1u, &mb, 0u, NULL, 0u, NULL };
+    r->cmd_barrier2(cb, &dep);
 }
 
 int32_t malphas_vk_rt_ensure_tlas(MalphasVkRenderer* r, uint32_t max_instances) {

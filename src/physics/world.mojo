@@ -267,7 +267,7 @@ def physics_world_required_bytes(max_bodies: Int = 16384) -> UInt64:
     cur += _align64(contact_cap * size_of[ContactManifold]())
     cur += _align64(HASH_TABLE_SIZE * 4)
     cur += _align64(hash_node_cap * 4) * 2
-    return UInt64((cur + 4095) & ~4095)
+    return UInt64((cur + 64 + 4095) & ~4095)
 
 
 def physics_world_init_in_buffer(
@@ -279,7 +279,7 @@ def physics_world_init_in_buffer(
 ) -> Int32:
     """Initializes a Planar SoA PhysicsWorld inside a caller-owned buffer (e.g. `List[UInt8]`, zero FFI)."""
     var req = physics_world_required_bytes(max_bodies)
-    if base_addr == 0 or byte_len < req + 64:
+    if base_addr == 0 or byte_len < req:
         return -1
     var aligned = (base_addr + 63) & ~63
     var cap = _round_tile(max(max_bodies, 64))

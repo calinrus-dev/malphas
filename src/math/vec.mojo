@@ -129,6 +129,95 @@ struct Vec3f(TrivialRegisterPassable):
 
 
 @fieldwise_init
+struct Vec4f(TrivialRegisterPassable):
+    var x: Float32
+    var y: Float32
+    var z: Float32
+    var w: Float32
+
+    @always_inline
+    def __add__(self, other: Self) -> Self:
+        return Self(self.x + other.x, self.y + other.y, self.z + other.z, self.w + other.w)
+
+    @always_inline
+    def __sub__(self, other: Self) -> Self:
+        return Self(self.x - other.x, self.y - other.y, self.z - other.z, self.w - other.w)
+
+    @always_inline
+    def __mul__(self, s: Float32) -> Self:
+        return Self(self.x * s, self.y * s, self.z * s, self.w * s)
+
+    @always_inline
+    def __truediv__(self, s: Float32) -> Self:
+        var inv = Float32(1.0) / s
+        return Self(self.x * inv, self.y * inv, self.z * inv, self.w * inv)
+
+    @always_inline
+    def __neg__(self) -> Self:
+        return Self(-self.x, -self.y, -self.z, -self.w)
+
+    @always_inline
+    def dot(self, other: Self) -> Float32:
+        return self.x * other.x + self.y * other.y + self.z * other.z + self.w * other.w
+
+    @always_inline
+    def length_sq(self) -> Float32:
+        return self.dot(self)
+
+    @always_inline
+    def length(self) -> Float32:
+        return sqrt(self.length_sq())
+
+    @always_inline
+    def normalized(self) -> Self:
+        var l2 = self.length_sq()
+        if l2 <= Float32(1e-20):
+            return Self(0.0, 0.0, 0.0, 1.0)
+        var inv = Float32(1.0) / sqrt(l2)
+        return Self(self.x * inv, self.y * inv, self.z * inv, self.w * inv)
+
+    @always_inline
+    def lerp(self, other: Self, t: Float32) -> Self:
+        return Self(
+            self.x + (other.x - self.x) * t,
+            self.y + (other.y - self.y) * t,
+            self.z + (other.z - self.z) * t,
+            self.w + (other.w - self.w) * t,
+        )
+
+    @always_inline
+    def xyz(self) -> Vec3f:
+        return Vec3f(self.x, self.y, self.z)
+
+
+@always_inline
+def clamp_f32(x: Float32, lo: Float32, hi: Float32) -> Float32:
+    return min(max(x, lo), hi)
+
+
+@always_inline
+def saturate_f32(x: Float32) -> Float32:
+    return clamp_f32(x, Float32(0.0), Float32(1.0))
+
+
+@always_inline
+def lerp_f32(a: Float32, b: Float32, t: Float32) -> Float32:
+    return a + (b - a) * t
+
+
+@always_inline
+def smoothstep_f32(edge0: Float32, edge1: Float32, x: Float32) -> Float32:
+    var t = saturate_f32((x - edge0) / max(edge1 - edge0, Float32(1e-6)))
+    return t * t * (Float32(3.0) - Float32(2.0) * t)
+
+
+@always_inline
+def remap_f32(x: Float32, in_lo: Float32, in_hi: Float32, out_lo: Float32, out_hi: Float32) -> Float32:
+    var t = (x - in_lo) / max(in_hi - in_lo, Float32(1e-6))
+    return lerp_f32(out_lo, out_hi, t)
+
+
+@fieldwise_init
 struct FloatingOriginPos(TrivialRegisterPassable):
     """1 km integer sector + local f32 offset for jitter-free planetary/room scale."""
     var sector_x: Int64

@@ -27,6 +27,7 @@ struct MalphasVkSpecular {
     VkImageView      spec_view[2];
     uint32_t         spec_storage_slot[2];
     uint32_t         spec_sampled_slot;
+    uint32_t         refract_sampled_slot;
 
     uint32_t         half_w;
     uint32_t         half_h;
@@ -42,6 +43,7 @@ static struct MalphasVkSpecular* spec_ensure(MalphasVkRenderer* r) {
             r->specular->spec_storage_slot[0] = MALPHAS_BINDLESS_INVALID_SLOT;
             r->specular->spec_storage_slot[1] = MALPHAS_BINDLESS_INVALID_SLOT;
             r->specular->spec_sampled_slot    = MALPHAS_BINDLESS_INVALID_SLOT;
+            r->specular->refract_sampled_slot = MALPHAS_BINDLESS_INVALID_SLOT;
         }
     }
     return r->specular;
@@ -79,6 +81,10 @@ void malphas_vk_spec_destroy_screen(MalphasVkRenderer* r) {
         malphas_vk_bindless_free_texture(r, sp->spec_sampled_slot);
         sp->spec_sampled_slot = MALPHAS_BINDLESS_INVALID_SLOT;
     }
+    if (sp->refract_sampled_slot != MALPHAS_BINDLESS_INVALID_SLOT) {
+        malphas_vk_bindless_free_texture(r, sp->refract_sampled_slot);
+        sp->refract_sampled_slot = MALPHAS_BINDLESS_INVALID_SLOT;
+    }
     malphas_vk_destroy_bda_buffer(r, &sp->buf_shadow_ao_out);
     sp->half_w      = 0u;
     sp->half_h      = 0u;
@@ -106,7 +112,7 @@ int32_t malphas_vk_spec_resize(MalphasVkRenderer* r, uint32_t fb_w, uint32_t fb_
         return -3;
     }
 
-    const VkFlags img_usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    const VkFlags img_usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     for (uint32_t k = 0u; k < 2u; ++k) {
         if (malphas_vk_create_image_2d(
                 r, hw, hh, VK_FORMAT_R16G16B16A16_SFLOAT, img_usage, VK_IMAGE_ASPECT_COLOR_BIT,
@@ -121,6 +127,7 @@ int32_t malphas_vk_spec_resize(MalphasVkRenderer* r, uint32_t fb_w, uint32_t fb_
         }
     }
     sp->spec_sampled_slot = malphas_vk_bindless_register_texture(r, sp->spec_view[0], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    sp->refract_sampled_slot = malphas_vk_bindless_register_texture(r, sp->spec_view[1], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     if (sp->spec_sampled_slot == MALPHAS_BINDLESS_INVALID_SLOT) {
         malphas_vk_spec_destroy_screen(r);
         return -6;
@@ -456,6 +463,45 @@ void malphas_vk_spec_record_forward_alpha(
 
     VkCommandBuffer cb = (VkCommandBuffer)cb_ptr;
     struct MalphasVkSpecular* sp = r->specular;
+    VkImage hdr_img = malphas_vk_post_hdr_image(r);
+    uint32_t refract_slot = MALPHAS_BINDLESS_INVALID_SLOT;
+
+    /* Copy resolved opaque HDR scene -> half-res spec_img[1] for screen-space glass refraction (0 extra VRAM) */
+    if (hdr_img && sp->spec_img[1] && sp->refract_sampled_slot != MALPHAS_BINDLESS_INVALID_SLOT && r->cmd_blit_img) {
+        VkImageMemoryBarrier2 pre[2];
+        malphas_vk_fill_image_barrier2(&pre[0], hdr_img, VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        malphas_vk_fill_image_barrier2(&pre[1], sp->spec_img[1], VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+            sp->spec_init ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkDependencyInfo dep_pre = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 0u, NULL, 0u, NULL, 2u, pre };
+        r->cmd_barrier2(cb, &dep_pre);
+
+        VkImageBlit blit;
+        memset(&blit, 0, sizeof(blit));
+        blit.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; blit.srcSubresource.layerCount = 1u;
+        blit.srcOffsets[1].x = (int32_t)r->width; blit.srcOffsets[1].y = (int32_t)r->height; blit.srcOffsets[1].z = 1;
+        blit.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; blit.dstSubresource.layerCount = 1u;
+        blit.dstOffsets[1].x = (int32_t)sp->half_w; blit.dstOffsets[1].y = (int32_t)sp->half_h; blit.dstOffsets[1].z = 1;
+        r->cmd_blit_img(cb, hdr_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        sp->spec_img[1], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &blit, VK_FILTER_LINEAR);
+
+        VkImageMemoryBarrier2 post[2];
+        malphas_vk_fill_image_barrier2(&post[0], hdr_img, VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        malphas_vk_fill_image_barrier2(&post[1], sp->spec_img[1], VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        VkDependencyInfo dep_post = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 0u, NULL, 0u, NULL, 2u, post };
+        r->cmd_barrier2(cb, &dep_post);
+        refract_slot = sp->refract_sampled_slot;
+    }
 
     /* Depth image -> DEPTH_STENCIL_READ_ONLY_OPTIMAL for read-only depth testing */
     VkImageMemoryBarrier2 db;
@@ -502,12 +548,15 @@ void malphas_vk_spec_record_forward_alpha(
     VkViewport vp = { (float)vp_x, (float)vp_y, (float)vp_w, (float)vp_h, 0.0f, 1.0f };
     VkRect2D   sc = { { (int32_t)vp_x, (int32_t)vp_y }, { vp_w, vp_h } };
 
+    FramePushConstants128GPU pc_local = *pc;
+    pc_local.pad[2] = refract_slot;
+
     r->cmd_begin_rendering(cb, &ri);
     r->cmd_set_viewport(cb, 0u, 1u, &vp);
     r->cmd_set_scissor(cb, 0u, 1u, &sc);
     r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, sp->alpha_pipe);
     r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, sp->alpha_layout, 0u, 1u, &r->desc_set, 0u, NULL);
-    r->cmd_push_constants(cb, sp->alpha_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0u, 128u, pc_128);
+    r->cmd_push_constants(cb, sp->alpha_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0u, 128u, &pc_local);
     r->cmd_bind_index_buf(cb, r->buf_indices.buf, 0ULL, VK_INDEX_TYPE_UINT32);
 
     const GpuMeshAsset* assets = (const GpuMeshAsset*)r->buf_mesh_assets.mapped;
@@ -518,6 +567,16 @@ void malphas_vk_spec_record_forward_alpha(
         r->cmd_draw_indexed(cb, m->index_count, 1u, first_idx, 0, items[k].inst_idx);
     }
     r->cmd_end_rendering(cb);
+
+    if (refract_slot != MALPHAS_BINDLESS_INVALID_SLOT) {
+        VkImageMemoryBarrier2 rb;
+        malphas_vk_fill_image_barrier2(&rb, sp->spec_img[1], VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+        VkDependencyInfo dep_rb = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 0u, NULL, 0u, NULL, 1u, &rb };
+        r->cmd_barrier2(cb, &dep_rb);
+    }
 }
 
 #else

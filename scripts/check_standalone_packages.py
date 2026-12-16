@@ -140,6 +140,31 @@ def test_math_xform_simd_kernels() raises:
     )
     assert_true(not frustum_test_aabb_tile(frustum, far_box)[0])
 
+    # Scalar Vec4f, Mat4f (Vulkan RH 0..1), Quat.slerp, and smoothstep_f32
+    from math import Vec4f, Mat4f, Quat, smoothstep_f32, verify_mat4_layout
+    verify_mat4_layout()
+    var v4 = (Vec4f(1.0, 2.0, 3.0, 4.0) + Vec4f(1.0, 0.0, -1.0, 0.0)) * Float32(0.5)
+    assert_almost_equal(v4.x, Float32(1.0), atol=1e-5)
+    assert_almost_equal(v4.z, Float32(1.0), atol=1e-5)
+    var qs0 = Quat.identity()
+    var qs1 = Quat.from_yaw(HALF_PI)
+    var qmid = qs0.slerp(qs1, Float32(0.5))
+    var rmid = qmid.rotate_vec3(Vec3f(1.0, 0.0, 0.0))
+    assert_almost_equal(rmid.x, Float32(0.70710678), atol=1e-4)
+    assert_almost_equal(rmid.z, Float32(-0.70710678), atol=1e-4)
+    var trs = Mat4f.from_trs(Vec3f(3.0, -2.0, 5.0), Quat.from_euler_xyz(0.2, 0.6, -0.1), Vec3f(2.0, 1.5, 0.5))
+    var inv = trs.inverse_affine()
+    var orig = Vec3f(1.25, -0.75, 2.5)
+    var back = inv.transform_point(trs.transform_point(orig))
+    assert_almost_equal(back.x, orig.x, atol=1e-4)
+    assert_almost_equal(back.y, orig.y, atol=1e-4)
+    assert_almost_equal(back.z, orig.z, atol=1e-4)
+    var proj = Mat4f.perspective_vk(Float32(1.0471975), Float32(16.0 / 9.0), Float32(0.1), Float32(100.0))
+    var view = Mat4f.look_at(Vec3f(0.0, 2.0, 5.0), Vec3f(0.0, 0.0, 0.0))
+    var clip = proj.mul(view).transform_vec4(Vec4f(0.0, 0.0, 0.0, 1.0))
+    assert_true(clip.w > Float32(0.0) and clip.z >= Float32(0.0) and clip.z <= clip.w)
+    assert_almost_equal(smoothstep_f32(0.0, 1.0, 0.5), Float32(0.5), atol=1e-5)
+
 
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

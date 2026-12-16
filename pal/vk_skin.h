@@ -62,6 +62,12 @@ int32_t  malphas_vk_skin_load_from_mpak(struct MalphasVkRenderer* r, const Malph
 void     malphas_vk_skin_unload(struct MalphasVkRenderer* r);
 void     malphas_vk_skin_destroy(struct MalphasVkRenderer* r);
 uint32_t malphas_vk_skin_active_count(const struct MalphasVkRenderer* r);
+int32_t  malphas_vk_skin_set_external_palette(
+    struct MalphasVkRenderer* r,
+    uint32_t                  skin_slot,
+    const float*              mat3x4_12f,
+    uint32_t                  bone_count
+);
 void     malphas_vk_skin_record(
     struct MalphasVkRenderer* r,
     void*                     cb_ptr,

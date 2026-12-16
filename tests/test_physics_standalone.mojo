@@ -275,5 +275,48 @@ def test_joints_triggers_fixed_stepper_spherecast_and_trimesh() raises:
     physics_world_destroy(w, _test_free)
 
 
+def test_ccd_sweep_and_character_controller() raises:
+    from physics import (
+        CharacterConfig,
+        CharacterState,
+        physics_move_character,
+        physics_sweep_sphere,
+        physics_world_init_in_buffer,
+        physics_world_required_bytes,
+    )
+
+    var nbytes = physics_world_required_bytes(64)
+    var buf = List[UInt8](length=Int(nbytes), fill=UInt8(0))
+    var w = PhysicsWorld.empty()
+    assert_equal(physics_world_init_in_buffer(w, Int(buf.unsafe_ptr()), nbytes, 64, 2.0), Int32(0))
+
+    # Ground plane at y=0, thin wall at z=5 (thickness 0.2), and 0.22m step at x=2
+    _ = physics_spawn_body(w, BodyDesc.static_plane(Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 1.0, 0.0), 0.0, 0.8, 1))
+    var wall = physics_spawn_body(w, BodyDesc.static_box(Vec3f(0.0, 2.0, 5.0), Vec3f(5.0, 2.0, 0.1), 0.0, 0.5, 2))
+    _ = physics_spawn_body(w, BodyDesc.static_box(Vec3f(3.0, 0.11, 0.0), Vec3f(1.0, 0.11, 2.0), 0.0, 0.8, 3))
+
+    # 1. CCD anti-tunneling: fast 100m sweep catches the thin 0.2m wall cleanly
+    var sweep = physics_sweep_sphere(w, Vec3f(0.0, 1.0, 0.0), Vec3f(0.0, 1.0, 100.0), Float32(0.25))
+    assert_equal(sweep.hit, UInt32(1))
+    assert_equal(sweep.body, wall)
+    assert_true(sweep.toi > Float32(0.04) and sweep.toi < Float32(0.055))
+    assert_almost_equal(sweep.normal.z, Float32(-1.0), atol=1e-4)
+
+    # 2. Character controller: lands on ground, slides along wall, and steps up 0.22m ledge
+    var cfg = CharacterConfig.humanoid()
+    var ch = CharacterState.at(Vec3f(0.0, 1.2, 0.0))
+    physics_move_character(w, cfg, ch, Vec3f(0.0, -0.5, 0.0))
+    assert_equal(ch.grounded, UInt32(1))
+    assert_almost_equal(ch.position.y, Float32(cfg.half_height + cfg.radius + cfg.skin_width), atol=0.05)
+
+    # Walk into the 0.22m step (+X) -> auto-step climbs smoothly onto y ~= 0.22 + 0.9
+    var y_before = ch.position.y
+    physics_move_character(w, cfg, ch, Vec3f(2.4, 0.0, 0.0))
+    assert_equal(ch.grounded, UInt32(1))
+    assert_true(ch.position.x > Float32(1.9))
+    assert_true(ch.position.y > y_before + Float32(0.15))
+    _ = buf[0]
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

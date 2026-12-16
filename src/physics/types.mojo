@@ -24,6 +24,7 @@ comptime BODY_FLAG_KINEMATIC: UInt32 = 1 << 2
 comptime BODY_FLAG_SLEEPING: UInt32 = 1 << 3
 comptime BODY_FLAG_DIRTY_OUT: UInt32 = 1 << 4
 comptime BODY_FLAG_TRIGGER: UInt32 = 1 << 5
+comptime BODY_FLAG_CCD: UInt32 = 1 << 6
 
 comptime INVALID_BODY: UInt64 = 0xFFFFFFFFFFFFFFFF
 comptime HASH_TABLE_SIZE: Int = 16384  # Power of two for fast spatial hash masking
