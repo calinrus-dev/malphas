@@ -5,7 +5,6 @@
 build/
 target/
 bevy/target/
-bevy/Cargo.lock
 *.bin
 *.so
 *.dylib

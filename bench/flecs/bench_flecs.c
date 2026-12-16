@@ -828,11 +828,43 @@ static void bench_12_sparse_dontfrag_10k(void) {
     ecs_fini(w);
 }
 
+static inline void add_likes(ecs_world_t* w, ecs_entity_t likes, const ecs_entity_t* srcs,
+                             const ecs_entity_t* tgts, int n, int nt) {
+    for (int i = 0; i < n; ++i) {
+        ecs_add_pair(w, srcs[i], likes, tgts[i % nt]);
+        ecs_add_pair(w, srcs[i], likes, tgts[(i * 7 + 3) % nt]);
+    }
+}
+
+static int check_likes(ecs_world_t* w, ecs_entity_t likes, const ecs_entity_t* srcs,
+                       const ecs_entity_t* tgts, int n, int nt, int removed) {
+    int sources = 0, edges = 0;
+    for (int j = 0; j < nt; ++j) {
+        if (ecs_is_alive(w, tgts[j]) != (j >= removed)) return -1;
+    }
+    for (int i = 0; i < n; ++i) {
+        if (!ecs_is_alive(w, srcs[i])) return -1;
+        int a = i % nt, b = (i * 7 + 3) % nt;
+        int expected = (a >= removed) + (b >= removed);
+        if (ecs_get_target(w, srcs[i], likes, expected) != 0) return -1;
+        ecs_entity_t prev = 0;
+        for (int k = 0; k < expected; ++k) {
+            ecs_entity_t t = ecs_get_target(w, srcs[i], likes, k);
+            if (!t || t == prev || (t != tgts[a] && t != tgts[b]) || !ecs_is_alive(w, t)) return -1;
+            prev = t;
+            edges++;
+        }
+        if (expected) sources++;
+    }
+    return edges == (removed ? 15000 : 20000) ? sources : -1;
+}
+
 static void bench_13_mn_relations_10k(void) {
     const int N = 10000, NT = 2000, ROUNDS = 11;
     double samples[11];
-    uint64_t pre_cnt = 0, post_cnt = 0;
-    for (int r = 0; r < ROUNDS; ++r) {
+    int pre_cnt = 0, post_cnt = 0;
+    /* Replay insertion alone after all 11 timed rounds to verify the original graph. */
+    for (int r = 0; r <= ROUNDS; ++r) {
         ecs_world_t* w = ecs_init();
         ecs_dim(w, N + NT);
         ecs_entity_t Likes = ecs_new(w);
@@ -841,21 +873,26 @@ static void bench_13_mn_relations_10k(void) {
         ecs_entity_t* srcs = malloc(sizeof(ecs_entity_t) * N);
         for (int i = 0; i < NT; ++i) tgts[i] = ecs_new(w);
         for (int i = 0; i < N; ++i) srcs[i] = ecs_new(w);
-        uint64_t r_pre = 0;
-        double t0 = now_ns();
-        for (int i = 0; i < N; ++i) {
-            ecs_add_pair(w, srcs[i], Likes, tgts[i % NT]);
-            ecs_add_pair(w, srcs[i], Likes, tgts[(i * 7 + 3) % NT]);
-        }
-        for (int i = 0; i < N; ++i) {
-            if (ecs_get_target(w, srcs[i], Likes, 0) != 0) r_pre++;
-        }
-        for (int i = 0; i < 500; ++i) ecs_delete(w, tgts[i]);
-        samples[r] = now_ns() - t0;
-        if (r == ROUNDS - 1) {
-            pre_cnt = r_pre;
+        if (r == ROUNDS) {
+            add_likes(w, Likes, srcs, tgts, N, NT);
+            pre_cnt = check_likes(w, Likes, srcs, tgts, N, NT, 0);
+            if (pre_cnt != N) {
+                fprintf(stderr, "ERROR 13_mn: invalid graph before deletion\n");
+                exit(1);
+            }
+        } else {
+            uint64_t r_pre = 0;
+            double t0 = now_ns();
+            add_likes(w, Likes, srcs, tgts, N, NT);
             for (int i = 0; i < N; ++i) {
-                if (ecs_get_target(w, srcs[i], Likes, 0) != 0) post_cnt++;
+                if (ecs_get_target(w, srcs[i], Likes, 0) != 0) r_pre++;
+            }
+            for (int i = 0; i < 500; ++i) ecs_delete(w, tgts[i]);
+            samples[r] = now_ns() - t0;
+            post_cnt = check_likes(w, Likes, srcs, tgts, N, NT, 500);
+            if (r_pre != (uint64_t)N || post_cnt != 9290) {
+                fprintf(stderr, "ERROR 13_mn: invalid graph in round %d\n", r);
+                exit(1);
             }
         }
         free(tgts);
@@ -1869,7 +1906,10 @@ static void bench_22_dirty_tile_broadphase_spatial_50k(void) {
         exit(1);
     }
     double chk = (double)total_overlaps + (double)id_sum + (double)xor_sum;
-    emit_bench("22_dirty_tile_broadphase_spatial_50k", avg / 1e3, chk);
+    printf("BENCH 22_dirty_tile_broadphase_spatial_50k %.4f %.6f overlaps=%llu id_sum=%llu xor_sum=%llu\n",
+           avg / 1e3, chk, (unsigned long long)total_overlaps,
+           (unsigned long long)id_sum, (unsigned long long)xor_sum);
+    fflush(stdout);
 
     free(ents); free(q_min_x); free(q_min_y); free(q_min_z);
     sp_grid_fini(&grid);
