@@ -35,7 +35,7 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 | Compile-time constants | `UPPER_SNAKE_CASE` via `comptime` | `comptime FRAMES_IN_FLIGHT = 2` |
 | C ABI types (`pal/*.h`) | `Malphas` + `PascalCase` | `MalphasHostTable`, `MalphasFrameState` |
 | C ABI constants and macros | `MALPHAS_` + `UPPER_SNAKE_CASE` | `MALPHAS_KEY_ESC`, `MALPHAS_MAX_THREADS` |
-| Shader entry points | `vs_*`, `fs_*`, `cs_*` | `cs_sirius_update`, `vs_ui` |
+| Shader entry points | `vs_*`, `fs_*`, `cs_*` | `cs_sirius_update`, `cs_sirius_denoise`, `vs_ui` |
 
 - Use `mecs_*` and `mphys_*` for the external C11 SDK. A `View` borrows storage from its world. A `required_bytes` query includes alignment and control storage.
 - **Prefix by owner.** Public free functions carry their library prefix (`ecs_`, `ui_`, `sirius_`, `rhi_`, `vfs_`/`mpak_`/`mscene_`). Exported C ABI symbols use `malphas_`.

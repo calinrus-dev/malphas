@@ -24,6 +24,7 @@ Rules for AI coding agents and automated contributors working in `malphas-engine
    - Always update `README.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/NAMING_GUIDE.md`, `docs/ENGINEERING_STANDARDS.md`, `AGENTS.md`, `CONTRIBUTING.md`, and relevant `bench/*.md` reports in the **same commit or PR** whenever modules, shaders, ABI structs, standalone libraries, submodules (`deps/stolas`, `deps/phoenix`), or verification gates change. Never merge a PR with stale documentation.
 
 4. **Testing Budget & Blind QA Separation:**
+   - For Slang changes, check the compiler diagnostics and validate the optimized SPIR-V with `spirv-val`.
    - Write compact, table-driven, output-oriented tests (`<= 1.5x` production diff lines where practical).
    - Run `python3 scripts/check_hygiene.py`, `python3 scripts/verify_abi.py --compile-pal`, `python3 scripts/check_standalone_packages.py`, and `pixi run test` before declaring completion.
    - Keep joint sampler validation in the offline baker. Changes to interpolation support must cover both the C and Mojo samplers.

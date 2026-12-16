@@ -224,7 +224,8 @@ void cs_sirius_denoise(uint3 tid : SV_DispatchThreadID) {
             int nx = clamp(int(tid.x) + dx * step, 0, int(dpc.half_w) - 1);
             int ny = clamp(int(tid.y) + dy * step, 0, int(dpc.half_h) - 1);
             uint nidx = uint(ny) * dpc.half_w + uint(nx);
-            float3 tn; float tz;
+            float3 tn = c_n;
+            float tz = c_z;
             if (gb_bda != 0ULL && !unpack_half_gbuf_u32(gb_curr[nidx], tn, tz)) continue;
 
             float4 t_val = g_storage_images[NonUniformResourceIndex(dpc.src_img_slot)][int2(nx, ny)];

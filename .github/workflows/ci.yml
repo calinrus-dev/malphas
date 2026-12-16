@@ -37,7 +37,7 @@ jobs:
           activate-environment: true
       - name: Run Authoritative Full Test Suite (pixi run test)
         run: pixi run test
-      - name: Build & Validate All 22 SPIR-V Shaders, Freestanding Cores, Cross-Targets & Relocatable Bundles (pixi run dist)
+      - name: Build & Validate SPIR-V Shaders, Freestanding Cores, Cross-Targets & Relocatable Bundles (pixi run dist)
         run: pixi run dist
       - name: Verify the standalone Linux SDK outside the checkout
         run: pixi run package-sdk
