@@ -78,18 +78,18 @@ struct PoseBuffer(Copyable, Movable):
     def reset_identity(mut self, bone_count: Int):
         self.bone_count = min(max(bone_count, 0), MAX_ANIM_BONES)
         for i in range(self.bone_count):
-            self.bones[i] = BoneTransform.identity()
+            self.bones.unsafe_ptr()[unsafe_offset=i] = BoneTransform.identity()
 
     @always_inline
     def get_bone(self, idx: Int) -> BoneTransform:
         if idx < 0 or idx >= self.bone_count:
             return BoneTransform.identity()
-        return self.bones[idx]
+        return self.bones.unsafe_ptr()[unsafe_offset=idx]
 
     @always_inline
     def set_bone(mut self, idx: Int, xf: BoneTransform):
         if idx >= 0 and idx < self.bone_count:
-            self.bones[idx] = xf
+            self.bones.unsafe_ptr()[unsafe_offset=idx] = xf
 
 
 struct BoneMask(Copyable, Movable):
@@ -105,13 +105,13 @@ struct BoneMask(Copyable, Movable):
     @always_inline
     def set_weight(mut self, bone_idx: Int, weight: Float32):
         if bone_idx >= 0 and bone_idx < MAX_ANIM_BONES:
-            self.weights[bone_idx] = min(max(weight, Float32(0.0)), Float32(1.0))
+            self.weights.unsafe_ptr()[unsafe_offset=bone_idx] = min(max(weight, Float32(0.0)), Float32(1.0))
 
     @always_inline
     def get_weight(self, bone_idx: Int) -> Float32:
         if bone_idx < 0 or bone_idx >= MAX_ANIM_BONES:
             return Float32(0.0)
-        return self.weights[bone_idx]
+        return self.weights.unsafe_ptr()[unsafe_offset=bone_idx]
 
 
 def verify_anim_core_layouts():

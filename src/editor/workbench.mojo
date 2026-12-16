@@ -45,6 +45,7 @@ from rhi.planner import (
     rhi_step_and_sync,
     write_ortho_2d_camera_gpu,
 )
+from rhi.skin_runtime import skin_runtime_sync, skin_runtime_tick
 from rhi.scene_components import (
     rhi_register_scene_components,
     rhi_seed_sanctum_lighting,
@@ -601,8 +602,11 @@ def step_workbench_world(
     frame.vp_h = UInt32(max(Int(vp.h), 1))
 
     # True 0.0% idle gate fast-path: skip UI rebuild when completely idle and drain finished
+    _ = skin_runtime_sync(state.skin, frame, alloc_fn, free_fn)
+    var skin_animated = skin_runtime_tick(state.skin, frame, frame.dt_seconds)
     var can_try_idle = (
         state.ecs.sim_running == 0
+        and skin_animated == 0
         and not ai_active
         and state.cam_anim_active == 0
         and frame.input_count == 0

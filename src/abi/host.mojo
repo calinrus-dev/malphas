@@ -150,6 +150,18 @@ comptime AudioNullPumpFn = def(
     Pointer[Float32, MutUntrackedOrigin],
     UInt32,
 ) thin abi("C") -> Int32
+comptime SkinSlotCountFn = def(OpaquePointer[MutUntrackedOrigin]) thin abi("C") -> UInt32
+comptime SkinDescribeFn = def(
+    OpaquePointer[MutUntrackedOrigin],
+    UInt32,
+    OpaquePointer[MutUntrackedOrigin],
+) thin abi("C") -> Int32
+comptime SkinSetPaletteFn = def(
+    OpaquePointer[MutUntrackedOrigin],
+    UInt32,
+    Optional[Pointer[Float32, ImmutAnyOrigin]],
+    UInt32,
+) thin abi("C") -> Int32
 
 
 @fieldwise_init
@@ -175,7 +187,45 @@ struct HostIoTable(TrivialRegisterPassable):
     var read_file_fn: ReadFileFn
     var write_file_fn: WriteFileFn
     var audio_table_ptr: UInt64
+    var render_table_ptr: UInt64
+
+
+@fieldwise_init
+struct SkinDesc(TrivialRegisterPassable):
+    """96-byte read-only description of one GPU-skinned mesh slot (mirrors MalphasSkinDesc)."""
+    var mesh_index: UInt32
+    var joint_count: UInt32
+    var vertex_count: UInt32
+    var generation: UInt32
+    var parents_ptr: UInt64
+    var inv_bind_ptr: UInt64
+    var bind_trs_ptr: UInt64
+    var clip_channels_ptr: UInt64
+    var clip_times_ptr: UInt64
+    var clip_values_ptr: UInt64
+    var clip_channel_count: UInt32
+    var clip_keyframe_count: UInt32
+    var clip_duration: Float32
+    var clip_looping: UInt32
+    var reserved0: UInt64
     var reserved1: UInt64
+
+    @staticmethod
+    def zero() -> Self:
+        return Self(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0, 0, 0, 0)
+
+
+@fieldwise_init
+struct HostRenderTable(TrivialRegisterPassable):
+    """64-byte host render service table (mirrors MalphasHostRenderTable)."""
+    var ctx: OpaquePointer[MutUntrackedOrigin]
+    var skin_slot_count: SkinSlotCountFn
+    var skin_describe: SkinDescribeFn
+    var skin_set_palette: SkinSetPaletteFn
+    var skin_generation: UInt64
+    var reserved0: UInt64
+    var reserved1: UInt64
+    var reserved2: UInt64
 
 
 @fieldwise_init
@@ -382,6 +432,8 @@ def verify_abi_sizes():
     comptime assert size_of[InputEvent]() == 16, "InputEvent must be 16 bytes"
     comptime assert size_of[ComponentSchema]() == 32, "ComponentSchema must be 32 bytes"
     comptime assert size_of[HostIoTable]() == 32, "HostIoTable must be 32 bytes"
+    comptime assert size_of[SkinDesc]() == 96, "SkinDesc must be 96 bytes"
+    comptime assert size_of[HostRenderTable]() == 64, "HostRenderTable must be 64 bytes"
     comptime assert size_of[AudioTelemetry]() == 64, "AudioTelemetry must be 64 bytes"
     comptime assert size_of[FdtdBakeDesc]() == 64, "FdtdBakeDesc must be 64 bytes"
     comptime assert size_of[AudioTable]() == 64, "AudioTable must be 64 bytes"

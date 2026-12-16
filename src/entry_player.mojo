@@ -18,6 +18,7 @@ from ecs.world import (
 from audio import verify_audio_layouts
 from physics import verify_physics_layouts
 from rhi.planner import rhi_step_and_sync, verify_rhi_layouts
+from rhi.skin_runtime import SkinRuntime, skin_runtime_release, skin_runtime_sync, skin_runtime_tick
 from rhi.scene_components import (
     rhi_register_scene_components,
     rhi_seed_sanctum_lighting,
@@ -47,6 +48,7 @@ struct PlayerWorldState(Copyable, Movable):
     var ecs: EcsWorld
     var input_map: InputActionMap
     var show_guides: UInt32
+    var skin: SkinRuntime
 
 
 def _make_player_input_map() -> InputActionMap:
@@ -120,7 +122,7 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     var sc_cids = rhi_register_scene_components(ecs, h[].alloc_pages_fn, h[].free_pages_fn)
     rhi_seed_sanctum_lighting(ecs, sc_cids, h[].alloc_pages_fn, h[].free_pages_fn)
     var world_ptr = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(mem.value()))
-    world_ptr[] = PlayerWorldState(ecs^, _make_player_input_map(), 0)
+    world_ptr[] = PlayerWorldState(ecs^, _make_player_input_map(), 0, SkinRuntime.empty())
     h[].frame_state[].world_state_ptr = UInt64(Int(world_ptr))
     h[].frame_state[].sirius_guiding_enabled = 1
     h[].frame_state[].request_idle_wait = 0
@@ -181,6 +183,8 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     fp[].vp_x = 0; fp[].vp_y = 0; fp[].vp_w = fb_w; fp[].vp_h = fb_h
     rhi_step_and_sync(wp[].ecs, fp[], Float32(fb_w), Float32(fb_h), h[].dispatch_jobs_fn, True)
     _ = rhi_sync_world_lights_and_env(wp[].ecs, fp[].camera_gpu_ptr)
+    _ = skin_runtime_sync(wp[].skin, fp[], h[].alloc_pages_fn, h[].free_pages_fn)
+    var skin_animated = skin_runtime_tick(wp[].skin, fp[], dt)
 
     if wp[].show_guides != 0:
         fp[].frame_flags |= FRAME_FLAG_SHOW_GUIDES_OVERLAY
@@ -191,7 +195,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     fp[].selected_entity_id = 0
     fp[].cursor_shape = CURSOR_DEFAULT
     var is_idle = (
-        wp[].ecs.sim_running == 0 and fp[].dirty_packet_count == 0
+        wp[].ecs.sim_running == 0 and fp[].dirty_packet_count == 0 and skin_animated == 0
         and fp[].input_count == 0 and fp[].pick_drain_frames == 0 and fp[].frame_index > 1
     )
     fp[].request_idle_wait = 1 if is_idle else 0
@@ -223,6 +227,7 @@ def malphas_shutdown(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi
     var ptr = h[].frame_state[].world_state_ptr
     if ptr != 0:
         var wp = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(ptr))
+        skin_runtime_release(wp[].skin, h[].frame_state[], h[].free_pages_fn)
         ecs_world_destroy(wp[].ecs, h[].free_pages_fn)
         h[].free_pages_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(ptr)), PLAYER_PAGE_BYTES)
         h[].frame_state[].world_state_ptr = 0

@@ -218,8 +218,8 @@ def skeleton_compute_inv_bind_from_bind_pose(mut skel: SkeletonAsset):
     for b in range(n):
         var local_m = skel.bind_transform(b).to_mat3x4()
         var p = skel.parent_of(b)
-        var m = model[p].mul(local_m) if (p >= 0 and p < b) else local_m
-        model[b] = m
+        var m = model.unsafe_ptr()[unsafe_offset=p].mul(local_m) if (p >= 0 and p < b) else local_m
+        model.unsafe_ptr()[unsafe_offset=b] = m
         ibms[unsafe_offset=b] = _invert_mat3x4_affine(m)
 
 
@@ -410,7 +410,7 @@ def anim_clip_sample_pose(clip: AnimClipAsset, time_s: Float32, mut out_pose: Po
     var n = min(Int(clip.bone_count), MAX_ANIM_BONES)
     out_pose.bone_count = n
     for b in range(n):
-        out_pose.bones[b] = anim_clip_sample_bone(clip, b, time_s)
+        out_pose.bones.unsafe_ptr()[unsafe_offset=b] = anim_clip_sample_bone(clip, b, time_s)
 
 
 def anim_compute_skin_palette(
@@ -425,7 +425,7 @@ def anim_compute_skin_palette(
         return
     var ibms = skel.inv_bind_ptr_typed()
     for b in range(n):
-        var local_m = local_pose.bones[b].to_mat3x4()
+        var local_m = local_pose.bones.unsafe_ptr()[unsafe_offset=b].to_mat3x4()
         var p = skel.parent_of(b)
         var model_m = out_model_mats[unsafe_offset=p].mul(local_m) if (p >= 0 and p < b) else local_m
         out_model_mats[unsafe_offset=b] = model_m

@@ -5,6 +5,7 @@ from ecs.world import EcsWorld
 from audio import MalphasAudioWorld
 from physics import PhysicsWorld
 from rhi.planner import CameraDataGPU
+from rhi.skin_runtime import SkinRuntime
 from ui.ui import (
     ACCENT_COUNT,
     UiColorPickerState,
@@ -413,6 +414,7 @@ struct EditorWorldState(Copyable, Movable):
     var checkpoints: CheckpointBank
     var ui_ctx: UiContext
     var ecs: EcsWorld
+    var skin: SkinRuntime
 
     def __init__(out self):
         self.schema_hash = WORKBENCH_SCHEMA_HASH
@@ -533,6 +535,7 @@ struct EditorWorldState(Copyable, Movable):
         self.checkpoints = CheckpointBank()
         self.ui_ctx = UiContext()
         self.ecs = EcsWorld.empty()
+        self.skin = SkinRuntime.empty()
 
 
 @always_inline

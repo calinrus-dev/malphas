@@ -375,6 +375,7 @@ typedef struct MalphasVkRenderer {
     struct MalphasVkSwarmExt* swarm_ext;
     struct MalphasVkIbl*      ibl;
     struct MalphasVkSkin*     skin;
+    MalphasHostRenderTable    render_table;
     PFN_vkDestroySurfaceKHR                      destroy_surface;
     PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR get_surf_caps;
     PFN_vkGetPhysicalDeviceSurfaceFormatsKHR     get_surf_fmts;

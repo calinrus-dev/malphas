@@ -139,6 +139,11 @@ typedef int32_t (*MalphasAiPollToolFn)(void* ctx, uint32_t* out_req_id, char* ou
 typedef int32_t (*MalphasAiToolResultFn)(void* ctx, uint32_t req_id, int32_t ok_code, const char* res_json_ptr);
 typedef int32_t (*MalphasAiPublishCtxFn)(void* ctx, const char* scene_json_ptr, uint32_t byte_len, uint32_t flags);
 
+/* Host render services (skeletal skin palettes); see MalphasHostRenderTable */
+typedef uint32_t (*MalphasSkinSlotCountFn)(void* ctx);
+typedef int32_t  (*MalphasSkinDescribeFn)(void* ctx, uint32_t slot, void* out_desc_96b);
+typedef int32_t  (*MalphasSkinSetPaletteFn)(void* ctx, uint32_t slot, const float* rows_3x4, uint32_t bone_count);
+
 /* 64-byte live AI runtime telemetry block */
 typedef struct MALPHAS_ALIGN(8) MalphasAiStatus {
     uint32_t state;
@@ -191,16 +196,53 @@ typedef struct MalphasComponentSchema {
 
 MALPHAS_STATIC_ASSERT(sizeof(MalphasComponentSchema) == 32, "MalphasComponentSchema must be 32 bytes");
 
-/* 32-byte host binary file I/O & audio service table (pointed to by frame_state->io_table_ptr) */
+/* 32-byte host binary file I/O, audio & render service table (pointed to by frame_state->io_table_ptr) */
 typedef struct MALPHAS_ALIGN(8) MalphasHostIoTable {
     MalphasReadFileFn  read_file;
     MalphasWriteFileFn write_file;
     uint64_t           audio_table_ptr;
-    uint64_t           reserved1;
+    uint64_t           render_table_ptr; /* MalphasHostRenderTable*, 0 until a renderer exists */
 } MalphasHostIoTable;
 
 MALPHAS_STATIC_ASSERT(sizeof(MalphasHostIoTable) == 32 || sizeof(void*) != 8,
                       "MalphasHostIoTable must be 32 bytes on 64-bit targets");
+
+/* 96-byte read-only description of one GPU-skinned mesh slot (filled by skin_describe) */
+typedef struct MALPHAS_ALIGN(8) MalphasSkinDesc {
+    uint32_t mesh_index;
+    uint32_t joint_count;
+    uint32_t vertex_count;
+    uint32_t generation;          /* bumps whenever skins reload; stale pointers must be dropped */
+    uint64_t parents_ptr;         /* const int32_t[joint_count], -1 = root */
+    uint64_t inv_bind_ptr;        /* const float[joint_count * 12], row-major 3x4 */
+    uint64_t bind_trs_ptr;        /* const float[joint_count * 10]: t.xyz, q.xyzw, s.xyz */
+    uint64_t clip_channels_ptr;   /* const 16-byte {joint, path, key_offset, key_count}[clip_channel_count] */
+    uint64_t clip_times_ptr;      /* const float[clip_keyframe_count] */
+    uint64_t clip_values_ptr;     /* const float[clip_keyframe_count * 4] */
+    uint32_t clip_channel_count;
+    uint32_t clip_keyframe_count;
+    float    clip_duration;
+    uint32_t clip_looping;
+    uint64_t reserved0;
+    uint64_t reserved1;
+} MalphasSkinDesc;
+
+MALPHAS_STATIC_ASSERT(sizeof(MalphasSkinDesc) == 96, "MalphasSkinDesc must be 96 bytes");
+
+/* 64-byte host render service table (pointed to by io_table->render_table_ptr; NULL when headless-check) */
+typedef struct MALPHAS_ALIGN(8) MalphasHostRenderTable {
+    void*                   ctx;
+    MalphasSkinSlotCountFn  skin_slot_count;
+    MalphasSkinDescribeFn   skin_describe;
+    MalphasSkinSetPaletteFn skin_set_palette; /* rows_3x4 == NULL returns the slot to the PAL clip */
+    uint64_t                skin_generation;  /* mirrors MalphasSkinDesc.generation without a call */
+    uint64_t                reserved0;
+    uint64_t                reserved1;
+    uint64_t                reserved2;
+} MalphasHostRenderTable;
+
+MALPHAS_STATIC_ASSERT(sizeof(MalphasHostRenderTable) == 64 || sizeof(void*) != 8,
+                      "MalphasHostRenderTable must be 64 bytes on 64-bit targets");
 
 /* 64-byte Phoenix spatial audio real-time telemetry snapshot */
 typedef struct MALPHAS_ALIGN(8) MalphasAudioTelemetry {

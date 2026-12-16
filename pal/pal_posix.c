@@ -483,6 +483,7 @@ int main(int argc, char** argv) {
         }
         malphas_vk_renderer_set_env(vk_renderer, bench.outdoor_sky, bench.sun_override ? bench.sun_dir : NULL);
         if (bench.hdri_path) (void)malphas_vk_renderer_load_hdri(vk_renderer, shader_dir, bench.hdri_path);
+        io_table.render_table_ptr = (uint64_t)(uintptr_t)malphas_vk_renderer_render_table_ptr(vk_renderer);
         MalphasBenchStats bench_stats;
         malphas_bench_stats_init(&bench_stats, bench.bench_frames);
         const int inotify_fd = setup_inotify_watch(core_lib);
@@ -765,7 +766,7 @@ int main(int argc, char** argv) {
         if (wake_mux_fd >= 0) close(wake_mux_fd);
         if (inotify_fd >= 0) close(inotify_fd);
         if (ai_rt) pal_ai_destroy(ai_rt);
-        malphas_vk_renderer_destroy(vk_renderer);
+        io_table.render_table_ptr = 0ULL; malphas_vk_renderer_destroy(vk_renderer);
         if (!use_headless) {
             if (use_wayland) pal_wl_close(&wl_win);
             else malphas_xcb_window_destroy(&xcb_win);

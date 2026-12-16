@@ -172,6 +172,7 @@ MALPHAS_EXPORT MalphasAndroidApp* malphas_android_create(
     if (app->vk_renderer) {
         app->frame.upload_ring_capacity  = malphas_vk_renderer_upload_ring_capacity(app->vk_renderer);
         app->frame.ui_primitive_capacity = malphas_vk_renderer_ui_capacity(app->vk_renderer);
+        app->io_table.render_table_ptr   = (uint64_t)(uintptr_t)malphas_vk_renderer_render_table_ptr(app->vk_renderer);
     }
     return app;
 }

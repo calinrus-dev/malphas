@@ -199,6 +199,7 @@ void malphas_vk_skin_unload(MalphasVkRenderer* r) {
     free(sk->clip.times);
     free(sk->clip.values);
     memset(&sk->clip, 0, sizeof(sk->clip));
+    r->render_table.skin_generation++;
 }
 
 void malphas_vk_skin_destroy(MalphasVkRenderer* r) {
@@ -308,11 +309,57 @@ int32_t malphas_vk_skin_load_from_mpak(MalphasVkRenderer* r, const MalphasMpakVi
         fprintf(stderr, "malphas-skin: loaded %u skinned mesh(es) (clip_channels=%u dur=%.2fs)\n",
                 sk->mesh_count, sk->clip.channel_count, sk->clip.duration);
     }
+    r->render_table.skin_generation++;
     return (int32_t)sk->mesh_count;
 }
 
 uint32_t malphas_vk_skin_active_count(const MalphasVkRenderer* r) {
     return (r && r->skin && r->skin->pipe) ? r->skin->mesh_count : 0u;
+}
+
+/* ---- MalphasHostRenderTable services (core-driven skeletal animation) ---- */
+
+static uint32_t render_skin_slot_count(void* ctx) {
+    return malphas_vk_skin_active_count((const MalphasVkRenderer*)ctx);
+}
+
+static int32_t render_skin_describe(void* ctx, uint32_t slot, void* out_desc_96b) {
+    const MalphasVkRenderer* r = (const MalphasVkRenderer*)ctx;
+    if (!r || !out_desc_96b || !r->skin || slot >= r->skin->mesh_count) return -1;
+    const SkinnedMeshSlot* m = &r->skin->meshes[slot];
+    const SkinClipData* c = &r->skin->clip;
+    MalphasSkinDesc d;
+    memset(&d, 0, sizeof(d));
+    d.mesh_index          = m->mesh_index;
+    d.joint_count         = m->joint_count;
+    d.vertex_count        = m->vertex_count;
+    d.generation          = (uint32_t)r->render_table.skin_generation;
+    d.parents_ptr         = (uint64_t)(uintptr_t)m->parents;
+    d.inv_bind_ptr        = (uint64_t)(uintptr_t)m->inv_bind;
+    d.bind_trs_ptr        = (uint64_t)(uintptr_t)m->bind_trs;
+    d.clip_channels_ptr   = (uint64_t)(uintptr_t)c->channels;
+    d.clip_times_ptr      = (uint64_t)(uintptr_t)c->times;
+    d.clip_values_ptr     = (uint64_t)(uintptr_t)c->values;
+    d.clip_channel_count  = c->channel_count;
+    d.clip_keyframe_count = c->keyframe_count;
+    d.clip_duration       = c->duration;
+    d.clip_looping        = c->looping;
+    memcpy(out_desc_96b, &d, sizeof(d));
+    return 0;
+}
+
+static int32_t render_skin_set_palette(void* ctx, uint32_t slot, const float* rows_3x4, uint32_t bone_count) {
+    return malphas_vk_skin_set_external_palette((MalphasVkRenderer*)ctx, slot, rows_3x4, bone_count);
+}
+
+void* malphas_vk_renderer_render_table_ptr(void* renderer) {
+    MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
+    if (!r) return NULL;
+    r->render_table.ctx              = r;
+    r->render_table.skin_slot_count  = render_skin_slot_count;
+    r->render_table.skin_describe    = render_skin_describe;
+    r->render_table.skin_set_palette = render_skin_set_palette;
+    return &r->render_table;
 }
 
 int32_t malphas_vk_skin_set_external_palette(
@@ -333,6 +380,9 @@ int32_t malphas_vk_skin_set_external_palette(
         if (!m->ext_palette) return -2;
     }
     memcpy(m->ext_palette, mat3x4_12f, (size_t)nb * 12u * sizeof(float));
+    if (m->ext_palette_bones == 0u) {
+        fprintf(stderr, "malphas-skin: slot %u now driven by the core (%u bones)\n", skin_slot, nb);
+    }
     m->ext_palette_bones = nb;
     return 0;
 }
