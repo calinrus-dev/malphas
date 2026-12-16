@@ -1,5 +1,3 @@
-#if !defined(__APPLE__) && !defined(__ANDROID__)
-
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
   #define _POSIX_C_SOURCE 200809L
 #endif
@@ -596,9 +594,3 @@ void malphas_vk_destroy_pipelines(MalphasVkRenderer* r) {
     if (r->cull_hiz_layout)        r->destroy_pipe_layout(r->device, r->cull_hiz_layout, NULL);
     if (r->ui_blur_layout)         r->destroy_pipe_layout(r->device, r->ui_blur_layout, NULL);
 }
-
-#else
-
-typedef int malphas_vk_pipelines_nonempty_tu;
-
-#endif /* !__APPLE__ && !__ANDROID__ */

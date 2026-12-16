@@ -1,5 +1,3 @@
-#if !defined(__APPLE__) && !defined(__ANDROID__)
-
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
   #define _POSIX_C_SOURCE 200809L
 #endif
@@ -276,11 +274,26 @@ int32_t malphas_vk_device_init_common(
     dqci.queueCount       = 1u;
     dqci.pQueuePriorities = &qprio;
 
+    typedef struct VkPhysicalDeviceBoolFeatureExt {
+        int32_t  sType;
+        void*    pNext;
+        VkBool32 enabled;
+        uint32_t pad0;
+    } VkPhysicalDeviceBoolFeatureExt;
+    const int is_vk13 = (caps && caps->api_version >= VK_MAKE_API_VERSION(0, 1, 3, 0)) ? 1 : 0;
+
     VkPhysicalDeviceVulkan13Features f13;
     memset(&f13, 0, sizeof(f13));
     f13.sType      = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
     f13.fields[9]  = VK_TRUE; /* synchronization2 */
     f13.fields[12] = VK_TRUE; /* dynamicRendering */
+
+    VkPhysicalDeviceBoolFeatureExt f_dynren = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR, NULL, VK_TRUE, 0u
+    };
+    VkPhysicalDeviceBoolFeatureExt f_sync2 = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR, &f_dynren, VK_TRUE, 0u
+    };
 
     /* Probe hardware VK_KHR_acceleration_structure + VK_KHR_ray_query (Tier 1) */
     uint32_t want_rt = (caps && caps->hw_ray_query != 0u && getenv("MALPHAS_DISABLE_RT") == NULL) ? 1u : 0u;
@@ -316,14 +329,15 @@ int32_t malphas_vk_device_init_common(
     f_as.accelerationStructure = VK_TRUE;
     f_as.descriptorBindingAccelerationStructureUpdateAfterBind = VK_TRUE;
     if (want_rt) {
-        f13.pNext = &f_as;
+        if (is_vk13) f13.pNext = &f_as;
+        else f_dynren.pNext = &f_as;
         r->rt_enabled = 1u;
     }
 
     VkPhysicalDeviceVulkan12Features f12;
     memset(&f12, 0, sizeof(f12));
     f12.sType      = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
-    f12.pNext      = &f13;
+    f12.pNext      = is_vk13 ? (void*)&f13 : (void*)&f_sync2;
     f12.fields[1]  = VK_TRUE; /* drawIndirectCount */
     f12.fields[9]  = VK_TRUE; /* descriptorIndexing */
     f12.fields[14] = VK_TRUE; /* shaderSampledImageArrayNonUniformIndexing */
@@ -359,9 +373,14 @@ int32_t malphas_vk_device_init_common(
         if (supp_f10[51]) want_f10[51] = VK_TRUE; /* shaderInt64 */
     }
 
-    const char* dev_exts[4];
+    const char* dev_exts[8];
     uint32_t dev_ext_cnt = 0u;
     if (!r->headless) dev_exts[dev_ext_cnt++] = "VK_KHR_swapchain";
+    if (r->rt && r->rt->has_portability_subset) dev_exts[dev_ext_cnt++] = "VK_KHR_portability_subset";
+    if (!is_vk13) {
+        dev_exts[dev_ext_cnt++] = "VK_KHR_dynamic_rendering";
+        dev_exts[dev_ext_cnt++] = "VK_KHR_synchronization2";
+    }
     if (r->rt_enabled) {
         dev_exts[dev_ext_cnt++] = "VK_KHR_acceleration_structure";
         dev_exts[dev_ext_cnt++] = "VK_KHR_ray_query";
@@ -573,9 +592,3 @@ void malphas_vk_destroy_sync_and_cmds(MalphasVkRenderer* r) {
         if (r->cmd_pool[i])       { r->destroy_cmd_pool(r->device, r->cmd_pool[i], NULL); r->cmd_pool[i] = 0; }
     }
 }
-
-#else
-
-typedef int malphas_vk_device_nonempty_tu;
-
-#endif /* !__APPLE__ && !__ANDROID__ */

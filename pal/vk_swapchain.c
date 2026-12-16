@@ -1,5 +1,3 @@
-#if !defined(__APPLE__) && !defined(__ANDROID__)
-
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
   #define _POSIX_C_SOURCE 200809L
 #endif
@@ -331,9 +329,3 @@ void malphas_vk_write_ppm(const char* path, const uint8_t* px, uint32_t w, uint3
     }
     fclose(f);
 }
-
-#else
-
-typedef int malphas_vk_swapchain_nonempty_tu;
-
-#endif /* !__APPLE__ && !__ANDROID__ */

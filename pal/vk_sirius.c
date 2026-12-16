@@ -4,7 +4,7 @@
 
 #include "vk_sirius.h"
 
-#if !defined(__APPLE__) && !defined(__ANDROID__) && !defined(MALPHAS_RG_STANDALONE)
+#if !defined(MALPHAS_RG_STANDALONE)
 
 #include "vk_internal.h"
 #include <stdlib.h>
@@ -403,4 +403,4 @@ void malphas_vk_sirius_record_passes(
 
 typedef int malphas_vk_sirius_nonempty_tu;
 
-#endif /* !__APPLE__ && !__ANDROID__ && !MALPHAS_RG_STANDALONE */
+#endif /* !MALPHAS_RG_STANDALONE */

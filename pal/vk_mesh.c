@@ -189,7 +189,7 @@ uint32_t malphas_default_pbr_materials(GpuMaterial32* out_mats, uint32_t max_cou
  * Part 2: Vulkan 1.3 Multi-Mesh BDA Pool + Procedural Fallback (Linux)
  * ========================================================================= */
 
-#if !defined(__APPLE__) && !defined(__ANDROID__) && !defined(MALPHAS_RG_STANDALONE)
+#if !defined(MALPHAS_RG_STANDALONE)
 
 #include "vk_internal.h"
 
@@ -706,4 +706,4 @@ int32_t malphas_vk_renderer_load_pak(void* renderer, const char* pak_path) {
     return -1;
 }
 
-#endif /* !__APPLE__ && !__ANDROID__ && !MALPHAS_RG_STANDALONE */
+#endif /* !MALPHAS_RG_STANDALONE */

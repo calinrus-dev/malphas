@@ -1,10 +1,42 @@
 #if defined(__ANDROID__)
 
+#ifndef _POSIX_C_SOURCE
+  #define _POSIX_C_SOURCE 200809L
+#endif
+
 #include <android/log.h>
-#include <sys/mman.h>
+#include <dlfcn.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-#include "malphas_abi.h"
-#include "vk_bootstrap.h"
+#include <sys/mman.h>
+#include <sys/stat.h>
+
+#include "pal_android.h"
+#include "pal_audio.h"
+
+#define ANDROID_EVENT_CAP 64u
+
+struct MalphasAndroidApp {
+    MALPHAS_ALIGN(64) MalphasVkCaps     vk_caps;
+    MALPHAS_ALIGN(64) MalphasFrameState frame;
+    MALPHAS_ALIGN(64) MalphasHostTable  host;
+    MalphasHostIoTable io_table;
+    MalphasVkRuntime   vk_rt;
+    MalphasAudioHost*  audio_host;
+    void*              vk_renderer;
+    void*              core_dl;
+    MalphasInitFn      init_fn;
+    MalphasTickFn      tick_fn;
+    MalphasShutdownFn  shutdown_fn;
+    uint32_t           width;
+    uint32_t           height;
+    float              dpi_scale;
+    float              mouse_x;
+    float              mouse_y;
+    uint32_t           ev_count;
+    MalphasInputEvent  events[ANDROID_EVENT_CAP];
+};
 
 static void* android_alloc_pages(uint64_t size_bytes, uint32_t align_bytes) {
     (void)align_bytes;
@@ -18,9 +50,10 @@ static void android_free_pages(void* ptr, uint64_t size_bytes) {
 
 static void android_dispatch_jobs(void* job_fn_ptr, void* job_ctx, uint32_t item_count, uint32_t grain_size) {
     if (!job_fn_ptr || item_count == 0u) return;
-    MalphasJobFn fn = (MalphasJobFn)job_fn_ptr;
+    MalphasJobFn fn = NULL;
+    memcpy(&fn, &job_fn_ptr, sizeof(fn));
     const uint32_t step = grain_size == 0u ? item_count : grain_size;
-    for (uint32_t i = 0; i < item_count; i += step) {
+    for (uint32_t i = 0u; i < item_count; i += step) {
         const uint32_t end = (i + step < item_count) ? (i + step) : item_count;
         fn(job_ctx, i, end, 0u);
     }
@@ -32,21 +65,48 @@ static int32_t android_register_schema(const void* schema_ptr, uint32_t count) {
 }
 
 static void android_log_msg(uint32_t level, const char* utf8_ptr, uint32_t byte_len) {
-    (void)level;
+    const int prio = (level >= 2u) ? ANDROID_LOG_ERROR : ((level == 1u) ? ANDROID_LOG_WARN : ANDROID_LOG_INFO);
     if (utf8_ptr && byte_len > 0u) {
-        __android_log_print(ANDROID_LOG_INFO, "Malphas", "%.*s", (int)byte_len, utf8_ptr);
+        __android_log_print(prio, "Malphas", "%.*s", (int)byte_len, utf8_ptr);
     }
 }
 
+static int32_t android_read_file(const char* path, void* out_buf, uint64_t max_bytes, uint64_t* out_size) {
+    if (!path || path[0] == '\0' || !out_size) return -1;
+    *out_size = 0ULL;
+    struct stat st;
+    if (stat(path, &st) != 0 || st.st_size < 0) return -1;
+    const uint64_t fsz = (uint64_t)st.st_size;
+    *out_size = fsz;
+    if (!out_buf) return 0;
+    if (fsz > max_bytes) return -2;
+    FILE* f = fopen(path, "rb");
+    if (!f) return -1;
+    const size_t got = fread(out_buf, 1u, (size_t)fsz, f);
+    fclose(f);
+    *out_size = (uint64_t)got;
+    return (got == (size_t)fsz) ? 0 : -3;
+}
+
+static int32_t android_write_file(const char* path, const void* data, uint64_t size_bytes, uint32_t flags) {
+    (void)flags;
+    if (!path || path[0] == '\0' || (!data && size_bytes > 0ULL)) return -1;
+    FILE* f = fopen(path, "wb");
+    if (!f) return -1;
+    const size_t put = (size_bytes > 0ULL) ? fwrite(data, 1u, (size_t)size_bytes, f) : 0u;
+    const int rc = fclose(f);
+    return (put == (size_t)size_bytes && rc == 0) ? 0 : -2;
+}
+
 MALPHAS_EXPORT void malphas_android_init_host(
-    MalphasHostTable* host,
-    MalphasVkCaps* vk_caps,
+    MalphasHostTable*  host,
+    MalphasVkCaps*     vk_caps,
     MalphasFrameState* frame,
-    MalphasVkRuntime* vk_rt
+    MalphasVkRuntime*  vk_rt
 ) {
     memset(frame, 0, sizeof(*frame));
     memset(host, 0, sizeof(*host));
-    malphas_vk_probe(vk_rt, vk_caps);
+    (void)malphas_vk_probe(vk_rt, vk_caps);
 
     host->abi_version     = MALPHAS_ABI_VERSION;
     host->platform_id     = MALPHAS_PLATFORM_ANDROID;
@@ -57,6 +117,162 @@ MALPHAS_EXPORT void malphas_android_init_host(
     host->log_msg         = android_log_msg;
     host->vk_caps         = vk_caps;
     host->frame_state     = frame;
+}
+
+static void android_push_ev(MalphasAndroidApp* app, uint32_t kind, uint32_t code, float x, float y) {
+    if (app && app->ev_count < ANDROID_EVENT_CAP) {
+        app->events[app->ev_count++] = (MalphasInputEvent){ kind, code, x, y };
+    }
+}
+
+MALPHAS_EXPORT MalphasAndroidApp* malphas_android_create(
+    void*       anative_window,
+    uint32_t    width,
+    uint32_t    height,
+    const char* shader_dir,
+    const char* pak_path,
+    const char* core_so_path
+) {
+    MalphasAndroidApp* app = NULL;
+    if (posix_memalign((void**)&app, 64u, sizeof(MalphasAndroidApp)) != 0 || !app) return NULL;
+    memset(app, 0, sizeof(*app));
+    app->width     = width > 0u ? width : 1280u;
+    app->height    = height > 0u ? height : 720u;
+    app->dpi_scale = 1.0f;
+
+    app->io_table.read_file  = android_read_file;
+    app->io_table.write_file = android_write_file;
+    app->audio_host = pal_audio_attach(&app->io_table);
+
+    malphas_android_init_host(&app->host, &app->vk_caps, &app->frame, &app->vk_rt);
+    app->frame.io_table_ptr = (uint64_t)(uintptr_t)&app->io_table;
+    app->frame.dpi_scale    = app->dpi_scale;
+
+    if (pak_path && pak_path[0] != '\0') (void)setenv("MALPHAS_PAK", pak_path, 1);
+
+    void* sym_handle = RTLD_DEFAULT;
+    if (core_so_path && core_so_path[0] != '\0') {
+        app->core_dl = dlopen(core_so_path, RTLD_NOW | RTLD_LOCAL);
+        if (app->core_dl) sym_handle = app->core_dl;
+    }
+    {
+        void* p_init = dlsym(sym_handle, "malphas_init");
+        void* p_tick = dlsym(sym_handle, "malphas_tick");
+        void* p_shut = dlsym(sym_handle, "malphas_shutdown");
+        memcpy(&app->init_fn,     &p_init, sizeof(app->init_fn));
+        memcpy(&app->tick_fn,     &p_tick, sizeof(app->tick_fn));
+        memcpy(&app->shutdown_fn, &p_shut, sizeof(app->shutdown_fn));
+    }
+    if (app->init_fn && app->init_fn(&app->host) != 0) {
+        malphas_android_destroy(app);
+        return NULL;
+    }
+
+    const char* sdir = (shader_dir && shader_dir[0] != '\0') ? shader_dir : "shaders";
+    if (anative_window && app->vk_rt.has_android_surface) {
+        (void)malphas_vk_renderer_create_android(
+            &app->vk_rt, &app->vk_caps, anative_window, app->width, app->height, sdir, &app->vk_renderer
+        );
+    } else if (app->vk_rt.vk_instance) {
+        (void)malphas_vk_renderer_create_headless(
+            &app->vk_rt, &app->vk_caps, app->width, app->height, sdir, &app->vk_renderer
+        );
+    }
+    if (app->vk_renderer) {
+        app->frame.upload_ring_capacity  = malphas_vk_renderer_upload_ring_capacity(app->vk_renderer);
+        app->frame.ui_primitive_capacity = malphas_vk_renderer_ui_capacity(app->vk_renderer);
+    }
+    return app;
+}
+
+MALPHAS_EXPORT void malphas_android_push_touch(
+    MalphasAndroidApp* app, uint32_t action, uint32_t pointer_id, float x, float y
+) {
+    if (!app) return;
+    if (pointer_id == 0u) { app->mouse_x = x; app->mouse_y = y; }
+    if (action == MALPHAS_TOUCH_DOWN) {
+        android_push_ev(app, MALPHAS_EVENT_POINTER_BTN, MALPHAS_MOUSE_LEFT, x, y);
+    } else if (action == MALPHAS_TOUCH_UP || action == MALPHAS_TOUCH_CANCEL) {
+        android_push_ev(app, MALPHAS_EVENT_POINTER_BTN, MALPHAS_MOUSE_LEFT | MALPHAS_MOUSE_RELEASE_BIT, x, y);
+    } else if (action == MALPHAS_TOUCH_MOVE) {
+        android_push_ev(app, MALPHAS_EVENT_POINTER_MOV, pointer_id, x, y);
+    }
+}
+
+MALPHAS_EXPORT void malphas_android_push_scroll(MalphasAndroidApp* app, float dx, float dy) {
+    android_push_ev(app, MALPHAS_EVENT_POINTER_SCROLL, 0u, dx, dy);
+}
+
+MALPHAS_EXPORT void malphas_android_set_dpi(MalphasAndroidApp* app, float dpi_scale) {
+    if (app && dpi_scale > 0.25f) app->dpi_scale = dpi_scale;
+}
+
+MALPHAS_EXPORT int32_t malphas_android_resize(MalphasAndroidApp* app, uint32_t width, uint32_t height) {
+    if (!app || width == 0u || height == 0u) return -1;
+    app->width = width; app->height = height;
+    android_push_ev(app, MALPHAS_EVENT_RESIZE, 0u, (float)width, (float)height);
+    return app->vk_renderer ? malphas_vk_renderer_resize(app->vk_renderer, width, height) : 0;
+}
+
+MALPHAS_EXPORT int32_t malphas_android_step(MalphasAndroidApp* app, float dt_seconds) {
+    if (!app) return -1;
+    app->frame.dt_seconds       = dt_seconds > 0.0f ? dt_seconds : (1.0f / 60.0f);
+    app->frame.time_seconds    += app->frame.dt_seconds;
+    app->frame.fb_width         = app->width;
+    app->frame.fb_height        = app->height;
+    app->frame.dpi_scale        = app->dpi_scale;
+    app->frame.mouse_x          = app->mouse_x;
+    app->frame.mouse_y          = app->mouse_y;
+    app->frame.input_count      = app->ev_count;
+    app->frame.input_events_ptr = (uint64_t)(uintptr_t)app->events;
+    app->frame.io_table_ptr     = (uint64_t)(uintptr_t)&app->io_table;
+
+    if (app->vk_renderer) {
+        (void)malphas_vk_renderer_begin_frame(app->vk_renderer, app->frame.frame_index, &app->vk_caps);
+        app->frame.ui_primitives_ptr     = (uint64_t)(uintptr_t)malphas_vk_renderer_ui_buffer_ptr(app->vk_renderer, app->frame.frame_index);
+        app->frame.light_guides_ptr      = (uint64_t)(uintptr_t)malphas_vk_renderer_guides_readback_ptr(app->vk_renderer, app->frame.frame_index);
+        app->frame.upload_ring_ptr       = (uint64_t)(uintptr_t)malphas_vk_renderer_upload_ring_ptr(app->vk_renderer, app->frame.frame_index);
+        app->frame.camera_gpu_ptr        = (uint64_t)(uintptr_t)malphas_vk_renderer_camera_buffer_ptr(app->vk_renderer, app->frame.frame_index);
+        app->frame.gpu_telemetry_ptr     = (uint64_t)(uintptr_t)malphas_vk_renderer_telemetry_ptr(app->vk_renderer);
+        app->frame.upload_ring_capacity  = malphas_vk_renderer_upload_ring_capacity(app->vk_renderer);
+        app->frame.ui_primitive_capacity = malphas_vk_renderer_ui_capacity(app->vk_renderer);
+    }
+
+    if (app->tick_fn) app->tick_fn(&app->host);
+    app->ev_count = 0u;
+
+    if (app->vk_renderer && app->frame.ui_atlas_dirty != 0u && app->frame.ui_atlas_rgba_ptr != 0ULL) {
+        uint32_t aw = app->frame.ui_atlas_dirty & 0xFFFFu;
+        uint32_t ah = (app->frame.ui_atlas_dirty >> 16u) & 0xFFFFu;
+        if (aw == 0u) aw = 512u;
+        if (ah == 0u) ah = 512u;
+        if (malphas_vk_renderer_upload_ui_atlas(
+                app->vk_renderer, (const void*)(uintptr_t)app->frame.ui_atlas_rgba_ptr, aw, ah) == 0) {
+            app->frame.ui_atlas_dirty = 0u;
+        }
+    }
+
+    int32_t rc = 0;
+    if (app->vk_renderer && app->width > 0u && app->height > 0u) {
+        const uint32_t show_guides = (app->frame.frame_flags & MALPHAS_FRAME_FLAG_SHOW_GUIDES) != 0u ? 1u : 0u;
+        rc = malphas_vk_renderer_draw_frame(
+            app->vk_renderer, &app->frame, &app->vk_caps, app->frame.selected_entity_id, show_guides,
+            app->frame.vp_x, app->frame.vp_y, app->frame.vp_w, app->frame.vp_h, NULL
+        );
+    }
+    if (app->frame.pick_drain_frames > 0u) app->frame.pick_drain_frames--;
+    app->frame.frame_index += 1ULL;
+    return rc;
+}
+
+MALPHAS_EXPORT void malphas_android_destroy(MalphasAndroidApp* app) {
+    if (!app) return;
+    if (app->shutdown_fn) app->shutdown_fn(&app->host);
+    if (app->vk_renderer) malphas_vk_renderer_destroy(app->vk_renderer);
+    if (app->audio_host)  pal_audio_detach(app->audio_host);
+    if (app->core_dl)     dlclose(app->core_dl);
+    malphas_vk_unload(&app->vk_rt);
+    free(app);
 }
 
 #else

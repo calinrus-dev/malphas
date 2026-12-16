@@ -20,6 +20,9 @@ typedef struct MalphasVkRuntime {
     uint32_t has_xcb_surface;
     uint32_t has_wayland_surface;
     uint32_t has_win32_surface;
+    uint32_t has_android_surface;
+    uint32_t has_metal_surface;
+    uint32_t has_portability_subset;
 } MalphasVkRuntime;
 
 /*
@@ -61,6 +64,24 @@ int32_t malphas_vk_renderer_create_win32(
     MalphasVkCaps*    caps,
     void*             hinstance,
     void*             hwnd,
+    uint32_t          width,
+    uint32_t          height,
+    const char*       shader_dir,
+    void**            out_renderer
+);
+int32_t malphas_vk_renderer_create_android(
+    MalphasVkRuntime* rt,
+    MalphasVkCaps*    caps,
+    void*             anative_window,
+    uint32_t          width,
+    uint32_t          height,
+    const char*       shader_dir,
+    void**            out_renderer
+);
+int32_t malphas_vk_renderer_create_metal(
+    MalphasVkRuntime* rt,
+    MalphasVkCaps*    caps,
+    const void*       metal_layer,
     uint32_t          width,
     uint32_t          height,
     const char*       shader_dir,

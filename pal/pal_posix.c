@@ -1,5 +1,8 @@
 #if !defined(_WIN32) && !defined(__ANDROID__)
 
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+  #define _DARWIN_C_SOURCE
+#endif
 #define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
 
@@ -28,6 +31,9 @@
 #include "pal_audio.h"
 #include "pal_bench.h"
 #include "pal_jobs.h"
+#if defined(__APPLE__)
+  #include "pal_macos_win.h"
+#endif
 #include "vk_bootstrap.h"
 
 /* =========================================================================
@@ -764,6 +770,13 @@ int main(int argc, char** argv) {
             else malphas_xcb_window_destroy(&xcb_win);
         }
     } else
+#elif defined(__APPLE__)
+    const MalphasMacosRunDesc md = {
+        &host, &io_table, &vk_rt, &vk_caps, &frame, &bench, core.tick_fn,
+        shader_dir, pak_path, screenshot_ppm, req_w, req_h, max_frames,
+        swarm_n, swarm_mode, headless_ren, vk_rc
+    };
+    if (malphas_macos_run_workbench(&md) != 0)
 #endif
     {
         core.tick_fn(&host);

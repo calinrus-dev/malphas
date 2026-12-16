@@ -1,6 +1,9 @@
 #if defined(__linux__) && !defined(_GNU_SOURCE)
   #define _GNU_SOURCE
 #elif !defined(_POSIX_C_SOURCE) && !defined(_WIN32)
+  #if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+    #define _DARWIN_C_SOURCE
+  #endif
   #define _POSIX_C_SOURCE 200809L
 #endif
 
@@ -159,10 +162,13 @@ uint32_t malphas_stream_wait(MalphasStreamQueue* q, MalphasStreamCompletion* out
   #include <pthread.h>
   #include <stdatomic.h>
   #include <sys/mman.h>
-  #include <sys/syscall.h>
   #include <unistd.h>
 
-  #if defined(__linux__) && defined(__NR_io_uring_setup) && defined(__NR_io_uring_enter)
+  #if defined(__linux__) && !defined(__ANDROID__)
+    #include <sys/syscall.h>
+  #endif
+
+  #if defined(__linux__) && !defined(__ANDROID__) && defined(__NR_io_uring_setup) && defined(__NR_io_uring_enter)
     #include <linux/io_uring.h>
     #define MALPHAS_HAS_IO_URING 1
   #else
