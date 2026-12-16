@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static uint32_t find_mem_type(const VkPhysicalDeviceMemoryProperties* mp, uint32_t type_bits, VkFlags req) {
+uint32_t malphas_vk_find_mem_type(const VkPhysicalDeviceMemoryProperties* mp, uint32_t type_bits, VkFlags req) {
     for (uint32_t i = 0; i < mp->memoryTypeCount; ++i) {
         if ((type_bits & (1u << i)) && ((mp->memoryTypes[i].propertyFlags & req) == req)) {
             return i;
@@ -85,9 +85,9 @@ int32_t malphas_vk_create_bda_buffer_ex(
 
     VkMemoryRequirements req;
     r->get_buf_mem_req(r->device, out->buf, &req);
-    uint32_t mtype = find_mem_type(&r->mem_props, req.memoryTypeBits, preferred_props);
-    if (mtype == UINT32_MAX) mtype = find_mem_type(&r->mem_props, req.memoryTypeBits, required_props);
-    if (mtype == UINT32_MAX && !map_cpu) mtype = find_mem_type(&r->mem_props, req.memoryTypeBits, 0u);
+    uint32_t mtype = malphas_vk_find_mem_type(&r->mem_props, req.memoryTypeBits, preferred_props);
+    if (mtype == UINT32_MAX) mtype = malphas_vk_find_mem_type(&r->mem_props, req.memoryTypeBits, required_props);
+    if (mtype == UINT32_MAX && !map_cpu) mtype = malphas_vk_find_mem_type(&r->mem_props, req.memoryTypeBits, 0u);
     if (mtype == UINT32_MAX) { malphas_vk_destroy_bda_buffer(r, out); return -2; }
 
     uint32_t rclass = map_cpu ? MALPHAS_VRAM_CLASS_LINEAR_HOST : MALPHAS_VRAM_CLASS_LINEAR_DEV;
@@ -117,224 +117,6 @@ int32_t malphas_vk_create_bda_buffer(
 ) {
     const VkFlags host_vis = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     return malphas_vk_create_bda_buffer_ex(r, size, usage, host_vis, host_vis, 1u, out);
-}
-
-int32_t malphas_vk_create_image_2d_mips(
-    MalphasVkRenderer* r, uint32_t w, uint32_t h, uint32_t mips, int32_t fmt, VkFlags usage, VkFlags aspect,
-    VkImage* out_img, MalphasVramAlloc* out_alloc, VkImageView* out_view
-) {
-    *out_img  = 0;
-    *out_view = 0;
-    memset(out_alloc, 0, sizeof(*out_alloc));
-    if (mips == 0u) mips = 1u;
-
-    VkImageCreateInfo ici;
-    memset(&ici, 0, sizeof(ici));
-    ici.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    ici.imageType     = VK_IMAGE_TYPE_2D;
-    ici.format        = fmt;
-    ici.extent.width  = w;
-    ici.extent.height = h;
-    ici.extent.depth  = 1u;
-    ici.mipLevels     = mips;
-    ici.arrayLayers   = 1u;
-    ici.samples       = VK_SAMPLE_COUNT_1_BIT;
-    ici.tiling        = VK_IMAGE_TILING_OPTIMAL;
-    ici.usage         = usage;
-    ici.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
-    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (r->create_image(r->device, &ici, NULL, out_img) != VK_SUCCESS) return -1;
-
-    VkMemoryRequirements req;
-    r->get_img_mem_req(r->device, *out_img, &req);
-    uint32_t mtype = find_mem_type(&r->mem_props, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (mtype == UINT32_MAX) mtype = find_mem_type(&r->mem_props, req.memoryTypeBits, 0u);
-    if (mtype == UINT32_MAX) { r->destroy_image(r->device, *out_img, NULL); *out_img = 0; return -2; }
-
-    if (malphas_vram_alloc(&r->vram, mtype, MALPHAS_VRAM_CLASS_OPTIMAL, req.size, req.alignment, 0u, out_alloc) != 0) {
-        r->destroy_image(r->device, *out_img, NULL); *out_img = 0;
-        return -3;
-    }
-    if (r->bind_img_mem(r->device, *out_img, (VkDeviceMemory)out_alloc->device_memory, out_alloc->offset) != VK_SUCCESS) {
-        r->destroy_image(r->device, *out_img, NULL); *out_img = 0;
-        malphas_vram_free(&r->vram, out_alloc);
-        return -4;
-    }
-
-    VkImageViewCreateInfo vci;
-    memset(&vci, 0, sizeof(vci));
-    vci.sType                       = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-    vci.image                       = *out_img;
-    vci.viewType                    = VK_IMAGE_VIEW_TYPE_2D;
-    vci.format                      = fmt;
-    vci.subresourceRange.aspectMask = aspect;
-    vci.subresourceRange.levelCount = mips;
-    vci.subresourceRange.layerCount = 1u;
-    if (r->create_image_view(r->device, &vci, NULL, out_view) != VK_SUCCESS) {
-        r->destroy_image(r->device, *out_img, NULL); *out_img = 0;
-        malphas_vram_free(&r->vram, out_alloc);
-        return -5;
-    }
-    return 0;
-}
-
-int32_t malphas_vk_create_image_2d(
-    MalphasVkRenderer* r, uint32_t w, uint32_t h, int32_t fmt, VkFlags usage, VkFlags aspect,
-    VkImage* out_img, MalphasVramAlloc* out_alloc, VkImageView* out_view
-) {
-    return malphas_vk_create_image_2d_mips(r, w, h, 1u, fmt, usage, aspect, out_img, out_alloc, out_view);
-}
-
-void malphas_vk_destroy_swapchain_resources(MalphasVkRenderer* r) {
-    malphas_vk_sirius_destroy_screen(r);
-    malphas_vk_ui_backdrop_destroy(r);
-    malphas_vk_hiz_destroy(r);
-    if (r->depth_bindless_slot != MALPHAS_BINDLESS_INVALID_SLOT) {
-        malphas_vk_bindless_free_texture(r, r->depth_bindless_slot);
-        r->depth_bindless_slot = MALPHAS_BINDLESS_INVALID_SLOT;
-    }
-    if (r->vis_view)    { r->destroy_image_view(r->device, r->vis_view, NULL); r->vis_view = 0; }
-    if (r->vis_image)   { r->destroy_image(r->device, r->vis_image, NULL); r->vis_image = 0; }
-    malphas_vram_free(&r->vram, &r->vis_alloc);
-    if (r->depth_view)  { r->destroy_image_view(r->device, r->depth_view, NULL); r->depth_view = 0; }
-    if (r->depth_image) { r->destroy_image(r->device, r->depth_image, NULL); r->depth_image = 0; }
-    malphas_vram_free(&r->vram, &r->depth_alloc);
-    for (uint32_t i = 0; i < MAX_SWAPCHAIN_IMAGES; ++i) {
-        if (r->sem_render[i]) { r->destroy_semaphore(r->device, r->sem_render[i], NULL); r->sem_render[i] = 0; }
-        if (r->swap_views[i]) { r->destroy_image_view(r->device, r->swap_views[i], NULL); r->swap_views[i] = 0; }
-        if (r->headless && r->swap_images[i]) { r->destroy_image(r->device, r->swap_images[i], NULL); r->swap_images[i] = 0; malphas_vram_free(&r->vram, &r->swap_allocs[i]); }
-    }
-    r->swap_count = 0u;
-    if (r->swapchain) { r->destroy_swapchain(r->device, r->swapchain, NULL); r->swapchain = 0; }
-}
-
-int32_t malphas_vk_build_swapchain_resources(MalphasVkRenderer* r, uint32_t req_w, uint32_t req_h) {
-    r->device_wait_idle(r->device);
-    malphas_vk_destroy_swapchain_resources(r);
-    uint32_t w = req_w > 0u ? req_w : 1920u;
-    uint32_t h = req_h > 0u ? req_h : 1080u;
-    if (r->headless) {
-        r->swap_format = VK_FORMAT_B8G8R8A8_UNORM; r->width = w; r->height = h;
-        r->swap_can_transfer_src = 1u; r->swap_count = FRAMES_IN_FLIGHT;
-        const VkFlags u = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-        for (uint32_t i = 0u; i < FRAMES_IN_FLIGHT; ++i) {
-            if (malphas_vk_create_image_2d(r, w, h, r->swap_format, u, VK_IMAGE_ASPECT_COLOR_BIT, &r->swap_images[i], &r->swap_allocs[i], &r->swap_views[i]) != 0) return -3;
-        }
-    } else {
-    VkSurfaceCapabilitiesKHR caps;
-    if (r->get_surf_caps(r->phys, r->surface, &caps) != VK_SUCCESS) return -1;
-    uint32_t fmt_count = 0u;
-    if (r->get_surf_fmts(r->phys, r->surface, &fmt_count, NULL) != VK_SUCCESS || fmt_count == 0u) return -2;
-    VkSurfaceFormatKHR fmts[32];
-    if (fmt_count > 32u) fmt_count = 32u;
-    r->get_surf_fmts(r->phys, r->surface, &fmt_count, fmts);
-    VkSurfaceFormatKHR chosen = fmts[0];
-    for (uint32_t i = 0; i < fmt_count; ++i) {
-        if (fmts[i].format == VK_FORMAT_B8G8R8A8_UNORM || fmts[i].format == VK_FORMAT_R8G8B8A8_UNORM) { chosen = fmts[i]; break; }
-    }
-    r->swap_format = chosen.format;
-    w = (caps.currentExtent.width != 0xFFFFFFFFu) ? caps.currentExtent.width : req_w;
-    h = (caps.currentExtent.height != 0xFFFFFFFFu) ? caps.currentExtent.height : req_h;
-    if (w < caps.minImageExtent.width)  w = caps.minImageExtent.width;
-    if (h < caps.minImageExtent.height) h = caps.minImageExtent.height;
-    if (w > caps.maxImageExtent.width)  w = caps.maxImageExtent.width;
-    if (h > caps.maxImageExtent.height) h = caps.maxImageExtent.height;
-    if (w == 0u) w = 1u;
-    if (h == 0u) h = 1u;
-    r->width = w; r->height = h;
-    uint32_t img_count = caps.minImageCount + 1u;
-    if (caps.maxImageCount > 0u && img_count > caps.maxImageCount) img_count = caps.maxImageCount;
-    if (img_count > MAX_SWAPCHAIN_IMAGES) img_count = MAX_SWAPCHAIN_IMAGES;
-    r->swap_can_transfer_src = (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ? 1u : 0u;
-    VkFlags swap_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | (r->swap_can_transfer_src ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0u);
-    VkSwapchainCreateInfoKHR sci;
-    memset(&sci, 0, sizeof(sci));
-    sci.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR; sci.surface = r->surface;
-    sci.minImageCount = img_count; sci.imageFormat = chosen.format; sci.imageColorSpace = chosen.colorSpace;
-    sci.imageExtent.width = w; sci.imageExtent.height = h; sci.imageArrayLayers = 1u;
-    sci.imageUsage = swap_usage; sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    sci.preTransform = caps.currentTransform; sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    sci.presentMode = VK_PRESENT_MODE_FIFO_KHR; sci.clipped = VK_TRUE;
-    if (r->create_swapchain(r->device, &sci, NULL, &r->swapchain) != VK_SUCCESS) return -3;
-    uint32_t sc_count = MAX_SWAPCHAIN_IMAGES;
-    if (r->get_swap_images(r->device, r->swapchain, &sc_count, r->swap_images) != VK_SUCCESS) return -4;
-    r->swap_count = sc_count;
-    VkSemaphoreCreateInfo smi = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, NULL, 0u, 0u };
-    for (uint32_t i = 0; i < sc_count; ++i) {
-        VkImageViewCreateInfo vci;
-        memset(&vci, 0, sizeof(vci));
-        vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO; vci.image = r->swap_images[i];
-        vci.viewType = VK_IMAGE_VIEW_TYPE_2D; vci.format = chosen.format;
-        vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; vci.subresourceRange.levelCount = 1u; vci.subresourceRange.layerCount = 1u;
-        if (r->create_image_view(r->device, &vci, NULL, &r->swap_views[i]) != VK_SUCCESS) return -5;
-        if (r->create_semaphore(r->device, &smi, NULL, &r->sem_render[i]) != VK_SUCCESS) return -5;
-    }
-    }
-
-    if (malphas_vk_create_image_2d(
-            r, w, h, VK_FORMAT_R32G32_UINT,
-            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-            VK_IMAGE_ASPECT_COLOR_BIT,
-            &r->vis_image, &r->vis_alloc, &r->vis_view) != 0) {
-        return -6;
-    }
-    if (malphas_vk_create_image_2d(
-            r, w, h, VK_FORMAT_D32_SFLOAT,
-            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-            VK_IMAGE_ASPECT_DEPTH_BIT,
-            &r->depth_image, &r->depth_alloc, &r->depth_view) != 0) {
-        return -7;
-    }
-    r->depth_bindless_slot = malphas_vk_bindless_register_texture(
-        r, r->depth_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-    );
-    if (malphas_vk_hiz_create(r, w, h) != 0) return -8;
-    (void)malphas_vk_ui_backdrop_create(r, w, h);
-    (void)malphas_vk_sirius_resize(r, w, h);
-
-    /* Update single global descriptor binding 0 = g_vis_buffer */
-    VkDescriptorImageInfo dii;
-    memset(&dii, 0, sizeof(dii));
-    dii.imageView   = r->vis_view;
-    dii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-    VkWriteDescriptorSet wds;
-    memset(&wds, 0, sizeof(wds));
-    wds.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    wds.dstSet          = r->desc_set;
-    wds.dstBinding      = 0u;
-    wds.descriptorCount = 1u;
-    wds.descriptorType  = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-    wds.pImageInfo      = &dii;
-    r->update_desc_sets(r->device, 1u, &wds, 0u, NULL);
-    return 0;
-}
-
-void malphas_vk_fill_image_barrier2(
-    VkImageMemoryBarrier2* out,
-    VkImage                image,
-    VkFlags                aspect_mask,
-    VkFlags64              src_stage,
-    VkFlags64              src_access,
-    VkFlags64              dst_stage,
-    VkFlags64              dst_access,
-    uint32_t               old_layout,
-    uint32_t               new_layout
-) {
-    memset(out, 0, sizeof(*out));
-    out->sType                       = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-    out->srcStageMask                = src_stage;
-    out->srcAccessMask               = src_access;
-    out->dstStageMask                = dst_stage;
-    out->dstAccessMask               = dst_access;
-    out->oldLayout                   = old_layout;
-    out->newLayout                   = new_layout;
-    out->srcQueueFamilyIndex         = VK_QUEUE_FAMILY_IGNORED;
-    out->dstQueueFamilyIndex         = VK_QUEUE_FAMILY_IGNORED;
-    out->image                       = image;
-    out->subresourceRange.aspectMask = aspect_mask;
-    out->subresourceRange.levelCount = 1u;
-    out->subresourceRange.layerCount = 1u;
 }
 
 static int32_t load_device_dispatch(MalphasVkRenderer* r, PFN_vkGetDeviceProcAddr gdpa, uint32_t chosen_q) {
@@ -697,16 +479,17 @@ int32_t malphas_vk_device_init_headless(MalphasVkRenderer* r, MalphasVkRuntime* 
 }
 
 int32_t malphas_vk_alloc_renderer_buffers(MalphasVkRenderer* r, MalphasVkCaps* caps) {
-    r->mesh_vcounts   = (uint32_t*)calloc(MAX_MESH_ASSETS, sizeof(uint32_t));
-    r->mesh_bounds    = (GpuMeshBounds32*)calloc(MAX_MESH_ASSETS, sizeof(GpuMeshBounds32));
-    r->rt_blas        = (VkAccelerationStructureKHR*)calloc(MALPHAS_RT_MAX_BLAS, sizeof(VkAccelerationStructureKHR));
-    r->rt_blas_bda    = (uint64_t*)calloc(MALPHAS_RT_MAX_BLAS, sizeof(uint64_t));
-    r->buf_rt_blas    = (BdaBuffer*)calloc(MALPHAS_RT_MAX_BLAS, sizeof(BdaBuffer));
-    r->pbr_tex_images = (VkImage*)calloc(MALPHAS_MAX_PBR_TEXTURES, sizeof(VkImage));
-    r->pbr_tex_allocs = (MalphasVramAlloc*)calloc(MALPHAS_MAX_PBR_TEXTURES, sizeof(MalphasVramAlloc));
-    r->pbr_tex_views  = (VkImageView*)calloc(MALPHAS_MAX_PBR_TEXTURES, sizeof(VkImageView));
-    r->pbr_tex_slots  = (uint32_t*)calloc(MALPHAS_MAX_PBR_TEXTURES, sizeof(uint32_t));
-    if (!r->mesh_vcounts || !r->mesh_bounds || !r->rt_blas || !r->rt_blas_bda || !r->buf_rt_blas ||
+    r->mesh_vcounts    = (uint32_t*)calloc(MAX_MESH_ASSETS, sizeof(uint32_t));
+    r->mesh_alpha_mask = (uint8_t*)calloc(MAX_MESH_ASSETS, sizeof(uint8_t));
+    r->mesh_bounds     = (GpuMeshBounds32*)calloc(MAX_MESH_ASSETS, sizeof(GpuMeshBounds32));
+    r->rt_blas         = (VkAccelerationStructureKHR*)calloc(MALPHAS_RT_MAX_BLAS, sizeof(VkAccelerationStructureKHR));
+    r->rt_blas_bda     = (uint64_t*)calloc(MALPHAS_RT_MAX_BLAS, sizeof(uint64_t));
+    r->buf_rt_blas     = (BdaBuffer*)calloc(MALPHAS_RT_MAX_BLAS, sizeof(BdaBuffer));
+    r->pbr_tex_images  = (VkImage*)calloc(MALPHAS_MAX_PBR_TEXTURES, sizeof(VkImage));
+    r->pbr_tex_allocs  = (MalphasVramAlloc*)calloc(MALPHAS_MAX_PBR_TEXTURES, sizeof(MalphasVramAlloc));
+    r->pbr_tex_views   = (VkImageView*)calloc(MALPHAS_MAX_PBR_TEXTURES, sizeof(VkImageView));
+    r->pbr_tex_slots   = (uint32_t*)calloc(MALPHAS_MAX_PBR_TEXTURES, sizeof(uint32_t));
+    if (!r->mesh_vcounts || !r->mesh_alpha_mask || !r->mesh_bounds || !r->rt_blas || !r->rt_blas_bda || !r->buf_rt_blas ||
         !r->pbr_tex_images || !r->pbr_tex_allocs || !r->pbr_tex_views || !r->pbr_tex_slots) return -15;
     const VkFlags ssbo       = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     const VkFlags ssbo_clr   = ssbo | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -769,8 +552,9 @@ void malphas_vk_destroy_renderer_buffers(MalphasVkRenderer* r) {
         malphas_vk_destroy_bda_buffer(r, &r->buf_guide_readback[i]);
         malphas_vk_destroy_bda_buffer(r, &r->buf_draw_counts[i]);
     }
-    free(r->mesh_vcounts);   r->mesh_vcounts   = NULL;
-    free(r->mesh_bounds);    r->mesh_bounds    = NULL;
+    free(r->mesh_vcounts);    r->mesh_vcounts    = NULL;
+    free(r->mesh_alpha_mask); r->mesh_alpha_mask = NULL;
+    free(r->mesh_bounds);     r->mesh_bounds     = NULL;
     free(r->pak_insts);      r->pak_insts      = NULL;
     free(r->rt_blas);        r->rt_blas        = NULL;
     free(r->rt_blas_bda);    r->rt_blas_bda    = NULL;

@@ -14,23 +14,23 @@ Measured live on the **Amazon Lumberyard Bistro Exterior** scene (ORCA v5.2, CC-
 
 | Camera Pose | Ray Tier | Avg GPU (ms) | Avg FPS | p50 (ms) | p99 (ms) | 1% Low FPS | Hi-Z P1+P2 Drawn | Frustum / Hi-Z Culled | TLSF VRAM (MiB) |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `cam1_street` | Tier 1 (HW RayQuery) | **4.75** | **210.5** | 4.70 | 4.95 | 201.3 | 820+0 | 650 / 121 | 750.1 |
-| `cam2_boulevard` | Tier 1 (HW RayQuery) | **4.17** | **239.6** | 4.08 | 4.42 | 225.7 | 479+0 | 164 / 948 | 750.1 |
-| `cam3_intersection` | Tier 1 (HW RayQuery) | **5.50** | **181.8** | 5.30 | 7.26 | 136.7 | 1020+0 | 493 / 78 | 750.1 |
-| `cam1_street_t0` | Tier 0 (SDF Clipmap) | **7.50** | **133.4** | 7.49 | 7.72 | 129.4 | 820+0 | 650 / 121 | 560.3 |
-| `cam2_boulevard_t0` | Tier 0 (SDF Clipmap) | **6.32** | **158.2** | 6.12 | 8.22 | 121.4 | 479+0 | 164 / 948 | 560.3 |
-| `cam3_intersection_t0` | Tier 0 (SDF Clipmap) | **8.13** | **123.0** | 8.10 | 8.50 | 117.4 | 1020+0 | 493 / 78 | 560.3 |
+| `cam1_street` | Tier 1 (HW RayQuery) | **4.99** | **200.6** | 4.93 | 6.69 | 149.2 | 820+0 | 650 / 121 | 750.1 |
+| `cam2_boulevard` | Tier 1 (HW RayQuery) | **4.24** | **236.1** | 4.24 | 4.27 | 234.0 | 479+0 | 164 / 948 | 750.1 |
+| `cam3_intersection` | Tier 1 (HW RayQuery) | **5.86** | **170.8** | 5.86 | 6.03 | 163.2 | 1020+0 | 493 / 78 | 750.1 |
+| `cam1_street_t0` | Tier 0 (SDF Clipmap) | **7.71** | **129.6** | 7.56 | 9.17 | 108.5 | 820+0 | 650 / 121 | 560.3 |
+| `cam2_boulevard_t0` | Tier 0 (SDF Clipmap) | **6.15** | **162.5** | 6.16 | 6.20 | 161.1 | 479+0 | 164 / 948 | 560.3 |
+| `cam3_intersection_t0` | Tier 0 (SDF Clipmap) | **8.20** | **121.9** | 8.14 | 8.54 | 117.0 | 1020+0 | 493 / 78 | 560.3 |
 
 ## Per-Pass Render Graph GPU Breakdown (Last Frame, us)
 
 | Camera Pose | Tier | TlasBuild | HiZCull P1+P2 | VisRaster P1+P2 | HiZBuild P1+P2 | Sirius GI | Resolve |
 | :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `cam1_street` | T1 | 58.2 us | 12.3 us | 586.7 us | 163.8 us | 421.8 us | 3481.6 us |
-| `cam2_boulevard` | T1 | 57.8 us | 12.3 us | 411.5 us | 162.8 us | 379.9 us | 3097.6 us |
-| `cam3_intersection` | T1 | 57.4 us | 12.3 us | 628.9 us | 164.8 us | 493.5 us | 3900.4 us |
-| `cam1_street_t0` | T0 | 0.0 us | 13.1 us | 590.4 us | 167.9 us | 1597.4 us | 5323.8 us |
-| `cam2_boulevard_t0` | T0 | 0.0 us | 12.1 us | 404.3 us | 162.8 us | 925.7 us | 4599.8 us |
-| `cam3_intersection_t0` | T0 | 0.0 us | 12.2 us | 595.8 us | 170.0 us | 1585.2 us | 5987.3 us |
+| `cam1_street` | T1 | 58.4 us | 10.5 us | 596.0 us | 166.9 us | 429.1 us | 3691.5 us |
+| `cam2_boulevard` | T1 | 58.8 us | 12.3 us | 406.4 us | 163.8 us | 379.9 us | 3247.1 us |
+| `cam3_intersection` | T1 | 58.0 us | 10.2 us | 587.8 us | 163.8 us | 492.5 us | 4499.5 us |
+| `cam1_street_t0` | T0 | 0.0 us | 12.2 us | 586.1 us | 163.8 us | 1554.4 us | 5255.2 us |
+| `cam2_boulevard_t0` | T0 | 0.0 us | 12.7 us | 404.6 us | 166.9 us | 942.1 us | 4738.0 us |
+| `cam3_intersection_t0` | T0 | 0.0 us | 13.2 us | 600.7 us | 166.9 us | 1550.3 us | 5937.2 us |
 
 ## Reproducibility
 

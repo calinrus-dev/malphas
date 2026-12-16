@@ -8,6 +8,7 @@
 #include "malphas_abi.h"
 #include "pal_ai.h"
 #include "pal_audio.h"
+#include "pal_bench.h"
 #include "vk_bootstrap.h"
 
 #ifndef WM_MOUSEHWHEEL
@@ -339,16 +340,22 @@ static LRESULT CALLBACK malphas_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 }
 
 int main(int argc, char** argv) {
-    int headless = 0;
+    int headless = 0, headless_ren = 0;
     const char* core_dll = "malphas_core.dll";
     const char* shader_dir = "build/shaders";
     const char* pak_path = NULL;
     const char* screenshot_ppm = NULL;
+    uint32_t req_w = 1440u, req_h = 900u;
     uint32_t max_frames = 0u;
     uint32_t swarm_n = 0u;
     uint32_t swarm_mode = 0u;
+    MalphasBenchConfig bench;
+    malphas_bench_config_init(&bench);
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--headless-check") == 0) headless = 1;
+        else if (strcmp(argv[i], "--headless-render") == 0) headless_ren = 1;
+        else if (strcmp(argv[i], "--width") == 0 && i + 1 < argc) req_w = (uint32_t)strtoul(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--height") == 0 && i + 1 < argc) req_h = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--core") == 0 && i + 1 < argc) core_dll = argv[++i];
         else if (strcmp(argv[i], "--shaders") == 0 && i + 1 < argc) shader_dir = argv[++i];
         else if (strcmp(argv[i], "--pak") == 0 && i + 1 < argc) pak_path = argv[++i];
@@ -356,8 +363,12 @@ int main(int argc, char** argv) {
         else if (strcmp(argv[i], "--max-frames") == 0 && i + 1 < argc) max_frames = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--swarm") == 0 && i + 1 < argc) swarm_n = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--swarm-mode") == 0 && i + 1 < argc) swarm_mode = (uint32_t)strtoul(argv[++i], NULL, 10);
+        else if (malphas_bench_parse_arg(&bench, argc, argv, &i)) { /* consumed */ }
         else core_dll = argv[i];
     }
+    if (bench.bench_frames > 0u && max_frames == 0u) max_frames = bench.warmup_frames + bench.bench_frames;
+    if (req_w < 320u) req_w = 1440u;
+    if (req_h < 240u) req_h = 900u;
 
     MALPHAS_ALIGN(64) MalphasVkCaps      vk_caps;
     MALPHAS_ALIGN(64) MalphasFrameState  frame;
@@ -400,47 +411,67 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    WNDCLASSEXA wc;
-    memset(&wc, 0, sizeof(wc));
-    wc.cbSize        = sizeof(wc);
-    wc.lpfnWndProc   = malphas_wndproc;
-    wc.hInstance     = GetModuleHandleA(NULL);
-    wc.lpszClassName = "MalphasWindowClass";
-    RegisterClassExA(&wc);
+    if (pak_path && pak_path[0] != '\0') (void)_putenv_s("MALPHAS_PAK", pak_path);
 
-    HWND hwnd = CreateWindowExA(
-        0, wc.lpszClassName, "Malphas Engine", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-        CW_USEDEFAULT, CW_USEDEFAULT, 1440, 900, NULL, NULL, wc.hInstance, NULL
-    );
-    if (!hwnd) {
-        pal_audio_detach(audio_host);
-        malphas_vk_unload(&vk_rt);
-        return 1;
-    }
-
-    g_win32.dpi_scale = win32_query_dpi_scale(hwnd);
-
-    RECT init_rc;
-    GetClientRect(hwnd, &init_rc);
-    uint32_t last_w = (uint32_t)(init_rc.right - init_rc.left);
-    uint32_t last_h = (uint32_t)(init_rc.bottom - init_rc.top);
-    if (last_w == 0u) last_w = 1440u;
-    if (last_h == 0u) last_h = 900u;
-
+    HWND hwnd = NULL;
+    HINSTANCE hinst = GetModuleHandleA(NULL);
+    uint32_t last_w = req_w;
+    uint32_t last_h = req_h;
     void* vk_renderer = NULL;
-    if (vk_rc == 0 && vk_rt.has_win32_surface) {
-        if (malphas_vk_renderer_create_win32(
-                &vk_rt, &vk_caps, wc.hInstance, hwnd, last_w, last_h, shader_dir, &vk_renderer) == 0) {
-            if (pak_path && pak_path[0] != '\0') {
-                (void)malphas_vk_renderer_load_pak(vk_renderer, pak_path);
-            }
-            if (swarm_n > 0u) {
-                (void)malphas_vk_renderer_set_swarm(vk_renderer, swarm_n, swarm_mode);
-            }
-            frame.upload_ring_capacity  = malphas_vk_renderer_upload_ring_capacity(vk_renderer);
-            frame.ui_primitive_capacity = malphas_vk_renderer_ui_capacity(vk_renderer);
+    int use_headless = 0;
+
+    if (headless_ren && vk_rc == 0) {
+        if (malphas_vk_renderer_create_headless(&vk_rt, &vk_caps, req_w, req_h, shader_dir, &vk_renderer) == 0) {
+            use_headless = 1;
+            if (max_frames == 0u) max_frames = 3u;
         }
     }
+
+    if (!use_headless) {
+        WNDCLASSEXA wc;
+        memset(&wc, 0, sizeof(wc));
+        wc.cbSize        = sizeof(wc);
+        wc.lpfnWndProc   = malphas_wndproc;
+        wc.hInstance     = hinst;
+        wc.lpszClassName = "MalphasWindowClass";
+        RegisterClassExA(&wc);
+
+        hwnd = CreateWindowExA(
+            0, wc.lpszClassName, "Malphas Engine", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            CW_USEDEFAULT, CW_USEDEFAULT, (int)req_w, (int)req_h, NULL, NULL, hinst, NULL
+        );
+        if (!hwnd) {
+            pal_audio_detach(audio_host);
+            malphas_vk_unload(&vk_rt);
+            return 1;
+        }
+        g_win32.dpi_scale = win32_query_dpi_scale(hwnd);
+
+        RECT init_rc;
+        GetClientRect(hwnd, &init_rc);
+        last_w = (uint32_t)(init_rc.right - init_rc.left);
+        last_h = (uint32_t)(init_rc.bottom - init_rc.top);
+        if (last_w == 0u) last_w = req_w;
+        if (last_h == 0u) last_h = req_h;
+
+        if (vk_rc == 0 && vk_rt.has_win32_surface) {
+            (void)malphas_vk_renderer_create_win32(
+                &vk_rt, &vk_caps, hinst, hwnd, last_w, last_h, shader_dir, &vk_renderer
+            );
+        }
+    }
+
+    if (vk_renderer) {
+        if (swarm_n > 0u) {
+            (void)malphas_vk_renderer_set_swarm(vk_renderer, swarm_n, swarm_mode);
+        }
+        malphas_vk_renderer_set_env(vk_renderer, bench.outdoor_sky, bench.sun_override ? bench.sun_dir : NULL);
+        frame.upload_ring_capacity  = malphas_vk_renderer_upload_ring_capacity(vk_renderer);
+        frame.ui_primitive_capacity = malphas_vk_renderer_ui_capacity(vk_renderer);
+    }
+
+    MalphasBenchStats bench_stats;
+    malphas_bench_stats_init(&bench_stats, bench.bench_frames);
 
     Win32CoreLib core;
     memset(&core, 0, sizeof(core));
@@ -459,38 +490,44 @@ int main(int argc, char** argv) {
     uint32_t rendered_frames = 0u;
 
     while (g_win32.running) {
-        if (frame.request_idle_wait != 0u && frame.pick_drain_frames == 0u) {
+        if (!use_headless && frame.request_idle_wait != 0u && frame.pick_drain_frames == 0u && max_frames == 0u) {
             WaitMessage(); /* 0.0% CPU & GPU idle block until OS event arrives */
         }
 
         g_win32.ev_count = 0u;
-        MSG msg;
-        while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
-            if (msg.message == WM_QUIT) g_win32.running = 0;
-            TranslateMessage(&msg);
-            DispatchMessageA(&msg);
+        if (!use_headless) {
+            MSG msg;
+            while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
+                if (msg.message == WM_QUIT) g_win32.running = 0;
+                TranslateMessage(&msg);
+                DispatchMessageA(&msg);
+            }
+            if (!g_win32.running) break;
         }
-        if (!g_win32.running) break;
 
         reload_core_dll(&core, core_dll, &host);
 
-        RECT rc;
-        GetClientRect(hwnd, &rc);
-        uint32_t cur_w = (uint32_t)(rc.right - rc.left);
-        uint32_t cur_h = (uint32_t)(rc.bottom - rc.top);
-        if (vk_renderer && cur_w > 0u && cur_h > 0u && (cur_w != last_w || cur_h != last_h)) {
-            (void)malphas_vk_renderer_resize(vk_renderer, cur_w, cur_h);
-            last_w = cur_w;
-            last_h = cur_h;
+        uint32_t cur_w = last_w, cur_h = last_h;
+        if (!use_headless && hwnd) {
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            cur_w = (uint32_t)(rc.right - rc.left);
+            cur_h = (uint32_t)(rc.bottom - rc.top);
+            if (vk_renderer && cur_w > 0u && cur_h > 0u && (cur_w != last_w || cur_h != last_h)) {
+                (void)malphas_vk_renderer_resize(vk_renderer, cur_w, cur_h);
+                last_w = cur_w;
+                last_h = cur_h;
+            }
         }
 
         LARGE_INTEGER now;
         QueryPerformanceCounter(&now);
-        frame.dt_seconds       = (float)(now.QuadPart - prev.QuadPart) / (float)freq.QuadPart;
+        const double frame_wall_us = ((double)(now.QuadPart - prev.QuadPart) * 1e6) / (double)freq.QuadPart;
+        frame.dt_seconds       = (float)(frame_wall_us * 1e-6);
         frame.time_seconds    += frame.dt_seconds;
         frame.fb_width         = cur_w;
         frame.fb_height        = cur_h;
-        frame.dpi_scale        = g_win32.dpi_scale;
+        frame.dpi_scale        = use_headless ? 1.0f : g_win32.dpi_scale;
         frame.mouse_x          = g_win32.mouse_x;
         frame.mouse_y          = g_win32.mouse_y;
         frame.key_modifiers    = g_win32.mod_bits;
@@ -502,6 +539,10 @@ int main(int argc, char** argv) {
 
         if (vk_renderer) {
             (void)malphas_vk_renderer_begin_frame(vk_renderer, frame.frame_index, &vk_caps);
+            if (bench.bench_frames > 0u && rendered_frames > 1u) {
+                malphas_bench_stats_record(&bench_stats, bench.warmup_frames,
+                                           malphas_vk_renderer_last_gpu_us(vk_renderer), frame_wall_us);
+            }
             frame.ui_primitives_ptr     = (uint64_t)(uintptr_t)malphas_vk_renderer_ui_buffer_ptr(vk_renderer, frame.frame_index);
             frame.light_guides_ptr      = (uint64_t)(uintptr_t)malphas_vk_renderer_guides_readback_ptr(vk_renderer, frame.frame_index);
             frame.upload_ring_ptr       = (uint64_t)(uintptr_t)malphas_vk_renderer_upload_ring_ptr(vk_renderer, frame.frame_index);
@@ -514,6 +555,13 @@ int main(int argc, char** argv) {
         if (core.tick_fn) {
             core.tick_fn(&host);
             g_win32.cursor_shape = frame.cursor_shape;
+        }
+        if (bench.hide_ui) {
+            frame.ui_primitive_count = 0u;
+            frame.vp_x = 0u; frame.vp_y = 0u; frame.vp_w = cur_w; frame.vp_h = cur_h;
+        }
+        if (bench.cam_override != 0u && frame.camera_gpu_ptr != 0ULL) {
+            malphas_bench_write_camera(&bench, cur_w, cur_h, (void*)(uintptr_t)frame.camera_gpu_ptr);
         }
 
         if (vk_renderer && frame.ui_atlas_dirty != 0u && frame.ui_atlas_rgba_ptr != 0ULL) {
@@ -544,6 +592,10 @@ int main(int argc, char** argv) {
         frame.frame_index += 1ULL;
     }
 
+    if (bench.bench_frames > 0u) {
+        malphas_bench_stats_print(&bench_stats, &bench, last_w, last_h);
+    }
+    malphas_bench_stats_destroy(&bench_stats);
     if (core.shutdown_fn) core.shutdown_fn(&host);
     if (vk_renderer) malphas_vk_renderer_destroy(vk_renderer);
     if (ai_rt) pal_ai_destroy(ai_rt);

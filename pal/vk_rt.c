@@ -136,7 +136,7 @@ int32_t malphas_vk_rt_rebuild_blas(MalphasVkRenderer* r) {
 
         geos[i].sType                                = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
         geos[i].geometryType                         = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
-        geos[i].flags                                = VK_GEOMETRY_OPAQUE_BIT_KHR;
+        geos[i].flags                                = (r->mesh_alpha_mask && r->mesh_alpha_mask[i]) ? 0u : VK_GEOMETRY_OPAQUE_BIT_KHR;
         geos[i].geometry.triangles.sType             = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
         geos[i].geometry.triangles.vertexFormat      = VK_FORMAT_R32G32B32_SFLOAT;
         geos[i].geometry.triangles.vertexData.deviceAddress = assets[i].vertex_pos_bda;

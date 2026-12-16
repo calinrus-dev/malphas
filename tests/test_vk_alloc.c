@@ -1,7 +1,9 @@
+#include "pal_bench.h"
 #include "vk_alloc.h"
 #include "vk_graph.h"
 #include "vk_mesh.h"
 #include "vk_tex.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -451,6 +453,63 @@ int main(void) {
             CHECK(malphas_minst_parse(inst_blob, sizeof(inst_blob) - 4u, &parsed_ir, &parsed_ir_n) != 0, "reject truncated minst");
         }
         printf("PASS VK_MESH C11 | mpak+mmesh+mmat+mtex+bc7+ktx2+minst parser & corruption gates OK\n");
+    }
+    /* PAL_BENCH CLI, Bevy quaternion projection & stats unit tests under ASan/UBSan */
+    {
+        MalphasBenchConfig cfg;
+        malphas_bench_config_init(&cfg);
+        CHECK(cfg.cam_override == 0u && cfg.warmup_frames == 10u && fabsf(cfg.cam_fov_deg - 60.0f) < 1e-4f, "bench defaults");
+
+        char* fake_argv[] = {
+            "pal", "--cam-quat", "-10.5,1.7,-1.0,-0.05678932,0.7372272,-0.062454797,-0.670351,60.0",
+            "--sun", "-0.3971,0.8178,0.4167", "--outdoor-sky", "--hide-ui",
+            "--bench-frames", "5", "--bench-warmup", "2", "--bench-label", "unit_bistro"
+        };
+        const int fake_argc = (int)(sizeof(fake_argv) / sizeof(fake_argv[0]));
+        int consumed = 0;
+        for (int ai = 1; ai < fake_argc; ++ai) {
+            consumed += malphas_bench_parse_arg(&cfg, fake_argc, fake_argv, &ai);
+        }
+        CHECK(consumed == 7, "parse 7 bench flags");
+        CHECK(cfg.cam_override == 2u && cfg.sun_override == 1u && cfg.outdoor_sky == 1u && cfg.hide_ui == 1u, "bench flag bits");
+        CHECK(cfg.bench_frames == 5u && cfg.warmup_frames == 2u && strcmp(cfg.bench_label, "unit_bistro") == 0, "bench numeric/label");
+        const float sun_len = sqrtf(cfg.sun_dir[0]*cfg.sun_dir[0] + cfg.sun_dir[1]*cfg.sun_dir[1] + cfg.sun_dir[2]*cfg.sun_dir[2]);
+        CHECK(fabsf(sun_len - 1.0f) < 1e-4f, "sun normalized");
+
+        struct { float vp[16]; int32_t sec[3]; uint32_t p0; float loc[3]; float p1; } cam96;
+        memset(&cam96, 0, sizeof(cam96));
+        malphas_bench_write_camera(&cfg, 1920u, 1080u, &cam96);
+        CHECK(fabsf(cam96.loc[0] - (-10.5f)) < 1e-4f && fabsf(cam96.loc[1] - 1.7f) < 1e-4f, "cam_local_m stored");
+
+        /* Bevy Cam 1 forward = -Z rotated by q: approx (+0.981, +0.168, +0.093). Project point 5m ahead. */
+        const float qx = cfg.cam_param[0], qy = cfg.cam_param[1], qz = cfg.cam_param[2], qw = cfg.cam_param[3];
+        const float bx = 2.0f*(qx*qz + qw*qy), by = 2.0f*(qy*qz - qw*qx), bz = 1.0f - 2.0f*(qx*qx + qy*qy);
+        const float px = cam96.loc[0] - 5.0f * bx, py = cam96.loc[1] - 5.0f * by, pz = cam96.loc[2] - 5.0f * bz;
+        const float cx = cam96.vp[0]*px + cam96.vp[4]*py + cam96.vp[8]*pz  + cam96.vp[12];
+        const float cy = cam96.vp[1]*px + cam96.vp[5]*py + cam96.vp[9]*pz  + cam96.vp[13];
+        const float cz = cam96.vp[2]*px + cam96.vp[6]*py + cam96.vp[10]*pz + cam96.vp[14];
+        const float cw = cam96.vp[3]*px + cam96.vp[7]*py + cam96.vp[11]*pz + cam96.vp[15];
+        CHECK(cw > 1.0f && fabsf(cx / cw) < 1e-3f && fabsf(cy / cw) < 1e-3f && (cz / cw) > 0.0f && (cz / cw) < 1.0f,
+              "bevy quat forward projects to Vulkan NDC center");
+
+        /* LookAt mode check */
+        char* look_argv[] = { "pal", "--cam-lookat", "0,2,5,0,2,0,45.0" };
+        int li = 1;
+        CHECK(malphas_bench_parse_arg(&cfg, 3, look_argv, &li) == 1 && cfg.cam_override == 1u, "lookat parse");
+        malphas_bench_write_camera(&cfg, 1280u, 720u, &cam96);
+        const float lcw = cam96.vp[3]*0.0f + cam96.vp[7]*2.0f + cam96.vp[11]*0.0f + cam96.vp[15];
+        const float lcx = cam96.vp[0]*0.0f + cam96.vp[4]*2.0f + cam96.vp[8]*0.0f  + cam96.vp[12];
+        CHECK(lcw > 1.0f && fabsf(lcx / lcw) < 1e-3f, "lookat target projects to center");
+
+        MalphasBenchStats st;
+        malphas_bench_stats_init(&st, 4u);
+        for (uint32_t k = 0u; k < 8u; ++k) {
+            malphas_bench_stats_record(&st, 2u, 1000.0 + (double)k * 100.0, 1200.0 + (double)k * 100.0);
+        }
+        CHECK(st.seen_frames == 8u && st.count == 4u && st.gpu_us[0] == 1200.0 && st.gpu_us[3] == 1500.0,
+              "bench stats warmup & cap");
+        malphas_bench_stats_destroy(&st);
+        printf("PASS PAL_BENCH C11 | cli+quat+lookat+stats ASan/UBSan gates OK\n");
     }
     return 0;
 }

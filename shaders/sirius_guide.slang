@@ -4,16 +4,10 @@
 // lookups, Clarberg CDF importance sampling + defensive MIS, screen-space barycentric surface probes,
 // real analytic ray-traced secondary multi-bounce GI, and closed-loop DirtyWorldAabb invalidation.
 
+#include "scene_common.slang"
+
 [[vk::constant_id(0)]] const uint SPEC_HW_RAY_QUERY   = 1u;
 [[vk::constant_id(1)]] const uint SPEC_SIRIUS_GUIDING = 1u;
-
-static const float PI          = 3.14159265358979323846f;
-static const float INV_FOUR_PI = 0.07957747154594766788f;
-static const float QUARTER_PI  = 0.78539816339744830962f;
-
-static const uint VIS_ENTITY_GPU_SWARM_BIT    = 0x80000000u;
-static const uint VIS_ENTITY_EDITOR_GIZMO_BIT = 0x40000000u;
-static const uint VIS_ENTITY_ID_MASK          = 0x3FFFFFFFu;
 
 [[vk::binding(0, 0)]]
 Texture2D<uint2> g_vis_buffer;
@@ -23,80 +17,15 @@ Texture2D<uint2> g_vis_buffer;
 RaytracingAccelerationStructure g_tlas;
 #endif
 
-struct LightGuideCellGPU {
-    uint64_t key;              // bytes 0..7   (0 == empty; valid keys enforce bit 0 == 1)
-    uint     count_and_age;    // bytes 8..11  (low16 = sample_count, high16 = frame_age)
-    uint4    bins_packed_rows; // bytes 12..27 (16 x uint8 Clarberg 4x4 weights, each >= 1)
-    uint     radiance_rgb9e5;  // bytes 28..31 (fused World Cache diffuse radiance E/PI)
-};
-
-struct LightGuideBucket128 {
-    LightGuideCellGPU slots[4];
-};
-
-struct SiriusCameraGPU {
-    float4x4 view_proj;
-    int3     cam_sector_km;
-    uint     pad0;
-    float3   cam_local_m;
-    float    pad1;
-};
-
-struct SiriusMeshAssetGPU {
-    uint64_t vertex_pos_bda;
-    uint64_t vertex_attr_bda;
-    uint64_t index_bda;
-    uint64_t meshlet_desc_bda;
-    uint64_t meshlet_bounds_bda;
-    uint     index_count;
-    uint     meshlet_count;
-};
-
-struct SiriusVertexAttr32 {
-    float3 normal;
-    float2 uv;
-    float3 tangent;
-};
-
-struct SiriusMaterial32 {
-    float3 albedo;
-    float  roughness;
-    float3 emissive;
-    float  metallic;
-};
-
-struct SiriusMeshBounds32 {
-    float3 min_p;
-    float  pad0;
-    float3 max_p;
-    float  pad1;
-};
-
-struct SiriusGlobalsGPU {
-    uint64_t bda_dirty_aabbs;
-    uint64_t bda_guide_readback;
-    uint64_t bda_radiance_staging;
-    uint64_t bda_materials;
-    float    base_cell_size;
-    float    inv_base_cell_size;
-    float    ema_min_alpha;
-    float    defensive_bsdf_prob;
-    uint     dirty_aabb_count;
-    uint     active_instance_count;
-    uint     total_cell_count;
-    uint     bucket_mask;
-    uint     invalidation_sample_cap;
-    uint     ema_warmup_samples;
-    uint     min_guide_samples;
-    uint     lru_evict_age;
-    float3   origin;
-    uint     cascade_count;
-    uint     selected_entity_id;
-    uint     frame_index;
-    uint     flags;
-    uint     staging_count;
-    uint4    pad; // x=material_count, y=(vp_x | vp_y<<16), z=(vp_w | vp_h<<16)
-};
+typedef LightGuideCellVis   LightGuideCellGPU;
+typedef LightGuideBucketVis LightGuideBucket128;
+typedef CameraData          SiriusCameraGPU;
+typedef GpuMeshAsset        SiriusMeshAssetGPU;
+typedef GpuVertexAttr32     SiriusVertexAttr32;
+typedef GpuMaterial32       SiriusMaterial32;
+typedef GpuMeshBounds32     SiriusMeshBounds32;
+typedef GpuInstanceXform    SiriusInstanceXformGPU;
+typedef GpuInstanceMeta     SiriusInstanceMetaGPU;
 
 struct DirtyWorldAabbGPU {
     float3 min_p;
@@ -113,18 +42,6 @@ struct PathThroughputGPU {
         float lum = dot(rr_reflectance, float3(0.2126f, 0.7152f, 0.0722f));
         return clamp(lum, 0.05f, 0.95f);
     }
-};
-
-struct SiriusInstanceXformGPU {
-    float3x4 world_rel_cam;
-    float4   bound_sphere;
-};
-
-struct SiriusInstanceMetaGPU {
-    uint mesh_asset_id;
-    uint material_id;
-    uint entity_id;
-    uint flags;
 };
 
 struct SiriusPushConstants128 {
@@ -380,11 +297,12 @@ bool test_shadow_ray_sirius(float3 ro, float3 rd, uint ignore_inst, uint inst_ca
     q.Proceed();
     return (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT);
 #else
+    bool small_studio = (spc.bda_sirius_globals != nullptr && (spc.bda_sirius_globals[0].flags & SIRIUS_FLAG_SMALL_STUDIO) != 0u);
     for (uint j = 0u; j < inst_cap; ++j) {
         if (j == ignore_inst) continue;
         SiriusInstanceMetaGPU m = spc.bda_inst_meta[j];
         if (m.flags == 0u || (m.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u) continue;
-        if (m.mesh_asset_id == 5u) continue;
+        if (small_studio && m.mesh_asset_id == 5u) continue;
 
         SiriusInstanceXformGPU xf = spc.bda_instances[j];
         float3 oc = ro - xf.bound_sphere.xyz;
@@ -406,7 +324,7 @@ bool test_shadow_ray_sirius(float3 ro, float3 rd, uint ignore_inst, uint inst_ca
         float3 lo = float3(dot(n0, dro), dot(n1, dro), dot(n2, dro)) * inv_det;
         float3 ld = float3(dot(n0, rd),  dot(n1, rd),  dot(n2, rd))  * inv_det;
 
-        if (m.mesh_asset_id == 1u) {
+        if (small_studio && m.mesh_asset_id == 1u) {
             float qa = dot(ld, ld), qb = dot(lo, ld), qc = dot(lo, lo) - 0.25f;
             float disc = qb * qb - qa * qc;
             if (disc >= 0.0f && ((-qb + sqrt(disc)) / max(qa, 1e-8f)) > 0.008f) return true;
@@ -520,7 +438,8 @@ bool trace_scene_ray(
 
         float t_hit = -1.0f;
         float3 ln = float3(0.0f, 1.0f, 0.0f);
-        if (m.mesh_asset_id == 1u) {
+        bool small_studio = (spc.bda_sirius_globals != nullptr && (spc.bda_sirius_globals[0].flags & SIRIUS_FLAG_SMALL_STUDIO) != 0u);
+        if (small_studio && m.mesh_asset_id == 1u) {
             float qa = dot(ld, ld), qb = dot(lo, ld), qc = dot(lo, lo) - 0.25f;
             float disc = qb * qb - qa * qc;
             if (disc >= 0.0f) {

@@ -10,72 +10,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Column-major 4x4 perspective (Vulkan Z in [0,1], Y flipped) * lookAt */
-static void make_camera_view_proj(float aspect, float eye_x, float eye_y, float eye_z, float out_m[16]) {
-    const float tgt[3] = { 0.0f, 0.35f, 0.0f };
-    const float up[3]  = { 0.0f, 1.0f, 0.0f };
-    float f[3] = { tgt[0] - eye_x, tgt[1] - eye_y, tgt[2] - eye_z };
-    float fl = sqrtf(f[0]*f[0] + f[1]*f[1] + f[2]*f[2]);
-    f[0] /= fl; f[1] /= fl; f[2] /= fl;
-
-    float s[3] = { f[1]*up[2] - f[2]*up[1], f[2]*up[0] - f[0]*up[2], f[0]*up[1] - f[1]*up[0] };
-    float sl = sqrtf(s[0]*s[0] + s[1]*s[1] + s[2]*s[2]);
-    s[0] /= sl; s[1] /= sl; s[2] /= sl;
-
-    float u[3] = { s[1]*f[2] - s[2]*f[1], s[2]*f[0] - s[0]*f[2], s[0]*f[1] - s[1]*f[0] };
-
-    float v[16];
-    memset(v, 0, sizeof(v));
-    v[0] = s[0];  v[4] = s[1];  v[8]  = s[2];  v[12] = -(s[0]*eye_x + s[1]*eye_y + s[2]*eye_z);
-    v[1] = u[0];  v[5] = u[1];  v[9]  = u[2];  v[13] = -(u[0]*eye_x + u[1]*eye_y + u[2]*eye_z);
-    v[2] = -f[0]; v[6] = -f[1]; v[10] = -f[2]; v[14] = (f[0]*eye_x + f[1]*eye_y + f[2]*eye_z);
-    v[15] = 1.0f;
-
-    const float fov = 0.78539816f;
-    const float tn  = tanf(fov * 0.5f);
-    const float zn  = 0.1f;
-    const float zf  = 64.0f;
-    float p[16];
-    memset(p, 0, sizeof(p));
-    p[0]  = 1.0f / (aspect * tn);
-    p[5]  = -1.0f / tn;
-    p[10] = zf / (zn - zf);
-    p[11] = -1.0f;
-    p[14] = (zf * zn) / (zn - zf);
-
-    for (int col = 0; col < 4; ++col) {
-        for (int row = 0; row < 4; ++row) {
-            out_m[col * 4 + row] =
-                p[0 * 4 + row] * v[col * 4 + 0] +
-                p[1 * 4 + row] * v[col * 4 + 1] +
-                p[2 * 4 + row] * v[col * 4 + 2] +
-                p[3 * 4 + row] * v[col * 4 + 3];
-        }
-    }
-}
-
-static void fill_dirty_packet(
-    DirtyXformPacket* pkt,
-    float tx, float ty, float tz,
-    float sx, float sy, float sz,
-    float yaw_rad,
-    uint32_t gpu_slot,
-    uint32_t entity_id
-) {
-    const float c = cosf(yaw_rad);
-    const float s = sinf(yaw_rad);
-    pkt->world_rel_cam[0]  = c * sx;  pkt->world_rel_cam[1]  = 0.0f; pkt->world_rel_cam[2]  = -s * sx;
-    pkt->world_rel_cam[3]  = 0.0f;    pkt->world_rel_cam[4]  = sy;   pkt->world_rel_cam[5]  = 0.0f;
-    pkt->world_rel_cam[6]  = s * sz;  pkt->world_rel_cam[7]  = 0.0f; pkt->world_rel_cam[8]  = c * sz;
-    pkt->world_rel_cam[9]  = tx;      pkt->world_rel_cam[10] = ty;   pkt->world_rel_cam[11] = tz;
-    pkt->bound_sphere[0]   = tx;      pkt->bound_sphere[1]   = ty;   pkt->bound_sphere[2]   = tz;
-    pkt->bound_sphere[3]   = 0.5f * sqrtf(sx * sx + sy * sy + sz * sz);
-    pkt->gpu_slot          = gpu_slot;
-    pkt->mesh_asset_id     = 0u;
-    pkt->material_id       = entity_id;
-    pkt->entity_id         = entity_id;
-}
-
 int32_t malphas_vk_renderer_create_finish(
     MalphasVkRenderer* r,
     MalphasVkCaps*     caps,
@@ -205,33 +139,6 @@ int32_t malphas_vk_renderer_upload_ui_atlas(void* renderer, const void* rgba_ptr
     return 0;
 }
 
-static void write_ppm_from_bgra_or_rgba(const char* path, const uint8_t* px, uint32_t w, uint32_t h, int32_t fmt) {
-    FILE* f = fopen(path, "wb");
-    if (!f) return;
-    fprintf(f, "P6\n%u %u\n255\n", w, h);
-    const int is_bgra = (fmt == VK_FORMAT_B8G8R8A8_UNORM || fmt == VK_FORMAT_B8G8R8A8_SRGB);
-    uint8_t* row = (uint8_t*)malloc((size_t)w * 3u);
-    if (row) {
-        for (uint32_t y = 0; y < h; ++y) {
-            const uint8_t* src = px + (size_t)y * (size_t)w * 4u;
-            for (uint32_t x = 0; x < w; ++x) {
-                if (is_bgra) {
-                    row[x * 3u + 0u] = src[x * 4u + 2u];
-                    row[x * 3u + 1u] = src[x * 4u + 1u];
-                    row[x * 3u + 2u] = src[x * 4u + 0u];
-                } else {
-                    row[x * 3u + 0u] = src[x * 4u + 0u];
-                    row[x * 3u + 1u] = src[x * 4u + 1u];
-                    row[x * 3u + 2u] = src[x * 4u + 2u];
-                }
-            }
-            fwrite(row, 1u, (size_t)w * 3u, f);
-        }
-        free(row);
-    }
-    fclose(f);
-}
-
 int32_t malphas_vk_renderer_draw_frame(
     void*              renderer,
     MalphasFrameState* frame,
@@ -267,7 +174,7 @@ int32_t malphas_vk_renderer_draw_frame(
     if (vp_h == 0u) vp_h = r->height;
     CameraDataGPU* cam = (CameraDataGPU*)r->buf_camera[fi].mapped;
     if ((frame->frame_flags & MALPHAS_FRAME_FLAG_CAMERA_WRITTEN) == 0u) {
-        make_camera_view_proj((float)vp_w / (float)vp_h, 0.3f, 2.55f, 6.2f, cam->view_proj);
+        malphas_vk_make_camera_view_proj((float)vp_w / (float)vp_h, 0.3f, 2.55f, 6.2f, cam->view_proj);
         cam->cam_local_m[0] = 0.3f; cam->cam_local_m[1] = 2.55f; cam->cam_local_m[2] = 6.2f;
     }
 
@@ -278,10 +185,10 @@ int32_t malphas_vk_renderer_draw_frame(
     if (dirty_count > UPLOAD_RING_CAPACITY) dirty_count = UPLOAD_RING_CAPACITY;
     if (!r->scene_seeded && dirty_count == 0u && frame->active_entity_count == 0u) {
         DirtyXformPacket* pkts = (DirtyXformPacket*)r->buf_upload_ring[fi].mapped;
-        fill_dirty_packet(&pkts[0],  0.0f,  0.75f,  0.0f,  1.25f, 1.50f, 1.25f,  0.48f, 0u, 1u);
-        fill_dirty_packet(&pkts[1], -1.85f, 0.55f,  0.45f, 1.05f, 1.10f, 1.05f, -0.35f, 1u, 2u);
-        fill_dirty_packet(&pkts[2],  1.85f, 0.45f, -0.30f, 0.95f, 0.90f, 0.95f,  0.72f, 2u, 3u);
-        fill_dirty_packet(&pkts[3],  0.0f, -0.18f,  0.0f,  5.80f, 0.36f, 4.20f,  0.00f, 3u, 4u);
+        malphas_vk_fill_dirty_packet(&pkts[0],  0.0f,  0.75f,  0.0f,  1.25f, 1.50f, 1.25f,  0.48f, 0u, 1u);
+        malphas_vk_fill_dirty_packet(&pkts[1], -1.85f, 0.55f,  0.45f, 1.05f, 1.10f, 1.05f, -0.35f, 1u, 2u);
+        malphas_vk_fill_dirty_packet(&pkts[2],  1.85f, 0.45f, -0.30f, 0.95f, 0.90f, 0.95f,  0.72f, 2u, 3u);
+        malphas_vk_fill_dirty_packet(&pkts[3],  0.0f, -0.18f,  0.0f,  5.80f, 0.36f, 4.20f,  0.00f, 3u, 4u);
         dirty_count = 4u;
     }
 
@@ -319,7 +226,7 @@ int32_t malphas_vk_renderer_draw_frame(
     sg->cascade_count           = 4u;
     sg->selected_entity_id      = selected_entity_id;
     sg->frame_index             = (uint32_t)frame->frame_index;
-    sg->flags                   = (frame->sirius_guiding_enabled ? 1u : 0u) | (r->outdoor_sky ? 2u : 0u);
+    sg->flags                   = (frame->sirius_guiding_enabled ? 1u : 0u) | (r->outdoor_sky ? 2u : 0u) | (r->mesh_count <= 16u ? 4u : 0u);
     sg->pad[0]                  = r->material_count;
     sg->pad[1]                  = (vp_x & 0xFFFFu) | ((vp_y & 0xFFFFu) << 16u);
     sg->pad[2]                  = (vp_w & 0xFFFFu) | ((vp_h & 0xFFFFu) << 16u);
@@ -734,7 +641,7 @@ int32_t malphas_vk_renderer_draw_frame(
     if (capture_buf.buf) {
         r->wait_fences(r->device, 1u, &r->fence[fi], VK_TRUE, UINT64_MAX);
         read_completed_frame_telemetry(r, fi, caps);
-        write_ppm_from_bgra_or_rgba(capture_ppm_path, (const uint8_t*)capture_buf.mapped, r->width, r->height, r->swap_format);
+        malphas_vk_write_ppm(capture_ppm_path, (const uint8_t*)capture_buf.mapped, r->width, r->height, r->swap_format);
         malphas_vk_destroy_bda_buffer(r, &capture_buf);
     }
 

@@ -203,6 +203,7 @@ typedef struct TempMesh {
     uint32_t         vcount;
     uint32_t         icount;
     uint32_t         meshlet_count;
+    uint32_t         mat_index;
     GpuMeshBounds32  bounds;
 } TempMesh;
 
@@ -486,6 +487,11 @@ static int32_t upload_mesh_pool(
         assets[i].meshlet_count      = meshes[src].meshlet_count;
         r->mesh_vcounts[i]           = meshes[src].vcount;
         if (r->mesh_bounds) r->mesh_bounds[i] = meshes[src].bounds;
+        if (r->mesh_alpha_mask) {
+            const uint32_t mi = meshes[src].mat_index;
+            const uint32_t midx = (mi > 0u && final_mats > 0u) ? ((mi - 1u) % final_mats) : 0u;
+            r->mesh_alpha_mask[i] = (uint8_t)((dst_tex[midx].flags & MALPHAS_MAT_FLAG_ALPHA_MASK) != 0u ? 1u : 0u);
+        }
     }
     free(v_offsets);
     free(i_offsets);
@@ -552,6 +558,7 @@ static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
         loaded[count].vcount        = mv.header.vertex_count;
         loaded[count].icount        = mv.header.index_count;
         loaded[count].meshlet_count = mv.header.meshlet_count;
+        loaded[count].mat_index     = mv.header.material_index;
         loaded[count].pos           = (float*)malloc((size_t)mv.header.vertex_count * 12u);
         loaded[count].attr          = (GpuVertexAttr32*)malloc((size_t)mv.header.vertex_count * sizeof(GpuVertexAttr32));
         loaded[count].idx           = (uint32_t*)malloc((size_t)mv.header.index_count * sizeof(uint32_t));
@@ -663,8 +670,9 @@ int32_t malphas_vk_mesh_pool_init(MalphasVkRenderer* r, const char* pak_path) {
 
     const char* cand = pak_path;
     if (!cand || cand[0] == '\0') cand = getenv("MALPHAS_PAK");
-    if (cand && cand[0] != '\0' && try_load_mpak_into_pool(r, cand) == 0) {
-        return 0;
+    if (cand && cand[0] != '\0') {
+        if (try_load_mpak_into_pool(r, cand) == 0) return 0;
+        fprintf(stderr, "warn: failed to load pak '%s' (using fallback mesh pool)\n", cand);
     }
     if ((!pak_path || pak_path[0] == '\0') && try_load_mpak_into_pool(r, "./build/assets/showcase.mpak") == 0) {
         return 0;
