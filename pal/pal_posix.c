@@ -36,9 +36,7 @@
 #endif
 #include "vk_bootstrap.h"
 
-/* =========================================================================
- * Host Callbacks (Strict <= 4 Scalar Args C ABI)
- * ========================================================================= */
+/* Host Callbacks (Strict <= 4 Scalar Args C ABI) */
 #define MAX_REGISTERED_SCHEMAS 32u
 
 static MalphasComponentSchema g_schemas[MAX_REGISTERED_SCHEMAS];
@@ -143,9 +141,7 @@ static int32_t host_write_file(const char* path, const void* data, uint64_t size
     return (close(fd) == 0) ? 0 : -3;
 }
 
-/* =========================================================================
- * Hot-Reloadable Freestanding Core Module (mtime + schema_hash validated)
- * ========================================================================= */
+/* Hot-Reloadable Freestanding Core Module (mtime + schema_hash validated) */
 typedef struct CoreModule {
     void*             handle;
     MalphasInitFn     init_fn;
@@ -228,14 +224,9 @@ static int core_load_staged(const char* src_path, uint32_t gen, CoreModule* out)
 
 static void core_unload(CoreModule* m) {
     if (!m) return;
-    if (m->handle) {
-        dlclose(m->handle);
-        m->handle = NULL;
-    }
-    if (m->staged_path[0] != '\0') {
-        unlink(m->staged_path);
-        m->staged_path[0] = '\0';
-    }
+    if (m->handle) dlclose(m->handle);
+    if (m->staged_path[0]) unlink(m->staged_path);
+    memset(m, 0, sizeof(*m));
 }
 
 #if defined(__linux__)
@@ -333,7 +324,7 @@ static int32_t wait_for_os_or_reload(
 
 int main(int argc, char** argv) {
     (void)signal(SIGPIPE, SIG_IGN);
-    int headless = 0, headless_ren = 0, has_pick_at = 0, has_click_at = 0, force_guides = 0, force_ai_open = 0;
+    int headless = 0, check_player = 0, headless_ren = 0, has_pick_at = 0, has_click_at = 0, force_guides = 0, force_ai_open = 0;
     uint32_t req_w = 1280u, req_h = 720u, max_frames = 0u, verify_idle_ms = 0u, spawn_n = 0u, swarm_n = 0u, swarm_mode = 0u;
     float pick_at_x = 0.0f, pick_at_y = 0.0f, click_at_x = 0.0f, click_at_y = 0.0f;
     const char *screenshot_ppm = NULL, *shader_dir = "./build/shaders", *pak_path = NULL, *ai_ipc_path = NULL;
@@ -342,16 +333,10 @@ int main(int argc, char** argv) {
     const char* env_swarm      = getenv("MALPHAS_SWARM_COUNT");
     if (env_swarm && env_swarm[0] != '\0') swarm_n = (uint32_t)strtoul(env_swarm, NULL, 10);
 
-#if defined(__APPLE__)
-    const char* core_lib = "./build/host-editor/libmalphas_core.dylib";
-    const uint32_t plat  = MALPHAS_PLATFORM_MACOS;
-#else
-    const char* core_lib = "./build/host-editor/libmalphas_core.so";
-    const uint32_t plat  = MALPHAS_PLATFORM_LINUX;
-#endif
-
+    const char* core_lib = NULL;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--headless-check") == 0) headless = 1;
+        else if (strcmp(argv[i], "--check-player") == 0) check_player = 1;
         else if (strcmp(argv[i], "--headless-render") == 0) headless_ren = 1;
         else if (strcmp(argv[i], "--width") == 0 && i + 1 < argc) req_w = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--height") == 0 && i + 1 < argc) req_h = (uint32_t)strtoul(argv[++i], NULL, 10);
@@ -376,21 +361,25 @@ int main(int argc, char** argv) {
     }
     if (bench.bench_frames > 0u && max_frames == 0u) max_frames = bench.warmup_frames + bench.bench_frames + 2u;
 
+    if (check_player && !core_lib) return 1;
+#if defined(__APPLE__)
+    const uint32_t plat = MALPHAS_PLATFORM_MACOS;
+    if (!core_lib) core_lib = "./build/host-editor/libmalphas_core.dylib";
+#else
+    const uint32_t plat = MALPHAS_PLATFORM_LINUX;
+    if (!core_lib) core_lib = "./build/host-editor/libmalphas_core.so";
+#endif
 #if !defined(__linux__)
-    (void)headless_ren; (void)req_w; (void)req_h; (void)bench;
-    (void)max_frames; (void)verify_idle_ms; (void)screenshot_ppm; (void)shader_dir; (void)pak_path;
+    (void)verify_idle_ms; (void)spawn_n; (void)force_guides; (void)force_ai_open; (void)ai_ipc_path;
     (void)has_pick_at; (void)pick_at_x; (void)pick_at_y;
     (void)has_click_at; (void)click_at_x; (void)click_at_y;
-    (void)force_guides; (void)force_ai_open; (void)ai_ipc_path; (void)spawn_n; (void)swarm_n; (void)swarm_mode;
 #endif
 
     MALPHAS_ALIGN(64) MalphasVkCaps      vk_caps;
-    MALPHAS_ALIGN(64) MalphasFrameState  frame;
-    MALPHAS_ALIGN(64) MalphasHostTable   host;
-    MalphasHostIoTable io_table;
+    MALPHAS_ALIGN(64) MalphasFrameState  frame = {0};
+    MALPHAS_ALIGN(64) MalphasHostTable   host = {0};
+    MalphasHostIoTable io_table = {0};
     MalphasVkRuntime   vk_rt;
-
-    memset(&frame, 0, sizeof(frame)); memset(&host, 0, sizeof(host)); memset(&io_table, 0, sizeof(io_table));
     io_table.read_file  = host_read_file;
     io_table.write_file = host_write_file;
     MalphasAudioHost* audio_host = pal_audio_attach(&io_table);
@@ -409,7 +398,7 @@ int main(int argc, char** argv) {
     host.vk_caps         = &vk_caps;
     host.frame_state     = &frame;
 
-    if (headless) {
+    if (headless && !check_player) {
         printf("PAL=posix(%u) ABI=%u VK_RC=%d GPU=\"%s\" TIER=%u SUBGROUP=%u VRAM=%lluMiB XFER=0x%x MAX_INST=%u WL=%u XCB=%u\n",
                plat, host.abi_version, vk_rc,
                vk_rc == 0 ? vk_rt.device_name : "none",
@@ -435,6 +424,14 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    int result = 0;
+    if (check_player) {
+        frame.dt_seconds = 1.0f / 60.0f;
+        frame.fb_width = req_w;
+        frame.fb_height = req_h;
+        if (!frame.world_state_ptr || core.tick_fn(&host) != 0) result = 3;
+        goto shutdown;
+    }
 #if defined(__linux__)
     MalphasWaylandWindow wl_win;
     MalphasXcbWindow     xcb_win;
@@ -785,12 +782,15 @@ int main(int argc, char** argv) {
         core.tick_fn(&host);
     }
 
+shutdown:
     core.shutdown_fn(&host);
+    if (check_player && frame.world_state_ptr) result = 4;
     core_unload(&core);
     pal_audio_detach(audio_host);
     malphas_job_pool_shutdown();
     malphas_vk_unload(&vk_rt);
-    return 0;
+    if (check_player && !result) puts("PASS PLAYER | init tick shutdown");
+    return result;
 }
 
 #else

@@ -131,6 +131,25 @@ def check_symbol_whitelist(obj_path: Path, require_tool: bool = True) -> None:
         raise RuntimeError(f"Non-freestanding undefined symbols in {obj_path.name}: {violations}")
 
 
+def host_link_flags(cc: str) -> list[str]:
+    # The Pixi Clang configuration injects an absolute RPATH into the build environment.
+    return ["--no-default-config"] if platform.system() == "Linux" and Path(cc).name == "clang" else []
+
+
+def check_linux_linkage(binary: Path) -> None:
+    """Check the final ELF since unused runtime dependencies can pass the symbol gate."""
+    readelf = shutil.which("llvm-readelf") or shutil.which("readelf")
+    if not readelf:
+        raise RuntimeError("llvm-readelf / readelf required for Linux linkage checks")
+    dynamic = subprocess.check_output([readelf, "-d", str(binary)], text=True)
+    if "(RPATH)" in dynamic or "(RUNPATH)" in dynamic:
+        raise RuntimeError(f"Unexpected library search path in {binary.name}")
+    needed = set(re.findall(r"\(NEEDED\).*?\[([^\]]+)\]", dynamic))
+    extra = needed - {"libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0"}
+    if extra:
+        raise RuntimeError(f"Unexpected Linux dependencies in {binary.name}: {sorted(extra)}")
+
+
 def run_cmd(cmd: list[str]) -> None:
     print("+", " ".join(cmd))
     subprocess.run(cmd, check=True)
@@ -169,11 +188,21 @@ def main() -> int:
     if args.target == "host":
         ext = ".dylib" if platform.system() == "Darwin" else ".so"
         out_lib = build_dir / f"libmalphas_core{ext}"
-        run_cmd([
-            mojo, "build",
-            *mojo_includes,
-            "--emit", "shared-lib", str(entry_file), "-o", str(out_lib),
-        ])
+        if args.entry == "player" and platform.system() == "Linux":
+            # Mojo's shared-lib driver adds libKGENCompilerRTShared even when the object needs no runtime.
+            cc = shutil.which("clang") or shutil.which("cc")
+            if not cc:
+                raise RuntimeError("A C compiler is required to link the Linux player")
+            obj = build_dir / "malphas_core.o"
+            run_cmd([mojo, "build", *mojo_includes, "--emit", "object", str(entry_file), "-o", str(obj)])
+            run_cmd([cc, *host_link_flags(cc), "-shared", "-fPIC", "-Wl,-z,defs", str(obj), "-lm", "-o", str(out_lib)])
+            check_linux_linkage(out_lib)
+        else:
+            run_cmd([
+                mojo, "build",
+                *mojo_includes,
+                "--emit", "shared-lib", str(entry_file), "-o", str(out_lib),
+            ])
         check_symbol_whitelist(out_lib)
         return 0
 

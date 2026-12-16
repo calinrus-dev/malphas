@@ -160,6 +160,8 @@ All commands below are verified in CI (`pixi run dist`):
 - **Relocatable SDK & Standalone Player Shipping Bundles (`pixi run dist`)**:
   - `dist/malphas-engine-0.1.0-linux-x86_64.tar.gz`: Full FHS SDK bundle containing relocatable launchers (`bin/malphas-editor`, `bin/malphas-player`, `bin/malphas-baker`, `bin/malphas-ctl`), shared cores, all 47 SPIR-V shaders (SiriusCore HDR + motion + half-G-buffer + tonemap, SiriusGI Vose emissive RIS + ReSTIR spatial + 3-pass SVGF, SiriusSpecular area sun shadows + RTAO/GTAO + GGX VNDF RT/SSR reflections + forward glass, GPU Kawase UI blur, Tier-1 `VK_KHR_ray_query` & Tier-0 Global SDF Clipmap variants), baked textured `showcase.mpak`, baked `1024x1024` `ui_atlas.mui`, all 8 `.mojoc` packages, C11 ABI SDK headers (including `pal_audio.h`, `pal_stream.h`, `stolas_*.h`, `phx_*.h`) + `lib/pkgconfig/malphas-abi.pc`, cross-compiled cores, `manifest.json`, and `SHA256SUMS`.
   - `dist/malphas-player-0.1.0-linux-x86_64.tar.gz`: Standalone zero-editor player shipping bundle with zstd-compressed `showcase.mpak.zst` (auto-hydrated on launch), all 47 SPIR-V shaders, `manifest.json`, `SHA256SUMS`, and strictly **`0` bytes / `0` symbols** of `runtime/workbench/` — automatically extracted, SHA-256 + round-trip decompressed, and `--headless-check` verified out-of-tree in `/tmp`.
+  - On first run, zstd archives require the `zstd` command or Python with `compression.zstd`. Archives built with the zlib fallback require Python with `zlib`.
+  - Both archive checks run `--check-player` to load the core, initialize a world, tick and shut down, then `--headless-check` to probe the PAL. Neither requires a display or GPU. Use `--headless-render` to exercise Vulkan.
 
 ---
 

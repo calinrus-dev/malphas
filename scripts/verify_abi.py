@@ -339,7 +339,7 @@ def compile_and_run_c_gates() -> bool:
         )
         subprocess.run(
             [
-                cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+                cc, *build_core.host_link_flags(cc), "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
                 f"-I{ROOT / 'pal'}",
                 f"-I{stolas_pal}",
                 f"-I{phoenix_pal}",
@@ -479,6 +479,8 @@ def compile_and_run_c_gates() -> bool:
             else "detect_leaks=0"
         )
         subprocess.run([str(exe_audio)], env=audio_env, check=True)
+        if platform.system() == "Linux":
+            build_core.check_linux_linkage(exe_pal)
         subprocess.run([str(exe_pal), "--headless-check"], check=True)
         subprocess.run([str(exe_stress)], check=True)
         return True

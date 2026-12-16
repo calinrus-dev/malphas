@@ -92,6 +92,7 @@ Android builds check exact dynamic export names. Test absent and incomplete core
 
 ### 5.2. Freestanding Mojo Core, Isolated Libraries & Stress/Fuzzing (`src/`, `tests/`)
 - **Zero Non-Freestanding Symbols:** No Python interop, no OS `stdlib` I/O, no coroutine `parallelize` inside `src/`. Verified statically by [`scripts/check_hygiene.py`](../scripts/check_hygiene.py) and at link time via `llvm-nm -u` in [`scripts/build_core.py`](../scripts/build_core.py).
+- **Player distribution:** Verify both extracted POSIX launchers with a clean environment. Require successful core loading, initialization, a simulation tick and shutdown with no world pointer left behind. A PAL probe alone cannot verify the core.
 - **Physical Isolated Compilation (`scripts/check_standalone_packages.py`):** All 10 standalone Mojo packages (`malphas_math`, `malphas_vfs`, `malphas_input`, `malphas_render_graph`, `stolas_ui`, `phoenix_audio`, `malphas_sirius`, `malphas_ecs`, `malphas_physics`, `malphas_animation`) must compile and pass their standalone test suites in isolated temporary `-I` directories.
 - **Optional shader inputs:** Initialize values before conditional decoding. Compile and validate the SPIR-V with `pixi run build-shaders` and check for uninitialized reads.
 - **Compile-Time Layout Parity & Aliasing Safety:** Every ABI, ECS, VFS, UI, and Sirius struct verifies exact byte size/offsets via `comptime assert size_of[T]() == N` in Mojo and `MALPHAS_STATIC_ASSERT` in C11. `AccessSpec` checks reject conflicting `Mut`/`Read` and `With`/`Without` access at compile time.

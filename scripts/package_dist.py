@@ -484,6 +484,8 @@ def build_player_shipping_bundle() -> tuple[Path, Path]:
     raw_sha256 = _sha256_file(showcase_pak)
 
     # Relocatable player launcher: hydrates showcase.mpak.zst on demand into cache, zero editor deps.
+    decoder = "from compression import zstd as codec" if codec == "zstd" else "import zlib as codec"
+    needs = "zstd or Python with compression.zstd" if codec == "zstd" else "Python with zlib"
     launcher = stage / "bin" / "malphas-player"
     launcher.write_text(
         "#!/usr/bin/env sh\n"
@@ -498,7 +500,12 @@ def build_player_shipping_bundle() -> tuple[Path, Path]:
         f'  if [ "{codec}" = "zstd" ] && command -v zstd >/dev/null 2>&1; then\n'
         '    zstd -d -q -f "$ZST" -o "$TMP_PAK"\n'
         '  else\n'
-        '    python3 -c "import pathlib,sys,zlib; pathlib.Path(sys.argv[2]).write_bytes(zlib.decompress(pathlib.Path(sys.argv[1]).read_bytes()))" "$ZST" "$TMP_PAK"\n'
+        f'    if ! python3 -c "{decoder}" 2>/dev/null; then\n'
+        f'      echo "Player assets require {needs}" >&2\n'
+        '      exit 1\n'
+        '    fi\n'
+        f'    python3 -c "{decoder}; import pathlib,sys; '
+        'pathlib.Path(sys.argv[2]).write_bytes(codec.decompress(pathlib.Path(sys.argv[1]).read_bytes()))" "$ZST" "$TMP_PAK"\n'
         '  fi\n'
         '  mv -f "$TMP_PAK" "$PAK"\n'
         'fi\n'
@@ -554,6 +561,17 @@ def build_player_shipping_bundle() -> tuple[Path, Path]:
     return stage, tar_path
 
 
+def _verify_player_boot(root: Path, tmp: Path) -> None:
+    """Exercise the shipped launcher without relying on the build environment or a display."""
+    env = {"PATH": os.environ["PATH"], "XDG_CACHE_HOME": str(tmp / "cache"), "HOME": str(tmp)}
+    cmd = [str(root / "bin" / "malphas-player"), "--check-player"]
+    res = subprocess.run(cmd, cwd=tmp, env=env, text=True, stdout=subprocess.PIPE, timeout=60, check=True)
+    if "PASS PLAYER | init tick shutdown" not in res.stdout.splitlines():
+        raise RuntimeError("The launcher did not complete the Player lifecycle")
+    print("PASS PLAYER | init tick shutdown")
+    subprocess.run([cmd[0], "--headless-check"], cwd=tmp, env=env, timeout=60, check=True)
+
+
 def verify_player_shipping_tarball(tar_path: Path) -> None:
     """Extracts the standalone player bundle into /tmp and verifies SHA-256, zstd roundtrip, 0 editor files, and headless boot."""
     with tempfile.TemporaryDirectory(prefix="malphas_player_verify_") as td:
@@ -584,12 +602,10 @@ def verify_player_shipping_tarball(tar_path: Path) -> None:
         if _sha256_file(hydrated) != manifest["mpak_raw_sha256"]:
             raise RuntimeError("Player bundle .mpak.zst round-trip SHA256 mismatch")
 
-        # Run relocatable player launcher with isolated cache dir (exercises live hydration + PAL + player core)
-        env = os.environ.copy()
-        env["XDG_CACHE_HOME"] = str(tmp / "cache")
-        res = subprocess.run([str(broot / "bin" / "malphas-player"), "--headless-check"], cwd=tmp, env=env, check=False)
-        if res.returncode != 0:
-            raise RuntimeError(f"Player shipping bundle --headless-check failed with rc={res.returncode}")
+        _verify_player_boot(broot, tmp)
+        cached = tmp / "cache" / f"malphas-player-{manifest['mpak_raw_sha256'][:12]}" / "showcase.mpak"
+        if _sha256_file(cached) != manifest["mpak_raw_sha256"]:
+            raise RuntimeError("The Player launcher restored different scene bytes")
 
         print(
             f"PASS PLAYER DIST VERIFY | {tar_path.name} "
@@ -615,8 +631,8 @@ def verify_release_tarball(tar_path: Path) -> None:
             if actual != expected:
                 raise RuntimeError(f"SHA256 mismatch for {rel}")
 
-        # 2. Verify relocatable player launcher (--headless-check) & baker CLI
-        _run([str(broot / "bin" / "malphas-player"), "--headless-check"], cwd=tmp)
+        # 2. Verify relocatable Player lifecycle and baker CLI.
+        _verify_player_boot(broot, tmp)
         _run([
             sys.executable, str(broot / "bin" / "malphas-baker"),
             "--inspect", str(broot / "share" / "malphas" / "assets" / "showcase.mpak"),

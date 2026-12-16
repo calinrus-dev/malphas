@@ -12,6 +12,7 @@
    - For SDK memory changes, test caller-owned and internally allocated worlds. Verify ECS view lifetimes and partial queries against the public headers.
    - For the Linux SDK archive, use `pixi run package-sdk` on x86-64-v3 with pkg-config, readelf and rustc. See [SDK examples](sdk/README.md).
    - Never import `runtime/workbench/` from runtime modules (`abi`, `math`, `vfs`, `input`, `audio`, `ui`, `phx_audio`, `ecs`, `sirius`, `physics`, `rhi`, `entry_player.mojo`).
+   - For Player packaging, run `pixi run dist`. Check that the extracted POSIX launcher succeeds with `--check-player` and fails when given a missing core.
 4. **Naming:** Follow [`docs/NAMING_GUIDE.md`](docs/NAMING_GUIDE.md). No internal version labels, versioned file or identifier suffixes, or devlog milestone labels in code, comments, commit-facing docs, or tests. Runtime code is Mojo (`src/`) and C11 (`pal/`) only — no Python.
 5. **Documentation Parity (Mandatory):** Update `README.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/NAMING_GUIDE.md`, `docs/ENGINEERING_STANDARDS.md`, `AGENTS.md`, `CONTRIBUTING.md`, and relevant `bench/*.md` reports in the same PR whenever modules, shaders, ABI structs, submodules, or gates change.
 
