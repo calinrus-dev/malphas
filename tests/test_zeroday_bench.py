@@ -29,10 +29,12 @@ def telemetry(cmd, *, env, rt=True, **kwargs):
         "avg_gpu_ms=5.0 p50_gpu_ms=5.0 p95_gpu_ms=5.2 p99_gpu_ms=5.3 low1_gpu_ms=5.5 "
         "avg_gpu_fps=200.0 low1_gpu_fps=181.8 avg_wall_ms=5.1 p99_wall_ms=5.4\n"
     )
+    submitted = int(arg("--bench-warmup")) + int(arg("--bench-frames")) + 2
     err = (
         "SIRIUS VOSE | indexed 10240 emissive triangles (320.0 KiB VRAM, total_power=700.0)\n"
         f"MESH POOL | source={arg('--pak')} meshes=6 mats=10 insts=141 verts=424 tris=260\n"
         f"RT_SCENE | packed=141 seeded=141 tlas={141 * active} capacity=8192\n"
+        f"SCENE_COVERAGE | sdf={141 * (1-active)} frames={submitted} last_partial=0\n"
         "BENCH_LIGHTS | local=0 disabled=1\n"
         "GPU_TELEMETRY | vram_used=174.2MiB vram_res=512.0MiB blocks=1 allocs=15 frag=0.1 | "
         f"rg_passes={2 + active} rg_gpu=5000.0us | swarm=0(evts=0) pbr_tex=0 rt={active}(blas={6 * active}) | "

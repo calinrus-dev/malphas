@@ -420,6 +420,7 @@ void malphas_vk_sirius_record_passes(
     const MalphasFrameState* frame,
     uint32_t                 dirty_count,
     uint32_t                 draw_instances,
+    uint32_t                 scene_instances,
     uint32_t                 p_sir_inv,
     uint32_t                 p_sir_upd
 ) {
@@ -438,7 +439,9 @@ void malphas_vk_sirius_record_passes(
         r->cmd_dispatch(cb, (GUIDE_BUFFER_CAP + 63u) / 64u, 1u, 1u);
     }
     if (s && s->sdf_pipe && s->buf_sdf_clipmap.bda != 0ULL) {
-        const uint32_t slices = s->sdf_initialized ? 16u : MALPHAS_SDF_CLIPMAP_DIM;
+        /* Rebuild all slices when another batch of packed geometry becomes available. */
+        const uint32_t incremental = s->sdf_initialized && (!r->pak_inst_count || r->sdf_instances == scene_instances);
+        const uint32_t slices = incremental ? 16u : MALPHAS_SDF_CLIPMAP_DIM;
         SdfUpdatePush64GPU sp;
         memset(&sp, 0, sizeof(sp));
         sp.bda_sdf_clipmap  = s->buf_sdf_clipmap.bda;
@@ -446,16 +449,19 @@ void malphas_vk_sirius_record_passes(
         sp.bda_inst_meta    = r->buf_inst_meta.bda;
         sp.bda_mesh_assets  = r->buf_mesh_assets.bda;
         sp.base_voxel_size  = 0.125f;
-        sp.active_instances = draw_instances;
-        sp.slice_start      = s->sdf_initialized ? s->sdf_slice_cursor : 0u;
+        sp.active_instances = scene_instances;
+        sp.slice_start      = incremental ? s->sdf_slice_cursor : 0u;
         sp.slice_count      = slices;
         sp.frame_index      = (uint32_t)frame->frame_index;
         r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, s->sdf_pipe);
         r->cmd_push_constants(cb, s->sdf_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(sp), &sp);
         r->cmd_dispatch(cb, 4u, 16u, slices * 3u);
         s->sdf_initialized  = 1u;
-        s->sdf_slice_cursor = (s->sdf_slice_cursor + slices) & 127u;
+        s->sdf_slice_cursor = (sp.slice_start + slices) & 127u;
+        r->sdf_instances = sp.active_instances;
         emit_compute_mem_barrier(r, cb);
+    } else {
+        r->sdf_instances = 0u;
     }
     malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_sir_inv].ts_end, 1u);
 

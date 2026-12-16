@@ -200,7 +200,7 @@ int32_t malphas_vk_renderer_draw_frame(
     uint32_t draw_instances = frame->active_entity_count;
     if (draw_instances == 0u) draw_instances = 4u;
     malphas_vk_mesh_seed_pak_instances(r, fi, &dirty_count, &draw_instances);
-    /* MINST replaces the Player upload stream. Only seeded slots participate in ray queries. */
+    /* MINST replaces the Player upload stream. Only seeded slots participate in RT and SDF. */
     const uint32_t scene_slots = r->pak_inst_count ? r->pak_insts_seeded : draw_instances;
     const uint32_t ray_slots = scene_slots < inst_cap ? scene_slots : inst_cap;
     if (r->swarm_count > 0u) {
@@ -618,7 +618,7 @@ int32_t malphas_vk_renderer_draw_frame(
 
     /* Passes 7 & 8: Sirius Soft Invalidation, Tier 0 SDF Clipmap, World Cache, ReSTIR PT & Denoiser */
     malphas_vk_sirius_record_passes(
-        r, cb, fi, &pc, frame, dirty_count, draw_instances, p_sir_inv, p_sir_upd
+        r, cb, fi, &pc, frame, dirty_count, draw_instances, ray_slots, p_sir_inv, p_sir_upd
     );
     if (p_shadow_ao != UINT32_MAX) {
         malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_shadow_ao);
@@ -743,6 +743,11 @@ int32_t malphas_vk_renderer_draw_frame(
         if (capture_buf.buf) malphas_vk_destroy_bda_buffer(r, &capture_buf);
         return -3;
     }
+    if (r->pak_inst_count) {
+        ++r->scene_frames;
+        const uint32_t submitted = r->rt_enabled ? r->rt_tlas_instances : r->sdf_instances;
+        if (submitted != r->pak_inst_count) r->last_partial_frame = r->scene_frames;
+    }
     r->frame_submitted[fi]         = 1u;
     r->rg_pass_count_submitted[fi] = (post_ready ? p_tonemap : p_resolve) + 1u;
     r->scene_buffers_cleared       = 1u;
@@ -777,6 +782,8 @@ void malphas_vk_renderer_destroy(void* renderer) {
         MalphasVramStats vst;
         malphas_vram_get_stats(&r->vram, &vst);
         fprintf(stderr, "BENCH_LIGHTS | local=%u disabled=%u\n", r->last_light_count, r->no_local_lights);
+        fprintf(stderr, "SCENE_COVERAGE | sdf=%u frames=%u last_partial=%u\n",
+                r->sdf_instances, r->scene_frames, r->last_partial_frame);
         fprintf(stderr, "RT_SCENE | packed=%u seeded=%u tlas=%u capacity=%u\n",
                 r->pak_inst_count, r->pak_insts_seeded, r->rt_tlas_instances, r->rt_tlas_capacity);
         fprintf(stderr,

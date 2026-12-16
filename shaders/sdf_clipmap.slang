@@ -64,56 +64,47 @@ struct SdfUpdatePush64 {
 [[vk::push_constant]]
 ConstantBuffer<SdfUpdatePush64> spc;
 
-float eval_scene_sdf(float3 p, uint inst_cap) {
-    // Analytical ground plane at y = 0.0 as baseline receiver
-    float best_d = abs(p.y + 0.05f);
-    bool small_studio = (inst_cap <= 16u);
-    for (uint j = 0u; j < inst_cap; ++j) {
-        SdfInstanceMeta m = spc.bda_inst_meta[j];
-        bool ok = (m.flags != 0u) && ((m.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) == 0u) && (!small_studio || m.mesh_asset_id != 5u);
-        if (ok) {
-            SdfInstanceXform xf = spc.bda_instances[j];
-            float bs_d = length(p - xf.bound_sphere.xyz) - max(xf.bound_sphere.w, 0.05f);
-            if (bs_d < best_d) {
-                float3 c0 = float3(xf.world_rel_cam[0][0], xf.world_rel_cam[1][0], xf.world_rel_cam[2][0]);
-                float3 c1 = float3(xf.world_rel_cam[0][1], xf.world_rel_cam[1][1], xf.world_rel_cam[2][1]);
-                float3 c2 = float3(xf.world_rel_cam[0][2], xf.world_rel_cam[1][2], xf.world_rel_cam[2][2]);
-                float3 tr = float3(xf.world_rel_cam[0][3], xf.world_rel_cam[1][3], xf.world_rel_cam[2][3]);
-                float3 n0 = cross(c1, c2), n1 = cross(c2, c0), n2 = cross(c0, c1);
-                float det = dot(c0, n0);
-                if (abs(det) >= 1e-8f) {
-                    float inv_det = 1.0f / det;
-                    float3 dp = p - tr;
-                    float3 lp = float3(dot(n0, dp), dot(n1, dp), dot(n2, dp)) * inv_det;
-                    float sx = length(c0), sy = length(c1), sz = length(c2);
-                    float min_s = min(sx, min(sy, sz));
+// A group covers 32 x 8 x 1 voxels. Reuse this storage until every slot has been visited.
+static const uint SDF_BATCH = 256u;
+groupshared uint candidates[SDF_BATCH];
+groupshared uint candidate_count;
 
-                    float d_local;
-                    if (small_studio && m.mesh_asset_id == 1u) {
-                        d_local = length(lp) - 0.5f;
-                    } else {
-                        float3 bmin = float3(-0.5f, -0.5f, -0.5f);
-                        float3 bmax = float3( 0.5f,  0.5f,  0.5f);
-                        uint mid = (m.mesh_asset_id < 2048u) ? m.mesh_asset_id : 0u;
-                        if (spc.bda_mesh_assets != 0ULL) {
-                            SdfMeshAsset* mtbl = (SdfMeshAsset*)spc.bda_mesh_assets;
-                            if (mtbl[mid].meshlet_bounds_bda != 0ULL) {
-                                SdfMeshBounds32* mb = (SdfMeshBounds32*)mtbl[mid].meshlet_bounds_bda;
-                                bmin = mb[0].min_p; bmax = mb[0].max_p;
-                            }
-                        }
-                        float3 center = 0.5f * (bmin + bmax);
-                        float3 hext   = max(0.5f * (bmax - bmin), float3(0.02f, 0.02f, 0.02f));
-                        float3 q = abs(lp - center) - hext;
-                        d_local = length(max(q, float3(0.0f, 0.0f, 0.0f))) + min(max(q.x, max(q.y, q.z)), 0.0f);
-                    }
-                    float d_world = d_local * max(min_s, 0.05f);
-                    best_d = min(best_d, d_world);
+float proxy_distance(float3 p, SdfInstanceXform xf, uint mesh_id, bool small_studio, float max_d) {
+    float3 c0 = float3(xf.world_rel_cam[0][0], xf.world_rel_cam[1][0], xf.world_rel_cam[2][0]);
+    float3 c1 = float3(xf.world_rel_cam[0][1], xf.world_rel_cam[1][1], xf.world_rel_cam[2][1]);
+    float3 c2 = float3(xf.world_rel_cam[0][2], xf.world_rel_cam[1][2], xf.world_rel_cam[2][2]);
+    float3 tr = float3(xf.world_rel_cam[0][3], xf.world_rel_cam[1][3], xf.world_rel_cam[2][3]);
+    float3 n0 = cross(c1, c2), n1 = cross(c2, c0), n2 = cross(c0, c1);
+    float det = dot(c0, n0);
+    if (abs(det) >= 1e-8f) {
+        float inv_det = 1.0f / det;
+        float3 dp = p - tr;
+        float3 lp = float3(dot(n0, dp), dot(n1, dp), dot(n2, dp)) * inv_det;
+        float sx = length(c0), sy = length(c1), sz = length(c2);
+        float min_s = min(sx, min(sy, sz));
+
+        float d_local;
+        if (small_studio && mesh_id == 1u) {
+            d_local = length(lp) - 0.5f;
+        } else {
+            float3 bmin = float3(-0.5f, -0.5f, -0.5f);
+            float3 bmax = float3( 0.5f,  0.5f,  0.5f);
+            uint mid = (mesh_id < 2048u) ? mesh_id : 0u;
+            if (spc.bda_mesh_assets != 0ULL) {
+                SdfMeshAsset* mtbl = (SdfMeshAsset*)spc.bda_mesh_assets;
+                if (mtbl[mid].meshlet_bounds_bda != 0ULL) {
+                    SdfMeshBounds32* mb = (SdfMeshBounds32*)mtbl[mid].meshlet_bounds_bda;
+                    bmin = mb[0].min_p; bmax = mb[0].max_p;
                 }
             }
+            float3 center = 0.5f * (bmin + bmax);
+            float3 hext   = max(0.5f * (bmax - bmin), float3(0.02f, 0.02f, 0.02f));
+            float3 q = abs(lp - center) - hext;
+            d_local = length(max(q, float3(0.0f, 0.0f, 0.0f))) + min(max(q.x, max(q.y, q.z)), 0.0f);
         }
+        return d_local * max(min_s, 0.05f);
     }
-    return best_d;
+    return max_d;
 }
 
 uint quantize_snorm8_byte(float dist_m, float max_d) {
@@ -125,12 +116,12 @@ uint quantize_snorm8_byte(float dist_m, float max_d) {
 // Dispatch: ((128/4 + 7)/8, (128 + 7)/8, slice_count * 3) = (4, 16, slice_count * 3)
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void cs_sdf_clipmap_update(uint3 tid : SV_DispatchThreadID) {
+void cs_sdf_clipmap_update(uint3 tid : SV_DispatchThreadID, uint3 group : SV_GroupID, uint gid : SV_GroupIndex) {
     if (spc.bda_sdf_clipmap == 0ULL) return;
     uint x4 = tid.x;
     uint y  = tid.y;
     uint z_slice_total = tid.z;
-    if (x4 >= 32u || y >= 128u) return;
+    if (group.x >= 4u || group.y >= 16u) return;
 
     uint scnt = max(spc.slice_count, 1u);
     uint cascade = z_slice_total / scnt;
@@ -152,14 +143,49 @@ void cs_sdf_clipmap_update(uint3 tid : SV_DispatchThreadID) {
 
     float vsize = max(spc.base_voxel_size, 0.05f) * float(1u << cascade);
     float max_d = vsize * 8.0f;
-    uint inst_cap = min(spc.active_instances, 48u);
+    bool small_studio = spc.active_instances <= 16u;
+    float3 tile_min = spc.origin + (float3(group.x * 32u, group.y * 8u, z) - 63.5f) * vsize;
+    float3 half_tile = float3(15.5f, 3.5f, 0.0f) * vsize;
+    float3 wp = spc.origin + (float3(x4 * 4u, y, z) - 63.5f) * vsize;
+    float4 best = min(abs(wp.y + 0.05f), max_d);
+
+    for (uint base = 0u; base < spc.active_instances; base += SDF_BATCH) {
+        if (gid == 0u) candidate_count = 0u;
+        GroupMemoryBarrierWithGroupSync();
+        uint end = min(base + SDF_BATCH, spc.active_instances);
+        for (uint j = base + gid; j < end; j += 64u) {
+            SdfInstanceMeta m = spc.bda_inst_meta[j];
+            if (m.flags == 0u || (m.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u ||
+                (small_studio && m.mesh_asset_id == 5u)) continue;
+            float4 sphere = spc.bda_instances[j].bound_sphere;
+            float3 delta = max(abs(sphere.xyz - (tile_min + half_tile)) - half_tile, 0.0f);
+            float radius = max(sphere.w, 0.05f) + max_d;
+            if (dot(delta, delta) <= radius * radius) {
+                uint slot;
+                InterlockedAdd(candidate_count, 1u, slot);
+                candidates[slot] = j;
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+        for (uint k = 0u; k < candidate_count; ++k) {
+            uint j = candidates[k];
+            SdfInstanceXform xf = spc.bda_instances[j];
+            uint mesh_id = spc.bda_inst_meta[j].mesh_asset_id;
+            float radius = max(xf.bound_sphere.w, 0.05f) + max_d;
+            for (uint lane = 0u; lane < 4u; ++lane) {
+                float3 p = wp + float3(float(lane) * vsize, 0.0f, 0.0f);
+                float3 delta = p - xf.bound_sphere.xyz;
+                if (dot(delta, delta) <= radius * radius) {
+                    best[lane] = min(best[lane], proxy_distance(p, xf, mesh_id, small_studio, max_d));
+                }
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
 
     uint packed = 0u;
     for (uint lane = 0u; lane < 4u; ++lane) {
-        uint x = x4 * 4u + lane;
-        float3 wp = spc.origin + (float3(float(x), float(y), float(z)) - float3(63.5f, 63.5f, 63.5f)) * vsize;
-        float d = eval_scene_sdf(wp, inst_cap);
-        packed |= (quantize_snorm8_byte(d, max_d) << (lane * 8u));
+        packed |= quantize_snorm8_byte(best[lane], max_d) << (lane * 8u);
     }
 
     uint* vox_words = (uint*)(spc.bda_sdf_clipmap + 64ULL);

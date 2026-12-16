@@ -52,6 +52,8 @@ def telemetry(cmd, *, env, post=True, rt=True, **kwargs):
         info = info.replace("test scene.mpak", arg("--pak")).replace("insts=0", "insts=401")
         info = info.replace("label=test", "label=" + arg("--bench-label"))
         info += f"RT_SCENE | packed=401 seeded=401 tlas={401 * active} capacity=8192\n"
+        submitted = int(arg("--bench-warmup")) + int(arg("--bench-frames")) + 2
+        info += f"SCENE_COVERAGE | sdf={401 * (1-active)} frames={submitted} last_partial=0\n"
         info += "BENCH_LIGHTS | local=0 disabled=1\n"
     return subprocess.CompletedProcess(cmd, 0, info, line)
 
@@ -117,16 +119,28 @@ class BenchTest(unittest.TestCase):
     def test_scene_coverage(self):
         for count in (141, 401, 1591, 8192):
             log = (f"RT_SCENE | packed={count} seeded={count} tlas={count} capacity=8192\n"
+                   "SCENE_COVERAGE | sdf=0 frames=33 last_partial=1\n"
                    "BENCH_LIGHTS | local=0 disabled=1\n")
-            self.assertEqual(bistro.require_coverage(log, count, 1, 1)["tlas"], count)
+            self.assertEqual(bistro.require_coverage(log, count, 1, 1, 30)["tlas"], count)
             if count > 4096:
                 with self.assertRaises(RuntimeError):
-                    bistro.require_coverage(log, count, 1, 0)
+                    bistro.require_coverage(log.replace("frames=33 last_partial=1", "frames=32 last_partial=0"), count, 1, 0, 30)
             for bad in (log + log, log.replace("RT_SCENE", "absent"), log.replace("local=0", "local=1"),
                         log.replace(f"tlas={count}", "tlas=12"), log.replace(f"seeded={count}", "seeded=12"),
-                        log.replace("capacity=8192", "capacity=128")):
+                        log.replace("capacity=8192", "capacity=128"), log.replace("last_partial=1", "last_partial=2"),
+                        log.replace("frames=33", "frames=32"), log.replace("SCENE_COVERAGE", "absent")):
                 with self.assertRaises(RuntimeError):
-                    bistro.require_coverage(bad, count, 1, 1)
+                    bistro.require_coverage(bad, count, 1, 1, 30)
+
+    def test_sdf_coverage(self):
+        log = ("RT_SCENE | packed=8193 seeded=8193 tlas=0 capacity=0\n"
+               "SCENE_COVERAGE | sdf=8193 frames=34 last_partial=2\n"
+               "BENCH_LIGHTS | local=0 disabled=1\n")
+        self.assertEqual(bistro.require_coverage(log, 8193, 0, 2, 30)["sdf"], 8193)
+        for bad in (log.replace("sdf=8193", "sdf=48"), log.replace("last_partial=2", "last_partial=3"),
+                    log.replace("tlas=0 capacity=0", "tlas=8192 capacity=8192")):
+            with self.assertRaises(RuntimeError):
+                bistro.require_coverage(bad, 8193, 0, 2, 30)
 
     def test_sponza_auto_fallback(self):
         def sample(*args, **kwargs):
