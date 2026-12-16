@@ -176,7 +176,7 @@ class BenchTest(unittest.TestCase):
                     for name, (_, poses) in suite.SCENES.items() for label, _, _ in poses
                     for t in (1, 2, 3) for tier in range(rt + 1)]
             medians = suite.summarize(rows, 3, rt)
-            self.assertEqual(len(medians), 9 * (1 + rt))
+            self.assertEqual(len(medians), 10 * (1 + rt))
             self.assertTrue(all(row["avg_gpu_ms"] == 2 for row in medians))
             for bad in (rows[:-1], [rows[1], *rows[1:]], rows + rows[:1]):
                 with self.assertRaises(RuntimeError):

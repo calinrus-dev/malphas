@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure the same nine headless cameras in rotating order on one Linux Vulkan device."""
+"""Measure ten headless cameras in rotating order on one Linux Vulkan device."""
 import argparse
 from datetime import datetime, timezone
 import hashlib
@@ -109,7 +109,7 @@ def write_reports(report):
                       "Reproduce with `pixi run bench-scenes --write-md` after [scene preparation](SCENES.md). "
                       "Earlier partial RT timings are withdrawn.", ""])
         if scene == "emissive":
-            lines.extend([f"The live Vose table indexed {first['emissive_triangles']:,} emissive triangles. "
+            lines.extend([hall.HALL_VIEWS, "", f"The live Vose table indexed {first['emissive_triangles']:,} emissive triangles. "
                           "The synthetic scene is separate from the external Zero-Day asset.", ""])
         if scene == "sponza":
             lines.extend(["Frank Meinl and Anton Kaplanyan, [Intel Sample Library]"

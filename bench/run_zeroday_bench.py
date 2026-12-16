@@ -25,11 +25,16 @@ DEFAULT_OUT_MD = ROOT / "bench" / "ZERODAY_RESULTS.md"
 RE_POOL = re.compile(r"MESH POOL \| source=(.+?) meshes=(\d+) mats=(\d+) insts=(\d+) verts=(\d+) tris=(\d+)")
 RE_VOSE = re.compile(r"SIRIUS VOSE \| indexed (\d+) emissive triangles")
 
-ZERODAY_CAMERAS = (
+EXTERNAL_CAMERAS = (
     ("cam1_hall_hero", "Machine Hall Hero Corridor", "0.0,3.2,18.5,0.0,3.6,-4.0,56.0"),
-    ("cam2_emissive_core", "Reactor Core Emissive Ring", "-6.2,2.6,6.8,0.0,3.8,0.0,54.0"),
+    ("cam2_emissive_core", "Pillar Occlusion Control", "-6.2,2.6,6.8,0.0,3.8,0.0,54.0"),
     ("cam3_gallery_wide", "Upper Gallery High Angle", "7.8,7.6,-15.5,0.0,3.0,4.0,60.0"),
 )
+ZERODAY_CAMERAS = EXTERNAL_CAMERAS + (
+    ("cam4_ring_open", "Open Reactor Ring", "-2.0,2.6,6.8,0.0,3.8,0.0,54.0"),
+)
+HALL_VIEWS = ("`cam2_emissive_core` retains the historical pillar occlusion control. "
+              "`cam4_ring_open` views the ring from the side with the same target and vertical FOV.")
 
 
 def _run_cam_indoor(
@@ -99,7 +104,7 @@ def _run_cam_indoor(
     print(f"+ [{label}] {tier} | VOSE={indexed:,} | avg_gpu={summary[5]} ms", flush=True)
     return {
         "coverage": rb.require_coverage(combined, insts, rt, warmup, frames),
-        "label": label, "tier": tier, "rt_enabled": rt, "synthetic": synthetic,
+        "label": label, "camera": cam_lookat, "tier": tier, "rt_enabled": rt, "synthetic": synthetic,
         "gpu": live[2], "backend": live[1], "width": size[0], "height": size[1],
         "passes_us": passes,
         "exposure": rb.require_exposure(combined, passes, fixed_ev100),
@@ -141,6 +146,8 @@ def write_markdown(results: list[dict], out_md: Path, pak_path: Path) -> None:
             f"| `{r['label']}` | {r['tier']} | {r['avg_gpu_ms']:.3f} | {r['p99_gpu_ms']:.3f} | "
             f"{r['avg_wall_ms']:.3f} | {r['p99_wall_ms']:.3f} | {r['vram_used_mib']:.1f} |"
         )
+    if first["synthetic"]:
+        lines.extend(["", HALL_VIEWS])
     lines.extend(["", "## Reproducing", "", "```bash"])
     cmd = ["python3", "bench/run_zeroday_bench.py", "--width", str(first["width"]), "--height", str(first["height"]),
            "--frames", str(first["frames"]), "--warmup", str(first["warmup"])]
@@ -150,7 +157,7 @@ def write_markdown(results: list[dict], out_md: Path, pak_path: Path) -> None:
         cmd.extend(["--pak", str(pak_path)])
     if first["backend"] == "headless_vk":
         cmd.append("--headless")
-    if len(results) > len(ZERODAY_CAMERAS):
+    if any(not r["rt_enabled"] for r in results) and first["rt_enabled"]:
         cmd.append("--include-tier0")
     lines.extend([shlex.join(cmd + ["--write-md"]), "```", ""])
     out_md.write_text("\n".join(lines), encoding="utf-8")
@@ -182,7 +189,8 @@ def main() -> int:
     with args.pak.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     results = []
-    for label, _desc, lookat in ZERODAY_CAMERAS:
+    cameras = ZERODAY_CAMERAS if args.pak.resolve() == DEFAULT_PAK.resolve() else EXTERNAL_CAMERAS
+    for label, _desc, lookat in cameras:
         for disable_rt in (False, True):
             if disable_rt and not (args.include_tier0 and results[0]["rt_enabled"]):
                 break
