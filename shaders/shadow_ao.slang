@@ -2,6 +2,7 @@
 // + 1-Ray 1.75m RTAO (Tier-1 HW RT) / 4-Dir Hi-Z Horizon GTAO (Tier-0) + Motion-Reprojected EMA + 3x3 Bilateral Filter.
 
 #include "scene_common.slang"
+#include "sdf_distance.slang"
 
 [[vk::binding(0, 0)]]
 Texture2D<uint2> g_vis_buffer;
@@ -211,9 +212,7 @@ float sample_sdf_sao(float3 p, out uint out_cas) {
     int3 ic = clamp(int3(round(rel / vsize + float3(63.5f, 63.5f, 63.5f))), int3(0, 0, 0), int3(127, 127, 127));
     uint* words = (uint*)(spc.bda_sdf_clipmap + 64ULL);
     uint widx = (cas * 128u * 128u * 32u) + (uint(ic.z) * 128u * 32u) + (uint(ic.y) * 32u) + (uint(ic.x) >> 2u);
-    uint byte_u = (words[widx] >> ((uint(ic.x) & 3u) * 8u)) & 0xFFu;
-    int s8 = (byte_u >= 128u) ? (int(byte_u) - 256) : int(byte_u);
-    return (float(s8) * (1.0f / 127.0f)) * (vsize * hdr[0].range_voxels);
+    return sdf_decode_snorm8(words[widx], uint(ic.x) & 3u) * (vsize * hdr[0].range_voxels);
 }
 
 float trace_sun_vis_sdf(float3 ro, float3 rd) {

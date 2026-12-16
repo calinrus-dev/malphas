@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../shaders/sdf_distance.slang"
 
 typedef struct MockMemBlock {
     uint64_t handle;
@@ -114,6 +115,15 @@ static int check_no_overlap(const MalphasVramAlloc* arr, uint32_t n, const Malph
 }
 
 int main(void) {
+    /* The encoder omits -128. Neighboring packed bytes must not affect the sample. */
+    for (uint32_t lane = 0u; lane < 4u; ++lane) {
+        const uint32_t shift = lane * 8u;
+        for (int q = -127; q <= 127; ++q) {
+            uint32_t word = (0x1234ABCDu & ~(0xFFu << shift)) | (((uint32_t)q & 255u) << shift);
+            CHECK(fabsf(sdf_decode_snorm8(word, lane) - (float)q / 127.0f) < 1e-7f, "SDF SNORM8");
+        }
+    }
+
     MockBackendCtx mock;
     memset(&mock, 0, sizeof(mock));
     MalphasVkMemBackend be = { mock_alloc, mock_free, mock_map, mock_unmap, &mock };

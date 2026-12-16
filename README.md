@@ -30,7 +30,7 @@ The [shader build](scripts/build_shaders.py) compiles and validates the modules 
   <img src="docs/assets/sponza2022_atrium_rt1.jpg" alt="Intel Sponza 2022 atrium rendered with Sirius GI and ray queries" width="32%" />
 </p>
 <p align="center">
-  <sub><em>Vulkan captures on RTX 3070 Ti, from left to right — Malphas Workbench, <a href="bench/BISTRO_RESULTS.md">Bistro Exterior</a> and <a href="bench/SPONZA2022_RESULTS.md">Sponza 2022</a>. See also the <a href="bench/ZERODAY_RESULTS.md">synthetic emissive stress test</a>. Headless GPU FPS equivalents exclude presentation.</em></sub>
+  <sub><em>Vulkan captures on RTX 3070 Ti, from left to right — Malphas Workbench, <a href="bench/BISTRO_RESULTS.md">Bistro Exterior</a> and <a href="bench/SPONZA2022_RESULTS.md">Sponza 2022</a>. See also the <a href="bench/ZERODAY_RESULTS.md">synthetic emissive stress test</a>. These historical captures predate the packed-scene ray coverage correction. See the <a href="docs/ROADMAP.md">SDF coverage limits</a> before comparing rendering paths.</em></sub>
 </p>
 
 ---
