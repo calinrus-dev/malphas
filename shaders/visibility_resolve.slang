@@ -535,74 +535,66 @@ bool is_selection_edge(int2 px, uint entity_id) {
 
 bool try_shade_overlay_or_bg(
     int2 px, float2 frag_xy, float2 vp_uv, uint entity_id, uint material_id,
-    uint selected_id, uint show_guides_overlay, uint vp_origin_x, uint vp_bottom_y,
-    bool has_g, FrameExt320* ext, bool hdr_mode, out float4 out_col
+    uint selected_id, bool has_g, FrameExt320* ext, bool hdr_mode, out float4 out_col
 ) {
     out_col = float4(0.0f, 0.0f, 0.0f, 1.0f);
-    bool handled = false;
-    if (!hdr_mode && show_guides_overlay != 0u && pc.bda_light_guides != 0ULL && vp_bottom_y > 120u) {
-        int gx0 = int(vp_origin_x) + 14;
-        int gy0 = int(vp_bottom_y) - 110;
-        int gsize = 96;
-        if (px.x >= gx0 && px.x < gx0 + gsize && px.y >= gy0 && px.y < gy0 + gsize) {
-            uint rel_x = uint(px.x - gx0), rel_y = uint(px.y - gy0);
-            uint cell_col = min((rel_x * 4u) / uint(gsize), 3u);
-            uint cell_row = min((rel_y * 4u) / uint(gsize), 3u);
-            float w_norm = 0.05f;
-            if (has_g && pc.bda_sirius_globals[0].bda_guide_readback != 0ULL) {
-                LightGuideCellVis* rb = (LightGuideCellVis*)pc.bda_sirius_globals[0].bda_guide_readback;
-                LightGuideCellVis icell = rb[0];
-                if ((icell.key & 1ULL) != 0ULL) {
-                    w_norm = float(guide_bin_u8(icell, cell_row, cell_col)) * (1.0f / 255.0f);
-                }
-            }
-            float3 hc = heatmap_sirius(w_norm);
-            if (((rel_x * 4u) % uint(gsize)) < 4u || ((rel_y * 4u) % uint(gsize)) < 4u) hc = float3(0.08f, 0.10f, 0.14f);
-            if (rel_x < 2u || rel_y < 2u || rel_x >= uint(gsize - 2) || rel_y >= uint(gsize - 2)) hc = float3(0.23f, 0.51f, 0.96f);
-            out_col = float4(hc, 1.0f);
-            handled = true;
-        }
-    }
-    if (!handled && entity_id == 0u) {
-        GpuLightEnvHeader32 lh = (GpuLightEnvHeader32)0;
-        if (pc.bda_camera != nullptr) {
-            lh = ((GpuLightEnvHeader32*)(uint64_t(pc.bda_camera) + 96ULL))[0];
-        }
+    if (entity_id == 0u) {
+        GpuLightEnvHeader32 lh = (pc.bda_camera != nullptr) ? ((GpuLightEnvHeader32*)(uint64_t(pc.bda_camera) + 96ULL))[0] : (GpuLightEnvHeader32)0;
         bool want_sky = (has_g && ((pc.bda_sirius_globals[0].flags & SIRIUS_FLAG_OUTDOOR_SKY) != 0u)) || (lh.sky_mode != 0u);
         if (want_sky) {
-            float3 ray_d = (ext != nullptr)
-                ? unproject_camera_ray(ext[0].inv_unjit_view_proj, vp_uv)
+            float3 ray_d = (ext != nullptr) ? unproject_camera_ray(ext[0].inv_unjit_view_proj, vp_uv)
                 : normalize(float3((vp_uv.x * 2.0f - 1.0f) * 1.15f, (1.0f - vp_uv.y * 2.0f) * 0.72f + 0.18f, -1.0f));
             float3 sky_hdr = eval_physical_sky(ray_d, pc.sun_dir, lh.sky_mode);
-            if (hdr_mode) {
-                out_col = float4(max(sky_hdr, float3(0.0f, 0.0f, 0.0f)), 1.0f);
-            } else {
-                float exp_mul = ((lh.flags & ENV_FLAG_EXPOSURE) != 0u) ? exp2(-lh.exposure_ev100) : 1.0f;
-                out_col = float4(apply_tonemap_srgb(sky_hdr * exp_mul, lh.tonemap_mode), 1.0f);
-            }
+            if (hdr_mode) out_col = float4(max(sky_hdr, float3(0.0f, 0.0f, 0.0f)), 1.0f);
+            else out_col = float4(apply_tonemap_srgb(sky_hdr * (((lh.flags & ENV_FLAG_EXPOSURE) != 0u) ? exp2(-lh.exposure_ev100) : 1.0f), lh.tonemap_mode), 1.0f);
         } else {
-            float3 top_col = float3(0.024f, 0.028f, 0.038f);
-            float3 bot_col = float3(0.046f, 0.054f, 0.070f);
-            float3 bg = lerp(top_col, bot_col, saturate(vp_uv.y));
+            float3 bg = lerp(float3(0.024f, 0.028f, 0.038f), float3(0.046f, 0.054f, 0.070f), saturate(vp_uv.y));
             float2 g = abs(frac(frag_xy * (1.0f / 40.0f)) - 0.5f);
-            float grid = (min(g.x, g.y) < 0.018f) ? 0.010f : 0.0f;
-            out_col = float4(bg + grid, 1.0f);
+            out_col = float4(bg + ((min(g.x, g.y) < 0.018f) ? 0.010f : 0.0f), 1.0f);
         }
-        handled = true;
+        return true;
     }
-    if (!handled && (entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u) {
+    if ((entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u) {
         if (!hdr_mode) {
             float3 gcol = gizmo_axis_color(entity_id, material_id);
-            bool active_gizmo = (selected_id != 0u && entity_id == selected_id) || ((entity_id & 0x100u) != 0u);
-            if (active_gizmo) {
-                bool edge = is_selection_edge(px, entity_id);
-                gcol = edge ? float3(1.0f, 0.96f, 0.72f) : lerp(gcol, float3(1.0f, 0.96f, 0.85f), 0.30f);
+            if ((selected_id != 0u && entity_id == selected_id) || ((entity_id & 0x100u) != 0u)) {
+                gcol = is_selection_edge(px, entity_id) ? float3(1.0f, 0.96f, 0.72f) : lerp(gcol, float3(1.0f, 0.96f, 0.85f), 0.30f);
             }
             out_col = float4(saturate(gcol), 1.0f);
         }
-        handled = true;
+        return true;
     }
-    return handled;
+    return false;
+}
+
+float4 sample_bilateral_gi_2x2(uint gi_slot, FrameExt320* ext, float2 vp_local_xy, float3 N_geom, float cam_z) {
+    if (gi_slot >= 4096u || ext == nullptr || ext[0].half_w == 0u || ext[0].half_h == 0u) return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    float2 hf = vp_local_xy * 0.5f - 0.5f;
+    int2 h0 = int2(floor(hf));
+    float2 fr = saturate(hf - float2(h0));
+    uint64_t gb_bda = ext[0].bda_half_gbuf_curr;
+    uint* gb = (uint*)gb_bda;
+    float3 sum = float3(0.0f, 0.0f, 0.0f);
+    float  wsum = 0.0f;
+    [unroll] for (int dy = 0; dy <= 1; ++dy) {
+        [unroll] for (int dx = 0; dx <= 1; ++dx) {
+            int2 hp = clamp(h0 + int2(dx, dy), int2(0, 0), int2(int(ext[0].half_w) - 1, int(ext[0].half_h) - 1));
+            float4 s = g_bindless_textures[NonUniformResourceIndex(gi_slot)].Load(int3(hp, 0));
+            if (s.a <= 0.01f) continue;
+            float bw = ((dx != 0) ? fr.x : (1.0f - fr.x)) * ((dy != 0) ? fr.y : (1.0f - fr.y));
+            float gw = 1.0f;
+            if (gb_bda != 0ULL) {
+                float3 hn; float hz;
+                if (unpack_half_gbuf_u32(gb[uint(hp.y) * ext[0].half_w + uint(hp.x)], hn, hz)) {
+                    gw = pow(max(dot(N_geom, hn), 0.0f), 16.0f) * exp(-min(abs(cam_z - hz) / (0.15f * cam_z + 0.05f), 16.0f));
+                } else gw = 0.0f;
+            }
+            float w = bw * gw;
+            sum += max(s.rgb, float3(0.0f, 0.0f, 0.0f)) * w;
+            wsum += w;
+        }
+    }
+    return (wsum > 1e-4f) ? float4(sum / wsum, saturate(wsum * 4.0f)) : float4(0.0f, 0.0f, 0.0f, 0.0f);
 }
 
 [shader("fragment")]
@@ -651,8 +643,7 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
     float2 vp_uv = (frag_coord.xy - float2(vp_x, vp_y)) / float2(vp_w, vp_h);
     float4 final_col = float4(0.0f, 0.0f, 0.0f, 1.0f);
     if (!try_shade_overlay_or_bg(px, frag_coord.xy, vp_uv, entity_id, material_id,
-                                 selected_id, show_guides_overlay, vp_origin_x, vp_bottom_y,
-                                 has_g, ext, hdr_mode, final_col)) {
+                                 selected_id, has_g, ext, hdr_mode, final_col)) {
         uint inst_idx = 0u;
         GpuInstanceXform inst_xf;
         GpuInstanceMeta  inst_meta;
@@ -697,15 +688,14 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
             }
         }
 
+        float3 cam_pos = (pc.bda_camera != nullptr) ? pc.bda_camera->cam_local_m : float3(0.0f, 2.5f, 6.5f);
+        float  cam_z = max(length(P - cam_pos), 0.01f);
         float4 gi_den_sample = float4(0.0f, 0.0f, 0.0f, 0.0f);
         if (has_g && pc.sirius_guiding_enabled != 0u && pc.bda_sirius_globals[0].staging_count < 4096u) {
-            gi_den_sample = sample_bindless_pbr(
-                pc.bda_sirius_globals[0].staging_count, saturate(vp_uv),
-                float2(0.0f, 0.0f), float2(0.0f, 0.0f)
+            gi_den_sample = sample_bilateral_gi_2x2(
+                pc.bda_sirius_globals[0].staging_count, ext, frag_coord.xy - float2(vp_x, vp_y), N_geom, cam_z
             );
         }
-
-        float3 cam_pos = (pc.bda_camera != nullptr) ? pc.bda_camera->cam_local_m : float3(0.0f, 2.5f, 6.5f);
         float3 V = normalize(cam_pos - P);
         float3 R = reflect(-V, N);
         float3 sun = normalize(pc.sun_dir);
@@ -737,33 +727,32 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
         float3 base_sky = (outdoor || lh.sky_mode != 0u)
             ? lerp(float3(0.14f, 0.12f, 0.10f), float3(0.24f, 0.38f, 0.66f), N.y * 0.5f + 0.5f)
             : lerp(float3(0.022f, 0.026f, 0.036f), float3(0.055f, 0.072f, 0.105f), N.y * 0.5f + 0.5f) * 0.38f;
-        hdr += kD_env * mat.albedo * base_sky * amb_scale;
+        float base_sky_w = (gi_den_sample.a > 0.25f) ? 0.0f : 1.0f;
+        hdr += kD_env * mat.albedo * base_sky * (amb_scale * base_sky_w);
 
         float3 env_refl = (outdoor || lh.sky_mode != 0u)
-            ? eval_physical_sky(R, sun, lh.sky_mode) * 0.55f
+            ? eval_physical_sky(R, sun, lh.sky_mode) * 0.38f
             : lerp(float3(0.015f, 0.020f, 0.030f), float3(0.72f, 0.64f, 0.52f), saturate(R.y * 0.5f + 0.5f));
-        hdr += F_env * env_refl * (1.22f - mat.roughness * 0.92f) * amb_scale;
+        float env_spec_w = (1.0f - mat.roughness) * (1.0f - mat.roughness);
+        hdr += F_env * env_refl * (0.12f + 0.88f * env_spec_w) * amb_scale;
 
         float guide_heat = 0.0f;
         bool  has_heat   = false;
-        if (pc.sirius_guiding_enabled != 0u && pc.bda_light_guides != 0ULL) {
-            LightGuideBucketVis* table = (LightGuideBucketVis*)pc.bda_light_guides;
-            float3 gi_irrad;
-            float  spec_lobe, norm_lobe;
-            if (sample_sirius_gi_smooth(
-                    table, pc.light_guide_bucket_mask, P, N_geom, R,
-                    sirius_origin, base_cell, cascade_cnt,
-                    gi_irrad, spec_lobe, norm_lobe)) {
-                if (gi_den_sample.a > 0.5f) {
-                    gi_irrad = lerp(gi_irrad, gi_den_sample.rgb, 0.30f);
-                }
-                hdr += kD_env * mat.albedo * gi_irrad * 1.15f;
+        if (pc.sirius_guiding_enabled != 0u) {
+            float3 cache_irrad = float3(0.0f, 0.0f, 0.0f);
+            float  spec_lobe = 0.5f, norm_lobe = 0.5f;
+            bool has_cache = (pc.bda_light_guides != 0ULL) && sample_sirius_gi_smooth(
+                (LightGuideBucketVis*)pc.bda_light_guides, pc.light_guide_bucket_mask, P, N_geom, R,
+                sirius_origin, base_cell, cascade_cnt, cache_irrad, spec_lobe, norm_lobe
+            );
+            float3 gi_irrad = (gi_den_sample.a > 0.01f)
+                ? (has_cache ? lerp(cache_irrad, gi_den_sample.rgb, gi_den_sample.a * 0.85f) : gi_den_sample.rgb)
+                : cache_irrad;
+            if (has_cache || gi_den_sample.a > 0.01f) {
+                hdr += kD_env * mat.albedo * gi_irrad;
                 float gloss = (1.0f - mat.roughness) * (1.0f - mat.roughness);
-                hdr += F_env * gi_irrad * (0.45f + 1.15f * spec_lobe) * gloss;
-                if (show_guides_overlay != 0u) {
-                    guide_heat = norm_lobe;
-                    has_heat   = true;
-                }
+                hdr += F_env * gi_irrad * (0.40f + 1.05f * spec_lobe) * gloss;
+                if (has_cache && show_guides_overlay != 0u) { guide_heat = norm_lobe; has_heat = true; }
             }
         }
 
