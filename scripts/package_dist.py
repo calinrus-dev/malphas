@@ -437,6 +437,8 @@ def build_player_shipping_bundle() -> tuple[Path, Path]:
     raw_sha256 = _sha256_file(showcase_pak)
 
     # Relocatable player launcher: hydrates showcase.mpak.zst on demand into cache, zero editor deps.
+    decoder = "from compression import zstd as codec" if codec == "zstd" else "import zlib as codec"
+    needs = "zstd or Python with compression.zstd" if codec == "zstd" else "Python with zlib"
     launcher = stage / "bin" / "malphas-player"
     launcher.write_text(
         "#!/usr/bin/env sh\n"
@@ -451,7 +453,12 @@ def build_player_shipping_bundle() -> tuple[Path, Path]:
         f'  if [ "{codec}" = "zstd" ] && command -v zstd >/dev/null 2>&1; then\n'
         '    zstd -d -q -f "$ZST" -o "$TMP_PAK"\n'
         '  else\n'
-        '    python3 -c "import pathlib,sys,zlib; pathlib.Path(sys.argv[2]).write_bytes(zlib.decompress(pathlib.Path(sys.argv[1]).read_bytes()))" "$ZST" "$TMP_PAK"\n'
+        f'    if ! python3 -c "{decoder}" 2>/dev/null; then\n'
+        f'      echo "Player assets require {needs}" >&2\n'
+        '      exit 1\n'
+        '    fi\n'
+        f'    python3 -c "{decoder}; import pathlib,sys; '
+        'pathlib.Path(sys.argv[2]).write_bytes(codec.decompress(pathlib.Path(sys.argv[1]).read_bytes()))" "$ZST" "$TMP_PAK"\n'
         '  fi\n'
         '  mv -f "$TMP_PAK" "$PAK"\n'
         'fi\n'
@@ -548,6 +555,9 @@ def verify_player_shipping_tarball(tar_path: Path) -> None:
             raise RuntimeError("Player bundle .mpak.zst round-trip SHA256 mismatch")
 
         _verify_player_boot(broot, tmp)
+        cached = tmp / "cache" / f"malphas-player-{manifest['mpak_raw_sha256'][:12]}" / "showcase.mpak"
+        if _sha256_file(cached) != manifest["mpak_raw_sha256"]:
+            raise RuntimeError("The Player launcher restored different scene bytes")
 
         print(
             f"PASS PLAYER DIST VERIFY | {tar_path.name} "
