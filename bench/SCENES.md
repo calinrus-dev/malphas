@@ -40,7 +40,7 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -Ipal -Ideps/stolas/pal -Ideps/phoenix/pal
 build/verify-sdf build/shaders/sdf_clipmap.comp.spv
 ~~~
 
-The probe reads back 16 slices in each cascade. It checks empty and excluded inputs, signed samples inside and outside a box and 786,432 voxel bytes after permuting 513 instances in sparse and dense tiles.
+The probe reads back 16 slices in each cascade. It requires every sampled byte to be +127 (maximum distance) for empty and excluded inputs, including across world Y = 0. It also checks signed samples inside and outside a box and 786,432 voxel bytes after permuting 513 instances in sparse and dense tiles.
 
 Use [the separate light test](LIGHTS.md) for 0–256 unshadowed points. A count of emissive triangles is neither a count of local lights nor a measure of samples per pixel.
 

@@ -45,7 +45,7 @@ int probe_scene(void *mapped, uint64_t address, void (*dispatch)(const SdfUpdate
     int failures = 0;
     for (size_t t = 0; t < sizeof(cases)/sizeof(cases[0]); ++t) {
         const int kind = cases[t].kind, index = cases[t].index;
-        const int baseline = kind == Empty || index == 0;
+        const int baseline = index == 0;
         push.active_instances = kind == Empty ? 0 : kind == Excluded ? 2 : N;
         for (unsigned i = 0; i < push.active_instances; i++)
             box(s, i, kind == Dense ? .3125f : 1000.f);
@@ -60,7 +60,8 @@ int probe_scene(void *mapped, uint64_t address, void (*dispatch)(const SdfUpdate
         unsigned changed = 0, invalid = 0;
         for (int c = 0; c < 3; c++) {
             const int8_t *bytes = &s->voxels[c][Start*Plane];
-            if (baseline) memcpy(reference[c], bytes, sizeof(reference[c]));
+            if (kind == Empty) memset(reference[c], 127, sizeof(reference[c]));
+            else if (baseline) memcpy(reference[c], bytes, sizeof(reference[c]));
             for (size_t i = 0; i < sizeof(reference[c]); i++) {
                 changed += bytes[i] != reference[c][i];
                 invalid += bytes[i] == -128;

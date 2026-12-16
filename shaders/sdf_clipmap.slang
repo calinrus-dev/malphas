@@ -147,7 +147,7 @@ void cs_sdf_clipmap_update(uint3 tid : SV_DispatchThreadID, uint3 group : SV_Gro
     float3 tile_min = spc.origin + (float3(group.x * 32u, group.y * 8u, z) - 63.5f) * vsize;
     float3 half_tile = float3(15.5f, 3.5f, 0.0f) * vsize;
     float3 wp = spc.origin + (float3(x4 * 4u, y, z) - 63.5f) * vsize;
-    float4 best = min(abs(wp.y + 0.05f), max_d);
+    float4 best = max_d;
 
     for (uint base = 0u; base < spc.active_instances; base += SDF_BATCH) {
         if (gid == 0u) candidate_count = 0u;
