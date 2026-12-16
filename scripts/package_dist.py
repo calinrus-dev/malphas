@@ -226,7 +226,7 @@ def _stage_sdk(stage: Path, sdk_dir: Path, lib_ext: str, *, required: bool = Fal
                 encoding="utf-8",
             )
 
-def _archive_with_checksums(stage: Path) -> Path:
+def _archive_with_checksums(stage: Path) -> tuple[Path, int]:
     checksum_lines: list[str] = []
     for fpath in sorted(p for p in stage.rglob("*") if p.is_file() and p.name != "SHA256SUMS"):
         rel = fpath.relative_to(stage).as_posix()
@@ -236,7 +236,7 @@ def _archive_with_checksums(stage: Path) -> Path:
     tar_path = stage.with_name(f"{stage.name}.tar.gz")
     with tarfile.open(tar_path, "w:gz") as tf:
         tf.add(stage, arcname=stage.name)
-    return tar_path
+    return tar_path, len(checksum_lines)
 
 
 def build_linux_sdk_bundle() -> Path:
@@ -262,7 +262,7 @@ def build_linux_sdk_bundle() -> Path:
         for doc in ("LICENSE-MIT", "LICENSE-APACHE", "sdk/README.md"):
             shutil.copy2(ROOT / doc, stage)
 
-        archive = _archive_with_checksums(stage)
+        archive, _ = _archive_with_checksums(stage)
         with tempfile.TemporaryDirectory() as external:
             with tarfile.open(archive, "r:gz") as tf:
                 tf.extractall(external, filter="data")
@@ -403,11 +403,11 @@ def build_release_bundle() -> tuple[Path, Path]:
     }
     (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
-    tar_path = _archive_with_checksums(stage)
+    tar_path, file_count = _archive_with_checksums(stage)
 
     print(
         f"PASS BUNDLE | {tar_path.relative_to(ROOT)} ({tar_path.stat().st_size // 1024} KiB) | "
-        f"shaders={len(spv_files)} packages={len(STANDALONE_PACKAGES)} cross={len(cross_included)} files={len(checksum_lines)}"
+        f"shaders={len(spv_files)} packages={len(STANDALONE_PACKAGES)} cross={len(cross_included)} files={file_count}"
     )
     return stage, tar_path
 
