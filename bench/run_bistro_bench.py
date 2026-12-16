@@ -18,6 +18,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from bistro_inputs import check_masks
+
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PAK = ROOT / "bench" / ".cache" / "bistro" / "bistro_exterior.mpak"
 DEFAULT_SUITE_JSON = ROOT / "bench/.cache/scene-suite.json"
@@ -376,6 +378,8 @@ def main() -> int:
         print(f"error: Bistro .mpak not found at {args.pak}. Run: python3 scripts/fetch_bistro.py --bake", file=sys.stderr)
         return 1
 
+    if args.write_md or args.pak.resolve() == DEFAULT_PAK.resolve():
+        check_masks(args.pak)
     results: list[dict] = []
     tiers = [False, True] if args.include_tier0 else [False]
     for disable_rt in tiers:

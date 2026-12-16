@@ -215,7 +215,9 @@ class BenchTest(unittest.TestCase):
         with patch.object(sys, "argv", args), patch.object(Path, "is_file", return_value=True), \
              patch.object(subprocess, "run", side_effect=telemetry), patch.object(Path, "write_text") as write, \
              redirect_stdout(io.StringIO()):
-            self.assertEqual(bistro.main(), 0)
+            with patch.object(bistro, "check_masks") as check:
+                self.assertEqual(bistro.main(), 0)
+                check.assert_called_once_with(bistro.DEFAULT_PAK)
         text = write.call_args.args[0]
         self.assertIn("--frames 120 --warmup 20 --headless --include-tier0 --no-captures --write-md", text)
         self.assertIn("Tier 0 (SDF Clipmap)", text)
