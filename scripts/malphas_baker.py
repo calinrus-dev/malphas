@@ -164,7 +164,8 @@ def compute_tangents(
     uvs: list[tuple[float, float]],
     indices: list[int],
 ) -> list[tuple[float, float, float]]:
-    acc = [[0.0, 0.0, 0.0] for _ in positions]
+    acc_t = [[0.0, 0.0, 0.0] for _ in positions]
+    acc_b = [[0.0, 0.0, 0.0] for _ in positions]
     for t in range(0, len(indices) - 2, 3):
         i0, i1, i2 = indices[t], indices[t + 1], indices[t + 2]
         p0, p1, p2 = positions[i0], positions[i1], positions[i2]
@@ -180,20 +181,32 @@ def compute_tangents(
         tx = (e1x * dv2 - e2x * dv1) * inv_det
         ty = (e1y * dv2 - e2y * dv1) * inv_det
         tz = (e1z * dv2 - e2z * dv1) * inv_det
+        bx = (e2x * du1 - e1x * du2) * inv_det
+        by = (e2y * du1 - e1y * du2) * inv_det
+        bz = (e2z * du1 - e1z * du2) * inv_det
         for idx in (i0, i1, i2):
-            acc[idx][0] += tx
-            acc[idx][1] += ty
-            acc[idx][2] += tz
+            acc_t[idx][0] += tx
+            acc_t[idx][1] += ty
+            acc_t[idx][2] += tz
+            acc_b[idx][0] += bx
+            acc_b[idx][1] += by
+            acc_b[idx][2] += bz
     out: list[tuple[float, float, float]] = []
     for i, n in enumerate(normals):
-        tx, ty, tz = acc[i]
-        # Gram-Schmidt orthogonalize against normal
+        tx, ty, tz = acc_t[i]
+        # Gram-Schmidt orthogonalize against normal; encode negative bitangent sign via 0.5x length (0B ABI cost)
         d = tx * n[0] + ty * n[1] + tz * n[2]
         ox, oy, oz = tx - n[0] * d, ty - n[1] * d, tz - n[2] * d
         if ox * ox + oy * oy + oz * oz <= 1e-12:
             out.append(ortho_tangent(n))
         else:
-            out.append(vec_norm(ox, oy, oz))
+            tn = vec_norm(ox, oy, oz)
+            cx = n[1] * tn[2] - n[2] * tn[1]
+            cy = n[2] * tn[0] - n[0] * tn[2]
+            cz = n[0] * tn[1] - n[1] * tn[0]
+            bx, by, bz = acc_b[i]
+            scale = 0.5 if (cx * bx + cy * by + cz * bz) < 0.0 else 1.0
+            out.append((tn[0] * scale, tn[1] * scale, tn[2] * scale))
     return out
 
 
@@ -1325,10 +1338,21 @@ def load_gltf_or_glb_instanced(
 
             if "TANGENT" in attrs:
                 tan_raw = _decode_accessor(gltf, buffers, int(attrs["TANGENT"]))
-                tangents = [
-                    _mat4_dir(world_m, (t[0], t[1], t[2])) if apply_xf else vec_norm(t[0], t[1], t[2])
-                    for t in tan_raw
-                ]
+                det_flip = 1.0
+                if apply_xf:
+                    det3 = (
+                        world_m[0] * (world_m[5] * world_m[10] - world_m[6] * world_m[9])
+                        - world_m[4] * (world_m[1] * world_m[10] - world_m[2] * world_m[9])
+                        + world_m[8] * (world_m[1] * world_m[6] - world_m[2] * world_m[5])
+                    )
+                    if det3 < 0.0:
+                        det_flip = -1.0
+                tangents = []
+                for t in tan_raw:
+                    td = _mat4_dir(world_m, (t[0], t[1], t[2])) if apply_xf else vec_norm(t[0], t[1], t[2])
+                    tw = (float(t[3]) if len(t) >= 4 else 1.0) * det_flip
+                    sc = 0.5 if tw < 0.0 else 1.0
+                    tangents.append((td[0] * sc, td[1] * sc, td[2] * sc))
             else:
                 tangents = compute_tangents(positions, normals, uvs, indices)
 

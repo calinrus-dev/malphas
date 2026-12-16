@@ -125,16 +125,18 @@ void reconstruct_barycentric_surface(
     out float3       out_world_p,
     out float3       out_world_n,
     out float3       out_world_t,
+    out float        out_bitan_sign,
     out float2       out_uv,
     out float2       out_duv_dx,
     out float2       out_duv_dy
 ) {
-    out_world_p = float3(xf.world_rel_cam[0][3], xf.world_rel_cam[1][3], xf.world_rel_cam[2][3]);
-    out_world_n = float3(0.0f, 1.0f, 0.0f);
-    out_world_t = float3(1.0f, 0.0f, 0.0f);
-    out_uv      = float2(0.0f, 0.0f);
-    out_duv_dx  = float2(0.002f, 0.0f);
-    out_duv_dy  = float2(0.0f, 0.002f);
+    out_world_p    = float3(xf.world_rel_cam[0][3], xf.world_rel_cam[1][3], xf.world_rel_cam[2][3]);
+    out_world_n    = float3(0.0f, 1.0f, 0.0f);
+    out_world_t    = float3(1.0f, 0.0f, 0.0f);
+    out_bitan_sign = 1.0f;
+    out_uv         = float2(0.0f, 0.0f);
+    out_duv_dx     = float2(0.002f, 0.0f);
+    out_duv_dy     = float2(0.0f, 0.002f);
 
     if (pc.bda_mesh_assets == nullptr || pc.bda_camera == nullptr) return;
     uint mesh_id = (meta.mesh_asset_id < MAX_MESH_ASSETS_GPU) ? meta.mesh_asset_id : 0u;
@@ -193,6 +195,12 @@ void reconstruct_barycentric_surface(
         float3 ln = a0.normal * b.x + a1.normal * b.y + a2.normal * b.z;
         out_world_n = transform_normal_cofactor(xf, ln);
         float3 lt = a0.tangent * b.x + a1.tangent * b.y + a2.tangent * b.z;
+        float t_hand = (dot(lt, lt) < 0.56f) ? -1.0f : 1.0f;
+        float3 xc0 = float3(xf.world_rel_cam[0][0], xf.world_rel_cam[1][0], xf.world_rel_cam[2][0]);
+        float3 xc1 = float3(xf.world_rel_cam[0][1], xf.world_rel_cam[1][1], xf.world_rel_cam[2][1]);
+        float3 xc2 = float3(xf.world_rel_cam[0][2], xf.world_rel_cam[1][2], xf.world_rel_cam[2][2]);
+        float xf_hand = (dot(xc0, cross(xc1, xc2)) < 0.0f) ? -1.0f : 1.0f;
+        out_bitan_sign = t_hand * xf_hand;
         float3 wt = float3(
             dot(xf.world_rel_cam[0].xyz, lt),
             dot(xf.world_rel_cam[1].xyz, lt),
@@ -460,7 +468,7 @@ float3 eval_ggx_direct(float3 N, float3 V, float3 L, float3 albedo, float roughn
     float3 F0 = lerp(float3(0.04f, 0.04f, 0.04f), albedo, metallic);
     float3 F  = F0 + (1.0f - F0) * pow(1.0f - hdv, 5.0f);
 
-    float3 spec = (D * G * F) / max(4.0f * ndv * ndl, 1e-4f);
+    float3 spec = ((D * G * F) / max(4.0f * ndv * ndl, 1e-4f)) * eval_ggx_ms_compensation(ndv, roughness, F0);
     float3 kD   = (float3(1.0f, 1.0f, 1.0f) - F) * (1.0f - metallic);
     return (kD * albedo * (1.0f / PI) + spec) * light_rad * ndl;
 }
@@ -527,12 +535,12 @@ bool is_selection_edge(int2 px, uint entity_id) {
 
 bool try_shade_overlay_or_bg(
     int2 px, float2 frag_xy, float2 vp_uv, uint entity_id, uint material_id,
-    uint selected_id, uint show_guides_overlay, uint vp_origin_x, uint vp_bottom_y, bool has_g,
-    out float4 out_col
+    uint selected_id, uint show_guides_overlay, uint vp_origin_x, uint vp_bottom_y,
+    bool has_g, FrameExt320* ext, bool hdr_mode, out float4 out_col
 ) {
     out_col = float4(0.0f, 0.0f, 0.0f, 1.0f);
     bool handled = false;
-    if (show_guides_overlay != 0u && pc.bda_light_guides != 0ULL && vp_bottom_y > 120u) {
+    if (!hdr_mode && show_guides_overlay != 0u && pc.bda_light_guides != 0ULL && vp_bottom_y > 120u) {
         int gx0 = int(vp_origin_x) + 14;
         int gy0 = int(vp_bottom_y) - 110;
         int gsize = 96;
@@ -562,10 +570,16 @@ bool try_shade_overlay_or_bg(
         }
         bool want_sky = (has_g && ((pc.bda_sirius_globals[0].flags & SIRIUS_FLAG_OUTDOOR_SKY) != 0u)) || (lh.sky_mode != 0u);
         if (want_sky) {
-            float3 ray_d = normalize(float3((vp_uv.x * 2.0f - 1.0f) * 1.15f, (1.0f - vp_uv.y * 2.0f) * 0.72f + 0.18f, -1.0f));
+            float3 ray_d = (ext != nullptr)
+                ? unproject_camera_ray(ext[0].inv_unjit_view_proj, vp_uv)
+                : normalize(float3((vp_uv.x * 2.0f - 1.0f) * 1.15f, (1.0f - vp_uv.y * 2.0f) * 0.72f + 0.18f, -1.0f));
             float3 sky_hdr = eval_physical_sky(ray_d, pc.sun_dir, lh.sky_mode);
-            float exp_mul = ((lh.flags & ENV_FLAG_EXPOSURE) != 0u) ? exp2(-lh.exposure_ev100) : 1.0f;
-            out_col = float4(apply_tonemap_srgb(sky_hdr * exp_mul, lh.tonemap_mode), 1.0f);
+            if (hdr_mode) {
+                out_col = float4(max(sky_hdr, float3(0.0f, 0.0f, 0.0f)), 1.0f);
+            } else {
+                float exp_mul = ((lh.flags & ENV_FLAG_EXPOSURE) != 0u) ? exp2(-lh.exposure_ev100) : 1.0f;
+                out_col = float4(apply_tonemap_srgb(sky_hdr * exp_mul, lh.tonemap_mode), 1.0f);
+            }
         } else {
             float3 top_col = float3(0.024f, 0.028f, 0.038f);
             float3 bot_col = float3(0.046f, 0.054f, 0.070f);
@@ -577,13 +591,15 @@ bool try_shade_overlay_or_bg(
         handled = true;
     }
     if (!handled && (entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u) {
-        float3 gcol = gizmo_axis_color(entity_id, material_id);
-        bool active_gizmo = (selected_id != 0u && entity_id == selected_id) || ((entity_id & 0x100u) != 0u);
-        if (active_gizmo) {
-            bool edge = is_selection_edge(px, entity_id);
-            gcol = edge ? float3(1.0f, 0.96f, 0.72f) : lerp(gcol, float3(1.0f, 0.96f, 0.85f), 0.30f);
+        if (!hdr_mode) {
+            float3 gcol = gizmo_axis_color(entity_id, material_id);
+            bool active_gizmo = (selected_id != 0u && entity_id == selected_id) || ((entity_id & 0x100u) != 0u);
+            if (active_gizmo) {
+                bool edge = is_selection_edge(px, entity_id);
+                gcol = edge ? float3(1.0f, 0.96f, 0.72f) : lerp(gcol, float3(1.0f, 0.96f, 0.85f), 0.30f);
+            }
+            out_col = float4(saturate(gcol), 1.0f);
         }
-        out_col = float4(saturate(gcol), 1.0f);
         handled = true;
     }
     return handled;
@@ -628,16 +644,22 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
     float vp_h = (has_g && ((pc.bda_sirius_globals[0].pad.z >> 16u) & 0xFFFFu) > 0u)
         ? float((pc.bda_sirius_globals[0].pad.z >> 16u) & 0xFFFFu) : max(float(pc.fb_height), 1.0f);
 
+    uint64_t ext_bda = has_g ? pc.bda_sirius_globals[0].bda_radiance_staging : 0ULL;
+    FrameExt320* ext = (FrameExt320*)ext_bda;
+    bool hdr_mode = (ext_bda != 0ULL && ext[0].hdr_tex_slot < 4096u);
+
     float2 vp_uv = (frag_coord.xy - float2(vp_x, vp_y)) / float2(vp_w, vp_h);
     float4 final_col = float4(0.0f, 0.0f, 0.0f, 1.0f);
     if (!try_shade_overlay_or_bg(px, frag_coord.xy, vp_uv, entity_id, material_id,
-                                 selected_id, show_guides_overlay, vp_origin_x, vp_bottom_y, has_g, final_col)) {
+                                 selected_id, show_guides_overlay, vp_origin_x, vp_bottom_y,
+                                 has_g, ext, hdr_mode, final_col)) {
         uint inst_idx = 0u;
         GpuInstanceXform inst_xf;
         GpuInstanceMeta  inst_meta;
         float3 P = float3(0.0f, 0.5f, 0.0f);
         float3 N = float3(0.0f, 1.0f, 0.0f);
         float3 T = float3(1.0f, 0.0f, 0.0f);
+        float  bitan_sign = 1.0f;
         float2 surf_uv = float2(0.0f, 0.0f);
         float2 duv_dx  = float2(0.002f, 0.0f);
         float2 duv_dy  = float2(0.0f, 0.002f);
@@ -646,7 +668,7 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
             float2 ndc_p = vp_uv * 2.0f - 1.0f;
             reconstruct_barycentric_surface(
                 inst_xf, inst_meta, prim_id, ndc_p, float2(1.0f / vp_w, 1.0f / vp_h),
-                P, N, T, surf_uv, duv_dx, duv_dy
+                P, N, T, bitan_sign, surf_uv, duv_dx, duv_dy
             );
         }
 
@@ -662,15 +684,15 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
             float2 sdy = duv_dy  * ti.uv_scale;
             if ((ti.flags & 1u) != 0u && ti.albedo_slot < 4096u) {
                 float3 tex_alb = sample_bindless_pbr(ti.albedo_slot, suv, sdx, sdy).rgb;
-                mat.albedo = outdoor ? (mat.albedo * tex_alb) : lerp(mat.albedo, tex_alb, 0.85f);
+                mat.albedo = small_studio ? tex_alb : (mat.albedo * tex_alb);
             }
             if ((ti.flags & 2u) != 0u && ti.nrm_arm_slot < 4096u) {
                 float4 na = sample_bindless_pbr(ti.nrm_arm_slot, suv, sdx, sdy);
                 float2 nxy = na.rg * 2.0f - 1.0f;
-                float  nz  = sqrt(max(1.0f - dot(nxy, nxy), 0.16f));
-                float3 B   = cross(N_geom, T);
-                N = normalize(T * (nxy.x * 0.45f) + B * (nxy.y * 0.45f) + N_geom * nz);
-                mat.roughness = clamp(na.b, 0.06f, 0.98f);
+                float  nz  = sqrt(max(1.0f - dot(nxy, nxy), 0.01f));
+                float3 B   = cross(N_geom, T) * bitan_sign;
+                N = normalize(T * nxy.x + B * nxy.y + N_geom * nz);
+                mat.roughness = clamp(na.b, 0.04f, 0.98f);
                 mat.metallic  = saturate(na.a);
             }
         }
@@ -752,14 +774,21 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
             float3 fog_c = eval_physical_sky(normalize(P - cam_pos), sun, lh.sky_mode) * 0.55f;
             hdr = lerp(hdr, fog_c, saturate(fog_f));
         }
-        float3 col = apply_tonemap_srgb(hdr * exp_mul, lh.tonemap_mode);
-        if (has_heat) {
-            col = lerp(col, heatmap_sirius(guide_heat), 0.45f);
-        } else if (selected_id != 0u && entity_id == selected_id) {
-            bool edge = is_selection_edge(px, entity_id);
-            col = edge ? float3(0.10f, 0.78f, 0.56f) : lerp(col, float3(0.85f, 1.0f, 0.94f), 0.02f);
+        if (hdr_mode) {
+            if (has_heat) {
+                hdr = lerp(hdr, srgb_to_linear(heatmap_sirius(guide_heat)) * 1.4f, 0.45f);
+            }
+            final_col = float4(max(hdr, float3(0.0f, 0.0f, 0.0f)), 1.0f);
+        } else {
+            float3 col = apply_tonemap_srgb(hdr * exp_mul, lh.tonemap_mode);
+            if (has_heat) {
+                col = lerp(col, heatmap_sirius(guide_heat), 0.45f);
+            } else if (selected_id != 0u && entity_id == selected_id) {
+                bool edge = is_selection_edge(px, entity_id);
+                col = edge ? float3(0.10f, 0.78f, 0.56f) : lerp(col, float3(0.85f, 1.0f, 0.94f), 0.02f);
+            }
+            final_col = float4(saturate(col), 1.0f);
         }
-        final_col = float4(saturate(col), 1.0f);
     }
     return final_col;
 }

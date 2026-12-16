@@ -11,6 +11,7 @@
 #include "vk_mesh.h"
 #include "vk_rt.h"
 #include "vk_sirius.h"
+#include "vk_post.h"
 #include "vk_swarm.h"
 #include "vk_tex.h"
 #include "vk_pipeline_types.h"
@@ -218,6 +219,7 @@ typedef struct MalphasVkRenderer {
 
     VkSwapchainKHR    swapchain;
     int32_t           swap_format;
+    uint32_t          swap_is_srgb;
     uint32_t          swap_can_transfer_src;
     uint32_t          headless;
     uint32_t          width;
@@ -363,6 +365,7 @@ typedef struct MalphasVkRenderer {
     BdaBuffer         buf_sirius_globals[FRAMES_IN_FLIGHT];
     BdaBuffer         buf_guide_readback[FRAMES_IN_FLIGHT];
     struct MalphasVkSirius*   sirius_p3;
+    struct MalphasVkPost*     post;
     struct MalphasVkSwarmExt* swarm_ext;
     PFN_vkDestroySurfaceKHR                      destroy_surface;
     PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR get_surf_caps;
@@ -481,6 +484,11 @@ int32_t malphas_vk_create_descriptors(MalphasVkRenderer* r);
 int32_t malphas_vk_alloc_renderer_buffers(MalphasVkRenderer* r, MalphasVkCaps* caps);
 int32_t malphas_vk_create_ui_atlas(MalphasVkRenderer* r, uint32_t w, uint32_t h);
 void    malphas_vk_destroy_ui_atlas(MalphasVkRenderer* r);
+int32_t malphas_vk_build_gfx_pipeline(
+    MalphasVkRenderer* r, VkShaderModule vs, VkShaderModule fs,
+    VkPipelineLayout layout, int32_t color_fmt, int32_t depth_fmt,
+    uint32_t depth_enable, uint32_t alpha_blend, VkPipeline* out_pipe
+);
 int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* caps, const char* shader_dir);
 void    malphas_vk_destroy_pipelines(MalphasVkRenderer* r);
 VkShaderModule malphas_vk_load_spv_module(MalphasVkRenderer* r, const char* dir, const char* file);

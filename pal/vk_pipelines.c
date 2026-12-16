@@ -308,7 +308,7 @@ int32_t malphas_vk_create_ui_atlas(MalphasVkRenderer* r, uint32_t w, uint32_t h)
     return 0;
 }
 
-static int32_t build_gfx_pipeline(
+int32_t malphas_vk_build_gfx_pipeline(
     MalphasVkRenderer* r, VkShaderModule vs, VkShaderModule fs,
     VkPipelineLayout layout, int32_t color_fmt, int32_t depth_fmt,
     uint32_t depth_enable, uint32_t alpha_blend, VkPipeline* out_pipe
@@ -496,9 +496,11 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
         !sir_cs || !inv_cs || !scat_cs || !hiz_cs || !cull1_cs || !cull2_cs) {
         pipe_ok = -18;
     } else {
-        if (build_gfx_pipeline(r, vis_vs, vis_fs, r->vis_layout, VK_FORMAT_R32G32_UINT, VK_FORMAT_D32_SFLOAT, 1u, 0u, &r->vis_pipe) != 0) pipe_ok = -19;
-        if (pipe_ok == 0 && build_gfx_pipeline(r, res_vs, res_fs, r->resolve_layout, r->swap_format, 0, 0u, 0u, &r->resolve_pipe) != 0) pipe_ok = -20;
-        if (pipe_ok == 0 && build_gfx_pipeline(r, ui_vs, ui_fs, r->ui_layout, r->swap_format, 0, 0u, 1u, &r->ui_pipe) != 0) pipe_ok = -21;
+        if (malphas_vk_build_gfx_pipeline(r, vis_vs, vis_fs, r->vis_layout, VK_FORMAT_R32G32_UINT, VK_FORMAT_D32_SFLOAT, 1u, 0u, &r->vis_pipe) != 0) pipe_ok = -19;
+        if (pipe_ok == 0) (void)malphas_vk_post_create_pipelines(r, shader_dir);
+        const int32_t res_fmt = malphas_vk_post_is_ready(r) ? malphas_vk_post_hdr_format(r) : r->swap_format;
+        if (pipe_ok == 0 && malphas_vk_build_gfx_pipeline(r, res_vs, res_fs, r->resolve_layout, res_fmt, 0, 0u, 0u, &r->resolve_pipe) != 0) pipe_ok = -20;
+        if (pipe_ok == 0 && malphas_vk_build_gfx_pipeline(r, ui_vs, ui_fs, r->ui_layout, r->swap_format, 0, 0u, 1u, &r->ui_pipe) != 0) pipe_ok = -21;
 
         if (pipe_ok == 0) {
             const VkSpecializationMapEntry spec_entries[2] = {
@@ -571,6 +573,7 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
 
 void malphas_vk_destroy_pipelines(MalphasVkRenderer* r) {
     if (!r || !r->device) return;
+    malphas_vk_post_destroy_pipelines(r);
     malphas_vk_sirius_destroy_pipelines(r);
     malphas_vk_rt_destroy_pipeline(r);
     malphas_vk_swarm_destroy_pipelines(r);

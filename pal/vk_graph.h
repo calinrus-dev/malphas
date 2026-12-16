@@ -13,9 +13,9 @@ extern "C" {
 #endif
 
 #define MALPHAS_RG_MAX_PASSES    32u
-#define MALPHAS_RG_MAX_RESOURCES 48u
-#define MALPHAS_RG_MAX_ACCESSES  128u
-#define MALPHAS_RG_MAX_BARRIERS  128u
+#define MALPHAS_RG_MAX_RESOURCES 64u
+#define MALPHAS_RG_MAX_ACCESSES  256u
+#define MALPHAS_RG_MAX_BARRIERS  256u
 #define MALPHAS_RG_TIMESTAMP_MAX 64u
 
 /* Bindless global descriptor set 0 capacities (UPDATE_AFTER_BIND + PARTIALLY_BOUND) */

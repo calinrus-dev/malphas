@@ -75,6 +75,7 @@ int32_t malphas_vk_create_image_2d(
 }
 
 void malphas_vk_destroy_swapchain_resources(MalphasVkRenderer* r) {
+    malphas_vk_post_destroy_screen(r);
     malphas_vk_sirius_destroy_screen(r);
     malphas_vk_ui_backdrop_destroy(r);
     malphas_vk_hiz_destroy(r);
@@ -107,7 +108,7 @@ int32_t malphas_vk_build_swapchain_resources(MalphasVkRenderer* r, uint32_t req_
     uint32_t w = req_w > 0u ? req_w : 1920u;
     uint32_t h = req_h > 0u ? req_h : 1080u;
     if (r->headless) {
-        r->swap_format = VK_FORMAT_B8G8R8A8_UNORM; r->width = w; r->height = h;
+        r->swap_format = VK_FORMAT_B8G8R8A8_UNORM; r->swap_is_srgb = 0u; r->width = w; r->height = h;
         r->swap_can_transfer_src = 1u; r->swap_count = FRAMES_IN_FLIGHT;
         const VkFlags u = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
         for (uint32_t i = 0u; i < FRAMES_IN_FLIGHT; ++i) {
@@ -131,7 +132,8 @@ int32_t malphas_vk_build_swapchain_resources(MalphasVkRenderer* r, uint32_t req_
                 chosen = fmts[i]; break;
             }
         }
-        r->swap_format = chosen.format;
+        r->swap_format  = chosen.format;
+        r->swap_is_srgb = (chosen.format == VK_FORMAT_R8G8B8A8_SRGB || chosen.format == VK_FORMAT_B8G8R8A8_SRGB) ? 1u : 0u;
         w = (caps.currentExtent.width != 0xFFFFFFFFu) ? caps.currentExtent.width : req_w;
         h = (caps.currentExtent.height != 0xFFFFFFFFu) ? caps.currentExtent.height : req_h;
         if (w < caps.minImageExtent.width)  w = caps.minImageExtent.width;
@@ -191,6 +193,7 @@ int32_t malphas_vk_build_swapchain_resources(MalphasVkRenderer* r, uint32_t req_
     if (malphas_vk_hiz_create(r, w, h) != 0) return -8;
     (void)malphas_vk_ui_backdrop_create(r, w, h);
     (void)malphas_vk_sirius_resize(r, w, h);
+    (void)malphas_vk_post_resize(r, w, h);
 
     /* Update single global descriptor binding 0 = g_vis_buffer */
     VkDescriptorImageInfo dii;
