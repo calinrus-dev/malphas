@@ -17,12 +17,15 @@ from physics import (
     BODY_FLAG_DIRTY_OUT,
     BODY_FLAG_DYNAMIC,
     BODY_FLAG_SLEEPING,
+    BODY_FLAG_TRIGGER,
     BodyDesc,
     physics_spawn_body,
     physics_step,
     physics_world_destroy,
     physics_world_init,
 )
+from rhi.planner import project_world_to_screen
+from ui.ui import UiRect, rgba8, ui_line_2d
 from vfs.vfs import (
     MSCENE_ENV_SKY_ENABLED,
     MSCENE_MAX_SCHEMAS,
@@ -135,6 +138,57 @@ def pie_step_physics(mut state: EditorWorldState, dt_sec: Float32):
         if eid != 0 and ecs_is_alive(state.ecs, eid):
             ecs_set_local_pos(state.ecs, eid, px, py, pz)
         wfl[unsafe_offset=idx] = flg & ~BODY_FLAG_DIRTY_OUT
+
+
+def pie_draw_physics_debug_wireframe(mut state: EditorWorldState, vp: UiRect):
+    """Projects live SoA physics AABB colliders onto the 3D viewport during Play-in-Editor."""
+    if state.mode == EDITOR_MODE_EDIT or state.physics.storage_ptr == 0 or vp.w <= 4.0 or vp.h <= 4.0:
+        return
+    var wfl = state.physics.u32_col(state.physics.off_flags)
+    var min_x = state.physics.f32_col(state.physics.off_min_x)
+    var min_y = state.physics.f32_col(state.physics.off_min_y)
+    var min_z = state.physics.f32_col(state.physics.off_min_z)
+    var max_x = state.physics.f32_col(state.physics.off_max_x)
+    var max_y = state.physics.f32_col(state.physics.off_max_y)
+    var max_z = state.physics.f32_col(state.physics.off_max_z)
+    state.ui_ctx.clip.push(vp)
+    var lim = min(state.physics.high_water, 96)
+    for idx in range(lim):
+        var flg = wfl[unsafe_offset=idx]
+        if (flg & BODY_FLAG_ALIVE) == 0:
+            continue
+        var x0 = min_x[unsafe_offset=idx]; var y0 = min_y[unsafe_offset=idx]; var z0 = min_z[unsafe_offset=idx]
+        var x1 = max_x[unsafe_offset=idx]; var y1 = max_y[unsafe_offset=idx]; var z1 = max_z[unsafe_offset=idx]
+        if (x1 - x0) > Float32(100.0):
+            continue
+        var col = rgba8(16, 185, 129, 200)
+        if (flg & BODY_FLAG_TRIGGER) != 0:
+            col = rgba8(245, 158, 11, 210)
+        elif (flg & BODY_FLAG_DYNAMIC) == 0:
+            col = rgba8(56, 189, 248, 160)
+        elif (flg & BODY_FLAG_SLEEPING) != 0:
+            col = rgba8(148, 163, 184, 150)
+        var b0 = project_world_to_screen(state.last_cam, x0, y0, z0, vp.x, vp.y, vp.w, vp.h)
+        var b1 = project_world_to_screen(state.last_cam, x1, y0, z0, vp.x, vp.y, vp.w, vp.h)
+        var b2 = project_world_to_screen(state.last_cam, x1, y0, z1, vp.x, vp.y, vp.w, vp.h)
+        var b3 = project_world_to_screen(state.last_cam, x0, y0, z1, vp.x, vp.y, vp.w, vp.h)
+        var t0 = project_world_to_screen(state.last_cam, x0, y1, z0, vp.x, vp.y, vp.w, vp.h)
+        var t1 = project_world_to_screen(state.last_cam, x1, y1, z0, vp.x, vp.y, vp.w, vp.h)
+        var t2 = project_world_to_screen(state.last_cam, x1, y1, z1, vp.x, vp.y, vp.w, vp.h)
+        var t3 = project_world_to_screen(state.last_cam, x0, y1, z1, vp.x, vp.y, vp.w, vp.h)
+        if b0.visible and b1.visible: ui_line_2d(state.ui_ctx, b0.sx, b0.sy, b1.sx, b1.sy, UInt8(1), col)
+        if b1.visible and b2.visible: ui_line_2d(state.ui_ctx, b1.sx, b1.sy, b2.sx, b2.sy, UInt8(1), col)
+        if b2.visible and b3.visible: ui_line_2d(state.ui_ctx, b2.sx, b2.sy, b3.sx, b3.sy, UInt8(1), col)
+        if b3.visible and b0.visible: ui_line_2d(state.ui_ctx, b3.sx, b3.sy, b0.sx, b0.sy, UInt8(1), col)
+        if t0.visible and t1.visible: ui_line_2d(state.ui_ctx, t0.sx, t0.sy, t1.sx, t1.sy, UInt8(1), col)
+        if t1.visible and t2.visible: ui_line_2d(state.ui_ctx, t1.sx, t1.sy, t2.sx, t2.sy, UInt8(1), col)
+        if t2.visible and t3.visible: ui_line_2d(state.ui_ctx, t2.sx, t2.sy, t3.sx, t3.sy, UInt8(1), col)
+        if t3.visible and t0.visible: ui_line_2d(state.ui_ctx, t3.sx, t3.sy, t0.sx, t0.sy, UInt8(1), col)
+        if b0.visible and t0.visible: ui_line_2d(state.ui_ctx, b0.sx, b0.sy, t0.sx, t0.sy, UInt8(1), col)
+        if b1.visible and t1.visible: ui_line_2d(state.ui_ctx, b1.sx, b1.sy, t1.sx, t1.sy, UInt8(1), col)
+        if b2.visible and t2.visible: ui_line_2d(state.ui_ctx, b2.sx, b2.sy, t2.sx, t2.sy, UInt8(1), col)
+        if b3.visible and t3.visible: ui_line_2d(state.ui_ctx, b3.sx, b3.sy, t3.sx, t3.sy, UInt8(1), col)
+    state.ui_ctx.clip.pop()
 
 
 def pie_enter(

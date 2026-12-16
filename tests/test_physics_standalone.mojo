@@ -6,22 +6,43 @@ from math.vec import Vec3f
 from physics import (
     INVALID_BODY,
     BodyDesc,
+    JOINT_DISTANCE,
+    JOINT_FIXED,
+    PHYS_EVENT_COLLISION,
+    PHYS_EVENT_TRIGGER,
+    PhysicsFixedStepper,
+    PhysicsJointBank,
     PhysicsWorld,
+    TriMeshTriangle,
+    body_handle_index,
     physics_apply_impulse,
+    physics_collect_events,
     physics_despawn_body,
     physics_get_position,
     physics_get_velocity,
     physics_is_alive,
     physics_is_sleeping,
+    physics_joint_add,
+    physics_joint_bank_destroy,
+    physics_joint_bank_init,
     physics_overlap_sphere,
     physics_raycast,
     physics_set_position,
+    physics_set_trigger,
     physics_spawn_body,
+    physics_spherecast,
     physics_step,
+    physics_step_fixed,
+    physics_stepper_destroy,
+    physics_stepper_init,
+    physics_stepper_interp_pos,
     physics_sync_from_soa,
     physics_sync_to_soa,
+    physics_trimesh_raycast,
+    physics_trimesh_resolve_sphere,
     physics_world_destroy,
     physics_world_init,
+    verify_constraint_layouts,
     verify_physics_layouts,
 )
 
@@ -185,6 +206,72 @@ def test_raycast_overlap_and_10k_sleeping_scale() raises:
     physics_step(w, Float32(1.0 / 60.0))
     assert_equal(w.stats.active_dynamic, UInt32(3))
 
+    physics_world_destroy(w, _test_free)
+
+
+def test_joints_triggers_fixed_stepper_spherecast_and_trimesh() raises:
+    verify_constraint_layouts()
+    var w = PhysicsWorld.empty()
+    assert_equal(physics_world_init(w, _test_alloc, 128, 2.0), Int32(0))
+    var bank = PhysicsJointBank.empty()
+    assert_equal(physics_joint_bank_init(bank, _test_alloc, 64, 128), Int32(0))
+    var stepper = PhysicsFixedStepper.empty()
+    assert_equal(physics_stepper_init(stepper, _test_alloc, 128, Float32(1.0 / 60.0), 4), Int32(0))
+
+    # 1. Fixed + Distance joints hold tethered dynamic body near rest_length=2.0 below static anchor
+    var anchor = physics_spawn_body(w, BodyDesc.static_box(Vec3f(0.0, 6.0, 0.0), Vec3f(0.2, 0.2, 0.2), 0.1, 0.5, 100))
+    var bob = physics_spawn_body(w, BodyDesc.dynamic_sphere(Vec3f(0.0, 4.0, 0.0), 0.35, 1.0, 0.1, 0.5, 101))
+    var j_idx = physics_joint_add(bank, JOINT_DISTANCE, anchor, bob, Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 0.0, 0.0), 2.0, 0.92, 0.3)
+    assert_true(j_idx >= 0)
+
+    # 2. Trigger volume detects overlapping kinematic/dynamic body and emits PHYS_EVENT_TRIGGER
+    var trig = physics_spawn_body(w, BodyDesc.kinematic_box(Vec3f(0.0, 3.8, 0.0), Vec3f(1.5, 1.5, 1.5), 0.0, 0.0, 200))
+    assert_true(physics_set_trigger(w, trig, True))
+
+    # Run deterministic fixed-timestep accumulator (30 frames @ 120Hz -> 15 fixed 60Hz substeps + smooth alpha)
+    var total_sub = 0
+    for _ in range(30):
+        total_sub += physics_step_fixed(w, stepper, bank, Float32(1.0 / 120.0))
+    assert_true(total_sub >= 14 and total_sub <= 16)
+    var bpos = physics_get_position(w, bob)
+    var ipos = physics_stepper_interp_pos(w, stepper, body_handle_index(bob))
+    var dist_from_anchor = abs(6.0 - bpos.y)
+    assert_true(dist_from_anchor > 1.75 and dist_from_anchor < 2.45)
+    assert_true(abs(ipos.y - bpos.y) < 0.25)
+
+    # Verify trigger event emitted for entity 200 <-> 101
+    var saw_trigger = False
+    for ei in range(bank.event_count):
+        var ev = bank.events()[unsafe_offset=ei]
+        if ev.kind == PHYS_EVENT_TRIGGER and ((ev.entity_a == 200 and ev.entity_b == 101) or (ev.entity_a == 101 and ev.entity_b == 200)):
+            saw_trigger = True
+    assert_true(saw_trigger)
+
+    # 3. Swept SphereCast catches target that a thin ray beside it would miss
+    var target = physics_spawn_body(w, BodyDesc.static_box(Vec3f(5.0, 1.0, 0.0), Vec3f(0.5, 0.5, 0.5), 0.2, 0.5, 300))
+    assert_true(physics_is_alive(w, target))
+    var sc_hit = physics_spherecast(w, Vec3f(5.0, 1.8, -5.0), Vec3f(0.0, 0.0, 1.0), 0.45, 20.0)
+    assert_equal(sc_hit.hit, UInt32(1))
+    assert_equal(sc_hit.user_entity_id, UInt64(300))
+
+    # 4. Möller-Trumbore TriMesh raycast + closest-point sphere penetration resolution
+    var tris = List[TriMeshTriangle](capacity=2)
+    tris.append(TriMeshTriangle(Vec3f(-4.0, 0.0, -4.0), Vec3f(4.0, 0.0, -4.0), Vec3f(4.0, 0.0, 4.0)))
+    tris.append(TriMeshTriangle(Vec3f(-4.0, 0.0, -4.0), Vec3f(4.0, 0.0, 4.0), Vec3f(-4.0, 0.0, 4.0)))
+    var tp = Pointer[TriMeshTriangle, ImmutAnyOrigin](unsafe_from_address=Int(tris.unsafe_ptr()))
+    var thit = physics_trimesh_raycast(tp, 2, Vec3f(0.5, 3.0, 0.5), Vec3f(0.0, -1.0, 0.0), 10.0)
+    assert_equal(thit.hit, UInt32(1))
+    assert_almost_equal(thit.distance, Float32(3.0), atol=1e-4)
+    assert_almost_equal(thit.normal.y, Float32(1.0), atol=1e-4)
+
+    var sph_c = Vec3f(0.5, 0.2, 0.5)
+    var resolved = physics_trimesh_resolve_sphere(tp, 2, sph_c, Float32(0.5))
+    assert_true(resolved >= 1)
+    assert_almost_equal(sph_c.y, Float32(0.5), atol=1e-4)
+    _ = tris[0]
+
+    physics_stepper_destroy(stepper, _test_free)
+    physics_joint_bank_destroy(bank, _test_free)
     physics_world_destroy(w, _test_free)
 
 
