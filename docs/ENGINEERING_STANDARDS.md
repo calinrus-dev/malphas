@@ -6,8 +6,8 @@ Non-negotiable engineering budgets, standalone library isolation rules, whole-fr
 
 ## 1. Language Rules, File-Size Budgets, Standalone Modularity & Naming
 
-- **Languages:** Runtime and core code is **Mojo 1.2.0+** (`src/`) and **C11** (`pal/`) only. **Zero Python** in `src/` or `pal/`; Python is limited to offline scripts (`scripts/`, `bench/run_all.py`). Use current Mojo idioms (`comptime` declarations, `mut`/`out`/`read`/`deinit` conventions, `comptime assert` layout checks) as defined in [`NAMING_GUIDE.md`](NAMING_GUIDE.md).
-- **Line Budget (`src/**/*.mojo`, `pal/*.{c,h}`):**
+- **Languages:** Use Mojo 1.2.0+ for `packages/`, `modules/` and `runtime/`, and C11 for `pal/`. Keep Python in offline tools and tests.
+- **Line Budget (Mojo in `packages/`, `modules/` and `runtime/`, `pal/*.{c,h}`):**
   - **Target:** `<= 800` lines per source file (soft warning threshold in [`scripts/check_hygiene.py`](../scripts/check_hygiene.py)).
   - **Hard Cap:** `<= 850` lines per source file (CI failure threshold).
 - **Cohesive Splitting:** Split modules along architectural seams (cold control plane vs. hot SIMD data plane, Vulkan bootstrap vs. device vs. pipelines vs. renderer, Wayland vs. XCB vs. lock-free job pool, modular Workbench panels). Never split arbitrarily by line count.
