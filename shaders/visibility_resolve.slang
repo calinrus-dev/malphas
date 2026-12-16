@@ -159,33 +159,31 @@ void reconstruct_barycentric_surface(
     float4 c1 = mul(vp, float4(wp1, 1.0f));
     float4 c2 = mul(vp, float4(wp2, 1.0f));
 
-    float inv_w0 = 1.0f / max(abs(c0.w), 1e-5f);
-    float inv_w1 = 1.0f / max(abs(c1.w), 1e-5f);
-    float inv_w2 = 1.0f / max(abs(c2.w), 1e-5f);
-    float2 s0 = c0.xy * inv_w0;
-    float2 s1 = c1.xy * inv_w1;
-    float2 s2 = c2.xy * inv_w2;
-
-    float2 e1 = s1 - s0;
-    float2 e2 = s2 - s0;
-    float2 ep = ndc_p - s0;
-    float det = e1.x * e2.y - e1.y * e2.x;
     float3 b = float3(1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f);
     float2 dl1 = float2(0.0f, 0.0f);
     float2 dl2 = float2(0.0f, 0.0f);
-    if (abs(det) > 1e-12f) {
-        float inv_det = 1.0f / det;
-        float l1 = (ep.x * e2.y - ep.y * e2.x) * inv_det;
-        float l2 = (e1.x * ep.y - e1.y * ep.x) * inv_det;
-        float l0 = clamp(1.0f - l1 - l2, -0.25f, 1.25f);
-        l1 = clamp(l1, -0.25f, 1.25f);
-        l2 = clamp(l2, -0.25f, 1.25f);
-        float pw0 = l0 * inv_w0, pw1 = l1 * inv_w1, pw2 = l2 * inv_w2;
-        float psum = pw0 + pw1 + pw2;
-        if (abs(psum) > 1e-8f) b = float3(pw0, pw1, pw2) * (1.0f / psum);
-        float2 ndc_step = 2.0f * inv_vp_size;
-        dl1 = float2( e2.y * inv_det * ndc_step.x, -e2.x * inv_det * ndc_step.y);
-        dl2 = float2(-e1.y * inv_det * ndc_step.x,  e1.x * inv_det * ndc_step.y);
+    if (c0.w > 0.01f && c1.w > 0.01f && c2.w > 0.01f) {
+        float inv_w0 = 1.0f / c0.w, inv_w1 = 1.0f / c1.w, inv_w2 = 1.0f / c2.w;
+        float2 s0 = c0.xy * inv_w0, s1 = c1.xy * inv_w1, s2 = c2.xy * inv_w2;
+        float2 e1 = s1 - s0, e2 = s2 - s0, ep = ndc_p - s0;
+        float det = e1.x * e2.y - e1.y * e2.x;
+        if (abs(det) > 1e-12f) {
+            float inv_det = 1.0f / det;
+            float l1 = (ep.x * e2.y - ep.y * e2.x) * inv_det;
+            float l2 = (e1.x * ep.y - e1.y * ep.x) * inv_det;
+            float l0 = clamp(1.0f - l1 - l2, -0.25f, 1.25f);
+            l1 = clamp(l1, -0.25f, 1.25f);
+            l2 = clamp(l2, -0.25f, 1.25f);
+            float pw0 = l0 * inv_w0, pw1 = l1 * inv_w1, pw2 = l2 * inv_w2;
+            float psum = pw0 + pw1 + pw2;
+            if (abs(psum) > 1e-8f) b = float3(pw0, pw1, pw2) * (1.0f / psum);
+            float2 ndc_step = 2.0f * inv_vp_size;
+            dl1 = float2( e2.y * inv_det * ndc_step.x, -e2.x * inv_det * ndc_step.y);
+            dl2 = float2(-e1.y * inv_det * ndc_step.x,  e1.x * inv_det * ndc_step.y);
+        }
+    } else {
+        uint64_t ext_b = (pc.bda_sirius_globals != nullptr) ? pc.bda_sirius_globals[0].bda_radiance_staging : 0ULL;
+        b = compute_vis_bary_safe(wp0, wp1, wp2, vp, ext_b, ndc_p);
     }
 
     out_world_p = wp0 * b.x + wp1 * b.y + wp2 * b.z;

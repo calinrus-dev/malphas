@@ -222,8 +222,8 @@ def render_markdown(results: list[dict], pak_path: Path) -> str:
         "",
         "## Per-Pass Render Graph GPU Breakdown (Last Frame, us)",
         "",
-        "| Camera Pose | Tier | TlasBuild | HiZCull P1+P2 | VisRaster P1+P2 | HiZBuild P1+P2 | Sirius GI | Resolve |",
-        "| :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Camera Pose | Tier | TlasBuild | HiZCull P1+P2 | VisRaster P1+P2 | HiZBuild P1+P2 | Sirius GI | Shadow/Spec | Resolve | Post (TAA/Bloom/Vol) |",
+        "| :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ])
     for r in results:
         p = r["passes_us"]
@@ -231,10 +231,15 @@ def render_markdown(results: list[dict], pak_path: Path) -> str:
         vis = p.get("VisRasterP1", 0.0) + p.get("VisRasterP2", 0.0)
         hiz = p.get("HiZBuildP1", 0.0) + p.get("HiZBuildP2", 0.0)
         sir = p.get("SiriusInvalidate", 0.0) + p.get("SiriusUpdate", 0.0) + p.get("SiriusReSTIR", 0.0) + p.get("SiriusDenoise", 0.0)
-        res_us = p.get("ResolveAndUI", 0.0)
+        sspec = p.get("ShadowAndRTAO", 0.0) + p.get("SpecularRT", 0.0)
+        res_us = p.get("ResolveOpaque", p.get("ResolveAndUI", 0.0))
+        post_us = (
+            p.get("MotionVecs", 0.0) + p.get("HalfGBuf", 0.0) + p.get("Volumetrics", 0.0) +
+            p.get("TemporalAA", 0.0) + p.get("Bloom", 0.0) + p.get("AutoExposure", 0.0) + p.get("TonemapAndUI", 0.0)
+        )
         lines.append(
             f"| `{r['label']}` | T{r['tier']} | {p.get('TlasBuild', 0.0):.1f} us | {cull:.1f} us | "
-            f"{vis:.1f} us | {hiz:.1f} us | {sir:.1f} us | {res_us:.1f} us |"
+            f"{vis:.1f} us | {hiz:.1f} us | {sir:.1f} us | {sspec:.1f} us | {res_us:.1f} us | {post_us:.1f} us |"
         )
 
     lines.extend([
@@ -249,7 +254,7 @@ def render_markdown(results: list[dict], pak_path: Path) -> str:
         "python3 bench/run_bistro_bench.py --headless --frames 60 --write-md",
         "```",
         "",
-        "> **Scope Note:** Malphas runs the Bistro Exterior (`2.83M` tris, `1,591` instances, `132` materials, `264` BC7 KTX2 textures) with a single directional sun + Sirius RCPG multi-bounce GI + hardware `VK_KHR_ray_query` shadows + 2-phase Hi-Z indirect culling (`<= 2` CPU draws) and no TAA/Bloom/IBL skybox yet. Multi-light BDA + emissive triangle ReSTIR DI + HDRI skybox IBL are scheduled for the next milestone.",
+        "> **Scope Note:** Malphas runs the Bistro Exterior (`2.83M` tris, `1,591` instances, `132` materials, `264` BC7 KTX2 textures) with the full Sirius Render Core pipeline: 2-phase Hi-Z indirect culling (`<= 2` CPU draws), Visibility Buffer + linear HDR (`B10G11R11`), Motion Vectors + Half-Res G-Buffer, Sirius RCPG + ReSTIR GI (Vose emissive table + 3-pass SVGF), Half-Res Area Sun Shadows + RTAO/GTAO, Heitz GGX VNDF Specular RT/SSR, 270p Volumetric Sun Shafts, 1080p Halton(2,3) Catmull-Rom TAA, 5-Mip Kawase Physical Bloom, 256-Bin Log-Luminance Auto-Exposure, and AgX Punchy filmic tonemapping.",
         "",
     ])
     return "\n".join(lines)

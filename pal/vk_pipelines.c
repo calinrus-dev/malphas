@@ -363,11 +363,11 @@ int32_t malphas_vk_build_gfx_pipeline(
     memset(&cba, 0, sizeof(cba));
     cba.colorWriteMask      = 0xFu;
     cba.blendEnable         = alpha_blend ? VK_TRUE : VK_FALSE;
-    cba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-    cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    cba.srcColorBlendFactor = (alpha_blend == 2u) ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_SRC_ALPHA;
+    cba.dstColorBlendFactor = (alpha_blend == 2u) ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     cba.colorBlendOp        = VK_BLEND_OP_ADD;
     cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-    cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    cba.dstAlphaBlendFactor = (alpha_blend == 2u) ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     cba.alphaBlendOp        = VK_BLEND_OP_ADD;
 
     VkPipelineColorBlendStateCreateInfo cb;
@@ -551,6 +551,7 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
             if (pipe_ok == 0 && malphas_vk_rt_create_pipeline(r, shader_dir) != 0) pipe_ok = -30;
             if (pipe_ok == 0) (void)malphas_vk_sirius_create_pipelines(r, caps, shader_dir);
             if (pipe_ok == 0) (void)malphas_vk_spec_create_pipelines(r, shader_dir);
+            if (pipe_ok == 0) (void)malphas_vk_taa_create_pipelines(r, shader_dir);
         }
     }
 
@@ -572,6 +573,7 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
 
 void malphas_vk_destroy_pipelines(MalphasVkRenderer* r) {
     if (!r || !r->device) return;
+    malphas_vk_taa_destroy_pipelines(r);
     malphas_vk_spec_destroy_pipelines(r);
     malphas_vk_post_destroy_pipelines(r);
     malphas_vk_sirius_destroy_pipelines(r);

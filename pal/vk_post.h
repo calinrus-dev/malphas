@@ -70,13 +70,17 @@ VkImage     malphas_vk_post_hdr_image(const struct MalphasVkRenderer* r);
 VkImageView malphas_vk_post_hdr_view(const struct MalphasVkRenderer* r);
 VkImage     malphas_vk_post_motion_image(const struct MalphasVkRenderer* r);
 VkImageView malphas_vk_post_motion_view(const struct MalphasVkRenderer* r);
+uint32_t    malphas_vk_post_raw_hdr_slot(const struct MalphasVkRenderer* r);
+uint32_t    malphas_vk_post_motion_slot(const struct MalphasVkRenderer* r);
 uint32_t    malphas_vk_post_is_ready(const struct MalphasVkRenderer* r);
 
 uint64_t malphas_vk_post_update_frame_ext(
     struct MalphasVkRenderer* r,
     uint32_t                  fi,
-    const void*               camera_96b,
-    uint64_t                  frame_index
+    void*                     camera_96b,
+    uint64_t                  frame_index,
+    uint32_t                  vp_w,
+    uint32_t                  vp_h
 );
 
 void malphas_vk_post_record_motion(

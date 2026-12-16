@@ -207,7 +207,7 @@ int32_t malphas_vk_renderer_draw_frame(
     memset(sg, 0, sizeof(*sg));
     sg->bda_dirty_aabbs         = r->buf_dirty_aabbs.bda;
     sg->bda_guide_readback      = r->buf_guide_readback[fi].bda;
-    sg->bda_radiance_staging    = malphas_vk_post_update_frame_ext(r, fi, cam, frame->frame_index);
+    sg->bda_radiance_staging    = malphas_vk_post_update_frame_ext(r, fi, cam, frame->frame_index, vp_w, vp_h);
     sg->bda_materials           = r->buf_materials.bda;
     sg->base_cell_size          = 0.45f;
     sg->inv_base_cell_size      = 1.0f / 0.45f;
@@ -436,8 +436,23 @@ int32_t malphas_vk_renderer_draw_frame(
     malphas_rg_pass_use(rg, p_resolve, r_sirius, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
     malphas_rg_pass_use(rg, p_resolve, post_ready ? r_hdr : r_swap, MALPHAS_RG_USAGE_COLOR_WRITE);
 
-    uint32_t p_tonemap = UINT32_MAX;
+    const uint32_t taa_ready = (post_ready && malphas_vk_taa_is_ready(r)) ? 1u : 0u;
+    uint32_t p_vol = UINT32_MAX, p_taa = UINT32_MAX, p_bloom = UINT32_MAX, p_exp = UINT32_MAX, p_tonemap = UINT32_MAX;
     if (post_ready) {
+        if (taa_ready) {
+            p_vol = malphas_rg_add_pass(rg, "Volumetrics", MALPHAS_RG_PASS_COMPUTE, 1u);
+            malphas_rg_pass_use(rg, p_vol, r_sirius, MALPHAS_RG_USAGE_COMPUTE_READ);
+            malphas_rg_pass_use(rg, p_vol, r_motion, MALPHAS_RG_USAGE_COMPUTE_READ);
+            p_taa = malphas_rg_add_pass(rg, "TemporalAA", MALPHAS_RG_PASS_GRAPHICS, 1u);
+            malphas_rg_pass_use(rg, p_taa, r_hdr, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
+            malphas_rg_pass_use(rg, p_taa, r_motion, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
+            malphas_rg_pass_use(rg, p_taa, r_depth, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
+            malphas_rg_pass_use(rg, p_taa, r_vis, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
+            p_bloom = malphas_rg_add_pass(rg, "Bloom", MALPHAS_RG_PASS_GRAPHICS, 1u);
+            malphas_rg_pass_use(rg, p_bloom, r_hdr, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
+            p_exp = malphas_rg_add_pass(rg, "AutoExposure", MALPHAS_RG_PASS_COMPUTE, 1u);
+            malphas_rg_pass_use(rg, p_exp, r_vis, MALPHAS_RG_USAGE_COMPUTE_READ);
+        }
         p_tonemap = malphas_rg_add_pass(rg, "TonemapAndUI", MALPHAS_RG_PASS_GRAPHICS, 1u);
         malphas_rg_pass_use(rg, p_tonemap, r_hdr, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
         malphas_rg_pass_use(rg, p_tonemap, r_vis, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
@@ -637,6 +652,24 @@ int32_t malphas_vk_renderer_draw_frame(
     r->cmd_end_rendering(cb);
     if (post_ready) {
         malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_resolve].ts_end, 1u);
+        if (taa_ready) {
+            malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_vol);
+            malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_vol].ts_begin, 0u);
+            malphas_vk_taa_record_volumetrics(r, cb, &pc, frame, vp_x, vp_y, vp_w, vp_h);
+            malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_vol].ts_end, 1u);
+            malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_taa);
+            malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_taa].ts_begin, 0u);
+            malphas_vk_taa_record_taa(r, cb, &pc, frame, vp_x, vp_y, vp_w, vp_h);
+            malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_taa].ts_end, 1u);
+            malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_bloom);
+            malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_bloom].ts_begin, 0u);
+            malphas_vk_taa_record_bloom(r, cb, &pc, frame, vp_x, vp_y, vp_w, vp_h);
+            malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_bloom].ts_end, 1u);
+            malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_exp);
+            malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_exp].ts_begin, 0u);
+            malphas_vk_taa_record_exposure(r, cb, &pc, frame, vp_x, vp_y, vp_w, vp_h);
+            malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_exp].ts_end, 1u);
+        }
         malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_tonemap);
         malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_tonemap].ts_begin, 0u);
         malphas_vk_post_record_tonemap(r, cb, img_idx, &pc, vp_x, vp_y, vp_w, vp_h);
@@ -750,6 +783,7 @@ void malphas_vk_renderer_destroy(void* renderer) {
         malphas_vk_destroy_ui_atlas(r);
         malphas_vk_destroy_renderer_buffers(r);
         malphas_vk_destroy_pipelines(r);
+        malphas_vk_taa_destroy(r);
         malphas_vk_spec_destroy(r);
         malphas_vk_post_destroy(r);
         malphas_vk_sirius_destroy(r);

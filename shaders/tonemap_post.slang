@@ -1,6 +1,15 @@
-// SiriusCore: HDR -> Display Filmic Tonemap Composite (AgX Punchy / ACES / Neutral, sRGB-Safe, Selection & Guide Overlay).
+// SiriusPost: HDR -> Display Filmic Tonemap Composite
+// Consumes TAA-resolved HDR, 270p Volumetric Sun Shafts, 5-Mip Kawase Physical Bloom,
+// and 256-Bin Log-Luminance Auto-Exposure with AgX Punchy / ACES / Neutral, R2 Dither, and sRGB guard.
 
 #include "scene_common.slang"
+
+struct AutoExposureTail16 {
+    float avg_lum;
+    float adapted_ev;
+    float exp_mul;
+    float initialized;
+};
 
 [[vk::push_constant]]
 ConstantBuffer<FramePushConstants128> pc;
@@ -43,6 +52,15 @@ float4 fs_tonemap(TonemapVSOut input, float4 frag_coord : SV_Position) : SV_Targ
     bool has_ext = (ext_bda != 0ULL);
 
     float2 fb_uv = frag_coord.xy / float2(max(float(pc.fb_width), 1.0f), max(float(pc.fb_height), 1.0f));
+    float2 vp_uv = fb_uv;
+    if (has_g) {
+        float vp_x = float(pc.bda_sirius_globals[0].pad.y & 0xFFFFu);
+        float vp_y = float((pc.bda_sirius_globals[0].pad.y >> 16u) & 0xFFFFu);
+        float vp_w = max(float(pc.bda_sirius_globals[0].pad.z & 0xFFFFu), 1.0f);
+        float vp_h = max(float((pc.bda_sirius_globals[0].pad.z >> 16u) & 0xFFFFu), 1.0f);
+        vp_uv = saturate((frag_coord.xy - float2(vp_x, vp_y)) / float2(vp_w, vp_h));
+    }
+
     float3 hdr = float3(0.0f, 0.0f, 0.0f);
     if (has_ext && ext[0].hdr_tex_slot < 4096u) {
         hdr = g_bindless_textures[NonUniformResourceIndex(ext[0].hdr_tex_slot)]
@@ -103,7 +121,18 @@ float4 fs_tonemap(TonemapVSOut input, float4 frag_coord : SV_Position) : SV_Targ
     if (pc.bda_camera != nullptr) {
         lh = ((GpuLightEnvHeader32*)(uint64_t(pc.bda_camera) + 96ULL))[0];
     }
-    float exp_mul = ((lh.flags & ENV_FLAG_EXPOSURE) != 0u) ? exp2(-lh.exposure_ev100) : 1.0f;
+
+    float exp_mul = 1.0f;
+    if (has_ext && ext[0].bda_auto_exposure != 0ULL) {
+        AutoExposureTail16* ae = (AutoExposureTail16*)(ext[0].bda_auto_exposure + 1024ULL);
+        float em = ae[0].exp_mul;
+        if (ae[0].initialized > 0.5f && !isnan(em) && !isinf(em)) {
+            exp_mul = clamp(em, 0.55f, 2.20f);
+        }
+    }
+    if ((lh.flags & ENV_FLAG_EXPOSURE) != 0u) {
+        exp_mul *= exp2(-lh.exposure_ev100);
+    }
 
     // Studio grid background bypasses filmic curve for exact Workbench obsidian chrome match
     bool want_sky = (has_g && ((pc.bda_sirius_globals[0].flags & SIRIUS_FLAG_OUTDOOR_SKY) != 0u)) || (lh.sky_mode != 0u);
@@ -111,7 +140,26 @@ float4 fs_tonemap(TonemapVSOut input, float4 frag_coord : SV_Position) : SV_Targ
     if (entity_id == 0u && !want_sky) {
         col = saturate(hdr);
     } else {
-        col = apply_tonemap_srgb(max(hdr, float3(0.0f, 0.0f, 0.0f)) * exp_mul, lh.tonemap_mode);
+        float3 lit = max(hdr, float3(0.0f, 0.0f, 0.0f));
+        if (has_ext && ext[0].vol_tex_slot < 4096u) {
+            float4 vol = g_bindless_textures[NonUniformResourceIndex(ext[0].vol_tex_slot)]
+                .SampleLevel(g_bindless_samplers[0], vp_uv, 0.0f);
+            if (!any(isnan(vol)) && !any(isinf(vol))) {
+                lit = lit * saturate(vol.a) + max(vol.rgb, float3(0.0f, 0.0f, 0.0f));
+            }
+        }
+        if (has_ext && ext[0].bloom_tex_slot < 4096u) {
+            float3 bloom = g_bindless_textures[NonUniformResourceIndex(ext[0].bloom_tex_slot)]
+                .SampleLevel(g_bindless_samplers[0], saturate(fb_uv), 0.0f).rgb;
+            if (!any(isnan(bloom)) && !any(isinf(bloom))) {
+                lit += max(bloom, float3(0.0f, 0.0f, 0.0f)) * 0.048f;
+            }
+        }
+        col = apply_tonemap_srgb(lit * exp_mul, lh.tonemap_mode);
+        // R2 quasi-random dither eliminates 8-bit banding in skies & soft shafts
+        float2 r2p = float2(px) + float2(float(pc.frame_index & 63u) * 1.6180339f, float((pc.frame_index * 3u) & 63u) * 1.3247179f);
+        float dither = (frac(dot(r2p, float2(0.7548776662f, 0.5698402909f))) - 0.5f) * (1.0f / 255.0f);
+        col = saturate(col + float3(dither, dither, dither));
     }
 
     if (pc.ui_primitive_count > 0u && selected_id != 0u && entity_id == selected_id) {
