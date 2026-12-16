@@ -10,11 +10,7 @@
 [[vk::push_constant]]
 ConstantBuffer<FramePushConstants128> pc;
 
-[[vk::binding(2, 0)]]
-Texture2D g_bindless_textures[];
-
-[[vk::binding(3, 0)]]
-SamplerState g_bindless_samplers[16];
+#include "alpha_mask.slang"
 
 struct VSOut {
     float4 sv_pos : SV_Position;
@@ -70,17 +66,6 @@ VSOut vs_main(
 
 [shader("fragment")]
 uint2 fs_main(VSOut input, uint prim_id : SV_PrimitiveID) : SV_Target0 {
-    if (pc.bda_sirius_globals != nullptr && pc.bda_sirius_globals[0].bda_materials != 0ULL) {
-        uint mcnt = max(pc.bda_sirius_globals[0].pad.x, 1u);
-        uint midx = (input.material_id > 0u) ? ((input.material_id - 1u) % mcnt) : 0u;
-        GpuMaterialTexInfo16* tinfos = (GpuMaterialTexInfo16*)(pc.bda_sirius_globals[0].bda_materials + uint64_t(MAX_GPU_MATERIALS_GPU) * 32ULL);
-        GpuMaterialTexInfo16 ti = tinfos[midx];
-        if ((ti.flags & 4u) != 0u && (ti.flags & 1u) != 0u && ti.albedo_slot < 4096u) {
-            float cutoff = float((ti.flags >> 8u) & 0xFFu) * (1.0f / 255.0f);
-            float alpha = g_bindless_textures[NonUniformResourceIndex(ti.albedo_slot)]
-                .Sample(g_bindless_samplers[1], input.uv * ti.uv_scale).a;
-            if (alpha < cutoff) discard;
-        }
-    }
+    if (!mask_solid(mask_material(pc.bda_sirius_globals, input.material_id), input.uv)) discard;
     return uint2(input.entity_id, (prim_id & 0x003FFFFFu) | ((input.material_id & 0x3FFu) << 22u));
 }

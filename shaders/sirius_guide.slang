@@ -14,6 +14,7 @@
 Texture2D<uint2> g_vis_buffer;
 
 #ifdef USE_HW_RAY_QUERY
+#include "alpha_mask.slang"
 [[vk::binding(5, 0)]]
 RaytracingAccelerationStructure g_tlas;
 #endif
@@ -295,9 +296,9 @@ bool test_shadow_ray_sirius(float3 ro, float3 rd, uint ignore_inst, uint inst_ca
     ray.Direction = rd;
     ray.TMin      = 0.012f;
     ray.TMax      = 64.0f;
-    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> q;
-    q.TraceRayInline(g_tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE, 0x01u, ray);
-    q.Proceed();
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+    q.TraceRayInline(g_tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0x01u, ray);
+    commit_masked_hits(q, spc.bda_inst_meta, spc.bda_mesh_assets, spc.bda_sirius_globals);
     return (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT);
 #else
     GuideRay ray = guide_ray(rd, inst_cap);
@@ -372,9 +373,9 @@ bool trace_scene_ray(
     ray.Direction = rd;
     ray.TMin      = 0.012f;
     ray.TMax      = 64.0f;
-    RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
-    q.TraceRayInline(g_tlas, RAY_FLAG_FORCE_OPAQUE, 0xFFu, ray);
-    q.Proceed();
+    RayQuery<RAY_FLAG_NONE> q;
+    q.TraceRayInline(g_tlas, RAY_FLAG_NONE, 0xFFu, ray);
+    commit_masked_hits(q, spc.bda_inst_meta, spc.bda_mesh_assets, spc.bda_sirius_globals);
     if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
 
     uint hit_i = q.CommittedInstanceID();

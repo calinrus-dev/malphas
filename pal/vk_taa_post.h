@@ -55,9 +55,13 @@ typedef struct TaaPostPush128GPU {
     float    dt_seconds;
     float    param0;
     float    param1;
-    uint32_t pad[4];
+    uint64_t bda_inst_meta;
+    uint64_t bda_mesh_assets;
 } TaaPostPush128GPU;
 MALPHAS_STATIC_ASSERT(sizeof(TaaPostPush128GPU) == 128, "TaaPostPush128GPU must be 128 bytes");
+
+MALPHAS_STATIC_ASSERT(offsetof(TaaPostPush128GPU, bda_inst_meta) == 112, "Volumetric metadata offset");
+MALPHAS_STATIC_ASSERT(offsetof(TaaPostPush128GPU, bda_mesh_assets) == 120, "Volumetric mesh offset");
 
 struct MalphasVkRenderer;
 

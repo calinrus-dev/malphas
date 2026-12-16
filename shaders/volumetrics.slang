@@ -45,17 +45,14 @@ struct TaaPostPush128 {
     float    dt_seconds;
     float    param0;
     float    param1;
-    uint4    pad;
+    GpuInstanceMeta* bda_inst_meta;
+    uint64_t bda_mesh_assets;
 };
 
 [[vk::push_constant]]
 ConstantBuffer<TaaPostPush128> tpc;
 
-[[vk::binding(2, 0)]]
-Texture2D g_bindless_textures[];
-
-[[vk::binding(3, 0)]]
-SamplerState g_bindless_samplers[16];
+#include "alpha_mask.slang"
 
 [[vk::binding(4, 0)]]
 [[vk::image_format("rgba16f")]]
@@ -103,14 +100,14 @@ float sample_sdf_vol(uint64_t bda_sdf, float3 p) {
 
 float trace_vol_sun_vis(float3 p, float3 sun_dir) {
 #ifdef USE_HW_RAY_QUERY
-    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> rq;
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> rq;
     RayDesc ray;
     ray.Origin    = p;
     ray.Direction = sun_dir;
     ray.TMin      = 0.08f;
     ray.TMax      = 96.0f;
     rq.TraceRayInline(g_tlas, 0u, 0xFFu, ray);
-    rq.Proceed();
+    commit_masked_hits(rq, tpc.bda_inst_meta, tpc.bda_mesh_assets, (SiriusGlobalsGPU*)tpc.bda_sirius_globals);
     return (rq.CommittedStatus() == COMMITTED_NOTHING) ? 1.0f : 0.0f;
 #else
     if (tpc.bda_sdf_clipmap == 0ULL) return 1.0f;

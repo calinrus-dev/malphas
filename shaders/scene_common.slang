@@ -127,6 +127,19 @@ float3 resolve_albedo(float3 factor, float3 texel, uint flags) {
     return (flags & MAT_FLAG_RAW_ALBEDO) != 0u ? factor * texel : texel;
 }
 
+static const uint MAT_FLAG_ALPHA_MASK = 4u;
+
+bool mask_has_texture(GpuMaterialTexInfo16 ti) {
+    return (ti.flags & MAT_FLAG_ALPHA_MASK) != 0u && (ti.flags & 1u) != 0u && ti.albedo_slot < 4096u;
+}
+
+bool mask_passes(uint flags, float texel_alpha) {
+    // Both factors in materials_flags.bin are UNORM8. Compare in byte units to preserve equality.
+    float base = float((flags >> 16u) & 255u);
+    float cutoff = float((flags >> 8u) & 255u);
+    return (flags & MAT_FLAG_ALPHA_MASK) == 0u || base * texel_alpha >= cutoff;
+}
+
 struct SiriusGlobalsGPU {
     uint64_t bda_dirty_aabbs;
     uint64_t bda_guide_readback;

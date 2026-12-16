@@ -262,6 +262,7 @@ def bake_sponza2022_mpak(gltf_path: Path, out_mpak: Path, ktx_bin: Path, max_tex
         pbr = m.get("pbrMetallicRoughness", {})
         bc = pbr.get("baseColorFactor", [1.0, 1.0, 1.0, 1.0])
         em = m.get("emissiveFactor", [0.0, 0.0, 0.0])
+        alpha_mask = str(m.get("alphaMode", "OPAQUE")).upper() == "MASK"
         rough = float(pbr.get("roughnessFactor", 0.6))
         metal = float(pbr.get("metallicFactor", 0.0))
         materials.append(
@@ -270,7 +271,8 @@ def bake_sponza2022_mpak(gltf_path: Path, out_mpak: Path, ktx_bin: Path, max_tex
                 roughness=rough,
                 emissive=(float(em[0]), float(em[1]), float(em[2])),
                 metallic=metal,
-                alpha_mask=(str(m.get("alphaMode", "OPAQUE")).upper() == "MASK"),
+                alpha_mask=alpha_mask,
+                base_alpha=float(bc[3]) if alpha_mask and len(bc) >= 4 else 1.0,
                 double_sided=bool(m.get("doubleSided", False)),
                 alpha_cutoff=max(0.0, min(1.0, float(m.get("alphaCutoff", 0.5)))),
             )
