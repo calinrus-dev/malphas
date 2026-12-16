@@ -63,6 +63,7 @@ float4 fs_forward_alpha(AlphaVSOut input, float4 frag_coord : SV_Position) : SV_
     if (dot(N, V) < 0.0f) N = -N;
     float3 R = reflect(-V, N);
     float3 sun = normalize(pc.sun_dir);
+    float sun_scale = load_light_environment(uint64_t(pc.bda_camera)).sun_intensity;
 
     float3 albedo = float3(0.85f, 0.92f, 0.96f);
     float  rough  = 0.08f;
@@ -102,7 +103,7 @@ float4 fs_forward_alpha(AlphaVSOut input, float4 frag_coord : SV_Position) : SV_
     float3 env = has_ibl
         ? g_bindless_textures[NonUniformResourceIndex(ext[0].pad.x)]
               .SampleLevel(g_bindless_samplers[1], equirect_uv_from_dir(R), rough * float(ext[0].pad.y - 1u)).rgb
-        : eval_physical_sky(R, sun, 1u) * 0.65f;
+        : eval_physical_sky(R, sun, 1u, sun_scale) * 0.65f;
 
     // Beer-Lambert glass absorption tint (thicker optical path at grazing angles)
     float3 absorb = exp(-(1.0f - saturate(albedo)) * (0.45f / max(ndv, 0.25f)));
@@ -120,11 +121,11 @@ float4 fs_forward_alpha(AlphaVSOut input, float4 frag_coord : SV_Position) : SV_
         float bg_b = g_bindless_textures[NonUniformResourceIndex(pc.pad.z)]
             .SampleLevel(g_bindless_samplers[0], saturate(screen_uv + offset - disp), 0.0f).b;
         float3 refr_col = float3(bg_r, bg_g, bg_b) * absorb;
-        float3 col = refr_col * (1.0f - fresnel) + env * fresnel + float3(5.85f, 4.45f, 2.75f) * spec;
+        float3 col = refr_col * (1.0f - fresnel) + env * fresnel + SUN_RADIANCE * sun_scale * spec;
         return float4(max(col, float3(0.0f, 0.0f, 0.0f)), saturate(max(alpha * 1.25f, 0.72f)));
     }
 
-    float3 col = albedo * absorb * 0.22f + env * fresnel + float3(5.85f, 4.45f, 2.75f) * spec;
+    float3 col = albedo * absorb * 0.22f + env * fresnel + SUN_RADIANCE * sun_scale * spec;
     float out_a = saturate(max(alpha, fresnel * 0.85f));
     return float4(max(col, float3(0.0f, 0.0f, 0.0f)), out_a);
 }

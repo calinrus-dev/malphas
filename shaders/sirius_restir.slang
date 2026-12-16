@@ -128,7 +128,7 @@ float3 sample_cosine_hemisphere(float3 N, float u1, float u2) {
     return normalize(T * x + B * y + N * z);
 }
 
-float3 eval_sky_indirect(float3 rd, float3 sun, uint sky_mode) {
+float3 eval_sky_indirect(float3 rd, float3 sun, uint sky_mode, float sun_scale) {
     float3 d = normalize(rd);
     float h = saturate(d.y);
     float3 zenith  = (sky_mode == 2u) ? float3(0.025f, 0.045f, 0.11f) : float3(0.14f, 0.34f, 0.72f);
@@ -138,7 +138,7 @@ float3 eval_sky_indirect(float3 rd, float3 sun, uint sky_mode) {
     float cos_t = max(dot(d, normalize(sun)), 0.0f);
     float mie = pow(cos_t, 6.0f) * 0.12f;
     float3 tint = (sky_mode == 2u) ? float3(0.85f, 0.40f, 0.18f) : float3(0.95f, 0.88f, 0.75f);
-    return sky * ((sky_mode == 2u) ? 0.65f : 0.82f) + tint * mie;
+    return sky * ((sky_mode == 2u) ? 0.65f : 0.82f) + tint * mie * sun_scale;
 }
 
 float3 sample_guided_defensive_mis(LightGuideCellVis cell, float u_sel, float u1, float u2, out float out_pdf) {
@@ -383,7 +383,7 @@ float3 eval_vose_emissive_di(
 }
 
 bool trace_secondary_bounce(
-    float3 ro, float3 rd, float3 sun, float3 sun_rad, bool outdoor, uint sky_mode, bool small_studio,
+    float3 ro, float3 rd, float3 sun, float sun_scale, bool outdoor, uint sky_mode, bool small_studio,
     out float3 out_rad, out float out_dist
 ) {
     out_rad = float3(0.0f, 0.0f, 0.0f);
@@ -448,7 +448,7 @@ bool trace_secondary_bounce(
 
         float nds = max(dot(hn, sun), 0.0f);
         float sun_vis = (nds > 0.02f) ? (trace_visibility_ray(hp + hn * 0.03f, sun, 96.0f) ? 1.0f : 0.0f) : 0.0f;
-        float3 direct_irrad = sun_rad * (nds * sun_vis * (1.0f / PI));
+        float3 direct_irrad = SUN_RADIANCE * sun_scale * (nds * sun_vis * (1.0f / PI));
 
         // Infinite multi-bounce via Sirius World Cache lookup at secondary hit
         float3 cache_rad = float3(0.0f, 0.0f, 0.0f);
@@ -494,7 +494,7 @@ bool trace_secondary_bounce(
     }
 #endif
     if (outdoor || sky_mode != 0u) {
-        out_rad = eval_sky_indirect(rd, sun, sky_mode);
+        out_rad = eval_sky_indirect(rd, sun, sky_mode, sun_scale);
     } else {
         float up_t = saturate(rd.y * 0.5f + 0.5f);
         out_rad = lerp(float3(0.015f, 0.018f, 0.025f), float3(0.048f, 0.062f, 0.088f), up_t);
@@ -560,9 +560,7 @@ void cs_sirius_restir(uint3 tid : SV_DispatchThreadID) {
     uint sflags = has_g ? rpc.bda_sirius_globals[0].flags : 0u;
     bool outdoor = (sflags & SIRIUS_FLAG_OUTDOOR_SKY) != 0u;
     bool small_studio = (sflags & SIRIUS_FLAG_SMALL_STUDIO) != 0u;
-    GpuLightEnvHeader32 lh = ((GpuLightEnvHeader32*)(rpc.bda_camera + 96ULL))[0];
-    float sun_scale = (lh.sun_intensity > 0.001f) ? lh.sun_intensity : 1.0f;
-    float3 sun_rad = float3(5.85f, 4.45f, 2.75f) * sun_scale;
+    GpuLightEnvHeader32 lh = load_light_environment(rpc.bda_camera);
 
     uint rng_seed = idx ^ (rpc.frame_index * 747796405u + 17u);
     uint rng = pcg_u32(rng_seed);
@@ -608,7 +606,7 @@ void cs_sirius_restir(uint3 tid : SV_DispatchThreadID) {
         float3 rad = float3(0.0f, 0.0f, 0.0f);
         float dist = 48.0f;
         if (cos_w > 0.01f) {
-            trace_secondary_bounce(ro, rd, sun, sun_rad, outdoor, lh.sky_mode, small_studio, rad, dist);
+            trace_secondary_bounce(ro, rd, sun, lh.sun_intensity, outdoor, lh.sky_mode, small_studio, rad, dist);
             rad *= cos_w;
         }
         float inv_pdf = (1.0f / PI) / max(pdf, 1e-4f);

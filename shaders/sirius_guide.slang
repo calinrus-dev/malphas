@@ -494,14 +494,14 @@ bool trace_scene_ray(
 #endif
 }
 
-float3 eval_studio_sky(float3 rd, float3 sun) {
+float3 eval_studio_sky(float3 rd, float3 sun, float sun_scale) {
     float up_t = saturate(rd.y * 0.5f + 0.5f);
     float3 zenith  = float3(0.14f, 0.22f, 0.36f);
     float3 horizon = float3(0.09f, 0.11f, 0.15f);
     float3 ground  = float3(0.03f, 0.035f, 0.045f);
     float3 sky = (rd.y >= 0.0f) ? lerp(horizon, zenith, pow(up_t, 0.85f)) : lerp(horizon, ground, saturate(-rd.y));
     float sun_glow = pow(max(dot(rd, sun), 0.0f), 16.0f) * 0.28f;
-    return sky + float3(1.0f, 0.90f, 0.72f) * sun_glow;
+    return sky + float3(1.0f, 0.90f, 0.72f) * sun_glow * sun_scale;
 }
 
 bool aabb_overlaps(float3 a_min, float3 a_max, float3 b_min, float3 b_max) {
@@ -630,7 +630,8 @@ void cs_sirius_update(uint3 tid : SV_DispatchThreadID) {
     // Adreno rejects a direct pointer bitcast between the cell and bucket types.
     LightGuideBucket128* table = (LightGuideBucket128*)uint64_t(spc.bda_light_guides);
     float3 sun = normalize(spc.sun_dir);
-    float3 sun_rad = float3(2.65f, 2.42f, 2.08f);
+    float sun_scale = load_light_environment(spc.bda_camera).sun_intensity;
+    float3 sun_rad = float3(2.65f, 2.42f, 2.08f) * sun_scale;
     float bin_e[16];
     float max_e = 0.001f;
     float3 irrad_acc = float3(0.0f, 0.0f, 0.0f);
@@ -678,7 +679,7 @@ void cs_sirius_update(uint3 tid : SV_DispatchThreadID) {
                         l_dir += hm.albedo * float3(0.08f, 0.09f, 0.11f);
                     }
                 } else {
-                    l_dir = eval_studio_sky(rd, sun);
+                    l_dir = eval_studio_sky(rd, sun, sun_scale);
                 }
             }
 

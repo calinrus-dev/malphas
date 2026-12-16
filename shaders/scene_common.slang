@@ -54,6 +54,17 @@ struct GpuLightEnvHeader32 {
     float fog_density;
 };
 
+GpuLightEnvHeader32 load_light_environment(uint64_t camera) {
+    GpuLightEnvHeader32 env = (GpuLightEnvHeader32)0;
+    if (camera != 0ULL) env = ((GpuLightEnvHeader32*)(camera + 96ULL))[0];
+    // Scene sync writes both intensities with ENV_FLAG_AMBIENT. Exposure alone can be overridden.
+    bool explicit_zero = (env.flags & ENV_FLAG_AMBIENT) != 0u && env.sun_intensity == 0.0f;
+    if (!(env.sun_intensity > 0.0f || explicit_zero)) env.sun_intensity = 1.0f;
+    return env;
+}
+
+static const float3 SUN_RADIANCE = float3(5.85f, 4.45f, 2.75f);
+
 struct GpuLight64 {
     float4 pos_range;        // xyz = world pos, w = range
     float4 color_intensity;  // rgb = linear color, w = intensity
@@ -523,7 +534,7 @@ float3 apply_tonemap_srgb(float3 hdr, uint mode) {
 }
 
 // Physical Rayleigh + Mie Atmospheric Sky & Sun Disc
-float3 eval_physical_sky(float3 ray_dir, float3 sun_dir, uint sky_mode) {
+float3 eval_physical_sky(float3 ray_dir, float3 sun_dir, uint sky_mode, float sun_scale) {
     float3 d = normalize(ray_dir);
     float3 s = normalize(sun_dir);
     float h = saturate(d.y);
@@ -538,7 +549,7 @@ float3 eval_physical_sky(float3 ray_dir, float3 sun_dir, uint sky_mode) {
     float mie_halo = pow(cos_t, 8.0f) * 0.28f + pow(cos_t, 64.0f) * 0.65f;
     float sun_disc = smoothstep(0.99935f, 0.99975f, cos_t) * 14.0f;
     float3 sun_tint = (sky_mode == 2u) ? float3(1.0f, 0.45f, 0.20f) : float3(1.0f, 0.92f, 0.78f);
-    return (sky * ((sky_mode == 2u) ? 0.85f : 1.38f)) + sun_tint * (mie_halo + sun_disc);
+    return (sky * ((sky_mode == 2u) ? 0.85f : 1.38f)) + sun_tint * (mie_halo + sun_disc) * sun_scale;
 }
 
 // Equirectangular UV projection for HDRI IBL sampling

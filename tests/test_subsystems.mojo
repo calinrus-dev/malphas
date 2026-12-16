@@ -92,6 +92,7 @@ from ecs.world import (
 from scene.scene_components import (
     CAMERA_LIGHT_ARRAY_OFFSET,
     CAMERA_LIGHT_HEADER_OFFSET,
+    ENV_FLAG_AMBIENT,
     GpuLight64,
     GpuLightEnvHeader32,
     LIGHT_FLAG_ENABLED,
@@ -1134,6 +1135,7 @@ def test_scene_light_counts_and_gpu_capacity() raises:
             if spawned == 257:
                 # The light cap must not hide a later environment.
                 var env = SceneEnvironment.outdoor_daylight()
+                env.sun_intensity = 0.0
                 assert_true(ecs_set_typed[SceneEnvironment](w, _tracked_alloc, _tracked_free, eid, cids.env_cid, env))
         var packed = min(requested, 256)
         for run in range(2):
@@ -1149,6 +1151,11 @@ def test_scene_light_counts_and_gpu_capacity() raises:
             assert_equal(hdr[].light_count, UInt32(packed))
             if requested == 257:
                 assert_equal(hdr[].sky_mode, SKY_MODE_ATMOSPHERE)
+                assert_true((hdr[].flags & ENV_FLAG_AMBIENT) != 0)
+                assert_equal(hdr[].sun_intensity, Float32(0.0))
+            else:
+                assert_equal(hdr[].flags & ENV_FLAG_AMBIENT, UInt32(0))
+                assert_equal(hdr[].sun_intensity, Float32(1.0))
             for i in range(packed):
                 assert_equal(lights[unsafe_offset=i].pos_x, Float32(i + 1))
             for i in range(CAMERA_LIGHT_HEADER_OFFSET // 4):
