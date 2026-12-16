@@ -30,6 +30,24 @@ typedef struct MalphasBenchStats {
     uint32_t seen_frames;
 } MalphasBenchStats;
 
+typedef struct MalphasBenchClock {
+    double   older_sec;
+    double   newer_sec;
+    uint32_t next_frame;
+} MalphasBenchClock;
+
+/* At frame N the GPU reports N-2. Keep the first start time across retries. */
+static inline int32_t malphas_bench_frame_wall_us(
+    MalphasBenchClock* timer, uint32_t frame, double now_sec, double* wall_us
+) {
+    if (frame != timer->next_frame) return 0;
+    *wall_us = (timer->newer_sec - timer->older_sec) * 1e6;
+    timer->older_sec = timer->newer_sec;
+    timer->newer_sec = now_sec;
+    ++timer->next_frame;
+    return frame >= 2u;
+}
+
 void    malphas_bench_config_init(MalphasBenchConfig* cfg);
 int32_t malphas_bench_parse_arg(MalphasBenchConfig* cfg, int argc, char** argv, int* io_idx);
 void    malphas_bench_write_camera(

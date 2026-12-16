@@ -501,6 +501,18 @@ int main(void) {
         const float lcx = cam96.vp[0]*0.0f + cam96.vp[4]*2.0f + cam96.vp[8]*0.0f  + cam96.vp[12];
         CHECK(lcw > 1.0f && fabsf(lcx / lcw) < 1e-3f, "lookat target projects to center");
 
+        MalphasBenchClock timer = {0};
+        double wall_us;
+        CHECK(!malphas_bench_frame_wall_us(&timer, 0u, 36000.000, &wall_us), "first frame");
+        CHECK(!malphas_bench_frame_wall_us(&timer, 1u, 36000.016, &wall_us), "second frame");
+        CHECK(malphas_bench_frame_wall_us(&timer, 2u, 36000.041, &wall_us) &&
+              fabs(wall_us - 16000.0) < 0.001, "GPU frame 0 uses start 0 to start 1");
+        CHECK(!malphas_bench_frame_wall_us(&timer, 2u, 36000.052, &wall_us), "skip retry");
+        CHECK(malphas_bench_frame_wall_us(&timer, 3u, 36000.080, &wall_us) &&
+              fabs(wall_us - 25000.0) < 0.001, "GPU frame 1 keeps the original frame 2 start");
+        CHECK(malphas_bench_frame_wall_us(&timer, 4u, 36000.090, &wall_us) &&
+              fabs(wall_us - 39000.0) < 0.001, "GPU frame 2 includes retry time");
+
         MalphasBenchStats st;
         malphas_bench_stats_init(&st, 4u);
         for (uint32_t k = 0u; k < 8u; ++k) {

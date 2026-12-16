@@ -117,7 +117,7 @@ def run_camera(
     else:
         env.pop("MALPHAS_DISABLE_RT", None)
 
-    print(f"+ [{label}] {'Tier-0 SDF' if disable_rt else 'Tier-1 RT'} ({width}x{height}, {frames}f)...", flush=True)
+    print(f"+ [{label}] {'Tier-0 SDF' if disable_rt else 'RT auto'} ({width}x{height}, {frames}f)...", flush=True)
     proc = subprocess.run(cmd, env=env, capture_output=True, text=True, check=True)
     combined = proc.stdout + "\n" + proc.stderr
 
@@ -130,7 +130,7 @@ def run_camera(
 
     res = {
         "label": m_sum.group(1),
-        "tier": 0 if disable_rt else (int(m_live.group(4)) if m_live else 1),
+        "tier": int(m_tel.group(11)),
         "backend": m_live.group(1) if m_live else "unknown",
         "gpu": m_live.group(2) if m_live else "unknown",
         "vk": m_live.group(3) if m_live else "1.3",
@@ -158,6 +158,11 @@ def run_camera(
         "hiz_occ": int(m_tel.group(16)),
         "passes_us": parse_passes(m_tel.group(17)),
     }
+    if (res["frames"] != frames or min(res["avg_gpu_ms"], res["avg_wall_ms"]) <= 0
+            or (disable_rt and res["rt_enabled"])):
+        raise RuntimeError(f"Invalid frame sample or RT path for {label}: {m_sum[0]}")
+    if headless and ((m_live and res["backend"] != "headless_vk") or (res["width"], res["height"]) != (width, height)):
+        raise RuntimeError(f"Unexpected headless target for {label}: {m_sum[0]}")
     if m_mesh:
         lm = m_mesh[-1]
         res["scene"] = {
@@ -178,8 +183,8 @@ def run_camera(
         except Exception:
             res["capture_ppm"] = str(screenshot_ppm)
     print(
-        f"  -> avg_gpu={res['avg_gpu_ms']:.2f}ms ({res['avg_gpu_fps']:.1f} FPS) "
-        f"p50={res['p50_gpu_ms']:.2f}ms p99={res['p99_gpu_ms']:.2f}ms 1%low={res['low1_gpu_fps']:.1f} FPS "
+        f"  -> avg_gpu={res['avg_gpu_ms']:.2f}ms ({res['avg_gpu_fps']:.1f} GPU FPS equiv.) "
+        f"avg_wall={res['avg_wall_ms']:.3f}ms p50={res['p50_gpu_ms']:.2f}ms p99={res['p99_gpu_ms']:.2f}ms 1%low={res['low1_gpu_fps']:.1f} FPS "
         f"| Hi-Z P1={res['hiz_p1']} P2={res['hiz_p2']} frust={res['frust_cull']} occ={res['hiz_occ']} "
         f"| VRAM={res['vram_used_mib']:.1f}MiB",
         flush=True,
@@ -187,9 +192,14 @@ def run_camera(
     return res
 
 
-def render_markdown(results: list[dict], pak_path: Path) -> str:
+def render_markdown(results: list[dict], args: argparse.Namespace) -> str:
     r0 = results[0]
     sc = r0.get("scene", {})
+    command = (f"python3 bench/run_bistro_bench.py --width {args.width} --height {args.height} "
+               f"--frames {args.frames} --warmup {args.warmup}"
+               + (" --headless" if args.headless else "")
+               + (" --include-tier0" if args.include_tier0 else "")
+               + (" --no-captures" if args.no_captures else "") + " --write-md")
     lines = [
         "# Amazon Lumberyard Bistro — Live Vulkan 1.3 GPU Benchmark Results",
         "",
@@ -200,13 +210,13 @@ def render_markdown(results: list[dict], pak_path: Path) -> str:
         f"- **GPU:** `{r0['gpu']}` (Vulkan `{r0['vk']}`, `{r0['vram_total_mib']} MiB` VRAM)",
         f"- **Host OS / Arch:** `{platform.system()} {platform.release()} ({platform.machine()})`",
         f"- **Backend / Resolution:** `{r0['backend']}` @ `{r0['width']}x{r0['height']}` (`--hide-ui`, pure fullscreen 3D viewport)",
-        f"- **Scene (`{pak_path.name}`):** `{sc.get('tris', 0):,}` triangles, `{sc.get('verts', 0):,}` vertices, `{sc.get('meshes', 0)}` unique meshes/BLASes, `{sc.get('insts', 0)}` `MINST001` instances, `{sc.get('mats', 0)}` PBR materials, `{r0['pbr_tex']}` mipmapped BC7 KTX2 bindless textures, `ALPHA_MASK` foliage cutout enabled",
-        f"- **Measurement:** `{r0['frames']}` hardware Vulkan timestamped frames per pose after warmup (`1% low FPS = 1000 / mean(worst 1% GPU frame ms)`)",
+        f"- **Scene (`{args.pak.name}`):** `{sc.get('tris', 0):,}` triangles, `{sc.get('verts', 0):,}` vertices, `{sc.get('meshes', 0)}` unique meshes/BLASes, `{sc.get('insts', 0)}` `MINST001` instances, `{sc.get('mats', 0)}` PBR materials, `{r0['pbr_tex']}` mipmapped BC7 KTX2 bindless textures, `ALPHA_MASK` foliage cutout enabled",
+        f"- **Measurement:** `{r0['frames']}` hardware Vulkan timestamped frames per pose after {args.warmup} warmup frames. GPU FPS equivalents use the summed pass durations, excluding presentation.",
         "",
         "## Per-Camera GPU Performance (3 Official Bevy Bistro Poses)",
         "",
-        "| Camera Pose | Ray Tier | Avg GPU (ms) | Avg FPS | p50 (ms) | p99 (ms) | 1% Low FPS | Hi-Z P1+P2 Drawn | Frustum / Hi-Z Culled | TLSF VRAM (MiB) |",
-        "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Camera Pose | Ray Tier | Avg GPU (ms) | GPU FPS equiv. | p50 GPU (ms) | p99 GPU (ms) | 1% Low GPU FPS | Avg wall (ms) | p99 wall (ms) | Hi-Z P1+P2 Drawn | Frustum / Hi-Z Culled | TLSF VRAM (MiB) |",
+        "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for r in results:
         tier_s = f"Tier {r['tier']} ({'HW RayQuery' if r['rt_enabled'] else 'SDF Clipmap'})"
@@ -215,12 +225,12 @@ def render_markdown(results: list[dict], pak_path: Path) -> str:
         lines.append(
             f"| `{r['label']}` | {tier_s} | **{r['avg_gpu_ms']:.2f}** | **{r['avg_gpu_fps']:.1f}** | "
             f"{r['p50_gpu_ms']:.2f} | {r['p99_gpu_ms']:.2f} | {r['low1_gpu_fps']:.1f} | "
-            f"{drawn} | {culled} | {r['vram_used_mib']:.1f} |"
+            f"{r['avg_wall_ms']:.3f} | {r['p99_wall_ms']:.3f} | {drawn} | {culled} | {r['vram_used_mib']:.1f} |"
         )
 
     lines.extend([
         "",
-        "## Per-Pass Render Graph GPU Breakdown (Last Frame, us)",
+        "## Per-Pass Render Graph GPU Breakdown (Last Completed Sample, us)",
         "",
         "| Camera Pose | Tier | TlasBuild | HiZCull P1+P2 | VisRaster P1+P2 | HiZBuild P1+P2 | Sirius GI | Shadow/Spec | Resolve | Post (TAA/Bloom/Vol) |",
         "| :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
@@ -251,7 +261,7 @@ def render_markdown(results: list[dict], pak_path: Path) -> str:
         "python3 scripts/fetch_bistro.py --bake --max-tex 1024",
         "",
         "# 2. Run the 3-camera benchmark (works locally and headless on cloud GPUs such as Google Colab L4)",
-        "python3 bench/run_bistro_bench.py --headless --frames 60 --write-md",
+        command,
         "```",
         "",
         "> **Scope Note:** Malphas runs the Bistro Exterior (`2.83M` tris, `1,591` instances, `132` materials, `264` BC7 KTX2 textures) with the full Sirius Render Core pipeline: 2-phase Hi-Z indirect culling (`<= 2` CPU draws), Visibility Buffer + linear HDR (`B10G11R11`), Motion Vectors + Half-Res G-Buffer, Sirius RCPG + ReSTIR GI (Vose emissive table + 3-pass SVGF), Half-Res Area Sun Shadows + RTAO/GTAO, Heitz GGX VNDF Specular RT/SSR, 270p Volumetric Sun Shafts, 1080p Halton(2,3) Catmull-Rom TAA, 5-Mip Kawase Physical Bloom, 256-Bin Log-Luminance Auto-Exposure, and AgX Punchy filmic tonemapping.",
@@ -277,6 +287,8 @@ def main() -> int:
     ap.add_argument("--write-md", action="store_true", help="Write bench/BISTRO_RESULTS.md")
     ap.add_argument("--out-json", type=Path, default=None)
     args = ap.parse_args()
+    if min(args.frames, args.width, args.height) <= 0 or args.warmup < 0:
+        ap.error("Frames and dimensions must be positive, warmup must be nonnegative")
 
     if not args.pak.is_file():
         print(f"error: Bistro .mpak not found at {args.pak}. Run: python3 scripts/fetch_bistro.py --bake", file=sys.stderr)
@@ -285,6 +297,8 @@ def main() -> int:
     results: list[dict] = []
     tiers = [False, True] if args.include_tier0 else [False]
     for disable_rt in tiers:
+        if disable_rt and not results[0]["rt_enabled"]:
+            break
         for cam_id, _desc, cam_quat in BEVY_BISTRO_CAMERAS:
             tag = f"{cam_id}_t0" if disable_rt else cam_id
             cap = None if args.no_captures else (args.captures_dir / f"{tag}.ppm")
@@ -293,13 +307,16 @@ def main() -> int:
                 tag, cam_quat, args.width, args.height, args.frames, args.warmup,
                 args.headless, disable_rt, cap,
             )
+            if results and (any(res[k] != results[0][k] for k in ("gpu", "backend", "width", "height"))
+                            or (not disable_rt and res["rt_enabled"] != results[0]["rt_enabled"])):
+                raise RuntimeError("Cannot compare cameras with different render targets")
             results.append(res)
 
     if args.out_json:
         args.out_json.parent.mkdir(parents=True, exist_ok=True)
         args.out_json.write_text(json.dumps(results, indent=2), encoding="utf-8")
     if args.write_md:
-        DEFAULT_OUT_MD.write_text(render_markdown(results, args.pak), encoding="utf-8")
+        DEFAULT_OUT_MD.write_text(render_markdown(results, args), encoding="utf-8")
         print(f"Wrote {DEFAULT_OUT_MD.relative_to(ROOT)}")
     return 0
 
