@@ -107,6 +107,8 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     var h = host.value()
     if h[].abi_version != MALPHAS_ABI_VERSION:
         return -1
+    if h[].frame_state[].world_state_ptr != 0:
+        return -5
     if _register_player_schema(h) < 0:
         return -2
     var mem = h[].alloc_pages_fn(PLAYER_PAGE_BYTES, 64)
@@ -208,16 +210,21 @@ def malphas_reload(host: Optional[Pointer[HostTable, MutUntrackedOrigin]], prev_
     if not host:
         return -1
     var h = host.value()
-    if h[].abi_version != MALPHAS_ABI_VERSION or _register_player_schema(h) < 0:
+    if h[].abi_version != MALPHAS_ABI_VERSION:
         return -2
-    if prev_world_ptr != 0:
-        var wp = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(prev_world_ptr))
-        if wp[].ecs.schema_hash != ECS_WORLD_SCHEMA_HASH:
-            return -3
-        h[].frame_state[].world_state_ptr = prev_world_ptr
-        h[].frame_state[].request_idle_wait = 0
-        return 0
-    return malphas_init(host)
+    if prev_world_ptr == 0:
+        return malphas_init(host)
+    var current = h[].frame_state[].world_state_ptr
+    if current != 0 and current != prev_world_ptr:
+        return -5
+    if _register_player_schema(h) < 0:
+        return -2
+    var wp = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(prev_world_ptr))
+    if wp[].ecs.schema_hash != ECS_WORLD_SCHEMA_HASH:
+        return -3
+    h[].frame_state[].world_state_ptr = prev_world_ptr
+    h[].frame_state[].request_idle_wait = 0
+    return 0
 
 
 @export("malphas_shutdown")

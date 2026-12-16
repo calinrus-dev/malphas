@@ -165,6 +165,10 @@ All commands below are verified in CI (`pixi run dist`):
 
 ---
 
+## Restarting a Player world
+
+A Player host owns one world per frame state. For a fresh start, call `malphas_shutdown` before `malphas_init`. For hot reload, pass the current world to `malphas_reload`. Starting another world on top of a live one returns `-5` and leaves the original world intact.
+
 ## Repository Layout & Documentation
 
 | Path | Contents |
