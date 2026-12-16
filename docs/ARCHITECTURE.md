@@ -24,7 +24,8 @@ Malphas splits `src/` into **eight physically isolated standalone Mojo libraries
                        ^                                      |
                        | MalphasHostTable (64 B)              | MalphasFrameState (192 B)
                        | MalphasHostIoTable (32 B)            | MalphasAudioTable (64 B)
-                       | MalphasGpuTelemetry (128 B)          | (<= 4 scalar C-ABI args)
+                       | MalphasGpuTelemetry (128 B)          | MalphasHostRenderTable (64 B)
+                       | (<= 4 scalar C-ABI args)             | MalphasSkinDesc (96 B)
                        v                                      v
 +----------------------------------------------------------------------------------+
 | src/  (Freestanding Mojo shared library: libmalphas_core.{so,dylib} / .dll)      |
@@ -63,7 +64,7 @@ Every standalone package compiles and passes its test suite inside a clean tempo
 | **`malphas_ecs`** *(Standalone)* | `src/ecs/` | `math`, `ecs` | Depends only on `math`. Planar SoA ECS, `AccessSpec` auto-DAG, `(IsA, Prefab)`, packed 32B `Aabb32` `SpatialGrid`, `BoneStreamArena`, exact-handle binary snapshots. |
 | **`malphas_physics`** *(Standalone)* | `src/physics/` | `math`, `physics` | Depends only on `math`. 64B Planar SoA rigid-body dynamics, zero-FFI buffer-backed init, spatial hash broadphase, Sequential Impulse + Coulomb friction, `Fixed`/`Distance`/`Hinge` joints, trigger/collision ECS event buffers, fixed-timestep interpolation, `0`-write sleeping islands, `TriMesh` ray/sphere colliders, 3D raycast/spherecast/overlap. |
 | **`malphas_animation`** *(Standalone)* | `src/animation/` | `math`, `animation` | Depends only on `math`. `SkeletonAsset` (bind pose + inverse bind matrices, zero-FFI buffer-backed init), SoA `AnimClipAsset`, Hermite/Ease/Linear curves, `PoseBuffer`, `BoneMask` partial-body layers, crossfade/additive blending, loop-continuous `RootMotionDelta`, zero-heap `AnimStateMachine`, analytic Two-Bone IK & LookAt IK. |
-| **Platform ABI** | `src/abi/` | `abi` only | Binary ABI mirrors (`MalphasHostTable`, `MalphasHostIoTable`, `MalphasAudioTable`, `MalphasFrameState`, `MalphasVkCaps`, `MalphasInputEvent`) and `comptime` assertions. |
+| **Platform ABI** | `src/abi/` | `abi` only | Binary ABI mirrors (`MalphasHostTable`, `MalphasHostIoTable`, `MalphasAudioTable`, `MalphasHostRenderTable`, `MalphasSkinDesc`, `MalphasFrameState`, `MalphasVkCaps`, `MalphasInputEvent`) and `comptime` assertions. |
 | **Spatial Audio Bridge** | `src/audio/` | `abi`, `math`, `phx_audio`, `audio` | PAL-backed 64-voice FOA/HRTF spatial world, 4× modal material impact banks, Vulkan GPU / CPU FDTD room IR baking & live `AcousticEnvProbe` calibration. Never imports `editor`. |
 | **Vulkan RHI** | `src/rhi/` | `abi`, `math`, `ecs`, `sirius`, `rhi` | Zero-extract GPU scene mirror (`UploadRing[2]`), `FramePushConstants128`, Visibility Buffer & 3D gizmo projection. Never imports `editor`. |
 | **Standalone Player** | `src/entry_player.mojo` | `abi`, `math`, `vfs`, `input`, `audio`, `phx_audio`, `physics`, `ui`, `ecs`, `sirius`, `rhi` | Strictly **0 bytes** of `src/editor/` in compiled player binaries. |
@@ -242,3 +243,19 @@ Sirius is Malphas's **Radiance-Cached Path Guiding (RCPG)** system, authored wit
     - `capture_viewport` (`pal/pal_posix.c`, `pal/pal_ai.c`): Wakes the idle loop for 1 frame on demand, crops the existing Vulkan capture buffer to the live viewport (or full window), and box-downsamples to `<= 640 px` PPM (converted to lossless PNG by `scripts/malphas_ctl.py`).
   - **Native Agentic Assistant, Local IPC & Agent Arena (`src/editor/ai_panel.mojo`, `pal/pal_ai.c`, `scripts/malphas_ctl.py`):** Non-blocking dockable assistant (`Ctrl+I`) with provider/model selector (OpenRouter, OpenAI, Anthropic, Gemini, Ollama, Codex CLI, Claude Code, Antigravity IPC, Custom OpenAI-compatible URL), live token telemetry, prompt queue (`Enter`) + steer (`Ctrl+Enter`), and private `0600` Unix-domain JSON IPC (`$XDG_RUNTIME_DIR/malphas-ai.sock`). The stdlib-only CLI (`pixi run ctl`) provides live scene/vision/checkpoint commands, non-destructive Git checkpoints (`refs/malphas/checkpoints/*` via isolated temp `GIT_INDEX_FILE` without touching the user's working tree or stash), and an isolated `tmux -L malphas-arena` multi-agent terminal workspace.
   - **Strict Runtime Exclusion:** `src/entry_player.mojo` never imports `src/editor/`, shipping `0` bytes of workbench, command bus, or AI assistant code in standalone player binaries.
+
+## Skeletal Animation Data Flow
+
+```text
+.mpak (MSKIN001 skin/*.mskin + MANIM001 anim/0.manim)
+   -> pal/vk_skin.c: loads skeletons, clip, rest vertices; exposes MalphasHostRenderTable
+        via MalphasHostIoTable.render_table_ptr (skin_slot_count / skin_describe / skin_set_palette)
+   -> src/rhi/skin_runtime.mojo: builds malphas_animation SkeletonAssets, samples the clip into a
+        PoseBuffer, lets gameplay edit the pose (IK, layers, procedural bones), computes FK * inverse
+        bind palettes and uploads them with skin_set_palette
+   -> shaders/skinning.slang (GPU LBS into GpuMeshAsset vertex buffers) -> BLAS refit -> TLAS -> VisBuffer
+```
+
+- The core is the animation authority for every slot it submits; slots it never submits (or releases with a `NULL` palette) keep playing the baked clip inside the PAL, so tools without a Mojo core still animate.
+- `MalphasHostRenderTable.skin_generation` changes whenever skins reload; `skin_runtime_sync` compares it each frame without a C call and rebuilds against the new pointers.
+- Player and Workbench report animated slots to the idle gate, so skinned scenes keep rendering instead of freezing under `request_idle_wait`.

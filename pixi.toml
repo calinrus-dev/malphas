@@ -42,7 +42,8 @@ test-render-graph = "mojo run -I src -I deps/stolas/src -I deps/phoenix/src test
 test-stress = "mojo run -I src -I deps/stolas/src -I deps/phoenix/src tests/test_ecs_stress.mojo"
 test-subsystems = "mojo run -I src -I deps/stolas/src -I deps/phoenix/src tests/test_subsystems.mojo"
 test-audio = "mojo run -I src -I deps/stolas/src -I deps/phoenix/src tests/test_audio_integration.mojo"
-test = { depends-on = ["test-hygiene", "test-abi", "test-standalone", "test-baker", "test-packages", "test-mojo", "test-render-graph", "test-stress", "test-subsystems", "test-audio"] }
+test-skin-runtime = "mojo run -I src -I deps/stolas/src -I deps/phoenix/src tests/test_skin_runtime.mojo"
+test = { depends-on = ["test-hygiene", "test-abi", "test-standalone", "test-baker", "test-packages", "test-mojo", "test-render-graph", "test-stress", "test-subsystems", "test-audio", "test-skin-runtime"] }
 
 [dependencies]
 mojo = ">=1.0"

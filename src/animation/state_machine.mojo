@@ -67,7 +67,7 @@ struct AnimStateMachine(Copyable, Movable):
         if self.state_count >= MAX_ANIM_STATES:
             return -1
         var idx = self.state_count
-        self.states[idx] = AnimState(Int32(clip_idx), speed, looping)
+        self.states.unsafe_ptr()[unsafe_offset=idx] = AnimState(Int32(clip_idx), speed, looping)
         self.state_count += 1
         return idx
 
@@ -82,7 +82,7 @@ struct AnimStateMachine(Copyable, Movable):
         if self.transition_count >= MAX_ANIM_TRANSITIONS:
             return -1
         var idx = self.transition_count
-        self.transitions[idx] = AnimTransition(
+        self.transitions.unsafe_ptr()[unsafe_offset=idx] = AnimTransition(
             Int32(from_state), Int32(to_state), trigger_id, max(fade_duration_s, Float32(0.0)), exit_time_norm
         )
         self.transition_count += 1
@@ -122,11 +122,11 @@ struct AnimStateMachine(Copyable, Movable):
         if self.state_count <= 0 or self.current_state < 0 or self.current_state >= self.state_count:
             return
         var dt = max(dt_seconds, Float32(0.0))
-        var st = self.states[self.current_state]
+        var st = self.states.unsafe_ptr()[unsafe_offset=self.current_state]
         self.current_time_s += dt * st.speed
 
         if self.is_blending():
-            var pst = self.states[self.prev_state]
+            var pst = self.states.unsafe_ptr()[unsafe_offset=self.prev_state]
             self.prev_time_s += dt * pst.speed
             self.blend_elapsed_s += dt
             if self.blend_elapsed_s >= self.blend_duration_s:
@@ -141,7 +141,7 @@ struct AnimStateMachine(Copyable, Movable):
         var norm_t = self.current_time_s / curr_dur
 
         for i in range(self.transition_count):
-            var tr = self.transitions[i]
+            var tr = self.transitions.unsafe_ptr()[unsafe_offset=i]
             if Int(tr.from_state) != self.current_state and Int(tr.from_state) != -1:
                 continue
             var fire_trig = (tr.trigger_id != ANIM_TRIGGER_NONE and tr.trigger_id == self.pending_trigger)
@@ -160,13 +160,13 @@ struct AnimStateMachine(Copyable, Movable):
     ):
         if self.state_count <= 0 or self.current_state < 0 or self.current_state >= self.state_count:
             return
-        var st = self.states[self.current_state]
+        var st = self.states.unsafe_ptr()[unsafe_offset=self.current_state]
         var cidx = Int(st.clip_idx)
         if cidx < 0 or cidx >= clip_count:
             return
         anim_clip_sample_pose(clips[unsafe_offset=cidx], self.current_time_s, out_pose)
         if self.is_blending():
-            var pst = self.states[self.prev_state]
+            var pst = self.states.unsafe_ptr()[unsafe_offset=self.prev_state]
             var pidx = Int(pst.clip_idx)
             if pidx >= 0 and pidx < clip_count:
                 var prev_pose = PoseBuffer(out_pose.bone_count)

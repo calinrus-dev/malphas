@@ -23,7 +23,7 @@ def anim_pose_blend(
     var t = min(max(alpha, Float32(0.0)), Float32(1.0))
     out_pose.bone_count = n
     for i in range(n):
-        out_pose.bones[i] = a.bones[i].lerp(b.bones[i], t)
+        out_pose.bones.unsafe_ptr()[unsafe_offset=i] = a.bones.unsafe_ptr()[unsafe_offset=i].lerp(b.bones.unsafe_ptr()[unsafe_offset=i], t)
 
 
 def anim_pose_blend_masked(
@@ -40,11 +40,11 @@ def anim_pose_blend_masked(
     for i in range(n):
         var w = min(max(mask.get_weight(i) * lw, Float32(0.0)), Float32(1.0))
         if w <= Float32(1e-5):
-            out_pose.bones[i] = base.bones[i]
+            out_pose.bones.unsafe_ptr()[unsafe_offset=i] = base.bones.unsafe_ptr()[unsafe_offset=i]
         elif w >= Float32(0.99999):
-            out_pose.bones[i] = overlay.bones[i]
+            out_pose.bones.unsafe_ptr()[unsafe_offset=i] = overlay.bones.unsafe_ptr()[unsafe_offset=i]
         else:
-            out_pose.bones[i] = base.bones[i].lerp(overlay.bones[i], w)
+            out_pose.bones.unsafe_ptr()[unsafe_offset=i] = base.bones.unsafe_ptr()[unsafe_offset=i].lerp(overlay.bones.unsafe_ptr()[unsafe_offset=i], w)
 
 
 def anim_pose_make_additive(
@@ -56,8 +56,8 @@ def anim_pose_make_additive(
     var n = min(min(pose.bone_count, ref_pose.bone_count), MAX_ANIM_BONES)
     out_delta.bone_count = n
     for i in range(n):
-        var p = pose.bones[i]
-        var r = ref_pose.bones[i]
+        var p = pose.bones.unsafe_ptr()[unsafe_offset=i]
+        var r = ref_pose.bones.unsafe_ptr()[unsafe_offset=i]
         var dp = p.pos - r.pos
         var dq = p.rot.mul(r.rot.conjugate()).normalized()
         var ds = Vec3f(
@@ -65,7 +65,7 @@ def anim_pose_make_additive(
             p.scale.y / (r.scale.y if abs(r.scale.y) > Float32(1e-5) else Float32(1.0)),
             p.scale.z / (r.scale.z if abs(r.scale.z) > Float32(1e-5) else Float32(1.0)),
         )
-        out_delta.bones[i] = BoneTransform(dp, dq, ds)
+        out_delta.bones.unsafe_ptr()[unsafe_offset=i] = BoneTransform(dp, dq, ds)
 
 
 def anim_pose_apply_additive(
@@ -80,11 +80,11 @@ def anim_pose_apply_additive(
     out_pose.bone_count = n
     var id_q = Quat.identity()
     for i in range(n):
-        var b = base.bones[i]
-        var d = delta.bones[i]
+        var b = base.bones.unsafe_ptr()[unsafe_offset=i]
+        var d = delta.bones.unsafe_ptr()[unsafe_offset=i]
         var add_q = id_q.nlerp(d.rot, w)
         var add_s = Vec3f(1.0, 1.0, 1.0).lerp(d.scale, w)
-        out_pose.bones[i] = BoneTransform(
+        out_pose.bones.unsafe_ptr()[unsafe_offset=i] = BoneTransform(
             b.pos + d.pos * w,
             add_q.mul(b.rot).normalized(),
             Vec3f(b.scale.x * add_s.x, b.scale.y * add_s.y, b.scale.z * add_s.z),

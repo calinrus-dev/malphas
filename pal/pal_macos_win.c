@@ -55,6 +55,7 @@ int32_t malphas_macos_run_workbench(const MalphasMacosRunDesc* d) {
         malphas_vk_renderer_set_env(vk_renderer, d->bench->outdoor_sky, d->bench->sun_override ? d->bench->sun_dir : NULL);
         if (d->bench->hdri_path) (void)malphas_vk_renderer_load_hdri(vk_renderer, d->shader_dir, d->bench->hdri_path);
     }
+    if (d->io_table) d->io_table->render_table_ptr = (uint64_t)(uintptr_t)malphas_vk_renderer_render_table_ptr(vk_renderer);
 
     MalphasBenchStats stats;
     malphas_bench_stats_init(&stats, d->bench ? d->bench->bench_frames : 0u);
@@ -138,6 +139,7 @@ int32_t malphas_macos_run_workbench(const MalphasMacosRunDesc* d) {
         malphas_bench_stats_print(&stats, d->bench, win_w, win_h);
     }
     malphas_bench_stats_destroy(&stats);
+    if (d->io_table) d->io_table->render_table_ptr = 0ULL;
     malphas_vk_renderer_destroy(vk_renderer);
     if (!use_headless) stolas_macos_close(&win);
     return 0;

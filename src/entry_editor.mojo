@@ -5,6 +5,7 @@ from ecs.world import verify_ecs_layouts
 from input import verify_input_layouts
 from physics import verify_physics_layouts
 from rhi.planner import verify_rhi_layouts
+from rhi.skin_runtime import skin_runtime_release
 from sirius.light_guide import verify_sirius_layouts
 from ui.ui import UI_ATLAS_H, UI_ATLAS_W, UIPrimitive, verify_all_ui_layouts
 from vfs.vfs import verify_vfs_layouts
@@ -147,6 +148,7 @@ def malphas_shutdown(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi
     var ptr = h[].frame_state[].world_state_ptr
     if ptr != 0:
         var state_ptr = Pointer[EditorWorldState, MutUntrackedOrigin](unsafe_from_address=Int(ptr))
+        skin_runtime_release(state_ptr[].skin, h[].frame_state[], h[].free_pages_fn)
         editor_world_destroy(state_ptr[], h[].free_pages_fn)
         var opaque = OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(ptr))
         h[].free_pages_fn(opaque, WORLD_PAGE_BYTES)
