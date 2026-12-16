@@ -19,6 +19,8 @@
 
 ## Testing & Verification Gates
 
+For Android graphics, run `python3 -m unittest discover -s tests -p test_android_spirv.py` and follow the [device verification notes](bench/ANDROID.md).
+
 Keep tests compact and output-oriented (target public contracts and observable math/memory outputs, never duplicated internal pipelines):
 
 Run `pixi run test-bench` for GPU report changes. It exercises PAL log fixtures without a GPU. For hardware measurements run `pixi run bench-gpu --headless` on a Vulkan host and record the actual target.

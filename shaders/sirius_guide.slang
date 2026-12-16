@@ -627,7 +627,8 @@ void cs_sirius_update(uint3 tid : SV_DispatchThreadID) {
     }
     uint64_t key = make_spatial_guide_key(key_pos, key_n, cell_size, cascade);
 
-    LightGuideBucket128* table = (LightGuideBucket128*)spc.bda_light_guides;
+    // Adreno rejects a direct pointer bitcast between the cell and bucket types.
+    LightGuideBucket128* table = (LightGuideBucket128*)uint64_t(spc.bda_light_guides);
     float3 sun = normalize(spc.sun_dir);
     float3 sun_rad = float3(2.65f, 2.42f, 2.08f);
     float bin_e[16];

@@ -307,7 +307,7 @@ int32_t malphas_vk_taa_create_pipelines(MalphasVkRenderer* r, const char* shader
     VkShaderModule exp_a   = malphas_vk_load_spv_module(r, shader_dir, "exposure_adapt.comp.spv");
     VkShaderModule vol_cs  = r->rt_enabled
         ? malphas_vk_load_spv_module(r, shader_dir, "volumetrics_rt.comp.spv") : 0;
-    if (!vol_cs) vol_cs = malphas_vk_load_spv_module(r, shader_dir, "volumetrics.comp.spv");
+    if (!vol_cs && r->shader_int8) vol_cs = malphas_vk_load_spv_module(r, shader_dir, "volumetrics.comp.spv");
 
     int32_t ok = 0;
     if (taa_vs && taa_fs) {

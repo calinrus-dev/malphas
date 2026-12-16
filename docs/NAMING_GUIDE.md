@@ -65,6 +65,7 @@ Benchmark fields use `_us` for per-pass microseconds and `_ms` for frame millise
 - Name files after what they contain (`world_snapshot.mojo`, `vk_renderer.c`), never after a version, milestone, or date (`*_v2.mojo`, `*_new.c`, `test_<milestone>_*.mojo`).
 - Use `malphas-ecs` and `malphas-physics` as pkg-config names. Their linker names use underscores. Include the CPU baseline in archive names.
 - Tests are named for the library or behavior they cover: `tests/test_ecs_standalone.mojo`, `tests/test_subsystems.mojo`.
+- **Shader assets.** Keep identical entry points and filenames across platforms. The Android variants live under `build/android-arm64-player/shaders/`.
 
 ## 5. Documentation and Comments
 
