@@ -287,8 +287,11 @@ int32_t malphas_rg_compile(MalphasRgPlan* plan) {
     typedef struct ResTrack {
         VkFlags64 stage;
         VkFlags64 access;
+        VkFlags64 write_stage;
+        VkFlags64 write_access;
         uint32_t  layout;
         uint32_t  was_write;
+        uint32_t  had_write;
         uint32_t  used;
     } ResTrack;
 
@@ -322,16 +325,24 @@ int32_t malphas_rg_compile(MalphasRgPlan* plan) {
 
             uint32_t layout_changed = is_img && (track[rid].layout != dst.layout);
             uint32_t hazard = track[rid].used && (track[rid].was_write || dst.is_write);
-            if (layout_changed || hazard) {
+            uint32_t new_read_stage = track[rid].used && !track[rid].was_write && !dst.is_write &&
+                                      !layout_changed && track[rid].had_write &&
+                                      ((track[rid].stage & dst.stage) != dst.stage);
+            if (layout_changed || hazard || new_read_stage) {
                 if (plan->barrier_count >= MALPHAS_RG_MAX_BARRIERS) return -4;
                 MalphasRgBarrier* b = &plan->barriers[plan->barrier_count++];
                 b->resource_id = rid;
                 b->is_image    = is_img;
-                b->src_stage   = track[rid].used ? track[rid].stage
-                                                 : (rs->kind == MALPHAS_RG_RES_SWAPCHAIN
-                                                        ? VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT
-                                                        : VK_PIPELINE_STAGE_2_NONE);
-                b->src_access  = (track[rid].used && track[rid].was_write) ? track[rid].access : VK_ACCESS_2_NONE;
+                if (new_read_stage) {
+                    b->src_stage  = track[rid].write_stage;
+                    b->src_access = track[rid].write_access;
+                } else {
+                    b->src_stage  = track[rid].used ? track[rid].stage
+                                                    : (rs->kind == MALPHAS_RG_RES_SWAPCHAIN
+                                                           ? VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT
+                                                           : VK_PIPELINE_STAGE_2_NONE);
+                    b->src_access = (track[rid].used && track[rid].was_write) ? track[rid].access : VK_ACCESS_2_NONE;
+                }
                 b->dst_stage   = dst.stage;
                 b->dst_access  = dst.access;
                 b->old_layout  = track[rid].layout;
@@ -348,6 +359,11 @@ int32_t malphas_rg_compile(MalphasRgPlan* plan) {
                 track[rid].layout    = is_img ? dst.layout : VK_IMAGE_LAYOUT_UNDEFINED;
                 track[rid].was_write = dst.is_write;
                 track[rid].used      = 1u;
+                if (dst.is_write) {
+                    track[rid].write_stage  = dst.stage;
+                    track[rid].write_access = dst.access;
+                    track[rid].had_write    = 1u;
+                }
             }
         }
     }
@@ -699,7 +715,9 @@ static void vk_sync_gpu_telemetry_snapshot(MalphasVkRenderer* r, uint32_t has_ti
         else if (strcmp(nm, "VisRasterP1") == 0 || strcmp(nm, "VisRasterP2") == 0) t->vis_raster_us += us;
         else if (strcmp(nm, "HiZBuildP1") == 0 || strcmp(nm, "HiZBuildP2") == 0) t->hiz_build_us += us;
         else if (strcmp(nm, "SiriusInvalidate") == 0 || strcmp(nm, "SiriusUpdate") == 0) t->sirius_us += us;
-        else if (strcmp(nm, "ResolveAndUI") == 0) t->resolve_ui_us += us;
+        else if (strcmp(nm, "MotionVecs") == 0 || strcmp(nm, "HalfGBuf") == 0 ||
+                 strcmp(nm, "ResolveOpaque") == 0 || strcmp(nm, "TonemapAndUI") == 0 ||
+                 strcmp(nm, "ResolveAndUI") == 0) t->resolve_ui_us += us;
     }
     t->telemetry_valid = 1u;
 }

@@ -207,6 +207,7 @@ int32_t malphas_vk_renderer_draw_frame(
     memset(sg, 0, sizeof(*sg));
     sg->bda_dirty_aabbs         = r->buf_dirty_aabbs.bda;
     sg->bda_guide_readback      = r->buf_guide_readback[fi].bda;
+    sg->bda_radiance_staging    = malphas_vk_post_update_frame_ext(r, fi, cam, frame->frame_index);
     sg->bda_materials           = r->buf_materials.bda;
     sg->base_cell_size          = 0.45f;
     sg->inv_base_cell_size      = 1.0f / 0.45f;
@@ -345,8 +346,13 @@ int32_t malphas_vk_renderer_draw_frame(
     const uint32_t r_hiz     = malphas_rg_add_resource(rg, MALPHAS_RG_RES_IMAGE_HIZ, 1u, 0ULL, 65536ULL,
                                                        r->hiz_image, VK_IMAGE_ASPECT_COLOR_BIT, r->hiz_mips,
                                                        r->hiz_valid ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED);
-    const uint32_t r_swap    = malphas_rg_add_resource(rg, MALPHAS_RG_RES_SWAPCHAIN, 1u, 0ULL, 65536ULL,
-                                                       r->swap_images[img_idx], VK_IMAGE_ASPECT_COLOR_BIT, 1u, VK_IMAGE_LAYOUT_UNDEFINED);
+    const uint32_t post_ready = malphas_vk_post_is_ready(r);
+    const uint32_t r_swap     = malphas_rg_add_resource(rg, MALPHAS_RG_RES_SWAPCHAIN, 1u, 0ULL, 65536ULL,
+                                                        r->swap_images[img_idx], VK_IMAGE_ASPECT_COLOR_BIT, 1u, VK_IMAGE_LAYOUT_UNDEFINED);
+    const uint32_t r_motion   = post_ready ? malphas_rg_add_resource(rg, MALPHAS_RG_RES_IMAGE_COLOR, 1u, 0ULL, 65536ULL,
+                                                        malphas_vk_post_motion_image(r), VK_IMAGE_ASPECT_COLOR_BIT, 1u, VK_IMAGE_LAYOUT_UNDEFINED) : UINT32_MAX;
+    const uint32_t r_hdr      = post_ready ? malphas_rg_add_resource(rg, MALPHAS_RG_RES_IMAGE_COLOR, 1u, 0ULL, 65536ULL,
+                                                        malphas_vk_post_hdr_image(r), VK_IMAGE_ASPECT_COLOR_BIT, 1u, VK_IMAGE_LAYOUT_UNDEFINED) : UINT32_MAX;
 
     const uint32_t p_scatter = malphas_rg_add_pass(rg, "SceneScatter", MALPHAS_RG_PASS_COMPUTE, 1u);
     malphas_rg_pass_use(rg, p_scatter, r_scene, MALPHAS_RG_USAGE_COMPUTE_WRITE);
@@ -390,19 +396,39 @@ int32_t malphas_vk_renderer_draw_frame(
     malphas_rg_pass_use(rg, p_hiz2, r_depth, MALPHAS_RG_USAGE_COMPUTE_READ);
     malphas_rg_pass_use(rg, p_hiz2, r_hiz, MALPHAS_RG_USAGE_COMPUTE_WRITE);
 
+    uint32_t p_motion = UINT32_MAX, p_halfgb = UINT32_MAX;
+    if (post_ready) {
+        p_motion = malphas_rg_add_pass(rg, "MotionVecs", MALPHAS_RG_PASS_GRAPHICS, 1u);
+        malphas_rg_pass_use(rg, p_motion, r_vis, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
+        malphas_rg_pass_use(rg, p_motion, r_motion, MALPHAS_RG_USAGE_COLOR_WRITE);
+        p_halfgb = malphas_rg_add_pass(rg, "HalfGBuf", MALPHAS_RG_PASS_COMPUTE, 1u);
+        malphas_rg_pass_use(rg, p_halfgb, r_vis, MALPHAS_RG_USAGE_COMPUTE_READ);
+        malphas_rg_pass_use(rg, p_halfgb, r_sirius, MALPHAS_RG_USAGE_COMPUTE_WRITE);
+    }
+
     const uint32_t p_sir_inv = malphas_rg_add_pass(rg, "SiriusInvalidate", MALPHAS_RG_PASS_COMPUTE, 1u);
     malphas_rg_pass_use(rg, p_sir_inv, r_scene, MALPHAS_RG_USAGE_COMPUTE_READ);
     malphas_rg_pass_use(rg, p_sir_inv, r_sirius, MALPHAS_RG_USAGE_COMPUTE_RW);
 
     const uint32_t p_sir_upd = malphas_rg_add_pass(rg, "SiriusUpdate", MALPHAS_RG_PASS_COMPUTE, 1u);
     malphas_rg_pass_use(rg, p_sir_upd, r_vis, MALPHAS_RG_USAGE_COMPUTE_READ);
+    if (post_ready) malphas_rg_pass_use(rg, p_sir_upd, r_motion, MALPHAS_RG_USAGE_COMPUTE_READ);
     malphas_rg_pass_use(rg, p_sir_upd, r_sirius, MALPHAS_RG_USAGE_COMPUTE_RW);
 
-    const uint32_t p_resolve = malphas_rg_add_pass(rg, "ResolveAndUI", MALPHAS_RG_PASS_GRAPHICS, 1u);
+    const uint32_t p_resolve = malphas_rg_add_pass(rg, post_ready ? "ResolveOpaque" : "ResolveAndUI", MALPHAS_RG_PASS_GRAPHICS, 1u);
     malphas_rg_pass_use(rg, p_resolve, r_vis, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
     malphas_rg_pass_use(rg, p_resolve, r_hiz, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
     malphas_rg_pass_use(rg, p_resolve, r_sirius, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
-    malphas_rg_pass_use(rg, p_resolve, r_swap, MALPHAS_RG_USAGE_COLOR_WRITE);
+    malphas_rg_pass_use(rg, p_resolve, post_ready ? r_hdr : r_swap, MALPHAS_RG_USAGE_COLOR_WRITE);
+
+    uint32_t p_tonemap = UINT32_MAX;
+    if (post_ready) {
+        p_tonemap = malphas_rg_add_pass(rg, "TonemapAndUI", MALPHAS_RG_PASS_GRAPHICS, 1u);
+        malphas_rg_pass_use(rg, p_tonemap, r_hdr, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
+        malphas_rg_pass_use(rg, p_tonemap, r_vis, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
+        malphas_rg_pass_use(rg, p_tonemap, r_sirius, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
+        malphas_rg_pass_use(rg, p_tonemap, r_swap, MALPHAS_RG_USAGE_COLOR_WRITE);
+    }
 
     const uint32_t p_present = malphas_rg_add_pass(rg, "Present", MALPHAS_RG_PASS_TRANSFER, 1u);
     malphas_rg_pass_use(rg, p_present, r_swap, (capture_buf.buf || r->headless) ? MALPHAS_RG_USAGE_TRANSFER_SRC : MALPHAS_RG_USAGE_PRESENT);
@@ -538,29 +564,41 @@ int32_t malphas_vk_renderer_draw_frame(
     malphas_vk_hiz_record_build(r, cb);
     malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_hiz2].ts_end, 1u);
 
+    /* Passes 6b & 6c: Full-Res Motion Vectors + Half-Res Packed G-Buffer (SiriusCore) */
+    if (p_motion != UINT32_MAX) {
+        malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_motion);
+        malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_motion].ts_begin, 0u);
+        malphas_vk_post_record_motion(r, cb, &pc, vp_x, vp_y, vp_w, vp_h);
+        malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_motion].ts_end, 1u);
+        malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_halfgb);
+        malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_halfgb].ts_begin, 0u);
+        malphas_vk_post_record_half_gbuf(r, cb, &pc);
+        malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_halfgb].ts_end, 1u);
+    }
+
     /* Passes 7 & 8: Sirius Soft Invalidation, Tier 0 SDF Clipmap, World Cache, ReSTIR PT & Denoiser */
     malphas_vk_sirius_record_passes(
         r, cb, fi, &pc, frame, dirty_count, draw_instances, p_sir_inv, p_sir_upd
     );
 
-    /* Pass 9: Swapchain Dynamic Rendering — Visibility Resolve + Instanced GPU SDF/MTSDF UI */
+    /* Pass 9: Linear HDR Visibility Resolve (hdr_scene when SiriusCore active, else swapchain fallback) */
     malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_resolve);
     malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_resolve].ts_begin, 0u);
-    VkRenderingAttachmentInfo sw_att;
-    memset(&sw_att, 0, sizeof(sw_att));
-    sw_att.sType                       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-    sw_att.imageView                   = r->swap_views[img_idx];
-    sw_att.imageLayout                 = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    sw_att.loadOp                      = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    sw_att.storeOp                     = VK_ATTACHMENT_STORE_OP_STORE;
-    sw_att.clearValue.color.float32[0] = r->outdoor_sky ? 0.56f : 0.043f; sw_att.clearValue.color.float32[1] = r->outdoor_sky ? 0.74f : 0.047f;
-    sw_att.clearValue.color.float32[2] = r->outdoor_sky ? 0.93f : 0.063f; sw_att.clearValue.color.float32[3] = 1.00f;
+    VkRenderingAttachmentInfo res_att;
+    memset(&res_att, 0, sizeof(res_att));
+    res_att.sType                       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    res_att.imageView                   = post_ready ? malphas_vk_post_hdr_view(r) : r->swap_views[img_idx];
+    res_att.imageLayout                 = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    res_att.loadOp                      = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    res_att.storeOp                     = VK_ATTACHMENT_STORE_OP_STORE;
+    res_att.clearValue.color.float32[0] = r->outdoor_sky ? 0.56f : 0.043f; res_att.clearValue.color.float32[1] = r->outdoor_sky ? 0.74f : 0.047f;
+    res_att.clearValue.color.float32[2] = r->outdoor_sky ? 0.93f : 0.063f; res_att.clearValue.color.float32[3] = 1.00f;
 
     VkRenderingInfo ri2;
     memset(&ri2, 0, sizeof(ri2));
     ri2.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
     ri2.renderArea.extent.width = r->width; ri2.renderArea.extent.height = r->height;
-    ri2.layerCount = 1u; ri2.colorAttachmentCount = 1u; ri2.pColorAttachments = &sw_att;
+    ri2.layerCount = 1u; ri2.colorAttachmentCount = 1u; ri2.pColorAttachments = &res_att;
 
     r->cmd_begin_rendering(cb, &ri2);
     VkViewport vp_full = { 0.0f, 0.0f, (float)r->width, (float)r->height, 0.0f, 1.0f };
@@ -572,12 +610,19 @@ int32_t malphas_vk_renderer_draw_frame(
     r->cmd_push_constants(cb, r->resolve_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0u, 128u, &pc);
     r->cmd_draw(cb, 3u, 1u, 0u, 0u);
     r->cmd_end_rendering(cb);
+    if (post_ready) {
+        malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_resolve].ts_end, 1u);
+        malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_tonemap);
+        malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_tonemap].ts_begin, 0u);
+        malphas_vk_post_record_tonemap(r, cb, img_idx, &pc, vp_x, vp_y, vp_w, vp_h);
+        res_att.imageView = r->swap_views[img_idx];
+    }
 
     uint32_t ui_cnt = frame->ui_primitive_count;
     if (ui_cnt > UI_BUFFER_CAPACITY) ui_cnt = UI_BUFFER_CAPACITY;
     if (ui_cnt > 0u) {
         uint32_t bd_slot = malphas_vk_ui_backdrop_record(r, cb, (uint64_t)r->swap_images[img_idx]);
-        sw_att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        res_att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
         r->cmd_begin_rendering(cb, &ri2);
         UIPushGPU uip = { r->buf_ui[fi].bda, 1.0f / (float)r->width, 1.0f / (float)r->height,
                           frame->mouse_x, frame->mouse_y, frame->dpi_scale > 0.1f ? frame->dpi_scale : 1.0f, bd_slot };
@@ -589,7 +634,7 @@ int32_t malphas_vk_renderer_draw_frame(
         r->cmd_draw(cb, 6u, ui_cnt, 0u, 0u);
         r->cmd_end_rendering(cb);
     }
-    malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_resolve].ts_end, 1u);
+    malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[post_ready ? p_tonemap : p_resolve].ts_end, 1u);
 
     /* Pass 10: Present (or optional framebuffer capture -> Present) */
     malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_present);
@@ -630,7 +675,7 @@ int32_t malphas_vk_renderer_draw_frame(
         return -3;
     }
     r->frame_submitted[fi]         = 1u;
-    r->rg_pass_count_submitted[fi] = p_resolve + 1u;
+    r->rg_pass_count_submitted[fi] = (post_ready ? p_tonemap : p_resolve) + 1u;
     r->scene_buffers_cleared       = 1u;
     r->hiz_valid                   = 1u;
     if (dirty_count > 0u) r->scene_seeded = 1u;
@@ -680,6 +725,7 @@ void malphas_vk_renderer_destroy(void* renderer) {
         malphas_vk_destroy_ui_atlas(r);
         malphas_vk_destroy_renderer_buffers(r);
         malphas_vk_destroy_pipelines(r);
+        malphas_vk_post_destroy(r);
         malphas_vk_sirius_destroy(r);
         malphas_vk_bindless_destroy(r);
         if (r->desc_pool)   r->destroy_desc_pool(r->device, r->desc_pool, NULL);

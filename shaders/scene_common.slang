@@ -136,6 +136,33 @@ struct SiriusGlobalsGPU {
     uint4    pad; // x=material_count, y=(vp_x | vp_y<<16), z=(vp_w | vp_h<<16), w=inst_cap
 };
 
+struct FrameExt320 {
+    float4x4 unjit_view_proj;
+    float4x4 inv_unjit_view_proj;
+    float4x4 prev_vp_from_curr_cam;
+    float2   jitter_ndc;
+    float2   prev_jitter_ndc;
+    uint     swap_is_srgb;
+    uint     emissive_tri_count;
+    uint     hdr_tex_slot;
+    uint     motion_tex_slot;
+    uint     spec_tex_slot;
+    uint     vol_tex_slot;
+    uint     bloom_tex_slot;
+    uint     flags;
+    uint64_t bda_half_gbuf_curr;
+    uint64_t bda_half_gbuf_prev;
+    uint64_t bda_shadow_ao_hist;
+    uint64_t bda_shadow_ao_scratch;
+    uint64_t bda_spec_hist;
+    uint64_t bda_emissive_tris;
+    uint64_t bda_auto_exposure;
+    uint64_t bda_prev_inst_xform;
+    uint     half_w;
+    uint     half_h;
+    uint2    pad;
+};
+
 struct FramePushConstants128 {
     CameraData*       bda_camera;
     GpuInstanceXform* bda_instances;
@@ -320,6 +347,42 @@ float3 linear_to_srgb(float3 c) {
     float3 lo = x * 12.92f;
     float3 hi = 1.055f * pow(max(x, float3(1e-6f, 1e-6f, 1e-6f)), float3(1.0f / 2.4f, 1.0f / 2.4f, 1.0f / 2.4f)) - 0.055f;
     return select(x <= float3(0.0031308f, 0.0031308f, 0.0031308f), lo, hi);
+}
+
+float3 srgb_to_linear(float3 c) {
+    float3 x = saturate(c);
+    float3 lo = x * (1.0f / 12.92f);
+    float3 hi = pow((x + 0.055f) * (1.0f / 1.055f), float3(2.4f, 2.4f, 2.4f));
+    return select(x <= float3(0.04045f, 0.04045f, 0.04045f), lo, hi);
+}
+
+// Unprojects viewport UV [0,1]^2 through inv_unjit_view_proj (Vulkan Z in [0,1], Y-down clip).
+float3 unproject_camera_ray(float4x4 inv_vp, float2 vp_uv) {
+    float2 ndc = vp_uv * 2.0f - 1.0f;
+    float4 p_near = mul(inv_vp, float4(ndc, 0.0f, 1.0f));
+    float4 p_far  = mul(inv_vp, float4(ndc, 1.0f, 1.0f));
+    float3 wn = p_near.xyz / (abs(p_near.w) > 1e-6f ? p_near.w : 1.0f);
+    float3 wf = p_far.xyz  / (abs(p_far.w)  > 1e-6f ? p_far.w  : 1.0f);
+    float3 d  = wf - wn;
+    float l2  = dot(d, d);
+    return (l2 > 1e-12f) ? (d * rsqrt(l2)) : float3(0.0f, 0.0f, -1.0f);
+}
+
+// Turquin (2019) analytic multi-scattering GGX energy compensation factor (0 LUTs).
+float3 eval_ggx_ms_compensation(float ndv, float roughness, float3 F0) {
+    float r = saturate(roughness);
+    float x = 1.0f - saturate(ndv);
+    float x2 = x * x;
+    float E_ggx = clamp(1.0f - r * (0.28f + 0.34f * r) - (0.35f * r * r) * x2 * x, 0.25f, 1.0f);
+    return float3(1.0f, 1.0f, 1.0f) + F0 * ((1.0f - E_ggx) / max(E_ggx, 0.25f));
+}
+
+uint pack_half_gbuf_u32(float3 normal_w, float linear_depth) {
+    float2 nuv = clarberg_encode_vis(normal_w);
+    uint nx = min(uint(nuv.x * 255.0f + 0.5f), 255u);
+    uint ny = min(uint(nuv.y * 255.0f + 0.5f), 255u);
+    uint dh = f32tof16(clamp(linear_depth, 0.0f, 65000.0f)) & 0xFFFFu;
+    return nx | (ny << 8u) | (dh << 16u);
 }
 
 float3 agx_default_contrast_approx(float3 x) {
