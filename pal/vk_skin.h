@@ -17,6 +17,19 @@ extern "C" {
 
 #define MALPHAS_SKIN_MAX_BONES   256u
 #define MALPHAS_SKIN_MAX_MESHES  16u
+#define MALPHAS_SKIN_MAX_CLIPS   16u
+#define MALPHAS_SKIN_MAX_MORPHS  8u
+
+typedef struct MmorphHeader32 {
+    uint64_t magic;        /* "MMORP001" */
+    uint32_t version;
+    uint32_t mesh_index;
+    uint32_t target_count;
+    uint32_t vertex_count;
+    uint32_t flags;
+    uint32_t reserved;
+} MmorphHeader32;
+MALPHAS_STATIC_ASSERT(sizeof(MmorphHeader32) == 32, "MmorphHeader32 must be 32 bytes");
 
 typedef struct MskinHeader32 {
     uint64_t magic;        /* "MSKIN001" */
@@ -67,6 +80,12 @@ int32_t  malphas_vk_skin_set_external_palette(
     uint32_t                  skin_slot,
     const float*              mat3x4_12f,
     uint32_t                  bone_count
+);
+int32_t  malphas_vk_skin_set_morph_weights(
+    struct MalphasVkRenderer* r,
+    uint32_t                  skin_slot,
+    const float*              weights,
+    uint32_t                  target_count
 );
 void     malphas_vk_skin_record(
     struct MalphasVkRenderer* r,

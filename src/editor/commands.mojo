@@ -68,6 +68,12 @@ from rhi.scene_components import (
     ecs_spawn_primitive,
     rhi_register_scene_components,
 )
+from rhi.skin_runtime import (
+    skin_runtime_crossfade_clip,
+    skin_runtime_get_slot,
+    skin_runtime_set_morph_weight,
+    skin_runtime_set_playback,
+)
 from ui.ui import ui_set_theme
 from editor.play_session import (
     pie_enter,
@@ -135,6 +141,7 @@ comptime CMD_AUDIO_IMPACT: UInt16 = 25
 comptime CMD_AUDIO_BAKE_FDTD: UInt16 = 26
 comptime CMD_SPAWN_PRIMITIVE: UInt16 = 27
 comptime CMD_ATTACH_SCENE_COMP: UInt16 = 28
+comptime CMD_SET_ANIM: UInt16 = 29
 
 comptime CMD_FLAG_HAS_X: UInt8 = 1 << 0
 comptime CMD_FLAG_HAS_Y: UInt8 = 1 << 1
@@ -691,5 +698,31 @@ def editor_dispatch_command(
         state.layout_dirty = 1
         editor_set_status(state, "Attached scene component")
         return CommandResult.success(eid, cmd.arg0)
+
+    if cmd.kind == CMD_SET_ANIM:
+        if not (_finite(cmd.f0) and _finite(cmd.f1)):
+            return CommandResult.fail(CMD_ERR_NON_FINITE)
+        var slot = Int(cmd.arg0)
+        if slot < 0 or slot >= Int(state.skin.slot_count):
+            return CommandResult.fail(CMD_ERR_FAILED)
+        var sl = skin_runtime_get_slot(state.skin, slot)
+        if cmd.arg1 == 0:
+            skin_runtime_set_playback(state.skin, slot, sl.speed, cmd.f0 > Float32(0.5))
+            editor_set_status(state, "Animation: Playing" if cmd.f0 > Float32(0.5) else "Animation: Paused")
+        elif cmd.arg1 == 1:
+            var tgt = UInt32(max(Int(cmd.f0), 0))
+            var dur = cmd.f1 if cmd.f1 >= Float32(0.0) else Float32(0.25)
+            skin_runtime_crossfade_clip(state.skin, slot, tgt, dur)
+            editor_set_status(state, "Animation: Crossfade clip")
+        elif cmd.arg1 == 2:
+            skin_runtime_set_playback(state.skin, slot, cmd.f0, sl.playing != 0)
+            editor_set_status(state, "Animation: Speed updated")
+        elif cmd.arg1 == 3:
+            skin_runtime_set_morph_weight(state.skin, slot, Int(cmd.f0), cmd.f1)
+            editor_set_status(state, "Animation: Morph weight updated")
+        else:
+            return CommandResult.fail(CMD_ERR_FAILED)
+        state.layout_dirty = 1
+        return CommandResult.success(INVALID_ENTITY, cmd.arg0)
 
     return CommandResult.fail(CMD_ERR_FAILED)

@@ -143,6 +143,7 @@ typedef int32_t (*MalphasAiPublishCtxFn)(void* ctx, const char* scene_json_ptr, 
 typedef uint32_t (*MalphasSkinSlotCountFn)(void* ctx);
 typedef int32_t  (*MalphasSkinDescribeFn)(void* ctx, uint32_t slot, void* out_desc_96b);
 typedef int32_t  (*MalphasSkinSetPaletteFn)(void* ctx, uint32_t slot, const float* rows_3x4, uint32_t bone_count);
+typedef int32_t  (*MalphasSkinSetMorphFn)(void* ctx, uint32_t slot, const float* weights, uint32_t target_count);
 
 /* 64-byte live AI runtime telemetry block */
 typedef struct MALPHAS_ALIGN(8) MalphasAiStatus {
@@ -207,7 +208,20 @@ typedef struct MALPHAS_ALIGN(8) MalphasHostIoTable {
 MALPHAS_STATIC_ASSERT(sizeof(MalphasHostIoTable) == 32 || sizeof(void*) != 8,
                       "MalphasHostIoTable must be 32 bytes on 64-bit targets");
 
-/* 96-byte read-only description of one GPU-skinned mesh slot (filled by skin_describe) */
+/* 40-byte read-only descriptor of one baked animation clip (pointed to by MalphasSkinDesc.clips_ptr) */
+typedef struct MALPHAS_ALIGN(8) MalphasAnimClipDesc {
+    uint64_t channels_ptr;        /* const 16-byte {joint, path, key_offset, key_count}[channel_count] */
+    uint64_t times_ptr;           /* const float[keyframe_count] */
+    uint64_t values_ptr;          /* const float[keyframe_count * 4] */
+    uint32_t channel_count;
+    uint32_t keyframe_count;
+    float    duration;
+    uint32_t looping;
+} MalphasAnimClipDesc;
+
+MALPHAS_STATIC_ASSERT(sizeof(MalphasAnimClipDesc) == 40, "MalphasAnimClipDesc must be 40 bytes");
+
+/* 96-byte read-only description of one GPU-skinned / morph-target mesh slot (filled by skin_describe) */
 typedef struct MALPHAS_ALIGN(8) MalphasSkinDesc {
     uint32_t mesh_index;
     uint32_t joint_count;
@@ -216,15 +230,16 @@ typedef struct MALPHAS_ALIGN(8) MalphasSkinDesc {
     uint64_t parents_ptr;         /* const int32_t[joint_count], -1 = root */
     uint64_t inv_bind_ptr;        /* const float[joint_count * 12], row-major 3x4 */
     uint64_t bind_trs_ptr;        /* const float[joint_count * 10]: t.xyz, q.xyzw, s.xyz */
-    uint64_t clip_channels_ptr;   /* const 16-byte {joint, path, key_offset, key_count}[clip_channel_count] */
-    uint64_t clip_times_ptr;      /* const float[clip_keyframe_count] */
-    uint64_t clip_values_ptr;     /* const float[clip_keyframe_count * 4] */
+    uint64_t clip_channels_ptr;   /* clip 0 channels (backward-compatible mirror of clips_ptr[0]) */
+    uint64_t clip_times_ptr;      /* clip 0 times */
+    uint64_t clip_values_ptr;     /* clip 0 values */
     uint32_t clip_channel_count;
     uint32_t clip_keyframe_count;
     float    clip_duration;
     uint32_t clip_looping;
-    uint64_t reserved0;
-    uint64_t reserved1;
+    uint32_t clip_count;          /* number of valid MalphasAnimClipDesc entries at clips_ptr */
+    uint32_t morph_target_count;  /* number of GPU morph targets (0..8) */
+    uint64_t clips_ptr;           /* const MalphasAnimClipDesc[clip_count] */
 } MalphasSkinDesc;
 
 MALPHAS_STATIC_ASSERT(sizeof(MalphasSkinDesc) == 96, "MalphasSkinDesc must be 96 bytes");
@@ -234,9 +249,9 @@ typedef struct MALPHAS_ALIGN(8) MalphasHostRenderTable {
     void*                   ctx;
     MalphasSkinSlotCountFn  skin_slot_count;
     MalphasSkinDescribeFn   skin_describe;
-    MalphasSkinSetPaletteFn skin_set_palette; /* rows_3x4 == NULL returns the slot to the PAL clip */
-    uint64_t                skin_generation;  /* mirrors MalphasSkinDesc.generation without a call */
-    uint64_t                reserved0;
+    MalphasSkinSetPaletteFn skin_set_palette;       /* rows_3x4 == NULL returns the slot to the PAL clip */
+    uint64_t                skin_generation;        /* mirrors MalphasSkinDesc.generation without a call */
+    MalphasSkinSetMorphFn   skin_set_morph_weights; /* uploads up to 8 float morph weights for the slot */
     uint64_t                reserved1;
     uint64_t                reserved2;
 } MalphasHostRenderTable;

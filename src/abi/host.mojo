@@ -162,6 +162,12 @@ comptime SkinSetPaletteFn = def(
     Optional[Pointer[Float32, ImmutAnyOrigin]],
     UInt32,
 ) thin abi("C") -> Int32
+comptime SkinSetMorphFn = def(
+    OpaquePointer[MutUntrackedOrigin],
+    UInt32,
+    Optional[Pointer[Float32, ImmutAnyOrigin]],
+    UInt32,
+) thin abi("C") -> Int32
 
 
 @fieldwise_init
@@ -191,8 +197,24 @@ struct HostIoTable(TrivialRegisterPassable):
 
 
 @fieldwise_init
+struct AnimClipDesc(TrivialRegisterPassable):
+    """40-byte read-only descriptor of one baked animation clip (mirrors MalphasAnimClipDesc)."""
+    var channels_ptr: UInt64
+    var times_ptr: UInt64
+    var values_ptr: UInt64
+    var channel_count: UInt32
+    var keyframe_count: UInt32
+    var duration: Float32
+    var looping: UInt32
+
+    @staticmethod
+    def zero() -> Self:
+        return Self(0, 0, 0, 0, 0, 0.0, 0)
+
+
+@fieldwise_init
 struct SkinDesc(TrivialRegisterPassable):
-    """96-byte read-only description of one GPU-skinned mesh slot (mirrors MalphasSkinDesc)."""
+    """96-byte read-only description of one GPU-skinned / morph-target mesh slot (mirrors MalphasSkinDesc)."""
     var mesh_index: UInt32
     var joint_count: UInt32
     var vertex_count: UInt32
@@ -207,12 +229,13 @@ struct SkinDesc(TrivialRegisterPassable):
     var clip_keyframe_count: UInt32
     var clip_duration: Float32
     var clip_looping: UInt32
-    var reserved0: UInt64
-    var reserved1: UInt64
+    var clip_count: UInt32
+    var morph_target_count: UInt32
+    var clips_ptr: UInt64
 
     @staticmethod
     def zero() -> Self:
-        return Self(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0, 0, 0, 0)
+        return Self(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0, 0, 0, 0, 0)
 
 
 @fieldwise_init
@@ -223,7 +246,7 @@ struct HostRenderTable(TrivialRegisterPassable):
     var skin_describe: SkinDescribeFn
     var skin_set_palette: SkinSetPaletteFn
     var skin_generation: UInt64
-    var reserved0: UInt64
+    var skin_set_morph_weights: SkinSetMorphFn
     var reserved1: UInt64
     var reserved2: UInt64
 
@@ -432,6 +455,7 @@ def verify_abi_sizes():
     comptime assert size_of[InputEvent]() == 16, "InputEvent must be 16 bytes"
     comptime assert size_of[ComponentSchema]() == 32, "ComponentSchema must be 32 bytes"
     comptime assert size_of[HostIoTable]() == 32, "HostIoTable must be 32 bytes"
+    comptime assert size_of[AnimClipDesc]() == 40, "AnimClipDesc must be 40 bytes"
     comptime assert size_of[SkinDesc]() == 96, "SkinDesc must be 96 bytes"
     comptime assert size_of[HostRenderTable]() == 64, "HostRenderTable must be 64 bytes"
     comptime assert size_of[AudioTelemetry]() == 64, "AudioTelemetry must be 64 bytes"

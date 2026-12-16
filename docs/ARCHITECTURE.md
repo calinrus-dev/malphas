@@ -244,18 +244,22 @@ Sirius is Malphas's **Radiance-Cached Path Guiding (RCPG)** system, authored wit
   - **Native Agentic Assistant, Local IPC & Agent Arena (`src/editor/ai_panel.mojo`, `pal/pal_ai.c`, `scripts/malphas_ctl.py`):** Non-blocking dockable assistant (`Ctrl+I`) with provider/model selector (OpenRouter, OpenAI, Anthropic, Gemini, Ollama, Codex CLI, Claude Code, Antigravity IPC, Custom OpenAI-compatible URL), live token telemetry, prompt queue (`Enter`) + steer (`Ctrl+Enter`), and private `0600` Unix-domain JSON IPC (`$XDG_RUNTIME_DIR/malphas-ai.sock`). The stdlib-only CLI (`pixi run ctl`) provides live scene/vision/checkpoint commands, non-destructive Git checkpoints (`refs/malphas/checkpoints/*` via isolated temp `GIT_INDEX_FILE` without touching the user's working tree or stash), and an isolated `tmux -L malphas-arena` multi-agent terminal workspace.
   - **Strict Runtime Exclusion:** `src/entry_player.mojo` never imports `src/editor/`, shipping `0` bytes of workbench, command bus, or AI assistant code in standalone player binaries.
 
-## Skeletal Animation Data Flow
+## Skeletal & Morph-Target Animation Data Flow
 
 ```text
-.mpak (MSKIN001 skin/*.mskin + MANIM001 anim/0.manim)
-   -> pal/vk_skin.c: loads skeletons, clip, rest vertices; exposes MalphasHostRenderTable
-        via MalphasHostIoTable.render_table_ptr (skin_slot_count / skin_describe / skin_set_palette)
-   -> src/rhi/skin_runtime.mojo: builds malphas_animation SkeletonAssets, samples the clip into a
-        PoseBuffer, lets gameplay edit the pose (IK, layers, procedural bones), computes FK * inverse
-        bind palettes and uploads them with skin_set_palette
-   -> shaders/skinning.slang (GPU LBS into GpuMeshAsset vertex buffers) -> BLAS refit -> TLAS -> VisBuffer
+.mpak (MSKIN001 skin/*.mskin + MANIM001 anim/0..15.manim + MMORP001 morph/*.mmorph)
+   -> pal/vk_skin.c: loads skeletons, up to 16 clips (MalphasAnimClipDesc 40 B), up to 8 morph
+        targets per mesh (pos + normal deltas), and rest vertices; exposes MalphasHostRenderTable
+        via MalphasHostIoTable.render_table_ptr (skin_slot_count / skin_describe /
+        skin_set_palette / skin_set_morph_weights)
+   -> src/rhi/skin_runtime.mojo: builds malphas_animation SkeletonAssets, samples clips with
+        smooth crossfade blending (anim_pose_blend), lets gameplay or bilingual CMD_SET_ANIM
+        edit pose/clips/morph weights, computes FK * inverse bind palettes and uploads them
+   -> shaders/skinning.slang (SkinPush128: additive GPU morph targets + optional 4-bone LBS
+        into GpuMeshAsset vertex buffers) -> Dynamic BLAS refit -> TLAS -> VisBuffer
 ```
 
 - The core is the animation authority for every slot it submits; slots it never submits (or releases with a `NULL` palette) keep playing the baked clip inside the PAL, so tools without a Mojo core still animate.
+- Both skinned+morphed and morph-only meshes flow through `shaders/skinning.slang` and automatically trigger Dynamic BLAS Refit for live RT shadows and reflections.
 - `MalphasHostRenderTable.skin_generation` changes whenever skins reload; `skin_runtime_sync` compares it each frame without a C call and rebuilds against the new pointers.
-- Player and Workbench report animated slots to the idle gate, so skinned scenes keep rendering instead of freezing under `request_idle_wait`.
+- Player and Workbench report animated slots to the idle gate, so animated scenes keep rendering instead of freezing under `request_idle_wait`; Workbench Inspector & AI agents share `CMD_SET_ANIM` (`set_animation`) for play/pause, speed, clip crossfade, and morph weights.

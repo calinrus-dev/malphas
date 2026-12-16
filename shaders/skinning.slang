@@ -1,6 +1,6 @@
-// Sirius GPU Linear Blend Skinning (LBS) Compute Shader (Vulkan 1.3 BDA).
-// Deforms rest-pose positions, normals, and tangents into live GpuMeshAsset vertex buffers
-// before Hi-Z culling and Visibility Buffer rasterization.
+// Sirius GPU Morph Target + Linear Blend Skinning (LBS) Compute Shader (Vulkan 1.3 BDA).
+// Applies up to 8 morph targets (position + normal deltas) followed by 4-bone LBS into live
+// GpuMeshAsset vertex buffers before BLAS refit, Hi-Z culling, and Visibility Buffer rasterization.
 
 #include "scene_common.slang"
 
@@ -17,21 +17,26 @@ struct SkinMat3x4 {
     float4 r2; // (m20, m21, m22, tz)
 };
 
-struct SkinPush64 {
+struct SkinPush128 {
     float3*          bda_rest_pos;
     GpuVertexAttr32* bda_rest_attr;
     GpuSkinVertex16* bda_skin_verts;
     SkinMat3x4*      bda_bone_palette;
     float3*          bda_dst_pos;
     GpuVertexAttr32* bda_dst_attr;
+    float3*          bda_morph_pos;
+    float3*          bda_morph_nrm;
     uint             vertex_count;
     uint             bone_count;
+    uint             morph_count;
     uint             pad0;
-    uint             pad1;
+    float4           morph_w0; // targets 0..3
+    float4           morph_w1; // targets 4..7
+    uint4            pad1;
 };
 
 [[vk::push_constant]]
-ConstantBuffer<SkinPush64> pc;
+ConstantBuffer<SkinPush128> pc;
 
 float3 skin_xform_pos(SkinMat3x4 m, float3 p) {
     return float3(
@@ -49,14 +54,52 @@ float3 skin_xform_dir(SkinMat3x4 m, float3 d) {
     );
 }
 
+float morph_weight_at(uint t) {
+    if (t == 0u) return pc.morph_w0.x;
+    if (t == 1u) return pc.morph_w0.y;
+    if (t == 2u) return pc.morph_w0.z;
+    if (t == 3u) return pc.morph_w0.w;
+    if (t == 4u) return pc.morph_w1.x;
+    if (t == 5u) return pc.morph_w1.y;
+    if (t == 6u) return pc.morph_w1.z;
+    return pc.morph_w1.w;
+}
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void cs_skin_mesh(uint3 tid : SV_DispatchThreadID) {
     uint vid = tid.x;
-    if (vid >= pc.vertex_count || pc.bone_count == 0u) return;
+    if (vid >= pc.vertex_count) return;
     if (pc.bda_rest_pos == nullptr || pc.bda_rest_attr == nullptr ||
-        pc.bda_skin_verts == nullptr || pc.bda_bone_palette == nullptr ||
         pc.bda_dst_pos == nullptr || pc.bda_dst_attr == nullptr) {
+        return;
+    }
+
+    float3 rest_p = pc.bda_rest_pos[vid];
+    GpuVertexAttr32 rest_a = pc.bda_rest_attr[vid];
+
+    // Step 1: Apply additive morph target deltas in rest space
+    uint mc = min(pc.morph_count, 8u);
+    if (mc > 0u && pc.bda_morph_pos != nullptr) {
+        float3 n_acc = rest_a.normal;
+        for (uint t = 0u; t < mc; ++t) {
+            float w = morph_weight_at(t);
+            if (abs(w) > 1e-5f) {
+                uint off = t * pc.vertex_count + vid;
+                rest_p += pc.bda_morph_pos[off] * w;
+                if (pc.bda_morph_nrm != nullptr) {
+                    n_acc += pc.bda_morph_nrm[off] * w;
+                }
+            }
+        }
+        float nl0 = length(n_acc);
+        rest_a.normal = (nl0 > 1e-6f) ? (n_acc / nl0) : rest_a.normal;
+    }
+
+    // Step 2: Optional 4-bone Linear Blend Skinning (morph-only meshes skip cleanly)
+    if (pc.bone_count == 0u || pc.bda_skin_verts == nullptr || pc.bda_bone_palette == nullptr) {
+        pc.bda_dst_pos[vid]  = rest_p;
+        pc.bda_dst_attr[vid] = rest_a;
         return;
     }
 
@@ -87,9 +130,6 @@ void cs_skin_mesh(uint3 tid : SV_DispatchThreadID) {
     m.r0 = m0.r0 * w0 + m1.r0 * w1 + m2.r0 * w2 + m3.r0 * w3;
     m.r1 = m0.r1 * w0 + m1.r1 * w1 + m2.r1 * w2 + m3.r1 * w3;
     m.r2 = m0.r2 * w0 + m1.r2 * w1 + m2.r2 * w2 + m3.r2 * w3;
-
-    float3 rest_p = pc.bda_rest_pos[vid];
-    GpuVertexAttr32 rest_a = pc.bda_rest_attr[vid];
 
     pc.bda_dst_pos[vid] = skin_xform_pos(m, rest_p);
 

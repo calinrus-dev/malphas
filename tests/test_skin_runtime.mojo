@@ -3,13 +3,16 @@
 from std.ffi import external_call
 from std.math import cos, sin
 from std.testing import assert_almost_equal, assert_equal, assert_true, TestSuite
-from abi.host import FrameState, HostRenderTable, SkinDesc
+from abi.host import AnimClipDesc, FrameState, HostRenderTable, SkinDesc
 from animation import PoseBuffer
 from rhi.skin_runtime import (
     SkinRuntime,
     SkinChannel,
+    skin_runtime_crossfade_clip,
+    skin_runtime_get_slot,
     skin_runtime_release,
     skin_runtime_sample_pose,
+    skin_runtime_set_morph_weight,
     skin_runtime_set_playback,
     skin_runtime_submit_pose,
     skin_runtime_sync,
@@ -28,6 +31,12 @@ comptime OFF_CALLS = 640
 comptime OFF_BONES = 644
 comptime OFF_RELEASED = 648
 comptime OFF_GEN = 656
+comptime OFF_CLIPS = 672
+comptime OFF_CHAN1 = 768
+comptime OFF_VALUES1 = 800
+comptime OFF_MORPH_W = 864
+comptime OFF_MORPH_CALLS = 900
+comptime OFF_MORPH_COUNT = 904
 comptime STATE_BYTES = 1024
 
 
@@ -77,7 +86,26 @@ def mock_describe(ctx: OpaquePointer[MutUntrackedOrigin], slot: UInt32, out_desc
     d.clip_keyframe_count = 2
     d.clip_duration = 1.0
     d.clip_looping = 1
+    d.clip_count = 2
+    d.morph_target_count = 2
+    d.clips_ptr = UInt64(b + OFF_CLIPS)
     Pointer[SkinDesc, MutUntrackedOrigin](unsafe_from_address=Int(out_desc))[] = d
+    return 0
+
+
+def mock_set_morph_weights(
+    ctx: OpaquePointer[MutUntrackedOrigin], slot: UInt32, weights: Optional[Pointer[Float32, ImmutAnyOrigin]], count: UInt32
+) abi("C") -> Int32:
+    _ = slot
+    var b = Int(ctx)
+    if not weights:
+        return 0
+    var src = weights.value()
+    var n = min(Int(count), 8)
+    for i in range(n):
+        _f32p(b, OFF_MORPH_W)[unsafe_offset=i] = src[unsafe_offset=i]
+    _u32p(b, OFF_MORPH_CALLS)[] = _u32p(b, OFF_MORPH_CALLS)[] + 1
+    _u32p(b, OFF_MORPH_COUNT)[] = count
     return 0
 
 
@@ -123,13 +151,33 @@ def _make_mock_state() -> Int:
     v[unsafe_offset=3] = 1.0
     v[unsafe_offset=6] = Float32(0.70710678)
     v[unsafe_offset=7] = Float32(0.70710678)
+    # Clip 1: joint 1 rotation, identity at t=0 -> -90 deg about +Z at t=1
+    Pointer[SkinChannel, MutUntrackedOrigin](unsafe_from_address=b + OFF_CHAN1)[] = SkinChannel(1, 1, 0, 2)
+    var v1 = _f32p(b, OFF_VALUES1)
+    v1[unsafe_offset=3] = 1.0
+    v1[unsafe_offset=6] = Float32(-0.70710678)
+    v1[unsafe_offset=7] = Float32(0.70710678)
+    var clips = Pointer[AnimClipDesc, MutUntrackedOrigin](unsafe_from_address=b + OFF_CLIPS)
+    clips[unsafe_offset=0] = AnimClipDesc(
+        UInt64(b + OFF_CHAN), UInt64(b + OFF_TIMES), UInt64(b + OFF_VALUES), 1, 2, 1.0, 1
+    )
+    clips[unsafe_offset=1] = AnimClipDesc(
+        UInt64(b + OFF_CHAN1), UInt64(b + OFF_TIMES), UInt64(b + OFF_VALUES1), 1, 2, 1.0, 1
+    )
     return b
 
 
 def _make_frame(state: Int, mut tbl_addr: Int, mut io_addr: Int) -> FrameState:
     tbl_addr = Int(_test_alloc(64, 64).value())
     Pointer[HostRenderTable, MutUntrackedOrigin](unsafe_from_address=tbl_addr)[] = HostRenderTable(
-        OpaquePointer[MutUntrackedOrigin](unsafe_from_address=state), mock_slot_count, mock_describe, mock_set_palette, 1, 0, 0, 0
+        OpaquePointer[MutUntrackedOrigin](unsafe_from_address=state),
+        mock_slot_count,
+        mock_describe,
+        mock_set_palette,
+        1,
+        mock_set_morph_weights,
+        0,
+        0,
     )
     io_addr = Int(_test_alloc(32, 64).value())
     Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=io_addr + 24)[] = UInt64(tbl_addr)
@@ -197,6 +245,44 @@ def test_skin_runtime_clip_palette_reload_and_release() raises:
     assert_equal(Int(_u32p(state, OFF_RELEASED)[]), 1)
     assert_equal(Int(rt.block_ptr), 0)
 
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl_addr), 64)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 32)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=state), UInt64(STATE_BYTES))
+
+
+def test_skin_runtime_crossfade_and_morph_weights() raises:
+    var state = _make_mock_state()
+    var tbl_addr = 0
+    var io_addr = 0
+    var frame = _make_frame(state, tbl_addr, io_addr)
+    var rt = SkinRuntime.empty()
+    assert_equal(skin_runtime_sync(rt, frame, _test_alloc, _test_free), 1)
+
+    # Crossfade clip 0 (+90 deg at t=1) -> clip 1 (-90 deg at t=1) over 1.0s; at t=0.5 both are
+    # +/-45 deg and 50/50 blend cancels rotation back to ~0 deg.
+    skin_runtime_crossfade_clip(rt, 0, 1, Float32(1.0))
+    skin_runtime_set_morph_weight(rt, 0, 0, Float32(0.75))
+    skin_runtime_set_morph_weight(rt, 0, 1, Float32(0.25))
+    assert_equal(skin_runtime_tick(rt, frame, Float32(0.5)), 1)
+
+    var r = _f32p(state, OFF_ROWS)
+    var px = r[unsafe_offset=12 + 1] * 2.0 + r[unsafe_offset=12 + 3]
+    var py = r[unsafe_offset=12 + 5] * 2.0 + r[unsafe_offset=12 + 7]
+    assert_almost_equal(px, Float32(0.0), atol=2e-3)
+    assert_almost_equal(py, Float32(2.0), atol=2e-3)
+
+    assert_equal(Int(_u32p(state, OFF_MORPH_CALLS)[]), 1)
+    assert_equal(Int(_u32p(state, OFF_MORPH_COUNT)[]), 2)
+    assert_almost_equal(_f32p(state, OFF_MORPH_W)[unsafe_offset=0], Float32(0.75), atol=1e-5)
+    assert_almost_equal(_f32p(state, OFF_MORPH_W)[unsafe_offset=1], Float32(0.25), atol=1e-5)
+
+    var sl = skin_runtime_get_slot(rt, 0)
+    assert_equal(Int(sl.active_clip), 1)
+    assert_equal(Int(sl.desc.clip_count), 2)
+    assert_equal(Int(sl.desc.morph_target_count), 2)
+    assert_almost_equal(sl.get_morph(0), Float32(0.75), atol=1e-5)
+
+    skin_runtime_release(rt, frame, _test_free)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl_addr), 64)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 32)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=state), UInt64(STATE_BYTES))
