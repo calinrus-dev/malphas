@@ -65,9 +65,12 @@ def main() -> int:
     ids = (ctypes.c_uint64 * n)()
     assert ecs.mecs_spawn_batch(world, MECS_COMP_TRANSFORM | MECS_COMP_VELOCITY, n, ids) == n
 
-    views = (MecsSlabView * 64)()
-    n_slabs = ecs.mecs_iter_slabs(world, MECS_COMP_TRANSFORM | MECS_COMP_VELOCITY, views, 64)
+    mask = MECS_COMP_TRANSFORM | MECS_COMP_VELOCITY
+    n_slabs = ecs.mecs_iter_slabs(world, mask, None, 0)
     assert n_slabs >= 1
+    views = (MecsSlabView * n_slabs)()
+    found = ecs.mecs_iter_slabs(world, mask, views, n_slabs)
+    assert found == n_slabs
 
     try:
         import numpy as np  # type: ignore

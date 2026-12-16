@@ -77,12 +77,14 @@ fn main() {
             vel_x: ptr::null_mut(), vel_y: ptr::null_mut(), vel_z: ptr::null_mut(),
             count: 0, arch_index: 0, slab_index: 0, reserved: 0,
         };
-        let mut views = [empty_view; 64];
-        let n_slabs = mecs_iter_slabs(w, MECS_COMP_TRANSFORM | MECS_COMP_VELOCITY, views.as_mut_ptr(), 64) as usize;
+        let mask = MECS_COMP_TRANSFORM | MECS_COMP_VELOCITY;
+        let n_slabs = mecs_iter_slabs(w, mask, ptr::null_mut(), 0);
         assert!(n_slabs >= 1);
+        let mut views = vec![empty_view; n_slabs as usize];
+        assert_eq!(mecs_iter_slabs(w, mask, views.as_mut_ptr(), n_slabs), n_slabs);
 
         let mut total = 0usize;
-        for v in &views[..n_slabs] {
+        for v in &views {
             let cnt = v.count as usize;
             let lx = slice::from_raw_parts_mut(v.local_x, cnt);
             let vx = slice::from_raw_parts_mut(v.vel_x, cnt);

@@ -65,6 +65,8 @@ All memory in `src/` originates from PAL virtual page pools (`alloc_pages` / `fr
 
 ---
 
+The C11 SDK consumer checks caller-owned Physics storage at all 64 alignment offsets, including a one-byte short buffer and guards at both ends. The ECS consumer checks that a truncated view query returns the total and writes only the requested prefix.
+
 ## 4. Generational Handles Rule
 
 - **Opaque Handles Across Boundaries:** Entities (`index: UInt32 | generation: UInt16 << 32`), VFS assets (`AssetHandle`: `index | generation | kind | flags`), opt-in `GPU_SWARM` handles (`bit 31` tagged in Visibility Buffer), and subsystem handles are passed exclusively as generational integer IDs — never as raw pointers persisted across frames or subsystems.

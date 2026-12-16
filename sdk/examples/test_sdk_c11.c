@@ -31,8 +31,10 @@ static int test_ecs_c11(void) {
 
     /* Zero-copy 64B-aligned Planar SoA slab iteration in pure C11 */
     uint32_t n_slabs = mecs_iter_slabs(w, MECS_COMP_TRANSFORM | MECS_COMP_VELOCITY, NULL, 0u);
-    CHECK(n_slabs >= 1u && n_slabs <= 64u, "unexpected slab count");
-    MecsSlabView views[64];
+    CHECK(n_slabs > 1u && n_slabs <= 64u, "expected multiple slabs for truncation test");
+    MecsSlabView views[64] = {0};
+    uint32_t total = mecs_iter_slabs(w, MECS_COMP_TRANSFORM | MECS_COMP_VELOCITY, views, 1u);
+    CHECK(total == n_slabs && views[0].count > 0u && views[1].count == 0u, "truncated slab view mismatch");
     uint32_t got = mecs_iter_slabs(w, MECS_COMP_TRANSFORM | MECS_COMP_VELOCITY, views, 64u);
     CHECK(got == n_slabs, "slab view fill mismatch");
 
@@ -159,6 +161,27 @@ static int test_physics_c11(void) {
     CHECK(cres.pos[0] <= 2.20f && cres.pos[2] > 0.35f, "character did not stop at wall and slide along Z");
 
     mphys_world_destroy(pw);
+
+    /* A caller owns both the handle and the SoA storage, even at unaligned addresses. */
+    const size_t need = (size_t)mphys_world_required_bytes(64u);
+    CHECK((need & 63u) == 0u, "physics buffer size must support aligned_alloc");
+    uint8_t* mem = malloc(need + 65u);
+    CHECK(mem != NULL, "physics buffer allocation failed");
+    for (size_t offset = 1u; offset <= 64u; ++offset) {
+        uint8_t* buf = mem + offset;
+        buf[-1] = buf[need] = 0xA5u;
+        CHECK(!mphys_world_create(64u, buf, need - 1u), "short physics buffer accepted");
+        pw = mphys_world_create(64u, buf, need);
+        CHECK(pw && (uintptr_t)pw - (uintptr_t)buf < need, "world handle outside buffer");
+        CHECK(mphys_spawn_body(pw, &ball) != MPHYS_INVALID_BODY, "external body spawn failed");
+        CHECK(mphys_step(pw, 1.0f / 60.0f) == 0, "external step failed");
+        CHECK(mphys_soa_view(pw, &view) == 0 && view.body_count == 1u, "external view failed");
+        CHECK((uintptr_t)view.pos_y - (uintptr_t)buf < need && ((uintptr_t)view.pos_y & 63u) == 0u,
+              "external position column outside buffer or misaligned");
+        mphys_world_destroy(pw);
+        CHECK(buf[-1] == 0xA5u && buf[need] == 0xA5u, "physics buffer guard changed");
+    }
+    free(mem);
     return 0;
 }
 

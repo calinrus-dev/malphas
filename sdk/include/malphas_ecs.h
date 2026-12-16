@@ -54,7 +54,10 @@ uint32_t   mecs_archetype_count(const MecsWorld* world);
 int32_t    mecs_set_pos(MecsWorld* world, uint64_t entity_id, const float* pos3);
 int32_t    mecs_get_pos(const MecsWorld* world, uint64_t entity_id, float* out_pos3);
 
-/* Zero-copy Planar SoA slab iteration (pass out_views == NULL to query slab count). */
+/* Returns the total number of matching nonempty slabs, even on truncation.
+ * NULL queries the count. Otherwise only min(total, max_views) entries are written.
+ * Views borrow world storage. Requery after spawning, despawning or loading a
+ * snapshot. All views expire when the world is destroyed. */
 uint32_t   mecs_iter_slabs(
     const MecsWorld* world,
     uint64_t         required_mask,

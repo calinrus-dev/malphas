@@ -104,6 +104,10 @@ pixi run test-sdk
 # with pure C11 headers in sdk/include/ and verified C11/Python/Rust examples in sdk/examples/.
 ```
 
+**SDK memory.** Query `mphys_world_required_bytes` from the loaded library before creating a world. The size now includes its handle and alignment padding. Reuse an old buffer only if it still fits. Keep the entire buffer writable and exclusive through destruction. Passing `NULL` selects one internal allocation.
+
+For ECS, call `mecs_iter_slabs` with a null output to size the array. The return value always counts all matching slabs. Read at most `max_views` entries and fetch fresh views after structural changes.
+
 ---
 
 ## Quick Start
