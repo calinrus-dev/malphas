@@ -19,7 +19,8 @@ bake-showcase = "python3 scripts/malphas_baker.py --generate-showcase"
 bake-ui-atlas = "python3 deps/stolas/scripts/bake_ui_atlas.py --out deps/stolas/assets/ui_atlas.mui"
 build-sanctum = "env -i HOME=\"$HOME\" PATH=\"/usr/bin:/bin\" /usr/bin/blender --background --python scripts/build_sanctum_scene.py && python3 scripts/malphas_baker.py --generate-showcase"
 build-packages = { cmd = "python3 scripts/package_dist.py --packages", depends-on = ["bake-showcase"] }
-dist = { cmd = "python3 scripts/package_dist.py", depends-on = ["build-shaders", "build-editor", "build-player", "build-pal", "bake-showcase", "build-win64", "build-win64-player", "build-android"] }
+build-sdk = "python3 scripts/build_sdk.py"
+dist = { cmd = "python3 scripts/package_dist.py", depends-on = ["build-shaders", "build-editor", "build-player", "build-pal", "build-sdk", "bake-showcase", "build-win64", "build-win64-player", "build-android"] }
 
 # Interactive execution & CLI tools
 run-editor = { cmd = "./build/verify/pal_posix --core build/host-editor/libmalphas_core.so --shaders build/shaders --pak build/assets/showcase.mpak", depends-on = ["build-shaders", "build-editor", "build-pal", "bake-showcase"] }
@@ -43,7 +44,8 @@ test-stress = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I 
 test-subsystems = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_subsystems.mojo"
 test-audio = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_audio_integration.mojo"
 test-skin-runtime = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_skin_runtime.mojo"
-test = { depends-on = ["test-hygiene", "test-abi", "test-standalone", "test-baker", "test-packages", "test-mojo", "test-render-graph", "test-stress", "test-subsystems", "test-audio", "test-skin-runtime"] }
+test-sdk = "python3 scripts/build_sdk.py --test"
+test = { depends-on = ["test-hygiene", "test-abi", "test-standalone", "test-baker", "test-packages", "test-sdk", "test-mojo", "test-render-graph", "test-stress", "test-subsystems", "test-audio", "test-skin-runtime"] }
 
 [dependencies]
 mojo = ">=1.0"

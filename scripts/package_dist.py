@@ -255,6 +255,28 @@ def build_release_bundle() -> tuple[Path, Path]:
     for phx_hdr in ("phx_audio_abi.h", "phx_vk_fdtd.h"):
         shutil.copy2(ROOT / "deps" / "phoenix" / "pal" / phx_hdr, stage / "include" / "malphas" / phx_hdr)
 
+    # Optional C11 ABI SDK shared libraries (libmalphas_ecs, libmalphas_physics) + headers + pkg-config
+    sdk_dir = ROOT / "build" / "sdk"
+    for sdk_lib in ("malphas_ecs", "malphas_physics"):
+        hdr_p = ROOT / "sdk" / "include" / f"{sdk_lib}.h"
+        if hdr_p.is_file():
+            shutil.copy2(hdr_p, stage / "include" / "malphas" / f"{sdk_lib}.h")
+        so_p = sdk_dir / f"lib{sdk_lib}{lib_ext}"
+        if so_p.is_file():
+            shutil.copy2(so_p, stage / "lib" / f"lib{sdk_lib}{lib_ext}")
+            pc_name = sdk_lib.replace("_", "-")
+            (stage / "lib" / "pkgconfig" / f"{pc_name}.pc").write_text(
+                "prefix=${pcfiledir}/../..\n"
+                "includedir=${prefix}/include/malphas\n"
+                "libdir=${prefix}/lib\n\n"
+                f"Name: {pc_name}\n"
+                f"Description: Standalone freestanding C11 ABI for {sdk_lib}\n"
+                f"Version: {ENGINE_VERSION}\n"
+                f"Libs: -L${{libdir}} -l{sdk_lib} -lm\n"
+                "Cflags: -I${includedir}\n",
+                encoding="utf-8",
+            )
+
     for pkg_name, _, _ in STANDALONE_PACKAGES:
         shutil.copy2(pkg_dir / f"{pkg_name}.mojoc", stage / "packages" / f"{pkg_name}.mojoc")
 
