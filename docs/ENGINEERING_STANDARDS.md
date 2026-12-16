@@ -52,6 +52,7 @@ All memory in `src/` originates from PAL virtual page pools (`alloc_pages` / `fr
 
 1. **`Persistent` Arena:**
    - **Lifetime:** Entire process (preserved across live `malphas_reload`).
+   - **Player ownership:** Reject duplicate initialization and incompatible reloads before allocation. Test restart by checking the live byte count after shutdown and a second initialization cycle.
    - **Contents:** `EditorWorldState`/`PlayerWorldState`, `EcsWorld` metadata pools, entity table, component/relation/resource registries, `FieldDesc` & `CompNameEntry` tables, `AssetRegistry`, baked `1024x1024` `MUIA0001` SDF atlas (`deps/stolas/assets/ui_atlas.mui`, with embedded `512x512` fallback), swapchain/pipeline state.
 2. **`Level` Arena:**
    - **Lifetime:** Active scene or level; reclaimed in bulk on level unload/reset (`ecs_world_reset`).
