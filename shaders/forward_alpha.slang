@@ -83,7 +83,7 @@ float4 fs_forward_alpha(AlphaVSOut input, float4 frag_coord : SV_Position) : SV_
         if ((ti.flags & 1u) != 0u && ti.albedo_slot < 4096u) {
             float4 s = g_bindless_textures[NonUniformResourceIndex(ti.albedo_slot)]
                 .Sample(g_bindless_samplers[1], input.uv * ti.uv_scale);
-            albedo *= s.rgb;
+            albedo = resolve_albedo(albedo, s.rgb, ti.flags);
             alpha = saturate(alpha * s.a);
         }
     }

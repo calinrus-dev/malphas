@@ -1215,7 +1215,7 @@ def load_gltf_or_glb_instanced(
     materials: list[BakedMaterial] = []
     for mdesc in gltf.get("materials", []):
         pbr = mdesc.get("pbrMetallicRoughness", {})
-        bc = pbr.get("baseColorFactor", [0.8, 0.8, 0.8, 1.0])
+        bc = pbr.get("baseColorFactor", [1.0, 1.0, 1.0, 1.0])
         rough = float(pbr.get("roughnessFactor", 0.55))
         metal = float(pbr.get("metallicFactor", 0.0))
         em = [0.0, 0.0, 0.0] if mdesc.get("emissiveTexture") is not None else mdesc.get("emissiveFactor", [0.0, 0.0, 0.0])
@@ -1240,7 +1240,7 @@ def load_gltf_or_glb_instanced(
             tw, th = _nearest_pot(iw, max_tex_size), _nearest_pot(ih, max_tex_size)
             px = _resize_rgba(iw, ih, irgba, tw, th)
             fr, fg, fb = float(bc[0]), float(bc[1]), float(bc[2])
-            if abs(fr - 1.0) > 1e-3 or abs(fg - 1.0) > 1e-3 or abs(fb - 1.0) > 1e-3:
+            if (fr, fg, fb) != (1.0, 1.0, 1.0):
                 s2l = _SRGB_TO_LIN
                 for i in range(0, len(px), 4):
                     px[i] = _lin_to_srgb_u8(s2l[px[i]] * fr)

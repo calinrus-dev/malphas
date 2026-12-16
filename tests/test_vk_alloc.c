@@ -384,6 +384,7 @@ int main(void) {
 
             MalphasMtexView tv;
             CHECK(malphas_mtex_parse(tex_blob, sizeof(tex_blob), &tv) == 0, "valid mtex srgb parse");
+            CHECK(malphas_albedo_flags(&tv) == MALPHAS_MAT_FLAG_HAS_ALBEDO, "MTEX albedo already tinted");
             CHECK(tv.mip_offsets[0] == 0ULL && tv.mip_offsets[1] == 64ULL && tv.mip_offsets[2] == 80ULL, "mtex mip offsets");
             CHECK(tv.mip_widths[2] == 1u && tv.mip_heights[2] == 1u, "mtex mip2 dims");
             CHECK(tv.mip_data == tex_blob + sizeof(MtexHeaderC), "mtex mip_data ptr");
@@ -439,6 +440,8 @@ int main(void) {
             memcpy(ktx2_blob + 80u,  &lv0_off, 8u); memcpy(ktx2_blob + 88u,  &lv0_len, 8u);
             memcpy(ktx2_blob + 104u, &lv1_off, 8u); memcpy(ktx2_blob + 112u, &lv1_len, 8u);
             CHECK(malphas_mtex_parse(ktx2_blob, sizeof(ktx2_blob), &tv) == 0, "valid ktx2 bc7 parse");
+            CHECK(malphas_albedo_flags(&tv) == (MALPHAS_MAT_FLAG_HAS_ALBEDO | MALPHAS_MAT_FLAG_RAW_ALBEDO),
+                  "KTX2 albedo needs the material factor");
             CHECK(tv.header.format == MALPHAS_MTEX_FMT_BC7_SRGB && tv.mip_offsets[0] == 128ULL && tv.mip_sizes[1] == 16ULL, "ktx2 bc7 fields");
             CHECK(malphas_mtex_parse(ktx2_blob, sizeof(ktx2_blob) - 1u, &tv) != 0, "reject truncated ktx2");
 

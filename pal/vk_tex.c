@@ -93,7 +93,7 @@ int32_t malphas_ktx2_parse(const uint8_t* data, size_t size, MalphasMtexView* ou
     out->header.height    = h;
     out->header.mip_count = mips;
     out->header.format    = mfmt;
-    out->header.flags     = 0u;
+    out->header.flags     = MALPHAS_MTEX_FLAG_RAW_COLOR;
     out->header.data_size = total_mip_bytes;
     out->mip_data         = data; /* mip_offsets are relative to KTX2 file start */
     return 0;
@@ -365,7 +365,7 @@ int32_t malphas_vk_tex_load_from_mpak(
             if (slot != MALPHAS_BINDLESS_INVALID_SLOT) {
                 out_tex_info[m].albedo_slot = slot;
                 out_tex_info[m].uv_scale    = (tv.header.flags & 1u) ? 2.0f : 1.0f;
-                out_tex_info[m].flags |= 1u;
+                out_tex_info[m].flags |= malphas_albedo_flags(&tv);
                 loaded_cnt++;
             }
         }
@@ -399,7 +399,7 @@ int32_t malphas_vk_tex_load_from_mpak(
         for (uint32_t m = 0u; m < lim; ++m) {
             uint32_t mf = 0u;
             memcpy(&mf, fsl.data + (size_t)m * 4u, 4u);
-            out_tex_info[m].flags |= (mf & ~3u);
+            out_tex_info[m].flags |= (mf & ~(3u | MALPHAS_MAT_FLAG_RAW_ALBEDO));
         }
     }
     if (n >= 6u) {

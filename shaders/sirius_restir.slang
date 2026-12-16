@@ -383,7 +383,7 @@ float3 eval_vose_emissive_di(
 }
 
 bool trace_secondary_bounce(
-    float3 ro, float3 rd, float3 sun, float sun_scale, bool outdoor, uint sky_mode, bool small_studio,
+    float3 ro, float3 rd, float3 sun, float sun_scale, bool outdoor, uint sky_mode,
     out float3 out_rad, out float out_dist
 ) {
     out_rad = float3(0.0f, 0.0f, 0.0f);
@@ -442,7 +442,7 @@ bool trace_secondary_bounce(
             if ((ti.flags & 1u) != 0u && ti.albedo_slot < 4096u) {
                 float3 tex_alb = g_bindless_textures[NonUniformResourceIndex(ti.albedo_slot)]
                     .SampleLevel(g_bindless_samplers[1], huv * ti.uv_scale, 2.0f).rgb;
-                alb = small_studio ? tex_alb : (alb * tex_alb);
+                alb = resolve_albedo(alb, tex_alb, ti.flags);
             }
         }
 
@@ -559,7 +559,6 @@ void cs_sirius_restir(uint3 tid : SV_DispatchThreadID) {
     bool has_g = (rpc.bda_sirius_globals != nullptr);
     uint sflags = has_g ? rpc.bda_sirius_globals[0].flags : 0u;
     bool outdoor = (sflags & SIRIUS_FLAG_OUTDOOR_SKY) != 0u;
-    bool small_studio = (sflags & SIRIUS_FLAG_SMALL_STUDIO) != 0u;
     GpuLightEnvHeader32 lh = load_light_environment(rpc.bda_camera);
 
     uint rng_seed = idx ^ (rpc.frame_index * 747796405u + 17u);
@@ -606,7 +605,7 @@ void cs_sirius_restir(uint3 tid : SV_DispatchThreadID) {
         float3 rad = float3(0.0f, 0.0f, 0.0f);
         float dist = 48.0f;
         if (cos_w > 0.01f) {
-            trace_secondary_bounce(ro, rd, sun, lh.sun_intensity, outdoor, lh.sky_mode, small_studio, rad, dist);
+            trace_secondary_bounce(ro, rd, sun, lh.sun_intensity, outdoor, lh.sky_mode, rad, dist);
             rad *= cos_w;
         }
         float inv_pdf = (1.0f / PI) / max(pdf, 1e-4f);

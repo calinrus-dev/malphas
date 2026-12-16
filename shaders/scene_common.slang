@@ -121,6 +121,13 @@ struct GpuMaterialTexInfo16 {
     uint  flags;
 };
 
+// Match MALPHAS_MAT_FLAG_RAW_ALBEDO. Native MTEX colors already include the material factor.
+static const uint MAT_FLAG_RAW_ALBEDO = 32u;
+
+float3 resolve_albedo(float3 factor, float3 texel, uint flags) {
+    return (flags & MAT_FLAG_RAW_ALBEDO) != 0u ? factor * texel : texel;
+}
+
 struct SiriusGlobalsGPU {
     uint64_t bda_dirty_aabbs;
     uint64_t bda_guide_readback;
