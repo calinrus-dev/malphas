@@ -15,6 +15,7 @@ typedef struct MalphasBenchConfig {
     uint32_t sun_override;
     float    sun_dir[3];
     uint32_t outdoor_sky;
+    uint32_t no_local_lights;  /* preserve the sky, sun and emissive materials */
     uint32_t bench_frames;     /* 0 = disabled, >0 = measured frames after warmup */
     uint32_t warmup_frames;    /* frames skipped before recording stats */
     uint32_t hide_ui;          /* 1 = force ui_primitive_count = 0 (pure 3D viewport) */

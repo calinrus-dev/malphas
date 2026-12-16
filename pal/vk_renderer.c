@@ -113,10 +113,11 @@ void* malphas_vk_renderer_guides_readback_ptr(void* renderer, uint64_t fi) { ret
 void* malphas_vk_renderer_upload_ring_ptr(void* renderer, uint64_t fi) { return renderer ? ((MalphasVkRenderer*)renderer)->buf_upload_ring[fi & 1ULL].mapped : NULL; }
 uint32_t malphas_vk_renderer_upload_ring_capacity(void* renderer) { return renderer ? UPLOAD_RING_CAPACITY : 0u; }
 void* malphas_vk_renderer_camera_buffer_ptr(void* renderer, uint64_t fi) { return renderer ? ((MalphasVkRenderer*)renderer)->buf_camera[fi & 1ULL].mapped : NULL; }
-void malphas_vk_renderer_set_env(void* renderer, uint32_t outdoor_sky, const float* sun_dir3) {
+void malphas_vk_renderer_set_env(void* renderer, uint32_t outdoor_sky, const float* sun_dir3, uint32_t no_local_lights) {
     MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
     if (!r) return;
     r->outdoor_sky = outdoor_sky ? 1u : 0u;
+    r->no_local_lights = no_local_lights;
     if (sun_dir3) { r->sun_override_active = 1u; memcpy(r->sun_override_dir, sun_dir3, 12u); }
 }
 int32_t malphas_vk_renderer_load_hdri(void* renderer, const char* shader_dir, const char* hdri_path) { return malphas_vk_ibl_load((MalphasVkRenderer*)renderer, shader_dir, hdri_path); }
@@ -175,6 +176,11 @@ int32_t malphas_vk_renderer_draw_frame(
         malphas_vk_make_camera_view_proj((float)vp_w / (float)vp_h, 0.3f, 2.55f, 6.2f, cam->view_proj);
         cam->cam_local_m[0] = 0.3f; cam->cam_local_m[1] = 2.55f; cam->cam_local_m[2] = 6.2f;
     }
+
+    /* The Player fills the mapped camera and light list before this frame is recorded. */
+    GpuLightEnvHeader32* env = (GpuLightEnvHeader32*)((unsigned char*)cam + sizeof(CameraDataGPU));
+    if (r->no_local_lights) env->light_count = 0u;
+    r->last_light_count = env->light_count;
 
     uint32_t* pick_mem = (uint32_t*)r->buf_pick[fi].mapped;
     pick_mem[0] = 0u;
@@ -770,6 +776,7 @@ void malphas_vk_renderer_destroy(void* renderer) {
     if (getenv("MALPHAS_GPU_TELEMETRY") != NULL) {
         MalphasVramStats vst;
         malphas_vram_get_stats(&r->vram, &vst);
+        fprintf(stderr, "BENCH_LIGHTS | local=%u disabled=%u\n", r->last_light_count, r->no_local_lights);
         fprintf(stderr, "RT_SCENE | packed=%u seeded=%u tlas=%u capacity=%u\n",
                 r->pak_inst_count, r->pak_insts_seeded, r->rt_tlas_instances, r->rt_tlas_capacity);
         fprintf(stderr,

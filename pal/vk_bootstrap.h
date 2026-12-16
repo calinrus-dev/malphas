@@ -104,7 +104,7 @@ void*    malphas_vk_renderer_guides_readback_ptr(void* renderer, uint64_t frame_
 void*    malphas_vk_renderer_upload_ring_ptr(void* renderer, uint64_t frame_index);
 uint32_t malphas_vk_renderer_upload_ring_capacity(void* renderer);
 void*    malphas_vk_renderer_camera_buffer_ptr(void* renderer, uint64_t frame_index);
-void     malphas_vk_renderer_set_env(void* renderer, uint32_t outdoor_sky, const float* sun_dir3);
+void     malphas_vk_renderer_set_env(void* renderer, uint32_t outdoor_sky, const float* sun_dir3, uint32_t no_local_lights);
 int32_t  malphas_vk_renderer_load_hdri(void* renderer, const char* shader_dir, const char* hdri_path);
 int32_t  malphas_vk_renderer_set_skin_palette(void* renderer, uint32_t skin_slot, const float* mat3x4_12f, uint32_t bone_count);
 void*    malphas_vk_renderer_render_table_ptr(void* renderer);

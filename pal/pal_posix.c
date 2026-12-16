@@ -478,7 +478,7 @@ int main(int argc, char** argv) {
         if (swarm_n > 0u && malphas_vk_renderer_set_swarm(vk_renderer, swarm_n, swarm_mode) != 0) {
             fprintf(stderr, "warn: failed to configure --swarm %u\n", swarm_n);
         }
-        malphas_vk_renderer_set_env(vk_renderer, bench.outdoor_sky, bench.sun_override ? bench.sun_dir : NULL);
+        malphas_vk_renderer_set_env(vk_renderer, bench.outdoor_sky, bench.sun_override ? bench.sun_dir : NULL, bench.no_local_lights);
         if (bench.hdri_path) (void)malphas_vk_renderer_load_hdri(vk_renderer, shader_dir, bench.hdri_path);
         io_table.render_table_ptr = (uint64_t)(uintptr_t)malphas_vk_renderer_render_table_ptr(vk_renderer);
         MalphasBenchStats bench_stats;
