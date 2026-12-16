@@ -225,7 +225,7 @@ void reconstruct_barycentric_surface(
 }
 
 // Shadow occlusion test: Tier 1 hardware VK_KHR_ray_query with leaf-accurate ALPHA_MASK cutout, Tier 0 OBB fallback
-bool test_shadow_ray(float3 ro, float3 rd, float t_max_ray, uint ignore_inst, uint inst_cap, bool small_studio) {
+bool test_shadow_ray(float3 ro, float3 rd, float t_max_ray, uint ignore_inst, uint inst_cap) {
 #ifdef USE_HW_RAY_QUERY
     RayDesc ray;
     ray.Origin    = ro;
@@ -269,7 +269,7 @@ bool test_shadow_ray(float3 ro, float3 rd, float t_max_ray, uint ignore_inst, ui
     }
     return (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT);
 #else
-    (void)ro; (void)rd; (void)t_max_ray; (void)ignore_inst; (void)inst_cap; (void)small_studio;
+    (void)ro; (void)rd; (void)t_max_ray; (void)ignore_inst; (void)inst_cap;
     return false;
 #endif
 }
@@ -408,7 +408,7 @@ float3 eval_multi_lights_bda(
     GpuLightEnvHeader32 lh, uint64_t bda_lights,
     float3 P, float3 N, float3 N_geom, float3 V,
     float3 albedo, float roughness, float metallic,
-    uint inst_idx, uint active_inst, uint entity_id, bool small_studio
+    uint inst_idx, uint active_inst, uint entity_id
 ) {
     if (lh.light_count == 0u || bda_lights == 0ULL) return float3(0.0f, 0.0f, 0.0f);
     GpuLight64* lights = (GpuLight64*)bda_lights;
@@ -447,7 +447,7 @@ float3 eval_multi_lights_bda(
         float vis = 1.0f;
         if (allow_rt && ((lflags & LIGHT_FLAG_SHADOWS) != 0u) && shadow_rays_used < 6u) {
             shadow_rays_used++;
-            vis = test_shadow_ray(P + N_geom * 0.028f, L, ray_dist, inst_idx, active_inst, small_studio) ? 0.0f : 1.0f;
+            vis = test_shadow_ray(P + N_geom * 0.028f, L, ray_dist, inst_idx, active_inst) ? 0.0f : 1.0f;
         }
         if (vis > 0.0f) {
             acc += eval_ggx_direct(N, V, L, albedo, roughness, metallic, lcol * (atten * vis));
@@ -583,7 +583,6 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
     bool has_g = (pc.bda_sirius_globals != nullptr);
     uint sflags = has_g ? pc.bda_sirius_globals[0].flags : 0u;
     bool outdoor = (sflags & SIRIUS_FLAG_OUTDOOR_SKY) != 0u;
-    bool small_studio = (sflags & SIRIUS_FLAG_SMALL_STUDIO) != 0u;
 
     float base_cell = (has_g && pc.bda_sirius_globals[0].base_cell_size > 1e-4f)
         ? pc.bda_sirius_globals[0].base_cell_size : 0.45f;
@@ -639,7 +638,7 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
             float2 sdy = duv_dy  * ti.uv_scale;
             if ((ti.flags & 1u) != 0u && ti.albedo_slot < 4096u) {
                 float3 tex_alb = sample_bindless_pbr(ti.albedo_slot, suv, sdx, sdy).rgb;
-                mat.albedo = small_studio ? tex_alb : (mat.albedo * tex_alb);
+                mat.albedo = resolve_albedo(mat.albedo, tex_alb, ti.flags);
             }
             if ((ti.flags & 2u) != 0u && ti.nrm_arm_slot < 4096u) {
                 float4 na = sample_bindless_pbr(ti.nrm_arm_slot, suv, sdx, sdy);
@@ -679,7 +678,7 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
         float3 hdr = eval_ggx_direct(N, V, sun, mat.albedo, mat.roughness, mat.metallic, sun_rad * sun_vis);
         hdr += eval_multi_lights_bda(
             lh, bda_lights, P, N, N_geom, V, mat.albedo, mat.roughness, mat.metallic,
-            inst_idx, active_inst, entity_id, small_studio
+            inst_idx, active_inst, entity_id
         );
 
         float3 F0 = lerp(float3(0.04f, 0.04f, 0.04f), mat.albedo, mat.metallic);

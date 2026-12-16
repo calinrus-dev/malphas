@@ -21,6 +21,8 @@ extern "C" {
 #define MALPHAS_MTEX_FMT_BC7_UNORM      4u
 #define MALPHAS_MTEX_FMT_ASTC4X4_SRGB   5u
 #define MALPHAS_MTEX_FMT_ASTC4X4_UNORM  6u
+/* The baker stores tinted RGB in MTEX. KTX2 carries the original texture. */
+#define MALPHAS_MTEX_FLAG_RAW_COLOR     2u
 #define MALPHAS_MTEX_MAX_DIM            4096u
 #define MALPHAS_MTEX_MAX_MIPS           13u
 #define MALPHAS_MAX_PBR_TEXTURES        2048u
@@ -54,6 +56,11 @@ typedef struct MalphasMtexView {
     uint32_t       mip_widths[MALPHAS_MTEX_MAX_MIPS];
     uint32_t       mip_heights[MALPHAS_MTEX_MAX_MIPS];
 } MalphasMtexView;
+
+static inline uint32_t malphas_albedo_flags(const MalphasMtexView* view) {
+    return MALPHAS_MAT_FLAG_HAS_ALBEDO |
+           ((view->header.flags & MALPHAS_MTEX_FLAG_RAW_COLOR) ? MALPHAS_MAT_FLAG_RAW_ALBEDO : 0u);
+}
 
 /* Pure C11 cross-platform MTEX0001 + KTX2 (RGBA8 / BC7 / ASTC 4x4) parsers */
 uint64_t malphas_mtex_mip_bytes(uint32_t fmt, uint32_t w, uint32_t h);

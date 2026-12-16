@@ -185,7 +185,7 @@ bool spec_sun_visible(float3 ro, float3 sun) {
     return (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT);
 }
 
-float3 trace_specular_ray_rt(float3 ro, float3 rd, float3 sun, float sun_scale, bool outdoor, uint sky_mode, bool small_studio) {
+float3 trace_specular_ray_rt(float3 ro, float3 rd, float3 sun, float sun_scale, bool outdoor, uint sky_mode) {
     RayDesc ray;
     ray.Origin = ro; ray.Direction = rd; ray.TMin = 0.02f; ray.TMax = 64.0f;
     RayQuery<RAY_FLAG_NONE> q;
@@ -232,7 +232,7 @@ float3 trace_specular_ray_rt(float3 ro, float3 rd, float3 sun, float sun_scale, 
             if ((ti.flags & 1u) != 0u && ti.albedo_slot < 4096u) {
                 float3 tex_alb = g_bindless_textures[NonUniformResourceIndex(ti.albedo_slot)]
                     .SampleLevel(g_bindless_samplers[1], huv * ti.uv_scale, 1.0f).rgb;
-                alb = small_studio ? tex_alb : (alb * tex_alb);
+                alb = resolve_albedo(alb, tex_alb, ti.flags);
             }
         }
         float nds = max(dot(hn, sun), 0.0f);
@@ -370,7 +370,6 @@ void cs_specular_trace(uint3 tid : SV_DispatchThreadID) {
 
     uint sflags = has_g ? spc.bda_sirius_globals[0].flags : 0u;
     bool outdoor = (sflags & SIRIUS_FLAG_OUTDOOR_SKY) != 0u;
-    bool small_studio = (sflags & SIRIUS_FLAG_SMALL_STUDIO) != 0u;
     GpuLightEnvHeader32 lh = load_light_environment(spc.bda_camera);
     float3 sun = normalize(float3(spc.sun_x, spc.sun_y, spc.sun_z));
 
@@ -379,7 +378,7 @@ void cs_specular_trace(uint3 tid : SV_DispatchThreadID) {
     float3 ro = P + N_geom * (0.025f + 0.001f * curr_z);
 
 #ifdef USE_HW_RAY_QUERY
-    float3 refl = sanitize_spec(trace_specular_ray_rt(ro, R, sun, lh.sun_intensity, outdoor, lh.sky_mode, small_studio));
+    float3 refl = sanitize_spec(trace_specular_ray_rt(ro, R, sun, lh.sun_intensity, outdoor, lh.sky_mode));
 #else
     float3 refl = sanitize_spec(trace_specular_ssr(ro, R, sun, lh.sun_intensity, outdoor, lh.sky_mode, ext, float(vp_x), float(vp_y), float(vp_w), float(vp_h)));
 #endif

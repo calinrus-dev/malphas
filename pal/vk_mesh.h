@@ -28,6 +28,7 @@ extern "C" {
 #define MALPHAS_MAT_FLAG_ALPHA_MASK   4u
 #define MALPHAS_MAT_FLAG_DOUBLE_SIDED 8u
 #define MALPHAS_MAT_FLAG_ALPHA_BLEND  16u
+#define MALPHAS_MAT_FLAG_RAW_ALBEDO   32u
 #define MALPHAS_INST_FLAG_ALPHA_BLEND 2u
 
 typedef struct GpuVertexAttr32 {
