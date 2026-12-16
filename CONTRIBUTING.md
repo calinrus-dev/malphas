@@ -21,6 +21,7 @@ Keep tests compact and output-oriented (target public contracts and observable m
 3. **Standalone Isolated Compilation Gate:** `python3 scripts/check_standalone_packages.py` must pass `10/10` isolated Mojo package builds (`math`, `vfs`, `input`, `ui`, `phx_audio`, `sirius`, `ecs`, `physics`, `animation`, `render_graph`).
 4. **Sirius Radiometric Unbiasedness Gate:** Any change touching `packages/sirius/` or `shaders/sirius_*.slang` must verify `< 0.001%` stratified Hammersley and `< 0.01%` R2 relative white-furnace bias, exact spherical PDF normalization ($\int_{S^2} p(\omega)\,d\omega = 1$), `0` `NaN`/`Inf` outputs, lossless invertible spatial-key parity, and identical `SPEC_SIRIUS_GUIDING = 0` behavior.
 5. **Full Mojo Test Suite & Packaging:** `pixi run test` and `pixi run dist` must pass with zero warnings (`0` editor symbols/bytes in player binaries and zstd shipping bundles).
+6. **Shader validation.** For Slang changes, run `pixi run build-shaders` with `spirv-val` available. Check both the compiler diagnostics and the validator result.
 
 ## Licensing
 

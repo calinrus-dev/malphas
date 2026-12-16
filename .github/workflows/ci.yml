@@ -37,7 +37,7 @@ jobs:
           activate-environment: true
       - name: Run Authoritative Full Test Suite (pixi run test)
         run: pixi run test
-      - name: Build & Validate All 22 SPIR-V Shaders, Freestanding Cores, Cross-Targets & Relocatable Bundles (pixi run dist)
+      - name: Build & Validate SPIR-V Shaders, Freestanding Cores, Cross-Targets & Relocatable Bundles (pixi run dist)
         run: pixi run dist
       - name: Link & Verify Combined Android ARM64 Engine Shared Library (PAL + Freestanding Mojo Core)
         run: python3 scripts/build_android_pal.py --api 31 --require-ndk
