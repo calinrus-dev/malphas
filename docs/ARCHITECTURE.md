@@ -225,6 +225,7 @@ Sirius is Malphas's **Radiance-Cached Path Guiding (RCPG)** system, authored wit
 | `12..27` | `uint32_t[4]` (`uint8_t[16]`) | `bins_u8x16`: `4x4` world-space **Clarberg (2008) equal-area octahedral** weights ($J \equiv 4\pi$), clamped to `>= 1` (`total_sum` $\in [16, 4080]$). |
 | `28..31` | `uint32_t` | `radiance_rgb9e5`: fused diffuse world-cache radiance estimate (1 read for World Cache + Light Guide). |
 
+- **Guide ray coverage.** The last 12 bytes of the guide update push contain the seeded scene count at byte 116 and a device address at byte 120. Hardware rays use the TLAS. For software rays, a preorder BVH covers the immutable instance transforms of a loaded pack. A subtree miss jumps to its escape index. The index takes `32 × (2N − 1)` bytes for N instances. Software queries scan all initialized slots when no index is available, including dynamic scenes. Both paths exclude the optional swarm from anchor selection. The per-frame budget of 4,096 anchors rotates across the initialized scene independently of the ray search.
 - **2-Stage Lock-Free Update & Invalidation:**
   1. `cs_sirius_invalidate`: Unpacks `(ix, iy, iz, cascade)` for active cells, tests overlap against `DirtyWorldAabb[]` emitted by `scene_scatter.slang`, and soft-decays `sample_count = min(N, 4)` without wiping directional history.
   2. `cs_sirius_update`: Performs 2-choice LRU insertion/update with temporal EMA $\alpha = \max(1 / \min(N + k, 32), 0.04)$, enforces the `>= 1` bin floor, and mirrors telemetry cells to `bda_guide_readback`.

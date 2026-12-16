@@ -1,5 +1,6 @@
 /* GPU regression test: use the PAL's actual BDA and push-constant layouts. */
 #include "vk_internal.h"
+#include "probe_dispatch.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -13,6 +14,7 @@ typedef struct {
     GpuMeshBounds32 bounds;
 } Scene;
 _Static_assert(offsetof(Scene, xform) == MALPHAS_SDF_CLIPMAP_BYTES, "clipmap layout");
+const uint32_t push_bytes = sizeof(SdfUpdatePush64GPU);
 const size_t scene_bytes = sizeof(Scene);
 
 static void box(Scene *s, unsigned i, float x) {
@@ -21,7 +23,7 @@ static void box(Scene *s, unsigned i, float x) {
     s->meta[i] = (GpuInstanceMeta){.entity_id=i+1, .flags=1};
 }
 
-int probe_scene(void *mapped, uint64_t address, void (*dispatch)(const SdfUpdatePush64GPU *)) {
+int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
     Scene *s = mapped;
     memset(s, 0, sizeof(*s));
     for (int i = 0; i < 7; ++i) s->asset[i].meshlet_bounds_bda = address + offsetof(Scene, bounds);
@@ -56,7 +58,7 @@ int probe_scene(void *mapped, uint64_t address, void (*dispatch)(const SdfUpdate
         }
         memset(s->header, 0, sizeof(s->header));
         memset(s->voxels, 0x80, sizeof(s->voxels)); // -128 is outside SNORM quantizer output.
-        dispatch(&push);
+        dispatch(&push, 4, 16, 3 * push.slice_count);
         unsigned changed = 0, invalid = 0;
         for (int c = 0; c < 3; c++) {
             const int8_t *bytes = &s->voxels[c][Start*Plane];
@@ -86,7 +88,7 @@ int probe_scene(void *mapped, uint64_t address, void (*dispatch)(const SdfUpdate
         s->meta[0].mesh_asset_id = proxies[t].mesh;
         s->meta[0].flags |= proxies[t].flags;
         memset(s->voxels, 0x80, sizeof(s->voxels));
-        dispatch(&push);
+        dispatch(&push, 4, 16, 3 * push.slice_count);
         int center = s->voxels[0][Start*Plane+84*Dim+64];
         int bad = center != proxies[t].center;
         for (int c = 0; c < 3; c++) {

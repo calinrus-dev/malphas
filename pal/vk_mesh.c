@@ -192,6 +192,7 @@ uint32_t malphas_default_pbr_materials(GpuMaterial32* out_mats, uint32_t max_cou
 #if !defined(MALPHAS_RG_STANDALONE)
 
 #include "vk_internal.h"
+#include "vk_guide_bvh.h"
 
 #define MALPHAS_MPAK_MAX_FILE_BYTES (2048ULL * 1024ULL * 1024ULL)
 #define MALPHAS_PI_F 3.14159265358979323846f
@@ -511,10 +512,25 @@ void malphas_vk_mesh_pool_destroy(MalphasVkRenderer* r) {
     malphas_vk_destroy_bda_buffer(r, &r->buf_attrs);
     malphas_vk_destroy_bda_buffer(r, &r->buf_indices);
     malphas_vk_destroy_bda_buffer(r, &r->buf_mesh_bounds);
+    malphas_vk_destroy_bda_buffer(r, &r->buf_guide_nodes);
     malphas_vk_destroy_bda_buffer(r, &r->buf_materials);
     r->mesh_count     = 0u;
     r->material_count = 0u;
     malphas_vk_sirius_rebuild_emissive_table(r);
+}
+
+static void build_guide_index(MalphasVkRenderer* r) {
+    if (!r->pak_inst_count || r->rt_enabled) return;
+    const VkDeviceSize bytes = (2u * r->pak_inst_count - 1u) * sizeof(GuideNode32);
+    const VkFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    BdaBuffer* buf = &r->buf_guide_nodes;
+    if (malphas_vk_create_bda_buffer_ex(r, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                        host | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, host, 1u, buf) == 0) {
+        if (!malphas_guide_build((GuideNode32*)buf->mapped, r->pak_insts, r->pak_inst_count,
+                                 r->mesh_bounds, r->mesh_count)) malphas_vk_destroy_bda_buffer(r, buf);
+    }
+    fprintf(stderr, "SIRIUS GUIDE | slots=%u index=%s bytes=%llu\n", r->pak_inst_count,
+            buf->bda ? "bvh" : "linear", (unsigned long long)(buf->bda ? bytes : 0u));
 }
 
 static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
@@ -615,6 +631,7 @@ static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
                 r->pak_inst_count = icnt;
             }
         }
+        build_guide_index(r);
         malphas_vk_sirius_rebuild_emissive_table(r);
         (void)malphas_vk_skin_load_from_mpak(r, &mpak);
     }

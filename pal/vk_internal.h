@@ -165,6 +165,7 @@ typedef struct FramePushConstants128GPU {
     float    exposure_ev100;
     uint32_t pad[3];
 } FramePushConstants128GPU;
+MALPHAS_STATIC_ASSERT(offsetof(FramePushConstants128GPU, pad) == 116, "Sirius guide count and address");
 MALPHAS_STATIC_ASSERT(sizeof(FramePushConstants128GPU) == 128, "FramePushConstants128GPU must be 128 bytes");
 
 typedef struct UIPushGPU {
@@ -319,6 +320,7 @@ typedef struct MalphasVkRenderer {
     BdaBuffer         buf_attrs;
     BdaBuffer         buf_indices;
     BdaBuffer         buf_mesh_bounds;
+    BdaBuffer         buf_guide_nodes;
     BdaBuffer         buf_materials;
     BdaBuffer         buf_mesh_assets;
     uint32_t          mesh_count, material_count, pak_inst_count, pak_insts_seeded, outdoor_sky, sun_override_active;

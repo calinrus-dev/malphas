@@ -48,6 +48,8 @@ build/verify-sdf build/shaders/sdf_clipmap.comp.spv
 
 The probe reads back 16 slices in each cascade. It requires every sampled byte to be +127 (maximum distance) for empty and excluded inputs, including across world Y = 0. It also checks signed samples inside and outside a box and 786,432 voxel bytes after permuting 513 instances in sparse and dense tiles.
 
+Run `pixi run bash tests/check_guide.sh` on the same GPU to compare the software guide BVH with a full scan. The test checks shadow and bounce hits, material, depth and entity lookup for 256 rays across nine arrangements. It covers late instances, partial upload, self-exclusion, equal distances and rotating anchors. The guide uses mesh proxies. This test does not measure triangle or alpha-mask coverage.
+
 Use [the separate light test](LIGHTS.md) for 0–256 unshadowed points. A count of emissive triangles is neither a count of local lights nor a measure of samples per pixel.
 
 ## Cross-engine comparison

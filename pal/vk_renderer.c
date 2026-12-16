@@ -623,7 +623,7 @@ int32_t malphas_vk_renderer_draw_frame(
 
     /* Passes 7 & 8: Sirius Soft Invalidation, Tier 0 SDF Clipmap, World Cache, ReSTIR PT & Denoiser */
     malphas_vk_sirius_record_passes(
-        r, cb, fi, &pc, frame, dirty_count, draw_instances, ray_slots, p_sir_inv, p_sir_upd
+        r, cb, fi, &pc, frame, dirty_count, ray_slots, p_sir_inv, p_sir_upd
     );
     if (p_shadow_ao != UINT32_MAX) {
         malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_shadow_ao);
