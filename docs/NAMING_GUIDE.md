@@ -39,6 +39,7 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 
 - Use `mecs_*` and `mphys_*` for the external C11 SDK. A `View` borrows storage from its world. A `required_bytes` query includes alignment and control storage.
 - **Prefix by owner.** Public free functions carry their library prefix (`ecs_`, `ui_`, `sirius_`, `rhi_`, `vfs_`/`mpak_`/`mscene_`). Exported C ABI symbols use `malphas_`.
+- Use `malphas_android_*` for Android host functions. Keep Player exports platform-independent (`malphas_init`, `malphas_tick`, `malphas_shutdown`).
 - **Name the unit or layout when it matters.** Sizes and layouts are part of the name only when they are part of the contract: `FramePushConstants128`, `LightGuideBucket128`, `Aabb32`, `CompMask256`.
 - **No opaque abbreviations.** Do not use `Mgr`, `Manager`, `Util`, `Helper`, `Misc`, `FS`, `Tmp`, or `Data2`. Use what the thing does: `AssetRegistry`, not `AssetMgr`; `vfs`, not `FS`. Established domain acronyms (`SoA`, `AABB`, `BDA`, `SDF`, `MTSDF`, `PIE`, `DAG`, `LRU`, `EMA`, `MIS`) are allowed.
 - **No version or age suffixes.** Identifiers never end in `_v2`, `_v5`, `_new`, `_old`, `_tmp`, or `_legacy`. Replace the old symbol instead of adding a sibling. **(gated for `_vN`)**

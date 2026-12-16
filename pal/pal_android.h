@@ -22,6 +22,8 @@ MALPHAS_EXPORT void malphas_android_init_host(
     MalphasVkRuntime*  vk_rt
 );
 
+/* NULL or empty core_so_path selects the linked Player. An explicit path must load.
+ * Returns NULL if init, tick or shutdown is missing or core initialization fails. */
 MALPHAS_EXPORT MalphasAndroidApp* malphas_android_create(
     void*       anative_window,
     uint32_t    width,
@@ -35,6 +37,7 @@ MALPHAS_EXPORT void    malphas_android_push_touch(MalphasAndroidApp* app, uint32
 MALPHAS_EXPORT void    malphas_android_push_scroll(MalphasAndroidApp* app, float dx, float dy);
 MALPHAS_EXPORT void    malphas_android_set_dpi(MalphasAndroidApp* app, float dpi_scale);
 MALPHAS_EXPORT int32_t malphas_android_resize(MalphasAndroidApp* app, uint32_t width, uint32_t height);
+/* A failed tick returns its error without drawing, consuming input or advancing the frame. */
 MALPHAS_EXPORT int32_t malphas_android_step(MalphasAndroidApp* app, float dt_seconds);
 MALPHAS_EXPORT void    malphas_android_destroy(MalphasAndroidApp* app);
 

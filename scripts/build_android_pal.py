@@ -5,7 +5,7 @@ Auto-discovers the Android NDK (`ANDROID_NDK_LATEST_HOME`, `ANDROID_NDK_HOME`,
 `ANDROID_NDK_ROOT`, or standard Linux/macOS SDK paths) and builds
 `build/android-arm64-player/libmalphas_android_pal.so` with `-std=c11 -Wall -Wextra -Werror`.
 When `build/android-arm64-player/malphas_core_android.o` is present (built via
-`pixi run build-android`), links a self-contained `libmalphas_engine.so` and verifies
+`pixi run build-android`), links a self-contained `libmalphas_android_pal.so` and verifies
 exported symbols with `llvm-nm`.
 """
 
@@ -117,16 +117,14 @@ def main() -> int:
     sz_kib = out_so.stat().st_size / 1024.0
 
     nm = shutil.which("llvm-nm") or str(cc.parent / "llvm-nm")
-    if Path(nm).is_file() or shutil.which(nm):
-        res = subprocess.run([nm, "-D", "--defined-only", str(out_so)], capture_output=True, text=True, check=True)
-        exports = res.stdout
-        for req in ("malphas_android_create", "malphas_android_step", "malphas_vk_renderer_create_android"):
-            if req not in exports:
-                print(f"error: missing expected Android PAL export '{req}'", file=sys.stderr)
-                return 2
-        if core_obj.is_file() and "malphas_tick" not in exports:
-            print("error: linked malphas_core_android.o missing malphas_tick export", file=sys.stderr)
-            return 3
+    res = subprocess.run([nm, "-D", "--defined-only", str(out_so)], capture_output=True, text=True, check=True)
+    exports = {line.split()[-1] for line in res.stdout.splitlines() if line.strip()}
+    required = {"malphas_android_create", "malphas_android_step", "malphas_android_destroy", "malphas_vk_renderer_create_android"}
+    if core_obj.is_file():
+        required.update(("malphas_init", "malphas_tick", "malphas_shutdown"))
+    if missing := required - exports:
+        print(f"error: missing Android exports: {', '.join(sorted(missing))}", file=sys.stderr)
+        return 2
 
     mode = "PAL+CORE" if core_obj.is_file() else "PAL"
     print(f"PASS ANDROID ARM64 ({mode}) | {out_so.relative_to(ROOT)} ({sz_kib:.1f} KiB, API {args.api}, 0 warnings)")
