@@ -1,10 +1,18 @@
-"""Standalone Malphas SIMD Math & Transform Library (`malphas_math`)."""
+"""Standalone Malphas SIMD Math & Transform Library (`malphas_math`).
+
+Quick-start:
+    from math import Vec3f, Quat, Mat3x4, TileF32
+    var q = Quat.from_yaw(0.5)
+    var m = q.to_mat3x4(Vec3f(1.0, 2.0, 3.0))
+    var p = m.transform_point(Vec3f(0.0, 1.0, 0.0))
+"""
 
 from .vec import (
     FOUR_PI,
     HALF_PI,
     INV_FOUR_PI,
     PI,
+    QUARTER_PI,
     TILE_WIDTH,
     FloatingOriginPos,
     TileF32,
@@ -19,7 +27,11 @@ from .xform import (
     FrustumSIMD,
     Mat3x4,
     Mat3x4Tile,
+    Quat,
     QuatTile,
+    TileBool,
+    TileI32,
+    TileU32,
     aabb_overlap_tile,
     aabb_sphere_overlap_tile,
     aabb_transform_tile,
