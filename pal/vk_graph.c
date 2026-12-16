@@ -402,7 +402,7 @@ int32_t malphas_rg_compile(MalphasRgPlan* plan) {
 /* =========================================================================
  * Part 2: Vulkan Bindless Table, Render Graph Execution, Timestamps & Hi-Z
  * ========================================================================= */
-#if !defined(__APPLE__) && !defined(__ANDROID__) && !defined(MALPHAS_RG_STANDALONE)
+#if !defined(MALPHAS_RG_STANDALONE)
 
 static uint32_t prev_pow2_u32(uint32_t v) {
     if (v <= 1u) return 1u;
@@ -741,4 +741,4 @@ const MalphasGpuTelemetry* malphas_vk_renderer_telemetry_ptr(void* renderer) {
     return &r->gpu_telemetry;
 }
 
-#endif /* !__APPLE__ && !__ANDROID__ && !MALPHAS_RG_STANDALONE */
+#endif /* !MALPHAS_RG_STANDALONE */

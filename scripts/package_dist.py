@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -532,13 +533,104 @@ def verify_release_tarball(tar_path: Path) -> None:
         print(f"PASS DIST VERIFY | extracted & verified relocatable bundle {tar_path.name} (SHA256 + headless + baker + {len(STANDALONE_PACKAGES)} .mojoc)")
 
 
+def build_win64_player_zip() -> Path:
+    """Packages a relocatable Win64 player archive (pal_win32.exe + core + shaders + assets + SHA256SUMS)."""
+    pal_exe = ROOT / "build" / "verify" / "pal_win32.exe"
+    if not pal_exe.is_file():
+        raise RuntimeError(f"Missing Win64 PAL executable at {pal_exe} (run verify_abi.py --compile-pal on Windows)")
+
+    bundle_name = f"malphas-player-{ENGINE_VERSION}-win64-x86_64"
+    stage = DIST_DIR / bundle_name
+    if stage.exists():
+        shutil.rmtree(stage)
+    for sub in ("shaders", "assets"):
+        (stage / sub).mkdir(parents=True, exist_ok=True)
+
+    shutil.copy2(pal_exe, stage / "pal_win32.exe")
+    core_dll = ROOT / "build" / "win64-player" / "malphas_core.dll"
+    has_core = core_dll.is_file()
+    if has_core:
+        shutil.copy2(core_dll, stage / "malphas_core.dll")
+
+    spv_files = sorted((ROOT / "build" / "shaders").glob("*.spv"))
+    for spv in spv_files:
+        shutil.copy2(spv, stage / "shaders" / spv.name)
+
+    ui_atlas = ROOT / "deps" / "stolas" / "assets" / "ui_atlas.mui"
+    if ui_atlas.is_file():
+        shutil.copy2(ui_atlas, stage / "assets" / "ui_atlas.mui")
+    showcase = ROOT / "build" / "assets" / "showcase.mpak"
+    if showcase.is_file():
+        shutil.copy2(showcase, stage / "assets" / "showcase.mpak")
+
+    (stage / "run-player.bat").write_text(
+        "@echo off\r\n"
+        "setlocal\r\n"
+        "cd /d \"%~dp0\"\r\n"
+        "pal_win32.exe --core malphas_core.dll --shaders shaders --pak assets\\showcase.mpak %*\r\n",
+        encoding="utf-8",
+    )
+    for doc_name in ("LICENSE-MIT", "LICENSE-APACHE"):
+        p = ROOT / doc_name
+        if p.is_file():
+            shutil.copy2(p, stage / doc_name)
+
+    git_sha = _capture(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"])
+    manifest = {
+        "name": "malphas-player-win64",
+        "version": ENGINE_VERSION,
+        "git_sha": git_sha,
+        "platform": "win64-x86_64",
+        "includes_core_dll": has_core,
+        "shader_count": len(spv_files),
+        "editor_bytes": 0,
+    }
+    (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+    files = sorted(p for p in stage.rglob("*") if p.is_file() and p.name != "SHA256SUMS")
+    (stage / "SHA256SUMS").write_text(
+        "\n".join(f"{_sha256_file(p)}  {p.relative_to(stage).as_posix()}" for p in files) + "\n",
+        encoding="utf-8",
+    )
+
+    DIST_DIR.mkdir(parents=True, exist_ok=True)
+    zip_path = DIST_DIR / f"{bundle_name}.zip"
+    if zip_path.exists():
+        zip_path.unlink()
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for p in sorted(stage.rglob("*")):
+            if p.is_file():
+                zf.write(p, f"{bundle_name}/{p.relative_to(stage).as_posix()}")
+
+    with tempfile.TemporaryDirectory(prefix="malphas_win64_verify_") as td:
+        tmp = Path(td)
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            zf.extractall(tmp)
+        broot = tmp / bundle_name
+        for line in (broot / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+            expected, rel = line.split("  ", 1)
+            if _sha256_file(broot / rel) != expected:
+                raise RuntimeError(f"Win64 zip SHA256 mismatch for {rel}")
+        if os.name == "nt":
+            _run([str(broot / "pal_win32.exe"), "--headless-check"], cwd=broot)
+
+    sz_kib = zip_path.stat().st_size // 1024
+    print(f"PASS WIN64 ZIP | {zip_path.relative_to(ROOT)} ({sz_kib} KiB, core={has_core}, shaders={len(spv_files)})")
+    return zip_path
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Malphas Engine Staff-grade package & release bundle builder.")
     parser.add_argument("--packages", action="store_true", help="Precompile & verify all 8 standalone .mojoc packages")
     parser.add_argument("--bundle", action="store_true", help="Build relocatable FHS SDK release bundle + tarball")
     parser.add_argument("--player-bundle", action="store_true", help="Build zero-editor zstd player shipping bundle + tarball")
     parser.add_argument("--verify-bundle", action="store_true", help="Extract & verify release + player tarballs out-of-tree")
+    parser.add_argument("--win64-zip", action="store_true", help="Build & verify Win64 relocatable zip bundle")
     args = parser.parse_args()
+
+    if args.win64_zip:
+        build_win64_player_zip()
+        return 0
 
     if not (args.packages or args.bundle or args.player_bundle or args.verify_bundle):
         args.packages = True

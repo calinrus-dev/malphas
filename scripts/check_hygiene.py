@@ -135,7 +135,7 @@ def collect_source_files(root: Path) -> tuple[list[Path], list[Path], list[Path]
     pal_dir = root / "pal"
     pal_files: list[Path] = []
     if pal_dir.is_dir():
-        pal_files = sorted([*pal_dir.rglob("*.c"), *pal_dir.rglob("*.h")])
+        pal_files = sorted([*pal_dir.rglob("*.c"), *pal_dir.rglob("*.h"), *pal_dir.rglob("*.m")])
     sh_dir = root / "shaders"
     shader_files = sorted(sh_dir.rglob("*.slang")) if sh_dir.is_dir() else []
     return mojo_files, pal_files, shader_files

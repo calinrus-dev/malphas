@@ -1,5 +1,3 @@
-#if !defined(__APPLE__) && !defined(__ANDROID__)
-
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
   #define _POSIX_C_SOURCE 200809L
 #endif
@@ -693,9 +691,3 @@ void malphas_vk_renderer_destroy(void* renderer) {
     if (r->surface && r->destroy_surface) r->destroy_surface(r->instance, r->surface, NULL);
     free(r);
 }
-
-#else
-
-typedef int malphas_vk_renderer_nonempty_tu;
-
-#endif /* !__APPLE__ && !__ANDROID__ */

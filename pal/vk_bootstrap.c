@@ -99,8 +99,54 @@ int32_t malphas_vk_probe(MalphasVkRuntime* out_rt, MalphasVkCaps* out_caps) {
     ci.pApplicationInfo = &app_info;
 
 #if defined(__APPLE__)
-    inst_exts[inst_ext_count++] = "VK_KHR_portability_enumeration";
-    ci.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+    PFN_vkEnumerateInstanceExtensionProperties enum_iexts =
+        (PFN_vkEnumerateInstanceExtensionProperties)gipa(NULL, "vkEnumerateInstanceExtensionProperties");
+    uint32_t avail_iext_count = 0u, has_khr_surface = 0u, has_ext_metal = 0u, has_port_enum = 0u;
+    if (enum_iexts && enum_iexts(NULL, &avail_iext_count, NULL) == VK_SUCCESS && avail_iext_count > 0u) {
+        VkExtensionProperties* iexts =
+            (VkExtensionProperties*)malloc((size_t)avail_iext_count * sizeof(VkExtensionProperties));
+        if (iexts) {
+            if (enum_iexts(NULL, &avail_iext_count, iexts) == VK_SUCCESS) {
+                for (uint32_t i = 0; i < avail_iext_count; ++i) {
+                    if (strcmp(iexts[i].extensionName, "VK_KHR_surface") == 0) has_khr_surface = 1u;
+                    else if (strcmp(iexts[i].extensionName, "VK_EXT_metal_surface") == 0) has_ext_metal = 1u;
+                    else if (strcmp(iexts[i].extensionName, "VK_KHR_portability_enumeration") == 0) has_port_enum = 1u;
+                }
+            }
+            free(iexts);
+        }
+    }
+    if (has_port_enum) {
+        inst_exts[inst_ext_count++] = "VK_KHR_portability_enumeration";
+        ci.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+    }
+    if (has_khr_surface && has_ext_metal) {
+        inst_exts[inst_ext_count++] = "VK_KHR_surface";
+        inst_exts[inst_ext_count++] = "VK_EXT_metal_surface";
+        out_rt->has_metal_surface = 1u;
+    }
+#elif defined(__ANDROID__)
+    PFN_vkEnumerateInstanceExtensionProperties enum_iexts =
+        (PFN_vkEnumerateInstanceExtensionProperties)gipa(NULL, "vkEnumerateInstanceExtensionProperties");
+    uint32_t avail_iext_count = 0u, has_khr_surface = 0u, has_khr_android = 0u;
+    if (enum_iexts && enum_iexts(NULL, &avail_iext_count, NULL) == VK_SUCCESS && avail_iext_count > 0u) {
+        VkExtensionProperties* iexts =
+            (VkExtensionProperties*)malloc((size_t)avail_iext_count * sizeof(VkExtensionProperties));
+        if (iexts) {
+            if (enum_iexts(NULL, &avail_iext_count, iexts) == VK_SUCCESS) {
+                for (uint32_t i = 0; i < avail_iext_count; ++i) {
+                    if (strcmp(iexts[i].extensionName, "VK_KHR_surface") == 0) has_khr_surface = 1u;
+                    else if (strcmp(iexts[i].extensionName, "VK_KHR_android_surface") == 0) has_khr_android = 1u;
+                }
+            }
+            free(iexts);
+        }
+    }
+    if (has_khr_surface && has_khr_android) {
+        inst_exts[inst_ext_count++] = "VK_KHR_surface";
+        inst_exts[inst_ext_count++] = "VK_KHR_android_surface";
+        out_rt->has_android_surface = 1u;
+    }
 #elif defined(_WIN32)
     PFN_vkEnumerateInstanceExtensionProperties enum_iexts =
         (PFN_vkEnumerateInstanceExtensionProperties)gipa(NULL, "vkEnumerateInstanceExtensionProperties");
@@ -241,6 +287,7 @@ int32_t malphas_vk_probe(MalphasVkRuntime* out_rt, MalphasVkCaps* out_caps) {
                     else if (strcmp(n, "VK_KHR_buffer_device_address") == 0) out_rt->has_bda = 1u;
                     else if (strcmp(n, "VK_EXT_descriptor_indexing") == 0) out_rt->has_descriptor_indexing = 1u;
                     else if (strcmp(n, "VK_KHR_synchronization2") == 0) out_rt->has_synchronization2 = 1u;
+                    else if (strcmp(n, "VK_KHR_portability_subset") == 0) out_rt->has_portability_subset = 1u;
                 }
             }
             free(exts);
@@ -325,60 +372,3 @@ void malphas_vk_unload(MalphasVkRuntime* rt) {
         rt->loader_module = NULL;
     }
 }
-
-#if defined(__APPLE__) || defined(__ANDROID__)
-
-int32_t malphas_vk_renderer_create_xcb(
-    MalphasVkRuntime* rt, MalphasVkCaps* caps, void* xcb_conn, uint32_t xcb_window,
-    uint32_t width, uint32_t height, const char* shader_dir, void** out_renderer
-) {
-    (void)rt; (void)caps; (void)xcb_conn; (void)xcb_window;
-    (void)width; (void)height; (void)shader_dir; (void)out_renderer;
-    return -1;
-}
-
-int32_t malphas_vk_renderer_create_wayland(
-    MalphasVkRuntime* rt, MalphasVkCaps* caps, void* wl_display, void* wl_surface,
-    uint32_t width, uint32_t height, const char* shader_dir, void** out_renderer
-) {
-    (void)rt; (void)caps; (void)wl_display; (void)wl_surface;
-    (void)width; (void)height; (void)shader_dir; (void)out_renderer;
-    return -1;
-}
-
-int32_t malphas_vk_renderer_resize(void* renderer, uint32_t width, uint32_t height) {
-    (void)renderer; (void)width; (void)height;
-    return -1;
-}
-
-int32_t malphas_vk_renderer_begin_frame(void* renderer, uint64_t frame_index, MalphasVkCaps* caps) {
-    (void)renderer; (void)frame_index; (void)caps;
-    return -1;
-}
-
-void*    malphas_vk_renderer_ui_buffer_ptr(void* renderer, uint64_t frame_index)   { (void)renderer; (void)frame_index; return NULL; }
-uint32_t malphas_vk_renderer_ui_capacity(void* renderer)                           { (void)renderer; return 0u; }
-void*    malphas_vk_renderer_guides_buffer_ptr(void* renderer)                     { (void)renderer; return NULL; }
-void*    malphas_vk_renderer_guides_readback_ptr(void* renderer, uint64_t frame_index) { (void)renderer; (void)frame_index; return NULL; }
-void*    malphas_vk_renderer_upload_ring_ptr(void* renderer, uint64_t frame_index) { (void)renderer; (void)frame_index; return NULL; }
-uint32_t malphas_vk_renderer_upload_ring_capacity(void* renderer)                  { (void)renderer; return 0u; }
-void*    malphas_vk_renderer_camera_buffer_ptr(void* renderer, uint64_t frame_index) { (void)renderer; (void)frame_index; return NULL; }
-int32_t  malphas_vk_renderer_upload_ui_atlas(void* renderer, const void* rgba_ptr, uint32_t w, uint32_t h) {
-    (void)renderer; (void)rgba_ptr; (void)w; (void)h;
-    return -1;
-}
-
-int32_t malphas_vk_renderer_draw_frame(
-    void* renderer, MalphasFrameState* frame, MalphasVkCaps* caps, uint32_t selected_entity_id,
-    uint32_t show_guides_overlay, uint32_t vp_x, uint32_t vp_y, uint32_t vp_w, uint32_t vp_h,
-    const char* capture_ppm_path
-) {
-    (void)renderer; (void)frame; (void)caps; (void)selected_entity_id; (void)show_guides_overlay;
-    (void)vp_x; (void)vp_y; (void)vp_w; (void)vp_h; (void)capture_ppm_path;
-    return -1;
-}
-
-const MalphasGpuTelemetry* malphas_vk_renderer_telemetry_ptr(void* renderer) { (void)renderer; return NULL; }
-void malphas_vk_renderer_destroy(void* renderer) { (void)renderer; }
-
-#endif /* __APPLE__ || __ANDROID__ */

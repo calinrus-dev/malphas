@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   verify-abi-and-gates:
-    name: C11 PAL, Hygiene & ASan/UBSan Gates
+    name: Linux C11 PAL, Android NDK ARM64 PAL & ASan/UBSan Gates
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -18,11 +18,13 @@ jobs:
           submodules: recursive
       - name: Run Repository Hygiene & Layering Gate
         run: python3 scripts/check_hygiene.py
-      - name: Compile C11 PAL & Run ABI / Radiometric / TLSF / MPAK-MMESH / ASan-UBSan Gates
+      - name: Compile Linux C11 PAL & Run ABI / Radiometric / TLSF / MPAK-MMESH / ASan-UBSan Gates
         run: python3 scripts/verify_abi.py --compile-pal
+      - name: Cross-Compile Android ARM64 (API 31+) PAL + Vulkan 1.3 Renderer Shared Library
+        run: python3 scripts/build_android_pal.py --api 31 --require-ndk
 
   verify-mojo-shaders-and-dist:
-    name: Full Mojo Test Suite, Shaders, Cross-Targets & Relocatable Bundle
+    name: Full Mojo Test Suite, Shaders, Cross-Targets & Relocatable Bundles
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -37,6 +39,8 @@ jobs:
         run: pixi run test
       - name: Build & Validate All 22 SPIR-V Shaders, Freestanding Cores, Cross-Targets & Relocatable Bundles (pixi run dist)
         run: pixi run dist
+      - name: Link & Verify Combined Android ARM64 Engine Shared Library (PAL + Freestanding Mojo Core)
+        run: python3 scripts/build_android_pal.py --api 31 --require-ndk
       - name: Verify Zero Editor Symbols in Host & Win64 Player Binaries
         run: |
           if llvm-nm -C build/host-player/libmalphas_core.so | grep -qiE "editor::|workbench"; then
@@ -50,7 +54,7 @@ jobs:
           echo "PASS PLAYER ISOLATION | 0 editor symbols in host-player (.so) and win64-player (.dll)"
 
   verify-win64-pal:
-    name: Win64 MSVC /W4 /WX PAL & Parser Gates
+    name: Win64 MSVC /W4 /WX PAL, Vulkan 1.3 & Relocatable Zip Gates
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -58,5 +62,19 @@ jobs:
           submodules: recursive
       - name: Run Repository Hygiene & Layering Gate
         run: python3 scripts/check_hygiene.py
-      - name: Compile Win64 PAL & Run ABI / TLSF / RenderGraph / MPAK-MMESH Gates (MSVC /W4 /WX)
+      - name: Compile Win64 PAL & Run ABI / TLSF / RenderGraph / Bench / Audio / Stream Gates (MSVC /W4 /WX)
+        run: python3 scripts/verify_abi.py --compile-pal
+      - name: Build & Verify Relocatable Win64 Zip Archive (SHA-256 + --headless-check)
+        run: python3 scripts/package_dist.py --win64-zip
+
+  verify-macos-pal:
+    name: macOS Apple Silicon ARM64 Cocoa + MoltenVK PAL & C11 Gates
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Run Repository Hygiene & Layering Gate
+        run: python3 scripts/check_hygiene.py
+      - name: Compile macOS ARM64 PAL (Cocoa + QuartzCore + Vulkan 1.3) & Run All C11 Gates
         run: python3 scripts/verify_abi.py --compile-pal
