@@ -104,6 +104,7 @@ typedef void (VK_CALL *PFN_vkVoidFunction)(void);
 #define VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO 1000044002
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR 1000044003
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR 1000314001
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 1000059000
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 1000059001
 #define VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO 1000060000
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES 1000094000
@@ -390,6 +391,13 @@ typedef struct VkDeviceCreateInfo {
     const void*                    pEnabledFeatures;
 } VkDeviceCreateInfo;
 MALPHAS_STATIC_ASSERT(sizeof(VkDeviceCreateInfo) == 72, "VkDeviceCreateInfo size");
+
+typedef struct VkPhysicalDeviceFeatures2 {
+    int32_t  sType;
+    void*    pNext;
+    VkBool32 features[55];
+} VkPhysicalDeviceFeatures2;
+MALPHAS_STATIC_ASSERT(sizeof(VkPhysicalDeviceFeatures2) == 240, "PhysicalDeviceFeatures2 size");
 
 typedef struct VkPhysicalDeviceVulkan11Features {
     int32_t  sType;

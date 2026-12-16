@@ -58,6 +58,7 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 - One library per directory under `src/`; the facade file matches the library (`packages/ecs/world.mojo`, `packages/sirius/sirius.mojo`, `packages/vfs/vfs.mojo`; external UI facade at `deps/stolas/src/ui/ui.mojo`).
 - Name files after what they contain (`world_snapshot.mojo`, `vk_renderer.c`), never after a version, milestone, or date (`*_v2.mojo`, `*_new.c`, `test_<milestone>_*.mojo`).
 - Tests are named for the library or behavior they cover: `tests/test_ecs_standalone.mojo`, `tests/test_subsystems.mojo`.
+- **Shader assets.** Keep identical entry points and filenames across platforms. The Android variants live under `build/android-arm64-player/shaders/`.
 
 ## 5. Documentation and Comments
 

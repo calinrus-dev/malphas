@@ -328,6 +328,7 @@ typedef struct MalphasVkRenderer {
     MinstRecord64*    pak_insts;
     float             sun_override_dir[3];
     uint32_t          rt_enabled;
+    uint32_t          shader_int8;
     uint32_t          rt_blas_count;
     uint32_t          rt_tlas_capacity;
     uint32_t          rt_tlas_valid;

@@ -14,6 +14,8 @@
 
 ## Testing & Verification Gates
 
+For Android graphics, run `python3 -m unittest discover -s tests -p test_android_spirv.py` and follow the [device verification notes](bench/ANDROID.md).
+
 Keep tests compact and output-oriented (target public contracts and observable math/memory outputs, never duplicated internal pipelines):
 
 1. **Static Hygiene & Layering Gate:** `python3 scripts/check_hygiene.py` must pass (`<= 800` L target / `850` hard cap, strict unidirectional imports, freestanding core, local doc links, canonical naming with no internal versions).

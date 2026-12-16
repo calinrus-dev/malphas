@@ -357,22 +357,33 @@ int32_t malphas_vk_device_init_common(
     f11.pNext      = &f12;
     f11.fields[11] = VK_TRUE; /* shaderDrawParameters (BaseInstance/BaseVertex) */
 
-    uint32_t supp_f10[55];
-    uint32_t want_f10[55];
-    memset(supp_f10, 0, sizeof(supp_f10));
-    memset(want_f10, 0, sizeof(want_f10));
-    typedef void (*PFN_vkGetPhysicalDeviceFeaturesLocal)(VkPhysicalDevice, void*);
-    PFN_vkGetPhysicalDeviceFeaturesLocal get_f10 = NULL;
-    {
-        PFN_vkVoidFunction vf = gipa(r->instance, "vkGetPhysicalDeviceFeatures");
-        memcpy(&get_f10, &vf, sizeof(get_f10));
-    }
-    if (get_f10) {
-        get_f10(r->phys, supp_f10);
-        if (supp_f10[26]) want_f10[26] = VK_TRUE; /* textureCompressionASTC_LDR */
-        if (supp_f10[27]) want_f10[27] = VK_TRUE; /* textureCompressionBC (BC7) */
-        if (supp_f10[51]) want_f10[51] = VK_TRUE; /* shaderInt64 */
-    }
+    /* Query into a separate chain so supported features never leak into device creation. */
+    typedef void (*PFN_GetFeatures2)(VkPhysicalDevice, VkPhysicalDeviceFeatures2*);
+    PFN_GetFeatures2 get_features = NULL;
+    PFN_vkVoidFunction vf = gipa(r->instance, "vkGetPhysicalDeviceFeatures2");
+    memcpy(&get_features, &vf, sizeof(get_features));
+    if (!get_features) return -7;
+    VkPhysicalDeviceVulkan12Features supported12;
+    memset(&supported12, 0, sizeof(supported12));
+    supported12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+    VkPhysicalDeviceFeatures2 supported;
+    memset(&supported, 0, sizeof(supported));
+    supported.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    supported.pNext = &supported12;
+    get_features(r->phys, &supported);
+
+    /* Required by visibility, indirect draws, picking and the resolve shaders. */
+    VkBool32 want_f10[55] = {0};
+    want_f10[4]  = VK_TRUE; /* geometryShader (fragment PrimitiveId) */
+    want_f10[10] = VK_TRUE; /* drawIndirectFirstInstance */
+    want_f10[21] = supported.features[21]; /* textureCompressionASTC_LDR */
+    want_f10[22] = supported.features[22]; /* textureCompressionBC */
+    want_f10[26] = VK_TRUE; /* fragmentStoresAndAtomics */
+    want_f10[40] = VK_TRUE; /* shaderInt64 */
+    want_f10[41] = VK_TRUE; /* shaderInt16 */
+    f12.fields[7] = VK_TRUE; /* shaderFloat16 */
+    f12.fields[8] = supported12.fields[8]; /* shaderInt8 for the optional SDF volume pass */
+    r->shader_int8 = f12.fields[8];
 
     const char* dev_exts[8];
     uint32_t dev_ext_cnt = 0u;
@@ -395,7 +406,7 @@ int32_t malphas_vk_device_init_common(
     dci.pQueueCreateInfos       = &dqci;
     dci.enabledExtensionCount   = dev_ext_cnt;
     dci.ppEnabledExtensionNames = dev_ext_cnt ? dev_exts : NULL;
-    dci.pEnabledFeatures        = get_f10 ? want_f10 : NULL;
+    dci.pEnabledFeatures        = want_f10;
 
     if (create_dev(r->phys, &dci, NULL, &r->device) != VK_SUCCESS || !r->device) return -7;
 
