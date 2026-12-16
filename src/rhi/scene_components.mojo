@@ -1,0 +1,562 @@
+from std.math import cos, sin, sqrt, tan
+from std.sys import size_of
+from ecs.archetype import INVALID_ENTITY, entity_index
+from ecs.slab import (
+    COL_WORLD_X,
+    COL_WORLD_Y,
+    COL_WORLD_Z,
+    COMP_DISABLED,
+    COMP_PREFAB,
+    COMP_RENDER,
+    COMP_TRANSFORM,
+    COMP_WORLD,
+    DIRTY_CH_EDITOR,
+    DIRTY_CH_RENDER,
+    DIRTY_CH_XFORM,
+    slab_col_f32,
+    slab_has_col,
+    slab_header,
+    slab_mark_row_epoch,
+)
+from ecs.planar_meta import PlanarSchema
+from ecs.types import AllocPagesFn, FreePagesFn
+from ecs.world_storage import ecs_find_component_by_hash
+from ecs.world import (
+    EcsWorld,
+    ecs_get_planar_leaf_ptr,
+    ecs_is_alive,
+    ecs_register_typed,
+    ecs_set_typed,
+    ecs_spawn_archetype,
+)
+from rhi.planner import CameraDataGPU
+
+# =========================================================================
+# First-Class Data-Oriented Scene Components (Compile-Time Planar SoA)
+# =========================================================================
+comptime LIGHT_KIND_DIRECTIONAL: UInt32 = 0
+comptime LIGHT_KIND_POINT: UInt32 = 1
+comptime LIGHT_KIND_SPOT: UInt32 = 2
+comptime LIGHT_KIND_AREA: UInt32 = 3
+
+comptime LIGHT_FLAG_ENABLED: UInt32 = 1
+comptime LIGHT_FLAG_CAST_SHADOWS: UInt32 = 2
+
+comptime PROJ_PERSPECTIVE: UInt32 = 0
+comptime PROJ_ORTHOGRAPHIC: UInt32 = 1
+
+comptime SKY_MODE_STUDIO: UInt32 = 0
+comptime SKY_MODE_ATMOSPHERE: UInt32 = 1
+comptime SKY_MODE_DUSK: UInt32 = 2
+
+comptime TONEMAP_AGX: UInt32 = 0
+comptime TONEMAP_ACES: UInt32 = 1
+comptime TONEMAP_NEUTRAL: UInt32 = 2
+
+comptime ENV_FLAG_EXPOSURE: UInt32 = 1
+comptime ENV_FLAG_AMBIENT: UInt32 = 2
+comptime ENV_FLAG_LOCAL_RT_SHADOWS: UInt32 = 4
+
+comptime MAX_GPU_LIGHTS: Int = 256
+comptime CAMERA_LIGHT_HEADER_OFFSET: Int = 96
+comptime CAMERA_LIGHT_ARRAY_OFFSET: Int = 128
+
+# Built-in 1-click Data-Oriented Primitive / Entity Templates
+comptime PRIM_CUBE: UInt32 = 1
+comptime PRIM_SPHERE: UInt32 = 2
+comptime PRIM_TORUS: UInt32 = 3
+comptime PRIM_CAPSULE: UInt32 = 4
+comptime PRIM_CYLINDER: UInt32 = 5
+comptime PRIM_PLANE: UInt32 = 6
+comptime PRIM_POINT_LIGHT: UInt32 = 7
+comptime PRIM_SPOT_LIGHT: UInt32 = 8
+comptime PRIM_DIR_LIGHT: UInt32 = 9
+comptime PRIM_CAMERA: UInt32 = 10
+comptime PRIM_EMPTY_GROUP: UInt32 = 11
+
+
+@fieldwise_init
+struct SceneLight(Copyable, Movable, TrivialRegisterPassable):
+    """48-byte Planar SoA light component (Directional, Point, Spot, Area)."""
+    var kind: UInt32
+    var color_r: Float32
+    var color_g: Float32
+    var color_b: Float32
+    var intensity: Float32
+    var range: Float32
+    var dir_x: Float32
+    var dir_y: Float32
+    var dir_z: Float32
+    var inner_cos: Float32
+    var outer_cos: Float32
+    var flags: UInt32
+
+    @staticmethod
+    @always_inline
+    def point(r: Float32, g: Float32, b: Float32, intensity: Float32 = 12.0, range_m: Float32 = 14.0, shadows: Bool = True) -> Self:
+        var f = LIGHT_FLAG_ENABLED | (LIGHT_FLAG_CAST_SHADOWS if shadows else UInt32(0))
+        return Self(LIGHT_KIND_POINT, r, g, b, intensity, range_m, 0.0, -1.0, 0.0, 0.9, 0.75, f)
+
+    @staticmethod
+    @always_inline
+    def spot(
+        r: Float32, g: Float32, b: Float32,
+        dx: Float32, dy: Float32, dz: Float32,
+        intensity: Float32 = 24.0, range_m: Float32 = 20.0,
+        inner_deg: Float32 = 22.0, outer_deg: Float32 = 38.0,
+    ) -> Self:
+        var dl = sqrt(dx * dx + dy * dy + dz * dz)
+        var inv = 1.0 / max(dl, Float32(1e-5))
+        var ic = cos(inner_deg * Float32(0.0174532925))
+        var oc = cos(outer_deg * Float32(0.0174532925))
+        return Self(
+            LIGHT_KIND_SPOT, r, g, b, intensity, range_m,
+            dx * inv, dy * inv, dz * inv, ic, oc,
+            LIGHT_FLAG_ENABLED | LIGHT_FLAG_CAST_SHADOWS,
+        )
+
+    @staticmethod
+    @always_inline
+    def directional(r: Float32, g: Float32, b: Float32, dx: Float32, dy: Float32, dz: Float32, intensity: Float32 = 4.5) -> Self:
+        var dl = sqrt(dx * dx + dy * dy + dz * dz)
+        var inv = 1.0 / max(dl, Float32(1e-5))
+        return Self(
+            LIGHT_KIND_DIRECTIONAL, r, g, b, intensity, 1000.0,
+            dx * inv, dy * inv, dz * inv, 1.0, 0.0,
+            LIGHT_FLAG_ENABLED | LIGHT_FLAG_CAST_SHADOWS,
+        )
+
+
+@fieldwise_init
+struct PbrMaterial(Copyable, Movable, TrivialRegisterPassable):
+    """48-byte Planar SoA PBR material component (metallic-roughness + emissive + clearcoat)."""
+    var albedo_r: Float32
+    var albedo_g: Float32
+    var albedo_b: Float32
+    var roughness: Float32
+    var metallic: Float32
+    var ao_strength: Float32
+    var emissive_r: Float32
+    var emissive_g: Float32
+    var emissive_b: Float32
+    var emissive_strength: Float32
+    var clearcoat: Float32
+    var uv_scale: Float32
+
+    @staticmethod
+    @always_inline
+    def default_dielectric(r: Float32 = 0.78, g: Float32 = 0.80, b: Float32 = 0.84, roughness: Float32 = 0.45) -> Self:
+        return Self(r, g, b, roughness, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+
+    @staticmethod
+    @always_inline
+    def metal(r: Float32 = 0.90, g: Float32 = 0.78, b: Float32 = 0.52, roughness: Float32 = 0.22) -> Self:
+        return Self(r, g, b, roughness, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.15, 1.0)
+
+
+@fieldwise_init
+struct SceneCamera(Copyable, Movable, TrivialRegisterPassable):
+    """48-byte Planar SoA camera component (Perspective/Orthographic + physical EV100 exposure)."""
+    var proj_kind: UInt32
+    var fov_deg: Float32
+    var near_z: Float32
+    var far_z: Float32
+    var ortho_height: Float32
+    var exposure_ev100: Float32
+    var yaw: Float32
+    var pitch: Float32
+    var dist: Float32
+    var flags: UInt32
+    var bookmark_slot: UInt32
+    var pad0: UInt32
+
+    @staticmethod
+    @always_inline
+    def perspective(fov_deg: Float32 = 60.0, near_z: Float32 = 0.1, far_z: Float32 = 1000.0, ev100: Float32 = 0.0) -> Self:
+        return Self(PROJ_PERSPECTIVE, fov_deg, near_z, far_z, 10.0, ev100, 0.0, 0.0, 6.0, 1, 0, 0)
+
+    @staticmethod
+    @always_inline
+    def orthographic(ortho_height: Float32 = 10.0, near_z: Float32 = 0.1, far_z: Float32 = 500.0) -> Self:
+        return Self(PROJ_ORTHOGRAPHIC, 60.0, near_z, far_z, ortho_height, 0.0, 0.0, 0.0, 10.0, 1, 0, 0)
+
+
+@fieldwise_init
+struct SceneEnvironment(Copyable, Movable, TrivialRegisterPassable):
+    """48-byte Planar SoA environment settings (sky model, tone mapper, exposure, fog)."""
+    var sky_mode: UInt32
+    var sun_azimuth_deg: Float32
+    var sun_elevation_deg: Float32
+    var sun_intensity: Float32
+    var exposure_ev100: Float32
+    var ambient_intensity: Float32
+    var bloom_threshold: Float32
+    var bloom_strength: Float32
+    var tonemap_mode: UInt32
+    var fog_density: Float32
+    var fog_height: Float32
+    var pad0: UInt32
+
+    @staticmethod
+    @always_inline
+    def studio_default() -> Self:
+        return Self(SKY_MODE_STUDIO, 32.0, 48.0, 1.0, 0.0, 1.0, 1.15, 0.12, TONEMAP_AGX, 0.0, 0.0, 0)
+
+    @staticmethod
+    @always_inline
+    def outdoor_daylight() -> Self:
+        return Self(SKY_MODE_ATMOSPHERE, -24.0, 54.0, 1.15, 0.0, 1.0, 1.25, 0.10, TONEMAP_AGX, 0.0012, 0.0, 0)
+
+
+@fieldwise_init
+struct GpuLightEnvHeader32(TrivialRegisterPassable):
+    """32-byte GPU BDA header at offset 96 of buf_camera matching shaders/scene_common.slang."""
+    var light_count: UInt32
+    var sky_mode: UInt32
+    var tonemap_mode: UInt32
+    var flags: UInt32
+    var exposure_ev100: Float32
+    var ambient_intensity: Float32
+    var sun_intensity: Float32
+    var fog_density: Float32
+
+
+@fieldwise_init
+struct GpuLight64(TrivialRegisterPassable):
+    """64-byte GPU BDA punctual/directional light record matching shaders/scene_common.slang."""
+    var pos_x: Float32
+    var pos_y: Float32
+    var pos_z: Float32
+    var range_m: Float32
+    var col_r: Float32
+    var col_g: Float32
+    var col_b: Float32
+    var intensity: Float32
+    var dir_x: Float32
+    var dir_y: Float32
+    var dir_z: Float32
+    var inner_cos: Float32
+    var outer_cos: Float32
+    var kind_bits: Float32
+    var flags_bits: Float32
+    var area_radius: Float32
+
+
+@fieldwise_init
+struct SceneCompIds(TrivialRegisterPassable):
+    """Cached dynamic ECS component IDs for SceneLight, PbrMaterial, SceneCamera, SceneEnvironment."""
+    var light_cid: Int
+    var material_cid: Int
+    var camera_cid: Int
+    var env_cid: Int
+
+    @staticmethod
+    @always_inline
+    def empty() -> Self:
+        return Self(-1, -1, -1, -1)
+
+
+def rhi_lookup_scene_comp_ids(world: EcsWorld) -> SceneCompIds:
+    """Read-only O(N<=256) lookup of SceneLight, PbrMaterial, SceneCamera & SceneEnvironment IDs."""
+    return SceneCompIds(
+        ecs_find_component_by_hash(world, PlanarSchema[SceneLight].SCHEMA_HASH),
+        ecs_find_component_by_hash(world, PlanarSchema[PbrMaterial].SCHEMA_HASH),
+        ecs_find_component_by_hash(world, PlanarSchema[SceneCamera].SCHEMA_HASH),
+        ecs_find_component_by_hash(world, PlanarSchema[SceneEnvironment].SCHEMA_HASH),
+    )
+
+
+def rhi_register_scene_components(
+    mut world: EcsWorld,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+) -> SceneCompIds:
+    """Idempotently registers SceneLight, PbrMaterial, SceneCamera & SceneEnvironment via PlanarSchema[T]."""
+    var l_cid = ecs_register_typed[SceneLight](world, alloc_fn, free_fn)
+    var m_cid = ecs_register_typed[PbrMaterial](world, alloc_fn, free_fn)
+    var c_cid = ecs_register_typed[SceneCamera](world, alloc_fn, free_fn)
+    var e_cid = ecs_register_typed[SceneEnvironment](world, alloc_fn, free_fn)
+    return SceneCompIds(l_cid, m_cid, c_cid, e_cid)
+
+
+def rhi_seed_sanctum_lighting(
+    mut world: EcsWorld,
+    cids: SceneCompIds,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+):
+    """Attaches SceneEnvironment + architectural accent SceneLight to existing Sanctum entities (0 extra entities)."""
+    if ecs_is_alive(world, world.root_entity_id) and cids.env_cid >= 0:
+        _ = ecs_set_typed[SceneEnvironment](
+            world, alloc_fn, free_fn, world.root_entity_id, cids.env_cid, SceneEnvironment.studio_default()
+        )
+    # Attach warm architectural skylight spot to Sanctum Light Canopy (entity #8 when full ring is populated)
+    var ents = world.entities()
+    if Int(world.next_entity_index) > 8 and cids.light_cid >= 0:
+        var rec8 = ents[unsafe_offset=8]
+        if rec8.is_alive():
+            var canopy_eid = UInt64(8) | (UInt64(rec8.generation) << 32)
+            var canopy_spot = SceneLight.spot(1.0, 0.94, 0.84, 0.0, -1.0, 0.0, 8.5, 11.0, 32.0, 58.0)
+            _ = ecs_set_typed[SceneLight](world, alloc_fn, free_fn, canopy_eid, cids.light_cid, canopy_spot)
+
+
+def _init_spawn_world_pos(mut world: EcsWorld, eid: UInt64, px: Float32, py: Float32, pz: Float32):
+    var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
+    var row = Int(rec.row_in_slab)
+    if slab_has_col(slab_header(rec.slab_ptr)[], COL_WORLD_X):
+        slab_col_f32(rec.slab_ptr, COL_WORLD_X)[unsafe_offset=row] = px
+        slab_col_f32(rec.slab_ptr, COL_WORLD_Y)[unsafe_offset=row] = py
+        slab_col_f32(rec.slab_ptr, COL_WORLD_Z)[unsafe_offset=row] = pz
+    slab_mark_row_epoch(rec.slab_ptr, row, world.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
+    world.waves_dirty = 1
+
+
+def ecs_spawn_primitive(
+    mut world: EcsWorld,
+    cids: SceneCompIds,
+    prim_kind: UInt32,
+    px: Float32,
+    py: Float32,
+    pz: Float32,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+    parent_id: UInt64 = INVALID_ENTITY,
+) -> UInt64:
+    """Data-oriented 1-click entity spawner (pure ECS component bundles, zero OOP nodes)."""
+    var parent = parent_id if (parent_id != INVALID_ENTITY and ecs_is_alive(world, parent_id)) else INVALID_ENTITY
+
+    if prim_kind == PRIM_POINT_LIGHT or prim_kind == PRIM_SPOT_LIGHT or prim_kind == PRIM_DIR_LIGHT:
+        var eid = ecs_spawn_archetype(world, alloc_fn, free_fn, COMP_TRANSFORM | COMP_WORLD, 0, parent, px, py, pz)
+        if eid == INVALID_ENTITY:
+            return INVALID_ENTITY
+        _init_spawn_world_pos(world, eid, px, py, pz)
+        if cids.light_cid >= 0:
+            var lt = SceneLight.point(1.0, 0.90, 0.74, 14.0, 14.0)
+            if prim_kind == PRIM_SPOT_LIGHT:
+                lt = SceneLight.spot(0.95, 0.96, 1.0, 0.0, -1.0, 0.0, 26.0, 18.0)
+            elif prim_kind == PRIM_DIR_LIGHT:
+                lt = SceneLight.directional(1.0, 0.95, 0.88, -0.4, -0.82, -0.4, 4.5)
+            _ = ecs_set_typed[SceneLight](world, alloc_fn, free_fn, eid, cids.light_cid, lt)
+        return eid
+
+    if prim_kind == PRIM_CAMERA:
+        var eid = ecs_spawn_archetype(world, alloc_fn, free_fn, COMP_TRANSFORM | COMP_WORLD, 0, parent, px, py, pz)
+        if eid == INVALID_ENTITY:
+            return INVALID_ENTITY
+        _init_spawn_world_pos(world, eid, px, py, pz)
+        if cids.camera_cid >= 0:
+            _ = ecs_set_typed[SceneCamera](world, alloc_fn, free_fn, eid, cids.camera_cid, SceneCamera.perspective())
+        return eid
+
+    if prim_kind == PRIM_EMPTY_GROUP:
+        var eid = ecs_spawn_archetype(world, alloc_fn, free_fn, COMP_TRANSFORM | COMP_WORLD, 0, parent, px, py, pz)
+        if eid != INVALID_ENTITY:
+            _init_spawn_world_pos(world, eid, px, py, pz)
+        return eid
+
+    # Renderable 3D primitive mesh (Cube, Sphere, Torus, Capsule, Cylinder, Plane)
+    var mesh_id: UInt32 = 0
+    var sx: Float32 = 1.0
+    var sy: Float32 = 1.0
+    var sz: Float32 = 1.0
+    var mat_id: UInt32 = 1
+    if prim_kind == PRIM_SPHERE:
+        mesh_id = 1; mat_id = 2
+    elif prim_kind == PRIM_TORUS:
+        mesh_id = 2; mat_id = 3
+    elif prim_kind == PRIM_CAPSULE:
+        mesh_id = 1; sx = 0.70; sy = 1.65; sz = 0.70; mat_id = 1
+    elif prim_kind == PRIM_CYLINDER:
+        mesh_id = 0; sx = 0.85; sy = 1.80; sz = 0.85; mat_id = 4
+    elif prim_kind == PRIM_PLANE:
+        mesh_id = 0; sx = 6.0; sy = 0.08; sz = 6.0; mat_id = 4
+
+    var eid = ecs_spawn_archetype(
+        world, alloc_fn, free_fn, COMP_TRANSFORM | COMP_WORLD | COMP_RENDER, 0, parent,
+        px, py, pz, 0.0, 0.0, 0.0, sx, sy, sz, 0.0, mat_id, 0.0, mesh_id,
+    )
+    if eid == INVALID_ENTITY:
+        return INVALID_ENTITY
+    _init_spawn_world_pos(world, eid, px, py, pz)
+    if cids.material_cid >= 0:
+        _ = ecs_set_typed[PbrMaterial](world, alloc_fn, free_fn, eid, cids.material_cid, PbrMaterial.default_dielectric())
+    return eid
+
+
+def build_camera_from_component(
+    cam: SceneCamera,
+    eye_x: Float32,
+    eye_y: Float32,
+    eye_z: Float32,
+    aspect: Float32,
+) -> CameraDataGPU:
+    """Builds a 96-byte Vulkan col-major Perspective or Orthographic CameraDataGPU from SceneCamera."""
+    var cy = cos(cam.yaw)
+    var sy = sin(cam.yaw)
+    var cp = cos(cam.pitch)
+    var sp = sin(cam.pitch)
+    # Forward = (-sin(yaw)*cos(pitch), sin(pitch), -cos(yaw)*cos(pitch))
+    var fx = -sy * cp
+    var fy = sp
+    var fz = -cy * cp
+    var fl = sqrt(fx * fx + fy * fy + fz * fz)
+    var inv_f = 1.0 / max(fl, Float32(1e-5))
+    fx *= inv_f; fy *= inv_f; fz *= inv_f
+
+    # Right = normalize(cross(forward, (0,1,0))) = (-fz, 0, fx)
+    var rx = -fz
+    var ry: Float32 = 0.0
+    var rz = fx
+    var rl = sqrt(rx * rx + rz * rz)
+    var inv_r = 1.0 / max(rl, Float32(1e-5))
+    rx *= inv_r; rz *= inv_r
+
+    # Up = cross(right, forward)
+    var ux = ry * fz - rz * fy
+    var uy = rz * fx - rx * fz
+    var uz = rx * fy - ry * fx
+
+    var tx = -(rx * eye_x + ry * eye_y + rz * eye_z)
+    var ty = -(ux * eye_x + uy * eye_y + uz * eye_z)
+    var tz = (fx * eye_x + fy * eye_y + fz * eye_z)
+
+    var asp = max(aspect, Float32(0.1))
+    var zn = max(cam.near_z, Float32(0.01))
+    var zf = max(cam.far_z, zn + Float32(1.0))
+
+    if cam.proj_kind == PROJ_ORTHOGRAPHIC:
+        var half_h = max(cam.ortho_height * 0.5, Float32(0.25))
+        var half_w = half_h * asp
+        var p00 = 1.0 / half_w
+        var p11 = -1.0 / half_h
+        var p22 = 1.0 / (zn - zf)
+        var p23 = zn / (zn - zf)
+        return CameraDataGPU(
+            p00 * rx, p11 * ux, p22 * (-fx), 0.0,
+            p00 * ry, p11 * uy, p22 * (-fy), 0.0,
+            p00 * rz, p11 * uz, p22 * (-fz), 0.0,
+            p00 * tx, p11 * ty, p22 * tz + p23, 1.0,
+            0, 0, 0, 0,
+            eye_x, eye_y, eye_z, 0.0,
+        )
+
+    var fov_rad = min(max(cam.fov_deg, Float32(10.0)), Float32(160.0)) * Float32(0.0174532925)
+    var tn = tan(fov_rad * 0.5)
+    var p00 = 1.0 / (asp * tn)
+    var p11 = -1.0 / tn
+    var p22 = zf / (zn - zf)
+    var p23 = (zf * zn) / (zn - zf)
+    return CameraDataGPU(
+        p00 * rx, p11 * ux, p22 * (-fx), fx,
+        p00 * ry, p11 * uy, p22 * (-fy), fy,
+        p00 * rz, p11 * uz, p22 * (-fz), fz,
+        p00 * tx, p11 * ty, p22 * tz + p23, -tz,
+        0, 0, 0, 0,
+        eye_x, eye_y, eye_z, 0.0,
+    )
+
+
+def rhi_sync_lights_and_env(
+    world: EcsWorld,
+    cids: SceneCompIds,
+    camera_gpu_ptr: UInt64,
+) -> UInt32:
+    """Packs active SceneEnvironment & SceneLight ECS entities into BDA camera+light buffer."""
+    if camera_gpu_ptr == 0:
+        return 0
+
+    var hdr = GpuLightEnvHeader32(0, SKY_MODE_STUDIO, TONEMAP_AGX, ENV_FLAG_LOCAL_RT_SHADOWS, 0.0, 1.0, 1.0, 0.0)
+    var out_lights = Pointer[GpuLight64, MutUntrackedOrigin](
+        unsafe_from_address=Int(camera_gpu_ptr) + CAMERA_LIGHT_ARRAY_OFFSET
+    )
+    var n_lights: UInt32 = 0
+    var ents = world.entities()
+    var archs = world.archetypes()
+    var lim = min(Int(world.next_entity_index), Int(world.max_entities))
+
+    # Sync first active SceneEnvironment (if present) and up to 256 SceneLight entities
+    var found_env = False
+    for idx in range(1, lim):
+        var rec = ents[unsafe_offset=idx]
+        if not rec.is_alive():
+            continue
+        var arch = archs[unsafe_offset=Int(rec.archetype_idx)]
+        if (arch.comp_mask & (COMP_DISABLED | COMP_PREFAB)) != 0:
+            continue
+
+        if not found_env and cids.env_cid >= 0 and arch.mask256().has(cids.env_cid):
+            var eid = UInt64(idx) | (UInt64(rec.generation) << 32)
+            var p0 = ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 0)
+            if p0 != 0:
+                hdr.sky_mode = Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(p0))[]
+                hdr.sun_intensity = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 3)))[]
+                hdr.exposure_ev100 = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 4)))[]
+                hdr.ambient_intensity = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 5)))[]
+                hdr.tonemap_mode = Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 8)))[]
+                hdr.fog_density = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 9)))[]
+                hdr.flags |= ENV_FLAG_EXPOSURE | ENV_FLAG_AMBIENT
+                found_env = True
+
+        if Int(n_lights) < MAX_GPU_LIGHTS and cids.light_cid >= 0 and arch.mask256().has(cids.light_cid):
+            var eid = UInt64(idx) | (UInt64(rec.generation) << 32)
+            var p_flags = ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 11)
+            if p_flags == 0:
+                continue
+            var lflags = Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(p_flags))[]
+            if (lflags & LIGHT_FLAG_ENABLED) == 0:
+                continue
+            var lkind = Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 0)))[]
+            var cr = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 1)))[]
+            var cg = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 2)))[]
+            var cb = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 3)))[]
+            var lint = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 4)))[]
+            var lrng = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 5)))[]
+            var dx = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 6)))[]
+            var dy = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 7)))[]
+            var dz = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 8)))[]
+            var ic = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 9)))[]
+            var oc = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 10)))[]
+
+            var wx: Float32 = 0.0
+            var wy: Float32 = 2.0
+            var wz: Float32 = 0.0
+            var sh = slab_header(rec.slab_ptr)[]
+            var row = Int(rec.row_in_slab)
+            if slab_has_col(sh, COL_WORLD_X):
+                wx = slab_col_f32(rec.slab_ptr, COL_WORLD_X)[unsafe_offset=row]
+                wy = slab_col_f32(rec.slab_ptr, COL_WORLD_Y)[unsafe_offset=row]
+                wz = slab_col_f32(rec.slab_ptr, COL_WORLD_Z)[unsafe_offset=row]
+
+            var ktmp = lkind
+            var ftmp = lflags
+            var kbits = Pointer(to=ktmp).unsafe_bitcast[Float32]()[]
+            var fbits = Pointer(to=ftmp).unsafe_bitcast[Float32]()[]
+            out_lights[unsafe_offset=Int(n_lights)] = GpuLight64(
+                wx, wy, wz, max(lrng, Float32(0.1)),
+                cr, cg, cb, max(lint, Float32(0.0)),
+                dx, dy, dz, ic,
+                oc, kbits, fbits, 0.15,
+            )
+            n_lights += 1
+
+    hdr.light_count = n_lights
+    Pointer[GpuLightEnvHeader32, MutUntrackedOrigin](
+        unsafe_from_address=Int(camera_gpu_ptr) + CAMERA_LIGHT_HEADER_OFFSET
+    )[] = hdr
+    return n_lights
+
+
+def rhi_sync_world_lights_and_env(world: EcsWorld, camera_gpu_ptr: UInt64) -> UInt32:
+    """Convenience one-call sync looking up SceneCompIds read-only and packing lights/env to GPU BDA."""
+    if camera_gpu_ptr == 0:
+        return 0
+    return rhi_sync_lights_and_env(world, rhi_lookup_scene_comp_ids(world), camera_gpu_ptr)
+
+
+def verify_scene_component_layouts():
+    comptime assert size_of[SceneLight]() == 48, "SceneLight must be 48 bytes"
+    comptime assert size_of[PbrMaterial]() == 48, "PbrMaterial must be 48 bytes"
+    comptime assert size_of[SceneCamera]() == 48, "SceneCamera must be 48 bytes"
+    comptime assert size_of[SceneEnvironment]() == 48, "SceneEnvironment must be 48 bytes"
+    comptime assert size_of[GpuLightEnvHeader32]() == 32, "GpuLightEnvHeader32 must be 32 bytes"
+    comptime assert size_of[GpuLight64]() == 64, "GpuLight64 must be 64 bytes"

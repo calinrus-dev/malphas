@@ -59,6 +59,50 @@ from ecs.anim import (
     skeleton_set_bone,
     verify_anim_layouts,
 )
+from ecs.world import (
+    EcsWorld,
+    ecs_get_planar_leaf_ptr,
+    ecs_is_alive,
+    ecs_set_typed,
+    ecs_world_destroy,
+    ecs_world_init,
+    ecs_world_reset,
+    ecs_world_snapshot_load,
+    ecs_world_snapshot_save,
+)
+from rhi.scene_components import (
+    CAMERA_LIGHT_ARRAY_OFFSET,
+    CAMERA_LIGHT_HEADER_OFFSET,
+    GpuLight64,
+    GpuLightEnvHeader32,
+    LIGHT_FLAG_ENABLED,
+    LIGHT_KIND_DIRECTIONAL,
+    LIGHT_KIND_POINT,
+    LIGHT_KIND_SPOT,
+    PRIM_CAMERA,
+    PRIM_CAPSULE,
+    PRIM_CUBE,
+    PRIM_CYLINDER,
+    PRIM_DIR_LIGHT,
+    PRIM_EMPTY_GROUP,
+    PRIM_PLANE,
+    PRIM_POINT_LIGHT,
+    PRIM_SPHERE,
+    PRIM_SPOT_LIGHT,
+    PRIM_TORUS,
+    PbrMaterial,
+    SceneCamera,
+    SceneEnvironment,
+    SceneLight,
+    SKY_MODE_ATMOSPHERE,
+    TONEMAP_AGX,
+    build_camera_from_component,
+    ecs_spawn_primitive,
+    rhi_lookup_scene_comp_ids,
+    rhi_register_scene_components,
+    rhi_sync_world_lights_and_env,
+    verify_scene_component_layouts,
+)
 
 
 # --- Exact PAL allocation/free leak tracker (works across abi("C") callbacks) ---
@@ -925,6 +969,117 @@ def test_anim_2k_rigs_64_bones_parity_and_leaks() raises:
     assert_equal(tr[unsafe_offset=0], UInt64(6))            # 6 PAL allocations observed
     assert_equal(tr[unsafe_offset=0], tr[unsafe_offset=1])  # allocs == frees
     assert_equal(tr[unsafe_offset=2], UInt64(0))            # live_bytes == 0
+    _tracker_end(tr)
+
+
+# ==============================================================================
+# Test 6: Milestone 9 - SceneLight / PbrMaterial / SceneCamera / SceneEnvironment
+#         11 Data-Oriented Primitives, Multi-Light BDA Sync, & Snapshot Round-Trip
+# ==============================================================================
+def test_milestone9_scene_components_lights_camera_primitives_and_roundtrip() raises:
+    verify_scene_component_layouts()
+    var tr = _tracker_begin()
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _tracked_alloc, 0, 256, _tracked_free), Int32(0))
+
+    var cids = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
+    assert_true(cids.light_cid >= 64)
+    assert_true(cids.material_cid >= 64)
+    assert_true(cids.camera_cid >= 64)
+    assert_true(cids.env_cid >= 64)
+
+    # Idempotent registration + read-only hash lookup parity
+    var cids2 = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
+    var look = rhi_lookup_scene_comp_ids(w)
+    assert_equal(cids2.light_cid, cids.light_cid)
+    assert_equal(cids2.material_cid, cids.material_cid)
+    assert_equal(cids2.camera_cid, cids.camera_cid)
+    assert_equal(cids2.env_cid, cids.env_cid)
+    assert_equal(look.light_cid, cids.light_cid)
+    assert_equal(look.env_cid, cids.env_cid)
+
+    # Spawn all 11 data-oriented 1-click primitives (meshes, lights, camera, group)
+    var e_cube = ecs_spawn_primitive(w, cids, PRIM_CUBE, 0.0, 1.0, 0.0, _tracked_alloc, _tracked_free)
+    var e_sph = ecs_spawn_primitive(w, cids, PRIM_SPHERE, 2.0, 1.0, 0.0, _tracked_alloc, _tracked_free)
+    var e_tor = ecs_spawn_primitive(w, cids, PRIM_TORUS, 4.0, 1.0, 0.0, _tracked_alloc, _tracked_free)
+    var e_cap = ecs_spawn_primitive(w, cids, PRIM_CAPSULE, 6.0, 1.0, 0.0, _tracked_alloc, _tracked_free)
+    var e_cyl = ecs_spawn_primitive(w, cids, PRIM_CYLINDER, 8.0, 1.0, 0.0, _tracked_alloc, _tracked_free)
+    var e_pln = ecs_spawn_primitive(w, cids, PRIM_PLANE, 0.0, 0.0, 0.0, _tracked_alloc, _tracked_free)
+    var e_pt = ecs_spawn_primitive(w, cids, PRIM_POINT_LIGHT, -2.5, 3.2, 1.5, _tracked_alloc, _tracked_free)
+    var e_sp = ecs_spawn_primitive(w, cids, PRIM_SPOT_LIGHT, 2.5, 4.0, -1.0, _tracked_alloc, _tracked_free)
+    var e_dir = ecs_spawn_primitive(w, cids, PRIM_DIR_LIGHT, 0.0, 10.0, 0.0, _tracked_alloc, _tracked_free)
+    var e_cam = ecs_spawn_primitive(w, cids, PRIM_CAMERA, 0.0, 2.0, 6.0, _tracked_alloc, _tracked_free)
+    var e_grp = ecs_spawn_primitive(w, cids, PRIM_EMPTY_GROUP, 0.0, 0.0, 0.0, _tracked_alloc, _tracked_free)
+    assert_equal(w.alive_entity_count, UInt32(11))
+    assert_true(ecs_is_alive(w, e_cube) and ecs_is_alive(w, e_sph) and ecs_is_alive(w, e_tor))
+    assert_true(ecs_is_alive(w, e_cap) and ecs_is_alive(w, e_cyl) and ecs_is_alive(w, e_pln))
+    assert_true(ecs_is_alive(w, e_pt) and ecs_is_alive(w, e_sp) and ecs_is_alive(w, e_dir))
+    assert_true(ecs_is_alive(w, e_cam) and ecs_is_alive(w, e_grp))
+
+    # Attach Outdoor Daylight SceneEnvironment + custom metal PbrMaterial
+    var env = SceneEnvironment.outdoor_daylight()
+    assert_true(ecs_set_typed[SceneEnvironment](w, _tracked_alloc, _tracked_free, e_grp, cids.env_cid, env))
+    assert_true(ecs_set_typed[PbrMaterial](w, _tracked_alloc, _tracked_free, e_sph, cids.material_cid, PbrMaterial.metal()))
+
+    # Verify Multi-Light BDA packing at +96 header / +128 light array
+    var cam_mem = _tracked_alloc(20480, 64)
+    assert_true(Bool(cam_mem))
+    var cam_addr = UInt64(Int(cam_mem.value()))
+    var packed_n = rhi_sync_world_lights_and_env(w, cam_addr)
+    assert_equal(packed_n, UInt32(3))
+    var hdr = Pointer[GpuLightEnvHeader32, ImmutAnyOrigin](unsafe_from_address=Int(cam_addr) + CAMERA_LIGHT_HEADER_OFFSET)[]
+    assert_equal(hdr.light_count, UInt32(3))
+    assert_equal(hdr.sky_mode, SKY_MODE_ATMOSPHERE)
+    assert_equal(hdr.tonemap_mode, TONEMAP_AGX)
+    assert_almost_equal(hdr.fog_density, Float32(0.0012), atol=1e-5)
+
+    var larr = Pointer[GpuLight64, ImmutAnyOrigin](unsafe_from_address=Int(cam_addr) + CAMERA_LIGHT_ARRAY_OFFSET)
+    assert_almost_equal(larr[unsafe_offset=0].pos_x, Float32(-2.5), atol=1e-5)
+    assert_almost_equal(larr[unsafe_offset=0].pos_y, Float32(3.2), atol=1e-5)
+    assert_almost_equal(larr[unsafe_offset=1].pos_x, Float32(2.5), atol=1e-5)
+    var k0_f = larr[unsafe_offset=0].kind_bits
+    var k1_f = larr[unsafe_offset=1].kind_bits
+    var k2_f = larr[unsafe_offset=2].kind_bits
+    assert_equal(Pointer(to=k0_f).unsafe_bitcast[UInt32]()[], LIGHT_KIND_POINT)
+    assert_equal(Pointer(to=k1_f).unsafe_bitcast[UInt32]()[], LIGHT_KIND_SPOT)
+    assert_equal(Pointer(to=k2_f).unsafe_bitcast[UInt32]()[], LIGHT_KIND_DIRECTIONAL)
+
+    # Disabling a light excludes it cleanly on the next BDA sync
+    var p_lflags = ecs_get_planar_leaf_ptr(w, e_sp, cids.light_cid, 11)
+    assert_true(p_lflags != 0)
+    Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(p_lflags))[] = 0
+    assert_equal(rhi_sync_world_lights_and_env(w, cam_addr), UInt32(2))
+    Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(p_lflags))[] = LIGHT_FLAG_ENABLED
+    assert_equal(rhi_sync_world_lights_and_env(w, cam_addr), UInt32(3))
+
+    # Perspective & Orthographic SceneCamera matrix builders (Vulkan Y-flip)
+    var c_persp = build_camera_from_component(SceneCamera.perspective(60.0, 0.1, 500.0), 0.0, 2.0, 6.0, 16.0 / 9.0)
+    var c_ortho = build_camera_from_component(SceneCamera.orthographic(12.0, 0.1, 500.0), 0.0, 2.0, 6.0, 16.0 / 9.0)
+    assert_true(c_persp.m5 < Float32(0.0) and c_persp.m0 > Float32(0.0))
+    assert_true(c_ortho.m5 < Float32(0.0) and abs(c_ortho.m15 - Float32(1.0)) < Float32(1e-5))
+    assert_almost_equal(c_persp.cam_local_y, Float32(2.0), atol=1e-5)
+
+    # Binary snapshot save/reset/load round-trip preserving SceneLight/PbrMaterial/SceneCamera/SceneEnvironment
+    var snap_cap: UInt64 = 131072
+    var snap_mem = _tracked_alloc(snap_cap, 64)
+    assert_true(Bool(snap_mem))
+    var snap_addr = UInt64(Int(snap_mem.value()))
+    var snap_len = ecs_world_snapshot_save(w, snap_addr, snap_cap, False)
+    assert_true(snap_len > 0)
+    ecs_world_reset(w, _tracked_free)
+    assert_equal(w.alive_entity_count, UInt32(0))
+    var restored = ecs_world_snapshot_load(w, _tracked_alloc, _tracked_free, snap_addr, snap_len, 0)
+    assert_equal(restored, Int32(11))
+    assert_equal(rhi_sync_world_lights_and_env(w, cam_addr), UInt32(3))
+    var hdr2 = Pointer[GpuLightEnvHeader32, ImmutAnyOrigin](unsafe_from_address=Int(cam_addr) + CAMERA_LIGHT_HEADER_OFFSET)[]
+    assert_equal(hdr2.sky_mode, SKY_MODE_ATMOSPHERE)
+    assert_almost_equal(hdr2.fog_density, Float32(0.0012), atol=1e-5)
+
+    _tracked_free(snap_mem.value(), snap_cap)
+    _tracked_free(cam_mem.value(), 20480)
+    ecs_world_destroy(w, _tracked_free)
+    assert_equal(tr[unsafe_offset=0], tr[unsafe_offset=1])
+    assert_equal(tr[unsafe_offset=2], UInt64(0))
     _tracker_end(tr)
 
 

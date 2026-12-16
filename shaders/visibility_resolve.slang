@@ -219,13 +219,13 @@ void reconstruct_barycentric_surface(
 }
 
 // Shadow occlusion test: Tier 1 hardware VK_KHR_ray_query with leaf-accurate ALPHA_MASK cutout, Tier 0 OBB fallback
-bool test_shadow_ray(float3 ro, float3 rd, uint ignore_inst, uint inst_cap, bool small_studio) {
+bool test_shadow_ray(float3 ro, float3 rd, float t_max_ray, uint ignore_inst, uint inst_cap, bool small_studio) {
 #ifdef USE_HW_RAY_QUERY
     RayDesc ray;
     ray.Origin    = ro;
     ray.Direction = rd;
     ray.TMin      = 0.012f;
-    ray.TMax      = 64.0f;
+    ray.TMax      = t_max_ray;
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
     q.TraceRayInline(g_tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0x01u, ray);
     while (q.Proceed()) {
@@ -296,7 +296,7 @@ bool test_shadow_ray(float3 ro, float3 rd, uint ignore_inst, uint inst_cap, bool
             float disc = qb * qb - qa * qc;
             if (disc >= 0.0f) {
                 float t_far = (-qb + sqrt(disc)) / max(qa, 1e-8f);
-                if (t_far > 0.005f) return true;
+                if (t_far > 0.005f && t_far < t_max_ray) return true;
             }
         } else {
             float3 bmin = float3(-0.5f, -0.5f, -0.5f);
@@ -314,7 +314,7 @@ bool test_shadow_ray(float3 ro, float3 rd, uint ignore_inst, uint inst_cap, bool
             float3 tbg = max(t0, t1);
             float tmin = max(max(tsm.x, tsm.y), tsm.z);
             float tmax = min(min(tbg.x, tbg.y), tbg.z);
-            if (tmax >= max(tmin, 0.005f)) return true;
+            if (tmax >= max(tmin, 0.005f) && tmin < t_max_ray) return true;
         }
     }
     return false;
@@ -329,9 +329,9 @@ float eval_soft_sun_shadow(float3 P, float3 N, float3 sun, uint self_inst, uint 
     float3 sb = cross(sun, st);
     float3 ro = P + N * 0.028f;
     float lit = 0.0f;
-    lit += test_shadow_ray(ro, sun, self_inst, inst_cap, small_studio) ? 0.0f : 1.0f;
-    lit += test_shadow_ray(ro, normalize(sun + st * 0.026f + sb * 0.015f), self_inst, inst_cap, small_studio) ? 0.0f : 1.0f;
-    lit += test_shadow_ray(ro, normalize(sun - st * 0.022f - sb * 0.018f), self_inst, inst_cap, small_studio) ? 0.0f : 1.0f;
+    lit += test_shadow_ray(ro, sun, 64.0f, self_inst, inst_cap, small_studio) ? 0.0f : 1.0f;
+    lit += test_shadow_ray(ro, normalize(sun + st * 0.026f + sb * 0.015f), 64.0f, self_inst, inst_cap, small_studio) ? 0.0f : 1.0f;
+    lit += test_shadow_ray(ro, normalize(sun - st * 0.022f - sb * 0.018f), 64.0f, self_inst, inst_cap, small_studio) ? 0.0f : 1.0f;
     return lit * (1.0f / 3.0f);
 }
 
@@ -465,10 +465,56 @@ float3 eval_ggx_direct(float3 N, float3 V, float3 L, float3 albedo, float roughn
     return (kD * albedo * (1.0f / PI) + spec) * light_rad * ndl;
 }
 
-float3 aces_tonemap_srgb(float3 hdr) {
-    float3 x = max(hdr, float3(0.0f, 0.0f, 0.0f));
-    float3 mapped = saturate((x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f));
-    return pow(mapped, float3(1.0f / 2.2f, 1.0f / 2.2f, 1.0f / 2.2f));
+float3 eval_multi_lights_bda(
+    GpuLightEnvHeader32 lh, uint64_t bda_lights,
+    float3 P, float3 N, float3 N_geom, float3 V,
+    float3 albedo, float roughness, float metallic,
+    uint inst_idx, uint active_inst, uint entity_id, bool small_studio
+) {
+    if (lh.light_count == 0u || bda_lights == 0ULL) return float3(0.0f, 0.0f, 0.0f);
+    GpuLight64* lights = (GpuLight64*)bda_lights;
+    uint n = min(lh.light_count, MAX_GPU_LIGHTS_GPU);
+    bool allow_rt = ((lh.flags & ENV_FLAG_LOCAL_RT_SHADOWS) != 0u) && ((entity_id & VIS_ENTITY_GPU_SWARM_BIT) == 0u);
+    uint shadow_rays_used = 0u;
+    float3 acc = float3(0.0f, 0.0f, 0.0f);
+
+    for (uint i = 0u; i < n; ++i) {
+        GpuLight64 lt = lights[i];
+        uint lflags = asuint(lt.outer_kind_flags.z);
+        if ((lflags & LIGHT_FLAG_ENABLED) == 0u) continue;
+        uint lkind = asuint(lt.outer_kind_flags.y);
+        float3 lcol = lt.color_intensity.rgb * lt.color_intensity.w;
+        float3 L = float3(0.0f, 1.0f, 0.0f);
+        float atten = 1.0f;
+        float ray_dist = 64.0f;
+
+        if (lkind == LIGHT_KIND_DIRECTIONAL) {
+            L = normalize(-lt.dir_inner.xyz);
+        } else {
+            float3 to_l = lt.pos_range.xyz - P;
+            float dist = length(to_l);
+            if (dist >= lt.pos_range.w || dist < 1e-4f) continue;
+            L = to_l / dist;
+            atten = eval_punctual_attenuation(dist, lt.pos_range.w);
+            ray_dist = max(dist - 0.04f, 0.02f);
+            if (lkind == LIGHT_KIND_SPOT) {
+                float spot_cos = dot(-L, normalize(lt.dir_inner.xyz));
+                float cone = saturate((spot_cos - lt.outer_kind_flags.x) / max(lt.dir_inner.w - lt.outer_kind_flags.x, 1e-4f));
+                atten *= cone * cone;
+                if (atten <= 1e-5f) continue;
+            }
+        }
+        if (dot(N, L) <= 0.0f) continue;
+        float vis = 1.0f;
+        if (allow_rt && ((lflags & LIGHT_FLAG_SHADOWS) != 0u) && shadow_rays_used < 6u) {
+            shadow_rays_used++;
+            vis = test_shadow_ray(P + N_geom * 0.028f, L, ray_dist, inst_idx, active_inst, small_studio) ? 0.0f : 1.0f;
+        }
+        if (vis > 0.0f) {
+            acc += eval_ggx_direct(N, V, L, albedo, roughness, metallic, lcol * (atten * vis));
+        }
+    }
+    return acc;
 }
 
 bool is_selection_edge(int2 px, uint entity_id) {
@@ -510,10 +556,16 @@ bool try_shade_overlay_or_bg(
         }
     }
     if (!handled && entity_id == 0u) {
-        if (has_g && ((pc.bda_sirius_globals[0].flags & SIRIUS_FLAG_OUTDOOR_SKY) != 0u)) {
-            float3 zenith  = float3(0.24f, 0.48f, 0.88f);
-            float3 horizon = float3(0.76f, 0.86f, 0.96f);
-            out_col = float4(aces_tonemap_srgb(lerp(zenith, horizon, pow(saturate(vp_uv.y), 1.35f)) * 1.45f), 1.0f);
+        GpuLightEnvHeader32 lh = (GpuLightEnvHeader32)0;
+        if (pc.bda_camera != nullptr) {
+            lh = ((GpuLightEnvHeader32*)(uint64_t(pc.bda_camera) + 96ULL))[0];
+        }
+        bool want_sky = (has_g && ((pc.bda_sirius_globals[0].flags & SIRIUS_FLAG_OUTDOOR_SKY) != 0u)) || (lh.sky_mode != 0u);
+        if (want_sky) {
+            float3 ray_d = normalize(float3((vp_uv.x * 2.0f - 1.0f) * 1.15f, (1.0f - vp_uv.y * 2.0f) * 0.72f + 0.18f, -1.0f));
+            float3 sky_hdr = eval_physical_sky(ray_d, pc.sun_dir, lh.sky_mode);
+            float exp_mul = ((lh.flags & ENV_FLAG_EXPOSURE) != 0u) ? exp2(-lh.exposure_ev100) : 1.0f;
+            out_col = float4(apply_tonemap_srgb(sky_hdr * exp_mul, lh.tonemap_mode), 1.0f);
         } else {
             float3 top_col = float3(0.024f, 0.028f, 0.038f);
             float3 bot_col = float3(0.046f, 0.054f, 0.070f);
@@ -636,9 +688,23 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
         float3 R = reflect(-V, N);
         float3 sun = normalize(pc.sun_dir);
 
+        GpuLightEnvHeader32 lh = (GpuLightEnvHeader32)0;
+        uint64_t bda_lights = 0ULL;
+        if (pc.bda_camera != nullptr) {
+            lh = ((GpuLightEnvHeader32*)(uint64_t(pc.bda_camera) + 96ULL))[0];
+            bda_lights = uint64_t(pc.bda_camera) + 128ULL;
+        }
+        float sun_scale = (lh.sun_intensity > 0.001f) ? lh.sun_intensity : 1.0f;
+        float amb_scale = ((lh.flags & ENV_FLAG_AMBIENT) != 0u && lh.ambient_intensity >= 0.0f) ? lh.ambient_intensity : 1.0f;
+        float exp_mul   = ((lh.flags & ENV_FLAG_EXPOSURE) != 0u) ? exp2(-lh.exposure_ev100) : 1.0f;
+
         float sun_vis = eval_soft_sun_shadow(P, N_geom, sun, inst_idx, active_inst, entity_id, small_studio);
-        float3 sun_rad = float3(5.85f, 4.45f, 2.75f);
+        float3 sun_rad = float3(5.85f, 4.45f, 2.75f) * sun_scale;
         float3 hdr = eval_ggx_direct(N, V, sun, mat.albedo, mat.roughness, mat.metallic, sun_rad * sun_vis);
+        hdr += eval_multi_lights_bda(
+            lh, bda_lights, P, N, N_geom, V, mat.albedo, mat.roughness, mat.metallic,
+            inst_idx, active_inst, entity_id, small_studio
+        );
 
         float3 F0 = lerp(float3(0.04f, 0.04f, 0.04f), mat.albedo, mat.metallic);
         float ndv = max(dot(N, V), 0.02f);
@@ -646,15 +712,15 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
         float3 F_env = F0 + (max(float3(r_inv, r_inv, r_inv), F0) - F0) * pow(1.0f - ndv, 5.0f);
         float3 kD_env = (float3(1.0f, 1.0f, 1.0f) - F_env) * (1.0f - mat.metallic);
 
-        float3 base_sky = outdoor
+        float3 base_sky = (outdoor || lh.sky_mode != 0u)
             ? lerp(float3(0.14f, 0.12f, 0.10f), float3(0.24f, 0.38f, 0.66f), N.y * 0.5f + 0.5f)
             : lerp(float3(0.022f, 0.026f, 0.036f), float3(0.055f, 0.072f, 0.105f), N.y * 0.5f + 0.5f) * 0.38f;
-        hdr += kD_env * mat.albedo * base_sky;
+        hdr += kD_env * mat.albedo * base_sky * amb_scale;
 
-        float3 env_refl = outdoor
-            ? lerp(float3(0.16f, 0.14f, 0.12f), float3(0.55f, 0.72f, 0.96f), saturate(R.y * 0.5f + 0.5f))
+        float3 env_refl = (outdoor || lh.sky_mode != 0u)
+            ? eval_physical_sky(R, sun, lh.sky_mode) * 0.55f
             : lerp(float3(0.015f, 0.020f, 0.030f), float3(0.72f, 0.64f, 0.52f), saturate(R.y * 0.5f + 0.5f));
-        hdr += F_env * env_refl * (1.22f - mat.roughness * 0.92f);
+        hdr += F_env * env_refl * (1.22f - mat.roughness * 0.92f) * amb_scale;
 
         float guide_heat = 0.0f;
         bool  has_heat   = false;
@@ -680,7 +746,13 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
         }
 
         hdr += mat.emissive;
-        float3 col = aces_tonemap_srgb(hdr);
+        if (lh.fog_density > 1e-5f) {
+            float cam_d = length(P - cam_pos);
+            float fog_f = 1.0f - exp(-cam_d * lh.fog_density);
+            float3 fog_c = eval_physical_sky(normalize(P - cam_pos), sun, lh.sky_mode) * 0.55f;
+            hdr = lerp(hdr, fog_c, saturate(fog_f));
+        }
+        float3 col = apply_tonemap_srgb(hdr * exp_mul, lh.tonemap_mode);
         if (has_heat) {
             col = lerp(col, heatmap_sirius(guide_heat), 0.45f);
         } else if (selected_id != 0u && entity_id == selected_id) {

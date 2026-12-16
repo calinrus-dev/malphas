@@ -18,6 +18,22 @@ static const uint SIRIUS_FLAG_SMALL_STUDIO = 4u;
 
 static const uint MAX_MESH_ASSETS_GPU   = 2048u;
 static const uint MAX_GPU_MATERIALS_GPU = 512u;
+static const uint MAX_GPU_LIGHTS_GPU    = 256u;
+
+static const uint LIGHT_KIND_DIRECTIONAL = 0u;
+static const uint LIGHT_KIND_POINT       = 1u;
+static const uint LIGHT_KIND_SPOT        = 2u;
+static const uint LIGHT_KIND_AREA        = 3u;
+static const uint LIGHT_FLAG_ENABLED     = 1u;
+static const uint LIGHT_FLAG_SHADOWS     = 2u;
+
+static const uint TONEMAP_AGX     = 0u;
+static const uint TONEMAP_ACES    = 1u;
+static const uint TONEMAP_NEUTRAL = 2u;
+
+static const uint ENV_FLAG_EXPOSURE         = 1u;
+static const uint ENV_FLAG_AMBIENT          = 2u;
+static const uint ENV_FLAG_LOCAL_RT_SHADOWS = 4u;
 
 struct CameraData {
     float4x4 view_proj;
@@ -25,6 +41,24 @@ struct CameraData {
     uint     pad0;
     float3   cam_local_m;
     float    pad1;
+};
+
+struct GpuLightEnvHeader32 {
+    uint  light_count;
+    uint  sky_mode;
+    uint  tonemap_mode;
+    uint  flags;
+    float exposure_ev100;
+    float ambient_intensity;
+    float sun_intensity;
+    float fog_density;
+};
+
+struct GpuLight64 {
+    float4 pos_range;        // xyz = world pos, w = range
+    float4 color_intensity;  // rgb = linear color, w = intensity
+    float4 dir_inner;        // xyz = normalized direction, w = inner cos
+    float4 outer_kind_flags; // x = outer cos, y = asfloat(kind), z = asfloat(flags), w = area radius
 };
 
 struct GpuInstanceXform {
@@ -276,6 +310,97 @@ float3 heatmap_sirius(float t) {
     float3 b = float3(0.10f, 0.72f, 0.76f);
     float3 c = float3(0.98f, 0.82f, 0.18f);
     return (t < 0.5f) ? lerp(a, b, t * 2.0f) : lerp(b, c, (t - 0.5f) * 2.0f);
+}
+
+// =========================================================================
+// Filmic Tone Mapping (AgX Punchy Default, ACES Filmic, Khronos Neutral)
+// =========================================================================
+float3 linear_to_srgb(float3 c) {
+    float3 x = saturate(c);
+    float3 lo = x * 12.92f;
+    float3 hi = 1.055f * pow(max(x, float3(1e-6f, 1e-6f, 1e-6f)), float3(1.0f / 2.4f, 1.0f / 2.4f, 1.0f / 2.4f)) - 0.055f;
+    return select(x <= float3(0.0031308f, 0.0031308f, 0.0031308f), lo, hi);
+}
+
+float3 agx_default_contrast_approx(float3 x) {
+    float3 x2 = x * x;
+    float3 x4 = x2 * x2;
+    return + 15.5f     * x4 * x2
+           - 40.14f    * x4 * x
+           + 31.96f    * x4
+           -  6.868f   * x2 * x
+           +  0.4298f  * x2
+           +  0.1191f  * x
+           -  0.00232f;
+}
+
+float3 agx_tonemap_srgb(float3 hdr) {
+    float3 v = max(hdr, float3(1e-6f, 1e-6f, 1e-6f));
+    const float3x3 agx_in = float3x3(
+        0.842479062253094f,  0.0784335999999992f, 0.0792237451477643f,
+        0.0423282422610123f, 0.878468636469772f,  0.0791661274605434f,
+        0.0423756549057051f, 0.0784336f,          0.879142973793104f
+    );
+    const float3x3 agx_out = float3x3(
+         1.19687900512017f,  -0.0980208811401368f, -0.0990297440797205f,
+        -0.0528968517574562f, 1.15190312990417f,   -0.0989611768448433f,
+        -0.0529716355144438f, -0.0980434501171241f, 1.15107367264116f
+    );
+    v = mul(agx_in, v);
+    v = clamp(log2(max(v, float3(1e-6f, 1e-6f, 1e-6f))), -12.47393f, 4.026069f);
+    v = (v + 12.47393f) / (4.026069f + 12.47393f);
+    v = agx_default_contrast_approx(v);
+    v = mul(agx_out, v);
+    // Note: AgX contrast + outset output is already display-encoded (sRGB ~2.2).
+    // Apply Blender/Godot Punchy AgX look directly in display space (no double linear_to_srgb!).
+    v = saturate(v);
+    float luma = dot(v, float3(0.2126f, 0.7152f, 0.0722f));
+    v = pow(v, float3(1.22f, 1.22f, 1.22f));
+    v = lerp(float3(luma, luma, luma), v, 1.14f);
+    return saturate(v);
+}
+
+float3 aces_tonemap_srgb(float3 hdr) {
+    float3 x = max(hdr, float3(0.0f, 0.0f, 0.0f));
+    float3 mapped = saturate((x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f));
+    return pow(mapped, float3(1.0f / 2.2f, 1.0f / 2.2f, 1.0f / 2.2f));
+}
+
+float3 apply_tonemap_srgb(float3 hdr, uint mode) {
+    if (mode == TONEMAP_ACES) return aces_tonemap_srgb(hdr);
+    if (mode == TONEMAP_NEUTRAL) {
+        float3 x = max(hdr, float3(0.0f, 0.0f, 0.0f));
+        return linear_to_srgb(x / (1.0f + x));
+    }
+    return agx_tonemap_srgb(hdr);
+}
+
+// Physical Rayleigh + Mie Atmospheric Sky & Sun Disc
+float3 eval_physical_sky(float3 ray_dir, float3 sun_dir, uint sky_mode) {
+    float3 d = normalize(ray_dir);
+    float3 s = normalize(sun_dir);
+    float h = saturate(d.y);
+    float3 zenith  = (sky_mode == 2u) ? float3(0.025f, 0.045f, 0.11f) : float3(0.17f, 0.41f, 0.84f);
+    float3 horizon = (sky_mode == 2u) ? float3(0.42f, 0.22f, 0.14f)   : float3(0.74f, 0.85f, 0.96f);
+    float3 ground  = (sky_mode == 2u) ? float3(0.02f, 0.02f, 0.03f)   : float3(0.16f, 0.15f, 0.14f);
+    float3 sky = (d.y >= 0.0f)
+        ? lerp(horizon, zenith, pow(h, 0.52f))
+        : lerp(horizon * 0.55f, ground, saturate(-d.y * 3.0f));
+
+    float cos_t = max(dot(d, s), 0.0f);
+    float mie_halo = pow(cos_t, 8.0f) * 0.28f + pow(cos_t, 64.0f) * 0.65f;
+    float sun_disc = smoothstep(0.99935f, 0.99975f, cos_t) * 14.0f;
+    float3 sun_tint = (sky_mode == 2u) ? float3(1.0f, 0.45f, 0.20f) : float3(1.0f, 0.92f, 0.78f);
+    return (sky * ((sky_mode == 2u) ? 0.85f : 1.38f)) + sun_tint * (mie_halo + sun_disc);
+}
+
+// Physically-based glTF KHR_lights_punctual windowed inverse-square + spot cone falloff
+float eval_punctual_attenuation(float dist, float range_m) {
+    float inv_d2 = 1.0f / max(dist * dist, 0.04f);
+    float ratio = dist / max(range_m, 0.1f);
+    float r4 = ratio * ratio * ratio * ratio;
+    float win = saturate(1.0f - r4);
+    return inv_d2 * win * win;
 }
 
 #endif // MALPHAS_SCENE_COMMON_SLANG

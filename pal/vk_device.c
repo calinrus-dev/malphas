@@ -530,7 +530,7 @@ int32_t malphas_vk_alloc_renderer_buffers(MalphasVkRenderer* r, MalphasVkCaps* c
     }
 
     for (uint32_t i = 0; i < FRAMES_IN_FLIGHT; ++i) {
-        if (malphas_vk_create_bda_buffer_ex(r, sizeof(CameraDataGPU), ssbo, host_vis, host_vis, 1u, &r->buf_camera[i]) != 0 ||
+        if (malphas_vk_create_bda_buffer_ex(r, CAMERA_LIGHT_BUFFER_BYTES, ssbo, host_vis, host_vis, 1u, &r->buf_camera[i]) != 0 ||
             malphas_vk_create_bda_buffer_ex(r, sizeof(MalphasUIPrimitive) * UI_BUFFER_CAPACITY, ssbo, host_vis, host_vis, 1u, &r->buf_ui[i]) != 0 ||
             malphas_vk_create_bda_buffer_ex(r, sizeof(DirtyXformPacket) * UPLOAD_RING_CAPACITY, ssbo, host_rebar, host_vis, 1u, &r->buf_upload_ring[i]) != 0 ||
             malphas_vk_create_bda_buffer_ex(r, 64u, ssbo, host_read, host_vis, 1u, &r->buf_pick[i]) != 0 ||

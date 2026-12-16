@@ -25,6 +25,29 @@ typedef struct CameraDataGPU {
 } CameraDataGPU;
 MALPHAS_STATIC_ASSERT(sizeof(CameraDataGPU) == 96, "CameraDataGPU must be 96 bytes");
 
+typedef struct GpuLightEnvHeader32 {
+    uint32_t light_count;
+    uint32_t sky_mode;
+    uint32_t tonemap_mode;
+    uint32_t flags;
+    float    exposure_ev100;
+    float    ambient_intensity;
+    float    sun_intensity;
+    float    fog_density;
+} GpuLightEnvHeader32;
+MALPHAS_STATIC_ASSERT(sizeof(GpuLightEnvHeader32) == 32, "GpuLightEnvHeader32 must be 32 bytes");
+
+typedef struct GpuLight64 {
+    float pos_range[4];
+    float color_intensity[4];
+    float dir_inner[4];
+    float outer_kind_flags[4];
+} GpuLight64;
+MALPHAS_STATIC_ASSERT(sizeof(GpuLight64) == 64, "GpuLight64 must be 64 bytes");
+
+#define MAX_GPU_LIGHTS            256u
+#define CAMERA_LIGHT_BUFFER_BYTES (sizeof(CameraDataGPU) + sizeof(GpuLightEnvHeader32) + sizeof(GpuLight64) * MAX_GPU_LIGHTS)
+
 typedef struct GpuInstanceXform {
     float world_rel_cam[12];
     float bound_sphere[4];
