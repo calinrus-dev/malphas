@@ -522,6 +522,7 @@ def _verify_player_boot(root: Path, tmp: Path) -> None:
     if "PASS PLAYER | init tick shutdown" not in res.stdout.splitlines():
         raise RuntimeError("The launcher did not complete the Player lifecycle")
     print("PASS PLAYER | init tick shutdown")
+    subprocess.run([cmd[0], "--headless-check"], cwd=tmp, env=env, timeout=60, check=True)
 
 
 def verify_player_shipping_tarball(tar_path: Path) -> None:
