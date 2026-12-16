@@ -961,24 +961,62 @@ fn bench_12_sparse_dontfrag_10k() {
     );
 }
 
+#[inline(always)]
+fn add_likes(world: &mut World, srcs: &[Entity], tgts: &[Entity]) {
+    for (i, &s) in srcs.iter().enumerate() {
+        let mut lt = world.get_mut::<LikesTargets>(s).unwrap();
+        lt.0.push(tgts[i % 2000]);
+        lt.0.push(tgts[(i * 7 + 3) % 2000]);
+    }
+}
+
+fn check_likes(world: &World, srcs: &[Entity], tgts: &[Entity], removed: usize) -> usize {
+    let mut edges = 0;
+    let mut sources = 0;
+    for (j, &t) in tgts.iter().enumerate() {
+        assert_eq!(world.get_entity(t).is_ok(), j >= removed, "13_mn target {j}");
+    }
+    for (i, &s) in srcs.iter().enumerate() {
+        let targets = &world.get::<LikesTargets>(s).unwrap().0;
+        let mut expected = 0;
+        for j in [i % 2000, (i * 7 + 3) % 2000] {
+            if j >= removed {
+                assert!(targets.contains(&tgts[j]), "13_mn missing edge {i} -> {j}");
+                expected += 1;
+            }
+        }
+        assert_eq!(targets.len(), expected, "13_mn source {i}");
+        edges += targets.len();
+        if !targets.is_empty() {
+            sources += 1;
+        }
+    }
+    assert_eq!(edges, if removed == 0 { 20000 } else { 15000 });
+    sources
+}
+
 fn bench_13_mn_relations_10k() {
     /* Bevy lacks native M:N pairs; idiomatic pattern is LikesTargets(Vec<Entity>) + manual retain */
-    let mut samples = Vec::with_capacity(11);
-    let mut pre_cnt = 0u64;
-    let mut post_cnt = 0u64;
-    for r in 0..11 {
+    const ROUNDS: usize = 11;
+    let mut samples = Vec::with_capacity(ROUNDS);
+    let mut pre_cnt = 0;
+    let mut post_cnt = 0;
+    // Replay insertion alone after all 11 timed rounds to verify the original graph.
+    for r in 0..=ROUNDS {
         let mut world = World::new();
         let tgts: Vec<Entity> = (0..2000).map(|_| world.spawn_empty().id()).collect();
         let srcs: Vec<Entity> = (0..10000)
             .map(|_| world.spawn(LikesTargets::default()).id())
             .collect();
+        if r == ROUNDS {
+            add_likes(&mut world, &srcs, &tgts);
+            pre_cnt = check_likes(&world, &srcs, &tgts, 0);
+            assert_eq!(pre_cnt, 10000);
+            break;
+        }
         let mut r_pre = 0u64;
         let t0 = Instant::now();
-        for (i, &s) in srcs.iter().enumerate() {
-            let mut lt = world.get_mut::<LikesTargets>(s).unwrap();
-            lt.0.push(tgts[i % 2000]);
-            lt.0.push(tgts[(i * 7 + 3) % 2000]);
-        }
+        add_likes(&mut world, &srcs, &tgts);
         let mut q = world.query::<&LikesTargets>();
         for lt in q.iter(&world) {
             if !lt.0.is_empty() {
@@ -994,14 +1032,9 @@ fn bench_13_mn_relations_10k() {
             lt.0.retain(|t| !dead.contains(t));
         }
         samples.push(t0.elapsed().as_nanos() as f64 / 1e3);
-        if r == 10 {
-            pre_cnt = r_pre;
-            for lt in q.iter(&world) {
-                if !lt.0.is_empty() {
-                    post_cnt += 1;
-                }
-            }
-        }
+        assert_eq!(r_pre, 10000);
+        post_cnt = check_likes(&world, &srcs, &tgts, 500);
+        assert_eq!(post_cnt, 9290);
     }
     emit_bench(
         "13_mn_relations_10k",
@@ -1991,7 +2024,9 @@ fn bench_22_dirty_tile_broadphase_spatial_50k() {
         "ERROR 22_spatial: zero overlaps"
     );
     let chk = total_overlaps as f64 + id_sum as f64 + xor_sum as f64;
-    emit_bench("22_dirty_tile_broadphase_spatial_50k", avg, chk);
+    println!(
+        "BENCH 22_dirty_tile_broadphase_spatial_50k {avg:.4} {chk:.6} overlaps={total_overlaps} id_sum={id_sum} xor_sum={xor_sum}"
+    );
 }
 
 /* =========================================================================

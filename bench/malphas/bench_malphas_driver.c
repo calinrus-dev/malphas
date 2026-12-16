@@ -205,7 +205,7 @@ int main(int argc, char** argv) {
         "mb_19_mixed_frame_sim_50k",
         "mb_20_snapshot_roundtrip_50k",
         "mb_21_complex_entity_24comp_hot_cold_50k",
-        "mb_22_dirty_tile_broadphase_spatial_50k",
+        "mb_22_dirty_tile_broadphase_spatial_50k_counts",
         "mb_23_skeletal_hierarchy_skinning_2k_rigs",
         "mb_24_ecs_to_gpu_scene_mirror_100k"
     };
@@ -252,11 +252,13 @@ int main(int argc, char** argv) {
         uint64_t ns = 0;
         double chk = 0.0;
         uint64_t extra_bytes = 0;
+        uint64_t spatial_counts[3] = {0, 0, 0};
+        int spatial = strcmp(labels[i], "22_dirty_tile_broadphase_spatial_50k") == 0;
         int32_t rc = fn(
             (uint64_t)(uintptr_t)&host,
             (uint64_t)(uintptr_t)&ns,
             (uint64_t)(uintptr_t)&chk,
-            (uint64_t)(uintptr_t)&extra_bytes
+            (uint64_t)(uintptr_t)(spatial ? spatial_counts : &extra_bytes)
         );
         if (rc != 0) {
             fprintf(stderr, "benchmark %s failed with rc=%d (chk=%.6f)\n", labels[i], rc, chk);
@@ -265,7 +267,11 @@ int main(int argc, char** argv) {
             return 1;
         }
         double us = (double)ns / 1e3;
-        if (extra_bytes > 0) {
+        if (spatial) {
+            printf("BENCH %s %.4f %.6f overlaps=%llu id_sum=%llu xor_sum=%llu\n",
+                   labels[i], us, chk, (unsigned long long)spatial_counts[0],
+                   (unsigned long long)spatial_counts[1], (unsigned long long)spatial_counts[2]);
+        } else if (extra_bytes > 0) {
             if (strcmp(labels[i], "24_ecs_to_gpu_scene_mirror_100k") == 0) {
                 uint64_t pkts = extra_bytes / 80ULL;
                 double kib = (double)extra_bytes / 1024.0;

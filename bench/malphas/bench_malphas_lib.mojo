@@ -109,6 +109,7 @@ from ecs.world import (
     ecs_make_query_cache,
     ecs_make_query_cache_256,
     ecs_propagate_waves,
+    ecs_query_relation_targets,
     ecs_register_component,
     ecs_register_relation,
     ecs_register_typed,
@@ -891,6 +892,56 @@ def mb_12_sparse_dontfrag_10k(
     return 0
 
 
+@always_inline
+def _add_likes(
+    mut w: EcsWorld, h: BenchHost, likes: UInt32,
+    srcs: Pointer[UInt64, MutUntrackedOrigin], tgts: Pointer[UInt64, MutUntrackedOrigin],
+):
+    for i in range(10000):
+        _ = ecs_add_relation(w, h.alloc_fn, h.free_fn, srcs[unsafe_offset=i], likes, tgts[unsafe_offset=i % 2000])
+        _ = ecs_add_relation(w, h.alloc_fn, h.free_fn, srcs[unsafe_offset=i], likes, tgts[unsafe_offset=(i * 7 + 3) % 2000])
+
+
+def _check_likes(
+    w: EcsWorld, likes: UInt32,
+    srcs: Pointer[UInt64, MutUntrackedOrigin], tgts: Pointer[UInt64, MutUntrackedOrigin],
+    removed: Int,
+) -> Int:
+    # Each source has two distinct targets. Request a third to detect extra edges.
+    var buf = [UInt64(0), 0, 0]
+    var targets = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
+    var edges = 0
+    var sources = 0
+    for j in range(2000):
+        if ecs_is_alive(w, tgts[unsafe_offset=j]) != (j >= removed):
+            return -1
+    for i in range(10000):
+        var src = srcs[unsafe_offset=i]
+        if not ecs_is_alive(w, src):
+            return -1
+        var a = i % 2000
+        var b = (i * 7 + 3) % 2000
+        var count = ecs_query_relation_targets(w, src, likes, targets, 3)
+        var expected = (1 if a >= removed else 0) + (1 if b >= removed else 0)
+        if count != expected:
+            return -1
+        if count == 2 and targets[unsafe_offset=0] == targets[unsafe_offset=1]:
+            return -1
+        for k in range(count):
+            var t = targets[unsafe_offset=k]
+            if t != tgts[unsafe_offset=a] and t != tgts[unsafe_offset=b]:
+                return -1
+            if not ecs_is_alive(w, t):
+                return -1
+        edges += count
+        if count > 0:
+            sources += 1
+    _ = buf[0]  # Keep the owner alive through the final untracked pointer access.
+    if edges != (20000 if removed == 0 else 15000):
+        return -1
+    return sources
+
+
 @export("mb_13_mn_relations_10k")
 def mb_13_mn_relations_10k(
     host_raw: UInt64, out_ns_raw: UInt64, out_chk_raw: UInt64, out_bytes_raw: UInt64
@@ -902,35 +953,46 @@ def mb_13_mn_relations_10k(
     var src_mem = h.alloc_fn(10000 * 8, 64).value()
     var tgts = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(tgt_mem))
     var srcs = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(src_mem))
-    var pre_cnt: UInt64 = 0
-    var post_cnt: UInt64 = 0
-    for r in range(11):
+    var pre_cnt = 0
+    var post_cnt = 0
+    var valid = True
+    # Keep the 11 timed rounds intact. Replay insertion alone once to check the
+    # original graph without pausing the clock or warming the deletion path.
+    for r in range(12):
         var w = EcsWorld.empty()
         _ = ecs_world_init(w, h.alloc_fn, 0, 16384, h.free_fn)
         var likes = ecs_register_relation(w, h.alloc_fn, h.free_fn, 0x301, REL_FLAG_ON_DELETE_REMOVE)
-        _ = ecs_spawn_batch_from_buffers(w, h.alloc_fn, h.free_fn, 2000, COMP_TRANSFORM, 0, 0, UInt64(Int(tgt_mem)))
-        _ = ecs_spawn_batch_from_buffers(w, h.alloc_fn, h.free_fn, 10000, COMP_TRANSFORM, 0, 0, UInt64(Int(src_mem)))
-        var r_pre: UInt64 = 0
-        var t0 = h.clock_ns_fn()
-        for i in range(10000):
-            _ = ecs_add_relation(w, h.alloc_fn, h.free_fn, srcs[unsafe_offset=i], likes, tgts[unsafe_offset=i % 2000])
-            _ = ecs_add_relation(w, h.alloc_fn, h.free_fn, srcs[unsafe_offset=i], likes, tgts[unsafe_offset=(i * 7 + 3) % 2000])
-        for i in range(10000):
-            if ecs_has_relation(w, srcs[unsafe_offset=i], likes, WILDCARD_TARGET):
-                r_pre += 1
-        for i in range(500):
-            _ = ecs_despawn(w, tgts[unsafe_offset=i])
-        samples[unsafe_offset=r] = h.clock_ns_fn() - t0
-        if r == 10:
-            pre_cnt = r_pre
+        var n_targets = ecs_spawn_batch_from_buffers(w, h.alloc_fn, h.free_fn, 2000, COMP_TRANSFORM, 0, 0, UInt64(Int(tgt_mem)))
+        var n_sources = ecs_spawn_batch_from_buffers(w, h.alloc_fn, h.free_fn, 10000, COMP_TRANSFORM, 0, 0, UInt64(Int(src_mem)))
+        if likes == 0 or n_targets != 2000 or n_sources != 10000:
+            valid = False
+        elif r == 11:
+            _add_likes(w, h, likes, srcs, tgts)
+            pre_cnt = _check_likes(w, likes, srcs, tgts, 0)
+            valid = pre_cnt == 10000
+        else:
+            var r_pre: UInt64 = 0
+            var t0 = h.clock_ns_fn()
+            _add_likes(w, h, likes, srcs, tgts)
             for i in range(10000):
                 if ecs_has_relation(w, srcs[unsafe_offset=i], likes, WILDCARD_TARGET):
-                    post_cnt += 1
+                    r_pre += 1
+            for i in range(500):
+                _ = ecs_despawn(w, tgts[unsafe_offset=i])
+            samples[unsafe_offset=r] = h.clock_ns_fn() - t0
+            post_cnt = _check_likes(w, likes, srcs, tgts, 500)
+            valid = r_pre == 10000 and post_cnt == 9290
         ecs_world_destroy(w, h.free_fn)
+        if not valid:
+            break
 
-    var med = _median_u64(samples, 11)
     h.free_fn(tgt_mem, 2000 * 8)
     h.free_fn(src_mem, 10000 * 8)
+    if not valid:
+        h.free_fn(s_mem, 11 * 8)
+        _write_out(out_ns_raw, out_chk_raw, out_bytes_raw, 0, -1.0)
+        return -1
+    var med = _median_u64(samples, 11)
     h.free_fn(s_mem, 11 * 8)
     _write_out(out_ns_raw, out_chk_raw, out_bytes_raw, med, Float64(pre_cnt + post_cnt))
     return 0
@@ -1801,6 +1863,21 @@ def _xorshift32(mut s: UInt32) -> UInt32:
 def mb_22_dirty_tile_broadphase_spatial_50k(
     host_raw: UInt64, out_ns_raw: UInt64, out_chk_raw: UInt64, out_bytes_raw: UInt64
 ) abi("C") -> Int32:
+    return _run_spatial_bench(host_raw, out_ns_raw, out_chk_raw, out_bytes_raw, 0)
+
+
+# Separate benchmark entry point so older callers can still pass a single UInt64.
+@export("mb_22_dirty_tile_broadphase_spatial_50k_counts")
+def mb_22_dirty_tile_broadphase_spatial_50k_counts(
+    host_raw: UInt64, out_ns_raw: UInt64, out_chk_raw: UInt64, out_counts_raw: UInt64
+) abi("C") -> Int32:
+    return _run_spatial_bench(host_raw, out_ns_raw, out_chk_raw, 0, out_counts_raw)
+
+
+def _run_spatial_bench(
+    host_raw: UInt64, out_ns_raw: UInt64, out_chk_raw: UInt64,
+    out_bytes_raw: UInt64, out_counts_raw: UInt64,
+) -> Int32:
     comptime N = 50000
     comptime N_QUERIES = 2000
     comptime BATCH = 2500
@@ -2001,6 +2078,11 @@ def mb_22_dirty_tile_broadphase_spatial_50k(
         _write_out(out_ns_raw, out_chk_raw, out_bytes_raw, avg, -4.0)
         return -4
 
+    if out_counts_raw != 0:
+        var counts = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(out_counts_raw))
+        counts[unsafe_offset=0] = total_overlaps
+        counts[unsafe_offset=1] = id_sum
+        counts[unsafe_offset=2] = xor_sum
     var chk = Float64(total_overlaps) + Float64(id_sum) + Float64(xor_sum)
     _write_out(out_ns_raw, out_chk_raw, out_bytes_raw, avg, chk)
     return 0
