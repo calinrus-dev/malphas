@@ -1,23 +1,15 @@
 #!/usr/bin/env python3
-"""Reproducible fetcher & baker for Beeple Zero-Day (CC-BY 4.0, NVIDIA ORCA) and 10K-Emissive Stress Scene.
+"""Bake a procedural emissive hall or the separately supplied ORCA Zero-Day scene.
 
-Supports two workflows:
-  1. Official ORCA Beeple Zero-Day (CC-BY 4.0, https://developer.nvidia.com/downloads/beeple):
-     Downloads zeroday_orca.zip into gitignored bench/.cache/zeroday/, converts MEASURE_ONE.fbx -> glTF via
-     headless Blender (when installed) or accepts a pre-converted --gltf path, and bakes an instanced .mpak.
-  2. Instant zero-dependency `--synthetic-emissive` mode:
-     Generates a deterministic Measure-One-inspired sci-fi machine hall with 10,240 emissive PBR triangles
-     across multi-color neon banks, brushed chrome monoliths, and reflective corridors so any developer or
-     Colab L4 can benchmark 10k-emissive-triangle rendering and Sirius GI in < 3 seconds.
+The synthetic hall needs only Python. The ORCA path accepts a converted glTF
+or downloads MEASURE_ONE.fbx (CC-BY 4.0) and converts it with Blender.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 import math
 import shutil
-import struct
 import subprocess
 import sys
 import time
@@ -27,7 +19,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
-import fetch_bistro as fb  # noqa: E402
 import malphas_baker as mb  # noqa: E402
 
 ZERODAY_DIR = ROOT / "bench" / ".cache" / "zeroday"
@@ -57,9 +48,7 @@ def _add_box(verts, norms, uvs, tans, idxs, cx, cy, cz, sx, sy, sz):
 
 
 def bake_synthetic_emissive_10k(out_mpak: Path) -> Path:
-    """Generates a deterministic 10,240-emissive-triangle sci-fi machine hall MPAK (Zero-Day stress profile)."""
-    import numpy as np
-
+    """Generate an instanced hall with 10,240 emissive triangles."""
     t0 = time.perf_counter()
     # 8 PBR materials: 0 dark floor, 1 brushed steel, 2 gunmetal ribs, 3..7 high-energy neon emissive banks
     mats = [
@@ -73,23 +62,20 @@ def bake_synthetic_emissive_10k(out_mpak: Path) -> Path:
         (0.98, 0.94, 0.85, 0.15, 0.00, 8.5, 7.8, 6.2),    # warm white strip emitter
     ]
 
-    mesh_blobs: list[bytes] = []
-    mesh_bounds: list[tuple[np.ndarray, float]] = []
-    instances: list[tuple[np.ndarray, int, int]] = []
+    meshes: list[mb.BakedMesh] = []
+    instances: list[mb.BakedInstance] = []
 
     def _make_mesh(verts, norms, uvs, tans, idxs, mat_id: int) -> int:
-        pos = np.array(verts, dtype=np.float32)
-        nrm = np.array(norms, dtype=np.float32)
-        uv = np.array(uvs, dtype=np.float32)
-        tan = np.array(tans, dtype=np.float32)
-        ind = np.array(idxs, dtype=np.uint32)
-        mid = len(mesh_blobs)
-        mesh_blobs.append(fb._pack_mmesh_fast(pos, nrm, uv, tan, ind, mat_id))
-        mn = pos.min(axis=0); mx = pos.max(axis=0)
-        c = 0.5 * (mn + mx)
-        r = float(np.sqrt(np.sum((pos - c) ** 2, axis=1)).max())
-        mesh_bounds.append((c, max(r, 0.1)))
+        mid = len(meshes)
+        meshes.append(mb.BakedMesh(f"mesh_{mid}", verts, norms, uvs, tans, idxs, mat_id + 1))
         return mid
+
+    def place(mid, mat_id, x, y, z, yaw=0.0, *, ceiling=False):
+        c, s = math.cos(yaw), math.sin(yaw)
+        world = (c, 0, s, x, 0, 1, 0, y, -s, 0, c, z)
+        if ceiling:
+            world = (1, 0, 0, x, 0, 0, 1, y, 0, -1, 0, z)
+        instances.append(mb.BakedInstance(world, mid, mat_id + 1))
 
     # Mesh 0: Main Hall Floor + Ceiling + Back/Side Enclosing Walls (true enclosed sci-fi machine hall)
     v, n, u, ta, ix = [], [], [], [], []
@@ -100,7 +86,7 @@ def bake_synthetic_emissive_10k(out_mpak: Path) -> Path:
     _add_box(v, n, u, ta, ix, 0.0, 6.0, -24.0, 12.0, 6.2, 0.3)
     _add_box(v, n, u, ta, ix, 0.0, 6.0, 24.0, 12.0, 6.2, 0.3)
     m_floor = _make_mesh(v, n, u, ta, ix, 0)
-    instances.append((np.eye(4, dtype=np.float64), m_floor, 0))
+    place(m_floor, 0, 0, 0, 0)
 
     # Mesh 1: Brushed Chrome Machine Core Pillar (instanced 48 times)
     v, n, u, ta, ix = [], [], [], [], []
@@ -115,8 +101,7 @@ def bake_synthetic_emissive_10k(out_mpak: Path) -> Path:
     _add_box(v, n, u, ta, ix, 0.0, 11.4, 0.0, 11.2, 0.6, 0.6)
     m_rib = _make_mesh(v, n, u, ta, ix, 2)
 
-    # Mesh 3: High-Density Emissive Strip Panel (8x4 subdivided emitter grid = 64 emissive quads = 128 tris/panel!)
-    # Instanced 80 times across walls, ceiling, and reactor core -> 80 * 128 = 10,240 emissive triangles!
+    # Four triangles per original cell keep the emitting surface and gaps unchanged.
     v, n, u, ta, ix = [], [], [], [], []
     gx, gy = 8, 4
     pw, ph = 2.4, 0.9
@@ -128,88 +113,64 @@ def bake_synthetic_emissive_10k(out_mpak: Path) -> Path:
             y1 = -ph * 0.5 + ((j + 1) / gy) * ph - 0.02
             o = len(v)
             v.extend([(x0, y0, 0.0), (x1, y0, 0.0), (x1, y1, 0.0), (x0, y1, 0.0)])
-            n.extend([(0.0, 0.0, 1.0)] * 4)
-            u.extend([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
-            ta.extend([(1.0, 0.0, 0.0)] * 4)
-            ix.extend([o, o + 1, o + 2, o, o + 2, o + 3])
+            v.append(((x0 + x1) * 0.5, (y0 + y1) * 0.5, 0.0))
+            n.extend([(0.0, 0.0, 1.0)] * 5)
+            u.extend([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.5, 0.5)])
+            ta.extend([(1.0, 0.0, 0.0)] * 5)
+            for corner in range(4):
+                ix.extend([o + corner, o + (corner + 1) % 4, o + 4])
     m_emit = _make_mesh(v, n, u, ta, ix, 3)
 
-    # Place 12 ribs along Z = [-22..22]
     for r in range(12):
-        wm = np.eye(4, dtype=np.float64)
-        wm[2, 3] = -22.0 + r * 4.0
-        instances.append((wm, m_rib, 2))
-
-    # Place 48 chrome monolith pillars in two symmetrical galleries + central reactor ring
+        place(m_rib, 2, 0, 0, -22.0 + r * 4.0)
     for side in (-1.0, 1.0):
         for row in range(12):
             for lane in (4.5, 8.2):
-                wm = np.eye(4, dtype=np.float64)
-                wm[0, 3] = side * lane
-                wm[2, 3] = -20.0 + row * 3.6
-                instances.append((wm, m_pillar, 1))
+                place(m_pillar, 1, side * lane, 0, -20.0 + row * 3.6)
 
-    # Place 80 emissive panels (10,240 emissive triangles total) cycling across 5 neon colors
-    em_tris = 0
+    # Panels on the walls, ceiling and reactor ring.
     for k in range(80):
         mat_id = 3 + (k % 5)
-        wm = np.eye(4, dtype=np.float64)
         if k < 40:
-            side = -1.0 if (k % 2 == 0) else 1.0
+            side = -1.0 if k % 2 == 0 else 1.0
             row = k // 2
-            ang = math.pi * 0.5 if side < 0 else -math.pi * 0.5
-            wm[0, 0] = math.cos(ang); wm[0, 2] = math.sin(ang)
-            wm[2, 0] = -math.sin(ang); wm[2, 2] = math.cos(ang)
-            wm[0, 3] = side * 9.8
-            wm[1, 3] = 2.2 + (row % 3) * 2.6
-            wm[2, 3] = -20.0 + (row // 1) * 2.1
+            place(m_emit, mat_id, side * 9.8, 2.2 + (row % 3) * 2.6, -20.0 + row * 2.1, -side * math.pi * 0.5)
         elif k < 64:
-            # Ceiling emissive light strips facing down
-            idx_c = k - 40
-            wm[1, 1] = 0.0; wm[1, 2] = 1.0
-            wm[2, 1] = -1.0; wm[2, 2] = 0.0
-            wm[0, 3] = -6.0 + (idx_c % 4) * 4.0
-            wm[1, 3] = 11.1
-            wm[2, 3] = -18.0 + (idx_c // 4) * 6.4
+            i = k - 40
+            place(m_emit, mat_id, -6.0 + (i % 4) * 4.0, 11.1, -18.0 + (i // 4) * 6.4, ceiling=True)
         else:
-            # Central machine reactor emissive ring
             ang = ((k - 64) / 16.0) * math.tau
-            wm[0, 0] = math.cos(ang); wm[0, 2] = math.sin(ang)
-            wm[2, 0] = -math.sin(ang); wm[2, 2] = math.cos(ang)
-            wm[0, 3] = math.sin(ang) * 2.6
-            wm[1, 3] = 3.2 + ((k % 2) * 2.4)
-            wm[2, 3] = math.cos(ang) * 2.6
-        instances.append((wm, m_emit, mat_id))
-        em_tris += 128
+            place(m_emit, mat_id, math.sin(ang) * 2.6, 3.2 + (k % 2) * 2.4, math.cos(ang) * 2.6, ang)
 
     materials: list[mb.BakedMaterial] = [
         mb.BakedMaterial(albedo=(r, g, b), roughness=rough, emissive=(er, eg, eb), metallic=metal, double_sided=True)
         for (r, g, b, rough, metal, er, eg, eb) in mats
     ]
 
-    baked_insts: list[mb.BakedInstance] = []
-    for wm, mid, mat_idx in instances:
-        # Convert 4x4 numpy row-major matrix to glTF column-major flat list expected by _mat4_to_row3x4
-        cm = [float(wm[r, c]) for c in range(4) for r in range(4)]
-        baked_insts.append(mb.BakedInstance(mb._mat4_to_row3x4(cm), mid, mat_idx + 1, 1))
+    em_tris = sum(len(meshes[inst.mesh_id].indices) // 3 for inst in instances
+                  if any(materials[inst.material_id - 1].emissive))
+    if em_tris != 10_240:
+        raise ValueError(f"Synthetic hall requires 10,240 emissive triangles, got {em_tris:,}")
 
     entries: list[tuple[str, int, bytes]] = [
-        ("manifest.mbak", mb.MPAK_KIND_MANIFEST, mb.pack_manifest(len(mesh_blobs), len(materials))),
+        ("manifest.mbak", mb.MPAK_KIND_MANIFEST, mb.pack_manifest(len(meshes), len(materials))),
         ("materials.mmat", mb.MPAK_KIND_MMAT, mb.pack_mmat(materials)),
         ("materials_flags.bin", mb.MPAK_KIND_MAT_FLAGS, mb.pack_mat_flags(materials)),
-        ("instances.minst", mb.MPAK_KIND_MINST, mb.pack_minst(baked_insts)),
+        ("instances.minst", mb.MPAK_KIND_MINST, mb.pack_minst(instances)),
     ]
-    for mid, blob in enumerate(mesh_blobs):
-        entries.append((f"mesh/{mid}.mmesh", mb.MPAK_KIND_MMESH, blob))
+    for mid, mesh in enumerate(meshes):
+        entries.append((f"mesh/{mid}.mmesh", mb.MPAK_KIND_MMESH, mb.pack_mmesh(mesh)))
     out_mpak.parent.mkdir(parents=True, exist_ok=True)
     mb.write_mpak(entries, out_mpak)
-    print(f"PASS ZERODAY EMISSIVE BAKER | mpak={out_mpak} emissive_tris={em_tris} insts={len(baked_insts)} time={time.perf_counter() - t0:.2f}s", flush=True)
+    print(f"PASS ZERODAY EMISSIVE BAKER | mpak={out_mpak} emissive_tris={em_tris} insts={len(instances)} time={time.perf_counter() - t0:.2f}s", flush=True)
     return out_mpak
 
 
 def fetch_official_orca(out_dir: Path, gltf_override: Path | None, out_mpak: Path) -> Path:
-    if gltf_override and gltf_override.is_file():
-        mb.bake_gltf(gltf_override, out_mpak, instanced=True)
+    if gltf_override is not None:
+        if not gltf_override.is_file():
+            raise FileNotFoundError(gltf_override)
+        mb.bake_gltf_to_mpak(gltf_override, out_mpak, instanced=True)
         return out_mpak
     out_dir.mkdir(parents=True, exist_ok=True)
     zip_path = out_dir / "zeroday_orca.zip"
@@ -234,14 +195,15 @@ def fetch_official_orca(out_dir: Path, gltf_override: Path | None, out_mpak: Pat
             f"bpy.ops.export_scene.gltf(filepath={str(gltf_out)!r}, export_format='GLB')"
         )
         subprocess.run([blender, "--background", "--python-expr", py_expr], check=True)
-    mb.bake_gltf(gltf_out, out_mpak, instanced=True)
+    mb.bake_gltf_to_mpak(gltf_out, out_mpak, instanced=True)
     return out_mpak
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Fetch & bake Beeple Zero-Day (ORCA CC-BY 4.0) or 10K-Emissive Stress Scene.")
-    ap.add_argument("--synthetic-emissive", action="store_true", help="Generate instant 10,240-emissive-triangle stress MPAK")
-    ap.add_argument("--gltf", type=Path, default=None, help="Bake a pre-converted Zero-Day .gltf/.glb directly")
+    source = ap.add_mutually_exclusive_group()
+    source.add_argument("--synthetic-emissive", action="store_true", help="Generate instant 10,240-emissive-triangle stress MPAK")
+    source.add_argument("--gltf", type=Path, default=None, help="Bake a pre-converted Zero-Day .gltf/.glb directly")
     ap.add_argument("--out", type=Path, default=None, help="Output .mpak path")
     args = ap.parse_args()
 

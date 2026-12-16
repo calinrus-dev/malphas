@@ -113,10 +113,11 @@ void* malphas_vk_renderer_guides_readback_ptr(void* renderer, uint64_t fi) { ret
 void* malphas_vk_renderer_upload_ring_ptr(void* renderer, uint64_t fi) { return renderer ? ((MalphasVkRenderer*)renderer)->buf_upload_ring[fi & 1ULL].mapped : NULL; }
 uint32_t malphas_vk_renderer_upload_ring_capacity(void* renderer) { return renderer ? UPLOAD_RING_CAPACITY : 0u; }
 void* malphas_vk_renderer_camera_buffer_ptr(void* renderer, uint64_t fi) { return renderer ? ((MalphasVkRenderer*)renderer)->buf_camera[fi & 1ULL].mapped : NULL; }
-void malphas_vk_renderer_set_env(void* renderer, uint32_t outdoor_sky, const float* sun_dir3) {
+void malphas_vk_renderer_set_env(void* renderer, uint32_t outdoor_sky, const float* sun_dir3, uint32_t no_local_lights) {
     MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
     if (!r) return;
     r->outdoor_sky = outdoor_sky ? 1u : 0u;
+    r->no_local_lights = no_local_lights;
     if (sun_dir3) { r->sun_override_active = 1u; memcpy(r->sun_override_dir, sun_dir3, 12u); }
 }
 int32_t malphas_vk_renderer_load_hdri(void* renderer, const char* shader_dir, const char* hdri_path) { return malphas_vk_ibl_load((MalphasVkRenderer*)renderer, shader_dir, hdri_path); }
@@ -176,6 +177,11 @@ int32_t malphas_vk_renderer_draw_frame(
         cam->cam_local_m[0] = 0.3f; cam->cam_local_m[1] = 2.55f; cam->cam_local_m[2] = 6.2f;
     }
 
+    /* The Player fills the mapped camera and light list before this frame is recorded. */
+    GpuLightEnvHeader32* env = (GpuLightEnvHeader32*)((unsigned char*)cam + sizeof(CameraDataGPU));
+    if (r->no_local_lights) env->light_count = 0u;
+    r->last_light_count = env->light_count;
+
     uint32_t* pick_mem = (uint32_t*)r->buf_pick[fi].mapped;
     pick_mem[0] = 0u;
 
@@ -194,6 +200,9 @@ int32_t malphas_vk_renderer_draw_frame(
     uint32_t draw_instances = frame->active_entity_count;
     if (draw_instances == 0u) draw_instances = 4u;
     malphas_vk_mesh_seed_pak_instances(r, fi, &dirty_count, &draw_instances);
+    /* MINST replaces the Player upload stream. Only seeded slots participate in ray queries. */
+    const uint32_t scene_slots = r->pak_inst_count ? r->pak_insts_seeded : draw_instances;
+    const uint32_t ray_slots = scene_slots < inst_cap ? scene_slots : inst_cap;
     if (r->swarm_count > 0u) {
         uint32_t sw_end = r->swarm_base_slot + r->swarm_count;
         if (sw_end > draw_instances) draw_instances = sw_end;
@@ -498,10 +507,11 @@ int32_t malphas_vk_renderer_draw_frame(
         malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_swarm].ts_end, 1u);
     }
     if (malphas_vk_skin_active_count(r) > 0u) malphas_vk_skin_record(r, cb, fi, (float)frame->frame_index * 0.016f);
+    r->rt_tlas_instances = 0u;
     if (p_tlas != UINT32_MAX) {
         malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_tlas);
         malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_tlas].ts_begin, 0u);
-        malphas_vk_rt_record_tlas_build(r, cb, frame->active_entity_count > 0u ? frame->active_entity_count : 4u);
+        malphas_vk_rt_record_tlas_build(r, cb, ray_slots);
         malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_tlas].ts_end, 1u);
     }
 
@@ -766,6 +776,9 @@ void malphas_vk_renderer_destroy(void* renderer) {
     if (getenv("MALPHAS_GPU_TELEMETRY") != NULL) {
         MalphasVramStats vst;
         malphas_vram_get_stats(&r->vram, &vst);
+        fprintf(stderr, "BENCH_LIGHTS | local=%u disabled=%u\n", r->last_light_count, r->no_local_lights);
+        fprintf(stderr, "RT_SCENE | packed=%u seeded=%u tlas=%u capacity=%u\n",
+                r->pak_inst_count, r->pak_insts_seeded, r->rt_tlas_instances, r->rt_tlas_capacity);
         fprintf(stderr,
                 "GPU_TELEMETRY | vram_used=%.2fMiB vram_res=%.2fMiB blocks=%u allocs=%u frag=%.3f | "
                 "rg_passes=%u rg_gpu=%.1fus | swarm=%u(evts=%u) pbr_tex=%u rt=%u(blas=%u) | hiz_p1=%u hiz_p2=%u frust_cull=%u hiz_occ=%u",

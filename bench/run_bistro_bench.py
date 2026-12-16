@@ -2,8 +2,8 @@
 """Reproducible 3-camera Amazon Lumberyard Bistro (CC-BY 4.0) GPU benchmark harness.
 
 Uses the exact 3 official camera poses, 60-degree vertical FOV, 1920x1080 resolution, and
-directional sun vector from Bevy's `examples/large_scenes/bistro/src/main.rs` so results are
-directly comparable 1:1 on the same hardware (local desktop Wayland/XCB or headless cloud L4).
+directional sun vector from Bevy's `examples/large_scenes/bistro/src/main.rs` for framing.
+Material, lighting, post-processing and presentation parity must be checked separately.
 """
 
 from __future__ import annotations
@@ -71,6 +71,19 @@ def parse_passes(tail: str) -> dict[str, float]:
     return out
 
 
+def require_coverage(log: str, instances: int, rt: int, warmup: int) -> dict:
+    """Reject partial uploads and partial ray scenes, even on a successful PAL exit."""
+    rows = re.findall(r"^RT_SCENE \| packed=(\d+) seeded=(\d+) tlas=(\d+) capacity=(\d+)$", log, re.M)
+    if len(rows) != 1 or not re.search(r"^BENCH_LIGHTS \| local=0 disabled=1$", log, re.M):
+        raise RuntimeError("Missing or ambiguous scene coverage or unexpected Player lights")
+    packed, seeded, tlas, capacity = map(int, rows[0])
+    # Each frame seeds up to UPLOAD_RING_CAPACITY instances before raster and TLAS.
+    if (instances <= 0 or packed != instances or seeded != instances or rt not in (0, 1)
+            or tlas != instances * rt or capacity < tlas or (warmup + 1) * 4096 < instances):
+        raise RuntimeError(f"Incomplete scene coverage for {instances} instances, RT={rt}: {rows[0]}")
+    return {"packed": packed, "seeded": seeded, "tlas": tlas, "capacity": capacity, "local_lights": 0}
+
+
 def run_camera(
     pal_bin: Path,
     core_lib: Path,
@@ -85,18 +98,22 @@ def run_camera(
     headless: bool,
     disable_rt: bool,
     screenshot_ppm: Path | None,
+    *,
+    lookat: bool = False,
+    sun: str = BEVY_BISTRO_SUN,
+    swarm: int = 0,
 ) -> dict:
     cmd = [
         str(pal_bin),
         "--core", str(core_lib),
         "--shaders", str(shaders_dir),
         "--pak", str(pak_path),
-        "--swarm", "0",
+        "--swarm", str(swarm),
         "--width", str(width),
         "--height", str(height),
-        "--cam-quat", cam_quat,
-        "--sun", BEVY_BISTRO_SUN,
-        "--outdoor-sky",
+        "--cam-lookat" if lookat else "--cam-quat", cam_quat,
+        "--sun", sun,
+        "--outdoor-sky", "--no-local-lights",
         "--hide-ui",
         "--bench-frames", str(frames),
         "--bench-warmup", str(warmup),
@@ -126,14 +143,27 @@ def run_camera(
     m_mesh = list(RE_MESH.finditer(combined))
     m_sum = RE_SUMMARY.search(combined)
     m_tel = RE_TEL.search(combined)
-    if not m_mesh or "using fallback mesh pool" in combined:
+    if (len(m_mesh) != 1 or not m_mesh[0][0].startswith(f"MESH POOL | source={pak_path} meshes=")
+            or "using fallback mesh pool" in combined):
         raise RuntimeError(f"Could not verify scene load for {label}: {pak_path}")
-    if not m_sum or not m_tel:
+    if not m_live or not m_sum or not m_tel:
         raise RuntimeError(f"Missing BENCH_SUMMARY or GPU_TELEMETRY for {label}:\n{combined[-1200:]}")
 
-    if int(m_tel[8]) or "GpuSwarmStep" in m_tel[17]:
-        raise RuntimeError(f"Unexpected swarm in scene benchmark for {label}")
+    passes = parse_passes(m_tel[17])
+    rt = int(m_tel[11])
+    if (int(m_tel[8]) != swarm or ("GpuSwarmStep" in passes) != bool(swarm)
+            or ("TlasBuild" in passes) != bool(rt) or (rt and not int(m_tel[12]))
+            or len(passes) != int(m_tel[6]) or float(m_tel[7]) <= 0
+            or int(m_tel[13]) + int(m_tel[14]) == 0 or "SiriusUpdate" not in passes):
+        raise RuntimeError(f"Unexpected scene workload for {label}: {m_tel[0]}")
+    if swarm:
+        info = re.search(r"GPU_SWARM \| active=(\d+) mode=\d+ base_slot=(\d+) inst_cap=(\d+)", combined)
+        if (not info or int(info[1]) != swarm or int(info[2]) < int(m_mesh[0][3])
+                or int(info[2]) + swarm > int(info[3])):
+            raise RuntimeError("Missing or overlapping swarm range")
     res = {
+        "coverage": require_coverage(combined, int(m_mesh[0][3]), rt, warmup),
+        "swarm": swarm, "warmup": warmup,
         "label": m_sum.group(1),
         "tier": int(m_tel.group(11)),
         "backend": m_live.group(1) if m_live else "unknown",
@@ -161,9 +191,10 @@ def run_camera(
         "hiz_p2": int(m_tel.group(14)),
         "frust_cull": int(m_tel.group(15)),
         "hiz_occ": int(m_tel.group(16)),
-        "passes_us": parse_passes(m_tel.group(17)),
+        "passes_us": passes,
     }
-    if (res["frames"] != frames or min(res["avg_gpu_ms"], res["avg_wall_ms"]) <= 0
+    if (res["label"] != label or res["frames"] != frames
+            or min(res["avg_gpu_ms"], res["avg_wall_ms"]) <= 0
             or (disable_rt and res["rt_enabled"])):
         raise RuntimeError(f"Invalid frame sample or RT path for {label}: {m_sum[0]}")
     if headless and ((m_live and res["backend"] != "headless_vk") or (res["width"], res["height"]) != (width, height)):
@@ -214,7 +245,8 @@ def render_markdown(results: list[dict], args: argparse.Namespace) -> str:
         f"- **GPU:** `{r0['gpu']}` (Vulkan `{r0['vk']}`, `{r0['vram_total_mib']} MiB` VRAM)",
         f"- **Host OS / Arch:** `{platform.system()} {platform.release()} ({platform.machine()})`",
         f"- **Backend / Resolution:** `{r0['backend']}` @ `{r0['width']}x{r0['height']}` (`--hide-ui`, pure fullscreen 3D viewport)",
-        f"- **Scene (`{args.pak.name}`):** `{sc.get('tris', 0):,}` triangles, `{sc.get('verts', 0):,}` vertices, `{sc.get('meshes', 0)}` unique meshes/BLASes, `{sc.get('insts', 0)}` `MINST001` instances, `{sc.get('mats', 0)}` PBR materials, `{r0['pbr_tex']}` mipmapped BC7 KTX2 bindless textures, `ALPHA_MASK` foliage cutout enabled",
+        f"- **Scene (`{args.pak.name}`):** `{sc.get('tris', 0):,}` triangles, `{sc.get('verts', 0):,}` vertices, `{sc.get('meshes', 0)}` unique meshes, `{sc.get('insts', 0)}` `MINST001` instances, `{sc.get('mats', 0)}` PBR materials, `{r0['pbr_tex']}` mipmapped BC7 KTX2 bindless textures, `ALPHA_MASK` foliage cutout enabled",
+        "- **Coverage:** No Player lights or swarm. All packed instances must be uploaded and included in each RT sample.",
         f"- **Measurement:** `{r0['frames']}` hardware Vulkan timestamped frames per pose after {args.warmup} warmup frames. GPU FPS equivalents use the summed pass durations, excluding presentation.",
         "",
         "## Per-Camera GPU Performance (3 Official Bevy Bistro Poses)",
@@ -268,7 +300,7 @@ def render_markdown(results: list[dict], args: argparse.Namespace) -> str:
         command,
         "```",
         "",
-        "> **Scope Note:** Malphas runs the Bistro Exterior (`2.83M` tris, `1,591` instances, `132` materials, `264` BC7 KTX2 textures) with the full Sirius Render Core pipeline: 2-phase Hi-Z indirect culling (`<= 2` CPU draws), Visibility Buffer + linear HDR (`B10G11R11`), Motion Vectors + Half-Res G-Buffer, Sirius RCPG + ReSTIR GI (Vose emissive table + 3-pass SVGF), Half-Res Area Sun Shadows + RTAO/GTAO, Heitz GGX VNDF Specular RT/SSR, 270p Volumetric Sun Shafts, 1080p Halton(2,3) Catmull-Rom TAA, 5-Mip Kawase Physical Bloom, 256-Bin Log-Luminance Auto-Exposure, and AgX Punchy filmic tonemapping.",
+        "> These measurements replace the earlier RT baseline, which built the ray scene from the Player entity count.",
         "",
     ])
     return "\n".join(lines)
@@ -311,7 +343,7 @@ def main() -> int:
                 tag, cam_quat, args.width, args.height, args.frames, args.warmup,
                 args.headless, disable_rt, cap,
             )
-            if results and (any(res[k] != results[0][k] for k in ("gpu", "backend", "width", "height"))
+            if results and (any(res[k] != results[0][k] for k in ("gpu", "backend", "width", "height", "scene", "pbr_tex"))
                             or (not disable_rt and res["rt_enabled"] != results[0]["rt_enabled"])):
                 raise RuntimeError("Cannot compare cameras with different render targets")
             results.append(res)

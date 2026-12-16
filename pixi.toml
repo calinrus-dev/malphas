@@ -29,6 +29,8 @@ run-editor = { cmd = "./build/verify/pal_posix --core build/host-editor/libmalph
 run-player = { cmd = "./build/verify/pal_posix --core build/host-player/libmalphas_core.so --shaders build/shaders --pak build/assets/showcase.mpak", depends-on = ["build-shaders", "build-player", "build-pal", "bake-showcase"] }
 baker = "python3 scripts/malphas_baker.py"
 ctl = "python3 scripts/malphas_ctl.py"
+bench-scenes = { cmd = "python3 bench/run_scene_suite.py", depends-on = ["build-shaders", "build-player", "build-pal"] }
+bench-lights = { cmd = "python3 bench/run_lights.py .", depends-on = ["build-shaders", "build-player", "build-pal", "bake-showcase"] }
 bench-gpu = { cmd = "python3 bench/run_gpu_bench.py", depends-on = ["build-shaders", "build-player", "build-pal", "bake-showcase"] }
 bench-bistro = { cmd = "python3 scripts/fetch_bistro.py --bake && python3 bench/run_bistro_bench.py --headless --frames 120 --warmup 20 --include-tier0 --write-md", depends-on = ["build-shaders", "build-player", "build-pal"] }
 bench-sponza2022 = { cmd = "python3 scripts/fetch_sponza2022.py --bake && python3 bench/run_sponza2022_bench.py --headless --frames 120 --warmup 20 --include-tier0 --write-md", depends-on = ["build-shaders", "build-player", "build-pal"] }
