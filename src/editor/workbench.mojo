@@ -45,6 +45,12 @@ from rhi.planner import (
     rhi_step_and_sync,
     write_ortho_2d_camera_gpu,
 )
+from rhi.scene_components import (
+    rhi_register_scene_components,
+    rhi_seed_sanctum_lighting,
+    rhi_sync_world_lights_and_env,
+    verify_scene_component_layouts,
+)
 from ui.ui import (
     UI_ATLAS_BYTES,
     UI_ATLAS_H,
@@ -169,6 +175,10 @@ def editor_world_init(
 
     var e1 = ecs_populate_default_scene(state.ecs, alloc_fn, free_fn, extra_ring_count)
     state.selected_entity_id = e1
+    verify_scene_component_layouts()
+    var scene_cids = rhi_register_scene_components(state.ecs, alloc_fn, free_fn)
+    if extra_ring_count > 0:
+        rhi_seed_sanctum_lighting(state.ecs, scene_cids, alloc_fn, free_fn)
 
     if ui_ctx_init(state.ui_ctx, alloc_fn, 2048) != 0:
         ecs_world_destroy(state.ecs, free_fn)
@@ -691,6 +701,7 @@ def step_workbench_world(
     frame.vp_w = UInt32(max(Int(vp.w), 1))
     frame.vp_h = UInt32(max(Int(vp.h), 1))
     rhi_step_and_sync(state.ecs, frame, vp.w, vp.h, dispatch_fn, has_dispatch)
+    _ = rhi_sync_world_lights_and_env(state.ecs, frame.camera_gpu_ptr)
     if state.view_mode != VIEW_MODE_3D and frame.camera_gpu_ptr != 0:
         write_ortho_2d_camera_gpu(
             Pointer[CameraDataGPU, MutUntrackedOrigin](unsafe_from_address=Int(frame.camera_gpu_ptr)),

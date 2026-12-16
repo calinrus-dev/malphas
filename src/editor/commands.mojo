@@ -54,10 +54,19 @@ from ecs.world import (
     ecs_is_alive,
     ecs_query_relation_targets,
     ecs_set_local_pos,
+    ecs_set_typed,
     ecs_spawn_archetype,
     ecs_spawn_from_prefab,
     ecs_spawn_next_workbench_entity,
     ecs_transition_component,
+)
+from rhi.scene_components import (
+    PbrMaterial,
+    SceneCamera,
+    SceneEnvironment,
+    SceneLight,
+    ecs_spawn_primitive,
+    rhi_register_scene_components,
 )
 from ui.ui import ui_set_theme
 from editor.play_session import (
@@ -124,6 +133,8 @@ comptime CMD_LOAD_SCENE: UInt16 = 23
 comptime CMD_SET_SIRIUS_GI: UInt16 = 24
 comptime CMD_AUDIO_IMPACT: UInt16 = 25
 comptime CMD_AUDIO_BAKE_FDTD: UInt16 = 26
+comptime CMD_SPAWN_PRIMITIVE: UInt16 = 27
+comptime CMD_ATTACH_SCENE_COMP: UInt16 = 28
 
 comptime CMD_FLAG_HAS_X: UInt8 = 1 << 0
 comptime CMD_FLAG_HAS_Y: UInt8 = 1 << 1
@@ -197,6 +208,7 @@ def _finite(v: Float32) -> Bool:
 def _cmd_is_scene_mutation(kind: UInt16) -> Bool:
     return (
         kind == CMD_SPAWN or kind == CMD_SPAWN_CHILD or kind == CMD_DUPLICATE
+        or kind == CMD_SPAWN_PRIMITIVE or kind == CMD_ATTACH_SCENE_COMP
         or kind == CMD_DELETE or kind == CMD_SET_TRANSFORM or kind == CMD_SET_FIELD_F32
         or kind == CMD_TOGGLE_VELOCITY or kind == CMD_TOGGLE_DATA or kind == CMD_CYCLE_MATERIAL
         or kind == CMD_SET_VISIBILITY or kind == CMD_LOAD_SCENE or kind == CMD_SAVE_SCENE
@@ -629,5 +641,46 @@ def editor_dispatch_command(
             return CommandResult.fail(CMD_ERR_FAILED)
         editor_set_status(state, "Audio: Baked GPU FDTD IR" if state.audio.fdtd_used_gpu != 0 else "Audio: Baked CPU FDTD IR")
         return CommandResult.success(INVALID_ENTITY, state.audio.fdtd_ir_len)
+
+    if cmd.kind == CMD_SPAWN_PRIMITIVE:
+        if not (_finite(cmd.f0) and _finite(cmd.f1) and _finite(cmd.f2)):
+            return CommandResult.fail(CMD_ERR_NON_FINITE)
+        var cids = rhi_register_scene_components(state.ecs, alloc_fn, free_fn)
+        var px = cmd.f0 if (cmd.flags & CMD_FLAG_HAS_X) != 0 else Float32(0.0)
+        var py = cmd.f1 if (cmd.flags & CMD_FLAG_HAS_Y) != 0 else Float32(1.25)
+        var pz = cmd.f2 if (cmd.flags & CMD_FLAG_HAS_Z) != 0 else Float32(0.0)
+        var sp = ecs_spawn_primitive(
+            state.ecs, cids, cmd.arg0, px, py, pz, alloc_fn, free_fn, state.ecs.root_entity_id
+        )
+        if sp == INVALID_ENTITY:
+            return CommandResult.fail(CMD_ERR_FAILED)
+        editor_set_expanded(state, state.ecs.root_entity_id, True)
+        state.selected_entity_id = sp
+        if state.mode == EDITOR_MODE_EDIT and cmd.arg1 == 0:
+            _ = undo_push(state.undo, state.ecs, sp, alloc_fn, free_fn, cmd.merge_key)
+        state.layout_dirty = 1
+        editor_set_status(state, "Spawned primitive")
+        return CommandResult.success(sp, entity_index(sp))
+
+    if cmd.kind == CMD_ATTACH_SCENE_COMP:
+        if not ecs_is_alive(state.ecs, eid):
+            return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
+        var cids = rhi_register_scene_components(state.ecs, alloc_fn, free_fn)
+        var ok = False
+        if cmd.arg0 == 1 and cids.light_cid >= 0:
+            ok = ecs_set_typed[SceneLight](state.ecs, alloc_fn, free_fn, eid, cids.light_cid, SceneLight.point(1.0, 0.92, 0.80, 12.0, 14.0))
+        elif cmd.arg0 == 2 and cids.material_cid >= 0:
+            ok = ecs_set_typed[PbrMaterial](state.ecs, alloc_fn, free_fn, eid, cids.material_cid, PbrMaterial.default_dielectric())
+        elif cmd.arg0 == 3 and cids.camera_cid >= 0:
+            ok = ecs_set_typed[SceneCamera](state.ecs, alloc_fn, free_fn, eid, cids.camera_cid, SceneCamera.perspective())
+        elif cmd.arg0 == 4 and cids.env_cid >= 0:
+            ok = ecs_set_typed[SceneEnvironment](state.ecs, alloc_fn, free_fn, eid, cids.env_cid, SceneEnvironment.studio_default())
+        if not ok:
+            return CommandResult.fail(CMD_ERR_FAILED)
+        if state.mode == EDITOR_MODE_EDIT:
+            _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, 0)
+        state.layout_dirty = 1
+        editor_set_status(state, "Attached scene component")
+        return CommandResult.success(eid, cmd.arg0)
 
     return CommandResult.fail(CMD_ERR_FAILED)

@@ -18,6 +18,12 @@ from ecs.world import (
 from audio import verify_audio_layouts
 from physics import verify_physics_layouts
 from rhi.planner import rhi_step_and_sync, verify_rhi_layouts
+from rhi.scene_components import (
+    rhi_register_scene_components,
+    rhi_seed_sanctum_lighting,
+    rhi_sync_world_lights_and_env,
+    verify_scene_component_layouts,
+)
 from sirius.light_guide import verify_sirius_layouts
 from vfs.vfs import verify_vfs_layouts
 
@@ -90,6 +96,7 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     verify_physics_layouts()
     verify_ecs_layouts()
     verify_rhi_layouts()
+    verify_scene_component_layouts()
     verify_sirius_layouts()
     verify_vfs_layouts()
     comptime assert size_of[PlayerWorldState]() <= Int(PLAYER_PAGE_BYTES), "PlayerWorldState must fit 8 KiB"
@@ -110,6 +117,8 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
         return -4
 
     _ = ecs_populate_default_scene(ecs, h[].alloc_pages_fn, h[].free_pages_fn, 8)
+    var sc_cids = rhi_register_scene_components(ecs, h[].alloc_pages_fn, h[].free_pages_fn)
+    rhi_seed_sanctum_lighting(ecs, sc_cids, h[].alloc_pages_fn, h[].free_pages_fn)
     var world_ptr = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(mem.value()))
     world_ptr[] = PlayerWorldState(ecs^, _make_player_input_map(), 0)
     h[].frame_state[].world_state_ptr = UInt64(Int(world_ptr))
@@ -171,6 +180,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     var fb_h = max(fp[].fb_height, UInt32(360))
     fp[].vp_x = 0; fp[].vp_y = 0; fp[].vp_w = fb_w; fp[].vp_h = fb_h
     rhi_step_and_sync(wp[].ecs, fp[], Float32(fb_w), Float32(fb_h), h[].dispatch_jobs_fn, True)
+    _ = rhi_sync_world_lights_and_env(wp[].ecs, fp[].camera_gpu_ptr)
 
     if wp[].show_guides != 0:
         fp[].frame_flags |= FRAME_FLAG_SHOW_GUIDES_OVERLAY

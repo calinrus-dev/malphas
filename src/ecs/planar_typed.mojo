@@ -34,13 +34,13 @@ from ecs.planar_meta import (
 
 
 def _short_comp_name_entry(full_name: StringSlice) -> CompNameEntry:
-    """Extracts unqualified short type name (up to 31 ASCII bytes) with zero heap allocation."""
-    var b = full_name.as_bytes()
-    var n = len(b)
+    """Extracts unqualified short type name (up to 31 ASCII bytes) with zero heap allocation or debug_assert."""
+    var bp = full_name.unsafe_ptr()
+    var n = full_name.byte_length()
     var last_dot = -1
     var bracket_depth = 0
     for i in range(n):
-        var ch = b[i]
+        var ch = bp[unsafe_offset=i]
         if ch == UInt8(91):       # '['
             bracket_depth += 1
         elif ch == UInt8(93):     # ']'
@@ -53,7 +53,7 @@ def _short_comp_name_entry(full_name: StringSlice) -> CompNameEntry:
     var x0: UInt64 = 0; var x1: UInt64 = 0; var x2: UInt64 = 0
     var x3: UInt64 = UInt64(cnt) << 56
     for i in range(cnt):
-        var c = UInt64(b[start + i])
+        var c = UInt64(bp[unsafe_offset=start + i])
         if i < 8:
             x0 |= c << UInt64(i * 8)
         elif i < 16:
