@@ -8,11 +8,7 @@ ConstantBuffer<FramePushConstants128> pc;
 [[vk::binding(0, 0)]]
 Texture2D<uint2> g_vis_buffer;
 
-[[vk::binding(2, 0)]]
-Texture2D g_bindless_textures[];
-
-[[vk::binding(3, 0)]]
-SamplerState g_bindless_samplers[16];
+#include "alpha_mask.slang"
 
 #ifdef USE_HW_RAY_QUERY
 [[vk::binding(5, 0)]]
@@ -234,39 +230,7 @@ bool test_shadow_ray(float3 ro, float3 rd, float t_max_ray, uint ignore_inst, ui
     ray.TMax      = t_max_ray;
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
     q.TraceRayInline(g_tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0x01u, ray);
-    while (q.Proceed()) {
-        if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
-            uint ci  = q.CandidateInstanceID();
-            uint pid = q.CandidatePrimitiveIndex();
-            float2 b = q.CandidateTriangleBarycentrics();
-            bool solid = true;
-            if (pc.bda_inst_meta != nullptr && pc.bda_mesh_assets != nullptr &&
-                pc.bda_sirius_globals != nullptr && pc.bda_sirius_globals[0].bda_materials != 0ULL) {
-                GpuInstanceMeta cm = pc.bda_inst_meta[ci];
-                uint mcnt = max(pc.bda_sirius_globals[0].pad.x, 1u);
-                uint midx = (cm.material_id > 0u) ? ((cm.material_id - 1u) % mcnt) : 0u;
-                GpuMaterialTexInfo16* tinfos = (GpuMaterialTexInfo16*)(pc.bda_sirius_globals[0].bda_materials + uint64_t(MAX_GPU_MATERIALS_GPU) * 32ULL);
-                GpuMaterialTexInfo16 ti = tinfos[midx];
-                if ((ti.flags & 4u) != 0u && (ti.flags & 1u) != 0u && ti.albedo_slot < 4096u) {
-                    uint mesh_id = (cm.mesh_asset_id < MAX_MESH_ASSETS_GPU) ? cm.mesh_asset_id : 0u;
-                    GpuMeshAsset mesh = pc.bda_mesh_assets[mesh_id];
-                    uint tb = pid * 3u;
-                    if (mesh.index_bda != 0ULL && mesh.vertex_attr_bda != 0ULL && tb + 2u < mesh.index_count) {
-                        uint* idxs = (uint*)mesh.index_bda;
-                        GpuVertexAttr32* attrs = (GpuVertexAttr32*)mesh.vertex_attr_bda;
-                        float2 uv = attrs[idxs[tb]].uv * (1.0f - b.x - b.y)
-                                  + attrs[idxs[tb + 1u]].uv * b.x
-                                  + attrs[idxs[tb + 2u]].uv * b.y;
-                        float cutoff = float((ti.flags >> 8u) & 0xFFu) * (1.0f / 255.0f);
-                        float alpha = g_bindless_textures[NonUniformResourceIndex(ti.albedo_slot)]
-                            .SampleLevel(g_bindless_samplers[1], uv * ti.uv_scale, 0.0f).a;
-                        solid = (alpha >= cutoff);
-                    }
-                }
-            }
-            if (solid) q.CommitNonOpaqueTriangleHit();
-        }
-    }
+    commit_masked_hits(q, pc.bda_inst_meta, uint64_t(pc.bda_mesh_assets), pc.bda_sirius_globals);
     return (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT);
 #else
     (void)ro; (void)rd; (void)t_max_ray; (void)ignore_inst; (void)inst_cap;

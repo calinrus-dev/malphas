@@ -377,6 +377,7 @@ def bake_bistro_mpak(gltf_path: Path, out_mpak: Path, ktx_bin: Path, max_tex: in
                 emissive=(float(em[0]), float(em[1]), float(em[2])),
                 metallic=metal,
                 alpha_mask=alpha_mask,
+                base_alpha=float(bc[3]) if alpha_mask and len(bc) >= 4 else 1.0,
                 double_sided=double_sided,
                 alpha_cutoff=alpha_cutoff,
             )

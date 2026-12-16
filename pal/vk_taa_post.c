@@ -429,6 +429,8 @@ void malphas_vk_taa_record_volumetrics(
 
     TaaPostPush128GPU tpc;
     taa_fill_push_base(r, pc, frame, vp_x, vp_y, vp_w, vp_h, &tpc);
+    tpc.bda_inst_meta   = pc->bda_inst_meta;
+    tpc.bda_mesh_assets = pc->bda_mesh_assets;
     tpc.dst_wh_packed = (tp->vol_w & 0xFFFFu) | ((tp->vol_h & 0xFFFFu) << 16u);
     tpc.src_tex_slot  = tp->vol_tex_slot[prev];
     tpc.dst_img_slot  = tp->vol_storage_slot[curr];

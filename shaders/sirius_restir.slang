@@ -15,11 +15,7 @@
 [[vk::binding(0, 0)]]
 Texture2D<uint2> g_vis_buffer;
 
-[[vk::binding(2, 0)]]
-Texture2D g_bindless_textures[];
-
-[[vk::binding(3, 0)]]
-SamplerState g_bindless_samplers[16];
+#include "alpha_mask.slang"
 
 #ifdef USE_HW_RAY_QUERY
 [[vk::binding(5, 0)]]
@@ -243,28 +239,6 @@ float sample_sdf_clipmap(float3 p, out uint out_cas) {
     return sdf_decode_snorm8(words[widx], uint(ic.x) & 3u) * (vsize * hdr[0].range_voxels);
 }
 
-bool alpha_mask_candidate_solid(uint ci, uint pid, float2 b) {
-    if (rpc.bda_inst_meta == nullptr || rpc.bda_mesh_assets == 0ULL ||
-        rpc.bda_sirius_globals == nullptr || rpc.bda_sirius_globals[0].bda_materials == 0ULL) return true;
-    GpuInstanceMeta cm = rpc.bda_inst_meta[ci];
-    uint mcnt = max(rpc.bda_sirius_globals[0].pad.x, 1u);
-    uint midx = (cm.material_id > 0u) ? ((cm.material_id - 1u) % mcnt) : 0u;
-    GpuMaterialTexInfo16* tinfos = (GpuMaterialTexInfo16*)(rpc.bda_sirius_globals[0].bda_materials + uint64_t(MAX_GPU_MATERIALS_GPU) * 32ULL);
-    GpuMaterialTexInfo16 ti = tinfos[midx];
-    if ((ti.flags & 4u) == 0u || (ti.flags & 1u) == 0u || ti.albedo_slot >= 4096u) return true;
-    uint mid = (cm.mesh_asset_id < MAX_MESH_ASSETS_GPU) ? cm.mesh_asset_id : 0u;
-    GpuMeshAsset mesh = ((GpuMeshAsset*)rpc.bda_mesh_assets)[mid];
-    uint tb = pid * 3u;
-    if (mesh.index_bda == 0ULL || mesh.vertex_attr_bda == 0ULL || tb + 2u >= mesh.index_count) return true;
-    uint* idxs = (uint*)mesh.index_bda;
-    GpuVertexAttr32* attrs = (GpuVertexAttr32*)mesh.vertex_attr_bda;
-    float2 uv = attrs[idxs[tb]].uv * (1.0f - b.x - b.y) + attrs[idxs[tb + 1u]].uv * b.x + attrs[idxs[tb + 2u]].uv * b.y;
-    float cutoff = float((ti.flags >> 8u) & 0xFFu) * (1.0f / 255.0f);
-    float alpha = g_bindless_textures[NonUniformResourceIndex(ti.albedo_slot)]
-        .SampleLevel(g_bindless_samplers[1], uv * ti.uv_scale, 1.0f).a;
-    return (alpha >= cutoff);
-}
-
 bool trace_visibility_ray(float3 ro, float3 rd, float t_max_ray) {
 #ifdef USE_HW_RAY_QUERY
     RayDesc ray;
@@ -274,13 +248,7 @@ bool trace_visibility_ray(float3 ro, float3 rd, float t_max_ray) {
     ray.TMax      = t_max_ray;
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
     q.TraceRayInline(g_tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0x01u, ray);
-    while (q.Proceed()) {
-        if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
-            if (alpha_mask_candidate_solid(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics())) {
-                q.CommitNonOpaqueTriangleHit();
-            }
-        }
-    }
+    commit_masked_hits(q, rpc.bda_inst_meta, rpc.bda_mesh_assets, rpc.bda_sirius_globals);
     return (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT);
 #else
     if (rpc.bda_sdf_clipmap != 0ULL) {
@@ -396,13 +364,7 @@ bool trace_secondary_bounce(
     ray.TMax      = 64.0f;
     RayQuery<RAY_FLAG_NONE> q;
     q.TraceRayInline(g_tlas, RAY_FLAG_NONE, 0x01u, ray);
-    while (q.Proceed()) {
-        if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
-            if (alpha_mask_candidate_solid(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics())) {
-                q.CommitNonOpaqueTriangleHit();
-            }
-        }
-    }
+    commit_masked_hits(q, rpc.bda_inst_meta, rpc.bda_mesh_assets, rpc.bda_sirius_globals);
     if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
         out_dist = q.CommittedRayT();
         float3 hp = ro + rd * out_dist;

@@ -14,9 +14,10 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import malphas_baker as baker
 
 
+@unittest.skipUnless(sys.platform == "linux" and shutil.which("slangc"), "Requires Linux and Slang")
 class AlbedoTest(unittest.TestCase):
-    @unittest.skipUnless(sys.platform == "linux" and shutil.which("slangc"), "Requires Linux and Slang")
-    def test_texture_factor(self):
+    @classmethod
+    def setUpClass(cls):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             src = d / "albedo.slang"
@@ -24,10 +25,41 @@ class AlbedoTest(unittest.TestCase):
 export __extern_cpp float channel(float factor, float sample, uint flags) {
     return resolve_albedo(float3(factor), float3(sample), flags).x;
 }
+export __extern_cpp uint covered(uint flags, uint slot, float texel) {
+    GpuMaterialTexInfo16 ti = (GpuMaterialTexInfo16)0;
+    ti.flags = flags;
+    ti.albedo_slot = slot;
+    return mask_passes(flags, mask_has_texture(ti) ? texel : 1.0f) ? 1u : 0u;
+}
 """)
             lib = d / "albedo.so"
             subprocess.run(["slangc", src, "-I", ROOT / "shaders", "-target", "shader-sharedlib", "-o", lib], check=True)
-            resolve = ctypes.CDLL(str(lib)).channel
+            cls.shader = ctypes.CDLL(str(lib))
+
+    def test_alpha_mask(self):
+        covered = self.shader.covered
+        covered.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_float]
+        covered.restype = ctypes.c_uint32
+        # The baker quantizes both factors. Slot 4096 is outside the bindless array.
+        for base, cutoff, slot, texel, expected in (
+            (0, 0, None, 0, 1), (0, 0.5, None, 1, 0), (0.5, 0.5, None, 0, 1),
+            (0.49, 0.5, 4096, 1, 0), (1, 0.5, 4096, 0, 1), (0.5, 0.5, 0, 1, 1),
+            (0.6, 0.5, 0, 0.7, 0), (0.8, 0.5, 0, 0.7, 1), (1, 0.5, 0, 0, 0),
+        ):
+            with self.subTest(base=base, cutoff=cutoff, slot=slot, texel=texel):
+                mat = baker.BakedMaterial((1, 1, 1), 1, (0, 0, 0), 0, alpha_mask=True,
+                                          alpha_cutoff=cutoff, base_alpha=base)
+                flags, = struct.unpack("<I", baker.pack_mat_flags([mat]))
+                if slot is not None:
+                    flags |= 1
+                for raw in (0, 32):
+                    self.assertEqual(covered(flags | raw, slot or 0, texel), expected)
+                self.assertEqual(covered(flags & ~baker.MAT_FLAG_ALPHA_MASK, slot or 0, texel), 1)
+
+    def test_texture_factor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            resolve = self.shader.channel
             resolve.argtypes = [ctypes.c_float, ctypes.c_float, ctypes.c_uint32]
             resolve.restype = ctypes.c_float
             white = bytes([255] * 64)
