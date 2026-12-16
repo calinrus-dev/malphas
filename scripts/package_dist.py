@@ -205,6 +205,81 @@ def verify_external_packages(pkg_dir: Path, pak_path: Path) -> None:
         _run([mojo, "run", "-I", str(pkg_dir.resolve()), str(app)], cwd=tmp)
 
 
+def _stage_sdk(stage: Path, sdk_dir: Path, lib_ext: str, *, required: bool = False, version: str = ENGINE_VERSION) -> None:
+    for sdk_lib in ("malphas_ecs", "malphas_physics"):
+        hdr_p = ROOT / "sdk" / "include" / f"{sdk_lib}.h"
+        if required or hdr_p.is_file():
+            shutil.copy2(hdr_p, stage / "include" / "malphas" / f"{sdk_lib}.h")
+        so_p = sdk_dir / f"lib{sdk_lib}{lib_ext}"
+        if required or so_p.is_file():
+            shutil.copy2(so_p, stage / "lib" / f"lib{sdk_lib}{lib_ext}")
+            pc_name = sdk_lib.replace("_", "-")
+            (stage / "lib" / "pkgconfig" / f"{pc_name}.pc").write_text(
+                "prefix=${pcfiledir}/../..\n"
+                "includedir=${prefix}/include/malphas\n"
+                "libdir=${prefix}/lib\n\n"
+                f"Name: {pc_name}\n"
+                f"Description: Standalone freestanding C11 ABI for {sdk_lib}\n"
+                f"Version: {version}\n"
+                f"Libs: -L${{libdir}} -l{sdk_lib} -lm\n"
+                "Cflags: -I${includedir}\n",
+                encoding="utf-8",
+            )
+
+def _archive_with_checksums(stage: Path) -> Path:
+    checksum_lines: list[str] = []
+    for fpath in sorted(p for p in stage.rglob("*") if p.is_file() and p.name != "SHA256SUMS"):
+        rel = fpath.relative_to(stage).as_posix()
+        checksum_lines.append(f"{_sha256_file(fpath)}  {rel}")
+    (stage / "SHA256SUMS").write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
+
+    tar_path = stage.with_name(f"{stage.name}.tar.gz")
+    with tarfile.open(tar_path, "w:gz") as tf:
+        tf.add(stage, arcname=stage.name)
+    return tar_path
+
+
+def build_linux_sdk_bundle() -> Path:
+    """Package the two SDK libraries and exercise the installed examples before promotion."""
+    from build_sdk import build_sdk, run_sdk_consumers
+
+    if platform.system() != "Linux" or platform.machine() != "x86_64":
+        raise RuntimeError("The standalone SDK alpha currently targets Linux x86-64-v3")
+    version = f"{ENGINE_VERSION}-alpha"
+    name = f"malphas-sdk-{version}-linux-x86_64-v3"
+    sdk_dir = ROOT / "build" / "sdk-linux"
+    build_sdk(sdk_dir, target_flags=(
+        "--target-triple", "x86_64-unknown-linux-gnu", "--target-cpu", "x86-64-v3", "--target-features", "",
+    ))
+    DIST_DIR.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=DIST_DIR) as tmp:
+        stage = Path(tmp) / name
+        for sub in ("include/malphas", "lib/pkgconfig", "examples"):
+            (stage / sub).mkdir(parents=True)
+        _stage_sdk(stage, sdk_dir, ".so", required=True, version=version)
+        for example in ("test_sdk_c11.c", "example_rust.rs", "example_numpy_zerocopy.py"):
+            shutil.copy2(ROOT / "sdk" / "examples" / example, stage / "examples")
+        for doc in ("LICENSE-MIT", "LICENSE-APACHE", "sdk/README.md"):
+            shutil.copy2(ROOT / doc, stage)
+
+        archive = _archive_with_checksums(stage)
+        with tempfile.TemporaryDirectory() as external:
+            with tarfile.open(archive, "r:gz") as tf:
+                tf.extractall(external, filter="data")
+            extracted = Path(external) / name
+            _run(["sha256sum", "--check", "SHA256SUMS"], cwd=extracted)
+            for lib in (extracted / "lib").glob("*.so"):
+                dynamic = subprocess.check_output(["readelf", "-d", str(lib)], text=True)
+                if "(RPATH)" in dynamic or "(RUNPATH)" in dynamic:
+                    raise RuntimeError(f"Unexpected library search path in {lib.name}")
+            run_sdk_consumers(extracted / "lib", installed=True)
+
+        dest = archive.replace(DIST_DIR / archive.name)
+        dest.with_suffix(".gz.sha256").write_text(f"{_sha256_file(dest)}  {dest.name}\n", encoding="utf-8")
+    print(f"PASS SDK ARCHIVE | {dest.relative_to(ROOT)} ({dest.stat().st_size} bytes)")
+    return dest
+
+
 def build_release_bundle() -> tuple[Path, Path]:
     """Assembles a relocatable FHS release directory, pkg-config SDK, SHA256SUMS, and .tar.gz."""
     sys_name = platform.system().lower()
@@ -255,27 +330,7 @@ def build_release_bundle() -> tuple[Path, Path]:
     for phx_hdr in ("phx_audio_abi.h", "phx_vk_fdtd.h"):
         shutil.copy2(ROOT / "deps" / "phoenix" / "pal" / phx_hdr, stage / "include" / "malphas" / phx_hdr)
 
-    # Optional C11 ABI SDK shared libraries (libmalphas_ecs, libmalphas_physics) + headers + pkg-config
-    sdk_dir = ROOT / "build" / "sdk"
-    for sdk_lib in ("malphas_ecs", "malphas_physics"):
-        hdr_p = ROOT / "sdk" / "include" / f"{sdk_lib}.h"
-        if hdr_p.is_file():
-            shutil.copy2(hdr_p, stage / "include" / "malphas" / f"{sdk_lib}.h")
-        so_p = sdk_dir / f"lib{sdk_lib}{lib_ext}"
-        if so_p.is_file():
-            shutil.copy2(so_p, stage / "lib" / f"lib{sdk_lib}{lib_ext}")
-            pc_name = sdk_lib.replace("_", "-")
-            (stage / "lib" / "pkgconfig" / f"{pc_name}.pc").write_text(
-                "prefix=${pcfiledir}/../..\n"
-                "includedir=${prefix}/include/malphas\n"
-                "libdir=${prefix}/lib\n\n"
-                f"Name: {pc_name}\n"
-                f"Description: Standalone freestanding C11 ABI for {sdk_lib}\n"
-                f"Version: {ENGINE_VERSION}\n"
-                f"Libs: -L${{libdir}} -l{sdk_lib} -lm\n"
-                "Cflags: -I${includedir}\n",
-                encoding="utf-8",
-            )
+    _stage_sdk(stage, ROOT / "build" / "sdk", lib_ext)
 
     for pkg_name, _, _ in STANDALONE_PACKAGES:
         shutil.copy2(pkg_dir / f"{pkg_name}.mojoc", stage / "packages" / f"{pkg_name}.mojoc")
@@ -348,15 +403,7 @@ def build_release_bundle() -> tuple[Path, Path]:
     }
     (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
-    checksum_lines: list[str] = []
-    for fpath in sorted(p for p in stage.rglob("*") if p.is_file() and p.name != "SHA256SUMS"):
-        rel = fpath.relative_to(stage).as_posix()
-        checksum_lines.append(f"{_sha256_file(fpath)}  {rel}")
-    (stage / "SHA256SUMS").write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
-
-    tar_path = DIST_DIR / f"{bundle_name}.tar.gz"
-    with tarfile.open(tar_path, "w:gz") as tf:
-        tf.add(stage, arcname=bundle_name)
+    tar_path = _archive_with_checksums(stage)
 
     print(
         f"PASS BUNDLE | {tar_path.relative_to(ROOT)} ({tar_path.stat().st_size // 1024} KiB) | "
@@ -668,12 +715,17 @@ def build_win64_player_zip() -> Path:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Malphas Engine Staff-grade package & release bundle builder.")
+    parser.add_argument("--sdk", action="store_true", help="Build and verify the Linux x86-64-v3 standalone SDK alpha")
     parser.add_argument("--packages", action="store_true", help="Precompile & verify all 8 standalone .mojoc packages")
     parser.add_argument("--bundle", action="store_true", help="Build relocatable FHS SDK release bundle + tarball")
     parser.add_argument("--player-bundle", action="store_true", help="Build zero-editor zstd player shipping bundle + tarball")
     parser.add_argument("--verify-bundle", action="store_true", help="Extract & verify release + player tarballs out-of-tree")
     parser.add_argument("--win64-zip", action="store_true", help="Build & verify Win64 relocatable zip bundle")
     args = parser.parse_args()
+
+    if args.sdk:
+        build_linux_sdk_bundle()
+        return 0
 
     if args.win64_zip:
         build_win64_player_zip()

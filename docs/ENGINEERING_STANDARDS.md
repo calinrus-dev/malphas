@@ -96,6 +96,8 @@ The C11 SDK consumer checks caller-owned Physics storage at all 64 alignment off
 
 ---
 
+For the Linux SDK alpha, reject build-machine library search paths. Extract the archive in a fresh directory, verify the checksums and compile the packaged C11 example using only the installed pkg-config files. Run Python and Rust against that same installation.
+
 ## 6. Blind-Audit Protocol on Major Milestones
 
 Before closing any milestone in [`docs/ROADMAP.md`](ROADMAP.md) or publishing performance/rendering claims, run an independent **blind audit** (separate reviewer or isolated QA agent inspecting code, binaries, and outputs directly without relying on author summaries):

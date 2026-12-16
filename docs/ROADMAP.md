@@ -180,6 +180,8 @@ Milestone plan for Malphas Engine. Milestones are ordered by the dominant end-to
 
 - **C11 SDK storage.** Caller-supplied Physics storage covers the handle and aligned arrays. The C11 consumer exercises short buffers and partial ECS queries. Rust and Python size view arrays with a count query.
 
+- **Linux SDK alpha.** `pixi run package-sdk` builds and verifies a standalone x86-64-v3 archive. Release publication and testing by external projects remain pending.
+
 ### Future Horizon (Post-Phase 8)
 - **Real Character Showcase & Automated Visual Regression Suite:** CC0 rigged glTF character + Poly Haven `.hdr` showcase with automated PSNR/SSIM visual regression diffs.
 - **Android APK Wrapper, Physical macOS/Win32 GPU Soak & Networking:** Gradle/APK packaging around `libmalphas_android_pal.so`, physical hardware soak testing on macOS MoltenVK & Windows 11 Vulkan 1.3, and rollback/snapshot multiplayer replication.
