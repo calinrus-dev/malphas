@@ -532,10 +532,19 @@ def editor_dispatch_command(
         var tel = ecs_get_telemetry(state.ecs, eid)
         if tel.alive == 0:
             return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
-        state.ecs.cam_target_x = tel.world_x
-        state.ecs.cam_target_y = tel.world_y
-        state.ecs.cam_target_z = tel.world_z
-        state.ecs.cam_dist = min(max(state.ecs.cam_dist, Float32(2.6)), Float32(5.5))
+        var target_dist = min(max(state.ecs.cam_dist, Float32(2.6)), Float32(5.5))
+        if cmd.source == CMD_SRC_HUMAN and cmd.arg0 == 0:
+            state.cam_anim_goal_tx = tel.world_x
+            state.cam_anim_goal_ty = tel.world_y
+            state.cam_anim_goal_tz = tel.world_z
+            state.cam_anim_goal_dist = target_dist
+            state.cam_anim_active = 1
+        else:
+            state.ecs.cam_target_x = tel.world_x
+            state.ecs.cam_target_y = tel.world_y
+            state.ecs.cam_target_z = tel.world_z
+            state.ecs.cam_dist = target_dist
+            state.cam_anim_active = 0
         state.layout_dirty = 1
         editor_set_status(state, "Camera focused on selection")
         return CommandResult.success(eid)

@@ -13,6 +13,7 @@ from abi.host import (
     EVENT_POINTER_BTN,
     FRAME_FLAG_CAMERA_WRITTEN,
     FRAME_FLAG_SHOW_GUIDES_OVERLAY,
+    KEY_ESC,
     KEY_F1,
     KEY_F11,
     MOD_CTRL,
@@ -151,6 +152,7 @@ from vfs.vfs import VFS_OK, verify_vfs_layouts
 from std.sys import size_of
 from editor.ai_bridge import ai_execute_tool_json
 from editor.commands import (
+    CMD_ATTACH_SCENE_COMP,
     CMD_AUDIO_BAKE_FDTD,
     CMD_AUDIO_IMPACT,
     CMD_CHECKPOINT_RESTORE,
@@ -165,17 +167,20 @@ from editor.commands import (
     CMD_FLAG_HAS_YAW,
     CMD_FLAG_HAS_Z,
     CMD_FLAG_NON_UNIFORM_SCALE,
+    CMD_FOCUS_SELECTED,
     CMD_PLAY_STOP,
     CMD_PLAY_TOGGLE,
     CMD_REDO,
     CMD_SET_TRANSFORM,
     CMD_SPAWN as ED_CMD_SPAWN,
+    CMD_SPAWN_PRIMITIVE,
     CMD_SRC_AGENT,
     CMD_SRC_HUMAN,
     CMD_UNDO,
     EditorCommand,
     editor_dispatch_command,
 )
+from rhi.scene_components import PRIM_CAMERA, PRIM_POINT_LIGHT, PRIM_SPHERE
 from editor.state import (
     BOTTOM_TAB_ASSETS,
     BOTTOM_TAB_CONSOLE,
@@ -186,6 +191,9 @@ from editor.state import (
     GIZMO_MODE_MOVE,
     GIZMO_MODE_ROTATE,
     GIZMO_MODE_SCALE,
+    TREE_FILTER_ALL,
+    TREE_FILTER_CAM,
+    TREE_FILTER_LIGHT,
     VIEW_MODE_2D,
     VIEW_MODE_3D,
     VIS_ENTITY_EDITOR_GIZMO_BIT,
@@ -1439,6 +1447,65 @@ def test_workbench_gizmos_assets_and_profiler() raises:
     frame.frame_index = 11; frame.input_count = 0; frame.input_events_ptr = 0; frame.dirty_packet_count = 0
     _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
     frame.frame_index = 12; frame.dirty_packet_count = 0
+    _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    assert_equal(frame.request_idle_wait, UInt32(1))
+
+    # Verify Milestone 11 UX: semantic cursor over 3D viewport (NEVER text I-beam!), Ctrl+K palette,
+    # archetype filter chips, CMD_SPAWN_PRIMITIVE / CMD_ATTACH_SCENE_COMP, and smooth focus settling to idle=1
+    var ev_vp_mv = InputEvent(1, 0, 960.0, 420.0)
+    frame.frame_index = 13; frame.input_count = 1; frame.input_events_ptr = UInt64(Int(Pointer(to=ev_vp_mv)))
+    _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    _ = ev_vp_mv.x
+    assert_true(frame.cursor_shape != UInt32(2))  # Never CURSOR_TEXT over 3D viewport
+
+    # Ctrl+K opens bilingual Command Palette & Esc closes it
+    var ev_ck = InputEvent(EVENT_KEY, 107, 0.0, 0.0)
+    frame.frame_index = 14; frame.key_modifiers = MOD_CTRL; frame.input_count = 1; frame.input_events_ptr = UInt64(Int(Pointer(to=ev_ck)))
+    _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    _ = ev_ck.code
+    assert_equal(state.cmd_palette_open, UInt32(1))
+    frame.frame_index = 15; frame.key_modifiers = 0; frame.input_count = 0; frame.input_events_ptr = 0
+    var n_pal = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    assert_true(n_pal > n_ab)
+    var ev_esc = InputEvent(EVENT_KEY, KEY_ESC, 0.0, 0.0)
+    frame.frame_index = 16; frame.input_count = 1; frame.input_events_ptr = UInt64(Int(Pointer(to=ev_esc)))
+    _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    _ = ev_esc.code
+    assert_equal(state.cmd_palette_open, UInt32(0))
+
+    # Bilingual CMD_SPAWN_PRIMITIVE (Point Light + Camera + Sphere) + CMD_ATTACH_SCENE_COMP + filter chips
+    var alive_pre_m11 = state.ecs.alive_entity_count
+    var pcmd = EditorCommand.make(CMD_SPAWN_PRIMITIVE, CMD_SRC_HUMAN); pcmd.arg0 = PRIM_POINT_LIGHT
+    assert_true(editor_dispatch_command(state, frame, pcmd, _test_alloc_pages, _test_free_pages).ok)
+    pcmd.arg0 = PRIM_CAMERA
+    assert_true(editor_dispatch_command(state, frame, pcmd, _test_alloc_pages, _test_free_pages).ok)
+    pcmd.arg0 = PRIM_SPHERE
+    var sph_res = editor_dispatch_command(state, frame, pcmd, _test_alloc_pages, _test_free_pages)
+    assert_true(sph_res.ok)
+    assert_equal(state.ecs.alive_entity_count, alive_pre_m11 + 3)
+    var ac_cmd = EditorCommand.make(CMD_ATTACH_SCENE_COMP, CMD_SRC_HUMAN); ac_cmd.entity_id = sph_res.entity_id; ac_cmd.arg0 = 1
+    assert_true(editor_dispatch_command(state, frame, ac_cmd, _test_alloc_pages, _test_free_pages).ok)
+
+    # Filter lens switches cleanly without crashing and Inspector renders attached components
+    state.tree_filter_chip = TREE_FILTER_LIGHT; state.layout_dirty = 1
+    frame.frame_index = 17; frame.input_count = 0; frame.input_events_ptr = 0
+    _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    state.tree_filter_chip = TREE_FILTER_CAM; state.layout_dirty = 1
+    frame.frame_index = 18
+    _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    state.tree_filter_chip = TREE_FILTER_ALL; state.layout_dirty = 1
+
+    # Human CMD_FOCUS_SELECTED triggers smooth ease-out transition and cleanly settles to idle=1
+    state.ecs.cam_target_x = 10.0
+    var foc = EditorCommand.make(CMD_FOCUS_SELECTED, CMD_SRC_HUMAN)
+    foc.entity_id = sph_res.entity_id
+    assert_true(editor_dispatch_command(state, frame, foc, _test_alloc_pages, _test_free_pages).ok)
+    assert_equal(state.cam_anim_active, UInt32(1))
+    for k in range(80):
+        frame.frame_index = UInt64(19 + k); frame.dt_seconds = Float32(1.0 / 60.0); frame.dirty_packet_count = 0
+        _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    assert_equal(state.cam_anim_active, UInt32(0))
+    frame.frame_index = 105; frame.dirty_packet_count = 0
     _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
     assert_equal(frame.request_idle_wait, UInt32(1))
 

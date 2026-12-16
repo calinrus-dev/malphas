@@ -60,14 +60,18 @@ from ui.ui import (
     ICON_LIGHT,
     ICON_PANEL_LEFT,
     ICON_PLUS,
+    ICON_SIRIUS,
     ICON_SPHERE,
     ICON_TRASH,
     UI_BTN_LEFT,
+    UI_CURSOR_POINTER,
     UiRect,
     ui_context_menu_item,
+    ui_hit_test,
     ui_icon_button,
     ui_id,
     ui_id_u64,
+    ui_label,
     ui_next_rect,
     ui_overlay_begin,
     ui_overlay_end,
@@ -78,6 +82,21 @@ from ui.ui import (
     ui_tree_row,
     ui_measure_bytes_ctx,
 )
+from rhi.scene_components import (
+    PRIM_CAMERA,
+    PRIM_CAPSULE,
+    PRIM_CUBE,
+    PRIM_CYLINDER,
+    PRIM_DIR_LIGHT,
+    PRIM_EMPTY_GROUP,
+    PRIM_PLANE,
+    PRIM_POINT_LIGHT,
+    PRIM_SPHERE,
+    PRIM_SPOT_LIGHT,
+    PRIM_TORUS,
+    SceneCompIds,
+    rhi_lookup_scene_comp_ids,
+)
 from editor.commands import (
     CMD_DELETE,
     CMD_DUPLICATE,
@@ -86,6 +105,7 @@ from editor.commands import (
     CMD_SET_VISIBILITY,
     CMD_SPAWN,
     CMD_SPAWN_CHILD,
+    CMD_SPAWN_PRIMITIVE,
     CMD_SRC_HUMAN,
     EditorCommand,
     editor_dispatch_command,
@@ -94,6 +114,11 @@ from editor.state import (
     EDITOR_MODE_EDIT,
     EXPANDED_WORDS,
     LOG_ERR,
+    TREE_FILTER_ALL,
+    TREE_FILTER_CAM,
+    TREE_FILTER_DYN,
+    TREE_FILTER_LIGHT,
+    TREE_FILTER_MESH,
     EditorWorldState,
     ascii_contains_ci,
     editor_is_expanded,
@@ -405,6 +430,133 @@ def _prefab_icon(prefab_id: UInt32) -> UInt32:
     return ICON_CUBE
 
 
+def _entity_matches_comp_chip(world: EcsWorld, cids: SceneCompIds, eid: UInt64, chip: UInt32) -> Bool:
+    if chip == TREE_FILTER_ALL:
+        return True
+    if not ecs_is_alive(world, eid):
+        return False
+    var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
+    var arch = world.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
+    var m256 = arch.mask256()
+    if chip == TREE_FILTER_MESH:
+        return (arch.comp_mask & COMP_RENDER) != 0
+    if chip == TREE_FILTER_LIGHT:
+        return cids.light_cid >= 0 and m256.has(cids.light_cid)
+    if chip == TREE_FILTER_CAM:
+        return cids.camera_cid >= 0 and m256.has(cids.camera_cid)
+    if chip == TREE_FILTER_DYN:
+        return (arch.comp_mask & COMP_VELOCITY) != 0
+    return True
+
+
+def _entity_icon_and_name(world: EcsWorld, cids: SceneCompIds, eid: UInt64, prefab_id: UInt32) -> Tuple[UInt32, String]:
+    var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
+    var arch = world.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
+    var m256 = arch.mask256()
+    var has_light = cids.light_cid >= 0 and m256.has(cids.light_cid)
+    var has_cam = cids.camera_cid >= 0 and m256.has(cids.camera_cid)
+    var has_env = cids.env_cid >= 0 and m256.has(cids.env_cid)
+    if prefab_id != 0:
+        var ico = ICON_LIGHT if has_light else (ICON_CAMERA if has_cam else _prefab_icon(prefab_id))
+        return (ico, prefab_display_name(prefab_id))
+    if has_light:
+        return (ICON_LIGHT, String("Light"))
+    if has_cam:
+        return (ICON_CAMERA, String("Camera"))
+    if has_env:
+        return (ICON_SIRIUS, String("Environment"))
+    if (arch.comp_mask & COMP_RENDER) != 0:
+        return (ICON_CUBE, String("Primitive"))
+    return (ICON_GRID, String("Group"))
+
+
+def _draw_filter_chip(
+    mut state: EditorWorldState, id: UInt64, r: UiRect, label: String, active: Bool
+) -> Bool:
+    var th = state.ui_ctx.theme
+    var hov = ui_hit_test(state.ui_ctx, r)
+    var clicked = False
+    if hov:
+        state.ui_ctx.input.hot_id = id
+        state.ui_ctx.input.hover_consumed = True
+        state.ui_ctx.input.cursor_shape = UI_CURSOR_POINTER
+        if state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT):
+            clicked = True
+    var bg = th.accent if active else (th.bg_hover if hov else th.bg_input)
+    var fg = th.text_on_accent if active else (th.text_primary if hov else th.text_secondary)
+    ui_panel(state.ui_ctx, r, bg, th.accent if active else th.border_subtle, th.radius_sm, 1)
+    ui_label(state.ui_ctx, r, label, fg, th.font_sm * Float32(0.86), False, True)
+    return clicked
+
+
+def _draw_quick_create_popover(
+    mut state: EditorWorldState,
+    mut frame: FrameState,
+    anchor_x: Float32,
+    anchor_y: Float32,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+):
+    if state.create_menu_open == 0:
+        return
+    var th = state.ui_ctx.theme
+    ui_overlay_begin(state.ui_ctx)
+    var mw = th.scaled(196.0)
+    var ih = th.scaled(24.0)
+    var pad = th.pad_xs
+    var mh = ih * 11.0 + pad * 2.0
+    var mx = min(max(anchor_x, Float32(8.0)), max(state.ui_ctx.fb_width - mw - 8.0, Float32(8.0)))
+    var my = min(max(anchor_y, Float32(8.0)), max(state.ui_ctx.fb_height - mh - 8.0, Float32(8.0)))
+    var mr = UiRect(mx, my, mw, mh)
+    ui_panel(state.ui_ctx, mr, th.bg_overlay, th.border, th.radius_md, th.border_px, th.shadow_px)
+    var ix = mr.x + pad
+    var iy = mr.y + pad
+    var iw = mr.w - pad * 2.0
+
+    def _emit_prim(mut s: EditorWorldState, mut f: FrameState, kind: UInt32, a: AllocPagesFn, fr: FreePagesFn):
+        var c = EditorCommand.make(CMD_SPAWN_PRIMITIVE, CMD_SRC_HUMAN); c.arg0 = kind
+        _ = editor_dispatch_command(s, f, c, a, fr)
+        s.create_menu_open = 0
+
+    if ui_context_menu_item(state.ui_ctx, ui_id("cr_cube"), UiRect(ix, iy, iw, ih), String("Cube"), String("Mesh"), ICON_CUBE):
+        _emit_prim(state, frame, PRIM_CUBE, alloc_fn, free_fn)
+    iy += ih
+    if ui_context_menu_item(state.ui_ctx, ui_id("cr_sph"), UiRect(ix, iy, iw, ih), String("Sphere"), String("Mesh"), ICON_SPHERE):
+        _emit_prim(state, frame, PRIM_SPHERE, alloc_fn, free_fn)
+    iy += ih
+    if ui_context_menu_item(state.ui_ctx, ui_id("cr_tor"), UiRect(ix, iy, iw, ih), String("Torus"), String("Mesh"), ICON_SPHERE):
+        _emit_prim(state, frame, PRIM_TORUS, alloc_fn, free_fn)
+    iy += ih
+    if ui_context_menu_item(state.ui_ctx, ui_id("cr_cap"), UiRect(ix, iy, iw, ih), String("Capsule"), String("Mesh"), ICON_CUBE):
+        _emit_prim(state, frame, PRIM_CAPSULE, alloc_fn, free_fn)
+    iy += ih
+    if ui_context_menu_item(state.ui_ctx, ui_id("cr_cyl"), UiRect(ix, iy, iw, ih), String("Cylinder"), String("Mesh"), ICON_CUBE):
+        _emit_prim(state, frame, PRIM_CYLINDER, alloc_fn, free_fn)
+    iy += ih
+    if ui_context_menu_item(state.ui_ctx, ui_id("cr_pln"), UiRect(ix, iy, iw, ih), String("Plane"), String("Mesh"), ICON_GRID):
+        _emit_prim(state, frame, PRIM_PLANE, alloc_fn, free_fn)
+    iy += ih
+    if ui_context_menu_item(state.ui_ctx, ui_id("cr_ptl"), UiRect(ix, iy, iw, ih), String("Point Light"), String("Light"), ICON_LIGHT):
+        _emit_prim(state, frame, PRIM_POINT_LIGHT, alloc_fn, free_fn)
+    iy += ih
+    if ui_context_menu_item(state.ui_ctx, ui_id("cr_spl"), UiRect(ix, iy, iw, ih), String("Spot Light"), String("Light"), ICON_LIGHT):
+        _emit_prim(state, frame, PRIM_SPOT_LIGHT, alloc_fn, free_fn)
+    iy += ih
+    if ui_context_menu_item(state.ui_ctx, ui_id("cr_drl"), UiRect(ix, iy, iw, ih), String("Directional Light"), String("Light"), ICON_LIGHT):
+        _emit_prim(state, frame, PRIM_DIR_LIGHT, alloc_fn, free_fn)
+    iy += ih
+    if ui_context_menu_item(state.ui_ctx, ui_id("cr_cam"), UiRect(ix, iy, iw, ih), String("Camera"), String("Cam"), ICON_CAMERA):
+        _emit_prim(state, frame, PRIM_CAMERA, alloc_fn, free_fn)
+    iy += ih
+    if ui_context_menu_item(state.ui_ctx, ui_id("cr_grp"), UiRect(ix, iy, iw, ih), String("Empty Group"), String("ECS"), ICON_GRID):
+        _emit_prim(state, frame, PRIM_EMPTY_GROUP, alloc_fn, free_fn)
+
+    if state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT) and not mr.contains(state.ui_ctx.input.mouse_x, state.ui_ctx.input.mouse_y):
+        state.create_menu_open = 0
+        state.layout_dirty = 1
+    ui_overlay_end(state.ui_ctx)
+
+
 def draw_scene_tree_panel(
     mut state: EditorWorldState,
     mut frame: FrameState,
@@ -438,8 +590,10 @@ def draw_scene_tree_panel(
     var bsz = th.scaled(22.0)
     var bx = rect.x1() - th.pad_sm - bsz * 5.0 - gap * 4.0
     var by = rect.y + (hdr_h - bsz) * 0.5
-    if ui_icon_button(state.ui_ctx, ui_id("tree_add_ent"), UiRect(bx, by, bsz, bsz), ICON_PLUS, False, 0, String("Add entity  N")):
-        _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_SPAWN, CMD_SRC_HUMAN), alloc_fn, free_fn)
+    if ui_icon_button(state.ui_ctx, ui_id("tree_add_ent"), UiRect(bx, by, bsz, bsz), ICON_PLUS, state.create_menu_open != 0, 0, String("Create Primitive / Light / Camera")):
+        state.create_menu_open = 0 if state.create_menu_open != 0 else 1
+        state.app_menu_open = 0
+        state.layout_dirty = 1
     bx += bsz + gap
     if ui_icon_button(state.ui_ctx, ui_id("tree_add_child"), UiRect(bx, by, bsz, bsz), ICON_CHILD, False, 0, String("Add child")):
         _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_SPAWN_CHILD, CMD_SRC_HUMAN), alloc_fn, free_fn)
@@ -464,15 +618,46 @@ def draw_scene_tree_panel(
     if s_res.changed or s_res.committed:
         state.layout_dirty = 1
 
+    # Data-Oriented Archetype / Component Filter Chips (All | Mesh | Light | Cam | Dyn)
+    var chip_y = search_r.y1() + gap
+    var chip_h = th.scaled(21.0)
+    var chip_gap = th.scaled(3.0)
+    var cw = max((search_r.w - chip_gap * 4.0) * 0.20, Float32(28.0))
+    var cx = search_r.x
+    if _draw_filter_chip(state, ui_id("tf_all"), UiRect(cx, chip_y, cw, chip_h), String("All"), state.tree_filter_chip == TREE_FILTER_ALL):
+        state.tree_filter_chip = TREE_FILTER_ALL; state.layout_dirty = 1
+    cx += cw + chip_gap
+    if _draw_filter_chip(state, ui_id("tf_mesh"), UiRect(cx, chip_y, cw, chip_h), String("Mesh"), state.tree_filter_chip == TREE_FILTER_MESH):
+        state.tree_filter_chip = TREE_FILTER_MESH; state.layout_dirty = 1
+    cx += cw + chip_gap
+    if _draw_filter_chip(state, ui_id("tf_light"), UiRect(cx, chip_y, cw, chip_h), String("Light"), state.tree_filter_chip == TREE_FILTER_LIGHT):
+        state.tree_filter_chip = TREE_FILTER_LIGHT; state.layout_dirty = 1
+    cx += cw + chip_gap
+    if _draw_filter_chip(state, ui_id("tf_cam"), UiRect(cx, chip_y, cw, chip_h), String("Cam"), state.tree_filter_chip == TREE_FILTER_CAM):
+        state.tree_filter_chip = TREE_FILTER_CAM; state.layout_dirty = 1
+    cx += cw + chip_gap
+    if _draw_filter_chip(state, ui_id("tf_dyn"), UiRect(cx, chip_y, max(search_r.x1() - cx, cw), chip_h), String("Dyn"), state.tree_filter_chip == TREE_FILTER_DYN):
+        state.tree_filter_chip = TREE_FILTER_DYN; state.layout_dirty = 1
+
     # Remaining height -> virtualized scroll list
-    var list_y = search_r.y1() + gap
+    var list_y = chip_y + chip_h + gap
     var list_vp = UiRect(body.x + pad * 0.5, list_y, max(body.w - pad, Float32(0.0)), max(body.y1() - list_y - pad * 0.5, Float32(24.0)))
 
-    # Build DFS pre-order tree rows
+    # Build DFS pre-order tree rows + apply component-signature filter lens
+    var cids = rhi_lookup_scene_comp_ids(state.ecs)
     var rows_arr = Array[TreeRow, MAX_TREE_ROWS](fill=TreeRow.empty())
     var rows_ptr = Pointer[TreeRow, MutUntrackedOrigin](unsafe_from_address=Int(rows_arr.unsafe_ptr()))
     var s_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.tree_search_buf)))
-    var total_rows = build_scene_tree_dfs(state.ecs, state.collapsed_bits, s_im, Int(state.tree_search_len), rows_ptr, MAX_TREE_ROWS)
+    var raw_rows = build_scene_tree_dfs(state.ecs, state.collapsed_bits, s_im, Int(state.tree_search_len), rows_ptr, MAX_TREE_ROWS)
+    var total_rows = raw_rows
+    if state.tree_filter_chip != TREE_FILTER_ALL:
+        total_rows = 0
+        for i in range(raw_rows):
+            var r0 = rows_ptr[unsafe_offset=i]
+            if _entity_matches_comp_chip(state.ecs, cids, r0.entity_id, state.tree_filter_chip):
+                r0.depth = 0
+                rows_ptr[unsafe_offset=total_rows] = r0
+                total_rows += 1
 
     _ = ui_scroll_begin(state.ui_ctx, ui_id("tree_scroll"), list_vp, state.tree_scroll, Float32(2.0), Float32(2.0))
     var row_gap = Float32(2.0)
@@ -491,16 +676,17 @@ def draw_scene_tree_panel(
         var tel = ecs_get_telemetry(state.ecs, tr.entity_id)
         var hidden = scene_is_hidden(state, tr.entity_id)
         var r_rect = ui_next_rect(state.ui_ctx, 0.0, row_h)
+        var icon_name = _entity_icon_and_name(state.ecs, cids, tr.entity_id, tel.prefab_id)
         var res = ui_tree_row(
             state.ui_ctx,
             ui_id_u64(base_id, tr.entity_id),
             r_rect,
             Int(tr.depth),
-            tr.has_children != 0,
+            tr.has_children != 0 and state.tree_filter_chip == TREE_FILTER_ALL,
             tr.expanded != 0,
             tr.entity_id == state.selected_entity_id,
-            _prefab_icon(tel.prefab_id),
-            prefab_display_name(tel.prefab_id),
+            icon_name[0],
+            icon_name[1],
             "",
             ICON_EYE_OFF if hidden else ICON_EYE,
             hidden,
@@ -588,3 +774,5 @@ def draw_scene_tree_panel(
             state.ctx_menu_open = 0
             state.layout_dirty = 1
         ui_overlay_end(state.ui_ctx)
+
+    _draw_quick_create_popover(state, frame, rect.x + th.pad_sm, rect.y + hdr_h + 2.0, alloc_fn, free_fn)

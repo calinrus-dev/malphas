@@ -1,0 +1,306 @@
+from std.math import exp
+from abi.host import AllocPagesFn, FrameState, FreePagesFn
+from rhi.scene_components import (
+    PRIM_CAMERA,
+    PRIM_CAPSULE,
+    PRIM_CUBE,
+    PRIM_CYLINDER,
+    PRIM_DIR_LIGHT,
+    PRIM_EMPTY_GROUP,
+    PRIM_PLANE,
+    PRIM_POINT_LIGHT,
+    PRIM_SPHERE,
+    PRIM_SPOT_LIGHT,
+    PRIM_TORUS,
+)
+from ui.ui import (
+    ICON_AI_SPARK,
+    ICON_CAMERA,
+    ICON_CUBE,
+    ICON_GRID,
+    ICON_KEYS,
+    ICON_LIGHT,
+    ICON_MATERIAL,
+    ICON_OPEN,
+    ICON_PLAY,
+    ICON_PROFILER,
+    ICON_REDO,
+    ICON_RESTORE,
+    ICON_SAVE,
+    ICON_SEARCH,
+    ICON_SIRIUS,
+    ICON_SPHERE,
+    ICON_THEME_MOON,
+    ICON_THEME_SUN,
+    ICON_UNDO,
+    UI_BTN_LEFT,
+    UiRect,
+    ui_context_menu_item,
+    ui_emit_icon_ctx,
+    ui_id,
+    ui_label,
+    ui_overlay_begin,
+    ui_overlay_end,
+    ui_panel,
+    ui_text_input,
+)
+from editor.commands import (
+    CMD_ATTACH_SCENE_COMP,
+    CMD_FLAG_HAS_LIGHT,
+    CMD_FOCUS_SELECTED,
+    CMD_LOAD_SCENE,
+    CMD_PLAY_TOGGLE,
+    CMD_REDO,
+    CMD_SAVE_SCENE,
+    CMD_SET_SIRIUS_GI,
+    CMD_SET_THEME,
+    CMD_SPAWN_PRIMITIVE,
+    CMD_SRC_HUMAN,
+    CMD_UNDO,
+    EditorCommand,
+    editor_dispatch_command,
+)
+from editor.state import (
+    EditorWorldState,
+    ascii_contains_ci,
+    editor_set_status,
+)
+
+
+def step_camera_focus_anim(mut state: EditorWorldState, dt_seconds: Float32) -> Bool:
+    """Smooth ease-out camera focus transition that settles cleanly to 0.0% idle wait."""
+    if state.cam_anim_active == 0:
+        return False
+    var dt = min(max(dt_seconds, Float32(1.0 / 240.0)), Float32(0.05))
+    var alpha = Float32(1.0) - exp(-dt * Float32(14.0))
+    var dx = state.cam_anim_goal_tx - state.ecs.cam_target_x
+    var dy = state.cam_anim_goal_ty - state.ecs.cam_target_y
+    var dz = state.cam_anim_goal_tz - state.ecs.cam_target_z
+    var dd = state.cam_anim_goal_dist - state.ecs.cam_dist
+    var err = abs(dx) + abs(dy) + abs(dz) + abs(dd)
+    if err < Float32(0.0025):
+        state.ecs.cam_target_x = state.cam_anim_goal_tx
+        state.ecs.cam_target_y = state.cam_anim_goal_ty
+        state.ecs.cam_target_z = state.cam_anim_goal_tz
+        state.ecs.cam_dist = state.cam_anim_goal_dist
+        state.cam_anim_active = 0
+        state.layout_dirty = 1
+        return False
+    state.ecs.cam_target_x += dx * alpha
+    state.ecs.cam_target_y += dy * alpha
+    state.ecs.cam_target_z += dz * alpha
+    state.ecs.cam_dist += dd * alpha
+    return True
+
+
+def _palette_matches(query_ptr: Pointer[UInt8, ImmutAnyOrigin], query_len: Int, label: StringSlice) -> Bool:
+    if query_len <= 0:
+        return True
+    var lp = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(label.unsafe_ptr()))
+    return ascii_contains_ci(lp, label.byte_length(), query_ptr, query_len)
+
+
+def draw_app_file_menu(
+    mut state: EditorWorldState,
+    mut frame: FrameState,
+    topbar_h: Float32,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+):
+    """Minimalist Raven emblem File / Application dropdown menu (top-left)."""
+    if state.app_menu_open == 0:
+        return
+    var th = state.ui_ctx.theme
+    ui_overlay_begin(state.ui_ctx)
+    var mw = th.scaled(214.0)
+    var ih = th.scaled(26.0)
+    var pad = th.pad_xs
+    var mh = ih * 7.0 + pad * 2.0
+    var mr = UiRect(th.pad_sm, topbar_h + Float32(2.0), mw, mh)
+    ui_panel(state.ui_ctx, mr, th.bg_overlay, th.border, th.radius_md, th.border_px, th.shadow_px)
+
+    var ix = mr.x + pad
+    var iy = mr.y + pad
+    var iw = mr.w - pad * 2.0
+
+    if ui_context_menu_item(state.ui_ctx, ui_id("app_save"), UiRect(ix, iy, iw, ih), String("Save Scene"), String("Ctrl+S"), ICON_SAVE):
+        _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_SAVE_SCENE, CMD_SRC_HUMAN), alloc_fn, free_fn)
+        state.app_menu_open = 0
+    iy += ih
+    if ui_context_menu_item(state.ui_ctx, ui_id("app_open"), UiRect(ix, iy, iw, ih), String("Open Scene"), String("Ctrl+O"), ICON_OPEN):
+        _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_LOAD_SCENE, CMD_SRC_HUMAN), alloc_fn, free_fn)
+        state.app_menu_open = 0
+    iy += ih
+    if ui_context_menu_item(state.ui_ctx, ui_id("app_cmdpal"), UiRect(ix, iy, iw, ih), String("Command Palette"), String("Ctrl+K"), ICON_SEARCH):
+        state.app_menu_open = 0
+        state.cmd_palette_open = 1
+        state.cmd_palette_len = 0
+        state.layout_dirty = 1
+    iy += ih
+    if ui_context_menu_item(state.ui_ctx, ui_id("app_create"), UiRect(ix, iy, iw, ih), String("Create Entity..."), String("N"), ICON_CUBE):
+        state.app_menu_open = 0
+        state.create_menu_open = 1
+        state.layout_dirty = 1
+    iy += ih
+    var light = th.is_light
+    if ui_context_menu_item(state.ui_ctx, ui_id("app_theme"), UiRect(ix, iy, iw, ih), String("Switch to Dark") if light else String("Switch to Light"), String("T"), ICON_THEME_MOON if light else ICON_THEME_SUN):
+        var tcmd = EditorCommand.make(CMD_SET_THEME, CMD_SRC_HUMAN); tcmd.flags = CMD_FLAG_HAS_LIGHT; tcmd.arg0 = 0 if light else 1
+        _ = editor_dispatch_command(state, frame, tcmd, alloc_fn, free_fn)
+        state.app_menu_open = 0
+    iy += ih
+    if ui_context_menu_item(state.ui_ctx, ui_id("app_reset_lay"), UiRect(ix, iy, iw, ih), String("Reset Layout"), String(""), ICON_RESTORE):
+        state.left_w = 248.0; state.right_w = 308.0; state.left_collapsed = 0; state.right_collapsed = 0
+        state.viewport_maximized = 0; state.console_open = 0; state.app_menu_open = 0; state.layout_dirty = 1
+        editor_set_status(state, "Layout reset to defaults")
+    iy += ih
+    if ui_context_menu_item(state.ui_ctx, ui_id("app_keys"), UiRect(ix, iy, iw, ih), String("Keyboard Shortcuts"), String("F1"), ICON_KEYS):
+        state.app_menu_open = 0
+        state.shortcuts_open = 1
+        state.layout_dirty = 1
+
+    if state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT) and not mr.contains(state.ui_ctx.input.mouse_x, state.ui_ctx.input.mouse_y):
+        state.app_menu_open = 0
+        state.layout_dirty = 1
+    ui_overlay_end(state.ui_ctx)
+
+
+def _pal_item(
+    mut state: EditorWorldState,
+    q_ptr: Pointer[UInt8, ImmutAnyOrigin],
+    q_len: Int,
+    mut iy: Float32,
+    mut shown: Int,
+    ix: Float32,
+    iw: Float32,
+    ih: Float32,
+    max_shown: Int,
+    id_key: String,
+    label: String,
+    shortcut: String,
+    icon: UInt32,
+) -> Bool:
+    if shown >= max_shown:
+        return False
+    if not _palette_matches(q_ptr, q_len, label):
+        return False
+    var clicked = ui_context_menu_item(state.ui_ctx, ui_id(id_key), UiRect(ix, iy, iw, ih), label, shortcut, icon)
+    iy += ih
+    shown += 1
+    return clicked
+
+
+def draw_command_palette(
+    mut state: EditorWorldState,
+    mut frame: FrameState,
+    fb_w: Float32,
+    fb_h: Float32,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+):
+    """Bilingual Ctrl+K Command Palette dispatching the exact same EditorCommand bus as AI agents."""
+    if state.cmd_palette_open == 0:
+        return
+    var th = state.ui_ctx.theme
+    ui_overlay_begin(state.ui_ctx)
+    var pw = min(th.scaled(460.0), fb_w - th.scaled(32.0))
+    var ih = th.scaled(26.0)
+    var pad = th.pad_md
+    var max_items = 10
+    var ph = th.scaled(68.0) + ih * Float32(max_items) + pad
+    var px = (fb_w - pw) * 0.5
+    var py = max(th.scaled(56.0), (fb_h - ph) * 0.24)
+    var pr = UiRect(px, py, pw, ph)
+    ui_panel(state.ui_ctx, pr, th.bg_overlay, th.border, th.radius_lg, th.border_px, th.shadow_px)
+
+    var sr = UiRect(pr.x + pad, pr.y + pad, pr.w - pad * 2.0, th.scaled(30.0))
+    var q_mut = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.cmd_palette_buf)))
+    var s_res = ui_text_input(state.ui_ctx, ui_id("cmd_pal_search"), sr, q_mut, state.cmd_palette_len, 64, String("Type a command (spawn, light, camera, save, theme...)"))
+    if s_res.changed or s_res.committed:
+        state.layout_dirty = 1
+
+    var q_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.cmd_palette_buf)))
+    var q_len = Int(state.cmd_palette_len)
+    var ix = pr.x + th.pad_sm
+    var iw = pr.w - th.pad_sm * 2.0
+    var iy = sr.y1() + th.pad_sm
+    var shown = 0
+
+    def _spawn_p(mut s: EditorWorldState, mut f: FrameState, kind: UInt32, a: AllocPagesFn, fr: FreePagesFn):
+        var c = EditorCommand.make(CMD_SPAWN_PRIMITIVE, CMD_SRC_HUMAN); c.arg0 = kind
+        _ = editor_dispatch_command(s, f, c, a, fr)
+        s.cmd_palette_open = 0
+
+    def _attach_c(mut s: EditorWorldState, mut f: FrameState, kind: UInt32, a: AllocPagesFn, fr: FreePagesFn):
+        var c = EditorCommand.make(CMD_ATTACH_SCENE_COMP, CMD_SRC_HUMAN); c.arg0 = kind
+        _ = editor_dispatch_command(s, f, c, a, fr)
+        s.cmd_palette_open = 0
+
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_cube", String("Spawn Cube Primitive"), String("Mesh"), ICON_CUBE):
+        _spawn_p(state, frame, PRIM_CUBE, alloc_fn, free_fn)
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_sph", String("Spawn Sphere Primitive"), String("Mesh"), ICON_SPHERE):
+        _spawn_p(state, frame, PRIM_SPHERE, alloc_fn, free_fn)
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_tor", String("Spawn Torus Primitive"), String("Mesh"), ICON_SPHERE):
+        _spawn_p(state, frame, PRIM_TORUS, alloc_fn, free_fn)
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_cap", String("Spawn Capsule Primitive"), String("Mesh"), ICON_CUBE):
+        _spawn_p(state, frame, PRIM_CAPSULE, alloc_fn, free_fn)
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_cyl", String("Spawn Cylinder Primitive"), String("Mesh"), ICON_CUBE):
+        _spawn_p(state, frame, PRIM_CYLINDER, alloc_fn, free_fn)
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_pln", String("Spawn Ground Plane"), String("Mesh"), ICON_GRID):
+        _spawn_p(state, frame, PRIM_PLANE, alloc_fn, free_fn)
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_ptl", String("Spawn Point Light"), String("Light"), ICON_LIGHT):
+        _spawn_p(state, frame, PRIM_POINT_LIGHT, alloc_fn, free_fn)
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_spl", String("Spawn Spot Light"), String("Light"), ICON_LIGHT):
+        _spawn_p(state, frame, PRIM_SPOT_LIGHT, alloc_fn, free_fn)
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_drl", String("Spawn Directional Light"), String("Light"), ICON_LIGHT):
+        _spawn_p(state, frame, PRIM_DIR_LIGHT, alloc_fn, free_fn)
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_cam", String("Spawn Camera"), String("Camera"), ICON_CAMERA):
+        _spawn_p(state, frame, PRIM_CAMERA, alloc_fn, free_fn)
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_grp", String("Spawn Empty Group"), String("ECS"), ICON_GRID):
+        _spawn_p(state, frame, PRIM_EMPTY_GROUP, alloc_fn, free_fn)
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_add_l", String("Attach SceneLight Component"), String("Comp"), ICON_LIGHT):
+        _attach_c(state, frame, 1, alloc_fn, free_fn)
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_add_m", String("Attach PbrMaterial Component"), String("Comp"), ICON_MATERIAL):
+        _attach_c(state, frame, 2, alloc_fn, free_fn)
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_add_c", String("Attach SceneCamera Component"), String("Comp"), ICON_CAMERA):
+        _attach_c(state, frame, 3, alloc_fn, free_fn)
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_add_e", String("Attach SceneEnvironment Component"), String("Comp"), ICON_SIRIUS):
+        _attach_c(state, frame, 4, alloc_fn, free_fn)
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_foc", String("Focus Camera on Selected"), String("F"), ICON_CAMERA):
+        _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_FOCUS_SELECTED, CMD_SRC_HUMAN), alloc_fn, free_fn)
+        state.cmd_palette_open = 0
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_save", String("Save Scene (.mscene)"), String("Ctrl+S"), ICON_SAVE):
+        _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_SAVE_SCENE, CMD_SRC_HUMAN), alloc_fn, free_fn)
+        state.cmd_palette_open = 0
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_open", String("Open Scene (.mscene)"), String("Ctrl+O"), ICON_OPEN):
+        _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_LOAD_SCENE, CMD_SRC_HUMAN), alloc_fn, free_fn)
+        state.cmd_palette_open = 0
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_gi", String("Toggle Sirius GI"), String("G"), ICON_SIRIUS):
+        var g = EditorCommand.make(CMD_SET_SIRIUS_GI, CMD_SRC_HUMAN); g.arg0 = 2
+        _ = editor_dispatch_command(state, frame, g, alloc_fn, free_fn)
+        state.cmd_palette_open = 0
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_thm", String("Toggle Dark / Light Theme"), String("T"), ICON_THEME_SUN):
+        var t = EditorCommand.make(CMD_SET_THEME, CMD_SRC_HUMAN); t.flags = CMD_FLAG_HAS_LIGHT
+        t.arg0 = 0 if th.is_light else 1
+        _ = editor_dispatch_command(state, frame, t, alloc_fn, free_fn)
+        state.cmd_palette_open = 0
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_play", String("Play / Pause Simulation"), String("Space"), ICON_PLAY):
+        _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_TOGGLE, CMD_SRC_HUMAN), alloc_fn, free_fn)
+        state.cmd_palette_open = 0
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_undo", String("Undo Last Action"), String("Ctrl+Z"), ICON_UNDO):
+        _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_UNDO, CMD_SRC_HUMAN), alloc_fn, free_fn)
+        state.cmd_palette_open = 0
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_redo", String("Redo Action"), String("Ctrl+Y"), ICON_REDO):
+        _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_REDO, CMD_SRC_HUMAN), alloc_fn, free_fn)
+        state.cmd_palette_open = 0
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_ai", String("Toggle AI Assistant"), String("Ctrl+I"), ICON_AI_SPARK):
+        state.viewport_maximized = 0; state.ai.open = 0 if state.ai.open != 0 else 1; state.cmd_palette_open = 0; state.layout_dirty = 1
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_prof", String("Toggle GPU & ECS Profiler"), String("P"), ICON_PROFILER):
+        state.profiler_open = 0 if state.profiler_open != 0 else 1; state.cmd_palette_open = 0; state.layout_dirty = 1
+
+    if shown == 0:
+        ui_label(state.ui_ctx, UiRect(ix + th.pad_sm, iy, iw - th.pad_md, ih), String("No matching commands"), th.text_muted, th.font_sm)
+
+    if state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT) and not pr.contains(state.ui_ctx.input.mouse_x, state.ui_ctx.input.mouse_y):
+        state.cmd_palette_open = 0
+        state.layout_dirty = 1
+    ui_overlay_end(state.ui_ctx)
