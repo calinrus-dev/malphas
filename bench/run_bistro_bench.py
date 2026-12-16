@@ -45,7 +45,7 @@ BEVY_BISTRO_CAMERAS = (
 BEVY_BISTRO_SUN = "-0.3971,0.8178,0.4167"
 
 RE_LIVE = re.compile(r'WORKBENCH LIVE \| BACKEND=(\S+) GPU="([^"]+)" VK=(\S+) TIER=(\d+) SG=(\d+) VRAM=(\d+)MiB')
-RE_MESH = re.compile(r"MESH POOL \| source=\S+ meshes=(\d+) mats=(\d+) insts=(\d+) verts=(\d+) tris=(\d+)")
+RE_MESH = re.compile(r"MESH POOL \| source=.+? meshes=(\d+) mats=(\d+) insts=(\d+) verts=(\d+) tris=(\d+)")
 RE_SUMMARY = re.compile(
     r"BENCH_SUMMARY \| label=(\S+) res=(\d+)x(\d+) frames=(\d+) "
     r"avg_gpu_ms=([0-9.]+) p50_gpu_ms=([0-9.]+) p95_gpu_ms=([0-9.]+) p99_gpu_ms=([0-9.]+) "
@@ -91,6 +91,7 @@ def run_camera(
         "--core", str(core_lib),
         "--shaders", str(shaders_dir),
         "--pak", str(pak_path),
+        "--swarm", "0",
         "--width", str(width),
         "--height", str(height),
         "--cam-quat", cam_quat,
@@ -125,9 +126,13 @@ def run_camera(
     m_mesh = list(RE_MESH.finditer(combined))
     m_sum = RE_SUMMARY.search(combined)
     m_tel = RE_TEL.search(combined)
+    if not m_mesh or "using fallback mesh pool" in combined:
+        raise RuntimeError(f"Could not verify scene load for {label}: {pak_path}")
     if not m_sum or not m_tel:
         raise RuntimeError(f"Missing BENCH_SUMMARY or GPU_TELEMETRY for {label}:\n{combined[-1200:]}")
 
+    if int(m_tel[8]) or "GpuSwarmStep" in m_tel[17]:
+        raise RuntimeError(f"Unexpected swarm in scene benchmark for {label}")
     res = {
         "label": m_sum.group(1),
         "tier": int(m_tel.group(11)),
@@ -163,15 +168,14 @@ def run_camera(
         raise RuntimeError(f"Invalid frame sample or RT path for {label}: {m_sum[0]}")
     if headless and ((m_live and res["backend"] != "headless_vk") or (res["width"], res["height"]) != (width, height)):
         raise RuntimeError(f"Unexpected headless target for {label}: {m_sum[0]}")
-    if m_mesh:
-        lm = m_mesh[-1]
-        res["scene"] = {
-            "meshes": int(lm.group(1)),
-            "mats": int(lm.group(2)),
-            "insts": int(lm.group(3)),
-            "verts": int(lm.group(4)),
-            "tris": int(lm.group(5)),
-        }
+    lm = m_mesh[-1]
+    res["scene"] = {
+        "meshes": int(lm.group(1)),
+        "mats": int(lm.group(2)),
+        "insts": int(lm.group(3)),
+        "verts": int(lm.group(4)),
+        "tris": int(lm.group(5)),
+    }
     if screenshot_ppm is not None and screenshot_ppm.is_file():
         try:
             from PIL import Image

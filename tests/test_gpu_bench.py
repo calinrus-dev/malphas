@@ -23,12 +23,17 @@ def telemetry(cmd, *, env, post=True, rt=True, **kwargs):
     backend = "headless_vk" if "--headless-render" in cmd else "wayland"
     size = f"{arg('--width')}x{arg('--height')}" if backend == "headless_vk" else "1280x720"
     info = (f'WORKBENCH LIVE | BACKEND={backend} GPU="test" VK=1.3 TIER=1 SG=32 VRAM=8192MiB XFER=0x6\n'
+            "MESH POOL | source=test scene.mpak meshes=11 mats=10 insts=0 verts=23859 tris=26884\n"
             f"BENCH_SUMMARY | label=test res={size} frames={arg('--bench-frames')} "
             "avg_gpu_ms=5.1 p50_gpu_ms=5.0 p95_gpu_ms=6.0 p99_gpu_ms=6.5 low1_gpu_ms=7.0 "
             "avg_gpu_fps=196.1 low1_gpu_fps=142.9 avg_wall_ms=8.0 p99_wall_ms=9.0\n")
     if "--pick-at" in cmd:
-        assert arg("--pick-at") == ("960,60" if backend == "headless_vk" else "640,40")
-        info += "PICK_VERIFY | cursor=(0,0) picked_entity=2147483659\n"
+        cursor = arg("--pick-at")
+        assert cursor == ("960,540" if backend == "headless_vk" else "640,360")
+        assert "--hide-ui" in cmd and "--cam-lookat" in cmd
+        info += f"PICK_VERIFY | cursor=({cursor}) picked_entity=2147983933\n"
+    elif "--swarm-mode" in cmd:
+        assert "--cam-lookat" not in cmd
     names = ["SceneScatter"] + (["GpuSwarmStep"] if n else []) + (["TlasBuild"] if active else [])
     names += [p + i for i in ("P1", "P2") for p in ("HiZCull", "VisRaster", "HiZBuild")]
     names += ["MotionVecs", "HalfGBuf"] if post else []
@@ -62,8 +67,22 @@ class BenchTest(unittest.TestCase):
                 self.assertIn("| 0 | 1 | 20 |" if rt else "| 0 | 0 | 10 |", text)
                 self.assertEqual(run.call_count, 6 + rt)
 
+    def test_reference_pick(self):
+        for before, after in [("2147983933", "7"), ("2147983933", "2147983934"),
+                              ("960,540", "960,60"), ("PICK_VERIFY", "WORKBENCH EXIT")]:
+            def wrong(*args, **kwargs):
+                sample = telemetry(*args, **kwargs)
+                sample.stdout = sample.stdout.replace(before, after)
+                return sample
+
+            with self.subTest(after=after), patch.object(subprocess, "run", side_effect=wrong), \
+                    self.assertRaisesRegex(RuntimeError, "Expected swarm pick"):
+                gpu.run_once(*[Path(".")] * 4, 1000000, 6, width=1920, height=1080, warmup=0,
+                             headless=True, pick_at="960,540")
+
     def test_invalid_sample(self):
-        for n, before, after in [(0, "avg_wall_ms=8.0", "avg_wall_ms=0.0"),
+        for n, before, after in [(0, "MESH POOL", "using fallback mesh pool"),
+                                 (0, "avg_wall_ms=8.0", "avg_wall_ms=0.0"),
                                  (0, "SceneScatter", "GpuSwarmStep"), (0, "TonemapAndUI", "Unknown"),
                                  (100000, "swarm=100000", "swarm=0"), (100000, "GPU_SWARM", "Missing"),
                                  (100000, "GpuSwarmStep", "Other"), (0, "frames=30", "frames=29")]:
@@ -75,6 +94,18 @@ class BenchTest(unittest.TestCase):
 
             with self.subTest(before=before), patch.object(subprocess, "run", side_effect=bad), self.assertRaises(RuntimeError):
                 gpu.run_once(*[Path(".")] * 4, n, 30, width=1920, height=1080, warmup=10, headless=True)
+
+    def test_bistro_scene(self):
+        for before, after in (("MESH POOL", "using fallback mesh pool"), ("swarm=0", "swarm=2500")):
+            def bad(*args, **kwargs):
+                sample = telemetry(*args, **kwargs)
+                self.assertEqual(sample.args[sample.args.index("--swarm") + 1], "0")
+                sample.stdout = sample.stdout.replace(before, after)
+                sample.stderr = sample.stderr.replace(before, after)
+                return sample
+
+            with self.subTest(before=before), patch.object(subprocess, "run", side_effect=bad), self.assertRaises(RuntimeError):
+                bistro.run_camera(*[Path(".")] * 4, "test", "", 1920, 1080, 30, 10, True, False, None)
 
     def test_bistro_recipe(self):
         args = ["bistro", "--frames", "120", "--warmup", "20", "--headless", "--include-tier0", "--no-captures", "--write-md"]

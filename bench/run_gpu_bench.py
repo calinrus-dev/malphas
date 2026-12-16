@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "bench"))
-from run_bistro_bench import RE_SUMMARY, parse_passes  # noqa: E402
+from run_bistro_bench import RE_MESH, RE_SUMMARY, parse_passes  # noqa: E402
 
 TELEM_RE = re.compile(
     r"GPU_TELEMETRY \| vram_used=(?P<vram_used>[0-9.]+)MiB vram_res=(?P<vram_res>[0-9.]+)MiB "
@@ -31,7 +31,11 @@ LIVE_RE = re.compile(
     r'WORKBENCH LIVE \| BACKEND=(?P<backend>\S+) GPU="(?P<gpu>[^"]+)" VK=(?P<vk>\S+) '
     r"TIER=(?P<tier>\d+) SG=(?P<sg>\d+) VRAM=(?P<vram>\d+)MiB XFER=(?P<xfer>\S+)"
 )
-PICK_RE = re.compile(r"PICK_VERIFY \| .* picked_entity=(\d+)")
+PICK_RE = re.compile(r"PICK_VERIFY \| cursor=\((\d+,\d+)\) picked_entity=(\d+)")
+# With seed 0x51A7F00D and dense mode, sphere 500275 starts at (40.593, 3.174, -0.527).
+# Look along its tangent so frame-dependent motion mostly changes depth.
+PICK_SPHERE = 500275
+PICK_CAMERA = "40.593,3.174,0.5,40.593,3.174,-1,8"
 
 
 def run_once(
@@ -56,7 +60,7 @@ def run_once(
         env.pop("WAYLAND_DISPLAY", None)
         env.pop("DISPLAY", None)
     if pick_at:
-        cmd.extend(["--pick-at", pick_at])
+        cmd.extend(["--hide-ui", "--cam-lookat", PICK_CAMERA, "--pick-at", pick_at])
     res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=120, check=True)
     combined = res.stdout + "\n" + res.stderr
 
@@ -64,6 +68,8 @@ def run_once(
     tel = TELEM_RE.search(combined)
     summary = RE_SUMMARY.search(combined)
     swarm = SWARM_RE.search(combined)
+    if not RE_MESH.search(combined) or "using fallback mesh pool" in combined:
+        raise RuntimeError(f"Could not verify scene load for {pak}")
     if not tel or not live or not summary:
         raise RuntimeError(f"Missing telemetry for swarm={swarm_count}:\n{combined[-800:]}")
     actual = (int(summary[2]), int(summary[3]))
@@ -97,12 +103,19 @@ def run_once(
     # PICK_VERIFY reads the injected pointer after two in-flight frames. The desktop
     # cursor may already have replaced it by WORKBENCH EXIT.
     pick = PICK_RE.search(combined)
+    if pick_at:
+        if not swarm or swarm_count <= PICK_SPHERE:
+            raise RuntimeError("The reference sphere is outside the active swarm")
+        expected = 0x80000000 | (int(swarm["base"]) + PICK_SPHERE)
+        if not pick or pick[1] != pick_at or int(pick[2]) != expected:
+            observed = pick[0] if pick else "no readback"
+            raise RuntimeError(f"Expected swarm pick 0x{expected:08X} at {pick_at}, got {observed}")
     return {
         "gpu": live["gpu"], "backend": live["backend"], "vk": live["vk"], "size": actual,
         "vram_total_mib": int(live["vram"]), "pbr_tex": int(tel["pbr_tex"]),
         "rt": rt, "blas": int(tel["blas"]), "passes": set(passes),
         "swarm": int(tel["swarm"]), "base": int(swarm["base"]) if swarm else 0,
-        "picked": int(pick[1]) if pick else 0,
+        "picked": int(pick[2]) if pick else 0,
         "avg_gpu_ms": float(summary[5]), "p99_gpu_ms": float(summary[8]),
         "avg_wall_ms": float(summary[12]), "p99_wall_ms": float(summary[13]),
         "vram_used": float(tel["vram_used"]),
@@ -173,15 +186,11 @@ def main() -> int:
         rows.append(measure(0, disable_rt=True))
 
     width, height = base["size"]
-    for x, y in ((1920, 120), (1600, 150), (1000, 180), (2800, 140)):
-        coord = f"{x * width // 3840},{y * height // 2160}"
-        pick = run_once(pal, core, shaders, pak, 1000000, 6, **options, warmup=0, pick_at=coord)
-        slot = pick["picked"] & 0x3FFFFFFF
-        if (pick["size"] == base["size"] and pick["picked"] & 0x80000000
-                and pick["base"] <= slot < pick["base"] + pick["swarm"]):
-            break
-    else:
-        raise RuntimeError("Bit-31 picking did not return a valid swarm slot at the measured resolution")
+    coord = f"{width // 2},{height // 2}"
+    pick = run_once(pal, core, shaders, pak, 1000000, 6, **options, warmup=0, pick_at=coord)
+    if pick["size"] != base["size"]:
+        raise RuntimeError("Picking resolution differs from the measured resolution")
+    slot = pick["picked"] & 0x3FFFFFFF
 
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     command = (f"python3 bench/run_gpu_bench.py --trials {args.trials} --frames {args.frames} "
@@ -228,6 +237,7 @@ def main() -> int:
     lines.extend([
         "",
         "No swarm allocation or `GpuSwarmStep` pass was reported at zero entities. "
+        "A separate camera check targets sphere 500,275 at the center pixel. "
         f"Bit-31 pick at 1,000,000 entities returned `0x{pick['picked']:08X}` (slot {slot:,}).",
         "",
     ])
