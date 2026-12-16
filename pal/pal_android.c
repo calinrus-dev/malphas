@@ -144,20 +144,23 @@ MALPHAS_EXPORT MalphasAndroidApp* malphas_android_create(
     void* sym_handle = RTLD_DEFAULT;
     if (core_so_path && core_so_path[0] != '\0') {
         app->core_dl = dlopen(core_so_path, RTLD_NOW | RTLD_LOCAL);
-        if (app->core_dl) sym_handle = app->core_dl;
+        if (!app->core_dl) {
+            malphas_android_destroy(app);
+            return NULL;
+        }
+        sym_handle = app->core_dl;
     }
-    {
-        void* p_init = dlsym(sym_handle, "malphas_init");
-        void* p_tick = dlsym(sym_handle, "malphas_tick");
-        void* p_shut = dlsym(sym_handle, "malphas_shutdown");
-        memcpy(&app->init_fn,     &p_init, sizeof(app->init_fn));
-        memcpy(&app->tick_fn,     &p_tick, sizeof(app->tick_fn));
-        memcpy(&app->shutdown_fn, &p_shut, sizeof(app->shutdown_fn));
-    }
-    if (app->init_fn && app->init_fn(&app->host) != 0) {
+    void* p_init = dlsym(sym_handle, "malphas_init");
+    void* p_tick = dlsym(sym_handle, "malphas_tick");
+    void* p_shut = dlsym(sym_handle, "malphas_shutdown");
+    memcpy(&app->init_fn, &p_init, sizeof(app->init_fn));
+    memcpy(&app->tick_fn, &p_tick, sizeof(app->tick_fn));
+    if (!app->init_fn || !app->tick_fn || !p_shut || app->init_fn(&app->host) != 0) {
         malphas_android_destroy(app);
         return NULL;
     }
+    /* Only a successfully initialized core owns a shutdown callback. */
+    memcpy(&app->shutdown_fn, &p_shut, sizeof(app->shutdown_fn));
 
     const char* sdir = (shader_dir && shader_dir[0] != '\0') ? shader_dir : "shaders";
     if (anative_window && app->vk_rt.has_android_surface) {
@@ -209,7 +212,8 @@ MALPHAS_EXPORT int32_t malphas_android_resize(MalphasAndroidApp* app, uint32_t w
 MALPHAS_EXPORT int32_t malphas_android_step(MalphasAndroidApp* app, float dt_seconds) {
     if (!app) return -1;
     app->frame.dt_seconds       = dt_seconds > 0.0f ? dt_seconds : (1.0f / 60.0f);
-    app->frame.time_seconds    += app->frame.dt_seconds;
+    const float previous_time = app->frame.time_seconds;
+    app->frame.time_seconds     = previous_time + app->frame.dt_seconds;
     app->frame.fb_width         = app->width;
     app->frame.fb_height        = app->height;
     app->frame.dpi_scale        = app->dpi_scale;
@@ -230,7 +234,11 @@ MALPHAS_EXPORT int32_t malphas_android_step(MalphasAndroidApp* app, float dt_sec
         app->frame.ui_primitive_capacity = malphas_vk_renderer_ui_capacity(app->vk_renderer);
     }
 
-    if (app->tick_fn) app->tick_fn(&app->host);
+    const int32_t tick_rc = app->tick_fn(&app->host);
+    if (tick_rc != 0) {
+        app->frame.time_seconds = previous_time;
+        return tick_rc;
+    }
     app->ev_count = 0u;
 
     if (app->vk_renderer && app->frame.ui_atlas_dirty != 0u && app->frame.ui_atlas_rgba_ptr != 0ULL) {

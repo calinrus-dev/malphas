@@ -82,6 +82,8 @@ All memory in `src/` originates from PAL virtual page pools (`alloc_pages` / `fr
 - **ABI Header Rules (`pal/*.h`):** `<stdint.h>` fixed-width types only; zero `long`, `bool`, `_Bool`, `wchar_t`, raw `enum`, or bitfields; every exported entrypoint and `MalphasHostTable`/`MalphasHostIoTable`/`MalphasAudioTable`/`MalphasHostRenderTable` callback takes `<= 4` integer/pointer scalars and returns `int32_t` or `void`.
 - **Sanitizers:** Compile and run `tests/test_pal_stress.c` (16-thread Dekker `JobPool`, `kgen_rt_shim`, ABI assertions) and `tests/test_pal_stream.c` (50-cycle `io_uring`/Overlapped streaming, `0` leaks) under **Clang ASan+UBSan**, **GCC ASan+UBSan**, and **Clang TSan (`-fsanitize=thread`)** for any `pal/` allocator or concurrency edit. Zero findings permitted.
 
+Android builds check exact dynamic export names. Test absent and incomplete cores, explicit paths and tick failures separately from successful initialization. Cross-compilation alone does not validate device behavior.
+
 ### 5.2. Freestanding Mojo Core, Isolated Libraries & Stress/Fuzzing (`src/`, `tests/`)
 - **Zero Non-Freestanding Symbols:** No Python interop, no OS `stdlib` I/O, no coroutine `parallelize` inside `src/`. Verified statically by [`scripts/check_hygiene.py`](../scripts/check_hygiene.py) and at link time via `llvm-nm -u` in [`scripts/build_core.py`](../scripts/build_core.py).
 - **Physical Isolated Compilation (`scripts/check_standalone_packages.py`):** All 10 standalone Mojo packages (`malphas_math`, `malphas_vfs`, `malphas_input`, `malphas_render_graph`, `stolas_ui`, `phoenix_audio`, `malphas_sirius`, `malphas_ecs`, `malphas_physics`, `malphas_animation`) must compile and pass their standalone test suites in isolated temporary `-I` directories.

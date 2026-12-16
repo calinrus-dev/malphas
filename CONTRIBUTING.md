@@ -7,6 +7,7 @@
 3. **Standalone Modularity, Data-Oriented & ABI Contracts:**
    - No OOP class hierarchies or heap pointer-chasing in hot paths.
    - Respect the standalone library boundaries and unidirectional dependency graph in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): `math`, `vfs`, `input`, external `deps/stolas/ui`, and external `deps/phoenix/phx_audio` have zero internal dependencies; `ecs`, `sirius`, and `physics` depend only on `math`.
+   - For Android host changes, exercise missing Player exports and failed ticks. Run `python3 scripts/build_android_pal.py --api 31 --require-ndk` with and without the ARM64 core.
    - Respect all C ABI invariants: `<stdint.h>` fixed-width types in `pal/*.h`, `alignas(64)` shared tables (`MalphasHostTable = 64 B`, `MalphasHostIoTable = 32 B`, `MalphasAudioTable = 64 B`, `MalphasFrameState = 192 B`, `MalphasGpuTelemetry = 128 B`), $\le 4$ integer/pointer scalar arguments across C ABI functions, and 64B-aligned planar SoA (`W = 8`) in `packages/ecs/`.
    - Never import `runtime/workbench/` from runtime modules (`abi`, `math`, `vfs`, `input`, `audio`, `ui`, `phx_audio`, `ecs`, `sirius`, `physics`, `rhi`, `entry_player.mojo`).
 4. **Naming:** Follow [`docs/NAMING_GUIDE.md`](docs/NAMING_GUIDE.md). No internal version labels, versioned file or identifier suffixes, or devlog milestone labels in code, comments, commit-facing docs, or tests. Runtime code is Mojo (`src/`) and C11 (`pal/`) only — no Python.

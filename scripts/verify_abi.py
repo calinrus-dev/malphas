@@ -383,6 +383,20 @@ def compile_and_run_c_gates() -> bool:
             ],
             check=True,
         )
+        if platform.system() == "Linux":
+            from build_android_pal import ANDROID_C_SOURCES
+
+            exe_android = build_dir / "test_android_lifecycle"
+            subprocess.run([
+                cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-rdynamic",
+                "-Wl,--wrap=malphas_vk_probe,--wrap=pal_audio_attach",
+                f"-I{ROOT / 'pal'}", f"-I{stolas_pal}", f"-I{phoenix_pal}", f"-I{ROOT / 'tests'}",
+                str(ROOT / "tests" / "test_android_lifecycle.c"),
+                *[str(p) for p in ANDROID_C_SOURCES if p.name != "pal_android.c"],
+                *extra_libs, "-o", str(exe_android),
+            ], check=True)
+            subprocess.run([str(exe_android)], env=dict(os.environ, MALPHAS_MAX_THREADS="1"), check=True)
+
         stress_flags = (
             ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
             if platform.system() == "Linux"
