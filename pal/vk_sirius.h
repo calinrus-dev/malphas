@@ -16,6 +16,19 @@ extern "C" {
 
 #define MALPHAS_SDF_CLIPMAP_DIM   128u
 #define MALPHAS_SDF_CLIPMAP_BYTES (64ULL + 3ULL * 128ULL * 128ULL * 128ULL)
+#define MALPHAS_MAX_EMISSIVE_TRIS 65536u
+
+typedef struct EmissiveTri32GPU {
+    uint32_t inst_idx;
+    uint32_t prim_id;
+    uint32_t mat_idx;
+    uint32_t alias_idx;
+    float    prob;
+    float    area;
+    float    power;
+    float    inv_total_power;
+} EmissiveTri32GPU;
+MALPHAS_STATIC_ASSERT(sizeof(EmissiveTri32GPU) == 32, "EmissiveTri32GPU must be 32 bytes");
 
 typedef struct SdfUpdatePush64GPU {
     uint64_t bda_sdf_clipmap;
@@ -56,14 +69,17 @@ MALPHAS_STATIC_ASSERT(sizeof(SiriusRestirPush128GPU) == 128, "SiriusRestirPush12
 
 typedef struct SiriusDenoisePush64GPU {
     uint64_t bda_res_curr;
-    uint64_t bda_moments;
+    uint64_t bda_moments_curr;
+    uint64_t bda_moments_prev;
+    uint64_t bda_sirius_globals;
     uint32_t half_w;
     uint32_t half_h;
     uint32_t frame_index;
+    uint32_t src_img_slot;
     uint32_t dst_img_slot;
     uint32_t step_size;
+    uint32_t pass_idx;
     uint32_t flags;
-    uint32_t pad[6];
 } SiriusDenoisePush64GPU;
 MALPHAS_STATIC_ASSERT(sizeof(SiriusDenoisePush64GPU) == 64, "SiriusDenoisePush64GPU must be 64 bytes");
 
@@ -76,6 +92,9 @@ void     malphas_vk_sirius_destroy_screen(struct MalphasVkRenderer* r);
 void     malphas_vk_sirius_destroy(struct MalphasVkRenderer* r);
 uint64_t malphas_vk_sirius_sdf_bda(const struct MalphasVkRenderer* r);
 uint32_t malphas_vk_sirius_denoised_slot(const struct MalphasVkRenderer* r);
+void     malphas_vk_sirius_rebuild_emissive_table(struct MalphasVkRenderer* r);
+uint64_t malphas_vk_sirius_emissive_bda(const struct MalphasVkRenderer* r);
+uint32_t malphas_vk_sirius_emissive_count(const struct MalphasVkRenderer* r);
 void     malphas_vk_sirius_record_passes(
     struct MalphasVkRenderer* r,
     void*                     cb_ptr,

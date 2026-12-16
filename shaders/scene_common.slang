@@ -136,6 +136,17 @@ struct SiriusGlobalsGPU {
     uint4    pad; // x=material_count, y=(vp_x | vp_y<<16), z=(vp_w | vp_h<<16), w=inst_cap
 };
 
+struct EmissiveTri32 {
+    uint  inst_idx;
+    uint  prim_id;
+    uint  mat_idx;
+    uint  alias_idx;
+    float prob;
+    float area;
+    float power;
+    float inv_total_power;
+};
+
 struct FrameExt320 {
     float4x4 unjit_view_proj;
     float4x4 inv_unjit_view_proj;
@@ -383,6 +394,26 @@ uint pack_half_gbuf_u32(float3 normal_w, float linear_depth) {
     uint ny = min(uint(nuv.y * 255.0f + 0.5f), 255u);
     uint dh = f32tof16(clamp(linear_depth, 0.0f, 65000.0f)) & 0xFFFFu;
     return nx | (ny << 8u) | (dh << 16u);
+}
+
+float3 clarberg_decode_vis(float2 uv) {
+    float2 s = uv * 2.0f - 1.0f;
+    float u = abs(s.x), v = abs(s.y);
+    float sd = 1.0f - (u + v), r = 1.0f - abs(sd);
+    float phi = (r > 1e-12f) ? (((v - u) / r + 1.0f) * 0.78539816339744830962f) : 0.0f;
+    float z = (sd >= 0.0f) ? (1.0f - r * r) : -(1.0f - r * r);
+    float2 xy = float2(cos(phi), sin(phi)) * (r * sqrt(max(0.0f, 2.0f - r * r)));
+    return normalize(float3((s.x < 0.0f) ? -xy.x : xy.x, (s.y < 0.0f) ? -xy.y : xy.y, z));
+}
+
+bool unpack_half_gbuf_u32(uint packed, out float3 out_n, out float out_depth) {
+    out_n = float3(0.0f, 1.0f, 0.0f);
+    out_depth = 0.0f;
+    if (packed == 0u) return false;
+    float2 nuv = float2(float(packed & 0xFFu), float((packed >> 8u) & 0xFFu)) * (1.0f / 255.0f);
+    out_n = clarberg_decode_vis(nuv);
+    out_depth = f16tof32((packed >> 16u) & 0xFFFFu);
+    return out_depth > 1e-4f;
 }
 
 float3 agx_default_contrast_approx(float3 x) {

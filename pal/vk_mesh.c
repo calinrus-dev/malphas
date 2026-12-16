@@ -509,6 +509,7 @@ void malphas_vk_mesh_pool_destroy(MalphasVkRenderer* r) {
     malphas_vk_destroy_bda_buffer(r, &r->buf_materials);
     r->mesh_count     = 0u;
     r->material_count = 0u;
+    malphas_vk_sirius_rebuild_emissive_table(r);
 }
 
 static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
@@ -609,6 +610,7 @@ static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
                 r->pak_inst_count = icnt;
             }
         }
+        malphas_vk_sirius_rebuild_emissive_table(r);
     }
     free_temp_meshes(loaded, count);
     free(loaded);

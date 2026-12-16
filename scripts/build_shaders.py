@@ -35,6 +35,7 @@ TARGETS = (
     ("shaders/sdf_clipmap.slang", "cs_sdf_clipmap_update", "compute", "sdf_clipmap.comp.spv", (), False),
     ("shaders/sirius_restir.slang", "cs_sirius_restir", "compute", "sirius_restir.comp.spv", (), False),
     ("shaders/sirius_restir.slang", "cs_sirius_restir", "compute", "sirius_restir_rt.comp.spv", ("-DUSE_HW_RAY_QUERY=1",), True),
+    ("shaders/sirius_restir.slang", "cs_sirius_spatial", "compute", "sirius_spatial.comp.spv", (), False),
     ("shaders/sirius_denoise.slang", "cs_sirius_denoise", "compute", "sirius_denoise.comp.spv", (), False),
     ("shaders/gpu_swarm.slang", "cs_swarm_init", "compute", "gpu_swarm_init.comp.spv", (), False),
     ("shaders/gpu_swarm.slang", "cs_swarm_step", "compute", "gpu_swarm_step.comp.spv", (), False),
