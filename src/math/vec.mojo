@@ -15,6 +15,50 @@ struct Vec2f(TrivialRegisterPassable):
     var x: Float32
     var y: Float32
 
+    @always_inline
+    def __add__(self, other: Self) -> Self:
+        return Self(self.x + other.x, self.y + other.y)
+
+    @always_inline
+    def __sub__(self, other: Self) -> Self:
+        return Self(self.x - other.x, self.y - other.y)
+
+    @always_inline
+    def __mul__(self, s: Float32) -> Self:
+        return Self(self.x * s, self.y * s)
+
+    @always_inline
+    def __neg__(self) -> Self:
+        return Self(-self.x, -self.y)
+
+    @always_inline
+    def dot(self, other: Self) -> Float32:
+        return self.x * other.x + self.y * other.y
+
+    @always_inline
+    def length_sq(self) -> Float32:
+        return self.dot(self)
+
+    @always_inline
+    def length(self) -> Float32:
+        return sqrt(self.length_sq())
+
+    @always_inline
+    def normalized(self) -> Self:
+        var l2 = self.length_sq()
+        if l2 <= 1e-20:
+            return Self(1.0, 0.0)
+        var inv = Float32(1.0) / sqrt(l2)
+        return Self(self.x * inv, self.y * inv)
+
+    @always_inline
+    def lerp(self, other: Self, t: Float32) -> Self:
+        return Self(self.x + (other.x - self.x) * t, self.y + (other.y - self.y) * t)
+
+    @always_inline
+    def distance(self, other: Self) -> Float32:
+        return (other - self).length()
+
 
 @fieldwise_init
 struct Vec3f(TrivialRegisterPassable):
@@ -23,8 +67,45 @@ struct Vec3f(TrivialRegisterPassable):
     var z: Float32
 
     @always_inline
+    def __add__(self, other: Self) -> Self:
+        return Self(self.x + other.x, self.y + other.y, self.z + other.z)
+
+    @always_inline
+    def __sub__(self, other: Self) -> Self:
+        return Self(self.x - other.x, self.y - other.y, self.z - other.z)
+
+    @always_inline
+    def __mul__(self, s: Float32) -> Self:
+        return Self(self.x * s, self.y * s, self.z * s)
+
+    @always_inline
+    def __truediv__(self, s: Float32) -> Self:
+        var inv = Float32(1.0) / s
+        return Self(self.x * inv, self.y * inv, self.z * inv)
+
+    @always_inline
+    def __neg__(self) -> Self:
+        return Self(-self.x, -self.y, -self.z)
+
+    @always_inline
     def dot(self, other: Self) -> Float32:
         return self.x * other.x + self.y * other.y + self.z * other.z
+
+    @always_inline
+    def cross(self, other: Self) -> Self:
+        return Self(
+            self.y * other.z - self.z * other.y,
+            self.z * other.x - self.x * other.z,
+            self.x * other.y - self.y * other.x,
+        )
+
+    @always_inline
+    def length_sq(self) -> Float32:
+        return self.dot(self)
+
+    @always_inline
+    def length(self) -> Float32:
+        return sqrt(self.length_sq())
 
     @always_inline
     def normalized(self) -> Self:
@@ -33,6 +114,18 @@ struct Vec3f(TrivialRegisterPassable):
             return Self(0.0, 0.0, 1.0)
         var inv = 1.0 / sqrt(len_sq)
         return Self(self.x * inv, self.y * inv, self.z * inv)
+
+    @always_inline
+    def lerp(self, other: Self, t: Float32) -> Self:
+        return Self(
+            self.x + (other.x - self.x) * t,
+            self.y + (other.y - self.y) * t,
+            self.z + (other.z - self.z) * t,
+        )
+
+    @always_inline
+    def distance(self, other: Self) -> Float32:
+        return (other - self).length()
 
 
 @fieldwise_init

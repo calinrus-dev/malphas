@@ -18,31 +18,31 @@ ROOT = Path(__file__).resolve().parent.parent
 MATH_SMOKE_MOJO = """\"\"\"Standalone smoke test for malphas_math (compiles with ONLY math/).\"\"\"
 
 from std.testing import assert_almost_equal, assert_equal, assert_true, TestSuite
-from math.vec import (
+from math import (
     FOUR_PI,
     HALF_PI,
     INV_FOUR_PI,
     PI,
+    QUARTER_PI,
     TILE_WIDTH,
-    FloatingOriginPos,
-    TileF32,
-    Vec2f,
-    Vec3f,
-    clarberg_oct_decode,
-    clarberg_oct_encode,
-    pack_rgb9e5,
-)
-from math.xform import (
     AabbTile,
+    FloatingOriginPos,
     FrustumSIMD,
     Mat3x4,
     Mat3x4Tile,
+    Quat,
     QuatTile,
+    TileF32,
+    Vec2f,
+    Vec3f,
     aabb_overlap_tile,
     aabb_sphere_overlap_tile,
     aabb_transform_tile,
+    clarberg_oct_decode,
+    clarberg_oct_encode,
     frustum_test_aabb_tile,
     mat3x4_mul_tile,
+    pack_rgb9e5,
     quat_from_yaw_tile,
     quat_mul_tile,
     quat_nlerp_tile,
@@ -79,6 +79,15 @@ def test_math_vec_and_oct_roundtrip() raises:
 
     assert_equal(pack_rgb9e5(0.0, 0.0, 0.0), UInt32(0))
     assert_true(pack_rgb9e5(1.0, 0.5, 0.25) != UInt32(0))
+    var a = Vec3f(1.0, 0.0, 0.0)
+    var b = Vec3f(0.0, 1.0, 0.0)
+    assert_almost_equal(a.cross(b).z, Float32(1.0), atol=1e-5)
+    assert_almost_equal((a + b).length(), Float32(1.4142135), atol=1e-4)
+    var q = Quat.from_yaw(HALF_PI)
+    var m = q.to_mat3x4(Vec3f(2.0, 0.0, 0.0))
+    var tp = m.transform_point(Vec3f(1.0, 0.0, 0.0))
+    assert_almost_equal(tp.x, Float32(2.0), atol=1e-4)
+    assert_almost_equal(tp.z, Float32(-1.0), atol=1e-4)
 
 
 def test_math_xform_simd_kernels() raises:
@@ -155,6 +164,8 @@ CRATES: tuple[StandaloneCrate, ...] = (
     StandaloneCrate("malphas_sirius", "sirius", ("math", "sirius"), "tests/test_sirius_standalone.mojo"),
     StandaloneCrate("malphas_ecs", "ecs", ("math", "ecs"), "tests/test_ecs_standalone.mojo"),
     StandaloneCrate("malphas_physics", "physics", ("math", "physics"), "tests/test_physics_standalone.mojo"),
+    StandaloneCrate("malphas_anim", "anim", ("math", "anim"), "tests/test_anim_standalone.mojo"),
+    StandaloneCrate("malphas_rg", "rg", ("rg",), "tests/test_rg_standalone.mojo"),
 )
 
 
