@@ -147,25 +147,25 @@ def main() raises:
 
 
 @dataclass(frozen=True)
-class StandaloneCrate:
-    crate_name: str
+class StandalonePackage:
+    pkg_name: str
     short_name: str
     allowed_pkgs: tuple[str, ...]
     test_relpath: str | None  # None -> use MATH_SMOKE_MOJO
     src_root: str = "src"
 
 
-CRATES: tuple[StandaloneCrate, ...] = (
-    StandaloneCrate("malphas_math", "math", ("math",), None),
-    StandaloneCrate("malphas_vfs", "vfs", ("vfs",), "tests/test_vfs_standalone.mojo"),
-    StandaloneCrate("malphas_input", "input", ("input",), "tests/test_input_standalone.mojo"),
-    StandaloneCrate("stolas_ui", "ui", ("ui",), "deps/stolas/tests/test_ui_standalone.mojo", "deps/stolas/src"),
-    StandaloneCrate("phoenix_audio", "phx_audio", ("phx_audio",), "deps/phoenix/tests/test_audio.mojo", "deps/phoenix/src"),
-    StandaloneCrate("malphas_sirius", "sirius", ("math", "sirius"), "tests/test_sirius_standalone.mojo"),
-    StandaloneCrate("malphas_ecs", "ecs", ("math", "ecs"), "tests/test_ecs_standalone.mojo"),
-    StandaloneCrate("malphas_physics", "physics", ("math", "physics"), "tests/test_physics_standalone.mojo"),
-    StandaloneCrate("malphas_anim", "anim", ("math", "anim"), "tests/test_anim_standalone.mojo"),
-    StandaloneCrate("malphas_rg", "rg", ("rg",), "tests/test_rg_standalone.mojo"),
+PACKAGES: tuple[StandalonePackage, ...] = (
+    StandalonePackage("malphas_math", "math", ("math",), None),
+    StandalonePackage("malphas_vfs", "vfs", ("vfs",), "tests/test_vfs_standalone.mojo"),
+    StandalonePackage("malphas_input", "input", ("input",), "tests/test_input_standalone.mojo"),
+    StandalonePackage("stolas_ui", "ui", ("ui",), "deps/stolas/tests/test_ui_standalone.mojo", "deps/stolas/src"),
+    StandalonePackage("phoenix_audio", "phx_audio", ("phx_audio",), "deps/phoenix/tests/test_audio.mojo", "deps/phoenix/src"),
+    StandalonePackage("malphas_sirius", "sirius", ("math", "sirius"), "tests/test_sirius_standalone.mojo"),
+    StandalonePackage("malphas_ecs", "ecs", ("math", "ecs"), "tests/test_ecs_standalone.mojo"),
+    StandalonePackage("malphas_physics", "physics", ("math", "physics"), "tests/test_physics_standalone.mojo"),
+    StandalonePackage("malphas_animation", "animation", ("math", "animation"), "tests/test_animation_standalone.mojo"),
+    StandalonePackage("malphas_render_graph", "render_graph", ("render_graph",), "tests/test_render_graph_standalone.mojo"),
 )
 
 
@@ -183,17 +183,17 @@ def resolve_mojo_executable(root: Path) -> list[str]:
     raise RuntimeError("mojo compiler not found in PATH and pixi is unavailable")
 
 
-def verify_crate(root: Path, mojo_cmd: list[str], crate: StandaloneCrate) -> tuple[bool, float, str]:
+def verify_package(root: Path, mojo_cmd: list[str], pkg_spec: StandalonePackage) -> tuple[bool, float, str]:
     t0 = time.perf_counter()
-    with tempfile.TemporaryDirectory(prefix=f"malphas_isolated_{crate.short_name}_") as tmp_str:
+    with tempfile.TemporaryDirectory(prefix=f"malphas_isolated_{pkg_spec.short_name}_") as tmp_str:
         tmp_root = Path(tmp_str)
         inc_dir = tmp_root / "inc"
         run_dir = tmp_root / "runner"
         inc_dir.mkdir(parents=True, exist_ok=True)
         run_dir.mkdir(parents=True, exist_ok=True)
 
-        for pkg in crate.allowed_pkgs:
-            src_pkg = root / crate.src_root / pkg
+        for pkg in pkg_spec.allowed_pkgs:
+            src_pkg = root / pkg_spec.src_root / pkg
             if not src_pkg.is_dir():
                 return False, 0.0, f"missing source package directory: {src_pkg}"
             shutil.copytree(
@@ -202,11 +202,11 @@ def verify_crate(root: Path, mojo_cmd: list[str], crate: StandaloneCrate) -> tup
                 ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
             )
 
-        if crate.test_relpath is None:
+        if pkg_spec.test_relpath is None:
             entry_path = run_dir / "test_math_standalone.mojo"
             entry_path.write_text(MATH_SMOKE_MOJO, encoding="utf-8")
         else:
-            src_test = root / crate.test_relpath
+            src_test = root / pkg_spec.test_relpath
             if not src_test.is_file():
                 return False, 0.0, f"missing standalone test file: {src_test}"
             entry_path = run_dir / src_test.name
@@ -238,38 +238,38 @@ def main() -> int:
     try:
         mojo_cmd = resolve_mojo_executable(root)
     except RuntimeError as exc:
-        print(f"FAIL STANDALONE CRATES | {exc}", file=sys.stderr)
+        print(f"FAIL STANDALONE PACKAGES | {exc}", file=sys.stderr)
         return 1
 
-    print("=== Standalone Isolated Mojo Crate Verification ===")
+    print("=== Standalone Isolated Mojo Package Verification ===")
     passed = 0
     failed_names: list[str] = []
 
-    for idx, crate in enumerate(CRATES, start=1):
-        deps_str = ", ".join(crate.allowed_pkgs)
-        ok, elapsed, detail = verify_crate(root, mojo_cmd, crate)
+    for idx, pkg_spec in enumerate(PACKAGES, start=1):
+        deps_str = ", ".join(pkg_spec.allowed_pkgs)
+        ok, elapsed, detail = verify_package(root, mojo_cmd, pkg_spec)
         if ok:
             passed += 1
-            print(f"  [{idx}/{len(CRATES)}] {crate.crate_name:<15} (isolated -I: {deps_str:<13}) PASS ({elapsed:.2f}s)")
+            print(f"  [{idx}/{len(PACKAGES)}] {pkg_spec.pkg_name:<15} (isolated -I: {deps_str:<13}) PASS ({elapsed:.2f}s)")
         else:
-            failed_names.append(crate.crate_name)
+            failed_names.append(pkg_spec.pkg_name)
             print(
-                f"  [{idx}/{len(CRATES)}] {crate.crate_name:<15} (isolated -I: {deps_str:<13}) FAIL ({elapsed:.2f}s)",
+                f"  [{idx}/{len(PACKAGES)}] {pkg_spec.pkg_name:<15} (isolated -I: {deps_str:<13}) FAIL ({elapsed:.2f}s)",
                 file=sys.stderr,
             )
-            print(f"--- {crate.crate_name} failure output ---\n{detail}\n---", file=sys.stderr)
+            print(f"--- {pkg_spec.pkg_name} failure output ---\n{detail}\n---", file=sys.stderr)
 
-    names_csv = ", ".join(c.short_name for c in CRATES)
+    names_csv = ", ".join(c.short_name for c in PACKAGES)
     if failed_names:
         print(
-            f"\nFAIL STANDALONE CRATES | {passed}/{len(CRATES)} isolated Mojo libraries verified "
+            f"\nFAIL STANDALONE PACKAGES | {passed}/{len(PACKAGES)} isolated Mojo packages verified "
             f"(failed: {', '.join(failed_names)})",
             file=sys.stderr,
         )
         return 1
 
     print(
-        f"\nPASS STANDALONE CRATES | {passed}/{len(CRATES)} isolated Mojo libraries verified ({names_csv})"
+        f"\nPASS STANDALONE PACKAGES | {passed}/{len(PACKAGES)} isolated Mojo packages verified ({names_csv})"
     )
     return 0
 

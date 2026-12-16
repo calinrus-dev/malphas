@@ -25,13 +25,13 @@ STANDALONE_PACKAGES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("math", "src", ()),
     ("vfs", "src", ()),
     ("input", "src", ()),
-    ("rg", "src", ()),
+    ("render_graph", "src", ()),
     ("ui", "deps/stolas/src", ()),
     ("phx_audio", "deps/phoenix/src", ()),
     ("sirius", "src", ("math",)),
     ("ecs", "src", ("math",)),
     ("physics", "src", ("math",)),
-    ("anim", "src", ("math",)),
+    ("animation", "src", ("math",)),
 )
 
 CONSUMER_SMOKE_MOJO = """\"\"\"Out-of-tree consumer smoke test using ONLY precompiled .mojoc packages (zero src/ access).\"\"\"
@@ -41,7 +41,7 @@ from std.ffi import external_call
 from math import Vec3f, Quat, TILE_WIDTH, verify_xform_layouts
 from vfs import MpakReader, MpakSlice, VFS_OK, mpak_open, mpak_read_slice, verify_vfs_layouts
 from input import InputActionMap, verify_input_layouts
-from rg import RenderGraph, rg_reset, verify_render_graph_layouts
+from render_graph import RenderGraph, rg_reset, verify_render_graph_layouts
 from ui import UI_ATLAS_W, UI_ATLAS_H, verify_all_ui_layouts
 from phx_audio import AcousticEnvProbe, AudioArena, Fdtd2DSolver
 from sirius import (
@@ -61,7 +61,7 @@ from physics import (
     physics_world_required_bytes,
     verify_physics_layouts,
 )
-from anim import AnimStateMachine, PoseBuffer, verify_anim_core_layouts
+from animation import AnimStateMachine, PoseBuffer, verify_anim_core_layouts
 
 
 def main() raises:

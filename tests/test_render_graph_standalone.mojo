@@ -1,7 +1,7 @@
-"""Standalone isolated verification test for `malphas_rg` (0 dependencies)."""
+"""Standalone isolated verification test for `malphas_render_graph` (0 dependencies)."""
 
 from std.testing import TestSuite, assert_equal, assert_true
-from rg import (
+from render_graph import (
     RG_PASS_COMPUTE,
     RG_PASS_GRAPHICS,
     RG_PASS_TRANSFER,

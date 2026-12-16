@@ -49,27 +49,27 @@ Malphas splits `src/` into **eight physically isolated standalone Mojo libraries
 
 ### Standalone Library Matrix
 
-Every standalone library compiles and passes its test suite inside a clean temporary `-I` directory containing **only** its allowed package(s) — verified by [`scripts/check_standalone_crates.py`](../scripts/check_standalone_crates.py) (`pixi run test-standalone`):
+Every standalone package compiles and passes its test suite inside a clean temporary `-I` directory containing **only** its allowed package(s) — verified by [`scripts/check_standalone_packages.py`](../scripts/check_standalone_packages.py) (`pixi run test-standalone`):
 
 | Library / Layer | Path | Allowed Engine Imports | Isolation Contract |
 | :--- | :--- | :--- | :--- |
 | **`malphas_math`** *(Standalone)* | `src/math/` | `math` only | Zero internal deps. Deterministic `W = 8` SIMD math, floating-origin, Clarberg oct, `RGB9E5`. |
 | **`malphas_vfs`** *(Standalone)* | `src/vfs/` | `vfs` only | Zero internal deps. `.mpak` archives, generational `AssetRegistry`, `.mscene` binary scenes (uses caller-supplied C-ABI alloc/IO fn pointers). |
 | **`malphas_input`** *(Standalone)* | `src/input/` | `input` only | Zero internal deps. Context-layered Action/Axis input, chords, deadzones, buffering, live rebinding over 16B `RawInputEvent`. |
-| **`malphas_rg`** *(Standalone)* | `src/rg/` | `rg` only | Zero internal deps. Zero-heap declarative Render Graph DAG compiler (`synchronization2` barriers, dead-pass culling, transient VRAM aliasing). |
+| **`malphas_render_graph`** *(Standalone)* | `src/render_graph/` | `render_graph` only | Zero internal deps. Zero-heap declarative Render Graph DAG compiler (`synchronization2` barriers, dead-pass culling, transient VRAM aliasing). |
 | **`stolas_ui`** *(External Submodule)* | `deps/stolas/src/ui/` | `ui` only | Zero internal deps. GPU-agnostic 64B SDF primitives (`UI_FLAG_BACKDROP_BLUR`, `UI_FLAG_HOVER_REVEAL`), `MUIA0001` `1024x1024` baked SDF font/icon atlas (`UiFontMetrics` + `512x512` embedded fallback), flex layout, scroll, splitters, `#RRGGBB`+HSV color picker, widgets, Z-overlays. |
 | **`phoenix_audio`** *(External Submodule)* | `deps/phoenix/src/phx_audio/` | `phx_audio` only | Zero internal deps. Zero-heap FOA/HRTF spatial DSP, 8x8 FDN reverb, `W=8` SIMD modal/waveguide physical synthesis, 2D/3D FDTD room acoustics, ITU-R BS.1770-4 true-peak limiter. |
 | **`malphas_sirius`** *(Standalone)* | `src/sirius/` | `math`, `sirius` | Depends only on `math`. 32B `LightGuideCell`, lossless invertible spatial key, 2-choice `fmix64`, EMA, defensive MIS, 32B `SiriusReservoir` ReSTIR WRS, bilateral denoiser weights, Tier 0 `128^3` 3-cascade Global SDF Clipmap. |
 | **`malphas_ecs`** *(Standalone)* | `src/ecs/` | `math`, `ecs` | Depends only on `math`. Planar SoA ECS, `AccessSpec` auto-DAG, `(IsA, Prefab)`, packed 32B `Aabb32` `SpatialGrid`, `BoneStreamArena`, exact-handle binary snapshots. |
 | **`malphas_physics`** *(Standalone)* | `src/physics/` | `math`, `physics` | Depends only on `math`. 64B Planar SoA rigid-body dynamics, zero-FFI buffer-backed init, spatial hash broadphase, Sequential Impulse + Coulomb friction, `Fixed`/`Distance`/`Hinge` joints, trigger/collision ECS event buffers, fixed-timestep interpolation, `0`-write sleeping islands, `TriMesh` ray/sphere colliders, 3D raycast/spherecast/overlap. |
-| **`malphas_anim`** *(Standalone)* | `src/anim/` | `math`, `anim` | Depends only on `math`. `SkeletonAsset` (bind pose + inverse bind matrices, zero-FFI buffer-backed init), SoA `AnimClipAsset`, Hermite/Ease/Linear curves, `PoseBuffer`, `BoneMask` partial-body layers, crossfade/additive blending, loop-continuous `RootMotionDelta`, zero-heap `AnimStateMachine`, analytic Two-Bone IK & LookAt IK. |
+| **`malphas_animation`** *(Standalone)* | `src/animation/` | `math`, `animation` | Depends only on `math`. `SkeletonAsset` (bind pose + inverse bind matrices, zero-FFI buffer-backed init), SoA `AnimClipAsset`, Hermite/Ease/Linear curves, `PoseBuffer`, `BoneMask` partial-body layers, crossfade/additive blending, loop-continuous `RootMotionDelta`, zero-heap `AnimStateMachine`, analytic Two-Bone IK & LookAt IK. |
 | **Platform ABI** | `src/abi/` | `abi` only | Binary ABI mirrors (`MalphasHostTable`, `MalphasHostIoTable`, `MalphasAudioTable`, `MalphasFrameState`, `MalphasVkCaps`, `MalphasInputEvent`) and `comptime` assertions. |
 | **Spatial Audio Bridge** | `src/audio/` | `abi`, `math`, `phx_audio`, `audio` | PAL-backed 64-voice FOA/HRTF spatial world, 4× modal material impact banks, Vulkan GPU / CPU FDTD room IR baking & live `AcousticEnvProbe` calibration. Never imports `editor`. |
 | **Vulkan RHI** | `src/rhi/` | `abi`, `math`, `ecs`, `sirius`, `rhi` | Zero-extract GPU scene mirror (`UploadRing[2]`), `FramePushConstants128`, Visibility Buffer & 3D gizmo projection. Never imports `editor`. |
 | **Standalone Player** | `src/entry_player.mojo` | `abi`, `math`, `vfs`, `input`, `audio`, `phx_audio`, `physics`, `ui`, `ecs`, `sirius`, `rhi` | Strictly **0 bytes** of `src/editor/` in compiled player binaries. |
 | **Visual Workbench** | `src/editor/`, `src/entry_editor.mojo` | All runtime layers + `editor` | Never imported by any runtime layer or `entry_player.mojo`. |
 
-Static import layering, freestanding rules, file-size caps, and clean nomenclature are audited automatically by [`scripts/check_hygiene.py`](../scripts/check_hygiene.py), [`scripts/verify_abi.py`](../scripts/verify_abi.py), and [`scripts/check_standalone_crates.py`](../scripts/check_standalone_crates.py).
+Static import layering, freestanding rules, file-size caps, and clean nomenclature are audited automatically by [`scripts/check_hygiene.py`](../scripts/check_hygiene.py), [`scripts/verify_abi.py`](../scripts/verify_abi.py), and [`scripts/check_standalone_packages.py`](../scripts/check_standalone_packages.py).
 
 ---
 

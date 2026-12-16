@@ -1,4 +1,4 @@
-"""Core freestanding types for `malphas_anim` (depends only on `math`)."""
+"""Core freestanding types for `malphas_animation` (depends only on `math`)."""
 
 from std.sys import size_of
 from math.vec import Vec3f

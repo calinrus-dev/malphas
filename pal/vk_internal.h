@@ -16,6 +16,8 @@
 #include "vk_taa_post.h"
 #include "vk_swarm.h"
 #include "vk_tex.h"
+#include "vk_ibl.h"
+#include "vk_skin.h"
 #include "vk_pipeline_types.h"
 
 /* GPU BDA shader structs matching shaders/visibility.slang, scene_scatter.slang & ui_sdf.slang */
@@ -366,11 +368,13 @@ typedef struct MalphasVkRenderer {
     BdaBuffer         buf_pick[FRAMES_IN_FLIGHT];
     BdaBuffer         buf_sirius_globals[FRAMES_IN_FLIGHT];
     BdaBuffer         buf_guide_readback[FRAMES_IN_FLIGHT];
-    struct MalphasVkSirius*   sirius_p3;
+    struct MalphasVkSirius*   sirius;
     struct MalphasVkPost*     post;
     struct MalphasVkSpecular* specular;
     struct MalphasVkTaaPost*  taa_post;
     struct MalphasVkSwarmExt* swarm_ext;
+    struct MalphasVkIbl*      ibl;
+    struct MalphasVkSkin*     skin;
     PFN_vkDestroySurfaceKHR                      destroy_surface;
     PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR get_surf_caps;
     PFN_vkGetPhysicalDeviceSurfaceFormatsKHR     get_surf_fmts;
@@ -439,6 +443,7 @@ typedef struct MalphasVkRenderer {
     PFN_vkCmdCopyImageToBuffer                   cmd_copy_img_to_buf;
     PFN_vkCmdBlitImage                           cmd_blit_img;
     PFN_vkCmdBindIndexBuffer                     cmd_bind_index_buf;
+    PFN_vkCmdDrawIndexed                         cmd_draw_indexed;
     PFN_vkCmdDrawIndexedIndirectCount            cmd_draw_indexed_indirect_count;
     PFN_vkCreateQueryPool                        create_query_pool;
     PFN_vkDestroyQueryPool                       destroy_query_pool;

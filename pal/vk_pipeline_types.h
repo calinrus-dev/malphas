@@ -322,6 +322,7 @@ typedef void     (VK_CALL *PFN_vkCmdCopyBufferToImage)(VkCommandBuffer, VkBuffer
 typedef void     (VK_CALL *PFN_vkCmdCopyImageToBuffer)(VkCommandBuffer, VkImage, uint32_t, VkBuffer, uint32_t, const VkBufferImageCopy*);
 typedef void     (VK_CALL *PFN_vkCmdBlitImage)(VkCommandBuffer, VkImage, uint32_t, VkImage, uint32_t, uint32_t, const VkImageBlit*, uint32_t);
 typedef void     (VK_CALL *PFN_vkCmdBindIndexBuffer)(VkCommandBuffer, VkBuffer, VkDeviceSize, uint32_t);
+typedef void     (VK_CALL *PFN_vkCmdDrawIndexed)(VkCommandBuffer, uint32_t, uint32_t, uint32_t, int32_t, uint32_t);
 typedef void     (VK_CALL *PFN_vkCmdDrawIndexedIndirectCount)(VkCommandBuffer, VkBuffer, VkDeviceSize, VkBuffer, VkDeviceSize, uint32_t, uint32_t);
 typedef VkResult (VK_CALL *PFN_vkCreateQueryPool)(VkDevice, const VkQueryPoolCreateInfo*, const void*, VkQueryPool*);
 typedef void     (VK_CALL *PFN_vkDestroyQueryPool)(VkDevice, VkQueryPool, const void*);

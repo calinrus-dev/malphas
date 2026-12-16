@@ -482,6 +482,7 @@ int main(int argc, char** argv) {
             fprintf(stderr, "warn: failed to configure --swarm %u\n", swarm_n);
         }
         malphas_vk_renderer_set_env(vk_renderer, bench.outdoor_sky, bench.sun_override ? bench.sun_dir : NULL);
+        if (bench.hdri_path) (void)malphas_vk_renderer_load_hdri(vk_renderer, shader_dir, bench.hdri_path);
         MalphasBenchStats bench_stats;
         malphas_bench_stats_init(&bench_stats, bench.bench_frames);
         const int inotify_fd = setup_inotify_watch(core_lib);

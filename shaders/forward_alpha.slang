@@ -56,7 +56,7 @@ AlphaVSOut vs_forward_alpha(uint vid : SV_VertexID, uint inst_id : SV_StartInsta
 }
 
 [shader("fragment")]
-float4 fs_forward_alpha(AlphaVSOut input) : SV_Target0 {
+float4 fs_forward_alpha(AlphaVSOut input, float4 frag_coord : SV_Position) : SV_Target0 {
     float3 N = normalize(input.world_n);
     float3 cam_pos = (pc.bda_camera != nullptr) ? pc.bda_camera->cam_local_m : float3(0.0f, 2.0f, 5.0f);
     float3 V = normalize(cam_pos - input.world_p);
@@ -75,11 +75,15 @@ float4 fs_forward_alpha(AlphaVSOut input) : SV_Target0 {
         rough  = clamp(mat.roughness, 0.04f, 0.90f);
         GpuMaterialTexInfo16* tinfos = (GpuMaterialTexInfo16*)(pc.bda_sirius_globals[0].bda_materials + uint64_t(MAX_GPU_MATERIALS_GPU) * 32ULL);
         GpuMaterialTexInfo16 ti = tinfos[midx];
+        uint packed_a = (ti.flags >> 16u) & 0xFFu;
+        if (packed_a > 0u && packed_a < 255u) {
+            alpha = float(packed_a) * (1.0f / 255.0f);
+        }
         if ((ti.flags & 1u) != 0u && ti.albedo_slot < 4096u) {
             float4 s = g_bindless_textures[NonUniformResourceIndex(ti.albedo_slot)]
                 .Sample(g_bindless_samplers[1], input.uv * ti.uv_scale);
             albedo *= s.rgb;
-            alpha = saturate(s.a);
+            alpha = saturate(alpha * s.a);
         }
     }
 
@@ -92,8 +96,17 @@ float4 fs_forward_alpha(AlphaVSOut input) : SV_Target0 {
     float d_den = ndh * ndh * (a2 - 1.0f) + 1.0f;
     float spec = (a2 / max(PI * d_den * d_den, 1e-5f)) * fresnel * max(dot(N, sun), 0.0f);
 
-    float3 env = eval_physical_sky(R, sun, 1u) * 0.65f;
-    float3 col = albedo * 0.15f + env * fresnel + float3(5.85f, 4.45f, 2.75f) * spec;
-    float out_a = saturate(max(alpha, fresnel));
+    uint64_t ext_bda = (pc.bda_sirius_globals != nullptr) ? pc.bda_sirius_globals[0].bda_radiance_staging : 0ULL;
+    FrameExt320* ext = (FrameExt320*)ext_bda;
+    bool has_ibl = (ext_bda != 0ULL && ext[0].pad.x < 4096u && ext[0].pad.y > 0u);
+    float3 env = has_ibl
+        ? g_bindless_textures[NonUniformResourceIndex(ext[0].pad.x)]
+              .SampleLevel(g_bindless_samplers[1], equirect_uv_from_dir(R), rough * float(ext[0].pad.y - 1u)).rgb
+        : eval_physical_sky(R, sun, 1u) * 0.65f;
+
+    // Beer-Lambert glass absorption tint (thicker optical path at grazing angles)
+    float3 absorb = exp(-(1.0f - saturate(albedo)) * (0.45f / max(ndv, 0.25f)));
+    float3 col = albedo * absorb * 0.22f + env * fresnel + float3(5.85f, 4.45f, 2.75f) * spec;
+    float out_a = saturate(max(alpha, fresnel * 0.85f));
     return float4(max(col, float3(0.0f, 0.0f, 0.0f)), out_a);
 }

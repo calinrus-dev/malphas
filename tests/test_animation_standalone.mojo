@@ -1,9 +1,9 @@
-"""Standalone isolated verification test for `malphas_anim` (depends ONLY on `math`, zero FFI)."""
+"""Standalone isolated verification test for `malphas_animation` (depends ONLY on `math`, zero FFI)."""
 
 from std.collections import List
 from std.testing import TestSuite, assert_almost_equal, assert_equal, assert_true
 from math import HALF_PI, Mat3x4, Quat, Vec3f
-from anim import (
+from animation import (
     CURVE_CUBIC_HERMITE,
     CURVE_LINEAR,
     WRAP_LOOP,

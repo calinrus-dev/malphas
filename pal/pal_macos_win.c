@@ -53,6 +53,7 @@ int32_t malphas_macos_run_workbench(const MalphasMacosRunDesc* d) {
     if (d->swarm_n > 0u) (void)malphas_vk_renderer_set_swarm(vk_renderer, d->swarm_n, d->swarm_mode);
     if (d->bench) {
         malphas_vk_renderer_set_env(vk_renderer, d->bench->outdoor_sky, d->bench->sun_override ? d->bench->sun_dir : NULL);
+        if (d->bench->hdri_path) (void)malphas_vk_renderer_load_hdri(vk_renderer, d->shader_dir, d->bench->hdri_path);
     }
 
     MalphasBenchStats stats;

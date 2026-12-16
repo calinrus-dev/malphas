@@ -185,6 +185,7 @@ static int32_t load_device_dispatch(MalphasVkRenderer* r, PFN_vkGetDeviceProcAdd
     LOAD_DEV(cmd_copy_img_to_buf,   PFN_vkCmdCopyImageToBuffer,       "vkCmdCopyImageToBuffer");
     LOAD_DEV(cmd_blit_img,          PFN_vkCmdBlitImage,               "vkCmdBlitImage");
     LOAD_DEV(cmd_bind_index_buf,    PFN_vkCmdBindIndexBuffer,         "vkCmdBindIndexBuffer");
+    LOAD_DEV(cmd_draw_indexed,      PFN_vkCmdDrawIndexed,             "vkCmdDrawIndexed");
     LOAD_DEV(create_query_pool,     PFN_vkCreateQueryPool,            "vkCreateQueryPool");
     LOAD_DEV(destroy_query_pool,    PFN_vkDestroyQueryPool,           "vkDestroyQueryPool");
     LOAD_DEV(cmd_reset_query_pool,  PFN_vkCmdResetQueryPool,          "vkCmdResetQueryPool");

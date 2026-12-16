@@ -47,15 +47,15 @@ struct MalphasVkSirius {
 
 static struct MalphasVkSirius* sirius_ensure(MalphasVkRenderer* r) {
     if (!r) return NULL;
-    if (!r->sirius_p3) {
-        r->sirius_p3 = (struct MalphasVkSirius*)calloc(1u, sizeof(struct MalphasVkSirius));
-        if (r->sirius_p3) {
-            r->sirius_p3->gi_storage_slot[0] = MALPHAS_BINDLESS_INVALID_SLOT;
-            r->sirius_p3->gi_storage_slot[1] = MALPHAS_BINDLESS_INVALID_SLOT;
-            r->sirius_p3->gi_sampled_slot    = MALPHAS_BINDLESS_INVALID_SLOT;
+    if (!r->sirius) {
+        r->sirius = (struct MalphasVkSirius*)calloc(1u, sizeof(struct MalphasVkSirius));
+        if (r->sirius) {
+            r->sirius->gi_storage_slot[0] = MALPHAS_BINDLESS_INVALID_SLOT;
+            r->sirius->gi_storage_slot[1] = MALPHAS_BINDLESS_INVALID_SLOT;
+            r->sirius->gi_sampled_slot    = MALPHAS_BINDLESS_INVALID_SLOT;
         }
     }
-    return r->sirius_p3;
+    return r->sirius;
 }
 
 /* Builds O(N) Vose Alias Table of world-space emissive triangles (32B EmissiveTri32GPU each). */
@@ -198,16 +198,16 @@ void malphas_vk_sirius_rebuild_emissive_table(MalphasVkRenderer* r) {
 }
 
 uint64_t malphas_vk_sirius_emissive_bda(const MalphasVkRenderer* r) {
-    return (r && r->sirius_p3 && r->sirius_p3->emissive_tri_count > 0u) ? r->sirius_p3->buf_emissive_tris.bda : 0ULL;
+    return (r && r->sirius && r->sirius->emissive_tri_count > 0u) ? r->sirius->buf_emissive_tris.bda : 0ULL;
 }
 
 uint32_t malphas_vk_sirius_emissive_count(const MalphasVkRenderer* r) {
-    return (r && r->sirius_p3) ? r->sirius_p3->emissive_tri_count : 0u;
+    return (r && r->sirius) ? r->sirius->emissive_tri_count : 0u;
 }
 
 void malphas_vk_sirius_destroy_screen(MalphasVkRenderer* r) {
-    if (!r || !r->sirius_p3 || !r->device) return;
-    struct MalphasVkSirius* s = r->sirius_p3;
+    if (!r || !r->sirius || !r->device) return;
+    struct MalphasVkSirius* s = r->sirius;
     for (uint32_t k = 0u; k < 2u; ++k) {
         if (s->gi_storage_slot[k] != MALPHAS_BINDLESS_INVALID_SLOT) {
             malphas_vk_bindless_free_storage_image(r, s->gi_storage_slot[k]);
@@ -367,8 +367,8 @@ int32_t malphas_vk_sirius_create_pipelines(MalphasVkRenderer* r, const MalphasVk
 }
 
 void malphas_vk_sirius_destroy_pipelines(MalphasVkRenderer* r) {
-    if (!r || !r->sirius_p3 || !r->device) return;
-    struct MalphasVkSirius* s = r->sirius_p3;
+    if (!r || !r->sirius || !r->device) return;
+    struct MalphasVkSirius* s = r->sirius;
     if (s->sdf_pipe)        { r->destroy_pipe(r->device, s->sdf_pipe, NULL);        s->sdf_pipe = 0; }
     if (s->restir_pipe_on)  { r->destroy_pipe(r->device, s->restir_pipe_on, NULL);  s->restir_pipe_on = 0; }
     if (s->restir_pipe_off) { r->destroy_pipe(r->device, s->restir_pipe_off, NULL); s->restir_pipe_off = 0; }
@@ -380,24 +380,24 @@ void malphas_vk_sirius_destroy_pipelines(MalphasVkRenderer* r) {
 }
 
 void malphas_vk_sirius_destroy(MalphasVkRenderer* r) {
-    if (!r || !r->sirius_p3) return;
+    if (!r || !r->sirius) return;
     malphas_vk_sirius_destroy_screen(r);
     malphas_vk_sirius_destroy_pipelines(r);
-    malphas_vk_destroy_bda_buffer(r, &r->sirius_p3->buf_sdf_clipmap);
-    malphas_vk_destroy_bda_buffer(r, &r->sirius_p3->buf_emissive_tris);
-    free(r->sirius_p3);
-    r->sirius_p3 = NULL;
+    malphas_vk_destroy_bda_buffer(r, &r->sirius->buf_sdf_clipmap);
+    malphas_vk_destroy_bda_buffer(r, &r->sirius->buf_emissive_tris);
+    free(r->sirius);
+    r->sirius = NULL;
 }
 
 uint64_t malphas_vk_sirius_sdf_bda(const MalphasVkRenderer* r) {
-    return (r && r->sirius_p3) ? r->sirius_p3->buf_sdf_clipmap.bda : 0ULL;
+    return (r && r->sirius) ? r->sirius->buf_sdf_clipmap.bda : 0ULL;
 }
 
 uint32_t malphas_vk_sirius_denoised_slot(const MalphasVkRenderer* r) {
-    if (!r || !r->sirius_p3 || !r->sirius_p3->restir_pipe_on || !r->sirius_p3->denoise_pipe) {
+    if (!r || !r->sirius || !r->sirius->restir_pipe_on || !r->sirius->denoise_pipe) {
         return MALPHAS_BINDLESS_INVALID_SLOT;
     }
-    return r->sirius_p3->gi_sampled_slot;
+    return r->sirius->gi_sampled_slot;
 }
 
 static void emit_compute_mem_barrier(MalphasVkRenderer* r, VkCommandBuffer cb) {
@@ -426,7 +426,7 @@ void malphas_vk_sirius_record_passes(
     VkCommandBuffer cb = (VkCommandBuffer)cb_ptr;
     MalphasRgPlan* rg  = &r->rg_plan;
     const FramePushConstants128GPU* pc = (const FramePushConstants128GPU*)pc_128;
-    struct MalphasVkSirius* s = r->sirius_p3;
+    struct MalphasVkSirius* s = r->sirius;
 
     /* Pass 7: Sirius Soft Invalidation + Optional Tier 0 SDF Clipmap */
     malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_sir_inv);

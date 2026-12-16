@@ -92,6 +92,11 @@ int32_t malphas_bench_parse_arg(MalphasBenchConfig* cfg, int argc, char** argv, 
         *io_idx = i;
         return 1;
     }
+    if (strcmp(a, "--hdri") == 0 && i + 1 < argc) {
+        cfg->hdri_path = argv[++i];
+        *io_idx = i;
+        return 1;
+    }
     return 0;
 }
 

@@ -57,6 +57,8 @@ TARGETS = (
     ("shaders/gpu_swarm.slang", "cs_swarm_init", "compute", "gpu_swarm_init.comp.spv", (), False),
     ("shaders/gpu_swarm.slang", "cs_swarm_step", "compute", "gpu_swarm_step.comp.spv", (), False),
     ("shaders/rt_tlas_instances.slang", "cs_build_tlas_instances", "compute", "rt_tlas_instances.comp.spv", (), False),
+    ("shaders/ibl_prefilter.slang", "cs_ibl_prefilter", "compute", "ibl_prefilter.comp.spv", (), False),
+    ("shaders/skinning.slang", "cs_skin_mesh", "compute", "skinning.comp.spv", (), False),
 )
 
 
