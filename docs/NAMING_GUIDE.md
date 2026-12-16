@@ -35,17 +35,14 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 | Compile-time constants | `UPPER_SNAKE_CASE` via `comptime` | `comptime FRAMES_IN_FLIGHT = 2` |
 | C ABI types (`pal/*.h`) | `Malphas` + `PascalCase` | `MalphasHostTable`, `MalphasFrameState` |
 | C ABI constants and macros | `MALPHAS_` + `UPPER_SNAKE_CASE` | `MALPHAS_KEY_ESC`, `MALPHAS_MAX_THREADS` |
-| Shader entry points | `vs_*`, `fs_*`, `cs_*` | `cs_sirius_update`, `cs_sirius_denoise`, `vs_ui` |
+| Shader entry points | `vs_*`, `fs_*`, `cs_*` | `cs_sirius_update`, `vs_ui` |
 
-- Use `mecs_*` and `mphys_*` for the external C11 SDK. A `View` borrows storage from its world. A `required_bytes` query includes alignment and control storage.
+- Use `mecs_*` and `mphys_*` for the C11 SDK, and `malphas-ecs` and `malphas-physics` for pkg-config.
 - **Prefix by owner.** Public free functions carry their library prefix (`ecs_`, `ui_`, `sirius_`, `rhi_`, `vfs_`/`mpak_`/`mscene_`). Exported C ABI symbols use `malphas_`.
-- Use `malphas_android_*` for Android host functions. Keep Player exports platform-independent (`malphas_init`, `malphas_tick`, `malphas_shutdown`).
 - **Name the unit or layout when it matters.** Sizes and layouts are part of the name only when they are part of the contract: `FramePushConstants128`, `LightGuideBucket128`, `Aabb32`, `CompMask256`.
-- In the Player ABI, `reload` preserves an existing world. A fresh restart means `shutdown` followed by `init`.
 - **No opaque abbreviations.** Do not use `Mgr`, `Manager`, `Util`, `Helper`, `Misc`, `FS`, `Tmp`, or `Data2`. Use what the thing does: `AssetRegistry`, not `AssetMgr`; `vfs`, not `FS`. Established domain acronyms (`SoA`, `AABB`, `BDA`, `SDF`, `MTSDF`, `PIE`, `DAG`, `LRU`, `EMA`, `MIS`) are allowed.
 - **No version or age suffixes.** Identifiers never end in `_v2`, `_v5`, `_new`, `_old`, `_tmp`, or `_legacy`. Replace the old symbol instead of adding a sibling. **(gated for `_vN`)**
 - **Qualifiers describe the algorithm, not its speed.** Prefer `_approx`, `_minimax`, `_simd`, `_tile` to `_fast`. Existing `_fast` names (`sincos_tile_fast`) are kept for API stability; do not add new ones.
-- Use `--headless-check` for a PAL probe, `--check-player` for the POSIX Player lifecycle and `--headless-render` for GPU rendering without a window.
 - **Format magics and version fields are data, not names.** `"MSCENE01"`, `"MALPSNAP"`, and `SNAPSHOT_VERSION` encode on-disk format revisions and are allowed.
 
 ## 3. Mojo Idioms (Mojo 1.2.0+)
@@ -57,21 +54,15 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 - Use Mojo ecosystem terminology (**package**, `.mojoc`) everywhere — never Rust/Cargo packaging terms. **(gated)**
 - No Python interop, OS stdlib I/O, or `parallelize` in `src/`. All platform services go through `MalphasHostTable` / `MalphasHostIoTable`.
 
-Benchmark fields use `_us` for per-pass microseconds and `_ms` for frame milliseconds. Label rates derived from GPU pass sums as GPU FPS equivalents.
-
 ## 4. Files and Directories
 
-- One library per directory under `src/`; the facade file matches the library (`packages/ecs/world.mojo`, `packages/sirius/sirius.mojo`, `packages/vfs/vfs.mojo`; external UI facade at `deps/stolas/src/ui/ui.mojo`).
+- One library per directory under `packages/`; the facade file matches the library (`packages/ecs/world.mojo`, `packages/sirius/sirius.mojo`, `packages/vfs/vfs.mojo`; external UI facade at `deps/stolas/src/ui/ui.mojo`).
 - Name files after what they contain (`world_snapshot.mojo`, `vk_renderer.c`), never after a version, milestone, or date (`*_v2.mojo`, `*_new.c`, `test_<milestone>_*.mojo`).
-- Use `malphas-ecs` and `malphas-physics` as pkg-config names. Their linker names use underscores. Include the CPU baseline in archive names.
 - Tests are named for the library or behavior they cover: `tests/test_ecs_standalone.mojo`, `tests/test_subsystems.mojo`.
-- **Shader assets.** Keep identical entry points and filenames across platforms. The Android variants live under `build/android-arm64-player/shaders/`.
 
 ## 5. Documentation and Comments
-
-Use the glTF sampler names `LINEAR`, `STEP` and `CUBICSPLINE` verbatim in import errors. Include the animation and channel indices so artists can locate unnamed clips.
 
 - Concise technical English. Describe what the code does and the contract it holds, not its history.
 - **No internal version labels** (`<Subsystem> vN`, e.g. "ECS vN" or "Snapshot vN") and **no devlog milestone labels or codenames** in code, shaders, tests, scripts, or docs. **(gated)** Forward-looking milestones live only in [`ROADMAP.md`](ROADMAP.md).
 - External tool and standard versions are facts and stay explicit: `Vulkan 1.3`, `SPIR-V 1.5`, `C11`, `Mojo 1.2.0`, `glTF 2.0`, `Flecs v4.2.0`, `Bevy 0.20.1`.
-- No marketing adjectives ("revolutionary", "blazing", "ultimate") or style-by-association labels ("Swiss-watch", "X-class"). State numbers with their benchmark or test: "19/22 shared ECS benchmarks vs Flecs v4.2.0 and 22/22 vs Bevy 0.20.1 ([`RESULTS.md`](../bench/RESULTS.md))".
+- Avoid marketing adjectives and style comparisons. Link numeric performance claims to the [measurement report](../bench/RESULTS.md) and identify the workload.
