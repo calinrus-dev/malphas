@@ -14,6 +14,7 @@ from .types import (
     BODY_FLAG_SLEEPING,
     BODY_FLAG_DIRTY_OUT,
     BODY_FLAG_TRIGGER,
+    BODY_FLAG_CCD,
     INVALID_BODY,
     PhysicsAllocFn,
     PhysicsFreeFn,
@@ -76,4 +77,11 @@ from .constraints import (
     physics_trimesh_raycast,
     physics_trimesh_resolve_sphere,
     verify_constraint_layouts,
+)
+from .character import (
+    SweepHit,
+    CharacterConfig,
+    CharacterState,
+    physics_sweep_sphere,
+    physics_move_character,
 )

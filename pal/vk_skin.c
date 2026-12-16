@@ -36,6 +36,8 @@ typedef struct SkinnedMeshSlot {
     BdaBuffer buf_rest_attr;
     BdaBuffer buf_skin_verts;
     BdaBuffer buf_palette[FRAMES_IN_FLIGHT];
+    float*    ext_palette;      /* optional Mojo malphas_animation Mat3x4[joint_count] override */
+    uint32_t  ext_palette_bones;
 } SkinnedMeshSlot;
 
 typedef struct SkinClipData {
@@ -183,6 +185,7 @@ void malphas_vk_skin_unload(MalphasVkRenderer* r) {
         free(m->parents);
         free(m->inv_bind);
         free(m->bind_trs);
+        free(m->ext_palette);
         malphas_vk_destroy_bda_buffer(r, &m->buf_rest_pos);
         malphas_vk_destroy_bda_buffer(r, &m->buf_rest_attr);
         malphas_vk_destroy_bda_buffer(r, &m->buf_skin_verts);
@@ -312,6 +315,28 @@ uint32_t malphas_vk_skin_active_count(const MalphasVkRenderer* r) {
     return (r && r->skin && r->skin->pipe) ? r->skin->mesh_count : 0u;
 }
 
+int32_t malphas_vk_skin_set_external_palette(
+    MalphasVkRenderer* r,
+    uint32_t           skin_slot,
+    const float*       mat3x4_12f,
+    uint32_t           bone_count
+) {
+    if (!r || !r->skin || skin_slot >= r->skin->mesh_count) return -1;
+    SkinnedMeshSlot* m = &r->skin->meshes[skin_slot];
+    if (!mat3x4_12f || bone_count == 0u) {
+        m->ext_palette_bones = 0u;
+        return 0;
+    }
+    const uint32_t nb = bone_count < m->joint_count ? bone_count : m->joint_count;
+    if (!m->ext_palette) {
+        m->ext_palette = (float*)malloc((size_t)m->joint_count * 12u * sizeof(float));
+        if (!m->ext_palette) return -2;
+    }
+    memcpy(m->ext_palette, mat3x4_12f, (size_t)nb * 12u * sizeof(float));
+    m->ext_palette_bones = nb;
+    return 0;
+}
+
 void malphas_vk_skin_record(MalphasVkRenderer* r, void* cb_ptr, uint32_t fi, float time_sec) {
     if (!r || !r->skin || !r->skin->pipe || r->skin->mesh_count == 0u || !cb_ptr || !r->buf_mesh_assets.mapped) {
         return;
@@ -346,16 +371,20 @@ void malphas_vk_skin_record(MalphasVkRenderer* r, void* cb_ptr, uint32_t fi, flo
         }
 
         float* pal_out = (float*)m->buf_palette[fi].mapped;
-        for (uint32_t b = 0u; b < nb; ++b) {
-            float lmat[12];
-            mat3x4_from_trs(local_trs + (size_t)b * 10u, lmat);
-            const int32_t par = m->parents[b];
-            if (par >= 0 && (uint32_t)par < b) {
-                mat3x4_mul(global_mat + (size_t)par * 12u, lmat, global_mat + (size_t)b * 12u);
-            } else {
-                memcpy(global_mat + (size_t)b * 12u, lmat, 12u * sizeof(float));
+        if (m->ext_palette && m->ext_palette_bones > 0u) {
+            memcpy(pal_out, m->ext_palette, (size_t)m->ext_palette_bones * 12u * sizeof(float));
+        } else {
+            for (uint32_t b = 0u; b < nb; ++b) {
+                float lmat[12];
+                mat3x4_from_trs(local_trs + (size_t)b * 10u, lmat);
+                const int32_t par = m->parents[b];
+                if (par >= 0 && (uint32_t)par < b) {
+                    mat3x4_mul(global_mat + (size_t)par * 12u, lmat, global_mat + (size_t)b * 12u);
+                } else {
+                    memcpy(global_mat + (size_t)b * 12u, lmat, 12u * sizeof(float));
+                }
+                mat3x4_mul(global_mat + (size_t)b * 12u, m->inv_bind + (size_t)b * 12u, pal_out + (size_t)b * 12u);
             }
-            mat3x4_mul(global_mat + (size_t)b * 12u, m->inv_bind + (size_t)b * 12u, pal_out + (size_t)b * 12u);
         }
 
         SkinPush64 push;
@@ -376,11 +405,19 @@ void malphas_vk_skin_record(MalphasVkRenderer* r, void* cb_ptr, uint32_t fi, flo
     VkMemoryBarrier2 mb = {
         VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, NULL,
         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-        VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-        VK_ACCESS_2_SHADER_STORAGE_READ_BIT
+        VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+        VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR
     };
     VkDependencyInfo dep = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 1u, &mb, 0u, NULL, 0u, NULL };
     r->cmd_barrier2(cb, &dep);
+
+    /* Dynamic GPU BLAS refit so HW RT shadows, RTAO, and reflections see live deformed vertices */
+    if (r->rt_enabled) {
+        for (uint32_t i = 0u; i < sk->mesh_count; ++i) {
+            malphas_vk_rt_refit_blas(r, cb, sk->meshes[i].mesh_index);
+        }
+    }
 }
 
 #else

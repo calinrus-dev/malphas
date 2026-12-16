@@ -106,6 +106,24 @@ float4 fs_forward_alpha(AlphaVSOut input, float4 frag_coord : SV_Position) : SV_
 
     // Beer-Lambert glass absorption tint (thicker optical path at grazing angles)
     float3 absorb = exp(-(1.0f - saturate(albedo)) * (0.45f / max(ndv, 0.25f)));
+
+    // Screen-space IOR 1.5 refraction with subtle RGB chromatic dispersion over half-res HDR background
+    if (pc.pad.z < 4096u && pc.fb_width > 0u && pc.fb_height > 0u) {
+        float2 screen_uv = frag_coord.xy / float2(float(pc.fb_width), float(pc.fb_height));
+        float3 refr_dir = refract(-V, N, 1.0f / 1.5f);
+        float2 offset = (refr_dir.xy - (-V).xy) * (0.045f * (1.0f - rough * 0.6f));
+        float2 disp = offset * 0.12f;
+        float bg_r = g_bindless_textures[NonUniformResourceIndex(pc.pad.z)]
+            .SampleLevel(g_bindless_samplers[0], saturate(screen_uv + offset + disp), 0.0f).r;
+        float bg_g = g_bindless_textures[NonUniformResourceIndex(pc.pad.z)]
+            .SampleLevel(g_bindless_samplers[0], saturate(screen_uv + offset), 0.0f).g;
+        float bg_b = g_bindless_textures[NonUniformResourceIndex(pc.pad.z)]
+            .SampleLevel(g_bindless_samplers[0], saturate(screen_uv + offset - disp), 0.0f).b;
+        float3 refr_col = float3(bg_r, bg_g, bg_b) * absorb;
+        float3 col = refr_col * (1.0f - fresnel) + env * fresnel + float3(5.85f, 4.45f, 2.75f) * spec;
+        return float4(max(col, float3(0.0f, 0.0f, 0.0f)), saturate(max(alpha * 1.25f, 0.72f)));
+    }
+
     float3 col = albedo * absorb * 0.22f + env * fresnel + float3(5.85f, 4.45f, 2.75f) * spec;
     float out_a = saturate(max(alpha, fresnel * 0.85f));
     return float4(max(col, float3(0.0f, 0.0f, 0.0f)), out_a);
