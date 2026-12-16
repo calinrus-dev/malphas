@@ -96,7 +96,7 @@ def _run_cam_indoor(
     tier = "Tier-1 RT" if rt else "Tier-0 SDF"
     print(f"+ [{label}] {tier} | VOSE={indexed:,} | avg_gpu={summary[5]} ms", flush=True)
     return {
-        "coverage": rb.require_coverage(combined, insts, rt, warmup),
+        "coverage": rb.require_coverage(combined, insts, rt, warmup, frames),
         "label": label, "tier": tier, "rt_enabled": rt, "synthetic": synthetic,
         "gpu": live[2], "backend": live[1], "width": size[0], "height": size[1],
         "frames": frames, "warmup": warmup, "emissive_triangles": indexed,

@@ -71,17 +71,22 @@ def parse_passes(tail: str) -> dict[str, float]:
     return out
 
 
-def require_coverage(log: str, instances: int, rt: int, warmup: int) -> dict:
-    """Reject partial uploads and partial ray scenes, even on a successful PAL exit."""
+def require_coverage(log: str, instances: int, rt: int, warmup: int, frames: int) -> dict:
+    """Reject incomplete packed scene submissions on either rendering path."""
     rows = re.findall(r"^RT_SCENE \| packed=(\d+) seeded=(\d+) tlas=(\d+) capacity=(\d+)$", log, re.M)
-    if len(rows) != 1 or not re.search(r"^BENCH_LIGHTS \| local=0 disabled=1$", log, re.M):
+    history = re.findall(r"^SCENE_COVERAGE \| sdf=(\d+) frames=(\d+) last_partial=(\d+)$", log, re.M)
+    if len(rows) != 1 or len(history) != 1 or not re.search(r"^BENCH_LIGHTS \| local=0 disabled=1$", log, re.M):
         raise RuntimeError("Missing or ambiguous scene coverage or unexpected Player lights")
     packed, seeded, tlas, capacity = map(int, rows[0])
-    # Each frame seeds up to UPLOAD_RING_CAPACITY instances before raster and TLAS.
+    sdf, submitted, partial = map(int, history[0])
+    # last_partial is one-based. The last two submissions drain the timing ring.
+    if sdf != instances * (1 - rt) or partial > warmup or submitted != warmup + frames + 2:
+        raise RuntimeError(f"Incomplete frame history for {instances} instances, RT={rt}: {history[0]}")
     if (instances <= 0 or packed != instances or seeded != instances or rt not in (0, 1)
             or tlas != instances * rt or capacity < tlas or (warmup + 1) * 4096 < instances):
         raise RuntimeError(f"Incomplete scene coverage for {instances} instances, RT={rt}: {rows[0]}")
-    return {"packed": packed, "seeded": seeded, "tlas": tlas, "capacity": capacity, "local_lights": 0}
+    return {"packed": packed, "seeded": seeded, "tlas": tlas, "capacity": capacity, "local_lights": 0,
+            "sdf": sdf, "submitted_frames": submitted, "last_partial_frame": partial}
 
 
 def run_camera(
@@ -162,7 +167,7 @@ def run_camera(
                 or int(info[2]) + swarm > int(info[3])):
             raise RuntimeError("Missing or overlapping swarm range")
     res = {
-        "coverage": require_coverage(combined, int(m_mesh[0][3]), rt, warmup),
+        "coverage": require_coverage(combined, int(m_mesh[0][3]), rt, warmup, frames),
         "swarm": swarm, "warmup": warmup,
         "label": m_sum.group(1),
         "tier": int(m_tel.group(11)),

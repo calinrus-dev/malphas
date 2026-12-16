@@ -91,7 +91,7 @@ def write_reports(report):
             f"{report['utc'][:10]} · {first['gpu']} · {first['width']} × {first['height']} · {report['host']}",
             "",
             f"{geom['insts']:,} packed instances, {geom['tris']:,} triangles across {geom['meshes']:,} unique meshes, "
-            f"{geom['mats']} materials. Player lights and swarm disabled. RT rows cover the entire pack.",
+            f"{geom['mats']} materials. Player lights and swarm disabled. Both paths submit the entire pack. SDF uses analytic proxies.",
             "",
             f"Median of {report['trials']} runs per camera and path. Each run measured {report['frames']} frames "
             f"after {report['warmup']} warmup frames. All times are milliseconds. GPU sums timed passes. "

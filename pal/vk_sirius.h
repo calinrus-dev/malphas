@@ -103,6 +103,7 @@ void     malphas_vk_sirius_record_passes(
     const MalphasFrameState*  frame,
     uint32_t                  dirty_count,
     uint32_t                  draw_instances,
+    uint32_t                  scene_instances,
     uint32_t                  p_sir_inv,
     uint32_t                  p_sir_upd
 );

@@ -4,6 +4,8 @@
 
 401 packed instances, 3,738,878 triangles across 401 unique meshes, 28 materials. Player lights and swarm disabled. RT rows cover the entire pack.
 
+**Historical SDF rows.** These runs predate signed volume decoding and [regional SDF selection](SCENES.md#sdf-coverage). They used at most 48 instances.
+
 Median of 3 runs per camera and path. Each run measured 120 frames after 20 warmup frames. All times are milliseconds. GPU sums timed passes. Wall measures intervals between frame starts. The p99 columns give the median of the per-run p99s.
 
 | Camera | Path | GPU mean | GPU p50 | GPU p95 | GPU p99 | Wall mean | Wall p99 |
