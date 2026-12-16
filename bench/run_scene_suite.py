@@ -122,6 +122,7 @@ def run(args):
     for name in list(os.environ):
         if name.startswith("MALPHAS_"):
             del os.environ[name]
+    masks = bistro.check_masks(SCENES["bistro"][0])
     hashes = fingerprint()
     rows = []
     scenes = list(SCENES)
@@ -151,7 +152,7 @@ def run(args):
         raise RuntimeError("Scene, shaders or executables changed during measurement")
     report = dict(utc=datetime.now(timezone.utc).isoformat(), host=platform.platform(), trials=args.trials,
                   warmup=args.warmup, frames=args.frames, exposure=rows[0]["exposure"],
-                  sha256=hashes, samples=rows, medians=summary)
+                  sha256=hashes, bistro_masks=masks, samples=rows, medians=summary)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.out.parent) as tmp:
         path = Path(tmp) / "report.json"

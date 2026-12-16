@@ -2,11 +2,11 @@
 
 The earlier RT runs built the top-level acceleration structure from the Player entity count. Rasterization submitted the packed scene. Retire those RT numbers. The old synthetic hall also indexed 5,120 emissive triangles despite reporting 10,240.
 
-Use a Linux Vulkan device with timestamp support. Fetch the data once, outside measurement. Retain the original attribution and usage terms with the local cache.
+Use a Linux Vulkan device with timestamp support. The two external scene importers need Python with NumPy and Pillow. Use that interpreter for preparation. Fetch the data once, outside measurement. Retain the original attribution and usage terms with the local cache.
 
 ~~~sh
-pixi run python3 scripts/fetch_bistro.py --bake --max-tex 1024
-pixi run python3 scripts/fetch_sponza2022.py --bake
+python3 scripts/fetch_bistro.py --bake --max-tex 1024
+python3 scripts/fetch_sponza2022.py --bake
 pixi run python3 scripts/fetch_zeroday.py --synthetic-emissive
 pixi run bench-scenes --require-rt
 ~~~
@@ -18,6 +18,10 @@ Omit `--require-rt` to allow a device with only the SDF path. Run `pixi run test
 | [Amazon Lumberyard Bistro Exterior](BISTRO_RESULTS.md) | 1,591 | Three quaternion cameras, 60° vertical FOV |
 | [Intel Sample Library, Sponza 2022](SPONZA2022_RESULTS.md) | 401 | Three look-at cameras. The optional swarm runs separately |
 | [Synthetic hall](ZERODAY_RESULTS.md) | 141 | Four views, 80 panels × 32 cells × 4 triangles, verified against the packed geometry and the live Vose table |
+
+## Cached materials
+
+Rebuild older packs before running the suite. Some Bistro packs predate the packed base alpha and store zero for all ten MASK materials. Their triangle counts still match, but 173 instances can disappear. The suite and the standard Bistro report check the referenced albedo entries, one-based material assignments, base alpha (255) and cutoff (128) before timing. The JSON includes `bistro_masks`. This check covers the reference MASK inputs only. BLEND fidelity and the actual texture samples need separate validation.
 
 ## Hall sight lines
 
