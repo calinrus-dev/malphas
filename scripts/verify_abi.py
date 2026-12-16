@@ -305,13 +305,12 @@ def compile_and_run_c_gates() -> bool:
         darwin_pal_objs: list[str] = []
         darwin_link_flags: list[str] = []
         if platform.system() == "Darwin":
-            macos_obj = build_dir / "pal_macos_win.o"
+            macos_obj = build_dir / "stolas_macos.o"
             subprocess.run(
                 [
                     cc, "-ObjC", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-O2", "-c",
-                    f"-I{ROOT / 'pal'}",
                     f"-I{stolas_pal}",
-                    str(ROOT / "pal" / "pal_macos_win.m"),
+                    str(stolas_pal / "stolas_macos.m"),
                     "-o", str(macos_obj),
                 ],
                 check=True,
@@ -338,6 +337,7 @@ def compile_and_run_c_gates() -> bool:
                 f"-I{stolas_pal}",
                 f"-I{phoenix_pal}",
                 str(ROOT / "pal" / "pal_posix.c"),
+                str(ROOT / "pal" / "pal_macos_win.c"),
                 str(ROOT / "pal" / "pal_bench.c"),
                 str(ROOT / "pal" / "pal_ai.c"),
                 str(ROOT / "pal" / "pal_ai_tools.c"),

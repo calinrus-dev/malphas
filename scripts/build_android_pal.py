@@ -29,6 +29,7 @@ ANDROID_C_SOURCES = (
     ROOT / "pal" / "pal_bench.c",
     ROOT / "pal" / "pal_stream.c",
     STOLAS_PAL / "stolas_os.c",
+    STOLAS_PAL / "stolas_jobs.c",
     STOLAS_PAL / "stolas_kgen_shim.c",
     STOLAS_PAL / "stolas_vk_alloc.c",
     PHOENIX_PAL / "phx_audio_io.c",
