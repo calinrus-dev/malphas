@@ -253,6 +253,8 @@ def _comp_icon(comp_id: Int, cids: SceneCompIds) -> UInt32:
         return ICON_CAMERA
     if comp_id == cids.env_cid:
         return ICON_SIRIUS
+    if comp_id == cids.animator_cid:
+        return ICON_VELOCITY
     return ICON_GPU_SLOT
 
 
@@ -598,7 +600,7 @@ def draw_inspector_panel(
             ui_overlay_begin(state.ui_ctx)
             var mw = min(rect.w - pad * 2.0, th.scaled(232.0))
             var ih = th.scaled(25.0)
-            var mh = ih * 6.0 + th.pad_xs * 2.0
+            var mh = ih * 7.0 + th.pad_xs * 2.0
             var mx = rect.x + (rect.w - mw) * 0.5
             var my = min(add_r.y1() + 4.0, max(state.ui_ctx.fb_height - mh - 8.0, Float32(8.0)))
             var mr = UiRect(mx, my, mw, mh)
@@ -620,6 +622,10 @@ def draw_inspector_panel(
             iy += ih
             if ui_context_menu_item(state.ui_ctx, ui_id("ac_env"), UiRect(ix, iy, iw, ih), String("SceneEnvironment"), String("48B SoA"), ICON_SIRIUS):
                 var c = EditorCommand.make(CMD_ATTACH_SCENE_COMP, CMD_SRC_HUMAN); c.entity_id = eid; c.arg0 = 4
+                _ = editor_dispatch_command(state, frame, c, alloc_fn, free_fn); state.add_comp_open = 0
+            iy += ih
+            if ui_context_menu_item(state.ui_ctx, ui_id("ac_anim"), UiRect(ix, iy, iw, ih), String("SceneAnimator"), String("64B SoA"), ICON_VELOCITY):
+                var c = EditorCommand.make(CMD_ATTACH_SCENE_COMP, CMD_SRC_HUMAN); c.entity_id = eid; c.arg0 = 5
                 _ = editor_dispatch_command(state, frame, c, alloc_fn, free_fn); state.add_comp_open = 0
             iy += ih
             var has_vel = mask256.has(1)

@@ -57,6 +57,11 @@ comptime ENV_FLAG_EXPOSURE: UInt32 = 1
 comptime ENV_FLAG_AMBIENT: UInt32 = 2
 comptime ENV_FLAG_LOCAL_RT_SHADOWS: UInt32 = 4
 
+comptime ANIM_COMP_FLAG_FSM: UInt32 = 1
+comptime ANIM_COMP_FLAG_LAYER_ADDITIVE: UInt32 = 2
+comptime ANIM_COMP_FLAG_DRIVE_MORPH0: UInt32 = 4
+comptime ANIM_COMP_TRIGGER_NONE: UInt32 = 0xFFFFFFFF
+
 comptime MAX_GPU_LIGHTS: Int = 256
 comptime CAMERA_LIGHT_HEADER_OFFSET: Int = 96
 comptime CAMERA_LIGHT_ARRAY_OFFSET: Int = 128
@@ -209,6 +214,37 @@ struct SceneEnvironment(Copyable, Movable, TrivialRegisterPassable):
 
 
 @fieldwise_init
+struct SceneAnimator(Copyable, Movable, TrivialRegisterPassable):
+    """64-byte Planar SoA skeletal/morph/IK animation controller attached to ECS entities."""
+    var skin_slot: UInt32
+    var clip_index: UInt32
+    var speed: Float32
+    var blend_duration: Float32
+    var playing: UInt32
+    var fsm_trigger: UInt32
+    var layer_clip: UInt32
+    var layer_root_bone: UInt32
+    var layer_weight: Float32
+    var ik_mode: UInt32
+    var ik_bone: UInt32
+    var ik_weight: Float32
+    var ik_target_x: Float32
+    var ik_target_y: Float32
+    var ik_target_z: Float32
+    var flags: UInt32
+
+    @staticmethod
+    @always_inline
+    def default(slot: UInt32 = 0) -> Self:
+        return Self(
+            slot, 0, 1.0, 0.25, 1, ANIM_COMP_TRIGGER_NONE,
+            0, 0, 0.0,
+            0, 0, 0.0, 0.0, 1.5, 1.0,
+            0,
+        )
+
+
+@fieldwise_init
 struct GpuLightEnvHeader32(TrivialRegisterPassable):
     """32-byte GPU BDA header at offset 96 of buf_camera matching shaders/scene_common.slang."""
     var light_count: UInt32
@@ -244,25 +280,27 @@ struct GpuLight64(TrivialRegisterPassable):
 
 @fieldwise_init
 struct SceneCompIds(TrivialRegisterPassable):
-    """Cached dynamic ECS component IDs for SceneLight, PbrMaterial, SceneCamera, SceneEnvironment."""
+    """Cached dynamic ECS component IDs for SceneLight, PbrMaterial, SceneCamera, SceneEnvironment, SceneAnimator."""
     var light_cid: Int
     var material_cid: Int
     var camera_cid: Int
     var env_cid: Int
+    var animator_cid: Int
 
     @staticmethod
     @always_inline
     def empty() -> Self:
-        return Self(-1, -1, -1, -1)
+        return Self(-1, -1, -1, -1, -1)
 
 
 def rhi_lookup_scene_comp_ids(world: EcsWorld) -> SceneCompIds:
-    """Read-only O(N<=256) lookup of SceneLight, PbrMaterial, SceneCamera & SceneEnvironment IDs."""
+    """Read-only O(N<=256) lookup of SceneLight, PbrMaterial, SceneCamera, SceneEnvironment & SceneAnimator IDs."""
     return SceneCompIds(
         ecs_find_component_by_hash(world, PlanarSchema[SceneLight].SCHEMA_HASH),
         ecs_find_component_by_hash(world, PlanarSchema[PbrMaterial].SCHEMA_HASH),
         ecs_find_component_by_hash(world, PlanarSchema[SceneCamera].SCHEMA_HASH),
         ecs_find_component_by_hash(world, PlanarSchema[SceneEnvironment].SCHEMA_HASH),
+        ecs_find_component_by_hash(world, PlanarSchema[SceneAnimator].SCHEMA_HASH),
     )
 
 
@@ -271,12 +309,13 @@ def rhi_register_scene_components(
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
 ) -> SceneCompIds:
-    """Idempotently registers SceneLight, PbrMaterial, SceneCamera & SceneEnvironment via PlanarSchema[T]."""
+    """Idempotently registers SceneLight, PbrMaterial, SceneCamera, SceneEnvironment & SceneAnimator via PlanarSchema[T]."""
     var l_cid = ecs_register_typed[SceneLight](world, alloc_fn, free_fn)
     var m_cid = ecs_register_typed[PbrMaterial](world, alloc_fn, free_fn)
     var c_cid = ecs_register_typed[SceneCamera](world, alloc_fn, free_fn)
     var e_cid = ecs_register_typed[SceneEnvironment](world, alloc_fn, free_fn)
-    return SceneCompIds(l_cid, m_cid, c_cid, e_cid)
+    var a_cid = ecs_register_typed[SceneAnimator](world, alloc_fn, free_fn)
+    return SceneCompIds(l_cid, m_cid, c_cid, e_cid, a_cid)
 
 
 def rhi_seed_sanctum_lighting(
@@ -558,5 +597,6 @@ def verify_scene_component_layouts():
     comptime assert size_of[PbrMaterial]() == 48, "PbrMaterial must be 48 bytes"
     comptime assert size_of[SceneCamera]() == 48, "SceneCamera must be 48 bytes"
     comptime assert size_of[SceneEnvironment]() == 48, "SceneEnvironment must be 48 bytes"
+    comptime assert size_of[SceneAnimator]() == 64, "SceneAnimator must be 64 bytes"
     comptime assert size_of[GpuLightEnvHeader32]() == 32, "GpuLightEnvHeader32 must be 32 bytes"
     comptime assert size_of[GpuLight64]() == 64, "GpuLight64 must be 64 bytes"

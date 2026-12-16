@@ -62,17 +62,24 @@ from ecs.world import (
 )
 from rhi.scene_components import (
     PbrMaterial,
+    SceneAnimator,
     SceneCamera,
     SceneEnvironment,
     SceneLight,
     ecs_spawn_primitive,
     rhi_register_scene_components,
 )
+from rhi.skin_anim_graph import SKIN_BONE_AUTO, SKIN_IK_LOOK_AT, SKIN_IK_TWO_BONE
 from rhi.skin_runtime import (
+    skin_runtime_clear_ik,
     skin_runtime_crossfade_clip,
+    skin_runtime_fsm_trigger,
     skin_runtime_get_slot,
+    skin_runtime_set_layer,
+    skin_runtime_set_look_at_ik,
     skin_runtime_set_morph_weight,
     skin_runtime_set_playback,
+    skin_runtime_set_two_bone_ik,
 )
 from ui.ui import ui_set_theme
 from editor.play_session import (
@@ -691,6 +698,8 @@ def editor_dispatch_command(
             ok = ecs_set_typed[SceneCamera](state.ecs, alloc_fn, free_fn, eid, cids.camera_cid, SceneCamera.perspective())
         elif cmd.arg0 == 4 and cids.env_cid >= 0:
             ok = ecs_set_typed[SceneEnvironment](state.ecs, alloc_fn, free_fn, eid, cids.env_cid, SceneEnvironment.studio_default())
+        elif cmd.arg0 == 5 and cids.animator_cid >= 0:
+            ok = ecs_set_typed[SceneAnimator](state.ecs, alloc_fn, free_fn, eid, cids.animator_cid, SceneAnimator.default(0))
         if not ok:
             return CommandResult.fail(CMD_ERR_FAILED)
         if state.mode == EDITOR_MODE_EDIT:
@@ -720,6 +729,24 @@ def editor_dispatch_command(
         elif cmd.arg1 == 3:
             skin_runtime_set_morph_weight(state.skin, slot, Int(cmd.f0), cmd.f1)
             editor_set_status(state, "Animation: Morph weight updated")
+        elif cmd.arg1 == 4:
+            skin_runtime_fsm_trigger(state.skin, slot, UInt32(max(Int(cmd.f0), 0)))
+            editor_set_status(state, "Animation: FSM trigger fired")
+        elif cmd.arg1 == 5:
+            skin_runtime_set_layer(state.skin, slot, UInt32(max(Int(cmd.f0), 0)), UInt32(max(Int(cmd.f2), 0)), cmd.f1, cmd.f3 > Float32(0.5))
+            editor_set_status(state, "Animation: Layer updated")
+        elif cmd.arg1 == 6:
+            var ikm = UInt32(max(Int(cmd.f0), 0))
+            var ikb = UInt32(max(Int(cmd.f1), 0))
+            var ikw = cmd.f2 if cmd.f2 > Float32(0.0) else Float32(1.0)
+            var tgt = Vec3f(cmd.f3, cmd.f4, cmd.f5)
+            if ikm == SKIN_IK_LOOK_AT:
+                skin_runtime_set_look_at_ik(state.skin, slot, ikb, tgt, ikw)
+            elif ikm == SKIN_IK_TWO_BONE:
+                skin_runtime_set_two_bone_ik(state.skin, slot, SKIN_BONE_AUTO, SKIN_BONE_AUTO, ikb, tgt, Vec3f(0.0, 0.0, 1.0), ikw)
+            else:
+                skin_runtime_clear_ik(state.skin, slot)
+            editor_set_status(state, "Animation: IK updated")
         else:
             return CommandResult.fail(CMD_ERR_FAILED)
         state.layout_dirty = 1

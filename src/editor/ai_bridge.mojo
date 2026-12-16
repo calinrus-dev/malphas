@@ -661,12 +661,12 @@ def ai_execute_tool_json(
         _ = _json_get_u32(req_ptr, req_len, "enabled", cmd.arg0)
     elif _bytes_eq(tim, tlen, "set_animation"):
         cmd.kind = CMD_SET_ANIM
-        _ = _json_get_u32(req_ptr, req_len, "slot", cmd.arg0)
-        _ = _json_get_u32(req_ptr, req_len, "action", cmd.arg1)
+        _ = _json_get_u32(req_ptr, req_len, "slot", cmd.arg0); _ = _json_get_u32(req_ptr, req_len, "action", cmd.arg1)
         _ = _json_get_f32(req_ptr, req_len, "value", cmd.f0)
         cmd.f1 = Float32(0.25) if cmd.arg1 == 1 else Float32(0.0)
-        _ = _json_get_f32(req_ptr, req_len, "blend", cmd.f1)
-        _ = _json_get_f32(req_ptr, req_len, "weight", cmd.f1)
+        _ = _json_get_f32(req_ptr, req_len, "blend", cmd.f1); _ = _json_get_f32(req_ptr, req_len, "weight", cmd.f1)
+        _ = _json_get_f32(req_ptr, req_len, "bone", cmd.f2); _ = _json_get_f32(req_ptr, req_len, "x", cmd.f3)
+        _ = _json_get_f32(req_ptr, req_len, "y", cmd.f4); _ = _json_get_f32(req_ptr, req_len, "z", cmd.f5)
     else:
         known = False
 
