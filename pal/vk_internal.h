@@ -331,7 +331,7 @@ typedef struct MalphasVkRenderer {
     uint32_t          shader_int8;
     uint32_t          rt_blas_count;
     uint32_t          rt_tlas_capacity;
-    uint32_t          rt_tlas_valid;
+    uint32_t          rt_tlas_instances;
     VkPipelineLayout  rt_tlas_inst_layout;
     VkPipeline        rt_tlas_inst_pipe;
     VkAccelerationStructureKHR* rt_blas;

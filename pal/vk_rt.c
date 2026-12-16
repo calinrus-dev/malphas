@@ -95,7 +95,7 @@ void malphas_vk_rt_destroy(MalphasVkRenderer* r) {
     malphas_vk_destroy_bda_buffer(r, &r->buf_rt_tlas_scratch);
     malphas_vk_destroy_bda_buffer(r, &r->buf_rt_tlas_instances);
     r->rt_tlas_capacity = 0u;
-    r->rt_tlas_valid    = 0u;
+    r->rt_tlas_instances = 0u;
     malphas_vk_rt_destroy_blas(r);
     malphas_vk_rt_destroy_pipeline(r);
 }
@@ -321,7 +321,7 @@ int32_t malphas_vk_rt_ensure_tlas(MalphasVkRenderer* r, uint32_t max_instances) 
     malphas_vk_destroy_bda_buffer(r, &r->buf_rt_tlas_scratch);
     malphas_vk_destroy_bda_buffer(r, &r->buf_rt_tlas_instances);
     r->rt_tlas_capacity = 0u;
-    r->rt_tlas_valid    = 0u;
+    r->rt_tlas_instances = 0u;
 
     const VkFlags dev_loc  = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     const VkFlags ssbo     = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
@@ -457,7 +457,7 @@ void malphas_vk_rt_record_tlas_build(MalphasVkRenderer* r, VkCommandBuffer cb, u
     };
     VkDependencyInfo dep_rd = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 1u, &mb_rd, 0u, NULL, 0u, NULL };
     r->cmd_barrier2(cb, &dep_rd);
-    r->rt_tlas_valid = 1u;
+    r->rt_tlas_instances = cnt;
 }
 
 #else
