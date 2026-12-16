@@ -19,6 +19,7 @@ typedef struct MalphasBenchConfig {
     uint32_t warmup_frames;    /* frames skipped before recording stats */
     uint32_t hide_ui;          /* 1 = force ui_primitive_count = 0 (pure 3D viewport) */
     const char* bench_label;
+    const char* hdri_path;     /* NULL = disabled, "studio" or path to Radiance .hdr */
 } MalphasBenchConfig;
 
 typedef struct MalphasBenchStats {

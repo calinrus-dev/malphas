@@ -250,6 +250,12 @@ float3 trace_specular_ray_rt(float3 ro, float3 rd, float3 sun, float3 sun_rad, b
         float3 amb = outdoor ? float3(0.09f, 0.12f, 0.18f) : float3(0.025f, 0.032f, 0.045f);
         return em + alb * (sun_rad * (nds * svis * (1.0f / PI)) + cache_rad * 0.85f + amb);
     }
+    uint64_t ext_bda_rt = (spc.bda_sirius_globals != nullptr) ? spc.bda_sirius_globals[0].bda_radiance_staging : 0ULL;
+    FrameExt320* ext_rt = (FrameExt320*)ext_bda_rt;
+    if (ext_bda_rt != 0ULL && ext_rt[0].pad.x < 4096u && ext_rt[0].pad.y > 0u) {
+        return g_bindless_textures[NonUniformResourceIndex(ext_rt[0].pad.x)]
+            .SampleLevel(g_bindless_samplers[1], equirect_uv_from_dir(rd), 0.0f).rgb;
+    }
     return (outdoor || sky_mode != 0u)
         ? (eval_physical_sky(rd, sun, sky_mode) * 0.62f)
         : lerp(float3(0.015f, 0.020f, 0.028f), float3(0.28f, 0.25f, 0.22f), saturate(rd.y * 0.5f + 0.5f));

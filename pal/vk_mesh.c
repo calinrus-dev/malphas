@@ -490,7 +490,10 @@ static int32_t upload_mesh_pool(
         if (r->mesh_alpha_mask) {
             const uint32_t mi = meshes[src].mat_index;
             const uint32_t midx = (mi > 0u && final_mats > 0u) ? ((mi - 1u) % final_mats) : 0u;
-            r->mesh_alpha_mask[i] = (uint8_t)((dst_tex[midx].flags & MALPHAS_MAT_FLAG_ALPHA_MASK) != 0u ? 1u : 0u);
+            uint8_t mf = 0u;
+            if ((dst_tex[midx].flags & MALPHAS_MAT_FLAG_ALPHA_MASK) != 0u)  mf |= 1u;
+            if ((dst_tex[midx].flags & MALPHAS_MAT_FLAG_ALPHA_BLEND) != 0u) mf |= 2u;
+            r->mesh_alpha_mask[i] = mf;
         }
     }
     free(v_offsets);
@@ -502,6 +505,7 @@ static int32_t upload_mesh_pool(
 void malphas_vk_mesh_pool_destroy(MalphasVkRenderer* r) {
     if (!r) return;
     malphas_vk_tex_destroy_all(r);
+    malphas_vk_skin_unload(r);
     malphas_vk_destroy_bda_buffer(r, &r->buf_verts);
     malphas_vk_destroy_bda_buffer(r, &r->buf_attrs);
     malphas_vk_destroy_bda_buffer(r, &r->buf_indices);
@@ -611,6 +615,7 @@ static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
             }
         }
         malphas_vk_sirius_rebuild_emissive_table(r);
+        (void)malphas_vk_skin_load_from_mpak(r, &mpak);
     }
     free_temp_meshes(loaded, count);
     free(loaded);
@@ -660,7 +665,16 @@ void malphas_vk_mesh_seed_pak_instances(MalphasVkRenderer* r, uint32_t fi, uint3
         p->bound_sphere[3] = rad > 0.01f ? rad : 0.01f;
         p->gpu_slot        = idx;
         p->mesh_asset_id   = mid;
-        p->material_id     = rec->material_id;
+        uint32_t mat_id_out = rec->material_id;
+        if (r->mesh_alpha_mask && (r->mesh_alpha_mask[mid] & 2u) != 0u) {
+            mat_id_out |= 0x80000000u;
+        } else if (r->buf_materials.mapped && r->material_count > 0u && rec->material_id > 0u) {
+            const GpuMaterialTexInfo16* tinfos = (const GpuMaterialTexInfo16*)(
+                (const uint8_t*)r->buf_materials.mapped + (size_t)MALPHAS_MAX_GPU_MATERIALS * sizeof(GpuMaterial32));
+            const uint32_t midx = (rec->material_id - 1u) % r->material_count;
+            if ((tinfos[midx].flags & MALPHAS_MAT_FLAG_ALPHA_BLEND) != 0u) mat_id_out |= 0x80000000u;
+        }
+        p->material_id     = mat_id_out;
         p->entity_id       = idx + 1u;
     }
     r->pak_insts_seeded = start + batch;

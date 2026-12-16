@@ -131,9 +131,9 @@ void cs_apply_dirty_instances(uint3 tid : SV_DispatchThreadID) {
 
     GpuInstanceMeta meta;
     meta.mesh_asset_id = curr_mesh_id;
-    meta.material_id   = pkt.material_id;
+    meta.material_id   = pkt.material_id & 0x7FFFFFFFu;
     meta.entity_id     = pkt.entity_id;
-    meta.flags         = 1u;
+    meta.flags         = 1u | (((pkt.material_id & 0x80000000u) != 0u) ? 2u : 0u);
     spc.bda_inst_meta[slot] = meta;
 
     float3 curr_lmin, curr_lmax, curr_wmin, curr_wmax;

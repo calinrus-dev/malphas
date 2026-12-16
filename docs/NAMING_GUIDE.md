@@ -14,8 +14,10 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 | `malphas_input` | `src/input/` | **Action/Axis Input** | `input_*` | Context-layered input maps, chords, 1D/2D axes, buffering, rebinding. |
 | `stolas_ui` *(external)* | `deps/stolas/src/ui/` | **GPU-Agnostic SDF UI** | `ui_*` | Layout, widgets, themes, SDF primitive emission (via `deps/stolas`). |
 | `phoenix_audio` *(external)* | `deps/phoenix/src/phx_audio/` | **Phoenix Spatial Audio** | `phx_*` / type-led | Zero-heap FOA/HRTF DSP, modal/waveguide synth, FDTD, true-peak limiter (via `deps/phoenix`). |
+| `malphas_render_graph` | `src/render_graph/` | **Declarative Render Graph** | `rg_*` | Pure Vulkan 1.3 `synchronization2` DAG compiler, barrier synthesis, transient aliasing. |
 | `malphas_sirius` | `src/sirius/` | **Sirius GI** | `sirius_*`, `sdf_*` | Radiance cache, ReSTIR DI/PT, denoiser, Global SDF Clipmap. |
 | `malphas_physics` | `src/physics/` | **SoA Physics** | `physics_*` | 64B Planar SoA rigid bodies, sleeping islands, Sequential Impulse, raycasts. |
+| `malphas_animation` | `src/animation/` | **Skeletal Animation & IK** | `skeleton_*`, `anim_*` | Bind/IBM skeletons, SoA clips, pose blending, root motion, state machine, Two-Bone & LookAt IK. |
 | `malphas_audio` | `src/audio/` | **Audio Bridge** | `audio_*` | 64-voice spatial audio world, PIE modal contacts, FDTD room IR calibration. |
 | `malphas_rhi` | `src/rhi/` | Malphas RHI | `rhi_*` | Vulkan command planning, GPU scene mirror. |
 | `malphas_pal` | `pal/` | Malphas PAL | `malphas_*` (exported ABI), `pal_*`, `vk_*` (internal) | OS windowing, input, threads, file I/O, Vulkan backend. |
@@ -48,6 +50,7 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 - Use `comptime assert size_of[T]() == N` for every layout contract.
 - Use `mut`, `out`, `read`, and `deinit` argument conventions; never the legacy `inout`, `borrowed`, or `owned`.
 - Reflect with `std.reflection.reflect` (as in `PlanarSchema[T]`); never hand-maintain parallel field tables.
+- Use Mojo ecosystem terminology (**package**, `.mojoc`) everywhere — never Rust/Cargo packaging terms. **(gated)**
 - No Python interop, OS stdlib I/O, or `parallelize` in `src/`. All platform services go through `MalphasHostTable` / `MalphasHostIoTable`.
 
 ## 4. Files and Directories

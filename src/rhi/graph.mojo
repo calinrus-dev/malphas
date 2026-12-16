@@ -1,6 +1,6 @@
-"""Malphas 11-pass canonical frame graph built atop the standalone `malphas_rg` compiler."""
+"""Malphas 11-pass canonical frame graph built atop the standalone `malphas_render_graph` compiler."""
 
-from rg import (
+from render_graph import (
     RG_MAX_ACCESSES,
     RG_MAX_BARRIERS,
     RG_MAX_PASSES,

@@ -119,9 +119,10 @@ void malphas_vk_renderer_set_env(void* renderer, uint32_t outdoor_sky, const flo
     r->outdoor_sky = outdoor_sky ? 1u : 0u;
     if (sun_dir3) { r->sun_override_active = 1u; memcpy(r->sun_override_dir, sun_dir3, 12u); }
 }
-double malphas_vk_renderer_last_gpu_us(void* renderer) {
-    return renderer ? ((const MalphasVkRenderer*)renderer)->rg_timings.total_gpu_us : 0.0;
+int32_t malphas_vk_renderer_load_hdri(void* renderer, const char* shader_dir, const char* hdri_path) {
+    return malphas_vk_ibl_load((MalphasVkRenderer*)renderer, shader_dir, hdri_path);
 }
+double malphas_vk_renderer_last_gpu_us(void* renderer) { return renderer ? ((const MalphasVkRenderer*)renderer)->rg_timings.total_gpu_us : 0.0; }
 
 int32_t malphas_vk_renderer_upload_ui_atlas(void* renderer, const void* rgba_ptr, uint32_t w, uint32_t h) {
     MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
@@ -504,7 +505,7 @@ int32_t malphas_vk_renderer_draw_frame(
         malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_tlas].ts_end, 1u);
     }
 
-    /* Pass 1: 2-Phase Hi-Z Indirect Cull — Phase 1 (Frustum + Previous-Frame Hi-Z) */
+    if (malphas_vk_skin_active_count(r) > 0u) malphas_vk_skin_record(r, cb, fi, (float)frame->frame_index * 0.016f);
     malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_cull1);
     malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_cull1].ts_begin, 0u);
     malphas_vk_hiz_record_cull(r, cb, fi, draw_instances, 0u, vp_x, vp_y, vp_w, vp_h);
@@ -651,6 +652,7 @@ int32_t malphas_vk_renderer_draw_frame(
     r->cmd_draw(cb, 3u, 1u, 0u, 0u);
     r->cmd_end_rendering(cb);
     if (post_ready) {
+        malphas_vk_spec_record_forward_alpha(r, cb, &pc, vp_x, vp_y, vp_w, vp_h);
         malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_resolve].ts_end, 1u);
         if (taa_ready) {
             malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_vol);
@@ -783,10 +785,8 @@ void malphas_vk_renderer_destroy(void* renderer) {
         malphas_vk_destroy_ui_atlas(r);
         malphas_vk_destroy_renderer_buffers(r);
         malphas_vk_destroy_pipelines(r);
-        malphas_vk_taa_destroy(r);
-        malphas_vk_spec_destroy(r);
-        malphas_vk_post_destroy(r);
-        malphas_vk_sirius_destroy(r);
+        malphas_vk_taa_destroy(r); malphas_vk_spec_destroy(r); malphas_vk_post_destroy(r);
+        malphas_vk_sirius_destroy(r); malphas_vk_ibl_destroy(r); malphas_vk_skin_destroy(r);
         malphas_vk_bindless_destroy(r);
         if (r->desc_pool)   r->destroy_desc_pool(r->device, r->desc_pool, NULL);
         if (r->desc_layout) r->destroy_desc_layout(r->device, r->desc_layout, NULL);

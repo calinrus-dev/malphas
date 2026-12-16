@@ -182,7 +182,7 @@ int32_t malphas_vk_spec_create_pipelines(MalphasVkRenderer* r, const char* shade
     if (rd_cs) { cpci.stage.module = rd_cs; (void)r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &sp->spec_denoise_pipe); }
     if (fa_vs && fa_fs) {
         const int32_t hdr_fmt = malphas_vk_post_is_ready(r) ? malphas_vk_post_hdr_format(r) : r->swap_format;
-        (void)malphas_vk_build_gfx_pipeline(r, fa_vs, fa_fs, sp->alpha_layout, hdr_fmt, VK_FORMAT_D32_SFLOAT, 0u, 1u, &sp->alpha_pipe);
+        (void)malphas_vk_build_gfx_pipeline(r, fa_vs, fa_fs, sp->alpha_layout, hdr_fmt, VK_FORMAT_D32_SFLOAT, 2u, 1u, &sp->alpha_pipe);
     }
 
     if (st_cs) r->destroy_shader_module(r->device, st_cs, NULL);
@@ -388,6 +388,12 @@ void malphas_vk_spec_record_specular(
     sp->spec_init = 1u;
 }
 
+typedef struct AlphaSortItem {
+    uint32_t inst_idx;
+    uint32_t mesh_id;
+    float    dist_sq;
+} AlphaSortItem;
+
 void malphas_vk_spec_record_forward_alpha(
     MalphasVkRenderer* r,
     void*              cb_ptr,
@@ -397,7 +403,121 @@ void malphas_vk_spec_record_forward_alpha(
     uint32_t           vp_w,
     uint32_t           vp_h
 ) {
-    (void)r; (void)cb_ptr; (void)pc_128; (void)vp_x; (void)vp_y; (void)vp_w; (void)vp_h;
+    if (!r || !r->specular || !r->specular->alpha_pipe || !r->cmd_draw_indexed ||
+        !cb_ptr || !pc_128 || !r->pak_insts || r->pak_inst_count == 0u ||
+        !r->buf_mesh_assets.mapped || !r->buf_materials.mapped || !r->buf_indices.buf) {
+        return;
+    }
+    VkImageView hdr_view = malphas_vk_post_hdr_view(r);
+    if (!hdr_view || !r->depth_view || !r->depth_image) return;
+
+    const GpuMaterialTexInfo16* tinfos = (const GpuMaterialTexInfo16*)(
+        (const uint8_t*)r->buf_materials.mapped + (size_t)MALPHAS_MAX_GPU_MATERIALS * sizeof(GpuMaterial32));
+    const FramePushConstants128GPU* pc = (const FramePushConstants128GPU*)pc_128;
+    const uint32_t fi = (uint32_t)(pc->frame_index & 1u);
+    float cam_x = 0.0f, cam_y = 2.0f, cam_z = 5.0f;
+    if (r->buf_camera[fi].mapped) {
+        const CameraDataGPU* cam = (const CameraDataGPU*)r->buf_camera[fi].mapped;
+        cam_x = cam->cam_local_m[0]; cam_y = cam->cam_local_m[1]; cam_z = cam->cam_local_m[2];
+    }
+
+    AlphaSortItem items[256];
+    uint32_t n_alpha = 0u;
+    const uint32_t mcnt = r->material_count > 0u ? r->material_count : 1u;
+    for (uint32_t i = 0u; i < r->pak_inst_count && n_alpha < 256u; ++i) {
+        const MinstRecord64* rec = &r->pak_insts[i];
+        const uint32_t mid = (rec->mesh_id < r->mesh_count) ? rec->mesh_id : 0u;
+        uint32_t is_blend = (r->mesh_alpha_mask && (r->mesh_alpha_mask[mid] & 2u) != 0u) ? 1u : 0u;
+        if (!is_blend && rec->material_id > 0u) {
+            const uint32_t midx = (rec->material_id - 1u) % mcnt;
+            if ((tinfos[midx].flags & MALPHAS_MAT_FLAG_ALPHA_BLEND) != 0u) is_blend = 1u;
+        }
+        if (!is_blend) continue;
+        const float dx = rec->world[3] - cam_x;
+        const float dy = rec->world[7] - cam_y;
+        const float dz = rec->world[11] - cam_z;
+        items[n_alpha].inst_idx = i;
+        items[n_alpha].mesh_id  = mid;
+        items[n_alpha].dist_sq  = dx * dx + dy * dy + dz * dz;
+        n_alpha++;
+    }
+    if (n_alpha == 0u) return;
+
+    /* Back-to-front insertion sort (descending dist_sq, zero heap allocations) */
+    for (uint32_t i = 1u; i < n_alpha; ++i) {
+        AlphaSortItem key = items[i];
+        uint32_t j = i;
+        while (j > 0u && items[j - 1u].dist_sq < key.dist_sq) {
+            items[j] = items[j - 1u];
+            --j;
+        }
+        items[j] = key;
+    }
+
+    VkCommandBuffer cb = (VkCommandBuffer)cb_ptr;
+    struct MalphasVkSpecular* sp = r->specular;
+
+    /* Depth image -> DEPTH_STENCIL_READ_ONLY_OPTIMAL for read-only depth testing */
+    VkImageMemoryBarrier2 db;
+    malphas_vk_fill_image_barrier2(
+        &db, r->depth_image, VK_IMAGE_ASPECT_DEPTH_BIT,
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+        VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+    );
+    VkDependencyInfo dep_d = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 0u, NULL, 0u, NULL, 1u, &db };
+    r->cmd_barrier2(cb, &dep_d);
+
+    VkRenderingAttachmentInfo color_att;
+    memset(&color_att, 0, sizeof(color_att));
+    color_att.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    color_att.imageView   = hdr_view;
+    color_att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    color_att.loadOp      = VK_ATTACHMENT_LOAD_OP_LOAD;
+    color_att.storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
+
+    VkRenderingAttachmentInfo depth_att;
+    memset(&depth_att, 0, sizeof(depth_att));
+    depth_att.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    depth_att.imageView   = r->depth_view;
+    depth_att.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    depth_att.loadOp      = VK_ATTACHMENT_LOAD_OP_LOAD;
+    depth_att.storeOp     = VK_ATTACHMENT_STORE_OP_NONE;
+
+    VkRenderingInfo ri;
+    memset(&ri, 0, sizeof(ri));
+    ri.sType                = VK_STRUCTURE_TYPE_RENDERING_INFO;
+    ri.renderArea.offset.x  = (int32_t)vp_x;
+    ri.renderArea.offset.y  = (int32_t)vp_y;
+    ri.renderArea.extent.width  = vp_w;
+    ri.renderArea.extent.height = vp_h;
+    ri.layerCount           = 1u;
+    ri.colorAttachmentCount = 1u;
+    ri.pColorAttachments    = &color_att;
+    ri.pDepthAttachment     = &depth_att;
+
+    VkViewport vp = { (float)vp_x, (float)vp_y, (float)vp_w, (float)vp_h, 0.0f, 1.0f };
+    VkRect2D   sc = { { (int32_t)vp_x, (int32_t)vp_y }, { vp_w, vp_h } };
+
+    r->cmd_begin_rendering(cb, &ri);
+    r->cmd_set_viewport(cb, 0u, 1u, &vp);
+    r->cmd_set_scissor(cb, 0u, 1u, &sc);
+    r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, sp->alpha_pipe);
+    r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, sp->alpha_layout, 0u, 1u, &r->desc_set, 0u, NULL);
+    r->cmd_push_constants(cb, sp->alpha_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0u, 128u, pc_128);
+    r->cmd_bind_index_buf(cb, r->buf_indices.buf, 0ULL, VK_INDEX_TYPE_UINT32);
+
+    const GpuMeshAsset* assets = (const GpuMeshAsset*)r->buf_mesh_assets.mapped;
+    for (uint32_t k = 0u; k < n_alpha; ++k) {
+        const GpuMeshAsset* m = &assets[items[k].mesh_id];
+        if (m->index_count == 0u || m->index_bda < r->buf_indices.bda) continue;
+        const uint32_t first_idx = (uint32_t)((m->index_bda - r->buf_indices.bda) >> 2u);
+        r->cmd_draw_indexed(cb, m->index_count, 1u, first_idx, 0, items[k].inst_idx);
+    }
+    r->cmd_end_rendering(cb);
 }
 
 #else

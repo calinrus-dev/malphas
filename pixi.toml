@@ -34,7 +34,7 @@ bench-zeroday = { cmd = "python3 scripts/fetch_zeroday.py --synthetic-emissive &
 # Authoritative verification suites (executed in full by GitHub Actions CI)
 test-hygiene = "python3 scripts/check_hygiene.py"
 test-abi = "python3 scripts/verify_abi.py --compile-pal"
-test-standalone = "python3 scripts/check_standalone_crates.py"
+test-standalone = "python3 scripts/check_standalone_packages.py"
 test-baker = "python3 scripts/malphas_baker.py --self-test && python3 scripts/malphas_baker.py --generate-showcase && python3 scripts/malphas_baker.py --inspect build/assets/showcase.mpak"
 test-packages = { cmd = "python3 scripts/package_dist.py --packages", depends-on = ["test-baker"] }
 test-mojo = "mojo run -I src -I deps/stolas/src -I deps/phoenix/src tests/test_core.mojo"

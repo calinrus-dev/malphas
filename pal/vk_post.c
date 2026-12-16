@@ -381,6 +381,8 @@ uint64_t malphas_vk_post_update_frame_ext(
     ext->bda_auto_exposure  = malphas_vk_taa_exposure_bda(r);
     ext->half_w             = p->half_w;
     ext->half_h             = p->half_h;
+    ext->pad[0]             = malphas_vk_ibl_tex_slot(r);
+    ext->pad[1]             = malphas_vk_ibl_mip_count(r);
     return p->buf_frame_ext[fi].bda;
 }
 
