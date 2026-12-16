@@ -334,11 +334,13 @@ uint64_t malphas_vk_post_update_frame_ext(
     ext->emissive_tri_count = malphas_vk_sirius_emissive_count(r);
     ext->hdr_tex_slot       = p->hdr_tex_slot;
     ext->motion_tex_slot    = p->motion_tex_slot;
-    ext->spec_tex_slot      = MALPHAS_BINDLESS_INVALID_SLOT;
+    ext->spec_tex_slot      = malphas_vk_spec_tex_slot(r);
     ext->vol_tex_slot       = MALPHAS_BINDLESS_INVALID_SLOT;
     ext->bloom_tex_slot     = MALPHAS_BINDLESS_INVALID_SLOT;
     ext->bda_half_gbuf_curr = p->buf_half_gbuf[curr_slot].bda;
     ext->bda_half_gbuf_prev = p->gbuf_cleared ? p->buf_half_gbuf[prev_slot].bda : 0ULL;
+    ext->bda_shadow_ao_hist = malphas_vk_spec_shadow_hist_bda(r, frame_index);
+    ext->bda_shadow_ao_scratch = malphas_vk_spec_shadow_out_bda(r);
     ext->bda_emissive_tris  = malphas_vk_sirius_emissive_bda(r);
     ext->half_w             = p->half_w;
     ext->half_h             = p->half_h;

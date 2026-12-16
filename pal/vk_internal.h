@@ -12,6 +12,7 @@
 #include "vk_rt.h"
 #include "vk_sirius.h"
 #include "vk_post.h"
+#include "vk_specular.h"
 #include "vk_swarm.h"
 #include "vk_tex.h"
 #include "vk_pipeline_types.h"
@@ -366,6 +367,7 @@ typedef struct MalphasVkRenderer {
     BdaBuffer         buf_guide_readback[FRAMES_IN_FLIGHT];
     struct MalphasVkSirius*   sirius_p3;
     struct MalphasVkPost*     post;
+    struct MalphasVkSpecular* specular;
     struct MalphasVkSwarmExt* swarm_ext;
     PFN_vkDestroySurfaceKHR                      destroy_surface;
     PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR get_surf_caps;

@@ -473,15 +473,13 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
     VkShaderModule vis_vs   = malphas_vk_load_spv_module(r, shader_dir, "visibility.vert.spv");
     VkShaderModule vis_fs   = malphas_vk_load_spv_module(r, shader_dir, "visibility.frag.spv");
     VkShaderModule res_vs   = malphas_vk_load_spv_module(r, shader_dir, "visibility_resolve.vert.spv");
-    VkShaderModule res_fs   = r->rt_enabled ? malphas_vk_load_spv_module(r, shader_dir, "visibility_resolve_rt.frag.spv") : 0;
+    /* ResolveOpaque consumes half-res ShadowAndRTAO + SpecularRT; keep fs_resolve free of RayQuery register pressure */
+    VkShaderModule res_fs   = malphas_vk_load_spv_module(r, shader_dir, "visibility_resolve.frag.spv");
     VkShaderModule ui_vs    = malphas_vk_load_spv_module(r, shader_dir, "ui_sdf.vert.spv");
     VkShaderModule ui_fs    = malphas_vk_load_spv_module(r, shader_dir, "ui_sdf.frag.spv");
     VkShaderModule sir_cs   = r->rt_enabled ? malphas_vk_load_spv_module(r, shader_dir, "sirius_guide_rt.comp.spv") : 0;
-    if (!res_fs || !sir_cs) {
-        if (res_fs) { r->destroy_shader_module(r->device, res_fs, NULL); res_fs = 0; }
-        if (sir_cs) { r->destroy_shader_module(r->device, sir_cs, NULL); sir_cs = 0; }
+    if (!sir_cs) {
         r->rt_enabled = 0u;
-        res_fs = malphas_vk_load_spv_module(r, shader_dir, "visibility_resolve.frag.spv");
         sir_cs = malphas_vk_load_spv_module(r, shader_dir, "sirius_guide.comp.spv");
     }
     VkShaderModule inv_cs   = malphas_vk_load_spv_module(r, shader_dir, "sirius_invalidate.comp.spv");
@@ -552,6 +550,7 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
             if (pipe_ok == 0 && malphas_vk_swarm_create_pipelines(r, shader_dir) != 0) pipe_ok = -29;
             if (pipe_ok == 0 && malphas_vk_rt_create_pipeline(r, shader_dir) != 0) pipe_ok = -30;
             if (pipe_ok == 0) (void)malphas_vk_sirius_create_pipelines(r, caps, shader_dir);
+            if (pipe_ok == 0) (void)malphas_vk_spec_create_pipelines(r, shader_dir);
         }
     }
 
@@ -573,6 +572,7 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
 
 void malphas_vk_destroy_pipelines(MalphasVkRenderer* r) {
     if (!r || !r->device) return;
+    malphas_vk_spec_destroy_pipelines(r);
     malphas_vk_post_destroy_pipelines(r);
     malphas_vk_sirius_destroy_pipelines(r);
     malphas_vk_rt_destroy_pipeline(r);
