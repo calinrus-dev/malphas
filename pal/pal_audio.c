@@ -77,6 +77,8 @@ static uint32_t pal_audio_env_backend(uint32_t requested) {
     if (strcmp(env, "pipewire") == 0) return PHX_AUDIO_BACKEND_PIPEWIRE;
     if (strcmp(env, "alsa") == 0) return PHX_AUDIO_BACKEND_ALSA;
     if (strcmp(env, "wasapi") == 0) return PHX_AUDIO_BACKEND_WASAPI;
+    if (strcmp(env, "coreaudio") == 0) return PHX_AUDIO_BACKEND_COREAUDIO;
+    if (strcmp(env, "aaudio") == 0) return PHX_AUDIO_BACKEND_AAUDIO;
     return PHX_AUDIO_BACKEND_AUTO;
 }
 

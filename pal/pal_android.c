@@ -14,6 +14,7 @@
 
 #include "pal_android.h"
 #include "pal_audio.h"
+#include "pal_jobs.h"
 
 #define ANDROID_EVENT_CAP 64u
 
@@ -46,17 +47,6 @@ static void* android_alloc_pages(uint64_t size_bytes, uint32_t align_bytes) {
 
 static void android_free_pages(void* ptr, uint64_t size_bytes) {
     if (ptr && size_bytes > 0ULL) munmap(ptr, (size_t)size_bytes);
-}
-
-static void android_dispatch_jobs(void* job_fn_ptr, void* job_ctx, uint32_t item_count, uint32_t grain_size) {
-    if (!job_fn_ptr || item_count == 0u) return;
-    MalphasJobFn fn = NULL;
-    memcpy(&fn, &job_fn_ptr, sizeof(fn));
-    const uint32_t step = grain_size == 0u ? item_count : grain_size;
-    for (uint32_t i = 0u; i < item_count; i += step) {
-        const uint32_t end = (i + step < item_count) ? (i + step) : item_count;
-        fn(job_ctx, i, end, 0u);
-    }
 }
 
 static int32_t android_register_schema(const void* schema_ptr, uint32_t count) {
@@ -112,7 +102,7 @@ MALPHAS_EXPORT void malphas_android_init_host(
     host->platform_id     = MALPHAS_PLATFORM_ANDROID;
     host->alloc_pages     = android_alloc_pages;
     host->free_pages      = android_free_pages;
-    host->dispatch_jobs   = android_dispatch_jobs;
+    host->dispatch_jobs   = malphas_job_pool_dispatch;
     host->register_schema = android_register_schema;
     host->log_msg         = android_log_msg;
     host->vk_caps         = vk_caps;
@@ -142,6 +132,7 @@ MALPHAS_EXPORT MalphasAndroidApp* malphas_android_create(
 
     app->io_table.read_file  = android_read_file;
     app->io_table.write_file = android_write_file;
+    malphas_job_pool_init();
     app->audio_host = pal_audio_attach(&app->io_table);
 
     malphas_android_init_host(&app->host, &app->vk_caps, &app->frame, &app->vk_rt);
@@ -270,6 +261,7 @@ MALPHAS_EXPORT void malphas_android_destroy(MalphasAndroidApp* app) {
     if (app->shutdown_fn) app->shutdown_fn(&app->host);
     if (app->vk_renderer) malphas_vk_renderer_destroy(app->vk_renderer);
     if (app->audio_host)  pal_audio_detach(app->audio_host);
+    malphas_job_pool_shutdown();
     if (app->core_dl)     dlclose(app->core_dl);
     malphas_vk_unload(&app->vk_rt);
     free(app);
