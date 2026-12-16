@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
-"""Reproducible 3-camera + GPU_SWARM Intel Sponza 2022 (CC-BY 4.0) Vulkan 1.3 benchmark harness."""
+"""Reproducible 3-camera + GPU_SWARM Intel Sponza 2022 Vulkan 1.3 benchmark harness."""
 
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import platform
-import subprocess
 import sys
 from pathlib import Path
 
@@ -33,87 +31,48 @@ def run_cam_lookat(
     label: str, cam_lookat: str, width: int, height: int, frames: int, warmup: int,
     headless: bool, disable_rt: bool, swarm_n: int, screenshot_ppm: Path | None,
 ) -> dict:
-    cmd = [
-        str(pal_bin),
-        "--core", str(core_lib),
-        "--shaders", str(shaders_dir),
-        "--pak", str(pak_path),
-        "--width", str(width), "--height", str(height),
-        "--cam-lookat", cam_lookat,
-        "--sun", SPONZA_SUN,
-        "--outdoor-sky", "--hide-ui",
-        "--bench-frames", str(frames), "--bench-warmup", str(warmup),
-        "--bench-label", label,
-    ]
-    if swarm_n > 0:
-        cmd.extend(["--swarm", str(swarm_n)])
-    if headless:
-        cmd.append("--headless-render")
-    if screenshot_ppm is not None:
-        screenshot_ppm.parent.mkdir(parents=True, exist_ok=True)
-        cmd.extend(["--screenshot", str(screenshot_ppm)])
-
-    env = os.environ.copy()
-    env["MALPHAS_GPU_TELEMETRY"] = "1"
-    if headless:
-        env.pop("WAYLAND_DISPLAY", None)
-        env.pop("DISPLAY", None)
-    if disable_rt:
-        env["MALPHAS_DISABLE_RT"] = "1"
-    else:
-        env.pop("MALPHAS_DISABLE_RT", None)
-
-    tag = f"Tier-0 SDF" if disable_rt else (f"Tier-1 RT + {swarm_n} SWARM" if swarm_n > 0 else "Tier-1 RT")
-    print(f"+ [{label}] {tag} ({width}x{height}, {frames}f)...", flush=True)
-    proc = subprocess.run(cmd, env=env, capture_output=True, text=True, check=True)
-    combined = proc.stdout + "\n" + proc.stderr
-    m_live = rb.RE_LIVE.search(combined)
-    m_mesh = list(rb.RE_MESH.finditer(combined))
-    m_sum = rb.RE_SUMMARY.search(combined)
-    m_tel = rb.RE_TEL.search(combined)
-    if not m_sum or not m_tel:
-        raise RuntimeError(f"Missing BENCH_SUMMARY or GPU_TELEMETRY for {label}:\n{combined[-1200:]}")
-    mesh_info = m_mesh[-1] if m_mesh else None
-    return {
-        "label": label, "tier": tag,
-        "gpu": m_live.group(2) if m_live else "unknown",
-        "backend": m_live.group(1) if m_live else "unknown",
-        "width": int(m_sum.group(2)), "height": int(m_sum.group(3)), "frames": int(m_sum.group(4)),
-        "avg_gpu_ms": float(m_sum.group(5)), "p50_gpu_ms": float(m_sum.group(6)),
-        "p95_gpu_ms": float(m_sum.group(7)), "p99_gpu_ms": float(m_sum.group(8)),
-        "low1_gpu_ms": float(m_sum.group(9)), "avg_gpu_fps": float(m_sum.group(10)),
-        "low1_gpu_fps": float(m_sum.group(11)),
-        "vram_used_mib": float(m_tel.group(1)),
-        "meshes": int(mesh_info.group(1)) if mesh_info else 0,
-        "mats": int(mesh_info.group(2)) if mesh_info else 0,
-        "insts": int(mesh_info.group(3)) if mesh_info else 0,
-        "tris": int(mesh_info.group(5)) if mesh_info else 0,
-        "passes_us": rb.parse_passes(m_tel.group(17)),
-    }
+    row = rb.run_camera(pal_bin, core_lib, shaders_dir, pak_path, label, cam_lookat, width, height,
+                        frames, warmup, headless, disable_rt, screenshot_ppm,
+                        lookat=True, sun=SPONZA_SUN, swarm=swarm_n)
+    row["tier"] = "Tier-1 RT" if row["rt_enabled"] else "Tier-0 SDF"
+    if swarm_n:
+        row["tier"] += f" + {swarm_n} SWARM"
+    row.update(row["scene"])
+    return row
 
 
-def write_markdown(results: list[dict], out_md: Path, pak_path: Path) -> None:
+def write_markdown(results: list[dict], out_md: Path, args: argparse.Namespace) -> None:
     r0 = results[0]
     lines = [
-        "# Intel Sponza 2022 (CC-BY 4.0) — Vulkan 1.3 Benchmark Results",
+        "# Intel Sponza 2022 — Vulkan 1.3 Benchmark Results",
         "",
         f"- **GPU:** `{r0['gpu']}` (`{r0['backend']}`)",
         f"- **Host:** `{platform.system()} {platform.machine()}`",
-        f"- **Scene:** `{pak_path.name}` — `{r0['meshes']}` meshes, `{r0['insts']}` instances, `{r0['mats']}` PBR materials, **`{r0['tris']:,}` triangles**",
-        f"- **Resolution:** `{r0['width']}x{r0['height']}` (AgX Filmic + Physical Rayleigh/Mie Sky + Sirius GI)",
+        f"- **Scene:** `{args.pak.name}` — `{r0['meshes']}` meshes, `{r0['insts']}` instances, `{r0['mats']}` PBR materials, **`{r0['tris']:,}` triangles**",
+        f"- **Resolution:** `{r0['width']}x{r0['height']}`",
         "",
-        "| Camera | Mode | Avg GPU (ms) | p99 (ms) | Avg FPS | 1% Low FPS | TLSF VRAM (MiB) |",
+        f"- **Measurement:** {args.frames} frames after {args.warmup} warmup frames. No Player lights.",
+        "- **Coverage:** RT rows require the full packed scene. Any extra swarm is raster only.",
+        "- **Scope:** GPU pass sums and frame intervals are distinct. Earlier partial RT timings are withdrawn.",
+        "",
+        "| Camera | Mode | Avg GPU (ms) | p99 GPU (ms) | Avg wall (ms) | p99 wall (ms) | TLSF VRAM (MiB) |",
         "| :--- | :--- | ---: | ---: | ---: | ---: | ---: |",
     ]
     for r in results:
         lines.append(
-            f"| `{r['label']}` | {r['tier']} | **{r['avg_gpu_ms']:.2f}** | {r['p99_gpu_ms']:.2f} | **{r['avg_gpu_fps']:.1f}** | {r['low1_gpu_fps']:.1f} | {r['vram_used_mib']:.1f} |"
+            f"| `{r['label']}` | {r['tier']} | **{r['avg_gpu_ms']:.2f}** | {r['p99_gpu_ms']:.2f} | {r['avg_wall_ms']:.3f} | {r['p99_wall_ms']:.3f} | {r['vram_used_mib']:.1f} |"
         )
     lines.extend([
         "",
+        "Source: Frank Meinl and Anton Kaplanyan, [Intel Sample Library](https://www.intel.com/content/www/us/en/developer/topic-technology/graphics-processing-research/samples.html), 2022. See the archive credits_license.txt.",
+        "",
         "## Reproducing",
         "```bash",
-        "pixi run bench-sponza2022",
+        "python3 scripts/fetch_sponza2022.py --bake",
+        f"python3 bench/run_sponza2022_bench.py --width {args.width} --height {args.height} "
+        f"--frames {args.frames} --warmup {args.warmup} --swarm {args.swarm}"
+        + (" --headless" if args.headless else "") + (" --include-tier0" if args.include_tier0 else "")
+        + (" --no-captures" if args.no_captures else "") + " --write-md",
         "```",
         "",
     ])
@@ -133,7 +92,10 @@ def main() -> int:
     ap.add_argument("--swarm", type=int, default=0, help="Optional GPU_SWARM stress count on cam1 (0 to disable)")
     ap.add_argument("--write-md", action="store_true")
     ap.add_argument("--out-json", type=Path, default=None)
+    ap.add_argument("--no-captures", action="store_true")
     args = ap.parse_args()
+    if min(args.width, args.height, args.frames) <= 0 or min(args.warmup, args.swarm) < 0:
+        ap.error("Invalid target size, frame, warmup or swarm count")
 
     if not args.pak.is_file():
         raise FileNotFoundError(f"Missing {args.pak}. Run: python3 scripts/fetch_sponza2022.py --bake")
@@ -142,19 +104,29 @@ def main() -> int:
     core_lib = ROOT / "build" / "host-player" / "libmalphas_core.so"
     shaders_dir = ROOT / "build" / "shaders"
     results = []
+
+    def measure(label, lookat, disable_rt=False, swarm=0, capture=None):
+        row = run_cam_lookat(pal_bin, core_lib, shaders_dir, args.pak, label, lookat,
+                             args.width, args.height, args.frames, args.warmup, args.headless,
+                             disable_rt, swarm, capture)
+        if results and (any(row[k] != results[0][k] for k in ("gpu", "backend", "width", "height", "scene", "pbr_tex"))
+                        or (not disable_rt and row["rt_enabled"] != results[0]["rt_enabled"])):
+            raise RuntimeError("Cannot compare cameras with different render targets, paths or scenes")
+        results.append(row)
+
     for idx, (label, _desc, lookat) in enumerate(SPONZA_CAMERAS):
-        cap = (DEFAULT_CAP_DIR / f"{label}_rt1.ppm") if idx == 0 else None
-        results.append(run_cam_lookat(pal_bin, core_lib, shaders_dir, args.pak, label, lookat, args.width, args.height, args.frames, args.warmup, args.headless, False, 0, cap))
-        if args.include_tier0:
-            results.append(run_cam_lookat(pal_bin, core_lib, shaders_dir, args.pak, label, lookat, args.width, args.height, args.frames, args.warmup, args.headless, True, 0, None))
+        cap = DEFAULT_CAP_DIR / f"{label}_auto.ppm" if idx == 0 and not args.no_captures else None
+        measure(label, lookat, capture=cap)
+        if args.include_tier0 and results[0]["rt_enabled"]:
+            measure(label, lookat, disable_rt=True)
     if args.swarm > 0:
-        results.append(run_cam_lookat(pal_bin, core_lib, shaders_dir, args.pak, "cam1_atrium_swarm", SPONZA_CAMERAS[0][2], args.width, args.height, args.frames, args.warmup, args.headless, False, args.swarm, None))
+        measure("cam1_atrium_swarm", SPONZA_CAMERAS[0][2], swarm=args.swarm)
 
     if args.out_json:
         args.out_json.parent.mkdir(parents=True, exist_ok=True)
         args.out_json.write_text(json.dumps(results, indent=2), encoding="utf-8")
     if args.write_md:
-        write_markdown(results, DEFAULT_OUT_MD, args.pak)
+        write_markdown(results, DEFAULT_OUT_MD, args)
     return 0
 
 

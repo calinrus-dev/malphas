@@ -1,24 +1,22 @@
-# Beeple Zero-Day / 10K-Emissive Stress — Vulkan 1.3 Benchmark Results
+# Synthetic emissive hall — headless Vulkan
 
-- **GPU:** `NVIDIA GeForce RTX 3070 Ti Laptop GPU` (`headless_vk`)
-- **Host:** `Linux x86_64`
-- **Scene:** `zeroday_emissive_10k.mpak` — `6` meshes, `141` instances, `10` PBR materials, **`196` triangles** (`10,240` emissive triangles in synthetic stress mode)
-- **Resolution:** `1920x1080` (AgX Filmic + Multi-Light BDA + Sirius ReSTIR PT & Denoiser)
+2026-12-16 · NVIDIA GeForce RTX 3070 Ti Laptop GPU · 1920 × 1080 · Linux-7.3.9-1-cachyos-x86_64-with-glibc2.44
 
-| Camera | Mode | Avg GPU (ms) | p99 (ms) | Avg FPS | 1% Low FPS | TLSF VRAM (MiB) |
-| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
-| `cam1_hall_hero` | Tier-1 RT | **5.21** | 5.30 | **192.1** | 179.1 | 174.2 |
-| `cam1_hall_hero` | Tier-0 SDF | **5.08** | 5.20 | **196.7** | 185.5 | 176.3 |
-| `cam2_emissive_core` | Tier-1 RT | **5.13** | 5.27 | **194.8** | 186.2 | 174.2 |
-| `cam2_emissive_core` | Tier-0 SDF | **4.96** | 5.01 | **201.5** | 188.5 | 176.3 |
-| `cam3_gallery_wide` | Tier-1 RT | **5.17** | 5.24 | **193.4** | 189.7 | 174.2 |
-| `cam3_gallery_wide` | Tier-0 SDF | **5.08** | 5.14 | **197.0** | 193.7 | 176.3 |
+141 packed instances, 260 triangles across 6 unique meshes, 10 materials. Player lights and swarm disabled. RT rows cover the entire pack.
 
-## Reproducing
-```bash
-# Instant 10,240-emissive-triangle stress benchmark (no 1.1 GB download required):
-pixi run bench-zeroday
+Median of 3 runs per camera and path. Each run measured 120 frames after 20 warmup frames. All times are milliseconds. GPU sums timed passes. Wall measures intervals between frame starts. The p99 columns give the median of the per-run p99s.
 
-# Official NVIDIA ORCA Beeple Zero-Day Measure One (CC-BY 4.0, requires Blender for FBX->glTF):
-python3 scripts/fetch_zeroday.py && python3 bench/run_zeroday_bench.py --pak bench/.cache/zeroday/zeroday_measure_one.mpak --headless --include-tier0 --write-md
-```
+| Camera | Path | GPU mean | GPU p50 | GPU p95 | GPU p99 | Wall mean | Wall p99 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `cam1_hall_hero` | RT | 5.659 | 5.652 | 5.733 | 5.767 | 5.689 | 6.429 |
+| `cam1_hall_hero` | SDF | 5.254 | 5.249 | 5.332 | 5.450 | 5.282 | 5.929 |
+| `cam2_emissive_core` | RT | 5.550 | 5.542 | 5.602 | 5.643 | 5.577 | 6.180 |
+| `cam2_emissive_core` | SDF | 5.096 | 5.090 | 5.140 | 5.187 | 5.122 | 5.796 |
+| `cam3_gallery_wide` | RT | 5.530 | 5.524 | 5.605 | 5.623 | 5.563 | 6.223 |
+| `cam3_gallery_wide` | SDF | 5.242 | 5.241 | 5.314 | 5.345 | 5.271 | 6.072 |
+
+Pack SHA-256 `2f722aff161e94f04c6f377a2fe27e3fa59571f29d5d5043c39ff220e8a160ca`.
+
+Reproduce with `pixi run bench-scenes --write-md` after [scene preparation](SCENES.md). Earlier partial RT timings are withdrawn.
+
+The live Vose table indexed 10,240 emissive triangles. The synthetic scene is separate from the external Zero-Day asset.

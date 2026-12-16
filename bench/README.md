@@ -38,6 +38,9 @@ python3 bench/run_all.py --full --pin-cores 0,2,4,6,8,10 --engines flecs,bevy,ma
 
 ## GPU and frame measurements
 
+Run the [nine-camera scene suite](SCENES.md) with `pixi run bench-scenes` after baking the three packs.
+Use [the point-light benchmark](LIGHTS.md) for shading cost. The emissive hall measures a different workload.
+
 Run `pixi run bench-gpu --headless` for the [swarm report](GPU_RESULTS.md) or `pixi run bench-bistro` for [Bistro](BISTRO_RESULTS.md). The offscreen target excludes presentation. The swarm report lists the median of per-trial frame statistics separately from the last completed per-pass sample of each trial. The CPU suite's scene mirror test measures packet preparation before a GPU transfer.
 
 ## Benchmark Catalog (01–24)

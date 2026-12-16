@@ -12,6 +12,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench"))
 import run_bistro_bench as bistro
 import run_gpu_bench as gpu
+import run_sponza2022_bench as sponza
+import run_scene_suite as suite
 
 
 def telemetry(cmd, *, env, post=True, rt=True, **kwargs):
@@ -46,6 +48,11 @@ def telemetry(cmd, *, env, post=True, rt=True, **kwargs):
              f"rg_passes={len(names)} rg_gpu=1490.0us | swarm={n}(evts=0) "
              f"pbr_tex=20 rt={active}(blas={11*active}) | hiz_p1=12 hiz_p2=0 frust_cull={n} hiz_occ=0")
     line += "".join(f" {name}={times.get(name, 10):.1f}us" for name in names)
+    if "--no-local-lights" in cmd:
+        info = info.replace("test scene.mpak", arg("--pak")).replace("insts=0", "insts=401")
+        info = info.replace("label=test", "label=" + arg("--bench-label"))
+        info += f"RT_SCENE | packed=401 seeded=401 tlas={401 * active} capacity=8192\n"
+        info += "BENCH_LIGHTS | local=0 disabled=1\n"
     return subprocess.CompletedProcess(cmd, 0, info, line)
 
 
@@ -106,6 +113,52 @@ class BenchTest(unittest.TestCase):
 
             with self.subTest(before=before), patch.object(subprocess, "run", side_effect=bad), self.assertRaises(RuntimeError):
                 bistro.run_camera(*[Path(".")] * 4, "test", "", 1920, 1080, 30, 10, True, False, None)
+
+    def test_scene_coverage(self):
+        for count in (141, 401, 1591, 8192):
+            log = (f"RT_SCENE | packed={count} seeded={count} tlas={count} capacity=8192\n"
+                   "BENCH_LIGHTS | local=0 disabled=1\n")
+            self.assertEqual(bistro.require_coverage(log, count, 1, 1)["tlas"], count)
+            if count > 4096:
+                with self.assertRaises(RuntimeError):
+                    bistro.require_coverage(log, count, 1, 0)
+            for bad in (log + log, log.replace("RT_SCENE", "absent"), log.replace("local=0", "local=1"),
+                        log.replace(f"tlas={count}", "tlas=12"), log.replace(f"seeded={count}", "seeded=12"),
+                        log.replace("capacity=8192", "capacity=128")):
+                with self.assertRaises(RuntimeError):
+                    bistro.require_coverage(bad, count, 1, 1)
+
+    def test_sponza_auto_fallback(self):
+        def sample(*args, **kwargs):
+            result = telemetry(*args, rt=False, **kwargs)
+            self.assertIn("--cam-lookat", result.args)
+            self.assertIn("--no-local-lights", result.args)
+            self.assertEqual(result.args[result.args.index("--swarm") + 1], "0")
+            return result
+        with patch.object(subprocess, "run", side_effect=sample), redirect_stdout(io.StringIO()):
+            row = sponza.run_cam_lookat(*[Path(".")] * 4, "test", "", 1920, 1080, 30, 10, True, False, 0, None)
+        self.assertEqual(row["tier"], "Tier-0 SDF")
+        self.assertEqual(row["coverage"]["tlas"], 0)
+
+    def test_suite_checks_content(self):
+        row = dict(scene_id="sponza", insts=401, tris=3738878, mats=28, meshes=401, pbr_tex=49)
+        suite.check_scene(row)
+        for key in ("insts", "tris", "mats", "meshes", "pbr_tex"):
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                suite.check_scene(dict(row, **{key: 0}))
+
+    def test_suite_requires_complete_trials(self):
+        for rt in (0, 1):
+            rows = [dict(scene_id=name, label=label, trial=t, rt_enabled=tier,
+                         **dict.fromkeys(suite.METRICS, float(t)))
+                    for name, (_, poses) in suite.SCENES.items() for label, _, _ in poses
+                    for t in (1, 2, 3) for tier in range(rt + 1)]
+            medians = suite.summarize(rows, 3, rt)
+            self.assertEqual(len(medians), 9 * (1 + rt))
+            self.assertTrue(all(row["avg_gpu_ms"] == 2 for row in medians))
+            for bad in (rows[:-1], [rows[1], *rows[1:]], rows + rows[:1]):
+                with self.assertRaises(RuntimeError):
+                    suite.summarize(bad, 3, rt)
 
     def test_bistro_recipe(self):
         args = ["bistro", "--frames", "120", "--warmup", "20", "--headless", "--include-tier0", "--no-captures", "--write-md"]

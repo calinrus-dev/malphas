@@ -29,6 +29,8 @@ run-editor = { cmd = "./build/verify/pal_posix --core build/host-editor/libmalph
 run-player = { cmd = "./build/verify/pal_posix --core build/host-player/libmalphas_core.so --shaders build/shaders --pak build/assets/showcase.mpak", depends-on = ["build-shaders", "build-player", "build-pal", "bake-showcase"] }
 baker = "python3 scripts/malphas_baker.py"
 ctl = "python3 scripts/malphas_ctl.py"
+bench-scenes = { cmd = "python3 bench/run_scene_suite.py", depends-on = ["build-shaders", "build-player", "build-pal"] }
+bench-lights = { cmd = "python3 bench/run_lights.py .", depends-on = ["build-shaders", "build-player", "build-pal", "bake-showcase"] }
 bench-gpu = { cmd = "python3 bench/run_gpu_bench.py", depends-on = ["build-shaders", "build-player", "build-pal", "bake-showcase"] }
 bench-bistro = { cmd = "python3 scripts/fetch_bistro.py --bake && python3 bench/run_bistro_bench.py --headless --frames 120 --warmup 20 --include-tier0 --write-md", depends-on = ["build-shaders", "build-player", "build-pal"] }
 bench-sponza2022 = { cmd = "python3 scripts/fetch_sponza2022.py --bake && python3 bench/run_sponza2022_bench.py --headless --frames 120 --warmup 20 --include-tier0 --write-md", depends-on = ["build-shaders", "build-player", "build-pal"] }
@@ -36,7 +38,7 @@ bench-zeroday = { cmd = "python3 scripts/fetch_zeroday.py --synthetic-emissive &
 
 # Authoritative verification suites (executed in full by GitHub Actions CI)
 test-hygiene = "python3 scripts/check_hygiene.py"
-test-bench = "python3 tests/test_gpu_bench.py"
+test-bench = "python3 -m unittest discover -s tests -p 'test_*_bench.py'"
 test-abi = "python3 scripts/verify_abi.py --compile-pal"
 test-standalone = "python3 scripts/check_standalone_packages.py"
 test-baker = "python3 scripts/malphas_baker.py --self-test && python3 scripts/malphas_baker.py --generate-showcase && python3 scripts/malphas_baker.py --inspect build/assets/showcase.mpak"

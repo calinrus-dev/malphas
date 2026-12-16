@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Ephemeral HTTP-Range RemoteZip downloader and BC7/KTX2 instanced baker for Intel Sponza 2022 (CC-BY 4.0).
+"""Ephemeral HTTP-Range RemoteZip downloader and BC7/KTX2 instanced baker for Intel Sponza 2022.
 
 Extracts ONLY the glTF 2.0 files (`NewSponza_Main_glTF_003.gltf`, `.bin`, `textures/`, `credits_license.txt`)
 from Intel's official 3.71 GB archive via HTTP Range requests, avoiding gigabytes of 3ds Max / USD / FBX files.
 
 Attribution:
-  Intel GPU Research Samples — New Sponza Base Scene (2022), Frank Meinl, Anton Kaplanyan & Addon Crew, CC-BY 4.0.
-  Source: https://www.intel.com/content/www/us/en/developer/topic-technology/graphics-research/samples.html
+  Intel GPU Research Samples — New Sponza Base Scene (2022), Frank Meinl and Anton Kaplanyan. See the included credits_license.txt.
+  Source: https://www.intel.com/content/www/us/en/developer/topic-technology/graphics-processing-research/samples.html
 """
 
 from __future__ import annotations
@@ -377,7 +377,7 @@ def bake_sponza2022_mpak(gltf_path: Path, out_mpak: Path, ktx_bin: Path, max_tex
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Fetch & bake Intel Sponza 2022 (CC-BY 4.0) via HTTP-Range RemoteZip.")
+    ap = argparse.ArgumentParser(description="Fetch & bake Intel Sponza 2022 via HTTP-Range RemoteZip.")
     ap.add_argument("--bake", action="store_true", help="Transcode PBR textures to BC7 KTX2 and bake .mpak")
     ap.add_argument("--include-curtains", action="store_true", help="Also extract Colorful Curtains add-on zip")
     ap.add_argument("--max-tex", type=int, default=1024, help="Max texture dimension (default 1024)")
