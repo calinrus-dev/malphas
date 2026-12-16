@@ -75,8 +75,11 @@ typedef struct MphysSoaView {
 } MphysSoaView;
 
 uint32_t    mphys_abi_version(void);
+/* Query the loaded library for the buffer size, including handle and padding (multiple of 64). */
 uint64_t    mphys_world_required_bytes(uint32_t max_bodies);
-/* Pass ext_buf == NULL for built-in 64B aligned allocation, or caller-owned buffer for zero-alloc. */
+/* NULL requests one internal allocation. A writable buffer of the queried size at any
+ * alignment requires no allocation. Keep it exclusively available until destroy.
+ * Creation returns NULL for short buffers. Destroy never frees caller-owned storage. */
 MphysWorld* mphys_world_create(uint32_t max_bodies, void* ext_buf, uint64_t ext_bytes);
 void        mphys_world_destroy(MphysWorld* world);
 

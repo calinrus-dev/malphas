@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import os
 import platform
+import shlex
 import shutil
 import subprocess
 import sys
@@ -44,7 +45,7 @@ def _write_pc(pc_dir: Path, lib_name: str, desc: str, inc_dir: Path, lib_dir: Pa
     )
 
 
-def build_sdk(out_dir: Path) -> list[Path]:
+def build_sdk(out_dir: Path, *, target_flags: tuple[str, ...] = ()) -> list[Path]:
     mojo = shutil.which("mojo")
     cc = shutil.which("clang") or shutil.which("cc") or shutil.which("gcc")
     if not mojo or not cc:
@@ -67,7 +68,7 @@ def build_sdk(out_dir: Path) -> list[Path]:
         obj_path = out_dir / f"{lib_name}.o"
         so_path = out_dir / f"lib{lib_name}{ext}"
         _run([
-            mojo, "build",
+            mojo, "build", *target_flags,
             "-I", str(ROOT / "packages"),
             "--emit", "object",
             str(ROOT / mojo_rel),
@@ -77,6 +78,9 @@ def build_sdk(out_dir: Path) -> list[Path]:
         link_cmd = [cc, "-shared", "-fPIC", str(obj_path), str(shim_obj), "-lm", "-o", str(so_path)]
         if platform.system() != "Darwin":
             link_cmd.extend([f"-Wl,-soname,lib{lib_name}{ext}"])
+        if target_flags and Path(cc).name == "clang":
+            # The Pixi Clang configuration adds an absolute RPATH into its environment.
+            link_cmd.insert(1, "--no-default-config")
         _run(link_cmd)
         size_kib = so_path.stat().st_size / 1024.0
         print(f"PASS SDK LIB | {so_path.relative_to(ROOT)} ({size_kib:.1f} KiB, freestanding whitelist OK)")
@@ -87,7 +91,9 @@ def build_sdk(out_dir: Path) -> list[Path]:
     return built
 
 
-def run_sdk_consumers(sdk_dir: Path) -> None:
+def run_sdk_consumers(sdk_dir: Path, *, installed: bool = False) -> None:
+    sdk_dir = sdk_dir.resolve()
+    examples = (sdk_dir.parent if installed else ROOT / "sdk") / "examples"
     cc = shutil.which("clang") or shutil.which("cc") or shutil.which("gcc")
     if not cc:
         raise RuntimeError("C11 compiler required for SDK consumer test")
@@ -99,33 +105,39 @@ def run_sdk_consumers(sdk_dir: Path) -> None:
     # 1. Pure C11 consumer (mandatory gate)
     c_bin = sdk_dir / "test_sdk_c11"
     rpath_flag = f"-Wl,-rpath,{sdk_dir}"
+    flags = ["-I", str(ROOT / "sdk" / "include"), "-L", str(sdk_dir), "-lmalphas_ecs", "-lmalphas_physics", "-lm"]
+    if installed:
+        # Keep a system installation from masking a broken archive.
+        flags = shlex.split(subprocess.check_output(
+            ["pkg-config", "--cflags", "--libs", "malphas-ecs", "malphas-physics"],
+            env=dict(env, PKG_CONFIG_PATH="", PKG_CONFIG_LIBDIR=str(sdk_dir / "pkgconfig")), text=True,
+        ))
     _run([
         cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
-        "-I", str(ROOT / "sdk" / "include"),
-        str(ROOT / "sdk" / "examples" / "test_sdk_c11.c"),
-        "-L", str(sdk_dir), rpath_flag,
-        "-lmalphas_ecs", "-lmalphas_physics", "-lm",
+        str(examples / "test_sdk_c11.c"), *flags, rpath_flag,
         "-o", str(c_bin),
     ])
-    _run([str(c_bin)], env=env)
+    _run([str(c_bin)], env=env, cwd=sdk_dir)
 
     # 2. Python ctypes (+ NumPy zero-copy if available) consumer
-    _run([sys.executable, str(ROOT / "sdk" / "examples" / "example_numpy_zerocopy.py"), str(sdk_dir)], env=env)
+    _run([sys.executable, str(examples / "example_numpy_zerocopy.py"), str(sdk_dir)], env=env, cwd=sdk_dir)
 
     # 3. Rust extern "C" consumer (verified automatically whenever rustc is available)
     rustc = shutil.which("rustc")
+    if installed and not rustc:
+        raise RuntimeError("rustc is required to verify the standalone SDK archive")
     if rustc:
         rs_bin = sdk_dir / "test_sdk_rust"
         _run([
             rustc, "-O",
-            str(ROOT / "sdk" / "examples" / "example_rust.rs"),
+            str(examples / "example_rust.rs"),
             "-L", f"native={sdk_dir}",
             "-l", "dylib=malphas_ecs",
             "-l", "dylib=malphas_physics",
             "-C", f"link-arg={rpath_flag}",
             "-o", str(rs_bin),
         ])
-        _run([str(rs_bin)], env=env)
+        _run([str(rs_bin)], env=env, cwd=sdk_dir)
     else:
         print("INFO SDK RUST | rustc not in PATH (skipping optional Rust smoke binary)")
 

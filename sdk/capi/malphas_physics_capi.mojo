@@ -90,6 +90,11 @@ struct _MphysHandle(Copyable, Movable):
         self.owned_buf = owned
 
 
+# Reserve one extra alignment unit for arbitrary external addresses and aligned_alloc sizes.
+comptime _HANDLE_BYTES: Int = (size_of[_MphysHandle]() + 63) & ~63
+comptime _EXTERNAL_PREFIX: UInt64 = UInt64(_HANDLE_BYTES + 64)
+
+
 def _aligned_alloc(sz: UInt64) -> Int:
     var aligned_sz = (sz + 63) & ~UInt64(63)
     if aligned_sz == 0:
@@ -114,7 +119,7 @@ def mphys_abi_version() abi("C") -> UInt32:
 
 @export("mphys_world_required_bytes")
 def mphys_world_required_bytes(max_bodies: UInt32) abi("C") -> UInt64:
-    return physics_world_required_bytes(max(Int(max_bodies), 16))
+    return physics_world_required_bytes(max(Int(max_bodies), 16)) + _EXTERNAL_PREFIX
 
 
 @export("mphys_world_create")
@@ -125,29 +130,24 @@ def mphys_world_create(
 ) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
     var cap = max(Int(max_bodies), 16)
     var req = physics_world_required_bytes(cap)
-    var buf_addr: Int
+    var hmem: Int
     var owned = 0
     if ext_buf:
-        if ext_bytes < req:
+        if ext_bytes < req + _EXTERNAL_PREFIX:
             return None
-        buf_addr = Int(ext_buf.value())
+        hmem = (Int(ext_buf.value()) + 63) & ~63
     else:
-        buf_addr = _aligned_alloc(req)
-        if buf_addr == 0:
+        hmem = _aligned_alloc(req + UInt64(_HANDLE_BYTES))
+        if hmem == 0:
             return None
-        owned = buf_addr
+        owned = hmem
 
     var w = PhysicsWorld.empty()
-    if physics_world_init_in_buffer(w, buf_addr, req, cap) != 0:
+    if physics_world_init_in_buffer(w, hmem + _HANDLE_BYTES, req, cap) != 0:
         if owned != 0:
             external_call["KGEN_CompilerRT_AlignedFree", NoneType](OpaquePointer[MutUntrackedOrigin](unsafe_from_address=owned))
         return None
 
-    var hmem = _aligned_alloc(UInt64(size_of[_MphysHandle]()))
-    if hmem == 0:
-        if owned != 0:
-            external_call["KGEN_CompilerRT_AlignedFree", NoneType](OpaquePointer[MutUntrackedOrigin](unsafe_from_address=owned))
-        return None
     var hp = Pointer[_MphysHandle, MutUntrackedOrigin](unsafe_from_address=hmem)
     hp[] = _MphysHandle(w^, owned)
     return OpaquePointer[MutUntrackedOrigin](unsafe_from_address=hmem)
@@ -161,7 +161,6 @@ def mphys_world_destroy(world: Optional[OpaquePointer[MutUntrackedOrigin]]) abi(
     var owned = hp[].owned_buf
     if owned != 0:
         external_call["KGEN_CompilerRT_AlignedFree", NoneType](OpaquePointer[MutUntrackedOrigin](unsafe_from_address=owned))
-    external_call["KGEN_CompilerRT_AlignedFree", NoneType](world.value())
 
 
 @export("mphys_spawn_body")

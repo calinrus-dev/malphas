@@ -37,6 +37,7 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 | C ABI constants and macros | `MALPHAS_` + `UPPER_SNAKE_CASE` | `MALPHAS_KEY_ESC`, `MALPHAS_MAX_THREADS` |
 | Shader entry points | `vs_*`, `fs_*`, `cs_*` | `cs_sirius_update`, `vs_ui` |
 
+- Use `mecs_*` and `mphys_*` for the external C11 SDK. A `View` borrows storage from its world. A `required_bytes` query includes alignment and control storage.
 - **Prefix by owner.** Public free functions carry their library prefix (`ecs_`, `ui_`, `sirius_`, `rhi_`, `vfs_`/`mpak_`/`mscene_`). Exported C ABI symbols use `malphas_`.
 - **Name the unit or layout when it matters.** Sizes and layouts are part of the name only when they are part of the contract: `FramePushConstants128`, `LightGuideBucket128`, `Aabb32`, `CompMask256`.
 - **No opaque abbreviations.** Do not use `Mgr`, `Manager`, `Util`, `Helper`, `Misc`, `FS`, `Tmp`, or `Data2`. Use what the thing does: `AssetRegistry`, not `AssetMgr`; `vfs`, not `FS`. Established domain acronyms (`SoA`, `AABB`, `BDA`, `SDF`, `MTSDF`, `PIE`, `DAG`, `LRU`, `EMA`, `MIS`) are allowed.
@@ -59,6 +60,7 @@ Benchmark fields use `_us` for per-pass microseconds and `_ms` for frame millise
 
 - One library per directory under `src/`; the facade file matches the library (`packages/ecs/world.mojo`, `packages/sirius/sirius.mojo`, `packages/vfs/vfs.mojo`; external UI facade at `deps/stolas/src/ui/ui.mojo`).
 - Name files after what they contain (`world_snapshot.mojo`, `vk_renderer.c`), never after a version, milestone, or date (`*_v2.mojo`, `*_new.c`, `test_<milestone>_*.mojo`).
+- Use `malphas-ecs` and `malphas-physics` as pkg-config names. Their linker names use underscores. Include the CPU baseline in archive names.
 - Tests are named for the library or behavior they cover: `tests/test_ecs_standalone.mojo`, `tests/test_subsystems.mojo`.
 
 ## 5. Documentation and Comments

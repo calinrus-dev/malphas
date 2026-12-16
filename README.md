@@ -99,10 +99,18 @@ tar -xzf dist/malphas-libs-src-0.1.0.tar.gz
 mojo run -I malphas-libs my_app.mojo
 
 # Option C: Multi-language freestanding C11 ABI SDK (C, C++, Rust, Zig, Python/NumPy zero-copy)
+# Linux x86-64-v3 alpha only. Build the archive and verify it after extraction.
+pixi run package-sdk
+# See sdk/README.md for the C11, Python and Rust commands.
+# To test the development build on the host instead, run
 pixi run test-sdk
 # Produces build/sdk/libmalphas_ecs.so (~102 KiB) + build/sdk/libmalphas_physics.so (~40 KiB)
 # with pure C11 headers in sdk/include/ and verified C11/Python/Rust examples in sdk/examples/.
 ```
+
+**SDK memory.** Query `mphys_world_required_bytes` from the loaded library before creating a world. The size now includes its handle and alignment padding. Reuse an old buffer only if it still fits. Keep the entire buffer writable and exclusive through destruction. Passing `NULL` selects one internal allocation.
+
+For ECS, call `mecs_iter_slabs` with a null output to size the array. The return value always counts all matching slabs. Read at most `max_views` entries and fetch fresh views after structural changes.
 
 ---
 
