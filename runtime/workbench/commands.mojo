@@ -60,7 +60,7 @@ from ecs.world import (
     ecs_spawn_next_workbench_entity,
     ecs_transition_component,
 )
-from rhi.scene_components import (
+from scene.scene_components import (
     PbrMaterial,
     SceneAnimator,
     SceneCamera,
@@ -69,8 +69,8 @@ from rhi.scene_components import (
     ecs_spawn_primitive,
     rhi_register_scene_components,
 )
-from rhi.skin_anim_graph import SKIN_BONE_AUTO, SKIN_IK_LOOK_AT, SKIN_IK_TWO_BONE
-from rhi.skin_runtime import (
+from anim_runtime.skin_anim_graph import SKIN_BONE_AUTO, SKIN_IK_LOOK_AT, SKIN_IK_TWO_BONE
+from anim_runtime.skin_runtime import (
     skin_runtime_clear_ik,
     skin_runtime_crossfade_clip,
     skin_runtime_fsm_trigger,
@@ -82,14 +82,14 @@ from rhi.skin_runtime import (
     skin_runtime_set_two_bone_ik,
 )
 from ui.ui import ui_set_theme
-from editor.play_session import (
+from workbench.play_session import (
     pie_enter,
     pie_stop,
     pie_toggle_pause,
     scene_load_default,
     scene_save_default,
 )
-from editor.state import (
+from workbench.state import (
     AI_ROLE_TOOL,
     EDITOR_MODE_EDIT,
     LOG_INFO,
@@ -103,7 +103,7 @@ from editor.state import (
     editor_set_expanded,
     editor_set_status,
 )
-from editor.undo import (
+from workbench.undo import (
     checkpoint_restore_by_id,
     checkpoint_save_named,
     checkpoint_save_pre_agent,

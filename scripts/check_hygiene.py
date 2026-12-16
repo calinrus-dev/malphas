@@ -11,37 +11,44 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# Strict unidirectional dependency graph for packages/entrypoints under src/.
+MOJO_SOURCE_ROOTS: tuple[str, ...] = ("packages", "modules", "runtime")
+
+# Strict unidirectional dependency graph across packages/, modules/, and runtime/.
 # std.* imports (except forbidden freestanding modules) are handled separately.
 LAYER_ALLOWED_DEPS: dict[str, frozenset[str]] = {
-    "abi": frozenset({"abi"}),
+    # packages/ (Layer 0 & Layer 1 — zero ABI, zero modules, zero runtime)
     "math": frozenset({"math"}),
     "vfs": frozenset({"vfs"}),
     "input": frozenset({"input"}),
+    "render_graph": frozenset({"render_graph"}),
     "ui": frozenset({"ui"}),
     "phx_audio": frozenset({"phx_audio"}),
     "ecs": frozenset({"math", "ecs"}),
     "sirius": frozenset({"math", "sirius"}),
     "physics": frozenset({"math", "physics"}),
     "animation": frozenset({"math", "animation"}),
-    "render_graph": frozenset({"render_graph"}),
+    # runtime/abi (Host binary ABI mirror)
+    "abi": frozenset({"abi"}),
+    # modules/ (Opt-in engine modules — zero workbench dependency)
+    "scene": frozenset({"math", "ecs", "scene"}),
     "audio": frozenset({"abi", "math", "phx_audio", "audio"}),
-    "rhi": frozenset({"abi", "math", "ecs", "sirius", "render_graph", "animation", "rhi"}),
-    "entry_player": frozenset({"abi", "math", "ecs", "vfs", "input", "audio", "phx_audio", "physics", "animation", "render_graph", "ui", "sirius", "rhi"}),
-    "editor": frozenset({"abi", "math", "ecs", "vfs", "input", "audio", "phx_audio", "physics", "animation", "render_graph", "ui", "sirius", "rhi", "editor"}),
-    "entry_editor": frozenset({"abi", "math", "ecs", "vfs", "input", "audio", "phx_audio", "physics", "animation", "render_graph", "ui", "sirius", "rhi", "editor"}),
+    "renderer": frozenset({"abi", "math", "ecs", "sirius", "render_graph", "scene", "renderer"}),
+    "anim_runtime": frozenset({"abi", "math", "ecs", "animation", "scene", "anim_runtime"}),
+    # runtime/player & runtime/workbench
+    "player": frozenset({"abi", "math", "ecs", "vfs", "input", "audio", "phx_audio", "physics", "animation", "render_graph", "ui", "sirius", "scene", "renderer", "anim_runtime", "player"}),
+    "workbench": frozenset({"abi", "math", "ecs", "vfs", "input", "audio", "phx_audio", "physics", "animation", "render_graph", "ui", "sirius", "scene", "renderer", "anim_runtime", "workbench"}),
 }
 
 # Tokens are split so this file never matches its own rules.
 LEGACY_GI_RE = re.compile("sol" + "ari|ser" + "ius", re.IGNORECASE)
-NOMENCLATURE_DIRS: tuple[str, ...] = ("src", "pal", "shaders", "scripts", "docs", "tests", ".github")
+NOMENCLATURE_DIRS: tuple[str, ...] = ("packages", "modules", "runtime", "sdk", "pal", "shaders", "scripts", "docs", "tests", ".github")
 NOMENCLATURE_ROOT_FILES: tuple[str, ...] = (
     "AGENTS.md", "CONTRIBUTING.md", "README.md", "bench/README.md", "bench/RESULTS.md", "bench/run_all.py",
 )
 # No-versioning rules apply everywhere except .github/. External versions such as
 # `Vulkan 1.3`, `SPIR-V 1.5`, `Mojo 1.2`, `glTF 2.0`, `Flecs v4.2.0`, and `Bevy 0.20.1`
 # never match because each rule requires an engine subsystem prefix or a devlog label.
-VERSIONING_DIRS: tuple[str, ...] = ("src", "pal", "shaders", "scripts", "docs", "tests")
+VERSIONING_DIRS: tuple[str, ...] = ("packages", "modules", "runtime", "sdk", "pal", "shaders", "scripts", "docs", "tests")
 VERSIONING_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("internal version label", re.compile(
         r"\b(?:malphas|ecs|snapshot|planar|sirius|rcpg|ui|vfs|pal|rhi|workbench|editor|engine|scene|archive|mpak|mscene)"
@@ -134,7 +141,11 @@ def strip_mojo_comments_and_strings(text: str) -> str:
 
 
 def collect_source_files(root: Path) -> tuple[list[Path], list[Path], list[Path]]:
-    mojo_files = sorted((root / "src").rglob("*.mojo")) if (root / "src").is_dir() else []
+    mojo_files: list[Path] = []
+    for mroot in MOJO_SOURCE_ROOTS:
+        d = root / mroot
+        if d.is_dir():
+            mojo_files.extend(sorted(d.rglob("*.mojo")))
     pal_dir = root / "pal"
     pal_files: list[Path] = []
     if pal_dir.is_dir():
@@ -165,8 +176,19 @@ def check_file_sizes(
     return entries, warnings, failures
 
 
+def _mojo_root_for(root: Path, path: Path) -> Path:
+    for mroot in MOJO_SOURCE_ROOTS:
+        cand = root / mroot
+        try:
+            path.relative_to(cand)
+            return cand
+        except ValueError:
+            pass
+    return root
+
+
 def source_layer(root: Path, path: Path) -> str:
-    rel = path.relative_to(root / "src")
+    rel = path.relative_to(_mojo_root_for(root, path))
     if len(rel.parts) >= 2:
         return rel.parts[0]
     return rel.stem
@@ -174,13 +196,14 @@ def source_layer(root: Path, path: Path) -> str:
 
 def discover_engine_packages(root: Path) -> set[str]:
     pkgs = set(LAYER_ALLOWED_DEPS.keys())
-    src_dir = root / "src"
-    if src_dir.is_dir():
-        for child in src_dir.iterdir():
-            if child.is_dir() and not child.name.startswith("."):
-                pkgs.add(child.name)
-            elif child.is_file() and child.suffix == ".mojo":
-                pkgs.add(child.stem)
+    for mroot in MOJO_SOURCE_ROOTS:
+        src_dir = root / mroot
+        if src_dir.is_dir():
+            for child in src_dir.iterdir():
+                if child.is_dir() and not child.name.startswith("."):
+                    pkgs.add(child.name)
+                elif child.is_file() and child.suffix == ".mojo":
+                    pkgs.add(child.stem)
     return pkgs
 
 
@@ -189,7 +212,7 @@ def resolve_import_top(root: Path, file_path: Path, mod: str) -> str:
         return mod.split(".")[0]
     dots = len(mod) - len(mod.lstrip("."))
     rest = mod[dots:]
-    src_root = root / "src"
+    src_root = _mojo_root_for(root, file_path)
     cur_dir = file_path.parent
     for _ in range(dots - 1):
         if cur_dir == src_root:
@@ -211,7 +234,7 @@ def check_import_layering(root: Path, mojo_files: list[Path]) -> tuple[list[str]
         layer = source_layer(root, path)
         allowed = LAYER_ALLOWED_DEPS.get(layer)
         if allowed is None:
-            warnings.append(f"{rel}: unregistered src/ layer '{layer}' (add to LAYER_ALLOWED_DEPS)")
+            warnings.append(f"{rel}: unregistered Mojo layer '{layer}' (add to LAYER_ALLOWED_DEPS)")
 
         cleaned = strip_mojo_comments_and_strings(path.read_text(encoding="utf-8"))
         for lineno, line in enumerate(cleaned.splitlines(), start=1):
@@ -372,7 +395,7 @@ def main() -> int:
     nomen_checked, nomen_fails = check_clean_nomenclature(root)
 
     print(f"=== [1/5] File-Size Budget (warn > {args.warn_lines}, fail > {args.max_lines}) ===")
-    print(f"Scanned {len(mojo_files)} Mojo files in src/, {len(pal_files)} C11 files in pal/, and {len(shader_files)} Slang shaders in shaders/.")
+    print(f"Scanned {len(mojo_files)} Mojo files (packages/modules/runtime), {len(pal_files)} C11 files in pal/, and {len(shader_files)} Slang shaders in shaders/.")
     print("Top 10 largest source files:")
     for rank, entry in enumerate(size_entries[:10], start=1):
         status = "FAIL" if entry.lines > args.max_lines else ("WARN" if entry.lines > args.warn_lines else "OK")
@@ -381,7 +404,7 @@ def main() -> int:
         for entry in size_fails[10:]:
             print(f"      {entry.lines:5d} lines  [FAIL]  {entry.rel_path}")
 
-    print("\n=== [2/5] Strict Unidirectional Import Layering (src/) ===")
+    print("\n=== [2/5] Strict Unidirectional Import Layering (packages/ -> modules/ -> runtime/) ===")
     for w in layer_warns:
         print(f"  WARN: {w}")
     if layer_fails:
@@ -390,7 +413,7 @@ def main() -> int:
     else:
         print(f"  OK: 0 layering violations across {len(mojo_files)} Mojo modules.")
 
-    print("\n=== [3/5] Freestanding Core Checks (src/) ===")
+    print("\n=== [3/5] Freestanding Core Checks (packages/, modules/, runtime/) ===")
     if freestanding_fails:
         for f in freestanding_fails:
             print(f"  FAIL: {f}")

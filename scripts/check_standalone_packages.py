@@ -177,7 +177,7 @@ class StandalonePackage:
     short_name: str
     allowed_pkgs: tuple[str, ...]
     test_relpath: str | None  # None -> use MATH_SMOKE_MOJO
-    src_root: str = "src"
+    src_root: str = "packages"
 
 
 PACKAGES: tuple[StandalonePackage, ...] = (

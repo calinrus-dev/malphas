@@ -11,7 +11,7 @@ from ecs.world import (
     ecs_world_snapshot_load,
     ecs_world_snapshot_save,
 )
-from editor.state import (
+from workbench.state import (
     CHECKPOINT_MAX_SLOTS,
     UNDO_DEFAULT_SNAP_BYTES,
     UNDO_MAX_SLOTS,

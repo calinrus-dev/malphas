@@ -38,15 +38,15 @@ from ecs.world import (
     ecs_world_destroy,
     ecs_world_init,
 )
-from rhi.planner import (
+from renderer.planner import (
     CameraDataGPU,
     build_orbit_camera_gpu,
     build_ortho_2d_camera_gpu,
     rhi_step_and_sync,
     write_ortho_2d_camera_gpu,
 )
-from rhi.skin_runtime import skin_runtime_sync, skin_runtime_sync_ecs, skin_runtime_tick
-from rhi.scene_components import (
+from anim_runtime.skin_runtime import skin_runtime_sync, skin_runtime_sync_ecs, skin_runtime_tick
+from scene.scene_components import (
     rhi_register_scene_components,
     rhi_seed_sanctum_lighting,
     rhi_sync_world_lights_and_env,
@@ -65,15 +65,15 @@ from ui.ui import (
     ui_ctx_init,
     ui_end_frame,
 )
-from editor.ai_bridge import ai_poll_and_sync
-from editor.ai_panel import draw_ai_panel
-from editor.asset_browser import asset_drag_interact_and_draw
-from editor.command_palette import (
+from workbench.ai_bridge import ai_poll_and_sync
+from workbench.ai_panel import draw_ai_panel
+from workbench.asset_browser import asset_drag_interact_and_draw
+from workbench.command_palette import (
     draw_app_file_menu,
     draw_command_palette,
     step_camera_focus_anim,
 )
-from editor.commands import (
+from workbench.commands import (
     CMD_DELETE,
     CMD_DUPLICATE,
     CMD_FLAG_HAS_LIGHT,
@@ -93,7 +93,7 @@ from editor.commands import (
     EditorCommand,
     editor_dispatch_command,
 )
-from editor.docking import (
+from workbench.docking import (
     compute_dock_layout,
     draw_console_panel,
     draw_shortcuts_overlay,
@@ -101,15 +101,15 @@ from editor.docking import (
     draw_status_bar,
     draw_topbar,
 )
-from editor.gizmos import (
+from workbench.gizmos import (
     gizmo_focus_selected,
     gizmo_interact_and_draw,
     resolve_picked_entity,
     viewport_update_camera,
 )
-from editor.inspector import draw_inspector_panel
-from editor.profiler_overlay import draw_profiler_overlay
-from editor.play_session import (
+from workbench.inspector import draw_inspector_panel
+from workbench.profiler_overlay import draw_profiler_overlay
+from workbench.play_session import (
     pie_destroy,
     pie_draw_physics_debug_wireframe,
     pie_enter,
@@ -119,12 +119,12 @@ from editor.play_session import (
     scene_load_default,
     scene_save_default,
 )
-from editor.scene_tree import (
+from workbench.scene_tree import (
     draw_scene_tree_panel,
     scene_delete_selected,
     scene_duplicate_selected,
 )
-from editor.state import (
+from workbench.state import (
     BOTTOM_TAB_ASSETS,
     BOTTOM_TAB_CONSOLE,
     EDITOR_MODE_EDIT,
@@ -148,7 +148,7 @@ from editor.state import (
     editor_set_status,
     editor_toggle_theme,
 )
-from editor.undo import (
+from workbench.undo import (
     checkpoint_bank_destroy,
     undo_capture_baseline,
     undo_destroy,

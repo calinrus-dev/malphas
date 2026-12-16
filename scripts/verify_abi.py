@@ -18,23 +18,17 @@ import build_core  # noqa: E402
 
 def verify_editor_isolation() -> None:
     runtime_files = [
-        *(ROOT / "src" / "abi").glob("*.mojo"),
-        *(ROOT / "src" / "math").glob("*.mojo"),
-        *(ROOT / "src" / "vfs").glob("*.mojo"),
-        *(ROOT / "src" / "input").glob("*.mojo"),
-        *(ROOT / "src" / "audio").glob("*.mojo"),
-        *(ROOT / "src" / "physics").glob("*.mojo"),
+        *(ROOT / "packages").rglob("*.mojo"),
+        *(ROOT / "modules").rglob("*.mojo"),
+        *(ROOT / "runtime" / "abi").glob("*.mojo"),
+        *(ROOT / "runtime" / "player").glob("*.mojo"),
         *(ROOT / "deps" / "stolas" / "src" / "ui").glob("*.mojo"),
         *(ROOT / "deps" / "phoenix" / "src" / "phx_audio").glob("*.mojo"),
-        *(ROOT / "src" / "ecs").glob("*.mojo"),
-        *(ROOT / "src" / "sirius").glob("*.mojo"),
-        *(ROOT / "src" / "rhi").glob("*.mojo"),
-        ROOT / "src" / "entry_player.mojo",
     ]
     for path in runtime_files:
         text = path.read_text(encoding="utf-8")
-        if re.search(r"\bfrom\s+editor\b|\bimport\s+editor\b", text):
-            raise AssertionError(f"Editor isolation violated in {path.relative_to(ROOT)}")
+        if re.search(r"\bfrom\s+(?:editor|workbench)\b|\bimport\s+(?:editor|workbench)\b", text):
+            raise AssertionError(f"Workbench isolation violated in {path.relative_to(ROOT)}")
 
 
 def verify_c_abi_header_rules() -> None:
@@ -46,8 +40,11 @@ def verify_c_abi_header_rules() -> None:
             raise AssertionError(f"Forbidden non-portable type in {header.name}")
 
     # Verify entry exports satisfy <= 4 scalar/pointer args rule and abi("C")
-    for entry in ("entry_editor.mojo", "entry_player.mojo"):
-        text = (ROOT / "src" / entry).read_text(encoding="utf-8")
+    for entry in (
+        ROOT / "runtime" / "workbench" / "entry_editor.mojo",
+        ROOT / "runtime" / "player" / "entry_player.mojo",
+    ):
+        text = entry.read_text(encoding="utf-8")
         exports = list(re.finditer(r'@export\([^\)]+\)\s*(?:fn|def)\s+(\w+)\(([^\)]*)\)([^\n:]*)', text))
         if not exports:
             raise AssertionError(f"{entry}: no @export functions found")

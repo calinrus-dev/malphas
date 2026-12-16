@@ -1,4 +1,4 @@
-from std.math import sqrt
+from std.math import cos, sin, sqrt, tan
 from std.sys import size_of
 from abi.host import (
     DispatchJobsFn,
@@ -6,6 +6,7 @@ from abi.host import (
     FRAME_FLAG_CAMERA_WRITTEN,
     FRAME_FLAG_SIM_RUNNING,
 )
+from scene.scene_components import PROJ_ORTHOGRAPHIC, SceneCamera
 from math.vec import TILE_WIDTH, TileF32
 from ecs.slab import (
     COMP_WORLD,
@@ -571,3 +572,73 @@ def verify_rhi_layouts():
     comptime assert size_of[GpuMeshAsset]() == 48, "GpuMeshAsset must be 48 bytes"
     comptime assert size_of[DirtyXformPacket]() == 80, "DirtyXformPacket must be 80 bytes"
     comptime assert size_of[DirtyWorldAabb]() == 32, "DirtyWorldAabb must be 32 bytes"
+
+
+def build_camera_from_component(
+    cam: SceneCamera,
+    eye_x: Float32,
+    eye_y: Float32,
+    eye_z: Float32,
+    aspect: Float32,
+) -> CameraDataGPU:
+    """Builds a 96-byte Vulkan col-major Perspective or Orthographic CameraDataGPU from SceneCamera."""
+    var cy = cos(cam.yaw)
+    var sy = sin(cam.yaw)
+    var cp = cos(cam.pitch)
+    var sp = sin(cam.pitch)
+    var fx = -sy * cp
+    var fy = sp
+    var fz = -cy * cp
+    var fl = sqrt(fx * fx + fy * fy + fz * fz)
+    var inv_f = 1.0 / max(fl, Float32(1e-5))
+    fx *= inv_f; fy *= inv_f; fz *= inv_f
+
+    var rx = -fz
+    var ry: Float32 = 0.0
+    var rz = fx
+    var rl = sqrt(rx * rx + rz * rz)
+    var inv_r = 1.0 / max(rl, Float32(1e-5))
+    rx *= inv_r; rz *= inv_r
+
+    var ux = ry * fz - rz * fy
+    var uy = rz * fx - rx * fz
+    var uz = rx * fy - ry * fx
+
+    var tx = -(rx * eye_x + ry * eye_y + rz * eye_z)
+    var ty = -(ux * eye_x + uy * eye_y + uz * eye_z)
+    var tz = (fx * eye_x + fy * eye_y + fz * eye_z)
+
+    var asp = max(aspect, Float32(0.1))
+    var zn = max(cam.near_z, Float32(0.01))
+    var zf = max(cam.far_z, zn + Float32(1.0))
+
+    if cam.proj_kind == PROJ_ORTHOGRAPHIC:
+        var half_h = max(cam.ortho_height * 0.5, Float32(0.25))
+        var half_w = half_h * asp
+        var p00 = 1.0 / half_w
+        var p11 = -1.0 / half_h
+        var p22 = 1.0 / (zn - zf)
+        var p23 = zn / (zn - zf)
+        return CameraDataGPU(
+            p00 * rx, p11 * ux, p22 * (-fx), 0.0,
+            p00 * ry, p11 * uy, p22 * (-fy), 0.0,
+            p00 * rz, p11 * uz, p22 * (-fz), 0.0,
+            p00 * tx, p11 * ty, p22 * tz + p23, 1.0,
+            0, 0, 0, 0,
+            eye_x, eye_y, eye_z, 0.0,
+        )
+
+    var fov_rad = min(max(cam.fov_deg, Float32(10.0)), Float32(160.0)) * Float32(0.0174532925)
+    var tn = tan(fov_rad * 0.5)
+    var p00 = 1.0 / (asp * tn)
+    var p11 = -1.0 / tn
+    var p22 = zf / (zn - zf)
+    var p23 = (zf * zn) / (zn - zf)
+    return CameraDataGPU(
+        p00 * rx, p11 * ux, p22 * (-fx), fx,
+        p00 * ry, p11 * uy, p22 * (-fy), fy,
+        p00 * rz, p11 * uz, p22 * (-fz), fz,
+        p00 * tx, p11 * ty, p22 * tz + p23, -tz,
+        0, 0, 0, 0,
+        eye_x, eye_y, eye_z, 0.0,
+    )

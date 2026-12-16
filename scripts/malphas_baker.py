@@ -4,7 +4,7 @@
 Zero runtime bloat: parses real .glb/.gltf assets offline using Python stdlib only,
 computes smooth normals/tangents, builds 64v/124t meshlet clusters, extracts PBR
 metallic-roughness + emissive materials, and packs bit-identical MPAK0001 archives
-compatible with both src/vfs/archive.mojo and pal/vk_mesh.c.
+compatible with both packages/vfs/archive.mojo and pal/vk_mesh.c.
 """
 
 from __future__ import annotations
@@ -768,7 +768,7 @@ def synthesize_pbr_mtex_pair(mat_idx: int, mat: BakedMaterial, size: int = 128) 
 
 
 def write_mpak(entries: list[tuple[str, int, bytes]], out_path: Path) -> int:
-    """Writes a bit-identical MPAK0001 archive verified by src/vfs/archive.mojo and pal/vk_mesh.c."""
+    """Writes a bit-identical MPAK0001 archive verified by packages/vfs/archive.mojo and pal/vk_mesh.c."""
     out = bytearray(MPAK_HEADER_BYTES)
     toc_rows: list[tuple[int, int, int, int, int]] = []
     seen_hashes: set[int] = set()

@@ -86,7 +86,7 @@ from ecs.world import (
     ecs_world_snapshot_load,
     ecs_world_snapshot_save,
 )
-from rhi.scene_components import (
+from scene.scene_components import (
     CAMERA_LIGHT_ARRAY_OFFSET,
     CAMERA_LIGHT_HEADER_OFFSET,
     GpuLight64,
@@ -112,13 +112,13 @@ from rhi.scene_components import (
     SceneLight,
     SKY_MODE_ATMOSPHERE,
     TONEMAP_AGX,
-    build_camera_from_component,
     ecs_spawn_primitive,
     rhi_lookup_scene_comp_ids,
     rhi_register_scene_components,
     rhi_sync_world_lights_and_env,
     verify_scene_component_layouts,
 )
+from renderer.planner import build_camera_from_component
 
 
 # --- Exact PAL allocation/free leak tracker (works across abi("C") callbacks) ---

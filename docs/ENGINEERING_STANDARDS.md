@@ -11,12 +11,12 @@ Non-negotiable engineering budgets, standalone library isolation rules, whole-fr
   - **Target:** `<= 800` lines per source file (soft warning threshold in [`scripts/check_hygiene.py`](../scripts/check_hygiene.py)).
   - **Hard Cap:** `<= 850` lines per source file (CI failure threshold).
 - **Cohesive Splitting:** Split modules along architectural seams (cold control plane vs. hot SIMD data plane, Vulkan bootstrap vs. device vs. pipelines vs. renderer, Wayland vs. XCB vs. lock-free job pool, modular Workbench panels). Never split arbitrarily by line count.
-- **Stable Facades:** Keep thin facades (`src/ecs/world.mojo`, `src/vfs/vfs.mojo`, `src/input/input.mojo`, `src/sirius/sirius.mojo`, `src/physics/physics.mojo`, `src/audio/audio.mojo`, and external `deps/stolas/src/ui/ui.mojo` + `deps/phoenix/src/phx_audio/__init__.mojo`) re-exporting public types and entrypoints so downstream consumers stay decoupled from internal file structure.
+- **Stable Facades:** Keep thin facades (`packages/ecs/world.mojo`, `packages/vfs/vfs.mojo`, `packages/input/input.mojo`, `packages/sirius/sirius.mojo`, `packages/physics/physics.mojo`, `modules/audio/audio.mojo`, and external `deps/stolas/src/ui/ui.mojo` + `deps/phoenix/src/phx_audio/__init__.mojo`) re-exporting public types and entrypoints so downstream consumers stay decoupled from internal file structure.
 - **Physical Standalone Isolation:**
-  - `src/math/`, `src/vfs/`, `src/input/`, external `deps/stolas/src/ui/`, and external `deps/phoenix/src/phx_audio/` must have **zero** internal engine dependencies (`std.*` + own package only).
-  - `src/ecs/`, `src/sirius/`, and `src/physics/` may import **only** `math` and their own package (zero `abi`, `pal`, `rhi`, `ui`, `vfs`, `audio`, `editor`, or sibling imports).
+  - `packages/math/`, `packages/vfs/`, `packages/input/`, external `deps/stolas/src/ui/`, and external `deps/phoenix/src/phx_audio/` must have **zero** internal engine dependencies (`std.*` + own package only).
+  - `packages/ecs/`, `packages/sirius/`, and `packages/physics/` may import **only** `math` and their own package (zero `abi`, `pal`, `rhi`, `ui`, `vfs`, `audio`, `editor`, or sibling imports).
   - Verified with the real Mojo compiler inside clean temporary `-I` directories by [`scripts/check_standalone_packages.py`](../scripts/check_standalone_packages.py) (`pixi run test-standalone`, `10/10`).
-- **Unidirectional Dependencies:** Follow the strict layer graph in [`docs/ARCHITECTURE.md`](ARCHITECTURE.md). Runtime modules and `src/entry_player.mojo` must never import `src/editor/`.
+- **Unidirectional Dependencies:** Follow the strict layer graph in [`docs/ARCHITECTURE.md`](ARCHITECTURE.md). Runtime modules and `runtime/player/entry_player.mojo` must never import `runtime/workbench/`.
 - **Naming & No Versioning:** Follow [`NAMING_GUIDE.md`](NAMING_GUIDE.md). Code, shaders, tests, scripts, and docs use canonical names (`Sirius` GI, `Planar ECS`, `Edge-cached O(1)`, `Non-fragmenting SparsePool`) and never carry internal version labels (`<Subsystem> vN`), versioned file or identifier suffixes (`*_vN`, `*_new`), or devlog milestone labels. External versions (`Vulkan 1.3`, `Mojo 1.2.0`, `Flecs v4.2.0`) stay explicit. Enforced by `scripts/check_hygiene.py` (`[5/5] Clean Nomenclature Gate`).
 
 ---
@@ -101,7 +101,7 @@ Before closing any milestone in [`docs/ROADMAP.md`](ROADMAP.md) or publishing pe
 1. **Audit Scope (High-Signal Defects Only):**
    - Reproducible crashes, memory corruption, data races, leaks, or UB (verified under ASan/UBSan/TSan/Vulkan Validation).
    - C ABI layout, alignment, or calling-convention mismatches across Linux (Wayland/XCB), macOS, Win64, and Android.
-   - Freestanding symbol leaks, standalone library dependency leakage, or `src/editor/` leakage into `entry_player`.
+   - Freestanding symbol leaks, standalone library dependency leakage, or `runtime/workbench/` leakage into `entry_player`.
    - Whole-frame stalls: any CPU reads from WC PCIe BAR memory, per-frame synchronous `vkWaitForFences` stalls, `pick_drain_frames` idle races, or cold cache pollution inside hot SIMD sweeps.
    - Radiometric bias violations in Sirius (`>= 0.001%` stratified / `>= 0.01%` R2 white-furnace error, non-unit PDF integral, `NaN`/`Inf`, invertible spatial-key mismatch, or non-identical `SPEC_SIRIUS_GUIDING = 0` parity).
    - Benchmark fairness regressions (equal optimization flags across engines, identical math/workloads, 100% matching `Float64` checksums, zero benchmark-specific shortcuts or private host paths).

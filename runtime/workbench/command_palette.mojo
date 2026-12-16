@@ -1,6 +1,6 @@
 from std.math import exp
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
-from rhi.scene_components import (
+from scene.scene_components import (
     PRIM_CAMERA,
     PRIM_CAPSULE,
     PRIM_CUBE,
@@ -44,7 +44,7 @@ from ui.ui import (
     ui_panel,
     ui_text_input,
 )
-from editor.commands import (
+from workbench.commands import (
     CMD_ATTACH_SCENE_COMP,
     CMD_FLAG_HAS_LIGHT,
     CMD_FOCUS_SELECTED,
@@ -60,7 +60,7 @@ from editor.commands import (
     EditorCommand,
     editor_dispatch_command,
 )
-from editor.state import (
+from workbench.state import (
     EditorWorldState,
     ascii_contains_ci,
     editor_set_status,

@@ -82,7 +82,7 @@ from ui.ui import (
     ui_tree_row,
     ui_measure_bytes_ctx,
 )
-from rhi.scene_components import (
+from scene.scene_components import (
     PRIM_CAMERA,
     PRIM_CAPSULE,
     PRIM_CUBE,
@@ -97,7 +97,7 @@ from rhi.scene_components import (
     SceneCompIds,
     rhi_lookup_scene_comp_ids,
 )
-from editor.commands import (
+from workbench.commands import (
     CMD_DELETE,
     CMD_DUPLICATE,
     CMD_FOCUS_SELECTED,
@@ -110,7 +110,7 @@ from editor.commands import (
     EditorCommand,
     editor_dispatch_command,
 )
-from editor.state import (
+from workbench.state import (
     EDITOR_MODE_EDIT,
     EXPANDED_WORDS,
     LOG_ERR,
@@ -130,7 +130,7 @@ from editor.state import (
     prefab_display_name,
     ui_label_bytes,
 )
-from editor.undo import undo_push
+from workbench.undo import undo_push
 
 comptime MAX_TREE_ROWS: Int = 512
 comptime MAX_CHILDREN_PER_NODE: Int = 128

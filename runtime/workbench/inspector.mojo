@@ -57,8 +57,8 @@ from ecs.world import (
     ecs_set_local_pos,
     ecs_transition_component,
 )
-from rhi.scene_components import SceneCompIds, rhi_lookup_scene_comp_ids
-from rhi.skin_runtime import skin_runtime_get_slot
+from scene.scene_components import SceneCompIds, rhi_lookup_scene_comp_ids
+from anim_runtime.skin_runtime import skin_runtime_get_slot
 from sirius.light_guide import LightGuideCell
 from ui.ui import (
     ICON_CAMERA,
@@ -101,7 +101,7 @@ from ui.ui import (
     ui_scroll_end,
     ui_vec3_row,
 )
-from editor.commands import (
+from workbench.commands import (
     CMD_ATTACH_SCENE_COMP,
     CMD_CYCLE_MATERIAL,
     CMD_FLAG_HAS_X,
@@ -116,7 +116,7 @@ from editor.commands import (
     EditorCommand,
     editor_dispatch_command,
 )
-from editor.state import (
+from workbench.state import (
     EDITOR_MODE_EDIT,
     EditorWorldState,
     editor_set_status,
@@ -130,7 +130,7 @@ from editor.state import (
     slab_tier_name,
     ui_label_bytes,
 )
-from editor.undo import undo_push, undo_seal_coalesce
+from workbench.undo import undo_push, undo_seal_coalesce
 
 
 def _field_ptr(world: EcsWorld, eid: UInt64, comp_id: Int, fd: FieldDesc) -> UInt64:

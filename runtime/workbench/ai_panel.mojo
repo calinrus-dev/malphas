@@ -16,7 +16,7 @@ from abi.host import (
     FreePagesFn,
     MOD_CTRL,
 )
-from editor.commands import (
+from workbench.commands import (
     CMD_CHECKPOINT_RESTORE,
     CMD_CHECKPOINT_SAVE,
     CMD_SRC_HUMAN,
@@ -49,7 +49,7 @@ from ui.ui import (
     ui_scroll_end,
     ui_text_input,
 )
-from editor.state import (
+from workbench.state import (
     AI_PROVIDER_ANTHROPIC,
     AI_PROVIDER_ANTIGRAVITY,
     AI_PROVIDER_CLAUDE_CODE,

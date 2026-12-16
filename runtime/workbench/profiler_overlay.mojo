@@ -21,7 +21,7 @@ from ui.ui import (
     ui_panel,
     ui_push_prim,
 )
-from editor.state import (
+from workbench.state import (
     EditorWorldState,
     fmt_f32,
     fmt_str,

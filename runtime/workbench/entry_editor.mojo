@@ -4,13 +4,13 @@ from audio import verify_audio_layouts
 from ecs.world import verify_ecs_layouts
 from input import verify_input_layouts
 from physics import verify_physics_layouts
-from rhi.planner import verify_rhi_layouts
-from rhi.skin_runtime import skin_runtime_release
+from renderer.planner import verify_rhi_layouts
+from anim_runtime.skin_runtime import skin_runtime_release
 from sirius.light_guide import verify_sirius_layouts
 from ui.ui import UI_ATLAS_H, UI_ATLAS_W, UIPrimitive, verify_all_ui_layouts
 from vfs.vfs import verify_vfs_layouts
-from editor.state import WORKBENCH_SCHEMA_HASH, EditorWorldState
-from editor.workbench import (
+from workbench.state import WORKBENCH_SCHEMA_HASH, EditorWorldState
+from workbench.app import (
     build_editor_schemas,
     editor_world_destroy,
     editor_world_init,
