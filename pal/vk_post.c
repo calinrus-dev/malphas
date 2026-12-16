@@ -37,9 +37,21 @@ struct MalphasVkPost {
     uint32_t         gbuf_cleared;
 
     float            prev_unjit_vp[16];
+    float            prev_jitter_ndc[2];
     int32_t          prev_cam_sector[3];
     uint32_t         prev_cam_valid;
 };
+
+static float halton_seq(uint32_t idx, uint32_t base) {
+    float f = 1.0f;
+    float r = 0.0f;
+    while (idx > 0u) {
+        f /= (float)base;
+        r += f * (float)(idx % base);
+        idx /= base;
+    }
+    return r;
+}
 
 static struct MalphasVkPost* post_ensure(MalphasVkRenderer* r) {
     if (!r) return NULL;
@@ -280,6 +292,8 @@ VkImage     malphas_vk_post_hdr_image(const MalphasVkRenderer* r)    { return (r
 VkImageView malphas_vk_post_hdr_view(const MalphasVkRenderer* r)     { return (r && r->post) ? r->post->hdr_view : 0; }
 VkImage     malphas_vk_post_motion_image(const MalphasVkRenderer* r) { return (r && r->post) ? r->post->motion_img : 0; }
 VkImageView malphas_vk_post_motion_view(const MalphasVkRenderer* r)  { return (r && r->post) ? r->post->motion_view : 0; }
+uint32_t    malphas_vk_post_raw_hdr_slot(const MalphasVkRenderer* r) { return (r && r->post) ? r->post->hdr_tex_slot : MALPHAS_BINDLESS_INVALID_SLOT; }
+uint32_t    malphas_vk_post_motion_slot(const MalphasVkRenderer* r)  { return (r && r->post) ? r->post->motion_tex_slot : MALPHAS_BINDLESS_INVALID_SLOT; }
 
 uint32_t malphas_vk_post_is_ready(const MalphasVkRenderer* r) {
     return (r && r->post && r->post->hdr_img && r->post->tonemap_pipe) ? 1u : 0u;
@@ -288,12 +302,14 @@ uint32_t malphas_vk_post_is_ready(const MalphasVkRenderer* r) {
 uint64_t malphas_vk_post_update_frame_ext(
     MalphasVkRenderer* r,
     uint32_t           fi,
-    const void*        camera_96b,
-    uint64_t           frame_index
+    void*              camera_96b,
+    uint64_t           frame_index,
+    uint32_t           vp_w,
+    uint32_t           vp_h
 ) {
     if (!r || !r->post || !camera_96b || !r->post->buf_frame_ext[fi].mapped) return 0ULL;
     struct MalphasVkPost* p = r->post;
-    const CameraDataGPU* cam = (const CameraDataGPU*)camera_96b;
+    CameraDataGPU* cam = (CameraDataGPU*)camera_96b;
     FrameExt320GPU* ext = (FrameExt320GPU*)p->buf_frame_ext[fi].mapped;
     memset(ext, 0, sizeof(*ext));
 
@@ -328,20 +344,41 @@ uint64_t malphas_vk_post_update_frame_ext(
     p->prev_cam_sector[2] = cam->cam_sector_km[2];
     p->prev_cam_valid     = 1u;
 
+    const uint32_t taa_active = malphas_vk_taa_is_ready(r);
+    float jx = 0.0f;
+    float jy = 0.0f;
+    if (taa_active && vp_w > 0u && vp_h > 0u) {
+        const uint32_t hidx = (uint32_t)(frame_index & 15ULL) + 1u;
+        jx = (halton_seq(hidx, 2u) - 0.5f) * (2.0f / (float)vp_w);
+        jy = (halton_seq(hidx, 3u) - 0.5f) * (2.0f / (float)vp_h);
+        /* Exact Vulkan clip-space sub-pixel translation: row0 += jx*row3, row1 += jy*row3 */
+        for (int col = 0; col < 4; ++col) {
+            cam->view_proj[col * 4 + 0] += jx * cam->view_proj[col * 4 + 3];
+            cam->view_proj[col * 4 + 1] += jy * cam->view_proj[col * 4 + 3];
+        }
+    }
+    ext->jitter_ndc[0]      = jx;
+    ext->jitter_ndc[1]      = jy;
+    ext->prev_jitter_ndc[0] = p->prev_jitter_ndc[0];
+    ext->prev_jitter_ndc[1] = p->prev_jitter_ndc[1];
+    p->prev_jitter_ndc[0]   = jx;
+    p->prev_jitter_ndc[1]   = jy;
+
     const uint32_t curr_slot = (uint32_t)(frame_index & 1ULL);
     const uint32_t prev_slot = curr_slot ^ 1u;
     ext->swap_is_srgb       = r->swap_is_srgb;
     ext->emissive_tri_count = malphas_vk_sirius_emissive_count(r);
-    ext->hdr_tex_slot       = p->hdr_tex_slot;
+    ext->hdr_tex_slot       = taa_active ? malphas_vk_taa_out_slot(r, frame_index) : p->hdr_tex_slot;
     ext->motion_tex_slot    = p->motion_tex_slot;
     ext->spec_tex_slot      = malphas_vk_spec_tex_slot(r);
-    ext->vol_tex_slot       = MALPHAS_BINDLESS_INVALID_SLOT;
-    ext->bloom_tex_slot     = MALPHAS_BINDLESS_INVALID_SLOT;
+    ext->vol_tex_slot       = malphas_vk_taa_vol_slot(r, frame_index);
+    ext->bloom_tex_slot     = malphas_vk_taa_bloom_slot(r);
     ext->bda_half_gbuf_curr = p->buf_half_gbuf[curr_slot].bda;
     ext->bda_half_gbuf_prev = p->gbuf_cleared ? p->buf_half_gbuf[prev_slot].bda : 0ULL;
     ext->bda_shadow_ao_hist = malphas_vk_spec_shadow_hist_bda(r, frame_index);
     ext->bda_shadow_ao_scratch = malphas_vk_spec_shadow_out_bda(r);
     ext->bda_emissive_tris  = malphas_vk_sirius_emissive_bda(r);
+    ext->bda_auto_exposure  = malphas_vk_taa_exposure_bda(r);
     ext->half_w             = p->half_w;
     ext->half_h             = p->half_h;
     return p->buf_frame_ext[fi].bda;

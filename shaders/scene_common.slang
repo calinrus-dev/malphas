@@ -379,6 +379,59 @@ float3 unproject_camera_ray(float4x4 inv_vp, float2 vp_uv) {
     return (l2 > 1e-12f) ? (d * rsqrt(l2)) : float3(0.0f, 0.0f, -1.0f);
 }
 
+// Perspective-correct Visibility Buffer barycentrics with exact 3D Moller-Trumbore fallback
+// when any triangle vertex lies behind the camera near plane (c.w <= 0.01).
+float3 compute_vis_bary_safe(
+    float3 wp0, float3 wp1, float3 wp2,
+    float4x4 vp, uint64_t ext_bda, float2 ndc_p
+) {
+    float4 c0 = mul(vp, float4(wp0, 1.0f));
+    float4 c1 = mul(vp, float4(wp1, 1.0f));
+    float4 c2 = mul(vp, float4(wp2, 1.0f));
+    if (c0.w > 0.01f && c1.w > 0.01f && c2.w > 0.01f) {
+        float iw0 = 1.0f / c0.w, iw1 = 1.0f / c1.w, iw2 = 1.0f / c2.w;
+        float2 s0 = c0.xy * iw0, s1 = c1.xy * iw1, s2 = c2.xy * iw2;
+        float2 e1 = s1 - s0, e2 = s2 - s0, ep = ndc_p - s0;
+        float det = e1.x * e2.y - e1.y * e2.x;
+        if (abs(det) > 1e-12f) {
+            float inv_det = 1.0f / det;
+            float l1 = clamp((ep.x * e2.y - ep.y * e2.x) * inv_det, -0.25f, 1.25f);
+            float l2 = clamp((e1.x * ep.y - e1.y * ep.x) * inv_det, -0.25f, 1.25f);
+            float l0 = clamp(1.0f - l1 - l2, -0.25f, 1.25f);
+            float pw0 = l0 * iw0, pw1 = l1 * iw1, pw2 = l2 * iw2;
+            float psum = pw0 + pw1 + pw2;
+            if (abs(psum) > 1e-8f) return float3(pw0, pw1, pw2) * (1.0f / psum);
+        }
+        return float3(1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f);
+    }
+    if (ext_bda != 0ULL) {
+        FrameExt320* ext = (FrameExt320*)ext_bda;
+        float2 unjit_ndc = ndc_p - ext[0].jitter_ndc;
+        float4 p_near = mul(ext[0].inv_unjit_view_proj, float4(unjit_ndc, 0.0f, 1.0f));
+        float4 p_far  = mul(ext[0].inv_unjit_view_proj, float4(unjit_ndc, 1.0f, 1.0f));
+        float3 ro = p_near.xyz / (abs(p_near.w) > 1e-6f ? p_near.w : 1.0f);
+        float3 wf = p_far.xyz  / (abs(p_far.w)  > 1e-6f ? p_far.w  : 1.0f);
+        float3 d  = wf - ro;
+        float  l2 = dot(d, d);
+        float3 rd = (l2 > 1e-12f) ? (d * rsqrt(l2)) : float3(0.0f, 0.0f, -1.0f);
+        float3 e1 = wp1 - wp0;
+        float3 e2 = wp2 - wp0;
+        float3 h  = cross(rd, e2);
+        float  a  = dot(e1, h);
+        if (abs(a) > 1e-9f) {
+            float  inv_a = 1.0f / a;
+            float3 s     = ro - wp0;
+            float  u     = inv_a * dot(s, h);
+            float3 q     = cross(s, e1);
+            float  v     = inv_a * dot(rd, q);
+            u = clamp(u, 0.0f, 1.0f);
+            v = clamp(v, 0.0f, 1.0f - u);
+            return float3(1.0f - u - v, u, v);
+        }
+    }
+    return float3(1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f);
+}
+
 // Turquin (2019) analytic multi-scattering GGX energy compensation factor (0 LUTs).
 float3 eval_ggx_ms_compensation(float ndv, float roughness, float3 F0) {
     float r = saturate(roughness);

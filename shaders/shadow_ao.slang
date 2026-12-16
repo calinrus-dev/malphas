@@ -119,26 +119,8 @@ bool reconstruct_sao_primary(
     float3 wp1 = mul(xf.world_rel_cam, float4(verts[i1], 1.0f));
     float3 wp2 = mul(xf.world_rel_cam, float4(verts[i2], 1.0f));
 
-    float4x4 vp = ((CameraData*)spc.bda_camera)[0].view_proj;
-    float4 c0 = mul(vp, float4(wp0, 1.0f));
-    float4 c1 = mul(vp, float4(wp1, 1.0f));
-    float4 c2 = mul(vp, float4(wp2, 1.0f));
-    float iw0 = 1.0f / max(abs(c0.w), 1e-5f);
-    float iw1 = 1.0f / max(abs(c1.w), 1e-5f);
-    float iw2 = 1.0f / max(abs(c2.w), 1e-5f);
-    float2 s0 = c0.xy * iw0, s1 = c1.xy * iw1, s2 = c2.xy * iw2;
-    float2 e1 = s1 - s0, e2 = s2 - s0, ep = ndc_p - s0;
-    float det = e1.x * e2.y - e1.y * e2.x;
-    float3 b = float3(1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f);
-    if (abs(det) > 1e-12f) {
-        float inv_det = 1.0f / det;
-        float l1 = clamp((ep.x * e2.y - ep.y * e2.x) * inv_det, -0.25f, 1.25f);
-        float l2 = clamp((e1.x * ep.y - e1.y * ep.x) * inv_det, -0.25f, 1.25f);
-        float l0 = clamp(1.0f - l1 - l2, -0.25f, 1.25f);
-        float pw0 = l0 * iw0, pw1 = l1 * iw1, pw2 = l2 * iw2;
-        float psum = pw0 + pw1 + pw2;
-        if (abs(psum) > 1e-8f) b = float3(pw0, pw1, pw2) * (1.0f / psum);
-    }
+    uint64_t ext_b = (spc.bda_sirius_globals != nullptr) ? spc.bda_sirius_globals[0].bda_radiance_staging : 0ULL;
+    float3 b = compute_vis_bary_safe(wp0, wp1, wp2, ((CameraData*)spc.bda_camera)[0].view_proj, ext_b, ndc_p);
     out_p = wp0 * b.x + wp1 * b.y + wp2 * b.z;
     if (mesh.vertex_attr_bda != 0ULL) {
         GpuVertexAttr32* attrs = (GpuVertexAttr32*)mesh.vertex_attr_bda;

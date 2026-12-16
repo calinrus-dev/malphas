@@ -14,23 +14,23 @@ Measured live on the **Amazon Lumberyard Bistro Exterior** scene (ORCA v5.2, CC-
 
 | Camera Pose | Ray Tier | Avg GPU (ms) | Avg FPS | p50 (ms) | p99 (ms) | 1% Low FPS | Hi-Z P1+P2 Drawn | Frustum / Hi-Z Culled | TLSF VRAM (MiB) |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `cam1_street` | Tier 1 (HW RayQuery) | **4.99** | **200.6** | 4.93 | 6.69 | 149.2 | 820+0 | 650 / 121 | 750.1 |
-| `cam2_boulevard` | Tier 1 (HW RayQuery) | **4.24** | **236.1** | 4.24 | 4.27 | 234.0 | 479+0 | 164 / 948 | 750.1 |
-| `cam3_intersection` | Tier 1 (HW RayQuery) | **5.86** | **170.8** | 5.86 | 6.03 | 163.2 | 1020+0 | 493 / 78 | 750.1 |
-| `cam1_street_t0` | Tier 0 (SDF Clipmap) | **7.71** | **129.6** | 7.56 | 9.17 | 108.5 | 820+0 | 650 / 121 | 560.3 |
-| `cam2_boulevard_t0` | Tier 0 (SDF Clipmap) | **6.15** | **162.5** | 6.16 | 6.20 | 161.1 | 479+0 | 164 / 948 | 560.3 |
-| `cam3_intersection_t0` | Tier 0 (SDF Clipmap) | **8.20** | **121.9** | 8.14 | 8.54 | 117.0 | 1020+0 | 493 / 78 | 560.3 |
+| `cam1_street` | Tier 1 (HW RayQuery) | **5.81** | **172.1** | 5.81 | 5.99 | 166.2 | 819+1 | 649 / 123 | 814.0 |
+| `cam2_boulevard` | Tier 1 (HW RayQuery) | **4.79** | **208.7** | 4.79 | 4.86 | 204.8 | 480+0 | 164 / 947 | 814.0 |
+| `cam3_intersection` | Tier 1 (HW RayQuery) | **6.62** | **151.1** | 6.61 | 6.76 | 147.8 | 1020+0 | 493 / 78 | 814.0 |
+| `cam1_street_t0` | Tier 0 (SDF Clipmap) | **6.58** | **151.9** | 6.57 | 6.77 | 147.5 | 819+1 | 649 / 123 | 624.2 |
+| `cam2_boulevard_t0` | Tier 0 (SDF Clipmap) | **4.93** | **202.7** | 4.94 | 5.00 | 200.0 | 480+0 | 164 / 947 | 624.2 |
+| `cam3_intersection_t0` | Tier 0 (SDF Clipmap) | **7.07** | **141.6** | 7.06 | 7.22 | 138.4 | 1020+0 | 493 / 78 | 624.2 |
 
 ## Per-Pass Render Graph GPU Breakdown (Last Frame, us)
 
-| Camera Pose | Tier | TlasBuild | HiZCull P1+P2 | VisRaster P1+P2 | HiZBuild P1+P2 | Sirius GI | Resolve |
-| :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `cam1_street` | T1 | 58.4 us | 10.5 us | 596.0 us | 166.9 us | 429.1 us | 3691.5 us |
-| `cam2_boulevard` | T1 | 58.8 us | 12.3 us | 406.4 us | 163.8 us | 379.9 us | 3247.1 us |
-| `cam3_intersection` | T1 | 58.0 us | 10.2 us | 587.8 us | 163.8 us | 492.5 us | 4499.5 us |
-| `cam1_street_t0` | T0 | 0.0 us | 12.2 us | 586.1 us | 163.8 us | 1554.4 us | 5255.2 us |
-| `cam2_boulevard_t0` | T0 | 0.0 us | 12.7 us | 404.6 us | 166.9 us | 942.1 us | 4738.0 us |
-| `cam3_intersection_t0` | T0 | 0.0 us | 13.2 us | 600.7 us | 166.9 us | 1550.3 us | 5937.2 us |
+| Camera Pose | Tier | TlasBuild | HiZCull P1+P2 | VisRaster P1+P2 | HiZBuild P1+P2 | Sirius GI | Shadow/Spec | Resolve | Post (TAA/Bloom/Vol) |
+| :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `cam1_street` | T1 | 57.4 us | 11.2 us | 613.7 us | 160.8 us | 1419.2 us | 575.5 us | 2116.6 us | 946.2 us |
+| `cam2_boulevard` | T1 | 59.9 us | 11.2 us | 413.1 us | 164.8 us | 1197.1 us | 293.8 us | 1684.5 us | 956.3 us |
+| `cam3_intersection` | T1 | 57.3 us | 10.9 us | 617.8 us | 161.8 us | 1566.7 us | 711.7 us | 2595.8 us | 953.3 us |
+| `cam1_street_t0` | T0 | 0.0 us | 14.3 us | 595.0 us | 163.8 us | 2370.6 us | 437.3 us | 2185.2 us | 903.2 us |
+| `cam2_boulevard_t0` | T0 | 0.0 us | 13.4 us | 412.0 us | 162.8 us | 1464.3 us | 301.0 us | 1672.2 us | 901.0 us |
+| `cam3_intersection_t0` | T0 | 0.0 us | 12.9 us | 587.5 us | 165.8 us | 2267.2 us | 462.8 us | 2645.0 us | 912.4 us |
 
 ## Reproducibility
 
@@ -42,4 +42,4 @@ python3 scripts/fetch_bistro.py --bake --max-tex 1024
 python3 bench/run_bistro_bench.py --headless --frames 60 --write-md
 ```
 
-> **Scope Note:** Malphas runs the Bistro Exterior (`2.83M` tris, `1,591` instances, `132` materials, `264` BC7 KTX2 textures) with a single directional sun + Sirius RCPG multi-bounce GI + hardware `VK_KHR_ray_query` shadows + 2-phase Hi-Z indirect culling (`<= 2` CPU draws) and no TAA/Bloom/IBL skybox yet. Multi-light BDA + emissive triangle ReSTIR DI + HDRI skybox IBL are scheduled for the next milestone.
+> **Scope Note:** Malphas runs the Bistro Exterior (`2.83M` tris, `1,591` instances, `132` materials, `264` BC7 KTX2 textures) with the full Sirius Render Core pipeline: 2-phase Hi-Z indirect culling (`<= 2` CPU draws), Visibility Buffer + linear HDR (`B10G11R11`), Motion Vectors + Half-Res G-Buffer, Sirius RCPG + ReSTIR GI (Vose emissive table + 3-pass SVGF), Half-Res Area Sun Shadows + RTAO/GTAO, Heitz GGX VNDF Specular RT/SSR, 270p Volumetric Sun Shafts, 1080p Halton(2,3) Catmull-Rom TAA, 5-Mip Kawase Physical Bloom, 256-Bin Log-Luminance Auto-Exposure, and AgX Punchy filmic tonemapping.
