@@ -138,9 +138,11 @@ pixi run bench-bistro
 
 ---
 
-## Cross-Compilation & Release Packaging
+## Android Vulkan shaders
 
 Run `pixi run build-android-shaders` with SPIRV-Tools installed. Pass `build/android-arm64-player/shaders` as the Android shader directory. The [Adreno smoke test](bench/ANDROID.md) covers offscreen rendering on one physical device. Window presentation and APK packaging remain untested.
+
+## Cross-Compilation & Release Packaging
 
 All commands below are verified in CI (`pixi run dist`):
 
