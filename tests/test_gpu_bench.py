@@ -182,6 +182,18 @@ class BenchTest(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     suite.summarize(bad, 3, rt)
 
+    def test_report_trial_order(self):
+        rows = [dict(scene_id=name, label=label, trial=t, rt_enabled=tier,
+                     **dict.fromkeys(suite.METRICS, float(t+10*tier)))
+                for name, (_, poses) in suite.SCENES.items() for label, _, _ in poses
+                for t in (3, 1, 2) for tier in (0, 1)]
+        report = dict(samples=rows, medians=suite.summarize(rows, 3, 1))
+        lines = suite.report_lines(report, "emissive")
+        self.assertEqual(len(lines), 10)
+        self.assertTrue(lines[2].endswith("11.000, 12.000, 13.000 |"))
+        self.assertTrue(lines[3].endswith("1.000, 2.000, 3.000 |"))
+        self.assertIn("cam4_ring_open", lines[-1])
+
     def test_suite_exposure(self):
         for scene in ("bistro", "sponza"):
             for ev in (None, 0.0, -1.5, 13.0):
