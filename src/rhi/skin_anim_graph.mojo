@@ -1,0 +1,301 @@
+"""Per-slot skeletal animation graph: AnimStateMachine, BoneMask layers, and Two-Bone / LookAt IK."""
+
+from std.math import sqrt
+from std.sys import size_of
+from abi.host import AnimClipDesc, SkinDesc
+from math import Quat, Vec3f
+from animation import (
+    ANIM_TRIGGER_NONE,
+    MAX_ANIM_STATES,
+    AnimStateMachine,
+    BoneMask,
+    BoneTransform,
+    PoseBuffer,
+    SkeletonAsset,
+    anim_pose_apply_additive,
+    anim_pose_blend,
+    anim_pose_blend_masked,
+    anim_pose_make_additive,
+    anim_solve_look_at_ik,
+    anim_solve_two_bone_ik,
+    skeleton_build_branch_mask,
+)
+
+comptime SKIN_PATH_TRANSLATION: UInt32 = 0
+comptime SKIN_PATH_ROTATION: UInt32 = 1
+comptime SKIN_PATH_SCALE: UInt32 = 2
+
+comptime SKIN_IK_NONE: UInt32 = 0
+comptime SKIN_IK_LOOK_AT: UInt32 = 1
+comptime SKIN_IK_TWO_BONE: UInt32 = 2
+comptime SKIN_BONE_AUTO: UInt32 = 0xFFFFFFFF
+
+
+@fieldwise_init
+struct SkinChannel(TrivialRegisterPassable):
+    """16-byte baked clip channel (mirrors the PAL `ManimChannel16` layout)."""
+    var joint_index: UInt32
+    var target_path: UInt32
+    var key_offset: UInt32
+    var key_count: UInt32
+
+
+@fieldwise_init
+struct SkinLayerConfig(Copyable, Movable, TrivialRegisterPassable):
+    """32-byte partial-body BoneMask or additive animation layer configuration."""
+    var clip_idx: UInt32
+    var root_bone: UInt32
+    var weight: Float32
+    var time_s: Float32
+    var speed: Float32
+    var additive: UInt32
+    var enabled: UInt32
+    var pad0: UInt32
+
+    @staticmethod
+    def empty() -> Self:
+        return Self(0, 0, 0.0, 0.0, 1.0, 0, 0, 0)
+
+
+@fieldwise_init
+struct SkinIkConfig(Copyable, Movable, TrivialRegisterPassable):
+    """64-byte per-slot LookAt or Two-Bone IK effector configuration."""
+    var mode: UInt32
+    var root_bone: UInt32
+    var mid_bone: UInt32
+    var end_bone: UInt32
+    var weight: Float32
+    var max_angle_rad: Float32
+    var pad0: UInt32
+    var pad1: UInt32
+    var target_x: Float32
+    var target_y: Float32
+    var target_z: Float32
+    var pad2: Float32
+    var pole_x: Float32
+    var pole_y: Float32
+    var pole_z: Float32
+    var pad3: Float32
+
+    @staticmethod
+    def empty() -> Self:
+        return Self(
+            SKIN_IK_NONE, SKIN_BONE_AUTO, SKIN_BONE_AUTO, 0,
+            0.0, 1.2, 0, 0,
+            0.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+        )
+
+
+struct SkinGraphSlot(Copyable, Movable):
+    """Per-slot animation graph state (AnimStateMachine + partial-body layer + IK)."""
+    var fsm: AnimStateMachine
+    var fsm_enabled: UInt32
+    var layer: SkinLayerConfig
+    var ik: SkinIkConfig
+
+    def __init__(out self):
+        self.fsm = AnimStateMachine()
+        self.fsm_enabled = 0
+        self.layer = SkinLayerConfig.empty()
+        self.ik = SkinIkConfig.empty()
+
+    @staticmethod
+    def empty() -> Self:
+        return Self()
+
+
+@always_inline
+def _f32_immut(addr: UInt64) -> Pointer[Float32, ImmutAnyOrigin]:
+    return Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(addr))
+
+
+def skin_get_clip_desc(d: SkinDesc, clip_idx: UInt32) -> AnimClipDesc:
+    if d.clips_ptr != 0 and clip_idx < d.clip_count:
+        return Pointer[AnimClipDesc, ImmutAnyOrigin](unsafe_from_address=Int(d.clips_ptr))[unsafe_offset=Int(clip_idx)]
+    if clip_idx == 0 and d.clip_channel_count > 0 and d.clip_channels_ptr != 0:
+        return AnimClipDesc(
+            d.clip_channels_ptr, d.clip_times_ptr, d.clip_values_ptr,
+            d.clip_channel_count, d.clip_keyframe_count, d.clip_duration, d.clip_looping,
+        )
+    return AnimClipDesc.zero()
+
+
+def skin_advance_clip_time(t: Float32, dt: Float32, speed: Float32, c: AnimClipDesc) -> Float32:
+    var dur = c.duration
+    if dur <= Float32(1e-4):
+        return t
+    var nt = t + dt * speed
+    if c.looping != 0:
+        nt = nt - dur * Float32(Int(nt / dur))
+        if nt < 0.0:
+            nt += dur
+        return nt
+    return min(max(nt, Float32(0.0)), dur)
+
+
+def _sample_channel(c: AnimClipDesc, ch: SkinChannel, t: Float32, mut out_v: SIMD[DType.float32, 4]):
+    var n = Int(ch.key_count)
+    if n <= 0 or c.times_ptr == 0 or c.values_ptr == 0:
+        return
+    var times = _f32_immut(c.times_ptr)
+    var vals = _f32_immut(c.values_ptr)
+    var base = Int(ch.key_offset)
+    var i0 = base
+    var i1 = base
+    var alpha: Float32 = 0.0
+    if n > 1 and t > times[unsafe_offset=base]:
+        if t >= times[unsafe_offset=base + n - 1]:
+            i0 = base + n - 1
+            i1 = i0
+        else:
+            var lo = 0
+            var hi = n - 1
+            while lo + 1 < hi:
+                var mid = (lo + hi) >> 1
+                if times[unsafe_offset=base + mid] <= t:
+                    lo = mid
+                else:
+                    hi = mid
+            i0 = base + lo
+            i1 = base + hi
+            var dt = times[unsafe_offset=i1] - times[unsafe_offset=i0]
+            if dt > Float32(1e-6):
+                alpha = (t - times[unsafe_offset=i0]) / dt
+    var a0 = i0 * 4
+    var a1 = i1 * 4
+    var va = SIMD[DType.float32, 4](
+        vals[unsafe_offset=a0 + 0], vals[unsafe_offset=a0 + 1], vals[unsafe_offset=a0 + 2], vals[unsafe_offset=a0 + 3]
+    )
+    var vb = SIMD[DType.float32, 4](
+        vals[unsafe_offset=a1 + 0], vals[unsafe_offset=a1 + 1], vals[unsafe_offset=a1 + 2], vals[unsafe_offset=a1 + 3]
+    )
+    if ch.target_path == SKIN_PATH_ROTATION:
+        var dot = va[0] * vb[0] + va[1] * vb[1] + va[2] * vb[2] + va[3] * vb[3]
+        if dot < 0.0:
+            vb = -vb
+        var q = va * (Float32(1.0) - alpha) + vb * alpha
+        var nrm = sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3])
+        out_v = q * (Float32(1.0) / nrm) if nrm > Float32(1e-6) else SIMD[DType.float32, 4](0.0, 0.0, 0.0, 1.0)
+    else:
+        out_v = va * (Float32(1.0) - alpha) + vb * alpha
+
+
+def skin_sample_clip_pose(skel: SkeletonAsset, c: AnimClipDesc, time_s: Float32, mut pose: PoseBuffer):
+    var jc = Int(skel.bone_count)
+    pose.reset_identity(jc)
+    for b in range(jc):
+        pose.set_bone(b, skel.bind_transform(b))
+    if c.channel_count == 0 or c.channels_ptr == 0:
+        return
+    var chans = Pointer[SkinChannel, ImmutAnyOrigin](unsafe_from_address=Int(c.channels_ptr))
+    for i in range(Int(c.channel_count)):
+        var ch = chans[unsafe_offset=i]
+        var j = Int(ch.joint_index)
+        if j >= jc:
+            continue
+        var v = SIMD[DType.float32, 4](0.0, 0.0, 0.0, 1.0)
+        _sample_channel(c, ch, time_s, v)
+        var bt = pose.get_bone(j)
+        if ch.target_path == SKIN_PATH_TRANSLATION:
+            bt.pos = Vec3f(v[0], v[1], v[2])
+        elif ch.target_path == SKIN_PATH_ROTATION:
+            bt.rot = Quat(v[0], v[1], v[2], v[3])
+        elif ch.target_path == SKIN_PATH_SCALE:
+            bt.scale = Vec3f(v[0], v[1], v[2])
+        pose.set_bone(j, bt)
+
+
+def skin_graph_init_default_fsm(mut g: SkinGraphSlot, clip_count: UInt32):
+    """Populates a 1-state-per-clip FSM with automatic trigger-ID transitions (trigger k -> clip k)."""
+    g.fsm = AnimStateMachine()
+    var n = min(Int(clip_count) if clip_count > 0 else 1, MAX_ANIM_STATES)
+    for ci in range(n):
+        _ = g.fsm.add_state(ci, 1.0, True)
+    # Register direct trigger transitions between states when clip_count <= 6 (fits MAX_ANIM_TRANSITIONS=32)
+    var tn = min(n, 6)
+    for a in range(tn):
+        for b in range(tn):
+            if a != b:
+                _ = g.fsm.add_transition(a, b, UInt32(b), Float32(0.25), Float32(-1.0))
+
+
+def skin_graph_step(mut g: SkinGraphSlot, d: SkinDesc, dt: Float32, speed: Float32):
+    """Advances FSM state/transitions/crossfade and optional partial-body layer clock."""
+    if g.fsm_enabled != 0 and g.fsm.state_count > 0:
+        var cur = g.fsm.states.unsafe_ptr()[unsafe_offset=g.fsm.current_state]
+        var cur_c = skin_get_clip_desc(d, UInt32(max(Int(cur.clip_idx), 0)))
+        var cur_dur = cur_c.duration
+        var eff_speed = cur.speed * speed
+        g.fsm.current_time_s = skin_advance_clip_time(g.fsm.current_time_s, dt, eff_speed, cur_c)
+
+        if g.fsm.is_blending():
+            var prev = g.fsm.states.unsafe_ptr()[unsafe_offset=g.fsm.prev_state]
+            var prev_c = skin_get_clip_desc(d, UInt32(max(Int(prev.clip_idx), 0)))
+            g.fsm.prev_time_s = skin_advance_clip_time(g.fsm.prev_time_s, dt, prev.speed * speed, prev_c)
+            g.fsm.blend_elapsed_s += dt
+            if g.fsm.blend_elapsed_s >= g.fsm.blend_duration_s:
+                g.fsm.prev_state = -1
+                g.fsm.blend_duration_s = 0.0
+
+        var norm_t = g.fsm.current_time_s / cur_dur if cur_dur > Float32(1e-5) else Float32(0.0)
+        for i in range(g.fsm.transition_count):
+            var tr = g.fsm.transitions.unsafe_ptr()[unsafe_offset=i]
+            if Int(tr.from_state) != g.fsm.current_state:
+                continue
+            var trigger_hit = tr.trigger_id != ANIM_TRIGGER_NONE and tr.trigger_id == g.fsm.pending_trigger
+            var exit_hit = tr.exit_time_norm > Float32(0.0) and norm_t >= tr.exit_time_norm
+            if trigger_hit or exit_hit:
+                g.fsm.force_state(Int(tr.to_state), tr.fade_duration_s)
+                break
+        g.fsm.pending_trigger = ANIM_TRIGGER_NONE
+
+    if g.layer.enabled != 0 and g.layer.weight > Float32(1e-4):
+        var lc = skin_get_clip_desc(d, g.layer.clip_idx)
+        g.layer.time_s = skin_advance_clip_time(g.layer.time_s, dt, g.layer.speed * speed, lc)
+
+
+def skin_graph_apply_post_base(skel: SkeletonAsset, d: SkinDesc, g: SkinGraphSlot, mut pose: PoseBuffer):
+    """Applies partial-body BoneMask/additive layer and analytic Two-Bone or LookAt IK onto `pose`."""
+    var jc = Int(skel.bone_count)
+    if jc <= 0:
+        return
+
+    if g.layer.enabled != 0 and g.layer.weight > Float32(1e-4):
+        var lc = skin_get_clip_desc(d, g.layer.clip_idx)
+        var layer_pose = PoseBuffer(0)
+        skin_sample_clip_pose(skel, lc, g.layer.time_s, layer_pose)
+        var mask = BoneMask(jc)
+        skeleton_build_branch_mask(skel, Int(g.layer.root_bone), mask)
+        var out_pose = PoseBuffer(0)
+        if g.layer.additive != 0:
+            var ref_pose = PoseBuffer(0)
+            skin_sample_clip_pose(skel, lc, Float32(0.0), ref_pose)
+            var delta = PoseBuffer(0)
+            anim_pose_make_additive(layer_pose, ref_pose, delta)
+            var add_full = PoseBuffer(0)
+            anim_pose_apply_additive(pose, delta, g.layer.weight, add_full)
+            anim_pose_blend_masked(pose, add_full, mask, Float32(1.0), out_pose)
+        else:
+            anim_pose_blend_masked(pose, layer_pose, mask, g.layer.weight, out_pose)
+        pose = out_pose^
+
+    if g.ik.mode != SKIN_IK_NONE and g.ik.weight > Float32(1e-4):
+        var tgt = Vec3f(g.ik.target_x, g.ik.target_y, g.ik.target_z)
+        if g.ik.mode == SKIN_IK_LOOK_AT:
+            _ = anim_solve_look_at_ik(
+                skel, pose, Int(g.ik.end_bone), tgt,
+                Vec3f(0.0, 0.0, 1.0), g.ik.max_angle_rad, g.ik.weight,
+            )
+        elif g.ik.mode == SKIN_IK_TWO_BONE:
+            var eb = Int(g.ik.end_bone)
+            var mb = Int(g.ik.mid_bone) if g.ik.mid_bone != SKIN_BONE_AUTO else skel.parent_of(eb)
+            var rb = Int(g.ik.root_bone) if g.ik.root_bone != SKIN_BONE_AUTO else (skel.parent_of(mb) if mb >= 0 else -1)
+            var pole = Vec3f(g.ik.pole_x, g.ik.pole_y, g.ik.pole_z)
+            _ = anim_solve_two_bone_ik(skel, pose, rb, mb, eb, tgt, pole, g.ik.weight)
+
+
+def verify_skin_graph_layouts():
+    comptime assert size_of[SkinChannel]() == 16
+    comptime assert size_of[SkinLayerConfig]() == 32
+    comptime assert size_of[SkinIkConfig]() == 64

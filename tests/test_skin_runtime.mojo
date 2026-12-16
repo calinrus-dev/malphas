@@ -5,17 +5,33 @@ from std.math import cos, sin
 from std.testing import assert_almost_equal, assert_equal, assert_true, TestSuite
 from abi.host import AnimClipDesc, FrameState, HostRenderTable, SkinDesc
 from animation import PoseBuffer
+from ecs.world import EcsWorld, ecs_set_typed, ecs_spawn_archetype, ecs_world_destroy, ecs_world_init, ecs_get_planar_leaf_ptr
+from math import Vec3f
+from rhi.scene_components import (
+    ANIM_COMP_FLAG_FSM,
+    ANIM_COMP_TRIGGER_NONE,
+    SceneAnimator,
+    rhi_register_scene_components,
+)
+from rhi.skin_anim_graph import SKIN_BONE_AUTO, SKIN_IK_LOOK_AT, SKIN_IK_TWO_BONE, SkinChannel
 from rhi.skin_runtime import (
     SkinRuntime,
-    SkinChannel,
+    skin_runtime_clear_ik,
     skin_runtime_crossfade_clip,
+    skin_runtime_enable_fsm,
+    skin_runtime_fsm_trigger,
+    skin_runtime_get_fsm_state,
     skin_runtime_get_slot,
     skin_runtime_release,
     skin_runtime_sample_pose,
+    skin_runtime_set_layer,
+    skin_runtime_set_look_at_ik,
     skin_runtime_set_morph_weight,
     skin_runtime_set_playback,
+    skin_runtime_set_two_bone_ik,
     skin_runtime_submit_pose,
     skin_runtime_sync,
+    skin_runtime_sync_ecs,
     skin_runtime_tick,
     verify_skin_runtime_layouts,
 )
@@ -27,17 +43,17 @@ comptime OFF_CHAN = 320
 comptime OFF_TIMES = 384
 comptime OFF_VALUES = 448
 comptime OFF_ROWS = 512
-comptime OFF_CALLS = 640
-comptime OFF_BONES = 644
-comptime OFF_RELEASED = 648
-comptime OFF_GEN = 656
-comptime OFF_CLIPS = 672
-comptime OFF_CHAN1 = 768
-comptime OFF_VALUES1 = 800
-comptime OFF_MORPH_W = 864
-comptime OFF_MORPH_CALLS = 900
-comptime OFF_MORPH_COUNT = 904
-comptime STATE_BYTES = 1024
+comptime OFF_CALLS = 768
+comptime OFF_BONES = 772
+comptime OFF_RELEASED = 776
+comptime OFF_GEN = 784
+comptime OFF_CLIPS = 800
+comptime OFF_CHAN1 = 896
+comptime OFF_VALUES1 = 928
+comptime OFF_MORPH_W = 992
+comptime OFF_MORPH_CALLS = 1028
+comptime OFF_MORPH_COUNT = 1032
+comptime STATE_BYTES = 1280
 
 
 def _test_alloc(size_bytes: UInt64, align_bytes: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
@@ -283,6 +299,150 @@ def test_skin_runtime_crossfade_and_morph_weights() raises:
     assert_almost_equal(sl.get_morph(0), Float32(0.75), atol=1e-5)
 
     skin_runtime_release(rt, frame, _test_free)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl_addr), 64)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 32)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=state), UInt64(STATE_BYTES))
+
+
+def _make_3bone_mock_state() -> Int:
+    """3-bone vertical chain: joint 0 at (0,0,0), joint 1 at (0,1,0), joint 2 at (0,2,0)."""
+    var b = _make_mock_state()
+    var parents = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=b + OFF_PARENTS)
+    parents[unsafe_offset=0] = -1
+    parents[unsafe_offset=1] = 0
+    parents[unsafe_offset=2] = 1
+    var trs = _f32p(b, OFF_TRS)
+    for j in range(3):
+        var o = j * 10
+        trs[unsafe_offset=o + 0] = 0.0
+        trs[unsafe_offset=o + 1] = Float32(1.0) if j > 0 else Float32(0.0)
+        trs[unsafe_offset=o + 2] = 0.0
+        trs[unsafe_offset=o + 3] = 0.0; trs[unsafe_offset=o + 4] = 0.0; trs[unsafe_offset=o + 5] = 0.0; trs[unsafe_offset=o + 6] = 1.0
+        trs[unsafe_offset=o + 7] = 1.0; trs[unsafe_offset=o + 8] = 1.0; trs[unsafe_offset=o + 9] = 1.0
+    var ibm = _f32p(b, OFF_IBM)
+    for j in range(3):
+        var o = j * 12
+        for k in range(12):
+            ibm[unsafe_offset=o + k] = 0.0
+        ibm[unsafe_offset=o + 0] = 1.0; ibm[unsafe_offset=o + 5] = 1.0; ibm[unsafe_offset=o + 10] = 1.0
+        ibm[unsafe_offset=o + 7] = -Float32(j)
+    return b
+
+
+def mock_describe_3bone(ctx: OpaquePointer[MutUntrackedOrigin], slot: UInt32, out_desc: OpaquePointer[MutUntrackedOrigin]) abi("C") -> Int32:
+    var rc = mock_describe(ctx, slot, out_desc)
+    if rc == 0:
+        Pointer[SkinDesc, MutUntrackedOrigin](unsafe_from_address=Int(out_desc))[].joint_count = 3
+    return rc
+
+
+def _make_frame_3bone(state: Int, mut tbl_addr: Int, mut io_addr: Int) -> FrameState:
+    tbl_addr = Int(_test_alloc(64, 64).value())
+    Pointer[HostRenderTable, MutUntrackedOrigin](unsafe_from_address=tbl_addr)[] = HostRenderTable(
+        OpaquePointer[MutUntrackedOrigin](unsafe_from_address=state),
+        mock_slot_count,
+        mock_describe_3bone,
+        mock_set_palette,
+        1,
+        mock_set_morph_weights,
+        0,
+        0,
+    )
+    io_addr = Int(_test_alloc(32, 64).value())
+    Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=io_addr + 24)[] = UInt64(tbl_addr)
+    var fs_addr = Int(_test_alloc(192, 64).value())
+    Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=fs_addr + 112)[] = UInt64(io_addr)
+    var fs = Pointer[FrameState, ImmutAnyOrigin](unsafe_from_address=fs_addr)[]
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=fs_addr), 192)
+    return fs
+
+
+def test_skin_runtime_fsm_layer_and_ik() raises:
+    var state = _make_3bone_mock_state()
+    var tbl_addr = 0
+    var io_addr = 0
+    var frame = _make_frame_3bone(state, tbl_addr, io_addr)
+    var rt = SkinRuntime.empty()
+    assert_equal(skin_runtime_sync(rt, frame, _test_alloc, _test_free), 1)
+
+    # 1. AnimStateMachine trigger transitions state 0 -> 1 with 0.25s fade
+    skin_runtime_enable_fsm(rt, 0, True)
+    assert_equal(skin_runtime_get_fsm_state(rt, 0), 0)
+    skin_runtime_fsm_trigger(rt, 0, 1)
+    assert_equal(skin_runtime_tick(rt, frame, Float32(0.05)), 1)
+    assert_equal(skin_runtime_get_fsm_state(rt, 0), 1)
+
+    # 2. Partial-body BoneMask layer (root_bone=1) leaves root bone 0 identity
+    skin_runtime_enable_fsm(rt, 0, False)
+    skin_runtime_set_layer(rt, 0, 1, 1, Float32(1.0), False)
+    assert_equal(skin_runtime_tick(rt, frame, Float32(0.25)), 1)
+    var r = _f32p(state, OFF_ROWS)
+    assert_almost_equal(r[unsafe_offset=0], Float32(1.0), atol=1e-4)
+    assert_almost_equal(r[unsafe_offset=5], Float32(1.0), atol=1e-4)
+    skin_runtime_set_layer(rt, 0, 0, 0, Float32(0.0), False)
+
+    # 3. Analytic Two-Bone IK places end joint (bind pos (0, 2, 0)) onto target (1.2, 0.8, 0.0)
+    skin_runtime_set_two_bone_ik(rt, 0, 0, 1, 2, Vec3f(1.2, 0.8, 0.0), Vec3f(0.0, 0.0, 1.0), Float32(1.0))
+    assert_equal(skin_runtime_tick(rt, frame, Float32(0.01)), 1)
+    var ex = r[unsafe_offset=24 + 1] * 2.0 + r[unsafe_offset=24 + 3]
+    var ey = r[unsafe_offset=24 + 5] * 2.0 + r[unsafe_offset=24 + 7]
+    var ez = r[unsafe_offset=24 + 9] * 2.0 + r[unsafe_offset=24 + 11]
+    assert_almost_equal(ex, Float32(1.2), atol=2e-2)
+    assert_almost_equal(ey, Float32(0.8), atol=2e-2)
+    assert_almost_equal(ez, Float32(0.0), atol=2e-2)
+
+    # 4. LookAt IK turns joint 1 (+Z forward) toward +X target (2, 1, 0)
+    skin_runtime_clear_ik(rt, 0)
+    skin_runtime_set_look_at_ik(rt, 0, 1, Vec3f(2.0, 1.0, 0.0), Float32(1.0), Float32(1.57))
+    assert_equal(skin_runtime_tick(rt, frame, Float32(0.01)), 1)
+    # Column 2 of bone 1's skin rotation maps local +Z to world direction; expect ~+X (c2x > 0.8)
+    assert_true(r[unsafe_offset=12 + 2] > Float32(0.8))
+
+    skin_runtime_release(rt, frame, _test_free)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl_addr), 64)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 32)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=state), UInt64(STATE_BYTES))
+
+
+def test_scene_animator_ecs_sync() raises:
+    var state = _make_3bone_mock_state()
+    var tbl_addr = 0
+    var io_addr = 0
+    var frame = _make_frame_3bone(state, tbl_addr, io_addr)
+    var rt = SkinRuntime.empty()
+    assert_equal(skin_runtime_sync(rt, frame, _test_alloc, _test_free), 1)
+
+    var ecs = EcsWorld.empty()
+    assert_equal(ecs_world_init(ecs, _test_alloc, 1, 64, _test_free), 0)
+    var cids = rhi_register_scene_components(ecs, _test_alloc, _test_free)
+    assert_true(cids.animator_cid >= 0)
+    var eid = ecs_spawn_archetype(ecs, _test_alloc, _test_free, 1, 0, 0, 0.0, 0.0, 0.0)
+    var anim = SceneAnimator.default(0)
+    anim.flags = ANIM_COMP_FLAG_FSM
+    anim.fsm_trigger = 1
+    anim.ik_mode = SKIN_IK_TWO_BONE
+    anim.ik_bone = 2
+    anim.ik_weight = 1.0
+    anim.ik_target_x = 1.2; anim.ik_target_y = 0.8; anim.ik_target_z = 0.0
+    assert_true(ecs_set_typed[SceneAnimator](ecs, _test_alloc, _test_free, eid, cids.animator_cid, anim))
+
+    assert_equal(skin_runtime_sync_ecs(ecs, rt), 1)
+    # One-shot FSM trigger must be consumed back to ANIM_COMP_TRIGGER_NONE
+    var p_trig = ecs_get_planar_leaf_ptr(ecs, eid, cids.animator_cid, 5)
+    assert_equal(Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(p_trig))[], ANIM_COMP_TRIGGER_NONE)
+
+    assert_equal(skin_runtime_tick(rt, frame, Float32(0.05)), 1)
+    assert_equal(skin_runtime_get_fsm_state(rt, 0), 1)
+    var r = _f32p(state, OFF_ROWS)
+    var ex = r[unsafe_offset=24 + 1] * 2.0 + r[unsafe_offset=24 + 3]
+    var ey = r[unsafe_offset=24 + 5] * 2.0 + r[unsafe_offset=24 + 7]
+    var ez = r[unsafe_offset=24 + 9] * 2.0 + r[unsafe_offset=24 + 11]
+    assert_almost_equal(ex, Float32(1.2), atol=2e-2)
+    assert_almost_equal(ey, Float32(0.8), atol=2e-2)
+    assert_almost_equal(ez, Float32(0.0), atol=2e-2)
+
+    skin_runtime_release(rt, frame, _test_free)
+    ecs_world_destroy(ecs, _test_free)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl_addr), 64)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 32)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=state), UInt64(STATE_BYTES))

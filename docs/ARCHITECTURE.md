@@ -252,9 +252,10 @@ Sirius is Malphas's **Radiance-Cached Path Guiding (RCPG)** system, authored wit
         targets per mesh (pos + normal deltas), and rest vertices; exposes MalphasHostRenderTable
         via MalphasHostIoTable.render_table_ptr (skin_slot_count / skin_describe /
         skin_set_palette / skin_set_morph_weights)
-   -> src/rhi/skin_runtime.mojo: builds malphas_animation SkeletonAssets, samples clips with
-        smooth crossfade blending (anim_pose_blend), lets gameplay or bilingual CMD_SET_ANIM
-        edit pose/clips/morph weights, computes FK * inverse bind palettes and uploads them
+   -> src/rhi/skin_runtime.mojo + src/rhi/skin_anim_graph.mojo: builds malphas_animation
+        SkeletonAssets and per-slot AnimStateMachine graphs, syncs 64B Planar SoA ECS
+        SceneAnimator entities, applies partial-body BoneMask / additive layers and analytic
+        Two-Bone / LookAt IK, computes FK * inverse bind palettes and uploads them
    -> shaders/skinning.slang (SkinPush128: additive GPU morph targets + optional 4-bone LBS
         into GpuMeshAsset vertex buffers) -> Dynamic BLAS refit -> TLAS -> VisBuffer
 ```
@@ -262,4 +263,4 @@ Sirius is Malphas's **Radiance-Cached Path Guiding (RCPG)** system, authored wit
 - The core is the animation authority for every slot it submits; slots it never submits (or releases with a `NULL` palette) keep playing the baked clip inside the PAL, so tools without a Mojo core still animate.
 - Both skinned+morphed and morph-only meshes flow through `shaders/skinning.slang` and automatically trigger Dynamic BLAS Refit for live RT shadows and reflections.
 - `MalphasHostRenderTable.skin_generation` changes whenever skins reload; `skin_runtime_sync` compares it each frame without a C call and rebuilds against the new pointers.
-- Player and Workbench report animated slots to the idle gate, so animated scenes keep rendering instead of freezing under `request_idle_wait`; Workbench Inspector & AI agents share `CMD_SET_ANIM` (`set_animation`) for play/pause, speed, clip crossfade, and morph weights.
+- Player and Workbench sync ECS `SceneAnimator` entities every frame before `skin_runtime_tick` and report animated slots to the idle gate; Workbench Inspector & AI agents share `CMD_SET_ANIM` (`set_animation`) for playback, clip crossfade, morph weights, FSM triggers, partial-body layers, and IK targets.
