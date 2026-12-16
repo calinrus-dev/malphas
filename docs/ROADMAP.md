@@ -125,7 +125,7 @@ Milestone plan for Malphas Engine. Milestones are ordered by the dominant end-to
 ### Exit Gates
 - `10,000` active rigid bodies step and synchronize bidirectionally with ECS (`100,000` sleeping bodies incur `0` sync writes) with `0` leaks and deterministic stacking/raycast parity.
 - `64` concurrent FOA/HRTF spatial audio voices stream via `phx_audio` with `0` buffer underruns during asset streaming and physics bursts.
-- Standalone `.mpak` bundle boots cleanly on fresh Linux and Windows machines with zero Mojo SDK, `0` editor symbols/bytes, and verified SHA-256 manifest integrity.
+- Both POSIX archives exercise Player initialization, one tick and shutdown through their extracted launchers. Linux checks the runtime dependencies of both the PAL and Player. Windows uses a separate PAL probe.
 
 ---
 
