@@ -53,6 +53,8 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 - Use Mojo ecosystem terminology (**package**, `.mojoc`) everywhere — never Rust/Cargo packaging terms. **(gated)**
 - No Python interop, OS stdlib I/O, or `parallelize` in `src/`. All platform services go through `MalphasHostTable` / `MalphasHostIoTable`.
 
+Benchmark fields use `_us` for per-pass microseconds and `_ms` for frame milliseconds. Label rates derived from GPU pass sums as GPU FPS equivalents.
+
 ## 4. Files and Directories
 
 - One library per directory under `src/`; the facade file matches the library (`packages/ecs/world.mojo`, `packages/sirius/sirius.mojo`, `packages/vfs/vfs.mojo`; external UI facade at `deps/stolas/src/ui/ui.mojo`).

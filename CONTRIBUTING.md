@@ -16,6 +16,8 @@
 
 Keep tests compact and output-oriented (target public contracts and observable math/memory outputs, never duplicated internal pipelines):
 
+Run `pixi run test-bench` for GPU report changes. It exercises PAL log fixtures without a GPU. For hardware measurements run `pixi run bench-gpu --headless` on a Vulkan host and record the actual target.
+
 1. **Static Hygiene & Layering Gate:** `python3 scripts/check_hygiene.py` must pass (`<= 800` L target / `850` hard cap, strict unidirectional imports, freestanding core, local doc links, canonical naming with no internal versions).
 2. **ABI, PAL & Radiometric Gate:** `python3 scripts/verify_abi.py --compile-pal` must pass (`_Static_assert` C11/Mojo layout parity, Linux Wayland+XCB & Win32 Vulkan 1.3 PAL compilation with `-Werror` / `/WX`, 16-thread ASan/UBSan `test_pal_stress`, async `io_uring`/Overlapped `test_pal_stream`, BC7/KTX2 `vk_mesh` parser gates, and Sirius white-furnace check).
 3. **Standalone Isolated Compilation Gate:** `python3 scripts/check_standalone_packages.py` must pass `10/10` isolated Mojo package builds (`math`, `vfs`, `input`, `ui`, `phx_audio`, `sirius`, `ecs`, `physics`, `animation`, `render_graph`).

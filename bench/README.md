@@ -36,6 +36,10 @@ python3 bench/run_all.py --full --pin-cores 0,2,4,6,8,10 --engines flecs,bevy,ma
 - [`RESULTS.md`](RESULTS.md) — Latest verified comparison table, trial spread (`min`/`median`/`p95`), and methodological caveats.
 - [`baseline_linux_x86_64.json`](baseline_linux_x86_64.json) — Machine-readable baseline with hardware/toolchain metadata, raw trial timings, and verified Float64 checksums.
 
+## GPU and frame measurements
+
+Run `pixi run bench-gpu --headless` for the [swarm report](GPU_RESULTS.md) or `pixi run bench-bistro` for [Bistro](BISTRO_RESULTS.md). The offscreen target excludes presentation. The swarm report lists the median of per-trial frame statistics separately from the last completed per-pass sample of each trial. The CPU suite's scene mirror test measures packet preparation before a GPU transfer.
+
 ## Benchmark Catalog (01–24)
 
 | # | ID | Workload |

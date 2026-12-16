@@ -485,6 +485,7 @@ int main(int argc, char** argv) {
         if (bench.hdri_path) (void)malphas_vk_renderer_load_hdri(vk_renderer, shader_dir, bench.hdri_path);
         io_table.render_table_ptr = (uint64_t)(uintptr_t)malphas_vk_renderer_render_table_ptr(vk_renderer);
         MalphasBenchStats bench_stats;
+        MalphasBenchClock bench_clock = {0};
         malphas_bench_stats_init(&bench_stats, bench.bench_frames);
         const int inotify_fd = setup_inotify_watch(core_lib);
         const int is_player  = (strstr(core_lib, "player") != NULL);
@@ -607,11 +608,11 @@ int main(int argc, char** argv) {
             t_prev = t_now;
 
             /* Sync frame N-2 slot & coherent pick readback before core writes double-buffered GPU slices */
-            const double frame_t0 = now_monotonic_sec();
+            double wall_us;
             malphas_vk_renderer_begin_frame(vk_renderer, frame.frame_index, &vk_caps);
-            if (bench.bench_frames > 0u && rendered_frames >= 2u) {
+            if (bench.bench_frames > 0u && malphas_bench_frame_wall_us(&bench_clock, rendered_frames, t_now, &wall_us)) {
                 malphas_bench_stats_record(&bench_stats, bench.warmup_frames,
-                    malphas_vk_renderer_last_gpu_us(vk_renderer), (frame_t0 - t_prev) * 1e6);
+                    malphas_vk_renderer_last_gpu_us(vk_renderer), wall_us);
             }
             frame.input_events_ptr      = (uint64_t)(uintptr_t)events;
             frame.ui_primitives_ptr     = (uint64_t)(uintptr_t)malphas_vk_renderer_ui_buffer_ptr(vk_renderer, frame.frame_index);
