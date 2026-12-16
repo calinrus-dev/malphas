@@ -59,9 +59,25 @@ from ecs.anim import (
     skeleton_set_bone,
     verify_anim_layouts,
 )
+from ecs.keyframes import (
+    CURVE_CUBIC_HERMITE,
+    CURVE_EASE_IN_OUT,
+    CURVE_LINEAR,
+    CURVE_STEP,
+    WRAP_CLAMP,
+    WRAP_LOOP,
+    WRAP_PING_PONG,
+    ScalarKeyframe,
+    TransformKeyframe,
+    ecs_apply_transform_curve,
+    eval_scalar_curve,
+    eval_transform_curve,
+    verify_keyframe_layouts,
+)
 from ecs.world import (
     EcsWorld,
     ecs_get_planar_leaf_ptr,
+    ecs_get_telemetry,
     ecs_is_alive,
     ecs_set_typed,
     ecs_world_destroy,
@@ -1077,6 +1093,50 @@ def test_milestone9_scene_components_lights_camera_primitives_and_roundtrip() ra
 
     _tracked_free(snap_mem.value(), snap_cap)
     _tracked_free(cam_mem.value(), 20480)
+    ecs_world_destroy(w, _tracked_free)
+    assert_equal(tr[unsafe_offset=0], tr[unsafe_offset=1])
+    assert_equal(tr[unsafe_offset=2], UInt64(0))
+    _tracker_end(tr)
+
+
+# ==============================================================================
+# Test 7: Milestone 10 - Keyframe Property & Transform Curve Tracks + ECS Sync
+# ==============================================================================
+def test_milestone10_keyframe_scalar_and_transform_curves() raises:
+    verify_keyframe_layouts()
+    var sk = List[ScalarKeyframe](capacity=3)
+    sk.append(ScalarKeyframe(0.0, 0.0, 0.0, 2.0))
+    sk.append(ScalarKeyframe(1.0, 10.0, 2.0, 0.0))
+    sk.append(ScalarKeyframe(2.0, 2.0, 0.0, 0.0))
+    var sp = Pointer[ScalarKeyframe, ImmutAnyOrigin](unsafe_from_address=Int(sk.unsafe_ptr()))
+    assert_almost_equal(eval_scalar_curve(sp, 3, 0.5, CURVE_STEP, WRAP_CLAMP), Float32(0.0), atol=1e-5)
+    assert_almost_equal(eval_scalar_curve(sp, 3, 0.5, CURVE_LINEAR, WRAP_CLAMP), Float32(5.0), atol=1e-5)
+    assert_almost_equal(eval_scalar_curve(sp, 3, 0.5, CURVE_EASE_IN_OUT, WRAP_CLAMP), Float32(5.0), atol=1e-5)
+    assert_almost_equal(eval_scalar_curve(sp, 3, 0.25, CURVE_EASE_IN_OUT, WRAP_CLAMP), Float32(1.5625), atol=1e-4)
+    # Cubic Hermite tangent influence at midpoint (0.5 -> 5.0 + (2-2)/8 = 5.0; at 0.25 > linear 2.5 due to out_tangent=2)
+    var h25 = eval_scalar_curve(sp, 3, 0.25, CURVE_CUBIC_HERMITE, WRAP_CLAMP)
+    assert_true(h25 > Float32(1.0) and h25 < Float32(4.5))
+    # Loop & Ping-Pong wrap modes
+    assert_almost_equal(eval_scalar_curve(sp, 3, 2.5, CURVE_LINEAR, WRAP_LOOP), Float32(5.0), atol=1e-4)
+    assert_almost_equal(eval_scalar_curve(sp, 3, 2.5, CURVE_LINEAR, WRAP_PING_PONG), Float32(6.0), atol=1e-4)
+    _ = sk[0]
+
+    # Apply TransformKeyframe curve directly to a live ECS entity
+    var tr = _tracker_begin()
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _tracked_alloc, 0, 64, _tracked_free), Int32(0))
+    var cids = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
+    var eid = ecs_spawn_primitive(w, cids, PRIM_CUBE, 0.0, 0.0, 0.0, _tracked_alloc, _tracked_free)
+    var tk = List[TransformKeyframe](capacity=2)
+    tk.append(TransformKeyframe(0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0))
+    tk.append(TransformKeyframe(2.0, 4.0, 5.0, -2.0, 3.0, 3.0, 3.0, 3.14))
+    var tp = Pointer[TransformKeyframe, ImmutAnyOrigin](unsafe_from_address=Int(tk.unsafe_ptr()))
+    assert_true(ecs_apply_transform_curve(w, eid, tp, 2, 1.0, CURVE_LINEAR, WRAP_CLAMP))
+    var tel = ecs_get_telemetry(w, eid)
+    assert_almost_equal(tel.local_x, Float32(2.0), atol=1e-4)
+    assert_almost_equal(tel.local_y, Float32(3.0), atol=1e-4)
+    assert_almost_equal(tel.local_z, Float32(-1.0), atol=1e-4)
+    _ = tk[0]
     ecs_world_destroy(w, _tracked_free)
     assert_equal(tr[unsafe_offset=0], tr[unsafe_offset=1])
     assert_equal(tr[unsafe_offset=2], UInt64(0))

@@ -40,3 +40,19 @@ from .world import (
     ecs_world_snapshot_save,
     verify_ecs_layouts,
 )
+from .keyframes import (
+    CURVE_CUBIC_HERMITE,
+    CURVE_EASE_IN_OUT,
+    CURVE_LINEAR,
+    CURVE_STEP,
+    WRAP_CLAMP,
+    WRAP_LOOP,
+    WRAP_PING_PONG,
+    ScalarKeyframe,
+    TransformKeyframe,
+    curve_wrap_time,
+    ecs_apply_transform_curve,
+    eval_scalar_curve,
+    eval_transform_curve,
+    verify_keyframe_layouts,
+)

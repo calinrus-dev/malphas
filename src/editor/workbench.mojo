@@ -110,6 +110,7 @@ from editor.inspector import draw_inspector_panel
 from editor.profiler_overlay import draw_profiler_overlay
 from editor.play_session import (
     pie_destroy,
+    pie_draw_physics_debug_wireframe,
     pie_enter,
     pie_step_physics,
     pie_stop,
@@ -680,6 +681,7 @@ def step_workbench_world(
             state.ecs.cam_target_x, state.ecs.cam_target_y, state.ecs.cam_target_z,
         )
     gizmo_interact_and_draw(state, frame, vp, alloc_fn, free_fn)
+    pie_draw_physics_debug_wireframe(state, vp)
     asset_drag_interact_and_draw(state, frame, vp, alloc_fn, free_fn)
     draw_profiler_overlay(state, frame, caps, vp)
 

@@ -23,6 +23,7 @@ comptime BODY_FLAG_DYNAMIC: UInt32 = 1 << 1
 comptime BODY_FLAG_KINEMATIC: UInt32 = 1 << 2
 comptime BODY_FLAG_SLEEPING: UInt32 = 1 << 3
 comptime BODY_FLAG_DIRTY_OUT: UInt32 = 1 << 4
+comptime BODY_FLAG_TRIGGER: UInt32 = 1 << 5
 
 comptime INVALID_BODY: UInt64 = 0xFFFFFFFFFFFFFFFF
 comptime HASH_TABLE_SIZE: Int = 16384  # Power of two for fast spatial hash masking
@@ -137,6 +138,28 @@ struct BodyDesc(Copyable, Movable, TrivialRegisterPassable):
     ) -> Self:
         return Self(
             BODY_STATIC,
+            SHAPE_BOX,
+            pos,
+            Vec3f(0.0, 0.0, 0.0),
+            half_extents,
+            0.0,
+            restitution,
+            friction,
+            0.0,
+            0.0,
+            user_entity_id,
+        )
+
+    @staticmethod
+    def kinematic_box(
+        pos: Vec3f,
+        half_extents: Vec3f,
+        restitution: Float32 = 0.2,
+        friction: Float32 = 0.6,
+        user_entity_id: UInt64 = 0,
+    ) -> Self:
+        return Self(
+            BODY_KINEMATIC,
             SHAPE_BOX,
             pos,
             Vec3f(0.0, 0.0, 0.0),
