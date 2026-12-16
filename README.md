@@ -22,12 +22,13 @@ A data-oriented game engine written in **Mojo 1.2.0**, built around a freestandi
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/workbench_pbr_sirius.png" />
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/workbench_sanctum_light.png" />
-    <img src="docs/assets/workbench_pbr_sirius.png" alt="Malphas Workbench rendering The Malphas Sanctum at 4K with hardware VK_KHR_ray_query shadows, Sirius GI, Kawase frosted-glass overlays, and 1024px SDF typography on RTX 3070 Ti" width="49%" />
+    <img src="docs/assets/workbench_pbr_sirius.png" alt="Malphas Workbench rendering The Malphas Sanctum at 1080p with Punchy AgX, hardware VK_KHR_ray_query shadows, Sirius GI, and Kawase frosted-glass SDF UI on RTX 3070 Ti" width="32%" />
   </picture>
-  <img src="docs/assets/bistro_exterior_rt1.jpg" alt="Amazon Lumberyard Bistro Exterior (2.83M tris, 1,591 BLAS/instances, 132 PBR materials, 264 BC7 KTX2 textures) rendered live on Malphas Vulkan 1.3 with Tier-1 VK_KHR_ray_query leaf-accurate ALPHA_MASK shadows, Sirius GI, and 2-phase Hi-Z culling at 171–236 FPS @ 1080p in 750 MiB VRAM" width="49%" />
+  <img src="docs/assets/bistro_exterior_rt1.jpg" alt="Amazon Lumberyard Bistro Exterior (2.83M tris, 1,591 BLAS/instances, 132 PBR materials, 264 BC7 KTX2 textures) rendered live on Malphas Vulkan 1.3 with AgX, Physical Sky, Tier-1 VK_KHR_ray_query leaf-accurate ALPHA_MASK shadows, and Sirius GI at 171–236 FPS @ 1080p" width="32%" />
+  <img src="docs/assets/sponza2022_atrium_rt1.jpg" alt="Intel Sponza 2022 (CC-BY 4.0, 3.74M tris, 401 BLAS/instances, 28 PBR materials, 49 BC7 KTX2 textures) rendered live on Malphas Vulkan 1.3 with AgX, Physical Sky, Tier-1 VK_KHR_ray_query, and Sirius GI at 219–302 FPS @ 1080p in 555 MiB VRAM" width="32%" />
 </p>
 <p align="center">
-  <sub><em>Live Vulkan 1.3 captures on RTX 3070 Ti: (left, adapts to dark/light mode) Malphas Workbench rendering the Malphas Sanctum at 4K with hardware <code>VK_KHR_ray_query</code>, Sirius ReSTIR PT + denoiser, and Kawase frosted-glass SDF UI (10.26 ms @ 4K; 100k <code>GPU_SWARM</code> at 12.02 ms @ 4K — see <a href="bench/GPU_RESULTS.md">bench/GPU_RESULTS.md</a>); (right) <strong>Amazon Lumberyard Bistro Exterior</strong> (CC-BY 4.0, 2.83M tris, 1,591 BLAS/instances, 132 materials, 264 mipmapped BC7 KTX2 textures, leaf-accurate RT <code>ALPHA_MASK</code> foliage shadows) rendered 100% headless at <strong>170.8–236.1 FPS (4.24–5.86 ms) @ 1080p in 750 MiB VRAM</strong> (see <a href="bench/BISTRO_RESULTS.md">bench/BISTRO_RESULTS.md</a>).</em></sub>
+  <sub><em>Live Vulkan 1.3 captures on RTX 3070 Ti: (left, dark/light adaptive) <strong>Malphas Workbench</strong> (4.18 ms / 239 FPS @ 1080p); (center) <strong>Amazon Lumberyard Bistro Exterior</strong> (2.83M tris, 1,591 BLAS, 264 BC7 KTX2 — <strong>170.8–236.1 FPS</strong>, <a href="bench/BISTRO_RESULTS.md">BISTRO_RESULTS.md</a>); (right) <strong>Intel Sponza 2022</strong> (3.74M tris, 401 BLAS, 49 BC7 KTX2 — <strong>219.0–302.4 FPS</strong> in 555 MiB VRAM, <a href="bench/SPONZA2022_RESULTS.md">SPONZA2022_RESULTS.md</a>; plus 10K-Emissive Zero-Day stress at <strong>283–457 FPS</strong>, <a href="bench/ZERODAY_RESULTS.md">ZERODAY_RESULTS.md</a>).</em></sub>
 </p>
 
 ---
