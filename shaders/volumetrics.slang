@@ -132,12 +132,11 @@ void cs_volumetrics(uint3 tid : SV_DispatchThreadID) {
     uint vol_h = max((tpc.dst_wh_packed >> 16u) & 0xFFFFu, 1u);
     if (tid.x >= vol_w || tid.y >= vol_h || tpc.dst_img_slot >= 64u) return;
 
-    GpuLightEnvHeader32 lh = (GpuLightEnvHeader32)0;
+    GpuLightEnvHeader32 lh = load_light_environment(tpc.bda_camera);
     float3 cam_pos = float3(0.0f, 0.0f, 0.0f);
     if (tpc.bda_camera != 0ULL) {
         CameraData* cam = (CameraData*)tpc.bda_camera;
         cam_pos = cam[0].cam_local_m;
-        lh = ((GpuLightEnvHeader32*)(tpc.bda_camera + 96ULL))[0];
     }
 
     bool outdoor = (tpc.flags & 2u) != 0u;
@@ -184,8 +183,7 @@ void cs_volumetrics(uint3 tid : SV_DispatchThreadID) {
     }
 
     float3 sun_dir   = normalize(float3(tpc.sun_x, tpc.sun_y, tpc.sun_z));
-    float  sun_scale = (lh.sun_intensity > 0.001f) ? lh.sun_intensity : 1.0f;
-    float3 sun_col   = float3(1.15f, 0.90f, 0.62f) * sun_scale;
+    float3 sun_col   = float3(1.15f, 0.90f, 0.62f) * lh.sun_intensity;
     float  base_den  = (lh.fog_density > 1e-5f) ? clamp(lh.fog_density, 0.001f, 0.08f) : max(tpc.param0, 0.0038f);
     float  phase     = henyey_greenstein(dot(rd, sun_dir), clamp(tpc.param1, 0.2f, 0.88f));
 

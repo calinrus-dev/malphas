@@ -470,7 +470,7 @@ bool try_shade_overlay_or_bg(
 ) {
     out_col = float4(0.0f, 0.0f, 0.0f, 1.0f);
     if (entity_id == 0u) {
-        GpuLightEnvHeader32 lh = (pc.bda_camera != nullptr) ? ((GpuLightEnvHeader32*)(uint64_t(pc.bda_camera) + 96ULL))[0] : (GpuLightEnvHeader32)0;
+        GpuLightEnvHeader32 lh = load_light_environment(uint64_t(pc.bda_camera));
         bool has_ibl = (ext != nullptr && ext[0].pad.x < 4096u && ext[0].pad.y > 0u);
         bool want_sky = has_ibl || (has_g && ((pc.bda_sirius_globals[0].flags & SIRIUS_FLAG_OUTDOOR_SKY) != 0u)) || (lh.sky_mode != 0u);
         if (want_sky) {
@@ -479,7 +479,7 @@ bool try_shade_overlay_or_bg(
             float3 sky_hdr = has_ibl
                 ? g_bindless_textures[NonUniformResourceIndex(ext[0].pad.x)]
                       .SampleLevel(g_bindless_samplers[1], equirect_uv_from_dir(ray_d), 0.0f).rgb
-                : eval_physical_sky(ray_d, pc.sun_dir, lh.sky_mode);
+                : eval_physical_sky(ray_d, pc.sun_dir, lh.sky_mode, lh.sun_intensity);
             if (hdr_mode) out_col = float4(max(sky_hdr, float3(0.0f, 0.0f, 0.0f)), 1.0f);
             else out_col = float4(apply_tonemap_srgb(sky_hdr * (((lh.flags & ENV_FLAG_EXPOSURE) != 0u) ? exp2(-lh.exposure_ev100) : 1.0f), lh.tonemap_mode), 1.0f);
         } else {
@@ -667,20 +667,15 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
         float3 R = reflect(-V, N);
         float3 sun = normalize(pc.sun_dir);
 
-        GpuLightEnvHeader32 lh = (GpuLightEnvHeader32)0;
-        uint64_t bda_lights = 0ULL;
-        if (pc.bda_camera != nullptr) {
-            lh = ((GpuLightEnvHeader32*)(uint64_t(pc.bda_camera) + 96ULL))[0];
-            bda_lights = uint64_t(pc.bda_camera) + 128ULL;
-        }
-        float sun_scale = (lh.sun_intensity > 0.001f) ? lh.sun_intensity : 1.0f;
+        GpuLightEnvHeader32 lh = load_light_environment(uint64_t(pc.bda_camera));
+        uint64_t bda_lights = (pc.bda_camera != nullptr) ? uint64_t(pc.bda_camera) + 128ULL : 0ULL;
         float amb_scale = ((lh.flags & ENV_FLAG_AMBIENT) != 0u && lh.ambient_intensity >= 0.0f) ? lh.ambient_intensity : 1.0f;
         float exp_mul   = ((lh.flags & ENV_FLAG_EXPOSURE) != 0u) ? exp2(-lh.exposure_ev100) : 1.0f;
 
         float sun_vis = (sao_valid > 0.5f) ? sao_sample.x : ((dot(N_geom, sun) > 0.0f) ? 1.0f : 0.0f);
         float ao = (sao_valid > 0.5f) ? sao_sample.y : 1.0f;
         float ao_diff = lerp(0.28f, 1.0f, ao);
-        float3 sun_rad = float3(5.85f, 4.45f, 2.75f) * sun_scale;
+        float3 sun_rad = SUN_RADIANCE * lh.sun_intensity;
         float3 hdr = eval_ggx_direct(N, V, sun, mat.albedo, mat.roughness, mat.metallic, sun_rad * sun_vis);
         hdr += eval_multi_lights_bda(
             lh, bda_lights, P, N, N_geom, V, mat.albedo, mat.roughness, mat.metallic,
@@ -709,7 +704,7 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
             ? g_bindless_textures[NonUniformResourceIndex(ext[0].pad.x)]
                   .SampleLevel(g_bindless_samplers[1], equirect_uv_from_dir(R), mat.roughness * ibl_max_mip).rgb
             : ((outdoor || lh.sky_mode != 0u)
-                ? eval_physical_sky(R, sun, lh.sky_mode) * 0.38f
+                ? eval_physical_sky(R, sun, lh.sky_mode, lh.sun_intensity) * 0.38f
                 : lerp(float3(0.015f, 0.020f, 0.030f), float3(0.72f, 0.64f, 0.52f), saturate(R.y * 0.5f + 0.5f)));
         float env_spec_w = (1.0f - mat.roughness) * (1.0f - mat.roughness);
         float spec_rt_blend = (spec_rt_sample.a > 0.01f) ? (spec_rt_sample.a * smoothstep(0.65f, 0.48f, mat.roughness)) : 0.0f;
@@ -741,7 +736,7 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
         if (lh.fog_density > 1e-5f) {
             float cam_d = length(P - cam_pos);
             float fog_f = 1.0f - exp(-cam_d * lh.fog_density);
-            float3 fog_c = eval_physical_sky(normalize(P - cam_pos), sun, lh.sky_mode) * 0.55f;
+            float3 fog_c = eval_physical_sky(normalize(P - cam_pos), sun, lh.sky_mode, lh.sun_intensity) * 0.55f;
             hdr = lerp(hdr, fog_c, saturate(fog_f));
         }
         if (hdr_mode) {

@@ -185,7 +185,7 @@ bool spec_sun_visible(float3 ro, float3 sun) {
     return (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT);
 }
 
-float3 trace_specular_ray_rt(float3 ro, float3 rd, float3 sun, float3 sun_rad, bool outdoor, uint sky_mode, bool small_studio) {
+float3 trace_specular_ray_rt(float3 ro, float3 rd, float3 sun, float sun_scale, bool outdoor, uint sky_mode, bool small_studio) {
     RayDesc ray;
     ray.Origin = ro; ray.Direction = rd; ray.TMin = 0.02f; ray.TMax = 64.0f;
     RayQuery<RAY_FLAG_NONE> q;
@@ -248,7 +248,7 @@ float3 trace_specular_ray_rt(float3 ro, float3 rd, float3 sun, float3 sun_rad, b
             }
         }
         float3 amb = outdoor ? float3(0.09f, 0.12f, 0.18f) : float3(0.025f, 0.032f, 0.045f);
-        return em + alb * (sun_rad * (nds * svis * (1.0f / PI)) + cache_rad * 0.85f + amb);
+        return em + alb * (SUN_RADIANCE * sun_scale * (nds * svis * (1.0f / PI)) + cache_rad * 0.85f + amb);
     }
     uint64_t ext_bda_rt = (spc.bda_sirius_globals != nullptr) ? spc.bda_sirius_globals[0].bda_radiance_staging : 0ULL;
     FrameExt320* ext_rt = (FrameExt320*)ext_bda_rt;
@@ -257,12 +257,12 @@ float3 trace_specular_ray_rt(float3 ro, float3 rd, float3 sun, float3 sun_rad, b
             .SampleLevel(g_bindless_samplers[1], equirect_uv_from_dir(rd), 0.0f).rgb;
     }
     return (outdoor || sky_mode != 0u)
-        ? (eval_physical_sky(rd, sun, sky_mode) * 0.62f)
+        ? (eval_physical_sky(rd, sun, sky_mode, sun_scale) * 0.62f)
         : lerp(float3(0.015f, 0.020f, 0.028f), float3(0.28f, 0.25f, 0.22f), saturate(rd.y * 0.5f + 0.5f));
 }
 #else
 float3 trace_specular_ssr(
-    float3 P, float3 rd, float3 sun, bool outdoor, uint sky_mode, FrameExt320* ext, float vp_x, float vp_y, float vp_w, float vp_h
+    float3 P, float3 rd, float3 sun, float sun_scale, bool outdoor, uint sky_mode, FrameExt320* ext, float vp_x, float vp_y, float vp_w, float vp_h
 ) {
     if (spc.hiz_tex_slot < 4096u && ext != nullptr && ext[0].hdr_tex_slot < 4096u && spc.bda_camera != 0ULL) {
         float4x4 vp = ((CameraData*)spc.bda_camera)[0].view_proj;
@@ -285,7 +285,7 @@ float3 trace_specular_ssr(
         }
     }
     return (outdoor || sky_mode != 0u)
-        ? (eval_physical_sky(rd, sun, sky_mode) * 0.55f)
+        ? (eval_physical_sky(rd, sun, sky_mode, sun_scale) * 0.55f)
         : lerp(float3(0.015f, 0.020f, 0.028f), float3(0.28f, 0.25f, 0.22f), saturate(rd.y * 0.5f + 0.5f));
 }
 #endif
@@ -371,18 +371,17 @@ void cs_specular_trace(uint3 tid : SV_DispatchThreadID) {
     uint sflags = has_g ? spc.bda_sirius_globals[0].flags : 0u;
     bool outdoor = (sflags & SIRIUS_FLAG_OUTDOOR_SKY) != 0u;
     bool small_studio = (sflags & SIRIUS_FLAG_SMALL_STUDIO) != 0u;
-    GpuLightEnvHeader32 lh = ((GpuLightEnvHeader32*)(spc.bda_camera + 96ULL))[0];
+    GpuLightEnvHeader32 lh = load_light_environment(spc.bda_camera);
     float3 sun = normalize(float3(spc.sun_x, spc.sun_y, spc.sun_z));
-    float3 sun_rad = float3(5.85f, 4.45f, 2.75f) * ((lh.sun_intensity > 0.001f) ? lh.sun_intensity : 1.0f);
 
     uint64_t ext_bda = has_g ? spc.bda_sirius_globals[0].bda_radiance_staging : 0ULL;
     FrameExt320* ext = (FrameExt320*)ext_bda;
     float3 ro = P + N_geom * (0.025f + 0.001f * curr_z);
 
 #ifdef USE_HW_RAY_QUERY
-    float3 refl = sanitize_spec(trace_specular_ray_rt(ro, R, sun, sun_rad, outdoor, lh.sky_mode, small_studio));
+    float3 refl = sanitize_spec(trace_specular_ray_rt(ro, R, sun, lh.sun_intensity, outdoor, lh.sky_mode, small_studio));
 #else
-    float3 refl = sanitize_spec(trace_specular_ssr(ro, R, sun, outdoor, lh.sky_mode, ext, float(vp_x), float(vp_y), float(vp_w), float(vp_h)));
+    float3 refl = sanitize_spec(trace_specular_ssr(ro, R, sun, lh.sun_intensity, outdoor, lh.sky_mode, ext, float(vp_x), float(vp_y), float(vp_w), float(vp_h)));
 #endif
 
     // Temporal EMA reprojection against spec_img[0] (prior frame denoised output)
