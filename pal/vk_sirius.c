@@ -419,7 +419,6 @@ void malphas_vk_sirius_record_passes(
     const void*              pc_128,
     const MalphasFrameState* frame,
     uint32_t                 dirty_count,
-    uint32_t                 draw_instances,
     uint32_t                 scene_instances,
     uint32_t                 p_sir_inv,
     uint32_t                 p_sir_upd
@@ -470,11 +469,16 @@ void malphas_vk_sirius_record_passes(
     malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_sir_upd].ts_begin, 0u);
 
     VkPipeline sir_pipe = (frame->sirius_guiding_enabled != 0u) ? r->sirius_pipe_on : r->sirius_pipe_off;
-    uint32_t probe_inst = draw_instances > 4096u ? 4096u : draw_instances;
+    /* Only the guide update uses the last 12 bytes for scene count and index address. */
+    FramePushConstants128GPU guide = *pc;
+    guide.pad[0] = scene_instances;
+    const uint64_t index = r->buf_guide_nodes.bda;
+    memcpy(guide.pad + 1, &index, sizeof(index));
+    uint32_t probe_inst = scene_instances > 4096u ? 4096u : scene_instances;
     uint32_t guide_wg   = (probe_inst * 6u + 1536u + 63u) / 64u;
     r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sir_pipe);
     r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->sirius_layout, 0u, 1u, &r->desc_set, 0u, NULL);
-    r->cmd_push_constants(cb, r->sirius_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u, pc);
+    r->cmd_push_constants(cb, r->sirius_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u, &guide);
     r->cmd_dispatch(cb, guide_wg, 1u, 1u);
 
     if (s && s->restir_pipe_on && s->denoise_pipe && s->gi_img[0] && s->gi_img[1] && s->half_w > 0u && s->half_h > 0u) {

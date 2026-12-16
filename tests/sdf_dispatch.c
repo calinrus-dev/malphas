@@ -1,25 +1,22 @@
 /* One coherent BDA allocation, one compute pipeline, no descriptors or WSI. */
-#include "vk_sirius.h"
+#include "probe_dispatch.h"
 #include <vulkan/vulkan.h>
 #include <stdio.h>
 #include <stdlib.h>
 
 #define CHECK(call) do { VkResult r = (call); if (r != VK_SUCCESS) { \
     fprintf(stderr, "%s returned %d\n", #call, r); exit(2); } } while (0)
-extern const size_t scene_bytes;
-extern int probe_scene(void *, uint64_t, void (*)(const SdfUpdatePush64GPU *));
-
 static VkQueue queue;
 static VkPipeline pipeline;
 static VkPipelineLayout layout;
 static VkCommandBuffer cmd;
 
-static void dispatch(const SdfUpdatePush64GPU *push) {
+static void dispatch(const void *push, uint32_t x, uint32_t y, uint32_t z) {
     CHECK(vkResetCommandBuffer(cmd, 0));
     CHECK(vkBeginCommandBuffer(cmd, &(VkCommandBufferBeginInfo){.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}));
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-    vkCmdPushConstants(cmd,layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(*push),push);
-    vkCmdDispatch(cmd,4,16,3*push->slice_count);
+    vkCmdPushConstants(cmd,layout,VK_SHADER_STAGE_COMPUTE_BIT,0,push_bytes,push);
+    vkCmdDispatch(cmd,x,y,z);
     VkMemoryBarrier host = {.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER,
         .srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask=VK_ACCESS_HOST_READ_BIT};
     vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
@@ -31,7 +28,7 @@ static void dispatch(const SdfUpdatePush64GPU *push) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 2) { fprintf(stderr,"usage: %s sdf_clipmap.comp.spv\n",argv[0]); return 2; }
+    if (argc != 2) { fprintf(stderr,"usage: %s probe.spv\n",argv[0]); return 2; }
     FILE *f = fopen(argv[1],"rb");
     if (!f) { perror(argv[1]); return 2; }
     fseek(f,0,SEEK_END);
@@ -102,7 +99,7 @@ int main(int argc, char **argv) {
     CHECK(vkCreateShaderModule(device,&(VkShaderModuleCreateInfo){.sType=VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
         .codeSize=len, .pCode=code},NULL,&shader));
     free(code);
-    VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(SdfUpdatePush64GPU)};
+    VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT,0,push_bytes};
     CHECK(vkCreatePipelineLayout(device,&(VkPipelineLayoutCreateInfo){.sType=VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
         .pushConstantRangeCount=1, .pPushConstantRanges=&range},NULL,&layout));
     CHECK(vkCreateComputePipelines(device,VK_NULL_HANDLE,1,&(VkComputePipelineCreateInfo){

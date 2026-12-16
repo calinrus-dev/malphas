@@ -45,6 +45,8 @@ struct PathThroughputGPU {
     }
 };
 
+#include "guide_bvh.slang"
+
 struct SiriusPushConstants128 {
     uint64_t                bda_camera;
     SiriusInstanceXformGPU* bda_instances;
@@ -65,7 +67,8 @@ struct SiriusPushConstants128 {
     float3                  sun_dir;
     float                   sun_illuminance_lux;
     float                   exposure_ev100;
-    uint3                   pad;
+    uint                    scene_slots;
+    GuideNode32*            guide_nodes;
 };
 
 [[vk::push_constant]]
@@ -214,12 +217,11 @@ bool resolve_inst_sirius(uint entity_id, uint inst_cap, out uint out_idx) {
     if (spc.bda_inst_meta == nullptr) return false;
     uint raw_id = entity_id & VIS_ENTITY_ID_MASK;
     uint guess = ((entity_id & VIS_ENTITY_GPU_SWARM_BIT) != 0u) ? raw_id : ((raw_id > 0u) ? (raw_id - 1u) : 0u);
-    if (guess < 65536u) {
+    if (guess < inst_cap) {
         SiriusInstanceMetaGPU m = spc.bda_inst_meta[guess];
         if (m.flags != 0u && m.entity_id == entity_id) { out_idx = guess; return true; }
     }
-    uint lim = min(inst_cap, 64u);
-    for (uint i = 0u; i < lim; ++i) {
+    for (uint i = 0u; i < inst_cap; ++i) {
         SiriusInstanceMetaGPU m = spc.bda_inst_meta[i];
         if (m.flags != 0u && m.entity_id == entity_id) { out_idx = i; return true; }
     }
@@ -298,8 +300,10 @@ bool test_shadow_ray_sirius(float3 ro, float3 rd, uint ignore_inst, uint inst_ca
     q.Proceed();
     return (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT);
 #else
-    for (uint j = 0u; j < inst_cap; ++j) {
-        if (j == ignore_inst) continue;
+    GuideRay ray = guide_ray(rd, inst_cap);
+    while (ray.cursor < ray.end) {
+        uint j = guide_candidate(ray, ro, 1e20f);
+        if (j >= inst_cap || j == ignore_inst) continue;
         SiriusInstanceMetaGPU m = spc.bda_inst_meta[j];
         if (m.flags == 0u || (m.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u) continue;
         if ((m.flags & MESH_SKYLIGHT) != 0u) continue;
@@ -409,8 +413,10 @@ bool trace_scene_ray(
     float best_t = 1e20f;
     bool hit_any = false;
 
-    for (uint j = 0u; j < inst_cap; ++j) {
-        if (j == ignore_inst) continue;
+    GuideRay ray = guide_ray(rd, inst_cap);
+    while (ray.cursor < ray.end) {
+        uint j = guide_candidate(ray, ro, best_t);
+        if (j >= inst_cap || j == ignore_inst) continue;
         SiriusInstanceMetaGPU m = spc.bda_inst_meta[j];
         if (m.flags == 0u || (m.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u) continue;
 
@@ -422,7 +428,7 @@ bool trace_scene_ray(
         if (cs > 0.0f && bs > 0.0f) continue;
         float ds = bs * bs - cs;
         if (ds < 0.0f) continue;
-        if (max(0.0f, -bs - sqrt(ds)) >= best_t) continue;
+        if (max(0.0f, -bs - sqrt(ds)) > best_t) continue;
 
         float3 c0 = float3(xf.world_rel_cam[0][0], xf.world_rel_cam[1][0], xf.world_rel_cam[2][0]);
         float3 c1 = float3(xf.world_rel_cam[0][1], xf.world_rel_cam[1][1], xf.world_rel_cam[2][1]);
@@ -443,7 +449,7 @@ bool trace_scene_ray(
             float disc = qb * qb - qa * qc;
             if (disc >= 0.0f) {
                 float t = (-qb - sqrt(disc)) / max(qa, 1e-8f);
-                if (t > 0.008f && t < best_t) {
+                if (t > 0.008f && t <= best_t) {
                     t_hit = t;
                     ln = normalize(lo + ld * t);
                 }
@@ -467,7 +473,7 @@ bool trace_scene_ray(
             float tmin = max(max(tsm.x, tsm.y), tsm.z);
             float tmax = min(min(tbg.x, tbg.y), tbg.z);
             float t = (tmin > 0.008f) ? tmin : tmax;
-            if (tmax >= max(tmin, 0.008f) && t > 0.008f && t < best_t) {
+            if (tmax >= max(tmin, 0.008f) && t > 0.008f && t <= best_t) {
                 t_hit = t;
                 float3 lp = lo + ld * t;
                 float3 half_ext = max(0.5f * (bmax - bmin), float3(1e-4f, 1e-4f, 1e-4f));
@@ -479,7 +485,7 @@ bool trace_scene_ray(
             }
         }
 
-        if (t_hit > 0.008f && t_hit < best_t) {
+        if (t_hit > 0.008f && (t_hit < best_t || (t_hit == best_t && j < out_hit_inst))) {
             best_t = t_hit;
             hit_any = true;
             out_hit_inst = j;
@@ -552,10 +558,10 @@ void cs_sirius_update(uint3 tid : SV_DispatchThreadID) {
     uint ema_warmup  = (has_g && g.ema_warmup_samples > 0u) ? g.ema_warmup_samples : 32u;
     uint cascade_cnt = (has_g && g.cascade_count > 0u) ? g.cascade_count : 4u;
     uint bucket_mask = spc.light_guide_bucket_mask;
-    uint active_inst = (has_g && g.active_instance_count > 0u) ? min(g.active_instance_count, 4096u) : 4u;
-    uint trace_cap   = min(active_inst, 48u);
+    uint trace_cap = spc.scene_slots;
+    if (trace_cap == 0u) return;
 
-    uint anchor_total = active_inst * 6u;
+    uint anchor_total = min(trace_cap, 4096u) * 6u;
     float3 probe_pos = float3(0.0f, 0.5f, 0.0f);
     float3 world_n   = float3(0.0f, 1.0f, 0.0f);
     uint   self_inst = 0xFFFFFFFFu;
@@ -564,7 +570,7 @@ void cs_sirius_update(uint3 tid : SV_DispatchThreadID) {
     bool   is_anchor = (tid.x < anchor_total);
 
     if (is_anchor) {
-        uint inst_idx = tid.x / 6u;
+        uint inst_idx = guide_anchor(tid.x / 6u, spc.frame_index, trace_cap);
         face_idx = tid.x % 6u;
         self_inst = inst_idx;
         if (spc.bda_instances == nullptr || spc.bda_inst_meta == nullptr) return;
@@ -602,7 +608,7 @@ void cs_sirius_update(uint3 tid : SV_DispatchThreadID) {
 
         uint2 vis = g_vis_buffer.Load(int3(px, 0));
         entity_id = vis.x;
-        if (entity_id == 0u || (entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u) return;
+        if (entity_id == 0u || (entity_id & (VIS_ENTITY_EDITOR_GIZMO_BIT | VIS_ENTITY_GPU_SWARM_BIT)) != 0u) return;
         uint prim_id = vis.y & 0x003FFFFFu;
         if (!resolve_inst_sirius(entity_id, trace_cap, self_inst)) return;
         float2 ndc_p = ((float2(px) + 0.5f - float2(float(vp_x), float(vp_y))) / float2(float(vp_w), float(vp_h))) * 2.0f - 1.0f;
