@@ -38,6 +38,11 @@ def telemetry(cmd, *, env, rt=True, **kwargs):
         f"rg_passes={2 + active} rg_gpu=5000.0us | swarm=0(evts=0) pbr_tex=0 rt={active}(blas={6 * active}) | "
         "hiz_p1=90 hiz_p2=1 frust_cull=30 hiz_occ=20 SiriusUpdate=950.0us ResolveAndUI=4000.0us"
     )
+    if "--fixed-ev100" in cmd:
+        ev = float(arg("--fixed-ev100"))
+        log += f"BENCH_EXPOSURE | mode=fixed ev100={ev} multiplier={2.0 ** -ev}\n"
+    else:
+        log += "BENCH_EXPOSURE | mode=auto\n"
     return subprocess.CompletedProcess(cmd, 0, log, err + (" TlasBuild=50.0us" if active else ""))
 
 
@@ -75,6 +80,14 @@ class EmissiveTest(unittest.TestCase):
                 runner._run_cam_indoor(*[Path(".")] * 3, runner.DEFAULT_PAK, "test", "", 1920, 1080, 60, 16, True, False)
             if after == "5120":
                 self.assertIn("--synthetic-emissive", str(err.exception))
+
+    def test_fixed_exposure_direct_resolve(self):
+        with patch.object(subprocess, "run", side_effect=telemetry), redirect_stdout(io.StringIO()):
+            row = runner._run_cam_indoor(*[Path(".")] * 3, runner.DEFAULT_PAK, "test", "", 1920, 1080,
+                                         60, 16, True, False, fixed_ev100=0.0)
+        self.assertEqual(row["exposure"], {"mode": "fixed", "ev100": 0.0, "multiplier": 1.0, "auto_pass": False})
+        self.assertIn("ResolveAndUI", row["passes_us"])
+        self.assertNotIn("AutoExposure", row["passes_us"])
 
     def test_measured_tiers_and_external_scene(self):
         for synthetic in (True, False):

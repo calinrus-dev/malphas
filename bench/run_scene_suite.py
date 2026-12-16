@@ -41,11 +41,11 @@ def measure(scene, camera, args, disable_rt):
     common = (PAL, PLAYER, SHADERS, pack, label, pose, args.width, args.height,
               args.frames, args.warmup, True, disable_rt)
     if scene == "emissive":
-        row = hall._run_cam_indoor(*common)
+        row = hall._run_cam_indoor(*common, fixed_ev100=args.fixed_ev100)
     elif scene == "sponza":
-        row = sponza.run_cam_lookat(*common, 0, None)
+        row = sponza.run_cam_lookat(*common, 0, None, fixed_ev100=args.fixed_ev100)
     else:
-        row = bistro.run_camera(*common, None)
+        row = bistro.run_camera(*common, None, fixed_ev100=args.fixed_ev100)
     return dict(row, scene_id=scene, camera=pose)
 
 
@@ -140,6 +140,8 @@ def run(args):
                             raise RuntimeError("Hardware ray queries were requested but unavailable")
                     if rows and (row["gpu"], row["backend"]) != (rows[0]["gpu"], rows[0]["backend"]):
                         raise RuntimeError("Device or backend changed")
+                    if rows and row["exposure"] != rows[0]["exposure"]:
+                        raise RuntimeError("Exposure changed between samples")
                     check_scene(row)
                     if row["rt_enabled"] != (0 if disable_rt else rt):
                         raise RuntimeError(f"Rendering path changed for {scene}")
@@ -148,7 +150,8 @@ def run(args):
     if hashes != fingerprint():
         raise RuntimeError("Scene, shaders or executables changed during measurement")
     report = dict(utc=datetime.now(timezone.utc).isoformat(), host=platform.platform(), trials=args.trials,
-                  warmup=args.warmup, frames=args.frames, sha256=hashes, samples=rows, medians=summary)
+                  warmup=args.warmup, frames=args.frames, exposure=rows[0]["exposure"],
+                  sha256=hashes, samples=rows, medians=summary)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.out.parent) as tmp:
         path = Path(tmp) / "report.json"
@@ -161,7 +164,7 @@ def run(args):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--out", type=Path, default=ROOT / "bench/.cache/scene-suite.json")
+    ap.add_argument("--out", type=Path)
     ap.add_argument("--trials", type=int, default=3)
     ap.add_argument("--frames", type=int, default=120)
     ap.add_argument("--warmup", type=int, default=20)
@@ -169,7 +172,11 @@ if __name__ == "__main__":
     ap.add_argument("--height", type=int, default=1080)
     ap.add_argument("--write-md", action="store_true", help="Update the three tracked camera reports")
     ap.add_argument("--require-rt", action="store_true")
-    args = ap.parse_args()
+    args = bistro.parse_scene_args(ap)
+    if args.out is None:
+        args.out = bistro.DEFAULT_SUITE_JSON
+        if args.fixed_ev100 is not None:
+            args.out = args.out.with_name(f"scene-suite-ev{args.fixed_ev100}.json")
     if min(args.trials, args.frames, args.width, args.height) <= 0 or args.warmup < 0:
         ap.error("Invalid trial count, target size, frame count or warmup")
     run(args)

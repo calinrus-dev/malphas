@@ -3,6 +3,7 @@
 #endif
 
 #include "pal_bench.h"
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -75,6 +76,19 @@ int32_t malphas_bench_parse_arg(MalphasBenchConfig* cfg, int argc, char** argv, 
         *io_idx = i;
         return 1;
     }
+    if (strcmp(a, "--fixed-ev100") == 0) {
+        const char* text = i + 1 < argc ? argv[i + 1] : "";
+        char* end = NULL;
+        errno = 0;
+        float ev = strtof(text, &end);
+        if (end == text || *end != '\0' || errno == ERANGE || !isfinite(ev) || ev < -32.0f || ev > 32.0f) {
+            return -1;
+        }
+        cfg->exposure.fixed = 1u;
+        cfg->exposure.ev100 = ev;
+        *io_idx = i + 1;
+        return 1;
+    }
     if (strcmp(a, "--no-local-lights") == 0) { cfg->no_local_lights = 1u; return 1; }
     if (strcmp(a, "--outdoor-sky") == 0) { cfg->outdoor_sky = 1u; return 1; }
     if (strcmp(a, "--hide-ui") == 0) { cfg->hide_ui = 1u; return 1; }
@@ -99,6 +113,12 @@ int32_t malphas_bench_parse_arg(MalphasBenchConfig* cfg, int argc, char** argv, 
         return 1;
     }
     return 0;
+}
+
+void malphas_bench_apply_exposure(const MalphasBenchExposure* exposure, uint32_t* flags, float* ev100) {
+    if (!exposure->fixed) return;
+    *flags |= 1u; /* ENV_FLAG_EXPOSURE in scene_common.slang */
+    *ev100 = exposure->ev100;
 }
 
 typedef struct BenchCameraGpu96 {
