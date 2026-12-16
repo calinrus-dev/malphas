@@ -1,0 +1,407 @@
+#if !defined(_POSIX_C_SOURCE) && !defined(_WIN32)
+  #define _POSIX_C_SOURCE 200809L
+#endif
+
+#include "vk_specular.h"
+
+#if !defined(MALPHAS_RG_STANDALONE)
+
+#include "vk_internal.h"
+#include <stdlib.h>
+#include <string.h>
+
+struct MalphasVkSpecular {
+    VkPipelineLayout comp_layout;
+    VkPipelineLayout alpha_layout;
+    VkPipeline       shadow_trace_pipe;
+    VkPipeline       shadow_filter_pipe;
+    VkPipeline       spec_trace_pipe;
+    VkPipeline       spec_denoise_pipe;
+    VkPipeline       alpha_pipe;
+
+    BdaBuffer        buf_shadow_ao[2];
+    BdaBuffer        buf_shadow_ao_out;
+
+    VkImage          spec_img[2];
+    MalphasVramAlloc spec_alloc[2];
+    VkImageView      spec_view[2];
+    uint32_t         spec_storage_slot[2];
+    uint32_t         spec_sampled_slot;
+
+    uint32_t         half_w;
+    uint32_t         half_h;
+    uint32_t         shadow_init;
+    uint32_t         spec_init;
+};
+
+static struct MalphasVkSpecular* spec_ensure(MalphasVkRenderer* r) {
+    if (!r) return NULL;
+    if (!r->specular) {
+        r->specular = (struct MalphasVkSpecular*)calloc(1u, sizeof(struct MalphasVkSpecular));
+        if (r->specular) {
+            r->specular->spec_storage_slot[0] = MALPHAS_BINDLESS_INVALID_SLOT;
+            r->specular->spec_storage_slot[1] = MALPHAS_BINDLESS_INVALID_SLOT;
+            r->specular->spec_sampled_slot    = MALPHAS_BINDLESS_INVALID_SLOT;
+        }
+    }
+    return r->specular;
+}
+
+static void spec_compute_barrier(MalphasVkRenderer* r, VkCommandBuffer cb) {
+    VkMemoryBarrier2 mb = {
+        VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, NULL,
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+        VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+        VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
+    };
+    VkDependencyInfo dep = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 1u, &mb, 0u, NULL, 0u, NULL };
+    r->cmd_barrier2(cb, &dep);
+}
+
+void malphas_vk_spec_destroy_screen(MalphasVkRenderer* r) {
+    if (!r || !r->specular || !r->device) return;
+    struct MalphasVkSpecular* sp = r->specular;
+    for (uint32_t k = 0u; k < 2u; ++k) {
+        if (sp->spec_storage_slot[k] != MALPHAS_BINDLESS_INVALID_SLOT) {
+            malphas_vk_bindless_free_storage_image(r, sp->spec_storage_slot[k]);
+            sp->spec_storage_slot[k] = MALPHAS_BINDLESS_INVALID_SLOT;
+        }
+        if (sp->spec_view[k]) { r->destroy_image_view(r->device, sp->spec_view[k], NULL); sp->spec_view[k] = 0; }
+        if (sp->spec_img[k])  { r->destroy_image(r->device, sp->spec_img[k], NULL); sp->spec_img[k] = 0; }
+        if (sp->spec_alloc[k].size > 0ULL) {
+            malphas_vram_free(&r->vram, &sp->spec_alloc[k]);
+            memset(&sp->spec_alloc[k], 0, sizeof(sp->spec_alloc[k]));
+        }
+        malphas_vk_destroy_bda_buffer(r, &sp->buf_shadow_ao[k]);
+    }
+    if (sp->spec_sampled_slot != MALPHAS_BINDLESS_INVALID_SLOT) {
+        malphas_vk_bindless_free_texture(r, sp->spec_sampled_slot);
+        sp->spec_sampled_slot = MALPHAS_BINDLESS_INVALID_SLOT;
+    }
+    malphas_vk_destroy_bda_buffer(r, &sp->buf_shadow_ao_out);
+    sp->half_w      = 0u;
+    sp->half_h      = 0u;
+    sp->shadow_init = 0u;
+    sp->spec_init   = 0u;
+}
+
+int32_t malphas_vk_spec_resize(MalphasVkRenderer* r, uint32_t fb_w, uint32_t fb_h) {
+    if (!r || !r->device || fb_w == 0u || fb_h == 0u) return -1;
+    struct MalphasVkSpecular* sp = spec_ensure(r);
+    if (!sp) return -2;
+
+    malphas_vk_spec_destroy_screen(r);
+
+    const uint32_t hw = (fb_w + 1u) >> 1u;
+    const uint32_t hh = (fb_h + 1u) >> 1u;
+    const VkFlags ssbo_clr  = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    const VkFlags dev_local = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    const VkDeviceSize sao_bytes = (VkDeviceSize)hw * (VkDeviceSize)hh * 4ULL;
+
+    if (malphas_vk_create_bda_buffer_ex(r, sao_bytes, ssbo_clr, dev_local, dev_local, 0u, &sp->buf_shadow_ao[0]) != 0 ||
+        malphas_vk_create_bda_buffer_ex(r, sao_bytes, ssbo_clr, dev_local, dev_local, 0u, &sp->buf_shadow_ao[1]) != 0 ||
+        malphas_vk_create_bda_buffer_ex(r, sao_bytes, ssbo_clr, dev_local, dev_local, 0u, &sp->buf_shadow_ao_out) != 0) {
+        malphas_vk_spec_destroy_screen(r);
+        return -3;
+    }
+
+    const VkFlags img_usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    for (uint32_t k = 0u; k < 2u; ++k) {
+        if (malphas_vk_create_image_2d(
+                r, hw, hh, VK_FORMAT_R16G16B16A16_SFLOAT, img_usage, VK_IMAGE_ASPECT_COLOR_BIT,
+                &sp->spec_img[k], &sp->spec_alloc[k], &sp->spec_view[k]) != 0) {
+            malphas_vk_spec_destroy_screen(r);
+            return -4;
+        }
+        sp->spec_storage_slot[k] = malphas_vk_bindless_register_storage_image(r, sp->spec_view[k]);
+        if (sp->spec_storage_slot[k] == MALPHAS_BINDLESS_INVALID_SLOT) {
+            malphas_vk_spec_destroy_screen(r);
+            return -5;
+        }
+    }
+    sp->spec_sampled_slot = malphas_vk_bindless_register_texture(r, sp->spec_view[0], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    if (sp->spec_sampled_slot == MALPHAS_BINDLESS_INVALID_SLOT) {
+        malphas_vk_spec_destroy_screen(r);
+        return -6;
+    }
+
+    sp->half_w      = hw;
+    sp->half_h      = hh;
+    sp->shadow_init = 0u;
+    sp->spec_init   = 0u;
+    return 0;
+}
+
+int32_t malphas_vk_spec_create_pipelines(MalphasVkRenderer* r, const char* shader_dir) {
+    if (!r || !r->device || !shader_dir) return -1;
+    struct MalphasVkSpecular* sp = spec_ensure(r);
+    if (!sp) return -2;
+
+    VkPushConstantRange pcr_cmp = { VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u };
+    VkPushConstantRange pcr_gfx = { VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0u, 128u };
+
+    VkPipelineLayoutCreateInfo pl_cmp;
+    memset(&pl_cmp, 0, sizeof(pl_cmp));
+    pl_cmp.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    pl_cmp.setLayoutCount         = 1u;
+    pl_cmp.pSetLayouts            = &r->desc_layout;
+    pl_cmp.pushConstantRangeCount = 1u;
+    pl_cmp.pPushConstantRanges    = &pcr_cmp;
+
+    VkPipelineLayoutCreateInfo pl_gfx = pl_cmp;
+    pl_gfx.pPushConstantRanges = &pcr_gfx;
+
+    if (r->create_pipe_layout(r->device, &pl_cmp, NULL, &sp->comp_layout) != VK_SUCCESS ||
+        r->create_pipe_layout(r->device, &pl_gfx, NULL, &sp->alpha_layout) != VK_SUCCESS) {
+        return -3;
+    }
+
+    VkShaderModule st_cs = r->rt_enabled ? malphas_vk_load_spv_module(r, shader_dir, "shadow_ao_rt.comp.spv") : 0;
+    if (!st_cs) st_cs = malphas_vk_load_spv_module(r, shader_dir, "shadow_ao.comp.spv");
+    VkShaderModule sf_cs = malphas_vk_load_spv_module(r, shader_dir, "shadow_ao_filter.comp.spv");
+
+    VkShaderModule rt_cs = r->rt_enabled ? malphas_vk_load_spv_module(r, shader_dir, "specular_rt.comp.spv") : 0;
+    if (!rt_cs) rt_cs = malphas_vk_load_spv_module(r, shader_dir, "specular_ssr.comp.spv");
+    VkShaderModule rd_cs = malphas_vk_load_spv_module(r, shader_dir, "specular_denoise.comp.spv");
+
+    VkShaderModule fa_vs = malphas_vk_load_spv_module(r, shader_dir, "forward_alpha.vert.spv");
+    VkShaderModule fa_fs = malphas_vk_load_spv_module(r, shader_dir, "forward_alpha.frag.spv");
+
+    VkComputePipelineCreateInfo cpci;
+    memset(&cpci, 0, sizeof(cpci));
+    cpci.sType       = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+    cpci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    cpci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    cpci.stage.pName = "main";
+    cpci.layout      = sp->comp_layout;
+
+    if (st_cs) { cpci.stage.module = st_cs; (void)r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &sp->shadow_trace_pipe); }
+    if (sf_cs) { cpci.stage.module = sf_cs; (void)r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &sp->shadow_filter_pipe); }
+    if (rt_cs) { cpci.stage.module = rt_cs; (void)r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &sp->spec_trace_pipe); }
+    if (rd_cs) { cpci.stage.module = rd_cs; (void)r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &sp->spec_denoise_pipe); }
+    if (fa_vs && fa_fs) {
+        const int32_t hdr_fmt = malphas_vk_post_is_ready(r) ? malphas_vk_post_hdr_format(r) : r->swap_format;
+        (void)malphas_vk_build_gfx_pipeline(r, fa_vs, fa_fs, sp->alpha_layout, hdr_fmt, VK_FORMAT_D32_SFLOAT, 0u, 1u, &sp->alpha_pipe);
+    }
+
+    if (st_cs) r->destroy_shader_module(r->device, st_cs, NULL);
+    if (sf_cs) r->destroy_shader_module(r->device, sf_cs, NULL);
+    if (rt_cs) r->destroy_shader_module(r->device, rt_cs, NULL);
+    if (rd_cs) r->destroy_shader_module(r->device, rd_cs, NULL);
+    if (fa_vs) r->destroy_shader_module(r->device, fa_vs, NULL);
+    if (fa_fs) r->destroy_shader_module(r->device, fa_fs, NULL);
+    return 0;
+}
+
+void malphas_vk_spec_destroy_pipelines(MalphasVkRenderer* r) {
+    if (!r || !r->specular || !r->device) return;
+    struct MalphasVkSpecular* sp = r->specular;
+    if (sp->shadow_trace_pipe)  { r->destroy_pipe(r->device, sp->shadow_trace_pipe, NULL);  sp->shadow_trace_pipe = 0; }
+    if (sp->shadow_filter_pipe) { r->destroy_pipe(r->device, sp->shadow_filter_pipe, NULL); sp->shadow_filter_pipe = 0; }
+    if (sp->spec_trace_pipe)    { r->destroy_pipe(r->device, sp->spec_trace_pipe, NULL);    sp->spec_trace_pipe = 0; }
+    if (sp->spec_denoise_pipe)  { r->destroy_pipe(r->device, sp->spec_denoise_pipe, NULL);  sp->spec_denoise_pipe = 0; }
+    if (sp->alpha_pipe)         { r->destroy_pipe(r->device, sp->alpha_pipe, NULL);         sp->alpha_pipe = 0; }
+    if (sp->comp_layout)        { r->destroy_pipe_layout(r->device, sp->comp_layout, NULL); sp->comp_layout = 0; }
+    if (sp->alpha_layout)       { r->destroy_pipe_layout(r->device, sp->alpha_layout, NULL); sp->alpha_layout = 0; }
+}
+
+void malphas_vk_spec_destroy(MalphasVkRenderer* r) {
+    if (!r || !r->specular) return;
+    malphas_vk_spec_destroy_screen(r);
+    malphas_vk_spec_destroy_pipelines(r);
+    free(r->specular);
+    r->specular = NULL;
+}
+
+uint32_t malphas_vk_spec_is_ready(const MalphasVkRenderer* r) {
+    return (r && r->specular && r->specular->shadow_trace_pipe && r->specular->shadow_filter_pipe &&
+            r->specular->spec_trace_pipe && r->specular->spec_denoise_pipe && r->specular->spec_img[0]) ? 1u : 0u;
+}
+
+uint64_t malphas_vk_spec_shadow_hist_bda(const MalphasVkRenderer* r, uint64_t frame_index) {
+    if (!r || !r->specular || !r->specular->shadow_trace_pipe) return 0ULL;
+    return r->specular->buf_shadow_ao[(uint32_t)(frame_index & 1ULL)].bda;
+}
+
+uint64_t malphas_vk_spec_shadow_out_bda(const MalphasVkRenderer* r) {
+    if (!r || !r->specular || !r->specular->shadow_filter_pipe) return 0ULL;
+    return r->specular->buf_shadow_ao_out.bda;
+}
+
+uint32_t malphas_vk_spec_tex_slot(const MalphasVkRenderer* r) {
+    if (!r || !r->specular || !r->specular->spec_trace_pipe || !r->specular->spec_denoise_pipe) {
+        return MALPHAS_BINDLESS_INVALID_SLOT;
+    }
+    return r->specular->spec_sampled_slot;
+}
+
+static void fill_spec_push(
+    const MalphasVkRenderer*        r,
+    const struct MalphasVkSpecular* sp,
+    const FramePushConstants128GPU* pc,
+    const MalphasFrameState*        frame,
+    SpecularPush128GPU*             out
+) {
+    memset(out, 0, sizeof(*out));
+    const uint32_t vp_x = frame->vp_w > 0u ? frame->vp_x : 0u;
+    const uint32_t vp_y = frame->vp_h > 0u ? frame->vp_y : 0u;
+    const uint32_t vp_w = frame->vp_w > 0u ? frame->vp_w : r->width;
+    const uint32_t vp_h = frame->vp_h > 0u ? frame->vp_h : r->height;
+    out->bda_camera         = pc->bda_camera;
+    out->bda_instances      = pc->bda_instances;
+    out->bda_inst_meta      = pc->bda_inst_meta;
+    out->bda_light_guides   = pc->bda_light_guides;
+    out->bda_mesh_assets    = pc->bda_mesh_assets;
+    out->bda_sdf_clipmap    = malphas_vk_sirius_sdf_bda(r);
+    out->bda_sirius_globals = pc->bda_sirius_globals;
+    out->vp_xy_packed       = (vp_x & 0xFFFFu) | ((vp_y & 0xFFFFu) << 16u);
+    out->vp_wh_packed       = (vp_w & 0xFFFFu) | ((vp_h & 0xFFFFu) << 16u);
+    out->half_wh_packed     = (sp->half_w & 0xFFFFu) | ((sp->half_h & 0xFFFFu) << 16u);
+    out->frame_index        = (uint32_t)frame->frame_index;
+    out->hiz_tex_slot       = r->hiz_tex_slot;
+    out->hiz_wh_packed      = (r->hiz_w & 0xFFFFu) | ((r->hiz_h & 0xFFFFu) << 16u);
+    out->sun_dir[0]         = pc->sun_dir[0];
+    out->sun_dir[1]         = pc->sun_dir[1];
+    out->sun_dir[2]         = pc->sun_dir[2];
+    out->fb_width           = r->width;
+    out->fb_height          = r->height;
+}
+
+void malphas_vk_spec_record_shadow_ao(
+    MalphasVkRenderer*       r,
+    void*                    cb_ptr,
+    const void*              pc_128,
+    const MalphasFrameState* frame
+) {
+    if (!r || !r->specular || !r->specular->shadow_trace_pipe || !r->specular->shadow_filter_pipe || !cb_ptr || !pc_128 || !frame) return;
+    struct MalphasVkSpecular* sp = r->specular;
+    VkCommandBuffer cb = (VkCommandBuffer)cb_ptr;
+    const FramePushConstants128GPU* pc = (const FramePushConstants128GPU*)pc_128;
+
+    if (!sp->shadow_init) {
+        r->cmd_fill_buffer(cb, sp->buf_shadow_ao[0].buf, 0ULL, VK_WHOLE_SIZE, 0u);
+        r->cmd_fill_buffer(cb, sp->buf_shadow_ao[1].buf, 0ULL, VK_WHOLE_SIZE, 0u);
+        r->cmd_fill_buffer(cb, sp->buf_shadow_ao_out.buf, 0ULL, VK_WHOLE_SIZE, 0u);
+        spec_compute_barrier(r, cb);
+    }
+
+    const uint32_t curr = (uint32_t)(frame->frame_index & 1ULL);
+    const uint32_t prev = curr ^ 1u;
+    const uint32_t wg_x = (sp->half_w + 7u) / 8u;
+    const uint32_t wg_y = (sp->half_h + 7u) / 8u;
+
+    SpecularPush128GPU push;
+    fill_spec_push(r, sp, pc, frame, &push);
+    push.bda_aux0 = sp->buf_shadow_ao[curr].bda;
+    push.bda_aux1 = sp->shadow_init ? sp->buf_shadow_ao[prev].bda : 0ULL;
+    push.flags    = (r->rt_enabled ? 1u : 0u) | (r->outdoor_sky ? 2u : 0u) | (sp->shadow_init ? 4u : 0u);
+
+    r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sp->shadow_trace_pipe);
+    r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sp->comp_layout, 0u, 1u, &r->desc_set, 0u, NULL);
+    r->cmd_push_constants(cb, sp->comp_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u, &push);
+    r->cmd_dispatch(cb, wg_x, wg_y, 1u);
+
+    spec_compute_barrier(r, cb);
+
+    push.bda_aux0 = sp->buf_shadow_ao[curr].bda;
+    push.bda_aux1 = sp->buf_shadow_ao_out.bda;
+    r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sp->shadow_filter_pipe);
+    r->cmd_push_constants(cb, sp->comp_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u, &push);
+    r->cmd_dispatch(cb, wg_x, wg_y, 1u);
+
+    sp->shadow_init = 1u;
+}
+
+void malphas_vk_spec_record_specular(
+    MalphasVkRenderer*       r,
+    void*                    cb_ptr,
+    const void*              pc_128,
+    const MalphasFrameState* frame
+) {
+    if (!r || !r->specular || !r->specular->spec_trace_pipe || !r->specular->spec_denoise_pipe ||
+        !r->specular->spec_img[0] || !r->specular->spec_img[1] || !cb_ptr || !pc_128 || !frame) return;
+    struct MalphasVkSpecular* sp = r->specular;
+    VkCommandBuffer cb = (VkCommandBuffer)cb_ptr;
+    const FramePushConstants128GPU* pc = (const FramePushConstants128GPU*)pc_128;
+
+    /* Transition spec_img[0] & spec_img[1] -> GENERAL */
+    VkImageMemoryBarrier2 ib[2];
+    malphas_vk_fill_image_barrier2(
+        &ib[0], sp->spec_img[0], VK_IMAGE_ASPECT_COLOR_BIT,
+        sp->spec_init ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE,
+        sp->spec_init ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : VK_ACCESS_2_NONE,
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+        sp->spec_init ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+        VK_IMAGE_LAYOUT_GENERAL
+    );
+    malphas_vk_fill_image_barrier2(
+        &ib[1], sp->spec_img[1], VK_IMAGE_ASPECT_COLOR_BIT,
+        sp->spec_init ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE,
+        sp->spec_init ? VK_ACCESS_2_SHADER_STORAGE_READ_BIT : VK_ACCESS_2_NONE,
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+        sp->spec_init ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED,
+        VK_IMAGE_LAYOUT_GENERAL
+    );
+    VkDependencyInfo dep0 = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 0u, NULL, 0u, NULL, 2u, ib };
+    r->cmd_barrier2(cb, &dep0);
+
+    const uint32_t wg_x = (sp->half_w + 7u) / 8u;
+    const uint32_t wg_y = (sp->half_h + 7u) / 8u;
+
+    /* Trace pass: reads prior frame's denoised spec_img[0] (temporal history) -> writes raw+EMA into spec_img[1] */
+    SpecularPush128GPU push;
+    fill_spec_push(r, sp, pc, frame, &push);
+    push.src_img_slot = sp->spec_storage_slot[0];
+    push.dst_img_slot = sp->spec_storage_slot[1];
+    push.flags        = (r->rt_enabled ? 1u : 0u) | (r->outdoor_sky ? 2u : 0u) | (sp->spec_init ? 4u : 0u);
+
+    r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sp->spec_trace_pipe);
+    r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sp->comp_layout, 0u, 1u, &r->desc_set, 0u, NULL);
+    r->cmd_push_constants(cb, sp->comp_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u, &push);
+    r->cmd_dispatch(cb, wg_x, wg_y, 1u);
+    spec_compute_barrier(r, cb);
+
+    /* 2-pass roughness-adaptive À-Trous filter:
+     * Pass 0 (step=1): spec_img[1] -> spec_img[0]
+     * Pass 1 (step=2): spec_img[0] -> spec_img[1] -> Wait: finalize into spec_img[0] so spec_sampled_slot == spec_view[0]!
+     * Do Pass 0 (step=2): spec_img[1] -> spec_img[0], OR single strong pass + 2nd pass into [0]:
+     * Trace -> spec_img[1] -> Denoise(step=1: [1]->[0])? Let's trace -> [1], wait if 1 pass -> [0], or 2 passes if trace writes [0] (no temporal conflict if trace reads [0] into [1], then pass0 [1]->[0] step=1, pass1? wait if pass1 writes [1] then sampled_slot would alternate).
+     * Even cleaner: Trace writes [1] (reading temporal history from [0]), Denoise step=1 reads [1] -> writes [0] (1-pass 5x5 B-spline bilateral!). Wait: 1-pass 5x5 at 540p is 25 taps in shared/L1 cache, zero extra barrier, AND keeps spec_img[0] as the exact denoised temporal history + sampled texture! */
+    push.src_img_slot = sp->spec_storage_slot[1];
+    push.dst_img_slot = sp->spec_storage_slot[0];
+    push.flags       |= (1u << 8u);
+    r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sp->spec_denoise_pipe);
+    r->cmd_push_constants(cb, sp->comp_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u, &push);
+    r->cmd_dispatch(cb, wg_x, wg_y, 1u);
+
+    /* Transition spec_img[0] -> SHADER_READ_ONLY_OPTIMAL for ResolveOpaque */
+    VkImageMemoryBarrier2 ib_ro;
+    malphas_vk_fill_image_barrier2(
+        &ib_ro, sp->spec_img[0], VK_IMAGE_ASPECT_COLOR_BIT,
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+        VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+    );
+    VkDependencyInfo dep_ro = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 0u, NULL, 0u, NULL, 1u, &ib_ro };
+    r->cmd_barrier2(cb, &dep_ro);
+    sp->spec_init = 1u;
+}
+
+void malphas_vk_spec_record_forward_alpha(
+    MalphasVkRenderer* r,
+    void*              cb_ptr,
+    const void*        pc_128,
+    uint32_t           vp_x,
+    uint32_t           vp_y,
+    uint32_t           vp_w,
+    uint32_t           vp_h
+) {
+    (void)r; (void)cb_ptr; (void)pc_128; (void)vp_x; (void)vp_y; (void)vp_w; (void)vp_h;
+}
+
+#else
+
+typedef int malphas_vk_specular_nonempty_tu;
+
+#endif /* !MALPHAS_RG_STANDALONE */

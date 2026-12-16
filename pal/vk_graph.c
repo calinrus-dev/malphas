@@ -714,7 +714,8 @@ static void vk_sync_gpu_telemetry_snapshot(MalphasVkRenderer* r, uint32_t has_ti
         else if (strcmp(nm, "HiZCullP1") == 0 || strcmp(nm, "HiZCullP2") == 0) t->hiz_cull_us += us;
         else if (strcmp(nm, "VisRasterP1") == 0 || strcmp(nm, "VisRasterP2") == 0) t->vis_raster_us += us;
         else if (strcmp(nm, "HiZBuildP1") == 0 || strcmp(nm, "HiZBuildP2") == 0) t->hiz_build_us += us;
-        else if (strcmp(nm, "SiriusInvalidate") == 0 || strcmp(nm, "SiriusUpdate") == 0) t->sirius_us += us;
+        else if (strcmp(nm, "SiriusInvalidate") == 0 || strcmp(nm, "SiriusUpdate") == 0 ||
+                 strcmp(nm, "ShadowAndRTAO") == 0 || strcmp(nm, "SpecularRT") == 0) t->sirius_us += us;
         else if (strcmp(nm, "MotionVecs") == 0 || strcmp(nm, "HalfGBuf") == 0 ||
                  strcmp(nm, "ResolveOpaque") == 0 || strcmp(nm, "TonemapAndUI") == 0 ||
                  strcmp(nm, "ResolveAndUI") == 0) t->resolve_ui_us += us;

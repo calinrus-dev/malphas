@@ -415,6 +415,21 @@ int32_t malphas_vk_renderer_draw_frame(
     if (post_ready) malphas_rg_pass_use(rg, p_sir_upd, r_motion, MALPHAS_RG_USAGE_COMPUTE_READ);
     malphas_rg_pass_use(rg, p_sir_upd, r_sirius, MALPHAS_RG_USAGE_COMPUTE_RW);
 
+    const uint32_t spec_ready = (post_ready && malphas_vk_spec_is_ready(r)) ? 1u : 0u;
+    uint32_t p_shadow_ao = UINT32_MAX, p_specular = UINT32_MAX;
+    if (spec_ready) {
+        p_shadow_ao = malphas_rg_add_pass(rg, "ShadowAndRTAO", MALPHAS_RG_PASS_COMPUTE, 1u);
+        malphas_rg_pass_use(rg, p_shadow_ao, r_vis, MALPHAS_RG_USAGE_COMPUTE_READ);
+        malphas_rg_pass_use(rg, p_shadow_ao, r_hiz, MALPHAS_RG_USAGE_COMPUTE_READ);
+        malphas_rg_pass_use(rg, p_shadow_ao, r_motion, MALPHAS_RG_USAGE_COMPUTE_READ);
+        malphas_rg_pass_use(rg, p_shadow_ao, r_sirius, MALPHAS_RG_USAGE_COMPUTE_RW);
+        p_specular = malphas_rg_add_pass(rg, "SpecularRT", MALPHAS_RG_PASS_COMPUTE, 1u);
+        malphas_rg_pass_use(rg, p_specular, r_vis, MALPHAS_RG_USAGE_COMPUTE_READ);
+        malphas_rg_pass_use(rg, p_specular, r_hiz, MALPHAS_RG_USAGE_COMPUTE_READ);
+        malphas_rg_pass_use(rg, p_specular, r_motion, MALPHAS_RG_USAGE_COMPUTE_READ);
+        malphas_rg_pass_use(rg, p_specular, r_sirius, MALPHAS_RG_USAGE_COMPUTE_RW);
+    }
+
     const uint32_t p_resolve = malphas_rg_add_pass(rg, post_ready ? "ResolveOpaque" : "ResolveAndUI", MALPHAS_RG_PASS_GRAPHICS, 1u);
     malphas_rg_pass_use(rg, p_resolve, r_vis, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
     malphas_rg_pass_use(rg, p_resolve, r_hiz, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
@@ -580,6 +595,16 @@ int32_t malphas_vk_renderer_draw_frame(
     malphas_vk_sirius_record_passes(
         r, cb, fi, &pc, frame, dirty_count, draw_instances, p_sir_inv, p_sir_upd
     );
+    if (p_shadow_ao != UINT32_MAX) {
+        malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_shadow_ao);
+        malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_shadow_ao].ts_begin, 0u);
+        malphas_vk_spec_record_shadow_ao(r, cb, &pc, frame);
+        malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_shadow_ao].ts_end, 1u);
+        malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_specular);
+        malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_specular].ts_begin, 0u);
+        malphas_vk_spec_record_specular(r, cb, &pc, frame);
+        malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_specular].ts_end, 1u);
+    }
 
     /* Pass 9: Linear HDR Visibility Resolve (hdr_scene when SiriusCore active, else swapchain fallback) */
     malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_resolve);
@@ -725,6 +750,7 @@ void malphas_vk_renderer_destroy(void* renderer) {
         malphas_vk_destroy_ui_atlas(r);
         malphas_vk_destroy_renderer_buffers(r);
         malphas_vk_destroy_pipelines(r);
+        malphas_vk_spec_destroy(r);
         malphas_vk_post_destroy(r);
         malphas_vk_sirius_destroy(r);
         malphas_vk_bindless_destroy(r);
