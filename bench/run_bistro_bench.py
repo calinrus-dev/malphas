@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import platform
 import re
@@ -19,6 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PAK = ROOT / "bench" / ".cache" / "bistro" / "bistro_exterior.mpak"
+DEFAULT_SUITE_JSON = ROOT / "bench/.cache/scene-suite.json"
 DEFAULT_OUT_MD = ROOT / "bench" / "BISTRO_RESULTS.md"
 DEFAULT_CAP_DIR = ROOT / "bench" / ".cache" / "bistro" / "captures"
 
@@ -57,6 +59,41 @@ RE_TEL = re.compile(
     r"rg_passes=(\d+) rg_gpu=([0-9.]+)us \| swarm=(\d+)\(evts=(\d+)\) pbr_tex=(\d+) rt=(\d+)\(blas=(\d+)\) \| "
     r"hiz_p1=(\d+) hiz_p2=(\d+) frust_cull=(\d+) hiz_occ=(\d+)(.*)"
 )
+
+
+def parse_scene_args(ap: argparse.ArgumentParser) -> argparse.Namespace:
+    ap.add_argument("--fixed-ev100", type=float, help="Override scene compensation and skip auto-exposure")
+    args = ap.parse_args()
+    ev = args.fixed_ev100
+    if ev is not None:
+        if not -32 <= ev <= 32:
+            ap.error("--fixed-ev100 requires a finite value in [-32, 32]")
+        if args.write_md:
+            ap.error("Fixed exposure requires a separate JSON report. Omit --write-md.")
+        out = getattr(args, "out", None) or getattr(args, "out_json", None)
+        if out and (out.resolve() == DEFAULT_SUITE_JSON.resolve() or out.resolve().suffix.lower() == ".md"):
+            ap.error("Choose a separate JSON output for fixed exposure")
+    return args
+
+
+def require_exposure(log: str, passes: dict, fixed_ev100: float | None) -> dict:
+    rows = [line for line in log.splitlines() if line.startswith("BENCH_EXPOSURE")]
+    adaptive = "AutoExposure" in passes
+    if fixed_ev100 is None:
+        if rows != ["BENCH_EXPOSURE | mode=auto"] or ("TemporalAA" in passes and not adaptive):
+            raise RuntimeError("Unexpected automatic exposure mode or pass list")
+        return {"mode": "auto", "auto_pass": adaptive}
+    match = re.fullmatch(r"BENCH_EXPOSURE [|] mode=fixed ev100=(\S+) multiplier=(\S+)", rows[0]) if len(rows) == 1 else None
+    if not match or adaptive:
+        raise RuntimeError("Expected fixed exposure without an AutoExposure pass")
+    try:
+        ev, multiplier = map(float, match.groups())
+    except ValueError as exc:
+        raise RuntimeError("Malformed fixed exposure metadata") from exc
+    if (not -32 <= ev <= 32 or not math.isclose(ev, fixed_ev100, rel_tol=1e-7)
+            or not math.isclose(multiplier, 2.0 ** -ev, rel_tol=1e-7)):
+        raise RuntimeError("Fixed exposure or multiplier differs from the requested value")
+    return {"mode": "fixed", "ev100": ev, "multiplier": multiplier, "auto_pass": False}
 
 
 def parse_passes(tail: str) -> dict[str, float]:
@@ -107,6 +144,7 @@ def run_camera(
     lookat: bool = False,
     sun: str = BEVY_BISTRO_SUN,
     swarm: int = 0,
+    fixed_ev100: float | None = None,
 ) -> dict:
     cmd = [
         str(pal_bin),
@@ -124,6 +162,8 @@ def run_camera(
         "--bench-warmup", str(warmup),
         "--bench-label", label,
     ]
+    if fixed_ev100 is not None:
+        cmd.extend(["--fixed-ev100", str(fixed_ev100)])
     if headless:
         cmd.append("--headless-render")
     if screenshot_ppm is not None:
@@ -197,6 +237,7 @@ def run_camera(
         "frust_cull": int(m_tel.group(15)),
         "hiz_occ": int(m_tel.group(16)),
         "passes_us": passes,
+        "exposure": require_exposure(combined, passes, fixed_ev100),
     }
     if (res["label"] != label or res["frames"] != frames
             or min(res["avg_gpu_ms"], res["avg_wall_ms"]) <= 0
@@ -327,7 +368,7 @@ def main() -> int:
     ap.add_argument("--no-captures", action="store_true")
     ap.add_argument("--write-md", action="store_true", help="Write bench/BISTRO_RESULTS.md")
     ap.add_argument("--out-json", type=Path, default=None)
-    args = ap.parse_args()
+    args = parse_scene_args(ap)
     if min(args.frames, args.width, args.height) <= 0 or args.warmup < 0:
         ap.error("Frames and dimensions must be positive, warmup must be nonnegative")
 
@@ -342,11 +383,12 @@ def main() -> int:
             break
         for cam_id, _desc, cam_quat in BEVY_BISTRO_CAMERAS:
             tag = f"{cam_id}_t0" if disable_rt else cam_id
-            cap = None if args.no_captures else (args.captures_dir / f"{tag}.ppm")
+            suffix = "" if args.fixed_ev100 is None else f"_ev{args.fixed_ev100}"
+            cap = None if args.no_captures else (args.captures_dir / f"{tag}{suffix}.ppm")
             res = run_camera(
                 args.pal, args.core, args.shaders, args.pak,
                 tag, cam_quat, args.width, args.height, args.frames, args.warmup,
-                args.headless, disable_rt, cap,
+                args.headless, disable_rt, cap, fixed_ev100=args.fixed_ev100,
             )
             if results and (any(res[k] != results[0][k] for k in ("gpu", "backend", "width", "height", "scene", "pbr_tex"))
                             or (not disable_rt and res["rt_enabled"] != results[0]["rt_enabled"])):

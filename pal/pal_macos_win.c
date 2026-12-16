@@ -52,7 +52,7 @@ int32_t malphas_macos_run_workbench(const MalphasMacosRunDesc* d) {
 
     if (d->swarm_n > 0u) (void)malphas_vk_renderer_set_swarm(vk_renderer, d->swarm_n, d->swarm_mode);
     if (d->bench) {
-        malphas_vk_renderer_set_env(vk_renderer, d->bench->outdoor_sky, d->bench->sun_override ? d->bench->sun_dir : NULL, d->bench->no_local_lights);
+        malphas_vk_renderer_set_env(vk_renderer, d->bench);
         if (d->bench->hdri_path) (void)malphas_vk_renderer_load_hdri(vk_renderer, d->shader_dir, d->bench->hdri_path);
     }
     if (d->io_table) d->io_table->render_table_ptr = (uint64_t)(uintptr_t)malphas_vk_renderer_render_table_ptr(vk_renderer);

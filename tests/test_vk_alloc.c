@@ -470,6 +470,30 @@ int main(void) {
         malphas_bench_config_init(&cfg);
         CHECK(cfg.cam_override == 0u && !cfg.no_local_lights && cfg.warmup_frames == 10u && fabsf(cfg.cam_fov_deg - 60.0f) < 1e-4f, "bench defaults");
 
+        uint32_t flags = 6u;
+        float ev = 2.5f;
+        malphas_bench_apply_exposure(&cfg.exposure, &flags, &ev);
+        CHECK(!cfg.exposure.fixed && flags == 6u && ev == 2.5f, "default preserves scene exposure");
+        struct { char* arg; float ev; } valid_ev[] = {{"0", 0.0f}, {"-1.5", -1.5f}, {"13", 13.0f}};
+        for (size_t j = 0; j < sizeof(valid_ev) / sizeof(valid_ev[0]); ++j) {
+            char* args[] = {"pal", "--fixed-ev100", valid_ev[j].arg};
+            int idx = 1;
+            CHECK(malphas_bench_parse_arg(&cfg, 3, args, &idx) == 1 && idx == 2 && cfg.exposure.fixed, "fixed EV parse");
+            flags = 6u;
+            malphas_bench_apply_exposure(&cfg.exposure, &flags, &ev);
+            CHECK(flags == 7u && ev == valid_ev[j].ev, "fixed EV sets only the exposure bit");
+            ev = 4.0f;
+            malphas_bench_apply_exposure(&cfg.exposure, &flags, &ev);
+            CHECK(ev == valid_ev[j].ev, "fixed EV overrides per-frame compensation");
+        }
+        char* invalid_ev[] = {NULL, "", "nan", "-inf", "1e90", "13x", "-33", "33"};
+        for (size_t j = 0; j < sizeof(invalid_ev) / sizeof(invalid_ev[0]); ++j) {
+            char* args[] = {"pal", "--fixed-ev100", invalid_ev[j]};
+            int idx = 1;
+            CHECK(malphas_bench_parse_arg(&cfg, args[2] ? 3 : 2, args, &idx) < 0 && idx == 1, "reject invalid EV");
+            CHECK(cfg.exposure.fixed && cfg.exposure.ev100 == 13.0f, "invalid EV leaves config unchanged");
+        }
+
         char* fake_argv[] = {
             "pal", "--cam-quat", "-10.5,1.7,-1.0,-0.05678932,0.7372272,-0.062454797,-0.670351,60.0",
             "--sun", "-0.3971,0.8178,0.4167", "--outdoor-sky", "--hide-ui", "--no-local-lights",

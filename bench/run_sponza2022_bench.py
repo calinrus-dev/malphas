@@ -30,10 +30,11 @@ def run_cam_lookat(
     pal_bin: Path, core_lib: Path, shaders_dir: Path, pak_path: Path,
     label: str, cam_lookat: str, width: int, height: int, frames: int, warmup: int,
     headless: bool, disable_rt: bool, swarm_n: int, screenshot_ppm: Path | None,
+    *, fixed_ev100: float | None = None,
 ) -> dict:
     row = rb.run_camera(pal_bin, core_lib, shaders_dir, pak_path, label, cam_lookat, width, height,
                         frames, warmup, headless, disable_rt, screenshot_ppm,
-                        lookat=True, sun=SPONZA_SUN, swarm=swarm_n)
+                        lookat=True, sun=SPONZA_SUN, swarm=swarm_n, fixed_ev100=fixed_ev100)
     row["tier"] = "Tier-1 RT" if row["rt_enabled"] else "Tier-0 SDF"
     if swarm_n:
         row["tier"] += f" + {swarm_n} SWARM"
@@ -93,7 +94,7 @@ def main() -> int:
     ap.add_argument("--write-md", action="store_true")
     ap.add_argument("--out-json", type=Path, default=None)
     ap.add_argument("--no-captures", action="store_true")
-    args = ap.parse_args()
+    args = rb.parse_scene_args(ap)
     if min(args.width, args.height, args.frames) <= 0 or min(args.warmup, args.swarm) < 0:
         ap.error("Invalid target size, frame, warmup or swarm count")
 
@@ -108,14 +109,15 @@ def main() -> int:
     def measure(label, lookat, disable_rt=False, swarm=0, capture=None):
         row = run_cam_lookat(pal_bin, core_lib, shaders_dir, args.pak, label, lookat,
                              args.width, args.height, args.frames, args.warmup, args.headless,
-                             disable_rt, swarm, capture)
+                             disable_rt, swarm, capture, fixed_ev100=args.fixed_ev100)
         if results and (any(row[k] != results[0][k] for k in ("gpu", "backend", "width", "height", "scene", "pbr_tex"))
                         or (not disable_rt and row["rt_enabled"] != results[0]["rt_enabled"])):
             raise RuntimeError("Cannot compare cameras with different render targets, paths or scenes")
         results.append(row)
 
     for idx, (label, _desc, lookat) in enumerate(SPONZA_CAMERAS):
-        cap = DEFAULT_CAP_DIR / f"{label}_auto.ppm" if idx == 0 and not args.no_captures else None
+        suffix = "auto" if args.fixed_ev100 is None else f"ev{args.fixed_ev100}"
+        cap = DEFAULT_CAP_DIR / f"{label}_{suffix}.ppm" if idx == 0 and not args.no_captures else None
         measure(label, lookat, capture=cap)
         if args.include_tier0 and results[0]["rt_enabled"]:
             measure(label, lookat, disable_rt=True)

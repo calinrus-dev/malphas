@@ -1,11 +1,12 @@
 """Exercise the benchmark runners against PAL log fixtures, without a GPU."""
 
+import argparse
 import io
 import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -42,6 +43,13 @@ def telemetry(cmd, *, env, post=True, rt=True, **kwargs):
     names += ["SiriusInvalidate", "SiriusUpdate"]
     names += (["ShadowAndRTAO", "SpecularRT", "ResolveOpaque", "Volumetrics", "TemporalAA", "Bloom",
                "AutoExposure", "TonemapAndUI"] if post else ["ResolveAndUI"])
+    if "--fixed-ev100" in cmd:
+        ev = float(arg("--fixed-ev100"))
+        info += f"BENCH_EXPOSURE | mode=fixed ev100={ev} multiplier={2.0 ** -ev}\n"
+        if post:
+            names.remove("AutoExposure")
+    else:
+        info += "BENCH_EXPOSURE | mode=auto\n"
     times = {"ResolveOpaque": 700, "TonemapAndUI": 200, "ResolveAndUI": 800}
     line = f"GPU_SWARM | active={n} mode=1 base_slot=10 inst_cap=1048576 state_vram=1.00MiB\n" if n else ""
     line += ("GPU_TELEMETRY | vram_used=215.00MiB vram_res=512.00MiB blocks=1 allocs=15 frag=0.1 | "
@@ -173,6 +181,34 @@ class BenchTest(unittest.TestCase):
             for bad in (rows[:-1], [rows[1], *rows[1:]], rows + rows[:1]):
                 with self.assertRaises(RuntimeError):
                     suite.summarize(bad, 3, rt)
+
+    def test_suite_exposure(self):
+        for scene in ("bistro", "sponza"):
+            for ev in (None, 0.0, -1.5, 13.0):
+                args = argparse.Namespace(width=1920, height=1080, frames=30, warmup=10, fixed_ev100=ev)
+                with self.subTest(scene=scene, ev=ev), patch.object(subprocess, "run", side_effect=telemetry), redirect_stdout(io.StringIO()):
+                    row = suite.measure(scene, suite.SCENES[scene][1][0], args, False)
+                    self.assertEqual(row["exposure"].get("ev100"), ev)
+                    self.assertEqual("AutoExposure" in row["passes_us"], ev is None)
+
+    def test_exposure_contract(self):
+        fixed = "BENCH_EXPOSURE | mode=fixed ev100=1 multiplier=0.5"
+        auto = "BENCH_EXPOSURE | mode=auto"
+        for log, passes, ev in [
+            ("", {}, 1), (fixed + "\n" + fixed, {}, 1), (fixed, {}, 0), (fixed, {"AutoExposure": 1}, 1),
+            (fixed.replace("0.5", "1"), {}, 1), (fixed.replace("0.5", "nan"), {}, 1),
+            (auto, {}, 1), (fixed, {}, None), (auto, {"TemporalAA": 1}, None),
+        ]:
+            with self.subTest(log=log, passes=passes, ev=ev), self.assertRaises(RuntimeError):
+                bistro.require_exposure(log, passes, ev)
+
+    def test_fixed_exposure_report_guards(self):
+        for extra in (["--write-md"], ["--out-json", str(bistro.DEFAULT_OUT_MD)],
+                      ["--out-json", str(bistro.DEFAULT_SUITE_JSON)]):
+            with patch.object(sys, "argv", ["bench", "--fixed-ev100", "0", *extra]), \
+                 redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
+                bistro.main()
+            self.assertEqual(exc.exception.code, 2)
 
     def test_bistro_recipe(self):
         args = ["bistro", "--frames", "120", "--warmup", "20", "--headless", "--include-tier0", "--no-captures", "--write-md"]

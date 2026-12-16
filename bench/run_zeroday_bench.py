@@ -35,7 +35,7 @@ ZERODAY_CAMERAS = (
 def _run_cam_indoor(
     pal_bin: Path, core_lib: Path, shaders_dir: Path, pak_path: Path,
     label: str, cam_lookat: str, width: int, height: int, frames: int, warmup: int,
-    headless: bool, disable_rt: bool,
+    headless: bool, disable_rt: bool, *, fixed_ev100: float | None = None,
 ) -> dict:
     cmd = [
         str(pal_bin), "--core", str(core_lib), "--shaders", str(shaders_dir),
@@ -44,6 +44,8 @@ def _run_cam_indoor(
         "--cam-lookat", cam_lookat, "--sun", "0.15,0.95,0.25", "--hide-ui", "--no-local-lights",
         "--bench-frames", str(frames), "--bench-warmup", str(warmup), "--bench-label", label,
     ]
+    if fixed_ev100 is not None:
+        cmd.extend(["--fixed-ev100", str(fixed_ev100)])
     env = dict(os.environ, MALPHAS_GPU_TELEMETRY="1")
     if headless:
         cmd.append("--headless-render")
@@ -99,6 +101,8 @@ def _run_cam_indoor(
         "coverage": rb.require_coverage(combined, insts, rt, warmup, frames),
         "label": label, "tier": tier, "rt_enabled": rt, "synthetic": synthetic,
         "gpu": live[2], "backend": live[1], "width": size[0], "height": size[1],
+        "passes_us": passes,
+        "exposure": rb.require_exposure(combined, passes, fixed_ev100),
         "frames": frames, "warmup": warmup, "emissive_triangles": indexed,
         "avg_wall_ms": float(summary[12]), "p99_wall_ms": float(summary[13]),
         "avg_gpu_ms": float(summary[5]), "p50_gpu_ms": float(summary[6]),
@@ -164,7 +168,7 @@ def main() -> int:
     ap.add_argument("--include-tier0", action="store_true")
     ap.add_argument("--write-md", action="store_true")
     ap.add_argument("--out-json", type=Path, default=None)
-    args = ap.parse_args()
+    args = rb.parse_scene_args(ap)
 
     if min(args.width, args.height, args.frames) <= 0 or args.warmup < 0:
         ap.error("Frames and dimensions must be positive, warmup must be nonnegative")
@@ -183,7 +187,8 @@ def main() -> int:
             if disable_rt and not (args.include_tier0 and results[0]["rt_enabled"]):
                 break
             row = _run_cam_indoor(pal_bin, core_lib, shaders_dir, args.pak, label, lookat, args.width,
-                                  args.height, args.frames, args.warmup, args.headless, disable_rt)
+                                  args.height, args.frames, args.warmup, args.headless, disable_rt,
+                                  fixed_ev100=args.fixed_ev100)
             if results and (any(row[k] != results[0][k] for k in ("gpu", "backend", "width", "height",
                                                                    "insts", "tris", "emissive_triangles"))
                             or (not disable_rt and row["rt_enabled"] != results[0]["rt_enabled"])):

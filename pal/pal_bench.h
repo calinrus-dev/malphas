@@ -7,6 +7,11 @@
 extern "C" {
 #endif
 
+typedef struct MalphasBenchExposure {
+    uint32_t fixed;
+    float    ev100;
+} MalphasBenchExposure;
+
 typedef struct MalphasBenchConfig {
     uint32_t cam_override;     /* 0 = core default, 1 = lookat, 2 = Bevy quaternion */
     float    cam_pos[3];
@@ -16,6 +21,7 @@ typedef struct MalphasBenchConfig {
     float    sun_dir[3];
     uint32_t outdoor_sky;
     uint32_t no_local_lights;  /* preserve the sky, sun and emissive materials */
+    MalphasBenchExposure exposure;
     uint32_t bench_frames;     /* 0 = disabled, >0 = measured frames after warmup */
     uint32_t warmup_frames;    /* frames skipped before recording stats */
     uint32_t hide_ui;          /* 1 = force ui_primitive_count = 0 (pure 3D viewport) */
@@ -50,7 +56,9 @@ static inline int32_t malphas_bench_frame_wall_us(
 }
 
 void    malphas_bench_config_init(MalphasBenchConfig* cfg);
+/* Returns 1 for a consumed option, 0 for an unknown argument, -1 on invalid input. */
 int32_t malphas_bench_parse_arg(MalphasBenchConfig* cfg, int argc, char** argv, int* io_idx);
+void    malphas_bench_apply_exposure(const MalphasBenchExposure* exposure, uint32_t* flags, float* ev100);
 void    malphas_bench_write_camera(
     const MalphasBenchConfig* cfg,
     uint32_t                  width,

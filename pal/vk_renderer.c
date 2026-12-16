@@ -113,12 +113,14 @@ void* malphas_vk_renderer_guides_readback_ptr(void* renderer, uint64_t fi) { ret
 void* malphas_vk_renderer_upload_ring_ptr(void* renderer, uint64_t fi) { return renderer ? ((MalphasVkRenderer*)renderer)->buf_upload_ring[fi & 1ULL].mapped : NULL; }
 uint32_t malphas_vk_renderer_upload_ring_capacity(void* renderer) { return renderer ? UPLOAD_RING_CAPACITY : 0u; }
 void* malphas_vk_renderer_camera_buffer_ptr(void* renderer, uint64_t fi) { return renderer ? ((MalphasVkRenderer*)renderer)->buf_camera[fi & 1ULL].mapped : NULL; }
-void malphas_vk_renderer_set_env(void* renderer, uint32_t outdoor_sky, const float* sun_dir3, uint32_t no_local_lights) {
+void malphas_vk_renderer_set_env(void* renderer, const MalphasBenchConfig* bench) {
     MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
-    if (!r) return;
-    r->outdoor_sky = outdoor_sky ? 1u : 0u;
-    r->no_local_lights = no_local_lights;
-    if (sun_dir3) { r->sun_override_active = 1u; memcpy(r->sun_override_dir, sun_dir3, 12u); }
+    if (!r || !bench) return;
+    r->outdoor_sky = bench->outdoor_sky;
+    r->no_local_lights = bench->no_local_lights;
+    r->exposure = bench->exposure;
+    r->sun_override_active = bench->sun_override;
+    if (bench->sun_override) memcpy(r->sun_override_dir, bench->sun_dir, sizeof(r->sun_override_dir));
 }
 int32_t malphas_vk_renderer_load_hdri(void* renderer, const char* shader_dir, const char* hdri_path) { return malphas_vk_ibl_load((MalphasVkRenderer*)renderer, shader_dir, hdri_path); }
 int32_t malphas_vk_renderer_set_skin_palette(void* renderer, uint32_t skin_slot, const float* mat3x4_12f, uint32_t bone_count) { return malphas_vk_skin_set_external_palette((MalphasVkRenderer*)renderer, skin_slot, mat3x4_12f, bone_count); }
@@ -181,6 +183,7 @@ int32_t malphas_vk_renderer_draw_frame(
     GpuLightEnvHeader32* env = (GpuLightEnvHeader32*)((unsigned char*)cam + sizeof(CameraDataGPU));
     if (r->no_local_lights) env->light_count = 0u;
     r->last_light_count = env->light_count;
+    malphas_bench_apply_exposure(&r->exposure, &env->flags, &env->exposure_ev100);
 
     uint32_t* pick_mem = (uint32_t*)r->buf_pick[fi].mapped;
     pick_mem[0] = 0u;
@@ -459,8 +462,10 @@ int32_t malphas_vk_renderer_draw_frame(
             malphas_rg_pass_use(rg, p_taa, r_vis, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
             p_bloom = malphas_rg_add_pass(rg, "Bloom", MALPHAS_RG_PASS_GRAPHICS, 1u);
             malphas_rg_pass_use(rg, p_bloom, r_hdr, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
-            p_exp = malphas_rg_add_pass(rg, "AutoExposure", MALPHAS_RG_PASS_COMPUTE, 1u);
-            malphas_rg_pass_use(rg, p_exp, r_vis, MALPHAS_RG_USAGE_COMPUTE_READ);
+            if (!r->exposure.fixed) {
+                p_exp = malphas_rg_add_pass(rg, "AutoExposure", MALPHAS_RG_PASS_COMPUTE, 1u);
+                malphas_rg_pass_use(rg, p_exp, r_vis, MALPHAS_RG_USAGE_COMPUTE_READ);
+            }
         }
         p_tonemap = malphas_rg_add_pass(rg, "TonemapAndUI", MALPHAS_RG_PASS_GRAPHICS, 1u);
         malphas_rg_pass_use(rg, p_tonemap, r_hdr, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
@@ -676,6 +681,8 @@ int32_t malphas_vk_renderer_draw_frame(
             malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_bloom].ts_begin, 0u);
             malphas_vk_taa_record_bloom(r, cb, &pc, frame, vp_x, vp_y, vp_w, vp_h);
             malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_bloom].ts_end, 1u);
+        }
+        if (p_exp != UINT32_MAX) {
             malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_exp);
             malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_exp].ts_begin, 0u);
             malphas_vk_taa_record_exposure(r, cb, &pc, frame, vp_x, vp_y, vp_w, vp_h);
@@ -781,6 +788,12 @@ void malphas_vk_renderer_destroy(void* renderer) {
     if (getenv("MALPHAS_GPU_TELEMETRY") != NULL) {
         MalphasVramStats vst;
         malphas_vram_get_stats(&r->vram, &vst);
+        if (r->exposure.fixed) {
+            fprintf(stderr, "BENCH_EXPOSURE | mode=fixed ev100=%.9g multiplier=%.9g\n",
+                    r->exposure.ev100, exp2f(-r->exposure.ev100));
+        } else {
+            fprintf(stderr, "BENCH_EXPOSURE | mode=auto\n");
+        }
         fprintf(stderr, "BENCH_LIGHTS | local=%u disabled=%u\n", r->last_light_count, r->no_local_lights);
         fprintf(stderr, "SCENE_COVERAGE | sdf=%u frames=%u last_partial=%u\n",
                 r->sdf_instances, r->scene_frames, r->last_partial_frame);

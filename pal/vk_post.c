@@ -378,7 +378,8 @@ uint64_t malphas_vk_post_update_frame_ext(
     ext->bda_shadow_ao_hist = malphas_vk_spec_shadow_hist_bda(r, frame_index);
     ext->bda_shadow_ao_scratch = malphas_vk_spec_shadow_out_bda(r);
     ext->bda_emissive_tris  = malphas_vk_sirius_emissive_bda(r);
-    ext->bda_auto_exposure  = malphas_vk_taa_exposure_bda(r);
+    /* A null history makes tonemap_post use only the camera header's exp2(-EV100). */
+    ext->bda_auto_exposure  = r->exposure.fixed ? 0ULL : malphas_vk_taa_exposure_bda(r);
     ext->half_w             = p->half_w;
     ext->half_h             = p->half_h;
     ext->pad[0]             = malphas_vk_ibl_tex_slot(r);

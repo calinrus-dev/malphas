@@ -45,6 +45,12 @@ Only full runs of all engines and cases with at least 18 rounds in complete bloc
 Run the [nine-camera scene suite](SCENES.md) with `pixi run bench-scenes` after baking the three packs.
 Use [the point-light benchmark](LIGHTS.md) for shading cost. The emissive hall measures a different workload.
 
+For a fixed-exposure comparison, run `pixi run bench-scenes --fixed-ev100 1`. The three individual scene runners and the desktop Player PAL accept the same flag, with finite values from −32 to 32. The default keeps automatic exposure where available and preserves scene compensation.
+
+Fixed mode replaces the scene compensation, skips the `AutoExposure` pass and disconnects its history. Malphas applies `2^(-EV100)` to linear color before tone mapping in both the HDR and direct resolve paths. EV 0 gives unit gain and EV 1 halves it. This convention does not calibrate sun intensity or establish photometric parity with other engines.
+
+The runners verify `BENCH_EXPOSURE` and the pass list. The suite stores fixed samples separately, for example in `bench/.cache/scene-suite-ev1.0.json`. Use `--out` for another suite JSON file or `--out-json` for individual scenes. Fixed mode rejects `--write-md` to protect the tracked reports. Keep fixed and automatic runs separate when comparing timings because their GPU workloads differ.
+
 Run `pixi run bench-gpu --headless` for the [swarm report](GPU_RESULTS.md) or `pixi run bench-bistro` for [Bistro](BISTRO_RESULTS.md). The offscreen target excludes presentation. The swarm report lists the median of per-trial frame statistics separately from the last completed per-pass sample of each trial. The CPU suite's scene mirror test measures packet preparation before a GPU transfer.
 
 ## Benchmark Catalog (01–24)
