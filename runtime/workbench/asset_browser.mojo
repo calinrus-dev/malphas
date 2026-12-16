@@ -2,7 +2,7 @@ from std.math import cos, sin, tan
 from abi.host import AllocPagesFn, FrameState, FreePagesFn, GpuTelemetry, HostIoTable
 from ecs.query import sincos_tile
 from math.vec import TileF32
-from rhi.planner import project_world_to_screen
+from renderer.planner import project_world_to_screen
 from ecs.world import (
     PREFAB_AMBER,
     PREFAB_CHROME_ORB,
@@ -50,7 +50,7 @@ from vfs.vfs import (
     mpak_load_via_io,
     mpak_unload_io,
 )
-from editor.commands import (
+from workbench.commands import (
     CMD_FLAG_HAS_X,
     CMD_FLAG_HAS_Y,
     CMD_FLAG_HAS_Z,
@@ -59,7 +59,7 @@ from editor.commands import (
     EditorCommand,
     editor_dispatch_command,
 )
-from editor.state import (
+from workbench.state import (
     ASSET_FILTER_ALL,
     ASSET_FILTER_ARCH,
     ASSET_FILTER_GEOM,

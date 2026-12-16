@@ -1,5 +1,5 @@
 from std.testing import TestSuite, assert_equal, assert_true
-from rhi.graph import (
+from renderer.graph import (
     RenderGraph,
     RG_RES_BUFFER,
     RG_RES_IMAGE_COLOR,

@@ -136,7 +136,7 @@ from ecs.world import (
     ecs_world_snapshot_save,
     verify_ecs_layouts,
 )
-from rhi.planner import (
+from renderer.planner import (
     CameraDataGPU,
     DirtyXformPacket,
     build_orbit_camera_gpu,
@@ -150,8 +150,8 @@ from sirius.light_guide import LightGuideCell, PathThroughput, make_spatial_guid
 from ui.ui import UI_ATLAS_H, UI_ATLAS_W, UI_CURSOR_DEFAULT, UIPrimitive, rgba8, verify_all_ui_layouts
 from vfs.vfs import VFS_OK, verify_vfs_layouts
 from std.sys import size_of
-from editor.ai_bridge import ai_execute_tool_json
-from editor.commands import (
+from workbench.ai_bridge import ai_execute_tool_json
+from workbench.commands import (
     CMD_ATTACH_SCENE_COMP,
     CMD_AUDIO_BAKE_FDTD,
     CMD_AUDIO_IMPACT,
@@ -180,8 +180,8 @@ from editor.commands import (
     EditorCommand,
     editor_dispatch_command,
 )
-from rhi.scene_components import PRIM_CAMERA, PRIM_POINT_LIGHT, PRIM_SPHERE
-from editor.state import (
+from scene.scene_components import PRIM_CAMERA, PRIM_POINT_LIGHT, PRIM_SPHERE
+from workbench.state import (
     BOTTOM_TAB_ASSETS,
     BOTTOM_TAB_CONSOLE,
     EDITOR_MODE_EDIT,
@@ -205,7 +205,7 @@ from editor.state import (
     editor_toggle_expanded,
     fmt_i32,
 )
-from editor.undo import (
+from workbench.undo import (
     undo_apply_redo,
     undo_apply_undo,
     undo_can_redo,
@@ -215,7 +215,7 @@ from editor.undo import (
     undo_push,
     undo_seal_coalesce,
 )
-from editor.play_session import (
+from workbench.play_session import (
     pie_enter,
     pie_step_physics,
     pie_stop,
@@ -223,7 +223,7 @@ from editor.play_session import (
     scene_load_mscene_path,
     scene_save_mscene_path,
 )
-from editor.scene_tree import (
+from workbench.scene_tree import (
     TreeRow,
     build_scene_tree_dfs,
     scene_delete_selected,
@@ -231,9 +231,9 @@ from editor.scene_tree import (
     scene_spawn_entity,
     scene_toggle_visibility,
 )
-from editor.inspector import inspector_read_field_f32, inspector_write_field_f32
-from editor.gizmos import is_picked_gpu_swarm, resolve_picked_entity, resolve_picked_gizmo_axis
-from editor.workbench import editor_world_destroy, editor_world_init, step_workbench_world
+from workbench.inspector import inspector_read_field_f32, inspector_write_field_f32
+from workbench.gizmos import is_picked_gpu_swarm, resolve_picked_entity, resolve_picked_gizmo_axis
+from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 
 
 # Exact PAL alloc/free leak tracker for freestanding Mojo tests

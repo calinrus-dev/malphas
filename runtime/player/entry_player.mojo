@@ -17,9 +17,9 @@ from ecs.world import (
 )
 from audio import verify_audio_layouts
 from physics import verify_physics_layouts
-from rhi.planner import rhi_step_and_sync, verify_rhi_layouts
-from rhi.skin_runtime import SkinRuntime, skin_runtime_release, skin_runtime_sync, skin_runtime_sync_ecs, skin_runtime_tick
-from rhi.scene_components import (
+from renderer.planner import rhi_step_and_sync, verify_rhi_layouts
+from anim_runtime.skin_runtime import SkinRuntime, skin_runtime_release, skin_runtime_sync, skin_runtime_sync_ecs, skin_runtime_tick
+from scene.scene_components import (
     rhi_register_scene_components,
     rhi_seed_sanctum_lighting,
     rhi_sync_world_lights_and_env,

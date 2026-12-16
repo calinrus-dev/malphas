@@ -65,8 +65,8 @@ from ui.ui import (
     ui_splitter,
     ui_toggle_pill,
 )
-from editor.asset_browser import ASSET_CATALOG_COUNT, draw_asset_browser_body
-from editor.commands import (
+from workbench.asset_browser import ASSET_CATALOG_COUNT, draw_asset_browser_body
+from workbench.commands import (
     CMD_FLAG_HAS_ACCENT,
     CMD_FLAG_HAS_LIGHT,
     CMD_LOAD_SCENE,
@@ -83,7 +83,7 @@ from editor.commands import (
     EditorCommand,
     editor_dispatch_command,
 )
-from editor.state import (
+from workbench.state import (
     BOTTOM_TAB_ASSETS,
     BOTTOM_TAB_CONSOLE,
     EDITOR_MODE_EDIT,
@@ -108,7 +108,7 @@ from editor.state import (
     fmt_u64,
     ui_label_bytes,
 )
-from editor.undo import undo_apply_redo, undo_apply_undo, undo_can_redo, undo_can_undo
+from workbench.undo import undo_apply_redo, undo_apply_undo, undo_can_redo, undo_can_undo
 
 
 @fieldwise_init

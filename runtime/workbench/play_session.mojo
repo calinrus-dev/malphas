@@ -24,7 +24,7 @@ from physics import (
     physics_world_destroy,
     physics_world_init,
 )
-from rhi.planner import project_world_to_screen
+from renderer.planner import project_world_to_screen
 from ui.ui import UiRect, rgba8, ui_line_2d
 from vfs.vfs import (
     MSCENE_ENV_SKY_ENABLED,
@@ -41,7 +41,7 @@ from vfs.vfs import (
     mscene_load_io,
     mscene_save_io,
 )
-from editor.state import (
+from workbench.state import (
     EDITOR_MODE_EDIT,
     EDITOR_MODE_PAUSED,
     EDITOR_MODE_PLAY,
@@ -53,7 +53,7 @@ from editor.state import (
     EditorWorldState,
     editor_set_status,
 )
-from editor.undo import restore_world_exact_snapshot, undo_push
+from workbench.undo import restore_world_exact_snapshot, undo_push
 
 
 def _default_scene_path() -> Array[UInt8, 16]:

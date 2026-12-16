@@ -147,21 +147,31 @@ def main() -> int:
         print("error: 'mojo' compiler not found in PATH (run inside Linux/macOS/WSL2 pixi environment).", file=sys.stderr)
         return 1
 
-    entry_file = ROOT / "src" / f"entry_{args.entry}.mojo"
+    entry_file = (
+        ROOT / "runtime" / "workbench" / "entry_editor.mojo"
+        if args.entry == "editor"
+        else ROOT / "runtime" / "player" / "entry_player.mojo"
+    )
     stolas_src = ROOT / "deps" / "stolas" / "src"
     stolas_pal = ROOT / "deps" / "stolas" / "pal"
     phoenix_src = ROOT / "deps" / "phoenix" / "src"
     build_dir = ROOT / "build" / f"{args.target}-{args.entry}"
     build_dir.mkdir(parents=True, exist_ok=True)
 
+    mojo_includes = [
+        "-I", str(ROOT / "packages"),
+        "-I", str(ROOT / "modules"),
+        "-I", str(ROOT / "runtime"),
+        "-I", str(stolas_src),
+        "-I", str(phoenix_src),
+    ]
+
     if args.target == "host":
         ext = ".dylib" if platform.system() == "Darwin" else ".so"
         out_lib = build_dir / f"libmalphas_core{ext}"
         run_cmd([
             mojo, "build",
-            "-I", str(ROOT / "src"),
-            "-I", str(stolas_src),
-            "-I", str(phoenix_src),
+            *mojo_includes,
             "--emit", "shared-lib", str(entry_file), "-o", str(out_lib),
         ])
         check_symbol_whitelist(out_lib)
@@ -175,9 +185,7 @@ def main() -> int:
     ir_file = build_dir / "malphas_core.ll"
     run_cmd([
         mojo, "build",
-        "-I", str(ROOT / "src"),
-        "-I", str(stolas_src),
-        "-I", str(phoenix_src),
+        *mojo_includes,
         "-D", "ASSERT=none",
         "--emit", "llvm", str(entry_file), "-o", str(ir_file),
     ])

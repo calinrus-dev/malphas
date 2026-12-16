@@ -14,7 +14,7 @@ from ecs.slab import (
 )
 from ecs.world import EcsWorld, ecs_get_telemetry, ecs_is_alive
 from math.vec import TileF32
-from rhi.planner import CameraDataGPU, ScreenProj, project_world_to_screen
+from renderer.planner import CameraDataGPU, ScreenProj, project_world_to_screen
 from ui.ui import (
     UI_BTN_LEFT,
     UI_BTN_MIDDLE,
@@ -34,7 +34,7 @@ from ui.ui import (
     ui_panel,
     ui_push_prim,
 )
-from editor.commands import (
+from workbench.commands import (
     CMD_FLAG_HAS_SCALE,
     CMD_FLAG_HAS_X,
     CMD_FLAG_HAS_Y,
@@ -46,7 +46,7 @@ from editor.commands import (
     EditorCommand,
     editor_dispatch_command,
 )
-from editor.state import (
+from workbench.state import (
     EDITOR_MODE_EDIT,
     FLY_KEY_A,
     FLY_KEY_D,
@@ -81,7 +81,7 @@ from editor.state import (
     fmt_u64,
     ui_label_bytes,
 )
-from editor.undo import undo_seal_coalesce
+from workbench.undo import undo_seal_coalesce
 
 
 @always_inline

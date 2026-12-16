@@ -71,7 +71,7 @@ from ecs.anim import (
     anim_cull_rigs_frustum_simd,
     anim_evaluate_visible_rigs_simd,
 )
-from rhi.planner import (
+from renderer.planner import (
     DirtyXformPacket,
     rhi_pack_dirty_xform_packets,
 )

@@ -4,8 +4,8 @@ from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.world import EcsWorld
 from audio import MalphasAudioWorld
 from physics import PhysicsWorld
-from rhi.planner import CameraDataGPU
-from rhi.skin_runtime import SkinRuntime
+from renderer.planner import CameraDataGPU
+from anim_runtime.skin_runtime import SkinRuntime
 from ui.ui import (
     ACCENT_COUNT,
     UiColorPickerState,
@@ -15,7 +15,7 @@ from ui.ui import (
     rgba8,
     ui_set_theme,
 )
-from editor.state_fmt import (
+from workbench.state_fmt import (
     fmt_str,
     fmt_string,
     fmt_bytes,

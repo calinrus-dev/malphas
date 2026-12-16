@@ -36,9 +36,9 @@ from ecs.world import (
     ecs_get_telemetry,
     ecs_is_alive,
 )
-from rhi.planner import project_world_to_screen
+from renderer.planner import project_world_to_screen
 from ui.ui import ui_parse_f32_bytes, ui_parse_hex_color
-from editor.commands import (
+from workbench.commands import (
     CMD_CHECKPOINT_RESTORE,
     CMD_CHECKPOINT_SAVE,
     CMD_CYCLE_MATERIAL,
@@ -80,7 +80,7 @@ from editor.commands import (
     EditorCommand,
     editor_dispatch_command,
 )
-from editor.state import (
+from workbench.state import (
     AI_ROLE_ASSISTANT,
     AI_ROLE_TOOL,
     CHECKPOINT_MAX_SLOTS,

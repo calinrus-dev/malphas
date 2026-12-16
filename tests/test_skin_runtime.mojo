@@ -7,14 +7,14 @@ from abi.host import AnimClipDesc, FrameState, HostRenderTable, SkinDesc
 from animation import PoseBuffer
 from ecs.world import EcsWorld, ecs_set_typed, ecs_spawn_archetype, ecs_world_destroy, ecs_world_init, ecs_get_planar_leaf_ptr
 from math import Vec3f
-from rhi.scene_components import (
+from scene.scene_components import (
     ANIM_COMP_FLAG_FSM,
     ANIM_COMP_TRIGGER_NONE,
     SceneAnimator,
     rhi_register_scene_components,
 )
-from rhi.skin_anim_graph import SKIN_BONE_AUTO, SKIN_IK_LOOK_AT, SKIN_IK_TWO_BONE, SkinChannel
-from rhi.skin_runtime import (
+from anim_runtime.skin_anim_graph import SKIN_BONE_AUTO, SKIN_IK_LOOK_AT, SKIN_IK_TWO_BONE, SkinChannel
+from anim_runtime.skin_runtime import (
     SkinRuntime,
     skin_runtime_clear_ik,
     skin_runtime_crossfade_clip,

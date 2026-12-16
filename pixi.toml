@@ -37,12 +37,12 @@ test-abi = "python3 scripts/verify_abi.py --compile-pal"
 test-standalone = "python3 scripts/check_standalone_packages.py"
 test-baker = "python3 scripts/malphas_baker.py --self-test && python3 scripts/malphas_baker.py --generate-showcase && python3 scripts/malphas_baker.py --inspect build/assets/showcase.mpak"
 test-packages = { cmd = "python3 scripts/package_dist.py --packages", depends-on = ["test-baker"] }
-test-mojo = "mojo run -I src -I deps/stolas/src -I deps/phoenix/src tests/test_core.mojo"
-test-render-graph = "mojo run -I src -I deps/stolas/src -I deps/phoenix/src tests/test_render_graph.mojo"
-test-stress = "mojo run -I src -I deps/stolas/src -I deps/phoenix/src tests/test_ecs_stress.mojo"
-test-subsystems = "mojo run -I src -I deps/stolas/src -I deps/phoenix/src tests/test_subsystems.mojo"
-test-audio = "mojo run -I src -I deps/stolas/src -I deps/phoenix/src tests/test_audio_integration.mojo"
-test-skin-runtime = "mojo run -I src -I deps/stolas/src -I deps/phoenix/src tests/test_skin_runtime.mojo"
+test-mojo = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_core.mojo"
+test-render-graph = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_render_graph.mojo"
+test-stress = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_ecs_stress.mojo"
+test-subsystems = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_subsystems.mojo"
+test-audio = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_audio_integration.mojo"
+test-skin-runtime = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_skin_runtime.mojo"
 test = { depends-on = ["test-hygiene", "test-abi", "test-standalone", "test-baker", "test-packages", "test-mojo", "test-render-graph", "test-stress", "test-subsystems", "test-audio", "test-skin-runtime"] }
 
 [dependencies]

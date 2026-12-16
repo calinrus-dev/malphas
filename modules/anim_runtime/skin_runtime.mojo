@@ -22,13 +22,13 @@ from animation import (
     skeleton_set_bone,
     skeleton_set_inv_bind,
 )
-from rhi.scene_components import (
+from scene.scene_components import (
     ANIM_COMP_FLAG_FSM,
     ANIM_COMP_FLAG_LAYER_ADDITIVE,
     ANIM_COMP_TRIGGER_NONE,
     rhi_lookup_scene_comp_ids,
 )
-from rhi.skin_anim_graph import (
+from anim_runtime.skin_anim_graph import (
     SKIN_BONE_AUTO,
     SKIN_IK_LOOK_AT,
     SKIN_IK_NONE,

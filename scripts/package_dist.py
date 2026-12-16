@@ -22,19 +22,19 @@ DIST_DIR = ROOT / "dist"
 ENGINE_VERSION = "0.1.0"
 
 STANDALONE_PACKAGES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
-    ("math", "src", ()),
-    ("vfs", "src", ()),
-    ("input", "src", ()),
-    ("render_graph", "src", ()),
+    ("math", "packages", ()),
+    ("vfs", "packages", ()),
+    ("input", "packages", ()),
+    ("render_graph", "packages", ()),
     ("ui", "deps/stolas/src", ()),
     ("phx_audio", "deps/phoenix/src", ()),
-    ("sirius", "src", ("math",)),
-    ("ecs", "src", ("math",)),
-    ("physics", "src", ("math",)),
-    ("animation", "src", ("math",)),
+    ("sirius", "packages", ("math",)),
+    ("ecs", "packages", ("math",)),
+    ("physics", "packages", ("math",)),
+    ("animation", "packages", ("math",)),
 )
 
-CONSUMER_SMOKE_MOJO = """\"\"\"Out-of-tree consumer smoke test using ONLY precompiled .mojoc packages (zero src/ access).\"\"\"
+CONSUMER_SMOKE_MOJO = """\"\"\"Out-of-tree consumer smoke test using ONLY precompiled .mojoc packages (zero repo access).\"\"\"
 
 from std.collections import List
 from std.ffi import external_call
@@ -359,7 +359,7 @@ def _decompress_mpak_zst(src_zst: Path, dst_mpak: Path, codec: str) -> None:
 
 
 def _assert_zero_editor_symbols(player_lib: Path) -> None:
-    """Verifies with llvm-nm that the player shared library links zero src/editor/ symbols."""
+    """Verifies with llvm-nm that the player shared library links zero runtime/workbench/ symbols."""
     nm_bin = shutil.which("llvm-nm")
     if not nm_bin:
         return
