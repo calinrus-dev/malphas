@@ -237,7 +237,7 @@ int32_t malphas_vk_renderer_draw_frame(
     sg->cascade_count           = 4u;
     sg->selected_entity_id      = selected_entity_id;
     sg->frame_index             = (uint32_t)frame->frame_index;
-    sg->flags                   = (frame->sirius_guiding_enabled ? 1u : 0u) | (r->outdoor_sky ? 2u : 0u) | (r->mesh_count <= 16u ? 4u : 0u);
+    sg->flags                   = (frame->sirius_guiding_enabled ? 1u : 0u) | (r->outdoor_sky ? 2u : 0u);
     sg->pad[0]                  = r->material_count;
     sg->pad[1]                  = (vp_x & 0xFFFFu) | ((vp_y & 0xFFFFu) << 16u);
     sg->pad[2]                  = (vp_w & 0xFFFFu) | ((vp_h & 0xFFFFu) << 16u);

@@ -14,7 +14,6 @@ static const uint VIS_ENTITY_ID_MASK          = 0x3FFFFFFFu;
 
 static const uint SIRIUS_FLAG_GUIDING      = 1u;
 static const uint SIRIUS_FLAG_OUTDOOR_SKY  = 2u;
-static const uint SIRIUS_FLAG_SMALL_STUDIO = 4u;
 
 static const uint MAX_MESH_ASSETS_GPU   = 2048u;
 static const uint MAX_GPU_MATERIALS_GPU = 512u;
@@ -109,7 +108,7 @@ struct GpuMaterial32 {
 
 struct GpuMeshBounds32 {
     float3 min_p;
-    float  pad0;
+    uint   proxy_flags;
     float3 max_p;
     float  pad1;
 };

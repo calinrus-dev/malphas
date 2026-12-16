@@ -4,6 +4,7 @@
 // lookups, Clarberg CDF importance sampling + defensive MIS, screen-space barycentric surface probes,
 // real analytic ray-traced secondary multi-bounce GI, and closed-loop DirtyWorldAabb invalidation.
 
+#include "mesh_flags.slang"
 #include "scene_common.slang"
 
 [[vk::constant_id(0)]] const uint SPEC_HW_RAY_QUERY   = 1u;
@@ -297,12 +298,11 @@ bool test_shadow_ray_sirius(float3 ro, float3 rd, uint ignore_inst, uint inst_ca
     q.Proceed();
     return (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT);
 #else
-    bool small_studio = (spc.bda_sirius_globals != nullptr && (spc.bda_sirius_globals[0].flags & SIRIUS_FLAG_SMALL_STUDIO) != 0u);
     for (uint j = 0u; j < inst_cap; ++j) {
         if (j == ignore_inst) continue;
         SiriusInstanceMetaGPU m = spc.bda_inst_meta[j];
         if (m.flags == 0u || (m.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u) continue;
-        if (small_studio && m.mesh_asset_id == 5u) continue;
+        if ((m.flags & MESH_SKYLIGHT) != 0u) continue;
 
         SiriusInstanceXformGPU xf = spc.bda_instances[j];
         float3 oc = ro - xf.bound_sphere.xyz;
@@ -324,7 +324,7 @@ bool test_shadow_ray_sirius(float3 ro, float3 rd, uint ignore_inst, uint inst_ca
         float3 lo = float3(dot(n0, dro), dot(n1, dro), dot(n2, dro)) * inv_det;
         float3 ld = float3(dot(n0, rd),  dot(n1, rd),  dot(n2, rd))  * inv_det;
 
-        if (small_studio && m.mesh_asset_id == 1u) {
+        if ((m.flags & MESH_SPHERE_PROXY) != 0u) {
             float qa = dot(ld, ld), qb = dot(lo, ld), qc = dot(lo, lo) - 0.25f;
             float disc = qb * qb - qa * qc;
             if (disc >= 0.0f && ((-qb + sqrt(disc)) / max(qa, 1e-8f)) > 0.008f) return true;
@@ -438,8 +438,7 @@ bool trace_scene_ray(
 
         float t_hit = -1.0f;
         float3 ln = float3(0.0f, 1.0f, 0.0f);
-        bool small_studio = (spc.bda_sirius_globals != nullptr && (spc.bda_sirius_globals[0].flags & SIRIUS_FLAG_SMALL_STUDIO) != 0u);
-        if (small_studio && m.mesh_asset_id == 1u) {
+        if ((m.flags & MESH_SPHERE_PROXY) != 0u) {
             float qa = dot(ld, ld), qb = dot(lo, ld), qc = dot(lo, lo) - 0.25f;
             float disc = qb * qb - qa * qc;
             if (disc >= 0.0f) {

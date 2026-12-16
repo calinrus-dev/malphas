@@ -9,7 +9,7 @@ typedef struct {
     int8_t voxels[3][Dim*Plane];
     GpuInstanceXform xform[N];
     GpuInstanceMeta meta[N];
-    GpuMeshAsset asset;
+    GpuMeshAsset asset[7];
     GpuMeshBounds32 bounds;
 } Scene;
 _Static_assert(offsetof(Scene, xform) == MALPHAS_SDF_CLIPMAP_BYTES, "clipmap layout");
@@ -24,7 +24,7 @@ static void box(Scene *s, unsigned i, float x) {
 int probe_scene(void *mapped, uint64_t address, void (*dispatch)(const SdfUpdatePush64GPU *)) {
     Scene *s = mapped;
     memset(s, 0, sizeof(*s));
-    s->asset.meshlet_bounds_bda = address + offsetof(Scene, bounds);
+    for (int i = 0; i < 7; ++i) s->asset[i].meshlet_bounds_bda = address + offsetof(Scene, bounds);
     s->bounds = (GpuMeshBounds32){{-.375f,-.375f,-.375f},0,{.375f,.375f,.375f},0};
     SdfUpdatePush64GPU push = {.bda_sdf_clipmap=address, .bda_instances=address+offsetof(Scene,xform),
         .bda_inst_meta=address+offsetof(Scene,meta), .bda_mesh_assets=address+offsetof(Scene,asset),
@@ -72,6 +72,29 @@ int probe_scene(void *mapped, uint64_t address, void (*dispatch)(const SdfUpdate
         for (int j = 0; j < 3; ++j) bad |= p[-3*j] != cases[t].samples[j];
         printf("%-11s x64,61,58=%4d,%4d,%4d  changed=%u/%zu unwritten=%u %s\n",
                cases[t].name,p[0],p[-3],p[-6],changed,sizeof(reference),invalid,bad?"FAIL":"PASS");
+        failures += bad;
+    }
+    // Identical boxes must keep the same proxy at the former studio thresholds.
+    static const struct { unsigned mesh, count, flags; int center; } proxies[] = {
+        {6,17,0,-48}, {6,16,0,-48}, {5,17,0,-48}, {5,16,0,-48}, {1,17,0,-48}, {1,16,0,-48},
+        {6,17,MALPHAS_MESH_SPHERE_PROXY,-64}, {6,17,MALPHAS_MESH_SKYLIGHT,127},
+    };
+    for (size_t t = 0; t < sizeof(proxies)/sizeof(proxies[0]); ++t) {
+        push.active_instances = proxies[t].count;
+        for (unsigned i = 0; i < push.active_instances; i++) box(s,i,i ? 1000.f : .0625f);
+        s->meta[0].mesh_asset_id = proxies[t].mesh;
+        s->meta[0].flags |= proxies[t].flags;
+        memset(s->voxels, 0x80, sizeof(s->voxels));
+        dispatch(&push);
+        int center = s->voxels[0][Start*Plane+84*Dim+64];
+        int bad = center != proxies[t].center;
+        for (int c = 0; c < 3; c++) {
+            const int8_t *bytes = &s->voxels[c][Start*Plane];
+            if (t == 0) memcpy(reference[c], bytes, sizeof(reference[c]));
+            if (!proxies[t].flags && memcmp(reference[c], bytes, sizeof(reference[c]))) bad = 1;
+        }
+        printf("mesh=%u count=%u flags=%u center=%d %s\n",proxies[t].mesh,proxies[t].count,
+               proxies[t].flags,center,bad?"FAIL":"PASS");
         failures += bad;
     }
     return failures != 0;
