@@ -1,10 +1,11 @@
-"""The same linear tint reaches the per-frame upload from both command sources."""
+"""Validate independent surface and coverage edits through the command bus."""
 
 from std.testing import assert_equal, assert_true
-from abi.host import HostIoTable, HostRenderTable
+from abi.host import FrameState, HostIoTable, HostRenderTable
+from workbench.ai_bridge import ai_execute_tool_json
 from ecs.archetype import entity_index
 from scene.scene_components import (
-    PRIM_CUBE, PbrMaterial, SURFACE_BYTES, SURFACE_MASK_BYTES,
+    MaterialCoverage, SurfaceDraw, SURFACE_DRAW_OFFSET, PRIM_CUBE, PbrMaterial, SURFACE_BYTES, SURFACE_MASK_BYTES,
     rhi_lookup_scene_comp_ids,
 )
 from renderer.planner import rhi_sync_frame_inputs
@@ -15,6 +16,7 @@ from test_core import (
 from test_skin_runtime import mock_slot_count, mock_describe, mock_set_palette, mock_set_morph_weights
 from workbench.app import editor_world_destroy, editor_world_init
 from workbench.commands import (
+    CMD_ATTACH_SCENE_COMP, CMD_SET_SCENE_CHOICE, CMD_SAVE_SCENE, CMD_LOAD_SCENE,
     CMD_SET_FIELD_F32, CMD_RESET_PROPERTIES, CMD_SPAWN_PRIMITIVE, CMD_SRC_HUMAN, CMD_SRC_AGENT, CMD_UNDO, CMD_REDO,
     EditorCommand, editor_dispatch_command,
 )
@@ -87,6 +89,60 @@ def main() raises:
     var defaults = PbrMaterial.default_dielectric()
     for field in range(12):
         assert_equal(fields[unsafe_offset=field], Pointer(to=defaults).unsafe_bitcast[Float32]()[unsafe_offset=field])
+    var draws = Pointer[SurfaceDraw, ImmutAnyOrigin](unsafe_from_address=Int(buffer) + SURFACE_DRAW_OFFSET)
+    var attach = EditorCommand.make(CMD_ATTACH_SCENE_COMP)
+    attach.entity_id = first
+    attach.arg0 = 6
+    assert_true(editor_dispatch_command(state, frame, attach, _test_alloc_pages, _test_free_pages).ok)
+    assert_true(not editor_dispatch_command(state, frame, attach, _test_alloc_pages, _test_free_pages).ok)
+    var coverage = UInt32(rhi_lookup_scene_comp_ids(state.ecs).coverage_cid)
+    var choice = EditorCommand.make(CMD_SET_SCENE_CHOICE, CMD_SRC_AGENT)
+    choice.entity_id = first
+    choice.arg0 = coverage
+    choice.flags = 3
+    assert_true(not editor_dispatch_command(state, frame, choice, _test_alloc_pages, _test_free_pages).ok)
+    edit_field.arg0 = coverage
+    for field in range(1, 4):
+        edit_field.arg1 = UInt32(field)
+        edit_field.f0 = 1.01
+        assert_true(not editor_dispatch_command(state, frame, edit_field, _test_alloc_pages, _test_free_pages).ok)
+        edit_field.f0 = Float32(field) * 0.125
+        assert_true(editor_dispatch_command(state, frame, edit_field, _test_alloc_pages, _test_free_pages).ok)
+    var expected = MaterialCoverage(0, 0.125, 0.25, 0.375)
+    for mode in [1, 2, 0]:
+        var previous = expected.packed()
+        expected.alpha_mode = UInt32(mode)
+        choice.flags = UInt8(mode)
+        for action in [CMD_SET_SCENE_CHOICE, CMD_UNDO, CMD_REDO]:
+            var cmd = choice if action == CMD_SET_SCENE_CHOICE else EditorCommand.make(action)
+            assert_true(editor_dispatch_command(state, frame, cmd, _test_alloc_pages, _test_free_pages).ok)
+            rhi_sync_frame_inputs(state.ecs, frame)
+            assert_equal(draws[unsafe_offset=i].flags, previous if action == CMD_UNDO else expected.packed())
+            assert_equal(draws[unsafe_offset=j].flags, UInt32(0))
+    reset.arg0 = coverage
+    for action in [CMD_SAVE_SCENE, CMD_RESET_PROPERTIES, CMD_LOAD_SCENE]:
+        var cmd = reset if action == CMD_RESET_PROPERTIES else EditorCommand.make(action)
+        assert_true(editor_dispatch_command(state, frame, cmd, _test_alloc_pages, _test_free_pages).ok)
+        rhi_sync_frame_inputs(state.ecs, frame)
+        assert_equal(draws[unsafe_offset=i].flags, MaterialCoverage.opaque().packed() if action == CMD_RESET_PROPERTIES else UInt32(0x60204041))
+        assert_equal(draws[unsafe_offset=j].flags, UInt32(0))
+    def tool(mut s: EditorWorldState, mut f: FrameState, text: String) -> Bool:
+        var bytes = text.as_bytes()
+        var result = Array[UInt8, 256](fill=0)
+        var ok = ai_execute_tool_json(s, f, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(bytes.unsafe_ptr())),
+            len(bytes), Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(result.unsafe_ptr())), 255,
+            _test_alloc_pages, _test_free_pages)
+        _ = result.unsafe_ptr()
+        return ok == 1
+
+    state.selected_entity_id = second
+    assert_true(tool(state, frame, String('{"tool":"add_coverage"}')))
+    assert_true(not tool(state, frame, String('{"tool":"set_coverage","field":"mode","value":"blur"}')))
+    assert_true(tool(state, frame, String('{"tool":"set_coverage","field":"mode","value":"blend"}')))
+    assert_true(tool(state, frame, String('{"tool":"set_coverage","field":"transmission","value":0.5}')))
+    rhi_sync_frame_inputs(state.ecs, frame)
+    assert_equal(draws[unsafe_offset=i].flags, UInt32(0x60204041))
+    assert_equal(draws[unsafe_offset=j].flags, UInt32(0x80FF8051))
     table.surface_bytes -= 1
     mask[unsafe_offset=i // 32] = 0
     rhi_sync_frame_inputs(state.ecs, frame)

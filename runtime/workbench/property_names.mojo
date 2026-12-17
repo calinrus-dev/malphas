@@ -22,6 +22,10 @@ def field_named(fd: FieldDesc, name: StringSlice) -> Bool:
 
 @always_inline
 def scene_choice(fd: FieldDesc, value: UInt32) -> String:
+    if field_named(fd, "alpha_mode"):
+        if value == 0: return String("Opaque")
+        if value == 1: return String("Mask")
+        if value == 2: return String("Blend")
     if field_named(fd, "kind"):
         if value == LIGHT_KIND_DIRECTIONAL: return String("Directional")
         if value == LIGHT_KIND_POINT: return String("Point")
@@ -112,6 +116,7 @@ def inspector_section_title(cid: Int, cids: SceneCompIds) -> String:
     if cid == 3: return String("Scale / appearance")
     if cid == cids.light_cid: return String("Light")
     if cid == cids.material_cid: return String("Surface properties")
+    if cid == cids.coverage_cid: return String("Alpha and transmission")
     if cid == cids.camera_cid: return String("Camera")
     if cid == cids.env_cid: return String("Environment")
     if cid == cids.animator_cid: return String("Animation")

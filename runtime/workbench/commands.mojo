@@ -30,7 +30,7 @@ from ecs.slab import (
 )
 from ecs.world import (
     ecs_despawn_recursive,
-    ecs_get_component_field_range,
+    ecs_get_component_field_range, ecs_get_planar_leaf_ptr,
     ecs_get_telemetry,
     ecs_is_alive,
     ecs_set_local_pos,
@@ -40,7 +40,7 @@ from ecs.world import (
     ecs_transition_component,
 )
 from scene.scene_components import (
-    PbrMaterial,
+    PbrMaterial, MaterialCoverage,
     SceneAnimator,
     SceneCamera,
     SceneEnvironment,
@@ -701,6 +701,14 @@ def editor_dispatch_command(
             ok = ecs_set_typed[SceneCamera](state.ecs, alloc_fn, free_fn, eid, cids.camera_cid, SceneCamera.perspective())
         elif cmd.arg0 == 4 and cids.env_cid >= 0:
             ok = ecs_set_typed[SceneEnvironment](state.ecs, alloc_fn, free_fn, eid, cids.env_cid, SceneEnvironment.studio_default())
+        elif cmd.arg0 == 6 and cids.coverage_cid >= 0:
+            if ecs_get_planar_leaf_ptr(state.ecs, eid, cids.material_cid, 0) == 0:
+                return CommandResult.fail()
+            if ecs_get_planar_leaf_ptr(state.ecs, eid, cids.coverage_cid, 0) != 0:
+                return CommandResult.fail()
+            ok = ecs_set_typed[MaterialCoverage](
+                state.ecs, alloc_fn, free_fn, eid, cids.coverage_cid, MaterialCoverage.opaque()
+            )
         elif cmd.arg0 == 5 and cids.animator_cid >= 0:
             ok = ecs_set_typed[SceneAnimator](state.ecs, alloc_fn, free_fn, eid, cids.animator_cid, SceneAnimator.default(0))
         if not ok:

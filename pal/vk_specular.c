@@ -406,7 +406,7 @@ void malphas_vk_spec_record_forward_alpha(
     uint32_t           vp_h
 ) {
     if (!r || !r->specular || !r->specular->alpha_pipe || !r->cmd_draw_indexed ||
-        !cb_ptr || !pc_128 || !r->pak_insts || r->pak_inst_count == 0u ||
+        !cb_ptr || !pc_128 ||
         !r->buf_mesh_assets.mapped || !r->buf_materials.mapped || !r->buf_indices.buf) {
         return;
     }
@@ -423,12 +423,19 @@ void malphas_vk_spec_record_forward_alpha(
         cam_x = cam->cam_local_m[0]; cam_y = cam->cam_local_m[1]; cam_z = cam->cam_local_m[2];
     }
 
-    /* The pack loader reserves one item per instance in the same allocation. */
-    AlphaSortItem* items = (AlphaSortItem*)(r->pak_insts + r->pak_inst_count);
+    const SiriusGlobalsGPU* scene = (const SiriusGlobalsGPU*)r->buf_sirius_globals[fi].mapped;
+    const InstanceSurfaces* surfaces = NULL;
+    AlphaSortItem local[SURFACE_CAPACITY];
+    AlphaSortItem* items = local;
+    if (r->pak_inst_count && r->pak_insts) {
+        items = (AlphaSortItem*)(r->pak_insts + r->pak_inst_count);
+    } else if (scene && (scene->flags & SCENE_HAS_SURFACES)) {
+        surfaces = (const InstanceSurfaces*)(scene + 1);
+    } else return;
     uint32_t n_alpha = 0u;
     uint32_t needs_refraction = 0u;
     const uint32_t mcnt = r->material_count > 0u ? r->material_count : 1u;
-    for (uint32_t i = 0u; i < r->pak_insts_seeded; ++i) {
+    for (uint32_t i = 0u; !surfaces && i < r->pak_insts_seeded; ++i) {
         const MinstRecord64* rec = &r->pak_insts[i];
         const uint32_t mid = (rec->mesh_id < r->mesh_count) ? rec->mesh_id : 0u;
         uint32_t is_blend = (r->mesh_alpha_mask && (r->mesh_alpha_mask[mid] & 2u) != 0u) ? 1u : 0u;
@@ -444,6 +451,17 @@ void malphas_vk_spec_record_forward_alpha(
         items[n_alpha].inst_idx = i;
         items[n_alpha].dist_sq  = dx * dx + dy * dy + dz * dz;
         n_alpha++;
+    }
+    if (surfaces) {
+        for (uint32_t i = 1u; i < SURFACE_CAPACITY; ++i) {
+            if (!(surfaces->mask[i / 32u] & (1u << (i % 32u)))) continue;
+            const SurfaceDraw* draw = &surfaces->draws[i];
+            if (!(draw->flags & MALPHAS_MAT_FORWARD) || draw->slot >= scene->pad[3]) continue;
+            needs_refraction |= draw->flags & MALPHAS_MAT_FLAG_TRANSMISSION;
+            const float dx = draw->x - cam_x, dy = draw->y - cam_y, dz = draw->z - cam_z;
+            items[n_alpha].inst_idx = i;
+            items[n_alpha++].dist_sq = dx * dx + dy * dy + dz * dz;
+        }
     }
     if (n_alpha == 0u) return;
 
@@ -549,11 +567,13 @@ void malphas_vk_spec_record_forward_alpha(
 
     const GpuMeshAsset* assets = (const GpuMeshAsset*)r->buf_mesh_assets.mapped;
     for (uint32_t k = 0u; k < n_alpha; ++k) {
-        const uint32_t mesh = r->pak_insts[items[k].inst_idx].mesh_id;
+        const uint32_t id = items[k].inst_idx;
+        const uint32_t mesh = surfaces ? surfaces->draws[id].mesh : r->pak_insts[id].mesh_id;
+        const uint32_t slot = surfaces ? surfaces->draws[id].slot : id;
         const GpuMeshAsset* m = &assets[mesh < r->mesh_count ? mesh : 0u];
         if (m->index_count == 0u || m->index_bda < r->buf_indices.bda) continue;
         const uint32_t first_idx = (uint32_t)((m->index_bda - r->buf_indices.bda) >> 2u);
-        r->cmd_draw_indexed(cb, m->index_count, 1u, first_idx, 0, items[k].inst_idx);
+        r->cmd_draw_indexed(cb, m->index_count, 1u, first_idx, 0, slot);
     }
     r->cmd_end_rendering(cb);
 

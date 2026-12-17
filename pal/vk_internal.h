@@ -147,11 +147,16 @@ MALPHAS_STATIC_ASSERT(sizeof(SiriusGlobalsGPU) == 128, "SiriusGlobalsGPU must be
 /* Entity indices use the same domain as the editor and Player worlds. */
 #define SURFACE_CAPACITY 4096u
 #define SCENE_HAS_SURFACES 4u
+typedef struct SurfaceDraw {
+    uint32_t flags, slot, mesh;
+    float x, y, z;
+} SurfaceDraw;
 typedef struct InstanceSurfaces {
     uint32_t mask[SURFACE_CAPACITY / 32u];
     float pbr[SURFACE_CAPACITY][12];
+    SurfaceDraw draws[SURFACE_CAPACITY];
 } InstanceSurfaces;
-MALPHAS_STATIC_ASSERT(sizeof(InstanceSurfaces) == 512u + 4096u * 48u, "Surface upload layout");
+MALPHAS_STATIC_ASSERT(sizeof(InstanceSurfaces) == 512u + 4096u * (48u + 24u), "Surface upload layout");
 
 typedef struct FramePushConstants128GPU {
     uint64_t bda_camera;

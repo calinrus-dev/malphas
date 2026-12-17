@@ -22,6 +22,8 @@ from scene.scene_components import rhi_lookup_scene_comp_ids
 def choice_count(cid: Int, ids: SceneCompIds, fd: FieldDesc) -> Int:
     if fd.dtype_code != DTYPE_U32 or (fd.flags & FIELD_FLAG_UI_READONLY) != 0:
         return 0
+    if cid == ids.coverage_cid and field_named(fd, "alpha_mode"):
+        return 3
     if cid == ids.light_cid and field_named(fd, "kind"):
         return 4
     if cid == ids.camera_cid and field_named(fd, "proj_kind"):
@@ -50,7 +52,7 @@ def write_choice(mut world: EcsWorld, eid: UInt64, cid: Int, i: Int, value: UInt
 
 def has_numeric_defaults(cid: Int, ids: SceneCompIds) -> Bool:
     return cid == 0 or cid == 1 or cid == 3 or cid == 7 or (
-        cid == ids.light_cid or cid == ids.camera_cid or cid == ids.env_cid or cid == ids.material_cid
+        cid == ids.light_cid or cid == ids.camera_cid or cid == ids.env_cid or cid == ids.material_cid or cid == ids.coverage_cid
     )
 
 
@@ -70,6 +72,10 @@ def numeric_default(cid: Int, ids: SceneCompIds, fd: FieldDesc) -> Float32:
     if cid == ids.env_cid:
         var env = SceneEnvironment.studio_default()
         return Pointer(to=env).unsafe_bitcast[Float32]()[unsafe_offset=index]
+    if cid == ids.coverage_cid:
+        if index == 1: return 1
+        if index == 2: return 0.5
+        return 0
     if cid == ids.material_cid:
         var material = PbrMaterial.default_dielectric()
         return Pointer(to=material).unsafe_bitcast[Float32]()[unsafe_offset=index]
@@ -99,6 +105,7 @@ def numeric_range(cid: Int, ids: SceneCompIds, fd: FieldDesc) -> PropertyRange:
         if field_named(fd, "color_r") or field_named(fd, "color_g") or field_named(fd, "color_b"):
             return unit
         return PropertyRange(-1, 1, 0.005)
+    if cid == ids.coverage_cid: return unit
     if cid == ids.material_cid:
         if field_named(fd, "emissive_strength") or field_named(fd, "uv_scale"):
             return positive
@@ -182,7 +189,7 @@ def inspector_write_field_f32(
         return False
     if comp_id >= 8:
         var scene = rhi_lookup_scene_comp_ids(world)
-        if comp_id == scene.material_cid:
+        if comp_id == scene.material_cid or comp_id == scene.coverage_cid:
             var domain = numeric_range(comp_id, scene, fd)
             if new_val < domain.low or new_val > domain.high:
                 return False

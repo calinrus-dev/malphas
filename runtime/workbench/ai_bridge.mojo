@@ -38,7 +38,9 @@ from ecs.world import (
 )
 from renderer.planner import project_world_to_screen
 from ui.ui import ui_parse_f32_bytes, ui_parse_hex_color
+from scene.scene_components import rhi_lookup_scene_comp_ids
 from workbench.commands import (
+    CMD_ATTACH_SCENE_COMP, CMD_SET_SCENE_CHOICE,
     CMD_CHECKPOINT_RESTORE,
     CMD_CHECKPOINT_SAVE,
     CMD_CYCLE_MATERIAL,
@@ -592,6 +594,35 @@ def ai_execute_tool_json(
         if _json_get_f32(req_ptr, req_len, "z", cmd.f2): cmd.flags |= CMD_FLAG_HAS_Z
         if _json_get_f32(req_ptr, req_len, "scale", cmd.f3): cmd.flags |= CMD_FLAG_HAS_SCALE
         if _json_get_f32(req_ptr, req_len, "yaw", cmd.f4): cmd.flags |= CMD_FLAG_HAS_YAW
+    elif _bytes_eq(tim, tlen, "add_coverage"):
+        cmd.entity_id = _resolve_entity_arg(state, req_ptr, req_len)
+        known = cmd.entity_id != INVALID_ENTITY
+        cmd.kind = CMD_ATTACH_SCENE_COMP
+        cmd.arg0 = 6
+    elif _bytes_eq(tim, tlen, "set_coverage"):
+        cmd.entity_id = _resolve_entity_arg(state, req_ptr, req_len)
+        var cid = rhi_lookup_scene_comp_ids(state.ecs).coverage_cid
+        known = cmd.entity_id != INVALID_ENTITY and cid >= 0
+        cmd.arg0 = UInt32(max(cid, 0))
+        var buf = Array[UInt8, 24](fill=0)
+        var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
+        var src = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ptr))
+        var n = _json_get_str(req_ptr, req_len, "field", ptr, 24)
+        if _bytes_eq(src, n, "mode"):
+            cmd.kind = CMD_SET_SCENE_CHOICE
+            n = _json_get_str(req_ptr, req_len, "value", ptr, 24)
+            if _bytes_eq(src, n, "opaque"): cmd.flags = 0
+            elif _bytes_eq(src, n, "mask"): cmd.flags = 1
+            elif _bytes_eq(src, n, "blend"): cmd.flags = 2
+            else: known = False
+        else:
+            cmd.kind = CMD_SET_FIELD_F32
+            if _bytes_eq(src, n, "opacity"): cmd.arg1 = 1
+            elif _bytes_eq(src, n, "cutoff"): cmd.arg1 = 2
+            elif _bytes_eq(src, n, "transmission"): cmd.arg1 = 3
+            else: known = False
+            known &= _json_get_f32(req_ptr, req_len, "value", cmd.f0)
+        _ = buf.unsafe_ptr()
     elif _bytes_eq(tim, tlen, "set_field"):
         cmd.kind = CMD_SET_FIELD_F32
         cmd.entity_id = _resolve_entity_arg(state, req_ptr, req_len)

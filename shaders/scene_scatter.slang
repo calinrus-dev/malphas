@@ -111,7 +111,9 @@ void cs_apply_dirty_instances(uint3 tid : SV_DispatchThreadID) {
     meta.flags         = 1u | (((pkt.material_id & 0x80000000u) != 0u) ? 2u : 0u);
     float3 curr_lmin, curr_lmax, curr_wmin, curr_wmax;
     meta.flags |= load_mesh_local_bounds(curr_mesh_id, curr_lmin, curr_lmax);
-    uint flags = mask_material(spc.bda_sirius_globals, meta.material_id).flags;
+    uint flags = surface_coverage(spc.bda_sirius_globals, meta.material_id, meta.entity_id).flags;
+    uint authored = surface_draw_flags(spc.bda_sirius_globals, meta.entity_id);
+    if ((authored & (MAT_FLAG_ALPHA_BLEND | MAT_FLAG_TRANSMISSION)) != 0u) meta.flags |= 2u;
     if ((flags & (MAT_FLAG_ALPHA_MASK | MAT_FLAG_ALPHA_BLEND)) != 0u) {
         meta.flags |= INSTANCE_ALPHA_TEST;
         float max_alpha = (flags & MAT_FLAG_EMPTY_ALPHA) != 0u ? 0.0f : 1.0f;

@@ -549,6 +549,14 @@ def draw_inspector_panel(
                 state.mat_picker.open = False
             if not is_col:
                 _draw_component_fields(state, traversal, match_title, frame, eid, cid, cids, alloc_fn, free_fn)
+        if cids.material_cid >= 0 and mask256.has(cids.material_cid) and cids.coverage_cid >= 0:
+            if not mask256.has(cids.coverage_cid) and not state.inspector_input.changed_only:
+                var alpha_row = ui_next_rect(state.ui_ctx, 0.0, th.scaled(26.0))
+                if ui_button(state.ui_ctx, ui_id("insp_add_alpha"), alpha_row, String("+ Alpha and transmission")):
+                    var attach = EditorCommand.make(CMD_ATTACH_SCENE_COMP)
+                    attach.entity_id = eid
+                    attach.arg0 = 6
+                    _ = editor_dispatch_command(state, frame, attach, alloc_fn, free_fn)
         traversal.finish(state, scroll_vp)
 
         # Clean "+ Add Component" Trigger + Data-Oriented Popover (all transitions via EditorCommand)

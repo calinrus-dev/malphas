@@ -2,6 +2,7 @@ from std.math import cos, sin, sqrt
 from std.sys import size_of
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.slab import (
+    COL_GPU_SLOT, COL_PACKED_META, slab_col_u32, unpack_mesh_asset_id,
     COL_WORLD_X,
     COL_WORLD_Y,
     COL_WORLD_Z,
@@ -160,6 +161,40 @@ struct PbrMaterial(Copyable, Movable, TrivialRegisterPassable):
 
 
 @fieldwise_init
+struct MaterialCoverage(Copyable, Movable, TrivialRegisterPassable):
+    """Optional instance override. An absent component inherits the asset's alpha settings."""
+    var alpha_mode: UInt32
+    var opacity: Float32
+    var cutoff: Float32
+    var transmission: Float32
+
+    @staticmethod
+    def opaque() -> Self:
+        return Self(0, 1, 0.5, 0)
+
+    def packed(self) -> UInt32:
+        # Match the UNORM8 layout in the asset pack. Bit zero marks a local override.
+        var opacity = UInt32(max(Float32(0), min(self.opacity, Float32(1))) * 255 + 0.5)
+        var cutoff = UInt32(max(Float32(0), min(self.cutoff, Float32(1))) * 255 + 0.5)
+        var glass = UInt32(max(Float32(0), min(self.transmission, Float32(1))) * 255 + 0.5)
+        var flags: UInt32 = 1 | (cutoff << 8) | (opacity << 16) | (glass << 24)
+        if self.alpha_mode == 1: flags |= 4
+        if self.alpha_mode == 2: flags |= 16
+        if glass != 0: flags |= 64
+        return flags
+
+
+@fieldwise_init
+struct SurfaceDraw(TrivialRegisterPassable):
+    var flags: UInt32
+    var slot: UInt32
+    var mesh: UInt32
+    var x: Float32
+    var y: Float32
+    var z: Float32
+
+
+@fieldwise_init
 struct SceneCamera(Copyable, Movable, TrivialRegisterPassable):
     """48-byte Planar SoA camera component (Perspective/Orthographic + physical EV100 exposure)."""
     var proj_kind: UInt32
@@ -286,11 +321,12 @@ struct SceneCompIds(TrivialRegisterPassable):
     var camera_cid: Int
     var env_cid: Int
     var animator_cid: Int
+    var coverage_cid: Int
 
     @staticmethod
     @always_inline
     def empty() -> Self:
-        return Self(-1, -1, -1, -1, -1)
+        return Self(-1, -1, -1, -1, -1, -1)
 
 
 def rhi_lookup_scene_comp_ids(world: EcsWorld) -> SceneCompIds:
@@ -301,6 +337,7 @@ def rhi_lookup_scene_comp_ids(world: EcsWorld) -> SceneCompIds:
         ecs_find_component_by_hash(world, PlanarSchema[SceneCamera].SCHEMA_HASH),
         ecs_find_component_by_hash(world, PlanarSchema[SceneEnvironment].SCHEMA_HASH),
         ecs_find_component_by_hash(world, PlanarSchema[SceneAnimator].SCHEMA_HASH),
+        ecs_find_component_by_hash(world, PlanarSchema[MaterialCoverage].SCHEMA_HASH),
     )
 
 
@@ -315,7 +352,8 @@ def rhi_register_scene_components(
     var c_cid = ecs_register_typed[SceneCamera](world, alloc_fn, free_fn)
     var e_cid = ecs_register_typed[SceneEnvironment](world, alloc_fn, free_fn)
     var a_cid = ecs_register_typed[SceneAnimator](world, alloc_fn, free_fn)
-    return SceneCompIds(l_cid, m_cid, c_cid, e_cid, a_cid)
+    var coverage = ecs_register_typed[MaterialCoverage](world, alloc_fn, free_fn)
+    return SceneCompIds(l_cid, m_cid, c_cid, e_cid, a_cid, coverage)
 
 
 def rhi_seed_sanctum_lighting(
@@ -485,6 +523,20 @@ def _rhi_sync_lights_and_env[count_overflow: Bool](
                 if ecs_get_typed[PbrMaterial](world, entity, cids.material_cid, surface):
                     var dst = Pointer[PbrMaterial, MutUntrackedOrigin](unsafe_from_address=Int(surfaces) + SURFACE_MASK_BYTES)
                     dst[unsafe_offset=idx] = surface
+                    var draws = Pointer[SurfaceDraw, MutUntrackedOrigin](unsafe_from_address=Int(surfaces) + SURFACE_DRAW_OFFSET)
+                    var draw = SurfaceDraw(0, 0, 0, 0, 0, 0)
+                    if cids.coverage_cid >= 0 and arch.mask256().has(cids.coverage_cid):
+                        var options = MaterialCoverage.opaque()
+                        if (arch.comp_mask & COMP_WORLD) != 0 and ecs_get_typed[MaterialCoverage](world, entity, cids.coverage_cid, options):
+                            var row = Int(rec.row_in_slab)
+                            var slab = rec.slab_ptr
+                            var meta = slab_col_u32(slab, COL_PACKED_META)[unsafe_offset=row]
+                            draw = SurfaceDraw(
+                                options.packed(), slab_col_u32(slab, COL_GPU_SLOT)[unsafe_offset=row], unpack_mesh_asset_id(meta),
+                                slab_col_f32(slab, COL_WORLD_X)[unsafe_offset=row], slab_col_f32(slab, COL_WORLD_Y)[unsafe_offset=row],
+                                slab_col_f32(slab, COL_WORLD_Z)[unsafe_offset=row],
+                            )
+                    draws[unsafe_offset=idx] = draw
                     var mask = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(surfaces))
                     mask[unsafe_offset=idx // 32] |= UInt32(1) << UInt32(idx % 32)
 
@@ -559,7 +611,8 @@ def _rhi_sync_lights_and_env[count_overflow: Bool](
 
 comptime SURFACE_CAPACITY = 4096
 comptime SURFACE_MASK_BYTES = SURFACE_CAPACITY // 8
-comptime SURFACE_BYTES = SURFACE_MASK_BYTES + SURFACE_CAPACITY * size_of[PbrMaterial]()
+comptime SURFACE_DRAW_OFFSET = SURFACE_MASK_BYTES + SURFACE_CAPACITY * size_of[PbrMaterial]()
+comptime SURFACE_BYTES = SURFACE_DRAW_OFFSET + SURFACE_CAPACITY * size_of[SurfaceDraw]()
 
 
 def rhi_sync_world_lights_and_env(world: EcsWorld, camera_gpu_ptr: UInt64, surfaces: UInt64 = 0) -> UInt32:
@@ -571,6 +624,7 @@ def rhi_sync_world_lights_and_env(world: EcsWorld, camera_gpu_ptr: UInt64, surfa
 
 def verify_scene_component_layouts():
     comptime assert size_of[SceneLight]() == 48, "SceneLight must be 48 bytes"
+    comptime assert size_of[SurfaceDraw]() == 24
     comptime assert size_of[PbrMaterial]() == 48, "PbrMaterial must be 48 bytes"
     comptime assert size_of[SceneCamera]() == 48, "SceneCamera must be 48 bytes"
     comptime assert size_of[SceneEnvironment]() == 48, "SceneEnvironment must be 48 bytes"
