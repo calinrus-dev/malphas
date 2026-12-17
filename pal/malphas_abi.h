@@ -103,9 +103,9 @@ extern "C" {
 
 /*
  * Cross-ABI FFI Invariant:
- * Every exported entry point and host callback takes <= 4 pointer/integer
- * scalars (uint64_t / uint32_t / int32_t / void*) and returns int32_t or void.
- * No structs, floats, booleans, or platform-width integers cross register boundaries.
+ * Core entry points and host callbacks take at most four pointer or fixed-width
+ * integer arguments. Core entry points return int32_t or void. Match each
+ * callback typedef exactly, including pointer and unsigned return types.
  */
 typedef StolasJobFn MalphasJobFn;
 
