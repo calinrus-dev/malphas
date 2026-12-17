@@ -18,6 +18,8 @@ Roughness and metallic override the asset values. The GGX roughness range is 0.0
 
 ## Place and inspect
 
+Use Create or send `{"tool":"spawn_primitive","kind":"first","x":0,"y":1,"z":0}`. Positions are local to the root. Without a published geometry catalog use `first`, `second` or `third` to match the slot labels. With a catalog use an available shape name (`cube`, `sphere`, `torus`, `capsule`, `cylinder`, `plane`). Light kinds are `point`, `spot` and `directional`. Both `camera` and `group` work independently of the catalog.
+
 - **Grid** toggles the perspective floor reference. **Fit** estimates framing from the selection and its children. The grid emphasizes every fifth division and fades toward the edges. Select an axis for a front, top or side view. **Back** restores the orbit from before the first axis change. **Home** restores the starting orbit. F11 or Shift+Space toggles the enlarged viewport.
 - Move along world axes or the object's yaw-aligned local axes. Rotation edits yaw. Scale uses local axes. Scene parenting currently propagates translation. A parent's yaw or non-uniform scale does not define a full inherited transform.
 - Toggle **Snap** or hold Ctrl to snap temporarily. Click the interval to cycle move increments of 0.1, 0.5 or 1 unit, rotation increments of 5, 15 or 45 degrees and scale increments of 0.05, 0.1 or 0.25. Escape cancels the gesture.

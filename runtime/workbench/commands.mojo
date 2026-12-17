@@ -664,8 +664,7 @@ def editor_dispatch_command(
             return CommandResult.success(eid)
         return CommandResult.fail()
     if cmd.kind == CMD_SPAWN_PRIMITIVE:
-        var resolve = state.meshes.published and cmd.arg0 <= 6
-        if resolve and not state.meshes.available(cmd.arg0):
+        if cmd.arg0 == 0 or cmd.arg0 > 11 or (cmd.arg0 <= 6 and not state.meshes.available(cmd.arg0)):
             return CommandResult.fail()
         if not (finite_value(cmd.f0) and finite_value(cmd.f1) and finite_value(cmd.f2)):
             return CommandResult.fail(CMD_ERR_NON_FINITE)
@@ -678,7 +677,7 @@ def editor_dispatch_command(
         )
         if sp == INVALID_ENTITY:
             return CommandResult.fail(CMD_ERR_FAILED)
-        if resolve:
+        if state.meshes.published and cmd.arg0 <= 6:
             _ = change_mesh(state.ecs, sp, Int(state.meshes.slots[Int(cmd.arg0) - 1]))
         editor_set_expanded(state, state.ecs.root_entity_id, True)
         state.selected_entity_id = sp
