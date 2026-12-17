@@ -62,7 +62,7 @@ from workbench.inspector_values import (
     attach_scene_component, choice_count, choice_default, has_numeric_defaults, numeric_default, write_choice,
     field_address, finite_value, inspector_write_field_f32, write_light_flag,
 )
-from workbench.scene_color import write_scene_color
+from workbench.scene_color import _rgb_location, write_scene_color
 from workbench.mesh_sources import change_mesh
 from workbench.mesh_edits import CMD_REPLACE_MESH, replace_mesh, _cmd_duplicate_entity
 from workbench.arrange import CMD_ALIGN, CMD_DISTRIBUTE, arrange_selection
@@ -411,6 +411,9 @@ def editor_dispatch_command(
         if state.mode == EDITOR_MODE_EDIT:
             if not record_edit(state, eid, alloc_fn, free_fn, cmd.merge_key, cmd.kind):
                 return CommandResult.fail(CMD_ERR_HISTORY)
+        if eid == state.inspector_entity and state.inspector_input.error_id != 0:
+            state.inspector_input.accept_transform(cmd.flags & (CMD_FLAG_HAS_X | CMD_FLAG_HAS_Y | CMD_FLAG_HAS_Z),
+                (cmd.flags & (CMD_FLAG_HAS_SCALE | CMD_FLAG_NON_UNIFORM_SCALE)) != 0, (cmd.flags & CMD_FLAG_HAS_YAW) != 0)
         state.layout_dirty = 1
         return CommandResult.success(eid, entity_index(eid))
 
@@ -468,6 +471,8 @@ def editor_dispatch_command(
         if state.mode == EDITOR_MODE_EDIT:
             if not record_edit(state, eid, alloc_fn, free_fn, 0, cmd.kind):
                 return CommandResult.fail(CMD_ERR_HISTORY)
+        if eid == state.inspector_entity and cmd.kind == CMD_RESET_PROPERTIES:
+            state.inspector_input.accept_numeric(cid)
         state.layout_dirty = 1
         return CommandResult.success(eid)
 
@@ -483,6 +488,12 @@ def editor_dispatch_command(
         if state.mode == EDITOR_MODE_EDIT:
             if not record_edit(state, eid, alloc_fn, free_fn, key, cmd.kind):
                 return CommandResult.fail(CMD_ERR_HISTORY)
+        if eid == state.inspector_entity and state.inspector_input.error_id != 0:
+            if cmd.kind == CMD_SET_COLOR:
+                var channels = _rgb_location(rhi_lookup_scene_comp_ids(state.ecs), cmd.arg0)
+                state.inspector_input.accept_numeric(channels[0], channels[1], 3)
+            else:
+                state.inspector_input.accept_numeric(Int(cmd.arg0), Int(cmd.arg1))
         state.layout_dirty = 1
         return CommandResult.success(eid)
 
