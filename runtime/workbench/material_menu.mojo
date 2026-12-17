@@ -1,18 +1,22 @@
-"""Host material choices with a built-in Sanctum menu for legacy hosts."""
+"""Prefer published base materials, then the native defaults or the legacy Sanctum menu."""
 
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from ecs.registry import FieldDesc
 from workbench.property_names import scene_choice
 from ui.ui import (
     ICON_CARET_DOWN, ICON_CARET_RIGHT, UI_BTN_LEFT, UI_KEY_ESC, UiRect, ui_id_u64,
-    ui_label, ui_next_rect, ui_toggle_pill,
+    ui_label, ui_next_rect, ui_toggle_pill, ui_tooltip,
 )
 from workbench.commands import CMD_CYCLE_MATERIAL, CMD_SET_SCENE_CHOICE, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command
 from workbench.state import EditorWorldState, fmt_str, fmt_u64, ui_label_bytes
 
 
 @always_inline
-def _sanctum_material(slot: UInt32) -> String:
+def _fallback_material(slot: UInt32, builtin: Bool) -> String:
+    # malphas_default_pbr_materials in vk_mesh.c differs from the baked Sanctum palette.
+    if builtin:
+        if slot == 4: return String("Honed basalt")
+        if slot == 9: return String("Emerald bronze")
     if slot == 1: return String("Obsidian titanium")
     if slot == 2: return String("Machined brass")
     if slot == 3: return String("Sirius jade")
@@ -45,13 +49,12 @@ def draw_property_menu(
     var material = cid == 3
     var label_w = min(row.w * Float32(0.39), th.scaled(105.0))
     var label = UiRect(row.x, row.y, label_w, row.h)
-    if material:
-        ui_label(state.ui_ctx, label, String("Material"), th.text_secondary, th.font_md)
-    else:
-        ui_label_bytes(state.ui_ctx, label, name, length, th.text_secondary, th.font_sm)
+    ui_label_bytes(state.ui_ctx, label, name, length, th.text_secondary, th.font_sm)
+    if material and not state.mat_picker.open:
+        ui_tooltip(state.ui_ctx, label, String("Changing the base keeps your surface edits."))
     var button = UiRect(row.x + label_w, row.y, row.w - label_w, row.h)
     var opened = state.mat_picker.open and state.mat_picker.owner_id == fid
-    var text = _sanctum_material(slot) if material else scene_choice(fd, slot)
+    var text = _fallback_material(slot, state.meshes.builtin_pool) if material else scene_choice(fd, slot)
     var resolved = material and state.materials.published
     if resolved and state.materials.count == 0:
         if opened:
@@ -93,7 +96,7 @@ def draw_property_menu(
         var option = ui_next_rect(state.ui_ctx, 0.0, th.scaled(23.0))
         inside |= option.contains(state.ui_ctx.input.mouse_x, state.ui_ctx.input.mouse_y)
         var active = slot == value
-        var item = _sanctum_material(value) if material else scene_choice(fd, value)
+        var item = _fallback_material(value, state.meshes.builtin_pool) if material else scene_choice(fd, value)
         if resolved:
             item = String("")
         var picked = ui_toggle_pill(state.ui_ctx, ui_id_u64(fid, UInt64(value) + 1 if resolved else UInt64(i + 1)), option, item, active)

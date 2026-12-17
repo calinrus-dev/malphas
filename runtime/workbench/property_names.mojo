@@ -80,6 +80,10 @@ def draw_tree_name(
 def inspector_field_name(fd: FieldDesc, out_buf: Pointer[UInt8, MutUntrackedOrigin], light: Bool = False) -> Int:
     var written = 0
     if field_named(fd, "proj_kind"): fmt_str(out_buf, written, 31, "Projection")
+    elif field_named(fd, "packed_meta"): fmt_str(out_buf, written, 31, "Base material")
+    elif field_named(fd, "albedo_r"): fmt_str(out_buf, written, 31, "Albedo tint R")
+    elif field_named(fd, "albedo_g"): fmt_str(out_buf, written, 31, "Albedo tint G")
+    elif field_named(fd, "albedo_b"): fmt_str(out_buf, written, 31, "Albedo tint B")
     elif field_named(fd, "ao_strength"): fmt_str(out_buf, written, 31, "AO strength")
     elif field_named(fd, "uv_scale"): fmt_str(out_buf, written, 31, "UV scale")
     elif field_named(fd, "emissive_strength"): fmt_str(out_buf, written, 31, "Strength")

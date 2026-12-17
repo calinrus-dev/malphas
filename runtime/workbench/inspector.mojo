@@ -330,9 +330,6 @@ def _draw_component_fields(
         var fnbuf = Array[UInt8, 32](fill=0)
         var fnp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(fnbuf.unsafe_ptr()))
         var fn_len = inspector_field_name(fd, fnp, comp_id == cids.light_cid)
-        if comp_id == 3 and leaf == COL_PACKED_META:
-            fn_len = 0
-            fmt_str(fnp, fn_len, 32, "Material")
         var fn_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(fnp))
 
         if (not match_title and not _matches(state, fn_im, fn_len)) or (
@@ -563,9 +560,6 @@ def draw_inspector_panel(
                     var name = Array[UInt8, 32](fill=0)
                     var np = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(name.unsafe_ptr()))
                     var count = inspector_field_name(fd, np, cid == cids.light_cid)
-                    if cid == 3 and i == 4:
-                        count = 0
-                        fmt_str(np, count, 32, "Material")
                     match_field |= _matches(state, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(np)), count)
                     _ = name.unsafe_ptr()
             if (not match_title and not match_field) or (state.inspector_input.changed_only and not changed):

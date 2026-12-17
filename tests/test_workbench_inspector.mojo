@@ -4,8 +4,9 @@ from std.testing import assert_almost_equal, assert_equal, assert_true
 from abi.host import (
     EVENT_KEY, EVENT_POINTER_BTN, EVENT_POINTER_MOV, EVENT_TEXT_CHAR, KEY_BACKSPACE,
     KEY_ENTER, KEY_ESC, KEY_TAB, MOD_SHIFT, MOUSE_LEFT, MOUSE_RELEASE_BIT, VK_CAP_REBAR,
-    FrameState, HostIoTable, InputEvent, VkCaps,
+    FrameState, GpuTelemetry, HostIoTable, InputEvent, MESH_POOL_BUILTIN, VkCaps,
 )
+from ecs.archetype import entity_index
 from ecs.world import ecs_get_planar_leaf_ptr
 from scene.scene_components import PRIM_CAMERA, PRIM_CUBE, PRIM_POINT_LIGHT, rhi_lookup_scene_comp_ids
 from test_core import (
@@ -16,7 +17,7 @@ from ui.ui import UIPrimitive, UI_KIND_GLYPH_MTSDF, UiRect, ui_begin_frame, ui_e
 from workbench.property_names import draw_tree_name
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.commands import (
-    CMD_ATTACH_SCENE_COMP, CMD_LOAD_SCENE, CMD_REDO, CMD_RESET_PROPERTIES, CMD_SAVE_SCENE,
+    CMD_ATTACH_SCENE_COMP, CMD_CYCLE_MATERIAL, CMD_LOAD_SCENE, CMD_REDO, CMD_RESET_PROPERTIES, CMD_SAVE_SCENE,
     CMD_SET_COLOR, CMD_SET_FIELD_F32, CMD_SET_SCENE_CHOICE, CMD_SET_SELECTION, CMD_SPAWN_PRIMITIVE, CMD_UNDO,
     EditorCommand, editor_dispatch_command,
 )
@@ -36,6 +37,27 @@ def _value(state: EditorWorldState, eid: UInt64, cid: Int, index: Int) raises ->
     var number: Float32 = 0
     assert_true(inspector_read_field_f32(state.ecs, eid, cid, index, number))
     return number
+
+
+def _label_y(s: EditorWorldState, f: FrameState, text: StringSlice) raises -> Float32:
+    # The test atlas emits one glyph per printable non-space character.
+    var expected = text.as_bytes()
+    var cells = Pointer[UIPrimitive, ImmutAnyOrigin](unsafe_from_address=Int(f.ui_primitives_ptr))
+    var matched = 0
+    for i in range(Int(s.ui_ctx.prim_count)):
+        var cell = cells[unsafe_offset=i]
+        if cell.kind != UI_KIND_GLYPH_MTSDF or cell.clip_x1 < Float32(f.fb_width) - s.right_w:
+            matched = 0
+            continue
+        if cell.glyph_or_tex_id + 32 != UInt32(expected[matched]):
+            matched = 0
+            continue
+        matched += 1
+        while matched < len(expected) and expected[matched] == 32:
+            matched += 1
+        if matched == len(expected):
+            return (cell.y0 + cell.y1) * 0.5
+    raise Error(String("Missing inspector label ") + String(text))
 
 
 def main() raises:
@@ -337,6 +359,47 @@ def main() raises:
             y = (cell.y0 + cell.y1) * 0.5
             break
     assert_true(y > 0)
+    # The built-in cube has both a packed base material and an independent PBR tint.
+    var gpu = GpuTelemetry.empty()
+    gpu.mesh_count = 4
+    gpu.reserved0 = MESH_POOL_BUILTIN
+    frame.gpu_telemetry_ptr = UInt64(Int(Pointer(to=gpu)))
+    assert_true(command(state, frame, CMD_SET_COLOR, Int(COLOR_ALBEDO), 0xF9A250FF))
+    send(state, frame, EVENT_POINTER_MOV, 0)
+    _ = _label_y(state, frame, "Albedo tint")
+    _ = _label_y(state, frame, "Base material")
+    var base_y = _label_y(state, frame, "Obsidian titanium")
+    click(state, frame, 1180, base_y)
+    assert_true(state.mat_picker.open)
+    var basalt_y = _label_y(state, frame, "Honed basalt")
+    click(state, frame, 1180, basalt_y)
+    assert_true(not state.mat_picker.open)
+    assert_equal(state.undo.cursor, start + 2)
+    assert_true(command(state, frame, CMD_CYCLE_MATERIAL, 4))
+    assert_equal(state.undo.cursor, start + 2)
+    for step in range(3):
+        if step == 1:
+            assert_true(command(state, frame, CMD_UNDO))
+        if step == 2:
+            assert_true(command(state, frame, CMD_REDO))
+        var handle = 1 if step == 1 else 4
+        send(state, frame, EVENT_POINTER_MOV, 0)
+        _ = _label_y(state, frame, "Honed basalt" if handle == 4 else "Obsidian titanium")
+        assert_equal(scene_color(state.ecs, cube, ids, COLOR_ALBEDO), UInt32(0xF9A250FF))
+        var samples = 0
+        for i in range(Int(state.ui_ctx.prim_count)):
+            var cell = cells[unsafe_offset=i]
+            if cell.kind == 128 and cell.glyph_or_tex_id == entity_index(cube):
+                assert_equal(cell.bg_rgba8, UInt32(handle))
+                samples += 1
+        assert_true(samples > 0)
+    frame.gpu_telemetry_ptr = 0
+    send(state, frame, EVENT_POINTER_MOV, 0)
+    _ = _label_y(state, frame, "Pietra limestone")
+    assert_true(command(state, frame, CMD_UNDO))
+    assert_true(command(state, frame, CMD_UNDO))
+    assert_equal(scene_color(state.ecs, cube, ids, COLOR_ALBEDO), baseline)
+    assert_equal(state.undo.cursor, start)
     # Reject an out-of-range albedo, then correct the same channel as a triplet or section.
     for correction in range(2):
         click(state, frame, 1044, y + 28)
