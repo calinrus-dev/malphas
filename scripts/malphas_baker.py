@@ -2442,7 +2442,10 @@ def main() -> int:
     parser.add_argument("--generate-showcase", action="store_true", help="Generate and bake the Sirius Gallery PBR .glb showcase")
     parser.add_argument("--emit-glb", type=Path, default=Path("build/assets/sirius_gallery.glb"), help="Path for generated showcase .glb")
     parser.add_argument("--normalize-unit", action="store_true", help="Normalize imported meshes into [-0.5, 0.5]^3 unit bounds")
-    parser.add_argument("--instanced", action="store_true", help="Deduplicate glTF meshes and emit MINST001 instances.minst")
+    parser.add_argument(
+        "--instanced", action="store_true",
+        help=f"Share repeated primitives through instances.minst. Split scenes exceeding {MAX_MESH_ASSETS:,} mesh assets.",
+    )
     parser.add_argument("--max-tex-size", type=int, default=256, help="Max power-of-two dimension for decoded glTF PBR textures")
     parser.add_argument("--inspect", type=Path, help="Verify and inspect an existing .mpak archive")
     parser.add_argument("--self-test", action="store_true", help="Run glTF 2.0 node hierarchy + embedded PNG texture roundtrip test")
