@@ -30,7 +30,7 @@ Rebuild both external packs after updating the importers. The suite and the stan
 | Bistro | 123, lanterns | BLEND | 5 | 255 | — |
 | Sponza | 21, dirt decals | BLEND | 4 | 89 | — |
 
-The suite JSON records `bistro_masks` and `blend`. Older Sponza packs omit 8,140 triangles. The full pack has 3,747,018. Bistro keeps its 2,829,226 triangles, including 5,884 on the BLEND path. Its ten emissive texture maps are still missing. These checks cover material references and packed values. Texture sampling, blending at depth discontinuities and transmission need visual tests. Keep historical timings separate whenever pack hashes or rendering work change.
+The suite JSON records `bistro_masks` and `blend`. Older Sponza packs omit 8,140 triangles. The full pack has 3,747,018. Bistro keeps its 2,829,226 triangles, including 5,884 on the BLEND path. The Bistro importer inspects full-resolution RGB before resizing. Eight constant emission maps become linear material values. The suite checks their packed colors and the live Vose count of 20,478 triangles. Two patterned shop signs still lack emission. Sponza also requires 8,098 indexed triangles from the light bulb material. These checks cover material references and packed values. Texture sampling, blending at depth discontinuities and transmission need visual tests. Keep historical timings separate whenever pack hashes or rendering work change.
 
 ## Hall sight lines
 

@@ -63,6 +63,8 @@ def telemetry(cmd, *, env, post=True, rt=True, **kwargs):
         submitted = int(arg("--bench-warmup")) + int(arg("--bench-frames")) + 2
         info += f"SCENE_COVERAGE | sdf={401 * (1-active)} frames={submitted} last_partial=0\n"
         info += "BENCH_LIGHTS | local=0 disabled=1\n"
+        if arg("--pak") == str(bistro.DEFAULT_PAK):
+            info += "SIRIUS VOSE | indexed 20478 emissive triangles\n"
     return subprocess.CompletedProcess(cmd, 0, info, line)
 
 
@@ -163,13 +165,20 @@ class BenchTest(unittest.TestCase):
         self.assertEqual(row["coverage"]["tlas"], 0)
 
     def test_suite_checks_content(self):
-        row = dict(scene_id="sponza", insts=405, tris=3747018, mats=28, meshes=405, pbr_tex=49)
+        row = dict(scene_id="sponza", insts=405, tris=3747018, mats=28, meshes=405, pbr_tex=49, emissive_triangles=8098)
         suite.check_scene(row)
         with self.assertRaises(RuntimeError):
             suite.check_scene(dict(row, insts=401, tris=3738878, meshes=401))
-        for key in ("insts", "tris", "mats", "meshes", "pbr_tex"):
+        for key in ("insts", "tris", "mats", "meshes", "pbr_tex", "emissive_triangles"):
             with self.subTest(key=key), self.assertRaises(RuntimeError):
                 suite.check_scene(dict(row, **{key: 0}))
+
+    def test_bistro_requires_live_emission(self):
+        row = dict(scene_id="bistro", insts=1591, tris=2829226, mats=132, meshes=1591, pbr_tex=264)
+        suite.check_scene(dict(row, emissive_triangles=20478))
+        for count in (None, 0, 20477):
+            with self.assertRaises(RuntimeError):
+                suite.check_scene(dict(row, emissive_triangles=count))
 
     def test_suite_requires_complete_trials(self):
         for rt in (0, 1):

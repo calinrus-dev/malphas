@@ -11,10 +11,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench"))
 import scene_inputs as inputs
 import run_scene_suite as suite
 
+import fetch_bistro
+
 mb = inputs.mb
 
 
 class SceneInputs(unittest.TestCase):
+    def test_emission_before_resize(self):
+        mat = dict(emissiveFactor=[.5, 1, .25], emissiveTexture={"index": 1},
+                   extensions={"KHR_materials_emissive_strength": {"emissiveStrength": 2}})
+        with patch.object(fetch_bistro, "_extract_ktx2_rgba") as decode:
+            decode.return_value.getextrema.return_value = ((255, 255), (128, 128), (0, 0), (0, 255))
+            value = fetch_bistro._emission(mat, Path("."), "light.ktx2", Path("ktx"))
+            self.assertIsNone(decode.call_args.args[2])
+            self.assertEqual(value[::2], (1, 0))
+            self.assertAlmostEqual(value[1], .431721, places=6)
+            decode.return_value.getextrema.return_value = ((254, 255), (0, 0), (0, 0), (255, 255))
+            with patch("sys.stderr"):
+                self.assertEqual(fetch_bistro._emission(mat, Path("."), "sign.ktx2", Path("ktx")), (0, 0, 0))
+
     def test_mask_contract(self):
         flags = [0xff8000] * 132
         materials = []
@@ -31,7 +46,7 @@ class SceneInputs(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"scene.mpak"
-            for issue in ("ok", "legacy", "cutoff", "moved", "blend", "missing", "opaque", "no texture"):
+            for issue in ("ok", "legacy", "cutoff", "moved", "blend", "missing", "opaque", "no texture", "dark"):
                 words = flags.copy()
                 words[1] = {"legacy": 0x8004, "cutoff": 0xff7f04, "blend": 0xff8014,
                             "missing": 0xff8000}.get(issue, words[1])
@@ -41,7 +56,12 @@ class SceneInputs(unittest.TestCase):
                 if issue == "moved":
                     ids[0] = 7
                 data = mb.pack_minst([mb.BakedInstance((0,)*12, 0, m) for m in ids])
-                entries = [("materials_flags.bin", mb.MPAK_KIND_MAT_FLAGS, struct.pack("<132I", *words)),
+                mats = [mb.BakedMaterial((0, 0, 0), 1, tuple(mb._SRGB_TO_LIN[c] for c in inputs.BISTRO_LIGHTS.get(i, (0, 0, 0))), 0)
+                        for i in range(132)]
+                if issue == "dark":
+                    mats[47].emissive = (0, 0, 0)
+                entries = [("materials.mmat", mb.MPAK_KIND_MMAT, mb.pack_mmat(mats)),
+                           ("materials_flags.bin", mb.MPAK_KIND_MAT_FLAGS, struct.pack("<132I", *words)),
                            ("instances.minst", mb.MPAK_KIND_MINST, data)]
                 mb.write_mpak(entries + (textures[:-1] if issue == "no texture" else textures), path)
                 with self.subTest(issue=issue):

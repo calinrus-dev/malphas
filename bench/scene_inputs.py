@@ -15,6 +15,11 @@ MASK_USES = {1: 7, 6: 36, 7: 11, 10: 1, 11: 1, 34: 27, 41: 71, 42: 13, 48: 1, 83
 BISTRO_BLEND = {65: (5, 84), 123: (5, 255)}
 SPONZA_BLEND = {21: (4, 89)}
 
+# Original sRGB values, before any resizing or BC7 encoding.
+BISTRO_LIGHTS = {27: (255, 255, 255), 47: (255, 145, 71), 126: (255, 117, 19), 127: (255, 1, 0),
+                 128: (255, 255, 255), 129: (255, 2, 198), 130: (0, 35, 255), 131: (0, 255, 5)}
+BISTRO_EMISSIVE_TRIANGLES = 20478
+
 
 def check_bistro(path):
     return _check_pack(path, "bistro", 132, 1591, MASK_USES, BISTRO_BLEND)
@@ -64,6 +69,14 @@ def _check_pack(path, scene, material_count, instance_count, masks, blends):
         for i in blended:
             require((flags[i] >> 16) & 255 == blends[i][1], f"BLEND material {i} base alpha changed")
             entry(f"tex/{i}_albedo.ktx2", mb.MPAK_KIND_MTEX, None)
+
+        if scene == "bistro":
+            materials = entry("materials.mmat", mb.MPAK_KIND_MMAT, 32+32*material_count)
+            require(struct.unpack_from("<QII", materials) == (mb.MMAT_MAGIC, mb.ASSET_VERSION, material_count),
+                    "material header changed")
+            for i, rgb in BISTRO_LIGHTS.items():
+                expected = struct.pack("<3f", *(mb._SRGB_TO_LIN[c] for c in rgb))
+                require(materials[48+32*i:60+32*i] == expected, f"emission changed for material {i}")
 
         data = entry("instances.minst", mb.MPAK_KIND_MINST, 32+instance_count*64)
         require(struct.unpack_from("<QII", data) == (mb.MINST_MAGIC, mb.ASSET_VERSION, instance_count),
