@@ -420,6 +420,7 @@ bool trace_secondary_bounce(
             }
         }
 
+        alb = instance_albedo(rpc.bda_sirius_globals, hm.entity_id, alb);
         float nds = max(dot(hn, sun), 0.0f);
         float sun_vis = (nds > 0.02f) ? (trace_visibility_ray(hp + hn * 0.03f, sun, 96.0f) ? 1.0f : 0.0f) : 0.0f;
         float3 direct_irrad = SUN_RADIANCE * sun_scale * (nds * sun_vis * (1.0f / PI));

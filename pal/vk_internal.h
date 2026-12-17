@@ -144,6 +144,15 @@ typedef struct SiriusGlobalsGPU {
 } SiriusGlobalsGPU;
 MALPHAS_STATIC_ASSERT(sizeof(SiriusGlobalsGPU) == 128, "SiriusGlobalsGPU must be 128 bytes");
 
+/* Entity indices use the same domain as the editor and Player worlds. */
+#define SURFACE_CAPACITY 4096u
+#define SCENE_HAS_SURFACES 4u
+typedef struct InstanceSurfaces {
+    uint32_t mask[SURFACE_CAPACITY / 32u];
+    float pbr[SURFACE_CAPACITY][12];
+} InstanceSurfaces;
+MALPHAS_STATIC_ASSERT(sizeof(InstanceSurfaces) == 512u + 4096u * 48u, "Surface upload layout");
+
 typedef struct FramePushConstants128GPU {
     uint64_t bda_camera;
     uint64_t bda_instances;
@@ -523,6 +532,8 @@ void    malphas_vk_mesh_apply_lights(const MalphasVkRenderer* r, GpuLightEnvHead
 void    malphas_vk_mesh_seed_pak_instances(MalphasVkRenderer* r, uint32_t fi, uint32_t* io_dirty, uint32_t* io_draw);
 uint32_t malphas_vk_find_mem_type(const VkPhysicalDeviceMemoryProperties* mp, uint32_t type_bits, VkFlags req);
 void     malphas_vk_make_camera_view_proj(float aspect, float eye_x, float eye_y, float eye_z, float out_m[16]);
+void     malphas_vk_begin_surfaces(MalphasVkRenderer* r, uint32_t fi);
+uint32_t malphas_vk_surface_flags(const MalphasVkRenderer* r, uint32_t fi);
 void     malphas_vk_fill_dirty_packet(DirtyXformPacket* pkt, float tx, float ty, float tz, float sx, float sy, float sz, float yaw_rad, uint32_t gpu_slot, uint32_t entity_id);
 void     malphas_vk_write_ppm(const char* path, const uint8_t* px, uint32_t w, uint32_t h, int32_t fmt);
 #endif /* MALPHAS_VK_INTERNAL_H */

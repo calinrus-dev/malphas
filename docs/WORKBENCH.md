@@ -10,6 +10,10 @@ Run `pixi run build-editor` and `pixi run run-editor` from the repository root. 
 4. Ctrl-click to toggle members and Shift-click to select a range of visible rows. Mixed position and alignment controls appear above the primary object's properties. Individual property edits still affect the primary object. Select siblings for **Group**, **Align** or **Space**. Use **Ungroup** on the group to release the children. Drag a row onto another object to change its parent. Drop preserves world position by default. Hold Shift to retain local coordinates. Cycles are rejected.
 5. Check the History tab after an edit. Ctrl+Z undoes and Ctrl+Shift+Z or Ctrl+Y redoes. History stores up to 32 snapshots including the starting state. A new edit branches from the current revision. If an edit runs out of history memory the editor warns you, keeps the change and discards incompatible redo entries. Save to preserve it. Undo returns to the last complete snapshot.
 
+### Per-instance albedo
+
+Attach **PbrMaterial** to a renderable object or create a primitive. **Surface properties** multiplies its resolved base color by the three linear albedo channels. Set all three to 1 for the original color. The Material menu changes the underlying asset. Editing the tint leaves other instances and the asset pack unchanged. The native renderer accepts the 4,096 entity indices of the editor and Player worlds. Pre-seeded MINST scenes use their packed materials.
+
 ## Place and inspect
 
 - **Grid** toggles the perspective floor reference. **Fit** estimates framing from the selection and its children. The grid emphasizes every fifth division and fades toward the edges. Select an axis for a front, top or side view. **Back** restores the orbit from before the first axis change. **Home** restores the starting orbit. F11 or Shift+Space toggles the enlarged viewport.
@@ -49,7 +53,7 @@ Reset all published catalogs when the active pack changes. Request a redraw afte
 
 ## Checks
 
-`pixi run test-workbench` runs all 13 functional programs as part of `pixi run test`. This includes two in-memory documents, history allocation failure, grouped colliders, playback and recovery. To measure CPU time and PAL allocations with a synthetic frame queue, run the session metrics separately.
+`pixi run test-workbench` runs the functional programs as part of `pixi run test`. This includes two in-memory documents, history allocation failure, grouped colliders, playback and recovery. To measure CPU time and PAL allocations with a synthetic frame queue, run the session metrics separately.
 
 ```sh
 pixi run mojo run -I packages -I modules -I runtime -I tests \

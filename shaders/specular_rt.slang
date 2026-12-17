@@ -180,6 +180,7 @@ float3 trace_specular_ray_rt(float3 ro, float3 rd, float3 sun, float sun_scale, 
                 alb = resolve_albedo(alb, tex_alb, ti.flags);
             }
         }
+        alb = instance_albedo(spc.bda_sirius_globals, hm.entity_id, alb);
         float nds = max(dot(hn, sun), 0.0f);
         float svis = (nds > 0.02f) ? (spec_sun_visible(hp + hn * 0.03f, sun) ? 1.0f : 0.0f) : 0.0f;
         float3 cache_rad = float3(0.0f, 0.0f, 0.0f);

@@ -37,14 +37,13 @@ from renderer.planner import (
     CameraDataGPU,
     build_orbit_camera_gpu,
     build_ortho_2d_camera_gpu,
-    rhi_step_and_sync,
+    rhi_step_and_sync, rhi_sync_frame_inputs,
     write_ortho_2d_camera_gpu,
 )
 from anim_runtime.skin_runtime import skin_runtime_sync, skin_runtime_sync_ecs, skin_runtime_tick
 from scene.scene_components import (
     rhi_register_scene_components,
     rhi_seed_sanctum_lighting,
-    rhi_sync_world_lights_and_env,
     verify_scene_component_layouts,
 )
 from ui.ui import (
@@ -492,7 +491,7 @@ def step_workbench_world(
     )
     if can_try_idle:
         rhi_step_and_sync(state.ecs, frame, vp.w, vp.h, dispatch_fn, has_dispatch)
-        _ = rhi_sync_world_lights_and_env(state.ecs, frame.camera_gpu_ptr)
+        rhi_sync_frame_inputs(state.ecs, frame)
         if state.view_mode != VIEW_MODE_3D and frame.camera_gpu_ptr != 0:
             write_ortho_2d_camera_gpu(
                 Pointer[CameraDataGPU, MutUntrackedOrigin](unsafe_from_address=Int(frame.camera_gpu_ptr)),
@@ -646,7 +645,7 @@ def step_workbench_world(
         state.ecs.sim_running = 0
         state.mode = EDITOR_MODE_PAUSED
         frame.dt_seconds = saved_dt
-    _ = rhi_sync_world_lights_and_env(state.ecs, frame.camera_gpu_ptr)
+    rhi_sync_frame_inputs(state.ecs, frame)
     if state.view_mode != VIEW_MODE_3D and frame.camera_gpu_ptr != 0:
         write_ortho_2d_camera_gpu(
             Pointer[CameraDataGPU, MutUntrackedOrigin](unsafe_from_address=Int(frame.camera_gpu_ptr)),
