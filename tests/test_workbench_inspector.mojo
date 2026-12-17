@@ -172,7 +172,8 @@ def main() raises:
     send(state, frame, EVENT_KEY, KEY_ENTER)
     assert_equal(_value(state, camera, cid, 1), Float32(63.123456))
     click(state, frame, 1180, 321)
-    click(state, frame, 1060, 70)
+    click(state, frame, 1060, 54)  # Defocus on the title above the parent link.
+    assert_equal(state.selected_entity_id, camera)
     assert_equal(_value(state, camera, cid, 1), Float32(63.123456))
     assert_equal(state.undo.cursor, cursor)
 
@@ -676,6 +677,23 @@ def main() raises:
     assert_equal(state.undo.serial, before_invalid)
     assert_equal(_choice(state, group, ids.env_cid, 0), UInt32(2))
     assert_equal(_choice(state, group, ids.env_cid, 8), UInt32(1))
+
+    # Follow the same parent from the inspector and by command, without an undo entry.
+    assert_true(tool(state, frame, String('{"tool":"set_inspector_section","section":2}')))
+    send(state, frame, EVENT_POINTER_MOV, 0)
+    var parent_y = _label_y(state, frame, "Parent")
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 1105, parent_y)
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, 840, parent_y)
+    assert_equal(state.selected_entity_id, group)
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 1105, parent_y, quick_click=True)
+    assert_equal(state.selected_entity_id, state.ecs.root_entity_id)
+    assert_equal(state.inspector_section, UInt32(0))
+    click(state, frame, 1105, parent_y)
+    assert_equal(state.selected_entity_id, state.ecs.root_entity_id)
+    assert_true(tool(state, frame, String('{"tool":"set_selection","entity_id":') + group_id + String('}')))
+    click(state, frame, 1105, parent_y)
+    assert_equal(state.selected_entity_id, state.ecs.root_entity_id)
+    assert_equal(state.undo.serial, before_invalid)
 
     # Glyph cells must end in three dots before the ID and visibility column.
     var glyphs = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(mem))

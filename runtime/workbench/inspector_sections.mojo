@@ -1,15 +1,67 @@
 """Selection-aware property navigation. Search always spans every component."""
 
 from abi.host import FrameState, AllocPagesFn, FreePagesFn
+from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.registry import CompMask256
+from ecs.world import ecs_get_telemetry
 from scene.scene_components import SceneCompIds
 from ui.ui import (
     ICON_CAMERA, ICON_LIGHT, ICON_MATERIAL, ICON_GRID, ICON_COLOR_PICK, ICON_SPHERE,
     ICON_RENDER, ICON_TRANSFORM, UiRect, ui_emit_icon_ctx, ui_id, ui_id_u64,
-    ui_label, ui_next_rect, ui_panel, ui_toggle_pill,
+    UI_BTN_LEFT, UI_CURSOR_POINTER, ui_hit_test, ui_label, ui_next_rect, ui_panel, ui_toggle_pill, ui_tooltip,
 )
-from workbench.commands import CMD_SET_INSPECTOR_SECTION, EditorCommand, editor_dispatch_command
-from workbench.state import EditorWorldState
+from workbench.commands import (
+    CMD_SET_SELECTION, CMD_SET_INSPECTOR_SECTION, EditorCommand, editor_dispatch_command,
+)
+from workbench.hierarchy import editor_entity_icon_and_name
+from workbench.hierarchy_move import tree_parent
+from workbench.state import EditorWorldState, fmt_str, fmt_u64, ui_label_bytes
+
+
+def parent_link(
+    mut state: EditorWorldState, mut frame: FrameState, eid: UInt64, cids: SceneCompIds,
+    crumb: UiRect, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+) -> Bool:
+    """Return true when navigation invalidates the current inspector contents."""
+    var th = state.ui_ctx.theme
+    var sbuf = Array[UInt8, 64](fill=0)
+    var sp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(sbuf.unsafe_ptr()))
+    var sn = 0
+    var parent = tree_parent(state.ecs, eid)
+    var link_color = th.text_secondary
+    if parent != INVALID_ENTITY:
+        var parent_tel = ecs_get_telemetry(state.ecs, parent)
+        var parent_name = editor_entity_icon_and_name(state.ecs, cids, parent, parent_tel.prefab_id, state.meshes)
+        fmt_str(sp, sn, 64, "Parent  /  ")
+        fmt_str(sp, sn, 64, parent_name[1])
+        fmt_str(sp, sn, 64, "  #")
+        fmt_u64(sp, sn, 64, UInt64(entity_index(parent)))
+        link_color = th.text_primary if th.custom_accent != 0 else th.accent
+        var id = ui_id_u64(ui_id("insp_parent"), eid)
+        var hovered = state.add_comp_open == 0 and not state.mat_picker.open and ui_hit_test(state.ui_ctx, crumb)
+        if hovered:
+            state.ui_ctx.input.hot_id = id
+            state.ui_ctx.input.hover_consumed = True
+            state.ui_ctx.input.cursor_shape = UI_CURSOR_POINTER
+            ui_panel(state.ui_ctx, crumb, th.accent_soft, 0, th.radius_sm, 0)
+            ui_tooltip(state.ui_ctx, crumb, String("Select parent"))
+            if state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT):
+                state.ui_ctx.input.active_id = id
+        if state.ui_ctx.input.active_id == id and state.ui_ctx.input.mouse_released(UI_BTN_LEFT):
+            state.ui_ctx.input.active_id = 0
+            if hovered:
+                var select = EditorCommand.make(CMD_SET_SELECTION)
+                select.entity_id = parent
+                if editor_dispatch_command(state, frame, select, alloc_fn, free_fn).ok:
+                    state.tree_selection.clear()
+                    state.pending_pick_click = 0
+                    _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_SET_INSPECTOR_SECTION), alloc_fn, free_fn)
+                    return True
+    else:
+        fmt_str(sp, sn, 64, "Scene root")
+    ui_label_bytes(state.ui_ctx, crumb, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(sp)), sn, link_color, th.font_sm)
+    _ = sbuf.unsafe_ptr()
+    return False
 
 
 def section_id(ids: SceneCompIds, section: UInt32) -> Int:
