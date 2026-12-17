@@ -383,6 +383,8 @@ def bake_bistro_mpak(gltf_path: Path, out_mpak: Path, ktx_bin: Path, max_tex: in
     t0 = time.perf_counter()
     base_dir = gltf_path.parent
     gltf = json.loads(gltf_path.read_text(encoding="utf-8"))
+    mats_desc = gltf.get("materials", [])
+    mb.validate_material_count(len(mats_desc))
     bin_path = base_dir / gltf["buffers"][0]["uri"]
     bin_raw = bin_path.read_bytes()
     bin_mv = memoryview(bin_raw)
@@ -402,10 +404,9 @@ def bake_bistro_mpak(gltf_path: Path, out_mpak: Path, ktx_bin: Path, max_tex: in
     cache_tex_dir = BISTRO_DIR / f"bc7_{max_tex}"
     cache_tex_dir.mkdir(parents=True, exist_ok=True)
 
-    mats_desc = gltf.get("materials", [])
     mat_jobs = []
     materials: list[mb.BakedMaterial] = []
-    for mi, mdesc in enumerate(mats_desc[: mb.MAX_GPU_MATERIALS]):
+    for mi, mdesc in enumerate(mats_desc):
         pbr = mdesc.get("pbrMetallicRoughness", {})
         has_bc = "baseColorTexture" in pbr
         bc = pbr.get("baseColorFactor", [1.0, 1.0, 1.0, 1.0] if has_bc else [0.78, 0.78, 0.78, 1.0])

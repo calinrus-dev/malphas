@@ -348,13 +348,19 @@ def pack_mmesh(mesh: BakedMesh, flags: int = 0) -> bytes:
     return bytes(header + pos_buf + attr_buf + idx_buf + ml_buf)
 
 
+def validate_material_count(count: int) -> None:
+    if count > MAX_GPU_MATERIALS:
+        raise ValueError(f"Scene has {count} materials, exceeding the limit of {MAX_GPU_MATERIALS}")
+
+
 def pack_mmat(materials: list[BakedMaterial]) -> bytes:
     """Packs GpuMaterial32 table into MMAT0001 binary layout."""
-    count = min(len(materials), MAX_GPU_MATERIALS)
+    count = len(materials)
+    validate_material_count(count)
     hdr = struct.pack("<QII4I", MMAT_MAGIC, ASSET_VERSION, count, 0, 0, 0, 0)
     assert len(hdr) == 32
     body = bytearray()
-    for mat in materials[:count]:
+    for mat in materials:
         body.extend(
             struct.pack(
                 "<8f",
@@ -1254,6 +1260,8 @@ def load_gltf_or_glb_instanced(
     else:
         gltf = json.loads(raw.decode("utf-8"))
 
+    mats_desc = gltf.get("materials", [])
+    validate_material_count(len(mats_desc))
     buffers = _read_gltf_buffers(gltf, path.parent, glb_bin)
     images, images_ktx2 = _read_gltf_images(gltf, buffers, path.parent)
     textures = gltf.get("textures", [])
@@ -1281,7 +1289,7 @@ def load_gltf_or_glb_instanced(
         return images_ktx2[sidx] if sidx is not None else None
 
     materials: list[BakedMaterial] = []
-    for mdesc in gltf.get("materials", []):
+    for mdesc in mats_desc:
         pbr = mdesc.get("pbrMetallicRoughness", {})
         bc = pbr.get("baseColorFactor", [1.0, 1.0, 1.0, 1.0])
         rough = float(pbr.get("roughnessFactor", 0.55))
@@ -1995,8 +2003,9 @@ def write_showcase_glb(out_glb: Path) -> None:
 
 
 def pack_mat_flags(materials: list[BakedMaterial]) -> bytes:
+    validate_material_count(len(materials))
     out = bytearray()
-    for mat in materials[:MAX_GPU_MATERIALS]:
+    for mat in materials:
         fl = 0
         if mat.alpha_mask:
             fl |= MAT_FLAG_ALPHA_MASK
@@ -2037,7 +2046,7 @@ def bake_gltf_to_mpak(
         ("manifest.mbak", MPAK_KIND_MANIFEST, pack_manifest(len(meshes), len(materials))),
         ("materials.mmat", MPAK_KIND_MMAT, pack_mmat(materials)),
     ]
-    if any(m.alpha_mask or m.double_sided or m.alpha_blend or m.transmission for m in materials[:MAX_GPU_MATERIALS]):
+    if any(m.alpha_mask or m.double_sided or m.alpha_blend or m.transmission for m in materials):
         entries.append(("materials_flags.bin", MPAK_KIND_MAT_FLAGS, pack_mat_flags(materials)))
 
     if lights:
@@ -2070,7 +2079,7 @@ def bake_gltf_to_mpak(
     tex_count = 0
     embedded_tex = 0
     ktx2_pass = 0
-    for midx, mat in enumerate(materials[:MAX_GPU_MATERIALS]):
+    for midx, mat in enumerate(materials):
         if mat.emission_ktx2 is not None:
             entries.append((f"tex/{midx}_emission.ktx2", MPAK_KIND_MTEX, mat.emission_ktx2))
             tex_count += 1
@@ -2230,6 +2239,29 @@ def run_baker_self_test() -> int:
         assert mesh_flags_in_pack() == 0
         bake_gltf_to_mpak(glb_path, pak_path, mesh_flags=SHOWCASE_MESH_FLAGS)
         assert mesh_flags_in_pack() == MESH_SKYLIGHT
+
+        # Every referenced material must fit in the table or leave the previous pack intact.
+        source = tmp / "materials.gltf"
+        (tmp / "materials.bin").write_bytes(bin_blob)
+        scene = {**doc, "buffers": [{"uri": "materials.bin", "byteLength": len(bin_blob)}]}
+        primitive = doc["meshes"][0]["primitives"][0]
+        for count in (MAX_GPU_MATERIALS - 1, MAX_GPU_MATERIALS, MAX_GPU_MATERIALS + 1):
+            scene["materials"] = doc["materials"] * count
+            scene["meshes"] = [{"primitives": [{**primitive, "material": i} for i in range(count)]}]
+            source.write_text(json.dumps(scene), encoding="utf-8")
+            for instanced in (False, True):
+                previous = pak_path.read_bytes()
+                try:
+                    bake_gltf_to_mpak(source, pak_path, instanced=instanced)
+                except ValueError as exc:
+                    assert count > MAX_GPU_MATERIALS and f"{count} materials" in str(exc), exc
+                    assert str(MAX_GPU_MATERIALS) in str(exc), exc
+                    assert pak_path.read_bytes() == previous
+                else:
+                    assert count <= MAX_GPU_MATERIALS, "accepted too many materials"
+                    data = pak_path.read_bytes()
+                    assert struct.unpack_from("<I", data, data.index(b"MBAK0001") + 16)[0] == count
+                    assert struct.unpack_from("<I", data, data.index(b"MMAT0001") + 12)[0] == count
 
         # Verify BC7 Mode 6 + KTX2 mipmapped packing (4x4 -> 16B, 8x8 -> 4+1+1 = 96B blocks)
         raw_8x8 = bytes([((x * 31 + y * 17) & 255) for y in range(8) for x in range(8) for _ in range(4)])
@@ -2440,7 +2472,8 @@ def inspect_mpak(path: Path) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Offline glTF 2.0 / GLB baker to MPAK0001 archives.")
-    parser.add_argument("--in", dest="in_path", type=Path, help="Input .glb or .gltf asset path")
+    parser.add_argument("--in", dest="in_path", type=Path,
+                        help=f"Input .glb or .gltf asset path (max {MAX_GPU_MATERIALS} declared materials)")
     parser.add_argument("--out", dest="out_path", type=Path, help="Output .mpak archive path")
     parser.add_argument("--generate-showcase", action="store_true", help="Generate and bake the Sirius Gallery PBR .glb showcase")
     parser.add_argument("--emit-glb", type=Path, default=Path("build/assets/sirius_gallery.glb"), help="Path for generated showcase .glb")

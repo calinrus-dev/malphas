@@ -240,6 +240,8 @@ def bake_sponza2022_mpak(gltf_path: Path, out_mpak: Path, ktx_bin: Path, max_tex
     t0 = time.perf_counter()
     base_dir = gltf_path.parent
     gltf = json.loads(gltf_path.read_text(encoding="utf-8"))
+    mats_desc = gltf.get("materials", [])
+    mb.validate_material_count(len(mats_desc))
     buffers_raw = [(base_dir / b["uri"]).read_bytes() for b in gltf["buffers"]]
     bin_mv = memoryview(buffers_raw[0])
 
@@ -255,7 +257,6 @@ def bake_sponza2022_mpak(gltf_path: Path, out_mpak: Path, ktx_bin: Path, max_tex
 
     cache_tex_dir = SPONZA_DIR / f"bc7_{max_tex}"
     cache_tex_dir.mkdir(parents=True, exist_ok=True)
-    mats_desc = gltf.get("materials", [])
     materials: list[mb.BakedMaterial] = []
     mat_jobs = []
     for mi, m in enumerate(mats_desc):
