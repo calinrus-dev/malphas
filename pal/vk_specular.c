@@ -7,6 +7,7 @@
 #if !defined(MALPHAS_RG_STANDALONE)
 
 #include "vk_internal.h"
+#include "vk_alpha_sort.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -395,12 +396,6 @@ void malphas_vk_spec_record_specular(
     sp->spec_init = 1u;
 }
 
-typedef struct AlphaSortItem {
-    uint32_t inst_idx;
-    uint32_t mesh_id;
-    float    dist_sq;
-} AlphaSortItem;
-
 void malphas_vk_spec_record_forward_alpha(
     MalphasVkRenderer* r,
     void*              cb_ptr,
@@ -428,10 +423,11 @@ void malphas_vk_spec_record_forward_alpha(
         cam_x = cam->cam_local_m[0]; cam_y = cam->cam_local_m[1]; cam_z = cam->cam_local_m[2];
     }
 
-    AlphaSortItem items[256];
+    /* The pack loader reserves one item per instance in the same allocation. */
+    AlphaSortItem* items = (AlphaSortItem*)(r->pak_insts + r->pak_inst_count);
     uint32_t n_alpha = 0u;
     const uint32_t mcnt = r->material_count > 0u ? r->material_count : 1u;
-    for (uint32_t i = 0u; i < r->pak_inst_count && n_alpha < 256u; ++i) {
+    for (uint32_t i = 0u; i < r->pak_insts_seeded; ++i) {
         const MinstRecord64* rec = &r->pak_insts[i];
         const uint32_t mid = (rec->mesh_id < r->mesh_count) ? rec->mesh_id : 0u;
         uint32_t is_blend = (r->mesh_alpha_mask && (r->mesh_alpha_mask[mid] & 2u) != 0u) ? 1u : 0u;
@@ -444,22 +440,12 @@ void malphas_vk_spec_record_forward_alpha(
         const float dy = rec->world[7] - cam_y;
         const float dz = rec->world[11] - cam_z;
         items[n_alpha].inst_idx = i;
-        items[n_alpha].mesh_id  = mid;
         items[n_alpha].dist_sq  = dx * dx + dy * dy + dz * dz;
         n_alpha++;
     }
     if (n_alpha == 0u) return;
 
-    /* Back-to-front insertion sort (descending dist_sq, zero heap allocations) */
-    for (uint32_t i = 1u; i < n_alpha; ++i) {
-        AlphaSortItem key = items[i];
-        uint32_t j = i;
-        while (j > 0u && items[j - 1u].dist_sq < key.dist_sq) {
-            items[j] = items[j - 1u];
-            --j;
-        }
-        items[j] = key;
-    }
+    malphas_alpha_sort(items, n_alpha);
 
     VkCommandBuffer cb = (VkCommandBuffer)cb_ptr;
     struct MalphasVkSpecular* sp = r->specular;
@@ -561,7 +547,8 @@ void malphas_vk_spec_record_forward_alpha(
 
     const GpuMeshAsset* assets = (const GpuMeshAsset*)r->buf_mesh_assets.mapped;
     for (uint32_t k = 0u; k < n_alpha; ++k) {
-        const GpuMeshAsset* m = &assets[items[k].mesh_id];
+        const uint32_t mesh = r->pak_insts[items[k].inst_idx].mesh_id;
+        const GpuMeshAsset* m = &assets[mesh < r->mesh_count ? mesh : 0u];
         if (m->index_count == 0u || m->index_bda < r->buf_indices.bda) continue;
         const uint32_t first_idx = (uint32_t)((m->index_bda - r->buf_indices.bda) >> 2u);
         r->cmd_draw_indexed(cb, m->index_count, 1u, first_idx, 0, items[k].inst_idx);
