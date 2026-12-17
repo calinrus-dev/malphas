@@ -1,6 +1,6 @@
 from abi.host import AllocPagesFn, FrameState, FreePagesFn, HostIoTable
 from audio import audio_trigger_modal_impact
-from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
+from ecs.archetype import ENTITY_FLAG_POSITION_SYNCED, INVALID_ENTITY, entity_index, make_entity_id
 from ecs.query import sincos_tile
 from ecs.registry import MAX_COMPONENTS
 from ecs.slab import (
@@ -131,6 +131,27 @@ def _pie_populate_physics(mut state: EditorWorldState, world: EcsWorld, alloc_fn
         elif py > -0.2:
             _ = physics_spawn_body(state.physics, BodyDesc.static_box(Vec3f(px, py, pz), Vec3f(sx, sy, sz), 0.2, 0.7, eid))
     return True
+
+
+def pie_mark_synced_positions(mut state: EditorWorldState):
+    """Mark current rows after the project tick, which may have moved an entity."""
+    if state.mode != EDITOR_MODE_PLAY or state.pie_physics_enabled == 0 or state.physics.storage_ptr == 0:
+        return
+    var wfl = state.physics.u32_col(state.physics.off_flags)
+    var went = state.physics.u64_col(state.physics.off_entity)
+    for idx in range(state.physics.high_water):
+        var flags = wfl[unsafe_offset=idx]
+        if (flags & (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC)) != (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC):
+            continue
+        var id = went[unsafe_offset=idx]
+        if id == 0 or not ecs_is_alive(state.ecs, id):
+            continue
+        var idx_entity = Int(entity_index(id))
+        var rec = state.ecs.entities()[unsafe_offset=idx_entity]
+        if rec.slab_ptr != 0 and (slab_header(rec.slab_ptr)[].comp_mask & COMP_VELOCITY) != 0:
+            # Even sleeping bodies own their positions until the next physics step.
+            state.ecs.entities()[unsafe_offset=idx_entity].depth_and_alive |= ENTITY_FLAG_POSITION_SYNCED
+            slab_header(rec.slab_ptr)[].synced_entities_ptr = state.ecs.entities_ptr
 
 
 def pie_step_physics(mut state: EditorWorldState, dt_sec: Float32):

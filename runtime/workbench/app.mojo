@@ -111,7 +111,7 @@ from workbench.project_updates import sync_updates
 from workbench.play_session import (
     build_mscene_camera, pie_destroy,
     pie_draw_physics_debug_wireframe,
-    pie_step_physics,
+    pie_mark_synced_positions, pie_step_physics,
 )
 from workbench.scene_tree import draw_scene_tree_panel
 from workbench.state import (
@@ -487,6 +487,7 @@ def step_workbench_world(
     var skin_animated = skin_runtime_tick(state.skin, frame, frame.dt_seconds)
     var can_try_idle = (
         state.ecs.sim_running == 0
+        and not state.pie_step_once
         and skin_animated == 0
         and not ai_active
         and state.cam_anim_active == 0
@@ -643,6 +644,7 @@ def step_workbench_world(
     if state.mode == EDITOR_MODE_PLAY:
         pie_step_physics(state, frame.dt_seconds)
         tick_project(state, frame)
+        pie_mark_synced_positions(state)
     else:
         for i in range(4): state.play_keys.keys_down[i] = 0
     var audio_active = (
