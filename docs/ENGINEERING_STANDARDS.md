@@ -13,8 +13,8 @@ Non-negotiable engineering budgets, standalone library isolation rules, whole-fr
 - **Cohesive Splitting:** Split modules along architectural seams (cold control plane vs. hot SIMD data plane, Vulkan bootstrap vs. device vs. pipelines vs. renderer, Wayland vs. XCB vs. lock-free job pool, modular Workbench panels). Never split arbitrarily by line count.
 - **Stable Facades:** Keep thin facades (`packages/ecs/world.mojo`, `packages/vfs/vfs.mojo`, `packages/input/input.mojo`, `packages/sirius/sirius.mojo`, `packages/physics/physics.mojo`, `modules/audio/audio.mojo`, and external `deps/stolas/src/ui/ui.mojo` + `deps/phoenix/src/phx_audio/__init__.mojo`) re-exporting public types and entrypoints so downstream consumers stay decoupled from internal file structure.
 - **Physical Standalone Isolation:**
-  - `packages/math/`, `packages/vfs/`, `packages/input/`, external `deps/stolas/src/ui/`, and external `deps/phoenix/src/phx_audio/` must have **zero** internal engine dependencies (`std.*` + own package only).
-  - `packages/ecs/`, `packages/sirius/`, and `packages/physics/` may import **only** `math` and their own package (zero `abi`, `pal`, `rhi`, `ui`, `vfs`, `audio`, `editor`, or sibling imports).
+  - `packages/math/`, `packages/vfs/`, `packages/input/`, `packages/render_graph/`, external `deps/stolas/src/ui/`, and external `deps/phoenix/src/phx_audio/` must have **zero** internal engine dependencies (`std.*` + own package only).
+  - `packages/ecs/`, `packages/sirius/`, `packages/animation/` and `packages/physics/` may import **only** `math` and their own package (zero `abi`, `pal`, `rhi`, `ui`, `vfs`, `audio`, `editor`, or sibling imports).
   - Verified with the real Mojo compiler inside clean temporary `-I` directories by [`scripts/check_standalone_packages.py`](../scripts/check_standalone_packages.py) (`pixi run test-standalone`, `10/10`).
 - **Unidirectional Dependencies:** Follow the strict layer graph in [`docs/ARCHITECTURE.md`](ARCHITECTURE.md). Runtime modules and `runtime/player/entry_player.mojo` must never import `runtime/workbench/`.
 - **Naming & No Versioning:** Follow [`NAMING_GUIDE.md`](NAMING_GUIDE.md). Code, shaders, tests, scripts, and docs use canonical names (`Sirius` GI, `Planar ECS`, `Edge-cached O(1)`, `Non-fragmenting SparsePool`) and never carry internal version labels (`<Subsystem> vN`), versioned file or identifier suffixes (`*_vN`, `*_new`), or devlog milestone labels. External versions (`Vulkan 1.3`, `Mojo 1.2.0`, `Flecs v4.2.0`) stay explicit. Enforced by `scripts/check_hygiene.py` (`[5/5] Clean Nomenclature Gate`).
@@ -50,7 +50,7 @@ Benchmark reports identify the actual target, sample count and warmup. Keep GPU 
 
 ## 3. Four Explicit Memory Lifetime Arenas
 
-All memory in `src/` originates from PAL virtual page pools (`alloc_pages` / `free_pages`). Ad-hoc heap allocations inside hot loops are forbidden. Every allocation belongs to one of four explicit lifetime arenas:
+The host supplies runtime page storage through PAL virtual page pools (`alloc_pages` / `free_pages`). Ad-hoc heap allocations inside hot loops are forbidden. Every allocation belongs to one of four explicit lifetime arenas:
 
 1. **`Persistent` Arena:**
    - **Lifetime:** Entire process (preserved across live `malphas_reload`).
@@ -92,8 +92,8 @@ Run `pixi run test-baker` for asset importer changes. Implicit and explicit line
 
 Android builds check exact dynamic export names. Test absent and incomplete cores, explicit paths and tick failures separately from successful initialization. Cross-compilation alone does not validate device behavior.
 
-### 5.2. Freestanding Mojo Core, Isolated Libraries & Stress/Fuzzing (`src/`, `tests/`)
-- **Zero Non-Freestanding Symbols:** No Python interop, no OS `stdlib` I/O, no coroutine `parallelize` inside `src/`. Verified statically by [`scripts/check_hygiene.py`](../scripts/check_hygiene.py) and at link time via `llvm-nm -u` in [`scripts/build_core.py`](../scripts/build_core.py).
+### 5.2. Freestanding Mojo Core, Isolated Libraries & Stress/Fuzzing (`packages/`, `modules/`, `runtime/`, `tests/`)
+- **Zero Non-Freestanding Symbols:** No Python interop, no OS `stdlib` I/O, no coroutine `parallelize` in the freestanding core. Verified statically by [`scripts/check_hygiene.py`](../scripts/check_hygiene.py) and at link time via `llvm-nm -u` in [`scripts/build_core.py`](../scripts/build_core.py).
 - **Player distribution:** Verify both extracted POSIX launchers with a clean environment. Require successful core loading, initialization, a simulation tick and shutdown with no world pointer left behind. A PAL probe alone cannot verify the core.
 - **Physical Isolated Compilation (`scripts/check_standalone_packages.py`):** All 10 standalone Mojo packages (`malphas_math`, `malphas_vfs`, `malphas_input`, `malphas_render_graph`, `stolas_ui`, `phoenix_audio`, `malphas_sirius`, `malphas_ecs`, `malphas_physics`, `malphas_animation`) must compile and pass their standalone test suites in isolated temporary `-I` directories.
 - **Optional shader inputs:** Initialize values before conditional decoding. Compile and validate the SPIR-V with `pixi run build-shaders` and check for uninitialized reads.
