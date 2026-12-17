@@ -14,3 +14,4 @@ In the sampled history, 118 of 128 merges had a successful pull request run visi
 - [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)
 - [`.github/PULL_REQUEST_TEMPLATE.md`](../../.github/PULL_REQUEST_TEMPLATE.md)
 - [`CONTRIBUTING.md`](../../CONTRIBUTING.md)
+- [Verification guide](../../docs/CI.md)

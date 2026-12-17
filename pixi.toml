@@ -40,6 +40,7 @@ bench-zeroday = { cmd = "python3 scripts/fetch_zeroday.py --synthetic-emissive &
 
 # Authoritative verification suites (executed in full by GitHub Actions CI)
 test-hygiene = "python3 scripts/check_hygiene.py"
+test-contributions = "python3 -m unittest discover -s tests -p 'test_contribution*.py'"
 test-project-systems = "python3 scripts/test_project_systems.py"
 test-project = "python3 -m unittest discover -s tests -p test_new_project.py"
 test-bench = "python3 -m unittest discover -s tests -p 'test_*_bench.py'"
@@ -55,7 +56,7 @@ test-subsystems = "mojo run -I packages -I modules -I runtime -I deps/stolas/src
 test-audio = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_audio_integration.mojo"
 test-skin-runtime = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_skin_runtime.mojo"
 test-sdk = "python3 scripts/build_sdk.py --test"
-test = { depends-on = ["test-hygiene", "test-project", "test-project-systems", "test-bench", "test-abi", "test-standalone", "test-baker", "test-packages", "test-sdk", "test-mojo", "test-workbench", "test-render-graph", "test-stress", "test-subsystems", "test-audio", "test-skin-runtime"] }
+test = { depends-on = ["test-hygiene", "test-contributions", "test-project", "test-project-systems", "test-bench", "test-abi", "test-standalone", "test-baker", "test-packages", "test-sdk", "test-mojo", "test-workbench", "test-render-graph", "test-stress", "test-subsystems", "test-audio", "test-skin-runtime"] }
 
 [dependencies]
 mojo = ">=1.0"

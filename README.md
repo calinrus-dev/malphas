@@ -160,7 +160,7 @@ Run `pixi run build-android-shaders` with SPIRV-Tools installed. Pass `build/and
 
 ## Cross-Compilation & Release Packaging
 
-The [CI workflow](.github/workflows/ci.yml) separates cross-compilation, packaging and platform-specific checks.
+See [Verifying a contribution](docs/CI.md) for the checks selected by the [CI workflow](.github/workflows/ci.yml), the tested revision and how to investigate a failure.
 
 - **Linux Host (`x86_64`)**: `pixi run build-editor`, `pixi run build-player`, `pixi run build-pal` → `libmalphas_core.so` (`0` editor symbols in player) + `pal_posix`.
 - **Windows x64:** `pixi run build-win64` and `pixi run build-win64-player` build the DLLs. Stage the DLL and shaders with the Windows host before running `python3 scripts/package_dist.py --win64-zip`. Inspect the archive for both resources.
