@@ -4,6 +4,11 @@ from std.utils import StaticTuple
 from ui.ui import UiColorPickerState
 
 
+def numeric_error_id(cid: Int, index: Int) -> UInt64:
+    """The inspector owner scopes the entity. Reserve zero for no warning."""
+    return (UInt64(cid + 1) << 32) | UInt64(index)
+
+
 struct InspectorInput(Copyable, Movable):
     var search: StaticTuple[UInt8, 48]
     var length: Int32
@@ -35,3 +40,20 @@ struct InspectorInput(Copyable, Movable):
         self.color_revision = 0
         self.color_entity = 0
         self.invalid_hex = False
+
+    def accept_numeric(mut self, cid: Int, first: Int = -1, count: Int = 1):
+        """Dismiss only the warning covered by this field, triplet or section write."""
+        if self.error_id >> 32 != UInt64(cid + 1):
+            return
+        var index = Int(UInt32(self.error_id))
+        if first < 0 or first <= index < first + count:
+            self.error_id = 0
+
+    def accept_transform(mut self, axes: UInt8, scale: Bool, yaw: Bool):
+        for i in range(3):
+            if (axes & (UInt8(1) << UInt8(i))) != 0:
+                self.accept_numeric(0, i)
+        if scale:
+            self.accept_numeric(3, 0, 3)
+        if yaw:
+            self.accept_numeric(3, 3)

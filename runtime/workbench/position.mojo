@@ -9,6 +9,7 @@ from workbench.commands import (
     CMD_SET_FIELD_F32, CMD_ERR_FAILED, EditorCommand, editor_dispatch_command,
 )
 from workbench.state import EditorWorldState, LOG_WARN, editor_log, fmt_f32, fmt_str, ui_label_bytes
+from workbench.inspector_input import numeric_error_id
 from workbench.inspector_values import PropertyRange, inspector_write_field_f32, cone_cosine, cone_degrees
 
 
@@ -74,6 +75,7 @@ def draw_numeric_field(
     limits: PropertyRange, can_reset: Bool, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
     direction_axis: Bool = False, cone: Bool = False,
 ):
+    var warning = numeric_error_id(cid, index)
     var current = cone_degrees(stored) if cone else stored
     var domain = PropertyRange(0, 90, 0.25) if cone else limits
     var th = state.ui_ctx.theme
@@ -129,7 +131,7 @@ def draw_numeric_field(
             if state.inspector_input.modified and not state.ui_ctx.input.text_edit.cancelled:
                 # The widget clamps and rounds. Validate its raw buffer before writing.
                 if not state.ui_ctx.input.text_edit.parse_f32(value) or value < domain.low or value > domain.high:
-                    state.inspector_input.error_id = id
+                    state.inspector_input.error_id = warning
                     editor_log(state, LOG_WARN, "Invalid property value. Check the range.")
                 else:
                     commit = value != current
@@ -153,10 +155,9 @@ def draw_numeric_field(
             value = stored if dragging else cone_cosine(value)
         cmd.f0 = default_value if reset else value
         var result_cmd = editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn)
-        state.inspector_input.error_id = 0
         if not result_cmd.ok and result_cmd.err_code == CMD_ERR_FAILED:
-            state.inspector_input.error_id = id
-    if state.inspector_input.error_id == id:
+            state.inspector_input.error_id = warning
+    if state.inspector_input.error_id == warning:
         var buf = Array[UInt8, 64](fill=0)
         var p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
         var n = 0

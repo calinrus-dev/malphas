@@ -17,7 +17,7 @@ from workbench.property_names import draw_tree_name
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.commands import (
     CMD_ATTACH_SCENE_COMP, CMD_LOAD_SCENE, CMD_REDO, CMD_RESET_PROPERTIES, CMD_SAVE_SCENE,
-    CMD_SET_FIELD_F32, CMD_SET_SCENE_CHOICE, CMD_SPAWN_PRIMITIVE, CMD_UNDO,
+    CMD_SET_COLOR, CMD_SET_FIELD_F32, CMD_SET_SCENE_CHOICE, CMD_SPAWN_PRIMITIVE, CMD_UNDO,
     EditorCommand, editor_dispatch_command,
 )
 from workbench.inspector import inspector_read_field_f32
@@ -134,6 +134,16 @@ def main() raises:
     assert_true(state.inspector_input.error_id != 0)
     assert_equal(state.status_len, prior_status)
     assert_equal(state.undo.cursor, cursor + 1)
+    # Corrections can arrive through the bus without reopening the text editor.
+    var warning = state.inspector_input.error_id
+    assert_true(command(state, frame, CMD_SET_FIELD_F32, cid, 2, 0, 0.1))
+    assert_equal(state.inspector_input.error_id, warning)
+    assert_true(command(state, frame, CMD_SET_FIELD_F32, cid, 1, 0, 45))
+    send(state, frame, EVENT_POINTER_MOV, 0)
+    assert_equal(_value(state, camera, cid, 1), Float32(45))
+    assert_equal(state.inspector_input.error_id, UInt64(0))
+    assert_true(command(state, frame, CMD_UNDO))
+    assert_true(command(state, frame, CMD_UNDO))
     click(state, frame, 1180, 321)
     send(state, frame, EVENT_KEY, KEY_ESC)
 
@@ -205,6 +215,27 @@ def main() raises:
             y = (cell.y0 + cell.y1) * 0.5
             break
     assert_true(y > 0)
+    # Reject an out-of-range albedo, then correct the same channel as a triplet or section.
+    for correction in range(2):
+        click(state, frame, 1044, y + 28)
+        for _ in range(7):
+            send(state, frame, EVENT_KEY, KEY_BACKSPACE)
+        send(state, frame, EVENT_TEXT_CHAR, 57)
+        send(state, frame, EVENT_KEY, KEY_ENTER)
+        warning = state.inspector_input.error_id
+        assert_true(warning != 0)
+        assert_true(not command(state, frame, CMD_SET_FIELD_F32, colors, 0, 0, -1))
+        assert_true(command(state, frame, CMD_SET_COLOR, Int(COLOR_EMISSION), 0xFFAABBFF))
+        assert_equal(state.inspector_input.error_id, warning)
+        if correction == 0:
+            assert_true(command(state, frame, CMD_SET_COLOR, Int(COLOR_ALBEDO), 0xFF0033FF))
+        else:
+            assert_true(command(state, frame, CMD_RESET_PROPERTIES, colors))
+        assert_equal(state.inspector_input.error_id, UInt64(0))
+        assert_true(command(state, frame, CMD_UNDO))
+        assert_true(command(state, frame, CMD_UNDO))
+        send(state, frame, EVENT_POINTER_MOV, 0)
+    assert_equal(state.undo.cursor, start)
     click(state, frame, 1180, y)
     assert_true(state.inspector_input.picker.open)
     send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 545, 320, quick_click=True)
