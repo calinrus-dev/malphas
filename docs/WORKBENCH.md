@@ -38,6 +38,8 @@ Select a light or attach **Point light** using **+ Components**. **Enabled** inc
 
 Agents can issue `{"tool":"set_light","field":"intensity","value":35.5}` on the selection or supply `entity_id`. Fields include `enabled` (0 or 1), `kind` (0 directional, 1 point, 2 spot, 3 area), `color_r`, `color_g`, `color_b`, `intensity`, `range`, `dir_x`, `dir_y` and `dir_z`. Inspector and agent edits share the same validation, undo and redo.
 
+For a spot light, set **Inner cone (deg)** below **Outer cone (deg)** between 0 and 90 degrees. The inspector and `set_light` fields `inner_deg` and `outer_deg` use degrees. The ECS retains cosines. **Cast shadows** (`shadows` set to 0 or 1) requests a shadow ray when local RT shadows are enabled and the six-ray per-pixel budget permits it. The SDF path has no local shadows.
+
 ## Files and playback
 
 | Action | Input | Result |

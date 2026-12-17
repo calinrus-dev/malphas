@@ -1,5 +1,6 @@
 """Editable domains for the reflected scene components."""
 
+from std.math import acos, cos
 from ecs.archetype import entity_index
 from ecs.registry import (
     DTYPE_F32, DTYPE_U32, FIELD_FLAG_UI_READONLY, FIELD_LEAF_SHIFT, FieldDesc,
@@ -14,7 +15,7 @@ from ecs.world import (
 )
 from scene.scene_components import (
     SceneCompIds, SceneLight, SceneCamera, SceneEnvironment, PbrMaterial, LIGHT_KIND_POINT,
-    LIGHT_FLAG_ENABLED, rhi_lookup_scene_comp_ids,
+    LIGHT_FLAG_ENABLED, LIGHT_FLAG_CAST_SHADOWS, rhi_lookup_scene_comp_ids,
 )
 from workbench.property_names import field_named
 
@@ -51,13 +52,22 @@ def write_choice(mut world: EcsWorld, eid: UInt64, cid: Int, i: Int, value: UInt
 
 
 def write_light_flag(mut world: EcsWorld, eid: UInt64, cid: Int, bit: UInt32, enabled: UInt32) -> Bool:
-    if cid < 0 or bit != LIGHT_FLAG_ENABLED or enabled > 1:
+    if cid < 0 or (bit != LIGHT_FLAG_ENABLED and bit != LIGHT_FLAG_CAST_SHADOWS) or enabled > 1:
         return False
     var addr = ecs_get_planar_leaf_ptr(world, eid, cid, 11)
     if addr == 0:
         return False
     var flags = Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(addr))[]
     return write_choice(world, eid, cid, 11, (flags | bit) if enabled == 1 else (flags & ~bit))
+
+
+def cone_degrees(cosine: Float32) -> Float32:
+    return acos(min(max(cosine, Float32(0)), Float32(1))) * Float32(57.2957795)
+
+
+def cone_cosine(degrees: Float32) -> Float32:
+    # Preserve the exact 90-degree boundary despite Float32 rounding of pi/2.
+    return max(cos(degrees * Float32(0.0174532925)), Float32(0))
 
 
 def has_numeric_defaults(cid: Int, ids: SceneCompIds) -> Bool:
@@ -114,6 +124,8 @@ def numeric_range(cid: Int, ids: SceneCompIds, fd: FieldDesc) -> PropertyRange:
             return PropertyRange(0.1, 100000, 0.02)
         if field_named(fd, "intensity"):
             return positive
+        if field_named(fd, "inner_cos") or field_named(fd, "outer_cos"):
+            return unit
         if field_named(fd, "color_r") or field_named(fd, "color_g") or field_named(fd, "color_b"):
             return unit
         return PropertyRange(-1, 1, 0.005)
@@ -207,6 +219,12 @@ def inspector_write_field_f32(
             if new_val < domain.low or new_val > domain.high:
                 return False
         if comp_id == scene.light_cid and not resetting_section:
+            if field_idx == 9 or field_idx == 10:
+                # Angles increase as their cosines decrease. Guard raw field commands too.
+                var other_addr = ecs_get_planar_leaf_ptr(world, eid, comp_id, 10 if field_idx == 9 else 9)
+                var other = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(other_addr))[]
+                if (field_idx == 9 and new_val <= other) or (field_idx == 10 and new_val >= other):
+                    return False
             if 6 <= field_idx <= 8:
                 # The shader normalizes the vector. Reject zero length before changing any leaf.
                 var length_sq: Float32 = 0

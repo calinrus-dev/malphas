@@ -44,7 +44,7 @@ from scene.scene_components import (
     SceneAnimator,
     SceneCamera,
     SceneEnvironment,
-    SceneLight, LIGHT_FLAG_ENABLED,
+    SceneLight, LIGHT_FLAG_ENABLED, LIGHT_FLAG_CAST_SHADOWS,
     ecs_spawn_primitive,
     rhi_register_scene_components,
     rhi_lookup_scene_comp_ids,
@@ -436,6 +436,7 @@ def editor_dispatch_command(
                     changed |= inspector_write_field_f32(state.ecs, eid, cid, i, value, resetting_section=True)
             elif cid == ids.light_cid and i == 11:
                 changed |= write_light_flag(state.ecs, eid, cid, LIGHT_FLAG_ENABLED, 1)
+                changed |= write_light_flag(state.ecs, eid, cid, LIGHT_FLAG_CAST_SHADOWS, 1)
             elif options > 0 and Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(addr))[] < UInt32(options):
                 changed |= write_choice(state.ecs, eid, cid, i, choice_default(cid, ids))
         if not changed:
