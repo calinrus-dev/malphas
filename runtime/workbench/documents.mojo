@@ -9,21 +9,13 @@ from ui.ui import (
 from workbench.commands import (
     CMD_LOAD_SCENE, CMD_SAVE_SCENE, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command,
 )
-from workbench.play_session import camera_changed, scene_path
+from workbench.play_session import document_dirty, scene_path
 from workbench.state import ui_label_bytes, EDITOR_MODE_EDIT, LOG_WARN, EditorWorldState, editor_set_status
 from workbench.state_fmt import fmt_str, fmt_u64
-from workbench.undo import current_revision
 
 comptime FILE_SAVE_AS: UInt8 = 1
 comptime FILE_OPEN: UInt8 = 2
 comptime FILE_CONFIRM: UInt8 = 3
-
-
-def document_dirty(state: EditorWorldState) -> Bool:
-    return (
-        current_revision(state.undo) != state.document.saved or state.document.flags() != state.document.saved_flags
-        or camera_changed(state, state.document.saved_camera)
-    )
 
 
 def document_can_close(state: EditorWorldState) -> Bool:
@@ -65,6 +57,16 @@ def begin_file_dialog(mut state: EditorWorldState, mode: UInt8):
     state.ui_ctx.input.text_edit.begin(field, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.cmd_palette_buf))), 0)
 
 
+def run_file_action(
+    mut state: EditorWorldState, mut frame: FrameState, action: UInt16,
+    alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+):
+    if state.document.untitled:
+        begin_file_dialog(state, FILE_SAVE_AS if action == CMD_SAVE_SCENE else FILE_OPEN)
+        return
+    _ = editor_dispatch_command(state, frame, EditorCommand.make(action, CMD_SRC_HUMAN), alloc_fn, free_fn)
+
+
 def finish_file_dialog(mut state: EditorWorldState):
     state.file_mode = 0
     state.cmd_palette_len = 0
@@ -84,21 +86,19 @@ def submit_filename(
         state.file_mode = FILE_CONFIRM
         state.layout_dirty = 1
         return False
-    var old = state.document.name
-    var old_n = state.document.name_len
+    var old = state.document
+    state.document.untitled = False
     for i in range(n):
         state.document.name[i] = ptr[unsafe_offset=i]
     state.document.name_len = Int32(n)
     var cmd = EditorCommand.make(CMD_LOAD_SCENE if state.file_mode == FILE_OPEN else CMD_SAVE_SCENE, CMD_SRC_HUMAN)
     var ok = editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn).ok
     if not ok:
-        state.document.name = old
-        state.document.name_len = old_n
+        state.document = old
     elif state.file_mode == FILE_OPEN:
         # The command reads the new name. Undo must return to the previous destination.
         var i = Int(state.undo.cursor)
-        state.undo.entries[i].other_document.name = old
-        state.undo.entries[i].other_document.name_len = old_n
+        state.undo.entries[i].other_document = old
     finish_file_dialog(state)
     return ok
 
@@ -157,6 +157,9 @@ def draw_document_name(mut state: EditorWorldState, rect: UiRect) -> Float32:
     var buf = scene_path(state)
     var p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
     var n = 12 if state.document.name_len == 0 else Int(state.document.name_len) + 7
+    if state.document.untitled:
+        n = 0
+        fmt_str(p, n, 40, "Untitled")
     var changed = document_dirty(state)
     if changed:
         fmt_str(p, n, 40, " *")

@@ -62,7 +62,7 @@ from workbench.commands import (
     CMD_FLAG_HAS_YAW,
     CMD_FLAG_HAS_Z,
     CMD_FOCUS_SELECTED,
-    CMD_LOAD_SCENE,
+    CMD_LOAD_SCENE, CMD_NEW_SCENE, CMD_ERR_UNSAVED,
     CMD_PLAY_STOP,
     CMD_PLAY_TOGGLE,
     CMD_REDO,
@@ -208,6 +208,7 @@ def _err_str(code: UInt32) -> StaticString:
     if code == CMD_ERR_WRITES_LOCKED: return "writes_locked"
     if code == CMD_ERR_PIE_ACTIVE: return "pie_active"
     if code == CMD_ERR_INVALID_ENTITY: return "invalid_entity"
+    if code == CMD_ERR_UNSAVED: return "unsaved_changes"
     if code == CMD_ERR_NON_FINITE: return "non_finite_value"
     return "command_failed"
 
@@ -668,6 +669,8 @@ def ai_execute_tool_json(
         cmd.kind = CMD_PLAY_TOGGLE
     elif _bytes_eq(tim, tlen, "play_stop"):
         cmd.kind = CMD_PLAY_STOP
+    elif _bytes_eq(tim, tlen, "new_scene"):
+        cmd.kind = CMD_NEW_SCENE
     elif _bytes_eq(tim, tlen, "save_scene"):
         cmd.kind = CMD_SAVE_SCENE
     elif _bytes_eq(tim, tlen, "load_scene"):

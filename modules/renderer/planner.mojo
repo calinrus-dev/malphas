@@ -4,7 +4,7 @@ from abi.host import (
     DispatchJobsFn,
     FrameState, HostIoTable, HostRenderTable,
     FRAME_FLAG_CAMERA_WRITTEN,
-    FRAME_FLAG_SIM_RUNNING,
+    FRAME_FLAG_SIM_RUNNING, FRAME_FLAG_SCENE_WRITTEN,
 )
 from scene.scene_components import PROJ_ORTHOGRAPHIC, SceneCamera, SURFACE_BYTES, rhi_sync_world_lights_and_env
 from math.vec import TILE_WIDTH, TileF32
@@ -575,6 +575,7 @@ def rhi_step_and_sync(
         world.sim_running,
     )
     frame.active_entity_count = active_gpu
+    frame.frame_flags |= FRAME_FLAG_SCENE_WRITTEN
 
 
 def verify_rhi_layouts():

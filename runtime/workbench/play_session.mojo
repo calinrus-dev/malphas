@@ -7,12 +7,12 @@ from ecs.slab import (
     COL_LOCAL_X, COL_WORLD_X, COL_WORLD_Y, COL_WORLD_Z,
     COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z,
     COL_VEL_X, COL_VEL_Y, COL_VEL_Z,
-    COMP_RENDER, COMP_VELOCITY, COMP_DISABLED, COMP_PREFAB,
+    COMP_RENDER, COMP_VELOCITY, COMP_DISABLED, COMP_PREFAB, COMP_TRANSFORM, COMP_WORLD,
     slab_col_f32, slab_has_col, slab_header,
 )
 from ecs.world import (
     EcsWorld, ecs_get_telemetry, ecs_is_alive, ecs_mark_all_sim_dirty, ecs_propagate_waves,
-    ecs_set_local_pos, ecs_world_destroy, ecs_world_snapshot_save,
+    ecs_set_local_pos, ecs_spawn_archetype, ecs_world_init, ecs_world_destroy, ecs_world_snapshot_save,
 )
 from math.vec import TileF32, Vec3f
 from physics import (
@@ -53,11 +53,11 @@ from workbench.state import (
     LOG_WARN,
     PIE_DEFAULT_SNAP_BYTES,
     UNDO_MAX_SNAP_BYTES,
-    EditorWorldState,
+    EditorWorldState, SceneDocument,
     editor_set_status,
 )
 from workbench.hierarchy_move import tree_parent
-from workbench.undo import stage_snapshot, current_revision, undo_push, undo_seal_coalesce
+from workbench.undo import copy_scene_types, stage_snapshot, current_revision, undo_push, undo_seal_coalesce
 from workbench.state_fmt import fmt_str, fmt_bytes
 
 
@@ -362,11 +362,65 @@ def camera_changed(state: EditorWorldState, cam: MsceneCamera) -> Bool:
     )
 
 
+def document_dirty(state: EditorWorldState) -> Bool:
+    return (
+        current_revision(state.undo) != state.document.saved or state.document.flags() != state.document.saved_flags
+        or camera_changed(state, state.document.saved_camera)
+    )
+
+
 def _mark_saved(mut state: EditorWorldState, epoch: UInt32):
     state.document.saved_epoch = epoch
     state.document.saved = current_revision(state.undo)
     state.document.saved_flags = state.document.flags()
     state.document.saved_camera = build_mscene_camera(state)
+
+
+def scene_create_empty(
+    mut state: EditorWorldState, mut frame: FrameState, action: UInt16,
+    alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+) -> Bool:
+    # Prepare the logical root and its history entry before replacing any live data.
+    var incoming = EcsWorld.empty()
+    if ecs_world_init(incoming, alloc_fn, 0, Int(state.ecs.max_entities), free_fn) != 0:
+        return False
+    if not copy_scene_types(state.ecs, incoming, alloc_fn, free_fn):
+        ecs_world_destroy(incoming, free_fn)
+        return False
+    var root = ecs_spawn_archetype(
+        incoming, alloc_fn, free_fn, COMP_TRANSFORM | COMP_WORLD, 0, INVALID_ENTITY, 0, 0, 0,
+    )
+    if root == INVALID_ENTITY:
+        ecs_world_destroy(incoming, free_fn)
+        return False
+    incoming.root_entity_id = root
+    # A previous allocation failure can leave a saved world without a history entry.
+    if state.undo.cursor < 0 or state.undo.failed:
+        if not undo_push(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn):
+            ecs_world_destroy(incoming, free_fn)
+            return False
+        state.document.saved = current_revision(state.undo)
+    if not undo_push(state.undo, incoming, root, alloc_fn, free_fn, 0, action):
+        ecs_world_destroy(incoming, free_fn)
+        return False
+    var i = Int(state.undo.cursor)
+    state.undo.entries[i].other_document = state.document
+    state.undo.entries[i].other_camera = build_mscene_camera(state)
+    ecs_world_destroy(state.ecs, free_fn)
+    state.ecs = incoming^
+    state.document = SceneDocument.empty()
+    state.document.untitled = True
+    frame.sirius_guiding_enabled = state.document.guiding
+    state.cam_anim_active = 0
+    state.pending_pick_click = 0
+    state.has_previous_orbit = False
+    state.tree_selection.clear()
+    state.selected_entity_id = root
+    state.hovered_entity_id = INVALID_ENTITY
+    _mark_saved(state, 0)
+    state.layout_dirty = 1
+    editor_set_status(state, "New scene")
+    return True
 
 
 def scene_save_mscene_path(
@@ -523,6 +577,9 @@ def scene_load_mscene_path(
 def scene_save_default(
     mut state: EditorWorldState, frame: FrameState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn
 ) -> Int32:
+    if state.document.untitled:
+        editor_set_status(state, "Choose a scene name first", LOG_WARN)
+        return VFS_ERR_NULL
     var p = scene_path(state)
     var rc = scene_save_mscene_path(
         state, frame, alloc_fn, free_fn,
@@ -535,6 +592,9 @@ def scene_save_default(
 def scene_load_default(
     mut state: EditorWorldState, mut frame: FrameState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn
 ) -> Int32:
+    if state.document.untitled:
+        editor_set_status(state, "Choose a scene name first", LOG_WARN)
+        return VFS_ERR_NULL
     var p = scene_path(state)
     var rc = scene_load_mscene_path(
         state, frame, alloc_fn, free_fn,

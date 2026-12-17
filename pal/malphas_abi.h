@@ -36,6 +36,7 @@ extern "C" {
 #define MALPHAS_FRAME_FLAG_CAMERA_WRITTEN 1u
 #define MALPHAS_FRAME_FLAG_SHOW_GUIDES    2u
 #define MALPHAS_FRAME_FLAG_SIM_RUNNING    4u
+#define MALPHAS_FRAME_FLAG_SCENE_WRITTEN  8u /* The submitted instance count can be zero. */
 
 /* Input event kinds (forwarded from Stolas ABI) */
 #define MALPHAS_EVENT_NONE           STOLAS_EVENT_NONE

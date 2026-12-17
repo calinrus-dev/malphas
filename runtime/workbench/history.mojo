@@ -7,7 +7,7 @@ from workbench.commands import (
     CMD_SPAWN, CMD_SPAWN_CHILD, CMD_SPAWN_PRIMITIVE, CMD_DUPLICATE, CMD_DELETE,
     CMD_SET_TRANSFORM, CMD_SET_FIELD_F32, CMD_SET_SCENE_CHOICE, CMD_RESET_PROPERTIES,
     CMD_SET_COLOR, CMD_CYCLE_MATERIAL, CMD_TOGGLE_VELOCITY, CMD_TOGGLE_DATA, CMD_SET_VISIBILITY,
-    CMD_CHECKPOINT_RESTORE, CMD_LOAD_SCENE, CMD_ATTACH_SCENE_COMP, CMD_REPARENT,
+    CMD_CHECKPOINT_RESTORE, CMD_LOAD_SCENE, CMD_NEW_SCENE, CMD_ATTACH_SCENE_COMP, CMD_REPARENT,
     CMD_GROUP, CMD_UNGROUP, CMD_REPLACE_MESH, CMD_SET_LIGHT_FLAG,
 )
 from workbench.state import EditorWorldState, fmt_str, fmt_u64, ui_label_bytes
@@ -44,6 +44,8 @@ def describe_edit(action: UInt16) -> StaticString:
         return "Change visibility"
     if action == CMD_CHECKPOINT_RESTORE:
         return "Restore checkpoint"
+    if action == CMD_NEW_SCENE:
+        return "New scene"
     if action == CMD_LOAD_SCENE:
         return "Open scene"
     if action == CMD_REPARENT:
@@ -81,7 +83,7 @@ def draw_history(mut state: EditorWorldState, rect: UiRect):
             if item.selected_eid != INVALID_ENTITY:
                 fmt_str(p, n, 96, "    Selection #")
                 fmt_u64(p, n, 96, UInt64(entity_index(item.selected_eid)))
-            if item.revision == state.document.saved:
+            if not state.document.untitled and item.revision == state.document.saved:
                 fmt_str(p, n, 96, "    Saved")
         var color = th.accent if active else (th.text_muted if i > Int(state.undo.cursor) else th.text_primary)
         ui_label_bytes(state.ui_ctx, row, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p)), n, color, th.font_sm)

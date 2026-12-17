@@ -87,6 +87,8 @@ def editor_entity_icon_and_name(world: EcsWorld, cids: SceneCompIds, eid: UInt64
         return (ICON_SIRIUS, StaticString("Environment"))
     if (arch.comp_mask & COMP_RENDER) != 0:
         return (ICON_CUBE, StaticString("Primitive"))
+    if eid == world.root_entity_id:
+        return (ICON_GRID, StaticString("Scene root"))
     return (ICON_GRID, StaticString("Group"))
 
 

@@ -78,7 +78,7 @@ from workbench.play_session import (
     pie_enter,
     pie_stop,
     pie_toggle_pause,
-    scene_load_default,
+    document_dirty, scene_create_empty, scene_load_default,
     scene_save_default,
 )
 from workbench.state import (
@@ -145,6 +145,7 @@ comptime CMD_GROUP: UInt16 = 43
 comptime CMD_UNGROUP: UInt16 = 44
 comptime CMD_SET_COLOR: UInt16 = 48
 comptime CMD_SET_LIGHT_FLAG: UInt16 = 49
+comptime CMD_NEW_SCENE: UInt16 = 50
 
 comptime CMD_FLAG_HAS_X: UInt8 = 1 << 0
 comptime CMD_FLAG_HAS_Y: UInt8 = 1 << 1
@@ -162,6 +163,7 @@ comptime CMD_ERR_INVALID_ENTITY: UInt32 = 3
 comptime CMD_ERR_NON_FINITE: UInt32 = 4
 comptime CMD_ERR_FAILED: UInt32 = 5
 comptime CMD_ERR_HISTORY: UInt32 = 6
+comptime CMD_ERR_UNSAVED: UInt32 = 7
 
 
 @fieldwise_init
@@ -230,7 +232,7 @@ def _cmd_is_scene_mutation(kind: UInt16) -> Bool:
         or kind == CMD_ALIGN or kind == CMD_DISTRIBUTE or kind == CMD_REPLACE_MESH
         or kind == CMD_DELETE or kind == CMD_SET_TRANSFORM or kind == CMD_SET_FIELD_F32
         or kind == CMD_TOGGLE_VELOCITY or kind == CMD_TOGGLE_DATA or kind == CMD_CYCLE_MATERIAL
-        or kind == CMD_SET_VISIBILITY or kind == CMD_LOAD_SCENE or kind == CMD_SAVE_SCENE
+        or kind == CMD_SET_VISIBILITY or kind == CMD_LOAD_SCENE or kind == CMD_SAVE_SCENE or kind == CMD_NEW_SCENE
         or kind == CMD_UNDO or kind == CMD_REDO or kind == CMD_CHECKPOINT_RESTORE
     )
 
@@ -238,7 +240,8 @@ def _cmd_is_scene_mutation(kind: UInt16) -> Bool:
 def _swap_open_document(mut state: EditorWorldState, mut frame: FrameState, i: Int):
     # Cross the boundary only after the world restore succeeds. Ordinary edits
     # keep the current destination, including a later Save As.
-    if state.undo.entries[i].action == CMD_LOAD_SCENE:
+    var action = state.undo.entries[i].action
+    if action == CMD_LOAD_SCENE or action == CMD_NEW_SCENE:
         var previous = state.undo.entries[i].other_document
         state.undo.entries[i].other_document = state.document
         var camera = state.undo.entries[i].other_camera
@@ -271,6 +274,17 @@ def editor_dispatch_command(
             return CommandResult.fail(CMD_ERR_WRITES_LOCKED)
         if state.mode != EDITOR_MODE_EDIT and is_mut and cmd.kind != CMD_PLAY_TOGGLE and cmd.kind != CMD_PLAY_STOP:
             return CommandResult.fail(CMD_ERR_PIE_ACTIVE)
+    if state.mode != EDITOR_MODE_EDIT and (cmd.kind == CMD_SAVE_SCENE or cmd.kind == CMD_LOAD_SCENE or cmd.kind == CMD_NEW_SCENE):
+        editor_set_status(state, "Stop playback first", LOG_WARN)
+        return CommandResult.fail(CMD_ERR_PIE_ACTIVE)
+
+    if cmd.kind == CMD_NEW_SCENE:
+        if state.file_mode != 0 or state.gizmo_drag_axis != 0 or state.asset_drag_active != 0:
+            return CommandResult.fail()
+        if document_dirty(state):
+            editor_set_status(state, "Save changes before creating a scene", LOG_WARN)
+            return CommandResult.fail(CMD_ERR_UNSAVED)
+    if cmd.source == CMD_SRC_AGENT:
         # Auto-capture un-evictable Slot 0 before first agent mutation in a burst
         if is_mut and cmd.kind != CMD_CHECKPOINT_RESTORE and cmd.kind != CMD_UNDO and state.ai.agent_burst_armed != 0:
             if checkpoint_save_pre_agent(
@@ -652,9 +666,11 @@ def editor_dispatch_command(
             return CommandResult.fail()
         return CommandResult.success()
 
-    if state.mode != EDITOR_MODE_EDIT and (cmd.kind == CMD_SAVE_SCENE or cmd.kind == CMD_LOAD_SCENE):
-        editor_set_status(state, "Stop playback before opening or saving", LOG_WARN)
-        return CommandResult.fail(CMD_ERR_PIE_ACTIVE)
+    if cmd.kind == CMD_NEW_SCENE:
+        if not scene_create_empty(state, frame, cmd.kind, alloc_fn, free_fn):
+            editor_set_status(state, "New scene failed. Current scene kept", LOG_WARN)
+            return CommandResult.fail()
+        return CommandResult.success(state.selected_entity_id)
 
     if cmd.kind == CMD_SAVE_SCENE:
         var saved = scene_save_default(state, frame, alloc_fn, free_fn) == VFS_OK

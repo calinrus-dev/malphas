@@ -283,7 +283,7 @@ static void ai_run_http_or_cli(
         "Tools: inspect_scene, spatial_view, capture_viewport, spawn_entity, delete_entity, set_transform, set_field, add_coverage, set_coverage, "
         "set_color (target albedo, emission or light, hex #RRGGBB), set_light (field, value), "
         "toggle_velocity, set_selection, set_visibility, set_camera, set_view_mode, set_theme, undo, redo, "
-        "checkpoint_save, checkpoint_list, checkpoint_restore, play_toggle, save_scene, load_scene, "
+        "checkpoint_save, checkpoint_list, checkpoint_restore, play_toggle, new_scene, save_scene, load_scene, "
         "spawn_primitive (kind first, second, third, point, spot, directional, camera, group and optional x/y/z), "
         "read_file, write_file, list_files, file_history, file_rollback.";
 

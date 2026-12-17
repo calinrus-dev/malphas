@@ -68,7 +68,7 @@ from ui.ui import (
 )
 from workbench.asset_browser import draw_asset_browser_body
 from workbench.history import draw_history
-from workbench.documents import draw_document_name
+from workbench.documents import run_file_action, draw_document_name
 from workbench.state import LOG_CAP, ascii_contains_ci
 from ui.ui import ui_text_input
 from workbench.commands import (
@@ -275,9 +275,9 @@ def draw_topbar(
     _vsep(state, x, cy)
 
     if _tb_button(state, x, y, sz, ui_id("tb_save"), ICON_SAVE, False, String("Save  Ctrl+S")):
-        _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_SAVE_SCENE, CMD_SRC_HUMAN), alloc_fn, free_fn)
+        run_file_action(state, frame, CMD_SAVE_SCENE, alloc_fn, free_fn)
     if _tb_button(state, x, y, sz, ui_id("tb_load"), ICON_OPEN, False, String("Open  Ctrl+O")):
-        _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_LOAD_SCENE, CMD_SRC_HUMAN), alloc_fn, free_fn)
+        run_file_action(state, frame, CMD_LOAD_SCENE, alloc_fn, free_fn)
     _vsep(state, x, cy)
 
     var can_u = state.mode == EDITOR_MODE_EDIT and undo_can_undo(state.undo)

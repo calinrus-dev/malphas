@@ -1,5 +1,5 @@
 from std.math import exp
-from workbench.documents import FILE_SAVE_AS, FILE_OPEN, begin_file_dialog
+from workbench.documents import run_file_action, FILE_SAVE_AS, FILE_OPEN, begin_file_dialog
 from ui.input import UI_KEY_UP, UI_KEY_DOWN, UI_KEY_ENTER
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from scene.scene_components import (
@@ -44,7 +44,7 @@ from workbench.commands import (
     CMD_ATTACH_SCENE_COMP,
     CMD_FLAG_HAS_LIGHT,
     CMD_FOCUS_SELECTED,
-    CMD_LOAD_SCENE,
+    CMD_LOAD_SCENE, CMD_NEW_SCENE,
     CMD_PLAY_TOGGLE, CMD_PLAY_STOP,
     CMD_REDO,
     CMD_SAVE_SCENE,
@@ -111,7 +111,7 @@ def draw_app_file_menu(
     var mw = th.scaled(252.0)
     var ih = th.scaled(26.0)
     var pad = th.pad_xs
-    var mh = ih * 9.0 + pad * 2.0
+    var mh = ih * 10.0 + pad * 2.0
     var mr = UiRect(th.pad_sm, topbar_h + Float32(2.0), mw, mh)
     ui_panel(state.ui_ctx, mr, th.bg_overlay, th.border, th.radius_md, th.border_px, th.shadow_px)
 
@@ -119,12 +119,16 @@ def draw_app_file_menu(
     var iy = mr.y + pad
     var iw = mr.w - pad * 2.0
 
+    if ui_context_menu_item(state.ui_ctx, ui_id("app_new"), UiRect(ix, iy, iw, ih), String("New Scene"), String("Ctrl+N"), ICON_GRID):
+        _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_NEW_SCENE, CMD_SRC_HUMAN), alloc_fn, free_fn)
+        state.app_menu_open = 0
+    iy += ih
     if ui_context_menu_item(state.ui_ctx, ui_id("app_save"), UiRect(ix, iy, iw, ih), String("Save Scene"), String("Ctrl+S"), ICON_SAVE):
-        _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_SAVE_SCENE, CMD_SRC_HUMAN), alloc_fn, free_fn)
+        run_file_action(state, frame, CMD_SAVE_SCENE, alloc_fn, free_fn)
         state.app_menu_open = 0
     iy += ih
     if ui_context_menu_item(state.ui_ctx, ui_id("app_open"), UiRect(ix, iy, iw, ih), String("Open Scene"), String("Ctrl+O"), ICON_OPEN):
-        _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_LOAD_SCENE, CMD_SRC_HUMAN), alloc_fn, free_fn)
+        run_file_action(state, frame, CMD_LOAD_SCENE, alloc_fn, free_fn)
         state.app_menu_open = 0
     iy += ih
     if ui_context_menu_item(state.ui_ctx, ui_id("app_save_as"), UiRect(ix, iy, iw, ih), String("Save As..."), String("Ctrl+Shift+S"), ICON_SAVE):
@@ -303,11 +307,14 @@ def draw_command_palette(
     if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_foc", String("Focus Camera on Selected"), String("F"), ICON_CAMERA):
         _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_FOCUS_SELECTED, CMD_SRC_HUMAN), alloc_fn, free_fn)
         state.cmd_palette_open = 0
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_new", String("New Scene"), String("Ctrl+N"), ICON_GRID):
+        _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_NEW_SCENE, CMD_SRC_HUMAN), alloc_fn, free_fn)
+        state.cmd_palette_open = 0
     if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_save", String("Save Scene (.mscene)"), String("Ctrl+S"), ICON_SAVE):
-        _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_SAVE_SCENE, CMD_SRC_HUMAN), alloc_fn, free_fn)
+        run_file_action(state, frame, CMD_SAVE_SCENE, alloc_fn, free_fn)
         state.cmd_palette_open = 0
     if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_open", String("Open Scene (.mscene)"), String("Ctrl+O"), ICON_OPEN):
-        _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_LOAD_SCENE, CMD_SRC_HUMAN), alloc_fn, free_fn)
+        run_file_action(state, frame, CMD_LOAD_SCENE, alloc_fn, free_fn)
         state.cmd_palette_open = 0
     if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_gi", String("Toggle Sirius GI"), String("G"), ICON_SIRIUS):
         var g = EditorCommand.make(CMD_SET_SIRIUS_GI, CMD_SRC_HUMAN); g.arg0 = 2

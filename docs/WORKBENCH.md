@@ -44,6 +44,7 @@ For a spot light, set **Inner cone (deg)** below **Outer cone (deg)** between 0 
 
 | Action | Input | Result |
 |---|---|---|
+| New Scene | Ctrl+N | Save changes first. New creates an untitled scene with one non-rendering root. The same command is available in the File menu, the palette and the agent bridge as `new_scene`. Undo and Redo switch documents. Save and Open prompt for a name until you choose a file. |
 | Save As | Ctrl+Shift+S | Enter a local basename of 1–31 ASCII letters, digits, underscores or hyphens. The editor appends `.mscene`. Review the destination before confirming. |
 | Save | Ctrl+S | Write the current scene in Edit. The asterisk tracks edits, camera changes, Sirius GI and guide lobes since the last successful save or open. |
 | Open by name | Ctrl+Shift+O | Enter a basename. Escape dismisses the dialog. |
