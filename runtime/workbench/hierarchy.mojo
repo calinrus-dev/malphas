@@ -5,14 +5,12 @@ from std.utils import StaticTuple
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id, pair_target_id
 from ecs.slab import COMP_PREFAB, COMP_RENDER, COMP_VELOCITY
-from ecs.world import (
-    EcsWorld, PREFAB_AMBER, PREFAB_CHROME_ORB, PREFAB_EMERALD, PREFAB_GOLD_ORB,
-    PREFAB_LIGHT_CANOPY, PREFAB_PEDESTAL, ecs_is_alive,
-)
+from ecs.world import EcsWorld, ecs_is_alive
+from workbench.mesh_sources import MeshSources
+from workbench.scene_icons import scene_symbol, symbol_glyph, symbol_name
 from scene.scene_components import SceneCompIds, rhi_lookup_scene_comp_ids
 from ui.ui import (
     UI_MOD_CTRL, UI_MOD_SHIFT, UiRect, ui_button, ui_id,
-    ICON_CAMERA, ICON_CUBE, ICON_GRID, ICON_LIGHT, ICON_SIRIUS, ICON_SPHERE,
     UI_KEY_DOWN, UI_KEY_END, UI_KEY_ENTER, UI_KEY_HOME, UI_KEY_LEFT, UI_KEY_RIGHT, UI_KEY_UP,
 )
 from workbench.commands import CMD_FOCUS_SELECTED, CMD_GROUP, CMD_UNGROUP, CMD_SET_SELECTION, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command
@@ -40,16 +38,6 @@ struct TreeRow(TrivialRegisterPassable):
         return Self(INVALID_ENTITY, 0, 0, 0)
 
 
-def _prefab_icon(prefab_id: UInt32) -> UInt32:
-    if prefab_id == PREFAB_AMBER or prefab_id == PREFAB_EMERALD:
-        return ICON_SPHERE
-    if prefab_id == PREFAB_LIGHT_CANOPY:
-        return ICON_LIGHT
-    if prefab_id == PREFAB_PEDESTAL or prefab_id == PREFAB_CHROME_ORB or prefab_id == PREFAB_GOLD_ORB:
-        return ICON_GRID
-    return ICON_CUBE
-
-
 def _entity_matches_comp_chip(world: EcsWorld, cids: SceneCompIds, eid: UInt64, chip: UInt32) -> Bool:
     if chip == TREE_FILTER_ALL:
         return True
@@ -69,27 +57,10 @@ def _entity_matches_comp_chip(world: EcsWorld, cids: SceneCompIds, eid: UInt64, 
     return True
 
 
-def editor_entity_icon_and_name(world: EcsWorld, cids: SceneCompIds, eid: UInt64, prefab_id: UInt32) -> Tuple[UInt32, StaticString]:
-    var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
-    var arch = world.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
-    var m256 = arch.mask256()
-    var has_light = cids.light_cid >= 0 and m256.has(cids.light_cid)
-    var has_cam = cids.camera_cid >= 0 and m256.has(cids.camera_cid)
-    var has_env = cids.env_cid >= 0 and m256.has(cids.env_cid)
-    if prefab_id != 0:
-        var ico = ICON_LIGHT if has_light else (ICON_CAMERA if has_cam else _prefab_icon(prefab_id))
-        return (ico, prefab_display_name(prefab_id))
-    if has_light:
-        return (ICON_LIGHT, StaticString("Light"))
-    if has_cam:
-        return (ICON_CAMERA, StaticString("Camera"))
-    if has_env:
-        return (ICON_SIRIUS, StaticString("Environment"))
-    if (arch.comp_mask & COMP_RENDER) != 0:
-        return (ICON_CUBE, StaticString("Primitive"))
-    if eid == world.root_entity_id:
-        return (ICON_GRID, StaticString("Scene root"))
-    return (ICON_GRID, StaticString("Group"))
+def editor_entity_icon_and_name(world: EcsWorld, cids: SceneCompIds, eid: UInt64, prefab_id: UInt32, meshes: MeshSources) -> Tuple[UInt32, StaticString]:
+    var kind = scene_symbol(world, cids, eid, meshes)
+    return (symbol_glyph(kind), prefab_display_name(prefab_id) if prefab_id != 0 else symbol_name(kind))
+
 
 
 def _is_expanded_bits(collapsed_bits: StaticTuple[UInt64, EXPANDED_WORDS], entity_id: UInt64) -> Bool:
@@ -106,19 +77,27 @@ def _entity_matches_filter(
     eid: UInt64,
     needle_ptr: Pointer[UInt8, ImmutAnyOrigin],
     needle_len: Int,
+    meshes: MeshSources,
 ) -> Bool:
     if needle_len <= 0:
         return True
     var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
-    var pair = world.archetypes()[unsafe_offset=Int(rec.archetype_idx)].prefab_pair
-    var buf = Array[UInt8, 48](fill=0)
+    var arch = world.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
+    var pair = arch.prefab_pair
+    var buf = Array[UInt8, 72](fill=0)
     var p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
     var n = 0
-    fmt_str(p, n, 48, "#")
-    fmt_u64(p, n, 48, UInt64(entity_index(eid)))
-    fmt_str(p, n, 48, " ")
-    var pname = editor_entity_icon_and_name(world, cids, eid, pair_target_id(pair))[1]
-    fmt_str(p, n, 48, pname)
+    fmt_str(p, n, 72, "#")
+    fmt_u64(p, n, 72, UInt64(entity_index(eid)))
+    fmt_str(p, n, 72, " ")
+    var prefab = pair_target_id(pair)
+    var kind = scene_symbol(world, cids, eid, meshes)
+    if prefab != 0:
+        fmt_str(p, n, 72, prefab_display_name(prefab))
+        fmt_str(p, n, 72, " ")
+    fmt_str(p, n, 72, symbol_name(kind))
+    if (arch.comp_mask & COMP_RENDER) != 0:
+        fmt_str(p, n, 72, " Primitive Mesh")
     var im_p = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p))
     var matched = ascii_contains_ci(im_p, n, needle_ptr, needle_len)
     _ = buf.unsafe_ptr()
@@ -142,6 +121,7 @@ def build_scene_tree_dfs(
     out_rows: Pointer[TreeRow, MutUntrackedOrigin],
     max_rows: Int,
     chip: UInt32 = TREE_FILTER_ALL,
+    meshes: MeshSources = MeshSources(),
 ) -> Int:
     """Emit ordered pre-order rows without fixed branch widths or a depth stack."""
     if max_rows <= 0 or world.entities_ptr == 0:
@@ -160,7 +140,7 @@ def build_scene_tree_dfs(
             if not rec.is_alive() or (archs[unsafe_offset=Int(rec.archetype_idx)].comp_mask & COMP_PREFAB) != 0:
                 continue
             var eid = make_entity_id(UInt32(i), rec.generation)
-            if _entity_matches_comp_chip(world, cids, eid, chip) and _entity_matches_filter(world, cids, eid, search_ptr, search_len):
+            if _entity_matches_comp_chip(world, cids, eid, chip) and _entity_matches_filter(world, cids, eid, search_ptr, search_len, meshes):
                 out_rows[unsafe_offset=out_n] = TreeRow(eid, 0, 0, 1)
                 out_n += 1
                 if out_n == max_rows:
@@ -191,7 +171,7 @@ def build_scene_tree_dfs(
         var eid = make_entity_id(UInt32(idx), ents[unsafe_offset=idx].generation)
         var child = Int(first[unsafe_offset=idx])
         var expanded = _is_expanded_bits(collapsed_bits, eid)
-        if _entity_matches_comp_chip(world, cids, eid, chip) and _entity_matches_filter(world, cids, eid, search_ptr, search_len):
+        if _entity_matches_comp_chip(world, cids, eid, chip) and _entity_matches_filter(world, cids, eid, search_ptr, search_len, meshes):
             out_rows[unsafe_offset=out_n] = TreeRow(
                 eid, UInt16(0 if filtering else depth), UInt8(child != 0 and not filtering), UInt8(expanded),
             )

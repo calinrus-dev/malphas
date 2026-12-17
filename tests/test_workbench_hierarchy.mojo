@@ -8,16 +8,88 @@ from abi.host import (
 )
 from ecs.archetype import entity_index
 from ecs.world import PREFAB_AMBER, PREFAB_EMERALD, ecs_get_telemetry, ecs_spawn_from_prefab
+from scene.scene_components import (
+    LIGHT_KIND_AREA, PRIM_CAMERA, PRIM_CUBE, PRIM_DIR_LIGHT, PRIM_EMPTY_GROUP,
+    PRIM_POINT_LIGHT, PRIM_SPHERE, PRIM_SPOT_LIGHT, rhi_lookup_scene_comp_ids,
+)
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from ui.ui import UIPrimitive
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
+from workbench.commands import (
+    CMD_NEW_SCENE, CMD_REDO, CMD_REPLACE_MESH, CMD_SET_SCENE_CHOICE, CMD_SPAWN_PRIMITIVE, CMD_UNDO,
+    EditorCommand, editor_dispatch_command,
+)
+from workbench.scene_icons import TREE_AREA, TREE_MESH, TREE_ROOT, scene_symbol
 from workbench.hierarchy import ensure_tree_rows
 from workbench.hierarchy_move import can_reparent, scene_reparent, tree_parent
 from workbench.scene_tree import TreeRow, build_scene_tree_dfs
 from workbench.state import EditorWorldState, editor_is_expanded, editor_set_expanded
 
 
+def _check_symbols() raises:
+    var track = _trk_begin()
+    var state = EditorWorldState()
+    assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
+    var frame = _make_empty_frame()
+    var ids = rhi_lookup_scene_comp_ids(state.ecs)
+
+    def send(mut s: EditorWorldState, mut f: FrameState, kind: UInt16, arg: UInt32 = 0, choice: UInt8 = 0) raises:
+        var command = EditorCommand.make(kind)
+        command.arg0 = arg
+        command.flags = choice
+        assert_true(editor_dispatch_command(s, f, command, _test_alloc_pages, _test_free_pages).ok)
+
+    def symbol(s: EditorWorldState) -> UInt32:
+        return scene_symbol(s.ecs, rhi_lookup_scene_comp_ids(s.ecs), s.selected_entity_id, s.meshes)
+
+    def matches(s: EditorWorldState, query: StaticString) -> Bool:
+        var bytes = query.as_bytes()
+        var needle = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(bytes.unsafe_ptr()))
+        var rows = Array[TreeRow, 32](fill=TreeRow.empty())
+        var ptr = Pointer[TreeRow, MutUntrackedOrigin](unsafe_from_address=Int(rows.unsafe_ptr()))
+        var n = build_scene_tree_dfs(s.ecs, s.collapsed_bits, needle, len(bytes), ptr, 32, meshes=s.meshes)
+        for i in range(n):
+            if rows[i].entity_id == s.selected_entity_id:
+                return True
+        return False
+
+    send(state, frame, CMD_NEW_SCENE)
+    assert_equal(symbol(state), TREE_ROOT)
+    assert_true(matches(state, "scene root"))
+    send(state, frame, CMD_SPAWN_PRIMITIVE, PRIM_CUBE)
+    assert_equal(symbol(state), TREE_MESH)
+    assert_true(matches(state, "Primitive"))
+    state.meshes.begin_pack()
+    for i in range(1, 7):
+        assert_true(state.meshes.bind(UInt32(i), UInt32(11 - i), 12, 0))
+        send(state, frame, CMD_SPAWN_PRIMITIVE, UInt32(i))
+        assert_equal(symbol(state), UInt32(i))
+    assert_true(matches(state, "plane"))
+    send(state, frame, CMD_REPLACE_MESH, PRIM_SPHERE)
+    assert_equal(symbol(state), PRIM_SPHERE)
+    assert_true(matches(state, "SPHERE"))
+    assert_true(not matches(state, "plane"))
+    send(state, frame, CMD_UNDO)
+    assert_true(matches(state, "Plane"))
+    for kind in [PRIM_CAMERA, PRIM_EMPTY_GROUP, PRIM_POINT_LIGHT, PRIM_DIR_LIGHT, PRIM_SPOT_LIGHT]:
+        send(state, frame, CMD_SPAWN_PRIMITIVE, kind)
+        assert_equal(symbol(state), kind)
+    assert_true(matches(state, "Spot Light"))
+    send(state, frame, CMD_SET_SCENE_CHOICE, UInt32(ids.light_cid), UInt8(LIGHT_KIND_AREA))
+    assert_equal(symbol(state), TREE_AREA)
+    assert_true(matches(state, "area light"))
+    assert_true(not matches(state, "Spot"))
+    send(state, frame, CMD_UNDO)
+    assert_equal(symbol(state), PRIM_SPOT_LIGHT)
+    send(state, frame, CMD_REDO)
+    assert_equal(symbol(state), TREE_AREA)
+    editor_world_destroy(state, _test_free_pages)
+    assert_equal(track[], track[unsafe_offset=1])
+    _trk_end(track)
+
+
 def main() raises:
+    _check_symbols()
     var track = _trk_begin()
     var state = EditorWorldState()
     assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))

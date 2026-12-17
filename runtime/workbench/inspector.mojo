@@ -470,7 +470,7 @@ def draw_inspector_panel(
         mask256 = arch.mask256()
 
         # Keep the tree identity visible while the component list scrolls.
-        var identity = editor_entity_icon_and_name(state.ecs, cids, eid, tel.prefab_id)
+        var identity = editor_entity_icon_and_name(state.ecs, cids, eid, tel.prefab_id, state.meshes)
         var icon = th.scaled(16.0)
         _ = ui_emit_icon_ctx(state.ui_ctx, rect.x + pad, rect.y + (hdr_h - icon) * 0.5,
                              icon, identity[0], th.accent, state.ui_ctx.clip.current().intersect(hdr_r))
@@ -493,7 +493,7 @@ def draw_inspector_panel(
         var pp = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=parent)))
         if ecs_query_relation_targets(state.ecs, eid, state.ecs.childof_rel_id, pp, 1) > 0 and ecs_is_alive(state.ecs, parent):
             var parent_tel = ecs_get_telemetry(state.ecs, parent)
-            var parent_name = editor_entity_icon_and_name(state.ecs, cids, parent, parent_tel.prefab_id)
+            var parent_name = editor_entity_icon_and_name(state.ecs, cids, parent, parent_tel.prefab_id, state.meshes)
             fmt_str(sp, sn, 64, "Parent  ")
             fmt_str(sp, sn, 64, parent_name[1])
             fmt_str(sp, sn, 64, "  #")

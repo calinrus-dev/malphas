@@ -10,15 +10,11 @@ from ecs.world import (
 from ui.ui import (
     ICON_CAMERA,
     ICON_CHILD,
-    ICON_CUBE,
     ICON_DUP,
     ICON_EYE,
     ICON_EYE_OFF,
-    ICON_GRID,
-    ICON_LIGHT,
     ICON_PANEL_LEFT,
     ICON_PLUS,
-    ICON_SPHERE,
     ICON_TRASH,
     UI_BTN_LEFT,
     UI_CURSOR_POINTER,
@@ -34,6 +30,7 @@ from ui.ui import (
     ui_id,
     ui_id_u64,
     ui_label,
+    ui_line_2d,
     ui_next_rect,
     ui_overlay_begin,
     ui_overlay_end,
@@ -49,12 +46,11 @@ from scene.scene_components import (
     PRIM_DIR_LIGHT,
     PRIM_EMPTY_GROUP,
     PRIM_POINT_LIGHT,
-    PRIM_SPHERE,
     PRIM_SPOT_LIGHT,
-    PRIM_TORUS,
     rhi_lookup_scene_comp_ids,
 )
 from workbench.property_names import draw_tree_name
+from workbench.scene_icons import TREE_MESH, creation_item, draw_scene_symbol, scene_symbol, symbol_name
 from workbench.hierarchy import (
     TreeRow, build_scene_tree_dfs, editor_entity_icon_and_name, ensure_tree_rows,
     navigate_tree, reveal_tree_ancestors, select_tree_row, draw_selection_controls,
@@ -86,6 +82,7 @@ from workbench.state import (
     editor_toggle_expanded,
     fmt_str,
     fmt_u64,
+    prefab_display_name,
     ui_label_bytes,
 )
 
@@ -149,23 +146,26 @@ def _draw_quick_create_popover(
         var kind = UInt32(i)
         if not state.meshes.available(kind):
             continue
-        var icon = ICON_SPHERE if kind == PRIM_SPHERE or kind == PRIM_TORUS else ICON_CUBE
-        if ui_context_menu_item(state.ui_ctx, ui_id_u64(ui_id("create_mesh"), UInt64(i)), UiRect(ix, iy, iw, ih), state.meshes.title(kind), String("Mesh"), icon):
+        var icon = kind if state.meshes.published else TREE_MESH
+        if creation_item(state.ui_ctx, ui_id_u64(ui_id("create_mesh"), UInt64(i)), UiRect(ix, iy, iw, ih), state.meshes.title(kind), String("Mesh"), icon):
             _emit_prim(state, frame, kind, alloc_fn, free_fn)
         iy += ih
-    if ui_context_menu_item(state.ui_ctx, ui_id("cr_ptl"), UiRect(ix, iy, iw, ih), String("Point Light"), String("Light"), ICON_LIGHT):
+    if state.meshes.count() > 0:
+        ui_line_2d(state.ui_ctx, ix + pad, iy, ix + iw - pad, iy, th.border_px, th.border)
+    if creation_item(state.ui_ctx, ui_id("cr_ptl"), UiRect(ix, iy, iw, ih), String("Point Light"), String("Light"), PRIM_POINT_LIGHT):
         _emit_prim(state, frame, PRIM_POINT_LIGHT, alloc_fn, free_fn)
     iy += ih
-    if ui_context_menu_item(state.ui_ctx, ui_id("cr_spl"), UiRect(ix, iy, iw, ih), String("Spot Light"), String("Light"), ICON_LIGHT):
+    if creation_item(state.ui_ctx, ui_id("cr_spl"), UiRect(ix, iy, iw, ih), String("Spot Light"), String("Light"), PRIM_SPOT_LIGHT):
         _emit_prim(state, frame, PRIM_SPOT_LIGHT, alloc_fn, free_fn)
     iy += ih
-    if ui_context_menu_item(state.ui_ctx, ui_id("cr_drl"), UiRect(ix, iy, iw, ih), String("Directional Light"), String("Light"), ICON_LIGHT):
+    if creation_item(state.ui_ctx, ui_id("cr_drl"), UiRect(ix, iy, iw, ih), String("Directional Light"), String("Light"), PRIM_DIR_LIGHT):
         _emit_prim(state, frame, PRIM_DIR_LIGHT, alloc_fn, free_fn)
     iy += ih
-    if ui_context_menu_item(state.ui_ctx, ui_id("cr_cam"), UiRect(ix, iy, iw, ih), String("Camera"), String("Cam"), ICON_CAMERA):
+    ui_line_2d(state.ui_ctx, ix + pad, iy, ix + iw - pad, iy, th.border_px, th.border)
+    if creation_item(state.ui_ctx, ui_id("cr_cam"), UiRect(ix, iy, iw, ih), String("Camera"), String("Cam"), PRIM_CAMERA):
         _emit_prim(state, frame, PRIM_CAMERA, alloc_fn, free_fn)
     iy += ih
-    if ui_context_menu_item(state.ui_ctx, ui_id("cr_grp"), UiRect(ix, iy, iw, ih), String("Empty Group"), String("ECS"), ICON_GRID):
+    if creation_item(state.ui_ctx, ui_id("cr_grp"), UiRect(ix, iy, iw, ih), String("Empty Group"), String("ECS"), PRIM_EMPTY_GROUP):
         _emit_prim(state, frame, PRIM_EMPTY_GROUP, alloc_fn, free_fn)
 
     if state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT) and not mr.contains(state.ui_ctx.input.mouse_x, state.ui_ctx.input.mouse_y):
@@ -305,7 +305,7 @@ def draw_scene_tree_panel(
         reveal_tree_ancestors(state)
     var s_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.tree_search_buf)))
     var total_rows = build_scene_tree_dfs(
-        state.ecs, state.collapsed_bits, s_im, Int(state.tree_search_len), rows_ptr, capacity, state.tree_filter_chip,
+        state.ecs, state.collapsed_bits, s_im, Int(state.tree_search_len), rows_ptr, capacity, state.tree_filter_chip, state.meshes,
     )
     if state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT):
         state.tree_keyboard = ui_hit_test(state.ui_ctx, list_vp)
@@ -372,7 +372,8 @@ def draw_scene_tree_panel(
         var tel = ecs_get_telemetry(state.ecs, tr.entity_id)
         var hidden = scene_is_hidden(state, tr.entity_id)
         var r_rect = ui_next_rect(state.ui_ctx, 0.0, row_h)
-        var icon_name = editor_entity_icon_and_name(state.ecs, cids, tr.entity_id, tel.prefab_id)
+        var kind = scene_symbol(state.ecs, cids, tr.entity_id, state.meshes)
+        var name = prefab_display_name(tel.prefab_id) if tel.prefab_id != 0 else symbol_name(kind)
         # Reserve the ID and eye even for deeply nested objects.
         var depth = min(Int(tr.depth), max(Int((r_rect.w - th.scaled(142.0)) / th.tree_indent), 0))
         if tr.entity_id != state.selected_entity_id and state.tree_selection.find(tr.entity_id) >= 0:
@@ -382,6 +383,13 @@ def draw_scene_tree_panel(
         if dragging and moving != tr.entity_id and ui_hit_test(state.ui_ctx, r_rect):
             destination = tr.entity_id
             allowed = can_reparent(state, moving, destination)
+        # Align the branch guide with the parent's caret. Filtered results stay flat.
+        if depth > 0:
+            var rail = r_rect.x + th.pad_xs + th.scaled(7) + Float32(depth - 1) * th.tree_indent
+            var mid = r_rect.y + row_h * 0.5
+            var more = i + 1 < total_rows and rows_ptr[unsafe_offset=i + 1].depth >= tr.depth
+            ui_line_2d(state.ui_ctx, rail, r_rect.y - row_gap, rail, r_rect.y1() if more else mid, th.border_px, th.border)
+            ui_line_2d(state.ui_ctx, rail, mid, rail + th.tree_indent * 0.5, mid, th.border_px, th.border)
         var res = ui_tree_row(
             state.ui_ctx,
             ui_id_u64(base_id, tr.entity_id),
@@ -390,7 +398,7 @@ def draw_scene_tree_panel(
             tr.has_children != 0 and state.tree_filter_chip == TREE_FILTER_ALL,
             tr.expanded != 0,
             tr.entity_id == state.selected_entity_id,
-            icon_name[0],
+            0,
             "",
             "",
             ICON_EYE_OFF if hidden else ICON_EYE,
@@ -407,7 +415,10 @@ def draw_scene_tree_panel(
         var trail_w = r_rect.h - th.scaled(6.0) + th.pad_xs * 2.0
         var br = UiRect(r_rect.x1() - trail_w - bw_px - th.pad_xs, r_rect.y, bw_px, r_rect.h)
         var fg = th.text_muted if hidden else (th.text_primary if tr.entity_id == state.selected_entity_id else th.text_secondary)
-        draw_tree_name(state.ui_ctx, r_rect, depth, br.x, icon_name[1], fg)
+        var x = r_rect.x + Float32(depth) * th.tree_indent + th.scaled(14) + 2 * th.pad_xs
+        if x + th.font_md <= br.x - th.pad_xs:
+            draw_scene_symbol(state.ui_ctx, r_rect, x, kind, hidden)
+        draw_tree_name(state.ui_ctx, r_rect, depth, br.x, name, fg)
         ui_label_bytes(state.ui_ctx, br, im_bp, bn, th.text_muted, th.font_sm, True, False)
         _ = bbuf.unsafe_ptr()
         if destination == tr.entity_id:
