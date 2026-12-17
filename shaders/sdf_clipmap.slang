@@ -157,7 +157,7 @@ void cs_sdf_clipmap_update(uint3 tid : SV_DispatchThreadID, uint3 group : SV_Gro
         for (uint j = base + gid; j < end; j += 64u) {
             SdfInstanceMeta m = spc.bda_inst_meta[j];
             if (m.flags == 0u || (m.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u ||
-                (m.flags & MESH_SKYLIGHT) != 0u) continue;
+                (m.flags & (MESH_SKYLIGHT | INSTANCE_EMPTY_COVERAGE)) != 0u) continue;
             float4 sphere = spc.bda_instances[j].bound_sphere;
             float3 delta = max(abs(sphere.xyz - (tile_min + half_tile)) - half_tile, 0.0f);
             float radius = max(sphere.w, 0.05f) + max_d;

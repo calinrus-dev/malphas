@@ -100,6 +100,10 @@ void malphas_vk_rt_destroy(MalphasVkRenderer* r) {
     malphas_vk_rt_destroy_pipeline(r);
 }
 
+static uint32_t blas_geometry_flags(const MalphasVkRenderer* r, uint32_t mesh) {
+    return (r->mesh_alpha_mask && r->mesh_alpha_mask[mesh]) ? 0u : VK_GEOMETRY_OPAQUE_BIT_KHR;
+}
+
 int32_t malphas_vk_rt_rebuild_blas(MalphasVkRenderer* r) {
     if (!r || !r->device || !r->rt_enabled || !r->create_as || r->mesh_count == 0u ||
         !r->rt_blas || !r->rt_blas_bda || !r->buf_rt_blas || !r->mesh_vcounts) return 0;
@@ -136,7 +140,7 @@ int32_t malphas_vk_rt_rebuild_blas(MalphasVkRenderer* r) {
 
         geos[i].sType                                = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
         geos[i].geometryType                         = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
-        geos[i].flags                                = (r->mesh_alpha_mask && r->mesh_alpha_mask[i]) ? 0u : VK_GEOMETRY_OPAQUE_BIT_KHR;
+        geos[i].flags                                = blas_geometry_flags(r, i);
         geos[i].geometry.triangles.sType             = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
         geos[i].geometry.triangles.vertexFormat      = VK_FORMAT_R32G32B32_SFLOAT;
         geos[i].geometry.triangles.vertexData.deviceAddress = assets[i].vertex_pos_bda;
@@ -266,7 +270,7 @@ void malphas_vk_rt_refit_blas(MalphasVkRenderer* r, VkCommandBuffer cb, uint32_t
     memset(&geo, 0, sizeof(geo));
     geo.sType        = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
     geo.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
-    geo.flags        = (r->mesh_alpha_mask && (r->mesh_alpha_mask[mesh_index] & 1u) != 0u) ? 0u : VK_GEOMETRY_OPAQUE_BIT_KHR;
+    geo.flags        = blas_geometry_flags(r, mesh_index);
     geo.geometry.triangles.sType                      = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
     geo.geometry.triangles.vertexFormat               = VK_FORMAT_R32G32B32_SFLOAT;
     geo.geometry.triangles.vertexData.deviceAddress   = assets[mesh_index].vertex_pos_bda;

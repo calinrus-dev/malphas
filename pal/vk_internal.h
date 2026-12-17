@@ -110,7 +110,7 @@ typedef struct ScatterPushConstantsGPU {
     uint32_t max_instances;
     uint32_t max_mesh_assets;
     uint32_t max_dirty_aabbs;
-    uint32_t pad[2];
+    uint64_t bda_sirius_globals;
 } ScatterPushConstantsGPU;
 MALPHAS_STATIC_ASSERT(sizeof(ScatterPushConstantsGPU) == 64, "ScatterPushConstantsGPU must be 64 bytes");
 

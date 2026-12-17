@@ -37,7 +37,7 @@ int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
     FramePushConstants128GPU push = {.bda_instances=address+offsetof(Scene,xform),
         .bda_inst_meta=address+offsetof(Scene,meta), .bda_mesh_assets=address+offsetof(Scene,asset),
         .bda_pick_readback=address+offsetof(Scene,results)};
-    static const unsigned slots[] = {47, 48, 140, 4095, 4096, 4096, 4096, 140, 140};
+    static const unsigned slots[] = {47, 48, 140, 4095, 4096, 4096, 4096, 140, 140, 140};
     for (unsigned k = 0; k < sizeof(slots)/sizeof(slots[0]); ++k) {
         unsigned target = slots[k];
         for (unsigned i = 0; i < N; ++i) {
@@ -46,6 +46,7 @@ int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
         }
         place(s, target, k%2, 0, 0, 0);
         s->meta[target].entity_id = 123456;
+        if (k == 9) s->meta[target].flags |= 16u; /* INSTANCE_EMPTY_COVERAGE */
         if (k == 7) place(s, 48, 1, 0, 0, 0);
         if (!malphas_guide_build(s->nodes, s->records, N, s->bounds, 2)) return 1;
         push.pad[0] = k == 5 ? N-1 : N;
@@ -59,7 +60,7 @@ int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
             dispatch(&push, Rays/64, 1, 1);
             if (!indexed) memcpy(reference, s->results, sizeof(Results));
         }
-        unsigned expected = k == 5 || k == 6 ? UINT32_MAX : k == 7 ? 48 : target;
+        unsigned expected = k == 5 || k == 6 || k == 9 ? UINT32_MAX : k == 7 ? 48 : target;
         uint32_t *r = s->results[0];
         printf("case=%u target=%u seeded=%u shadow=%u hit=%u mapped=%u leaves=%u\n",
                k,target,push.pad[0],r[0],r[1],r[4],r[6]);

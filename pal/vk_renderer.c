@@ -494,6 +494,7 @@ int32_t malphas_vk_renderer_draw_frame(
         spc.max_instances   = inst_cap;
         spc.max_mesh_assets = MAX_MESH_ASSETS;
         spc.max_dirty_aabbs = DIRTY_AABB_CAPACITY;
+        spc.bda_sirius_globals = pc.bda_sirius_globals;
         r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->scatter_pipe);
         r->cmd_push_constants(cb, r->scatter_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(spc), &spc);
         r->cmd_dispatch(cb, (dirty_count + 63u) / 64u, 1u, 1u);

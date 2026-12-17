@@ -399,7 +399,7 @@ int32_t malphas_vk_tex_load_from_mpak(
         for (uint32_t m = 0u; m < lim; ++m) {
             uint32_t mf = 0u;
             memcpy(&mf, fsl.data + (size_t)m * 4u, 4u);
-            out_tex_info[m].flags |= (mf & ~(3u | MALPHAS_MAT_FLAG_RAW_ALBEDO));
+            out_tex_info[m].flags |= (mf & ~(3u | MALPHAS_MAT_FLAG_RAW_ALBEDO | MALPHAS_MAT_FLAG_EMPTY_ALPHA));
         }
     }
     if (n >= 6u) {

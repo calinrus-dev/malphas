@@ -389,6 +389,11 @@ int main(void) {
             CHECK(tv.mip_widths[2] == 1u && tv.mip_heights[2] == 1u, "mtex mip2 dims");
             CHECK(tv.mip_data == tex_blob + sizeof(MtexHeaderC), "mtex mip_data ptr");
 
+            for (size_t i = sizeof(th) + 3u; i < sizeof(th) + 64u; i += 4u) tex_blob[i] = 0u;
+            CHECK(malphas_albedo_flags(&tv) & MALPHAS_MAT_FLAG_EMPTY_ALPHA, "empty RGBA base mip");
+            tex_blob[sizeof(th) + 63u] = 1u;
+            CHECK(!(malphas_albedo_flags(&tv) & MALPHAS_MAT_FLAG_EMPTY_ALPHA), "nonempty final texel");
+
             /* Truncated payload must fail */
             CHECK(malphas_mtex_parse(tex_blob, sizeof(tex_blob) - 1u, &tv) != 0, "reject truncated mtex");
 
