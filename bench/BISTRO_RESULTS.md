@@ -1,22 +1,22 @@
 # Amazon Lumberyard Bistro Exterior — headless Vulkan
 
-2026-12-16 · NVIDIA GeForce RTX 3070 Ti Laptop GPU · 1920 × 1080 · Linux-7.3.9-1-cachyos-x86_64-with-glibc2.44
+2026-12-16 UTC · NVIDIA GeForce RTX 3070 Ti Laptop GPU · 1920 × 1080 · Linux-7.3.9-1-cachyos-x86_64-with-glibc2.44
 
-1,591 packed instances, 2,829,226 triangles across 1,591 unique meshes, 132 materials. Player lights and swarm disabled. RT rows cover the entire pack.
-
-**Historical SDF rows.** These runs predate signed volume decoding and [regional SDF selection](SCENES.md#sdf-coverage). They used at most 48 instances.
+1,591 packed instances. The loaded pool has 1,591 meshes, 2,829,226 triangles and 132 materials. Automatic exposure. Player lights and swarm disabled. SDF uses analytic proxies.
 
 Median of 3 runs per camera and path. Each run measured 120 frames after 20 warmup frames. All times are milliseconds. GPU sums timed passes. Wall measures intervals between frame starts. The p99 columns give the median of the per-run p99s.
 
-| Camera | Path | GPU mean | GPU p50 | GPU p95 | GPU p99 | Wall mean | Wall p99 |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `cam1_street` | RT | 12.330 | 12.301 | 12.529 | 12.586 | 12.359 | 13.468 |
-| `cam1_street` | SDF | 6.843 | 6.831 | 7.014 | 7.082 | 6.873 | 7.887 |
-| `cam2_boulevard` | RT | 10.566 | 10.567 | 10.765 | 10.839 | 10.599 | 11.837 |
-| `cam2_boulevard` | SDF | 5.121 | 5.123 | 5.173 | 5.188 | 5.155 | 6.012 |
-| `cam3_intersection` | RT | 13.512 | 13.485 | 13.747 | 13.860 | 13.542 | 14.725 |
-| `cam3_intersection` | SDF | 7.318 | 7.308 | 7.427 | 7.520 | 7.354 | 8.139 |
+| Camera | Path | GPU mean | GPU p50 | GPU p95 | GPU p99 | Wall mean | Wall p99 | GPU means by trial |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `cam1_street` | RT | 13.496 | 13.460 | 13.857 | 14.053 | 13.539 | 14.319 | 13.496, 13.607, 13.362 |
+| `cam1_street` | SDF | 8.978 | 8.980 | 9.195 | 9.242 | 9.011 | 9.728 | 8.818, 9.618, 8.978 |
+| `cam2_boulevard` | RT | 11.496 | 11.473 | 11.813 | 11.895 | 11.527 | 12.136 | 11.762, 11.496, 11.460 |
+| `cam2_boulevard` | SDF | 7.403 | 7.399 | 7.650 | 7.718 | 7.429 | 8.085 | 7.591, 7.403, 7.337 |
+| `cam3_intersection` | RT | 15.459 | 15.478 | 16.064 | 16.377 | 15.490 | 16.448 | 15.527, 15.451, 15.459 |
+| `cam3_intersection` | SDF | 9.695 | 9.695 | 9.959 | 9.988 | 9.727 | 10.293 | 9.634, 9.695, 9.712 |
 
-Pack SHA-256 `2ecd00c2b996a55ccfdec695d261036f4a9b152651b15c19bf4991d5f64beb18`.
+The ten MASK materials cover 173 instances. The importer treats the two BLEND materials as opaque. The pack omits emissive texture maps.
+
+Pack SHA-256 `0751d0c0576a2cc230147321deb629f22216dbd08a388382241b223b6cb6e1db`.
 
 Reproduce with `pixi run bench-scenes --write-md` after [scene preparation](SCENES.md). Earlier partial RT timings are withdrawn.

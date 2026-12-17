@@ -77,6 +77,24 @@ def check_scene(row):
         raise RuntimeError(f"Unexpected {row['scene_id']} workload: {profile}")
 
 
+def report_lines(report, scene):
+    """Show the actual process means in trial order next to their median and tails."""
+    lines = [
+        "| Camera | Path | GPU mean | GPU p50 | GPU p95 | GPU p99 | Wall mean | Wall p99 | GPU means by trial |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+    ]
+    for row in report["medians"]:
+        if row["scene_id"] != scene:
+            continue
+        mode = "RT" if row["rt_enabled"] else "SDF"
+        cells = " | ".join(f"{row[key]:.3f}" for key in METRICS)
+        trials = sorted((r["trial"], r["avg_gpu_ms"]) for r in report["samples"]
+                        if (r["scene_id"], r["label"], r["rt_enabled"]) == (scene, row["label"], row["rt_enabled"]))
+        means = ", ".join(f"{ms:.3f}" for _, ms in trials)
+        lines.append(f"| `{row['label']}` | {mode} | {cells} | {means} |")
+    return lines
+
+
 def write_reports(report):
     titles = {"bistro": ("Amazon Lumberyard Bistro Exterior", bistro.DEFAULT_OUT_MD),
               "sponza": ("Intel Sponza 2022", sponza.DEFAULT_OUT_MD),
@@ -88,23 +106,27 @@ def write_reports(report):
         lines = [
             f"# {title} — headless Vulkan",
             "",
-            f"{report['utc'][:10]} · {first['gpu']} · {first['width']} × {first['height']} · {report['host']}",
+            f"{report['utc'][:10]} UTC · {first['gpu']} · {first['width']} × {first['height']} · {report['host']}",
             "",
-            f"{geom['insts']:,} packed instances, {geom['tris']:,} triangles across {geom['meshes']:,} unique meshes, "
-            f"{geom['mats']} materials. Player lights and swarm disabled. Both paths submit the entire pack. SDF uses analytic proxies.",
+            f"{geom['insts']:,} packed instances. The loaded pool has {geom['meshes']:,} meshes, "
+            f"{geom['tris']:,} triangles and {geom['mats']} materials. Automatic exposure. "
+            "Player lights and swarm disabled. SDF uses analytic proxies.",
             "",
             f"Median of {report['trials']} runs per camera and path. Each run measured {report['frames']} frames "
             f"after {report['warmup']} warmup frames. All times are milliseconds. GPU sums timed passes. "
             "Wall measures intervals between frame starts. The p99 columns give the median of the per-run p99s.",
             "",
-            "| Camera | Path | GPU mean | GPU p50 | GPU p95 | GPU p99 | Wall mean | Wall p99 |",
-            "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+            *report_lines(report, scene),
         ]
-        for row in report["medians"]:
-            if row["scene_id"] == scene:
-                mode = "RT" if row["rt_enabled"] else "SDF"
-                cells = " | ".join(f"{row[key]:.3f}" for key in METRICS)
-                lines.append(f"| `{row['label']}` | {mode} | {cells} |")
+        if scene == "bistro":
+            lines.extend(["", "The ten MASK materials cover 173 instances. The importer treats the two "
+                          "BLEND materials as opaque. The pack omits emissive texture maps."])
+        elif scene == "sponza":
+            lines.extend(["", "The importer skips geometry using the translucent BLEND material. "
+                          "Counts describe the resulting pack."])
+        else:
+            lines.extend(["", "The synthetic source contains four meshes and eight materials. "
+                          "The loaded pool includes additional studio resources."])
         lines.extend(["", f"Pack SHA-256 `{report['sha256'][str(pack)]}`.", "",
                       "Reproduce with `pixi run bench-scenes --write-md` after [scene preparation](SCENES.md). "
                       "Earlier partial RT timings are withdrawn.", ""])
