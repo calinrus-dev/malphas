@@ -103,6 +103,7 @@ from workbench.gizmos import (
     viewport_update_camera,
 )
 from workbench.inspector import draw_inspector_panel
+from workbench.color_dialog import draw_color_dialog
 from workbench.profiler_overlay import draw_profiler_overlay
 from workbench.play_session import (
     build_mscene_camera, pie_destroy,
@@ -530,6 +531,7 @@ def step_workbench_world(
 
     # The uppermost menu owns the click, wheel and keyboard for this frame.
     var modal = state.file_mode != 0 or state.cmd_palette_open != 0 or state.app_menu_open != 0 or state.shortcuts_open != 0
+    modal |= state.inspector_input.picker.open
     var live = state.ui_ctx.input.copy()
     if modal:
         state.ui_ctx.input.mouse_x = -10000
@@ -556,7 +558,9 @@ def step_workbench_world(
         state.ui_ctx.input = live^
     # Do not let the event that opens a menu dismiss it or trigger its first item.
     if modal:
-        if state.file_mode != 0:
+        if state.inspector_input.picker.open:
+            draw_color_dialog(state, frame, fb_w, fb_h, alloc_fn, free_fn)
+        elif state.file_mode != 0:
             draw_file_dialog(state, frame, fb_w, fb_h, alloc_fn, free_fn)
         elif state.app_menu_open != 0:
             draw_app_file_menu(state, frame, layout.topbar.h, alloc_fn, free_fn)

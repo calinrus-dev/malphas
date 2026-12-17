@@ -20,6 +20,8 @@ Choose **+ Alpha and transmission** under Surface properties to override one ins
 
 Agents can issue `{"tool":"add_coverage"}` followed by `{"tool":"set_coverage","field":"mode","value":"mask"}`. Modes are `opaque`, `mask` and `blend`. Numeric fields are `opacity`, `cutoff` and `transmission`.
 
+Click the color swatch for Albedo, Emission or Light color. Choose a color visually or type an sRGB hex value such as `#800AFF`. Apply or Enter writes one RGB edit. Cancel or Escape discards the draft. The numeric channels remain linear. Agents use the same command with `{"tool":"set_color","target":"albedo","hex":"#800AFF"}`. The other targets are `emission` and `light`. Omit `entity_id` to edit the selection.
+
 ## Place and inspect
 
 Use Create or send `{"tool":"spawn_primitive","kind":"first","x":0,"y":1,"z":0}`. Positions are local to the root. Without a published geometry catalog use `first`, `second` or `third` to match the slot labels. With a catalog use an available shape name (`cube`, `sphere`, `torus`, `capsule`, `cylinder`, `plane`). Light kinds are `point`, `spot` and `directional`. Both `camera` and `group` work independently of the catalog.

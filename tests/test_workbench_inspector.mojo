@@ -1,13 +1,13 @@
 """Reflected inspector properties, pointer gestures and scene archive round trips."""
 
-from std.testing import assert_equal, assert_true
+from std.testing import assert_almost_equal, assert_equal, assert_true
 from abi.host import (
     EVENT_KEY, EVENT_POINTER_BTN, EVENT_POINTER_MOV, EVENT_TEXT_CHAR, KEY_BACKSPACE,
     KEY_ENTER, KEY_ESC, KEY_TAB, MOD_SHIFT, MOUSE_LEFT, MOUSE_RELEASE_BIT, VK_CAP_REBAR,
     FrameState, HostIoTable, InputEvent, VkCaps,
 )
 from ecs.world import ecs_get_planar_leaf_ptr
-from scene.scene_components import PRIM_CAMERA, PRIM_POINT_LIGHT, rhi_lookup_scene_comp_ids
+from scene.scene_components import PRIM_CAMERA, PRIM_CUBE, PRIM_POINT_LIGHT, rhi_lookup_scene_comp_ids
 from test_core import (
     _make_empty_frame, _mock_read_file, _mock_write_file, _test_alloc_pages,
     _test_free_pages, _trk_begin, _trk_end,
@@ -22,6 +22,8 @@ from workbench.commands import (
 )
 from workbench.inspector import inspector_read_field_f32
 from workbench.state import EditorWorldState
+from workbench.ai_bridge import ai_execute_tool_json
+from workbench.scene_color import COLOR_ALBEDO, COLOR_EMISSION, COLOR_LIGHT, linear_channel, scene_color, srgb_byte
 
 
 def _choice(state: EditorWorldState, eid: UInt64, cid: Int, index: Int) raises -> UInt32:
@@ -120,7 +122,8 @@ def main() raises:
     assert_true(command(state, frame, CMD_REDO))
     assert_equal(_value(state, camera, cid, 1), Float32(63.123456) + 10)
 
-    # Invalid FOV is rejected, never silently clamped to the maximum.
+    # Invalid FOV stays inline and in the log, without a stale global warning.
+    var prior_status = state.status_len
     click(state, frame, 1180, 270)
     for _ in range(6):
         send(state, frame, EVENT_KEY, KEY_BACKSPACE)
@@ -128,6 +131,7 @@ def main() raises:
         send(state, frame, EVENT_TEXT_CHAR, 57)
     send(state, frame, EVENT_KEY, KEY_ENTER)
     assert_true(state.inspector_input.error_id != 0)
+    assert_equal(state.status_len, prior_status)
     assert_equal(state.undo.cursor, cursor + 1)
     click(state, frame, 1180, 270)
     send(state, frame, EVENT_KEY, KEY_ESC)
@@ -181,6 +185,94 @@ def main() raises:
     assert_equal(_choice(state, light, ids.light_cid, 0), UInt32(2))
     assert_equal(_choice(state, light, ids.env_cid, 0), UInt32(2))
     assert_equal(_choice(state, light, ids.env_cid, 8), UInt32(1))
+
+    # Color picker editing is staged until Apply. The bus writes all channels together.
+    for i in range(256):
+        assert_equal(srgb_byte(linear_channel(UInt8(i))), UInt8(i))
+    assert_true(command(state, frame, CMD_SPAWN_PRIMITIVE, Int(PRIM_CUBE)))
+    var cube = state.selected_entity_id
+    var colors = ids.material_cid
+    var baseline = scene_color(state.ecs, cube, ids, COLOR_ALBEDO)
+    var precise = _value(state, cube, colors, 0)
+    var start = state.undo.cursor
+    send(state, frame, EVENT_POINTER_MOV, 0)
+    var cells = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(mem))
+    var y: Float32 = 0
+    for i in range(Int(state.ui_ctx.prim_count)):
+        var cell = cells[unsafe_offset=i]
+        if cell.x0 > 1000 and cell.bg_rgba8 == baseline:
+            y = (cell.y0 + cell.y1) * 0.5
+            break
+    assert_true(y > 0)
+    click(state, frame, 1180, y)
+    assert_true(state.inspector_input.picker.open)
+    click(state, frame, 620, 320)
+    assert_true(state.inspector_input.color_draft != baseline)
+    send(state, frame, EVENT_KEY, KEY_ESC)
+    assert_true(not state.inspector_input.picker.open)
+    assert_equal(_value(state, cube, colors, 0), precise)
+    assert_equal(state.undo.cursor, start)
+    click(state, frame, 1180, y)
+    click(state, frame, 620, 320)
+    var visual = state.inspector_input.color_draft
+    click(state, frame, 694, 499)
+    assert_equal(scene_color(state.ecs, cube, ids, COLOR_ALBEDO), visual)
+    assert_equal(state.undo.cursor, start + 1)
+    assert_true(command(state, frame, CMD_UNDO))
+    assert_equal(_value(state, cube, colors, 0), precise)
+    click(state, frame, 1180, y)
+    click(state, frame, 640, 241)
+    for _ in range(7):
+        send(state, frame, EVENT_KEY, KEY_BACKSPACE)
+    for ch in String("#800AFF").as_bytes():
+        send(state, frame, EVENT_TEXT_CHAR, UInt32(ch))
+    assert_equal(state.undo.cursor, start)
+    send(state, frame, EVENT_TEXT_CHAR, 48)
+    send(state, frame, EVENT_KEY, KEY_ENTER)
+    assert_true(state.inspector_input.invalid_hex)
+    assert_equal(state.undo.cursor, start)
+    click(state, frame, 640, 241)
+    for _ in range(7):
+        send(state, frame, EVENT_KEY, KEY_BACKSPACE)
+    for ch in String("#800AFF").as_bytes():
+        send(state, frame, EVENT_TEXT_CHAR, UInt32(ch))
+    send(state, frame, EVENT_KEY, KEY_ENTER)
+    assert_true(not state.inspector_input.picker.open)
+    assert_equal(state.undo.cursor, start + 1)
+    assert_almost_equal(_value(state, cube, colors, 0), Float32(0.2158605), atol=1e-6)
+    assert_almost_equal(_value(state, cube, colors, 1), Float32(0.00303527), atol=1e-6)
+    assert_equal(_value(state, cube, colors, 2), Float32(1))
+    assert_true(command(state, frame, CMD_UNDO))
+    assert_equal(_value(state, cube, colors, 0), precise)
+    assert_equal(scene_color(state.ecs, cube, ids, COLOR_ALBEDO), baseline)
+    assert_true(command(state, frame, CMD_REDO))
+    assert_equal(scene_color(state.ecs, cube, ids, COLOR_ALBEDO), UInt32(0x800AFFFF))
+
+    def tool(mut s: EditorWorldState, mut f: FrameState, text: String) -> Bool:
+        var bytes = text.as_bytes()
+        var result = Array[UInt8, 256](fill=0)
+        var ok = ai_execute_tool_json(s, f, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(bytes.unsafe_ptr())),
+            len(bytes), Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(result.unsafe_ptr())), 255,
+            _test_alloc_pages, _test_free_pages)
+        _ = result.unsafe_ptr()
+        return ok == 1
+
+    assert_true(not tool(state, frame, String('{"tool":"set_color","target":"light","hex":"#112233"}')))
+    assert_true(not tool(state, frame, String('{"tool":"set_color","target":"albedo","hex":"#11223300"}')))
+    assert_true(not tool(state, frame, String('{"tool":"set_color","target":"albedo","hex":"#FFFFFG"}')))
+    assert_equal(state.undo.cursor, start + 1)
+    assert_true(tool(state, frame, String('{"tool":"set_color","target":"emission","hex":"#FF8800"}')))
+    assert_equal(scene_color(state.ecs, cube, ids, COLOR_EMISSION), UInt32(0xFF8800FF))
+    assert_equal(scene_color(state.ecs, cube, ids, COLOR_ALBEDO), UInt32(0x800AFFFF))
+    assert_equal(state.undo.cursor, start + 2)
+    assert_true(command(state, frame, CMD_ATTACH_SCENE_COMP, 1))
+    assert_true(tool(state, frame, String('{"tool":"set_color","target":"light","hex":"#008080"}')))
+    assert_equal(scene_color(state.ecs, cube, ids, COLOR_LIGHT), UInt32(0x008080FF))
+    assert_true(tool(state, frame, String('{"tool":"set_color","target":"albedo","hex":"#EEDDCC"}')))
+    assert_true(command(state, frame, CMD_UNDO))
+    assert_equal(scene_color(state.ecs, cube, ids, COLOR_ALBEDO), UInt32(0x800AFFFF))
+    assert_true(command(state, frame, CMD_REDO))
+    assert_equal(scene_color(state.ecs, cube, ids, COLOR_ALBEDO), UInt32(0xEEDDCCFF))
 
     # Glyph cells must end in three dots before the ID and visibility column.
     var glyphs = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(mem))

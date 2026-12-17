@@ -67,6 +67,7 @@ from workbench.inspector_values import (
     choice_count, choice_default, has_numeric_defaults, numeric_default, write_choice,
     field_address, finite_value, inspector_write_field_f32,
 )
+from workbench.scene_color import write_scene_color
 from workbench.mesh_sources import change_mesh
 from workbench.mesh_edits import CMD_REPLACE_MESH, replace_mesh, _cmd_duplicate_entity
 from workbench.arrange import CMD_ALIGN, CMD_DISTRIBUTE, arrange_selection
@@ -142,6 +143,7 @@ comptime CMD_RESET_PROPERTIES: UInt16 = 41
 comptime CMD_REPARENT: UInt16 = 42
 comptime CMD_GROUP: UInt16 = 43
 comptime CMD_UNGROUP: UInt16 = 44
+comptime CMD_SET_COLOR: UInt16 = 48
 
 comptime CMD_FLAG_HAS_X: UInt8 = 1 << 0
 comptime CMD_FLAG_HAS_Y: UInt8 = 1 << 1
@@ -211,7 +213,7 @@ struct CommandResult(TrivialRegisterPassable):
 def _cmd_is_scene_mutation(kind: UInt16) -> Bool:
     return (
         kind == CMD_SPAWN or kind == CMD_SPAWN_CHILD or kind == CMD_DUPLICATE
-        or kind == CMD_SPAWN_PRIMITIVE or kind == CMD_ATTACH_SCENE_COMP
+        or kind == CMD_SPAWN_PRIMITIVE or kind == CMD_ATTACH_SCENE_COMP or kind == CMD_SET_COLOR
         or kind == CMD_SET_SCENE_CHOICE or kind == CMD_RESET_PROPERTIES or kind == CMD_REPARENT
         or kind == CMD_GROUP or kind == CMD_UNGROUP
         or kind == CMD_ALIGN or kind == CMD_DISTRIBUTE or kind == CMD_REPLACE_MESH
@@ -432,11 +434,17 @@ def editor_dispatch_command(
         state.layout_dirty = 1
         return CommandResult.success(eid)
 
-    if cmd.kind == CMD_SET_FIELD_F32:
-        if not inspector_write_field_f32(state.ecs, eid, Int(cmd.arg0), Int(cmd.arg1), cmd.f0):
+    if cmd.kind == CMD_SET_FIELD_F32 or cmd.kind == CMD_SET_COLOR:
+        var key = cmd.merge_key
+        if cmd.kind == CMD_SET_COLOR:
+            var ids = rhi_lookup_scene_comp_ids(state.ecs)
+            if not write_scene_color(state.ecs, eid, ids, cmd.arg0, cmd.arg1):
+                return CommandResult.fail(CMD_ERR_FAILED)
+            key = 0
+        elif not inspector_write_field_f32(state.ecs, eid, Int(cmd.arg0), Int(cmd.arg1), cmd.f0):
             return CommandResult.fail(CMD_ERR_FAILED)
         if state.mode == EDITOR_MODE_EDIT:
-            if not record_edit(state, eid, alloc_fn, free_fn, cmd.merge_key, cmd.kind):
+            if not record_edit(state, eid, alloc_fn, free_fn, key, cmd.kind):
                 return CommandResult.fail(CMD_ERR_HISTORY)
         state.layout_dirty = 1
         return CommandResult.success(eid)
