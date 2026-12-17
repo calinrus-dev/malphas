@@ -9,6 +9,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from check_docs import check_docs
+
 ROOT = Path(__file__).resolve().parent.parent
 
 MOJO_SOURCE_ROOTS: tuple[str, ...] = ("packages", "modules", "runtime")
@@ -74,8 +76,6 @@ FREESTANDING_FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 IMPORT_FROM_RE = re.compile(r"^\s*from\s+(\.+[A-Za-z0-9_.]*|[A-Za-z_][A-Za-z0-9_.]*)\s+import\b")
 IMPORT_PLAIN_RE = re.compile(r"^\s*import\s+(.+)$")
-MD_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
-INLINE_CODE_RE = re.compile(r"`[^`]*`")
 
 
 @dataclass(frozen=True)
@@ -278,64 +278,6 @@ def check_freestanding_core(root: Path, mojo_files: list[Path]) -> list[str]:
     return failures
 
 
-def extract_markdown_links(md_path: Path) -> list[tuple[int, str]]:
-    links: list[tuple[int, str]] = []
-    in_fence = False
-    fence_marker = ""
-    for lineno, raw_line in enumerate(md_path.read_text(encoding="utf-8").splitlines(), start=1):
-        stripped = raw_line.lstrip()
-        if not in_fence:
-            if stripped.startswith("```") or stripped.startswith("~~~"):
-                fence_marker = stripped[:3]
-                in_fence = True
-                continue
-        else:
-            if stripped.startswith(fence_marker):
-                in_fence = False
-                fence_marker = ""
-            continue
-
-        line_no_code = INLINE_CODE_RE.sub("", raw_line)
-        for match in MD_LINK_RE.finditer(line_no_code):
-            raw_target = match.group(1).strip()
-            if not raw_target:
-                continue
-            # Strip optional markdown link title: path "title"
-            if raw_target.startswith("<") and ">" in raw_target:
-                target = raw_target[1 : raw_target.index(">")].strip()
-            else:
-                target = raw_target.split()[0].strip()
-            links.append((lineno, target))
-    return links
-
-
-def check_markdown_links(root: Path) -> tuple[int, list[str]]:
-    md_files: list[Path] = []
-    for name in ("README.md", "CONTRIBUTING.md", "AGENTS.md"):
-        p = root / name
-        if p.is_file():
-            md_files.append(p)
-    docs_dir = root / "docs"
-    if docs_dir.is_dir():
-        md_files.extend(sorted(docs_dir.glob("*.md")))
-
-    checked = 0
-    failures: list[str] = []
-    for md_path in md_files:
-        rel_md = md_path.relative_to(root).as_posix()
-        for lineno, target in extract_markdown_links(md_path):
-            if target.startswith(("http://", "https://", "mailto:", "ftp://", "data:", "#")):
-                continue
-            path_part = target.split("#", 1)[0].split("?", 1)[0]
-            if not path_part:
-                continue
-            checked += 1
-            resolved = (md_path.parent / path_part).resolve()
-            if not resolved.exists():
-                failures.append(f"{rel_md}:{lineno}: broken local link -> '{target}'")
-    return checked, failures
-
-
 def check_clean_nomenclature(root: Path) -> tuple[int, list[str]]:
     files: list[Path] = []
     for dname in NOMENCLATURE_DIRS:
@@ -391,7 +333,7 @@ def main() -> int:
     )
     layer_warns, layer_fails = check_import_layering(root, mojo_files)
     freestanding_fails = check_freestanding_core(root, mojo_files)
-    links_checked, link_fails = check_markdown_links(root)
+    links_checked, link_fails = check_docs(root)
     nomen_checked, nomen_fails = check_clean_nomenclature(root)
 
     print(f"=== [1/5] File-Size Budget (warn > {args.warn_lines}, fail > {args.max_lines}) ===")
@@ -420,12 +362,12 @@ def main() -> int:
     else:
         print(f"  OK: 0 Python/OS/parallelize violations across {len(mojo_files)} Mojo modules.")
 
-    print("\n=== [4/5] Local Markdown Links (README.md, CONTRIBUTING.md, AGENTS.md, docs/*.md) ===")
+    print("\n=== [4/5] Documentation Links, Anchors and Pixi Examples ===")
     if link_fails:
         for f in link_fails:
             print(f"  FAIL: {f}")
     else:
-        print(f"  OK: all {links_checked} local links resolve cleanly.")
+        print(f"  OK: all {links_checked} local links and Pixi commands checked.")
 
     print("\n=== [5/5] Clean Nomenclature Gate (Sirius Naming, No Internal Versions or Devlog Labels) ===")
     if nomen_fails:
