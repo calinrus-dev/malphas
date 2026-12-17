@@ -7,7 +7,7 @@ from workbench.state_fmt import ascii_contains_ci
 from ui.ui import UIPrimitive
 from ecs.world import ecs_get_telemetry, ecs_propagate_waves
 from scene.scene_components import PRIM_CUBE, PRIM_SPHERE, PRIM_PLANE
-from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
+from test_core import _buf_contains, _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.commands import CMD_SPAWN_PRIMITIVE, CMD_REPLACE_MESH, CMD_UNDO, EditorCommand, editor_dispatch_command
 from workbench.mesh_sources import object_mesh, floor_target
@@ -23,6 +23,24 @@ def lists_kinds(s: EditorWorldState, f: FrameState, text: StringSlice) -> Bool:
         Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(expected.unsafe_ptr())), len(expected))
     _ = output.unsafe_ptr()
     return found
+
+
+def check_agent_labels(mut s: EditorWorldState, mut f: FrameState, builtin: Bool) raises:
+    for query in ['{"tool":"inspect_scene"}', '{"tool":"spatial_view"}']:
+        var req = query.as_bytes()
+        var result = Array[UInt8, 4096](fill=0)
+        var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(result.unsafe_ptr()))
+        var ok = ai_execute_tool_json(s, f, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(req.unsafe_ptr())),
+            len(req), ptr, 4095, _test_alloc_pages, _test_free_pages)
+        assert_equal(ok, Int32(1))
+        var view = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ptr))
+        assert_true(_buf_contains(view, '"name":"Raven Monolith"'))
+        assert_true(_buf_contains(view, '"name":"Point Light"'))
+        assert_true(_buf_contains(view, '"name":"Camera"'))
+        assert_equal(_buf_contains(view, '"name":"Cube"'), builtin)
+        assert_equal(_buf_contains(view, '"name":"Sphere"'), builtin)
+        assert_equal(_buf_contains(view, '"name":"Mesh"'), not builtin)
+        _ = result.unsafe_ptr()
 
 
 def main() raises:
@@ -59,11 +77,15 @@ def main() raises:
     assert_true(not state.meshes.sync_builtin_pool(frame.gpu_telemetry_ptr))
     assert_true(lists_kinds(state, frame, '"mesh_kinds":["cube","sphere","torus"]'))
     assert_equal(state.meshes.title(PRIM_CUBE), String("Cube"))
+    # Match the starter project's light, camera and meshes alongside a named prefab.
+    assert_true(tool(state, frame, String('{"tool":"spawn_primitive","kind":"point"}')))
+    assert_true(tool(state, frame, String('{"tool":"spawn_primitive","kind":"camera"}')))
     var slot = 0
     for kind in ["cube", "sphere", "torus", "first", "second", "third"]:
         assert_true(tool(state, frame, String('{"tool":"spawn_primitive","kind":"') + kind + '"}'))
         assert_equal(object_mesh(state.ecs, state.selected_entity_id), slot % 3)
         slot += 1
+    check_agent_labels(state, frame, True)
     var dropped = Float32(0)
     var torus = ecs_get_telemetry(state.ecs, state.selected_entity_id)
     assert_true(floor_target(state.meshes, state.ecs, state.selected_entity_id, dropped))
@@ -76,6 +98,7 @@ def main() raises:
     gpu[].reserved0 = 0
     assert_true(state.meshes.sync_builtin_pool(frame.gpu_telemetry_ptr))
     assert_true(lists_kinds(state, frame, '"mesh_kinds":["first","second","third"]'))
+    check_agent_labels(state, frame, False)
     assert_true(not floor_target(state.meshes, state.ecs, state.selected_entity_id, dropped))
     gpu[].reserved0 = MESH_POOL_BUILTIN
     assert_true(state.meshes.sync_builtin_pool(frame.gpu_telemetry_ptr))
