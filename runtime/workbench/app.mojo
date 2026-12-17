@@ -441,6 +441,9 @@ def step_workbench_world(
     if state.selected_entity_id != INVALID_ENTITY and not ecs_is_alive(state.ecs, state.selected_entity_id):
         state.selected_entity_id = state.ecs.root_entity_id
 
+    # Publish geometry before either input path can create a primitive, even on the first tick.
+    if state.meshes.sync_builtin_pool(frame.gpu_telemetry_ptr):
+        state.layout_dirty = 1
     _update_held_keys_and_resize(state, frame)
     state.now_s = frame.time_seconds
     var ai_active = ai_poll_and_sync(state, frame, alloc_fn, free_fn)

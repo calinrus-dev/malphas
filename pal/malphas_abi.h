@@ -389,6 +389,9 @@ MALPHAS_STATIC_ASSERT(sizeof(MalphasVkCaps) == 64, "MalphasVkCaps must be 64 byt
 MALPHAS_STATIC_ASSERT(offsetof(MalphasVkCaps, transfer_caps) == 56, "transfer_caps offset mismatch");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasVkCaps, max_gpu_instances) == 60, "max_gpu_instances offset mismatch");
 
+/* GpuTelemetry.reserved0 describes the active mesh pool even without timestamp support. */
+#define MALPHAS_MESH_POOL_BUILTIN 1u
+
 /* 128-byte live Vulkan 1.3 per-pass GPU timestamp, culling, RT & TLSF VRAM telemetry */
 typedef struct MALPHAS_ALIGN(64) MalphasGpuTelemetry {
     float    total_gpu_us;

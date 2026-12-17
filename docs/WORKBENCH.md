@@ -28,7 +28,7 @@ Click the color swatch for Albedo, Emission or Light color. Choose a color visua
 
 ## Place and inspect
 
-Use Create or send `{"tool":"spawn_primitive","kind":"first","x":0,"y":1,"z":0}`. Positions are local to the root. Without a published geometry catalog use `first`, `second` or `third` to match the slot labels. With a catalog use an available shape name (`cube`, `sphere`, `torus`, `capsule`, `cylinder`, `plane`). Light kinds are `point`, `spot` and `directional`. Both `camera` and `group` work independently of the catalog.
+Use Create or send `{"tool":"spawn_primitive","kind":"first","x":0,"y":1,"z":0}`. Positions are local to the root. The built-in pool provides **Cube**, **Sphere** and **Torus** in Create and the palette. Agents can use `cube`, `sphere` and `torus` or their existing aliases `first`, `second` and `third`. An asset pack without a shape catalog exposes only slot order. Use `inspect_scene` and read `mesh_kinds` for the current names. Light kinds are `point`, `spot` and `directional`. Both `camera` and `group` work independently of the catalog.
 
 - **Grid** toggles the perspective floor reference. **Fit** estimates framing from the selection and its children. The grid emphasizes every fifth division and fades toward the edges. Select an axis for a front, top or side view. **Back** restores the orbit from before the first axis change. **Home** restores the starting orbit. F11 or Shift+Space toggles the enlarged viewport.
 - Move along world axes or the object's yaw-aligned local axes. Rotation edits yaw. Scale uses local axes. Scene parenting currently propagates translation. A parent's yaw or non-uniform scale does not define a full inherited transform.
@@ -66,7 +66,7 @@ Agents can send `{"tool":"save_scene","name":"hall"}` or `{"tool":"load_scene","
 
 Rebuild the native host together with the editor. For named saves, the host must support bit 0 of the write flags for atomic create-only publication and return `-9` when the destination exists. A probe with this flag, an empty path and zero bytes must return `1` without writing. An older host that ignores the flag cannot publish an unconfirmed Save As.
 
-These entry points live in `runtime/workbench/`. Supply data on the editor thread between frames. The native host currently supplies neither these catalogs nor a recovery scheduler.
+These entry points live in `runtime/workbench/`. Supply data on the editor thread between frames. The native host identifies its built-in geometry through `GpuTelemetry.reserved0` before the first tick, even without GPU timestamps. External pack catalogs and recovery scheduling still need a provider.
 
 | Service | Editor entry point | Host responsibility and acceptance test |
 |---|---|---|

@@ -1,6 +1,7 @@
 from std.sys import size_of
 
 comptime MALPHAS_ABI_VERSION: UInt32 = 1
+comptime MESH_POOL_BUILTIN: UInt32 = 1  # GpuTelemetry.reserved0, independent of telemetry_valid
 comptime PLATFORM_WIN64: UInt32 = 1
 comptime PLATFORM_LINUX: UInt32 = 2
 comptime PLATFORM_MACOS: UInt32 = 3
