@@ -329,9 +329,11 @@ int32_t malphas_vk_tex_load_from_mpak(
     MalphasVkRenderer*    r,
     const MalphasMpakView* mpak,
     uint32_t              material_count,
-    GpuMaterialTexInfo16* out_tex_info
+    GpuMaterialTexInfo16* out_tex_info,
+    uint32_t*             emission_slots
 ) {
-    if (!out_tex_info) return -1;
+    if (!out_tex_info || !emission_slots) return -1;
+    memset(emission_slots, 0xff, MALPHAS_MAX_GPU_MATERIALS * sizeof(uint32_t));
     for (uint32_t i = 0u; i < MALPHAS_MAX_GPU_MATERIALS; ++i) {
         out_tex_info[i].albedo_slot  = MALPHAS_BINDLESS_INVALID_SLOT;
         out_tex_info[i].nrm_arm_slot = MALPHAS_BINDLESS_INVALID_SLOT;
@@ -348,11 +350,27 @@ int32_t malphas_vk_tex_load_from_mpak(
     batch.cb = r->cmd_buf[0];
 
     uint32_t loaded_cnt = 0u;
+    int bad_emission = 0;
     const uint32_t n = material_count < MALPHAS_MAX_GPU_MATERIALS ? material_count : MALPHAS_MAX_GPU_MATERIALS;
     for (uint32_t m = 0u; m < n; ++m) {
         char path[64];
         MalphasMpakSlice sl;
         MalphasMtexView  tv;
+
+        snprintf(path, sizeof(path), "tex/%u_emission.ktx2", m);
+        if (malphas_mpak_find_path(mpak, path, &sl) == 0) {
+            if (malphas_ktx2_parse(sl.data, (size_t)sl.size, &tv) == 0 &&
+                (tv.header.format == MALPHAS_MTEX_FMT_RGBA8_SRGB || tv.header.format == MALPHAS_MTEX_FMT_BC7_SRGB ||
+                 tv.header.format == MALPHAS_MTEX_FMT_ASTC4X4_SRGB)) {
+                emission_slots[m] = upload_mtex_batched(r, &batch, &tv);
+            }
+            if (emission_slots[m] == MALPHAS_BINDLESS_INVALID_SLOT) {
+                fprintf(stderr, "Cannot load sRGB emission texture %s\n", path);
+                bad_emission = 1;
+                break;
+            }
+            loaded_cnt++;
+        }
 
         snprintf(path, sizeof(path), "tex/%u_albedo.ktx2", m);
         int found_alb = (malphas_mpak_find_path(mpak, path, &sl) == 0);
@@ -391,6 +409,8 @@ int32_t malphas_vk_tex_load_from_mpak(
     tex_batch_flush(r, &batch);
     if (batch.staging.buf) malphas_vk_destroy_bda_buffer(r, &batch.staging);
 
+    if (bad_emission) return -1;
+
     /* Optional per-material alpha-mask / double-sided / cutoff metadata (uint32_t per material) */
     MalphasMpakSlice fsl;
     if (malphas_mpak_find_path(mpak, "materials_flags.bin", &fsl) == 0 && fsl.size >= 4ULL) {
@@ -405,6 +425,7 @@ int32_t malphas_vk_tex_load_from_mpak(
     if (n >= 6u) {
         for (uint32_t m = n; m < MALPHAS_MAX_GPU_MATERIALS; ++m) {
             out_tex_info[m] = out_tex_info[m % n];
+            emission_slots[m] = emission_slots[m % n];
         }
     }
     if (loaded_cnt > 0u) {
@@ -567,9 +588,12 @@ int32_t malphas_vk_tex_load_from_mpak(
     struct MalphasVkRenderer* r,
     const MalphasMpakView*    mpak,
     uint32_t                  material_count,
-    GpuMaterialTexInfo16*     out_tex_info
+    GpuMaterialTexInfo16*     out_tex_info,
+    uint32_t*                 emission_slots
 ) {
     (void)r; (void)mpak; (void)material_count;
+    if (!emission_slots) return -1;
+    memset(emission_slots, 0xff, MALPHAS_MAX_GPU_MATERIALS * sizeof(uint32_t));
     if (out_tex_info) {
         for (uint32_t i = 0u; i < MALPHAS_MAX_GPU_MATERIALS; ++i) {
             out_tex_info[i].albedo_slot  = UINT32_MAX;

@@ -417,7 +417,7 @@ static int32_t upload_mesh_pool(
     const VkDeviceSize a_bytes = (VkDeviceSize)total_verts * sizeof(GpuVertexAttr32);
     const VkDeviceSize i_bytes = (VkDeviceSize)total_indices * sizeof(uint32_t);
     const VkDeviceSize b_bytes = (VkDeviceSize)MAX_MESH_ASSETS * sizeof(GpuMeshBounds32);
-    const VkDeviceSize m_bytes = (VkDeviceSize)MALPHAS_MAX_GPU_MATERIALS * (sizeof(GpuMaterial32) + sizeof(GpuMaterialTexInfo16));
+    const VkDeviceSize m_bytes = (VkDeviceSize)MALPHAS_MAX_GPU_MATERIALS * (sizeof(GpuMaterial32) + sizeof(GpuMaterialTexInfo16) + sizeof(uint32_t));
 
     if (malphas_vk_create_bda_buffer_ex(r, v_bytes, v_usage, host_rebar, host_vis, 1u, &n_verts) != 0 ||
         malphas_vk_create_bda_buffer_ex(r, a_bytes, ssbo, host_rebar, host_vis, 1u, &n_attrs) != 0 ||
@@ -468,7 +468,18 @@ static int32_t upload_mesh_pool(
     malphas_vk_mesh_pool_destroy(r);
 
     GpuMaterialTexInfo16* dst_tex = (GpuMaterialTexInfo16*)((uint8_t*)n_mats.mapped + (size_t)MALPHAS_MAX_GPU_MATERIALS * sizeof(GpuMaterial32));
-    (void)malphas_vk_tex_load_from_mpak(r, mpak, final_mats, dst_tex);
+    uint32_t* emission = (uint32_t*)(dst_tex + MALPHAS_MAX_GPU_MATERIALS);
+    if (malphas_vk_tex_load_from_mpak(r, mpak, final_mats, dst_tex, emission) < 0) {
+        malphas_vk_tex_destroy_all(r);
+        malphas_vk_destroy_bda_buffer(r, &n_verts);
+        malphas_vk_destroy_bda_buffer(r, &n_attrs);
+        malphas_vk_destroy_bda_buffer(r, &n_indices);
+        malphas_vk_destroy_bda_buffer(r, &n_bounds);
+        malphas_vk_destroy_bda_buffer(r, &n_mats);
+        free(v_offsets);
+        free(i_offsets);
+        return -5;
+    }
 
     r->buf_verts       = n_verts;
     r->buf_attrs       = n_attrs;

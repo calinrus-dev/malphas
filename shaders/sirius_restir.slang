@@ -16,6 +16,7 @@
 Texture2D<uint2> g_vis_buffer;
 
 #include "alpha_mask.slang"
+#include "emission.slang"
 
 #ifdef USE_HW_RAY_QUERY
 [[vk::binding(5, 0)]]
@@ -327,7 +328,17 @@ float3 eval_vose_emissive_di(
         float cos_e = max(abs(dot(ne, -L)), 0.05f);
         float G = (cos_s * cos_e) / max(d2, 0.04f);
 
-        float3 em = mats[et.mat_idx % mcnt].emissive;
+        uint mi = et.mat_idx % mcnt;
+        float3 em = mats[mi].emissive;
+        // The Vose proposal uses the factor. Evaluate radiance at the sampled triangle point.
+        uint slot = emission_slot(rpc.bda_sirius_globals[0].bda_materials, mi);
+        if (slot < 4096u) {
+            if (mesh.vertex_attr_bda == 0ULL) continue;
+            GpuVertexAttr32* attrs = (GpuVertexAttr32*)mesh.vertex_attr_bda;
+            float2 uv = attrs[idxs[tb]].uv * (1.0f - r1) + attrs[idxs[tb + 1u]].uv * (r1 * (1.0f - r2))
+                      + attrs[idxs[tb + 2u]].uv * (r1 * r2);
+            em *= g_bindless_textures[NonUniformResourceIndex(slot)].SampleLevel(g_bindless_samplers[1], uv, 0.0f).rgb;
+        }
         float3 contrib = em * (G * (1.0f / PI));
         float tp = dot(contrib, float3(0.2126f, 0.7152f, 0.0722f));
         float pdf_area = max(et.power * et.inv_total_power / max(et.area, 1e-6f), 1e-6f);
@@ -398,7 +409,8 @@ bool trace_secondary_bounce(
             uint mcnt = max(rpc.bda_sirius_globals[0].pad.x, 1u);
             uint midx = (mat_id > 0u) ? ((mat_id - 1u) % mcnt) : 0u;
             GpuMaterial32 mat = ((GpuMaterial32*)rpc.bda_sirius_globals[0].bda_materials)[midx];
-            alb = mat.albedo; em = mat.emissive;
+            alb = mat.albedo;
+            em = sample_emission(rpc.bda_sirius_globals[0].bda_materials, midx, mat.emissive, huv, 0.0f);
             GpuMaterialTexInfo16* tinfos = (GpuMaterialTexInfo16*)(rpc.bda_sirius_globals[0].bda_materials + uint64_t(MAX_GPU_MATERIALS_GPU) * 32ULL);
             GpuMaterialTexInfo16 ti = tinfos[midx];
             if ((ti.flags & 1u) != 0u && ti.albedo_slot < 4096u) {
