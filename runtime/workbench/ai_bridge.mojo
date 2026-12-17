@@ -39,6 +39,7 @@ from ecs.world import (
 from renderer.planner import project_world_to_screen
 from ui.ui import ui_parse_f32_bytes, ui_parse_hex_color
 from scene.scene_components import rhi_lookup_scene_comp_ids
+from workbench.scene_color import COLOR_ALBEDO, COLOR_EMISSION, COLOR_LIGHT
 from workbench.commands import (
     CMD_ATTACH_SCENE_COMP, CMD_SET_SCENE_CHOICE,
     CMD_CHECKPOINT_RESTORE,
@@ -63,15 +64,8 @@ from workbench.commands import (
     CMD_PLAY_TOGGLE,
     CMD_REDO,
     CMD_SAVE_SCENE,
-    CMD_SET_ANIM,
-    CMD_SET_CAMERA,
-    CMD_SET_FIELD_F32,
-    CMD_SET_SELECTION,
-    CMD_SET_SIRIUS_GI,
-    CMD_SET_THEME,
-    CMD_SET_TRANSFORM,
-    CMD_SET_VIEW_MODE,
-    CMD_SET_VISIBILITY,
+    CMD_SET_ANIM, CMD_SET_CAMERA, CMD_SET_COLOR, CMD_SET_FIELD_F32, CMD_SET_SELECTION,
+    CMD_SET_SIRIUS_GI, CMD_SET_THEME, CMD_SET_TRANSFORM, CMD_SET_VIEW_MODE, CMD_SET_VISIBILITY,
     CMD_SPAWN, CMD_SPAWN_PRIMITIVE,
     CMD_SPAWN_CHILD,
     CMD_SRC_AGENT,
@@ -106,9 +100,7 @@ comptime SPATIAL_GRID_W: Int = 24
 comptime SPATIAL_GRID_H: Int = 12
 
 
-# =========================================================================
 # String- and Depth-Aware Freestanding JSON Extractors (Zero Hijacking)
-# =========================================================================
 @always_inline
 def _is_ws(c: UInt8) -> Bool:
     return c == 32 or c == 9 or c == 10 or c == 13
@@ -283,9 +275,7 @@ def _err_str(code: UInt32) -> StaticString:
     return "command_failed"
 
 
-# =========================================================================
 # Read-Only Queries: inspect_scene, spatial_view (24x12 Z-Grid), checkpoint_list
-# =========================================================================
 def ai_serialize_scene_json(
     state: EditorWorldState, frame: FrameState,
     out_buf: Pointer[UInt8, MutUntrackedOrigin], cap: Int,
@@ -489,9 +479,7 @@ def ai_serialize_checkpoints_json(
     return pos
 
 
-# =========================================================================
 # Thin Bilingual JSON -> EditorCommand Codec
-# =========================================================================
 def ai_execute_tool_json(
     mut state: EditorWorldState,
     mut frame: FrameState,
@@ -679,6 +667,20 @@ def ai_execute_tool_json(
         if hlen > 0 and ui_parse_hex_color(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(hp)), hlen, cmd.arg1):
             cmd.flags |= CMD_FLAG_HAS_ACCENT
         _ = hbuf[0]
+    elif _bytes_eq(tim, tlen, "set_color"):
+        cmd.kind = CMD_SET_COLOR
+        cmd.entity_id = _resolve_entity_arg(state, req_ptr, req_len)
+        var buf = Array[UInt8, 16](fill=0)
+        var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
+        var src = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ptr))
+        var n = _json_get_str(req_ptr, req_len, "target", ptr, 16)
+        if _bytes_eq(src, n, "albedo"): cmd.arg0 = COLOR_ALBEDO
+        elif _bytes_eq(src, n, "emission"): cmd.arg0 = COLOR_EMISSION
+        elif _bytes_eq(src, n, "light"): cmd.arg0 = COLOR_LIGHT
+        else: known = False
+        n = _json_get_str(req_ptr, req_len, "hex", ptr, 16)
+        known &= cmd.entity_id != INVALID_ENTITY and n >= 6 and n <= 7 and ui_parse_hex_color(src, n, cmd.arg1)
+        _ = buf.unsafe_ptr()
     elif _bytes_eq(tim, tlen, "undo"):
         cmd.kind = CMD_UNDO
     elif _bytes_eq(tim, tlen, "redo"):

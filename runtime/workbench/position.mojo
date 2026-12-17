@@ -9,7 +9,7 @@ from workbench.commands import (
     CMD_SET_FIELD_F32, EditorCommand, editor_dispatch_command,
 )
 from workbench.inspector_values import PropertyRange, inspector_write_field_f32
-from workbench.state import EditorWorldState, LOG_WARN, editor_set_status, fmt_f32, fmt_str, ui_label_bytes
+from workbench.state import EditorWorldState, LOG_WARN, editor_log, fmt_f32, fmt_str, ui_label_bytes
 
 
 def cancel_inspector_text(mut state: EditorWorldState):
@@ -121,7 +121,7 @@ def draw_numeric_field(
                 # The widget clamps and rounds. Validate its raw buffer before writing.
                 if not state.ui_ctx.input.text_edit.parse_f32(value) or value < domain.low or value > domain.high:
                     state.inspector_input.error_id = id
-                    editor_set_status(state, "Invalid property value. Check the range.", LOG_WARN)
+                    editor_log(state, LOG_WARN, "Invalid property value. Check the range.")
                 else:
                     commit = value != current
             state.inspector_input.modified = False

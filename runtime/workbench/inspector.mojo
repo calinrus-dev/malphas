@@ -99,6 +99,8 @@ from workbench.state import (
     ui_label_bytes,
 )
 from workbench.material_menu import draw_property_menu
+from workbench.color_dialog import draw_color_row
+from workbench.scene_color import COLOR_ALBEDO, COLOR_EMISSION, COLOR_LIGHT
 from workbench.state_fmt import ascii_contains_ci
 from workbench.inspector_values import (
     field_address, mark_field_dirty, inspector_write_field_f32,
@@ -319,6 +321,12 @@ def _draw_component_fields(
         ):
             i += 1
             continue
+        if comp_id == cids.material_cid and field_named(fd, "albedo_r"):
+            draw_color_row(state, eid, cids, COLOR_ALBEDO)
+        elif comp_id == cids.material_cid and field_named(fd, "emissive_r"):
+            draw_color_row(state, eid, cids, COLOR_EMISSION)
+        elif comp_id == cids.light_cid and field_named(fd, "color_r"):
+            draw_color_row(state, eid, cids, COLOR_LIGHT)
         var r = ui_next_rect(state.ui_ctx, 0.0, row_h)
         var fid = ui_id_u64(ui_id("insp_f"), UInt64(comp_id * 64 + i) ^ eid)
 

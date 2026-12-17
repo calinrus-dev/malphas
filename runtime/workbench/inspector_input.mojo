@@ -1,6 +1,7 @@
 """Transient inspector input. Never serialized with the scene."""
 
 from std.utils import StaticTuple
+from ui.ui import UiColorPickerState
 
 
 struct InspectorInput(Copyable, Movable):
@@ -12,6 +13,12 @@ struct InspectorInput(Copyable, Movable):
     var modified: Bool
     var error_id: UInt64
     var collapsed: StaticTuple[UInt64, 4]
+    var picker: UiColorPickerState
+    var color_target: UInt32
+    var color_draft: UInt32
+    var color_revision: UInt64
+    var color_entity: UInt64
+    var invalid_hex: Bool
 
     def __init__(out self):
         self.search = StaticTuple[UInt8, 48](fill=0)
@@ -22,3 +29,9 @@ struct InspectorInput(Copyable, Movable):
         self.modified = False
         self.error_id = 0
         self.collapsed = StaticTuple[UInt64, 4](fill=0)
+        self.picker = UiColorPickerState()
+        self.color_target = 0
+        self.color_draft = 0
+        self.color_revision = 0
+        self.color_entity = 0
+        self.invalid_hex = False
