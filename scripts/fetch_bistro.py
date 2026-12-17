@@ -315,6 +315,22 @@ def _read_acc_np(gltf: dict, bin_bytes: memoryview, acc_idx: int):
     return arr.reshape((count, ncomp)) if ncomp > 1 else arr
 
 
+def _read_tangents_np(gltf, bin_bytes, accessor):
+    """Match the general baker. Unit tangents encode +1, half-length tangents encode -1."""
+    import numpy as np
+
+    source = _read_acc_np(gltf, bin_bytes, int(accessor))
+    if source.ndim != 2 or source.shape[1] != 4 or not np.all(np.abs(source[:, 3]) == 1):
+        raise ValueError("Expected glTF VEC4 tangents with handedness +1 or -1")
+    xyz = source[:, :3].astype(np.float32, copy=True)
+    lengths = np.linalg.norm(xyz, axis=1)
+    if not np.all(np.isfinite(lengths) & (lengths > 0)):
+        raise ValueError("Invalid glTF tangent direction")
+    xyz /= lengths[:, None]
+    xyz[source[:, 3] < 0] *= 0.5
+    return xyz
+
+
 def _pack_mmesh_fast(pos_f32, nrm_f32, uv_f32, tan_f32, idx_u32, mat_idx: int) -> bytes:
     import numpy as np
 
@@ -469,7 +485,7 @@ def bake_bistro_mpak(gltf_path: Path, out_mpak: Path, ktx_bin: Path, max_tex: in
             nrm = _read_acc_np(gltf, bin_mv, int(attrs["NORMAL"])).astype(np.float32, copy=False) if "NORMAL" in attrs else np.tile(np.array([0.0, 1.0, 0.0], dtype=np.float32), (len(pos), 1))
             uv = _read_acc_np(gltf, bin_mv, int(attrs["TEXCOORD_0"])).astype(np.float32, copy=False) if "TEXCOORD_0" in attrs else np.zeros((len(pos), 2), dtype=np.float32)
             if "TANGENT" in attrs:
-                tan = _read_acc_np(gltf, bin_mv, int(attrs["TANGENT"]))[:, :3].astype(np.float32, copy=False)
+                tan = _read_tangents_np(gltf, bin_mv, attrs["TANGENT"])
             else:
                 tan = np.tile(np.array([1.0, 0.0, 0.0], dtype=np.float32), (len(pos), 1))
             if "indices" in prim:

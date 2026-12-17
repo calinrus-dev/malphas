@@ -44,13 +44,13 @@ def _reader(path, stream, require):
     entries = {key: (off, length, kind) for key, off, length, kind, _ in struct.iter_unpack("<QQQII", raw)}
     require(len(entries) == count, "duplicate entry")
 
-    def entry(name, kind, length, *, prefix=False):
+    def entry(name, kind, length, *, prefix=False, offset=0):
         start, n, tag = entries.get(mb.fnv1a_64(name.encode()), (0, 0, 0))
-        valid_size = (n > 0) if length is None else (n >= length if prefix else n == length)
+        valid_size = (n > 0) if length is None else (n >= offset + length if prefix else n == length)
         require(tag == kind and mb.MPAK_HEADER_BYTES <= start and start+n <= toc and valid_size,
                 f"missing or invalid {name}")
         if length is not None:
-            stream.seek(start)
+            stream.seek(start + offset)
             return stream.read(length)
 
     return entry
@@ -71,12 +71,17 @@ def inventory(path, instance_count):
         table = entry("materials.mmat", mb.MPAK_KIND_MMAT, 32 + 32*materials)
         require(struct.unpack_from("<QII", table) == (mb.MMAT_MAGIC, mb.ASSET_VERSION, materials), "materials")
         triangles = []
+        negative = 0
         for i in range(meshes):
             data = entry(f"mesh/{i}.mmesh", mb.MPAK_KIND_MMESH, 64, prefix=True)
             magic, version, _, vertices, indices = struct.unpack_from("<QIIII", data)
             require(magic == mb.MMSH_MAGIC and version == mb.ASSET_VERSION and
                     vertices > 0 and indices > 0 and indices % 3 == 0, f"mesh {i}")
             triangles.append(indices // 3)
+            # Attribute bytes follow the 64-byte header and the aligned position stream.
+            offset = 64 + mb.align_up(vertices * 12, 64)
+            attrs = entry(f"mesh/{i}.mmesh", mb.MPAK_KIND_MMESH, vertices*32, prefix=True, offset=offset)
+            negative += sum(x*x + y*y + z*z < .56 for x, y, z in struct.iter_unpack("<20x3f", attrs))
         data = entry("instances.minst", mb.MPAK_KIND_MINST, 32 + 64*instance_count)
         require(struct.unpack_from("<QII", data) == (mb.MINST_MAGIC, mb.ASSET_VERSION, instance_count), "instances")
         mesh_ids, material_ids = set(), set()
@@ -88,7 +93,7 @@ def inventory(path, instance_count):
             total += triangles[mesh]
         return dict(packed_meshes=meshes, packed_materials=materials, packed_triangles=sum(triangles),
                     instances=instance_count, referenced_meshes=len(mesh_ids), referenced_materials=len(material_ids),
-                    instanced_triangles=total)
+                    instanced_triangles=total, negative_tangents=negative)
 
 
 def _check_pack(path, scene, material_count, instance_count, masks, blends):

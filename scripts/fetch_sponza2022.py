@@ -337,7 +337,7 @@ def bake_sponza2022_mpak(gltf_path: Path, out_mpak: Path, ktx_bin: Path, max_tex
             pos = fb._read_acc_np(gltf, bin_mv, int(attrs["POSITION"])).astype(np.float32, copy=False)
             nrm = fb._read_acc_np(gltf, bin_mv, int(attrs["NORMAL"])).astype(np.float32, copy=False) if "NORMAL" in attrs else np.tile(np.array([0.0, 1.0, 0.0], dtype=np.float32), (len(pos), 1))
             uv = fb._read_acc_np(gltf, bin_mv, int(attrs["TEXCOORD_0"])).astype(np.float32, copy=False) if "TEXCOORD_0" in attrs else np.zeros((len(pos), 2), dtype=np.float32)
-            tan = fb._read_acc_np(gltf, bin_mv, int(attrs["TANGENT"]))[:, :3].astype(np.float32, copy=False) if "TANGENT" in attrs else np.tile(np.array([1.0, 0.0, 0.0], dtype=np.float32), (len(pos), 1))
+            tan = fb._read_tangents_np(gltf, bin_mv, attrs["TANGENT"]) if "TANGENT" in attrs else np.tile(np.array([1.0, 0.0, 0.0], dtype=np.float32), (len(pos), 1))
             idx = fb._read_acc_np(gltf, bin_mv, int(prim["indices"])).astype(np.uint32, copy=False) if "indices" in prim else np.arange(len(pos), dtype=np.uint32)
             mat_idx = int(prim.get("material", 0)) + 1
             uid = len(mesh_blobs)
