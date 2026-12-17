@@ -8,14 +8,14 @@ Median of 3 runs per camera and path. Each run measured 120 frames after 20 warm
 
 | Camera | Path | GPU mean | GPU p50 | GPU p95 | GPU p99 | Wall mean | Wall p99 | GPU means by trial |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `cam1_atrium` | RT | 10.802 | 10.770 | 11.166 | 11.280 | 10.829 | 11.733 | 9.975, 10.802, 11.111 |
-| `cam1_atrium` | SDF | 7.625 | 7.590 | 7.968 | 8.020 | 7.646 | 8.424 | 7.491, 7.625, 7.678 |
-| `cam2_colonnade` | RT | 9.422 | 9.405 | 9.606 | 9.683 | 9.441 | 10.423 | 9.357, 9.422, 9.851 |
-| `cam2_colonnade` | SDF | 7.103 | 7.066 | 7.405 | 7.485 | 7.129 | 8.018 | 7.063, 7.103, 7.266 |
-| `cam3_balcony` | RT | 7.656 | 7.633 | 7.891 | 7.971 | 7.680 | 8.415 | 7.586, 7.656, 7.817 |
-| `cam3_balcony` | SDF | 6.732 | 6.712 | 7.066 | 7.156 | 6.757 | 7.664 | 6.673, 6.732, 6.850 |
+| `cam1_atrium` | RT | 10.742 | 10.711 | 11.010 | 11.110 | 10.775 | 11.639 | 10.686, 10.742, 10.849 |
+| `cam1_atrium` | SDF | 7.849 | 7.810 | 8.210 | 8.284 | 7.885 | 8.693 | 7.751, 7.849, 7.934 |
+| `cam2_colonnade` | RT | 9.934 | 9.897 | 10.210 | 10.268 | 9.968 | 10.957 | 9.934, 9.914, 10.238 |
+| `cam2_colonnade` | SDF | 7.482 | 7.477 | 7.815 | 7.865 | 7.508 | 8.357 | 7.482, 7.409, 7.516 |
+| `cam3_balcony` | RT | 8.264 | 8.226 | 8.506 | 8.585 | 8.292 | 8.982 | 8.155, 8.265, 8.264 |
+| `cam3_balcony` | SDF | 7.119 | 7.074 | 7.494 | 7.567 | 7.147 | 7.708 | 6.933, 7.125, 7.119 |
 
-The four BLEND decal instances account for 8,140 of the packed triangles.
+The four BLEND decal instances account for 8,140 of the packed triangles. The live Vose table indexed 8,098 light bulb triangles.
 
 Pack SHA-256 `33a86632693e37c244a080b4af8612468ee4ec9a3fb2d10f509ecf6a51898377`.
 

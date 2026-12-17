@@ -400,6 +400,9 @@ def bake_bistro_mpak(gltf_path: Path, out_mpak: Path, ktx_bin: Path, max_tex: in
         double_sided = bool(mdesc.get("doubleSided", False))
         spec_tex = mdesc.get("extensions", {}).get("KHR_materials_specular", {}).get("specularTexture") or pbr.get("metallicRoughnessTexture")
         em, em_map = _emission(mdesc, base_dir, uri_of(mdesc.get("emissiveTexture")), ktx_bin, max_tex)
+        transmission = mdesc.get("extensions", {}).get("KHR_materials_transmission", {})
+        if "transmissionTexture" in transmission:
+            raise ValueError(f"Bistro material {mi} requires a transmission map")
         materials.append(
             mb.BakedMaterial(
                 albedo=(float(bc[0]), float(bc[1]), float(bc[2])),
@@ -407,6 +410,7 @@ def bake_bistro_mpak(gltf_path: Path, out_mpak: Path, ktx_bin: Path, max_tex: in
                 emissive=em,
                 emission_ktx2=em_map,
                 metallic=metal,
+                transmission=float(transmission.get("transmissionFactor", 0.0)),
                 alpha_mask=alpha_mode == "MASK",
                 alpha_blend=alpha_mode == "BLEND",
                 base_alpha=float(bc[3]) if alpha_mode in ("MASK", "BLEND") and len(bc) >= 4 else 1.0,

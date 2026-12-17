@@ -36,6 +36,8 @@ The suite JSON records `bistro_masks` and `blend`. Older Sponza packs omit 8,140
 
 Run `python3 tests/check_emission.py` on a Vulkan RT device after building shaders, PAL and the host Player. The test samples a red, black and green panel with PNG and native KTX2 emission in opaque and BLEND draws. The general importer requires untransformed TEXCOORD_0. It accepts decoded RGB images or native sRGB RGBA8, BC7 and ASTC 4×4 KTX2 where supported. The Bistro importer uses the external KTX CLI for Basis sources.
 
+Bistro keeps six scalar transmission materials on 46 instances (896 triangles). Material 49 uses 0.8. The other five use 1.0, including the emissive spotlight glass on 25 instances. The suite checks the packed factors and use counts and records them in `bistro_transmission` as bytes. Run `python3 tests/check_transmission.py` with the same build to verify background color, opaque depth, emission and shadow behavior. The forward pass refracts the opaque screen image at half resolution with fixed IOR 1.5. Both RT and SDF still cast a solid shadow in this test.
+
 The ten-camera suite keeps the original nine poses. In the synthetic hall, `cam2_emissive_core` looks into a pillar 1.57 m away and remains an occlusion control. `cam4_ring_open` shifts X from −6.2 m to −2 m with the same target and 54° vertical FOV. The center line to the ring clears all 48 shafts. Compare these views separately. External packs supplied to the hall runner retain their three original poses.
 
 ## Reading a run

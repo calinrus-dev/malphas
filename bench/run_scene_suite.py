@@ -121,7 +121,7 @@ def write_reports(report):
         if scene == "bistro":
             lines.extend(["", "Ten MASK materials cover 173 instances. Two BLEND materials cover ten instances. "
                           f"The live Vose table indexed {first['emissive_triangles']:,} triangles from eight uniform maps "
-                          "and two textured shop signs."])
+                          "and two textured shop signs. Six materials use scalar transmission on 46 instances (896 triangles)."])
         elif scene == "sponza":
             lines.extend(["", "The four BLEND decal instances account for 8,140 of the packed triangles. "
                           f"The live Vose table indexed {first['emissive_triangles']:,} light bulb triangles."])
@@ -176,7 +176,7 @@ def run(args):
         raise RuntimeError("Scene, shaders or executables changed during measurement")
     report = dict(utc=datetime.now(timezone.utc).isoformat(), host=platform.platform(), trials=args.trials,
                   warmup=args.warmup, frames=args.frames, exposure=rows[0]["exposure"],
-                  sha256=hashes, bistro_masks=exterior["mask"],
+                  sha256=hashes, bistro_masks=exterior["mask"], bistro_transmission=exterior["transmission"],
                   blend={"bistro": exterior["blend"], "sponza": atrium["blend"]}, samples=rows, medians=summary)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.out.parent) as tmp:
