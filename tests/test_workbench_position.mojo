@@ -15,6 +15,7 @@ from test_core import (
 )
 from ui.ui import UIPrimitive
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
+from workbench.commands import CMD_LOAD_SCENE, CMD_SAVE_SCENE, EditorCommand, editor_dispatch_command
 from workbench.state import EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, EDITOR_MODE_PAUSED, EditorWorldState
 
 
@@ -23,6 +24,11 @@ def main() raises:
     var state = EditorWorldState()
     assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
     var frame = _make_empty_frame()
+    def file_command(mut s: EditorWorldState, mut f: FrameState, kind: UInt16) -> Bool:
+        return editor_dispatch_command(s, f, EditorCommand.make(kind), _test_alloc_pages, _test_free_pages).ok
+
+    assert_true(not file_command(state, frame, CMD_SAVE_SCENE))
+    assert_true(not file_command(state, frame, CMD_LOAD_SCENE))
     var io = HostIoTable(_mock_read_file, _mock_write_file, 0, 0)
     frame.io_table_ptr = UInt64(Int(Pointer(to=io)))
     var mem = _test_alloc_pages(16384 * 64, 64).value()
@@ -126,6 +132,10 @@ def main() raises:
     assert_equal(state.mode, EDITOR_MODE_PAUSED)
     click(state, frame, 686, 20)
     assert_equal(state.mode, EDITOR_MODE_EDIT)
+    assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(-2))
+
+    assert_true(file_command(state, frame, CMD_SAVE_SCENE))
+    assert_true(file_command(state, frame, CMD_LOAD_SCENE))
     assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(-2))
 
     # Width constraints apply to a frame, not to the saved panel preferences.
