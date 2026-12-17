@@ -117,7 +117,7 @@ def draw_numeric_field(
             state.ui_ctx.input.drag_moved = False
             if dragging:
                 value = start
-                _ = inspector_write_field_f32(state.ecs, eid, cid, index, raw_start)
+                _ = inspector_write_field_f32(state.ecs, eid, cid, index, raw_start, restoring_preview=True)
             dragging = False
     var result = ui_float_scrubber(state.ui_ctx, id, field, label, value, domain.step / th.dpi_scale,
                                    domain.low, domain.high, accent, 3)
