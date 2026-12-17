@@ -143,6 +143,7 @@ struct InputActionMap(Copyable, Movable):
     var scroll_y: Float32
 
     var action_bindings: StaticTuple[ActionBinding, MAX_INPUT_ACTION_BINDINGS]
+    var action_consumed_mask: UInt32
     var action_binding_count: Int
     var axis_bindings: StaticTuple[AxisBinding, MAX_INPUT_AXIS_BINDINGS]
     var axis_binding_count: Int
@@ -173,6 +174,7 @@ struct InputActionMap(Copyable, Movable):
         self.action_bindings = StaticTuple[ActionBinding, MAX_INPUT_ACTION_BINDINGS](
             ActionBinding.empty()
         )
+        self.action_consumed_mask = 0
         self.action_binding_count = 0
         self.axis_bindings = StaticTuple[AxisBinding, MAX_INPUT_AXIS_BINDINGS](
             AxisBinding.empty()
@@ -362,6 +364,7 @@ struct InputActionMap(Copyable, Movable):
         return (self.mouse_down & (UInt32(1) << btn)) != 0
 
     def begin_frame(mut self, dt_sec: Float32, modifiers: UInt32):
+        self.action_consumed_mask = 0
         for w in range(4):
             self.keys_prev[w] = self.keys_down[w]
         self.mouse_prev = self.mouse_down
@@ -460,7 +463,7 @@ struct InputActionMap(Copyable, Movable):
         var dt = max(dt_sec, Float32(0.0))
         for i in range(MAX_INPUT_ACTIONS):
             var bit = UInt32(1) << UInt32(i)
-            if (self.action_edge_pressed_mask & bit) != 0 and self.action_buffer_window[i] > 0.0:
+            if (self.action_edge_pressed_mask & ~self.action_consumed_mask & bit) != 0 and self.action_buffer_window[i] > 0.0:
                 self.action_buffer_rem[i] = self.action_buffer_window[i]
             if (next_down & bit) != 0:
                 self.action_hold_sec[i] += dt
@@ -512,11 +515,15 @@ struct InputActionMap(Copyable, Movable):
     def action_buffered(self, action_id: Int) -> Bool:
         if action_id < 0 or action_id >= MAX_INPUT_ACTIONS:
             return False
+        if (self.action_consumed_mask & (UInt32(1) << UInt32(action_id))) != 0:
+            return False
         return self.action_just_pressed(action_id) or self.action_buffer_rem[action_id] > 0.0
 
     def consume_buffered(mut self, action_id: Int) -> Bool:
+        """Claim a press without clearing the edge observed by other readers."""
         if not self.action_buffered(action_id):
             return False
+        self.action_consumed_mask |= UInt32(1) << UInt32(action_id)
         self.action_buffer_rem[action_id] = 0.0
         return True
 

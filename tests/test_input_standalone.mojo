@@ -76,6 +76,35 @@ def test_input_actions_chords_and_buffering() raises:
     assert_true(inp.action_down(ACT_JUMP))
 
 
+def test_buffered_press_has_one_consumer() raises:
+    var delays = StaticTuple[Int, 3](0, 50, 160)
+    for i in range(3):
+        var delay_ms = delays[i]
+        var inp = InputActionMap.empty()
+        assert_true(inp.bind_key_action(0, INPUT_KEY_SPACE))
+        inp.set_action_buffer_window(0, 0.15)
+        inp.begin_frame(0.016, 0)
+        inp.push_event(INPUT_EVENT_KEY, INPUT_KEY_SPACE, 0, 0)
+        inp.evaluate(0.016)
+        if delay_ms != 0:
+            var dt = Float32(delay_ms) / 1000.0
+            inp.begin_frame(dt, 0)
+            inp.push_event(INPUT_EVENT_KEY_UP, INPUT_KEY_SPACE, 0, 0)
+            inp.evaluate(dt)
+        assert_equal(inp.consume_buffered(0), delay_ms < 150)
+        assert_false(inp.consume_buffered(0))
+        assert_equal(inp.action_just_pressed(0), delay_ms == 0)
+        inp.begin_frame(0.016, 0)
+        inp.push_event(INPUT_EVENT_KEY_UP, INPUT_KEY_SPACE, 0, 0)
+        inp.evaluate(0.016)
+        assert_false(inp.action_buffered(0))
+        inp.begin_frame(0.016, 0)
+        inp.push_event(INPUT_EVENT_KEY, INPUT_KEY_SPACE, 0, 0)
+        inp.evaluate(0.016)
+        assert_true(inp.consume_buffered(0))
+        assert_false(inp.consume_buffered(0))
+
+
 def test_input_context_priority_and_axes() raises:
     var inp = InputActionMap.empty()
     comptime ACT_GAME_SPACE: Int = 0
