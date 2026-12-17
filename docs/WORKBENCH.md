@@ -185,7 +185,7 @@ Agents can send `{"tool":"save_scene","name":"hall"}` or `{"tool":"load_scene","
 - **In memory** · Undo history and the Play world live in the current session. A successful Open stages the incoming world and a history entry before replacing the current world. Undo can return to the previous document while its entry remains available. It cannot reverse a disk replacement.
 - **Outside the scene** · Keep the project manifest, systems sources and matching asset pack alongside your scene backups. Saving the scene does not bundle them or create a standalone Player build.
 
-The editor reserves up to 4 MiB for one ECS snapshot. The Open path caps the **entire file** at 4 MiB, including the 96-byte header and 48 bytes per schema entry. Leave room for that overhead. For a large scene, save under a fresh name and verify a reopen before retiring a known-good copy.
+Save and Open allow up to 4 MiB for the ECS snapshot. The 96-byte header and up to 256 schema entries of 48 bytes each are counted separately. A valid scene file can therefore exceed 4 MiB. If **Load failed: snapshot overflow** appears, the snapshot itself exceeds the limit. The current scene stays open.
 
 ### Check a Play session
 
