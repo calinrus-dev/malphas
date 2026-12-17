@@ -35,7 +35,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C7068617311
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C7068617314
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x6869657261726304
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
@@ -141,6 +141,7 @@ struct SceneDocument(TrivialRegisterPassable):
     """The save destination and lighting associated with one side of an Open command."""
     var name: StaticTuple[UInt8, 32]
     var name_len: Int32
+    var saved_epoch: UInt32
     var saved: UInt64
     var guiding: UInt32
     var lobes: UInt32
@@ -149,7 +150,7 @@ struct SceneDocument(TrivialRegisterPassable):
 
     @staticmethod
     def empty() -> Self:
-        return Self(StaticTuple[UInt8, 32](fill=0), 0, 0, 1, 0, MSCENE_SIRIUS_GUIDING, MsceneCamera.default())
+        return Self(StaticTuple[UInt8, 32](fill=0), 0, 0, 0, 1, 0, MSCENE_SIRIUS_GUIDING, MsceneCamera.default())
 
     def flags(self) -> UInt32:
         return self.guiding * MSCENE_SIRIUS_GUIDING | self.lobes * MSCENE_SIRIUS_SHOW_LOBES

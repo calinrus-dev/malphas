@@ -1369,6 +1369,24 @@ def test_audit_regressions_gpu_slots_reparent_cycles_snapshot_atomicity() raises
     _ = sentinel[0]
     assert_equal(ecs.active_gpu_count, UInt32(2))
 
+    # Even a well-formed exact snapshot must not replace a live world if two
+    # entities claim one GPU slot or a slot falls outside the dense owner table.
+    var scratch = _stress_alloc(4096, 64).value()
+    var slot_rec = ecs.entities()[unsafe_offset=Int(entity_index(ent_b))]
+    var slots = slab_col_u32(slot_rec.slab_ptr, COL_GPU_SLOT)
+    var slot_row = Int(slot_rec.row_in_slab)
+    for invalid in [UInt32(0), UInt32(2), UInt32(0xFFFFFFFF)]:
+        slots[unsafe_offset=slot_row] = invalid
+        var n = ecs_world_snapshot_save(ecs, UInt64(Int(scratch)), 4096, True)
+        slots[unsafe_offset=slot_row] = 1
+        assert_true(n > 0)
+        var rc = ecs_world_snapshot_load(ecs, _stress_alloc, _stress_free, UInt64(Int(scratch)), n, replace_existing=True)
+        assert_equal(rc, Int32(-5))
+        assert_equal(ecs.active_gpu_count, UInt32(2))
+        assert_equal(ecs.gpu_slot_owners()[unsafe_offset=1], ent_b)
+        assert_equal(ecs.entities()[unsafe_offset=Int(entity_index(ent_b))].slab_ptr, slot_rec.slab_ptr)
+    _stress_free(scratch, 4096)
+
     # Removing COMP_RENDER from ent_b must release its GPU slot immediately
     assert_true(ecs_transition_component(ecs, _stress_alloc, _stress_free, ent_b, COMP_RENDER, 1))
     assert_equal(ecs.active_gpu_count, UInt32(1))

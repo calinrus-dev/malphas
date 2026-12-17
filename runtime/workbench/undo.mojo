@@ -92,9 +92,8 @@ def copy_scene_types(
 
 
 def restore_draw_order(src: EcsWorld, mut dst: EcsWorld) -> Bool:
-    # Exact snapshots preserve handles, but new slots are assigned in archetype
-    # order. The running renderer still has the original per-slot mesh bindings.
-    # Also preserve common slots when opening a scene after a spawn or delete.
+    # A structural edit on a staged copy can reshuffle slots. Restore
+    # the original per-slot mesh bindings before publishing the edit.
     # Swap both directions so an unmatched entity never loses its own slot.
     var exact = src.active_gpu_count == dst.active_gpu_count
     var owners = dst.gpu_slot_owners()
@@ -135,7 +134,9 @@ def stage_snapshot(
     ):
         ecs_world_destroy(incoming, free_fn)
         return False
-    if not restore_draw_order(src, incoming) and require_exact_slots:
+    # A file or history entry owns its draw order. Only Play must also
+    # match the live world's bindings before stepping the sandbox.
+    if require_exact_slots and not restore_draw_order(src, incoming):
         ecs_world_destroy(incoming, free_fn)
         return False
     incoming.cam_yaw = src.cam_yaw

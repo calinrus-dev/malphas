@@ -8,7 +8,9 @@ from abi.host import (
 )
 from ecs.archetype import INVALID_ENTITY
 from ecs.slab import COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD, COMP_DATA
-from ecs.world import ecs_get_telemetry, ecs_set_local_pos
+from ecs.world import ecs_get_telemetry, ecs_set_local_pos, ecs_step_simulation
+from scene.scene_components import PRIM_CUBE, PRIM_CAMERA, PRIM_SPOT_LIGHT, rhi_lookup_scene_comp_ids
+from workbench.inspector import inspector_read_field_f32
 from test_core import (
     _make_empty_frame, _mock_read_file, _mock_write_file, _test_alloc_pages,
     _test_free_pages, _trk_begin, _trk_end, _trk_addr,
@@ -17,6 +19,7 @@ from ui.ui import UIPrimitive
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.commands import (
     CMD_SET_TRANSFORM, CMD_SET_SIRIUS_GI, CMD_FLAG_HAS_X, CMD_UNDO, CMD_REDO, CMD_SRC_HUMAN,
+    CMD_SPAWN_CHILD, CMD_SPAWN_PRIMITIVE, CMD_TOGGLE_DATA, CMD_SET_CAMERA, CMD_FLAG_HAS_Z, CMD_SET_FIELD_F32,
     CMD_DELETE, CMD_LOAD_SCENE, CMD_SAVE_SCENE, CMD_SRC_AGENT, EditorCommand, editor_dispatch_command,
 )
 from workbench.documents import (
@@ -117,6 +120,67 @@ def file(mut s: EditorWorldState, mut f: FrameState, kind: UInt8, name: UInt8) r
 def x_pos(s: EditorWorldState) -> Float32:
     return ecs_get_telemetry(s.ecs, s.ecs.root_entity_id).local_x
 
+def check_round_trip() raises:
+    var io = HostIoTable(read_mem, save_mem, 0, 0)
+    var f = _make_empty_frame()
+    f.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    var s = EditorWorldState()
+    assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
+    var ids = rhi_lookup_scene_comp_ids(s.ecs)
+    assert_true(command(s, f, CMD_SPAWN_CHILD))
+    var cube = INVALID_ENTITY
+    for kind in [PRIM_CUBE, PRIM_SPOT_LIGHT, PRIM_CAMERA, PRIM_CUBE]:
+        var spawn = EditorCommand.make(CMD_SPAWN_PRIMITIVE)
+        spawn.arg0 = kind
+        assert_true(editor_dispatch_command(s, f, spawn, _test_alloc_pages, _test_free_pages).ok)
+        if cube == INVALID_ENTITY:
+            cube = s.selected_entity_id
+    # Moving the first cube to another archetype reverses their order in the snapshot.
+    var toggle = EditorCommand.make(CMD_TOGGLE_DATA)
+    toggle.entity_id = cube
+    assert_true(editor_dispatch_command(s, f, toggle, _test_alloc_pages, _test_free_pages).ok)
+    var tint = EditorCommand.make(CMD_SET_FIELD_F32, CMD_SRC_AGENT)
+    tint.entity_id = cube
+    tint.arg0 = UInt32(ids.material_cid)
+    tint.f0 = 0.125
+    assert_true(editor_dispatch_command(s, f, tint, _test_alloc_pages, _test_free_pages).ok)
+    var cam = EditorCommand.make(CMD_SET_CAMERA)
+    cam.flags = CMD_FLAG_HAS_Z
+    cam.f2 = 73
+    assert_true(editor_dispatch_command(s, f, cam, _test_alloc_pages, _test_free_pages).ok)
+    assert_true(command(s, f, CMD_SET_TRANSFORM, 9))
+    file(s, f, FILE_SAVE_AS, 65)
+    var count = s.ecs.alive_entity_count
+    editor_world_destroy(s, _test_free_pages)
+
+    var reopened = EditorWorldState()
+    assert_equal(editor_world_init(reopened, _test_alloc_pages, _test_free_pages), Int32(0))
+    f = _make_empty_frame()
+    f.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    file(reopened, f, FILE_OPEN, 65)
+    assert_equal(reopened.ecs.alive_entity_count, count)
+    var red: Float32 = 0
+    assert_true(inspector_read_field_f32(reopened.ecs, cube, ids.material_cid, 0, red))
+    assert_equal(red, tint.f0)
+    assert_true(command(reopened, f, CMD_SET_TRANSFORM, 19))
+    assert_true(command(reopened, f, CMD_UNDO))
+    _ = ecs_step_simulation(reopened.ecs, 0, 1, None, False)
+    var live_epoch = reopened.ecs.change_epoch
+    file(reopened, f, FILE_SAVE_AS, 66)
+    assert_equal(reopened.ecs.change_epoch, live_epoch)
+    var size = Pointer[UInt64, ImmutAnyOrigin](unsafe_from_address=bank(65))[]
+    var after = Pointer[UInt64, ImmutAnyOrigin](unsafe_from_address=bank(66))[]
+    var a = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=bank(65) + 8)
+    var b = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=bank(66) + 8)
+    assert_equal(reopened.ecs.cam_dist, Float32(73))
+    assert_true(size > 0)
+    assert_equal(size, after)
+    for i in range(Int(size)):
+        assert_equal(a[unsafe_offset=i], b[unsafe_offset=i])
+    editor_world_destroy(reopened, _test_free_pages)
+    _ = io.audio_table_ptr
+
+
 def check_named_history() raises:
     var trk = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=_trk_addr())
     var s = EditorWorldState()
@@ -173,6 +237,7 @@ def check_named_history() raises:
 
 def main() raises:
     var track = _trk_begin()
+    check_round_trip()
     check_named_history()
     check_checkpoint_capacity()
     var state = EditorWorldState()
