@@ -78,7 +78,7 @@ from ui.ui import (
     ui_scroll_end,
 )
 from workbench.commands import (
-    CMD_ATTACH_SCENE_COMP,
+    CMD_SET_INSPECTOR_SECTION, CMD_ATTACH_SCENE_COMP,
     CMD_SET_ANIM, CMD_SET_LIGHT_FLAG,
     CMD_RESET_PROPERTIES,
     CMD_SRC_HUMAN,
@@ -100,6 +100,7 @@ from workbench.state import (
 )
 from workbench.material_menu import draw_property_menu
 from workbench.color_dialog import draw_color_row
+from workbench.mesh_sources import object_mesh
 from workbench.inspector_sections import section_bar, section_id, group_field
 from workbench.material_preview import draw_material_preview
 from workbench.scene_color import COLOR_ALBEDO, COLOR_EMISSION, COLOR_LIGHT
@@ -599,6 +600,17 @@ def draw_inspector_panel(
                 if cid == cids.material_cid and not state.inspector_input.filtering:
                     draw_material_preview(state, frame, eid, alloc_fn, free_fn)
                 _draw_component_fields(state, traversal, match_title, frame, eid, cid, cids, alloc_fn, free_fn)
+        if section < 0 and not state.inspector_input.filtering and cids.material_cid >= 0:
+            if not mask256.has(cids.material_cid) and object_mesh(state.ecs, eid) >= 0:
+                var row = ui_next_rect(state.ui_ctx, 0, th.scaled(28))
+                if ui_button(state.ui_ctx, ui_id("insp_add_mat"), row, String("+ Edit material")):
+                    var attach = EditorCommand.make(CMD_ATTACH_SCENE_COMP)
+                    attach.entity_id = eid
+                    attach.arg0 = 2
+                    if editor_dispatch_command(state, frame, attach, alloc_fn, free_fn).ok:
+                        var focus = EditorCommand.make(CMD_SET_INSPECTOR_SECTION)
+                        focus.arg0 = 1
+                        _ = editor_dispatch_command(state, frame, focus, alloc_fn, free_fn)
         if (section < 0 or section == cids.material_cid) and cids.material_cid >= 0 and mask256.has(cids.material_cid) and cids.coverage_cid >= 0:
             if not mask256.has(cids.coverage_cid) and not state.inspector_input.changed_only:
                 var alpha_row = ui_next_rect(state.ui_ctx, 0.0, th.scaled(26.0))
