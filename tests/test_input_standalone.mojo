@@ -23,6 +23,38 @@ from input import (
 )
 
 
+def test_axis_excludes_only_keys_consumed_by_higher_contexts() raises:
+    var inp = InputActionMap.empty()
+    var w = UInt32(ord("W"))
+    var s = UInt32(ord("S"))
+    assert_true(inp.bind_key_action(0, w, INPUT_CTX_UI, 0, INPUT_MOD_SHIFT))
+    assert_true(inp.bind_key_action(1, s, INPUT_CTX_UI, 0, 0, False))
+    assert_true(inp.bind_key_axis(0, w, s))
+    assert_true(inp.bind_key_axis(1, w, s, INPUT_CTX_UI))
+    inp.set_context_enabled(INPUT_CTX_UI, True)
+    inp.begin_frame(0.016, 0)
+    inp.push_event(INPUT_EVENT_KEY, w, 0, 0)
+    inp.evaluate(0.016)
+    assert_true(inp.action_down(0))
+    assert_equal(inp.axis(0), Float32(0))
+    assert_equal(inp.axis(1), Float32(1))
+    inp.begin_frame(0.016, 0)
+    inp.push_event(INPUT_EVENT_KEY, s, 0, 0)
+    inp.evaluate(0.016)
+    assert_equal(inp.axis(0), Float32(-1))
+    inp.begin_frame(0.016, 0)
+    inp.push_event(INPUT_EVENT_KEY_UP, s, 0, 0)
+    inp.evaluate(0.016)
+    assert_equal(inp.axis(0), Float32(0))
+    inp.begin_frame(0.016, INPUT_MOD_SHIFT)
+    inp.evaluate(0.016)
+    assert_equal(inp.axis(0), Float32(1))
+    inp.set_context_enabled(INPUT_CTX_UI, False)
+    inp.begin_frame(0.016, 0)
+    inp.evaluate(0.016)
+    assert_equal(inp.axis(0), Float32(1))
+
+
 def test_input_actions_chords_and_buffering() raises:
     verify_input_layouts()
     var inp = InputActionMap.empty()
