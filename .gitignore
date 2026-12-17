@@ -21,3 +21,4 @@ __pycache__/
 *.spv
 .DS_Store
 Thumbs.db
+.malphas-recent

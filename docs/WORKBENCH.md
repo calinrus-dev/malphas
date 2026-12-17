@@ -4,7 +4,9 @@ Run `pixi run build-editor` and `pixi run run-editor` from the repository root. 
 
 ## Open a project
 
-Run `pixi run new-project "My Game"` to create a fresh folder and `pixi run project-editor` to start Workbench with built-in meshes. Choose **File → Open Project** and enter `My Game` or its absolute folder path (up to 240 bytes). Agents use `{"tool":"open_project","path":"My Game"}`. Save edits and stop Play before switching. Opening a project reads data only. The showcase pack is incompatible with these scene mesh IDs.
+Run `pixi run new-project "My Game"` to create a fresh folder and `pixi run project-editor` to start Workbench with built-in meshes. Choose **File → Open Project** and enter `My Game` or its absolute folder path (up to 240 bytes). Agents use `{"tool":"open_project","path":"My Game"}`. Save edits and stop Play before switching. Opening a project leaves its systems stopped. The showcase pack is incompatible with these scene mesh IDs.
+
+The **Recent projects** list shows the last four folders you or the agent opened successfully. Click a row to reopen its startup scene. Long paths show their trailing portion. Workbench keeps the paths as entered in `.malphas-recent` in its working directory. Delete that file with the editor closed to clear the list. If the file is read-only or has an unknown format, changes to the list last for the current session.
 
 The text file `malphas.project` uses `schema=1`. List scene basenames in startup order, for example `scenes=main,arena`. The first opens immediately. Open, Save As and New Scene use this folder until another project opens. Undo restores the previous document and its destination. Save As leaves the list unchanged. Add new entries by editing the manifest.
 
