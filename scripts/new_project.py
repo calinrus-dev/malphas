@@ -2,15 +2,28 @@
 
 import argparse
 from contextlib import ExitStack
+import hashlib
+import json
 from pathlib import Path
 
 
 TEMPLATE = Path(__file__).resolve().parents[1] / "examples" / "project"
-FILES = ("malphas.project", "main.mscene", "systems/__init__.mojo", "systems/gameplay.mojo")
+SYSTEM_FILES = ("systems/__init__.mojo", "systems/gameplay.mojo")
+FILES = ("malphas.project", "main.mscene", *SYSTEM_FILES)
+BASELINE = ".malphas-template.json"
+
+
+def system_hashes(contents: dict[str, bytes]) -> dict[str, str]:
+    return {name: hashlib.sha256(contents[name]).hexdigest() for name in SYSTEM_FILES}
+
+
+def template_baseline(hashes: dict[str, str]) -> bytes:
+    return (json.dumps({"schema": 1, "files": hashes}, indent=2) + "\n").encode()
 
 
 def create_project(path: Path) -> None:
     contents = {name: (TEMPLATE / name).read_bytes() for name in FILES}
+    contents[BASELINE] = template_baseline(system_hashes(contents))
     with ExitStack() as cleanup:
         path.mkdir(parents=True)
         cleanup.callback(path.rmdir)

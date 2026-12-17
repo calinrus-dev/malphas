@@ -183,6 +183,7 @@ A Player host owns one world per frame state. For a fresh start, call `malphas_s
 | [`bench/`](bench/) | 24 CPU cases including 22 shared ECS microbenchmarks against Flecs v4.2.0 and Bevy 0.20.1 ([`bench/RESULTS.md`](bench/RESULTS.md)), live Vulkan 1.3 GPU benchmarks `#25` & `#27` up to 1,000,000 entities ([`bench/GPU_RESULTS.md`](bench/GPU_RESULTS.md)), and the 3-camera Amazon Lumberyard Bistro Exterior benchmark ([`bench/BISTRO_RESULTS.md`](bench/BISTRO_RESULTS.md), [`bench/colab_l4_bistro.sh`](bench/colab_l4_bistro.sh)). |
 | [`docs/brand/`](docs/brand/) | Official minimalist Raven-Architect M brand suite: dark/light SVG & PNG marks, architectural circular seals, app icon, and GitHub hero headers. |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Layer graph, binary C ABI, Planar ECS, VFS, RHI, Sirius GI, UI, and Workbench internals. |
+| [`docs/UPDATE.md`](docs/UPDATE.md) | Check upstream releases, advance a clean engine checkout and [update starter systems](docs/PROJECT_UPDATES.md) without replacing scenes. |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | Shipped capabilities, honest remaining gaps, planned milestones, and external dependency policy. |
 | [`docs/NAMING_GUIDE.md`](docs/NAMING_GUIDE.md) | Module names, symbol prefixes, Mojo idioms, and no-versioning rules. |
 | [`docs/ENGINEERING_STANDARDS.md`](docs/ENGINEERING_STANDARDS.md) | File-size budgets (`<= 800` lines), isolation rules, cache discipline, and sanitizer requirements. |
