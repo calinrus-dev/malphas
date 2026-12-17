@@ -75,6 +75,35 @@ def main() raises:
         send(s, f, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, x, y)
 
     var ids = rhi_lookup_scene_comp_ids(state.ecs)
+    # The final + in the inspector opens Components. In a short window the menu
+    # moves up over that button. Neither layout may act on the opening press twice.
+    var selected_at_start = state.selected_entity_id
+    var initial_cursor = state.undo.cursor
+    var prims = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(mem))
+    var button_y: Float32 = 0
+    for height in [480, 720]:
+        frame.fb_height = UInt32(height)
+        send(state, frame, EVENT_POINTER_MOV, 0)
+        button_y = 0
+        for i in range(Int(state.ui_ctx.prim_count)):
+            var glyph = prims[unsafe_offset=i]
+            if glyph.x0 > 1000 and glyph.kind == UI_KIND_GLYPH_MTSDF and glyph.glyph_or_tex_id == UInt32(43 - 32):
+                button_y = max(button_y, (glyph.y0 + glyph.y1) * 0.5)
+        assert_true(button_y > 330 and button_y < 452)
+        send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 1120, button_y, quick_click=True)
+        assert_equal(state.add_comp_open, UInt32(1))
+        assert_equal(state.undo.cursor, initial_cursor)
+        send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 986, 210, quick_click=True)
+        assert_equal(state.add_comp_open, UInt32(0))
+        assert_equal(state.undo.cursor, initial_cursor)
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 1120, button_y, quick_click=True)
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 1120, button_y + 34, quick_click=True)
+    assert_equal(state.add_comp_open, UInt32(0))
+    assert_true(ecs_get_planar_leaf_ptr(state.ecs, selected_at_start, ids.light_cid, 0) != 0)
+    assert_equal(state.undo.cursor, initial_cursor + 1)
+    assert_true(command(state, frame, CMD_UNDO))
+    assert_true(ecs_get_planar_leaf_ptr(state.ecs, selected_at_start, ids.light_cid, 0) == 0)
+
     var cid = ids.camera_cid
     assert_true(command(state, frame, CMD_SPAWN_PRIMITIVE, Int(PRIM_CAMERA)))
     var camera = state.selected_entity_id
