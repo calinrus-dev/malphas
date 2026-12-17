@@ -56,6 +56,7 @@ MPAK_KIND_MAT_FLAGS = 6
 MPAK_KIND_MSKIN = 7
 MPAK_KIND_MANIM = 8
 MPAK_KIND_MMORP = 9
+MPAK_KIND_LIGHTS = 10
 
 MAT_FLAG_ALPHA_MASK = 4
 MAT_FLAG_DOUBLE_SIDED = 8
@@ -1171,8 +1172,53 @@ def _decode_joint_keys(
     return _decode_accessor(gltf, buffers, src), _decode_accessor(gltf, buffers, dst)
 
 
+def _pack_light(light: dict, world: list[float], center: tuple[float, ...], extent: float) -> bytes:
+    """Static KHR_lights_punctual node in the renderer's GpuLight64 layout."""
+    if not isinstance(light, dict) or not isinstance(light.get("type"), str):
+        raise ValueError("Invalid punctual light definition")
+    kind = {"directional": 0, "point": 1, "spot": 2}.get(light["type"])
+    if kind is None:
+        raise ValueError("Invalid punctual light type")
+
+    def scalar(value: float) -> float:
+        if type(value) not in (int, float) or not 0 <= value <= 3.402823466e38:
+            raise ValueError("Invalid punctual light value")
+        return float(value)
+
+    color = light.get("color", [1, 1, 1])
+    if not isinstance(color, list) or len(color) != 3 or any(scalar(c) > 1 for c in color):
+        raise ValueError("Invalid punctual light color")
+    power = scalar(light.get("intensity", 1))
+    # No finite cutoff unless authored. Node scale affects position, never photometric properties.
+    radius = 3.402823466e38
+    if "range" in light:
+        radius = scalar(light["range"]) / extent
+        if radius <= 0 or kind == 0:
+            raise ValueError("Invalid punctual light range")
+    spot = light.get("spot", {})
+    if not isinstance(spot, dict) or ("spot" in light and kind != 2):
+        raise ValueError("Invalid spot light parameters")
+    inner = scalar(spot.get("innerConeAngle", 0))
+    outer = scalar(spot.get("outerConeAngle", math.pi / 4))
+    if not inner < outer <= math.pi / 2:
+        raise ValueError("Invalid spot light angles")
+    pos = [(world[i+12] - center[i]) / extent for i in range(3)]
+    axis = [-v for v in world[8:11]]
+    length = math.hypot(*axis)
+    if kind != 1 and not 0 < length < math.inf:
+        raise ValueError("Invalid punctual light direction")
+    direction = (0, 0, -1) if kind == 1 else tuple(v / length for v in axis)
+    if not all(abs(x) <= 3.402823466e38 for x in pos) or radius > 3.402823466e38:
+        raise ValueError("Invalid punctual light position")
+    # Preserve dark nodes without spending the limited shadow budget on them.
+    flags = 3 if power and any(color) else 0
+    return struct.pack("<13fIIf", *pos, radius, *color, power, *direction, math.cos(inner),
+                       math.cos(outer), kind, flags, 0)
+
+
 def load_gltf_or_glb_instanced(
-    path: Path, normalize_unit: bool = False, max_tex_size: int = 256, instanced: bool = False
+    path: Path, normalize_unit: bool = False, max_tex_size: int = 256, instanced: bool = False,
+    *, lights_out: list[bytes] | None = None,
 ) -> tuple[list[BakedMesh], list[BakedMaterial], list[BakedInstance], list[bytes]]:
     raw = path.read_bytes()
     glb_bin: bytes | None = None
@@ -1314,7 +1360,12 @@ def load_gltf_or_glb_instanced(
         materials.append(BakedMaterial((0.72, 0.74, 0.78), 0.45, (0.0, 0.0, 0.0), 0.05))
 
     # Build (mesh_index, world_mat4, label) list from glTF 2.0 scene node hierarchy
-    node_instances: list[tuple[int, list[float], str]] = []
+    node_instances: list[tuple[int, list[float], str, int]] = []
+    light_nodes: list[tuple[dict, list[float]]] = []
+    punctual = gltf.get("extensions", {}).get("KHR_lights_punctual", {})
+    light_defs = punctual.get("lights", []) if isinstance(punctual, dict) else None
+    if not isinstance(light_defs, list):
+        raise ValueError("Invalid KHR_lights_punctual definitions")
     gltf_nodes = gltf.get("nodes", [])
     gltf_scenes = gltf.get("scenes", [])
     if gltf_nodes:
@@ -1322,13 +1373,22 @@ def load_gltf_or_glb_instanced(
         if gltf_scenes:
             sc_idx = int(gltf.get("scene", 0))
             roots = [int(r) for r in gltf_scenes[sc_idx].get("nodes", [])]
-        if not roots:
+        else:
             child_set = {int(c) for n in gltf_nodes for c in n.get("children", [])}
             roots = [i for i in range(len(gltf_nodes)) if i not in child_set]
 
         def visit(nidx: int, parent_m: list[float]) -> None:
             node = gltf_nodes[nidx]
             world_m = _mat4_mul(parent_m, _mat4_from_node(node))
+            extensions = node.get("extensions", {})
+            if lights_out is not None and "KHR_lights_punctual" in extensions:
+                binding = extensions["KHR_lights_punctual"]
+                ref = binding.get("light") if isinstance(binding, dict) else None
+                if type(ref) is not int or not 0 <= ref < len(light_defs):
+                    raise ValueError(f"Invalid punctual light reference at node {nidx}")
+                if len(light_nodes) == 256:
+                    raise ValueError("Scene exceeds the 256 punctual light limit")
+                light_nodes.append((light_defs[ref], world_m))
             if "mesh" in node:
                 s_idx = int(node["skin"]) if "skin" in node else -1
                 node_instances.append((int(node["mesh"]), world_m, str(node.get("name", f"node_{nidx}")), s_idx))
@@ -1338,7 +1398,7 @@ def load_gltf_or_glb_instanced(
         for ridx in roots:
             visit(ridx, _mat4_ident())
 
-    if not node_instances:
+    if not node_instances and not gltf_scenes:
         for mi, mdesc in enumerate(gltf.get("meshes", [])):
             node_instances.append((mi, _mat4_ident(), str(mdesc.get("name", f"mesh_{mi}")), -1))
 
@@ -1513,6 +1573,7 @@ def load_gltf_or_glb_instanced(
                 unique_map[key] = (new_id, mat_idx)
                 instances.append(BakedInstance(_mat4_to_row3x4(world_m), new_id, mat_idx, 1))
 
+    center, extent = (0.0, 0.0, 0.0), 1.0
     if normalize_unit and meshes and not instanced:
         all_pos = [p for m in meshes for p in m.positions]
         if all_pos:
@@ -1520,8 +1581,12 @@ def load_gltf_or_glb_instanced(
             mx = [max(p[k] for p in all_pos) for k in range(3)]
             ext = max(mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2], 1e-5)
             cx, cy, cz = (mn[0] + mx[0]) * 0.5, (mn[1] + mx[1]) * 0.5, (mn[2] + mx[2]) * 0.5
+            center, extent = (cx, cy, cz), ext
             for m in meshes:
                 m.positions = [((p[0] - cx) / ext, (p[1] - cy) / ext, (p[2] - cz) / ext) for p in m.positions]
+
+    if lights_out is not None:
+        lights_out.extend(_pack_light(light, world, center, extent) for light, world in light_nodes)
 
     anim_blobs: list[bytes] = []
     if primary_skin_joints and gltf_anims:
@@ -1920,8 +1985,9 @@ def bake_gltf_to_mpak(
     in_path: Path, out_mpak: Path, normalize_unit: bool = False, max_tex_size: int = 256,
     instanced: bool = False, mesh_flags: dict[str, int] | None = None,
 ) -> dict:
+    lights: list[bytes] = []
     meshes, materials, instances, anim_blobs = load_gltf_or_glb_instanced(
-        in_path, normalize_unit=normalize_unit, max_tex_size=max_tex_size, instanced=instanced
+        in_path, normalize_unit=normalize_unit, max_tex_size=max_tex_size, instanced=instanced, lights_out=lights
     )
     if not meshes:
         raise ValueError(f"No triangle meshes found in {in_path}")
@@ -1933,7 +1999,13 @@ def bake_gltf_to_mpak(
     if any(m.alpha_mask or m.double_sided or m.alpha_blend or m.transmission for m in materials[:MAX_GPU_MATERIALS]):
         entries.append(("materials_flags.bin", MPAK_KIND_MAT_FLAGS, pack_mat_flags(materials)))
 
-    if instanced and instances:
+    if lights:
+        entries.append(("lights.bin", MPAK_KIND_LIGHTS, b"".join(lights)))
+        if not instanced:
+            # Flattened vertex positions are already in the same world as the lights.
+            identity = _mat4_to_row3x4(_mat4_ident())
+            instances = [BakedInstance(identity, i, mesh.material_index) for i, mesh in enumerate(meshes)]
+    if instances:
         entries.append(("instances.minst", MPAK_KIND_MINST, pack_minst(instances)))
 
     total_verts = 0
@@ -1988,6 +2060,7 @@ def bake_gltf_to_mpak(
         "meshes": len(meshes),
         "materials": len(materials),
         "instances": len(instances),
+        "lights": len(lights),
         "textures": tex_count,
         "embedded_textures": embedded_tex,
         "ktx2_passthrough": ktx2_pass,
@@ -2349,7 +2422,7 @@ def main() -> int:
         parser.error(f"{args.in_path}: {exc}")
     print(
         f"PASS BAKER | in={args.in_path} -> mpak={args.out_path} "
-        f"meshes={stats['meshes']} insts={stats['instances']} mats={stats['materials']} "
+        f"meshes={stats['meshes']} insts={stats['instances']} lights={stats['lights']} mats={stats['materials']} "
         f"tex={stats['textures']} (embedded={stats['embedded_textures']} ktx2={stats['ktx2_passthrough']}) "
         f"verts={stats['vertices']} tris={stats['triangles']} size={stats['bytes']}B"
     )

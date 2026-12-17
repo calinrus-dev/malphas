@@ -37,6 +37,14 @@ Median display green on an RTX 3070 Ti Laptop, Linux. The light stays on when it
 
 The directional ray continues past the point light position. The SDF path has no local shadows. The RT shader traces up to six eligible lights per pixel in buffer order. The test places a bright light after five or six dim lights to distinguish these cases. Lights beyond the budget still contribute without shadowing. These are image checks, separate from the timings below.
 
+## Static glTF lights
+
+The same `tests/check_shadows.py` command also bakes glTF files and renders the resulting packs through the unmodified Player. This part uses neither the adapter nor a sun override. The [glTF extension](https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Khronos/KHR_lights_punctual) specifies candela for point and spot lights and lux for directional lights. The baker preserves those numeric values and linear RGB, transforms local −Z through the node hierarchy, and stores cone cosines. An omitted range uses the largest finite float. Node scale affects positions and orientation but leaves light properties unchanged. Flattened unit normalization also rescales positions and finite ranges into the normalized scene.
+
+On the same GPU at 640 × 360, the point light at 100 cd gave median display green 190 at the receiver. It fell to 126 at 25 cd and 38 with a 2 m range or zero intensity. A spot gave 190 inside its cone and 38 at the side. The directional light at 6 lux gave 180 at the receiver. These samples check direction and falloff. The engine's exposure and output are not calibrated for absolute photometry.
+
+The general baker rejects a 257th referenced light before writing the pack. Zero intensity or black color leaves the node disabled. Active lights request shadows subject to the budget above. Use `--no-local-lights` to suppress the imported list, including directional entries. Light animation, editable light imports and the separate scene-specific importers are outside this path.
+
 ## Reference run
 
 RTX 3070 Ti Laptop GPU, Vulkan 1.4, Linux, 1920 × 1080 offscreen. Each pair is ResolveOpaque / total GPU time in milliseconds. The RT column describes the scene path. Both paths use the same local light shader without local shadows.

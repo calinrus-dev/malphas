@@ -515,6 +515,9 @@ void malphas_vk_mesh_pool_destroy(MalphasVkRenderer* r) {
     malphas_vk_destroy_bda_buffer(r, &r->buf_mesh_bounds);
     malphas_vk_destroy_bda_buffer(r, &r->buf_guide_nodes);
     malphas_vk_destroy_bda_buffer(r, &r->buf_materials);
+    free(r->pak_lights);
+    r->pak_lights = NULL;
+    r->pak_light_count = 0u;
     r->mesh_count     = 0u;
     r->material_count = 0u;
     malphas_vk_sirius_rebuild_emissive_table(r);
@@ -617,8 +620,25 @@ static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
         }
     }
 
-    int32_t rc = (count > 0u) ? upload_mesh_pool(r, loaded, count, mats, mat_count, &mpak) : -4;
+    GpuLight64* lights = NULL;
+    MalphasMpakSlice light_sl = {0};
+    int32_t rc = count ? 0 : -4;
+    if (!rc && malphas_mpak_find_path(&mpak, "lights.bin", &light_sl) == 0) {
+        if (light_sl.kind != MALPHAS_MPAK_KIND_LIGHTS || !light_sl.size || light_sl.size % sizeof(GpuLight64) ||
+            light_sl.size > MAX_GPU_LIGHTS * sizeof(GpuLight64)) {
+            fprintf(stderr, "Invalid lights.bin in scene pack\n");
+            rc = -5;
+        } else {
+            lights = (GpuLight64*)malloc((size_t)light_sl.size);
+            if (lights) memcpy(lights, light_sl.data, (size_t)light_sl.size);
+            else rc = -3;
+        }
+    }
+    if (!rc) rc = upload_mesh_pool(r, loaded, count, mats, mat_count, &mpak);
+    if (rc) free(lights);
     if (rc == 0) {
+        r->pak_lights = lights;
+        r->pak_light_count = (uint32_t)(light_sl.size / sizeof(GpuLight64));
         free(r->pak_insts); r->pak_insts = NULL;
         r->pak_inst_count = 0u; r->pak_insts_seeded = 0u;
         MalphasMpakSlice isl;
@@ -645,6 +665,17 @@ static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
                 path, count, r->material_count, r->pak_inst_count, total_verts, total_tris);
     }
     return rc;
+}
+
+void malphas_vk_mesh_apply_lights(const MalphasVkRenderer* r, GpuLightEnvHeader32* env) {
+    if (!r->pak_light_count) return;
+    /* Imported static lighting replaces the Player spotlight and implicit sun. */
+    env->light_count = r->pak_light_count;
+    if (!r->sun_override_active) {
+        env->flags |= 2u; /* ENV_FLAG_AMBIENT makes explicit zero sun intensity meaningful. */
+        env->sun_intensity = 0.0f;
+    }
+    memcpy(env + 1, r->pak_lights, r->pak_light_count * sizeof(GpuLight64));
 }
 
 void malphas_vk_mesh_seed_pak_instances(MalphasVkRenderer* r, uint32_t fi, uint32_t* io_dirty, uint32_t* io_draw) {
@@ -707,7 +738,8 @@ int32_t malphas_vk_mesh_pool_init(MalphasVkRenderer* r, const char* pak_path) {
     const char* cand = pak_path;
     if (!cand || cand[0] == '\0') cand = getenv("MALPHAS_PAK");
     if (cand && cand[0] != '\0') {
-        if (try_load_mpak_into_pool(r, cand) == 0) return 0;
+        int32_t result = try_load_mpak_into_pool(r, cand);
+        if (result == 0 || result == -5) return result;
         fprintf(stderr, "warn: failed to load pak '%s' (using fallback mesh pool)\n", cand);
     }
     if ((!pak_path || pak_path[0] == '\0') && try_load_mpak_into_pool(r, "./build/assets/showcase.mpak") == 0) {

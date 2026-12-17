@@ -1,4 +1,5 @@
 """Solar and local shadow regressions on a Vulkan RT device after building the Player, PAL and shaders."""
+import math
 import os
 from pathlib import Path
 from statistics import median
@@ -45,7 +46,7 @@ def scene(path, alpha, stripe=False, shared=False, empty=False, behind=False):
     baker.write_mpak(entries, path)
 
 
-def render(path, rt, adapter=None, kind=1, flags=3, count=1, shadows=True):
+def render(path, rt, adapter=None, kind=1, flags=3, count=1, shadows=True, authored=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith("MALPHAS_")}
     if not rt:
         env["MALPHAS_DISABLE_RT"] = "1"
@@ -53,13 +54,16 @@ def render(path, rt, adapter=None, kind=1, flags=3, count=1, shadows=True):
     player = BUILD / "host-player/libmalphas_core.so"
     cmd = [BUILD / "verify/pal_posix", "--core", adapter or player,
            "--pak", path, "--shaders", BUILD / "shaders", "--cam-lookat", "0,0,4,0,0,0,60",
-           "--sun", "1.5,0.4,1", "--max-frames", "24", "--width", "640", "--height", "360",
-           "--screenshot", image, "--fixed-ev100", "0", "--no-local-lights", "--hide-ui",
+           "--max-frames", "24", "--width", "640", "--height", "360",
+           "--screenshot", image, "--fixed-ev100", "0", "--hide-ui",
            "--swarm", "0", "--headless-render"]
+    if not authored:
+        cmd.extend(["--sun", "1.5,0.4,1"])
+        if not adapter:
+            cmd.append("--no-local-lights")
     if adapter:
         env.update(LIGHT_PLAYER=str(player), LIGHT_COUNT=str(count), LIGHT_PROBE=f"{kind} {flags} {int(shadows)}",
                    MALPHAS_GPU_TELEMETRY="1")
-        cmd.remove("--no-local-lights")
     log = subprocess.check_output(cmd, env=env, stderr=subprocess.STDOUT, text=True, timeout=60)
     assert ("hardware BLASes" in log) == rt, log
     if adapter:
@@ -110,8 +114,31 @@ def check_local(folder):
     assert abs(render(solid, False, adapter)[1] - render(solid, False, adapter, flags=1)[1]) <= 4
 
 
+def check_import(folder):
+    from test_punctual_bench import fixture, node
+    # Rotate local -Z toward the receiver. The point and spot share a position.
+    q = (-.4, 1.5, 0, math.hypot(1.5, .4, 1) + 1)
+    parent = {"translation": [1.5, .4, 1], "rotation": [v/math.hypot(*q) for v in q], "children": [2]}
+    cases = {"point": {"type": "point", "intensity": 100},
+             "spot": {"type": "spot", "intensity": 100, "spot": {"innerConeAngle": .2, "outerConeAngle": .33}},
+             "sun": {"type": "directional", "intensity": 6},
+             "dark": {"type": "point", "intensity": 0},
+             "short": {"type": "point", "intensity": 100, "range": 2}}
+    for name, light in cases.items():
+        path = fixture(folder, [light], [parent, node(0)])
+        baker.bake_gltf_to_mpak(path, folder / (name + ".mpak"), instanced=name != "sun")
+    for rt in (True, False):
+        samples = {k: render(folder / (k + ".mpak"), rt, authored=True) for k in cases}
+        print("Imported lights", rt, samples)
+        dark = samples["dark"][1]
+        assert dark < 90 and abs(samples["short"][1] - dark) <= 5
+        assert min(samples[k][1] for k in ("point", "spot", "sun")) > dark + 50
+        assert samples["point"][2] > samples["spot"][2] + 50
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         for hw in (False, True):
             check(Path(tmp), hw)
         check_local(Path(tmp))
+        check_import(Path(tmp))
