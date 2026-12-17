@@ -19,7 +19,7 @@ bool mask_candidate_solid(GpuInstanceMeta* meta, uint64_t meshes, SiriusGlobalsG
                           uint instance, uint primitive, float2 bary) {
     if (meta == nullptr) return true;
     GpuInstanceMeta m = meta[instance];
-    GpuMaterialTexInfo16 ti = mask_material(scene, m.material_id);
+    GpuMaterialTexInfo16 ti = surface_coverage(scene, m.material_id, m.entity_id);
     if (!coverage_has_texture(ti) || meshes == 0ULL) return coverage_solid(ti.flags, 1.0f);
     uint mid = (m.mesh_asset_id < MAX_MESH_ASSETS_GPU) ? m.mesh_asset_id : 0u;
     GpuMeshAsset mesh = ((GpuMeshAsset*)meshes)[mid];

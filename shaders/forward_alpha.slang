@@ -18,6 +18,7 @@ struct AlphaVSOut {
     float3 world_n : TEXCOORD1;
     float2 uv      : TEXCOORD2;
     nointerpolation uint mat_id : TEXCOORD3;
+    nointerpolation uint entity_id : TEXCOORD4;
 };
 
 [shader("vertex")]
@@ -28,6 +29,7 @@ AlphaVSOut vs_forward_alpha(uint vid : SV_VertexID, uint inst_id : SV_StartInsta
     o.world_n = float3(0.0f, 1.0f, 0.0f);
     o.uv = float2(0.0f, 0.0f);
     o.mat_id = 0u;
+    o.entity_id = 0u;
     if (pc.bda_instances == nullptr || pc.bda_inst_meta == nullptr ||
         pc.bda_mesh_assets == nullptr || pc.bda_camera == nullptr) return o;
 
@@ -50,6 +52,7 @@ AlphaVSOut vs_forward_alpha(uint vid : SV_VertexID, uint inst_id : SV_StartInsta
         ));
         o.uv = a.uv;
     }
+    o.entity_id = mt.entity_id;
     o.mat_id = (mt.material_id > 0u) ? mt.material_id : (mt.entity_id & VIS_ENTITY_ID_MASK);
     return o;
 }
@@ -73,15 +76,15 @@ float4 fs_forward_alpha(AlphaVSOut input, float4 frag_coord : SV_Position) : SV_
         uint mcnt = max(pc.bda_sirius_globals[0].pad.x, 1u);
         uint midx = (input.mat_id > 0u) ? ((input.mat_id - 1u) % mcnt) : 0u;
         GpuMaterial32 mat = ((GpuMaterial32*)pc.bda_sirius_globals[0].bda_materials)[midx];
+        InstanceSurface* surface = instance_surface(pc.bda_sirius_globals, input.entity_id);
         emission = mat.emissive;
         uint slot = emission_slot(pc.bda_sirius_globals[0].bda_materials, midx);
         if (slot < 4096u) {
-            emission *= g_bindless_textures[NonUniformResourceIndex(slot)].Sample(g_bindless_samplers[1], input.uv).rgb;
+            emission *= g_bindless_textures[NonUniformResourceIndex(slot)].Sample(g_bindless_samplers[1], input.uv * surface_uv_scale(surface)).rgb;
         }
         albedo = mat.albedo;
         rough  = clamp(mat.roughness, 0.04f, 0.90f);
-        GpuMaterialTexInfo16* tinfos = (GpuMaterialTexInfo16*)(pc.bda_sirius_globals[0].bda_materials + uint64_t(MAX_GPU_MATERIALS_GPU) * 32ULL);
-        GpuMaterialTexInfo16 ti = tinfos[midx];
+        GpuMaterialTexInfo16 ti = surface_coverage(pc.bda_sirius_globals, input.mat_id, input.entity_id);
         float texel_alpha = 1.0f;
         if ((ti.flags & 1u) != 0u && ti.albedo_slot < 4096u) {
             float4 s = g_bindless_textures[NonUniformResourceIndex(ti.albedo_slot)]
@@ -93,6 +96,8 @@ float4 fs_forward_alpha(AlphaVSOut input, float4 frag_coord : SV_Position) : SV_
                     .SampleLevel(g_bindless_samplers[1], input.uv * ti.uv_scale, 0.0f).a;
             }
         }
+        apply_surface_color(surface, albedo, emission);
+        rough = surface_roughness(surface, rough);
         if (!mask_passes(ti.flags, texel_alpha)) discard;
         alpha = forward_coverage(ti.flags, texel_alpha);
         transmission = forward_transmission(ti.flags);

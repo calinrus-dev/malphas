@@ -16,6 +16,10 @@ Attach **PbrMaterial** to a renderable object or create a primitive. **Surface p
 
 Roughness and metallic override the asset values. The GGX roughness range is 0.04–0.98. UV scale multiplies the texture coordinates. Emissive RGB times strength adds linear radiance to the baked emission. AO strength blends between unoccluded and the measured ambient visibility. Clearcoat adds a smooth dielectric layer for sunlight and the environment. The baked emitter sampling distribution stays fixed.
 
+Choose **+ Alpha and transmission** under Surface properties to override one instance. Without this component the asset keeps its original coverage. Opaque ignores opacity. Mask discards pixels when opacity times texture alpha is below Cutoff. Blend composites back to front by object center. Transmission uses the existing screen-space refraction pass. All three scalars are in [0, 1] and are quantized to eight bits only for rendering. Intersecting surfaces can sort incorrectly and partial blends cast binary shadows.
+
+Agents can issue `{"tool":"add_coverage"}` followed by `{"tool":"set_coverage","field":"mode","value":"mask"}`. Modes are `opaque`, `mask` and `blend`. Numeric fields are `opacity`, `cutoff` and `transmission`.
+
 ## Place and inspect
 
 - **Grid** toggles the perspective floor reference. **Fit** estimates framing from the selection and its children. The grid emphasizes every fifth division and fades toward the edges. Select an axis for a front, top or side view. **Back** restores the orbit from before the first axis change. **Home** restores the starting orbit. F11 or Shift+Space toggles the enlarged viewport.

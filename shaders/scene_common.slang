@@ -234,6 +234,26 @@ GpuMaterialTexInfo16 mask_material(SiriusGlobalsGPU* scene, uint material_id) {
     return ((GpuMaterialTexInfo16*)(scene[0].bda_materials + uint64_t(MAX_GPU_MATERIALS_GPU) * 32ULL))[index];
 }
 
+uint surface_draw_flags(SiriusGlobalsGPU* scene, uint entity_id) {
+    if (instance_surface(scene, entity_id) == nullptr) return 0u;
+    uint64_t draws = uint64_t(scene) + 128ULL + 512ULL + 4096ULL * 48ULL;
+    return ((uint*)draws)[entity_id * 6u];
+}
+
+GpuMaterialTexInfo16 surface_coverage(SiriusGlobalsGPU* scene, uint material_id, uint entity_id) {
+    GpuMaterialTexInfo16 info = mask_material(scene, material_id);
+    InstanceSurface* surface = instance_surface(scene, entity_id);
+    if (surface != nullptr) {
+        info.uv_scale *= surface_uv_scale(surface);
+        uint flags = surface_draw_flags(scene, entity_id);
+        if ((flags & 1u) != 0u) {
+            // Preserve texture presence, sidedness, raw albedo and proven-empty mip zero.
+            info.flags = (info.flags & 0xABu) | (flags & ~1u);
+        }
+    }
+    return info;
+}
+
 struct EmissiveTri32 {
     uint  inst_idx;
     uint  prim_id;

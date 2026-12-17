@@ -66,6 +66,6 @@ VSOut vs_main(
 
 [shader("fragment")]
 uint2 fs_main(VSOut input, uint prim_id : SV_PrimitiveID) : SV_Target0 {
-    if (!mask_solid(mask_material(pc.bda_sirius_globals, input.material_id), input.uv)) discard;
+    if (!mask_solid(surface_coverage(pc.bda_sirius_globals, input.material_id, input.entity_id), input.uv)) discard;
     return uint2(input.entity_id, (prim_id & 0x003FFFFFu) | ((input.material_id & 0x3FFu) << 22u));
 }

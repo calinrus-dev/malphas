@@ -41,6 +41,9 @@ export __extern_cpp float tint(SiriusGlobalsGPU* scene, uint id) {
     apply_surface(instance_surface(scene, id), mat);
     return mat.albedo.x;
 }
+export __extern_cpp uint authored_flags(SiriusGlobalsGPU* scene, uint id) {
+    return surface_coverage(scene, 1, id).flags;
+}
 export __extern_cpp float surface_value(SiriusGlobalsGPU* scene, uint id, uint prop) {
     GpuMaterial32 mat = (GpuMaterial32)0;
     InstanceSurface* s = instance_surface(scene, id);
@@ -97,6 +100,21 @@ export __extern_cpp uint covered(uint flags, uint slot, float texel) {
                          1, 1, 1, 0.25, 0.75, 1, 0, 0.5, 0, 8, 0, 2)
         self.assertEqual([field(data, 2, i) for i in range(4)], [0.25, 0.75, 4, 2])
         self.assertEqual([field(data, 1, i) for i in range(4)], [0, 0, 0, 1])
+
+    def test_authored_coverage(self):
+        field = self.shader.authored_flags
+        field.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        field.restype = ctypes.c_uint32
+        offset = 128 + 512 + 4096 * 48
+        data = ctypes.create_string_buffer(offset + 4096 * 24)
+        struct.pack_into("<I", data, 104, 4)
+        struct.pack_into("<I", data, 128, 1 << 2)
+        for flags in (0x00204005, 0x00804011, 0x60204041):
+            struct.pack_into("<I", data, offset + 2 * 24, flags)
+            self.assertEqual(field(data, 2), flags & ~1)
+            self.assertEqual(field(data, 1), 0)
+            self.assertEqual(field(data, 4096), 0)
+        self.assertEqual(field(None, 2), 0)
 
     def test_alpha_mask(self):
         covered = self.shader.covered
