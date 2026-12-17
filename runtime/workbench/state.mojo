@@ -15,7 +15,7 @@ from ui.ui import (
     rgba8,
     ui_set_theme,
 )
-from workbench.asset_catalog import AssetShelf
+from workbench.asset_catalog import AssetShelf, MaterialShelf
 from workbench.mesh_sources import MeshSources
 from workbench.tree_selection import TreeSelection
 from workbench.profiler_history import ProfilerHistory
@@ -422,6 +422,7 @@ struct EditorWorldState(Copyable, Movable):
     var meshes: MeshSources
     var tree_selection: TreeSelection
     var profiler_history: ProfilerHistory
+    var materials: MaterialShelf
     var asset_shelf: AssetShelf
     var scene_name: StaticTuple[UInt8, 32]
     var scene_name_len: Int32
@@ -567,6 +568,7 @@ struct EditorWorldState(Copyable, Movable):
         self.meshes = MeshSources()
         self.tree_selection = TreeSelection()
         self.profiler_history = ProfilerHistory()
+        self.materials = MaterialShelf()
         self.asset_shelf = AssetShelf()
         self.scene_name = StaticTuple[UInt8, 32](fill=0)
         self.scene_name_len = 0

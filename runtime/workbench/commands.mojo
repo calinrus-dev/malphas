@@ -27,14 +27,12 @@ from ecs.slab import (
     DIRTY_CH_EDITOR,
     DIRTY_CH_RENDER,
     DIRTY_CH_XFORM,
-    pack_render_meta,
     slab_col_f32,
     slab_col_u32,
     slab_has_col,
     slab_header,
     slab_mark_row_epoch,
     unpack_material_id,
-    unpack_mesh_asset_id,
 )
 from ecs.world import (
     EcsWorld,
@@ -510,12 +508,22 @@ def editor_dispatch_command(
         var r = Int(rec.row_in_slab)
         var cur_meta = slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=r]
         var cur_m = unpack_material_id(cur_meta)
-        var cur_mesh = unpack_mesh_asset_id(cur_meta)
-        var nxt_m = cmd.arg0 if cmd.arg0 > 0 else UInt32((Int(cur_m) % 10) + 1)
-        slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=r] = pack_render_meta(nxt_m, cur_mesh)
-        slab_mark_row_epoch(rec.slab_ptr, r, state.ecs.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
+        var nxt_m = state.materials.resolve(cur_m, cmd.arg0)
+        if nxt_m == 0:
+            return CommandResult.fail()
+        if nxt_m == cur_m:
+            return CommandResult.success(eid, cur_m)
+        var meta = slab_col_u32(rec.slab_ptr, COL_PACKED_META)
+        meta[unsafe_offset=r] = (cur_meta & 0xFFFF0000) | nxt_m
         if state.mode == EDITOR_MODE_EDIT:
-            _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, 0, cmd.kind)
+            var serial = state.undo.serial
+            var failed = state.undo.failed
+            if not undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, 0, cmd.kind):
+                meta[unsafe_offset=r] = cur_meta
+                state.undo.serial = serial
+                state.undo.failed = failed
+                return CommandResult.fail()
+        slab_mark_row_epoch(rec.slab_ptr, r, state.ecs.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
         state.layout_dirty = 1
         return CommandResult.success(eid, nxt_m)
 

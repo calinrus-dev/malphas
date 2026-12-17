@@ -1,4 +1,4 @@
-"""Sanctum material slots in the order baked into the showcase pack."""
+"""Host material choices with a built-in Sanctum menu for legacy hosts."""
 
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from ecs.registry import FieldDesc
@@ -26,6 +26,15 @@ def _sanctum_material(slot: UInt32) -> String:
     return String("Custom")
 
 
+def _show_name(mut state: EditorWorldState, row: UiRect, index: Int):
+    var th = state.ui_ctx.theme
+    var addr = Int(Pointer(to=state.materials.names)) + index * 48
+    var ptr = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=addr)
+    var inset = th.scaled(20.0)
+    var rect = UiRect(row.x + inset, row.y, max(row.w - inset - th.pad_sm, Float32(0)), row.h)
+    ui_label_bytes(state.ui_ctx, rect, ptr, Int(state.materials.lengths[index]), th.text_primary, th.font_sm)
+
+
 def draw_property_menu(
     mut state: EditorWorldState, mut frame: FrameState, eid: UInt64,
     fid: UInt64, row: UiRect, slot: UInt32, cid: Int, index: Int, fd: FieldDesc,
@@ -43,11 +52,22 @@ def draw_property_menu(
     var button = UiRect(row.x + label_w, row.y, row.w - label_w, row.h)
     var opened = state.mat_picker.open and state.mat_picker.owner_id == fid
     var text = _sanctum_material(slot) if material else scene_choice(fd, slot)
-    var unknown = len(text.as_bytes()) == 0
+    var resolved = material and state.materials.published
+    if resolved and state.materials.count == 0:
+        if opened:
+            state.mat_picker.open = False
+        ui_label(state.ui_ctx, button, String("Unavailable"), th.text_muted, th.font_sm)
+        return
+    var index_in_pack = state.materials.find(slot) if resolved else -1
+    if resolved:
+        text = String("")
+    var unknown = index_in_pack < 0 and len(text.as_bytes()) == 0
     if ui_toggle_pill(state.ui_ctx, fid, button, text, opened, ICON_CARET_DOWN if opened else ICON_CARET_RIGHT):
         state.mat_picker.open = not opened
         state.mat_picker.owner_id = fid
         state.layout_dirty = 1
+    if index_in_pack >= 0:
+        _show_name(state, button, index_in_pack)
     if unknown:
         var buf = Array[UInt8, 24](fill=0)
         var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
@@ -66,13 +86,20 @@ def draw_property_menu(
 
     # Inline choices share the Inspector clip, including its scroll and hit testing.
     var inside = button.contains(state.ui_ctx.input.mouse_x, state.ui_ctx.input.mouse_y)
-    for i in range(options):
+    for i in range(state.materials.count if resolved else options):
         var value = UInt32(i + 1 if material else i)
+        if resolved:
+            value = state.materials.handles[i]
         var option = ui_next_rect(state.ui_ctx, 0.0, th.scaled(23.0))
         inside |= option.contains(state.ui_ctx.input.mouse_x, state.ui_ctx.input.mouse_y)
         var active = slot == value
         var item = _sanctum_material(value) if material else scene_choice(fd, value)
-        if ui_toggle_pill(state.ui_ctx, ui_id_u64(fid, UInt64(i + 1)), option, item, active):
+        if resolved:
+            item = String("")
+        var picked = ui_toggle_pill(state.ui_ctx, ui_id_u64(fid, UInt64(value) + 1 if resolved else UInt64(i + 1)), option, item, active)
+        if resolved:
+            _show_name(state, option, i)
+        if picked:
             state.mat_picker.open = False
             state.layout_dirty = 1
             if not active:
@@ -80,7 +107,7 @@ def draw_property_menu(
                 cmd.entity_id = eid
                 cmd.arg0 = value if material else UInt32(cid)
                 cmd.arg1 = UInt32(index)
-                cmd.flags = UInt8(value)
+                cmd.flags = UInt8(0) if material else UInt8(value)
                 _ = editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn)
     if not inside and state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT):
         state.mat_picker.open = False

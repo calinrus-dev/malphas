@@ -5,6 +5,9 @@ from abi.host import (
     EVENT_KEY, EVENT_POINTER_BTN, EVENT_TEXT_CHAR, MOUSE_LEFT, MOUSE_RELEASE_BIT,
     VK_CAP_REBAR, FrameState, InputEvent, VkCaps,
 )
+from ecs.archetype import entity_index
+from ecs.slab import slab_col_u32, COL_PACKED_META
+from workbench.commands import CMD_CYCLE_MATERIAL, CMD_UNDO, EditorCommand, editor_dispatch_command
 from ecs.world import PREFAB_EMERALD, ecs_get_telemetry
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from ui.ui import UIPrimitive
@@ -64,6 +67,39 @@ def main() raises:
     state.asset_shelf.invalidate_names()
     assert_equal(state.asset_shelf.lengths[Int(PREFAB_EMERALD) - 1], UInt8(0))
     assert_true(state.asset_shelf.favorite(PREFAB_EMERALD))
+    var eid = state.selected_entity_id
+    var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
+    var meta = slab_col_u32(rec.slab_ptr, COL_PACKED_META)
+    var row = Int(rec.row_in_slab)
+    var original = meta[unsafe_offset=row]
+    var material = EditorCommand.make(CMD_CYCLE_MATERIAL)
+    state.materials.begin_pack()
+    assert_true(not editor_dispatch_command(state, frame, material, _test_alloc_pages, _test_free_pages).ok)
+    assert_true(not state.materials.bind(65536, "Too large"))
+    assert_true(not state.materials.bind(18, ""))
+    assert_true(state.materials.bind(420, "Slate"))
+    assert_true(not state.materials.bind(420, "Duplicate"))
+    assert_true(state.materials.bind(17, "Oak"))
+    material.arg0 = 18
+    assert_true(not editor_dispatch_command(state, frame, material, _test_alloc_pages, _test_free_pages).ok)
+    material.arg0 = 420
+    track[unsafe_offset=5] = 1
+    assert_true(not editor_dispatch_command(state, frame, material, _test_alloc_pages, _test_free_pages).ok)
+    track[unsafe_offset=5] = 0
+    assert_equal(meta[unsafe_offset=row], original)
+    meta[unsafe_offset=row] |= 0xA0000000
+    assert_true(editor_dispatch_command(state, frame, material, _test_alloc_pages, _test_free_pages).ok)
+    assert_equal(meta[unsafe_offset=row], ((original | 0xA0000000) & 0xFFFF0000) | 420)
+    send(state, frame, EVENT_KEY, 66)
+    assert_equal(state.materials.resolve(420, 0), UInt32(17))
+    assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_UNDO), _test_alloc_pages, _test_free_pages).ok)
+    var restored = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
+    assert_equal(slab_col_u32(restored.slab_ptr, COL_PACKED_META)[unsafe_offset=Int(restored.row_in_slab)], original)
+    state.materials.begin_pack()
+    assert_true(state.materials.bind(17, "Oak"))
+    assert_equal(state.materials.resolve(17, 420), UInt32(0))
+    assert_true(state.materials.bind(420, "Slate"))
+    assert_equal(state.materials.find(420), 1)
     editor_world_destroy(state, _test_free_pages)
     _test_free_pages(mem, 16384 * 64)
     assert_equal(track[], track[unsafe_offset=1])
