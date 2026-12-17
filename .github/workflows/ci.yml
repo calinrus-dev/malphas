@@ -45,6 +45,11 @@ jobs:
         run: pixi run package-sdk
       - name: Link & Verify Combined Android ARM64 Engine Shared Library (PAL + Freestanding Mojo Core)
         run: python3 scripts/build_android_pal.py --api 31 --require-ndk
+      - name: Compile and validate the guide BVH probe without a GPU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y spirv-tools
+          pixi run --frozen tests/check_guide.sh --compile-only
       - name: Verify Zero Editor Symbols in Host & Win64 Player Binaries
         run: |
           if llvm-nm -C build/host-player/libmalphas_core.so | grep -qiE "editor::|workbench"; then

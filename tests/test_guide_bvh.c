@@ -8,6 +8,8 @@
 enum { N = 4097, Rays = 256 };
 typedef uint32_t Results[Rays][7];
 typedef struct {
+    SiriusGlobalsGPU globals;
+    InstanceSurfaces surfaces;
     GpuInstanceXform xform[N];
     GpuInstanceMeta meta[N];
     GpuMeshAsset asset[2];
@@ -34,9 +36,29 @@ int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
     s->bounds[1].proxy_flags = MALPHAS_MESH_SPHERE_PROXY;
     for (unsigned i = 0; i < 2; ++i)
         s->asset[i].meshlet_bounds_bda = address + offsetof(Scene, bounds) + i * sizeof(GpuMeshBounds32);
-    FramePushConstants128GPU push = {.bda_instances=address+offsetof(Scene,xform),
+    s->globals.pad[3] = N;
+    FramePushConstants128GPU push = {.bda_sirius_globals=address, .bda_instances=address+offsetof(Scene,xform),
         .bda_inst_meta=address+offsetof(Scene,meta), .bda_mesh_assets=address+offsetof(Scene,asset),
         .bda_pick_readback=address+offsetof(Scene,results)};
+
+    // Keep the ECS map fixed while ownership of its slot changes.
+    enum { Entity = 7, Slot = 140 };
+    place(s, Slot, 0, 0, 0, 0);
+    s->globals.flags = SCENE_HAS_ENTITY_SLOTS;
+    s->globals.active_instance_count = Slot + 1;
+    s->surfaces.draws[0].slot = Slot + 1;
+    s->surfaces.draws[Entity].slot = Slot;
+    push.fb_width = Entity;
+    push.pad[0] = Slot + 1;
+    for (unsigned owner = Entity; owner <= Entity + 1; ++owner) {
+        s->meta[Slot].entity_id = owner;
+        dispatch(&push, 1, 1, 1);
+        printf("ecs=%u owner=%u mapped=%u\n", push.fb_width, owner, s->results[0][4]);
+        if (s->results[0][4] != (owner == Entity ? Slot : UINT32_MAX)) return 1;
+    }
+
+    s->globals.flags = 0;
+    s->globals.active_instance_count = N;
     static const unsigned slots[] = {47, 48, 140, 4095, 4096, 4096, 4096, 140, 140, 140};
     for (unsigned k = 0; k < sizeof(slots)/sizeof(slots[0]); ++k) {
         unsigned target = slots[k];
@@ -45,13 +67,12 @@ int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
             else place(s, i, 0, 1000+(float)i, 0, 0);
         }
         place(s, target, k%2, 0, 0, 0);
-        s->meta[target].entity_id = 123456;
         if (k == 9) s->meta[target].flags |= 16u; /* INSTANCE_EMPTY_COVERAGE */
         if (k == 7) place(s, 48, 1, 0, 0, 0);
         if (!malphas_guide_build(s->nodes, s->records, N, s->bounds, 2)) return 1;
         push.pad[0] = k == 5 ? N-1 : N;
         push.cursor_packed_xy = k == 6 ? target : UINT32_MAX;
-        push.fb_width = 123456;
+        push.fb_width = target + 1;
         Results reference;
         for (unsigned indexed = 0; indexed <= 1; ++indexed) {
             uint64_t index = indexed ? address+offsetof(Scene,nodes) : 0;
@@ -62,8 +83,8 @@ int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
         }
         unsigned expected = k == 5 || k == 6 || k == 9 ? UINT32_MAX : k == 7 ? 48 : target;
         uint32_t *r = s->results[0];
-        printf("case=%u target=%u seeded=%u shadow=%u hit=%u mapped=%u leaves=%u\n",
-               k,target,push.pad[0],r[0],r[1],r[4],r[6]);
+        printf("case=%u target=%u id=%u seeded=%u shadow=%u hit=%u mapped=%u leaves=%u\n",
+               k,target,push.fb_width,push.pad[0],r[0],r[1],r[4],r[6]);
         if (r[0] != (expected != UINT32_MAX) || r[1] != expected || r[4] != (k == 5 ? UINT32_MAX : target)) return 1;
         if (r[5] != (k == 5 ? 0u : 4096u) || reference[0][6] != push.pad[0]) return 1;
         if (k < 7 && r[6] != (k == 5 ? 0u : 1u)) return 1;
