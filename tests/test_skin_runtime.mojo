@@ -4,7 +4,7 @@ from std.ffi import external_call
 from std.math import cos, sin
 from std.testing import assert_almost_equal, assert_equal, assert_true, TestSuite
 from abi.host import AnimClipDesc, FrameState, HostRenderTable, SkinDesc
-from animation import PoseBuffer
+from animation import AnimClipAsset, PoseBuffer
 from ecs.world import EcsWorld, ecs_set_typed, ecs_spawn_archetype, ecs_world_destroy, ecs_world_init, ecs_get_planar_leaf_ptr
 from math import Vec3f
 from scene.scene_components import (
@@ -13,7 +13,9 @@ from scene.scene_components import (
     SceneAnimator,
     rhi_register_scene_components,
 )
-from anim_runtime.skin_anim_graph import SKIN_BONE_AUTO, SKIN_IK_LOOK_AT, SKIN_IK_TWO_BONE, SkinChannel
+from anim_runtime.skin_anim_graph import (
+    SKIN_BONE_AUTO, SKIN_IK_LOOK_AT, SKIN_IK_TWO_BONE, SkinChannel, SkinGraphSlot, skin_graph_step,
+)
 from anim_runtime.skin_runtime import (
     SkinRuntime,
     skin_runtime_clear_ik,
@@ -355,6 +357,55 @@ def _make_frame_3bone(state: Int, mut tbl_addr: Int, mut io_addr: Int) -> FrameS
     var fs = Pointer[FrameState, ImmutAnyOrigin](unsafe_from_address=fs_addr)[]
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=fs_addr), 192)
     return fs
+
+
+def _check_loop_exit(
+    start: Float32, dt: Float32, threshold: Float32, fire: Int, steps: Int, source_phase: Float32
+) raises:
+    var clips = Array[AnimClipAsset, 2](fill=AnimClipAsset.empty())
+    var descs = Array[AnimClipDesc, 2](fill=AnimClipDesc(0, 0, 0, 0, 0, 1.0, 1))
+    var skin = SkinDesc.zero()
+    skin.clip_count = 2
+    skin.clips_ptr = UInt64(Int(descs.unsafe_ptr()))
+    for use_skin in [False, True]:
+        var g = SkinGraphSlot()
+        g.fsm_enabled = 1
+        _ = g.fsm.add_state(0)
+        _ = g.fsm.add_state(1)
+        _ = g.fsm.add_transition(0, 1, fade_duration_s=0.25, exit_time_norm=threshold)
+        if steps == 1:
+            # Even a multi-loop update must not traverse a second edge.
+            _ = g.fsm.add_transition(1, 0, exit_time_norm=0.01)
+        g.fsm.current_time_s = start
+        for step in range(1, steps + 1):
+            if use_skin:
+                skin_graph_step(g, skin, dt, 1.0)
+            else:
+                g.fsm.update(dt, Pointer[AnimClipAsset, ImmutAnyOrigin](unsafe_from_address=Int(clips.unsafe_ptr())), 2)
+            assert_equal(g.fsm.current_state, 1 if step >= fire else 0)
+            if step == fire:
+                assert_equal(g.fsm.prev_state, 0)
+                assert_equal(g.fsm.blend_duration_s, Float32(0.25))
+                assert_equal(g.fsm.blend_elapsed_s, Float32(0.0))
+                assert_equal(g.fsm.current_time_s, Float32(0.0))
+                if use_skin:
+                    assert_almost_equal(g.fsm.prev_time_s, source_phase, atol=1e-6)
+    _ = descs.unsafe_ptr()
+
+
+def test_loop_exit_boundaries() raises:
+    _check_loop_exit(0, 1.0 / 32, 1.0, 32, 64, 0.0)
+    _check_loop_exit(0, 1.0 / 32, 0.75, 24, 64, 0.75)
+
+
+def test_loop_exit_waits_for_next_crossing() raises:
+    _check_loop_exit(0.875, 0.125, 0.75, 7, 8, 0.75)
+
+
+def test_loop_exit_overshoot() raises:
+    _check_loop_exit(0.98, 0.04, 1.0, 1, 1, 0.02)
+    _check_loop_exit(0.98, 2.04, 1.0, 1, 1, 0.02)
+    _check_loop_exit(0.625, 0.5, 0.75, 1, 1, 0.125)
 
 
 def test_skin_runtime_fsm_layer_and_ik() raises:
