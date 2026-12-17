@@ -20,6 +20,8 @@ Press **Play** to spin the orange cube and use WASD to move the green sphere. **
 
 The configured systems package exports `tick(mut world: EcsWorld, keys: InputActionMap, dt: Float32)`. It runs after the Play physics step, before rendering. The first two axes are D/A and W/S. Compiled code can import the ECS, math, input, physics and animation packages. Check the Console for build and load failures and the launching terminal for complete diagnostics. Run `pixi run test-project-systems` to build a fresh template and test 20 ticks through the shared library.
 
+To check live reload, keep Play running and change `var step = 2 * dt` in `systems/gameplay.mojo` to `var step = -2 * dt`. Save, wait for **Project systems loaded** and press D. The sphere now moves left. Restore the original expression and save again. The launcher checks Mojo sources every 400 ms and compiles outside the editor process. The host checks a complete candidate at a frame boundary and calls `malphas_reload` before replacing the active module. A compiler or loader failure keeps the last good module and the live world. With no successful build yet, Play runs without user systems. Changing the manifest or systems directory requires relaunching the project.
+
 ## Select and edit
 
 1. Select an object in Scene or in the viewport. The inspector identifies the primary object and its parent. Search Scene by name or by an ID such as `#4`. Clear filters if they hide the selection. With focus in the tree, use arrow keys to navigate, Left and Right to collapse or expand, and Home and End to jump.

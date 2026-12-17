@@ -1,6 +1,7 @@
 """Launch Linux Workbench, optionally with one trusted project's Mojo systems."""
 
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -33,6 +34,40 @@ def build(stage: Path, generation: int) -> None:
     pending.replace(stage / "ready")
 
 
+def fingerprint(source: Path) -> bytes | None:
+    digest = hashlib.sha256()
+    try:
+        for path in sorted(source.rglob("*.mojo")):
+            digest.update(os.fsencode(path.relative_to(source)))
+            digest.update(b"\0")
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    except OSError:
+        return None  # The editor may be replacing a file atomically.
+    return digest.digest()
+
+
+def run_editor(folder: Path, stage: Path) -> int:
+    source = stage / "game_systems"
+    current = fingerprint(source)
+    generation = 1
+    build(stage, generation)
+    cmd = [*EDITOR, "--project", str(folder), "--systems-stage", str(stage)]
+    with subprocess.Popen(cmd, cwd=ROOT) as editor:
+        try:
+            while True:
+                try:
+                    return editor.wait(timeout=0.4)
+                except subprocess.TimeoutExpired:
+                    updated = fingerprint(source)
+                    if updated is not None and updated != current:
+                        current = updated
+                        generation += 1
+                        build(stage, generation)
+        finally:
+            if editor.poll() is None:
+                editor.terminate()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", nargs="?", type=Path, help="Trusted project folder to open and compile")
@@ -49,8 +84,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="malphas-") as directory:
         stage = Path(directory)
         (stage / "game_systems").symlink_to(folder / modules[0], target_is_directory=True)
-        build(stage, 1)
-        return subprocess.call([*EDITOR, "--project", str(folder), "--systems-stage", directory], cwd=ROOT)
+        return run_editor(folder, stage)
 
 
 if __name__ == "__main__":
