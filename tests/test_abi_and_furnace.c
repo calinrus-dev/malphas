@@ -1,5 +1,6 @@
 #include "../pal/malphas_abi.h"
 #include "../pal/vk_bootstrap.h"
+#include "../pal/vk_alpha_sort.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -247,7 +248,31 @@ static uint32_t bitrev32(uint32_t x) {
     return (x << 16u) | (x >> 16u);
 }
 
+static int verify_alpha_sort(void) {
+    static const uint32_t sizes[] = {0, 1, 255, 256, 257, 4097, 65536};
+    static AlphaSortItem items[65536];
+    static uint8_t seen[65536];
+    for (size_t t = 0; t < sizeof(sizes)/sizeof(sizes[0]); ++t) {
+        uint32_t n = sizes[t];
+        memset(seen, 0, n);
+        for (uint32_t i = 0; i < n; ++i) {
+            items[i].inst_idx = i;
+            items[i].dist_sq = (float)((i * 13u) % 97u);
+        }
+        malphas_alpha_sort(items, n);
+        for (uint32_t i = 0; i < n; ++i) {
+            uint32_t id = items[i].inst_idx;
+            if (id >= n || seen[id] || items[i].dist_sq != (float)((id * 13u) % 97u)) return 1;
+            seen[id] = 1u;
+            if (i && (items[i-1].dist_sq < items[i].dist_sq ||
+                      (items[i-1].dist_sq == items[i].dist_sq && items[i-1].inst_idx > id))) return 1;
+        }
+    }
+    return 0;
+}
+
 int main(void) {
+    if (verify_alpha_sort()) { fprintf(stderr, "FAIL: transparent draw order\n"); return 1; }
     /* 1. Verify 64-byte aligned KGEN runtime shim allocator */
     void* mem = KGEN_CompilerRT_AlignedAlloc(64u, 256u);
     if (!mem || (((uintptr_t)mem & 63u) != 0u)) {

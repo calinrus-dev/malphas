@@ -193,6 +193,7 @@ uint32_t malphas_default_pbr_materials(GpuMaterial32* out_mats, uint32_t max_cou
 
 #include "vk_internal.h"
 #include "vk_guide_bvh.h"
+#include "vk_alpha_sort.h"
 
 #define MALPHAS_MPAK_MAX_FILE_BYTES (2048ULL * 1024ULL * 1024ULL)
 #define MALPHAS_PI_F 3.14159265358979323846f
@@ -625,7 +626,8 @@ static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
         uint32_t icnt = 0u;
         if (malphas_mpak_find_path(&mpak, "instances.minst", &isl) == 0 &&
             malphas_minst_parse(isl.data, (size_t)isl.size, &insts, &icnt) == 0 && icnt > 0u) {
-            r->pak_insts = (MinstRecord64*)malloc((size_t)icnt * sizeof(MinstRecord64));
+            /* Append reusable forward-sort scratch after the immutable records. */
+            r->pak_insts = (MinstRecord64*)malloc((size_t)icnt * (sizeof(MinstRecord64) + sizeof(AlphaSortItem)));
             if (r->pak_insts) {
                 memcpy(r->pak_insts, insts, (size_t)icnt * sizeof(MinstRecord64));
                 r->pak_inst_count = icnt;
