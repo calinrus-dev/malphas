@@ -85,13 +85,13 @@ def main() raises:
         frame.fb_width = UInt32(1280 * scale)
         frame.fb_height = UInt32(720 * scale)
         send(state, frame, EVENT_POINTER_MOV, 0)
-        click(state, frame, 1180 * scale, 270 * scale)
+        click(state, frame, 1180 * scale, 321 * scale)
         assert_true(state.ui_ctx.input.text_edit.active)
         send(state, frame, EVENT_KEY, KEY_ESC)
         assert_true(not state.ui_ctx.input.text_edit.active)
         assert_equal(_value(state, camera, cid, 1), Float32(63.123456))
         assert_equal(state.undo.cursor, cursor)
-    click(state, frame, 1180, 270)
+    click(state, frame, 1180, 321)
     assert_true(state.ui_ctx.input.text_edit.active)
     var focus = state.ui_ctx.input.focused_id
     send(state, frame, EVENT_KEY, KEY_TAB)
@@ -100,22 +100,22 @@ def main() raises:
     assert_equal(state.ui_ctx.input.focused_id, focus)
     send(state, frame, EVENT_KEY, KEY_ENTER)
     assert_equal(_value(state, camera, cid, 1), Float32(63.123456))
-    click(state, frame, 1180, 270)
+    click(state, frame, 1180, 321)
     click(state, frame, 1060, 70)
     assert_equal(_value(state, camera, cid, 1), Float32(63.123456))
     assert_equal(state.undo.cursor, cursor)
 
-    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 1180, 270)
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 1180, 321)
     for dx in range(10, 41, 10):
-        send(state, frame, EVENT_POINTER_MOV, 0, Float32(1180 + dx), 270)
+        send(state, frame, EVENT_POINTER_MOV, 0, Float32(1180 + dx), 321)
     send(state, frame, EVENT_KEY, KEY_ESC)
-    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, 1220, 270)
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, 1220, 321)
     assert_equal(state.undo.cursor, cursor)
     assert_equal(_value(state, camera, cid, 1), Float32(63.123456))
-    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 1180, 270)
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 1180, 321)
     for dx in range(10, 41, 10):
-        send(state, frame, EVENT_POINTER_MOV, 0, Float32(1180 + dx), 270)
-    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, 1220, 270)
+        send(state, frame, EVENT_POINTER_MOV, 0, Float32(1180 + dx), 321)
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, 1220, 321)
     assert_equal(state.undo.cursor, cursor + 1)
     assert_true(command(state, frame, CMD_UNDO))
     assert_equal(_value(state, camera, cid, 1), Float32(63.123456))
@@ -124,7 +124,7 @@ def main() raises:
 
     # Invalid FOV stays inline and in the log, without a stale global warning.
     var prior_status = state.status_len
-    click(state, frame, 1180, 270)
+    click(state, frame, 1180, 321)
     for _ in range(6):
         send(state, frame, EVENT_KEY, KEY_BACKSPACE)
     for _ in range(3):
@@ -133,12 +133,12 @@ def main() raises:
     assert_true(state.inspector_input.error_id != 0)
     assert_equal(state.status_len, prior_status)
     assert_equal(state.undo.cursor, cursor + 1)
-    click(state, frame, 1180, 270)
+    click(state, frame, 1180, 321)
     send(state, frame, EVENT_KEY, KEY_ESC)
 
-    click(state, frame, 1180, 244)
+    click(state, frame, 1180, 292)
     assert_true(state.mat_picker.open)
-    click(state, frame, 1180, 297)
+    click(state, frame, 1180, 345)
     assert_equal(_choice(state, camera, cid, 0), UInt32(1))
     assert_true(not command(state, frame, CMD_SET_SCENE_CHOICE, cid, 0, 2))
     assert_true(not command(state, frame, CMD_SET_SCENE_CHOICE, cid, 1, 0))
@@ -296,6 +296,14 @@ def main() raises:
 
     # An explicit invalid target must never change the selected entity or history.
     var selected = state.selected_entity_id
+    var tab_revision = state.undo.serial
+    assert_true(tool(state, frame, String('{"tool":"set_inspector_section","section":1}')))
+    assert_equal(state.inspector_section, UInt32(1))
+    assert_true(not tool(state, frame, String('{"tool":"set_inspector_section","section":3}')))
+    assert_equal(state.inspector_section, UInt32(1))
+    click(state, frame, 1010, 105)
+    assert_equal(state.inspector_section, UInt32(0))
+    assert_equal(state.undo.serial, tab_revision)
     var index = String(UInt32(selected))
     var revision = state.undo.serial
     var writes = state.ai.tool_exec_count

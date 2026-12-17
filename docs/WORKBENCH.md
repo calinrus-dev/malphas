@@ -12,6 +12,8 @@ Run `pixi run build-editor` and `pixi run run-editor` from the repository root. 
 
 ### Per-instance materials
 
+**All** keeps the full component list. **Material**, **Light** and **Camera** focus on one component of the selection. Search still spans the entire object. Use the three adjacent RGB fields to edit individual linear values. Agents can select these sections with `{"tool":"set_inspector_section","section":1}` (0–3 in the same order).
+
 Use **Studio** to check the selected material on a sphere under fixed lighting. **Albedo**, **Normal** and **Roughness** show the resolved channels on a plane. Flat colors indicate uniform channels. The sphere uses the pack textures and instance edits. Its lighting is independent of the scene and approximates transmission with coverage. Use the viewport for reflections and refraction in context. Preview changes leave the scene history untouched. Agents use `{"tool":"set_material_preview","mode":0}` with modes 0–3 in the same order.
 
 Attach **PbrMaterial** to a renderable object or create a primitive. **Surface properties** multiplies its resolved base color by the three linear albedo channels. Set all three to 1 for the original color. The Material menu changes the underlying asset. Editing the tint leaves other instances and the asset pack unchanged. The native renderer accepts the 4,096 entity indices of the editor and Player worlds. Pre-seeded MINST scenes use their packed materials.

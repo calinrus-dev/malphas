@@ -147,6 +147,7 @@ comptime CMD_SET_COLOR: UInt16 = 48
 comptime CMD_SET_LIGHT_FLAG: UInt16 = 49
 comptime CMD_NEW_SCENE: UInt16 = 50
 comptime CMD_SET_MATERIAL_PREVIEW: UInt16 = 51
+comptime CMD_SET_INSPECTOR_SECTION: UInt16 = 52
 
 comptime CMD_FLAG_HAS_X: UInt8 = 1 << 0
 comptime CMD_FLAG_HAS_Y: UInt8 = 1 << 1
@@ -271,7 +272,7 @@ def editor_dispatch_command(
 
     # 1. Agent kill-switch & PIE guard
     if cmd.source == CMD_SRC_AGENT:
-        if state.ai.writes_locked != 0 and (is_mut or cmd.kind == CMD_SET_THEME or cmd.kind == CMD_SET_MATERIAL_PREVIEW or cmd.kind == CMD_SET_CAMERA or cmd.kind == CMD_SET_VIEW_MODE or cmd.kind == CMD_PLAY_TOGGLE):
+        if state.ai.writes_locked != 0 and (is_mut or cmd.kind == CMD_SET_THEME or cmd.kind == CMD_SET_MATERIAL_PREVIEW or cmd.kind == CMD_SET_INSPECTOR_SECTION or cmd.kind == CMD_SET_CAMERA or cmd.kind == CMD_SET_VIEW_MODE or cmd.kind == CMD_PLAY_TOGGLE):
             return CommandResult.fail(CMD_ERR_WRITES_LOCKED)
         if state.mode != EDITOR_MODE_EDIT and is_mut and cmd.kind != CMD_PLAY_TOGGLE and cmd.kind != CMD_PLAY_STOP:
             return CommandResult.fail(CMD_ERR_PIE_ACTIVE)
@@ -592,6 +593,24 @@ def editor_dispatch_command(
         state.layout_dirty = 1
         editor_set_status(state, "Camera focused on selection")
         return CommandResult.success(eid)
+
+    if cmd.kind == CMD_SET_INSPECTOR_SECTION:
+        if cmd.arg0 > 3:
+            return CommandResult.fail()
+        if cmd.arg0 != 0:
+            var ids = rhi_lookup_scene_comp_ids(state.ecs)
+            var cid = ids.material_cid if cmd.arg0 == 1 else (ids.light_cid if cmd.arg0 == 2 else ids.camera_cid)
+            if cid < 0 or ecs_get_planar_leaf_ptr(state.ecs, state.selected_entity_id, cid, 0) == 0:
+                return CommandResult.fail()
+            state.inspector_input.collapsed[cid >> 6] &= ~(UInt64(1) << UInt64(cid & 63))
+        state.inspector_section = cmd.arg0
+        state.insp_scroll.scroll_y = 0
+        state.mat_picker.open = False
+        state.inspector_input.filtering = False
+        state.inspector_input.changed_only = False
+        state.inspector_input.length = 0
+        state.layout_dirty = 1
+        return CommandResult.success(INVALID_ENTITY, cmd.arg0)
 
     if cmd.kind == CMD_SET_MATERIAL_PREVIEW:
         if cmd.arg0 > 3:
