@@ -33,6 +33,8 @@ The [shader build](scripts/build_shaders.py) compiles and validates the modules 
   <sub><em>Vulkan captures on RTX 3070 Ti, from left to right — Malphas Workbench, <a href="bench/BISTRO_RESULTS.md">Bistro Exterior</a> and <a href="bench/SPONZA2022_RESULTS.md">Sponza 2022</a>. See also the <a href="bench/ZERODAY_RESULTS.md">synthetic emissive stress test</a>. These historical captures predate the packed-scene ray coverage correction. See the <a href="docs/ROADMAP.md">SDF coverage limits</a> before comparing rendering paths.</em></sub>
 </p>
 
+**Starting on Linux?** Follow [setup from a clone or pull request](docs/SETUP.md). Run `python3 scripts/setup_workbench.py --check` to see the plan before installing or building.
+
 ---
 
 ## Platform & Capability Matrix
@@ -193,6 +195,7 @@ A Player host owns one world per frame state. For a fresh start, call `malphas_s
 | [`assets/`](assets/) | Committed source showcase asset: [`malphas_sanctum.glb`](assets/malphas_sanctum.glb) (11-mesh Blender-authored showcase); baked `ui_atlas.mui` is sourced from `deps/stolas/assets/ui_atlas.mui`. |
 | [`scripts/`](scripts/) | Build, baking, brand/scene authoring, packaging, CLI control, and static audit scripts (`build_core.py`, `build_shaders.py`, `malphas_baker.py`, `build_sanctum_scene.py`, `gen_brand_assets.py`, `package_dist.py`, `malphas_ctl.py`, `check_hygiene.py`, `verify_abi.py`, `check_standalone_packages.py`). |
 | [`bench/`](bench/) | 24 CPU cases including 22 shared ECS microbenchmarks against Flecs v4.2.0 and Bevy 0.20.1 ([`bench/RESULTS.md`](bench/RESULTS.md)), live Vulkan 1.3 GPU benchmarks `#25` & `#27` up to 1,000,000 entities ([`bench/GPU_RESULTS.md`](bench/GPU_RESULTS.md)), and the 3-camera Amazon Lumberyard Bistro Exterior benchmark ([`bench/BISTRO_RESULTS.md`](bench/BISTRO_RESULTS.md), [`bench/colab_l4_bistro.sh`](bench/colab_l4_bistro.sh)). |
+| [`docs/SETUP.md`](docs/SETUP.md) | Clone, check prerequisites, try a PR in isolation and launch a new or existing Workbench project on Linux. |
 | [`docs/brand/`](docs/brand/) | Official minimalist Raven-Architect M brand suite: dark/light SVG & PNG marks, architectural circular seals, app icon, and GitHub hero headers. |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Layer graph, binary C ABI, Planar ECS, VFS, RHI, Sirius GI, UI, and Workbench internals. |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | Shipped capabilities, honest remaining gaps, planned milestones, and external dependency policy. |
