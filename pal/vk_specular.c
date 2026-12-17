@@ -430,14 +430,16 @@ void malphas_vk_spec_record_forward_alpha(
 
     AlphaSortItem items[256];
     uint32_t n_alpha = 0u;
+    uint32_t needs_refraction = 0u;
     const uint32_t mcnt = r->material_count > 0u ? r->material_count : 1u;
     for (uint32_t i = 0u; i < r->pak_inst_count && n_alpha < 256u; ++i) {
         const MinstRecord64* rec = &r->pak_insts[i];
         const uint32_t mid = (rec->mesh_id < r->mesh_count) ? rec->mesh_id : 0u;
         uint32_t is_blend = (r->mesh_alpha_mask && (r->mesh_alpha_mask[mid] & 2u) != 0u) ? 1u : 0u;
-        if (!is_blend && rec->material_id > 0u) {
+        if (rec->material_id > 0u) {
             const uint32_t midx = (rec->material_id - 1u) % mcnt;
-            if ((tinfos[midx].flags & MALPHAS_MAT_FLAG_ALPHA_BLEND) != 0u) is_blend = 1u;
+            if ((tinfos[midx].flags & MALPHAS_MAT_FORWARD) != 0u) is_blend = 1u;
+            needs_refraction |= tinfos[midx].flags & MALPHAS_MAT_FLAG_TRANSMISSION;
         }
         if (!is_blend) continue;
         const float dx = rec->world[3] - cam_x;
@@ -467,7 +469,7 @@ void malphas_vk_spec_record_forward_alpha(
     uint32_t refract_slot = MALPHAS_BINDLESS_INVALID_SLOT;
 
     /* Copy resolved opaque HDR scene -> half-res spec_img[1] for screen-space glass refraction (0 extra VRAM) */
-    if (hdr_img && sp->spec_img[1] && sp->refract_sampled_slot != MALPHAS_BINDLESS_INVALID_SLOT && r->cmd_blit_img) {
+    if (needs_refraction && hdr_img && sp->spec_img[1] && sp->refract_sampled_slot != MALPHAS_BINDLESS_INVALID_SLOT && r->cmd_blit_img) {
         VkImageMemoryBarrier2 pre[2];
         malphas_vk_fill_image_barrier2(&pre[0], hdr_img, VK_IMAGE_ASPECT_COLOR_BIT,
             VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,

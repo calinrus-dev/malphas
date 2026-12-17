@@ -25,6 +25,12 @@ class AlbedoTest(unittest.TestCase):
 export __extern_cpp float channel(float factor, float sample, uint flags) {
     return resolve_albedo(float3(factor), float3(sample), flags).x;
 }
+export __extern_cpp float coverage(uint flags, float texel) {
+    return forward_coverage(flags, texel);
+}
+export __extern_cpp float transmission(uint flags) {
+    return forward_transmission(flags);
+}
 export __extern_cpp uint covered(uint flags, uint slot, float texel) {
     GpuMaterialTexInfo16 ti = (GpuMaterialTexInfo16)0;
     ti.flags = flags;
@@ -55,6 +61,39 @@ export __extern_cpp uint covered(uint flags, uint slot, float texel) {
                 for raw in (0, 32):
                     self.assertEqual(covered(flags | raw, slot or 0, texel), expected)
                 self.assertEqual(covered(flags & ~baker.MAT_FLAG_ALPHA_MASK, slot or 0, texel), 1)
+
+    def test_forward_alpha(self):
+        coverage, transmission = self.shader.coverage, self.shader.transmission
+        coverage.argtypes = [ctypes.c_uint32, ctypes.c_float]
+        transmission.argtypes = [ctypes.c_uint32]
+        coverage.restype = transmission.restype = ctypes.c_float
+        modes = [("OPAQUE", 0, 0), ("OPAQUE", 0.5, 0.5), ("BLEND", 0, 0),
+                 ("BLEND", 0.5, 0), ("BLEND", 1, 0), ("BLEND", 0, 1),
+                 ("MASK", 0.5, 0.25), ("OPAQUE", 1, 0.01)]
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / "tri.bin").write_bytes(struct.pack("<9f", 0, 0, 0, 1, 0, 0, 0, 1, 0))
+            path = d / "scene.gltf"
+            path.write_text(json.dumps({
+                "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+                "nodes": [{"mesh": 0}], "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]}],
+                "buffers": [{"uri": "tri.bin", "byteLength": 36}],
+                "bufferViews": [{"buffer": 0, "byteLength": 36}],
+                "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}],
+                "materials": [{"alphaMode": mode, "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, a]},
+                               "extensions": {"KHR_materials_transmission": {"transmissionFactor": t}} if t else {}}
+                              for mode, a, t in modes],
+            }))
+            _, mats, _, _ = baker.load_gltf_or_glb_instanced(path, instanced=True)
+        words = struct.unpack(f"<{len(modes)}I", baker.pack_mat_flags(mats))
+        for (mode, alpha, factor), flags in zip(modes, words):
+            with self.subTest(mode=mode, alpha=alpha, factor=factor):
+                self.assertEqual(bool(flags & 16), mode == "BLEND")
+                self.assertEqual(bool(flags & 64), factor > 0)
+                self.assertAlmostEqual(transmission(flags), round(255 * factor) / 255, places=6)
+                for texel in (0, 128/255, 1):
+                    expected = round(255 * alpha) / 255 * texel if mode == "BLEND" else 1
+                    self.assertAlmostEqual(coverage(flags, texel), expected, places=6)
 
     def test_texture_factor(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,6 +1,4 @@
-// SiriusSpecular: Forward Translucent & Refractive Beer-Lambert Glass Pass (over VisBuffer depth).
-// Renders ALPHA_BLEND glass/decals into linear hdr_scene with Fresnel Schlick F0, GGX sun specular,
-// Beer-Lambert transmission tint, and sampled environment/RT specular reflection.
+// Straight-alpha coverage and optional screen-space transmission over the opaque depth buffer.
 
 #include "scene_common.slang"
 
@@ -67,7 +65,8 @@ float4 fs_forward_alpha(AlphaVSOut input, float4 frag_coord : SV_Position) : SV_
 
     float3 albedo = float3(0.85f, 0.92f, 0.96f);
     float  rough  = 0.08f;
-    float  alpha  = 0.35f;
+    float  alpha  = 1.0f;
+    float  transmission = 0.0f;
     if (pc.bda_sirius_globals != nullptr && pc.bda_sirius_globals[0].bda_materials != 0ULL) {
         uint mcnt = max(pc.bda_sirius_globals[0].pad.x, 1u);
         uint midx = (input.mat_id > 0u) ? ((input.mat_id - 1u) % mcnt) : 0u;
@@ -76,16 +75,20 @@ float4 fs_forward_alpha(AlphaVSOut input, float4 frag_coord : SV_Position) : SV_
         rough  = clamp(mat.roughness, 0.04f, 0.90f);
         GpuMaterialTexInfo16* tinfos = (GpuMaterialTexInfo16*)(pc.bda_sirius_globals[0].bda_materials + uint64_t(MAX_GPU_MATERIALS_GPU) * 32ULL);
         GpuMaterialTexInfo16 ti = tinfos[midx];
-        uint packed_a = (ti.flags >> 16u) & 0xFFu;
-        if (packed_a > 0u && packed_a < 255u) {
-            alpha = float(packed_a) * (1.0f / 255.0f);
-        }
+        float texel_alpha = 1.0f;
         if ((ti.flags & 1u) != 0u && ti.albedo_slot < 4096u) {
             float4 s = g_bindless_textures[NonUniformResourceIndex(ti.albedo_slot)]
                 .Sample(g_bindless_samplers[1], input.uv * ti.uv_scale);
             albedo = resolve_albedo(albedo, s.rgb, ti.flags);
-            alpha = saturate(alpha * s.a);
+            texel_alpha = s.a;
+            if (mask_has_texture(ti)) {
+                texel_alpha = g_bindless_textures[NonUniformResourceIndex(ti.albedo_slot)]
+                    .SampleLevel(g_bindless_samplers[1], input.uv * ti.uv_scale, 0.0f).a;
+            }
         }
+        if (!mask_passes(ti.flags, texel_alpha)) discard;
+        alpha = forward_coverage(ti.flags, texel_alpha);
+        transmission = forward_transmission(ti.flags);
     }
 
     float ndv = max(dot(N, V), 0.02f);
@@ -105,11 +108,11 @@ float4 fs_forward_alpha(AlphaVSOut input, float4 frag_coord : SV_Position) : SV_
               .SampleLevel(g_bindless_samplers[1], equirect_uv_from_dir(R), rough * float(ext[0].pad.y - 1u)).rgb
         : eval_physical_sky(R, sun, 1u, sun_scale) * 0.65f;
 
-    // Beer-Lambert glass absorption tint (thicker optical path at grazing angles)
-    float3 absorb = exp(-(1.0f - saturate(albedo)) * (0.45f / max(ndv, 0.25f)));
+    float3 diffuse = albedo * (0.22f + SUN_RADIANCE * sun_scale * saturate(dot(N, sun)) / PI);
 
     // Screen-space IOR 1.5 refraction with subtle RGB chromatic dispersion over half-res HDR background
-    if (pc.pad.z < 4096u && pc.fb_width > 0u && pc.fb_height > 0u) {
+    if (transmission > 0.0f && pc.pad.z < 4096u && pc.fb_width > 0u && pc.fb_height > 0u) {
+        float3 absorb = exp(-(1.0f - saturate(albedo)) * (0.45f / max(ndv, 0.25f)));
         float2 screen_uv = frag_coord.xy / float2(float(pc.fb_width), float(pc.fb_height));
         float3 refr_dir = refract(-V, N, 1.0f / 1.5f);
         float2 offset = (refr_dir.xy - (-V).xy) * (0.045f * (1.0f - rough * 0.6f));
@@ -121,11 +124,8 @@ float4 fs_forward_alpha(AlphaVSOut input, float4 frag_coord : SV_Position) : SV_
         float bg_b = g_bindless_textures[NonUniformResourceIndex(pc.pad.z)]
             .SampleLevel(g_bindless_samplers[0], saturate(screen_uv + offset - disp), 0.0f).b;
         float3 refr_col = float3(bg_r, bg_g, bg_b) * absorb;
-        float3 col = refr_col * (1.0f - fresnel) + env * fresnel + SUN_RADIANCE * sun_scale * spec;
-        return float4(max(col, float3(0.0f, 0.0f, 0.0f)), saturate(max(alpha * 1.25f, 0.72f)));
+        diffuse = lerp(diffuse, refr_col, transmission);
     }
-
-    float3 col = albedo * absorb * 0.22f + env * fresnel + SUN_RADIANCE * sun_scale * spec;
-    float out_a = saturate(max(alpha, fresnel * 0.85f));
-    return float4(max(col, float3(0.0f, 0.0f, 0.0f)), out_a);
+    float3 col = diffuse * (1.0f - fresnel) + env * fresnel + SUN_RADIANCE * sun_scale * spec;
+    return float4(max(col, float3(0.0f, 0.0f, 0.0f)), alpha);
 }

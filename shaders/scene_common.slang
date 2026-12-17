@@ -128,6 +128,18 @@ float3 resolve_albedo(float3 factor, float3 texel, uint flags) {
 }
 
 static const uint MAT_FLAG_ALPHA_MASK = 4u;
+static const uint MAT_FLAG_ALPHA_BLEND = 16u;
+static const uint MAT_FLAG_TRANSMISSION = 64u;
+
+float forward_coverage(uint flags, float texel_alpha) {
+    if ((flags & MAT_FLAG_ALPHA_BLEND) == 0u) return 1.0f;
+    return float((flags >> 16u) & 255u) * (1.0f / 255.0f) * texel_alpha;
+}
+
+float forward_transmission(uint flags) {
+    if ((flags & MAT_FLAG_TRANSMISSION) == 0u) return 0.0f;
+    return float(flags >> 24u) * (1.0f / 255.0f);
+}
 
 bool mask_has_texture(GpuMaterialTexInfo16 ti) {
     return (ti.flags & MAT_FLAG_ALPHA_MASK) != 0u && (ti.flags & 1u) != 0u && ti.albedo_slot < 4096u;
