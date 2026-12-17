@@ -82,6 +82,7 @@ from anim_runtime.skin_runtime import (
     skin_runtime_set_two_bone_ik,
 )
 from ui.ui import ui_set_theme
+from vfs.vfs import VFS_OK
 from workbench.play_session import (
     pie_enter,
     pie_stop,
@@ -630,12 +631,12 @@ def editor_dispatch_command(
         return CommandResult.success()
 
     if cmd.kind == CMD_SAVE_SCENE:
-        var saved = scene_save_default(state, frame, alloc_fn, free_fn)
+        var saved = scene_save_default(state, frame, alloc_fn, free_fn) == VFS_OK
         if saved: state.layout_dirty = 1
         return CommandResult.success() if saved else CommandResult.fail(CMD_ERR_FAILED)
 
     if cmd.kind == CMD_LOAD_SCENE:
-        var loaded = scene_load_default(state, frame, alloc_fn, free_fn)
+        var loaded = scene_load_default(state, frame, alloc_fn, free_fn) == VFS_OK
         if loaded: state.layout_dirty = 1
         return CommandResult.success() if loaded else CommandResult.fail(CMD_ERR_FAILED)
 

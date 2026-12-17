@@ -415,6 +415,8 @@ struct EditorWorldState(Copyable, Movable):
     var ui_ctx: UiContext
     var ecs: EcsWorld
     var skin: SkinRuntime
+    var inspector_entity: UInt64
+    var position_text_changed: Bool
 
     def __init__(out self):
         self.schema_hash = WORKBENCH_SCHEMA_HASH
@@ -536,6 +538,8 @@ struct EditorWorldState(Copyable, Movable):
         self.ui_ctx = UiContext()
         self.ecs = EcsWorld.empty()
         self.skin = SkinRuntime.empty()
+        self.inspector_entity = INVALID_ENTITY
+        self.position_text_changed = False
 
 
 @always_inline

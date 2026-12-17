@@ -97,6 +97,7 @@ from scene.scene_components import (
     SceneCompIds,
     rhi_lookup_scene_comp_ids,
 )
+from workbench.property_names import draw_tree_name
 from workbench.commands import (
     CMD_DELETE,
     CMD_DUPLICATE,
@@ -449,7 +450,7 @@ def _entity_matches_comp_chip(world: EcsWorld, cids: SceneCompIds, eid: UInt64, 
     return True
 
 
-def _entity_icon_and_name(world: EcsWorld, cids: SceneCompIds, eid: UInt64, prefab_id: UInt32) -> Tuple[UInt32, String]:
+def editor_entity_icon_and_name(world: EcsWorld, cids: SceneCompIds, eid: UInt64, prefab_id: UInt32) -> Tuple[UInt32, StaticString]:
     var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
     var arch = world.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
     var m256 = arch.mask256()
@@ -460,14 +461,14 @@ def _entity_icon_and_name(world: EcsWorld, cids: SceneCompIds, eid: UInt64, pref
         var ico = ICON_LIGHT if has_light else (ICON_CAMERA if has_cam else _prefab_icon(prefab_id))
         return (ico, prefab_display_name(prefab_id))
     if has_light:
-        return (ICON_LIGHT, String("Light"))
+        return (ICON_LIGHT, StaticString("Light"))
     if has_cam:
-        return (ICON_CAMERA, String("Camera"))
+        return (ICON_CAMERA, StaticString("Camera"))
     if has_env:
-        return (ICON_SIRIUS, String("Environment"))
+        return (ICON_SIRIUS, StaticString("Environment"))
     if (arch.comp_mask & COMP_RENDER) != 0:
-        return (ICON_CUBE, String("Primitive"))
-    return (ICON_GRID, String("Group"))
+        return (ICON_CUBE, StaticString("Primitive"))
+    return (ICON_GRID, StaticString("Group"))
 
 
 def _draw_filter_chip(
@@ -485,7 +486,7 @@ def _draw_filter_chip(
     var bg = th.accent if active else (th.bg_hover if hov else th.bg_input)
     var fg = th.text_on_accent if active else (th.text_primary if hov else th.text_secondary)
     ui_panel(state.ui_ctx, r, bg, th.accent if active else th.border_subtle, th.radius_sm, 1)
-    ui_label(state.ui_ctx, r, label, fg, th.font_sm * Float32(0.86), False, True)
+    ui_label(state.ui_ctx, r, label, fg, th.font_sm, False, True)
     return clicked
 
 
@@ -565,7 +566,12 @@ def draw_scene_tree_panel(
     free_fn: FreePagesFn,
 ):
     """Left docked panel: DFS Scene Tree emitting EditorCommands + right-click Z-overlay context menu."""
+    # An open overlay owns the pointer before the underlying search, filters and rows.
+    if state.create_menu_open != 0 or state.ctx_menu_open != 0:
+        state.ui_ctx.input.hover_consumed = True
     if rect.w <= 1.0 or rect.h <= 1.0:
+        state.ctx_menu_open = 0
+        _draw_quick_create_popover(state, frame, state.ui_ctx.theme.pad_sm, state.ui_ctx.theme.topbar_height, alloc_fn, free_fn)
         return
     var th = state.ui_ctx.theme
     ui_panel(state.ui_ctx, rect, th.bg_panel, 0, 0, 0)
@@ -676,17 +682,19 @@ def draw_scene_tree_panel(
         var tel = ecs_get_telemetry(state.ecs, tr.entity_id)
         var hidden = scene_is_hidden(state, tr.entity_id)
         var r_rect = ui_next_rect(state.ui_ctx, 0.0, row_h)
-        var icon_name = _entity_icon_and_name(state.ecs, cids, tr.entity_id, tel.prefab_id)
+        var icon_name = editor_entity_icon_and_name(state.ecs, cids, tr.entity_id, tel.prefab_id)
+        # Reserve the ID and eye even for deeply nested objects.
+        var depth = min(Int(tr.depth), max(Int((r_rect.w - th.scaled(142.0)) / th.tree_indent), 0))
         var res = ui_tree_row(
             state.ui_ctx,
             ui_id_u64(base_id, tr.entity_id),
             r_rect,
-            Int(tr.depth),
+            depth,
             tr.has_children != 0 and state.tree_filter_chip == TREE_FILTER_ALL,
             tr.expanded != 0,
             tr.entity_id == state.selected_entity_id,
             icon_name[0],
-            icon_name[1],
+            "",
             "",
             ICON_EYE_OFF if hidden else ICON_EYE,
             hidden,
@@ -701,6 +709,8 @@ def draw_scene_tree_panel(
         var bw_px = ui_measure_bytes_ctx(state.ui_ctx, im_bp, bn, th.font_sm)
         var trail_w = r_rect.h - th.scaled(6.0) + th.pad_xs * 2.0
         var br = UiRect(r_rect.x1() - trail_w - bw_px - th.pad_xs, r_rect.y, bw_px, r_rect.h)
+        var fg = th.text_muted if hidden else (th.text_primary if tr.entity_id == state.selected_entity_id else th.text_secondary)
+        draw_tree_name(state.ui_ctx, r_rect, depth, br.x, icon_name[1], fg)
         ui_label_bytes(state.ui_ctx, br, im_bp, bn, th.text_muted, th.font_sm, True, False)
         _ = bbuf.unsafe_ptr()
         if res.trailing_clicked:

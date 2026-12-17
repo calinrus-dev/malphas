@@ -105,7 +105,7 @@ def _draw_compact_telemetry_pill(
     vp: UiRect,
 ):
     """Compact translucent frosted-glass GPU telemetry pill in top-right viewport corner (click to expand)."""
-    if vp.w < 220.0 or vp.h < 80.0:
+    if vp.w < state.ui_ctx.theme.scaled(420.0) or vp.h < 80.0:
         return
     var th = state.ui_ctx.theme
     var pad = th.pad_sm
@@ -218,9 +218,7 @@ def draw_profiler_overlay(
     )
     var panel_r = UiRect(vp.x1() - pad - pw, vp.y + pad, pw, ph)
 
-    state.ui_ctx.clip.push(vp)
-    if ui_hit_test(state.ui_ctx, panel_r):
-        state.ui_ctx.input.hover_consumed = True
+    state.ui_ctx.clip.push(panel_r)
 
     ui_panel(
         state.ui_ctx, panel_r,
@@ -421,4 +419,6 @@ def draw_profiler_overlay(
         ui_label_bytes(state.ui_ctx, cr, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(wp)), wn, wcol, f_xs * Float32(0.92), False, True)
         _ = wb.unsafe_ptr()
 
+    if ui_hit_test(state.ui_ctx, panel_r):
+        state.ui_ctx.input.hover_consumed = True
     state.ui_ctx.clip.pop()
