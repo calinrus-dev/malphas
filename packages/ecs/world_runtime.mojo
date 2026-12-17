@@ -116,11 +116,6 @@ from ecs.world_mutate import (
     ecs_transition_comp_id,
     ecs_set_local_pos,
 )
-from ecs.world_snapshot import (
-    SNAPSHOT_VERSION,
-    ecs_world_snapshot_save,
-    ecs_world_snapshot_load,
-)
 
 
 # =========================================================================

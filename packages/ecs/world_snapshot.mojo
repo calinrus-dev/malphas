@@ -51,6 +51,7 @@ from ecs.world_spawn import (
     ecs_spawn_dynamic_archetype_256,
     ecs_spawn_batch_dynamic_256,
 )
+from ecs.world_runtime import ecs_world_reset
 from ecs.world_snapshot_val import (
     SNAPSHOT_VERSION,
     SNAP_FLAG_HAS_BLOBS,
@@ -350,13 +351,15 @@ def ecs_world_snapshot_load(
     in_buf_addr: UInt64,
     buf_bytes: UInt64,
     migrate_add_mask: UInt64 = 0,
+    replace_existing: Bool = False,
 ) -> Int32:
     """
-    Two-pass atomic hardened binary snapshot restore + schema column migration:
+    Load a snapshot, appending by default. Replacement clears the world only after validation
+    and the exact-handle duplicate check. Allocation failures during pass 2 can leave a partial load.
     - Pass 1 (_snapshot_validate_pass1) validates every header, schema parity, budget, and bound with ZERO mutation.
     - Pass 2 restores planar, hot blobs, cold blobs, SparsePools, Relations, Hierarchy depth buckets, and change_epoch.
     """
-    var val = _snapshot_validate_pass1(world, in_buf_addr, buf_bytes, migrate_add_mask)
+    var val = _snapshot_validate_pass1(world, in_buf_addr, buf_bytes, migrate_add_mask, replace_existing)
     if val.rc < 0:
         return val.rc
 
@@ -397,6 +400,8 @@ def ecs_world_snapshot_load(
                 for cb in range(cc):
                     chk_off += _align_up_4(UInt64(cn) * UInt64(_read_u16(in_buf_addr + cc_desc + UInt64(cb * 4) + 2)))
 
+    if replace_existing:
+        ecs_world_reset(world, free_fn)
     if val.saved_epoch > world.change_epoch:
         world.change_epoch = val.saved_epoch
 

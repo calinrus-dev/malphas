@@ -216,6 +216,7 @@ def _snapshot_validate_pass1(
     in_buf_addr: UInt64,
     buf_bytes: UInt64,
     migrate_add_mask: UInt64,
+    replace_existing: Bool,
 ) -> SnapshotValResult:
     """
     Zero-mutation Pass-1 validator covering:
@@ -242,11 +243,13 @@ def _snapshot_validate_pass1(
     var max_live = UInt64(world.max_entities - 1) if world.max_entities > 0 else UInt64(0)
     if arch_cnt_u32 > UInt32(MAX_ARCHETYPES) or UInt64(total_ents_hdr) > max_live:
         return SnapshotValResult.err(-3)
-    if UInt64(world.alive_entity_count) + UInt64(total_ents_hdr) > max_live:
+    # Replacement retains schemas, pools and relation types, but clears entities and archetypes.
+    var live = UInt64(0) if replace_existing else UInt64(world.alive_entity_count)
+    if live + UInt64(total_ents_hdr) > max_live:
         return SnapshotValResult.err(-4)
 
     var exact_handles = (section_flags & SNAP_FLAG_EXACT_HANDLES) != 0
-    if exact_handles and world.alive_entity_count != 0:
+    if exact_handles and live != 0:
         return SnapshotValResult.err(-4)
 
     # Seed unified 256-entry component schema table from existing world (raw pointers avoid debug_assert CRT deps)
@@ -364,12 +367,12 @@ def _snapshot_validate_pass1(
                     return SnapshotValResult.err(-3)
                 scan_off += ab
 
-            if _find_archetype_256(world, w0 | migrate_add_mask, w1, w2, w3, pf_s) < 0:
+            if not replace_existing and _find_archetype_256(world, w0 | migrate_add_mask, w1, w2, w3, pf_s) < 0:
                 new_archs_needed += 1
 
     if sum_ents != UInt64(total_ents_hdr):
         return SnapshotValResult.err(-3)
-    if Int(world.archetype_count) + new_archs_needed > MAX_ARCHETYPES:
+    if not replace_existing and Int(world.archetype_count) + new_archs_needed > MAX_ARCHETYPES:
         return SnapshotValResult.err(-4)
 
     # Pass 1B: Cross-archetype (w1, w2, w3) validation against finalized p1_kind/p1_size table
