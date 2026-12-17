@@ -173,6 +173,7 @@ from workbench.commands import (
     CMD_REDO,
     CMD_SET_TRANSFORM,
     CMD_SPAWN as ED_CMD_SPAWN,
+    CMD_SET_VISIBILITY,
     CMD_SPAWN_PRIMITIVE,
     CMD_SRC_AGENT,
     CMD_SRC_HUMAN,
@@ -226,10 +227,7 @@ from workbench.play_session import (
 from workbench.scene_tree import (
     TreeRow,
     build_scene_tree_dfs,
-    scene_delete_selected,
     scene_is_hidden,
-    scene_spawn_entity,
-    scene_toggle_visibility,
 )
 from workbench.inspector import inspector_read_field_f32, inspector_write_field_f32
 from workbench.gizmos import is_picked_gpu_swarm, resolve_picked_entity, resolve_picked_gizmo_axis
@@ -599,7 +597,7 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
 
     # 2. Exact-handle binary snapshot Undo/Redo + merge-key coalescing during continuous drags
     var orig_sel = state.selected_entity_id
-    var spawned = scene_spawn_entity(state, _test_alloc_pages, _test_free_pages)
+    var spawned = editor_dispatch_command(state, frame, EditorCommand.make(ED_CMD_SPAWN), _test_alloc_pages, _test_free_pages).entity_id
     assert_true(ecs_is_alive(state.ecs, spawned))
     var sp_idx = entity_index(spawned)
     var sp_gen = entity_generation(spawned)
@@ -613,7 +611,7 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     undo_seal_coalesce(state.undo)
 
     # Delete entity, then Undo restores EXACT (index, generation) & dragged position
-    assert_true(scene_delete_selected(state, _test_alloc_pages, _test_free_pages))
+    assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_DELETE), _test_alloc_pages, _test_free_pages).ok)
     assert_true(not ecs_is_alive(state.ecs, spawned))
     assert_true(undo_can_undo(state.undo))
     assert_true(undo_apply_undo(state.undo, state.ecs, state.selected_entity_id, _test_alloc_pages, _test_free_pages))
@@ -643,7 +641,7 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     assert_true(state.physics.body_count >= 2)
     pie_step_physics(state, Float32(1.0 / 60.0))
     ecs_set_local_pos(state.ecs, orig_sel, 99.5, 4.0, -3.0)
-    var temp_play = scene_spawn_entity(state, _test_alloc_pages, _test_free_pages)
+    var temp_play = editor_dispatch_command(state, frame, EditorCommand.make(ED_CMD_SPAWN), _test_alloc_pages, _test_free_pages).entity_id
     assert_true(ecs_is_alive(state.ecs, temp_play))
     pie_toggle_pause(state)
     assert_equal(state.mode, EDITOR_MODE_PAUSED)
@@ -797,7 +795,9 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
 
     # Scene Tree eye toggle adds/removes COMP_DISABLED and pushes Undo
     assert_true(not scene_is_hidden(state, br_a))
-    assert_true(scene_toggle_visibility(state, br_a, _test_alloc_pages, _test_free_pages))
+    var hide = EditorCommand.make(CMD_SET_VISIBILITY)
+    hide.entity_id = br_a
+    assert_true(editor_dispatch_command(state, frame, hide, _test_alloc_pages, _test_free_pages).ok)
     assert_true(scene_is_hidden(state, br_a))
     assert_true(undo_apply_undo(state.undo, state.ecs, state.selected_entity_id, _test_alloc_pages, _test_free_pages))
     assert_true(not scene_is_hidden(state, br_a))

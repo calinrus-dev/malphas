@@ -1,0 +1,24 @@
+"""Transient inspector input. Never serialized with the scene."""
+
+from std.utils import StaticTuple
+
+
+struct InspectorInput(Copyable, Movable):
+    var search: StaticTuple[UInt8, 48]
+    var length: Int32
+    var filtering: Bool
+    var changed_only: Bool
+    var text_owner: UInt64
+    var modified: Bool
+    var error_id: UInt64
+    var collapsed: StaticTuple[UInt64, 4]
+
+    def __init__(out self):
+        self.search = StaticTuple[UInt8, 48](fill=0)
+        self.length = 0
+        self.filtering = False
+        self.changed_only = False
+        self.text_owner = 0
+        self.modified = False
+        self.error_id = 0
+        self.collapsed = StaticTuple[UInt64, 4](fill=0)

@@ -1,0 +1,57 @@
+# Malphas Workbench · Editing a scene
+
+Run `pixi run build-editor` and `pixi run run-editor` from the repository root. Start in Edit and use a scratch copy of the scene. The mesh pool must match the one used to author the file. The editor cannot remap an old scene to an unrelated asset pack.
+
+## Select and edit
+
+1. Select an object in Scene or in the viewport. The inspector identifies the primary object and its parent. Search Scene by name or by an ID such as `#4`. Clear filters if they hide the selection. With focus in the tree, use arrow keys to navigate, Left and Right to collapse or expand, and Home and End to jump.
+2. Drag a value to preview a change. Enter a signed number for exact placement. Enter accepts valid input and Escape cancels. An unchanged field preserves the stored precision. Local position uses scene units, yaw uses radians and camera and sun angle labels indicate degrees. World values are read-only.
+3. Use the inspector search icon to filter properties. **Changed** compares supported fields with their component defaults. Use Tab and Shift+Tab between numeric inputs. **Reset** affects the indicated section. Use named light, projection, sky and tone map choices. Unknown enum values stay intact until explicitly replaced.
+4. Ctrl-click to toggle members and Shift-click to select a range of visible rows. Mixed position and alignment controls appear above the primary object's properties. Individual property edits still affect the primary object. Select siblings for **Group**, **Align** or **Space**. Use **Ungroup** on the group to release the children. Drag a row onto another object to change its parent. Drop preserves world position by default. Hold Shift to retain local coordinates. Cycles are rejected.
+5. Check the History tab after an edit. Ctrl+Z undoes and Ctrl+Shift+Z or Ctrl+Y redoes. History stores up to 32 snapshots including the starting state. A new edit branches from the current revision. If an edit runs out of history memory the editor warns you, keeps the change and discards incompatible redo entries. Save to preserve it. Undo returns to the last complete snapshot.
+
+## Place and inspect
+
+- **Grid** toggles the perspective floor reference. **Fit** estimates framing from the selection and its children. The grid emphasizes every fifth division and fades toward the edges. Select an axis for a front, top or side view. **Back** restores the orbit from before the first axis change. **Home** restores the starting orbit. F11 or Shift+Space toggles the enlarged viewport.
+- Move along world axes or the object's yaw-aligned local axes. Rotation edits yaw. Scale uses local axes. Scene parenting currently propagates translation. A parent's yaw or non-uniform scale does not define a full inherited transform.
+- Toggle **Snap** or hold Ctrl to snap temporarily. Click the interval to cycle move increments of 0.1, 0.5 or 1 unit, rotation increments of 5, 15 or 45 degrees and scale increments of 0.05, 0.1 or 0.25. Escape cancels the gesture.
+- B opens Assets. Filter by type, search a title and click or drag a card. Pin a card for the session. Recent keeps eight distinct prefab IDs. Use a wide drawer for favorites and recent filters. Ctrl+1, Ctrl+2 and Ctrl+3 toggle Scene, Inspector and Assets. Use the application menu to reset the layout.
+- P docks the profiler. On a wide display it can share the drawer with Assets. The 90-sample history shows reported GPU times and UI counts. A combined GPU pass includes other work. It cannot isolate UI rendering time.
+
+## Files and playback
+
+| Action | Input | Result |
+|---|---|---|
+| Save As | Ctrl+Shift+S | Enter a local basename of 1–31 ASCII letters, digits, underscores or hyphens. The editor appends `.mscene`. Review the destination before confirming. |
+| Save | Ctrl+S | Write the current scene in Edit. The asterisk tracks edits, camera changes, Sirius GI and guide lobes since the last successful save or open. |
+| Open by name | Ctrl+Shift+O | Enter a basename. Escape dismisses the dialog. |
+| Reload current file | Ctrl+O | Load into a temporary world. A successful load selects the root and adds a history entry. Undo and Redo follow the scene name, saved revision, camera and lighting across Open. Save valuable edits before reloading. |
+| Play or pause | Space | Start an isolated simulation or toggle pause. Editing files is disabled during simulation. |
+| Step | Ctrl+K, Step One Frame | Advance a paused simulation by 1/60 second. |
+| Restart | Ctrl+K, Restart from Authored Scene | Stop the simulation and create a fresh copy. |
+| Stop | Stop or Escape with menus closed | Discard the simulation and return to the original world and selection. |
+
+**Save before closing the window.** Native window close and periodic recovery still need host support. Undo cannot recover an interrupted disk write. The simulation owns a second world while running, so entering Play needs additional memory.
+
+## Connecting host services
+
+These entry points live in `runtime/workbench/`. Supply data on the editor thread between frames. The native host currently supplies neither these catalogs nor a recovery scheduler.
+
+| Service | Editor entry point | Host responsibility and acceptance test |
+|---|---|---|
+| Spawnable geometry | `mesh_sources.mojo`, `state.meshes.begin_pack()` then `bind(kind, slot, mesh_count, bottom_y)` | Publish only real shapes. Each slot must be unique, below the active count and within 0–4095. Supply the unscaled local minimum Y in scene units. Verify Create, Replace, Drop to Floor and Undo against two pack orders. Without a provider, Create labels the first three slots by order. |
+| Prefab names | `asset_catalog.mojo`, `state.asset_shelf.invalidate_names()` and `set_name(prefab, name)` | Supply spawnable prefab IDs and printable ASCII labels of 1–48 bytes after scanning. Verify search by the new name and unchanged identity after reordering. |
+| Material menu | `asset_catalog.mojo`, `state.materials.begin_pack()` then `bind(handle, name)` | Publish up to 32 distinct handles from 1–65535 and printable names of 1–48 bytes. Zero requests cycling. An empty published menu disables choices. Check each bind result. The legacy menu assumes the ten Sanctum slots and may mislabel other packs. |
+| Recovery | `recovery.mojo`, one `RecoverySession` per document | Pass monotonic seconds, a separate recovery path and a synchronous `HostIoTable` with atomic replacement. Call `save_if_due` on idle ticks. Successful writes wait 60 seconds before another attempt. Failures retry after five seconds. Offer `recover` after restart. Recovery leaves the document dirty. Test interruption before replacement. |
+| Close | `documents.mojo` and `recovery.mojo` | Before destroying the window, finish any active edit, stop playback and call `document_can_close`. If false, prompt and call `resolve_close` with `CLOSE_SAVE`, `CLOSE_DISCARD` or `CLOSE_CANCEL`. Keep the window alive on false, including a failed Save. |
+
+Reset all published catalogs when the active pack changes. Request a redraw after publishing. A file scan can find an archive that differs from the active GPU pool. The host must identify the active pack. Durable cross-pack remapping requires persistent asset identity in the scene format.
+
+## Checks
+
+`pixi run test-workbench` runs all 13 functional programs as part of `pixi run test`. This includes two in-memory documents, history allocation failure, grouped colliders, playback and recovery. To measure CPU time and PAL allocations with a synthetic frame queue, run the session metrics separately.
+
+```sh
+pixi run mojo run -I packages -I modules -I runtime -I tests \
+    -I deps/stolas/src -I deps/phoenix/src tests/test_workbench_session_metrics.mojo
+```

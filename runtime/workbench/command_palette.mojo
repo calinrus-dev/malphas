@@ -1,17 +1,13 @@
 from std.math import exp
+from workbench.documents import FILE_SAVE_AS, FILE_OPEN, begin_file_dialog
+from ui.input import UI_KEY_UP, UI_KEY_DOWN, UI_KEY_ENTER
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from scene.scene_components import (
     PRIM_CAMERA,
-    PRIM_CAPSULE,
-    PRIM_CUBE,
-    PRIM_CYLINDER,
     PRIM_DIR_LIGHT,
     PRIM_EMPTY_GROUP,
-    PRIM_PLANE,
     PRIM_POINT_LIGHT,
-    PRIM_SPHERE,
     PRIM_SPOT_LIGHT,
-    PRIM_TORUS,
 )
 from ui.ui import (
     ICON_AI_SPARK,
@@ -29,27 +25,27 @@ from ui.ui import (
     ICON_SAVE,
     ICON_SEARCH,
     ICON_SIRIUS,
-    ICON_SPHERE,
     ICON_THEME_MOON,
     ICON_THEME_SUN,
     ICON_UNDO,
     UI_BTN_LEFT,
     UiRect,
     ui_context_menu_item,
-    ui_emit_icon_ctx,
-    ui_id,
+    ui_id, ui_id_u64,
     ui_label,
     ui_overlay_begin,
     ui_overlay_end,
     ui_panel,
     ui_text_input,
 )
+from workbench.mesh_sources import floor_target, object_mesh
 from workbench.commands import (
+    CMD_REPLACE_MESH, CMD_SET_TRANSFORM, CMD_FLAG_HAS_Y,
     CMD_ATTACH_SCENE_COMP,
     CMD_FLAG_HAS_LIGHT,
     CMD_FOCUS_SELECTED,
     CMD_LOAD_SCENE,
-    CMD_PLAY_TOGGLE,
+    CMD_PLAY_TOGGLE, CMD_PLAY_STOP,
     CMD_REDO,
     CMD_SAVE_SCENE,
     CMD_SET_SIRIUS_GI,
@@ -61,7 +57,7 @@ from workbench.commands import (
     editor_dispatch_command,
 )
 from workbench.state import (
-    EditorWorldState,
+    EditorWorldState, EDITOR_MODE_PAUSED, EDITOR_MODE_EDIT, BOTTOM_TAB_HISTORY,
     ascii_contains_ci,
     editor_set_status,
 )
@@ -112,10 +108,10 @@ def draw_app_file_menu(
         return
     var th = state.ui_ctx.theme
     ui_overlay_begin(state.ui_ctx)
-    var mw = th.scaled(214.0)
+    var mw = th.scaled(252.0)
     var ih = th.scaled(26.0)
     var pad = th.pad_xs
-    var mh = ih * 7.0 + pad * 2.0
+    var mh = ih * 9.0 + pad * 2.0
     var mr = UiRect(th.pad_sm, topbar_h + Float32(2.0), mw, mh)
     ui_panel(state.ui_ctx, mr, th.bg_overlay, th.border, th.radius_md, th.border_px, th.shadow_px)
 
@@ -130,6 +126,12 @@ def draw_app_file_menu(
     if ui_context_menu_item(state.ui_ctx, ui_id("app_open"), UiRect(ix, iy, iw, ih), String("Open Scene"), String("Ctrl+O"), ICON_OPEN):
         _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_LOAD_SCENE, CMD_SRC_HUMAN), alloc_fn, free_fn)
         state.app_menu_open = 0
+    iy += ih
+    if ui_context_menu_item(state.ui_ctx, ui_id("app_save_as"), UiRect(ix, iy, iw, ih), String("Save As..."), String("Ctrl+Shift+S"), ICON_SAVE):
+        begin_file_dialog(state, FILE_SAVE_AS)
+    iy += ih
+    if ui_context_menu_item(state.ui_ctx, ui_id("app_open_as"), UiRect(ix, iy, iw, ih), String("Open by name..."), String("Ctrl+Shift+O"), ICON_OPEN):
+        begin_file_dialog(state, FILE_OPEN)
     iy += ih
     if ui_context_menu_item(state.ui_ctx, ui_id("app_cmdpal"), UiRect(ix, iy, iw, ih), String("Command Palette"), String("Ctrl+K"), ICON_SEARCH):
         state.app_menu_open = 0
@@ -151,6 +153,11 @@ def draw_app_file_menu(
     if ui_context_menu_item(state.ui_ctx, ui_id("app_reset_lay"), UiRect(ix, iy, iw, ih), String("Reset Layout"), String(""), ICON_RESTORE):
         state.left_w = 248.0; state.right_w = 308.0; state.left_collapsed = 0; state.right_collapsed = 0
         state.viewport_maximized = 0; state.console_open = 0; state.app_menu_open = 0; state.layout_dirty = 1
+        state.profiler_open = 0
+        state.ai.open = 0
+        state.console_h = 220
+        state.tree_scroll.scroll_y = 0
+        state.insp_scroll.scroll_y = 0
         editor_set_status(state, "Layout reset to defaults")
     iy += ih
     if ui_context_menu_item(state.ui_ctx, ui_id("app_keys"), UiRect(ix, iy, iw, ih), String("Keyboard Shortcuts"), String("F1"), ICON_KEYS):
@@ -178,15 +185,21 @@ def _pal_item(
     label: String,
     shortcut: String,
     icon: UInt32,
+    salt: UInt64 = 0,
 ) -> Bool:
-    if shown >= max_shown:
+    if not _palette_matches(q_ptr, q_len, label) and not _palette_matches(q_ptr, q_len, shortcut):
         return False
-    if not _palette_matches(q_ptr, q_len, label):
-        return False
-    var clicked = ui_context_menu_item(state.ui_ctx, ui_id(id_key), UiRect(ix, iy, iw, ih), label, shortcut, icon)
-    iy += ih
+    var index = shown
     shown += 1
-    return clicked
+    if index < state.palette_first or index >= state.palette_first + max_shown:
+        return False
+    var current = state.palette_row == index
+    if current:
+        var th = state.ui_ctx.theme
+        ui_panel(state.ui_ctx, UiRect(ix, iy, iw, ih), th.bg_input, th.border_focus, th.radius_sm, th.border_px)
+    var clicked = ui_context_menu_item(state.ui_ctx, ui_id_u64(ui_id(id_key), salt), UiRect(ix, iy, iw, ih), label, shortcut, icon)
+    iy += ih
+    return clicked or (current and state.ui_ctx.input.key_pressed(UI_KEY_ENTER))
 
 
 def draw_command_palette(
@@ -205,7 +218,7 @@ def draw_command_palette(
     var pw = min(th.scaled(460.0), fb_w - th.scaled(32.0))
     var ih = th.scaled(26.0)
     var pad = th.pad_md
-    var max_items = 10
+    var max_items = max(1, min(10, Int((fb_h - th.scaled(150.0)) / ih)))
     var ph = th.scaled(68.0) + ih * Float32(max_items) + pad
     var px = (fb_w - pw) * 0.5
     var py = max(th.scaled(56.0), (fb_h - ph) * 0.24)
@@ -214,7 +227,20 @@ def draw_command_palette(
 
     var sr = UiRect(pr.x + pad, pr.y + pad, pr.w - pad * 2.0, th.scaled(30.0))
     var q_mut = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.cmd_palette_buf)))
+    var field = ui_id("cmd_pal_search")
+    if state.ui_ctx.input.focused_id != field:
+        state.ui_ctx.input.focused_id = field
+        state.ui_ctx.input.text_edit.begin(field, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(q_mut)), Int(state.cmd_palette_len))
+        state.palette_row = 0
+        state.palette_first = 0
     var s_res = ui_text_input(state.ui_ctx, ui_id("cmd_pal_search"), sr, q_mut, state.cmd_palette_len, 64, String("Type a command (spawn, light, camera, save, theme...)"))
+    var inp = state.ui_ctx.input.copy()
+    if s_res.changed:
+        state.palette_row = 0
+        state.palette_first = 0
+    var delta = (1 if inp.key_pressed(UI_KEY_DOWN) else (-1 if inp.key_pressed(UI_KEY_UP) else 0)) - Int(inp.scroll_y)
+    state.palette_row = min(max(0, state.palette_row + delta), max(0, state.palette_count - 1))
+    state.palette_first = max(state.palette_row - max_items + 1, min(state.palette_first, state.palette_row))
     if s_res.changed or s_res.committed:
         state.layout_dirty = 1
 
@@ -235,18 +261,27 @@ def draw_command_palette(
         _ = editor_dispatch_command(s, f, c, a, fr)
         s.cmd_palette_open = 0
 
-    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_cube", String("Spawn Cube Primitive"), String("Mesh"), ICON_CUBE):
-        _spawn_p(state, frame, PRIM_CUBE, alloc_fn, free_fn)
-    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_sph", String("Spawn Sphere Primitive"), String("Mesh"), ICON_SPHERE):
-        _spawn_p(state, frame, PRIM_SPHERE, alloc_fn, free_fn)
-    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_tor", String("Spawn Torus Primitive"), String("Mesh"), ICON_SPHERE):
-        _spawn_p(state, frame, PRIM_TORUS, alloc_fn, free_fn)
-    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_cap", String("Spawn Capsule Primitive"), String("Mesh"), ICON_CUBE):
-        _spawn_p(state, frame, PRIM_CAPSULE, alloc_fn, free_fn)
-    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_cyl", String("Spawn Cylinder Primitive"), String("Mesh"), ICON_CUBE):
-        _spawn_p(state, frame, PRIM_CYLINDER, alloc_fn, free_fn)
-    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_pln", String("Spawn Ground Plane"), String("Mesh"), ICON_GRID):
-        _spawn_p(state, frame, PRIM_PLANE, alloc_fn, free_fn)
+    var mesh = object_mesh(state.ecs, state.selected_entity_id)
+    for i in range(1, 7):
+        var kind = UInt32(i)
+        if not state.meshes.available(kind):
+            continue
+        if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_mesh", state.meshes.title(kind), String("Spawn mesh"), ICON_CUBE, UInt64(i)):
+            _spawn_p(state, frame, kind, alloc_fn, free_fn)
+        if state.mode == EDITOR_MODE_EDIT and state.meshes.published and mesh >= 0 and Int(state.meshes.slots[i - 1]) != mesh:
+            if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_swap", state.meshes.title(kind), String("Replace selected mesh"), ICON_RESTORE, UInt64(i)):
+                var change = EditorCommand.make(CMD_REPLACE_MESH)
+                change.arg0 = kind
+                _ = editor_dispatch_command(state, frame, change, alloc_fn, free_fn)
+                state.cmd_palette_open = 0
+    var floor_y = Float32(0)
+    if state.mode == EDITOR_MODE_EDIT and floor_target(state.meshes, state.ecs, state.selected_entity_id, floor_y):
+        if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_drop", String("Drop to Floor"), String("Y = 0"), ICON_GRID):
+            var drop = EditorCommand.make(CMD_SET_TRANSFORM)
+            drop.flags = CMD_FLAG_HAS_Y
+            drop.f1 = floor_y
+            _ = editor_dispatch_command(state, frame, drop, alloc_fn, free_fn)
+            state.cmd_palette_open = 0
     if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_ptl", String("Spawn Point Light"), String("Light"), ICON_LIGHT):
         _spawn_p(state, frame, PRIM_POINT_LIGHT, alloc_fn, free_fn)
     if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_spl", String("Spawn Spot Light"), String("Light"), ICON_LIGHT):
@@ -297,6 +332,31 @@ def draw_command_palette(
     if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_prof", String("Toggle GPU & ECS Profiler"), String("P"), ICON_PROFILER):
         state.profiler_open = 0 if state.profiler_open != 0 else 1; state.cmd_palette_open = 0; state.layout_dirty = 1
 
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_as", String("Save Scene As"), String("Ctrl+Shift+S"), ICON_SAVE):
+        begin_file_dialog(state, FILE_SAVE_AS)
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_named", String("Open Scene by Name"), String("Ctrl+Shift+O"), ICON_OPEN):
+        begin_file_dialog(state, FILE_OPEN)
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_bounds", String("Toggle Physics Bounds in Play"), String(""), ICON_GRID):
+        state.pie_bounds = not state.pie_bounds
+        state.cmd_palette_open = 0
+    if state.mode != EDITOR_MODE_EDIT:
+        if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_stop", String("Stop Simulation"), String("Esc"), ICON_PLAY):
+            _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_STOP), alloc_fn, free_fn)
+            state.cmd_palette_open = 0
+        if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_restart", String("Restart from Authored Scene"), String(""), ICON_RESTORE):
+            if editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_STOP), alloc_fn, free_fn).ok:
+                _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_TOGGLE), alloc_fn, free_fn)
+            state.cmd_palette_open = 0
+    if state.mode == EDITOR_MODE_PAUSED:
+        if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_step", String("Step One Frame"), String("1/60 s"), ICON_PLAY):
+            state.pie_step_once = True
+            state.cmd_palette_open = 0
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_history", String("Show Edit History"), String(""), ICON_UNDO):
+        state.viewport_maximized = 0
+        state.console_open = 1
+        state.bottom_tab = BOTTOM_TAB_HISTORY
+        state.cmd_palette_open = 0
+    state.palette_count = shown
     if shown == 0:
         ui_label(state.ui_ctx, UiRect(ix + th.pad_sm, iy, iw - th.pad_md, ih), String("No matching commands"), th.text_muted, th.font_sm)
 
@@ -304,3 +364,6 @@ def draw_command_palette(
         state.cmd_palette_open = 0
         state.layout_dirty = 1
     ui_overlay_end(state.ui_ctx)
+    if state.cmd_palette_open == 0 and state.ui_ctx.input.focused_id == field:
+        state.ui_ctx.input.focused_id = 0
+        state.ui_ctx.input.text_edit.active = False

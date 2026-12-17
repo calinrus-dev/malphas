@@ -1,13 +1,15 @@
 from std.utils import StaticTuple
+from vfs.vfs import MsceneCamera
 from abi.host import AllocPagesFn, FreePagesFn
-from ecs.archetype import INVALID_ENTITY, MAX_DEPTH_LEVELS, make_entity_id
-from ecs.world_core import SNAPSHOT_MAGIC
+from ecs.archetype import INVALID_ENTITY, make_entity_id
+from ecs.archetype import entity_index
+from ecs.slab import COL_GPU_SLOT, slab_col_u32, slab_has_col, slab_header
 from ecs.world import (
     EcsWorld,
     ecs_is_alive,
     ecs_mark_all_sim_dirty,
     ecs_propagate_waves,
-    ecs_world_reset,
+    ecs_world_init, ecs_world_destroy, ecs_register_component_at_id,
     ecs_world_snapshot_load,
     ecs_world_snapshot_save,
 )
@@ -18,6 +20,8 @@ from workbench.state import (
     UNDO_MAX_SNAP_BYTES,
     CheckpointBank,
     CheckpointEntry,
+    EditorWorldState, LOG_ERR, editor_set_status,
+    SceneDocument,
     UndoEntry,
     UndoStack,
 )
@@ -52,17 +56,107 @@ def restore_world_exact_snapshot(
     """Losslessly resets EcsWorld and restores exact (index, generation) handles from binary snapshot."""
     if buf_ptr == 0 or byte_len < 64:
         return False
-    # Validate snapshot magic BEFORE resetting live EcsWorld so corrupt buffers never wipe the scene
-    var magic = Pointer[UInt64, ImmutAnyOrigin](unsafe_from_address=Int(buf_ptr))[]
-    if magic != SNAPSHOT_MAGIC:
-        return False
-    ecs_world_reset(world, free_fn)
-    var rc = ecs_world_snapshot_load(world, alloc_fn, free_fn, buf_ptr, byte_len)
+    # The ECS validates schema, handles and bounds before replacing a live world.
+    var rc = ecs_world_snapshot_load(
+        world, alloc_fn, free_fn, buf_ptr, byte_len, replace_existing=world.alive_entity_count != 0
+    )
     if rc < 0:
         return False
     world.root_entity_id = _find_restored_root(world)
     _ = ecs_propagate_waves(world, True)
     ecs_mark_all_sim_dirty(world)
+    return True
+
+
+def copy_scene_types(
+    src: EcsWorld, mut dst: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+) -> Bool:
+    # Preserve dynamic field layouts without sharing the sparse pools or live entity storage.
+    for cid in range(8, Int(src.comp_count)):
+        var d = src.comp_descs()[unsafe_offset=cid]
+        if d.name_hash == 0:
+            continue
+        if ecs_register_component_at_id(
+            dst, alloc_fn, cid, d.name_hash, Int(d.size_bytes), Int(d.align_bytes),
+            d.storage_kind, d.dtor_fn, d.on_add_fn, d.on_remove_fn, d.on_set_fn, d.hook_ctx, free_fn,
+        ) < 0:
+            return False
+        d.sparse_pool_idx = dst.comp_descs()[unsafe_offset=cid].sparse_pool_idx
+        dst.comp_descs()[unsafe_offset=cid] = d
+        dst.comp_names()[unsafe_offset=cid] = src.comp_names()[unsafe_offset=cid]
+        dst.comp_planar_layouts()[unsafe_offset=cid] = src.comp_planar_layouts()[unsafe_offset=cid]
+    for i in range(Int(src.field_desc_count)):
+        dst.field_descs()[unsafe_offset=i] = src.field_descs()[unsafe_offset=i]
+    dst.field_desc_count = src.field_desc_count
+    return True
+
+
+def restore_draw_order(src: EcsWorld, mut dst: EcsWorld) -> Bool:
+    # Exact snapshots preserve handles, but new slots are assigned in archetype
+    # order. The running renderer still has the original per-slot mesh bindings.
+    # Also preserve common slots when opening a scene after a spawn or delete.
+    # Swap both directions so an unmatched entity never loses its own slot.
+    var exact = src.active_gpu_count == dst.active_gpu_count
+    var owners = dst.gpu_slot_owners()
+    for i in range(Int(min(src.active_gpu_count, dst.active_gpu_count))):
+        var eid = src.gpu_slot_owners()[unsafe_offset=i]
+        if not ecs_is_alive(dst, eid):
+            exact = False
+            continue
+        var record = dst.entities()[unsafe_offset=Int(entity_index(eid))]
+        if record.slab_ptr == 0 or not slab_has_col(slab_header(record.slab_ptr)[], COL_GPU_SLOT):
+            exact = False
+            continue
+        var slots = slab_col_u32(record.slab_ptr, COL_GPU_SLOT)
+        var row = Int(record.row_in_slab)
+        var j = Int(slots[unsafe_offset=row])
+        if j >= Int(dst.active_gpu_count) or owners[unsafe_offset=j] != eid:
+            exact = False
+            continue
+        if j == i:
+            continue
+        var other = owners[unsafe_offset=i]
+        var displaced = dst.entities()[unsafe_offset=Int(entity_index(other))]
+        slab_col_u32(displaced.slab_ptr, COL_GPU_SLOT)[unsafe_offset=Int(displaced.row_in_slab)] = UInt32(j)
+        slots[unsafe_offset=row] = UInt32(i)
+        owners[unsafe_offset=j] = other
+        owners[unsafe_offset=i] = eid
+    return exact
+
+
+def stage_snapshot(
+    src: EcsWorld, mut incoming: EcsWorld, alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn, buf_ptr: UInt64, byte_len: UInt64, require_exact_slots: Bool = False,
+) -> Bool:
+    if ecs_world_init(incoming, alloc_fn, 0, Int(src.max_entities), free_fn) != 0:
+        return False
+    if not copy_scene_types(src, incoming, alloc_fn, free_fn) or not restore_world_exact_snapshot(
+        incoming, alloc_fn, free_fn, buf_ptr, byte_len
+    ):
+        ecs_world_destroy(incoming, free_fn)
+        return False
+    if not restore_draw_order(src, incoming) and require_exact_slots:
+        ecs_world_destroy(incoming, free_fn)
+        return False
+    incoming.cam_yaw = src.cam_yaw
+    incoming.cam_pitch = src.cam_pitch
+    incoming.cam_dist = src.cam_dist
+    incoming.cam_target_x = src.cam_target_x
+    incoming.cam_target_y = src.cam_target_y
+    incoming.cam_target_z = src.cam_target_z
+    incoming.spawn_cursor = src.spawn_cursor
+    return True
+
+
+def restore_history(
+    mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+    ptr: UInt64, n: UInt64,
+) -> Bool:
+    var incoming = EcsWorld.empty()
+    if not stage_snapshot(world, incoming, alloc_fn, free_fn, ptr, n):
+        return False
+    ecs_world_destroy(world, free_fn)
+    world = incoming^
     return True
 
 
@@ -74,19 +168,8 @@ def _capture_snapshot_into(
     mut buf_cap: UInt64,
     mut out_len: UInt64,
 ) -> Bool:
-    """
-    Captures exact-handle binary snapshot into a reusable PAL buffer, growing 2x if needed.
-    A grown buffer replaces (buf_ptr, buf_cap) only after a successful snapshot; on failure
-    the caller's buffer is untouched and still owned by the caller.
-    """
-    if buf_ptr != 0 and buf_cap > 0:
-        var written = ecs_world_snapshot_save(world, buf_ptr, buf_cap, True)
-        if written > 0:
-            out_len = written
-            return True
-    var cap = UNDO_DEFAULT_SNAP_BYTES
-    while cap <= buf_cap and buf_ptr != 0:
-        cap *= 2
+    """Publish only complete snapshots. A short write can already have changed the header."""
+    var cap = max(UNDO_DEFAULT_SNAP_BYTES, buf_cap)
     while cap <= UNDO_MAX_SNAP_BYTES:
         var mem = alloc_fn(cap, 64)
         if not mem:
@@ -119,11 +202,12 @@ def undo_destroy(mut stack: UndoStack, free_fn: FreePagesFn):
         stack.entries[i] = e
     stack.count = 0
     stack.cursor = -1
+    stack.failed = False
 
 
 @always_inline
 def undo_can_undo(stack: UndoStack) -> Bool:
-    return stack.cursor > 0
+    return stack.cursor > 0 or (stack.failed and stack.cursor == 0)
 
 
 @always_inline
@@ -148,16 +232,24 @@ def undo_capture_baseline(
     free_fn: FreePagesFn,
 ) -> Bool:
     """Resets stack and captures the initial baseline world snapshot at cursor 0."""
-    undo_destroy(stack, free_fn)
     var buf_ptr: UInt64 = 0
     var buf_cap: UInt64 = 0
     var byte_len: UInt64 = 0
     if not _capture_snapshot_into(world, alloc_fn, free_fn, buf_ptr, buf_cap, byte_len):
         return False
-    stack.entries[0] = UndoEntry(buf_ptr, buf_cap, byte_len, selected_eid, 0)
+    undo_destroy(stack, free_fn)
+    stack.entries[0] = UndoEntry(buf_ptr, buf_cap, byte_len, selected_eid, 0, stack.serial, 0, SceneDocument.empty(), MsceneCamera.default())
     stack.count = 1
     stack.cursor = 0
     return True
+
+
+def _discard_redo(mut stack: UndoStack, free_fn: FreePagesFn):
+    for j in range(Int(stack.cursor) + 1, Int(stack.count)):
+        var stale = stack.entries[j]
+        _free_undo_entry(stale, free_fn)
+        stack.entries[j] = stale
+    stack.count = stack.cursor + 1
 
 
 def undo_push(
@@ -167,58 +259,59 @@ def undo_push(
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
     merge_key: UInt64 = 0,
+    action: UInt16 = 0,
 ) -> Bool:
-    """
-    Records a post-edit binary snapshot state.
-    When merge_key != 0 matches the active top entry (cursor > 0), coalesces in-place
-    so continuous slider/gizmo drags collapse into a single Undo step with zero reallocs.
-    """
+    """Capture before discarding redo or rotating the oldest slot."""
     if stack.cursor < 0:
-        return undo_capture_baseline(stack, world, selected_eid, alloc_fn, free_fn)
-
-    var cur_i = Int(stack.cursor)
-    # Coalesce continuous edits sharing the same merge_key into current slot
-    if merge_key != 0 and cur_i > 0 and stack.entries[cur_i].merge_key == merge_key:
-        var e = stack.entries[cur_i]
-        var b_ptr = e.buf_ptr
-        var b_cap = e.buf_cap
-        var b_len: UInt64 = 0
-        if not _capture_snapshot_into(world, alloc_fn, free_fn, b_ptr, b_cap, b_len):
+        if not undo_capture_baseline(stack, world, selected_eid, alloc_fn, free_fn):
             return False
-        stack.entries[cur_i] = UndoEntry(b_ptr, b_cap, b_len, selected_eid, merge_key)
+        stack.serial += 1
+        stack.entries[0].revision = stack.serial
         return True
-
-    # Truncate any stale redo branch above cursor
-    for i in range(cur_i + 1, Int(stack.count)):
-        var stale = stack.entries[i]
-        _free_undo_entry(stale, free_fn)
-        stack.entries[i] = stale
-    stack.count = stack.cursor + 1
-
-    # Shift timeline left if at capacity, recycling oldest PAL buffer
-    var dst_slot = Int(stack.count)
-    var reuse_ptr: UInt64 = 0
-    var reuse_cap: UInt64 = 0
-    if dst_slot >= UNDO_MAX_SLOTS:
-        reuse_ptr = stack.entries[0].buf_ptr
-        reuse_cap = stack.entries[0].buf_cap
-        for i in range(UNDO_MAX_SLOTS - 1):
-            stack.entries[i] = stack.entries[i + 1]
-        stack.entries[UNDO_MAX_SLOTS - 1] = UndoEntry.empty()
-        dst_slot = UNDO_MAX_SLOTS - 1
-        stack.count = Int32(UNDO_MAX_SLOTS - 1)
-        stack.cursor = Int32(UNDO_MAX_SLOTS - 2)
-
-    var byte_len: UInt64 = 0
-    if not _capture_snapshot_into(world, alloc_fn, free_fn, reuse_ptr, reuse_cap, byte_len):
-        if reuse_ptr != 0 and reuse_cap > 0:
-            free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(reuse_ptr)), reuse_cap)
+    var i = Int(stack.cursor)
+    var merge = merge_key != 0 and i > 0 and i + 1 == Int(stack.count) and stack.entries[i].merge_key == merge_key
+    var ptr: UInt64 = stack.entries[i].buf_ptr if merge else 0
+    var cap: UInt64 = stack.entries[i].buf_cap if merge else 0
+    var n: UInt64 = 0
+    if not _capture_snapshot_into(world, alloc_fn, free_fn, ptr, cap, n):
         return False
-
-    stack.entries[dst_slot] = UndoEntry(reuse_ptr, reuse_cap, byte_len, selected_eid, merge_key)
-    stack.cursor = Int32(dst_slot)
-    stack.count = Int32(dst_slot + 1)
+    stack.serial += 1
+    if not merge:
+        _discard_redo(stack, free_fn)
+        if i + 1 == UNDO_MAX_SLOTS:
+            var first = stack.entries[0]
+            _free_undo_entry(first, free_fn)
+            for j in range(i):
+                stack.entries[j] = stack.entries[j + 1]
+        else:
+            i += 1
+    stack.entries[i] = UndoEntry(ptr, cap, n, selected_eid, merge_key, stack.serial, action, SceneDocument.empty(), MsceneCamera.default())
+    stack.cursor = Int32(i)
+    stack.count = stack.cursor + 1
+    stack.failed = False
     return True
+
+
+def record_edit(
+    mut state: EditorWorldState, selected: UInt64, alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn, merge_key: UInt64 = 0, action: UInt16 = 0,
+) -> Bool:
+    """The live edit already happened. Keep it dirty and allow Undo to the last complete snapshot."""
+    if undo_push(state.undo, state.ecs, selected, alloc_fn, free_fn, merge_key, action):
+        return True
+    _discard_redo(state.undo, free_fn)
+    undo_seal_coalesce(state.undo)
+    state.undo.serial += 1
+    state.undo.failed = True
+    state.layout_dirty = 1
+    editor_set_status(state, "Edit applied without history. Save to keep it", LOG_ERR)
+    return False
+
+
+def current_revision(stack: UndoStack) -> UInt64:
+    if stack.failed or stack.cursor < 0:
+        return stack.serial
+    return stack.entries[Int(stack.cursor)].revision
 
 
 def undo_apply_undo(
@@ -231,10 +324,11 @@ def undo_apply_undo(
     if not undo_can_undo(stack):
         return False
     undo_seal_coalesce(stack)
-    var target = Int(stack.cursor) - 1
+    var target = Int(stack.cursor) if stack.failed else Int(stack.cursor) - 1
     var entry = stack.entries[target]
-    if not restore_world_exact_snapshot(world, alloc_fn, free_fn, entry.buf_ptr, entry.byte_len):
+    if not restore_history(world, alloc_fn, free_fn, entry.buf_ptr, entry.byte_len):
         return False
+    stack.failed = False
     stack.cursor = Int32(target)
     selected_eid = entry.selected_eid if ecs_is_alive(world, entry.selected_eid) else world.root_entity_id
     return True
@@ -251,8 +345,9 @@ def undo_apply_redo(
         return False
     var target = Int(stack.cursor) + 1
     var entry = stack.entries[target]
-    if not restore_world_exact_snapshot(world, alloc_fn, free_fn, entry.buf_ptr, entry.byte_len):
+    if not restore_history(world, alloc_fn, free_fn, entry.buf_ptr, entry.byte_len):
         return False
+    stack.failed = False
     stack.cursor = Int32(target)
     selected_eid = entry.selected_eid if ecs_is_alive(world, entry.selected_eid) else world.root_entity_id
     return True
@@ -374,7 +469,7 @@ def checkpoint_restore_slot(
     var cp = bank.slots[slot_idx]
     if cp.occupied == 0 or cp.buf_ptr == 0 or cp.byte_len < 64:
         return False
-    if not restore_world_exact_snapshot(world, alloc_fn, free_fn, cp.buf_ptr, cp.byte_len):
+    if not restore_history(world, alloc_fn, free_fn, cp.buf_ptr, cp.byte_len):
         return False
     selected_eid = cp.selected_eid if ecs_is_alive(world, cp.selected_eid) else world.root_entity_id
     world.cam_yaw = cp.cam_yaw

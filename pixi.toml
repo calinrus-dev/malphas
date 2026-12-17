@@ -44,9 +44,7 @@ test-standalone = "python3 scripts/check_standalone_packages.py"
 test-baker = "python3 scripts/malphas_baker.py --self-test && python3 scripts/malphas_baker.py --generate-showcase && python3 scripts/malphas_baker.py --inspect build/assets/showcase.mpak"
 test-packages = { cmd = "python3 scripts/package_dist.py --packages", depends-on = ["test-baker"] }
 test-mojo = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_core.mojo"
-test-workbench-position = "mojo run -I packages -I modules -I runtime -I tests -I deps/stolas/src -I deps/phoenix/src tests/test_workbench_position.mojo"
-test-workbench-asset-search = "mojo run -I packages -I modules -I runtime -I tests -I deps/stolas/src -I deps/phoenix/src tests/test_workbench_asset_search.mojo"
-test-workbench = { depends-on = ["test-workbench-position", "test-workbench-asset-search"] }
+test-workbench = "mojo run -I packages -I modules -I runtime -I tests -I deps/stolas/src -I deps/phoenix/src tests/test_workbench.mojo"
 test-render-graph = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_render_graph.mojo"
 test-stress = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_ecs_stress.mojo"
 test-subsystems = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_subsystems.mojo"

@@ -1,4 +1,5 @@
 from std.utils import StaticTuple
+from vfs.vfs import MsceneCamera, MSCENE_SIRIUS_GUIDING, MSCENE_SIRIUS_SHOW_LOBES
 from abi.host import AiStatus
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.world import EcsWorld
@@ -15,6 +16,11 @@ from ui.ui import (
     rgba8,
     ui_set_theme,
 )
+from workbench.asset_catalog import AssetShelf, MaterialShelf
+from workbench.mesh_sources import MeshSources
+from workbench.tree_selection import TreeSelection
+from workbench.profiler_history import ProfilerHistory
+from workbench.inspector_input import InspectorInput
 from workbench.state_fmt import (
     fmt_str,
     fmt_string,
@@ -29,7 +35,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C706861730A
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C7068617311
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x6869657261726304
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
@@ -71,6 +77,7 @@ comptime GIZMO_AXIS_XZ: UInt32 = 5
 comptime GIZMO_AXIS_YZ: UInt32 = 6
 comptime GIZMO_AXIS_UNIFORM: UInt32 = 7
 
+comptime BOTTOM_TAB_HISTORY: UInt32 = 2
 comptime BOTTOM_TAB_CONSOLE: UInt32 = 0
 comptime BOTTOM_TAB_ASSETS: UInt32 = 1
 
@@ -130,6 +137,25 @@ struct LogLine(TrivialRegisterPassable):
 
 
 @fieldwise_init
+struct SceneDocument(TrivialRegisterPassable):
+    """The save destination and lighting associated with one side of an Open command."""
+    var name: StaticTuple[UInt8, 32]
+    var name_len: Int32
+    var saved: UInt64
+    var guiding: UInt32
+    var lobes: UInt32
+    var saved_flags: UInt32
+    var saved_camera: MsceneCamera
+
+    @staticmethod
+    def empty() -> Self:
+        return Self(StaticTuple[UInt8, 32](fill=0), 0, 0, 1, 0, MSCENE_SIRIUS_GUIDING, MsceneCamera.default())
+
+    def flags(self) -> UInt32:
+        return self.guiding * MSCENE_SIRIUS_GUIDING | self.lobes * MSCENE_SIRIUS_SHOW_LOBES
+
+
+@fieldwise_init
 struct UndoEntry(TrivialRegisterPassable):
     """One PAL-backed exact-handle binary snapshot entry in the Undo/Redo timeline."""
     var buf_ptr: UInt64
@@ -137,11 +163,15 @@ struct UndoEntry(TrivialRegisterPassable):
     var byte_len: UInt64
     var selected_eid: UInt64
     var merge_key: UInt64
+    var revision: UInt64
+    var action: UInt16
+    var other_document: SceneDocument
+    var other_camera: MsceneCamera
 
     @staticmethod
     @always_inline
     def empty() -> Self:
-        return Self(0, 0, 0, INVALID_ENTITY, 0)
+        return Self(0, 0, 0, INVALID_ENTITY, 0, 0, 0, SceneDocument.empty(), MsceneCamera.default())
 
 
 struct UndoStack(Copyable, Movable):
@@ -149,11 +179,15 @@ struct UndoStack(Copyable, Movable):
     var entries: StaticTuple[UndoEntry, UNDO_MAX_SLOTS]
     var count: Int32
     var cursor: Int32
+    var serial: UInt64
+    var failed: Bool
 
     def __init__(out self):
         self.entries = StaticTuple[UndoEntry, UNDO_MAX_SLOTS](fill=UndoEntry.empty())
         self.count = 0
         self.cursor = -1
+        self.serial = 0
+        self.failed = False
 
 
 @fieldwise_init
@@ -295,7 +329,6 @@ struct EditorWorldState(Copyable, Movable):
     var last_fb_height: UInt32
     var selected_entity_id: UInt64
     var hovered_entity_id: UInt64
-    var show_light_guide_lobes: UInt32
     var layout_dirty: UInt32
     var atlas_uploaded: UInt32
     var ui_atlas_ptr: UInt64
@@ -361,6 +394,7 @@ struct EditorWorldState(Copyable, Movable):
     var bottom_tab: UInt32
     var profiler_open: UInt32
     var console_h: Float32
+    var history_scroll: UiScrollState
     var console_scroll: UiScrollState
     var asset_scroll: UiScrollState
     var asset_filter: UInt32
@@ -406,13 +440,39 @@ struct EditorWorldState(Copyable, Movable):
     var cam_anim_goal_tz: Float32
     var cam_anim_goal_dist: Float32
 
+    var meshes: MeshSources
+    var tree_selection: TreeSelection
+    var profiler_history: ProfilerHistory
+    var materials: MaterialShelf
+    var asset_shelf: AssetShelf
+    var document: SceneDocument
+    var file_mode: UInt8
+    var palette_row: Int
+    var palette_first: Int
+    var palette_count: Int
+    var pie_step_once: Bool
+    var pie_bounds: Bool
+    var log_query: StaticTuple[UInt8, 64]
+    var log_query_len: Int32
     var undo: UndoStack
     var checkpoints: CheckpointBank
     var ui_ctx: UiContext
     var ecs: EcsWorld
     var skin: SkinRuntime
     var inspector_entity: UInt64
-    var position_text_changed: Bool
+    var inspector_input: InspectorInput
+    var previous_orbit: MsceneCamera
+    var has_previous_orbit: Bool
+    var grid_visible: Bool
+    var snap_enabled: Bool
+    var snap_level: UInt32
+    var gizmo_local: Bool
+    var gizmo_drag_entity: UInt64
+    var gizmo_drag_mode: UInt32
+    var tree_rows_ptr: UInt64
+    var tree_rows_bytes: UInt64
+    var tree_last_selection: UInt64
+    var tree_keyboard: Bool
 
     def __init__(out self):
         self.schema_hash = WORKBENCH_SCHEMA_HASH
@@ -422,7 +482,6 @@ struct EditorWorldState(Copyable, Movable):
         self.last_fb_height = 0
         self.selected_entity_id = INVALID_ENTITY
         self.hovered_entity_id = INVALID_ENTITY
-        self.show_light_guide_lobes = 0
         self.layout_dirty = 1
         self.atlas_uploaded = 0
         self.ui_atlas_ptr = 0
@@ -483,6 +542,7 @@ struct EditorWorldState(Copyable, Movable):
         self.bottom_tab = BOTTOM_TAB_CONSOLE
         self.profiler_open = 0
         self.console_h = 168.0
+        self.history_scroll = UiScrollState.init()
         self.console_scroll = UiScrollState.init()
         self.asset_scroll = UiScrollState.init()
         self.asset_filter = ASSET_FILTER_ALL
@@ -525,13 +585,39 @@ struct EditorWorldState(Copyable, Movable):
         self.cam_anim_goal_ty = 1.08
         self.cam_anim_goal_tz = -0.45
         self.cam_anim_goal_dist = 6.05
+        self.meshes = MeshSources()
+        self.tree_selection = TreeSelection()
+        self.profiler_history = ProfilerHistory()
+        self.materials = MaterialShelf()
+        self.asset_shelf = AssetShelf()
+        self.document = SceneDocument.empty()
+        self.file_mode = 0
+        self.palette_row = 0
+        self.palette_first = 0
+        self.palette_count = 0
+        self.pie_step_once = False
+        self.pie_bounds = False
+        self.log_query = StaticTuple[UInt8, 64](fill=0)
+        self.log_query_len = 0
         self.undo = UndoStack()
         self.checkpoints = CheckpointBank()
         self.ui_ctx = UiContext()
         self.ecs = EcsWorld.empty()
         self.skin = SkinRuntime.empty()
         self.inspector_entity = INVALID_ENTITY
-        self.position_text_changed = False
+        self.inspector_input = InspectorInput()
+        self.previous_orbit = MsceneCamera.default()
+        self.has_previous_orbit = False
+        self.grid_visible = True
+        self.snap_enabled = False
+        self.snap_level = 1
+        self.gizmo_local = False
+        self.gizmo_drag_entity = INVALID_ENTITY
+        self.gizmo_drag_mode = GIZMO_MODE_MOVE
+        self.tree_rows_ptr = 0
+        self.tree_rows_bytes = 0
+        self.tree_last_selection = INVALID_ENTITY
+        self.tree_keyboard = False
 
 
 @always_inline

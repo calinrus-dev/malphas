@@ -1,0 +1,205 @@
+"""Reflected inspector properties, pointer gestures and scene archive round trips."""
+
+from std.testing import assert_equal, assert_true
+from abi.host import (
+    EVENT_KEY, EVENT_POINTER_BTN, EVENT_POINTER_MOV, EVENT_TEXT_CHAR, KEY_BACKSPACE,
+    KEY_ENTER, KEY_ESC, KEY_TAB, MOD_SHIFT, MOUSE_LEFT, MOUSE_RELEASE_BIT, VK_CAP_REBAR,
+    FrameState, HostIoTable, InputEvent, VkCaps,
+)
+from ecs.world import ecs_get_planar_leaf_ptr
+from scene.scene_components import PRIM_CAMERA, PRIM_POINT_LIGHT, rhi_lookup_scene_comp_ids
+from test_core import (
+    _make_empty_frame, _mock_read_file, _mock_write_file, _test_alloc_pages,
+    _test_free_pages, _trk_begin, _trk_end,
+)
+from ui.ui import UIPrimitive, UI_KIND_GLYPH_MTSDF, UiRect, ui_begin_frame, ui_end_frame
+from workbench.property_names import draw_tree_name
+from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
+from workbench.commands import (
+    CMD_ATTACH_SCENE_COMP, CMD_LOAD_SCENE, CMD_REDO, CMD_RESET_PROPERTIES, CMD_SAVE_SCENE,
+    CMD_SET_FIELD_F32, CMD_SET_SCENE_CHOICE, CMD_SPAWN_PRIMITIVE, CMD_UNDO,
+    EditorCommand, editor_dispatch_command,
+)
+from workbench.inspector import inspector_read_field_f32
+from workbench.state import EditorWorldState
+
+
+def _choice(state: EditorWorldState, eid: UInt64, cid: Int, index: Int) raises -> UInt32:
+    var addr = ecs_get_planar_leaf_ptr(state.ecs, eid, cid, index)
+    assert_true(addr != 0)
+    return Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(addr))[]
+
+
+def _value(state: EditorWorldState, eid: UInt64, cid: Int, index: Int) raises -> Float32:
+    var number: Float32 = 0
+    assert_true(inspector_read_field_f32(state.ecs, eid, cid, index, number))
+    return number
+
+
+def main() raises:
+    var track = _trk_begin()
+    var state = EditorWorldState()
+    assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
+    var frame = _make_empty_frame()
+    var io = HostIoTable(_mock_read_file, _mock_write_file, 0, 0)
+    frame.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    var mem = _test_alloc_pages(16384 * 64, 64).value()
+    frame.ui_primitives_ptr = UInt64(Int(mem))
+
+    def command(mut s: EditorWorldState, mut f: FrameState, kind: UInt16,
+                arg: Int = 0, index: Int = 0, option: UInt8 = 0, value: Float32 = 0) -> Bool:
+        var cmd = EditorCommand.make(kind)
+        cmd.arg0 = UInt32(arg)
+        cmd.arg1 = UInt32(index)
+        cmd.flags = option
+        cmd.f0 = value
+        return editor_dispatch_command(s, f, cmd, _test_alloc_pages, _test_free_pages).ok
+
+    def send(mut s: EditorWorldState, mut f: FrameState, kind: UInt32, code: UInt32,
+             x: Float32 = 0, y: Float32 = 0, mods: UInt32 = 0):
+        var ev = InputEvent(kind, code, x, y)
+        f.input_events_ptr = UInt64(Int(Pointer(to=ev)))
+        f.input_count = 1
+        f.key_modifiers = mods
+        f.time_seconds += 0.5
+        var prims = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(f.ui_primitives_ptr))
+        var caps = VkCaps(0, 1, 32, 0, 0, 0, 0, 0, 0, VK_CAP_REBAR, 65536)
+        _ = step_workbench_world(s, f, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+        _ = ev.code
+
+    def click(mut s: EditorWorldState, mut f: FrameState, x: Float32, y: Float32):
+        send(s, f, EVENT_POINTER_BTN, MOUSE_LEFT, x, y)
+        send(s, f, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, x, y)
+
+    var ids = rhi_lookup_scene_comp_ids(state.ecs)
+    var cid = ids.camera_cid
+    assert_true(command(state, frame, CMD_SPAWN_PRIMITIVE, Int(PRIM_CAMERA)))
+    var camera = state.selected_entity_id
+    assert_true(command(state, frame, CMD_SET_FIELD_F32, cid, 1, 0, 63.123456))
+    var cursor = state.undo.cursor
+    # Keep logical pointer targets stable while changing the physical framebuffer.
+    for scale in [Float32(1.25), Float32(1.5), Float32(2), Float32(1)]:
+        frame.dpi_scale = scale
+        frame.fb_width = UInt32(1280 * scale)
+        frame.fb_height = UInt32(720 * scale)
+        send(state, frame, EVENT_POINTER_MOV, 0)
+        click(state, frame, 1180 * scale, 270 * scale)
+        assert_true(state.ui_ctx.input.text_edit.active)
+        send(state, frame, EVENT_KEY, KEY_ESC)
+        assert_true(not state.ui_ctx.input.text_edit.active)
+        assert_equal(_value(state, camera, cid, 1), Float32(63.123456))
+        assert_equal(state.undo.cursor, cursor)
+    click(state, frame, 1180, 270)
+    assert_true(state.ui_ctx.input.text_edit.active)
+    var focus = state.ui_ctx.input.focused_id
+    send(state, frame, EVENT_KEY, KEY_TAB)
+    assert_true(state.ui_ctx.input.focused_id != focus)
+    send(state, frame, EVENT_KEY, KEY_TAB, 0, 0, MOD_SHIFT)
+    assert_equal(state.ui_ctx.input.focused_id, focus)
+    send(state, frame, EVENT_KEY, KEY_ENTER)
+    assert_equal(_value(state, camera, cid, 1), Float32(63.123456))
+    click(state, frame, 1180, 270)
+    click(state, frame, 1060, 70)
+    assert_equal(_value(state, camera, cid, 1), Float32(63.123456))
+    assert_equal(state.undo.cursor, cursor)
+
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 1180, 270)
+    for dx in range(10, 41, 10):
+        send(state, frame, EVENT_POINTER_MOV, 0, Float32(1180 + dx), 270)
+    send(state, frame, EVENT_KEY, KEY_ESC)
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, 1220, 270)
+    assert_equal(state.undo.cursor, cursor)
+    assert_equal(_value(state, camera, cid, 1), Float32(63.123456))
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 1180, 270)
+    for dx in range(10, 41, 10):
+        send(state, frame, EVENT_POINTER_MOV, 0, Float32(1180 + dx), 270)
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, 1220, 270)
+    assert_equal(state.undo.cursor, cursor + 1)
+    assert_true(command(state, frame, CMD_UNDO))
+    assert_equal(_value(state, camera, cid, 1), Float32(63.123456))
+    assert_true(command(state, frame, CMD_REDO))
+    assert_equal(_value(state, camera, cid, 1), Float32(63.123456) + 10)
+
+    # Invalid FOV is rejected, never silently clamped to the maximum.
+    click(state, frame, 1180, 270)
+    for _ in range(6):
+        send(state, frame, EVENT_KEY, KEY_BACKSPACE)
+    for _ in range(3):
+        send(state, frame, EVENT_TEXT_CHAR, 57)
+    send(state, frame, EVENT_KEY, KEY_ENTER)
+    assert_true(state.inspector_input.error_id != 0)
+    assert_equal(state.undo.cursor, cursor + 1)
+    click(state, frame, 1180, 270)
+    send(state, frame, EVENT_KEY, KEY_ESC)
+
+    click(state, frame, 1180, 244)
+    assert_true(state.mat_picker.open)
+    click(state, frame, 1180, 297)
+    assert_equal(_choice(state, camera, cid, 0), UInt32(1))
+    assert_true(not command(state, frame, CMD_SET_SCENE_CHOICE, cid, 0, 2))
+    assert_true(not command(state, frame, CMD_SET_SCENE_CHOICE, cid, 1, 0))
+    assert_true(command(state, frame, CMD_SAVE_SCENE))
+    assert_true(command(state, frame, CMD_RESET_PROPERTIES, cid))
+    assert_equal(_choice(state, camera, cid, 0), UInt32(0))
+    assert_equal(_value(state, camera, cid, 1), Float32(60))
+    assert_true(command(state, frame, CMD_UNDO))
+    assert_equal(_choice(state, camera, cid, 0), UInt32(1))
+    assert_equal(_value(state, camera, cid, 1), Float32(63.123456) + 10)
+    assert_true(command(state, frame, CMD_REDO))
+    assert_true(command(state, frame, CMD_LOAD_SCENE))
+    assert_equal(_choice(state, camera, cid, 0), UInt32(1))
+    assert_equal(_value(state, camera, cid, 1), Float32(63.123456) + 10)
+
+    # A newer file can contain a projection unknown to this editor.
+    var addr = ecs_get_planar_leaf_ptr(state.ecs, camera, cid, 0)
+    assert_true(addr != 0)
+    Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(addr))[] = 77
+    state.selected_entity_id = camera
+    assert_true(command(state, frame, CMD_RESET_PROPERTIES, cid))
+    assert_equal(_choice(state, camera, cid, 0), UInt32(77))
+    assert_true(command(state, frame, CMD_SET_SCENE_CHOICE, cid, 0, 0))
+    assert_equal(_choice(state, camera, cid, 0), UInt32(0))
+
+    click(state, frame, 1235, 65)
+    assert_true(state.inspector_input.filtering)
+    click(state, frame, 1040, 105)
+    var query = String("FIELD OF VIEW")
+    for ch in query.as_bytes():
+        send(state, frame, EVENT_TEXT_CHAR, UInt32(ch))
+    var filtered_h = state.insp_scroll.content_height
+    click(state, frame, 1210, 105)
+    assert_true(state.inspector_input.changed_only)
+    assert_true(state.insp_scroll.content_height < filtered_h)
+    click(state, frame, 1235, 65)
+    assert_true(not state.inspector_input.filtering)
+    assert_true(command(state, frame, CMD_SPAWN_PRIMITIVE, Int(PRIM_POINT_LIGHT)))
+    var light = state.selected_entity_id
+    assert_true(command(state, frame, CMD_SET_SCENE_CHOICE, ids.light_cid, 0, 2))
+    assert_true(command(state, frame, CMD_ATTACH_SCENE_COMP, 4))
+    assert_true(command(state, frame, CMD_SET_SCENE_CHOICE, ids.env_cid, 0, 2))
+    assert_true(command(state, frame, CMD_SET_SCENE_CHOICE, ids.env_cid, 8, 1))
+    assert_equal(_choice(state, light, ids.light_cid, 0), UInt32(2))
+    assert_equal(_choice(state, light, ids.env_cid, 0), UInt32(2))
+    assert_equal(_choice(state, light, ids.env_cid, 8), UInt32(1))
+
+    # Glyph cells must end in three dots before the ID and visibility column.
+    var glyphs = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(mem))
+    for scale in [Float32(1), Float32(1.25), Float32(1.5), Float32(2)]:
+        ui_begin_frame(state.ui_ctx, 1280, 720, scale, glyphs, 256, None, 0, 0)
+        var row = UiRect(0, 0, 220 * scale, 28 * scale)
+        var badge = Float32(155) * scale
+        draw_tree_name(state.ui_ctx, row, 1, badge, "Long rectangular architectural lighting fixture", 0xFFFFFFFF)
+        var count = Int(ui_end_frame(state.ui_ctx))
+        assert_true(count > 3 and count < 40)
+        for k in range(count):
+            var glyph = glyphs[unsafe_offset=k]
+            assert_equal(glyph.kind, UI_KIND_GLYPH_MTSDF)
+            assert_true(glyph.clip_x1 < badge)
+            assert_true(glyph.clip_y1 <= row.y1())
+            if k >= count - 3:
+                assert_equal(glyph.glyph_or_tex_id, UInt32(46 - 32))
+    editor_world_destroy(state, _test_free_pages)
+    _test_free_pages(mem, 16384 * 64)
+    assert_equal(track[], track[unsafe_offset=1])
+    _ = io.audio_table_ptr
+    _trk_end(track)

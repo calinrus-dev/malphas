@@ -1,77 +1,153 @@
-"""Local position editing. Preview the gesture and record only the release."""
+"""Shared numeric inspector gestures. Preview while dragging and commit once."""
 
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
-from ecs.world import ecs_set_local_pos
-from ui.ui import UI_KEY_ESC, UiRect, ui_id, ui_id_u64, ui_vec3_row
-from workbench.commands import (
-    CMD_FLAG_HAS_X, CMD_FLAG_HAS_Y, CMD_FLAG_HAS_Z, CMD_SET_TRANSFORM,
-    CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command,
+from ui.ui import (
+    ICON_RESTORE, UI_KEY_TAB, UI_KEY_ENTER, UI_KEY_ESC, UI_MOD_SHIFT, UiRect,
+    ui_emit_icon_ctx, ui_float_scrubber, ui_icon_button, ui_id_u64, ui_next_rect,
 )
-from workbench.state import EditorWorldState, LOG_WARN, editor_set_status
+from workbench.commands import (
+    CMD_SET_FIELD_F32, EditorCommand, editor_dispatch_command,
+)
+from workbench.inspector_values import PropertyRange, inspector_write_field_f32
+from workbench.state import EditorWorldState, LOG_WARN, editor_set_status, fmt_f32, fmt_str, ui_label_bytes
 
 
-def _position_axis(eid: UInt64, widget: UInt64) -> Int:
-    if widget != 0:
-        var base = ui_id_u64(ui_id("insp_vec3"), eid)
-        for axis in range(1, 4):
-            if widget == ui_id_u64(base, UInt64(axis)):
-                return axis
-    return 0
-
-
-def editor_cancel_position_text(mut state: EditorWorldState):
-    if _position_axis(state.inspector_entity, state.ui_ctx.input.focused_id) != 0:
+def cancel_inspector_text(mut state: EditorWorldState):
+    if state.ui_ctx.input.focused_id == state.inspector_input.text_owner:
         state.ui_ctx.input.text_edit.active = False
         state.ui_ctx.input.focused_id = 0
-        state.position_text_changed = False
+    state.inspector_input.text_owner = 0
+    state.inspector_input.modified = False
+    state.inspector_input.error_id = 0
 
 
-def draw_position_row(
-    mut state: EditorWorldState, mut frame: FrameState, eid: UInt64, rect: UiRect,
-    var x: Float32, var y: Float32, var z: Float32,
-    alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+@fieldwise_init
+struct NumericTarget(TrivialRegisterPassable):
+    var id: UInt64
+    var value: Float32
+    var y: Float32
+
+
+struct NumericTraversal(Copyable, Movable):
+    var first: NumericTarget
+    var last: NumericTarget
+    var target: NumericTarget
+    var forward: Bool
+    var backward: Bool
+
+    def __init__(out self):
+        self.first = NumericTarget(0, 0, 0)
+        self.last = self.first
+        self.target = self.first
+        self.forward = False
+        self.backward = False
+
+    def visit(mut self, field: NumericTarget, tab: Bool, shift: Bool):
+        if self.first.id == 0:
+            self.first = field
+        if self.forward and self.target.id == 0:
+            self.target = field
+        if tab:
+            self.forward = not shift
+            self.backward = shift
+            if shift:
+                self.target = self.last
+        self.last = field
+
+    def finish(self, mut state: EditorWorldState, viewport: UiRect):
+        if not (self.forward or self.backward) or state.inspector_input.error_id != 0:
+            return
+        var item = self.target if self.target.id != 0 else (self.first if self.forward else self.last)
+        state.ui_ctx.input.focused_id = item.id
+        state.ui_ctx.input.text_edit.begin_f32(item.id, item.value, 3)
+        state.inspector_input.text_owner = item.id
+        state.inspector_input.modified = False
+        var delta = item.y - viewport.y
+        state.insp_scroll.scroll_y += delta - min(max(delta, Float32(0)), max(viewport.h - state.ui_ctx.theme.row_height, Float32(0)))
+        state.layout_dirty = 1
+
+
+def draw_numeric_field(
+    mut state: EditorWorldState, mut frame: FrameState, mut traversal: NumericTraversal,
+    eid: UInt64, cid: Int, index: Int, id: UInt64, rect: UiRect,
+    label: String, accent: UInt32, current: Float32, default_value: Float32,
+    domain: PropertyRange, can_reset: Bool, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ):
-    var axis = _position_axis(eid, state.ui_ctx.input.active_id)
-    var editing = _position_axis(eid, state.ui_ctx.input.focused_id) != 0
+    var th = state.ui_ctx.theme
+    var field = rect
+    var reset = False
+    if can_reset and rect.w >= th.scaled(76):
+        var w = th.scaled(18)
+        field.w -= w
+        var rr = UiRect(rect.x if accent != 0 else field.x1(), rect.y, w, rect.h)
+        if accent != 0:
+            field.x += w
+        if current == default_value:
+            var size = w * 0.6
+            _ = ui_emit_icon_ctx(state.ui_ctx, rr.x + (w - size) * 0.5, rr.y + (rr.h - size) * 0.5,
+                                 size, ICON_RESTORE, th.text_muted, state.ui_ctx.clip.current().intersect(rr))
+        else:
+            reset = ui_icon_button(state.ui_ctx, ui_id_u64(id, 17), rr, ICON_RESTORE, False, 0, String("Reset value"))
+
+    var editing = state.ui_ctx.input.focused_id == id and state.ui_ctx.input.text_edit.active
+    var active = state.ui_ctx.input.active_id == id
     var start = state.ui_ctx.input.drag_start_val
-    var dragging = axis != 0 and state.ui_ctx.input.drag_moved
-    if axis != 0:
+    var dragging = active and state.ui_ctx.input.drag_moved
+    var tab = editing and state.ui_ctx.input.key_pressed(UI_KEY_TAB)
+    traversal.visit(NumericTarget(id, current, field.y), tab, (state.ui_ctx.input.modifiers & UI_MOD_SHIFT) != 0)
+    if tab:
+        # Keep the text FIFO order. The new focus is assigned after all sections draw.
+        for i in range(Int(state.ui_ctx.input.edit_ops_count)):
+            if state.ui_ctx.input.edit_ops[i] == UI_KEY_TAB:
+                state.ui_ctx.input.edit_ops[i] = UI_KEY_ENTER
+    var value = current
+    if active:
         state.ui_ctx.input.keyboard_consumed = True
         if state.ui_ctx.input.key_pressed(UI_KEY_ESC):
             state.ui_ctx.input.active_id = 0
             state.ui_ctx.input.drag_moved = False
             if dragging:
-                if axis == 1: x = start
-                if axis == 2: y = start
-                if axis == 3: z = start
-                ecs_set_local_pos(state.ecs, eid, x, y, z)
-                state.ecs.waves_dirty = 1
+                value = start
+                _ = inspector_write_field_f32(state.ecs, eid, cid, index, value)
             dragging = False
-
-    var result = ui_vec3_row(
-        state.ui_ctx, ui_id_u64(ui_id("insp_vec3"), eid), rect, String(""),
-        x, y, z, 0.02 / state.ui_ctx.theme.dpi_scale, -1000.0, 1000.0, 3,
-    )
+    var result = ui_float_scrubber(state.ui_ctx, id, field, label, value, domain.step / th.dpi_scale,
+                                   domain.low, domain.high, accent, 3)
+    var commit = dragging and result.committed and current != start
     if editing:
-        state.position_text_changed |= state.ui_ctx.input.text_edit.changed
-        if not result.editing and not result.committed and not state.ui_ctx.input.text_edit.cancelled:
-            editor_set_status(state, "Invalid position. Enter a number.", LOG_WARN)
-        # Committing a rounded display string must leave the exact float intact.
-        if not state.position_text_changed:
-            return
-    else:
-        state.position_text_changed = False
-
-    if result.changed and not result.committed:
-        ecs_set_local_pos(state.ecs, eid, x, y, z)
-        state.ecs.waves_dirty = 1
-    elif result.committed and (result.changed or dragging):
-        if dragging and (x if axis == 1 else (y if axis == 2 else z)) == start:
-            return
-        var cmd = EditorCommand.make(CMD_SET_TRANSFORM, CMD_SRC_HUMAN)
+        state.inspector_input.modified |= state.ui_ctx.input.text_edit.changed
+        if not result.editing:
+            state.inspector_input.text_owner = 0
+            if state.inspector_input.modified and not state.ui_ctx.input.text_edit.cancelled:
+                # The widget clamps and rounds. Validate its raw buffer before writing.
+                if not state.ui_ctx.input.text_edit.parse_f32(value) or value < domain.low or value > domain.high:
+                    state.inspector_input.error_id = id
+                    editor_set_status(state, "Invalid property value. Check the range.", LOG_WARN)
+                else:
+                    commit = value != current
+            state.inspector_input.modified = False
+    elif result.editing:
+        state.inspector_input.text_owner = id
+        state.inspector_input.modified = False
+        state.inspector_input.error_id = 0
+        state.ui_ctx.input.keyboard_consumed = True
+    elif result.changed and not result.committed:
+        _ = inspector_write_field_f32(state.ecs, eid, cid, index, value)
+    if reset or commit:
+        var cmd = EditorCommand.make(CMD_SET_FIELD_F32)
         cmd.entity_id = eid
-        cmd.flags = CMD_FLAG_HAS_X | CMD_FLAG_HAS_Y | CMD_FLAG_HAS_Z
-        cmd.f0 = x
-        cmd.f1 = y
-        cmd.f2 = z
+        cmd.arg0 = UInt32(cid)
+        cmd.arg1 = UInt32(index)
+        cmd.f0 = default_value if reset else value
         _ = editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn)
+        state.inspector_input.error_id = 0
+    if state.inspector_input.error_id == id:
+        var buf = Array[UInt8, 64](fill=0)
+        var p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
+        var n = 0
+        fmt_str(p, n, 64, "Enter a number from ")
+        fmt_f32(p, n, 64, domain.low, 3)
+        fmt_str(p, n, 64, " to ")
+        fmt_f32(p, n, 64, domain.high, 0)
+        var error = ui_next_rect(state.ui_ctx, 0.0, th.scaled(18))
+        ui_label_bytes(state.ui_ctx, error, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p)), n, th.danger, th.font_sm)
+        _ = buf.unsafe_ptr()

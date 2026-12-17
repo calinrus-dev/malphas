@@ -5,7 +5,6 @@ from abi.host import (
     DispatchJobsFn,
     FrameState,
     FreePagesFn,
-    HostIoTable,
     InputEvent,
     VkCaps,
     EVENT_KEY,
@@ -24,17 +23,13 @@ from abi.host import (
 from audio import audio_tick_host, audio_world_destroy, audio_world_init
 from ecs.archetype import INVALID_ENTITY, HierarchyNode, entity_index
 from math.vec import Vec3f
-from ecs.slab import COMP_VELOCITY
 from ecs.world import (
     ECS_WORLD_SCHEMA_HASH,
     EcsWorld,
     ecs_any_editor_dirty,
     ecs_clear_all_editor_dirty,
-    ecs_get_telemetry,
     ecs_is_alive,
     ecs_populate_default_scene,
-    ecs_spawn_next_workbench_entity,
-    ecs_transition_component,
     ecs_world_destroy,
     ecs_world_init,
 )
@@ -54,7 +49,7 @@ from scene.scene_components import (
 )
 from ui.ui import (
     UI_ATLAS_BYTES,
-    UI_ATLAS_H,
+    UI_ATLAS_H, UiRect,
     UI_ATLAS_W,
     UI_BTN_LEFT,
     UIPrimitive,
@@ -68,6 +63,8 @@ from ui.ui import (
 from workbench.ai_bridge import ai_poll_and_sync
 from workbench.ai_panel import draw_ai_panel
 from workbench.asset_browser import asset_drag_interact_and_draw
+from workbench.font_atlas import _try_upgrade_baked_ui_atlas
+from workbench.documents import FILE_SAVE_AS, FILE_OPEN, begin_file_dialog, draw_file_dialog
 from workbench.command_palette import (
     draw_app_file_menu,
     draw_command_palette,
@@ -102,7 +99,6 @@ from workbench.docking import (
     draw_topbar,
 )
 from workbench.gizmos import (
-    gizmo_focus_selected,
     gizmo_interact_and_draw,
     resolve_picked_entity,
     viewport_update_camera,
@@ -110,25 +106,16 @@ from workbench.gizmos import (
 from workbench.inspector import draw_inspector_panel
 from workbench.profiler_overlay import draw_profiler_overlay
 from workbench.play_session import (
-    pie_destroy,
+    build_mscene_camera, pie_destroy,
     pie_draw_physics_debug_wireframe,
-    pie_enter,
     pie_step_physics,
-    pie_stop,
-    pie_toggle_pause,
-    scene_load_default,
-    scene_save_default,
 )
-from workbench.scene_tree import (
-    draw_scene_tree_panel,
-    scene_delete_selected,
-    scene_duplicate_selected,
-)
+from workbench.scene_tree import draw_scene_tree_panel
 from workbench.state import (
     BOTTOM_TAB_ASSETS,
     BOTTOM_TAB_CONSOLE,
     EDITOR_MODE_EDIT,
-    EDITOR_MODE_PLAY,
+    EDITOR_MODE_PLAY, EDITOR_MODE_PAUSED,
     FLY_KEY_A,
     FLY_KEY_D,
     FLY_KEY_E,
@@ -146,13 +133,12 @@ from workbench.state import (
     WORKBENCH_SCHEMA_HASH,
     EditorWorldState,
     editor_set_status,
-    editor_toggle_theme,
 )
 from workbench.undo import (
     checkpoint_bank_destroy,
     undo_capture_baseline,
     undo_destroy,
-    undo_push,
+    record_edit,
 )
 
 
@@ -203,6 +189,7 @@ def editor_world_init(
     state.ui_atlas_bytes = atlas_bytes
     state.atlas_uploaded = 0
 
+    state.document.saved_camera = build_mscene_camera(state)
     _ = undo_capture_baseline(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn)
     _ = audio_world_init(state.audio, alloc_fn, free_fn)
     editor_set_status(state, "Ready")
@@ -211,6 +198,11 @@ def editor_world_init(
 
 def editor_world_destroy(mut state: EditorWorldState, free_fn: FreePagesFn):
     """Releases all PAL memory owned by EditorWorldState (0 leaks)."""
+    state.tree_selection.release(free_fn)
+    if state.tree_rows_ptr != 0:
+        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(state.tree_rows_ptr)), state.tree_rows_bytes)
+        state.tree_rows_ptr = 0
+        state.tree_rows_bytes = 0
     audio_world_destroy(state.audio, free_fn)
     pie_destroy(state, free_fn)
     checkpoint_bank_destroy(state.checkpoints, free_fn)
@@ -287,6 +279,9 @@ def _process_shortcuts(
                 _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_REDO if shift else CMD_UNDO, CMD_SRC_HUMAN), alloc_fn, free_fn)
             elif c == 89 or c == 121:  # Ctrl+Y
                 _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_REDO, CMD_SRC_HUMAN), alloc_fn, free_fn)
+            elif shift and (c == 83 or c == 115 or c == 79 or c == 111):
+                begin_file_dialog(state, FILE_SAVE_AS if c == 83 or c == 115 else FILE_OPEN)
+                return
             elif c == 83 or c == 115:  # Ctrl+S
                 _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_SAVE_SCENE, CMD_SRC_HUMAN), alloc_fn, free_fn)
             elif c == 79 or c == 111:  # Ctrl+O
@@ -339,7 +334,7 @@ def _process_shortcuts(
             var gcmd = EditorCommand.make(CMD_SET_SIRIUS_GI, CMD_SRC_HUMAN); gcmd.arg0 = 2
             _ = editor_dispatch_command(state, frame, gcmd, alloc_fn, free_fn)
         elif c == 76 or c == 108:  # 'L' Sirius 4x4 lobes overlay
-            state.show_light_guide_lobes = 0 if state.show_light_guide_lobes != 0 else 1
+            state.document.lobes = 0 if state.document.lobes != 0 else 1
             state.layout_dirty = 1
         elif c == KEY_SPACE or c == 32:  # Space Play / Pause PIE
             _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_TOGGLE, CMD_SRC_HUMAN), alloc_fn, free_fn)
@@ -388,6 +383,7 @@ def _process_shortcuts(
                 state.bottom_tab = BOTTOM_TAB_ASSETS
             state.layout_dirty = 1
         elif c == 80 or c == 112:  # 'P' GPU & ECS Profiler HUD
+            state.viewport_maximized = 0
             state.profiler_open = 0 if state.profiler_open != 0 else 1
             state.layout_dirty = 1
             editor_set_status(state, "GPU & ECS Profiler ON" if state.profiler_open != 0 else "GPU & ECS Profiler OFF")
@@ -402,136 +398,8 @@ def _process_shortcuts(
 
     if batch_spawned > 0:
         if state.mode == EDITOR_MODE_EDIT:
-            _ = undo_push(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn, 0)
+            _ = record_edit(state, state.selected_entity_id, alloc_fn, free_fn, 0)
         editor_set_status(state, "Spawned entity")
-
-
-def _try_load_baked_atlas_path(
-    mut state: EditorWorldState,
-    io_tbl: HostIoTable,
-    alloc_fn: AllocPagesFn,
-    free_fn: FreePagesFn,
-    path_str: StringSlice,
-    mut out_w: UInt32,
-    mut out_h: UInt32,
-) -> Bool:
-    """Loads a baked MUIA0001 1024x1024 SDF font + icon atlas via HostIoTable (zero leaks on fail)."""
-    var pbuf = Array[UInt8, 96](fill=0)
-    var pw = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(pbuf.unsafe_ptr()))
-    var pb = path_str.as_bytes()
-    var pn = min(len(pb), 95)
-    for i in range(pn):
-        pw[unsafe_offset=i] = pb[i]
-    pw[unsafe_offset=pn] = 0
-    var cptr = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(pbuf.unsafe_ptr()))
-
-    var fsz: UInt64 = 0
-    var dummy: UInt8 = 0
-    var probe_rc = io_tbl.read_file_fn(
-        cptr,
-        OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=dummy))),
-        0,
-        Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=fsz))),
-    )
-    _ = dummy
-    if (probe_rc != 0 and probe_rc != -2) or fsz < 416 + 256 * 256 or fsz > 32 * 1024 * 1024:
-        _ = pbuf.unsafe_ptr()
-        return False
-
-    var read_alloc = (fsz + 4095) & ~UInt64(4095)
-    var rmem = alloc_fn(read_alloc, 64)
-    if not rmem:
-        _ = pbuf.unsafe_ptr()
-        return False
-    var rbase = Int(rmem.value())
-    var got: UInt64 = 0
-    var rd_rc = io_tbl.read_file_fn(
-        cptr,
-        rmem.value(),
-        read_alloc,
-        Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=got))),
-    )
-    _ = pbuf.unsafe_ptr()
-    if rd_rc != 0 or got < 416:
-        free_fn(rmem.value(), read_alloc)
-        return False
-
-    var b = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=rbase)
-    var magic_ok = (
-        b[unsafe_offset=0] == 77 and b[unsafe_offset=1] == 85
-        and b[unsafe_offset=2] == 73 and b[unsafe_offset=3] == 65
-        and b[unsafe_offset=4] == 48 and b[unsafe_offset=5] == 48
-        and b[unsafe_offset=6] == 48 and b[unsafe_offset=7] == 49
-    )
-    var h32 = Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=rbase + 8)
-    var ver = h32[unsafe_offset=0]
-    var aw = h32[unsafe_offset=1]
-    var ah = h32[unsafe_offset=2]
-    var flags = h32[unsafe_offset=4]
-    var px_count = UInt64(aw) * UInt64(ah)
-    var is_r8 = (flags & 1) != 0
-    var need_bytes = UInt64(416) + (px_count if is_r8 else px_count * 4)
-    if not magic_ok or ver != 1 or aw < 256 or aw > 2048 or ah < 256 or ah > 2048 or got < need_bytes:
-        free_fn(rmem.value(), read_alloc)
-        return False
-
-    var rgba_alloc = (px_count * 4 + 4095) & ~UInt64(4095)
-    var dst_mem = alloc_fn(rgba_alloc, 64)
-    if not dst_mem:
-        free_fn(rmem.value(), read_alloc)
-        return False
-    var dbase = Int(dst_mem.value())
-
-    # Load exact proportional + tabular glyph advances from header offset 32 (96x f32)
-    state.ui_ctx.font_metrics.load_baked(Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=rbase + 32))
-    if is_r8:
-        var src_r8 = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=rbase + 416)
-        var dst_u32 = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=dbase)
-        for i in range(Int(px_count)):
-            var v = UInt32(src_r8[unsafe_offset=i])
-            dst_u32[unsafe_offset=i] = v | (v << 8) | (v << 16) | (v << 24)
-    else:
-        var qwords = Int((px_count * 4) >> 3)
-        var src_q = Pointer[UInt64, ImmutAnyOrigin](unsafe_from_address=rbase + 416)
-        var dst_q = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=dbase)
-        for i in range(qwords):
-            dst_q[unsafe_offset=i] = src_q[unsafe_offset=i]
-    free_fn(rmem.value(), read_alloc)
-
-    if state.ui_atlas_ptr != 0 and state.ui_atlas_bytes > 0:
-        free_fn(
-            OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(state.ui_atlas_ptr)),
-            state.ui_atlas_bytes,
-        )
-    state.ui_atlas_ptr = UInt64(dbase)
-    state.ui_atlas_bytes = rgba_alloc
-    out_w = aw
-    out_h = ah
-    return True
-
-
-def _try_upgrade_baked_ui_atlas(
-    mut state: EditorWorldState,
-    frame: FrameState,
-    alloc_fn: AllocPagesFn,
-    free_fn: FreePagesFn,
-    mut out_w: UInt32,
-    mut out_h: UInt32,
-):
-    out_w = UInt32(UI_ATLAS_W)
-    out_h = UInt32(UI_ATLAS_H)
-    if frame.io_table_ptr == 0:
-        return
-    var io_tbl = Pointer[HostIoTable, ImmutAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
-    if _try_load_baked_atlas_path(state, io_tbl, alloc_fn, free_fn, "deps/stolas/assets/ui_atlas.mui", out_w, out_h):
-        return
-    if _try_load_baked_atlas_path(state, io_tbl, alloc_fn, free_fn, "assets/ui_atlas.mui", out_w, out_h):
-        return
-    if _try_load_baked_atlas_path(state, io_tbl, alloc_fn, free_fn, "build/assets/ui_atlas.mui", out_w, out_h):
-        return
-    if _try_load_baked_atlas_path(state, io_tbl, alloc_fn, free_fn, "share/malphas/assets/ui_atlas.mui", out_w, out_h):
-        return
-    _ = _try_load_baked_atlas_path(state, io_tbl, alloc_fn, free_fn, "ui_atlas.mui", out_w, out_h)
 
 
 def step_workbench_world(
@@ -568,7 +436,7 @@ def step_workbench_world(
         state.last_fb_height = frame.fb_height
         state.layout_dirty = 1
 
-    if not ecs_is_alive(state.ecs, state.selected_entity_id):
+    if state.selected_entity_id != INVALID_ENTITY and not ecs_is_alive(state.ecs, state.selected_entity_id):
         state.selected_entity_id = state.ecs.root_entity_id
 
     _update_held_keys_and_resize(state, frame)
@@ -579,6 +447,7 @@ def step_workbench_world(
     var picked_live = resolve_picked_entity(state.ecs, caps.picked_entity_id)
     if state.pending_pick_click != 0:
         if picked_live != INVALID_ENTITY:
+            state.tree_selection.clear()
             state.selected_entity_id = picked_live
             state.hovered_entity_id = picked_live
             state.pending_pick_click = 0
@@ -630,7 +499,7 @@ def step_workbench_world(
                 vp.w / max(vp.h, Float32(1.0)), state.ortho_zoom, state.ortho_pan_x, state.ortho_pan_y,
             )
         frame.selected_entity_id = entity_index(state.selected_entity_id)
-        if state.show_light_guide_lobes != 0:
+        if state.document.lobes != 0:
             frame.frame_flags |= FRAME_FLAG_SHOW_GUIDES_OVERLAY
         else:
             frame.frame_flags &= ~FRAME_FLAG_SHOW_GUIDES_OVERLAY
@@ -660,22 +529,61 @@ def step_workbench_world(
     vp = layout.viewport
     var theme_key = _theme_key(state)
 
+    # The uppermost menu owns the click, wheel and keyboard for this frame.
+    var modal = state.file_mode != 0 or state.cmd_palette_open != 0 or state.app_menu_open != 0 or state.shortcuts_open != 0
+    var live = state.ui_ctx.input.copy()
+    if modal:
+        state.ui_ctx.input.mouse_x = -10000
+        state.ui_ctx.input.mouse_y = -10000
+        state.ui_ctx.input.mouse_pressed_mask = 0
+        state.ui_ctx.input.mouse_released_mask = 0
+        state.ui_ctx.input.scroll_y = 0
+        state.ui_ctx.input.keys_pressed_count = 0
+        state.ui_ctx.input.keyboard_consumed = True
     # 1. Dock chrome & panels
     draw_topbar(state, frame, layout.topbar, alloc_fn, free_fn)
     draw_splitters_and_viewport_hole(state, layout, fb_w)
     draw_scene_tree_panel(state, frame, layout.left_panel, alloc_fn, free_fn)
     draw_inspector_panel(state, frame, caps, layout.right_panel, alloc_fn, free_fn)
     draw_ai_panel(state, frame, layout.ai_panel, alloc_fn, free_fn)
-    draw_console_panel(state, frame, layout.console, alloc_fn, free_fn)
-    draw_app_file_menu(state, frame, layout.topbar.h, alloc_fn, free_fn)
-    draw_command_palette(state, frame, fb_w, fb_h, alloc_fn, free_fn)
-    draw_shortcuts_overlay(state, fb_w, fb_h)
+    var drawer = layout.console
+    if state.profiler_open != 0 and not drawer.is_empty():
+        var left = drawer.w * Float32(0.55) if state.console_open != 0 else Float32(0)
+        draw_profiler_overlay(state, frame, caps, UiRect(drawer.x + left, drawer.y, drawer.w - left, drawer.h))
+        drawer.w = left
+    if state.console_open != 0 and not drawer.is_empty():
+        draw_console_panel(state, frame, drawer, alloc_fn, free_fn)
+    if modal:
+        state.ui_ctx.input = live^
+    # Do not let the event that opens a menu dismiss it or trigger its first item.
+    if modal:
+        if state.file_mode != 0:
+            draw_file_dialog(state, frame, fb_w, fb_h, alloc_fn, free_fn)
+        elif state.app_menu_open != 0:
+            draw_app_file_menu(state, frame, layout.topbar.h, alloc_fn, free_fn)
+        elif state.cmd_palette_open != 0:
+            draw_command_palette(state, frame, fb_w, fb_h, alloc_fn, free_fn)
+        elif state.shortcuts_open != 0:
+            draw_shortcuts_overlay(state, fb_w, fb_h)
+    if modal:
+        state.ui_ctx.input.hover_consumed = True
+        state.ui_ctx.input.mouse_pressed_mask = 0
+        state.ui_ctx.input.mouse_released_mask = 0
+        state.ui_ctx.input.scroll_y = 0
+        if state.ui_ctx.input.key_pressed(KEY_ESC) or state.ui_ctx.input.key_pressed(KEY_F1):
+            state.app_menu_open = 0
+            state.cmd_palette_open = 0
+            state.shortcuts_open = 0
+        state.ui_ctx.input.keyboard_consumed = True
 
     # 2. Shortcuts (suppressed when text input / float scrubber owns keyboard)
+    if state.gizmo_drag_axis != GIZMO_AXIS_NONE:
+        state.ui_ctx.input.keyboard_consumed = True
     _process_shortcuts(state, frame, alloc_fn, free_fn)
 
     # 3. Viewport camera + smooth eased focus + 3D/2D Gizmo interaction & overlay + GPU pick drain
-    viewport_update_camera(state, vp, frame.dt_seconds)
+    if not modal:
+        viewport_update_camera(state, vp, frame.dt_seconds)
     _ = step_camera_focus_anim(state, frame.dt_seconds)
     var aspect = vp.w / max(vp.h, Float32(1.0))
     if state.view_mode != VIEW_MODE_3D:
@@ -686,9 +594,9 @@ def step_workbench_world(
             state.ecs.cam_target_x, state.ecs.cam_target_y, state.ecs.cam_target_z,
         )
     gizmo_interact_and_draw(state, frame, vp, alloc_fn, free_fn)
-    pie_draw_physics_debug_wireframe(state, vp)
+    if state.pie_bounds:
+        pie_draw_physics_debug_wireframe(state, vp)
     asset_drag_interact_and_draw(state, frame, vp, alloc_fn, free_fn)
-    draw_profiler_overlay(state, frame, caps, vp)
 
     if (
         not state.ui_ctx.input.hover_consumed
@@ -702,12 +610,20 @@ def step_workbench_world(
         frame.pick_drain_frames = 2
         state.pending_pick_click = 1
         if picked_live != INVALID_ENTITY:
+            state.tree_selection.clear()
             state.selected_entity_id = picked_live
             state.hovered_entity_id = picked_live
             state.pending_pick_click = 0
         state.layout_dirty = 1
 
     # 4. Step PIE SoA physics + spatial audio + ECS simulation + sync dirty UploadRing packets & camera
+    var single_step = state.mode == EDITOR_MODE_PAUSED and state.pie_step_once
+    var saved_dt = frame.dt_seconds
+    state.pie_step_once = False
+    if single_step:
+        frame.dt_seconds = 1.0 / 60.0
+        state.ecs.sim_running = 1
+        state.mode = EDITOR_MODE_PLAY
     if state.mode == EDITOR_MODE_PLAY:
         pie_step_physics(state, frame.dt_seconds)
     var audio_active = (
@@ -726,6 +642,10 @@ def step_workbench_world(
     frame.vp_w = UInt32(max(Int(vp.w), 1))
     frame.vp_h = UInt32(max(Int(vp.h), 1))
     rhi_step_and_sync(state.ecs, frame, vp.w, vp.h, dispatch_fn, has_dispatch)
+    if single_step:
+        state.ecs.sim_running = 0
+        state.mode = EDITOR_MODE_PAUSED
+        frame.dt_seconds = saved_dt
     _ = rhi_sync_world_lights_and_env(state.ecs, frame.camera_gpu_ptr)
     if state.view_mode != VIEW_MODE_3D and frame.camera_gpu_ptr != 0:
         write_ortho_2d_camera_gpu(
@@ -738,7 +658,7 @@ def step_workbench_world(
 
     frame.selected_entity_id = entity_index(state.selected_entity_id)
     frame.cursor_shape = state.ui_ctx.input.cursor_shape
-    if state.show_light_guide_lobes != 0:
+    if state.document.lobes != 0:
         frame.frame_flags |= FRAME_FLAG_SHOW_GUIDES_OVERLAY
     else:
         frame.frame_flags &= ~FRAME_FLAG_SHOW_GUIDES_OVERLAY
@@ -755,6 +675,8 @@ def step_workbench_world(
 
 @always_inline
 def _console_h(state: EditorWorldState) -> Float32:
+    if state.profiler_open != 0:
+        return max(state.console_h, Float32(220))
     return state.console_h if state.console_open != 0 else Float32(0.0)
 
 

@@ -1,0 +1,185 @@
+"""Editable domains for the reflected scene components."""
+
+from ecs.archetype import entity_index
+from ecs.registry import (
+    DTYPE_F32, DTYPE_U32, FIELD_FLAG_UI_READONLY, FIELD_LEAF_SHIFT, FieldDesc,
+    MAX_COMPONENTS, STORAGE_SPARSE_SET, STORAGE_TABLE_PLANAR_SOA,
+)
+from ecs.slab import (
+    DIRTY_CH_EDITOR, DIRTY_CH_RENDER, DIRTY_CH_XFORM, slab_col_f32, slab_has_col, slab_header, slab_mark_row_epoch,
+)
+from ecs.world import (
+    EcsWorld, ecs_get_component_field_range, ecs_get_dynamic_blob, ecs_get_planar_leaf_ptr,
+    ecs_get_sparse_component, ecs_get_telemetry, ecs_is_alive, ecs_set_local_pos,
+)
+from scene.scene_components import (
+    SceneCompIds, SceneLight, SceneCamera, SceneEnvironment, PbrMaterial, LIGHT_KIND_POINT,
+)
+from workbench.property_names import field_named
+
+
+def choice_count(cid: Int, ids: SceneCompIds, fd: FieldDesc) -> Int:
+    if fd.dtype_code != DTYPE_U32 or (fd.flags & FIELD_FLAG_UI_READONLY) != 0:
+        return 0
+    if cid == ids.light_cid and field_named(fd, "kind"):
+        return 4
+    if cid == ids.camera_cid and field_named(fd, "proj_kind"):
+        return 2
+    if cid == ids.env_cid and (field_named(fd, "sky_mode") or field_named(fd, "tonemap_mode")):
+        return 3
+    return 0
+
+
+def choice_default(cid: Int, ids: SceneCompIds) -> UInt32:
+    return LIGHT_KIND_POINT if cid == ids.light_cid else UInt32(0)
+
+
+def write_choice(mut world: EcsWorld, eid: UInt64, cid: Int, i: Int, value: UInt32) -> Bool:
+    var addr = ecs_get_planar_leaf_ptr(world, eid, cid, i)
+    if addr == 0:
+        return False
+    var ptr = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(addr))
+    if ptr[] == value:
+        return False
+    ptr[] = value
+    var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
+    slab_mark_row_epoch(rec.slab_ptr, Int(rec.row_in_slab), world.change_epoch, DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
+    return True
+
+
+def has_numeric_defaults(cid: Int, ids: SceneCompIds) -> Bool:
+    return cid == 0 or cid == 1 or cid == 3 or cid == 7 or (
+        cid == ids.light_cid or cid == ids.camera_cid or cid == ids.env_cid or cid == ids.material_cid
+    )
+
+
+def numeric_default(cid: Int, ids: SceneCompIds, fd: FieldDesc) -> Float32:
+    # FieldDesc.byte_offset is the offset in the original struct, not the planar column.
+    var index = Int(fd.byte_offset) // 4
+    if fd.dtype_code != DTYPE_F32 or index >= 12:
+        return 0
+    if cid == 3 and index < 3:
+        return 1
+    if cid == ids.light_cid:
+        var light = SceneLight.point(1, 0.92, 0.80)
+        return Pointer(to=light).unsafe_bitcast[Float32]()[unsafe_offset=index]
+    if cid == ids.camera_cid:
+        var camera = SceneCamera.perspective()
+        return Pointer(to=camera).unsafe_bitcast[Float32]()[unsafe_offset=index]
+    if cid == ids.env_cid:
+        var env = SceneEnvironment.studio_default()
+        return Pointer(to=env).unsafe_bitcast[Float32]()[unsafe_offset=index]
+    if cid == ids.material_cid:
+        var material = PbrMaterial.default_dielectric()
+        return Pointer(to=material).unsafe_bitcast[Float32]()[unsafe_offset=index]
+    return 0
+
+
+@fieldwise_init
+struct PropertyRange(TrivialRegisterPassable):
+    var low: Float32
+    var high: Float32
+    var step: Float32
+
+
+def numeric_range(cid: Int, ids: SceneCompIds, fd: FieldDesc) -> PropertyRange:
+    var unit = PropertyRange(0, 1, 0.005)
+    var positive = PropertyRange(0, 100000, 0.02)
+    if cid == 3 and fd.byte_offset < 12:
+        return PropertyRange(0.08, 100, 0.01)
+    if cid == ids.camera_cid:
+        if field_named(fd, "fov_deg"):
+            return PropertyRange(1, 179, 0.25)
+        if field_named(fd, "near_z") or field_named(fd, "far_z") or field_named(fd, "ortho_height") or field_named(fd, "dist"):
+            return PropertyRange(0.001, 100000, 0.02)
+    if cid == ids.light_cid:
+        if field_named(fd, "range") or field_named(fd, "intensity"):
+            return positive
+        if field_named(fd, "color_r") or field_named(fd, "color_g") or field_named(fd, "color_b"):
+            return unit
+        return PropertyRange(-1, 1, 0.005)
+    if cid == ids.material_cid:
+        if field_named(fd, "emissive_strength") or field_named(fd, "uv_scale"):
+            return positive
+        return unit
+    if cid == ids.env_cid:
+        if field_named(fd, "sun_elevation_deg"):
+            return PropertyRange(-90, 90, 0.25)
+        if field_named(fd, "sun_azimuth_deg"):
+            return PropertyRange(-360, 360, 0.5)
+        if not field_named(fd, "exposure_ev100") and not field_named(fd, "fog_height"):
+            return positive
+    if field_named(fd, "exposure_ev100"):
+        return PropertyRange(-32, 32, 0.05)
+    return PropertyRange(-1000, 1000, 0.02)
+
+
+@always_inline
+def finite_value(v: Float32) -> Bool:
+    return v == v and v > Float32(-1e20) and v < Float32(1e20)
+
+
+def field_address(world: EcsWorld, eid: UInt64, comp_id: Int, fd: FieldDesc) -> UInt64:
+    """Resolves the exact raw memory address of a FieldDesc on entity `eid` across all storage kinds."""
+    if not ecs_is_alive(world, eid) or comp_id < 0 or comp_id >= MAX_COMPONENTS:
+        return 0
+    var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
+    var row = Int(rec.row_in_slab)
+    if comp_id < 8:
+        var col = Int((fd.flags >> FIELD_LEAF_SHIFT) & 0xFF)
+        var hdr = slab_header(rec.slab_ptr)[]
+        if not slab_has_col(hdr, col):
+            return 0
+        return UInt64(Int(slab_col_f32(rec.slab_ptr, col)) + row * 4)
+
+    var cd = world.comp_descs()[unsafe_offset=comp_id]
+    if cd.storage_kind == STORAGE_TABLE_PLANAR_SOA:
+        var leaf_idx = Int((fd.flags >> FIELD_LEAF_SHIFT) & 0xFF)
+        return ecs_get_planar_leaf_ptr(world, eid, comp_id, leaf_idx)
+    if cd.storage_kind == STORAGE_SPARSE_SET:
+        var sp = ecs_get_sparse_component(world, eid, comp_id)
+        return sp + UInt64(fd.byte_offset) if sp != 0 else 0
+    var base = ecs_get_dynamic_blob(world, eid, comp_id)
+    return base + UInt64(fd.byte_offset) if base != 0 else 0
+
+
+def mark_field_dirty(mut world: EcsWorld, eid: UInt64, comp_id: Int):
+    if not ecs_is_alive(world, eid):
+        return
+    var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
+    var ch = DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR
+    slab_mark_row_epoch(rec.slab_ptr, Int(rec.row_in_slab), world.change_epoch, ch)
+    if comp_id == 0 or comp_id == 3:
+        world.waves_dirty = 1
+
+
+def inspector_write_field_f32(
+    mut world: EcsWorld, eid: UInt64, comp_id: Int, field_idx: Int, new_val: Float32
+) -> Bool:
+    """Public FieldDesc-driven f32 writer with dirty-mask propagation and observer hooks."""
+    if not finite_value(new_val):
+        return False
+    var start = 0
+    var count = 0
+    if not ecs_get_component_field_range(world, comp_id, start, count) or field_idx < 0 or field_idx >= count:
+        return False
+    var fd = world.field_descs()[unsafe_offset=start + field_idx]
+    if fd.dtype_code != DTYPE_F32 or (fd.flags & FIELD_FLAG_UI_READONLY) != 0:
+        return False
+    if comp_id == 0 and field_idx < 3:
+        var tel = ecs_get_telemetry(world, eid)
+        if tel.alive == 0:
+            return False
+        var nx = new_val if field_idx == 0 else tel.local_x
+        var ny = new_val if field_idx == 1 else tel.local_y
+        var nz = new_val if field_idx == 2 else tel.local_z
+        ecs_set_local_pos(world, eid, nx, ny, nz)
+        world.waves_dirty = 1
+        return True
+    var addr = field_address(world, eid, comp_id, fd)
+    if addr == 0:
+        return False
+    var value = max(new_val, Float32(0.08)) if comp_id == 3 and field_idx < 3 else new_val
+    Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(addr))[] = value
+    mark_field_dirty(world, eid, comp_id)
+    return True

@@ -20,9 +20,9 @@ from ui.ui import (
     ICON_CUBE,
     ICON_GRID,
     ICON_LIGHT,
-    ICON_OPEN,
     ICON_SPHERE,
     UI_BTN_LEFT,
+    UI_KEY_ESC,
     UI_CURSOR_GRABBING,
     UI_CURSOR_POINTER,
     UIPrimitive,
@@ -76,7 +76,8 @@ from workbench.state import (
     ui_label_bytes,
 )
 
-comptime ASSET_CATALOG_COUNT: Int = 11
+from workbench.asset_catalog import ASSET_CATALOG_COUNT, ASSET_FAVORITES, ASSET_RECENT
+
 comptime MPAK_SCAN_MAX_BYTES: UInt64 = 64 * 1024 * 1024
 comptime MPAK_KIND_MMESH: UInt32 = 1
 comptime MPAK_KIND_MMAT: UInt32 = 2
@@ -200,6 +201,7 @@ def asset_browser_scan_pak(
     free_fn: FreePagesFn,
 ):
     """Inspects local MPAK0001 archives through malphas_vfs + HostIoTable (0 resident memory kept)."""
+    state.asset_shelf.invalidate_names()
     state.pak_scanned = 1
     state.pak_ok = 0
     state.pak_entry_count = 0
@@ -244,6 +246,7 @@ def _spawn_asset_card(
     cmd.f2 = pz
     var res = editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn)
     if res.ok:
+        state.asset_shelf.spawned(spec.prefab_id)
         editor_set_status(state, "Spawned asset from browser")
 
 
@@ -271,6 +274,10 @@ def draw_asset_browser_body(
     var fy = bar_r.y + (bar_h - th.scaled(22.0)) * 0.5
     var fh = th.scaled(22.0)
 
+    var show_shelf = rect.w >= th.scaled(720)
+    var shelf_w = th.scaled(160) if show_shelf else Float32(0)
+    if not show_shelf and state.asset_filter >= ASSET_FAVORITES:
+        state.asset_filter = ASSET_FILTER_ALL
     var previous_filter = state.asset_filter
     var fw0 = th.scaled(54.0)
     if ui_toggle_pill(state.ui_ctx, ui_id("ab_f_all"), UiRect(fx, fy, fw0, fh), String("All"), state.asset_filter == ASSET_FILTER_ALL):
@@ -298,7 +305,7 @@ def draw_asset_browser_body(
         state.layout_dirty = 1
 
     # Keep search independent from the Scene panel and preserve original catalog indices.
-    var search_w = min(th.scaled(240.0), max(rescan_r.x - fx - pad - th.scaled(60.0), Float32(0)))
+    var search_w = min(th.scaled(240.0), max(rescan_r.x - fx - pad - th.scaled(120.0) - shelf_w, Float32(0)))
     var query = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.asset_search_buf)))
     if search_w >= th.scaled(96.0):
         var result = ui_text_input(
@@ -316,8 +323,61 @@ def draw_asset_browser_body(
             state.asset_scroll.scroll_y = 0
             state.layout_dirty = 1
         fx += th.scaled(56.0)
+    if show_shelf:
+        if ui_toggle_pill(state.ui_ctx, ui_id("ab_f_pins"), UiRect(fx, fy, th.scaled(84), fh), String("Favorites"), state.asset_filter == ASSET_FAVORITES):
+            state.asset_filter = ASSET_FAVORITES
+        fx += th.scaled(88)
+        if ui_toggle_pill(state.ui_ctx, ui_id("ab_f_recent"), UiRect(fx, fy, th.scaled(68), fh), String("Recent"), state.asset_filter == ASSET_RECENT):
+            state.asset_filter = ASSET_RECENT
+        fx += th.scaled(72)
     if previous_filter != state.asset_filter:
+        state.layout_dirty = 1
         state.asset_scroll.scroll_y = 0
+
+    # Filter by stable prefab identity. A search never changes the spawn target.
+    var names = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.asset_shelf.names)))
+    var vis_idx = Array[Int, ASSET_CATALOG_COUNT](fill=0)
+    var vptr = Pointer[Int, MutUntrackedOrigin](unsafe_from_address=Int(vis_idx.unsafe_ptr()))
+    var vis_cnt = 0
+    var recent = state.asset_filter == ASSET_RECENT
+    for rank in range(8 if recent else ASSET_CATALOG_COUNT):
+        var i = rank
+        if recent:
+            var id = state.asset_shelf.recent[rank]
+            if id == 0:
+                break
+            for k in range(ASSET_CATALOG_COUNT):
+                if _asset_card_spec(k).prefab_id == id:
+                    i = k
+                    break
+        var sp = _asset_card_spec(i)
+        if state.asset_filter == ASSET_FAVORITES:
+            if not state.asset_shelf.favorite(sp.prefab_id):
+                continue
+        elif not recent and state.asset_filter != ASSET_FILTER_ALL and sp.category != state.asset_filter:
+            continue
+        if state.asset_search_len > 0:
+            var slot = Int(sp.prefab_id) - 1
+            var length = Int(state.asset_shelf.lengths[slot])
+            var name = sp.name.as_bytes()
+            var ptr = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(names) + slot * 48 if length > 0 else Int(name.unsafe_ptr()))
+            if not ascii_contains_ci(ptr, length if length > 0 else len(name),
+                Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(query)), Int(state.asset_search_len)):
+                continue
+        vptr[unsafe_offset=vis_cnt] = i
+        vis_cnt += 1
+
+    if fx + th.scaled(60) < rescan_r.x:
+        var count_buf = Array[UInt8, 24](fill=0)
+        var cp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(count_buf.unsafe_ptr()))
+        var cn = 0
+        fmt_u64(cp, cn, 24, UInt64(vis_cnt))
+        fmt_str(cp, cn, 24, " / ")
+        fmt_u64(cp, cn, 24, UInt64(ASSET_CATALOG_COUNT))
+        ui_label_bytes(state.ui_ctx, UiRect(fx, fy, th.scaled(56), fh),
+                       Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(cp)), cn, th.text_secondary, th.font_sm, False, True)
+        _ = count_buf.unsafe_ptr()
+        fx += th.scaled(60)
 
     # Skip metadata that cannot fit to avoid truncating pack paths and counts.
     var info_w = rescan_r.x - fx - pad
@@ -364,24 +424,6 @@ def draw_asset_browser_body(
     var cols = max(Int((avail_w + pad) / (card_min_w + pad)), 1)
     var card_w = (avail_w - pad * Float32(cols - 1)) / Float32(cols)
 
-    # Collect filtered indices into stack array via unsafe_offset (zero debug_assert / freestanding)
-    var vis_idx = Array[Int, ASSET_CATALOG_COUNT](fill=0)
-    var vptr = Pointer[Int, MutUntrackedOrigin](unsafe_from_address=Int(vis_idx.unsafe_ptr()))
-    var vis_cnt = 0
-    for i in range(ASSET_CATALOG_COUNT):
-        var sp = _asset_card_spec(i)
-        if state.asset_filter != ASSET_FILTER_ALL and sp.category != state.asset_filter:
-            continue
-        if state.asset_search_len > 0:
-            var name = sp.name.as_bytes()
-            if not ascii_contains_ci(
-                Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(name.unsafe_ptr())), len(name),
-                Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(query)), Int(state.asset_search_len),
-            ):
-                continue
-        vptr[unsafe_offset=vis_cnt] = i
-        vis_cnt += 1
-
     if vis_cnt == 0:
         var empty = ui_next_rect(state.ui_ctx, 0.0, card_h)
         ui_label(state.ui_ctx, empty, String("No matching assets"), th.text_secondary, th.font_md, False, True)
@@ -399,7 +441,8 @@ def draw_asset_browser_body(
             var cx = row_r.x + Float32(col) * (card_w + pad)
             var cr = UiRect(cx, row_r.y, card_w, card_h)
             var cid = ui_id_u64(UInt64(0xA55E7000 + idx), UInt64(spec.prefab_id))
-            var hov = ui_hit_test(state.ui_ctx, cr)
+            var pin = UiRect(cr.x1() - th.scaled(40), cr.y + th.pad_xs, th.scaled(36), th.scaled(22))
+            var hov = ui_hit_test(state.ui_ctx, cr) and not pin.contains(state.ui_ctx.input.mouse_x, state.ui_ctx.input.mouse_y)
             var clicked = False
             if hov:
                 state.ui_ctx.input.hot_id = cid
@@ -447,8 +490,17 @@ def draw_asset_browser_body(
                 var tx = well_x + well_s + pad
                 var tw = max(cr.x1() - tx - pad, Float32(20.0))
                 var title_h = cr.h * Float32(0.52)
-                ui_label(state.ui_ctx, UiRect(tx, cr.y + th.scaled(4.0), tw, title_h), spec.name, th.text_primary, th.font_sm)
-                ui_label(state.ui_ctx, UiRect(tx, cr.y + title_h, tw, cr.h - title_h - th.scaled(4.0)), spec.detail, th.text_muted, th.font_sm)
+                var title = UiRect(tx, cr.y + th.scaled(4), max(pin.x - tx - th.pad_xs, Float32(0)), title_h)
+                var slot = Int(spec.prefab_id) - 1
+                var length = Int(state.asset_shelf.lengths[slot])
+                if length > 0:
+                    ui_label_bytes(state.ui_ctx, title, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(names) + slot * 48), length, th.text_primary, th.font_sm)
+                else:
+                    ui_label(state.ui_ctx, title, spec.name, th.text_primary, th.font_sm)
+                ui_label(state.ui_ctx, UiRect(tx, cr.y + title_h, tw, cr.h - title_h - th.scaled(4.0)), String("Pack prefab") if length > 0 else spec.detail, th.text_muted, th.font_sm)
+                if ui_toggle_pill(state.ui_ctx, ui_id_u64(cid, 1), pin, String("Pin"), state.asset_shelf.favorite(spec.prefab_id)):
+                    state.asset_shelf.toggle(spec.prefab_id)
+                    state.layout_dirty = 1
 
             if clicked:
                 _spawn_asset_card(state, frame, spec, alloc_fn, free_fn)
@@ -519,6 +571,13 @@ def asset_drag_interact_and_draw(
     """Handles Asset Browser -> Viewport drag-and-drop with 3D ghost footprint preview & bilingual CMD_SPAWN."""
     if state.asset_drag_active == 0:
         return
+    if state.ui_ctx.input.key_pressed(UI_KEY_ESC):
+        state.ui_ctx.input.keyboard_consumed = True
+        state.ui_ctx.input.active_id = 0
+        state.asset_drag_active = 0
+        state.asset_drag_idx = -1
+        state.layout_dirty = 1
+        return
     var idx = Int(state.asset_drag_idx)
     if idx < 0 or idx >= ASSET_CATALOG_COUNT:
         state.asset_drag_active = 0
@@ -549,6 +608,7 @@ def asset_drag_interact_and_draw(
             cmd.f2 = pos[2]
             var res = editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn)
             if res.ok:
+                state.asset_shelf.spawned(spec.prefab_id)
                 editor_set_status(state, "Dropped asset into viewport")
             state.layout_dirty = 1
         return

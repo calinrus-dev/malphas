@@ -8,8 +8,7 @@ from ecs.world_runtime import ecs_make_schedule
 from ui.ui import (
     ICON_CLOSE,
     ICON_PROFILER,
-    UI_BTN_LEFT,
-    UI_CURSOR_POINTER,
+    ui_tab_bar,
     UIPrimitive,
     UiRect,
     rgba8,
@@ -21,6 +20,7 @@ from ui.ui import (
     ui_panel,
     ui_push_prim,
 )
+from workbench.profiler_history import PROFILER_SAMPLES
 from workbench.state import (
     EditorWorldState,
     fmt_f32,
@@ -48,7 +48,7 @@ def _draw_pass_bar_row(
     bar_col: UInt32,
 ):
     var th = state.ui_ctx.theme
-    var lbl_w = th.scaled(74.0)
+    var lbl_w = th.scaled(96.0)
     var val_w = th.scaled(58.0)
     var gap = th.pad_xs
     var bar_x = x + lbl_w + gap
@@ -61,7 +61,7 @@ def _draw_pass_bar_row(
     var np = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(nb.unsafe_ptr()))
     var nn = 0
     fmt_str(np, nn, 24, name)
-    var f_xs = th.font_sm * Float32(0.88)
+    var f_xs = th.font_sm
     ui_label_bytes(
         state.ui_ctx, UiRect(x, y, lbl_w, h),
         Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(np)),
@@ -98,66 +98,8 @@ def _draw_pass_bar_row(
     _ = vb.unsafe_ptr()
 
 
-def _draw_compact_telemetry_pill(
-    mut state: EditorWorldState,
-    gt: GpuTelemetry,
-    caps: VkCaps,
-    vp: UiRect,
-):
-    """Compact translucent frosted-glass GPU telemetry pill in top-right viewport corner (click to expand)."""
-    if vp.w < state.ui_ctx.theme.scaled(420.0) or vp.h < 80.0:
-        return
-    var th = state.ui_ctx.theme
-    var pad = th.pad_sm
-    var pill_w = min(th.scaled(218.0), vp.w - pad * 2.0)
-    var pill_h = th.scaled(26.0)
-    var pill_r = UiRect(vp.x1() - pad - pill_w, vp.y + pad, pill_w, pill_h)
-
-    state.ui_ctx.clip.push(vp)
-    var pid = ui_id("prof_pill")
-    var hov = ui_hit_test(state.ui_ctx, pill_r)
-    if hov:
-        state.ui_ctx.input.hot_id = pid
-        state.ui_ctx.input.hover_consumed = True
-        state.ui_ctx.input.cursor_shape = UI_CURSOR_POINTER
-        if state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT):
-            state.profiler_open = 1
-            state.layout_dirty = 1
-
-    var bd = th.accent if hov else th.border
-    ui_panel(state.ui_ctx, pill_r, th.bg_overlay, bd, th.radius_md, th.border_px, th.shadow_px)
-
-    var total_ms = gt.total_gpu_us * Float32(0.001)
-    var fps = Float32(1000.0) / max(total_ms, Float32(0.05)) if gt.telemetry_valid != 0 else Float32(0.0)
-    var dot_col = th.accent if (gt.telemetry_valid == 0 or total_ms < 8.5) else (th.warning if total_ms < 16.6 else th.danger)
-
-    var cl = state.ui_ctx.clip.current().intersect(pill_r)
-    var isz = th.scaled(14.0)
-    _ = ui_emit_icon_ctx(state.ui_ctx, pill_r.x + pad, pill_r.y + (pill_h - isz) * 0.5, isz, ICON_PROFILER, dot_col, cl)
-
-    var buf = Array[UInt8, 48](fill=0)
-    var bp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
-    var bn = 0
-    var is_rt1 = gt.rt_enabled != 0 or caps.hw_ray_query != 0
-    if gt.telemetry_valid != 0:
-        fmt_f32(bp, bn, 48, total_ms, 2); fmt_str(bp, bn, 48, " ms  |  ")
-        fmt_u64(bp, bn, 48, UInt64(Int(fps + 0.5))); fmt_str(bp, bn, 48, " FPS  |  ")
-        fmt_str(bp, bn, 48, "RT-1" if is_rt1 else "T0")
-    else:
-        fmt_str(bp, bn, 48, "Vulkan 1.3  |  ")
-        fmt_str(bp, bn, 48, "RT-1" if is_rt1 else "Tier-0")
-    var tx = pill_r.x + pad + isz + th.pad_xs
-    ui_label_bytes(
-        state.ui_ctx, UiRect(tx, pill_r.y, max(pill_r.x1() - tx - pad, Float32(40.0)), pill_h),
-        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(bp)), bn,
-        th.text_primary, th.font_sm * Float32(0.92),
-    )
-    _ = buf.unsafe_ptr()
-    state.ui_ctx.clip.pop()
-
-
 def _ensure_ecs_dag_compiled(mut state: EditorWorldState):
-    """Compiles the engine frame EcsSchedule via schedule_build() once to visualize real parallel DAG waves."""
+    """Build the reference system dependency graph once for the schedule view."""
     if state.ecs_dag_built != 0 or state.ecs.archetypes_ptr == 0:
         return
     var sched = ecs_make_schedule(state.ecs)
@@ -187,130 +129,90 @@ def _ensure_ecs_dag_compiled(mut state: EditorWorldState):
     state.ecs_dag_built = 1
 
 
-def draw_profiler_overlay(
-    mut state: EditorWorldState,
-    frame: FrameState,
-    caps: VkCaps,
-    vp: UiRect,
-):
-    """Live Vulkan 1.3 frosted-glass telemetry pill (default) or expanded GPU & Planar ECS Profiler HUD."""
-    var gt = GpuTelemetry.empty()
-    if frame.gpu_telemetry_ptr != 0:
-        gt = Pointer[GpuTelemetry, ImmutAnyOrigin](unsafe_from_address=Int(frame.gpu_telemetry_ptr))[]
-
-    if state.profiler_open == 0:
-        _draw_compact_telemetry_pill(state, gt, caps, vp)
-        return
-    if vp.w < 200.0 or vp.h < 180.0:
-        return
-
+def _draw_history(mut state: EditorWorldState, rect: UiRect, gpu: Bool):
     var th = state.ui_ctx.theme
-    var pad = th.pad_sm
-
-    var show_swarm = gt.swarm_count > 0 or gt.swarm_step_us > 0.1
-    var n_pass_rows = 7 if show_swarm else 6
-    var pw = min(th.scaled(312.0), vp.w - pad * 2.0)
-    var hdr_h = th.scaled(28.0)
-    var row_h = th.scaled(17.0)
-    var ph = min(
-        hdr_h + th.scaled(42.0) + Float32(n_pass_rows) * row_h + th.scaled(162.0),
-        vp.h - pad * 2.0,
-    )
-    var panel_r = UiRect(vp.x1() - pad - pw, vp.y + pad, pw, ph)
-
-    state.ui_ctx.clip.push(panel_r)
-
-    ui_panel(
-        state.ui_ctx, panel_r,
-        th.bg_overlay,
-        th.border, th.radius_md, th.border_px, th.shadow_px,
-    )
-
-    var x = panel_r.x + pad
-    var inner_w = max(pw - pad * 2.0, Float32(80.0))
-    var y = panel_r.y
-
-    # 1. Header + Profiler icon + RT Tier badge + close button
-    var hdr_ico = th.scaled(14.0)
-    var hcl = state.ui_ctx.clip.current().intersect(panel_r)
-    _ = ui_emit_icon_ctx(state.ui_ctx, x, y + (hdr_h - hdr_ico) * 0.5, hdr_ico, ICON_PROFILER, th.accent, hcl)
-    ui_label(state.ui_ctx, UiRect(x + hdr_ico + th.pad_xs, y, inner_w * 0.54, hdr_h), String("GPU & ECS Profiler"), th.text_primary, th.font_sm)
-    var bsz = th.scaled(20.0)
-    var close_r = UiRect(panel_r.x1() - pad - bsz, y + (hdr_h - bsz) * 0.5, bsz, bsz)
-    if ui_icon_button(state.ui_ctx, ui_id("prof_close"), close_r, ICON_CLOSE, False, 0, String("Close Profiler  P")):
-        state.profiler_open = 0
-        state.layout_dirty = 1
-
-    var rt_w = th.scaled(102.0)
-    var rt_r = UiRect(close_r.x - th.pad_xs - rt_w, y + th.scaled(5.0), rt_w, hdr_h - th.scaled(10.0))
-    var is_rt1 = gt.rt_enabled != 0 or caps.hw_ray_query != 0
-    var rt_col = th.sirius_gold if is_rt1 else th.text_muted
-    ui_panel(state.ui_ctx, rt_r, th.bg_card, rt_col, th.radius_sm, 1)
-    var rtb = Array[UInt8, 24](fill=0)
-    var rtp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(rtb.unsafe_ptr()))
-    var rtn = 0
-    if is_rt1:
-        fmt_str(rtp, rtn, 24, "RT-1 | "); fmt_u64(rtp, rtn, 24, UInt64(gt.rt_blas_count)); fmt_str(rtp, rtn, 24, " BLAS")
+    var latest = state.profiler_history.slot(state.profiler_history.count - 1)
+    var color = th.accent if gpu else th.axis_z
+    var height = th.scaled(20)
+    var buf = Array[UInt8, 80](fill=0)
+    var p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
+    var n = 0
+    var peak = state.profiler_history.gpu_peak if gpu else Float32(state.profiler_history.ui_peak)
+    if gpu:
+        var ms = state.profiler_history.gpu_ms[latest]
+        if ms >= 0:
+            fmt_str(p, n, 80, "GPU sum ")
+            fmt_f32(p, n, 80, ms, 2)
+            fmt_str(p, n, 80, " ms")
+        else:
+            fmt_str(p, n, 80, "No GPU timestamps")
+        if peak >= 0:
+            fmt_str(p, n, 80, "    Peak ")
+            fmt_f32(p, n, 80, peak, 2)
+            fmt_str(p, n, 80, " ms")
     else:
-        fmt_str(rtp, rtn, 24, "TIER-0 SDF")
-    var f_xs = th.font_sm * Float32(0.88)
-    ui_label_bytes(state.ui_ctx, rt_r, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(rtp)), rtn, rt_col, f_xs, False, True)
-    _ = rtb.unsafe_ptr()
-
-    y += hdr_h
-    _prof_divider(state, panel_r.x + 1.0, y, panel_r.x1() - 1.0, th.border_subtle)
-    y += th.scaled(5.0)
-
-    # 2. Headline GPU frame time + implied FPS + 16.67ms budget bar
-    var total_ms = gt.total_gpu_us * Float32(0.001)
-    var fps = Float32(1000.0) / max(total_ms, Float32(0.05)) if gt.telemetry_valid != 0 else Float32(0.0)
-    var hbuf = Array[UInt8, 64](fill=0)
-    var hp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(hbuf.unsafe_ptr()))
-    var hn = 0
-    if gt.telemetry_valid != 0:
-        fmt_f32(hp, hn, 64, total_ms, 2); fmt_str(hp, hn, 64, " ms   ")
-        fmt_u64(hp, hn, 64, UInt64(Int(fps + 0.5))); fmt_str(hp, hn, 64, " FPS   ")
-        fmt_u64(hp, hn, 64, UInt64(gt.rg_pass_count)); fmt_str(hp, hn, 64, " RG passes")
-    else:
-        fmt_str(hp, hn, 64, "Awaiting GPU timestamp query...")
-    var budget_col = th.accent if total_ms < 8.5 else (th.warning if total_ms < 16.6 else th.danger)
-    ui_label_bytes(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(16.0)), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(hp)), hn, th.text_primary, th.font_sm)
-    _ = hbuf.unsafe_ptr()
-    y += th.scaled(19.0)
-
-    var cl = state.ui_ctx.clip.current()
-    var bh = th.scaled(7.0)
-    ui_push_prim(state.ui_ctx, UIPrimitive.panel_clipped(
-        x, y, x + inner_w, y + bh, cl.x, cl.y, cl.x1(), cl.y1(),
-        th.bg_input, th.border_subtle, UInt8(2), 1,
-    ))
-    var bfrac = min(max(total_ms / Float32(16.67), Float32(0.0)), Float32(1.0))
-    if gt.telemetry_valid != 0 and bfrac > 0.002:
+        fmt_str(p, n, 80, "UI primitives ")
+        fmt_u64(p, n, 80, UInt64(state.profiler_history.ui_counts[latest]))
+        fmt_str(p, n, 80, "    Peak ")
+        fmt_u64(p, n, 80, UInt64(state.profiler_history.ui_peak))
+    ui_label_bytes(state.ui_ctx, UiRect(rect.x, rect.y, rect.w, height),
+                   Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p)), n, th.text_primary, th.font_sm)
+    _ = buf.unsafe_ptr()
+    var graph = UiRect(rect.x, rect.y + height, rect.w, max(rect.h - height, Float32(0)))
+    if graph.h < th.scaled(8):
+        return
+    ui_panel(state.ui_ctx, graph, th.bg_input, th.border_subtle, th.radius_sm, 1)
+    var inset = graph.inset(th.pad_xs)
+    var step = inset.w / Float32(PROFILER_SAMPLES)
+    var cl = state.ui_ctx.clip.current().intersect(inset)
+    for i in range(state.profiler_history.count):
+        var slot = state.profiler_history.slot(i)
+        var v = state.profiler_history.gpu_ms[slot] if gpu else Float32(state.profiler_history.ui_counts[slot])
+        if v < 0:
+            continue
+        var h = max(Float32(1), inset.h * v / max(peak, Float32(0.001)))
+        var right = inset.x1() - step * Float32(state.profiler_history.count - i - 1)
         ui_push_prim(state.ui_ctx, UIPrimitive.panel_clipped(
-            x, y, x + max(inner_w * bfrac, Float32(3.0)), y + bh,
-            cl.x, cl.y, cl.x1(), cl.y1(), budget_col, 0, UInt8(2), 0,
+            right - max(step - 1, Float32(1)), inset.y1() - h, right, inset.y1(),
+            cl.x, cl.y, cl.x1(), cl.y1(), color, 0, 0, 0,
         ))
-    y += bh + th.scaled(8.0)
 
-    # 3. Per-Pass Vulkan 1.3 Hardware Timestamps
+
+def _draw_pass_groups(mut state: EditorWorldState, gt: GpuTelemetry, rect: UiRect):
+    var th = state.ui_ctx.theme
+    var x = rect.x
+    var y = rect.y
+    var inner_w = rect.w
+    var show_swarm = gt.swarm_count > 0 or gt.swarm_step_us > 0.1
+    # The host groups several timestamp ranges under each of these labels.
+    if gt.telemetry_valid == 0:
+        ui_label(state.ui_ctx, rect, String("No GPU timestamps"), th.text_muted, th.font_sm, False, True)
+        return
+    var row_count = 8 if show_swarm else 7
+    var row_h = min(th.scaled(23), rect.h / Float32(row_count))
     var max_pass = max(
         max(max(gt.tlas_build_us, gt.hiz_cull_us), max(gt.vis_raster_us, gt.hiz_build_us)),
-        max(max(gt.sirius_us, gt.resolve_ui_us), max(gt.swarm_step_us, Float32(250.0))),
+        max(max(gt.sirius_us, gt.resolve_ui_us), max(gt.swarm_step_us, gt.scene_scatter_us)),
     )
-    _draw_pass_bar_row(state, x, y, inner_w, row_h, "TLAS Build", gt.tlas_build_us, max_pass, rgba8(236, 178, 68)); y += row_h
+    _draw_pass_bar_row(state, x, y, inner_w, row_h, "Scene scatter", gt.scene_scatter_us, max_pass, th.text_secondary); y += row_h
+    _draw_pass_bar_row(state, x, y, inner_w, row_h, "TLAS build", gt.tlas_build_us, max_pass, rgba8(236, 178, 68)); y += row_h
     _draw_pass_bar_row(state, x, y, inner_w, row_h, "Hi-Z Cull", gt.hiz_cull_us, max_pass, rgba8(88, 178, 224)); y += row_h
     _draw_pass_bar_row(state, x, y, inner_w, row_h, "Vis Raster", gt.vis_raster_us, max_pass, rgba8(92, 198, 134)); y += row_h
     _draw_pass_bar_row(state, x, y, inner_w, row_h, "Hi-Z Build", gt.hiz_build_us, max_pass, rgba8(116, 146, 224)); y += row_h
-    _draw_pass_bar_row(state, x, y, inner_w, row_h, "Sirius GI", gt.sirius_us, max_pass, rgba8(232, 132, 74)); y += row_h
-    _draw_pass_bar_row(state, x, y, inner_w, row_h, "Resolve+UI", gt.resolve_ui_us, max_pass, th.accent); y += row_h
+    _draw_pass_bar_row(state, x, y, inner_w, row_h, "Sirius + RT", gt.sirius_us, max_pass, rgba8(232, 132, 74)); y += row_h
+    _draw_pass_bar_row(state, x, y, inner_w, row_h, "Resolve + UI*", gt.resolve_ui_us, max_pass, th.accent); y += row_h
     if show_swarm:
         _draw_pass_bar_row(state, x, y, inner_w, row_h, "GPU Swarm", gt.swarm_step_us, max_pass, rgba8(196, 118, 228)); y += row_h
 
-    y += th.scaled(4.0)
-    _prof_divider(state, x, y, x + inner_w, th.border_subtle)
-    y += th.scaled(5.0)
 
-    # 4. TLSF VRAM + Hi-Z Culling + Asset Pool
+def _draw_memory_stats(mut state: EditorWorldState, gt: GpuTelemetry, rect: UiRect) -> Float32:
+    var th = state.ui_ctx.theme
+    var cl = state.ui_ctx.clip.current()
+    var x = rect.x
+    var y = rect.y
+    var inner_w = rect.w
+    var f_xs = th.font_sm
+    # GPU memory, culling and asset pool
     var used_mib = Float32(gt.vram_used_bytes) / Float32(1048576.0)
     var res_mib = Float32(gt.vram_reserved_bytes) / Float32(1048576.0)
     var vbuf = Array[UInt8, 80](fill=0)
@@ -357,11 +259,22 @@ def draw_profiler_overlay(
     ui_label_bytes(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(15.0)), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(pp)), pn, th.text_muted, f_xs)
     _ = pbuf.unsafe_ptr()
     y += th.scaled(18.0)
+    return y
 
+
+def _draw_scene_stats(mut state: EditorWorldState, gt: GpuTelemetry, frame: FrameState, caps: VkCaps, rect: UiRect):
+    var th = state.ui_ctx.theme
+    var cl = state.ui_ctx.clip.current()
+    var x = rect.x
+    var y = rect.y
+    var inner_w = rect.w
+    var f_xs = th.font_sm
+    if frame.gpu_telemetry_ptr != 0:
+        y = _draw_memory_stats(state, gt, rect)
     _prof_divider(state, x, y, x + inner_w, th.border_subtle)
     y += th.scaled(5.0)
 
-    # 5. Planar ECS Telemetry
+    # Planar ECS telemetry
     var ebuf = Array[UInt8, 96](fill=0)
     var ep = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(ebuf.unsafe_ptr()))
     var en = 0
@@ -376,22 +289,22 @@ def draw_profiler_overlay(
     var ubuf = Array[UInt8, 96](fill=0)
     var up = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(ubuf.unsafe_ptr()))
     var un = 0
-    fmt_str(up, un, 96, "SYNC "); fmt_u64(up, un, 96, UInt64(frame.dirty_packet_count)); fmt_str(up, un, 96, " pkts | UNDO ")
+    fmt_str(up, un, 96, "Last flush ")
+    fmt_u64(up, un, 96, UInt64(state.ecs.last_flushed_tiles))
+    fmt_str(up, un, 96, " tiles | Undo ")
     fmt_u64(up, un, 96, UInt64(max(Int(state.undo.cursor), 0))); fmt_str(up, un, 96, "/")
-    fmt_u64(up, un, 96, UInt64(max(Int(state.undo.count) - 1, 0))); fmt_str(up, un, 96, " | UI ")
-    fmt_u64(up, un, 96, UInt64(state.ui_ctx.prim_count))
+    fmt_u64(up, un, 96, UInt64(max(Int(state.undo.count) - 1, 0)))
     ui_label_bytes(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(15.0)), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(up)), un, th.text_secondary, f_xs)
     _ = ubuf.unsafe_ptr()
     y += th.scaled(18.0)
 
-    # 6. Live EcsSchedule Parallel DAG Wave Visualizer
-    _ensure_ecs_dag_compiled(state)
+    # Reference schedule, independent of actual CPU timings.
     _prof_divider(state, x, y, x + inner_w, th.border_subtle)
     y += th.scaled(4.0)
     var dbuf = Array[UInt8, 80](fill=0)
     var dp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(dbuf.unsafe_ptr()))
     var dn = 0
-    fmt_str(dp, dn, 80, "DAG ")
+    fmt_str(dp, dn, 80, "Schedule ")
     fmt_u64(dp, dn, 80, UInt64(state.ecs_dag_sys_count)); fmt_str(dp, dn, 80, " sys -> ")
     fmt_u64(dp, dn, 80, UInt64(state.ecs_dag_waves)); fmt_str(dp, dn, 80, " parallel waves")
     ui_label_bytes(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(14.0)), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(dp)), dn, th.text_primary, f_xs)
@@ -400,7 +313,7 @@ def draw_profiler_overlay(
 
     var n_waves = min(max(Int(state.ecs_dag_waves), 1), 6)
     var wgap = th.pad_xs
-    var chip_w = max((inner_w - wgap * Float32(n_waves - 1)) / Float32(n_waves), th.scaled(28.0))
+    var chip_w = max((inner_w - wgap * Float32(n_waves - 1)) / Float32(n_waves), Float32(0))
     var chip_h = th.scaled(16.0)
     for w in range(n_waves):
         var cx = x + Float32(w) * (chip_w + wgap)
@@ -419,6 +332,112 @@ def draw_profiler_overlay(
         ui_label_bytes(state.ui_ctx, cr, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(wp)), wn, wcol, f_xs * Float32(0.92), False, True)
         _ = wb.unsafe_ptr()
 
-    if ui_hit_test(state.ui_ctx, panel_r):
+    var rt = Array[UInt8, 64](fill=0)
+    var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(rt.unsafe_ptr()))
+    var size = 0
+    if frame.gpu_telemetry_ptr == 0:
+        fmt_str(ptr, size, 64, "GPU counters unavailable")
+    elif gt.rt_enabled != 0:
+        fmt_str(ptr, size, 64, "RT active    ")
+        fmt_u64(ptr, size, 64, UInt64(gt.rt_blas_count))
+        fmt_str(ptr, size, 64, " BLAS")
+    elif caps.hw_ray_query != 0:
+        fmt_str(ptr, size, 64, "RT available, inactive")
+    else:
+        fmt_str(ptr, size, 64, "Tier 0 SDF")
+    if gt.telemetry_valid != 0:
+        fmt_str(ptr, size, 64, "    ")
+        fmt_u64(ptr, size, 64, UInt64(gt.rg_pass_count))
+        fmt_str(ptr, size, 64, " render passes")
+    ui_label_bytes(state.ui_ctx, UiRect(x, y + chip_h + th.pad_xs, inner_w, th.scaled(16)),
+                   Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ptr)), size, th.text_secondary, th.font_sm)
+    _ = rt.unsafe_ptr()
+
+
+def draw_profiler_overlay(
+    mut state: EditorWorldState,
+    frame: FrameState,
+    caps: VkCaps,
+    panel: UiRect,
+):
+    """Render the dedicated profiler drawer. Never paint over a closed drawer."""
+    if state.profiler_open == 0 or panel.is_empty():
+        return
+    var gt = GpuTelemetry.empty()
+    if frame.gpu_telemetry_ptr != 0:
+        gt = Pointer[GpuTelemetry, ImmutAnyOrigin](unsafe_from_address=Int(frame.gpu_telemetry_ptr))[]
+    # The host assigns the final primitive count after the UI frame has ended.
+    state.profiler_history.record(frame.frame_index, gt.total_gpu_us, gt.telemetry_valid != 0, frame.ui_primitive_count)
+    _ensure_ecs_dag_compiled(state)
+
+    var th = state.ui_ctx.theme
+    var gap = th.pad_sm
+    var header = th.scaled(30)
+    var inset = panel.inset_xy(gap, 0)
+    var top = UiRect(panel.x, panel.y, panel.w, header)
+    state.ui_ctx.clip.push(panel)
+    ui_panel(state.ui_ctx, panel, th.bg_panel, th.border, 0, 1)
+    ui_panel(state.ui_ctx, top, th.bg_header, th.border_subtle, 0, 1)
+    var side = th.scaled(22)
+    var close = UiRect(inset.x1() - side, panel.y + (header - side) * 0.5, side, side)
+    if ui_icon_button(state.ui_ctx, ui_id("prof_close"), close, ICON_CLOSE):
+        state.profiler_open = 0
+        state.layout_dirty = 1
+
+    var wide = panel.w >= th.scaled(840)
+    var first = inset.w * Float32(0.31) if wide else inset.w
+    var middle = inset.w * Float32(0.30) if wide else inset.w
+    var h = max(panel.h - header - gap - th.pad_xs, Float32(0))
+    var y = panel.y + header + th.pad_xs
+    var history = UiRect(inset.x, y, first, h)
+    var timings = UiRect(history.x1() + gap, y, middle, h) if wide else history
+    var details = UiRect(timings.x1() + gap, y, inset.x1() - timings.x1() - gap, h) if wide else history
+    var brand_w = th.scaled(98) if panel.w >= th.scaled(390) else Float32(0)
+    if brand_w > 0:
+        var icon = th.scaled(15)
+        _ = ui_emit_icon_ctx(state.ui_ctx, inset.x, panel.y + (header - icon) * 0.5,
+                             icon, ICON_PROFILER, th.accent, state.ui_ctx.clip.current())
+        ui_label(state.ui_ctx, UiRect(inset.x + icon + th.pad_xs, panel.y, brand_w - icon, header),
+                 String("Profiler"), th.text_primary, th.font_md)
+    if wide:
+        ui_label(state.ui_ctx, UiRect(history.x + brand_w, panel.y, history.w - brand_w, header),
+                 String("Last 90 samples"), th.text_secondary, th.font_sm)
+        ui_label(state.ui_ctx, UiRect(timings.x, panel.y, timings.w, header),
+                 String("GPU pass groups"), th.text_primary, th.font_md)
+        ui_label(state.ui_ctx, UiRect(details.x, panel.y, details.w - side - gap, header),
+                 String("Memory and scene"), th.text_primary, th.font_md)
+    else:
+        var tabs = UiRect(inset.x + brand_w, close.y, min(th.scaled(280), max(close.x - inset.x - brand_w - gap, Float32(0))), side)
+        if ui_tab_bar(state.ui_ctx, ui_id("prof_tabs"), tabs, String("History"), String("Passes"), String("Scene"),
+                      String(""), 3, state.profiler_history.tab):
+            state.layout_dirty = 1
+
+    if wide or state.profiler_history.tab == 0:
+        var graph_h = max((history.h - th.scaled(24)) * 0.5, Float32(0))
+        state.ui_ctx.clip.push(history)
+        _draw_history(state, UiRect(history.x, y, history.w, graph_h), True)
+        _draw_history(state, UiRect(history.x, y + graph_h + th.pad_xs, history.w, graph_h), False)
+        var footer = Array[UInt8, 64](fill=0)
+        var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(footer.unsafe_ptr()))
+        var n = 0
+        fmt_str(dst, n, 64, "Previous UI frame    Limit ")
+        fmt_u64(dst, n, 64, UInt64(state.ui_ctx.out_cap))
+        ui_label_bytes(state.ui_ctx, UiRect(history.x, history.y1() - th.scaled(18), history.w, th.scaled(18)),
+                       Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(dst)), n, th.text_secondary, th.font_sm)
+        _ = footer.unsafe_ptr()
+        state.ui_ctx.clip.pop()
+    if wide or state.profiler_history.tab == 1:
+        state.ui_ctx.clip.push(timings)
+        var note_h = th.scaled(18)
+        _draw_pass_groups(state, gt, UiRect(timings.x, y, timings.w, max(timings.h - note_h, Float32(0))))
+        if gt.telemetry_valid != 0:
+            ui_label(state.ui_ctx, UiRect(timings.x, timings.y1() - note_h, timings.w, note_h),
+                     String("* Includes post-processing"), th.text_secondary, th.font_sm)
+        state.ui_ctx.clip.pop()
+    if wide or state.profiler_history.tab == 2:
+        state.ui_ctx.clip.push(details)
+        _draw_scene_stats(state, gt, frame, caps, details)
+        state.ui_ctx.clip.pop()
+    if ui_hit_test(state.ui_ctx, panel):
         state.ui_ctx.input.hover_consumed = True
     state.ui_ctx.clip.pop()
