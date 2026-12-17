@@ -1,38 +1,243 @@
 # Malphas ECS and Physics SDK for Linux
 
-This alpha targets Linux with glibc and an x86-64-v3 CPU. It contains two
-shared libraries with a C11 ABI. Applications can use them independently
-without Mojo, Vulkan, the editor, or a Malphas checkout. The ABI may change.
+Use the entity component system (ECS) to work directly with position and velocity
+arrays, the physics library to simulate bodies and query collisions, or both in
+one application. Each library exposes a C11 ABI. Applications using the binary
+archive run without Mojo, Vulkan, the editor or an engine checkout.
 
-Verify the archive with `sha256sum --check <archive>.sha256` in the download
-directory. Extract it and run the following commands from its root.
+**Target** · Linux with glibc and an x86-64-v3 CPU. This is an alpha SDK.
+Keep the headers and libraries from the same archive together. Check the ABI
+at startup and rebuild bindings when upgrading.
+
+## Run the packaged examples
+
+Start in a directory containing one SDK archive and its matching
+`.tar.gz.sha256` file. The examples below use a writable directory.
+The first check verifies the download. The second checks every packaged file.
 
 ```sh
+sha256sum --check malphas-sdk-*-linux-x86_64-v3.tar.gz.sha256 &&
+tar -xzf malphas-sdk-*-linux-x86_64-v3.tar.gz &&
+cd malphas-sdk-*-linux-x86_64-v3 &&
 sha256sum --check SHA256SUMS
-export PKG_CONFIG_PATH="$PWD/lib/pkgconfig"
-export LD_LIBRARY_PATH="$PWD/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-
-# C11 with pkg-config
-cc -std=c11 -O2 examples/test_sdk_c11.c $(pkg-config --cflags --libs malphas-ecs malphas-physics) -o test_c
-./test_c
-
-# Python 3 with ctypes, optionally NumPy
-python3 examples/example_numpy_zerocopy.py "$PWD/lib"
-
-# Rust
-rustc -O examples/example_rust.rs -L native=lib -l dylib=malphas_ecs -l dylib=malphas_physics -o test_rust
-./test_rust
 ```
 
-Use a path without spaces for the shell command substitution above.
-For individual APIs, see `include/malphas/malphas_ecs.h` and
-`include/malphas/malphas_physics.h`.
+Continue from the extracted directory containing `include/`, `lib/` and
+`examples/`. Pick any of the following clients. Each exercises both libraries.
 
-* Query `mphys_world_required_bytes` from the loaded library. Keep caller
-  storage writable and exclusive until destruction. Passing a null buffer
-  requests internal allocation.
-* Size the view array with a null-output `mecs_iter_slabs` query. Its result
-  counts all matching slabs, including those that did not fit. Reacquire
-  views after structural changes and discard them before destroying the world.
+### Python 3
 
-Distributed under MIT or Apache-2.0. Both license texts are included.
+```sh
+python3 -E examples/example_numpy_zerocopy.py "$PWD/lib"
+```
+
+Expect `PASS SDK PYTHON` with either `numpy-…` or `ctypes-stdlib`. The client
+updates 2,048 entities through borrowed arrays, checks the first X coordinate
+through the C interface and drops a sphere from Y = 10 for 30 steps. Its final
+Y should be about 8.74. NumPy is optional. Keep assertions enabled because
+some API calls are inside assertions.
+
+### C11
+
+Use a C11 compiler and `pkg-config`. For this shell substitution, use a path
+without spaces. The compiler reads the headers and link flags from the
+packaged `.pc` files. The loader needs the library directory when the
+executable runs.
+
+```sh
+export PKG_CONFIG_PATH="$PWD/lib/pkgconfig"
+cc -std=c11 -O2 examples/test_sdk_c11.c \
+  $(pkg-config --cflags --libs malphas-ecs malphas-physics) -o test_c
+LD_LIBRARY_PATH="$PWD/lib" ./test_c
+```
+
+Expect `PASS SDK C11`. This client checks ABI sizes, iterates 1,000 entities,
+restores a snapshot, exercises the physics queries and tests caller-owned
+storage at 64 different offsets.
+
+### Rust
+
+```sh
+rustc -O examples/example_rust.rs -L native=lib \
+  -l dylib=malphas_ecs -l dylib=malphas_physics -o test_rust
+LD_LIBRARY_PATH="$PWD/lib" ./test_rust
+```
+
+Expect `PASS SDK RUST`. The example borrows mutable slices for 2,000 entities
+and checks a ray hit at distance 4.00. When extending it, use `#[repr(C)]`
+for structures and end each borrow before calling code that can move or
+destroy the underlying storage.
+
+## Connect a physics body to an entity
+
+| Interface | Header in the archive | pkg-config module | Shared library |
+| --- | --- | --- | --- |
+| ECS | `include/malphas/malphas_ecs.h` | `malphas-ecs` | `libmalphas_ecs.so` |
+| Physics | `include/malphas/malphas_physics.h` | `malphas-physics` | `libmalphas_physics.so` |
+
+Link only the modules you use. Each world owns its own state.
+`user_entity_id` stores an application tag. Your application keeps the
+entity and body handles together and decides when to copy a position.
+
+Save this as `fall.c` in the extracted directory. It advances one body for
+half a second, copies its position into the ECS and reads it back.
+
+```c
+#include "malphas_ecs.h"
+#include "malphas_physics.h"
+#include <stdio.h>
+
+int main(void) {
+    if (mecs_abi_version() != MECS_ABI_VERSION ||
+        mphys_abi_version() != MPHYS_ABI_VERSION) return 1;
+
+    MecsWorld *ecs = mecs_world_create(64, NULL, NULL);
+    MphysWorld *physics = mphys_world_create(64, NULL, 0);
+    int status = 1;
+    if (!ecs || !physics) goto done;
+
+    MphysBodyDesc ball = {
+        .motion_type = MPHYS_BODY_DYNAMIC,
+        .shape_kind = MPHYS_SHAPE_SPHERE,
+        .pos = {0, 10, 0},
+        .half_extents = {0.5f, 0.5f, 0.5f},
+        .mass = 1
+    };
+    uint64_t id = mecs_spawn(ecs, MECS_COMP_TRANSFORM, ball.pos, NULL);
+    if (id == MECS_INVALID_ENTITY) goto done;
+    ball.user_entity_id = id;
+    uint64_t body = mphys_spawn_body(physics, &ball);
+    if (body == MPHYS_INVALID_BODY) goto done;
+
+    for (int i = 0; i < 30; ++i) {
+        if (mphys_step(physics, 1.0f / 60.0f) != 0) goto done;
+    }
+    float p[3];
+    if (mphys_get_pos(physics, body, p) != 0 ||
+        mecs_set_pos(ecs, id, p) != 0 ||
+        mecs_get_pos(ecs, id, p) != 0) goto done;
+    printf("Entity height %.2f\n", p[1]);
+    status = 0;
+done:
+    if (physics) mphys_world_destroy(physics);
+    if (ecs) mecs_world_destroy(ecs);
+    return status;
+}
+```
+
+This command uses explicit paths and also works in directories with spaces.
+
+```sh
+cc -std=c11 -O2 -I"$PWD/include/malphas" fall.c -L"$PWD/lib" \
+  -lmalphas_ecs -lmalphas_physics -lm -o fall
+LD_LIBRARY_PATH="$PWD/lib" ./fall
+```
+
+Expected output is `Entity height 8.74`. The example copies one position.
+For bulk updates, use the column views below.
+
+## Work with ECS columns and snapshots
+
+A slab groups entities that share a component layout. Each field occupies a
+separate array. In one view, `entity_ids[i]`, `local_x[i]` and `vel_x[i]`
+refer to the same entity if the velocity column is present.
+
+1. Pass two null callbacks to `mecs_world_create` for the built-in allocator,
+   or supply a matching allocation and free pair that honors the requested
+   alignment. Keep the callbacks alive through `mecs_world_destroy`.
+2. Both spawn calls include a transform. Passing a velocity to `mecs_spawn`
+   adds velocity storage. With `mecs_spawn_batch`, request
+   `MECS_COMP_TRANSFORM | MECS_COMP_VELOCITY` explicitly. The return value
+   is the number actually spawned. Only that prefix of `out_ids` is valid.
+3. Call `mecs_iter_slabs(world, mask, NULL, 0)` to count matching nonempty
+   slabs. Allocate that many `MecsSlabView` records and call again with
+   the array and its capacity. Keep the world structurally unchanged
+   between calls. The return value always counts **all matches**, so a
+   truncated call fills only `min(total, capacity)` records.
+4. Iterate each view up to its own `count`. Require the columns you need
+   in the mask or check for null pointers. Update the data columns in place.
+   Treat entity IDs as read-only. Release your view array and reacquire all
+   borrowed pointers after spawning, despawning or loading a snapshot.
+
+The world owns the columns. Never free them. Finish using any NumPy arrays,
+Rust slices or C pointers before a structural edit or world destruction.
+A NumPy view shares storage. Expressions such as `np.arange` can still
+allocate temporary arrays.
+
+For an ECS checkpoint, pass a writable buffer to `mecs_snapshot_save`.
+Keep the returned byte count. Zero indicates failure, including insufficient
+space. A null output returns zero and cannot size the buffer. Pass the exact
+saved length to `mecs_snapshot_load`. On success the world gets replacement
+storage and recovers the saved handles. A failed load leaves the current
+world in place. Save physics state separately if your application needs it.
+
+## Manage physics memory and queries
+
+**World storage.** Pass `NULL, 0` for a single internal allocation. To
+supply storage, call `mphys_world_required_bytes(capacity)` on the loaded
+library, allocate that many writable bytes and pass the same capacity and
+byte count to `mphys_world_create`. The size includes the handle and alignment
+padding. Any starting alignment works. A short buffer returns `NULL`.
+Keep the allocation exclusive and at a stable address until
+`mphys_world_destroy`, then free the original buffer yourself.
+
+**Body setup.** Zero-initialize `MphysBodyDesc`, choose a motion type and
+shape, and set a positive mass for dynamic bodies. Use these conventions
+for `half_extents`.
+
+| Shape | Values |
+| --- | --- |
+| Sphere | Radius on all three axes |
+| Box | Half the width, height and depth |
+| Vertical capsule | Radius, half the center segment length, radius |
+| Plane | Unit normal, such as `(0, 1, 0)` for a horizontal floor through `pos` |
+
+**Stepping.** Pass a positive timestep in seconds. The solver clamps each
+step to the interval from 0.0001 to 0.05 seconds. To advance a longer
+interval, accumulate elapsed time in the application and issue multiple
+fixed steps. Use `mphys_set_vel` to wake a sleeping dynamic body.
+
+**Column access.** `mphys_soa_view` borrows six position and velocity arrays.
+`body_count` counts live bodies. `high_water` bounds allocated slots, which
+can have holes after removal. The view omits live flags. Keep your own live
+handles and use `mphys_get_pos` for sparse worlds. Refresh the view after
+spawning or removing bodies and discard it before destroying the world.
+
+| Call | How to interpret the result |
+| --- | --- |
+| `mphys_raycast` | On a hit, `distance_or_toi` is distance along the normalized ray. |
+| `mphys_sweep_sphere` | On a hit, `distance_or_toi` is the fraction of travel from start to end. A result of 0.4 over five units means two units of motion. |
+| `mphys_move_character` | Pass a displacement in `desired_move`. Carry the returned position and grounded flag into the next call. |
+
+**Collision limits.** A ray tests the bounding box of a capsule. A sphere
+sweep tests a capsule as a sphere at its center and expands boxes along
+each axis. Character movement sweeps the two capsule ends. Check thin
+obstacles and corner contacts against your scene. Large static boxes can
+also miss contacts because broad-phase insertion covers at most four grid
+cells per axis. Use a plane for an unbounded floor.
+
+## Diagnose an integration
+
+| Symptom | Check |
+| --- | --- |
+| `pkg-config` cannot find a module | From the archive root, run `PKG_CONFIG_PATH="$PWD/lib/pkgconfig" pkg-config --cflags --libs malphas-ecs malphas-physics`. The paths should point into this archive. |
+| Loader cannot find a library | Run `LD_LIBRARY_PATH="$PWD/lib" ldd ./test_c` and check both Malphas entries resolve inside this archive. |
+| ABI mismatch | Compare both runtime ABI functions against the matching header constants. On this target `sizeof(MecsSlabView)` is 72 bytes. The 64-byte alignment applies to data columns. |
+| Creation or spawn fails | Check for `NULL` worlds, `MECS_INVALID_ENTITY` and `MPHYS_INVALID_BODY`. Check allocation size and capacity. The physics world allows up to 32 planes. |
+| A position lookup fails | Both getters return `0` on success, `-1` for a null world or output and `-2` for a stale or invalid handle. Retain the full 64-bit handle. |
+| A query appears to hit everything | Raycasts and sphere sweeps return `1` for a hit, `0` for a miss and `-1` for a missing required pointer. Read hit data only when the return value equals `1`. |
+
+## Build from a source checkout
+
+Run these tasks at the repository root with Pixi and the Git submodules
+initialized. Choose the task that matches the artifact you need.
+
+| Task | Result |
+| --- | --- |
+| `pixi run build-sdk` | Build host libraries and pkg-config files in `build/sdk/`. Source headers live in `sdk/include/`. |
+| `pixi run test-sdk` | Build the host libraries and run C11 and Python clients. Rust runs when `rustc` is available. |
+| `pixi run package-sdk` | Build the Linux x86-64-v3 archive, extract it, verify checksums and run all three installed clients. The archive and its checksum appear in `dist/`. |
+
+Packaging needs a C11 compiler, `pkg-config`, `rustc`, `readelf` and
+`sha256sum` in the build environment. The archive includes both license
+texts. Choose MIT or Apache-2.0.
