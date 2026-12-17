@@ -180,21 +180,32 @@ def _extract_ktx2_rgba(ktx_bin: Path, src_ktx2: Path, max_dim: int | None, tmp_d
     return im
 
 
-def _emission(material: dict, base_dir: Path, uri: str | None, ktx_bin: Path) -> tuple[float, ...]:
+def _encode_emission(image, max_tex: int, ktx_bin: Path, tmp: Path) -> bytes:
+    from PIL import Image
+
+    rgb = image.convert("RGB")
+    size = (_clamp_pot(image.width, max_tex), _clamp_pot(image.height, max_tex))
+    if rgb.size != size:
+        rgb = rgb.resize(size, Image.Resampling.LANCZOS)
+    png = tmp / "rgb.png"
+    rgb.convert("RGBA").save(png)
+    return _encode_png_to_bc7_ktx2(ktx_bin, png, tmp / "light.ktx2", True, tmp, "light")
+
+
+def _emission(material: dict, base_dir: Path, uri: str | None, ktx_bin: Path, max_tex: int):
     strength = float(material.get("extensions", {}).get("KHR_materials_emissive_strength", {}).get("emissiveStrength", 1))
     factor = tuple(float(v) * strength for v in material.get("emissiveFactor", [0, 0, 0]))
     if "emissiveTexture" not in material:
-        return factor
+        return factor, None
     if not uri:
         raise ValueError("Missing emissive texture source")
     # Inspect the original RGB. Resizing can erase detail, and glTF ignores emission alpha.
     with tempfile.TemporaryDirectory() as td:
         image = _extract_ktx2_rgba(ktx_bin, base_dir / uri, None, Path(td), "emission")
         ranges = image.getextrema()[:3]
-    if any(low != high for low, high in ranges):
-        print(f"Skipping nonuniform emission map {uri}", file=sys.stderr)
-        return (0.0, 0.0, 0.0)
-    return tuple(value * mb._SRGB_TO_LIN[low] for value, (low, _) in zip(factor, ranges))
+        if any(low != high for low, high in ranges):
+            return factor, _encode_emission(image, max_tex, ktx_bin, Path(td))
+    return tuple(value * mb._SRGB_TO_LIN[low] for value, (low, _) in zip(factor, ranges)), None
 
 
 def _encode_png_to_bc7_ktx2(ktx_bin: Path, png_path: Path, out_ktx2: Path, srgb: bool, tmp_dir: Path, tag: str) -> bytes:
@@ -388,11 +399,13 @@ def bake_bistro_mpak(gltf_path: Path, out_mpak: Path, ktx_bin: Path, max_tex: in
         alpha_cutoff = max(0.0, min(1.0, float(mdesc.get("alphaCutoff", 0.5))))
         double_sided = bool(mdesc.get("doubleSided", False))
         spec_tex = mdesc.get("extensions", {}).get("KHR_materials_specular", {}).get("specularTexture") or pbr.get("metallicRoughnessTexture")
+        em, em_map = _emission(mdesc, base_dir, uri_of(mdesc.get("emissiveTexture")), ktx_bin, max_tex)
         materials.append(
             mb.BakedMaterial(
                 albedo=(float(bc[0]), float(bc[1]), float(bc[2])),
                 roughness=rough,
-                emissive=_emission(mdesc, base_dir, uri_of(mdesc.get("emissiveTexture")), ktx_bin),
+                emissive=em,
+                emission_ktx2=em_map,
                 metallic=metal,
                 alpha_mask=alpha_mode == "MASK",
                 alpha_blend=alpha_mode == "BLEND",
@@ -477,6 +490,9 @@ def bake_bistro_mpak(gltf_path: Path, out_mpak: Path, ktx_bin: Path, max_tex: in
         entries.append((f"mesh/{idx_m}.mmesh", mb.MPAK_KIND_MMESH, blob))
     tex_cnt = 0
     for m_idx, mat in enumerate(materials):
+        if mat.emission_ktx2 is not None:
+            entries.append((f"tex/{m_idx}_emission.ktx2", mb.MPAK_KIND_MTEX, mat.emission_ktx2))
+            tex_cnt += 1
         if mat.albedo_ktx2 is not None:
             entries.append((f"tex/{m_idx}_albedo.ktx2", mb.MPAK_KIND_MTEX, mat.albedo_ktx2))
             tex_cnt += 1

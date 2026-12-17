@@ -10,9 +10,10 @@ void cs_probe(uint3 tid : SV_DispatchThreadID) {
     uint* result = (uint*)spc.bda_pick_readback + i * 7u;
     uint id, mat, slot;
     float3 p, n;
+    float3 uv_lod;
     uint ignore = spc.cursor_packed_xy;
     bool shadow = test_shadow_ray_sirius(origin, dir, ignore, spc.scene_slots);
-    bool bounce = trace_scene_ray(origin, dir, ignore, spc.scene_slots, id, p, n, mat);
+    bool bounce = trace_scene_ray(origin, dir, ignore, spc.scene_slots, id, p, n, mat, uv_lod);
     result[0] = shadow ? 1u : 0u;
     result[1] = bounce ? id : 0xFFFFFFFFu;
     result[2] = bounce ? mat : 0u;

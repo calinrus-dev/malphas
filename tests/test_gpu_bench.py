@@ -64,7 +64,7 @@ def telemetry(cmd, *, env, post=True, rt=True, **kwargs):
         info += f"SCENE_COVERAGE | sdf={401 * (1-active)} frames={submitted} last_partial=0\n"
         info += "BENCH_LIGHTS | local=0 disabled=1\n"
         if arg("--pak") == str(bistro.DEFAULT_PAK):
-            info += "SIRIUS VOSE | indexed 20478 emissive triangles\n"
+            info += "SIRIUS VOSE | indexed 20638 emissive triangles\n"
     return subprocess.CompletedProcess(cmd, 0, info, line)
 
 
@@ -174,9 +174,9 @@ class BenchTest(unittest.TestCase):
                 suite.check_scene(dict(row, **{key: 0}))
 
     def test_bistro_requires_live_emission(self):
-        row = dict(scene_id="bistro", insts=1591, tris=2829226, mats=132, meshes=1591, pbr_tex=264)
-        suite.check_scene(dict(row, emissive_triangles=20478))
-        for count in (None, 0, 20477):
+        row = dict(scene_id="bistro", insts=1591, tris=2829226, mats=132, meshes=1591, pbr_tex=266)
+        suite.check_scene(dict(row, emissive_triangles=20638))
+        for count in (None, 0, 20478):
             with self.assertRaises(RuntimeError):
                 suite.check_scene(dict(row, emissive_triangles=count))
 

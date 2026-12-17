@@ -7,6 +7,7 @@
 Texture2D<uint2> g_vis_buffer;
 
 #include "alpha_mask.slang"
+#include "emission.slang"
 
 [[vk::binding(4, 0)]]
 [[vk::image_format("rgba16f")]]
@@ -190,7 +191,8 @@ float3 trace_specular_ray_rt(float3 ro, float3 rd, float3 sun, float sun_scale, 
             uint mcnt = max(spc.bda_sirius_globals[0].pad.x, 1u);
             uint midx = (mat_id > 0u) ? ((mat_id - 1u) % mcnt) : 0u;
             GpuMaterial32 mat = ((GpuMaterial32*)spc.bda_sirius_globals[0].bda_materials)[midx];
-            alb = mat.albedo; em = mat.emissive;
+            alb = mat.albedo;
+            em = sample_emission(spc.bda_sirius_globals[0].bda_materials, midx, mat.emissive, huv, 0.0f);
             GpuMaterialTexInfo16* tinfos = (GpuMaterialTexInfo16*)(spc.bda_sirius_globals[0].bda_materials + uint64_t(MAX_GPU_MATERIALS_GPU) * 32ULL);
             GpuMaterialTexInfo16 ti = tinfos[midx];
             if ((ti.flags & 1u) != 0u && ti.albedo_slot < 4096u) {

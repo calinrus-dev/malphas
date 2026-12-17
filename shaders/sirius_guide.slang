@@ -6,15 +6,15 @@
 
 #include "mesh_flags.slang"
 #include "scene_common.slang"
-
 [[vk::constant_id(0)]] const uint SPEC_HW_RAY_QUERY   = 1u;
 [[vk::constant_id(1)]] const uint SPEC_SIRIUS_GUIDING = 1u;
 
 [[vk::binding(0, 0)]]
 Texture2D<uint2> g_vis_buffer;
 
-#ifdef USE_HW_RAY_QUERY
 #include "alpha_mask.slang"
+#include "emission.slang"
+#ifdef USE_HW_RAY_QUERY
 [[vk::binding(5, 0)]]
 RaytracingAccelerationStructure g_tlas;
 #endif
@@ -189,12 +189,14 @@ float3 unpack_rgb9e5_gpu(uint p) {
     return float3(float(p & 0x1FFu), float((p >> 9u) & 0x1FFu), float((p >> 18u) & 0x1FFu)) * scale;
 }
 
-SiriusMaterial32 load_sirius_material(uint material_id) {
+SiriusMaterial32 load_sirius_material(uint material_id, float3 uv_lod) {
     if (spc.bda_sirius_globals != nullptr && spc.bda_sirius_globals[0].bda_materials != 0ULL) {
         uint mcnt = max(spc.bda_sirius_globals[0].pad.x, 1u);
         uint idx = (material_id > 0u) ? ((material_id - 1u) % mcnt) : 0u;
         SiriusMaterial32* mats = (SiriusMaterial32*)spc.bda_sirius_globals[0].bda_materials;
-        return mats[idx];
+        SiriusMaterial32 mat = mats[idx];
+        mat.emissive = sample_emission(spc.bda_sirius_globals[0].bda_materials, idx, mat.emissive, uv_lod.xy, uv_lod.z);
+        return mat;
     }
     SiriusMaterial32 f;
     f.albedo = float3(0.72f, 0.74f, 0.78f);
@@ -361,12 +363,13 @@ bool test_shadow_ray_sirius(float3 ro, float3 rd, uint ignore_inst, uint inst_ca
 // Secondary GI bounce ray intersection: Tier 1 hardware per-triangle BVH, Tier 0 analytic fallback
 bool trace_scene_ray(
     float3 ro, float3 rd, uint ignore_inst, uint inst_cap,
-    out uint out_hit_inst, out float3 out_hit_p, out float3 out_hit_n, out uint out_hit_mat
+    out uint out_hit_inst, out float3 out_hit_p, out float3 out_hit_n, out uint out_hit_mat, out float3 out_uv_lod
 ) {
     out_hit_inst = 0u;
     out_hit_p = float3(0.0f, 0.0f, 0.0f);
     out_hit_n = float3(0.0f, 1.0f, 0.0f);
     out_hit_mat = 1u;
+    out_uv_lod = float3(0, 0, 16); // Proxies have no UVs. Sample the coarsest available mip.
 #ifdef USE_HW_RAY_QUERY
     RayDesc ray;
     ray.Origin    = ro;
@@ -400,6 +403,7 @@ bool trace_scene_ray(
             if (mesh.vertex_attr_bda != 0ULL) {
                 SiriusVertexAttr32* attrs = (SiriusVertexAttr32*)mesh.vertex_attr_bda;
                 float3 ln = attrs[i0].normal * b.x + attrs[i1].normal * b.y + attrs[i2].normal * b.z;
+                out_uv_lod = float3(attrs[i0].uv * b.x + attrs[i1].uv * b.y + attrs[i2].uv * b.z, 0);
                 out_hit_n = transform_normal_sirius(xf, ln);
             } else if (mesh.vertex_pos_bda != 0ULL) {
                 float3* verts = (float3*)mesh.vertex_pos_bda;
@@ -659,14 +663,12 @@ void cs_sirius_update(uint3 tid : SV_DispatchThreadID) {
             float3 l_dir = float3(0.0f, 0.0f, 0.0f);
             if (cos_w > 0.001f) {
                 uint h_inst, h_mat_id;
-                float3 h_p, h_n;
+                float3 h_p, h_n, h_uv_lod;
                 if (spc.bda_instances != nullptr && spc.bda_inst_meta != nullptr &&
-                    trace_scene_ray(ray_orig, rd, self_inst, trace_cap, h_inst, h_p, h_n, h_mat_id)) {
-                    SiriusMaterial32 hm = load_sirius_material(h_mat_id);
-                    // 1. Direct emissive area-light bounce (e.g. ceiling canopy / glowing panels)
+                    trace_scene_ray(ray_orig, rd, self_inst, trace_cap, h_inst, h_p, h_n, h_mat_id, h_uv_lod)) {
+                    SiriusMaterial32 hm = load_sirius_material(h_mat_id, h_uv_lod);
                     l_dir = hm.emissive;
 
-                    // 2. Direct sunlit surface bounce (with secondary shadow ray!)
                     float h_ndl = max(dot(h_n, sun), 0.0f);
                     if (h_ndl > 0.001f) {
                         bool occ = test_shadow_ray_sirius(h_p + h_n * 0.035f, sun, h_inst, trace_cap);
@@ -675,7 +677,6 @@ void cs_sirius_update(uint3 tid : SV_DispatchThreadID) {
                         }
                     }
 
-                    // 3. Multi-bounce RCPG feedback from cached Sirius cells at hit point
                     uint hc = select_sirius_cascade(h_p, g.origin, base_cell, cascade_cnt);
                     uint64_t hkey = make_spatial_guide_key(h_p, h_n, base_cell * float(1u << hc), hc);
                     LightGuideCellGPU hcell;

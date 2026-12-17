@@ -22,13 +22,15 @@ class SceneInputs(unittest.TestCase):
                    extensions={"KHR_materials_emissive_strength": {"emissiveStrength": 2}})
         with patch.object(fetch_bistro, "_extract_ktx2_rgba") as decode:
             decode.return_value.getextrema.return_value = ((255, 255), (128, 128), (0, 0), (0, 255))
-            value = fetch_bistro._emission(mat, Path("."), "light.ktx2", Path("ktx"))
+            value, data = fetch_bistro._emission(mat, Path("."), "light.ktx2", Path("ktx"), 16)
+            self.assertIsNone(data)
             self.assertIsNone(decode.call_args.args[2])
             self.assertEqual(value[::2], (1, 0))
             self.assertAlmostEqual(value[1], .431721, places=6)
             decode.return_value.getextrema.return_value = ((254, 255), (0, 0), (0, 0), (255, 255))
-            with patch("sys.stderr"):
-                self.assertEqual(fetch_bistro._emission(mat, Path("."), "sign.ktx2", Path("ktx")), (0, 0, 0))
+            with patch.object(fetch_bistro, "_encode_emission", return_value=b"pattern"):
+                result = fetch_bistro._emission(mat, Path("."), "sign.ktx2", Path("ktx"), 16)
+                self.assertEqual(result, ((1, 2, .5), b"pattern"))
 
     def test_mask_contract(self):
         flags = [0xff8000] * 132
@@ -46,7 +48,7 @@ class SceneInputs(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"scene.mpak"
-            for issue in ("ok", "legacy", "cutoff", "moved", "blend", "missing", "opaque", "no texture", "dark"):
+            for issue in ("ok", "legacy", "cutoff", "moved", "blend", "missing", "opaque", "no texture", "dark", "missing sign"):
                 words = flags.copy()
                 words[1] = {"legacy": 0x8004, "cutoff": 0xff7f04, "blend": 0xff8014,
                             "missing": 0xff8000}.get(issue, words[1])
@@ -60,9 +62,14 @@ class SceneInputs(unittest.TestCase):
                         for i in range(132)]
                 if issue == "dark":
                     mats[47].emissive = (0, 0, 0)
+                for i in (98, 99):
+                    mats[i].emissive = (1, 1, 1)
                 entries = [("materials.mmat", mb.MPAK_KIND_MMAT, mb.pack_mmat(mats)),
                            ("materials_flags.bin", mb.MPAK_KIND_MAT_FLAGS, struct.pack("<132I", *words)),
                            ("instances.minst", mb.MPAK_KIND_MINST, data)]
+                for i in (98, 99):
+                    if i != 99 or issue != "missing sign":
+                        entries.append((f"tex/{i}_emission.ktx2", mb.MPAK_KIND_MTEX, b"fixture"))
                 mb.write_mpak(entries + (textures[:-1] if issue == "no texture" else textures), path)
                 with self.subTest(issue=issue):
                     if issue == "ok":

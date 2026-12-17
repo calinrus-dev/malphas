@@ -10,6 +10,7 @@ Texture2D g_bindless_textures[];
 
 [[vk::binding(3, 0)]]
 SamplerState g_bindless_samplers[16];
+#include "emission.slang"
 
 struct AlphaVSOut {
     float4 sv_pos  : SV_Position;
@@ -67,10 +68,16 @@ float4 fs_forward_alpha(AlphaVSOut input, float4 frag_coord : SV_Position) : SV_
     float  rough  = 0.08f;
     float  alpha  = 1.0f;
     float  transmission = 0.0f;
+    float3 emission = float3(0.0f);
     if (pc.bda_sirius_globals != nullptr && pc.bda_sirius_globals[0].bda_materials != 0ULL) {
         uint mcnt = max(pc.bda_sirius_globals[0].pad.x, 1u);
         uint midx = (input.mat_id > 0u) ? ((input.mat_id - 1u) % mcnt) : 0u;
         GpuMaterial32 mat = ((GpuMaterial32*)pc.bda_sirius_globals[0].bda_materials)[midx];
+        emission = mat.emissive;
+        uint slot = emission_slot(pc.bda_sirius_globals[0].bda_materials, midx);
+        if (slot < 4096u) {
+            emission *= g_bindless_textures[NonUniformResourceIndex(slot)].Sample(g_bindless_samplers[1], input.uv).rgb;
+        }
         albedo = mat.albedo;
         rough  = clamp(mat.roughness, 0.04f, 0.90f);
         GpuMaterialTexInfo16* tinfos = (GpuMaterialTexInfo16*)(pc.bda_sirius_globals[0].bda_materials + uint64_t(MAX_GPU_MATERIALS_GPU) * 32ULL);
@@ -126,6 +133,6 @@ float4 fs_forward_alpha(AlphaVSOut input, float4 frag_coord : SV_Position) : SV_
         float3 refr_col = float3(bg_r, bg_g, bg_b) * absorb;
         diffuse = lerp(diffuse, refr_col, transmission);
     }
-    float3 col = diffuse * (1.0f - fresnel) + env * fresnel + SUN_RADIANCE * sun_scale * spec;
+    float3 col = emission + diffuse * (1.0f - fresnel) + env * fresnel + SUN_RADIANCE * sun_scale * spec;
     return float4(max(col, float3(0.0f, 0.0f, 0.0f)), alpha);
 }

@@ -18,7 +18,8 @@ SPONZA_BLEND = {21: (4, 89)}
 # Original sRGB values, before any resizing or BC7 encoding.
 BISTRO_LIGHTS = {27: (255, 255, 255), 47: (255, 145, 71), 126: (255, 117, 19), 127: (255, 1, 0),
                  128: (255, 255, 255), 129: (255, 2, 198), 130: (0, 35, 255), 131: (0, 255, 5)}
-BISTRO_EMISSIVE_TRIANGLES = 20478
+BISTRO_SIGNS = (98, 99)
+BISTRO_EMISSIVE_TRIANGLES = 20638
 
 
 def check_bistro(path):
@@ -74,6 +75,9 @@ def _check_pack(path, scene, material_count, instance_count, masks, blends):
             materials = entry("materials.mmat", mb.MPAK_KIND_MMAT, 32+32*material_count)
             require(struct.unpack_from("<QII", materials) == (mb.MMAT_MAGIC, mb.ASSET_VERSION, material_count),
                     "material header changed")
+            for i in BISTRO_SIGNS:
+                entry(f"tex/{i}_emission.ktx2", mb.MPAK_KIND_MTEX, None)
+                require(materials[48+32*i:60+32*i] == struct.pack("<3f", 1, 1, 1), f"sign {i} factor changed")
             for i, rgb in BISTRO_LIGHTS.items():
                 expected = struct.pack("<3f", *(mb._SRGB_TO_LIN[c] for c in rgb))
                 require(materials[48+32*i:60+32*i] == expected, f"emission changed for material {i}")

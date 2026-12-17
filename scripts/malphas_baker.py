@@ -46,6 +46,7 @@ VK_FORMAT_RGBA8_UNORM = 37
 VK_FORMAT_RGBA8_SRGB = 43
 VK_FORMAT_BC7_UNORM_BLOCK = 145
 VK_FORMAT_BC7_SRGB_BLOCK = 146
+VK_FORMAT_ASTC_4X4_SRGB_BLOCK = 158
 
 MPAK_KIND_MMESH = 1
 MPAK_KIND_MMAT = 2
@@ -100,6 +101,8 @@ class BakedMaterial:
     alpha_blend: bool = False
     base_alpha: float = 1.0
     transmission: float = 0.0
+    emission_ktx2: bytes | None = field(default=None, repr=False)
+    emission_passthrough: bool = False
 
 
 @dataclass
@@ -1275,7 +1278,27 @@ def load_gltf_or_glb_instanced(
         bc = pbr.get("baseColorFactor", [1.0, 1.0, 1.0, 1.0])
         rough = float(pbr.get("roughnessFactor", 0.55))
         metal = float(pbr.get("metallicFactor", 0.0))
-        em = [0.0, 0.0, 0.0] if mdesc.get("emissiveTexture") is not None else mdesc.get("emissiveFactor", [0.0, 0.0, 0.0])
+        em = mdesc.get("emissiveFactor", [0.0, 0.0, 0.0])
+        em_info = mdesc.get("emissiveTexture")
+        em_map = resolve_tex_ktx2(em_info)
+        passthrough = em_map is not None
+        if em_info is not None:
+            if em_info.get("texCoord", 0) != 0 or "KHR_texture_transform" in em_info.get("extensions", {}):
+                raise ValueError("Emission requires untransformed TEXCOORD_0")
+            if em_map is not None:
+                formats = (VK_FORMAT_RGBA8_SRGB, VK_FORMAT_BC7_SRGB_BLOCK, VK_FORMAT_ASTC_4X4_SRGB_BLOCK)
+                if len(em_map) < 104 or struct.unpack_from("<I", em_map, 12)[0] not in formats or any(em_map[44:48]):
+                    raise ValueError("Emission requires native sRGB KTX2 without supercompression")
+            else:
+                img = resolve_tex_image(em_info)
+                if img is None:
+                    raise ValueError("Missing or unsupported emission image")
+                iw, ih, rgba = img
+                tw, th = _nearest_pot(iw, max_tex_size), _nearest_pot(ih, max_tex_size)
+                rgba = bytearray(rgba)  # This image can also supply base alpha.
+                rgba[3::4] = b"\xff" * (iw * ih)
+                px = _resize_rgba(iw, ih, rgba, tw, th)
+                em_map = pack_ktx2(tw, th, True, px, compress_bc7=False)
         em_ext = mdesc.get("extensions", {}).get("KHR_materials_emissive_strength", {})
         em_str = float(em_ext.get("emissiveStrength", 1.0))
         alpha_mode = str(mdesc.get("alphaMode", "OPAQUE")).upper()
@@ -1344,6 +1367,8 @@ def load_gltf_or_glb_instanced(
                 roughness=rough,
                 emissive=(float(em[0]) * em_str, float(em[1]) * em_str, float(em[2]) * em_str),
                 metallic=metal,
+                emission_ktx2=em_map,
+                emission_passthrough=passthrough,
                 albedo_mtex=albedo_mtex,
                 nrm_arm_mtex=nrm_arm_mtex,
                 albedo_ktx2=albedo_ktx2,
@@ -1505,9 +1530,12 @@ def load_gltf_or_glb_instanced(
             else:
                 normals = compute_smooth_normals(positions, indices)
 
+            mat_idx = int(prim.get("material", 0)) + 1
             if "TEXCOORD_0" in attrs:
                 uv_raw = _decode_accessor(gltf, buffers, int(attrs["TEXCOORD_0"]))
                 uvs = [(u[0], u[1]) for u in uv_raw]
+            elif 0 < mat_idx <= len(materials) and materials[mat_idx - 1].emission_ktx2:
+                raise ValueError("Emission texture requires TEXCOORD_0 on its primitive")
             else:
                 uvs = [(p[0] + 0.5, p[2] + 0.5) for p in positions]
 
@@ -1531,7 +1559,6 @@ def load_gltf_or_glb_instanced(
             else:
                 tangents = compute_tangents(positions, normals, uvs, indices)
 
-            mat_idx = int(prim.get("material", 0)) + 1
             sub_name = mname if pi == 0 else f"{mname}_{pi}"
             new_id = len(meshes)
             skin_blob: bytes | None = None
@@ -2001,10 +2028,10 @@ def bake_gltf_to_mpak(
 
     if lights:
         entries.append(("lights.bin", MPAK_KIND_LIGHTS, b"".join(lights)))
-        if not instanced:
-            # Flattened vertex positions are already in the same world as the lights.
-            identity = _mat4_to_row3x4(_mat4_ident())
-            instances = [BakedInstance(identity, i, mesh.material_index) for i, mesh in enumerate(meshes)]
+    if not instanced and (lights or any(m.emission_ktx2 for m in materials)):
+        # Keep world-space light positions and textured emitters out of the studio layout.
+        identity = _mat4_to_row3x4(_mat4_ident())
+        instances = [BakedInstance(identity, i, mesh.material_index) for i, mesh in enumerate(meshes)]
     if instances:
         entries.append(("instances.minst", MPAK_KIND_MINST, pack_minst(instances)))
 
@@ -2030,6 +2057,11 @@ def bake_gltf_to_mpak(
     embedded_tex = 0
     ktx2_pass = 0
     for midx, mat in enumerate(materials[:MAX_GPU_MATERIALS]):
+        if mat.emission_ktx2 is not None:
+            entries.append((f"tex/{midx}_emission.ktx2", MPAK_KIND_MTEX, mat.emission_ktx2))
+            tex_count += 1
+            embedded_tex += 1
+            ktx2_pass += int(mat.emission_passthrough)
         has_alb = (mat.albedo_ktx2 is not None) or (mat.albedo_mtex is not None)
         has_nrm = (mat.nrm_arm_ktx2 is not None) or (mat.nrm_arm_mtex is not None)
         synth_alb = synth_nrm = None

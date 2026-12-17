@@ -9,6 +9,7 @@ ConstantBuffer<FramePushConstants128> pc;
 Texture2D<uint2> g_vis_buffer;
 
 #include "alpha_mask.slang"
+#include "emission.slang"
 
 #ifdef USE_HW_RAY_QUERY
 [[vk::binding(5, 0)]]
@@ -597,6 +598,8 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
             uint midx = (material_id > 0u) ? ((material_id - 1u) % mcnt) : 0u;
             GpuMaterialTexInfo16* tinfos = (GpuMaterialTexInfo16*)(pc.bda_sirius_globals[0].bda_materials + uint64_t(MAX_GPU_MATERIALS_GPU) * 32ULL);
             GpuMaterialTexInfo16 ti = tinfos[midx];
+            uint slot = emission_slot(pc.bda_sirius_globals[0].bda_materials, midx);
+            if (slot < 4096u) mat.emissive *= sample_bindless_pbr(slot, surf_uv, duv_dx, duv_dy).rgb;
             float2 suv = surf_uv * ti.uv_scale;
             float2 sdx = duv_dx  * ti.uv_scale;
             float2 sdy = duv_dy  * ti.uv_scale;

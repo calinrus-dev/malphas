@@ -82,7 +82,8 @@ int32_t malphas_vk_tex_load_from_mpak(
     struct MalphasVkRenderer* r,
     const MalphasMpakView*    mpak,
     uint32_t                  material_count,
-    GpuMaterialTexInfo16*     out_tex_info
+    GpuMaterialTexInfo16*     out_tex_info,
+    uint32_t*                 emission_slots
 );
 void malphas_vk_tex_destroy_all(struct MalphasVkRenderer* r);
 
