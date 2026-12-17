@@ -285,6 +285,8 @@ Sirius GI uses radiance-cached path guiding. Compare [the Mojo implementation](.
 
 ## Skeletal & Morph-Target Animation Data Flow
 
+The baker uses glTF node weights when present and mesh defaults otherwise. Instances share a primitive only when their initial weights match. Flattening transforms position deltas without translation and applies the base normal's inverse transpose and normalization factor to normal deltas. The baker rejects more than eight targets per primitive or 16 animated meshes per scene. Split larger scenes before export.
+
 Each joint channel stores one time and one four-float value per key. A three-component translation or scale has a zero fourth component. This layout carries neither an interpolation tag nor cubic tangents. The baker accepts dense linear channels only. The C and Mojo samplers normalize linearly blended rotation quaternions.
 
 ```text
