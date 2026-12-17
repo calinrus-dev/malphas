@@ -1,0 +1,65 @@
+# From glTF to a checked scene pack
+
+The [offline baker](../scripts/malphas_baker.py) reads a GLB or glTF document and writes an MPAK archive. Use the same small scene to check the tool, the asset and the renderer separately. Keep the source files and a known working pack until all three checks pass.
+
+## Bake the reference asset
+
+Start at the repository root with the [Pixi environment](../README.md#quick-start). These commands write under `build/assets`. Choose different names if you already use these files.
+
+```bash
+mkdir -p build/assets
+pixi run baker --in assets/malphas_sanctum.glb --out build/assets/example.mpak
+pixi run baker --inspect build/assets/example.mpak
+pixi run baker --in assets/malphas_sanctum.glb --out build/assets/instanced.mpak --instanced
+pixi run baker --inspect build/assets/instanced.mpak
+```
+
+Read the `PASS BAKER` and `MPAK OK` lines together. The checked-in [Sanctum source](../assets/malphas_sanctum.glb) gives the following counts with the default texture size.
+
+| Output | Meshes | Instances | Materials | Textures | Archive entries |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `example.mpak` | 11 | 0 | 10 | 20 | 34 |
+| `instanced.mpak` | 11 | 11 | 10 | 20 | 35 |
+
+The extra entry is `instances.minst`. This scene does not reduce the mesh count. To measure reuse, reference one mesh from several nodes and compare the number of unique primitives with the number of placements. Archive inspection checks the archive header and table-of-contents checksum. Compare the rendered result with the source separately.
+
+## Choose an export path
+
+- **Default** · The baker applies each node transform to mesh geometry. A repeated mesh can consume multiple output slots. A mirrored transform also changes winding.
+- **Instanced** · Use `--instanced` to store one mesh per source mesh and primitive pair plus a transform for each placement. Count unique primitives and placements separately. Check per-node deformation before relying on reuse.
+- **Scale** · Keep source units when aligning assets with lights, collision shapes or motion. For a static preview, `--normalize-unit` rescales flattened geometry. The instanced path skips this operation. Normalize in the authoring tool if placements must stay instanced.
+- **Textures** · `--max-tex-size` defaults to 256 for decoded textures. Start with a power of two. PNG decoding is built in. Check Pillow availability for JPEG and WebP. A KTX2 payload can follow a separate pass-through path.
+
+## Prepare a new asset
+
+1. Keep external buffers and image files at the paths referenced by the glTF. Pick one root scene and identify a known object, its expected bounds and its material.
+2. Triangulate before export. The importer visits `TRIANGLES` primitives. A mixed document can lose lines, strips or fans while other geometry still bakes.
+3. Assign materials explicitly, including metallic and roughness factors. Use the first UV set. Compare two materials sharing an image with different tints and repeat with reversed material order.
+4. Keep output within 2,048 meshes and 512 material entries. Count the declared materials, including unused ones. Split larger scenes or reduce duplication before baking. Check counts even after a successful exit.
+5. For a skinned model, keep joint animation keys dense and `LINEAR`. Resample `STEP` and `CUBICSPLINE` clips before exporting. Check the first and last poses. The importer slices joint lists at 256, morph targets at eight per primitive and animation inputs at 16 clips.
+6. Compare a deformed vertex before and after a node scale. Check the node weight against the mesh default. A correct rest pose can conceal an incorrect morph displacement.
+
+## Inspect the result in Player
+
+Build the Linux host and use the exact pack selected for the comparison. The `run-player` task supplies its own showcase path. The direct host command below selects the file you just baked.
+
+```bash
+pixi run build-shaders
+pixi run build-player
+pixi run build-pal
+./build/verify/pal_posix --core build/host-player/libmalphas_core.so --shaders build/shaders --pak build/assets/example.mpak
+```
+
+Use a Vulkan desktop. Repeat with `instanced.mpak` from the same camera. Check silhouettes, mirrored faces, materials, UV seams, shadows and animation. Static `KHR_lights_punctual` nodes can replace the default sun and Player spot. Compare lighting with matched inputs. The showcase task uses dedicated mesh flags, so a direct import may look different even when the object counts match.
+
+## Diagnose the first mismatch
+
+| Symptom | Next check |
+| --- | --- |
+| The reference fails before your model is read | Run `pixi run test-baker`. Check the submodules, environment and source path. |
+| An archive opens but an object is missing | Compare primitive modes, active scene roots and mesh counts. Check the flattened and instanced exports separately. |
+| Colors change after sorting materials | Compare the explicit factors and UV set. Repeat with a separate copy of the image for each tint to isolate shared-image handling. |
+| A character looks right only at rest | Check joint order, interpolation, morph targets, weights and the node's linear transform. |
+| Workbench shows the wrong mesh after opening a scene | Reopen with the original pack and mesh ordering. [Workbench](WORKBENCH.md) saves slot references. |
+
+For a reproducible report, include the smallest redistributable source, exact command, counts, expected and actual output, camera, selected pack and revision. Keep raw production assets out of the report.
