@@ -6,7 +6,7 @@ from ecs.slab import (
     COL_WORLD_X,
     COL_WORLD_Y,
     COL_WORLD_Z,
-    COMP_DISABLED,
+    COMP_DISABLED, COMP_HIERARCHY,
     COMP_PREFAB,
     COMP_RENDER,
     COMP_TRANSFORM,
@@ -401,9 +401,13 @@ def ecs_spawn_primitive(
 ) -> UInt64:
     """Data-oriented 1-click entity spawner (pure ECS component bundles, zero OOP nodes)."""
     var parent = parent_id if (parent_id != INVALID_ENTITY and ecs_is_alive(world, parent_id)) else INVALID_ENTITY
+    # Without a hierarchy column, the ECS ignores the parent even when it is alive.
+    var mask = COMP_TRANSFORM | COMP_WORLD
+    if parent != INVALID_ENTITY:
+        mask |= COMP_HIERARCHY
 
     if prim_kind == PRIM_POINT_LIGHT or prim_kind == PRIM_SPOT_LIGHT or prim_kind == PRIM_DIR_LIGHT:
-        var eid = ecs_spawn_archetype(world, alloc_fn, free_fn, COMP_TRANSFORM | COMP_WORLD, 0, parent, px, py, pz)
+        var eid = ecs_spawn_archetype(world, alloc_fn, free_fn, mask, 0, parent, px, py, pz)
         if eid == INVALID_ENTITY:
             return INVALID_ENTITY
         _init_spawn_world_pos(world, eid, px, py, pz)
@@ -417,7 +421,7 @@ def ecs_spawn_primitive(
         return eid
 
     if prim_kind == PRIM_CAMERA:
-        var eid = ecs_spawn_archetype(world, alloc_fn, free_fn, COMP_TRANSFORM | COMP_WORLD, 0, parent, px, py, pz)
+        var eid = ecs_spawn_archetype(world, alloc_fn, free_fn, mask, 0, parent, px, py, pz)
         if eid == INVALID_ENTITY:
             return INVALID_ENTITY
         _init_spawn_world_pos(world, eid, px, py, pz)
@@ -426,7 +430,7 @@ def ecs_spawn_primitive(
         return eid
 
     if prim_kind == PRIM_EMPTY_GROUP:
-        var eid = ecs_spawn_archetype(world, alloc_fn, free_fn, COMP_TRANSFORM | COMP_WORLD, 0, parent, px, py, pz)
+        var eid = ecs_spawn_archetype(world, alloc_fn, free_fn, mask, 0, parent, px, py, pz)
         if eid != INVALID_ENTITY:
             _init_spawn_world_pos(world, eid, px, py, pz)
         return eid
@@ -449,7 +453,7 @@ def ecs_spawn_primitive(
         mesh_id = 0; sx = 6.0; sy = 0.08; sz = 6.0; mat_id = 4
 
     var eid = ecs_spawn_archetype(
-        world, alloc_fn, free_fn, COMP_TRANSFORM | COMP_WORLD | COMP_RENDER, 0, parent,
+        world, alloc_fn, free_fn, mask | COMP_RENDER, 0, parent,
         px, py, pz, 0.0, 0.0, 0.0, sx, sy, sz, 0.0, mat_id, 0.0, mesh_id,
     )
     if eid == INVALID_ENTITY:

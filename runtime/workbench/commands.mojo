@@ -32,7 +32,7 @@ from ecs.world import (
     ecs_despawn_recursive,
     ecs_get_component_field_range, ecs_get_planar_leaf_ptr,
     ecs_get_telemetry,
-    ecs_is_alive,
+    ecs_is_alive, ecs_propagate_waves,
     ecs_set_local_pos,
     ecs_set_typed,
     ecs_spawn_from_prefab,
@@ -71,7 +71,7 @@ from workbench.scene_color import write_scene_color
 from workbench.mesh_sources import change_mesh
 from workbench.mesh_edits import CMD_REPLACE_MESH, replace_mesh, _cmd_duplicate_entity
 from workbench.arrange import CMD_ALIGN, CMD_DISTRIBUTE, arrange_selection
-from workbench.hierarchy_move import scene_reparent
+from workbench.hierarchy_move import scene_reparent, tree_parent
 from workbench.hierarchy_groups import scene_group
 from workbench.play_session import (
     OPEN_SCENE_ACTION, build_mscene_camera, restore_scene_camera,
@@ -729,6 +729,11 @@ def editor_dispatch_command(
             return CommandResult.fail(CMD_ERR_FAILED)
         if state.meshes.published and cmd.arg0 <= 6:
             _ = change_mesh(state.ecs, sp, Int(state.meshes.slots[Int(cmd.arg0) - 1]))
+        if tree_parent(state.ecs, sp) != state.ecs.root_entity_id or state.ecs.wave_slots()[unsafe_offset=Int(entity_index(sp))] == 0:
+            _ = ecs_despawn_recursive(state.ecs, sp)
+            return CommandResult.fail()
+        # A following group or focus command can read the world position before the next tick.
+        _ = ecs_propagate_waves(state.ecs, True)
         editor_set_expanded(state, state.ecs.root_entity_id, True)
         state.selected_entity_id = sp
         if state.mode == EDITOR_MODE_EDIT and cmd.arg1 == 0:
