@@ -274,6 +274,44 @@ def main() raises:
     assert_true(command(state, frame, CMD_REDO))
     assert_equal(scene_color(state.ecs, cube, ids, COLOR_ALBEDO), UInt32(0xEEDDCCFF))
 
+    # An explicit invalid target must never change the selected entity or history.
+    var selected = state.selected_entity_id
+    var index = String(UInt32(selected))
+    var revision = state.undo.serial
+    var writes = state.ai.tool_exec_count
+    var pending = state.ai.agent_burst_armed
+    for raw in [
+        String("999999"), String("null"), String("-1"), String("0"), String('"1"'),
+        String("4294967296"), String("4294967297"), String("18446744073709551616"),
+        index + String(".0"), index + String("e2"), String("0") + index, index + String("abc"),
+    ]:
+        var body = String('{"tool":"set_transform","x":17,"entity_id":') + raw + String('}')
+        assert_true(not tool(state, frame, body))
+    for op in ["delete_entity", "spawn_child", "duplicate_entity", "set_selection", "toggle_velocity", "add_coverage"]:
+        assert_true(not tool(state, frame, String('{"tool":"') + String(op) + String('","entity_id":999999}')))
+    assert_true(not tool(state, frame, String('{"tool":"set_field","entity_id":null,"comp_id":0,"field_idx":0,"value":51}')))
+    assert_true(not tool(state, frame, String('{"tool":"set_color","target":"albedo","hex":"#FFFFFF","entity_id":-2}')))
+    assert_true(not tool(state, frame, String('{"tool":"set_field","comp_id":4294967296,"field_idx":0,"value":13}')))
+    assert_true(not tool(state, frame, String('{"tool":"set_field","comp_id":0,"field_idx":4294967296,"value":14}')))
+    assert_true(not tool(state, frame, String('{"tool":"set_field","comp_id":0,"field_idx":0.5,"value":15}')))
+    assert_true(not tool(state, frame, String('{"tool":"set_visibility","visible":4294967296}')))
+    assert_true(not tool(state, frame, String('{"tool":"checkpoint_restore","id":4294967296}')))
+    var duplicate = String('{"tool":"delete_entity","entity_id":') + index + String(',"entity_id":1234}')
+    assert_true(not tool(state, frame, duplicate))
+    assert_equal(state.selected_entity_id, selected)
+    assert_equal(state.undo.serial, revision)
+    assert_equal(state.ai.tool_exec_count, writes)
+    assert_equal(state.ai.agent_burst_armed, pending)
+    assert_equal(_value(state, selected, 0, 0), Float32(0))
+    assert_true(tool(state, frame, String('{"tool":"set_selection","entity_id":0}')))
+    assert_equal(state.selected_entity_id, UInt64(0))
+    assert_true(tool(state, frame, String('{"tool":"set_selection","entity_id": ') + index + String(' }')))
+    assert_equal(state.selected_entity_id, selected)
+    assert_true(tool(state, frame, String('{"tool":"set_transform","meta":{"entity_id":-1},"x":7}')))
+    assert_equal(_value(state, selected, 0, 0), Float32(7))
+    assert_true(command(state, frame, CMD_UNDO))
+    assert_equal(_value(state, selected, 0, 0), Float32(0))
+
     # Glyph cells must end in three dots before the ID and visibility column.
     var glyphs = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(mem))
     for scale in [Float32(1), Float32(1.25), Float32(1.5), Float32(2)]:

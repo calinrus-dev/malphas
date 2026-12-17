@@ -1,4 +1,5 @@
 from std.utils import StaticTuple
+from workbench.tool_args import find_argument as _json_find_val_start, read_uint32
 from abi.host import (
     AI_STATE_STREAMING,
     AI_STATE_THINKING,
@@ -100,59 +101,6 @@ comptime SPATIAL_GRID_W: Int = 24
 comptime SPATIAL_GRID_H: Int = 12
 
 
-# String- and Depth-Aware Freestanding JSON Extractors (Zero Hijacking)
-@always_inline
-def _is_ws(c: UInt8) -> Bool:
-    return c == 32 or c == 9 or c == 10 or c == 13
-
-
-def _json_find_val_start(
-    ptr: Pointer[UInt8, ImmutAnyOrigin], length: Int, key: StringSlice
-) -> Int:
-    """Scans top-level JSON object keys respecting string quotes & escapes."""
-    var kb = key.as_bytes()
-    var klen = len(kb)
-    if klen == 0 or length < klen + 4:
-        return -1
-    var i = 0
-    var depth = 0
-    while i < length:
-        var c = ptr[unsafe_offset=i]
-        if c == 34:  # '"'
-            var ks = i + 1
-            i += 1
-            while i < length and ptr[unsafe_offset=i] != 34:
-                if ptr[unsafe_offset=i] == 92 and i + 1 < length:
-                    i += 2
-                else:
-                    i += 1
-            if i >= length:
-                return -1
-            var slen = i - ks
-            i += 1
-            var p = i
-            while p < length and _is_ws(ptr[unsafe_offset=p]):
-                p += 1
-            if p < length and ptr[unsafe_offset=p] == 58 and depth == 1 and slen == klen:
-                var eq = True
-                for j in range(klen):
-                    if ptr[unsafe_offset=ks + j] != kb[j]:
-                        eq = False
-                        break
-                if eq:
-                    p += 1
-                    while p < length and _is_ws(ptr[unsafe_offset=p]):
-                        p += 1
-                    return p
-            continue
-        if c == 123 or c == 91:  # '{' '['
-            depth += 1
-        elif (c == 125 or c == 93) and depth > 0:
-            depth -= 1
-        i += 1
-    return -1
-
-
 def _json_get_str(
     ptr: Pointer[UInt8, ImmutAnyOrigin], length: Int, key: StringSlice,
     out_buf: Pointer[UInt8, MutUntrackedOrigin], out_cap: Int,
@@ -228,19 +176,16 @@ def _json_get_f32(
 
 
 def _json_get_u32(
-    ptr: Pointer[UInt8, ImmutAnyOrigin], length: Int, key: StringSlice, mut out_val: UInt32
+    ptr: Pointer[UInt8, ImmutAnyOrigin], length: Int, key: StringSlice, mut out_val: UInt32,
+    optional: Bool = False,
 ) -> Bool:
-    var p = _json_find_val_start(ptr, length, key)
-    if p < 0 or p >= length:
+    var offset = _json_find_val_start(ptr, length, key, True)
+    if offset == -1:
+        return optional
+    var value = read_uint32(ptr, length, offset)
+    if value < 0:
         return False
-    var acc: UInt64 = 0
-    var digits = 0
-    while p < length and ptr[unsafe_offset=p] >= 48 and ptr[unsafe_offset=p] <= 57:
-        acc = acc * 10 + UInt64(ptr[unsafe_offset=p] - 48)
-        digits += 1; p += 1
-    if digits == 0:
-        return False
-    out_val = UInt32(acc & 0xFFFFFFFF)
+    out_val = UInt32(value)
     return True
 
 
@@ -257,14 +202,14 @@ def _bytes_eq(ptr: Pointer[UInt8, ImmutAnyOrigin], length: Int, lit: StringSlice
 def _resolve_entity_arg(
     state: EditorWorldState, ptr: Pointer[UInt8, ImmutAnyOrigin], length: Int
 ) -> UInt64:
-    var idx_u32: UInt32 = 0
-    if _json_get_u32(ptr, length, "entity_id", idx_u32):
-        if idx_u32 > 0 and idx_u32 < state.ecs.max_entities:
-            var rec = state.ecs.entities()[unsafe_offset=Int(idx_u32)]
-            if rec.is_alive():
-                return make_entity_id(idx_u32, rec.generation)
+    var offset = _json_find_val_start(ptr, length, "entity_id", True)
+    if offset == -1:
+        return state.selected_entity_id
+    var index = read_uint32(ptr, length, offset)
+    if index <= 0 or index >= Int(state.ecs.max_entities):
         return INVALID_ENTITY
-    return state.selected_entity_id
+    var rec = state.ecs.entities()[unsafe_offset=index]
+    return make_entity_id(UInt32(index), rec.generation) if rec.is_alive() else INVALID_ENTITY
 
 
 def _err_str(code: UInt32) -> StaticString:
@@ -516,6 +461,17 @@ def ai_execute_tool_json(
 
     # Mutating / stateful tools -> construct EditorCommand(CMD_SRC_AGENT) & dispatch!
     var cmd = EditorCommand.make(0, CMD_SRC_AGENT)
+    # Missing targets may use the selection. Reject invalid explicit IDs before dispatch
+    # so a bad request cannot change the selection, its history or an agent checkpoint.
+    var target = _resolve_entity_arg(state, req_ptr, req_len)
+    if target == INVALID_ENTITY:
+        var offset = _json_find_val_start(req_ptr, req_len, "entity_id", True)
+        var clear = _bytes_eq(tim, tlen, "set_selection") and read_uint32(req_ptr, req_len, offset) == 0
+        if offset != -1 and not clear:
+            fmt_str(out_res, pos, out_cap, "{\"ok\":false,\"error\":\"invalid_entity\"}")
+            if pos < out_cap:
+                out_res[unsafe_offset=pos] = 0
+            return 0
     var known = True
     if _bytes_eq(tim, tlen, "spawn_entity"):
         cmd.kind = CMD_SPAWN
@@ -567,28 +523,28 @@ def ai_execute_tool_json(
         _ = name.unsafe_ptr()
     elif _bytes_eq(tim, tlen, "spawn_child"):
         cmd.kind = CMD_SPAWN_CHILD
-        cmd.entity_id = _resolve_entity_arg(state, req_ptr, req_len)
+        cmd.entity_id = target
     elif _bytes_eq(tim, tlen, "duplicate_entity"):
         cmd.kind = CMD_DUPLICATE
-        cmd.entity_id = _resolve_entity_arg(state, req_ptr, req_len)
+        cmd.entity_id = target
     elif _bytes_eq(tim, tlen, "delete_entity"):
         cmd.kind = CMD_DELETE
-        cmd.entity_id = _resolve_entity_arg(state, req_ptr, req_len)
+        cmd.entity_id = target
     elif _bytes_eq(tim, tlen, "set_transform"):
         cmd.kind = CMD_SET_TRANSFORM
-        cmd.entity_id = _resolve_entity_arg(state, req_ptr, req_len)
+        cmd.entity_id = target
         if _json_get_f32(req_ptr, req_len, "x", cmd.f0): cmd.flags |= CMD_FLAG_HAS_X
         if _json_get_f32(req_ptr, req_len, "y", cmd.f1): cmd.flags |= CMD_FLAG_HAS_Y
         if _json_get_f32(req_ptr, req_len, "z", cmd.f2): cmd.flags |= CMD_FLAG_HAS_Z
         if _json_get_f32(req_ptr, req_len, "scale", cmd.f3): cmd.flags |= CMD_FLAG_HAS_SCALE
         if _json_get_f32(req_ptr, req_len, "yaw", cmd.f4): cmd.flags |= CMD_FLAG_HAS_YAW
     elif _bytes_eq(tim, tlen, "add_coverage"):
-        cmd.entity_id = _resolve_entity_arg(state, req_ptr, req_len)
+        cmd.entity_id = target
         known = cmd.entity_id != INVALID_ENTITY
         cmd.kind = CMD_ATTACH_SCENE_COMP
         cmd.arg0 = 6
     elif _bytes_eq(tim, tlen, "set_coverage"):
-        cmd.entity_id = _resolve_entity_arg(state, req_ptr, req_len)
+        cmd.entity_id = target
         var cid = rhi_lookup_scene_comp_ids(state.ecs).coverage_cid
         known = cmd.entity_id != INVALID_ENTITY and cid >= 0
         cmd.arg0 = UInt32(max(cid, 0))
@@ -613,7 +569,7 @@ def ai_execute_tool_json(
         _ = buf.unsafe_ptr()
     elif _bytes_eq(tim, tlen, "set_field"):
         cmd.kind = CMD_SET_FIELD_F32
-        cmd.entity_id = _resolve_entity_arg(state, req_ptr, req_len)
+        cmd.entity_id = target
         var ok_a = _json_get_u32(req_ptr, req_len, "comp_id", cmd.arg0)
         var ok_b = _json_get_u32(req_ptr, req_len, "field_idx", cmd.arg1)
         var ok_v = _json_get_f32(req_ptr, req_len, "value", cmd.f0)
@@ -621,18 +577,18 @@ def ai_execute_tool_json(
             known = False
     elif _bytes_eq(tim, tlen, "toggle_velocity"):
         cmd.kind = CMD_TOGGLE_VELOCITY
-        cmd.entity_id = _resolve_entity_arg(state, req_ptr, req_len)
+        cmd.entity_id = target
     elif _bytes_eq(tim, tlen, "toggle_data"):
         cmd.kind = CMD_TOGGLE_DATA
-        cmd.entity_id = _resolve_entity_arg(state, req_ptr, req_len)
+        cmd.entity_id = target
     elif _bytes_eq(tim, tlen, "set_selection"):
         cmd.kind = CMD_SET_SELECTION
-        cmd.entity_id = _resolve_entity_arg(state, req_ptr, req_len)
+        cmd.entity_id = target
     elif _bytes_eq(tim, tlen, "set_visibility"):
         cmd.kind = CMD_SET_VISIBILITY
-        cmd.entity_id = _resolve_entity_arg(state, req_ptr, req_len)
+        cmd.entity_id = target
         cmd.arg0 = 2
-        _ = _json_get_u32(req_ptr, req_len, "visible", cmd.arg0)
+        known = _json_get_u32(req_ptr, req_len, "visible", cmd.arg0, True)
     elif _bytes_eq(tim, tlen, "set_camera"):
         cmd.kind = CMD_SET_CAMERA
         if _json_get_f32(req_ptr, req_len, "yaw", cmd.f0): cmd.flags |= CMD_FLAG_HAS_X
@@ -649,7 +605,7 @@ def ai_execute_tool_json(
         if _json_get_f32(req_ptr, req_len, "ortho_zoom", cmd.f5): cmd.flags |= CMD_FLAG_HAS_YAW
     elif _bytes_eq(tim, tlen, "focus_selected"):
         cmd.kind = CMD_FOCUS_SELECTED
-        cmd.entity_id = _resolve_entity_arg(state, req_ptr, req_len)
+        cmd.entity_id = target
     elif _bytes_eq(tim, tlen, "set_view_mode"):
         cmd.kind = CMD_SET_VIEW_MODE
         var mbuf = StaticTuple[UInt8, 16](fill=0)
@@ -660,7 +616,9 @@ def ai_execute_tool_json(
         _ = mbuf[0]
     elif _bytes_eq(tim, tlen, "set_theme"):
         cmd.kind = CMD_SET_THEME
-        if _json_get_u32(req_ptr, req_len, "light", cmd.arg0): cmd.flags |= CMD_FLAG_HAS_LIGHT
+        if _json_find_val_start(req_ptr, req_len, "light") >= 0:
+            known = _json_get_u32(req_ptr, req_len, "light", cmd.arg0)
+            cmd.flags |= CMD_FLAG_HAS_LIGHT
         var hbuf = StaticTuple[UInt8, 16](fill=0)
         var hp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=hbuf)))
         var hlen = _json_get_str(req_ptr, req_len, "accent_hex", hp, 16)
@@ -669,7 +627,7 @@ def ai_execute_tool_json(
         _ = hbuf[0]
     elif _bytes_eq(tim, tlen, "set_color"):
         cmd.kind = CMD_SET_COLOR
-        cmd.entity_id = _resolve_entity_arg(state, req_ptr, req_len)
+        cmd.entity_id = target
         var buf = Array[UInt8, 16](fill=0)
         var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
         var src = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ptr))
@@ -703,7 +661,7 @@ def ai_execute_tool_json(
     elif _bytes_eq(tim, tlen, "checkpoint_restore"):
         cmd.kind = CMD_CHECKPOINT_RESTORE
         cmd.arg0 = 0
-        _ = _json_get_u32(req_ptr, req_len, "id", cmd.arg0)
+        known = _json_get_u32(req_ptr, req_len, "id", cmd.arg0, True)
     elif _bytes_eq(tim, tlen, "play_toggle"):
         cmd.kind = CMD_PLAY_TOGGLE
     elif _bytes_eq(tim, tlen, "play_stop"):
@@ -715,10 +673,11 @@ def ai_execute_tool_json(
     elif _bytes_eq(tim, tlen, "set_sirius_gi"):
         cmd.kind = CMD_SET_SIRIUS_GI
         cmd.arg0 = 2
-        _ = _json_get_u32(req_ptr, req_len, "enabled", cmd.arg0)
+        known = _json_get_u32(req_ptr, req_len, "enabled", cmd.arg0, True)
     elif _bytes_eq(tim, tlen, "set_animation"):
         cmd.kind = CMD_SET_ANIM
-        _ = _json_get_u32(req_ptr, req_len, "slot", cmd.arg0); _ = _json_get_u32(req_ptr, req_len, "action", cmd.arg1)
+        known = _json_get_u32(req_ptr, req_len, "slot", cmd.arg0, True)
+        known &= _json_get_u32(req_ptr, req_len, "action", cmd.arg1, True)
         _ = _json_get_f32(req_ptr, req_len, "value", cmd.f0)
         cmd.f1 = Float32(0.25) if cmd.arg1 == 1 else Float32(0.0)
         _ = _json_get_f32(req_ptr, req_len, "blend", cmd.f1); _ = _json_get_f32(req_ptr, req_len, "weight", cmd.f1)
