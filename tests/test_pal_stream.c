@@ -3,6 +3,7 @@
 #endif
 
 #include "pal_stream.h"
+#include "pal_file.h"
 #include "vk_mesh.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,6 +13,8 @@
   #include <process.h>
   #define GET_PID() ((unsigned)_getpid())
 #else
+  #include <signal.h>
+  #include <sys/resource.h>
   #include <unistd.h>
   #define GET_PID() ((unsigned)getpid())
 #endif
@@ -50,12 +53,37 @@ static int write_synthetic_mpak(const char* path, uint8_t** out_ref, size_t* out
     hdr.toc_checksum = malphas_fnv1a_64(buf + off_toc, sizeof(toc));
     memcpy(buf, &hdr, sizeof(hdr));
 
-    FILE* f = fopen(path, "wb");
-    if (!f) { free(buf); return -2; }
-    if (fwrite(buf, 1u, total_sz, f) != total_sz) { fclose(f); free(buf); return -3; }
-    fclose(f);
+    if (malphas_write_file(path, buf, total_sz, 0u) != 0) { free(buf); return -2; }
     *out_ref  = buf;
     *out_size = total_sz;
+    return 0;
+}
+
+static int check_failed_replacement(const char* path) {
+    CHECK(malphas_write_file(path, "previous", 8u, 0u) == 0, "create original");
+#if defined(_WIN32)
+    /* Keep the destination open without FILE_SHARE_DELETE. */
+    HANDLE held = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0u, NULL);
+    CHECK(held != INVALID_HANDLE_VALUE, "hold destination");
+    const int32_t result = malphas_write_file(path, "replacement", 11u, 0u);
+    CHECK(CloseHandle(held), "release destination");
+#else
+    /* Force a real short write followed by EFBIG in this process only. */
+    struct rlimit original;
+    CHECK(getrlimit(RLIMIT_FSIZE, &original) == 0, "get file limit");
+    struct rlimit limited = original;
+    limited.rlim_cur = 3u;
+    void (*prior)(int) = signal(SIGXFSZ, SIG_IGN);
+    CHECK(prior != SIG_ERR && setrlimit(RLIMIT_FSIZE, &limited) == 0, "limit file size");
+    const int32_t result = malphas_write_file(path, "replacement", 11u, 0u);
+    CHECK(setrlimit(RLIMIT_FSIZE, &original) == 0 && signal(SIGXFSZ, prior) != SIG_ERR, "restore limit");
+#endif
+    CHECK(result != 0, "report failed replacement");
+    FILE* file = fopen(path, "rb");
+    CHECK(file != NULL, "open previous file");
+    char bytes[9];
+    const size_t n = fread(bytes, 1u, sizeof(bytes), file);
+    CHECK(fclose(file) == 0 && n == 8u && memcmp(bytes, "previous", 8u) == 0, "preserve previous bytes");
     return 0;
 }
 
@@ -67,6 +95,7 @@ int main(void) {
     snprintf(tmp_path, sizeof(tmp_path), "/tmp/malphas_stream_test_%u.mpak", GET_PID());
 #endif
 
+    CHECK(check_failed_replacement(tmp_path) == 0, "failed replacement");
     uint8_t* ref_pak = NULL;
     size_t   pak_sz  = 0u;
     CHECK(write_synthetic_mpak(tmp_path, &ref_pak, &pak_sz) == 0, "write synthetic mpak");
