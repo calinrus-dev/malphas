@@ -343,10 +343,13 @@ struct InputActionMap(Copyable, Movable):
             return
         var word = Int(norm >> 6)
         var bit = UInt64(1) << UInt64(norm & 63)
+        if ((self.keys_down[word] & bit) != 0) == down:
+            return
         if down:
             self.keys_down[word] |= bit
         else:
             self.keys_down[word] &= ~bit
+        self._resolve_actions()
 
     def is_key_down(self, code: UInt32) -> Bool:
         var norm = input_normalize_key_code(code)
@@ -366,6 +369,8 @@ struct InputActionMap(Copyable, Movable):
             self.keys_prev[w] = self.keys_down[w]
         self.mouse_prev = self.mouse_down
         self.action_prev_mask = self.action_down_mask
+        self.action_edge_pressed_mask = 0
+        self.action_edge_released_mask = 0
         self.modifiers = modifiers
         self.mouse_dx = 0.0
         self.mouse_dy = 0.0
@@ -399,10 +404,13 @@ struct InputActionMap(Copyable, Movable):
                     self.scroll_y -= 1.0
             elif btn < 32:
                 var bit = UInt32(1) << btn
+                if ((self.mouse_down & bit) == 0) == released:
+                    return
                 if released:
                     self.mouse_down &= ~bit
                 else:
                     self.mouse_down |= bit
+                self._resolve_actions()
         elif kind == INPUT_EVENT_POINTER_SCROLL:
             self.scroll_x += x
             self.scroll_y += y
@@ -416,8 +424,8 @@ struct InputActionMap(Copyable, Movable):
             var ev = events[unsafe_offset=i]
             self.push_event(ev.kind, ev.code, ev.x, ev.y)
 
-    def evaluate(mut self, dt_sec: Float32):
-        """Evaluates active context stack (highest priority first) into action & axis states."""
+    def _resolve_actions(mut self):
+        """Accumulate edges of the combined action across all bindings in priority order."""
         var next_down: UInt32 = 0
         var consumed_keys = StaticTuple[UInt64, 4](UInt64(0))
         var consumed_mouse: UInt32 = 0
@@ -453,17 +461,20 @@ struct InputActionMap(Copyable, Movable):
                 if matched:
                     next_down |= UInt32(1) << UInt32(b.action_id)
 
+        self.action_edge_pressed_mask |= next_down & ~self.action_down_mask
+        self.action_edge_released_mask |= self.action_down_mask & ~next_down
         self.action_down_mask = next_down
-        self.action_edge_pressed_mask = next_down & ~self.action_prev_mask
-        self.action_edge_released_mask = self.action_prev_mask & ~next_down
 
+    def evaluate(mut self, dt_sec: Float32):
+        """Resolve context and modifier changes even on empty frames. Advance timers and axes once."""
+        self._resolve_actions()
         var dt = max(dt_sec, Float32(0.0))
         for i in range(MAX_INPUT_ACTIONS):
             var bit = UInt32(1) << UInt32(i)
             if (self.action_edge_pressed_mask & bit) != 0 and self.action_buffer_window[i] > 0.0:
                 self.action_buffer_rem[i] = self.action_buffer_window[i]
-            if (next_down & bit) != 0:
-                self.action_hold_sec[i] += dt
+            if (self.action_down_mask & bit) != 0:
+                self.action_hold_sec[i] = dt if (self.action_edge_pressed_mask & bit) != 0 else self.action_hold_sec[i] + dt
             else:
                 self.action_hold_sec[i] = 0.0
 
