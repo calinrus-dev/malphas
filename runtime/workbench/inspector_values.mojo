@@ -14,9 +14,9 @@ from ecs.world import (
 )
 from scene.scene_components import (
     SceneCompIds, SceneLight, SceneCamera, SceneEnvironment, PbrMaterial, LIGHT_KIND_POINT,
+    LIGHT_FLAG_ENABLED, rhi_lookup_scene_comp_ids,
 )
 from workbench.property_names import field_named
-from scene.scene_components import rhi_lookup_scene_comp_ids
 
 
 def choice_count(cid: Int, ids: SceneCompIds, fd: FieldDesc) -> Int:
@@ -48,6 +48,16 @@ def write_choice(mut world: EcsWorld, eid: UInt64, cid: Int, i: Int, value: UInt
     var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
     slab_mark_row_epoch(rec.slab_ptr, Int(rec.row_in_slab), world.change_epoch, DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
     return True
+
+
+def write_light_flag(mut world: EcsWorld, eid: UInt64, cid: Int, bit: UInt32, enabled: UInt32) -> Bool:
+    if cid < 0 or bit != LIGHT_FLAG_ENABLED or enabled > 1:
+        return False
+    var addr = ecs_get_planar_leaf_ptr(world, eid, cid, 11)
+    if addr == 0:
+        return False
+    var flags = Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(addr))[]
+    return write_choice(world, eid, cid, 11, (flags | bit) if enabled == 1 else (flags & ~bit))
 
 
 def has_numeric_defaults(cid: Int, ids: SceneCompIds) -> Bool:
@@ -100,7 +110,9 @@ def numeric_range(cid: Int, ids: SceneCompIds, fd: FieldDesc) -> PropertyRange:
         if field_named(fd, "near_z") or field_named(fd, "far_z") or field_named(fd, "ortho_height") or field_named(fd, "dist"):
             return PropertyRange(0.001, 100000, 0.02)
     if cid == ids.light_cid:
-        if field_named(fd, "range") or field_named(fd, "intensity"):
+        if field_named(fd, "range"):
+            return PropertyRange(0.1, 100000, 0.02)
+        if field_named(fd, "intensity"):
             return positive
         if field_named(fd, "color_r") or field_named(fd, "color_g") or field_named(fd, "color_b"):
             return unit
@@ -162,7 +174,8 @@ def mark_field_dirty(mut world: EcsWorld, eid: UInt64, comp_id: Int):
 
 
 def inspector_write_field_f32(
-    mut world: EcsWorld, eid: UInt64, comp_id: Int, field_idx: Int, new_val: Float32
+    mut world: EcsWorld, eid: UInt64, comp_id: Int, field_idx: Int, new_val: Float32,
+    resetting_section: Bool = False,
 ) -> Bool:
     """Public FieldDesc-driven f32 writer with dirty-mask propagation and observer hooks."""
     if not finite_value(new_val):
@@ -189,10 +202,22 @@ def inspector_write_field_f32(
         return False
     if comp_id >= 8:
         var scene = rhi_lookup_scene_comp_ids(world)
-        if comp_id == scene.material_cid or comp_id == scene.coverage_cid:
+        if comp_id == scene.material_cid or comp_id == scene.coverage_cid or comp_id == scene.light_cid:
             var domain = numeric_range(comp_id, scene, fd)
             if new_val < domain.low or new_val > domain.high:
                 return False
+        if comp_id == scene.light_cid and not resetting_section:
+            if 6 <= field_idx <= 8:
+                # The shader normalizes the vector. Reject zero length before changing any leaf.
+                var length_sq: Float32 = 0
+                for axis in range(6, 9):
+                    var part = new_val
+                    if axis != field_idx:
+                        var p = ecs_get_planar_leaf_ptr(world, eid, comp_id, axis)
+                        part = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(p))[]
+                    length_sq += part * part
+                if length_sq < 1e-10:
+                    return False
     var value = max(new_val, Float32(0.08)) if comp_id == 3 and field_idx < 3 else new_val
     Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(addr))[] = value
     mark_field_dirty(world, eid, comp_id)

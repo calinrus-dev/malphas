@@ -36,7 +36,7 @@ from ecs.world import (
     ecs_query_relation_targets,
     ecs_is_alive,
 )
-from scene.scene_components import SceneCompIds, rhi_lookup_scene_comp_ids
+from scene.scene_components import SceneCompIds, rhi_lookup_scene_comp_ids, LIGHT_FLAG_ENABLED
 from anim_runtime.skin_runtime import skin_runtime_get_slot
 from sirius.light_guide import LightGuideCell
 from ui.ui import (
@@ -79,7 +79,7 @@ from ui.ui import (
 )
 from workbench.commands import (
     CMD_ATTACH_SCENE_COMP,
-    CMD_SET_ANIM,
+    CMD_SET_ANIM, CMD_SET_LIGHT_FLAG,
     CMD_RESET_PROPERTIES,
     CMD_SRC_HUMAN,
     CMD_TOGGLE_DATA,
@@ -214,6 +214,8 @@ def _field_changed(state: EditorWorldState, eid: UInt64, cid: Int, ids: SceneCom
         return False
     if fd.dtype_code == DTYPE_F32:
         return Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(addr))[] != numeric_default(cid, ids, fd)
+    if cid == ids.light_cid and field_named(fd, "flags"):
+        return (Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(addr))[] & LIGHT_FLAG_ENABLED) == 0
     var options = choice_count(cid, ids, fd)
     if options == 0:
         return False
@@ -246,7 +248,7 @@ def _draw_component_fields(
         var scene_field = comp_id == cids.light_cid or comp_id == cids.camera_cid or comp_id == cids.env_cid
         if state.profiler_open == 0 and (
             (comp_id == 3 and leaf == COL_GPU_SLOT)
-            or (scene_field and (field_named(fd, "pad0") or field_named(fd, "flags") or field_named(fd, "bookmark_slot")))
+            or (scene_field and (field_named(fd, "pad0") or (comp_id != cids.light_cid and field_named(fd, "flags")) or field_named(fd, "bookmark_slot")))
         ):
             i += 1
             continue
@@ -310,7 +312,7 @@ def _draw_component_fields(
         # Single FieldDesc entry (100% freestanding zero-alloc byte buffers)
         var fnbuf = Array[UInt8, 32](fill=0)
         var fnp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(fnbuf.unsafe_ptr()))
-        var fn_len = inspector_field_name(fd, fnp)
+        var fn_len = inspector_field_name(fd, fnp, comp_id == cids.light_cid)
         if comp_id == 3 and leaf == COL_PACKED_META:
             fn_len = 0
             fmt_str(fnp, fn_len, 32, "Material")
@@ -347,7 +349,8 @@ def _draw_component_fields(
                 var field = UiRect(r.x + lbl_w, r.y, r.w - lbl_w, r.h)
                 draw_numeric_field(state, frame, traversal, eid, comp_id, i, fid, field, String(""), 0,
                     fv, numeric_default(comp_id, cids, fd), numeric_range(comp_id, cids, fd),
-                    has_numeric_defaults(comp_id, cids), alloc_fn, free_fn)
+                    has_numeric_defaults(comp_id, cids), alloc_fn, free_fn,
+                    direction_axis=comp_id == cids.light_cid and 6 <= i <= 8)
         elif fd.dtype_code == DTYPE_BOOL or (fd.flags & FIELD_FLAG_UI_CHECKBOX) != 0:
             var addr = field_address(state.ecs, eid, comp_id, fd)
             if addr != 0:
@@ -368,7 +371,15 @@ def _draw_component_fields(
                 var col = Int((fd.flags >> FIELD_LEAF_SHIFT) & 0xFF)
                 var material = comp_id == 3 and col == COL_PACKED_META
                 var options = 10 if material else choice_count(comp_id, cids, fd)
-                if options > 0:
+                if comp_id == cids.light_cid and field_named(fd, "flags"):
+                    var enabled = (uval & LIGHT_FLAG_ENABLED) != 0
+                    if ui_checkbox(state.ui_ctx, fid, r, String("Enabled"), enabled, not is_ro):
+                        var cmd = EditorCommand.make(CMD_SET_LIGHT_FLAG)
+                        cmd.entity_id = eid
+                        cmd.arg0 = LIGHT_FLAG_ENABLED
+                        cmd.arg1 = 1 if enabled else 0
+                        _ = editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn)
+                elif options > 0:
                     draw_property_menu(state, frame, eid, fid, r, unpack_material_id(uval) if material else uval,
                                        comp_id, i, fd, options, fn_im, fn_len, alloc_fn, free_fn)
                 else:
@@ -523,7 +534,7 @@ def draw_inspector_panel(
                 if not match_title and (not state.inspector_input.changed_only or different):
                     var name = Array[UInt8, 32](fill=0)
                     var np = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(name.unsafe_ptr()))
-                    var count = inspector_field_name(fd, np)
+                    var count = inspector_field_name(fd, np, cid == cids.light_cid)
                     if cid == 3 and i == 4:
                         count = 0
                         fmt_str(np, count, 32, "Material")

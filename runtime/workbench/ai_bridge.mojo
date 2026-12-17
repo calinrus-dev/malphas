@@ -38,6 +38,8 @@ from ecs.world import (
     ecs_is_alive,
 )
 from renderer.planner import project_world_to_screen
+from workbench.state_fmt import bytes_eq as _bytes_eq
+from workbench.light_properties import light_property_command
 from ui.ui import ui_parse_f32_bytes, ui_parse_hex_color
 from scene.scene_components import rhi_lookup_scene_comp_ids
 from workbench.scene_color import COLOR_ALBEDO, COLOR_EMISSION, COLOR_LIGHT
@@ -186,16 +188,6 @@ def _json_get_u32(
     if value < 0:
         return False
     out_val = UInt32(value)
-    return True
-
-
-def _bytes_eq(ptr: Pointer[UInt8, ImmutAnyOrigin], length: Int, lit: StringSlice) -> Bool:
-    var b = lit.as_bytes()
-    if length != len(b):
-        return False
-    for i in range(length):
-        if ptr[unsafe_offset=i] != b[i]:
-            return False
     return True
 
 
@@ -567,6 +559,14 @@ def ai_execute_tool_json(
             else: known = False
             known &= _json_get_f32(req_ptr, req_len, "value", cmd.f0)
         _ = buf.unsafe_ptr()
+    elif _bytes_eq(tim, tlen, "set_light"):
+        var field_buf = StaticTuple[UInt8, 24](fill=0)
+        var field = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=field_buf)))
+        var size = _json_get_str(req_ptr, req_len, "field", field, 24)
+        cmd.entity_id = target
+        known = cmd.entity_id != INVALID_ENTITY and _json_get_f32(req_ptr, req_len, "value", cmd.f0)
+        known &= light_property_command(state.ecs, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(field)), size, cmd)
+        _ = field_buf[0]
     elif _bytes_eq(tim, tlen, "set_field"):
         cmd.kind = CMD_SET_FIELD_F32
         cmd.entity_id = target

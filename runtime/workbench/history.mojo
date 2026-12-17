@@ -8,7 +8,7 @@ from workbench.commands import (
     CMD_SET_TRANSFORM, CMD_SET_FIELD_F32, CMD_SET_SCENE_CHOICE, CMD_RESET_PROPERTIES,
     CMD_SET_COLOR, CMD_CYCLE_MATERIAL, CMD_TOGGLE_VELOCITY, CMD_TOGGLE_DATA, CMD_SET_VISIBILITY,
     CMD_CHECKPOINT_RESTORE, CMD_LOAD_SCENE, CMD_ATTACH_SCENE_COMP, CMD_REPARENT,
-    CMD_GROUP, CMD_UNGROUP, CMD_REPLACE_MESH,
+    CMD_GROUP, CMD_UNGROUP, CMD_REPLACE_MESH, CMD_SET_LIGHT_FLAG,
 )
 from workbench.state import EditorWorldState, fmt_str, fmt_u64, ui_label_bytes
 
@@ -38,6 +38,8 @@ def describe_edit(action: UInt16) -> StaticString:
         return "Edit color"
     if action == CMD_CYCLE_MATERIAL:
         return "Change material"
+    if action == CMD_SET_LIGHT_FLAG:
+        return "Edit light"
     if action == CMD_SET_VISIBILITY:
         return "Change visibility"
     if action == CMD_CHECKPOINT_RESTORE:

@@ -6,7 +6,7 @@ from ui.ui import (
     ui_emit_icon_ctx, ui_float_scrubber, ui_icon_button, ui_id_u64, ui_next_rect,
 )
 from workbench.commands import (
-    CMD_SET_FIELD_F32, EditorCommand, editor_dispatch_command,
+    CMD_SET_FIELD_F32, CMD_ERR_FAILED, EditorCommand, editor_dispatch_command,
 )
 from workbench.inspector_values import PropertyRange, inspector_write_field_f32
 from workbench.state import EditorWorldState, LOG_WARN, editor_log, fmt_f32, fmt_str, ui_label_bytes
@@ -72,6 +72,7 @@ def draw_numeric_field(
     eid: UInt64, cid: Int, index: Int, id: UInt64, rect: UiRect,
     label: String, accent: UInt32, current: Float32, default_value: Float32,
     domain: PropertyRange, can_reset: Bool, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+    direction_axis: Bool = False,
 ):
     var th = state.ui_ctx.theme
     var field = rect
@@ -138,16 +139,21 @@ def draw_numeric_field(
         cmd.arg0 = UInt32(cid)
         cmd.arg1 = UInt32(index)
         cmd.f0 = default_value if reset else value
-        _ = editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn)
+        var result_cmd = editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn)
         state.inspector_input.error_id = 0
+        if not result_cmd.ok and result_cmd.err_code == CMD_ERR_FAILED:
+            state.inspector_input.error_id = id
     if state.inspector_input.error_id == id:
         var buf = Array[UInt8, 64](fill=0)
         var p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
         var n = 0
-        fmt_str(p, n, 64, "Enter a number from ")
-        fmt_f32(p, n, 64, domain.low, 3)
-        fmt_str(p, n, 64, " to ")
-        fmt_f32(p, n, 64, domain.high, 0)
+        if direction_axis:
+            fmt_str(p, n, 64, "Use -1 to 1 and a nonzero direction")
+        else:
+            fmt_str(p, n, 64, "Enter a number from ")
+            fmt_f32(p, n, 64, domain.low, 3)
+            fmt_str(p, n, 64, " to ")
+            fmt_f32(p, n, 64, domain.high, 0)
         var error = ui_next_rect(state.ui_ctx, 0.0, th.scaled(18))
         ui_label_bytes(state.ui_ctx, error, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p)), n, th.danger, th.font_sm)
         _ = buf.unsafe_ptr()

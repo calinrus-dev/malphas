@@ -44,7 +44,7 @@ from scene.scene_components import (
     SceneAnimator,
     SceneCamera,
     SceneEnvironment,
-    SceneLight,
+    SceneLight, LIGHT_FLAG_ENABLED,
     ecs_spawn_primitive,
     rhi_register_scene_components,
     rhi_lookup_scene_comp_ids,
@@ -65,7 +65,7 @@ from ui.ui import ui_set_theme
 from vfs.vfs import VFS_OK
 from workbench.inspector_values import (
     choice_count, choice_default, has_numeric_defaults, numeric_default, write_choice,
-    field_address, finite_value, inspector_write_field_f32,
+    field_address, finite_value, inspector_write_field_f32, write_light_flag,
 )
 from workbench.scene_color import write_scene_color
 from workbench.mesh_sources import change_mesh
@@ -144,6 +144,7 @@ comptime CMD_REPARENT: UInt16 = 42
 comptime CMD_GROUP: UInt16 = 43
 comptime CMD_UNGROUP: UInt16 = 44
 comptime CMD_SET_COLOR: UInt16 = 48
+comptime CMD_SET_LIGHT_FLAG: UInt16 = 49
 
 comptime CMD_FLAG_HAS_X: UInt8 = 1 << 0
 comptime CMD_FLAG_HAS_Y: UInt8 = 1 << 1
@@ -215,7 +216,7 @@ def _cmd_is_scene_mutation(kind: UInt16) -> Bool:
         kind == CMD_SPAWN or kind == CMD_SPAWN_CHILD or kind == CMD_DUPLICATE
         or kind == CMD_SPAWN_PRIMITIVE or kind == CMD_ATTACH_SCENE_COMP or kind == CMD_SET_COLOR
         or kind == CMD_SET_SCENE_CHOICE or kind == CMD_RESET_PROPERTIES or kind == CMD_REPARENT
-        or kind == CMD_GROUP or kind == CMD_UNGROUP
+        or kind == CMD_GROUP or kind == CMD_UNGROUP or kind == CMD_SET_LIGHT_FLAG
         or kind == CMD_ALIGN or kind == CMD_DISTRIBUTE or kind == CMD_REPLACE_MESH
         or kind == CMD_DELETE or kind == CMD_SET_TRANSFORM or kind == CMD_SET_FIELD_F32
         or kind == CMD_TOGGLE_VELOCITY or kind == CMD_TOGGLE_DATA or kind == CMD_CYCLE_MATERIAL
@@ -402,6 +403,15 @@ def editor_dispatch_command(
         if scene_reparent(state, eid, parent, (cmd.flags & 1) != 0, alloc_fn, free_fn):
             return CommandResult.success(eid)
         return CommandResult.fail()
+    if cmd.kind == CMD_SET_LIGHT_FLAG:
+        var cid = rhi_lookup_scene_comp_ids(state.ecs).light_cid
+        if not write_light_flag(state.ecs, eid, cid, cmd.arg0, cmd.arg1):
+            return CommandResult.fail()
+        if state.mode == EDITOR_MODE_EDIT:
+            if not record_edit(state, eid, alloc_fn, free_fn, 0, cmd.kind):
+                return CommandResult.fail(CMD_ERR_HISTORY)
+        state.layout_dirty = 1
+        return CommandResult.success(eid)
     if cmd.kind == CMD_SET_SCENE_CHOICE or cmd.kind == CMD_RESET_PROPERTIES:
         var cid = Int(cmd.arg0)
         var ids = rhi_lookup_scene_comp_ids(state.ecs)
@@ -423,7 +433,9 @@ def editor_dispatch_command(
             if fd.dtype_code == DTYPE_F32:
                 var value = numeric_default(cid, ids, fd)
                 if Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(addr))[] != value:
-                    changed |= inspector_write_field_f32(state.ecs, eid, cid, i, value)
+                    changed |= inspector_write_field_f32(state.ecs, eid, cid, i, value, resetting_section=True)
+            elif cid == ids.light_cid and i == 11:
+                changed |= write_light_flag(state.ecs, eid, cid, LIGHT_FLAG_ENABLED, 1)
             elif options > 0 and Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(addr))[] < UInt32(options):
                 changed |= write_choice(state.ecs, eid, cid, i, choice_default(cid, ids))
         if not changed:
