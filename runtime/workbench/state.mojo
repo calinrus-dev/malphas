@@ -16,6 +16,7 @@ from ui.ui import (
     ui_set_theme,
 )
 from workbench.asset_catalog import AssetShelf
+from workbench.profiler_history import ProfilerHistory
 from workbench.inspector_input import InspectorInput
 from workbench.state_fmt import (
     fmt_str,
@@ -31,7 +32,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C706861730D
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C706861730E
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x6869657261726304
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
@@ -408,6 +409,7 @@ struct EditorWorldState(Copyable, Movable):
     var cam_anim_goal_tz: Float32
     var cam_anim_goal_dist: Float32
 
+    var profiler_history: ProfilerHistory
     var asset_shelf: AssetShelf
     var undo: UndoStack
     var checkpoints: CheckpointBank
@@ -534,6 +536,7 @@ struct EditorWorldState(Copyable, Movable):
         self.cam_anim_goal_ty = 1.08
         self.cam_anim_goal_tz = -0.45
         self.cam_anim_goal_dist = 6.05
+        self.profiler_history = ProfilerHistory()
         self.asset_shelf = AssetShelf()
         self.undo = UndoStack()
         self.checkpoints = CheckpointBank()

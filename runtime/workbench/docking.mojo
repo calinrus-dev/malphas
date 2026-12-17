@@ -318,6 +318,7 @@ def draw_topbar(
             state.show_light_guide_lobes = 0 if state.show_light_guide_lobes != 0 else 1
             state.layout_dirty = 1
         if _tb_button(state, x, y, sz, ui_id("tb_prof"), ICON_PROFILER, state.profiler_open != 0, String("GPU & ECS Profiler  P")):
+            state.viewport_maximized = 0
             state.profiler_open = 0 if state.profiler_open != 0 else 1
             state.layout_dirty = 1
             editor_set_status(state, "GPU & ECS Profiler ON" if state.profiler_open != 0 else "GPU & ECS Profiler OFF")
@@ -647,6 +648,7 @@ def draw_status_bar(
         state.layout_dirty = 1
     x += bsz + th.pad_xs
     if ui_icon_button(state.ui_ctx, ui_id("sb_prof"), UiRect(x, rect.y + (rect.h - bsz) * 0.5, bsz, bsz), ICON_PROFILER, state.profiler_open != 0, 0, String("GPU & ECS Profiler  P")):
+        state.viewport_maximized = 0
         state.profiler_open = 0 if state.profiler_open != 0 else 1
         state.layout_dirty = 1
     x += bsz + pad

@@ -54,7 +54,7 @@ from scene.scene_components import (
 )
 from ui.ui import (
     UI_ATLAS_BYTES,
-    UI_ATLAS_H,
+    UI_ATLAS_H, UiRect,
     UI_ATLAS_W,
     UI_BTN_LEFT,
     UIPrimitive,
@@ -388,6 +388,7 @@ def _process_shortcuts(
                 state.bottom_tab = BOTTOM_TAB_ASSETS
             state.layout_dirty = 1
         elif c == 80 or c == 112:  # 'P' GPU & ECS Profiler HUD
+            state.viewport_maximized = 0
             state.profiler_open = 0 if state.profiler_open != 0 else 1
             state.layout_dirty = 1
             editor_set_status(state, "GPU & ECS Profiler ON" if state.profiler_open != 0 else "GPU & ECS Profiler OFF")
@@ -666,7 +667,13 @@ def step_workbench_world(
     draw_scene_tree_panel(state, frame, layout.left_panel, alloc_fn, free_fn)
     draw_inspector_panel(state, frame, caps, layout.right_panel, alloc_fn, free_fn)
     draw_ai_panel(state, frame, layout.ai_panel, alloc_fn, free_fn)
-    draw_console_panel(state, frame, layout.console, alloc_fn, free_fn)
+    var drawer = layout.console
+    if state.profiler_open != 0 and not drawer.is_empty():
+        var left = drawer.w * Float32(0.55) if state.console_open != 0 else Float32(0)
+        draw_profiler_overlay(state, frame, caps, UiRect(drawer.x + left, drawer.y, drawer.w - left, drawer.h))
+        drawer.w = left
+    if state.console_open != 0 and not drawer.is_empty():
+        draw_console_panel(state, frame, drawer, alloc_fn, free_fn)
     draw_app_file_menu(state, frame, layout.topbar.h, alloc_fn, free_fn)
     draw_command_palette(state, frame, fb_w, fb_h, alloc_fn, free_fn)
     draw_shortcuts_overlay(state, fb_w, fb_h)
@@ -690,7 +697,6 @@ def step_workbench_world(
     gizmo_interact_and_draw(state, frame, vp, alloc_fn, free_fn)
     pie_draw_physics_debug_wireframe(state, vp)
     asset_drag_interact_and_draw(state, frame, vp, alloc_fn, free_fn)
-    draw_profiler_overlay(state, frame, caps, vp)
 
     if (
         not state.ui_ctx.input.hover_consumed
@@ -757,6 +763,8 @@ def step_workbench_world(
 
 @always_inline
 def _console_h(state: EditorWorldState) -> Float32:
+    if state.profiler_open != 0:
+        return max(state.console_h, Float32(220))
     return state.console_h if state.console_open != 0 else Float32(0.0)
 
 
