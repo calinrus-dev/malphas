@@ -1,10 +1,20 @@
 # Engine Roadmap
 
-Milestone plan for Malphas Engine. Milestones are ordered by the dominant end-to-end frame cost across CPU simulation, CPU-to-GPU transfer, GPU culling and rendering, and real-time GI. Each milestone keeps the standalone libraries in `src/` isolated, follows the external library policy below, and closes only when every exit gate passes.
+## Dirección actual
 
----
+The immediate goal is to build a scene in [Malphas Workbench](WORKBENCH.md) and run project code on its disposable Play copy. Finish A before starting B. C–E are proposed follow-ups.
 
-## Next verification milestones
+| Phase | Exit check |
+| --- | --- |
+| A · Scene editing | Edit materials and lights with per-field undo and redo. Build a small Sanctum from primitives, lights and a camera in the editor. Save, close and reopen the `.mscene`. Verify byte-for-byte equality of the serialized ECS and materials. Add a current capture to the Workbench guide. |
+| B · Projects and systems | Create a project with `pixi run new-project <path>`, open its schema-versioned `malphas.project` and run Spin and MoveWithInput. Edit a Mojo system during Play. Verify hot reload through `malphas_reload`. Log build and load errors without interrupting the editor. Stop must restore the original scene. |
+| C · Gameplay components | Author physics, character movement, Phoenix audio, input mappings and animation through the inspector and command bus. |
+| D · Playable sample | Play a third-person scene in Sanctum with the same project and systems in Workbench and the Player. |
+| E · Distribution | Run the packaged sample on clean desktop installs and exercise input, audio and resume on Android hardware. |
+
+Each editor action must be available to people and agents through [EditorCommand](../runtime/workbench/commands.mojo) and tested as a command sequence. Defer new Sirius features, scene benchmarks, subsystems and renames during A and B. Fix reproducible defects as needed.
+
+## Deferred verification milestones
 
 1. **Scene parity before performance claims.** Keep one source manifest for Amazon Bistro and Intel Sponza. Compare three poses per scene at native 1920 × 1080 with documented sun, exposure, transfer function, shadows, anti-aliasing and warmup. Pair a controlled profile with native features on each engine. Verify cameras and visible content from unretouched captures. Require complete, matched work before ranking frame times.
    - Make sun and ambient intensity, exposure, local lights, temporal accumulation and post effects controllable. Record their effective values. Check the sun vector in the opaque, shadow and sky passes against one reference. Verify material masks, normal handedness, transmission, emission and decals against the source scene.
