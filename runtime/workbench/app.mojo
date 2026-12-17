@@ -107,6 +107,7 @@ from workbench.color_dialog import draw_color_dialog
 from workbench.profiler_overlay import draw_profiler_overlay
 from workbench.viewport_icons import draw_viewport_icons
 from workbench.project_systems import sync_project, tick_project
+from workbench.project_updates import sync_updates
 from workbench.play_session import (
     build_mscene_camera, pie_destroy,
     pie_draw_physics_debug_wireframe,
@@ -447,6 +448,7 @@ def step_workbench_world(
     if state.meshes.sync_builtin_pool(frame.gpu_telemetry_ptr):
         state.layout_dirty = 1
     sync_project(state, frame, alloc_fn, free_fn)
+    sync_updates(state, frame)
     _update_held_keys_and_resize(state, frame)
     state.now_s = frame.time_seconds
     var ai_active = ai_poll_and_sync(state, frame, alloc_fn, free_fn)

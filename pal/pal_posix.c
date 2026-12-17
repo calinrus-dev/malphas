@@ -318,6 +318,7 @@ int main(int argc, char** argv) {
 
 #if defined(__linux__)
     ProjectIo project = {0};
+    int updates_fd = -1;
     const char* stage = NULL;
     void* systems = NULL;
 #endif
@@ -332,6 +333,7 @@ int main(int argc, char** argv) {
         else if (strcmp(argv[i], "--shaders") == 0 && i + 1 < argc) shader_dir = argv[++i];
 #if defined(__linux__)
         else if (strcmp(argv[i], "--project") == 0 && i + 1 < argc) project.root = argv[++i];
+        else if (strcmp(argv[i], "--updates-fd") == 0 && i + 1 < argc) updates_fd = atoi(argv[++i]);
         else if (strcmp(argv[i], "--systems-stage") == 0 && i + 1 < argc) stage = argv[++i];
 #endif
         else if (strcmp(argv[i], "--pak") == 0 && i + 1 < argc) pak_path = argv[++i];
@@ -492,7 +494,13 @@ int main(int argc, char** argv) {
             frame.ai_bridge_ptr = (uint64_t)(uintptr_t)&ai_bridge;
         }
         int wake_mux_fd = epoll_create1(EPOLL_CLOEXEC);
+        if (project.root && stage && inotify_fd >= 0) (void)inotify_add_watch(inotify_fd, stage, IN_MOVED_TO);
         if (wake_mux_fd >= 0) {
+            if (updates_fd >= 0 && project.root && stage) {
+                struct epoll_event ev = { EPOLLIN, { .fd = updates_fd } };
+                if (epoll_ctl(wake_mux_fd, EPOLL_CTL_ADD, updates_fd, &ev) == 0) project.busy = 1;
+                else project_update_error(&project, &updates_fd);
+            }
             if (inotify_fd >= 0) {
                 struct epoll_event ev = { EPOLLIN, { .fd = inotify_fd } };
                 (void)epoll_ctl(wake_mux_fd, EPOLL_CTL_ADD, inotify_fd, &ev);
@@ -622,14 +630,19 @@ int main(int argc, char** argv) {
             frame.dirty_packet_count    = 0u;
 
             if (project.root && stage) {
-                if (frame.frame_index % 12u == 0) project_refresh(&project, stage, &systems, &host);
+                if (updates_fd >= 0) {
+                    project_receive(&project, &updates_fd);
+                    frame.frame_flags |= PROJECT_UPDATES_FLAG;
+                }
+                if (frame.request_idle_wait || frame.frame_index % 12u == 0) project_refresh(&project, stage, &systems, &host);
                 project.base = io_table;
                 frame.io_table_ptr = (uint64_t)(uintptr_t)&project;
                 frame.frame_flags |= MALPHAS_FRAME_FLAG_PROJECT;
             }
             core.tick_fn(&host);
             frame.io_table_ptr = (uint64_t)(uintptr_t)&io_table;
-            frame.frame_flags &= ~MALPHAS_FRAME_FLAG_PROJECT;
+            if (updates_fd >= 0) project_request(&project, &updates_fd);
+            frame.frame_flags &= ~(MALPHAS_FRAME_FLAG_PROJECT | PROJECT_UPDATES_FLAG);
             if (bench.hide_ui) { frame.ui_primitive_count = 0u; frame.vp_x = 0u; frame.vp_y = 0u; frame.vp_w = win_w; frame.vp_h = win_h; }
             if (bench.cam_override != 0u && frame.camera_gpu_ptr != 0ULL) {
                 malphas_bench_write_camera(&bench, frame.vp_w ? frame.vp_w : win_w, frame.vp_h ? frame.vp_h : win_h, (void*)(uintptr_t)frame.camera_gpu_ptr);

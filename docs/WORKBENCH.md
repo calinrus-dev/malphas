@@ -16,6 +16,8 @@ The text file `malphas.project` uses `schema=1`. List scene basenames in startup
 
 On Linux, `pixi run project-editor "My Game"` opens the project through the same command with its absolute path and compiles its systems as a separate shared library. Only pass trusted projects. Native user code runs in the editor process and is not sandboxed. The launcher without an argument remains data-only. Opening a different folder in the same process does not load or reuse the first project's systems.
 
+In a Linux project session, [Update](WORKBENCH_UPDATE.md) checks the engine release and starter systems in the background. Review changes in the bottom bar. Save and stop playback before applying project changes. Use `MALPHAS_OFFLINE=1` to skip the release lookup.
+
 The status bar shows the project folder and scene, with `*` for unsaved edits. **Data only** means Play skips user code. **Systems ready** becomes **Systems active** during Play. After a reload error, **Last good build** keeps the previous module running, while **Systems failed** means no module is available.
 
 Press **Play** to spin the orange cube and use WASD to move the green sphere. **Pause** freezes the simulation and **Stop** restores the authored world. The template uses the exact entity handles in `main.mscene`, including their generation. Replacing the demo objects requires updating the handles in `systems/gameplay.mojo`.
