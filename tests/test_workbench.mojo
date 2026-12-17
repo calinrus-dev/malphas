@@ -2,8 +2,8 @@
 
 from test_workbench_play_recovery import main as check_play_recovery
 from test_workbench_documents import main as check_documents
-from test_workbench_revisions import main as check_revisions
 from test_workbench_recovery import main as check_recovery
+from test_workbench_revisions import main as check_revisions
 from test_workbench_hierarchy import main as check_hierarchy
 from test_workbench_selection import main as check_selection
 from test_workbench_arrange import main as check_arrange
@@ -22,8 +22,8 @@ from test_workbench_position import main as check_position
 def main() raises:
     check_play_recovery()
     check_documents()
-    check_revisions()
     check_recovery()
+    check_revisions()
     check_hierarchy()
     check_selection()
     check_arrange()
