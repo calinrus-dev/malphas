@@ -40,6 +40,8 @@ from ui.ui import (
     ui_text_input,
     ui_tree_row,
     ui_measure_bytes_ctx,
+    ui_measure_text_ctx,
+    ui_tooltip,
 )
 from scene.scene_components import (
     PRIM_CAMERA,
@@ -50,6 +52,7 @@ from scene.scene_components import (
     rhi_lookup_scene_comp_ids,
 )
 from workbench.property_names import draw_tree_name
+from workbench.scene_color import COLOR_ALBEDO, COLOR_LIGHT, scene_color
 from workbench.scene_icons import TREE_MESH, creation_item, draw_scene_symbol, scene_symbol, symbol_name
 from workbench.hierarchy import (
     TreeRow, build_scene_tree_dfs, editor_entity_icon_and_name, ensure_tree_rows,
@@ -63,6 +66,7 @@ from workbench.commands import (
     CMD_DELETE,
     CMD_DUPLICATE,
     CMD_FOCUS_SELECTED,
+    CMD_SET_INSPECTOR_SECTION,
     CMD_SET_SELECTION,
     CMD_SET_VISIBILITY,
     CMD_SPAWN_CHILD,
@@ -358,6 +362,11 @@ def draw_scene_tree_panel(
         _ = ui_next_rect(state.ui_ctx, 0.0, max(Float32(first_vis) * stride - row_gap, Float32(0.0)))
 
     var base_id = ui_id("tree_row")
+    # Keep color targets in one column when the ID grows past nine.
+    var id_column = ui_measure_text_ctx(state.ui_ctx, String("#888") if list_vp.w >= th.scaled(216) else String("#88"), th.font_sm)
+    var swatch_size = th.scaled(14)
+    var dots = ui_measure_text_ctx(state.ui_ctx, String("..."), th.font_sm)
+    var single = (state.ui_ctx.input.modifiers & (UI_MOD_CTRL | UI_MOD_SHIFT)) == 0
     var clicked_eye = INVALID_ENTITY
     var drag_id = ui_id("tree_move")
     var moving = state.selected_entity_id
@@ -379,8 +388,9 @@ def draw_scene_tree_panel(
         var r_rect = ui_next_rect(state.ui_ctx, 0.0, row_h)
         var kind = scene_symbol(state.ecs, cids, tr.entity_id, state.meshes)
         var name = prefab_display_name(tel.prefab_id) if tel.prefab_id != 0 else symbol_name(kind)
-        # Reserve the ID and eye even for deeply nested objects.
-        var depth = min(Int(tr.depth), max(Int((r_rect.w - th.scaled(142.0)) / th.tree_indent), 0))
+        # Leave room for a swatch, the ID and the eye even on deep branches.
+        var indent_room = r_rect.w - th.scaled(142) - swatch_size - gap
+        var depth = min(Int(tr.depth), max(Int(indent_room / th.tree_indent), 0))
         if tr.entity_id != state.selected_entity_id and state.tree_selection.find(tr.entity_id) >= 0:
             ui_panel(state.ui_ctx, r_rect, th.bg_selected, 0, th.radius_sm, 0)
         if state.tree_keyboard and tr.entity_id == state.selected_entity_id:
@@ -395,9 +405,10 @@ def draw_scene_tree_panel(
             var more = i + 1 < total_rows and rows_ptr[unsafe_offset=i + 1].depth >= tr.depth
             ui_line_2d(state.ui_ctx, rail, r_rect.y - row_gap, rail, r_rect.y1() if more else mid, th.border_px, th.border)
             ui_line_2d(state.ui_ctx, rail, mid, rail + th.tree_indent * 0.5, mid, th.border_px, th.border)
+        var row_id = ui_id_u64(base_id, tr.entity_id)
         var res = ui_tree_row(
             state.ui_ctx,
-            ui_id_u64(base_id, tr.entity_id),
+            row_id,
             r_rect,
             depth,
             tr.has_children != 0 and state.tree_filter_chip == TREE_FILTER_ALL,
@@ -423,7 +434,26 @@ def draw_scene_tree_panel(
         var x = r_rect.x + Float32(depth) * th.tree_indent + th.scaled(14) + 2 * th.pad_xs
         if x + th.font_md <= br.x - th.pad_xs:
             draw_scene_symbol(state.ui_ctx, r_rect, x, kind, hidden)
-        draw_tree_name(state.ui_ctx, r_rect, depth, br.x, name, fg)
+        var name_end = br.x
+        var on_swatch = False
+        var light = False
+        var sx = br.x - max(Float32(0), id_column - bw_px) - gap - swatch_size
+        if sx >= x + th.font_md + 2 * gap + dots:
+            # Follow the row icon when the entity carries both a light and a material.
+            var tint = scene_color(state.ecs, tr.entity_id, cids, COLOR_LIGHT)
+            light = tint != 0
+            if not light:
+                tint = scene_color(state.ecs, tr.entity_id, cids, COLOR_ALBEDO)
+            if tint != 0:
+                name_end = sx
+                var chip = UiRect(sx, r_rect.y + (row_h - swatch_size) * 0.5, swatch_size, swatch_size)
+                var hovered = state.ui_ctx.input.hot_id == row_id and not dragging
+                on_swatch = hovered and single and chip.contains(state.ui_ctx.input.mouse_x, state.ui_ctx.input.mouse_y)
+                ui_panel(state.ui_ctx, chip, tint, th.accent if on_swatch else th.text_muted, th.radius_sm, th.border_px)
+                if on_swatch:
+                    ui_tooltip(state.ui_ctx, chip, String("Inspect Light") if light else String("Inspect Material"))
+        var label = UiRect(r_rect.x, r_rect.y, name_end - r_rect.x, r_rect.h)
+        draw_tree_name(state.ui_ctx, label, depth, name_end, name, fg)
         ui_label_bytes(state.ui_ctx, br, im_bp, bn, th.text_muted, th.font_sm, True, False)
         _ = bbuf.unsafe_ptr()
         if destination == tr.entity_id:
@@ -435,9 +465,13 @@ def draw_scene_tree_panel(
             editor_toggle_expanded(state, tr.entity_id)
             state.layout_dirty = 1
         elif res.clicked:
-            _ = select_tree_row(state, frame, rows_ptr, total_rows, i, alloc_fn, free_fn)
-            var single = (state.ui_ctx.input.modifiers & (UI_MOD_CTRL | UI_MOD_SHIFT)) == 0
-            if single and state.mode == EDITOR_MODE_EDIT and tr.entity_id != state.ecs.root_entity_id and not res.double_clicked:
+            var selected = select_tree_row(state, frame, rows_ptr, total_rows, i, alloc_fn, free_fn)
+            if selected and on_swatch:
+                state.pending_pick_click = 0
+                var inspect = EditorCommand.make(CMD_SET_INSPECTOR_SECTION, CMD_SRC_HUMAN)
+                inspect.arg0 = 2 if light else 1
+                _ = editor_dispatch_command(state, frame, inspect, alloc_fn, free_fn)
+            elif single and state.mode == EDITOR_MODE_EDIT and tr.entity_id != state.ecs.root_entity_id and not res.double_clicked:
                 state.ui_ctx.input.active_id = ui_id_u64(drag_id, tr.entity_id)
                 state.ui_ctx.input.drag_origin_y = state.ui_ctx.input.mouse_y
         if res.right_clicked:
@@ -450,7 +484,7 @@ def draw_scene_tree_panel(
             state.ctx_menu_x = state.ui_ctx.input.mouse_x
             state.ctx_menu_y = state.ui_ctx.input.mouse_y
             state.layout_dirty = 1
-        if res.double_clicked and (state.ui_ctx.input.modifiers & (UI_MOD_CTRL | UI_MOD_SHIFT)) == 0:
+        if res.double_clicked and single and not on_swatch:
             var foc_cmd = EditorCommand.make(CMD_FOCUS_SELECTED, CMD_SRC_HUMAN)
             foc_cmd.entity_id = tr.entity_id
             _ = editor_dispatch_command(state, frame, foc_cmd, alloc_fn, free_fn)

@@ -2,25 +2,47 @@
 
 from std.testing import assert_almost_equal, assert_equal, assert_true
 from abi.host import (
-    EVENT_KEY, EVENT_POINTER_BTN, KEY_DOWN, KEY_UP,
+    EVENT_KEY, EVENT_POINTER_BTN, EVENT_POINTER_MOV, KEY_DOWN, KEY_UP,
     MOD_CTRL, MOD_SHIFT, MOUSE_LEFT, MOUSE_RELEASE_BIT, VK_CAP_REBAR,
     FrameState, InputEvent, VkCaps,
 )
 from ecs.archetype import INVALID_ENTITY
 from ecs.world import ecs_get_telemetry, ecs_is_alive, ecs_propagate_waves, ecs_set_local_pos
-from scene.scene_components import PRIM_CUBE, PRIM_SPHERE
+from scene.scene_components import PRIM_CUBE, PRIM_POINT_LIGHT, PRIM_SPHERE
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
-from ui.ui import UIPrimitive
+from ui.ui import UIPrimitive, UI_KIND_GLYPH_MTSDF, UI_KIND_RECT_SDF
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.commands import (
     CMD_GROUP, CMD_UNGROUP, CMD_SPAWN_PRIMITIVE, CMD_TOGGLE_VELOCITY, CMD_PLAY_TOGGLE,
-    CMD_PLAY_STOP, EditorCommand, editor_dispatch_command,
+    CMD_PLAY_STOP, CMD_SET_COLOR, EditorCommand, editor_dispatch_command,
 )
 from workbench.play_session import pie_step_physics
 from workbench.hierarchy_groups import can_group, can_ungroup
 from workbench.hierarchy_move import tree_parent
+from workbench.scene_color import COLOR_ALBEDO, COLOR_LIGHT
 from workbench.state import EditorWorldState
 from workbench.tree_selection import selection_at, selection_count
+
+
+def _swatch(s: EditorWorldState, f: FrameState, rgba: UInt32) raises -> Tuple[Float32, Float32]:
+    var cells = Pointer[UIPrimitive, ImmutAnyOrigin](unsafe_from_address=Int(f.ui_primitives_ptr))
+    for i in range(Int(s.ui_ctx.prim_count)):
+        var chip = cells[unsafe_offset=i]
+        if chip.kind != UI_KIND_RECT_SDF or chip.x1 > s.left_w or chip.bg_rgba8 != rgba:
+            continue
+        if chip.x1 - chip.x0 != s.ui_ctx.theme.scaled(14):
+            continue
+        assert_true(chip.border_px > 0 and chip.border_rgba8 != rgba)
+        var y = (chip.y0 + chip.y1) * 0.5
+        for j in range(i + 1, Int(s.ui_ctx.prim_count)):
+            var glyph = cells[unsafe_offset=j]
+            if glyph.kind != UI_KIND_GLYPH_MTSDF or not (glyph.y0 <= y and y < glyph.y1):
+                continue
+            if glyph.glyph_or_tex_id == UInt32(35 - 32):  # ID prefix
+                assert_true(glyph.clip_x0 > chip.x1)
+                return ((chip.x0 + chip.x1) * 0.5, y)
+            assert_true(glyph.clip_x1 < chip.x0)
+    raise Error("Missing scene tree swatch or ID")
 
 
 def main() raises:
@@ -193,6 +215,48 @@ def main() raises:
     assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_UNGROUP), _test_alloc_pages, _test_free_pages).ok)
     assert_equal(tree_parent(state.ecs, cube), root)
     assert_equal(tree_parent(state.ecs, sphere), root)
+
+    # Locate swatches by their sRGB colors, including black and white on the default theme.
+    spawn.arg0 = PRIM_POINT_LIGHT
+    assert_true(editor_dispatch_command(state, frame, spawn, _test_alloc_pages, _test_free_pages).ok)
+    var light = state.selected_entity_id
+    for target in [cube, sphere, light]:
+        var color = EditorCommand.make(CMD_SET_COLOR)
+        color.entity_id = target
+        color.arg0 = COLOR_LIGHT if target == light else COLOR_ALBEDO
+        color.arg1 = UInt32(0xF9A250FF if target == cube else (0xFFFFFFFF if target == sphere else 0x000000FF))
+        assert_true(editor_dispatch_command(state, frame, color, _test_alloc_pages, _test_free_pages).ok)
+    var cursor = state.undo.cursor
+    send(state, frame, EVENT_POINTER_MOV, 0)
+    var orange = _swatch(state, frame, 0xF9A250FF)
+    var white = _swatch(state, frame, 0xFFFFFFFF)
+    var black = _swatch(state, frame, 0x000000FF)
+    assert_almost_equal(orange[0], black[0], atol=1e-4)
+    assert_almost_equal(white[0], black[0], atol=1e-4)
+    click(state, frame, orange[1], 0, orange[0])
+    assert_equal(state.selected_entity_id, cube)
+    assert_equal(state.inspector_section, UInt32(1))
+    click(state, frame, black[1], 0, black[0])
+    assert_equal(state.selected_entity_id, light)
+    assert_equal(state.inspector_section, UInt32(2))
+    click(state, frame, white[1], MOD_CTRL, white[0])
+    assert_equal(count(state), 2)
+    assert_equal(state.selected_entity_id, sphere)
+    assert_equal(state.inspector_section, UInt32(0))
+    click(state, frame, orange[1], MOD_SHIFT, orange[0])
+    assert_true(count(state) > 1)
+    assert_equal(state.selected_entity_id, cube)
+    assert_equal(state.inspector_section, UInt32(0))
+    # Swatches inspect only. Dragging the name can still drop onto another row's swatch.
+    for start_x in [orange[0], Float32(95)]:
+        send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, start_x, orange[1])
+        send(state, frame, EVENT_POINTER_MOV, 0, black[0], black[1])
+        send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, black[0], black[1])
+        if start_x == orange[0]:
+            assert_equal(tree_parent(state.ecs, cube), root)
+            assert_equal(state.undo.cursor, cursor)
+    assert_equal(tree_parent(state.ecs, cube), light)
+    assert_equal(state.undo.cursor, cursor + 1)
     editor_world_destroy(state, _test_free_pages)
     _test_free_pages(data, 16384 * 64)
     assert_equal(track[], track[unsafe_offset=1])
