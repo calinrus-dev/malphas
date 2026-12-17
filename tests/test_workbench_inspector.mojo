@@ -58,16 +58,17 @@ def main() raises:
         return editor_dispatch_command(s, f, cmd, _test_alloc_pages, _test_free_pages).ok
 
     def send(mut s: EditorWorldState, mut f: FrameState, kind: UInt32, code: UInt32,
-             x: Float32 = 0, y: Float32 = 0, mods: UInt32 = 0):
-        var ev = InputEvent(kind, code, x, y)
-        f.input_events_ptr = UInt64(Int(Pointer(to=ev)))
-        f.input_count = 1
+             x: Float32 = 0, y: Float32 = 0, mods: UInt32 = 0, quick_click: Bool = False):
+        var events = Array[InputEvent, 2](fill=InputEvent(kind, code, x, y))
+        events[1] = InputEvent(EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, x, y)
+        f.input_events_ptr = UInt64(Int(events.unsafe_ptr()))
+        f.input_count = UInt32(2 if quick_click else 1)
         f.key_modifiers = mods
         f.time_seconds += 0.5
         var prims = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(f.ui_primitives_ptr))
         var caps = VkCaps(0, 1, 32, 0, 0, 0, 0, 0, 0, VK_CAP_REBAR, 65536)
         _ = step_workbench_world(s, f, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
-        _ = ev.code
+        _ = events.unsafe_ptr()
 
     def click(mut s: EditorWorldState, mut f: FrameState, x: Float32, y: Float32):
         send(s, f, EVENT_POINTER_BTN, MOUSE_LEFT, x, y)
@@ -206,23 +207,53 @@ def main() raises:
     assert_true(y > 0)
     click(state, frame, 1180, y)
     assert_true(state.inspector_input.picker.open)
-    click(state, frame, 620, 320)
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 545, 320, quick_click=True)
+    var draft = state.inspector_input.color_draft
+    assert_true(draft != baseline)
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 634, 382, quick_click=True)
+    assert_true(state.inspector_input.color_draft != draft)
+    var previews = 0
+    var overlay = Int(state.ui_ctx.prim_count) - state.ui_ctx.overlay_count
+    assert_true(overlay > 0 and state.ui_ctx.overlay_count < state.ui_ctx.overlay_cap)
+    for i in range(overlay, Int(state.ui_ctx.prim_count)):
+        var cell = cells[unsafe_offset=i]
+        if cell.x0 > 660 and cell.x1 < 880 and cell.y0 > 270 and cell.y1 < 330:
+            if cell.x1 - cell.x0 > 90 and cell.y1 - cell.y0 > 50:
+                if cell.bg_rgba8 == baseline or cell.bg_rgba8 == state.inspector_input.color_draft:
+                    previews += 1
+    assert_equal(previews, 2)
+    click(state, frame, 702, 302)
+    assert_equal(state.inspector_input.color_draft, baseline)
+    click(state, frame, 480, 489)
     assert_true(state.inspector_input.color_draft != baseline)
+    assert_equal(state.undo.cursor, start)
     send(state, frame, EVENT_KEY, KEY_ESC)
     assert_true(not state.inspector_input.picker.open)
     assert_equal(_value(state, cube, colors, 0), precise)
     assert_equal(state.undo.cursor, start)
     click(state, frame, 1180, y)
-    click(state, frame, 620, 320)
+    frame.fb_width = 520
+    frame.fb_height = 344
+    frame.dpi_scale = 2
+    click(state, frame, 116, 170)
+    click(state, frame, 324, 302)
+    assert_true(not state.inspector_input.picker.open)
+    assert_equal(state.undo.cursor, start)
+    frame.fb_width = 1280
+    frame.fb_height = 720
+    frame.dpi_scale = 1
+    send(state, frame, EVENT_POINTER_MOV, 0)
+    click(state, frame, 1180, y)
+    click(state, frame, 545, 320)
     var visual = state.inspector_input.color_draft
-    click(state, frame, 694, 499)
+    click(state, frame, 822, 489)
     assert_equal(scene_color(state.ecs, cube, ids, COLOR_ALBEDO), visual)
     assert_equal(state.undo.cursor, start + 1)
     assert_true(command(state, frame, CMD_UNDO))
     assert_equal(_value(state, cube, colors, 0), precise)
     click(state, frame, 1180, y)
-    click(state, frame, 640, 241)
-    for _ in range(7):
+    click(state, frame, 822, 224)
+    for _ in range(8):
         send(state, frame, EVENT_KEY, KEY_BACKSPACE)
     for ch in String("#800AFF").as_bytes():
         send(state, frame, EVENT_TEXT_CHAR, UInt32(ch))
@@ -230,9 +261,11 @@ def main() raises:
     send(state, frame, EVENT_TEXT_CHAR, 48)
     send(state, frame, EVENT_KEY, KEY_ENTER)
     assert_true(state.inspector_input.invalid_hex)
+    click(state, frame, 822, 489)
+    assert_true(state.inspector_input.picker.open)
     assert_equal(state.undo.cursor, start)
-    click(state, frame, 640, 241)
-    for _ in range(7):
+    click(state, frame, 822, 224)
+    for _ in range(8):
         send(state, frame, EVENT_KEY, KEY_BACKSPACE)
     for ch in String("#800AFF").as_bytes():
         send(state, frame, EVENT_TEXT_CHAR, UInt32(ch))
