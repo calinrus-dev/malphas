@@ -1,0 +1,169 @@
+"""Plan and apply updates to unmodified starter systems from the local template."""
+
+import json
+from pathlib import Path
+import re
+import shutil
+import stat
+import tempfile
+
+from new_project import BASELINE, SYSTEM_FILES, TEMPLATE, system_hashes, template_baseline
+
+
+def _manual(message: str) -> dict:
+    return {"status": "manual", "changes": [], "warnings": [message]}
+
+
+def _manifest(path: Path) -> dict[str, str]:
+    """Match the schema and field limits in runtime/workbench/project.mojo."""
+    if path.stat().st_size > 4096:
+        raise ValueError(f"{path} exceeds 4096 bytes")
+    fields = {}
+    for raw in path.read_bytes().split(b"\n"):
+        line = raw.removesuffix(b"\r")
+        if not line or line.startswith(b"#"):
+            continue
+        key, _, value = line.decode("ascii").partition("=")
+        if not key or not value or key in fields:
+            raise ValueError(f"Invalid or duplicate field in {path}")
+        fields[key] = value
+    if "schema" not in fields:
+        raise ValueError(f"Missing schema in {path}")
+    if fields["schema"] != "1":
+        return fields
+    if fields.keys() != {"schema", "scenes", "assets", "systems", "width", "height"}:
+        raise ValueError(f"Unknown or missing fields in {path}")
+    for key in ("width", "height"):
+        value = fields[key]
+        if not re.fullmatch(r"[0-9]{1,5}", value) or not 1 <= int(value) <= 16384:
+            raise ValueError(f"Invalid {key} in {path}")
+    if len(fields["scenes"]) > 255:
+        raise ValueError(f"Scene list exceeds 255 bytes in {path}")
+    for name in [fields["systems"], fields["assets"], *fields["scenes"].split(",")]:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,31}", name) or re.fullmatch(
+                r"CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]", name.upper()):
+            raise ValueError(f"Invalid scene or folder name in {path}")
+    return fields
+
+
+def _linked_directory(path: Path) -> bool:
+    info = path.lstat()
+    attributes = getattr(info, "st_file_attributes", 0)
+    return stat.S_ISLNK(info.st_mode) or bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _regular(path: Path) -> bool:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+
+
+def _replace(path: Path, expected: bytes, data: bytes) -> None:
+    """Stage next to the destination and check for edits before publishing."""
+    if _linked_directory(path.parent):
+        raise OSError(f"{path.parent} became a link")
+    stream = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    staged = Path(stream.name)
+    try:
+        with stream:
+            stream.write(data)
+        if not _regular(path) or path.read_bytes() != expected:
+            raise OSError(f"{path} changed while updating")
+        shutil.copymode(path, staged)
+        staged.replace(path)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def _apply(folder: Path, before: dict[str, bytes], changes: dict[str, bytes]) -> str:
+    backup = Path(tempfile.mkdtemp(prefix=".malphas-backup-", dir=folder))
+    replaced = []
+    try:
+        for name in changes:
+            copy = backup / name
+            copy.parent.mkdir(exist_ok=True)
+            copy.write_bytes(before[name])
+            shutil.copymode(folder / name, copy)
+        for name, data in changes.items():
+            _replace(folder / name, before[name], data)
+            replaced.append(name)
+    except OSError as error:
+        failed = []
+        for name in reversed(replaced):
+            try:
+                _replace(folder / name, changes[name], before[name])
+            except OSError:
+                failed.append(name)
+        detail = f" Restore manually: {', '.join(failed)}." if failed else ""
+        raise OSError(f"{error}.{detail} Backup directory: {backup}") from error
+    return str(backup)
+
+
+def update_project(folder: Path, apply: bool = False) -> dict:
+    """Compare local, original and incoming bytes. Only apply a conflict-free plan."""
+    for root in (folder, TEMPLATE):
+        manifest = root / "malphas.project"
+        if _linked_directory(root) or manifest.is_symlink():
+            return _manual(f"Use a real directory and manifest without links at {root}.")
+        if not manifest.is_file():
+            raise ValueError(f"Missing project manifest: {manifest}")
+        fields = _manifest(manifest)
+        if fields["schema"] != "1":
+            return _manual(f"Unsupported schema in {root}/malphas.project. Use a matching engine.")
+        if fields["systems"] != "systems" or fields["assets"].lower() == "systems":
+            return _manual("Custom folder layout. Merge examples/project/systems into your systems manually.")
+        systems = root / "systems"
+        if not systems.is_dir() or _linked_directory(systems):
+            return _manual(f"Missing or linked {systems}. Review the real files manually.")
+
+    record = folder / BASELINE
+    if not _regular(record):
+        return _manual(f"Missing or linked {BASELINE}. Compare with a fresh project before adopting its baseline.")
+    saved = record.read_bytes()
+    try:
+        baseline = json.loads(saved)
+    except ValueError:
+        baseline = None
+    if (not isinstance(baseline, dict) or baseline.keys() != {"schema", "files"}
+            or type(baseline["schema"]) is not int or baseline["schema"] != 1):
+        return _manual(f"Invalid or unsupported {BASELINE}. Restore a known good baseline.")
+    hashes = baseline.get("files")
+    if not isinstance(hashes, dict) or hashes.keys() != set(SYSTEM_FILES) or not all(
+            isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value) for value in hashes.values()):
+        return _manual(f"Unrecognized file list or hashes in {BASELINE}. Compare with a fresh project.")
+
+    before = {BASELINE: saved}
+    incoming = {}
+    for name in SYSTEM_FILES:
+        if not _regular(folder / name) or not _regular(TEMPLATE / name):
+            return _manual(f"Missing, linked or non-regular {name}. Review both copies manually.")
+        before[name] = (folder / name).read_bytes()
+        incoming[name] = (TEMPLATE / name).read_bytes()
+
+    local = system_hashes(before)
+    target = system_hashes(incoming)
+    changes = {}
+    warnings = []
+    conflicts = []
+    for name in SYSTEM_FILES:
+        if local[name] == target[name]:
+            continue
+        if local[name] == hashes[name]:
+            changes[name] = incoming[name]
+        elif target[name] == hashes[name]:
+            warnings.append(f"Keeping local edits in {name}.")
+        else:
+            conflicts.append(name)
+    if conflicts:
+        return _manual(f"Both copies changed: {', '.join(conflicts)}. Merge from examples/project manually.")
+
+    # Advance the baseline even when a manual merge already matches the template.
+    if target != hashes:
+        changes[BASELINE] = template_baseline(target)
+    result = {"status": "available" if changes else "current", "warnings": warnings, "changes": list(changes)}
+    if apply and changes:
+        result["backup"] = _apply(folder, before, changes)
+        result["status"] = "updated"
+    return result
