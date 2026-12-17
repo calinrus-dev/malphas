@@ -623,6 +623,7 @@ def draw_console_panel(
     if state.bottom_tab == BOTTOM_TAB_CONSOLE:
         if ui_icon_button(state.ui_ctx, ui_id("con_clear"), UiRect(bx, by, bsz, bsz), ICON_TRASH, False, 0, String("Clear console")):
             state.log_total = 0
+            n = 0
             state.layout_dirty = 1
     if ui_icon_button(state.ui_ctx, ui_id("con_hide"), UiRect(bx + bsz + th.pad_xs, by, bsz, bsz), ICON_CARET_DOWN, False, 0, String("Hide drawer")):
         state.console_open = 0
@@ -636,8 +637,10 @@ def draw_console_panel(
     if state.bottom_tab == BOTTOM_TAB_HISTORY:
         draw_history(state, list_vp)
         return
-    _ = ui_scroll_begin(state.ui_ctx, ui_id("console_scroll"), list_vp, state.console_scroll, Float32(0.0), pad)
     var line_h = th.scaled(18.0)
+    # Clamp follow-tail against this frame's filtered log, including newly appended errors.
+    state.console_scroll.content_height = Float32(n) * line_h + 2 * pad
+    _ = ui_scroll_begin(state.ui_ctx, ui_id("console_scroll"), list_vp, state.console_scroll, Float32(0.0), pad)
     var first_vis = max(Int(state.console_scroll.scroll_y / line_h) - 1, 0)
     var last_vis = min(first_vis + Int(list_vp.h / line_h) + 3, n)
     if first_vis > 0:
