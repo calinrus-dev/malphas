@@ -46,7 +46,7 @@ def scene(path, alpha, stripe=False, shared=False, empty=False, behind=False):
     baker.write_mpak(entries, path)
 
 
-def render(path, rt, adapter=None, kind=1, flags=3, count=1, shadows=True, authored=False):
+def render(path, rt, adapter=None, kind=1, flags=3, count=1, shadows=True, authored=False, sun="1.5,0.4,1"):
     env = {k: v for k, v in os.environ.items() if not k.startswith("MALPHAS_")}
     if not rt:
         env["MALPHAS_DISABLE_RT"] = "1"
@@ -58,7 +58,7 @@ def render(path, rt, adapter=None, kind=1, flags=3, count=1, shadows=True, autho
            "--screenshot", image, "--fixed-ev100", "0", "--hide-ui",
            "--swarm", "0", "--headless-render"]
     if not authored:
-        cmd.extend(["--sun", "1.5,0.4,1"])
+        cmd.extend(["--sun", sun])
         if not adapter:
             cmd.append("--no-local-lights")
     if adapter:
@@ -127,6 +127,12 @@ def check_import(folder):
     for name, light in cases.items():
         path = fixture(folder, [light], [parent, node(0)])
         baker.bake_gltf_to_mpak(path, folder / (name + ".mpak"), instanced=name != "sun")
+    # The last light must survive the glTF, pack and PAL path without the benchmark adapter.
+    lights = [cases["dark"], cases["point"]]
+    for count in (257, 1024):
+        nodes = [dict(parent, children=list(range(2, count + 2))), *([node(0)] * (count - 1)), node(1)]
+        path = fixture(folder, lights, nodes)
+        baker.bake_gltf_to_mpak(path, folder / f"tail-{count}.mpak", instanced=True)
     for rt in (True, False):
         samples = {k: render(folder / (k + ".mpak"), rt, authored=True) for k in cases}
         print("Imported lights", rt, samples)
@@ -134,6 +140,10 @@ def check_import(folder):
         assert dark < 90 and abs(samples["short"][1] - dark) <= 5
         assert min(samples[k][1] for k in ("point", "spot", "sun")) > dark + 50
         assert samples["point"][2] > samples["spot"][2] + 50
+        for count in (257, 1024):
+            tail = render(folder / f"tail-{count}.mpak", rt, authored=True)
+            print("Imported tail", rt, count, tail)
+            assert max(abs(a - b) for a, b in zip(tail, samples["point"])) <= 5
 
 
 if __name__ == "__main__":
