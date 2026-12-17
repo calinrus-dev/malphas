@@ -39,14 +39,16 @@ from ui.ui import (
     UiRect,
     ui_context_menu_item,
     ui_emit_icon_ctx,
-    ui_id,
+    ui_id, ui_id_u64,
     ui_label,
     ui_overlay_begin,
     ui_overlay_end,
     ui_panel,
     ui_text_input,
 )
+from workbench.mesh_sources import floor_target, object_mesh
 from workbench.commands import (
+    CMD_REPLACE_MESH, CMD_SET_TRANSFORM, CMD_FLAG_HAS_Y,
     CMD_ATTACH_SCENE_COMP,
     CMD_FLAG_HAS_LIGHT,
     CMD_FOCUS_SELECTED,
@@ -191,6 +193,7 @@ def _pal_item(
     label: String,
     shortcut: String,
     icon: UInt32,
+    salt: UInt64 = 0,
 ) -> Bool:
     if not _palette_matches(q_ptr, q_len, label) and not _palette_matches(q_ptr, q_len, shortcut):
         return False
@@ -202,7 +205,7 @@ def _pal_item(
     if current:
         var th = state.ui_ctx.theme
         ui_panel(state.ui_ctx, UiRect(ix, iy, iw, ih), th.bg_input, th.border_focus, th.radius_sm, th.border_px)
-    var clicked = ui_context_menu_item(state.ui_ctx, ui_id(id_key), UiRect(ix, iy, iw, ih), label, shortcut, icon)
+    var clicked = ui_context_menu_item(state.ui_ctx, ui_id_u64(ui_id(id_key), salt), UiRect(ix, iy, iw, ih), label, shortcut, icon)
     iy += ih
     return clicked or (current and state.ui_ctx.input.key_pressed(UI_KEY_ENTER))
 
@@ -266,18 +269,27 @@ def draw_command_palette(
         _ = editor_dispatch_command(s, f, c, a, fr)
         s.cmd_palette_open = 0
 
-    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_cube", String("Spawn Cube Primitive"), String("Mesh"), ICON_CUBE):
-        _spawn_p(state, frame, PRIM_CUBE, alloc_fn, free_fn)
-    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_sph", String("Spawn Sphere Primitive"), String("Mesh"), ICON_SPHERE):
-        _spawn_p(state, frame, PRIM_SPHERE, alloc_fn, free_fn)
-    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_tor", String("Spawn Torus Primitive"), String("Mesh"), ICON_SPHERE):
-        _spawn_p(state, frame, PRIM_TORUS, alloc_fn, free_fn)
-    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_cap", String("Spawn Capsule Primitive"), String("Mesh"), ICON_CUBE):
-        _spawn_p(state, frame, PRIM_CAPSULE, alloc_fn, free_fn)
-    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_cyl", String("Spawn Cylinder Primitive"), String("Mesh"), ICON_CUBE):
-        _spawn_p(state, frame, PRIM_CYLINDER, alloc_fn, free_fn)
-    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_pln", String("Spawn Ground Plane"), String("Mesh"), ICON_GRID):
-        _spawn_p(state, frame, PRIM_PLANE, alloc_fn, free_fn)
+    var mesh = object_mesh(state.ecs, state.selected_entity_id)
+    for i in range(1, 7):
+        var kind = UInt32(i)
+        if not state.meshes.available(kind):
+            continue
+        if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_mesh", state.meshes.title(kind), String("Spawn mesh"), ICON_CUBE, UInt64(i)):
+            _spawn_p(state, frame, kind, alloc_fn, free_fn)
+        if state.mode == EDITOR_MODE_EDIT and state.meshes.published and mesh >= 0 and Int(state.meshes.slots[i - 1]) != mesh:
+            if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_swap", state.meshes.title(kind), String("Replace selected mesh"), ICON_RESTORE, UInt64(i)):
+                var change = EditorCommand.make(CMD_REPLACE_MESH)
+                change.arg0 = kind
+                _ = editor_dispatch_command(state, frame, change, alloc_fn, free_fn)
+                state.cmd_palette_open = 0
+    var floor_y = Float32(0)
+    if state.mode == EDITOR_MODE_EDIT and floor_target(state.meshes, state.ecs, state.selected_entity_id, floor_y):
+        if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_drop", String("Drop to Floor"), String("Y = 0"), ICON_GRID):
+            var drop = EditorCommand.make(CMD_SET_TRANSFORM)
+            drop.flags = CMD_FLAG_HAS_Y
+            drop.f1 = floor_y
+            _ = editor_dispatch_command(state, frame, drop, alloc_fn, free_fn)
+            state.cmd_palette_open = 0
     if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_ptl", String("Spawn Point Light"), String("Light"), ICON_LIGHT):
         _spawn_p(state, frame, PRIM_POINT_LIGHT, alloc_fn, free_fn)
     if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_spl", String("Spawn Spot Light"), String("Light"), ICON_LIGHT):

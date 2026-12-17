@@ -8,7 +8,7 @@ from workbench.commands import (
     CMD_SET_TRANSFORM, CMD_SET_FIELD_F32, CMD_SET_SCENE_CHOICE, CMD_RESET_PROPERTIES,
     CMD_CYCLE_MATERIAL, CMD_TOGGLE_VELOCITY, CMD_TOGGLE_DATA, CMD_SET_VISIBILITY,
     CMD_CHECKPOINT_RESTORE, CMD_LOAD_SCENE, CMD_ATTACH_SCENE_COMP, CMD_REPARENT,
-    CMD_GROUP, CMD_UNGROUP,
+    CMD_GROUP, CMD_UNGROUP, CMD_REPLACE_MESH,
 )
 from workbench.state import EditorWorldState, fmt_str, fmt_u64, ui_label_bytes
 
@@ -18,6 +18,8 @@ def describe_edit(action: UInt16) -> StaticString:
         return "Create object"
     if action == CMD_SPAWN_CHILD:
         return "Create child"
+    if action == CMD_REPLACE_MESH:
+        return "Replace mesh"
     if action == CMD_DUPLICATE:
         return "Duplicate"
     if action == CMD_DELETE:

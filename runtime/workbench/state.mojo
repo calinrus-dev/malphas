@@ -16,6 +16,7 @@ from ui.ui import (
     ui_set_theme,
 )
 from workbench.asset_catalog import AssetShelf
+from workbench.mesh_sources import MeshSources
 from workbench.tree_selection import TreeSelection
 from workbench.profiler_history import ProfilerHistory
 from workbench.inspector_input import InspectorInput
@@ -33,7 +34,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C7068617310
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C7068617311
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x6869657261726304
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
@@ -418,6 +419,7 @@ struct EditorWorldState(Copyable, Movable):
     var cam_anim_goal_tz: Float32
     var cam_anim_goal_dist: Float32
 
+    var meshes: MeshSources
     var tree_selection: TreeSelection
     var profiler_history: ProfilerHistory
     var asset_shelf: AssetShelf
@@ -562,6 +564,7 @@ struct EditorWorldState(Copyable, Movable):
         self.cam_anim_goal_ty = 1.08
         self.cam_anim_goal_tz = -0.45
         self.cam_anim_goal_dist = 6.05
+        self.meshes = MeshSources()
         self.tree_selection = TreeSelection()
         self.profiler_history = ProfilerHistory()
         self.asset_shelf = AssetShelf()

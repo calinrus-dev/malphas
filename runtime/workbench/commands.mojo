@@ -15,17 +15,10 @@ from ecs.registry import (
     FieldDesc,
 )
 from ecs.slab import (
-    COL_DATA_0,
-    COL_LOCAL_X,
-    COL_LOCAL_Y,
-    COL_LOCAL_Z,
     COL_PACKED_META,
     COL_SCALE_X,
     COL_SCALE_Y,
     COL_SCALE_Z,
-    COL_VEL_X,
-    COL_VEL_Y,
-    COL_VEL_Z,
     COL_YAW,
     COMP_DATA,
     COMP_DISABLED,
@@ -52,10 +45,8 @@ from ecs.world import (
     ecs_get_sparse_component,
     ecs_get_telemetry,
     ecs_is_alive,
-    ecs_query_relation_targets,
     ecs_set_local_pos,
     ecs_set_typed,
-    ecs_spawn_archetype,
     ecs_spawn_from_prefab,
     ecs_spawn_next_workbench_entity,
     ecs_transition_component,
@@ -85,6 +76,8 @@ from anim_runtime.skin_runtime import (
 from ui.ui import ui_set_theme
 from vfs.vfs import VFS_OK
 from workbench.inspector_values import choice_count, choice_default, has_numeric_defaults, numeric_default, write_choice
+from workbench.mesh_sources import change_mesh
+from workbench.mesh_edits import CMD_REPLACE_MESH, replace_mesh, _cmd_duplicate_entity
 from workbench.arrange import CMD_ALIGN, CMD_DISTRIBUTE, arrange_selection
 from workbench.hierarchy_move import scene_reparent
 from workbench.hierarchy_groups import scene_group
@@ -236,7 +229,7 @@ def _cmd_is_scene_mutation(kind: UInt16) -> Bool:
         or kind == CMD_SPAWN_PRIMITIVE or kind == CMD_ATTACH_SCENE_COMP
         or kind == CMD_SET_SCENE_CHOICE or kind == CMD_RESET_PROPERTIES or kind == CMD_REPARENT
         or kind == CMD_GROUP or kind == CMD_UNGROUP
-        or kind == CMD_ALIGN or kind == CMD_DISTRIBUTE
+        or kind == CMD_ALIGN or kind == CMD_DISTRIBUTE or kind == CMD_REPLACE_MESH
         or kind == CMD_DELETE or kind == CMD_SET_TRANSFORM or kind == CMD_SET_FIELD_F32
         or kind == CMD_TOGGLE_VELOCITY or kind == CMD_TOGGLE_DATA or kind == CMD_CYCLE_MATERIAL
         or kind == CMD_SET_VISIBILITY or kind == CMD_LOAD_SCENE or kind == CMD_SAVE_SCENE
@@ -294,40 +287,6 @@ def _cmd_write_field_f32(mut world: EcsWorld, eid: UInt64, comp_id: Int, field_i
     if comp_id == 0 or comp_id == 3:
         world.waves_dirty = 1
     return True
-
-
-def _cmd_duplicate_entity(mut state: EditorWorldState, src: UInt64, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> UInt64:
-    if not ecs_is_alive(state.ecs, src):
-        return INVALID_ENTITY
-    var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(src))]
-    var arch = state.ecs.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
-    var hdr = slab_header(rec.slab_ptr)[]
-    var r = Int(rec.row_in_slab)
-    var par_arr = Array[UInt64, 2](fill=INVALID_ENTITY)
-    var par_ptr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(par_arr.unsafe_ptr()))
-    var parent = INVALID_ENTITY
-    if state.ecs.childof_rel_id != 0 and ecs_query_relation_targets(state.ecs, src, state.ecs.childof_rel_id, par_ptr, 2) > 0:
-        if ecs_is_alive(state.ecs, par_ptr[unsafe_offset=0]):
-            parent = par_ptr[unsafe_offset=0]
-    _ = par_arr.unsafe_ptr()
-    var lx = slab_col_f32(rec.slab_ptr, COL_LOCAL_X)[unsafe_offset=r] if slab_has_col(hdr, COL_LOCAL_X) else Float32(0.0)
-    var ly = slab_col_f32(rec.slab_ptr, COL_LOCAL_Y)[unsafe_offset=r] if slab_has_col(hdr, COL_LOCAL_Y) else Float32(0.0)
-    var lz = slab_col_f32(rec.slab_ptr, COL_LOCAL_Z)[unsafe_offset=r] if slab_has_col(hdr, COL_LOCAL_Z) else Float32(0.0)
-    var vx = slab_col_f32(rec.slab_ptr, COL_VEL_X)[unsafe_offset=r] if (hdr.comp_mask & COMP_VELOCITY) != 0 else Float32(0.0)
-    var vy = slab_col_f32(rec.slab_ptr, COL_VEL_Y)[unsafe_offset=r] if (hdr.comp_mask & COMP_VELOCITY) != 0 else Float32(0.0)
-    var vz = slab_col_f32(rec.slab_ptr, COL_VEL_Z)[unsafe_offset=r] if (hdr.comp_mask & COMP_VELOCITY) != 0 else Float32(0.0)
-    var sx = slab_col_f32(rec.slab_ptr, COL_SCALE_X)[unsafe_offset=r] if (hdr.comp_mask & COMP_RENDER) != 0 else Float32(1.0)
-    var sy = slab_col_f32(rec.slab_ptr, COL_SCALE_Y)[unsafe_offset=r] if (hdr.comp_mask & COMP_RENDER) != 0 else Float32(1.0)
-    var sz = slab_col_f32(rec.slab_ptr, COL_SCALE_Z)[unsafe_offset=r] if (hdr.comp_mask & COMP_RENDER) != 0 else Float32(1.0)
-    var yaw = slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=r] if (hdr.comp_mask & COMP_RENDER) != 0 else Float32(0.0)
-    var meta_raw = slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=r] if (hdr.comp_mask & COMP_RENDER) != 0 else UInt32(1)
-    var mat = unpack_material_id(meta_raw)
-    var mesh_id = unpack_mesh_asset_id(meta_raw)
-    var d0 = slab_col_f32(rec.slab_ptr, COL_DATA_0)[unsafe_offset=r] if (hdr.comp_mask & COMP_DATA) != 0 else Float32(0.0)
-    return ecs_spawn_archetype(
-        state.ecs, alloc_fn, free_fn, arch.comp_mask, arch.prefab_pair, parent,
-        lx + Float32(0.65), ly, lz, vx, vy, vz, sx, sy, sz, yaw, mat, d0, mesh_id,
-    )
 
 
 def editor_dispatch_command(
@@ -731,7 +690,14 @@ def editor_dispatch_command(
         editor_set_status(state, "Audio: Baked GPU FDTD IR" if state.audio.fdtd_used_gpu != 0 else "Audio: Baked CPU FDTD IR")
         return CommandResult.success(INVALID_ENTITY, state.audio.fdtd_ir_len)
 
+    if cmd.kind == CMD_REPLACE_MESH:
+        if replace_mesh(state, eid, cmd.arg0, alloc_fn, free_fn):
+            return CommandResult.success(eid)
+        return CommandResult.fail()
     if cmd.kind == CMD_SPAWN_PRIMITIVE:
+        var resolve = state.meshes.published and cmd.arg0 <= 6
+        if resolve and not state.meshes.available(cmd.arg0):
+            return CommandResult.fail()
         if not (_finite(cmd.f0) and _finite(cmd.f1) and _finite(cmd.f2)):
             return CommandResult.fail(CMD_ERR_NON_FINITE)
         var cids = rhi_register_scene_components(state.ecs, alloc_fn, free_fn)
@@ -743,12 +709,14 @@ def editor_dispatch_command(
         )
         if sp == INVALID_ENTITY:
             return CommandResult.fail(CMD_ERR_FAILED)
+        if resolve:
+            _ = change_mesh(state.ecs, sp, Int(state.meshes.slots[Int(cmd.arg0) - 1]))
         editor_set_expanded(state, state.ecs.root_entity_id, True)
         state.selected_entity_id = sp
         if state.mode == EDITOR_MODE_EDIT and cmd.arg1 == 0:
             _ = undo_push(state.undo, state.ecs, sp, alloc_fn, free_fn, cmd.merge_key, cmd.kind)
         state.layout_dirty = 1
-        editor_set_status(state, "Spawned primitive")
+        editor_set_status(state, "Object created")
         return CommandResult.success(sp, entity_index(sp))
 
     if cmd.kind == CMD_ATTACH_SCENE_COMP:

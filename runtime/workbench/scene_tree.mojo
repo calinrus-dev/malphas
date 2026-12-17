@@ -284,7 +284,7 @@ def _draw_quick_create_popover(
     var mw = th.scaled(196.0)
     var ih = th.scaled(24.0)
     var pad = th.pad_xs
-    var mh = ih * 11.0 + pad * 2.0
+    var mh = ih * Float32(5 + state.meshes.count()) + pad * 2.0
     var mx = min(max(anchor_x, Float32(8.0)), max(state.ui_ctx.fb_width - mw - 8.0, Float32(8.0)))
     var my = min(max(anchor_y, Float32(8.0)), max(state.ui_ctx.fb_height - mh - 8.0, Float32(8.0)))
     var mr = UiRect(mx, my, mw, mh)
@@ -298,24 +298,14 @@ def _draw_quick_create_popover(
         _ = editor_dispatch_command(s, f, c, a, fr)
         s.create_menu_open = 0
 
-    if ui_context_menu_item(state.ui_ctx, ui_id("cr_cube"), UiRect(ix, iy, iw, ih), String("Cube"), String("Mesh"), ICON_CUBE):
-        _emit_prim(state, frame, PRIM_CUBE, alloc_fn, free_fn)
-    iy += ih
-    if ui_context_menu_item(state.ui_ctx, ui_id("cr_sph"), UiRect(ix, iy, iw, ih), String("Sphere"), String("Mesh"), ICON_SPHERE):
-        _emit_prim(state, frame, PRIM_SPHERE, alloc_fn, free_fn)
-    iy += ih
-    if ui_context_menu_item(state.ui_ctx, ui_id("cr_tor"), UiRect(ix, iy, iw, ih), String("Torus"), String("Mesh"), ICON_SPHERE):
-        _emit_prim(state, frame, PRIM_TORUS, alloc_fn, free_fn)
-    iy += ih
-    if ui_context_menu_item(state.ui_ctx, ui_id("cr_cap"), UiRect(ix, iy, iw, ih), String("Capsule"), String("Mesh"), ICON_CUBE):
-        _emit_prim(state, frame, PRIM_CAPSULE, alloc_fn, free_fn)
-    iy += ih
-    if ui_context_menu_item(state.ui_ctx, ui_id("cr_cyl"), UiRect(ix, iy, iw, ih), String("Cylinder"), String("Mesh"), ICON_CUBE):
-        _emit_prim(state, frame, PRIM_CYLINDER, alloc_fn, free_fn)
-    iy += ih
-    if ui_context_menu_item(state.ui_ctx, ui_id("cr_pln"), UiRect(ix, iy, iw, ih), String("Plane"), String("Mesh"), ICON_GRID):
-        _emit_prim(state, frame, PRIM_PLANE, alloc_fn, free_fn)
-    iy += ih
+    for i in range(1, 7):
+        var kind = UInt32(i)
+        if not state.meshes.available(kind):
+            continue
+        var icon = ICON_SPHERE if kind == PRIM_SPHERE or kind == PRIM_TORUS else ICON_CUBE
+        if ui_context_menu_item(state.ui_ctx, ui_id_u64(ui_id("create_mesh"), UInt64(i)), UiRect(ix, iy, iw, ih), state.meshes.title(kind), String("Mesh"), icon):
+            _emit_prim(state, frame, kind, alloc_fn, free_fn)
+        iy += ih
     if ui_context_menu_item(state.ui_ctx, ui_id("cr_ptl"), UiRect(ix, iy, iw, ih), String("Point Light"), String("Light"), ICON_LIGHT):
         _emit_prim(state, frame, PRIM_POINT_LIGHT, alloc_fn, free_fn)
     iy += ih
