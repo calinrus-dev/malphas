@@ -41,10 +41,12 @@ from renderer.planner import project_world_to_screen
 from workbench.state_fmt import bytes_eq as _bytes_eq
 from workbench.light_properties import light_property_command
 from ui.ui import ui_parse_f32_bytes, ui_parse_hex_color
+from workbench.documents import agent_file_action
 from scene.scene_components import rhi_lookup_scene_comp_ids
 from workbench.scene_color import COLOR_ALBEDO, COLOR_EMISSION, COLOR_LIGHT
 from workbench.commands import (
     CMD_ATTACH_SCENE_COMP, CMD_SET_SCENE_CHOICE, CMD_SET_MATERIAL_PREVIEW, CMD_SET_INSPECTOR_SECTION,
+    CMD_ERR_FILE_EXISTS, CMD_ERR_SCENE_NAME,
     CMD_CHECKPOINT_RESTORE,
     CMD_CHECKPOINT_SAVE,
     CMD_CYCLE_MATERIAL,
@@ -209,6 +211,8 @@ def _err_str(code: UInt32) -> StaticString:
     if code == CMD_ERR_PIE_ACTIVE: return "pie_active"
     if code == CMD_ERR_INVALID_ENTITY: return "invalid_entity"
     if code == CMD_ERR_UNSAVED: return "unsaved_changes"
+    if code == CMD_ERR_SCENE_NAME: return "invalid_scene_name"
+    if code == CMD_ERR_FILE_EXISTS: return "confirm_overwrite"
     if code == CMD_ERR_NON_FINITE: return "non_finite_value"
     return "command_failed"
 
@@ -704,7 +708,11 @@ def ai_execute_tool_json(
         _ = tname_arr[0]
         return 0
 
-    var res = editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn)
+    var res = CommandResult.fail()
+    if cmd.kind == CMD_SAVE_SCENE or cmd.kind == CMD_LOAD_SCENE:
+        res = agent_file_action(state, frame, cmd, req_ptr, req_len, alloc_fn, free_fn)
+    else:
+        res = editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn)
     if res.ok:
         state.ai.tool_exec_count += 1
         fmt_str(out_res, pos, out_cap, "{\"ok\":true,\"tool\":\""); fmt_bytes(out_res, pos, out_cap, tim, tlen)

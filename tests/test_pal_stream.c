@@ -60,7 +60,11 @@ static int write_synthetic_mpak(const char* path, uint8_t** out_ref, size_t* out
 }
 
 static int check_failed_replacement(const char* path) {
-    CHECK(malphas_write_file(path, "previous", 8u, 0u) == 0, "create original");
+    CHECK(malphas_write_file("", NULL, 0u, MALPHAS_WRITE_CREATE_ONLY) == MALPHAS_WRITE_CREATE_ONLY,
+          "probe exclusive write support");
+    CHECK(malphas_write_file(path, "previous", 8u, MALPHAS_WRITE_CREATE_ONLY) == 0, "create original");
+    CHECK(malphas_write_file(path, "lost", 4u, MALPHAS_WRITE_CREATE_ONLY) == MALPHAS_WRITE_EXISTS,
+          "refuse an unconfirmed replacement");
 #if defined(_WIN32)
     /* Keep the destination open without FILE_SHARE_DELETE. */
     HANDLE held = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0u, NULL);

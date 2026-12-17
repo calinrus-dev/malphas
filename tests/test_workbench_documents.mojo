@@ -76,16 +76,28 @@ def save_mem(
     path: Pointer[UInt8, ImmutAnyOrigin], data: OpaquePointer[ImmutAnyOrigin],
     size: UInt64, flags: UInt32,
 ) abi("C") -> Int32:
+    if path[] == 0 and size == 0 and flags == 1:
+        return 1
     if (path[] != 65 and path[] != 66) or size > 131064:
         return -1
     var b = bank(path[])
+    if flags == 1 and Pointer[UInt64, ImmutAnyOrigin](unsafe_from_address=b)[] != 0:
+        return -9
     Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=b)[] = size
     var src = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(data))
     var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=b+8)
     for i in range(Int(size)):
         dst[unsafe_offset=i] = src[unsafe_offset=i]
-    _ = flags
     return 0
+
+def legacy_save_mem(
+    path: Pointer[UInt8, ImmutAnyOrigin], data: OpaquePointer[ImmutAnyOrigin],
+    size: UInt64, flags: UInt32,
+) abi("C") -> Int32:
+    # Old hosts replace any valid destination and ignore the flags.
+    _ = flags
+    return save_mem(path, data, size, 0)
+
 
 def read_mem(
     path: Pointer[UInt8, ImmutAnyOrigin], data: OpaquePointer[MutUntrackedOrigin],
@@ -184,8 +196,8 @@ def check_round_trip() raises:
     _ = io.audio_table_ptr
 
 
-def agent_new(mut s: EditorWorldState, mut f: FrameState) -> Bool:
-    var req = StaticString('{"tool":"new_scene"}').as_bytes()
+def agent_command(mut s: EditorWorldState, mut f: FrameState, text: StringSlice) -> Bool:
+    var req = text.as_bytes()
     var buf = Array[UInt8, 256](fill=0)
     var result = ai_execute_tool_json(
         s, f, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(req.unsafe_ptr())), len(req),
@@ -196,6 +208,58 @@ def agent_new(mut s: EditorWorldState, mut f: FrameState) -> Bool:
     return result == 1
 
 
+def check_agent_files() raises:
+    for dest in [65, 66]:
+        Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=bank(UInt8(dest)))[] = 0
+    var s = EditorWorldState()
+    assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
+    var f = _make_empty_frame()
+    var io = HostIoTable(read_mem, save_mem, 0, 0)
+    f.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    assert_true(agent_command(s, f, '{"tool":"new_scene"}'))
+    s.ai.writes_locked = 1
+    assert_true(not agent_command(s, f, '{"tool":"save_scene","name":"A"}'))
+    s.ai.writes_locked = 0
+    assert_true(s.document.untitled)
+    assert_true(agent_command(s, f, '{"tool":"save_scene","name":"A"}'))
+    assert_true(command(s, f, CMD_SET_TRANSFORM, 7))
+    assert_true(agent_command(s, f, '{"tool":"save_scene","name":"B"}'))
+    assert_true(command(s, f, CMD_SET_TRANSFORM, 9))
+    var legacy = HostIoTable(read_mem, legacy_save_mem, 0, 0)
+    f.io_table_ptr = UInt64(Int(Pointer(to=legacy)))
+    assert_true(not agent_command(s, f, '{"tool":"save_scene","name":"A"}'))
+    assert_true(document_dirty(s) and scene_path(s)[0] == 66)
+    _ = legacy.audio_table_ptr
+    f.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    for invalid in [
+        '{"tool":"save_scene","name":"A/b","confirm":true}',
+        '{"tool":"save_scene","name":"A1234567890123456789012345678901","confirm":true}',
+        '{"tool":"save_scene","name":"A","name":"B","confirm":true}',
+        '{"tool":"save_scene","name":null}',
+        '{"tool":"save_scene","name":"A"}',
+        '{"tool":"save_scene","name":"A","confirm":"true"}',
+        '{"tool":"save_scene","name":"A","confirm":true,"confirm":false}',
+        '{"tool":"load_scene","name":"A"}',
+    ]:
+        assert_true(not agent_command(s, f, invalid))
+        assert_true(document_dirty(s))
+        assert_equal(scene_path(s)[0], UInt8(66))
+    assert_true(agent_command(s, f, '{"tool":"load_scene"}'))
+    assert_equal(x_pos(s), Float32(7))
+    assert_true(agent_command(s, f, '{"tool":"load_scene","name":"A"}'))
+    assert_equal(x_pos(s), Float32(0))
+    assert_true(command(s, f, CMD_UNDO))
+    assert_equal(scene_path(s)[0], UInt8(66))
+    assert_true(command(s, f, CMD_SET_TRANSFORM, 13))
+    assert_true(agent_command(s, f, '{"tool":"save_scene"}'))
+    assert_true(agent_command(s, f, '{"tool":"save_scene","name":"A","confirm":true}'))
+    assert_true(command(s, f, CMD_SET_TRANSFORM, 21))
+    assert_true(agent_command(s, f, '{"tool":"load_scene"}'))
+    assert_equal(x_pos(s), Float32(13))
+    editor_world_destroy(s, _test_free_pages)
+    _ = io.audio_table_ptr
+
+
 def check_new_scene() raises:
     var trk = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=_trk_addr())
     var s = EditorWorldState()
@@ -204,7 +268,7 @@ def check_new_scene() raises:
     var io = HostIoTable(read_mem, save_mem, 0, 0)
     f.io_table_ptr = UInt64(Int(Pointer(to=io)))
     s.ai.writes_locked = 1
-    assert_true(not agent_new(s, f))
+    assert_true(not agent_command(s, f, '{"tool":"new_scene"}'))
     s.ai.writes_locked = 0
     assert_true(command(s, f, CMD_PLAY_TOGGLE))
     assert_true(not command(s, f, CMD_NEW_SCENE))
@@ -215,14 +279,14 @@ def check_new_scene() raises:
     assert_true(editor_dispatch_command(s, f, camera, _test_alloc_pages, _test_free_pages).ok)
     assert_true(not command(s, f, CMD_NEW_SCENE))
     assert_true(command(s, f, CMD_SET_TRANSFORM, 9))
-    assert_true(not agent_new(s, f))
+    assert_true(not agent_command(s, f, '{"tool":"new_scene"}'))
     file(s, f, FILE_SAVE_AS, 65)
     var previous = s.ecs.entities_ptr
     trk[unsafe_offset=5] = 1
     assert_true(not command(s, f, CMD_NEW_SCENE))
     trk[unsafe_offset=5] = 0
     assert_equal(s.ecs.entities_ptr, previous)
-    assert_true(agent_new(s, f))
+    assert_true(agent_command(s, f, '{"tool":"new_scene"}'))
     assert_true(s.document.untitled and document_can_close(s))
     assert_equal(s.ecs.alive_entity_count, UInt32(1))
     assert_equal(s.ecs.active_gpu_count, UInt32(0))
@@ -370,6 +434,7 @@ def main() raises:
     var track = _trk_begin()
     check_round_trip()
     check_new_scene()
+    check_agent_files()
     check_primitive_parent(False)
     check_primitive_parent(True)
     check_named_history()
