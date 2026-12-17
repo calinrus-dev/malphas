@@ -43,6 +43,7 @@ from workbench.light_properties import light_property_command
 from ui.ui import ui_parse_f32_bytes, ui_parse_hex_color
 from workbench.documents import agent_file_action
 from scene.scene_components import rhi_lookup_scene_comp_ids
+from workbench.scene_query import SCENE_PAGE_SIZE, ai_serialize_scene_json
 from workbench.scene_tools import scene_attachment_command, scene_choice_command
 from workbench.scene_color import COLOR_ALBEDO, COLOR_EMISSION, COLOR_LIGHT
 from workbench.commands import (
@@ -209,74 +210,6 @@ def _err_str(code: UInt32) -> StaticString:
     if code == CMD_ERR_FILE_EXISTS: return "confirm_overwrite"
     if code == CMD_ERR_NON_FINITE: return "non_finite_value"
     return "command_failed"
-
-
-# Read-Only Queries: inspect_scene, spatial_view (24x12 Z-Grid), checkpoint_list
-def ai_serialize_scene_json(
-    state: EditorWorldState, frame: FrameState,
-    out_buf: Pointer[UInt8, MutUntrackedOrigin], cap: Int,
-) -> Int:
-    var pos = 0
-    fmt_str(out_buf, pos, cap, "{\"ok\":true,\"view_mode\":\"")
-    fmt_str(out_buf, pos, cap, "3d" if state.view_mode == VIEW_MODE_3D else ("2d" if state.view_mode == VIEW_MODE_2D else "ui"))
-    fmt_str(out_buf, pos, cap, "\",\"theme\":\"")
-    fmt_str(out_buf, pos, cap, "light" if state.ui_ctx.theme.is_light else "dark")
-    fmt_str(out_buf, pos, cap, "\",\"writes_locked\":")
-    fmt_u64(out_buf, pos, cap, UInt64(1 if state.ai.writes_locked != 0 else 0))
-    fmt_str(out_buf, pos, cap, ",\"sirius_gi\":")
-    fmt_u64(out_buf, pos, cap, UInt64(1 if frame.sirius_guiding_enabled != 0 else 0))
-    fmt_str(out_buf, pos, cap, ",\"selected\":")
-    fmt_u64(out_buf, pos, cap, UInt64(entity_index(state.selected_entity_id)))
-    fmt_str(out_buf, pos, cap, ",\"alive\":")
-    fmt_u64(out_buf, pos, cap, UInt64(state.ecs.alive_entity_count))
-    fmt_str(out_buf, pos, cap, ",\"cam\":[")
-    fmt_f32(out_buf, pos, cap, state.ecs.cam_yaw, 2); fmt_str(out_buf, pos, cap, ",")
-    fmt_f32(out_buf, pos, cap, state.ecs.cam_pitch, 2); fmt_str(out_buf, pos, cap, ",")
-    fmt_f32(out_buf, pos, cap, state.ecs.cam_dist, 2)
-    fmt_str(out_buf, pos, cap, "],\"mesh_kinds\":[")
-    var first_kind = True
-    for i in range(1, 7):
-        if not state.meshes.available(UInt32(i)):
-            continue
-        if not first_kind: fmt_str(out_buf, pos, cap, ",")
-        fmt_str(out_buf, pos, cap, "\"")
-        fmt_str(out_buf, pos, cap, state.meshes.tool_kind(UInt32(i)))
-        fmt_str(out_buf, pos, cap, "\"")
-        first_kind = False
-    fmt_str(out_buf, pos, cap, "],\"entities\":[")
-    var cids = rhi_lookup_scene_comp_ids(state.ecs)
-    var ents = state.ecs.entities()
-    var archs = state.ecs.archetypes()
-    var lim = min(Int(state.ecs.next_entity_index), Int(state.ecs.max_entities))
-    var emitted = 0
-    for idx in range(1, lim):
-        if emitted >= 24 or pos + 96 >= cap:
-            break
-        var rec = ents[unsafe_offset=idx]
-        if not rec.is_alive():
-            continue
-        var arch = archs[unsafe_offset=Int(rec.archetype_idx)]
-        if (arch.comp_mask & COMP_PREFAB) != 0:
-            continue
-        var eid = make_entity_id(UInt32(idx), rec.generation)
-        var tel = ecs_get_telemetry(state.ecs, eid)
-        if emitted > 0:
-            fmt_str(out_buf, pos, cap, ",")
-        fmt_str(out_buf, pos, cap, "{\"id\":"); fmt_u64(out_buf, pos, cap, UInt64(idx))
-        fmt_str(out_buf, pos, cap, ",\"name\":\"")
-        fmt_str(out_buf, pos, cap, editor_entity_icon_and_name(state.ecs, cids, eid, tel.prefab_id, state.meshes)[1])
-        fmt_str(out_buf, pos, cap, "\",\"pos\":[")
-        fmt_f32(out_buf, pos, cap, tel.local_x, 2); fmt_str(out_buf, pos, cap, ",")
-        fmt_f32(out_buf, pos, cap, tel.local_y, 2); fmt_str(out_buf, pos, cap, ",")
-        fmt_f32(out_buf, pos, cap, tel.local_z, 2)
-        fmt_str(out_buf, pos, cap, "],\"hidden\":")
-        fmt_u64(out_buf, pos, cap, UInt64(1 if (arch.comp_mask & COMP_DISABLED) != 0 else 0))
-        fmt_str(out_buf, pos, cap, "}")
-        emitted += 1
-    fmt_str(out_buf, pos, cap, "]}")
-    if pos < cap:
-        out_buf[unsafe_offset=pos] = 0
-    return pos
 
 
 @always_inline
@@ -452,9 +385,12 @@ def ai_execute_tool_json(
 
     # Read-only queries (always allowed even when writes_locked == 1!)
     if _bytes_eq(tim, tlen, "inspect_scene"):
-        _ = ai_serialize_scene_json(state, frame, out_res, out_cap)
+        var after = UInt32(0)
+        var limit = SCENE_PAGE_SIZE
+        if not _json_get_u32(req_ptr, req_len, "after", after, True) or not _json_get_u32(req_ptr, req_len, "limit", limit, True):
+            limit = 0
         _ = tname_arr[0]
-        return 1
+        return Int32(ai_serialize_scene_json(state, frame, out_res, out_cap, after, limit) > 0)
     if _bytes_eq(tim, tlen, "spatial_view"):
         _ = ai_serialize_spatial_view_json(state, frame, out_res, out_cap)
         _ = tname_arr[0]
