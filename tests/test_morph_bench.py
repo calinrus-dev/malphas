@@ -53,6 +53,31 @@ class MorphTest(unittest.TestCase):
     def test_normalize_unit(self):
         meshes, _ = baker.load_gltf_or_glb(self.path, normalize_unit=True)
         self.assertAlmostEqual(struct.unpack_from("<f", meshes[0].morph_blob, 36)[0], 2 / 5)
+        local, _, instances, _ = baker.load_gltf_or_glb_instanced(self.path, normalize_unit=True, instanced=True)
+        self.assertEqual([i.mesh_id for i in instances], [0, 0, 1])
+        for flat, inst in zip(meshes, instances, strict=True):
+            mesh = local[inst.mesh_id]
+            weight, *local_delta = struct.unpack_from("<4f", mesh.morph_blob, 32)
+            self.assertEqual(local_delta, [1, 0, 0])
+            posed = [x + weight * d for x, d in zip(mesh.positions[0], local_delta, strict=True)] + [1]
+            for axis, delta in enumerate(struct.unpack_from("<3f", flat.morph_blob, 36)):
+                row = inst.world_3x4[4*axis:4*axis+4]
+                actual = sum(a * x for a, x in zip(row, posed, strict=True))
+                self.assertAlmostEqual(actual, flat.positions[0][axis] + weight * delta)
+
+    def test_translated_unit_triangle(self):
+        doc = json.loads(self.path.read_text())
+        doc["nodes"] = [{"mesh": 0, "translation": [3, 0, 0]}]
+        doc["scenes"][0]["nodes"] = [0]
+        self.path.write_text(json.dumps(doc))
+        flat, _ = baker.load_gltf_or_glb(self.path, normalize_unit=True)
+        for normalize, bounds in ((False, [3, 4]), (True, [-.5, .5])):
+            meshes, _, instances, _ = baker.load_gltf_or_glb_instanced(self.path, normalize_unit=normalize, instanced=True)
+            a, b, c, t = instances[0].world_3x4[:4]
+            xs = [a*x + b*y + c*z + t for x, y, z in meshes[0].positions]
+            self.assertEqual([min(xs), max(xs)], bounds)
+            if normalize:
+                self.assertEqual(xs, [p[0] for p in flat[0].positions])
 
     def test_capacity(self):
         pak = self.path.with_suffix(".mpak")
