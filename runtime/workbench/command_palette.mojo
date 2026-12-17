@@ -39,6 +39,7 @@ from ui.ui import (
     ui_text_input,
 )
 from workbench.mesh_sources import floor_target, object_mesh
+from workbench.scene_icons import TREE_MESH, creation_item
 from workbench.commands import (
     CMD_REPLACE_MESH, CMD_SET_TRANSFORM, CMD_FLAG_HAS_Y,
     CMD_ATTACH_SCENE_COMP,
@@ -190,6 +191,7 @@ def _pal_item(
     shortcut: String,
     icon: UInt32,
     salt: UInt64 = 0,
+    creation: Bool = False,
 ) -> Bool:
     if not _palette_matches(q_ptr, q_len, label) and not _palette_matches(q_ptr, q_len, shortcut):
         return False
@@ -201,7 +203,13 @@ def _pal_item(
     if current:
         var th = state.ui_ctx.theme
         ui_panel(state.ui_ctx, UiRect(ix, iy, iw, ih), th.bg_input, th.border_focus, th.radius_sm, th.border_px)
-    var clicked = ui_context_menu_item(state.ui_ctx, ui_id_u64(ui_id(id_key), salt), UiRect(ix, iy, iw, ih), label, shortcut, icon)
+    var id = ui_id_u64(ui_id(id_key), salt)
+    var row = UiRect(ix, iy, iw, ih)
+    var clicked: Bool
+    if creation:
+        clicked = creation_item(state.ui_ctx, id, row, label, shortcut, icon)
+    else:
+        clicked = ui_context_menu_item(state.ui_ctx, id, row, label, shortcut, icon)
     iy += ih
     return clicked or (current and state.ui_ctx.input.key_pressed(UI_KEY_ENTER))
 
@@ -270,7 +278,8 @@ def draw_command_palette(
         var kind = UInt32(i)
         if not state.meshes.available(kind):
             continue
-        if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_mesh", state.meshes.title(kind), String("Spawn mesh"), ICON_CUBE, UInt64(i)):
+        var icon = kind if state.meshes.published else TREE_MESH
+        if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_mesh", state.meshes.title(kind), String("Spawn mesh"), icon, UInt64(i), creation=True):
             _spawn_p(state, frame, kind, alloc_fn, free_fn)
         if state.mode == EDITOR_MODE_EDIT and state.meshes.published and mesh >= 0 and Int(state.meshes.slots[i - 1]) != mesh:
             if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_swap", state.meshes.title(kind), String("Replace selected mesh"), ICON_RESTORE, UInt64(i)):
@@ -286,15 +295,15 @@ def draw_command_palette(
             drop.f1 = floor_y
             _ = editor_dispatch_command(state, frame, drop, alloc_fn, free_fn)
             state.cmd_palette_open = 0
-    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_ptl", String("Spawn Point Light"), String("Light"), ICON_LIGHT):
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_ptl", String("Spawn Point Light"), String("Light"), PRIM_POINT_LIGHT, creation=True):
         _spawn_p(state, frame, PRIM_POINT_LIGHT, alloc_fn, free_fn)
-    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_spl", String("Spawn Spot Light"), String("Light"), ICON_LIGHT):
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_spl", String("Spawn Spot Light"), String("Light"), PRIM_SPOT_LIGHT, creation=True):
         _spawn_p(state, frame, PRIM_SPOT_LIGHT, alloc_fn, free_fn)
-    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_drl", String("Spawn Directional Light"), String("Light"), ICON_LIGHT):
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_drl", String("Spawn Directional Light"), String("Light"), PRIM_DIR_LIGHT, creation=True):
         _spawn_p(state, frame, PRIM_DIR_LIGHT, alloc_fn, free_fn)
-    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_cam", String("Spawn Camera"), String("Camera"), ICON_CAMERA):
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_cam", String("Spawn Camera"), String("Camera"), PRIM_CAMERA, creation=True):
         _spawn_p(state, frame, PRIM_CAMERA, alloc_fn, free_fn)
-    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_grp", String("Spawn Empty Group"), String("ECS"), ICON_GRID):
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_grp", String("Spawn Empty Group"), String("ECS"), PRIM_EMPTY_GROUP, creation=True):
         _spawn_p(state, frame, PRIM_EMPTY_GROUP, alloc_fn, free_fn)
     if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_add_l", String("Attach SceneLight Component"), String("Comp"), ICON_LIGHT):
         _attach_c(state, frame, 1, alloc_fn, free_fn)
