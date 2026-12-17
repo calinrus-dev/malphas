@@ -19,6 +19,8 @@ SPONZA_BLEND = {21: (4, 89)}
 BISTRO_LIGHTS = {27: (255, 255, 255), 47: (255, 145, 71), 126: (255, 117, 19), 127: (255, 1, 0),
                  128: (255, 255, 255), 129: (255, 2, 198), 130: (0, 35, 255), 131: (0, 255, 5)}
 BISTRO_SIGNS = (98, 99)
+# Transmission material -> (instance count, packed scalar).
+BISTRO_GLASS = {0: (1, 255), 3: (1, 255), 27: (25, 255), 30: (15, 255), 49: (2, 204), 93: (2, 255)}
 BISTRO_EMISSIVE_TRIANGLES = 20638
 
 
@@ -71,6 +73,12 @@ def _check_pack(path, scene, material_count, instance_count, masks, blends):
             require((flags[i] >> 16) & 255 == blends[i][1], f"BLEND material {i} base alpha changed")
             entry(f"tex/{i}_albedo.ktx2", mb.MPAK_KIND_MTEX, None)
 
+        glass = BISTRO_GLASS if scene == "bistro" else {}
+        require({i for i, word in enumerate(flags) if word & mb.MAT_FLAG_TRANSMISSION} == glass.keys(),
+                "transmission material list changed")
+        for i, (_, value) in glass.items():
+            require(flags[i] >> 24 == value, f"transmission factor changed for material {i}")
+
         if scene == "bistro":
             materials = entry("materials.mmat", mb.MPAK_KIND_MMAT, 32+32*material_count)
             require(struct.unpack_from("<QII", materials) == (mb.MMAT_MAGIC, mb.ASSET_VERSION, material_count),
@@ -89,7 +97,9 @@ def _check_pack(path, scene, material_count, instance_count, masks, blends):
         require(all(0 <= i < material_count for i in uses), "invalid material assignment")
         require({i: uses[i] for i in masked} == masks, "MASK instance counts changed")
         require(all(uses[i] == blends[i][0] for i in blended), "BLEND instance counts changed")
-        return {"mask": {"materials": len(masked), "instances": sum(masks.values()), "base": 255, "cutoff": 128}
+        require(all(uses[i] == glass[i][0] for i in glass), "transmission instance counts changed")
+        return {"transmission": [{"material": i, "instances": uses[i], "factor": flags[i] >> 24} for i in glass],
+                "mask": {"materials": len(masked), "instances": sum(masks.values()), "base": 255, "cutoff": 128}
                 if masks else None,
                 "blend": [{"material": i, "instances": uses[i], "base": (flags[i] >> 16) & 255}
                           for i in sorted(blended)]}

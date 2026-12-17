@@ -44,17 +44,27 @@ class SceneInputs(unittest.TestCase):
             flags[i] = (alpha << 16) | mb.MAT_FLAG_ALPHA_BLEND
             materials.extend([i+1]*5)
             textures.append((f"tex/{i}_albedo.ktx2", mb.MPAK_KIND_MTEX, b"fixture"))
-        materials.extend([1]*(1591-len(materials)))
+        for i, n, factor in ((0, 1, 255), (3, 1, 255), (27, 25, 255), (30, 15, 255), (49, 2, 204), (93, 2, 255)):
+            flags[i] |= mb.MAT_FLAG_TRANSMISSION | (factor << 24)
+            materials.extend([i+1]*n)
+        materials.extend([3]*(1591-len(materials)))
 
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"scene.mpak"
-            for issue in ("ok", "legacy", "cutoff", "moved", "blend", "missing", "opaque", "no texture", "dark", "missing sign"):
+            for issue in ("ok", "legacy", "cutoff", "moved", "blend", "missing", "opaque", "no texture", "dark",
+                          "missing sign", "no glass", "wrong factor", "missing pane"):
                 words = flags.copy()
                 words[1] = {"legacy": 0x8004, "cutoff": 0xff7f04, "blend": 0xff8014,
                             "missing": 0xff8000}.get(issue, words[1])
                 if issue == "opaque":
                     words[65] = 0xff8000
                 ids = materials.copy()
+                if issue == "no glass":
+                    words[27] &= ~mb.MAT_FLAG_TRANSMISSION
+                if issue == "wrong factor":
+                    words[49] |= 255 << 24
+                if issue == "missing pane":
+                    ids[ids.index(31)] = 3
                 if issue == "moved":
                     ids[0] = 7
                 data = mb.pack_minst([mb.BakedInstance((0,)*12, 0, m) for m in ids])
@@ -74,6 +84,7 @@ class SceneInputs(unittest.TestCase):
                 with self.subTest(issue=issue):
                     if issue == "ok":
                         result = inputs.check_bistro(path)
+                        self.assertEqual(sum(m["instances"] for m in result["transmission"]), 46)
                         self.assertEqual(result["mask"], dict(materials=10, instances=173, base=255, cutoff=128))
                         self.assertEqual([x["instances"] for x in result["blend"]], [5, 5])
                     else:
