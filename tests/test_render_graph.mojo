@@ -7,12 +7,19 @@ from renderer.graph import (
     RG_RES_SWAPCHAIN,
     RG_USAGE_COMPUTE_READ,
     RG_USAGE_COMPUTE_WRITE,
+    RG_USAGE_VERTEX_READ,
     RG_USAGE_FRAGMENT_SAMPLED,
     RG_USAGE_COLOR_WRITE,
     RG_USAGE_PRESENT,
     RG_PASS_COMPUTE,
     RG_PASS_GRAPHICS,
     RG_PASS_TRANSFER,
+    VK_STAGE2_COMPUTE_SHADER,
+    VK_STAGE2_VERTEX_SHADER,
+    VK_STAGE2_INDEX_INPUT,
+    VK_ACCESS2_SHADER_STORAGE_WRITE,
+    VK_ACCESS2_SHADER_STORAGE_READ,
+    VK_ACCESS2_INDEX_READ,
     VK_LAYOUT_UNDEFINED,
     VK_LAYOUT_COLOR_ATTACHMENT,
     VK_LAYOUT_SHADER_READ_ONLY,
@@ -75,6 +82,38 @@ def test_dead_pass_culling_and_transient_aliasing() raises:
     var pres_b = rg.barriers[Int(rg.passes[Int(p4)].barrier_start)]
     assert_equal(pres_b.old_layout, VK_LAYOUT_COLOR_ATTACHMENT)
     assert_equal(pres_b.new_layout, VK_LAYOUT_PRESENT_SRC)
+
+
+def test_buffer_writer_reaches_each_reader_stage() raises:
+    for second in [RG_USAGE_COMPUTE_READ, RG_USAGE_VERTEX_READ]:
+        var rg = RenderGraph()
+        var buf = rg_add_resource(rg, RG_RES_BUFFER, True, 1024, 256)
+        for usage in [RG_USAGE_COMPUTE_WRITE, RG_USAGE_COMPUTE_READ, second]:
+            var kind = RG_PASS_GRAPHICS if usage == RG_USAGE_VERTEX_READ else RG_PASS_COMPUTE
+            var pid = rg_add_pass(rg, rg.pass_count, kind, True)
+            assert_equal(rg_pass_use(rg, pid, buf, usage), Int32(0))
+        assert_equal(rg_compile(rg), Int32(0))
+        assert_equal(rg.live_pass_count, UInt32(3))
+        var vertex = second == RG_USAGE_VERTEX_READ
+        assert_equal(rg.barrier_count, UInt32(2) if vertex else UInt32(1))
+        var readers = VK_STAGE2_COMPUTE_SHADER
+        for i in range(Int(rg.barrier_count)):
+            var reader = rg.passes[i + 1]
+            assert_equal(reader.barrier_count, UInt32(1))
+            var b = rg.barriers[Int(reader.barrier_start)]
+            assert_equal(b.src_stage, VK_STAGE2_COMPUTE_SHADER)
+            assert_equal(b.src_access, VK_ACCESS2_SHADER_STORAGE_WRITE)
+            var stage = VK_STAGE2_COMPUTE_SHADER if i == 0 else VK_STAGE2_VERTEX_SHADER | VK_STAGE2_INDEX_INPUT
+            var access = VK_ACCESS2_SHADER_STORAGE_READ if i == 0 else VK_ACCESS2_SHADER_STORAGE_READ | VK_ACCESS2_INDEX_READ
+            assert_equal(b.dst_stage, stage)
+            assert_equal(b.dst_access, access)
+            readers |= stage
+
+        var writer = rg_add_pass(rg, 3, RG_PASS_COMPUTE, True)
+        assert_equal(rg_pass_use(rg, writer, buf, RG_USAGE_COMPUTE_WRITE), Int32(0))
+        assert_equal(rg_compile(rg), Int32(0))
+        assert_equal(rg.passes[Int(writer)].barrier_count, UInt32(1))
+        assert_equal(rg.barriers[Int(rg.passes[Int(writer)].barrier_start)].src_stage, readers)
 
 
 def test_cycle_detection_rejects_invalid_dag() raises:
