@@ -85,6 +85,9 @@ from anim_runtime.skin_runtime import (
 from ui.ui import ui_set_theme
 from vfs.vfs import VFS_OK
 from workbench.inspector_values import choice_count, choice_default, has_numeric_defaults, numeric_default, write_choice
+from workbench.arrange import CMD_ALIGN, CMD_DISTRIBUTE, arrange_selection
+from workbench.hierarchy_move import scene_reparent
+from workbench.hierarchy_groups import scene_group
 from workbench.play_session import (
     pie_enter,
     pie_stop,
@@ -154,6 +157,9 @@ comptime CMD_ATTACH_SCENE_COMP: UInt16 = 28
 comptime CMD_SET_ANIM: UInt16 = 29
 comptime CMD_SET_SCENE_CHOICE: UInt16 = 40
 comptime CMD_RESET_PROPERTIES: UInt16 = 41
+comptime CMD_REPARENT: UInt16 = 42
+comptime CMD_GROUP: UInt16 = 43
+comptime CMD_UNGROUP: UInt16 = 44
 
 comptime CMD_FLAG_HAS_X: UInt8 = 1 << 0
 comptime CMD_FLAG_HAS_Y: UInt8 = 1 << 1
@@ -228,7 +234,9 @@ def _cmd_is_scene_mutation(kind: UInt16) -> Bool:
     return (
         kind == CMD_SPAWN or kind == CMD_SPAWN_CHILD or kind == CMD_DUPLICATE
         or kind == CMD_SPAWN_PRIMITIVE or kind == CMD_ATTACH_SCENE_COMP
-        or kind == CMD_SET_SCENE_CHOICE or kind == CMD_RESET_PROPERTIES
+        or kind == CMD_SET_SCENE_CHOICE or kind == CMD_RESET_PROPERTIES or kind == CMD_REPARENT
+        or kind == CMD_GROUP or kind == CMD_UNGROUP
+        or kind == CMD_ALIGN or kind == CMD_DISTRIBUTE
         or kind == CMD_DELETE or kind == CMD_SET_TRANSFORM or kind == CMD_SET_FIELD_F32
         or kind == CMD_TOGGLE_VELOCITY or kind == CMD_TOGGLE_DATA or kind == CMD_CYCLE_MATERIAL
         or kind == CMD_SET_VISIBILITY or kind == CMD_LOAD_SCENE or kind == CMD_SAVE_SCENE
@@ -467,6 +475,19 @@ def editor_dispatch_command(
         state.layout_dirty = 1
         return CommandResult.success(eid, entity_index(eid))
 
+    if cmd.kind == CMD_ALIGN or cmd.kind == CMD_DISTRIBUTE:
+        if cmd.source == CMD_SRC_HUMAN and arrange_selection(state, cmd.kind, Int(cmd.arg0), alloc_fn, free_fn):
+            return CommandResult.success(state.selected_entity_id)
+        return CommandResult.fail()
+    if cmd.kind == CMD_GROUP or cmd.kind == CMD_UNGROUP:
+        if cmd.source == CMD_SRC_HUMAN and scene_group(state, cmd.kind == CMD_UNGROUP, alloc_fn, free_fn, cmd.kind):
+            return CommandResult.success(state.selected_entity_id)
+        return CommandResult.fail()
+    if cmd.kind == CMD_REPARENT:
+        var parent = UInt64(cmd.arg0) | (UInt64(cmd.arg1) << 32)
+        if scene_reparent(state, eid, parent, (cmd.flags & 1) != 0, alloc_fn, free_fn):
+            return CommandResult.success(eid)
+        return CommandResult.fail()
     if cmd.kind == CMD_SET_SCENE_CHOICE or cmd.kind == CMD_RESET_PROPERTIES:
         var cid = Int(cmd.arg0)
         var ids = rhi_lookup_scene_comp_ids(state.ecs)

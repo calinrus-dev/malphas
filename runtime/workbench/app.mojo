@@ -214,6 +214,10 @@ def editor_world_init(
 def editor_world_destroy(mut state: EditorWorldState, free_fn: FreePagesFn):
     """Releases all PAL memory owned by EditorWorldState (0 leaks)."""
     state.tree_selection.release(free_fn)
+    if state.tree_rows_ptr != 0:
+        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(state.tree_rows_ptr)), state.tree_rows_bytes)
+        state.tree_rows_ptr = 0
+        state.tree_rows_bytes = 0
     audio_world_destroy(state.audio, free_fn)
     pie_destroy(state, free_fn)
     checkpoint_bank_destroy(state.checkpoints, free_fn)

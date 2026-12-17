@@ -1,0 +1,115 @@
+"""Validate and apply a single reversible branch move in the Workbench."""
+
+from abi.host import AllocPagesFn, FreePagesFn
+from ecs.archetype import INVALID_ENTITY, MAX_DEPTH_LEVELS, entity_index
+from ecs.slab import COMP_HIERARCHY, COMP_PREFAB, COMP_TRANSFORM, COMP_WORLD
+from ecs.world import (
+    EcsWorld, ecs_get_telemetry, ecs_is_alive, ecs_propagate_waves,
+    ecs_query_relation_sources, ecs_query_relation_targets, ecs_reparent, ecs_set_local_pos,
+)
+from workbench.state import EDITOR_MODE_EDIT, LOG_ERR, EditorWorldState, editor_set_expanded, editor_set_status
+from workbench.undo import undo_push
+
+
+def tree_parent(world: EcsWorld, eid: UInt64) -> UInt64:
+    # ChildOf is exclusive. A stale target or a prefab cannot act as a visible parent.
+    var parent = INVALID_ENTITY
+    var ptr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=parent)))
+    if world.childof_rel_id != 0 and ecs_query_relation_targets(world, eid, world.childof_rel_id, ptr, 1) != 0:
+        if ecs_is_alive(world, parent):
+            var rec = world.entities()[unsafe_offset=Int(entity_index(parent))]
+            if (world.archetypes()[unsafe_offset=Int(rec.archetype_idx)].comp_mask & COMP_PREFAB) == 0:
+                return parent
+    return INVALID_ENTITY
+
+
+def _branch_fits(world: EcsWorld, child: UInt64, parent: UInt64) -> Bool:
+    # Count levels using the ECS scratch queue, before ecs_reparent reuses it.
+    # The core saturates depth, which would otherwise let child and parent share a wave.
+    var cap = Int(world.relations.max_entities)
+    if world.relations.worklist_ptr == 0 or world.childof_rel_id == 0:
+        return False
+    var queue = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.worklist_ptr))
+    queue[] = child
+    var head = 0
+    var tail = 1
+    var depth = world.entities()[unsafe_offset=Int(entity_index(parent))].depth()
+    while head < tail:
+        depth += 1
+        if depth >= MAX_DEPTH_LEVELS:
+            return False
+        var end = tail
+        while head < end:
+            var eid = queue[unsafe_offset=head]
+            if eid == parent or not ecs_is_alive(world, eid) or world.wave_slots()[unsafe_offset=Int(entity_index(eid))] == 0:
+                return False
+            head += 1
+            tail += ecs_query_relation_sources(world, world.childof_rel_id, eid, queue.unsafe_offset(tail), cap - tail)
+            if tail >= cap:
+                return False
+    return True
+
+
+def can_reparent(state: EditorWorldState, child: UInt64, parent: UInt64) -> Bool:
+    if state.mode != EDITOR_MODE_EDIT or child == state.ecs.root_entity_id or child == parent:
+        return False
+    if not ecs_is_alive(state.ecs, child) or not ecs_is_alive(state.ecs, parent):
+        return False
+    if tree_parent(state.ecs, child) == parent:
+        return False
+    var src = state.ecs.entities()[unsafe_offset=Int(entity_index(child))]
+    var dst = state.ecs.entities()[unsafe_offset=Int(entity_index(parent))]
+    var arch = state.ecs.archetypes()
+    var mask = arch[unsafe_offset=Int(src.archetype_idx)].comp_mask
+    var dst_mask = arch[unsafe_offset=Int(dst.archetype_idx)].comp_mask
+    var required = COMP_HIERARCHY | COMP_TRANSFORM | COMP_WORLD
+    if (mask & required) != required or (dst_mask & COMP_WORLD) == 0 or ((mask | dst_mask) & COMP_PREFAB) != 0:
+        return False
+    return _branch_fits(state.ecs, child, parent)
+
+
+def scene_reparent(
+    mut state: EditorWorldState, child: UInt64, parent: UInt64, keep_world: Bool,
+    alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+) -> Bool:
+    """Move a branch through the engine hierarchy, preserving its descendants."""
+    if state.undo.cursor < 0 or not can_reparent(state, child, parent):
+        editor_set_status(state, "Cannot move this branch here", LOG_ERR)
+        return False
+    var old = tree_parent(state.ecs, child)
+    var old_failed = state.undo.failed
+    var old_serial = state.undo.serial
+    _ = ecs_propagate_waves(state.ecs, True)
+    var before = ecs_get_telemetry(state.ecs, child)
+    var target = ecs_get_telemetry(state.ecs, parent)
+    # The ECS composes translations additively, without parent scale or yaw.
+    var x = before.world_x - target.world_x
+    var y = before.world_y - target.world_y
+    var z = before.world_z - target.world_z
+    if keep_world and not (abs(x) < 1e20 and abs(y) < 1e20 and abs(z) < 1e20):
+        editor_set_status(state, "Invalid destination transform", LOG_ERR)
+        return False
+    if not ecs_reparent(state.ecs, alloc_fn, free_fn, child, parent):
+        editor_set_status(state, "Could not move branch", LOG_ERR)
+        return False
+    var ok = tree_parent(state.ecs, child) == parent and _branch_fits(state.ecs, child, parent)
+    if ok:
+        if keep_world:
+            ecs_set_local_pos(state.ecs, child, x, y, z)
+        _ = ecs_propagate_waves(state.ecs, True)
+        ok = undo_push(state.undo, state.ecs, child, alloc_fn, free_fn, 0, 42)
+    if not ok:
+        # A failed wave allocation or history capture must not leave a partial edit.
+        if ecs_reparent(state.ecs, alloc_fn, free_fn, child, old):
+            state.undo.failed = old_failed
+            state.undo.serial = old_serial
+        ecs_set_local_pos(state.ecs, child, before.local_x, before.local_y, before.local_z)
+        _ = ecs_propagate_waves(state.ecs, True)
+        editor_set_status(state, "Could not store branch move", LOG_ERR)
+        return False
+    state.selected_entity_id = child
+    state.tree_last_selection = INVALID_ENTITY
+    editor_set_expanded(state, parent, True)
+    state.layout_dirty = 1
+    editor_set_status(state, "Branch moved in place" if keep_world else "Branch moved with local coordinates")
+    return True

@@ -129,6 +129,7 @@ from workbench.inspector_values import (
 from workbench.property_names import field_named, inspector_field_name, inspector_section_title
 from workbench.position import draw_numeric_field, NumericTraversal, cancel_inspector_text
 from workbench.scene_tree import editor_entity_icon_and_name
+from workbench.selection_bar import draw_selection_bar
 from workbench.undo import undo_push
 
 
@@ -570,6 +571,10 @@ def draw_inspector_panel(
     var traversal = NumericTraversal()
     var scroll_vp = UiRect(rect.x, rect.y + hdr_h, rect.w, max(rect.h - hdr_h, Float32(0.0)))
     _ = ui_scroll_begin(state.ui_ctx, ui_id("insp_scroll"), scroll_vp, state.insp_scroll, gap, pad)
+    if draw_selection_bar(state, frame, alloc_fn, free_fn):
+        ui_scroll_end(state.ui_ctx, state.insp_scroll)
+        return
+
     if tel.alive != 0:
         # Dynamic FieldDesc-driven Component Cards (core cid 0..7 + SceneLight/PbrMaterial/SceneCamera/SceneEnvironment)
         var descs = state.ecs.comp_descs()

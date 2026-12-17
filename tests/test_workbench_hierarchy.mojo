@@ -1,0 +1,188 @@
+"""Exercise wide branches, filtering, selection reveal and keyboard navigation."""
+
+from std.testing import assert_almost_equal, assert_equal, assert_true
+from abi.host import (
+    EVENT_KEY, EVENT_POINTER_BTN, EVENT_POINTER_MOV, EVENT_TEXT_CHAR, KEY_DOWN, KEY_END, KEY_HOME,
+    KEY_LEFT, KEY_RIGHT, KEY_UP, MOD_CTRL, MOD_SHIFT, MOUSE_LEFT, MOUSE_RIGHT, MOUSE_RELEASE_BIT, VK_CAP_REBAR,
+    FrameState, InputEvent, VkCaps,
+)
+from ecs.archetype import entity_index
+from ecs.world import PREFAB_AMBER, PREFAB_EMERALD, ecs_get_telemetry, ecs_spawn_from_prefab
+from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
+from ui.ui import UIPrimitive
+from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
+from workbench.hierarchy import ensure_tree_rows
+from workbench.hierarchy_move import can_reparent, scene_reparent, tree_parent
+from workbench.scene_tree import TreeRow, build_scene_tree_dfs
+from workbench.state import EditorWorldState, editor_is_expanded, editor_set_expanded
+
+
+def main() raises:
+    var track = _trk_begin()
+    var state = EditorWorldState()
+    assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
+    var root = state.ecs.root_entity_id
+    var child = state.selected_entity_id
+    var data = _test_alloc_pages(16384 * 64, 64).value()
+    var rows = Pointer[TreeRow, MutUntrackedOrigin](unsafe_from_address=Int(data))
+    var query = StaticString("#515").as_bytes()
+    var search = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(query.unsafe_ptr()))
+    var last = child
+    for i in range(510):
+        last = ecs_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_AMBER, root, 0, 0, 0)
+        # Initial root has three children, one more here makes 129 siblings.
+        if i == 125 or i == 508:
+            var count = 130 if i == 125 else 513
+            assert_equal(build_scene_tree_dfs(state.ecs, state.collapsed_bits, search, 0, rows, 1024), count)
+            assert_equal(rows[unsafe_offset=count - 1].entity_id, last)
+    var leaf = ecs_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_EMERALD, last, 0, 0, 0)
+    assert_equal(entity_index(leaf), UInt32(515))
+    assert_equal(build_scene_tree_dfs(state.ecs, state.collapsed_bits, search, 0, rows, 1024), 515)
+    for i in range(515):
+        assert_equal(entity_index(rows[unsafe_offset=i].entity_id), UInt32(i + 1))
+    assert_equal(rows[unsafe_offset=514].depth, UInt16(2))
+    editor_set_expanded(state, last, False)
+    assert_equal(build_scene_tree_dfs(state.ecs, state.collapsed_bits, search, 0, rows, 1024), 514)
+    assert_equal(build_scene_tree_dfs(state.ecs, state.collapsed_bits, search, 4, rows, 1), 1)
+    assert_equal(rows[].entity_id, leaf)
+    _ = query[0]
+    var frame = _make_empty_frame()
+    frame.ui_primitives_ptr = UInt64(Int(data))
+
+    def send(mut s: EditorWorldState, mut f: FrameState, kind: UInt32, code: UInt32,
+             x: Float32 = 0, y: Float32 = 0, mods: UInt32 = 0):
+        var ev = InputEvent(kind, code, x, y)
+        f.input_events_ptr = UInt64(Int(Pointer(to=ev)))
+        f.input_count = 1
+        f.key_modifiers = mods
+        f.time_seconds += 0.5
+        var prims = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(f.ui_primitives_ptr))
+        var caps = VkCaps(0, 1, 32, 0, 0, 0, 0, 0, 0, VK_CAP_REBAR, 65536)
+        _ = step_workbench_world(s, f, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+        _ = ev.code
+
+    def click(mut s: EditorWorldState, mut f: FrameState, x: Float32, y: Float32):
+        send(s, f, EVENT_POINTER_BTN, MOUSE_LEFT, x, y)
+        send(s, f, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, x, y)
+
+    state.selected_entity_id = leaf
+    send(state, frame, EVENT_POINTER_MOV, 0)
+    assert_true(editor_is_expanded(state, last))
+    assert_true(state.tree_scroll.scroll_y > 10000)
+    var cached = state.tree_rows_ptr
+    assert_true(cached != 0)
+    state.tree_scroll.scroll_y = 0
+    send(state, frame, EVENT_POINTER_MOV, 0)
+    assert_equal(state.tree_scroll.scroll_y, Float32(0))
+    click(state, frame, 95, 141)
+    assert_equal(state.selected_entity_id, root)
+    send(state, frame, EVENT_KEY, KEY_RIGHT)
+    assert_equal(state.selected_entity_id, child)
+    send(state, frame, EVENT_KEY, KEY_END)
+    assert_equal(state.selected_entity_id, leaf)
+    assert_true(state.tree_scroll.scroll_y > 10000)
+    send(state, frame, EVENT_KEY, KEY_LEFT)
+    assert_equal(state.selected_entity_id, last)
+    send(state, frame, EVENT_KEY, KEY_LEFT)
+    assert_true(not editor_is_expanded(state, last))
+    send(state, frame, EVENT_KEY, KEY_RIGHT)
+    assert_true(editor_is_expanded(state, last))
+    send(state, frame, EVENT_KEY, KEY_RIGHT)
+    assert_equal(state.selected_entity_id, leaf)
+    send(state, frame, EVENT_KEY, KEY_HOME)
+    assert_equal(state.selected_entity_id, root)
+    send(state, frame, EVENT_KEY, KEY_DOWN)
+    assert_equal(state.selected_entity_id, child)
+    send(state, frame, EVENT_KEY, KEY_UP)
+    assert_equal(state.selected_entity_id, root)
+    click(state, frame, 56, 90)
+    send(state, frame, EVENT_KEY, KEY_END)
+    assert_true(state.ui_ctx.input.text_edit.active)
+    assert_equal(state.selected_entity_id, root)
+    assert_equal(state.tree_rows_ptr, cached)
+    send(state, frame, EVENT_TEXT_CHAR, 35)
+    send(state, frame, EVENT_TEXT_CHAR, 53)
+    assert_equal(state.tree_search_len, Int32(2))
+    assert_true(state.tree_scroll.content_height > 500)
+    click(state, frame, 80, 672)
+    assert_equal(state.tree_search_len, Int32(0))
+    assert_equal(state.selected_entity_id, root)
+
+    # Simulate growth failure and check that the reusable buffer survives.
+    track[unsafe_offset=5] = 1
+    assert_true(not ensure_tree_rows(state, 3072, _test_alloc_pages, _test_free_pages))
+    assert_equal(state.tree_rows_ptr, cached)
+    track[unsafe_offset=5] = 0
+    for _ in range(3072 - 515):
+        last = ecs_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_AMBER, root, 0, 0, 0)
+    assert_equal(entity_index(last), UInt32(3072))
+    state.selected_entity_id = last
+    send(state, frame, EVENT_POINTER_MOV, 0)
+    assert_true(state.tree_rows_ptr != cached)
+    assert_true(state.tree_scroll.scroll_y > 80000)
+    var large = Pointer[TreeRow, MutUntrackedOrigin](unsafe_from_address=Int(state.tree_rows_ptr))
+    assert_equal(large[unsafe_offset=3071].entity_id, last)
+    editor_world_destroy(state, _test_free_pages)
+    # Move a real row by drag. The command carries both halves of a generation handle.
+    assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
+    root = state.ecs.root_entity_id
+    child = state.selected_entity_id
+    click(state, frame, 95, 198)
+    var parent = state.selected_entity_id
+    assert_true(child != parent)
+    var before = ecs_get_telemetry(state.ecs, child)
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 95, 170)
+    send(state, frame, EVENT_POINTER_MOV, 0, 95, 198)
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, 95, 198)
+    assert_equal(tree_parent(state.ecs, child), parent)
+    assert_equal(state.undo.cursor, Int32(1))
+    assert_equal(state.selected_entity_id, child)
+    var after = ecs_get_telemetry(state.ecs, child)
+    assert_almost_equal(after.world_x, before.world_x, atol=1e-5)
+    assert_almost_equal(after.world_y, before.world_y, atol=1e-5)
+    assert_almost_equal(after.world_z, before.world_z, atol=1e-5)
+    assert_true(not can_reparent(state, parent, child))
+    assert_true(not can_reparent(state, root, child))
+    assert_true(not can_reparent(state, child, child))
+    assert_true(not scene_reparent(state, parent, child, True, _test_alloc_pages, _test_free_pages))
+    assert_equal(state.undo.cursor, Int32(1))
+    send(state, frame, EVENT_KEY, 90, 0, 0, MOD_CTRL)
+    assert_equal(tree_parent(state.ecs, child), root)
+    send(state, frame, EVENT_KEY, 89, 0, 0, MOD_CTRL)
+    assert_equal(tree_parent(state.ecs, child), parent)
+    send(state, frame, EVENT_KEY, 90, 0, 0, MOD_CTRL)
+    assert_equal(tree_parent(state.ecs, child), root)
+    var serial = state.undo.serial
+    track[unsafe_offset=5] = 1
+    assert_true(not scene_reparent(state, child, parent, True, _test_alloc_pages, _test_free_pages))
+    track[unsafe_offset=5] = 0
+    assert_equal(tree_parent(state.ecs, child), root)
+    assert_equal(state.undo.cursor, Int32(0))
+    assert_equal(state.undo.serial, serial)
+    assert_true(not state.undo.failed)
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 95, 170)
+    send(state, frame, EVENT_POINTER_MOV, 0, 95, 198, MOD_SHIFT)
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, 95, 198, MOD_SHIFT)
+    assert_equal(tree_parent(state.ecs, child), parent)
+    assert_equal(ecs_get_telemetry(state.ecs, child).local_x, before.local_x)
+    click(state, frame, 95, 226)
+    var target = state.selected_entity_id
+    before = ecs_get_telemetry(state.ecs, child)
+    assert_true(scene_reparent(state, parent, target, True, _test_alloc_pages, _test_free_pages))
+    assert_equal(tree_parent(state.ecs, parent), target)
+    assert_equal(tree_parent(state.ecs, child), parent)
+    after = ecs_get_telemetry(state.ecs, child)
+    assert_almost_equal(after.world_x, before.world_x, atol=1e-5)
+    assert_almost_equal(after.world_y, before.world_y, atol=1e-5)
+    assert_almost_equal(after.world_z, before.world_z, atol=1e-5)
+    assert_true(not can_reparent(state, target, child))
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_RIGHT, 95, 226)
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_RIGHT | MOUSE_RELEASE_BIT, 95, 226)
+    assert_equal(state.ctx_menu_eid, child)
+    click(state, frame, 150, 338)
+    assert_equal(tree_parent(state.ecs, child), target)
+    assert_equal(state.selected_entity_id, child)
+    editor_world_destroy(state, _test_free_pages)
+    _test_free_pages(data, 16384 * 64)
+    assert_equal(track[], track[unsafe_offset=1])
+    _trk_end(track)

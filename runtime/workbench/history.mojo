@@ -2,11 +2,13 @@
 
 from ecs.archetype import entity_index, INVALID_ENTITY
 from ui.ui import UiRect, ui_scroll_begin, ui_scroll_end, ui_id, ui_next_rect
+from workbench.arrange import CMD_ALIGN, CMD_DISTRIBUTE
 from workbench.commands import (
     CMD_SPAWN, CMD_SPAWN_CHILD, CMD_SPAWN_PRIMITIVE, CMD_DUPLICATE, CMD_DELETE,
     CMD_SET_TRANSFORM, CMD_SET_FIELD_F32, CMD_SET_SCENE_CHOICE, CMD_RESET_PROPERTIES,
     CMD_CYCLE_MATERIAL, CMD_TOGGLE_VELOCITY, CMD_TOGGLE_DATA, CMD_SET_VISIBILITY,
-    CMD_CHECKPOINT_RESTORE, CMD_LOAD_SCENE, CMD_ATTACH_SCENE_COMP,
+    CMD_CHECKPOINT_RESTORE, CMD_LOAD_SCENE, CMD_ATTACH_SCENE_COMP, CMD_REPARENT,
+    CMD_GROUP, CMD_UNGROUP,
 )
 from workbench.state import EditorWorldState, fmt_str, fmt_u64, ui_label_bytes
 
@@ -38,6 +40,16 @@ def describe_edit(action: UInt16) -> StaticString:
         return "Restore checkpoint"
     if action == CMD_LOAD_SCENE:
         return "Open scene"
+    if action == CMD_REPARENT:
+        return "Change parent"
+    if action == CMD_GROUP:
+        return "Group selection"
+    if action == CMD_UNGROUP:
+        return "Ungroup"
+    if action == CMD_ALIGN:
+        return "Align selection"
+    if action == CMD_DISTRIBUTE:
+        return "Space selection"
     return "Scene edit"
 
 
