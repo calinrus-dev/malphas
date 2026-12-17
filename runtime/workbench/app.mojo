@@ -487,8 +487,8 @@ def step_workbench_world(
     var skin_animated = skin_runtime_tick(state.skin, frame, frame.dt_seconds)
     var can_try_idle = (
         state.ecs.sim_running == 0
-        and not state.pie_step_once
         and skin_animated == 0
+        and not state.pie_step_once
         and not ai_active
         and state.cam_anim_active == 0
         and frame.input_count == 0
