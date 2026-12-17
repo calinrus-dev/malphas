@@ -35,9 +35,11 @@ The extra entry is `instances.minst`. This scene does not reduce the mesh count.
 1. Keep external buffers and image files at the paths referenced by the glTF. Pick one root scene and identify a known object, its expected bounds and its material.
 2. Triangulate before export. The importer accepts only `TRIANGLES` (mode 4, also the default). A different mode in the selected scene stops the bake and preserves the previous pack. Use the zero-based mesh and primitive indices in the error to locate and convert the geometry.
 3. Assign materials explicitly, including metallic and roughness factors. Use the first UV set. Compare two materials sharing an image with different tints and repeat with reversed material order.
-4. Keep output within 2,048 meshes and 512 material entries. Count the declared materials, including unused ones. Split larger scenes or reduce duplication before baking. Check counts even after a successful exit.
-5. For a skinned model, keep joint animation keys dense and `LINEAR`. Resample `STEP` and `CUBICSPLINE` clips before exporting. Check the first and last poses. The importer slices joint lists at 256, morph targets at eight per primitive and animation inputs at 16 clips.
-6. Compare a deformed vertex before and after a node scale. Check the node weight against the mesh default. A correct rest pose can conceal an incorrect morph displacement.
+4. Keep output within 2,048 meshes, 512 declared materials (including unused ones) and 1,024 punctual light placements. Split larger scenes or reduce duplication before baking. Check counts even after a successful exit.
+5. For a skinned model, keep joint animation keys dense and `LINEAR`. Resample `STEP` and `CUBICSPLINE` clips before exporting. The importer takes at most 256 joints per skin and the first 16 animation inputs. It records translation, rotation and scale channels for joints of the first packed skin. Check the first and last poses of each clip.
+6. Keep at most eight morph targets per primitive. The baker reads mesh weights and ignores node overrides. Flattening transforms the base positions but copies morph deltas unchanged. For a static preview, apply the intended deformation in the authoring tool before exporting.
+
+The baker writes identity placements for flattened meshes when the scene contains punctual lights or textured emission. An `instances.minst` entry alone does not establish mesh reuse. Emission maps require untransformed `TEXCOORD_0`. For KTX2 emission, use native sRGB RGBA8, BC7 or ASTC 4×4 without supercompression.
 
 ## Inspect the result in Player
 

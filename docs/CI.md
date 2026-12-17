@@ -35,10 +35,10 @@ For local Linux verification, initialize recursive submodules, run `pixi install
 
 ## Inspect the candidate
 
-In a clone of the upstream repository, substitute the PR number and open the linked run.
+From an upstream clone in Bash, enter the open PR number and follow the run link from the checks.
 
 ```bash
-pr=186
+read -r -p "Open PR number: " pr
 gh pr view "$pr" --json headRefOid,baseRefName,baseRefOid
 base=$(gh pr view "$pr" --json baseRefName --jq .baseRefName)
 git ls-remote --refs origin "refs/heads/$base"
@@ -47,6 +47,13 @@ gh pr checks "$pr"
 
 Compare the head, destination name and commit returned by `git ls-remote` with the run event and summary. If the branch is missing or its tip differs from the tested base, refresh the PR and run CI again. The synthetic merge commit differs from the contributor’s commit. Every required job must succeed, with explicit skips allowed only in the documentation case above.
 
-After retargeting a draft, refresh it against the destination and trigger fresh checks by pushing the updated branch or marking it ready. Editing the PR description alone does not refresh CI. If checks failed, open the first failed step. If superseded, find the run for the new head. Rerunning an old event cannot validate a different revision. Repeat this comparison immediately before merging. Branch protection is configured separately.
+After retargeting a draft, refresh it against the destination and trigger fresh checks by pushing the updated branch or marking it ready. Editing the PR description alone does not refresh CI. Repeat the comparison immediately before merging. Branch protection is configured separately.
+
+| What you see | Next check |
+| --- | --- |
+| A platform job was cancelled before its first step | Confirm that the head and destination still match the run. Retry the cancelled job and check the dependent revision result. |
+| A test or build step failed | Read the first failing step. Reproduce its command on the tested revision with the same compiler and flags. Record any difference before changing the code. |
+| The run was superseded or its base moved | Find the run for the current pair of commits. Rerunning an old event cannot validate a different revision. |
+| A follow-up passed on a working branch | Verify that its changes reached the parent. Run checks on the combined change against the intended destination. |
 
 When changing job IDs, update the workflow dependencies, [required results](../scripts/check_ci.py), [tests](../tests/test_contribution_ci.py) and this table together.

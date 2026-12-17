@@ -11,21 +11,21 @@ Run the commands below from the repository root on Linux. Follow the [Quick Star
 | Goal | Command | What opens |
 |---|---|---|
 | Edit a project or a built-in scene | `pixi run project-editor` | Built-in cube, sphere and torus. Choose **Open Project** from the top-left application menu. Project code stays off. |
-| Test a trusted project's Mojo systems | `pixi run project-editor "My Game"` | The first scene in the manifest, with a separate build of the project's systems. Press Play to run them. |
+| Test a trusted project's Mojo systems | `pixi run project-editor "../My Game"` | The first scene in the manifest, with a separate build of the project's systems. Press Play to run them. |
 | Explore the architectural showcase | `pixi run run-editor` | The baked showcase pack. Its mesh slots differ from the built-in project slots. |
 
 A scene stores mesh slot numbers. Keep the matching geometry available when you reopen it. Workbench cannot infer which object occupied a slot in another pack.
 
 ## Build and reopen your first scene
 
-Use a fresh project so the exercise leaves the template and your existing scenes intact. Choose a different folder if `My Game` already exists.
+Use the project beside the engine from [Linux setup](SETUP.md). If you already created it, skip the first command. For an existing game with your own edits, create a separate practice project under another name.
 
 ```sh
-pixi run new-project "My Game"
+pixi run new-project "../My Game"
 pixi run project-editor
 ```
 
-1. Choose **Open Project**, enter `My Game` and check the folder and `main` scene in the status bar. Expect **Data only**. The project already has a cube and a sphere.
+1. Choose **Open Project**, enter `../My Game` and check the folder and `main` scene in the status bar. Expect **Data only**. The project already has a cube and a sphere.
 2. Before moving the view, press Ctrl+N for **New Scene**. Expect one root and an untitled document in the same project. If the editor reports unsaved changes, first save them under a fresh name.
 3. In **Scene**, use **Create** to add the objects below. Select each row and enter its local position in the inspector. Focus the numeric field first. Clear the existing digits with Backspace, type the new value and press Enter. Outside text entry, Backspace can delete the selected object. For the two meshes, set the three scale values separately. Keep the root at the origin.
 
@@ -36,9 +36,9 @@ pixi run project-editor
 | Point light | (1, 2, 1) | — | In **Light**, set intensity to 15. |
 
 4. Select the sphere and press F to focus. The base top and sphere bottom meet at Y = 0.2. Change the sphere's local X to 1. Ctrl+Z should restore 0 and Ctrl+Shift+Z should restore 1. Undo once more to center the sphere. If the selection changes during undo, select the sphere again before reading its position.
-5. Press Ctrl+Shift+S, enter `pedestal`, choose **Continue**, check the destination and choose **Save**. Expect **Scene saved** and no `*` beside the name. The file is `My Game/pedestal.mscene`. The startup scene remains `main`.
+5. Press Ctrl+Shift+S, enter `pedestal`, choose **Continue**, check the destination and choose **Save**. Expect **Scene saved** and no `*` beside the name. The file is `../My Game/pedestal.mscene`. The startup scene remains `main`.
 6. Press Space to start Play, Space again to pause, then Ctrl+K and **Step One Frame**. Choose **Stop**. Check the original sphere at (0, 0.7, 0). A scene with static objects can look identical during playback.
-7. With no pending edits, close Workbench and launch `pixi run project-editor` again. Reopen **My Game**. It starts at `main`. Press Ctrl+Shift+O and enter `pedestal`. Expect four rows including the root. Select the sphere to verify its position and tint, then the light to verify intensity 15.
+7. With no pending edits, close Workbench and launch `pixi run project-editor` again. Reopen `../My Game`. It starts at `main`. Press Ctrl+Shift+O and enter `pedestal`. Expect four rows including the root. Select the sphere to verify its position and tint, then the light to verify intensity 15.
 
 ![Saved pedestal scene with four tree rows, the sphere selected at Y = 0.7 and the purple tint visible in the inspector](assets/workbench_pedestal.png)
 
@@ -46,13 +46,13 @@ For a larger exercise with a reference image and supplied scenes, see [Build and
 
 ## Open a project
 
-Choose **Open Project** and enter a folder path such as `My Game`, relative to the process working directory, or an absolute path. Supply the folder containing `malphas.project`. The limit is 240 bytes. Agents use `{"tool":"open_project","path":"My Game"}`. Stop Play and save changes before switching.
+Choose **Open Project** and enter a folder path such as `../My Game`, relative to the process working directory, or an absolute path. Supply the folder containing `malphas.project`. The limit is 240 bytes. Agents use `{"tool":"open_project","path":"../My Game"}`. Stop Play and save changes before switching.
 
 **Recent projects** lists the last four successfully opened folders, including agent requests. Each row opens the project's startup scene. Long paths show their trailing portion. Workbench stores the paths as entered in `.malphas-recent` in its working directory. A read-only or unrecognized file can leave changes to this list in memory only. Reopen the folder manually if it is missing from the list.
 
 ### Project files and startup order
 
-`pixi run new-project` copies the [project template](../examples/project/) into a new directory. Its manifest is plain text.
+`pixi run new-project "../My Game"` copies the [project template](../examples/project/) into a new directory. Keep the hidden [template baseline](PROJECT_UPDATES.md#what-changes) with the project. The manifest `malphas.project` is plain text.
 
 ```ini
 schema=1
@@ -71,7 +71,7 @@ height=720
 
 ### Play with project systems
 
-On Linux, `pixi run project-editor "My Game"` opens the project through the same command with its absolute path and compiles its systems as a separate shared library. Only pass trusted projects. Native user code runs in the editor process and is not sandboxed. The launcher without an argument remains data-only. Opening a different folder in the same process does not load or reuse the first project's systems.
+On Linux, `pixi run project-editor "../My Game"` resolves the project path, compiles its systems into a separate shared library and launches the editor. Only pass trusted projects. Native user code runs in the editor process and is not sandboxed. The launcher without an argument remains data-only. Opening a different folder in the same process does not load or reuse the first project's systems.
 
 In a Linux project session, [Update](WORKBENCH_UPDATE.md) checks the engine release and starter systems in the background. Review changes in the bottom bar. Save and stop playback before applying project changes. Use `MALPHAS_OFFLINE=1` to skip the release lookup.
 
@@ -217,7 +217,7 @@ To test physics on a scratch copy of `pedestal`, select the sphere in Edit, set 
 
 ![A simplified Sanctum made in Workbench with the camera selected](assets/workbench_sanctum_editor.png)
 
-The three [editable scenes](../examples/scenes/) use the built-in cube, sphere and torus. An asset pack can place unrelated geometry in those slots. On Linux, run these commands from the repository root to edit scratch copies using the built-in pool.
+The three [editable scenes](../examples/scenes/) use the built-in cube, sphere and torus. An asset pack can place unrelated geometry in those slots. On Linux, run these commands from the repository root to edit scratch copies using the built-in pool. The shell stays in the temporary directory for the reopen test.
 
 ```sh
 pixi run build-shaders
@@ -243,6 +243,8 @@ To build the pictured scene from an empty document, choose **File → New Scene*
 3. Build the plinth from two boxes. Center a teal torus at (0, 2.11, −0.94) and a gold sphere at (0, 2.11, −0.88). Scale the torus to (2.65, 2.65, 0.98) and the sphere uniformly to 0.86. For the sphere use linear RGB (0.93, 0.62, 0.18), roughness 0.13 and metallic 0.98.
 4. Add a warm point light at (−1.6, 2.1, 1.2) with intensity 15, a cool point at (1.6, 2.5, 0.9) with intensity 18 and a spot at (0, 4, 0) with intensity 12. Add a perspective camera with 45° field of view. The saved editor orbit looks at (0, 2, −1) from distance 10.45, yaw −0.15 and pitch 0.11 radians. The viewport orbit is separate from the camera component.
 5. Check for 25 entities including the root, 20 meshes, three lights and one camera. Save as **my_sanctum**. Close Workbench, repeat the last launch command in the same directory, open **my_sanctum** and immediately save as **reopened**. Run `cmp my_sanctum.mscene reopened.mscene`. Expect no output and exit status 0 for this immediate, unchanged round trip. Avoid moving the viewport between Open and Save As. For an Undo sequence with intermediate saves, compare the actual properties too. The ECS change epoch and file checksum can differ even when the edited values have returned to their starting state.
+
+Copy any scenes you want to keep out of the temporary directory. Run `cd "$engine"` before returning to Pixi tasks.
 
 ## Connecting host services
 
