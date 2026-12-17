@@ -307,8 +307,12 @@ def _draw_component_fields(
             else:
                 var base = ui_id_u64(ui_id("insp_vec3"), UInt64(comp_id * 64 + i) ^ eid)
                 var width = max((r.w - th.pad_xs * 2) / 3, Float32(0))
+                # Keep the sign and fractional digits clear of the reset icon on narrow docks.
+                var stacked = width < th.scaled(87)
                 for axis in range(3):
                     var part = UiRect(r.x + Float32(axis) * (width + th.pad_xs), r.y, width, r.h)
+                    if stacked:
+                        part = r if axis == 0 else ui_next_rect(state.ui_ctx, 0, row_h)
                     var color = th.axis_x if axis == 0 else (th.axis_y if axis == 1 else th.axis_z)
                     var label = String("X") if axis == 0 else (String("Y") if axis == 1 else String("Z"))
                     if rgb:
