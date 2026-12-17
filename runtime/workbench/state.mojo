@@ -370,6 +370,8 @@ struct EditorWorldState(Copyable, Movable):
     var console_scroll: UiScrollState
     var asset_scroll: UiScrollState
     var asset_filter: UInt32
+    var asset_search_buf: StaticTuple[UInt8, 64]
+    var asset_search_len: Int32
     var asset_spawn_seq: UInt32
     var asset_drag_active: UInt32
     var asset_drag_idx: Int32
@@ -494,6 +496,8 @@ struct EditorWorldState(Copyable, Movable):
         self.console_scroll = UiScrollState.init()
         self.asset_scroll = UiScrollState.init()
         self.asset_filter = ASSET_FILTER_ALL
+        self.asset_search_buf = StaticTuple[UInt8, 64](fill=0)
+        self.asset_search_len = 0
         self.asset_spawn_seq = 0
         self.asset_drag_active = 0
         self.asset_drag_idx = -1
