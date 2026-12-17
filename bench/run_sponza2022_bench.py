@@ -12,6 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "bench"))
 import run_bistro_bench as rb  # noqa: E402
+from scene_inputs import check_sponza  # noqa: E402
 
 DEFAULT_PAK = ROOT / "bench" / ".cache" / "sponza2022" / "intel_sponza_2022.mpak"
 DEFAULT_OUT_MD = ROOT / "bench" / "SPONZA2022_RESULTS.md"
@@ -100,6 +101,9 @@ def main() -> int:
 
     if not args.pak.is_file():
         raise FileNotFoundError(f"Missing {args.pak}. Run: python3 scripts/fetch_sponza2022.py --bake")
+
+    if args.write_md or args.pak.resolve() == DEFAULT_PAK.resolve():
+        check_sponza(args.pak)
 
     pal_bin = ROOT / "build" / "verify" / "pal_posix"
     core_lib = ROOT / "build" / "host-player" / "libmalphas_core.so"

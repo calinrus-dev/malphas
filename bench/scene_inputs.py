@@ -1,4 +1,4 @@
-"""Check the reference Bistro Exterior material assignments before starting the Player."""
+"""Check the Bistro Exterior and Intel Sponza material assignments before starting the Player."""
 from collections import Counter
 from pathlib import Path
 import struct
@@ -11,10 +11,23 @@ import malphas_baker as mb
 MASK_USES = {1: 7, 6: 36, 7: 11, 10: 1, 11: 1, 34: 27, 41: 71, 42: 13, 48: 1, 83: 5}
 
 
-def check_masks(path):
+# BLEND material -> (instance count, packed base alpha).
+BISTRO_BLEND = {65: (5, 84), 123: (5, 255)}
+SPONZA_BLEND = {21: (4, 89)}
+
+
+def check_bistro(path):
+    return _check_pack(path, "bistro", 132, 1591, MASK_USES, BISTRO_BLEND)
+
+
+def check_sponza(path):
+    return _check_pack(path, "sponza2022", 28, 405, {}, SPONZA_BLEND)
+
+
+def _check_pack(path, scene, material_count, instance_count, masks, blends):
     def require(ok, detail):
         if not ok:
-            raise RuntimeError(f"Bistro {detail}. Rebuild with python3 scripts/fetch_bistro.py --bake")
+            raise RuntimeError(f"{scene} {detail}. Rebuild with python3 scripts/fetch_{scene}.py --bake")
 
     with path.open("rb") as stream:
         header = stream.read(mb.MPAK_HEADER_BYTES)
@@ -36,9 +49,9 @@ def check_masks(path):
                 stream.seek(start)
                 return stream.read(length)
 
-        flags = struct.unpack("<132I", entry("materials_flags.bin", mb.MPAK_KIND_MAT_FLAGS, 132*4))
+        flags = struct.unpack(f"<{material_count}I", entry("materials_flags.bin", mb.MPAK_KIND_MAT_FLAGS, material_count*4))
         masked = {i for i, word in enumerate(flags) if word & mb.MAT_FLAG_ALPHA_MASK}
-        require(masked == MASK_USES.keys(), "MASK material list changed")
+        require(masked == masks.keys(), "MASK material list changed")
         for i in masked:
             word = flags[i]
             cutoff, base = (word >> 8) & 255, (word >> 16) & 255
@@ -46,9 +59,20 @@ def check_masks(path):
                     f"material {i} requires MASK with base alpha 255 and cutoff 128")
             entry(f"tex/{i}_albedo.ktx2", mb.MPAK_KIND_MTEX, None)
 
-        data = entry("instances.minst", mb.MPAK_KIND_MINST, 32+1591*64)
-        require(struct.unpack_from("<QII", data) == (mb.MINST_MAGIC, mb.ASSET_VERSION, 1591),
+        blended = {i for i, word in enumerate(flags) if word & mb.MAT_FLAG_ALPHA_BLEND}
+        require(blended == blends.keys(), "BLEND material list changed")
+        for i in blended:
+            require((flags[i] >> 16) & 255 == blends[i][1], f"BLEND material {i} base alpha changed")
+            entry(f"tex/{i}_albedo.ktx2", mb.MPAK_KIND_MTEX, None)
+
+        data = entry("instances.minst", mb.MPAK_KIND_MINST, 32+instance_count*64)
+        require(struct.unpack_from("<QII", data) == (mb.MINST_MAGIC, mb.ASSET_VERSION, instance_count),
                 "instance header changed")
         uses = Counter(mat-1 for mat, in struct.iter_unpack("<52xI8x", data[32:]))
-        require({i: uses[i] for i in masked} == MASK_USES, "MASK instance counts changed")
-        return {"materials": len(masked), "instances": sum(MASK_USES.values()), "base": 255, "cutoff": 128}
+        require(all(0 <= i < material_count for i in uses), "invalid material assignment")
+        require({i: uses[i] for i in masked} == masks, "MASK instance counts changed")
+        require(all(uses[i] == blends[i][0] for i in blended), "BLEND instance counts changed")
+        return {"mask": {"materials": len(masked), "instances": sum(masks.values()), "base": 255, "cutoff": 128}
+                if masks else None,
+                "blend": [{"material": i, "instances": uses[i], "base": (flags[i] >> 16) & 255}
+                          for i in sorted(blended)]}

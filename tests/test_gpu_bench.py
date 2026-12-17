@@ -163,8 +163,10 @@ class BenchTest(unittest.TestCase):
         self.assertEqual(row["coverage"]["tlas"], 0)
 
     def test_suite_checks_content(self):
-        row = dict(scene_id="sponza", insts=401, tris=3738878, mats=28, meshes=401, pbr_tex=49)
+        row = dict(scene_id="sponza", insts=405, tris=3747018, mats=28, meshes=405, pbr_tex=49)
         suite.check_scene(row)
+        with self.assertRaises(RuntimeError):
+            suite.check_scene(dict(row, insts=401, tris=3738878, meshes=401))
         for key in ("insts", "tris", "mats", "meshes", "pbr_tex"):
             with self.subTest(key=key), self.assertRaises(RuntimeError):
                 suite.check_scene(dict(row, **{key: 0}))
@@ -227,7 +229,7 @@ class BenchTest(unittest.TestCase):
         with patch.object(sys, "argv", args), patch.object(Path, "is_file", return_value=True), \
              patch.object(subprocess, "run", side_effect=telemetry), patch.object(Path, "write_text") as write, \
              redirect_stdout(io.StringIO()):
-            with patch.object(bistro, "check_masks") as check:
+            with patch.object(bistro, "check_bistro") as check:
                 self.assertEqual(bistro.main(), 0)
                 check.assert_called_once_with(bistro.DEFAULT_PAK)
         text = write.call_args.args[0]
