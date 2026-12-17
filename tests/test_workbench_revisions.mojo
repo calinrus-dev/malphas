@@ -1,0 +1,95 @@
+"""Track the last saved revision independently of Sanctum's authored values."""
+
+from std.pathlib import Path
+from std.testing import assert_equal, assert_true
+from abi.host import HostIoTable
+from ecs.archetype import make_entity_id
+from ecs.world import ecs_step_simulation
+from scene.scene_components import rhi_lookup_scene_comp_ids
+from test_core import (
+    MOCK_FILE_CAP, _make_empty_frame, _mock_read_file, _mock_write_file,
+    _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end,
+)
+from test_workbench_documents import agent_command, command, expect_document
+from workbench.app import editor_world_destroy, editor_world_init
+from workbench.commands import CMD_LOAD_SCENE, CMD_SAVE_SCENE, CMD_UNDO, CMD_REDO
+from workbench.documents import document_dirty
+from workbench.inspector import inspector_read_field_f32
+from workbench.scene_color import COLOR_ALBEDO, scene_color
+from workbench.state import EditorWorldState
+from workbench.undo import current_revision, undo_can_redo
+
+
+def main() raises:
+    var track = _trk_begin()
+    var state = EditorWorldState()
+    assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
+    var frame = _make_empty_frame()
+    var io = HostIoTable(_mock_read_file, _mock_write_file, 0, 0)
+    frame.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    var saved = Path("examples/scenes/sanctum.mscene").read_bytes()
+    var data = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(track) + 64)
+    assert_true(UInt64(len(saved)) <= MOCK_FILE_CAP)
+    track[unsafe_offset=4] = UInt64(len(saved))
+    for j in range(len(saved)):
+        data[unsafe_offset=j] = saved[j]
+    assert_true(command(state, frame, CMD_LOAD_SCENE))
+    var ids = rhi_lookup_scene_comp_ids(state.ecs)
+    var sphere = make_entity_id(21, state.ecs.entities()[unsafe_offset=21].generation)
+    var light = make_entity_id(22, state.ecs.entities()[unsafe_offset=22].generation)
+    var revisions = Array[UInt64, 3](fill=0)
+    var reopened = EditorWorldState()
+    var steps = [0, 1, 2, 1, 0, 1, 2]
+    for i in range(len(steps)):
+        var step = steps[i]
+        if i == 1:
+            assert_true(agent_command(state, frame, '{"tool":"set_color","entity_id":21,"target":"albedo","hex":"#800AFF"}'))
+        elif i == 2:
+            assert_true(agent_command(state, frame, '{"tool":"set_light","entity_id":22,"field":"intensity","value":35.5}'))
+        elif i > 2:
+            assert_true(command(state, frame, CMD_UNDO if i <= 4 else CMD_REDO))
+        var intensity: Float32 = 0
+        assert_true(inspector_read_field_f32(state.ecs, light, ids.light_cid, 4, intensity))
+        assert_equal(intensity, Float32(35.5) if step == 2 else Float32(15))
+        assert_equal(scene_color(state.ecs, sphere, ids, COLOR_ALBEDO), UInt32(0xF7CE76FF) if step == 0 else UInt32(0x800AFFFF))
+        if i < 3:
+            revisions[step] = current_revision(state.undo)
+        assert_equal(current_revision(state.undo), revisions[step])
+        assert_equal(document_dirty(state), i > 0)
+        if i > 0:
+            expect_document(state, frame, "scene.mscene*")
+        _ = ecs_step_simulation(state.ecs, 0, 1, None, False)
+        var epoch = state.ecs.change_epoch if i > 0 else state.document.saved_epoch
+        assert_true(command(state, frame, CMD_SAVE_SCENE))
+        assert_true(not document_dirty(state))
+        assert_equal(state.document.saved, revisions[step])
+        assert_equal(state.document.saved_epoch, epoch)
+        assert_equal(track[unsafe_offset=4], UInt64(len(saved)))
+        if i > 0:
+            for j in range(len(saved)):
+                saved[j] = data[unsafe_offset=j]
+        assert_equal(editor_world_init(reopened, _test_alloc_pages, _test_free_pages), Int32(0))
+        assert_true(command(reopened, frame, CMD_LOAD_SCENE) and not document_dirty(reopened))
+        assert_true(command(reopened, frame, CMD_SAVE_SCENE))
+        assert_equal(track[unsafe_offset=4], UInt64(len(saved)))
+        for j in range(len(saved)):
+            assert_equal(data[unsafe_offset=j], saved[j])
+        editor_world_destroy(reopened, _test_free_pages)
+
+    # Returning to the latest save must restore its exact bytes after idle ticks.
+    assert_true(command(state, frame, CMD_UNDO) and document_dirty(state))
+    assert_true(command(state, frame, CMD_REDO) and not document_dirty(state))
+    for _ in range(2):
+        _ = ecs_step_simulation(state.ecs, 0, 1, None, False)
+    assert_true(command(state, frame, CMD_SAVE_SCENE))
+    assert_equal(track[unsafe_offset=4], UInt64(len(saved)))
+    for j in range(len(saved)):
+        assert_equal(data[unsafe_offset=j], saved[j])
+    assert_true(command(state, frame, CMD_UNDO) and undo_can_redo(state.undo))
+    assert_true(agent_command(state, frame, '{"tool":"set_light","entity_id":22,"field":"intensity","value":32}'))
+    assert_true(document_dirty(state) and not undo_can_redo(state.undo))
+    assert_true(not command(state, frame, CMD_REDO))
+    editor_world_destroy(state, _test_free_pages)
+    assert_equal(track[], track[unsafe_offset=1])
+    _ = io.audio_table_ptr
+    _trk_end(track)
