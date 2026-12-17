@@ -291,6 +291,8 @@ def ecs_reparent(
     crec.depth_and_alive = make_depth_alive(new_depth, 1)
     ents[unsafe_offset=cidx] = crec
     world.depth_clean()[unsafe_offset=new_depth] = 0
+    # A new parent changes the world transform even at the same depth. The next wave marks descendants.
+    slab_mark_row_epoch(crec.slab_ptr, Int(crec.row_in_slab), world.change_epoch)
 
     if _ensure_relations_init(world, alloc_fn, free_fn):
         if valid_p:
