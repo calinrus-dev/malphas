@@ -23,7 +23,9 @@ MALPHAS_EXPORT void malphas_android_init_host(
 );
 
 /* NULL or empty core_so_path selects the linked Player. An explicit path must load.
- * Returns NULL if init, tick or shutdown is missing or core initialization fails. */
+ * Returns NULL if init, tick or shutdown is missing or core initialization fails.
+ * A non-NULL window requires an Android renderer. Failure is logged and returns NULL.
+ * A NULL window permits simulation alone if headless rendering is unavailable. */
 MALPHAS_EXPORT MalphasAndroidApp* malphas_android_create(
     void*       anative_window,
     uint32_t    width,
@@ -33,6 +35,9 @@ MALPHAS_EXPORT MalphasAndroidApp* malphas_android_create(
     const char* core_so_path
 );
 
+/* Zero if a renderer was created, otherwise the PAL probe or creation error.
+ * Returns -1 for a NULL app. A successful simulation step alone does not imply rendering. */
+MALPHAS_EXPORT int32_t malphas_android_renderer_status(const MalphasAndroidApp* app);
 MALPHAS_EXPORT void    malphas_android_push_touch(MalphasAndroidApp* app, uint32_t action, uint32_t pointer_id, float x, float y);
 MALPHAS_EXPORT void    malphas_android_push_scroll(MalphasAndroidApp* app, float dx, float dy);
 MALPHAS_EXPORT void    malphas_android_set_dpi(MalphasAndroidApp* app, float dpi_scale);
