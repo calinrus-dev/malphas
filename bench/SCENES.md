@@ -42,6 +42,8 @@ The ten-camera suite keeps the original nine poses. In the synthetic hall, `cam2
 
 ## Reading a run
 
+Both external importers preserve the fourth glTF tangent component. The packed tangent has unit length for positive handedness and half length for negative handedness. The suite rejects stale packs by counting the negative signs before timing. Bistro has 550,768 and Sponza has 134,935. Run `python3 tests/check_tangents.py` with NumPy to compare interleaved tangents against the general importer.
+
 The JSON `resources` table counts manifest entries, distinct mesh and material IDs referenced by MINST records, triangles summed over those records, extra loaded slots and swarm instances separately. A reference does not imply a visible pixel. The synthetic hall has 260 triangles in four meshes. Its 141 instances expand to 11,896 triangles before culling, including 10,240 emissive triangles. Two additional meshes and two additional materials in the loaded pool are studio reserves. None is referenced by these instances.
 
 The default `bench/.cache/scene-suite.json` contains three independent process runs per camera and path, rotating scene and camera order and reversing the tier order on alternate trials. Each sample measures 120 frames after 20 warmup frames at 1920 × 1080 without presentation, screenshots, local Player lights or swarm. For RT-capable devices the suite collects 60 samples. On SDF-only devices it collects 30. The summary takes the median of each per-run metric, including each run's p99. Keep the samples when publishing a comparison.

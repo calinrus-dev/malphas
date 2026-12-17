@@ -126,6 +126,7 @@ def write_reports(report):
             f"{resources['instances']:,} instances reference {resources['referenced_meshes']:,} packed meshes and "
             f"{resources['referenced_materials']} materials. The meshes contain {resources['packed_triangles']:,} triangles. "
             f"Counting every instance gives {resources['instanced_triangles']:,} triangles before culling. "
+            f"{resources['negative_tangents']:,} packed vertices have negative tangent handedness. "
             f"The loaded pool adds {resources['reserve_meshes']} reserve meshes and {resources['reserve_materials']} reserve materials. "
             "Automatic exposure. Player lights and swarm disabled. SDF uses analytic proxies.",
             "",
@@ -167,6 +168,9 @@ def run(args):
     hashes = fingerprint()
     instance_counts = {"bistro": 1591, "sponza": 405, "emissive": 141}
     inputs = {key: inventory(scene[0], instance_counts[key]) for key, scene in SCENES.items()}
+    for key, expected in (("bistro", 550768), ("sponza", 134935)):
+        if inputs[key]["negative_tangents"] != expected:
+            raise RuntimeError(f"Unexpected tangent signs in {key}. Rebuild the scene pack before benchmarking.")
     resources = {}
     rows = []
     scenes = list(SCENES)

@@ -15,15 +15,17 @@ class InventoryTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "panel.mpak"
             mat = mb.BakedMaterial((1, 1, 1), .5, (0, 0, 0), 0)
+            mesh_data = quad(0, 1, 1)
+            mesh_data.tangents[0] = (.5, 0, 0)
             entries = [("manifest.mbak", mb.MPAK_KIND_MANIFEST, mb.pack_manifest(1, 2)),
                        ("materials.mmat", mb.MPAK_KIND_MMAT, mb.pack_mmat([mat, mat])),
-                       ("mesh/0.mmesh", mb.MPAK_KIND_MMESH, mb.pack_mmesh(quad(0, 1, 1)))]
+                       ("mesh/0.mmesh", mb.MPAK_KIND_MMESH, mb.pack_mmesh(mesh_data))]
             for mesh, material in ((0, 2), (1, 1), (0, 3), (0, 0)):
                 insts = [mb.BakedInstance(IDENTITY, 0, 1), mb.BakedInstance(IDENTITY, mesh, material)]
                 mb.write_mpak(entries + [("instances.minst", mb.MPAK_KIND_MINST, mb.pack_minst(insts))], path)
                 if (mesh, material) == (0, 2):
                     self.assertEqual(inventory(path, 2), dict(packed_meshes=1, packed_materials=2, packed_triangles=2,
-                                     instances=2, referenced_meshes=1, referenced_materials=2, instanced_triangles=4))
+                                     instances=2, referenced_meshes=1, referenced_materials=2, instanced_triangles=4, negative_tangents=1))
                 else:
                     with self.assertRaisesRegex(RuntimeError, "reserve slot"):
                         inventory(path, 2)
