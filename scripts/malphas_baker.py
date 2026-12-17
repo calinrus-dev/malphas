@@ -71,6 +71,7 @@ GLB_CHUNK_BIN = 0x004E4942        # "BIN\0"
 
 MAX_MESH_ASSETS = 2048
 MAX_GPU_MATERIALS = 512
+MAX_GPU_LIGHTS = 1024
 MESHLET_MAX_VERTS = 64
 MESHLET_MAX_TRIS = 124
 
@@ -1411,8 +1412,8 @@ def load_gltf_or_glb_instanced(
                 ref = binding.get("light") if isinstance(binding, dict) else None
                 if type(ref) is not int or not 0 <= ref < len(light_defs):
                     raise ValueError(f"Invalid punctual light reference at node {nidx}")
-                if len(light_nodes) == 256:
-                    raise ValueError("Scene exceeds the 256 punctual light limit")
+                if len(light_nodes) >= MAX_GPU_LIGHTS:
+                    raise ValueError(f"Scene exceeds the {MAX_GPU_LIGHTS} punctual light limit")
                 light_nodes.append((light_defs[ref], world_m))
             if "mesh" in node:
                 s_idx = int(node["skin"]) if "skin" in node else -1

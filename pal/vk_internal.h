@@ -50,7 +50,8 @@ typedef struct GpuLight64 {
 } GpuLight64;
 MALPHAS_STATIC_ASSERT(sizeof(GpuLight64) == 64, "GpuLight64 must be 64 bytes");
 
-#define MAX_GPU_LIGHTS            256u
+/* Private PAL allocation. The unsized ECS camera pointer still guarantees 256 slots. */
+#define MAX_GPU_LIGHTS            1024u
 #define CAMERA_LIGHT_BUFFER_BYTES (sizeof(CameraDataGPU) + sizeof(GpuLightEnvHeader32) + sizeof(GpuLight64) * MAX_GPU_LIGHTS)
 
 typedef struct GpuInstanceXform {
