@@ -3,8 +3,8 @@
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from scene.scene_components import rhi_lookup_scene_comp_ids
 from ui.ui import (
-    ICON_RESTORE, UI_KEY_TAB, UI_KEY_ENTER, UI_KEY_ESC, UI_MOD_SHIFT, UiRect,
-    ui_emit_icon_ctx, ui_float_scrubber, ui_icon_button, ui_id_u64, ui_next_rect,
+    ICON_UNDO, UI_KEY_TAB, UI_KEY_ENTER, UI_KEY_ESC, UI_MOD_SHIFT, UiRect,
+    ui_float_scrubber, ui_icon_button, ui_id_u64, ui_next_rect,
 )
 from workbench.commands import (
     CMD_SET_FIELD_F32, CMD_ERR_FAILED, EditorCommand, editor_dispatch_command,
@@ -88,12 +88,9 @@ def draw_numeric_field(
         var rr = UiRect(rect.x if accent != 0 else field.x1(), rect.y, w, rect.h)
         if accent != 0:
             field.x += w
-        if stored == default_value:
-            var size = w * 0.6
-            _ = ui_emit_icon_ctx(state.ui_ctx, rr.x + (w - size) * 0.5, rr.y + (rr.h - size) * 0.5,
-                                 size, ICON_RESTORE, th.text_muted, state.ui_ctx.clip.current().intersect(rr))
-        else:
-            reset = ui_icon_button(state.ui_ctx, ui_id_u64(id, 17), rr, ICON_RESTORE, False, 0, String("Reset value"))
+        # Reserve the slot even when empty to keep fields still during a drag.
+        if stored != default_value:
+            reset = ui_icon_button(state.ui_ctx, ui_id_u64(id, 17), rr, ICON_UNDO, False, th.accent, String("Reset to default"))
 
     var editing = state.ui_ctx.input.focused_id == id and state.ui_ctx.input.text_edit.active
     var active = state.ui_ctx.input.active_id == id
