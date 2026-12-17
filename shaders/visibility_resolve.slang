@@ -73,31 +73,11 @@ bool resolve_instance_full(
     out_inst_idx = 0u;
     out_xf = (GpuInstanceXform)0;
     out_meta = (GpuInstanceMeta)0;
-    if (pc.bda_instances == nullptr || pc.bda_inst_meta == nullptr) return false;
-    uint raw_id = entity_id & VIS_ENTITY_ID_MASK;
-    uint max_inst = 65536u;
-    if (pc.bda_sirius_globals != nullptr && pc.bda_sirius_globals[0].pad.w > max_inst) {
-        max_inst = pc.bda_sirius_globals[0].pad.w;
-    }
-    uint guess = ((entity_id & VIS_ENTITY_GPU_SWARM_BIT) != 0u)
-        ? raw_id : ((raw_id > 0u) ? (raw_id - 1u) : 0u);
-    if (guess < max_inst) {
-        GpuInstanceMeta m = pc.bda_inst_meta[guess];
-        if (m.flags != 0u && m.entity_id == entity_id) {
-            out_inst_idx = guess; out_xf = pc.bda_instances[guess]; out_meta = m; return true;
-        }
-    }
-    uint scan_max = 64u;
-    if (pc.bda_sirius_globals != nullptr && pc.bda_sirius_globals[0].active_instance_count > 0u) {
-        scan_max = min(pc.bda_sirius_globals[0].active_instance_count, 64u);
-    }
-    for (uint i = 0u; i < scan_max; ++i) {
-        GpuInstanceMeta m = pc.bda_inst_meta[i];
-        if (m.flags != 0u && m.entity_id == entity_id) {
-            out_inst_idx = i; out_xf = pc.bda_instances[i]; out_meta = m; return true;
-        }
-    }
-    return false;
+    if (pc.bda_instances == nullptr ||
+        !visibility_slot(pc.bda_sirius_globals, pc.bda_inst_meta, entity_id, out_inst_idx)) return false;
+    out_xf = pc.bda_instances[out_inst_idx];
+    out_meta = pc.bda_inst_meta[out_inst_idx];
+    return true;
 }
 
 // Perspective-correct Visibility Buffer barycentric surface reconstruction + analytic UV gradients

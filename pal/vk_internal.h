@@ -147,6 +147,7 @@ MALPHAS_STATIC_ASSERT(sizeof(SiriusGlobalsGPU) == 128, "SiriusGlobalsGPU must be
 /* Entity indices use the same domain as the editor and Player worlds. */
 #define SURFACE_CAPACITY 4096u
 #define SCENE_HAS_SURFACES 4u
+#define SCENE_HAS_ENTITY_SLOTS 8u
 typedef struct SurfaceDraw {
     uint32_t flags, slot, mesh;
     float x, y, z;

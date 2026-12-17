@@ -258,11 +258,8 @@ void cs_specular_trace(uint3 tid : SV_DispatchThreadID) {
         return;
     }
 
-    uint raw_id = vis.x & VIS_ENTITY_ID_MASK;
-    uint max_inst = (spc.bda_sirius_globals != nullptr && spc.bda_sirius_globals[0].pad.w > 65536u)
-        ? spc.bda_sirius_globals[0].pad.w : 65536u;
-    uint inst_idx = ((vis.x & VIS_ENTITY_GPU_SWARM_BIT) != 0u) ? raw_id : ((raw_id > 0u) ? (raw_id - 1u) : 0u);
-    if (inst_idx >= max_inst) {
+    uint inst_idx;
+    if (!visibility_slot(spc.bda_sirius_globals, spc.bda_inst_meta, vis.x, inst_idx)) {
         g_storage_images[NonUniformResourceIndex(spc.dst_img_slot)][int2(tid.xy)] = float4(0.0f, 0.0f, 0.0f, 0.0f);
         return;
     }
@@ -279,7 +276,7 @@ void cs_specular_trace(uint3 tid : SV_DispatchThreadID) {
     suv *= surface_uv_scale(surface);
     // Load material roughness & normal map to enforce roughness <= 0.65 gate
     uint material_id = (vis.y >> 22u) & 0x3FFu;
-    if (material_id == 0u) material_id = raw_id;
+    if (material_id == 0u) material_id = vis.x & VIS_ENTITY_ID_MASK;
     float roughness = 0.5f;
     float3 N_geom = N;
     bool has_g = (spc.bda_sirius_globals != nullptr);

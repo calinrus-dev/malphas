@@ -35,6 +35,10 @@ export __extern_cpp float frame(float x, float size, float sx) {
     interpolate_frame(m, a, b, b, float3(0.5, 0.25, 0.25), n, t, hand);
     return cross(n, t).y * hand;
 }
+export __extern_cpp uint visible_slot(SiriusGlobalsGPU* scene, GpuInstanceMeta* metas, uint id) {
+    uint slot;
+    return visibility_slot(scene, metas, id, slot) ? slot : 0xFFFFFFFFu;
+}
 export __extern_cpp float tint(SiriusGlobalsGPU* scene, uint id) {
     GpuMaterial32 mat = (GpuMaterial32)0;
     mat.albedo = float3(0.5f);
@@ -72,6 +76,38 @@ export __extern_cpp uint covered(uint flags, uint slot, float texel) {
             lib = d / "albedo.so"
             subprocess.run(["slangc", src, "-I", ROOT / "shaders", "-target", "shader-sharedlib", "-o", lib], check=True)
             cls.shader = ctypes.CDLL(str(lib))
+
+    def test_visibility_uses_draw_slots_and_validates_ownership(self):
+        resolve = self.shader.visible_slot
+        resolve.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32]
+        resolve.restype = ctypes.c_uint32
+        draws = 128 + 512 + 4096 * 48
+        data = ctypes.create_string_buffer(draws + 4096 * 24)
+        metas = ctypes.create_string_buffer(80 * 16)
+        invalid = 0xFFFFFFFF
+        struct.pack_into("<I", data, 52, 80)  # includes the swarm range
+        struct.pack_into("<I", data, 124, 80)
+        struct.pack_into("<I", data, 104, 8)
+        struct.pack_into("<I", data, draws + 4, 66)
+        for entity, slot in ((2, 0), (4, 1), (68, 65)):
+            struct.pack_into("<I", data, draws + entity * 24 + 4, slot)
+            struct.pack_into("<II", metas, 16 * slot + 8, entity, 1)
+            self.assertEqual(resolve(data, metas, entity), slot)
+        # A stale copy outside the ECS range must not win, even with a matching ID.
+        struct.pack_into("<II", metas, 16 * 67 + 8, 68, 1)
+        self.assertEqual(resolve(data, metas, 68), 65)
+        for slot in (67, 1, invalid):
+            struct.pack_into("<I", data, draws + 68 * 24 + 4, slot)
+            self.assertEqual(resolve(data, metas, 68), invalid)
+        for entity in (0, 4096, 0x40000002):
+            self.assertEqual(resolve(data, metas, entity), invalid)
+        swarm = 0x8000004F
+        struct.pack_into("<II", metas, 16 * 79 + 8, swarm, 1)
+        self.assertEqual(resolve(data, metas, swarm), 79)
+        struct.pack_into("<I", data, 104, 0)  # MINST owns a dense stream
+        self.assertEqual(resolve(data, metas, 68), 67)
+        struct.pack_into("<I", data, 52, 67)
+        self.assertEqual(resolve(data, metas, 68), invalid)
 
     def test_instance_tint(self):
         tint = self.shader.tint

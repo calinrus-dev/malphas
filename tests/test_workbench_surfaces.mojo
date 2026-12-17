@@ -6,7 +6,7 @@ from workbench.ai_bridge import ai_execute_tool_json
 from ecs.archetype import entity_index
 from scene.scene_components import (
     MaterialCoverage, SurfaceDraw, SURFACE_DRAW_OFFSET, PRIM_CUBE, PbrMaterial, SURFACE_BYTES, SURFACE_MASK_BYTES,
-    rhi_lookup_scene_comp_ids,
+    PRIM_POINT_LIGHT, PRIM_SPHERE, rhi_lookup_scene_comp_ids,
 )
 from renderer.planner import rhi_sync_frame_inputs
 from test_core import (
@@ -17,10 +17,45 @@ from test_skin_runtime import mock_slot_count, mock_describe, mock_set_palette, 
 from workbench.app import editor_world_destroy, editor_world_init
 from workbench.commands import (
     CMD_ATTACH_SCENE_COMP, CMD_SET_MATERIAL_PREVIEW, CMD_SET_SCENE_CHOICE, CMD_SAVE_SCENE, CMD_LOAD_SCENE,
+    CMD_NEW_SCENE, CMD_DELETE, CMD_SPAWN,
     CMD_SET_FIELD_F32, CMD_RESET_PROPERTIES, CMD_SPAWN_PRIMITIVE, CMD_SRC_HUMAN, CMD_SRC_AGENT, CMD_UNDO, CMD_REDO,
     EditorCommand, editor_dispatch_command,
 )
 from workbench.state import EditorWorldState
+
+
+def check_draw_slots(mut frame: FrameState, draws: Pointer[SurfaceDraw, ImmutAnyOrigin]) raises:
+    var s = EditorWorldState()
+    assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
+    def run(mut state: EditorWorldState, mut f: FrameState, cmd: EditorCommand) raises:
+        assert_true(editor_dispatch_command(state, f, cmd, _test_alloc_pages, _test_free_pages).ok)
+
+    run(s, frame, EditorCommand.make(CMD_NEW_SCENE))
+    var spawn = EditorCommand.make(CMD_SPAWN_PRIMITIVE)
+    spawn.arg0 = PRIM_CUBE
+    run(s, frame, spawn)
+    var remove = EditorCommand.make(CMD_DELETE)
+    remove.entity_id = s.selected_entity_id
+    spawn.arg0 = PRIM_POINT_LIGHT
+    run(s, frame, spawn)
+    # Prefabs without a material override need the same lookup as authored primitives.
+    for _ in range(64):
+        run(s, frame, EditorCommand.make(CMD_SPAWN))
+    spawn.arg0 = PRIM_SPHERE
+    run(s, frame, spawn)
+    assert_equal(Int(entity_index(s.selected_entity_id)), 68)
+    rhi_sync_frame_inputs(s.ecs, frame)
+    assert_equal(draws[].slot, UInt32(66))
+    for idx in range(4, 69):
+        assert_equal(draws[unsafe_offset=idx].slot, UInt32(idx - 3))
+    run(s, frame, remove)
+    rhi_sync_frame_inputs(s.ecs, frame)
+    assert_equal(draws[].slot, UInt32(65))
+    assert_equal(draws[unsafe_offset=68].slot, UInt32(0))
+    run(s, frame, EditorCommand.make(CMD_UNDO))
+    rhi_sync_frame_inputs(s.ecs, frame)
+    assert_equal(draws[unsafe_offset=68].slot, UInt32(65))
+    editor_world_destroy(s, _test_free_pages)
 
 
 def main() raises:
@@ -154,6 +189,7 @@ def main() raises:
     assert_true(tool(state, frame, String('{"tool":"set_material_preview","mode":0}')))
     assert_equal(state.material_preview, UInt32(0))
     assert_equal(state.undo.serial, serial)
+    check_draw_slots(frame, draws)
     table.surface_bytes -= 1
     mask[unsafe_offset=i // 32] = 0
     rhi_sync_frame_inputs(state.ecs, frame)

@@ -610,7 +610,10 @@ void malphas_vk_destroy_sync_and_cmds(MalphasVkRenderer* r) {
 void malphas_vk_begin_surfaces(MalphasVkRenderer* r, uint32_t fi) {
     SiriusGlobalsGPU* scene = (SiriusGlobalsGPU*)r->buf_sirius_globals[fi].mapped;
     InstanceSurfaces* surfaces = scene && !r->pak_inst_count ? (InstanceSurfaces*)(scene + 1) : NULL;
-    if (surfaces) memset(surfaces->mask, 0, sizeof(surfaces->mask));
+    if (surfaces) {
+        memset(surfaces->mask, 0, sizeof(surfaces->mask));
+        surfaces->draws[0].slot = 0u; /* No ECS slot map until the core publishes this frame. */
+    }
     r->render_table.surface_ptr = (uint64_t)(uintptr_t)surfaces;
     r->render_table.surface_bytes = surfaces ? sizeof(*surfaces) : 0u;
 }
@@ -619,9 +622,10 @@ uint32_t malphas_vk_surface_flags(const MalphasVkRenderer* r, uint32_t fi) {
     const SiriusGlobalsGPU* scene = (const SiriusGlobalsGPU*)r->buf_sirius_globals[fi].mapped;
     const InstanceSurfaces* surfaces = (const InstanceSurfaces*)(scene + 1);
     if (r->pak_inst_count || (uintptr_t)surfaces != r->render_table.surface_ptr) return 0u;
+    const uint32_t slots = surfaces->draws[0].slot ? SCENE_HAS_ENTITY_SLOTS : 0u;
     for (uint32_t i = 0; i < SURFACE_CAPACITY / 32u; ++i)
-        if (surfaces->mask[i]) return SCENE_HAS_SURFACES;
-    return 0u;
+        if (surfaces->mask[i]) return slots | SCENE_HAS_SURFACES;
+    return slots;
 }
 
 

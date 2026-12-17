@@ -215,22 +215,6 @@ float3 transform_normal_sirius(SiriusInstanceXformGPU xf, float3 ln) {
     return (l2 > 1e-12f) ? (wn * rsqrt(l2)) : float3(0.0f, 1.0f, 0.0f);
 }
 
-bool resolve_inst_sirius(uint entity_id, uint inst_cap, out uint out_idx) {
-    out_idx = 0u;
-    if (spc.bda_inst_meta == nullptr) return false;
-    uint raw_id = entity_id & VIS_ENTITY_ID_MASK;
-    uint guess = ((entity_id & VIS_ENTITY_GPU_SWARM_BIT) != 0u) ? raw_id : ((raw_id > 0u) ? (raw_id - 1u) : 0u);
-    if (guess < inst_cap) {
-        SiriusInstanceMetaGPU m = spc.bda_inst_meta[guess];
-        if (m.flags != 0u && m.entity_id == entity_id) { out_idx = guess; return true; }
-    }
-    for (uint i = 0u; i < inst_cap; ++i) {
-        SiriusInstanceMetaGPU m = spc.bda_inst_meta[i];
-        if (m.flags != 0u && m.entity_id == entity_id) { out_idx = i; return true; }
-    }
-    return false;
-}
-
 bool reconstruct_vis_probe(
     uint inst_idx, uint prim_id, float2 ndc_p,
     out float3 out_p, out float3 out_n
@@ -615,7 +599,7 @@ void cs_sirius_update(uint3 tid : SV_DispatchThreadID) {
         entity_id = vis.x;
         if (entity_id == 0u || (entity_id & (VIS_ENTITY_EDITOR_GIZMO_BIT | VIS_ENTITY_GPU_SWARM_BIT)) != 0u) return;
         uint prim_id = vis.y & 0x003FFFFFu;
-        if (!resolve_inst_sirius(entity_id, trace_cap, self_inst)) return;
+        if (!visibility_slot(spc.bda_sirius_globals, spc.bda_inst_meta, entity_id, self_inst) || self_inst >= trace_cap) return;
         float2 ndc_p = ((float2(px) + 0.5f - float2(float(vp_x), float(vp_y))) / float2(float(vp_w), float(vp_h))) * 2.0f - 1.0f;
         if (!reconstruct_vis_probe(self_inst, prim_id, ndc_p, probe_pos, world_n)) return;
     }
