@@ -381,6 +381,22 @@ def main() raises:
     assert_true(command(state, frame, CMD_UNDO))
     assert_equal(_value(state, selected, 0, 0), Float32(0))
 
+    # Open a prefab material for editing without touching the asset or other instances.
+    assert_true(tool(state, frame, String('{"tool":"set_selection","entity_id":2}')))
+    var prefab = state.selected_entity_id
+    assert_true(ecs_get_planar_leaf_ptr(state.ecs, prefab, colors, 0) == 0)
+    assert_true(tool(state, frame, String('{"tool":"add_material"}')))
+    assert_true(tool(state, frame, String('{"tool":"set_inspector_section","section":1}')))
+    assert_true(tool(state, frame, String('{"tool":"set_color","target":"albedo","hex":"#341234"}')))
+    assert_true(not tool(state, frame, String('{"tool":"add_material"}')))
+    assert_true(not tool(state, frame, String('{"tool":"add_material","entity_id":999999}')))
+    assert_equal(scene_color(state.ecs, prefab, ids, COLOR_ALBEDO), UInt32(0x341234FF))
+    assert_true(command(state, frame, CMD_UNDO))
+    assert_true(command(state, frame, CMD_UNDO))
+    assert_true(ecs_get_planar_leaf_ptr(state.ecs, prefab, colors, 0) == 0)
+    assert_true(command(state, frame, CMD_REDO))
+    assert_true(ecs_get_planar_leaf_ptr(state.ecs, prefab, colors, 0) != 0)
+
     # Glyph cells must end in three dots before the ID and visibility column.
     var glyphs = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(mem))
     for scale in [Float32(1), Float32(1.25), Float32(1.5), Float32(2)]:
