@@ -70,7 +70,7 @@ from workbench.commands import (
     CMD_SET_TRANSFORM,
     CMD_SET_VIEW_MODE,
     CMD_SET_VISIBILITY,
-    CMD_SPAWN,
+    CMD_SPAWN, CMD_SPAWN_PRIMITIVE,
     CMD_SPAWN_CHILD,
     CMD_SRC_AGENT,
     CMD_TOGGLE_DATA,
@@ -551,6 +551,30 @@ def ai_execute_tool_json(
         if _json_get_f32(req_ptr, req_len, "scale", cmd.f3): cmd.flags |= CMD_FLAG_HAS_SCALE
         if _json_get_f32(req_ptr, req_len, "yaw", cmd.f4): cmd.flags |= CMD_FLAG_HAS_YAW
         _ = pbuf[0]
+    elif _bytes_eq(tim, tlen, "spawn_primitive"):
+        cmd.kind = CMD_SPAWN_PRIMITIVE
+        var name = Array[UInt8, 24](fill=0)
+        var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(name.unsafe_ptr()))
+        var n = _json_get_str(req_ptr, req_len, "kind", dst, 24)
+        var src = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(dst))
+        # Uncatalogued packs expose slot order only, just like the Create menu.
+        var catalog = state.meshes.published
+        if _bytes_eq(src, n, "cube" if catalog else "first"): cmd.arg0 = 1
+        elif _bytes_eq(src, n, "sphere" if catalog else "second"): cmd.arg0 = 2
+        elif _bytes_eq(src, n, "torus" if catalog else "third"): cmd.arg0 = 3
+        elif _bytes_eq(src, n, "capsule"): cmd.arg0 = 4
+        elif _bytes_eq(src, n, "cylinder"): cmd.arg0 = 5
+        elif _bytes_eq(src, n, "plane"): cmd.arg0 = 6
+        elif _bytes_eq(src, n, "point"): cmd.arg0 = 7
+        elif _bytes_eq(src, n, "spot"): cmd.arg0 = 8
+        elif _bytes_eq(src, n, "directional"): cmd.arg0 = 9
+        elif _bytes_eq(src, n, "camera"): cmd.arg0 = 10
+        elif _bytes_eq(src, n, "group"): cmd.arg0 = 11
+        else: known = False
+        if _json_get_f32(req_ptr, req_len, "x", cmd.f0): cmd.flags |= CMD_FLAG_HAS_X
+        if _json_get_f32(req_ptr, req_len, "y", cmd.f1): cmd.flags |= CMD_FLAG_HAS_Y
+        if _json_get_f32(req_ptr, req_len, "z", cmd.f2): cmd.flags |= CMD_FLAG_HAS_Z
+        _ = name.unsafe_ptr()
     elif _bytes_eq(tim, tlen, "spawn_child"):
         cmd.kind = CMD_SPAWN_CHILD
         cmd.entity_id = _resolve_entity_arg(state, req_ptr, req_len)
