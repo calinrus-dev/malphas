@@ -8,7 +8,7 @@ from ui.ui import (
     UI_KEY_ENTER, UI_KEY_ESC, UiColorPickerState, UiContext, UiRect, UiTheme,
     ui_button, ui_emit_icon_ctx, ui_format_f32_into, ui_format_hex_color,
     ui_hit_test, ui_hsv_to_rgba8, ui_id, ui_id_u64, ui_label, ui_next_rect,
-    ui_overlay_begin, ui_overlay_end, ui_panel, ui_parse_hex_color, ui_text_input,
+    ui_overlay_begin, ui_overlay_end, ui_panel, ui_parse_hex_color, ui_text_input, ui_tooltip,
 )
 from workbench.commands import CMD_SET_COLOR, EditorCommand, editor_dispatch_command
 from workbench.scene_color import (
@@ -20,7 +20,7 @@ from workbench.undo import current_revision
 
 def _title(target: UInt32) -> String:
     if target == COLOR_ALBEDO:
-        return String("Albedo")
+        return String("Albedo tint")
     if target == COLOR_EMISSION:
         return String("Emission")
     return String("Light color")
@@ -57,7 +57,10 @@ def draw_color_row(mut state: EditorWorldState, eid: UInt64, ids: SceneCompIds, 
     var row = ui_next_rect(state.ui_ctx, 0, th.scaled(26))
     var width = min(max(row.w * Float32(0.58), th.scaled(130)), min(row.w * Float32(0.7), th.scaled(170)))
     var field = UiRect(row.x1() - width, row.y, width, row.h)
-    ui_label(state.ui_ctx, UiRect(row.x, row.y, row.w - width, row.h), _title(target), th.text_secondary, th.font_sm)
+    var label = UiRect(row.x, row.y, row.w - width, row.h)
+    ui_label(state.ui_ctx, label, _title(target), th.text_secondary, th.font_sm)
+    if target == COLOR_ALBEDO and not state.inspector_input.picker.open:
+        ui_tooltip(state.ui_ctx, label, String("Tint multiplies base color. White leaves it unchanged."))
     if ui_button(state.ui_ctx, ui_id_u64(ui_id("scene_color"), UInt64(target)), field, String("")):
         state.inspector_input.picker = UiColorPickerState()
         state.inspector_input.picker.open = True
