@@ -2,6 +2,7 @@
 // + Roughness <= 0.65 Gate + Motion-Reprojected Temporal EMA + Roughness-Adaptive 5x5 Bilateral Filter.
 
 #include "scene_common.slang"
+#include "tangent_frame.slang"
 
 [[vk::binding(0, 0)]]
 Texture2D<uint2> g_vis_buffer;
@@ -86,17 +87,6 @@ float3 sample_ggx_vndf(float3 V_w, float3 N_w, float alpha, float u1, float u2) 
     return normalize(T * Ne.x + B * Ne.y + N_w * Ne.z);
 }
 
-float3 xform_normal_spec(GpuInstanceXform xf, float3 ln) {
-    float3 c0 = float3(xf.world_rel_cam[0][0], xf.world_rel_cam[1][0], xf.world_rel_cam[2][0]);
-    float3 c1 = float3(xf.world_rel_cam[0][1], xf.world_rel_cam[1][1], xf.world_rel_cam[2][1]);
-    float3 c2 = float3(xf.world_rel_cam[0][2], xf.world_rel_cam[1][2], xf.world_rel_cam[2][2]);
-    float3 n0 = cross(c1, c2), n1 = cross(c2, c0), n2 = cross(c0, c1);
-    float sgn = (dot(c0, n0) < 0.0f) ? -1.0f : 1.0f;
-    float3 wn = (n0 * ln.x + n1 * ln.y + n2 * ln.z) * sgn;
-    float l2 = dot(wn, wn);
-    return (l2 > 1e-12f) ? (wn * rsqrt(l2)) : float3(0.0f, 1.0f, 0.0f);
-}
-
 bool reconstruct_spec_primary(
     GpuInstanceXform xf, GpuInstanceMeta meta, uint prim, float2 ndc_p,
     out float3 out_p, out float3 out_n, out float3 out_t, out float out_bsign, out float2 out_uv
@@ -122,20 +112,7 @@ bool reconstruct_spec_primary(
     if (mesh.vertex_attr_bda != 0ULL) {
         GpuVertexAttr32* attrs = (GpuVertexAttr32*)mesh.vertex_attr_bda;
         GpuVertexAttr32 a0 = attrs[i0], a1 = attrs[i1], a2 = attrs[i2];
-        out_n = xform_normal_spec(xf, a0.normal * b.x + a1.normal * b.y + a2.normal * b.z);
-        float3 lt = a0.tangent * b.x + a1.tangent * b.y + a2.tangent * b.z;
-        float3 xc0 = float3(xf.world_rel_cam[0][0], xf.world_rel_cam[1][0], xf.world_rel_cam[2][0]);
-        float3 xc1 = float3(xf.world_rel_cam[0][1], xf.world_rel_cam[1][1], xf.world_rel_cam[2][1]);
-        float3 xc2 = float3(xf.world_rel_cam[0][2], xf.world_rel_cam[1][2], xf.world_rel_cam[2][2]);
-        out_bsign = ((dot(lt, lt) < 0.56f) ? -1.0f : 1.0f) * ((dot(xc0, cross(xc1, xc2)) < 0.0f) ? -1.0f : 1.0f);
-        float3 wt = float3(dot(xf.world_rel_cam[0].xyz, lt), dot(xf.world_rel_cam[1].xyz, lt), dot(xf.world_rel_cam[2].xyz, lt));
-        wt = wt - out_n * dot(wt, out_n);
-        float tl2 = dot(wt, wt);
-        if (tl2 > 1e-10f) out_t = wt * rsqrt(tl2);
-        else {
-            float3 up = (abs(out_n.y) < 0.9f) ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
-            out_t = normalize(cross(up, out_n));
-        }
+        interpolate_frame(xf.world_rel_cam, a0, a1, a2, b, out_n, out_t, out_bsign);
         out_uv = a0.uv * b.x + a1.uv * b.y + a2.uv * b.z;
     } else {
         float3 fn = cross(wp1 - wp0, wp2 - wp0);
@@ -180,7 +157,9 @@ float3 trace_specular_ray_rt(float3 ro, float3 rd, float3 sun, float sun_scale, 
                 uint* idxs = (uint*)mesh.index_bda;
                 GpuVertexAttr32* attrs = (GpuVertexAttr32*)mesh.vertex_attr_bda;
                 float b0 = 1.0f - b.x - b.y;
-                hn = xform_normal_spec(hxf, attrs[idxs[tb]].normal * b0 + attrs[idxs[tb + 1u]].normal * b.x + attrs[idxs[tb + 2u]].normal * b.y);
+                float hand;
+                float3 ln = attrs[idxs[tb]].normal * b0 + attrs[idxs[tb + 1u]].normal * b.x + attrs[idxs[tb + 2u]].normal * b.y;
+                hn = frame_normal(hxf.world_rel_cam, ln, hand);
                 if (dot(hn, -rd) < 0.0f) hn = -hn;
                 huv = attrs[idxs[tb]].uv * b0 + attrs[idxs[tb + 1u]].uv * b.x + attrs[idxs[tb + 2u]].uv * b.y;
             }

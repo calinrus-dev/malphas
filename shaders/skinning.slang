@@ -3,6 +3,7 @@
 // GpuMeshAsset vertex buffers before BLAS refit, Hi-Z culling, and Visibility Buffer rasterization.
 
 #include "scene_common.slang"
+#include "tangent_frame.slang"
 
 struct GpuSkinVertex16 {
     uint joints_01;   // low 16 = j0, high 16 = j1
@@ -43,14 +44,6 @@ float3 skin_xform_pos(SkinMat3x4 m, float3 p) {
         dot(m.r0.xyz, p) + m.r0.w,
         dot(m.r1.xyz, p) + m.r1.w,
         dot(m.r2.xyz, p) + m.r2.w
-    );
-}
-
-float3 skin_xform_dir(SkinMat3x4 m, float3 d) {
-    return float3(
-        dot(m.r0.xyz, d),
-        dot(m.r1.xyz, d),
-        dot(m.r2.xyz, d)
     );
 }
 
@@ -134,12 +127,10 @@ void cs_skin_mesh(uint3 tid : SV_DispatchThreadID) {
     pc.bda_dst_pos[vid] = skin_xform_pos(m, rest_p);
 
     GpuVertexAttr32 out_a;
-    float3 sn = skin_xform_dir(m, rest_a.normal);
-    float3 st = skin_xform_dir(m, rest_a.tangent);
-    float nl = length(sn);
-    float tl = length(st);
-    out_a.normal  = (nl > 1e-6f) ? (sn / nl) : float3(0.0f, 1.0f, 0.0f);
-    out_a.uv      = rest_a.uv;
-    out_a.tangent = (tl > 1e-6f) ? (st / tl) : float3(1.0f, 0.0f, 0.0f);
+    float hand;
+    transform_frame(float3x4(m.r0, m.r1, m.r2), rest_a.normal, unpack_tangent(rest_a.tangent),
+                    out_a.normal, out_a.tangent, hand);
+    out_a.tangent *= hand < 0.0f ? 0.5f : 1.0f;
+    out_a.uv = rest_a.uv;
     pc.bda_dst_attr[vid] = out_a;
 }
