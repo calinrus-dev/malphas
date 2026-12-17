@@ -27,7 +27,7 @@ pixi run project-editor
 
 1. Choose **Open Project**, enter `My Game` and check the folder and `main` scene in the status bar. Expect **Data only**. The project already has a cube and a sphere.
 2. Before moving the view, press Ctrl+N for **New Scene**. Expect one root and an untitled document in the same project. If the editor reports unsaved changes, first save them under a fresh name.
-3. In **Scene**, use **Create** to add the objects below. Select each row and enter its local position in the inspector. Use Enter to commit each number. For the two meshes, set the three scale values separately. Keep the root at the origin.
+3. In **Scene**, use **Create** to add the objects below. Select each row and enter its local position in the inspector. Focus the numeric field first. Clear the existing digits with Backspace, type the new value and press Enter. Outside text entry, Backspace can delete the selected object. For the two meshes, set the three scale values separately. Keep the root at the origin.
 
 | Object | Local position (X, Y, Z) | Scale (X, Y, Z) | Inspector edit |
 |---|---|---|---|
@@ -35,10 +35,12 @@ pixi run project-editor
 | Sphere | (0, 0.7, 0) | (1, 1, 1) | In **Material**, open **Albedo tint**, enter `#800AFF` and apply. |
 | Point light | (1, 2, 1) | — | In **Light**, set intensity to 15. |
 
-4. Select the sphere and press F to focus. The base top and sphere bottom meet at Y = 0.2. Change the sphere's local X to 1. Ctrl+Z should restore 0 and Ctrl+Shift+Z should restore 1. Undo once more to center the sphere.
+4. Select the sphere and press F to focus. The base top and sphere bottom meet at Y = 0.2. Change the sphere's local X to 1. Ctrl+Z should restore 0 and Ctrl+Shift+Z should restore 1. Undo once more to center the sphere. If the selection changes during undo, select the sphere again before reading its position.
 5. Press Ctrl+Shift+S, enter `pedestal`, choose **Continue**, check the destination and choose **Save**. Expect **Scene saved** and no `*` beside the name. The file is `My Game/pedestal.mscene`. The startup scene remains `main`.
 6. Press Space to start Play, Space again to pause, then Ctrl+K and **Step One Frame**. Choose **Stop**. Check the original sphere at (0, 0.7, 0). A scene with static objects can look identical during playback.
 7. With no pending edits, close Workbench and launch `pixi run project-editor` again. Reopen **My Game**. It starts at `main`. Press Ctrl+Shift+O and enter `pedestal`. Expect four rows including the root. Select the sphere to verify its position and tint, then the light to verify intensity 15.
+
+![Saved pedestal scene with four tree rows, the sphere selected at Y = 0.7 and the purple tint visible in the inspector](assets/workbench_pedestal.png)
 
 For a larger exercise with a reference image and supplied scenes, see [Build and reopen a small Sanctum](#build-and-reopen-a-small-sanctum).
 
