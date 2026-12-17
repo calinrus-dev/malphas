@@ -65,7 +65,7 @@ from workbench.commands import (
     CMD_FLAG_HAS_YAW,
     CMD_FLAG_HAS_Z,
     CMD_FOCUS_SELECTED,
-    CMD_LOAD_SCENE, CMD_NEW_SCENE, CMD_ERR_UNSAVED,
+    CMD_LOAD_SCENE, CMD_NEW_SCENE, CMD_OPEN_PROJECT, CMD_ERR_UNSAVED,
     CMD_PLAY_STOP,
     CMD_PLAY_TOGGLE,
     CMD_REDO,
@@ -697,6 +697,12 @@ def ai_execute_tool_json(
         cmd.kind = CMD_PLAY_TOGGLE
     elif _bytes_eq(tim, tlen, "play_stop"):
         cmd.kind = CMD_PLAY_STOP
+    elif _bytes_eq(tim, tlen, "open_project") and state.file_mode == 0:
+        cmd.kind = CMD_OPEN_PROJECT
+        var path = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.project_request)))
+        var n = _json_get_str(req_ptr, req_len, "path", path, 256, unique=True)
+        known = n > 0 and n <= 240
+        cmd.arg0 = UInt32(max(0, n))
     elif _bytes_eq(tim, tlen, "new_scene"):
         cmd.kind = CMD_NEW_SCENE
     elif _bytes_eq(tim, tlen, "save_scene"):

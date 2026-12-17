@@ -21,6 +21,7 @@ from workbench.mesh_sources import MeshSources
 from workbench.tree_selection import TreeSelection
 from workbench.profiler_history import ProfilerHistory
 from workbench.inspector_input import InspectorInput
+from workbench.project import ProjectSpec
 from workbench.state_fmt import (
     fmt_str,
     fmt_string,
@@ -35,7 +36,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C706861731A
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C706861731B
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x6869657261726304
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
@@ -148,10 +149,11 @@ struct SceneDocument(TrivialRegisterPassable):
     var saved_flags: UInt32
     var saved_camera: MsceneCamera
     var untitled: Bool
+    var project: ProjectSpec
 
     @staticmethod
     def empty() -> Self:
-        return Self(StaticTuple[UInt8, 32](fill=0), 0, 0, 0, 1, 0, MSCENE_SIRIUS_GUIDING, MsceneCamera.default(), False)
+        return Self(StaticTuple[UInt8, 32](fill=0), 0, 0, 0, 1, 0, MSCENE_SIRIUS_GUIDING, MsceneCamera.default(), False, ProjectSpec.empty())
 
     def flags(self) -> UInt32:
         return self.guiding * MSCENE_SIRIUS_GUIDING | self.lobes * MSCENE_SIRIUS_SHOW_LOBES
@@ -449,6 +451,7 @@ struct EditorWorldState(Copyable, Movable):
     var profiler_history: ProfilerHistory
     var materials: MaterialShelf
     var asset_shelf: AssetShelf
+    var project_request: StaticTuple[UInt8, 256]
     var document: SceneDocument
     var file_mode: UInt8
     var palette_row: Int
@@ -596,6 +599,7 @@ struct EditorWorldState(Copyable, Movable):
         self.profiler_history = ProfilerHistory()
         self.materials = MaterialShelf()
         self.asset_shelf = AssetShelf()
+        self.project_request = StaticTuple[UInt8, 256](fill=0)
         self.document = SceneDocument.empty()
         self.file_mode = 0
         self.palette_row = 0
