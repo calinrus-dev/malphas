@@ -17,7 +17,8 @@ from workbench.app import (
     step_workbench_world,
 )
 
-comptime WORLD_PAGE_BYTES: UInt64 = 32768
+# Each history entry retains the project root and settings for cross-project Undo.
+comptime WORLD_PAGE_BYTES: UInt64 = 65536
 comptime DEFAULT_UI_MAX_PRIMS: Int = 16384
 
 

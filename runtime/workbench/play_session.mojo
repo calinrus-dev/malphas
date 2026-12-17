@@ -44,6 +44,7 @@ from vfs.vfs import (
     mscene_load_io,
     mscene_save_io,
 )
+from workbench.project import ProjectSpec, read_project
 from workbench.state import (
     EDITOR_MODE_EDIT,
     EDITOR_MODE_PAUSED,
@@ -409,6 +410,7 @@ def scene_create_empty(
     ecs_world_destroy(state.ecs, free_fn)
     state.ecs = incoming^
     state.document = SceneDocument.empty()
+    state.document.project = state.undo.entries[i].other_document.project
     state.document.untitled = True
     frame.sirius_guiding_enabled = state.document.guiding
     state.cam_anim_active = 0
@@ -582,7 +584,7 @@ def scene_save_default(
     if state.document.untitled:
         editor_set_status(state, "Choose a scene name first", LOG_WARN)
         return VFS_ERR_NULL
-    var p = scene_path(state)
+    var p = document_path(state)
     var rc = scene_save_mscene_path(
         state, frame, alloc_fn, free_fn,
         Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p.unsafe_ptr())), create_only=create_only,
@@ -597,10 +599,45 @@ def scene_load_default(
     if state.document.untitled:
         editor_set_status(state, "Choose a scene name first", LOG_WARN)
         return VFS_ERR_NULL
-    var p = scene_path(state)
+    var p = document_path(state)
     var rc = scene_load_mscene_path(
         state, frame, alloc_fn, free_fn,
         Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p.unsafe_ptr())),
     )
     _ = p.unsafe_ptr()
     return rc
+
+def document_path(state: EditorWorldState) -> Array[UInt8, 304]:
+    var file = scene_path(state)
+    var leaf = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(file.unsafe_ptr()))
+    var n = 0
+    while n < 39 and leaf[unsafe_offset=n] != 0: n += 1
+    var path = state.document.project.path(leaf, n)
+    _ = file.unsafe_ptr()
+    return path^
+
+
+def open_project(
+    mut state: EditorWorldState, mut frame: FrameState, length: Int, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+) -> Bool:
+    var project = ProjectSpec.empty()
+    var request = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.project_request)))
+    if not read_project(project, frame.io_table_ptr, request, length):
+        editor_set_status(state, "Cannot read malphas.project or unsupported schema", LOG_WARN)
+        return False
+    if frame.gpu_telemetry_ptr != 0 and not state.meshes.builtin_pool:
+        editor_set_status(state, "Requires built-in meshes. Launch the project editor", LOG_WARN)
+        return False
+    var previous = state.document
+    state.document = SceneDocument.empty()
+    state.document.project = project
+    for i in range(31):
+        if project.scenes[i] == 0 or project.scenes[i] == 44: break
+        state.document.name[i] = project.scenes[i]
+        state.document.name_len += 1
+    if scene_load_default(state, frame, alloc_fn, free_fn) != VFS_OK:
+        state.document = previous
+        return False
+    state.undo.entries[Int(state.undo.cursor)].other_document = previous
+    editor_set_status(state, "Project opened")
+    return True

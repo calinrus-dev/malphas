@@ -27,9 +27,10 @@ from workbench.commands import (
 )
 from workbench.documents import (
     document_can_close, document_dirty, valid_scene_name, FILE_CONFIRM,
-    FILE_SAVE_AS, FILE_OPEN, begin_file_dialog, submit_filename,
+    FILE_SAVE_AS, FILE_OPEN, FILE_PROJECT, begin_file_dialog, submit_filename,
 )
-from workbench.play_session import scene_path
+from workbench.project import ProjectSpec, parse_project
+from workbench.play_session import document_path, scene_path
 from workbench.undo import undo_apply_undo, undo_apply_redo, undo_push, undo_can_redo, stage_snapshot
 from ecs.world import EcsWorld, ecs_world_init, ecs_world_destroy, ecs_spawn_archetype, ecs_world_snapshot_save
 from workbench.state import CheckpointBank, UNDO_MAX_SNAP_BYTES
@@ -430,11 +431,76 @@ def check_named_history() raises:
     _ = io.audio_table_ptr
 
 
+def project_read(
+    path: Pointer[UInt8, ImmutAnyOrigin], data: OpaquePointer[MutUntrackedOrigin],
+    cap: UInt64, n: Pointer[UInt64, MutUntrackedOrigin],
+) abi("C") -> Int32:
+    if path[] == 65 and path[unsafe_offset=1] == 47 and path[unsafe_offset=2] == 109:
+        var manifest = StaticString("schema=1\r\nscenes=A,B\nassets=assets\nsystems=systems\nwidth=1280\nheight=720\n").as_bytes()
+        if cap < UInt64(len(manifest)): return -1
+        var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(data))
+        for i in range(len(manifest)): dst[unsafe_offset=i] = manifest[i]
+        n[] = UInt64(len(manifest))
+        return 0
+    return read_mem(path, data, cap, n)
+
+
+def check_projects() raises:
+    for dest in [65, 66]:
+        Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=bank(UInt8(dest)))[] = 0
+    var s = EditorWorldState()
+    assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
+    var f = _make_empty_frame()
+    var io = HostIoTable(project_read, save_mem, 0, 0)
+    f.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    assert_true(command(s, f, CMD_SET_TRANSFORM, 7))
+    assert_true(agent_command(s, f, '{"tool":"save_scene","name":"A"}'))
+    assert_true(command(s, f, CMD_SET_TRANSFORM, 3))
+    assert_true(not agent_command(s, f, '{"tool":"open_project","path":"A"}'))
+    assert_true(agent_command(s, f, '{"tool":"save_scene","name":"B"}'))
+    var prior = s.undo.serial
+    s.ai.writes_locked = 1
+    assert_true(not agent_command(s, f, '{"tool":"open_project","path":"A"}'))
+    s.ai.writes_locked = 0
+    assert_true(not agent_command(s, f, '{"tool":"open_project","path":"missing"}'))
+    assert_true(not agent_command(s, f, '{"tool":"open_project","path":"A","path":"missing"}'))
+    assert_equal(s.undo.serial, prior)
+    assert_true(agent_command(s, f, '{"tool":"open_project","path":"A"}'))
+    assert_equal(x_pos(s), Float32(7))
+    assert_equal(s.document.project.width, UInt32(1280))
+    assert_equal(s.document.project.height, UInt32(720))
+    assert_equal(document_path(s)[1], UInt8(47))
+    assert_true(command(s, f, CMD_UNDO))
+    assert_equal(x_pos(s), Float32(3))
+    assert_equal(s.document.project.length, Int32(0))
+    assert_true(command(s, f, CMD_REDO))
+    assert_equal(document_path(s)[1], UInt8(47))
+    assert_true(command(s, f, CMD_NEW_SCENE))
+    assert_equal(s.document.project.length, Int32(1))
+    assert_true(command(s, f, CMD_UNDO))
+    begin_file_dialog(s, FILE_PROJECT)
+    s.project_request[0] = 65
+    s.cmd_palette_len = 1
+    assert_true(submit_filename(s, f, _test_alloc_pages, _test_free_pages))
+    assert_equal(x_pos(s), Float32(7))
+    for bad in [
+        "schema=2\nscenes=A", "schema=1\nscenes=A\nschema=1", "schema=1\nscenes=A\nunknown=a",
+        "schema=1\nscenes=../A", "schema=1\nscenes=A,", "schema=1", "scenes=A",
+    ]:
+        var manifest = String(bad) + String("\nassets=assets\nsystems=systems\nwidth=1\nheight=1\n")
+        var bytes = manifest.as_bytes()
+        var spec = ProjectSpec.empty()
+        assert_true(not parse_project(spec, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(bytes.unsafe_ptr())), len(bytes)))
+    editor_world_destroy(s, _test_free_pages)
+    _ = io.audio_table_ptr
+
+
 def main() raises:
     var track = _trk_begin()
     check_round_trip()
     check_new_scene()
     check_agent_files()
+    check_projects()
     check_primitive_parent(False)
     check_primitive_parent(True)
     check_named_history()

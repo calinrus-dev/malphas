@@ -749,12 +749,13 @@ int32_t malphas_vk_mesh_pool_init(MalphasVkRenderer* r, const char* pak_path) {
 
     const char* cand = pak_path;
     if (!cand || cand[0] == '\0') cand = getenv("MALPHAS_PAK");
-    if (cand && cand[0] != '\0') {
+    const int builtin = cand && strcmp(cand, "@builtin") == 0;
+    if (!builtin && cand && cand[0] != '\0') {
         int32_t result = try_load_mpak_into_pool(r, cand);
         if (result == 0 || result == -5) return result;
         fprintf(stderr, "warn: failed to load pak '%s' (using fallback mesh pool)\n", cand);
     }
-    if ((!pak_path || pak_path[0] == '\0') && try_load_mpak_into_pool(r, "./build/assets/showcase.mpak") == 0) {
+    if (!builtin && (!pak_path || pak_path[0] == '\0') && try_load_mpak_into_pool(r, "./build/assets/showcase.mpak") == 0) {
         return 0;
     }
 

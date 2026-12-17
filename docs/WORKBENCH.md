@@ -2,6 +2,14 @@
 
 Run `pixi run build-editor` and `pixi run run-editor` from the repository root. Start in Edit and use a scratch copy of the scene. The mesh pool must match the one used to author the file. The editor cannot remap an old scene to an unrelated asset pack.
 
+## Open a project
+
+Run `pixi run new-project "My Game"` to create a fresh folder and `pixi run project-editor` to start Workbench with built-in meshes. Choose **File → Open Project** and enter `My Game` or its absolute folder path (up to 240 bytes). Agents use `{"tool":"open_project","path":"My Game"}`. Save edits and stop Play before switching. Opening a project reads data only. The showcase pack is incompatible with these scene mesh IDs.
+
+The text file `malphas.project` uses `schema=1`. List scene basenames in startup order, for example `scenes=main,arena`. The first opens immediately. Open, Save As and New Scene use this folder until another project opens. Undo restores the previous document and its destination. Save As leaves the list unchanged. Add new entries by editing the manifest.
+
+`assets=assets` and `systems=systems` name subfolders. Scene and folder names use 1–31 ASCII letters, digits, underscores or hyphens. `width=1280` and `height=720` record the intended Player size in pixels (1–16384 per axis). The manifest does not resize Workbench or launch the Player.
+
 ## Select and edit
 
 1. Select an object in Scene or in the viewport. The inspector identifies the primary object and its parent. Search Scene by name or by an ID such as `#4`. Clear filters if they hide the selection. With focus in the tree, use arrow keys to navigate, Left and Right to collapse or expand, and Home and End to jump.

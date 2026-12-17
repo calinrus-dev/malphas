@@ -73,7 +73,7 @@ from workbench.play_session import (
     pie_enter,
     pie_stop,
     pie_toggle_pause,
-    document_dirty, scene_create_empty, scene_load_default,
+    document_dirty, open_project, scene_create_empty, scene_load_default,
     scene_save_default,
 )
 from workbench.state import (
@@ -143,6 +143,7 @@ comptime CMD_SET_LIGHT_FLAG: UInt16 = 49
 comptime CMD_NEW_SCENE: UInt16 = 50
 comptime CMD_SET_MATERIAL_PREVIEW: UInt16 = 51
 comptime CMD_SET_INSPECTOR_SECTION: UInt16 = 52
+comptime CMD_OPEN_PROJECT: UInt16 = 53
 
 comptime CMD_FLAG_CREATE_ONLY: UInt8 = 1  # CMD_SAVE_SCENE
 comptime CMD_FLAG_HAS_X: UInt8 = 1 << 0
@@ -232,7 +233,7 @@ def _cmd_is_scene_mutation(kind: UInt16) -> Bool:
         or kind == CMD_ALIGN or kind == CMD_DISTRIBUTE or kind == CMD_REPLACE_MESH
         or kind == CMD_DELETE or kind == CMD_SET_TRANSFORM or kind == CMD_SET_FIELD_F32
         or kind == CMD_TOGGLE_VELOCITY or kind == CMD_TOGGLE_DATA or kind == CMD_CYCLE_MATERIAL
-        or kind == CMD_SET_VISIBILITY or kind == CMD_LOAD_SCENE or kind == CMD_SAVE_SCENE or kind == CMD_NEW_SCENE
+        or kind == CMD_SET_VISIBILITY or kind == CMD_LOAD_SCENE or kind == CMD_SAVE_SCENE or kind == CMD_NEW_SCENE or kind == CMD_OPEN_PROJECT
         or kind == CMD_UNDO or kind == CMD_REDO or kind == CMD_CHECKPOINT_RESTORE
     )
 
@@ -274,15 +275,15 @@ def editor_dispatch_command(
             return CommandResult.fail(CMD_ERR_WRITES_LOCKED)
         if state.mode != EDITOR_MODE_EDIT and is_mut and cmd.kind != CMD_PLAY_TOGGLE and cmd.kind != CMD_PLAY_STOP:
             return CommandResult.fail(CMD_ERR_PIE_ACTIVE)
-    if state.mode != EDITOR_MODE_EDIT and (cmd.kind == CMD_SAVE_SCENE or cmd.kind == CMD_LOAD_SCENE or cmd.kind == CMD_NEW_SCENE):
+    if state.mode != EDITOR_MODE_EDIT and (cmd.kind == CMD_SAVE_SCENE or cmd.kind == CMD_LOAD_SCENE or cmd.kind == CMD_NEW_SCENE or cmd.kind == CMD_OPEN_PROJECT):
         editor_set_status(state, "Stop playback first", LOG_WARN)
         return CommandResult.fail(CMD_ERR_PIE_ACTIVE)
 
-    if cmd.kind == CMD_NEW_SCENE:
+    if cmd.kind == CMD_NEW_SCENE or cmd.kind == CMD_OPEN_PROJECT:
         if state.file_mode != 0 or state.gizmo_drag_axis != 0 or state.asset_drag_active != 0:
             return CommandResult.fail()
         if document_dirty(state):
-            editor_set_status(state, "Save changes before creating a scene", LOG_WARN)
+            editor_set_status(state, "Save changes before changing documents", LOG_WARN)
             return CommandResult.fail(CMD_ERR_UNSAVED)
     if cmd.source == CMD_SRC_AGENT:
         # Auto-capture un-evictable Slot 0 before first agent mutation in a burst
@@ -714,6 +715,11 @@ def editor_dispatch_command(
             return CommandResult.fail(CMD_ERR_FILE_EXISTS)
         if rc == VFS_OK: state.layout_dirty = 1
         return CommandResult.success() if rc == VFS_OK else CommandResult.fail()
+
+    if cmd.kind == CMD_OPEN_PROJECT:
+        if open_project(state, frame, Int(cmd.arg0), alloc_fn, free_fn):
+            return CommandResult.success(state.selected_entity_id)
+        return CommandResult.fail(CMD_ERR_FAILED)
 
     if cmd.kind == CMD_LOAD_SCENE:
         var loaded = scene_load_default(state, frame, alloc_fn, free_fn) == VFS_OK

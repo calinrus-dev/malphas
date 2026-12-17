@@ -1,5 +1,5 @@
 from std.math import exp
-from workbench.documents import run_file_action, FILE_SAVE_AS, FILE_OPEN, begin_file_dialog
+from workbench.documents import run_file_action, FILE_SAVE_AS, FILE_OPEN, FILE_PROJECT, begin_file_dialog
 from ui.input import UI_KEY_UP, UI_KEY_DOWN, UI_KEY_ENTER
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from scene.scene_components import (
@@ -112,7 +112,7 @@ def draw_app_file_menu(
     var mw = th.scaled(252.0)
     var ih = th.scaled(26.0)
     var pad = th.pad_xs
-    var mh = ih * 10.0 + pad * 2.0
+    var mh = ih * 11.0 + pad * 2.0
     var mr = UiRect(th.pad_sm, topbar_h + Float32(2.0), mw, mh)
     ui_panel(state.ui_ctx, mr, th.bg_overlay, th.border, th.radius_md, th.border_px, th.shadow_px)
 
@@ -148,6 +148,9 @@ def draw_app_file_menu(
         state.app_menu_open = 0
         state.create_menu_open = 1
         state.layout_dirty = 1
+    iy += ih
+    if ui_context_menu_item(state.ui_ctx, ui_id("app_project"), UiRect(ix, iy, iw, ih), String("Open Project..."), String(""), ICON_OPEN):
+        begin_file_dialog(state, FILE_PROJECT)
     iy += ih
     var light = th.is_light
     if ui_context_menu_item(state.ui_ctx, ui_id("app_theme"), UiRect(ix, iy, iw, ih), String("Switch to Dark") if light else String("Switch to Light"), String("T"), ICON_THEME_MOON if light else ICON_THEME_SUN):
