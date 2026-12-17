@@ -81,6 +81,7 @@ from ecs.query import (
     query_integrate_pos_vel_simd,
 )
 from ecs.world import (
+    SNAPSHOT_MAGIC,
     EcsWorld,
     PREFAB_MONOLITH,
     PREFAB_AMBER,
@@ -148,7 +149,7 @@ from renderer.planner import (
 )
 from sirius.light_guide import LightGuideCell, PathThroughput, make_spatial_guide_key, verify_sirius_layouts
 from ui.ui import UI_ATLAS_H, UI_ATLAS_W, UI_CURSOR_DEFAULT, UIPrimitive, rgba8, verify_all_ui_layouts
-from vfs.vfs import VFS_OK, verify_vfs_layouts
+from vfs.vfs import MsceneCamera, VFS_ERR_CORRUPT, VFS_OK, mscene_save_io, verify_vfs_layouts
 from std.sys import size_of
 from workbench.ai_bridge import ai_execute_tool_json
 from workbench.commands import (
@@ -158,6 +159,7 @@ from workbench.commands import (
     CMD_CHECKPOINT_RESTORE,
     CMD_CHECKPOINT_SAVE,
     CMD_DELETE,
+    CMD_ERR_FAILED,
     CMD_ERR_NON_FINITE,
     CMD_ERR_PIE_ACTIVE,
     CMD_ERR_WRITES_LOCKED,
@@ -637,7 +639,15 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
 
     # 3. Play-in-Editor (PIE) Sandbox: enter -> step SoA physics -> mutate -> pause -> stop restores exact authored world
     var authored_x = ecs_get_telemetry(state.ecs, orig_sel).local_x
-    assert_true(pie_enter(state, _test_alloc_pages, _test_free_pages))
+    var play_cmd = EditorCommand.make(CMD_PLAY_TOGGLE, CMD_SRC_HUMAN)
+    var stop_cmd = EditorCommand.make(CMD_PLAY_STOP, CMD_SRC_HUMAN)
+    trk[unsafe_offset=5] = 1  # Fail the initial snapshot allocation.
+    var failed_play = editor_dispatch_command(state, frame, play_cmd, _test_alloc_pages, _test_free_pages)
+    trk[unsafe_offset=5] = 0
+    assert_true(not failed_play.ok)
+    assert_equal(failed_play.err_code, CMD_ERR_FAILED)
+    assert_equal(state.mode, EDITOR_MODE_EDIT)
+    assert_true(editor_dispatch_command(state, frame, play_cmd, _test_alloc_pages, _test_free_pages).ok)
     assert_equal(state.mode, EDITOR_MODE_PLAY)
     assert_equal(state.ecs.sim_running, UInt32(1))
     assert_true(state.physics.body_count >= 2)
@@ -648,7 +658,15 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     pie_toggle_pause(state)
     assert_equal(state.mode, EDITOR_MODE_PAUSED)
     assert_equal(state.ecs.sim_running, UInt32(0))
-    assert_true(pie_stop(state, _test_alloc_pages, _test_free_pages))
+    trk[unsafe_offset=5] = 1  # Fail the entity map allocation before replacement.
+    var failed_stop = editor_dispatch_command(state, frame, stop_cmd, _test_alloc_pages, _test_free_pages)
+    trk[unsafe_offset=5] = 0
+    assert_true(not failed_stop.ok)
+    assert_equal(failed_stop.err_code, CMD_ERR_FAILED)
+    assert_equal(state.mode, EDITOR_MODE_PAUSED)
+    assert_true(ecs_is_alive(state.ecs, temp_play))
+    assert_true(state.physics.storage_ptr != 0)
+    assert_true(editor_dispatch_command(state, frame, stop_cmd, _test_alloc_pages, _test_free_pages).ok)
     assert_equal(state.physics.storage_ptr, 0)
     assert_equal(state.mode, EDITOR_MODE_EDIT)
     assert_equal(state.ecs.alive_entity_count, UInt32(4))
@@ -665,6 +683,31 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     frame.sirius_guiding_enabled = 0
     var path_str = String("/tmp/malphas_test_workbench.mscene\0")
     var path_ptr = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(path_str.as_bytes().unsafe_ptr()))
+    # Valid scene envelope, unsupported inner ECS version. Preserve both Edit and Play.
+    var other = Array[UInt64, 8](fill=0)
+    other[0] = SNAPSHOT_MAGIC
+    var payload = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(other.unsafe_ptr()))
+    assert_equal(mscene_save_io(
+        _mock_write_file, _test_alloc_pages, _test_free_pages, path_ptr,
+        MsceneCamera.default(), 0, 0, None, 0, payload, 64,
+    ), VFS_OK)
+    for attempt in range(2):
+        if attempt == 1:
+            assert_true(pie_enter(state, _test_alloc_pages, _test_free_pages))
+        var mode_before = state.mode
+        var sim_before = state.ecs.sim_running
+        var physics_before = state.physics.storage_ptr
+        assert_equal(scene_load_mscene_path(state, frame, _test_alloc_pages, _test_free_pages, path_ptr), VFS_ERR_CORRUPT)
+        assert_equal(state.ecs.alive_entity_count, UInt32(4))
+        assert_true(ecs_is_alive(state.ecs, orig_sel))
+        assert_equal(state.selected_entity_id, orig_sel)
+        assert_almost_equal(ecs_get_telemetry(state.ecs, orig_sel).local_x, Float32(7.25), atol=1e-5)
+        assert_almost_equal(state.ecs.cam_yaw, Float32(1.25), atol=1e-5)
+        assert_equal(state.mode, mode_before)
+        assert_equal(state.ecs.sim_running, sim_before)
+        assert_equal(state.physics.storage_ptr, physics_before)
+    assert_true(pie_stop(state, _test_alloc_pages, _test_free_pages))
+
     assert_equal(scene_save_mscene_path(state, frame, _test_alloc_pages, _test_free_pages, path_ptr), VFS_OK)
 
     # Scramble scene & camera, then Load .mscene back
@@ -672,7 +715,12 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     state.ecs.cam_yaw = 0.0
     state.ecs.cam_target_x = 0.0
     frame.sirius_guiding_enabled = 1
+    assert_true(pie_enter(state, _test_alloc_pages, _test_free_pages))
     assert_equal(scene_load_mscene_path(state, frame, _test_alloc_pages, _test_free_pages, path_ptr), VFS_OK)
+    assert_equal(state.mode, EDITOR_MODE_EDIT)
+    assert_equal(state.ecs.sim_running, UInt32(0))
+    assert_equal(state.physics.storage_ptr, 0)
+    assert_equal(state.pie_snapshot_ptr, 0)
     assert_almost_equal(ecs_get_telemetry(state.ecs, orig_sel).local_x, Float32(7.25), atol=1e-5)
     assert_almost_equal(state.ecs.cam_yaw, Float32(1.25), atol=1e-5)
     assert_almost_equal(state.ecs.cam_target_x, Float32(3.5), atol=1e-5)

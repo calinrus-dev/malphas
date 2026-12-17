@@ -1,13 +1,11 @@
 from std.utils import StaticTuple
 from abi.host import AllocPagesFn, FreePagesFn
 from ecs.archetype import INVALID_ENTITY, MAX_DEPTH_LEVELS, make_entity_id
-from ecs.world_core import SNAPSHOT_MAGIC
 from ecs.world import (
     EcsWorld,
     ecs_is_alive,
     ecs_mark_all_sim_dirty,
     ecs_propagate_waves,
-    ecs_world_reset,
     ecs_world_snapshot_load,
     ecs_world_snapshot_save,
 )
@@ -52,12 +50,7 @@ def restore_world_exact_snapshot(
     """Losslessly resets EcsWorld and restores exact (index, generation) handles from binary snapshot."""
     if buf_ptr == 0 or byte_len < 64:
         return False
-    # Validate snapshot magic BEFORE resetting live EcsWorld so corrupt buffers never wipe the scene
-    var magic = Pointer[UInt64, ImmutAnyOrigin](unsafe_from_address=Int(buf_ptr))[]
-    if magic != SNAPSHOT_MAGIC:
-        return False
-    ecs_world_reset(world, free_fn)
-    var rc = ecs_world_snapshot_load(world, alloc_fn, free_fn, buf_ptr, byte_len)
+    var rc = ecs_world_snapshot_load(world, alloc_fn, free_fn, buf_ptr, byte_len, replace_existing=True)
     if rc < 0:
         return False
     world.root_entity_id = _find_restored_root(world)
