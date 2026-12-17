@@ -304,6 +304,7 @@ typedef struct MalphasVkRenderer {
     VkPipelineLayout  ui_blur_layout;
     VkPipeline        vis_pipe;
     VkPipeline        resolve_pipe;
+    VkPipeline        resolve_rt_pipe;
     VkPipeline        ui_pipe;
     VkPipeline        ui_blur_pipe;
     VkPipeline        sirius_pipe_on;
@@ -335,7 +336,7 @@ typedef struct MalphasVkRenderer {
     uint32_t          rt_tlas_capacity;
     uint32_t          rt_tlas_instances;
     uint32_t          sdf_instances, scene_frames, last_partial_frame;
-    uint32_t          no_local_lights, last_light_count;
+    uint32_t          no_local_lights, last_light_count, local_shadow_rt;
     MalphasBenchExposure exposure;
     VkPipelineLayout  rt_tlas_inst_layout;
     VkPipeline        rt_tlas_inst_pipe;

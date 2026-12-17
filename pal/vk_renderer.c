@@ -140,6 +140,18 @@ int32_t malphas_vk_renderer_upload_ui_atlas(void* renderer, const void* rgba_ptr
     return 0;
 }
 
+static uint32_t needs_local_shadows(const GpuLightEnvHeader32* env) {
+    /* Match scene_common.slang. The light flags occupy the bits of a float lane. */
+    if (!(env->flags & 4u)) return 0u;
+    const GpuLight64* lights = (const GpuLight64*)(env + 1);
+    for (uint32_t i = 0u; i < env->light_count && i < MAX_GPU_LIGHTS; ++i) {
+        uint32_t flags;
+        memcpy(&flags, &lights[i].outer_kind_flags[2], sizeof(flags));
+        if ((flags & 3u) == 3u) return 1u;
+    }
+    return 0u;
+}
+
 int32_t malphas_vk_renderer_draw_frame(
     void*              renderer,
     MalphasFrameState* frame,
@@ -661,7 +673,9 @@ int32_t malphas_vk_renderer_draw_frame(
     VkRect2D   sc_full = { { 0, 0 }, { r->width, r->height } };
     r->cmd_set_viewport(cb, 0u, 1u, &vp_full);
     r->cmd_set_scissor(cb, 0u, 1u, &sc_3d);
-    r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, r->resolve_pipe);
+    r->local_shadow_rt = r->resolve_rt_pipe && scene_slots && r->rt_tlas_instances == scene_slots &&
+                         needs_local_shadows(env);
+    r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, r->local_shadow_rt ? r->resolve_rt_pipe : r->resolve_pipe);
     r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, r->resolve_layout, 0u, 1u, &r->desc_set, 0u, NULL);
     r->cmd_push_constants(cb, r->resolve_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0u, 128u, &pc);
     r->cmd_draw(cb, 3u, 1u, 0u, 0u);
@@ -796,6 +810,7 @@ void malphas_vk_renderer_destroy(void* renderer) {
             fprintf(stderr, "BENCH_EXPOSURE | mode=auto\n");
         }
         fprintf(stderr, "BENCH_LIGHTS | local=%u disabled=%u\n", r->last_light_count, r->no_local_lights);
+        fprintf(stderr, "LOCAL_SHADOWS | resolve_rt=%u\n", r->local_shadow_rt);
         fprintf(stderr, "SCENE_COVERAGE | sdf=%u frames=%u last_partial=%u\n",
                 r->sdf_instances, r->scene_frames, r->last_partial_frame);
         fprintf(stderr, "RT_SCENE | packed=%u seeded=%u tlas=%u capacity=%u\n",

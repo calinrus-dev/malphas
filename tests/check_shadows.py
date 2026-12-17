@@ -1,4 +1,4 @@
-"""Solar shadow regression on a Vulkan RT device after building the Player, PAL and shaders."""
+"""Solar and local shadow regressions on a Vulkan RT device after building the Player, PAL and shaders."""
 import os
 from pathlib import Path
 from statistics import median
@@ -20,14 +20,16 @@ def quad(z, size, material):
                            [(1, 0, 0)] * 4, [0, 1, 2, 2, 3, 0], material)
 
 
-def scene(path, alpha, stripe=False, shared=False, empty=False):
+def scene(path, alpha, stripe=False, shared=False, empty=False, behind=False):
     mats = [baker.BakedMaterial((.2, .7, .2), .9, (0, 0, 0), 0),
             baker.BakedMaterial((.8, .1, .1), .9, (0, 0, 0), 0, alpha_blend=True, base_alpha=alpha or 0)]
     records = [baker.BakedInstance(IDENTITY, 0, 1)]
     if shared:
         records.append(baker.BakedInstance((1, 0, 0, 1.25, *IDENTITY[4:]), 1, 1))
     if alpha is not None:
-        records.append(baker.BakedInstance(IDENTITY, 1, 2))
+        # Extend the ray from the receiver through the light at (1.5, 0.4, 1).
+        world = (1, 0, 0, 2.25, 0, 1, 0, .6, 0, 0, 1, 1.5) if behind else IDENTITY
+        records.append(baker.BakedInstance(world, 1, 2))
     entries = [
         ("manifest.mbak", baker.MPAK_KIND_MANIFEST, baker.pack_manifest(2, 2)),
         ("materials.mmat", baker.MPAK_KIND_MMAT, baker.pack_mmat(mats)),
@@ -43,18 +45,26 @@ def scene(path, alpha, stripe=False, shared=False, empty=False):
     baker.write_mpak(entries, path)
 
 
-def render(path, rt):
+def render(path, rt, adapter=None, kind=1, flags=3, count=1, shadows=True):
     env = {k: v for k, v in os.environ.items() if not k.startswith("MALPHAS_")}
     if not rt:
         env["MALPHAS_DISABLE_RT"] = "1"
     image = path.with_suffix(".ppm")
-    cmd = [BUILD / "verify/pal_posix", "--core", BUILD / "host-player/libmalphas_core.so",
+    player = BUILD / "host-player/libmalphas_core.so"
+    cmd = [BUILD / "verify/pal_posix", "--core", adapter or player,
            "--pak", path, "--shaders", BUILD / "shaders", "--cam-lookat", "0,0,4,0,0,0,60",
            "--sun", "1.5,0.4,1", "--max-frames", "24", "--width", "640", "--height", "360",
            "--screenshot", image, "--fixed-ev100", "0", "--no-local-lights", "--hide-ui",
            "--swarm", "0", "--headless-render"]
+    if adapter:
+        env.update(LIGHT_PLAYER=str(player), LIGHT_COUNT=str(count), LIGHT_PROBE=f"{kind} {flags} {int(shadows)}",
+                   MALPHAS_GPU_TELEMETRY="1")
+        cmd.remove("--no-local-lights")
     log = subprocess.check_output(cmd, env=env, stderr=subprocess.STDOUT, text=True, timeout=60)
     assert ("hardware BLASes" in log) == rt, log
+    if adapter:
+        active = rt and flags == 3 and shadows
+        assert f"LOCAL_SHADOWS | resolve_rt={int(active)}" in log, log
     pixels = image.read_bytes().split(b"\n", 3)[-1]
     assert len(pixels) == 640 * 360 * 3
     return [median(pixels[3 * (640*y + x) + 1] for y in range(200, 211) for x in range(cx-5, cx+6))
@@ -78,7 +88,30 @@ def check(folder, rt):
     assert max(abs(s[2] - samples["absent"][2]) for s in samples.values()) <= 4
 
 
+def check_local(folder):
+    adapter = folder / "lights.so"
+    subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-O2", "-fPIC", "-shared",
+                    "-Wall", "-Wextra", "-Werror", "-DMALPHAS_SHADOW_PROBE", "-I", ROOT / "pal",
+                    "-I", ROOT / "deps/stolas/pal", "-I", ROOT / "deps/phoenix/pal",
+                    ROOT / "bench/lights_player.c", "-o", adapter, "-ldl"], check=True)
+    solid = folder / "full.mpak"
+    behind = folder / "behind.mpak"
+    scene(behind, 1, behind=True)
+    for kind in (0, 1, 2):
+        lit = render(solid, True, adapter, kind, flags=1)[1]
+        dark = render(solid, True, adapter, kind)[1]
+        far = render(behind, True, adapter, kind)[1]
+        edge, hole, _ = render(folder / "stripe.mpak", True, adapter, kind)
+        print("Local", kind, lit, dark, far, edge, hole)
+        assert lit - dark > 30 and abs(edge - dark) <= 8 and abs(hole - lit) <= 8
+        assert abs(far - (dark if kind == 0 else lit)) <= 8
+        for args, expected in ((dict(count=6), dark), (dict(count=7), lit), (dict(shadows=False), lit)):
+            assert abs(render(solid, True, adapter, kind, **args)[1] - expected) <= 8
+    assert abs(render(solid, False, adapter)[1] - render(solid, False, adapter, flags=1)[1]) <= 4
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         for hw in (False, True):
             check(Path(tmp), hw)
+        check_local(Path(tmp))
