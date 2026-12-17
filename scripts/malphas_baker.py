@@ -1221,6 +1221,12 @@ def _pack_light(light: dict, world: list[float], center: tuple[float, ...], exte
                        math.cos(outer), kind, flags, 0)
 
 
+def require_mesh_slot(mesh_count: int, *, instanced: bool) -> None:
+    if mesh_count >= MAX_MESH_ASSETS:
+        hint = "Split the scene" if instanced else "Use --instanced for repeated geometry or split the scene"
+        raise ValueError(f"MPAK mesh limit of {MAX_MESH_ASSETS} exceeded. {hint}.")
+
+
 def load_gltf_or_glb_instanced(
     path: Path, normalize_unit: bool = False, max_tex_size: int = 256, instanced: bool = False,
     *, lights_out: list[bytes] | None = None,
@@ -1515,11 +1521,10 @@ def load_gltf_or_glb_instanced(
                 uid, u_mat = unique_map[key]
                 instances.append(BakedInstance(_mat4_to_row3x4(world_m), uid, u_mat, 1))
                 continue
-            if len(meshes) >= MAX_MESH_ASSETS:
-                break
             attrs = prim.get("attributes", {})
             if "POSITION" not in attrs:
                 continue
+            require_mesh_slot(len(meshes), instanced=instanced)
             pos_raw = _decode_accessor(gltf, buffers, int(attrs["POSITION"]))
             positions = [(p[0], p[1], p[2]) for p in pos_raw]
             if apply_xf:
@@ -2275,6 +2280,23 @@ def run_baker_self_test() -> int:
         assert ist["meshes"] == 1 and ist["instances"] == 2 and ist["ktx2_passthrough"] == 1
         assert inspect_mpak(inst_pak) == 0
 
+        # A repeated primitive consumes one slot per node only when flattened.
+        gltf_inst["nodes"] = [{"mesh": 0, "translation": [i, 0, 0]} for i in range(MAX_MESH_ASSETS + 1)]
+        roots = gltf_inst["scenes"][0]["nodes"] = list(range(MAX_MESH_ASSETS))
+        gltf_p.write_text(json.dumps(gltf_inst), encoding="utf-8")
+        assert bake_gltf_to_mpak(gltf_p, inst_pak)["meshes"] == MAX_MESH_ASSETS
+        original = pak_path.read_bytes()
+        roots.append(MAX_MESH_ASSETS)
+        gltf_p.write_text(json.dumps(gltf_inst), encoding="utf-8")
+        try:
+            bake_gltf_to_mpak(gltf_p, pak_path)
+        except ValueError as exc:
+            assert str(MAX_MESH_ASSETS) in str(exc) and pak_path.read_bytes() == original
+        else:
+            raise AssertionError("Flattened scene was silently truncated")
+        ist = bake_gltf_to_mpak(gltf_p, inst_pak, instanced=True)
+        assert ist["meshes"] == 1 and ist["instances"] == len(roots)
+
         # Verify glTF 2.0 skeletal skinning (MSKIN001), animation clip (MANIM001), and ALPHA_BLEND glass material
         s_pos = struct.pack("<12f", -0.2, 0.0, 0.0,  0.2, 0.0, 0.0,  0.2, 1.0, 0.0,  -0.2, 1.0, 0.0)
         s_idx = struct.pack("<6I", 0, 1, 2, 0, 2, 3)
@@ -2420,7 +2442,10 @@ def main() -> int:
     parser.add_argument("--generate-showcase", action="store_true", help="Generate and bake the Sirius Gallery PBR .glb showcase")
     parser.add_argument("--emit-glb", type=Path, default=Path("build/assets/sirius_gallery.glb"), help="Path for generated showcase .glb")
     parser.add_argument("--normalize-unit", action="store_true", help="Normalize imported meshes into [-0.5, 0.5]^3 unit bounds")
-    parser.add_argument("--instanced", action="store_true", help="Deduplicate glTF meshes and emit MINST001 instances.minst")
+    parser.add_argument(
+        "--instanced", action="store_true",
+        help=f"Share repeated primitives through instances.minst. Split scenes exceeding {MAX_MESH_ASSETS:,} mesh assets.",
+    )
     parser.add_argument("--max-tex-size", type=int, default=256, help="Max power-of-two dimension for decoded glTF PBR textures")
     parser.add_argument("--inspect", type=Path, help="Verify and inspect an existing .mpak archive")
     parser.add_argument("--self-test", action="store_true", help="Run glTF 2.0 node hierarchy + embedded PNG texture roundtrip test")
