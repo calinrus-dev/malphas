@@ -121,17 +121,18 @@ def skin_get_clip_desc(d: SkinDesc, clip_idx: UInt32) -> AnimClipDesc:
     return AnimClipDesc.zero()
 
 
-def skin_advance_clip_time(t: Float32, dt: Float32, speed: Float32, c: AnimClipDesc) -> Float32:
+def _skin_sample_time(start: Float32, end: Float32, c: AnimClipDesc) -> Float32:
     var dur = c.duration
     if dur <= Float32(1e-4):
-        return t
-    var nt = t + dt * speed
+        return start
     if c.looping != 0:
-        nt = nt - dur * Float32(Int(nt / dur))
-        if nt < 0.0:
-            nt += dur
-        return nt
-    return min(max(nt, Float32(0.0)), dur)
+        var phase = end - dur * Float32(Int(end / dur))
+        return phase + dur if phase < 0.0 else phase
+    return min(max(end, Float32(0.0)), dur)
+
+
+def skin_advance_clip_time(t: Float32, dt: Float32, speed: Float32, c: AnimClipDesc) -> Float32:
+    return _skin_sample_time(t, t + dt * speed, c)
 
 
 def _sample_channel(c: AnimClipDesc, ch: SkinChannel, t: Float32, mut out_v: SIMD[DType.float32, 4]):
@@ -225,9 +226,10 @@ def skin_graph_step(mut g: SkinGraphSlot, d: SkinDesc, dt: Float32, speed: Float
     if g.fsm_enabled != 0 and g.fsm.state_count > 0:
         var cur = g.fsm.states.unsafe_ptr()[unsafe_offset=g.fsm.current_state]
         var cur_c = skin_get_clip_desc(d, UInt32(max(Int(cur.clip_idx), 0)))
-        var cur_dur = cur_c.duration
         var eff_speed = cur.speed * speed
-        g.fsm.current_time_s = skin_advance_clip_time(g.fsm.current_time_s, dt, eff_speed, cur_c)
+        var start = g.fsm.current_time_s
+        var end = start + dt * eff_speed
+        g.fsm.current_time_s = _skin_sample_time(start, end, cur_c)
 
         if g.fsm.is_blending():
             var prev = g.fsm.states.unsafe_ptr()[unsafe_offset=g.fsm.prev_state]
@@ -238,13 +240,12 @@ def skin_graph_step(mut g: SkinGraphSlot, d: SkinDesc, dt: Float32, speed: Float
                 g.fsm.prev_state = -1
                 g.fsm.blend_duration_s = 0.0
 
-        var norm_t = g.fsm.current_time_s / cur_dur if cur_dur > Float32(1e-5) else Float32(0.0)
         for i in range(g.fsm.transition_count):
             var tr = g.fsm.transitions.unsafe_ptr()[unsafe_offset=i]
             if Int(tr.from_state) != g.fsm.current_state:
                 continue
             var trigger_hit = tr.trigger_id != ANIM_TRIGGER_NONE and tr.trigger_id == g.fsm.pending_trigger
-            var exit_hit = tr.exit_time_norm > Float32(0.0) and norm_t >= tr.exit_time_norm
+            var exit_hit = tr.crosses_exit(start, end, cur_c.duration, cur_c.looping != 0)
             if trigger_hit or exit_hit:
                 g.fsm.force_state(Int(tr.to_state), tr.fade_duration_s)
                 break

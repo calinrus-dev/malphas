@@ -1,5 +1,6 @@
 """Zero-heap Animation State Machine with smooth crossfade transitions & exit-time triggers."""
 
+from std.math import floor
 from .blend import anim_pose_blend
 from .skeleton import AnimClipAsset, anim_clip_sample_pose
 from .types import PoseBuffer
@@ -33,6 +34,18 @@ struct AnimTransition(Copyable, Movable, TrivialRegisterPassable):
     @always_inline
     def empty() -> Self:
         return Self(-1, -1, ANIM_TRIGGER_NONE, 0.2, -1.0)
+
+    @always_inline
+    def crosses_exit(self, start: Float32, end: Float32, duration: Float32, looping: Bool) -> Bool:
+        """Check the first exit in (start, end] before wrapping the sample clock."""
+        if self.exit_time_norm <= 0.0 or duration <= Float32(1e-4) or end <= start:
+            return False
+        var target = self.exit_time_norm * duration
+        if looping and self.exit_time_norm <= 1.0:
+            target += floor(start / duration) * duration
+            if target <= start:
+                target += duration
+        return start < target and target <= end
 
 
 struct AnimStateMachine(Copyable, Movable):
@@ -123,6 +136,7 @@ struct AnimStateMachine(Copyable, Movable):
             return
         var dt = max(dt_seconds, Float32(0.0))
         var st = self.states.unsafe_ptr()[unsafe_offset=self.current_state]
+        var start = self.current_time_s
         self.current_time_s += dt * st.speed
 
         if self.is_blending():
@@ -135,17 +149,20 @@ struct AnimStateMachine(Copyable, Movable):
                 self.blend_duration_s = 0.0
 
         var curr_dur: Float32 = 1.0
+        var looping = False
         var cidx = Int(st.clip_idx)
         if cidx >= 0 and cidx < clip_count:
-            curr_dur = max(clips[unsafe_offset=cidx].duration, Float32(1e-4))
-        var norm_t = self.current_time_s / curr_dur
+            curr_dur = clips[unsafe_offset=cidx].duration
+            looping = clips[unsafe_offset=cidx].looping != 0
 
         for i in range(self.transition_count):
             var tr = self.transitions.unsafe_ptr()[unsafe_offset=i]
             if Int(tr.from_state) != self.current_state and Int(tr.from_state) != -1:
                 continue
             var fire_trig = (tr.trigger_id != ANIM_TRIGGER_NONE and tr.trigger_id == self.pending_trigger)
-            var fire_exit = (tr.trigger_id == ANIM_TRIGGER_NONE and tr.exit_time_norm > Float32(0.0) and norm_t >= tr.exit_time_norm)
+            var fire_exit = tr.trigger_id == ANIM_TRIGGER_NONE and tr.crosses_exit(
+                start, self.current_time_s, curr_dur, looping
+            )
             if fire_trig or fire_exit:
                 self.pending_trigger = ANIM_TRIGGER_NONE
                 self.force_state(Int(tr.to_state), tr.fade_duration_s)
