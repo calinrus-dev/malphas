@@ -1,24 +1,8 @@
 # Malphas Engine
 
-Malphas is a game engine in development. It uses Mojo for simulation and a Vulkan renderer for the workbench. [Phoenix](https://github.com/calinrus-dev/phoenix) provides audio. [Stolas](https://github.com/calinrus-dev/stolas) provides platform and UI code.
+Malphas is a game engine in development. Build a scene in **Malphas Workbench**, run a simulation in **Player**, or use the **ECS and physics libraries** in your own process. Simulation runs in Mojo. A C11 host connects the core to Vulkan, [Stolas](https://github.com/calinrus-dev/stolas) supplies platform and UI code, and [Phoenix](https://github.com/calinrus-dev/phoenix) provides audio.
 
-## Accessing simulation data
-
-The [Python example](sdk/examples/example_numpy_zerocopy.py) creates 2,048 entities, maps their position and velocity columns into NumPy and writes directly into engine memory. It then reads the first position through the C interface to check that both views refer to the same data. The example uses ctypes when NumPy is unavailable.
-
-With [Pixi](https://pixi.sh/) installed and the Git submodules initialized, run `pixi run test-sdk`. The output identifies which Python path ran. For the renderer, see [Quick Start](#quick-start). For the exact set of packages that can build independently, see the [isolation check](scripts/check_standalone_packages.py).
-
-<details>
-<summary>Vulkan build checks</summary>
-
-<p align="center">
-  <img src="https://img.shields.io/badge/Vulkan-1.3%20Dynamic%20Rendering-11141A.svg" alt="Vulkan 1.3" />
-  <img src="https://img.shields.io/badge/SPIR--V-47%20Validated%20Modules-11141A.svg" alt="47 SPIR-V Modules" />
-</p>
-
-The [shader build](scripts/build_shaders.py) compiles and validates the modules for the Vulkan renderer. See the [CI runs](https://github.com/calinrus-dev/malphas-engine/actions/workflows/ci.yml) for the status of each target.
-
-</details>
+[Quick Start](#quick-start) · [Edit a scene](docs/WORKBENCH.md) · [Use the C11 SDK](sdk/README.md) · [Architecture](docs/ARCHITECTURE.md) · [Benchmarks](bench/README.md) · [Roadmap](docs/ROADMAP.md)
 
 <p align="center">
   <picture>
@@ -35,22 +19,52 @@ The [shader build](scripts/build_shaders.py) compiles and validates the modules 
 
 ---
 
+## Quick Start
+
+Use a Linux x86-64 checkout for this walkthrough. Install Git and [Pixi](https://pixi.sh/). Start with an asset check that needs neither a window nor a GPU. The workspace requires Mojo 1.2.0 or later. [pixi.lock](pixi.lock) selects the exact compiler used for the build.
+
+```bash
+git clone --recurse-submodules https://github.com/calinrus-dev/malphas-engine.git
+cd malphas-engine
+pixi install --locked
+pixi run --frozen mojo --version
+pixi run --frozen test-baker
+```
+
+Look for `PASS BAKER SELF-TEST`, `PASS BAKER` and `MPAK OK`. The archive reader checks `build/assets/showcase.mpak` after the baker converts [Malphas Sanctum](assets/malphas_sanctum.glb). You can now choose a path.
+
+| Goal | Command from the repository root | What to check |
+| --- | --- | --- |
+| Make a scene | `pixi run project-editor` | Open the [Workbench guide](docs/WORKBENCH.md) and try the save and reopen exercise with built-in meshes. |
+| Explore the showcase | `pixi run run-editor` | Inspect the packed scene. Save work explicitly before closing. |
+| Run the showcase without editor code | `pixi run run-player` | Check for a visible frame and responsive input. This task uses the packaged scene data, separate from a project's Play session. |
+| Work with simulation data | `pixi run test-sdk` | The [Python example](sdk/examples/example_numpy_zerocopy.py) maps columns for 2,048 entities and checks a write through the C interface. Output identifies NumPy or the ctypes fallback. |
+| Import the libraries in Mojo | `pixi run test-standalone` | Check for ten isolated package builds. See [using the libraries](#consuming-standalone-libraries). |
+| Validate a contribution | `pixi run test` followed by `pixi run dist` | Review the [contributor checks](CONTRIBUTING.md) and the [separate CI jobs](.github/workflows/ci.yml) for native targets. |
+
+The windowed commands need a Vulkan 1.3 driver and a Wayland or X11/XCB session. For an existing checkout, run `git submodule update --init --recursive` before a build. If the editor cannot start, run `pixi run build-shaders`, `pixi run build-pal` and `pixi run build-editor` separately. Check for `slangc` in the Pixi environment and install SPIRV-Tools for independent `spirv-val` validation. Rebuild compiled Mojo packages after changing compilers.
+
+### Accessing simulation data
+
+Use [the SDK examples](sdk/README.md) to create a world and borrow its columns. For a build outside the source tree, run `pixi run package-sdk` on Linux x86-64 and extract the standalone archive. It targets glibc and x86-64-v3. Keep the header and library from the same package.
+
 ## Platform & Capability Matrix
 
-The [CI workflow](.github/workflows/ci.yml) checks builds, packaging and regression fixtures. Hardware measurements are separate runs with the machine and settings listed in each report.
+The [CI jobs](.github/workflows/ci.yml) cover different layers. Check the [run for your revision](https://github.com/calinrus-dev/malphas-engine/actions/workflows/ci.yml) before attributing a result to a build.
 
-| Area | Status | Scope | Limitations |
-| :--- | :--- | :--- | :--- |
-| **8 Malphas Packages + Stolas UI + Phoenix Audio** (`math`, `vfs`, `input`, `render_graph`, `sirius`, `ecs`, `physics`, `animation`, `stolas/ui`, `phoenix/phx_audio`) | **Verified** | Isolated compilation (`pixi run test-standalone` — `10/10`), `--Werror` `.mojoc` precompilation (`pixi run build-packages`), zero-FFI buffer-backed initialization (`List[UInt8]` for `physics`/`animation`), out-of-tree external consumer import, source tarball (`malphas-libs-src-*.tar.gz`). | `.mojoc` binaries are pinned to the exact Mojo compiler version; use the source tarball across compiler upgrades. |
-| **Planar ECS and GPU swarm** | CPU microbenchmarks and Vulkan tests | [CPU results](bench/RESULTS.md) cover 22 shared cases against Flecs and Bevy ECS. Snapshot and animation cases are separate. [GPU tests](bench/GPU_RESULTS.md) exercise up to one million swarm instances. | The CPU comparison excludes renderers and presentation. |
-| **Offline glTF 2.0 / GLB, BC7/KTX2 Baker & Async Streaming** (`scripts/malphas_baker.py`, `pal/pal_stream.c`) | **Verified** | Full glTF 2.0 scene node `T*R*S`/matrix hierarchy traversal with **true glTF mesh instancing (`--instanced` -> `MINST001` `instances.minst`)**, **glTF 2.0 skeletal skinning, multi-clip animation & morph target baking (`MSKIN001` `skin/*.mskin`, `MANIM001` `anim/0..15.manim`, `MMORP001` `morph/*.mmorph` up to 8 targets/mesh)**, **`KHR_texture_basisu` raw KTX2 passthrough**, **`ALPHA_MASK`/`alphaCutoff`/`doubleSided`/`ALPHA_BLEND`/`KHR_materials_transmission` (`materials_flags.bin`)**, pure-stdlib PNG decoder (+ optional Pillow JPEG/WebP fallback), **pure-Python BC7 Mode 6 + KTX2 block-compressed emitter**, mipmapped `MTEX0001` & `KTX2` (BC7/ASTC4x4) GPU upload (`pal/vk_tex.c`), smooth normals/tangents, `64v/124t` spatial meshlets, zstd `.mpak.zst` compression (up to `1 GiB` `.mpak`), and **non-blocking async `.mpak` streaming** (`pal/pal_stream.c`: Linux `io_uring` direct syscall + POSIX fallback + Win32 Overlapped, `0` leaks over 50 cycles). Bakes [`assets/malphas_sanctum.glb`](assets/malphas_sanctum.glb) (`11` meshes, `26,884` tris, `10` PBR materials, `20` mipmapped textures) and Khronos `DamagedHelmet.glb`. | Automated PSNR/SSIM character showcase regression suite remains next. |
-| **Vulkan 1.3 and Sirius GI** | Hardware checks below | Visibility buffer, GPU skinning, sun shadows, SDF and ray queries, temporal filtering and HDR post-processing. | The opaque pass evaluates up to 1024 packed lights. ECS sync supplies up to 256. [Local shadows](bench/LIGHTS.md) use at most six hardware rays per pixel. SDF has no local shadows. Compare GPU reports only under matching scene and feature settings. |
-| **Malphas Workbench & Bilingual Agent Bus** (`runtime/workbench/`) | **Verified** | Obsidian Dark & Alabaster Stone Light palettes with Sirius Emerald default accent, minimalist Raven emblem File/App dropdown menu top-left (no text wordmark), offline-baked **`1024x1024` R8 Euclidean SDF font (`FiraSans-Medium`) & 58 uniform-stroke technical SDF icons** (`deps/stolas/assets/ui_atlas.mui`, `1.0 MiB` `MUIA0001` with embedded `512x512` standalone fallback), real GPU **Kawase frosted-glass backdrop blur** & **hover proximity reveal lighting**, **data-oriented Dual-Lens Scene Outliner** (Hierarchy + Archetype/Component filter chips `All | Mesh | Light | Cam | Dyn` + Quick-Create Primitive/Light/Camera popover), **smart functional Inspector** (archetype signature summary, 1-click Reset Transform, live `FieldDesc` cards for `SceneLight`/`PbrMaterial`/`SceneCamera`/`SceneEnvironment`/`SceneAnimator`, unified `+ Add / Toggle Component` popover, **live Animation & Morphs card** wired to bilingual `CMD_SET_ANIM` / `set_animation` covering playback, clip crossfade, morph weights, FSM triggers, layers & IK), **`Ctrl+K` bilingual Command Palette**, smooth ease-out camera focus returning to an idle wait, **full 3D Move/Rotate/Scale gizmos**, **tabbed bottom Asset Browser over `malphas_vfs` (`B` / `Ctrl+3`) with viewport drag-and-drop 3D placement ghost previews**, **live GPU/TLSF/ECS Profiler HUD (`P`) with `EcsSchedule` parallel DAG wave visualization**, single 64B `EditorCommand` chokepoint, 8-slot RAM checkpoints (`auto:pre-agent`), `spatial_view` + on-demand viewport capture, `pixi run ctl`, `0` workbench symbols in `host-player` and `win64-player`. | Multi-window OS pop-out docking planned post-Phase 5. |
-| **Linux x86_64** | Player verified | Wayland, XCB and headless rendering. Both extracted archives exercise Player initialization, one tick and shutdown. | Validate the editor runtime dependencies and installed headers outside Pixi. |
-| **Windows x64** | Build and PAL check | Linux cross-builds the cores. Windows compiles the Vulkan host under MSVC and checks a ZIP manifest. | The ZIP job can pass without the core or shaders. Verify a complete extracted Player on Windows. |
-| **macOS Apple Silicon** | Build check | Apple Clang compiles the Cocoa, Metal surface and Vulkan integration in CI. | Verify a rendered scene on hardware. |
-| **Android ARM64** | Build and offscreen rendering | CI cross-compiles the NDK host and links the core. [Device tests](bench/ANDROID.md) cover both rendering paths on Adreno 830. | Native surface, touch, lifecycle and APK installation need device tests. |
-| **Action/Axis Input, SoA Physics & Phoenix Spatial Audio** (`packages/input/`, `packages/physics/`, `modules/audio/`, `deps/phoenix/`) | **Verified** | Zero-dependency context-layered `InputActionMap` (chords, 1D/2D axes, deadzones, input buffering, live rebinding) wired into Player; freestanding 64B Planar SoA `PhysicsWorld` (`10,000` bodies in `1.24 ms/frame` single-threaded, `0`-write sleeping islands, Static/Kinematic/Dynamic modes, `Fixed`/`Distance`/`Hinge` joints, `BODY_FLAG_TRIGGER` + Collision/Trigger ECS event buffer, deterministic fixed-timestep accumulator with smooth visual interpolation, `raycast`/`spherecast`/`overlap`, Möller–Trumbore `TriMesh` raycast & sphere collision resolution, plus live PIE viewport collider wireframe overlay); freestanding keyframe scalar/transform curves (`packages/ecs/keyframes.mojo`) + `AnimRigPool`; zero-heap **`phx_audio`** (`deps/phoenix`, zero `miniaudio`) 64-voice FOA/HRTF spatial audio, 4× `W=8` SIMD physical modal impact banks (Metal/Stone/Wood/Glass), ITU-R BS.1770-4 `-1.0 dBTP` true-peak limiter, wait-free C11 SPSC PipeWire/ALSA/WASAPI/CoreAudio/AAudio PAL (`pal/pal_audio.c`), and cross-platform Vulkan/MoltenVK GPU 2D/3D FDTD room IR baking (`phx_vk_fdtd`). | Networking & multiplayer replication planned post-Phase 5. |
+| Platform | Automated evidence | Separate runtime check |
+| --- | --- | --- |
+| Linux x86-64 | `pixi run dist` extracts both archives and runs a Player lifecycle and host probe. CI also runs [Player restart](tests/test_player_lifecycle.c). | Launch the extracted editor outside the checkout. Verify dependencies, a rendered frame, input and save/reopen on the target machine. |
+| Windows x64 | Linux builds the cores. The Windows job compiles the host with MSVC and checks a ZIP created in a separate workspace. | Inspect the ZIP for a matching Player DLL, shaders and assets. A host probe can pass without the DLL and shaders. Launch the extracted bundle. |
+| macOS Apple Silicon | The macOS job builds the native host and runs C checks. | Verify native library selection and a visible Metal surface through MoltenVK with both cores. |
+| Android ARM64 | The Linux jobs build the NDK host and link the Player core. [Device measurements](bench/ANDROID.md) document offscreen runs. | Exercise a real surface, multitouch, suspend and resume on the target device. |
+
+### What the checks cover
+
+- **Assets.** [The baker](scripts/malphas_baker.py) imports glTF and GLB into MPAK. Its fixtures cover hierarchy, textures, instancing, skinning, clips and morphs. Compare material factors, UV selection and transformed geometry against the source before shipping a new asset.
+- **Rendering.** [Shader compilation](scripts/build_shaders.py) and the Sirius white-furnace tests address different questions. Verify visibility, light sampling and temporal stability on the GPU. A successful host exit alone cannot establish that an image was produced.
+- **Simulation and sound.** See the [package boundaries](docs/ARCHITECTURE.md) and [test tasks](pixi.toml). Follow up isolated tests with a Play session that exercises input, collision, animation, audio and Stop together.
+- **Performance.** The [CPU comparison](bench/RESULTS.md) covers 22 shared ECS cases. [GPU results](bench/GPU_RESULTS.md) report separate workloads. Compare runs with matching hardware, scene, settings and timing scope.
 
 ---
 
@@ -91,24 +105,24 @@ Each library has a proper `__init__.mojo` package interface, compiles in strict 
 
 ### Consuming Standalone Libraries
 
+From the repository root, build the ten packages and run the [input tests](tests/test_input_standalone.mojo) against the compiled libraries. Use the same Mojo compiler build that produced the `.mojoc` files.
+
 ```bash
-# Option A: Precompiled .mojoc packages (fast builds, same Mojo 1.2.x version)
 pixi run build-packages
-mojo run -I dist/packages my_app.mojo
-
-# Option B: Version-independent source archive (generated by build-packages)
-tar -xzf dist/malphas-libs-src-0.1.0.tar.gz
-mojo run -I malphas-libs my_app.mojo
-
-# Option C: Multi-language freestanding C11 ABI SDK (C, C++, Rust, Zig, Python/NumPy zero-copy)
-# Linux x86-64-v3 alpha only. Build the archive and verify it after extraction.
-pixi run package-sdk
-# See sdk/README.md for the C11, Python and Rust commands.
-# To test the development build on the host instead, run
-pixi run test-sdk
-# Produces build/sdk/libmalphas_ecs.so (~102 KiB) + build/sdk/libmalphas_physics.so (~40 KiB)
-# with pure C11 headers in sdk/include/ and C11, Python and optional Rust examples in sdk/examples/.
+pixi run mojo run -I dist/packages tests/test_input_standalone.mojo
 ```
+
+To compile from source, extract the archive from the same build into a fresh directory and change the include path.
+
+```bash
+sources="$(mktemp -d)" &&
+tar -xzf dist/malphas-libs-src-0.1.0.tar.gz -C "$sources" &&
+pixi run mojo run -I "$sources/malphas-libs" tests/test_input_standalone.mojo
+```
+
+Expect two passing tests in each run, covering input chords, buffering, context priority and axes. To try your own program, replace the test path with your Mojo entry file. You can remove the temporary directory after the source test.
+
+For C11, Python or Rust, follow the [SDK examples](sdk/README.md). Run `pixi run test-sdk` for the host build or `pixi run package-sdk` to build and verify the Linux x86-64-v3 archive.
 
 **SDK memory.** Query `mphys_world_required_bytes` from the loaded library before creating a world. The size now includes its handle and alignment padding. Reuse an old buffer only if it still fits. Keep the entire buffer writable and exclusive through destruction. Passing `NULL` selects one internal allocation.
 
@@ -116,43 +130,17 @@ For ECS, call `mecs_iter_slabs` with a null output to size the array. The return
 
 ---
 
-## Quick Start
+## Import a model
 
-The [Workbench guide](docs/WORKBENCH.md) covers scene editing, file recovery, playback and host integration.
-
-Requires [`pixi`](https://pixi.sh/) (provisions Mojo 1.2, Clang/LLD, LLVM tools, Slang, and Python 3.11+). Clone with `--recursive` (or run `git submodule update --init --recursive`) to fetch [`deps/stolas`](https://github.com/calinrus-dev/stolas) and [`deps/phoenix`](https://github.com/calinrus-dev/phoenix). Live rendering requires a Linux desktop with a Vulkan 1.3 driver (Wayland or X11/XCB) or Windows x64 (`pal_win32.exe`).
+For a first import, keep the source units. Place external buffers and images beside the glTF file at their referenced paths. Use a fresh output name.
 
 ```bash
-# 1. Run the authoritative test suite (identical to GitHub Actions CI)
-pixi run test
-
-# 2. Bake the architectural glTF 2.0 showcase and launch the Workbench or Player
-pixi run run-editor
-pixi run run-player
-
-# 3. Bake a .glb / .gltf asset into .mpak and inspect it.
-# Static KHR_lights_punctual nodes replace the Player spot and default sun.
-# Joint animation accepts dense LINEAR keys (the glTF default).
-# STEP and CUBICSPLINE stop the bake before replacing the output.
-# Re-export affected source clips with sampled linear keys and check the poses.
-pixi run baker --in path/to/model.glb --out build/assets/custom.mpak --normalize-unit
-pixi run baker --inspect build/assets/custom.mpak
-
-# 4. Build all targets + relocatable release tarball (dist/malphas-engine-*.tar.gz)
-pixi run dist
-
-# 5. Control a running Workbench instance from CLI or an external agent
-pixi run ctl status
-pixi run ctl spatial
-pixi run ctl screenshot --out viewport.png
-
-# 6. Run the comparative CPU ECS benchmark suite (Flecs v4.2.0 & Bevy 0.20.1), live GPU benchmarks (#25 & #27), and Amazon Bistro 3-camera benchmark
-python3 bench/run_all.py --full
-pixi run bench-gpu --headless
-pixi run bench-bistro
+mkdir -p build/assets
+pixi run baker --in assets/malphas_sanctum.glb --out build/assets/example.mpak
+pixi run baker --inspect build/assets/example.mpak
 ```
 
----
+Static `KHR_lights_punctual` nodes replace the Player spot and default sun. Joint animation accepts dense `LINEAR` keys. For `STEP` or `CUBICSPLINE`, re-export sampled linear keys and check the poses. To inspect a running Workbench, see [the control commands](docs/WORKBENCH.md).
 
 ## Android Vulkan shaders
 
@@ -162,13 +150,13 @@ Run `pixi run build-android-shaders` with SPIRV-Tools installed. Pass `build/and
 
 The [CI workflow](.github/workflows/ci.yml) separates cross-compilation, packaging and platform-specific checks.
 
-- **Linux Host (`x86_64`)**: `pixi run build-editor`, `pixi run build-player`, `pixi run build-pal` → `libmalphas_core.so` (`0` editor symbols in player) + `pal_posix`.
-- **Windows x64:** `pixi run build-win64` and `pixi run build-win64-player` build the DLLs. Stage the DLL and shaders with the Windows host before running `python3 scripts/package_dist.py --win64-zip`. Inspect the archive for both resources.
-- **Android arm64 (API 31+) Core & NDK PAL**: `pixi run build-android` + `pixi run build-android-pal` → freestanding `malphas_core_android.o` (`36 KiB`) linked with the full portable Vulkan 1.3 PAL (`pal_android.c` + `stolas_jobs.c` + `phx_audio_backends.c` AAudio + `vk_surfaces.c` `VK_KHR_android_surface`, `android/CMakeLists.txt`) into `libmalphas_android_pal.so` (verified by `llvm-nm` in CI). Use a null or empty `core_so_path` for the linked Player. An explicit path must load and provide the complete lifecycle. Check every `malphas_android_step` result.
-- **macOS Apple Silicon (`arm64`) PAL**: `python3 scripts/verify_abi.py --compile-pal` on macOS compiles `pal_posix` + `pal_macos_win.c` + upstream `deps/stolas/pal/stolas_macos.m` (Cocoa `NSWindow` + `CAMetalLayer` + `VK_EXT_metal_surface` + `VK_KHR_portability_subset`) + CoreAudio/MoltenVK FDTD + all C11 verification suites natively in CI (`macos-latest`).
+- **Linux host** · `pixi run build-editor` and `pixi run build-player` generate separate `libmalphas_core.so` files. `pixi run build-pal` builds the host. CI inspects the Linux Player library and Win64 Player object for editor symbols.
+- **Windows x64** · `pixi run build-win64` and `pixi run build-win64-player` build the cores. Stage the DLL and shaders with the Windows host before running `python3 scripts/package_dist.py --win64-zip`. Inspect the archive for both resources.
+- **Android ARM64** · Run `pixi run build-android` first, then `python3 scripts/build_android_pal.py --api 31 --require-ndk` with an NDK available. Check the linked `libmalphas_android_pal.so`. Use a null or empty `core_so_path` for the linked Player. Check every `malphas_android_step` result.
+- **macOS Apple Silicon** · On macOS, `python3 scripts/verify_abi.py --compile-pal` builds the Cocoa host with the Stolas platform code. Check the native core and MoltenVK at launch.
 - **Linux archives (`pixi run dist`)**
   - `dist/malphas-engine-0.1.0-linux-x86_64.tar.gz` contains the editor, Player, tools, shaders, assets, packages, headers and checksums. For a simulation client, use the smaller [standalone C11 SDK](sdk/README.md).
-  - `dist/malphas-player-0.1.0-linux-x86_64.tar.gz`: Standalone zero-editor player shipping bundle with zstd-compressed `showcase.mpak.zst` (auto-hydrated on launch), all 47 SPIR-V shaders, `manifest.json`, `SHA256SUMS`, and strictly **`0` bytes / `0` symbols** of `runtime/workbench/` — automatically extracted, SHA-256 + round-trip decompressed, and `--headless-check` verified out-of-tree in `/tmp`.
+  - `dist/malphas-player-0.1.0-linux-x86_64.tar.gz` contains the Player, compressed showcase, shaders, manifest and checksums.
   - On first run, zstd archives require the `zstd` command or Python with `compression.zstd`. Archives built with the zlib fallback require Python with `zlib`.
   - Both archive checks run `--check-player` to load the core, initialize a world, tick and shut down, then `--headless-check` to probe the PAL. Neither requires a display or GPU. Use `--headless-render` to exercise Vulkan.
 
