@@ -550,6 +550,51 @@ def main() raises:
     assert_true(command(state, frame, CMD_REDO))
     assert_true(ecs_get_planar_leaf_ptr(state.ecs, prefab, colors, 0) != 0)
 
+    # Agent attachments and reflected choices must use the inspector's undo path.
+    assert_true(tool(state, frame, String('{"tool":"add_coverage"}')))
+    assert_true(not tool(state, frame, String('{"tool":"add_coverage"}')))
+    assert_true(tool(state, frame, String('{"tool":"spawn_primitive","kind":"group"}')))
+    var group = state.selected_entity_id
+    var group_id = String(UInt32(group))
+    assert_true(not tool(state, frame, String('{"tool":"add_material"}')))
+    assert_true(not tool(state, frame, String('{"tool":"add_coverage"}')))
+    assert_true(not tool(state, frame, String('{"tool":"set_scene_choice","field":"proj_kind","value":1}')))
+    assert_true(not tool(state, frame, String('{"tool":"add_light","entity_id":999999}')))
+    for name in ["add_light", "add_camera", "add_environment", "add_animation"]:
+        var body = String('{"tool":"') + String(name) + String('"}')
+        assert_true(tool(state, frame, body))
+        var attached = state.undo.serial
+        assert_true(not tool(state, frame, body))
+        assert_equal(state.undo.serial, attached)
+    assert_equal(_choice(state, group, ids.light_cid, 0), UInt32(1))
+    assert_true(ecs_get_planar_leaf_ptr(state.ecs, group, ids.animator_cid, 0) != 0)
+    assert_true(tool(state, frame, String('{"tool":"set_scene_choice","field":"proj_kind","value":1}')))
+    assert_true(tool(state, frame, String('{"tool":"set_scene_choice","field":"sky_mode","value":2}')))
+    assert_true(tool(state, frame, String('{"tool":"set_selection","entity_id":2}')))
+    var tone = String('{"tool":"set_scene_choice","field":"tonemap_mode","value":1,"entity_id":') + group_id + String('}')
+    assert_true(tool(state, frame, tone))
+    assert_equal(_choice(state, group, ids.camera_cid, 0), UInt32(1))
+    assert_equal(_choice(state, group, ids.env_cid, 0), UInt32(2))
+    assert_equal(_choice(state, group, ids.env_cid, 8), UInt32(1))
+    assert_true(tool(state, frame, String('{"tool":"undo"}')))
+    assert_equal(_choice(state, group, ids.env_cid, 8), UInt32(0))
+    assert_true(tool(state, frame, String('{"tool":"redo"}')))
+    assert_equal(_choice(state, group, ids.env_cid, 8), UInt32(1))
+    assert_true(tool(state, frame, String('{"tool":"set_selection","entity_id":') + group_id + String('}')))
+    var before_invalid = state.undo.serial
+    for args in [
+        '"field":"proj_kind","value":2', '"field":"sky_mode","value":3',
+        '"field":"tonemap_mode","value":256', '"field":"sky_mode","value":-1',
+        '"field":"sky_mode","value":1.5', '"field":"sky_mode","value":"1"',
+        '"field":"sky_mode","value":0,"value":1', '"field":"sky_mode","field":"proj_kind","value":0',
+        '"field":"flags","value":0', '"field":"fov_deg","value":0',
+        '"field":"sky_mode"', '"value":0',
+    ]:
+        assert_true(not tool(state, frame, String('{"tool":"set_scene_choice",') + String(args) + String('}')))
+    assert_equal(state.undo.serial, before_invalid)
+    assert_equal(_choice(state, group, ids.env_cid, 0), UInt32(2))
+    assert_equal(_choice(state, group, ids.env_cid, 8), UInt32(1))
+
     # Glyph cells must end in three dots before the ID and visibility column.
     var glyphs = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(mem))
     for scale in [Float32(1), Float32(1.25), Float32(1.5), Float32(2)]:
