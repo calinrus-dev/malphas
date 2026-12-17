@@ -30,6 +30,16 @@ Click the color swatch for Albedo, Emission or Light color. Choose a color visua
 
 Use Create or send `{"tool":"spawn_primitive","kind":"first","x":0,"y":1,"z":0}`. Positions are local to the root. The built-in pool provides **Cube**, **Sphere** and **Torus** in Create and the palette. Agents can use `cube`, `sphere` and `torus` or their existing aliases `first`, `second` and `third`. An asset pack without a shape catalog exposes only slot order. Use `inspect_scene` and read `mesh_kinds` for the current names. Light kinds are `point`, `spot` and `directional`. Both `camera` and `group` work independently of the catalog.
 
+Use **+ Components** to attach a point light, camera, environment or animation to an existing entity. Agents can send `{"tool":"add_light"}`, `add_camera`, `add_environment` or `add_animation`. These tools use the selection unless you supply `entity_id`. Repeating an attachment fails and preserves its values. Attaching animation creates a `SceneAnimator` with default settings.
+
+For a camera, send `{"tool":"set_scene_choice","field":"proj_kind","value":1}` to choose orthographic projection. An optional `entity_id` targets a specific entity. Choose an integer from the table after attaching the component. Each change supports Undo and Redo.
+
+| Component | Field | Options |
+| --- | --- | --- |
+| Camera | `proj_kind` | 0 perspective, 1 orthographic |
+| Environment | `sky_mode` | 0 studio, 1 atmosphere, 2 dusk |
+| Environment | `tonemap_mode` | 0 AgX, 1 ACES, 2 neutral |
+
 - **Grid** toggles the perspective floor reference. **Fit** estimates framing from the selection and its children. The grid emphasizes every fifth division and fades toward the edges. Select an axis for a front, top or side view. **Back** restores the orbit from before the first axis change. **Home** restores the starting orbit. F11 or Shift+Space toggles the enlarged viewport.
 - Move along world axes or the object's yaw-aligned local axes. Rotation edits yaw. Scale uses local axes. Scene parenting currently propagates translation. A parent's yaw or non-uniform scale does not define a full inherited transform.
 - Toggle **Snap** or hold Ctrl to snap temporarily. Click the interval to cycle move increments of 0.1, 0.5 or 1 unit, rotation increments of 5, 15 or 45 degrees and scale increments of 0.05, 0.1 or 0.25. Escape cancels the gesture.

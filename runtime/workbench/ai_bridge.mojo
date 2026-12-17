@@ -43,10 +43,10 @@ from workbench.light_properties import light_property_command
 from ui.ui import ui_parse_f32_bytes, ui_parse_hex_color
 from workbench.documents import agent_file_action
 from scene.scene_components import rhi_lookup_scene_comp_ids
-from workbench.mesh_sources import object_mesh
+from workbench.scene_tools import scene_attachment_command, scene_choice_command
 from workbench.scene_color import COLOR_ALBEDO, COLOR_EMISSION, COLOR_LIGHT
 from workbench.commands import (
-    CMD_ATTACH_SCENE_COMP, CMD_SET_SCENE_CHOICE, CMD_SET_MATERIAL_PREVIEW, CMD_SET_INSPECTOR_SECTION,
+    CMD_SET_SCENE_CHOICE, CMD_SET_MATERIAL_PREVIEW, CMD_SET_INSPECTOR_SECTION,
     CMD_ERR_FILE_EXISTS, CMD_ERR_SCENE_NAME,
     CMD_CHECKPOINT_RESTORE,
     CMD_CHECKPOINT_SAVE,
@@ -108,9 +108,9 @@ comptime SPATIAL_GRID_H: Int = 12
 
 def _json_get_str(
     ptr: Pointer[UInt8, ImmutAnyOrigin], length: Int, key: StringSlice,
-    out_buf: Pointer[UInt8, MutUntrackedOrigin], out_cap: Int,
+    out_buf: Pointer[UInt8, MutUntrackedOrigin], out_cap: Int, unique: Bool = False,
 ) -> Int:
-    var p = _json_find_val_start(ptr, length, key)
+    var p = _json_find_val_start(ptr, length, key, unique)
     if p < 0 or p >= length or ptr[unsafe_offset=p] != 34:
         return -1
     p += 1
@@ -553,16 +553,17 @@ def ai_execute_tool_json(
     elif _bytes_eq(tim, tlen, "set_material_preview"):
         cmd.kind = CMD_SET_MATERIAL_PREVIEW
         known = _json_get_u32(req_ptr, req_len, "mode", cmd.arg0)
-    elif _bytes_eq(tim, tlen, "add_material"):
+    elif scene_attachment_command(state.ecs, target, tim, tlen, cmd):
+        known = target != INVALID_ENTITY
+    elif _bytes_eq(tim, tlen, "set_scene_choice"):
+        var field = Array[UInt8, 24](fill=0)
+        var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(field.unsafe_ptr()))
+        var n = _json_get_str(req_ptr, req_len, "field", ptr, 24, unique=True)
         cmd.entity_id = target
-        known = object_mesh(state.ecs, target) >= 0
-        cmd.kind = CMD_ATTACH_SCENE_COMP
-        cmd.arg0 = 2
-    elif _bytes_eq(tim, tlen, "add_coverage"):
-        cmd.entity_id = target
-        known = cmd.entity_id != INVALID_ENTITY
-        cmd.kind = CMD_ATTACH_SCENE_COMP
-        cmd.arg0 = 6
+        var value: UInt32 = 0
+        known = target != INVALID_ENTITY and _json_get_u32(req_ptr, req_len, "value", value)
+        known &= scene_choice_command(state.ecs, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ptr)), n, value, cmd)
+        _ = field.unsafe_ptr()
     elif _bytes_eq(tim, tlen, "set_coverage"):
         cmd.entity_id = target
         var cid = rhi_lookup_scene_comp_ids(state.ecs).coverage_cid
