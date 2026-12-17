@@ -204,7 +204,8 @@ int32_t malphas_vk_renderer_draw_frame(
 
     uint32_t dirty_count = frame->dirty_packet_count;
     if (dirty_count > UPLOAD_RING_CAPACITY) dirty_count = UPLOAD_RING_CAPACITY;
-    if (!r->scene_seeded && dirty_count == 0u && frame->active_entity_count == 0u) {
+    const uint32_t demo = !frame->active_entity_count && !(frame->frame_flags & MALPHAS_FRAME_FLAG_SCENE_WRITTEN);
+    if (!r->scene_seeded && dirty_count == 0u && demo) {
         DirtyXformPacket* pkts = (DirtyXformPacket*)r->buf_upload_ring[fi].mapped;
         malphas_vk_fill_dirty_packet(&pkts[0],  0.0f,  0.75f,  0.0f,  1.25f, 1.50f, 1.25f,  0.48f, 0u, 1u);
         malphas_vk_fill_dirty_packet(&pkts[1], -1.85f, 0.55f,  0.45f, 1.05f, 1.10f, 1.05f, -0.35f, 1u, 2u);
@@ -214,8 +215,7 @@ int32_t malphas_vk_renderer_draw_frame(
     }
 
     const uint32_t inst_cap = r->instance_capacity > 0u ? r->instance_capacity : MAX_SCENE_INSTANCES;
-    uint32_t draw_instances = frame->active_entity_count;
-    if (draw_instances == 0u) draw_instances = 4u;
+    uint32_t draw_instances = demo ? 4u : frame->active_entity_count;
     malphas_vk_mesh_seed_pak_instances(r, fi, &dirty_count, &draw_instances);
     /* MINST replaces the Player upload stream. Only seeded slots participate in RT and SDF. */
     const uint32_t scene_slots = r->pak_inst_count ? r->pak_insts_seeded : draw_instances;

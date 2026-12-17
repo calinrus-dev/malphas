@@ -63,7 +63,7 @@ from workbench.ai_bridge import ai_poll_and_sync
 from workbench.ai_panel import draw_ai_panel
 from workbench.asset_browser import asset_drag_interact_and_draw
 from workbench.font_atlas import _try_upgrade_baked_ui_atlas
-from workbench.documents import FILE_SAVE_AS, FILE_OPEN, begin_file_dialog, draw_file_dialog
+from workbench.documents import run_file_action, FILE_SAVE_AS, FILE_OPEN, begin_file_dialog, draw_file_dialog
 from workbench.command_palette import (
     draw_app_file_menu,
     draw_command_palette,
@@ -74,7 +74,7 @@ from workbench.commands import (
     CMD_DUPLICATE,
     CMD_FLAG_HAS_LIGHT,
     CMD_FOCUS_SELECTED,
-    CMD_LOAD_SCENE,
+    CMD_LOAD_SCENE, CMD_NEW_SCENE,
     CMD_PLAY_STOP,
     CMD_PLAY_TOGGLE,
     CMD_REDO,
@@ -282,10 +282,12 @@ def _process_shortcuts(
             elif shift and (c == 83 or c == 115 or c == 79 or c == 111):
                 begin_file_dialog(state, FILE_SAVE_AS if c == 83 or c == 115 else FILE_OPEN)
                 return
+            elif c == 78 or c == 110:  # Ctrl+N
+                _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_NEW_SCENE, CMD_SRC_HUMAN), alloc_fn, free_fn)
             elif c == 83 or c == 115:  # Ctrl+S
-                _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_SAVE_SCENE, CMD_SRC_HUMAN), alloc_fn, free_fn)
+                run_file_action(state, frame, CMD_SAVE_SCENE, alloc_fn, free_fn)
             elif c == 79 or c == 111:  # Ctrl+O
-                _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_LOAD_SCENE, CMD_SRC_HUMAN), alloc_fn, free_fn)
+                run_file_action(state, frame, CMD_LOAD_SCENE, alloc_fn, free_fn)
             elif c == 68 or c == 100:  # Ctrl+D
                 _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_DUPLICATE, CMD_SRC_HUMAN), alloc_fn, free_fn)
             elif c == 75 or c == 107:  # Ctrl+K Bilingual Command Palette

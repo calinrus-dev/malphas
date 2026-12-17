@@ -2,7 +2,7 @@
 
 from std.testing import assert_equal, assert_true
 from abi.host import (
-    EVENT_KEY, EVENT_TEXT_CHAR, KEY_ENTER, MOD_SHIFT,
+    EVENT_KEY, EVENT_TEXT_CHAR, KEY_ENTER, MOD_SHIFT, FRAME_FLAG_SCENE_WRITTEN,
     KEY_ESC, MOD_CTRL, VK_CAP_REBAR, FrameState,
     HostIoTable, InputEvent, VkCaps,
 )
@@ -16,10 +16,12 @@ from test_core import (
     _test_free_pages, _trk_begin, _trk_end, _trk_addr,
 )
 from ui.ui import UIPrimitive
+from workbench.ai_bridge import ai_execute_tool_json
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.commands import (
     CMD_SET_TRANSFORM, CMD_SET_SIRIUS_GI, CMD_FLAG_HAS_X, CMD_UNDO, CMD_REDO, CMD_SRC_HUMAN,
     CMD_SPAWN_CHILD, CMD_SPAWN_PRIMITIVE, CMD_TOGGLE_DATA, CMD_SET_CAMERA, CMD_FLAG_HAS_Z, CMD_SET_FIELD_F32,
+    CMD_NEW_SCENE, CMD_PLAY_TOGGLE, CMD_PLAY_STOP,
     CMD_DELETE, CMD_LOAD_SCENE, CMD_SAVE_SCENE, CMD_SRC_AGENT, EditorCommand, editor_dispatch_command,
 )
 from workbench.documents import (
@@ -181,6 +183,73 @@ def check_round_trip() raises:
     _ = io.audio_table_ptr
 
 
+def agent_new(mut s: EditorWorldState, mut f: FrameState) -> Bool:
+    var req = StaticString('{"tool":"new_scene"}').as_bytes()
+    var buf = Array[UInt8, 256](fill=0)
+    var result = ai_execute_tool_json(
+        s, f, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(req.unsafe_ptr())), len(req),
+        Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr())), 255,
+        _test_alloc_pages, _test_free_pages,
+    )
+    _ = buf.unsafe_ptr()
+    return result == 1
+
+
+def check_new_scene() raises:
+    var trk = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=_trk_addr())
+    var s = EditorWorldState()
+    assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages, 8), Int32(0))
+    var f = _make_empty_frame()
+    var io = HostIoTable(read_mem, save_mem, 0, 0)
+    f.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    s.ai.writes_locked = 1
+    assert_true(not agent_new(s, f))
+    s.ai.writes_locked = 0
+    assert_true(command(s, f, CMD_PLAY_TOGGLE))
+    assert_true(not command(s, f, CMD_NEW_SCENE))
+    assert_true(command(s, f, CMD_PLAY_STOP))
+    var camera = EditorCommand.make(CMD_SET_CAMERA)
+    camera.flags = CMD_FLAG_HAS_Z
+    camera.f2 = 23
+    assert_true(editor_dispatch_command(s, f, camera, _test_alloc_pages, _test_free_pages).ok)
+    assert_true(not command(s, f, CMD_NEW_SCENE))
+    assert_true(command(s, f, CMD_SET_TRANSFORM, 9))
+    assert_true(not agent_new(s, f))
+    file(s, f, FILE_SAVE_AS, 65)
+    var previous = s.ecs.entities_ptr
+    trk[unsafe_offset=5] = 1
+    assert_true(not command(s, f, CMD_NEW_SCENE))
+    trk[unsafe_offset=5] = 0
+    assert_equal(s.ecs.entities_ptr, previous)
+    assert_true(agent_new(s, f))
+    assert_true(s.document.untitled and document_can_close(s))
+    assert_equal(s.ecs.alive_entity_count, UInt32(1))
+    assert_equal(s.ecs.active_gpu_count, UInt32(0))
+    assert_equal(s.selected_entity_id, s.ecs.root_entity_id)
+    assert_true(not command(s, f, CMD_DELETE))
+    assert_true(not command(s, f, CMD_SAVE_SCENE))
+    assert_true(command(s, f, CMD_UNDO))
+    assert_equal(scene_path(s)[0], UInt8(65))
+    assert_equal(x_pos(s), Float32(9))
+    assert_equal(s.ecs.cam_dist, Float32(23))
+    assert_true(not s.document.untitled and document_can_close(s))
+    assert_true(command(s, f, CMD_REDO))
+    assert_true(s.document.untitled and document_can_close(s))
+    file(s, f, FILE_SAVE_AS, 66)
+    assert_true(command(s, f, CMD_UNDO))
+    assert_true(command(s, f, CMD_REDO))
+    assert_equal(scene_path(s)[0], UInt8(66))
+    var c = EditorCommand.make(CMD_SPAWN_PRIMITIVE)
+    c.arg0 = PRIM_CUBE
+    assert_true(editor_dispatch_command(s, f, c, _test_alloc_pages, _test_free_pages).ok)
+    assert_equal(s.ecs.active_gpu_count, UInt32(1))
+    assert_true(command(s, f, CMD_LOAD_SCENE))
+    assert_equal(s.ecs.active_gpu_count, UInt32(0))
+    assert_equal(s.ecs.alive_entity_count, UInt32(1))
+    editor_world_destroy(s, _test_free_pages)
+    _ = io.audio_table_ptr
+
+
 def check_named_history() raises:
     var trk = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=_trk_addr())
     var s = EditorWorldState()
@@ -238,6 +307,7 @@ def check_named_history() raises:
 def main() raises:
     var track = _trk_begin()
     check_round_trip()
+    check_new_scene()
     check_named_history()
     check_checkpoint_capacity()
     var state = EditorWorldState()
@@ -278,6 +348,15 @@ def main() raises:
         var b = word.as_bytes()
         assert_true(not valid_scene_name(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(b.unsafe_ptr())), len(b)))
     var eid = state.selected_entity_id
+    send(state, frame, EVENT_KEY, 78, 0, 0, MOD_CTRL)
+    assert_true(state.document.untitled)
+    assert_true((frame.frame_flags & FRAME_FLAG_SCENE_WRITTEN) != 0)
+    assert_equal(frame.active_entity_count, UInt32(0))
+    send(state, frame, EVENT_KEY, 83, 0, 0, MOD_CTRL)
+    assert_equal(state.file_mode, FILE_SAVE_AS)
+    send(state, frame, EVENT_KEY, KEY_ESC)
+    send(state, frame, EVENT_KEY, 90, 0, 0, MOD_CTRL)
+    assert_true(not state.document.untitled)
     assert_true(document_can_close(state))
     send(state, frame, EVENT_KEY, 83, 0, 0, MOD_CTRL | MOD_SHIFT)
     assert_true(not document_can_close(state))
