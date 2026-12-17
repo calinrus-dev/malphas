@@ -1,6 +1,8 @@
 /* Exercise the exported Player ABI without loading a renderer. */
 #define _GNU_SOURCE
 #include "malphas_abi.h"
+#include "vk_internal.h"
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -37,6 +39,13 @@ static void dispatch_jobs(void* ptr, void* ctx, uint32_t count, uint32_t grain) 
 
 static int32_t register_schema(const void* schema, uint32_t count) {
     return schema && count == 1u ? 0 : -1;
+}
+
+static int32_t tick(MalphasHostTable* host, const MalphasInputEvent* event) {
+    ++host->frame_state->frame_index;
+    host->frame_state->input_events_ptr = (uintptr_t)event;
+    host->frame_state->input_count = event != NULL;
+    return malphas_tick(host);
 }
 
 int main(void) {
@@ -80,6 +89,35 @@ int main(void) {
     ++frame.frame_index;
     frame.input_count = 0;
     CHECK(malphas_tick(&host) == 0 && frame.sirius_guiding_enabled == 0);
+
+    CameraDataGPU* camera = alloc_pages(CAMERA_LIGHT_BUFFER_BYTES, 64);
+    CHECK(camera);
+    frame.camera_gpu_ptr = (uintptr_t)camera;
+    const MalphasInputEvent pause = {MALPHAS_EVENT_KEY, MALPHAS_KEY_SPACE, 0, 0};
+    const MalphasInputEvent down = {MALPHAS_EVENT_KEY, 'W', 0, 0}, up = {MALPHAS_EVENT_KEY_UP, 'W', 0, 0};
+    CHECK(tick(&host, &pause) == 0 && !(frame.frame_flags & MALPHAS_FRAME_FLAG_SIM_RUNNING));
+    const unsigned rates[] = {60, 240, 480};
+    for (unsigned i = 0; i < sizeof(rates) / sizeof(*rates); ++i) {
+        const float x = camera->cam_local_m[0], z = camera->cam_local_m[2];
+        frame.dt_seconds = 1.0f / rates[i];
+        for (unsigned j = 0; j < rates[i]; ++j) {
+            CHECK(tick(&host, j == 0 ? &down : NULL) == 0 && !frame.request_idle_wait);
+        }
+        const float dx = camera->cam_local_m[0] - x, dz = camera->cam_local_m[2] - z;
+        const float distance_sq = dx * dx + dz * dz;
+        CHECK(distance_sq >= 3.999f * 3.999f && distance_sq <= 4.001f * 4.001f);
+        CHECK(tick(&host, &up) == 0 && !frame.request_idle_wait);
+        CHECK(tick(&host, NULL) == 0 && frame.request_idle_wait);
+    }
+    const float x = camera->cam_local_m[0], z = camera->cam_local_m[2];
+    const float invalid[] = {0, -1, INFINITY, NAN};
+    for (unsigned i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+        frame.dt_seconds = invalid[i];
+        CHECK(tick(&host, i == 0 ? &down : NULL) == 0 && !frame.request_idle_wait);
+        CHECK(camera->cam_local_m[0] == x && camera->cam_local_m[2] == z);
+    }
+    free_pages(camera, CAMERA_LIGHT_BUFFER_BYTES);
+    frame.camera_gpu_ptr = 0;
     malphas_shutdown(&host);
     CHECK(!frame.world_state_ptr && !live_bytes);
     puts("PASS PLAYER | live world preserved across re-entry, clean restart");

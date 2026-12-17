@@ -1,5 +1,6 @@
 from std.math import sqrt
 from std.sys import size_of
+from std.utils.numerics import isfinite
 from abi.host import (
     ComponentSchema, HostTable, InputEvent, MALPHAS_ABI_VERSION,
     CURSOR_DEFAULT, FRAME_FLAG_SHOW_GUIDES_OVERLAY, verify_abi_sizes,
@@ -143,7 +144,9 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
         return -2
 
     var wp = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(fp[].world_state_ptr))
-    var dt = max(fp[].dt_seconds, Float32(1.0 / 240.0))
+    var dt = fp[].dt_seconds
+    if not (dt > 0.0 and isfinite(dt)):
+        dt = 0.0
     wp[].input_map.begin_frame(dt, fp[].key_modifiers)
     if fp[].input_count > 0 and fp[].input_events_ptr != 0:
         var raw_ptr = Pointer[RawInputEvent, ImmutAnyOrigin](unsafe_from_address=Int(fp[].input_events_ptr))
@@ -171,7 +174,8 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
 
     var move = wp[].input_map.axis_2d(AXIS_MOVE_X, AXIS_MOVE_Z, True)
     var up_down = wp[].input_map.axis(AXIS_MOVE_Y)
-    if abs(move[0]) > 1e-4 or abs(move[1]) > 1e-4 or abs(up_down) > 1e-4:
+    var moving = abs(move[0]) > 1e-4 or abs(move[1]) > 1e-4 or abs(up_down) > 1e-4
+    if moving:
         var sc = sincos_tile(TileF32(wp[].ecs.cam_yaw, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
         var sy = sc[0][0]; var cy = sc[1][0]
         var speed = Float32(4.0) * dt
@@ -198,7 +202,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     fp[].cursor_shape = CURSOR_DEFAULT
     var is_idle = (
         wp[].ecs.sim_running == 0 and fp[].dirty_packet_count == 0 and skin_animated == 0
-        and fp[].input_count == 0 and fp[].pick_drain_frames == 0 and fp[].frame_index > 1
+        and not moving and fp[].input_count == 0 and fp[].pick_drain_frames == 0 and fp[].frame_index > 1
     )
     fp[].request_idle_wait = 1 if is_idle else 0
     return 0
