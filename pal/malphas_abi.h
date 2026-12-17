@@ -252,8 +252,8 @@ typedef struct MALPHAS_ALIGN(8) MalphasHostRenderTable {
     MalphasSkinSetPaletteFn skin_set_palette;       /* rows_3x4 == NULL returns the slot to the PAL clip */
     uint64_t                skin_generation;        /* mirrors MalphasSkinDesc.generation without a call */
     MalphasSkinSetMorphFn   skin_set_morph_weights; /* uploads up to 8 float morph weights for the slot */
-    uint64_t                reserved1;
-    uint64_t                reserved2;
+    uint64_t                surface_ptr;   /* Optional per-frame material overrides, valid after begin_frame. */
+    uint64_t                surface_bytes;
 } MalphasHostRenderTable;
 
 MALPHAS_STATIC_ASSERT(sizeof(MalphasHostRenderTable) == 64 || sizeof(void*) != 8,

@@ -35,6 +35,9 @@ export __extern_cpp float frame(float x, float size, float sx) {
     interpolate_frame(m, a, b, b, float3(0.5, 0.25, 0.25), n, t, hand);
     return cross(n, t).y * hand;
 }
+export __extern_cpp float tint(SiriusGlobalsGPU* scene, uint id) {
+    return instance_albedo(scene, id, float3(0.5f)).x;
+}
 export __extern_cpp float channel(float factor, float sample, uint flags) {
     return resolve_albedo(float3(factor), float3(sample), flags).x;
 }
@@ -54,6 +57,22 @@ export __extern_cpp uint covered(uint flags, uint slot, float texel) {
             lib = d / "albedo.so"
             subprocess.run(["slangc", src, "-I", ROOT / "shaders", "-target", "shader-sharedlib", "-o", lib], check=True)
             cls.shader = ctypes.CDLL(str(lib))
+
+    def test_instance_tint(self):
+        tint = self.shader.tint
+        tint.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        tint.restype = ctypes.c_float
+        data = ctypes.create_string_buffer(128 + 512 + 4096 * 48)
+        struct.pack_into("<I", data, 104, 4)
+        for entity in (7, 4095):
+            struct.pack_into("<I", data, 128 + (entity // 32) * 4, 1 << (entity % 32))
+            struct.pack_into("<f", data, 128 + 512 + 48 * entity, 0.125)
+            self.assertEqual(tint(data, entity), 0.0625)
+        for other in (0, 6, 8, 4096, 0x80000007):
+            self.assertEqual(tint(data, other), 0.5)
+        struct.pack_into("<I", data, 104, 0)
+        self.assertEqual(tint(data, 7), 0.5)
+        self.assertEqual(tint(None, 7), 0.5)
 
     def test_alpha_mask(self):
         covered = self.shader.covered

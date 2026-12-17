@@ -586,6 +586,7 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
         }
 
         float3 cam_pos = (pc.bda_camera != nullptr) ? pc.bda_camera->cam_local_m : float3(0.0f, 2.5f, 6.5f);
+        mat.albedo = instance_albedo(pc.bda_sirius_globals, entity_id, mat.albedo);
         float  cam_z = max(length(P - cam_pos), 0.01f);
         uint gi_slot   = (has_g && pc.sirius_guiding_enabled != 0u) ? pc.bda_sirius_globals[0].staging_count : 0xFFFFFFFFu;
         uint spec_slot = (ext_bda != 0ULL && mat.roughness <= 0.65f) ? ext[0].spec_tex_slot : 0xFFFFFFFFu;

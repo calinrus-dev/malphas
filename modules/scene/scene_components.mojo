@@ -24,6 +24,7 @@ from ecs.world_storage import ecs_find_component_by_hash
 from ecs.world import (
     EcsWorld,
     ecs_get_planar_leaf_ptr,
+    ecs_get_typed,
     ecs_is_alive,
     ecs_register_typed,
     ecs_set_typed,
@@ -452,6 +453,7 @@ def _rhi_sync_lights_and_env[count_overflow: Bool](
     world: EcsWorld,
     cids: SceneCompIds,
     camera_gpu_ptr: UInt64,
+    surfaces: UInt64 = 0,
 ) -> SceneLightCounts:
     if camera_gpu_ptr == 0:
         return SceneLightCounts(0, 0, 0)
@@ -466,7 +468,7 @@ def _rhi_sync_lights_and_env[count_overflow: Bool](
     var archs = world.archetypes()
     var lim = min(Int(world.next_entity_index), Int(world.max_entities))
 
-    # Sync first active SceneEnvironment (if present) and up to 256 SceneLight entities
+    # Share one entity walk for surfaces, environment and enabled lights.
     var found_env = False
     for idx in range(1, lim):
         var rec = ents[unsafe_offset=idx]
@@ -475,6 +477,16 @@ def _rhi_sync_lights_and_env[count_overflow: Bool](
         var arch = archs[unsafe_offset=Int(rec.archetype_idx)]
         if (arch.comp_mask & (COMP_DISABLED | COMP_PREFAB)) != 0:
             continue
+
+        if surfaces != 0 and idx < SURFACE_CAPACITY and (arch.comp_mask & COMP_RENDER) != 0:
+            if cids.material_cid >= 0 and arch.mask256().has(cids.material_cid):
+                var surface = PbrMaterial.default_dielectric()
+                var entity = UInt64(idx) | (UInt64(rec.generation) << 32)
+                if ecs_get_typed[PbrMaterial](world, entity, cids.material_cid, surface):
+                    var dst = Pointer[PbrMaterial, MutUntrackedOrigin](unsafe_from_address=Int(surfaces) + SURFACE_MASK_BYTES)
+                    dst[unsafe_offset=idx] = surface
+                    var mask = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(surfaces))
+                    mask[unsafe_offset=idx // 32] |= UInt32(1) << UInt32(idx % 32)
 
         if not found_env and cids.env_cid >= 0 and arch.mask256().has(cids.env_cid):
             var eid = UInt64(idx) | (UInt64(rec.generation) << 32)
@@ -545,11 +557,16 @@ def _rhi_sync_lights_and_env[count_overflow: Bool](
     return SceneLightCounts(n_lights + discarded, n_lights, discarded)
 
 
-def rhi_sync_world_lights_and_env(world: EcsWorld, camera_gpu_ptr: UInt64) -> UInt32:
+comptime SURFACE_CAPACITY = 4096
+comptime SURFACE_MASK_BYTES = SURFACE_CAPACITY // 8
+comptime SURFACE_BYTES = SURFACE_MASK_BYTES + SURFACE_CAPACITY * size_of[PbrMaterial]()
+
+
+def rhi_sync_world_lights_and_env(world: EcsWorld, camera_gpu_ptr: UInt64, surfaces: UInt64 = 0) -> UInt32:
     """Convenience one-call sync looking up SceneCompIds read-only and packing lights/env to GPU BDA."""
     if camera_gpu_ptr == 0:
         return 0
-    return rhi_sync_lights_and_env(world, rhi_lookup_scene_comp_ids(world), camera_gpu_ptr)
+    return _rhi_sync_lights_and_env[False](world, rhi_lookup_scene_comp_ids(world), camera_gpu_ptr, surfaces).packed
 
 
 def verify_scene_component_layouts():

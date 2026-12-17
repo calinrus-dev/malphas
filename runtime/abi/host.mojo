@@ -247,8 +247,8 @@ struct HostRenderTable(TrivialRegisterPassable):
     var skin_set_palette: SkinSetPaletteFn
     var skin_generation: UInt64
     var skin_set_morph_weights: SkinSetMorphFn
-    var reserved1: UInt64
-    var reserved2: UInt64
+    var surface_ptr: UInt64
+    var surface_bytes: UInt64
 
 
 @fieldwise_init

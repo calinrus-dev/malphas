@@ -17,12 +17,11 @@ from ecs.world import (
 )
 from audio import verify_audio_layouts
 from physics import verify_physics_layouts
-from renderer.planner import rhi_step_and_sync, verify_rhi_layouts
+from renderer.planner import rhi_step_and_sync, rhi_sync_frame_inputs, verify_rhi_layouts
 from anim_runtime.skin_runtime import SkinRuntime, skin_runtime_release, skin_runtime_sync, skin_runtime_sync_ecs, skin_runtime_tick
 from scene.scene_components import (
     rhi_register_scene_components,
     rhi_seed_sanctum_lighting,
-    rhi_sync_world_lights_and_env,
     verify_scene_component_layouts,
 )
 from sirius.light_guide import verify_sirius_layouts
@@ -184,7 +183,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     var fb_h = max(fp[].fb_height, UInt32(360))
     fp[].vp_x = 0; fp[].vp_y = 0; fp[].vp_w = fb_w; fp[].vp_h = fb_h
     rhi_step_and_sync(wp[].ecs, fp[], Float32(fb_w), Float32(fb_h), h[].dispatch_jobs_fn, True)
-    _ = rhi_sync_world_lights_and_env(wp[].ecs, fp[].camera_gpu_ptr)
+    rhi_sync_frame_inputs(wp[].ecs, fp[])
     _ = skin_runtime_sync(wp[].skin, fp[], h[].alloc_pages_fn, h[].free_pages_fn)
     _ = skin_runtime_sync_ecs(wp[].ecs, wp[].skin)
     var skin_animated = skin_runtime_tick(wp[].skin, fp[], dt)

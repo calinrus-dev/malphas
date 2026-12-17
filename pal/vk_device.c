@@ -546,7 +546,7 @@ int32_t malphas_vk_alloc_renderer_buffers(MalphasVkRenderer* r, MalphasVkCaps* c
             malphas_vk_create_bda_buffer_ex(r, sizeof(MalphasUIPrimitive) * UI_BUFFER_CAPACITY, ssbo, host_vis, host_vis, 1u, &r->buf_ui[i]) != 0 ||
             malphas_vk_create_bda_buffer_ex(r, sizeof(DirtyXformPacket) * UPLOAD_RING_CAPACITY, ssbo, host_rebar, host_vis, 1u, &r->buf_upload_ring[i]) != 0 ||
             malphas_vk_create_bda_buffer_ex(r, 64u, ssbo, host_read, host_vis, 1u, &r->buf_pick[i]) != 0 ||
-            malphas_vk_create_bda_buffer_ex(r, sizeof(SiriusGlobalsGPU), ssbo, host_vis, host_vis, 1u, &r->buf_sirius_globals[i]) != 0 ||
+            malphas_vk_create_bda_buffer_ex(r, sizeof(SiriusGlobalsGPU) + sizeof(InstanceSurfaces), ssbo, host_vis, host_vis, 1u, &r->buf_sirius_globals[i]) != 0 ||
             malphas_vk_create_bda_buffer_ex(r, sizeof(MalphasLightGuideCell) * GUIDE_READBACK_CAP, ssbo, host_read, host_vis, 1u, &r->buf_guide_readback[i]) != 0 ||
             malphas_vk_create_bda_buffer_ex(r, 64u, ind_usage, host_read, host_vis, 1u, &r->buf_draw_counts[i]) != 0) {
             return -15;
@@ -603,4 +603,22 @@ void malphas_vk_destroy_sync_and_cmds(MalphasVkRenderer* r) {
         if (r->sem_acquire[i])    { r->destroy_semaphore(r->device, r->sem_acquire[i], NULL); r->sem_acquire[i] = 0; }
         if (r->cmd_pool[i])       { r->destroy_cmd_pool(r->device, r->cmd_pool[i], NULL); r->cmd_pool[i] = 0; }
     }
+}
+
+/* The slot fence has completed. Never share edited materials across frames or with MINST. */
+void malphas_vk_begin_surfaces(MalphasVkRenderer* r, uint32_t fi) {
+    SiriusGlobalsGPU* scene = (SiriusGlobalsGPU*)r->buf_sirius_globals[fi].mapped;
+    InstanceSurfaces* surfaces = scene && !r->pak_inst_count ? (InstanceSurfaces*)(scene + 1) : NULL;
+    if (surfaces) memset(surfaces->mask, 0, sizeof(surfaces->mask));
+    r->render_table.surface_ptr = (uint64_t)(uintptr_t)surfaces;
+    r->render_table.surface_bytes = surfaces ? sizeof(*surfaces) : 0u;
+}
+
+uint32_t malphas_vk_surface_flags(const MalphasVkRenderer* r, uint32_t fi) {
+    const SiriusGlobalsGPU* scene = (const SiriusGlobalsGPU*)r->buf_sirius_globals[fi].mapped;
+    const InstanceSurfaces* surfaces = (const InstanceSurfaces*)(scene + 1);
+    if (r->pak_inst_count || (uintptr_t)surfaces != r->render_table.surface_ptr) return 0u;
+    for (uint32_t i = 0; i < SURFACE_CAPACITY / 32u; ++i)
+        if (surfaces->mask[i]) return SCENE_HAS_SURFACES;
+    return 0u;
 }

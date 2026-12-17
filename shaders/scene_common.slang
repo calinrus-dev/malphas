@@ -185,6 +185,31 @@ struct SiriusGlobalsGPU {
     uint4    pad; // x=material_count, y=(vp_x | vp_y<<16), z=(vp_w | vp_h<<16), w=inst_cap
 };
 
+// Optional per-frame Planar ECS overrides after the fixed 128-byte globals.
+struct InstanceSurface {
+    float3 albedo;
+    float roughness;
+    float metallic;
+    float ao_strength;
+    float3 emissive;
+    float emissive_strength;
+    float clearcoat;
+    float uv_scale;
+};
+
+InstanceSurface* instance_surface(SiriusGlobalsGPU* scene, uint entity_id) {
+    if (scene == nullptr || entity_id >= 4096u || (scene[0].flags & 4u) == 0u) return nullptr;
+    uint64_t mask = uint64_t(scene) + 128ULL;
+    if ((((uint*)mask)[entity_id >> 5u] & (1u << (entity_id & 31u))) == 0u) return nullptr;
+    return (InstanceSurface*)(mask + 512ULL + uint64_t(entity_id) * 48ULL);
+}
+
+float3 instance_albedo(SiriusGlobalsGPU* scene, uint entity_id, float3 base) {
+    InstanceSurface* surface = instance_surface(scene, entity_id);
+    if (surface != nullptr) return base * saturate(surface[0].albedo);
+    return base;
+}
+
 GpuMaterialTexInfo16 mask_material(SiriusGlobalsGPU* scene, uint material_id) {
     if (scene == nullptr || scene[0].bda_materials == 0ULL) return (GpuMaterialTexInfo16)0;
     uint count = max(scene[0].pad.x, 1u);
