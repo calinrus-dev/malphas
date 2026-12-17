@@ -1,16 +1,73 @@
 # Malphas Workbench · Editing a scene
 
-Run `pixi run build-editor` and `pixi run run-editor` from the repository root. Start in Edit and use a scratch copy of the scene. The mesh pool must match the one used to author the file. The editor cannot remap an old scene to an unrelated asset pack.
+Use **Edit** to author a scene and **Play** to try a disposable copy. **Stop** returns to the authored world. **Save before closing the window.** The Linux host can exit without a save prompt. The built-in recovery API needs a host to schedule recovery copies.
+
+[First scene](#build-and-reopen-your-first-scene) · [Projects](#open-a-project) · [Controls](#viewport-and-keyboard-controls) · [Files and playback](#files-and-playback) · [Troubleshooting](#troubleshooting) · [Host services](#connecting-host-services)
+
+## Choose a launcher
+
+Run the commands below from the repository root on Linux. Follow the [Quick Start](../README.md#quick-start) for Pixi, the recursive submodules and the Vulkan desktop requirements. Both editor tasks build the shaders, native host and editor core.
+
+| Goal | Command | What opens |
+|---|---|---|
+| Edit a project or a built-in scene | `pixi run project-editor` | Built-in cube, sphere and torus. Choose **Open Project** from the top-left application menu. Project code stays off. |
+| Test a trusted project's Mojo systems | `pixi run project-editor "My Game"` | The first scene in the manifest, with a separate build of the project's systems. Press Play to run them. |
+| Explore the architectural showcase | `pixi run run-editor` | The baked showcase pack. Its mesh slots differ from the built-in project slots. |
+
+A scene stores mesh slot numbers. Keep the matching geometry available when you reopen it. Workbench cannot infer which object occupied a slot in another pack.
+
+## Build and reopen your first scene
+
+Use a fresh project so the exercise leaves the template and your existing scenes intact. Choose a different folder if `My Game` already exists.
+
+```sh
+pixi run new-project "My Game"
+pixi run project-editor
+```
+
+1. Choose **Open Project**, enter `My Game` and check the folder and `main` scene in the status bar. Expect **Data only**. The project already has a cube and a sphere.
+2. Before moving the view, press Ctrl+N for **New Scene**. Expect one root and an untitled document in the same project. If the editor reports unsaved changes, first save them under a fresh name.
+3. In **Scene**, use **Create** to add the objects below. Select each row and enter its local position in the inspector. Focus the numeric field first. Clear the existing digits with Backspace, type the new value and press Enter. Outside text entry, Backspace can delete the selected object. For the two meshes, set the three scale values separately. Keep the root at the origin.
+
+| Object | Local position (X, Y, Z) | Scale (X, Y, Z) | Inspector edit |
+|---|---|---|---|
+| Cube | (0, 0.1, 0) | (4, 0.2, 4) | Leave it as the base. |
+| Sphere | (0, 0.7, 0) | (1, 1, 1) | In **Material**, open **Albedo tint**, enter `#800AFF` and apply. |
+| Point light | (1, 2, 1) | — | In **Light**, set intensity to 15. |
+
+4. Select the sphere and press F to focus. The base top and sphere bottom meet at Y = 0.2. Change the sphere's local X to 1. Ctrl+Z should restore 0 and Ctrl+Shift+Z should restore 1. Undo once more to center the sphere. If the selection changes during undo, select the sphere again before reading its position.
+5. Press Ctrl+Shift+S, enter `pedestal`, choose **Continue**, check the destination and choose **Save**. Expect **Scene saved** and no `*` beside the name. The file is `My Game/pedestal.mscene`. The startup scene remains `main`.
+6. Press Space to start Play, Space again to pause, then Ctrl+K and **Step One Frame**. Choose **Stop**. Check the original sphere at (0, 0.7, 0). A scene with static objects can look identical during playback.
+7. With no pending edits, close Workbench and launch `pixi run project-editor` again. Reopen **My Game**. It starts at `main`. Press Ctrl+Shift+O and enter `pedestal`. Expect four rows including the root. Select the sphere to verify its position and tint, then the light to verify intensity 15.
+
+![Saved pedestal scene with four tree rows, the sphere selected at Y = 0.7 and the purple tint visible in the inspector](assets/workbench_pedestal.png)
+
+For a larger exercise with a reference image and supplied scenes, see [Build and reopen a small Sanctum](#build-and-reopen-a-small-sanctum).
 
 ## Open a project
 
-Run `pixi run new-project "My Game"` to create a fresh folder and `pixi run project-editor` to start Workbench with built-in meshes. Choose **File → Open Project** and enter `My Game` or its absolute folder path (up to 240 bytes). Agents use `{"tool":"open_project","path":"My Game"}`. Save edits and stop Play before switching. Opening a project leaves its systems stopped. The showcase pack is incompatible with these scene mesh IDs.
+Choose **Open Project** and enter a folder path such as `My Game`, relative to the process working directory, or an absolute path. Supply the folder containing `malphas.project`. The limit is 240 bytes. Agents use `{"tool":"open_project","path":"My Game"}`. Stop Play and save changes before switching.
 
-The **Recent projects** list shows the last four folders you or the agent opened successfully. Click a row to reopen its startup scene. Long paths show their trailing portion. Workbench keeps the paths as entered in `.malphas-recent` in its working directory. Delete that file with the editor closed to clear the list. If the file is read-only or has an unknown format, changes to the list last for the current session.
+**Recent projects** lists the last four successfully opened folders, including agent requests. Each row opens the project's startup scene. Long paths show their trailing portion. Workbench stores the paths as entered in `.malphas-recent` in its working directory. A read-only or unrecognized file can leave changes to this list in memory only. Reopen the folder manually if it is missing from the list.
 
-The text file `malphas.project` uses `schema=1`. List scene basenames in startup order, for example `scenes=main,arena`. The first opens immediately. Open, Save As and New Scene use this folder until another project opens. Undo restores the previous document and its destination. Save As leaves the list unchanged. Add new entries by editing the manifest.
+### Project files and startup order
 
-`assets=assets` and `systems=systems` name subfolders. Scene and folder names use 1–31 ASCII letters, digits, underscores or hyphens. `width=1280` and `height=720` record the intended Player size in pixels (1–16384 per axis). The manifest does not resize Workbench or launch the Player.
+`pixi run new-project` copies the [project template](../examples/project/) into a new directory. Its manifest is plain text.
+
+```ini
+schema=1
+scenes=main
+assets=assets
+systems=systems
+width=1280
+height=720
+```
+
+- Include all six keys exactly once. Use one `key=value` per line without extra spaces. Blank lines and lines beginning with `#` are allowed. The file limit is 4,096 bytes.
+- `scenes` is a comma-separated list up to 255 bytes. Write basenames without `.mscene`. For example, `scenes=pedestal,main` opens `pedestal.mscene` first. Make sure that file exists beside the manifest before changing the order.
+- Scene basenames and the `assets` and `systems` subfolder names accept 1–31 ASCII letters, digits, underscores or hyphens. The editor rejects `CON`, `PRN`, `AUX`, `NUL`, `COM0` through `COM9` and `LPT0` through `LPT9` regardless of case. The project folder itself may contain spaces.
+- `width` and `height` record intended Player dimensions from 1 to 16,384 pixels per axis. They leave the Workbench window unchanged.
+- **New Scene**, **Open by name** and **Save As** use the open project's folder. Save As changes the active destination and leaves the manifest alone. Without an open project, named files use the process working directory. Check the destination after undoing a document change.
 
 ### Play with project systems
 
@@ -18,11 +75,27 @@ On Linux, `pixi run project-editor "My Game"` opens the project through the same
 
 The status bar shows the project folder and scene, with `*` for unsaved edits. **Data only** means Play skips user code. **Systems ready** becomes **Systems active** during Play. After a reload error, **Last good build** keeps the previous module running, while **Systems failed** means no module is available.
 
-Press **Play** to spin the orange cube and use WASD to move the green sphere. **Pause** freezes the simulation and **Stop** restores the authored world. The template uses the exact entity handles in `main.mscene`, including their generation. Replacing the demo objects requires updating the handles in `systems/gameplay.mojo`.
+Open the template’s `main` scene. With **Systems ready**, press **Play** to spin the orange cube and use WASD to move the green sphere. The template turns the cube at one radian per second and moves the sphere at two units per second. **Pause** freezes the simulation and **Stop** restores the authored world. The template uses the exact entity handles in `main.mscene`, including their generation. The [template systems](../examples/project/systems/gameplay.mojo) check handle 2 with mesh slot 0 for the cube and handle 3 with slot 1 for the sphere. If you replace either object, check the handles and mesh slots in `systems/gameplay.mojo`.
 
 The configured systems package exports `tick(mut world: EcsWorld, keys: InputActionMap, dt: Float32)`. It runs after the Play physics step, before rendering. The first two axes are D/A and W/S. Compiled code can import the ECS, math, input, physics and animation packages. Check the Console for build and load failures and the launching terminal for complete diagnostics. Run `pixi run test-project-systems` to build a fresh template and test 20 ticks through the shared library.
 
 To check live reload, keep Play running and change `var step = 2 * dt` in `systems/gameplay.mojo` to `var step = -2 * dt`. Save, wait for **Project systems loaded** and press D. The sphere now moves left. Restore the original expression and save again. The launcher checks Mojo sources every 400 ms and compiles outside the editor process. The host checks a complete candidate at a frame boundary and calls `malphas_reload` before replacing the active module. A compiler or loader failure keeps the last good module and the live world. With no successful build yet, Play runs without user systems. Changing the manifest or systems directory requires relaunching the project.
+
+## Viewport and keyboard controls
+
+Finish text entry with Enter or cancel with Escape before using shortcuts. F1 opens the shortcut overlay. Use Ctrl+K to search commands. Some entries depend on the selection and playback mode.
+
+| Task | Input |
+|---|---|
+| Orbit in 3D | Drag with the right mouse button or Alt+left. |
+| Pan and zoom | Middle drag or Shift+right drag to pan. Scroll in the viewport to zoom. Right drag also pans in 2D. |
+| Fly in 3D | Start a right-button orbit drag, then hold W/S to move forward/back, A/D to strafe or Q/E to move down/up. Hold Shift during flight for more speed. |
+| Frame a selection | F centers the orbit target. **Fit** estimates framing for the selection and its children. |
+| Change view | 2 selects orthographic view and 3 returns to perspective. F11 or Shift+Space toggles the enlarged viewport. |
+| Transform in Edit | W selects Move, E rotates yaw and R scales. Release the camera drag first. V toggles the selected entity's Velocity component. |
+| Duplicate or delete | Ctrl+D duplicates the selected entity. Delete or Backspace removes the selected subtree. Inspect children before deleting. |
+| Inspect rendering | G toggles Sirius GI guiding. L toggles the guide lobes. Both affect the scene's saved settings. |
+| Restore panels | Ctrl+1 toggles Scene, Ctrl+2 Inspector and Ctrl+3 Assets. B also toggles Assets. P toggles the profiler. The backtick key toggles Console. |
 
 ## Select and edit
 
@@ -37,6 +110,8 @@ In **Scene**, click the swatch before an object ID to select the object and open
 In 3D Edit mode, click a light or camera icon in the viewport to select the object and open its inspector section. **Icons** hides the markers for an unobstructed view. Agents can send `{"tool":"set_scene_icons","enabled":0}` or use 1 to restore them. Select an object and use section 2 for Light or 3 for Camera. Markers are editor overlays and can show through geometry. They stay clear of viewport controls and skip overlaps. The scene tree remains available for hidden markers and scenes with more than 32 visible markers.
 
 ### Inspect the hierarchy from an agent
+
+With Workbench running, open a second terminal at the repository root and run `pixi run ctl status` to check the connection. For a custom socket, set `MALPHAS_AI_IPC` to the same path for the client. The following JSON examples are requests to the editor bridge. Use the command palette for **Step One Frame** and **Restart from Authored Scene**.
 
 `pixi run ctl inspect` or `{"tool":"inspect_scene"}` returns the first page in ascending entity ID order. If `next_after` is 24, request `pixi run ctl inspect --after 24` or `{"tool":"inspect_scene","after":24}`. Stop at `"next_after":null`. The optional `--limit` or `limit` accepts 1–24 rows and defaults to 24. A page may be shorter to fit IPC. Use the cursor even when IDs have gaps. Each page reads the current scene, so restart after structural edits.
 
@@ -60,7 +135,7 @@ Click the color swatch for Albedo tint, Emission or Light color. Choose a color 
 
 ## Place and inspect
 
-Use Create or send `{"tool":"spawn_primitive","kind":"first","x":0,"y":1,"z":0}`. Positions are local to the root. The built-in pool provides **Cube**, **Sphere** and **Torus** in Create and the palette. Agents can use `cube`, `sphere` and `torus` or their existing aliases `first`, `second` and `third`. An asset pack without a shape catalog exposes only slot order. Use `inspect_scene` and read `mesh_kinds` for the current names. Light kinds are `point`, `spot` and `directional`. Both `camera` and `group` work independently of the catalog.
+Use **Create** or send `{"tool":"spawn_primitive","kind":"first","x":0,"y":1,"z":0}`. Positions are local to the root. The built-in pool provides **Cube**, **Sphere** and **Torus** in Create and the palette. Agents can use `cube`, `sphere` and `torus` or their existing aliases `first`, `second` and `third`. An asset pack without a shape catalog exposes only slot order. Use `inspect_scene` and read `mesh_kinds` for the current names. Light kinds are `point`, `spot` and `directional`. Both `camera` and `group` work independently of the catalog.
 
 Use **+ Components** to attach a point light, camera, environment or animation to an existing entity. Agents can send `{"tool":"add_light"}`, `add_camera`, `add_environment` or `add_animation`. These tools use the selection unless you supply `entity_id`. Repeating an attachment fails and preserves its values. Attaching animation creates a `SceneAnimator` with default settings.
 
@@ -73,7 +148,7 @@ For a camera, send `{"tool":"set_scene_choice","field":"proj_kind","value":1}` t
 | Environment | `tonemap_mode` | 0 AgX, 1 ACES, 2 neutral |
 
 - **Grid** toggles the perspective floor reference. **Fit** estimates framing from the selection and its children. The grid emphasizes every fifth division and fades toward the edges. Select an axis for a front, top or side view. **Back** restores the orbit from before the first axis change. **Home** restores the starting orbit. F11 or Shift+Space toggles the enlarged viewport.
-- Move along world axes or the object's yaw-aligned local axes. Rotation edits yaw. Scale uses local axes. Scene parenting currently propagates translation. A parent's yaw or non-uniform scale does not define a full inherited transform.
+- Move along world axes or the object's yaw-aligned local axes. Rotation edits yaw. Scale uses local axes and clamps each value to 0.08–100. With a cataloged mesh selected, Ctrl+K → **Drop to Floor** places the mesh bottom at world Y = 0. The calculation uses the mesh minimum, scale and parent translation. Scene parenting currently propagates translation. A parent's yaw or non-uniform scale does not define a full inherited transform.
 - Toggle **Snap** or hold Ctrl to snap temporarily. Click the interval to cycle move increments of 0.1, 0.5 or 1 unit, rotation increments of 5, 15 or 45 degrees and scale increments of 0.05, 0.1 or 0.25. Escape cancels the gesture.
 - B opens Assets. Filter by type, search a title and click or drag a card. Pin a card for the session. Recent keeps eight distinct prefab IDs. Use a wide drawer for favorites and recent filters. Ctrl+1, Ctrl+2 and Ctrl+3 toggle Scene, Inspector and Assets. Use the application menu to reset the layout.
 - P docks the profiler. On a wide display it can share the drawer with Assets. The 90-sample history shows reported GPU times and UI counts. A combined GPU pass includes other work. It cannot isolate UI rendering time.
@@ -91,18 +166,50 @@ For a spot light, set **Inner cone (deg)** below **Outer cone (deg)** between 0 
 | Action | Input | Result |
 |---|---|---|
 | New Scene | Ctrl+N | Save changes first. New creates an untitled scene with one non-rendering root. The same command is available in the File menu, the palette and the agent bridge as `new_scene`. Undo and Redo switch documents. Save and Open prompt for a name until you choose a file. |
-| Save As | Ctrl+Shift+S | Enter a local basename of 1–31 ASCII letters, digits, underscores or hyphens. The editor appends `.mscene`. Review the destination before confirming. |
+| Save As | Ctrl+Shift+S | Enter a local basename of 1–31 ASCII letters, digits, underscores or hyphens. The editor appends `.mscene`. Choose **Continue**, review the destination and choose **Save**. This can replace an existing file. |
 | Save | Ctrl+S | Write the current scene in Edit. The asterisk tracks edits, camera changes, Sirius GI and guide lobes since the last successful save or open. |
 | Open by name | Ctrl+Shift+O | Enter a basename. Escape dismisses the dialog. |
 | Reload current file | Ctrl+O | Load into a temporary world. A successful load selects the root and adds a history entry. Undo and Redo follow the scene name, saved revision, camera and lighting across Open. Save valuable edits before reloading. |
 | Play or pause | Space | Start an isolated simulation or toggle pause. Editing files is disabled during simulation. |
 | Step | Ctrl+K, Step One Frame | Advance a paused simulation by 1/60 second. |
 | Restart | Ctrl+K, Restart from Authored Scene | Stop the simulation and create a fresh copy. |
-| Stop | Stop or Escape with menus closed | Discard the simulation and return to the original world and selection. |
+| Stop | Stop or Escape after closing menus, help and the enlarged view | Discard the simulation and return to the original world and selection. |
 
-Agents can send `{"tool":"save_scene","name":"hall"}` or `{"tool":"load_scene","name":"hall"}` using the same basename rules. Save changes before opening a named scene. If a different destination already exists, Save returns `confirm_overwrite`. Supply `"confirm":true` only after confirming the replacement. Omit `name` to save or reload the active file.
+Agents can send `{"tool":"save_scene","name":"hall"}` or `{"tool":"load_scene","name":"hall"}` using the same basename rules. For an agent, a named load requires a clean document. If a different destination already exists, an unconfirmed named save returns `confirm_overwrite`. Supply `"confirm":true` only after confirming the replacement. Omit `name` to save or reload the active file.
 
-**Save before closing the window.** Native window close and periodic recovery still need host support. Undo cannot recover an interrupted disk write. The simulation owns a second world while running, so entering Play needs additional memory.
+### What survives a save
+
+- **On disk** · A `.mscene` stores the Planar ECS snapshot and component schemas, editor camera and Sirius GI flags. Moving the orbit can mark a document modified even if no object moved. A camera component is a separate entity property.
+- **In memory** · Undo history and the Play world live in the current session. A successful Open stages the incoming world and a history entry before replacing the current world. Undo can return to the previous document while its entry remains available. It cannot reverse a disk replacement.
+- **Outside the scene** · Keep the project manifest, systems sources and matching asset pack alongside your scene backups. Saving the scene does not bundle them or create a standalone Player build.
+
+The editor reserves up to 4 MiB for one ECS snapshot. The Open path caps the **entire file** at 4 MiB, including the 96-byte header and 48 bytes per schema entry. Leave room for that overhead. For a large scene, save under a fresh name and verify a reopen before retiring a known-good copy.
+
+### Check a Play session
+
+Play stages another world in memory. Pause leaves that copy active. **Step One Frame** advances it by 1/60 s and returns to Pause. **Restart from Authored Scene** discards the running copy and starts again. Stop returns to the authored world and restores the original selection if it is still live.
+
+To test physics on a scratch copy of `pedestal`, select the sphere in Edit, set Y to 2 and ensure it has Velocity. Use V once if the component is absent. Start Play and open Ctrl+K → **Toggle Physics Bounds in Play**. Pause and step to compare the collision box with the visible mesh. Stop and check the authored Y of 2. Keep any experiment you want under a separate scene name.
+
+- At Play startup the editor adds a ground plane at Y = 0. Eligible bodies with Velocity use dynamic boxes. Renderable objects without Velocity use static boxes when their world Y is above −0.2. Disabled entities, prefab definitions and transform-only groups are skipped.
+- Each box half-extent uses half the absolute scale with a minimum of 0.15 units per axis. The sphere and torus therefore have box-shaped collision bounds. The overlay checks at most the first 96 body slots.
+- Physics runs before the project's tick. While a text widget consumes the keyboard or the camera is being dragged, the project input map clears held keys. Release the drag or finish the edit, then press the movement key again.
+
+## Troubleshooting
+
+| Symptom | Check and next action |
+|---|---|
+| **Requires built-in meshes. Launch the project editor** or unexpected shapes | Save pending work separately. Relaunch with `pixi run project-editor` for the template and sample scenes. For another pack, reopen with the original mesh order before making edits. |
+| **Cannot read malphas.project or unsupported schema** | Check the selected folder and the six [manifest fields](#project-files-and-startup-order). Remove spaces around separators and check for duplicate keys. A valid manifest also needs a readable first scene. |
+| **Stop playback first** or **Save changes before changing documents** | Stop even if paused. Commit the current field, finish any drag, then save the document. Check whether orbit or guiding changes explain a remaining asterisk. |
+| Save As appears to do nothing | The first confirmation shows a replacement warning for any destination. Review the basename. Choose **Save** only when the target is correct. If **Continue** is missing, check the name rules. |
+| **Save failed** or **Save failed: snapshot overflow** | Keep the editor open. Check the destination directory, write access and disk space. Try a fresh basename for an I/O failure. A new name cannot increase snapshot capacity. Preserve the last known-good file and avoid reloading over unsaved work. |
+| **Load failed (missing/corrupt)** or **Load failed: invalid snapshot** | Check the active project, basename, file size and engine compatibility. The existing world stays in place if staging fails. Preserve the suspect file and try a separate known-good copy. |
+| **Edit applied without history. Save to keep it** | The change is live. Save a separate copy before undoing. The next Undo can return to the last complete snapshot and skip the unrecorded change. |
+| **Play failed. Scene unchanged** or **PIE: Snapshot OOM** | The editor needs the authored world, a snapshot and the disposable world at the same time. Save in Edit. Try the small template to distinguish a scene-size problem from a launcher problem. |
+| **Data only** after reopening the project | Launch the trusted folder explicitly. The systems loader compares the active project path byte for byte with the absolute launch path. A relative path to the same folder can give a different result. |
+| **Last good build** or **Systems failed** | Read Console and the launch terminal. The former retains the previous code. The latter has no usable module. Correct the source, save and wait for **Project systems loaded**. Relaunch after changing the manifest or systems directory. |
+| A scene is missing after closing | Reopen the project and use Ctrl+Shift+O with the saved basename. The recent list remembers folders. If the scene was never saved, the Linux host provides no automatic recovery prompt. Check independent backups. |
 
 ## Build and reopen a small Sanctum
 
@@ -121,12 +228,11 @@ cd "$scratch"
 if [ -f "$engine/deps/stolas/assets/ui_atlas.mui" ]; then
     ln -s "$engine/deps/stolas/assets/ui_atlas.mui" ui_atlas.mui
 fi
-unset MALPHAS_PAK
 "$engine/build/verify/pal_posix" --core "$engine/build/host-editor/libmalphas_core.so" \
-    --shaders "$engine/build/shaders" --width 1440 --height 900
+    --shaders "$engine/build/shaders" --pak @builtin --width 1440 --height 900
 ```
 
-Open **sanctum**, **studio** or **terraces** with Ctrl+Shift+O. In Studio, select a sphere to inspect the two roughness gradients. In Terraces, move the stair blocks and adjust the emissive lamps. These are editing examples. They do not simulate contacts.
+Open **sanctum**, **studio** or **terraces** with Ctrl+Shift+O. In Studio, select a sphere to inspect the two roughness gradients. In Terraces, move the stair blocks and adjust the emissive lamps. These examples demonstrate editing. Inspect the [Play collision rules](#check-a-play-session) before using them to test motion.
 
 To build the pictured scene from an empty document, choose **File → New Scene**. Use **Create** in the tree. Enter local positions and scale in the inspector. Use the Material tab for surface values. The following dimensions are in scene units.
 
@@ -134,11 +240,11 @@ To build the pictured scene from an empty document, choose **File → New Scene*
 2. Place two pillars at X = ±3.16, Z = −1.56. Use 0.51 × 4.38 × 0.51 shafts, copper caps and bases. Add a lintel, two gold vertical strips beside the inset and two copper floor inlays.
 3. Build the plinth from two boxes. Center a teal torus at (0, 2.11, −0.94) and a gold sphere at (0, 2.11, −0.88). Scale the torus to (2.65, 2.65, 0.98) and the sphere uniformly to 0.86. For the sphere use linear RGB (0.93, 0.62, 0.18), roughness 0.13 and metallic 0.98.
 4. Add a warm point light at (−1.6, 2.1, 1.2) with intensity 15, a cool point at (1.6, 2.5, 0.9) with intensity 18 and a spot at (0, 4, 0) with intensity 12. Add a perspective camera with 45° field of view. The saved editor orbit looks at (0, 2, −1) from distance 10.45, yaw −0.15 and pitch 0.11 radians. The viewport orbit is separate from the camera component.
-5. Check for 25 entities including the root, 20 meshes, three lights and one camera. Save as **my_sanctum**. Close Workbench, repeat the last launch command in the same directory, open **my_sanctum** and immediately save as **reopened**. Run `cmp my_sanctum.mscene reopened.mscene`. The two saves must match exactly. Independent builds of the same layout can have different ECS change epochs.
+5. Check for 25 entities including the root, 20 meshes, three lights and one camera. Save as **my_sanctum**. Close Workbench, repeat the last launch command in the same directory, open **my_sanctum** and immediately save as **reopened**. Run `cmp my_sanctum.mscene reopened.mscene`. Expect no output and exit status 0 for this immediate, unchanged round trip. Avoid moving the viewport between Open and Save As. For an Undo sequence with intermediate saves, compare the actual properties too. The ECS change epoch and file checksum can differ even when the edited values have returned to their starting state.
 
 ## Connecting host services
 
-Rebuild the native host together with the editor. For named saves, the host must support bit 0 of the write flags for atomic create-only publication and return `-9` when the destination exists. A probe with this flag, an empty path and zero bytes must return `1` without writing. An older host that ignores the flag cannot publish an unconfirmed Save As.
+Rebuild the native host together with the editor. For unconfirmed agent saves to a different name, the host must support bit 0 of the write flags for atomic create-only publication and return `-9` when the destination exists. A probe with this flag, an empty path and zero bytes must return `1` without writing. An older host that ignores the flag cannot publish an unconfirmed Save As.
 
 These entry points live in `runtime/workbench/`. Supply data on the editor thread between frames. The native host identifies its built-in geometry through `GpuTelemetry.reserved0` before the first tick, even without GPU timestamps. External pack catalogs and recovery scheduling still need a provider.
 
@@ -154,7 +260,7 @@ Reset all published catalogs when the active pack changes. Request a redraw afte
 
 ## Checks
 
-`pixi run test-workbench` runs the functional programs as part of `pixi run test`. This includes two in-memory documents, history allocation failure, grouped colliders, playback and recovery. To measure CPU time and PAL allocations with a synthetic frame queue, run the session metrics separately.
+Run `pixi run test-workbench` for the editor tests included in `pixi run test`. This includes two in-memory documents, history allocation failure, grouped colliders, playback and recovery. To measure CPU time and PAL allocations with a synthetic frame queue, run the session metrics separately.
 
 ```sh
 pixi run mojo run -I packages -I modules -I runtime -I tests \
