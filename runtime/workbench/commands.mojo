@@ -191,6 +191,16 @@ struct EditorCommand(TrivialRegisterPassable):
             0.0, 0.0, 0.0, 0.0, 0.0, 0.0, StaticTuple[UInt8, 8](fill=0),
         )
 
+    def set_camera_zoom(mut self, zoom: Float32):
+        """Keep f0..f5 for orbit and target. Store zoom losslessly in the spare arg0 word."""
+        var value = zoom
+        self.arg0 = Pointer(to=value).unsafe_bitcast[UInt32]()[]
+        self.flags |= CMD_FLAG_HAS_YAW
+
+    def camera_zoom(self) -> Float32:
+        var bits = self.arg0
+        return Pointer(to=bits).unsafe_bitcast[Float32]()[]
+
 
 @fieldwise_init
 struct CommandResult(TrivialRegisterPassable):
@@ -534,13 +544,16 @@ def editor_dispatch_command(
     if cmd.kind == CMD_SET_CAMERA:
         if not (finite_value(cmd.f0) and finite_value(cmd.f1) and finite_value(cmd.f2) and finite_value(cmd.f3) and finite_value(cmd.f4) and finite_value(cmd.f5)):
             return CommandResult.fail(CMD_ERR_NON_FINITE)
+        var zoom = cmd.camera_zoom()
+        if (cmd.flags & CMD_FLAG_HAS_YAW) != 0 and not finite_value(zoom):
+            return CommandResult.fail(CMD_ERR_NON_FINITE)
         if (cmd.flags & CMD_FLAG_HAS_X) != 0: state.ecs.cam_yaw = cmd.f0
         if (cmd.flags & CMD_FLAG_HAS_Y) != 0: state.ecs.cam_pitch = min(max(cmd.f1, Float32(-1.45)), Float32(1.45))
         if (cmd.flags & CMD_FLAG_HAS_Z) != 0: state.ecs.cam_dist = min(max(cmd.f2, Float32(0.5)), Float32(250.0))
         if (cmd.flags & CMD_FLAG_HAS_SCALE) != 0:
             state.ecs.cam_target_x = cmd.f3; state.ecs.cam_target_y = cmd.f4; state.ecs.cam_target_z = cmd.f5
         if (cmd.flags & CMD_FLAG_HAS_YAW) != 0:
-            state.ortho_zoom = min(max(cmd.f5, Float32(0.4)), Float32(30.0))
+            state.ortho_zoom = min(max(zoom, Float32(0.4)), Float32(30.0))
         state.layout_dirty = 1
         return CommandResult.success()
 

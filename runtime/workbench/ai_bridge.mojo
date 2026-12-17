@@ -602,7 +602,9 @@ def ai_execute_tool_json(
             if not ty_ok: cmd.f4 = state.ecs.cam_target_y
             if not tz_ok: cmd.f5 = state.ecs.cam_target_z
             cmd.flags |= CMD_FLAG_HAS_SCALE
-        if _json_get_f32(req_ptr, req_len, "ortho_zoom", cmd.f5): cmd.flags |= CMD_FLAG_HAS_YAW
+        var zoom: Float32 = 0
+        if _json_get_f32(req_ptr, req_len, "ortho_zoom", zoom):
+            cmd.set_camera_zoom(zoom)
     elif _bytes_eq(tim, tlen, "focus_selected"):
         cmd.kind = CMD_FOCUS_SELECTED
         cmd.entity_id = target

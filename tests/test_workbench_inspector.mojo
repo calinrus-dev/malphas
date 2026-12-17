@@ -274,6 +274,26 @@ def main() raises:
     assert_true(command(state, frame, CMD_REDO))
     assert_equal(scene_color(state.ecs, cube, ids, COLOR_ALBEDO), UInt32(0xEEDDCCFF))
 
+    # The orbit, target and orthographic zoom share a single 64-byte command.
+    assert_true(tool(state, frame, String('{"tool":"set_camera","yaw":0.5,"pitch":-1,"dist":10,"target_x":1,"target_y":2,"target_z":-6.25,"ortho_zoom":3.5}')))
+    assert_equal(state.ecs.cam_yaw, Float32(0.5))
+    assert_equal(state.ecs.cam_pitch, Float32(-1))
+    assert_equal(state.ecs.cam_dist, Float32(10))
+    assert_equal(state.ecs.cam_target_x, Float32(1))
+    assert_equal(state.ecs.cam_target_y, Float32(2))
+    assert_equal(state.ecs.cam_target_z, Float32(-6.25))
+    assert_equal(state.ortho_zoom, Float32(3.5))
+    assert_true(tool(state, frame, String('{"tool":"set_camera","target_z":-7}')))
+    assert_equal(state.ortho_zoom, Float32(3.5))
+    assert_true(tool(state, frame, String('{"tool":"set_camera","target_y":4,"ortho_zoom":90}')))
+    assert_equal(state.ecs.cam_target_y, Float32(4))
+    assert_equal(state.ecs.cam_target_z, Float32(-7))
+    assert_equal(state.ortho_zoom, Float32(30))
+    assert_true(tool(state, frame, String('{"tool":"set_camera","ortho_zoom":1.75}')))
+    assert_true(not tool(state, frame, String('{"tool":"set_camera","target_z":5,"ortho_zoom":10000e35}')))
+    assert_equal(state.ecs.cam_target_z, Float32(-7))
+    assert_equal(state.ortho_zoom, Float32(1.75))
+
     # An explicit invalid target must never change the selected entity or history.
     var selected = state.selected_entity_id
     var index = String(UInt32(selected))
