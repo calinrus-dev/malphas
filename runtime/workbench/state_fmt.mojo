@@ -96,6 +96,16 @@ def _ascii_lower(c: UInt8) -> UInt8:
     return c + 32 if (c >= 65 and c <= 90) else c
 
 
+def bytes_eq(ptr: Pointer[UInt8, ImmutAnyOrigin], length: Int, lit: StringSlice) -> Bool:
+    var b = lit.as_bytes()
+    if length != len(b):
+        return False
+    for i in range(length):
+        if ptr[unsafe_offset=i] != b[i]:
+            return False
+    return True
+
+
 def ascii_contains_ci(
     hay_ptr: Pointer[UInt8, ImmutAnyOrigin], hay_len: Int,
     needle_ptr: Pointer[UInt8, ImmutAnyOrigin], needle_len: Int,

@@ -77,7 +77,7 @@ def draw_tree_name(
     _ = buf.unsafe_ptr()
 
 
-def inspector_field_name(fd: FieldDesc, out_buf: Pointer[UInt8, MutUntrackedOrigin]) -> Int:
+def inspector_field_name(fd: FieldDesc, out_buf: Pointer[UInt8, MutUntrackedOrigin], light: Bool = False) -> Int:
     var written = 0
     if field_named(fd, "proj_kind"): fmt_str(out_buf, written, 31, "Projection")
     elif field_named(fd, "kind"): fmt_str(out_buf, written, 31, "Light type")
@@ -88,6 +88,7 @@ def inspector_field_name(fd: FieldDesc, out_buf: Pointer[UInt8, MutUntrackedOrig
     elif field_named(fd, "sun_azimuth_deg"): fmt_str(out_buf, written, 31, "Sun angle (deg)")
     elif field_named(fd, "yaw"): fmt_str(out_buf, written, 31, "Yaw (rad)")
     elif field_named(fd, "pitch"): fmt_str(out_buf, written, 31, "Pitch (rad)")
+    elif light and field_named(fd, "flags"): fmt_str(out_buf, written, 31, "Enabled")
     elif field_named(fd, "range"): fmt_str(out_buf, written, 31, "Range (m)")
     elif field_named(fd, "near_z"): fmt_str(out_buf, written, 31, "Near clip (units)")
     elif field_named(fd, "far_z"): fmt_str(out_buf, written, 31, "Far clip (units)")
