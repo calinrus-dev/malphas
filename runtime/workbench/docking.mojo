@@ -1,3 +1,4 @@
+from std.utils import StaticTuple
 from abi.host import (
     AI_STATE_ERROR,
     AI_STATE_IDLE,
@@ -67,6 +68,10 @@ from ui.ui import (
     ui_toggle_pill,
 )
 from workbench.asset_browser import draw_asset_browser_body
+from workbench.history import draw_history
+from workbench.documents import draw_document_name
+from workbench.state import LOG_CAP, ascii_contains_ci
+from ui.ui import ui_text_input
 from workbench.commands import (
     CMD_FLAG_HAS_ACCENT,
     CMD_FLAG_HAS_LIGHT,
@@ -86,7 +91,7 @@ from workbench.commands import (
 )
 from workbench.state import (
     BOTTOM_TAB_ASSETS,
-    BOTTOM_TAB_CONSOLE,
+    BOTTOM_TAB_CONSOLE, BOTTOM_TAB_HISTORY,
     EDITOR_MODE_EDIT,
     EDITOR_MODE_PAUSED,
     EDITOR_MODE_PLAY,
@@ -546,7 +551,7 @@ def draw_console_panel(
     var tx = rect.x + th.pad_md
     var ty = rect.y + (hdr_h - th.scaled(22.0)) * 0.5
     var th_btn = th.scaled(22.0)
-    var tab_w = th.scaled(108.0)
+    var tab_w = min(th.scaled(108.0), max(th.scaled(74.0), (rect.w - th.scaled(88)) / 3))
     if ui_toggle_pill(state.ui_ctx, ui_id("bot_tab_con"), UiRect(tx, ty, tab_w, th_btn), String("Console"), state.bottom_tab == BOTTOM_TAB_CONSOLE, ICON_CONSOLE):
         state.bottom_tab = BOTTOM_TAB_CONSOLE
         state.layout_dirty = 1
@@ -555,14 +560,43 @@ def draw_console_panel(
         state.bottom_tab = BOTTOM_TAB_ASSETS
         state.layout_dirty = 1
     tx += tab_w + pad
+    if ui_toggle_pill(state.ui_ctx, ui_id("bot_history"), UiRect(tx, ty, tab_w, th_btn), String("History"), state.bottom_tab == BOTTOM_TAB_HISTORY, ICON_UNDO):
+        state.bottom_tab = BOTTOM_TAB_HISTORY
+        state.layout_dirty = 1
+    tx += tab_w + pad
+    var indices = StaticTuple[Int, LOG_CAP](fill=0)
+    if state.bottom_tab == BOTTOM_TAB_CONSOLE:
+        var qp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.log_query)))
+        var qw = min(th.scaled(216), rect.x1() - tx - th.scaled(156))
+        if qw >= th.scaled(72):
+            var search = ui_text_input(state.ui_ctx, ui_id("log_search"), UiRect(tx, ty, qw, th_btn), qp, state.log_query_len, 64, String("Find in console"))
+            if search.changed:
+                state.console_scroll.scroll_y = 0
+            tx += qw + pad
+        var hits = 0
+        for i in range(n):
+            var line = editor_log_at(state, i)
+            if ascii_contains_ci(
+                Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=line.text))), Int(line.length),
+                Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(qp)), Int(state.log_query_len),
+            ):
+                indices[hits] = i
+                hits += 1
+        n = hits
     var cbuf = Array[UInt8, 32](fill=0)
     var cp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(cbuf.unsafe_ptr()))
     var cn = 0
     if state.bottom_tab == BOTTOM_TAB_ASSETS:
         fmt_str(cp, cn, 32, "Click to place or drag")
+    elif state.bottom_tab == BOTTOM_TAB_HISTORY:
+        fmt_u64(cp, cn, 32, UInt64(max(0, Int(state.undo.cursor))))
+        fmt_str(cp, cn, 32, " undo   ")
+        fmt_u64(cp, cn, 32, UInt64(max(0, Int(state.undo.count - state.undo.cursor - 1))))
+        fmt_str(cp, cn, 32, " redo")
     else:
         fmt_u64(cp, cn, 32, UInt64(n)); fmt_str(cp, cn, 32, " events")
-    ui_label_bytes(state.ui_ctx, UiRect(tx, rect.y, th.scaled(220.0), hdr_h), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(cp)), cn, th.text_muted, th.font_sm)
+    if rect.x1() - tx > (th.scaled(238.0) if state.bottom_tab == BOTTOM_TAB_ASSETS else th.scaled(116.0)):
+        ui_label_bytes(state.ui_ctx, UiRect(tx, rect.y, th.scaled(220.0), hdr_h), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(cp)), cn, th.text_muted, th.font_sm)
     _ = cbuf.unsafe_ptr()
 
     var bsz = th.scaled(22.0)
@@ -581,6 +615,9 @@ def draw_console_panel(
     if state.bottom_tab == BOTTOM_TAB_ASSETS:
         draw_asset_browser_body(state, frame, list_vp, alloc_fn, free_fn)
         return
+    if state.bottom_tab == BOTTOM_TAB_HISTORY:
+        draw_history(state, list_vp)
+        return
     _ = ui_scroll_begin(state.ui_ctx, ui_id("console_scroll"), list_vp, state.console_scroll, Float32(0.0), pad)
     var line_h = th.scaled(18.0)
     var first_vis = max(Int(state.console_scroll.scroll_y / line_h) - 1, 0)
@@ -588,7 +625,7 @@ def draw_console_panel(
     if first_vis > 0:
         _ = ui_next_rect(state.ui_ctx, 0.0, Float32(first_vis) * line_h)
     for i in range(first_vis, last_vis):
-        var ln = editor_log_at(state, i)
+        var ln = editor_log_at(state, indices[i])
         var r = ui_next_rect(state.ui_ctx, 0.0, line_h)
         var dot = th.danger if ln.level == LOG_ERR else (th.warning if ln.level == LOG_WARN else th.border)
         var ds = th.scaled(6.0)
@@ -661,6 +698,7 @@ def draw_status_bar(
     var mode_w = th.scaled(56.0)
     ui_label(state.ui_ctx, UiRect(x, rect.y, mode_w, rect.h), mode_lbl, th.text_secondary, th.font_sm)
     x += mode_w
+    x += draw_document_name(state, UiRect(x, rect.y, rect.x1() - x - th.scaled(240), rect.h))
 
     var sbuf = Array[UInt8, 128](fill=0)
     var sp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(sbuf.unsafe_ptr()))
@@ -713,7 +751,9 @@ def draw_status_bar(
         )
     _ = sbuf.unsafe_ptr()
 
-    if state.status_len > 0:
+    if state.undo.failed:
+        ui_label(state.ui_ctx, UiRect(rect.x1() - right_msg_w - th.pad_md, rect.y, right_msg_w, rect.h), String("Edit outside history. Save now"), th.danger, th.font_sm)
+    elif state.status_len > 0:
         var msg_r = UiRect(rect.x1() - right_msg_w - th.pad_md, rect.y, right_msg_w, rect.h)
         ui_label_bytes(
             state.ui_ctx, msg_r,

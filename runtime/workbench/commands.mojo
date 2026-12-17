@@ -384,7 +384,7 @@ def editor_dispatch_command(
                 slab_mark_row_epoch(rec.slab_ptr, r, state.ecs.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
         state.selected_entity_id = sp
         if state.mode == EDITOR_MODE_EDIT and cmd.arg1 == 0:
-            _ = undo_push(state.undo, state.ecs, sp, alloc_fn, free_fn, cmd.merge_key)
+            _ = undo_push(state.undo, state.ecs, sp, alloc_fn, free_fn, cmd.merge_key, cmd.kind)
         state.layout_dirty = 1
         editor_set_status(state, "Spawned entity")
         return CommandResult.success(sp, entity_index(sp))
@@ -404,7 +404,7 @@ def editor_dispatch_command(
         editor_set_expanded(state, parent, True)
         state.selected_entity_id = child
         if state.mode == EDITOR_MODE_EDIT:
-            _ = undo_push(state.undo, state.ecs, child, alloc_fn, free_fn, 0)
+            _ = undo_push(state.undo, state.ecs, child, alloc_fn, free_fn, 0, cmd.kind)
         state.layout_dirty = 1
         editor_set_status(state, "Spawned child entity")
         return CommandResult.success(child, entity_index(child))
@@ -415,7 +415,7 @@ def editor_dispatch_command(
             return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
         state.selected_entity_id = clone
         if state.mode == EDITOR_MODE_EDIT:
-            _ = undo_push(state.undo, state.ecs, clone, alloc_fn, free_fn, 0)
+            _ = undo_push(state.undo, state.ecs, clone, alloc_fn, free_fn, 0, cmd.kind)
         state.layout_dirty = 1
         editor_set_status(state, "Duplicated entity")
         return CommandResult.success(clone, entity_index(clone))
@@ -427,7 +427,7 @@ def editor_dispatch_command(
             return CommandResult.fail(CMD_ERR_FAILED)
         state.selected_entity_id = state.ecs.root_entity_id
         if state.mode == EDITOR_MODE_EDIT:
-            _ = undo_push(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn, 0)
+            _ = undo_push(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn, 0, cmd.kind)
         state.layout_dirty = 1
         editor_set_status(state, "Deleted entity subtree")
         return CommandResult.success(state.selected_entity_id)
@@ -463,7 +463,7 @@ def editor_dispatch_command(
                 slab_mark_row_epoch(rec.slab_ptr, r, state.ecs.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
                 state.ecs.waves_dirty = 1
         if state.mode == EDITOR_MODE_EDIT:
-            _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, cmd.merge_key)
+            _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, cmd.merge_key, cmd.kind)
         state.layout_dirty = 1
         return CommandResult.success(eid, entity_index(eid))
 
@@ -494,7 +494,7 @@ def editor_dispatch_command(
         if not changed:
             return CommandResult.fail()
         if state.mode == EDITOR_MODE_EDIT:
-            _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, 0)
+            _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, 0, cmd.kind)
         state.layout_dirty = 1
         return CommandResult.success(eid)
 
@@ -502,7 +502,7 @@ def editor_dispatch_command(
         if not _cmd_write_field_f32(state.ecs, eid, Int(cmd.arg0), Int(cmd.arg1), cmd.f0):
             return CommandResult.fail(CMD_ERR_FAILED)
         if state.mode == EDITOR_MODE_EDIT:
-            _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, cmd.merge_key)
+            _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, cmd.merge_key, cmd.kind)
         state.layout_dirty = 1
         return CommandResult.success(eid)
 
@@ -516,7 +516,7 @@ def editor_dispatch_command(
         if not ecs_transition_component(state.ecs, alloc_fn, free_fn, eid, comp_bit, remove_flag):
             return CommandResult.fail(CMD_ERR_FAILED)
         if state.mode == EDITOR_MODE_EDIT:
-            _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, 0)
+            _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, 0, cmd.kind)
         state.layout_dirty = 1
         return CommandResult.success(eid)
 
@@ -535,12 +535,13 @@ def editor_dispatch_command(
         slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=r] = pack_render_meta(nxt_m, cur_mesh)
         slab_mark_row_epoch(rec.slab_ptr, r, state.ecs.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
         if state.mode == EDITOR_MODE_EDIT:
-            _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, 0)
+            _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, 0, cmd.kind)
         state.layout_dirty = 1
         return CommandResult.success(eid, nxt_m)
 
     if cmd.kind == CMD_SET_SELECTION:
-        if eid == INVALID_ENTITY:
+        if cmd.entity_id == INVALID_ENTITY:
+            state.tree_selection.clear()
             state.selected_entity_id = INVALID_ENTITY
             state.layout_dirty = 1
             return CommandResult.success(INVALID_ENTITY, 0)
@@ -561,7 +562,7 @@ def editor_dispatch_command(
             if not ecs_transition_component(state.ecs, alloc_fn, free_fn, eid, COMP_DISABLED, UInt32(1) if hidden else UInt32(0)):
                 return CommandResult.fail(CMD_ERR_FAILED)
             if state.mode == EDITOR_MODE_EDIT:
-                _ = undo_push(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn, 0)
+                _ = undo_push(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn, 0, cmd.kind)
             state.layout_dirty = 1
             editor_set_status(state, "Entity shown" if hidden else "Entity hidden")
         return CommandResult.success(eid)
@@ -617,6 +618,7 @@ def editor_dispatch_command(
     if cmd.kind == CMD_UNDO:
         if state.mode == EDITOR_MODE_EDIT and undo_apply_undo(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn):
             state.layout_dirty = 1
+            state.tree_selection.clear()
             editor_set_status(state, "Undo")
             return CommandResult.success(state.selected_entity_id)
         return CommandResult.fail(CMD_ERR_FAILED)
@@ -624,6 +626,7 @@ def editor_dispatch_command(
     if cmd.kind == CMD_REDO:
         if state.mode == EDITOR_MODE_EDIT and undo_apply_redo(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn):
             state.layout_dirty = 1
+            state.tree_selection.clear()
             editor_set_status(state, "Redo")
             return CommandResult.success(state.selected_entity_id)
         return CommandResult.fail(CMD_ERR_FAILED)
@@ -648,7 +651,7 @@ def editor_dispatch_command(
             return CommandResult.fail(CMD_ERR_PIE_ACTIVE)
         if not checkpoint_restore_by_id(state.checkpoints, cmd.arg0, state.ecs, state.selected_entity_id, state.view_mode, alloc_fn, free_fn):
             return CommandResult.fail(CMD_ERR_FAILED)
-        _ = undo_push(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn, 0)
+        _ = undo_push(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn, 0, cmd.kind)
         state.ai.agent_burst_armed = 1
         state.layout_dirty = 1
         editor_set_status(state, "Restored pre-agent checkpoint" if cmd.arg0 == 0 else "Restored RAM checkpoint")
@@ -722,7 +725,7 @@ def editor_dispatch_command(
         editor_set_expanded(state, state.ecs.root_entity_id, True)
         state.selected_entity_id = sp
         if state.mode == EDITOR_MODE_EDIT and cmd.arg1 == 0:
-            _ = undo_push(state.undo, state.ecs, sp, alloc_fn, free_fn, cmd.merge_key)
+            _ = undo_push(state.undo, state.ecs, sp, alloc_fn, free_fn, cmd.merge_key, cmd.kind)
         state.layout_dirty = 1
         editor_set_status(state, "Spawned primitive")
         return CommandResult.success(sp, entity_index(sp))
@@ -745,7 +748,7 @@ def editor_dispatch_command(
         if not ok:
             return CommandResult.fail(CMD_ERR_FAILED)
         if state.mode == EDITOR_MODE_EDIT:
-            _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, 0)
+            _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, 0, cmd.kind)
         state.layout_dirty = 1
         editor_set_status(state, "Attached scene component")
         return CommandResult.success(eid, cmd.arg0)

@@ -1,10 +1,10 @@
 from abi.host import AllocPagesFn, FrameState, FreePagesFn, HostIoTable
 from audio import AUDIO_MAT_STONE, audio_trigger_modal_impact
-from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
+from ecs.archetype import INVALID_ENTITY, make_entity_id
 from ecs.query import sincos_tile
 from ecs.registry import MAX_COMPONENTS
 from ecs.slab import (
-    COL_LOCAL_X, COL_LOCAL_Y, COL_LOCAL_Z, COL_GPU_SLOT, slab_col_u32,
+    COL_LOCAL_X, COL_LOCAL_Y, COL_LOCAL_Z,
     COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z,
     COL_VEL_X, COL_VEL_Y, COL_VEL_Z,
     COMP_VELOCITY,
@@ -56,13 +56,20 @@ from workbench.state import (
     EditorWorldState,
     editor_set_status,
 )
-from workbench.undo import restore_world_exact_snapshot, undo_push
+from workbench.undo import restore_draw_order, stage_snapshot, copy_scene_types, current_revision, restore_world_exact_snapshot, undo_push, undo_seal_coalesce
+from workbench.state_fmt import fmt_str, fmt_bytes
 
 
-def _default_scene_path() -> Array[UInt8, 16]:
-    # Null-terminated "scene.mscene\0" without heap/OS deps
-    var a: Array[UInt8, 16] = [115, 99, 101, 110, 101, 46, 109, 115, 99, 101, 110, 101, 0, 0, 0, 0]
-    return a^
+def scene_path(state: EditorWorldState) -> Array[UInt8, 40]:
+    var path = Array[UInt8, 40](fill=0)
+    var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(path.unsafe_ptr()))
+    var n = 0
+    if state.scene_name_len == 0:
+        fmt_str(ptr, n, 31, "scene")
+    else:
+        fmt_bytes(ptr, n, 31, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.scene_name))), Int(state.scene_name_len))
+    fmt_str(ptr, n, 39, ".mscene")
+    return path^
 
 
 def pie_destroy(mut state: EditorWorldState, free_fn: FreePagesFn):
@@ -197,46 +204,6 @@ def pie_draw_physics_debug_wireframe(mut state: EditorWorldState, vp: UiRect):
     state.ui_ctx.clip.pop()
 
 
-def _copy_scene_types(
-    src: EcsWorld, mut dst: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
-) -> Bool:
-    # Preserve dynamic field layouts without sharing the sparse pools or live entity storage.
-    for cid in range(8, Int(src.comp_count)):
-        var d = src.comp_descs()[unsafe_offset=cid]
-        if d.name_hash == 0:
-            continue
-        if ecs_register_component_at_id(
-            dst, alloc_fn, cid, d.name_hash, Int(d.size_bytes), Int(d.align_bytes),
-            d.storage_kind, d.dtor_fn, d.on_add_fn, d.on_remove_fn, d.on_set_fn, d.hook_ctx, free_fn,
-        ) < 0:
-            return False
-        d.sparse_pool_idx = dst.comp_descs()[unsafe_offset=cid].sparse_pool_idx
-        dst.comp_descs()[unsafe_offset=cid] = d
-        dst.comp_names()[unsafe_offset=cid] = src.comp_names()[unsafe_offset=cid]
-        dst.comp_planar_layouts()[unsafe_offset=cid] = src.comp_planar_layouts()[unsafe_offset=cid]
-    for i in range(Int(src.field_desc_count)):
-        dst.field_descs()[unsafe_offset=i] = src.field_descs()[unsafe_offset=i]
-    dst.field_desc_count = src.field_desc_count
-    return True
-
-
-def _restore_draw_order(src: EcsWorld, mut dst: EcsWorld) -> Bool:
-    # Exact snapshots preserve handles, but new slots are assigned in archetype
-    # order. The running renderer still has the original per-slot mesh bindings.
-    if dst.active_gpu_count != src.active_gpu_count:
-        return False
-    for i in range(Int(src.active_gpu_count)):
-        var eid = src.gpu_slot_owners()[unsafe_offset=i]
-        if not ecs_is_alive(dst, eid):
-            return False
-        var record = dst.entities()[unsafe_offset=Int(entity_index(eid))]
-        if record.slab_ptr == 0 or not slab_has_col(slab_header(record.slab_ptr)[], COL_GPU_SLOT):
-            return False
-        slab_col_u32(record.slab_ptr, COL_GPU_SLOT)[unsafe_offset=Int(record.row_in_slab)] = UInt32(i)
-        dst.gpu_slot_owners()[unsafe_offset=i] = eid
-    return True
-
-
 def pie_enter(
     mut state: EditorWorldState,
     alloc_fn: AllocPagesFn,
@@ -270,9 +237,9 @@ def pie_enter(
     if ecs_world_init(sandbox, alloc_fn, 0, Int(state.ecs.max_entities), free_fn) != 0:
         editor_set_status(state, "Play failed. Not enough memory", LOG_ERR)
         return False
-    if not _copy_scene_types(state.ecs, sandbox, alloc_fn, free_fn) or not restore_world_exact_snapshot(
+    if not copy_scene_types(state.ecs, sandbox, alloc_fn, free_fn) or not restore_world_exact_snapshot(
         sandbox, alloc_fn, free_fn, state.pie_snapshot_ptr, written
-    ) or not _restore_draw_order(state.ecs, sandbox) or not _pie_populate_physics(state, alloc_fn, free_fn):
+    ) or not restore_draw_order(state.ecs, sandbox) or not _pie_populate_physics(state, alloc_fn, free_fn):
         physics_world_destroy(state.physics, free_fn)
         ecs_world_destroy(sandbox, free_fn)
         editor_set_status(state, "Play failed. Scene unchanged", LOG_ERR)
@@ -287,6 +254,7 @@ def pie_enter(
     state.pie_saved_selected = state.selected_entity_id
     state.pie_authored = state.ecs.copy()
     state.ecs = sandbox^
+    state.pie_step_once = False
     state.mode = EDITOR_MODE_PLAY
     state.ecs.sim_running = 1
     state.layout_dirty = 1
@@ -324,6 +292,7 @@ def pie_stop(
     ecs_world_destroy(state.ecs, free_fn)
     state.ecs = state.pie_authored.copy()
     state.pie_authored = EcsWorld.empty()
+    state.pie_step_once = False
     state.mode = EDITOR_MODE_EDIT
     state.ecs.sim_running = 0
     state.cam_anim_active = 0
@@ -425,7 +394,10 @@ def scene_save_mscene_path(
     )
     free_fn(schema_mem.value(), schema_bytes)
     free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(snap_ptr)), snap_cap)
-    editor_set_status(state, "Saved scene.mscene" if rc == VFS_OK else "Save failed", LOG_INFO if rc == VFS_OK else LOG_ERR)
+    if rc == VFS_OK:
+        undo_seal_coalesce(state.undo)
+        state.scene_saved = current_revision(state.undo)
+    editor_set_status(state, "Scene saved" if rc == VFS_OK else "Save failed", LOG_INFO if rc == VFS_OK else LOG_ERR)
     return rc
 
 
@@ -457,10 +429,23 @@ def scene_load_mscene_path(
         free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(alloc_ptr)), alloc_bytes)
         return VFS_ERR_CORRUPT
 
-    var ok = restore_world_exact_snapshot(
-        state.ecs, alloc_fn, free_fn, view.payload_ptr, view.payload_size
-    )
+    # Do not destroy the live scene until the entire incoming world and
+    # the undo entry for reopening it are ready.
+    var incoming = EcsWorld.empty()
+    var ok = stage_snapshot(state.ecs, incoming, alloc_fn, free_fn, view.payload_ptr, view.payload_size)
     if ok:
+        var old_failed = state.undo.failed
+        var old_serial = state.undo.serial
+        ok = undo_push(state.undo, incoming, incoming.root_entity_id, alloc_fn, free_fn, 0, 23)
+        if not ok:
+            state.undo.failed = old_failed
+            state.undo.serial = old_serial
+            ecs_world_destroy(incoming, free_fn)
+    if ok:
+        ecs_world_destroy(state.ecs, free_fn)
+        state.ecs = incoming^
+        state.cam_anim_active = 0
+        state.pending_pick_click = 0
         var cam = view.header.camera
         state.ecs.cam_yaw = cam.yaw
         state.ecs.cam_pitch = cam.pitch
@@ -470,10 +455,11 @@ def scene_load_mscene_path(
         state.ecs.cam_target_z = cam.target_z
         frame.sirius_guiding_enabled = 1 if (view.header.sirius_flags & MSCENE_SIRIUS_GUIDING) != 0 else 0
         state.show_light_guide_lobes = 1 if (view.header.sirius_flags & MSCENE_SIRIUS_SHOW_LOBES) != 0 else 0
+        state.tree_selection.clear()
         state.selected_entity_id = state.ecs.root_entity_id
-        _ = undo_push(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn, 0)
+        state.scene_saved = current_revision(state.undo)
         state.layout_dirty = 1
-        editor_set_status(state, "Loaded scene.mscene")
+        editor_set_status(state, "Scene opened")
     else:
         editor_set_status(state, "Load failed: invalid snapshot", LOG_ERR)
 
@@ -485,7 +471,7 @@ def scene_load_mscene_path(
 def scene_save_default(
     mut state: EditorWorldState, frame: FrameState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn
 ) -> Int32:
-    var p = _default_scene_path()
+    var p = scene_path(state)
     var rc = scene_save_mscene_path(
         state, frame, alloc_fn, free_fn,
         Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p.unsafe_ptr())),
@@ -497,7 +483,7 @@ def scene_save_default(
 def scene_load_default(
     mut state: EditorWorldState, mut frame: FrameState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn
 ) -> Int32:
-    var p = _default_scene_path()
+    var p = scene_path(state)
     var rc = scene_load_mscene_path(
         state, frame, alloc_fn, free_fn,
         Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p.unsafe_ptr())),

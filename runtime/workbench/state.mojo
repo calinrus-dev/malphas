@@ -16,6 +16,7 @@ from ui.ui import (
     ui_set_theme,
 )
 from workbench.asset_catalog import AssetShelf
+from workbench.tree_selection import TreeSelection
 from workbench.profiler_history import ProfilerHistory
 from workbench.inspector_input import InspectorInput
 from workbench.state_fmt import (
@@ -32,7 +33,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C706861730E
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C706861730F
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x6869657261726304
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
@@ -74,6 +75,7 @@ comptime GIZMO_AXIS_XZ: UInt32 = 5
 comptime GIZMO_AXIS_YZ: UInt32 = 6
 comptime GIZMO_AXIS_UNIFORM: UInt32 = 7
 
+comptime BOTTOM_TAB_HISTORY: UInt32 = 2
 comptime BOTTOM_TAB_CONSOLE: UInt32 = 0
 comptime BOTTOM_TAB_ASSETS: UInt32 = 1
 
@@ -140,11 +142,13 @@ struct UndoEntry(TrivialRegisterPassable):
     var byte_len: UInt64
     var selected_eid: UInt64
     var merge_key: UInt64
+    var revision: UInt64
+    var action: UInt16
 
     @staticmethod
     @always_inline
     def empty() -> Self:
-        return Self(0, 0, 0, INVALID_ENTITY, 0)
+        return Self(0, 0, 0, INVALID_ENTITY, 0, 0, 0)
 
 
 struct UndoStack(Copyable, Movable):
@@ -152,11 +156,15 @@ struct UndoStack(Copyable, Movable):
     var entries: StaticTuple[UndoEntry, UNDO_MAX_SLOTS]
     var count: Int32
     var cursor: Int32
+    var serial: UInt64
+    var failed: Bool
 
     def __init__(out self):
         self.entries = StaticTuple[UndoEntry, UNDO_MAX_SLOTS](fill=UndoEntry.empty())
         self.count = 0
         self.cursor = -1
+        self.serial = 0
+        self.failed = False
 
 
 @fieldwise_init
@@ -364,6 +372,7 @@ struct EditorWorldState(Copyable, Movable):
     var bottom_tab: UInt32
     var profiler_open: UInt32
     var console_h: Float32
+    var history_scroll: UiScrollState
     var console_scroll: UiScrollState
     var asset_scroll: UiScrollState
     var asset_filter: UInt32
@@ -409,8 +418,20 @@ struct EditorWorldState(Copyable, Movable):
     var cam_anim_goal_tz: Float32
     var cam_anim_goal_dist: Float32
 
+    var tree_selection: TreeSelection
     var profiler_history: ProfilerHistory
     var asset_shelf: AssetShelf
+    var scene_name: StaticTuple[UInt8, 32]
+    var scene_name_len: Int32
+    var scene_saved: UInt64
+    var file_mode: UInt8
+    var palette_row: Int
+    var palette_first: Int
+    var palette_count: Int
+    var pie_step_once: Bool
+    var pie_bounds: Bool
+    var log_query: StaticTuple[UInt8, 64]
+    var log_query_len: Int32
     var undo: UndoStack
     var checkpoints: CheckpointBank
     var ui_ctx: UiContext
@@ -494,6 +515,7 @@ struct EditorWorldState(Copyable, Movable):
         self.bottom_tab = BOTTOM_TAB_CONSOLE
         self.profiler_open = 0
         self.console_h = 168.0
+        self.history_scroll = UiScrollState.init()
         self.console_scroll = UiScrollState.init()
         self.asset_scroll = UiScrollState.init()
         self.asset_filter = ASSET_FILTER_ALL
@@ -536,8 +558,20 @@ struct EditorWorldState(Copyable, Movable):
         self.cam_anim_goal_ty = 1.08
         self.cam_anim_goal_tz = -0.45
         self.cam_anim_goal_dist = 6.05
+        self.tree_selection = TreeSelection()
         self.profiler_history = ProfilerHistory()
         self.asset_shelf = AssetShelf()
+        self.scene_name = StaticTuple[UInt8, 32](fill=0)
+        self.scene_name_len = 0
+        self.scene_saved = 0
+        self.file_mode = 0
+        self.palette_row = 0
+        self.palette_first = 0
+        self.palette_count = 0
+        self.pie_step_once = False
+        self.pie_bounds = False
+        self.log_query = StaticTuple[UInt8, 64](fill=0)
+        self.log_query_len = 0
         self.undo = UndoStack()
         self.checkpoints = CheckpointBank()
         self.ui_ctx = UiContext()
