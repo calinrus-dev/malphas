@@ -222,9 +222,9 @@ def mark_field_dirty(mut world: EcsWorld, eid: UInt64, comp_id: Int):
 
 def inspector_write_field_f32(
     mut world: EcsWorld, eid: UInt64, comp_id: Int, field_idx: Int, new_val: Float32,
-    resetting_section: Bool = False,
+    resetting_section: Bool = False, restoring_preview: Bool = False,
 ) -> Bool:
-    """Public FieldDesc-driven f32 writer with dirty-mask propagation and observer hooks."""
+    """Only Escape may restore an exact pre-drag value from a legacy scene."""
     if not finite_value(new_val):
         return False
     var start = 0
@@ -249,7 +249,10 @@ def inspector_write_field_f32(
         return False
     if comp_id >= 8:
         var scene = rhi_lookup_scene_comp_ids(world)
-        if comp_id == scene.material_cid or comp_id == scene.coverage_cid or comp_id == scene.light_cid:
+        if not restoring_preview and (
+            comp_id == scene.material_cid or comp_id == scene.coverage_cid or comp_id == scene.light_cid
+            or comp_id == scene.camera_cid or comp_id == scene.env_cid
+        ):
             var domain = numeric_range(comp_id, scene, fd)
             if new_val < domain.low or new_val > domain.high:
                 return False

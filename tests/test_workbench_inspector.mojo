@@ -165,6 +165,42 @@ def main() raises:
     assert_equal(_choice(state, camera, cid, 0), UInt32(1))
     assert_equal(_value(state, camera, cid, 1), Float32(63.123456) + 10)
 
+    # The bus honors the inspector domains, including their inclusive endpoints.
+    state.selected_entity_id = camera
+    cursor = state.undo.cursor
+    for bad in [Float32(0.99), Float32(179.1), Float32(999)]:
+        assert_true(not command(state, frame, CMD_SET_FIELD_F32, cid, 1, 0, bad))
+    assert_true(not command(state, frame, CMD_SET_FIELD_F32, cid, 2, 0, 0))
+    assert_true(not command(state, frame, CMD_SET_FIELD_F32, cid, 5, 0, 33))
+    assert_equal(state.undo.cursor, cursor)
+    for bound in [Float32(1), Float32(179)]:
+        assert_true(command(state, frame, CMD_SET_FIELD_F32, cid, 1, 0, bound))
+        assert_equal(_value(state, camera, cid, 1), bound)
+
+    # A prior editor could save an invalid FOV. Loading must preserve it until correction.
+    var old_fov = ecs_get_planar_leaf_ptr(state.ecs, camera, cid, 1)
+    assert_true(old_fov != 0)
+    Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(old_fov))[] = 999
+    assert_true(command(state, frame, CMD_SAVE_SCENE))
+    assert_true(command(state, frame, CMD_SET_FIELD_F32, cid, 1, 0, 60))
+    assert_true(command(state, frame, CMD_LOAD_SCENE))
+    state.selected_entity_id = camera
+    assert_equal(_value(state, camera, cid, 1), Float32(999))
+    send(state, frame, EVENT_POINTER_MOV, 0)
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 1180, 321)
+    send(state, frame, EVENT_POINTER_MOV, 0, 1200, 321)
+    assert_equal(_value(state, camera, cid, 1), Float32(179))
+    send(state, frame, EVENT_KEY, KEY_ESC)
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, 1200, 321)
+    assert_equal(_value(state, camera, cid, 1), Float32(999))
+    assert_true(command(state, frame, CMD_SET_FIELD_F32, cid, 1, 0, 75))
+    assert_true(command(state, frame, CMD_UNDO))
+    assert_equal(_value(state, camera, cid, 1), Float32(999))
+    assert_true(command(state, frame, CMD_REDO))
+    assert_true(command(state, frame, CMD_SAVE_SCENE))
+    assert_true(command(state, frame, CMD_LOAD_SCENE))
+    assert_equal(_value(state, camera, cid, 1), Float32(75))
+
     # A newer file can contain a projection unknown to this editor.
     var addr = ecs_get_planar_leaf_ptr(state.ecs, camera, cid, 0)
     assert_true(addr != 0)
@@ -196,6 +232,14 @@ def main() raises:
     assert_equal(_choice(state, light, ids.light_cid, 0), UInt32(2))
     assert_equal(_choice(state, light, ids.env_cid, 0), UInt32(2))
     assert_equal(_choice(state, light, ids.env_cid, 8), UInt32(1))
+    cursor = state.undo.cursor
+    assert_true(not command(state, frame, CMD_SET_FIELD_F32, ids.env_cid, 1, 0, 361))
+    assert_true(not command(state, frame, CMD_SET_FIELD_F32, ids.env_cid, 2, 0, -91))
+    assert_true(not command(state, frame, CMD_SET_FIELD_F32, ids.env_cid, 3, 0, -1))
+    assert_true(not command(state, frame, CMD_SET_FIELD_F32, ids.env_cid, 4, 0, -33))
+    assert_equal(state.undo.cursor, cursor)
+    assert_true(command(state, frame, CMD_SET_FIELD_F32, ids.env_cid, 2, 0, -90))
+    assert_equal(_value(state, light, ids.env_cid, 2), Float32(-90))
 
     # Color picker editing is staged until Apply. The bus writes all channels together.
     for i in range(256):
