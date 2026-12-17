@@ -136,7 +136,7 @@ struct SnapshotValResult(TrivialRegisterPassable):
     var sparse_sec_cnt: UInt32
     var rel_type_cnt: UInt32
     var rel_edge_cnt: UInt32
-    var pad0: UInt32
+    var render_ents: UInt32
 
     @staticmethod
     @always_inline
@@ -277,6 +277,7 @@ def _snapshot_validate_pass1(
     var arch_hdr_offs = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch_hdr_arr.unsafe_ptr()))
     var scan_off: UInt64 = 32
     var sum_ents: UInt64 = 0
+    var render_ents: UInt32 = 0
     var new_archs_needed = 0
     var max_src_idx: UInt32 = 0
 
@@ -305,6 +306,11 @@ def _snapshot_validate_pass1(
         sum_ents += UInt64(n_ent_u32)
         if sum_ents > UInt64(total_ents_hdr):
             return SnapshotValResult.err(-3)
+
+        if exact_handles and n_ent_u32 > 0 and (w0 & COMP_RENDER) != 0:
+            if (src_col_mask & UInt16(1 << COL_GPU_SLOT)) == 0:
+                return SnapshotValResult.err(-5)
+            render_ents += n_ent_u32
 
         var desc_bytes = UInt64((h_blobs + c_blobs) * 4)
         if desc_bytes > buf_bytes - scan_off:
@@ -367,7 +373,8 @@ def _snapshot_validate_pass1(
                     return SnapshotValResult.err(-3)
                 scan_off += ab
 
-            if not replace_existing and _find_archetype_256(world, w0 | migrate_add_mask, w1, w2, w3, pf_s) < 0:
+        if not replace_existing and (exact_handles or n_ent_u32 > 0):
+            if _find_archetype_256(world, w0 | migrate_add_mask, w1, w2, w3, pf_s) < 0:
                 new_archs_needed += 1
 
     if sum_ents != UInt64(total_ents_hdr):
@@ -491,7 +498,7 @@ def _snapshot_validate_pass1(
     _ = arch_hdr_arr.unsafe_ptr()
     return SnapshotValResult(
         0, Int32(arch_cnt), total_ents_hdr, saved_epoch, section_flags,
-        max_src_idx, sparse_sec_cnt, rel_type_cnt, rel_edge_cnt, 0,
+        max_src_idx, sparse_sec_cnt, rel_type_cnt, rel_edge_cnt, render_ents,
     )
 
 

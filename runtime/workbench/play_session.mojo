@@ -11,7 +11,7 @@ from ecs.slab import (
     slab_col_f32, slab_has_col, slab_header,
 )
 from ecs.world import (
-    EcsWorld, ecs_get_telemetry, ecs_is_alive, ecs_mark_all_sim_dirty,
+    EcsWorld, ecs_get_telemetry, ecs_is_alive, ecs_mark_all_sim_dirty, ecs_propagate_waves,
     ecs_set_local_pos, ecs_world_destroy, ecs_world_snapshot_save,
 )
 from math.vec import TileF32, Vec3f
@@ -362,7 +362,8 @@ def camera_changed(state: EditorWorldState, cam: MsceneCamera) -> Bool:
     )
 
 
-def _mark_saved(mut state: EditorWorldState):
+def _mark_saved(mut state: EditorWorldState, epoch: UInt32):
+    state.document.saved_epoch = epoch
     state.document.saved = current_revision(state.undo)
     state.document.saved_flags = state.document.flags()
     state.document.saved_camera = build_mscene_camera(state)
@@ -382,6 +383,14 @@ def scene_save_mscene_path(
         return VFS_ERR_NULL
     var io_tbl = Pointer[HostIoTable, ImmutAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
 
+    # A Save command may run before the next frame propagates a parent's transform.
+    _ = ecs_propagate_waves(state.ecs, True)
+    # Idle ticks advance the live change clock. Keep the saved ECS revision's epoch
+    # stable across repeated saves without rewinding that clock.
+    var header = state.ecs.copy()
+    if state.document.saved_epoch != 0 and current_revision(state.undo) == state.document.saved:
+        header.change_epoch = state.document.saved_epoch
+
     # Capture ECS binary snapshot payload into temporary PAL buffer
     var snap_cap: UInt64 = PIE_DEFAULT_SNAP_BYTES
     var snap_ptr: UInt64 = 0
@@ -392,7 +401,7 @@ def scene_save_mscene_path(
             editor_set_status(state, "Save failed: OOM", LOG_ERR)
             return VFS_ERR_ALLOC
         snap_ptr = UInt64(Int(mem.value()))
-        snap_len = ecs_world_snapshot_save(state.ecs, snap_ptr, snap_cap, True)
+        snap_len = ecs_world_snapshot_save(header, snap_ptr, snap_cap, True)
         if snap_len > 0:
             break
         free_fn(mem.value(), snap_cap)
@@ -443,7 +452,7 @@ def scene_save_mscene_path(
     if rc == VFS_OK:
         undo_seal_coalesce(state.undo)
         if not recovery:
-            _mark_saved(state)
+            _mark_saved(state, header.change_epoch)
     editor_set_status(state, "Scene saved" if rc == VFS_OK else "Save failed", LOG_INFO if rc == VFS_OK else LOG_ERR)
     return rc
 
@@ -492,7 +501,7 @@ def scene_load_mscene_path(
         state.undo.entries[i].other_document = state.document
         state.undo.entries[i].other_camera = build_mscene_camera(state)
         var cam = view.header.camera
-        cam.dist = min(max(cam.dist, Float32(1.5)), Float32(45.0))
+        cam.dist = min(max(cam.dist, Float32(0.5)), Float32(250.0))
         restore_scene_camera(state, cam)
         frame.sirius_guiding_enabled = 1 if (view.header.sirius_flags & MSCENE_SIRIUS_GUIDING) != 0 else 0
         state.document.guiding = frame.sirius_guiding_enabled
@@ -500,7 +509,7 @@ def scene_load_mscene_path(
         state.tree_selection.clear()
         state.selected_entity_id = state.ecs.root_entity_id
         if not recovery:
-            _mark_saved(state)
+            _mark_saved(state, state.ecs.change_epoch)
         state.layout_dirty = 1
         editor_set_status(state, "Scene opened")
     else:

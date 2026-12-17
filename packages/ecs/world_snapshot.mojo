@@ -20,6 +20,7 @@ from ecs.slab import (
     slab_header,
     slab_has_col,
     slab_col_entity_ids,
+    slab_col_u32,
     slab_col_byte_offset,
     slab_blob_col_addr,
     cold_slab_col_addr,
@@ -358,6 +359,7 @@ def ecs_world_snapshot_load(
     and the exact-handle duplicate check. Allocation failures during pass 2 can leave a partial load.
     - Pass 1 (_snapshot_validate_pass1) validates every header, schema parity, budget, and bound with ZERO mutation.
     - Pass 2 restores planar, hot blobs, cold blobs, SparsePools, Relations, Hierarchy depth buckets, and change_epoch.
+    - Exact snapshots preserve empty archetypes and validated GPU slot identities.
     """
     var val = _snapshot_validate_pass1(world, in_buf_addr, buf_bytes, migrate_add_mask, replace_existing)
     if val.rc < 0:
@@ -368,17 +370,22 @@ def ecs_world_snapshot_load(
     var ent_map_ptr: UInt64 = 0
     var ent_map_bytes: UInt64 = 0
     if has_ent_ids and val.max_src_idx > 0:
-        ent_map_bytes = _round_page_4k(UInt64(Int(val.max_src_idx) + 1) * 8)
+        # Append a zeroed slot-to-handle permutation for exact snapshots.
+        ent_map_bytes = _round_page_4k((UInt64(val.max_src_idx) + 1 + UInt64(val.render_ents)) * 8)
         ent_map_ptr = _alloc_raw(alloc_fn, ent_map_bytes)
         if ent_map_ptr == 0:
             return -4
         _zero_u64_aligned(ent_map_ptr, ent_map_bytes)
 
     var ent_map = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(ent_map_ptr))
-    # Atomic duplicate-index rejection BEFORE any world mutation when SNAP_FLAG_EXACT_HANDLES is set
+    # Validate both identities before replacing a live world. Column spans
+    # were bounds-checked in pass 1 and every handle has a nonzero index.
+    var slot_owners = ent_map
     if exact_handles and ent_map_ptr != 0:
+        slot_owners = ent_map.unsafe_offset(Int(val.max_src_idx) + 1)
         var chk_off: UInt64 = 32
         for _ in range(Int(val.arch_cnt)):
+            var render = (_read_u64_align4(in_buf_addr + chk_off) & COMP_RENDER) != 0
             var cn = Int(_read_u32(in_buf_addr + chk_off + 40))
             var cm = _read_u16(in_buf_addr + chk_off + 44)
             var ch = Int(_read_u8(in_buf_addr + chk_off + 46))
@@ -387,6 +394,8 @@ def ecs_world_snapshot_load(
             var cc_desc = ch_desc + UInt64(ch * 4)
             chk_off = cc_desc + UInt64(cc * 4)
             if cn > 0:
+                var lower = Int(pop_count(cm & UInt16((1 << COL_GPU_SLOT) - 1)))
+                var slots = in_buf_addr + chk_off + UInt64(cn * (8 + 4 * lower))
                 for k in range(cn):
                     var raw_e = _read_u64_align4(in_buf_addr + chk_off + UInt64(k * 8))
                     var sidx = Int(entity_index(raw_e))
@@ -394,6 +403,12 @@ def ecs_world_snapshot_load(
                         free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(ent_map_ptr)), ent_map_bytes)
                         return -5
                     ent_map[unsafe_offset=sidx] = raw_e
+                    if render:
+                        var slot = _read_u32(slots + UInt64(k * 4))
+                        if slot >= val.render_ents or slot_owners[unsafe_offset=Int(slot)] != 0:
+                            free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(ent_map_ptr)), ent_map_bytes)
+                            return -5
+                        slot_owners[unsafe_offset=Int(slot)] = raw_e
                 chk_off += UInt64(cn * 8) + UInt64(cn * Int(pop_count(cm)) * 4)
                 for b in range(ch):
                     chk_off += _align_up_4(UInt64(cn) * UInt64(_read_u16(in_buf_addr + ch_desc + UInt64(b * 4) + 2)))
@@ -436,10 +451,17 @@ def ecs_world_snapshot_load(
             if world.comp_descs()[unsafe_offset=cid].name_hash == 0:
                 _ = ecs_register_component_at_id(world, alloc_fn, cid, UInt64(cid + 0x6000), eb, 8, STORAGE_TABLE_COLD, 0, 0, 0, 0, 0, free_fn)
 
+        # Exact snapshots preserve even empty archetypes in their original order.
+        if n_ent == 0 and not exact_handles:
+            continue
+        var dst_w0 = w0 | migrate_add_mask
+        var arch_idx = _find_or_create_archetype_256(world, dst_w0, w1, w2, w3, pf_pair)
+        if arch_idx < 0:
+            if ent_map_ptr != 0:
+                free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(ent_map_ptr)), ent_map_bytes)
+            return -4
         if n_ent == 0:
             continue
-
-        var dst_w0 = w0 | migrate_add_mask
         if (dst_w0 & COMP_HIERARCHY) != 0:
             any_hierarchy = True
         var src_eids_off = off
@@ -458,12 +480,6 @@ def ecs_world_snapshot_load(
             and (world.comp_hook_mask_lo & dst_w0) == 0
             and not _mask_has_hi_on_add_hook(world, w1, w2, w3)
         )
-        var arch_idx = _find_or_create_archetype_256(world, dst_w0, w1, w2, w3, pf_pair)
-        if arch_idx < 0:
-            if ent_map_ptr != 0:
-                free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(ent_map_ptr)), ent_map_bytes)
-            return -4
-
         var spawned_eids_bytes = _round_page_4k(UInt64(n_ent * 8))
         var spawned_eids_ptr = _alloc_raw(alloc_fn, spawned_eids_bytes)
         if spawned_eids_ptr == 0:
@@ -671,6 +687,14 @@ def ecs_world_snapshot_load(
         world.free_count = 0
         var ents_fix = world.entities()
         var fl = world.free_list()
+        # Spawning allocates slots in archetype order. Restore the validated
+        # permutation once all owners exist, unless migration added renderers.
+        if world.active_gpu_count == val.render_ents:
+            for slot in range(Int(val.render_ents)):
+                var eid = slot_owners[unsafe_offset=slot]
+                var rec = ents_fix[unsafe_offset=Int(entity_index(eid))]
+                world.gpu_slot_owners()[unsafe_offset=slot] = eid
+                slab_col_u32(rec.slab_ptr, COL_GPU_SLOT)[unsafe_offset=Int(rec.row_in_slab)] = UInt32(slot)
         for i in range(1, Int(world.next_entity_index)):
             var er = ents_fix[unsafe_offset=i]
             if not er.is_alive():
