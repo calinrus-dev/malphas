@@ -6,6 +6,10 @@ from abi.host import (
     MOD_CTRL, MOUSE_LEFT, MOUSE_RELEASE_BIT, VK_CAP_REBAR, FrameState, InputEvent, VkCaps,
 )
 from ecs.world import ecs_get_telemetry
+from scene.scene_components import PRIM_CAMERA, PRIM_POINT_LIGHT
+from workbench.commands import (
+    CMD_FLAG_HAS_X, CMD_SET_SCENE_ICONS, CMD_SPAWN_PRIMITIVE, EditorCommand, editor_dispatch_command,
+)
 from renderer.planner import project_world_to_screen
 from test_core import (
     _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end,
@@ -171,6 +175,47 @@ def main() raises:
     assert_equal(state.ecs.cam_pitch, Float32(0.17))
     assert_equal(state.ecs.cam_yaw, Float32(-0.22))
     assert_equal(state.pending_pick_click, UInt32(0))
+    # In a narrow viewport the Icons switch stays clear of the grid and orbit controls.
+    click(state, frame, vx + 27, vy + 20)
+    assert_true(state.grid_visible)
+    assert_true(not state.scene_icons)
+    var icons = EditorCommand.make(CMD_SET_SCENE_ICONS)
+    icons.arg0 = 2
+    assert_true(not editor_dispatch_command(state, frame, icons, _test_alloc_pages, _test_free_pages).ok)
+    icons.arg0 = 1
+    assert_true(editor_dispatch_command(state, frame, icons, _test_alloc_pages, _test_free_pages).ok)
+    assert_true(state.scene_icons)
+    frame.fb_width = 720
+    send(state, frame, EVENT_POINTER_MOV, 0)
+    click(state, frame, Float32(frame.vp_x + frame.vp_w) - 200, Float32(frame.vp_y) + 20)
+    assert_true(state.scene_icons and not state.grid_visible)
+    click(state, frame, Float32(frame.vp_x + frame.vp_w) - 200, Float32(frame.vp_y) + 20)
+    frame.fb_width = 1280
+    frame.fb_height = 720
+    var add = EditorCommand.make(CMD_SPAWN_PRIMITIVE)
+    add.flags = CMD_FLAG_HAS_X
+    add.arg0 = PRIM_POINT_LIGHT
+    add.f0 = -1.5
+    assert_true(editor_dispatch_command(state, frame, add, _test_alloc_pages, _test_free_pages).ok)
+    var light = state.selected_entity_id
+    add.arg0 = PRIM_CAMERA
+    add.f0 = 1.5
+    assert_true(editor_dispatch_command(state, frame, add, _test_alloc_pages, _test_free_pages).ok)
+    var camera = state.selected_entity_id
+    var serial = state.undo.serial
+    send(state, frame, EVENT_POINTER_MOV, 0)
+    for target in [light, camera]:
+        var pose = ecs_get_telemetry(state.ecs, target)
+        var projected = project_world_to_screen(state.last_cam, pose.world_x, pose.world_y, pose.world_z,
+            Float32(frame.vp_x), Float32(frame.vp_y), Float32(frame.vp_w), Float32(frame.vp_h))
+        assert_true(projected.visible)
+        click(state, frame, projected.sx - 17, projected.sy - 17)
+        assert_equal(state.selected_entity_id, target)
+        assert_equal(state.inspector_section, UInt32(2 if target == light else 3))
+        assert_equal(state.pending_pick_click, UInt32(0))
+    assert_equal(state.undo.serial, serial)
+    frame.fb_width = 800
+    frame.fb_height = 600
     state.mode = EDITOR_MODE_PLAY
     click(state, frame, vx + vw - 200, vy + 20)
     assert_true(state.grid_visible)

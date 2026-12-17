@@ -38,7 +38,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C706861731D
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C706861731E
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x6869657261726304
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
@@ -475,6 +475,7 @@ struct EditorWorldState(Copyable, Movable):
     var inspector_input: InspectorInput
     var previous_orbit: MsceneCamera
     var has_previous_orbit: Bool
+    var scene_icons: Bool
     var grid_visible: Bool
     var snap_enabled: Bool
     var snap_level: UInt32
@@ -628,6 +629,7 @@ struct EditorWorldState(Copyable, Movable):
         self.inspector_input = InspectorInput()
         self.previous_orbit = MsceneCamera.default()
         self.has_previous_orbit = False
+        self.scene_icons = True
         self.grid_visible = True
         self.snap_enabled = False
         self.snap_level = 1

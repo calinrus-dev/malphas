@@ -105,6 +105,7 @@ from workbench.gizmos import (
 from workbench.inspector import draw_inspector_panel
 from workbench.color_dialog import draw_color_dialog
 from workbench.profiler_overlay import draw_profiler_overlay
+from workbench.viewport_icons import draw_viewport_icons
 from workbench.project_systems import sync_project, tick_project
 from workbench.play_session import (
     build_mscene_camera, pie_destroy,
@@ -603,6 +604,8 @@ def step_workbench_world(
             aspect, state.ecs.cam_yaw, state.ecs.cam_pitch, state.ecs.cam_dist,
             state.ecs.cam_target_x, state.ecs.cam_target_y, state.ecs.cam_target_z,
         )
+    if not modal:
+        draw_viewport_icons(state, frame, vp, alloc_fn, free_fn)
     gizmo_interact_and_draw(state, frame, vp, alloc_fn, free_fn)
     if state.pie_bounds:
         pie_draw_physics_debug_wireframe(state, vp)
