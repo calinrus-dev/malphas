@@ -29,6 +29,7 @@
 #include "malphas_abi.h"
 #include "pal_ai.h"
 #include "pal_audio.h"
+#include "pal_file.h"
 #include "pal_bench.h"
 #include "pal_jobs.h"
 #if defined(__APPLE__)
@@ -119,26 +120,6 @@ static int32_t host_read_file(const char* path, void* out_buf, uint64_t max_byte
     close(fd);
     *out_size = off;
     return (off == fsz) ? 0 : -4;
-}
-
-static int32_t host_write_file(const char* path, const void* data, uint64_t size_bytes, uint32_t flags) {
-    (void)flags;
-    if (!path || path[0] == '\0' || (!data && size_bytes > 0ULL)) return -1;
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd < 0) return -1;
-    const uint8_t* src = (const uint8_t*)data;
-    uint64_t off = 0ULL;
-    while (off < size_bytes) {
-        const size_t chunk = (size_bytes - off > 65536ULL) ? 65536u : (size_t)(size_bytes - off);
-        ssize_t w = write(fd, src + off, chunk);
-        if (w < 0) {
-            if (errno == EINTR) continue;
-            close(fd);
-            return -2;
-        }
-        off += (uint64_t)w;
-    }
-    return (close(fd) == 0) ? 0 : -3;
 }
 
 /* Hot-Reloadable Freestanding Core Module (mtime + schema_hash validated) */
@@ -387,7 +368,7 @@ int main(int argc, char** argv) {
     MalphasHostIoTable io_table = {0};
     MalphasVkRuntime   vk_rt;
     io_table.read_file  = host_read_file;
-    io_table.write_file = host_write_file;
+    io_table.write_file = malphas_write_file;
     MalphasAudioHost* audio_host = pal_audio_attach(&io_table);
     frame.io_table_ptr  = (uint64_t)(uintptr_t)&io_table;
     frame.dpi_scale     = 1.0f;

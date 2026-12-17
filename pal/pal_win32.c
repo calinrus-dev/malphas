@@ -8,6 +8,7 @@
 #include "malphas_abi.h"
 #include "pal_ai.h"
 #include "pal_audio.h"
+#include "pal_file.h"
 #include "pal_bench.h"
 #include "vk_bootstrap.h"
 
@@ -91,25 +92,6 @@ static int32_t host_read_file(const char* path, void* out_buf, uint64_t max_byte
     CloseHandle(h);
     *out_size = off;
     return (off == fsz) ? 0 : -4;
-}
-
-static int32_t host_write_file(const char* path, const void* data, uint64_t size_bytes, uint32_t flags) {
-    (void)flags;
-    if (!path || path[0] == '\0' || (!data && size_bytes > 0ULL)) return -1;
-    HANDLE h = CreateFileA(path, GENERIC_WRITE, 0u, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) return -1;
-    const uint8_t* src = (const uint8_t*)data;
-    uint64_t off = 0ULL;
-    while (off < size_bytes) {
-        const DWORD chunk = (size_bytes - off > 0x40000000ULL) ? 0x40000000u : (DWORD)(size_bytes - off);
-        DWORD put = 0u;
-        if (!WriteFile(h, src + off, chunk, &put, NULL) || put == 0u) {
-            CloseHandle(h);
-            return -2;
-        }
-        off += (uint64_t)put;
-    }
-    return CloseHandle(h) ? 0 : -3;
 }
 
 /* =========================================================================
@@ -390,7 +372,7 @@ int main(int argc, char** argv) {
     g_win32.dpi_scale = 1.0f;
 
     io_table.read_file  = host_read_file;
-    io_table.write_file = host_write_file;
+    io_table.write_file = malphas_write_file;
     MalphasAudioHost* audio_host = pal_audio_attach(&io_table);
     frame.io_table_ptr  = (uint64_t)(uintptr_t)&io_table;
     frame.dpi_scale     = 1.0f;

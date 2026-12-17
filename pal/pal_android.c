@@ -14,6 +14,7 @@
 
 #include "pal_android.h"
 #include "pal_audio.h"
+#include "pal_file.h"
 #include "pal_jobs.h"
 
 #define ANDROID_EVENT_CAP 64u
@@ -79,16 +80,6 @@ static int32_t android_read_file(const char* path, void* out_buf, uint64_t max_b
     return (got == (size_t)fsz) ? 0 : -3;
 }
 
-static int32_t android_write_file(const char* path, const void* data, uint64_t size_bytes, uint32_t flags) {
-    (void)flags;
-    if (!path || path[0] == '\0' || (!data && size_bytes > 0ULL)) return -1;
-    FILE* f = fopen(path, "wb");
-    if (!f) return -1;
-    const size_t put = (size_bytes > 0ULL) ? fwrite(data, 1u, (size_t)size_bytes, f) : 0u;
-    const int rc = fclose(f);
-    return (put == (size_t)size_bytes && rc == 0) ? 0 : -2;
-}
-
 static int32_t android_init_host(
     MalphasHostTable*  host,
     MalphasVkCaps*     vk_caps,
@@ -139,7 +130,7 @@ MALPHAS_EXPORT MalphasAndroidApp* malphas_android_create(
     app->dpi_scale = 1.0f;
 
     app->io_table.read_file  = android_read_file;
-    app->io_table.write_file = android_write_file;
+    app->io_table.write_file = malphas_write_file;
     malphas_job_pool_init();
     app->audio_host = pal_audio_attach(&app->io_table);
 
