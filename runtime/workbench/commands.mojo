@@ -68,6 +68,7 @@ from scene.scene_components import (
     SceneLight,
     ecs_spawn_primitive,
     rhi_register_scene_components,
+    rhi_lookup_scene_comp_ids,
 )
 from anim_runtime.skin_anim_graph import SKIN_BONE_AUTO, SKIN_IK_LOOK_AT, SKIN_IK_TWO_BONE
 from anim_runtime.skin_runtime import (
@@ -83,6 +84,7 @@ from anim_runtime.skin_runtime import (
 )
 from ui.ui import ui_set_theme
 from vfs.vfs import VFS_OK
+from workbench.inspector_values import choice_count, choice_default, has_numeric_defaults, numeric_default, write_choice
 from workbench.play_session import (
     pie_enter,
     pie_stop,
@@ -150,6 +152,8 @@ comptime CMD_AUDIO_BAKE_FDTD: UInt16 = 26
 comptime CMD_SPAWN_PRIMITIVE: UInt16 = 27
 comptime CMD_ATTACH_SCENE_COMP: UInt16 = 28
 comptime CMD_SET_ANIM: UInt16 = 29
+comptime CMD_SET_SCENE_CHOICE: UInt16 = 40
+comptime CMD_RESET_PROPERTIES: UInt16 = 41
 
 comptime CMD_FLAG_HAS_X: UInt8 = 1 << 0
 comptime CMD_FLAG_HAS_Y: UInt8 = 1 << 1
@@ -224,6 +228,7 @@ def _cmd_is_scene_mutation(kind: UInt16) -> Bool:
     return (
         kind == CMD_SPAWN or kind == CMD_SPAWN_CHILD or kind == CMD_DUPLICATE
         or kind == CMD_SPAWN_PRIMITIVE or kind == CMD_ATTACH_SCENE_COMP
+        or kind == CMD_SET_SCENE_CHOICE or kind == CMD_RESET_PROPERTIES
         or kind == CMD_DELETE or kind == CMD_SET_TRANSFORM or kind == CMD_SET_FIELD_F32
         or kind == CMD_TOGGLE_VELOCITY or kind == CMD_TOGGLE_DATA or kind == CMD_CYCLE_MATERIAL
         or kind == CMD_SET_VISIBILITY or kind == CMD_LOAD_SCENE or kind == CMD_SAVE_SCENE
@@ -461,6 +466,37 @@ def editor_dispatch_command(
             _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, cmd.merge_key)
         state.layout_dirty = 1
         return CommandResult.success(eid, entity_index(eid))
+
+    if cmd.kind == CMD_SET_SCENE_CHOICE or cmd.kind == CMD_RESET_PROPERTIES:
+        var cid = Int(cmd.arg0)
+        var ids = rhi_lookup_scene_comp_ids(state.ecs)
+        var first = 0
+        var count = 0
+        if not has_numeric_defaults(cid, ids) or not ecs_get_component_field_range(state.ecs, cid, first, count):
+            return CommandResult.fail()
+        var changed = False
+        for i in range(count):
+            var fd = state.ecs.field_descs()[unsafe_offset=first + i]
+            var options = choice_count(cid, ids, fd)
+            if cmd.kind == CMD_SET_SCENE_CHOICE:
+                if i == Int(cmd.arg1) and Int(cmd.flags) < options:
+                    changed = write_choice(state.ecs, eid, cid, i, UInt32(cmd.flags))
+                continue
+            var addr = _cmd_field_ptr(state.ecs, eid, cid, fd)
+            if addr == 0 or (fd.flags & FIELD_FLAG_UI_READONLY) != 0:
+                continue
+            if fd.dtype_code == DTYPE_F32:
+                var value = numeric_default(cid, ids, fd)
+                if Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(addr))[] != value:
+                    changed |= _cmd_write_field_f32(state.ecs, eid, cid, i, value)
+            elif options > 0 and Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(addr))[] < UInt32(options):
+                changed |= write_choice(state.ecs, eid, cid, i, choice_default(cid, ids))
+        if not changed:
+            return CommandResult.fail()
+        if state.mode == EDITOR_MODE_EDIT:
+            _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, 0)
+        state.layout_dirty = 1
+        return CommandResult.success(eid)
 
     if cmd.kind == CMD_SET_FIELD_F32:
         if not _cmd_write_field_f32(state.ecs, eid, Int(cmd.arg0), Int(cmd.arg1), cmd.f0):

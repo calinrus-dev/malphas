@@ -4,7 +4,7 @@ from ecs.registry import FieldDesc
 from ui.ui import UiContext, UiRect, ui_measure_bytes_ctx, ui_measure_text_ctx, ui_tooltip
 from workbench.state_fmt import fmt_str, ui_label_bytes
 from scene.scene_components import (
-    LIGHT_KIND_AREA, LIGHT_KIND_DIRECTIONAL, LIGHT_KIND_POINT, LIGHT_KIND_SPOT,
+    SceneCompIds, LIGHT_KIND_AREA, LIGHT_KIND_DIRECTIONAL, LIGHT_KIND_POINT, LIGHT_KIND_SPOT,
     PROJ_ORTHOGRAPHIC, PROJ_PERSPECTIVE, SKY_MODE_ATMOSPHERE, SKY_MODE_DUSK,
     SKY_MODE_STUDIO, TONEMAP_ACES, TONEMAP_AGX, TONEMAP_NEUTRAL,
 )
@@ -71,3 +71,48 @@ def draw_tree_name(
     fmt_str(ptr, n, 64, "...")
     ui_label_bytes(ctx, area, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ptr)), n, color, th.font_sm)
     _ = buf.unsafe_ptr()
+
+
+def inspector_field_name(fd: FieldDesc, out_buf: Pointer[UInt8, MutUntrackedOrigin]) -> Int:
+    var written = 0
+    if field_named(fd, "proj_kind"): fmt_str(out_buf, written, 31, "Projection")
+    elif field_named(fd, "kind"): fmt_str(out_buf, written, 31, "Light type")
+    elif field_named(fd, "fov_deg"): fmt_str(out_buf, written, 31, "Field of view (deg)")
+    elif field_named(fd, "tonemap_mode"): fmt_str(out_buf, written, 31, "Tone mapping")
+    elif field_named(fd, "exposure_ev100"): fmt_str(out_buf, written, 31, "Exposure (EV100)")
+    elif field_named(fd, "sun_elevation_deg"): fmt_str(out_buf, written, 31, "Sun height (deg)")
+    elif field_named(fd, "sun_azimuth_deg"): fmt_str(out_buf, written, 31, "Sun angle (deg)")
+    elif field_named(fd, "yaw"): fmt_str(out_buf, written, 31, "Yaw (rad)")
+    elif field_named(fd, "pitch"): fmt_str(out_buf, written, 31, "Pitch (rad)")
+    elif field_named(fd, "range"): fmt_str(out_buf, written, 31, "Range (m)")
+    elif field_named(fd, "near_z"): fmt_str(out_buf, written, 31, "Near clip (units)")
+    elif field_named(fd, "far_z"): fmt_str(out_buf, written, 31, "Far clip (units)")
+    elif field_named(fd, "ortho_height"): fmt_str(out_buf, written, 31, "Ortho height (units)")
+    elif field_named(fd, "dist"): fmt_str(out_buf, written, 31, "Distance (units)")
+    elif field_named(fd, "sky_mode"): fmt_str(out_buf, written, 31, "Sky")
+    if written > 0:
+        return written
+    var n = min(Int(fd.name_len), 24)
+    for i in range(n):
+        var ch = fd.name_byte(i)
+        if ch == 95:
+            ch = 32
+        elif i == 0 and ch >= 97 and ch <= 122:
+            ch -= 32
+        out_buf[unsafe_offset=i] = ch
+    out_buf[unsafe_offset=n] = 0
+    return n
+
+
+@always_inline
+def inspector_section_title(cid: Int, cids: SceneCompIds) -> String:
+    if cid == 0: return String("Local position (units)")
+    if cid == 1: return String("Velocity (units/s)")
+    if cid == 2: return String("World (read only)")
+    if cid == 3: return String("Scale / appearance")
+    if cid == cids.light_cid: return String("Light")
+    if cid == cids.material_cid: return String("Surface properties")
+    if cid == cids.camera_cid: return String("Camera")
+    if cid == cids.env_cid: return String("Environment")
+    if cid == cids.animator_cid: return String("Animation")
+    return String("")

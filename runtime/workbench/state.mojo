@@ -16,6 +16,7 @@ from ui.ui import (
     ui_set_theme,
 )
 from workbench.asset_catalog import AssetShelf
+from workbench.inspector_input import InspectorInput
 from workbench.state_fmt import (
     fmt_str,
     fmt_string,
@@ -30,7 +31,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C706861730B
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C706861730C
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x6869657261726304
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
@@ -414,7 +415,7 @@ struct EditorWorldState(Copyable, Movable):
     var ecs: EcsWorld
     var skin: SkinRuntime
     var inspector_entity: UInt64
-    var position_text_changed: Bool
+    var inspector_input: InspectorInput
 
     def __init__(out self):
         self.schema_hash = WORKBENCH_SCHEMA_HASH
@@ -534,7 +535,7 @@ struct EditorWorldState(Copyable, Movable):
         self.ecs = EcsWorld.empty()
         self.skin = SkinRuntime.empty()
         self.inspector_entity = INVALID_ENTITY
-        self.position_text_changed = False
+        self.inspector_input = InspectorInput()
 
 
 @always_inline
