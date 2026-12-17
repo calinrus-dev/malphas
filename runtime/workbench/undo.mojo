@@ -163,19 +163,8 @@ def _capture_snapshot_into(
     mut buf_cap: UInt64,
     mut out_len: UInt64,
 ) -> Bool:
-    """
-    Captures exact-handle binary snapshot into a reusable PAL buffer, growing 2x if needed.
-    A grown buffer replaces (buf_ptr, buf_cap) only after a successful snapshot; on failure
-    the caller's buffer is untouched and still owned by the caller.
-    """
-    if buf_ptr != 0 and buf_cap > 0:
-        var written = ecs_world_snapshot_save(world, buf_ptr, buf_cap, True)
-        if written > 0:
-            out_len = written
-            return True
-    var cap = UNDO_DEFAULT_SNAP_BYTES
-    while cap <= buf_cap and buf_ptr != 0:
-        cap *= 2
+    """Publish only complete snapshots. A short write can already have changed the header."""
+    var cap = max(UNDO_DEFAULT_SNAP_BYTES, buf_cap)
     while cap <= UNDO_MAX_SNAP_BYTES:
         var mem = alloc_fn(cap, 64)
         if not mem:
@@ -238,12 +227,12 @@ def undo_capture_baseline(
     free_fn: FreePagesFn,
 ) -> Bool:
     """Resets stack and captures the initial baseline world snapshot at cursor 0."""
-    undo_destroy(stack, free_fn)
     var buf_ptr: UInt64 = 0
     var buf_cap: UInt64 = 0
     var byte_len: UInt64 = 0
     if not _capture_snapshot_into(world, alloc_fn, free_fn, buf_ptr, buf_cap, byte_len):
         return False
+    undo_destroy(stack, free_fn)
     stack.entries[0] = UndoEntry(buf_ptr, buf_cap, byte_len, selected_eid, 0, stack.serial, 0)
     stack.count = 1
     stack.cursor = 0

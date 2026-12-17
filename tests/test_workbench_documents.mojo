@@ -6,7 +6,8 @@ from abi.host import (
     KEY_ESC, MOD_CTRL, MOUSE_LEFT, MOUSE_RELEASE_BIT, VK_CAP_REBAR, FrameState,
     HostIoTable, InputEvent, VkCaps,
 )
-from ecs.archetype import entity_index
+from ecs.archetype import entity_index, INVALID_ENTITY
+from ecs.slab import COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD, COMP_DATA
 from ecs.slab import COL_PACKED_META, slab_col_u32, unpack_material_id
 from ecs.world import ecs_get_telemetry, ecs_set_local_pos
 from test_core import (
@@ -15,19 +16,64 @@ from test_core import (
 )
 from ui.ui import UIPrimitive
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
-from workbench.commands import CMD_LOAD_SCENE, CMD_SAVE_SCENE, EditorCommand, editor_dispatch_command
+from workbench.commands import (
+    CMD_DELETE, CMD_LOAD_SCENE, CMD_SAVE_SCENE, CMD_SRC_AGENT, EditorCommand, editor_dispatch_command,
+)
 from workbench.documents import document_can_close, document_dirty, valid_scene_name, FILE_CONFIRM
 from workbench.play_session import scene_path
 from workbench.undo import undo_apply_undo, undo_apply_redo, undo_push, undo_can_redo, stage_snapshot
-from ecs.world import EcsWorld
+from ecs.world import EcsWorld, ecs_world_init, ecs_world_destroy, ecs_spawn_archetype, ecs_world_snapshot_save
+from workbench.state import CheckpointBank, UNDO_MAX_SNAP_BYTES
+from workbench.undo import checkpoint_save_pre_agent, checkpoint_restore_slot, checkpoint_bank_destroy
 from workbench.state import EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, EDITOR_MODE_PAUSED, EditorWorldState
+
+
+def check_checkpoint_capacity() raises:
+    # Use a larger ECS fixture than the native editor to exercise the actual 4 MiB limit.
+    var world = EcsWorld.empty()
+    assert_equal(ecs_world_init(world, _test_alloc_pages, 0, 100000, _test_free_pages), Int32(0))
+    var bank = CheckpointBank()
+    var mask = COMP_TRANSFORM | COMP_WORLD | COMP_VELOCITY | COMP_DATA
+    var first = ecs_spawn_archetype(world, _test_alloc_pages, _test_free_pages, mask, 0, INVALID_ENTITY, -7, 0, 0)
+    assert_true(first != INVALID_ENTITY)
+    assert_true(checkpoint_save_pre_agent(bank, world, first, 3, 0, _test_alloc_pages, _test_free_pages) != 0)
+    var saved = bank.slots[0]
+    for _ in range(90000):
+        _ = ecs_spawn_archetype(world, _test_alloc_pages, _test_free_pages, mask, 0, INVALID_ENTITY, 1, 0, 0)
+    assert_equal(world.alive_entity_count, UInt32(90001))
+    var probe = _test_alloc_pages(UNDO_MAX_SNAP_BYTES * 2, 64).value()
+    var size = ecs_world_snapshot_save(world, UInt64(Int(probe)), UNDO_MAX_SNAP_BYTES * 2, True)
+    _test_free_pages(probe, UNDO_MAX_SNAP_BYTES * 2)
+    assert_true(size > UNDO_MAX_SNAP_BYTES)
+    assert_equal(checkpoint_save_pre_agent(bank, world, first, 1, 1, _test_alloc_pages, _test_free_pages), UInt32(0))
+    assert_equal(bank.slots[0].id, saved.id)
+    assert_equal(bank.slots[0].buf_ptr, saved.buf_ptr)
+    var selected = INVALID_ENTITY
+    var mode: UInt32 = 0
+    assert_true(checkpoint_restore_slot(bank, 0, world, selected, mode, _test_alloc_pages, _test_free_pages))
+    assert_equal(world.alive_entity_count, UInt32(1))
+    assert_equal(selected, first)
+    assert_equal(mode, UInt32(3))
+    assert_equal(ecs_get_telemetry(world, first).local_x, Float32(-7))
+    checkpoint_bank_destroy(bank, _test_free_pages)
+    ecs_world_destroy(world, _test_free_pages)
 
 
 def main() raises:
     var track = _trk_begin()
+    check_checkpoint_capacity()
     var state = EditorWorldState()
     assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
     var frame = _make_empty_frame()
+    var count = state.ecs.alive_entity_count
+    var blocked = EditorCommand.make(CMD_DELETE, CMD_SRC_AGENT)
+    blocked.entity_id = state.selected_entity_id
+    track[unsafe_offset=5] = 1
+    assert_true(not editor_dispatch_command(state, frame, blocked, _test_alloc_pages, _test_free_pages).ok)
+    track[unsafe_offset=5] = 0
+    assert_equal(state.ai.agent_burst_armed, UInt32(1))
+    assert_equal(state.ecs.alive_entity_count, count)
+
     def file_command(mut s: EditorWorldState, mut f: FrameState, kind: UInt16) -> Bool:
         return editor_dispatch_command(s, f, EditorCommand.make(kind), _test_alloc_pages, _test_free_pages).ok
 

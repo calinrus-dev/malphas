@@ -312,9 +312,11 @@ def editor_dispatch_command(
             return CommandResult.fail(CMD_ERR_PIE_ACTIVE)
         # Auto-capture un-evictable Slot 0 before first agent mutation in a burst
         if is_mut and cmd.kind != CMD_CHECKPOINT_RESTORE and cmd.kind != CMD_UNDO and state.ai.agent_burst_armed != 0:
-            _ = checkpoint_save_pre_agent(
+            if checkpoint_save_pre_agent(
                 state.checkpoints, state.ecs, state.selected_entity_id, state.view_mode, state.now_s, alloc_fn, free_fn
-            )
+            ) == 0:
+                editor_set_status(state, "Edit blocked. Could not capture a recovery checkpoint", LOG_WARN)
+                return CommandResult.fail()
             state.ai.agent_burst_armed = 0
     elif cmd.source == CMD_SRC_HUMAN and is_mut:
         state.ai.agent_burst_armed = 1
