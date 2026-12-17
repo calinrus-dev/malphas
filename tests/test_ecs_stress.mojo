@@ -373,6 +373,41 @@ def test_stress_100k_lifecycle_aba_and_bounded_slabs() raises:
 # =========================================================================
 # 2. Deep 24-Level Hierarchy (10,000+ Nodes), Reparenting, Cycles & Subtrees
 # =========================================================================
+def test_incremental_reparent_updates_render_packets() raises:
+    from renderer.planner import DirtyXformPacket, rhi_pack_dirty_xform_packets
+
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _stress_alloc, 0, 1024, _stress_free), Int32(0))
+    # Separate slabs keep one dirty tile from masking a missed descendant update.
+    var mask = COMP_HIERARCHY | COMP_TRANSFORM | COMP_WORLD | COMP_RENDER
+    var a = ecs_spawn_archetype(w, _stress_alloc, _stress_free, mask | COMP_DATA, 0, INVALID_ENTITY, 10, 0, 0)
+    var b = ecs_spawn_archetype(w, _stress_alloc, _stress_free, mask | COMP_DATA, 0, INVALID_ENTITY, 100, 0, 0)
+    var child = ecs_spawn_archetype(w, _stress_alloc, _stress_free, mask, 0, a, 1, 0, 0)
+    var leaf = ecs_spawn_archetype(w, _stress_alloc, _stress_free, mask | COMP_VELOCITY, 0, child, 2, 0, 0)
+    var bytes = UInt64(4 * size_of[DirtyXformPacket]())
+    var storage = _stress_alloc(bytes, 64).value()
+    var ring = Pointer[DirtyXformPacket, MutUntrackedOrigin](unsafe_from_address=Int(storage))
+    var count = Int(w.archetype_count)
+    _ = ecs_propagate_waves(w, True)
+    assert_equal(rhi_pack_dirty_xform_packets(w.archetypes(), count, ring, 4, 4), UInt32(4))
+    for frame in range(1, 3):
+        assert_equal(rhi_pack_dirty_xform_packets(w.archetypes(), count, ring, 4, 4), UInt32(0))
+        assert_true(ecs_reparent(w, _stress_alloc, _stress_free, child, b if frame == 1 else a))
+        _ = ecs_step_simulation(w, 0.016, UInt64(frame), None, False)
+        var x = Float32(101 if frame == 1 else 11)
+        assert_equal(ecs_get_telemetry(w, child).world_x, x)
+        assert_equal(ecs_get_telemetry(w, leaf).world_x, x + 2)
+        assert_equal(rhi_pack_dirty_xform_packets(w.archetypes(), count, ring, 4, 4), UInt32(2))
+        assert_true(ring[].entity_id != ring[unsafe_offset=1].entity_id)
+        for i in range(2):
+            var packet = ring[unsafe_offset=i]
+            assert_true(packet.entity_id == entity_index(child) or packet.entity_id == entity_index(leaf))
+            assert_equal(packet.c3x, x if packet.entity_id == entity_index(child) else x + 2)
+            assert_equal(packet.sphere_x, packet.c3x)
+    _stress_free(storage, bytes)
+    ecs_world_destroy(w, _stress_free)
+
+
 def test_stress_deep_hierarchy_24_levels_reparent_cycles_and_recursive_despawn() raises:
     comptime LEVELS = 24
     comptime N_ROOTS = 10
