@@ -100,6 +100,18 @@ def main() raises:
     assert_true(ecs_get_telemetry(world, 3).local_x < sphere.local_x)
     assert_true(ecs_get_telemetry(world, 3).local_z > sphere.local_z)
 
+    # Reload against the live world and held A/S keys, then fall back to the old code.
+    var edited = OwnedDLHandle(argv()[2])
+    var reverse = edited.get_function[Int32]("malphas_system_tick")
+    var world_ptr = UInt64(Int(Pointer(to=world)))
+    var input_ptr = UInt64(Int(Pointer(to=keys)))
+    var bits = Pointer(to=dt).unsafe_bitcast[UInt32]()[]
+    var before = ecs_get_telemetry(world, 3).local_x
+    assert_equal(reverse(world_ptr, input_ptr, bits, layout), Int32(0))
+    assert_true(ecs_get_telemetry(world, 3).local_x > before)
+    assert_equal(run(world_ptr, input_ptr, bits, layout), Int32(0))
+    assert_almost_equal(ecs_get_telemetry(world, 3).local_x, before, atol=1e-5)
+
     assert_true(ecs_despawn(world, 2))
     assert_true(ecs_despawn(world, 3))
     tick(world, keys, dt)
