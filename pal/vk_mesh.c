@@ -494,7 +494,7 @@ static int32_t upload_mesh_pool(
             const uint32_t midx = (mi > 0u && final_mats > 0u) ? ((mi - 1u) % final_mats) : 0u;
             uint8_t mf = 0u;
             if ((dst_tex[midx].flags & MALPHAS_MAT_FLAG_ALPHA_MASK) != 0u)  mf |= 1u;
-            if ((dst_tex[midx].flags & MALPHAS_MAT_FLAG_ALPHA_BLEND) != 0u) mf |= 2u;
+            if ((dst_tex[midx].flags & MALPHAS_MAT_FORWARD) != 0u) mf |= 2u;
             r->mesh_alpha_mask[i] = mf;
         }
     }
@@ -690,7 +690,7 @@ void malphas_vk_mesh_seed_pak_instances(MalphasVkRenderer* r, uint32_t fi, uint3
             const GpuMaterialTexInfo16* tinfos = (const GpuMaterialTexInfo16*)(
                 (const uint8_t*)r->buf_materials.mapped + (size_t)MALPHAS_MAX_GPU_MATERIALS * sizeof(GpuMaterial32));
             const uint32_t midx = (rec->material_id - 1u) % r->material_count;
-            if ((tinfos[midx].flags & MALPHAS_MAT_FLAG_ALPHA_BLEND) != 0u) mat_id_out |= 0x80000000u;
+            if ((tinfos[midx].flags & MALPHAS_MAT_FORWARD) != 0u) mat_id_out |= 0x80000000u;
         }
         p->material_id     = mat_id_out;
         p->entity_id       = idx + 1u;

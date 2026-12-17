@@ -60,6 +60,7 @@ MPAK_KIND_MMORP = 9
 MAT_FLAG_ALPHA_MASK = 4
 MAT_FLAG_DOUBLE_SIDED = 8
 MAT_FLAG_ALPHA_BLEND = 16
+MAT_FLAG_TRANSMISSION = 64
 
 GLB_MAGIC = 0x46546C67            # "glTF"
 GLB_VERSION = 2
@@ -97,6 +98,7 @@ class BakedMaterial:
     alpha_cutoff: float = 0.5
     alpha_blend: bool = False
     base_alpha: float = 1.0
+    transmission: float = 0.0
 
 
 @dataclass
@@ -1237,9 +1239,9 @@ def load_gltf_or_glb_instanced(
         trans_ext = mdesc.get("extensions", {}).get("KHR_materials_transmission", {})
         trans_factor = float(trans_ext.get("transmissionFactor", 0.0))
         base_alpha = max(0.0, min(1.0, float(bc[3]) if len(bc) >= 4 else 1.0))
-        if trans_factor > 0.05:
-            base_alpha = min(base_alpha, max(0.08, 1.0 - trans_factor * 0.85))
-        alpha_blend = (alpha_mode == "BLEND") or (trans_factor > 0.05) or (not alpha_mask and base_alpha < 0.98)
+        alpha_blend = alpha_mode == "BLEND"
+        if not (alpha_blend or alpha_mask):
+            base_alpha = 1.0
 
         albedo_mtex: bytes | None = None
         albedo_ktx2 = resolve_tex_ktx2(pbr.get("baseColorTexture"))
@@ -1305,6 +1307,7 @@ def load_gltf_or_glb_instanced(
                 alpha_cutoff=alpha_cutoff,
                 alpha_blend=alpha_blend,
                 base_alpha=base_alpha,
+                transmission=max(0.0, min(1.0, trans_factor)),
             )
         )
     if not materials:
@@ -1895,6 +1898,9 @@ def pack_mat_flags(materials: list[BakedMaterial]) -> bytes:
             fl |= MAT_FLAG_DOUBLE_SIDED
         if mat.alpha_blend:
             fl |= MAT_FLAG_ALPHA_BLEND
+        transmission = max(0, min(255, int(round(mat.transmission * 255.0))))
+        if transmission:
+            fl |= MAT_FLAG_TRANSMISSION | (transmission << 24)
         cutoff_u8 = max(0, min(255, int(round(mat.alpha_cutoff * 255.0))))
         alpha_u8 = max(0, min(255, int(round(mat.base_alpha * 255.0))))
         fl |= (cutoff_u8 << 8) | (alpha_u8 << 16)
@@ -1924,7 +1930,7 @@ def bake_gltf_to_mpak(
         ("manifest.mbak", MPAK_KIND_MANIFEST, pack_manifest(len(meshes), len(materials))),
         ("materials.mmat", MPAK_KIND_MMAT, pack_mmat(materials)),
     ]
-    if any(m.alpha_mask or m.double_sided or m.alpha_blend for m in materials[:MAX_GPU_MATERIALS]):
+    if any(m.alpha_mask or m.double_sided or m.alpha_blend or m.transmission for m in materials[:MAX_GPU_MATERIALS]):
         entries.append(("materials_flags.bin", MPAK_KIND_MAT_FLAGS, pack_mat_flags(materials)))
 
     if instanced and instances:
