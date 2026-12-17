@@ -52,6 +52,7 @@ from ui.ui import (
     ui_icon_button,
     ui_id,
     ui_label,
+    ui_measure_bytes_ctx,
     ui_measure_text_ctx,
     ui_next_rect,
     ui_overlay_begin,
@@ -130,9 +131,9 @@ def compute_dock_layout(
     fb_w: Float32,
     fb_h: Float32,
     theme: UiTheme,
-    mut left_w: Float32,
-    mut right_w: Float32,
-    mut ai_w: Float32,
+    left_w: Float32,
+    right_w: Float32,
+    ai_w: Float32,
     bottom_h: Float32,
     console_h: Float32 = 0.0,
     left_open: Bool = True,
@@ -178,13 +179,7 @@ def compute_dock_layout(
         rw_px *= ratio
         aw_px *= ratio
 
-    if left_open:
-        left_w = lw_px / s
-    if right_open:
-        right_w = rw_px / s
-    if ai_open:
-        ai_w = aw_px / s
-
+    # Constrain the current frame without overwriting preferred dock widths.
     var rem = mid
     var left_panel = empty
     var left_splitter = empty
@@ -260,7 +255,7 @@ def draw_topbar(
     var th = state.ui_ctx.theme
     ui_panel(state.ui_ctx, rect, th.bg_chrome, 0, 0, 0)
     _hairline(state, rect.x, rect.y1() - 1.0, rect.x1(), rect.y1(), th.border_subtle)
-    var sz = th.scaled(28.0)
+    var sz = th.scaled(24.0) if rect.w < th.scaled(1000.0) else th.scaled(28.0)
     var y = rect.y + (rect.h - sz) * 0.5
     var cy = rect.y + rect.h * 0.5
     var x = rect.x + th.pad_md
@@ -306,54 +301,88 @@ def draw_topbar(
         state.layout_dirty = 1
     _vsep(state, x, cy)
 
-    # 3D | 2D | UI scene viewport mode switcher (dispatches CMD_SET_VIEW_MODE)
-    var seg_w = th.scaled(96.0)
-    var vm = state.view_mode
-    if ui_segmented_3(state.ui_ctx, ui_id("tb_vmode"), UiRect(x, y, seg_w, sz), String("3D"), String("2D"), String("UI"), vm):
-        var vcmd = EditorCommand.make(CMD_SET_VIEW_MODE, CMD_SRC_HUMAN); vcmd.arg0 = vm
-        _ = editor_dispatch_command(state, frame, vcmd, alloc_fn, free_fn)
-    x += seg_w
-    _vsep(state, x, cy)
+    if rect.w >= th.scaled(800.0):
+        # 3D | 2D | UI scene viewport mode switcher (dispatches CMD_SET_VIEW_MODE)
+        var seg_w = th.scaled(96.0)
+        var vm = state.view_mode
+        if ui_segmented_3(state.ui_ctx, ui_id("tb_vmode"), UiRect(x, y, seg_w, sz), String("3D"), String("2D"), String("UI"), vm):
+            var vcmd = EditorCommand.make(CMD_SET_VIEW_MODE, CMD_SRC_HUMAN); vcmd.arg0 = vm
+            _ = editor_dispatch_command(state, frame, vcmd, alloc_fn, free_fn)
+        x += seg_w
+        _vsep(state, x, cy)
 
-    if _tb_button(state, x, y, sz, ui_id("tb_sirius"), ICON_SIRIUS, frame.sirius_guiding_enabled != 0, String("Sirius GI  G")):
-        var gcmd = EditorCommand.make(CMD_SET_SIRIUS_GI, CMD_SRC_HUMAN); gcmd.arg0 = 2
-        _ = editor_dispatch_command(state, frame, gcmd, alloc_fn, free_fn)
-    if _tb_button(state, x, y, sz, ui_id("tb_lobes"), ICON_GRID, state.show_light_guide_lobes != 0, String("Guide lobes  L")):
-        state.show_light_guide_lobes = 0 if state.show_light_guide_lobes != 0 else 1
-        state.layout_dirty = 1
-    if _tb_button(state, x, y, sz, ui_id("tb_prof"), ICON_PROFILER, state.profiler_open != 0, String("GPU & ECS Profiler  P")):
-        state.profiler_open = 0 if state.profiler_open != 0 else 1
-        state.layout_dirty = 1
-        editor_set_status(state, "GPU & ECS Profiler ON" if state.profiler_open != 0 else "GPU & ECS Profiler OFF")
+        if _tb_button(state, x, y, sz, ui_id("tb_sirius"), ICON_SIRIUS, frame.sirius_guiding_enabled != 0, String("Sirius GI  G")):
+            var gcmd = EditorCommand.make(CMD_SET_SIRIUS_GI, CMD_SRC_HUMAN); gcmd.arg0 = 2
+            _ = editor_dispatch_command(state, frame, gcmd, alloc_fn, free_fn)
+        if _tb_button(state, x, y, sz, ui_id("tb_lobes"), ICON_GRID, state.show_light_guide_lobes != 0, String("Guide lobes  L")):
+            state.show_light_guide_lobes = 0 if state.show_light_guide_lobes != 0 else 1
+            state.layout_dirty = 1
+        if _tb_button(state, x, y, sz, ui_id("tb_prof"), ICON_PROFILER, state.profiler_open != 0, String("GPU & ECS Profiler  P")):
+            state.profiler_open = 0 if state.profiler_open != 0 else 1
+            state.layout_dirty = 1
+            editor_set_status(state, "GPU & ECS Profiler ON" if state.profiler_open != 0 else "GPU & ECS Profiler OFF")
+
+    # Reserve both targets across mode changes, including the longer Resume label.
+    var step = sz + th.pad_xs
+    var sep_w = th.pad_sm * 2.0 + 1.0
+    var panels_w = step * 7.0 + sep_w
+    var show_labels = x + th.pad_md + th.scaled(160.0) + th.pad_sm + panels_w + th.pad_md <= rect.x1()
+    var play_w = th.scaled(88.0) if show_labels else sz
+    var stop_w = th.scaled(68.0) if show_labels else sz
+    var transport_w = play_w + th.pad_xs + stop_w
+    var tx = max(rect.x + (rect.w - transport_w) * 0.5, x + th.pad_md)
+    var play_r = UiRect(tx, y, play_w, sz)
+    var stop_r = UiRect(play_r.x1() + th.pad_xs, y, stop_w, sz)
+    var editing = state.mode == EDITOR_MODE_EDIT
+    var playing = state.mode == EDITOR_MODE_PLAY
+    var play_id = ui_id("tb_play") if editing else ui_id("tb_pause")
+    var icon = ICON_PAUSE if playing else ICON_PLAY
+    var toggle: Bool
+    if show_labels:
+        var label = String("Play") if editing else (String("Pause") if playing else String("Resume"))
+        toggle = ui_toggle_pill(state.ui_ctx, play_id, play_r, label, True, icon, th.warning if playing else th.accent)
+    else:
+        var tip = String("Play  Space") if editing else (String("Pause  Space") if playing else String("Resume  Space"))
+        toggle = ui_icon_button(state.ui_ctx, play_id, play_r, icon, playing, th.accent, tip)
+    if toggle:
+        _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_TOGGLE, CMD_SRC_HUMAN), alloc_fn, free_fn)
+
+    if editing:
+        # Draw disabled Stop without registering a mouse target.
+        var side = th.font_md
+        var ix = stop_r.x + (th.pad_sm if show_labels else (sz - side) * 0.5)
+        if show_labels:
+            ui_panel(state.ui_ctx, stop_r, th.bg_chrome, th.border_subtle, th.radius_sm, th.border_px)
+            var lx = ix + side + th.pad_xs
+            ui_label(state.ui_ctx, UiRect(lx, y, stop_r.x1() - lx, sz), String("Stop"), th.text_muted, th.font_sm)
+        _ = ui_emit_icon_ctx(state.ui_ctx, ix, cy - side * 0.5, side, ICON_STOP, th.text_muted, stop_r)
+    else:
+        var stop: Bool
+        if show_labels:
+            stop = ui_toggle_pill(state.ui_ctx, ui_id("tb_stop"), stop_r, String("Stop"), False, ICON_STOP)
+        else:
+            stop = ui_icon_button(state.ui_ctx, ui_id("tb_stop"), stop_r, ICON_STOP, False, th.danger, String("Stop  Esc"))
+        if stop:
+            _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_STOP, CMD_SRC_HUMAN), alloc_fn, free_fn)
+
+    # Right group: panels | palette + create | theme + accent + shortcuts.
+    var pick_w = th.scaled(104.0)
+    var total_rw = panels_w + step * 2.0 + pick_w + th.pad_xs + sep_w
+    var compact = stop_r.x1() + th.pad_sm + total_rw + th.pad_md > rect.x1()
+    if compact:
+        total_rw = panels_w
+    var rx = max(rect.x1() - th.pad_md - total_rw, stop_r.x1() + th.pad_sm)
+    if rx + total_rw > rect.x1():
+        return
+
     var assets_vis = state.console_open != 0 and state.bottom_tab == BOTTOM_TAB_ASSETS
-    if _tb_button(state, x, y, sz, ui_id("tb_assets"), ICON_ASSETS, assets_vis, String("Asset Browser  B")):
+    if _tb_button(state, rx, y, sz, ui_id("tb_assets"), ICON_ASSETS, assets_vis, String("Asset Browser  B")):
         if assets_vis:
             state.console_open = 0
         else:
             state.console_open = 1
             state.bottom_tab = BOTTOM_TAB_ASSETS
         state.layout_dirty = 1
-    var left_end = x
-
-    # Centered transport
-    var tx = max(rect.x + (rect.w - sz * 2.0 - th.pad_xs) * 0.5, left_end + th.pad_md)
-    if state.mode == EDITOR_MODE_EDIT:
-        if _tb_button(state, tx, y, sz, ui_id("tb_play"), ICON_PLAY, False, String("Play  Space")):
-            _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_TOGGLE, CMD_SRC_HUMAN), alloc_fn, free_fn)
-        _ = _tb_button(state, tx, y, sz, ui_id("tb_stop"), ICON_STOP, False, String("Stop  Esc"), th.text_muted)
-    else:
-        var is_play = state.mode == EDITOR_MODE_PLAY
-        if _tb_button(state, tx, y, sz, ui_id("tb_pause"), ICON_PAUSE if is_play else ICON_PLAY, is_play, String("Pause  Space") if is_play else String("Resume  Space")):
-            _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_TOGGLE, CMD_SRC_HUMAN), alloc_fn, free_fn)
-        if _tb_button(state, tx, y, sz, ui_id("tb_stop"), ICON_STOP, False, String("Stop  Esc")):
-            _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_STOP, CMD_SRC_HUMAN), alloc_fn, free_fn)
-
-    # Right group: panels + maximize + AI | command palette + create | theme + #RRGGBB accent picker + shortcuts
-    var pick_w = th.scaled(104.0)
-    var sep_w = th.pad_sm * 2.0 + 1.0
-    var total_rw = sz * 8.0 + th.pad_xs * 8.0 + pick_w + sep_w * 2.0
-    var rx = max(rect.x1() - th.pad_md - total_rw, tx + th.pad_sm)
-
     if _tb_button(state, rx, y, sz, ui_id("tb_left_pan"), ICON_PANEL_LEFT, state.left_collapsed == 0 and state.viewport_maximized == 0, String("Scene Tree  Ctrl+1")):
         state.viewport_maximized = 0
         state.left_collapsed = 0 if state.left_collapsed != 0 else 1
@@ -384,6 +413,8 @@ def draw_topbar(
         state.create_menu_open = 0 if state.create_menu_open != 0 else 1
         state.app_menu_open = 0
         state.layout_dirty = 1
+    if compact:
+        return
     _vsep(state, rx, cy)
 
     var light = th.is_light
@@ -404,17 +435,17 @@ def draw_splitters_and_viewport_hole(mut state: EditorWorldState, layout: DockLa
     """Draws resizable dock splitters (Scene Tree, Inspector, AI Panel) and punches the central Vulkan viewport hole."""
     var s = state.ui_ctx.theme.dpi_scale
     if not layout.left_splitter.is_empty():
-        var lw_px = state.left_w * s
+        var lw_px = layout.left_panel.w
         if ui_splitter(state.ui_ctx, ui_id("split_left"), layout.left_splitter, True, lw_px, Float32(210.0) * s, max(fb_w * Float32(0.30), Float32(210.0) * s), False):
             state.left_w = lw_px / s
             state.layout_dirty = 1
     if not layout.right_splitter.is_empty():
-        var rw_px = state.right_w * s
+        var rw_px = layout.right_panel.w
         if ui_splitter(state.ui_ctx, ui_id("split_right"), layout.right_splitter, True, rw_px, Float32(260.0) * s, max(fb_w * Float32(0.32), Float32(260.0) * s), True):
             state.right_w = rw_px / s
             state.layout_dirty = 1
     if not layout.ai_splitter.is_empty():
-        var aw_px = state.ai.panel_w * s
+        var aw_px = layout.ai_panel.w
         if ui_splitter(state.ui_ctx, ui_id("split_ai"), layout.ai_splitter, True, aw_px, Float32(280.0) * s, max(fb_w * Float32(0.38), Float32(280.0) * s), True):
             state.ai.panel_w = aw_px / s
             state.layout_dirty = 1
@@ -664,13 +695,20 @@ def draw_status_bar(
             fmt_str(sp, sn, 128, " "); fmt_u64(sp, sn, 128, UInt64(state.ai.last_status.total_tokens)); fmt_str(sp, sn, 128, "tok")
     fmt_str(sp, sn, 128, "   R"); fmt_u64(sp, sn, 128, UInt64(state.reload_count))
 
-    var right_msg_w = th.scaled(260.0)
-    var stat_w = max(rect.x1() - x - right_msg_w - pad, Float32(100.0))
-    ui_label_bytes(
-        state.ui_ctx, UiRect(x + pad, rect.y, stat_w, rect.h),
-        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(sp)),
-        sn, th.text_muted, th.font_sm,
-    )
+    var right_msg_w = min(th.scaled(260.0), rect.w * Float32(0.4))
+    var stat_w = rect.x1() - th.pad_md - right_msg_w - x - pad * 2
+    var stats = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(sp))
+    # Drop whole counters before a narrow window can slice a value in half.
+    if ui_measure_bytes_ctx(state.ui_ctx, stats, sn, th.font_sm) > stat_w:
+        sn = 0
+        fmt_str(sp, sn, 128, "Objects "); fmt_u64(sp, sn, 128, UInt64(state.ecs.alive_entity_count))
+        fmt_str(sp, sn, 128, "    UI "); fmt_u64(sp, sn, 128, UInt64(state.ui_ctx.prim_count))
+        fmt_str(sp, sn, 128, " / "); fmt_u64(sp, sn, 128, UInt64(state.ui_ctx.out_cap))
+    if ui_measure_bytes_ctx(state.ui_ctx, stats, sn, th.font_sm) <= stat_w:
+        ui_label_bytes(
+            state.ui_ctx, UiRect(x + pad, rect.y, stat_w, rect.h),
+            stats, sn, th.text_muted, th.font_sm,
+        )
     _ = sbuf.unsafe_ptr()
 
     if state.status_len > 0:

@@ -6,6 +6,8 @@ from abi.host import (
     KEY_ESC, MOD_CTRL, MOUSE_LEFT, MOUSE_RELEASE_BIT, VK_CAP_REBAR, FrameState,
     HostIoTable, InputEvent, VkCaps,
 )
+from ecs.archetype import entity_index
+from ecs.slab import COL_PACKED_META, slab_col_u32, unpack_material_id
 from ecs.world import ecs_get_telemetry, ecs_set_local_pos
 from test_core import (
     _make_empty_frame, _mock_read_file, _mock_write_file, _test_alloc_pages,
@@ -13,7 +15,7 @@ from test_core import (
 )
 from ui.ui import UIPrimitive
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
-from workbench.state import EditorWorldState
+from workbench.state import EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, EDITOR_MODE_PAUSED, EditorWorldState
 
 
 def main() raises:
@@ -88,11 +90,12 @@ def main() raises:
     click(state, frame, 1020, 135)
     for _ in range(5):
         send(state, frame, EVENT_KEY, KEY_BACKSPACE)
+    send(state, frame, EVENT_TEXT_CHAR, 45)  # minus sign
     send(state, frame, EVENT_KEY, 50)
     send(state, frame, EVENT_TEXT_CHAR, 50)
     send(state, frame, EVENT_KEY, KEY_ENTER)
     assert_equal(state.view_mode, UInt32(0))
-    assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(2))
+    assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(-2))
     send(state, frame, EVENT_KEY, 83, 0, 0, MOD_CTRL)
     click(state, frame, 1230, 108)
     click(state, frame, 1230, 108)
@@ -102,10 +105,50 @@ def main() raises:
     assert_equal(ecs_get_telemetry(state.ecs, eid).local_y, Float32(1.25))
     send(state, frame, EVENT_KEY, 89, 0, 0, MOD_CTRL)
     send(state, frame, EVENT_KEY, 79, 0, 0, MOD_CTRL)
-    assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(2))
+    assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(-2))
     assert_equal(ecs_get_telemetry(state.ecs, eid).local_y, Float32(1.25))
 
+    click(state, frame, 95, 254)
+    assert_equal(state.selected_entity_id, eid)
+    click(state, frame, 1180, 295)
+    assert_true(state.mat_picker.open)
+    click(state, frame, 1180, 348)
+    assert_true(not state.mat_picker.open)
+    var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
+    var meta = slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=Int(rec.row_in_slab)]
+    assert_equal(unpack_material_id(meta), UInt32(2))
 
+    click(state, frame, 686, 20)
+    assert_equal(state.mode, EDITOR_MODE_EDIT)
+    click(state, frame, 604, 20)
+    assert_equal(state.mode, EDITOR_MODE_PLAY)
+    click(state, frame, 604, 20)
+    assert_equal(state.mode, EDITOR_MODE_PAUSED)
+    click(state, frame, 686, 20)
+    assert_equal(state.mode, EDITOR_MODE_EDIT)
+    assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(-2))
+
+    # Width constraints apply to a frame, not to the saved panel preferences.
+    frame.fb_width = 800
+    frame.fb_height = 600
+    send(state, frame, EVENT_POINTER_MOV, 0)
+    assert_equal(frame.vp_w, UInt32(290))
+    assert_equal(state.left_w, Float32(248))
+    assert_equal(state.right_w, Float32(308))
+    frame.fb_width = 1920
+    frame.fb_height = 1080
+    send(state, frame, EVENT_POINTER_MOV, 0)
+    assert_equal(frame.vp_w, UInt32(1354))
+    frame.dpi_scale = 2
+    send(state, frame, EVENT_POINTER_MOV, 0)
+    assert_true(frame.vp_w >= 440)
+    assert_equal(state.right_w, Float32(308))
+    click(state, frame, 194, 340)
+    assert_equal(state.selected_entity_id, first)
+    click(state, frame, 1490, 270)
+    assert_true(state.ui_ctx.input.text_edit.active)
+    click(state, frame, 194, 452)
+    assert_true(not state.ui_ctx.input.text_edit.active)
     editor_world_destroy(state, _test_free_pages)
     _test_free_pages(mem, 16384 * 64)
     assert_equal(track[], track[unsafe_offset=1])

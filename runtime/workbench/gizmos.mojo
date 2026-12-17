@@ -78,7 +78,6 @@ from workbench.state import (
     editor_set_status,
     fmt_f32,
     fmt_str,
-    fmt_u64,
     ui_label_bytes,
 )
 from workbench.undo import undo_seal_coalesce
@@ -755,26 +754,26 @@ def gizmo_interact_and_draw(
                 ui_label_bytes(state.ui_ctx, pill, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(rptr)), rn, state.ui_ctx.theme.text_primary, state.ui_ctx.theme.font_sm, False, True)
                 _ = rb.unsafe_ptr()
 
-    # Viewport overlay HUD pill (view mode + transform mode + pick readout)
-    var pad = state.ui_ctx.theme.pad_sm
-    var hud_r = UiRect(vp.x + pad, vp.y + pad, state.ui_ctx.theme.scaled(276.0), state.ui_ctx.theme.scaled(24.0))
-    ui_panel(
-        state.ui_ctx, hud_r,
-        state.ui_ctx.theme.bg_overlay,
-        state.ui_ctx.theme.border, state.ui_ctx.theme.radius_sm, 1, state.ui_ctx.theme.shadow_px,
-    )
-    var hbuf = Array[UInt8, 64](fill=0)
-    var hp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(hbuf.unsafe_ptr()))
-    var hn = 0
-    fmt_str(hp, hn, 64, "3D | " if state.view_mode == VIEW_MODE_3D else ("2D | " if state.view_mode == VIEW_MODE_2D else "UI | "))
-    fmt_str(hp, hn, 64, "MOVE" if state.gizmo_mode == GIZMO_MODE_MOVE else ("ROTATE" if state.gizmo_mode == GIZMO_MODE_ROTATE else "SCALE"))
-    fmt_str(hp, hn, 64, " | PICK #")
-    var disp_id = state.hovered_entity_id if state.hovered_entity_id != INVALID_ENTITY else state.selected_entity_id
-    fmt_u64(hp, hn, 64, UInt64(entity_index(disp_id)))
-    fmt_str(hp, hn, 64, " | RMB Orbit" if state.view_mode == VIEW_MODE_3D else " | RMB Pan")
-    var im_hp = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(hp))
-    ui_label_bytes(state.ui_ctx, hud_r.inset_xy(pad, 0.0), im_hp, hn, state.ui_ctx.theme.text_secondary, state.ui_ctx.theme.font_sm)
-    _ = hbuf.unsafe_ptr()
+    # Project the world axes onto the camera basis without perspective or aspect scaling.
+    var th = state.ui_ctx.theme
+    var pad = th.pad_sm
+    if state.mode == EDITOR_MODE_EDIT and state.view_mode == VIEW_MODE_3D and vp.h >= th.scaled(150.0):
+        var cam = state.last_cam
+        var unit = th.scaled(28.0)
+        var cx = vp.x + th.scaled(45.0)
+        var cy = vp.y1() - th.scaled(45.0)
+        var ax = unit / sqrt(max(cam.m0 * cam.m0 + cam.m8 * cam.m8, Float32(1e-8)))
+        var ay = unit / sqrt(max(cam.m1 * cam.m1 + cam.m5 * cam.m5 + cam.m9 * cam.m9, Float32(1e-8)))
+        for k in range(3):
+            var dx = ax * (cam.m0 if k == 0 else (cam.m4 if k == 1 else cam.m8))
+            var dy = ay * (cam.m1 if k == 0 else (cam.m5 if k == 1 else cam.m9))
+            var col = th.axis_x if k == 0 else (th.axis_y if k == 1 else th.axis_z)
+            var label = String("X") if k == 0 else (String("Y") if k == 1 else String("Z"))
+            ui_line_2d(state.ui_ctx, cx, cy, cx + dx, cy + dy, 2, col)
+            var size = th.scaled(16.0)
+            var tag = UiRect(cx + dx - size * 0.5, cy + dy - size * 0.5, size, size)
+            ui_panel(state.ui_ctx, tag, th.bg_overlay, 0, th.radius_md, 0)
+            ui_label(state.ui_ctx, tag, label, col, th.font_sm, False, True)
 
     if state.show_light_guide_lobes != 0:
         var gh = state.ui_ctx.theme.scaled(22.0)
