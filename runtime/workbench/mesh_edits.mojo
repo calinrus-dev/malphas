@@ -25,12 +25,8 @@ def replace_mesh(
     var after = Int(state.meshes.slots[Int(kind) - 1])
     if before == after or not change_mesh(state.ecs, eid, after):
         return False
-    var serial = state.undo.serial
-    var failed = state.undo.failed
     if not undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, 0, CMD_REPLACE_MESH):
         _ = change_mesh(state.ecs, eid, before)
-        state.undo.serial = serial
-        state.undo.failed = failed
         return False
     state.layout_dirty = 1
     return True

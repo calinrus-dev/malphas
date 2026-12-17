@@ -1,0 +1,32 @@
+"""Run all functional Workbench checks with one compiler invocation."""
+
+from test_workbench_play_recovery import main as check_play_recovery
+from test_workbench_documents import main as check_documents
+from test_workbench_recovery import main as check_recovery
+from test_workbench_hierarchy import main as check_hierarchy
+from test_workbench_selection import main as check_selection
+from test_workbench_arrange import main as check_arrange
+from test_workbench_mesh_sources import main as check_mesh_sources
+from test_workbench_profiler import main as check_profiler
+from test_workbench_spatial import main as check_spatial
+from test_workbench_inspector import main as check_inspector
+from test_workbench_asset_catalog import main as check_asset_catalog
+from test_workbench_asset_search import main as check_asset_search
+from test_workbench_position import main as check_position
+
+
+def main() raises:
+    check_play_recovery()
+    check_documents()
+    check_recovery()
+    check_hierarchy()
+    check_selection()
+    check_arrange()
+    check_mesh_sources()
+    check_profiler()
+    check_spatial()
+    check_inspector()
+    check_asset_catalog()
+    check_asset_search()
+    check_position()
+    print("Workbench functional checks passed")

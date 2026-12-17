@@ -1,5 +1,5 @@
 from std.utils import StaticTuple
-from vfs.vfs import MsceneCamera
+from vfs.vfs import MsceneCamera, MSCENE_SIRIUS_GUIDING, MSCENE_SIRIUS_SHOW_LOBES
 from abi.host import AiStatus
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.world import EcsWorld
@@ -137,6 +137,25 @@ struct LogLine(TrivialRegisterPassable):
 
 
 @fieldwise_init
+struct SceneDocument(TrivialRegisterPassable):
+    """The save destination and lighting associated with one side of an Open command."""
+    var name: StaticTuple[UInt8, 32]
+    var name_len: Int32
+    var saved: UInt64
+    var guiding: UInt32
+    var lobes: UInt32
+    var saved_flags: UInt32
+    var saved_camera: MsceneCamera
+
+    @staticmethod
+    def empty() -> Self:
+        return Self(StaticTuple[UInt8, 32](fill=0), 0, 0, 1, 0, MSCENE_SIRIUS_GUIDING, MsceneCamera.default())
+
+    def flags(self) -> UInt32:
+        return self.guiding * MSCENE_SIRIUS_GUIDING | self.lobes * MSCENE_SIRIUS_SHOW_LOBES
+
+
+@fieldwise_init
 struct UndoEntry(TrivialRegisterPassable):
     """One PAL-backed exact-handle binary snapshot entry in the Undo/Redo timeline."""
     var buf_ptr: UInt64
@@ -146,11 +165,13 @@ struct UndoEntry(TrivialRegisterPassable):
     var merge_key: UInt64
     var revision: UInt64
     var action: UInt16
+    var other_document: SceneDocument
+    var other_camera: MsceneCamera
 
     @staticmethod
     @always_inline
     def empty() -> Self:
-        return Self(0, 0, 0, INVALID_ENTITY, 0, 0, 0)
+        return Self(0, 0, 0, INVALID_ENTITY, 0, 0, 0, SceneDocument.empty(), MsceneCamera.default())
 
 
 struct UndoStack(Copyable, Movable):
@@ -308,7 +329,6 @@ struct EditorWorldState(Copyable, Movable):
     var last_fb_height: UInt32
     var selected_entity_id: UInt64
     var hovered_entity_id: UInt64
-    var show_light_guide_lobes: UInt32
     var layout_dirty: UInt32
     var atlas_uploaded: UInt32
     var ui_atlas_ptr: UInt64
@@ -425,9 +445,7 @@ struct EditorWorldState(Copyable, Movable):
     var profiler_history: ProfilerHistory
     var materials: MaterialShelf
     var asset_shelf: AssetShelf
-    var scene_name: StaticTuple[UInt8, 32]
-    var scene_name_len: Int32
-    var scene_saved: UInt64
+    var document: SceneDocument
     var file_mode: UInt8
     var palette_row: Int
     var palette_first: Int
@@ -464,7 +482,6 @@ struct EditorWorldState(Copyable, Movable):
         self.last_fb_height = 0
         self.selected_entity_id = INVALID_ENTITY
         self.hovered_entity_id = INVALID_ENTITY
-        self.show_light_guide_lobes = 0
         self.layout_dirty = 1
         self.atlas_uploaded = 0
         self.ui_atlas_ptr = 0
@@ -573,9 +590,7 @@ struct EditorWorldState(Copyable, Movable):
         self.profiler_history = ProfilerHistory()
         self.materials = MaterialShelf()
         self.asset_shelf = AssetShelf()
-        self.scene_name = StaticTuple[UInt8, 32](fill=0)
-        self.scene_name_len = 0
-        self.scene_saved = 0
+        self.document = SceneDocument.empty()
         self.file_mode = 0
         self.palette_row = 0
         self.palette_first = 0

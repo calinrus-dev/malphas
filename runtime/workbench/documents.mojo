@@ -1,7 +1,6 @@
 """Scene names, file actions and the editor side of close negotiation."""
 
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
-from ecs.archetype import entity_index
 from ui.input import UI_KEY_ENTER, UI_KEY_ESC
 from ui.ui import (
     UiRect, ui_id, ui_label, ui_measure_bytes_ctx, ui_panel,
@@ -10,7 +9,7 @@ from ui.ui import (
 from workbench.commands import (
     CMD_LOAD_SCENE, CMD_SAVE_SCENE, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command,
 )
-from workbench.play_session import scene_path
+from workbench.play_session import camera_changed, scene_path
 from workbench.state import ui_label_bytes, EDITOR_MODE_EDIT, LOG_WARN, EditorWorldState, editor_set_status
 from workbench.state_fmt import fmt_str, fmt_u64
 from workbench.undo import current_revision
@@ -21,7 +20,10 @@ comptime FILE_CONFIRM: UInt8 = 3
 
 
 def document_dirty(state: EditorWorldState) -> Bool:
-    return current_revision(state.undo) != state.scene_saved
+    return (
+        current_revision(state.undo) != state.document.saved or state.document.flags() != state.document.saved_flags
+        or camera_changed(state, state.document.saved_camera)
+    )
 
 
 def document_can_close(state: EditorWorldState) -> Bool:
@@ -82,16 +84,21 @@ def submit_filename(
         state.file_mode = FILE_CONFIRM
         state.layout_dirty = 1
         return False
-    var old = state.scene_name
-    var old_n = state.scene_name_len
+    var old = state.document.name
+    var old_n = state.document.name_len
     for i in range(n):
-        state.scene_name[i] = ptr[unsafe_offset=i]
-    state.scene_name_len = Int32(n)
+        state.document.name[i] = ptr[unsafe_offset=i]
+    state.document.name_len = Int32(n)
     var cmd = EditorCommand.make(CMD_LOAD_SCENE if state.file_mode == FILE_OPEN else CMD_SAVE_SCENE, CMD_SRC_HUMAN)
     var ok = editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn).ok
     if not ok:
-        state.scene_name = old
-        state.scene_name_len = old_n
+        state.document.name = old
+        state.document.name_len = old_n
+    elif state.file_mode == FILE_OPEN:
+        # The command reads the new name. Undo must return to the previous destination.
+        var i = Int(state.undo.cursor)
+        state.undo.entries[i].other_document.name = old
+        state.undo.entries[i].other_document.name_len = old_n
     finish_file_dialog(state)
     return ok
 
@@ -132,7 +139,7 @@ def draw_file_dialog(
     if confirm:
         hint = String("Saving will replace any file with this name.")
     elif opening and valid:
-        hint = String("Use Undo to return to the current objects.")
+        hint = String("Undo returns to the previous document.")
     ui_label(state.ui_ctx, UiRect(x, y, inner, row), hint, th.warning if confirm or (not valid and state.cmd_palette_len > 0) else th.text_muted, th.font_sm)
     y += row + th.pad_sm
     var bw = min(inner * Float32(0.45), th.scaled(108))
@@ -149,7 +156,7 @@ def draw_document_name(mut state: EditorWorldState, rect: UiRect) -> Float32:
     var th = state.ui_ctx.theme
     var buf = scene_path(state)
     var p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
-    var n = 12 if state.scene_name_len == 0 else Int(state.scene_name_len) + 7
+    var n = 12 if state.document.name_len == 0 else Int(state.document.name_len) + 7
     var changed = document_dirty(state)
     if changed:
         fmt_str(p, n, 40, " *")

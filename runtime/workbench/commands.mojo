@@ -3,16 +3,10 @@ from std.utils import StaticTuple
 from abi.host import AllocPagesFn, FrameState, FreePagesFn, HostIoTable
 from audio import audio_bake_room_fdtd, audio_trigger_modal_impact
 from math.vec import Vec3f
-from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
+from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.registry import (
-    DTYPE_BOOL,
     DTYPE_F32,
     FIELD_FLAG_UI_READONLY,
-    FIELD_LEAF_SHIFT,
-    MAX_COMPONENTS,
-    STORAGE_SPARSE_SET,
-    STORAGE_TABLE_PLANAR_SOA,
-    FieldDesc,
 )
 from ecs.slab import (
     COL_PACKED_META,
@@ -35,12 +29,8 @@ from ecs.slab import (
     unpack_material_id,
 )
 from ecs.world import (
-    EcsWorld,
     ecs_despawn_recursive,
     ecs_get_component_field_range,
-    ecs_get_dynamic_blob,
-    ecs_get_planar_leaf_ptr,
-    ecs_get_sparse_component,
     ecs_get_telemetry,
     ecs_is_alive,
     ecs_set_local_pos,
@@ -73,13 +63,17 @@ from anim_runtime.skin_runtime import (
 )
 from ui.ui import ui_set_theme
 from vfs.vfs import VFS_OK
-from workbench.inspector_values import choice_count, choice_default, has_numeric_defaults, numeric_default, write_choice
+from workbench.inspector_values import (
+    choice_count, choice_default, has_numeric_defaults, numeric_default, write_choice,
+    field_address, finite_value, inspector_write_field_f32,
+)
 from workbench.mesh_sources import change_mesh
 from workbench.mesh_edits import CMD_REPLACE_MESH, replace_mesh, _cmd_duplicate_entity
 from workbench.arrange import CMD_ALIGN, CMD_DISTRIBUTE, arrange_selection
 from workbench.hierarchy_move import scene_reparent
 from workbench.hierarchy_groups import scene_group
 from workbench.play_session import (
+    OPEN_SCENE_ACTION, build_mscene_camera, restore_scene_camera,
     pie_enter,
     pie_stop,
     pie_toggle_pause,
@@ -87,15 +81,12 @@ from workbench.play_session import (
     scene_save_default,
 )
 from workbench.state import (
-    AI_ROLE_TOOL,
     EDITOR_MODE_EDIT,
-    LOG_INFO,
     LOG_WARN,
     VIEW_MODE_2D,
     VIEW_MODE_3D,
     VIEW_MODE_UI,
     EditorWorldState,
-    ai_chat_append_str,
     editor_set_custom_accent,
     editor_set_expanded,
     editor_set_status,
@@ -106,7 +97,7 @@ from workbench.undo import (
     checkpoint_save_pre_agent,
     undo_apply_redo,
     undo_apply_undo,
-    undo_push,
+    record_edit, undo_push,
 )
 
 # =========================================================================
@@ -139,7 +130,7 @@ comptime CMD_CHECKPOINT_RESTORE: UInt16 = 19
 comptime CMD_PLAY_TOGGLE: UInt16 = 20
 comptime CMD_PLAY_STOP: UInt16 = 21
 comptime CMD_SAVE_SCENE: UInt16 = 22
-comptime CMD_LOAD_SCENE: UInt16 = 23
+comptime CMD_LOAD_SCENE: UInt16 = OPEN_SCENE_ACTION
 comptime CMD_SET_SIRIUS_GI: UInt16 = 24
 comptime CMD_AUDIO_IMPACT: UInt16 = 25
 comptime CMD_AUDIO_BAKE_FDTD: UInt16 = 26
@@ -167,6 +158,7 @@ comptime CMD_ERR_PIE_ACTIVE: UInt32 = 2
 comptime CMD_ERR_INVALID_ENTITY: UInt32 = 3
 comptime CMD_ERR_NON_FINITE: UInt32 = 4
 comptime CMD_ERR_FAILED: UInt32 = 5
+comptime CMD_ERR_HISTORY: UInt32 = 6
 
 
 @fieldwise_init
@@ -216,11 +208,6 @@ struct CommandResult(TrivialRegisterPassable):
 
 
 @always_inline
-def _finite(v: Float32) -> Bool:
-    return v == v and v > Float32(-1e20) and v < Float32(1e20)
-
-
-@always_inline
 def _cmd_is_scene_mutation(kind: UInt16) -> Bool:
     return (
         kind == CMD_SPAWN or kind == CMD_SPAWN_CHILD or kind == CMD_DUPLICATE
@@ -235,56 +222,17 @@ def _cmd_is_scene_mutation(kind: UInt16) -> Bool:
     )
 
 
-def _cmd_field_ptr(world: EcsWorld, eid: UInt64, comp_id: Int, fd: FieldDesc) -> UInt64:
-    if not ecs_is_alive(world, eid) or comp_id < 0 or comp_id >= MAX_COMPONENTS:
-        return 0
-    var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
-    var row = Int(rec.row_in_slab)
-    if comp_id < 8:
-        var col = Int((fd.flags >> FIELD_LEAF_SHIFT) & 0xFF)
-        var hdr = slab_header(rec.slab_ptr)[]
-        if not slab_has_col(hdr, col):
-            return 0
-        return UInt64(Int(slab_col_f32(rec.slab_ptr, col)) + row * 4)
-    var cd = world.comp_descs()[unsafe_offset=comp_id]
-    if cd.storage_kind == STORAGE_TABLE_PLANAR_SOA:
-        return ecs_get_planar_leaf_ptr(world, eid, comp_id, Int((fd.flags >> FIELD_LEAF_SHIFT) & 0xFF))
-    if cd.storage_kind == STORAGE_SPARSE_SET:
-        var sp = ecs_get_sparse_component(world, eid, comp_id)
-        return sp + UInt64(fd.byte_offset) if sp != 0 else 0
-    var base = ecs_get_dynamic_blob(world, eid, comp_id)
-    return base + UInt64(fd.byte_offset) if base != 0 else 0
-
-
-def _cmd_write_field_f32(mut world: EcsWorld, eid: UInt64, comp_id: Int, field_idx: Int, new_val: Float32) -> Bool:
-    if not _finite(new_val):
-        return False
-    var start = 0; var count = 0
-    if not ecs_get_component_field_range(world, comp_id, start, count) or field_idx < 0 or field_idx >= count:
-        return False
-    var fd = world.field_descs()[unsafe_offset=start + field_idx]
-    if fd.dtype_code != DTYPE_F32 or (fd.flags & FIELD_FLAG_UI_READONLY) != 0:
-        return False
-    if comp_id == 0 and field_idx < 3:
-        var tel = ecs_get_telemetry(world, eid)
-        if tel.alive == 0:
-            return False
-        var nx = new_val if field_idx == 0 else tel.local_x
-        var ny = new_val if field_idx == 1 else tel.local_y
-        var nz = new_val if field_idx == 2 else tel.local_z
-        ecs_set_local_pos(world, eid, nx, ny, nz)
-        world.waves_dirty = 1
-        return True
-    var addr = _cmd_field_ptr(world, eid, comp_id, fd)
-    if addr == 0:
-        return False
-    var val = max(new_val, Float32(0.08)) if (comp_id == 3 and field_idx < 3) else new_val
-    Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(addr))[] = val
-    var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
-    slab_mark_row_epoch(rec.slab_ptr, Int(rec.row_in_slab), world.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
-    if comp_id == 0 or comp_id == 3:
-        world.waves_dirty = 1
-    return True
+def _swap_open_document(mut state: EditorWorldState, mut frame: FrameState, i: Int):
+    # Cross the boundary only after the world restore succeeds. Ordinary edits
+    # keep the current destination, including a later Save As.
+    if state.undo.entries[i].action == CMD_LOAD_SCENE:
+        var previous = state.undo.entries[i].other_document
+        state.undo.entries[i].other_document = state.document
+        var camera = state.undo.entries[i].other_camera
+        state.undo.entries[i].other_camera = build_mscene_camera(state)
+        restore_scene_camera(state, camera)
+        state.document = previous
+        frame.sirius_guiding_enabled = previous.guiding
 
 
 def editor_dispatch_command(
@@ -325,7 +273,7 @@ def editor_dispatch_command(
 
     # 2. Execute typed command deterministically
     if cmd.kind == CMD_SPAWN:
-        if not (_finite(cmd.f0) and _finite(cmd.f1) and _finite(cmd.f2) and _finite(cmd.f3) and _finite(cmd.f4)):
+        if not (finite_value(cmd.f0) and finite_value(cmd.f1) and finite_value(cmd.f2) and finite_value(cmd.f3) and finite_value(cmd.f4)):
             return CommandResult.fail(CMD_ERR_NON_FINITE)
         var pf_id = cmd.arg0
         var has_pos = (cmd.flags & (CMD_FLAG_HAS_X | CMD_FLAG_HAS_Y | CMD_FLAG_HAS_Z)) != 0
@@ -351,7 +299,8 @@ def editor_dispatch_command(
                 slab_mark_row_epoch(rec.slab_ptr, r, state.ecs.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
         state.selected_entity_id = sp
         if state.mode == EDITOR_MODE_EDIT and cmd.arg1 == 0:
-            _ = undo_push(state.undo, state.ecs, sp, alloc_fn, free_fn, cmd.merge_key, cmd.kind)
+            if not record_edit(state, sp, alloc_fn, free_fn, cmd.merge_key, cmd.kind):
+                return CommandResult.fail(CMD_ERR_HISTORY)
         state.layout_dirty = 1
         editor_set_status(state, "Spawned entity")
         return CommandResult.success(sp, entity_index(sp))
@@ -371,7 +320,8 @@ def editor_dispatch_command(
         editor_set_expanded(state, parent, True)
         state.selected_entity_id = child
         if state.mode == EDITOR_MODE_EDIT:
-            _ = undo_push(state.undo, state.ecs, child, alloc_fn, free_fn, 0, cmd.kind)
+            if not record_edit(state, child, alloc_fn, free_fn, 0, cmd.kind):
+                return CommandResult.fail(CMD_ERR_HISTORY)
         state.layout_dirty = 1
         editor_set_status(state, "Spawned child entity")
         return CommandResult.success(child, entity_index(child))
@@ -382,7 +332,8 @@ def editor_dispatch_command(
             return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
         state.selected_entity_id = clone
         if state.mode == EDITOR_MODE_EDIT:
-            _ = undo_push(state.undo, state.ecs, clone, alloc_fn, free_fn, 0, cmd.kind)
+            if not record_edit(state, clone, alloc_fn, free_fn, 0, cmd.kind):
+                return CommandResult.fail(CMD_ERR_HISTORY)
         state.layout_dirty = 1
         editor_set_status(state, "Duplicated entity")
         return CommandResult.success(clone, entity_index(clone))
@@ -394,13 +345,14 @@ def editor_dispatch_command(
             return CommandResult.fail(CMD_ERR_FAILED)
         state.selected_entity_id = state.ecs.root_entity_id
         if state.mode == EDITOR_MODE_EDIT:
-            _ = undo_push(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn, 0, cmd.kind)
+            if not record_edit(state, state.selected_entity_id, alloc_fn, free_fn, 0, cmd.kind):
+                return CommandResult.fail(CMD_ERR_HISTORY)
         state.layout_dirty = 1
         editor_set_status(state, "Deleted entity subtree")
         return CommandResult.success(state.selected_entity_id)
 
     if cmd.kind == CMD_SET_TRANSFORM:
-        if not (_finite(cmd.f0) and _finite(cmd.f1) and _finite(cmd.f2) and _finite(cmd.f3) and _finite(cmd.f4) and _finite(cmd.f5)):
+        if not (finite_value(cmd.f0) and finite_value(cmd.f1) and finite_value(cmd.f2) and finite_value(cmd.f3) and finite_value(cmd.f4) and finite_value(cmd.f5)):
             return CommandResult.fail(CMD_ERR_NON_FINITE)
         var tel = ecs_get_telemetry(state.ecs, eid)
         if tel.alive == 0:
@@ -430,7 +382,8 @@ def editor_dispatch_command(
                 slab_mark_row_epoch(rec.slab_ptr, r, state.ecs.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
                 state.ecs.waves_dirty = 1
         if state.mode == EDITOR_MODE_EDIT:
-            _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, cmd.merge_key, cmd.kind)
+            if not record_edit(state, eid, alloc_fn, free_fn, cmd.merge_key, cmd.kind):
+                return CommandResult.fail(CMD_ERR_HISTORY)
         state.layout_dirty = 1
         return CommandResult.success(eid, entity_index(eid))
 
@@ -462,27 +415,29 @@ def editor_dispatch_command(
                 if i == Int(cmd.arg1) and Int(cmd.flags) < options:
                     changed = write_choice(state.ecs, eid, cid, i, UInt32(cmd.flags))
                 continue
-            var addr = _cmd_field_ptr(state.ecs, eid, cid, fd)
+            var addr = field_address(state.ecs, eid, cid, fd)
             if addr == 0 or (fd.flags & FIELD_FLAG_UI_READONLY) != 0:
                 continue
             if fd.dtype_code == DTYPE_F32:
                 var value = numeric_default(cid, ids, fd)
                 if Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(addr))[] != value:
-                    changed |= _cmd_write_field_f32(state.ecs, eid, cid, i, value)
+                    changed |= inspector_write_field_f32(state.ecs, eid, cid, i, value)
             elif options > 0 and Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(addr))[] < UInt32(options):
                 changed |= write_choice(state.ecs, eid, cid, i, choice_default(cid, ids))
         if not changed:
             return CommandResult.fail()
         if state.mode == EDITOR_MODE_EDIT:
-            _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, 0, cmd.kind)
+            if not record_edit(state, eid, alloc_fn, free_fn, 0, cmd.kind):
+                return CommandResult.fail(CMD_ERR_HISTORY)
         state.layout_dirty = 1
         return CommandResult.success(eid)
 
     if cmd.kind == CMD_SET_FIELD_F32:
-        if not _cmd_write_field_f32(state.ecs, eid, Int(cmd.arg0), Int(cmd.arg1), cmd.f0):
+        if not inspector_write_field_f32(state.ecs, eid, Int(cmd.arg0), Int(cmd.arg1), cmd.f0):
             return CommandResult.fail(CMD_ERR_FAILED)
         if state.mode == EDITOR_MODE_EDIT:
-            _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, cmd.merge_key, cmd.kind)
+            if not record_edit(state, eid, alloc_fn, free_fn, cmd.merge_key, cmd.kind):
+                return CommandResult.fail(CMD_ERR_HISTORY)
         state.layout_dirty = 1
         return CommandResult.success(eid)
 
@@ -496,7 +451,8 @@ def editor_dispatch_command(
         if not ecs_transition_component(state.ecs, alloc_fn, free_fn, eid, comp_bit, remove_flag):
             return CommandResult.fail(CMD_ERR_FAILED)
         if state.mode == EDITOR_MODE_EDIT:
-            _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, 0, cmd.kind)
+            if not record_edit(state, eid, alloc_fn, free_fn, 0, cmd.kind):
+                return CommandResult.fail(CMD_ERR_HISTORY)
         state.layout_dirty = 1
         return CommandResult.success(eid)
 
@@ -518,12 +474,8 @@ def editor_dispatch_command(
         var meta = slab_col_u32(rec.slab_ptr, COL_PACKED_META)
         meta[unsafe_offset=r] = (cur_meta & 0xFFFF0000) | nxt_m
         if state.mode == EDITOR_MODE_EDIT:
-            var serial = state.undo.serial
-            var failed = state.undo.failed
             if not undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, 0, cmd.kind):
                 meta[unsafe_offset=r] = cur_meta
-                state.undo.serial = serial
-                state.undo.failed = failed
                 return CommandResult.fail()
         slab_mark_row_epoch(rec.slab_ptr, r, state.ecs.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
         state.layout_dirty = 1
@@ -552,13 +504,14 @@ def editor_dispatch_command(
             if not ecs_transition_component(state.ecs, alloc_fn, free_fn, eid, COMP_DISABLED, UInt32(1) if hidden else UInt32(0)):
                 return CommandResult.fail(CMD_ERR_FAILED)
             if state.mode == EDITOR_MODE_EDIT:
-                _ = undo_push(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn, 0, cmd.kind)
+                if not record_edit(state, state.selected_entity_id, alloc_fn, free_fn, 0, cmd.kind):
+                    return CommandResult.fail(CMD_ERR_HISTORY)
             state.layout_dirty = 1
             editor_set_status(state, "Entity shown" if hidden else "Entity hidden")
         return CommandResult.success(eid)
 
     if cmd.kind == CMD_SET_CAMERA:
-        if not (_finite(cmd.f0) and _finite(cmd.f1) and _finite(cmd.f2) and _finite(cmd.f3) and _finite(cmd.f4) and _finite(cmd.f5)):
+        if not (finite_value(cmd.f0) and finite_value(cmd.f1) and finite_value(cmd.f2) and finite_value(cmd.f3) and finite_value(cmd.f4) and finite_value(cmd.f5)):
             return CommandResult.fail(CMD_ERR_NON_FINITE)
         if (cmd.flags & CMD_FLAG_HAS_X) != 0: state.ecs.cam_yaw = cmd.f0
         if (cmd.flags & CMD_FLAG_HAS_Y) != 0: state.ecs.cam_pitch = min(max(cmd.f1, Float32(-1.45)), Float32(1.45))
@@ -606,7 +559,10 @@ def editor_dispatch_command(
         return CommandResult.success()
 
     if cmd.kind == CMD_UNDO:
+        var before = Int(state.undo.cursor)
         if state.mode == EDITOR_MODE_EDIT and undo_apply_undo(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn):
+            if before != Int(state.undo.cursor):
+                _swap_open_document(state, frame, before)
             state.layout_dirty = 1
             state.tree_selection.clear()
             editor_set_status(state, "Undo")
@@ -615,6 +571,7 @@ def editor_dispatch_command(
 
     if cmd.kind == CMD_REDO:
         if state.mode == EDITOR_MODE_EDIT and undo_apply_redo(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn):
+            _swap_open_document(state, frame, Int(state.undo.cursor))
             state.layout_dirty = 1
             state.tree_selection.clear()
             editor_set_status(state, "Redo")
@@ -641,7 +598,8 @@ def editor_dispatch_command(
             return CommandResult.fail(CMD_ERR_PIE_ACTIVE)
         if not checkpoint_restore_by_id(state.checkpoints, cmd.arg0, state.ecs, state.selected_entity_id, state.view_mode, alloc_fn, free_fn):
             return CommandResult.fail(CMD_ERR_FAILED)
-        _ = undo_push(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn, 0, cmd.kind)
+        if not record_edit(state, state.selected_entity_id, alloc_fn, free_fn, 0, cmd.kind):
+            return CommandResult.fail(CMD_ERR_HISTORY)
         state.ai.agent_burst_armed = 1
         state.layout_dirty = 1
         editor_set_status(state, "Restored pre-agent checkpoint" if cmd.arg0 == 0 else "Restored RAM checkpoint")
@@ -676,6 +634,7 @@ def editor_dispatch_command(
 
     if cmd.kind == CMD_SET_SIRIUS_GI:
         frame.sirius_guiding_enabled = cmd.arg0 if cmd.arg0 <= 1 else (UInt32(0) if frame.sirius_guiding_enabled != 0 else UInt32(1))
+        state.document.guiding = frame.sirius_guiding_enabled
         state.layout_dirty = 1
         editor_set_status(state, "Sirius GI ON" if frame.sirius_guiding_enabled != 0 else "Sirius GI OFF")
         return CommandResult.success(INVALID_ENTITY, frame.sirius_guiding_enabled)
@@ -708,7 +667,7 @@ def editor_dispatch_command(
         var resolve = state.meshes.published and cmd.arg0 <= 6
         if resolve and not state.meshes.available(cmd.arg0):
             return CommandResult.fail()
-        if not (_finite(cmd.f0) and _finite(cmd.f1) and _finite(cmd.f2)):
+        if not (finite_value(cmd.f0) and finite_value(cmd.f1) and finite_value(cmd.f2)):
             return CommandResult.fail(CMD_ERR_NON_FINITE)
         var cids = rhi_register_scene_components(state.ecs, alloc_fn, free_fn)
         var px = cmd.f0 if (cmd.flags & CMD_FLAG_HAS_X) != 0 else Float32(0.0)
@@ -724,7 +683,8 @@ def editor_dispatch_command(
         editor_set_expanded(state, state.ecs.root_entity_id, True)
         state.selected_entity_id = sp
         if state.mode == EDITOR_MODE_EDIT and cmd.arg1 == 0:
-            _ = undo_push(state.undo, state.ecs, sp, alloc_fn, free_fn, cmd.merge_key, cmd.kind)
+            if not record_edit(state, sp, alloc_fn, free_fn, cmd.merge_key, cmd.kind):
+                return CommandResult.fail(CMD_ERR_HISTORY)
         state.layout_dirty = 1
         editor_set_status(state, "Object created")
         return CommandResult.success(sp, entity_index(sp))
@@ -747,13 +707,14 @@ def editor_dispatch_command(
         if not ok:
             return CommandResult.fail(CMD_ERR_FAILED)
         if state.mode == EDITOR_MODE_EDIT:
-            _ = undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, 0, cmd.kind)
+            if not record_edit(state, eid, alloc_fn, free_fn, 0, cmd.kind):
+                return CommandResult.fail(CMD_ERR_HISTORY)
         state.layout_dirty = 1
         editor_set_status(state, "Attached scene component")
         return CommandResult.success(eid, cmd.arg0)
 
     if cmd.kind == CMD_SET_ANIM:
-        if not (_finite(cmd.f0) and _finite(cmd.f1)):
+        if not (finite_value(cmd.f0) and finite_value(cmd.f1)):
             return CommandResult.fail(CMD_ERR_NON_FINITE)
         var slot = Int(cmd.arg0)
         if slot < 0 or slot >= Int(state.skin.slot_count):

@@ -1,6 +1,7 @@
 from std.utils import StaticTuple
+from vfs.vfs import MsceneCamera
 from abi.host import AllocPagesFn, FreePagesFn
-from ecs.archetype import INVALID_ENTITY, MAX_DEPTH_LEVELS, make_entity_id
+from ecs.archetype import INVALID_ENTITY, make_entity_id
 from ecs.archetype import entity_index
 from ecs.slab import COL_GPU_SLOT, slab_col_u32, slab_has_col, slab_header
 from ecs.world import (
@@ -19,6 +20,8 @@ from workbench.state import (
     UNDO_MAX_SNAP_BYTES,
     CheckpointBank,
     CheckpointEntry,
+    EditorWorldState, LOG_ERR, editor_set_status,
+    SceneDocument,
     UndoEntry,
     UndoStack,
 )
@@ -123,7 +126,7 @@ def restore_draw_order(src: EcsWorld, mut dst: EcsWorld) -> Bool:
 
 def stage_snapshot(
     src: EcsWorld, mut incoming: EcsWorld, alloc_fn: AllocPagesFn,
-    free_fn: FreePagesFn, buf_ptr: UInt64, byte_len: UInt64,
+    free_fn: FreePagesFn, buf_ptr: UInt64, byte_len: UInt64, require_exact_slots: Bool = False,
 ) -> Bool:
     if ecs_world_init(incoming, alloc_fn, 0, Int(src.max_entities), free_fn) != 0:
         return False
@@ -132,7 +135,9 @@ def stage_snapshot(
     ):
         ecs_world_destroy(incoming, free_fn)
         return False
-    _ = restore_draw_order(src, incoming)
+    if not restore_draw_order(src, incoming) and require_exact_slots:
+        ecs_world_destroy(incoming, free_fn)
+        return False
     incoming.cam_yaw = src.cam_yaw
     incoming.cam_pitch = src.cam_pitch
     incoming.cam_dist = src.cam_dist
@@ -202,7 +207,7 @@ def undo_destroy(mut stack: UndoStack, free_fn: FreePagesFn):
 
 @always_inline
 def undo_can_undo(stack: UndoStack) -> Bool:
-    return stack.cursor > 0
+    return stack.cursor > 0 or (stack.failed and stack.cursor == 0)
 
 
 @always_inline
@@ -233,10 +238,18 @@ def undo_capture_baseline(
     if not _capture_snapshot_into(world, alloc_fn, free_fn, buf_ptr, buf_cap, byte_len):
         return False
     undo_destroy(stack, free_fn)
-    stack.entries[0] = UndoEntry(buf_ptr, buf_cap, byte_len, selected_eid, 0, stack.serial, 0)
+    stack.entries[0] = UndoEntry(buf_ptr, buf_cap, byte_len, selected_eid, 0, stack.serial, 0, SceneDocument.empty(), MsceneCamera.default())
     stack.count = 1
     stack.cursor = 0
     return True
+
+
+def _discard_redo(mut stack: UndoStack, free_fn: FreePagesFn):
+    for j in range(Int(stack.cursor) + 1, Int(stack.count)):
+        var stale = stack.entries[j]
+        _free_undo_entry(stale, free_fn)
+        stack.entries[j] = stale
+    stack.count = stack.cursor + 1
 
 
 def undo_push(
@@ -249,23 +262,22 @@ def undo_push(
     action: UInt16 = 0,
 ) -> Bool:
     """Capture before discarding redo or rotating the oldest slot."""
-    stack.serial += 1
     if stack.cursor < 0:
-        stack.failed = not undo_capture_baseline(stack, world, selected_eid, alloc_fn, free_fn)
-        return not stack.failed
+        if not undo_capture_baseline(stack, world, selected_eid, alloc_fn, free_fn):
+            return False
+        stack.serial += 1
+        stack.entries[0].revision = stack.serial
+        return True
     var i = Int(stack.cursor)
     var merge = merge_key != 0 and i > 0 and i + 1 == Int(stack.count) and stack.entries[i].merge_key == merge_key
     var ptr: UInt64 = stack.entries[i].buf_ptr if merge else 0
     var cap: UInt64 = stack.entries[i].buf_cap if merge else 0
     var n: UInt64 = 0
     if not _capture_snapshot_into(world, alloc_fn, free_fn, ptr, cap, n):
-        stack.failed = True
         return False
+    stack.serial += 1
     if not merge:
-        for j in range(i + 1, Int(stack.count)):
-            var stale = stack.entries[j]
-            _free_undo_entry(stale, free_fn)
-            stack.entries[j] = stale
+        _discard_redo(stack, free_fn)
         if i + 1 == UNDO_MAX_SLOTS:
             var first = stack.entries[0]
             _free_undo_entry(first, free_fn)
@@ -273,11 +285,27 @@ def undo_push(
                 stack.entries[j] = stack.entries[j + 1]
         else:
             i += 1
-    stack.entries[i] = UndoEntry(ptr, cap, n, selected_eid, merge_key, stack.serial, action)
+    stack.entries[i] = UndoEntry(ptr, cap, n, selected_eid, merge_key, stack.serial, action, SceneDocument.empty(), MsceneCamera.default())
     stack.cursor = Int32(i)
     stack.count = stack.cursor + 1
     stack.failed = False
     return True
+
+
+def record_edit(
+    mut state: EditorWorldState, selected: UInt64, alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn, merge_key: UInt64 = 0, action: UInt16 = 0,
+) -> Bool:
+    """The live edit already happened. Keep it dirty and allow Undo to the last complete snapshot."""
+    if undo_push(state.undo, state.ecs, selected, alloc_fn, free_fn, merge_key, action):
+        return True
+    _discard_redo(state.undo, free_fn)
+    undo_seal_coalesce(state.undo)
+    state.undo.serial += 1
+    state.undo.failed = True
+    state.layout_dirty = 1
+    editor_set_status(state, "Edit applied without history. Save to keep it", LOG_ERR)
+    return False
 
 
 def current_revision(stack: UndoStack) -> UInt64:
@@ -296,7 +324,7 @@ def undo_apply_undo(
     if not undo_can_undo(stack):
         return False
     undo_seal_coalesce(stack)
-    var target = Int(stack.cursor) - 1
+    var target = Int(stack.cursor) if stack.failed else Int(stack.cursor) - 1
     var entry = stack.entries[target]
     if not restore_history(world, alloc_fn, free_fn, entry.buf_ptr, entry.byte_len):
         return False

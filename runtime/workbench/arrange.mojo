@@ -1,7 +1,7 @@
 """Align siblings or distribute their origins in selection order."""
 
 from abi.host import AllocPagesFn, FreePagesFn
-from ecs.archetype import INVALID_ENTITY, entity_index
+from ecs.archetype import entity_index
 from ecs.slab import COMP_TRANSFORM
 from ecs.world import ecs_get_telemetry, ecs_propagate_waves, ecs_set_local_pos
 from workbench.hierarchy_move import tree_parent
@@ -66,8 +66,6 @@ def arrange_selection(
         return False
     var old = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(mem.value()))
     var ids = state.tree_selection.ids()
-    var serial = state.undo.serial
-    var failed = state.undo.failed
     var applied = False
     for attempt in range(2):
         var changed = False
@@ -94,8 +92,6 @@ def arrange_selection(
             if undo_push(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn, 0, action):
                 applied = True
                 break
-            state.undo.serial = serial
-            state.undo.failed = failed
             editor_set_status(state, "History full. Selection restored", LOG_ERR)
     free_fn(mem.value(), bytes)
     if applied:

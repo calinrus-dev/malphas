@@ -1,9 +1,17 @@
 """Editable domains for the reflected scene components."""
 
 from ecs.archetype import entity_index
-from ecs.registry import DTYPE_F32, DTYPE_U32, FIELD_FLAG_UI_READONLY, FieldDesc
-from ecs.slab import DIRTY_CH_EDITOR, DIRTY_CH_RENDER, slab_mark_row_epoch
-from ecs.world import EcsWorld, ecs_get_planar_leaf_ptr
+from ecs.registry import (
+    DTYPE_F32, DTYPE_U32, FIELD_FLAG_UI_READONLY, FIELD_LEAF_SHIFT, FieldDesc,
+    MAX_COMPONENTS, STORAGE_SPARSE_SET, STORAGE_TABLE_PLANAR_SOA,
+)
+from ecs.slab import (
+    DIRTY_CH_EDITOR, DIRTY_CH_RENDER, DIRTY_CH_XFORM, slab_col_f32, slab_has_col, slab_header, slab_mark_row_epoch,
+)
+from ecs.world import (
+    EcsWorld, ecs_get_component_field_range, ecs_get_dynamic_blob, ecs_get_planar_leaf_ptr,
+    ecs_get_sparse_component, ecs_get_telemetry, ecs_is_alive, ecs_set_local_pos,
+)
 from scene.scene_components import (
     SceneCompIds, SceneLight, SceneCamera, SceneEnvironment, PbrMaterial, LIGHT_KIND_POINT,
 )
@@ -104,3 +112,74 @@ def numeric_range(cid: Int, ids: SceneCompIds, fd: FieldDesc) -> PropertyRange:
     if field_named(fd, "exposure_ev100"):
         return PropertyRange(-32, 32, 0.05)
     return PropertyRange(-1000, 1000, 0.02)
+
+
+@always_inline
+def finite_value(v: Float32) -> Bool:
+    return v == v and v > Float32(-1e20) and v < Float32(1e20)
+
+
+def field_address(world: EcsWorld, eid: UInt64, comp_id: Int, fd: FieldDesc) -> UInt64:
+    """Resolves the exact raw memory address of a FieldDesc on entity `eid` across all storage kinds."""
+    if not ecs_is_alive(world, eid) or comp_id < 0 or comp_id >= MAX_COMPONENTS:
+        return 0
+    var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
+    var row = Int(rec.row_in_slab)
+    if comp_id < 8:
+        var col = Int((fd.flags >> FIELD_LEAF_SHIFT) & 0xFF)
+        var hdr = slab_header(rec.slab_ptr)[]
+        if not slab_has_col(hdr, col):
+            return 0
+        return UInt64(Int(slab_col_f32(rec.slab_ptr, col)) + row * 4)
+
+    var cd = world.comp_descs()[unsafe_offset=comp_id]
+    if cd.storage_kind == STORAGE_TABLE_PLANAR_SOA:
+        var leaf_idx = Int((fd.flags >> FIELD_LEAF_SHIFT) & 0xFF)
+        return ecs_get_planar_leaf_ptr(world, eid, comp_id, leaf_idx)
+    if cd.storage_kind == STORAGE_SPARSE_SET:
+        var sp = ecs_get_sparse_component(world, eid, comp_id)
+        return sp + UInt64(fd.byte_offset) if sp != 0 else 0
+    var base = ecs_get_dynamic_blob(world, eid, comp_id)
+    return base + UInt64(fd.byte_offset) if base != 0 else 0
+
+
+def mark_field_dirty(mut world: EcsWorld, eid: UInt64, comp_id: Int):
+    if not ecs_is_alive(world, eid):
+        return
+    var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
+    var ch = DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR
+    slab_mark_row_epoch(rec.slab_ptr, Int(rec.row_in_slab), world.change_epoch, ch)
+    if comp_id == 0 or comp_id == 3:
+        world.waves_dirty = 1
+
+
+def inspector_write_field_f32(
+    mut world: EcsWorld, eid: UInt64, comp_id: Int, field_idx: Int, new_val: Float32
+) -> Bool:
+    """Public FieldDesc-driven f32 writer with dirty-mask propagation and observer hooks."""
+    if not finite_value(new_val):
+        return False
+    var start = 0
+    var count = 0
+    if not ecs_get_component_field_range(world, comp_id, start, count) or field_idx < 0 or field_idx >= count:
+        return False
+    var fd = world.field_descs()[unsafe_offset=start + field_idx]
+    if fd.dtype_code != DTYPE_F32 or (fd.flags & FIELD_FLAG_UI_READONLY) != 0:
+        return False
+    if comp_id == 0 and field_idx < 3:
+        var tel = ecs_get_telemetry(world, eid)
+        if tel.alive == 0:
+            return False
+        var nx = new_val if field_idx == 0 else tel.local_x
+        var ny = new_val if field_idx == 1 else tel.local_y
+        var nz = new_val if field_idx == 2 else tel.local_z
+        ecs_set_local_pos(world, eid, nx, ny, nz)
+        world.waves_dirty = 1
+        return True
+    var addr = field_address(world, eid, comp_id, fd)
+    if addr == 0:
+        return False
+    var value = max(new_val, Float32(0.08)) if comp_id == 3 and field_idx < 3 else new_val
+    Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(addr))[] = value
+    mark_field_dirty(world, eid, comp_id)
+    return True

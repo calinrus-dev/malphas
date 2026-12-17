@@ -8,7 +8,7 @@ Run `pixi run build-editor` and `pixi run run-editor` from the repository root. 
 2. Drag a value to preview a change. Enter a signed number for exact placement. Enter accepts valid input and Escape cancels. An unchanged field preserves the stored precision. Local position uses scene units, yaw uses radians and camera and sun angle labels indicate degrees. World values are read-only.
 3. Use the inspector search icon to filter properties. **Changed** compares supported fields with their component defaults. Use Tab and Shift+Tab between numeric inputs. **Reset** affects the indicated section. Use named light, projection, sky and tone map choices. Unknown enum values stay intact until explicitly replaced.
 4. Ctrl-click to toggle members and Shift-click to select a range of visible rows. Mixed position and alignment controls appear above the primary object's properties. Individual property edits still affect the primary object. Select siblings for **Group**, **Align** or **Space**. Use **Ungroup** on the group to release the children. Drag a row onto another object to change its parent. Drop preserves world position by default. Hold Shift to retain local coordinates. Cycles are rejected.
-5. Check the History tab after an edit. Ctrl+Z undoes and Ctrl+Shift+Z or Ctrl+Y redoes. History stores up to 32 snapshots including the starting state. A new edit branches from the current revision. History is session-local.
+5. Check the History tab after an edit. Ctrl+Z undoes and Ctrl+Shift+Z or Ctrl+Y redoes. History stores up to 32 snapshots including the starting state. A new edit branches from the current revision. If an edit runs out of history memory the editor warns you, keeps the change and discards incompatible redo entries. Save to preserve it. Undo returns to the last complete snapshot.
 
 ## Place and inspect
 
@@ -23,9 +23,9 @@ Run `pixi run build-editor` and `pixi run run-editor` from the repository root. 
 | Action | Input | Result |
 |---|---|---|
 | Save As | Ctrl+Shift+S | Enter a local basename of 1–31 ASCII letters, digits, underscores or hyphens. The editor appends `.mscene`. Review the destination before confirming. |
-| Save | Ctrl+S | Write the current scene in Edit. The asterisk indicates a revision different from the last successful save or open. Camera motion alone is outside this tracking. |
+| Save | Ctrl+S | Write the current scene in Edit. The asterisk tracks edits, camera changes, Sirius GI and guide lobes since the last successful save or open. |
 | Open by name | Ctrl+Shift+O | Enter a basename. Escape dismisses the dialog. |
-| Reload current file | Ctrl+O | Load into a temporary world. A successful load selects the root and adds a history entry. Undo restores the previous world within the history limit. Save valuable edits before reloading. |
+| Reload current file | Ctrl+O | Load into a temporary world. A successful load selects the root and adds a history entry. Undo and Redo follow the scene name, saved revision, camera and lighting across Open. Save valuable edits before reloading. |
 | Play or pause | Space | Start an isolated simulation or toggle pause. Editing files is disabled during simulation. |
 | Step | Ctrl+K, Step One Frame | Advance a paused simulation by 1/60 second. |
 | Restart | Ctrl+K, Restart from Authored Scene | Stop the simulation and create a fresh copy. |
@@ -49,13 +49,9 @@ Reset all published catalogs when the active pack changes. Request a redraw afte
 
 ## Checks
 
-`pixi run test-workbench` exercises position and asset search. Run the additional programs explicitly with the same import roots. The session metrics program measures CPU time and PAL allocations with a synthetic frame queue.
+`pixi run test-workbench` runs all 13 functional programs as part of `pixi run test`. This includes two in-memory documents, history allocation failure, grouped colliders, playback and recovery. To measure CPU time and PAL allocations with a synthetic frame queue, run the session metrics separately.
 
 ```sh
-set -e
-for test in arrange asset_catalog documents hierarchy inspector mesh_sources play_recovery profiler recovery selection spatial session_metrics
-do
-    pixi run mojo run -I packages -I modules -I runtime -I tests \
-        -I deps/stolas/src -I deps/phoenix/src "tests/test_workbench_${test}.mojo"
-done
+pixi run mojo run -I packages -I modules -I runtime -I tests \
+    -I deps/stolas/src -I deps/phoenix/src tests/test_workbench_session_metrics.mojo
 ```

@@ -65,7 +65,7 @@ def draw_history(mut state: EditorWorldState, rect: UiRect):
         var buf = Array[UInt8, 96](fill=0)
         var p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
         var n = 0
-        var active = i == Int(state.undo.cursor)
+        var active = i == Int(state.undo.cursor) and not state.undo.failed
         if active:
             fmt_str(p, n, 96, "Current    ")
         elif i > Int(state.undo.cursor):
@@ -77,7 +77,7 @@ def draw_history(mut state: EditorWorldState, rect: UiRect):
             if item.selected_eid != INVALID_ENTITY:
                 fmt_str(p, n, 96, "    Selection #")
                 fmt_u64(p, n, 96, UInt64(entity_index(item.selected_eid)))
-            if item.revision == state.scene_saved:
+            if item.revision == state.document.saved:
                 fmt_str(p, n, 96, "    Saved")
         var color = th.accent if active else (th.text_muted if i > Int(state.undo.cursor) else th.text_primary)
         ui_label_bytes(state.ui_ctx, row, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p)), n, color, th.font_sm)

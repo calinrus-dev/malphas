@@ -2,24 +2,27 @@
 
 from std.testing import assert_equal, assert_true
 from abi.host import (
-    EVENT_KEY, EVENT_POINTER_BTN, EVENT_POINTER_MOV, EVENT_TEXT_CHAR, KEY_ENTER, MOD_SHIFT,
-    KEY_ESC, MOD_CTRL, MOUSE_LEFT, MOUSE_RELEASE_BIT, VK_CAP_REBAR, FrameState,
+    EVENT_KEY, EVENT_TEXT_CHAR, KEY_ENTER, MOD_SHIFT,
+    KEY_ESC, MOD_CTRL, VK_CAP_REBAR, FrameState,
     HostIoTable, InputEvent, VkCaps,
 )
-from ecs.archetype import entity_index, INVALID_ENTITY
+from ecs.archetype import INVALID_ENTITY
 from ecs.slab import COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD, COMP_DATA
-from ecs.slab import COL_PACKED_META, slab_col_u32, unpack_material_id
 from ecs.world import ecs_get_telemetry, ecs_set_local_pos
 from test_core import (
     _make_empty_frame, _mock_read_file, _mock_write_file, _test_alloc_pages,
-    _test_free_pages, _trk_begin, _trk_end,
+    _test_free_pages, _trk_begin, _trk_end, _trk_addr,
 )
 from ui.ui import UIPrimitive
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.commands import (
+    CMD_SET_TRANSFORM, CMD_SET_SIRIUS_GI, CMD_FLAG_HAS_X, CMD_UNDO, CMD_REDO, CMD_SRC_HUMAN,
     CMD_DELETE, CMD_LOAD_SCENE, CMD_SAVE_SCENE, CMD_SRC_AGENT, EditorCommand, editor_dispatch_command,
 )
-from workbench.documents import document_can_close, document_dirty, valid_scene_name, FILE_CONFIRM
+from workbench.documents import (
+    document_can_close, document_dirty, valid_scene_name, FILE_CONFIRM,
+    FILE_SAVE_AS, FILE_OPEN, begin_file_dialog, submit_filename,
+)
 from workbench.play_session import scene_path
 from workbench.undo import undo_apply_undo, undo_apply_redo, undo_push, undo_can_redo, stage_snapshot
 from ecs.world import EcsWorld, ecs_world_init, ecs_world_destroy, ecs_spawn_archetype, ecs_world_snapshot_save
@@ -59,8 +62,118 @@ def check_checkpoint_capacity() raises:
     ecs_world_destroy(world, _test_free_pages)
 
 
+# The test tracker reserves 256 KiB for the mock file. Split it into two named banks.
+def bank(name: UInt8) -> Int:
+    return _trk_addr() + 64 + (131072 if name == 66 else 0)
+
+def save_mem(
+    path: Pointer[UInt8, ImmutAnyOrigin], data: OpaquePointer[ImmutAnyOrigin],
+    size: UInt64, flags: UInt32,
+) abi("C") -> Int32:
+    if (path[] != 65 and path[] != 66) or size > 131064:
+        return -1
+    var b = bank(path[])
+    Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=b)[] = size
+    var src = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(data))
+    var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=b+8)
+    for i in range(Int(size)):
+        dst[unsafe_offset=i] = src[unsafe_offset=i]
+    _ = flags
+    return 0
+
+def read_mem(
+    path: Pointer[UInt8, ImmutAnyOrigin], data: OpaquePointer[MutUntrackedOrigin],
+    cap: UInt64, n: Pointer[UInt64, MutUntrackedOrigin],
+) abi("C") -> Int32:
+    var b = bank(path[])
+    var size = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=b)[]
+    if (path[] != 65 and path[] != 66) or size == 0 or size > cap:
+        return -1
+    var src = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=b+8)
+    var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(data))
+    for i in range(Int(size)):
+        dst[unsafe_offset=i] = src[unsafe_offset=i]
+    n[] = size
+    return 0
+
+def command(mut s: EditorWorldState, mut f: FrameState, kind: UInt16, x: Float32 = 0) -> Bool:
+    var c = EditorCommand.make(kind, CMD_SRC_HUMAN)
+    if kind == CMD_SET_TRANSFORM:
+        c.entity_id = s.ecs.root_entity_id
+        c.flags = CMD_FLAG_HAS_X
+        c.f0 = x
+    if kind == CMD_SET_SIRIUS_GI:
+        c.arg0 = 1 if f.sirius_guiding_enabled == 0 else 0
+    return editor_dispatch_command(s, f, c, _test_alloc_pages, _test_free_pages).ok
+
+def file(mut s: EditorWorldState, mut f: FrameState, kind: UInt8, name: UInt8) raises:
+    begin_file_dialog(s, kind)
+    s.cmd_palette_buf[0] = name
+    s.cmd_palette_len = 1
+    if kind == FILE_SAVE_AS:
+        assert_true(not submit_filename(s, f, _test_alloc_pages, _test_free_pages))
+    assert_true(submit_filename(s, f, _test_alloc_pages, _test_free_pages))
+
+def x_pos(s: EditorWorldState) -> Float32:
+    return ecs_get_telemetry(s.ecs, s.ecs.root_entity_id).local_x
+
+def check_named_history() raises:
+    var trk = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=_trk_addr())
+    var s = EditorWorldState()
+    assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
+    var f = _make_empty_frame()
+    var io = HostIoTable(read_mem, save_mem, 0, 0)
+    f.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    assert_true(command(s, f, CMD_SET_TRANSFORM, 22))
+    file(s, f, FILE_SAVE_AS, 66)
+    assert_true(command(s, f, CMD_SET_TRANSFORM, 11))
+    s.ecs.cam_target_x = 7
+    assert_true(command(s, f, CMD_SET_SIRIUS_GI))
+    file(s, f, FILE_SAVE_AS, 65)
+    var guiding = f.sirius_guiding_enabled
+    file(s, f, FILE_OPEN, 66)
+    assert_equal(x_pos(s), Float32(22))
+    assert_true(command(s, f, CMD_UNDO))
+    assert_equal(x_pos(s), Float32(11))
+    assert_equal(scene_path(s)[0], UInt8(65))
+    assert_equal(s.ecs.cam_target_x, Float32(7))
+    assert_equal(f.sirius_guiding_enabled, guiding)
+    assert_true(document_can_close(s))
+    assert_true(command(s, f, CMD_SAVE_SCENE))
+    assert_true(command(s, f, CMD_REDO))
+    assert_equal(scene_path(s)[0], UInt8(66))
+    assert_true(f.sirius_guiding_enabled != guiding)
+    file(s, f, FILE_OPEN, 66)
+    assert_equal(x_pos(s), Float32(22))
+    file(s, f, FILE_OPEN, 65)
+    assert_equal(x_pos(s), Float32(11))
+    assert_true(command(s, f, CMD_SET_SIRIUS_GI))
+    assert_true(document_dirty(s) and not document_can_close(s))
+    assert_true(command(s, f, CMD_SET_SIRIUS_GI))
+    assert_true(document_can_close(s))
+    s.ecs.cam_target_x += 1
+    assert_true(not document_can_close(s))
+    assert_true(command(s, f, CMD_SAVE_SCENE))
+    assert_true(document_can_close(s))
+
+    assert_true(command(s, f, CMD_SET_TRANSFORM, 33))
+    assert_true(command(s, f, CMD_SET_TRANSFORM, 44))
+    assert_true(command(s, f, CMD_UNDO))
+    trk[unsafe_offset=5] = 1
+    assert_true(not command(s, f, CMD_SET_TRANSFORM, 55))
+    trk[unsafe_offset=5] = 0
+    assert_true(s.undo.failed and document_dirty(s) and not undo_can_redo(s.undo))
+    assert_true(not command(s, f, CMD_REDO))
+    assert_equal(x_pos(s), Float32(55))
+    assert_true(command(s, f, CMD_UNDO))
+    assert_equal(x_pos(s), Float32(33))
+    editor_world_destroy(s, _test_free_pages)
+    _ = io.audio_table_ptr
+
+
 def main() raises:
     var track = _trk_begin()
+    check_named_history()
     check_checkpoint_capacity()
     var state = EditorWorldState()
     assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))

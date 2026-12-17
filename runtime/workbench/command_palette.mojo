@@ -1,19 +1,13 @@
 from std.math import exp
 from workbench.documents import FILE_SAVE_AS, FILE_OPEN, begin_file_dialog
-from ui.input import UI_KEY_UP, UI_KEY_DOWN, UI_KEY_ENTER, UI_KEY_ESC
+from ui.input import UI_KEY_UP, UI_KEY_DOWN, UI_KEY_ENTER
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from scene.scene_components import (
     PRIM_CAMERA,
-    PRIM_CAPSULE,
-    PRIM_CUBE,
-    PRIM_CYLINDER,
     PRIM_DIR_LIGHT,
     PRIM_EMPTY_GROUP,
-    PRIM_PLANE,
     PRIM_POINT_LIGHT,
-    PRIM_SPHERE,
     PRIM_SPOT_LIGHT,
-    PRIM_TORUS,
 )
 from ui.ui import (
     ICON_AI_SPARK,
@@ -31,14 +25,12 @@ from ui.ui import (
     ICON_SAVE,
     ICON_SEARCH,
     ICON_SIRIUS,
-    ICON_SPHERE,
     ICON_THEME_MOON,
     ICON_THEME_SUN,
     ICON_UNDO,
     UI_BTN_LEFT,
     UiRect,
     ui_context_menu_item,
-    ui_emit_icon_ctx,
     ui_id, ui_id_u64,
     ui_label,
     ui_overlay_begin,

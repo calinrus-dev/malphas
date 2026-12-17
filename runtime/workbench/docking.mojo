@@ -54,7 +54,6 @@ from ui.ui import (
     ui_id,
     ui_label,
     ui_measure_bytes_ctx,
-    ui_measure_text_ctx,
     ui_next_rect,
     ui_overlay_begin,
     ui_overlay_end,
@@ -83,7 +82,6 @@ from workbench.commands import (
     CMD_SET_SIRIUS_GI,
     CMD_SET_THEME,
     CMD_SET_VIEW_MODE,
-    CMD_SPAWN,
     CMD_SRC_HUMAN,
     CMD_UNDO,
     EditorCommand,
@@ -102,19 +100,16 @@ from workbench.state import (
     LOG_WARN,
     VIEW_MODE_2D,
     VIEW_MODE_3D,
-    VIEW_MODE_UI,
     EditorWorldState,
     editor_log_at,
     editor_log_count,
-    editor_set_custom_accent,
     editor_set_status,
-    editor_toggle_theme,
     fmt_f32,
     fmt_str,
     fmt_u64,
     ui_label_bytes,
 )
-from workbench.undo import undo_apply_redo, undo_apply_undo, undo_can_redo, undo_can_undo
+from workbench.undo import undo_can_redo, undo_can_undo
 
 
 @fieldwise_init
@@ -319,8 +314,8 @@ def draw_topbar(
         if _tb_button(state, x, y, sz, ui_id("tb_sirius"), ICON_SIRIUS, frame.sirius_guiding_enabled != 0, String("Sirius GI  G")):
             var gcmd = EditorCommand.make(CMD_SET_SIRIUS_GI, CMD_SRC_HUMAN); gcmd.arg0 = 2
             _ = editor_dispatch_command(state, frame, gcmd, alloc_fn, free_fn)
-        if _tb_button(state, x, y, sz, ui_id("tb_lobes"), ICON_GRID, state.show_light_guide_lobes != 0, String("Guide lobes  L")):
-            state.show_light_guide_lobes = 0 if state.show_light_guide_lobes != 0 else 1
+        if _tb_button(state, x, y, sz, ui_id("tb_lobes"), ICON_GRID, state.document.lobes != 0, String("Guide lobes  L")):
+            state.document.lobes = 0 if state.document.lobes != 0 else 1
             state.layout_dirty = 1
         if _tb_button(state, x, y, sz, ui_id("tb_prof"), ICON_PROFILER, state.profiler_open != 0, String("GPU & ECS Profiler  P")):
             state.viewport_maximized = 0

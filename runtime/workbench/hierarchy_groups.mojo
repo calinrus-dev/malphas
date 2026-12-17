@@ -146,11 +146,7 @@ def scene_group(
         editor_set_status(state, "Group edit failed. Scene unchanged", LOG_ERR)
         return False
     _ = ecs_propagate_waves(candidate, True)
-    var serial = state.undo.serial
-    var failed = state.undo.failed
     if not undo_push(state.undo, candidate, selected, alloc_fn, free_fn, 0, action):
-        state.undo.serial = serial
-        state.undo.failed = failed
         ecs_world_destroy(candidate, free_fn)
         editor_set_status(state, "Could not store group edit", LOG_ERR)
         return False

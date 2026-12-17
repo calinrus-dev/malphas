@@ -77,8 +77,6 @@ def scene_reparent(
         editor_set_status(state, "Cannot move this branch here", LOG_ERR)
         return False
     var old = tree_parent(state.ecs, child)
-    var old_failed = state.undo.failed
-    var old_serial = state.undo.serial
     _ = ecs_propagate_waves(state.ecs, True)
     var before = ecs_get_telemetry(state.ecs, child)
     var target = ecs_get_telemetry(state.ecs, parent)
@@ -100,9 +98,7 @@ def scene_reparent(
         ok = undo_push(state.undo, state.ecs, child, alloc_fn, free_fn, 0, 42)
     if not ok:
         # A failed wave allocation or history capture must not leave a partial edit.
-        if ecs_reparent(state.ecs, alloc_fn, free_fn, child, old):
-            state.undo.failed = old_failed
-            state.undo.serial = old_serial
+        _ = ecs_reparent(state.ecs, alloc_fn, free_fn, child, old)
         ecs_set_local_pos(state.ecs, child, before.local_x, before.local_y, before.local_z)
         _ = ecs_propagate_waves(state.ecs, True)
         editor_set_status(state, "Could not store branch move", LOG_ERR)

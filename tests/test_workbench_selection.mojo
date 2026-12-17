@@ -2,17 +2,21 @@
 
 from std.testing import assert_almost_equal, assert_equal, assert_true
 from abi.host import (
-    EVENT_KEY, EVENT_POINTER_BTN, EVENT_POINTER_MOV, KEY_DOWN, KEY_UP,
+    EVENT_KEY, EVENT_POINTER_BTN, KEY_DOWN, KEY_UP,
     MOD_CTRL, MOD_SHIFT, MOUSE_LEFT, MOUSE_RELEASE_BIT, VK_CAP_REBAR,
     FrameState, InputEvent, VkCaps,
 )
 from ecs.archetype import INVALID_ENTITY
-from ecs.world import ecs_get_telemetry, ecs_is_alive
+from ecs.world import ecs_get_telemetry, ecs_is_alive, ecs_propagate_waves, ecs_set_local_pos
 from scene.scene_components import PRIM_CUBE, PRIM_SPHERE
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from ui.ui import UIPrimitive
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
-from workbench.commands import CMD_GROUP, CMD_UNGROUP, CMD_SPAWN_PRIMITIVE, EditorCommand, editor_dispatch_command
+from workbench.commands import (
+    CMD_GROUP, CMD_UNGROUP, CMD_SPAWN_PRIMITIVE, CMD_TOGGLE_VELOCITY, CMD_PLAY_TOGGLE,
+    CMD_PLAY_STOP, EditorCommand, editor_dispatch_command,
+)
+from workbench.play_session import pie_step_physics
 from workbench.hierarchy_groups import can_group, can_ungroup
 from workbench.hierarchy_move import tree_parent
 from workbench.state import EditorWorldState
@@ -154,6 +158,39 @@ def main() raises:
     assert_equal(tree_parent(state.ecs, cube), group)
     assert_equal(tree_parent(state.ecs, sphere), group)
     assert_equal(state.ecs.gpu_slot_owners()[unsafe_offset=4], cube_slot)
+    # Move the container just before Play, without first propagating an editor frame.
+    ecs_set_local_pos(state.ecs, group, 10, 4, -3)
+    ecs_set_local_pos(state.ecs, cube, 0, 3, 0)
+    if ecs_get_telemetry(state.ecs, cube).has_velocity == 0:
+        var velocity = EditorCommand.make(CMD_TOGGLE_VELOCITY)
+        velocity.entity_id = cube
+        assert_true(editor_dispatch_command(state, frame, velocity, _test_alloc_pages, _test_free_pages).ok)
+    assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_TOGGLE), _test_alloc_pages, _test_free_pages).ok)
+    var ids = state.physics.u64_col(state.physics.off_entity)
+    var px = state.physics.f32_col(state.physics.off_px)
+    var py = state.physics.f32_col(state.physics.off_py)
+    var pz = state.physics.f32_col(state.physics.off_pz)
+    var found = 0
+    for i in range(state.physics.high_water):
+        var id = ids[unsafe_offset=i]
+        assert_true(id != group)
+        if id == cube or id == sphere:
+            var pose = ecs_get_telemetry(state.ecs, id)
+            assert_almost_equal(px[unsafe_offset=i], pose.world_x, atol=1e-5)
+            assert_almost_equal(py[unsafe_offset=i], pose.world_y, atol=1e-5)
+            assert_almost_equal(pz[unsafe_offset=i], pose.world_z, atol=1e-5)
+            found += 1
+    assert_equal(found, 2)
+    pie_step_physics(state, 1.0 / 60.0)
+    _ = ecs_propagate_waves(state.ecs, True)
+    var moved = ecs_get_telemetry(state.ecs, cube)
+    assert_true(moved.local_y < 3)
+    for i in range(state.physics.high_water):
+        if ids[unsafe_offset=i] == cube:
+            assert_almost_equal(moved.world_x, px[unsafe_offset=i], atol=1e-5)
+            assert_almost_equal(moved.world_y, py[unsafe_offset=i], atol=1e-5)
+            assert_almost_equal(moved.world_z, pz[unsafe_offset=i], atol=1e-5)
+    assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_STOP), _test_alloc_pages, _test_free_pages).ok)
     assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_UNGROUP), _test_alloc_pages, _test_free_pages).ok)
     assert_equal(tree_parent(state.ecs, cube), root)
     assert_equal(tree_parent(state.ecs, sphere), root)

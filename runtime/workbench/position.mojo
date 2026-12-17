@@ -6,9 +6,9 @@ from ui.ui import (
     ui_emit_icon_ctx, ui_float_scrubber, ui_icon_button, ui_id_u64, ui_next_rect,
 )
 from workbench.commands import (
-    CMD_SET_FIELD_F32, EditorCommand, editor_dispatch_command, _cmd_write_field_f32,
+    CMD_SET_FIELD_F32, EditorCommand, editor_dispatch_command,
 )
-from workbench.inspector_values import PropertyRange
+from workbench.inspector_values import PropertyRange, inspector_write_field_f32
 from workbench.state import EditorWorldState, LOG_WARN, editor_set_status, fmt_f32, fmt_str, ui_label_bytes
 
 
@@ -108,7 +108,7 @@ def draw_numeric_field(
             state.ui_ctx.input.drag_moved = False
             if dragging:
                 value = start
-                _ = _cmd_write_field_f32(state.ecs, eid, cid, index, value)
+                _ = inspector_write_field_f32(state.ecs, eid, cid, index, value)
             dragging = False
     var result = ui_float_scrubber(state.ui_ctx, id, field, label, value, domain.step / th.dpi_scale,
                                    domain.low, domain.high, accent, 3)
@@ -131,7 +131,7 @@ def draw_numeric_field(
         state.inspector_input.error_id = 0
         state.ui_ctx.input.keyboard_consumed = True
     elif result.changed and not result.committed:
-        _ = _cmd_write_field_f32(state.ecs, eid, cid, index, value)
+        _ = inspector_write_field_f32(state.ecs, eid, cid, index, value)
     if reset or commit:
         var cmd = EditorCommand.make(CMD_SET_FIELD_F32)
         cmd.entity_id = eid

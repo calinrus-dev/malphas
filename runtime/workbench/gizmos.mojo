@@ -9,7 +9,6 @@ from ui.ui import (
     UI_BTN_LEFT,
     UI_BTN_MIDDLE,
     UI_BTN_RIGHT,
-    UI_CURSOR_GRAB,
     UI_CURSOR_GRABBING,
     UI_CURSOR_POINTER,
     UI_MOD_ALT,
@@ -646,7 +645,7 @@ def gizmo_interact_and_draw(
                 _ = rb.unsafe_ptr()
 
     var pad = state.ui_ctx.theme.pad_sm
-    if state.show_light_guide_lobes != 0:
+    if state.document.lobes != 0:
         var gh = state.ui_ctx.theme.scaled(22.0)
         var gr = UiRect(vp.x + pad, vp.y1() - Float32(126.0) - gh - pad, state.ui_ctx.theme.scaled(148.0), gh)
         ui_panel(

@@ -20,7 +20,6 @@ from ui.ui import (
     ICON_CUBE,
     ICON_GRID,
     ICON_LIGHT,
-    ICON_OPEN,
     ICON_SPHERE,
     UI_BTN_LEFT,
     UI_KEY_ESC,

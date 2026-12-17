@@ -5,7 +5,6 @@ from abi.host import (
     DispatchJobsFn,
     FrameState,
     FreePagesFn,
-    HostIoTable,
     InputEvent,
     VkCaps,
     EVENT_KEY,
@@ -24,17 +23,13 @@ from abi.host import (
 from audio import audio_tick_host, audio_world_destroy, audio_world_init
 from ecs.archetype import INVALID_ENTITY, HierarchyNode, entity_index
 from math.vec import Vec3f
-from ecs.slab import COMP_VELOCITY
 from ecs.world import (
     ECS_WORLD_SCHEMA_HASH,
     EcsWorld,
     ecs_any_editor_dirty,
     ecs_clear_all_editor_dirty,
-    ecs_get_telemetry,
     ecs_is_alive,
     ecs_populate_default_scene,
-    ecs_spawn_next_workbench_entity,
-    ecs_transition_component,
     ecs_world_destroy,
     ecs_world_init,
 )
@@ -104,7 +99,6 @@ from workbench.docking import (
     draw_topbar,
 )
 from workbench.gizmos import (
-    gizmo_focus_selected,
     gizmo_interact_and_draw,
     resolve_picked_entity,
     viewport_update_camera,
@@ -112,20 +106,11 @@ from workbench.gizmos import (
 from workbench.inspector import draw_inspector_panel
 from workbench.profiler_overlay import draw_profiler_overlay
 from workbench.play_session import (
-    pie_destroy,
+    build_mscene_camera, pie_destroy,
     pie_draw_physics_debug_wireframe,
-    pie_enter,
     pie_step_physics,
-    pie_stop,
-    pie_toggle_pause,
-    scene_load_default,
-    scene_save_default,
 )
-from workbench.scene_tree import (
-    draw_scene_tree_panel,
-    scene_delete_selected,
-    scene_duplicate_selected,
-)
+from workbench.scene_tree import draw_scene_tree_panel
 from workbench.state import (
     BOTTOM_TAB_ASSETS,
     BOTTOM_TAB_CONSOLE,
@@ -148,13 +133,12 @@ from workbench.state import (
     WORKBENCH_SCHEMA_HASH,
     EditorWorldState,
     editor_set_status,
-    editor_toggle_theme,
 )
 from workbench.undo import (
     checkpoint_bank_destroy,
     undo_capture_baseline,
     undo_destroy,
-    undo_push,
+    record_edit,
 )
 
 
@@ -205,6 +189,7 @@ def editor_world_init(
     state.ui_atlas_bytes = atlas_bytes
     state.atlas_uploaded = 0
 
+    state.document.saved_camera = build_mscene_camera(state)
     _ = undo_capture_baseline(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn)
     _ = audio_world_init(state.audio, alloc_fn, free_fn)
     editor_set_status(state, "Ready")
@@ -349,7 +334,7 @@ def _process_shortcuts(
             var gcmd = EditorCommand.make(CMD_SET_SIRIUS_GI, CMD_SRC_HUMAN); gcmd.arg0 = 2
             _ = editor_dispatch_command(state, frame, gcmd, alloc_fn, free_fn)
         elif c == 76 or c == 108:  # 'L' Sirius 4x4 lobes overlay
-            state.show_light_guide_lobes = 0 if state.show_light_guide_lobes != 0 else 1
+            state.document.lobes = 0 if state.document.lobes != 0 else 1
             state.layout_dirty = 1
         elif c == KEY_SPACE or c == 32:  # Space Play / Pause PIE
             _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_TOGGLE, CMD_SRC_HUMAN), alloc_fn, free_fn)
@@ -413,7 +398,7 @@ def _process_shortcuts(
 
     if batch_spawned > 0:
         if state.mode == EDITOR_MODE_EDIT:
-            _ = undo_push(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn, 0)
+            _ = record_edit(state, state.selected_entity_id, alloc_fn, free_fn, 0)
         editor_set_status(state, "Spawned entity")
 
 
@@ -514,7 +499,7 @@ def step_workbench_world(
                 vp.w / max(vp.h, Float32(1.0)), state.ortho_zoom, state.ortho_pan_x, state.ortho_pan_y,
             )
         frame.selected_entity_id = entity_index(state.selected_entity_id)
-        if state.show_light_guide_lobes != 0:
+        if state.document.lobes != 0:
             frame.frame_flags |= FRAME_FLAG_SHOW_GUIDES_OVERLAY
         else:
             frame.frame_flags &= ~FRAME_FLAG_SHOW_GUIDES_OVERLAY
@@ -673,7 +658,7 @@ def step_workbench_world(
 
     frame.selected_entity_id = entity_index(state.selected_entity_id)
     frame.cursor_shape = state.ui_ctx.input.cursor_shape
-    if state.show_light_guide_lobes != 0:
+    if state.document.lobes != 0:
         frame.frame_flags |= FRAME_FLAG_SHOW_GUIDES_OVERLAY
     else:
         frame.frame_flags &= ~FRAME_FLAG_SHOW_GUIDES_OVERLAY

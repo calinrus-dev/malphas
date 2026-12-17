@@ -1,38 +1,11 @@
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.slab import (
-    COL_DATA_0,
-    COL_LOCAL_X,
-    COL_LOCAL_Y,
-    COL_LOCAL_Z,
-    COL_PACKED_META,
-    COL_SCALE_X,
-    COL_SCALE_Y,
-    COL_SCALE_Z,
-    COL_VEL_X,
-    COL_VEL_Y,
-    COL_VEL_Z,
-    COL_YAW,
-    COMP_DATA,
     COMP_DISABLED,
-    COMP_RENDER,
-    COMP_VELOCITY,
-    slab_col_f32,
-    slab_col_u32,
-    slab_has_col,
-    slab_header,
-    unpack_material_id,
-    unpack_mesh_asset_id,
 )
 from ecs.world import (
-    ecs_despawn_recursive,
     ecs_get_telemetry,
     ecs_is_alive,
-    ecs_query_relation_targets,
-    ecs_spawn_archetype,
-    ecs_spawn_from_prefab,
-    ecs_spawn_next_workbench_entity,
-    ecs_transition_component,
 )
 from ui.ui import (
     ICON_CAMERA,
@@ -73,12 +46,8 @@ from ui.ui import (
 )
 from scene.scene_components import (
     PRIM_CAMERA,
-    PRIM_CAPSULE,
-    PRIM_CUBE,
-    PRIM_CYLINDER,
     PRIM_DIR_LIGHT,
     PRIM_EMPTY_GROUP,
-    PRIM_PLANE,
     PRIM_POINT_LIGHT,
     PRIM_SPHERE,
     PRIM_SPOT_LIGHT,
@@ -108,122 +77,17 @@ from workbench.commands import (
 )
 from workbench.state import (
     EDITOR_MODE_EDIT,
-    LOG_ERR,
     TREE_FILTER_ALL,
     TREE_FILTER_CAM,
     TREE_FILTER_DYN,
     TREE_FILTER_LIGHT,
     TREE_FILTER_MESH,
     EditorWorldState,
-    editor_set_expanded,
-    editor_set_status,
     editor_toggle_expanded,
     fmt_str,
     fmt_u64,
     ui_label_bytes,
 )
-from workbench.undo import undo_push
-
-
-def scene_spawn_entity(
-    mut state: EditorWorldState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn
-) -> UInt64:
-    var spawned = ecs_spawn_next_workbench_entity(state.ecs, alloc_fn, free_fn)
-    if spawned != INVALID_ENTITY:
-        state.selected_entity_id = spawned
-        state.layout_dirty = 1
-        if state.mode == EDITOR_MODE_EDIT:
-            _ = undo_push(state.undo, state.ecs, spawned, alloc_fn, free_fn, 0)
-        editor_set_status(state, "Spawned entity")
-    return spawned
-
-
-def scene_spawn_child_of_selected(
-    mut state: EditorWorldState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn
-) -> UInt64:
-    var parent = state.selected_entity_id if ecs_is_alive(state.ecs, state.selected_entity_id) else state.ecs.root_entity_id
-    var pf_id = UInt32((Int(state.ecs.spawn_cursor) % 3) + 1)
-    state.ecs.spawn_cursor += 1
-    var child = ecs_spawn_from_prefab(state.ecs, alloc_fn, free_fn, pf_id, parent, 0.85, 0.45, 0.0, 0.35)
-    if child != INVALID_ENTITY:
-        var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(child))]
-        var r = Int(rec.row_in_slab)
-        slab_col_f32(rec.slab_ptr, COL_SCALE_X)[unsafe_offset=r] = 0.55
-        slab_col_f32(rec.slab_ptr, COL_SCALE_Y)[unsafe_offset=r] = 0.55
-        slab_col_f32(rec.slab_ptr, COL_SCALE_Z)[unsafe_offset=r] = 0.55
-        editor_set_expanded(state, parent, True)
-        state.selected_entity_id = child
-        state.layout_dirty = 1
-        if state.mode == EDITOR_MODE_EDIT:
-            _ = undo_push(state.undo, state.ecs, child, alloc_fn, free_fn, 0)
-        editor_set_status(state, "Spawned child entity")
-    return child
-
-
-def scene_duplicate_selected(
-    mut state: EditorWorldState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn
-) -> UInt64:
-    var src = state.selected_entity_id
-    if not ecs_is_alive(state.ecs, src):
-        return INVALID_ENTITY
-    var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(src))]
-    var arch = state.ecs.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
-    var hdr = slab_header(rec.slab_ptr)[]
-    var r = Int(rec.row_in_slab)
-
-    var par_arr = Array[UInt64, 2](fill=INVALID_ENTITY)
-    var par_ptr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(par_arr.unsafe_ptr()))
-    var parent = INVALID_ENTITY
-    if state.ecs.childof_rel_id != 0:
-        if ecs_query_relation_targets(state.ecs, src, state.ecs.childof_rel_id, par_ptr, 2) > 0:
-            if ecs_is_alive(state.ecs, par_ptr[unsafe_offset=0]):
-                parent = par_ptr[unsafe_offset=0]
-    _ = par_arr.unsafe_ptr()
-
-    var lx = slab_col_f32(rec.slab_ptr, COL_LOCAL_X)[unsafe_offset=r] if slab_has_col(hdr, COL_LOCAL_X) else Float32(0.0)
-    var ly = slab_col_f32(rec.slab_ptr, COL_LOCAL_Y)[unsafe_offset=r] if slab_has_col(hdr, COL_LOCAL_Y) else Float32(0.0)
-    var lz = slab_col_f32(rec.slab_ptr, COL_LOCAL_Z)[unsafe_offset=r] if slab_has_col(hdr, COL_LOCAL_Z) else Float32(0.0)
-    var vx = slab_col_f32(rec.slab_ptr, COL_VEL_X)[unsafe_offset=r] if (hdr.comp_mask & COMP_VELOCITY) != 0 else Float32(0.0)
-    var vy = slab_col_f32(rec.slab_ptr, COL_VEL_Y)[unsafe_offset=r] if (hdr.comp_mask & COMP_VELOCITY) != 0 else Float32(0.0)
-    var vz = slab_col_f32(rec.slab_ptr, COL_VEL_Z)[unsafe_offset=r] if (hdr.comp_mask & COMP_VELOCITY) != 0 else Float32(0.0)
-    var sx = slab_col_f32(rec.slab_ptr, COL_SCALE_X)[unsafe_offset=r] if (hdr.comp_mask & COMP_RENDER) != 0 else Float32(1.0)
-    var sy = slab_col_f32(rec.slab_ptr, COL_SCALE_Y)[unsafe_offset=r] if (hdr.comp_mask & COMP_RENDER) != 0 else Float32(1.0)
-    var sz = slab_col_f32(rec.slab_ptr, COL_SCALE_Z)[unsafe_offset=r] if (hdr.comp_mask & COMP_RENDER) != 0 else Float32(1.0)
-    var yaw = slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=r] if (hdr.comp_mask & COMP_RENDER) != 0 else Float32(0.0)
-    var meta_raw = slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=r] if (hdr.comp_mask & COMP_RENDER) != 0 else UInt32(1)
-    var mat = unpack_material_id(meta_raw)
-    var mesh_id = unpack_mesh_asset_id(meta_raw)
-    var d0 = slab_col_f32(rec.slab_ptr, COL_DATA_0)[unsafe_offset=r] if (hdr.comp_mask & COMP_DATA) != 0 else Float32(0.0)
-
-    var clone = ecs_spawn_archetype(
-        state.ecs, alloc_fn, free_fn,
-        arch.comp_mask, arch.prefab_pair, parent,
-        lx + Float32(0.65), ly, lz, vx, vy, vz, sx, sy, sz, yaw, mat, d0, mesh_id,
-    )
-    if clone != INVALID_ENTITY:
-        state.selected_entity_id = clone
-        state.layout_dirty = 1
-        if state.mode == EDITOR_MODE_EDIT:
-            _ = undo_push(state.undo, state.ecs, clone, alloc_fn, free_fn, 0)
-        editor_set_status(state, "Duplicated entity")
-    return clone
-
-
-def scene_delete_selected(
-    mut state: EditorWorldState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn
-) -> Bool:
-    var eid = state.selected_entity_id
-    if not ecs_is_alive(state.ecs, eid) or eid == state.ecs.root_entity_id:
-        return False
-    var removed = ecs_despawn_recursive(state.ecs, eid)
-    if removed == 0:
-        return False
-    state.selected_entity_id = state.ecs.root_entity_id
-    state.layout_dirty = 1
-    if state.mode == EDITOR_MODE_EDIT:
-        _ = undo_push(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn, 0)
-    editor_set_status(state, "Deleted entity subtree")
-    return True
 
 
 def scene_is_hidden(state: EditorWorldState, eid: UInt64) -> Bool:
@@ -231,23 +95,6 @@ def scene_is_hidden(state: EditorWorldState, eid: UInt64) -> Bool:
         return False
     var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
     return (state.ecs.archetypes()[unsafe_offset=Int(rec.archetype_idx)].comp_mask & COMP_DISABLED) != 0
-
-
-def scene_toggle_visibility(
-    mut state: EditorWorldState, eid: UInt64, alloc_fn: AllocPagesFn, free_fn: FreePagesFn
-) -> Bool:
-    """Toggles the COMP_DISABLED tag (queries and the GPU packer skip disabled archetypes)."""
-    if not ecs_is_alive(state.ecs, eid):
-        return False
-    var hidden = scene_is_hidden(state, eid)
-    if not ecs_transition_component(state.ecs, alloc_fn, free_fn, eid, COMP_DISABLED, UInt32(1) if hidden else UInt32(0)):
-        editor_set_status(state, "Visibility toggle failed", LOG_ERR)
-        return False
-    state.layout_dirty = 1
-    if state.mode == EDITOR_MODE_EDIT:
-        _ = undo_push(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn, 0)
-    editor_set_status(state, "Entity shown" if hidden else "Entity hidden")
-    return True
 
 
 def _draw_filter_chip(

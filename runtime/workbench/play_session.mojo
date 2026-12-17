@@ -1,18 +1,18 @@
 from abi.host import AllocPagesFn, FrameState, FreePagesFn, HostIoTable
-from audio import AUDIO_MAT_STONE, audio_trigger_modal_impact
-from ecs.archetype import INVALID_ENTITY, make_entity_id
+from audio import audio_trigger_modal_impact
+from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
 from ecs.query import sincos_tile
 from ecs.registry import MAX_COMPONENTS
 from ecs.slab import (
-    COL_LOCAL_X, COL_LOCAL_Y, COL_LOCAL_Z,
+    COL_LOCAL_X, COL_WORLD_X, COL_WORLD_Y, COL_WORLD_Z,
     COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z,
     COL_VEL_X, COL_VEL_Y, COL_VEL_Z,
-    COMP_VELOCITY,
+    COMP_RENDER, COMP_VELOCITY, COMP_DISABLED, COMP_PREFAB,
     slab_col_f32, slab_has_col, slab_header,
 )
 from ecs.world import (
-    EcsWorld, ecs_is_alive, ecs_mark_all_sim_dirty, ecs_register_component_at_id,
-    ecs_set_local_pos, ecs_world_destroy, ecs_world_init, ecs_world_snapshot_save,
+    EcsWorld, ecs_get_telemetry, ecs_is_alive, ecs_mark_all_sim_dirty,
+    ecs_set_local_pos, ecs_world_destroy, ecs_world_snapshot_save,
 )
 from math.vec import TileF32, Vec3f
 from physics import (
@@ -56,18 +56,22 @@ from workbench.state import (
     EditorWorldState,
     editor_set_status,
 )
-from workbench.undo import restore_draw_order, stage_snapshot, copy_scene_types, current_revision, restore_world_exact_snapshot, undo_push, undo_seal_coalesce
+from workbench.hierarchy_move import tree_parent
+from workbench.undo import stage_snapshot, current_revision, undo_push, undo_seal_coalesce
 from workbench.state_fmt import fmt_str, fmt_bytes
+
+
+comptime OPEN_SCENE_ACTION: UInt16 = 23
 
 
 def scene_path(state: EditorWorldState) -> Array[UInt8, 40]:
     var path = Array[UInt8, 40](fill=0)
     var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(path.unsafe_ptr()))
     var n = 0
-    if state.scene_name_len == 0:
+    if state.document.name_len == 0:
         fmt_str(ptr, n, 31, "scene")
     else:
-        fmt_bytes(ptr, n, 31, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.scene_name))), Int(state.scene_name_len))
+        fmt_bytes(ptr, n, 31, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.document.name))), Int(state.document.name_len))
     fmt_str(ptr, n, 39, ".mscene")
     return path^
 
@@ -86,15 +90,15 @@ def pie_destroy(mut state: EditorWorldState, free_fn: FreePagesFn):
         state.pie_authored = EcsWorld.empty()
 
 
-def _pie_populate_physics(mut state: EditorWorldState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> Bool:
+def _pie_populate_physics(mut state: EditorWorldState, world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> Bool:
     physics_world_destroy(state.physics, free_fn)
     if state.pie_physics_enabled == 0:
         return True
-    if physics_world_init(state.physics, alloc_fn, max(Int(state.ecs.alive_entity_count) + 64, 256), 2.0) != 0:
+    if physics_world_init(state.physics, alloc_fn, max(Int(world.alive_entity_count) + 64, 256), 2.0) != 0:
         return False
     _ = physics_spawn_body(state.physics, BodyDesc.static_plane(Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 1.0, 0.0), 0.25, 0.7))
-    var ents = state.ecs.entities()
-    for idx in range(1, Int(state.ecs.next_entity_index)):
+    var ents = world.entities()
+    for idx in range(1, Int(world.next_entity_index)):
         var rec = ents[unsafe_offset=idx]
         if not rec.is_alive() or rec.slab_ptr == 0:
             continue
@@ -102,11 +106,15 @@ def _pie_populate_physics(mut state: EditorWorldState, alloc_fn: AllocPagesFn, f
         var s = rec.slab_ptr
         var r = Int(rec.row_in_slab)
         var hdr = slab_header(s)[]
+        # Transform-only groups, cameras and lights do not own collision shapes.
+        if (hdr.comp_mask & (COMP_RENDER | COMP_VELOCITY)) == 0 or (hdr.comp_mask & (COMP_DISABLED | COMP_PREFAB)) != 0:
+            continue
         if not slab_has_col(hdr, COL_LOCAL_X):
             continue
-        var px = slab_col_f32(s, COL_LOCAL_X)[unsafe_offset=r]
-        var py = slab_col_f32(s, COL_LOCAL_Y)[unsafe_offset=r]
-        var pz = slab_col_f32(s, COL_LOCAL_Z)[unsafe_offset=r]
+        var pose = ecs_get_telemetry(world, eid)
+        var px = pose.world_x
+        var py = pose.world_y
+        var pz = pose.world_z
         var sx = max(abs(slab_col_f32(s, COL_SCALE_X)[unsafe_offset=r]) * 0.5, Float32(0.15)) if slab_has_col(hdr, COL_SCALE_X) else Float32(0.5)
         var sy = max(abs(slab_col_f32(s, COL_SCALE_Y)[unsafe_offset=r]) * 0.5, Float32(0.15)) if slab_has_col(hdr, COL_SCALE_Y) else Float32(0.5)
         var sz = max(abs(slab_col_f32(s, COL_SCALE_Z)[unsafe_offset=r]) * 0.5, Float32(0.15)) if slab_has_col(hdr, COL_SCALE_Z) else Float32(0.5)
@@ -134,6 +142,21 @@ def pie_step_physics(mut state: EditorWorldState, dt_sec: Float32):
     var wpx = state.physics.f32_col(state.physics.off_px)
     var wpy = state.physics.f32_col(state.physics.off_py)
     var wpz = state.physics.f32_col(state.physics.off_pz)
+    # Publish simulated parent positions first, independent of body allocation order.
+    for idx in range(state.physics.high_water):
+        var flags = wfl[unsafe_offset=idx]
+        if (flags & (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC)) != (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC):
+            continue
+        var id = went[unsafe_offset=idx]
+        if id == 0 or not ecs_is_alive(state.ecs, id):
+            continue
+        var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(id))]
+        if rec.slab_ptr != 0 and slab_has_col(slab_header(rec.slab_ptr)[], COL_WORLD_X):
+            var row = Int(rec.row_in_slab)
+            slab_col_f32(rec.slab_ptr, COL_WORLD_X)[unsafe_offset=row] = wpx[unsafe_offset=idx]
+            slab_col_f32(rec.slab_ptr, COL_WORLD_Y)[unsafe_offset=row] = wpy[unsafe_offset=idx]
+            slab_col_f32(rec.slab_ptr, COL_WORLD_Z)[unsafe_offset=row] = wpz[unsafe_offset=idx]
+
     var impact_triggered = False
     for idx in range(state.physics.high_water):
         var flg = wfl[unsafe_offset=idx]
@@ -149,6 +172,12 @@ def pie_step_physics(mut state: EditorWorldState, dt_sec: Float32):
             impact_triggered = True
         var eid = went[unsafe_offset=idx]
         if eid != 0 and ecs_is_alive(state.ecs, eid):
+            var parent = tree_parent(state.ecs, eid)
+            if parent != INVALID_ENTITY:
+                var origin = ecs_get_telemetry(state.ecs, parent)
+                px -= origin.world_x
+                py -= origin.world_y
+                pz -= origin.world_z
             ecs_set_local_pos(state.ecs, eid, px, py, pz)
         wfl[unsafe_offset=idx] = flg & ~BODY_FLAG_DIRTY_OUT
 
@@ -234,22 +263,15 @@ def pie_enter(
     # Stage a disposable world. Keep ownership of the original until Stop, even
     # if the simulation deletes entities or the host runs out of memory.
     var sandbox = EcsWorld.empty()
-    if ecs_world_init(sandbox, alloc_fn, 0, Int(state.ecs.max_entities), free_fn) != 0:
-        editor_set_status(state, "Play failed. Not enough memory", LOG_ERR)
+    if not stage_snapshot(state.ecs, sandbox, alloc_fn, free_fn, state.pie_snapshot_ptr, written, True):
+        editor_set_status(state, "Play failed. Scene unchanged", LOG_ERR)
         return False
-    if not copy_scene_types(state.ecs, sandbox, alloc_fn, free_fn) or not restore_world_exact_snapshot(
-        sandbox, alloc_fn, free_fn, state.pie_snapshot_ptr, written
-    ) or not restore_draw_order(state.ecs, sandbox) or not _pie_populate_physics(state, alloc_fn, free_fn):
+    # The restored world already has its hierarchy propagated. Leave the authored one untouched.
+    if not _pie_populate_physics(state, sandbox, alloc_fn, free_fn):
         physics_world_destroy(state.physics, free_fn)
         ecs_world_destroy(sandbox, free_fn)
         editor_set_status(state, "Play failed. Scene unchanged", LOG_ERR)
         return False
-    sandbox.cam_yaw = state.ecs.cam_yaw
-    sandbox.cam_pitch = state.ecs.cam_pitch
-    sandbox.cam_dist = state.ecs.cam_dist
-    sandbox.cam_target_x = state.ecs.cam_target_x
-    sandbox.cam_target_y = state.ecs.cam_target_y
-    sandbox.cam_target_z = state.ecs.cam_target_z
     sandbox.root_entity_id = state.ecs.root_entity_id
     state.pie_saved_selected = state.selected_entity_id
     state.pie_authored = state.ecs.copy()
@@ -320,12 +342,39 @@ def build_mscene_camera(state: EditorWorldState) -> MsceneCamera:
     )
 
 
+def restore_scene_camera(mut state: EditorWorldState, cam: MsceneCamera):
+    state.cam_anim_active = 0
+    state.pending_pick_click = 0
+    state.has_previous_orbit = False
+    state.ecs.cam_yaw = cam.yaw
+    state.ecs.cam_pitch = cam.pitch
+    state.ecs.cam_dist = cam.dist
+    state.ecs.cam_target_x = cam.target_x
+    state.ecs.cam_target_y = cam.target_y
+    state.ecs.cam_target_z = cam.target_z
+
+
+def camera_changed(state: EditorWorldState, cam: MsceneCamera) -> Bool:
+    return (
+        state.ecs.cam_yaw != cam.yaw or state.ecs.cam_pitch != cam.pitch or state.ecs.cam_dist != cam.dist
+        or state.ecs.cam_target_x != cam.target_x or state.ecs.cam_target_y != cam.target_y
+        or state.ecs.cam_target_z != cam.target_z
+    )
+
+
+def _mark_saved(mut state: EditorWorldState):
+    state.document.saved = current_revision(state.undo)
+    state.document.saved_flags = state.document.flags()
+    state.document.saved_camera = build_mscene_camera(state)
+
+
 def scene_save_mscene_path(
     mut state: EditorWorldState,
     frame: FrameState,
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
     path_cstr: Pointer[UInt8, ImmutAnyOrigin],
+    recovery: Bool = False,
 ) -> Int32:
     """Saves binary .mscene (MSCENE01 + camera + schema table + binary snapshot) via HostIoTable."""
     if frame.io_table_ptr == 0:
@@ -375,11 +424,8 @@ def scene_save_mscene_path(
             )
             s_cnt += 1
 
-    var sirius_flags: UInt32 = 0
-    if frame.sirius_guiding_enabled != 0:
-        sirius_flags |= MSCENE_SIRIUS_GUIDING
-    if state.show_light_guide_lobes != 0:
-        sirius_flags |= MSCENE_SIRIUS_SHOW_LOBES
+    state.document.guiding = frame.sirius_guiding_enabled
+    var sirius_flags = state.document.flags()
 
     var s_opt = Optional[Pointer[MsceneSchemaEntry, ImmutAnyOrigin]](
         Pointer[MsceneSchemaEntry, ImmutAnyOrigin](unsafe_from_address=Int(schema_mem.value()))
@@ -396,7 +442,8 @@ def scene_save_mscene_path(
     free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(snap_ptr)), snap_cap)
     if rc == VFS_OK:
         undo_seal_coalesce(state.undo)
-        state.scene_saved = current_revision(state.undo)
+        if not recovery:
+            _mark_saved(state)
     editor_set_status(state, "Scene saved" if rc == VFS_OK else "Save failed", LOG_INFO if rc == VFS_OK else LOG_ERR)
     return rc
 
@@ -407,6 +454,7 @@ def scene_load_mscene_path(
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
     path_cstr: Pointer[UInt8, ImmutAnyOrigin],
+    recovery: Bool = False,
 ) -> Int32:
     """Loads binary .mscene via HostIoTable, restoring exact ECS handles, camera, and Sirius flags."""
     if frame.io_table_ptr == 0:
@@ -434,31 +482,25 @@ def scene_load_mscene_path(
     var incoming = EcsWorld.empty()
     var ok = stage_snapshot(state.ecs, incoming, alloc_fn, free_fn, view.payload_ptr, view.payload_size)
     if ok:
-        var old_failed = state.undo.failed
-        var old_serial = state.undo.serial
-        ok = undo_push(state.undo, incoming, incoming.root_entity_id, alloc_fn, free_fn, 0, 23)
+        ok = undo_push(state.undo, incoming, incoming.root_entity_id, alloc_fn, free_fn, 0, OPEN_SCENE_ACTION)
         if not ok:
-            state.undo.failed = old_failed
-            state.undo.serial = old_serial
             ecs_world_destroy(incoming, free_fn)
     if ok:
         ecs_world_destroy(state.ecs, free_fn)
         state.ecs = incoming^
-        state.cam_anim_active = 0
-        state.pending_pick_click = 0
-        state.has_previous_orbit = False
+        var i = Int(state.undo.cursor)
+        state.undo.entries[i].other_document = state.document
+        state.undo.entries[i].other_camera = build_mscene_camera(state)
         var cam = view.header.camera
-        state.ecs.cam_yaw = cam.yaw
-        state.ecs.cam_pitch = cam.pitch
-        state.ecs.cam_dist = min(max(cam.dist, Float32(1.5)), Float32(45.0))
-        state.ecs.cam_target_x = cam.target_x
-        state.ecs.cam_target_y = cam.target_y
-        state.ecs.cam_target_z = cam.target_z
+        cam.dist = min(max(cam.dist, Float32(1.5)), Float32(45.0))
+        restore_scene_camera(state, cam)
         frame.sirius_guiding_enabled = 1 if (view.header.sirius_flags & MSCENE_SIRIUS_GUIDING) != 0 else 0
-        state.show_light_guide_lobes = 1 if (view.header.sirius_flags & MSCENE_SIRIUS_SHOW_LOBES) != 0 else 0
+        state.document.guiding = frame.sirius_guiding_enabled
+        state.document.lobes = 1 if (view.header.sirius_flags & MSCENE_SIRIUS_SHOW_LOBES) != 0 else 0
         state.tree_selection.clear()
         state.selected_entity_id = state.ecs.root_entity_id
-        state.scene_saved = current_revision(state.undo)
+        if not recovery:
+            _mark_saved(state)
         state.layout_dirty = 1
         editor_set_status(state, "Scene opened")
     else:

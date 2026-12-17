@@ -118,6 +118,8 @@ For ECS, call `mecs_iter_slabs` with a null output to size the array. The return
 
 ## Quick Start
 
+The [Workbench guide](docs/WORKBENCH.md) covers scene editing, file recovery, playback and host integration.
+
 Requires [`pixi`](https://pixi.sh/) (provisions Mojo 1.2, Clang/LLD, LLVM tools, Slang, and Python 3.11+). Clone with `--recursive` (or run `git submodule update --init --recursive`) to fetch [`deps/stolas`](https://github.com/calinrus-dev/stolas) and [`deps/phoenix`](https://github.com/calinrus-dev/phoenix). Live rendering requires a Linux desktop with a Vulkan 1.3 driver (Wayland or X11/XCB) or Windows x64 (`pal_win32.exe`).
 
 ```bash
