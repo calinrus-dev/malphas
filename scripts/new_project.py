@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 TEMPLATE = Path(__file__).resolve().parents[1] / "examples" / "project"
-FILES = ("malphas.project", "main.mscene", "systems/__init__.mojo")
+FILES = ("malphas.project", "main.mscene", "systems/__init__.mojo", "systems/gameplay.mojo")
 
 
 def create_project(path: Path) -> None:

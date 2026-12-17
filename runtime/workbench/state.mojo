@@ -2,6 +2,7 @@ from std.utils import StaticTuple
 from vfs.vfs import MsceneCamera, MSCENE_SIRIUS_GUIDING, MSCENE_SIRIUS_SHOW_LOBES
 from abi.host import AiStatus
 from ecs.archetype import INVALID_ENTITY, entity_index
+from input import InputActionMap
 from ecs.world import EcsWorld
 from audio import MalphasAudioWorld
 from physics import PhysicsWorld
@@ -37,7 +38,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C706861731C
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C706861731D
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x6869657261726304
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
@@ -381,6 +382,8 @@ struct EditorWorldState(Copyable, Movable):
     var vp_drag_mode: UInt32
     var vp_drag_last_x: Float32
     var vp_drag_last_y: Float32
+    var systems_generation: UInt32
+    var play_keys: InputActionMap
     var keys_held_mask: UInt32
     var pending_pick_click: UInt32
     var last_cam: CameraDataGPU
@@ -536,6 +539,10 @@ struct EditorWorldState(Copyable, Movable):
         self.vp_drag_mode = VP_DRAG_NONE
         self.vp_drag_last_x = 0.0
         self.vp_drag_last_y = 0.0
+        self.systems_generation = 0
+        self.play_keys = InputActionMap.empty()
+        _ = self.play_keys.bind_key_axis(0, UInt32(ord("D")), UInt32(ord("A")))
+        _ = self.play_keys.bind_key_axis(1, UInt32(ord("W")), UInt32(ord("S")))
         self.keys_held_mask = 0
         self.pending_pick_click = 0
         self.last_cam = CameraDataGPU.identity()
@@ -668,6 +675,10 @@ def editor_log(mut state: EditorWorldState, level: UInt8, msg: StringSlice):
     for i in range(n):
         line.text[i] = b[i]
     line.length = UInt8(n)
+    append_log_line(state, level, line)
+
+
+def append_log_line(mut state: EditorWorldState, level: UInt8, var line: LogLine):
     line.level = level
     line.time_s = state.now_s
     state.log_lines[Int(state.log_total % UInt32(LOG_CAP))] = line

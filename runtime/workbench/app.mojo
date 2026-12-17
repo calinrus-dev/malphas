@@ -105,6 +105,7 @@ from workbench.gizmos import (
 from workbench.inspector import draw_inspector_panel
 from workbench.color_dialog import draw_color_dialog
 from workbench.profiler_overlay import draw_profiler_overlay
+from workbench.project_systems import sync_project, tick_project
 from workbench.play_session import (
     build_mscene_camera, pie_destroy,
     pie_draw_physics_debug_wireframe,
@@ -356,7 +357,7 @@ def _process_shortcuts(
                 _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_STOP, CMD_SRC_HUMAN), alloc_fn, free_fn)
         elif c == 70 or c == 102:  # 'F' Focus selected entity
             _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_FOCUS_SELECTED, CMD_SRC_HUMAN), alloc_fn, free_fn)
-        elif (c == 87 or c == 119) and state.vp_drag_mode == VP_DRAG_NONE:  # 'W' Move
+        elif (c == 87 or c == 119) and state.vp_drag_mode == VP_DRAG_NONE and state.mode == EDITOR_MODE_EDIT:  # 'W' Move
             state.gizmo_mode = GIZMO_MODE_MOVE
             state.layout_dirty = 1
         elif (c == 69 or c == 101) and state.vp_drag_mode == VP_DRAG_NONE:  # 'E' Rotate
@@ -444,6 +445,7 @@ def step_workbench_world(
     # Publish geometry before either input path can create a primitive, even on the first tick.
     if state.meshes.sync_builtin_pool(frame.gpu_telemetry_ptr):
         state.layout_dirty = 1
+    sync_project(state, frame, alloc_fn, free_fn)
     _update_held_keys_and_resize(state, frame)
     state.now_s = frame.time_seconds
     var ai_active = ai_poll_and_sync(state, frame, alloc_fn, free_fn)
@@ -634,6 +636,9 @@ def step_workbench_world(
         state.mode = EDITOR_MODE_PLAY
     if state.mode == EDITOR_MODE_PLAY:
         pie_step_physics(state, frame.dt_seconds)
+        tick_project(state, frame)
+    else:
+        for i in range(4): state.play_keys.keys_down[i] = 0
     var audio_active = (
         state.mode == EDITOR_MODE_PLAY
         or state.audio.active_voice_count > 0

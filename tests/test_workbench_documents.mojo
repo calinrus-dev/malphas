@@ -1,5 +1,6 @@
 """Exercise real Workbench input, history and the in-memory scene archive."""
 
+from std.utils import StaticTuple
 from std.testing import assert_almost_equal, assert_equal, assert_true
 from abi.host import (
     EVENT_KEY, EVENT_TEXT_CHAR, KEY_ENTER, MOD_SHIFT, FRAME_FLAG_SCENE_WRITTEN,
@@ -30,6 +31,8 @@ from workbench.documents import (
     document_can_close, document_dirty, valid_scene_name, FILE_CONFIRM,
     FILE_SAVE_AS, FILE_OPEN, FILE_PROJECT, begin_file_dialog, submit_filename,
 )
+from abi.host import FRAME_FLAG_PROJECT
+from workbench.project_systems import ProjectIo, SystemsTick, sync_project, tick_project
 from workbench.project import ProjectSpec, parse_project
 from workbench.play_session import document_path, scene_path
 from workbench.undo import undo_apply_undo, undo_apply_redo, undo_push, undo_can_redo, stage_snapshot
@@ -446,6 +449,46 @@ def project_read(
     return read_mem(path, data, cap, n)
 
 
+def probe_tick(world: UInt64, keys: UInt64, dt: UInt32, layout: UInt64) abi("C") -> Int32:
+    var w = Pointer[EcsWorld, MutUntrackedOrigin](unsafe_from_address=Int(world))
+    ecs_set_local_pos(w[], w[].root_entity_id, Float32(17), 0, 0)
+    return 0
+
+
+def check_project_play(mut s: EditorWorldState, mut f: FrameState, base: HostIoTable) raises:
+    var root = Array[UInt8, 2](fill=0)
+    root[0] = 65
+    var tick: SystemsTick = probe_tick
+    var io = ProjectIo(base, UInt64(Int(root.unsafe_ptr())), Pointer(to=tick).unsafe_bitcast[UInt64]()[],
+                       1, 0, StaticTuple[UInt8, 80](fill=0))
+    var previous = f.io_table_ptr
+    f.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    f.frame_flags |= FRAME_FLAG_PROJECT
+    f.frame_index = 1
+    sync_project(s, f, _test_alloc_pages, _test_free_pages)
+    assert_true(command(s, f, CMD_PLAY_TOGGLE))
+    root[0] = 66
+    tick_project(s, f)
+    assert_equal(x_pos(s), Float32(7))
+    root[0] = 65
+    tick_project(s, f)
+    assert_equal(x_pos(s), Float32(17))
+    for failure in [-1, -2]:
+        io.generation += 1
+        io.status = Int32(failure)
+        var before = s.log_total
+        sync_project(s, f, _test_alloc_pages, _test_free_pages)
+        assert_equal(s.log_total, before + 2)
+        sync_project(s, f, _test_alloc_pages, _test_free_pages)
+        assert_equal(s.log_total, before + 2)
+    assert_true(command(s, f, CMD_PLAY_STOP))
+    assert_equal(x_pos(s), Float32(7))
+    f.frame_flags &= ~FRAME_FLAG_PROJECT
+    f.io_table_ptr = previous
+    _ = root.unsafe_ptr()
+    _ = Pointer(to=io)
+
+
 def check_projects() raises:
     for dest in [65, 66]:
         Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=bank(UInt8(dest)))[] = 0
@@ -468,6 +511,7 @@ def check_projects() raises:
     assert_equal(s.undo.serial, prior)
     assert_true(agent_command(s, f, '{"tool":"open_project","path":"A"}'))
     assert_equal(x_pos(s), Float32(7))
+    check_project_play(s, f, io)
     assert_equal(s.document.project.width, UInt32(1280))
     assert_equal(s.document.project.height, UInt32(720))
     assert_equal(document_path(s)[1], UInt8(47))

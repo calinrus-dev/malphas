@@ -29,6 +29,7 @@ class NewProject(unittest.TestCase):
         self.assertEqual((project / "malphas.project").read_bytes(),
                          b"schema=1\nscenes=main\nassets=assets\nsystems=systems\nwidth=1280\nheight=720\n")
         self.assertTrue((project / "systems" / "__init__.mojo").is_file())
+        self.assertTrue((project / "systems" / "gameplay.mojo").is_file())
         self.assertEqual(list((project / "assets").iterdir()), [])
         scene = (project / "main.mscene").read_bytes()
         self.assertEqual(scene[:8], b"MSCENE01")

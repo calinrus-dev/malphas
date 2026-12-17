@@ -33,6 +33,7 @@ extern "C" {
 #define MALPHAS_VK_CAP_ASYNC_TRANSFER 4u
 
 /* Frame flags (MalphasFrameState.frame_flags) */
+#define MALPHAS_FRAME_FLAG_PROJECT        16u
 #define MALPHAS_FRAME_FLAG_CAMERA_WRITTEN 1u
 #define MALPHAS_FRAME_FLAG_SHOW_GUIDES    2u
 #define MALPHAS_FRAME_FLAG_SIM_RUNNING    4u

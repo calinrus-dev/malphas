@@ -12,6 +12,14 @@ The text file `malphas.project` uses `schema=1`. List scene basenames in startup
 
 `assets=assets` and `systems=systems` name subfolders. Scene and folder names use 1–31 ASCII letters, digits, underscores or hyphens. `width=1280` and `height=720` record the intended Player size in pixels (1–16384 per axis). The manifest does not resize Workbench or launch the Player.
 
+### Play with project systems
+
+On Linux, `pixi run project-editor "My Game"` opens the project through the same command with its absolute path and compiles its systems as a separate shared library. Only pass trusted projects. Native user code runs in the editor process and is not sandboxed. The launcher without an argument remains data-only. Opening a different folder in the same process does not load or reuse the first project's systems.
+
+Press **Play** to spin the orange cube and use WASD to move the green sphere. **Pause** freezes the simulation and **Stop** restores the authored world. The template uses the exact entity handles in `main.mscene`, including their generation. Replacing the demo objects requires updating the handles in `systems/gameplay.mojo`.
+
+The configured systems package exports `tick(mut world: EcsWorld, keys: InputActionMap, dt: Float32)`. It runs after the Play physics step, before rendering. The first two axes are D/A and W/S. Compiled code can import the ECS, math, input, physics and animation packages. Check the Console for build and load failures and the launching terminal for complete diagnostics. Run `pixi run test-project-systems` to build a fresh template and test 20 ticks through the shared library.
+
 ## Select and edit
 
 1. Select an object in Scene or in the viewport. The inspector identifies the primary object and its parent. Search Scene by name or by an ID such as `#4`. Clear filters if they hide the selection. With focus in the tree, use arrow keys to navigate, Left and Right to collapse or expand, and Home and End to jump.
