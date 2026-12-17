@@ -105,6 +105,7 @@ from workbench.material_preview import draw_material_preview
 from workbench.scene_color import COLOR_ALBEDO, COLOR_EMISSION, COLOR_LIGHT
 from workbench.state_fmt import ascii_contains_ci
 from workbench.inspector_values import (
+    attachment_id,
     field_address, mark_field_dirty, inspector_write_field_f32,
     choice_count, choice_default, has_numeric_defaults, numeric_default, numeric_range,
 )
@@ -619,7 +620,12 @@ def draw_inspector_panel(
             ui_overlay_begin(state.ui_ctx)
             var mw = min(rect.w - pad * 2.0, th.scaled(232.0))
             var ih = th.scaled(25.0)
-            var mh = ih * 7.0 + th.pad_xs * 2.0
+            var items = 2
+            for kind in range(1, 6):
+                var cid = attachment_id(cids, UInt32(kind))
+                if cid >= 0 and not mask256.has(cid):
+                    items += 1
+            var mh = ih * Float32(items) + th.pad_xs * 2.0
             var mx = rect.x + (rect.w - mw) * 0.5
             var my = min(add_r.y1() + 4.0, max(state.ui_ctx.fb_height - mh - 8.0, Float32(8.0)))
             var mr = UiRect(mx, my, mw, mh)
@@ -627,26 +633,22 @@ def draw_inspector_panel(
             var ix = mr.x + th.pad_xs
             var iy = mr.y + th.pad_xs
             var iw = mr.w - th.pad_xs * 2.0
-            if ui_context_menu_item(state.ui_ctx, ui_id("ac_light"), UiRect(ix, iy, iw, ih), String("Point light"), String(""), ICON_LIGHT):
-                var c = EditorCommand.make(CMD_ATTACH_SCENE_COMP, CMD_SRC_HUMAN); c.entity_id = eid; c.arg0 = 1
-                _ = editor_dispatch_command(state, frame, c, alloc_fn, free_fn); state.add_comp_open = 0
-            iy += ih
-            if ui_context_menu_item(state.ui_ctx, ui_id("ac_mat"), UiRect(ix, iy, iw, ih), String("Surface properties"), String(""), ICON_MATERIAL):
-                var c = EditorCommand.make(CMD_ATTACH_SCENE_COMP, CMD_SRC_HUMAN); c.entity_id = eid; c.arg0 = 2
-                _ = editor_dispatch_command(state, frame, c, alloc_fn, free_fn); state.add_comp_open = 0
-            iy += ih
-            if ui_context_menu_item(state.ui_ctx, ui_id("ac_cam"), UiRect(ix, iy, iw, ih), String("Camera"), String(""), ICON_CAMERA):
-                var c = EditorCommand.make(CMD_ATTACH_SCENE_COMP, CMD_SRC_HUMAN); c.entity_id = eid; c.arg0 = 3
-                _ = editor_dispatch_command(state, frame, c, alloc_fn, free_fn); state.add_comp_open = 0
-            iy += ih
-            if ui_context_menu_item(state.ui_ctx, ui_id("ac_env"), UiRect(ix, iy, iw, ih), String("Environment"), String(""), ICON_SIRIUS):
-                var c = EditorCommand.make(CMD_ATTACH_SCENE_COMP, CMD_SRC_HUMAN); c.entity_id = eid; c.arg0 = 4
-                _ = editor_dispatch_command(state, frame, c, alloc_fn, free_fn); state.add_comp_open = 0
-            iy += ih
-            if ui_context_menu_item(state.ui_ctx, ui_id("ac_anim"), UiRect(ix, iy, iw, ih), String("Animation"), String(""), ICON_VELOCITY):
-                var c = EditorCommand.make(CMD_ATTACH_SCENE_COMP, CMD_SRC_HUMAN); c.entity_id = eid; c.arg0 = 5
-                _ = editor_dispatch_command(state, frame, c, alloc_fn, free_fn); state.add_comp_open = 0
-            iy += ih
+            for kind in range(1, 6):
+                var cid = attachment_id(cids, UInt32(kind))
+                if cid < 0 or mask256.has(cid): continue
+                var label = String("Point light")
+                var icon = ICON_LIGHT
+                if kind == 2: label = String("Surface properties"); icon = ICON_MATERIAL
+                if kind == 3: label = String("Camera"); icon = ICON_CAMERA
+                if kind == 4: label = String("Environment"); icon = ICON_SIRIUS
+                if kind == 5: label = String("Animation"); icon = ICON_VELOCITY
+                if ui_context_menu_item(state.ui_ctx, ui_id_u64(ui_id("attach"), UInt64(kind)), UiRect(ix, iy, iw, ih), label, String(""), icon):
+                    var c = EditorCommand.make(CMD_ATTACH_SCENE_COMP, CMD_SRC_HUMAN)
+                    c.entity_id = eid
+                    c.arg0 = UInt32(kind)
+                    _ = editor_dispatch_command(state, frame, c, alloc_fn, free_fn)
+                    state.add_comp_open = 0
+                iy += ih
             var has_vel = mask256.has(1)
             if ui_context_menu_item(state.ui_ctx, ui_id("ac_vel"), UiRect(ix, iy, iw, ih), String("Remove Velocity") if has_vel else String("Velocity"), String(""), ICON_VELOCITY):
                 var vcmd = EditorCommand.make(CMD_TOGGLE_VELOCITY, CMD_SRC_HUMAN); vcmd.entity_id = eid

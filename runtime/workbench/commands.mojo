@@ -34,17 +34,12 @@ from ecs.world import (
     ecs_get_telemetry,
     ecs_is_alive, ecs_propagate_waves,
     ecs_set_local_pos,
-    ecs_set_typed,
     ecs_spawn_from_prefab,
     ecs_spawn_next_workbench_entity,
     ecs_transition_component,
 )
 from scene.scene_components import (
-    PbrMaterial, MaterialCoverage,
-    SceneAnimator,
-    SceneCamera,
-    SceneEnvironment,
-    SceneLight, LIGHT_FLAG_ENABLED, LIGHT_FLAG_CAST_SHADOWS,
+    LIGHT_FLAG_ENABLED, LIGHT_FLAG_CAST_SHADOWS,
     ecs_spawn_primitive,
     rhi_register_scene_components,
     rhi_lookup_scene_comp_ids,
@@ -64,7 +59,7 @@ from anim_runtime.skin_runtime import (
 from ui.ui import ui_set_theme
 from vfs.vfs import VFS_OK
 from workbench.inspector_values import (
-    choice_count, choice_default, has_numeric_defaults, numeric_default, write_choice,
+    attach_scene_component, choice_count, choice_default, has_numeric_defaults, numeric_default, write_choice,
     field_address, finite_value, inspector_write_field_f32, write_light_flag,
 )
 from workbench.scene_color import write_scene_color
@@ -773,27 +768,7 @@ def editor_dispatch_command(
     if cmd.kind == CMD_ATTACH_SCENE_COMP:
         if not ecs_is_alive(state.ecs, eid):
             return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
-        var cids = rhi_register_scene_components(state.ecs, alloc_fn, free_fn)
-        var ok = False
-        if cmd.arg0 == 1 and cids.light_cid >= 0:
-            ok = ecs_set_typed[SceneLight](state.ecs, alloc_fn, free_fn, eid, cids.light_cid, SceneLight.point(1.0, 0.92, 0.80, 12.0, 14.0))
-        elif cmd.arg0 == 2 and cids.material_cid >= 0:
-            ok = ecs_set_typed[PbrMaterial](state.ecs, alloc_fn, free_fn, eid, cids.material_cid, PbrMaterial.default_dielectric())
-        elif cmd.arg0 == 3 and cids.camera_cid >= 0:
-            ok = ecs_set_typed[SceneCamera](state.ecs, alloc_fn, free_fn, eid, cids.camera_cid, SceneCamera.perspective())
-        elif cmd.arg0 == 4 and cids.env_cid >= 0:
-            ok = ecs_set_typed[SceneEnvironment](state.ecs, alloc_fn, free_fn, eid, cids.env_cid, SceneEnvironment.studio_default())
-        elif cmd.arg0 == 6 and cids.coverage_cid >= 0:
-            if ecs_get_planar_leaf_ptr(state.ecs, eid, cids.material_cid, 0) == 0:
-                return CommandResult.fail()
-            if ecs_get_planar_leaf_ptr(state.ecs, eid, cids.coverage_cid, 0) != 0:
-                return CommandResult.fail()
-            ok = ecs_set_typed[MaterialCoverage](
-                state.ecs, alloc_fn, free_fn, eid, cids.coverage_cid, MaterialCoverage.opaque()
-            )
-        elif cmd.arg0 == 5 and cids.animator_cid >= 0:
-            ok = ecs_set_typed[SceneAnimator](state.ecs, alloc_fn, free_fn, eid, cids.animator_cid, SceneAnimator.default(0))
-        if not ok:
+        if not attach_scene_component(state.ecs, eid, cmd.arg0, alloc_fn, free_fn):
             return CommandResult.fail(CMD_ERR_FAILED)
         if state.mode == EDITOR_MODE_EDIT:
             if not record_edit(state, eid, alloc_fn, free_fn, 0, cmd.kind):
