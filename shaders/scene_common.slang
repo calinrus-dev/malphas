@@ -17,7 +17,7 @@ static const uint SIRIUS_FLAG_OUTDOOR_SKY  = 2u;
 
 static const uint MAX_MESH_ASSETS_GPU   = 2048u;
 static const uint MAX_GPU_MATERIALS_GPU = 512u;
-static const uint MAX_GPU_LIGHTS_GPU    = 256u;
+static const uint MAX_GPU_LIGHTS_GPU    = 1024u;
 
 static const uint LIGHT_KIND_DIRECTIONAL = 0u;
 static const uint LIGHT_KIND_POINT       = 1u;

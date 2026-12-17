@@ -1,5 +1,7 @@
 /* Test-only Linux adapter. Compile against exactly the PAL sources used by pal_posix. */
+#define _POSIX_C_SOURCE 200809L
 #include "vk_internal.h"
+#include <time.h>
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,7 +13,7 @@ _Static_assert(sizeof(CameraDataGPU) == 96 && sizeof(GpuLightEnvHeader32) == 32 
 _Static_assert(sizeof(GpuLight64) == 64 && offsetof(GpuLight64, pos_range) == 0 &&
                offsetof(GpuLight64, color_intensity) == 16 && offsetof(GpuLight64, dir_inner) == 32 &&
                offsetof(GpuLight64, outer_kind_flags) == 48, "Light layout changed");
-_Static_assert(MAX_GPU_LIGHTS == 256 && CAMERA_LIGHT_BUFFER_BYTES == 16512, "Unexpected light capacity");
+_Static_assert(MAX_GPU_LIGHTS == 1024 && CAMERA_LIGHT_BUFFER_BYTES == 65664, "Unexpected light capacity");
 
 static void *core;
 static MalphasInitFn init_player;
@@ -21,7 +23,7 @@ static MalphasShutdownFn shutdown_player;
 static uint32_t count, ticks, errors;
 static GpuLight64 points[MAX_GPU_LIGHTS];
 static GpuLightEnvHeader32 original;
-typedef struct { float resolve_us, gpu_us; } Sample;
+typedef struct { float resolve_us, gpu_us, process_cpu_us; } Sample;
 static Sample samples[65536];
 
 static int fail(const char *msg) {
@@ -29,20 +31,19 @@ static int fail(const char *msg) {
     return -1;
 }
 
-static int prepare(void) {
-    if (core) return 0;
-    const char *raw = getenv("LIGHT_COUNT");
+static int prepare_points(const char *raw, int tail_only) {
     if (!raw || !*raw || strspn(raw, "0123456789") != strlen(raw) ||
-        strtoul(raw, NULL, 10) > MAX_GPU_LIGHTS) return fail("expected 0..256 lights");
+        strtoul(raw, NULL, 10) > MAX_GPU_LIGHTS) return fail("expected 0..1024 lights");
     count = (uint32_t)strtoul(raw, NULL, 10);
-    /* Nested subsets of the same 16 x 16 grid. The first point lights the foreground. */
+    /* Preserve the original 256 positions. Interleave three more grids at half-cell offsets. */
     const uint32_t point = 1u, enabled = 1u;
     for (uint32_t i = 0; i < count; ++i) {
         const uint32_t cell = (i * 107u + 168u) & 255u;
+        const uint32_t grid = i / 256u;
         GpuLight64 *p = &points[i];
-        p->pos_range[0] = ((float)(cell % 16u) - 7.5f) * 0.40f;
+        p->pos_range[0] = ((float)(cell % 16u) - 7.5f + 0.5f * (grid & 1u)) * 0.40f;
         p->pos_range[1] = 2.85f;
-        p->pos_range[2] = ((float)(cell / 16u) - 7.5f) * 0.32f;
+        p->pos_range[2] = ((float)(cell / 16u) - 7.5f + 0.5f * (grid >> 1u)) * 0.32f;
         p->pos_range[3] = 5.0f;
         p->color_intensity[0] = 1.0f;
         p->color_intensity[1] = 0.52f;
@@ -51,6 +52,19 @@ static int prepare(void) {
         memcpy(&p->outer_kind_flags[1], &point, sizeof(point));
         memcpy(&p->outer_kind_flags[2], &enabled, sizeof(enabled)); /* no CAST_SHADOWS */
     }
+    if (tail_only) {
+        if (!count) return fail("tail check requires a light");
+        points[count-1] = points[0];
+        memset(points, 0, (count-1) * sizeof(*points));
+    }
+    return 0;
+}
+
+static int prepare(void) {
+    if (core) return 0;
+    const int tail_only = getenv("LIGHT_TAIL_ONLY") != NULL;
+    if (prepare_points(getenv("LIGHT_COUNT"), tail_only)) return -1;
+    if (tail_only) printf("LIGHT_TAIL slot=%u\n", count-1);
     const char *path = getenv("LIGHT_PLAYER");
     if (!path || !(core = dlopen(path, RTLD_NOW | RTLD_LOCAL))) return fail("unable to open real Player");
 #define LOAD(fn, symbol) do { void *p = dlsym(core, symbol); if (!p) return fail(symbol); memcpy(&(fn), &p, sizeof(fn)); } while (0)
@@ -71,6 +85,15 @@ MALPHAS_EXPORT int32_t malphas_reload(MalphasHostTable *host, uint64_t world) {
 }
 
 MALPHAS_EXPORT int32_t malphas_tick(MalphasHostTable *host) {
+    /* Tick N to tick N+1 includes Player, PAL, driver workers and the adapter. */
+    static struct timespec previous;
+    struct timespec now;
+    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &now)) return fail("process clock unavailable");
+    if (ticks > 0 && ticks <= sizeof(samples) / sizeof(samples[0])) {
+        samples[ticks - 1].process_cpu_us = (float)((now.tv_sec - previous.tv_sec) * 1e6 +
+                                                   (now.tv_nsec - previous.tv_nsec) * 1e-3);
+    }
+    previous = now;
     const int32_t rc = tick_player(host);
     if (rc) { fail("Player tick failed"); return rc; }
     MalphasFrameState *f = host->frame_state;
@@ -136,5 +159,6 @@ MALPHAS_EXPORT void malphas_shutdown(MalphasHostTable *host) {
     printf("LIGHT_RUN count=%u ticks=%u original=%u sun=%.2f ambient=%.2f flags=%u\n",
            count, ticks, original.light_count, original.sun_intensity, original.ambient_intensity, original.flags);
     for (uint32_t i = 0; i + FRAMES_IN_FLIGHT < ticks; ++i)
-        printf("LIGHT_US %u %.6f %.6f\n", i, samples[i].resolve_us, samples[i].gpu_us);
+        printf("LIGHT_US %u %.6f %.6f %.6f\n", i, samples[i].resolve_us, samples[i].gpu_us,
+               samples[i].process_cpu_us);
 }

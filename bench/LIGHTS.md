@@ -15,13 +15,17 @@ python3 bench/run_lights.py . --out bench/.cache/lights.json
 python3 bench/run_lights.py . --disable-rt --out bench/.cache/lights-sdf.json
 ~~~
 
-For a short check append `--width 640 --height 360 --counts 0 1 --frames 4 --warmup 2 --trials 1`. Inspect `profile.rt` in the JSON to identify the actual rendering path. On a device without ray queries both runs can use SDF.
+For a short check append `--width 640 --height 360 --counts 0 1 257 1024 --frames 4 --warmup 2 --trials 1`. Inspect `profile.rt` in the JSON to identify the actual rendering path. On a device without ray queries both runs can use SDF.
 
 ## Scope
 
-The [test adapter](lights_player.c) delegates to the Player. After each tick it replaces the default spot in the mapped camera buffer with a fixed subset of a 16 × 16 grid. The sun, ambient light, scene, camera and environment settings stay constant. The adapter checks current private PAL layouts and rejects 257 lights before loading the Player. Production ECS packing takes the first 256 enabled lights. The adapter bypasses ECS packing and asset import.
+The [test adapter](lights_player.c) delegates to the Player. After each tick it replaces the default spot in the mapped camera buffer with 0, 1, 16, 64, 256, 257 or 1024 enabled points. The first 256 keep their original 16 × 16 grid. Three more grids interleave at half-cell offsets. Counts use nested subsets of distinct positions with fixed range, color and intensity. The sun, ambient light, scene, camera and environment stay constant.
 
-The runner checks that the first frame differs from a zero-light control by more pixels than a repeated control. It then measures without screenshots. Animation and exposure remain live. Timings use the completed frame from two slots earlier, checked against the PAL GPU total. Each of four trials discards 30 frames and measures 120. Trials alternate ascending and descending counts. Each result below is the median of the four trial medians.
+The adapter checks the private PAL buffer size and rejects 1025 lights before loading the Player. It bypasses ECS packing and asset import. ECS sync still takes the first 256 enabled lights because the host camera pointer carries no capacity. The PAL owns the larger allocation for packed lights. Rebuild the PAL and shaders together.
+
+The runner checks that the first frame differs from a zero-light control by more pixels than a repeated control. For each count above 256 a separate frame enables only the last slot, using the first point’s position. This catches a stale shader that truncates the list. The JSON records changed pixels under `pixels.tail_only`. Timed runs enable the full grid subset and take no screenshots. Animation remains live. Exposure is fixed at EV100 0. Timings use the completed frame from two slots earlier, checked against the PAL GPU total. Each of four trials discards 30 frames and measures 120. Trials alternate ascending and descending counts. The JSON gives the median of four trial medians and the median of four nearest-rank p99 values. At 120 frames the p99 is the second slowest frame.
+
+`process_cpu_us` measures CPU consumed by all process threads between consecutive Player tick entries. It includes the adapter, driver threads and host work. It excludes time asleep. CPU and GPU intervals can overlap. The wall mean from the PAL remains separate. Two in-flight camera buffers each reserve 65,536 bytes for lights, an increase of 98,304 bytes in total.
 
 ## Local shadow check
 
@@ -43,9 +47,11 @@ The same `tests/check_shadows.py` command also bakes glTF files and renders the 
 
 On the same GPU at 640 × 360, the point light at 100 cd gave median display green 190 at the receiver. It fell to 126 at 25 cd and 38 with a 2 m range or zero intensity. A spot gave 190 inside its cone and 38 at the side. The directional light at 6 lux gave 180 at the receiver. These samples check direction and falloff. The engine's exposure and output are not calibrated for absolute photometry.
 
-The general baker rejects a 257th referenced light before writing the pack. Zero intensity or black color leaves the node disabled. Active lights request shadows subject to the budget above. Use `--no-local-lights` to suppress the imported list, including directional entries. Light animation, editable light imports and the separate scene-specific importers are outside this path.
+The general baker rejects a 1025th referenced light before writing the pack. Zero intensity or black color leaves the node disabled. Active lights request shadows subject to the budget above. Use `--no-local-lights` to suppress the imported list, including directional entries. Light animation, editable light imports and the separate scene-specific importers are outside this path.
 
-## Reference run
+## Earlier reference run through 256 lights
+
+These historical runs used live exposure. Repeat the series with fixed exposure before comparing costs.
 
 RTX 3070 Ti Laptop GPU, Vulkan 1.4, Linux, 1920 × 1080 offscreen. Each pair is ResolveOpaque / total GPU time in milliseconds. The RT column describes the scene path. Both paths use the same local light shader without local shadows.
 

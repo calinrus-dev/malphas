@@ -71,7 +71,7 @@ The probe reads back 16 slices in each cascade. It requires every sampled byte t
 
 Run `pixi run bash tests/check_guide.sh` on the same GPU to compare the software guide BVH with a full scan. The test checks shadow and bounce hits, material, depth and entity lookup for 256 rays across nine arrangements. It covers late instances, partial upload, self-exclusion, equal distances and rotating anchors. The guide uses mesh proxies. This test does not measure triangle or alpha-mask coverage.
 
-Use [the separate light test](LIGHTS.md) for 0–256 unshadowed points. A count of emissive triangles is neither a count of local lights nor a measure of samples per pixel.
+Use [the separate light test](LIGHTS.md) for 0–1024 unshadowed points. A count of emissive triangles is neither a count of local lights nor a measure of samples per pixel.
 
 ## Cross-engine comparison
 

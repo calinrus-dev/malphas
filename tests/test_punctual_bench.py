@@ -63,12 +63,12 @@ class PunctualTest(unittest.TestCase):
 
     def test_capacity_and_dark_lights(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = {"children": list(range(2, 258))}
+            root = {"children": list(range(2, 1026))}
             lights = [{"type": "spot", "intensity": 0}]
-            path = fixture(Path(tmp), lights, [root] + [node(0)]*256)
+            path = fixture(Path(tmp), lights, [root] + [node(0)]*1024)
             records = []
             baker.load_gltf_or_glb_instanced(path, instanced=True, lights_out=records)
-            self.assertEqual(len(records), 256)
+            self.assertEqual(len(records), 1024)
             spot = struct.unpack("<13fIIf", records[0])
             self.assertEqual(spot[14], 0)
             self.assertAlmostEqual(spot[12], math.cos(math.pi/4))
@@ -83,7 +83,7 @@ class PunctualTest(unittest.TestCase):
                                 ({"type": "spot", "spot": {"innerConeAngle": 1}}, 0)):
                 with self.subTest(desc=desc, index=index), self.assertRaises(ValueError):
                     baker.bake_gltf_to_mpak(fixture(d, [desc], [node(index)]), pak)
-            root = {"children": list(range(2, 259))}
-            with self.assertRaisesRegex(ValueError, "256"):
-                baker.bake_gltf_to_mpak(fixture(d, [{"type": "point"}], [root] + [node(0)]*257), pak)
+            root = {"children": list(range(2, 1027))}
+            with self.assertRaisesRegex(ValueError, "1024"):
+                baker.bake_gltf_to_mpak(fixture(d, [{"type": "point"}], [root] + [node(0)]*1025), pak)
             self.assertEqual(pak.read_bytes(), b"keep")
