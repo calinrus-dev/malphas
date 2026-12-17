@@ -73,16 +73,16 @@ target=$(gh pr view "$pr" -R "$repo" --json headRefName --jq .headRefName)
 git switch -c fix/buffered-press FETCH_HEAD
 ```
 
-**Both routes.** After editing and [checking the change](#choose-a-check), inspect `git status --short` and `git diff`. Stage only the intended paths. Read `git diff --cached` and run `git diff --cached --check`. Commit with a subject that names the observable fix.
+**Both routes.** If the change uses Stolas or Phoenix, run `git submodule update --init --recursive` after switching branches. Follow [setup](docs/SETUP.md) for a local build. After editing and [checking the change](#choose-a-check), inspect `git status --short` and `git diff`. Stage only the intended paths. Read `git diff --cached` and run `git diff --cached --check`. Commit with a subject that names the observable fix.
 
 ```bash
 git fetch upstream "$target"
+git rev-parse FETCH_HEAD
 git diff --stat FETCH_HEAD...HEAD
-git push -u origin HEAD
 gh pr list -R "$repo" --state open --base "$target" --limit 4
 ```
 
-If the target moved, reconcile the changes and repeat the checks. For a follow-up, confirm the parent is still open on that branch. With a free slot, use **Compare across forks**. Set the base to `calinrus-dev/malphas-engine` and `$target`, and the head to your fork and branch. Verify the diff contains only your changes. You can also open the draft with GitHub CLI.
+If the target moved, reconcile the changes and repeat the checks. For a follow-up, confirm the parent is still open on that branch. Once the destination and diff are correct, publish your branch with `git push -u origin HEAD`. With a free slot, use **Compare across forks**. Set the base to `calinrus-dev/malphas-engine` and `$target`, and the head to your fork and branch. Verify the diff contains only your changes. You can also open the draft with GitHub CLI.
 
 ```bash
 gh pr create -R "$repo" --draft --base "$target" --head "YOUR-LOGIN:$(git branch --show-current)"
@@ -99,10 +99,11 @@ From the repository root, use Python 3.11 or later. These commands exercise repo
 
 ```bash
 python3 scripts/check_hygiene.py
+python3 -m unittest discover -s tests -p 'test_contribution*.py'
 python3 -m unittest discover -s tests -p test_new_project.py
 ```
 
-For a documentation change, follow the edited steps as a newcomer would. Check relative paths, anchor links, expected output and failure recovery. Initialize the submodules before verifying their contents. For an importer example, `python3 scripts/malphas_baker.py --self-test` exercises the offline path.
+For a documentation change, follow the edited steps as a newcomer would. The [CI guide](docs/CI.md#which-checks-should-run) explains why changes to either shipped README require the full build. Check relative paths, anchor links, expected output and failure recovery. Initialize the submodules before verifying their contents. For an importer example, `python3 scripts/malphas_baker.py --self-test` exercises the offline path.
 
 ### Build and test a change
 
@@ -151,7 +152,9 @@ Write in concise technical English. Lead with the task, show a command or action
 
 | If you change | Update in the same PR |
 | --- | --- |
-| Installation, prerequisites, package or platform support | [README](README.md), the affected launcher or CLI help and the matching build check. |
+| Installation, prerequisites, package or platform support | [Setup](docs/SETUP.md), [README](README.md), affected CLI help and the matching build check. |
+| Engine or project upgrades | [Engine update](docs/UPDATE.md), [project update](docs/PROJECT_UPDATES.md) or [Workbench panel](docs/WORKBENCH_UPDATE.md). Exercise preview, apply and recovery on disposable files. |
+| Asset conversion or supported formats | [Asset guide](docs/ASSETS.md) and a small importer fixture. |
 | Controls, saved data or Play | [Workbench guide](docs/WORKBENCH.md) with a reproducible round trip. |
 | Public interfaces, memory ownership or a boundary | [SDK guide](sdk/README.md) or [architecture](docs/ARCHITECTURE.md), plus a consumer or layout test. |
 | Performance, visual quality or device claims | [Benchmark reports](bench/README.md) with revision, workload, hardware, settings and limitations. |
@@ -177,7 +180,7 @@ Give your agent the [project instructions](AGENTS.md), the issue or PR link and 
 
 ### Before merging
 
-The maintainer checks the destination, resolves dependencies and brings the branch up to date. Recheck the PR head, base and test results after the last push or base change. Only mark a specification implemented once the actual fix and regression test are in the diff. Open the workflow run for this revision and compare its recorded commits with the PR. Keep cancellations, failures and pending jobs visible. Merge a follow-up into the agreed working branch, then review the parent against `main`. Update the original checklist when the result is verified.
+The maintainer checks the destination, resolves dependencies and brings the branch up to date. Recheck the PR head, base and test results after the last push or base change. Only mark a specification implemented once the actual fix and regression test are in the diff. Open the workflow run for this revision and compare its recorded commits with the PR. Keep cancellations, failures and pending jobs visible. Merge an agreed follow-up into its parent’s working branch, then review the combined change against `main`. If a child must land separately, preserve its parent’s ancestry when merging or transplant only the child’s changes onto the updated base. Check the resulting diff and rerun CI. Update the original checklist when the result is verified.
 
 ## Licensing
 

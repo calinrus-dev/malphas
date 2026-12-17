@@ -2,21 +2,21 @@
 
 ## Current priorities
 
-The next user journey starts in [Malphas Workbench](WORKBENCH.md). A creator should be able to build a scene, save and reopen it, run project code on a disposable copy and get the same behavior in Player. Finish the scene editing checks before expanding project execution. Gameplay, a sample and distribution follow in that order.
+Start with [Malphas Workbench](WORKBENCH.md). The goal is to create a scene, save and reopen it, run project code on a disposable copy and reproduce its behavior in Player. The rows below are in delivery order. The middle column describes the available starting point. The last column lists work that still needs evidence.
 
 | Work | What you can exercise now | Evidence needed to close the work |
 | --- | --- | --- |
-| Scene editing | Create a project and follow the [Workbench exercise](WORKBENCH.md). Edit materials, lights and transforms. | Undo and redo each edit, then branch after undo. Check the saved marker. Save, close and reopen the same scene. Compare serialized ECS and material bytes. Exercise Cancel, Save and Discard, including a failed write. Keep a capture of the small Sanctum. |
+| Scene editing | Create a project and follow the [Workbench exercise](WORKBENCH.md). Edit materials, lights and transforms. | Undo and redo each edit, then branch after undo. Check the saved marker. Compare ECS and material bytes after saving and reopening an unchanged scene. Check field values after undo. Cover Cancel, Save and Discard on native close, failed writes and recovery after interruption. Keep a capture of the small Sanctum. |
 | Projects and systems | Launch a trusted folder through `pixi run project-editor` with its path. Compare the data-only and systems-enabled modes. | Run Spin and MoveWithInput. Edit during Play and verify reload, including a build failure. Stop must restore the authored scene. Replay the same input in Player and compare transforms on the same ticks. |
 | Gameplay authoring | Run the isolated packages and [subsystem tests](../tests/test_subsystems.mojo). | Exercise physics, character movement, Phoenix audio, input and animation from both the inspector and the command bus. Check contacts and audio across Play, Pause, Stop and restart. |
 | Playable sample | Use the project template and existing scene packs independently. | Run a third-person Sanctum scene with the same project and systems in both entry points. Restart the world twice. Verify scene references and saved state. |
 | Distribution | Extract the Linux archives. Check the [platform matrix](../README.md#platform--capability-matrix) and [Android report](../bench/ANDROID.md). | Start from an empty install outside the build tree. Verify loading, a rendered frame, input, audio and saving. Record Android surface creation and resume on a device. |
 
-Each editor action must be available to people and agents through [EditorCommand](../runtime/workbench/commands.mojo) and tested as a command sequence. Defer new Sirius features, scene benchmarks, subsystems and renames during the first two steps. Fix reproducible defects as needed.
+The target is parity between UI actions and the [command bus](../runtime/workbench/commands.mojo). Test each editing action as an `EditorCommand` sequence. Compare the UI result with the [agent tool mapping](../runtime/workbench/ai_bridge.mojo). Some actions, including single stepping, currently go through the palette. Defer new Sirius features, scene benchmarks, subsystems and renames during the first two steps. Fix reproducible defects as needed.
 
 ### Recording progress
 
-Record the commit, submodule revisions, host, command, expected result and observed result on the pull request. Include artifact checksums for packages and the camera and settings for captures. A skipped device check stays open. Repeat checks against the final revision when a change affects their result.
+Use the [contribution workflow](../CONTRIBUTING.md#find-an-open-task) to check for existing work. Record the commit, submodule revisions, host, command, expected result and observed result on the pull request. Include artifact checksums for packages and the camera and settings for captures. A skipped device check stays open. Repeat checks against the final revision when a change affects their result. [CI](CI.md) records the tested base and head. A draft or a merge into another working branch does not establish availability on `main`.
 
 - **Source checks** · Start with [the test tasks](../pixi.toml). The project generator, systems loader and Workbench tests have distinct responsibilities.
 - **Integration checks** · Exercise save, reopen, Play and Stop with a real project folder. Compare with [the Player lifecycle fixture](../tests/test_player_lifecycle.c), which covers a narrower contract.
@@ -32,181 +32,31 @@ Record the commit, submodule revisions, host, command, expected result and obser
 4. **Playable sample.** Exercise input, animation, physics, audio, save and restart on desktop and Android. Use an external project to test the [Linux SDK](../sdk/README.md) before publishing.
 5. **Rust bindings.** Cover the calls exercised by the sample and prevent structural changes while views are borrowed.
 
-## Overview
+## Current implementation and limits
 
-The sections below preserve design decisions and historical measurements. A shipped component can still have open integration work. Use [the current architecture](ARCHITECTURE.md) for module ownership and the [benchmark index](../bench/README.md) for measurement scope. Treat old counts and timings as observations of the reported builds.
+| Area | Available today | What still needs validation |
+| --- | --- | --- |
+| Editing and projects | [Workbench](WORKBENCH.md) handles authoring and Play. The [project updater](PROJECT_UPDATES.md) compares a local project with the engine template. | Save before closing the native window. Check recovery and the [Workbench update path](WORKBENCH_UPDATE.md) separately from editing. |
+| Core and SDK | [Standalone packages and engine modules](ARCHITECTURE.md#package-and-module-matrix) have separate import rules. C11 consumers can embed Planar ECS and physics through the [SDK](../sdk/README.md). | The Linux SDK archive still needs testing in an external project. Recheck borrowed views after structural changes. |
+| Rendering | [GPU workloads](../bench/GPU_RESULTS.md) exercise optional swarm simulation. [Scene measurements](../bench/SCENES.md) cover three scenes. | Check buffer allocations and picking during swarm churn. Keep GPU timing separate from presentation. |
+| Lighting | The [scene adapter](../modules/scene/scene_components.mojo) packs the first 256 enabled ECS lights. Packed assets can supply [up to 1,024 static lights](../bench/LIGHTS.md#static-gltf-lights) through the larger PAL buffer. | Compare tiled and clustered selection in sparse and dense scenes. Check the unshadowed SDF fallback and measure shadow cost separately from the unshadowed grid. Test animated light imports and editable entities. Check shadow stability when more than six lights per pixel qualify for ray queries. |
+| Platforms | [Platform checks](ARCHITECTURE.md#22-native-windows-idle-waits-and-platform-checks) cover different parts of the stack. The [Android device run](../bench/ANDROID.md) used an offscreen target. | Test display surfaces, input and audio on real devices, including suspend and resume. Verify the complete extracted Windows Player and sustained rendering on Windows and macOS. |
+
+### SDF coverage limits
+
+The [regional builder and GPU probe](../bench/SCENES.md#sdf-coverage) cover packed geometry beyond the original 48-instance limit. The clipmap still represents imported meshes with analytic proxies. Compare openings, thin occluders and shadow boundaries with triangle visibility before claiming equivalent quality. Historical captures can predate the coverage change.
+
+### Longer-term work
+
+Use a CC0 rigged glTF character and a Poly Haven HDR environment for automated PSNR and SSIM comparisons against matched frames. Package `libmalphas_android_pal.so` with Gradle. Test rollback and snapshot replication separately.
+
+The [historical milestone record](https://github.com/calinrus-dev/malphas-engine/blob/8541771384d640d3b32b6e32a2af5f29f730fa33/docs/ROADMAP.md#baseline-shipped) preserves earlier designs, performance targets and measurements. For the scope of each result, use the [benchmark index](../bench/README.md) and its linked reports.
 
 ## External Library Policy
 
 | Location | Allowed Dependencies | Forbidden |
 | :--- | :--- | :--- |
-| **`packages/`, `modules/` and `runtime/` (Mojo core and libraries)** | Mojo core/math/sys/bit/reflection intrinsics only. | Any C/C++/Python library, OS `stdlib` I/O, coroutine `parallelize`, CUDA/vendor-locked SDKs, JSON/image/mesh parsers, third-party GUI/physics/audio headers. |
-| **`pal/` (C11 Platform Boundary)** | C11 stdlib, shared universal PAL submodule (`deps/stolas`: Wayland/XCB/macOS Cocoa, lock-free `JobPool` on Linux/macOS/Android, TLSF VRAM allocator, KGEN shim), dynamic Vulkan 1.3+ loader, and audited leaf C/C-ABI shims (`deps/phoenix` PipeWire/ALSA/WASAPI/CoreAudio/AAudio audio + Vulkan/MoltenVK FDTD, `zstd`, optional opaque physics bridge). | C++ STL/exceptions leaking across ABI, heavyweight frameworks (`SDL`, `Qt`, `Boost`), C++ VMA bloat, FreeType/HarfBuzz, `miniaudio`/FMOD/Wwise. |
+| **`packages/`, `modules/` and `runtime/` (Mojo core and libraries)** | Freestanding Mojo and [permitted package imports](ARCHITECTURE.md#package-and-module-matrix). | Any C/C++/Python library, OS `stdlib` I/O, coroutine `parallelize`, CUDA/vendor-locked SDKs, JSON/image/mesh parsers, third-party GUI/physics/audio headers. |
+| **`pal/` (C11 Platform Boundary)** | C11 stdlib, shared universal PAL submodule (`deps/stolas`: Wayland/XCB/macOS Cocoa, lock-free `JobPool` on Linux/macOS/Android, TLSF VRAM allocator, KGEN shim), dynamic Vulkan 1.3+ loader, and audited leaf C/C-ABI shims (`deps/phoenix` PipeWire/ALSA/WASAPI/CoreAudio/AAudio audio + Vulkan/MoltenVK FDTD, `zstd`, optional opaque physics bridge). | C++ STL/exceptions leaking across ABI, heavyweight frameworks (`SDL`, `Qt`, `Boost`), C++ VMA, FreeType/HarfBuzz, `miniaudio`/FMOD/Wwise. |
 | **`scripts/` (offline build and bake tools)** | Offline converters and optimizers (`cgltf`, `meshoptimizer`, `Basis Universal`/`libktx`, `msdfgen`, `slangc`, `spirv-val`, `zstd`). | Linking offline tools into the Mojo core or runtime `pal/` binaries. |
-| **`bench/` (Comparative Harness)** | Ephemeral cached references (`Flecs`, `Bevy`) inside gitignored `bench/.cache/`. | Committing vendored third-party source trees, build artifacts, or host-private paths. |
-
----
-
-## Baseline *(Shipped)*
-
-### Deliverables
-- **Standalone Mojo packages** (`scripts/check_standalone_packages.py` → `10/10 PASS`): `malphas_math`, `malphas_vfs`, `malphas_input`, `malphas_render_graph`, `stolas_ui`, `phoenix_audio` with no internal dependencies; `malphas_ecs`, `malphas_sirius`, `malphas_physics`, and `malphas_animation` depending only on `math`.
-- **Planar ECS:** `comptime` `PlanarSchema[T]` (`std.reflection.reflect`), True Per-Field SoA (`STORAGE_TABLE_PLANAR_SOA` + `PlanarView[T]`, bit-identical to `GpuPlanarLayoutDesc`), `Cold[T]` sibling chunks, fixed-tile chunks (`8 -> 64 -> 512`), `uniform_epoch` O(1) + 4-channel dirty masks, self-healing depth-wave hierarchy, non-fragmenting `SparsePool`, M:N `RelationStore`, compile-time `AccessSpec` scheduling, unfragmented `(IsA, Prefab)`, packed 32B `Aabb32` `SpatialGrid`, SoA `BoneStreamArena`, exact-handle binary snapshots (`SNAP_FLAG_EXACT_HANDLES` + `ecs_world_reset`), and `RESIDENCY_CPU_HOT` / `RESIDENCY_GPU_SWARM` archetype hooks.
-- **GPU scene mirror:** `W = 8` SIMD transforms (`packages/math/xform.mojo`), `FRAMES_IN_FLIGHT = 2`, ReBAR / `VK_QUEUE_TRANSFER_BIT` probing, write-only SIMD `UploadRing[2]`, split BDA tables (`GpuInstanceXform`, `GpuInstanceMeta`, `GpuMeshAsset`), and `shaders/scene_scatter.slang`.
-- **Sirius GI:** lossless invertible 64-bit spatial key (`floor()`), 2-choice `fmix64` bucket hashing, bounded 4-peel wave-coalesced lookup, lock-free `cs_sirius_update` (2-choice LRU + temporal EMA + `>= 1` bin floor) and `cs_sirius_invalidate` (`DirtyWorldAabb[]` soft decay), 9/9 `spirv-val`-clean SPIR-V modules.
-- **Cross-platform PAL (`pal/` + `deps/stolas/pal/`):** native Wayland (`stolas_wayland.c`) with XCB fallback (`stolas_xcb.c`), Win32 input/DPI/file I/O (`pal/pal_win32.c`), 16-thread lock-free `JobPool` (`stolas_jobs.c`), typed `192 B` `MalphasFrameState` + `32 B` `MalphasHostIoTable`, `2 MiB` (`65,536` cells) Sirius VRAM, `16,384` UI primitive capacity, and `pick_drain_frames` race-free `0.0%` idle wait.
-- **Malphas Workbench (`runtime/workbench/`):** dockable layout on `malphas_ui`, dark/light themes with selectable accent, DFS scene tree (`REL_CHILDOF`), `FieldDesc` inspector, 3D viewport camera + translation gizmos, snapshot undo/redo, Play-in-Editor sandbox, and `.mscene` save/load via `MalphasHostIoTable` — with `0` bytes in `runtime/player/entry_player.mojo`.
-
-### Exit Gates *(Verified)*
-- `python3 scripts/check_standalone_packages.py`: **10/10 PASS** (`math`, `vfs`, `input`, `ui`, `phx_audio`, `sirius`, `ecs`, `physics`, `animation`, `render_graph`).
-- `python3 scripts/check_hygiene.py`: **0** size, layering, freestanding, link, or nomenclature errors (`0` warnings).
-- `python3 scripts/verify_abi.py --compile-pal`: **PASS** (Linux Clang/GCC and Win64 MSVC `-Werror`/`/WX`, ASan/UBSan 16-thread `test_pal_stress`, `< 0.001%` stratified and `< 0.01%` R2 Sirius furnace bias).
-- `pixi run test`, `pixi run build-shaders`, `pixi run build-editor`, `pixi run build-player` (`0` editor symbols in player), and 24/24 `Float64` checksum benchmark parity (`tests/test_subsystems.mojo`, Benchmarks `#01`–`#24`).
-
----
-
-## Phase 2A — Offline glTF/GLB + KTX2 Baker, TLSF Allocator, Render Graph, Hi-Z & Async Streaming *(Shipped)*
-
-### Shipped in This Milestone
-- **Offline glTF 2.0 / GLB Asset Baker (`scripts/malphas_baker.py`):** Stdlib-only offline CLI parsing real `.glb` and `.gltf` 2.0 scenes, generating smooth vertex normals & tangents, 64-vertex/124-triangle spatial meshlet clusters, and PBR metallic-roughness + emissive materials into 64B-aligned `.mmesh` (`MMSH0001`), `.mmat` (`MMAT0001`), and canonical `MPAK0001` `.mpak` archives bit-compatible with `packages/vfs/archive.mojo` (`pixi run bake-showcase`).
-- **C11 TLSF VRAM Allocator (`deps/stolas/pal/stolas_vk_alloc.c`):** Pure C11 Two-Level Segregated Fit GPU sub-allocator (`50`-cycle churn, `0` leaks) replacing per-resource `vkAllocateMemory` calls (zero C++ VMA dependency).
-- **Declarative Render Graph (`modules/renderer/`, `pal/vk_graph.c`):** Compiles 10–11 frame passes into minimal Vulkan 1.3 `synchronization2` (`VkDependencyInfo`) barriers with dead-pass culling, transient VRAM aliasing (`33%` reduction verified), GPU pass timestamps, and global `UPDATE_AFTER_BIND` bindless descriptors.
-- **2-Phase Hi-Z Indirect GPU Culling (`shaders/hiz_build.slang`, `shaders/cull_hiz.slang`):** Compute frustum + two-phase Hi-Z occlusion culling emitting multi-mesh `vkCmdDrawIndexedIndirectCount` draws (`<= 2` CPU indirect calls/frame).
-- **Multi-Mesh BDA Pool, Global Bindless Mipmapped PBR Textures & Real Multi-Bounce Sirius GI (`pal/vk_mesh.c`, `pal/vk_tex.c`, `shaders/visibility.slang`, `shaders/sirius_guide.slang`):** Streams baked `.mpak` meshes, PBR material tables, and full mipmapped `MTEX0001` RGBA8_SRGB/UNORM textures (`20` textures in `showcase.mpak`) into TLSF VRAM + global `UPDATE_AFTER_BIND` bindless descriptors; resolves exact per-pixel perspective-correct barycentric world position/normals/tangents + analytic UV gradients (`SampleGrad`, zero Visibility Buffer triangle-edge mip halos), Cook-Torrance GGX PBR + soft shadows + ACES Filmic sRGB, and real surface multi-bounce Sirius GI with `N_geom` trilinear spatial + adaptive curved-surface bilinear normal filtering.
-- **Benchmark `#25`.** Verify 100,000 active instances and report culling, visibility raster and frame times at the observed resolution in [GPU results](../bench/GPU_RESULTS.md).
-
-- **BC7/ASTC KTX2 Block Compression & Async `.mpak` Streaming (`pal/vk_tex.c`, `pal/pal_stream.c`, `scripts/malphas_baker.py`):** Offline Khronos BC7 Mode 6 + KTX2 encoder alongside `MTEX0001`, native `VK_FORMAT_BC7_SRGB/UNORM_BLOCK` & `ASTC_4x4` GPU upload with hardware feature probing (`pal/vk_device.c`), and non-blocking async `.mpak` streaming (`pal/pal_stream.c`: Linux kernel `io_uring` direct syscall + POSIX fallback + Win32 `FILE_FLAG_OVERLAPPED`, verified `0` leaks over 50 load/unload cycles under ASan/UBSan).
-- **Native Win32 Swapchain (`pal/vk_win32.c`, `pal/pal_win32.c`):** Full Vulkan 1.3 renderer and `VK_KHR_win32_surface` swapchain compiled under Win64 MSVC `/W4 /WX`. *(Remaining platform backlog: Android `VK_KHR_android_surface` and macOS MoltenVK swapchains.)*
-
-### Exit Gates
-- Baking and async-streaming a `>= 1M`-triangle glTF scene (Sponza/Bistro) loads warm from NVMe in `< 250 ms` (`< 2 ms` peak main-thread hitch) with `0` byte growth across 50 load/unload cycles.
-- Opaque geometry pass submits `<= 2` CPU indirect calls; combined 2-phase Hi-Z culling + Visibility Buffer raster runs in `< 1.0 ms` at `1440p` on mid-range desktop GPU with `0` Vulkan validation warnings on Linux (Wayland + XCB) and Win32.
-
----
-
-## Phase 2B — Experimental Opt-In: Hybrid GPU-Resident ECS (`GPU_SWARM`) *(Shipped)*
-
-### Shipped in This Milestone
-- **Explicit Dual-Residency Model (Opt-In, Verified Zero Cost When Unused):** `RESIDENCY_CPU_HOT` remains the default; opt-in `--swarm N` (`pal/vk_swarm.c`, `shaders/gpu_swarm.slang`) allocates 3× `float4` SoA BDA buffers (`pos_scale`, `vel_phase`, `meta`) dynamically in TLSF VRAM and inserts the `GpuSwarmStep` Render Graph pass only when `swarm_count > 0` (strictly `0 B` VRAM and `0` dispatches at `swarm=0`, verified by `bench/run_gpu_bench.py`).
-- **Portable Vulkan 1.3 Compute & Direct Hi-Z/VisBuffer Integration:** `cs_swarm_init` + `cs_swarm_step` write `GpuInstanceXform` (64 B) + `GpuInstanceMeta` (16 B) directly in VRAM (no CPU round-trip) with `VIS_ENTITY_GPU_SWARM_BIT` (`bit 31`) entity IDs feeding directly into 2-phase Hi-Z indirect culling, Visibility Buffer resolve, and zero-latency Bit-31 picking (`0x8009A06F` verified at `1,000,000` entities).
-- **Benchmark `#27`.** Check swarm buffer state and compute pass presence from zero to one million entities. Verify that a pick maps to an active swarm slot.
-
-- **Dynamic GPU Lifecycle & Non-Blocking CPU Coupling (`pal/vk_swarm.c`, `shaders/gpu_swarm.slang`):** O(1) `alive_bitset` + atomic GPU free-list + frame-budgeted incremental compaction/recycling (`64 B` `GpuSwarmControl64`) and double-buffered `HOST_VISIBLE | HOST_COHERENT | HOST_CACHED` `N+1` `GpuToCpuEventRing` (`32 B` `GpuSwarmEvent32`, `0` WC BAR reads, live-verified at `100k` entities on RTX 3070 Ti).
-
-### Exit Gates
-- `RESIDENCY_CPU_HOT`-only worlds show `0.0%` regression across Benchmarks `#01`–`#25` and `0` GPU swarm allocations.
-- Benchmark `#27` simulates and renders `1,000,000` `GPU_SWARM` entities at `<= 2.0 ms` GPU compute time with p99 spike `< 0.3 ms` under sustained spawn/despawn churn; all 3 transfer tiers pass validation with `0` WC BAR reads and `0` sync stalls.
-
----
-
-## Phase 3 — Full Sirius Multi-Bounce Ray/SDF GI *(Shipped)*
-
-### Shipped Deliverables
-- **PBR Visibility Buffer Resolve (`shaders/visibility.slang`, `pal/vk_tex.c`, `scripts/malphas_baker.py`):** Exact perspective-correct barycentric world position/normal/tangent + analytic screen-space UV gradients (`SampleGrad`, zero triangle-edge mip halos), Cook-Torrance GGX metallic-roughness BRDF, tangent normal mapping, and global `UPDATE_AFTER_BIND` bindless mipmapped `MTEX0001` sampling — including full glTF 2.0 node hierarchy `T*R*S` + embedded PNG/JPEG PBR texture extraction (verified on Khronos `DamagedHelmet.glb`).
-- **Tier 1 Hardware `VK_KHR_acceleration_structure` + `VK_KHR_ray_query` (`pal/vk_rt.c`, `shaders/rt_tlas_instances.slang`, `shaders/sirius_guide.slang`, `shaders/sirius_restir.slang`, `shaders/visibility.slang`):** Builds hardware BLASes directly from the TLSF BDA mesh pool (zero duplicate vertices), runs GPU-driven per-frame `TlasBuild` (`54.3 us`), and traces real per-triangle hardware RT sun shadows and multi-bounce Sirius GI secondary rays, with automatic Tier 0 fallback (`MALPHAS_DISABLE_RT=1` or non-RT GPUs).
-- **Tier 0 (`SPEC_HW_RAY_QUERY = 0`) Incremental Global SDF Clipmap (`packages/sirius/sdf_clipmap.mojo`, `shaders/sdf_clipmap.slang`, `pal/vk_sirius.c`):** `64 B` `SdfClipmapHeader` + `128^3` 3-cascade SNORM8 volume (`6.0 MiB` VRAM, rotating Z-slice incremental rebuilds) supporting hardware-free sphere-tracing on non-RT and mobile GPUs.
-- **ReSTIR DI + Guided ReSTIR PT & Spatiotemporal Variance-Guided Denoiser (`packages/sirius/restir.mojo`, `shaders/sirius_restir.slang`, `shaders/sirius_denoise.slang`, `pal/vk_sirius.c`):** Binary-compatible 32 B `SiriusReservoir` ping-pong temporal resampling (`M <= 20`) steered by 32 B `LightGuideCell` (`4x4` Clarberg + defensive MIS, zero-cost `SPEC_SIRIUS_GUIDING = 0` specialization constant), 16 B `DenoiseMomentState` spatiotemporal variance tracking, 3×3 À-Trous bilateral edge-stopping denoiser writing to a global bindless `R16G16B16A16_SFLOAT` slot, and Benchmark `#26` (`>= 1.5x` equal-time MSE reduction over unguided path tracing) verified in `tests/test_sirius_standalone.mojo`.
-
-### Exit Gates
-- White-furnace relative bias `< 0.001%` (stratified) / `< 0.01%` (R2), spherical PDF integral $= 1.0 \pm 10^{-5}$, and `0` `NaN`/`Inf` pixels across a 10,000-frame soak test.
-- `SPEC_SIRIUS_GUIDING = 0` compiles out guiding reads with bit-identical unguided output and zero overhead.
-- Benchmark `#26` achieves `>= 1.5x` equal-time MSE reduction over unguided path tracing on indirect-dominant dynamic scenes within `<= 4.5 ms` GI GPU budget at `1080p` internal resolution.
-
----
-
-## Phase 4 — Advanced Workbench & Assets *(Shipped)*
-
-### Shipped in This Milestone
-- **Full 3D Gizmos (`runtime/workbench/gizmos.mojo`):** Mode-distinct 3D viewport gizmos all routed strictly through `EditorCommand` (`CMD_SET_TRANSFORM` + Undo coalescing + live drag readout): Move (chevron arrowheads + dual-axis XY/XZ/YZ plane quads), Rotate (3 depth-cued 3D circular gimbal rings, 45° ticks, trackball rim, screen-space `atan2` angular drag with `Shift` fine / `Ctrl` 15° snap), and Scale (sharp cube handles per axis + center uniform-scale cube).
-- **Asset Browser over `malphas_vfs` (`runtime/workbench/asset_browser.mojo`):** Collapsible tabbed bottom drawer (`Console` | `Assets`, `B` / `Ctrl+3`) inspecting live `MPAK0001` archives via `HostIoTable` + `mpak_load_via_io` (zero resident RAM kept), category filters (`All`, `Meshes`, `Orbs`, `Studio`), GPU pool readouts, and 1-click prefab instantiation via bilingual `CMD_SPAWN`.
-- **Offline `1024x1024` SDF Font & 58-Icon Atlas (`deps/stolas/scripts/bake_ui_atlas.py` -> `deps/stolas/assets/ui_atlas.mui`):** Compact `1.0 MiB` R8 `MUIA0001` Euclidean SDF atlas baking `FiraSans-Medium` proportional text + tabular numeric glyphs and 58 uniform-stroke technical icons (including `ICON_BRAND` Raven-Architect M mark), loaded via `HostIoTable` with zero runtime font library dependencies and automatic `512x512` embedded standalone fallback.
-- **GPU Kawase Frosted-Glass Backdrop Blur & Hover Proximity Reveal (`deps/stolas/shaders/ui_blur.slang`, `deps/stolas/shaders/ui_sdf.slang`, `deps/stolas/src/ui/theme.mojo`):** 1/4-res `vkCmdBlitImage` + Kawase compute blur (`g_ui_backdrop`) behind floating overlays, cursor-tracking GPU hover proximity reveal lighting, Obsidian Dark & Alabaster Stone Light themes with Sirius Emerald default accent, and Blender-authored 11-mesh / `26,884`-tri showcase (`assets/malphas_sanctum.glb`, baked without Blender in CI).
-- **Live Vulkan 1.3 GPU Timestamp & Planar ECS Profiler HUD (`pal/malphas_abi.h`, `pal/vk_graph.c`, `runtime/workbench/profiler_overlay.mojo`):** Typed 128B `MalphasGpuTelemetry` ABI (`MalphasFrameState.gpu_telemetry_ptr` preserving strict 192B size) streaming real hardware Vulkan 1.3 per-pass timestamps (`TlasBuild`, `HiZCull`, `VisRaster`, `HiZBuild`, `SiriusGI`, `Resolve+UI`, `GpuSwarm`), TLSF VRAM allocation/block bars, Hi-Z culling counts, RT Tier-1 BLAS badges, and Planar ECS stats into a compact frosted-glass telemetry pill that expands into the full HUD (`P`) while preserving `0.0%` idle wait.
-
-- **Drag-and-Drop Viewport Ghost Previews & Live `EcsSchedule` DAG Wave Visualizer (`runtime/workbench/asset_browser.mojo`, `runtime/workbench/profiler_overlay.mojo`):** Dragging any card from the Asset Browser into the 3D/2D viewport projects a live 3D wireframe placement footprint + floating cursor pill and commits via bilingual `CMD_SPAWN` + Undo; the expanded Profiler HUD (`P`) compiles and visualizes the live `EcsSchedule` conflict-free parallel DAG waves (`W0..Wn`).
-
-### Exit Gates
-- `0.00 ms` CPU UI work when `ch3_editor == 0` and `pick_drain_frames == 0`; entire Workbench UI renders in a single instanced draw call.
-- Sharp subpixel MTSDF text across `0.5x`–`4.0x` DPI scale; `500`-step randomized Undo/Redo fuzz test across planar, `STORAGE_TABLE_PLANAR_SOA`, cold, sparse, and M:N relations restores byte-identical binary snapshot state.
-
----
-
-## Phase 5 — Action/Axis Input, SoA Physics, Phoenix Spatial Audio & `.mpak` Shipping *(Shipped)*
-
-### Deliverables
-- **Action/Axis Input (`packages/input/` — `malphas_input`, 0 internal deps):** Context-layered bindings across keyboard and mouse (over 16-byte Stolas/Malphas `InputEvent` stream) with chords, 1D/2D axes, deadzones, input buffering, and live rebinding.
-- **Freestanding SoA Rigid-Body Physics (`packages/physics/` — `malphas_physics`, `math` only):** 64B-aligned Planar SoA rigid-body simulation (Sphere, Box, Capsule, StaticPlane; SIMD broadphase, Sequential Impulse solver with Baumgarte stabilization and Coulomb friction, raycasts/sphere-casts, sleeping islands) with bulk 64B SoA ECS sync honoring `ch0_xform` dirty masks so **sleeping bodies consume 0 CPU sync cycles**, plus live Play-in-Editor Workbench simulation.
-- **Spatial Audio & Physical Room Acoustics (`deps/phoenix` `phx_audio` + `phx_vk_fdtd`):** Zero-heap freestanding Mojo RT audio engine + C11 PipeWire/ALSA/WASAPI `dlopen` PAL (`phx_audio_abi.h`, `<= 4` scalar args, zero `miniaudio`) driving 3D FOA/HRTF spatial voices, DAW bus mixing, and 2D/3D Vulkan FDTD room impulse-response baking from `.mpak` scene geometry.
-- **Player restart.** The Linux C lifecycle test covers duplicate initialization, live reload, conflicting world pointers and a fresh start after shutdown with balanced page allocations.
-- **Standalone `.mpak` Shipping Bundles (`scripts/malphas_baker.py` + `pal/`):** Extends `malphas_vfs` `.mpak` archives with zstd frame compression, SHA-256 integrity manifests, and memory-mapped PAL loading to produce distributable player bundles with strictly **0 bytes of `runtime/workbench/`** and zero Mojo SDK requirement.
-
-### Exit Gates
-- `10,000` active rigid bodies step and synchronize bidirectionally with ECS (`100,000` sleeping bodies incur `0` sync writes) with `0` leaks and deterministic stacking/raycast parity.
-- `64` concurrent FOA/HRTF spatial audio voices stream via `phx_audio` with `0` buffer underruns during asset streaming and physics bursts.
-- Both POSIX archives exercise Player initialization, one tick and shutdown through their extracted launchers. Linux checks the runtime dependencies of both the PAL and Player. Windows uses a separate PAL probe.
-
----
-
-## Phase 6 — Scene benchmarks and platform support
-
-### Shipped in This Milestone
-- **AAA Scene Capacity Scaling (`pal/vk_internal.h`, `pal/vk_mesh.*`, `pal/vk_rt.*`, `pal/vk_tex.*`, `shaders/*.slang`):** Scaled heap-allocated GPU resource pools to `2,048` unique meshes/BLASes, `512` PBR materials, `2,048` bindless textures, `8,192` TLAS instances, `1 GiB` `.mpak` archives, and 10-bit `material_id` (`prim_id[21:0] | material_id[9:0] << 22`) in the Visibility Buffer with zero stack blowup.
-- **glTF 2.0 KTX2 Passthrough, `ALPHA_MASK` Cutout & True Instancing (`scripts/malphas_baker.py`, `pal/vk_mesh.c`, `pal/vk_tex.c`, `shaders/visibility.slang`):** Added `KHR_texture_basisu` zero-reencode KTX2 passthrough, per-material `ALPHA_MASK`/`alphaCutoff`/`doubleSided` (`materials_flags.bin`) cutout discard in the Visibility Buffer pass, and `--instanced` scene deduplication emitting `MINST001` (`instances.minst`, `64 B` `MinstRecord64`).
-- **Display-Less Vulkan 1.3 Offscreen Renderer (`pal/vk_device.c`, `pal/vk_renderer.c`, `pal/pal_posix.c`):** Added `malphas_vk_renderer_create_headless` (`--headless-render --width W --height H`) bypassing Wayland/XCB/`VK_KHR_swapchain` entirely to run full Tier-1 RT + Sirius GI + Workbench/Player benchmarks on headless cloud/server GPUs (e.g., Google Colab NVIDIA L4 24 GB) — live-verified at `1920x1080` (`3.62 ms`) and `1280x720` player (`2.38 ms`) with `WAYLAND_DISPLAY` and `DISPLAY` unset.
-- **Android Vulkan:** [Offscreen rendering on Adreno 830](../bench/ANDROID.md) covers the hardware ray-query and SDF paths. Test a native surface, suspend and resume, audio and touch separately.
-
-- **Amazon Lumberyard Bistro Exterior 3-Camera Benchmark (`scripts/fetch_bistro.py`, `pal/pal_bench.{h,c}`, `pal/vk_mesh.c`, `bench/run_bistro_bench.py`, `bench/colab_l4_bistro.sh`):** Ephemeral CC-BY 4.0 downloader + 12-thread Khronos `ktx` mipmapped BC7 transcoder (`bench/.cache/bistro/bistro_exterior.mpak`, `447.8 MiB`), runtime `MINST001` instanced scene seeding (`1,591` instances/BLASes, `2,829,226` tris, `132` materials, `264` BC7 KTX2 textures uploaded in 10 batched GPU submits), Bevy-compatible quaternion camera (`--cam-quat`) + sun (`--sun`) + atmospheric gradient `--outdoor-sky` + leaf-accurate RT `ALPHA_MASK` shadows (`CANDIDATE_NON_OPAQUE_TRIANGLE`) + per-frame GPU timestamp percentile stats (`BENCH_SUMMARY`). GPU pass durations and Linux frame intervals are reported separately ([`bench/BISTRO_RESULTS.md`](../bench/BISTRO_RESULTS.md)).
-- **Shader/PAL Technical Debt Hardening:** Pinned `shader-slang ==2026.14` (eliminates upstream `2026.24` `E99998` ICE), split monolithic shaders into `scene_common.slang` + `visibility.slang` + `visibility_resolve.slang` + `sirius_guide.slang` under the `<= 800` lines/file hygiene gate, gated studio-only shader paths behind `SIRIUS_FLAG_SMALL_STUDIO`, extracted `pal/vk_swapchain.c` + `pal/vk_pipeline_types.h` + `packages/ecs/world_layout.mojo` + `runtime/workbench/state_fmt.mojo`, eliminated redundant default `.mpak` loads, added Win32 `--headless-render`/`pal_bench` parity, and added ASan/UBSan `pal_bench` unit tests.
-
-- **Android Player startup.** Require the complete core lifecycle before accepting a session. Propagate a failed tick without counting a frame. APK packaging and physical-device tests remain pending.
-- **4-OS Multiplatform Production PAL (Linux, Windows, macOS, Android):** Unlocked the entire portable Vulkan 1.3/1.2 renderer (`pal/vk_*.c`) across all 4 OSes (`pal/vk_surfaces.c` with `VK_KHR_android_surface`, `VK_EXT_metal_surface`, `VK_KHR_portability_subset`, and Vulkan 1.2 KHR feature fallback), added ARC Objective-C Cocoa + `CAMetalLayer` windowing (`pal/pal_macos_win.{h,m}`), upgraded Android ARM64 NDK API 31+ PAL + CMake + cross-link (`pal/pal_android.{h,c}`, `android/CMakeLists.txt`, `scripts/build_android_pal.py` -> `228.5 KiB` `libmalphas_android_pal.so`), added Win64 relocatable `.zip` packaging (`package_dist.py --win64-zip`), and enabled a 4-OS GitHub Actions CI matrix (`ubuntu-latest` Linux + Android NDK, `windows-latest` MSVC `/W4 /WX`, `macos-latest` Apple Silicon ARM64).
-- **Local lights.** Each frame the Player packs up to 256 enabled `SceneLight` components. The active opaque shader iterates the list. Only the sun uses a dedicated shadow pass. See the [renderer](ARCHITECTURE.md).
-  - The optional `rhi_sync_lights_and_env_counts` call reports requested, packed and discarded lights. Tests cover zero, one, 16, 64, 256 and overflow at 257. Measure light selection separately from shading. Test lists per tile or cluster with dense and sparse scenes.
-  - Add animated light transforms and editable ECS light entities to the [static glTF import](../bench/LIGHTS.md). Extend the [local shadow test](../bench/LIGHTS.md) to cover the SDF fallback and stable light selection beyond six shadow rays. Measure the cost separately from the unshadowed grid.
-- **Data-Oriented Workbench UX/UI Redesign (`runtime/workbench/docking.mojo`, `runtime/workbench/scene_tree.mojo`, `runtime/workbench/inspector.mojo`, `runtime/workbench/command_palette.mojo`):** Replaced top-left text wordmark with interactive minimalist Raven emblem File/App dropdown menu; added Dual-Lens Scene Outliner (`All | Mesh | Light | Cam | Dyn` component filter chips + 11-item Quick-Create popover dispatching `CMD_SPAWN_PRIMITIVE`); upgraded Inspector with archetype signature header, 1-click Reset Position, component-specific icons, and unified `+ Add / Toggle Component` popover; added bilingual `Ctrl+K` Command Palette; added smooth ease-out camera focus settling cleanly to `0.0%` CPU/GPU idle wait; enforced strict semantic cursor invariant (`CURSOR_DEFAULT` over 3D viewport).
-- **Production SoA Physics & Keyframe Animation (`packages/physics/constraints.mojo`, `packages/ecs/keyframes.mojo`, `runtime/workbench/play_session.mojo`):** Added `Fixed`/`Distance`/`Hinge` joint pool & Gauss-Seidel solver, `BODY_FLAG_TRIGGER` + `PhysicsEvent` collision/trigger buffer, deterministic `PhysicsFixedStepper` accumulator with smooth visual transform interpolation, `physics_spherecast`, Möller–Trumbore `TriMesh` raycast & closest-point sphere penetration resolver, PIE viewport collider debug wireframe overlay, and freestanding `ScalarKeyframe` / `TransformKeyframe` curves (`Step`, `Linear`, `EaseInOut`, `CubicHermite`; `Clamp`/`Loop`/`PingPong`) driving ECS transforms directly.
-- **Additional GPU scenes**
-  - **Intel Sponza 2022.** Record the [three camera results](../bench/SPONZA2022_RESULTS.md) separately from the optional swarm stress case.
-  - **Emissive hall.** The default command builds a procedural scene. Keep external assets separate. Verify the number of indexed triangles before comparing [results](../bench/ZERODAY_RESULTS.md).
-
----
-
-## Phase 7 — Sirius Render Core (4-PR Visual Leap) *(Shipped)*
-
-### Shipped in This Milestone
-- **PR-1 `SiriusCore` (`pal/vk_post.{h,c}`, `shaders/motion_gbuf.slang`, `shaders/tonemap_post.slang`):** Expanded Render Graph (`64` resources, `256` accesses/barriers, multi-stage reader sync), zero-ABI-churn `FrameExt320GPU` (`320 B`), full-res linear HDR `B10G11R11_UFLOAT_PACK32`, jitter-free `R16G16_SFLOAT` motion vectors, double-buffered half-res `R32_UINT` packed G-Buffer, true camera-unprojected physical Rayleigh/Mie sky, Turquin (2019) multi-scattering GGX energy compensation, and full-strength `1.0x` MikkTSpace normal mapping (`0 B` ABI cost).
-- **PR-2 `SiriusGI` (`pal/vk_sirius.c`, `shaders/sirius_restir.slang`, `shaders/sirius_denoise.slang`):** Fixed solid-angle PDF normalization and reservoir energy conservation, added O(N) host **Vose Alias Table** builder + O(1) GPU 10K+ emissive triangle RIS (`M=8`, unbiased estimator), `ALPHA_MASK` secondary/visibility rays with bindless albedo + sun NEE + Sirius World Cache infinite bounce, motion-reprojected temporal + 4-tap R2 spatial reuse, 3-pass SVGF À-Trous denoiser with packed 8B fp16 moments, and viewport-exact `2x2` joint bilateral upsampling.
-
-- **PR-3 `SiriusSpecular` (`pal/vk_specular.{h,c}`, `shaders/shadow_ao.slang`, `shaders/specular_rt.slang`, `shaders/forward_alpha.slang`):** Half-res 1-ray spatiotemporal blue-noise Vogel-disk area sun shadows (`TMax=256m`, `ALPHA_MASK`) + 1-ray `1.75m` RTAO (Tier-1) / 4-dir Hi-Z GTAO (Tier-0) + 3x3 bilateral filter, roughness-gated (`<= 0.65`) Heitz (2018) GGX VNDF RT / 24-step Hi-Z SSR reflections with roughness-adaptive 5x5 denoiser preserving sharp mirrors (`< 0.07`), and RayQuery-free high-occupancy `ResolveOpaque`.
-- **PR-4 `SiriusPost` (`pal/vk_taa_post.{h,c}`, `shaders/taa.slang`, `shaders/bloom.slang`, `shaders/exposure.slang`, `shaders/volumetrics.slang`):** Halton(2,3) 16-sample camera jitter, near-plane clipped Visibility Buffer Möller–Trumbore barycentric safety (`compute_vis_bary_safe`), `1080p` `B10G11R11` TAA (3x3 closest-depth velocity dilation, 5-tap Catmull-Rom history, Karis-weighted `YCoCg` variance clip), 5-mip Dual-Filter Kawase physical bloom (Karis firefly suppression + additive tent upsample), 256-bin trimmed log-luminance auto-exposure with multiplicative EV compensation, `270p` Henyey-Greenstein (`g=0.72`) volumetric sun shafts, and R2 dithering.
-- **Scene measurements.** Report [Bistro](../bench/BISTRO_RESULTS.md), [Sponza](../bench/SPONZA2022_RESULTS.md) and the [synthetic emissive hall](../bench/ZERODAY_RESULTS.md) with separate GPU pass sums and frame intervals.
-- **SDF coverage.** Volumetrics, shadowing and indirect lighting read the same signed clipmap bytes. The [regional builder and GPU probe](../bench/SCENES.md#sdf-coverage) cover slots beyond the former 48-instance limit. Compare the analytic proxies against triangle visibility at reference points, including openings and thin occluders, before claiming equivalent quality.
-- **Cross-engine validation.** Check fixed exposure, a neutral material, zero sun, shared shadows and imported material coverage before timing. Separate a matched rendering profile from each engine's native defaults. Keep the original frames and loss cases alongside the measurements.
-
----
-
-## Phase 8 — Standalone Mojo Packages, Skeletal Skinning, Forward Alpha Glass & HDRI IBL *(Shipped)*
-
-### Shipped in This Milestone
-- **10/10 Standalone Mojo Packages & Zero-FFI Ergonomics (`packages/animation/`, `packages/render_graph/`, `packages/math/`, `packages/physics/`, `packages/ecs/`, `scripts/check_standalone_packages.py`):** Extracted `malphas_animation` (Layer 1: `SkeletonAsset` + `Mat3x4` Inverse Bind Matrices, SoA `AnimClipAsset`, Hermite/Ease/Linear curves, crossfade/`BoneMask`/additive blending, loop-continuous root motion, zero-heap `AnimStateMachine`, analytic Two-Bone & LookAt IK) and `malphas_render_graph` (Layer 0: pure Vulkan 1.3 `synchronization2` DAG compiler); added zero-FFI `List[UInt8]` buffer-backed init to `malphas_physics` & `malphas_animation`, full scalar `Vec2f`/`Vec3f`/`Quat`/`Mat3x4` operators to `malphas_math`, and Mojo-native nomenclature enforcement (`10/10` `.mojoc` packages compiled under `--Werror`).
-- **glTF 2.0 Skeletal Skinning & Animation Baker + GPU LBS (`scripts/malphas_baker.py`, `pal/vk_skin.{h,c}`, `shaders/skinning.slang`):** Parses glTF `skins` (`joints`, `inverseBindMatrices`), `JOINTS_0`/`WEIGHTS_0` -> `MSKIN001` (`skin/*.mskin`), and `animations` -> `MANIM001` (`anim/0.manim`); evaluates bone hierarchies + keyframes per frame and dispatches GPU Linear Blend Skinning compute directly into live `GpuMeshAsset` vertex buffers feeding the Visibility Buffer.
-- **Sorted Forward Alpha Translucent/Glass Queue (`scripts/malphas_baker.py`, `pal/vk_mesh.c`, `pal/vk_specular.c`, `shaders/cull_hiz.slang`, `shaders/forward_alpha.slang`):** Bakes `alphaMode == "BLEND"` and `KHR_materials_transmission` (`MAT_FLAG_ALPHA_BLEND = 16`), excludes translucent instances from opaque Hi-Z/VisBuffer passes, sorts back-to-front per frame (zero heap allocations), and blends over `hdr_scene` against read-only `D32_SFLOAT` depth with Beer-Lambert absorption, Fresnel Schlick, GGX sun specular, and IBL reflections.
-- **HDRI Equirectangular IBL (`pal/vk_ibl.{h,c}`, `shaders/ibl_prefilter.slang`, `pal/pal_bench.{h,c}`):** Pure C11 Radiance `.hdr` (RGBE RLE + uncompressed) loader plus procedural `--hdri studio`, GPU 6-mip GGX Hammersley prefilter (`512x256` `RGBA16F`), wired into `visibility_resolve.slang`, `specular_rt.slang`, and `forward_alpha.slang` (`47/47` validated SPIR-V 1.5 modules, `0` Vulkan validation errors).
-
-- **Dynamic Skinned BLAS Refit, Screen-Space Refraction & `malphas_math`/`malphas_physics` Upgrades (`pal/vk_rt.c`, `pal/vk_skin.c`, `pal/vk_specular.c`, `shaders/forward_alpha.slang`, `packages/math/mat4.mojo`, `packages/physics/character.mojo`):** Added GPU `VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR` BLAS refit after `skinning.comp.spv` (live deformed HW RT shadows & reflections), external Mojo `malphas_animation` bone-palette bridge (`malphas_vk_renderer_set_skin_palette`), zero-VRAM half-res screen-space IOR 1.5 refraction with subtle RGB dispersion in `forward_alpha.slang`, `Vec4f`/`Mat4f`/`Quat.slerp`/`smoothstep_f32` in `malphas_math`, and continuous CCD sphere sweep (`physics_sweep_sphere`) + 3D collide-and-slide auto-step `CharacterController` (`physics_move_character`) in `malphas_physics`.
-
-- **Core-Driven Skeletal Animation (`pal/malphas_abi.h`, `pal/vk_skin.c`, `modules/anim_runtime/skin_runtime.mojo`):** `MalphasHostIoTable.reserved1` becomes `render_table_ptr` -> `64 B` `MalphasHostRenderTable` (`skin_slot_count`, `skin_describe` -> `96 B` `MalphasSkinDesc`, `skin_set_palette`, `skin_generation`) with zero size change; the Mojo core now samples baked clips with `malphas_animation`, exposes `skin_runtime_sample_pose` / `skin_runtime_submit_pose` for IK and procedural bones, uploads palettes every frame from Player and Workbench, and keeps skinned scenes out of the idle gate. `malphas_animation` pose access is now freestanding (no bounds-check `fprintf` pulled into `libmalphas_core`).
-
-- **Multi-Clip Crossfade Blending, GPU Morph Targets (`MMORP001`) & Bilingual Workbench Animation Controls (`scripts/malphas_baker.py`, `pal/malphas_abi.h`, `pal/vk_skin.{h,c}`, `shaders/skinning.slang`, `modules/anim_runtime/skin_runtime.mojo`, `runtime/workbench/{commands,ai_bridge,inspector}.mojo`):** Baker exports up to 16 glTF animation clips (`anim/0..15.manim`) and up to 8 mesh morph targets (`MMORP001` `morph/*.mmorph` with position + normal deltas + default weights); `MalphasHostRenderTable` gains `skin_set_morph_weights` and `MalphasAnimClipDesc` (`40 B`) with zero ABI struct size churn; `shaders/skinning.slang` (`SkinPush128`) applies additive GPU morph targets prior to optional 4-bone LBS (supporting both skinned+morphed and morph-only meshes, inheriting Dynamic BLAS Refit for RT shadows/reflections); `SkinRuntime` adds smooth crossfade blending (`anim_pose_blend`) and dirty morph-weight upload; Workbench Inspector & AI agents share bilingual `CMD_SET_ANIM` (`set_animation`) for play/pause, speed, clip crossfade, and morph target weights.
-
-- **Per-Slot `AnimStateMachine`, Partial-Body `BoneMask`/Additive Layers, Analytic IK & ECS `SceneAnimator` (`modules/anim_runtime/skin_anim_graph.mojo`, `modules/anim_runtime/skin_runtime.mojo`, `modules/scene/scene_components.mojo`, `deps/stolas`):** Wired zero-heap `AnimStateMachine` (triggers + exit-time transitions + crossfade), `BoneMask` partial-body & additive layers, analytic Two-Bone IK and clamped LookAt IK directly into `SkinRuntime`'s single host-page block; added 64B Planar SoA ECS component `SceneAnimator` synced every frame by Player & Workbench (and attachable via Inspector `+ Add / Toggle Component` or bilingual `CMD_ATTACH_SCENE_COMP` / `CMD_SET_ANIM`); bumped `deps/stolas` with the `JobPool` generation-barrier race fix verified under ThreadSanitizer & ARM64 macOS CI.
-
-- **Three-Root Architecture (`packages/`, `modules/`, `runtime/`) & Multi-Language C11 ABI SDK (`sdk/`):** Separated standalone libraries (`packages/`), opt-in engine bridges (`modules/{scene,renderer,anim_runtime,audio}`), and composition (`runtime/{abi,player,workbench}`); shipped freestanding `libmalphas_ecs.so` (~102 KiB) and `libmalphas_physics.so` (~40 KiB) with pure `<stdint.h>` headers (`sdk/include/`), `pkg-config` descriptors, zero-copy 64B-aligned Planar SoA slab views (`MecsSlabView`, `MphysSoaView`), and verified C11, Python/NumPy, and Rust external consumers in CI (`pixi run test-sdk`).
-
-- **C11 SDK storage.** Caller-supplied Physics storage covers the handle and aligned arrays. The C11 consumer exercises short buffers and partial ECS queries. Rust and Python size view arrays with a count query.
-
-- **Linux SDK alpha.** `pixi run package-sdk` builds and verifies a standalone x86-64-v3 archive. Release publication and testing by external projects remain pending.
-
-### Future Horizon (Post-Phase 8)
-- **Real Character Showcase & Automated Visual Regression Suite:** CC0 rigged glTF character + Poly Haven `.hdr` showcase with automated PSNR/SSIM visual regression diffs.
-- **Android APK Wrapper, Physical macOS/Win32 GPU Soak & Networking:** Gradle/APK packaging around `libmalphas_android_pal.so`, physical hardware soak testing on macOS MoltenVK & Windows 11 Vulkan 1.3, and rollback/snapshot multiplayer replication.
+| **`bench/` (Comparative Harness)** | The [CPU harness](../bench/README.md#cpu-comparison) caches Flecs under `bench/.cache/` and builds Bevy through Cargo using its lockfile. | Committing vendored third-party source trees, build artifacts, or host-private paths. |

@@ -8,14 +8,16 @@ For the graphical workflow, see [Check for updates in Workbench](WORKBENCH_UPDAT
 
 ## Preview and apply
 
-Run from the engine repository root. Replace `My Game` with the directory
-containing your [Workbench project](WORKBENCH.md), or use an absolute path.
+Run from the engine repository root. The [setup guide](SETUP.md) creates
+`../My Game` beside the engine. Substitute your project path if it differs.
 
 ```sh
-pixi run update --project "My Game"
+pixi run --frozen update --project "../My Game"
 ```
 
-| Status | Next step |
+The terminal prints uppercase status names. JSON uses the values below.
+
+| JSON status | Next step |
 | --- | --- |
 | `current` | No template changes to apply. Read any warnings about local edits. |
 | `available` | Review the listed paths against the template before applying. |
@@ -32,13 +34,14 @@ Close Workbench and stop other writers. Save a separate copy of your game or
 commit your work first. The apply command recalculates the plan from disk.
 
 ```sh
-pixi run update --project "My Game" --apply
-pixi run update --project "My Game"
+pixi run --frozen update --project "../My Game" --apply
+pixi run --frozen update --project "../My Game"
 ```
 
-Expect `current` on the second check. Review the system code before running
-it. For a trusted project on Linux, open `pixi run project-editor "My Game"`,
-check **Systems ready**, then test Play and Stop. Verify the entity handles
+Expect `CURRENT` on the second check. Review the system code before running
+it. On Linux, launch a trusted project with
+`pixi run --frozen project-editor "../My Game"`. Check **Systems ready**,
+then test Play and Stop. Verify the entity handles
 and mesh slots in your own startup scene if you changed the demo objects.
 
 ## What changes
@@ -64,9 +67,9 @@ For a project without a baseline, or after a conflict, create a separate
 reference project in an unused directory.
 
 ```sh
-pixi run new-project "Reference Game"
-diff -u "My Game/systems/__init__.mojo" "Reference Game/systems/__init__.mojo"
-diff -u "My Game/systems/gameplay.mojo" "Reference Game/systems/gameplay.mojo"
+pixi run --frozen new-project "../Reference Game"
+diff -u "../My Game/systems/__init__.mojo" "../Reference Game/systems/__init__.mojo"
+diff -u "../My Game/systems/gameplay.mojo" "../Reference Game/systems/gameplay.mojo"
 ```
 
 A `diff` exit code of 1 means the files differ. Review both files and merge

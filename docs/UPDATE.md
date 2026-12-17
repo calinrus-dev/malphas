@@ -22,7 +22,7 @@ A missing stable release leaves the engine unchanged. To follow development expl
 
 ## Apply and verify
 
-Save your work, close Workbench and stop builds in this checkout. Only a clean local `main` can advance automatically. The updater fetches the selected revision, checks for a moving target, verifies ancestry, fast-forwards and synchronizes pinned submodules. It never resets or stashes work. An upstream change to `.gitmodules` requires manual review.
+Save your work, close Workbench and stop builds in this checkout. Only a clean local `main` can advance automatically. Check `git status --short --ignore-submodules=none` first. Untracked files, modified submodules and unfinished Git operations can block an update. The updater fetches the selected revision, checks for a moving target, verifies ancestry, fast-forwards and synchronizes pinned submodules. It never resets or stashes work. An upstream change to `.gitmodules` requires manual review.
 
 ```bash
 python3 scripts/update.py --apply
@@ -43,6 +43,10 @@ If a submodule download fails after the fast-forward, the new engine commit rema
 
 ## Automation and publishing
 
-Use `--json` to read `status`, `changes` and `warnings`. Engine results include `current`, `latest` and the resolved `target` when available. A project update includes its `backup` path. A check can succeed with a manual warning. Inspect `status`. Errors and a blocked `--apply` return a nonzero exit code. Set `MALPHAS_OFFLINE=1` to disable engine requests. Project comparisons always use local files.
+Add `--json` to read `status`, `changes` and `warnings`. JSON status names are lowercase. A successful engine lookup includes `current`, `latest` and the resolved `target` when available. A completed project write includes its `backup` path.
+
+- A preview can return `manual` with exit code 0. Check `status` before proceeding.
+- `error` and a blocked `--apply` return exit code 1. A failure during submodule setup can leave the engine itself updated.
+- With `MALPHAS_OFFLINE=1`, the engine CLI returns `error` without making a network request. Workbench shows `offline`. Project comparisons still work locally.
 
 Maintainers should publish a stable GitHub Release from a tested commit with an `X.Y.Z` or `vX.Y.Z` tag. Keep the tag fixed. List required manual steps, supported schema, environment changes and recovery instructions. Check from an older clean clone, update once and repeat the check. Test a customized project separately. A commit to `main` alone does not publish a stable update.

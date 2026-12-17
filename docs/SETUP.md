@@ -4,7 +4,7 @@ Use a Linux x86-64 desktop with a Vulkan 1.3 driver and Wayland or X11. Have Git
 
 ## Start a project
 
-Run these commands from a directory where you can create both the engine checkout and a project. Choose a new name if `My Game` already exists.
+Run these commands from a directory where you can create both the engine checkout and a project. The example creates `My Game` beside the engine. Keeping the game outside the clone avoids untracked files that block [engine updates](UPDATE.md). If the folder exists, choose another name or [reopen it](#choose-a-different-starting-point).
 
 ```bash
 git clone https://github.com/calinrus-dev/malphas-engine.git
@@ -14,7 +14,7 @@ python3 scripts/setup_workbench.py --new "../My Game"
 
 Setup initializes missing Git submodules recursively, runs `pixi install --locked` and builds the shaders, editor core and Linux host. The host build also runs native checks. After the build succeeds, setup creates a project from [the template](../examples/project/) and launches Workbench with the built-in meshes.
 
-Look for `main.mscene` and **Systems ready** in the status bar. Press **Play** to spin the orange cube. Use WASD to move the green sphere. **Stop** returns to the authored scene. Save changes before closing the window.
+Look for `main.mscene` and **Systems ready** in the status bar. Press **Play** to spin the orange cube. Use WASD to move the green sphere. **Stop** returns to the authored scene. Save changes before closing the window. To check for new starter systems, open [Update in Workbench](WORKBENCH_UPDATE.md).
 
 ## Choose a different starting point
 
@@ -29,7 +29,7 @@ Run one command from the engine root. Project paths are relative to the director
 
 Without a project, Workbench shows a built-in scene. Press **Ctrl+N** for a blank scene with a single root, or use **File > Open Project** to load a folder in **Data only** mode. See the [Workbench guide](WORKBENCH.md) for scene names, saving, playback and recovery.
 
-You can combine `--check` or `--no-launch` with `--new` or `--project`. A check inspects local prerequisites and prints the commands. It does not test the network, resolve packages or probe the GPU. A build without a window still creates the requested new folder. It leaves project systems uncompiled until launch.
+Combine `--check` or `--no-launch` with `--new` or `--project`. A check inspects local prerequisites and prints the commands. It does not test the network, resolve packages or probe the GPU. With `--no-launch --new`, a successful build still creates the project. Relaunch with `--project` to compile its systems. If you also specify `--check`, setup only prints the plan.
 
 ## Try a pull request in isolation
 

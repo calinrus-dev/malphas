@@ -22,7 +22,7 @@ When examples or defaults change, update the [corresponding guide](../CONTRIBUTI
 ## 1. Language Rules, File-Size Budgets, Standalone Modularity & Naming
 
 - **Languages:** Use Mojo 1.2.0+ for `packages/`, `modules/` and `runtime/`, and C11 for `pal/`. Keep Python in offline tools and tests.
-- **Line Budget (Mojo in `packages/`, `modules/` and `runtime/`, `pal/*.{c,h}`):**
+- **Line budget** for Mojo in `packages/`, `modules/` and `runtime/`, C and Objective-C sources and headers (`.c`, `.m`, `.h`) in `pal/`, and `.slang` files in `shaders/`
   - **Target:** `<= 800` lines per source file (soft warning threshold in [`scripts/check_hygiene.py`](../scripts/check_hygiene.py)).
   - **Hard Cap:** `<= 850` lines per source file (CI failure threshold).
 - **Cohesive Splitting:** Split modules along architectural seams (cold control plane vs. hot SIMD data plane, Vulkan bootstrap vs. device vs. pipelines vs. renderer, Wayland vs. XCB vs. lock-free job pool, modular Workbench panels). Never split arbitrarily by line count.
@@ -54,12 +54,12 @@ Benchmark reports identify the actual target, sample count and warmup. Keep GPU 
    - Pack hot indirection and spatial structs to cache-line multiples (`EntityRecord` = `16 B`, 4/line; `Aabb32` = `32 B`, 2/line; `LightGuideCell` = `32 B`, 4 per 128B GPU L2 sector; `SlabHeader` = `128 B`).
 2. **Zero Reads on Write-Combining (WC) PCIe BAR Memory:**
    - Mapped `DEVICE_LOCAL | HOST_VISIBLE` (`ReBAR`) buffers and `UploadRing[2]` upload slots are strictly **write-only** from the CPU using sequential 64B-aligned SIMD stores.
-   - Reading from WC memory triggers uncached PCIe round-trip stalls (~100x slower than L1) and is forbidden. Any CPU-readable shadow or GPU readback (`bda_pick_readback`, `bda_guide_readback`, `GpuToCpuEventRing`) must live in `HOST_CACHED` memory.
+   - Reading write-combined memory can stall the CPU. Keep readback buffers separate. [vk_device.c](../pal/vk_device.c) prefers `HOST_CACHED` for pick and guide readbacks and accepts coherent host-visible memory as a fallback.
 3. **Zero Per-Frame Synchronous `vkWaitForFences` Bubbles:**
-   - Never stall the CPU waiting for the frame just submitted (`vkQueueWaitIdle` or same-frame `vkWaitForFences` inside the render loop).
-   - Overlap CPU and GPU execution via `FRAMES_IN_FLIGHT = 2` (waiting only on slot `frame_index % 2`), consume picks/events asynchronously at `N+1` latency, and honor `pick_drain_frames` before entering `0.0%` blocking OS idle wait.
+   - Keep `vkQueueWaitIdle` and same-frame fence waits out of steady-state rendering. [Explicit image capture](../pal/vk_renderer.c) waits for the submitted frame before writing the PPM. Exclude capture frames from timing comparisons.
+   - With `FRAMES_IN_FLIGHT = 2`, wait for the frame slot being reused, read completed results from that slot and honor `pick_drain_frames` before entering a blocking idle wait.
 4. **Hardware Performance Counter Verification (`perf stat`):**
-   - Cache-locality, True Per-Field SoA, Hot/Cold splitting, and SIMD layout claims must be backed by hardware counters (`L1-dcache-load-misses`, `LLC-load-misses`, `dTLB-load-misses`, IPC via `python3 bench/run_all.py --perf`) rather than wall-clock timings alone, degrading gracefully when `perf_event_paranoid` restricts counter access.
+   - Use `python3 bench/run_all.py --perf --no-write` from the repository root for the [hot/cold workload](../bench/run_all.py). The runner collects Linux hardware counters for case 21 only. If `perf` or counter access is unavailable, report the skipped measurement. A timing alone cannot establish the cache behavior of another workload.
 
 ---
 
@@ -83,12 +83,10 @@ The host supplies runtime page storage through PAL virtual page pools (`alloc_pa
 
 ---
 
-The C11 SDK consumer checks caller-owned Physics storage at all 64 alignment offsets, including a one-byte short buffer and guards at both ends. The ECS consumer checks that a truncated view query returns the total and writes only the requested prefix.
+## 4. Generational handles and transient IDs
 
-## 4. Generational Handles Rule
-
-- **Opaque Handles Across Boundaries:** Entities (`index: UInt32 | generation: UInt16 << 32`), VFS assets (`AssetHandle`: `index | generation | kind | flags`), opt-in `GPU_SWARM` handles (`bit 31` tagged in Visibility Buffer), and subsystem handles are passed exclusively as generational integer IDs — never as raw pointers persisted across frames or subsystems.
-- **Mandatory ABA Validation:** Every handle dereference validates bounds, liveness, and generation equality. Stale handles fail deterministically with zero UB.
+- **Persistent handles.** Use an entity or asset handle to refer to an object across frames. Entity handles store an index and generation. Asset handles also carry a kind and flags. The [visibility buffer](../shaders/visibility.slang) carries tagged indices for picking. Resolve a pick against the current scene before using it as a persistent handle.
+- **Handle validation.** Check bounds, liveness and generation at lookup. Include removal and slot reuse in regression tests.
 - **Pointer Scoping:** Raw chunk, `PlanarView[T]`, or BDA pointers are internal to their owning subsystem and valid only within a single synchronized wave/frame.
 
 ---
@@ -98,30 +96,32 @@ The C11 SDK consumer checks caller-owned Physics storage at all 64 alignment off
 Run `pixi run test-baker` for asset importer changes. Implicit and explicit linear keys must produce identical archives. Unsupported joint interpolation and malformed keys must leave the last valid archive intact.
 
 ### 5.1. C11 PAL Gate (`pal/`)
-- **Strict Compiler Flags:** Zero warnings allowed under both:
-  - Linux/macOS: `clang` and `gcc` with `-std=c11 -Wall -Wextra -Werror -Wpedantic -O2` (covering `pal/`, `deps/stolas/pal/`, and `deps/phoenix/pal/` sources: `pal_posix.c`, `pal_audio.c`, `pal_stream.c`, `pal_ai.c`, `pal_ai_tools.c`, `stolas_jobs.c`, `stolas_xcb.c`, `stolas_wayland.c`, `stolas_kgen_shim.c`, `stolas_vk_alloc.c`, `phx_audio_io.c`, `phx_audio_backends.c`, `phx_vk_fdtd.c`, `vk_bootstrap.c`, `vk_graph.c`, `vk_mesh.c`, `vk_tex.c`, `vk_rt.c`, `vk_sirius.c`, `vk_swarm.c`, `vk_device.c`, `vk_pipelines.c`, `vk_renderer.c`)
-  - Windows: MSVC `cl /nologo /std:c11 /W4 /WX /O2` (covering `pal_win32.c`, `pal_audio.c`, `pal_stream.c`, `vk_win32.c`, `stolas_kgen_shim.c`, `stolas_vk_alloc.c`, `phx_audio_io.c`, `phx_audio_backends.c`, `phx_vk_fdtd.c`, `vk_bootstrap.c`, `vk_graph.c`, `vk_mesh.c`, `vk_tex.c`, `vk_rt.c`, `vk_sirius.c`, `vk_swarm.c`, `vk_device.c`, `vk_pipelines.c`, `vk_renderer.c`; guard against `C4206`, `C4100`, `C4244`, `C4996`).
-- **ABI Header Rules (`pal/*.h`):** `<stdint.h>` fixed-width types only; zero `long`, `bool`, `_Bool`, `wchar_t`, raw `enum`, or bitfields; every exported entrypoint and `MalphasHostTable`/`MalphasHostIoTable`/`MalphasAudioTable`/`MalphasHostRenderTable` callback takes `<= 4` integer/pointer scalars and returns `int32_t` or `void`.
+- **Build checks.** Run `python3 scripts/verify_abi.py --compile-pal` from the repository root. [The runner](../scripts/verify_abi.py) selects the available POSIX compiler in the order Clang, GCC, `cc` and uses `-std=c11 -Wall -Wextra -Werror`. On Windows the MSVC checks use `/std:c11 /W4 /WX`. Record the compiler and target actually exercised. For changes to compiler portability, also check both Clang and GCC with `-Wpedantic`.
+- **ABI headers.** Use fixed-width integers for shared data and avoid `long`, `bool`, `_Bool`, `wchar_t`, raw enums and bitfields. Limit core entry points and host callbacks to four integer or pointer arguments. The core entry points return `int32_t` or `void`. Preserve each callback's [declared return type](../pal/malphas_abi.h), including page pointers and unsigned counts. The [SDK](../sdk/README.md) defines separate C signatures.
 - **Android shader validation:** Run `pixi run build-android-shaders` to validate each output with `spirv-val`. On hardware, check a captured frame or completed GPU passes. A simulation tick alone cannot verify rendering.
-- **Sanitizers:** Compile and run `tests/test_pal_stress.c` (16-thread Dekker `JobPool`, `kgen_rt_shim`, ABI assertions) and `tests/test_pal_stream.c` (50-cycle `io_uring`/Overlapped streaming, `0` leaks) under **Clang ASan+UBSan**, **GCC ASan+UBSan**, and **Clang TSan (`-fsanitize=thread`)** for any `pal/` allocator or concurrency edit. Zero findings permitted.
+- **Sanitizers.** On Linux the runner enables ASan and UBSan for the allocation, audio, stress and streaming fixtures. It disables leak detection for the audio process because system drivers retain caches. For PAL allocator or concurrency changes, separately exercise [stress](../tests/test_pal_stress.c) and [streaming](../tests/test_pal_stream.c) under both Clang and GCC with ASan and UBSan, then under Clang TSan. Record any unavailable checks and resolve findings before merging.
 
 Android builds check exact dynamic export names. Test absent and incomplete cores, explicit paths and tick failures separately from successful initialization. Cross-compilation alone does not validate device behavior.
 
 ### 5.2. Freestanding Mojo Core, Isolated Libraries & Stress/Fuzzing (`packages/`, `modules/`, `runtime/`, `tests/`)
 - **Zero Non-Freestanding Symbols:** No Python interop, no OS `stdlib` I/O, no coroutine `parallelize` in the freestanding core. Verified statically by [`scripts/check_hygiene.py`](../scripts/check_hygiene.py) and at link time via `llvm-nm -u` in [`scripts/build_core.py`](../scripts/build_core.py).
 - **Player distribution:** Verify both extracted POSIX launchers with a clean environment. Require successful core loading, initialization, a simulation tick and shutdown with no world pointer left behind. A PAL probe alone cannot verify the core.
-- **Physical Isolated Compilation (`scripts/check_standalone_packages.py`):** All 10 standalone Mojo packages (`malphas_math`, `malphas_vfs`, `malphas_input`, `malphas_render_graph`, `stolas_ui`, `phoenix_audio`, `malphas_sirius`, `malphas_ecs`, `malphas_physics`, `malphas_animation`) must compile and pass their standalone test suites in isolated temporary `-I` directories.
+- **Isolated compilation.** [The standalone runner](../scripts/check_standalone_packages.py) builds and runs one isolated program for each library in the [package matrix](ARCHITECTURE.md#package-and-module-matrix). Math uses an inline smoke test.
 - **Optional shader inputs:** Initialize values before conditional decoding. Compile and validate the SPIR-V with `pixi run build-shaders` and check for uninitialized reads.
-- **Compile-Time Layout Parity & Aliasing Safety:** Every ABI, ECS, VFS, UI, and Sirius struct verifies exact byte size/offsets via `comptime assert size_of[T]() == N` in Mojo and `MALPHAS_STATIC_ASSERT` in C11. `AccessSpec` checks reject conflicting `Mut`/`Read` and `With`/`Without` access at compile time.
+- **Layout parity and aliasing.** Check byte sizes for shared types with `comptime assert size_of[T]() == N` in Mojo and `MALPHAS_STATIC_ASSERT` in C11. Check offsets separately when field order matters. `AccessSpec` rejects conflicting `Mut`/`Read` and `With`/`Without` access at compile time.
 - **Stress & Fuzz Tests:** Back structural, VFS, UI, spatial, and serialization code with fuzz/stress coverage (`tests/test_ecs_stress.mojo`, `tests/test_ecs_standalone.mojo`, `tests/test_vfs_standalone.mojo`, `deps/stolas/tests/test_ui_standalone.mojo`, `tests/test_sirius_standalone.mojo`, `tests/test_subsystems.mojo`, `tests/test_core.mojo`):
   - High-volume lifecycle churn (`100k+`), complex 24-component Hot/Cold & True Per-Field SoA (`> 4096` chunks, `0` leaks), unfragmented `(IsA, Prefab)` overrides, and packed 32B `Aabb32` `SpatialGrid` brute-force parity.
   - Deep hierarchies (`24+` levels), `depth_clean[d]` self-healing, M:N cascade deletes, and 16-worker concurrent deferred commands.
   - Truncated/corrupt/overflow fuzzing of binary snapshots (`SNAP_FLAG_EXACT_HANDLES`), `.mpak` archives, and `.mscene` scenes returning clean errors with zero partial state mutation and `0` PAL leaks.
 - **Test Budget:** Keep unit tests compact, table-driven, and output-oriented (`<= 1.5x` production diff lines where practical).
 
----
+### 5.3. Linux SDK consumers
+
+The C11 SDK consumer checks caller-owned physics storage at all 64 alignment offsets, including a buffer one byte too short and guards at both ends. The ECS consumer checks that a truncated view query returns the total and writes only the requested prefix.
 
 For the Linux SDK alpha, reject build-machine library search paths. Extract the archive in a fresh directory, verify the checksums and compile the packaged C11 example using only the installed pkg-config files. Run Python and Rust against that same installation.
+
+---
 
 ## 6. Blind-Audit Protocol on Major Milestones
 
@@ -133,7 +133,7 @@ Before closing any milestone in [`docs/ROADMAP.md`](ROADMAP.md) or publishing pe
    - Freestanding symbol leaks, standalone library dependency leakage, or `runtime/workbench/` leakage into `entry_player`.
    - Whole-frame stalls: any CPU reads from WC PCIe BAR memory, per-frame synchronous `vkWaitForFences` stalls, `pick_drain_frames` idle races, or cold cache pollution inside hot SIMD sweeps.
    - Radiometric bias violations in Sirius (`>= 0.001%` stratified / `>= 0.01%` R2 white-furnace error, non-unit PDF integral, `NaN`/`Inf`, invertible spatial-key mismatch, or non-identical `SPEC_SIRIUS_GUIDING = 0` parity).
-   - Benchmark fairness regressions (equal optimization flags across engines, identical math/workloads, 100% matching `Float64` checksums, zero benchmark-specific shortcuts or private host paths).
+   - Benchmark fairness regressions. Use the [comparison protocol](../bench/README.md#cpu-comparison), verify per-workload checksums and disclose non-equivalent subsystem cases, toolchains and optimization settings. Keep private host paths out of reports.
 2. **Resolution & Diff Prune:**
    - Fix every verified defect at root cause and add a compact regression test.
    - Finish with a mandatory `git diff --stat` and `git diff` review to prune unused helpers, speculative guards, and verbose prose before merging.

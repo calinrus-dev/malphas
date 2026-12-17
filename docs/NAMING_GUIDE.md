@@ -32,9 +32,9 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 | :--- | :--- | :--- |
 | Functions, variables, fields, modules | `snake_case` | `ecs_spawn_batch_pos_vel`, `frame_index`, `scene_fmt.mojo` |
 | Structs and traits | `PascalCase` | `PlanarView`, `LightGuideCell`, `AccessMarker` |
-| Compile-time constants | `UPPER_SNAKE_CASE` via `comptime` | `comptime FRAMES_IN_FLIGHT = 2` |
+| Compile-time constants | `UPPER_SNAKE_CASE` via `comptime` | `comptime TILE_WIDTH: Int = 8` |
 | C ABI types (`pal/*.h`) | `Malphas` + `PascalCase` | `MalphasHostTable`, `MalphasFrameState` |
-| C ABI constants and macros | `MALPHAS_` + `UPPER_SNAKE_CASE` | `MALPHAS_KEY_ESC`, `MALPHAS_MAX_THREADS` |
+| C ABI constants and macros | `MALPHAS_` + `UPPER_SNAKE_CASE` | `MALPHAS_KEY_ESC`, `MALPHAS_JOB_POOL_MAX_THREADS` |
 | Shader entry points | `vs_*`, `fs_*`, `cs_*` | `cs_sirius_update`, `vs_ui` |
 
 - Use `mecs_*` and `mphys_*` for the C11 SDK, and `malphas-ecs` and `malphas-physics` for pkg-config.
@@ -52,11 +52,11 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 - Use `mut`, `out`, `read`, and `deinit` argument conventions; never the legacy `inout`, `borrowed`, or `owned`.
 - Reflect with `std.reflection.reflect` (as in `PlanarSchema[T]`); never hand-maintain parallel field tables.
 - Use Mojo ecosystem terminology (**package**, `.mojoc`) everywhere — never Rust/Cargo packaging terms. **(gated)**
-- No Python interop, OS stdlib I/O, or `parallelize` in `src/`. All platform services go through `MalphasHostTable` / `MalphasHostIoTable`.
+- Keep Python interop, OS stdlib I/O and `parallelize` out of `packages/`, `modules/` and `runtime/`. Reach platform services through the [host ABI](ARCHITECTURE.md#2-cross-platform-pal-and-binary-abi).
 
 ## 4. Files and Directories
 
-- One library per directory under `packages/`; the facade file matches the library (`packages/ecs/world.mojo`, `packages/sirius/sirius.mojo`, `packages/vfs/vfs.mojo`; external UI facade at `deps/stolas/src/ui/ui.mojo`).
+- Keep each local library in its own directory under `packages/`. Public facades include `packages/ecs/world.mojo`, `packages/sirius/sirius.mojo` and `packages/vfs/vfs.mojo`. The external UI facade is `deps/stolas/src/ui/ui.mojo`.
 - Name files after what they contain (`world_snapshot.mojo`, `vk_renderer.c`), never after a version, milestone, or date (`*_v2.mojo`, `*_new.c`, `test_<milestone>_*.mojo`).
 - Tests are named for the library or behavior they cover: `tests/test_ecs_standalone.mojo`, `tests/test_subsystems.mojo`.
 
@@ -64,5 +64,5 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 
 - Concise technical English. Describe what the code does and the contract it holds, not its history.
 - **No internal version labels** (`<Subsystem> vN`, e.g. "ECS vN" or "Snapshot vN") and **no devlog milestone labels or codenames** in code, shaders, tests, scripts, or docs. **(gated)** Forward-looking milestones live only in [`ROADMAP.md`](ROADMAP.md).
-- External tool and standard versions are facts and stay explicit: `Vulkan 1.3`, `SPIR-V 1.5`, `C11`, `Mojo 1.2.0`, `glTF 2.0`, `Flecs v4.2.0`, `Bevy 0.20.1`.
-- Avoid marketing adjectives and style comparisons. Link numeric performance claims to the [measurement report](../bench/RESULTS.md) and identify the workload.
+- Keep external tool and standard versions explicit when relevant. Take tool versions from [Pixi](../pixi.toml) and benchmark dependency versions from the [harness](../bench/README.md#cpu-comparison).
+- Avoid marketing adjectives and style comparisons. Link numeric performance claims to the matching [benchmark report](../bench/README.md) and identify the workload.
