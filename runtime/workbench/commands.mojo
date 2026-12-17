@@ -143,6 +143,7 @@ comptime CMD_SET_LIGHT_FLAG: UInt16 = 49
 comptime CMD_NEW_SCENE: UInt16 = 50
 comptime CMD_SET_MATERIAL_PREVIEW: UInt16 = 51
 comptime CMD_SET_INSPECTOR_SECTION: UInt16 = 52
+comptime CMD_SET_SCENE_ICONS: UInt16 = 54
 comptime CMD_OPEN_PROJECT: UInt16 = 53
 
 comptime CMD_FLAG_CREATE_ONLY: UInt8 = 1  # CMD_SAVE_SCENE
@@ -271,7 +272,7 @@ def editor_dispatch_command(
 
     # 1. Agent kill-switch & PIE guard
     if cmd.source == CMD_SRC_AGENT:
-        if state.ai.writes_locked != 0 and (is_mut or cmd.kind == CMD_SET_THEME or cmd.kind == CMD_SET_MATERIAL_PREVIEW or cmd.kind == CMD_SET_INSPECTOR_SECTION or cmd.kind == CMD_SET_CAMERA or cmd.kind == CMD_SET_VIEW_MODE or cmd.kind == CMD_PLAY_TOGGLE):
+        if state.ai.writes_locked != 0 and (is_mut or cmd.kind == CMD_SET_THEME or cmd.kind == CMD_SET_SCENE_ICONS or cmd.kind == CMD_SET_MATERIAL_PREVIEW or cmd.kind == CMD_SET_INSPECTOR_SECTION or cmd.kind == CMD_SET_CAMERA or cmd.kind == CMD_SET_VIEW_MODE or cmd.kind == CMD_PLAY_TOGGLE):
             return CommandResult.fail(CMD_ERR_WRITES_LOCKED)
         if state.mode != EDITOR_MODE_EDIT and is_mut and cmd.kind != CMD_PLAY_TOGGLE and cmd.kind != CMD_PLAY_STOP:
             return CommandResult.fail(CMD_ERR_PIE_ACTIVE)
@@ -622,10 +623,13 @@ def editor_dispatch_command(
         state.layout_dirty = 1
         return CommandResult.success(INVALID_ENTITY, cmd.arg0)
 
-    if cmd.kind == CMD_SET_MATERIAL_PREVIEW:
-        if cmd.arg0 > 3:
+    if cmd.kind == CMD_SET_MATERIAL_PREVIEW or cmd.kind == CMD_SET_SCENE_ICONS:
+        if cmd.arg0 > UInt32(1 if cmd.kind == CMD_SET_SCENE_ICONS else 3):
             return CommandResult.fail()
-        state.material_preview = cmd.arg0
+        if cmd.kind == CMD_SET_SCENE_ICONS:
+            state.scene_icons = cmd.arg0 == 1
+        else:
+            state.material_preview = cmd.arg0
         state.layout_dirty = 1
         return CommandResult.success(INVALID_ENTITY, cmd.arg0)
 

@@ -284,7 +284,7 @@ static void ai_run_http_or_cli(
         "add_light, add_camera, add_environment, add_animation (optional entity_id), "
         "set_scene_choice (field, integer value, optional entity_id) supports proj_kind 0 perspective 1 orthographic, "
         "sky_mode 0 studio 1 atmosphere 2 dusk, tonemap_mode 0 AgX 1 ACES 2 neutral, "
-        "set_inspector_section (section 0 all, 1 material, 2 light, 3 camera), "
+        "set_scene_icons (enabled 0 or 1), set_inspector_section (section 0 all, 1 material, 2 light, 3 camera), "
         "set_material_preview (mode 0 studio, 1 albedo, 2 normal, 3 roughness), "
         "set_color (target albedo, emission or light, hex #RRGGBB), set_light (field, value), "
         "toggle_velocity, set_selection, set_visibility, set_camera, set_view_mode, set_theme, undo, redo, "

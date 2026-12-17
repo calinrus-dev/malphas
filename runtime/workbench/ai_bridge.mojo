@@ -46,7 +46,7 @@ from scene.scene_components import rhi_lookup_scene_comp_ids
 from workbench.scene_tools import scene_attachment_command, scene_choice_command
 from workbench.scene_color import COLOR_ALBEDO, COLOR_EMISSION, COLOR_LIGHT
 from workbench.commands import (
-    CMD_SET_SCENE_CHOICE, CMD_SET_MATERIAL_PREVIEW, CMD_SET_INSPECTOR_SECTION,
+    CMD_SET_SCENE_CHOICE, CMD_SET_MATERIAL_PREVIEW, CMD_SET_INSPECTOR_SECTION, CMD_SET_SCENE_ICONS,
     CMD_ERR_FILE_EXISTS, CMD_ERR_SCENE_NAME,
     CMD_CHECKPOINT_RESTORE,
     CMD_CHECKPOINT_SAVE,
@@ -547,6 +547,9 @@ def ai_execute_tool_json(
     elif _bytes_eq(tim, tlen, "set_inspector_section"):
         cmd.kind = CMD_SET_INSPECTOR_SECTION
         known = _json_get_u32(req_ptr, req_len, "section", cmd.arg0)
+    elif _bytes_eq(tim, tlen, "set_scene_icons"):
+        cmd.kind = CMD_SET_SCENE_ICONS
+        known = _json_get_u32(req_ptr, req_len, "enabled", cmd.arg0)
     elif _bytes_eq(tim, tlen, "set_material_preview"):
         cmd.kind = CMD_SET_MATERIAL_PREVIEW
         known = _json_get_u32(req_ptr, req_len, "mode", cmd.arg0)
