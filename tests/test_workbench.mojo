@@ -8,7 +8,7 @@ from abi.host import (
 )
 from ecs.archetype import entity_index
 from ecs.slab import COL_PACKED_META, slab_col_u32, unpack_material_id
-from ecs.world import ecs_get_telemetry, ecs_set_local_pos
+from ecs.world import PREFAB_EMERALD, ecs_get_telemetry, ecs_set_local_pos
 from test_core import (
     _make_empty_frame, _mock_read_file, _mock_write_file, _test_alloc_pages,
     _test_free_pages, _trk_begin, _trk_end,
@@ -16,7 +16,7 @@ from test_core import (
 from ui.ui import UIPrimitive
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.commands import CMD_LOAD_SCENE, CMD_SAVE_SCENE, EditorCommand, editor_dispatch_command
-from workbench.state import EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, EDITOR_MODE_PAUSED, EditorWorldState
+from workbench.state import ASSET_FILTER_ORBS, EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, EDITOR_MODE_PAUSED, EditorWorldState
 
 
 def main() raises:
@@ -137,6 +137,52 @@ def main() raises:
     assert_true(file_command(state, frame, CMD_SAVE_SCENE))
     assert_true(file_command(state, frame, CMD_LOAD_SCENE))
     assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(-2))
+
+    # Find a prefab, edit it and check the same handle through Play and a file round trip.
+    send(state, frame, EVENT_KEY, 66)
+    click(state, frame, 360, 569)
+    assert_true(state.ui_ctx.input.text_edit.active)
+    send(state, frame, EVENT_KEY, 66)
+    assert_equal(state.console_open, UInt32(1))
+    var needle = String("jAdE")
+    for ch in needle.as_bytes():
+        send(state, frame, EVENT_TEXT_CHAR, UInt32(ch))
+    assert_equal(state.asset_search_len, Int32(4))
+    assert_equal(state.tree_search_len, Int32(0))
+
+    var before = state.ecs.alive_entity_count
+    click(state, frame, 166, 569)
+    assert_equal(state.asset_filter, ASSET_FILTER_ORBS)
+    click(state, frame, 92, 616)
+    assert_equal(state.ecs.alive_entity_count, before)
+    click(state, frame, 32, 569)
+    click(state, frame, 92, 616)
+    assert_equal(state.ecs.alive_entity_count, before + 1)
+    assert_equal(ecs_get_telemetry(state.ecs, state.selected_entity_id).prefab_id, PREFAB_EMERALD)
+    click(state, frame, 550, 569)
+    assert_equal(state.asset_search_len, Int32(0))
+    var jade = state.selected_entity_id
+    send(state, frame, EVENT_KEY, 66)
+    assert_equal(state.console_open, UInt32(0))
+    click(state, frame, 1020, 135)
+    assert_true(state.ui_ctx.input.text_edit.active)
+    for _ in range(12):
+        send(state, frame, EVENT_KEY, KEY_BACKSPACE)
+    send(state, frame, EVENT_TEXT_CHAR, 55)
+    send(state, frame, EVENT_KEY, KEY_ENTER)
+    assert_equal(ecs_get_telemetry(state.ecs, jade).local_x, Float32(7))
+    assert_true(file_command(state, frame, CMD_SAVE_SCENE))
+    click(state, frame, 604, 20)
+    assert_equal(state.mode, EDITOR_MODE_PLAY)
+    ecs_set_local_pos(state.ecs, jade, 19, 0, 0)
+    click(state, frame, 686, 20)
+    assert_equal(state.mode, EDITOR_MODE_EDIT)
+    assert_equal(state.selected_entity_id, jade)
+    assert_equal(ecs_get_telemetry(state.ecs, jade).local_x, Float32(7))
+    ecs_set_local_pos(state.ecs, jade, 23, 0, 0)
+    assert_true(file_command(state, frame, CMD_LOAD_SCENE))
+    assert_equal(ecs_get_telemetry(state.ecs, jade).prefab_id, PREFAB_EMERALD)
+    assert_equal(ecs_get_telemetry(state.ecs, jade).local_x, Float32(7))
 
     # Width constraints apply to a frame, not to the saved panel preferences.
     frame.fb_width = 800
