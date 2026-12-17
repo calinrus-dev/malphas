@@ -16,6 +16,25 @@ Hygiene checks source budgets, import direction, freestanding code, names and do
 
 The [offline checker](../scripts/check_docs.py) reads root Markdown and guides under `docs/`, `bench/`, `sdk/` and `.github/`. It checks local destinations, ATX heading fragments, HTML anchors and simple `pixi run` examples in inline code and shell blocks. It skips external URLs, absent submodule contents, generated benchmark caches and commands for another manifest. It never runs examples. Follow the edited instructions yourself, including the first recovery step. Initialize submodules before checking links into their contents.
 
+## Code metrics
+
+Open a [main CI run](https://github.com/calinrus-dev/malphas-engine/actions/workflows/ci.yml?query=branch%3Amain) or a pull request's CI run. The **Source lines** summary in **Contribution checks** compares the checked-out commit with its first parent. On pull requests that is the tested merge against the destination. On main it is the change from the previous first-parent commit. Each run keeps its own report. The workflow never writes counts back to the branch.
+
+Run the counter from a Git clone with Python 3.11 or later. No build or submodule checkout is required.
+
+```bash
+python3 scripts/code_metrics.py
+pixi run metrics
+python3 scripts/code_metrics.py --ref HEAD --base HEAD~5 --json > metrics.json
+```
+
+The first two commands are equivalent. The last compares five first-parent commits back and includes every source file. Both revisions must be available locally. Without a visible parent the default report shows totals only. Uncommitted edits and untracked output stay out of both snapshots.
+
+- **Code** counts physical lines containing code, including mixed lines. A comment-only line counts once. Whitespace-only lines stay blank, even inside blocks. Density is `100 × code / (code + comments + blank)`. A change in density is expressed in percentage points.
+- **Scope** covers tracked Mojo, C and headers, Slang, Rust, Python and shell files. Each table partitions the same total by area, module or language. Tests, benchmarks, examples and tooling have their own rows. Modules use two path components under `packages`, `modules`, `runtime`, `sdk` and `bench`. Other paths use their top-level directory.
+- **Other files** have separate totals for Markdown, configuration and JSON data. Submodules, symlinks, lockfiles, binary content and unrecognized formats stay out of source totals. See the [extension list and lexical rules](../scripts/source_lines.py). Leading triple-quoted strings in Python and Mojo count as documentation. Shell here-documents and nested Rust comments can be misclassified.
+- **Interpretation** · Use the delta to locate growth, then inspect the diff. Density is sensitive to formatting. Use [benchmarks](../bench/README.md) to compare elapsed time, memory use or throughput.
+
 ## Which checks should run?
 
 [CI](../.github/workflows/ci.yml) checks a PR on open, push, reopen and transition to ready for review. A newer run on the same PR cancels superseded work. Pushes to `main` always run the full suite.

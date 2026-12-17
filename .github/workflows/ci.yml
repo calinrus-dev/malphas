@@ -36,6 +36,11 @@ jobs:
         run: |
           python3 -m unittest discover -s tests -p 'test_contribution*.py'
           python3 -m unittest discover -s tests -p test_new_project.py
+      - name: Measure source lines against the tested parent
+        run: |
+          python3 -m unittest discover -s tests -p test_source_lines.py
+          python3 -m unittest discover -s tests -p test_code_metrics.py
+          python3 scripts/code_metrics.py >> "$GITHUB_STEP_SUMMARY"
 
   verify-abi-and-gates:
     name: Linux C11 PAL, Android NDK ARM64 PAL & ASan/UBSan Gates

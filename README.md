@@ -2,7 +2,7 @@
 
 Malphas is a game engine in development. Build a scene in **Malphas Workbench**, run a simulation in **Player**, or use the **ECS and physics libraries** in your own process. Simulation runs in Mojo. A C11 host connects the core to Vulkan, [Stolas](https://github.com/calinrus-dev/stolas) supplies platform and UI code, and [Phoenix](https://github.com/calinrus-dev/phoenix) provides audio.
 
-[Quick Start](#quick-start) · [Edit a scene](docs/WORKBENCH.md) · [Use the C11 SDK](sdk/README.md) · [Architecture](docs/ARCHITECTURE.md) · [Benchmarks](bench/README.md) · [Roadmap](docs/ROADMAP.md)
+[Quick Start](#quick-start) · [Edit a scene](docs/WORKBENCH.md) · [Use the C11 SDK](sdk/README.md) · [Architecture](docs/ARCHITECTURE.md) · [Benchmarks](bench/README.md) · [Roadmap](docs/ROADMAP.md) · [Code metrics](docs/CI.md#code-metrics)
 
 <p align="center">
   <picture>
