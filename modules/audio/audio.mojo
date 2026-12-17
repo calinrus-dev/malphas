@@ -6,7 +6,7 @@ and ITU-R BS.1770-4 4x True-Peak Limiting) directly over Malphas PAL page alloca
 and the 64-byte `MalphasAudioTable` C11 ABI. Zero heap allocations after init.
 """
 
-from std.math import cos, exp, sin, sqrt
+from std.math import ceil, cos, exp, sin, sqrt
 from std.sys import size_of
 from std.utils import StaticTuple
 from abi.host import (
@@ -44,6 +44,7 @@ from phx_audio.physics_synth import (
 
 comptime AUDIO_SAMPLE_RATE: Int = 48000
 comptime AUDIO_BLOCK_FRAMES: Int = 128
+comptime _AUDIO_RING_FRAMES: Int = 8192  # MALPHAS_AUDIO_RING_FRAMES in pal_audio.c
 comptime AUDIO_MAX_VOICES: Int = 64
 comptime AUDIO_MODAL_MODES: Int = 32
 comptime FDTD_IR_MAX_LEN: Int = 2048
@@ -645,7 +646,8 @@ def audio_tick_host(
     listener_pos: Vec3f,
     listener_yaw: Float32,
     listener_pitch: Float32,
-    max_blocks: Int = 4,
+    max_blocks: Int = -1,
+    paused: Bool = False,
 ) -> UInt32:
     """Opens PAL hardware stream on demand, tops up the wait-free SPSC ring, and refreshes telemetry."""
     if world.enabled == 0 or world.arena_base == 0 or frame.io_table_ptr == 0:
@@ -655,24 +657,35 @@ def audio_tick_host(
         return 0
     var tbl = Pointer[AudioTable, ImmutAnyOrigin](unsafe_from_address=Int(io_tbl.audio_table_ptr))[]
 
+    # Freeze voices for any pause length. Reopening discards queued PCM and primes a fresh ring.
+    if paused:
+        if world.stream_opened != 0:
+            tbl.close_stream(tbl.ctx)
+            world.stream_opened = 0
+        return 0
+
     if world.stream_opened == 0:
         if tbl.open_stream(tbl.ctx, UInt32(world.sample_rate), UInt32(2), AUDIO_BACKEND_AUTO) == 0:
             world.stream_opened = 1
         else:
             return 0
 
-    var tel = AudioTelemetry.empty()
-    var tel_ref = Pointer(to=tel)
-    _ = tbl.get_telemetry(tbl.ctx, OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(tel_ref)))
-    world.telemetry = tel_ref[]
+    # Read the C result from arena scratch before rendering overwrites it.
+    var tel_ref = OpaquePointer[MutUntrackedOrigin](unsafe_from_address=world.interleaved_addr)
+    if tbl.get_telemetry(tbl.ctx, tel_ref) != 0:
+        return 0
+    world.telemetry = tel_ref.unsafe_bitcast[AudioTelemetry]()[]
 
-    # Maintain >= 1024 frames (~21 ms) headroom in the lock-free SPSC ring to guarantee 0 xruns
-    var target_fill = UInt32(1024)
-    var cur_fill = world.telemetry.ring_fill_frames
-    var pushed_total: UInt32 = 0
+    # Cover the next graphics interval plus one PAL callback. Only enqueue complete blocks.
+    var dt = frame.dt_seconds if frame.dt_seconds > 0 else Float32(1.0 / 30.0)
+    var target = min(Float32(_AUDIO_RING_FRAMES), dt * Float32(world.sample_rate) + Float32(AUDIO_BLOCK_FRAMES))
+    var fill = Int(world.telemetry.ring_fill_frames)
     var blk_n = Int(world.block_frames)
-    var blocks = 0
-    while cur_fill < target_fill and blocks < max_blocks:
+    var budget = min((Int(ceil(target)) - fill + blk_n - 1) // blk_n, (_AUDIO_RING_FRAMES - fill) // blk_n)
+    if max_blocks >= 0:
+        budget = min(budget, max_blocks)
+    var pushed_total: UInt32 = 0
+    for _ in range(budget):
         if audio_render_block(world, listener_pos, listener_yaw, listener_pitch, world.interleaved_addr, blk_n) <= 0:
             break
         var p = tbl.push_pcm(
@@ -681,8 +694,6 @@ def audio_tick_host(
             UInt32(blk_n),
         )
         pushed_total += p
-        cur_fill += p
-        blocks += 1
         if p < UInt32(blk_n):
             break
     return pushed_total
