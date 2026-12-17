@@ -178,7 +178,7 @@ def build_standalone_packages(out_dir: Path) -> list[Path]:
             ])
             built.append(out_mojoc)
 
-    # Also build compiler-version-independent source archive of all 5 standalone libraries
+    # Bundle the same packages as source for consumers using a different compiler build.
     src_tar = out_dir.parent / f"malphas-libs-src-{ENGINE_VERSION}.tar.gz"
     with tarfile.open(src_tar, "w:gz") as tf:
         for pkg_name, src_root, _ in STANDALONE_PACKAGES:
@@ -193,7 +193,7 @@ def build_standalone_packages(out_dir: Path) -> list[Path]:
 
 
 def verify_external_packages(pkg_dir: Path, pak_path: Path) -> None:
-    """Verifies consuming all 5 .mojoc packages from an external temp directory with ZERO src/ access."""
+    """Import the compiled packages from a temporary directory outside the source tree."""
     mojo = shutil.which("mojo")
     if not mojo:
         raise RuntimeError("'mojo' compiler not found in PATH")
@@ -638,7 +638,7 @@ def verify_release_tarball(tar_path: Path) -> None:
             "--inspect", str(broot / "share" / "malphas" / "assets" / "showcase.mpak"),
         ], cwd=tmp)
 
-        # 3. Verify importing all 5 .mojoc packages from extracted bundle with ZERO repo access
+        # 3. Verify package imports using only the extracted bundle.
         verify_external_packages(broot / "packages", broot / "share" / "malphas" / "assets" / "showcase.mpak")
         print(f"PASS DIST VERIFY | extracted & verified relocatable bundle {tar_path.name} (SHA256 + headless + baker + {len(STANDALONE_PACKAGES)} .mojoc)")
 
@@ -730,9 +730,11 @@ def build_win64_player_zip() -> Path:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Malphas Engine Staff-grade package & release bundle builder.")
+    parser = argparse.ArgumentParser(description="Build and verify Malphas packages and release bundles.")
     parser.add_argument("--sdk", action="store_true", help="Build and verify the Linux x86-64-v3 standalone SDK alpha")
-    parser.add_argument("--packages", action="store_true", help="Precompile & verify all 8 standalone .mojoc packages")
+    parser.add_argument("--packages", action="store_true",
+                        help=f"Precompile {len(STANDALONE_PACKAGES)} standalone .mojoc packages and verify imports "
+                             "when build/assets/showcase.mpak exists")
     parser.add_argument("--bundle", action="store_true", help="Build relocatable FHS SDK release bundle + tarball")
     parser.add_argument("--player-bundle", action="store_true", help="Build zero-editor zstd player shipping bundle + tarball")
     parser.add_argument("--verify-bundle", action="store_true", help="Extract & verify release + player tarballs out-of-tree")

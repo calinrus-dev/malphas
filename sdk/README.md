@@ -212,9 +212,10 @@ spawning or removing bodies and discard it before destroying the world.
 **Collision limits.** A ray tests the bounding box of a capsule. A sphere
 sweep tests a capsule as a sphere at its center and expands boxes along
 each axis. Character movement sweeps the two capsule ends. Check thin
-obstacles and corner contacts against your scene. Large static boxes can
-also miss contacts because broad-phase insertion covers at most four grid
-cells per axis. Use a plane for an unbounded floor.
+obstacles and corner contacts against your scene. Bodies spanning more than four
+grid cells on any axis or exceeding the remaining hash capacity go on an
+overflow list. The solver checks their full bounds. Many such bodies can
+increase pair tests. Use a plane for an unbounded floor.
 
 ## Diagnose an integration
 
