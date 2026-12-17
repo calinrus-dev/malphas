@@ -9,7 +9,7 @@ from ecs.world import PREFAB_EMERALD, ecs_get_telemetry, ecs_set_local_pos
 from test_core import _make_empty_frame, _mock_read_file, _mock_write_file, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from ui.ui import UIPrimitive
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
-from workbench.commands import CMD_LOAD_SCENE, CMD_SAVE_SCENE, EditorCommand, editor_dispatch_command
+from workbench.commands import CMD_PLAY_TOGGLE, CMD_PLAY_STOP, CMD_LOAD_SCENE, CMD_SAVE_SCENE, EditorCommand, editor_dispatch_command
 from workbench.state import ASSET_FILTER_ORBS, EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, EditorWorldState
 
 
@@ -38,6 +38,19 @@ def main() raises:
         send(s, f, EVENT_POINTER_BTN, MOUSE_LEFT, x, y)
         send(s, f, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, x, y)
 
+    # A burst of Play messages must appear at the end on the very first open frame.
+    for _ in range(12):
+        assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_TOGGLE),
+                                            _test_alloc_pages, _test_free_pages).ok)
+    send(state, frame, EVENT_KEY, 96)
+    send(state, frame, EVENT_KEY, 0)
+    var scroll = state.console_scroll.scroll_y
+    assert_true(scroll > 0)
+    assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_STOP),
+                                        _test_alloc_pages, _test_free_pages).ok)
+    send(state, frame, EVENT_KEY, 0)
+    assert_true(state.console_scroll.scroll_y > scroll)
+    send(state, frame, EVENT_KEY, 96)
     send(state, frame, EVENT_KEY, 66)
     click(state, frame, 360, 569)
     assert_true(state.ui_ctx.input.text_edit.active)
