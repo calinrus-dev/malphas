@@ -67,8 +67,8 @@ def summarize(rows, trials, rt):
 
 def check_scene(row):
     # A consistently incomplete pack would otherwise pass comparison across trials.
-    expected = {"bistro": (1591, 2829226, 132, 1591, 264, None),
-                "sponza": (405, 3747018, 28, 405, 49, None),
+    expected = {"bistro": (1591, 2829226, 132, 1591, 264, bistro.BISTRO_EMISSIVE_TRIANGLES),
+                "sponza": (405, 3747018, 28, 405, 49, 8098),
                 "emissive": (141, 260, 10, 6, None, 10240)}
     geom = row.get("scene", row)
     profile = (geom["insts"], geom["tris"], geom["mats"], geom["meshes"],
@@ -120,9 +120,11 @@ def write_reports(report):
         ]
         if scene == "bistro":
             lines.extend(["", "Ten MASK materials cover 173 instances. Two BLEND materials cover ten instances. "
-                          "The pack still omits emissive texture maps."])
+                          f"The live Vose table indexed {first['emissive_triangles']:,} triangles from eight uniform emission maps. "
+                          "The two patterned shop signs are still omitted."])
         elif scene == "sponza":
-            lines.extend(["", "The four BLEND decal instances account for 8,140 of the packed triangles."])
+            lines.extend(["", "The four BLEND decal instances account for 8,140 of the packed triangles. "
+                          f"The live Vose table indexed {first['emissive_triangles']:,} light bulb triangles."])
         else:
             lines.extend(["", "The synthetic source contains four meshes and eight materials. "
                           "The loaded pool includes additional studio resources."])

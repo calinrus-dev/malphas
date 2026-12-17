@@ -163,7 +163,7 @@ def _clamp_pot(val: int, cap: int) -> int:
     return p
 
 
-def _extract_ktx2_rgba(ktx_bin: Path, src_ktx2: Path, max_dim: int, tmp_dir: Path, tag: str):
+def _extract_ktx2_rgba(ktx_bin: Path, src_ktx2: Path, max_dim: int | None, tmp_dir: Path, tag: str):
     from PIL import Image
 
     out_png = tmp_dir / f"{tag}.png"
@@ -172,10 +172,29 @@ def _extract_ktx2_rgba(ktx_bin: Path, src_ktx2: Path, max_dim: int, tmp_dir: Pat
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     im = Image.open(out_png).convert("RGBA")
+    if max_dim is None:
+        return im
     tw, th = _clamp_pot(im.width, max_dim), _clamp_pot(im.height, max_dim)
     if im.width != tw or im.height != th:
         im = im.resize((tw, th), Image.Resampling.LANCZOS)
     return im
+
+
+def _emission(material: dict, base_dir: Path, uri: str | None, ktx_bin: Path) -> tuple[float, ...]:
+    strength = float(material.get("extensions", {}).get("KHR_materials_emissive_strength", {}).get("emissiveStrength", 1))
+    factor = tuple(float(v) * strength for v in material.get("emissiveFactor", [0, 0, 0]))
+    if "emissiveTexture" not in material:
+        return factor
+    if not uri:
+        raise ValueError("Missing emissive texture source")
+    # Inspect the original RGB. Resizing can erase detail, and glTF ignores emission alpha.
+    with tempfile.TemporaryDirectory() as td:
+        image = _extract_ktx2_rgba(ktx_bin, base_dir / uri, None, Path(td), "emission")
+        ranges = image.getextrema()[:3]
+    if any(low != high for low, high in ranges):
+        print(f"Skipping nonuniform emission map {uri}", file=sys.stderr)
+        return (0.0, 0.0, 0.0)
+    return tuple(value * mb._SRGB_TO_LIN[low] for value, (low, _) in zip(factor, ranges))
 
 
 def _encode_png_to_bc7_ktx2(ktx_bin: Path, png_path: Path, out_ktx2: Path, srgb: bool, tmp_dir: Path, tag: str) -> bytes:
@@ -365,7 +384,6 @@ def bake_bistro_mpak(gltf_path: Path, out_mpak: Path, ktx_bin: Path, max_tex: in
         bc = pbr.get("baseColorFactor", [1.0, 1.0, 1.0, 1.0] if has_bc else [0.78, 0.78, 0.78, 1.0])
         rough = float(pbr.get("roughnessFactor", 0.55))
         metal = float(pbr.get("metallicFactor", 0.0))
-        em = [0.0, 0.0, 0.0] if mdesc.get("emissiveTexture") is not None else mdesc.get("emissiveFactor", [0.0, 0.0, 0.0])
         alpha_mode = str(mdesc.get("alphaMode", "OPAQUE")).upper()
         alpha_cutoff = max(0.0, min(1.0, float(mdesc.get("alphaCutoff", 0.5))))
         double_sided = bool(mdesc.get("doubleSided", False))
@@ -374,7 +392,7 @@ def bake_bistro_mpak(gltf_path: Path, out_mpak: Path, ktx_bin: Path, max_tex: in
             mb.BakedMaterial(
                 albedo=(float(bc[0]), float(bc[1]), float(bc[2])),
                 roughness=rough,
-                emissive=(float(em[0]), float(em[1]), float(em[2])),
+                emissive=_emission(mdesc, base_dir, uri_of(mdesc.get("emissiveTexture")), ktx_bin),
                 metallic=metal,
                 alpha_mask=alpha_mode == "MASK",
                 alpha_blend=alpha_mode == "BLEND",

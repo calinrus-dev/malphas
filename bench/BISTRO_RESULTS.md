@@ -1,5 +1,7 @@
 # Amazon Lumberyard Bistro Exterior — headless Vulkan
 
+> Historical workload before restoring uniform emission. Rebuild the pack and rerun the suite before comparing with the current renderer.
+
 2026-12-17 UTC · NVIDIA GeForce RTX 3070 Ti Laptop GPU · 1920 × 1080 · Linux-7.3.9-1-cachyos-x86_64-with-glibc2.44
 
 1,591 packed instances. The loaded pool has 1,591 meshes, 2,829,226 triangles and 132 materials. Automatic exposure. Player lights and swarm disabled. SDF uses analytic proxies.
@@ -19,4 +21,4 @@ Ten MASK materials cover 173 instances. Two BLEND materials cover ten instances.
 
 Pack SHA-256 `ddc278274741966b02a51e5a581317aa603ecf1b2a7cbdc6d7905cd05f2c1cf0`.
 
-Reproduce with `pixi run bench-scenes --write-md` after [scene preparation](SCENES.md). Earlier partial RT timings are withdrawn.
+To measure the current workload, run `pixi run bench-scenes --write-md` after [scene preparation](SCENES.md). Earlier partial RT timings are withdrawn.

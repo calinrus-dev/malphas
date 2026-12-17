@@ -18,7 +18,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from scene_inputs import check_bistro
+from scene_inputs import BISTRO_EMISSIVE_TRIANGLES, check_bistro
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PAK = ROOT / "bench" / ".cache" / "bistro" / "bistro_exterior.mpak"
@@ -196,6 +196,9 @@ def run_camera(
     if not m_live or not m_sum or not m_tel:
         raise RuntimeError(f"Missing BENCH_SUMMARY or GPU_TELEMETRY for {label}:\n{combined[-1200:]}")
 
+    indexed = re.findall(r"SIRIUS VOSE \| indexed (\d+) emissive triangles", combined)
+    if len(indexed) > 1:
+        raise RuntimeError(f"Ambiguous emissive triangle count for {label}")
     passes = parse_passes(m_tel[17])
     rt = int(m_tel[11])
     if (int(m_tel[8]) != swarm or ("GpuSwarmStep" in passes) != bool(swarm)
@@ -211,6 +214,7 @@ def run_camera(
     res = {
         "coverage": require_coverage(combined, int(m_mesh[0][3]), rt, warmup, frames),
         "swarm": swarm, "warmup": warmup,
+        "emissive_triangles": int(indexed[0]) if indexed else None,
         "label": m_sum.group(1),
         "tier": int(m_tel.group(11)),
         "backend": m_live.group(1) if m_live else "unknown",
@@ -378,7 +382,8 @@ def main() -> int:
         print(f"error: Bistro .mpak not found at {args.pak}. Run: python3 scripts/fetch_bistro.py --bake", file=sys.stderr)
         return 1
 
-    if args.write_md or args.pak.resolve() == DEFAULT_PAK.resolve():
+    reference = args.write_md or args.pak.resolve() == DEFAULT_PAK.resolve()
+    if reference:
         check_bistro(args.pak)
     results: list[dict] = []
     tiers = [False, True] if args.include_tier0 else [False]
@@ -394,6 +399,8 @@ def main() -> int:
                 tag, cam_quat, args.width, args.height, args.frames, args.warmup,
                 args.headless, disable_rt, cap, fixed_ev100=args.fixed_ev100,
             )
+            if reference and res["emissive_triangles"] != BISTRO_EMISSIVE_TRIANGLES:
+                raise RuntimeError("Unexpected Bistro emissive triangle count")
             if results and (any(res[k] != results[0][k] for k in ("gpu", "backend", "width", "height", "scene", "pbr_tex"))
                             or (not disable_rt and res["rt_enabled"] != results[0]["rt_enabled"])):
                 raise RuntimeError("Cannot compare cameras with different render targets")
