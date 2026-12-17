@@ -36,7 +36,19 @@ export __extern_cpp float frame(float x, float size, float sx) {
     return cross(n, t).y * hand;
 }
 export __extern_cpp float tint(SiriusGlobalsGPU* scene, uint id) {
-    return instance_albedo(scene, id, float3(0.5f)).x;
+    GpuMaterial32 mat = (GpuMaterial32)0;
+    mat.albedo = float3(0.5f);
+    apply_surface(instance_surface(scene, id), mat);
+    return mat.albedo.x;
+}
+export __extern_cpp float surface_value(SiriusGlobalsGPU* scene, uint id, uint prop) {
+    GpuMaterial32 mat = (GpuMaterial32)0;
+    InstanceSurface* s = instance_surface(scene, id);
+    apply_surface(s, mat);
+    if (prop == 0) return mat.roughness;
+    if (prop == 1) return mat.metallic;
+    if (prop == 2) return mat.emissive.y;
+    return surface_uv_scale(s);
 }
 export __extern_cpp float channel(float factor, float sample, uint flags) {
     return resolve_albedo(float3(factor), float3(sample), flags).x;
@@ -73,6 +85,18 @@ export __extern_cpp uint covered(uint flags, uint slot, float texel) {
         struct.pack_into("<I", data, 104, 0)
         self.assertEqual(tint(data, 7), 0.5)
         self.assertEqual(tint(None, 7), 0.5)
+
+    def test_instance_surface(self):
+        field = self.shader.surface_value
+        field.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32]
+        field.restype = ctypes.c_float
+        data = ctypes.create_string_buffer(128 + 512 + 4096 * 48)
+        struct.pack_into("<I", data, 104, 4)
+        struct.pack_into("<I", data, 128, 1 << 2)
+        struct.pack_into("<12f", data, 128 + 512 + 48 * 2,
+                         1, 1, 1, 0.25, 0.75, 1, 0, 0.5, 0, 8, 0, 2)
+        self.assertEqual([field(data, 2, i) for i in range(4)], [0.25, 0.75, 4, 2])
+        self.assertEqual([field(data, 1, i) for i in range(4)], [0, 0, 0, 1])
 
     def test_alpha_mask(self):
         covered = self.shader.covered

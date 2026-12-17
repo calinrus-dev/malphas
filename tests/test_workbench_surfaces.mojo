@@ -15,7 +15,7 @@ from test_core import (
 from test_skin_runtime import mock_slot_count, mock_describe, mock_set_palette, mock_set_morph_weights
 from workbench.app import editor_world_destroy, editor_world_init
 from workbench.commands import (
-    CMD_SET_FIELD_F32, CMD_SPAWN_PRIMITIVE, CMD_SRC_HUMAN, CMD_SRC_AGENT, CMD_UNDO, CMD_REDO,
+    CMD_SET_FIELD_F32, CMD_RESET_PROPERTIES, CMD_SPAWN_PRIMITIVE, CMD_SRC_HUMAN, CMD_SRC_AGENT, CMD_UNDO, CMD_REDO,
     EditorCommand, editor_dispatch_command,
 )
 from workbench.state import EditorWorldState
@@ -60,6 +60,33 @@ def main() raises:
                 assert_true((mask[unsafe_offset=idx // 32] & (UInt32(1) << UInt32(idx % 32))) != 0)
             assert_equal(dst[unsafe_offset=i].albedo_r, prev if action == CMD_UNDO else edit.f0)
             assert_equal(dst[unsafe_offset=j].albedo_r, Float32(0.78))
+    var cid = UInt32(rhi_lookup_scene_comp_ids(state.ecs).material_cid)
+    var fields = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(dst) + i * 48)
+    var edit_field = EditorCommand.make(CMD_SET_FIELD_F32, CMD_SRC_AGENT)
+    edit_field.entity_id = first
+    edit_field.arg0 = cid
+    for field in range(12):
+        var old = fields[unsafe_offset=field]
+        edit_field.arg1 = UInt32(field)
+        var cursor = state.undo.cursor
+        for rejected in [Float32(-0.25), Float32(100001) if field == 9 or field == 11 else Float32(1.1)]:
+            edit_field.f0 = rejected
+            assert_true(not editor_dispatch_command(state, frame, edit_field, _test_alloc_pages, _test_free_pages).ok)
+            assert_equal(state.undo.cursor, cursor)
+        edit_field.f0 = Float32(5) if field == 9 or field == 11 else Float32(0.375)
+        for action in [CMD_SET_FIELD_F32, CMD_UNDO, CMD_REDO]:
+            var cmd = edit_field if action == CMD_SET_FIELD_F32 else EditorCommand.make(action)
+            assert_true(editor_dispatch_command(state, frame, cmd, _test_alloc_pages, _test_free_pages).ok)
+            rhi_sync_frame_inputs(state.ecs, frame)
+            assert_equal(fields[unsafe_offset=field], old if action == CMD_UNDO else edit_field.f0)
+    var reset = EditorCommand.make(CMD_RESET_PROPERTIES)
+    reset.entity_id = first
+    reset.arg0 = cid
+    assert_true(editor_dispatch_command(state, frame, reset, _test_alloc_pages, _test_free_pages).ok)
+    rhi_sync_frame_inputs(state.ecs, frame)
+    var defaults = PbrMaterial.default_dielectric()
+    for field in range(12):
+        assert_equal(fields[unsafe_offset=field], Pointer(to=defaults).unsafe_bitcast[Float32]()[unsafe_offset=field])
     table.surface_bytes -= 1
     mask[unsafe_offset=i // 32] = 0
     rhi_sync_frame_inputs(state.ecs, frame)

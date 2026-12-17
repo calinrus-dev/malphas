@@ -403,6 +403,8 @@ bool trace_secondary_bounce(
             }
         }
 
+        InstanceSurface* hit_surface = instance_surface(rpc.bda_sirius_globals, hm.entity_id);
+        huv *= surface_uv_scale(hit_surface);
         float3 alb = float3(0.68f, 0.70f, 0.74f);
         float3 em  = float3(0.0f, 0.0f, 0.0f);
         if (rpc.bda_sirius_globals != nullptr && rpc.bda_sirius_globals[0].bda_materials != 0ULL) {
@@ -420,7 +422,7 @@ bool trace_secondary_bounce(
             }
         }
 
-        alb = instance_albedo(rpc.bda_sirius_globals, hm.entity_id, alb);
+        apply_surface_color(hit_surface, alb, em);
         float nds = max(dot(hn, sun), 0.0f);
         float sun_vis = (nds > 0.02f) ? (trace_visibility_ray(hp + hn * 0.03f, sun, 96.0f) ? 1.0f : 0.0f) : 0.0f;
         float3 direct_irrad = SUN_RADIANCE * sun_scale * (nds * sun_vis * (1.0f / PI));

@@ -10,9 +10,11 @@ Run `pixi run build-editor` and `pixi run run-editor` from the repository root. 
 4. Ctrl-click to toggle members and Shift-click to select a range of visible rows. Mixed position and alignment controls appear above the primary object's properties. Individual property edits still affect the primary object. Select siblings for **Group**, **Align** or **Space**. Use **Ungroup** on the group to release the children. Drag a row onto another object to change its parent. Drop preserves world position by default. Hold Shift to retain local coordinates. Cycles are rejected.
 5. Check the History tab after an edit. Ctrl+Z undoes and Ctrl+Shift+Z or Ctrl+Y redoes. History stores up to 32 snapshots including the starting state. A new edit branches from the current revision. If an edit runs out of history memory the editor warns you, keeps the change and discards incompatible redo entries. Save to preserve it. Undo returns to the last complete snapshot.
 
-### Per-instance albedo
+### Per-instance materials
 
 Attach **PbrMaterial** to a renderable object or create a primitive. **Surface properties** multiplies its resolved base color by the three linear albedo channels. Set all three to 1 for the original color. The Material menu changes the underlying asset. Editing the tint leaves other instances and the asset pack unchanged. The native renderer accepts the 4,096 entity indices of the editor and Player worlds. Pre-seeded MINST scenes use their packed materials.
+
+Roughness and metallic override the asset values. The GGX roughness range is 0.04–0.98. UV scale multiplies the texture coordinates. Emissive RGB times strength adds linear radiance to the baked emission. AO strength blends between unoccluded and the measured ambient visibility. Clearcoat adds a smooth dielectric layer for sunlight and the environment. The baked emitter sampling distribution stays fixed.
 
 ## Place and inspect
 
