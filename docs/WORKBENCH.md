@@ -30,6 +30,8 @@ To check live reload, keep Play running and change `var step = 2 * dt` in `syste
 4. Ctrl-click to toggle members and Shift-click to select a range of visible rows. Mixed position and alignment controls appear above the primary object's properties. Individual property edits still affect the primary object. Select siblings for **Group**, **Align** or **Space**. Use **Ungroup** on the group to release the children. Drag a row onto another object to change its parent. Drop preserves world position by default. Hold Shift to retain local coordinates. Cycles are rejected.
 5. Check the History tab after an edit. Ctrl+Z undoes and Ctrl+Shift+Z or Ctrl+Y redoes. History stores up to 32 snapshots including the starting state. A new edit branches from the current revision. If an edit runs out of history memory the editor warns you, keeps the change and discards incompatible redo entries. Save to preserve it. Undo returns to the last complete snapshot.
 
+In **Scene**, click the swatch before an object ID to select the object and open **Material** for its albedo tint or **Light** for its light color. Lights take precedence when both components exist. Ctrl-click and Shift-click still select multiple rows.
+
 In 3D Edit mode, click a light or camera icon in the viewport to select the object and open its inspector section. **Icons** hides the markers for an unobstructed view. Agents can send `{"tool":"set_scene_icons","enabled":0}` or use 1 to restore them. Select an object and use section 2 for Light or 3 for Camera. Markers are editor overlays and can show through geometry. They stay clear of viewport controls and skip overlaps. The scene tree remains available for hidden markers and scenes with more than 32 visible markers.
 
 ### Per-instance materials
