@@ -33,6 +33,11 @@ class SourceLinesTests(unittest.TestCase):
             with self.subTest(language=name):
                 self.assertEqual(count_lines(text, name), (3, 4, 1))
 
+    def test_rust_labels_lifetimes_and_characters(self):
+        for prefix in ("'outer: loop {", "fn pick(s: &'static str) {", """let q = '"';""", r"let n = '\n';"):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(count_lines(prefix + " /* open\nbody\n*/", "Rust"), (1, 2, 0))
+
     def test_continued_c_comment(self):
         text = 'int x; // note\\\nmore\nint y;'
         self.assertEqual(count_lines(text, "C"), (2, 1, 0))

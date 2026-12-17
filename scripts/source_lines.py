@@ -26,6 +26,8 @@ def language(path: str) -> str | None:
 
 
 _C_TOKEN = re.compile(r"""//|/\*|["']""")
+# Skip Rust labels and lifetimes while matching quoted characters and escapes.
+_RUST_TOKEN = re.compile(r"""//|/\*|"|'(?=\\|.')""")
 _HASH_TOKEN = re.compile(r"""#|"{3}|'{3}|["']""")
 _QUOTE_END = {quote: re.compile(r"\\.|" + quote) for quote in ('"', "'", '"""', "'''")}
 
@@ -48,8 +50,9 @@ def count_lines(text: str, language: str) -> tuple[int, int, int]:
     Hash-prefixed lines include shebangs. This scanner does not interpret
     shell here-documents, YAML block scalars or nested Rust comments.
     """
-    c_family = language in {"C", "C Header", "Slang", "Rust"}
-    token = _C_TOKEN if c_family else _HASH_TOKEN
+    token = _C_TOKEN if language in {"C", "C Header", "Slang"} else _HASH_TOKEN
+    if language == "Rust":
+        token = _RUST_TOKEN
     code = comment = blank = 0
     closing = ""
     literal = False
