@@ -281,6 +281,7 @@ static void ai_run_http_or_cli(
         "You are the Malphas Bilingual Engine AI Assistant with real-time scene, ECS, spatial vision, and project code control. "
         "Keep answers concise. To invoke an engine tool emit [[MALPHAS_TOOL:{\"tool\":\"NAME\",...}]]. "
         "Tools: inspect_scene, spatial_view, capture_viewport, spawn_entity, delete_entity, set_transform, set_field, add_coverage, set_coverage, "
+        "set_material_preview (mode 0 studio, 1 albedo, 2 normal, 3 roughness), "
         "set_color (target albedo, emission or light, hex #RRGGBB), set_light (field, value), "
         "toggle_velocity, set_selection, set_visibility, set_camera, set_view_mode, set_theme, undo, redo, "
         "checkpoint_save, checkpoint_list, checkpoint_restore, play_toggle, new_scene, save_scene, load_scene, "

@@ -543,7 +543,7 @@ int32_t malphas_vk_alloc_renderer_buffers(MalphasVkRenderer* r, MalphasVkCaps* c
 
     for (uint32_t i = 0; i < FRAMES_IN_FLIGHT; ++i) {
         if (malphas_vk_create_bda_buffer_ex(r, CAMERA_LIGHT_BUFFER_BYTES, ssbo, host_vis, host_vis, 1u, &r->buf_camera[i]) != 0 ||
-            malphas_vk_create_bda_buffer_ex(r, sizeof(MalphasUIPrimitive) * UI_BUFFER_CAPACITY, ssbo, host_vis, host_vis, 1u, &r->buf_ui[i]) != 0 ||
+            malphas_vk_create_bda_buffer_ex(r, UI_FRAME_HEADER_BYTES + sizeof(MalphasUIPrimitive) * UI_BUFFER_CAPACITY, ssbo, host_vis, host_vis, 1u, &r->buf_ui[i]) != 0 ||
             malphas_vk_create_bda_buffer_ex(r, sizeof(DirtyXformPacket) * UPLOAD_RING_CAPACITY, ssbo, host_rebar, host_vis, 1u, &r->buf_upload_ring[i]) != 0 ||
             malphas_vk_create_bda_buffer_ex(r, 64u, ssbo, host_read, host_vis, 1u, &r->buf_pick[i]) != 0 ||
             malphas_vk_create_bda_buffer_ex(r, sizeof(SiriusGlobalsGPU) + sizeof(InstanceSurfaces), ssbo, host_vis, host_vis, 1u, &r->buf_sirius_globals[i]) != 0 ||
@@ -551,11 +551,12 @@ int32_t malphas_vk_alloc_renderer_buffers(MalphasVkRenderer* r, MalphasVkCaps* c
             malphas_vk_create_bda_buffer_ex(r, 64u, ind_usage, host_read, host_vis, 1u, &r->buf_draw_counts[i]) != 0) {
             return -15;
         }
+        *(uint64_t*)r->buf_ui[i].mapped = r->buf_sirius_globals[i].bda;
     }
 
     r->instance_capacity = MAX_SCENE_INSTANCES;
     if (caps) {
-        caps->bda_ui_primitives = r->buf_ui[0].bda;
+        caps->bda_ui_primitives = r->buf_ui[0].bda + UI_FRAME_HEADER_BYTES;
         caps->bda_light_guides  = r->buf_guides.bda;
         caps->max_gpu_instances = r->instance_capacity;
     }
@@ -621,4 +622,11 @@ uint32_t malphas_vk_surface_flags(const MalphasVkRenderer* r, uint32_t fi) {
     for (uint32_t i = 0; i < SURFACE_CAPACITY / 32u; ++i)
         if (surfaces->mask[i]) return SCENE_HAS_SURFACES;
     return 0u;
+}
+
+
+void* malphas_vk_renderer_ui_buffer_ptr(void* renderer, uint64_t fi) {
+    if (!renderer) return NULL;
+    uint8_t* base = (uint8_t*)((MalphasVkRenderer*)renderer)->buf_ui[fi & 1ULL].mapped;
+    return base ? base + UI_FRAME_HEADER_BYTES : NULL;
 }

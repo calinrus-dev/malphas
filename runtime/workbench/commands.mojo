@@ -146,6 +146,7 @@ comptime CMD_UNGROUP: UInt16 = 44
 comptime CMD_SET_COLOR: UInt16 = 48
 comptime CMD_SET_LIGHT_FLAG: UInt16 = 49
 comptime CMD_NEW_SCENE: UInt16 = 50
+comptime CMD_SET_MATERIAL_PREVIEW: UInt16 = 51
 
 comptime CMD_FLAG_HAS_X: UInt8 = 1 << 0
 comptime CMD_FLAG_HAS_Y: UInt8 = 1 << 1
@@ -270,7 +271,7 @@ def editor_dispatch_command(
 
     # 1. Agent kill-switch & PIE guard
     if cmd.source == CMD_SRC_AGENT:
-        if state.ai.writes_locked != 0 and (is_mut or cmd.kind == CMD_SET_THEME or cmd.kind == CMD_SET_CAMERA or cmd.kind == CMD_SET_VIEW_MODE or cmd.kind == CMD_PLAY_TOGGLE):
+        if state.ai.writes_locked != 0 and (is_mut or cmd.kind == CMD_SET_THEME or cmd.kind == CMD_SET_MATERIAL_PREVIEW or cmd.kind == CMD_SET_CAMERA or cmd.kind == CMD_SET_VIEW_MODE or cmd.kind == CMD_PLAY_TOGGLE):
             return CommandResult.fail(CMD_ERR_WRITES_LOCKED)
         if state.mode != EDITOR_MODE_EDIT and is_mut and cmd.kind != CMD_PLAY_TOGGLE and cmd.kind != CMD_PLAY_STOP:
             return CommandResult.fail(CMD_ERR_PIE_ACTIVE)
@@ -591,6 +592,13 @@ def editor_dispatch_command(
         state.layout_dirty = 1
         editor_set_status(state, "Camera focused on selection")
         return CommandResult.success(eid)
+
+    if cmd.kind == CMD_SET_MATERIAL_PREVIEW:
+        if cmd.arg0 > 3:
+            return CommandResult.fail()
+        state.material_preview = cmd.arg0
+        state.layout_dirty = 1
+        return CommandResult.success(INVALID_ENTITY, cmd.arg0)
 
     if cmd.kind == CMD_SET_VIEW_MODE:
         state.view_mode = cmd.arg0 if cmd.arg0 <= VIEW_MODE_UI else VIEW_MODE_3D

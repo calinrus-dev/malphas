@@ -13,7 +13,7 @@ OUT_DIR = ROOT / "build" / "shaders"
 
 TARGETS = (
     ("deps/stolas/shaders/ui_sdf.slang", "vs_ui", "vertex", "ui_sdf.vert.spv", (), False),
-    ("deps/stolas/shaders/ui_sdf.slang", "fs_ui", "fragment", "ui_sdf.frag.spv", (), False),
+    ("shaders/workbench_ui.slang", "fs_workbench", "fragment", "ui_sdf.frag.spv", (), False),
     ("deps/stolas/shaders/ui_blur.slang", "cs_ui_backdrop_blur", "compute", "ui_blur.comp.spv", (), False),
     ("shaders/visibility.slang", "vs_main", "vertex", "visibility.vert.spv", (), False),
     ("shaders/visibility.slang", "fs_main", "fragment", "visibility.frag.spv", (), False),
