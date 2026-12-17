@@ -36,7 +36,7 @@ from ecs.world import (
     ecs_query_relation_targets,
     ecs_is_alive,
 )
-from scene.scene_components import SceneCompIds, rhi_lookup_scene_comp_ids, LIGHT_FLAG_ENABLED
+from scene.scene_components import SceneCompIds, rhi_lookup_scene_comp_ids, LIGHT_FLAG_ENABLED, LIGHT_FLAG_CAST_SHADOWS
 from anim_runtime.skin_runtime import skin_runtime_get_slot
 from sirius.light_guide import LightGuideCell
 from ui.ui import (
@@ -215,7 +215,8 @@ def _field_changed(state: EditorWorldState, eid: UInt64, cid: Int, ids: SceneCom
     if fd.dtype_code == DTYPE_F32:
         return Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(addr))[] != numeric_default(cid, ids, fd)
     if cid == ids.light_cid and field_named(fd, "flags"):
-        return (Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(addr))[] & LIGHT_FLAG_ENABLED) == 0
+        var mask = LIGHT_FLAG_ENABLED | LIGHT_FLAG_CAST_SHADOWS
+        return (Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(addr))[] & mask) != mask
     var options = choice_count(cid, ids, fd)
     if options == 0:
         return False
@@ -350,7 +351,8 @@ def _draw_component_fields(
                 draw_numeric_field(state, frame, traversal, eid, comp_id, i, fid, field, String(""), 0,
                     fv, numeric_default(comp_id, cids, fd), numeric_range(comp_id, cids, fd),
                     has_numeric_defaults(comp_id, cids), alloc_fn, free_fn,
-                    direction_axis=comp_id == cids.light_cid and 6 <= i <= 8)
+                    direction_axis=comp_id == cids.light_cid and 6 <= i <= 8,
+                    cone=comp_id == cids.light_cid and (i == 9 or i == 10))
         elif fd.dtype_code == DTYPE_BOOL or (fd.flags & FIELD_FLAG_UI_CHECKBOX) != 0:
             var addr = field_address(state.ecs, eid, comp_id, fd)
             if addr != 0:
@@ -372,13 +374,18 @@ def _draw_component_fields(
                 var material = comp_id == 3 and col == COL_PACKED_META
                 var options = 10 if material else choice_count(comp_id, cids, fd)
                 if comp_id == cids.light_cid and field_named(fd, "flags"):
-                    var enabled = (uval & LIGHT_FLAG_ENABLED) != 0
-                    if ui_checkbox(state.ui_ctx, fid, r, String("Enabled"), enabled, not is_ro):
-                        var cmd = EditorCommand.make(CMD_SET_LIGHT_FLAG)
-                        cmd.entity_id = eid
-                        cmd.arg0 = LIGHT_FLAG_ENABLED
-                        cmd.arg1 = 1 if enabled else 0
-                        _ = editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn)
+                    var split = r.w * Float32(0.43)
+                    for k in range(2):
+                        var bit = LIGHT_FLAG_ENABLED if k == 0 else LIGHT_FLAG_CAST_SHADOWS
+                        var enabled = (uval & bit) != 0
+                        var slot = UiRect(r.x, r.y, split, r.h) if k == 0 else UiRect(r.x + split, r.y, r.w - split, r.h)
+                        var label = String("Enabled") if k == 0 else String("Cast shadows")
+                        if ui_checkbox(state.ui_ctx, ui_id_u64(fid, UInt64(bit)), slot, label, enabled, not is_ro):
+                            var cmd = EditorCommand.make(CMD_SET_LIGHT_FLAG)
+                            cmd.entity_id = eid
+                            cmd.arg0 = bit
+                            cmd.arg1 = 1 if enabled else 0
+                            _ = editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn)
                 elif options > 0:
                     draw_property_menu(state, frame, eid, fid, r, unpack_material_id(uval) if material else uval,
                                        comp_id, i, fd, options, fn_im, fn_len, alloc_fn, free_fn)
