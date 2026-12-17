@@ -49,6 +49,24 @@ On the same GPU at 640 × 360, the point light at 100 cd gave median display gre
 
 The general baker rejects a 1025th referenced light before writing the pack. Zero intensity or black color leaves the node disabled. Active lights request shadows subject to the budget above. Use `--no-local-lights` to suppress the imported list, including directional entries. Light animation, editable light imports and the separate scene-specific importers are outside this path.
 
+## Packed light reference through 1,024 lights
+
+RTX 3070 Ti Laptop GPU, Vulkan 1.4, Linux, 1920 × 1080 offscreen at EV100 0. The scene uses RT or SDF. Both cases use the unshadowed opaque light loop. Each cell reports milliseconds. The three GPU values are ResolveOpaque, total and total p99. CPU is the median process time across all threads per tick interval. It can exceed wall time.
+
+| Points | RT GPU | RT CPU | SDF GPU | SDF CPU |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 1.31 / 4.82 / 5.07 | 3.49 | 1.31 / 4.72 / 4.86 | 2.34 |
+| 1 | 1.34 / 4.82 / 4.99 | 3.21 | 1.35 / 4.76 / 4.91 | 2.40 |
+| 16 | 1.79 / 5.31 / 5.56 | 3.26 | 1.84 / 5.34 / 5.42 | 2.49 |
+| 64 | 3.72 / 7.29 / 7.62 | 3.11 | 3.85 / 7.38 / 7.57 | 3.43 |
+| 256 | 11.94 / 15.48 / 15.96 | 3.39 | 12.44 / 15.99 / 16.45 | 3.83 |
+| 257 | 12.04 / 15.62 / 15.98 | 3.32 | 12.29 / 15.81 / 16.25 | 5.87 |
+| 1,024 | 46.47 / 50.02 / 53.66 | 79.19 | 47.75 / 51.30 / 53.07 | 75.90 |
+
+The 1,024th point alone changed 74,358 pixels on the RT path and 100,698 on SDF. Repeating the zero-light control changed 4,939 and 3,555 pixels respectively. The threshold is five display codes in any channel. These checks detect truncation. They do not measure shading accuracy.
+
+The reference scans every entry for each shaded pixel. At 1,024 lights the process CPU time also rises sharply. Isolate that cost before attributing it to light preparation.
+
 ## Earlier reference run through 256 lights
 
 These historical runs used live exposure. Repeat the series with fixed exposure before comparing costs.
