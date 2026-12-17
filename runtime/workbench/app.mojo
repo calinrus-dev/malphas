@@ -10,7 +10,7 @@ from abi.host import (
     EVENT_KEY,
     EVENT_KEY_UP,
     EVENT_RESIZE,
-    FRAME_FLAG_SHOW_GUIDES_OVERLAY,
+    FRAME_FLAG_SHOW_GUIDES_OVERLAY, FRAME_FLAG_CLOSE_REQUEST,
     KEY_BACKSPACE,
     KEY_DELETE,
     KEY_ESC,
@@ -63,6 +63,7 @@ from workbench.ai_bridge import ai_poll_and_sync
 from workbench.ai_panel import draw_ai_panel
 from workbench.asset_browser import asset_drag_interact_and_draw
 from workbench.font_atlas import _try_upgrade_baked_ui_atlas
+from workbench.window_close import FILE_CLOSE, FILE_CLOSE_FAILED, CLOSE_WAIT, draw_close_dialog, handle_close
 from workbench.documents import run_file_action, FILE_SAVE_AS, FILE_OPEN, begin_file_dialog, draw_file_dialog
 from workbench.command_palette import (
     draw_app_file_menu,
@@ -483,7 +484,8 @@ def step_workbench_world(
     _ = skin_runtime_sync_ecs(state.ecs, state.skin)
     var skin_animated = skin_runtime_tick(state.skin, frame, frame.dt_seconds)
     var can_try_idle = (
-        state.ecs.sim_running == 0
+        (frame.frame_flags & FRAME_FLAG_CLOSE_REQUEST) == 0
+        and state.ecs.sim_running == 0
         and skin_animated == 0
         and not ai_active
         and state.cam_anim_active == 0
@@ -540,6 +542,7 @@ def step_workbench_world(
     # The uppermost menu owns the click, wheel and keyboard for this frame.
     var modal = state.file_mode != 0 or state.cmd_palette_open != 0 or state.app_menu_open != 0 or state.shortcuts_open != 0
     modal |= state.inspector_input.picker.open
+    var close_choice = CLOSE_WAIT
     var live = state.ui_ctx.input.copy()
     if modal:
         state.ui_ctx.input.mouse_x = -10000
@@ -568,6 +571,8 @@ def step_workbench_world(
     if modal:
         if state.inspector_input.picker.open:
             draw_color_dialog(state, frame, fb_w, fb_h, alloc_fn, free_fn)
+        elif state.file_mode == FILE_CLOSE or state.file_mode == FILE_CLOSE_FAILED:
+            close_choice = draw_close_dialog(state, fb_w, fb_h)
         elif state.file_mode != 0:
             draw_file_dialog(state, frame, fb_w, fb_h, alloc_fn, free_fn)
         elif state.app_menu_open != 0:
@@ -686,6 +691,7 @@ def step_workbench_world(
         or _theme_key(state) != theme_key or _console_h(state) != console_before
     ) else 0
     ecs_clear_all_editor_dirty(state.ecs)
+    handle_close(state, frame, close_choice, alloc_fn, free_fn)
     return ui_end_frame(state.ui_ctx)
 
 

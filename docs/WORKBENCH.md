@@ -102,7 +102,17 @@ For a spot light, set **Inner cone (deg)** below **Outer cone (deg)** between 0 
 
 Agents can send `{"tool":"save_scene","name":"hall"}` or `{"tool":"load_scene","name":"hall"}` using the same basename rules. Save changes before opening a named scene. If a different destination already exists, Save returns `confirm_overwrite`. Supply `"confirm":true` only after confirming the replacement. Omit `name` to save or reload the active file.
 
-**Save before closing the window.** Native window close and periodic recovery still need host support. Undo cannot recover an interrupted disk write. The simulation owns a second world while running, so entering Play needs additional memory.
+The simulation owns a second world while running, so entering Play needs additional memory.
+
+### Closing the Linux window
+
+Finish any active field edit, drag or file dialog before closing. A window close request stops Play or Pause and returns to the authored world. If Stop fails, the window stays open. A clean scene closes immediately. For a modified scene, choose one of the following actions.
+
+- **Cancel** or **Esc** keeps the scene and edits open in Edit mode.
+- **Save** closes after a successful write. An untitled scene first asks for a name and confirmation. Cancelling that dialog leaves the scene open. If a save fails, check write access and disk space, then retry or cancel and use Save As.
+- **Discard** closes without writing the changes.
+
+This prompt covers normal window close requests on Linux. Save regularly. Force quit, crashes and power loss can still lose unsaved edits. The native host does not yet schedule recovery copies or offer to reopen them after a restart.
 
 ## Build and reopen a small Sanctum
 
@@ -148,7 +158,7 @@ These entry points live in `runtime/workbench/`. Supply data on the editor threa
 | Prefab names | `asset_catalog.mojo`, `state.asset_shelf.invalidate_names()` and `set_name(prefab, name)` | Supply spawnable prefab IDs and printable ASCII labels of 1–48 bytes after scanning. Verify search by the new name and unchanged identity after reordering. |
 | Material menu | `asset_catalog.mojo`, `state.materials.begin_pack()` then `bind(handle, name)` | Publish up to 32 distinct handles from 1–65535 and printable names of 1–48 bytes. Zero requests cycling. An empty published menu disables choices. Check each bind result. Without a catalog, the built-in pool uses the native palette. Other hosts fall back to the ten Sanctum slots and may mislabel other packs. |
 | Recovery | `recovery.mojo`, one `RecoverySession` per document | Pass monotonic seconds, a separate recovery path and a synchronous `HostIoTable` with atomic replacement. Call `save_if_due` on idle ticks. Successful writes wait 60 seconds before another attempt. Failures retry after five seconds. Offer `recover` after restart. Recovery leaves the document dirty. Test interruption before replacement. |
-| Close | `documents.mojo` and `recovery.mojo` | Before destroying the window, finish any active edit, stop playback and call `document_can_close`. If false, prompt and call `resolve_close` with `CLOSE_SAVE`, `CLOSE_DISCARD` or `CLOSE_CANCEL`. Keep the window alive on false, including a failed Save. |
+| Close | [Window close](../runtime/workbench/window_close.mojo) and [host flags](../pal/malphas_abi.h) | Set `MALPHAS_FRAME_FLAG_CLOSE_REQUEST` on a native request and continue ticking. Destroy the window only after `MALPHAS_FRAME_FLAG_CLOSE_APPROVED`. Consume each request once. The Linux Wayland adapter clears the pinned Stolas backend’s private close latch after delivery. Recheck that behavior when updating Stolas. |
 
 Reset all published catalogs when the active pack changes. Request a redraw after publishing. A file scan can find an archive that differs from the active GPU pool. The host must identify the active pack. Durable cross-pack remapping requires persistent asset identity in the scene format.
 

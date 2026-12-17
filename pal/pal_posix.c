@@ -544,7 +544,7 @@ int main(int argc, char** argv) {
                 ev_count = use_wayland
                     ? pal_wl_drain_events(&wl_win, events, 64u, &need_resize, &closed)
                     : malphas_xcb_drain_events(&xcb_win, events, 64u, &need_resize, &closed);
-                if (closed) { running = 0; break; }
+                if (closed) frame.frame_flags |= MALPHAS_FRAME_FLAG_CLOSE_REQUEST;
                 win_w = use_wayland ? wl_win.width : xcb_win.width;
                 win_h = use_wayland ? wl_win.height : xcb_win.height;
                 frame.dpi_scale     = use_wayland ? (float)(wl_win.dpi_scale > 0u ? wl_win.dpi_scale : 1u) : 1.0f;
@@ -640,6 +640,10 @@ int main(int argc, char** argv) {
                 if (use_wayland) pal_wl_set_cursor(&wl_win, frame.cursor_shape);
                 else malphas_xcb_set_cursor(&xcb_win, frame.cursor_shape);
             }
+
+            /* Workbench consumes the request, even if its path also contains "player". */
+            if (frame.frame_flags & MALPHAS_FRAME_FLAG_CLOSE_APPROVED) break;
+            if (closed && is_player && (frame.frame_flags & MALPHAS_FRAME_FLAG_CLOSE_REQUEST)) break;
 
             /* Upload embedded/updated SDF UI atlas whenever core marks ui_atlas_dirty */
             if (frame.ui_atlas_dirty != 0u && frame.ui_atlas_rgba_ptr != 0ULL) {
