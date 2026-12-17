@@ -744,8 +744,11 @@ def step_workbench_world(
         frame.frame_flags &= ~FRAME_FLAG_SHOW_GUIDES_OVERLAY
 
     frame.request_idle_wait = 0
-    # Theme/panel/view changes mid-frame repaint once more so every panel picks up the new palette/layout
-    state.layout_dirty = 1 if (_theme_key(state) != theme_key or _console_h(state) != console_before) else 0
+    # Commands can change selection or values after the corresponding row was drawn.
+    state.layout_dirty = 1 if (
+        state.ui_ctx.input.mouse_released(UI_BTN_LEFT) or state.ui_ctx.input.keys_pressed_count != 0
+        or _theme_key(state) != theme_key or _console_h(state) != console_before
+    ) else 0
     ecs_clear_all_editor_dirty(state.ecs)
     return ui_end_frame(state.ui_ctx)
 

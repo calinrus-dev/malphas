@@ -449,7 +449,7 @@ def _entity_matches_comp_chip(world: EcsWorld, cids: SceneCompIds, eid: UInt64, 
     return True
 
 
-def _entity_icon_and_name(world: EcsWorld, cids: SceneCompIds, eid: UInt64, prefab_id: UInt32) -> Tuple[UInt32, String]:
+def editor_entity_icon_and_name(world: EcsWorld, cids: SceneCompIds, eid: UInt64, prefab_id: UInt32) -> Tuple[UInt32, String]:
     var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
     var arch = world.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
     var m256 = arch.mask256()
@@ -565,7 +565,12 @@ def draw_scene_tree_panel(
     free_fn: FreePagesFn,
 ):
     """Left docked panel: DFS Scene Tree emitting EditorCommands + right-click Z-overlay context menu."""
+    # An open overlay owns the pointer before the underlying search, filters and rows.
+    if state.create_menu_open != 0 or state.ctx_menu_open != 0:
+        state.ui_ctx.input.hover_consumed = True
     if rect.w <= 1.0 or rect.h <= 1.0:
+        state.ctx_menu_open = 0
+        _draw_quick_create_popover(state, frame, state.ui_ctx.theme.pad_sm, state.ui_ctx.theme.topbar_height, alloc_fn, free_fn)
         return
     var th = state.ui_ctx.theme
     ui_panel(state.ui_ctx, rect, th.bg_panel, 0, 0, 0)
@@ -676,7 +681,7 @@ def draw_scene_tree_panel(
         var tel = ecs_get_telemetry(state.ecs, tr.entity_id)
         var hidden = scene_is_hidden(state, tr.entity_id)
         var r_rect = ui_next_rect(state.ui_ctx, 0.0, row_h)
-        var icon_name = _entity_icon_and_name(state.ecs, cids, tr.entity_id, tel.prefab_id)
+        var icon_name = editor_entity_icon_and_name(state.ecs, cids, tr.entity_id, tel.prefab_id)
         var res = ui_tree_row(
             state.ui_ctx,
             ui_id_u64(base_id, tr.entity_id),

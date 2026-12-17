@@ -24,6 +24,7 @@ from ecs.registry import (
     STORAGE_TABLE_BLOB,
     STORAGE_TABLE_COLD,
     STORAGE_TABLE_PLANAR_SOA,
+    CompMask256,
     FieldDesc,
 )
 from ecs.slab import (
@@ -71,7 +72,6 @@ from ui.ui import (
     ICON_PANEL_RIGHT,
     ICON_PLUS,
     ICON_RENDER,
-    ICON_RESTORE,
     ICON_SIRIUS,
     ICON_TRANSFORM,
     ICON_VELOCITY,
@@ -126,10 +126,11 @@ from workbench.state import (
     fmt_string,
     fmt_u64,
     fmt_i32,
-    prefab_display_name,
     slab_tier_name,
     ui_label_bytes,
 )
+from workbench.position import draw_position_row, editor_cancel_position_text
+from workbench.scene_tree import editor_entity_icon_and_name
 from workbench.undo import undo_push, undo_seal_coalesce
 
 
@@ -293,6 +294,12 @@ def _draw_comp_header(
         _comp_icon(comp_id, cids), state.ui_ctx.theme.accent, cl,
     )
 
+    if comp_id == 0:
+        var title_x = icx + ics + pad
+        ui_label(state.ui_ctx, UiRect(title_x, rect.y, max(rect.x1() - title_x, Float32(0)), rect.h),
+                 String("Local position (units)"), state.ui_ctx.theme.text_primary, state.ui_ctx.theme.font_sm)
+        return toggled
+
     var nbuf = Array[UInt8, 32](fill=0)
     var np = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(nbuf.unsafe_ptr()))
     var nlen = ecs_get_comp_name(state.ecs, comp_id, np, 31)
@@ -347,6 +354,10 @@ def _draw_component_fields(
             _ = inspector_read_field_f32(state.ecs, eid, comp_id, i + 1, vy)
             _ = inspector_read_field_f32(state.ecs, eid, comp_id, i + 2, vz)
             var r = ui_next_rect(state.ui_ctx, 0.0, row_h)
+            if comp_id == 0 and i == 0 and not is_ro:
+                draw_position_row(state, frame, eid, r, vx, vy, vz, alloc_fn, free_fn)
+                i += 3
+                continue
             var grp_lbl = String("Position") if comp_id == 0 else (String("Velocity") if comp_id == 1 else (String("World") if comp_id == 2 else (String("Scale") if comp_id == 3 else String("Vector"))))
 
             if is_ro:
@@ -369,19 +380,12 @@ def _draw_component_fields(
                 var bid = ui_id_u64(ui_id("insp_vec3"), UInt64(comp_id * 64 + i) ^ eid)
                 var sres = ui_vec3_row(state.ui_ctx, bid, r, grp_lbl, vx, vy, vz, 0.02, mn_v, 1000.0, 2)
                 if sres.changed:
-                    if comp_id == 0:
-                        var tcmd = EditorCommand.make(CMD_SET_TRANSFORM, CMD_SRC_HUMAN)
-                        tcmd.entity_id = eid; tcmd.merge_key = bid
-                        tcmd.flags = CMD_FLAG_HAS_X | CMD_FLAG_HAS_Y | CMD_FLAG_HAS_Z
-                        tcmd.f0 = vx; tcmd.f1 = vy; tcmd.f2 = vz
-                        _ = editor_dispatch_command(state, frame, tcmd, alloc_fn, free_fn)
-                    else:
-                        var c0 = EditorCommand.make(CMD_SET_FIELD_F32, CMD_SRC_HUMAN); c0.entity_id = eid; c0.arg0 = UInt32(comp_id); c0.arg1 = UInt32(i); c0.f0 = vx; c0.merge_key = bid
-                        var c1 = EditorCommand.make(CMD_SET_FIELD_F32, CMD_SRC_HUMAN); c1.entity_id = eid; c1.arg0 = UInt32(comp_id); c1.arg1 = UInt32(i + 1); c1.f0 = vy; c1.merge_key = bid
-                        var c2 = EditorCommand.make(CMD_SET_FIELD_F32, CMD_SRC_HUMAN); c2.entity_id = eid; c2.arg0 = UInt32(comp_id); c2.arg1 = UInt32(i + 2); c2.f0 = vz; c2.merge_key = bid
-                        _ = editor_dispatch_command(state, frame, c0, alloc_fn, free_fn)
-                        _ = editor_dispatch_command(state, frame, c1, alloc_fn, free_fn)
-                        _ = editor_dispatch_command(state, frame, c2, alloc_fn, free_fn)
+                    var c0 = EditorCommand.make(CMD_SET_FIELD_F32, CMD_SRC_HUMAN); c0.entity_id = eid; c0.arg0 = UInt32(comp_id); c0.arg1 = UInt32(i); c0.f0 = vx; c0.merge_key = bid
+                    var c1 = EditorCommand.make(CMD_SET_FIELD_F32, CMD_SRC_HUMAN); c1.entity_id = eid; c1.arg0 = UInt32(comp_id); c1.arg1 = UInt32(i + 1); c1.f0 = vy; c1.merge_key = bid
+                    var c2 = EditorCommand.make(CMD_SET_FIELD_F32, CMD_SRC_HUMAN); c2.entity_id = eid; c2.arg0 = UInt32(comp_id); c2.arg1 = UInt32(i + 2); c2.f0 = vz; c2.merge_key = bid
+                    _ = editor_dispatch_command(state, frame, c0, alloc_fn, free_fn)
+                    _ = editor_dispatch_command(state, frame, c1, alloc_fn, free_fn)
+                    _ = editor_dispatch_command(state, frame, c2, alloc_fn, free_fn)
                 if sres.committed and state.mode == EDITOR_MODE_EDIT:
                     undo_seal_coalesce(state.undo)
                     state.layout_dirty = 1
@@ -495,64 +499,56 @@ def draw_inspector_panel(
     free_fn: FreePagesFn,
 ):
     """Right docked panel: Dynamic FieldDesc Inspector + Component transitions + Color Picker + Sirius 32B telemetry."""
+    var eid = state.selected_entity_id
+    if eid != state.inspector_entity:
+        editor_cancel_position_text(state)
+        state.inspector_entity = eid
+        state.insp_scroll.scroll_y = 0
+        state.add_comp_open = 0
     if rect.w <= 1.0 or rect.h <= 1.0:
+        editor_cancel_position_text(state)
         return
     ui_panel(state.ui_ctx, rect, state.ui_ctx.theme.bg_panel, 0, 0, 0)
-    var pad = state.ui_ctx.theme.pad_sm
-    var gap = state.ui_ctx.theme.pad_xs
-    var hdr_h = state.ui_ctx.theme.header_height + state.ui_ctx.theme.scaled(4.0)
-
+    var th = state.ui_ctx.theme
+    var pad = th.pad_sm
+    var gap = th.pad_xs
+    var hdr_h = min(rect.h, th.scaled(48.0))
     var hdr_r = UiRect(rect.x, rect.y, rect.w, hdr_h)
-    ui_label(state.ui_ctx, hdr_r.inset_xy(state.ui_ctx.theme.pad_md, 0.0), String("Inspector"), state.ui_ctx.theme.text_secondary, state.ui_ctx.theme.font_sm)
+    ui_panel(state.ui_ctx, hdr_r, th.bg_card, th.border_subtle, 0, 1)
     var bsz = state.ui_ctx.theme.scaled(22.0)
     if ui_icon_button(state.ui_ctx, ui_id("insp_hide"), UiRect(rect.x1() - pad - bsz, rect.y + (hdr_h - bsz) * 0.5, bsz, bsz), ICON_PANEL_RIGHT, False, 0, String("Hide Inspector  Ctrl+2")):
         state.right_collapsed = 1
         state.layout_dirty = 1
 
-    var scroll_vp = UiRect(rect.x, rect.y + hdr_h, rect.w, max(rect.h - hdr_h, Float32(24.0)))
-    _ = ui_scroll_begin(state.ui_ctx, ui_id("insp_scroll"), scroll_vp, state.insp_scroll, gap, pad)
-
-    var eid = state.selected_entity_id
     var tel = ecs_get_telemetry(state.ecs, eid)
-
+    var cids = rhi_lookup_scene_comp_ids(state.ecs)
+    var mask256 = CompMask256.zero()
     if tel.alive != 0:
         var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
         var arch = state.ecs.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
-        var mask256 = arch.mask256()
-        var cids = rhi_lookup_scene_comp_ids(state.ecs)
+        mask256 = arch.mask256()
 
-        # Entity Summary Card with live Archetype Signature Summary
-        var line_h = state.ui_ctx.theme.scaled(20.0)
-        var card_r = ui_next_rect(state.ui_ctx, 0.0, state.ui_ctx.theme.scaled(52.0))
-        ui_panel(state.ui_ctx, card_r, state.ui_ctx.theme.bg_card, state.ui_ctx.theme.border_subtle, state.ui_ctx.theme.radius_md, 1)
+        # Keep the tree identity visible while the component list scrolls.
+        var identity = editor_entity_icon_and_name(state.ecs, cids, eid, tel.prefab_id)
+        var icon = th.scaled(16.0)
+        _ = ui_emit_icon_ctx(state.ui_ctx, rect.x + pad, rect.y + (hdr_h - icon) * 0.5,
+                             icon, identity[0], th.accent, state.ui_ctx.clip.current().intersect(hdr_r))
+        var tx = rect.x + pad * 2.0 + icon
+        var tw = max(rect.x1() - tx - bsz - pad * 2.0, Float32(0.0))
         var tbuf = Array[UInt8, 48](fill=0)
         var tp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(tbuf.unsafe_ptr()))
         var tn = 0
         fmt_str(tp, tn, 48, "#"); fmt_u64(tp, tn, 48, UInt64(entity_index(eid)))
         fmt_str(tp, tn, 48, " ")
-        if tel.prefab_id != 0:
-            fmt_str(tp, tn, 48, prefab_display_name(tel.prefab_id))
-        elif cids.light_cid >= 0 and mask256.has(cids.light_cid):
-            fmt_str(tp, tn, 48, "Light")
-        elif cids.camera_cid >= 0 and mask256.has(cids.camera_cid):
-            fmt_str(tp, tn, 48, "Camera")
-        elif cids.env_cid >= 0 and mask256.has(cids.env_cid):
-            fmt_str(tp, tn, 48, "Environment")
-        else:
-            fmt_str(tp, tn, 48, "Entity")
-        ui_label_bytes(state.ui_ctx, UiRect(card_r.x + pad, card_r.y + state.ui_ctx.theme.scaled(5.0), card_r.w - pad * 2.0 - state.ui_ctx.theme.scaled(26.0), line_h), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(tp)), tn, state.ui_ctx.theme.text_primary, state.ui_ctx.theme.font_md)
+        fmt_string(tp, tn, 48, identity[1])
+        ui_label_bytes(state.ui_ctx, UiRect(tx, rect.y + gap, tw, th.scaled(21.0)),
+                       Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(tp)), tn, th.text_primary, th.font_lg)
         _ = tbuf.unsafe_ptr()
-        var rbtn = state.ui_ctx.theme.scaled(20.0)
-        if ui_icon_button(state.ui_ctx, ui_id("insp_reset_pos"), UiRect(card_r.x1() - pad - rbtn, card_r.y + state.ui_ctx.theme.scaled(5.0), rbtn, rbtn), ICON_RESTORE, False, 0, String("Reset Position (0,0,0)")):
-            var rcmd = EditorCommand.make(CMD_SET_TRANSFORM, CMD_SRC_HUMAN)
-            rcmd.entity_id = eid
-            rcmd.flags = CMD_FLAG_HAS_X | CMD_FLAG_HAS_Y | CMD_FLAG_HAS_Z
-            _ = editor_dispatch_command(state, frame, rcmd, alloc_fn, free_fn)
 
         var sbuf = Array[UInt8, 64](fill=0)
         var sp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(sbuf.unsafe_ptr()))
         var sn = 0
-        fmt_str(sp, sn, 64, "A"); fmt_u64(sp, sn, 64, UInt64(tel.archetype_idx))
+        fmt_str(sp, sn, 64, "Inspector  |  A"); fmt_u64(sp, sn, 64, UInt64(tel.archetype_idx))
         fmt_str(sp, sn, 64, " | "); fmt_string(sp, sn, 64, slab_tier_name(tel.slab_bytes))
         if cids.light_cid >= 0 and mask256.has(cids.light_cid):
             fmt_str(sp, sn, 64, " | Light")
@@ -564,9 +560,16 @@ def draw_inspector_panel(
             fmt_str(sp, sn, 64, " | PBR")
         if arch.residency == RESIDENCY_GPU_SWARM:
             fmt_str(sp, sn, 64, " | SWARM")
-        ui_label_bytes(state.ui_ctx, UiRect(card_r.x + pad, card_r.y + state.ui_ctx.theme.scaled(27.0), card_r.w - pad * 2.0, line_h), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(sp)), sn, state.ui_ctx.theme.text_muted, state.ui_ctx.theme.font_sm)
+        ui_label_bytes(state.ui_ctx, UiRect(tx, rect.y + th.scaled(25.0), tw, th.scaled(18.0)),
+                       Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(sp)), sn, th.text_secondary, th.font_sm)
         _ = sbuf.unsafe_ptr()
 
+    if state.add_comp_open != 0:
+        state.ui_ctx.input.hover_consumed = True
+    var scroll_vp = UiRect(rect.x, rect.y + hdr_h, rect.w, max(rect.h - hdr_h, Float32(0.0)))
+    _ = ui_scroll_begin(state.ui_ctx, ui_id("insp_scroll"), scroll_vp, state.insp_scroll, gap, pad)
+
+    if tel.alive != 0:
         # Dynamic FieldDesc-driven Component Cards (core cid 0..7 + SceneLight/PbrMaterial/SceneCamera/SceneEnvironment)
         var descs = state.ecs.comp_descs()
         var lim = min(Int(state.ecs.comp_count), MAX_COMPONENTS)
@@ -582,10 +585,23 @@ def draw_inspector_panel(
             var cbit = UInt64(1) << UInt64(cid & 63)
             var is_col = (state.comp_collapsed_mask & cbit) != 0
             var ch_r = ui_next_rect(state.ui_ctx, 0.0, state.ui_ctx.theme.scaled(24.0))
+            if cid == 0:
+                var reset_w = th.scaled(54.0)
+                var reset = UiRect(ch_r.x1() - reset_w, ch_r.y, reset_w, ch_r.h)
+                ch_r.w = max(ch_r.w - reset_w - gap, Float32(0.0))
+                if tel.local_x == 0 and tel.local_y == 0 and tel.local_z == 0:
+                    ui_label(state.ui_ctx, reset, String("Reset"), th.text_muted, th.font_sm, False, True)
+                elif ui_button(state.ui_ctx, ui_id("insp_reset_pos"), reset, String("Reset")):
+                    var cmd = EditorCommand.make(CMD_SET_TRANSFORM, CMD_SRC_HUMAN)
+                    cmd.entity_id = eid
+                    cmd.flags = CMD_FLAG_HAS_X | CMD_FLAG_HAS_Y | CMD_FLAG_HAS_Z
+                    _ = editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn)
             if _draw_comp_header(state, cid, cids, ch_r, is_col, cd.storage_kind):
                 state.comp_collapsed_mask ^= cbit
                 state.layout_dirty = 1
                 is_col = not is_col
+                if cid == 0:
+                    editor_cancel_position_text(state)
             if not is_col:
                 _draw_component_fields(state, frame, eid, cid, alloc_fn, free_fn)
 
@@ -596,7 +612,6 @@ def draw_inspector_panel(
             state.layout_dirty = 1
 
         if state.add_comp_open != 0:
-            var th = state.ui_ctx.theme
             ui_overlay_begin(state.ui_ctx)
             var mw = min(rect.w - pad * 2.0, th.scaled(232.0))
             var ih = th.scaled(25.0)
