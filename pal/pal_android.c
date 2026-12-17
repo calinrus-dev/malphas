@@ -37,6 +37,7 @@ struct MalphasAndroidApp {
     float              mouse_y;
     uint32_t           ev_count;
     MalphasInputEvent  events[ANDROID_EVENT_CAP];
+    int32_t            renderer_status;
 };
 
 static void* android_alloc_pages(uint64_t size_bytes, uint32_t align_bytes) {
@@ -88,7 +89,7 @@ static int32_t android_write_file(const char* path, const void* data, uint64_t s
     return (put == (size_t)size_bytes && rc == 0) ? 0 : -2;
 }
 
-MALPHAS_EXPORT void malphas_android_init_host(
+static int32_t android_init_host(
     MalphasHostTable*  host,
     MalphasVkCaps*     vk_caps,
     MalphasFrameState* frame,
@@ -96,7 +97,7 @@ MALPHAS_EXPORT void malphas_android_init_host(
 ) {
     memset(frame, 0, sizeof(*frame));
     memset(host, 0, sizeof(*host));
-    (void)malphas_vk_probe(vk_rt, vk_caps);
+    const int32_t probe_rc = malphas_vk_probe(vk_rt, vk_caps);
 
     host->abi_version     = MALPHAS_ABI_VERSION;
     host->platform_id     = MALPHAS_PLATFORM_ANDROID;
@@ -107,6 +108,13 @@ MALPHAS_EXPORT void malphas_android_init_host(
     host->log_msg         = android_log_msg;
     host->vk_caps         = vk_caps;
     host->frame_state     = frame;
+    return probe_rc;
+}
+
+MALPHAS_EXPORT void malphas_android_init_host(
+    MalphasHostTable* host, MalphasVkCaps* vk_caps, MalphasFrameState* frame, MalphasVkRuntime* vk_rt
+) {
+    (void)android_init_host(host, vk_caps, frame, vk_rt);
 }
 
 static void android_push_ev(MalphasAndroidApp* app, uint32_t kind, uint32_t code, float x, float y) {
@@ -135,7 +143,7 @@ MALPHAS_EXPORT MalphasAndroidApp* malphas_android_create(
     malphas_job_pool_init();
     app->audio_host = pal_audio_attach(&app->io_table);
 
-    malphas_android_init_host(&app->host, &app->vk_caps, &app->frame, &app->vk_rt);
+    const int32_t probe_rc = android_init_host(&app->host, &app->vk_caps, &app->frame, &app->vk_rt);
     app->frame.io_table_ptr = (uint64_t)(uintptr_t)&app->io_table;
     app->frame.dpi_scale    = app->dpi_scale;
 
@@ -163,21 +171,36 @@ MALPHAS_EXPORT MalphasAndroidApp* malphas_android_create(
     memcpy(&app->shutdown_fn, &p_shut, sizeof(app->shutdown_fn));
 
     const char* sdir = (shader_dir && shader_dir[0] != '\0') ? shader_dir : "shaders";
-    if (anative_window && app->vk_rt.has_android_surface) {
-        (void)malphas_vk_renderer_create_android(
+    if (probe_rc != 0) {
+        app->renderer_status = probe_rc;
+    } else if (anative_window) {
+        app->renderer_status = malphas_vk_renderer_create_android(
             &app->vk_rt, &app->vk_caps, anative_window, app->width, app->height, sdir, &app->vk_renderer
         );
-    } else if (app->vk_rt.vk_instance) {
-        (void)malphas_vk_renderer_create_headless(
+    } else {
+        app->renderer_status = malphas_vk_renderer_create_headless(
             &app->vk_rt, &app->vk_caps, app->width, app->height, sdir, &app->vk_renderer
         );
     }
-    if (app->vk_renderer) {
-        app->frame.upload_ring_capacity  = malphas_vk_renderer_upload_ring_capacity(app->vk_renderer);
-        app->frame.ui_primitive_capacity = malphas_vk_renderer_ui_capacity(app->vk_renderer);
-        app->io_table.render_table_ptr   = (uint64_t)(uintptr_t)malphas_vk_renderer_render_table_ptr(app->vk_renderer);
+    if (!app->vk_renderer) {
+        if (app->renderer_status == 0) app->renderer_status = -1;
+        if (anative_window) {
+            __android_log_print(ANDROID_LOG_ERROR, "Malphas",
+                "Window renderer unavailable: %s returned %d (android_surface=%u)",
+                probe_rc ? "Vulkan probe" : "renderer creation", app->renderer_status, app->vk_rt.has_android_surface);
+            malphas_android_destroy(app);
+            return NULL;
+        }
+        return app;
     }
+    app->frame.upload_ring_capacity  = malphas_vk_renderer_upload_ring_capacity(app->vk_renderer);
+    app->frame.ui_primitive_capacity = malphas_vk_renderer_ui_capacity(app->vk_renderer);
+    app->io_table.render_table_ptr   = (uint64_t)(uintptr_t)malphas_vk_renderer_render_table_ptr(app->vk_renderer);
     return app;
+}
+
+MALPHAS_EXPORT int32_t malphas_android_renderer_status(const MalphasAndroidApp* app) {
+    return app ? app->renderer_status : -1;
 }
 
 MALPHAS_EXPORT void malphas_android_push_touch(
