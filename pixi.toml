@@ -58,7 +58,7 @@ test-sdk = "python3 scripts/build_sdk.py --test"
 test = { depends-on = ["test-hygiene", "test-project", "test-project-systems", "test-bench", "test-abi", "test-standalone", "test-baker", "test-packages", "test-sdk", "test-mojo", "test-workbench", "test-render-graph", "test-stress", "test-subsystems", "test-audio", "test-skin-runtime"] }
 
 [dependencies]
-mojo = ">=1.0"
+mojo = ">=1.2.0"
 clang = ">=18"
 lld = ">=18"
 llvm-tools = ">=18"
