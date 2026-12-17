@@ -193,6 +193,7 @@ int32_t malphas_vk_renderer_draw_frame(
 
     /* The Player fills the mapped camera and light list before this frame is recorded. */
     GpuLightEnvHeader32* env = (GpuLightEnvHeader32*)((unsigned char*)cam + sizeof(CameraDataGPU));
+    malphas_vk_mesh_apply_lights(r, env);
     if (r->no_local_lights) env->light_count = 0u;
     r->last_light_count = env->light_count;
     malphas_bench_apply_exposure(&r->exposure, &env->flags, &env->exposure_ev100);

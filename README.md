@@ -129,6 +129,7 @@ pixi run run-editor
 pixi run run-player
 
 # 3. Bake a .glb / .gltf asset into .mpak and inspect it.
+# Static KHR_lights_punctual nodes replace the Player spot and default sun.
 # Joint animation accepts dense LINEAR keys (the glTF default).
 # STEP and CUBICSPLINE stop the bake before replacing the output.
 # Re-export affected source clips with sampled linear keys and check the poses.
