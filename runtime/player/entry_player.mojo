@@ -182,7 +182,9 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     var fb_w = max(fp[].fb_width, UInt32(640))
     var fb_h = max(fp[].fb_height, UInt32(360))
     fp[].vp_x = 0; fp[].vp_y = 0; fp[].vp_w = fb_w; fp[].vp_h = fb_h
-    rhi_step_and_sync(wp[].ecs, fp[], Float32(fb_w), Float32(fb_h), h[].dispatch_jobs_fn, True)
+    rhi_step_and_sync(
+        wp[].ecs, fp[], Float32(fb_w), Float32(fb_h), h[].dispatch_jobs_fn, True, animate_demo=True,
+    )
     rhi_sync_frame_inputs(wp[].ecs, fp[])
     _ = skin_runtime_sync(wp[].skin, fp[], h[].alloc_pages_fn, h[].free_pages_fn)
     _ = skin_runtime_sync_ecs(wp[].ecs, wp[].skin)

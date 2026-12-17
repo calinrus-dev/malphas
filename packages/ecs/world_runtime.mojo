@@ -59,6 +59,7 @@ from ecs.archetype import (
     pair_target_id,
 )
 from ecs.query import (
+    INTEGRATE_DEMO, INTEGRATE_LINEAR,
     SYS_INTEGRATE_READ,
     SYS_INTEGRATE_WRITE,
     SYS_PROPAGATE_READ,
@@ -674,6 +675,7 @@ def ecs_step_simulation(
     frame_index: UInt64,
     dispatch_jobs: Optional[DispatchJobsFn],
     has_dispatch: Bool,
+    animate_demo: Bool = False,
 ) -> UInt32:
     """Advances ECS simulation epoch, integrates motion, and propagates depth waves; returns active_gpu_count."""
     comptime assert not can_run_in_parallel[SYS_INTEGRATE_READ, SYS_INTEGRATE_WRITE, SYS_PROPAGATE_READ, SYS_PROPAGATE_WRITE]()
@@ -694,7 +696,7 @@ def ecs_step_simulation(
             MAX_SLAB_SCRATCH,
             dt,
             world.sim_time,
-            0,
+            INTEGRATE_DEMO if animate_demo else INTEGRATE_LINEAR,
             world.change_epoch,
             dispatch_jobs,
             has_dispatch,

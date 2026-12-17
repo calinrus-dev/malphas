@@ -554,10 +554,11 @@ def rhi_step_and_sync(
     vp_h: Float32,
     dispatch_jobs: Optional[DispatchJobsFn],
     has_dispatch: Bool,
+    animate_demo: Bool = False,
 ):
     """Steps standalone ECS simulation and flushes dirty renderable tiles into GPU UploadRing."""
     var active_gpu = ecs_step_simulation(
-        world, frame.dt_seconds, frame.frame_index, dispatch_jobs, has_dispatch
+        world, frame.dt_seconds, frame.frame_index, dispatch_jobs, has_dispatch, animate_demo
     )
     world.last_flushed_tiles = system_flush_dirty_tiles_to_gpu_bda(
         world.archetypes(),

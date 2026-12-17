@@ -561,6 +561,7 @@ def scene_load_mscene_path(
         cam.dist = min(max(cam.dist, Float32(0.5)), Float32(250.0))
         restore_scene_camera(state, cam)
         frame.sirius_guiding_enabled = 1 if (view.header.sirius_flags & MSCENE_SIRIUS_GUIDING) != 0 else 0
+        state.document.animate_demo = False
         state.document.guiding = frame.sirius_guiding_enabled
         state.document.lobes = 1 if (view.header.sirius_flags & MSCENE_SIRIUS_SHOW_LOBES) != 0 else 0
         state.tree_selection.clear()

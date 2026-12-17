@@ -46,6 +46,7 @@ from ecs.slab import (
     COMP_PREFAB,
     COL_LOCAL_X,
     COL_WORLD_X,
+    COL_VEL_X, COL_VEL_Y, COL_VEL_Z, COL_YAW,
     SlabHeader,
     slab_header,
     slab_col_f32,
@@ -113,6 +114,8 @@ from ecs.world import (
     ecs_despawn,
     ecs_set_local_pos,
     ecs_get_pos_checked,
+    ecs_get_telemetry,
+    ecs_populate_default_scene,
     ecs_transition_component,
     ecs_register_typed,
     ecs_register_cold,
@@ -283,6 +286,51 @@ def test_standalone_layouts_and_step() raises:
     assert_true(e != INVALID_ENTITY)
     var active_gpu = ecs_step_simulation(w, Float32(0.016), UInt64(1), None, False)
     assert_equal(active_gpu, UInt32(1))
+    ecs_world_destroy(w, _standalone_free)
+
+
+def test_default_velocity_integration() raises:
+    for vy, lane, render in [
+        (-5, 0, False), (0, 0, False), (5, 0, False), (5, 7, False), (5, 0, True), (5, 7, True),
+    ]:
+        var w = EcsWorld.empty()
+        assert_equal(ecs_world_init(w, _standalone_alloc, 1, 1024, _standalone_free), Int32(0))
+        var mask = COMP_TRANSFORM | COMP_WORLD | COMP_VELOCITY
+        if render: mask |= COMP_RENDER
+        var e = INVALID_ENTITY
+        for _ in range(lane + 1):
+            e = ecs_spawn_archetype(
+                w, _standalone_alloc, _standalone_free, mask, 0, INVALID_ENTITY,
+                0, 0, 0, 1, Float32(vy), 1, yaw=0.25,
+            )
+        assert_true(e != INVALID_ENTITY)
+        var rec = w.entities()[unsafe_offset=Int(entity_index(e))]
+        assert_equal(Int(rec.row_in_slab), lane)
+        for frame in range(60):
+            _ = ecs_step_simulation(w, 1.0 / 60.0, UInt64(frame), None, False)
+        var p = ecs_get_telemetry(w, e)
+        assert_almost_equal(p.world_x, Float32(1), atol=0.001)
+        assert_almost_equal(p.world_y, Float32(vy), atol=0.001)
+        assert_almost_equal(p.world_z, Float32(1), atol=0.001)
+        assert_equal(slab_col_f32(rec.slab_ptr, COL_VEL_X)[unsafe_offset=lane], Float32(1))
+        assert_equal(slab_col_f32(rec.slab_ptr, COL_VEL_Y)[unsafe_offset=lane], Float32(vy))
+        assert_equal(slab_col_f32(rec.slab_ptr, COL_VEL_Z)[unsafe_offset=lane], Float32(1))
+        if render:
+            assert_equal(slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=lane], Float32(0.25))
+        ecs_world_destroy(w, _standalone_free)
+
+
+def test_demo_motion_requires_opt_in() raises:
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _standalone_alloc, 1, 1024, _standalone_free), Int32(0))
+    var e = ecs_populate_default_scene(w, _standalone_alloc, _standalone_free, 8)
+    assert_true(e != INVALID_ENTITY)
+    var rec = w.entities()[unsafe_offset=Int(entity_index(e))]
+    var yaw = slab_col_f32(rec.slab_ptr, COL_YAW)
+    for frame in range(60):
+        _ = ecs_step_simulation(w, 1.0 / 60.0, UInt64(frame), None, False, animate_demo=True)
+    assert_almost_equal(ecs_get_telemetry(w, e).world_y, Float32(1.59264), atol=0.001)
+    assert_almost_equal(yaw[unsafe_offset=Int(rec.row_in_slab)], Float32(0.31), atol=0.001)
     ecs_world_destroy(w, _standalone_free)
 
 

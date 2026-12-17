@@ -33,7 +33,6 @@ from ecs.slab import (
     slab_col_f32,
     slab_mark_all_epochs,
     pop_next_dirty_tile,
-    integrate_position_soa_tile,
 )
 from ecs.archetype import (
     RESIDENCY_CPU_HOT,
@@ -165,13 +164,17 @@ def _integrate_slab_pure_avx2(s_addr: UInt64, vdt: TileF32, epoch: UInt32):
     slab_mark_all_epochs(s_addr, n_ent, epoch, DIRTY_CH_XFORM | DIRTY_CH_KINEMATICS | DIRTY_CH_EDITOR)
 
 
+comptime INTEGRATE_DEMO: UInt32 = 0
+comptime INTEGRATE_LINEAR: UInt32 = 1
+
+
 @fieldwise_init
 struct IntegrateJobCtx(TrivialRegisterPassable):
     """128-byte (2 cache lines) dispatch context scaling cleanly up to 16 workers."""
     var slab_ptrs_addr: UInt64
     var dt: Float32
     var sim_time: Float32
-    var mode: UInt32   # 0 = animated workbench bob+yaw, 1 = pure pos += vel * dt
+    var mode: UInt32
     var epoch: UInt32
     var pad0: UInt64
     var pad1: UInt64
@@ -224,56 +227,36 @@ def _job_integrate_slabs(
             w_flags[unsafe_offset=wid] = 1
 
     var slabs = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(ctx[].slab_ptrs_addr))
-    var dt = ctx[].dt
-    var vdt = TileF32(dt)
-    var mode = ctx[].mode
+    var vdt = TileF32(ctx[].dt)
     var epoch = ctx[].epoch
+    if ctx[].mode == INTEGRATE_DEMO:
+        _animate_demo_slabs(slabs, Int(begin_idx), Int(end_idx), ctx[].sim_time, vdt)
+    for s_idx in range(Int(begin_idx), Int(end_idx)):
+        var s_addr = slabs[unsafe_offset=s_idx]
+        if s_addr != 0:
+            _integrate_slab_pure_avx2(s_addr, vdt, epoch)
 
-    if mode == 1:
-        for s_idx in range(Int(begin_idx), Int(end_idx)):
-            var s_addr = slabs[unsafe_offset=s_idx]
-            if s_addr != 0:
-                _integrate_slab_pure_avx2(s_addr, vdt, epoch)
-        return
 
-    # Mode 0: Live Workbench/Player animated bob + rotation
-    var sim_t = ctx[].sim_time
+def _animate_demo_slabs(
+    slabs: Pointer[UInt64, MutUntrackedOrigin], begin: Int, end: Int, sim_t: Float32, vdt: TileF32,
+):
+    """Apply the sample scene's bob and spin before integrating positions."""
     var phase_base = TileF32(0.0, 0.7, 1.4, 2.1, 2.8, 3.5, 4.2, 4.9)
     var yaw_rate = TileF32(0.45, -0.55, 0.65, -0.40, 0.50, -0.60, 0.35, -0.48) * vdt
-
-    for s_idx in range(Int(begin_idx), Int(end_idx)):
+    for s_idx in range(begin, end):
         var s_addr = slabs[unsafe_offset=s_idx]
         if s_addr == 0:
             continue
-        var hdr = slab_header(s_addr)
-        var h_val = hdr[]
-        var n_ent = Int(h_val.entity_count)
-        var n_tiles = (n_ent + TILE_WIDTH - 1) >> 3
-        var has_yaw = slab_has_col(h_val, COL_YAW)
-        var px_p = slab_col_f32(s_addr, COL_LOCAL_X)
-        var py_p = slab_col_f32(s_addr, COL_LOCAL_Y)
-        var pz_p = slab_col_f32(s_addr, COL_LOCAL_Z)
-        var vx_p = slab_col_f32(s_addr, COL_VEL_X)
+        var hdr = slab_header(s_addr)[]
+        if not slab_has_col(hdr, COL_YAW):
+            continue
         var vy_p = slab_col_f32(s_addr, COL_VEL_Y)
-        var vz_p = slab_col_f32(s_addr, COL_VEL_Z)
-        for tile in range(n_tiles):
+        var yw_p = slab_col_f32(s_addr, COL_YAW)
+        for tile in range((Int(hdr.entity_count) + TILE_WIDTH - 1) >> 3):
             var o = tile * TILE_WIDTH
-            var px = px_p.unsafe_load[width=TILE_WIDTH](o)
-            var py = py_p.unsafe_load[width=TILE_WIDTH](o)
-            var pz = pz_p.unsafe_load[width=TILE_WIDTH](o)
-            var vx = vx_p.unsafe_load[width=TILE_WIDTH](o)
-            var vz = vz_p.unsafe_load[width=TILE_WIDTH](o)
             var sc = sincos_tile(TileF32(sim_t * 2.1 + Float32(tile) * 0.4) + phase_base)
-            var vy = sc[0] * TileF32(0.28)
-            vy_p.unsafe_store(o, vy)
-            integrate_position_soa_tile(px, py, pz, vx, vy, vz, dt, hdr[].dirty_pos, tile)
-            px_p.unsafe_store(o, px)
-            py_p.unsafe_store(o, py)
-            pz_p.unsafe_store(o, pz)
-            if has_yaw:
-                var yw_p = slab_col_f32(s_addr, COL_YAW)
-                yw_p.unsafe_store(o, yw_p.unsafe_load[width=TILE_WIDTH](o) + yaw_rate)
-        slab_mark_all_epochs(s_addr, n_ent, epoch, DIRTY_CH_XFORM | DIRTY_CH_KINEMATICS | DIRTY_CH_EDITOR)
+            vy_p.unsafe_store(o, sc[0] * TileF32(0.28))
+            yw_p.unsafe_store(o, yw_p.unsafe_load[width=TILE_WIDTH](o) + yaw_rate)
 
 
 @always_inline

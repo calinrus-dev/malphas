@@ -171,6 +171,7 @@ def editor_world_init(
 
     var e1 = ecs_populate_default_scene(state.ecs, alloc_fn, free_fn, extra_ring_count)
     state.selected_entity_id = e1
+    state.document.animate_demo = True
     verify_scene_component_layouts()
     var scene_cids = rhi_register_scene_components(state.ecs, alloc_fn, free_fn)
     if extra_ring_count > 0:
@@ -659,7 +660,7 @@ def step_workbench_world(
     frame.vp_y = UInt32(max(Int(vp.y), 0))
     frame.vp_w = UInt32(max(Int(vp.w), 1))
     frame.vp_h = UInt32(max(Int(vp.h), 1))
-    rhi_step_and_sync(state.ecs, frame, vp.w, vp.h, dispatch_fn, has_dispatch)
+    rhi_step_and_sync(state.ecs, frame, vp.w, vp.h, dispatch_fn, has_dispatch, state.document.animate_demo)
     if single_step:
         state.ecs.sim_running = 0
         state.mode = EDITOR_MODE_PAUSED
