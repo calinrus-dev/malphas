@@ -1,18 +1,26 @@
 # Engine Roadmap
 
-## Dirección actual
+## Current priorities
 
-The immediate goal is to build a scene in [Malphas Workbench](WORKBENCH.md) and run project code on its disposable Play copy. Finish A before starting B. C–E are proposed follow-ups.
+The next user journey starts in [Malphas Workbench](WORKBENCH.md). A creator should be able to build a scene, save and reopen it, run project code on a disposable copy and get the same behavior in Player. Finish the scene editing checks before expanding project execution. Gameplay, a sample and distribution follow in that order.
 
-| Phase | Exit check |
-| --- | --- |
-| A · Scene editing | Edit materials and lights with per-field undo and redo. Build a small Sanctum from primitives, lights and a camera in the editor. Save, close and reopen the `.mscene`. Verify byte-for-byte equality of the serialized ECS and materials. Add a current capture to the Workbench guide. |
-| B · Projects and systems | Create a project with `pixi run new-project <path>`, open its schema-versioned `malphas.project` and run Spin and MoveWithInput. Edit a Mojo system during Play. Verify hot reload through `malphas_reload`. Log build and load errors without interrupting the editor. Stop must restore the original scene. |
-| C · Gameplay components | Author physics, character movement, Phoenix audio, input mappings and animation through the inspector and command bus. |
-| D · Playable sample | Play a third-person scene in Sanctum with the same project and systems in Workbench and the Player. |
-| E · Distribution | Run the packaged sample on clean desktop installs and exercise input, audio and resume on Android hardware. |
+| Work | What you can exercise now | Evidence needed to close the work |
+| --- | --- | --- |
+| Scene editing | Create a project and follow the [Workbench exercise](WORKBENCH.md). Edit materials, lights and transforms. | Undo and redo each edit, then branch after undo. Check the saved marker. Save, close and reopen the same scene. Compare serialized ECS and material bytes. Exercise Cancel, Save and Discard, including a failed write. Keep a capture of the small Sanctum. |
+| Projects and systems | Launch a trusted folder through `pixi run project-editor` with its path. Compare the data-only and systems-enabled modes. | Run Spin and MoveWithInput. Edit during Play and verify reload, including a build failure. Stop must restore the authored scene. Replay the same input in Player and compare transforms on the same ticks. |
+| Gameplay authoring | Run the isolated packages and [subsystem tests](../tests/test_subsystems.mojo). | Exercise physics, character movement, Phoenix audio, input and animation from both the inspector and the command bus. Check contacts and audio across Play, Pause, Stop and restart. |
+| Playable sample | Use the project template and existing scene packs independently. | Run a third-person Sanctum scene with the same project and systems in both entry points. Restart the world twice. Verify scene references and saved state. |
+| Distribution | Extract the Linux archives. Check the [platform matrix](../README.md#platform--capability-matrix) and [Android report](../bench/ANDROID.md). | Start from an empty install outside the build tree. Verify loading, a rendered frame, input, audio and saving. Record Android surface creation and resume on a device. |
 
-Each editor action must be available to people and agents through [EditorCommand](../runtime/workbench/commands.mojo) and tested as a command sequence. Defer new Sirius features, scene benchmarks, subsystems and renames during A and B. Fix reproducible defects as needed.
+Each editor action must be available to people and agents through [EditorCommand](../runtime/workbench/commands.mojo) and tested as a command sequence. Defer new Sirius features, scene benchmarks, subsystems and renames during the first two steps. Fix reproducible defects as needed.
+
+### Recording progress
+
+Record the commit, submodule revisions, host, command, expected result and observed result on the pull request. Include artifact checksums for packages and the camera and settings for captures. A skipped device check stays open. Repeat checks against the final revision when a change affects their result.
+
+- **Source checks** · Start with [the test tasks](../pixi.toml). The project generator, systems loader and Workbench tests have distinct responsibilities.
+- **Integration checks** · Exercise save, reopen, Play and Stop with a real project folder. Compare with [the Player lifecycle fixture](../tests/test_player_lifecycle.c), which covers a narrower contract.
+- **Delivery checks** · Verify files after extraction and exercise the intended target. Retain the report for the matching artifact.
 
 ## Deferred verification milestones
 
@@ -26,26 +34,15 @@ Each editor action must be available to people and agents through [EditorCommand
 
 ## Overview
 
-| Milestone | Focus | Status | Benchmarks / Gates |
-| :--- | :--- | :--- | :--- |
-| **Baseline** | Standalone libraries (`math`, `ecs`, `vfs`, `ui`, `sirius`) + `.mojoc` & relocatable release packaging (`pixi run dist`), Planar ECS, GPU scene mirror, Sirius GI data path, Linux Wayland/XCB + Win32/Android core PAL, Malphas Workbench + Bilingual Agent Bus | **Shipped** | `pixi run test`, `pixi run dist`, `#01`–`#24` |
-| **Phase 2A** | Offline glTF 2.0/GLB + BC7/ASTC KTX2 & mipmapped `.mtex` PBR baker (`scripts/malphas_baker.py`), C11 TLSF VRAM allocator, declarative render graph, 2-phase Hi-Z indirect culling, multi-mesh BDA pool, global bindless PBR textures (`SampleGrad`), real surface multi-bounce Sirius GI, native Win32 Vulkan 1.3 swapchain (`pal/vk_win32.c`), and non-blocking `io_uring` / Win32 Overlapped async `.mpak` streaming (`pal/pal_stream.c`) | **Shipped** (Android `VK_KHR_android_surface` / macOS MoltenVK swapchains remain platform backlog) | `PASS VK_MESH` (BC7/KTX2), `PASS PAL_STREAM` (`io_uring`, `0` leaks/50 cycles), `PASS BAKER`, `pixi run build-shaders`, Win64 MSVC `/W4 /WX`, `#25` (`286.2 us` Hi-Z cull @ 100k) |
-| **Phase 2B** | Opt-in hybrid GPU-resident ECS (`GPU_SWARM`) in portable Vulkan 1.3 Slang compute with zero-cost opt-in, dynamic TLSF scaling up to 1M+ entities, O(1) `alive_bitset`, atomic GPU free-list, frame-budgeted incremental compaction, coherent `N+1` `GpuToCpuEventRing`, and Bit-31 Visibility Buffer picking | **Shipped** | `#27` (1M entities, `0 B` when unused, Bit-31 pick + `GpuToCpuEventRing` live-verified; [`bench/GPU_RESULTS.md`](../bench/GPU_RESULTS.md)) |
-| **Phase 3** | Multi-bounce Sirius GI: PBR visibility-buffer resolve (`SampleGrad`), **Tier 1 hardware `VK_KHR_ray_query` BLAS/TLAS** (`pal/vk_rt.c`), **Tier 0 `128^3` 3-cascade Global SDF Clipmap**, **half-res ReSTIR DI+PT & spatiotemporal bilateral denoiser** (`pal/vk_sirius.c`) | **Shipped** | `pixi run build-shaders`, Bench `#26` `>= 1.5x` MSE reduction, `< 0.001%` furnace bias, live Tier 1 RT & Tier 0 SDF 4K Wayland proofs |
-| **Phase 4** | Workbench, typography & showcase: 3D Move/Rotate/Scale gizmos, VFS Asset Browser + viewport drag-and-drop 3D placement ghost previews, GPU/TLSF/ECS Profiler HUD + live `EcsSchedule` parallel DAG wave visualizer, offline `1024x1024` SDF font & 58-icon atlas (`deps/stolas/assets/ui_atlas.mui`), GPU Kawase backdrop blur + hover reveal, Blender-authored Sanctum `.glb` showcase | **Shipped** | `test_workbench_gizmos_assets_and_profiler`, `pixi run build-shaders`, Wayland dark and light captures |
-| **Phase 5** | Action/axis input (`malphas_input`), freestanding SoA physics (`malphas_physics`), Phoenix spatial audio & Vulkan FDTD room acoustics (`deps/phoenix`, `modules/audio/`), standalone zero-editor zstd `.mpak` player shipping bundles (`dist/malphas-player-*.tar.gz`) | **Shipped** | `10/10` standalone Mojo packages & `.mojoc` (`+malphas_animation`, `+malphas_render_graph`), `10k` physics bodies in `1.24 ms/frame`, `64` FOA/HRTF voices + `-1.0 dBTP` limiter + Vulkan GPU FDTD, `PASS PLAYER DIST VERIFY` (`0` editor bytes + SHA-256 + zstd roundtrip) |
-| **Phase 6** | Instanced scenes, offscreen rendering and platform integration | Partial | See the [platform matrix](../README.md#platform--capability-matrix) for build and runtime coverage. |
-| **Phase 7** | HDR, Sirius GI, reflections, denoising and post-processing | Implemented paths | See the [Bistro report](../bench/BISTRO_RESULTS.md) for GPU and wall measurements. |
-
----
+The sections below preserve design decisions and historical measurements. A shipped component can still have open integration work. Use [the current architecture](ARCHITECTURE.md) for module ownership and the [benchmark index](../bench/README.md) for measurement scope. Treat old counts and timings as observations of the reported builds.
 
 ## External Library Policy
 
 | Location | Allowed Dependencies | Forbidden |
 | :--- | :--- | :--- |
-| **`src/` (Freestanding Mojo Core & Standalone Libraries)** | Mojo core/math/sys/bit/reflection intrinsics only. | Any C/C++/Python library, OS `stdlib` I/O, coroutine `parallelize`, CUDA/vendor-locked SDKs, JSON/image/mesh parsers, third-party GUI/physics/audio headers. |
+| **`packages/`, `modules/` and `runtime/` (Mojo core and libraries)** | Mojo core/math/sys/bit/reflection intrinsics only. | Any C/C++/Python library, OS `stdlib` I/O, coroutine `parallelize`, CUDA/vendor-locked SDKs, JSON/image/mesh parsers, third-party GUI/physics/audio headers. |
 | **`pal/` (C11 Platform Boundary)** | C11 stdlib, shared universal PAL submodule (`deps/stolas`: Wayland/XCB/macOS Cocoa, lock-free `JobPool` on Linux/macOS/Android, TLSF VRAM allocator, KGEN shim), dynamic Vulkan 1.3+ loader, and audited leaf C/C-ABI shims (`deps/phoenix` PipeWire/ALSA/WASAPI/CoreAudio/AAudio audio + Vulkan/MoltenVK FDTD, `zstd`, optional opaque physics bridge). | C++ STL/exceptions leaking across ABI, heavyweight frameworks (`SDL`, `Qt`, `Boost`), C++ VMA bloat, FreeType/HarfBuzz, `miniaudio`/FMOD/Wwise. |
-| **`tools/` (Offline Build/Bake CLI)** | Offline converters and optimizers (`cgltf`, `meshoptimizer`, `Basis Universal`/`libktx`, `msdfgen`, `slangc`, `spirv-val`, `zstd`). | Linking any `tools/` artifact directly into `src/` or runtime `pal/` binaries. |
+| **`scripts/` (offline build and bake tools)** | Offline converters and optimizers (`cgltf`, `meshoptimizer`, `Basis Universal`/`libktx`, `msdfgen`, `slangc`, `spirv-val`, `zstd`). | Linking offline tools into the Mojo core or runtime `pal/` binaries. |
 | **`bench/` (Comparative Harness)** | Ephemeral cached references (`Flecs`, `Bevy`) inside gitignored `bench/.cache/`. | Committing vendored third-party source trees, build artifacts, or host-private paths. |
 
 ---
