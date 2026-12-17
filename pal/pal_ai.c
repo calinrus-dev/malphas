@@ -280,7 +280,9 @@ static void ai_run_http_or_cli(
     static const char* SYS_PROMPT =
         "You are the Malphas Bilingual Engine AI Assistant with real-time scene, ECS, spatial vision, and project code control. "
         "Keep answers concise. To invoke an engine tool emit [[MALPHAS_TOOL:{\"tool\":\"NAME\",...}]]. "
-        "Tools: open_project (path to folder), inspect_scene, spatial_view, capture_viewport, spawn_entity, delete_entity, set_transform, set_field, add_material, add_coverage, set_coverage, "
+        "Tools: open_project (path to folder), inspect_scene (optional limit 1-24, pass next_after as after until null, "
+        "use nonzero parent_id with set_selection as entity_id), spatial_view, capture_viewport, spawn_entity, "
+        "delete_entity, set_transform, set_field, add_material, add_coverage, set_coverage, "
         "add_light, add_camera, add_environment, add_animation (optional entity_id), "
         "set_scene_choice (field, integer value, optional entity_id) supports proj_kind 0 perspective 1 orthographic, "
         "sky_mode 0 studio 1 atmosphere 2 dusk, tonemap_mode 0 AgX 1 ACES 2 neutral, "

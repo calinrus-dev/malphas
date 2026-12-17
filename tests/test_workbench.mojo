@@ -11,6 +11,7 @@ from test_workbench_profiler import main as check_profiler
 from test_workbench_spatial import main as check_spatial
 from test_workbench_surfaces import main as check_surfaces
 from test_workbench_lights import main as check_lights
+from test_workbench_inspect import main as check_scene_pages
 from test_workbench_inspector import main as check_inspector
 from test_workbench_asset_catalog import main as check_asset_catalog
 from test_workbench_asset_search import main as check_asset_search
@@ -29,6 +30,7 @@ def main() raises:
     check_spatial()
     check_surfaces()
     check_lights()
+    check_scene_pages()
     check_inspector()
     check_asset_catalog()
     check_asset_search()

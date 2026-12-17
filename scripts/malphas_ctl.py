@@ -348,7 +348,8 @@ Every mutating command passes through the exact same 64B `EditorCommand` bus as 
 
 Core Commands:
   pixi run ctl status                         # IPC / worker / lock telemetry
-  pixi run ctl inspect                        # Live ECS entities, selection, camera, theme
+  pixi run ctl inspect                        # First scene page, selection, camera and theme
+  pixi run ctl inspect --after 24 --limit 12  # Pass next_after as --after until it is null
   pixi run ctl spatial                        # 24x12 CPU z-buffered ASCII map + normalized screen rects
   pixi run ctl screenshot --out /tmp/vp.png   # On-demand GPU viewport capture (<=640px PNG, 0ms idle cost)
   pixi run ctl spawn amber --x 1.5 --y 1.0    # Spawn entity via bilingual command bus
@@ -364,6 +365,12 @@ Core Commands:
     return 0
 
 
+def _scene_cursor(value: str) -> int:
+    if not re.fullmatch(r"0|[1-9][0-9]{0,9}", value) or int(value) > 0xFFFFFFFF:
+        raise argparse.ArgumentTypeError("expected an unsigned 32-bit entity index")
+    return int(value)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="malphas_ctl.py", description="Bilingual Human + Agent CLI for Malphas Engine")
     p.add_argument("--ipc", default=None, help="Unix socket path (default: $MALPHAS_AI_IPC or XDG runtime socket)")
@@ -372,7 +379,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("status")
-    sub.add_parser("inspect")
+    inspect = sub.add_parser("inspect")
+    inspect.add_argument("--after", type=_scene_cursor, help="Exclusive entity index from next_after")
+    inspect.add_argument("--limit", type=int, choices=range(1, 25), metavar="N", help="Page size from 1 to 24")
     sub.add_parser("spatial")
     sub.add_parser("undo")
     sub.add_parser("redo")
@@ -516,7 +525,11 @@ def main(argv: list[str] | None = None) -> int:
             args.json,
         )
     if args.cmd == "inspect":
-        return _emit(_ipc_request(ipc, {"tool": "inspect_scene"}), args.json)
+        page = {"tool": "inspect_scene"}
+        for key in ("after", "limit"):
+            if getattr(args, key) is not None:
+                page[key] = getattr(args, key)
+        return _emit(_ipc_request(ipc, page), args.json)
     if args.cmd == "spatial":
         res = _ipc_request(ipc, {"tool": "spatial_view"})
         return _emit(res, True) if args.json else _print_spatial_pretty(res)

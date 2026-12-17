@@ -36,6 +36,12 @@ In **Scene**, click the swatch before an object ID to select the object and open
 
 In 3D Edit mode, click a light or camera icon in the viewport to select the object and open its inspector section. **Icons** hides the markers for an unobstructed view. Agents can send `{"tool":"set_scene_icons","enabled":0}` or use 1 to restore them. Select an object and use section 2 for Light or 3 for Camera. Markers are editor overlays and can show through geometry. They stay clear of viewport controls and skip overlaps. The scene tree remains available for hidden markers and scenes with more than 32 visible markers.
 
+### Inspect the hierarchy from an agent
+
+`pixi run ctl inspect` or `{"tool":"inspect_scene"}` returns the first page in ascending entity ID order. If `next_after` is 24, request `pixi run ctl inspect --after 24` or `{"tool":"inspect_scene","after":24}`. Stop at `"next_after":null`. The optional `--limit` or `limit` accepts 1–24 rows and defaults to 24. A page may be shorter to fit IPC. Use the cursor even when IDs have gaps. Each page reads the current scene, so restart after structural edits.
+
+Each entity has a `parent_id` from the scene tree. A zero means no visible parent. For a parent of 7, send `{"tool":"set_selection","entity_id":7}` or run `pixi run ctl select 7`. Hidden objects are included. Prefab definitions are skipped.
+
 ### Per-instance materials
 
 **All** keeps the full component list. **Material**, **Light** and **Camera** focus on one component of the selection. Search still spans the entire object. Use the three adjacent RGB fields to edit individual linear values. Agents can select these sections with `{"tool":"set_inspector_section","section":1}` (0–3 in the same order).
