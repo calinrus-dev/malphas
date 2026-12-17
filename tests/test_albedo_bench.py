@@ -226,6 +226,7 @@ export __extern_cpp uint covered(uint flags, uint slot, float texel) {
             resolve.argtypes = [ctypes.c_float, ctypes.c_float, ctypes.c_uint32]
             resolve.restype = ctypes.c_float
             white = bytes([255] * 64)
+            tint = {"baseColorFactor": [0.5, 0.25, 1, 1]}
             (d / "white.png").write_bytes(baker._encode_png_rgba(4, 4, white))
             (d / "white.ktx2").write_bytes(baker.pack_ktx2(4, 4, True, white, compress_bc7=False))
             (d / "tri.bin").write_bytes(struct.pack("<9f", 0, 0, 0, 1, 0, 0, 0, 1, 0))
@@ -241,12 +242,13 @@ export __extern_cpp uint covered(uint flags, uint slot, float texel) {
                             "bufferViews": [{"buffer": 0, "byteLength": 36}],
                             "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}],
                             "images": [{"uri": "white." + kind}], "textures": [{"source": 0}],
-                            "materials": [{"pbrMetallicRoughness": {"baseColorFactor": [0.5, 0.25, 1, 1],
-                                                                   "baseColorTexture": {"index": 0}}}, {}],
+                            "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, **pbr}}
+                                          for pbr in (tint, {}, tint)],
                         }))
                         meshes, mats, _, _ = baker.load_gltf_or_glb_instanced(path, instanced=True)
                         self.assertEqual(len(meshes), count)
                         self.assertEqual(mats[1].albedo, (1, 1, 1))
+                        self.assertEqual(mats[0].albedo_mtex, mats[2].albedo_mtex)
                         mat = mats[0]
                         if kind == "ktx2":
                             self.assertEqual(mat.albedo_ktx2, (d / "white.ktx2").read_bytes())

@@ -1329,6 +1329,9 @@ def load_gltf_or_glb_instanced(
             px = _resize_rgba(iw, ih, irgba, tw, th)
             fr, fg, fb = float(bc[0]), float(bc[1]), float(bc[2])
             if (fr, fg, fb) != (1.0, 1.0, 1.0):
+                # A no-op resize returns the decoded image shared by other materials.
+                if px is irgba:
+                    px = px.copy()
                 s2l = _SRGB_TO_LIN
                 for i in range(0, len(px), 4):
                     px[i] = _lin_to_srgb_u8(s2l[px[i]] * fr)
