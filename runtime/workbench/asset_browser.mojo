@@ -34,6 +34,8 @@ from ui.ui import (
     ui_id,
     ui_id_u64,
     ui_label,
+    ui_measure_bytes_ctx,
+    ui_text_input,
     ui_line_2d,
     ui_next_rect,
     ui_panel,
@@ -66,6 +68,7 @@ from workbench.state import (
     ASSET_FILTER_ORBS,
     VIEW_MODE_3D,
     EditorWorldState,
+    ascii_contains_ci,
     editor_set_status,
     fmt_f32,
     fmt_str,
@@ -268,6 +271,7 @@ def draw_asset_browser_body(
     var fy = bar_r.y + (bar_h - th.scaled(22.0)) * 0.5
     var fh = th.scaled(22.0)
 
+    var previous_filter = state.asset_filter
     var fw0 = th.scaled(54.0)
     if ui_toggle_pill(state.ui_ctx, ui_id("ab_f_all"), UiRect(fx, fy, fw0, fh), String("All"), state.asset_filter == ASSET_FILTER_ALL):
         state.asset_filter = ASSET_FILTER_ALL; state.layout_dirty = 1
@@ -293,8 +297,30 @@ def draw_asset_browser_body(
         editor_set_status(state, "Rescanned VFS .mpak archive" if state.pak_ok != 0 else "No .mpak found (procedural pool)")
         state.layout_dirty = 1
 
-    # Center-right VFS .mpak + GPU pool readout
-    var info_w = max(rescan_r.x - fx - pad, Float32(40.0))
+    # Keep search independent from the Scene panel and preserve original catalog indices.
+    var search_w = min(th.scaled(240.0), max(rescan_r.x - fx - pad - th.scaled(60.0), Float32(0)))
+    var query = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.asset_search_buf)))
+    if search_w >= th.scaled(96.0):
+        var result = ui_text_input(
+            state.ui_ctx, ui_id("asset_search"), UiRect(fx, fy, search_w, fh),
+            query, state.asset_search_len, 64, String("Search assets"),
+        )
+        if result.changed or result.committed:
+            state.asset_scroll.scroll_y = 0
+            state.layout_dirty = 1
+        fx += search_w + th.pad_xs
+    if state.asset_search_len > 0 and fx + th.scaled(56.0) <= rescan_r.x:
+        if ui_button(state.ui_ctx, ui_id("asset_clear"), UiRect(fx, fy, th.scaled(52.0), fh), String("Clear")):
+            query[] = 0
+            state.asset_search_len = 0
+            state.asset_scroll.scroll_y = 0
+            state.layout_dirty = 1
+        fx += th.scaled(56.0)
+    if previous_filter != state.asset_filter:
+        state.asset_scroll.scroll_y = 0
+
+    # Skip metadata that cannot fit to avoid truncating pack paths and counts.
+    var info_w = rescan_r.x - fx - pad
     var ibuf = Array[UInt8, 128](fill=0)
     var ip = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(ibuf.unsafe_ptr()))
     var in_len = 0
@@ -322,11 +348,10 @@ def draw_asset_browser_body(
             fmt_u64(ip, in_len, 128, UInt64(gt.mesh_count)); fmt_str(ip, in_len, 128, "m ")
             fmt_u64(ip, in_len, 128, UInt64(gt.material_count)); fmt_str(ip, in_len, 128, "mat ")
             fmt_u64(ip, in_len, 128, UInt64(gt.pbr_tex_count)); fmt_str(ip, in_len, 128, "tex")
-    ui_label_bytes(
-        state.ui_ctx, UiRect(fx, bar_r.y, info_w, bar_h),
-        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ip)),
-        in_len, th.accent if state.pak_ok != 0 else th.text_muted, th.font_sm, True, False,
-    )
+    var info = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ip))
+    if ui_measure_bytes_ctx(state.ui_ctx, info, in_len, th.font_sm) <= info_w:
+        ui_label_bytes(state.ui_ctx, UiRect(fx, bar_r.y, info_w, bar_h), info, in_len,
+                       th.accent if state.pak_ok != 0 else th.text_muted, th.font_sm, True, False)
     _ = ibuf.unsafe_ptr()
 
     # 2. Scrollable responsive card grid
@@ -345,9 +370,21 @@ def draw_asset_browser_body(
     var vis_cnt = 0
     for i in range(ASSET_CATALOG_COUNT):
         var sp = _asset_card_spec(i)
-        if state.asset_filter == ASSET_FILTER_ALL or sp.category == state.asset_filter:
-            vptr[unsafe_offset=vis_cnt] = i
-            vis_cnt += 1
+        if state.asset_filter != ASSET_FILTER_ALL and sp.category != state.asset_filter:
+            continue
+        if state.asset_search_len > 0:
+            var name = sp.name.as_bytes()
+            if not ascii_contains_ci(
+                Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(name.unsafe_ptr())), len(name),
+                Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(query)), Int(state.asset_search_len),
+            ):
+                continue
+        vptr[unsafe_offset=vis_cnt] = i
+        vis_cnt += 1
+
+    if vis_cnt == 0:
+        var empty = ui_next_rect(state.ui_ctx, 0.0, card_h)
+        ui_label(state.ui_ctx, empty, String("No matching assets"), th.text_secondary, th.font_md, False, True)
 
     var rows = (vis_cnt + cols - 1) // cols
     var cl_base = state.ui_ctx.clip.current()
@@ -411,7 +448,7 @@ def draw_asset_browser_body(
                 var tw = max(cr.x1() - tx - pad, Float32(20.0))
                 var title_h = cr.h * Float32(0.52)
                 ui_label(state.ui_ctx, UiRect(tx, cr.y + th.scaled(4.0), tw, title_h), spec.name, th.text_primary, th.font_sm)
-                ui_label(state.ui_ctx, UiRect(tx, cr.y + title_h, tw, cr.h - title_h - th.scaled(4.0)), spec.detail, th.text_muted, th.font_sm * Float32(0.88))
+                ui_label(state.ui_ctx, UiRect(tx, cr.y + title_h, tw, cr.h - title_h - th.scaled(4.0)), spec.detail, th.text_muted, th.font_sm)
 
             if clicked:
                 _spawn_asset_card(state, frame, spec, alloc_fn, free_fn)
