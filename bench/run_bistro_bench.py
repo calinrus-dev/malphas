@@ -18,7 +18,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from bistro_inputs import check_masks
+from scene_inputs import check_bistro
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PAK = ROOT / "bench" / ".cache" / "bistro" / "bistro_exterior.mpak"
@@ -379,7 +379,7 @@ def main() -> int:
         return 1
 
     if args.write_md or args.pak.resolve() == DEFAULT_PAK.resolve():
-        check_masks(args.pak)
+        check_bistro(args.pak)
     results: list[dict] = []
     tiers = [False, True] if args.include_tier0 else [False]
     for disable_rt in tiers:

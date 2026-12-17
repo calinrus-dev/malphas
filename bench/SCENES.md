@@ -16,12 +16,21 @@ Omit `--require-rt` to allow a device with only the SDF path. Run `pixi run test
 | Workload | Packed instances | Verification |
 | --- | ---: | --- |
 | [Amazon Lumberyard Bistro Exterior](BISTRO_RESULTS.md) | 1,591 | Three quaternion cameras, 60° vertical FOV |
-| [Intel Sample Library, Sponza 2022](SPONZA2022_RESULTS.md) | 401 | Three look-at cameras. The optional swarm runs separately |
+| [Intel Sample Library, Sponza 2022](SPONZA2022_RESULTS.md) | 405 | Three look-at cameras. The optional swarm runs separately |
 | [Synthetic hall](ZERODAY_RESULTS.md) | 141 | Four views, 80 panels × 32 cells × 4 triangles, verified against the packed geometry and the live Vose table |
 
 ## Cached materials
 
-Rebuild older packs before running the suite. Some Bistro packs predate the packed base alpha and store zero for all ten MASK materials. Their triangle counts still match, but 173 instances can disappear. The suite and the standard Bistro report check the referenced albedo entries, one-based material assignments, base alpha (255) and cutoff (128) before timing. The JSON includes `bistro_masks`. This check covers the reference MASK inputs only. BLEND fidelity and the actual texture samples need separate validation.
+Rebuild both external packs after updating the importers. The suite and the standard per-scene reports check the required albedo entries, one-based material assignments and alpha flags before timing. A stale pack can have the correct triangle count and still render a transparent surface as opaque.
+
+| Scene | glTF material index | Mode | Instances | Packed base alpha | Cutoff |
+| --- | --- | --- | ---: | ---: | ---: |
+| Bistro | Ten foliage materials | MASK | 173 | 255 | 128 |
+| Bistro | 65, frosted glass | BLEND | 5 | 84 | — |
+| Bistro | 123, lanterns | BLEND | 5 | 255 | — |
+| Sponza | 21, dirt decals | BLEND | 4 | 89 | — |
+
+The suite JSON records `bistro_masks` and `blend`. Older Sponza packs omit 8,140 triangles. The full pack has 3,747,018. Bistro keeps its 2,829,226 triangles, including 5,884 on the BLEND path. Its ten emissive texture maps are still missing. These checks cover material references and packed values. Texture sampling, blending at depth discontinuities and transmission need visual tests. Keep historical timings separate whenever pack hashes or rendering work change.
 
 ## Hall sight lines
 

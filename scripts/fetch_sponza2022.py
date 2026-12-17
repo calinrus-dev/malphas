@@ -262,7 +262,7 @@ def bake_sponza2022_mpak(gltf_path: Path, out_mpak: Path, ktx_bin: Path, max_tex
         pbr = m.get("pbrMetallicRoughness", {})
         bc = pbr.get("baseColorFactor", [1.0, 1.0, 1.0, 1.0])
         em = m.get("emissiveFactor", [0.0, 0.0, 0.0])
-        alpha_mask = str(m.get("alphaMode", "OPAQUE")).upper() == "MASK"
+        alpha_mode = str(m.get("alphaMode", "OPAQUE")).upper()
         rough = float(pbr.get("roughnessFactor", 0.6))
         metal = float(pbr.get("metallicFactor", 0.0))
         materials.append(
@@ -271,8 +271,9 @@ def bake_sponza2022_mpak(gltf_path: Path, out_mpak: Path, ktx_bin: Path, max_tex
                 roughness=rough,
                 emissive=(float(em[0]), float(em[1]), float(em[2])),
                 metallic=metal,
-                alpha_mask=alpha_mask,
-                base_alpha=float(bc[3]) if alpha_mask and len(bc) >= 4 else 1.0,
+                alpha_mask=alpha_mode == "MASK",
+                alpha_blend=alpha_mode == "BLEND",
+                base_alpha=float(bc[3]) if alpha_mode in ("MASK", "BLEND") and len(bc) >= 4 else 1.0,
                 double_sided=bool(m.get("doubleSided", False)),
                 alpha_cutoff=max(0.0, min(1.0, float(m.get("alphaCutoff", 0.5)))),
             )
@@ -325,9 +326,6 @@ def bake_sponza2022_mpak(gltf_path: Path, out_mpak: Path, ktx_bin: Path, max_tex
         for pi, prim in enumerate(gltf_meshes[mi].get("primitives", [])):
             if prim.get("mode", 4) != 4 or "POSITION" not in prim.get("attributes", {}):
                 continue
-            raw_mat = int(prim.get("material", 0))
-            if raw_mat < len(mats_desc) and str(mats_desc[raw_mat].get("alphaMode", "OPAQUE")).upper() == "BLEND":
-                continue  # Skip translucent decal overlays in opaque Visibility Buffer pass
             key = (mi, pi)
             if key in unique_map:
                 uid, u_mat = unique_map[key]

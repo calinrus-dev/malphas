@@ -366,7 +366,7 @@ def bake_bistro_mpak(gltf_path: Path, out_mpak: Path, ktx_bin: Path, max_tex: in
         rough = float(pbr.get("roughnessFactor", 0.55))
         metal = float(pbr.get("metallicFactor", 0.0))
         em = [0.0, 0.0, 0.0] if mdesc.get("emissiveTexture") is not None else mdesc.get("emissiveFactor", [0.0, 0.0, 0.0])
-        alpha_mask = str(mdesc.get("alphaMode", "OPAQUE")).upper() == "MASK"
+        alpha_mode = str(mdesc.get("alphaMode", "OPAQUE")).upper()
         alpha_cutoff = max(0.0, min(1.0, float(mdesc.get("alphaCutoff", 0.5))))
         double_sided = bool(mdesc.get("doubleSided", False))
         spec_tex = mdesc.get("extensions", {}).get("KHR_materials_specular", {}).get("specularTexture") or pbr.get("metallicRoughnessTexture")
@@ -376,8 +376,9 @@ def bake_bistro_mpak(gltf_path: Path, out_mpak: Path, ktx_bin: Path, max_tex: in
                 roughness=rough,
                 emissive=(float(em[0]), float(em[1]), float(em[2])),
                 metallic=metal,
-                alpha_mask=alpha_mask,
-                base_alpha=float(bc[3]) if alpha_mask and len(bc) >= 4 else 1.0,
+                alpha_mask=alpha_mode == "MASK",
+                alpha_blend=alpha_mode == "BLEND",
+                base_alpha=float(bc[3]) if alpha_mode in ("MASK", "BLEND") and len(bc) >= 4 else 1.0,
                 double_sided=double_sided,
                 alpha_cutoff=alpha_cutoff,
             )

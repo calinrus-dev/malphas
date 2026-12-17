@@ -68,7 +68,7 @@ def summarize(rows, trials, rt):
 def check_scene(row):
     # A consistently incomplete pack would otherwise pass comparison across trials.
     expected = {"bistro": (1591, 2829226, 132, 1591, 264, None),
-                "sponza": (401, 3738878, 28, 401, 49, None),
+                "sponza": (405, 3747018, 28, 405, 49, None),
                 "emissive": (141, 260, 10, 6, None, 10240)}
     geom = row.get("scene", row)
     profile = (geom["insts"], geom["tris"], geom["mats"], geom["meshes"],
@@ -119,11 +119,10 @@ def write_reports(report):
             *report_lines(report, scene),
         ]
         if scene == "bistro":
-            lines.extend(["", "The ten MASK materials cover 173 instances. The importer treats the two "
-                          "BLEND materials as opaque. The pack omits emissive texture maps."])
+            lines.extend(["", "Ten MASK materials cover 173 instances. Two BLEND materials cover ten instances. "
+                          "The pack still omits emissive texture maps."])
         elif scene == "sponza":
-            lines.extend(["", "The importer skips geometry using the translucent BLEND material. "
-                          "Counts describe the resulting pack."])
+            lines.extend(["", "The four BLEND decal instances account for 8,140 of the packed triangles."])
         else:
             lines.extend(["", "The synthetic source contains four meshes and eight materials. "
                           "The loaded pool includes additional studio resources."])
@@ -144,7 +143,8 @@ def run(args):
     for name in list(os.environ):
         if name.startswith("MALPHAS_"):
             del os.environ[name]
-    masks = bistro.check_masks(SCENES["bistro"][0])
+    exterior = bistro.check_bistro(SCENES["bistro"][0])
+    atrium = sponza.check_sponza(SCENES["sponza"][0])
     hashes = fingerprint()
     rows = []
     scenes = list(SCENES)
@@ -174,7 +174,8 @@ def run(args):
         raise RuntimeError("Scene, shaders or executables changed during measurement")
     report = dict(utc=datetime.now(timezone.utc).isoformat(), host=platform.platform(), trials=args.trials,
                   warmup=args.warmup, frames=args.frames, exposure=rows[0]["exposure"],
-                  sha256=hashes, bistro_masks=masks, samples=rows, medians=summary)
+                  sha256=hashes, bistro_masks=exterior["mask"],
+                  blend={"bistro": exterior["blend"], "sponza": atrium["blend"]}, samples=rows, medians=summary)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.out.parent) as tmp:
         path = Path(tmp) / "report.json"
