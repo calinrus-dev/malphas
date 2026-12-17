@@ -623,8 +623,11 @@ def draw_inspector_panel(
 
         # Clean "+ Add Component" Trigger + Data-Oriented Popover (all transitions via EditorCommand)
         var add_r = ui_next_rect(state.ui_ctx, 0.0, state.ui_ctx.theme.scaled(26.0))
+        # XCB can deliver both edges of a click in one frame. Route input to
+        # the popover only if it was already open before the button ran.
+        var was_open = state.add_comp_open != 0
         if ui_button(state.ui_ctx, ui_id("insp_add_comp"), add_r, String("+ Components")):
-            state.add_comp_open = 0 if state.add_comp_open != 0 else 1
+            state.add_comp_open = 0 if was_open else 1
             state.layout_dirty = 1
 
         if state.add_comp_open != 0:
@@ -632,7 +635,7 @@ def draw_inspector_panel(
             if state.ui_ctx.input.key_pressed(UI_KEY_ESC):
                 state.add_comp_open = 0
                 state.layout_dirty = 1
-        if state.add_comp_open != 0:
+        if was_open and state.add_comp_open != 0:
             ui_overlay_begin(state.ui_ctx)
             var mw = min(rect.w - pad * 2.0, th.scaled(232.0))
             var ih = th.scaled(25.0)
