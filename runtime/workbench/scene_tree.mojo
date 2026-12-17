@@ -168,7 +168,12 @@ def _draw_quick_create_popover(
     if creation_item(state.ui_ctx, ui_id("cr_grp"), UiRect(ix, iy, iw, ih), String("Empty Group"), String("ECS"), PRIM_EMPTY_GROUP):
         _emit_prim(state, frame, PRIM_EMPTY_GROUP, alloc_fn, free_fn)
 
-    if state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT) and not mr.contains(state.ui_ctx.input.mouse_x, state.ui_ctx.input.mouse_y):
+    # XCB can deliver both edges in one frame. The opening button consumed that click.
+    var hot = state.ui_ctx.input.hot_id
+    var opened = state.ui_ctx.input.mouse_released(UI_BTN_LEFT) and (hot == ui_id("tree_add_ent") or hot == ui_id("tb_add"))
+    if not opened and state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT) and not mr.contains(
+        state.ui_ctx.input.mouse_x, state.ui_ctx.input.mouse_y
+    ):
         state.create_menu_open = 0
         state.layout_dirty = 1
     ui_overlay_end(state.ui_ctx)

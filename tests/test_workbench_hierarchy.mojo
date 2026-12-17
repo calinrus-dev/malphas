@@ -254,6 +254,34 @@ def main() raises:
     click(state, frame, 150, 338)
     assert_equal(tree_parent(state.ecs, child), target)
     assert_equal(state.selected_entity_id, child)
+    # A quick tap arrives as down and up in the same frame. Only a later outside click dismisses.
+    def tap(mut s: EditorWorldState, mut f: FrameState, x: Float32, y: Float32):
+        var events: Array[InputEvent, 2] = [
+            InputEvent(EVENT_POINTER_BTN, MOUSE_LEFT, x, y),
+            InputEvent(EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, x, y),
+        ]
+        f.input_events_ptr = UInt64(Int(events.unsafe_ptr()))
+        f.input_count = 2
+        f.time_seconds += 0.5
+        var prims = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(f.ui_primitives_ptr))
+        var caps = VkCaps(0, 1, 32, 0, 0, 0, 0, 0, 0, VK_CAP_REBAR, 65536)
+        _ = step_workbench_world(s, f, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+        _ = events.unsafe_ptr()
+
+    var count_before = state.ecs.alive_entity_count
+    tap(state, frame, 125, 55)
+    assert_equal(state.create_menu_open, UInt32(1))
+    tap(state, frame, 220, 90)
+    assert_equal(state.create_menu_open, UInt32(0))
+    assert_equal(state.ecs.alive_entity_count, count_before)
+    tap(state, frame, 125, 55)
+    tap(state, frame, 95, 186)
+    assert_equal(state.create_menu_open, UInt32(0))
+    assert_equal(state.ecs.alive_entity_count, count_before + 1)
+    var ids = rhi_lookup_scene_comp_ids(state.ecs)
+    assert_equal(scene_symbol(state.ecs, ids, state.selected_entity_id, state.meshes), PRIM_SPOT_LIGHT)
+    assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_UNDO), _test_alloc_pages, _test_free_pages).ok)
+    assert_equal(state.ecs.alive_entity_count, count_before)
     editor_world_destroy(state, _test_free_pages)
     _test_free_pages(data, 16384 * 64)
     assert_equal(track[], track[unsafe_offset=1])
