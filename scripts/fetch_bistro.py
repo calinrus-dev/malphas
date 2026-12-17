@@ -468,9 +468,7 @@ def bake_bistro_mpak(gltf_path: Path, out_mpak: Path, ktx_bin: Path, max_tex: in
     total_tris = 0
 
     for mi, wm in node_instances:
-        for pi, prim in enumerate(gltf_meshes[mi].get("primitives", [])):
-            if int(prim.get("mode", 4)) != 4:
-                continue
+        for pi, prim in enumerate(mb.triangle_primitives(mi, gltf_meshes[mi])):
             key = (mi, pi)
             if key in unique_map:
                 uid, u_mat = unique_map[key]
