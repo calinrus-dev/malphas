@@ -131,6 +131,8 @@ pixi run run-editor
 pixi run run-player
 
 # 3. Bake a .glb / .gltf asset into .mpak and inspect it.
+# A pack holds up to 2,048 mesh assets. Use --instanced to share repeated
+# primitives or split the scene. Exceeding the limit leaves the output intact.
 # Static KHR_lights_punctual nodes replace the Player spot and default sun.
 # Joint animation accepts dense LINEAR keys (the glTF default).
 # STEP and CUBICSPLINE stop the bake before replacing the output.

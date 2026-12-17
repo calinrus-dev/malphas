@@ -476,11 +476,10 @@ def bake_bistro_mpak(gltf_path: Path, out_mpak: Path, ktx_bin: Path, max_tex: in
                 uid, u_mat = unique_map[key]
                 instances.append(mb.BakedInstance(mb._mat4_to_row3x4(wm), uid, u_mat, 1))
                 continue
-            if len(mesh_blobs) >= mb.MAX_MESH_ASSETS:
-                continue
             attrs = prim["attributes"]
             if "POSITION" not in attrs:
                 continue
+            mb.require_mesh_slot(len(mesh_blobs), instanced=True)
             pos = _read_acc_np(gltf, bin_mv, int(attrs["POSITION"])).astype(np.float32, copy=False)
             nrm = _read_acc_np(gltf, bin_mv, int(attrs["NORMAL"])).astype(np.float32, copy=False) if "NORMAL" in attrs else np.tile(np.array([0.0, 1.0, 0.0], dtype=np.float32), (len(pos), 1))
             uv = _read_acc_np(gltf, bin_mv, int(attrs["TEXCOORD_0"])).astype(np.float32, copy=False) if "TEXCOORD_0" in attrs else np.zeros((len(pos), 2), dtype=np.float32)

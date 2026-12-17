@@ -331,8 +331,7 @@ def bake_sponza2022_mpak(gltf_path: Path, out_mpak: Path, ktx_bin: Path, max_tex
                 uid, u_mat = unique_map[key]
                 instances.append(mb.BakedInstance(mb._mat4_to_row3x4(wm), uid, u_mat, 1))
                 continue
-            if len(mesh_blobs) >= mb.MAX_MESH_ASSETS:
-                continue
+            mb.require_mesh_slot(len(mesh_blobs), instanced=True)
             attrs = prim["attributes"]
             pos = fb._read_acc_np(gltf, bin_mv, int(attrs["POSITION"])).astype(np.float32, copy=False)
             nrm = fb._read_acc_np(gltf, bin_mv, int(attrs["NORMAL"])).astype(np.float32, copy=False) if "NORMAL" in attrs else np.tile(np.array([0.0, 1.0, 0.0], dtype=np.float32), (len(pos), 1))
