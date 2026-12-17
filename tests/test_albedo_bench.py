@@ -22,6 +22,19 @@ class AlbedoTest(unittest.TestCase):
             d = Path(tmp)
             src = d / "albedo.slang"
             src.write_text("""#include "scene_common.slang"
+#include "tangent_frame.slang"
+export __extern_cpp float frame(float x, float size, float sx) {
+    GpuVertexAttr32 a = (GpuVertexAttr32)0, b = (GpuVertexAttr32)0;
+    a.normal = b.normal = float3(0, 0, 1);
+    float y = sqrt(1 - x * x);
+    a.tangent = float3(x, y, 0) * size;
+    b.tangent = float3(x, -y, 0) * size;
+    float3 n, t;
+    float hand;
+    float3x4 m = float3x4(sx,0,0,3, 0,0.5,0,0, 0,0,1,0);
+    interpolate_frame(m, a, b, b, float3(0.5, 0.25, 0.25), n, t, hand);
+    return cross(n, t).y * hand;
+}
 export __extern_cpp float channel(float factor, float sample, uint flags) {
     return resolve_albedo(float3(factor), float3(sample), flags).x;
 }
@@ -143,3 +156,39 @@ export __extern_cpp uint covered(uint flags, uint slot, float texel) {
                         for i, factor in enumerate(mat.albedo):
                             texel = 1.0 if kind == "ktx2" else baker._SRGB_TO_LIN[mat.albedo_mtex[64 + i]]
                             self.assertAlmostEqual(resolve(factor, texel, flags), factor, delta=0.003)
+
+    def test_interpolated_frame(self):
+        frame = self.shader.frame
+        frame.argtypes = [ctypes.c_float] * 3
+        frame.restype = ctypes.c_float
+        for direction in (1, .5, 0):  # parallel, 120 degrees apart, cancelling
+            for scale in (2, -2):
+                for encoded, expected in ((1, 1), (.5, -1)):
+                    with self.subTest(direction=direction, scale=scale, encoded=encoded):
+                        self.assertAlmostEqual(frame(direction, encoded, scale), expected, places=5)
+
+
+class MirroredMeshTest(unittest.TestCase):
+    def test_flattened_normal_matches_winding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            data = [0, 0, 0, 1, 0, 0, 0, 1, -1] + [0, 2**-.5, 2**-.5] * 3 + [1, 0, 0, 1] * 3
+            (d / "tri.bin").write_bytes(struct.pack("<30f", *data))
+            path = d / "tri.gltf"
+            path.write_text(json.dumps({
+                "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+                "nodes": [{"mesh": 0, "scale": [-2, 1, 2]}],
+                "meshes": [{"primitives": [{"attributes": attrs} for attrs in
+                            ({"POSITION": 0, "NORMAL": 1, "TANGENT": 2}, {"POSITION": 0})]}],
+                "buffers": [{"uri": "tri.bin", "byteLength": 120}],
+                "bufferViews": [{"buffer": 0, "byteOffset": i, "byteLength": n}
+                                for i, n in ((0, 36), (36, 36), (72, 48))],
+                "accessors": [{"bufferView": i, "componentType": 5126, "count": 3, "type": t}
+                              for i, t in enumerate(("VEC3", "VEC3", "VEC4"))],
+            }))
+            (supplied, generated), _ = baker.load_gltf_or_glb(path)
+            self.assertEqual(supplied.tangents[0], (-.5, 0, 0))
+            for mesh in (supplied, generated):
+                self.assertEqual(mesh.indices, [0, 2, 1])
+                for actual, expected in zip(mesh.normals[0], baker.vec_norm(0, 2, 1)):
+                    self.assertAlmostEqual(actual, expected)

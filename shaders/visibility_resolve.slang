@@ -1,6 +1,7 @@
 // Fullscreen Visibility Buffer Resolve (Barycentric GGX PBR + Hardware RT ALPHA_MASK Shadows + Sirius RCPG GI + 0.00ms Picking).
 
 #include "scene_common.slang"
+#include "tangent_frame.slang"
 
 [[vk::push_constant]]
 ConstantBuffer<FramePushConstants128> pc;
@@ -99,19 +100,6 @@ bool resolve_instance_full(
     return false;
 }
 
-float3 transform_normal_cofactor(GpuInstanceXform xf, float3 ln) {
-    float3 c0 = float3(xf.world_rel_cam[0][0], xf.world_rel_cam[1][0], xf.world_rel_cam[2][0]);
-    float3 c1 = float3(xf.world_rel_cam[0][1], xf.world_rel_cam[1][1], xf.world_rel_cam[2][1]);
-    float3 c2 = float3(xf.world_rel_cam[0][2], xf.world_rel_cam[1][2], xf.world_rel_cam[2][2]);
-    float3 n0 = cross(c1, c2);
-    float3 n1 = cross(c2, c0);
-    float3 n2 = cross(c0, c1);
-    float sgn = (dot(c0, n0) < 0.0f) ? -1.0f : 1.0f;
-    float3 wn = (n0 * ln.x + n1 * ln.y + n2 * ln.z) * sgn;
-    float l2 = dot(wn, wn);
-    return (l2 > 1e-12f) ? (wn * rsqrt(l2)) : float3(0.0f, 1.0f, 0.0f);
-}
-
 // Perspective-correct Visibility Buffer barycentric surface reconstruction + analytic UV gradients
 void reconstruct_barycentric_surface(
     GpuInstanceXform xf,
@@ -187,28 +175,7 @@ void reconstruct_barycentric_surface(
     if (mesh.vertex_attr_bda != 0ULL) {
         GpuVertexAttr32* attrs = (GpuVertexAttr32*)mesh.vertex_attr_bda;
         GpuVertexAttr32 a0 = attrs[i0], a1 = attrs[i1], a2 = attrs[i2];
-        float3 ln = a0.normal * b.x + a1.normal * b.y + a2.normal * b.z;
-        out_world_n = transform_normal_cofactor(xf, ln);
-        float3 lt = a0.tangent * b.x + a1.tangent * b.y + a2.tangent * b.z;
-        float t_hand = (dot(lt, lt) < 0.56f) ? -1.0f : 1.0f;
-        float3 xc0 = float3(xf.world_rel_cam[0][0], xf.world_rel_cam[1][0], xf.world_rel_cam[2][0]);
-        float3 xc1 = float3(xf.world_rel_cam[0][1], xf.world_rel_cam[1][1], xf.world_rel_cam[2][1]);
-        float3 xc2 = float3(xf.world_rel_cam[0][2], xf.world_rel_cam[1][2], xf.world_rel_cam[2][2]);
-        float xf_hand = (dot(xc0, cross(xc1, xc2)) < 0.0f) ? -1.0f : 1.0f;
-        out_bitan_sign = t_hand * xf_hand;
-        float3 wt = float3(
-            dot(xf.world_rel_cam[0].xyz, lt),
-            dot(xf.world_rel_cam[1].xyz, lt),
-            dot(xf.world_rel_cam[2].xyz, lt)
-        );
-        wt = wt - out_world_n * dot(wt, out_world_n);
-        float tl2 = dot(wt, wt);
-        if (tl2 > 1e-10f) {
-            out_world_t = wt * rsqrt(tl2);
-        } else {
-            float3 up = (abs(out_world_n.y) < 0.9f) ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
-            out_world_t = normalize(cross(up, out_world_n));
-        }
+        interpolate_frame(xf.world_rel_cam, a0, a1, a2, b, out_world_n, out_world_t, out_bitan_sign);
         out_uv = a0.uv * b.x + a1.uv * b.y + a2.uv * b.z;
         float2 d1 = a1.uv - a0.uv;
         float2 d2 = a2.uv - a0.uv;

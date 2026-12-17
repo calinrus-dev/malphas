@@ -1124,13 +1124,14 @@ def _mat4_dir(m: list[float], d: tuple[float, float, float]) -> tuple[float, flo
     )
 
 
-def _mat4_normal_cofactor(m: list[float], n: tuple[float, float, float]) -> tuple[float, float, float]:
+def _mat4_normal_cofactor(m: list[float], n: tuple[float, float, float], det_sign: float) -> tuple[float, float, float]:
     c0 = (m[0], m[1], m[2])
     c1 = (m[4], m[5], m[6])
     c2 = (m[8], m[9], m[10])
     r0 = (c1[1] * c2[2] - c1[2] * c2[1], c1[2] * c2[0] - c1[0] * c2[2], c1[0] * c2[1] - c1[1] * c2[0])
     r1 = (c2[1] * c0[2] - c2[2] * c0[1], c2[2] * c0[0] - c2[0] * c0[2], c2[0] * c0[1] - c2[1] * c0[0])
     r2 = (c0[1] * c1[2] - c0[2] * c1[1], c0[2] * c1[0] - c0[0] * c1[2], c0[0] * c1[1] - c0[1] * c1[0])
+    n = (n[0] * det_sign, n[1] * det_sign, n[2] * det_sign)
     return vec_norm(
         r0[0] * n[0] + r1[0] * n[1] + r2[0] * n[2],
         r0[1] * n[0] + r1[1] * n[1] + r2[1] * n[2],
@@ -1496,6 +1497,14 @@ def load_gltf_or_glb_instanced(
         mdesc = gltf_meshes[mi]
         mname = str(mdesc.get("name", label))
         apply_xf = (not instanced) and (not _is_identity_mat4(world_m))
+        det_flip = 1.0
+        if apply_xf:
+            m = world_m
+            det = (m[0] * (m[5] * m[10] - m[6] * m[9])
+                   - m[4] * (m[1] * m[10] - m[2] * m[9])
+                   + m[8] * (m[1] * m[6] - m[2] * m[5]))
+            if det < 0:
+                det_flip = -1.0
         for pi, prim in enumerate(mdesc.get("primitives", [])):
             mode = int(prim.get("mode", 4))
             if mode != 4:
@@ -1521,10 +1530,15 @@ def load_gltf_or_glb_instanced(
             else:
                 indices = list(range(len(positions)))
 
+            if det_flip < 0:
+                # A flattened mirror no longer has an instance transform to correct winding.
+                for i in range(0, len(indices) - 2, 3):
+                    indices[i + 1], indices[i + 2] = indices[i + 2], indices[i + 1]
+
             if "NORMAL" in attrs:
                 nrm_raw = _decode_accessor(gltf, buffers, int(attrs["NORMAL"]))
                 normals = [
-                    _mat4_normal_cofactor(world_m, (n[0], n[1], n[2])) if apply_xf else vec_norm(n[0], n[1], n[2])
+                    _mat4_normal_cofactor(world_m, (n[0], n[1], n[2]), det_flip) if apply_xf else vec_norm(n[0], n[1], n[2])
                     for n in nrm_raw
                 ]
             else:
@@ -1541,15 +1555,6 @@ def load_gltf_or_glb_instanced(
 
             if "TANGENT" in attrs:
                 tan_raw = _decode_accessor(gltf, buffers, int(attrs["TANGENT"]))
-                det_flip = 1.0
-                if apply_xf:
-                    det3 = (
-                        world_m[0] * (world_m[5] * world_m[10] - world_m[6] * world_m[9])
-                        - world_m[4] * (world_m[1] * world_m[10] - world_m[2] * world_m[9])
-                        + world_m[8] * (world_m[1] * world_m[6] - world_m[2] * world_m[5])
-                    )
-                    if det3 < 0.0:
-                        det_flip = -1.0
                 tangents = []
                 for t in tan_raw:
                     td = _mat4_dir(world_m, (t[0], t[1], t[2])) if apply_xf else vec_norm(t[0], t[1], t[2])
