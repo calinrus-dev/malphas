@@ -1,6 +1,7 @@
 """Shared numeric inspector gestures. Preview while dragging and commit once."""
 
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
+from scene.scene_components import rhi_lookup_scene_comp_ids
 from ui.ui import (
     ICON_RESTORE, UI_KEY_TAB, UI_KEY_ENTER, UI_KEY_ESC, UI_MOD_SHIFT, UiRect,
     ui_emit_icon_ctx, ui_float_scrubber, ui_icon_button, ui_id_u64, ui_next_rect,
@@ -166,10 +167,16 @@ def draw_numeric_field(
         elif direction_axis:
             fmt_str(p, n, 64, "Use -1 to 1 and a nonzero direction")
         else:
-            fmt_str(p, n, 64, "Enter a number from ")
+            var clip = (index == 2 or index == 3) and cid == rhi_lookup_scene_comp_ids(state.ecs).camera_cid
+            if clip:
+                fmt_str(p, n, 64, "Use ")
+            else:
+                fmt_str(p, n, 64, "Enter a number from ")
             fmt_f32(p, n, 64, domain.low, 3)
             fmt_str(p, n, 64, " to ")
             fmt_f32(p, n, 64, domain.high, 0)
+            if clip:
+                fmt_str(p, n, 64, ", near < far")
         var error = ui_next_rect(state.ui_ctx, 0.0, th.scaled(18))
         ui_label_bytes(state.ui_ctx, error, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p)), n, th.danger, th.font_sm)
         _ = buf.unsafe_ptr()
