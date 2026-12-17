@@ -2,7 +2,8 @@ from std.math import sqrt
 from std.sys import size_of
 from abi.host import (
     ComponentSchema, HostTable, InputEvent, MALPHAS_ABI_VERSION,
-    CURSOR_DEFAULT, FRAME_FLAG_SHOW_GUIDES_OVERLAY, verify_abi_sizes,
+    CURSOR_DEFAULT, FRAME_FLAG_CLOSE_APPROVED, FRAME_FLAG_CLOSE_REQUEST,
+    FRAME_FLAG_SHOW_GUIDES_OVERLAY, verify_abi_sizes,
 )
 from input import (
     INPUT_CTX_GAMEPLAY, INPUT_DEV_MOUSE_DX, INPUT_DEV_MOUSE_DY, INPUT_DEV_SCROLL_Y,
@@ -141,6 +142,10 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     var fp = h[].frame_state
     if fp[].world_state_ptr == 0:
         return -2
+    if (fp[].frame_flags & FRAME_FLAG_CLOSE_REQUEST) != 0:
+        fp[].frame_flags &= ~FRAME_FLAG_CLOSE_REQUEST
+        fp[].frame_flags |= FRAME_FLAG_CLOSE_APPROVED
+        return 0
 
     var wp = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(fp[].world_state_ptr))
     var dt = max(fp[].dt_seconds, Float32(1.0 / 240.0))

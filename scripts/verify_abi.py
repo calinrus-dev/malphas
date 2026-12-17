@@ -352,7 +352,7 @@ def compile_and_run_c_gates() -> bool:
                 str(stolas_pal / "stolas_os.c"),
                 str(stolas_pal / "stolas_jobs.c"),
                 str(stolas_pal / "stolas_xcb.c"),
-                str(stolas_pal / "stolas_wayland.c"),
+                str(ROOT / "pal" / "pal_wayland.c"),
                 str(stolas_pal / "stolas_kgen_shim.c"),
                 str(phoenix_pal / "phx_audio_io.c"),
                 str(phoenix_pal / "phx_audio_backends.c"),

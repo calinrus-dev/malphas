@@ -1,6 +1,6 @@
 # Malphas Workbench · Editing a scene
 
-Use **Edit** to author a scene and **Play** to try a disposable copy. **Stop** returns to the authored world. **Save before closing the window.** The Linux host can exit without a save prompt. The built-in recovery API needs a host to schedule recovery copies.
+Use **Edit** to author a scene and **Play** to try a disposable copy. **Stop** returns to the authored world. On Linux, [closing the window](#closing-the-linux-window) prompts you to save a modified scene. Save regularly in case of interruption.
 
 [First scene](#build-and-reopen-your-first-scene) · [Projects](#open-a-project) · [Controls](#viewport-and-keyboard-controls) · [Files and playback](#files-and-playback) · [Troubleshooting](#troubleshooting) · [Host services](#connecting-host-services)
 
@@ -197,6 +197,16 @@ To test physics on a scratch copy of `pedestal`, select the sphere in Edit, set 
 - Each box half-extent uses half the absolute scale with a minimum of 0.15 units per axis. The sphere and torus therefore have box-shaped collision bounds. The overlay checks at most the first 96 body slots.
 - Physics runs before the project's tick. While a text widget consumes the keyboard or the camera is being dragged, the project input map clears held keys. Release the drag or finish the edit, then press the movement key again.
 
+### Closing the Linux window
+
+Finish any active field edit, drag or file dialog before closing. A window close request stops Play or Pause and returns to the authored world. If Stop fails, the window stays open. A clean scene closes immediately. For a modified scene, choose one of the following actions.
+
+- **Cancel** or **Esc** keeps the scene and edits open in Edit mode.
+- **Save** closes after a successful write. An untitled scene first asks for a name and confirmation. Cancelling that dialog leaves the scene open. If a save fails, check write access and disk space, then retry or cancel and use Save As.
+- **Discard** closes without writing the changes.
+
+This prompt covers normal window close requests on Linux. Save regularly. Force quit, crashes and power loss can still lose unsaved edits. The native host does not yet schedule recovery copies or offer to reopen them after a restart.
+
 ## Troubleshooting
 
 | Symptom | Check and next action |
@@ -256,7 +266,7 @@ These entry points live in `runtime/workbench/`. Supply data on the editor threa
 | Prefab names | `asset_catalog.mojo`, `state.asset_shelf.invalidate_names()` and `set_name(prefab, name)` | Supply spawnable prefab IDs and printable ASCII labels of 1–48 bytes after scanning. Verify search by the new name and unchanged identity after reordering. |
 | Material menu | `asset_catalog.mojo`, `state.materials.begin_pack()` then `bind(handle, name)` | Publish up to 32 distinct handles from 1–65535 and printable names of 1–48 bytes. Zero requests cycling. An empty published menu disables choices. Check each bind result. Without a catalog, the built-in pool uses the native palette. Other hosts fall back to the ten Sanctum slots and may mislabel other packs. |
 | Recovery | `recovery.mojo`, one `RecoverySession` per document | Pass monotonic seconds, a separate recovery path and a synchronous `HostIoTable` with atomic replacement. Call `save_if_due` on idle ticks. Successful writes wait 60 seconds before another attempt. Failures retry after five seconds. Offer `recover` after restart. Recovery leaves the document dirty. Test interruption before replacement. |
-| Close | `documents.mojo` and `recovery.mojo` | Before destroying the window, finish any active edit, stop playback and call `document_can_close`. If false, prompt and call `resolve_close` with `CLOSE_SAVE`, `CLOSE_DISCARD` or `CLOSE_CANCEL`. Keep the window alive on false, including a failed Save. |
+| Close | [Window close](../runtime/workbench/window_close.mojo) and [host flags](../pal/malphas_abi.h) | Set `MALPHAS_FRAME_FLAG_CLOSE_REQUEST` on a native request and continue ticking. Destroy the window only after `MALPHAS_FRAME_FLAG_CLOSE_APPROVED`. Consume each request once. The Linux Wayland adapter clears the pinned Stolas backend’s private close latch after delivery. Recheck that behavior when updating Stolas. |
 
 Reset all published catalogs when the active pack changes. Request a redraw after publishing. A file scan can find an archive that differs from the active GPU pool. The host must identify the active pack. Durable cross-pack remapping requires persistent asset identity in the scene format.
 

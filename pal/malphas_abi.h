@@ -34,6 +34,8 @@ extern "C" {
 
 /* Frame flags (MalphasFrameState.frame_flags) */
 #define MALPHAS_FRAME_FLAG_PROJECT        16u
+#define MALPHAS_FRAME_FLAG_CLOSE_REQUEST   64u
+#define MALPHAS_FRAME_FLAG_CLOSE_APPROVED 128u
 #define MALPHAS_FRAME_FLAG_CAMERA_WRITTEN 1u
 #define MALPHAS_FRAME_FLAG_SHOW_GUIDES    2u
 #define MALPHAS_FRAME_FLAG_SIM_RUNNING    4u
