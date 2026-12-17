@@ -12,7 +12,8 @@ from test_core import (
     _make_empty_frame, _mock_read_file, _mock_write_file, _test_alloc_pages,
     _test_free_pages, _trk_begin, _trk_end,
 )
-from ui.ui import UIPrimitive
+from ui.ui import UIPrimitive, UI_KIND_GLYPH_MTSDF, UiRect, ui_begin_frame, ui_end_frame
+from workbench.property_names import draw_tree_name
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.commands import (
     CMD_ATTACH_SCENE_COMP, CMD_LOAD_SCENE, CMD_REDO, CMD_RESET_PROPERTIES, CMD_SAVE_SCENE,
@@ -76,6 +77,18 @@ def main() raises:
     var camera = state.selected_entity_id
     assert_true(command(state, frame, CMD_SET_FIELD_F32, cid, 1, 0, 63.123456))
     var cursor = state.undo.cursor
+    # Keep logical pointer targets stable while changing the physical framebuffer.
+    for scale in [Float32(1.25), Float32(1.5), Float32(2), Float32(1)]:
+        frame.dpi_scale = scale
+        frame.fb_width = UInt32(1280 * scale)
+        frame.fb_height = UInt32(720 * scale)
+        send(state, frame, EVENT_POINTER_MOV, 0)
+        click(state, frame, 1180 * scale, 270 * scale)
+        assert_true(state.ui_ctx.input.text_edit.active)
+        send(state, frame, EVENT_KEY, KEY_ESC)
+        assert_true(not state.ui_ctx.input.text_edit.active)
+        assert_equal(_value(state, camera, cid, 1), Float32(63.123456))
+        assert_equal(state.undo.cursor, cursor)
     click(state, frame, 1180, 270)
     assert_true(state.ui_ctx.input.text_edit.active)
     var focus = state.ui_ctx.input.focused_id
@@ -169,6 +182,22 @@ def main() raises:
     assert_equal(_choice(state, light, ids.env_cid, 0), UInt32(2))
     assert_equal(_choice(state, light, ids.env_cid, 8), UInt32(1))
 
+    # Glyph cells must end in three dots before the ID and visibility column.
+    var glyphs = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(mem))
+    for scale in [Float32(1), Float32(1.25), Float32(1.5), Float32(2)]:
+        ui_begin_frame(state.ui_ctx, 1280, 720, scale, glyphs, 256, None, 0, 0)
+        var row = UiRect(0, 0, 220 * scale, 28 * scale)
+        var badge = Float32(155) * scale
+        draw_tree_name(state.ui_ctx, row, 1, badge, "Long rectangular architectural lighting fixture", 0xFFFFFFFF)
+        var count = Int(ui_end_frame(state.ui_ctx))
+        assert_true(count > 3 and count < 40)
+        for k in range(count):
+            var glyph = glyphs[unsafe_offset=k]
+            assert_equal(glyph.kind, UI_KIND_GLYPH_MTSDF)
+            assert_true(glyph.clip_x1 < badge)
+            assert_true(glyph.clip_y1 <= row.y1())
+            if k >= count - 3:
+                assert_equal(glyph.glyph_or_tex_id, UInt32(46 - 32))
     editor_world_destroy(state, _test_free_pages)
     _test_free_pages(mem, 16384 * 64)
     assert_equal(track[], track[unsafe_offset=1])
