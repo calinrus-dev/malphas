@@ -620,15 +620,20 @@ def editor_dispatch_command(
 
     if cmd.kind == CMD_PLAY_TOGGLE:
         if state.mode == EDITOR_MODE_EDIT:
-            _ = pie_enter(state, alloc_fn, free_fn)
+            if not pie_enter(state, alloc_fn, free_fn):
+                return CommandResult.fail()
         else:
             pie_toggle_pause(state)
         return CommandResult.success()
 
     if cmd.kind == CMD_PLAY_STOP:
-        if state.mode != EDITOR_MODE_EDIT:
-            _ = pie_stop(state, alloc_fn, free_fn)
+        if not pie_stop(state, alloc_fn, free_fn):
+            return CommandResult.fail()
         return CommandResult.success()
+
+    if state.mode != EDITOR_MODE_EDIT and (cmd.kind == CMD_SAVE_SCENE or cmd.kind == CMD_LOAD_SCENE):
+        editor_set_status(state, "Stop playback before opening or saving", LOG_WARN)
+        return CommandResult.fail(CMD_ERR_PIE_ACTIVE)
 
     if cmd.kind == CMD_SAVE_SCENE:
         var saved = scene_save_default(state, frame, alloc_fn, free_fn) == VFS_OK

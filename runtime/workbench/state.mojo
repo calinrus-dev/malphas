@@ -29,7 +29,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C7068617309
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C706861730A
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x6869657261726304
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
@@ -347,14 +347,8 @@ struct EditorWorldState(Copyable, Movable):
 
     var pie_snapshot_ptr: UInt64
     var pie_snapshot_cap: UInt64
-    var pie_snapshot_len: UInt64
+    var pie_authored: EcsWorld
     var pie_saved_selected: UInt64
-    var pie_saved_yaw: Float32
-    var pie_saved_pitch: Float32
-    var pie_saved_dist: Float32
-    var pie_saved_tx: Float32
-    var pie_saved_ty: Float32
-    var pie_saved_tz: Float32
     var pie_physics_enabled: UInt32
     var physics: PhysicsWorld
     var audio: MalphasAudioWorld
@@ -477,14 +471,8 @@ struct EditorWorldState(Copyable, Movable):
         self.last_cam = CameraDataGPU.identity()
         self.pie_snapshot_ptr = 0
         self.pie_snapshot_cap = 0
-        self.pie_snapshot_len = 0
+        self.pie_authored = EcsWorld.empty()
         self.pie_saved_selected = INVALID_ENTITY
-        self.pie_saved_yaw = -0.26
-        self.pie_saved_pitch = 0.16
-        self.pie_saved_dist = 6.05
-        self.pie_saved_tx = 0.18
-        self.pie_saved_ty = 1.08
-        self.pie_saved_tz = -0.45
         self.pie_physics_enabled = 1
         self.physics = PhysicsWorld.empty()
         self.audio = MalphasAudioWorld.empty()
