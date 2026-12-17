@@ -107,7 +107,6 @@ int32_t malphas_vk_renderer_begin_frame(void* renderer, uint64_t frame_index, Ma
     return 0;
 }
 
-void* malphas_vk_renderer_ui_buffer_ptr(void* renderer, uint64_t fi) { return renderer ? ((MalphasVkRenderer*)renderer)->buf_ui[fi & 1ULL].mapped : NULL; }
 uint32_t malphas_vk_renderer_ui_capacity(void* renderer) { return renderer ? UI_BUFFER_CAPACITY : 0u; }
 void* malphas_vk_renderer_guides_buffer_ptr(void* renderer) { return renderer ? ((MalphasVkRenderer*)renderer)->buf_guide_readback[0].mapped : NULL; }
 void* malphas_vk_renderer_guides_readback_ptr(void* renderer, uint64_t fi) { return renderer ? ((MalphasVkRenderer*)renderer)->buf_guide_readback[fi & 1ULL].mapped : NULL; }
@@ -717,7 +716,7 @@ int32_t malphas_vk_renderer_draw_frame(
         uint32_t bd_slot = malphas_vk_ui_backdrop_record(r, cb, (uint64_t)r->swap_images[img_idx]);
         res_att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
         r->cmd_begin_rendering(cb, &ri2);
-        UIPushGPU uip = { r->buf_ui[fi].bda, 1.0f / (float)r->width, 1.0f / (float)r->height,
+        UIPushGPU uip = { r->buf_ui[fi].bda + UI_FRAME_HEADER_BYTES, 1.0f / (float)r->width, 1.0f / (float)r->height,
                           frame->mouse_x, frame->mouse_y, frame->dpi_scale > 0.1f ? frame->dpi_scale : 1.0f, bd_slot };
         r->cmd_set_viewport(cb, 0u, 1u, &vp_full);
         r->cmd_set_scissor(cb, 0u, 1u, &sc_full);

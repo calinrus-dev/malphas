@@ -205,6 +205,8 @@ typedef struct BdaBuffer {
 #define FRAMES_IN_FLIGHT     2u
 #define MAX_SWAPCHAIN_IMAGES 8u
 #define UI_BUFFER_CAPACITY   16384u
+/* Keep the scene address ahead of the UI stream, outside Core-owned primitives. */
+#define UI_FRAME_HEADER_BYTES 64u
 #define GUIDE_BUFFER_CAP     65536u
 #define GUIDE_READBACK_CAP   4u
 #define MAX_SCENE_INSTANCES  65536u

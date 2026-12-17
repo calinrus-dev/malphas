@@ -100,6 +100,7 @@ from workbench.state import (
 )
 from workbench.material_menu import draw_property_menu
 from workbench.color_dialog import draw_color_row
+from workbench.material_preview import draw_material_preview
 from workbench.scene_color import COLOR_ALBEDO, COLOR_EMISSION, COLOR_LIGHT
 from workbench.state_fmt import ascii_contains_ci
 from workbench.inspector_values import (
@@ -574,6 +575,8 @@ def draw_inspector_panel(
                 cancel_inspector_text(state)
                 state.mat_picker.open = False
             if not is_col:
+                if cid == cids.material_cid and not state.inspector_input.filtering:
+                    draw_material_preview(state, frame, eid, alloc_fn, free_fn)
                 _draw_component_fields(state, traversal, match_title, frame, eid, cid, cids, alloc_fn, free_fn)
         if cids.material_cid >= 0 and mask256.has(cids.material_cid) and cids.coverage_cid >= 0:
             if not mask256.has(cids.coverage_cid) and not state.inspector_input.changed_only:

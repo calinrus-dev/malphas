@@ -16,7 +16,7 @@ from test_core import (
 from test_skin_runtime import mock_slot_count, mock_describe, mock_set_palette, mock_set_morph_weights
 from workbench.app import editor_world_destroy, editor_world_init
 from workbench.commands import (
-    CMD_ATTACH_SCENE_COMP, CMD_SET_SCENE_CHOICE, CMD_SAVE_SCENE, CMD_LOAD_SCENE,
+    CMD_ATTACH_SCENE_COMP, CMD_SET_MATERIAL_PREVIEW, CMD_SET_SCENE_CHOICE, CMD_SAVE_SCENE, CMD_LOAD_SCENE,
     CMD_SET_FIELD_F32, CMD_RESET_PROPERTIES, CMD_SPAWN_PRIMITIVE, CMD_SRC_HUMAN, CMD_SRC_AGENT, CMD_UNDO, CMD_REDO,
     EditorCommand, editor_dispatch_command,
 )
@@ -143,6 +143,17 @@ def main() raises:
     rhi_sync_frame_inputs(state.ecs, frame)
     assert_equal(draws[unsafe_offset=i].flags, UInt32(0x60204041))
     assert_equal(draws[unsafe_offset=j].flags, UInt32(0x80FF8051))
+    var serial = state.undo.serial
+    for mode in range(4):
+        var preview = EditorCommand.make(CMD_SET_MATERIAL_PREVIEW)
+        preview.arg0 = UInt32(mode)
+        assert_true(editor_dispatch_command(state, frame, preview, _test_alloc_pages, _test_free_pages).ok)
+        assert_equal(state.material_preview, UInt32(mode))
+    assert_true(not tool(state, frame, String('{"tool":"set_material_preview","mode":4}')))
+    assert_equal(state.material_preview, UInt32(3))
+    assert_true(tool(state, frame, String('{"tool":"set_material_preview","mode":0}')))
+    assert_equal(state.material_preview, UInt32(0))
+    assert_equal(state.undo.serial, serial)
     table.surface_bytes -= 1
     mask[unsafe_offset=i // 32] = 0
     rhi_sync_frame_inputs(state.ecs, frame)
