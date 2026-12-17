@@ -16,6 +16,7 @@ from scene.scene_components import (
     SceneCompIds, SceneLight, SceneCamera, SceneEnvironment, PbrMaterial, LIGHT_KIND_POINT,
 )
 from workbench.property_names import field_named
+from scene.scene_components import rhi_lookup_scene_comp_ids
 
 
 def choice_count(cid: Int, ids: SceneCompIds, fd: FieldDesc) -> Int:
@@ -179,6 +180,12 @@ def inspector_write_field_f32(
     var addr = field_address(world, eid, comp_id, fd)
     if addr == 0:
         return False
+    if comp_id >= 8:
+        var scene = rhi_lookup_scene_comp_ids(world)
+        if comp_id == scene.material_cid:
+            var domain = numeric_range(comp_id, scene, fd)
+            if new_val < domain.low or new_val > domain.high:
+                return False
     var value = max(new_val, Float32(0.08)) if comp_id == 3 and field_idx < 3 else new_val
     Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(addr))[] = value
     mark_field_dirty(world, eid, comp_id)

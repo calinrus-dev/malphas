@@ -559,6 +559,11 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
         }
 
         float3 N_geom = N;
+        InstanceSurface* surface = instance_surface(pc.bda_sirius_globals, entity_id);
+        float uv_scale = surface_uv_scale(surface);
+        surf_uv *= uv_scale;
+        duv_dx *= uv_scale;
+        duv_dy *= uv_scale;
         GpuMaterial32 mat = load_pbr_material(material_id);
         if (has_g && pc.bda_sirius_globals[0].bda_materials != 0ULL) {
             uint mcnt = max(pc.bda_sirius_globals[0].pad.x, 1u);
@@ -586,7 +591,7 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
         }
 
         float3 cam_pos = (pc.bda_camera != nullptr) ? pc.bda_camera->cam_local_m : float3(0.0f, 2.5f, 6.5f);
-        mat.albedo = instance_albedo(pc.bda_sirius_globals, entity_id, mat.albedo);
+        apply_surface(surface, mat);
         float  cam_z = max(length(P - cam_pos), 0.01f);
         uint gi_slot   = (has_g && pc.sirius_guiding_enabled != 0u) ? pc.bda_sirius_globals[0].staging_count : 0xFFFFFFFFu;
         uint spec_slot = (ext_bda != 0ULL && mat.roughness <= 0.65f) ? ext[0].spec_tex_slot : 0xFFFFFFFFu;
@@ -608,6 +613,7 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
 
         float sun_vis = (sao_valid > 0.5f) ? sao_sample.x : ((dot(N_geom, sun) > 0.0f) ? 1.0f : 0.0f);
         float ao = (sao_valid > 0.5f) ? sao_sample.y : 1.0f;
+        if (surface != nullptr) ao = lerp(1.0f, ao, saturate(surface[0].ao_strength));
         float ao_diff = lerp(0.28f, 1.0f, ao);
         float3 sun_rad = SUN_RADIANCE * lh.sun_intensity;
         float3 hdr = eval_ggx_direct(N, V, sun, mat.albedo, mat.roughness, mat.metallic, sun_rad * sun_vis);
@@ -666,6 +672,13 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
             }
         }
 
+        if (surface != nullptr && surface[0].clearcoat > 0.0f) {
+            // Fixed smooth dielectric layer. Attenuate the base by its Fresnel reflectance.
+            float weight = saturate(surface[0].clearcoat);
+            float fresnel = 0.04f + 0.96f * pow(1.0f - ndv, 5.0f);
+            float3 coat = eval_ggx_direct(N, V, sun, float3(0.0f), 0.12f, 0.0f, sun_rad * sun_vis);
+            hdr = hdr * (1.0f - weight * fresnel) + weight * (coat + env_refl * fresnel * amb_scale);
+        }
         hdr += mat.emissive;
         if (lh.fog_density > 1e-5f) {
             float cam_d = length(P - cam_pos);

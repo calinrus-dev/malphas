@@ -164,6 +164,8 @@ float3 trace_specular_ray_rt(float3 ro, float3 rd, float3 sun, float sun_scale, 
                 huv = attrs[idxs[tb]].uv * b0 + attrs[idxs[tb + 1u]].uv * b.x + attrs[idxs[tb + 2u]].uv * b.y;
             }
         }
+        InstanceSurface* hit_surface = instance_surface(spc.bda_sirius_globals, hm.entity_id);
+        huv *= surface_uv_scale(hit_surface);
         float3 alb = float3(0.68f, 0.70f, 0.74f);
         float3 em  = float3(0.0f, 0.0f, 0.0f);
         if (spc.bda_sirius_globals != nullptr && spc.bda_sirius_globals[0].bda_materials != 0ULL) {
@@ -180,7 +182,7 @@ float3 trace_specular_ray_rt(float3 ro, float3 rd, float3 sun, float sun_scale, 
                 alb = resolve_albedo(alb, tex_alb, ti.flags);
             }
         }
-        alb = instance_albedo(spc.bda_sirius_globals, hm.entity_id, alb);
+        apply_surface_color(hit_surface, alb, em);
         float nds = max(dot(hn, sun), 0.0f);
         float svis = (nds > 0.02f) ? (spec_sun_visible(hp + hn * 0.03f, sun) ? 1.0f : 0.0f) : 0.0f;
         float3 cache_rad = float3(0.0f, 0.0f, 0.0f);
@@ -273,6 +275,8 @@ void cs_specular_trace(uint3 tid : SV_DispatchThreadID) {
         return;
     }
 
+    InstanceSurface* surface = instance_surface(spc.bda_sirius_globals, vis.x);
+    suv *= surface_uv_scale(surface);
     // Load material roughness & normal map to enforce roughness <= 0.65 gate
     uint material_id = (vis.y >> 22u) & 0x3FFu;
     if (material_id == 0u) material_id = raw_id;
@@ -297,6 +301,7 @@ void cs_specular_trace(uint3 tid : SV_DispatchThreadID) {
         }
     }
 
+    roughness = surface_roughness(surface, roughness);
     if (roughness > 0.65f) {
         g_storage_images[NonUniformResourceIndex(spc.dst_img_slot)][int2(tid.xy)] = float4(0.0f, 0.0f, 0.0f, 0.0f);
         return;
