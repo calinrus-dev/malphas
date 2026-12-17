@@ -140,8 +140,7 @@ def main() raises:
     send(state, frame, EVENT_KEY, 89, 0, 0, MOD_CTRL)
     assert_equal(tree_parent(state.ecs, second), root)
     assert_true(not editor_dispatch_command(state, frame, EditorCommand.make(CMD_UNGROUP), _test_alloc_pages, _test_free_pages).ok)
-    # Fresh mesh primitives start outside hierarchy waves. Grouping adds
-    # hierarchy support without replacing handles or GPU slots.
+    # Grouping sibling meshes preserves handles and GPU slots.
     var spawn = EditorCommand.make(CMD_SPAWN_PRIMITIVE)
     spawn.arg0 = PRIM_CUBE
     assert_true(editor_dispatch_command(state, frame, spawn, _test_alloc_pages, _test_free_pages).ok)

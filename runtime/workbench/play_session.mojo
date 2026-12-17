@@ -7,7 +7,7 @@ from ecs.slab import (
     COL_LOCAL_X, COL_WORLD_X, COL_WORLD_Y, COL_WORLD_Z,
     COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z,
     COL_VEL_X, COL_VEL_Y, COL_VEL_Z,
-    COMP_RENDER, COMP_VELOCITY, COMP_DISABLED, COMP_PREFAB, COMP_TRANSFORM, COMP_WORLD,
+    COMP_RENDER, COMP_VELOCITY, COMP_DISABLED, COMP_PREFAB, COMP_TRANSFORM, COMP_WORLD, COMP_HIERARCHY,
     slab_col_f32, slab_has_col, slab_header,
 )
 from ecs.world import (
@@ -388,9 +388,9 @@ def scene_create_empty(
         ecs_world_destroy(incoming, free_fn)
         return False
     var root = ecs_spawn_archetype(
-        incoming, alloc_fn, free_fn, COMP_TRANSFORM | COMP_WORLD, 0, INVALID_ENTITY, 0, 0, 0,
+        incoming, alloc_fn, free_fn, COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY, 0, INVALID_ENTITY, 0, 0, 0,
     )
-    if root == INVALID_ENTITY:
+    if root == INVALID_ENTITY or incoming.wave_slots()[unsafe_offset=Int(entity_index(root))] == 0:
         ecs_world_destroy(incoming, free_fn)
         return False
     incoming.root_entity_id = root

@@ -1,6 +1,6 @@
 """Exercise real Workbench input, history and the in-memory scene archive."""
 
-from std.testing import assert_equal, assert_true
+from std.testing import assert_almost_equal, assert_equal, assert_true
 from abi.host import (
     EVENT_KEY, EVENT_TEXT_CHAR, KEY_ENTER, MOD_SHIFT, FRAME_FLAG_SCENE_WRITTEN,
     KEY_ESC, MOD_CTRL, VK_CAP_REBAR, FrameState,
@@ -9,7 +9,8 @@ from abi.host import (
 from ecs.archetype import INVALID_ENTITY
 from ecs.slab import COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD, COMP_DATA
 from ecs.world import ecs_get_telemetry, ecs_set_local_pos, ecs_step_simulation
-from scene.scene_components import PRIM_CUBE, PRIM_CAMERA, PRIM_SPOT_LIGHT, rhi_lookup_scene_comp_ids
+from scene.scene_components import PRIM_EMPTY_GROUP, PRIM_PLANE, PRIM_CUBE, PRIM_CAMERA, PRIM_SPOT_LIGHT, rhi_lookup_scene_comp_ids
+from workbench.hierarchy_move import tree_parent, can_reparent
 from workbench.inspector import inspector_read_field_f32
 from test_core import (
     _make_empty_frame, _mock_read_file, _mock_write_file, _test_alloc_pages,
@@ -21,7 +22,7 @@ from workbench.app import editor_world_destroy, editor_world_init, step_workbenc
 from workbench.commands import (
     CMD_SET_TRANSFORM, CMD_SET_SIRIUS_GI, CMD_FLAG_HAS_X, CMD_UNDO, CMD_REDO, CMD_SRC_HUMAN,
     CMD_SPAWN_CHILD, CMD_SPAWN_PRIMITIVE, CMD_TOGGLE_DATA, CMD_SET_CAMERA, CMD_FLAG_HAS_Z, CMD_SET_FIELD_F32,
-    CMD_NEW_SCENE, CMD_PLAY_TOGGLE, CMD_PLAY_STOP,
+    CMD_NEW_SCENE, CMD_PLAY_TOGGLE, CMD_PLAY_STOP, CMD_GROUP, CMD_SPAWN, CMD_FLAG_HAS_Y,
     CMD_DELETE, CMD_LOAD_SCENE, CMD_SAVE_SCENE, CMD_SRC_AGENT, EditorCommand, editor_dispatch_command,
 )
 from workbench.documents import (
@@ -250,6 +251,67 @@ def check_new_scene() raises:
     _ = io.audio_table_ptr
 
 
+def check_primitive_parent(empty: Bool) raises:
+    var s = EditorWorldState()
+    assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
+    var f = _make_empty_frame()
+    var io = HostIoTable(read_mem, save_mem, 0, 0)
+    f.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    if empty:
+        assert_true(command(s, f, CMD_NEW_SCENE))
+        assert_true(command(s, f, CMD_SPAWN))
+    var root = s.ecs.root_entity_id
+    var sibling = s.selected_entity_id
+    assert_true(command(s, f, CMD_SET_TRANSFORM, 3))
+    var root_pos = ecs_get_telemetry(s.ecs, root)
+    s.meshes.begin_pack()
+    assert_true(s.meshes.bind(PRIM_CUBE, 0, 2, -0.5))
+    assert_true(s.meshes.bind(PRIM_PLANE, 1, 2, -0.5))
+    var cmd = EditorCommand.make(CMD_SPAWN_PRIMITIVE)
+    cmd.flags = CMD_FLAG_HAS_X | CMD_FLAG_HAS_Y | CMD_FLAG_HAS_Z
+    cmd.f0 = 5
+    cmd.f1 = 2
+    cmd.f2 = -1
+    for kind in [PRIM_CUBE, PRIM_SPOT_LIGHT, PRIM_CAMERA, PRIM_EMPTY_GROUP, PRIM_PLANE]:
+        cmd.arg0 = kind
+        assert_true(editor_dispatch_command(s, f, cmd, _test_alloc_pages, _test_free_pages).ok)
+        var eid = s.selected_entity_id
+        var p = ecs_get_telemetry(s.ecs, eid)
+        assert_equal(tree_parent(s.ecs, eid), root)
+        assert_true(can_reparent(s, eid, sibling))
+        assert_almost_equal(p.world_x, cmd.f0 + root_pos.local_x, atol=1e-5)
+        assert_almost_equal(p.world_y, cmd.f1 + root_pos.local_y, atol=1e-5)
+        assert_almost_equal(p.world_z, cmd.f2 + root_pos.local_z, atol=1e-5)
+    var plane = s.selected_entity_id
+    var sy: Float32 = 0
+    assert_true(inspector_read_field_f32(s.ecs, plane, 3, 1, sy))
+    assert_equal(sy, Float32(0.08))
+    assert_true(s.tree_selection.reserve(2, _test_alloc_pages, _test_free_pages))
+    s.tree_selection.primary = plane
+    s.tree_selection.count = 2
+    s.tree_selection.ids()[] = plane
+    s.tree_selection.ids()[unsafe_offset=1] = sibling
+    assert_true(command(s, f, CMD_GROUP))
+    var group = s.selected_entity_id
+    assert_true(command(s, f, CMD_UNDO))
+    assert_equal(tree_parent(s.ecs, plane), root)
+    assert_true(command(s, f, CMD_REDO))
+    file(s, f, FILE_SAVE_AS, 65)
+    file(s, f, FILE_OPEN, 65)
+    assert_equal(tree_parent(s.ecs, plane), group)
+    assert_equal(tree_parent(s.ecs, sibling), group)
+    assert_equal(tree_parent(s.ecs, group), root)
+    assert_equal(s.ecs.root_entity_id, root)
+    var pose = ecs_get_telemetry(s.ecs, plane)
+    assert_almost_equal(pose.world_x, cmd.f0 + root_pos.local_x, atol=1e-5)
+    assert_almost_equal(pose.world_y, cmd.f1 + root_pos.local_y, atol=1e-5)
+    assert_almost_equal(pose.world_z, cmd.f2 + root_pos.local_z, atol=1e-5)
+    assert_true(inspector_read_field_f32(s.ecs, plane, 3, 1, sy))
+    assert_equal(sy, Float32(0.08))
+    editor_world_destroy(s, _test_free_pages)
+    _ = io.audio_table_ptr
+
+
 def check_named_history() raises:
     var trk = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=_trk_addr())
     var s = EditorWorldState()
@@ -308,6 +370,8 @@ def main() raises:
     var track = _trk_begin()
     check_round_trip()
     check_new_scene()
+    check_primitive_parent(False)
+    check_primitive_parent(True)
     check_named_history()
     check_checkpoint_capacity()
     var state = EditorWorldState()
