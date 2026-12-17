@@ -15,6 +15,7 @@ from scene.scene_components import (
 )
 from anim_runtime.skin_anim_graph import (
     SKIN_BONE_AUTO, SKIN_IK_LOOK_AT, SKIN_IK_TWO_BONE, SkinChannel, SkinGraphSlot, skin_graph_step,
+    skin_graph_init_default_fsm,
 )
 from anim_runtime.skin_runtime import (
     SkinRuntime,
@@ -406,6 +407,31 @@ def test_loop_exit_overshoot() raises:
     _check_loop_exit(0.98, 0.04, 1.0, 1, 1, 0.02)
     _check_loop_exit(0.98, 2.04, 1.0, 1, 1, 0.02)
     _check_loop_exit(0.625, 0.5, 0.75, 1, 1, 0.125)
+
+
+def test_default_clip_triggers() raises:
+    var clips = Array[AnimClipDesc, 16](fill=AnimClipDesc(0, 0, 0, 0, 0, 1.0, 1))
+    var skin = SkinDesc.zero()
+    skin.clips_ptr = UInt64(Int(clips.unsafe_ptr()))
+    var g = SkinGraphSlot()
+    g.fsm_enabled = 1
+    for count in [7, 16]:
+        skin.clip_count = UInt32(count)
+        skin_graph_init_default_fsm(g, skin.clip_count)
+        # Jump to the last clip first, then return to zero and visit every clip.
+        for i in range(-1, count):
+            var target = count - 1 if i < 0 else i
+            g.fsm.trigger(UInt32(target))
+            skin_graph_step(g, skin, 0.016, 1.0)
+            assert_equal(g.fsm.current_state, target)
+            assert_equal(g.fsm.blend_duration_s, Float32(0.25))
+        assert_equal(g.fsm.add_transition(count - 1, 2, 1, 0.5), 0)
+        for trigger in [1, count]:
+            g.fsm.trigger(UInt32(trigger))
+            skin_graph_step(g, skin, 0.016, 1.0)
+            assert_equal(g.fsm.current_state, 2)
+            assert_equal(g.fsm.blend_duration_s, Float32(0.5))
+    _ = clips.unsafe_ptr()
 
 
 def test_skin_runtime_fsm_layer_and_ik() raises:
