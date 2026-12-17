@@ -114,7 +114,7 @@ def _run_cam_indoor(
         "p95_gpu_ms": float(summary[7]), "p99_gpu_ms": float(summary[8]),
         "low1_gpu_ms": float(summary[9]), "avg_gpu_fps": float(summary[10]),
         "low1_gpu_fps": float(summary[11]), "vram_used_mib": float(tel[1]),
-        "meshes": meshes, "mats": mats, "insts": insts, "tris": tris,
+        "meshes": meshes, "mats": mats, "insts": insts, "tris": tris, "swarm": int(tel[8]),
     }
 
 

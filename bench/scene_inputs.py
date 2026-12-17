@@ -32,31 +32,72 @@ def check_sponza(path):
     return _check_pack(path, "sponza2022", 28, 405, {}, SPONZA_BLEND)
 
 
+def _reader(path, stream, require):
+    header = stream.read(mb.MPAK_HEADER_BYTES)
+    require(len(header) == mb.MPAK_HEADER_BYTES, "header missing")
+    magic, version, _, count, _, toc, _, size, checksum, _ = struct.unpack("<QIIIIQQQQQ", header)
+    require(magic == mb.MPAK_MAGIC and version == mb.MPAK_VERSION and
+            size == path.stat().st_size and toc + count * mb.MPAK_TOC_ENTRY_BYTES == size, "invalid header")
+    stream.seek(toc)
+    raw = stream.read()
+    require(mb.fnv1a_64(raw) == checksum, "invalid table checksum")
+    entries = {key: (off, length, kind) for key, off, length, kind, _ in struct.iter_unpack("<QQQII", raw)}
+    require(len(entries) == count, "duplicate entry")
+
+    def entry(name, kind, length, *, prefix=False):
+        start, n, tag = entries.get(mb.fnv1a_64(name.encode()), (0, 0, 0))
+        valid_size = (n > 0) if length is None else (n >= length if prefix else n == length)
+        require(tag == kind and mb.MPAK_HEADER_BYTES <= start and start+n <= toc and valid_size,
+                f"missing or invalid {name}")
+        if length is not None:
+            stream.seek(start)
+            return stream.read(length)
+
+    return entry
+
+
+def inventory(path, instance_count):
+    """Count packed resources separately from effective MINST references, before culling."""
+    def require(ok, detail):
+        if not ok:
+            raise RuntimeError(f"{path.name} inventory error: {detail}")
+
+    with path.open("rb") as stream:
+        entry = _reader(path, stream, require)
+        header = entry("manifest.mbak", mb.MPAK_KIND_MANIFEST, 64)
+        magic, version, meshes, materials = struct.unpack_from("<QIII", header)
+        require(magic == mb.MBAK_MAGIC and version == mb.ASSET_VERSION and
+                0 < meshes <= mb.MAX_MESH_ASSETS and 0 < materials <= mb.MAX_GPU_MATERIALS, "manifest")
+        table = entry("materials.mmat", mb.MPAK_KIND_MMAT, 32 + 32*materials)
+        require(struct.unpack_from("<QII", table) == (mb.MMAT_MAGIC, mb.ASSET_VERSION, materials), "materials")
+        triangles = []
+        for i in range(meshes):
+            data = entry(f"mesh/{i}.mmesh", mb.MPAK_KIND_MMESH, 64, prefix=True)
+            magic, version, _, vertices, indices = struct.unpack_from("<QIIII", data)
+            require(magic == mb.MMSH_MAGIC and version == mb.ASSET_VERSION and
+                    vertices > 0 and indices > 0 and indices % 3 == 0, f"mesh {i}")
+            triangles.append(indices // 3)
+        data = entry("instances.minst", mb.MPAK_KIND_MINST, 32 + 64*instance_count)
+        require(struct.unpack_from("<QII", data) == (mb.MINST_MAGIC, mb.ASSET_VERSION, instance_count), "instances")
+        mesh_ids, material_ids = set(), set()
+        total = 0
+        for mesh, material in struct.iter_unpack("<48xII8x", data[32:]):
+            require(mesh < meshes and 0 < material <= materials, "instance references a reserve slot")
+            mesh_ids.add(mesh)
+            material_ids.add(material)
+            total += triangles[mesh]
+        return dict(packed_meshes=meshes, packed_materials=materials, packed_triangles=sum(triangles),
+                    instances=instance_count, referenced_meshes=len(mesh_ids), referenced_materials=len(material_ids),
+                    instanced_triangles=total)
+
+
 def _check_pack(path, scene, material_count, instance_count, masks, blends):
     def require(ok, detail):
         if not ok:
             raise RuntimeError(f"{scene} {detail}. Rebuild with python3 scripts/fetch_{scene}.py --bake")
 
     with path.open("rb") as stream:
-        header = stream.read(mb.MPAK_HEADER_BYTES)
-        require(len(header) == mb.MPAK_HEADER_BYTES, "header missing")
-        magic, version, _, count, _, toc, _, size, checksum, _ = struct.unpack("<QIIIIQQQQQ", header)
-        require(magic == mb.MPAK_MAGIC and version == mb.MPAK_VERSION and
-                size == path.stat().st_size and toc + count * mb.MPAK_TOC_ENTRY_BYTES == size, "invalid header")
-        stream.seek(toc)
-        raw = stream.read()
-        require(mb.fnv1a_64(raw) == checksum, "invalid table checksum")
-        entries = {key: (off, length, kind) for key, off, length, kind, _ in struct.iter_unpack("<QQQII", raw)}
-        require(len(entries) == count, "duplicate entry")
-
-        def entry(name, kind, length):
-            start, n, tag = entries.get(mb.fnv1a_64(name.encode()), (0, 0, 0))
-            require(tag == kind and mb.MPAK_HEADER_BYTES <= start and start+n <= toc and
-                    (n == length if length else n > 0), f"missing or invalid {name}")
-            if length is not None:
-                stream.seek(start)
-                return stream.read(length)
-
+        entry = _reader(path, stream, require)
         flags = struct.unpack(f"<{material_count}I", entry("materials_flags.bin", mb.MPAK_KIND_MAT_FLAGS, material_count*4))
         masked = {i for i, word in enumerate(flags) if word & mb.MAT_FLAG_ALPHA_MASK}
         require(masked == masks.keys(), "MASK material list changed")

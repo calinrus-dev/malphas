@@ -13,6 +13,7 @@ import tempfile
 import run_bistro_bench as bistro
 import run_sponza2022_bench as sponza
 import run_zeroday_bench as hall
+from scene_inputs import inventory
 
 ROOT = bistro.ROOT
 PAL = ROOT / "build/verify/pal_posix"
@@ -77,6 +78,20 @@ def check_scene(row):
         raise RuntimeError(f"Unexpected {row['scene_id']} workload: {profile}")
 
 
+def check_inventory(row, packed):
+    geom = row.get("scene", row)
+    scene = row["scene_id"]
+    extra = (geom["meshes"] - packed["packed_meshes"], geom["mats"] - packed["packed_materials"])
+    expected = (2, 2) if scene == "emissive" else (0, 0)
+    if (extra != expected or row["swarm"] != 0 or geom["insts"] != packed["instances"]
+            or geom["tris"] != packed["packed_triangles"]
+            or packed["instanced_triangles"] != (11896 if scene == "emissive" else geom["tris"])
+            or packed["referenced_meshes"] != packed["packed_meshes"]
+            or packed["referenced_materials"] != packed["packed_materials"]):
+        raise RuntimeError(f"Unexpected {scene} resource usage: {packed}, reserve={extra}, swarm={row['swarm']}")
+    return dict(packed, reserve_meshes=extra[0], reserve_materials=extra[1], swarm=row["swarm"])
+
+
 def report_lines(report, scene):
     """Show the actual process means in trial order next to their median and tails."""
     lines = [
@@ -102,15 +117,17 @@ def write_reports(report):
     for scene, (title, path) in titles.items():
         first = next(r for r in report["samples"] if r["scene_id"] == scene)
         pack = SCENES[scene][0].relative_to(ROOT)
-        geom = first.get("scene", first)
+        resources = report["resources"][scene]
         lines = [
             f"# {title} — headless Vulkan",
             "",
             f"{report['utc'][:10]} UTC · {first['gpu']} · {first['width']} × {first['height']} · {report['host']}",
             "",
-            f"{geom['insts']:,} packed instances. The loaded pool has {geom['meshes']:,} meshes, "
-            f"{geom['tris']:,} triangles and {geom['mats']} materials. Automatic exposure. "
-            "Player lights and swarm disabled. SDF uses analytic proxies.",
+            f"{resources['instances']:,} instances reference {resources['referenced_meshes']:,} packed meshes and "
+            f"{resources['referenced_materials']} materials. The meshes contain {resources['packed_triangles']:,} triangles. "
+            f"Counting every instance gives {resources['instanced_triangles']:,} triangles before culling. "
+            f"The loaded pool adds {resources['reserve_meshes']} reserve meshes and {resources['reserve_materials']} reserve materials. "
+            "Automatic exposure. Player lights and swarm disabled. SDF uses analytic proxies.",
             "",
             f"Median of {report['trials']} runs per camera and path. Each run measured {report['frames']} frames "
             f"after {report['warmup']} warmup frames. All times are milliseconds. GPU sums timed passes. "
@@ -126,8 +143,8 @@ def write_reports(report):
             lines.extend(["", "The four BLEND decal instances account for 8,140 of the packed triangles. "
                           f"The live Vose table indexed {first['emissive_triangles']:,} light bulb triangles."])
         else:
-            lines.extend(["", "The synthetic source contains four meshes and eight materials. "
-                          "The loaded pool includes additional studio resources."])
+            lines.extend(["", "The four source meshes include shared emitters. "
+                          "The studio reserves are unused by the packed instances."])
         lines.extend(["", f"Pack SHA-256 `{report['sha256'][str(pack)]}`.", "",
                       "Reproduce with `pixi run bench-scenes --write-md` after [scene preparation](SCENES.md). "
                       "Earlier partial RT timings are withdrawn.", ""])
@@ -148,6 +165,9 @@ def run(args):
     exterior = bistro.check_bistro(SCENES["bistro"][0])
     atrium = sponza.check_sponza(SCENES["sponza"][0])
     hashes = fingerprint()
+    instance_counts = {"bistro": 1591, "sponza": 405, "emissive": 141}
+    inputs = {key: inventory(scene[0], instance_counts[key]) for key, scene in SCENES.items()}
+    resources = {}
     rows = []
     scenes = list(SCENES)
     rt = None
@@ -168,6 +188,7 @@ def run(args):
                     if rows and row["exposure"] != rows[0]["exposure"]:
                         raise RuntimeError("Exposure changed between samples")
                     check_scene(row)
+                    resources[scene] = check_inventory(row, inputs[scene])
                     if row["rt_enabled"] != (0 if disable_rt else rt):
                         raise RuntimeError(f"Rendering path changed for {scene}")
                     rows.append(dict(row, trial=trial + 1))
@@ -176,7 +197,7 @@ def run(args):
         raise RuntimeError("Scene, shaders or executables changed during measurement")
     report = dict(utc=datetime.now(timezone.utc).isoformat(), host=platform.platform(), trials=args.trials,
                   warmup=args.warmup, frames=args.frames, exposure=rows[0]["exposure"],
-                  sha256=hashes, bistro_masks=exterior["mask"], bistro_transmission=exterior["transmission"],
+                  resources=resources, sha256=hashes, bistro_masks=exterior["mask"], bistro_transmission=exterior["transmission"],
                   blend={"bistro": exterior["blend"], "sponza": atrium["blend"]}, samples=rows, medians=summary)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.out.parent) as tmp:
