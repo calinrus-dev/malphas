@@ -15,10 +15,10 @@ from scene.scene_components import PRIM_EMPTY_GROUP, PRIM_PLANE, PRIM_CUBE, PRIM
 from workbench.hierarchy_move import tree_parent, can_reparent
 from workbench.inspector import inspector_read_field_f32
 from test_core import (
-    _make_empty_frame, _mock_read_file, _mock_write_file, _test_alloc_pages,
+    _buf_contains, _make_empty_frame, _mock_read_file, _mock_write_file, _test_alloc_pages,
     _test_free_pages, _trk_begin, _trk_end, _trk_addr,
 )
-from ui.ui import UIPrimitive
+from ui.ui import UIPrimitive, UI_KIND_GLYPH_MTSDF, UiRect, ui_begin_frame, ui_end_frame
 from workbench.ai_bridge import ai_execute_tool_json
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.commands import (
@@ -28,7 +28,7 @@ from workbench.commands import (
     CMD_DELETE, CMD_LOAD_SCENE, CMD_SAVE_SCENE, CMD_SRC_AGENT, EditorCommand, editor_dispatch_command,
 )
 from workbench.documents import (
-    document_can_close, document_dirty, valid_scene_name, FILE_CONFIRM,
+    document_can_close, document_dirty, draw_document_name, valid_scene_name, FILE_CONFIRM,
     FILE_SAVE_AS, FILE_OPEN, FILE_PROJECT, begin_file_dialog, submit_filename,
 )
 from abi.host import FRAME_FLAG_PROJECT
@@ -455,9 +455,30 @@ def probe_tick(world: UInt64, keys: UInt64, dt: UInt32, layout: UInt64) abi("C")
     return 0
 
 
+def expect_document(mut s: EditorWorldState, f: FrameState, text: StaticString, width: Float32 = 360) raises:
+    var mem = _test_alloc_pages(128 * 64, 64).value()
+    var cells = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(mem))
+    ui_begin_frame(s.ui_ctx, 800, 480, 1, cells, 128, None, 0, 0)
+    _ = draw_document_name(s, f, UiRect(0, 0, width, 28))
+    var count = Int(ui_end_frame(s.ui_ctx))
+    # The test atlas emits one glyph per printable non-space character.
+    var title = Array[UInt8, 129](fill=0)
+    var n = 0
+    for i in range(count):
+        var glyph = cells[unsafe_offset=i]
+        if glyph.kind != UI_KIND_GLYPH_MTSDF: continue
+        assert_true(glyph.clip_x1 <= width)
+        title[n] = UInt8(glyph.glyph_or_tex_id + 32)
+        n += 1
+    assert_true(_buf_contains(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(title.unsafe_ptr())), text))
+    _ = title.unsafe_ptr()
+    _test_free_pages(mem, 128 * 64)
+
+
 def check_project_play(mut s: EditorWorldState, mut f: FrameState, base: HostIoTable) raises:
     var root = Array[UInt8, 2](fill=0)
     root[0] = 65
+    expect_document(s, f, "A/A.msceneDataonly")
     var tick: SystemsTick = probe_tick
     var io = ProjectIo(base, UInt64(Int(root.unsafe_ptr())), Pointer(to=tick).unsafe_bitcast[UInt64]()[],
                        1, 0, StaticTuple[UInt8, 80](fill=0))
@@ -466,11 +487,14 @@ def check_project_play(mut s: EditorWorldState, mut f: FrameState, base: HostIoT
     f.frame_flags |= FRAME_FLAG_PROJECT
     f.frame_index = 1
     sync_project(s, f, _test_alloc_pages, _test_free_pages)
+    expect_document(s, f, "Systemsready")
     assert_true(command(s, f, CMD_PLAY_TOGGLE))
     root[0] = 66
+    expect_document(s, f, "Dataonly")
     tick_project(s, f)
     assert_equal(x_pos(s), Float32(7))
     root[0] = 65
+    expect_document(s, f, "Systemsactive")
     tick_project(s, f)
     assert_equal(x_pos(s), Float32(17))
     for failure in [-1, -2]:
@@ -481,10 +505,17 @@ def check_project_play(mut s: EditorWorldState, mut f: FrameState, base: HostIoT
         assert_equal(s.log_total, before + 2)
         sync_project(s, f, _test_alloc_pages, _test_free_pages)
         assert_equal(s.log_total, before + 2)
+        expect_document(s, f, "Lastgoodbuild")
+    io.tick = 0
+    expect_document(s, f, "Systemsfailed")
     assert_true(command(s, f, CMD_PLAY_STOP))
     assert_equal(x_pos(s), Float32(7))
     f.frame_flags &= ~FRAME_FLAG_PROJECT
     f.io_table_ptr = previous
+    assert_true(command(s, f, CMD_SET_TRANSFORM, 8))
+    expect_document(s, f, "A/A.mscene*Dataonly")
+    expect_document(s, f, "*Dataonly", 140)
+    assert_true(command(s, f, CMD_UNDO))
     _ = root.unsafe_ptr()
     _ = Pointer(to=io)
 
@@ -610,6 +641,7 @@ def check_recent_projects() raises:
         assert_equal(s.recent_projects.count, 4)
         var expected = UInt8(69 if h == 480 else 67)
         assert_equal(s.document.project.root[0], expected)
+        expect_document(s, f, StaticString("E/A.mscene") if h == 480 else StaticString("C/A.mscene"))
         assert_equal(s.recent_projects.folders[0].path[0], expected)
         if h == 480: editor_world_destroy(s, _test_free_pages)
 
