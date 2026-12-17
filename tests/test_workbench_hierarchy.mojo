@@ -2,7 +2,7 @@
 
 from std.testing import assert_almost_equal, assert_equal, assert_true
 from abi.host import (
-    EVENT_KEY, EVENT_POINTER_BTN, EVENT_POINTER_MOV, EVENT_TEXT_CHAR, KEY_DOWN, KEY_END, KEY_HOME,
+    EVENT_KEY, EVENT_POINTER_BTN, EVENT_POINTER_MOV, EVENT_TEXT_CHAR, KEY_DOWN, KEY_END, KEY_ESC, KEY_HOME,
     KEY_LEFT, KEY_RIGHT, KEY_UP, MOD_CTRL, MOD_SHIFT, MOUSE_LEFT, MOUSE_RIGHT, MOUSE_RELEASE_BIT, VK_CAP_REBAR,
     FrameState, InputEvent, VkCaps,
 )
@@ -269,6 +269,19 @@ def main() raises:
         _ = events.unsafe_ptr()
 
     var count_before = state.ecs.alive_entity_count
+    # File > Create is a chooser. N is the separate immediate prefab command.
+    tap(state, frame, 32, 20)
+    assert_equal(state.app_menu_open, UInt32(1))
+    tap(state, frame, 76, 214)
+    assert_equal(state.create_menu_open, UInt32(1))
+    assert_equal(state.ecs.alive_entity_count, count_before)
+    send(state, frame, EVENT_KEY, KEY_ESC)
+    assert_equal(state.create_menu_open, UInt32(0))
+    send(state, frame, EVENT_KEY, 78)
+    assert_equal(state.ecs.alive_entity_count, count_before + 1)
+    assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_UNDO), _test_alloc_pages, _test_free_pages).ok)
+    assert_equal(state.ecs.alive_entity_count, count_before)
+
     tap(state, frame, 125, 55)
     assert_equal(state.create_menu_open, UInt32(1))
     tap(state, frame, 220, 90)

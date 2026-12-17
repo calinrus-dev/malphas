@@ -144,7 +144,7 @@ def draw_app_file_menu(
         state.cmd_palette_len = 0
         state.layout_dirty = 1
     iy += ih
-    if ui_context_menu_item(state.ui_ctx, ui_id("app_create"), UiRect(ix, iy, iw, ih), String("Create Entity..."), String("N"), ICON_CUBE):
+    if ui_context_menu_item(state.ui_ctx, ui_id("app_create"), UiRect(ix, iy, iw, ih), String("Create Entity..."), String(""), ICON_CUBE):
         state.app_menu_open = 0
         state.create_menu_open = 1
         state.layout_dirty = 1
