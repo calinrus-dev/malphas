@@ -620,15 +620,14 @@ def editor_dispatch_command(
 
     if cmd.kind == CMD_PLAY_TOGGLE:
         if state.mode == EDITOR_MODE_EDIT:
-            if not pie_enter(state, alloc_fn, free_fn):
-                return CommandResult.fail(CMD_ERR_FAILED)
+            _ = pie_enter(state, alloc_fn, free_fn)
         else:
             pie_toggle_pause(state)
         return CommandResult.success()
 
     if cmd.kind == CMD_PLAY_STOP:
-        if state.mode != EDITOR_MODE_EDIT and not pie_stop(state, alloc_fn, free_fn):
-            return CommandResult.fail(CMD_ERR_FAILED)
+        if state.mode != EDITOR_MODE_EDIT:
+            _ = pie_stop(state, alloc_fn, free_fn)
         return CommandResult.success()
 
     if cmd.kind == CMD_SAVE_SCENE:

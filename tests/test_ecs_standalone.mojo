@@ -794,6 +794,25 @@ def test_standalone_residency_names_reset_and_exact_handles() raises:
     assert_true(ecs_world_snapshot_load(w, _standalone_alloc, _standalone_free, UInt64(Int(buf)), slen) < 0)
     assert_equal(w.alive_entity_count, UInt32(4))
 
+    # Replacement validates the entire snapshot before releasing live entities.
+    var addr = UInt64(Int(buf))
+    var version = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(buf) + 8)
+    var saved_version = version[]
+    version[] = 0
+    assert_true(ecs_world_snapshot_load(w, _standalone_alloc, _standalone_free, addr, slen, replace_existing=True) < 0)
+    version[] = saved_version
+    assert_true(ecs_world_snapshot_load(w, _standalone_alloc, _standalone_free, addr, slen - 1, replace_existing=True) < 0)
+    assert_equal(w.alive_entity_count, UInt32(4))
+    assert_true(ecs_is_alive(w, e_reused))
+    assert_true(ecs_has_relation(w, e1_gen2, rel_ally, e0))
+
+    assert_equal(ecs_world_snapshot_load(w, _standalone_alloc, _standalone_free, addr, slen, replace_existing=True), Int32(3))
+    assert_equal(w.alive_entity_count, UInt32(3))
+    assert_true(not ecs_is_alive(w, e_reused))
+    assert_true(ecs_has_relation(w, e1_gen2, rel_ally, e0))
+    assert_true(ecs_get_typed[WrapHealth](w, e1_gen2, cid_h2, hp_rest))
+    assert_almost_equal(hp_rest.hp, Float32(77.5), atol=1e-5)
+
     _standalone_free(buf, 1 << 18)
     ecs_world_destroy(w, _standalone_free)
 

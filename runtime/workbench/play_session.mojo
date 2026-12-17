@@ -255,18 +255,15 @@ def pie_stop(
     """Stops Play-in-Editor and restores exact authored world handles and camera."""
     if state.mode == EDITOR_MODE_EDIT:
         return False
-    if not restore_world_exact_snapshot(
-        state.ecs, alloc_fn, free_fn, state.pie_snapshot_ptr, state.pie_snapshot_len
-    ):
-        # Keep the authored snapshot for retry and suspend simulation until recovery.
-        state.mode = EDITOR_MODE_PAUSED
-        state.ecs.sim_running = 0
-        state.layout_dirty = 1
-        editor_set_status(state, "PIE: Restore failed. Retry Stop.", LOG_ERR)
-        return False
     state.ecs.sim_running = 0
     state.mode = EDITOR_MODE_EDIT
     physics_world_destroy(state.physics, free_fn)
+    if state.pie_snapshot_ptr == 0 or state.pie_snapshot_len == 0:
+        state.layout_dirty = 1
+        return False
+    var ok = restore_world_exact_snapshot(
+        state.ecs, alloc_fn, free_fn, state.pie_snapshot_ptr, state.pie_snapshot_len
+    )
     state.ecs.cam_yaw = state.pie_saved_yaw
     state.ecs.cam_pitch = state.pie_saved_pitch
     state.ecs.cam_dist = state.pie_saved_dist
@@ -278,8 +275,8 @@ def pie_stop(
     else:
         state.selected_entity_id = state.ecs.root_entity_id
     state.layout_dirty = 1
-    editor_set_status(state, "PIE: Authored scene restored")
-    return True
+    editor_set_status(state, "PIE: Authored scene restored" if ok else "PIE: Restore failed", LOG_INFO if ok else LOG_ERR)
+    return ok
 
 
 def _build_mscene_camera(state: EditorWorldState) -> MsceneCamera:
@@ -401,14 +398,14 @@ def scene_load_mscene_path(
         editor_set_status(state, "Load failed (missing/corrupt)", LOG_WARN)
         return rc
 
+    if state.mode != EDITOR_MODE_EDIT:
+        state.mode = EDITOR_MODE_EDIT
+        state.ecs.sim_running = 0
+
     var ok = restore_world_exact_snapshot(
         state.ecs, alloc_fn, free_fn, view.payload_ptr, view.payload_size
     )
     if ok:
-        if state.mode != EDITOR_MODE_EDIT:
-            pie_destroy(state, free_fn)
-            state.mode = EDITOR_MODE_EDIT
-            state.ecs.sim_running = 0
         var cam = view.header.camera
         state.ecs.cam_yaw = cam.yaw
         state.ecs.cam_pitch = cam.pitch
