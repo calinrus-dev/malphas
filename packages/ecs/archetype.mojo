@@ -44,6 +44,7 @@ comptime OBS_ON_REPLACE: UInt32 = 3
 
 # Bit 6 inside EntityRecord.depth_and_alive: O(1) deduplication flag for iterative cascades/BFS
 comptime ENTITY_FLAG_QUEUED: UInt8 = 0x40
+comptime ENTITY_FLAG_POSITION_SYNCED: UInt8 = 0x80
 
 # <=4 scalar C-ABI args: (world_addr, user_ctx, entity_id, comp_id_and_kind)
 comptime ObserverFn = def(UInt64, UInt64, UInt64, UInt32) thin abi("C") -> None

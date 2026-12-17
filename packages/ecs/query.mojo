@@ -30,12 +30,17 @@ from ecs.slab import (
     slab_has_col,
     slab_planar_base,
     slab_get_tile_epoch,
+    slab_col_entity_ids,
+    slab_mark_row_epoch,
     slab_col_f32,
     slab_mark_all_epochs,
     pop_next_dirty_tile,
 )
 from ecs.archetype import (
     RESIDENCY_CPU_HOT,
+    ENTITY_FLAG_POSITION_SYNCED,
+    EntityRecord,
+    entity_index,
     Archetype,
     QueryCache,
     query_refresh_cache,
@@ -132,10 +137,31 @@ def _fma_col_4x(
         t += 1
 
 
+def _integrate_unsynced_rows(s_addr: UInt64, dt: Float32, epoch: UInt32):
+    """External motion can share a tile with ordinary velocity rows."""
+    var hdr = slab_header(s_addr)
+    var entities = Pointer[EntityRecord, MutUntrackedOrigin](unsafe_from_address=Int(hdr[].synced_entities_ptr))
+    hdr[].synced_entities_ptr = 0
+    var ids = slab_col_entity_ids(s_addr)
+    for row in range(Int(hdr[].entity_count)):
+        var idx = Int(entity_index(ids[unsafe_offset=row]))
+        if (entities[unsafe_offset=idx].depth_and_alive & ENTITY_FLAG_POSITION_SYNCED) != 0:
+            entities[unsafe_offset=idx].depth_and_alive &= ~ENTITY_FLAG_POSITION_SYNCED
+            continue
+        comptime for axis in range(3):
+            var pos = slab_col_f32(s_addr, COL_LOCAL_X + axis)
+            var vel = slab_col_f32(s_addr, COL_VEL_X + axis)
+            pos[unsafe_offset=row] += vel[unsafe_offset=row] * dt
+        slab_mark_row_epoch(s_addr, row, epoch, DIRTY_CH_XFORM | DIRTY_CH_KINEMATICS | DIRTY_CH_EDITOR)
+
+
 @always_inline
 def _integrate_slab_pure_avx2(s_addr: UInt64, vdt: TileF32, epoch: UInt32):
-    """Planar W=8 column-major AVX2 integration touching ONLY Cache Line 0 header fields."""
+    """Planar W=8 column-major AVX2 integration for ordinary velocity slabs."""
     var hdr = slab_header(s_addr)
+    if hdr[].synced_entities_ptr != 0:
+        _integrate_unsynced_rows(s_addr, vdt[0], epoch)
+        return
     var n_ent = Int(hdr[].entity_count)
     var n_tiles = (n_ent + TILE_WIDTH - 1) >> 3
     if n_tiles <= 0:
@@ -248,7 +274,7 @@ def _animate_demo_slabs(
         if s_addr == 0:
             continue
         var hdr = slab_header(s_addr)[]
-        if not slab_has_col(hdr, COL_YAW):
+        if hdr.synced_entities_ptr != 0 or not slab_has_col(hdr, COL_YAW):
             continue
         var vy_p = slab_col_f32(s_addr, COL_VEL_Y)
         var yw_p = slab_col_f32(s_addr, COL_YAW)
