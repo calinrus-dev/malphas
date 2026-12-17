@@ -62,6 +62,38 @@ Agents can send `{"tool":"save_scene","name":"hall"}` or `{"tool":"load_scene","
 
 **Save before closing the window.** Native window close and periodic recovery still need host support. Undo cannot recover an interrupted disk write. The simulation owns a second world while running, so entering Play needs additional memory.
 
+## Build and reopen a small Sanctum
+
+![A simplified Sanctum made in Workbench with the camera selected](assets/workbench_sanctum_editor.png)
+
+The three [editable scenes](../examples/scenes/) use the built-in cube, sphere and torus. An asset pack can place unrelated geometry in those slots. On Linux, run these commands from the repository root to edit scratch copies using the built-in pool.
+
+```sh
+pixi run build-shaders
+pixi run build-pal
+pixi run build-editor
+engine="$PWD"
+scratch="$(mktemp -d)"
+cp examples/scenes/*.mscene "$scratch/"
+cd "$scratch"
+if [ -f "$engine/deps/stolas/assets/ui_atlas.mui" ]; then
+    ln -s "$engine/deps/stolas/assets/ui_atlas.mui" ui_atlas.mui
+fi
+unset MALPHAS_PAK
+"$engine/build/verify/pal_posix" --core "$engine/build/host-editor/libmalphas_core.so" \
+    --shaders "$engine/build/shaders" --width 1440 --height 900
+```
+
+Open **sanctum**, **studio** or **terraces** with Ctrl+Shift+O. In Studio, select a sphere to inspect the two roughness gradients. In Terraces, move the stair blocks and adjust the emissive lamps. These are editing examples. They do not simulate contacts.
+
+To build the pictured scene from an empty document, choose **File → New Scene**. Use **Create** in the tree. Enter local positions and scale in the inspector. Use the Material tab for surface values. The following dimensions are in scene units.
+
+1. Make a 9 × 0.2 × 9 floor. Add an 8 × 4.8 × 0.24 back wall at (0, 2.4, −3.3) and a narrower teal inset. Stack two shallow slabs to form steps.
+2. Place two pillars at X = ±3.16, Z = −1.56. Use 0.51 × 4.38 × 0.51 shafts, copper caps and bases. Add a lintel, two gold vertical strips beside the inset and two copper floor inlays.
+3. Build the plinth from two boxes. Center a teal torus at (0, 2.11, −0.94) and a gold sphere at (0, 2.11, −0.88). Scale the torus to (2.65, 2.65, 0.98) and the sphere uniformly to 0.86. For the sphere use linear RGB (0.93, 0.62, 0.18), roughness 0.13 and metallic 0.98.
+4. Add a warm point light at (−1.6, 2.1, 1.2) with intensity 15, a cool point at (1.6, 2.5, 0.9) with intensity 18 and a spot at (0, 4, 0) with intensity 12. Add a perspective camera with 45° field of view. The saved editor orbit looks at (0, 2, −1) from distance 10.45, yaw −0.15 and pitch 0.11 radians. The viewport orbit is separate from the camera component.
+5. Check for 25 entities including the root, 20 meshes, three lights and one camera. Save as **my_sanctum**. Close Workbench, repeat the last launch command in the same directory, open **my_sanctum** and immediately save as **reopened**. Run `cmp my_sanctum.mscene reopened.mscene`. The two saves must match exactly. Independent builds of the same layout can have different ECS change epochs.
+
 ## Connecting host services
 
 Rebuild the native host together with the editor. For named saves, the host must support bit 0 of the write flags for atomic create-only publication and return `-9` when the destination exists. A probe with this flag, an empty path and zero bytes must return `1` without writing. An older host that ignores the flag cannot publish an unconfirmed Save As.
