@@ -33,7 +33,7 @@ The extra entry is `instances.minst`. This scene does not reduce the mesh count.
 ## Prepare a new asset
 
 1. Keep external buffers and image files at the paths referenced by the glTF. Pick one root scene and identify a known object, its expected bounds and its material.
-2. Triangulate before export. The importer visits `TRIANGLES` primitives. A mixed document can lose lines, strips or fans while other geometry still bakes.
+2. Triangulate before export. The importer accepts only `TRIANGLES` (mode 4, also the default). A different mode in the selected scene stops the bake and preserves the previous pack. Use the zero-based mesh and primitive indices in the error to locate and convert the geometry.
 3. Assign materials explicitly, including metallic and roughness factors. Use the first UV set. Compare two materials sharing an image with different tints and repeat with reversed material order.
 4. Keep output within 2,048 meshes and 512 material entries. Count the declared materials, including unused ones. Split larger scenes or reduce duplication before baking. Check counts even after a successful exit.
 5. For a skinned model, keep joint animation keys dense and `LINEAR`. Resample `STEP` and `CUBICSPLINE` clips before exporting. Check the first and last poses. The importer slices joint lists at 256, morph targets at eight per primitive and animation inputs at 16 clips.

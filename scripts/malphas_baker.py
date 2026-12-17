@@ -845,6 +845,18 @@ def write_mpak(entries: list[tuple[str, int, bytes]], out_path: Path) -> int:
 # Real glTF 2.0 / GLB Importer (Python stdlib only)
 # =========================================================================
 
+def triangle_primitives(mesh_index: int, mesh: dict) -> list[dict]:
+    primitives = mesh.get("primitives", [])
+    for index, primitive in enumerate(primitives):
+        mode = primitive.get("mode", 4)
+        if mode != 4:
+            raise ValueError(
+                f"glTF mesh {mesh_index}, primitive {index} has unsupported mode {mode}. "
+                "Re-export the primitive as TRIANGLES (mode 4)."
+            )
+    return primitives
+
+
 def _read_gltf_buffers(gltf: dict, base_dir: Path, glb_bin: bytes | None) -> list[bytes]:
     buffers: list[bytes] = []
     for idx, bdesc in enumerate(gltf.get("buffers", [])):
@@ -1523,10 +1535,7 @@ def load_gltf_or_glb_instanced(
                    + m[8] * (m[1] * m[6] - m[2] * m[5]))
             if det < 0:
                 det_flip = -1.0
-        for pi, prim in enumerate(mdesc.get("primitives", [])):
-            mode = int(prim.get("mode", 4))
-            if mode != 4:
-                continue  # TRIANGLES only
+        for pi, prim in enumerate(triangle_primitives(mi, mdesc)):
             key = (mi, pi)
             if instanced and key in unique_map:
                 uid, u_mat = unique_map[key]
