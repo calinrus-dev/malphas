@@ -65,6 +65,7 @@ from ui.ui import (
     ui_split_h,
     ui_splitter,
     ui_toggle_pill,
+    ui_tooltip,
 )
 from workbench.asset_browser import draw_asset_browser_body
 from workbench.history import draw_history
@@ -228,9 +229,9 @@ def _hairline(mut state: EditorWorldState, x0: Float32, y0: Float32, x1: Float32
 
 
 @always_inline
-def _vsep(mut state: EditorWorldState, mut x: Float32, cy: Float32):
+def _vsep(mut state: EditorWorldState, mut x: Float32, cy: Float32, tight: Bool = False):
     var h = state.ui_ctx.theme.scaled(16.0)
-    var g = state.ui_ctx.theme.pad_sm
+    var g = state.ui_ctx.theme.pad_xs if tight else state.ui_ctx.theme.pad_sm
     _hairline(state, x + g, cy - h * 0.5, x + g + 1.0, cy + h * 0.5, state.ui_ctx.theme.border)
     x += g * 2.0 + 1.0
 
@@ -241,6 +242,25 @@ def _tb_button(
 ) -> Bool:
     var hit = ui_icon_button(state.ui_ctx, id, UiRect(x, y, sz, sz), icon, active, color, tip)
     x += sz + state.ui_ctx.theme.pad_xs
+    return hit
+
+
+def _bar_action(
+    mut state: EditorWorldState, mut x: Float32, y: Float32, sz: Float32,
+    id: UInt64, icon: UInt32, label: String, units: Float32, tip: String,
+    active: Bool = False, color: UInt32 = 0,
+) -> Bool:
+    """Keep button locations fixed across selection and tool changes."""
+    var th = state.ui_ctx.theme
+    var w = th.scaled(units) if units > 0 else min(sz, th.scaled(26))
+    var r = UiRect(x, y, w, sz)
+    x += w
+    if units <= 0:
+        return ui_icon_button(state.ui_ctx, id, r, icon, active, color, tip)
+    x += th.scaled(2)
+    var hit = ui_toggle_pill(state.ui_ctx, id, r, label, active, icon, color)
+    if state.ui_ctx.input.hot_id == id:
+        ui_tooltip(state.ui_ctx, r, tip)
     return hit
 
 
@@ -260,64 +280,61 @@ def draw_topbar(
     var cy = rect.y + rect.h * 0.5
     var x = rect.x + th.pad_md
 
-    # Minimalist Raven emblem as interactive File / App dropdown button (zero text wordmark)
-    if ui_icon_button(
-        state.ui_ctx, ui_id("tb_app_menu"), UiRect(x, y, sz, sz), ICON_BRAND,
-        state.app_menu_open != 0, th.text_primary if state.app_menu_open == 0 else UInt32(0),
-        String("File & App Menu"),
-    ):
+    var named_tools = rect.w >= th.scaled(1024)
+    var file_width = Float32(66) if rect.w >= th.scaled(1440) else Float32(0)
+    if _bar_action(state, x, y, sz, ui_id("tb_app_menu"), ICON_BRAND, String("File"),
+                   Float32(56 if named_tools else 0), String("File menu"), state.app_menu_open != 0, th.text_primary):
         state.app_menu_open = 0 if state.app_menu_open != 0 else 1
         state.create_menu_open = 0
         state.add_comp_open = 0
         state.cmd_palette_open = 0
         state.layout_dirty = 1
-    x += sz + th.pad_xs
-    _vsep(state, x, cy)
-
-    if _tb_button(state, x, y, sz, ui_id("tb_save"), ICON_SAVE, False, String("Save  Ctrl+S")):
+    if _bar_action(state, x, y, sz, ui_id("tb_save"), ICON_SAVE, String("Save"), file_width, String("Save scene (Ctrl+S)")):
         run_file_action(state, frame, CMD_SAVE_SCENE, alloc_fn, free_fn)
-    if _tb_button(state, x, y, sz, ui_id("tb_load"), ICON_OPEN, False, String("Open  Ctrl+O")):
+    if _bar_action(state, x, y, sz, ui_id("tb_load"), ICON_OPEN, String("Open"), file_width, String("Open scene (Ctrl+O)")):
         run_file_action(state, frame, CMD_LOAD_SCENE, alloc_fn, free_fn)
-    _vsep(state, x, cy)
+    x += th.pad_xs
 
     var can_u = state.mode == EDITOR_MODE_EDIT and undo_can_undo(state.undo)
     var can_r = state.mode == EDITOR_MODE_EDIT and undo_can_redo(state.undo)
-    if _tb_button(state, x, y, sz, ui_id("tb_undo"), ICON_UNDO, False, String("Undo  Ctrl+Z"), UInt32(0) if can_u else th.text_muted):
+    if _bar_action(state, x, y, sz, ui_id("tb_undo"), ICON_UNDO, String(""), 0, String("Undo (Ctrl+Z)"), False, UInt32(0) if can_u else th.text_muted):
         if can_u:
             _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_UNDO, CMD_SRC_HUMAN), alloc_fn, free_fn)
-    if _tb_button(state, x, y, sz, ui_id("tb_redo"), ICON_REDO, False, String("Redo  Ctrl+Y"), UInt32(0) if can_r else th.text_muted):
+    if _bar_action(state, x, y, sz, ui_id("tb_redo"), ICON_REDO, String(""), 0, String("Redo (Ctrl+Y)"), False, UInt32(0) if can_r else th.text_muted):
         if can_r:
             _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_REDO, CMD_SRC_HUMAN), alloc_fn, free_fn)
-    _vsep(state, x, cy)
+    _vsep(state, x, cy, True)
 
-    if _tb_button(state, x, y, sz, ui_id("tb_move"), ICON_GIZMO_MOVE, state.gizmo_mode == GIZMO_MODE_MOVE, String("Move  W")):
+    if _bar_action(state, x, y, sz, ui_id("tb_move"), ICON_GIZMO_MOVE, String("Move"),
+                   Float32(66 if named_tools else 0), String("Move (W)"), state.gizmo_mode == GIZMO_MODE_MOVE):
         state.gizmo_mode = GIZMO_MODE_MOVE
         state.layout_dirty = 1
-    if _tb_button(state, x, y, sz, ui_id("tb_rot"), ICON_GIZMO_ROTATE, state.gizmo_mode == GIZMO_MODE_ROTATE, String("Rotate  E")):
+    if _bar_action(state, x, y, sz, ui_id("tb_rot"), ICON_GIZMO_ROTATE, String("Rotate"),
+                   Float32(74 if named_tools else 0), String("Rotate (E)"), state.gizmo_mode == GIZMO_MODE_ROTATE):
         state.gizmo_mode = GIZMO_MODE_ROTATE
         state.layout_dirty = 1
-    if _tb_button(state, x, y, sz, ui_id("tb_scale"), ICON_GIZMO_SCALE, state.gizmo_mode == GIZMO_MODE_SCALE, String("Scale  R")):
+    if _bar_action(state, x, y, sz, ui_id("tb_scale"), ICON_GIZMO_SCALE, String("Scale"),
+                   Float32(66 if named_tools else 0), String("Scale (R)"), state.gizmo_mode == GIZMO_MODE_SCALE):
         state.gizmo_mode = GIZMO_MODE_SCALE
         state.layout_dirty = 1
-    _vsep(state, x, cy)
+    _vsep(state, x, cy, True)
 
     if rect.w >= th.scaled(800.0):
         # 3D | 2D | UI scene viewport mode switcher (dispatches CMD_SET_VIEW_MODE)
-        var seg_w = th.scaled(96.0)
+        var seg_w = th.scaled(84.0)
         var vm = state.view_mode
         if ui_segmented_3(state.ui_ctx, ui_id("tb_vmode"), UiRect(x, y, seg_w, sz), String("3D"), String("2D"), String("UI"), vm):
             var vcmd = EditorCommand.make(CMD_SET_VIEW_MODE, CMD_SRC_HUMAN); vcmd.arg0 = vm
             _ = editor_dispatch_command(state, frame, vcmd, alloc_fn, free_fn)
-        x += seg_w
-        _vsep(state, x, cy)
+        x += seg_w + th.pad_xs
 
-        if _tb_button(state, x, y, sz, ui_id("tb_sirius"), ICON_SIRIUS, frame.sirius_guiding_enabled != 0, String("Sirius GI  G")):
+        if _bar_action(state, x, y, sz, ui_id("tb_sirius"), ICON_SIRIUS, String(""), 0, String("Sirius GI (G)"), frame.sirius_guiding_enabled != 0):
             var gcmd = EditorCommand.make(CMD_SET_SIRIUS_GI, CMD_SRC_HUMAN); gcmd.arg0 = 2
             _ = editor_dispatch_command(state, frame, gcmd, alloc_fn, free_fn)
-        if _tb_button(state, x, y, sz, ui_id("tb_lobes"), ICON_GRID, state.document.lobes != 0, String("Guide lobes  L")):
+        if _bar_action(state, x, y, sz, ui_id("tb_lobes"), ICON_GRID, String(""), 0, String("Guide lobes (L)"), state.document.lobes != 0):
             state.document.lobes = 0 if state.document.lobes != 0 else 1
             state.layout_dirty = 1
-        if _tb_button(state, x, y, sz, ui_id("tb_prof"), ICON_PROFILER, state.profiler_open != 0, String("GPU & ECS Profiler  P")):
+        if _bar_action(state, x, y, sz, ui_id("tb_prof"), ICON_PROFILER, String(""), 0, String("GPU & ECS Profiler (P)"), state.profiler_open != 0):
             state.viewport_maximized = 0
             state.profiler_open = 0 if state.profiler_open != 0 else 1
             state.layout_dirty = 1
@@ -326,7 +343,8 @@ def draw_topbar(
     # Reserve both targets across mode changes, including the longer Resume label.
     var step = sz + th.pad_xs
     var sep_w = th.pad_sm * 2.0 + 1.0
-    var panels_w = step * 7.0 + sep_w
+    var create_width = Float32(76) if rect.w >= th.scaled(1280) else Float32(0)
+    var panels_w = step * 6.0 + sep_w + (th.scaled(create_width + 2) if create_width > 0 else sz)
     var show_labels = x + th.pad_md + th.scaled(160.0) + th.pad_sm + panels_w + th.pad_md <= rect.x1()
     var play_w = th.scaled(88.0) if show_labels else sz
     var stop_w = th.scaled(68.0) if show_labels else sz
@@ -339,11 +357,13 @@ def draw_topbar(
     var play_id = ui_id("tb_play") if editing else ui_id("tb_pause")
     var icon = ICON_PAUSE if playing else ICON_PLAY
     var toggle: Bool
+    var tip = String("Play (Space)") if editing else (String("Pause (Space)") if playing else String("Resume (Space)"))
     if show_labels:
         var label = String("Play") if editing else (String("Pause") if playing else String("Resume"))
         toggle = ui_toggle_pill(state.ui_ctx, play_id, play_r, label, True, icon, th.warning if playing else th.accent)
+        if state.ui_ctx.input.hot_id == play_id:
+            ui_tooltip(state.ui_ctx, play_r, tip)
     else:
-        var tip = String("Play  Space") if editing else (String("Pause  Space") if playing else String("Resume  Space"))
         toggle = ui_icon_button(state.ui_ctx, play_id, play_r, icon, playing, th.accent, tip)
     if toggle:
         _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_TOGGLE, CMD_SRC_HUMAN), alloc_fn, free_fn)
@@ -361,8 +381,10 @@ def draw_topbar(
         var stop: Bool
         if show_labels:
             stop = ui_toggle_pill(state.ui_ctx, ui_id("tb_stop"), stop_r, String("Stop"), False, ICON_STOP)
+            if state.ui_ctx.input.hot_id == ui_id("tb_stop"):
+                ui_tooltip(state.ui_ctx, stop_r, String("Stop (Esc)"))
         else:
-            stop = ui_icon_button(state.ui_ctx, ui_id("tb_stop"), stop_r, ICON_STOP, False, th.danger, String("Stop  Esc"))
+            stop = ui_icon_button(state.ui_ctx, ui_id("tb_stop"), stop_r, ICON_STOP, False, th.danger, String("Stop (Esc)"))
         if stop:
             _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_STOP, CMD_SRC_HUMAN), alloc_fn, free_fn)
 
@@ -410,7 +432,8 @@ def draw_topbar(
         state.app_menu_open = 0
         state.create_menu_open = 0
         state.layout_dirty = 1
-    if _tb_button(state, rx, y, sz, ui_id("tb_add"), ICON_PLUS, state.create_menu_open != 0, String("Create Primitive / Light / Camera")):
+    if _bar_action(state, rx, y, sz, ui_id("tb_add"), ICON_PLUS, String("Create"), create_width,
+                   String("Create a mesh, light, camera or group"), state.create_menu_open != 0):
         state.create_menu_open = 0 if state.create_menu_open != 0 else 1
         state.app_menu_open = 0
         state.layout_dirty = 1
