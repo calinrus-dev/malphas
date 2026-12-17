@@ -1,5 +1,11 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Security Advisories
+  - name: Report a security problem privately
     url: https://github.com/calinrus-dev/malphas-engine/security/advisories/new
-    about: Report memory safety or ABI vulnerabilities privately.
+    about: Use a private advisory for suspected vulnerabilities.
+  - name: Review a draft pull request
+    url: https://github.com/calinrus-dev/malphas-engine/pulls?q=is%3Apr+is%3Aopen+draft%3Atrue
+    about: Find work in progress and share a reproduction, test result or review.
+  - name: Find a first check to run
+    url: https://github.com/calinrus-dev/malphas-engine/blob/main/CONTRIBUTING.md
+    about: Choose a focused check for the area you want to test.
