@@ -80,6 +80,7 @@ def run(args, temp):
         gpu = match(r'BACKEND=headless_vk GPU="([^"]+)" VK=(\S+)', log)
         rt = int(match(r"GPU_TELEMETRY .* swarm=0\(.*? rt=([01])\(", log)[1])
         match(rf"BENCH_LIGHTS \| local={n} disabled=0", log)
+        match(r"LOCAL_SHADOWS \| resolve_rt=0", log)
         header = match(rf"LIGHT_RUN count={n} ticks={ticks} original=1 sun=1.00 ambient=1.00 flags=(\d+)", log)
         match(rf"WORKBENCH EXIT .*rendered_frames={ticks} .*reloads=0", log)
         current = dict(gpu=gpu[1], vulkan=gpu[2], rt=rt, flags=int(header[1]))

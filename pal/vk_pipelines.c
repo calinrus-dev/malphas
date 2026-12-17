@@ -473,7 +473,7 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
     VkShaderModule vis_vs   = malphas_vk_load_spv_module(r, shader_dir, "visibility.vert.spv");
     VkShaderModule vis_fs   = malphas_vk_load_spv_module(r, shader_dir, "visibility.frag.spv");
     VkShaderModule res_vs   = malphas_vk_load_spv_module(r, shader_dir, "visibility_resolve.vert.spv");
-    /* ResolveOpaque consumes half-res ShadowAndRTAO + SpecularRT; keep fs_resolve free of RayQuery register pressure */
+    /* Keep a ray-free resolve for frames without shadow-casting lights. */
     VkShaderModule res_fs   = malphas_vk_load_spv_module(r, shader_dir, "visibility_resolve.frag.spv");
     VkShaderModule ui_vs    = malphas_vk_load_spv_module(r, shader_dir, "ui_sdf.vert.spv");
     VkShaderModule ui_fs    = malphas_vk_load_spv_module(r, shader_dir, "ui_sdf.frag.spv");
@@ -498,6 +498,12 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
         if (pipe_ok == 0) (void)malphas_vk_post_create_pipelines(r, shader_dir);
         const int32_t res_fmt = malphas_vk_post_is_ready(r) ? malphas_vk_post_hdr_format(r) : r->swap_format;
         if (pipe_ok == 0 && malphas_vk_build_gfx_pipeline(r, res_vs, res_fs, r->resolve_layout, res_fmt, 0, 0u, 0u, &r->resolve_pipe) != 0) pipe_ok = -20;
+        if (pipe_ok == 0 && r->rt_enabled) {
+            VkShaderModule fs = malphas_vk_load_spv_module(r, shader_dir, "visibility_resolve_rt.frag.spv");
+            if (!fs || malphas_vk_build_gfx_pipeline(r, res_vs, fs, r->resolve_layout, res_fmt,
+                                                      0, 0u, 0u, &r->resolve_rt_pipe) != 0) pipe_ok = -31;
+            if (fs) r->destroy_shader_module(r->device, fs, NULL);
+        }
         if (pipe_ok == 0 && malphas_vk_build_gfx_pipeline(r, ui_vs, ui_fs, r->ui_layout, r->swap_format, 0, 0u, 1u, &r->ui_pipe) != 0) pipe_ok = -21;
 
         if (pipe_ok == 0) {
@@ -583,6 +589,7 @@ void malphas_vk_destroy_pipelines(MalphasVkRenderer* r) {
     malphas_vk_swarm_destroy_pipelines(r);
     if (r->vis_pipe)               r->destroy_pipe(r->device, r->vis_pipe, NULL);
     if (r->resolve_pipe)           r->destroy_pipe(r->device, r->resolve_pipe, NULL);
+    if (r->resolve_rt_pipe)        r->destroy_pipe(r->device, r->resolve_rt_pipe, NULL);
     if (r->ui_pipe)                r->destroy_pipe(r->device, r->ui_pipe, NULL);
     if (r->ui_blur_pipe)           r->destroy_pipe(r->device, r->ui_blur_pipe, NULL);
     if (r->sirius_pipe_on)         r->destroy_pipe(r->device, r->sirius_pipe_on, NULL);

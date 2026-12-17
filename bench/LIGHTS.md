@@ -23,6 +23,20 @@ The [test adapter](lights_player.c) delegates to the Player. After each tick it 
 
 The runner checks that the first frame differs from a zero-light control by more pixels than a repeated control. It then measures without screenshots. Animation and exposure remain live. Timings use the completed frame from two slots earlier, checked against the PAL GPU total. Each of four trials discards 30 frames and measures 120. Trials alternate ascending and descending counts. Each result below is the median of the four trial medians.
 
+## Local shadow check
+
+Run `python3 tests/check_shadows.py` from the repository root on Linux with a ray-query device after the builds above. The test renders a receiver and a striped panel at 640 × 360 with fixed exposure. The local fixture sets sun intensity to zero, places the light at (1.5, 0.4, 1) and samples the same 11 × 11 receiver patch at frame 24. It checks the selected pipeline using `LOCAL_SHADOWS | resolve_rt` in the final telemetry. The adapter bypasses ECS packing.
+
+Median display green on an RTX 3070 Ti Laptop, Linux. The light stays on when its shadow flag is cleared.
+
+| Light | Shadows off | Panel in front | Panel past the source | Hole in panel |
+| --- | ---: | ---: | ---: | ---: |
+| Point | 188 | 34 | 189 | 189 |
+| Spot | 188 | 34 | 189 | 189 |
+| Directional | 180 | 34 | 36 | 180 |
+
+The directional ray continues past the point light position. The SDF path has no local shadows. The RT shader traces up to six eligible lights per pixel in buffer order. The test places a bright light after five or six dim lights to distinguish these cases. Lights beyond the budget still contribute without shadowing. These are image checks, separate from the timings below.
+
 ## Reference run
 
 RTX 3070 Ti Laptop GPU, Vulkan 1.4, Linux, 1920 × 1080 offscreen. Each pair is ResolveOpaque / total GPU time in milliseconds. The RT column describes the scene path. Both paths use the same local light shader without local shadows.

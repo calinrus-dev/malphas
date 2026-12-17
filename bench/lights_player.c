@@ -106,6 +106,25 @@ MALPHAS_EXPORT int32_t malphas_tick(MalphasHostTable *host) {
     /* The only writes into PAL-owned memory. The rest of the environment stays untouched. */
     memcpy(header + sizeof(original), points, count * sizeof(*points));
     memcpy(header, &count, sizeof(count));
+#ifdef MALPHAS_SHADOW_PROBE
+    /* Fixed light through the panel center. The timing benchmark never builds this branch. */
+    const char *probe = getenv("LIGHT_PROBE");
+    unsigned kind, flags, shadows;
+    if (!probe || sscanf(probe, "%u %u %u", &kind, &flags, &shadows) != 3) return fail("expected light probe");
+    GpuLightEnvHeader32 *env = (GpuLightEnvHeader32*)header;
+    env->sun_intensity = 0.0f;
+    env->flags |= 2u;
+    if (!shadows) env->flags &= ~4u;
+    GpuLight64 *lights = (GpuLight64*)(env + 1);
+    for (uint32_t j = 0; j < count; ++j) {
+        GpuLight64 p = {{1.5f, .4f, 1.f, 12.f}, {1, 1, 1, kind ? 100.f : 6.f},
+                        {-1.5f, -.4f, -1.f, .98f}, {.85f, 0, 0, 0}};
+        if (j + 1 < count) p.color_intensity[3] = 0.001f;
+        memcpy(&p.outer_kind_flags[1], &kind, sizeof(kind));
+        memcpy(&p.outer_kind_flags[2], &flags, sizeof(flags));
+        lights[j] = p;
+    }
+#endif
     ++ticks;
     return 0;
 }
