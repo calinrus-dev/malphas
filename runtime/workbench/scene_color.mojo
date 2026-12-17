@@ -32,6 +32,23 @@ def _rgb_location(ids: SceneCompIds, target: UInt32) -> Tuple[Int, Int]:
     return (ids.material_cid, 6 if target == COLOR_EMISSION else 0)
 
 
+def color_byte(color: UInt32, i: Int) -> UInt8:
+    return UInt8((color >> UInt32(24 - 8 * i)) & 255)
+
+
+def preview_linear(
+    world: EcsWorld, eid: UInt64, ids: SceneCompIds, target: UInt32,
+    previous: UInt32, draft: UInt32, i: Int,
+) -> Float32:
+    """A no-op keeps the original linear component, including any HDR value."""
+    if draft == previous:
+        var triplet = _rgb_location(ids, target)
+        var addr = ecs_get_planar_leaf_ptr(world, eid, triplet[0], triplet[1] + i)
+        if addr != 0:
+            return Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(addr))[]
+    return linear_channel(color_byte(draft, i))
+
+
 def scene_color(
     world: EcsWorld, eid: UInt64, ids: SceneCompIds, target: UInt32,
 ) -> UInt32:
@@ -59,7 +76,7 @@ def write_scene_color(
     var triplet = _rgb_location(ids, target)
     for i in range(3):
         var addr = ecs_get_planar_leaf_ptr(world, eid, triplet[0], triplet[1] + i)
-        var channel = UInt8((color >> UInt32(24 - 8 * i)) & 255)
+        var channel = color_byte(color, i)
         Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(addr))[] = linear_channel(channel)
     mark_field_dirty(world, eid, triplet[0])
     return True
