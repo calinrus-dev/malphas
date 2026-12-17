@@ -13,7 +13,7 @@ from test_core import (
     _make_empty_frame, _mock_read_file, _mock_write_file, _test_alloc_pages,
     _test_free_pages, _trk_begin, _trk_end,
 )
-from ui.ui import UIPrimitive, UI_KIND_GLYPH_MTSDF, UiRect, ui_begin_frame, ui_end_frame
+from ui.ui import ICON_UNDO, UIPrimitive, UI_KIND_GLYPH_MTSDF, UiRect, ui_begin_frame, ui_end_frame
 from workbench.property_names import draw_tree_name
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.commands import (
@@ -131,6 +131,25 @@ def main() raises:
     var camera = state.selected_entity_id
     assert_true(command(state, frame, CMD_SET_FIELD_F32, cid, 1, 0, 63.123456))
     var cursor = state.undo.cursor
+    # Only non-default values expose the per-field revert arrow.
+    send(state, frame, EVENT_POINTER_MOV, 0)
+    var arrow: Float32 = 0
+    for i in range(Int(state.ui_ctx.prim_count)):
+        var icon = prims[unsafe_offset=i]
+        if icon.glyph_or_tex_id == ICON_UNDO and icon.y0 <= 321 and icon.y1 >= 321 and icon.x0 > 1200:
+            arrow = (icon.x0 + icon.x1) * 0.5
+    assert_true(arrow > 1200)
+    click(state, frame, arrow, 321)
+    assert_equal(_value(state, camera, cid, 1), Float32(60))
+    assert_equal(state.undo.cursor, cursor + 1)
+    click(state, frame, arrow, 321)
+    assert_equal(state.undo.cursor, cursor + 1)
+    for i in range(Int(state.ui_ctx.prim_count)):
+        var icon = prims[unsafe_offset=i]
+        if icon.y0 <= 321 and icon.y1 >= 321 and icon.x0 > 1200:
+            assert_true(icon.glyph_or_tex_id != ICON_UNDO)
+    assert_true(command(state, frame, CMD_UNDO))
+    assert_equal(_value(state, camera, cid, 1), Float32(63.123456))
     # Keep logical pointer targets stable while changing the physical framebuffer.
     for scale in [Float32(1.25), Float32(1.5), Float32(2), Float32(1)]:
         frame.dpi_scale = scale
