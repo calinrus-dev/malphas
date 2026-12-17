@@ -44,7 +44,7 @@ from ui.ui import ui_parse_f32_bytes, ui_parse_hex_color
 from scene.scene_components import rhi_lookup_scene_comp_ids
 from workbench.scene_color import COLOR_ALBEDO, COLOR_EMISSION, COLOR_LIGHT
 from workbench.commands import (
-    CMD_ATTACH_SCENE_COMP, CMD_SET_SCENE_CHOICE, CMD_SET_MATERIAL_PREVIEW,
+    CMD_ATTACH_SCENE_COMP, CMD_SET_SCENE_CHOICE, CMD_SET_MATERIAL_PREVIEW, CMD_SET_INSPECTOR_SECTION,
     CMD_CHECKPOINT_RESTORE,
     CMD_CHECKPOINT_SAVE,
     CMD_CYCLE_MATERIAL,
@@ -531,6 +531,9 @@ def ai_execute_tool_json(
         if _json_get_f32(req_ptr, req_len, "z", cmd.f2): cmd.flags |= CMD_FLAG_HAS_Z
         if _json_get_f32(req_ptr, req_len, "scale", cmd.f3): cmd.flags |= CMD_FLAG_HAS_SCALE
         if _json_get_f32(req_ptr, req_len, "yaw", cmd.f4): cmd.flags |= CMD_FLAG_HAS_YAW
+    elif _bytes_eq(tim, tlen, "set_inspector_section"):
+        cmd.kind = CMD_SET_INSPECTOR_SECTION
+        known = _json_get_u32(req_ptr, req_len, "section", cmd.arg0)
     elif _bytes_eq(tim, tlen, "set_material_preview"):
         cmd.kind = CMD_SET_MATERIAL_PREVIEW
         known = _json_get_u32(req_ptr, req_len, "mode", cmd.arg0)

@@ -58,5 +58,5 @@ def draw_material_preview(
         if i == 2: label = String("Normal")
         if i == 3: label = String("Roughness")
         var tx = icon.x1() + th.pad_sm
-        var color = th.bg_input if active else th.text_primary
+        var color = th.text_on_accent if active else th.text_primary
         ui_label(state.ui_ctx, UiRect(tx, control.y, max(control.x1() - tx, Float32(0)), h), label, color, th.font_sm)

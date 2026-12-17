@@ -70,30 +70,32 @@ def main() raises:
     click(state, frame, 95, 170)
     click(state, frame, 95, 254)
     assert_equal(state.selected_entity_id, eid)
+    # The spawned mesh has a material tab above its transform, unlike the prefab.
+    var tabs = state.ui_ctx.theme.scaled(28) + 2 * state.ui_ctx.theme.pad_xs
     var base = state.undo.cursor
-    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 1020, 135)
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 1020, 135 + tabs)
     for dx in range(10, 51, 10):
-        send(state, frame, EVENT_POINTER_MOV, 0, Float32(1020 + dx), 135)
+        send(state, frame, EVENT_POINTER_MOV, 0, Float32(1020 + dx), 135 + tabs)
     assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(1))
-    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, 1070, 135)
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, 1070, 135 + tabs)
     assert_equal(state.undo.cursor, base + 1)
     send(state, frame, EVENT_KEY, 90, 0, 0, MOD_CTRL)
     assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(0))
     send(state, frame, EVENT_KEY, 89, 0, 0, MOD_CTRL)
     assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(1))
 
-    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 1020, 135)
-    send(state, frame, EVENT_POINTER_MOV, 0, 1095, 135)
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 1020, 135 + tabs)
+    send(state, frame, EVENT_POINTER_MOV, 0, 1095, 135 + tabs)
     send(state, frame, EVENT_KEY, KEY_ESC)
-    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, 1095, 135)
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, 1095, 135 + tabs)
     assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(1))
     assert_equal(state.undo.cursor, base + 1)
 
-    click(state, frame, 1020, 135)
+    click(state, frame, 1020, 135 + tabs)
     send(state, frame, EVENT_TEXT_CHAR, 120)
     send(state, frame, EVENT_KEY, KEY_ENTER)
     assert_equal(state.undo.cursor, base + 1)
-    click(state, frame, 1020, 135)
+    click(state, frame, 1020, 135 + tabs)
     for _ in range(5):
         send(state, frame, EVENT_KEY, KEY_BACKSPACE)
     send(state, frame, EVENT_TEXT_CHAR, 45)  # minus sign
@@ -103,8 +105,8 @@ def main() raises:
     assert_equal(state.view_mode, UInt32(0))
     assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(-2))
     send(state, frame, EVENT_KEY, 83, 0, 0, MOD_CTRL)
-    click(state, frame, 1230, 108)
-    click(state, frame, 1230, 108)
+    click(state, frame, 1230, 108 + tabs)
+    click(state, frame, 1230, 108 + tabs)
     assert_equal(state.undo.cursor, base + 3)
     assert_equal(ecs_get_telemetry(state.ecs, eid).local_y, Float32(0))
     send(state, frame, EVENT_KEY, 90, 0, 0, MOD_CTRL)
@@ -116,9 +118,9 @@ def main() raises:
 
     click(state, frame, 95, 254)
     assert_equal(state.selected_entity_id, eid)
-    click(state, frame, 1180, 295)
+    click(state, frame, 1180, 295 + tabs)
     assert_true(state.mat_picker.open)
-    click(state, frame, 1180, 348)
+    click(state, frame, 1180, 348 + tabs)
     assert_true(not state.mat_picker.open)
     var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
     var meta = slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=Int(rec.row_in_slab)]

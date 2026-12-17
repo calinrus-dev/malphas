@@ -35,7 +35,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C7068617318
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C7068617319
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x6869657261726304
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
@@ -343,6 +343,7 @@ struct EditorWorldState(Copyable, Movable):
     var right_collapsed: UInt32
     var viewport_maximized: UInt32
     var view_mode: UInt32
+    var inspector_section: UInt32
     var material_preview: UInt32
     var shortcuts_open: UInt32
     var ortho_zoom: Float32
@@ -496,6 +497,7 @@ struct EditorWorldState(Copyable, Movable):
         self.right_collapsed = 0
         self.viewport_maximized = 0
         self.view_mode = VIEW_MODE_3D
+        self.inspector_section = 0
         self.material_preview = 0
         self.shortcuts_open = 0
         self.ortho_zoom = 3.6

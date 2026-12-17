@@ -100,6 +100,7 @@ from workbench.state import (
 )
 from workbench.material_menu import draw_property_menu
 from workbench.color_dialog import draw_color_row
+from workbench.inspector_sections import section_bar, section_id, group_field
 from workbench.material_preview import draw_material_preview
 from workbench.scene_color import COLOR_ALBEDO, COLOR_EMISSION, COLOR_LIGHT
 from workbench.state_fmt import ascii_contains_ci
@@ -143,7 +144,7 @@ def _comp_icon(comp_id: Int, cids: SceneCompIds) -> UInt32:
         return ICON_RENDER
     if comp_id == cids.light_cid:
         return ICON_LIGHT
-    if comp_id == cids.material_cid:
+    if comp_id == cids.material_cid or comp_id == cids.coverage_cid:
         return ICON_MATERIAL
     if comp_id == cids.camera_cid:
         return ICON_CAMERA
@@ -255,8 +256,14 @@ def _draw_component_fields(
             i += 1
             continue
 
-        # Group consecutive 3x DTYPE_F32 FIELD_FLAG_UI_VEC3_GROUP into a Godot-style X/Y/Z row
-        if (
+        group_field(state, cids, comp_id, i)
+        var rgb = not state.inspector_input.filtering and (
+            (comp_id == cids.material_cid and (i == 0 or i == 6)) or (comp_id == cids.light_cid and i == 1)
+        )
+        if rgb:
+            var target = COLOR_LIGHT if comp_id == cids.light_cid else (COLOR_ALBEDO if i == 0 else COLOR_EMISSION)
+            draw_color_row(state, eid, cids, target)
+        if rgb or (
             (fd.flags & FIELD_FLAG_UI_VEC3_GROUP) != 0
             and fd.dtype_code == DTYPE_F32
             and i + 2 < f_count
@@ -303,10 +310,12 @@ def _draw_component_fields(
                     var part = UiRect(r.x + Float32(axis) * (width + th.pad_xs), r.y, width, r.h)
                     var color = th.axis_x if axis == 0 else (th.axis_y if axis == 1 else th.axis_z)
                     var label = String("X") if axis == 0 else (String("Y") if axis == 1 else String("Z"))
+                    if rgb:
+                        label = String("R") if axis == 0 else (String("G") if axis == 1 else String("B"))
                     draw_numeric_field(state, frame, traversal, eid, comp_id, i + axis,
                         ui_id_u64(base, UInt64(axis + 1)), part, label, color,
                         vx if axis == 0 else (vy if axis == 1 else vz),
-                        numeric_default(comp_id, cids, fd), numeric_range(comp_id, cids, fd),
+                        numeric_default(comp_id, cids, fds[unsafe_offset=f_start + i + axis]), numeric_range(comp_id, cids, fd),
                         has_numeric_defaults(comp_id, cids), alloc_fn, free_fn)
             i += 3
             continue
@@ -331,7 +340,7 @@ def _draw_component_fields(
             draw_color_row(state, eid, cids, COLOR_EMISSION)
         elif comp_id == cids.light_cid and field_named(fd, "color_r"):
             draw_color_row(state, eid, cids, COLOR_LIGHT)
-        var r = ui_next_rect(state.ui_ctx, 0.0, row_h)
+        var r = ui_next_rect(state.ui_ctx, 0.0, th.scaled(25) if comp_id >= 8 else row_h)
         var fid = ui_id_u64(ui_id("insp_f"), UInt64(comp_id * 64 + i) ^ eid)
 
         if fd.dtype_code == DTYPE_F32:
@@ -510,6 +519,9 @@ def draw_inspector_panel(
             state.insp_scroll.scroll_y = 0
             state.layout_dirty = 1
         hdr_h += h + gap
+    if tel.alive != 0:
+        hdr_h += section_bar(state, frame, mask256, cids, UiRect(rect.x, rect.y + hdr_h, rect.w, 0), alloc_fn, free_fn)
+    var section = section_id(cids, state.inspector_section) if not state.inspector_input.filtering else -1
     var traversal = NumericTraversal()
     var scroll_vp = UiRect(rect.x, rect.y + hdr_h, rect.w, max(rect.h - hdr_h, Float32(0.0)))
     _ = ui_scroll_begin(state.ui_ctx, ui_id("insp_scroll"), scroll_vp, state.insp_scroll, gap, pad)
@@ -522,6 +534,8 @@ def draw_inspector_panel(
         var descs = state.ecs.comp_descs()
         var lim = min(Int(state.ecs.comp_count), MAX_COMPONENTS)
         for cid in range(lim):
+            if section >= 0 and cid != section and not (section == cids.material_cid and cid == cids.coverage_cid):
+                continue
             var cd = descs[unsafe_offset=cid]
             if cd.name_hash == 0 or cd.field_desc_count == 0:
                 continue
@@ -553,7 +567,9 @@ def draw_inspector_panel(
             var cbit = UInt64(1) << UInt64(cid & 63)
             var bits = state.comp_collapsed_mask if cid < 64 else state.inspector_input.collapsed[cid >> 6]
             var is_col = (bits & cbit) != 0
-            var ch_r = ui_next_rect(state.ui_ctx, 0.0, th.scaled(24.0))
+            if cid >= 8 and section != cid:
+                _ = ui_next_rect(state.ui_ctx, 0, th.scaled(4))
+            var ch_r = ui_next_rect(state.ui_ctx, 0.0, th.scaled(28) if cid >= 8 else th.scaled(24))
             if has_numeric_defaults(cid, cids):
                 var reset_w = min(th.scaled(54.0), ch_r.w)
                 var reset = UiRect(ch_r.x1() - reset_w, ch_r.y, reset_w, ch_r.h)
@@ -578,7 +594,7 @@ def draw_inspector_panel(
                 if cid == cids.material_cid and not state.inspector_input.filtering:
                     draw_material_preview(state, frame, eid, alloc_fn, free_fn)
                 _draw_component_fields(state, traversal, match_title, frame, eid, cid, cids, alloc_fn, free_fn)
-        if cids.material_cid >= 0 and mask256.has(cids.material_cid) and cids.coverage_cid >= 0:
+        if (section < 0 or section == cids.material_cid) and cids.material_cid >= 0 and mask256.has(cids.material_cid) and cids.coverage_cid >= 0:
             if not mask256.has(cids.coverage_cid) and not state.inspector_input.changed_only:
                 var alpha_row = ui_next_rect(state.ui_ctx, 0.0, th.scaled(26.0))
                 if ui_button(state.ui_ctx, ui_id("insp_add_alpha"), alpha_row, String("+ Alpha and transmission")):
