@@ -3,7 +3,7 @@
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from ui.input import UI_KEY_ENTER, UI_KEY_ESC
 from ui.ui import (
-    UiRect, ui_id, ui_label, ui_measure_bytes_ctx, ui_panel,
+    ICON_CARET_RIGHT, ICON_OPEN, UiRect, ui_emit_icon_ctx, ui_id, ui_id_u64, ui_label, ui_measure_bytes_ctx, ui_panel,
     ui_overlay_begin, ui_overlay_end, ui_text_input, ui_toggle_pill,
 )
 from workbench.project import valid_scene_name
@@ -150,6 +150,37 @@ def agent_file_action(
     return _dispatch_named_scene(state, frame, file, ptr, n, alloc_fn, free_fn)
 
 
+def _recent_row(mut state: EditorWorldState, index: Int, r: UiRect) -> Bool:
+    var th = state.ui_ctx.theme
+    var id = ui_id_u64(ui_id("recent_project"), UInt64(index))
+    var clicked = ui_toggle_pill(state.ui_ctx, id, r, String(""), False, ICON_OPEN)
+    var color = th.accent if state.ui_ctx.input.hot_id == id else th.text_muted
+    _ = ui_emit_icon_ctx(state.ui_ctx, r.x1() - th.pad_sm - th.font_sm, r.y + (r.h - th.font_sm) * 0.5,
+                         th.font_sm, ICON_CARET_RIGHT, color, state.ui_ctx.clip.current().intersect(r))
+    var start = r.x + th.pad_sm + th.font_md + th.pad_sm
+    var label = UiRect(start, r.y, r.x1() - th.pad_sm * 2 - th.font_sm - start, r.h)
+    var path = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.recent_projects.folders[index].path)))
+    var n = state.recent_projects.folders[index].length
+    var offset = 0
+    if ui_measure_bytes_ctx(state.ui_ctx, path, n, th.font_sm) > label.w:
+        var dots = th.scaled(18)
+        ui_label(state.ui_ctx, UiRect(start, r.y, dots, r.h), String("..."), th.text_muted, th.font_sm)
+        label.x += dots
+        label.w -= dots
+        # Keep the longest fitting suffix and never start inside a UTF-8 code point.
+        var high = n
+        while offset < high:
+            var mid = (offset + high) // 2
+            if ui_measure_bytes_ctx(state.ui_ctx, path.unsafe_offset(mid), n - mid, th.font_sm) > label.w:
+                offset = mid + 1
+            else:
+                high = mid
+        while offset < n and (path[unsafe_offset=offset] & 192) == 128:
+            offset += 1
+    ui_label_bytes(state.ui_ctx, label, path.unsafe_offset(offset), n - offset, th.text_primary, th.font_sm)
+    return clicked
+
+
 def draw_file_dialog(
     mut state: EditorWorldState, mut frame: FrameState, w: Float32, h: Float32,
     alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
@@ -164,12 +195,17 @@ def draw_file_dialog(
         return
     var project = state.file_mode == FILE_PROJECT
     var width = min((th.scaled(564) if project else th.scaled(380)), w - 2 * th.pad_md)
-    var height = th.scaled(168)
+    var recents = 0
+    if project:
+        _ = state.recent_projects.sync(frame.io_table_ptr)
+        recents = state.recent_projects.count
+    var extra = recents + 1 if recents else 0
+    var height = min(th.scaled(168) + Float32(extra) * th.scaled(34), h)
     var panel = UiRect((w - width) * 0.5, max((h - height) * 0.45, Float32(0)), width, height)
     var x = panel.x + th.pad_md
     var y = panel.y + th.pad_sm
     var inner = width - 2 * th.pad_md
-    var row = th.scaled(30)
+    var row = min(th.scaled(30), (height - th.scaled(48) - Float32(extra) * th.pad_xs) / Float32(4 + extra))
     var opening = project or state.file_mode == FILE_OPEN
     ui_overlay_begin(state.ui_ctx)
     ui_panel(state.ui_ctx, panel, th.bg_overlay, th.border, th.radius_lg, th.border_px, th.shadow_px)
@@ -199,6 +235,18 @@ def draw_file_dialog(
         hint = String("Undo returns to the previous document.")
     ui_label(state.ui_ctx, UiRect(x, y, inner, row), hint, th.warning if confirm or (not valid and state.cmd_palette_len > 0) else th.text_muted, th.font_sm)
     y += row + th.pad_sm
+    if recents:
+        ui_label(state.ui_ctx, UiRect(x, y, inner, row), String("Recent projects"), th.text_secondary, th.font_sm)
+        y += row + th.pad_xs
+        for i in range(recents):
+            if _recent_row(state, i, UiRect(x, y, inner, row)):
+                var folder = state.recent_projects.folders[i]
+                for j in range(folder.length): state.project_request[j] = folder.path[j]
+                state.cmd_palette_len = Int32(folder.length)
+                _ = submit_filename(state, frame, alloc_fn, free_fn)
+                ui_overlay_end(state.ui_ctx)
+                return
+            y += row + th.pad_xs
     var bw = min(inner * Float32(0.45), th.scaled(108))
     if ui_toggle_pill(state.ui_ctx, ui_id("file_cancel"), UiRect(x, y, bw, row), String("Cancel"), False, 0):
         finish_file_dialog(state)

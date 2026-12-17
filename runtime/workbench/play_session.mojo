@@ -639,5 +639,8 @@ def open_project(
         state.document = previous
         return False
     state.undo.entries[Int(state.undo.cursor)].other_document = previous
-    editor_set_status(state, "Project opened")
+    if state.recent_projects.sync(frame.io_table_ptr, project):
+        editor_set_status(state, "Project opened")
+    else:
+        editor_set_status(state, "Project opened. Recent list is session only", LOG_WARN)
     return True

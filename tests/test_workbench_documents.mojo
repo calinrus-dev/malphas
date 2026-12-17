@@ -3,6 +3,7 @@
 from std.testing import assert_almost_equal, assert_equal, assert_true
 from abi.host import (
     EVENT_KEY, EVENT_TEXT_CHAR, KEY_ENTER, MOD_SHIFT, FRAME_FLAG_SCENE_WRITTEN,
+    EVENT_POINTER_BTN, MOUSE_LEFT, MOUSE_RELEASE_BIT,
     KEY_ESC, MOD_CTRL, VK_CAP_REBAR, FrameState,
     HostIoTable, InputEvent, VkCaps,
 )
@@ -495,12 +496,104 @@ def check_projects() raises:
     _ = io.audio_table_ptr
 
 
+# Bank A holds a sample startup scene shared by five folders. Bank B holds
+# the preference file. Nothing in this test reaches the user's filesystem.
+def recent_read(
+    path: Pointer[UInt8, ImmutAnyOrigin], data: OpaquePointer[MutUntrackedOrigin],
+    cap: UInt64, n: Pointer[UInt64, MutUntrackedOrigin],
+) abi("C") -> Int32:
+    if path[] == 46:
+        var b = UInt8(66)
+        return read_mem(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=b))), data, cap, n)
+    if path[] >= 65 and path[] <= 69 and path[unsafe_offset=1] == 47:
+        var shared = StaticString("A/malphas.project").as_bytes()
+        var src = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(shared.unsafe_ptr()))
+        if path[unsafe_offset=2] == 109: return project_read(src, data, cap, n)
+        return read_mem(src, data, cap, n)
+    return read_mem(path, data, cap, n)
+
+
+def recent_write(
+    path: Pointer[UInt8, ImmutAnyOrigin], data: OpaquePointer[ImmutAnyOrigin],
+    size: UInt64, flags: UInt32,
+) abi("C") -> Int32:
+    if path[] == 46:
+        var b = UInt8(66)
+        return save_mem(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=b))), data, size, flags)
+    return save_mem(path, data, size, flags)
+
+
+def check_recent_projects() raises:
+    for dest in [65, 66]:
+        Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=bank(UInt8(dest)))[] = 0
+    var s = EditorWorldState()
+    assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
+    var f = _make_empty_frame()
+    var io = HostIoTable(recent_read, recent_write, 0, 0)
+    f.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    assert_true(agent_command(s, f, '{"tool":"save_scene","name":"A"}'))
+    for folder in ["A", "B", "C", "D", "E", "C"]:
+        var msg = String('{"tool":"open_project","path":"') + String(folder) + String('"}')
+        assert_true(agent_command(s, f, msg))
+    assert_true(not agent_command(s, f, '{"tool":"open_project","path":"missing"}'))
+    assert_equal(s.recent_projects.count, 4)
+    for i in range(4):
+        assert_equal(s.recent_projects.folders[i].path[0], StaticString("CEDB").as_bytes()[i])
+    assert_true(command(s, f, CMD_UNDO))
+    assert_equal(s.recent_projects.folders[0].path[0], UInt8(67))
+    editor_world_destroy(s, _test_free_pages)
+
+    # Recreate the editor at each size and click the second row in the modal.
+    var mem = _test_alloc_pages(16384 * 64, 64).value()
+    f.ui_primitives_ptr = UInt64(Int(mem))
+    var prims = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(mem))
+    var caps = VkCaps(0, 1, 32, 0, 0, 0, 0, 0, 0, VK_CAP_REBAR, 65536)
+    for h in [480, 900]:
+        s = EditorWorldState()
+        assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
+        f.fb_height = UInt32(h)
+        f.fb_width = 800 if h == 480 else 1440
+        begin_file_dialog(s, FILE_PROJECT)
+        var x = Float32(f.fb_width) * 0.5
+        var y = Float32(h) * 0.45 + 44
+        var click = Array[InputEvent, 2](fill=InputEvent(EVENT_POINTER_BTN, MOUSE_LEFT, x, y))
+        click[1] = InputEvent(EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, x, y)
+        f.input_events_ptr = UInt64(Int(click.unsafe_ptr()))
+        f.input_count = 2
+        _ = step_workbench_world(s, f, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+        _ = click.unsafe_ptr()
+        assert_equal(s.file_mode, UInt8(0))
+        assert_equal(s.recent_projects.count, 4)
+        var expected = UInt8(69 if h == 480 else 67)
+        assert_equal(s.document.project.root[0], expected)
+        assert_equal(s.recent_projects.folders[0].path[0], expected)
+        if h == 480: editor_world_destroy(s, _test_free_pages)
+
+    # Read-only and unrecognized preference files never block opening a project.
+    var ro = HostIoTable(recent_read, save_mem, 0, 0)
+    f.io_table_ptr = UInt64(Int(Pointer(to=ro)))
+    assert_true(agent_command(s, f, '{"tool":"open_project","path":"A"}'))
+    assert_equal(s.recent_projects.folders[0].path[0], UInt8(65))
+    f.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    var disk = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=bank(66) + 8)
+    assert_equal(disk[unsafe_offset=17], UInt8(67))
+    disk[] = 63
+    assert_true(agent_command(s, f, '{"tool":"open_project","path":"D"}'))
+    assert_equal(s.recent_projects.folders[0].path[0], UInt8(68))
+    assert_equal(disk[], UInt8(63))
+    editor_world_destroy(s, _test_free_pages)
+    _test_free_pages(mem, 16384 * 64)
+    _ = io.audio_table_ptr
+    _ = ro.audio_table_ptr
+
+
 def main() raises:
     var track = _trk_begin()
     check_round_trip()
     check_new_scene()
     check_agent_files()
     check_projects()
+    check_recent_projects()
     check_primitive_parent(False)
     check_primitive_parent(True)
     check_named_history()
