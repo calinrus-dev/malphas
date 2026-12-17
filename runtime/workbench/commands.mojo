@@ -57,7 +57,7 @@ from anim_runtime.skin_runtime import (
     skin_runtime_set_two_bone_ik,
 )
 from ui.ui import ui_set_theme
-from vfs.vfs import VFS_OK
+from vfs.vfs import VFS_OK, VFS_ERR_DUPLICATE
 from workbench.inspector_values import (
     attach_scene_component, choice_count, choice_default, has_numeric_defaults, numeric_default, write_choice,
     field_address, finite_value, inspector_write_field_f32, write_light_flag,
@@ -144,6 +144,7 @@ comptime CMD_NEW_SCENE: UInt16 = 50
 comptime CMD_SET_MATERIAL_PREVIEW: UInt16 = 51
 comptime CMD_SET_INSPECTOR_SECTION: UInt16 = 52
 
+comptime CMD_FLAG_CREATE_ONLY: UInt8 = 1  # CMD_SAVE_SCENE
 comptime CMD_FLAG_HAS_X: UInt8 = 1 << 0
 comptime CMD_FLAG_HAS_Y: UInt8 = 1 << 1
 comptime CMD_FLAG_HAS_Z: UInt8 = 1 << 2
@@ -161,6 +162,8 @@ comptime CMD_ERR_NON_FINITE: UInt32 = 4
 comptime CMD_ERR_FAILED: UInt32 = 5
 comptime CMD_ERR_HISTORY: UInt32 = 6
 comptime CMD_ERR_UNSAVED: UInt32 = 7
+comptime CMD_ERR_FILE_EXISTS: UInt32 = 8
+comptime CMD_ERR_SCENE_NAME: UInt32 = 9
 
 
 @fieldwise_init
@@ -695,9 +698,11 @@ def editor_dispatch_command(
         return CommandResult.success(state.selected_entity_id)
 
     if cmd.kind == CMD_SAVE_SCENE:
-        var saved = scene_save_default(state, frame, alloc_fn, free_fn) == VFS_OK
-        if saved: state.layout_dirty = 1
-        return CommandResult.success() if saved else CommandResult.fail(CMD_ERR_FAILED)
+        var rc = scene_save_default(state, frame, alloc_fn, free_fn, (cmd.flags & CMD_FLAG_CREATE_ONLY) != 0)
+        if rc == VFS_ERR_DUPLICATE:
+            return CommandResult.fail(CMD_ERR_FILE_EXISTS)
+        if rc == VFS_OK: state.layout_dirty = 1
+        return CommandResult.success() if rc == VFS_OK else CommandResult.fail()
 
     if cmd.kind == CMD_LOAD_SCENE:
         var loaded = scene_load_default(state, frame, alloc_fn, free_fn) == VFS_OK

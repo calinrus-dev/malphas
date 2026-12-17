@@ -3,7 +3,7 @@ from vfs.archive import (
     VfsAllocFn, VfsFreeFn, VfsReadFn, VfsWriteFn,
     VFS_OK, VFS_ERR_NULL, VFS_ERR_MAGIC, VFS_ERR_VERSION, VFS_ERR_TRUNCATED,
     VFS_ERR_OVERFLOW, VFS_ERR_CAPACITY, VFS_ERR_CORRUPT, VFS_ERR_NOT_FOUND,
-    VFS_ERR_ALLOC, VFS_ERR_IO,
+    VFS_ERR_ALLOC, VFS_ERR_IO, VFS_ERR_DUPLICATE,
     vfs_copy_bytes, vfs_round_page_4k, vfs_rd_u16_le, vfs_rd_u32_le, vfs_rd_u64_le,
     vfs_wr_u16_le, vfs_wr_u32_le, vfs_wr_u64_le, vfs_fnv1a_64_bytes,
 )
@@ -285,9 +285,16 @@ def mscene_save_io(
     sirius_flags: UInt32, env_flags: UInt32,
     schemas_ptr: Optional[Pointer[MsceneSchemaEntry, ImmutAnyOrigin]], schema_count: UInt32,
     payload_ptr: Optional[Pointer[UInt8, ImmutAnyOrigin]], payload_size: UInt64,
+    create_only: Bool = False,
 ) -> Int32:
     if UInt64(Int(path_cstr)) == 0:
         return VFS_ERR_NULL
+    if create_only:
+        # Legacy hosts ignore write flags. Probe with an empty path before sending a real filename.
+        var empty = UInt8(0)
+        var probe = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=empty)))
+        if write_fn(probe, OpaquePointer[ImmutAnyOrigin](unsafe_from_address=Int(probe)), 0, 1) != 1:
+            return VFS_ERR_IO
     var alloc_bytes = vfs_round_page_4k(mscene_required_size(schema_count, payload_size))
     var mem = alloc_fn(alloc_bytes, 64)
     if not mem:
@@ -298,8 +305,11 @@ def mscene_save_io(
     if rc != VFS_OK:
         free_fn(mem.value(), alloc_bytes)
         return rc
-    var io_rc = write_fn(path_cstr, OpaquePointer[ImmutAnyOrigin](unsafe_from_address=Int(mem.value())), written, 0)
+    # Flag 1 publishes only if the destination does not exist.
+    var io_rc = write_fn(path_cstr, OpaquePointer[ImmutAnyOrigin](unsafe_from_address=Int(mem.value())), written, UInt32(create_only))
     free_fn(mem.value(), alloc_bytes)
+    if create_only and io_rc == VFS_ERR_DUPLICATE:
+        return VFS_ERR_DUPLICATE
     return VFS_OK if io_rc == 0 else VFS_ERR_IO
 
 

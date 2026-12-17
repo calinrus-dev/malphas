@@ -6,7 +6,9 @@ from ui.ui import (
     UiRect, ui_id, ui_label, ui_measure_bytes_ctx, ui_panel,
     ui_overlay_begin, ui_overlay_end, ui_text_input, ui_toggle_pill,
 )
+from workbench.tool_args import find_argument
 from workbench.commands import (
+    CMD_ERR_SCENE_NAME, CMD_ERR_UNSAVED, CMD_FLAG_CREATE_ONLY, CommandResult,
     CMD_LOAD_SCENE, CMD_SAVE_SCENE, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command,
 )
 from workbench.play_session import document_dirty, scene_path
@@ -86,21 +88,79 @@ def submit_filename(
         state.file_mode = FILE_CONFIRM
         state.layout_dirty = 1
         return False
+    var cmd = EditorCommand.make(CMD_LOAD_SCENE if state.file_mode == FILE_OPEN else CMD_SAVE_SCENE, CMD_SRC_HUMAN)
+    var result = _dispatch_named_scene(state, frame, cmd, ptr, n, alloc_fn, free_fn)
+    finish_file_dialog(state)
+    return result.ok
+
+
+def _dispatch_named_scene(
+    mut state: EditorWorldState, mut frame: FrameState, cmd: EditorCommand,
+    ptr: Pointer[UInt8, ImmutAnyOrigin], n: Int, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+) -> CommandResult:
     var old = state.document
     state.document.untitled = False
     for i in range(n):
         state.document.name[i] = ptr[unsafe_offset=i]
     state.document.name_len = Int32(n)
-    var cmd = EditorCommand.make(CMD_LOAD_SCENE if state.file_mode == FILE_OPEN else CMD_SAVE_SCENE, CMD_SRC_HUMAN)
-    var ok = editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn).ok
-    if not ok:
+    var result = editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn)
+    if not result.ok:
         state.document = old
-    elif state.file_mode == FILE_OPEN:
+    elif cmd.kind == CMD_LOAD_SCENE:
         # The command reads the new name. Undo must return to the previous destination.
         var i = Int(state.undo.cursor)
         state.undo.entries[i].other_document = old
-    finish_file_dialog(state)
-    return ok
+    return result
+
+
+def _value_end(req: Pointer[UInt8, ImmutAnyOrigin], length: Int, index: Int) -> Bool:
+    for i in range(index, length):
+        var c = req[unsafe_offset=i]
+        if c != 32 and c != 9 and c != 13 and c != 10:
+            return c == 44 or c == 125
+    return False
+
+
+def agent_file_action(
+    mut state: EditorWorldState, mut frame: FrameState, cmd: EditorCommand,
+    req: Pointer[UInt8, ImmutAnyOrigin], length: Int, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+) -> CommandResult:
+    if state.file_mode != 0:
+        return CommandResult.fail()
+    var start = find_argument(req, length, "name", True)
+    if start == -1:
+        return editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn)
+    if start < 0 or start >= length or req[unsafe_offset=start] != 34:
+        return CommandResult.fail(CMD_ERR_SCENE_NAME)
+    # Accept only literal UI basenames. Do not truncate or unescape into a different filename.
+    start += 1
+    var end = start
+    while end < length and req[unsafe_offset=end] != 34:
+        end += 1
+    var n = end - start
+    var ptr = req.unsafe_offset(start)
+    if not _value_end(req, length, end + 1) or not valid_scene_name(ptr, n):
+        return CommandResult.fail(CMD_ERR_SCENE_NAME)
+    var file = cmd
+    if cmd.kind == CMD_SAVE_SCENE:
+        var path = scene_path(state)
+        # valid_scene_name bounds n to 31. scene_path has 40 bytes including the suffix.
+        var current = path.unsafe_ptr()
+        var same = not state.document.untitled and current[unsafe_offset=n] == 46
+        for i in range(n):
+            same &= current[unsafe_offset=i] == ptr[unsafe_offset=i]
+        if not same:
+            var at = find_argument(req, length, "confirm", True)
+            var confirmed = at >= 0 and _value_end(req, length, at + 4)
+            if confirmed:
+                var token = StaticString("true").as_bytes()
+                for i in range(4):
+                    confirmed &= req[unsafe_offset=at + i] == token[i]
+            if not confirmed:
+                file.flags |= CMD_FLAG_CREATE_ONLY
+    elif document_dirty(state):
+        return CommandResult.fail(CMD_ERR_UNSAVED)
+    return _dispatch_named_scene(state, frame, file, ptr, n, alloc_fn, free_fn)
 
 
 def draw_file_dialog(

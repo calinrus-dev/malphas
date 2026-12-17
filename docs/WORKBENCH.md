@@ -58,9 +58,13 @@ For a spot light, set **Inner cone (deg)** below **Outer cone (deg)** between 0 
 | Restart | Ctrl+K, Restart from Authored Scene | Stop the simulation and create a fresh copy. |
 | Stop | Stop or Escape with menus closed | Discard the simulation and return to the original world and selection. |
 
+Agents can send `{"tool":"save_scene","name":"hall"}` or `{"tool":"load_scene","name":"hall"}` using the same basename rules. Save changes before opening a named scene. If a different destination already exists, Save returns `confirm_overwrite`. Supply `"confirm":true` only after confirming the replacement. Omit `name` to save or reload the active file.
+
 **Save before closing the window.** Native window close and periodic recovery still need host support. Undo cannot recover an interrupted disk write. The simulation owns a second world while running, so entering Play needs additional memory.
 
 ## Connecting host services
+
+Rebuild the native host together with the editor. For named saves, the host must support bit 0 of the write flags for atomic create-only publication and return `-9` when the destination exists. A probe with this flag, an empty path and zero bytes must return `1` without writing. An older host that ignores the flag cannot publish an unconfirmed Save As.
 
 These entry points live in `runtime/workbench/`. Supply data on the editor thread between frames. The native host currently supplies neither these catalogs nor a recovery scheduler.
 

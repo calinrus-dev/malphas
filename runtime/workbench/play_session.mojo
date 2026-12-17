@@ -430,6 +430,7 @@ def scene_save_mscene_path(
     free_fn: FreePagesFn,
     path_cstr: Pointer[UInt8, ImmutAnyOrigin],
     recovery: Bool = False,
+    create_only: Bool = False,
 ) -> Int32:
     """Saves binary .mscene (MSCENE01 + camera + schema table + binary snapshot) via HostIoTable."""
     if frame.io_table_ptr == 0:
@@ -499,7 +500,7 @@ def scene_save_mscene_path(
     var rc = mscene_save_io(
         io_tbl.write_file_fn, alloc_fn, free_fn, path_cstr,
         build_mscene_camera(state), sirius_flags, MSCENE_ENV_SKY_ENABLED,
-        s_opt, s_cnt, p_opt, snap_len,
+        s_opt, s_cnt, p_opt, snap_len, create_only,
     )
     free_fn(schema_mem.value(), schema_bytes)
     free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(snap_ptr)), snap_cap)
@@ -575,7 +576,8 @@ def scene_load_mscene_path(
 
 
 def scene_save_default(
-    mut state: EditorWorldState, frame: FrameState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn
+    mut state: EditorWorldState, frame: FrameState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+    create_only: Bool = False,
 ) -> Int32:
     if state.document.untitled:
         editor_set_status(state, "Choose a scene name first", LOG_WARN)
@@ -583,7 +585,7 @@ def scene_save_default(
     var p = scene_path(state)
     var rc = scene_save_mscene_path(
         state, frame, alloc_fn, free_fn,
-        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p.unsafe_ptr())),
+        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p.unsafe_ptr())), create_only=create_only,
     )
     _ = p.unsafe_ptr()
     return rc
