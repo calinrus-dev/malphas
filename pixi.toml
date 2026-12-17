@@ -58,7 +58,9 @@ mkdir -p build && cc -std=c11 -O2 -shared -fPIC -Ipal -Ideps/stolas/pal -Ideps/p
 pal/pal_audio.c deps/stolas/pal/stolas_os.c deps/stolas/pal/stolas_jobs.c \
 deps/phoenix/pal/phx_audio_io.c deps/phoenix/pal/phx_audio_backends.c deps/phoenix/pal/phx_vk_fdtd.c \
 -lm -ldl -lpthread -o build/test_audio_host.so && \
-MALPHAS_AUDIO_BACKEND=null mojo run -I packages -I modules -I runtime -I tests -I deps/stolas/src -I deps/phoenix/src \
+MALPHAS_AUDIO_BACKEND=null mojo run -O3 -I packages -I modules -I runtime -I tests -I deps/stolas/src -I deps/phoenix/src \
+-Xlinker build/test_audio_host.so tests/test_audio_host.mojo && \
+MALPHAS_AUDIO_BACKEND=null mojo run -O0 -I packages -I modules -I runtime -I tests -I deps/stolas/src -I deps/phoenix/src \
 -Xlinker build/test_audio_host.so tests/test_audio_host.mojo"""
 test-skin-runtime = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_skin_runtime.mojo"
 test-sdk = "python3 scripts/build_sdk.py --test"
