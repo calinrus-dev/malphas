@@ -4,6 +4,21 @@ Non-negotiable engineering budgets, standalone library isolation rules, whole-fr
 
 ---
 
+## Reading and reviewing a change
+
+[Choose a focused check](../CONTRIBUTING.md#choose-a-check) before editing. A reader should be able to locate the public contract, the code that owns it and one test that demonstrates the outcome.
+
+| Boundary | What to keep together | What to keep separate |
+| --- | --- | --- |
+| Package | Public operations, data layout and the smallest standalone test of the contract | Engine initialization, host services and editor state |
+| Integration | Conversion between subsystem representations and the test for that crossing | Standalone algorithms and platform details |
+| Host or ABI | Matching C and Mojo declarations, size and offset checks, a consumer | Workbench policy, platform-independent simulation |
+| Guide | Working directory, prerequisites, smallest example, expected result and first recovery step | PR history, transient check counts and machine-specific logs |
+
+Prefer names that expose ownership and units. Explain an unusual invariant, lifetime or numerical bound once at its owner. Remove comments that repeat the statement below them. Split a file by responsibility when a change crosses the line budget. Keep one public entry point and avoid forwarding layers with no contract of their own.
+
+When examples or defaults change, update the [corresponding guide](../CONTRIBUTING.md#keep-documentation-current) with the patch. A link check can establish that a path exists. Verify actual behavior with the named example.
+
 ## 1. Language Rules, File-Size Budgets, Standalone Modularity & Naming
 
 - **Languages:** Use Mojo 1.2.0+ for `packages/`, `modules/` and `runtime/`, and C11 for `pal/`. Keep Python in offline tools and tests.

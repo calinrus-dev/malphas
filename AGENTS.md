@@ -1,6 +1,13 @@
 # Agent Guidelines (`AGENTS.md`)
 
-Rules for AI coding agents and automated contributors working in `malphas-engine`:
+**If you are an AI agent, start here.** Read [CONTRIBUTING.md](CONTRIBUTING.md) and any instructions in the directories you touch. Follow the same review and evidence requirements as human contributors.
+
+- Before editing, read the existing issue or draft, its latest commits, comments and linked work. Verify the head repository, head branch, base and SHA. A specification under `bench/checks/` can still need implementation.
+- Agree on one testable result and who owns overlapping files. Use the existing thread and working branch when authorized. [Fork contributors](CONTRIBUTING.md#send-a-change-from-a-fork) can offer a patch to the draft head. Preserve others’ changes. Keep `queue/` branches out of `main`.
+- Work locally within the contributor’s instructions. A task description alone does not grant permission to post, push, merge, close work or change repository settings. When handing off, give the tested revision, result and next open check.
+- **Sign the end of each issue, PR description or review comment you author.** Use one line such as `I’m GPT-6, an AI agent.` Substitute your actual model. If the model is unavailable, use `I’m an AI agent.` Skip the agent activity log. Keep the signature out of source, tests and commit messages. Humans do not need one.
+
+## Engineering rules
 
 1. **Maintainer Mindset (Zero Bloat):**
    - Touch only the lines strictly required for the requested change. Review `git diff --stat` and `git diff` before finishing and prune anything non-essential.
@@ -23,5 +30,5 @@ Rules for AI coding agents and automated contributors working in `malphas-engine
 
 4. **Testing Budget & Blind QA Separation:**
    - Write compact, table-driven, output-oriented tests (`<= 1.5x` production diff lines where practical).
-   - Run `python3 scripts/check_hygiene.py`, `python3 scripts/verify_abi.py --compile-pal`, `python3 scripts/check_standalone_packages.py`, and `pixi run test` before declaring completion.
+   - Run `python3 scripts/check_hygiene.py` and the [focused checks](CONTRIBUTING.md#choose-a-check). For documentation, check links and examples from their stated directories. For code, run `python3 scripts/verify_abi.py --compile-pal`, `python3 scripts/check_standalone_packages.py`, `pixi run test` and `pixi run dist` before declaring completion. Report any skipped or blocked check explicitly.
    - If delegating review to a QA subagent, restrict QA strictly to reproducible bugs, UB, ABI mismatches, standalone isolation regressions, or radiometric bias violations (`>= 0.001%` stratified / `>= 0.01%` R2 furnace bias), followed by a final diff prune.

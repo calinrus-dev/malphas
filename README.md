@@ -201,7 +201,9 @@ A Player host owns one world per frame state. For a fresh start, call `malphas_s
 
 ## Contributing & License
 
-See [`CONTRIBUTING.md`](CONTRIBUTING.md) (and [`AGENTS.md`](AGENTS.md) for automated contributors). Dual-licensed under either **MIT** ([`LICENSE-MIT`](LICENSE-MIT)) or **Apache-2.0** ([`LICENSE-APACHE`](LICENSE-APACHE)), at your option.
+Start with [the contribution guide](CONTRIBUTING.md). You can reproduce a bug, improve instructions, review a change or [pick a draft that needs implementation](https://github.com/calinrus-dev/malphas-engine/pulls?q=is%3Apr+is%3Aopen+draft%3Atrue+in%3Abody+%22Implementation+pending%22). Coordinate in the existing thread. [The first checks](CONTRIBUTING.md#choose-a-check) run with Python alone. AI agents should read [AGENTS.md](AGENTS.md) before editing.
+
+Dual-licensed under either **MIT** ([`LICENSE-MIT`](LICENSE-MIT)) or **Apache-2.0** ([`LICENSE-APACHE`](LICENSE-APACHE)), at your option.
 
 <p align="center">
   <picture>
