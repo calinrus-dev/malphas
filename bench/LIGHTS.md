@@ -17,13 +17,28 @@ python3 bench/run_lights.py . --disable-rt --out bench/.cache/lights-sdf.json
 
 For a short check append `--width 640 --height 360 --counts 0 1 257 1024 --frames 4 --warmup 2 --trials 1`. Inspect `profile.rt` in the JSON to identify the actual rendering path. On a device without ray queries both runs can use SDF.
 
+## Equal-duration trials
+
+Use the same minimum wall time for warmup and measurement when comparing CPU cost across loads. Keep background activity low. Run both spacing factors for each rendering path, then repeat in reverse order to check for thermal drift.
+
+~~~sh
+python3 bench/run_lights.py . --seconds 4 --out bench/.cache/dense.json
+python3 bench/run_lights.py . --seconds 4 --spread --out bench/.cache/spread.json
+~~~
+
+Add `--disable-rt` and use separate output paths to repeat on SDF. With `--spread` the XZ spacing grows fourfold about the first point. Count, range, intensity, order and the tail control stay fixed. This changes how many lights reach a surface. The loop still scans the entire list.
+
+`--seconds` replaces `--warmup` and `--frames`. The runner checks each PAL total before selecting two consecutive intervals from the tick clock. Each ends at the first whole frame reaching its own target. Excess warmup time does not count toward measurement. Short runs trigger a fresh process with a larger frame budget. The JSON records discarded budgets, the measured half-open frame range, both durations and the selected samples. The PAL field `avg_wall_ms` covers its full post-warmup budget. Use `wall_us` for the selected window.
+
+`thread_cpu_us` counts CPU time on the Player tick thread. `process_cpu_cores` divides summed process CPU time by elapsed time over the selected interval. It can exceed one when workers run concurrently. `temperature_c` contains GPU readings before and after the process, or nulls without a unique matching NVIDIA device. Keep trial medians separate when checking their spread. Short checks with fewer than 100 frames cannot resolve the upper percentile reliably.
+
 ## Scope
 
 The [test adapter](lights_player.c) delegates to the Player. After each tick it replaces the default spot in the mapped camera buffer with 0, 1, 16, 64, 256, 257 or 1024 enabled points. The first 256 keep their original 16 × 16 grid. Three more grids interleave at half-cell offsets. Counts use nested subsets of distinct positions with fixed range, color and intensity. The sun, ambient light, scene, camera and environment stay constant.
 
 The adapter checks the private PAL buffer size and rejects 1025 lights before loading the Player. It bypasses ECS packing and asset import. ECS sync still takes the first 256 enabled lights because the host camera pointer carries no capacity. The PAL owns the larger allocation for packed lights. Rebuild the PAL and shaders together.
 
-The runner checks that the first frame differs from a zero-light control by more pixels than a repeated control. For each count above 256 a separate frame enables only the last slot, using the first point’s position. This catches a stale shader that truncates the list. The JSON records changed pixels under `pixels.tail_only`. Timed runs enable the full grid subset and take no screenshots. Animation remains live. Exposure is fixed at EV100 0. Timings use the completed frame from two slots earlier, checked against the PAL GPU total. Each of four trials discards 30 frames and measures 120. Trials alternate ascending and descending counts. The JSON gives the median of four trial medians and the median of four nearest-rank p99 values. At 120 frames the p99 is the second slowest frame.
+The runner checks that the first frame differs from a zero-light control by more pixels than a repeated control. For each count above 256 a separate frame enables only the last slot, using the first point’s position. This catches a stale shader that truncates the list. The JSON records changed pixels under `pixels.tail_only`. Timed runs enable the full grid subset and take no screenshots. Animation remains live. Exposure is fixed at EV100 0. Timings use the completed frame from two slots earlier, checked against the PAL GPU total. In the default fixed-frame mode, each of four trials discards 30 frames and measures 120. Trials alternate ascending and descending counts. The JSON gives the median of four trial medians and the median of four nearest-rank p99 values. At 120 frames the p99 is the second slowest frame.
 
 `process_cpu_us` measures CPU consumed by all process threads between consecutive Player tick entries. It includes the adapter, driver threads and host work. It excludes time asleep. CPU and GPU intervals can overlap. The wall mean from the PAL remains separate. Two in-flight camera buffers each reserve 65,536 bytes for lights, an increase of 98,304 bytes in total.
 
