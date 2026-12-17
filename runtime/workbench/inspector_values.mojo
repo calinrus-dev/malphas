@@ -1,6 +1,7 @@
 """Editable domains for the reflected scene components."""
 
 from std.math import acos, cos
+from abi.host import AllocPagesFn, FreePagesFn
 from ecs.archetype import entity_index
 from ecs.registry import (
     DTYPE_F32, DTYPE_U32, FIELD_FLAG_UI_READONLY, FIELD_LEAF_SHIFT, FieldDesc,
@@ -10,14 +11,48 @@ from ecs.slab import (
     DIRTY_CH_EDITOR, DIRTY_CH_RENDER, DIRTY_CH_XFORM, slab_col_f32, slab_has_col, slab_header, slab_mark_row_epoch,
 )
 from ecs.world import (
-    EcsWorld, ecs_get_component_field_range, ecs_get_dynamic_blob, ecs_get_planar_leaf_ptr,
+    EcsWorld, ecs_set_typed, ecs_get_component_field_range, ecs_get_dynamic_blob, ecs_get_planar_leaf_ptr,
     ecs_get_sparse_component, ecs_get_telemetry, ecs_is_alive, ecs_set_local_pos,
 )
 from scene.scene_components import (
+    SceneAnimator, MaterialCoverage, rhi_register_scene_components,
     SceneCompIds, SceneLight, SceneCamera, SceneEnvironment, PbrMaterial, LIGHT_KIND_POINT,
     LIGHT_FLAG_ENABLED, LIGHT_FLAG_CAST_SHADOWS, rhi_lookup_scene_comp_ids,
 )
 from workbench.property_names import field_named
+
+
+def attachment_id(ids: SceneCompIds, kind: UInt32) -> Int:
+    if kind == 1: return ids.light_cid
+    if kind == 2: return ids.material_cid
+    if kind == 3: return ids.camera_cid
+    if kind == 4: return ids.env_cid
+    if kind == 5: return ids.animator_cid
+    if kind == 6: return ids.coverage_cid
+    return -1
+
+
+def attach_scene_component(
+    mut world: EcsWorld, eid: UInt64, kind: UInt32, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+) -> Bool:
+    # Typed writes are upserts. Add must never act like Reset.
+    var ids = rhi_register_scene_components(world, alloc_fn, free_fn)
+    var cid = attachment_id(ids, kind)
+    if cid < 0 or ecs_get_planar_leaf_ptr(world, eid, cid, 0) != 0:
+        return False
+    if kind == 1:
+        return ecs_set_typed[SceneLight](world, alloc_fn, free_fn, eid, cid, SceneLight.point(1.0, 0.92, 0.80, 12.0, 14.0))
+    if kind == 2:
+        return ecs_set_typed[PbrMaterial](world, alloc_fn, free_fn, eid, cid, PbrMaterial.default_dielectric())
+    if kind == 3:
+        return ecs_set_typed[SceneCamera](world, alloc_fn, free_fn, eid, cid, SceneCamera.perspective())
+    if kind == 4:
+        return ecs_set_typed[SceneEnvironment](world, alloc_fn, free_fn, eid, cid, SceneEnvironment.studio_default())
+    if kind == 5:
+        return ecs_set_typed[SceneAnimator](world, alloc_fn, free_fn, eid, cid, SceneAnimator.default(0))
+    if ids.material_cid < 0 or ecs_get_planar_leaf_ptr(world, eid, ids.material_cid, 0) == 0:
+        return False
+    return ecs_set_typed[MaterialCoverage](world, alloc_fn, free_fn, eid, cid, MaterialCoverage.opaque())
 
 
 def choice_count(cid: Int, ids: SceneCompIds, fd: FieldDesc) -> Int:

@@ -307,6 +307,14 @@ def main() raises:
     assert_true(command(state, frame, CMD_REDO))
     assert_equal(scene_color(state.ecs, cube, ids, COLOR_ALBEDO), UInt32(0xEEDDCCFF))
 
+    # Repeating Add must never reset a configured component.
+    var original_serial = state.undo.serial
+    assert_true(not command(state, frame, CMD_ATTACH_SCENE_COMP, 2))
+    assert_true(not command(state, frame, CMD_ATTACH_SCENE_COMP, 1))
+    assert_equal(scene_color(state.ecs, cube, ids, COLOR_ALBEDO), UInt32(0xEEDDCCFF))
+    assert_equal(scene_color(state.ecs, cube, ids, COLOR_LIGHT), UInt32(0x008080FF))
+    assert_equal(state.undo.serial, original_serial)
+
     # The orbit, target and orthographic zoom share a single 64-byte command.
     assert_true(tool(state, frame, String('{"tool":"set_camera","yaw":0.5,"pitch":-1,"dist":10,"target_x":1,"target_y":2,"target_z":-6.25,"ortho_zoom":3.5}')))
     assert_equal(state.ecs.cam_yaw, Float32(0.5))
