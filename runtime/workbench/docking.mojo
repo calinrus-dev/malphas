@@ -66,7 +66,7 @@ from ui.ui import (
     ui_splitter,
     ui_toggle_pill,
 )
-from workbench.asset_browser import ASSET_CATALOG_COUNT, draw_asset_browser_body
+from workbench.asset_browser import draw_asset_browser_body
 from workbench.commands import (
     CMD_FLAG_HAS_ACCENT,
     CMD_FLAG_HAS_LIGHT,
@@ -558,7 +558,7 @@ def draw_console_panel(
     var cp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(cbuf.unsafe_ptr()))
     var cn = 0
     if state.bottom_tab == BOTTOM_TAB_ASSETS:
-        fmt_u64(cp, cn, 32, UInt64(ASSET_CATALOG_COUNT)); fmt_str(cp, cn, 32, " assets | Click to spawn")
+        fmt_str(cp, cn, 32, "Click to place or drag")
     else:
         fmt_u64(cp, cn, 32, UInt64(n)); fmt_str(cp, cn, 32, " events")
     ui_label_bytes(state.ui_ctx, UiRect(tx, rect.y, th.scaled(220.0), hdr_h), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(cp)), cn, th.text_muted, th.font_sm)
