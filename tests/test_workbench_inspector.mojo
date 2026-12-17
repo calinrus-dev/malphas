@@ -17,7 +17,7 @@ from workbench.property_names import draw_tree_name
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.commands import (
     CMD_ATTACH_SCENE_COMP, CMD_LOAD_SCENE, CMD_REDO, CMD_RESET_PROPERTIES, CMD_SAVE_SCENE,
-    CMD_SET_COLOR, CMD_SET_FIELD_F32, CMD_SET_SCENE_CHOICE, CMD_SPAWN_PRIMITIVE, CMD_UNDO,
+    CMD_SET_COLOR, CMD_SET_FIELD_F32, CMD_SET_SCENE_CHOICE, CMD_SET_SELECTION, CMD_SPAWN_PRIMITIVE, CMD_UNDO,
     EditorCommand, editor_dispatch_command,
 )
 from workbench.inspector import inspector_read_field_f32
@@ -229,6 +229,55 @@ def main() raises:
     assert_true(command(state, frame, CMD_SAVE_SCENE))
     assert_true(command(state, frame, CMD_LOAD_SCENE))
     assert_equal(_value(state, camera, cid, 1), Float32(75))
+
+    # Each clip edit must keep the near plane strictly below the far plane.
+    var select_camera = EditorCommand.make(CMD_SET_SELECTION)
+    select_camera.entity_id = camera
+    assert_true(editor_dispatch_command(state, frame, select_camera, _test_alloc_pages, _test_free_pages).ok)
+    cursor = state.undo.cursor
+    for near in [Float32(1000), Float32(1001)]:
+        assert_true(not command(state, frame, CMD_SET_FIELD_F32, cid, 2, 0, near))
+    for far in [Float32(0.1), Float32(0.05)]:
+        assert_true(not command(state, frame, CMD_SET_FIELD_F32, cid, 3, 0, far))
+    assert_equal(state.undo.cursor, cursor)
+    assert_equal(_value(state, camera, cid, 2), Float32(0.1))
+    assert_equal(_value(state, camera, cid, 3), Float32(1000))
+
+    # An old inverted pair can be repaired from either side. Escape keeps its original bits.
+    var old_near = ecs_get_planar_leaf_ptr(state.ecs, camera, cid, 2)
+    assert_true(old_near != 0)
+    Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(old_near))[] = 1001
+    assert_true(command(state, frame, CMD_SAVE_SCENE))
+    assert_true(command(state, frame, CMD_LOAD_SCENE))
+    assert_true(editor_dispatch_command(state, frame, select_camera, _test_alloc_pages, _test_free_pages).ok)
+    send(state, frame, EVENT_POINTER_MOV, 0)
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 1180, 374)
+    send(state, frame, EVENT_POINTER_MOV, 0, 1060, 374)
+    assert_true(_value(state, camera, cid, 2) < 1000)
+    send(state, frame, EVENT_KEY, KEY_ESC)
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, 1060, 374)
+    assert_equal(_value(state, camera, cid, 2), Float32(1001))
+    click(state, frame, 1180, 374)
+    for _ in range(8):
+        send(state, frame, EVENT_KEY, KEY_BACKSPACE)
+    send(state, frame, EVENT_TEXT_CHAR, 50)
+    send(state, frame, EVENT_KEY, KEY_ENTER)
+    assert_equal(_value(state, camera, cid, 2), Float32(2))
+    assert_true(command(state, frame, CMD_UNDO))
+    assert_equal(_value(state, camera, cid, 2), Float32(1001))
+    # Undo restores the root selection captured by Open Scene.
+    assert_true(editor_dispatch_command(state, frame, select_camera, _test_alloc_pages, _test_free_pages).ok)
+    assert_true(command(state, frame, CMD_SET_FIELD_F32, cid, 3, 0, 1024))
+    assert_equal(_value(state, camera, cid, 3), Float32(1024))
+
+    # Reset writes near before far. The previous far can be below the default near.
+    var old_far = ecs_get_planar_leaf_ptr(state.ecs, camera, cid, 3)
+    assert_true(old_far != 0)
+    Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(old_far))[] = 0.05
+    assert_true(command(state, frame, CMD_RESET_PROPERTIES, cid))
+    assert_equal(_value(state, camera, cid, 2), Float32(0.1))
+    assert_equal(_value(state, camera, cid, 3), Float32(1000))
+    assert_true(command(state, frame, CMD_SET_FIELD_F32, cid, 1, 0, 75))
 
     # A newer file can contain a projection unknown to this editor.
     var addr = ecs_get_planar_leaf_ptr(state.ecs, camera, cid, 0)

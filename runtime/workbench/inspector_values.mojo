@@ -256,6 +256,18 @@ def inspector_write_field_f32(
             var domain = numeric_range(comp_id, scene, fd)
             if new_val < domain.low or new_val > domain.high:
                 return False
+        if comp_id == scene.camera_cid and not resetting_section and not restoring_preview:
+            # Leave older scenes editable. Only a clip-plane edit must restore the pair's order.
+            if field_idx == 2 or field_idx == 3:
+                var other_idx = 3 if field_idx == 2 else 2
+                var other_addr = ecs_get_planar_leaf_ptr(world, eid, comp_id, other_idx)
+                if other_addr == 0:
+                    return False
+                var other = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(other_addr))[]
+                var near = new_val if field_idx == 2 else other
+                var far = new_val if field_idx == 3 else other
+                if not (near < far):
+                    return False
         if comp_id == scene.light_cid and not resetting_section:
             if field_idx == 9 or field_idx == 10:
                 # Angles increase as their cosines decrease. Guard raw field commands too.
