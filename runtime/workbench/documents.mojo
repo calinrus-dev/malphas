@@ -4,16 +4,17 @@ from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from ui.input import UI_KEY_ENTER, UI_KEY_ESC
 from ui.ui import (
     ICON_CARET_RIGHT, ICON_OPEN, UiRect, ui_emit_icon_ctx, ui_id, ui_id_u64, ui_label, ui_measure_bytes_ctx, ui_panel,
-    ui_overlay_begin, ui_overlay_end, ui_text_input, ui_toggle_pill,
+    ui_measure_text_ctx, ui_overlay_begin, ui_overlay_end, ui_text_input, ui_toggle_pill,
 )
 from workbench.project import valid_scene_name
+from workbench.project_systems import current_project_io
 from workbench.tool_args import find_argument
 from workbench.commands import (
     CMD_ERR_SCENE_NAME, CMD_ERR_UNSAVED, CMD_FLAG_CREATE_ONLY, CommandResult,
     CMD_LOAD_SCENE, CMD_SAVE_SCENE, CMD_OPEN_PROJECT, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command,
 )
 from workbench.play_session import document_dirty, scene_path
-from workbench.state import ui_label_bytes, EDITOR_MODE_EDIT, LOG_WARN, EditorWorldState, editor_set_status
+from workbench.state import ui_label_bytes, EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, LOG_WARN, EditorWorldState, editor_set_status
 from workbench.state_fmt import fmt_str, fmt_u64
 
 comptime FILE_SAVE_AS: UInt8 = 1
@@ -161,10 +162,20 @@ def _recent_row(mut state: EditorWorldState, index: Int, r: UiRect) -> Bool:
     var label = UiRect(start, r.y, r.x1() - th.pad_sm * 2 - th.font_sm - start, r.h)
     var path = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.recent_projects.folders[index].path)))
     var n = state.recent_projects.folders[index].length
+    _ = _draw_path_suffix(state, label, path, n, th.text_primary)
+    return clicked
+
+
+def _draw_path_suffix(
+    mut state: EditorWorldState, rect: UiRect, path: Pointer[UInt8, ImmutAnyOrigin], n: Int, color: UInt32,
+) -> Float32:
+    var th = state.ui_ctx.theme
+    var label = rect
     var offset = 0
-    if ui_measure_bytes_ctx(state.ui_ctx, path, n, th.font_sm) > label.w:
-        var dots = th.scaled(18)
-        ui_label(state.ui_ctx, UiRect(start, r.y, dots, r.h), String("..."), th.text_muted, th.font_sm)
+    var width = ui_measure_bytes_ctx(state.ui_ctx, path, n, th.font_sm)
+    if width > label.w:
+        var dots = min(label.w, th.scaled(18))
+        ui_label(state.ui_ctx, UiRect(rect.x, rect.y, dots, rect.h), String("..."), th.text_muted, th.font_sm)
         label.x += dots
         label.w -= dots
         # Keep the longest fitting suffix and never start inside a UTF-8 code point.
@@ -177,8 +188,8 @@ def _recent_row(mut state: EditorWorldState, index: Int, r: UiRect) -> Bool:
                 high = mid
         while offset < n and (path[unsafe_offset=offset] & 192) == 128:
             offset += 1
-    ui_label_bytes(state.ui_ctx, label, path.unsafe_offset(offset), n - offset, th.text_primary, th.font_sm)
-    return clicked
+    ui_label_bytes(state.ui_ctx, label, path.unsafe_offset(offset), n - offset, color, th.font_sm)
+    return min(width, rect.w)
 
 
 def draw_file_dialog(
@@ -257,7 +268,7 @@ def draw_file_dialog(
     ui_overlay_end(state.ui_ctx)
 
 
-def draw_document_name(mut state: EditorWorldState, rect: UiRect) -> Float32:
+def draw_document_name(mut state: EditorWorldState, frame: FrameState, rect: UiRect) -> Float32:
     var th = state.ui_ctx.theme
     var buf = scene_path(state)
     var p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
@@ -265,13 +276,51 @@ def draw_document_name(mut state: EditorWorldState, rect: UiRect) -> Float32:
     if state.document.untitled:
         n = 0
         fmt_str(p, n, 40, "Untitled")
-    var changed = document_dirty(state)
-    if changed:
-        fmt_str(p, n, 40, " *")
     var label = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p))
-    var width = ui_measure_bytes_ctx(state.ui_ctx, label, n, th.font_sm)
-    if width > rect.w:
-        return 0
-    ui_label_bytes(state.ui_ctx, rect, label, n, th.warning if changed else th.text_primary, th.font_sm)
+    var changed = document_dirty(state)
+    var marker = th.scaled(14) if changed else Float32(0)
+    var x = rect.x
+    var available = max(Float32(0), rect.w - marker)
+    var systems = String("")
+    var color = th.text_secondary
+    var end = Int(state.document.project.length)
+    if end > 0:
+        var io = current_project_io(state, frame)
+        if not io:
+            systems = String("Data only")
+        elif io.value().tick == 0:
+            systems = String("Systems failed")
+            color = th.danger
+        elif io.value().status != 0:
+            systems = String("Last good build")
+            color = th.warning
+        else:
+            systems = String("Systems active") if state.mode == EDITOR_MODE_PLAY else String("Systems ready")
+            color = th.accent
+        var root = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.document.project.root)))
+        while end > 1 and (root[unsafe_offset=end - 1] == 47 or root[unsafe_offset=end - 1] == 92): end -= 1
+        var start = end - 1
+        while start > 0 and root[unsafe_offset=start - 1] != 47 and root[unsafe_offset=start - 1] != 92: start -= 1
+        var slash = th.scaled(14)
+        available = max(Float32(0), available - ui_measure_text_ctx(state.ui_ctx, systems, th.font_sm) - th.pad_md - slash)
+        var scene_w = ui_measure_bytes_ctx(state.ui_ctx, label, n, th.font_sm)
+        var limit = max(available - scene_w, available * Float32(0.38))
+        var folder = _draw_path_suffix(state, UiRect(x, rect.y, limit, rect.h), root.unsafe_offset(start), end - start, th.text_secondary)
+        x += folder
+        available -= folder
+        ui_label(state.ui_ctx, UiRect(x, rect.y, slash, rect.h), String("/"), th.text_muted, th.font_sm, False, True)
+        x += slash
+
+    if not state.document.untitled and ui_measure_bytes_ctx(state.ui_ctx, label, n, th.font_sm) > available:
+        n -= 7  # Drop the common extension before shortening the basename.
+    x += _draw_path_suffix(state, UiRect(x, rect.y, available, rect.h), label, n, th.warning if changed else th.text_primary)
+    if changed:
+        ui_label(state.ui_ctx, UiRect(x, rect.y, marker, rect.h), String(" *"), th.warning, th.font_sm)
+        x += marker
+    if end > 0:
+        x += th.pad_md
+        var width = min(ui_measure_text_ctx(state.ui_ctx, systems, th.font_sm), max(Float32(0), rect.x1() - x))
+        ui_label(state.ui_ctx, UiRect(x, rect.y, width, rect.h), systems, color, th.font_sm)
+        x += width
     _ = buf.unsafe_ptr()
-    return width + th.pad_md
+    return x - rect.x + th.pad_md

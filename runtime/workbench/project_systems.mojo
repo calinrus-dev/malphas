@@ -57,17 +57,25 @@ def sync_project(mut state: EditorWorldState, mut frame: FrameState, alloc_fn: A
             editor_set_status(state, "Keeping previous project systems", LOG_ERR)
 
 
-def tick_project(mut state: EditorWorldState, frame: FrameState):
+def current_project_io(state: EditorWorldState, frame: FrameState) -> Optional[ProjectIo]:
+    """The module belongs only to the project selected when launching Workbench."""
     if (frame.frame_flags & FRAME_FLAG_PROJECT) == 0 or frame.io_table_ptr == 0:
-        return
+        return None
     var service = Pointer[ProjectIo, ImmutAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
     var n = Int(state.document.project.length)
-    if service.tick == 0 or n == 0:
-        return
+    if service.root == 0 or n == 0:
+        return None
     var root = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(service.root))
     for i in range(n):
-        if state.document.project.root[i] != root[unsafe_offset=i]: return
-    if root[unsafe_offset=n] != 0: return
+        if state.document.project.root[i] != root[unsafe_offset=i]: return None
+    if root[unsafe_offset=n] != 0: return None
+    return service
+
+
+def tick_project(mut state: EditorWorldState, frame: FrameState):
+    var matched = current_project_io(state, frame)
+    if not matched or matched.value().tick == 0: return
+    var service = matched.value()
     var dt = frame.dt_seconds
     state.play_keys.begin_frame(dt, frame.key_modifiers)
     if state.ui_ctx.input.keyboard_consumed or state.vp_drag_mode != 0:

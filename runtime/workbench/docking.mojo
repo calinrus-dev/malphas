@@ -719,7 +719,11 @@ def draw_status_bar(
     var mode_w = th.scaled(56.0)
     ui_label(state.ui_ctx, UiRect(x, rect.y, mode_w, rect.h), mode_lbl, th.text_secondary, th.font_sm)
     x += mode_w
-    x += draw_document_name(state, UiRect(x, rect.y, rect.x1() - x - th.scaled(240), rect.h))
+    var right_msg_w = min(th.scaled(260.0), rect.w * Float32(0.4))
+    if state.document.project.length > 0 and not state.undo.failed:
+        right_msg_w = min(right_msg_w, max(Float32(0), rect.x1() - x - th.scaled(360)))
+    var title_w = max(Float32(0), rect.x1() - x - right_msg_w - th.pad_md - pad)
+    x += draw_document_name(state, frame, UiRect(x, rect.y, title_w, rect.h))
 
     var sbuf = Array[UInt8, 128](fill=0)
     var sp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(sbuf.unsafe_ptr()))
@@ -756,7 +760,6 @@ def draw_status_bar(
             fmt_str(sp, sn, 128, " "); fmt_u64(sp, sn, 128, UInt64(state.ai.last_status.total_tokens)); fmt_str(sp, sn, 128, "tok")
     fmt_str(sp, sn, 128, "   R"); fmt_u64(sp, sn, 128, UInt64(state.reload_count))
 
-    var right_msg_w = min(th.scaled(260.0), rect.w * Float32(0.4))
     var stat_w = rect.x1() - th.pad_md - right_msg_w - x - pad * 2
     var stats = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(sp))
     # Drop whole counters before a narrow window can slice a value in half.
