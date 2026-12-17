@@ -16,6 +16,23 @@ import run_lights as lights
 
 
 class LightTest(unittest.TestCase):
+    def test_time_windows(self):
+        # Warmup overshoot must not shorten the measured interval.
+        self.assertEqual(lights.sample_window([8, 8, 4, 6, 9], .000010), (2, 4))
+        self.assertIsNone(lights.sample_window([8, 8, 4], .000010))
+        self.assertEqual(lights.sample_window([10, 10], .000010), (1, 2))
+
+    def test_sample_clocks_and_pal_total(self):
+        log = "LIGHT_US 0 2 3 4 1 5\nLIGHT_US 1 3 5 4 2 6\n"
+        data = lights.read_samples(log, 2, 1, .005)
+        self.assertEqual(data["process_cpu_us"], (4, 4))
+        self.assertEqual(data["thread_cpu_us"], (1, 2))
+        self.assertEqual(data["wall_us"], (5, 6))
+        for bad in (log.replace("1 3 5", "2 3 5"), log.replace("2 6", "0 6"),
+                    log.replace("2 6", "2"), log.replace("3 5", "3 9")):
+            with self.assertRaises(RuntimeError):
+                lights.read_samples(bad, 2, 1, .005)
+
     def test_trial_p99(self):
         for size, expected in ((1, 1), (100, 99), (120, 119)):
             self.assertEqual(lights.p99(list(range(size, 0, -1))), expected)
@@ -68,7 +85,7 @@ export __extern_cpp float sky_glow(float scale) {
                             "-x", "c", "-", "-o", exe, "-ldl"], cwd=ROOT, check=True, text=True, input="""
 #include "lights_player.c"
 int main(int argc, char **argv) {
-    if (prepare_points(argv[1], argc > 2)) return 2;
+    if (prepare_points(argv[1], argc > 2 && !strcmp(argv[2], "tail"), argc > 2 && !strcmp(argv[2], "spread"))) return 2;
     return fwrite(points, sizeof(*points), count, stdout) != count;
 }
 """)
@@ -77,6 +94,14 @@ int main(int argc, char **argv) {
             self.assertEqual(len(records), 1024)
             self.assertEqual(len({p[:3] for p in records}), 1024)
             self.assertTrue(all(p[3] == 5 and p[7] == 2 and p[13:15] == (1, 1) for p in records))
+            spread = list(struct.iter_unpack("=13fIIf", subprocess.check_output([exe, "1024", "spread"])))
+            self.assertEqual(spread[0], records[0])
+            self.assertEqual(len({p[:3] for p in spread}), 1024)
+            for a, b in zip(records, spread):
+                self.assertEqual((a[1], a[3:]), (b[1], b[3:]))
+                for axis in (0, 2):
+                    center = records[0][axis]
+                    self.assertAlmostEqual(b[axis]-center, 4*(a[axis]-center), places=5)
             for n in lights.DEFAULT_COUNTS:
                 self.assertEqual(subprocess.check_output([exe, str(n)]), full[:64*n])
                 if n > 256:
