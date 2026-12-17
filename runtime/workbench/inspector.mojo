@@ -235,6 +235,7 @@ def _fd_name_to_buf(fd: FieldDesc, out_buf: Pointer[UInt8, MutUntrackedOrigin]) 
     return n
 
 
+@always_inline
 def _component_title(cid: Int, cids: SceneCompIds) -> String:
     if cid == 0: return String("Local position (units)")
     if cid == 1: return String("Velocity")
@@ -543,7 +544,7 @@ def draw_inspector_panel(
         var tn = 0
         fmt_str(tp, tn, 48, "#"); fmt_u64(tp, tn, 48, UInt64(entity_index(eid)))
         fmt_str(tp, tn, 48, " ")
-        fmt_string(tp, tn, 48, identity[1])
+        fmt_str(tp, tn, 48, identity[1])
         ui_label_bytes(state.ui_ctx, UiRect(tx, rect.y + gap, tw, th.scaled(21.0)),
                        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(tp)), tn, th.text_primary, th.font_lg)
         _ = tbuf.unsafe_ptr()
@@ -557,7 +558,7 @@ def draw_inspector_panel(
             var parent_tel = ecs_get_telemetry(state.ecs, parent)
             var parent_name = editor_entity_icon_and_name(state.ecs, cids, parent, parent_tel.prefab_id)
             fmt_str(sp, sn, 64, "Parent  ")
-            fmt_string(sp, sn, 64, parent_name[1])
+            fmt_str(sp, sn, 64, parent_name[1])
             fmt_str(sp, sn, 64, "  #")
             fmt_u64(sp, sn, 64, UInt64(entity_index(parent)))
         else:

@@ -2,7 +2,7 @@
 
 from ecs.registry import FieldDesc
 from ui.ui import UiContext, UiRect, ui_measure_bytes_ctx, ui_measure_text_ctx, ui_tooltip
-from workbench.state_fmt import fmt_str, fmt_string, ui_label_bytes
+from workbench.state_fmt import fmt_str, ui_label_bytes
 from scene.scene_components import (
     LIGHT_KIND_AREA, LIGHT_KIND_DIRECTIONAL, LIGHT_KIND_POINT, LIGHT_KIND_SPOT,
     PROJ_ORTHOGRAPHIC, PROJ_PERSPECTIVE, SKY_MODE_ATMOSPHERE, SKY_MODE_DUSK,
@@ -20,6 +20,7 @@ def field_named(fd: FieldDesc, name: StringSlice) -> Bool:
     return True
 
 
+@always_inline
 def scene_choice(fd: FieldDesc, value: UInt32) -> String:
     if field_named(fd, "kind"):
         if value == LIGHT_KIND_DIRECTIONAL: return String("Directional")
@@ -41,7 +42,7 @@ def scene_choice(fd: FieldDesc, value: UInt32) -> String:
 
 
 def draw_tree_name(
-    mut ctx: UiContext, row: UiRect, depth: Int, badge_x: Float32, name: String, color: UInt32,
+    mut ctx: UiContext, row: UiRect, depth: Int, badge_x: Float32, name: StaticString, color: UInt32,
 ):
     # Match the leading caret, icon and padding of the pinned Stolas tree row.
     var th = ctx.theme
@@ -59,7 +60,7 @@ def draw_tree_name(
     var buf = Array[UInt8, 64](fill=0)
     var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
     var n = 0
-    fmt_string(ptr, n, 61, name)
+    fmt_str(ptr, n, 61, name)
     while n > 0:
         if n < len(bytes) and (bytes[n] & 0xC0) == 0x80:
             n -= 1

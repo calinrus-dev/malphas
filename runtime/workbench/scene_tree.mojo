@@ -450,7 +450,7 @@ def _entity_matches_comp_chip(world: EcsWorld, cids: SceneCompIds, eid: UInt64, 
     return True
 
 
-def editor_entity_icon_and_name(world: EcsWorld, cids: SceneCompIds, eid: UInt64, prefab_id: UInt32) -> Tuple[UInt32, String]:
+def editor_entity_icon_and_name(world: EcsWorld, cids: SceneCompIds, eid: UInt64, prefab_id: UInt32) -> Tuple[UInt32, StaticString]:
     var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
     var arch = world.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
     var m256 = arch.mask256()
@@ -461,14 +461,14 @@ def editor_entity_icon_and_name(world: EcsWorld, cids: SceneCompIds, eid: UInt64
         var ico = ICON_LIGHT if has_light else (ICON_CAMERA if has_cam else _prefab_icon(prefab_id))
         return (ico, prefab_display_name(prefab_id))
     if has_light:
-        return (ICON_LIGHT, String("Light"))
+        return (ICON_LIGHT, StaticString("Light"))
     if has_cam:
-        return (ICON_CAMERA, String("Camera"))
+        return (ICON_CAMERA, StaticString("Camera"))
     if has_env:
-        return (ICON_SIRIUS, String("Environment"))
+        return (ICON_SIRIUS, StaticString("Environment"))
     if (arch.comp_mask & COMP_RENDER) != 0:
-        return (ICON_CUBE, String("Primitive"))
-    return (ICON_GRID, String("Group"))
+        return (ICON_CUBE, StaticString("Primitive"))
+    return (ICON_GRID, StaticString("Group"))
 
 
 def _draw_filter_chip(

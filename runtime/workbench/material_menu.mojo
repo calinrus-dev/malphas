@@ -9,6 +9,7 @@ from workbench.commands import CMD_CYCLE_MATERIAL, CMD_SRC_HUMAN, EditorCommand,
 from workbench.state import EditorWorldState
 
 
+@always_inline
 def _sanctum_material(slot: UInt32) -> String:
     if slot == 1: return String("Obsidian titanium")
     if slot == 2: return String("Machined brass")
