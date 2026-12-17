@@ -212,6 +212,8 @@ static void core_unload(CoreModule* m) {
 
 #if defined(__linux__)
 
+#include "pal_project.h"
+
 static int core_try_hot_reload(const char* core_path, CoreModule* active, MalphasHostTable* host) {
     uint64_t mtime_ns = 0ULL, fsize = 0ULL;
     if (stat_core_file(core_path, &mtime_ns, &fsize) != 0) return 0;
@@ -314,6 +316,11 @@ int main(int argc, char** argv) {
     const char* env_swarm      = getenv("MALPHAS_SWARM_COUNT");
     if (env_swarm && env_swarm[0] != '\0') swarm_n = (uint32_t)strtoul(env_swarm, NULL, 10);
 
+#if defined(__linux__)
+    ProjectIo project = {0};
+    const char* stage = NULL;
+    void* systems = NULL;
+#endif
     const char* core_lib = NULL;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--headless-check") == 0) headless = 1;
@@ -323,6 +330,10 @@ int main(int argc, char** argv) {
         else if (strcmp(argv[i], "--height") == 0 && i + 1 < argc) req_h = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--core") == 0 && i + 1 < argc) core_lib = argv[++i];
         else if (strcmp(argv[i], "--shaders") == 0 && i + 1 < argc) shader_dir = argv[++i];
+#if defined(__linux__)
+        else if (strcmp(argv[i], "--project") == 0 && i + 1 < argc) project.root = argv[++i];
+        else if (strcmp(argv[i], "--systems-stage") == 0 && i + 1 < argc) stage = argv[++i];
+#endif
         else if (strcmp(argv[i], "--pak") == 0 && i + 1 < argc) pak_path = argv[++i];
         else if (strcmp(argv[i], "--max-frames") == 0 && i + 1 < argc) max_frames = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) screenshot_ppm = argv[++i];
@@ -610,7 +621,15 @@ int main(int argc, char** argv) {
             frame.ui_primitive_capacity = malphas_vk_renderer_ui_capacity(vk_renderer);
             frame.dirty_packet_count    = 0u;
 
+            if (project.root && stage) {
+                if (frame.frame_index % 12u == 0) project_refresh(&project, stage, &systems, &host);
+                project.base = io_table;
+                frame.io_table_ptr = (uint64_t)(uintptr_t)&project;
+                frame.frame_flags |= MALPHAS_FRAME_FLAG_PROJECT;
+            }
             core.tick_fn(&host);
+            frame.io_table_ptr = (uint64_t)(uintptr_t)&io_table;
+            frame.frame_flags &= ~MALPHAS_FRAME_FLAG_PROJECT;
             if (bench.hide_ui) { frame.ui_primitive_count = 0u; frame.vp_x = 0u; frame.vp_y = 0u; frame.vp_w = win_w; frame.vp_h = win_h; }
             if (bench.cam_override != 0u && frame.camera_gpu_ptr != 0ULL) {
                 malphas_bench_write_camera(&bench, frame.vp_w ? frame.vp_w : win_w, frame.vp_h ? frame.vp_h : win_h, (void*)(uintptr_t)frame.camera_gpu_ptr);
@@ -751,6 +770,7 @@ int main(int argc, char** argv) {
         if (wake_mux_fd >= 0) close(wake_mux_fd);
         if (inotify_fd >= 0) close(inotify_fd);
         if (ai_rt) pal_ai_destroy(ai_rt);
+        if (systems) dlclose(systems);
         io_table.render_table_ptr = 0ULL; malphas_vk_renderer_destroy(vk_renderer);
         if (!use_headless) {
             if (use_wayland) pal_wl_close(&wl_win);
