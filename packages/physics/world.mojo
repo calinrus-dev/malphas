@@ -1,5 +1,6 @@
 """64B-aligned Planar SoA PhysicsWorld storage, lifecycle, and zero-write sleeping ECS sync."""
 
+from std.math import floor
 from std.sys import size_of
 from math.vec import TILE_WIDTH, Vec3f
 from .types import (
@@ -10,6 +11,7 @@ from .types import (
     BODY_FLAG_KINEMATIC,
     BODY_FLAG_SLEEPING,
     BODY_KINEMATIC,
+    HASH_TABLE_MASK,
     HASH_TABLE_SIZE,
     INVALID_BODY,
     SHAPE_BOX,
@@ -252,6 +254,67 @@ struct PhysicsWorld(Copyable, Movable):
 
     def contacts_ptr(self) -> Pointer[ContactManifold, MutUntrackedOrigin]:
         return Pointer[ContactManifold, MutUntrackedOrigin](unsafe_from_address=self.storage_ptr + self.off_contacts)
+
+    @always_inline
+    def _grid_bounds(self, idx: Int) -> Tuple[Int, Int, Int, Int, Int, Int]:
+        var inv = self.inv_cell_size
+        return (
+            Int(floor(self.f32_col(self.off_min_x)[unsafe_offset=idx] * inv)),
+            Int(floor(self.f32_col(self.off_min_y)[unsafe_offset=idx] * inv)),
+            Int(floor(self.f32_col(self.off_min_z)[unsafe_offset=idx] * inv)),
+            Int(floor(self.f32_col(self.off_max_x)[unsafe_offset=idx] * inv)),
+            Int(floor(self.f32_col(self.off_max_y)[unsafe_offset=idx] * inv)),
+            Int(floor(self.f32_col(self.off_max_z)[unsafe_offset=idx] * inv)),
+        )
+
+
+def _cell_hash(cx: Int, cy: Int, cz: Int) -> Int:
+    var h = UInt32(cx) * 73856093 ^ UInt32(cy) * 19349663 ^ UInt32(cz) * 83492791
+    return Int(h) & HASH_TABLE_MASK
+
+
+def _build_spatial_hash(world: PhysicsWorld) -> Int:
+    """Insert complete bounds or link the whole body into an ordered overflow list."""
+    var hash_head = world.i32_col(world.off_hash_head)
+    var hash_next = world.i32_col(world.off_hash_next)
+    var hash_body = world.u32_col(world.off_hash_body)
+    var pair_stamp = world.u32_col(world.off_pair_stamp)
+    var flags = world.u32_col(world.off_flags)
+    var shape = world.u32_col(world.off_shape)
+    for b in range(HASH_TABLE_SIZE):
+        hash_head[unsafe_offset=b] = -1
+
+    var n = world.high_water
+    var first = n
+    var last = n
+    var node_count = 0
+    for idx in range(n):
+        if (flags[unsafe_offset=idx] & BODY_FLAG_ALIVE) == 0 or shape[unsafe_offset=idx] == SHAPE_PLANE:
+            continue
+        var x0, y0, z0, x1, y1, z1 = world._grid_bounds(idx)
+        var dx = x1 - x0 + 1
+        var dy = y1 - y0 + 1
+        var dz = z1 - z0 + 1
+        if dx > 4 or dy > 4 or dz > 4 or dx * dy * dz > world.hash_node_cap - node_count:
+            # Bodies outside the grid need no hash deduplication. Reuse their
+            # stamp slots as next indices, even when all hash nodes are full.
+            if first == n:
+                first = idx
+            else:
+                pair_stamp[unsafe_offset=last] = UInt32(idx)
+            pair_stamp[unsafe_offset=idx] = UInt32(n)
+            last = idx
+            continue
+        pair_stamp[unsafe_offset=idx] = 0
+        for cy in range(y0, y1 + 1):
+            for cz in range(z0, z1 + 1):
+                for cx in range(x0, x1 + 1):
+                    var bucket = _cell_hash(cx, cy, cz)
+                    hash_body[unsafe_offset=node_count] = UInt32(idx)
+                    hash_next[unsafe_offset=node_count] = hash_head[unsafe_offset=bucket]
+                    hash_head[unsafe_offset=bucket] = Int32(node_count)
+                    node_count += 1
+    return first
 
 
 def physics_world_required_bytes(max_bodies: Int = 16384) -> UInt64:

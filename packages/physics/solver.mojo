@@ -1,14 +1,12 @@
 """SIMD integration, spatial-hash broadphase, narrowphase, Sequential Impulse solver, and 3D queries."""
 
-from std.math import floor, sqrt
+from std.math import sqrt
 from math.vec import TILE_WIDTH, TileF32, Vec3f
 from .types import (
     BODY_FLAG_ALIVE,
     BODY_FLAG_DIRTY_OUT,
     BODY_FLAG_DYNAMIC,
     BODY_FLAG_SLEEPING,
-    HASH_TABLE_MASK,
-    HASH_TABLE_SIZE,
     INVALID_BODY,
     SHAPE_BOX,
     SHAPE_CAPSULE,
@@ -18,16 +16,11 @@ from .types import (
     RaycastHit,
     body_handle_make,
 )
-from .world import PhysicsWorld
+from .world import PhysicsWorld, _build_spatial_hash, _cell_hash
 
 comptime BAUMGARTE_SLOP: Float32 = 0.004
 comptime BAUMGARTE_BETA: Float32 = 0.35
 comptime RESTITUTION_VEL_THRESHOLD: Float32 = 0.8
-
-
-def _cell_hash(cx: Int32, cy: Int32, cz: Int32) -> Int:
-    var h = UInt32(cx) * 73856093 ^ UInt32(cy) * 19349663 ^ UInt32(cz) * 83492791
-    return Int(h) & HASH_TABLE_MASK
 
 
 def _body_aabb_extents(shape: UInt32, hx: Float32, hy: Float32, hz: Float32) -> Vec3f:
@@ -291,6 +284,21 @@ def _wake_idx(mut world: PhysicsWorld, idx: Int):
         world.f32_col(world.off_sleep_timer)[unsafe_offset=idx] = 0.0
 
 
+@always_inline
+def _test_pair(mut world: PhysicsWorld, idx: Int, other: Int, mut count: Int, mut pairs: UInt32):
+    if other == idx:
+        return
+    var f = world.u32_col(world.off_flags)[unsafe_offset=other]
+    # Two awake dynamic bodies are tested by the lower index only.
+    if other < idx and (f & BODY_FLAG_DYNAMIC) != 0 and (f & BODY_FLAG_SLEEPING) == 0:
+        return
+    pairs += 1
+    var prev = count
+    _collide_pair(world, idx, other, world.contacts_ptr(), count)
+    if count > prev and (f & BODY_FLAG_SLEEPING) != 0:
+        _wake_idx(world, other)
+
+
 def physics_step(mut world: PhysicsWorld, dt_raw: Float32):
     """Steps SoA rigid-body dynamics: SIMD integrate -> spatial hash -> narrowphase -> impulse solver -> sleep."""
     if world.storage_ptr == 0 or world.body_count == 0:
@@ -442,47 +450,19 @@ def physics_step(mut world: PhysicsWorld, dt_raw: Float32):
     var hash_next = world.i32_col(world.off_hash_next)
     var hash_body = world.u32_col(world.off_hash_body)
     var pair_stamp = world.u32_col(world.off_pair_stamp)
-    for b in range(HASH_TABLE_SIZE):
-        hash_head[unsafe_offset=b] = -1
+    var first_overflow = _build_spatial_hash(world)
+    var next_overflow = first_overflow
 
-    var node_count = 0
-    var inv_c = world.inv_cell_size
-    for idx in range(n):
-        var f = flags[unsafe_offset=idx]
-        if (f & BODY_FLAG_ALIVE) == 0 or shape[unsafe_offset=idx] == SHAPE_PLANE:
-            continue
-        var x0 = Int32(floor(min_x[unsafe_offset=idx] * inv_c))
-        var y0 = Int32(floor(min_y[unsafe_offset=idx] * inv_c))
-        var z0 = Int32(floor(min_z[unsafe_offset=idx] * inv_c))
-        var x1 = min(Int32(floor(max_x[unsafe_offset=idx] * inv_c)), x0 + 3)
-        var y1 = min(Int32(floor(max_y[unsafe_offset=idx] * inv_c)), y0 + 3)
-        var z1 = min(Int32(floor(max_z[unsafe_offset=idx] * inv_c)), z0 + 3)
-        var cy = y0
-        while cy <= y1:
-            var cz = z0
-            while cz <= z1:
-                var cx = x0
-                while cx <= x1:
-                    if node_count < world.hash_node_cap:
-                        var bucket = _cell_hash(cx, cy, cz)
-                        hash_body[unsafe_offset=node_count] = UInt32(idx)
-                        hash_next[unsafe_offset=node_count] = hash_head[unsafe_offset=bucket]
-                        hash_head[unsafe_offset=bucket] = Int32(node_count)
-                        node_count += 1
-                    cx += 1
-                cz += 1
-            cy += 1
-
-    # Pass 3: Narrowphase contact generation (planes + spatial hash pairs)
+    # Pass 3: Narrowphase contact generation (planes, overflow and grid pairs)
     var contacts = world.contacts_ptr()
     var contact_count = 0
     var pairs_tested: UInt32 = 0
     var planes = world.u32_col(world.off_planes)
 
     for idx in range(n):
-        pair_stamp[unsafe_offset=idx] = 0
-
-    for idx in range(n):
+        var outside_grid = idx == next_overflow
+        if outside_grid:
+            next_overflow = Int(pair_stamp[unsafe_offset=idx])
         var f = flags[unsafe_offset=idx]
         if (f & (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC)) != (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC):
             continue
@@ -493,42 +473,31 @@ def physics_step(mut world: PhysicsWorld, dt_raw: Float32):
         for p in range(world.plane_count):
             _collide_plane(world, idx, Int(planes[unsafe_offset=p]), contacts, contact_count)
 
-        # Against spatial-hash neighbors
-        var stamp_val = UInt32(idx + 1)
-        var x0 = Int32(floor(min_x[unsafe_offset=idx] * inv_c))
-        var y0 = Int32(floor(min_y[unsafe_offset=idx] * inv_c))
-        var z0 = Int32(floor(min_z[unsafe_offset=idx] * inv_c))
-        var x1 = min(Int32(floor(max_x[unsafe_offset=idx] * inv_c)), x0 + 3)
-        var y1 = min(Int32(floor(max_y[unsafe_offset=idx] * inv_c)), y0 + 3)
-        var z1 = min(Int32(floor(max_z[unsafe_offset=idx] * inv_c)), z0 + 3)
+        # An overflow query visits all live non-planes. A grid query only
+        # needs the overflow list in addition to its regular neighbors.
+        if outside_grid:
+            for other in range(n):
+                if (flags[unsafe_offset=other] & BODY_FLAG_ALIVE) != 0 and shape[unsafe_offset=other] != SHAPE_PLANE:
+                    _test_pair(world, idx, other, contact_count, pairs_tested)
+            continue
+        var overflow = first_overflow
+        while overflow < n:
+            _test_pair(world, idx, overflow, contact_count, pairs_tested)
+            overflow = Int(pair_stamp[unsafe_offset=overflow])
 
-        var cy = y0
-        while cy <= y1:
-            var cz = z0
-            while cz <= z1:
-                var cx = x0
-                while cx <= x1:
+        var stamp_val = UInt32(idx + 1)
+        var x0, y0, z0, x1, y1, z1 = world._grid_bounds(idx)
+        for cy in range(y0, y1 + 1):
+            for cz in range(z0, z1 + 1):
+                for cx in range(x0, x1 + 1):
                     var node = Int(hash_head[unsafe_offset=_cell_hash(cx, cy, cz)])
                     while node >= 0:
                         var other = Int(hash_body[unsafe_offset=node])
                         node = Int(hash_next[unsafe_offset=node])
-                        if other == idx:
-                            continue
-                        var oflg = flags[unsafe_offset=other]
-                        # For two awake dynamic bodies, test only once (idx < other)
-                        if (oflg & BODY_FLAG_DYNAMIC) != 0 and (oflg & BODY_FLAG_SLEEPING) == 0 and other < idx:
-                            continue
                         if pair_stamp[unsafe_offset=other] == stamp_val:
                             continue
                         pair_stamp[unsafe_offset=other] = stamp_val
-                        pairs_tested += 1
-                        var prev_c = contact_count
-                        _collide_pair(world, idx, other, contacts, contact_count)
-                        if contact_count > prev_c and (oflg & BODY_FLAG_SLEEPING) != 0:
-                            _wake_idx(world, other)
-                    cx += 1
-                cz += 1
-            cy += 1
+                        _test_pair(world, idx, other, contact_count, pairs_tested)
 
     # Pass 4: Sequential Impulse velocity solver + Coulomb friction + Baumgarte position stabilization
     for _ in range(world.solver_iterations):

@@ -134,6 +134,91 @@ def test_gravity_bounce_stacking_and_sleep_zero_write() raises:
     physics_world_destroy(w, _test_free)
 
 
+def test_wide_floor_and_regular_contacts() raises:
+    var w = PhysicsWorld.empty()
+    assert_equal(physics_world_init(w, _test_alloc, 64, 2.0), Int32(0))
+    w.gravity_y = 0
+    var small = Vec3f(0.5, 0.5, 0.5)
+    _ = physics_spawn_body(w, BodyDesc.static_box(Vec3f(0, 0, 0), Vec3f(12, 0.5, 12)))
+    # Both ends of the floor contact a box. A third sits beyond its edge.
+    _ = physics_spawn_body(w, BodyDesc.dynamic_box(Vec3f(-11, 0.95, -11), small))
+    _ = physics_spawn_body(w, BodyDesc.dynamic_box(Vec3f(11, 0.95, 0), small))
+    _ = physics_spawn_body(w, BodyDesc.dynamic_box(Vec3f(13, 0.95, 0), small))
+    # A regular pair shares four hash cells and should emit one manifold.
+    _ = physics_spawn_body(w, BodyDesc.static_box(Vec3f(64, 0, 0), small))
+    _ = physics_spawn_body(w, BodyDesc.dynamic_box(Vec3f(64, 0.95, 0), small))
+    physics_step(w, 1.0 / 60.0)
+    assert_equal(w.stats.contact_count, UInt32(3))
+    for k in range(3):
+        var c = w.contacts_ptr()[unsafe_offset=k]
+        assert_equal(c.body_a, UInt32(k + 1 if k < 2 else 5))
+        assert_equal(c.body_b, UInt32(0 if k < 2 else 4))
+    physics_world_destroy(w, _test_free)
+
+
+def test_wide_dynamic_pairs_in_both_orders() raises:
+    var w = PhysicsWorld.empty()
+    assert_equal(physics_world_init(w, _test_alloc, 64, 2.0), Int32(0))
+    w.gravity_y = 0
+    var large = Vec3f(12, 0.5, 1)
+    var small = Vec3f(0.5, 0.5, 0.5)
+    _ = physics_spawn_body(w, BodyDesc.dynamic_box(Vec3f(11, 0.95, 0), small))
+    _ = physics_spawn_body(w, BodyDesc.dynamic_box(Vec3f(0, 0, 0), large))
+    _ = physics_spawn_body(w, BodyDesc.dynamic_box(Vec3f(0, 10, 0), large))
+    _ = physics_spawn_body(w, BodyDesc.dynamic_box(Vec3f(11, 10.95, 0), small))
+    _ = physics_spawn_body(w, BodyDesc.dynamic_box(Vec3f(0, 20, 0), large))
+    _ = physics_spawn_body(w, BodyDesc.dynamic_box(Vec3f(22, 20.95, 0), large))
+    physics_step(w, 1.0 / 60.0)
+    assert_equal(w.stats.contact_count, UInt32(3))
+    for k in range(3):
+        var c = w.contacts_ptr()[unsafe_offset=k]
+        assert_equal(c.body_a, UInt32(k * 2))
+        assert_equal(c.body_b, UInt32(k * 2 + 1))
+    physics_world_destroy(w, _test_free)
+
+
+def test_wide_body_wakes_and_reuses_grid_slot() raises:
+    var w = PhysicsWorld.empty()
+    assert_equal(physics_world_init(w, _test_alloc, 64, 2.0), Int32(0))
+    w.gravity_y = 0
+    var slab = physics_spawn_body(w, BodyDesc.dynamic_box(Vec3f(0, 0, 0), Vec3f(12, 0.5, 1)))
+    for _ in range(120):
+        physics_step(w, 1.0 / 60.0)
+    assert_true(physics_is_sleeping(w, slab))
+    _ = physics_spawn_body(w, BodyDesc.dynamic_sphere(Vec3f(11, 0.95, 0), 0.5))
+    physics_step(w, 1.0 / 60.0)
+    assert_equal(w.stats.contact_count, UInt32(1))
+    assert_false(physics_is_sleeping(w, slab))
+
+    # The old list terminator equals the sphere's stamp. Reusing the slot
+    # for a grid body must reset it before checking this same pair of indices.
+    assert_true(physics_despawn_body(w, slab))
+    _ = physics_spawn_body(w, BodyDesc.static_box(Vec3f(11, 0, 0), Vec3f(0.5, 0.5, 0.5)))
+    physics_step(w, 1.0 / 60.0)
+    assert_equal(w.stats.contact_count, UInt32(1))
+    assert_equal(w.stats.broadphase_pairs, UInt32(1))
+    physics_world_destroy(w, _test_free)
+
+
+def test_grid_node_capacity_keeps_late_bodies() raises:
+    var w = PhysicsWorld.empty()
+    assert_equal(physics_world_init(w, _test_alloc, 64, 2.0), Int32(0))
+    w.gravity_y = 0
+    # Each box fits the four-cell axis limit but 18 * 64 nodes exceed this grid.
+    for i in range(18):
+        var center = Vec3f(Float32(i * 16), 0, 0)
+        _ = physics_spawn_body(w, BodyDesc.static_box(center, Vec3f(3.25, 3.25, 3.25)))
+    _ = physics_spawn_body(w, BodyDesc.dynamic_box(Vec3f(256, 6.25, 0), Vec3f(3.25, 3.25, 3.25)))
+    _ = physics_spawn_body(w, BodyDesc.dynamic_sphere(Vec3f(272, 3.5, 0), 0.5))
+    physics_step(w, 1.0 / 60.0)
+    assert_equal(w.stats.contact_count, UInt32(2))
+    for k in range(2):
+        var c = w.contacts_ptr()[unsafe_offset=k]
+        assert_equal(c.body_a, UInt32(18 + k))
+        assert_equal(c.body_b, UInt32(16 + k))
+    physics_world_destroy(w, _test_free)
+
+
 def test_raycast_overlap_and_10k_sleeping_scale() raises:
     var w = PhysicsWorld.empty()
     assert_equal(physics_world_init(w, _test_alloc, 10240, 2.0), Int32(0))
