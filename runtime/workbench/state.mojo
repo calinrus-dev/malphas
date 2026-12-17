@@ -31,7 +31,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C706861730C
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C706861730D
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x6869657261726304
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
@@ -416,6 +416,12 @@ struct EditorWorldState(Copyable, Movable):
     var skin: SkinRuntime
     var inspector_entity: UInt64
     var inspector_input: InspectorInput
+    var grid_visible: Bool
+    var snap_enabled: Bool
+    var snap_level: UInt32
+    var gizmo_local: Bool
+    var gizmo_drag_entity: UInt64
+    var gizmo_drag_mode: UInt32
 
     def __init__(out self):
         self.schema_hash = WORKBENCH_SCHEMA_HASH
@@ -536,6 +542,12 @@ struct EditorWorldState(Copyable, Movable):
         self.skin = SkinRuntime.empty()
         self.inspector_entity = INVALID_ENTITY
         self.inspector_input = InspectorInput()
+        self.grid_visible = True
+        self.snap_enabled = False
+        self.snap_level = 1
+        self.gizmo_local = False
+        self.gizmo_drag_entity = INVALID_ENTITY
+        self.gizmo_drag_mode = GIZMO_MODE_MOVE
 
 
 @always_inline

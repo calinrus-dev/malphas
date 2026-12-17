@@ -672,6 +672,8 @@ def step_workbench_world(
     draw_shortcuts_overlay(state, fb_w, fb_h)
 
     # 2. Shortcuts (suppressed when text input / float scrubber owns keyboard)
+    if state.gizmo_drag_axis != GIZMO_AXIS_NONE:
+        state.ui_ctx.input.keyboard_consumed = True
     _process_shortcuts(state, frame, alloc_fn, free_fn)
 
     # 3. Viewport camera + smooth eased focus + 3D/2D Gizmo interaction & overlay + GPU pick drain
