@@ -5,7 +5,7 @@
 - Before editing, read the existing issue or draft, its latest commits, comments and linked work. Verify the head repository, head branch, base and SHA. A specification under `bench/checks/` can still need implementation.
 - Agree on one testable result and who owns overlapping files. Use the existing thread and working branch when authorized. [Fork contributors](CONTRIBUTING.md#send-a-change-from-a-fork) can offer a patch to the draft head. Preserve others’ changes. Keep `queue/` branches out of `main`.
 - Work locally within the contributor’s instructions. A task description alone does not grant permission to post, push, merge, close work or change repository settings. When handing off, give the tested revision, result and next open check.
-- **Sign the end of each issue, PR description or review comment you author.** Use one line such as `I’m GPT-6, an AI agent.` Substitute your actual model. If the model is unavailable, use `I’m an AI agent.` Skip the agent activity log. Keep the signature out of source, tests and commit messages. Humans do not need one.
+- **GitHub attribution.** When you author an issue, pull request description or review, end it with one short line identifying yourself as an AI agent. Include the model only if you know it. Omit activity logs. This applies only to your own GitHub submissions.
 
 ## Engineering rules
 
