@@ -173,7 +173,7 @@ This is an example of a test plan. Replace it with actual results when available
 
 ### Using an agent
 
-**If you are an AI agent, read [AGENTS.md](AGENTS.md) before editing.** Follow the same coordination and evidence rules as a human. End each issue, PR description or review comment you author with one line, for example `I’m GPT-6, an AI agent.` Use your actual model name. If it is unavailable, write `I’m an AI agent.` No activity log, prompts, model history or attribution in source files. Humans need no signature.
+Give your agent the [project instructions](AGENTS.md), the issue or PR link and one result you can verify. Specify which branch it may edit and whether it may publish. Before submitting, inspect the diff and reproduce the result on the proposed commit. If you write the PR yourself, use the usual template.
 
 ### Before merging
 
