@@ -8,6 +8,7 @@ from ui.ui import (
 )
 from workbench.project import valid_scene_name
 from workbench.project_systems import current_project_io
+from workbench.project_updates import FILE_UPDATES, draw_updates
 from workbench.tool_args import find_argument
 from workbench.commands import (
     CMD_ERR_SCENE_NAME, CMD_ERR_UNSAVED, CMD_FLAG_CREATE_ONLY, CommandResult,
@@ -203,6 +204,9 @@ def draw_file_dialog(
     state.ui_ctx.input.hover_consumed = True
     if state.ui_ctx.input.key_pressed(UI_KEY_ESC):
         finish_file_dialog(state)
+        return
+    if state.file_mode == FILE_UPDATES:
+        if draw_updates(state, frame, w, h): finish_file_dialog(state)
         return
     var project = state.file_mode == FILE_PROJECT
     var width = min((th.scaled(564) if project else th.scaled(380)), w - 2 * th.pad_md)

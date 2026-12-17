@@ -4,6 +4,8 @@ Use this check after changing the engine checkout. It compares your game with
 the [local project template](../examples/project/). It works offline and never
 builds or runs project code.
 
+For the graphical workflow, see [Check for updates in Workbench](WORKBENCH_UPDATE.md).
+
 ## Preview and apply
 
 Run from the engine repository root. Replace `My Game` with the directory

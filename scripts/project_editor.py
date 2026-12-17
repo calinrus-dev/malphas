@@ -5,9 +5,13 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
 import tempfile
+from threading import Thread
+
+from workbench_updates import serve
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,7 +56,12 @@ def run_editor(folder: Path, stage: Path) -> int:
     generation = 1
     build(stage, generation)
     cmd = [*EDITOR, "--project", str(folder), "--systems-stage", str(stage)]
-    with subprocess.Popen(cmd, cwd=ROOT) as editor:
+    launcher, native = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    cmd += ["--updates-fd", str(native.fileno())]
+    with launcher, native, subprocess.Popen(cmd, cwd=ROOT, pass_fds=(native.fileno(),)) as editor:
+        native.close()
+        worker = Thread(target=serve, args=(launcher, folder))
+        worker.start()
         try:
             while True:
                 try:
@@ -66,6 +75,7 @@ def run_editor(folder: Path, stage: Path) -> int:
         finally:
             if editor.poll() is None:
                 editor.terminate()
+            worker.join()
 
 
 def main() -> int:

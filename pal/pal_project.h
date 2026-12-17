@@ -1,4 +1,14 @@
 /* Private extension after the unchanged 32-byte host I/O table, enabled per tick. */
+#include <sys/socket.h>
+
+#define PROJECT_UPDATES_FLAG 32u
+
+typedef struct {
+    uint8_t can_apply;
+    uint8_t notice;
+    char lines[5][80];
+} ProjectUpdateResult;
+
 typedef struct {
     MalphasHostIoTable base;
     const char* root;
@@ -6,9 +16,43 @@ typedef struct {
     uint32_t generation;
     int32_t status;
     char message[80];
+    uint8_t request;
+    uint8_t busy;
+    uint8_t changed;
+    ProjectUpdateResult updates;
 } ProjectIo;
 
-_Static_assert(sizeof(ProjectIo) == 136, "Editor project table layout");
+_Static_assert(offsetof(ProjectIo, request) == 136, "Editor project table prefix");
+_Static_assert(sizeof(ProjectUpdateResult) == 402 && sizeof(ProjectIo) == 544, "Editor update layout");
+
+static void project_update_error(ProjectIo* io, int* fd) {
+    close(*fd);
+    *fd = -1;
+    io->busy = 0;
+    io->changed = 1;
+    io->updates = (ProjectUpdateResult){ .notice = 1, .lines = { "Update launcher disconnected" } };
+}
+
+static void project_receive(ProjectIo* io, int* fd) {
+    ssize_t n = recv(*fd, &io->updates, sizeof(io->updates), MSG_DONTWAIT);
+    if (n == (ssize_t)sizeof(io->updates)) {
+        io->busy = 0;
+        io->changed = 1;
+    } else if (n >= 0 || (errno != EAGAIN && errno != EINTR)) {
+        project_update_error(io, fd);
+    }
+}
+
+static void project_request(ProjectIo* io, int* fd) {
+    io->changed = 0;
+    if (!io->request) return;
+    if (send(*fd, &io->request, 1, MSG_DONTWAIT) != 1) {
+        project_update_error(io, fd);
+    } else {
+        io->busy = io->request;
+    }
+    io->request = 0;
+}
 
 static void project_refresh(ProjectIo* io, const char* stage, void** active, MalphasHostTable* host) {
     char path[4096];

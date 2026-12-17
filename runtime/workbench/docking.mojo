@@ -70,6 +70,7 @@ from ui.ui import (
 from workbench.asset_browser import draw_asset_browser_body
 from workbench.history import draw_history
 from workbench.documents import run_file_action, draw_document_name
+from workbench.project_updates import draw_update_button
 from workbench.state import LOG_CAP, ascii_contains_ci
 from ui.ui import ui_text_input
 from workbench.commands import (
@@ -719,6 +720,7 @@ def draw_status_bar(
     var mode_w = th.scaled(56.0)
     ui_label(state.ui_ctx, UiRect(x, rect.y, mode_w, rect.h), mode_lbl, th.text_secondary, th.font_sm)
     x += mode_w
+    x += draw_update_button(state, frame, UiRect(x, rect.y, rect.x1() - x, rect.h))
     var right_msg_w = min(th.scaled(260.0), rect.w * Float32(0.4))
     if state.document.project.length > 0 and not state.undo.failed:
         right_msg_w = min(right_msg_w, max(Float32(0), rect.x1() - x - th.scaled(360)))

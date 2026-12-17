@@ -34,6 +34,9 @@ from workbench.documents import (
 from abi.host import FRAME_FLAG_PROJECT
 from workbench.project_systems import ProjectIo, SystemsTick, sync_project, tick_project
 from workbench.project import ProjectSpec, parse_project
+from workbench.project_updates import (
+    ProjectUpdateIo, PROJECT_UPDATES_FLAG, UPDATE_CHECK, UPDATE_APPLY, request_update, sync_updates,
+)
 from workbench.play_session import document_path, scene_path
 from workbench.undo import undo_apply_undo, undo_apply_redo, undo_push, undo_can_redo, stage_snapshot
 from ecs.world import EcsWorld, ecs_world_init, ecs_world_destroy, ecs_spawn_archetype, ecs_world_snapshot_save
@@ -488,8 +491,35 @@ def check_project_play(mut s: EditorWorldState, mut f: FrameState, base: HostIoT
     f.frame_index = 1
     sync_project(s, f, _test_alloc_pages, _test_free_pages)
     expect_document(s, f, "Systemsready")
+    assert_true(not request_update(s, f, UPDATE_CHECK))
+    var updates = ProjectUpdateIo(io, 0, 0, 1, 0, 0, StaticTuple[UInt8, 400](fill=0))
+    f.io_table_ptr = UInt64(Int(Pointer(to=updates)))
+    f.frame_flags |= PROJECT_UPDATES_FLAG
+    s.layout_dirty = 0
+    sync_updates(s, f)
+    assert_equal(s.layout_dirty, 1)
+    assert_true(not request_update(s, f, UPDATE_APPLY))
+    assert_true(request_update(s, f, UPDATE_CHECK))
+    assert_equal(updates.request, UPDATE_CHECK)
+    updates.request = 0
+    updates.can_apply = 1
+    updates.busy = 1
+    assert_true(not request_update(s, f, UPDATE_APPLY))
+    updates.busy = 0
+    assert_true(request_update(s, f, UPDATE_APPLY))
+    assert_equal(updates.request, UPDATE_APPLY)
+    assert_true(not request_update(s, f, UPDATE_APPLY))
+    updates.request = 0
+    assert_true(command(s, f, CMD_SET_TRANSFORM, 8))
+    assert_true(not request_update(s, f, UPDATE_APPLY))
+    assert_true(command(s, f, CMD_UNDO))
     assert_true(command(s, f, CMD_PLAY_TOGGLE))
+    assert_true(not request_update(s, f, UPDATE_APPLY))
     root[0] = 66
+    assert_true(not request_update(s, f, UPDATE_CHECK))
+    f.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    f.frame_flags &= ~PROJECT_UPDATES_FLAG
+    _ = Pointer(to=updates)
     expect_document(s, f, "Dataonly")
     tick_project(s, f)
     assert_equal(x_pos(s), Float32(7))
