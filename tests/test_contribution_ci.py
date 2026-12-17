@@ -26,20 +26,22 @@ class ContributionCI(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(scope([path, *docs]), "full")
 
-    def test_event_uses_the_base_first_and_checks_both_parents(self):
-        pr = {"head": {"sha": "feature"}, "base": {"sha": "base", "ref": "main"}}
+    def test_diff_uses_the_tested_parent_when_the_event_base_lags(self):
+        pr = {"head": {"sha": "feature"}, "base": {"sha": "older", "ref": "main"}}
         with tempfile.TemporaryDirectory() as directory:
             event = Path(directory) / "event.json"
             event.write_text(json.dumps({"pull_request": pr}))
-            with patch.dict(os.environ, GITHUB_EVENT_PATH=str(event)), patch.object(sys, "argv", ["check_ci", "scope"]):
-                with patch.object(subprocess, "check_output", side_effect=["base\nfeature\n", b"docs/CI.md\0"]) as git:
+            with patch.dict(os.environ, GITHUB_EVENT_PATH=str(event), GITHUB_SHA="merge"), \
+                    patch.object(sys, "argv", ["check_ci", "scope"]):
+                with patch.object(subprocess, "check_output", side_effect=["merge base feature\n", b"docs/CI.md\0"]) as git:
                     with patch("builtins.print") as output:
                         self.assertEqual(check_ci.main(), 0)
                     output.assert_called_once_with("scope=docs")
                     self.assertEqual(git.call_args.args[0][-2:], ["base", "HEAD"])
-                with patch.object(subprocess, "check_output", return_value="base\nstale\n"):
-                    with self.assertRaisesRegex(ValueError, "merge parents"):
-                        check_ci.main()
+                for checkout in ("merge base stale", "wrong base feature", "nonmerge base"):
+                    with patch.object(subprocess, "check_output", return_value=checkout):
+                        with self.assertRaises(ValueError):
+                            check_ci.main()
 
     def test_docs_require_explicit_skips_and_successful_preflight(self):
         docs = dict.fromkeys(TARGETS, "skipped")

@@ -20,9 +20,9 @@ The [offline checker](../scripts/check_docs.py) reads root Markdown and guides u
 
 [CI](../.github/workflows/ci.yml) checks a PR on open, push, reopen and transition to ready for review. A newer run on the same PR cancels superseded work. Pushes to `main` always run the full suite.
 
-- **Contribution checks** verifies both parents of the [GitHub test merge](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request), checks added whitespace and runs the fast checks. The change set includes deleted paths and both sides of renames.
+- **Contribution checks** verifies that the [GitHub test merge](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request) matches the run SHA and its second parent matches the proposed commit. It compares the merge with its first parent, checks added whitespace and runs the fast checks. The change set includes deleted paths and both sides of renames.
 - **Documentation only** means every change is a Markdown file under `docs/` or `bench/`, or one of `CONTRIBUTING.md`, `AGENTS.md`, `SECURITY.md` and `.github/PULL_REQUEST_TEMPLATE.md`. Expect four skipped build jobs. Both READMEs ship in archives, so either README, an issue form, a workflow or a mixed change requires the full suite.
-- **Revision check** compares the PR head, destination branch name and live tip of that branch with the original event. The base recorded on the PR can lag behind another merge. The Actions summary lists each job result and the run link. A cancelled run can lack a final report. Missing evidence is a reason to wait.
+- **Revision check** requires the live destination branch to point at the first parent that was tested. It also checks the PR head and destination name. The event can record an older base after another merge. The Actions summary shows the tested commits, any difference from the recorded base, each job result and the run link. A cancelled run can lack a final report. Missing evidence is a reason to wait.
 
 | Full-suite job ID | What it establishes |
 | --- | --- |

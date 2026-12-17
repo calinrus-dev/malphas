@@ -23,17 +23,20 @@ def scope(paths: list[str]) -> str:
     return "full"
 
 
-def changed_paths(base: str, head: str) -> list[str]:
+def changed_paths(base: str) -> list[str]:
     """Compare the synthetic merge to its first parent, including both sides of renames."""
-    parents = subprocess.check_output(["git", "rev-parse", "HEAD^1", "HEAD^2"], text=True).splitlines()
-    if parents != [base, head]:
-        raise ValueError("Checked out merge parents differ from the pull request revision")
     diff = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z", base, "HEAD"])
     return [os.fsdecode(p) for p in diff.split(b"\0") if p]
 
 
-def revision(pr: dict) -> tuple[str, str, str]:
-    return pr["head"]["sha"], pr["base"]["sha"], pr["base"]["ref"]
+def tested_revision(pr: dict, merge: str) -> tuple[str, str, str]:
+    """Use the actual parents of the Actions checkout, even when the event records an older base."""
+    checkout, base, head = subprocess.check_output(
+        ["git", "rev-list", "--parents", "-1", "HEAD"], text=True
+    ).split()
+    if checkout != merge or head != pr["head"]["sha"]:
+        raise ValueError("Checked out merge or PR head differs from the event")
+    return head, base, pr["base"]["ref"]
 
 
 def live_revision(pr: dict) -> tuple[str, str, str]:
@@ -60,8 +63,10 @@ def failures(kind: str, jobs: dict[str, str], expected: tuple, current: tuple) -
 def main() -> int:
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     pr = event.get("pull_request")
+    merge = os.environ["GITHUB_SHA"]
+    expected = tested_revision(pr, merge) if pr else (merge, "", "")
     if sys.argv[1:] == ["scope"]:
-        kind = scope(changed_paths(pr["base"]["sha"], pr["head"]["sha"])) if pr else "full"
+        kind = scope(changed_paths(expected[1])) if pr else "full"
         print(f"scope={kind}")
         return 0
     if sys.argv[1:] != ["report"]:
@@ -70,8 +75,6 @@ def main() -> int:
     needs = json.loads(os.environ["JOB_RESULTS"])
     jobs = {key: value["result"] for key, value in needs.items()}
     kind = needs["contributions"]["outputs"].get("scope", "")
-    merge = os.environ["GITHUB_SHA"]
-    expected = revision(pr) if pr else (merge, "", "")
     current = live_revision(json.load(sys.stdin)) if pr else expected
     errors = failures(kind, jobs, expected, current)
     run = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
@@ -81,6 +84,8 @@ def main() -> int:
     ]
     if pr:
         lines.extend([f"PR head `{expected[0]}` · base `{expected[1]}`", ""])
+        if expected[1] != pr["base"]["sha"]:
+            lines.extend([f"Event recorded `{pr['base']['sha']}`. Checked the tested base against the live branch.", ""])
     lines += ["| Check | Result |", "| --- | --- |"]
     lines.extend(f"| [`{name}`]({run}) | {result} |" for name, result in jobs.items())
     lines.extend(["", *errors])
