@@ -242,11 +242,8 @@ void cs_shadow_ao_trace(uint3 tid : SV_DispatchThreadID) {
         return;
     }
 
-    uint raw_id = vis.x & VIS_ENTITY_ID_MASK;
-    uint max_inst = (spc.bda_sirius_globals != nullptr && spc.bda_sirius_globals[0].pad.w > 65536u)
-        ? spc.bda_sirius_globals[0].pad.w : 65536u;
-    uint inst_idx = ((vis.x & VIS_ENTITY_GPU_SWARM_BIT) != 0u) ? raw_id : ((raw_id > 0u) ? (raw_id - 1u) : 0u);
-    if (inst_idx >= max_inst) { dst_buf[idx] = pack_sao_u32(1.0f, 1.0f, 0.0f, 0.0f); return; }
+    uint inst_idx;
+    if (!visibility_slot(spc.bda_sirius_globals, spc.bda_inst_meta, vis.x, inst_idx)) { dst_buf[idx] = pack_sao_u32(1.0f, 1.0f, 0.0f, 0.0f); return; }
 
     float2 vp_uv = (float2(float(tid.x * 2u) + 0.5f, float(tid.y * 2u) + 0.5f)) / float2(float(vp_w), float(vp_h));
     float3 P, N;

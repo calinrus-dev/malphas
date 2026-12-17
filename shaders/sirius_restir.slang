@@ -519,11 +519,8 @@ void cs_sirius_restir(uint3 tid : SV_DispatchThreadID) {
         return;
     }
 
-    uint raw_id = vis.x & VIS_ENTITY_ID_MASK;
-    uint max_inst = (rpc.bda_sirius_globals != nullptr && rpc.bda_sirius_globals[0].pad.w > 65536u)
-        ? rpc.bda_sirius_globals[0].pad.w : 65536u;
-    uint inst_idx = ((vis.x & VIS_ENTITY_GPU_SWARM_BIT) != 0u) ? raw_id : ((raw_id > 0u) ? (raw_id - 1u) : 0u);
-    if (inst_idx >= max_inst) { rpc.bda_res_curr[idx] = res; return; }
+    uint inst_idx;
+    if (!visibility_slot(rpc.bda_sirius_globals, rpc.bda_inst_meta, vis.x, inst_idx)) { rpc.bda_res_curr[idx] = res; return; }
 
     float2 vp_uv = (float2(float(tid.x * 2u) + 0.5f, float(tid.y * 2u) + 0.5f)) / float2(float(vp_w), float(vp_h));
     float3 P, N;

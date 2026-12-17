@@ -510,6 +510,11 @@ def _rhi_sync_lights_and_env[count_overflow: Bool](
     var archs = world.archetypes()
     var lim = min(Int(world.next_entity_index), Int(world.max_entities))
 
+    if surfaces != 0:
+        # Entity zero is reserved. Publish the live slot count in its unused draw record.
+        var header = Pointer[SurfaceDraw, MutUntrackedOrigin](unsafe_from_address=Int(surfaces) + SURFACE_DRAW_OFFSET)
+        header[].slot = world.active_gpu_count
+
     # Share one entity walk for surfaces, environment and enabled lights.
     var found_env = False
     for idx in range(1, lim):
@@ -521,14 +526,17 @@ def _rhi_sync_lights_and_env[count_overflow: Bool](
             continue
 
         if surfaces != 0 and idx < SURFACE_CAPACITY and (arch.comp_mask & COMP_RENDER) != 0:
+            # Entity indices survive deletion and compaction. GPU slots do not.
+            var draws = Pointer[SurfaceDraw, MutUntrackedOrigin](unsafe_from_address=Int(surfaces) + SURFACE_DRAW_OFFSET)
+            var slot = slab_col_u32(rec.slab_ptr, COL_GPU_SLOT)[unsafe_offset=Int(rec.row_in_slab)]
+            draws[unsafe_offset=idx].slot = slot
             if cids.material_cid >= 0 and arch.mask256().has(cids.material_cid):
                 var surface = PbrMaterial.default_dielectric()
                 var entity = UInt64(idx) | (UInt64(rec.generation) << 32)
                 if ecs_get_typed[PbrMaterial](world, entity, cids.material_cid, surface):
                     var dst = Pointer[PbrMaterial, MutUntrackedOrigin](unsafe_from_address=Int(surfaces) + SURFACE_MASK_BYTES)
                     dst[unsafe_offset=idx] = surface
-                    var draws = Pointer[SurfaceDraw, MutUntrackedOrigin](unsafe_from_address=Int(surfaces) + SURFACE_DRAW_OFFSET)
-                    var draw = SurfaceDraw(0, 0, 0, 0, 0, 0)
+                    var draw = SurfaceDraw(0, slot, 0, 0, 0, 0)
                     if cids.coverage_cid >= 0 and arch.mask256().has(cids.coverage_cid):
                         var options = MaterialCoverage.opaque()
                         if (arch.comp_mask & COMP_WORLD) != 0 and ecs_get_typed[MaterialCoverage](world, entity, cids.coverage_cid, options):
@@ -536,7 +544,7 @@ def _rhi_sync_lights_and_env[count_overflow: Bool](
                             var slab = rec.slab_ptr
                             var meta = slab_col_u32(slab, COL_PACKED_META)[unsafe_offset=row]
                             draw = SurfaceDraw(
-                                options.packed(), slab_col_u32(slab, COL_GPU_SLOT)[unsafe_offset=row], unpack_mesh_asset_id(meta),
+                                options.packed(), slot, unpack_mesh_asset_id(meta),
                                 slab_col_f32(slab, COL_WORLD_X)[unsafe_offset=row], slab_col_f32(slab, COL_WORLD_Y)[unsafe_offset=row],
                                 slab_col_f32(slab, COL_WORLD_Z)[unsafe_offset=row],
                             )

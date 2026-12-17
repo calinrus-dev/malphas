@@ -234,10 +234,34 @@ GpuMaterialTexInfo16 mask_material(SiriusGlobalsGPU* scene, uint material_id) {
     return ((GpuMaterialTexInfo16*)(scene[0].bda_materials + uint64_t(MAX_GPU_MATERIALS_GPU) * 32ULL))[index];
 }
 
+uint* surface_draw_words(SiriusGlobalsGPU* scene) {
+    return (uint*)(uint64_t(scene) + 128ULL + 512ULL + 4096ULL * 48ULL);
+}
+
 uint surface_draw_flags(SiriusGlobalsGPU* scene, uint entity_id) {
     if (instance_surface(scene, entity_id) == nullptr) return 0u;
-    uint64_t draws = uint64_t(scene) + 128ULL + 512ULL + 4096ULL * 48ULL;
-    return ((uint*)draws)[entity_id * 6u];
+    return surface_draw_words(scene)[entity_id * 6u];
+}
+
+// The visibility buffer carries the public selection ID. Only a dense MINST or startup
+// stream guarantees id == slot + 1. ECS slot ownership can change on every structural edit.
+bool visibility_slot(SiriusGlobalsGPU* scene, GpuInstanceMeta* metas, uint entity_id, out uint slot) {
+    slot = 0u;
+    if (metas == nullptr || entity_id == 0u || (entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u) return false;
+    uint limit = 65536u;
+    if (scene != nullptr) limit = min(scene[0].active_instance_count, scene[0].pad.w);
+    if ((entity_id & VIS_ENTITY_GPU_SWARM_BIT) != 0u) {
+        slot = entity_id & VIS_ENTITY_ID_MASK;
+    } else if (scene != nullptr && (scene[0].flags & 8u) != 0u) {
+        if (entity_id >= 4096u) return false;
+        uint* draws = surface_draw_words(scene);
+        limit = min(limit, draws[1]); // SurfaceDraw[0].slot holds the ECS count, excluding swarm.
+        slot = draws[entity_id * 6u + 1u];
+    } else {
+        slot = entity_id - 1u;
+    }
+    if (slot >= limit) return false;
+    return metas[slot].flags != 0u && metas[slot].entity_id == entity_id;
 }
 
 GpuMaterialTexInfo16 surface_coverage(SiriusGlobalsGPU* scene, uint material_id, uint entity_id) {
