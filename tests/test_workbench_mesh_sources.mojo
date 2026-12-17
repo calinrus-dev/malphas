@@ -1,15 +1,28 @@
 """Feed two reordered catalogs to the same Workbench, without a renderer or a pack."""
 
 from std.testing import assert_equal, assert_true, assert_almost_equal
-from abi.host import FrameState
-from workbench.ai_bridge import ai_execute_tool_json
+from abi.host import FrameState, GpuTelemetry, MESH_POOL_BUILTIN, VkCaps, VK_CAP_REBAR
+from workbench.ai_bridge import ai_execute_tool_json, ai_serialize_scene_json
+from workbench.state_fmt import ascii_contains_ci
+from ui.ui import UIPrimitive
 from ecs.world import ecs_get_telemetry, ecs_propagate_waves
 from scene.scene_components import PRIM_CUBE, PRIM_SPHERE, PRIM_PLANE
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
-from workbench.app import editor_world_destroy, editor_world_init
+from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.commands import CMD_SPAWN_PRIMITIVE, CMD_REPLACE_MESH, CMD_UNDO, EditorCommand, editor_dispatch_command
 from workbench.mesh_sources import object_mesh, floor_target
 from workbench.state import EditorWorldState
+
+
+def lists_kinds(s: EditorWorldState, f: FrameState, text: StringSlice) -> Bool:
+    var output = Array[UInt8, 4096](fill=0)
+    var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(output.unsafe_ptr()))
+    var n = ai_serialize_scene_json(s, f, ptr, 4095)
+    var expected = text.as_bytes()
+    var found = ascii_contains_ci(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ptr)), n,
+        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(expected.unsafe_ptr())), len(expected))
+    _ = output.unsafe_ptr()
+    return found
 
 
 def main() raises:
@@ -30,6 +43,44 @@ def main() raises:
         _ = result.unsafe_ptr()
         return ok == 1
 
+    # No presentation or GPU timestamps are needed before the first tool request.
+    var snapshot = _test_alloc_pages(128, 64).value()
+    var gpu = Pointer[GpuTelemetry, MutUntrackedOrigin](unsafe_from_address=Int(snapshot))
+    gpu[] = GpuTelemetry.empty()
+    gpu[].mesh_count = 4
+    gpu[].reserved0 = MESH_POOL_BUILTIN
+    frame.gpu_telemetry_ptr = UInt64(Int(gpu))
+    var mem = _test_alloc_pages(16384 * 64, 64).value()
+    var prims = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(mem))
+    var caps = VkCaps(0, 1, 32, 0, 0, 0, 0, 0, 0, VK_CAP_REBAR, 65536)
+    _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    _test_free_pages(mem, 16384 * 64)
+    assert_true(state.meshes.builtin_pool)
+    assert_true(not state.meshes.sync_builtin_pool(frame.gpu_telemetry_ptr))
+    assert_true(lists_kinds(state, frame, '"mesh_kinds":["cube","sphere","torus"]'))
+    assert_equal(state.meshes.title(PRIM_CUBE), String("Cube"))
+    var slot = 0
+    for kind in ["cube", "sphere", "torus", "first", "second", "third"]:
+        assert_true(tool(state, frame, String('{"tool":"spawn_primitive","kind":"') + kind + '"}'))
+        assert_equal(object_mesh(state.ecs, state.selected_entity_id), slot % 3)
+        slot += 1
+    var dropped = Float32(0)
+    var torus = ecs_get_telemetry(state.ecs, state.selected_entity_id)
+    assert_true(floor_target(state.meshes, state.ecs, state.selected_entity_id, dropped))
+    assert_almost_equal(dropped + torus.world_y - torus.local_y, Float32(0.48), atol=1e-5)
+    assert_true(not tool(state, frame, String('{"tool":"spawn_primitive","kind":"plane"}')))
+    assert_true(tool(state, frame, String('{"tool":"undo"}')))
+    assert_true(tool(state, frame, String('{"tool":"redo"}')))
+
+    # A same-size pack has no implicit shape names, even after the built-in pool.
+    gpu[].reserved0 = 0
+    assert_true(state.meshes.sync_builtin_pool(frame.gpu_telemetry_ptr))
+    assert_true(lists_kinds(state, frame, '"mesh_kinds":["first","second","third"]'))
+    assert_true(not floor_target(state.meshes, state.ecs, state.selected_entity_id, dropped))
+    gpu[].reserved0 = MESH_POOL_BUILTIN
+    assert_true(state.meshes.sync_builtin_pool(frame.gpu_telemetry_ptr))
+    assert_true(state.meshes.sync_builtin_pool(0))
+    gpu[].reserved0 = 0
     var before = state.ecs.alive_entity_count
     assert_true(not tool(state, frame, String('{"tool":"spawn_primitive","kind":"cube"}')))
     assert_true(not tool(state, frame, String('{"tool":"spawn_primitive","kind":"plane"}')))
@@ -52,6 +103,10 @@ def main() raises:
     assert_true(state.meshes.bind(PRIM_CUBE, 5, 9, -1))
     assert_true(not state.meshes.bind(PRIM_SPHERE, 5, 9, -1))
     assert_true(state.meshes.bind(PRIM_SPHERE, 2, 9, -0.5))
+    assert_true(not state.meshes.sync_builtin_pool(frame.gpu_telemetry_ptr))
+    assert_true(lists_kinds(state, frame, '"mesh_kinds":["cube","sphere"]'))
+    frame.gpu_telemetry_ptr = 0
+    _test_free_pages(snapshot, 128)
     assert_true(editor_dispatch_command(state, frame, cmd, _test_alloc_pages, _test_free_pages).ok)
     var eid = state.selected_entity_id
     _ = ecs_propagate_waves(state.ecs, True)

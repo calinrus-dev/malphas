@@ -530,6 +530,7 @@ void malphas_vk_mesh_pool_destroy(MalphasVkRenderer* r) {
     r->pak_lights = NULL;
     r->pak_light_count = 0u;
     r->mesh_count     = 0u;
+    r->gpu_telemetry.reserved0 = 0u;
     r->material_count = 0u;
     malphas_vk_sirius_rebuild_emissive_table(r);
 }
@@ -766,6 +767,8 @@ int32_t malphas_vk_mesh_pool_init(MalphasVkRenderer* r, const char* pak_path) {
     if (rc == 0) rc = build_proc_cube(&proc[3]);
     if (rc == 0) {
         rc = upload_mesh_pool(r, proc, 4u, NULL, 0u, NULL);
+        /* Only this complete built-in pool has a known ordering. Small packs can mix sources. */
+        if (rc == 0) r->gpu_telemetry.reserved0 = MALPHAS_MESH_POOL_BUILTIN;
     }
     free_temp_meshes(proc, 4u);
     return rc;

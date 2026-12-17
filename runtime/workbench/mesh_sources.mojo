@@ -1,6 +1,7 @@
 """A bounded copy of host-resolved geometry. No borrowed pack pointers survive a frame."""
 
 from std.utils import StaticTuple
+from abi.host import GpuTelemetry, MESH_POOL_BUILTIN
 from ecs.archetype import entity_index
 from ecs.slab import (
     COL_PACKED_META, COL_SCALE_Y, DIRTY_CH_XFORM, DIRTY_CH_RENDER, DIRTY_CH_EDITOR,
@@ -12,17 +13,38 @@ from scene.scene_components import PRIM_CUBE, PRIM_SPHERE, PRIM_TORUS, PRIM_PLAN
 
 struct MeshSources(Copyable, Movable):
     var published: Bool
+    var builtin_pool: Bool
     var slots: StaticTuple[Int32, 6]
     var bottoms: StaticTuple[Float32, 6]
 
     def __init__(out self):
         self.published = False
+        self.builtin_pool = False
         self.slots = StaticTuple[Int32, 6](fill=-1)
         self.bottoms = StaticTuple[Float32, 6](fill=0)
 
     def begin_pack(mut self):
         self.published = True
+        self.builtin_pool = False
         self.slots = StaticTuple[Int32, 6](fill=-1)
+
+    def sync_builtin_pool(mut self, telemetry_ptr: UInt64) -> Bool:
+        """Bind only the geometry installed by vk_mesh.c. Preserve explicit pack catalogs."""
+        var builtin = False
+        if telemetry_ptr != 0:
+            var gpu = Pointer[GpuTelemetry, ImmutAnyOrigin](unsafe_from_address=Int(telemetry_ptr))
+            builtin = gpu[].reserved0 == MESH_POOL_BUILTIN and gpu[].mesh_count >= 3
+        if builtin == self.builtin_pool:
+            return False
+        if not builtin:
+            self = MeshSources()
+            return True
+        self.begin_pack()
+        _ = self.bind(PRIM_CUBE, 0, 3, -0.5)
+        _ = self.bind(PRIM_SPHERE, 1, 3, -0.5)
+        _ = self.bind(PRIM_TORUS, 2, 3, -0.48)  # Outer radius in the XY plane.
+        self.builtin_pool = True
+        return True
 
     def bind(mut self, kind: UInt32, slot: UInt32, mesh_count: UInt32, bottom_y: Float32) -> Bool:
         if not self.published or kind < PRIM_CUBE or kind > PRIM_PLANE:
@@ -49,6 +71,13 @@ struct MeshSources(Copyable, Movable):
             if self.available(UInt32(k)):
                 n += 1
         return n
+
+    def tool_kind(self, kind: UInt32) -> StaticString:
+        if kind == PRIM_CUBE: return "cube" if self.published else "first"
+        if kind == PRIM_SPHERE: return "sphere" if self.published else "second"
+        if kind == PRIM_TORUS: return "torus" if self.published else "third"
+        if kind == PRIM_PLANE: return "plane"
+        return "capsule" if kind == 4 else "cylinder"
 
     @always_inline
     def title(self, kind: UInt32) -> String:
