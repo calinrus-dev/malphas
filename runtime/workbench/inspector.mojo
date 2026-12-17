@@ -7,7 +7,7 @@ from abi.host import (
     VK_CAP_UMA_COHERENT,
     VkCaps,
 )
-from ecs.archetype import INVALID_ENTITY, entity_index
+from ecs.archetype import entity_index
 from ecs.registry import (
     DTYPE_BOOL,
     DTYPE_F32,
@@ -33,8 +33,6 @@ from ecs.world import (
     ecs_get_component_field_range,
     ecs_get_sparse_component,
     ecs_get_telemetry,
-    ecs_query_relation_targets,
-    ecs_is_alive,
 )
 from scene.scene_components import SceneCompIds, rhi_lookup_scene_comp_ids, LIGHT_FLAG_ENABLED, LIGHT_FLAG_CAST_SHADOWS
 from anim_runtime.skin_runtime import skin_runtime_get_slot
@@ -101,7 +99,7 @@ from workbench.state import (
 from workbench.material_menu import draw_property_menu
 from workbench.color_dialog import draw_color_row
 from workbench.mesh_sources import object_mesh
-from workbench.inspector_sections import section_bar, section_id, group_field
+from workbench.inspector_sections import parent_link, section_bar, section_id, group_field
 from workbench.material_preview import draw_material_preview
 from workbench.scene_color import COLOR_ALBEDO, COLOR_EMISSION, COLOR_LIGHT
 from workbench.state_fmt import ascii_contains_ci
@@ -489,23 +487,9 @@ def draw_inspector_panel(
                        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(tp)), tn, th.text_primary, th.font_lg)
         _ = tbuf.unsafe_ptr()
 
-        var sbuf = Array[UInt8, 64](fill=0)
-        var sp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(sbuf.unsafe_ptr()))
-        var sn = 0
-        var parent = INVALID_ENTITY
-        var pp = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=parent)))
-        if ecs_query_relation_targets(state.ecs, eid, state.ecs.childof_rel_id, pp, 1) > 0 and ecs_is_alive(state.ecs, parent):
-            var parent_tel = ecs_get_telemetry(state.ecs, parent)
-            var parent_name = editor_entity_icon_and_name(state.ecs, cids, parent, parent_tel.prefab_id, state.meshes)
-            fmt_str(sp, sn, 64, "Parent  ")
-            fmt_str(sp, sn, 64, parent_name[1])
-            fmt_str(sp, sn, 64, "  #")
-            fmt_u64(sp, sn, 64, UInt64(entity_index(parent)))
-        else:
-            fmt_str(sp, sn, 64, "Scene root")
-        ui_label_bytes(state.ui_ctx, UiRect(tx, rect.y + th.scaled(25.0), tw, th.scaled(18.0)),
-                       Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(sp)), sn, th.text_secondary, th.font_sm)
-        _ = sbuf.unsafe_ptr()
+        var crumb = UiRect(tx, rect.y + th.scaled(25.0), tw, th.scaled(18.0))
+        if parent_link(state, frame, eid, cids, crumb, alloc_fn, free_fn):
+            return
 
     if state.add_comp_open != 0:
         state.ui_ctx.input.hover_consumed = True
