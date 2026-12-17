@@ -1,16 +1,19 @@
 from abi.host import AllocPagesFn, FrameState, FreePagesFn, HostIoTable
 from audio import AUDIO_MAT_STONE, audio_trigger_modal_impact
-from ecs.archetype import INVALID_ENTITY, make_entity_id
+from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
 from ecs.query import sincos_tile
 from ecs.registry import MAX_COMPONENTS
 from ecs.slab import (
-    COL_LOCAL_X, COL_LOCAL_Y, COL_LOCAL_Z,
+    COL_LOCAL_X, COL_LOCAL_Y, COL_LOCAL_Z, COL_GPU_SLOT, slab_col_u32,
     COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z,
     COL_VEL_X, COL_VEL_Y, COL_VEL_Z,
     COMP_VELOCITY,
     slab_col_f32, slab_has_col, slab_header,
 )
-from ecs.world import ecs_is_alive, ecs_set_local_pos, ecs_world_snapshot_save
+from ecs.world import (
+    EcsWorld, ecs_is_alive, ecs_mark_all_sim_dirty, ecs_register_component_at_id,
+    ecs_set_local_pos, ecs_world_destroy, ecs_world_init, ecs_world_snapshot_save,
+)
 from math.vec import TileF32, Vec3f
 from physics import (
     BODY_FLAG_ALIVE,
@@ -71,15 +74,17 @@ def pie_destroy(mut state: EditorWorldState, free_fn: FreePagesFn):
         )
     state.pie_snapshot_ptr = 0
     state.pie_snapshot_cap = 0
-    state.pie_snapshot_len = 0
+    if state.pie_authored.entities_ptr != 0:
+        ecs_world_destroy(state.pie_authored, free_fn)
+        state.pie_authored = EcsWorld.empty()
 
 
-def _pie_populate_physics(mut state: EditorWorldState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn):
+def _pie_populate_physics(mut state: EditorWorldState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> Bool:
     physics_world_destroy(state.physics, free_fn)
     if state.pie_physics_enabled == 0:
-        return
+        return True
     if physics_world_init(state.physics, alloc_fn, max(Int(state.ecs.alive_entity_count) + 64, 256), 2.0) != 0:
-        return
+        return False
     _ = physics_spawn_body(state.physics, BodyDesc.static_plane(Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 1.0, 0.0), 0.25, 0.7))
     var ents = state.ecs.entities()
     for idx in range(1, Int(state.ecs.next_entity_index)):
@@ -109,6 +114,7 @@ def _pie_populate_physics(mut state: EditorWorldState, alloc_fn: AllocPagesFn, f
             _ = physics_spawn_body(state.physics, d)
         elif py > -0.2:
             _ = physics_spawn_body(state.physics, BodyDesc.static_box(Vec3f(px, py, pz), Vec3f(sx, sy, sz), 0.2, 0.7, eid))
+    return True
 
 
 def pie_step_physics(mut state: EditorWorldState, dt_sec: Float32):
@@ -191,6 +197,46 @@ def pie_draw_physics_debug_wireframe(mut state: EditorWorldState, vp: UiRect):
     state.ui_ctx.clip.pop()
 
 
+def _copy_scene_types(
+    src: EcsWorld, mut dst: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+) -> Bool:
+    # Preserve dynamic field layouts without sharing the sparse pools or live entity storage.
+    for cid in range(8, Int(src.comp_count)):
+        var d = src.comp_descs()[unsafe_offset=cid]
+        if d.name_hash == 0:
+            continue
+        if ecs_register_component_at_id(
+            dst, alloc_fn, cid, d.name_hash, Int(d.size_bytes), Int(d.align_bytes),
+            d.storage_kind, d.dtor_fn, d.on_add_fn, d.on_remove_fn, d.on_set_fn, d.hook_ctx, free_fn,
+        ) < 0:
+            return False
+        d.sparse_pool_idx = dst.comp_descs()[unsafe_offset=cid].sparse_pool_idx
+        dst.comp_descs()[unsafe_offset=cid] = d
+        dst.comp_names()[unsafe_offset=cid] = src.comp_names()[unsafe_offset=cid]
+        dst.comp_planar_layouts()[unsafe_offset=cid] = src.comp_planar_layouts()[unsafe_offset=cid]
+    for i in range(Int(src.field_desc_count)):
+        dst.field_descs()[unsafe_offset=i] = src.field_descs()[unsafe_offset=i]
+    dst.field_desc_count = src.field_desc_count
+    return True
+
+
+def _restore_draw_order(src: EcsWorld, mut dst: EcsWorld) -> Bool:
+    # Exact snapshots preserve handles, but new slots are assigned in archetype
+    # order. The running renderer still has the original per-slot mesh bindings.
+    if dst.active_gpu_count != src.active_gpu_count:
+        return False
+    for i in range(Int(src.active_gpu_count)):
+        var eid = src.gpu_slot_owners()[unsafe_offset=i]
+        if not ecs_is_alive(dst, eid):
+            return False
+        var record = dst.entities()[unsafe_offset=Int(entity_index(eid))]
+        if record.slab_ptr == 0 or not slab_has_col(slab_header(record.slab_ptr)[], COL_GPU_SLOT):
+            return False
+        slab_col_u32(record.slab_ptr, COL_GPU_SLOT)[unsafe_offset=Int(record.row_in_slab)] = UInt32(i)
+        dst.gpu_slot_owners()[unsafe_offset=i] = eid
+    return True
+
+
 def pie_enter(
     mut state: EditorWorldState,
     alloc_fn: AllocPagesFn,
@@ -218,19 +264,33 @@ def pie_enter(
         editor_set_status(state, "PIE: Snapshot failed", LOG_ERR)
         return False
 
-    state.pie_snapshot_len = written
+    # Stage a disposable world. Keep ownership of the original until Stop, even
+    # if the simulation deletes entities or the host runs out of memory.
+    var sandbox = EcsWorld.empty()
+    if ecs_world_init(sandbox, alloc_fn, 0, Int(state.ecs.max_entities), free_fn) != 0:
+        editor_set_status(state, "Play failed. Not enough memory", LOG_ERR)
+        return False
+    if not _copy_scene_types(state.ecs, sandbox, alloc_fn, free_fn) or not restore_world_exact_snapshot(
+        sandbox, alloc_fn, free_fn, state.pie_snapshot_ptr, written
+    ) or not _restore_draw_order(state.ecs, sandbox) or not _pie_populate_physics(state, alloc_fn, free_fn):
+        physics_world_destroy(state.physics, free_fn)
+        ecs_world_destroy(sandbox, free_fn)
+        editor_set_status(state, "Play failed. Scene unchanged", LOG_ERR)
+        return False
+    sandbox.cam_yaw = state.ecs.cam_yaw
+    sandbox.cam_pitch = state.ecs.cam_pitch
+    sandbox.cam_dist = state.ecs.cam_dist
+    sandbox.cam_target_x = state.ecs.cam_target_x
+    sandbox.cam_target_y = state.ecs.cam_target_y
+    sandbox.cam_target_z = state.ecs.cam_target_z
+    sandbox.root_entity_id = state.ecs.root_entity_id
     state.pie_saved_selected = state.selected_entity_id
-    state.pie_saved_yaw = state.ecs.cam_yaw
-    state.pie_saved_pitch = state.ecs.cam_pitch
-    state.pie_saved_dist = state.ecs.cam_dist
-    state.pie_saved_tx = state.ecs.cam_target_x
-    state.pie_saved_ty = state.ecs.cam_target_y
-    state.pie_saved_tz = state.ecs.cam_target_z
+    state.pie_authored = state.ecs.copy()
+    state.ecs = sandbox^
     state.mode = EDITOR_MODE_PLAY
     state.ecs.sim_running = 1
-    _pie_populate_physics(state, alloc_fn, free_fn)
     state.layout_dirty = 1
-    editor_set_status(state, "PIE: Playing sandbox (SoA Physics)")
+    editor_set_status(state, "Playing")
     return True
 
 
@@ -255,28 +315,23 @@ def pie_stop(
     """Stops Play-in-Editor and restores exact authored world handles and camera."""
     if state.mode == EDITOR_MODE_EDIT:
         return False
-    state.ecs.sim_running = 0
-    state.mode = EDITOR_MODE_EDIT
-    physics_world_destroy(state.physics, free_fn)
-    if state.pie_snapshot_ptr == 0 or state.pie_snapshot_len == 0:
-        state.layout_dirty = 1
+    if state.pie_authored.entities_ptr == 0:
+        state.mode = EDITOR_MODE_PAUSED
+        state.ecs.sim_running = 0
+        editor_set_status(state, "Stop failed. Original scene unavailable", LOG_ERR)
         return False
-    var ok = restore_world_exact_snapshot(
-        state.ecs, alloc_fn, free_fn, state.pie_snapshot_ptr, state.pie_snapshot_len
-    )
-    state.ecs.cam_yaw = state.pie_saved_yaw
-    state.ecs.cam_pitch = state.pie_saved_pitch
-    state.ecs.cam_dist = state.pie_saved_dist
-    state.ecs.cam_target_x = state.pie_saved_tx
-    state.ecs.cam_target_y = state.pie_saved_ty
-    state.ecs.cam_target_z = state.pie_saved_tz
-    if ecs_is_alive(state.ecs, state.pie_saved_selected):
-        state.selected_entity_id = state.pie_saved_selected
-    else:
-        state.selected_entity_id = state.ecs.root_entity_id
+    physics_world_destroy(state.physics, free_fn)
+    ecs_world_destroy(state.ecs, free_fn)
+    state.ecs = state.pie_authored.copy()
+    state.pie_authored = EcsWorld.empty()
+    state.mode = EDITOR_MODE_EDIT
+    state.ecs.sim_running = 0
+    state.cam_anim_active = 0
+    ecs_mark_all_sim_dirty(state.ecs)
+    state.selected_entity_id = state.pie_saved_selected if ecs_is_alive(state.ecs, state.pie_saved_selected) else state.ecs.root_entity_id
     state.layout_dirty = 1
-    editor_set_status(state, "PIE: Authored scene restored" if ok else "PIE: Restore failed", LOG_INFO if ok else LOG_ERR)
-    return ok
+    editor_set_status(state, "Editing original scene")
+    return True
 
 
 def _build_mscene_camera(state: EditorWorldState) -> MsceneCamera:
@@ -398,9 +453,9 @@ def scene_load_mscene_path(
         editor_set_status(state, "Load failed (missing/corrupt)", LOG_WARN)
         return rc
 
-    if state.mode != EDITOR_MODE_EDIT:
-        state.mode = EDITOR_MODE_EDIT
-        state.ecs.sim_running = 0
+    if state.mode != EDITOR_MODE_EDIT and not pie_stop(state, alloc_fn, free_fn):
+        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(alloc_ptr)), alloc_bytes)
+        return VFS_ERR_CORRUPT
 
     var ok = restore_world_exact_snapshot(
         state.ecs, alloc_fn, free_fn, view.payload_ptr, view.payload_size
