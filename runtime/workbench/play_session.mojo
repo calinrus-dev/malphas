@@ -303,7 +303,7 @@ def pie_stop(
     return True
 
 
-def _build_mscene_camera(state: EditorWorldState) -> MsceneCamera:
+def build_mscene_camera(state: EditorWorldState) -> MsceneCamera:
     var sc = sincos_tile(TileF32(state.ecs.cam_pitch, state.ecs.cam_yaw, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
     var sp = sc[0][0]
     var cp = sc[1][0]
@@ -389,7 +389,7 @@ def scene_save_mscene_path(
     )
     var rc = mscene_save_io(
         io_tbl.write_file_fn, alloc_fn, free_fn, path_cstr,
-        _build_mscene_camera(state), sirius_flags, MSCENE_ENV_SKY_ENABLED,
+        build_mscene_camera(state), sirius_flags, MSCENE_ENV_SKY_ENABLED,
         s_opt, s_cnt, p_opt, snap_len,
     )
     free_fn(schema_mem.value(), schema_bytes)
@@ -446,6 +446,7 @@ def scene_load_mscene_path(
         state.ecs = incoming^
         state.cam_anim_active = 0
         state.pending_pick_click = 0
+        state.has_previous_orbit = False
         var cam = view.header.camera
         state.ecs.cam_yaw = cam.yaw
         state.ecs.cam_pitch = cam.pitch

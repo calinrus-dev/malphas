@@ -12,7 +12,7 @@ Run `pixi run build-editor` and `pixi run run-editor` from the repository root. 
 
 ## Place and inspect
 
-- **Grid** toggles the perspective floor reference. **Fit** estimates framing from the selection and its children. The axis widget changes the view. **Home** restores the starting orbit. F11 or Shift+Space toggles the enlarged viewport.
+- **Grid** toggles the perspective floor reference. **Fit** estimates framing from the selection and its children. The grid emphasizes every fifth division and fades toward the edges. Select an axis for a front, top or side view. **Back** restores the orbit from before the first axis change. **Home** restores the starting orbit. F11 or Shift+Space toggles the enlarged viewport.
 - Move along world axes or the object's yaw-aligned local axes. Rotation edits yaw. Scale uses local axes. Scene parenting currently propagates translation. A parent's yaw or non-uniform scale does not define a full inherited transform.
 - Toggle **Snap** or hold Ctrl to snap temporarily. Click the interval to cycle move increments of 0.1, 0.5 or 1 unit, rotation increments of 5, 15 or 45 degrees and scale increments of 0.05, 0.1 or 0.25. Escape cancels the gesture.
 - B opens Assets. Filter by type, search a title and click or drag a card. Pin a card for the session. Recent keeps eight distinct prefab IDs. Use a wide drawer for favorites and recent filters. Ctrl+1, Ctrl+2 and Ctrl+3 toggle Scene, Inspector and Assets. Use the application menu to reset the layout.

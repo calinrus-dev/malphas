@@ -5,6 +5,7 @@ from ecs.archetype import make_entity_id
 from ecs.query import sincos_tile
 from ecs.world import ecs_get_telemetry, ecs_is_alive
 from ecs.world_hierarchy import _is_ancestor_of
+from workbench.play_session import build_mscene_camera
 from workbench.inspector import inspector_read_field_f32
 from math.vec import TileF32
 from ui.ui import (
@@ -156,7 +157,22 @@ def draw_spatial_controls(mut state: EditorWorldState, vp: UiRect):
     ui_tooltip(state.ui_ctx, r, String("Cycle snap interval"))
 
     var home = UiRect(vp.x + th.scaled(92.0), vp.y1() - th.scaled(32.0), th.scaled(56.0), th.scaled(24.0))
+    if state.has_previous_orbit:
+        var back = UiRect(home.x, home.y - home.h - gap, home.w, home.h)
+        if ui_button(state.ui_ctx, ui_id("vp_back"), back, String("Back"), False):
+            var orbit = state.previous_orbit
+            state.cam_anim_active = 0
+            state.ecs.cam_yaw = orbit.yaw
+            state.ecs.cam_pitch = orbit.pitch
+            state.ecs.cam_dist = orbit.dist
+            state.ecs.cam_target_x = orbit.target_x
+            state.ecs.cam_target_y = orbit.target_y
+            state.ecs.cam_target_z = orbit.target_z
+            state.has_previous_orbit = False
+            state.layout_dirty = 1
+        ui_tooltip(state.ui_ctx, back, String("Return to the camera before switching axes"))
     if ui_button(state.ui_ctx, ui_id("vp_home"), home, String("Home"), False):
+        state.has_previous_orbit = False
         # Keep in sync with ecs_world_init's default orbit.
         state.cam_anim_active = 0
         state.ecs.cam_yaw = -0.22
@@ -194,6 +210,10 @@ def draw_spatial_controls(mut state: EditorWorldState, vp: UiRect):
             state.ui_ctx.input.cursor_shape = UI_CURSOR_POINTER
             ui_tooltip(state.ui_ctx, tag, String("Side view") if k == 0 else (String("Top view") if k == 1 else String("Front view")))
             if state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT) and state.gizmo_drag_axis == GIZMO_AXIS_NONE and state.vp_drag_mode == VP_DRAG_NONE:
+                if not state.has_previous_orbit:
+                    var orbit = build_mscene_camera(state)
+                    state.previous_orbit = orbit
+                    state.has_previous_orbit = True
                 state.cam_anim_active = 0
                 state.ecs.cam_yaw = Float32(1.570796327) if k == 0 else Float32(0)
                 state.ecs.cam_pitch = Float32(1.569) if k == 1 else Float32(0)
@@ -241,6 +261,13 @@ def _ground_line(mut state: EditorWorldState, vp: UiRect, x: Float32, z: Float32
     ui_line_2d(state.ui_ctx, x0, y0, x1, y1, 1, col)
 
 
+def grid_line_alpha(position: Float32, spacing: Float32, distance: Int) -> UInt8:
+    # Anchor major divisions to world coordinates while the grid follows the orbit target.
+    var major = snap_value(position, spacing * 5) == position
+    var intensity = 60 if major else 32
+    return UInt8(intensity * (12 - min(abs(distance), 10)) // 12)
+
+
 def draw_ground_grid(mut state: EditorWorldState, vp: UiRect):
     if not state.grid_visible or abs(state.last_cam.cam_local_y) < 0.01:
         return
@@ -250,9 +277,10 @@ def draw_ground_grid(mut state: EditorWorldState, vp: UiRect):
     var cx = snap_value(state.ecs.cam_target_x, spacing)
     var cz = snap_value(state.ecs.cam_target_z, spacing)
     var half = spacing * 10
-    var col = rgba8_with_alpha(th.text_primary, 34)
     for i in range(-10, 11):
         var x = cx + spacing * Float32(i)
         var z = cz + spacing * Float32(i)
-        _ground_line(state, vp, x, cz - half, 0, half * 2, rgba8_with_alpha(th.axis_z, 116) if x == 0 else col)
-        _ground_line(state, vp, cx - half, z, half * 2, 0, rgba8_with_alpha(th.axis_x, 116) if z == 0 else col)
+        var x_color = rgba8_with_alpha(th.text_primary, grid_line_alpha(x, spacing, i))
+        var z_color = rgba8_with_alpha(th.text_primary, grid_line_alpha(z, spacing, i))
+        _ground_line(state, vp, x, cz - half, 0, half * 2, rgba8_with_alpha(th.axis_z, 116) if x == 0 else x_color)
+        _ground_line(state, vp, cx - half, z, half * 2, 0, rgba8_with_alpha(th.axis_x, 116) if z == 0 else z_color)

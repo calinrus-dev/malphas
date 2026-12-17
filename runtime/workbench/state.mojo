@@ -1,4 +1,5 @@
 from std.utils import StaticTuple
+from vfs.vfs import MsceneCamera
 from abi.host import AiStatus
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.world import EcsWorld
@@ -442,6 +443,8 @@ struct EditorWorldState(Copyable, Movable):
     var skin: SkinRuntime
     var inspector_entity: UInt64
     var inspector_input: InspectorInput
+    var previous_orbit: MsceneCamera
+    var has_previous_orbit: Bool
     var grid_visible: Bool
     var snap_enabled: Bool
     var snap_level: UInt32
@@ -588,6 +591,8 @@ struct EditorWorldState(Copyable, Movable):
         self.skin = SkinRuntime.empty()
         self.inspector_entity = INVALID_ENTITY
         self.inspector_input = InspectorInput()
+        self.previous_orbit = MsceneCamera.default()
+        self.has_previous_orbit = False
         self.grid_visible = True
         self.snap_enabled = False
         self.snap_level = 1

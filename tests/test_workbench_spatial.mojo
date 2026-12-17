@@ -13,7 +13,7 @@ from test_core import (
 from ui.ui import UIPrimitive
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.inspector import inspector_write_field_f32
-from workbench.spatial import gizmo_step, read_render_transform, snap_value
+from workbench.spatial import grid_line_alpha, gizmo_step, read_render_transform, snap_value
 from workbench.state import (
     EDITOR_MODE_PLAY, GIZMO_AXIS_X, GIZMO_AXIS_Y, GIZMO_AXIS_UNIFORM, GIZMO_MODE_ROTATE,
     GIZMO_MODE_SCALE, EditorWorldState,
@@ -144,6 +144,12 @@ def main() raises:
     vh = Float32(frame.vp_h)
     click(state, frame, vx + vw - 200, vy + 20)
     assert_true(state.grid_visible)
+    assert_true(grid_line_alpha(-2.5, 0.5, 1) > grid_line_alpha(-2, 0.5, 1))
+    assert_true(grid_line_alpha(5, 1, 0) > grid_line_alpha(5, 1, 10))
+    var original_yaw = state.ecs.cam_yaw
+    var original_pitch = state.ecs.cam_pitch
+    var original_dist = state.ecs.cam_dist
+    var original_x = state.ecs.cam_target_x
     click(state, frame, vx + 45, vy + vh - 73)
     assert_true(state.ecs.cam_pitch > 1.56)
     click(state, frame, vx + 73, vy + vh - 45)
@@ -154,6 +160,12 @@ def main() raises:
     state.selected_entity_id = state.ecs.root_entity_id
     click(state, frame, vx + 172, vy + vh - 20)
     assert_true(state.ecs.cam_dist > 6.7)
+    click(state, frame, vx + 115, vy + vh - 48)
+    assert_true(not state.has_previous_orbit)
+    assert_equal(state.ecs.cam_yaw, original_yaw)
+    assert_equal(state.ecs.cam_pitch, original_pitch)
+    assert_equal(state.ecs.cam_dist, original_dist)
+    assert_equal(state.ecs.cam_target_x, original_x)
     click(state, frame, vx + 115, vy + vh - 20)
     assert_equal(state.ecs.cam_dist, Float32(6.7))
     assert_equal(state.ecs.cam_pitch, Float32(0.17))
