@@ -16,7 +16,10 @@ from test_core import (
 from ui.ui import UIPrimitive
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.commands import CMD_LOAD_SCENE, CMD_SAVE_SCENE, EditorCommand, editor_dispatch_command
-from workbench.state import EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, EDITOR_MODE_PAUSED, EditorWorldState
+from workbench.state import (
+    EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, EDITOR_MODE_PAUSED, EditorWorldState,
+    GIZMO_MODE_MOVE, GIZMO_MODE_ROTATE, GIZMO_MODE_SCALE, VIEW_MODE_2D, VIEW_MODE_3D,
+)
 
 
 def main() raises:
@@ -139,6 +142,28 @@ def main() raises:
     assert_true(file_command(state, frame, CMD_SAVE_SCENE))
     assert_true(file_command(state, frame, CMD_LOAD_SCENE))
     assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(-2))
+
+    # Check the same view and transport commands at both laptop widths.
+    for width in [1024, 1280]:
+        frame.fb_width = UInt32(width)
+        click(state, frame, 275, 20)
+        assert_equal(state.gizmo_mode, GIZMO_MODE_ROTATE)
+        click(state, frame, 359, 20)
+        assert_equal(state.gizmo_mode, GIZMO_MODE_SCALE)
+        send(state, frame, EVENT_KEY, 87)
+        assert_equal(state.gizmo_mode, GIZMO_MODE_MOVE)
+        click(state, frame, 450, 20)
+        assert_equal(state.view_mode, VIEW_MODE_2D)
+        click(state, frame, 422, 20)
+        assert_equal(state.view_mode, VIEW_MODE_3D)
+        click(state, frame, 604, 20)
+        assert_equal(state.mode, EDITOR_MODE_PLAY)
+        click(state, frame, 686, 20)
+        assert_equal(state.mode, EDITOR_MODE_EDIT)
+        click(state, frame, Float32(998 if width == 1024 else 1036), 20)
+        assert_equal(state.create_menu_open, UInt32(1))
+        send(state, frame, EVENT_KEY, KEY_ESC)
+        assert_equal(state.create_menu_open, UInt32(0))
 
     # Width constraints apply to a frame, not to the saved panel preferences.
     frame.fb_width = 800
