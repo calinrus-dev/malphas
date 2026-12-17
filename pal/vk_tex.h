@@ -58,8 +58,17 @@ typedef struct MalphasMtexView {
 } MalphasMtexView;
 
 static inline uint32_t malphas_albedo_flags(const MalphasMtexView* view) {
-    return MALPHAS_MAT_FLAG_HAS_ALBEDO |
-           ((view->header.flags & MALPHAS_MTEX_FLAG_RAW_COLOR) ? MALPHAS_MAT_FLAG_RAW_ALBEDO : 0u);
+    uint32_t flags = MALPHAS_MAT_FLAG_HAS_ALBEDO |
+                     ((view->header.flags & MALPHAS_MTEX_FLAG_RAW_COLOR) ? MALPHAS_MAT_FLAG_RAW_ALBEDO : 0u);
+    /* A proxy has no triangle UVs. Only drop it if the entire base level is empty. */
+    if (view->header.format == MALPHAS_MTEX_FMT_RGBA8_SRGB || view->header.format == MALPHAS_MTEX_FMT_RGBA8_UNORM) {
+        const uint8_t* pixels = view->mip_data + view->mip_offsets[0];
+        for (uint64_t i = 3u; i < view->mip_sizes[0]; i += 4u) {
+            if (pixels[i]) return flags;
+        }
+        flags |= MALPHAS_MAT_FLAG_EMPTY_ALPHA;
+    }
+    return flags;
 }
 
 /* Pure C11 cross-platform MTEX0001 + KTX2 (RGBA8 / BC7 / ASTC 4x4) parsers */

@@ -141,8 +141,10 @@ float forward_transmission(uint flags) {
     return float(flags >> 24u) * (1.0f / 255.0f);
 }
 
-bool mask_has_texture(GpuMaterialTexInfo16 ti) {
-    return (ti.flags & MAT_FLAG_ALPHA_MASK) != 0u && (ti.flags & 1u) != 0u && ti.albedo_slot < 4096u;
+static const uint MAT_FLAG_EMPTY_ALPHA = 128u;
+
+bool coverage_has_texture(GpuMaterialTexInfo16 ti) {
+    return (ti.flags & (MAT_FLAG_ALPHA_MASK | MAT_FLAG_ALPHA_BLEND)) != 0u && (ti.flags & 1u) != 0u && ti.albedo_slot < 4096u;
 }
 
 bool mask_passes(uint flags, float texel_alpha) {
@@ -150,6 +152,11 @@ bool mask_passes(uint flags, float texel_alpha) {
     float base = float((flags >> 16u) & 255u);
     float cutoff = float((flags >> 8u) & 255u);
     return (flags & MAT_FLAG_ALPHA_MASK) == 0u || base * texel_alpha >= cutoff;
+}
+
+// Binary occlusion. Partial BLEND coverage stays conservative until a transmittance path exists.
+bool coverage_solid(uint flags, float texel_alpha) {
+    return mask_passes(flags, texel_alpha) && forward_coverage(flags, texel_alpha) > 0.0f;
 }
 
 struct SiriusGlobalsGPU {
@@ -177,6 +184,13 @@ struct SiriusGlobalsGPU {
     uint     staging_count;
     uint4    pad; // x=material_count, y=(vp_x | vp_y<<16), z=(vp_w | vp_h<<16), w=inst_cap
 };
+
+GpuMaterialTexInfo16 mask_material(SiriusGlobalsGPU* scene, uint material_id) {
+    if (scene == nullptr || scene[0].bda_materials == 0ULL) return (GpuMaterialTexInfo16)0;
+    uint count = max(scene[0].pad.x, 1u);
+    uint index = material_id > 0u ? (material_id - 1u) % count : 0u;
+    return ((GpuMaterialTexInfo16*)(scene[0].bda_materials + uint64_t(MAX_GPU_MATERIALS_GPU) * 32ULL))[index];
+}
 
 struct EmissiveTri32 {
     uint  inst_idx;

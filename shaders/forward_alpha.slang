@@ -81,7 +81,7 @@ float4 fs_forward_alpha(AlphaVSOut input, float4 frag_coord : SV_Position) : SV_
                 .Sample(g_bindless_samplers[1], input.uv * ti.uv_scale);
             albedo = resolve_albedo(albedo, s.rgb, ti.flags);
             texel_alpha = s.a;
-            if (mask_has_texture(ti)) {
+            if ((ti.flags & MAT_FLAG_ALPHA_MASK) != 0u) {
                 texel_alpha = g_bindless_textures[NonUniformResourceIndex(ti.albedo_slot)]
                     .SampleLevel(g_bindless_samplers[1], input.uv * ti.uv_scale, 0.0f).a;
             }

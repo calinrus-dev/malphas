@@ -35,7 +35,7 @@ export __extern_cpp uint covered(uint flags, uint slot, float texel) {
     GpuMaterialTexInfo16 ti = (GpuMaterialTexInfo16)0;
     ti.flags = flags;
     ti.albedo_slot = slot;
-    return mask_passes(flags, mask_has_texture(ti) ? texel : 1.0f) ? 1u : 0u;
+    return coverage_solid(flags, coverage_has_texture(ti) ? texel : 1.0f) ? 1u : 0u;
 }
 """)
             lib = d / "albedo.so"
@@ -61,6 +61,20 @@ export __extern_cpp uint covered(uint flags, uint slot, float texel) {
                 for raw in (0, 32):
                     self.assertEqual(covered(flags | raw, slot or 0, texel), expected)
                 self.assertEqual(covered(flags & ~baker.MAT_FLAG_ALPHA_MASK, slot or 0, texel), 1)
+
+    def test_blend_occlusion(self):
+        covered = self.shader.covered
+        covered.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_float]
+        covered.restype = ctypes.c_uint32
+        for base, texel, slot, expected in (
+            (0, 1, None, 0), (0, 1, 0, 0), (1, 0, 0, 0), (1, 0, 4096, 1),
+            (0.5, 0, None, 1), (0.5, 1/255, 0, 1), (1, 1, 0, 1),
+        ):
+            with self.subTest(base=base, texel=texel, slot=slot):
+                mat = baker.BakedMaterial((1, 1, 1), 1, (0, 0, 0), 0, alpha_blend=True, base_alpha=base)
+                flags, = struct.unpack("<I", baker.pack_mat_flags([mat]))
+                self.assertEqual(covered(flags | int(slot is not None), slot or 0, texel), expected)
+                self.assertEqual(covered(1, slot or 0, texel), 1)
 
     def test_forward_alpha(self):
         coverage, transmission = self.shader.coverage, self.shader.transmission

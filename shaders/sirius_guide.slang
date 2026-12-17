@@ -306,7 +306,7 @@ bool test_shadow_ray_sirius(float3 ro, float3 rd, uint ignore_inst, uint inst_ca
         uint j = guide_candidate(ray, ro, 1e20f);
         if (j >= inst_cap || j == ignore_inst) continue;
         SiriusInstanceMetaGPU m = spc.bda_inst_meta[j];
-        if (m.flags == 0u || (m.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u) continue;
+        if (m.flags == 0u || (m.flags & INSTANCE_EMPTY_COVERAGE) != 0u || (m.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u) continue;
         if ((m.flags & MESH_SKYLIGHT) != 0u) continue;
 
         SiriusInstanceXformGPU xf = spc.bda_instances[j];
@@ -419,7 +419,7 @@ bool trace_scene_ray(
         uint j = guide_candidate(ray, ro, best_t);
         if (j >= inst_cap || j == ignore_inst) continue;
         SiriusInstanceMetaGPU m = spc.bda_inst_meta[j];
-        if (m.flags == 0u || (m.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u) continue;
+        if (m.flags == 0u || (m.flags & INSTANCE_EMPTY_COVERAGE) != 0u || (m.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u) continue;
 
         SiriusInstanceXformGPU xf = spc.bda_instances[j];
         float3 oc = ro - xf.bound_sphere.xyz;
@@ -576,7 +576,7 @@ void cs_sirius_update(uint3 tid : SV_DispatchThreadID) {
         self_inst = inst_idx;
         if (spc.bda_instances == nullptr || spc.bda_inst_meta == nullptr) return;
         SiriusInstanceMetaGPU meta = spc.bda_inst_meta[inst_idx];
-        if (meta.flags == 0u || (meta.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u) return;
+        if (meta.flags == 0u || (meta.flags & INSTANCE_EMPTY_COVERAGE) != 0u || (meta.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u) return;
         entity_id = meta.entity_id;
         SiriusInstanceXformGPU xf = spc.bda_instances[inst_idx];
         float3 lf = float3(0.0f, 1.0f, 0.0f);

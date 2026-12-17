@@ -4,34 +4,7 @@
 
 #include "mesh_flags.slang"
 
-struct GpuInstanceXform {
-    float3x4 world_rel_cam; // 48 B (col-major c0..c3)
-    float4   bound_sphere;  // 16 B (cx, cy, cz, radius)
-};
-
-struct GpuInstanceMeta {
-    uint mesh_asset_id;
-    uint material_id;
-    uint entity_id;
-    uint flags;
-};
-
-struct GpuMeshAsset {
-    uint64_t vertex_pos_bda;
-    uint64_t vertex_attr_bda;
-    uint64_t index_bda;
-    uint64_t meshlet_desc_bda;
-    uint64_t meshlet_bounds_bda;
-    uint     index_count;
-    uint     meshlet_count;
-};
-
-struct MeshLocalBoundsGPU {
-    float3 min_p;
-    uint   proxy_flags;
-    float3 max_p;
-    float  pad1;
-};
+#include "scene_common.slang"
 
 struct DirtyXformPacket {
     float3x4 world_rel_cam; // 48 B
@@ -59,8 +32,7 @@ struct ScatterPushConstants {
     uint              max_instances;
     uint              max_mesh_assets;
     uint              max_dirty_aabbs;
-    uint              pad0;
-    uint              pad1;
+    SiriusGlobalsGPU* bda_sirius_globals;
 };
 
 [[vk::push_constant]]
@@ -76,7 +48,7 @@ uint load_mesh_local_bounds(uint mesh_id, out float3 local_min, out float3 local
     if (asset.meshlet_bounds_bda == 0ULL) {
         return 0u;
     }
-    MeshLocalBoundsGPU* b = (MeshLocalBoundsGPU*)asset.meshlet_bounds_bda;
+    GpuMeshBounds32* b = (GpuMeshBounds32*)asset.meshlet_bounds_bda;
     float3 mn = b[0].min_p;
     float3 mx = b[0].max_p;
     float3 ext = mx - mn;
@@ -139,6 +111,12 @@ void cs_apply_dirty_instances(uint3 tid : SV_DispatchThreadID) {
     meta.flags         = 1u | (((pkt.material_id & 0x80000000u) != 0u) ? 2u : 0u);
     float3 curr_lmin, curr_lmax, curr_wmin, curr_wmax;
     meta.flags |= load_mesh_local_bounds(curr_mesh_id, curr_lmin, curr_lmax);
+    uint flags = mask_material(spc.bda_sirius_globals, meta.material_id).flags;
+    if ((flags & (MAT_FLAG_ALPHA_MASK | MAT_FLAG_ALPHA_BLEND)) != 0u) {
+        meta.flags |= INSTANCE_ALPHA_TEST;
+        float max_alpha = (flags & MAT_FLAG_EMPTY_ALPHA) != 0u ? 0.0f : 1.0f;
+        if (!coverage_solid(flags, max_alpha)) meta.flags |= INSTANCE_EMPTY_COVERAGE;
+    }
     spc.bda_inst_meta[slot] = meta;
     arvo_world_aabb(pkt.world_rel_cam, curr_lmin, curr_lmax, curr_wmin, curr_wmax);
 
