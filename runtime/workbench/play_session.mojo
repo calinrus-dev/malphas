@@ -1,10 +1,10 @@
 from abi.host import AllocPagesFn, FrameState, FreePagesFn, HostIoTable
 from audio import AUDIO_MAT_STONE, audio_trigger_modal_impact
-from ecs.archetype import INVALID_ENTITY, make_entity_id
+from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
 from ecs.query import sincos_tile
 from ecs.registry import MAX_COMPONENTS
 from ecs.slab import (
-    COL_LOCAL_X, COL_LOCAL_Y, COL_LOCAL_Z,
+    COL_LOCAL_X, COL_LOCAL_Y, COL_LOCAL_Z, COL_GPU_SLOT, slab_col_u32,
     COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z,
     COL_VEL_X, COL_VEL_Y, COL_VEL_Z,
     COMP_VELOCITY,
@@ -220,6 +220,23 @@ def _copy_scene_types(
     return True
 
 
+def _restore_draw_order(src: EcsWorld, mut dst: EcsWorld) -> Bool:
+    # Exact snapshots preserve handles, but new slots are assigned in archetype
+    # order. The running renderer still has the original per-slot mesh bindings.
+    if dst.active_gpu_count != src.active_gpu_count:
+        return False
+    for i in range(Int(src.active_gpu_count)):
+        var eid = src.gpu_slot_owners()[unsafe_offset=i]
+        if not ecs_is_alive(dst, eid):
+            return False
+        var record = dst.entities()[unsafe_offset=Int(entity_index(eid))]
+        if record.slab_ptr == 0 or not slab_has_col(slab_header(record.slab_ptr)[], COL_GPU_SLOT):
+            return False
+        slab_col_u32(record.slab_ptr, COL_GPU_SLOT)[unsafe_offset=Int(record.row_in_slab)] = UInt32(i)
+        dst.gpu_slot_owners()[unsafe_offset=i] = eid
+    return True
+
+
 def pie_enter(
     mut state: EditorWorldState,
     alloc_fn: AllocPagesFn,
@@ -255,7 +272,7 @@ def pie_enter(
         return False
     if not _copy_scene_types(state.ecs, sandbox, alloc_fn, free_fn) or not restore_world_exact_snapshot(
         sandbox, alloc_fn, free_fn, state.pie_snapshot_ptr, written
-    ) or not _pie_populate_physics(state, alloc_fn, free_fn):
+    ) or not _restore_draw_order(state.ecs, sandbox) or not _pie_populate_physics(state, alloc_fn, free_fn):
         physics_world_destroy(state.physics, free_fn)
         ecs_world_destroy(sandbox, free_fn)
         editor_set_status(state, "Play failed. Scene unchanged", LOG_ERR)

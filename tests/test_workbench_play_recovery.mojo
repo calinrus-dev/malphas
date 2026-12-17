@@ -2,6 +2,8 @@
 
 from std.testing import assert_equal, assert_true
 from abi.host import FrameState
+from ecs.archetype import entity_index
+from ecs.slab import slab_col_u32, COL_GPU_SLOT
 from ecs.world import ecs_get_telemetry, ecs_set_local_pos
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from workbench.app import editor_world_destroy, editor_world_init
@@ -33,6 +35,12 @@ def main() raises:
     assert_true(play_command(state, frame, CMD_PLAY_TOGGLE))
     assert_equal(state.mode, EDITOR_MODE_PLAY)
     assert_true(state.ecs.entities_ptr != authored)
+    assert_equal(state.ecs.active_gpu_count, state.pie_authored.active_gpu_count)
+    for i in range(Int(state.ecs.active_gpu_count)):
+        assert_equal(state.ecs.gpu_slot_owners()[unsafe_offset=i], state.pie_authored.gpu_slot_owners()[unsafe_offset=i])
+        var eid = state.ecs.gpu_slot_owners()[unsafe_offset=i]
+        var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
+        assert_equal(slab_col_u32(rec.slab_ptr, COL_GPU_SLOT)[unsafe_offset=Int(rec.row_in_slab)], UInt32(i))
     for op in [CMD_SAVE_SCENE, CMD_LOAD_SCENE]:
         var result = editor_dispatch_command(state, frame, EditorCommand.make(op), _test_alloc_pages, _test_free_pages)
         assert_equal(result.err_code, CMD_ERR_PIE_ACTIVE)
