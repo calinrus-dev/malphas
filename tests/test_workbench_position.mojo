@@ -147,6 +147,18 @@ def main() raises:
     assert_equal(frame.vp_w, UInt32(290))
     assert_equal(state.left_w, Float32(248))
     assert_equal(state.right_w, Float32(308))
+    # On a narrow dock Z is below X and Y and must retain its own command target.
+    click(state, frame, 95, 254)
+    assert_equal(state.selected_entity_id, eid)
+    var old_z = ecs_get_telemetry(state.ecs, eid).local_z
+    var z_row = 135 + tabs + 2 * (state.ui_ctx.theme.scaled(22) + state.ui_ctx.theme.pad_xs)
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 680, z_row)
+    send(state, frame, EVENT_POINTER_MOV, 0, 730, z_row)
+    send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, 730, z_row)
+    assert_equal(ecs_get_telemetry(state.ecs, eid).local_z, old_z + 1)
+    assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(-2))
+    send(state, frame, EVENT_KEY, 90, 0, 0, MOD_CTRL)
+    assert_equal(ecs_get_telemetry(state.ecs, eid).local_z, old_z)
     frame.fb_width = 1920
     frame.fb_height = 1080
     send(state, frame, EVENT_POINTER_MOV, 0)
