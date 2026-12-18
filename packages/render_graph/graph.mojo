@@ -211,15 +211,17 @@ struct RgPassDesc(TrivialRegisterPassable):
 struct RgResTrack(TrivialRegisterPassable):
     var stage: UInt64
     var access: UInt64
+    var write_stage: UInt64
+    var write_access: UInt64
     var layout: UInt32
     var was_write: UInt32
+    var had_write: UInt32
     var used: UInt32
-    var pad0: UInt32
 
     @staticmethod
     @always_inline
     def empty() -> Self:
-        return Self(0, 0, 0, 0, 0, 0)
+        return Self(0, 0, 0, 0, 0, 0, 0, 0)
 
 
 struct RenderGraph(Movable):
@@ -481,7 +483,7 @@ def rg_compile(mut rg: RenderGraph) -> Int32:
     var track = track_arr.unsafe_ptr()
     for r in range(nr):
         var rd = r_ptr[unsafe_offset=r]
-        track[unsafe_offset=r] = RgResTrack(0, 0, rd.initial_layout, 0, 0, 0)
+        track[unsafe_offset=r].layout = rd.initial_layout
         rd.is_live = 0
         rd.first_exec = RG_NONE
         rd.last_exec = 0
@@ -513,13 +515,20 @@ def rg_compile(mut rg: RenderGraph) -> Int32:
             var tr = track[unsafe_offset=rid]
             var layout_changed = (is_img != 0) and (tr.layout != dst.layout)
             var hazard = (tr.used != 0) and ((tr.was_write != 0) or (dst.is_write != 0))
-            if layout_changed or hazard:
+            var consecutive_reads = tr.used != 0 and not hazard and not layout_changed
+            var extend_visibility = consecutive_reads and tr.had_write != 0 and (
+                (tr.stage & dst.stage) != dst.stage or (tr.access & dst.access) != dst.access
+            )
+            if layout_changed or hazard or extend_visibility:
                 if Int(rg.barrier_count) >= RG_MAX_BARRIERS:
                     return -4
                 var src_st = tr.stage if tr.used != 0 else (
                     VK_STAGE2_COLOR_ATTACHMENT_OUT if rd.kind == RG_RES_SWAPCHAIN else VK_STAGE2_NONE
                 )
                 var src_ac = tr.access if (tr.used != 0 and tr.was_write != 0) else VK_ACCESS2_NONE
+                if extend_visibility:
+                    src_st = tr.write_stage
+                    src_ac = tr.write_access
                 b_ptr[unsafe_offset=Int(rg.barrier_count)] = RgBarrierDesc(
                     UInt32(rid),
                     is_img,
@@ -533,7 +542,7 @@ def rg_compile(mut rg: RenderGraph) -> Int32:
                 rg.barrier_count += 1
                 pd.barrier_count += 1
 
-            if tr.used != 0 and tr.was_write == 0 and dst.is_write == 0 and not layout_changed:
+            if consecutive_reads:
                 tr.stage |= dst.stage
                 tr.access |= dst.access
             else:
@@ -542,6 +551,10 @@ def rg_compile(mut rg: RenderGraph) -> Int32:
                 tr.layout = dst.layout if is_img != 0 else VK_LAYOUT_UNDEFINED
                 tr.was_write = dst.is_write
                 tr.used = 1
+                if dst.is_write != 0:
+                    tr.write_stage = dst.stage
+                    tr.write_access = dst.access
+                    tr.had_write = 1
             track[unsafe_offset=rid] = tr
 
         p_ptr[unsafe_offset=pid] = pd
