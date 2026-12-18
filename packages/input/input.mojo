@@ -91,6 +91,9 @@ struct ActionBinding(Copyable, Movable, TrivialRegisterPassable):
     def empty() -> Self:
         return Self(0, 0, 0, 0, 0, 0, 0, 0)
 
+    def matches_modifiers(self, mods: UInt32) -> Bool:
+        return (mods & UInt32(self.req_mods)) == UInt32(self.req_mods) and (mods & UInt32(self.forbid_mods)) == 0
+
 
 @fieldwise_init
 struct AxisBinding(Copyable, Movable, TrivialRegisterPassable):
@@ -361,6 +364,20 @@ struct InputActionMap(Copyable, Movable):
         var bit = UInt64(1) << UInt64(norm & 63)
         return (self.keys_down[word] & bit) != 0
 
+    def _axis_key_down(self, code: UInt32, ctx: UInt8) -> Bool:
+        """A consuming action masks this direction only in lower priority contexts."""
+        if code == 0 or not self.is_key_down(code):
+            return False
+        if (self.active_ctx_mask >> (UInt32(ctx) + 1)) == 0:
+            return True
+        for i in range(self.action_binding_count):
+            var b = self.action_bindings[i]
+            if b.device != INPUT_DEV_KEY or b.code != code or b.active == 0 or b.consume == 0:
+                continue
+            if b.context_id > ctx and self.is_context_enabled(UInt32(b.context_id)) and b.matches_modifiers(self.modifiers):
+                return False
+        return True
+
     def is_mouse_down(self, btn: UInt32) -> Bool:
         if btn >= 32:
             return False
@@ -441,9 +458,7 @@ struct InputActionMap(Copyable, Movable):
                 var b = self.action_bindings[bi]
                 if b.active == 0 or UInt32(b.context_id) != ctx:
                     continue
-                if (self.modifiers & UInt32(b.req_mods)) != UInt32(b.req_mods):
-                    continue
-                if (self.modifiers & UInt32(b.forbid_mods)) != 0:
+                if not b.matches_modifiers(self.modifiers):
                     continue
 
                 var matched = False
@@ -490,9 +505,9 @@ struct InputActionMap(Copyable, Movable):
                 continue
             var raw: Float32 = 0.0
             if ab.device == INPUT_DEV_KEY:
-                if ab.pos_code != 0 and self.is_key_down(ab.pos_code):
+                if self._axis_key_down(ab.pos_code, ab.context_id):
                     raw += 1.0
-                if ab.neg_code != 0 and self.is_key_down(ab.neg_code):
+                if self._axis_key_down(ab.neg_code, ab.context_id):
                     raw -= 1.0
             elif ab.device == INPUT_DEV_MOUSE_DX:
                 raw = self.mouse_dx
