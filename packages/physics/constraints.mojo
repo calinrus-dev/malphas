@@ -290,8 +290,12 @@ def physics_solve_joints(mut world: PhysicsWorld, bank: PhysicsJointBank, dt: Fl
 def physics_collect_events(world: PhysicsWorld, mut bank: PhysicsJointBank) -> Int:
     """Collects solid collision manifolds and one event per overlapping trigger pair."""
     bank.event_count = 0
-    if world.storage_ptr == 0 or bank.events_ptr == 0:
-        return 0
+    return _append_events(world, bank)
+
+
+def _append_events(world: PhysicsWorld, mut bank: PhysicsJointBank) -> Int:
+    if world.storage_ptr == 0 or bank.events_ptr == 0 or bank.event_count >= bank.event_cap:
+        return bank.event_count
     var fl = world.u32_col(world.off_flags)
     var ent = world.u64_col(world.off_entity)
     var out = bank.events()
@@ -370,7 +374,13 @@ def physics_step_fixed(
     mut bank: PhysicsJointBank,
     frame_dt: Float32,
 ) -> Int:
-    """Runs deterministic fixed-timestep substeps, solves joints, collects events, and updates alpha."""
+    """Run fixed substeps and update interpolation alpha.
+
+    Direct collection replaces prior events. Each fixed update also starts
+    with an empty event bank, even when no substep runs.
+    Keep the first event_cap events in substep order and discard later events.
+    """
+    bank.event_count = 0
     if world.storage_ptr == 0 or stepper.prev_ptr == 0:
         return 0
     stepper.accumulator += min(max(frame_dt, Float32(0.0)), Float32(0.1))
@@ -388,7 +398,7 @@ def physics_step_fixed(
             prev[unsafe_offset=i * 3 + 2] = pz[unsafe_offset=i]
         physics_step(world, stepper.fixed_dt)
         physics_solve_joints(world, bank, stepper.fixed_dt, 4)
-        _ = physics_collect_events(world, bank)
+        _ = _append_events(world, bank)
         stepper.accumulator -= stepper.fixed_dt
         substeps += 1
     if stepper.accumulator > stepper.fixed_dt * Float32(stepper.max_substeps):

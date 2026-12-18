@@ -404,6 +404,58 @@ def test_joints_triggers_fixed_stepper_spherecast_and_trimesh() raises:
     physics_world_destroy(w, _test_free)
 
 
+def _sphere_impact_world() raises -> PhysicsWorld:
+    var w = PhysicsWorld.empty()
+    assert_equal(physics_world_init(w, _test_alloc, 16, 2.0), Int32(0))
+    _ = physics_spawn_body(w, BodyDesc.static_plane(Vec3f(0, 0, 0), Vec3f(0, 1, 0), 0, 0.7, 1))
+    var sphere = BodyDesc.dynamic_sphere(Vec3f(0, 0.51, 0), 0.5, 1, 0, 0.5, 2)
+    sphere.vel = Vec3f(0, -2, 0)
+    _ = physics_spawn_body(w, sphere)
+    return w^
+
+
+def test_fixed_step_events() raises:
+    from physics import PhysicsEvent
+
+    var dt = Float32(1.0 / 60.0)
+    var stepper = PhysicsFixedStepper.empty()
+    assert_equal(physics_stepper_init(stepper, _test_alloc, 16, dt, 4), Int32(0))
+    var bank = PhysicsJointBank.empty()
+    assert_equal(physics_joint_bank_init(bank, _test_alloc, 16, 16), Int32(0))
+    var w = _sphere_impact_world()
+    var expected = List[PhysicsEvent]()
+    for _ in range(2):
+        assert_equal(physics_step_fixed(w, stepper, bank, dt), 1)
+        assert_equal(bank.event_count, 1)
+        assert_equal(bank.events()[].kind, PHYS_EVENT_COLLISION)
+        expected.append(bank.events()[])
+    assert_true(expected[0].impulse != expected[1].impulse)
+    physics_world_destroy(w, _test_free)
+
+    for cap in range(2, 0, -1):
+        w = _sphere_impact_world()
+        bank.event_cap = cap
+        assert_equal(physics_step_fixed(w, stepper, bank, 2 * dt), 2)
+        assert_equal(bank.event_count, cap)
+        # Compare each complete 64-byte event, including its position in the sequence.
+        var actual = bank.events().unsafe_bitcast[UInt64]()
+        var reference = expected.unsafe_ptr().unsafe_bitcast[UInt64]()
+        for i in range(cap * 8):
+            assert_equal(actual[unsafe_offset=i], reference[unsafe_offset=i])
+        assert_equal(physics_collect_events(w, bank), 1)
+        assert_equal(bank.events()[].impulse, expected[1].impulse)
+        physics_world_destroy(w, _test_free)
+
+    w = _sphere_impact_world()
+    assert_equal(physics_step_fixed(w, stepper, bank, dt), 1)
+    assert_equal(bank.event_count, 1)
+    assert_equal(physics_step_fixed(w, stepper, bank, dt / 2), 0)
+    assert_equal(bank.event_count, 0)
+    physics_world_destroy(w, _test_free)
+    physics_joint_bank_destroy(bank, _test_free)
+    physics_stepper_destroy(stepper, _test_free)
+
+
 def test_ccd_sweep_and_character_controller() raises:
     from physics import (
         CharacterConfig,
