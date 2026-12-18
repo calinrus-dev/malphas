@@ -91,12 +91,14 @@ struct SkinGraphSlot(Copyable, Movable):
     """Per-slot animation graph state (AnimStateMachine + partial-body layer + IK)."""
     var fsm: AnimStateMachine
     var fsm_enabled: UInt32
+    var default_clip_triggers: Bool
     var layer: SkinLayerConfig
     var ik: SkinIkConfig
 
     def __init__(out self):
         self.fsm = AnimStateMachine()
         self.fsm_enabled = 0
+        self.default_clip_triggers = False
         self.layer = SkinLayerConfig.empty()
         self.ik = SkinIkConfig.empty()
 
@@ -208,17 +210,12 @@ def skin_sample_clip_pose(skel: SkeletonAsset, c: AnimClipDesc, time_s: Float32,
 
 
 def skin_graph_init_default_fsm(mut g: SkinGraphSlot, clip_count: UInt32):
-    """Populates a 1-state-per-clip FSM with automatic trigger-ID transitions (trigger k -> clip k)."""
+    """Map trigger k to clip k unless an explicit transition takes priority."""
     g.fsm = AnimStateMachine()
+    g.default_clip_triggers = True
     var n = min(Int(clip_count) if clip_count > 0 else 1, MAX_ANIM_STATES)
     for ci in range(n):
         _ = g.fsm.add_state(ci, 1.0, True)
-    # Register direct trigger transitions between states when clip_count <= 6 (fits MAX_ANIM_TRANSITIONS=32)
-    var tn = min(n, 6)
-    for a in range(tn):
-        for b in range(tn):
-            if a != b:
-                _ = g.fsm.add_transition(a, b, UInt32(b), Float32(0.25), Float32(-1.0))
 
 
 def skin_graph_step(mut g: SkinGraphSlot, d: SkinDesc, dt: Float32, speed: Float32):
@@ -248,7 +245,10 @@ def skin_graph_step(mut g: SkinGraphSlot, d: SkinDesc, dt: Float32, speed: Float
             var exit_hit = tr.crosses_exit(start, end, cur_c.duration, cur_c.looping != 0)
             if trigger_hit or exit_hit:
                 g.fsm.force_state(Int(tr.to_state), tr.fade_duration_s)
+                g.fsm.pending_trigger = ANIM_TRIGGER_NONE
                 break
+        if g.default_clip_triggers and g.fsm.pending_trigger < UInt32(g.fsm.state_count):
+            g.fsm.force_state(Int(g.fsm.pending_trigger), 0.25)
         g.fsm.pending_trigger = ANIM_TRIGGER_NONE
 
     if g.layer.enabled != 0 and g.layer.weight > Float32(1e-4):
