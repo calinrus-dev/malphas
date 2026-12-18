@@ -21,6 +21,13 @@ struct AnimState(Copyable, Movable, TrivialRegisterPassable):
     def empty() -> Self:
         return Self(-1, 1.0, True)
 
+    @always_inline
+    def _sample_pose(self, clip: AnimClipAsset, time_s: Float32, mut out_pose: PoseBuffer):
+        """Override looping on a local descriptor while sharing the keyframes."""
+        var state_clip = clip.copy()
+        state_clip.looping = UInt32(1 if self.looping else 0)
+        anim_clip_sample_pose(state_clip, time_s, out_pose)
+
 
 @fieldwise_init
 struct AnimTransition(Copyable, Movable, TrivialRegisterPassable):
@@ -153,7 +160,7 @@ struct AnimStateMachine(Copyable, Movable):
         var cidx = Int(st.clip_idx)
         if cidx >= 0 and cidx < clip_count:
             curr_dur = clips[unsafe_offset=cidx].duration
-            looping = clips[unsafe_offset=cidx].looping != 0
+            looping = st.looping
 
         for i in range(self.transition_count):
             var tr = self.transitions.unsafe_ptr()[unsafe_offset=i]
@@ -181,12 +188,12 @@ struct AnimStateMachine(Copyable, Movable):
         var cidx = Int(st.clip_idx)
         if cidx < 0 or cidx >= clip_count:
             return
-        anim_clip_sample_pose(clips[unsafe_offset=cidx], self.current_time_s, out_pose)
+        st._sample_pose(clips[unsafe_offset=cidx], self.current_time_s, out_pose)
         if self.is_blending():
             var pst = self.states.unsafe_ptr()[unsafe_offset=self.prev_state]
             var pidx = Int(pst.clip_idx)
             if pidx >= 0 and pidx < clip_count:
                 var prev_pose = PoseBuffer(out_pose.bone_count)
-                anim_clip_sample_pose(clips[unsafe_offset=pidx], self.prev_time_s, prev_pose)
+                pst._sample_pose(clips[unsafe_offset=pidx], self.prev_time_s, prev_pose)
                 var curr_copy = out_pose.copy()
                 anim_pose_blend(prev_pose, curr_copy, self.blend_alpha(), out_pose)

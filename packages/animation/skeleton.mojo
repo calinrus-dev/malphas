@@ -406,7 +406,7 @@ def anim_clip_sample_bone(clip: AnimClipAsset, bone_idx: Int, time_s: Float32) -
 
 
 def anim_clip_sample_pose(clip: AnimClipAsset, time_s: Float32, mut out_pose: PoseBuffer):
-    """Samples all bones of `clip` at `time_s` into `out_pose`."""
+    """Direct sampling uses `clip.looping`. The state machine uses each state's looping flag."""
     var n = min(Int(clip.bone_count), MAX_ANIM_BONES)
     out_pose.bone_count = n
     for b in range(n):

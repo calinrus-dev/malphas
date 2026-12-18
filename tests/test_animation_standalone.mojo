@@ -145,6 +145,36 @@ def test_blend_masks_additive_root_motion_and_fsm() raises:
     assert_almost_equal(pfsm.get_bone(2).pos.x, Float32(1.0), atol=1e-3)
 
 
+def test_state_looping_on_shared_clip() raises:
+    var buf = List[UInt8](length=Int(anim_clip_required_bytes(1, 2)) + 64, fill=0)
+    var pose = PoseBuffer(1)
+    for clip_loops in [False, True]:
+        var clip = AnimClipAsset.empty()
+        assert_true(anim_clip_init_in_buffer(clip, Int(buf.unsafe_ptr()), UInt64(len(buf)), 1, 2, 1.0, clip_loops))
+        assert_true(anim_clip_set_keyframe(clip, 1, 0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 1.0))
+        var clips = Pointer[AnimClipAsset, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=clip)))
+        for state_loops in [False, True]:
+            var fsm = AnimStateMachine()
+            _ = fsm.add_state(0, looping=state_loops)
+            _ = fsm.add_state(0, looping=not state_loops)
+            fsm.update(1.25, clips, 1)
+            fsm.sample_pose(clips, 1, pose)
+            assert_equal(pose.get_bone(0).pos.z, Float32(1.0 if state_loops else 4.0))
+
+            fsm.current_time_s = 0.0
+            fsm.force_state(1, 2.5)
+            fsm.update(1.25, clips, 1)
+            fsm.sample_pose(clips, 1, pose)
+            assert_equal(pose.get_bone(0).pos.z, Float32(2.5))
+
+            _ = fsm.add_transition(1, 0, exit_time_norm=0.5)
+            fsm.update(0.25, clips, 1)
+            assert_equal(fsm.current_state, 1 if state_loops else 0)
+        anim_clip_sample_pose(clip, 1.25, pose)
+        assert_equal(pose.get_bone(0).pos.z, Float32(1.0 if clip_loops else 4.0))
+    _ = buf.unsafe_ptr()
+
+
 def test_two_bone_and_look_at_ik() raises:
     var skel_buf = List[UInt8](length=Int(skeleton_required_bytes(3)) + 64, fill=0)
     var skel = SkeletonAsset.empty()
