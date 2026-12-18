@@ -26,8 +26,8 @@ The extra entry is `instances.minst`. This scene does not reduce the mesh count.
 ## Choose an export path
 
 - **Default** · The baker applies each node transform to mesh geometry. A repeated mesh can consume multiple output slots. A mirrored transform also changes winding.
-- **Instanced** · Use `--instanced` to store one mesh per source mesh and primitive pair plus a transform for each placement. Count unique primitives and placements separately. Check per-node deformation before relying on reuse.
-- **Scale** · Keep source units when aligning assets with lights, collision shapes or motion. For a static preview, `--normalize-unit` rescales flattened geometry. The instanced path skips this operation. Normalize in the authoring tool if placements must stay instanced.
+- **Instanced** · Use `--instanced` to share a primitive across placements with the same morph weights. Each placement keeps its own transform.
+- **Scale** · For a static preview, `--normalize-unit` centers the scene and fits its base geometry into `[-0.5, 0.5]³`. Light positions and finite ranges follow the same transform. With `--instanced`, the baker adjusts the placement matrices and keeps vertices and morph deltas in local space. Keep source units when aligning with external collision shapes or motion.
 - **Textures** · `--max-tex-size` defaults to 256 for decoded textures. Start with a power of two. PNG decoding is built in. Check Pillow availability for JPEG and WebP. A KTX2 payload can follow a separate pass-through path.
 
 ## Prepare a new asset
