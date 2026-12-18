@@ -22,7 +22,7 @@ from .types import (
     body_handle_make,
 )
 from .world import PhysicsWorld, physics_is_alive, physics_wake_body
-from .solver import physics_step
+from .solver import _aabb_overlap, _plane_contact, physics_step
 
 comptime JOINT_FIXED: UInt32 = 0
 comptime JOINT_DISTANCE: UInt32 = 1
@@ -288,7 +288,7 @@ def physics_solve_joints(mut world: PhysicsWorld, bank: PhysicsJointBank, dt: Fl
 
 
 def physics_collect_events(world: PhysicsWorld, mut bank: PhysicsJointBank) -> Int:
-    """Collects solid collision events from world manifolds plus AABB trigger volume overlaps."""
+    """Collects solid collision manifolds and one event per overlapping trigger pair."""
     bank.event_count = 0
     if world.storage_ptr == 0 or bank.events_ptr == 0:
         return 0
@@ -302,40 +302,43 @@ def physics_collect_events(world: PhysicsWorld, mut bank: PhysicsJointBank) -> I
             break
         var c = contacts[unsafe_offset=i]
         var a = Int(c.body_a); var b = Int(c.body_b)
-        var is_trig = ((fl[unsafe_offset=a] | fl[unsafe_offset=b]) & BODY_FLAG_TRIGGER) != 0
+        if ((fl[unsafe_offset=a] | fl[unsafe_offset=b]) & BODY_FLAG_TRIGGER) != 0:
+            continue
         out[unsafe_offset=bank.event_count] = PhysicsEvent(
-            PHYS_EVENT_TRIGGER if is_trig else PHYS_EVENT_COLLISION, 0,
+            PHYS_EVENT_COLLISION, 0,
             ent[unsafe_offset=a], ent[unsafe_offset=b],
             c.px, c.py, c.pz, c.nx, c.ny, c.nz, c.normal_impulse, c.penetration,
             UInt32(a), UInt32(b),
         )
         bank.event_count += 1
 
-    # Also detect AABB overlap against any trigger volumes that may not have generated solid impulses
-    var min_x = world.f32_col(world.off_min_x); var min_y = world.f32_col(world.off_min_y); var min_z = world.f32_col(world.off_min_z)
-    var max_x = world.f32_col(world.off_max_x); var max_y = world.f32_col(world.off_max_y); var max_z = world.f32_col(world.off_max_z)
+    # Triggers never enter the solver. For two triggers only the lower index emits.
+    var shape = world.u32_col(world.off_shape)
     var px = world.f32_col(world.off_px); var py = world.f32_col(world.off_py); var pz = world.f32_col(world.off_pz)
     var hw = world.high_water
     for t in range(hw):
         if (fl[unsafe_offset=t] & (BODY_FLAG_ALIVE | BODY_FLAG_TRIGGER)) != (BODY_FLAG_ALIVE | BODY_FLAG_TRIGGER):
             continue
-        var tminx = min_x[unsafe_offset=t]; var tminy = min_y[unsafe_offset=t]; var tminz = min_z[unsafe_offset=t]
-        var tmaxx = max_x[unsafe_offset=t]; var tmaxy = max_y[unsafe_offset=t]; var tmaxz = max_z[unsafe_offset=t]
         for o in range(hw):
-            if o == t or (fl[unsafe_offset=o] & BODY_FLAG_ALIVE) == 0 or (fl[unsafe_offset=o] & BODY_FLAG_TRIGGER) != 0:
+            if bank.event_count >= bank.event_cap:
+                return bank.event_count
+            var other = fl[unsafe_offset=o]
+            if (other & BODY_FLAG_ALIVE) == 0 or (o <= t and (other & BODY_FLAG_TRIGGER) != 0):
                 continue
-            if (
-                max_x[unsafe_offset=o] >= tminx and min_x[unsafe_offset=o] <= tmaxx
-                and max_y[unsafe_offset=o] >= tminy and min_y[unsafe_offset=o] <= tmaxy
-                and max_z[unsafe_offset=o] >= tminz and min_z[unsafe_offset=o] <= tmaxz
-            ):
-                if bank.event_count < bank.event_cap:
-                    out[unsafe_offset=bank.event_count] = PhysicsEvent(
-                        PHYS_EVENT_TRIGGER, 0, ent[unsafe_offset=t], ent[unsafe_offset=o],
-                        px[unsafe_offset=o], py[unsafe_offset=o], pz[unsafe_offset=o],
-                        0.0, 1.0, 0.0, 0.0, 0.0, UInt32(t), UInt32(o),
-                    )
-                    bank.event_count += 1
+            if shape[unsafe_offset=t] == SHAPE_PLANE:
+                if shape[unsafe_offset=o] == SHAPE_PLANE or _plane_contact(world, o, t)[0] <= 0:
+                    continue
+            elif shape[unsafe_offset=o] == SHAPE_PLANE:
+                if _plane_contact(world, t, o)[0] <= 0:
+                    continue
+            elif not _aabb_overlap(world, t, o):
+                continue
+            out[unsafe_offset=bank.event_count] = PhysicsEvent(
+                PHYS_EVENT_TRIGGER, 0, ent[unsafe_offset=t], ent[unsafe_offset=o],
+                px[unsafe_offset=o], py[unsafe_offset=o], pz[unsafe_offset=o],
+                0.0, 1.0, 0.0, 0.0, 0.0, UInt32(t), UInt32(o),
+            )
+            bank.event_count += 1
     return bank.event_count
 
 

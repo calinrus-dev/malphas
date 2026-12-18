@@ -7,6 +7,7 @@ from .types import (
     BODY_FLAG_DIRTY_OUT,
     BODY_FLAG_DYNAMIC,
     BODY_FLAG_SLEEPING,
+    BODY_FLAG_TRIGGER,
     INVALID_BODY,
     SHAPE_BOX,
     SHAPE_CAPSULE,
@@ -31,15 +32,7 @@ def _body_aabb_extents(shape: UInt32, hx: Float32, hy: Float32, hz: Float32) -> 
     return Vec3f(hx, hy, hz)
 
 
-def _collide_plane(
-    world: PhysicsWorld,
-    a: Int,
-    plane_idx: Int,
-    out_contacts: Pointer[ContactManifold, MutUntrackedOrigin],
-    mut contact_count: Int,
-):
-    if contact_count >= world.contact_cap:
-        return
+def _plane_contact(world: PhysicsWorld, a: Int, plane_idx: Int) -> Tuple[Float32, Vec3f, Vec3f]:
     var px = world.f32_col(world.off_px)[unsafe_offset=a]
     var py = world.f32_col(world.off_py)[unsafe_offset=a]
     var pz = world.f32_col(world.off_pz)[unsafe_offset=a]
@@ -62,7 +55,20 @@ def _collide_plane(
     elif shape == SHAPE_CAPSULE:
         support = hx + abs(ny) * hy
 
-    var pen = support - dist
+    # Normal points from A into the plane.
+    return support - dist, Vec3f(-nx, -ny, -nz), Vec3f(px - nx * support, py - ny * support, pz - nz * support)
+
+
+def _collide_plane(
+    world: PhysicsWorld,
+    a: Int,
+    plane_idx: Int,
+    out_contacts: Pointer[ContactManifold, MutUntrackedOrigin],
+    mut contact_count: Int,
+):
+    if contact_count >= world.contact_cap:
+        return
+    var pen, normal, point = _plane_contact(world, a, plane_idx)
     if pen <= 0.0:
         return
 
@@ -74,22 +80,29 @@ def _collide_plane(
         world.f32_col(world.off_friction)[unsafe_offset=a]
         * world.f32_col(world.off_friction)[unsafe_offset=plane_idx]
     )
-    # Normal points from A to B (into plane -> -n so impulse pushes A along +n)
     out_contacts[unsafe_offset=contact_count] = ContactManifold(
         UInt32(a),
         UInt32(plane_idx),
-        -nx,
-        -ny,
-        -nz,
+        normal.x, normal.y, normal.z,
         pen,
-        px - nx * support,
-        py - ny * support,
-        pz - nz * support,
+        point.x, point.y, point.z,
         0.0,
         rest,
         fric,
     )
     contact_count += 1
+
+
+@always_inline
+def _aabb_overlap(world: PhysicsWorld, a: Int, b: Int) -> Bool:
+    return not (
+        world.f32_col(world.off_max_x)[unsafe_offset=a] < world.f32_col(world.off_min_x)[unsafe_offset=b]
+        or world.f32_col(world.off_min_x)[unsafe_offset=a] > world.f32_col(world.off_max_x)[unsafe_offset=b]
+        or world.f32_col(world.off_max_y)[unsafe_offset=a] < world.f32_col(world.off_min_y)[unsafe_offset=b]
+        or world.f32_col(world.off_min_y)[unsafe_offset=a] > world.f32_col(world.off_max_y)[unsafe_offset=b]
+        or world.f32_col(world.off_max_z)[unsafe_offset=a] < world.f32_col(world.off_min_z)[unsafe_offset=b]
+        or world.f32_col(world.off_min_z)[unsafe_offset=a] > world.f32_col(world.off_max_z)[unsafe_offset=b]
+    )
 
 
 def _collide_pair(
@@ -99,17 +112,7 @@ def _collide_pair(
     out_contacts: Pointer[ContactManifold, MutUntrackedOrigin],
     mut contact_count: Int,
 ):
-    if contact_count >= world.contact_cap:
-        return
-    # Fast AABB overlap reject
-    if (
-        world.f32_col(world.off_max_x)[unsafe_offset=a] < world.f32_col(world.off_min_x)[unsafe_offset=b]
-        or world.f32_col(world.off_min_x)[unsafe_offset=a] > world.f32_col(world.off_max_x)[unsafe_offset=b]
-        or world.f32_col(world.off_max_y)[unsafe_offset=a] < world.f32_col(world.off_min_y)[unsafe_offset=b]
-        or world.f32_col(world.off_min_y)[unsafe_offset=a] > world.f32_col(world.off_max_y)[unsafe_offset=b]
-        or world.f32_col(world.off_max_z)[unsafe_offset=a] < world.f32_col(world.off_min_z)[unsafe_offset=b]
-        or world.f32_col(world.off_min_z)[unsafe_offset=a] > world.f32_col(world.off_max_z)[unsafe_offset=b]
-    ):
+    if contact_count >= world.contact_cap or not _aabb_overlap(world, a, b):
         return
 
     var sa = world.u32_col(world.off_shape)[unsafe_offset=a]
@@ -289,6 +292,8 @@ def _test_pair(mut world: PhysicsWorld, idx: Int, other: Int, mut count: Int, mu
     if other == idx:
         return
     var f = world.u32_col(world.off_flags)[unsafe_offset=other]
+    if (f & BODY_FLAG_TRIGGER) != 0:
+        return
     # Two awake dynamic bodies are tested by the lower index only.
     if other < idx and (f & BODY_FLAG_DYNAMIC) != 0 and (f & BODY_FLAG_SLEEPING) == 0:
         return
@@ -466,12 +471,14 @@ def physics_step(mut world: PhysicsWorld, dt_raw: Float32):
         var f = flags[unsafe_offset=idx]
         if (f & (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC)) != (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC):
             continue
-        if (f & BODY_FLAG_SLEEPING) != 0:
+        if (f & (BODY_FLAG_SLEEPING | BODY_FLAG_TRIGGER)) != 0:
             continue
 
         # Against static planes
         for p in range(world.plane_count):
-            _collide_plane(world, idx, Int(planes[unsafe_offset=p]), contacts, contact_count)
+            var plane = Int(planes[unsafe_offset=p])
+            if (flags[unsafe_offset=plane] & BODY_FLAG_TRIGGER) == 0:
+                _collide_plane(world, idx, plane, contacts, contact_count)
 
         # An overflow query visits all live non-planes. A grid query only
         # needs the overflow list in addition to its regular neighbors.

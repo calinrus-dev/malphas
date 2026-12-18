@@ -10,6 +10,7 @@ from physics import (
     JOINT_FIXED,
     PHYS_EVENT_COLLISION,
     PHYS_EVENT_TRIGGER,
+    SHAPE_PLANE,
     PhysicsFixedStepper,
     PhysicsJointBank,
     PhysicsWorld,
@@ -292,6 +293,49 @@ def test_raycast_overlap_and_10k_sleeping_scale() raises:
     assert_equal(w.stats.active_dynamic, UInt32(3))
 
     physics_world_destroy(w, _test_free)
+
+
+def test_trigger_pairs_emit_once_without_stopping_fall() raises:
+    var box = BodyDesc.kinematic_box(Vec3f(0, -0.5, 0), Vec3f(1, 0.5, 1), 0, 0.5, 10)
+    var plane = BodyDesc.static_plane(Vec3f(0, 0, 0), Vec3f(0, 1, 0), 0, 0.5, 10)
+    for floor in [box, plane]:
+        var is_plane = floor.shape_kind == SHAPE_PLANE
+        var x = Float32(5) if is_plane else Float32(0)
+        var sphere = BodyDesc.dynamic_sphere(Vec3f(x, 0.51, 0), 0.5, 1, 0, 0.5, 11)
+        sphere.vel.y = -2
+        for floor_trigger in [True, False]:
+            for ball_trigger in [False, True]:
+                var w = PhysicsWorld.empty()
+                assert_equal(physics_world_init(w, _test_alloc, 64), Int32(0))
+                var bank = PhysicsJointBank.empty()
+                assert_equal(physics_joint_bank_init(bank, _test_alloc, 16, 16), Int32(0))
+                var ground = physics_spawn_body(w, floor)
+                var ball = physics_spawn_body(w, sphere)
+                assert_true(physics_set_trigger(w, ground, floor_trigger))
+                assert_true(physics_set_trigger(w, ball, ball_trigger))
+                var trigger = floor_trigger or ball_trigger
+
+                physics_step(w, 1.0 / 60.0)
+                assert_equal(physics_collect_events(w, bank), 1)
+                var event = bank.events()[unsafe_offset=0]
+                assert_equal(event.kind, PHYS_EVENT_TRIGGER if trigger else PHYS_EVENT_COLLISION)
+                assert_equal(min(event.entity_a, event.entity_b), UInt64(10))
+                assert_equal(max(event.entity_a, event.entity_b), UInt64(11))
+                assert_equal(event.impulse == 0, trigger)
+                var vy = Float32(-2.16170) if trigger else Float32(0)
+                assert_almost_equal(physics_get_velocity(w, ball).y, vy, atol=0.001)
+                for _ in range(59):
+                    physics_step(w, 1.0 / 60.0)
+                    if trigger and not is_plane:
+                        var overlaps = physics_get_position(w, ball).y >= -1.5
+                        assert_equal(physics_collect_events(w, bank), 1 if overlaps else 0)
+                var y = physics_get_position(w, ball).y
+                if trigger:
+                    assert_almost_equal(y, Float32(-6.34190), atol=0.001)
+                else:
+                    assert_almost_equal(y, Float32(0.5), atol=0.05)
+                physics_joint_bank_destroy(bank, _test_free)
+                physics_world_destroy(w, _test_free)
 
 
 def test_joints_triggers_fixed_stepper_spherecast_and_trimesh() raises:
