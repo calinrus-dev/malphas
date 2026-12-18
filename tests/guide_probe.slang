@@ -18,7 +18,8 @@ void cs_probe(uint3 tid : SV_DispatchThreadID) {
     result[1] = bounce ? id : 0xFFFFFFFFu;
     result[2] = bounce ? mat : 0u;
     result[3] = bounce ? asuint(p.z) : 0u;
-    result[4] = resolve_inst_sirius(spc.fb_width, spc.scene_slots, slot) ? slot : 0xFFFFFFFFu;
+    bool resolved = visibility_slot(spc.bda_sirius_globals, spc.bda_inst_meta, spc.fb_width, slot);
+    result[4] = resolved && slot < spc.scene_slots ? slot : 0xFFFFFFFFu;
     result[5] = guide_anchor(0u, 1u, spc.scene_slots);
     GuideRay ray = guide_ray(dir, spc.scene_slots);
     uint candidates = 0u;
