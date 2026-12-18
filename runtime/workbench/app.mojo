@@ -652,9 +652,12 @@ def step_workbench_world(
         or state.audio.modal_rem_frames[2] > 0
         or state.audio.modal_rem_frames[3] > 0
     )
-    if audio_active:
+    if audio_active or state.audio.stream_opened != 0:
         var lpos = Vec3f(state.ecs.cam_target_x, state.ecs.cam_target_y, state.ecs.cam_target_z)
-        _ = audio_tick_host(state.audio, frame, lpos, state.ecs.cam_yaw, state.ecs.cam_pitch, 4)
+        _ = audio_tick_host(
+            state.audio, frame, lpos, state.ecs.cam_yaw, state.ecs.cam_pitch,
+            paused=state.mode == EDITOR_MODE_PAUSED or single_step or not audio_active,
+        )
     frame.vp_x = UInt32(max(Int(vp.x), 0))
     frame.vp_y = UInt32(max(Int(vp.y), 0))
     frame.vp_w = UInt32(max(Int(vp.w), 1))
