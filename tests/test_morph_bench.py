@@ -1,0 +1,71 @@
+"""Compare flattened morphs with the same glTF nodes baked as instances."""
+import json
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import malphas_baker as baker
+
+
+class MorphTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "tri.gltf"
+        # Reuse the positions as deltas. The normal target turns +Z into +X.
+        data = [1, 0, 0, 0, 1, 0, 0, 0, 0] + [0, 0, 1] * 3 + [1, 0, -1] * 3
+        self.path.with_suffix(".bin").write_bytes(struct.pack("<27f", *data))
+        node = {"mesh": 0, "scale": [2, 3, 4], "weights": [.75]}
+        self.path.write_text(json.dumps({
+            "asset": {"version": "2.0"}, "scenes": [{"nodes": [0, 1, 2]}], "scene": 0,
+            "nodes": [node, dict(node, translation=[3, 0, 0]),
+                      {"mesh": 0, "scale": [2, 3, 4], "rotation": [.5] * 4}],
+            "meshes": [{"weights": [.25], "primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1},
+                                                          "targets": [{"POSITION": 0, "NORMAL": 2}]}]}],
+            "buffers": [{"uri": "tri.bin", "byteLength": 108}],
+            "bufferViews": [{"buffer": 0, "byteOffset": i * 36, "byteLength": 36} for i in range(3)],
+            "accessors": [{"bufferView": i, "componentType": 5126, "count": 3, "type": "VEC3"} for i in range(3)],
+        }))
+
+    def test_flattened(self):
+        meshes, _ = baker.load_gltf_or_glb(self.path)
+        for mesh, x, result in zip(meshes[:2], (2, 5), (3.5, 6.5), strict=True):
+            weight, dx, dy, dz = struct.unpack_from("<4f", mesh.morph_blob, 32)
+            self.assertEqual((mesh.positions[0], dx, dy, dz, weight), ((x, 0, 0), 2, 0, 0, .75))
+            self.assertEqual(mesh.positions[0][0] + weight * dx, result)
+        rotated = meshes[2]  # The rotation sends X to Y and Y to Z.
+        weight, *delta = struct.unpack_from("<19f", rotated.morph_blob, 32)
+        self.assertEqual(weight, .25)
+        self.assertEqual(delta[9:12], [-1, 2, 0])  # Same inverse transpose and divisor as the base normal.
+        for i, expected in enumerate(((0, 2.5, 0), (0, 0, 3.75), (0, 0, 0))):
+            self.assertEqual(tuple(p + weight * delta[i*3+j] for j, p in enumerate(rotated.positions[i])), expected)
+
+    def test_instanced(self):
+        meshes, _, instances, _ = baker.load_gltf_or_glb_instanced(self.path, instanced=True)
+        self.assertEqual([i.mesh_id for i in instances], [0, 0, 1])
+        for mesh, weight in zip(meshes, (.75, .25), strict=True):
+            self.assertEqual(struct.unpack_from("<4f", mesh.morph_blob, 32), (weight, 1, 0, 0))
+            self.assertEqual(struct.unpack_from("<3f", mesh.morph_blob, 72), (1, 0, -1))
+
+    def test_normalize_unit(self):
+        meshes, _ = baker.load_gltf_or_glb(self.path, normalize_unit=True)
+        self.assertAlmostEqual(struct.unpack_from("<f", meshes[0].morph_blob, 36)[0], 2 / 5)
+
+    def test_capacity(self):
+        pak = self.path.with_suffix(".mpak")
+        for count, targets in ((16, 8), (17, 1), (1, 9)):
+            doc = json.loads(self.path.read_text())
+            doc["nodes"] = [{"mesh": 0, "weights": [i / 16] * targets} for i in range(count)]
+            doc["scenes"][0]["nodes"] = list(range(count))
+            doc["meshes"][0] = {"primitives": [{"attributes": {"POSITION": 0}, "targets": [{"POSITION": 0}] * targets}]}
+            self.path.write_text(json.dumps(doc))
+            if count == 16:
+                self.assertEqual(baker.bake_gltf_to_mpak(self.path, pak, instanced=True)["morphs"], 16)
+                previous = pak.read_bytes()
+            else:
+                with self.subTest(count=count, targets=targets), self.assertRaisesRegex(ValueError, "16 animated|8 morph"):
+                    baker.bake_gltf_to_mpak(self.path, pak, instanced=True)
+                self.assertEqual(pak.read_bytes(), previous)

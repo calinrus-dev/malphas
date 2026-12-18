@@ -70,6 +70,8 @@ GLB_CHUNK_JSON = 0x4E4F534A       # "JSON"
 GLB_CHUNK_BIN = 0x004E4942        # "BIN\0"
 
 MAX_MESH_ASSETS = 2048
+MAX_ANIMATED_MESHES = 16  # MALPHAS_SKIN_MAX_MESHES in pal/vk_skin.h
+MAX_MORPH_TARGETS = 8
 MAX_GPU_MATERIALS = 512
 MAX_GPU_LIGHTS = 1024
 MESHLET_MAX_VERTS = 64
@@ -1134,9 +1136,9 @@ def _mat4_pos(m: list[float], p: tuple[float, float, float]) -> tuple[float, flo
     )
 
 
-def _mat4_dir(m: list[float], d: tuple[float, float, float]) -> tuple[float, float, float]:
+def _mat4_vector(m: list[float], d: tuple[float, float, float]) -> tuple[float, float, float]:
     x, y, z = d
-    return vec_norm(
+    return (
         m[0] * x + m[4] * y + m[8] * z,
         m[1] * x + m[5] * y + m[9] * z,
         m[2] * x + m[6] * y + m[10] * z,
@@ -1151,7 +1153,7 @@ def _mat4_normal_cofactor(m: list[float], n: tuple[float, float, float], det_sig
     r1 = (c2[1] * c0[2] - c2[2] * c0[1], c2[2] * c0[0] - c2[0] * c0[2], c2[0] * c0[1] - c2[1] * c0[0])
     r2 = (c0[1] * c1[2] - c0[2] * c1[1], c0[2] * c1[0] - c0[0] * c1[2], c0[0] * c1[1] - c0[1] * c1[0])
     n = (n[0] * det_sign, n[1] * det_sign, n[2] * det_sign)
-    return vec_norm(
+    return (
         r0[0] * n[0] + r1[0] * n[1] + r2[0] * n[2],
         r0[1] * n[0] + r1[1] * n[1] + r2[1] * n[2],
         r0[2] * n[0] + r1[2] * n[1] + r2[2] * n[2],
@@ -1415,8 +1417,7 @@ def load_gltf_or_glb_instanced(
     if not materials:
         materials.append(BakedMaterial((0.72, 0.74, 0.78), 0.45, (0.0, 0.0, 0.0), 0.05))
 
-    # Build (mesh_index, world_mat4, label) list from glTF 2.0 scene node hierarchy
-    node_instances: list[tuple[int, list[float], str, int]] = []
+    node_instances: list[tuple[int, list[float], str, int, list[float] | None]] = []
     light_nodes: list[tuple[dict, list[float]]] = []
     punctual = gltf.get("extensions", {}).get("KHR_lights_punctual", {})
     light_defs = punctual.get("lights", []) if isinstance(punctual, dict) else None
@@ -1447,7 +1448,8 @@ def load_gltf_or_glb_instanced(
                 light_nodes.append((light_defs[ref], world_m))
             if "mesh" in node:
                 s_idx = int(node["skin"]) if "skin" in node else -1
-                node_instances.append((int(node["mesh"]), world_m, str(node.get("name", f"node_{nidx}")), s_idx))
+                node_instances.append((int(node["mesh"]), world_m, str(node.get("name", f"node_{nidx}")),
+                                       s_idx, node.get("weights")))
             for ch in node.get("children", []):
                 visit(int(ch), world_m)
 
@@ -1456,7 +1458,7 @@ def load_gltf_or_glb_instanced(
 
     if not node_instances and not gltf_scenes:
         for mi, mdesc in enumerate(gltf.get("meshes", [])):
-            node_instances.append((mi, _mat4_ident(), str(mdesc.get("name", f"mesh_{mi}")), -1))
+            node_instances.append((mi, _mat4_ident(), str(mdesc.get("name", f"mesh_{mi}")), -1, None))
 
     gltf_skins = gltf.get("skins", [])
     gltf_anims = gltf.get("animations", [])
@@ -1519,12 +1521,15 @@ def load_gltf_or_glb_instanced(
     gltf_meshes = gltf.get("meshes", [])
     meshes: list[BakedMesh] = []
     instances: list[BakedInstance] = []
-    unique_map: dict[tuple[int, int], tuple[int, int]] = {}
+    unique_map: dict[tuple[int, int, tuple[float, ...]], tuple[int, int]] = {}
+    animated_meshes = 0
+    morphs = []
 
-    for mi, world_m, label, s_idx in node_instances:
+    for mi, world_m, label, s_idx, node_weights in node_instances:
         if mi < 0 or mi >= len(gltf_meshes):
             continue
         mdesc = gltf_meshes[mi]
+        defaults = node_weights if node_weights is not None else mdesc.get("weights", [])
         mname = str(mdesc.get("name", label))
         apply_xf = (not instanced) and (not _is_identity_mat4(world_m))
         det_flip = 1.0
@@ -1536,7 +1541,12 @@ def load_gltf_or_glb_instanced(
             if det < 0:
                 det_flip = -1.0
         for pi, prim in enumerate(triangle_primitives(mi, mdesc)):
-            key = (mi, pi)
+            targets = prim.get("targets", [])
+            if len(targets) > MAX_MORPH_TARGETS:
+                raise ValueError(f"Mesh {mi}, primitive {pi} exceeds the {MAX_MORPH_TARGETS} morph target limit")
+            weights = tuple(float(defaults[t]) if t < len(defaults) else 0.0 for t in range(len(targets)))
+            # MMORP stores weights per mesh, so only identical defaults can share a vertex buffer.
+            key = (mi, pi, weights)
             if instanced and key in unique_map:
                 uid, u_mat = unique_map[key]
                 instances.append(BakedInstance(_mat4_to_row3x4(world_m), uid, u_mat, 1))
@@ -1563,10 +1573,9 @@ def load_gltf_or_glb_instanced(
 
             if "NORMAL" in attrs:
                 nrm_raw = _decode_accessor(gltf, buffers, int(attrs["NORMAL"]))
-                normals = [
-                    _mat4_normal_cofactor(world_m, (n[0], n[1], n[2]), det_flip) if apply_xf else vec_norm(n[0], n[1], n[2])
-                    for n in nrm_raw
-                ]
+                if apply_xf:
+                    nrm_raw = [_mat4_normal_cofactor(world_m, n, det_flip) for n in nrm_raw]
+                normals = [vec_norm(*n) for n in nrm_raw]
             else:
                 normals = compute_smooth_normals(positions, indices)
 
@@ -1583,7 +1592,7 @@ def load_gltf_or_glb_instanced(
                 tan_raw = _decode_accessor(gltf, buffers, int(attrs["TANGENT"]))
                 tangents = []
                 for t in tan_raw:
-                    td = _mat4_dir(world_m, (t[0], t[1], t[2])) if apply_xf else vec_norm(t[0], t[1], t[2])
+                    td = vec_norm(*_mat4_vector(world_m, t[:3])) if apply_xf else vec_norm(*t[:3])
                     tw = (float(t[3]) if len(t) >= 4 else 1.0) * det_flip
                     sc = 0.5 if tw < 0.0 else 1.0
                     tangents.append((td[0] * sc, td[1] * sc, td[2] * sc))
@@ -1597,36 +1606,22 @@ def load_gltf_or_glb_instanced(
                 j_raw = _decode_accessor(gltf, buffers, int(attrs["JOINTS_0"]))
                 w_raw = _decode_accessor(gltf, buffers, int(attrs["WEIGHTS_0"]))
                 skin_blob = _pack_skin_blob(new_id, s_idx, j_raw, w_raw)
-            morph_blob: bytes | None = None
-            targets = prim.get("targets", [])[:8]
+            if skin_blob is not None or targets:
+                animated_meshes += 1
+                if animated_meshes > MAX_ANIMATED_MESHES:
+                    raise ValueError(f"Scene exceeds the {MAX_ANIMATED_MESHES} animated mesh limit. Split the scene.")
             if targets:
-                vcount = len(positions)
-                tcount = len(targets)
-                def_w = mdesc.get("weights", [])
-                weights = [float(def_w[t]) if t < len(def_w) else 0.0 for t in range(tcount)]
-                pos_deltas: list[float] = []
-                nrm_deltas: list[float] = []
-                for tgt in targets:
-                    if "POSITION" in tgt:
-                        pd_raw = _decode_accessor(gltf, buffers, int(tgt["POSITION"]))
-                        for k in range(vcount):
-                            v = pd_raw[k] if k < len(pd_raw) else (0.0, 0.0, 0.0)
-                            pos_deltas.extend((float(v[0]), float(v[1]), float(v[2])))
-                    else:
-                        pos_deltas.extend([0.0] * (vcount * 3))
-                    if "NORMAL" in tgt:
-                        nd_raw = _decode_accessor(gltf, buffers, int(tgt["NORMAL"]))
-                        for k in range(vcount):
-                            v = nd_raw[k] if k < len(nd_raw) else (0.0, 0.0, 0.0)
-                            nrm_deltas.extend((float(v[0]), float(v[1]), float(v[2])))
-                    else:
-                        nrm_deltas.extend([0.0] * (vcount * 3))
-                mb = bytearray(struct.pack("<Q6I", MMORP_MAGIC, ASSET_VERSION, new_id, tcount, vcount, 0, 0))
-                mb.extend(struct.pack(f"<{tcount}f", *weights))
-                mb.extend(struct.pack(f"<{len(pos_deltas)}f", *pos_deltas))
-                mb.extend(struct.pack(f"<{len(nrm_deltas)}f", *nrm_deltas))
-                morph_blob = bytes(mb)
-            meshes.append(BakedMesh(sub_name, positions, normals, uvs, tangents, indices, mat_idx, skin_blob, morph_blob))
+                # The shader adds deltas to an already normalized base normal.
+                lengths = []
+                if any("NORMAL" in tgt for tgt in targets):
+                    if "NORMAL" not in attrs:
+                        raise ValueError(f"Mesh {mi}, primitive {pi} requires base normals for NORMAL targets")
+                    if apply_xf:
+                        lengths = [math.hypot(*n) for n in nrm_raw]
+                        if any(length <= 1e-10 for length in lengths):
+                            raise ValueError(f"Mesh {mi}, primitive {pi} has a degenerate morph normal")
+                morphs.append((new_id, weights, targets, world_m if apply_xf else None, det_flip, lengths))
+            meshes.append(BakedMesh(sub_name, positions, normals, uvs, tangents, indices, mat_idx, skin_blob))
             if instanced:
                 unique_map[key] = (new_id, mat_idx)
                 instances.append(BakedInstance(_mat4_to_row3x4(world_m), new_id, mat_idx, 1))
@@ -1642,6 +1637,30 @@ def load_gltf_or_glb_instanced(
             center, extent = (cx, cy, cz), ext
             for m in meshes:
                 m.positions = [((p[0] - cx) / ext, (p[1] - cy) / ext, (p[2] - cz) / ext) for p in m.positions]
+
+    # Decode one target at a time once the scene's unit scale is known.
+    for mesh_id, weights, targets, transform, det_flip, lengths in morphs:
+        mesh = meshes[mesh_id]
+        vcount = len(mesh.positions)
+        mb = bytearray(struct.pack("<Q6I", MMORP_MAGIC, ASSET_VERSION, mesh_id, len(weights), vcount, 0, 0))
+        mb.extend(struct.pack(f"<{len(weights)}f", *weights))
+        for attr in ("POSITION", "NORMAL"):
+            for tgt in targets:
+                if attr not in tgt:
+                    mb.extend(bytes(12 * vcount))
+                    continue
+                deltas = _decode_accessor(gltf, buffers, int(tgt[attr]))
+                for k in range(vcount):
+                    v = deltas[k] if k < len(deltas) else (0.0, 0.0, 0.0)
+                    if attr == "POSITION":
+                        if transform is not None:
+                            v = _mat4_vector(transform, v)
+                        if extent != 1.0:
+                            v = tuple(x / extent for x in v)
+                    elif transform is not None:
+                        v = tuple(x / lengths[k] for x in _mat4_normal_cofactor(transform, v, det_flip))
+                    mb.extend(struct.pack("<3f", *v))
+        mesh.morph_blob = bytes(mb)
 
     if lights_out is not None:
         lights_out.extend(_pack_light(light, world, center, extent) for light, world in light_nodes)
