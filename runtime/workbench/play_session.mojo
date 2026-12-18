@@ -40,8 +40,10 @@ from vfs.vfs import (
     VFS_ERR_ALLOC,
     VFS_ERR_CORRUPT,
     VFS_ERR_NULL,
+    VFS_ERR_OVERFLOW,
     VFS_OK,
     mscene_load_io,
+    mscene_required_size,
     mscene_save_io,
 )
 from workbench.project import ProjectSpec, read_project
@@ -532,12 +534,17 @@ def scene_load_mscene_path(
     var alloc_ptr: UInt64 = 0
     var alloc_bytes: UInt64 = 0
     var rc = mscene_load_io(
-        io_tbl.read_file_fn, alloc_fn, free_fn, path_cstr, UNDO_MAX_SNAP_BYTES,
-        view, alloc_ptr, alloc_bytes,
+        io_tbl.read_file_fn, alloc_fn, free_fn, path_cstr,
+        mscene_required_size(MSCENE_MAX_SCHEMAS, UNDO_MAX_SNAP_BYTES), view, alloc_ptr, alloc_bytes,
     )
     if rc != VFS_OK:
         editor_set_status(state, "Load failed (missing/corrupt)", LOG_WARN)
         return rc
+    # The scene container also holds the camera and component schemas.
+    if view.payload_size > UNDO_MAX_SNAP_BYTES:
+        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(alloc_ptr)), alloc_bytes)
+        editor_set_status(state, "Load failed: snapshot overflow", LOG_ERR)
+        return VFS_ERR_OVERFLOW
 
     if state.mode != EDITOR_MODE_EDIT and not pie_stop(state, alloc_fn, free_fn):
         free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(alloc_ptr)), alloc_bytes)
