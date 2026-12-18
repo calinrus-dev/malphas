@@ -8,7 +8,7 @@ from ecs.slab import (
     COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z,
     COL_VEL_X, COL_VEL_Y, COL_VEL_Z,
     COMP_RENDER, COMP_VELOCITY, COMP_DISABLED, COMP_PREFAB, COMP_TRANSFORM, COMP_WORLD, COMP_HIERARCHY,
-    slab_col_f32, slab_has_col, slab_header,
+    COL_PACKED_META, slab_col_f32, slab_col_u32, slab_has_col, slab_header, unpack_material_id,
 )
 from ecs.world import (
     EcsWorld, ecs_get_telemetry, ecs_is_alive, ecs_mark_all_sim_dirty, ecs_propagate_waves,
@@ -135,11 +135,70 @@ def _pie_populate_physics(mut state: EditorWorldState, world: EcsWorld, alloc_fn
     return True
 
 
+def _impact_material(state: EditorWorldState, a: UInt64, b: UInt64) -> Int32:
+    from audio import AUDIO_MAT_METAL, AUDIO_MAT_STONE
+
+    # Prefer the struck surface. The implicit ground plane has no entity.
+    for side in range(2):
+        var eid = b if side == 0 else a
+        if eid == 0 or not ecs_is_alive(state.ecs, eid):
+            continue
+        var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
+        if rec.slab_ptr == 0 or not slab_has_col(slab_header(rec.slab_ptr)[], COL_PACKED_META):
+            continue
+        var slot = unpack_material_id(slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=Int(rec.row_in_slab)])
+        # Titanium, brass and native bronze. Published pack handles are opaque.
+        if not state.materials.published and (slot == 1 or slot == 2 or (slot == 9 and state.meshes.builtin_pool)):
+            return AUDIO_MAT_METAL
+        return AUDIO_MAT_STONE
+    return AUDIO_MAT_STONE
+
+
+def _step_impacts(mut state: EditorWorldState, dt_sec: Float32):
+    # After staging, Stop owns the original world. Reuse snapshot scratch to
+    # index the previous tick's contact partners before physics overwrites them.
+    var n = state.physics.high_water
+    var prev = Int(state.physics.stats.contact_count)
+    var pairs = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(state.pie_snapshot_ptr))
+    var contacts = state.physics.contacts_ptr()
+    if UInt64((n + 2 * prev) * 4) > state.pie_snapshot_cap:
+        prev = 0
+    if prev > 0:
+        for i in range(n):
+            pairs[unsafe_offset=i] = 0
+        for i in range(prev):
+            var c = contacts[unsafe_offset=i]
+            # Sum modulo n and the smaller index uniquely identify an unordered pair.
+            var bucket = (Int(c.body_a) + Int(c.body_b)) % n
+            var edge = n + 2 * i
+            pairs[unsafe_offset=edge] = min(c.body_a, c.body_b)
+            pairs[unsafe_offset=edge + 1] = pairs[unsafe_offset=bucket]
+            pairs[unsafe_offset=bucket] = UInt32(edge)
+
+    physics_step(state.physics, dt_sec)
+    var flags = state.physics.u32_col(state.physics.off_flags)
+    var entities = state.physics.u64_col(state.physics.off_entity)
+    for i in range(Int(state.physics.stats.contact_count)):
+        var c = contacts[unsafe_offset=i]
+        var a = Int(c.body_a)
+        var b = Int(c.body_b)
+        if c.normal_impulse <= 0 or ((flags[unsafe_offset=a] | flags[unsafe_offset=b]) & BODY_FLAG_TRIGGER) != 0:
+            continue
+        if prev > 0:
+            var edge = Int(pairs[unsafe_offset=(a + b) % n])
+            while edge != 0 and pairs[unsafe_offset=edge] != UInt32(min(a, b)):
+                edge = Int(pairs[unsafe_offset=edge + 1])
+            if edge != 0:
+                continue
+        var mat = _impact_material(state, entities[unsafe_offset=a], entities[unsafe_offset=b])
+        _ = audio_trigger_modal_impact(state.audio, mat, Vec3f(c.px, c.py, c.pz), c.normal_impulse)
+
+
 def pie_step_physics(mut state: EditorWorldState, dt_sec: Float32):
     """Steps Play-in-Editor SoA physics, triggers modal impact audio on contacts, and syncs awake bodies."""
     if state.mode != EDITOR_MODE_PLAY or state.pie_physics_enabled == 0 or state.physics.storage_ptr == 0:
         return
-    physics_step(state.physics, dt_sec)
+    _step_impacts(state, dt_sec)
     var wfl = state.physics.u32_col(state.physics.off_flags)
     var went = state.physics.u64_col(state.physics.off_entity)
     var wpx = state.physics.f32_col(state.physics.off_px)
@@ -160,7 +219,6 @@ def pie_step_physics(mut state: EditorWorldState, dt_sec: Float32):
             slab_col_f32(rec.slab_ptr, COL_WORLD_Y)[unsafe_offset=row] = wpy[unsafe_offset=idx]
             slab_col_f32(rec.slab_ptr, COL_WORLD_Z)[unsafe_offset=row] = wpz[unsafe_offset=idx]
 
-    var impact_triggered = False
     for idx in range(state.physics.high_water):
         var flg = wfl[unsafe_offset=idx]
         if (flg & (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC | BODY_FLAG_DIRTY_OUT)) != (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC | BODY_FLAG_DIRTY_OUT):
@@ -170,9 +228,6 @@ def pie_step_physics(mut state: EditorWorldState, dt_sec: Float32):
         var px = wpx[unsafe_offset=idx]
         var py = wpy[unsafe_offset=idx]
         var pz = wpz[unsafe_offset=idx]
-        if not impact_triggered and state.physics.stats.contact_count > 0 and py <= Float32(0.65):
-            _ = audio_trigger_modal_impact(state.audio, Int32(idx % 4), Vec3f(px, py, pz), Float32(0.72), Float32(1.0))
-            impact_triggered = True
         var eid = went[unsafe_offset=idx]
         if eid != 0 and ecs_is_alive(state.ecs, eid):
             var parent = tree_parent(state.ecs, eid)
