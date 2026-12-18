@@ -241,6 +241,24 @@ def _is_ancestor_of(world: EcsWorld, candidate_anc: UInt64, node_entity: UInt64)
     return cur != INVALID_ENTITY
 
 
+def _subtree_fits(world: EcsWorld, entity: UInt64, depth: Int) -> Bool:
+    """Check proposed depths before moving any wave entries. Recursion stops at the depth limit."""
+    if depth >= MAX_DEPTH_LEVELS:
+        return False
+    if world.relations.edges_ptr == 0:
+        return True
+    var edges = Pointer[RelationEdge, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.edges_ptr))
+    var heads = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.tgt_head_ptr))
+    var cur = Int(heads[unsafe_offset=Int(entity_index(entity))])
+    while cur >= 0:
+        var edge = edges[unsafe_offset=cur]
+        if edge.rel_id == world.childof_rel_id and ecs_is_alive(world, edge.source_entity):
+            if not _subtree_fits(world, edge.source_entity, depth + 1):
+                return False
+        cur = Int(edge.next_tgt_edge)
+    return True
+
+
 def ecs_reparent(
     mut world: EcsWorld,
     alloc_fn: AllocPagesFn,
@@ -275,10 +293,12 @@ def ecs_reparent(
         if _is_ancestor_of(world, child_entity, new_parent_entity):
             return False
         valid_p = True
-        new_depth = min(prec.depth() + 1, MAX_DEPTH_LEVELS - 1)
+        new_depth = prec.depth() + 1
         p_slab = prec.slab_ptr
         p_row = prec.row_in_slab
 
+    if not _subtree_fits(world, child_entity, new_depth):
+        return False
     var old_depth = crec.depth()
     var old_ws1 = world.wave_slots()[unsafe_offset=cidx]
     if old_ws1 > 0:
@@ -330,7 +350,7 @@ def ecs_reparent(
                 var kidx = Int(entity_index(kid))
                 var krec = ents[unsafe_offset=kidx]
                 var kd_old = krec.depth()
-                var kd_new = min(par_d + 1, MAX_DEPTH_LEVELS - 1)
+                var kd_new = par_d + 1
                 if kd_new != kd_old:
                     var kws1 = world.wave_slots()[unsafe_offset=kidx]
                     if kws1 > 0:
