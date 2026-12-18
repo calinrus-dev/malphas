@@ -225,7 +225,11 @@ struct RgResTrack(TrivialRegisterPassable):
 
 
 struct RenderGraph(Movable):
-    """Zero-heap freestanding declarative Render Graph compiler."""
+    """Zero-heap declarative render graph.
+
+    Read execution order, barriers and lifetimes only when compiled is 1.
+    Successful edits invalidate the plan. Rejected edits preserve it.
+    """
     var resources: Array[RgResourceDesc, RG_MAX_RESOURCES]
     var accesses: Array[RgAccessDesc, RG_MAX_ACCESSES]
     var passes: Array[RgPassDesc, RG_MAX_PASSES]
@@ -258,15 +262,19 @@ struct RenderGraph(Movable):
         self.transient_unaliased_bytes = 0
 
 
+def _invalidate_plan(mut rg: RenderGraph):
+    rg.compiled = 0
+    rg.live_pass_count = 0
+    rg.barrier_count = 0
+    rg.transient_peak_bytes = 0
+    rg.transient_unaliased_bytes = 0
+
+
 def rg_reset(mut rg: RenderGraph):
+    _invalidate_plan(rg)
     rg.resource_count = 0
     rg.access_count = 0
     rg.pass_count = 0
-    rg.live_pass_count = 0
-    rg.barrier_count = 0
-    rg.compiled = 0
-    rg.transient_peak_bytes = 0
-    rg.transient_unaliased_bytes = 0
     var ee = rg.explicit_edges.unsafe_ptr()
     for i in range(RG_MAX_PASSES):
         ee[unsafe_offset=i] = 0
@@ -285,6 +293,7 @@ def rg_add_resource(
 ) -> UInt32:
     if Int(rg.resource_count) >= RG_MAX_RESOURCES:
         return RG_NONE
+    _invalidate_plan(rg)
     var rid = rg.resource_count
     rg.resource_count += 1
     var eff_align = alignment if alignment >= 256 else UInt64(256)
@@ -315,6 +324,7 @@ def rg_add_pass(
 ) -> UInt32:
     if Int(rg.pass_count) >= RG_MAX_PASSES:
         return RG_NONE
+    _invalidate_plan(rg)
     var pid = rg.pass_count
     rg.pass_count += 1
     rg.passes.unsafe_ptr()[unsafe_offset=Int(pid)] = RgPassDesc(
@@ -345,18 +355,21 @@ def rg_pass_use(mut rg: RenderGraph, pass_id: UInt32, resource_id: UInt32, usage
     rg.access_count += 1
     p.access_count += 1
     p_ptr[unsafe_offset=Int(pass_id)] = p
+    _invalidate_plan(rg)
     return 0
 
 
 def rg_add_explicit_edge(mut rg: RenderGraph, from_pass: UInt32, to_pass: UInt32) -> Int32:
     if from_pass >= rg.pass_count or to_pass >= rg.pass_count:
         return -1
+    _invalidate_plan(rg)
     rg.explicit_edges.unsafe_ptr()[unsafe_offset=Int(from_pass)] |= (UInt32(1) << to_pass)
     return 0
 
 
 def rg_compile(mut rg: RenderGraph) -> Int32:
-    """Compiles pass DAG, culls dead passes, emits minimal sync2 barriers, and aliases transient VRAM."""
+    """Compile the DAG, sync2 barriers and transient aliases. Failure leaves no published plan."""
+    _invalidate_plan(rg)
     var np = Int(rg.pass_count)
     var nr = Int(rg.resource_count)
     if np == 0:
@@ -451,7 +464,7 @@ def rg_compile(mut rg: RenderGraph) -> Int32:
     # 3. Kahn topological sort preserving declaration order among ready passes
     var done_mask: UInt32 = 0
     var placed: Int = 0
-    rg.live_pass_count = 0
+    var live_pass_count: UInt32 = 0
     var eo_ptr = rg.exec_order.unsafe_ptr()
     while placed < np:
         var pick: Int = -1
@@ -465,8 +478,8 @@ def rg_compile(mut rg: RenderGraph) -> Int32:
         placed += 1
         var pd = p_ptr[unsafe_offset=pick]
         if (live_mask & (UInt32(1) << UInt32(pick))) != 0:
-            var eo = rg.live_pass_count
-            rg.live_pass_count += 1
+            var eo = live_pass_count
+            live_pass_count += 1
             eo_ptr[unsafe_offset=Int(eo)] = UInt32(pick)
             pd.exec_order = eo
             pd.is_live = 1
@@ -490,12 +503,12 @@ def rg_compile(mut rg: RenderGraph) -> Int32:
         rd.alias_offset = 0
         r_ptr[unsafe_offset=r] = rd
 
-    rg.barrier_count = 0
+    var barrier_count: UInt32 = 0
     var b_ptr = rg.barriers.unsafe_ptr()
-    for eo in range(Int(rg.live_pass_count)):
+    for eo in range(Int(live_pass_count)):
         var pid = Int(eo_ptr[unsafe_offset=eo])
         var pd = p_ptr[unsafe_offset=pid]
-        pd.barrier_start = rg.barrier_count
+        pd.barrier_start = barrier_count
         pd.barrier_count = 0
 
         for ai in range(Int(pd.access_count)):
@@ -520,7 +533,7 @@ def rg_compile(mut rg: RenderGraph) -> Int32:
                 (tr.stage & dst.stage) != dst.stage or (tr.access & dst.access) != dst.access
             )
             if layout_changed or hazard or extend_visibility:
-                if Int(rg.barrier_count) >= RG_MAX_BARRIERS:
+                if Int(barrier_count) >= RG_MAX_BARRIERS:
                     return -4
                 var src_st = tr.stage if tr.used != 0 else (
                     VK_STAGE2_COLOR_ATTACHMENT_OUT if rd.kind == RG_RES_SWAPCHAIN else VK_STAGE2_NONE
@@ -529,7 +542,7 @@ def rg_compile(mut rg: RenderGraph) -> Int32:
                 if extend_visibility:
                     src_st = tr.write_stage
                     src_ac = tr.write_access
-                b_ptr[unsafe_offset=Int(rg.barrier_count)] = RgBarrierDesc(
+                b_ptr[unsafe_offset=Int(barrier_count)] = RgBarrierDesc(
                     UInt32(rid),
                     is_img,
                     src_st,
@@ -539,7 +552,7 @@ def rg_compile(mut rg: RenderGraph) -> Int32:
                     tr.layout,
                     dst.layout,
                 )
-                rg.barrier_count += 1
+                barrier_count += 1
                 pd.barrier_count += 1
 
             if consecutive_reads:
@@ -563,8 +576,6 @@ def rg_compile(mut rg: RenderGraph) -> Int32:
     var tids_arr = Array[UInt32, RG_MAX_RESOURCES](fill=UInt32(0))
     var tids = tids_arr.unsafe_ptr()
     var tcnt: Int = 0
-    rg.transient_peak_bytes = 0
-    rg.transient_unaliased_bytes = 0
     for r in range(nr):
         var rd = r_ptr[unsafe_offset=r]
         if rd.imported == 0 and rd.is_live != 0 and rd.size_bytes > 0:
@@ -607,6 +618,8 @@ def rg_compile(mut rg: RenderGraph) -> Int32:
         placed_tr[unsafe_offset=placed_cnt] = UInt32(cid)
         placed_cnt += 1
 
+    rg.live_pass_count = live_pass_count
+    rg.barrier_count = barrier_count
     rg.compiled = 1
     return 0
 
