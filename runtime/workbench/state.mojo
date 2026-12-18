@@ -151,11 +151,12 @@ struct SceneDocument(TrivialRegisterPassable):
     var saved_flags: UInt32
     var saved_camera: MsceneCamera
     var untitled: Bool
+    var animate_demo: Bool
     var project: ProjectSpec
 
     @staticmethod
     def empty() -> Self:
-        return Self(StaticTuple[UInt8, 32](fill=0), 0, 0, 0, 1, 0, MSCENE_SIRIUS_GUIDING, MsceneCamera.default(), False, ProjectSpec.empty())
+        return Self(StaticTuple[UInt8, 32](fill=0), 0, 0, 0, 1, 0, MSCENE_SIRIUS_GUIDING, MsceneCamera.default(), False, False, ProjectSpec.empty())
 
     def flags(self) -> UInt32:
         return self.guiding * MSCENE_SIRIUS_GUIDING | self.lobes * MSCENE_SIRIUS_SHOW_LOBES

@@ -1,6 +1,6 @@
 from abi.host import AllocPagesFn, FrameState, FreePagesFn, HostIoTable
 from audio import audio_trigger_modal_impact
-from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
+from ecs.archetype import ENTITY_FLAG_POSITION_SYNCED, INVALID_ENTITY, entity_index, make_entity_id
 from ecs.query import sincos_tile
 from ecs.registry import MAX_COMPONENTS
 from ecs.slab import (
@@ -183,6 +183,27 @@ def pie_step_physics(mut state: EditorWorldState, dt_sec: Float32):
                 pz -= origin.world_z
             ecs_set_local_pos(state.ecs, eid, px, py, pz)
         wfl[unsafe_offset=idx] = flg & ~BODY_FLAG_DIRTY_OUT
+
+
+def pie_mark_synced_positions(mut state: EditorWorldState):
+    """Mark current rows after the project tick, which may have moved an entity."""
+    if state.mode != EDITOR_MODE_PLAY or state.pie_physics_enabled == 0 or state.physics.storage_ptr == 0:
+        return
+    var wfl = state.physics.u32_col(state.physics.off_flags)
+    var went = state.physics.u64_col(state.physics.off_entity)
+    for idx in range(state.physics.high_water):
+        var flags = wfl[unsafe_offset=idx]
+        if (flags & (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC)) != (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC):
+            continue
+        var id = went[unsafe_offset=idx]
+        if id == 0 or not ecs_is_alive(state.ecs, id):
+            continue
+        var idx_entity = Int(entity_index(id))
+        var rec = state.ecs.entities()[unsafe_offset=idx_entity]
+        if rec.slab_ptr != 0 and (slab_header(rec.slab_ptr)[].comp_mask & COMP_VELOCITY) != 0:
+            # Even sleeping bodies own their positions until the next physics step.
+            state.ecs.entities()[unsafe_offset=idx_entity].depth_and_alive |= ENTITY_FLAG_POSITION_SYNCED
+            slab_header(rec.slab_ptr)[].synced_entities_ptr = state.ecs.entities_ptr
 
 
 def pie_draw_physics_debug_wireframe(mut state: EditorWorldState, vp: UiRect):
@@ -568,6 +589,7 @@ def scene_load_mscene_path(
         cam.dist = min(max(cam.dist, Float32(0.5)), Float32(250.0))
         restore_scene_camera(state, cam)
         frame.sirius_guiding_enabled = 1 if (view.header.sirius_flags & MSCENE_SIRIUS_GUIDING) != 0 else 0
+        state.document.animate_demo = False
         state.document.guiding = frame.sirius_guiding_enabled
         state.document.lobes = 1 if (view.header.sirius_flags & MSCENE_SIRIUS_SHOW_LOBES) != 0 else 0
         state.tree_selection.clear()
