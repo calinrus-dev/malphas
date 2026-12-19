@@ -1,3 +1,4 @@
+from std.memory import OpaquePointer
 from std.sys import size_of
 
 comptime MALPHAS_ABI_VERSION: UInt32 = 1
@@ -78,29 +79,29 @@ comptime VK_CAP_ASYNC_TRANSFER: UInt32 = 4
 comptime AllocPagesFn = def(UInt64, UInt32) thin abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]
 comptime FreePagesFn = def(OpaquePointer[MutUntrackedOrigin], UInt64) thin abi("C") -> None
 comptime DispatchJobsFn = def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None
-comptime RegisterSchemaFn = def(OpaquePointer[ImmutAnyOrigin], UInt32) thin abi("C") -> Int32
-comptime LogMsgFn = def(UInt32, Pointer[UInt8, ImmutAnyOrigin], UInt32) thin abi("C") -> None
+comptime RegisterSchemaFn = def(OpaquePointer[ImmAnyOrigin], UInt32) thin abi("C") -> Int32
+comptime LogMsgFn = def(UInt32, Pointer[UInt8, ImmAnyOrigin], UInt32) thin abi("C") -> None
 comptime ReadFileFn = def(
-    Pointer[UInt8, ImmutAnyOrigin],
+    Pointer[UInt8, ImmAnyOrigin],
     OpaquePointer[MutUntrackedOrigin],
     UInt64,
     Pointer[UInt64, MutUntrackedOrigin],
 ) thin abi("C") -> Int32
 comptime WriteFileFn = def(
-    Pointer[UInt8, ImmutAnyOrigin],
-    OpaquePointer[ImmutAnyOrigin],
+    Pointer[UInt8, ImmAnyOrigin],
+    OpaquePointer[ImmAnyOrigin],
     UInt64,
     UInt32,
 ) thin abi("C") -> Int32
 comptime AiSubmitFn = def(
     OpaquePointer[MutUntrackedOrigin],
-    Pointer[UInt8, ImmutAnyOrigin],
+    Pointer[UInt8, ImmAnyOrigin],
     UInt32,
     UInt32,
 ) thin abi("C") -> Int32
 comptime AiConfigFn = def(
     OpaquePointer[MutUntrackedOrigin],
-    Pointer[UInt8, ImmutAnyOrigin],
+    Pointer[UInt8, ImmAnyOrigin],
     UInt32,
     UInt32,
 ) thin abi("C") -> Int32
@@ -120,11 +121,11 @@ comptime AiToolResultFn = def(
     OpaquePointer[MutUntrackedOrigin],
     UInt32,
     Int32,
-    Pointer[UInt8, ImmutAnyOrigin],
+    Pointer[UInt8, ImmAnyOrigin],
 ) thin abi("C") -> Int32
 comptime AiPublishCtxFn = def(
     OpaquePointer[MutUntrackedOrigin],
-    Pointer[UInt8, ImmutAnyOrigin],
+    Pointer[UInt8, ImmAnyOrigin],
     UInt32,
     UInt32,
 ) thin abi("C") -> Int32
@@ -137,7 +138,7 @@ comptime AudioOpenFn = def(
 comptime AudioCloseFn = def(OpaquePointer[MutUntrackedOrigin]) thin abi("C") -> None
 comptime AudioPushPcmFn = def(
     OpaquePointer[MutUntrackedOrigin],
-    Pointer[Float32, ImmutAnyOrigin],
+    Pointer[Float32, ImmAnyOrigin],
     UInt32,
 ) thin abi("C") -> UInt32
 comptime AudioTelemetryFn = def(
@@ -146,8 +147,8 @@ comptime AudioTelemetryFn = def(
 ) thin abi("C") -> Int32
 comptime AudioBakeFdtdFn = def(
     OpaquePointer[MutUntrackedOrigin],
-    OpaquePointer[ImmutAnyOrigin],
-    Optional[Pointer[UInt8, ImmutAnyOrigin]],
+    OpaquePointer[ImmAnyOrigin],
+    Optional[Pointer[UInt8, ImmAnyOrigin]],
     Pointer[Float32, MutUntrackedOrigin],
 ) thin abi("C") -> Int32
 comptime AudioNullPumpFn = def(
@@ -164,13 +165,13 @@ comptime SkinDescribeFn = def(
 comptime SkinSetPaletteFn = def(
     OpaquePointer[MutUntrackedOrigin],
     UInt32,
-    Optional[Pointer[Float32, ImmutAnyOrigin]],
+    Optional[Pointer[Float32, ImmAnyOrigin]],
     UInt32,
 ) thin abi("C") -> Int32
 comptime SkinSetMorphFn = def(
     OpaquePointer[MutUntrackedOrigin],
     UInt32,
-    Optional[Pointer[Float32, ImmutAnyOrigin]],
+    Optional[Pointer[Float32, ImmAnyOrigin]],
     UInt32,
 ) thin abi("C") -> Int32
 

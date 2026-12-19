@@ -175,5 +175,5 @@ def draw_numeric_field(
             if clip:
                 fmt_str(p, n, 64, ", near < far")
         var error = ui_next_rect(state.ui_ctx, 0.0, th.scaled(18))
-        ui_label_bytes(state.ui_ctx, error, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p)), n, th.danger, th.font_sm)
+        ui_label_bytes(state.ui_ctx, error, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p)), n, th.danger, th.font_sm)
         _ = buf.unsafe_ptr()

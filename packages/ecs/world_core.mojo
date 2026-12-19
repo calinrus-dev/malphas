@@ -1,3 +1,4 @@
+from std.memory import OpaquePointer
 from std.bit import count_trailing_zeros
 from std.sys import size_of
 from ecs.types import AllocPagesFn, FreePagesFn, verify_types_layouts
@@ -436,7 +437,7 @@ def _zero_raw_bytes(dst_addr: UInt64, n: Int):
 
 
 def _make_core_field_desc(
-    name: StringSlice, comp_id: UInt32, byte_off: UInt16, dtype: UInt8, col_id: Int, ui_flags: UInt32
+    name: StringSpan, comp_id: UInt32, byte_off: UInt16, dtype: UInt8, col_id: Int, ui_flags: UInt32
 ) -> FieldDesc:
     var b = name.as_bytes()
     var n = min(len(b), 24)

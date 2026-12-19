@@ -56,7 +56,7 @@ def _smoothstep_t(t: Float32) -> Float32:
 
 
 def eval_scalar_curve(
-    keys: Pointer[ScalarKeyframe, ImmutAnyOrigin],
+    keys: Pointer[ScalarKeyframe, ImmAnyOrigin],
     key_count: Int,
     time_s: Float32,
     interp_mode: UInt32 = CURVE_LINEAR,
@@ -104,7 +104,7 @@ def eval_scalar_curve(
 
 
 def eval_transform_curve(
-    keys: Pointer[TransformKeyframe, ImmutAnyOrigin],
+    keys: Pointer[TransformKeyframe, ImmAnyOrigin],
     key_count: Int,
     time_s: Float32,
     interp_mode: UInt32 = CURVE_EASE_IN_OUT,

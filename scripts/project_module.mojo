@@ -19,6 +19,6 @@ def malphas_system_tick(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UI
     if layout != (UInt64(size_of[EcsWorld]()) << 32 | UInt64(size_of[InputActionMap]())):
         return -1
     var ecs = Pointer[EcsWorld, MutUntrackedOrigin](unsafe_from_address=Int(world))
-    var actions = Pointer[InputActionMap, ImmutAnyOrigin](unsafe_from_address=Int(keys))
+    var actions = Pointer[InputActionMap, ImmAnyOrigin](unsafe_from_address=Int(keys))
     tick(ecs[], actions[], Pointer(to=dt_bits).unsafe_bitcast[Float32]()[])
     return 0

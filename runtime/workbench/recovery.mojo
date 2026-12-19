@@ -39,7 +39,7 @@ struct RecoverySession(Copyable, Movable):
 
     def save_if_due(
         mut self, mut state: EditorWorldState, frame: FrameState, now_s: Float64,
-        recovery_io: HostIoTable, path: Pointer[UInt8, ImmutAnyOrigin],
+        recovery_io: HostIoTable, path: Pointer[UInt8, ImmAnyOrigin],
         alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
     ) -> Bool:
         if not self.due(state, now_s):
@@ -61,7 +61,7 @@ struct RecoverySession(Copyable, Movable):
 
     def recover(
         mut self, mut state: EditorWorldState, mut frame: FrameState,
-        recovery_io: HostIoTable, path: Pointer[UInt8, ImmutAnyOrigin],
+        recovery_io: HostIoTable, path: Pointer[UInt8, ImmAnyOrigin],
         alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
     ) -> Bool:
         if state.mode != EDITOR_MODE_EDIT or state.file_mode != 0:

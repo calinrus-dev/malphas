@@ -1,3 +1,4 @@
+from std.memory import OpaquePointer
 from std.sys import size_of
 from abi.host import (
     AllocPagesFn,
@@ -242,7 +243,7 @@ def _fly_key_bit(code: UInt32) -> UInt32:
 def _update_held_keys_and_resize(mut state: EditorWorldState, frame: FrameState):
     if frame.input_count == 0 or frame.input_events_ptr == 0:
         return
-    var events = Pointer[InputEvent, ImmutAnyOrigin](unsafe_from_address=Int(frame.input_events_ptr))
+    var events = Pointer[InputEvent, ImmAnyOrigin](unsafe_from_address=Int(frame.input_events_ptr))
     var n_ev = min(Int(frame.input_count), 64)
     for i in range(n_ev):
         var ev = events[unsafe_offset=i]
@@ -267,7 +268,7 @@ def _process_shortcuts(
     """Processes normalized cross-platform workbench shortcuts directly from frame input queue."""
     if frame.input_count == 0 or frame.input_events_ptr == 0 or state.ui_ctx.input.keyboard_consumed:
         return
-    var events = Pointer[InputEvent, ImmutAnyOrigin](unsafe_from_address=Int(frame.input_events_ptr))
+    var events = Pointer[InputEvent, ImmAnyOrigin](unsafe_from_address=Int(frame.input_events_ptr))
     var n_ev = min(Int(frame.input_count), 64)
     var mods = frame.key_modifiers
     var ctrl = (mods & MOD_CTRL) != 0
@@ -522,8 +523,8 @@ def step_workbench_world(
             return frame.ui_primitive_count
 
     var ui_cap = min(max_prims, Int(frame.ui_primitive_capacity)) if frame.ui_primitive_capacity > 0 else max_prims
-    var ev_opt = Optional[Pointer[UiInputEvent, ImmutAnyOrigin]](
-        Pointer[UiInputEvent, ImmutAnyOrigin](unsafe_from_address=Int(frame.input_events_ptr))
+    var ev_opt = Optional[Pointer[UiInputEvent, ImmAnyOrigin]](
+        Pointer[UiInputEvent, ImmAnyOrigin](unsafe_from_address=Int(frame.input_events_ptr))
     ) if (frame.input_events_ptr != 0 and frame.input_count > 0) else None
     ui_begin_frame(
         state.ui_ctx, fb_w, fb_h, frame.dpi_scale, out_prims, ui_cap,

@@ -1,5 +1,6 @@
 """Production physics constraints: Joints (Fixed/Distance/Hinge), Trigger & Collision Events,
 Fixed-Timestep Accumulator with Smooth Interpolation, SphereCast, and TriMesh Colliders."""
+from std.memory import OpaquePointer
 
 from std.math import sqrt
 from std.sys import size_of
@@ -299,7 +300,7 @@ def _append_events(world: PhysicsWorld, mut bank: PhysicsJointBank) -> Int:
     var fl = world.u32_col(world.off_flags)
     var ent = world.u64_col(world.off_entity)
     var out = bank.events()
-    var contacts = Pointer[ContactManifold, ImmutAnyOrigin](unsafe_from_address=world.storage_ptr + world.off_contacts)
+    var contacts = Pointer[ContactManifold, ImmAnyOrigin](unsafe_from_address=world.storage_ptr + world.off_contacts)
     var nc = min(Int(world.stats.contact_count), world.contact_cap)
     for i in range(nc):
         if bank.event_count >= bank.event_cap:
@@ -416,7 +417,7 @@ def physics_stepper_interp_pos(world: PhysicsWorld, stepper: PhysicsFixedStepper
     var cz = world.f32_col(world.off_pz)[unsafe_offset=body_idx]
     if stepper.prev_ptr == 0 or body_idx >= stepper.capacity:
         return Vec3f(cx, cy, cz)
-    var prev = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=stepper.prev_ptr)
+    var prev = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=stepper.prev_ptr)
     var a = stepper.alpha
     var om = Float32(1.0) - a
     return Vec3f(
@@ -513,7 +514,7 @@ def _vcross(a: Vec3f, b: Vec3f) -> Vec3f:
 
 
 def physics_trimesh_raycast(
-    tris: Pointer[TriMeshTriangle, ImmutAnyOrigin],
+    tris: Pointer[TriMeshTriangle, ImmAnyOrigin],
     tri_count: Int,
     origin: Vec3f,
     direction: Vec3f,
@@ -584,7 +585,7 @@ def _closest_point_on_tri(p: Vec3f, a: Vec3f, b: Vec3f, c: Vec3f) -> Vec3f:
 
 
 def physics_trimesh_resolve_sphere(
-    tris: Pointer[TriMeshTriangle, ImmutAnyOrigin],
+    tris: Pointer[TriMeshTriangle, ImmAnyOrigin],
     tri_count: Int,
     mut center: Vec3f,
     radius: Float32,

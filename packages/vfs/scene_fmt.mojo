@@ -1,3 +1,4 @@
+from std.memory import OpaquePointer
 from std.sys import size_of
 from vfs.archive import (
     VfsAllocFn, VfsFreeFn, VfsReadFn, VfsWriteFn,
@@ -157,8 +158,8 @@ def mscene_required_size(schema_count: UInt32, payload_size: UInt64) -> UInt64:
 
 def mscene_save(
     camera: MsceneCamera, sirius_flags: UInt32, env_flags: UInt32,
-    schemas_ptr: Optional[Pointer[MsceneSchemaEntry, ImmutAnyOrigin]], schema_count: UInt32,
-    payload_ptr: Optional[Pointer[UInt8, ImmutAnyOrigin]], payload_size: UInt64,
+    schemas_ptr: Optional[Pointer[MsceneSchemaEntry, ImmAnyOrigin]], schema_count: UInt32,
+    payload_ptr: Optional[Pointer[UInt8, ImmAnyOrigin]], payload_size: UInt64,
     out_buf: Pointer[UInt8, MutUntrackedOrigin], out_cap: UInt64,
     mut out_written: UInt64, flags: UInt32 = MSCENE_FLAG_NONE,
 ) -> Int32:
@@ -189,7 +190,7 @@ def mscene_save(
             vfs_wr_u64_le(out_buf, off + 40, s.name3)
     if payload_size > 0:
         vfs_copy_bytes(out_addr + payload_offset, UInt64(Int(payload_ptr.value())), payload_size)
-    var body_ptr = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(out_addr + MSCENE_HEADER_BYTES))
+    var body_ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(out_addr + MSCENE_HEADER_BYTES))
     var csum = vfs_fnv1a_64_bytes(body_ptr, Int(schema_bytes + payload_size))
     vfs_wr_u64_le(out_buf, 0, MSCENE_MAGIC)
     vfs_wr_u32_le(out_buf, 8, MSCENE_VERSION)
@@ -215,7 +216,7 @@ def mscene_save(
     return VFS_OK
 
 
-def mscene_load(buf_ptr: Pointer[UInt8, ImmutAnyOrigin], buf_len: UInt64, mut out_view: MsceneView) -> Int32:
+def mscene_load(buf_ptr: Pointer[UInt8, ImmAnyOrigin], buf_len: UInt64, mut out_view: MsceneView) -> Int32:
     out_view = MsceneView.empty()
     var base_addr = UInt64(Int(buf_ptr))
     if base_addr == 0:
@@ -255,7 +256,7 @@ def mscene_load(buf_ptr: Pointer[UInt8, ImmutAnyOrigin], buf_len: UInt64, mut ou
     if payload_size > buf_len - payload_offset:
         return VFS_ERR_TRUNCATED
     var body_len = (payload_offset - MSCENE_HEADER_BYTES) + payload_size
-    var body_ptr = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(base_addr + MSCENE_HEADER_BYTES))
+    var body_ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(base_addr + MSCENE_HEADER_BYTES))
     if vfs_fnv1a_64_bytes(body_ptr, Int(body_len)) != csum:
         return VFS_ERR_CORRUPT
     var hdr = MsceneHeader(MSCENE_MAGIC, MSCENE_VERSION, flags, cam, sirius_flags, env_flags, schema_count, reserved0, payload_offset, payload_size, csum)
@@ -269,7 +270,7 @@ def mscene_read_schema(view: MsceneView, index: UInt32, mut out_entry: MsceneSch
     out_entry = MsceneSchemaEntry.empty()
     if view.schemas_ptr == 0 or index >= view.header.schema_count:
         return VFS_ERR_NOT_FOUND
-    var base = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(view.schemas_ptr))
+    var base = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(view.schemas_ptr))
     var off = Int(index) * Int(MSCENE_SCHEMA_ENTRY_BYTES)
     out_entry = MsceneSchemaEntry(
         vfs_rd_u16_le(base, off), vfs_rd_u16_le(base, off + 2), vfs_rd_u32_le(base, off + 4),
@@ -281,10 +282,10 @@ def mscene_read_schema(view: MsceneView, index: UInt32, mut out_entry: MsceneSch
 
 def mscene_save_io(
     write_fn: VfsWriteFn, alloc_fn: VfsAllocFn, free_fn: VfsFreeFn,
-    path_cstr: Pointer[UInt8, ImmutAnyOrigin], camera: MsceneCamera,
+    path_cstr: Pointer[UInt8, ImmAnyOrigin], camera: MsceneCamera,
     sirius_flags: UInt32, env_flags: UInt32,
-    schemas_ptr: Optional[Pointer[MsceneSchemaEntry, ImmutAnyOrigin]], schema_count: UInt32,
-    payload_ptr: Optional[Pointer[UInt8, ImmutAnyOrigin]], payload_size: UInt64,
+    schemas_ptr: Optional[Pointer[MsceneSchemaEntry, ImmAnyOrigin]], schema_count: UInt32,
+    payload_ptr: Optional[Pointer[UInt8, ImmAnyOrigin]], payload_size: UInt64,
     create_only: Bool = False,
 ) -> Int32:
     if UInt64(Int(path_cstr)) == 0:
@@ -292,8 +293,8 @@ def mscene_save_io(
     if create_only:
         # Legacy hosts ignore write flags. Probe with an empty path before sending a real filename.
         var empty = UInt8(0)
-        var probe = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=empty)))
-        if write_fn(probe, OpaquePointer[ImmutAnyOrigin](unsafe_from_address=Int(probe)), 0, 1) != 1:
+        var probe = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=empty)))
+        if write_fn(probe, OpaquePointer[ImmAnyOrigin](unsafe_from_address=Int(probe)), 0, 1) != 1:
             return VFS_ERR_IO
     var alloc_bytes = vfs_round_page_4k(mscene_required_size(schema_count, payload_size))
     var mem = alloc_fn(alloc_bytes, 64)
@@ -306,7 +307,7 @@ def mscene_save_io(
         free_fn(mem.value(), alloc_bytes)
         return rc
     # Flag 1 publishes only if the destination does not exist.
-    var io_rc = write_fn(path_cstr, OpaquePointer[ImmutAnyOrigin](unsafe_from_address=Int(mem.value())), written, UInt32(create_only))
+    var io_rc = write_fn(path_cstr, OpaquePointer[ImmAnyOrigin](unsafe_from_address=Int(mem.value())), written, UInt32(create_only))
     free_fn(mem.value(), alloc_bytes)
     if create_only and io_rc == VFS_ERR_DUPLICATE:
         return VFS_ERR_DUPLICATE
@@ -315,7 +316,7 @@ def mscene_save_io(
 
 def mscene_load_io(
     read_fn: VfsReadFn, alloc_fn: VfsAllocFn, free_fn: VfsFreeFn,
-    path_cstr: Pointer[UInt8, ImmutAnyOrigin], max_bytes: UInt64,
+    path_cstr: Pointer[UInt8, ImmAnyOrigin], max_bytes: UInt64,
     mut out_view: MsceneView, mut out_alloc_ptr: UInt64, mut out_alloc_bytes: UInt64,
 ) -> Int32:
     out_view = MsceneView.empty()
@@ -332,7 +333,7 @@ def mscene_load_io(
     if read_fn(path_cstr, mem.value(), max_bytes, size_ptr) != 0:
         free_fn(mem.value(), alloc_bytes)
         return VFS_ERR_IO
-    var im_ptr = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(mem.value()))
+    var im_ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(mem.value()))
     var rc = mscene_load(im_ptr, read_size, out_view)
     if rc != VFS_OK:
         free_fn(mem.value(), alloc_bytes)

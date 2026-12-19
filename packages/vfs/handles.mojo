@@ -1,3 +1,4 @@
+from std.memory import OpaquePointer
 from std.sys import size_of
 from vfs.archive import (
     VfsAllocFn, VfsFreeFn, VFS_OK, VFS_ERR_ALLOC, VFS_ERR_STALE,
@@ -148,7 +149,7 @@ def asset_reg_destroy(mut reg: AssetRegistry, free_fn: VfsFreeFn):
 def asset_is_valid(reg: AssetRegistry, h: AssetHandle) -> Bool:
     if reg.slots_ptr == 0 or not h.is_valid() or h.index >= reg.capacity:
         return False
-    var s = Pointer[AssetSlot, ImmutAnyOrigin](unsafe_from_address=Int(reg.slots_ptr))[unsafe_offset=Int(h.index)]
+    var s = Pointer[AssetSlot, ImmAnyOrigin](unsafe_from_address=Int(reg.slots_ptr))[unsafe_offset=Int(h.index)]
     return s.alive != 0 and s.generation == h.generation and s.kind == h.kind
 
 
@@ -156,9 +157,9 @@ def asset_find_by_hash(reg: AssetRegistry, path_hash: UInt64) -> AssetHandle:
     if reg.slots_ptr == 0 or path_hash == 0:
         return INVALID_ASSET_HANDLE
     var cap_h = Int(reg.hash_mask) + 1
-    var keys = Pointer[UInt64, ImmutAnyOrigin](unsafe_from_address=Int(reg.hash_keys_ptr))
-    var vals = Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(reg.hash_vals_ptr))
-    var slots = Pointer[AssetSlot, ImmutAnyOrigin](unsafe_from_address=Int(reg.slots_ptr))
+    var keys = Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(reg.hash_keys_ptr))
+    var vals = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(reg.hash_vals_ptr))
+    var slots = Pointer[AssetSlot, ImmAnyOrigin](unsafe_from_address=Int(reg.slots_ptr))
     var pos = Int(_hash_mix(path_hash) & UInt64(reg.hash_mask))
     for _ in range(cap_h):
         var v = vals[unsafe_offset=pos]
@@ -259,7 +260,7 @@ def asset_release(mut reg: AssetRegistry, h: AssetHandle, mut out_evicted_data_p
 def asset_get_slot(reg: AssetRegistry, h: AssetHandle, mut out_slot: AssetSlot) -> Int32:
     out_slot = AssetSlot.empty()
     if not asset_is_valid(reg, h): return VFS_ERR_STALE
-    out_slot = Pointer[AssetSlot, ImmutAnyOrigin](unsafe_from_address=Int(reg.slots_ptr))[unsafe_offset=Int(h.index)]
+    out_slot = Pointer[AssetSlot, ImmAnyOrigin](unsafe_from_address=Int(reg.slots_ptr))[unsafe_offset=Int(h.index)]
     return VFS_OK
 
 def asset_set_payload(mut reg: AssetRegistry, h: AssetHandle, data_ptr: UInt64, data_size: UInt64, user_tag: UInt32) -> Int32:
@@ -282,7 +283,7 @@ def asset_mark_reloaded(mut reg: AssetRegistry, h: AssetHandle, new_data_ptr: UI
 
 def asset_needs_reload(reg: AssetRegistry, h: AssetHandle, observed_mtime_ns: UInt64) -> Bool:
     if not asset_is_valid(reg, h): return False
-    return observed_mtime_ns > Pointer[AssetSlot, ImmutAnyOrigin](unsafe_from_address=Int(reg.slots_ptr))[unsafe_offset=Int(h.index)].mtime_ns
+    return observed_mtime_ns > Pointer[AssetSlot, ImmAnyOrigin](unsafe_from_address=Int(reg.slots_ptr))[unsafe_offset=Int(h.index)].mtime_ns
 
 def asset_clear_reloaded_flag(mut reg: AssetRegistry, h: AssetHandle) -> Int32:
     if not asset_is_valid(reg, h): return VFS_ERR_STALE

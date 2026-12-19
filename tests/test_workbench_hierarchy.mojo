@@ -44,7 +44,7 @@ def _check_symbols() raises:
 
     def matches(s: EditorWorldState, query: StaticString) -> Bool:
         var bytes = query.as_bytes()
-        var needle = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(bytes.unsafe_ptr()))
+        var needle = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(bytes.unsafe_ptr()))
         var rows = Array[TreeRow, 32](fill=TreeRow.empty())
         var ptr = Pointer[TreeRow, MutUntrackedOrigin](unsafe_from_address=Int(rows.unsafe_ptr()))
         var n = build_scene_tree_dfs(s.ecs, s.collapsed_bits, needle, len(bytes), ptr, 32, meshes=s.meshes)
@@ -98,7 +98,7 @@ def main() raises:
     var data = _test_alloc_pages(16384 * 64, 64).value()
     var rows = Pointer[TreeRow, MutUntrackedOrigin](unsafe_from_address=Int(data))
     var query = StaticString("#515").as_bytes()
-    var search = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(query.unsafe_ptr()))
+    var search = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(query.unsafe_ptr()))
     var last = child
     for i in range(510):
         last = ecs_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_AMBER, root, 0, 0, 0)

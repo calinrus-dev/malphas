@@ -50,11 +50,55 @@ def _rewrite_cpu_attrs(ir_text: str, cpu_name: str) -> str:
     return ir_text
 
 
+def strip_freestanding_abort_io(ir_text: str) -> str:
+    """Replaces Mojo 1.3 _abort_report stdio formatting with @llvm.trap() for freestanding cores/SDKs."""
+    new_ir, nc = re.subn(r'call void @"std::os::os::_abort_report[^\n]*', "call void @llvm.trap()", ir_text)
+    new_ir, nd = re.subn(
+        r'define internal [^\n]*@"std::os::os::_abort_report[^\n]*\{.*?\n\}',
+        "",
+        new_ir,
+        flags=re.S,
+    )
+    if (nc > 0 or nd > 0) and "declare void @llvm.trap()" not in new_ir:
+        new_ir += "\ndeclare void @llvm.trap()\n"
+    return new_ir
+
+
+def _lower_ir_to_obj(
+    cc: str,
+    ir_path: Path,
+    obj_path: Path,
+    *,
+    fast_isel: bool,
+    extra_flags: list[str],
+) -> None:
+    """Lowers cleaned Mojo LLVM IR to an object file (FastISel for large editor modules)."""
+    compile_in = ir_path
+    opt = shutil.which("opt")
+    if fast_isel and opt:
+        bc_path = ir_path.with_suffix(".bc")
+        run_cmd([
+            opt,
+            "-passes=module(globaldce),function(adce,simplifycfg),module(globaldce)",
+            str(ir_path), "-o", str(bc_path),
+        ])
+        compile_in = bc_path
+    opt_flag = "-O0" if fast_isel else "-O3"
+    run_cmd([cc, *extra_flags, opt_flag, "-Wno-override-module", "-c", str(compile_in), "-o", str(obj_path)])
+
+
 def scrub_llvm_ir_for_win64(ir_text: str) -> str:
     """Rewrites freestanding x86_64 LLVM IR from Linux host triple to Win64 COFF."""
     if "@__gxx_personality" in ir_text:
         raise RuntimeError("Forbidden Itanium EH personality found in freestanding IR")
 
+    ir_text = strip_freestanding_abort_io(ir_text)
+    if "@KGEN_CompilerRT_AlignedAlloc" not in ir_text and "@KGEN_CompilerRT_AlignedFree" in ir_text:
+        ir_text = re.sub(
+            r'declare\s+void\s+@KGEN_CompilerRT_AlignedFree\([^\n]*',
+            'define internal void @KGEN_CompilerRT_AlignedFree(ptr %0) { ret void }',
+            ir_text,
+        )
     ir_text = _rewrite_cpu_attrs(ir_text, "x86-64-v3")
     ir_text = re.sub(
         r'target triple\s*=\s*"[^"]+"',
@@ -81,6 +125,7 @@ def scrub_llvm_ir_for_android_arm64(ir_text: str) -> str:
     if "@__gxx_personality" in ir_text:
         raise RuntimeError("Forbidden Itanium EH personality found in freestanding IR")
 
+    ir_text = strip_freestanding_abort_io(ir_text)
     ir_text = _rewrite_cpu_attrs(ir_text, "generic")
     ir_text = re.sub(
         r'target triple\s*=\s*"[^"]+"',
@@ -188,22 +233,29 @@ def main() -> int:
     if args.target == "host":
         ext = ".dylib" if platform.system() == "Darwin" else ".so"
         out_lib = build_dir / f"libmalphas_core{ext}"
-        if args.entry == "player" and platform.system() == "Linux":
-            # Mojo's shared-lib driver adds libKGENCompilerRTShared even when the object needs no runtime.
-            cc = shutil.which("clang") or shutil.which("cc")
-            if not cc:
-                raise RuntimeError("A C compiler is required to link the Linux player")
-            obj = build_dir / "malphas_core.o"
-            run_cmd([mojo, "build", *mojo_includes, "--emit", "object", str(entry_file), "-o", str(obj)])
-            run_cmd([cc, *host_link_flags(cc), "-shared", "-fPIC", "-Wl,-z,defs", str(obj), "-lm", "-o", str(out_lib)])
+        cc = shutil.which("clang") or shutil.which("cc")
+        if not cc:
+            raise RuntimeError("A C compiler is required to link the host core")
+        ir_file = build_dir / "malphas_core.ll"
+        clean_ir = build_dir / "malphas_core.clean.ll"
+        obj = build_dir / "malphas_core.o"
+        run_cmd([mojo, "build", *mojo_includes, "-D", "ASSERT=none", "--emit", "llvm", str(entry_file), "-o", str(ir_file)])
+        clean_ir.write_text(strip_freestanding_abort_io(ir_file.read_text(encoding="utf-8")), encoding="utf-8")
+        _lower_ir_to_obj(cc, clean_ir, obj, fast_isel=(args.entry == "editor"), extra_flags=["-fPIC"])
+        check_symbol_whitelist(obj)
+        link_inputs = [str(obj)]
+        if args.entry == "editor":
+            shim_obj = build_dir / "stolas_kgen_shim.o"
+            run_cmd([
+                cc, "-std=c11", "-O2", "-fPIC", "-Wall", "-Wextra", "-Werror",
+                "-I", str(stolas_pal), "-c", str(stolas_pal / "stolas_kgen_shim.c"), "-o", str(shim_obj),
+            ])
+            link_inputs.append(str(shim_obj))
+        if platform.system() == "Linux":
+            run_cmd([cc, *host_link_flags(cc), "-shared", "-fPIC", "-Wl,-z,defs", *link_inputs, "-lm", "-o", str(out_lib)])
             check_linux_linkage(out_lib)
         else:
-            run_cmd([
-                mojo, "build",
-                *mojo_includes,
-                "--emit", "shared-lib", str(entry_file), "-o", str(out_lib),
-            ])
-        check_symbol_whitelist(out_lib)
+            run_cmd([cc, "-shared", "-fPIC", *link_inputs, "-lm", "-o", str(out_lib)])
         return 0
 
     clang = shutil.which("clang")
@@ -227,10 +279,13 @@ def main() -> int:
         shim_obj = build_dir / "kgen_rt_shim.obj"
         out_dll = build_dir / "malphas_core.dll"
 
-        run_cmd([
-            clang, "--target=x86_64-pc-windows-msvc", "-O3", "-fno-stack-protector",
-            "-Wno-override-module", "-c", str(win_ir), "-o", str(obj_file),
-        ])
+        _lower_ir_to_obj(
+            clang,
+            win_ir,
+            obj_file,
+            fast_isel=(args.entry == "editor"),
+            extra_flags=["--target=x86_64-pc-windows-msvc", "-fno-stack-protector"],
+        )
         check_symbol_whitelist(obj_file)
         run_cmd([
             clang, "--target=x86_64-pc-windows-msvc", "-O2", "-ffreestanding",

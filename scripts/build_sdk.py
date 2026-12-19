@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
-from build_core import check_symbol_whitelist  # noqa: E402
+from build_core import check_symbol_whitelist, strip_freestanding_abort_io  # noqa: E402
 
 ENGINE_VERSION = "0.1.0"
 
@@ -65,15 +65,24 @@ def build_sdk(out_dir: Path, *, target_flags: tuple[str, ...] = ()) -> list[Path
 
     built: list[Path] = []
     for lib_name, mojo_rel, _hdr in SDK_LIBS:
+        ir_path = out_dir / f"{lib_name}.ll"
+        clean_ir = out_dir / f"{lib_name}.clean.ll"
         obj_path = out_dir / f"{lib_name}.o"
         so_path = out_dir / f"lib{lib_name}{ext}"
         _run([
             mojo, "build", *target_flags,
             "-I", str(ROOT / "packages"),
-            "--emit", "object",
+            "-D", "ASSERT=none",
+            "--emit", "llvm",
             str(ROOT / mojo_rel),
-            "-o", str(obj_path),
+            "-o", str(ir_path),
         ])
+        clean_ir.write_text(strip_freestanding_abort_io(ir_path.read_text(encoding="utf-8")), encoding="utf-8")
+        c_compile = [cc, "-O3", "-fPIC", "-Wno-override-module", "-c", str(clean_ir), "-o", str(obj_path)]
+        for idx, flag in enumerate(target_flags):
+            if flag == "--march" and idx + 1 < len(target_flags):
+                c_compile.insert(1, f"-march={target_flags[idx + 1]}")
+        _run(c_compile)
         check_symbol_whitelist(obj_path)
         link_cmd = [cc, "-shared", "-fPIC", str(obj_path), str(shim_obj), "-lm", "-o", str(so_path)]
         if platform.system() != "Darwin":

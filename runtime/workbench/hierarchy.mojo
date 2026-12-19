@@ -1,4 +1,5 @@
 """Scene traversal, filtering and keyboard selection for the Workbench."""
+from std.memory import OpaquePointer
 
 from std.sys import size_of
 from std.utils import StaticTuple
@@ -75,7 +76,7 @@ def _entity_matches_filter(
     world: EcsWorld,
     cids: SceneCompIds,
     eid: UInt64,
-    needle_ptr: Pointer[UInt8, ImmutAnyOrigin],
+    needle_ptr: Pointer[UInt8, ImmAnyOrigin],
     needle_len: Int,
     meshes: MeshSources,
 ) -> Bool:
@@ -98,7 +99,7 @@ def _entity_matches_filter(
     fmt_str(p, n, 72, symbol_name(kind))
     if (arch.comp_mask & COMP_RENDER) != 0:
         fmt_str(p, n, 72, " Primitive Mesh")
-    var im_p = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p))
+    var im_p = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p))
     var matched = ascii_contains_ci(im_p, n, needle_ptr, needle_len)
     _ = buf.unsafe_ptr()
     return matched
@@ -116,7 +117,7 @@ def reveal_tree_ancestors(mut state: EditorWorldState):
 def build_scene_tree_dfs(
     world: EcsWorld,
     collapsed_bits: StaticTuple[UInt64, EXPANDED_WORDS],
-    search_ptr: Pointer[UInt8, ImmutAnyOrigin],
+    search_ptr: Pointer[UInt8, ImmAnyOrigin],
     search_len: Int,
     out_rows: Pointer[TreeRow, MutUntrackedOrigin],
     max_rows: Int,
@@ -328,7 +329,7 @@ def draw_selection_controls(
     var length = 0
     fmt_u64(p, length, 32, UInt64(n))
     fmt_str(p, length, 32, " selected")
-    ui_label_bytes(state.ui_ctx, label, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p)), length, th.text_primary, th.font_sm)
+    ui_label_bytes(state.ui_ctx, label, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p)), length, th.text_primary, th.font_sm)
     _ = buf.unsafe_ptr()
     if state.mode == EDITOR_MODE_EDIT and (ungroup or group):
         var title = String("Ungroup") if ungroup else String("Group")

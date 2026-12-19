@@ -90,7 +90,7 @@ def draw_updates(mut state: EditorWorldState, frame: FrameState, w: Float32, h: 
     ui_overlay_begin(state.ui_ctx)
     ui_panel(state.ui_ctx, panel, th.bg_overlay, th.border, th.radius_lg, th.border_px, th.shadow_px)
     ui_label(state.ui_ctx, UiRect(x, y, inner, row), String("Updates"), th.text_primary, th.font_md)
-    var data = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=io[].lines)))
+    var data = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=io[].lines)))
     for i in range(5):
         y += row
         var line = data.unsafe_offset(i * 80)

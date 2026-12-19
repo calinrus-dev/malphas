@@ -1,4 +1,5 @@
 """Core data types, handles, and layout invariants for freestanding SoA malphas_physics."""
+from std.memory import OpaquePointer
 
 from std.sys import size_of
 from math.vec import Vec3f

@@ -1,3 +1,4 @@
+from std.memory import OpaquePointer
 from std.utils import StaticTuple
 from vfs.vfs import MsceneCamera
 from abi.host import AllocPagesFn, FreePagesFn
@@ -380,7 +381,7 @@ def checkpoint_save_slot(
     selected_eid: UInt64,
     view_mode: UInt32,
     time_s: Float32,
-    label_ptr: Pointer[UInt8, ImmutAnyOrigin],
+    label_ptr: Pointer[UInt8, ImmAnyOrigin],
     label_len: Int,
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
@@ -423,7 +424,7 @@ def checkpoint_save_pre_agent(
     var b = StaticString("auto:pre-agent").as_bytes()
     return checkpoint_save_slot(
         bank, 0, world, selected_eid, view_mode, time_s,
-        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(b.unsafe_ptr())), len(b),
+        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(b.unsafe_ptr())), len(b),
         alloc_fn, free_fn,
     )
 
@@ -434,7 +435,7 @@ def checkpoint_save_named(
     selected_eid: UInt64,
     view_mode: UInt32,
     time_s: Float32,
-    label_ptr: Pointer[UInt8, ImmutAnyOrigin],
+    label_ptr: Pointer[UInt8, ImmAnyOrigin],
     label_len: Int,
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,

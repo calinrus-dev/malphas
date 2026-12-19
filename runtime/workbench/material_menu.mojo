@@ -33,7 +33,7 @@ def _fallback_material(slot: UInt32, builtin: Bool) -> String:
 def _show_name(mut state: EditorWorldState, row: UiRect, index: Int):
     var th = state.ui_ctx.theme
     var addr = Int(Pointer(to=state.materials.names)) + index * 48
-    var ptr = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=addr)
+    var ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=addr)
     var inset = th.scaled(20.0)
     var rect = UiRect(row.x + inset, row.y, max(row.w - inset - th.pad_sm, Float32(0)), row.h)
     ui_label_bytes(state.ui_ctx, rect, ptr, Int(state.materials.lengths[index]), th.text_primary, th.font_sm)
@@ -42,7 +42,7 @@ def _show_name(mut state: EditorWorldState, row: UiRect, index: Int):
 def draw_property_menu(
     mut state: EditorWorldState, mut frame: FrameState, eid: UInt64,
     fid: UInt64, row: UiRect, slot: UInt32, cid: Int, index: Int, fd: FieldDesc,
-    options: Int, name: Pointer[UInt8, ImmutAnyOrigin], length: Int,
+    options: Int, name: Pointer[UInt8, ImmAnyOrigin], length: Int,
     alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ):
     var th = state.ui_ctx.theme
@@ -77,7 +77,7 @@ def draw_property_menu(
         var n = 0
         fmt_str(ptr, n, 24, "Unknown ")
         fmt_u64(ptr, n, 24, UInt64(slot))
-        ui_label_bytes(state.ui_ctx, button.inset_xy(th.pad_sm, 0), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ptr)), n, th.warning, th.font_sm, True)
+        ui_label_bytes(state.ui_ctx, button.inset_xy(th.pad_sm, 0), Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr)), n, th.warning, th.font_sm, True)
         _ = buf.unsafe_ptr()
     if not state.mat_picker.open or state.mat_picker.owner_id != fid:
         return

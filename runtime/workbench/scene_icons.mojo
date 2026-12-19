@@ -30,7 +30,7 @@ def scene_symbol(world: EcsWorld, ids: SceneCompIds, eid: UInt64, meshes: MeshSo
     if ids.light_cid >= 0 and mask.has(ids.light_cid):
         var addr = ecs_get_planar_leaf_ptr(world, eid, ids.light_cid, 0)
         if addr != 0:
-            var kind = Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(addr))[]
+            var kind = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(addr))[]
             if kind == LIGHT_KIND_DIRECTIONAL: return PRIM_DIR_LIGHT
             if kind == LIGHT_KIND_POINT: return PRIM_POINT_LIGHT
             if kind == LIGHT_KIND_SPOT: return PRIM_SPOT_LIGHT

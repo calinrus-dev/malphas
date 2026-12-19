@@ -74,7 +74,7 @@ def test_input_actions_chords_and_buffering() raises:
         RawInputEvent(INPUT_EVENT_KEY, UInt32(ord("S")), 0.0, 0.0),
         RawInputEvent(INPUT_EVENT_POINTER_BTN, INPUT_MOUSE_LEFT, 10.0, 20.0),
     )
-    var ev_ptr = Pointer[RawInputEvent, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=evs)))
+    var ev_ptr = Pointer[RawInputEvent, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=evs)))
     inp.ingest_events(ev_ptr, 3)
     inp.evaluate(0.016)
 

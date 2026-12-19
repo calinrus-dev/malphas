@@ -1,4 +1,5 @@
 """Round-trip a valid snapshot whose scene header crosses the snapshot limit."""
+from std.memory import OpaquePointer
 
 from std.testing import assert_equal, assert_true
 from abi.host import HostIoTable
@@ -17,7 +18,7 @@ from workbench.undo import undo_destroy
 
 
 def write_scene(
-    path: Pointer[UInt8, ImmutAnyOrigin], data: OpaquePointer[ImmutAnyOrigin], size: UInt64, flags: UInt32,
+    path: Pointer[UInt8, ImmAnyOrigin], data: OpaquePointer[ImmAnyOrigin], size: UInt64, flags: UInt32,
 ) abi("C") -> Int32:
     var file = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=_trk_addr() + 64)
     if size > mscene_required_size(MSCENE_MAX_SCHEMAS, UNDO_MAX_SNAP_BYTES): return -1
@@ -27,10 +28,10 @@ def write_scene(
 
 
 def read_scene(
-    path: Pointer[UInt8, ImmutAnyOrigin], data: OpaquePointer[MutUntrackedOrigin],
+    path: Pointer[UInt8, ImmAnyOrigin], data: OpaquePointer[MutUntrackedOrigin],
     cap: UInt64, size: Pointer[UInt64, MutUntrackedOrigin],
 ) abi("C") -> Int32:
-    var file = Pointer[UInt64, ImmutAnyOrigin](unsafe_from_address=_trk_addr() + 64)
+    var file = Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=_trk_addr() + 64)
     size[] = file[unsafe_offset=1]
     if size[] > cap: return -1
     vfs_copy_bytes(UInt64(Int(data)), file[], size[])
@@ -65,7 +66,7 @@ def main() raises:
     # A shorter schema table must not let an oversized snapshot consume its spare space.
     var size = UNDO_MAX_SNAP_BYTES + 1
     var extra = _test_alloc_pages(size, 64).value()
-    var blob = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(extra))
+    var blob = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(extra))
     var dest = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(memory))
     assert_equal(mscene_save(MsceneCamera.default(), 0, 0, None, 0, blob, size, dest, capacity, file[unsafe_offset=1]), VFS_OK)
     _test_free_pages(extra, size)

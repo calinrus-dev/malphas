@@ -1,4 +1,5 @@
 """Exercise real Workbench input, history and the in-memory scene archive."""
+from std.memory import OpaquePointer
 
 from std.utils import StaticTuple
 from std.testing import assert_almost_equal, assert_equal, assert_true
@@ -81,7 +82,7 @@ def bank(name: UInt8) -> Int:
     return _trk_addr() + 64 + (131072 if name == 66 else 0)
 
 def save_mem(
-    path: Pointer[UInt8, ImmutAnyOrigin], data: OpaquePointer[ImmutAnyOrigin],
+    path: Pointer[UInt8, ImmAnyOrigin], data: OpaquePointer[ImmAnyOrigin],
     size: UInt64, flags: UInt32,
 ) abi("C") -> Int32:
     if path[] == 0 and size == 0 and flags == 1:
@@ -89,17 +90,17 @@ def save_mem(
     if (path[] != 65 and path[] != 66) or size > 131064:
         return -1
     var b = bank(path[])
-    if flags == 1 and Pointer[UInt64, ImmutAnyOrigin](unsafe_from_address=b)[] != 0:
+    if flags == 1 and Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=b)[] != 0:
         return -9
     Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=b)[] = size
-    var src = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(data))
+    var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(data))
     var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=b+8)
     for i in range(Int(size)):
         dst[unsafe_offset=i] = src[unsafe_offset=i]
     return 0
 
 def legacy_save_mem(
-    path: Pointer[UInt8, ImmutAnyOrigin], data: OpaquePointer[ImmutAnyOrigin],
+    path: Pointer[UInt8, ImmAnyOrigin], data: OpaquePointer[ImmAnyOrigin],
     size: UInt64, flags: UInt32,
 ) abi("C") -> Int32:
     # Old hosts replace any valid destination and ignore the flags.
@@ -108,14 +109,14 @@ def legacy_save_mem(
 
 
 def read_mem(
-    path: Pointer[UInt8, ImmutAnyOrigin], data: OpaquePointer[MutUntrackedOrigin],
+    path: Pointer[UInt8, ImmAnyOrigin], data: OpaquePointer[MutUntrackedOrigin],
     cap: UInt64, n: Pointer[UInt64, MutUntrackedOrigin],
 ) abi("C") -> Int32:
     var b = bank(path[])
     var size = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=b)[]
     if (path[] != 65 and path[] != 66) or size == 0 or size > cap:
         return -1
-    var src = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=b+8)
+    var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=b+8)
     var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(data))
     for i in range(Int(size)):
         dst[unsafe_offset=i] = src[unsafe_offset=i]
@@ -193,10 +194,10 @@ def check_round_trip() raises:
     var live_epoch = reopened.ecs.change_epoch
     file(reopened, f, FILE_SAVE_AS, 66)
     assert_equal(reopened.ecs.change_epoch, live_epoch)
-    var size = Pointer[UInt64, ImmutAnyOrigin](unsafe_from_address=bank(65))[]
-    var after = Pointer[UInt64, ImmutAnyOrigin](unsafe_from_address=bank(66))[]
-    var a = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=bank(65) + 8)
-    var b = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=bank(66) + 8)
+    var size = Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=bank(65))[]
+    var after = Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=bank(66))[]
+    var a = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=bank(65) + 8)
+    var b = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=bank(66) + 8)
     assert_equal(reopened.ecs.cam_dist, Float32(73))
     assert_true(size > 0)
     assert_equal(size, after)
@@ -206,11 +207,11 @@ def check_round_trip() raises:
     _ = io.audio_table_ptr
 
 
-def agent_command(mut s: EditorWorldState, mut f: FrameState, text: StringSlice) -> Bool:
+def agent_command(mut s: EditorWorldState, mut f: FrameState, text: StringSpan) -> Bool:
     var req = text.as_bytes()
     var buf = Array[UInt8, 256](fill=0)
     var result = ai_execute_tool_json(
-        s, f, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(req.unsafe_ptr())), len(req),
+        s, f, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(req.unsafe_ptr())), len(req),
         Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr())), 255,
         _test_alloc_pages, _test_free_pages,
     )
@@ -443,7 +444,7 @@ def check_named_history() raises:
 
 
 def project_read(
-    path: Pointer[UInt8, ImmutAnyOrigin], data: OpaquePointer[MutUntrackedOrigin],
+    path: Pointer[UInt8, ImmAnyOrigin], data: OpaquePointer[MutUntrackedOrigin],
     cap: UInt64, n: Pointer[UInt64, MutUntrackedOrigin],
 ) abi("C") -> Int32:
     if path[] == 65 and path[unsafe_offset=1] == 47 and path[unsafe_offset=2] == 109:
@@ -477,7 +478,7 @@ def expect_document(mut s: EditorWorldState, f: FrameState, text: StaticString, 
         assert_true(glyph.clip_x1 <= width)
         title[n] = UInt8(glyph.glyph_or_tex_id + 32)
         n += 1
-    assert_true(_buf_contains(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(title.unsafe_ptr())), text))
+    assert_true(_buf_contains(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(title.unsafe_ptr())), text))
     _ = title.unsafe_ptr()
     _test_free_pages(mem, 128 * 64)
 
@@ -600,7 +601,7 @@ def check_projects() raises:
         var manifest = String(bad) + String("\nassets=assets\nsystems=systems\nwidth=1\nheight=1\n")
         var bytes = manifest.as_bytes()
         var spec = ProjectSpec.empty()
-        assert_true(not parse_project(spec, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(bytes.unsafe_ptr())), len(bytes)))
+        assert_true(not parse_project(spec, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(bytes.unsafe_ptr())), len(bytes)))
     editor_world_destroy(s, _test_free_pages)
     _ = io.audio_table_ptr
 
@@ -608,27 +609,27 @@ def check_projects() raises:
 # Bank A holds a sample startup scene shared by five folders. Bank B holds
 # the preference file. Nothing in this test reaches the user's filesystem.
 def recent_read(
-    path: Pointer[UInt8, ImmutAnyOrigin], data: OpaquePointer[MutUntrackedOrigin],
+    path: Pointer[UInt8, ImmAnyOrigin], data: OpaquePointer[MutUntrackedOrigin],
     cap: UInt64, n: Pointer[UInt64, MutUntrackedOrigin],
 ) abi("C") -> Int32:
     if path[] == 46:
         var b = UInt8(66)
-        return read_mem(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=b))), data, cap, n)
+        return read_mem(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=b))), data, cap, n)
     if path[] >= 65 and path[] <= 69 and path[unsafe_offset=1] == 47:
         var shared = StaticString("A/malphas.project").as_bytes()
-        var src = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(shared.unsafe_ptr()))
+        var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(shared.unsafe_ptr()))
         if path[unsafe_offset=2] == 109: return project_read(src, data, cap, n)
         return read_mem(src, data, cap, n)
     return read_mem(path, data, cap, n)
 
 
 def recent_write(
-    path: Pointer[UInt8, ImmutAnyOrigin], data: OpaquePointer[ImmutAnyOrigin],
+    path: Pointer[UInt8, ImmAnyOrigin], data: OpaquePointer[ImmAnyOrigin],
     size: UInt64, flags: UInt32,
 ) abi("C") -> Int32:
     if path[] == 46:
         var b = UInt8(66)
-        return save_mem(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=b))), data, size, flags)
+        return save_mem(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=b))), data, size, flags)
     return save_mem(path, data, size, flags)
 
 
@@ -744,7 +745,7 @@ def main() raises:
 
     for word in ["..", ".hidden", "a/b", "con", "aux", "LPT1", "nul", "long name"]:
         var b = word.as_bytes()
-        assert_true(not valid_scene_name(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(b.unsafe_ptr())), len(b)))
+        assert_true(not valid_scene_name(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(b.unsafe_ptr())), len(b)))
     var eid = state.selected_entity_id
     send(state, frame, EVENT_KEY, 78, 0, 0, MOD_CTRL)
     assert_true(state.document.untitled)

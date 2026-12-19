@@ -41,7 +41,7 @@ struct AssetShelf(Copyable, Movable):
     def invalidate_names(mut self):
         self.lengths = StaticTuple[UInt8, ASSET_CATALOG_COUNT](fill=0)
 
-    def set_name(mut self, prefab: UInt32, name: StringSlice) -> Bool:
+    def set_name(mut self, prefab: UInt32, name: StringSpan) -> Bool:
         """Accept only a resolved, spawnable prefab ID. Copy the name before the pack unloads."""
         var b = name.as_bytes()
         if prefab == 0 or prefab > UInt32(ASSET_CATALOG_COUNT) or len(b) == 0 or len(b) > 48:
@@ -84,7 +84,7 @@ struct MaterialShelf(Copyable, Movable):
                 return i
         return -1
 
-    def bind(mut self, handle: UInt32, name: StringSlice) -> Bool:
+    def bind(mut self, handle: UInt32, name: StringSpan) -> Bool:
         var bytes = name.as_bytes()
         if not self.published or self.count == MATERIAL_CHOICES or handle == 0 or handle > 65535:
             return False

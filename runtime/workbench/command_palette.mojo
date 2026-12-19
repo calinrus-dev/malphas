@@ -90,10 +90,10 @@ def step_camera_focus_anim(mut state: EditorWorldState, dt_seconds: Float32) -> 
     return True
 
 
-def _palette_matches(query_ptr: Pointer[UInt8, ImmutAnyOrigin], query_len: Int, label: StringSlice) -> Bool:
+def _palette_matches(query_ptr: Pointer[UInt8, ImmAnyOrigin], query_len: Int, label: StringSpan) -> Bool:
     if query_len <= 0:
         return True
-    var lp = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(label.unsafe_ptr()))
+    var lp = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(label.unsafe_ptr()))
     return ascii_contains_ci(lp, label.byte_length(), query_ptr, query_len)
 
 
@@ -181,7 +181,7 @@ def draw_app_file_menu(
 
 def _pal_item(
     mut state: EditorWorldState,
-    q_ptr: Pointer[UInt8, ImmutAnyOrigin],
+    q_ptr: Pointer[UInt8, ImmAnyOrigin],
     q_len: Int,
     mut iy: Float32,
     mut shown: Int,
@@ -245,7 +245,7 @@ def draw_command_palette(
     var field = ui_id("cmd_pal_search")
     if state.ui_ctx.input.focused_id != field:
         state.ui_ctx.input.focused_id = field
-        state.ui_ctx.input.text_edit.begin(field, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(q_mut)), Int(state.cmd_palette_len))
+        state.ui_ctx.input.text_edit.begin(field, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(q_mut)), Int(state.cmd_palette_len))
         state.palette_row = 0
         state.palette_first = 0
     var s_res = ui_text_input(state.ui_ctx, ui_id("cmd_pal_search"), sr, q_mut, state.cmd_palette_len, 64, String("Type a command (spawn, light, camera, save, theme...)"))
@@ -259,7 +259,7 @@ def draw_command_palette(
     if s_res.changed or s_res.committed:
         state.layout_dirty = 1
 
-    var q_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.cmd_palette_buf)))
+    var q_im = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.cmd_palette_buf)))
     var q_len = Int(state.cmd_palette_len)
     var ix = pr.x + th.pad_sm
     var iw = pr.w - th.pad_sm * 2.0

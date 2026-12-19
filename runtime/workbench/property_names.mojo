@@ -10,7 +10,7 @@ from scene.scene_components import (
 )
 
 
-def field_named(fd: FieldDesc, name: StringSlice) -> Bool:
+def field_named(fd: FieldDesc, name: StringSpan) -> Bool:
     var chars = name.as_bytes()
     if Int(fd.name_len) != len(chars):
         return False
@@ -53,7 +53,7 @@ def draw_tree_name(
     var x = row.x + Float32(depth) * th.tree_indent + th.scaled(14.0) + th.font_md + 3 * th.pad_xs
     var area = UiRect(x, row.y, max(badge_x - th.pad_xs - x, Float32(0)), row.h)
     var bytes = name.as_bytes()
-    var src = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(bytes.unsafe_ptr()))
+    var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(bytes.unsafe_ptr()))
     if ui_measure_bytes_ctx(ctx, src, len(bytes), th.font_sm) <= area.w:
         ui_label_bytes(ctx, area, src, len(bytes), color, th.font_sm)
         return
@@ -73,7 +73,7 @@ def draw_tree_name(
         else:
             n -= 1
     fmt_str(ptr, n, 64, "...")
-    ui_label_bytes(ctx, area, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ptr)), n, color, th.font_sm)
+    ui_label_bytes(ctx, area, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr)), n, color, th.font_sm)
     _ = buf.unsafe_ptr()
 
 

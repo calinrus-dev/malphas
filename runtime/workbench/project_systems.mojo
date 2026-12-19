@@ -26,9 +26,9 @@ def sync_project(mut state: EditorWorldState, mut frame: FrameState, alloc_fn: A
     comptime assert size_of[ProjectIo]() == 136
     if (frame.frame_flags & FRAME_FLAG_PROJECT) == 0 or frame.io_table_ptr == 0:
         return
-    var service = Pointer[ProjectIo, ImmutAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
+    var service = Pointer[ProjectIo, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
     if frame.frame_index == 0:
-        var root = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(service.root))
+        var root = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(service.root))
         var cmd = EditorCommand.make(CMD_OPEN_PROJECT, CMD_SRC_HUMAN)
         while cmd.arg0 <= 240 and root[unsafe_offset=Int(cmd.arg0)] != 0:
             state.project_request[Int(cmd.arg0)] = root[unsafe_offset=Int(cmd.arg0)]
@@ -61,11 +61,11 @@ def current_project_io(state: EditorWorldState, frame: FrameState) -> Optional[P
     """The module belongs only to the project selected when launching Workbench."""
     if (frame.frame_flags & FRAME_FLAG_PROJECT) == 0 or frame.io_table_ptr == 0:
         return None
-    var service = Pointer[ProjectIo, ImmutAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
+    var service = Pointer[ProjectIo, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
     var n = Int(state.document.project.length)
     if service.root == 0 or n == 0:
         return None
-    var root = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(service.root))
+    var root = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(service.root))
     for i in range(n):
         if state.document.project.root[i] != root[unsafe_offset=i]: return None
     if root[unsafe_offset=n] != 0: return None
@@ -81,7 +81,7 @@ def tick_project(mut state: EditorWorldState, frame: FrameState):
     if state.ui_ctx.input.keyboard_consumed or state.vp_drag_mode != 0:
         state.play_keys.keys_down = StaticTuple[UInt64, 4](fill=0)
     elif frame.input_count > 0 and frame.input_events_ptr != 0:
-        var raw = Pointer[RawInputEvent, ImmutAnyOrigin](unsafe_from_address=Int(frame.input_events_ptr))
+        var raw = Pointer[RawInputEvent, ImmAnyOrigin](unsafe_from_address=Int(frame.input_events_ptr))
         state.play_keys.ingest_events(raw, min(Int(frame.input_count), 64))
     state.play_keys.evaluate(dt)
     var tick = Pointer(to=service.tick).unsafe_bitcast[SystemsTick]()[]

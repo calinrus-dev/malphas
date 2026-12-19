@@ -8,12 +8,11 @@ You can help with a failing example, a clearer instruction, a test, a capture fr
 
 | What you can do | Where to start | Useful first result |
 | --- | --- | --- |
-| Read or translate a problem into steps | [Open issues](https://github.com/calinrus-dev/malphas-engine/issues) and [documentation reports](https://github.com/calinrus-dev/malphas-engine/issues/new/choose) | The first unclear step, your working directory and what you expected to see. |
-| Implement a missing behavior | [Drafts marked “Implementation pending”](https://github.com/calinrus-dev/malphas-engine/pulls?q=is%3Apr+is%3Aopen+draft%3Atrue+in%3Abody+%22Implementation+pending%22) | One failing case from the proposed acceptance checks. |
+| Pick a tracked task or bug | [Open issues](https://github.com/calinrus-dev/malphas-engine/issues) (filtered by area label: `render`, `workbench`, `physics`, `linux`, `windows`, `macos`, `android`) | One failing regression test from the issue's acceptance criteria and a focused PR against `main`. |
 | Reproduce or review a change | [Open PRs](https://github.com/calinrus-dev/malphas-engine/pulls?q=is%3Apr+is%3Aopen) | The tested commit, platform and actual result. A negative result is useful too. |
 | Report a new problem | [Search first](https://github.com/calinrus-dev/malphas-engine/issues?q=is%3Aissue), then [open a report](https://github.com/calinrus-dev/malphas-engine/issues/new/choose) | A small input, one command or click sequence and the observed difference. For private reports follow [SECURITY.md](SECURITY.md). |
 
-**A draft can be a specification or working code.** Read the description, Files changed, recent comments, linked PRs and assignees. A file under `bench/checks/` describes an observable contract. Look for an implementation and a regression test before assuming that work is available.
+**Issues hold plans; PRs hold code.** Open a pull request against `main` once you have an implementation and a test. The repository uses squash-only merges and deletes merged branches automatically.
 
 For example, [buffered input](https://github.com/calinrus-dev/malphas-engine/pull/153) asks whether two consumers can spend the same press. One useful contribution is a test where the first read succeeds, the second fails and the ordinary pressed flag remains visible. [Wide colliders](https://github.com/calinrus-dev/malphas-engine/pull/144) illustrates a different task. Review the implementation by changing the grid size or swapping the order in which bodies are created.
 
@@ -27,14 +26,7 @@ For example, [buffered input](https://github.com/calinrus-dev/malphas-engine/pul
 
 ### Pick the destination
 
-| Situation | Start from | Where the change goes |
-| --- | --- | --- |
-| You own the draft branch or agreed to share it | Latest draft head | Push a normal commit to that branch. The existing PR updates. |
-| You have a fork and the draft branch belongs to this project | Latest draft head | Agree on a small follow-up PR targeting that **head branch**. Link the parent in its description. |
-| The draft lives on another contributor’s fork | Their current head | Coordinate with that owner. Offer a branch or patch, or target their branch in their fork by agreement. |
-| New independent work | Current `main` | One focused PR to `main` when a slot is available. |
-
-Keep at most **three open PRs per base branch**, including drafts. Count against the actual destination. If it is full, work on your branch and share the commit in the thread. A `queue/` branch groups planning drafts. Never merge that branch into `main`. A maintainer refreshes and retargets the parent PR when it is ready for integration.
+Always branch from current `main` and open one focused PR directly against `main` (`<= 600` lines where practical, linking `Closes #N`). Keep at most **three open PRs** at once and do not stack PRs on `queue/` or other feature branches.
 
 ## Send a change from a fork
 

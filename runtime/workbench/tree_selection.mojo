@@ -1,4 +1,5 @@
 """Generation-safe ordered Workbench selection, allocated only on multi-select."""
+from std.memory import OpaquePointer
 
 from abi.host import AllocPagesFn, FreePagesFn
 from ecs.archetype import INVALID_ENTITY

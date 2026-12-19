@@ -14,13 +14,13 @@ from workbench.mesh_sources import object_mesh, floor_target
 from workbench.state import EditorWorldState
 
 
-def lists_kinds(s: EditorWorldState, f: FrameState, text: StringSlice) -> Bool:
+def lists_kinds(s: EditorWorldState, f: FrameState, text: StringSpan) -> Bool:
     var output = Array[UInt8, 4096](fill=0)
     var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(output.unsafe_ptr()))
     var n = ai_serialize_scene_json(s, f, ptr, 4095)
     var expected = text.as_bytes()
-    var found = ascii_contains_ci(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ptr)), n,
-        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(expected.unsafe_ptr())), len(expected))
+    var found = ascii_contains_ci(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr)), n,
+        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(expected.unsafe_ptr())), len(expected))
     _ = output.unsafe_ptr()
     return found
 
@@ -30,10 +30,10 @@ def check_agent_labels(mut s: EditorWorldState, mut f: FrameState, builtin: Bool
         var req = query.as_bytes()
         var result = Array[UInt8, 4096](fill=0)
         var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(result.unsafe_ptr()))
-        var ok = ai_execute_tool_json(s, f, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(req.unsafe_ptr())),
+        var ok = ai_execute_tool_json(s, f, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(req.unsafe_ptr())),
             len(req), ptr, 4095, _test_alloc_pages, _test_free_pages)
         assert_equal(ok, Int32(1))
-        var view = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ptr))
+        var view = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr))
         assert_true(_buf_contains(view, '"name":"Raven Monolith"'))
         assert_true(_buf_contains(view, '"name":"Point Light"'))
         assert_true(_buf_contains(view, '"name":"Camera"'))
@@ -55,7 +55,7 @@ def main() raises:
     def tool(mut s: EditorWorldState, mut f: FrameState, text: String) -> Bool:
         var bytes = text.as_bytes()
         var result = Array[UInt8, 256](fill=0)
-        var ok = ai_execute_tool_json(s, f, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(bytes.unsafe_ptr())),
+        var ok = ai_execute_tool_json(s, f, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(bytes.unsafe_ptr())),
             len(bytes), Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(result.unsafe_ptr())), 255,
             _test_alloc_pages, _test_free_pages)
         _ = result.unsafe_ptr()

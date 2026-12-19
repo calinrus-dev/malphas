@@ -1,3 +1,4 @@
+from std.memory import OpaquePointer
 from std.ffi import external_call
 from std.math import cos, sin
 from std.testing import assert_equal, assert_true, assert_almost_equal, TestSuite
@@ -352,8 +353,8 @@ def _test_free_pages(ptr: OpaquePointer[MutUntrackedOrigin], size_bytes: UInt64)
 
 # Pure in-memory mock file I/O backed by _trk_begin block[64..64+256KiB] (zero disk / zero fopen)
 def _mock_write_file(
-    path_cstr: Pointer[UInt8, ImmutAnyOrigin],
-    data_ptr: OpaquePointer[ImmutAnyOrigin],
+    path_cstr: Pointer[UInt8, ImmAnyOrigin],
+    data_ptr: OpaquePointer[ImmAnyOrigin],
     byte_count: UInt64,
     flags: UInt32,
 ) abi("C") -> Int32:
@@ -363,7 +364,7 @@ def _mock_write_file(
     var blk = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=tr)
     blk[unsafe_offset=4] = byte_count
     var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=tr + 64)
-    var src = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(data_ptr))
+    var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(data_ptr))
     for i in range(Int(byte_count)):
         dst[unsafe_offset=i] = src[unsafe_offset=i]
     _ = path_cstr[unsafe_offset=0]
@@ -372,7 +373,7 @@ def _mock_write_file(
 
 
 def _mock_read_file(
-    path_cstr: Pointer[UInt8, ImmutAnyOrigin],
+    path_cstr: Pointer[UInt8, ImmAnyOrigin],
     out_buf: OpaquePointer[MutUntrackedOrigin],
     max_bytes: UInt64,
     out_size: Pointer[UInt64, MutUntrackedOrigin],
@@ -384,7 +385,7 @@ def _mock_read_file(
     var n = blk[unsafe_offset=4]
     if n == 0 or n > max_bytes:
         return -2
-    var src = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=tr + 64)
+    var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=tr + 64)
     var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(out_buf))
     for i in range(Int(n)):
         dst[unsafe_offset=i] = src[unsafe_offset=i]
@@ -662,7 +663,7 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     state.ecs.cam_target_x = 3.5
     frame.sirius_guiding_enabled = 0
     var path_str = String("/tmp/malphas_test_workbench.mscene\0")
-    var path_ptr = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(path_str.as_bytes().unsafe_ptr()))
+    var path_ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(path_str.as_bytes().unsafe_ptr()))
     assert_equal(scene_save_mscene_path(state, frame, _test_alloc_pages, _test_free_pages, path_ptr), VFS_OK)
 
     # Scramble scene & camera, then Load .mscene back
@@ -687,7 +688,7 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
 
     var rows_arr = Array[TreeRow, 64](fill=TreeRow.empty())
     var rows_p = Pointer[TreeRow, MutUntrackedOrigin](unsafe_from_address=Int(rows_arr.unsafe_ptr()))
-    var empty_s = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.tree_search_buf)))
+    var empty_s = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.tree_search_buf)))
     var n_rows = build_scene_tree_dfs(state.ecs, state.collapsed_bits, empty_s, 0, rows_p, 64)
     assert_equal(n_rows, 9)
     # Verify A1 and A2 appear immediately after A and BEFORE B (true DFS pre-order, not BFS depth buckets!)
@@ -1108,7 +1109,7 @@ def test_ai_scene_tools_panel_maximize_2d_ortho_and_custom_hex() raises:
 
     var q_spawn = String('{"tool":"spawn_entity","prefab":"amber","x":2.5,"y":1.25,"z":-1.0,"scale":1.5}')
     var sb = q_spawn.as_bytes()
-    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(sb.unsafe_ptr())), len(sb), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(sb.unsafe_ptr())), len(sb), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
     assert_equal(state.ecs.alive_entity_count, before_alive + 1)
     var tel_s = ecs_get_telemetry(state.ecs, state.selected_entity_id)
     assert_almost_equal(tel_s.local_x, Float32(2.5), atol=1e-4)
@@ -1116,12 +1117,12 @@ def test_ai_scene_tools_panel_maximize_2d_ortho_and_custom_hex() raises:
 
     var q_mv = String('{"tool":"set_transform","x":-4.0,"y":3.0,"z":0.5}')
     var mb = q_mv.as_bytes()
-    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(mb.unsafe_ptr())), len(mb), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(mb.unsafe_ptr())), len(mb), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
     assert_almost_equal(ecs_get_telemetry(state.ecs, state.selected_entity_id).local_x, Float32(-4.0), atol=1e-4)
 
     var q_2d = String('{"tool":"set_view_mode","mode":"2d"}')
     var b2 = q_2d.as_bytes()
-    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(b2.unsafe_ptr())), len(b2), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(b2.unsafe_ptr())), len(b2), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
     assert_equal(state.view_mode, VIEW_MODE_2D)
 
     # Verify orthographic 2D camera projection puts (pan_x, pan_y, 0) at exact viewport center
@@ -1133,14 +1134,14 @@ def test_ai_scene_tools_panel_maximize_2d_ortho_and_custom_hex() raises:
 
     var q_th = String('{"tool":"set_theme","light":1,"accent_hex":"#FF8822"}')
     var bt = q_th.as_bytes()
-    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(bt.unsafe_ptr())), len(bt), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(bt.unsafe_ptr())), len(bt), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
     assert_true(state.ui_ctx.theme.is_light)
     assert_equal(state.custom_accent_rgba, rgba8(0xFF, 0x88, 0x22))
 
     # AI undo reverts set_transform atomically back to x=2.5
     var q_un = String('{"tool":"undo"}')
     var bu = q_un.as_bytes()
-    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(bu.unsafe_ptr())), len(bu), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(bu.unsafe_ptr())), len(bu), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
     assert_almost_equal(ecs_get_telemetry(state.ecs, state.selected_entity_id).local_x, Float32(2.5), atol=1e-4)
 
     _ = ai_ev[0].kind; _ = max_ev[0].kind; _ = f1_ev[0].kind; _ = res_buf.unsafe_ptr()
@@ -1151,7 +1152,7 @@ def test_ai_scene_tools_panel_maximize_2d_ortho_and_custom_hex() raises:
     _trk_end(trk)
 
 
-def _buf_contains(buf: Pointer[UInt8, ImmutAnyOrigin], needle: StaticString) -> Bool:
+def _buf_contains(buf: Pointer[UInt8, ImmAnyOrigin], needle: StaticString) -> Bool:
     var nb = needle.as_bytes()
     var nlen = len(nb)
     if nlen == 0:
@@ -1189,7 +1190,7 @@ def test_bilingual_command_bus_checkpoints_and_spatial_vision() raises:
 
     var out_buf = Array[UInt8, 4096](fill=0)
     var op = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(out_buf.unsafe_ptr()))
-    var oim = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(out_buf.unsafe_ptr()))
+    var oim = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(out_buf.unsafe_ptr()))
 
     # 1. Human command spawns an entity and sets known position + camera baseline
     var hc = EditorCommand.make(ED_CMD_SPAWN, CMD_SRC_HUMAN)
@@ -1226,13 +1227,13 @@ def test_bilingual_command_bus_checkpoints_and_spatial_vision() raises:
     # 3. writes_locked kill-switch: blocks agent mutations, allows agent read-only & human edits
     state.ai.writes_locked = 1
     var q_blk = StaticString('{"tool":"spawn_entity","prefab":"amber","x":3.0}').as_bytes()
-    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(q_blk.unsafe_ptr())), len(q_blk), op, 4095, _test_alloc_pages, _test_free_pages), Int32(0))
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(q_blk.unsafe_ptr())), len(q_blk), op, 4095, _test_alloc_pages, _test_free_pages), Int32(0))
     assert_true(_buf_contains(oim, "writes_locked"))
     assert_equal(state.ecs.alive_entity_count, pre_agent_alive)
 
     # Read-only spatial_view still succeeds while writes_locked == 1
     var q_sp = StaticString('{"tool":"spatial_view"}').as_bytes()
-    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(q_sp.unsafe_ptr())), len(q_sp), op, 4095, _test_alloc_pages, _test_free_pages), Int32(1))
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(q_sp.unsafe_ptr())), len(q_sp), op, 4095, _test_alloc_pages, _test_free_pages), Int32(1))
     assert_true(_buf_contains(oim, '"ok":true'))
     assert_true(_buf_contains(oim, '"grid":['))
     assert_true(_buf_contains(oim, '"objects":['))
@@ -1313,7 +1314,7 @@ def test_bilingual_command_bus_checkpoints_and_spatial_vision() raises:
 
     # checkpoint_list JSON reports auto:pre-agent, alpha, beta
     var q_cl = StaticString('{"tool":"checkpoint_list"}').as_bytes()
-    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(q_cl.unsafe_ptr())), len(q_cl), op, 4095, _test_alloc_pages, _test_free_pages), Int32(1))
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(q_cl.unsafe_ptr())), len(q_cl), op, 4095, _test_alloc_pages, _test_free_pages), Int32(1))
     assert_true(_buf_contains(oim, "auto:pre-agent"))
     assert_true(_buf_contains(oim, "alpha"))
     assert_true(_buf_contains(oim, "beta"))

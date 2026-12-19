@@ -136,7 +136,7 @@ struct AnimStateMachine(Copyable, Movable):
     def update(
         mut self,
         dt_seconds: Float32,
-        clips: Pointer[AnimClipAsset, ImmutAnyOrigin],
+        clips: Pointer[AnimClipAsset, ImmAnyOrigin],
         clip_count: Int,
     ):
         if self.state_count <= 0 or self.current_state < 0 or self.current_state >= self.state_count:
@@ -178,7 +178,7 @@ struct AnimStateMachine(Copyable, Movable):
 
     def sample_pose(
         self,
-        clips: Pointer[AnimClipAsset, ImmutAnyOrigin],
+        clips: Pointer[AnimClipAsset, ImmAnyOrigin],
         clip_count: Int,
         mut out_pose: PoseBuffer,
     ):

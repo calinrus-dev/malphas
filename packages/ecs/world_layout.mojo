@@ -58,7 +58,7 @@ comptime PREFAB_GOLD_ORB: UInt32 = 11
 
 
 @always_inline
-def fnv1a_64(bytes_ptr: Pointer[UInt8, ImmutAnyOrigin], length: Int) -> UInt64:
+def fnv1a_64(bytes_ptr: Pointer[UInt8, ImmAnyOrigin], length: Int) -> UInt64:
     var h: UInt64 = 14695981039346656037
     for i in range(length):
         h ^= UInt64(bytes_ptr[unsafe_offset=i])

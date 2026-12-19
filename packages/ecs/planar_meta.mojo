@@ -276,7 +276,7 @@ def ecs_arch_planar_view[T: AnyType](arch: Archetype, slab_addr: UInt64, comp_id
 # =========================================================================
 # Compile-Time Reflection Engine (`std.reflection.reflect`)
 # =========================================================================
-def _name_contains_cold(s: StringSlice) -> Bool:
+def _name_contains_cold(s: StringSpan) -> Bool:
     var b = s.as_bytes()
     var n = len(b)
     if n < 6:
@@ -294,7 +294,7 @@ def _name_contains_cold(s: StringSlice) -> Bool:
     return False
 
 
-def _name_contains_ptr_or_str(s: StringSlice) -> Bool:
+def _name_contains_ptr_or_str(s: StringSpan) -> Bool:
     var b = s.as_bytes()
     var n = len(b)
     if n < 6:
@@ -437,7 +437,7 @@ def _is_planar_eligible[T: AnyType]() -> Bool:
     return _all_scalar_pod_leaves[T]()
 
 
-def _fnv_slice(h_in: UInt64, s: StringSlice) -> UInt64:
+def _fnv_slice(h_in: UInt64, s: StringSpan) -> UInt64:
     var h = h_in
     var b = s.as_bytes()
     for i in range(len(b)):
@@ -523,7 +523,7 @@ def _set_byte_24(mut w0: UInt64, mut w1: UInt64, mut w2: UInt64, idx: Int, ch: U
 
 def _append_path_24(
     w0: UInt64, w1: UInt64, w2: UInt64, nlen: UInt8,
-    seg: StringSlice,
+    seg: StringSpan,
     mut ow0: UInt64, mut ow1: UInt64, mut ow2: UInt64, mut olen: UInt8,
 ):
     ow0 = w0; ow1 = w1; ow2 = w2
@@ -556,7 +556,7 @@ def _fnv_packed_24(w0: UInt64, w1: UInt64, w2: UInt64, nlen: UInt8) -> UInt64:
     return h
 
 
-def _ui_hint_flags_for_leaf(dtype: UInt8, seg: StringSlice) -> UInt32:
+def _ui_hint_flags_for_leaf(dtype: UInt8, seg: StringSpan) -> UInt32:
     var fl: UInt32 = 0
     if dtype == DTYPE_BOOL:
         fl |= FIELD_FLAG_UI_CHECKBOX
@@ -596,7 +596,7 @@ def _emit_field_descs_rec[T: AnyType](
     pw1: UInt64,
     pw2: UInt64,
     plen: UInt8,
-    last_seg: StringSlice,
+    last_seg: StringSpan,
     mut cursor: Int,
 ):
     comptime if _is_leaf_node[T]():

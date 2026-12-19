@@ -39,6 +39,7 @@ CONSUMER_SMOKE_MOJO = """\"\"\"Out-of-tree consumer smoke test using ONLY precom
 
 from std.collections import List
 from std.ffi import external_call
+from std.memory import OpaquePointer
 from math import Vec3f, Quat, TILE_WIDTH, verify_xform_layouts
 from vfs import MpakReader, MpakSlice, VFS_OK, mpak_open, mpak_read_slice, verify_vfs_layouts
 from input import InputActionMap, verify_input_layouts
@@ -112,7 +113,7 @@ def main() raises:
     var rd = external_call["fread", Int](buf, Int(1), Int(sz), fp)
     _ = external_call["fclose", Int32](fp)
     var rdr = MpakReader.empty()
-    if mpak_open(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=buf), UInt64(rd), rdr) != VFS_OK:
+    if mpak_open(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=buf), UInt64(rd), rdr) != VFS_OK:
         raise Error("mpak_open failed on bundled showcase.mpak")
     var sl = MpakSlice.empty()
     if mpak_read_slice(rdr, "mesh/0.mmesh", sl) != VFS_OK or sl.size < 64:

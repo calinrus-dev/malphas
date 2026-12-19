@@ -16,14 +16,14 @@ from workbench.state import EditorWorldState
 
 
 def _check(
-    mut state: EditorWorldState, mut frame: FrameState, request: StringSlice, expected: StaticString,
+    mut state: EditorWorldState, mut frame: FrameState, request: StringSpan, expected: StaticString,
     ok: Int32 = 1, cap: Int = 4095, absent: StaticString = "",
 ) raises:
     var bytes = request.as_bytes()
     var output = Array[UInt8, 4096](fill=0x5A)
     var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(output.unsafe_ptr()))
     var result = ai_execute_tool_json(state, frame,
-        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(bytes.unsafe_ptr())), len(bytes), ptr, cap,
+        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(bytes.unsafe_ptr())), len(bytes), ptr, cap,
         _test_alloc_pages, _test_free_pages)
     assert_equal(result, ok)
     var size = 0
@@ -32,7 +32,7 @@ def _check(
     assert_true(size > 0 and size < cap and size <= 4093)
     assert_equal(ptr[unsafe_offset=size - 1], UInt8(125))
     assert_equal(ptr[unsafe_offset=cap], UInt8(0x5A))
-    var view = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ptr))
+    var view = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr))
     assert_true(_buf_contains(view, expected))
     if len(absent.as_bytes()) > 0:
         assert_true(not _buf_contains(view, absent))

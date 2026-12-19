@@ -1,3 +1,4 @@
+from std.memory import OpaquePointer
 from abi.host import AllocPagesFn, FrameState, FreePagesFn, HostIoTable
 from audio import audio_trigger_modal_impact
 from ecs.archetype import ENTITY_FLAG_POSITION_SYNCED, INVALID_ENTITY, entity_index, make_entity_id
@@ -74,7 +75,7 @@ def scene_path(state: EditorWorldState) -> Array[UInt8, 40]:
     if state.document.name_len == 0:
         fmt_str(ptr, n, 31, "scene")
     else:
-        fmt_bytes(ptr, n, 31, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.document.name))), Int(state.document.name_len))
+        fmt_bytes(ptr, n, 31, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.document.name))), Int(state.document.name_len))
     fmt_str(ptr, n, 39, ".mscene")
     return path^
 
@@ -159,11 +160,11 @@ def _step_impacts(mut state: EditorWorldState, dt_sec: Float32):
     # index the previous tick's contact partners before physics overwrites them.
     var n = state.physics.high_water
     var prev = Int(state.physics.stats.contact_count)
-    var pairs = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(state.pie_snapshot_ptr))
     var contacts = state.physics.contacts_ptr()
-    if UInt64((n + 2 * prev) * 4) > state.pie_snapshot_cap:
+    if n <= 0 or state.pie_snapshot_ptr == 0 or UInt64((n + 2 * prev) * 4) > state.pie_snapshot_cap:
         prev = 0
     if prev > 0:
+        var pairs = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(state.pie_snapshot_ptr))
         for i in range(n):
             pairs[unsafe_offset=i] = 0
         for i in range(prev):
@@ -185,6 +186,7 @@ def _step_impacts(mut state: EditorWorldState, dt_sec: Float32):
         if c.normal_impulse <= 0 or ((flags[unsafe_offset=a] | flags[unsafe_offset=b]) & BODY_FLAG_TRIGGER) != 0:
             continue
         if prev > 0:
+            var pairs = Pointer[UInt32, ImmUntrackedOrigin](unsafe_from_address=Int(state.pie_snapshot_ptr))
             var edge = Int(pairs[unsafe_offset=(a + b) % n])
             while edge != 0 and pairs[unsafe_offset=edge] != UInt32(min(a, b)):
                 edge = Int(pairs[unsafe_offset=edge + 1])
@@ -508,7 +510,7 @@ def scene_save_mscene_path(
     frame: FrameState,
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
-    path_cstr: Pointer[UInt8, ImmutAnyOrigin],
+    path_cstr: Pointer[UInt8, ImmAnyOrigin],
     recovery: Bool = False,
     create_only: Bool = False,
 ) -> Int32:
@@ -516,7 +518,7 @@ def scene_save_mscene_path(
     if frame.io_table_ptr == 0:
         editor_set_status(state, "Save failed: no HostIoTable", LOG_ERR)
         return VFS_ERR_NULL
-    var io_tbl = Pointer[HostIoTable, ImmutAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
+    var io_tbl = Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
 
     # A Save command may run before the next frame propagates a parent's transform.
     _ = ecs_propagate_waves(state.ecs, True)
@@ -571,11 +573,11 @@ def scene_save_mscene_path(
     state.document.guiding = frame.sirius_guiding_enabled
     var sirius_flags = state.document.flags()
 
-    var s_opt = Optional[Pointer[MsceneSchemaEntry, ImmutAnyOrigin]](
-        Pointer[MsceneSchemaEntry, ImmutAnyOrigin](unsafe_from_address=Int(schema_mem.value()))
+    var s_opt = Optional[Pointer[MsceneSchemaEntry, ImmAnyOrigin]](
+        Pointer[MsceneSchemaEntry, ImmAnyOrigin](unsafe_from_address=Int(schema_mem.value()))
     ) if s_cnt > 0 else None
-    var p_opt = Optional[Pointer[UInt8, ImmutAnyOrigin]](
-        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(snap_ptr))
+    var p_opt = Optional[Pointer[UInt8, ImmAnyOrigin]](
+        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(snap_ptr))
     )
     var rc = mscene_save_io(
         io_tbl.write_file_fn, alloc_fn, free_fn, path_cstr,
@@ -597,14 +599,14 @@ def scene_load_mscene_path(
     mut frame: FrameState,
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
-    path_cstr: Pointer[UInt8, ImmutAnyOrigin],
+    path_cstr: Pointer[UInt8, ImmAnyOrigin],
     recovery: Bool = False,
 ) -> Int32:
     """Loads binary .mscene via HostIoTable, restoring exact ECS handles, camera, and Sirius flags."""
     if frame.io_table_ptr == 0:
         editor_set_status(state, "Load failed: no HostIoTable", LOG_ERR)
         return VFS_ERR_NULL
-    var io_tbl = Pointer[HostIoTable, ImmutAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
+    var io_tbl = Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
 
     var view = MsceneView.empty()
     var alloc_ptr: UInt64 = 0
@@ -671,7 +673,7 @@ def scene_save_default(
     var p = document_path(state)
     var rc = scene_save_mscene_path(
         state, frame, alloc_fn, free_fn,
-        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p.unsafe_ptr())), create_only=create_only,
+        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p.unsafe_ptr())), create_only=create_only,
     )
     _ = p.unsafe_ptr()
     return rc
@@ -686,14 +688,14 @@ def scene_load_default(
     var p = document_path(state)
     var rc = scene_load_mscene_path(
         state, frame, alloc_fn, free_fn,
-        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p.unsafe_ptr())),
+        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p.unsafe_ptr())),
     )
     _ = p.unsafe_ptr()
     return rc
 
 def document_path(state: EditorWorldState) -> Array[UInt8, 304]:
     var file = scene_path(state)
-    var leaf = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(file.unsafe_ptr()))
+    var leaf = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(file.unsafe_ptr()))
     var n = 0
     while n < 39 and leaf[unsafe_offset=n] != 0: n += 1
     var path = state.document.project.path(leaf, n)
@@ -705,7 +707,7 @@ def open_project(
     mut state: EditorWorldState, mut frame: FrameState, length: Int, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ) -> Bool:
     var project = ProjectSpec.empty()
-    var request = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.project_request)))
+    var request = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.project_request)))
     if not read_project(project, frame.io_table_ptr, request, length):
         editor_set_status(state, "Cannot read malphas.project or unsupported schema", LOG_WARN)
         return False

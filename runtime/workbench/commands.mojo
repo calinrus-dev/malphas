@@ -461,12 +461,12 @@ def editor_dispatch_command(
                 continue
             if fd.dtype_code == DTYPE_F32:
                 var value = numeric_default(cid, ids, fd)
-                if Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(addr))[] != value:
+                if Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(addr))[] != value:
                     changed |= inspector_write_field_f32(state.ecs, eid, cid, i, value, resetting_section=True)
             elif cid == ids.light_cid and i == 11:
                 changed |= write_light_flag(state.ecs, eid, cid, LIGHT_FLAG_ENABLED, 1)
                 changed |= write_light_flag(state.ecs, eid, cid, LIGHT_FLAG_CAST_SHADOWS, 1)
-            elif options > 0 and Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(addr))[] < UInt32(options):
+            elif options > 0 and Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(addr))[] < UInt32(options):
                 changed |= write_choice(state.ecs, eid, cid, i, choice_default(cid, ids))
         if not changed:
             return CommandResult.fail()
@@ -672,7 +672,7 @@ def editor_dispatch_command(
         var tbuf = cmd.tag
         var cid = checkpoint_save_named(
             state.checkpoints, state.ecs, state.selected_entity_id, state.view_mode, state.now_s,
-            Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=tbuf))), tlen,
+            Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=tbuf))), tlen,
             alloc_fn, free_fn,
         )
         _ = tbuf[0]
@@ -749,7 +749,7 @@ def editor_dispatch_command(
     if cmd.kind == CMD_AUDIO_BAKE_FDTD:
         var aud_tbl_ptr: UInt64 = 0
         if frame.io_table_ptr != 0:
-            aud_tbl_ptr = Pointer[HostIoTable, ImmutAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[].audio_table_ptr
+            aud_tbl_ptr = Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[].audio_table_ptr
         var steps = Int(cmd.arg0) if cmd.arg0 >= 64 and cmd.arg0 <= 2048 else 512
         var brc = audio_bake_room_fdtd(state.audio, alloc_fn, free_fn, aud_tbl_ptr, 48, 48, 1, 24000, steps)
         if brc != 0:

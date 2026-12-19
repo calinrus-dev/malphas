@@ -1,4 +1,5 @@
 """Lazy unfragmented (IsA, Prefab) instantiation and O(1) inherited component resolution."""
+from std.memory import OpaquePointer
 
 from std.bit import count_trailing_zeros
 from ecs.types import AllocPagesFn, FreePagesFn

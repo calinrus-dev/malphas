@@ -1,3 +1,4 @@
+from std.memory import OpaquePointer
 from std.math import sqrt
 from std.sys import size_of
 from std.utils.numerics import isfinite
@@ -74,7 +75,7 @@ def _make_player_input_map() -> InputActionMap:
 def _register_player_schema(host: Pointer[HostTable, MutUntrackedOrigin]) -> Int32:
     var schema = ComponentSchema(ECS_WORLD_SCHEMA_HASH, 1, UInt32(size_of[PlayerWorldState]()), 64, 1, 0)
     var sref = Pointer(to=schema)
-    var rc = host[].register_schema_fn(OpaquePointer[ImmutAnyOrigin](unsafe_from_address=Int(sref)), 1)
+    var rc = host[].register_schema_fn(OpaquePointer[ImmAnyOrigin](unsafe_from_address=Int(sref)), 1)
     return -4 if sref[].schema_hash == 0 else rc
 
 
@@ -154,7 +155,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
         dt = 0.0
     wp[].input_map.begin_frame(dt, fp[].key_modifiers)
     if fp[].input_count > 0 and fp[].input_events_ptr != 0:
-        var raw_ptr = Pointer[RawInputEvent, ImmutAnyOrigin](unsafe_from_address=Int(fp[].input_events_ptr))
+        var raw_ptr = Pointer[RawInputEvent, ImmAnyOrigin](unsafe_from_address=Int(fp[].input_events_ptr))
         wp[].input_map.ingest_events(raw_ptr, min(Int(fp[].input_count), 64))
     wp[].input_map.evaluate(dt)
 

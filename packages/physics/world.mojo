@@ -1,4 +1,5 @@
 """64B-aligned Planar SoA PhysicsWorld storage, lifecycle, and zero-write sleeping ECS sync."""
+from std.memory import OpaquePointer
 
 from std.math import floor
 from std.sys import size_of
@@ -643,11 +644,11 @@ def physics_is_sleeping(world: PhysicsWorld, handle: UInt64) -> Bool:
 
 def physics_sync_from_soa(
     mut world: PhysicsWorld,
-    handles: Pointer[UInt64, ImmutAnyOrigin],
-    src_px: Pointer[Float32, ImmutAnyOrigin],
-    src_py: Pointer[Float32, ImmutAnyOrigin],
-    src_pz: Pointer[Float32, ImmutAnyOrigin],
-    dirty_bits: Pointer[UInt64, ImmutAnyOrigin],
+    handles: Pointer[UInt64, ImmAnyOrigin],
+    src_px: Pointer[Float32, ImmAnyOrigin],
+    src_py: Pointer[Float32, ImmAnyOrigin],
+    src_pz: Pointer[Float32, ImmAnyOrigin],
+    dirty_bits: Pointer[UInt64, ImmAnyOrigin],
     count: Int,
 ) -> Int:
     """Bulk-pushes dirty ECS/caller SoA positions into physics bodies (skips clean entries)."""
@@ -677,7 +678,7 @@ def physics_sync_from_soa(
 
 def physics_sync_to_soa(
     mut world: PhysicsWorld,
-    handles: Pointer[UInt64, ImmutAnyOrigin],
+    handles: Pointer[UInt64, ImmAnyOrigin],
     dst_px: Pointer[Float32, MutUntrackedOrigin],
     dst_py: Pointer[Float32, MutUntrackedOrigin],
     dst_pz: Pointer[Float32, MutUntrackedOrigin],

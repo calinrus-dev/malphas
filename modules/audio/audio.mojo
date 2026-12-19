@@ -5,6 +5,7 @@ Integrates `phx_audio` (First-Order Ambisonics, Woodworth ITD + HRTF Binaural De
 and ITU-R BS.1770-4 4x True-Peak Limiting) directly over Malphas PAL page allocations
 and the 64-byte `MalphasAudioTable` C11 ABI. Zero heap allocations after init.
 """
+from std.memory import OpaquePointer
 
 from std.math import ceil, cos, exp, sin, sqrt
 from std.sys import size_of
@@ -325,7 +326,7 @@ def _calibrate_probe_from_ir(mut world: MalphasAudioWorld, sample_rate: Int, num
     """Extracts physical early reflections and RT60 decay from baked FDTD room impulse response."""
     if world.ir_buf_addr == 0 or num_steps < 32 or sample_rate <= 0:
         return
-    var ir = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=world.ir_buf_addr)
+    var ir = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=world.ir_buf_addr)
     var total_e: Float64 = 0.0
     var early_e: Float64 = 0.0
     var early_lim = min(num_steps, max(16, (sample_rate * 25) // 1000))
@@ -422,15 +423,15 @@ def audio_bake_room_fdtd(
                 UInt32(rx), UInt32(ry), UInt32(rz),
                 Float32(dx), Float32(343.0), UInt32(1), UInt32(0),
             )
-            var tbl = Pointer[AudioTable, ImmutAnyOrigin](unsafe_from_address=Int(audio_tbl_ptr))[]
+            var tbl = Pointer[AudioTable, ImmAnyOrigin](unsafe_from_address=Int(audio_tbl_ptr))[]
             var ir_ptr = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=world.ir_buf_addr)
-            var vox_opt = Optional[Pointer[UInt8, ImmutAnyOrigin]](
-                Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(vox_mem.value()))
+            var vox_opt = Optional[Pointer[UInt8, ImmAnyOrigin]](
+                Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(vox_mem.value()))
             )
             var d_ref = Pointer(to=desc)
             var g_rc = tbl.bake_fdtd_ir(
                 tbl.ctx,
-                OpaquePointer[ImmutAnyOrigin](unsafe_from_address=Int(d_ref)),
+                OpaquePointer[ImmAnyOrigin](unsafe_from_address=Int(d_ref)),
                 vox_opt,
                 ir_ptr,
             )
@@ -490,7 +491,7 @@ def _encode_modal_bank(
     world.spatial.foa.encode_source_add(
         world.scratch_mono_addr, n, dx * inv_d, dy * inv_d, dz * inv_d, att
     )
-    var sm = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=world.scratch_mono_addr)
+    var sm = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=world.scratch_mono_addr)
     var a32 = Float32(att)
     for i in range(n):
         er_feed[unsafe_offset=i] = sanitize_f32_scalar(er_feed[unsafe_offset=i] + sm[unsafe_offset=i] * a32)
@@ -652,10 +653,10 @@ def audio_tick_host(
     """Opens PAL hardware stream on demand, tops up the wait-free SPSC ring, and refreshes telemetry."""
     if world.enabled == 0 or world.arena_base == 0 or frame.io_table_ptr == 0:
         return 0
-    var io_tbl = Pointer[HostIoTable, ImmutAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
+    var io_tbl = Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
     if io_tbl.audio_table_ptr == 0:
         return 0
-    var tbl = Pointer[AudioTable, ImmutAnyOrigin](unsafe_from_address=Int(io_tbl.audio_table_ptr))[]
+    var tbl = Pointer[AudioTable, ImmAnyOrigin](unsafe_from_address=Int(io_tbl.audio_table_ptr))[]
 
     # Freeze voices for any pause length. Reopening discards queued PCM and primes a fresh ring.
     if paused:
@@ -690,7 +691,7 @@ def audio_tick_host(
             break
         var p = tbl.push_pcm(
             tbl.ctx,
-            Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=world.interleaved_addr),
+            Pointer[Float32, ImmAnyOrigin](unsafe_from_address=world.interleaved_addr),
             UInt32(blk_n),
         )
         pushed_total += p

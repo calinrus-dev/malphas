@@ -38,7 +38,7 @@ def _hex(mut ctx: UiContext, rect: UiRect, rgba: UInt32, ink: UInt32):
     var buf = Array[UInt8, 8](fill=0)
     var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
     var n = ui_format_hex_color(rgba, ptr, 8)
-    ui_label_bytes(ctx, rect, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ptr)),
+    ui_label_bytes(ctx, rect, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr)),
                    n, ink, ctx.theme.font_md, False, True)
     _ = buf.unsafe_ptr()
 
@@ -102,7 +102,7 @@ def _number(mut ctx: UiContext, rect: UiRect, value: Float32, digits: Int):
     var buf = Array[UInt8, 24](fill=0)
     var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
     var n = ui_format_f32_into(value, digits, ptr, 24)
-    ui_label_bytes(ctx, rect, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ptr)),
+    ui_label_bytes(ctx, rect, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr)),
                    n, ctx.theme.text_primary, ctx.theme.font_md, True)
     _ = buf.unsafe_ptr()
 
@@ -143,7 +143,7 @@ def _edit_hex(mut state: EditorWorldState, rect: UiRect):
     var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.inspector_input.picker.hex_buf)))
     var result = ui_text_input(state.ui_ctx, ui_id("color_hex"), rect, ptr, state.inspector_input.picker.hex_len, 16, String("#RRGGBB"))
     if result.changed or result.committed:
-        var bytes = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ptr))
+        var bytes = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr))
         var length = Int(state.inspector_input.picker.hex_len)
         var parsed: UInt32 = 0
         state.inspector_input.invalid_hex = length > 7 or not ui_parse_hex_color(bytes, length, parsed)

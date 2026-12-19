@@ -92,7 +92,7 @@ def write_light_flag(mut world: EcsWorld, eid: UInt64, cid: Int, bit: UInt32, en
     var addr = ecs_get_planar_leaf_ptr(world, eid, cid, 11)
     if addr == 0:
         return False
-    var flags = Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(addr))[]
+    var flags = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(addr))[]
     return write_choice(world, eid, cid, 11, (flags | bit) if enabled == 1 else (flags & ~bit))
 
 
@@ -263,7 +263,7 @@ def inspector_write_field_f32(
                 var other_addr = ecs_get_planar_leaf_ptr(world, eid, comp_id, other_idx)
                 if other_addr == 0:
                     return False
-                var other = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(other_addr))[]
+                var other = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(other_addr))[]
                 var near = new_val if field_idx == 2 else other
                 var far = new_val if field_idx == 3 else other
                 if not (near < far):
@@ -272,7 +272,7 @@ def inspector_write_field_f32(
             if field_idx == 9 or field_idx == 10:
                 # Angles increase as their cosines decrease. Guard raw field commands too.
                 var other_addr = ecs_get_planar_leaf_ptr(world, eid, comp_id, 10 if field_idx == 9 else 9)
-                var other = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(other_addr))[]
+                var other = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(other_addr))[]
                 if (field_idx == 9 and new_val <= other) or (field_idx == 10 and new_val >= other):
                     return False
             if 6 <= field_idx <= 8:
@@ -282,7 +282,7 @@ def inspector_write_field_f32(
                     var part = new_val
                     if axis != field_idx:
                         var p = ecs_get_planar_leaf_ptr(world, eid, comp_id, axis)
-                        part = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(p))[]
+                        part = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(p))[]
                     length_sq += part * part
                 if length_sq < 1e-10:
                     return False

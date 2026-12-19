@@ -23,7 +23,7 @@ Malphas is a game engine in development. Build a scene in **Malphas Workbench**,
 
 ## Quick Start
 
-Use a Linux x86-64 checkout for this walkthrough. Install Git, Python 3.11 or later and [Pixi](https://pixi.sh/). Start with an asset check that needs neither a window nor a GPU. The workspace requires Mojo 1.2.0 or later. [pixi.lock](pixi.lock) selects the exact compiler used for the build.
+Use a Linux x86-64 checkout for this walkthrough. Install Git, Python 3.11 or later and [Pixi](https://pixi.sh/). Start with an asset check that needs neither a window nor a GPU. The workspace requires Mojo 1.3.0 or later. [pixi.lock](pixi.lock) selects the exact compiler used for the build.
 
 ```bash
 git clone --recurse-submodules https://github.com/calinrus-dev/malphas-engine.git
@@ -169,7 +169,7 @@ A Player host owns one world per frame state. For a fresh start, call `malphas_s
 
 ## Contributing & License
 
-Start with [the contribution guide](CONTRIBUTING.md). You can reproduce a bug, improve instructions, review a change or [pick a draft that needs implementation](https://github.com/calinrus-dev/malphas-engine/pulls?q=is%3Apr+is%3Aopen+draft%3Atrue+in%3Abody+%22Implementation+pending%22). Coordinate in the existing thread. [The first checks](CONTRIBUTING.md#choose-a-check) run with Python alone. AI agents should read [AGENTS.md](AGENTS.md) before editing.
+Start with [the contribution guide](CONTRIBUTING.md) and [open issues](https://github.com/calinrus-dev/malphas-engine/issues). You can reproduce a bug, improve instructions, review a change, or implement a tracked issue against `main`. [The first checks](CONTRIBUTING.md#choose-a-check) run with Python alone. AI agents should read [AGENTS.md](AGENTS.md) before editing. See [the Mojo 1.3.0 migration guide](docs/MOJO_1_3_MIGRATION.md) for compiler details.
 
 Dual-licensed under either **MIT** ([`LICENSE-MIT`](LICENSE-MIT)) or **Apache-2.0** ([`LICENSE-APACHE`](LICENSE-APACHE)), at your option.
 

@@ -69,12 +69,12 @@ def test_skeleton_ibm_skinning_and_curves() raises:
     var keys = Array[ScalarKeyframe, 2](fill=ScalarKeyframe(0.0, 0.0, 0.0, 0.0))
     keys[1] = ScalarKeyframe(1.0, 10.0, 0.0, 0.0)
     var mid_lin = eval_scalar_curve(
-        Pointer[ScalarKeyframe, ImmutAnyOrigin](unsafe_from_address=Int(keys.unsafe_ptr())),
+        Pointer[ScalarKeyframe, ImmAnyOrigin](unsafe_from_address=Int(keys.unsafe_ptr())),
         2, 0.5, CURVE_LINEAR, WRAP_LOOP,
     )
     assert_almost_equal(mid_lin, Float32(5.0), atol=1e-4)
     var mid_herm = eval_scalar_curve(
-        Pointer[ScalarKeyframe, ImmutAnyOrigin](unsafe_from_address=Int(keys.unsafe_ptr())),
+        Pointer[ScalarKeyframe, ImmAnyOrigin](unsafe_from_address=Int(keys.unsafe_ptr())),
         2, 0.5, CURVE_CUBIC_HERMITE, WRAP_LOOP,
     )
     assert_almost_equal(mid_herm, Float32(5.0), atol=1e-4)
@@ -136,12 +136,12 @@ def test_blend_masks_additive_root_motion_and_fsm() raises:
     var s_aim = fsm.add_state(1, 1.0, True)
     _ = fsm.add_transition(s_walk, s_aim, 42, 0.2)
     fsm.trigger(42)
-    fsm.update(0.05, Pointer[AnimClipAsset, ImmutAnyOrigin](unsafe_from_address=Int(clips.unsafe_ptr())), 2)
-    fsm.update(0.10, Pointer[AnimClipAsset, ImmutAnyOrigin](unsafe_from_address=Int(clips.unsafe_ptr())), 2)
+    fsm.update(0.05, Pointer[AnimClipAsset, ImmAnyOrigin](unsafe_from_address=Int(clips.unsafe_ptr())), 2)
+    fsm.update(0.10, Pointer[AnimClipAsset, ImmAnyOrigin](unsafe_from_address=Int(clips.unsafe_ptr())), 2)
     assert_equal(fsm.current_state, s_aim)
     assert_true(fsm.is_blending())
     var pfsm = PoseBuffer(4)
-    fsm.sample_pose(Pointer[AnimClipAsset, ImmutAnyOrigin](unsafe_from_address=Int(clips.unsafe_ptr())), 2, pfsm)
+    fsm.sample_pose(Pointer[AnimClipAsset, ImmAnyOrigin](unsafe_from_address=Int(clips.unsafe_ptr())), 2, pfsm)
     assert_almost_equal(pfsm.get_bone(2).pos.x, Float32(1.0), atol=1e-3)
 
 
@@ -152,7 +152,7 @@ def test_state_looping_on_shared_clip() raises:
         var clip = AnimClipAsset.empty()
         assert_true(anim_clip_init_in_buffer(clip, Int(buf.unsafe_ptr()), UInt64(len(buf)), 1, 2, 1.0, clip_loops))
         assert_true(anim_clip_set_keyframe(clip, 1, 0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 1.0))
-        var clips = Pointer[AnimClipAsset, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=clip)))
+        var clips = Pointer[AnimClipAsset, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=clip)))
         for state_loops in [False, True]:
             var fsm = AnimStateMachine()
             _ = fsm.add_state(0, looping=state_loops)

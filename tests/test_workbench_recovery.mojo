@@ -88,7 +88,7 @@ def main() raises:
     var frame = _make_empty_frame()
     var io = HostIoTable(_mock_read_file, _mock_write_file, 0, 0)
     var path = String("test-recovery.mscene\0")
-    var ptr = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(path.as_bytes().unsafe_ptr()))
+    var ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(path.as_bytes().unsafe_ptr()))
     var session = RecoverySession()
     assert_true(not session.due(state, 1))
     var eid = state.selected_entity_id

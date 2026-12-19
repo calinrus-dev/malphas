@@ -24,7 +24,7 @@ from workbench.commands import (
 from workbench.state import EditorWorldState
 
 
-def check_draw_slots(mut frame: FrameState, draws: Pointer[SurfaceDraw, ImmutAnyOrigin]) raises:
+def check_draw_slots(mut frame: FrameState, draws: Pointer[SurfaceDraw, ImmAnyOrigin]) raises:
     var s = EditorWorldState()
     assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
     def run(mut state: EditorWorldState, mut f: FrameState, cmd: EditorCommand) raises:
@@ -98,7 +98,7 @@ def main() raises:
             assert_equal(dst[unsafe_offset=i].albedo_r, prev if action == CMD_UNDO else edit.f0)
             assert_equal(dst[unsafe_offset=j].albedo_r, Float32(0.78))
     var cid = UInt32(rhi_lookup_scene_comp_ids(state.ecs).material_cid)
-    var fields = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(dst) + i * 48)
+    var fields = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(dst) + i * 48)
     var edit_field = EditorCommand.make(CMD_SET_FIELD_F32, CMD_SRC_AGENT)
     edit_field.entity_id = first
     edit_field.arg0 = cid
@@ -124,7 +124,7 @@ def main() raises:
     var defaults = PbrMaterial.default_dielectric()
     for field in range(12):
         assert_equal(fields[unsafe_offset=field], Pointer(to=defaults).unsafe_bitcast[Float32]()[unsafe_offset=field])
-    var draws = Pointer[SurfaceDraw, ImmutAnyOrigin](unsafe_from_address=Int(buffer) + SURFACE_DRAW_OFFSET)
+    var draws = Pointer[SurfaceDraw, ImmAnyOrigin](unsafe_from_address=Int(buffer) + SURFACE_DRAW_OFFSET)
     var attach = EditorCommand.make(CMD_ATTACH_SCENE_COMP)
     attach.entity_id = first
     attach.arg0 = 6
@@ -164,7 +164,7 @@ def main() raises:
     def tool(mut s: EditorWorldState, mut f: FrameState, text: String) -> Bool:
         var bytes = text.as_bytes()
         var result = Array[UInt8, 256](fill=0)
-        var ok = ai_execute_tool_json(s, f, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(bytes.unsafe_ptr())),
+        var ok = ai_execute_tool_json(s, f, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(bytes.unsafe_ptr())),
             len(bytes), Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(result.unsafe_ptr())), 255,
             _test_alloc_pages, _test_free_pages)
         _ = result.unsafe_ptr()

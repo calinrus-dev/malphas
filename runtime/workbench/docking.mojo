@@ -596,8 +596,8 @@ def draw_console_panel(
         for i in range(n):
             var line = editor_log_at(state, i)
             if ascii_contains_ci(
-                Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=line.text))), Int(line.length),
-                Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(qp)), Int(state.log_query_len),
+                Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=line.text))), Int(line.length),
+                Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(qp)), Int(state.log_query_len),
             ):
                 indices[hits] = i
                 hits += 1
@@ -615,7 +615,7 @@ def draw_console_panel(
     else:
         fmt_u64(cp, cn, 32, UInt64(n)); fmt_str(cp, cn, 32, " events")
     if rect.x1() - tx > (th.scaled(238.0) if state.bottom_tab == BOTTOM_TAB_ASSETS else th.scaled(116.0)):
-        ui_label_bytes(state.ui_ctx, UiRect(tx, rect.y, th.scaled(220.0), hdr_h), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(cp)), cn, th.text_muted, th.font_sm)
+        ui_label_bytes(state.ui_ctx, UiRect(tx, rect.y, th.scaled(220.0), hdr_h), Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(cp)), cn, th.text_muted, th.font_sm)
     _ = cbuf.unsafe_ptr()
 
     var bsz = th.scaled(22.0)
@@ -658,7 +658,7 @@ def draw_console_panel(
         fmt_f32(tp, tn, 24, ln.time_s, 2); fmt_str(tp, tn, 24, "s")
         var t_x = r.x + ds + pad
         var t_w = th.scaled(64.0)
-        ui_label_bytes(state.ui_ctx, UiRect(t_x, r.y, t_w, r.h), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(tp)), tn, th.text_muted, th.font_sm, True, False)
+        ui_label_bytes(state.ui_ctx, UiRect(t_x, r.y, t_w, r.h), Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(tp)), tn, th.text_muted, th.font_sm, True, False)
         _ = tbuf.unsafe_ptr()
         var lvl = String("ERR") if ln.level == LOG_ERR else (String("WARN") if ln.level == LOG_WARN else String("INFO"))
         var l_x = t_x + t_w + pad
@@ -666,7 +666,7 @@ def draw_console_panel(
         var m_x = l_x + th.scaled(40.0)
         ui_label_bytes(
             state.ui_ctx, UiRect(m_x, r.y, max(r.x1() - m_x, Float32(0.0)), r.h),
-            Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=ln.text))), Int(ln.length),
+            Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=ln.text))), Int(ln.length),
             th.text_primary, th.font_sm,
         )
     if last_vis < n:
@@ -748,7 +748,7 @@ def draw_status_bar(
     fmt_str(sp, sn, 128, "   ")
     fmt_str(sp, sn, 128, "3D" if state.view_mode == VIEW_MODE_3D else ("2D" if state.view_mode == VIEW_MODE_2D else "UI"))
     if frame.gpu_telemetry_ptr != 0:
-        var gt = Pointer[GpuTelemetry, ImmutAnyOrigin](unsafe_from_address=Int(frame.gpu_telemetry_ptr))[]
+        var gt = Pointer[GpuTelemetry, ImmAnyOrigin](unsafe_from_address=Int(frame.gpu_telemetry_ptr))[]
         if gt.telemetry_valid != 0:
             fmt_str(sp, sn, 128, "   "); fmt_f32(sp, sn, 128, gt.total_gpu_us * Float32(0.001), 2); fmt_str(sp, sn, 128, "ms ")
             fmt_str(sp, sn, 128, "RT-1" if gt.rt_enabled != 0 else "T0")
@@ -763,7 +763,7 @@ def draw_status_bar(
     fmt_str(sp, sn, 128, "   R"); fmt_u64(sp, sn, 128, UInt64(state.reload_count))
 
     var stat_w = rect.x1() - th.pad_md - right_msg_w - x - pad * 2
-    var stats = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(sp))
+    var stats = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(sp))
     # Drop whole counters before a narrow window can slice a value in half.
     if ui_measure_bytes_ctx(state.ui_ctx, stats, sn, th.font_sm) > stat_w:
         sn = 0
@@ -783,6 +783,6 @@ def draw_status_bar(
         var msg_r = UiRect(rect.x1() - right_msg_w - th.pad_md, rect.y, right_msg_w, rect.h)
         ui_label_bytes(
             state.ui_ctx, msg_r,
-            Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.status_buf))),
+            Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.status_buf))),
             Int(state.status_len), th.text_secondary, th.font_sm, True, False,
         )

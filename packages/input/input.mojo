@@ -437,7 +437,7 @@ struct InputActionMap(Copyable, Movable):
 
     def ingest_events(
         mut self,
-        events: Pointer[RawInputEvent, ImmutAnyOrigin],
+        events: Pointer[RawInputEvent, ImmAnyOrigin],
         count: Int,
     ):
         for i in range(count):

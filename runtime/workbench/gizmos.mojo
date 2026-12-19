@@ -641,7 +641,7 @@ def gizmo_interact_and_draw(
                 pill.x = min(max(pill.x, vp.x), vp.x1() - pill.w)
                 pill.y = min(max(pill.y, vp.y), vp.y1() - pill.h)
                 ui_panel(state.ui_ctx, pill, state.ui_ctx.theme.bg_overlay, gold, state.ui_ctx.theme.radius_sm, 1, state.ui_ctx.theme.shadow_px)
-                ui_label_bytes(state.ui_ctx, pill, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(rptr)), rn, state.ui_ctx.theme.text_primary, state.ui_ctx.theme.font_sm, False, True)
+                ui_label_bytes(state.ui_ctx, pill, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(rptr)), rn, state.ui_ctx.theme.text_primary, state.ui_ctx.theme.font_sm, False, True)
                 _ = rb.unsafe_ptr()
 
     var pad = state.ui_ctx.theme.pad_sm

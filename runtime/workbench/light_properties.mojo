@@ -8,7 +8,7 @@ from workbench.state_fmt import bytes_eq
 
 
 def light_property_command(
-    world: EcsWorld, name: Pointer[UInt8, ImmutAnyOrigin], length: Int, mut cmd: EditorCommand,
+    world: EcsWorld, name: Pointer[UInt8, ImmAnyOrigin], length: Int, mut cmd: EditorCommand,
 ) -> Bool:
     var cid = rhi_lookup_scene_comp_ids(world).light_cid
     if cid < 0 or length <= 0:

@@ -1,3 +1,4 @@
+from std.memory import OpaquePointer
 from std.ffi import external_call
 from std.testing import assert_almost_equal, assert_equal, assert_true, TestSuite
 from vfs.vfs import (
@@ -116,7 +117,7 @@ def _mock_free(ptr: OpaquePointer[MutUntrackedOrigin], size_bytes: UInt64) abi("
 
 
 def _mock_write(
-    path: Pointer[UInt8, ImmutAnyOrigin], data: OpaquePointer[ImmutAnyOrigin],
+    path: Pointer[UInt8, ImmAnyOrigin], data: OpaquePointer[ImmAnyOrigin],
     size_bytes: UInt64, flags: UInt32,
 ) abi("C") -> Int32:
     var tr = _tracker_addr()
@@ -128,7 +129,7 @@ def _mock_write(
     if dst_addr == 0 or size_bytes > cap:
         return -2
     var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(dst_addr))
-    var src = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(data))
+    var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(data))
     for i in range(Int(size_bytes)):
         dst[unsafe_offset=i] = src[unsafe_offset=i]
     blk[unsafe_offset=6] = size_bytes
@@ -136,7 +137,7 @@ def _mock_write(
 
 
 def _mock_read(
-    path: Pointer[UInt8, ImmutAnyOrigin], out_buf: OpaquePointer[MutUntrackedOrigin],
+    path: Pointer[UInt8, ImmAnyOrigin], out_buf: OpaquePointer[MutUntrackedOrigin],
     max_bytes: UInt64, out_size: Pointer[UInt64, MutUntrackedOrigin],
 ) abi("C") -> Int32:
     var tr = _tracker_addr()
@@ -148,7 +149,7 @@ def _mock_read(
     if src_addr == 0 or sz > max_bytes:
         return -2
     var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(out_buf))
-    var src = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(src_addr))
+    var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(src_addr))
     for i in range(Int(sz)):
         dst[unsafe_offset=i] = src[unsafe_offset=i]
     out_size[] = sz
@@ -175,14 +176,14 @@ def test_mpak_build_lookup_and_io() raises:
         var n_bytes = (idx % 37) + 1
         for k in range(n_bytes):
             payload[k] = UInt8((idx * 17 + k * 7) & 0xFF)
-        var p_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(payload.unsafe_ptr()))
+        var p_im = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(payload.unsafe_ptr()))
         assert_equal(mpak_write_add_entry_path(w, name, UInt32(ASSET_KIND_MESH), MPAK_ENTRY_FLAG_RAW, p_im, UInt64(n_bytes)), VFS_OK)
 
     var total_bytes: UInt64 = 0
     assert_equal(mpak_write_finish(w, _mock_free, total_bytes), VFS_OK)
     assert_true(total_bytes > MPAK_HEADER_BYTES)
 
-    var im_buf = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
+    var im_buf = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
     var reader = MpakReader.empty()
     assert_equal(mpak_open(im_buf, total_bytes, reader), VFS_OK)
     assert_equal(reader.entry_count, UInt32(96))
@@ -194,7 +195,7 @@ def test_mpak_build_lookup_and_io() raises:
         var expected_len = (idx % 37) + 1
         assert_equal(sl.size, UInt64(expected_len))
         assert_equal(sl.kind, UInt32(ASSET_KIND_MESH))
-        var sp = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(sl.data_ptr))
+        var sp = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(sl.data_ptr))
         for k in range(expected_len):
             assert_equal(sp[unsafe_offset=k], UInt8((idx * 17 + k * 7) & 0xFF))
 
@@ -204,7 +205,7 @@ def test_mpak_build_lookup_and_io() raises:
     # Test duplicate path rejection + 0 leaks
     var w2 = MpakWriter.empty()
     assert_equal(mpak_write_begin(w2, out_ptr, 65536, 8, _mock_alloc), VFS_OK)
-    var p_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(payload.unsafe_ptr()))
+    var p_im = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(payload.unsafe_ptr()))
     assert_equal(mpak_write_add_entry_path(w2, String("dup.bin"), 1, 0, p_im, 4), VFS_OK)
     assert_equal(mpak_write_add_entry_path(w2, String("dup.bin"), 1, 0, p_im, 4), VFS_OK)
     var dup_bytes: UInt64 = 0
@@ -233,7 +234,7 @@ def test_mpak_build_lookup_and_io() raises:
     blk[unsafe_offset=5] = 65536
     blk[unsafe_offset=6] = io_sz
     var cpath = String("test.mpak\0")
-    var cpath_p = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(cpath.as_bytes().unsafe_ptr()))
+    var cpath_p = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(cpath.as_bytes().unsafe_ptr()))
     var io_r = MpakReader.empty()
     var alloc_p: UInt64 = 0
     var alloc_b: UInt64 = 0
@@ -255,14 +256,14 @@ def test_mpak_corrupt_and_fuzz_rejection() raises:
     for _ in range(4096):
         buf.append(0)
     var out_ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
-    var im_ptr = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
+    var im_ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
 
     var w = MpakWriter.empty()
     assert_equal(mpak_write_begin(w, out_ptr, 4096, 8, _mock_alloc), VFS_OK)
     var data = List[UInt8](capacity=16)
     for i in range(16):
         data.append(UInt8(65 + i))
-    var dp = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(data.unsafe_ptr()))
+    var dp = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(data.unsafe_ptr()))
     assert_equal(mpak_write_add_entry_path(w, String("a.dat"), 1, 0, dp, 16), VFS_OK)
     assert_equal(mpak_write_add_entry_path(w, String("b.dat"), 1, 0, dp, 16), VFS_OK)
     var sz: UInt64 = 0
@@ -276,46 +277,46 @@ def test_mpak_corrupt_and_fuzz_rejection() raises:
     # 2. Bad magic
     var copy = buf.copy()
     copy[0] ^= 0xFF
-    var cp_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
+    var cp_im = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
     assert_equal(mpak_open(cp_im, sz, r), VFS_ERR_MAGIC)
 
     # 3. Bad version
     copy = buf.copy()
     copy[8] = 99
-    cp_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
+    cp_im = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
     assert_equal(mpak_open(cp_im, sz, r), VFS_ERR_VERSION)
 
     # 4. Flipped bit in TOC -> checksum rejection
     copy = buf.copy()
     copy[Int(sz) - 10] ^= 0x01
-    cp_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
+    cp_im = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
     assert_equal(mpak_open(cp_im, sz, r), VFS_ERR_CORRUPT)
 
     # 5. Forged checksum with overflowing entry data_size (UInt64.MAX)
     copy = buf.copy()
     var cp_mut = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
-    cp_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
+    cp_im = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
     var valid_r = MpakReader.empty()
     assert_equal(mpak_open(im_ptr, sz, valid_r), VFS_OK)
     vfs_wr_u64_le(cp_mut, Int(valid_r.toc_offset) + 16, UInt64(0xFFFFFFFFFFFFFFF0))
-    var toc_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()) + Int(valid_r.toc_offset))
+    var toc_im = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()) + Int(valid_r.toc_offset))
     vfs_wr_u64_le(cp_mut, 48, vfs_fnv1a_64_bytes(toc_im, Int(valid_r.entry_count) * 32))
     assert_equal(mpak_open(cp_im, sz, r), VFS_ERR_TRUNCATED)
 
     # 6. Forged checksum with unsorted TOC hashes
     copy = buf.copy()
     cp_mut = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
-    cp_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
+    cp_im = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
     vfs_wr_u64_le(cp_mut, Int(valid_r.toc_offset), UInt64(999999))
     vfs_wr_u64_le(cp_mut, Int(valid_r.toc_offset) + 32, UInt64(100))
-    toc_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()) + Int(valid_r.toc_offset))
+    toc_im = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()) + Int(valid_r.toc_offset))
     vfs_wr_u64_le(cp_mut, 48, vfs_fnv1a_64_bytes(toc_im, Int(valid_r.entry_count) * 32))
     assert_equal(mpak_open(cp_im, sz, r), VFS_ERR_CORRUPT)
 
     # 7. Overflow entry_count
     copy = buf.copy()
     cp_mut = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
-    cp_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
+    cp_im = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
     vfs_wr_u32_le(cp_mut, 16, UInt32(0x7FFFFFFF))
     assert_equal(mpak_open(cp_im, sz, r), VFS_ERR_OVERFLOW)
 
@@ -406,8 +407,8 @@ def test_mscene_roundtrip_io_and_fuzz() raises:
     var out = List[UInt8](capacity=Int(need) + 64)
     for _ in range(Int(need) + 64):
         out.append(0)
-    var sp = Pointer[MsceneSchemaEntry, ImmutAnyOrigin](unsafe_from_address=Int(schemas.unsafe_ptr()))
-    var pp = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(payload.unsafe_ptr()))
+    var sp = Pointer[MsceneSchemaEntry, ImmAnyOrigin](unsafe_from_address=Int(schemas.unsafe_ptr()))
+    var pp = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(payload.unsafe_ptr()))
     var op = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(out.unsafe_ptr()))
     var written: UInt64 = 0
     assert_equal(
@@ -416,7 +417,7 @@ def test_mscene_roundtrip_io_and_fuzz() raises:
     )
     assert_equal(written, need)
 
-    var im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(out.unsafe_ptr()))
+    var im = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(out.unsafe_ptr()))
     var view = MsceneView.empty()
     assert_equal(mscene_load(im, written, view), VFS_OK)
     assert_equal(view.header.magic, MSCENE_MAGIC)
@@ -435,7 +436,7 @@ def test_mscene_roundtrip_io_and_fuzz() raises:
     assert_true(se.name_equals(String("LightProbe")))
     assert_equal(se.comp_id, UInt16(64))
 
-    var loaded_p = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(view.payload_ptr))
+    var loaded_p = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(view.payload_ptr))
     for i in range(512):
         assert_equal(loaded_p[unsafe_offset=i], payload[i])
 
@@ -446,21 +447,21 @@ def test_mscene_roundtrip_io_and_fuzz() raises:
 
     var mut_copy = out.copy()
     mut_copy[0] ^= 0x10
-    assert_equal(mscene_load(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(mut_copy.unsafe_ptr())), written, bad), VFS_ERR_MAGIC)
+    assert_equal(mscene_load(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(mut_copy.unsafe_ptr())), written, bad), VFS_ERR_MAGIC)
 
     mut_copy = out.copy()
     mut_copy[Int(written) - 5] ^= 0x80
-    assert_equal(mscene_load(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(mut_copy.unsafe_ptr())), written, bad), VFS_ERR_CORRUPT)
+    assert_equal(mscene_load(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(mut_copy.unsafe_ptr())), written, bad), VFS_ERR_CORRUPT)
 
     mut_copy = out.copy()
     var mc_p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(mut_copy.unsafe_ptr()))
     vfs_wr_u32_le(mc_p, 16, UInt32(0x7FC00000))  # NaN eye_x
-    assert_equal(mscene_load(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(mut_copy.unsafe_ptr())), written, bad), VFS_ERR_CORRUPT)
+    assert_equal(mscene_load(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(mut_copy.unsafe_ptr())), written, bad), VFS_ERR_CORRUPT)
 
     mut_copy = out.copy()
     mc_p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(mut_copy.unsafe_ptr()))
     vfs_wr_u64_le(mc_p, 80, UInt64(0xFFFFFFFFFFFFFFF0))  # payload_size overflow
-    assert_equal(mscene_load(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(mut_copy.unsafe_ptr())), written, bad), VFS_ERR_TRUNCATED)
+    assert_equal(mscene_load(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(mut_copy.unsafe_ptr())), written, bad), VFS_ERR_TRUNCATED)
 
     # Empty scene (0 schemas, 0 payload, None pointers)
     var empty_written: UInt64 = 0
@@ -478,7 +479,7 @@ def test_mscene_roundtrip_io_and_fuzz() raises:
     blk[unsafe_offset=5] = 8192
     blk[unsafe_offset=6] = 0
     var cpath = String("demo.mscene\0")
-    var cpath_p = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(cpath.as_bytes().unsafe_ptr()))
+    var cpath_p = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(cpath.as_bytes().unsafe_ptr()))
     assert_equal(mscene_save_io(_mock_write, _mock_alloc, _mock_free, cpath_p, cam, 1, 1, sp, 3, pp, 512), VFS_OK)
     var io_view = MsceneView.empty()
     var io_ap: UInt64 = 0

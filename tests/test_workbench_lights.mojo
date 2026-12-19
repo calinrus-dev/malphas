@@ -25,7 +25,7 @@ def _agent(mut state: EditorWorldState, mut frame: FrameState, request: String) 
     var data = request.as_bytes()
     var result = Array[UInt8, 256](fill=0)
     var ok = ai_execute_tool_json(
-        state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(data.unsafe_ptr())), len(data),
+        state, frame, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(data.unsafe_ptr())), len(data),
         Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(result.unsafe_ptr())), 255,
         _test_alloc_pages, _test_free_pages,
     )
@@ -55,7 +55,7 @@ def main() raises:
     comptime BUFFER_BYTES = CAMERA_LIGHT_ARRAY_OFFSET + MAX_GPU_LIGHTS * size_of[GpuLight64]()
     var mem = _test_alloc_pages(UInt64(BUFFER_BYTES), 64).value()
     var buf = UInt64(Int(mem))
-    var lights = Pointer[GpuLight64, ImmutAnyOrigin](unsafe_from_address=Int(mem) + CAMERA_LIGHT_ARRAY_OFFSET)
+    var lights = Pointer[GpuLight64, ImmAnyOrigin](unsafe_from_address=Int(mem) + CAMERA_LIGHT_ARRAY_OFFSET)
     var n = rhi_sync_lights_and_env(state.ecs, ids, buf)
     assert_true(_send(state, frame, CMD_SPAWN_PRIMITIVE, PRIM_POINT_LIGHT))
     var eid = state.selected_entity_id
@@ -151,7 +151,7 @@ def main() raises:
                 state.ui_ctx.input.keys_pressed_count = 1
                 state.ui_ctx.input.keys_pressed[0] = UI_KEY_ESC
             var cosine = ecs_get_planar_leaf_ptr(state.ecs, eid, ids.light_cid, 9)
-            var prior = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(cosine))[]
+            var prior = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(cosine))[]
             var traversal = NumericTraversal()
             draw_numeric_field(state, frame, traversal, eid, Int(cid), 9, 2, UiRect(0, 0, 250, 24),
                 String(""), 0, prior, 0.9, PropertyRange(0, 1, 0.005), True,

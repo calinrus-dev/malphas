@@ -1,3 +1,4 @@
+from std.memory import OpaquePointer
 from std.math import cos, sin, tan
 from abi.host import AllocPagesFn, FrameState, FreePagesFn, GpuTelemetry, HostIoTable
 from ecs.query import sincos_tile
@@ -119,7 +120,7 @@ def _asset_card_spec(index: Int) -> AssetCardSpec:
     return AssetCardSpec(PREFAB_WALL_BACK, 8, ASSET_FILTER_ARCH, ICON_GRID, rgba8(34, 92, 76), String("Emerald Apse"), String("Mesh #8 | Bronze"))
 
 
-def _copy_pak_name(mut state: EditorWorldState, s: StringSlice):
+def _copy_pak_name(mut state: EditorWorldState, s: StringSpan):
     var b = s.as_bytes()
     var n = min(len(b), 47)
     for i in range(n):
@@ -133,8 +134,8 @@ def _try_scan_pak_path(
     io_tbl: HostIoTable,
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
-    path_str: StringSlice,
-    display_name: StringSlice,
+    path_str: StringSpan,
+    display_name: StringSpan,
 ) -> Bool:
     var pbuf = Array[UInt8, 96](fill=0)
     var pw = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(pbuf.unsafe_ptr()))
@@ -143,7 +144,7 @@ def _try_scan_pak_path(
     for i in range(n):
         pw[unsafe_offset=i] = b[i]
     pw[unsafe_offset=n] = 0
-    var cptr = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(pbuf.unsafe_ptr()))
+    var cptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(pbuf.unsafe_ptr()))
 
     # Probe exact file size first via non-null 0-cap read (returns -2 with *out_size = fsz)
     var fsz: UInt64 = 0
@@ -213,7 +214,7 @@ def asset_browser_scan_pak(
 
     if frame.io_table_ptr == 0:
         return
-    var io_tbl = Pointer[HostIoTable, ImmutAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
+    var io_tbl = Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
     if _try_scan_pak_path(state, io_tbl, alloc_fn, free_fn, "build/assets/showcase.mpak", "build/assets/showcase.mpak"):
         return
     if _try_scan_pak_path(state, io_tbl, alloc_fn, free_fn, "assets/showcase.mpak", "assets/showcase.mpak"):
@@ -335,7 +336,7 @@ def draw_asset_browser_body(
         state.asset_scroll.scroll_y = 0
 
     # Filter by stable prefab identity. A search never changes the spawn target.
-    var names = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.asset_shelf.names)))
+    var names = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.asset_shelf.names)))
     var vis_idx = Array[Int, ASSET_CATALOG_COUNT](fill=0)
     var vptr = Pointer[Int, MutUntrackedOrigin](unsafe_from_address=Int(vis_idx.unsafe_ptr()))
     var vis_cnt = 0
@@ -360,9 +361,9 @@ def draw_asset_browser_body(
             var slot = Int(sp.prefab_id) - 1
             var length = Int(state.asset_shelf.lengths[slot])
             var name = sp.name.as_bytes()
-            var ptr = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(names) + slot * 48 if length > 0 else Int(name.unsafe_ptr()))
+            var ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(names) + slot * 48 if length > 0 else Int(name.unsafe_ptr()))
             if not ascii_contains_ci(ptr, length if length > 0 else len(name),
-                Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(query)), Int(state.asset_search_len)):
+                Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(query)), Int(state.asset_search_len)):
                 continue
         vptr[unsafe_offset=vis_cnt] = i
         vis_cnt += 1
@@ -375,7 +376,7 @@ def draw_asset_browser_body(
         fmt_str(cp, cn, 24, " / ")
         fmt_u64(cp, cn, 24, UInt64(ASSET_CATALOG_COUNT))
         ui_label_bytes(state.ui_ctx, UiRect(fx, fy, th.scaled(56), fh),
-                       Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(cp)), cn, th.text_secondary, th.font_sm, False, True)
+                       Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(cp)), cn, th.text_secondary, th.font_sm, False, True)
         _ = count_buf.unsafe_ptr()
         fx += th.scaled(60)
 
@@ -386,7 +387,7 @@ def draw_asset_browser_body(
     var in_len = 0
     if state.pak_ok != 0:
         fmt_str(ip, in_len, 128, "VFS MPAK0001 | ")
-        var p_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.pak_name_buf)))
+        var p_im = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.pak_name_buf)))
         var pn = Int(state.pak_name_len)
         for k in range(min(pn, 36)):
             if in_len < 128:
@@ -402,13 +403,13 @@ def draw_asset_browser_body(
     else:
         fmt_str(ip, in_len, 128, "VFS | Built-in Procedural Pool")
     if frame.gpu_telemetry_ptr != 0:
-        var gt = Pointer[GpuTelemetry, ImmutAnyOrigin](unsafe_from_address=Int(frame.gpu_telemetry_ptr))[]
+        var gt = Pointer[GpuTelemetry, ImmAnyOrigin](unsafe_from_address=Int(frame.gpu_telemetry_ptr))[]
         if gt.mesh_count > 0:
             fmt_str(ip, in_len, 128, " | GPU ")
             fmt_u64(ip, in_len, 128, UInt64(gt.mesh_count)); fmt_str(ip, in_len, 128, "m ")
             fmt_u64(ip, in_len, 128, UInt64(gt.material_count)); fmt_str(ip, in_len, 128, "mat ")
             fmt_u64(ip, in_len, 128, UInt64(gt.pbr_tex_count)); fmt_str(ip, in_len, 128, "tex")
-    var info = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ip))
+    var info = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ip))
     if ui_measure_bytes_ctx(state.ui_ctx, info, in_len, th.font_sm) <= info_w:
         ui_label_bytes(state.ui_ctx, UiRect(fx, bar_r.y, info_w, bar_h), info, in_len,
                        th.accent if state.pak_ok != 0 else th.text_muted, th.font_sm, True, False)
@@ -494,7 +495,7 @@ def draw_asset_browser_body(
                 var slot = Int(spec.prefab_id) - 1
                 var length = Int(state.asset_shelf.lengths[slot])
                 if length > 0:
-                    ui_label_bytes(state.ui_ctx, title, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(names) + slot * 48), length, th.text_primary, th.font_sm)
+                    ui_label_bytes(state.ui_ctx, title, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(names) + slot * 48), length, th.text_primary, th.font_sm)
                 else:
                     ui_label(state.ui_ctx, title, spec.name, th.text_primary, th.font_sm)
                 ui_label(state.ui_ctx, UiRect(tx, cr.y + title_h, tw, cr.h - title_h - th.scaled(4.0)), String("Pack prefab") if length > 0 else spec.detail, th.text_muted, th.font_sm)
@@ -653,6 +654,6 @@ def asset_drag_interact_and_draw(
         fmt_str(lp, ln, 64, "Drag to Viewport...")
     ui_label_bytes(
         state.ui_ctx, UiRect(br.x + th.pad_sm + isz + th.pad_xs, br.y, bw - isz - th.pad_md * 2.0, bh),
-        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(lp)), ln, th.text_primary, th.font_sm * Float32(0.90),
+        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(lp)), ln, th.text_primary, th.font_sm * Float32(0.90),
     )
     _ = lbuf.unsafe_ptr()

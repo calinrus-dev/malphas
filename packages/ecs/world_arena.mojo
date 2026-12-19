@@ -1,3 +1,4 @@
+from std.memory import OpaquePointer
 from std.bit import count_trailing_zeros, pop_count
 from std.sys import size_of
 from ecs.types import AllocPagesFn, FreePagesFn

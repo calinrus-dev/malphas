@@ -1,4 +1,5 @@
 """Standalone isolated test & 10k-body stress gate for malphas_physics (math + physics only)."""
+from std.memory import OpaquePointer
 
 from std.ffi import external_call
 from std.testing import assert_almost_equal, assert_equal, assert_false, assert_true, TestSuite
@@ -100,7 +101,7 @@ def test_gravity_bounce_stacking_and_sleep_zero_write() raises:
     var dirty: List[UInt64] = [0]
     var written_sleep = physics_sync_to_soa(
         w,
-        Pointer[UInt64, ImmutAnyOrigin](unsafe_from_address=Int(handles.unsafe_ptr())),
+        Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(handles.unsafe_ptr())),
         Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(px.unsafe_ptr())),
         Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(py.unsafe_ptr())),
         Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(pz.unsafe_ptr())),
@@ -115,7 +116,7 @@ def test_gravity_bounce_stacking_and_sleep_zero_write() raises:
     physics_step(w, Float32(1.0 / 60.0))
     var written_awake = physics_sync_to_soa(
         w,
-        Pointer[UInt64, ImmutAnyOrigin](unsafe_from_address=Int(handles.unsafe_ptr())),
+        Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(handles.unsafe_ptr())),
         Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(px.unsafe_ptr())),
         Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(py.unsafe_ptr())),
         Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(pz.unsafe_ptr())),
@@ -267,7 +268,7 @@ def test_raycast_overlap_and_10k_sleeping_scale() raises:
     assert_equal(w.stats.active_dynamic, UInt32(0))
     var sync_sleep = physics_sync_to_soa(
         w,
-        Pointer[UInt64, ImmutAnyOrigin](unsafe_from_address=Int(handles.unsafe_ptr())),
+        Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(handles.unsafe_ptr())),
         Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(px.unsafe_ptr())),
         Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(py.unsafe_ptr())),
         Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(pz.unsafe_ptr())),
@@ -281,11 +282,11 @@ def test_raycast_overlap_and_10k_sleeping_scale() raises:
     py[0] = 2.0; py[1] = 2.0; py[3] = 2.0
     var pushed = physics_sync_from_soa(
         w,
-        Pointer[UInt64, ImmutAnyOrigin](unsafe_from_address=Int(handles.unsafe_ptr())),
-        Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(px.unsafe_ptr())),
-        Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(py.unsafe_ptr())),
-        Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(pz.unsafe_ptr())),
-        Pointer[UInt64, ImmutAnyOrigin](unsafe_from_address=Int(dirty.unsafe_ptr())),
+        Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(handles.unsafe_ptr())),
+        Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(px.unsafe_ptr())),
+        Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(py.unsafe_ptr())),
+        Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(pz.unsafe_ptr())),
+        Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(dirty.unsafe_ptr())),
         count,
     )
     assert_equal(pushed, 3)
@@ -387,7 +388,7 @@ def test_joints_triggers_fixed_stepper_spherecast_and_trimesh() raises:
     var tris = List[TriMeshTriangle](capacity=2)
     tris.append(TriMeshTriangle(Vec3f(-4.0, 0.0, -4.0), Vec3f(4.0, 0.0, -4.0), Vec3f(4.0, 0.0, 4.0)))
     tris.append(TriMeshTriangle(Vec3f(-4.0, 0.0, -4.0), Vec3f(4.0, 0.0, 4.0), Vec3f(-4.0, 0.0, 4.0)))
-    var tp = Pointer[TriMeshTriangle, ImmutAnyOrigin](unsafe_from_address=Int(tris.unsafe_ptr()))
+    var tp = Pointer[TriMeshTriangle, ImmAnyOrigin](unsafe_from_address=Int(tris.unsafe_ptr()))
     var thit = physics_trimesh_raycast(tp, 2, Vec3f(0.5, 3.0, 0.5), Vec3f(0.0, -1.0, 0.0), 10.0)
     assert_equal(thit.hit, UInt32(1))
     assert_almost_equal(thit.distance, Float32(3.0), atol=1e-4)

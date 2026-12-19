@@ -1,4 +1,5 @@
 """Core freestanding types for `malphas_animation` (depends only on `math`)."""
+from std.memory import OpaquePointer
 
 from std.sys import size_of
 from math.vec import Vec3f

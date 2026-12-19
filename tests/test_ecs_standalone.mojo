@@ -1,3 +1,4 @@
+from std.memory import OpaquePointer
 # 100% Standalone verification suite for `malphas_ecs` (`src/ecs` + `src/math` ONLY).
 # Must compile and pass with ZERO visibility of `abi`, `pal`, `rhi`, `sirius`, `ui`, `vfs`, or `editor`.
 

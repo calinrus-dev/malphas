@@ -1,3 +1,4 @@
+from std.memory import OpaquePointer
 from std.ffi import external_call
 from std.sys import size_of
 from std.testing import assert_equal, assert_true, assert_almost_equal, TestSuite

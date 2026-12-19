@@ -59,7 +59,7 @@ def parent_link(
                     return True
     else:
         fmt_str(sp, sn, 64, "Scene root")
-    ui_label_bytes(state.ui_ctx, crumb, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(sp)), sn, link_color, th.font_sm)
+    ui_label_bytes(state.ui_ctx, crumb, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(sp)), sn, link_color, th.font_sm)
     _ = sbuf.unsafe_ptr()
     return False
 

@@ -1,4 +1,5 @@
 """Exercise the Workbench audio producer against the PAL null stream."""
+from std.memory import OpaquePointer
 
 from std.ffi import external_call
 from std.testing import assert_equal, assert_true

@@ -1,3 +1,4 @@
+from std.memory import OpaquePointer
 from std.ffi import external_call
 from std.math import cos, sin, sqrt
 from std.testing import assert_almost_equal, assert_equal, assert_true, TestSuite
@@ -1048,13 +1049,13 @@ def test_milestone9_scene_components_lights_camera_primitives_and_roundtrip() ra
     var cam_addr = UInt64(Int(cam_mem.value()))
     var packed_n = rhi_sync_world_lights_and_env(w, cam_addr)
     assert_equal(packed_n, UInt32(3))
-    var hdr = Pointer[GpuLightEnvHeader32, ImmutAnyOrigin](unsafe_from_address=Int(cam_addr) + CAMERA_LIGHT_HEADER_OFFSET)[]
+    var hdr = Pointer[GpuLightEnvHeader32, ImmAnyOrigin](unsafe_from_address=Int(cam_addr) + CAMERA_LIGHT_HEADER_OFFSET)[]
     assert_equal(hdr.light_count, UInt32(3))
     assert_equal(hdr.sky_mode, SKY_MODE_ATMOSPHERE)
     assert_equal(hdr.tonemap_mode, TONEMAP_AGX)
     assert_almost_equal(hdr.fog_density, Float32(0.0012), atol=1e-5)
 
-    var larr = Pointer[GpuLight64, ImmutAnyOrigin](unsafe_from_address=Int(cam_addr) + CAMERA_LIGHT_ARRAY_OFFSET)
+    var larr = Pointer[GpuLight64, ImmAnyOrigin](unsafe_from_address=Int(cam_addr) + CAMERA_LIGHT_ARRAY_OFFSET)
     assert_almost_equal(larr[unsafe_offset=0].pos_x, Float32(-2.5), atol=1e-5)
     assert_almost_equal(larr[unsafe_offset=0].pos_y, Float32(3.2), atol=1e-5)
     assert_almost_equal(larr[unsafe_offset=1].pos_x, Float32(2.5), atol=1e-5)
@@ -1092,7 +1093,7 @@ def test_milestone9_scene_components_lights_camera_primitives_and_roundtrip() ra
     var restored = ecs_world_snapshot_load(w, _tracked_alloc, _tracked_free, snap_addr, snap_len, 0)
     assert_equal(restored, Int32(11))
     assert_equal(rhi_sync_world_lights_and_env(w, cam_addr), UInt32(3))
-    var hdr2 = Pointer[GpuLightEnvHeader32, ImmutAnyOrigin](unsafe_from_address=Int(cam_addr) + CAMERA_LIGHT_HEADER_OFFSET)[]
+    var hdr2 = Pointer[GpuLightEnvHeader32, ImmAnyOrigin](unsafe_from_address=Int(cam_addr) + CAMERA_LIGHT_HEADER_OFFSET)[]
     assert_equal(hdr2.sky_mode, SKY_MODE_ATMOSPHERE)
     assert_almost_equal(hdr2.fog_density, Float32(0.0012), atol=1e-5)
 
@@ -1123,8 +1124,8 @@ def test_scene_light_counts_and_gpu_capacity() raises:
     var mem = _tracked_alloc(UInt64(capacity), 64).value()
     var addr = UInt64(Int(mem))
     var words = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(mem))
-    var hdr = Pointer[GpuLightEnvHeader32, ImmutAnyOrigin](unsafe_from_address=Int(mem) + CAMERA_LIGHT_HEADER_OFFSET)
-    var lights = Pointer[GpuLight64, ImmutAnyOrigin](unsafe_from_address=Int(mem) + CAMERA_LIGHT_ARRAY_OFFSET)
+    var hdr = Pointer[GpuLightEnvHeader32, ImmAnyOrigin](unsafe_from_address=Int(mem) + CAMERA_LIGHT_HEADER_OFFSET)
+    var lights = Pointer[GpuLight64, ImmAnyOrigin](unsafe_from_address=Int(mem) + CAMERA_LIGHT_ARRAY_OFFSET)
     var cases: List[Int] = [0, 1, 16, 64, 256, 257]
     var spawned = 0
     for requested in cases:
@@ -1179,7 +1180,7 @@ def test_milestone10_keyframe_scalar_and_transform_curves() raises:
     sk.append(ScalarKeyframe(0.0, 0.0, 0.0, 2.0))
     sk.append(ScalarKeyframe(1.0, 10.0, 2.0, 0.0))
     sk.append(ScalarKeyframe(2.0, 2.0, 0.0, 0.0))
-    var sp = Pointer[ScalarKeyframe, ImmutAnyOrigin](unsafe_from_address=Int(sk.unsafe_ptr()))
+    var sp = Pointer[ScalarKeyframe, ImmAnyOrigin](unsafe_from_address=Int(sk.unsafe_ptr()))
     assert_almost_equal(eval_scalar_curve(sp, 3, 0.5, CURVE_STEP, WRAP_CLAMP), Float32(0.0), atol=1e-5)
     assert_almost_equal(eval_scalar_curve(sp, 3, 0.5, CURVE_LINEAR, WRAP_CLAMP), Float32(5.0), atol=1e-5)
     assert_almost_equal(eval_scalar_curve(sp, 3, 0.5, CURVE_EASE_IN_OUT, WRAP_CLAMP), Float32(5.0), atol=1e-5)
@@ -1201,7 +1202,7 @@ def test_milestone10_keyframe_scalar_and_transform_curves() raises:
     var tk = List[TransformKeyframe](capacity=2)
     tk.append(TransformKeyframe(0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0))
     tk.append(TransformKeyframe(2.0, 4.0, 5.0, -2.0, 3.0, 3.0, 3.0, 3.14))
-    var tp = Pointer[TransformKeyframe, ImmutAnyOrigin](unsafe_from_address=Int(tk.unsafe_ptr()))
+    var tp = Pointer[TransformKeyframe, ImmAnyOrigin](unsafe_from_address=Int(tk.unsafe_ptr()))
     assert_true(ecs_apply_transform_curve(w, eid, tp, 2, 1.0, CURVE_LINEAR, WRAP_CLAMP))
     var tel = ecs_get_telemetry(w, eid)
     assert_almost_equal(tel.local_x, Float32(2.0), atol=1e-4)
