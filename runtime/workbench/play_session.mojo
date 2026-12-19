@@ -1,6 +1,7 @@
+from std.memory import OpaquePointer
 from abi.host import AllocPagesFn, FrameState, FreePagesFn, HostIoTable
 from audio import audio_trigger_modal_impact
-from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
+from ecs.archetype import ENTITY_FLAG_POSITION_SYNCED, INVALID_ENTITY, entity_index, make_entity_id
 from ecs.query import sincos_tile
 from ecs.registry import MAX_COMPONENTS
 from ecs.slab import (
@@ -8,7 +9,7 @@ from ecs.slab import (
     COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z,
     COL_VEL_X, COL_VEL_Y, COL_VEL_Z,
     COMP_RENDER, COMP_VELOCITY, COMP_DISABLED, COMP_PREFAB, COMP_TRANSFORM, COMP_WORLD, COMP_HIERARCHY,
-    slab_col_f32, slab_has_col, slab_header,
+    COL_PACKED_META, slab_col_f32, slab_col_u32, slab_has_col, slab_header, unpack_material_id,
 )
 from ecs.world import (
     EcsWorld, ecs_get_telemetry, ecs_is_alive, ecs_mark_all_sim_dirty, ecs_propagate_waves,
@@ -40,8 +41,10 @@ from vfs.vfs import (
     VFS_ERR_ALLOC,
     VFS_ERR_CORRUPT,
     VFS_ERR_NULL,
+    VFS_ERR_OVERFLOW,
     VFS_OK,
     mscene_load_io,
+    mscene_required_size,
     mscene_save_io,
 )
 from workbench.project import ProjectSpec, read_project
@@ -72,7 +75,7 @@ def scene_path(state: EditorWorldState) -> Array[UInt8, 40]:
     if state.document.name_len == 0:
         fmt_str(ptr, n, 31, "scene")
     else:
-        fmt_bytes(ptr, n, 31, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.document.name))), Int(state.document.name_len))
+        fmt_bytes(ptr, n, 31, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.document.name))), Int(state.document.name_len))
     fmt_str(ptr, n, 39, ".mscene")
     return path^
 
@@ -133,11 +136,71 @@ def _pie_populate_physics(mut state: EditorWorldState, world: EcsWorld, alloc_fn
     return True
 
 
+def _impact_material(state: EditorWorldState, a: UInt64, b: UInt64) -> Int32:
+    from audio import AUDIO_MAT_METAL, AUDIO_MAT_STONE
+
+    # Prefer the struck surface. The implicit ground plane has no entity.
+    for side in range(2):
+        var eid = b if side == 0 else a
+        if eid == 0 or not ecs_is_alive(state.ecs, eid):
+            continue
+        var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
+        if rec.slab_ptr == 0 or not slab_has_col(slab_header(rec.slab_ptr)[], COL_PACKED_META):
+            continue
+        var slot = unpack_material_id(slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=Int(rec.row_in_slab)])
+        # Titanium, brass and native bronze. Published pack handles are opaque.
+        if not state.materials.published and (slot == 1 or slot == 2 or (slot == 9 and state.meshes.builtin_pool)):
+            return AUDIO_MAT_METAL
+        return AUDIO_MAT_STONE
+    return AUDIO_MAT_STONE
+
+
+def _step_impacts(mut state: EditorWorldState, dt_sec: Float32):
+    # After staging, Stop owns the original world. Reuse snapshot scratch to
+    # index the previous tick's contact partners before physics overwrites them.
+    var n = state.physics.high_water
+    var prev = Int(state.physics.stats.contact_count)
+    var contacts = state.physics.contacts_ptr()
+    if n <= 0 or state.pie_snapshot_ptr == 0 or UInt64((n + 2 * prev) * 4) > state.pie_snapshot_cap:
+        prev = 0
+    if prev > 0:
+        var pairs = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(state.pie_snapshot_ptr))
+        for i in range(n):
+            pairs[unsafe_offset=i] = 0
+        for i in range(prev):
+            var c = contacts[unsafe_offset=i]
+            # Sum modulo n and the smaller index uniquely identify an unordered pair.
+            var bucket = (Int(c.body_a) + Int(c.body_b)) % n
+            var edge = n + 2 * i
+            pairs[unsafe_offset=edge] = min(c.body_a, c.body_b)
+            pairs[unsafe_offset=edge + 1] = pairs[unsafe_offset=bucket]
+            pairs[unsafe_offset=bucket] = UInt32(edge)
+
+    physics_step(state.physics, dt_sec)
+    var flags = state.physics.u32_col(state.physics.off_flags)
+    var entities = state.physics.u64_col(state.physics.off_entity)
+    for i in range(Int(state.physics.stats.contact_count)):
+        var c = contacts[unsafe_offset=i]
+        var a = Int(c.body_a)
+        var b = Int(c.body_b)
+        if c.normal_impulse <= 0 or ((flags[unsafe_offset=a] | flags[unsafe_offset=b]) & BODY_FLAG_TRIGGER) != 0:
+            continue
+        if prev > 0:
+            var pairs = Pointer[UInt32, ImmUntrackedOrigin](unsafe_from_address=Int(state.pie_snapshot_ptr))
+            var edge = Int(pairs[unsafe_offset=(a + b) % n])
+            while edge != 0 and pairs[unsafe_offset=edge] != UInt32(min(a, b)):
+                edge = Int(pairs[unsafe_offset=edge + 1])
+            if edge != 0:
+                continue
+        var mat = _impact_material(state, entities[unsafe_offset=a], entities[unsafe_offset=b])
+        _ = audio_trigger_modal_impact(state.audio, mat, Vec3f(c.px, c.py, c.pz), c.normal_impulse)
+
+
 def pie_step_physics(mut state: EditorWorldState, dt_sec: Float32):
     """Steps Play-in-Editor SoA physics, triggers modal impact audio on contacts, and syncs awake bodies."""
     if state.mode != EDITOR_MODE_PLAY or state.pie_physics_enabled == 0 or state.physics.storage_ptr == 0:
         return
-    physics_step(state.physics, dt_sec)
+    _step_impacts(state, dt_sec)
     var wfl = state.physics.u32_col(state.physics.off_flags)
     var went = state.physics.u64_col(state.physics.off_entity)
     var wpx = state.physics.f32_col(state.physics.off_px)
@@ -158,7 +221,6 @@ def pie_step_physics(mut state: EditorWorldState, dt_sec: Float32):
             slab_col_f32(rec.slab_ptr, COL_WORLD_Y)[unsafe_offset=row] = wpy[unsafe_offset=idx]
             slab_col_f32(rec.slab_ptr, COL_WORLD_Z)[unsafe_offset=row] = wpz[unsafe_offset=idx]
 
-    var impact_triggered = False
     for idx in range(state.physics.high_water):
         var flg = wfl[unsafe_offset=idx]
         if (flg & (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC | BODY_FLAG_DIRTY_OUT)) != (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC | BODY_FLAG_DIRTY_OUT):
@@ -168,9 +230,6 @@ def pie_step_physics(mut state: EditorWorldState, dt_sec: Float32):
         var px = wpx[unsafe_offset=idx]
         var py = wpy[unsafe_offset=idx]
         var pz = wpz[unsafe_offset=idx]
-        if not impact_triggered and state.physics.stats.contact_count > 0 and py <= Float32(0.65):
-            _ = audio_trigger_modal_impact(state.audio, Int32(idx % 4), Vec3f(px, py, pz), Float32(0.72), Float32(1.0))
-            impact_triggered = True
         var eid = went[unsafe_offset=idx]
         if eid != 0 and ecs_is_alive(state.ecs, eid):
             var parent = tree_parent(state.ecs, eid)
@@ -181,6 +240,27 @@ def pie_step_physics(mut state: EditorWorldState, dt_sec: Float32):
                 pz -= origin.world_z
             ecs_set_local_pos(state.ecs, eid, px, py, pz)
         wfl[unsafe_offset=idx] = flg & ~BODY_FLAG_DIRTY_OUT
+
+
+def pie_mark_synced_positions(mut state: EditorWorldState):
+    """Mark current rows after the project tick, which may have moved an entity."""
+    if state.mode != EDITOR_MODE_PLAY or state.pie_physics_enabled == 0 or state.physics.storage_ptr == 0:
+        return
+    var wfl = state.physics.u32_col(state.physics.off_flags)
+    var went = state.physics.u64_col(state.physics.off_entity)
+    for idx in range(state.physics.high_water):
+        var flags = wfl[unsafe_offset=idx]
+        if (flags & (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC)) != (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC):
+            continue
+        var id = went[unsafe_offset=idx]
+        if id == 0 or not ecs_is_alive(state.ecs, id):
+            continue
+        var idx_entity = Int(entity_index(id))
+        var rec = state.ecs.entities()[unsafe_offset=idx_entity]
+        if rec.slab_ptr != 0 and (slab_header(rec.slab_ptr)[].comp_mask & COMP_VELOCITY) != 0:
+            # Even sleeping bodies own their positions until the next physics step.
+            state.ecs.entities()[unsafe_offset=idx_entity].depth_and_alive |= ENTITY_FLAG_POSITION_SYNCED
+            slab_header(rec.slab_ptr)[].synced_entities_ptr = state.ecs.entities_ptr
 
 
 def pie_draw_physics_debug_wireframe(mut state: EditorWorldState, vp: UiRect):
@@ -430,7 +510,7 @@ def scene_save_mscene_path(
     frame: FrameState,
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
-    path_cstr: Pointer[UInt8, ImmutAnyOrigin],
+    path_cstr: Pointer[UInt8, ImmAnyOrigin],
     recovery: Bool = False,
     create_only: Bool = False,
 ) -> Int32:
@@ -438,7 +518,7 @@ def scene_save_mscene_path(
     if frame.io_table_ptr == 0:
         editor_set_status(state, "Save failed: no HostIoTable", LOG_ERR)
         return VFS_ERR_NULL
-    var io_tbl = Pointer[HostIoTable, ImmutAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
+    var io_tbl = Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
 
     # A Save command may run before the next frame propagates a parent's transform.
     _ = ecs_propagate_waves(state.ecs, True)
@@ -493,11 +573,11 @@ def scene_save_mscene_path(
     state.document.guiding = frame.sirius_guiding_enabled
     var sirius_flags = state.document.flags()
 
-    var s_opt = Optional[Pointer[MsceneSchemaEntry, ImmutAnyOrigin]](
-        Pointer[MsceneSchemaEntry, ImmutAnyOrigin](unsafe_from_address=Int(schema_mem.value()))
+    var s_opt = Optional[Pointer[MsceneSchemaEntry, ImmAnyOrigin]](
+        Pointer[MsceneSchemaEntry, ImmAnyOrigin](unsafe_from_address=Int(schema_mem.value()))
     ) if s_cnt > 0 else None
-    var p_opt = Optional[Pointer[UInt8, ImmutAnyOrigin]](
-        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(snap_ptr))
+    var p_opt = Optional[Pointer[UInt8, ImmAnyOrigin]](
+        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(snap_ptr))
     )
     var rc = mscene_save_io(
         io_tbl.write_file_fn, alloc_fn, free_fn, path_cstr,
@@ -519,25 +599,30 @@ def scene_load_mscene_path(
     mut frame: FrameState,
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
-    path_cstr: Pointer[UInt8, ImmutAnyOrigin],
+    path_cstr: Pointer[UInt8, ImmAnyOrigin],
     recovery: Bool = False,
 ) -> Int32:
     """Loads binary .mscene via HostIoTable, restoring exact ECS handles, camera, and Sirius flags."""
     if frame.io_table_ptr == 0:
         editor_set_status(state, "Load failed: no HostIoTable", LOG_ERR)
         return VFS_ERR_NULL
-    var io_tbl = Pointer[HostIoTable, ImmutAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
+    var io_tbl = Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
 
     var view = MsceneView.empty()
     var alloc_ptr: UInt64 = 0
     var alloc_bytes: UInt64 = 0
     var rc = mscene_load_io(
-        io_tbl.read_file_fn, alloc_fn, free_fn, path_cstr, UNDO_MAX_SNAP_BYTES,
-        view, alloc_ptr, alloc_bytes,
+        io_tbl.read_file_fn, alloc_fn, free_fn, path_cstr,
+        mscene_required_size(MSCENE_MAX_SCHEMAS, UNDO_MAX_SNAP_BYTES), view, alloc_ptr, alloc_bytes,
     )
     if rc != VFS_OK:
         editor_set_status(state, "Load failed (missing/corrupt)", LOG_WARN)
         return rc
+    # The scene container also holds the camera and component schemas.
+    if view.payload_size > UNDO_MAX_SNAP_BYTES:
+        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(alloc_ptr)), alloc_bytes)
+        editor_set_status(state, "Load failed: snapshot overflow", LOG_ERR)
+        return VFS_ERR_OVERFLOW
 
     if state.mode != EDITOR_MODE_EDIT and not pie_stop(state, alloc_fn, free_fn):
         free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(alloc_ptr)), alloc_bytes)
@@ -561,6 +646,7 @@ def scene_load_mscene_path(
         cam.dist = min(max(cam.dist, Float32(0.5)), Float32(250.0))
         restore_scene_camera(state, cam)
         frame.sirius_guiding_enabled = 1 if (view.header.sirius_flags & MSCENE_SIRIUS_GUIDING) != 0 else 0
+        state.document.animate_demo = False
         state.document.guiding = frame.sirius_guiding_enabled
         state.document.lobes = 1 if (view.header.sirius_flags & MSCENE_SIRIUS_SHOW_LOBES) != 0 else 0
         state.tree_selection.clear()
@@ -587,7 +673,7 @@ def scene_save_default(
     var p = document_path(state)
     var rc = scene_save_mscene_path(
         state, frame, alloc_fn, free_fn,
-        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p.unsafe_ptr())), create_only=create_only,
+        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p.unsafe_ptr())), create_only=create_only,
     )
     _ = p.unsafe_ptr()
     return rc
@@ -602,14 +688,14 @@ def scene_load_default(
     var p = document_path(state)
     var rc = scene_load_mscene_path(
         state, frame, alloc_fn, free_fn,
-        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p.unsafe_ptr())),
+        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p.unsafe_ptr())),
     )
     _ = p.unsafe_ptr()
     return rc
 
 def document_path(state: EditorWorldState) -> Array[UInt8, 304]:
     var file = scene_path(state)
-    var leaf = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(file.unsafe_ptr()))
+    var leaf = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(file.unsafe_ptr()))
     var n = 0
     while n < 39 and leaf[unsafe_offset=n] != 0: n += 1
     var path = state.document.project.path(leaf, n)
@@ -621,7 +707,7 @@ def open_project(
     mut state: EditorWorldState, mut frame: FrameState, length: Int, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ) -> Bool:
     var project = ProjectSpec.empty()
-    var request = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.project_request)))
+    var request = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.project_request)))
     if not read_project(project, frame.io_table_ptr, request, length):
         editor_set_status(state, "Cannot read malphas.project or unsupported schema", LOG_WARN)
         return False

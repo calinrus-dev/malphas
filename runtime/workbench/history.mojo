@@ -86,6 +86,6 @@ def draw_history(mut state: EditorWorldState, rect: UiRect):
             if not state.document.untitled and item.revision == state.document.saved:
                 fmt_str(p, n, 96, "    Saved")
         var color = th.accent if active else (th.text_muted if i > Int(state.undo.cursor) else th.text_primary)
-        ui_label_bytes(state.ui_ctx, row, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p)), n, color, th.font_sm)
+        ui_label_bytes(state.ui_ctx, row, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p)), n, color, th.font_sm)
         _ = buf.unsafe_ptr()
     ui_scroll_end(state.ui_ctx, state.history_scroll)

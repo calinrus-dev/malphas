@@ -209,7 +209,7 @@ def ecs_get_component_field_range(
     return out_count > 0
 
 
-def ecs_set_comp_name(mut world: EcsWorld, comp_id: Int, name: StringSlice) -> Bool:
+def ecs_set_comp_name(mut world: EcsWorld, comp_id: Int, name: StringSpan) -> Bool:
     """Stores an inline ASCII component name (up to 31 bytes) in the CompNameEntry table."""
     if comp_id < 0 or comp_id >= MAX_COMPONENTS:
         return False
@@ -478,13 +478,13 @@ def _find_isa_target(world: EcsWorld, entity_id: UInt64) -> UInt64:
     var edges = Pointer[RelationEdge, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.edges_ptr))
     var cur = Int(src_heads[unsafe_offset=idx])
     var isa_id = world.isa_rel_id if world.isa_rel_id != 0 else REL_ISA
-    var guard = 0
-    while cur >= 0 and guard < 1024:
+    var steps = 0
+    while cur >= 0 and steps < 1024:
         var ed = edges[unsafe_offset=cur]
         if ed.alive != 0 and ed.rel_id == isa_id and ed.source_entity == entity_id:
             return ed.target_entity
         cur = Int(ed.next_src_edge)
-        guard += 1
+        steps += 1
     return INVALID_ENTITY
 
 

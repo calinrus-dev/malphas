@@ -1,4 +1,5 @@
 """Freestanding C11 ABI facade for standalone `malphas_physics` (`libmalphas_physics.{so,dll,dylib}`)."""
+from std.memory import OpaquePointer
 
 from std.ffi import external_call
 from std.sys import size_of
@@ -166,7 +167,7 @@ def mphys_world_destroy(world: Optional[OpaquePointer[MutUntrackedOrigin]]) abi(
 @export("mphys_spawn_body")
 def mphys_spawn_body(
     world: Optional[OpaquePointer[MutUntrackedOrigin]],
-    desc: Optional[Pointer[MphysBodyDescC, ImmutAnyOrigin]],
+    desc: Optional[Pointer[MphysBodyDescC, ImmAnyOrigin]],
 ) abi("C") -> UInt64:
     if not world or not desc:
         return INVALID_BODY
@@ -213,7 +214,7 @@ def mphys_get_pos(
 ) abi("C") -> Int32:
     if not world or not out_pos3:
         return -1
-    var hp = Pointer[_MphysHandle, ImmutAnyOrigin](unsafe_from_address=Int(world.value()))
+    var hp = Pointer[_MphysHandle, ImmAnyOrigin](unsafe_from_address=Int(world.value()))
     if not physics_is_alive(hp[].world, handle):
         return -2
     var p = physics_get_position(hp[].world, handle)
@@ -226,7 +227,7 @@ def mphys_get_pos(
 def mphys_set_vel(
     world: Optional[OpaquePointer[MutUntrackedOrigin]],
     handle: UInt64,
-    vel3: Optional[Pointer[Float32, ImmutAnyOrigin]],
+    vel3: Optional[Pointer[Float32, ImmAnyOrigin]],
 ) abi("C") -> Int32:
     if not world or not vel3:
         return -1
@@ -241,14 +242,14 @@ def mphys_set_vel(
 @export("mphys_raycast")
 def mphys_raycast(
     world: Optional[OpaquePointer[MutUntrackedOrigin]],
-    origin3: Optional[Pointer[Float32, ImmutAnyOrigin]],
-    dir3: Optional[Pointer[Float32, ImmutAnyOrigin]],
+    origin3: Optional[Pointer[Float32, ImmAnyOrigin]],
+    dir3: Optional[Pointer[Float32, ImmAnyOrigin]],
     max_dist: Float32,
     out_hit: Optional[Pointer[MphysHitC, MutUntrackedOrigin]],
 ) abi("C") -> Int32:
     if not world or not origin3 or not dir3 or not out_hit:
         return -1
-    var hp = Pointer[_MphysHandle, ImmutAnyOrigin](unsafe_from_address=Int(world.value()))
+    var hp = Pointer[_MphysHandle, ImmAnyOrigin](unsafe_from_address=Int(world.value()))
     var o = origin3.value(); var d = dir3.value()
     var hit = physics_raycast(
         hp[].world,
@@ -268,14 +269,14 @@ def mphys_raycast(
 @export("mphys_sweep_sphere")
 def mphys_sweep_sphere(
     world: Optional[OpaquePointer[MutUntrackedOrigin]],
-    start3: Optional[Pointer[Float32, ImmutAnyOrigin]],
-    end3: Optional[Pointer[Float32, ImmutAnyOrigin]],
+    start3: Optional[Pointer[Float32, ImmAnyOrigin]],
+    end3: Optional[Pointer[Float32, ImmAnyOrigin]],
     radius: Float32,
     out_hit: Optional[Pointer[MphysHitC, MutUntrackedOrigin]],
 ) abi("C") -> Int32:
     if not world or not start3 or not end3 or not out_hit:
         return -1
-    var hp = Pointer[_MphysHandle, ImmutAnyOrigin](unsafe_from_address=Int(world.value()))
+    var hp = Pointer[_MphysHandle, ImmAnyOrigin](unsafe_from_address=Int(world.value()))
     var s = start3.value(); var e = end3.value()
     var hit = physics_sweep_sphere(
         hp[].world,
@@ -295,12 +296,12 @@ def mphys_sweep_sphere(
 @export("mphys_move_character")
 def mphys_move_character(
     world: Optional[OpaquePointer[MutUntrackedOrigin]],
-    desc: Optional[Pointer[MphysCharMoveDescC, ImmutAnyOrigin]],
+    desc: Optional[Pointer[MphysCharMoveDescC, ImmAnyOrigin]],
     out_res: Optional[Pointer[MphysCharMoveResultC, MutUntrackedOrigin]],
 ) abi("C") -> Int32:
     if not world or not desc or not out_res:
         return -1
-    var hp = Pointer[_MphysHandle, ImmutAnyOrigin](unsafe_from_address=Int(world.value()))
+    var hp = Pointer[_MphysHandle, ImmAnyOrigin](unsafe_from_address=Int(world.value()))
     var d = desc.value()[]
     var cfg = CharacterConfig(d.radius, d.half_height, d.step_height, d.max_slope_cos, d.skin_width)
     var st = CharacterState(Vec3f(d.px, d.py, d.pz), Vec3f(0.0, 0.0, 0.0), d.grounded_in, Vec3f(0.0, 1.0, 0.0), INVALID_BODY)
@@ -320,7 +321,7 @@ def mphys_soa_view(
 ) abi("C") -> Int32:
     if not world or not out_view:
         return -1
-    var hp = Pointer[_MphysHandle, ImmutAnyOrigin](unsafe_from_address=Int(world.value()))
+    var hp = Pointer[_MphysHandle, ImmAnyOrigin](unsafe_from_address=Int(world.value()))
     var base = UInt64(hp[].world.storage_ptr)
     out_view.value()[] = MphysSoaViewC(
         base + UInt64(hp[].world.off_px),

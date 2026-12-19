@@ -1,4 +1,5 @@
 """Upgrade the embedded fallback font from a validated baked atlas."""
+from std.memory import OpaquePointer
 
 from abi.host import AllocPagesFn, FrameState, FreePagesFn, HostIoTable
 from ui.ui import UI_ATLAS_H, UI_ATLAS_W
@@ -10,7 +11,7 @@ def _try_load_baked_atlas_path(
     io_tbl: HostIoTable,
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
-    path_str: StringSlice,
+    path_str: StringSpan,
     mut out_w: UInt32,
     mut out_h: UInt32,
 ) -> Bool:
@@ -22,7 +23,7 @@ def _try_load_baked_atlas_path(
     for i in range(pn):
         pw[unsafe_offset=i] = pb[i]
     pw[unsafe_offset=pn] = 0
-    var cptr = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(pbuf.unsafe_ptr()))
+    var cptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(pbuf.unsafe_ptr()))
 
     var fsz: UInt64 = 0
     var dummy: UInt8 = 0
@@ -55,14 +56,14 @@ def _try_load_baked_atlas_path(
         free_fn(rmem.value(), read_alloc)
         return False
 
-    var b = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=rbase)
+    var b = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=rbase)
     var magic_ok = (
         b[unsafe_offset=0] == 77 and b[unsafe_offset=1] == 85
         and b[unsafe_offset=2] == 73 and b[unsafe_offset=3] == 65
         and b[unsafe_offset=4] == 48 and b[unsafe_offset=5] == 48
         and b[unsafe_offset=6] == 48 and b[unsafe_offset=7] == 49
     )
-    var h32 = Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=rbase + 8)
+    var h32 = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=rbase + 8)
     var ver = h32[unsafe_offset=0]
     var aw = h32[unsafe_offset=1]
     var ah = h32[unsafe_offset=2]
@@ -82,16 +83,16 @@ def _try_load_baked_atlas_path(
     var dbase = Int(dst_mem.value())
 
     # Load exact proportional + tabular glyph advances from header offset 32 (96x f32)
-    state.ui_ctx.font_metrics.load_baked(Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=rbase + 32))
+    state.ui_ctx.font_metrics.load_baked(Pointer[Float32, ImmAnyOrigin](unsafe_from_address=rbase + 32))
     if is_r8:
-        var src_r8 = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=rbase + 416)
+        var src_r8 = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=rbase + 416)
         var dst_u32 = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=dbase)
         for i in range(Int(px_count)):
             var v = UInt32(src_r8[unsafe_offset=i])
             dst_u32[unsafe_offset=i] = v | (v << 8) | (v << 16) | (v << 24)
     else:
         var qwords = Int((px_count * 4) >> 3)
-        var src_q = Pointer[UInt64, ImmutAnyOrigin](unsafe_from_address=rbase + 416)
+        var src_q = Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=rbase + 416)
         var dst_q = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=dbase)
         for i in range(qwords):
             dst_q[unsafe_offset=i] = src_q[unsafe_offset=i]
@@ -121,7 +122,7 @@ def _try_upgrade_baked_ui_atlas(
     out_h = UInt32(UI_ATLAS_H)
     if frame.io_table_ptr == 0:
         return
-    var io_tbl = Pointer[HostIoTable, ImmutAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
+    var io_tbl = Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
     if _try_load_baked_atlas_path(state, io_tbl, alloc_fn, free_fn, "deps/stolas/assets/ui_atlas.mui", out_w, out_h):
         return
     if _try_load_baked_atlas_path(state, io_tbl, alloc_fn, free_fn, "assets/ui_atlas.mui", out_w, out_h):

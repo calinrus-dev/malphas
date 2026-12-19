@@ -40,7 +40,7 @@ def begin_file_dialog(mut state: EditorWorldState, mode: UInt8):
     state.file_mode = mode
     var field = ui_id("project_file")
     state.ui_ctx.input.focused_id = field
-    state.ui_ctx.input.text_edit.begin(field, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.cmd_palette_buf))), 0)
+    state.ui_ctx.input.text_edit.begin(field, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.cmd_palette_buf))), 0)
 
 
 def run_file_action(
@@ -70,7 +70,7 @@ def submit_filename(
         open.arg0 = UInt32(n)
         finish_file_dialog(state)
         return editor_dispatch_command(state, frame, open, alloc_fn, free_fn).ok
-    var ptr = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.cmd_palette_buf)))
+    var ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.cmd_palette_buf)))
     if state.file_mode == 0 or not valid_scene_name(ptr, n):
         return False
     if state.file_mode == FILE_SAVE_AS:
@@ -85,7 +85,7 @@ def submit_filename(
 
 def _dispatch_named_scene(
     mut state: EditorWorldState, mut frame: FrameState, cmd: EditorCommand,
-    ptr: Pointer[UInt8, ImmutAnyOrigin], n: Int, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+    ptr: Pointer[UInt8, ImmAnyOrigin], n: Int, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ) -> CommandResult:
     var old = state.document
     state.document.untitled = False
@@ -102,7 +102,7 @@ def _dispatch_named_scene(
     return result
 
 
-def _value_end(req: Pointer[UInt8, ImmutAnyOrigin], length: Int, index: Int) -> Bool:
+def _value_end(req: Pointer[UInt8, ImmAnyOrigin], length: Int, index: Int) -> Bool:
     for i in range(index, length):
         var c = req[unsafe_offset=i]
         if c != 32 and c != 9 and c != 13 and c != 10:
@@ -112,7 +112,7 @@ def _value_end(req: Pointer[UInt8, ImmutAnyOrigin], length: Int, index: Int) -> 
 
 def agent_file_action(
     mut state: EditorWorldState, mut frame: FrameState, cmd: EditorCommand,
-    req: Pointer[UInt8, ImmutAnyOrigin], length: Int, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+    req: Pointer[UInt8, ImmAnyOrigin], length: Int, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ) -> CommandResult:
     if state.file_mode != 0:
         return CommandResult.fail()
@@ -161,14 +161,14 @@ def _recent_row(mut state: EditorWorldState, index: Int, r: UiRect) -> Bool:
                          th.font_sm, ICON_CARET_RIGHT, color, state.ui_ctx.clip.current().intersect(r))
     var start = r.x + th.pad_sm + th.font_md + th.pad_sm
     var label = UiRect(start, r.y, r.x1() - th.pad_sm * 2 - th.font_sm - start, r.h)
-    var path = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.recent_projects.folders[index].path)))
+    var path = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.recent_projects.folders[index].path)))
     var n = state.recent_projects.folders[index].length
     _ = _draw_path_suffix(state, label, path, n, th.text_primary)
     return clicked
 
 
 def _draw_path_suffix(
-    mut state: EditorWorldState, rect: UiRect, path: Pointer[UInt8, ImmutAnyOrigin], n: Int, color: UInt32,
+    mut state: EditorWorldState, rect: UiRect, path: Pointer[UInt8, ImmAnyOrigin], n: Int, color: UInt32,
 ) -> Float32:
     var th = state.ui_ctx.theme
     var label = rect
@@ -238,7 +238,7 @@ def draw_file_dialog(
     if input.changed and not opening:
         state.file_mode = FILE_SAVE_AS
     y += row + th.pad_xs
-    var valid = valid_scene_name(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(buf)), Int(state.cmd_palette_len))
+    var valid = valid_scene_name(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(buf)), Int(state.cmd_palette_len))
     if project: valid = state.cmd_palette_len > 0 and state.cmd_palette_len <= 240
     var confirm = state.file_mode == FILE_CONFIRM
     var hint = String("Use 1–31 letters, digits, _ or -")
@@ -280,7 +280,7 @@ def draw_document_name(mut state: EditorWorldState, frame: FrameState, rect: UiR
     if state.document.untitled:
         n = 0
         fmt_str(p, n, 40, "Untitled")
-    var label = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p))
+    var label = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p))
     var changed = document_dirty(state)
     var marker = th.scaled(14) if changed else Float32(0)
     var x = rect.x
@@ -301,7 +301,7 @@ def draw_document_name(mut state: EditorWorldState, frame: FrameState, rect: UiR
         else:
             systems = String("Systems active") if state.mode == EDITOR_MODE_PLAY else String("Systems ready")
             color = th.accent
-        var root = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.document.project.root)))
+        var root = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.document.project.root)))
         while end > 1 and (root[unsafe_offset=end - 1] == 47 or root[unsafe_offset=end - 1] == 92): end -= 1
         var start = end - 1
         while start > 0 and root[unsafe_offset=start - 1] != 47 and root[unsafe_offset=start - 1] != 92: start -= 1

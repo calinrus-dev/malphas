@@ -1,5 +1,6 @@
 """Production physics constraints: Joints (Fixed/Distance/Hinge), Trigger & Collision Events,
 Fixed-Timestep Accumulator with Smooth Interpolation, SphereCast, and TriMesh Colliders."""
+from std.memory import OpaquePointer
 
 from std.math import sqrt
 from std.sys import size_of
@@ -22,7 +23,7 @@ from .types import (
     body_handle_make,
 )
 from .world import PhysicsWorld, physics_is_alive, physics_wake_body
-from .solver import physics_step
+from .solver import _aabb_overlap, _plane_contact, physics_step
 
 comptime JOINT_FIXED: UInt32 = 0
 comptime JOINT_DISTANCE: UInt32 = 1
@@ -288,54 +289,61 @@ def physics_solve_joints(mut world: PhysicsWorld, bank: PhysicsJointBank, dt: Fl
 
 
 def physics_collect_events(world: PhysicsWorld, mut bank: PhysicsJointBank) -> Int:
-    """Collects solid collision events from world manifolds plus AABB trigger volume overlaps."""
+    """Collects solid collision manifolds and one event per overlapping trigger pair."""
     bank.event_count = 0
-    if world.storage_ptr == 0 or bank.events_ptr == 0:
-        return 0
+    return _append_events(world, bank)
+
+
+def _append_events(world: PhysicsWorld, mut bank: PhysicsJointBank) -> Int:
+    if world.storage_ptr == 0 or bank.events_ptr == 0 or bank.event_count >= bank.event_cap:
+        return bank.event_count
     var fl = world.u32_col(world.off_flags)
     var ent = world.u64_col(world.off_entity)
     var out = bank.events()
-    var contacts = Pointer[ContactManifold, ImmutAnyOrigin](unsafe_from_address=world.storage_ptr + world.off_contacts)
+    var contacts = Pointer[ContactManifold, ImmAnyOrigin](unsafe_from_address=world.storage_ptr + world.off_contacts)
     var nc = min(Int(world.stats.contact_count), world.contact_cap)
     for i in range(nc):
         if bank.event_count >= bank.event_cap:
             break
         var c = contacts[unsafe_offset=i]
         var a = Int(c.body_a); var b = Int(c.body_b)
-        var is_trig = ((fl[unsafe_offset=a] | fl[unsafe_offset=b]) & BODY_FLAG_TRIGGER) != 0
+        if ((fl[unsafe_offset=a] | fl[unsafe_offset=b]) & BODY_FLAG_TRIGGER) != 0:
+            continue
         out[unsafe_offset=bank.event_count] = PhysicsEvent(
-            PHYS_EVENT_TRIGGER if is_trig else PHYS_EVENT_COLLISION, 0,
+            PHYS_EVENT_COLLISION, 0,
             ent[unsafe_offset=a], ent[unsafe_offset=b],
             c.px, c.py, c.pz, c.nx, c.ny, c.nz, c.normal_impulse, c.penetration,
             UInt32(a), UInt32(b),
         )
         bank.event_count += 1
 
-    # Also detect AABB overlap against any trigger volumes that may not have generated solid impulses
-    var min_x = world.f32_col(world.off_min_x); var min_y = world.f32_col(world.off_min_y); var min_z = world.f32_col(world.off_min_z)
-    var max_x = world.f32_col(world.off_max_x); var max_y = world.f32_col(world.off_max_y); var max_z = world.f32_col(world.off_max_z)
+    # Triggers never enter the solver. For two triggers only the lower index emits.
+    var shape = world.u32_col(world.off_shape)
     var px = world.f32_col(world.off_px); var py = world.f32_col(world.off_py); var pz = world.f32_col(world.off_pz)
     var hw = world.high_water
     for t in range(hw):
         if (fl[unsafe_offset=t] & (BODY_FLAG_ALIVE | BODY_FLAG_TRIGGER)) != (BODY_FLAG_ALIVE | BODY_FLAG_TRIGGER):
             continue
-        var tminx = min_x[unsafe_offset=t]; var tminy = min_y[unsafe_offset=t]; var tminz = min_z[unsafe_offset=t]
-        var tmaxx = max_x[unsafe_offset=t]; var tmaxy = max_y[unsafe_offset=t]; var tmaxz = max_z[unsafe_offset=t]
         for o in range(hw):
-            if o == t or (fl[unsafe_offset=o] & BODY_FLAG_ALIVE) == 0 or (fl[unsafe_offset=o] & BODY_FLAG_TRIGGER) != 0:
+            if bank.event_count >= bank.event_cap:
+                return bank.event_count
+            var other = fl[unsafe_offset=o]
+            if (other & BODY_FLAG_ALIVE) == 0 or (o <= t and (other & BODY_FLAG_TRIGGER) != 0):
                 continue
-            if (
-                max_x[unsafe_offset=o] >= tminx and min_x[unsafe_offset=o] <= tmaxx
-                and max_y[unsafe_offset=o] >= tminy and min_y[unsafe_offset=o] <= tmaxy
-                and max_z[unsafe_offset=o] >= tminz and min_z[unsafe_offset=o] <= tmaxz
-            ):
-                if bank.event_count < bank.event_cap:
-                    out[unsafe_offset=bank.event_count] = PhysicsEvent(
-                        PHYS_EVENT_TRIGGER, 0, ent[unsafe_offset=t], ent[unsafe_offset=o],
-                        px[unsafe_offset=o], py[unsafe_offset=o], pz[unsafe_offset=o],
-                        0.0, 1.0, 0.0, 0.0, 0.0, UInt32(t), UInt32(o),
-                    )
-                    bank.event_count += 1
+            if shape[unsafe_offset=t] == SHAPE_PLANE:
+                if shape[unsafe_offset=o] == SHAPE_PLANE or _plane_contact(world, o, t)[0] <= 0:
+                    continue
+            elif shape[unsafe_offset=o] == SHAPE_PLANE:
+                if _plane_contact(world, t, o)[0] <= 0:
+                    continue
+            elif not _aabb_overlap(world, t, o):
+                continue
+            out[unsafe_offset=bank.event_count] = PhysicsEvent(
+                PHYS_EVENT_TRIGGER, 0, ent[unsafe_offset=t], ent[unsafe_offset=o],
+                px[unsafe_offset=o], py[unsafe_offset=o], pz[unsafe_offset=o],
+                0.0, 1.0, 0.0, 0.0, 0.0, UInt32(t), UInt32(o),
+            )
+            bank.event_count += 1
     return bank.event_count
 
 
@@ -367,7 +375,13 @@ def physics_step_fixed(
     mut bank: PhysicsJointBank,
     frame_dt: Float32,
 ) -> Int:
-    """Runs deterministic fixed-timestep substeps, solves joints, collects events, and updates alpha."""
+    """Run fixed substeps and update interpolation alpha.
+
+    Direct collection replaces prior events. Each fixed update also starts
+    with an empty event bank, even when no substep runs.
+    Keep the first event_cap events in substep order and discard later events.
+    """
+    bank.event_count = 0
     if world.storage_ptr == 0 or stepper.prev_ptr == 0:
         return 0
     stepper.accumulator += min(max(frame_dt, Float32(0.0)), Float32(0.1))
@@ -385,7 +399,7 @@ def physics_step_fixed(
             prev[unsafe_offset=i * 3 + 2] = pz[unsafe_offset=i]
         physics_step(world, stepper.fixed_dt)
         physics_solve_joints(world, bank, stepper.fixed_dt, 4)
-        _ = physics_collect_events(world, bank)
+        _ = _append_events(world, bank)
         stepper.accumulator -= stepper.fixed_dt
         substeps += 1
     if stepper.accumulator > stepper.fixed_dt * Float32(stepper.max_substeps):
@@ -403,7 +417,7 @@ def physics_stepper_interp_pos(world: PhysicsWorld, stepper: PhysicsFixedStepper
     var cz = world.f32_col(world.off_pz)[unsafe_offset=body_idx]
     if stepper.prev_ptr == 0 or body_idx >= stepper.capacity:
         return Vec3f(cx, cy, cz)
-    var prev = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=stepper.prev_ptr)
+    var prev = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=stepper.prev_ptr)
     var a = stepper.alpha
     var om = Float32(1.0) - a
     return Vec3f(
@@ -500,7 +514,7 @@ def _vcross(a: Vec3f, b: Vec3f) -> Vec3f:
 
 
 def physics_trimesh_raycast(
-    tris: Pointer[TriMeshTriangle, ImmutAnyOrigin],
+    tris: Pointer[TriMeshTriangle, ImmAnyOrigin],
     tri_count: Int,
     origin: Vec3f,
     direction: Vec3f,
@@ -571,7 +585,7 @@ def _closest_point_on_tri(p: Vec3f, a: Vec3f, b: Vec3f, c: Vec3f) -> Vec3f:
 
 
 def physics_trimesh_resolve_sphere(
-    tris: Pointer[TriMeshTriangle, ImmutAnyOrigin],
+    tris: Pointer[TriMeshTriangle, ImmAnyOrigin],
     tri_count: Int,
     mut center: Vec3f,
     radius: Float32,

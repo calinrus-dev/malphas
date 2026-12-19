@@ -1,4 +1,5 @@
 """Integration & Real-Time Gate for Malphas Spatial Audio (deps/phoenix phx_audio + FDTD)."""
+from std.memory import OpaquePointer
 
 from std.ffi import external_call
 from std.testing import assert_equal, assert_true, TestSuite
@@ -65,7 +66,7 @@ def test_64_voice_spatial_hrtf_and_true_peak_gate() raises:
         assert_equal(rc, Int32(AUDIO_BLOCK_FRAMES))
         assert_equal(world.active_voice_count, UInt32(AUDIO_MAX_VOICES))
 
-    var samples = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=out_base)
+    var samples = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=out_base)
     for i in range(total_frames * 2):
         var s = samples[unsafe_offset=i]
         if s != s or s > Float32(1e6) or s < Float32(-1e6):
@@ -98,7 +99,7 @@ def test_modal_impact_and_fdtd_room_bake() raises:
     assert_equal(world.fdtd_ir_len, UInt32(256))
     assert_true(world.fdtd_estimated_rt60 >= Float32(0.35) and world.fdtd_estimated_rt60 <= Float32(3.6))
 
-    var ir = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=world.ir_buf_addr)
+    var ir = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=world.ir_buf_addr)
     var ir_peak: Float32 = 0.0
     for i in range(256):
         var a = ir[unsafe_offset=i]
@@ -125,7 +126,7 @@ def test_modal_impact_and_fdtd_room_bake() raises:
             audio_render_block(world, Vec3f(0.0, 0.0, 0.0), Float32(0.0), Float32(0.0), out_base, AUDIO_BLOCK_FRAMES),
             Int32(AUDIO_BLOCK_FRAMES),
         )
-        var out = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=out_base)
+        var out = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=out_base)
         for i in range(AUDIO_BLOCK_FRAMES):
             var l = Float64(out[unsafe_offset=i * 2 + 0])
             var r = Float64(out[unsafe_offset=i * 2 + 1])

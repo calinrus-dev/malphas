@@ -1,3 +1,4 @@
+from std.memory import OpaquePointer
 from std.utils import StaticTuple
 from workbench.tool_args import find_argument as _json_find_val_start, read_uint32
 from abi.host import (
@@ -101,7 +102,7 @@ comptime SPATIAL_GRID_H: Int = 12
 
 
 def _json_get_str(
-    ptr: Pointer[UInt8, ImmutAnyOrigin], length: Int, key: StringSlice,
+    ptr: Pointer[UInt8, ImmAnyOrigin], length: Int, key: StringSpan,
     out_buf: Pointer[UInt8, MutUntrackedOrigin], out_cap: Int, unique: Bool = False,
 ) -> Int:
     var p = _json_find_val_start(ptr, length, key, unique)
@@ -130,7 +131,7 @@ def _json_get_str(
 
 
 def _json_get_f32(
-    ptr: Pointer[UInt8, ImmutAnyOrigin], length: Int, key: StringSlice, mut out_val: Float32
+    ptr: Pointer[UInt8, ImmAnyOrigin], length: Int, key: StringSpan, mut out_val: Float32
 ) -> Bool:
     """Parses decimal or scientific notation (e.g. 1.5, -2.5e-3) into Float32."""
     var p = _json_find_val_start(ptr, length, key)
@@ -150,9 +151,9 @@ def _json_get_f32(
     if e <= p:
         return False
     if exp_pos < 0:
-        return ui_parse_f32_bytes(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ptr) + p), e - p, out_val)
+        return ui_parse_f32_bytes(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr) + p), e - p, out_val)
     var mant: Float32 = 0.0
-    if not ui_parse_f32_bytes(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ptr) + p), exp_pos - p, mant):
+    if not ui_parse_f32_bytes(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr) + p), exp_pos - p, mant):
         return False
     var ep = exp_pos + 1
     var neg_e = False
@@ -175,7 +176,7 @@ def _json_get_f32(
 
 
 def _json_get_u32(
-    ptr: Pointer[UInt8, ImmutAnyOrigin], length: Int, key: StringSlice, mut out_val: UInt32,
+    ptr: Pointer[UInt8, ImmAnyOrigin], length: Int, key: StringSpan, mut out_val: UInt32,
     optional: Bool = False,
 ) -> Bool:
     var offset = _json_find_val_start(ptr, length, key, True)
@@ -189,7 +190,7 @@ def _json_get_u32(
 
 
 def _resolve_entity_arg(
-    state: EditorWorldState, ptr: Pointer[UInt8, ImmutAnyOrigin], length: Int
+    state: EditorWorldState, ptr: Pointer[UInt8, ImmAnyOrigin], length: Int
 ) -> UInt64:
     var offset = _json_find_val_start(ptr, length, "entity_id", True)
     if offset == -1:
@@ -352,7 +353,7 @@ def ai_serialize_checkpoints_json(
         fmt_str(out_buf, pos, cap, ",\"alive\":"); fmt_u64(out_buf, pos, cap, UInt64(cp.alive_count))
         fmt_str(out_buf, pos, cap, ",\"time_s\":"); fmt_f32(out_buf, pos, cap, cp.time_s, 1)
         fmt_str(out_buf, pos, cap, ",\"label\":\"")
-        var lp = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=cp.label)))
+        var lp = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=cp.label)))
         fmt_bytes(out_buf, pos, cap, lp, Int(cp.label_len))
         fmt_str(out_buf, pos, cap, "\"}")
         emitted += 1
@@ -366,7 +367,7 @@ def ai_serialize_checkpoints_json(
 def ai_execute_tool_json(
     mut state: EditorWorldState,
     mut frame: FrameState,
-    req_ptr: Pointer[UInt8, ImmutAnyOrigin],
+    req_ptr: Pointer[UInt8, ImmAnyOrigin],
     req_len: Int,
     out_res: Pointer[UInt8, MutUntrackedOrigin],
     out_cap: Int,
@@ -381,7 +382,7 @@ def ai_execute_tool_json(
     if tlen <= 0:
         fmt_str(out_res, pos, out_cap, "{\"ok\":false,\"error\":\"missing_tool\"}")
         return 0
-    var tim = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(tp))
+    var tim = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(tp))
 
     # Read-only queries (always allowed even when writes_locked == 1!)
     if _bytes_eq(tim, tlen, "inspect_scene"):
@@ -419,7 +420,7 @@ def ai_execute_tool_json(
         var pbuf = StaticTuple[UInt8, 24](fill=0)
         var pp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=pbuf)))
         var plen = _json_get_str(req_ptr, req_len, "prefab", pp, 24)
-        var pim = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(pp))
+        var pim = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(pp))
         if plen > 0:
             if _bytes_eq(pim, plen, "monolith"): cmd.arg0 = PREFAB_MONOLITH
             elif _bytes_eq(pim, plen, "amber") or _bytes_eq(pim, plen, "sphere"): cmd.arg0 = PREFAB_AMBER
@@ -443,7 +444,7 @@ def ai_execute_tool_json(
         var name = Array[UInt8, 24](fill=0)
         var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(name.unsafe_ptr()))
         var n = _json_get_str(req_ptr, req_len, "kind", dst, 24)
-        var src = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(dst))
+        var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(dst))
         for i in range(1, 7):
             if _bytes_eq(src, n, state.meshes.tool_kind(UInt32(i))):
                 cmd.arg0 = UInt32(i)
@@ -498,7 +499,7 @@ def ai_execute_tool_json(
         cmd.entity_id = target
         var value: UInt32 = 0
         known = target != INVALID_ENTITY and _json_get_u32(req_ptr, req_len, "value", value)
-        known &= scene_choice_command(state.ecs, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ptr)), n, value, cmd)
+        known &= scene_choice_command(state.ecs, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr)), n, value, cmd)
         _ = field.unsafe_ptr()
     elif _bytes_eq(tim, tlen, "set_coverage"):
         cmd.entity_id = target
@@ -507,7 +508,7 @@ def ai_execute_tool_json(
         cmd.arg0 = UInt32(max(cid, 0))
         var buf = Array[UInt8, 24](fill=0)
         var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
-        var src = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ptr))
+        var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr))
         var n = _json_get_str(req_ptr, req_len, "field", ptr, 24)
         if _bytes_eq(src, n, "mode"):
             cmd.kind = CMD_SET_SCENE_CHOICE
@@ -530,7 +531,7 @@ def ai_execute_tool_json(
         var size = _json_get_str(req_ptr, req_len, "field", field, 24)
         cmd.entity_id = target
         known = cmd.entity_id != INVALID_ENTITY and _json_get_f32(req_ptr, req_len, "value", cmd.f0)
-        known &= light_property_command(state.ecs, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(field)), size, cmd)
+        known &= light_property_command(state.ecs, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(field)), size, cmd)
         _ = field_buf[0]
     elif _bytes_eq(tim, tlen, "set_field"):
         cmd.kind = CMD_SET_FIELD_F32
@@ -578,7 +579,7 @@ def ai_execute_tool_json(
         var mbuf = StaticTuple[UInt8, 16](fill=0)
         var mp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=mbuf)))
         var mlen = _json_get_str(req_ptr, req_len, "mode", mp, 16)
-        var mim = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(mp))
+        var mim = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(mp))
         cmd.arg0 = VIEW_MODE_2D if (_bytes_eq(mim, mlen, "2d") or _bytes_eq(mim, mlen, "2D")) else (VIEW_MODE_UI if (_bytes_eq(mim, mlen, "ui") or _bytes_eq(mim, mlen, "UI")) else VIEW_MODE_3D)
         _ = mbuf[0]
     elif _bytes_eq(tim, tlen, "set_theme"):
@@ -589,7 +590,7 @@ def ai_execute_tool_json(
         var hbuf = StaticTuple[UInt8, 16](fill=0)
         var hp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=hbuf)))
         var hlen = _json_get_str(req_ptr, req_len, "accent_hex", hp, 16)
-        if hlen > 0 and ui_parse_hex_color(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(hp)), hlen, cmd.arg1):
+        if hlen > 0 and ui_parse_hex_color(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(hp)), hlen, cmd.arg1):
             cmd.flags |= CMD_FLAG_HAS_ACCENT
         _ = hbuf[0]
     elif _bytes_eq(tim, tlen, "set_color"):
@@ -597,7 +598,7 @@ def ai_execute_tool_json(
         cmd.entity_id = target
         var buf = Array[UInt8, 16](fill=0)
         var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
-        var src = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ptr))
+        var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr))
         var n = _json_get_str(req_ptr, req_len, "target", ptr, 16)
         if _bytes_eq(src, n, "albedo"): cmd.arg0 = COLOR_ALBEDO
         elif _bytes_eq(src, n, "emission"): cmd.arg0 = COLOR_EMISSION
@@ -696,7 +697,7 @@ def ai_execute_tool_json(
     fmt_str(lp2, ln, 96, " -> OK" if res.ok else " -> ")
     if not res.ok:
         fmt_str(lp2, ln, 96, _err_str(res.err_code))
-    ai_chat_append_bytes(state, AI_ROLE_TOOL, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(lp2)), ln)
+    ai_chat_append_bytes(state, AI_ROLE_TOOL, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(lp2)), ln)
     if not res.ok:
         editor_set_status(state, "Agent tool blocked/failed", LOG_WARN)
     elif cmd.kind != CMD_SET_SIRIUS_GI and cmd.kind != CMD_SET_THEME and cmd.kind != CMD_SET_SELECTION:
@@ -708,19 +709,19 @@ def ai_execute_tool_json(
 def ai_push_config(mut state: EditorWorldState, frame: FrameState):
     if frame.ai_bridge_ptr == 0:
         return
-    var br = Pointer[AiBridgeTable, ImmutAnyOrigin](unsafe_from_address=Int(frame.ai_bridge_ptr))[]
+    var br = Pointer[AiBridgeTable, ImmAnyOrigin](unsafe_from_address=Int(frame.ai_bridge_ptr))[]
     var cfg = StaticTuple[UInt8, 512](fill=0)
     var cp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=cfg)))
     var n = 0
     fmt_str(cp, n, 512, "{\"provider_id\":"); fmt_u64(cp, n, 512, UInt64(state.ai.provider_id))
-    fmt_str(cp, n, 512, ",\"model\":\""); fmt_bytes(cp, n, 512, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.ai.model_buf))), Int(state.ai.model_len))
-    fmt_str(cp, n, 512, "\",\"endpoint\":\""); fmt_bytes(cp, n, 512, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.ai.endpoint_buf))), Int(state.ai.endpoint_len))
-    fmt_str(cp, n, 512, "\",\"key_env\":\""); fmt_bytes(cp, n, 512, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.ai.key_env_buf))), Int(state.ai.key_env_len))
+    fmt_str(cp, n, 512, ",\"model\":\""); fmt_bytes(cp, n, 512, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.ai.model_buf))), Int(state.ai.model_len))
+    fmt_str(cp, n, 512, "\",\"endpoint\":\""); fmt_bytes(cp, n, 512, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.ai.endpoint_buf))), Int(state.ai.endpoint_len))
+    fmt_str(cp, n, 512, "\",\"key_env\":\""); fmt_bytes(cp, n, 512, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.ai.key_env_buf))), Int(state.ai.key_env_len))
     fmt_str(cp, n, 512, "\",\"temperature\":"); fmt_f32(cp, n, 512, state.ai.temperature, 2)
     fmt_str(cp, n, 512, ",\"max_tokens\":"); fmt_i32(cp, n, 512, state.ai.max_tokens)
     fmt_str(cp, n, 512, ",\"auto_approve\":"); fmt_u64(cp, n, 512, UInt64(0 if state.ai.writes_locked != 0 else 1))
     fmt_str(cp, n, 512, "}")
-    _ = br.configure(br.ctx, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(cp)), UInt32(n), 0)
+    _ = br.configure(br.ctx, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(cp)), UInt32(n), 0)
     state.ai.config_dirty = 0
     _ = cfg[0]
 
@@ -734,7 +735,7 @@ def ai_poll_and_sync(
     """Polls host AI runtime for responses, status/tokens, and pending real-time ECS tool calls."""
     if frame.ai_bridge_ptr == 0:
         return False
-    var br = Pointer[AiBridgeTable, ImmutAnyOrigin](unsafe_from_address=Int(frame.ai_bridge_ptr))[]
+    var br = Pointer[AiBridgeTable, ImmAnyOrigin](unsafe_from_address=Int(frame.ai_bridge_ptr))[]
     if state.ai.config_dirty != 0:
         ai_push_config(state, frame)
 
@@ -742,7 +743,7 @@ def ai_poll_and_sync(
         var sbuf = Array[UInt8, 4096](fill=0)
         var sp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(sbuf.unsafe_ptr()))
         var sn = ai_serialize_scene_json(state, frame, sp, 4095)
-        _ = br.publish_scene_ctx(br.ctx, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(sp)), UInt32(sn), 0)
+        _ = br.publish_scene_ctx(br.ctx, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(sp)), UInt32(sn), 0)
         state.ai.last_ctx_publish_s = frame.time_seconds
         _ = sbuf.unsafe_ptr()
 
@@ -759,7 +760,7 @@ def ai_poll_and_sync(
         state.ai.last_response_seq = st.response_seq
         var rlen = min(Int(st.text_len), 2047)
         if rlen > 0:
-            ai_chat_append_bytes(state, AI_ROLE_ASSISTANT, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(rp)), rlen)
+            ai_chat_append_bytes(state, AI_ROLE_ASSISTANT, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(rp)), rlen)
         state.layout_dirty = 1
     _ = rbuf.unsafe_ptr()
 
@@ -775,10 +776,10 @@ def ai_poll_and_sync(
         var res_buf = Array[UInt8, 4096](fill=0)
         var res_p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(res_buf.unsafe_ptr()))
         var ok_code = ai_execute_tool_json(
-            state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(req_p)), req_len,
+            state, frame, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(req_p)), req_len,
             res_p, 4095, alloc_fn, free_fn,
         )
-        _ = br.submit_tool_result(br.ctx, rid, ok_code, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(res_p)))
+        _ = br.submit_tool_result(br.ctx, rid, ok_code, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(res_p)))
         serviced = True
         state.layout_dirty = 1
         _ = res_buf.unsafe_ptr()

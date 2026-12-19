@@ -25,7 +25,7 @@ from workbench.tree_selection import selection_at, selection_count
 
 
 def _swatch(s: EditorWorldState, f: FrameState, rgba: UInt32) raises -> Tuple[Float32, Float32]:
-    var cells = Pointer[UIPrimitive, ImmutAnyOrigin](unsafe_from_address=Int(f.ui_primitives_ptr))
+    var cells = Pointer[UIPrimitive, ImmAnyOrigin](unsafe_from_address=Int(f.ui_primitives_ptr))
     for i in range(Int(s.ui_ctx.prim_count)):
         var chip = cells[unsafe_offset=i]
         if chip.kind != UI_KIND_RECT_SDF or chip.x1 > s.left_w or chip.bg_rgba8 != rgba:

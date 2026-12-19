@@ -91,6 +91,9 @@ struct ActionBinding(Copyable, Movable, TrivialRegisterPassable):
     def empty() -> Self:
         return Self(0, 0, 0, 0, 0, 0, 0, 0)
 
+    def matches_modifiers(self, mods: UInt32) -> Bool:
+        return (mods & UInt32(self.req_mods)) == UInt32(self.req_mods) and (mods & UInt32(self.forbid_mods)) == 0
+
 
 @fieldwise_init
 struct AxisBinding(Copyable, Movable, TrivialRegisterPassable):
@@ -143,6 +146,7 @@ struct InputActionMap(Copyable, Movable):
     var scroll_y: Float32
 
     var action_bindings: StaticTuple[ActionBinding, MAX_INPUT_ACTION_BINDINGS]
+    var action_consumed_mask: UInt32
     var action_binding_count: Int
     var axis_bindings: StaticTuple[AxisBinding, MAX_INPUT_AXIS_BINDINGS]
     var axis_binding_count: Int
@@ -173,6 +177,7 @@ struct InputActionMap(Copyable, Movable):
         self.action_bindings = StaticTuple[ActionBinding, MAX_INPUT_ACTION_BINDINGS](
             ActionBinding.empty()
         )
+        self.action_consumed_mask = 0
         self.action_binding_count = 0
         self.axis_bindings = StaticTuple[AxisBinding, MAX_INPUT_AXIS_BINDINGS](
             AxisBinding.empty()
@@ -343,10 +348,13 @@ struct InputActionMap(Copyable, Movable):
             return
         var word = Int(norm >> 6)
         var bit = UInt64(1) << UInt64(norm & 63)
+        if ((self.keys_down[word] & bit) != 0) == down:
+            return
         if down:
             self.keys_down[word] |= bit
         else:
             self.keys_down[word] &= ~bit
+        self._resolve_actions()
 
     def is_key_down(self, code: UInt32) -> Bool:
         var norm = input_normalize_key_code(code)
@@ -356,16 +364,33 @@ struct InputActionMap(Copyable, Movable):
         var bit = UInt64(1) << UInt64(norm & 63)
         return (self.keys_down[word] & bit) != 0
 
+    def _axis_key_down(self, code: UInt32, ctx: UInt8) -> Bool:
+        """A consuming action masks this direction only in lower priority contexts."""
+        if code == 0 or not self.is_key_down(code):
+            return False
+        if (self.active_ctx_mask >> (UInt32(ctx) + 1)) == 0:
+            return True
+        for i in range(self.action_binding_count):
+            var b = self.action_bindings[i]
+            if b.device != INPUT_DEV_KEY or b.code != code or b.active == 0 or b.consume == 0:
+                continue
+            if b.context_id > ctx and self.is_context_enabled(UInt32(b.context_id)) and b.matches_modifiers(self.modifiers):
+                return False
+        return True
+
     def is_mouse_down(self, btn: UInt32) -> Bool:
         if btn >= 32:
             return False
         return (self.mouse_down & (UInt32(1) << btn)) != 0
 
     def begin_frame(mut self, dt_sec: Float32, modifiers: UInt32):
+        self.action_consumed_mask = 0
         for w in range(4):
             self.keys_prev[w] = self.keys_down[w]
         self.mouse_prev = self.mouse_down
         self.action_prev_mask = self.action_down_mask
+        self.action_edge_pressed_mask = 0
+        self.action_edge_released_mask = 0
         self.modifiers = modifiers
         self.mouse_dx = 0.0
         self.mouse_dy = 0.0
@@ -399,25 +424,28 @@ struct InputActionMap(Copyable, Movable):
                     self.scroll_y -= 1.0
             elif btn < 32:
                 var bit = UInt32(1) << btn
+                if ((self.mouse_down & bit) == 0) == released:
+                    return
                 if released:
                     self.mouse_down &= ~bit
                 else:
                     self.mouse_down |= bit
+                self._resolve_actions()
         elif kind == INPUT_EVENT_POINTER_SCROLL:
             self.scroll_x += x
             self.scroll_y += y
 
     def ingest_events(
         mut self,
-        events: Pointer[RawInputEvent, ImmutAnyOrigin],
+        events: Pointer[RawInputEvent, ImmAnyOrigin],
         count: Int,
     ):
         for i in range(count):
             var ev = events[unsafe_offset=i]
             self.push_event(ev.kind, ev.code, ev.x, ev.y)
 
-    def evaluate(mut self, dt_sec: Float32):
-        """Evaluates active context stack (highest priority first) into action & axis states."""
+    def _resolve_actions(mut self):
+        """Accumulate edges of the combined action across all bindings in priority order."""
         var next_down: UInt32 = 0
         var consumed_keys = StaticTuple[UInt64, 4](UInt64(0))
         var consumed_mouse: UInt32 = 0
@@ -430,9 +458,7 @@ struct InputActionMap(Copyable, Movable):
                 var b = self.action_bindings[bi]
                 if b.active == 0 or UInt32(b.context_id) != ctx:
                     continue
-                if (self.modifiers & UInt32(b.req_mods)) != UInt32(b.req_mods):
-                    continue
-                if (self.modifiers & UInt32(b.forbid_mods)) != 0:
+                if not b.matches_modifiers(self.modifiers):
                     continue
 
                 var matched = False
@@ -453,17 +479,20 @@ struct InputActionMap(Copyable, Movable):
                 if matched:
                     next_down |= UInt32(1) << UInt32(b.action_id)
 
+        self.action_edge_pressed_mask |= next_down & ~self.action_down_mask
+        self.action_edge_released_mask |= self.action_down_mask & ~next_down
         self.action_down_mask = next_down
-        self.action_edge_pressed_mask = next_down & ~self.action_prev_mask
-        self.action_edge_released_mask = self.action_prev_mask & ~next_down
 
+    def evaluate(mut self, dt_sec: Float32):
+        """Resolve context and modifier changes even on empty frames. Advance timers and axes once."""
+        self._resolve_actions()
         var dt = max(dt_sec, Float32(0.0))
         for i in range(MAX_INPUT_ACTIONS):
             var bit = UInt32(1) << UInt32(i)
-            if (self.action_edge_pressed_mask & bit) != 0 and self.action_buffer_window[i] > 0.0:
+            if (self.action_edge_pressed_mask & ~self.action_consumed_mask & bit) != 0 and self.action_buffer_window[i] > 0.0:
                 self.action_buffer_rem[i] = self.action_buffer_window[i]
-            if (next_down & bit) != 0:
-                self.action_hold_sec[i] += dt
+            if (self.action_down_mask & bit) != 0:
+                self.action_hold_sec[i] = dt if (self.action_edge_pressed_mask & bit) != 0 else self.action_hold_sec[i] + dt
             else:
                 self.action_hold_sec[i] = 0.0
 
@@ -476,9 +505,9 @@ struct InputActionMap(Copyable, Movable):
                 continue
             var raw: Float32 = 0.0
             if ab.device == INPUT_DEV_KEY:
-                if ab.pos_code != 0 and self.is_key_down(ab.pos_code):
+                if self._axis_key_down(ab.pos_code, ab.context_id):
                     raw += 1.0
-                if ab.neg_code != 0 and self.is_key_down(ab.neg_code):
+                if self._axis_key_down(ab.neg_code, ab.context_id):
                     raw -= 1.0
             elif ab.device == INPUT_DEV_MOUSE_DX:
                 raw = self.mouse_dx
@@ -512,11 +541,15 @@ struct InputActionMap(Copyable, Movable):
     def action_buffered(self, action_id: Int) -> Bool:
         if action_id < 0 or action_id >= MAX_INPUT_ACTIONS:
             return False
+        if (self.action_consumed_mask & (UInt32(1) << UInt32(action_id))) != 0:
+            return False
         return self.action_just_pressed(action_id) or self.action_buffer_rem[action_id] > 0.0
 
     def consume_buffered(mut self, action_id: Int) -> Bool:
+        """Claim a press without clearing the edge observed by other readers."""
         if not self.action_buffered(action_id):
             return False
+        self.action_consumed_mask |= UInt32(1) << UInt32(action_id)
         self.action_buffer_rem[action_id] = 0.0
         return True
 

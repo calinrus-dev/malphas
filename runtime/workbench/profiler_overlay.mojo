@@ -42,7 +42,7 @@ def _draw_pass_bar_row(
     y: Float32,
     w: Float32,
     h: Float32,
-    name: StringSlice,
+    name: StringSpan,
     pass_us: Float32,
     scale_us: Float32,
     bar_col: UInt32,
@@ -64,7 +64,7 @@ def _draw_pass_bar_row(
     var f_xs = th.font_sm
     ui_label_bytes(
         state.ui_ctx, UiRect(x, y, lbl_w, h),
-        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(np)),
+        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(np)),
         nn, th.text_secondary, f_xs,
     )
     _ = nb.unsafe_ptr()
@@ -92,7 +92,7 @@ def _draw_pass_bar_row(
         fmt_f32(vp, vn, 24, pass_us, 1); fmt_str(vp, vn, 24, "us")
     ui_label_bytes(
         state.ui_ctx, UiRect(bar_x + bar_w + gap, y, val_w, h),
-        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(vp)),
+        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(vp)),
         vn, th.text_primary, f_xs, True, False,
     )
     _ = vb.unsafe_ptr()
@@ -120,7 +120,7 @@ def _ensure_ecs_dag_compiled(mut state: EditorWorldState):
     _ = schedule_add_system_256(sched, 8, 0, m_wxf.union(m_ren), m_none, 0, 128)     # RhiMirror (parallel W2!)
 
     var wc = schedule_build(sched)
-    var starts = Pointer[UInt16, ImmutAnyOrigin](unsafe_from_address=Int(sched.wave_starts_ptr))
+    var starts = Pointer[UInt16, ImmAnyOrigin](unsafe_from_address=Int(sched.wave_starts_ptr))
     state.ecs_dag_waves = wc
     state.ecs_dag_sys_count = sched.system_count
     for w in range(min(Int(wc), 8)):
@@ -156,7 +156,7 @@ def _draw_history(mut state: EditorWorldState, rect: UiRect, gpu: Bool):
         fmt_str(p, n, 80, "    Peak ")
         fmt_u64(p, n, 80, UInt64(state.profiler_history.ui_peak))
     ui_label_bytes(state.ui_ctx, UiRect(rect.x, rect.y, rect.w, height),
-                   Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p)), n, th.text_primary, th.font_sm)
+                   Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p)), n, th.text_primary, th.font_sm)
     _ = buf.unsafe_ptr()
     var graph = UiRect(rect.x, rect.y + height, rect.w, max(rect.h - height, Float32(0)))
     if graph.h < th.scaled(8):
@@ -223,7 +223,7 @@ def _draw_memory_stats(mut state: EditorWorldState, gt: GpuTelemetry, rect: UiRe
     fmt_f32(vp_ptr, vn, 80, res_mib, 1); fmt_str(vp_ptr, vn, 80, " MiB | ")
     fmt_u64(vp_ptr, vn, 80, UInt64(gt.vram_active_allocs)); fmt_str(vp_ptr, vn, 80, " allocs | ")
     fmt_u64(vp_ptr, vn, 80, UInt64(gt.vram_active_blocks)); fmt_str(vp_ptr, vn, 80, " blk")
-    ui_label_bytes(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(16.0)), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(vp_ptr)), vn, th.text_primary, f_xs)
+    ui_label_bytes(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(16.0)), Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(vp_ptr)), vn, th.text_primary, f_xs)
     _ = vbuf.unsafe_ptr()
     y += th.scaled(17.0)
 
@@ -244,7 +244,7 @@ def _draw_memory_stats(mut state: EditorWorldState, gt: GpuTelemetry, rect: UiRe
     fmt_str(cp, cn, 80, " P2:"); fmt_u64(cp, cn, 80, UInt64(gt.draw_p2_count))
     fmt_str(cp, cn, 80, " Frust:"); fmt_u64(cp, cn, 80, UInt64(gt.frustum_culled))
     fmt_str(cp, cn, 80, " Occ:"); fmt_u64(cp, cn, 80, UInt64(gt.hiz_occluded))
-    ui_label_bytes(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(15.0)), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(cp)), cn, th.text_secondary, f_xs)
+    ui_label_bytes(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(15.0)), Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(cp)), cn, th.text_secondary, f_xs)
     _ = cbuf.unsafe_ptr()
     y += th.scaled(16.0)
 
@@ -256,7 +256,7 @@ def _draw_memory_stats(mut state: EditorWorldState, gt: GpuTelemetry, rect: UiRe
     fmt_u64(pp, pn, 80, UInt64(gt.pbr_tex_count)); fmt_str(pp, pn, 80, " tex")
     if gt.swarm_count > 0:
         fmt_str(pp, pn, 80, " | SW "); fmt_u64(pp, pn, 80, UInt64(gt.swarm_count))
-    ui_label_bytes(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(15.0)), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(pp)), pn, th.text_muted, f_xs)
+    ui_label_bytes(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(15.0)), Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(pp)), pn, th.text_muted, f_xs)
     _ = pbuf.unsafe_ptr()
     y += th.scaled(18.0)
     return y
@@ -282,7 +282,7 @@ def _draw_scene_stats(mut state: EditorWorldState, gt: GpuTelemetry, frame: Fram
     fmt_u64(ep, en, 96, UInt64(state.ecs.archetype_count)); fmt_str(ep, en, 96, " arch | ")
     fmt_u64(ep, en, 96, UInt64(state.ecs.active_gpu_count)); fmt_str(ep, en, 96, " gpu | ep ")
     fmt_u64(ep, en, 96, UInt64(state.ecs.change_epoch))
-    ui_label_bytes(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(15.0)), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ep)), en, th.text_primary, f_xs)
+    ui_label_bytes(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(15.0)), Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ep)), en, th.text_primary, f_xs)
     _ = ebuf.unsafe_ptr()
     y += th.scaled(16.0)
 
@@ -294,7 +294,7 @@ def _draw_scene_stats(mut state: EditorWorldState, gt: GpuTelemetry, frame: Fram
     fmt_str(up, un, 96, " tiles | Undo ")
     fmt_u64(up, un, 96, UInt64(max(Int(state.undo.cursor), 0))); fmt_str(up, un, 96, "/")
     fmt_u64(up, un, 96, UInt64(max(Int(state.undo.count) - 1, 0)))
-    ui_label_bytes(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(15.0)), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(up)), un, th.text_secondary, f_xs)
+    ui_label_bytes(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(15.0)), Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(up)), un, th.text_secondary, f_xs)
     _ = ubuf.unsafe_ptr()
     y += th.scaled(18.0)
 
@@ -307,7 +307,7 @@ def _draw_scene_stats(mut state: EditorWorldState, gt: GpuTelemetry, frame: Fram
     fmt_str(dp, dn, 80, "Schedule ")
     fmt_u64(dp, dn, 80, UInt64(state.ecs_dag_sys_count)); fmt_str(dp, dn, 80, " sys -> ")
     fmt_u64(dp, dn, 80, UInt64(state.ecs_dag_waves)); fmt_str(dp, dn, 80, " parallel waves")
-    ui_label_bytes(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(14.0)), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(dp)), dn, th.text_primary, f_xs)
+    ui_label_bytes(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(14.0)), Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(dp)), dn, th.text_primary, f_xs)
     _ = dbuf.unsafe_ptr()
     y += th.scaled(16.0)
 
@@ -329,7 +329,7 @@ def _draw_scene_stats(mut state: EditorWorldState, gt: GpuTelemetry, frame: Fram
         var wn = 0
         fmt_str(wp, wn, 16, "W"); fmt_u64(wp, wn, 16, UInt64(w))
         fmt_str(wp, wn, 16, " x"); fmt_u64(wp, wn, 16, UInt64(wcnt))
-        ui_label_bytes(state.ui_ctx, cr, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(wp)), wn, wcol, f_xs * Float32(0.92), False, True)
+        ui_label_bytes(state.ui_ctx, cr, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(wp)), wn, wcol, f_xs * Float32(0.92), False, True)
         _ = wb.unsafe_ptr()
 
     var rt = Array[UInt8, 64](fill=0)
@@ -350,7 +350,7 @@ def _draw_scene_stats(mut state: EditorWorldState, gt: GpuTelemetry, frame: Fram
         fmt_u64(ptr, size, 64, UInt64(gt.rg_pass_count))
         fmt_str(ptr, size, 64, " render passes")
     ui_label_bytes(state.ui_ctx, UiRect(x, y + chip_h + th.pad_xs, inner_w, th.scaled(16)),
-                   Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ptr)), size, th.text_secondary, th.font_sm)
+                   Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr)), size, th.text_secondary, th.font_sm)
     _ = rt.unsafe_ptr()
 
 
@@ -365,7 +365,7 @@ def draw_profiler_overlay(
         return
     var gt = GpuTelemetry.empty()
     if frame.gpu_telemetry_ptr != 0:
-        gt = Pointer[GpuTelemetry, ImmutAnyOrigin](unsafe_from_address=Int(frame.gpu_telemetry_ptr))[]
+        gt = Pointer[GpuTelemetry, ImmAnyOrigin](unsafe_from_address=Int(frame.gpu_telemetry_ptr))[]
     # The host assigns the final primitive count after the UI frame has ended.
     state.profiler_history.record(frame.frame_index, gt.total_gpu_us, gt.telemetry_valid != 0, frame.ui_primitive_count)
     _ensure_ecs_dag_compiled(state)
@@ -423,7 +423,7 @@ def draw_profiler_overlay(
         fmt_str(dst, n, 64, "Previous UI frame    Limit ")
         fmt_u64(dst, n, 64, UInt64(state.ui_ctx.out_cap))
         ui_label_bytes(state.ui_ctx, UiRect(history.x, history.y1() - th.scaled(18), history.w, th.scaled(18)),
-                       Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(dst)), n, th.text_secondary, th.font_sm)
+                       Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(dst)), n, th.text_secondary, th.font_sm)
         _ = footer.unsafe_ptr()
         state.ui_ctx.clip.pop()
     if wide or state.profiler_history.tab == 1:

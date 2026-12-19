@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import platform
+import shlex
 import shutil
 import stat
 import subprocess
@@ -38,6 +39,7 @@ CONSUMER_SMOKE_MOJO = """\"\"\"Out-of-tree consumer smoke test using ONLY precom
 
 from std.collections import List
 from std.ffi import external_call
+from std.memory import OpaquePointer
 from math import Vec3f, Quat, TILE_WIDTH, verify_xform_layouts
 from vfs import MpakReader, MpakSlice, VFS_OK, mpak_open, mpak_read_slice, verify_vfs_layouts
 from input import InputActionMap, verify_input_layouts
@@ -111,7 +113,7 @@ def main() raises:
     var rd = external_call["fread", Int](buf, Int(1), Int(sz), fp)
     _ = external_call["fclose", Int32](fp)
     var rdr = MpakReader.empty()
-    if mpak_open(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=buf), UInt64(rd), rdr) != VFS_OK:
+    if mpak_open(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=buf), UInt64(rd), rdr) != VFS_OK:
         raise Error("mpak_open failed on bundled showcase.mpak")
     var sl = MpakSlice.empty()
     if mpak_read_slice(rdr, "mesh/0.mmesh", sl) != VFS_OK or sl.size < 64:
@@ -226,6 +228,19 @@ def _stage_sdk(stage: Path, sdk_dir: Path, lib_ext: str, *, required: bool = Fal
                 encoding="utf-8",
             )
 
+
+def _verify_installed_headers(root: Path, module: str, headers: list[str]) -> None:
+    """Compile each public header as the first include without host package or checkout paths."""
+    env = {"PATH": os.environ["PATH"], "PKG_CONFIG_PATH": str(root / "lib" / "pkgconfig"), "PKG_CONFIG_LIBDIR": ""}
+    flags = shlex.split(subprocess.check_output(["pkg-config", "--cflags", module], cwd=root, env=env, text=True))
+    for header in headers:
+        subprocess.run(
+            ["cc", "-std=c11", "-fsyntax-only", *flags, "-x", "c", "-"],
+            input=f"#include <{header}>\n", cwd=root, env=env, text=True, check=True,
+        )
+    print(f"PASS C11 HEADERS | {module}: {len(headers)}")
+
+
 def _archive_with_checksums(stage: Path) -> tuple[Path, int]:
     checksum_lines: list[str] = []
     for fpath in sorted(p for p in stage.rglob("*") if p.is_file() and p.name != "SHA256SUMS"):
@@ -241,7 +256,7 @@ def _archive_with_checksums(stage: Path) -> tuple[Path, int]:
 
 def build_linux_sdk_bundle() -> Path:
     """Package the two SDK libraries and exercise the installed examples before promotion."""
-    from build_sdk import build_sdk, run_sdk_consumers
+    from build_sdk import SDK_LIBS, build_sdk, run_sdk_consumers
 
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         raise RuntimeError("The standalone SDK alpha currently targets Linux x86-64-v3")
@@ -268,6 +283,8 @@ def build_linux_sdk_bundle() -> Path:
                 tf.extractall(external, filter="data")
             extracted = Path(external) / name
             _run(["sha256sum", "--check", "SHA256SUMS"], cwd=extracted)
+            for sdk_lib, _, header in SDK_LIBS:
+                _verify_installed_headers(extracted, sdk_lib.replace("_", "-"), [header])
             for lib in (extracted / "lib").glob("*.so"):
                 dynamic = subprocess.check_output(["readelf", "-d", str(lib)], text=True)
                 if "(RPATH)" in dynamic or "(RUNPATH)" in dynamic:
@@ -323,7 +340,10 @@ def build_release_bundle() -> tuple[Path, Path]:
     for spv in spv_files:
         shutil.copy2(spv, stage / "share" / "malphas" / "shaders" / spv.name)
 
-    for hdr in ("malphas_abi.h", "pal_audio.h", "pal_stream.h", "vk_alloc.h", "vk_graph.h", "vk_mesh.h", "vk_tex.h", "vk_rt.h", "vk_sirius.h", "vk_swarm.h", "vk_bootstrap.h"):
+    for hdr in (
+        "malphas_abi.h", "pal_audio.h", "pal_bench.h", "pal_stream.h", "vk_alloc.h", "vk_graph.h",
+        "vk_mesh.h", "vk_tex.h", "vk_rt.h", "vk_sirius.h", "vk_swarm.h", "vk_bootstrap.h", "vk_types.h",
+    ):
         shutil.copy2(ROOT / "pal" / hdr, stage / "include" / "malphas" / hdr)
     for stolas_hdr in ("stolas_abi.h", "stolas_vk_alloc.h"):
         shutil.copy2(ROOT / "deps" / "stolas" / "pal" / stolas_hdr, stage / "include" / "malphas" / stolas_hdr)
@@ -624,12 +644,18 @@ def verify_release_tarball(tar_path: Path) -> None:
             raise RuntimeError(f"Expected 1 root dir in tarball, found {roots}")
         broot = roots[0]
 
-        # 1. Verify every SHA-256 entry
+        # 1. Verify every SHA-256 entry and compile the installed headers independently.
+        headers = []
         for line in (broot / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
             expected, rel = line.split("  ", 1)
             actual = _sha256_file(broot / rel)
             if actual != expected:
                 raise RuntimeError(f"SHA256 mismatch for {rel}")
+            if rel.startswith("include/malphas/") and rel.endswith(".h"):
+                headers.append(Path(rel).name)
+        if not headers or sorted(headers) != sorted(p.name for p in (broot / "include" / "malphas").glob("*.h")):
+            raise RuntimeError("Installed header list does not match SHA256SUMS")
+        _verify_installed_headers(broot, "malphas-abi", headers)
 
         # 2. Verify relocatable Player lifecycle and baker CLI.
         _verify_player_boot(broot, tmp)
@@ -737,7 +763,7 @@ def main() -> int:
                              "when build/assets/showcase.mpak exists")
     parser.add_argument("--bundle", action="store_true", help="Build relocatable FHS SDK release bundle + tarball")
     parser.add_argument("--player-bundle", action="store_true", help="Build zero-editor zstd player shipping bundle + tarball")
-    parser.add_argument("--verify-bundle", action="store_true", help="Extract & verify release + player tarballs out-of-tree")
+    parser.add_argument("--verify-bundle", action="store_true", help="Verify extracted release and Player bundles, including C11 headers via pkg-config")
     parser.add_argument("--win64-zip", action="store_true", help="Build & verify Win64 relocatable zip bundle")
     args = parser.parse_args()
 

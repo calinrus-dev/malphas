@@ -1,10 +1,11 @@
+from std.memory import OpaquePointer
 from std.sys import size_of
 
 # Standalone VFS callbacks & error codes (zero engine dependencies).
 comptime VfsAllocFn = def(UInt64, UInt32) thin abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]
 comptime VfsFreeFn = def(OpaquePointer[MutUntrackedOrigin], UInt64) thin abi("C") -> None
-comptime VfsReadFn = def(Pointer[UInt8, ImmutAnyOrigin], OpaquePointer[MutUntrackedOrigin], UInt64, Pointer[UInt64, MutUntrackedOrigin]) thin abi("C") -> Int32
-comptime VfsWriteFn = def(Pointer[UInt8, ImmutAnyOrigin], OpaquePointer[ImmutAnyOrigin], UInt64, UInt32) thin abi("C") -> Int32
+comptime VfsReadFn = def(Pointer[UInt8, ImmAnyOrigin], OpaquePointer[MutUntrackedOrigin], UInt64, Pointer[UInt64, MutUntrackedOrigin]) thin abi("C") -> Int32
+comptime VfsWriteFn = def(Pointer[UInt8, ImmAnyOrigin], OpaquePointer[ImmAnyOrigin], UInt64, UInt32) thin abi("C") -> Int32
 
 comptime VFS_OK: Int32 = 0
 comptime VFS_ERR_NULL: Int32 = -1
@@ -40,7 +41,7 @@ def vfs_copy_bytes(dst_addr: UInt64, src_addr: UInt64, byte_len: UInt64):
     if byte_len == 0 or dst_addr == 0 or src_addr == 0:
         return
     var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(dst_addr))
-    var src = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(src_addr))
+    var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(src_addr))
     for i in range(Int(byte_len)):
         dst[unsafe_offset=i] = src[unsafe_offset=i]
 @always_inline
@@ -51,13 +52,13 @@ def vfs_zero_bytes(dst_addr: UInt64, byte_len: UInt64):
     for i in range(Int(byte_len)):
         dst[unsafe_offset=i] = 0
 @always_inline
-def vfs_rd_u16_le(base: Pointer[UInt8, ImmutAnyOrigin], off: Int) -> UInt16:
+def vfs_rd_u16_le(base: Pointer[UInt8, ImmAnyOrigin], off: Int) -> UInt16:
     return UInt16(base[unsafe_offset=off]) | (UInt16(base[unsafe_offset=off + 1]) << 8)
 @always_inline
-def vfs_rd_u32_le(base: Pointer[UInt8, ImmutAnyOrigin], off: Int) -> UInt32:
+def vfs_rd_u32_le(base: Pointer[UInt8, ImmAnyOrigin], off: Int) -> UInt32:
     return UInt32(base[unsafe_offset=off]) | (UInt32(base[unsafe_offset=off + 1]) << 8) | (UInt32(base[unsafe_offset=off + 2]) << 16) | (UInt32(base[unsafe_offset=off + 3]) << 24)
 @always_inline
-def vfs_rd_u64_le(base: Pointer[UInt8, ImmutAnyOrigin], off: Int) -> UInt64:
+def vfs_rd_u64_le(base: Pointer[UInt8, ImmAnyOrigin], off: Int) -> UInt64:
     return UInt64(vfs_rd_u32_le(base, off)) | (UInt64(vfs_rd_u32_le(base, off + 4)) << 32)
 @always_inline
 def vfs_wr_u16_le(base: Pointer[UInt8, MutUntrackedOrigin], off: Int, val: UInt16):
@@ -70,7 +71,7 @@ def vfs_wr_u32_le(base: Pointer[UInt8, MutUntrackedOrigin], off: Int, val: UInt3
 def vfs_wr_u64_le(base: Pointer[UInt8, MutUntrackedOrigin], off: Int, val: UInt64):
     vfs_wr_u32_le(base, off, UInt32(val & 0xFFFFFFFF)); vfs_wr_u32_le(base, off + 4, UInt32((val >> 32) & 0xFFFFFFFF))
 @always_inline
-def vfs_fnv1a_64_bytes(ptr: Pointer[UInt8, ImmutAnyOrigin], byte_len: Int) -> UInt64:
+def vfs_fnv1a_64_bytes(ptr: Pointer[UInt8, ImmAnyOrigin], byte_len: Int) -> UInt64:
     var h: UInt64 = 0xCBF29CE484222325
     for i in range(byte_len):
         h ^= UInt64(ptr[unsafe_offset=i]); h *= 0x00000100000001B3
@@ -221,7 +222,7 @@ def mpak_write_abort(mut w: MpakWriter, free_fn: VfsFreeFn):
 
 def mpak_write_add_entry(
     mut w: MpakWriter, path_hash: UInt64, kind: UInt32, entry_flags: UInt32,
-    data_ptr: Optional[Pointer[UInt8, ImmutAnyOrigin]], data_size: UInt64,
+    data_ptr: Optional[Pointer[UInt8, ImmAnyOrigin]], data_size: UInt64,
 ) -> Int32:
     if w.active == 0:
         return VFS_ERR_NULL
@@ -247,7 +248,7 @@ def mpak_write_add_entry(
 
 def mpak_write_add_entry_path(
     mut w: MpakWriter, path: String, kind: UInt32, entry_flags: UInt32,
-    data_ptr: Optional[Pointer[UInt8, ImmutAnyOrigin]], data_size: UInt64,
+    data_ptr: Optional[Pointer[UInt8, ImmAnyOrigin]], data_size: UInt64,
 ) -> Int32:
     return mpak_write_add_entry(w, vfs_fnv1a_64(path), kind, entry_flags, data_ptr, data_size)
 
@@ -281,7 +282,7 @@ def mpak_write_finish(mut w: MpakWriter, free_fn: VfsFreeFn, mut out_total_bytes
             vfs_wr_u32_le(out_u8, off + 24, e.kind)
             vfs_wr_u32_le(out_u8, off + 28, e.flags)
     var total_size = toc_offset + toc_bytes
-    var toc_immut = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(w.out_buf_ptr + toc_offset))
+    var toc_immut = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(w.out_buf_ptr + toc_offset))
     var toc_csum = vfs_fnv1a_64_bytes(toc_immut, Int(toc_bytes))
     vfs_wr_u64_le(out_u8, 0, MPAK_MAGIC)
     vfs_wr_u32_le(out_u8, 8, MPAK_VERSION)
@@ -299,7 +300,7 @@ def mpak_write_finish(mut w: MpakWriter, free_fn: VfsFreeFn, mut out_total_bytes
 
 
 @always_inline
-def _read_toc_entry(base: Pointer[UInt8, ImmutAnyOrigin], toc_offset: UInt64, idx: Int) -> MpakTocEntry:
+def _read_toc_entry(base: Pointer[UInt8, ImmAnyOrigin], toc_offset: UInt64, idx: Int) -> MpakTocEntry:
     var off = Int(toc_offset) + idx * Int(MPAK_TOC_ENTRY_BYTES)
     return MpakTocEntry(
         vfs_rd_u64_le(base, off), vfs_rd_u64_le(base, off + 8), vfs_rd_u64_le(base, off + 16),
@@ -307,7 +308,7 @@ def _read_toc_entry(base: Pointer[UInt8, ImmutAnyOrigin], toc_offset: UInt64, id
     )
 
 
-def mpak_open(buf_ptr: Pointer[UInt8, ImmutAnyOrigin], buf_len: UInt64, mut out_reader: MpakReader) -> Int32:
+def mpak_open(buf_ptr: Pointer[UInt8, ImmAnyOrigin], buf_len: UInt64, mut out_reader: MpakReader) -> Int32:
     out_reader = MpakReader.empty()
     var base_addr = UInt64(Int(buf_ptr))
     if base_addr == 0:
@@ -335,7 +336,7 @@ def mpak_open(buf_ptr: Pointer[UInt8, ImmutAnyOrigin], buf_len: UInt64, mut out_
         return VFS_ERR_CORRUPT
     if toc_bytes > total_size - toc_offset:
         return VFS_ERR_TRUNCATED
-    var toc_ptr = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(base_addr + toc_offset))
+    var toc_ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(base_addr + toc_offset))
     if vfs_fnv1a_64_bytes(toc_ptr, Int(toc_bytes)) != toc_csum:
         return VFS_ERR_CORRUPT
     var toc_end = toc_offset + toc_bytes
@@ -359,7 +360,7 @@ def mpak_find_hash(reader: MpakReader, path_hash: UInt64, mut out_entry: MpakToc
     out_entry = MpakTocEntry.empty()
     if reader.base_ptr == 0 or reader.entry_count == 0:
         return VFS_ERR_NOT_FOUND
-    var base = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(reader.base_ptr))
+    var base = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(reader.base_ptr))
     var lo: Int = 0
     var hi: Int = Int(reader.entry_count) - 1
     while lo <= hi:
@@ -400,13 +401,13 @@ def mpak_entry_at(reader: MpakReader, index: UInt32, mut out_entry: MpakTocEntry
     out_entry = MpakTocEntry.empty()
     if reader.base_ptr == 0 or index >= reader.entry_count:
         return VFS_ERR_NOT_FOUND
-    out_entry = _read_toc_entry(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(reader.base_ptr)), reader.toc_offset, Int(index))
+    out_entry = _read_toc_entry(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(reader.base_ptr)), reader.toc_offset, Int(index))
     return VFS_OK
 
 
 def mpak_load_via_io(
     read_fn: VfsReadFn, alloc_fn: VfsAllocFn, free_fn: VfsFreeFn,
-    path_cstr: Pointer[UInt8, ImmutAnyOrigin], max_bytes: UInt64,
+    path_cstr: Pointer[UInt8, ImmAnyOrigin], max_bytes: UInt64,
     mut out_reader: MpakReader, mut out_alloc_ptr: UInt64, mut out_alloc_bytes: UInt64,
 ) -> Int32:
     out_reader = MpakReader.empty(); out_alloc_ptr = 0; out_alloc_bytes = 0
@@ -420,7 +421,7 @@ def mpak_load_via_io(
     if read_fn(path_cstr, mem.value(), max_bytes, Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=out_size)))) != 0:
         free_fn(mem.value(), alloc_bytes)
         return VFS_ERR_IO
-    var open_rc = mpak_open(Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(mem.value())), out_size, out_reader)
+    var open_rc = mpak_open(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(mem.value())), out_size, out_reader)
     if open_rc != VFS_OK:
         free_fn(mem.value(), alloc_bytes)
         return open_rc

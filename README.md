@@ -23,7 +23,7 @@ Malphas is a game engine in development. Build a scene in **Malphas Workbench**,
 
 ## Quick Start
 
-Use a Linux x86-64 checkout for this walkthrough. Install Git, Python 3.11 or later and [Pixi](https://pixi.sh/). Start with an asset check that needs neither a window nor a GPU. The workspace requires Mojo 1.2.0 or later. [pixi.lock](pixi.lock) selects the exact compiler used for the build.
+Use a Linux x86-64 checkout for this walkthrough. Install Git, Python 3.11 or later and [Pixi](https://pixi.sh/). Start with an asset check that needs neither a window nor a GPU. The workspace requires Mojo 1.3.0 or later. [pixi.lock](pixi.lock) selects the exact compiler used for the build.
 
 ```bash
 git clone --recurse-submodules https://github.com/calinrus-dev/malphas-engine.git
@@ -140,6 +140,7 @@ See [Verifying a contribution](docs/CI.md) for the checks selected by the [CI wo
 - **macOS Apple Silicon** · On macOS, `python3 scripts/verify_abi.py --compile-pal` builds the Cocoa host with the Stolas platform code. Check the native core and MoltenVK at launch.
 - **Linux archives (`pixi run dist`)**
   - `dist/malphas-engine-0.1.0-linux-x86_64.tar.gz` contains the editor, Player, tools, shaders, assets, packages, headers and checksums. For a simulation client, use the smaller [standalone C11 SDK](sdk/README.md).
+  - From the extracted engine root, run `export PKG_CONFIG_PATH="$PWD/lib/pkgconfig"` then `pkg-config --cflags malphas-abi`. The include path points to `include/malphas`, including `pal_bench.h` and `vk_types.h`. Packaging checks each header independently with `cc -std=c11 -fsyntax-only`.
   - `dist/malphas-player-0.1.0-linux-x86_64.tar.gz` contains the Player, compressed showcase, shaders, manifest and checksums.
   - On first run, zstd archives require the `zstd` command or Python with `compression.zstd`. Archives built with the zlib fallback require Python with `zlib`.
   - Both archive checks run `--check-player` to load the core, initialize a world, tick and shut down, then `--headless-check` to probe the PAL. Neither requires a display or GPU. Use `--headless-render` to exercise Vulkan.
@@ -168,7 +169,7 @@ A Player host owns one world per frame state. For a fresh start, call `malphas_s
 
 ## Contributing & License
 
-Start with [the contribution guide](CONTRIBUTING.md). You can reproduce a bug, improve instructions, review a change or [pick a draft that needs implementation](https://github.com/calinrus-dev/malphas-engine/pulls?q=is%3Apr+is%3Aopen+draft%3Atrue+in%3Abody+%22Implementation+pending%22). Coordinate in the existing thread. [The first checks](CONTRIBUTING.md#choose-a-check) run with Python alone. AI agents should read [AGENTS.md](AGENTS.md) before editing.
+Start with [the contribution guide](CONTRIBUTING.md) and [open issues](https://github.com/calinrus-dev/malphas-engine/issues). You can reproduce a bug, improve instructions, review a change, or implement a tracked issue against `main`. [The first checks](CONTRIBUTING.md#choose-a-check) run with Python alone. AI agents should read [AGENTS.md](AGENTS.md) before editing. See [the Mojo 1.3.0 migration guide](docs/MOJO_1_3_MIGRATION.md) for compiler details.
 
 Dual-licensed under either **MIT** ([`LICENSE-MIT`](LICENSE-MIT)) or **Apache-2.0** ([`LICENSE-APACHE`](LICENSE-APACHE)), at your option.
 

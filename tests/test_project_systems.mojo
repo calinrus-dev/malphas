@@ -1,4 +1,5 @@
 """Exercise the template with only the public packages and a held WASD chord."""
+from std.memory import OpaquePointer
 
 from std.ffi import external_call, OwnedDLHandle
 from std.sys import argv, size_of

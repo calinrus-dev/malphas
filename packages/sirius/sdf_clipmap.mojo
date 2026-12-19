@@ -106,7 +106,7 @@ def sdf_sphere_signed_distance(p: Vec3f, center: Vec3f, radius: Float32) -> Floa
 
 
 def sdf_clipmap_sample_cascade(
-    voxels: Pointer[Int8, ImmutAnyOrigin],
+    voxels: Pointer[Int8, ImmAnyOrigin],
     hdr: SdfClipmapHeader,
     cascade: Int,
     pos: Vec3f,
@@ -150,7 +150,7 @@ def sdf_clipmap_sample_cascade(
 
 
 def sdf_clipmap_sphere_trace(
-    voxels: Pointer[Int8, ImmutAnyOrigin],
+    voxels: Pointer[Int8, ImmAnyOrigin],
     hdr: SdfClipmapHeader,
     ro: Vec3f,
     rd: Vec3f,

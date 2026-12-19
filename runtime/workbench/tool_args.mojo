@@ -6,7 +6,7 @@ def _is_ws(c: UInt8) -> Bool:
 
 
 def find_argument(
-    ptr: Pointer[UInt8, ImmutAnyOrigin], length: Int, key: StringSlice, unique: Bool = False
+    ptr: Pointer[UInt8, ImmAnyOrigin], length: Int, key: StringSpan, unique: Bool = False
 ) -> Int:
     """Return the first argument offset, -1 if absent, or -2 for malformed or ambiguous input."""
     var kb = key.as_bytes()
@@ -64,7 +64,7 @@ def find_argument(
     return found
 
 
-def read_uint32(ptr: Pointer[UInt8, ImmutAnyOrigin], length: Int, offset: Int) -> Int:
+def read_uint32(ptr: Pointer[UInt8, ImmAnyOrigin], length: Int, offset: Int) -> Int:
     """Parse one unsigned decimal argument without silently truncating a value or its suffix."""
     var pos = offset
     var index = 0

@@ -1,3 +1,4 @@
+from std.memory import OpaquePointer
 from std.bit import count_trailing_zeros, pop_count
 from std.sys import size_of
 from ecs.types import AllocPagesFn, FreePagesFn
@@ -377,7 +378,7 @@ def ecs_world_snapshot_load(
             return -4
         _zero_u64_aligned(ent_map_ptr, ent_map_bytes)
 
-    var ent_map = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(ent_map_ptr))
+    var ent_map = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(ent_map_ptr) if ent_map_ptr != 0 else 64)
     # Validate both identities before replacing a live world. Column spans
     # were bounds-checked in pass 1 and every handle has a nonzero index.
     var slot_owners = ent_map

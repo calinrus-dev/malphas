@@ -45,7 +45,7 @@ def preview_linear(
         var triplet = _rgb_location(ids, target)
         var addr = ecs_get_planar_leaf_ptr(world, eid, triplet[0], triplet[1] + i)
         if addr != 0:
-            return Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(addr))[]
+            return Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(addr))[]
     return linear_channel(color_byte(draft, i))
 
 
@@ -61,7 +61,7 @@ def scene_color(
         var addr = ecs_get_planar_leaf_ptr(world, eid, triplet[0], triplet[1] + i)
         if addr == 0:
             return 0
-        var value = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(addr))[]
+        var value = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(addr))[]
         color |= UInt32(srgb_byte(value)) << UInt32(24 - 8 * i)
     return color
 

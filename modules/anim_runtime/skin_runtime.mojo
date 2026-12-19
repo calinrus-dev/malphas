@@ -5,6 +5,7 @@ partial-body `BoneMask` / additive layers, analytic Two-Bone & LookAt IK, ECS `S
 synchronization, live pose overrides (`skin_runtime_sample_pose` / `skin_runtime_submit_pose`),
 and up to 8 GPU morph targets per slot.
 """
+from std.memory import OpaquePointer
 
 from std.sys import size_of
 from abi.host import AllocPagesFn, AnimClipDesc, FreePagesFn, FrameState, HostIoTable, HostRenderTable, SkinDesc
@@ -152,18 +153,18 @@ def _graph_at(rt: SkinRuntime, slot: Int) -> Pointer[SkinGraphSlot, MutUntracked
 
 
 @always_inline
-def _f32(addr: UInt64) -> Pointer[Float32, ImmutAnyOrigin]:
-    return Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(addr))
+def _f32(addr: UInt64) -> Pointer[Float32, ImmAnyOrigin]:
+    return Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(addr))
 
 
 def _render_table_addr(frame: FrameState) -> UInt64:
     if frame.io_table_ptr == 0:
         return 0
-    return Pointer[HostIoTable, ImmutAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[].render_table_ptr
+    return Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[].render_table_ptr
 
 
 @always_inline
-def _mat_from_rows(m: Pointer[Float32, ImmutAnyOrigin], base: Int) -> Mat3x4:
+def _mat_from_rows(m: Pointer[Float32, ImmAnyOrigin], base: Int) -> Mat3x4:
     return Mat3x4(
         m[unsafe_offset=base + 0], m[unsafe_offset=base + 4], m[unsafe_offset=base + 8],
         m[unsafe_offset=base + 1], m[unsafe_offset=base + 5], m[unsafe_offset=base + 9],
@@ -197,7 +198,7 @@ def _build_slot(alloc_fn: AllocPagesFn, d: SkinDesc, mut out: SkinSlot) -> Bool:
     var skel = SkeletonAsset.empty()
     if not skeleton_init(skel, alloc_fn, jc):
         return False
-    var parents = Pointer[Int32, ImmutAnyOrigin](unsafe_from_address=Int(d.parents_ptr))
+    var parents = Pointer[Int32, ImmAnyOrigin](unsafe_from_address=Int(d.parents_ptr))
     var trs = _f32(d.bind_trs_ptr)
     var ibm = _f32(d.inv_bind_ptr)
     var ok = True
@@ -231,7 +232,7 @@ def skin_runtime_sync(
             _free_slots(rt, free_fn)
             rt.attached = 0
         return 0
-    var tbl = Pointer[HostRenderTable, ImmutAnyOrigin](unsafe_from_address=Int(tbl_addr))[]
+    var tbl = Pointer[HostRenderTable, ImmAnyOrigin](unsafe_from_address=Int(tbl_addr))[]
     if rt.attached != 0 and tbl.skin_generation == rt.generation:
         return Int(rt.slot_count)
 
@@ -253,7 +254,7 @@ def skin_runtime_sync(
     for i in range(n):
         if tbl.skin_describe(tbl.ctx, UInt32(i), OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(desc_addr))) != 0:
             continue
-        var d = Pointer[SkinDesc, ImmutAnyOrigin](unsafe_from_address=Int(desc_addr))[]
+        var d = Pointer[SkinDesc, ImmAnyOrigin](unsafe_from_address=Int(desc_addr))[]
         var slot = SkinSlot.empty()
         _ = _build_slot(alloc_fn, d, slot)
         slots[unsafe_offset=i] = slot
@@ -321,7 +322,7 @@ def skin_runtime_submit_pose(mut rt: SkinRuntime, frame: FrameState, slot: Int, 
         rows[unsafe_offset=o + 0] = m.c0x; rows[unsafe_offset=o + 1] = m.c1x; rows[unsafe_offset=o + 2] = m.c2x; rows[unsafe_offset=o + 3] = m.c3x
         rows[unsafe_offset=o + 4] = m.c0y; rows[unsafe_offset=o + 5] = m.c1y; rows[unsafe_offset=o + 6] = m.c2y; rows[unsafe_offset=o + 7] = m.c3y
         rows[unsafe_offset=o + 8] = m.c0z; rows[unsafe_offset=o + 9] = m.c1z; rows[unsafe_offset=o + 10] = m.c2z; rows[unsafe_offset=o + 11] = m.c3z
-    var tbl = Pointer[HostRenderTable, ImmutAnyOrigin](unsafe_from_address=Int(tbl_addr))[]
+    var tbl = Pointer[HostRenderTable, ImmAnyOrigin](unsafe_from_address=Int(tbl_addr))[]
     if tbl.skin_set_palette(tbl.ctx, UInt32(slot), _f32(rows_addr), UInt32(jc)) != 0:
         return False
     s.driven = 1
@@ -501,24 +502,24 @@ def skin_runtime_sync_ecs(mut world: EcsWorld, mut rt: SkinRuntime) -> Int:
         var p0 = ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 0)
         if p0 == 0:
             continue
-        var slot = Int(Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(p0))[])
+        var slot = Int(Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(p0))[])
         if slot < 0 or slot >= Int(rt.slot_count):
             continue
-        var clip_idx = Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 1)))[]
-        var spd = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 2)))[]
-        var bdur = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 3)))[]
-        var play = Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 4)))[]
+        var clip_idx = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 1)))[]
+        var spd = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 2)))[]
+        var bdur = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 3)))[]
+        var play = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 4)))[]
         var p_trig = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 5)))
-        var l_clip = Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 6)))[]
-        var l_root = Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 7)))[]
-        var l_w = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 8)))[]
-        var ik_m = Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 9)))[]
-        var ik_b = Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 10)))[]
-        var ik_w = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 11)))[]
-        var tx = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 12)))[]
-        var ty = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 13)))[]
-        var tz = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 14)))[]
-        var flg = Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 15)))[]
+        var l_clip = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 6)))[]
+        var l_root = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 7)))[]
+        var l_w = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 8)))[]
+        var ik_m = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 9)))[]
+        var ik_b = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 10)))[]
+        var ik_w = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 11)))[]
+        var tx = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 12)))[]
+        var ty = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 13)))[]
+        var tz = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 14)))[]
+        var flg = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 15)))[]
 
         skin_runtime_set_playback(rt, slot, spd, play != 0)
         if (flg & ANIM_COMP_FLAG_FSM) != 0:
@@ -546,7 +547,7 @@ def skin_runtime_tick(mut rt: SkinRuntime, frame: FrameState, dt: Float32) -> In
     var tbl_addr = _render_table_addr(frame)
     if rt.attached == 0 or rt.block_ptr == 0 or tbl_addr == 0:
         return 0
-    var tbl = Pointer[HostRenderTable, ImmutAnyOrigin](unsafe_from_address=Int(tbl_addr))[]
+    var tbl = Pointer[HostRenderTable, ImmAnyOrigin](unsafe_from_address=Int(tbl_addr))[]
     var animated = 0
     var pose = PoseBuffer(0)
     var slots = _slots(rt)
@@ -595,7 +596,7 @@ def skin_runtime_release(mut rt: SkinRuntime, frame: FrameState, free_fn: FreePa
     """Hands every core-driven slot back to the PAL clip and frees all runtime memory."""
     var tbl_addr = _render_table_addr(frame)
     if rt.block_ptr != 0 and tbl_addr != 0 and rt.attached != 0:
-        var tbl = Pointer[HostRenderTable, ImmutAnyOrigin](unsafe_from_address=Int(tbl_addr))[]
+        var tbl = Pointer[HostRenderTable, ImmAnyOrigin](unsafe_from_address=Int(tbl_addr))[]
         if tbl.skin_generation == rt.generation:
             var slots = _slots(rt)
             for i in range(Int(rt.slot_count)):

@@ -1,4 +1,5 @@
 """Core skin runtime against a mock `MalphasHostRenderTable` (no GPU required)."""
+from std.memory import OpaquePointer
 
 from std.ffi import external_call
 from std.math import cos, sin
@@ -113,7 +114,7 @@ def mock_describe(ctx: OpaquePointer[MutUntrackedOrigin], slot: UInt32, out_desc
 
 
 def mock_set_morph_weights(
-    ctx: OpaquePointer[MutUntrackedOrigin], slot: UInt32, weights: Optional[Pointer[Float32, ImmutAnyOrigin]], count: UInt32
+    ctx: OpaquePointer[MutUntrackedOrigin], slot: UInt32, weights: Optional[Pointer[Float32, ImmAnyOrigin]], count: UInt32
 ) abi("C") -> Int32:
     _ = slot
     var b = Int(ctx)
@@ -129,7 +130,7 @@ def mock_set_morph_weights(
 
 
 def mock_set_palette(
-    ctx: OpaquePointer[MutUntrackedOrigin], slot: UInt32, rows: Optional[Pointer[Float32, ImmutAnyOrigin]], bone_count: UInt32
+    ctx: OpaquePointer[MutUntrackedOrigin], slot: UInt32, rows: Optional[Pointer[Float32, ImmAnyOrigin]], bone_count: UInt32
 ) abi("C") -> Int32:
     _ = slot
     var b = Int(ctx)
@@ -202,7 +203,7 @@ def _make_frame(state: Int, mut tbl_addr: Int, mut io_addr: Int) -> FrameState:
     Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=io_addr + 24)[] = UInt64(tbl_addr)
     var fs_addr = Int(_test_alloc(192, 64).value())
     Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=fs_addr + 112)[] = UInt64(io_addr)
-    var fs = Pointer[FrameState, ImmutAnyOrigin](unsafe_from_address=fs_addr)[]
+    var fs = Pointer[FrameState, ImmAnyOrigin](unsafe_from_address=fs_addr)[]
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=fs_addr), 192)
     return fs
 
@@ -355,7 +356,7 @@ def _make_frame_3bone(state: Int, mut tbl_addr: Int, mut io_addr: Int) -> FrameS
     Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=io_addr + 24)[] = UInt64(tbl_addr)
     var fs_addr = Int(_test_alloc(192, 64).value())
     Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=fs_addr + 112)[] = UInt64(io_addr)
-    var fs = Pointer[FrameState, ImmutAnyOrigin](unsafe_from_address=fs_addr)[]
+    var fs = Pointer[FrameState, ImmAnyOrigin](unsafe_from_address=fs_addr)[]
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=fs_addr), 192)
     return fs
 
@@ -382,7 +383,7 @@ def _check_loop_exit(
             if use_skin:
                 skin_graph_step(g, skin, dt, 1.0)
             else:
-                g.fsm.update(dt, Pointer[AnimClipAsset, ImmutAnyOrigin](unsafe_from_address=Int(clips.unsafe_ptr())), 2)
+                g.fsm.update(dt, Pointer[AnimClipAsset, ImmAnyOrigin](unsafe_from_address=Int(clips.unsafe_ptr())), 2)
             assert_equal(g.fsm.current_state, 1 if step >= fire else 0)
             if step == fire:
                 assert_equal(g.fsm.prev_state, 0)
@@ -506,7 +507,7 @@ def test_scene_animator_ecs_sync() raises:
     assert_equal(skin_runtime_sync_ecs(ecs, rt), 1)
     # One-shot FSM trigger must be consumed back to ANIM_COMP_TRIGGER_NONE
     var p_trig = ecs_get_planar_leaf_ptr(ecs, eid, cids.animator_cid, 5)
-    assert_equal(Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(p_trig))[], ANIM_COMP_TRIGGER_NONE)
+    assert_equal(Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(p_trig))[], ANIM_COMP_TRIGGER_NONE)
 
     assert_equal(skin_runtime_tick(rt, frame, Float32(0.05)), 1)
     assert_equal(skin_runtime_get_fsm_state(rt, 0), 1)

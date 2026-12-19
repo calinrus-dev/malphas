@@ -35,6 +35,26 @@ def node(index, **transform):
 
 
 class PunctualTest(unittest.TestCase):
+    def test_normalized_instances_and_point(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = fixture(Path(tmp), [{"type": "point", "range": 6, "intensity": 20}],
+                           [node(0, mesh=0, translation=[15, 0, 0], scale=[-2, 1, 1])])
+            flat_lights, lights = [], []
+            flat, _, _, _ = baker.load_gltf_or_glb_instanced(path, normalize_unit=True, lights_out=flat_lights)
+            meshes, _, instances, _ = baker.load_gltf_or_glb_instanced(
+                path, normalize_unit=True, instanced=True, lights_out=lights)
+            self.assertEqual((len(meshes), len(instances)), (1, 2))
+            for mesh, inst in zip(flat, instances, strict=True):
+                for p, q in zip(meshes[0].positions, mesh.positions, strict=True):
+                    for axis in range(3):
+                        a, b, c, t = inst.world_3x4[4*axis:4*axis+4]
+                        self.assertAlmostEqual(a*p[0] + b*p[1] + c*p[2] + t, q[axis])
+            self.assertEqual(lights, flat_lights)
+            point = struct.unpack("<13fIIf", lights[0])
+            for actual, expected in zip(point[:4], (1/6, 0, 1/30, 1/5), strict=True):
+                self.assertAlmostEqual(actual, expected)
+            self.assertEqual(point[7], 20)
+
     def test_world_lights(self):
         lights = [{"type": "point", "range": 8, "intensity": 20, "color": [0, .5, 1]},
                   {"type": "directional"}, {"type": "spot", "spot": {"outerConeAngle": 1}}]

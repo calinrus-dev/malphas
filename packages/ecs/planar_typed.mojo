@@ -33,7 +33,7 @@ from ecs.planar_meta import (
 )
 
 
-def _short_comp_name_entry(full_name: StringSlice) -> CompNameEntry:
+def _short_comp_name_entry(full_name: StringSpan) -> CompNameEntry:
     """Extracts unqualified short type name (up to 31 ASCII bytes) with zero heap allocation or debug_assert."""
     var bp = full_name.unsafe_ptr()
     var n = full_name.byte_length()

@@ -460,7 +460,6 @@ def _snapshot_validate_pass1(
     if rel_type_cnt > 0 or rel_edge_cnt > 0:
         var has_rel_store = world.relations.types_ptr != 0
         var base_rel_types = Int(world.relations.type_count) if has_rel_store else 2
-        var existing_t = Pointer[RelationTypeDesc, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.types_ptr))
         var seen_nh_arr = Array[UInt64, MAX_RELATION_TYPES](fill=0)
         var seen_nh = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(seen_nh_arr.unsafe_ptr()))
         var seen_nh_cnt = 0
@@ -473,6 +472,7 @@ def _snapshot_validate_pass1(
                 return SnapshotValResult.err(-3)
             var exists = False
             if has_rel_store:
+                var existing_t = Pointer[RelationTypeDesc, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.types_ptr))
                 for e_t in range(Int(world.relations.type_count)):
                     if existing_t[unsafe_offset=e_t].name_hash == nh:
                         exists = True
@@ -512,13 +512,13 @@ def _find_childof_parent(world: EcsWorld, entity_id: UInt64) -> UInt64:
     var edges = Pointer[RelationEdge, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.edges_ptr))
     var e_idx = src_heads[unsafe_offset=idx]
     var co = world.childof_rel_id
-    var guard = 0
-    while e_idx >= 0 and guard < 1024:
+    var steps = 0
+    while e_idx >= 0 and steps < 1024:
         var ed = edges[unsafe_offset=Int(e_idx)]
         if ed.alive != 0 and ed.rel_id == co and ed.source_entity == entity_id:
             return ed.target_entity
         e_idx = ed.next_src_edge
-        guard += 1
+        steps += 1
     return INVALID_ENTITY
 
 

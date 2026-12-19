@@ -9,7 +9,7 @@ from workbench.state_fmt import bytes_eq
 
 
 def scene_attachment_command(
-    world: EcsWorld, target: UInt64, tool: Pointer[UInt8, ImmutAnyOrigin], length: Int, mut cmd: EditorCommand,
+    world: EcsWorld, target: UInt64, tool: Pointer[UInt8, ImmAnyOrigin], length: Int, mut cmd: EditorCommand,
 ) -> Bool:
     if bytes_eq(tool, length, "add_light"): cmd.arg0 = 1
     elif bytes_eq(tool, length, "add_material") and object_mesh(world, target) >= 0: cmd.arg0 = 2
@@ -24,7 +24,7 @@ def scene_attachment_command(
 
 
 def scene_choice_command(
-    world: EcsWorld, name: Pointer[UInt8, ImmutAnyOrigin], length: Int, value: UInt32, mut cmd: EditorCommand,
+    world: EcsWorld, name: Pointer[UInt8, ImmAnyOrigin], length: Int, value: UInt32, mut cmd: EditorCommand,
 ) -> Bool:
     var ids = rhi_lookup_scene_comp_ids(world)
     var cid = ids.camera_cid if bytes_eq(name, length, "proj_kind") else ids.env_cid

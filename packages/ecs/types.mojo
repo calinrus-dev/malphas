@@ -1,3 +1,4 @@
+from std.memory import OpaquePointer
 from std.sys import size_of
 
 # Primitive C-ABI callback typedefs (binary identical to host callback table,

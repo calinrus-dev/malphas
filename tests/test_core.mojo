@@ -1,3 +1,5 @@
+from std.benchmark import keep
+from std.memory import OpaquePointer
 from std.ffi import external_call
 from std.math import cos, sin
 from std.testing import assert_equal, assert_true, assert_almost_equal, TestSuite
@@ -248,7 +250,7 @@ def _trk_addr() -> Int:
     var key = _trk_env_key()
     var kp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(key.unsafe_ptr()))
     var val_addr = external_call["getenv", Int](kp)
-    _ = key[0]
+    keep(key)
     if val_addr == 0:
         return 0
     var val = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=val_addr)
@@ -286,8 +288,8 @@ def _trk_begin() -> Pointer[UInt64, MutUntrackedOrigin]:
     var kp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(key.unsafe_ptr()))
     var vp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=buf)))
     _ = external_call["setenv", Int32](kp, vp, Int32(1))
-    _ = key[0]
-    _ = buf[0]
+    keep(key)
+    keep(buf)
     return blk
 
 
@@ -295,7 +297,7 @@ def _trk_end(blk: Pointer[UInt64, MutUntrackedOrigin]):
     var key = _trk_env_key()
     var kp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(key.unsafe_ptr()))
     _ = external_call["unsetenv", Int32](kp)
-    _ = key[0]
+    keep(key)
     external_call["free", NoneType](OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(blk)))
 
 
@@ -352,8 +354,8 @@ def _test_free_pages(ptr: OpaquePointer[MutUntrackedOrigin], size_bytes: UInt64)
 
 # Pure in-memory mock file I/O backed by _trk_begin block[64..64+256KiB] (zero disk / zero fopen)
 def _mock_write_file(
-    path_cstr: Pointer[UInt8, ImmutAnyOrigin],
-    data_ptr: OpaquePointer[ImmutAnyOrigin],
+    path_cstr: Pointer[UInt8, ImmAnyOrigin],
+    data_ptr: OpaquePointer[ImmAnyOrigin],
     byte_count: UInt64,
     flags: UInt32,
 ) abi("C") -> Int32:
@@ -363,7 +365,7 @@ def _mock_write_file(
     var blk = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=tr)
     blk[unsafe_offset=4] = byte_count
     var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=tr + 64)
-    var src = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(data_ptr))
+    var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(data_ptr))
     for i in range(Int(byte_count)):
         dst[unsafe_offset=i] = src[unsafe_offset=i]
     _ = path_cstr[unsafe_offset=0]
@@ -372,7 +374,7 @@ def _mock_write_file(
 
 
 def _mock_read_file(
-    path_cstr: Pointer[UInt8, ImmutAnyOrigin],
+    path_cstr: Pointer[UInt8, ImmAnyOrigin],
     out_buf: OpaquePointer[MutUntrackedOrigin],
     max_bytes: UInt64,
     out_size: Pointer[UInt64, MutUntrackedOrigin],
@@ -384,7 +386,7 @@ def _mock_read_file(
     var n = blk[unsafe_offset=4]
     if n == 0 or n > max_bytes:
         return -2
-    var src = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=tr + 64)
+    var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=tr + 64)
     var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(out_buf))
     for i in range(Int(n)):
         dst[unsafe_offset=i] = src[unsafe_offset=i]
@@ -542,6 +544,8 @@ def test_ecs_slabs_edge_transitions_and_rhi_192b() raises:
     assert_true(ecs.total_promotions >= 2)
     assert_equal(ecs_get_telemetry(ecs, last_amber).slab_bytes, UInt32(SLAB_LARGE_BYTES))
     assert_true(cams[0].m11 < 0.0)
+    keep(pkts)
+    keep(cams)
 
     # 32-bit gpu_slot > 65,535 check via rhi_pack_dirty_xform_packets
     var ecs_big = EcsWorld.empty()
@@ -558,6 +562,7 @@ def test_ecs_slabs_edge_transitions_and_rhi_192b() raises:
     )
     assert_equal(emitted_big, UInt32(66000))
     assert_equal(big_ring[65999].gpu_slot, UInt32(65999))
+    keep(big_ring)
     ecs_world_destroy(ecs_big, _test_free_pages)
     ecs_world_destroy(ecs, _test_free_pages)
 
@@ -662,7 +667,7 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     state.ecs.cam_target_x = 3.5
     frame.sirius_guiding_enabled = 0
     var path_str = String("/tmp/malphas_test_workbench.mscene\0")
-    var path_ptr = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(path_str.as_bytes().unsafe_ptr()))
+    var path_ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(path_str.as_bytes().unsafe_ptr()))
     assert_equal(scene_save_mscene_path(state, frame, _test_alloc_pages, _test_free_pages, path_ptr), VFS_OK)
 
     # Scramble scene & camera, then Load .mscene back
@@ -675,8 +680,8 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     assert_almost_equal(state.ecs.cam_yaw, Float32(1.25), atol=1e-5)
     assert_almost_equal(state.ecs.cam_target_x, Float32(3.5), atol=1e-5)
     assert_equal(frame.sirius_guiding_enabled, UInt32(0))
-    _ = io_tbl.audio_table_ptr
-    _ = path_str.as_bytes()[0]
+    keep(io_tbl)
+    keep(path_str)
 
     # 5. DFS Pre-Order Scene Tree across multi-branch hierarchy (root -> A -> {A1, A2}, root -> B -> {B1})
     var br_a = ecs_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_MONOLITH, state.ecs.root_entity_id, 1.0, 0.0, 0.0)
@@ -687,7 +692,7 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
 
     var rows_arr = Array[TreeRow, 64](fill=TreeRow.empty())
     var rows_p = Pointer[TreeRow, MutUntrackedOrigin](unsafe_from_address=Int(rows_arr.unsafe_ptr()))
-    var empty_s = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.tree_search_buf)))
+    var empty_s = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.tree_search_buf)))
     var n_rows = build_scene_tree_dfs(state.ecs, state.collapsed_bits, empty_s, 0, rows_p, 64)
     assert_equal(n_rows, 9)
     # Verify A1 and A2 appear immediately after A and BEFORE B (true DFS pre-order, not BFS depth buckets!)
@@ -706,7 +711,7 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     editor_toggle_expanded(state, br_a)
     var n_col = build_scene_tree_dfs(state.ecs, state.collapsed_bits, empty_s, 0, rows_p, 64)
     assert_equal(n_col, 7)
-    _ = rows_arr.unsafe_ptr()
+    keep(rows_arr)
 
     # 6. Dynamic FieldDesc Inspector on core cid=0 AND custom registered PlanarSchema[T]
     var cid_light = ecs_register_typed[CustomPointLight](state.ecs, _test_alloc_pages, _test_free_pages)
@@ -811,10 +816,12 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     assert_equal(ibuf[0], UInt8(45))  # '-'
     assert_equal(ibuf[1], UInt8(52))  # '4'
     assert_equal(ibuf[2], UInt8(50))  # '2'
+    keep(ibuf)
 
-    _ = click_evs[0].kind
-    _ = key_evs[0].kind
-    _ = theme_evs[0].kind
+    keep(click_evs)
+    keep(key_evs)
+    keep(theme_evs)
+    keep(prims)
 
     editor_world_destroy(state, _test_free_pages)
     # 8. Assert ZERO PAL leaks across full Workbench lifecycle (allocs == frees, bytes_alloc == bytes_freed)
@@ -934,6 +941,7 @@ def test_planar_ecs_sincos_arena_queries_commands_and_observers() raises:
     assert_true(ecs_get_pos_checked(ecs, first_id, ox, oy, oz))
     assert_almost_equal(ox, Float32(42.5), atol=1e-5)
     assert_true(obs_hits >= 2)
+    keep(obs_hits)
     assert_true(ecs_cmd_push(ecs, _test_alloc_pages, CMD_DESPAWN, first_id, 0))
     assert_equal(ecs_cmd_flush(ecs, _test_alloc_pages, _test_free_pages), UInt32(1))
 
@@ -966,14 +974,15 @@ def test_planar_ecs_dynamic_sparse_relations_resources_events_dag_snapshot() rai
     for _ in range(16): v64.append(2.5)
     assert_true(ecs_set_dynamic_blob(ecs, _test_alloc_pages, _test_free_pages, de1, cid_4, UInt64(Int(Pointer(to=val4))), 4))
     assert_true(ecs_set_dynamic_blob(ecs, _test_alloc_pages, _test_free_pages, de1, cid_64, UInt64(Int(v64.unsafe_ptr())), 64))
-    _ = val4 + v64[0]
+    keep(val4)
+    keep(v64)
     var qc_dyn = ecs_make_query_cache(ecs, 10, 0, 0, mask_hi, 0)
     assert_almost_equal(query_dynamic_blobs_update(qc_dyn, ecs.archetypes(), Int(ecs.archetype_count), ecs.archetype_generation, UInt8(cid_4), UInt8(cid_64), ecs.change_epoch), Float64(12.5), atol=1e-5)
 
     var arch_before = ecs_get_telemetry(ecs, de1).archetype_idx
     var sp_payload = [UInt64(0xDEADBEEF), UInt64(0xCAFEBABE)]
     assert_true(ecs_set_sparse_component(ecs, _test_alloc_pages, _test_free_pages, de1, cid_sparse, UInt64(Int(sp_payload.unsafe_ptr()))))
-    _ = sp_payload[0]
+    keep(sp_payload)
     assert_equal(ecs_get_telemetry(ecs, de1).archetype_idx, arch_before)
     assert_true(ecs_remove_sparse_component(ecs, de1, cid_sparse))
 
@@ -987,7 +996,7 @@ def test_planar_ecs_dynamic_sparse_relations_resources_events_dag_snapshot() rai
     assert_true(ecs_has_relation(ecs, de1, rel_likes, WILDCARD_TARGET))
     var t_buf = [UInt64(0), 0, 0, 0]
     assert_equal(ecs_query_relation_targets(ecs, de1, rel_likes, Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(t_buf.unsafe_ptr())), 4), 2)
-    _ = t_buf[0]
+    keep(t_buf)
     assert_true(ecs_add_relation(ecs, _test_alloc_pages, _test_free_pages, minion, rel_owned, target_b))
     assert_true(ecs_despawn(ecs, target_b))
     assert_true(not ecs_is_alive(ecs, minion))
@@ -995,7 +1004,7 @@ def test_planar_ecs_dynamic_sparse_relations_resources_events_dag_snapshot() rai
     var res_id = ecs_register_resource(ecs, 0xC001, 16, 8)
     var res_val = [UInt64(123456789), UInt64(0)]
     assert_true(ecs_set_resource(ecs, res_id, UInt64(Int(res_val.unsafe_ptr())), 8))
-    _ = res_val[0]
+    keep(res_val)
     assert_equal(Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(ecs_get_resource(ecs, res_id)))[], UInt64(123456789))
     assert_true(ecs_resource_changed_since(ecs, res_id, 0))
 
@@ -1008,6 +1017,7 @@ def test_planar_ecs_dynamic_sparse_relations_resources_events_dag_snapshot() rai
     for _ in range(8): ev_out.append(EventRecord.empty())
     assert_equal(ecs_read_events(ecs, r_a, Pointer[EventRecord, MutUntrackedOrigin](unsafe_from_address=Int(ev_out.unsafe_ptr())), 8), 2)
     assert_equal(ev_out[1].payload_u64, UInt64(88))
+    keep(ev_out)
 
     var h_mask = COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY
     var chain = List[UInt64](capacity=12)
@@ -1034,6 +1044,7 @@ def test_planar_ecs_dynamic_sparse_relations_resources_events_dag_snapshot() rai
     assert_equal(schedule_build(sched), UInt32(2))
     assert_equal(ecs_schedule_run(ecs, sched, _test_alloc_pages, _test_free_pages, None, False), UInt32(2))
     assert_equal(s_hits[0] + s_hits[1] + s_hits[2], UInt32(3))
+    keep(s_hits)
 
     assert_true(ecs_ensure_cmd_buffers(ecs, _test_alloc_pages))
     assert_true(ecs_cmd_push_worker(ecs, 1, CMD_SPAWN, 0, 0, COMP_TRANSFORM, 7.0, 8.0, 9.0))
@@ -1108,7 +1119,8 @@ def test_ai_scene_tools_panel_maximize_2d_ortho_and_custom_hex() raises:
 
     var q_spawn = String('{"tool":"spawn_entity","prefab":"amber","x":2.5,"y":1.25,"z":-1.0,"scale":1.5}')
     var sb = q_spawn.as_bytes()
-    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(sb.unsafe_ptr())), len(sb), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(sb.unsafe_ptr())), len(sb), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
+    keep(q_spawn)
     assert_equal(state.ecs.alive_entity_count, before_alive + 1)
     var tel_s = ecs_get_telemetry(state.ecs, state.selected_entity_id)
     assert_almost_equal(tel_s.local_x, Float32(2.5), atol=1e-4)
@@ -1116,12 +1128,14 @@ def test_ai_scene_tools_panel_maximize_2d_ortho_and_custom_hex() raises:
 
     var q_mv = String('{"tool":"set_transform","x":-4.0,"y":3.0,"z":0.5}')
     var mb = q_mv.as_bytes()
-    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(mb.unsafe_ptr())), len(mb), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(mb.unsafe_ptr())), len(mb), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
+    keep(q_mv)
     assert_almost_equal(ecs_get_telemetry(state.ecs, state.selected_entity_id).local_x, Float32(-4.0), atol=1e-4)
 
     var q_2d = String('{"tool":"set_view_mode","mode":"2d"}')
     var b2 = q_2d.as_bytes()
-    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(b2.unsafe_ptr())), len(b2), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(b2.unsafe_ptr())), len(b2), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
+    keep(q_2d)
     assert_equal(state.view_mode, VIEW_MODE_2D)
 
     # Verify orthographic 2D camera projection puts (pan_x, pan_y, 0) at exact viewport center
@@ -1133,17 +1147,23 @@ def test_ai_scene_tools_panel_maximize_2d_ortho_and_custom_hex() raises:
 
     var q_th = String('{"tool":"set_theme","light":1,"accent_hex":"#FF8822"}')
     var bt = q_th.as_bytes()
-    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(bt.unsafe_ptr())), len(bt), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(bt.unsafe_ptr())), len(bt), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
+    keep(q_th)
     assert_true(state.ui_ctx.theme.is_light)
     assert_equal(state.custom_accent_rgba, rgba8(0xFF, 0x88, 0x22))
 
     # AI undo reverts set_transform atomically back to x=2.5
     var q_un = String('{"tool":"undo"}')
     var bu = q_un.as_bytes()
-    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(bu.unsafe_ptr())), len(bu), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(bu.unsafe_ptr())), len(bu), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
+    keep(q_un)
     assert_almost_equal(ecs_get_telemetry(state.ecs, state.selected_entity_id).local_x, Float32(2.5), atol=1e-4)
 
-    _ = ai_ev[0].kind; _ = max_ev[0].kind; _ = f1_ev[0].kind; _ = res_buf.unsafe_ptr()
+    keep(ai_ev)
+    keep(max_ev)
+    keep(f1_ev)
+    keep(res_buf)
+    keep(prims)
     editor_world_destroy(state, _test_free_pages)
     assert_true(trk[unsafe_offset=0] > 0)
     assert_equal(trk[unsafe_offset=0], trk[unsafe_offset=1])
@@ -1151,7 +1171,7 @@ def test_ai_scene_tools_panel_maximize_2d_ortho_and_custom_hex() raises:
     _trk_end(trk)
 
 
-def _buf_contains(buf: Pointer[UInt8, ImmutAnyOrigin], needle: StaticString) -> Bool:
+def _buf_contains(buf: Pointer[UInt8, ImmAnyOrigin], needle: StaticString) -> Bool:
     var nb = needle.as_bytes()
     var nlen = len(nb)
     if nlen == 0:
@@ -1189,7 +1209,7 @@ def test_bilingual_command_bus_checkpoints_and_spatial_vision() raises:
 
     var out_buf = Array[UInt8, 4096](fill=0)
     var op = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(out_buf.unsafe_ptr()))
-    var oim = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(out_buf.unsafe_ptr()))
+    var oim = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(out_buf.unsafe_ptr()))
 
     # 1. Human command spawns an entity and sets known position + camera baseline
     var hc = EditorCommand.make(ED_CMD_SPAWN, CMD_SRC_HUMAN)
@@ -1226,13 +1246,13 @@ def test_bilingual_command_bus_checkpoints_and_spatial_vision() raises:
     # 3. writes_locked kill-switch: blocks agent mutations, allows agent read-only & human edits
     state.ai.writes_locked = 1
     var q_blk = StaticString('{"tool":"spawn_entity","prefab":"amber","x":3.0}').as_bytes()
-    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(q_blk.unsafe_ptr())), len(q_blk), op, 4095, _test_alloc_pages, _test_free_pages), Int32(0))
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(q_blk.unsafe_ptr())), len(q_blk), op, 4095, _test_alloc_pages, _test_free_pages), Int32(0))
     assert_true(_buf_contains(oim, "writes_locked"))
     assert_equal(state.ecs.alive_entity_count, pre_agent_alive)
 
     # Read-only spatial_view still succeeds while writes_locked == 1
     var q_sp = StaticString('{"tool":"spatial_view"}').as_bytes()
-    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(q_sp.unsafe_ptr())), len(q_sp), op, 4095, _test_alloc_pages, _test_free_pages), Int32(1))
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(q_sp.unsafe_ptr())), len(q_sp), op, 4095, _test_alloc_pages, _test_free_pages), Int32(1))
     assert_true(_buf_contains(oim, '"ok":true'))
     assert_true(_buf_contains(oim, '"grid":['))
     assert_true(_buf_contains(oim, '"objects":['))
@@ -1313,12 +1333,13 @@ def test_bilingual_command_bus_checkpoints_and_spatial_vision() raises:
 
     # checkpoint_list JSON reports auto:pre-agent, alpha, beta
     var q_cl = StaticString('{"tool":"checkpoint_list"}').as_bytes()
-    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(q_cl.unsafe_ptr())), len(q_cl), op, 4095, _test_alloc_pages, _test_free_pages), Int32(1))
+    assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(q_cl.unsafe_ptr())), len(q_cl), op, 4095, _test_alloc_pages, _test_free_pages), Int32(1))
     assert_true(_buf_contains(oim, "auto:pre-agent"))
     assert_true(_buf_contains(oim, "alpha"))
     assert_true(_buf_contains(oim, "beta"))
 
-    _ = out_buf.unsafe_ptr()
+    keep(out_buf)
+    keep(prims)
     editor_world_destroy(state, _test_free_pages)
     assert_true(trk[unsafe_offset=0] > 0)
     assert_equal(trk[unsafe_offset=0], trk[unsafe_offset=1])
@@ -1355,7 +1376,7 @@ def test_workbench_gizmos_assets_and_profiler() raises:
     var ev_rot = StaticTuple[InputEvent, 2](InputEvent(EVENT_KEY, 69, 0.0, 0.0), InputEvent(EVENT_KEY_UP, 69, 0.0, 0.0))
     frame.frame_index = 1; frame.input_count = 2; frame.input_events_ptr = UInt64(Int(Pointer(to=ev_rot)))
     _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
-    _ = ev_rot[0].code
+    keep(ev_rot)
     assert_equal(state.gizmo_mode, GIZMO_MODE_ROTATE)
     frame.frame_index = 2; frame.input_count = 0; frame.input_events_ptr = 0
     var n_rot = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
@@ -1365,7 +1386,7 @@ def test_workbench_gizmos_assets_and_profiler() raises:
     var ev_scl = InputEvent(EVENT_KEY, 82, 0.0, 0.0)
     frame.frame_index = 3; frame.input_count = 1; frame.input_events_ptr = UInt64(Int(Pointer(to=ev_scl)))
     _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
-    _ = ev_scl.code
+    keep(ev_scl)
     assert_equal(state.gizmo_mode, GIZMO_MODE_SCALE)
     frame.frame_index = 4; frame.input_count = 0; frame.input_events_ptr = 0
     var n_scl = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
@@ -1389,7 +1410,7 @@ def test_workbench_gizmos_assets_and_profiler() raises:
     var ev_p = InputEvent(EVENT_KEY, 80, 0.0, 0.0)
     frame.frame_index = 5; frame.input_count = 1; frame.input_events_ptr = UInt64(Int(Pointer(to=ev_p)))
     _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
-    _ = ev_p.code
+    keep(ev_p)
     assert_equal(state.profiler_open, UInt32(1))
     frame.frame_index = 6; frame.input_count = 0; frame.input_events_ptr = 0
     var n_prof = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
@@ -1405,7 +1426,7 @@ def test_workbench_gizmos_assets_and_profiler() raises:
     var ev_b = InputEvent(EVENT_KEY, 66, 0.0, 0.0)
     frame.frame_index = 7; frame.input_count = 1; frame.input_events_ptr = UInt64(Int(Pointer(to=ev_b)))
     _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
-    _ = ev_b.code
+    keep(ev_b)
     assert_equal(state.console_open, UInt32(1))
     assert_equal(state.bottom_tab, BOTTOM_TAB_ASSETS)
     frame.frame_index = 8; frame.input_count = 0; frame.input_events_ptr = 0
@@ -1419,13 +1440,13 @@ def test_workbench_gizmos_assets_and_profiler() raises:
     var ev_drag_mv = InputEvent(1, 0, 960.0, 420.0)  # EVENT_POINTER_MOVE inside viewport
     frame.frame_index = 9; frame.input_count = 1; frame.input_events_ptr = UInt64(Int(Pointer(to=ev_drag_mv)))
     var n_ghost = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
-    _ = ev_drag_mv.x
+    keep(ev_drag_mv)
     assert_true(n_ghost > n_ab)
     assert_equal(state.asset_drag_active, UInt32(1))
     var ev_drop = InputEvent(EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, 960.0, 420.0)
     frame.frame_index = 10; frame.input_count = 1; frame.input_events_ptr = UInt64(Int(Pointer(to=ev_drop)))
     _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
-    _ = ev_drop.code
+    keep(ev_drop)
     assert_equal(state.asset_drag_active, UInt32(0))
     assert_equal(state.ecs.alive_entity_count, alive_before_drop + 1)
     assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_UNDO, CMD_SRC_HUMAN), _test_alloc_pages, _test_free_pages).ok)
@@ -1455,14 +1476,14 @@ def test_workbench_gizmos_assets_and_profiler() raises:
     var ev_vp_mv = InputEvent(1, 0, 960.0, 420.0)
     frame.frame_index = 13; frame.input_count = 1; frame.input_events_ptr = UInt64(Int(Pointer(to=ev_vp_mv)))
     _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
-    _ = ev_vp_mv.x
+    keep(ev_vp_mv)
     assert_true(frame.cursor_shape != UInt32(2))  # Never CURSOR_TEXT over 3D viewport
 
     # Ctrl+K opens bilingual Command Palette & Esc closes it
     var ev_ck = InputEvent(EVENT_KEY, 107, 0.0, 0.0)
     frame.frame_index = 14; frame.key_modifiers = MOD_CTRL; frame.input_count = 1; frame.input_events_ptr = UInt64(Int(Pointer(to=ev_ck)))
     _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
-    _ = ev_ck.code
+    keep(ev_ck)
     assert_equal(state.cmd_palette_open, UInt32(1))
     frame.frame_index = 15; frame.key_modifiers = 0; frame.input_count = 0; frame.input_events_ptr = 0
     var n_pal = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
@@ -1470,7 +1491,7 @@ def test_workbench_gizmos_assets_and_profiler() raises:
     var ev_esc = InputEvent(EVENT_KEY, KEY_ESC, 0.0, 0.0)
     frame.frame_index = 16; frame.input_count = 1; frame.input_events_ptr = UInt64(Int(Pointer(to=ev_esc)))
     _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
-    _ = ev_esc.code
+    keep(ev_esc)
     assert_equal(state.cmd_palette_open, UInt32(0))
 
     # Bilingual CMD_SPAWN_PRIMITIVE (Point Light + Camera + Sphere) + CMD_ATTACH_SCENE_COMP + filter chips
@@ -1509,7 +1530,7 @@ def test_workbench_gizmos_assets_and_profiler() raises:
     _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
     assert_equal(frame.request_idle_wait, UInt32(1))
 
-    _ = gt.total_gpu_us
+    keep(gt)
     _test_free_pages(prim_mem.value(), UInt64(16384 * 64))
     editor_world_destroy(state, _test_free_pages)
     assert_equal(trk[unsafe_offset=0], trk[unsafe_offset=1])

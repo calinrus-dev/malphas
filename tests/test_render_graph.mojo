@@ -84,14 +84,19 @@ def test_dead_pass_culling_and_transient_aliasing() raises:
     assert_equal(pres_b.new_layout, VK_LAYOUT_PRESENT_SRC)
 
 
+def _add_buffer_readers(mut rg: RenderGraph, second: UInt32) raises -> UInt32:
+    var buf = rg_add_resource(rg, RG_RES_BUFFER, True, 1024, 256)
+    for usage in [RG_USAGE_COMPUTE_WRITE, RG_USAGE_COMPUTE_READ, second]:
+        var kind = RG_PASS_GRAPHICS if usage == RG_USAGE_VERTEX_READ else RG_PASS_COMPUTE
+        var pid = rg_add_pass(rg, rg.pass_count, kind, True)
+        assert_equal(rg_pass_use(rg, pid, buf, usage), Int32(0))
+    return buf
+
+
 def test_buffer_writer_reaches_each_reader_stage() raises:
     for second in [RG_USAGE_COMPUTE_READ, RG_USAGE_VERTEX_READ]:
         var rg = RenderGraph()
-        var buf = rg_add_resource(rg, RG_RES_BUFFER, True, 1024, 256)
-        for usage in [RG_USAGE_COMPUTE_WRITE, RG_USAGE_COMPUTE_READ, second]:
-            var kind = RG_PASS_GRAPHICS if usage == RG_USAGE_VERTEX_READ else RG_PASS_COMPUTE
-            var pid = rg_add_pass(rg, rg.pass_count, kind, True)
-            assert_equal(rg_pass_use(rg, pid, buf, usage), Int32(0))
+        var buf = _add_buffer_readers(rg, second)
         assert_equal(rg_compile(rg), Int32(0))
         assert_equal(rg.live_pass_count, UInt32(3))
         var vertex = second == RG_USAGE_VERTEX_READ
@@ -116,15 +121,32 @@ def test_buffer_writer_reaches_each_reader_stage() raises:
         assert_equal(rg.barriers[Int(rg.passes[Int(writer)].barrier_start)].src_stage, readers)
 
 
-def test_cycle_detection_rejects_invalid_dag() raises:
+def test_cycle_invalidates_plan_and_reset_restores_reader_scopes() raises:
     var rg = RenderGraph()
-    var r0 = rg_add_resource(rg, RG_RES_BUFFER, True, 1024, 256)
-    var p0 = rg_add_pass(rg, 0, RG_PASS_COMPUTE, True)
-    var p1 = rg_add_pass(rg, 1, RG_PASS_COMPUTE, True)
-    assert_equal(rg_pass_use(rg, p0, r0, RG_USAGE_COMPUTE_WRITE), Int32(0))
-    assert_equal(rg_pass_use(rg, p1, r0, RG_USAGE_COMPUTE_READ), Int32(0))
-    assert_equal(rg_add_explicit_edge(rg, p1, p0), Int32(0))
+    _ = _add_buffer_readers(rg, RG_USAGE_VERTEX_READ)
+    assert_equal(rg_compile(rg), Int32(0))
+    assert_equal(rg.barrier_count, UInt32(2))
+    var scopes = [rg.barriers[0], rg.barriers[1]]
+    assert_equal(rg_add_explicit_edge(rg, 2, 0), Int32(0))
+    assert_equal(rg.compiled, UInt32(0))
     assert_equal(rg_compile(rg), Int32(-3))
+    assert_equal(rg.compiled, UInt32(0))
+    assert_equal(rg.live_pass_count, UInt32(0))
+    assert_equal(rg.barrier_count, UInt32(0))
+
+    rg_reset(rg)
+    _ = _add_buffer_readers(rg, RG_USAGE_VERTEX_READ)
+    for _ in range(2):
+        assert_equal(rg_compile(rg), Int32(0))
+        assert_equal(rg.compiled, UInt32(1))
+        assert_equal(rg.live_pass_count, UInt32(3))
+        assert_equal(rg.barrier_count, UInt32(2))
+        for i in range(2):
+            var b = rg.barriers[i]
+            assert_equal(b.src_stage, scopes[i].src_stage)
+            assert_equal(b.src_access, scopes[i].src_access)
+            assert_equal(b.dst_stage, scopes[i].dst_stage)
+            assert_equal(b.dst_access, scopes[i].dst_access)
 
 
 def test_canonical_malphas_11pass_frame_graph_and_non_overlap() raises:

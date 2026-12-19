@@ -23,6 +23,38 @@ from input import (
 )
 
 
+def test_axis_excludes_only_keys_consumed_by_higher_contexts() raises:
+    var inp = InputActionMap.empty()
+    var w = UInt32(ord("W"))
+    var s = UInt32(ord("S"))
+    assert_true(inp.bind_key_action(0, w, INPUT_CTX_UI, 0, INPUT_MOD_SHIFT))
+    assert_true(inp.bind_key_action(1, s, INPUT_CTX_UI, 0, 0, False))
+    assert_true(inp.bind_key_axis(0, w, s))
+    assert_true(inp.bind_key_axis(1, w, s, INPUT_CTX_UI))
+    inp.set_context_enabled(INPUT_CTX_UI, True)
+    inp.begin_frame(0.016, 0)
+    inp.push_event(INPUT_EVENT_KEY, w, 0, 0)
+    inp.evaluate(0.016)
+    assert_true(inp.action_down(0))
+    assert_equal(inp.axis(0), Float32(0))
+    assert_equal(inp.axis(1), Float32(1))
+    inp.begin_frame(0.016, 0)
+    inp.push_event(INPUT_EVENT_KEY, s, 0, 0)
+    inp.evaluate(0.016)
+    assert_equal(inp.axis(0), Float32(-1))
+    inp.begin_frame(0.016, 0)
+    inp.push_event(INPUT_EVENT_KEY_UP, s, 0, 0)
+    inp.evaluate(0.016)
+    assert_equal(inp.axis(0), Float32(0))
+    inp.begin_frame(0.016, INPUT_MOD_SHIFT)
+    inp.evaluate(0.016)
+    assert_equal(inp.axis(0), Float32(1))
+    inp.set_context_enabled(INPUT_CTX_UI, False)
+    inp.begin_frame(0.016, 0)
+    inp.evaluate(0.016)
+    assert_equal(inp.axis(0), Float32(1))
+
+
 def test_input_actions_chords_and_buffering() raises:
     verify_input_layouts()
     var inp = InputActionMap.empty()
@@ -42,7 +74,7 @@ def test_input_actions_chords_and_buffering() raises:
         RawInputEvent(INPUT_EVENT_KEY, UInt32(ord("S")), 0.0, 0.0),
         RawInputEvent(INPUT_EVENT_POINTER_BTN, INPUT_MOUSE_LEFT, 10.0, 20.0),
     )
-    var ev_ptr = Pointer[RawInputEvent, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=evs)))
+    var ev_ptr = Pointer[RawInputEvent, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=evs)))
     inp.ingest_events(ev_ptr, 3)
     inp.evaluate(0.016)
 
@@ -74,6 +106,35 @@ def test_input_actions_chords_and_buffering() raises:
     inp.push_event(INPUT_EVENT_KEY, UInt32(ord("k")), 0.0, 0.0)
     inp.evaluate(0.016)
     assert_true(inp.action_down(ACT_JUMP))
+
+
+def test_buffered_press_has_one_consumer() raises:
+    var delays = StaticTuple[Int, 3](0, 50, 160)
+    for i in range(3):
+        var delay_ms = delays[i]
+        var inp = InputActionMap.empty()
+        assert_true(inp.bind_key_action(0, INPUT_KEY_SPACE))
+        inp.set_action_buffer_window(0, 0.15)
+        inp.begin_frame(0.016, 0)
+        inp.push_event(INPUT_EVENT_KEY, INPUT_KEY_SPACE, 0, 0)
+        inp.evaluate(0.016)
+        if delay_ms != 0:
+            var dt = Float32(delay_ms) / 1000.0
+            inp.begin_frame(dt, 0)
+            inp.push_event(INPUT_EVENT_KEY_UP, INPUT_KEY_SPACE, 0, 0)
+            inp.evaluate(dt)
+        assert_equal(inp.consume_buffered(0), delay_ms < 150)
+        assert_false(inp.consume_buffered(0))
+        assert_equal(inp.action_just_pressed(0), delay_ms == 0)
+        inp.begin_frame(0.016, 0)
+        inp.push_event(INPUT_EVENT_KEY_UP, INPUT_KEY_SPACE, 0, 0)
+        inp.evaluate(0.016)
+        assert_false(inp.action_buffered(0))
+        inp.begin_frame(0.016, 0)
+        inp.push_event(INPUT_EVENT_KEY, INPUT_KEY_SPACE, 0, 0)
+        inp.evaluate(0.016)
+        assert_true(inp.consume_buffered(0))
+        assert_false(inp.consume_buffered(0))
 
 
 def test_input_context_priority_and_axes() raises:
@@ -118,6 +179,53 @@ def test_input_context_priority_and_axes() raises:
     inp.push_event(INPUT_EVENT_POINTER_MOV, 0, 110.5, 50.0)
     inp.evaluate(0.016)
     assert_almost_equal(inp.axis(AXIS_LOOK_X), Float32(0.0), atol=1e-6)
+
+
+def test_taps_keep_both_edges_and_respect_context_priority() raises:
+    var inp = InputActionMap.empty()
+    assert_true(inp.bind_key_action(0, INPUT_KEY_SPACE))
+    assert_true(inp.bind_key_action(1, INPUT_KEY_SPACE, INPUT_CTX_UI, INPUT_MOD_CTRL))
+    assert_true(inp.bind_mouse_action(2, INPUT_MOUSE_LEFT))
+    inp.set_context_enabled(INPUT_CTX_UI, True)
+    inp.set_action_buffer_window(0, 0.15)
+    for action in range(2):
+        inp.begin_frame(0.016, INPUT_MOD_CTRL if action == 1 else UInt32(0))
+        inp.push_event(INPUT_EVENT_KEY, INPUT_KEY_SPACE, 0, 0)
+        inp.push_event(INPUT_EVENT_KEY_UP, INPUT_KEY_SPACE, 0, 0)
+        inp.push_event(INPUT_EVENT_POINTER_BTN, INPUT_MOUSE_LEFT, 0, 0)
+        inp.push_event(INPUT_EVENT_POINTER_BTN, INPUT_MOUSE_LEFT | INPUT_MOUSE_RELEASE_BIT, 0, 0)
+        inp.evaluate(0.016)
+        for i in range(3):
+            assert_equal(inp.action_just_pressed(i), i == action or i == 2)
+            assert_equal(inp.action_just_released(i), i == action or i == 2)
+            assert_false(inp.action_down(i))
+        inp.begin_frame(0.016, 0)
+        inp.evaluate(0.016)
+        assert_true(inp.action_buffered(0))
+        assert_equal(inp.action_edge_pressed_mask | inp.action_edge_released_mask, UInt32(0))
+
+
+def test_another_binding_keeps_the_action_held() raises:
+    var inp = InputActionMap.empty()
+    assert_true(inp.bind_key_action(0, INPUT_KEY_SPACE))
+    assert_true(inp.bind_mouse_action(0, INPUT_MOUSE_LEFT))
+    inp.begin_frame(0.016, 0)
+    inp.push_event(INPUT_EVENT_KEY, INPUT_KEY_SPACE, 0, 0)
+    inp.evaluate(0.016)
+    inp.begin_frame(0.016, 0)
+    inp.push_event(INPUT_EVENT_KEY, INPUT_KEY_SPACE, 0, 0)
+    inp.push_event(INPUT_EVENT_POINTER_BTN, INPUT_MOUSE_LEFT, 0, 0)
+    inp.push_event(INPUT_EVENT_KEY_UP, INPUT_KEY_SPACE, 0, 0)
+    inp.evaluate(0.016)
+    assert_true(inp.action_down(0))
+    assert_false(inp.action_just_pressed(0))
+    assert_false(inp.action_just_released(0))
+    inp.begin_frame(0.016, 0)
+    inp.push_event(INPUT_EVENT_POINTER_BTN, INPUT_MOUSE_LEFT | INPUT_MOUSE_RELEASE_BIT, 0, 0)
+    inp.push_event(INPUT_EVENT_KEY, INPUT_KEY_SPACE, 0, 0)
+    inp.evaluate(0.016)
+    assert_true(inp.action_down(0) and inp.action_just_released(0) and inp.action_just_pressed(0))
+    assert_almost_equal(inp.action_hold_sec[0], Float32(0.016), atol=1e-5)
 
 
 def main() raises:

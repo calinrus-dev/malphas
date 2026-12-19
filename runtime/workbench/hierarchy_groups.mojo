@@ -1,4 +1,5 @@
 """Group sibling branches on an isolated candidate world, then publish one history step."""
+from std.memory import OpaquePointer
 
 from abi.host import AllocPagesFn, FreePagesFn
 from ecs.archetype import INVALID_ENTITY, entity_index

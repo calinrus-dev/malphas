@@ -456,7 +456,7 @@ def test_tier0_sdf_clipmap_sphere_trace() raises:
                     var d = sdf_box_signed_distance(wp, box_c, box_h)
                     buf[base + z * 256 + y * 16 + x] = sdf_quantize_snorm8(d, max_d)
 
-    var vptr = Pointer[Int8, ImmutAnyOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
+    var vptr = Pointer[Int8, ImmAnyOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
     var hit_t: Float32 = 0.0
     var hit = sdf_clipmap_sphere_trace(vptr, hdr, Vec3f(0.0, 0.0, 0.5), Vec3f(0.0, 0.0, -1.0), Float32(0.05), Float32(6.0), hit_t)
     assert_true(hit)

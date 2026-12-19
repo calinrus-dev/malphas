@@ -151,11 +151,12 @@ struct SceneDocument(TrivialRegisterPassable):
     var saved_flags: UInt32
     var saved_camera: MsceneCamera
     var untitled: Bool
+    var animate_demo: Bool
     var project: ProjectSpec
 
     @staticmethod
     def empty() -> Self:
-        return Self(StaticTuple[UInt8, 32](fill=0), 0, 0, 0, 1, 0, MSCENE_SIRIUS_GUIDING, MsceneCamera.default(), False, ProjectSpec.empty())
+        return Self(StaticTuple[UInt8, 32](fill=0), 0, 0, 0, 1, 0, MSCENE_SIRIUS_GUIDING, MsceneCamera.default(), False, False, ProjectSpec.empty())
 
     def flags(self) -> UInt32:
         return self.guiding * MSCENE_SIRIUS_GUIDING | self.lobes * MSCENE_SIRIUS_SHOW_LOBES
@@ -254,7 +255,7 @@ struct AiChatMessage(TrivialRegisterPassable):
         return Self(StaticTuple[UInt8, AI_MSG_CAP](fill=0), 0, AI_ROLE_SYSTEM, 0, 0.0)
 
 
-def _init_ascii_tuple[N: Int](s: StringSlice, mut out_len: Int32) -> StaticTuple[UInt8, N]:
+def _init_ascii_tuple[N: Int](s: StringSpan, mut out_len: Int32) -> StaticTuple[UInt8, N]:
     var buf = StaticTuple[UInt8, N](fill=0)
     var b = s.as_bytes()
     var n = min(len(b), N - 1)
@@ -669,7 +670,7 @@ def editor_toggle_expanded(mut state: EditorWorldState, entity_id: UInt64):
     editor_set_expanded(state, entity_id, not editor_is_expanded(state, entity_id))
 
 
-def editor_log(mut state: EditorWorldState, level: UInt8, msg: StringSlice):
+def editor_log(mut state: EditorWorldState, level: UInt8, msg: StringSpan):
     """Appends a timestamped entry to the fixed Console ring buffer (oldest overwritten)."""
     var line = LogLine.empty()
     var b = msg.as_bytes()
@@ -701,7 +702,7 @@ def editor_log_at(state: EditorWorldState, i: Int) -> LogLine:
     return state.log_lines[(first + i) % LOG_CAP]
 
 
-def editor_set_status(mut state: EditorWorldState, msg: StringSlice, level: UInt8 = LOG_INFO):
+def editor_set_status(mut state: EditorWorldState, msg: StringSpan, level: UInt8 = LOG_INFO):
     var b = msg.as_bytes()
     var n = min(len(b), 95)
     for i in range(n):
@@ -744,7 +745,7 @@ def editor_cycle_accent(mut state: EditorWorldState):
 def ai_chat_append_bytes(
     mut state: EditorWorldState,
     role: UInt8,
-    ptr: Pointer[UInt8, ImmutAnyOrigin],
+    ptr: Pointer[UInt8, ImmAnyOrigin],
     length: Int,
 ):
     if length <= 0:
@@ -763,10 +764,10 @@ def ai_chat_append_bytes(
     state.layout_dirty = 1
 
 
-def ai_chat_append_str(mut state: EditorWorldState, role: UInt8, text: StringSlice):
+def ai_chat_append_str(mut state: EditorWorldState, role: UInt8, text: StringSpan):
     var b = text.as_bytes()
     ai_chat_append_bytes(
-        state, role, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(b.unsafe_ptr())), len(b)
+        state, role, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(b.unsafe_ptr())), len(b)
     )
 
 

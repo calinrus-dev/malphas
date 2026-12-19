@@ -1,3 +1,4 @@
+from std.memory import OpaquePointer
 from std.ffi import external_call
 from std.sys import size_of
 from std.testing import assert_equal, assert_true, assert_almost_equal, TestSuite
@@ -405,6 +406,51 @@ def test_incremental_reparent_updates_render_packets() raises:
             assert_equal(packet.c3x, x if packet.entity_id == entity_index(child) else x + 2)
             assert_equal(packet.sphere_x, packet.c3x)
     _stress_free(storage, bytes)
+    ecs_world_destroy(w, _stress_free)
+
+
+def test_hierarchy_depth_limit() raises:
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _stress_alloc, 0, 1024, _stress_free), Int32(0))
+    var mask = COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY
+    var chain = List[UInt64](capacity=32)
+    var parent = INVALID_ENTITY
+    for d in range(32):
+        parent = ecs_spawn_archetype(w, _stress_alloc, _stress_free, mask, 0, parent, 1, 0, 0)
+        assert_true(ecs_is_alive(w, parent))
+        assert_equal(ecs_get_telemetry(w, parent).depth_level, UInt32(d))
+        chain.append(parent)
+    _ = ecs_propagate_waves(w, True)
+    assert_equal(ecs_get_telemetry(w, parent).world_x, Float32(32))
+    var next_index = w.next_entity_index
+    assert_equal(ecs_spawn_archetype(w, _stress_alloc, _stress_free, mask, 0, parent, 1, 0, 0), INVALID_ENTITY)
+    assert_equal(w.next_entity_index, next_index)
+    assert_equal(w.alive_entity_count, UInt32(32))
+    assert_equal(w.relations.active_edge_count, UInt32(31))
+    assert_equal(w.depth_counts()[unsafe_offset=31], UInt32(1))
+    for d in range(1, 32):
+        assert_true(ecs_has_relation(w, chain[d], w.childof_rel_id, chain[d - 1]))
+
+    var branch = ecs_spawn_archetype(w, _stress_alloc, _stress_free, mask, 0, chain[0], 1, 0, 0)
+    var leaf = ecs_spawn_archetype(w, _stress_alloc, _stress_free, mask, 0, branch, 2, 0, 0)
+    _ = ecs_propagate_waves(w, True)
+    assert_true(not ecs_reparent(w, _stress_alloc, _stress_free, leaf, chain[31]))
+    assert_true(not ecs_reparent(w, _stress_alloc, _stress_free, branch, chain[30]))
+    assert_equal(w.waves_dirty, UInt32(0))
+    assert_true(ecs_has_relation(w, branch, w.childof_rel_id, chain[0]))
+    assert_true(ecs_has_relation(w, leaf, w.childof_rel_id, branch))
+    _ = ecs_propagate_waves(w, True)
+    assert_equal(ecs_get_telemetry(w, branch).depth_level, UInt32(1))
+    assert_equal(ecs_get_telemetry(w, leaf).depth_level, UInt32(2))
+    assert_equal(ecs_get_telemetry(w, branch).world_x, Float32(2))
+    assert_equal(ecs_get_telemetry(w, leaf).world_x, Float32(4))
+
+    assert_true(ecs_reparent(w, _stress_alloc, _stress_free, branch, chain[29]))
+    _ = ecs_propagate_waves(w, True)
+    assert_equal(ecs_get_telemetry(w, branch).depth_level, UInt32(30))
+    assert_equal(ecs_get_telemetry(w, leaf).depth_level, UInt32(31))
+    assert_equal(ecs_get_telemetry(w, branch).world_x, Float32(31))
+    assert_equal(ecs_get_telemetry(w, leaf).world_x, Float32(33))
     ecs_world_destroy(w, _stress_free)
 
 
@@ -1448,16 +1494,17 @@ def test_audit_regressions_gpu_slots_reparent_cycles_snapshot_atomicity() raises
     assert_true(ecs_despawn(ecs, no_hier))
     _ = ecs_propagate_waves(ecs, True)
 
-    # C. Warning #1: cycle check must reject cycles on clamped chains > 34 levels deep
-    var chain = List[UInt64](capacity=40)
+    # C. Reject cycles on the deepest valid chain.
+    var chain = List[UInt64](capacity=MAX_DEPTH_LEVELS)
     var par = h_root
     chain.append(h_root)
-    for _ in range(39):
+    for _ in range(1, MAX_DEPTH_LEVELS):
         var c = ecs_spawn_archetype(ecs, _stress_alloc, _stress_free, h_mask, 0, par, 1.0, 0.0, 0.0)
+        assert_true(c != INVALID_ENTITY)
         chain.append(c)
         par = c
-    assert_true(not ecs_reparent(ecs, _stress_alloc, _stress_free, chain[0], chain[39]))
-    assert_true(not ecs_reparent(ecs, _stress_alloc, _stress_free, chain[2], chain[38]))
+    assert_true(not ecs_reparent(ecs, _stress_alloc, _stress_free, chain[0], chain[MAX_DEPTH_LEVELS - 1]))
+    assert_true(not ecs_reparent(ecs, _stress_alloc, _stress_free, chain[2], chain[MAX_DEPTH_LEVELS - 2]))
 
     # D. Warning #7: reject blob byte sum > SLAB_LARGE_BYTES (prevent UInt16 wrap at 65536)
     var h0 = ecs_register_component(ecs, _stress_alloc, 0xBB01, 16384, 16, STORAGE_TABLE_BLOB, 0, 0, 0, 0, 0, _stress_free)

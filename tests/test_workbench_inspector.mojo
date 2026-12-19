@@ -30,7 +30,7 @@ from workbench.scene_color import COLOR_ALBEDO, COLOR_EMISSION, COLOR_LIGHT, lin
 def _choice(state: EditorWorldState, eid: UInt64, cid: Int, index: Int) raises -> UInt32:
     var addr = ecs_get_planar_leaf_ptr(state.ecs, eid, cid, index)
     assert_true(addr != 0)
-    return Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(addr))[]
+    return Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(addr))[]
 
 
 def _value(state: EditorWorldState, eid: UInt64, cid: Int, index: Int) raises -> Float32:
@@ -39,10 +39,10 @@ def _value(state: EditorWorldState, eid: UInt64, cid: Int, index: Int) raises ->
     return number
 
 
-def _label_y(s: EditorWorldState, f: FrameState, text: StringSlice) raises -> Float32:
+def _label_y(s: EditorWorldState, f: FrameState, text: StringSpan) raises -> Float32:
     # The test atlas emits one glyph per printable non-space character.
     var expected = text.as_bytes()
-    var cells = Pointer[UIPrimitive, ImmutAnyOrigin](unsafe_from_address=Int(f.ui_primitives_ptr))
+    var cells = Pointer[UIPrimitive, ImmAnyOrigin](unsafe_from_address=Int(f.ui_primitives_ptr))
     var matched = 0
     for i in range(Int(s.ui_ctx.prim_count)):
         var cell = cells[unsafe_offset=i]
@@ -520,7 +520,7 @@ def main() raises:
     def tool(mut s: EditorWorldState, mut f: FrameState, text: String) -> Bool:
         var bytes = text.as_bytes()
         var result = Array[UInt8, 256](fill=0)
-        var ok = ai_execute_tool_json(s, f, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(bytes.unsafe_ptr())),
+        var ok = ai_execute_tool_json(s, f, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(bytes.unsafe_ptr())),
             len(bytes), Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(result.unsafe_ptr())), 255,
             _test_alloc_pages, _test_free_pages)
         _ = result.unsafe_ptr()

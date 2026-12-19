@@ -32,7 +32,7 @@ struct MeshSources(Copyable, Movable):
         """Bind only the geometry installed by vk_mesh.c. Preserve explicit pack catalogs."""
         var builtin = False
         if telemetry_ptr != 0:
-            var gpu = Pointer[GpuTelemetry, ImmutAnyOrigin](unsafe_from_address=Int(telemetry_ptr))
+            var gpu = Pointer[GpuTelemetry, ImmAnyOrigin](unsafe_from_address=Int(telemetry_ptr))
             builtin = gpu[].reserved0 == MESH_POOL_BUILTIN and gpu[].mesh_count >= 3
         if builtin == self.builtin_pool:
             return False

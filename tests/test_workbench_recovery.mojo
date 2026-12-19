@@ -1,16 +1,84 @@
 """Exercise the editor end of host-supplied atomic recovery and close negotiation."""
 
 from std.testing import assert_equal, assert_true
-from abi.host import HostIoTable
+from abi.host import FRAME_FLAG_CLOSE_APPROVED, FRAME_FLAG_CLOSE_REQUEST, FrameState, HostIoTable
 from ecs.world import ecs_get_telemetry, ecs_set_local_pos
 from test_core import (
     _make_empty_frame, _mock_read_file, _mock_write_file, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end,
 )
 from workbench.app import editor_world_destroy, editor_world_init
-from workbench.documents import document_can_close, document_dirty
+from workbench.documents import (
+    FILE_SAVE_AS, document_can_close, document_dirty, finish_file_dialog, submit_filename,
+)
+from workbench.play_session import pie_enter, scene_load_default
+from workbench.window_close import CLOSE_WAIT, FILE_CLOSE, FILE_CLOSE_FAILED, handle_close
 from workbench.recovery import CLOSE_CANCEL, CLOSE_DISCARD, CLOSE_SAVE, RecoverySession, resolve_close
 from workbench.state import EditorWorldState
 from workbench.undo import undo_push
+
+
+def check_native_close(mut state: EditorWorldState, mut frame: FrameState) raises:
+    def request(mut s: EditorWorldState, mut f: FrameState, choice: UInt8 = CLOSE_WAIT) -> Bool:
+        f.frame_flags &= ~FRAME_FLAG_CLOSE_APPROVED
+        if choice == CLOSE_WAIT: f.frame_flags |= FRAME_FLAG_CLOSE_REQUEST
+        handle_close(s, f, choice, _test_alloc_pages, _test_free_pages)
+        return (f.frame_flags & FRAME_FLAG_CLOSE_APPROVED) != 0
+
+    assert_true(request(state, frame))
+    var eid = state.selected_entity_id
+    ecs_set_local_pos(state.ecs, eid, 24, 0, 0)
+    assert_true(undo_push(state.undo, state.ecs, eid, _test_alloc_pages, _test_free_pages))
+    state.ui_ctx.input.active_id = 1
+    assert_true(not request(state, frame))
+    assert_equal(state.file_mode, UInt8(0))
+    state.ui_ctx.input.active_id = 0
+    assert_true(not request(state, frame))
+    assert_equal(state.file_mode, FILE_CLOSE)
+    assert_true(not request(state, frame, CLOSE_CANCEL))
+    assert_true(document_dirty(state))
+    assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(24))
+
+    assert_true(pie_enter(state, _test_alloc_pages, _test_free_pages))
+    ecs_set_local_pos(state.ecs, eid, 117, 0, 0)
+    var authored = state.pie_authored.entities_ptr
+    state.pie_authored.entities_ptr = 0
+    assert_true(not request(state, frame))
+    assert_equal(state.file_mode, UInt8(0))
+    state.pie_authored.entities_ptr = authored
+    assert_true(not request(state, frame))
+    assert_equal(state.file_mode, FILE_CLOSE)
+    assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(24))
+    var writer = frame.io_table_ptr
+    frame.io_table_ptr = 0
+    assert_true(not request(state, frame, CLOSE_SAVE))
+    assert_equal(state.file_mode, FILE_CLOSE_FAILED)
+    assert_true(document_dirty(state))
+    frame.io_table_ptr = writer
+    assert_true(request(state, frame, CLOSE_SAVE))
+    assert_true(document_can_close(state))
+
+    ecs_set_local_pos(state.ecs, eid, 42, 0, 0)
+    assert_true(undo_push(state.undo, state.ecs, eid, _test_alloc_pages, _test_free_pages))
+    assert_true(not request(state, frame))
+    assert_true(request(state, frame, CLOSE_DISCARD))
+    assert_equal(scene_load_default(state, frame, _test_alloc_pages, _test_free_pages), Int32(0))
+    assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(24))
+
+    state.document.untitled = True
+    state.ecs.cam_dist += 1
+    for save in [False, True]:
+        assert_true(not request(state, frame))
+        assert_true(not request(state, frame, CLOSE_SAVE))
+        assert_equal(state.file_mode, FILE_SAVE_AS)
+        if save:
+            state.cmd_palette_buf[0] = 65
+            state.cmd_palette_len = 1
+            assert_true(not submit_filename(state, frame, _test_alloc_pages, _test_free_pages))
+            assert_true(submit_filename(state, frame, _test_alloc_pages, _test_free_pages))
+        else:
+            finish_file_dialog(state)
+        handle_close(state, frame, CLOSE_WAIT, _test_alloc_pages, _test_free_pages)
+        assert_equal((frame.frame_flags & FRAME_FLAG_CLOSE_APPROVED) != 0, save)
 
 
 def main() raises:
@@ -20,7 +88,7 @@ def main() raises:
     var frame = _make_empty_frame()
     var io = HostIoTable(_mock_read_file, _mock_write_file, 0, 0)
     var path = String("test-recovery.mscene\0")
-    var ptr = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(path.as_bytes().unsafe_ptr()))
+    var ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(path.as_bytes().unsafe_ptr()))
     var session = RecoverySession()
     assert_true(not session.due(state, 1))
     var eid = state.selected_entity_id
@@ -49,6 +117,7 @@ def main() raises:
     frame.io_table_ptr = UInt64(Int(Pointer(to=io)))
     assert_true(resolve_close(state, frame, CLOSE_SAVE, _test_alloc_pages, _test_free_pages))
     assert_true(document_can_close(state))
+    check_native_close(state, frame)
     _ = io.audio_table_ptr
     _ = path.as_bytes()[0]
     editor_world_destroy(state, _test_free_pages)

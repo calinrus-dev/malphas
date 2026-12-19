@@ -1,4 +1,5 @@
 """Skeleton hierarchy (bind pose + inverse bind matrices), SoA animation clips, and FK skinning."""
+from std.memory import OpaquePointer
 
 from math.vec import Vec3f
 from math.xform import Mat3x4, Quat
@@ -89,7 +90,7 @@ struct SkeletonAsset(Copyable, Movable, TrivialRegisterPassable):
     def parent_of(self, bone_idx: Int) -> Int:
         if self.base_ptr == 0 or bone_idx < 0 or bone_idx >= Int(self.bone_count):
             return -1
-        return Int(Pointer[Int16, ImmutAnyOrigin](unsafe_from_address=Int(self.parent_idx_ptr))[unsafe_offset=bone_idx])
+        return Int(Pointer[Int16, ImmAnyOrigin](unsafe_from_address=Int(self.parent_idx_ptr))[unsafe_offset=bone_idx])
 
     @always_inline
     def inv_bind_ptr_typed(self) -> Pointer[Mat3x4, MutUntrackedOrigin]:

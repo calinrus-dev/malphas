@@ -301,7 +301,7 @@ struct CompNameEntry(TrivialRegisterPassable):
         return UInt8((self.w3 >> UInt64((idx - 24) * 8)) & 0xFF)
 
     @staticmethod
-    def from_slice(s: StringSlice) -> Self:
+    def from_slice(s: StringSpan) -> Self:
         var b = s.as_bytes()
         var n = min(len(b), 31)
         var x0: UInt64 = 0

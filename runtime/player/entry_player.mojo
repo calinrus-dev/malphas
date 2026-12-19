@@ -1,8 +1,11 @@
+from std.memory import OpaquePointer
 from std.math import sqrt
 from std.sys import size_of
+from std.utils.numerics import isfinite
 from abi.host import (
     ComponentSchema, HostTable, InputEvent, MALPHAS_ABI_VERSION,
-    CURSOR_DEFAULT, FRAME_FLAG_SHOW_GUIDES_OVERLAY, verify_abi_sizes,
+    CURSOR_DEFAULT, FRAME_FLAG_CLOSE_APPROVED, FRAME_FLAG_CLOSE_REQUEST,
+    FRAME_FLAG_SHOW_GUIDES_OVERLAY, verify_abi_sizes,
 )
 from input import (
     INPUT_CTX_GAMEPLAY, INPUT_DEV_MOUSE_DX, INPUT_DEV_MOUSE_DY, INPUT_DEV_SCROLL_Y,
@@ -72,7 +75,7 @@ def _make_player_input_map() -> InputActionMap:
 def _register_player_schema(host: Pointer[HostTable, MutUntrackedOrigin]) -> Int32:
     var schema = ComponentSchema(ECS_WORLD_SCHEMA_HASH, 1, UInt32(size_of[PlayerWorldState]()), 64, 1, 0)
     var sref = Pointer(to=schema)
-    var rc = host[].register_schema_fn(OpaquePointer[ImmutAnyOrigin](unsafe_from_address=Int(sref)), 1)
+    var rc = host[].register_schema_fn(OpaquePointer[ImmAnyOrigin](unsafe_from_address=Int(sref)), 1)
     return -4 if sref[].schema_hash == 0 else rc
 
 
@@ -141,12 +144,18 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     var fp = h[].frame_state
     if fp[].world_state_ptr == 0:
         return -2
+    if (fp[].frame_flags & FRAME_FLAG_CLOSE_REQUEST) != 0:
+        fp[].frame_flags &= ~FRAME_FLAG_CLOSE_REQUEST
+        fp[].frame_flags |= FRAME_FLAG_CLOSE_APPROVED
+        return 0
 
     var wp = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(fp[].world_state_ptr))
-    var dt = max(fp[].dt_seconds, Float32(1.0 / 240.0))
+    var dt = fp[].dt_seconds
+    if not (dt > 0.0 and isfinite(dt)):
+        dt = 0.0
     wp[].input_map.begin_frame(dt, fp[].key_modifiers)
     if fp[].input_count > 0 and fp[].input_events_ptr != 0:
-        var raw_ptr = Pointer[RawInputEvent, ImmutAnyOrigin](unsafe_from_address=Int(fp[].input_events_ptr))
+        var raw_ptr = Pointer[RawInputEvent, ImmAnyOrigin](unsafe_from_address=Int(fp[].input_events_ptr))
         wp[].input_map.ingest_events(raw_ptr, min(Int(fp[].input_count), 64))
     wp[].input_map.evaluate(dt)
 
@@ -171,7 +180,8 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
 
     var move = wp[].input_map.axis_2d(AXIS_MOVE_X, AXIS_MOVE_Z, True)
     var up_down = wp[].input_map.axis(AXIS_MOVE_Y)
-    if abs(move[0]) > 1e-4 or abs(move[1]) > 1e-4 or abs(up_down) > 1e-4:
+    var moving = abs(move[0]) > 1e-4 or abs(move[1]) > 1e-4 or abs(up_down) > 1e-4
+    if moving:
         var sc = sincos_tile(TileF32(wp[].ecs.cam_yaw, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
         var sy = sc[0][0]; var cy = sc[1][0]
         var speed = Float32(4.0) * dt
@@ -182,7 +192,9 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     var fb_w = max(fp[].fb_width, UInt32(640))
     var fb_h = max(fp[].fb_height, UInt32(360))
     fp[].vp_x = 0; fp[].vp_y = 0; fp[].vp_w = fb_w; fp[].vp_h = fb_h
-    rhi_step_and_sync(wp[].ecs, fp[], Float32(fb_w), Float32(fb_h), h[].dispatch_jobs_fn, True)
+    rhi_step_and_sync(
+        wp[].ecs, fp[], Float32(fb_w), Float32(fb_h), h[].dispatch_jobs_fn, True, animate_demo=True,
+    )
     rhi_sync_frame_inputs(wp[].ecs, fp[])
     _ = skin_runtime_sync(wp[].skin, fp[], h[].alloc_pages_fn, h[].free_pages_fn)
     _ = skin_runtime_sync_ecs(wp[].ecs, wp[].skin)
@@ -198,7 +210,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     fp[].cursor_shape = CURSOR_DEFAULT
     var is_idle = (
         wp[].ecs.sim_running == 0 and fp[].dirty_packet_count == 0 and skin_animated == 0
-        and fp[].input_count == 0 and fp[].pick_drain_frames == 0 and fp[].frame_index > 1
+        and not moving and fp[].input_count == 0 and fp[].pick_drain_frames == 0 and fp[].frame_index > 1
     )
     fp[].request_idle_wait = 1 if is_idle else 0
     return 0

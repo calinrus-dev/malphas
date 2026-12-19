@@ -1,3 +1,4 @@
+from std.memory import OpaquePointer
 from std.sys import size_of
 from abi.host import (
     AllocPagesFn,
@@ -10,7 +11,7 @@ from abi.host import (
     EVENT_KEY,
     EVENT_KEY_UP,
     EVENT_RESIZE,
-    FRAME_FLAG_SHOW_GUIDES_OVERLAY,
+    FRAME_FLAG_SHOW_GUIDES_OVERLAY, FRAME_FLAG_CLOSE_REQUEST,
     KEY_BACKSPACE,
     KEY_DELETE,
     KEY_ESC,
@@ -63,6 +64,7 @@ from workbench.ai_bridge import ai_poll_and_sync
 from workbench.ai_panel import draw_ai_panel
 from workbench.asset_browser import asset_drag_interact_and_draw
 from workbench.font_atlas import _try_upgrade_baked_ui_atlas
+from workbench.window_close import FILE_CLOSE, FILE_CLOSE_FAILED, CLOSE_WAIT, draw_close_dialog, handle_close
 from workbench.documents import run_file_action, FILE_SAVE_AS, FILE_OPEN, begin_file_dialog, draw_file_dialog
 from workbench.command_palette import (
     draw_app_file_menu,
@@ -111,7 +113,7 @@ from workbench.project_updates import sync_updates
 from workbench.play_session import (
     build_mscene_camera, pie_destroy,
     pie_draw_physics_debug_wireframe,
-    pie_step_physics,
+    pie_mark_synced_positions, pie_step_physics,
 )
 from workbench.scene_tree import draw_scene_tree_panel
 from workbench.state import (
@@ -171,6 +173,7 @@ def editor_world_init(
 
     var e1 = ecs_populate_default_scene(state.ecs, alloc_fn, free_fn, extra_ring_count)
     state.selected_entity_id = e1
+    state.document.animate_demo = True
     verify_scene_component_layouts()
     var scene_cids = rhi_register_scene_components(state.ecs, alloc_fn, free_fn)
     if extra_ring_count > 0:
@@ -240,7 +243,7 @@ def _fly_key_bit(code: UInt32) -> UInt32:
 def _update_held_keys_and_resize(mut state: EditorWorldState, frame: FrameState):
     if frame.input_count == 0 or frame.input_events_ptr == 0:
         return
-    var events = Pointer[InputEvent, ImmutAnyOrigin](unsafe_from_address=Int(frame.input_events_ptr))
+    var events = Pointer[InputEvent, ImmAnyOrigin](unsafe_from_address=Int(frame.input_events_ptr))
     var n_ev = min(Int(frame.input_count), 64)
     for i in range(n_ev):
         var ev = events[unsafe_offset=i]
@@ -265,7 +268,7 @@ def _process_shortcuts(
     """Processes normalized cross-platform workbench shortcuts directly from frame input queue."""
     if frame.input_count == 0 or frame.input_events_ptr == 0 or state.ui_ctx.input.keyboard_consumed:
         return
-    var events = Pointer[InputEvent, ImmutAnyOrigin](unsafe_from_address=Int(frame.input_events_ptr))
+    var events = Pointer[InputEvent, ImmAnyOrigin](unsafe_from_address=Int(frame.input_events_ptr))
     var n_ev = min(Int(frame.input_count), 64)
     var mods = frame.key_modifiers
     var ctrl = (mods & MOD_CTRL) != 0
@@ -485,8 +488,10 @@ def step_workbench_world(
     _ = skin_runtime_sync_ecs(state.ecs, state.skin)
     var skin_animated = skin_runtime_tick(state.skin, frame, frame.dt_seconds)
     var can_try_idle = (
-        state.ecs.sim_running == 0
+        (frame.frame_flags & FRAME_FLAG_CLOSE_REQUEST) == 0
+        and state.ecs.sim_running == 0
         and skin_animated == 0
+        and not state.pie_step_once
         and not ai_active
         and state.cam_anim_active == 0
         and frame.input_count == 0
@@ -518,8 +523,8 @@ def step_workbench_world(
             return frame.ui_primitive_count
 
     var ui_cap = min(max_prims, Int(frame.ui_primitive_capacity)) if frame.ui_primitive_capacity > 0 else max_prims
-    var ev_opt = Optional[Pointer[UiInputEvent, ImmutAnyOrigin]](
-        Pointer[UiInputEvent, ImmutAnyOrigin](unsafe_from_address=Int(frame.input_events_ptr))
+    var ev_opt = Optional[Pointer[UiInputEvent, ImmAnyOrigin]](
+        Pointer[UiInputEvent, ImmAnyOrigin](unsafe_from_address=Int(frame.input_events_ptr))
     ) if (frame.input_events_ptr != 0 and frame.input_count > 0) else None
     ui_begin_frame(
         state.ui_ctx, fb_w, fb_h, frame.dpi_scale, out_prims, ui_cap,
@@ -542,6 +547,7 @@ def step_workbench_world(
     # The uppermost menu owns the click, wheel and keyboard for this frame.
     var modal = state.file_mode != 0 or state.cmd_palette_open != 0 or state.app_menu_open != 0 or state.shortcuts_open != 0
     modal |= state.inspector_input.picker.open
+    var close_choice = CLOSE_WAIT
     var live = state.ui_ctx.input.copy()
     if modal:
         state.ui_ctx.input.mouse_x = -10000
@@ -570,6 +576,8 @@ def step_workbench_world(
     if modal:
         if state.inspector_input.picker.open:
             draw_color_dialog(state, frame, fb_w, fb_h, alloc_fn, free_fn)
+        elif state.file_mode == FILE_CLOSE or state.file_mode == FILE_CLOSE_FAILED:
+            close_choice = draw_close_dialog(state, fb_w, fb_h)
         elif state.file_mode != 0:
             draw_file_dialog(state, frame, fb_w, fb_h, alloc_fn, free_fn)
         elif state.app_menu_open != 0:
@@ -642,6 +650,7 @@ def step_workbench_world(
     if state.mode == EDITOR_MODE_PLAY:
         pie_step_physics(state, frame.dt_seconds)
         tick_project(state, frame)
+        pie_mark_synced_positions(state)
     else:
         for i in range(4): state.play_keys.keys_down[i] = 0
     var audio_active = (
@@ -662,7 +671,7 @@ def step_workbench_world(
     frame.vp_y = UInt32(max(Int(vp.y), 0))
     frame.vp_w = UInt32(max(Int(vp.w), 1))
     frame.vp_h = UInt32(max(Int(vp.h), 1))
-    rhi_step_and_sync(state.ecs, frame, vp.w, vp.h, dispatch_fn, has_dispatch)
+    rhi_step_and_sync(state.ecs, frame, vp.w, vp.h, dispatch_fn, has_dispatch, state.document.animate_demo)
     if single_step:
         state.ecs.sim_running = 0
         state.mode = EDITOR_MODE_PAUSED
@@ -691,6 +700,7 @@ def step_workbench_world(
         or _theme_key(state) != theme_key or _console_h(state) != console_before
     ) else 0
     ecs_clear_all_editor_dirty(state.ecs)
+    handle_close(state, frame, close_choice, alloc_fn, free_fn)
     return ui_end_frame(state.ui_ctx)
 
 

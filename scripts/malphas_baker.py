@@ -1247,6 +1247,44 @@ def require_mesh_slot(mesh_count: int, *, instanced: bool) -> None:
         raise ValueError(f"MPAK mesh limit of {MAX_MESH_ASSETS} exceeded. {hint}.")
 
 
+def _normalize_scene(meshes: list[BakedMesh], instances: list[BakedInstance]) -> tuple[tuple[float, ...], float]:
+    """Fit the world-space base geometry and return the same transform for punctual lights."""
+    def world_positions():
+        if not instances:
+            for mesh in meshes:
+                yield from mesh.positions
+        # A rotated local bounding box can overestimate the bounds of the actual vertices.
+        for inst in instances:
+            m = inst.world_3x4
+            for x, y, z in meshes[inst.mesh_id].positions:
+                yield (m[0] * x + m[1] * y + m[2] * z + m[3],
+                       m[4] * x + m[5] * y + m[6] * z + m[7],
+                       m[8] * x + m[9] * y + m[10] * z + m[11])
+
+    mn, mx = [math.inf] * 3, [-math.inf] * 3
+    for p in world_positions():
+        for k in range(3):
+            if p[k] < mn[k]:
+                mn[k] = p[k]
+            if p[k] > mx[k]:
+                mx[k] = p[k]
+    if mn[0] == math.inf:
+        return (0.0, 0.0, 0.0), 1.0
+    center = tuple((mn[k] + mx[k]) * 0.5 for k in range(3))
+    extent = max(mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2], 1e-5)
+    if instances:
+        for inst in instances:
+            world = list(inst.world_3x4)
+            for axis, offset in enumerate(center):
+                world[4 * axis + 3] -= offset
+            inst.world_3x4 = tuple(v / extent for v in world)
+    else:
+        cx, cy, cz = center
+        for mesh in meshes:
+            mesh.positions = [((x - cx) / extent, (y - cy) / extent, (z - cz) / extent) for x, y, z in mesh.positions]
+    return center, extent
+
+
 def load_gltf_or_glb_instanced(
     path: Path, normalize_unit: bool = False, max_tex_size: int = 256, instanced: bool = False,
     *, lights_out: list[bytes] | None = None,
@@ -1627,16 +1665,8 @@ def load_gltf_or_glb_instanced(
                 instances.append(BakedInstance(_mat4_to_row3x4(world_m), new_id, mat_idx, 1))
 
     center, extent = (0.0, 0.0, 0.0), 1.0
-    if normalize_unit and meshes and not instanced:
-        all_pos = [p for m in meshes for p in m.positions]
-        if all_pos:
-            mn = [min(p[k] for p in all_pos) for k in range(3)]
-            mx = [max(p[k] for p in all_pos) for k in range(3)]
-            ext = max(mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2], 1e-5)
-            cx, cy, cz = (mn[0] + mx[0]) * 0.5, (mn[1] + mx[1]) * 0.5, (mn[2] + mx[2]) * 0.5
-            center, extent = (cx, cy, cz), ext
-            for m in meshes:
-                m.positions = [((p[0] - cx) / ext, (p[1] - cy) / ext, (p[2] - cz) / ext) for p in m.positions]
+    if normalize_unit:
+        center, extent = _normalize_scene(meshes, instances)
 
     # Decode one target at a time once the scene's unit scale is known.
     for mesh_id, weights, targets, transform, det_flip, lengths in morphs:
@@ -1655,7 +1685,8 @@ def load_gltf_or_glb_instanced(
                     if attr == "POSITION":
                         if transform is not None:
                             v = _mat4_vector(transform, v)
-                        if extent != 1.0:
+                        # Instanced morphs inherit the scene scale from their placement matrix.
+                        if not instanced and extent != 1.0:
                             v = tuple(x / extent for x in v)
                     elif transform is not None:
                         v = tuple(x / lengths[k] for x in _mat4_normal_cofactor(transform, v, det_flip))
@@ -2505,7 +2536,8 @@ def main() -> int:
     parser.add_argument("--out", dest="out_path", type=Path, help="Output .mpak archive path")
     parser.add_argument("--generate-showcase", action="store_true", help="Generate and bake the Sirius Gallery PBR .glb showcase")
     parser.add_argument("--emit-glb", type=Path, default=Path("build/assets/sirius_gallery.glb"), help="Path for generated showcase .glb")
-    parser.add_argument("--normalize-unit", action="store_true", help="Normalize imported meshes into [-0.5, 0.5]^3 unit bounds")
+    parser.add_argument("--normalize-unit", action="store_true",
+                        help="Fit scene geometry into [-0.5, 0.5]^3 and adjust light positions and ranges, also with --instanced")
     parser.add_argument(
         "--instanced", action="store_true",
         help=f"Share repeated primitives through instances.minst. Split scenes exceeding {MAX_MESH_ASSETS:,} mesh assets.",

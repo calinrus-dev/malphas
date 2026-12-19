@@ -556,12 +556,12 @@ def _rhi_sync_lights_and_env[count_overflow: Bool](
             var eid = UInt64(idx) | (UInt64(rec.generation) << 32)
             var p0 = ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 0)
             if p0 != 0:
-                hdr.sky_mode = Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(p0))[]
-                hdr.sun_intensity = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 3)))[]
-                hdr.exposure_ev100 = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 4)))[]
-                hdr.ambient_intensity = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 5)))[]
-                hdr.tonemap_mode = Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 8)))[]
-                hdr.fog_density = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 9)))[]
+                hdr.sky_mode = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(p0))[]
+                hdr.sun_intensity = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 3)))[]
+                hdr.exposure_ev100 = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 4)))[]
+                hdr.ambient_intensity = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 5)))[]
+                hdr.tonemap_mode = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 8)))[]
+                hdr.fog_density = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 9)))[]
                 hdr.flags |= ENV_FLAG_EXPOSURE | ENV_FLAG_AMBIENT
                 found_env = True
 
@@ -573,24 +573,24 @@ def _rhi_sync_lights_and_env[count_overflow: Bool](
             var p_flags = ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 11)
             if p_flags == 0:
                 continue
-            var lflags = Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(p_flags))[]
+            var lflags = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(p_flags))[]
             if (lflags & LIGHT_FLAG_ENABLED) == 0:
                 continue
             comptime if count_overflow:
                 if Int(n_lights) >= MAX_GPU_LIGHTS:
                     discarded += 1
                     continue
-            var lkind = Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 0)))[]
-            var cr = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 1)))[]
-            var cg = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 2)))[]
-            var cb = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 3)))[]
-            var lint = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 4)))[]
-            var lrng = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 5)))[]
-            var dx = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 6)))[]
-            var dy = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 7)))[]
-            var dz = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 8)))[]
-            var ic = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 9)))[]
-            var oc = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 10)))[]
+            var lkind = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 0)))[]
+            var cr = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 1)))[]
+            var cg = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 2)))[]
+            var cb = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 3)))[]
+            var lint = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 4)))[]
+            var lrng = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 5)))[]
+            var dx = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 6)))[]
+            var dy = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 7)))[]
+            var dz = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 8)))[]
+            var ic = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 9)))[]
+            var oc = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 10)))[]
 
             var wx: Float32 = 0.0
             var wy: Float32 = 2.0

@@ -539,9 +539,9 @@ def rhi_sync_frame_inputs(world: EcsWorld, frame: FrameState):
     var io_ptr = frame.io_table_ptr
     var surfaces: UInt64 = 0
     if io_ptr != 0:
-        var addr = Pointer[HostIoTable, ImmutAnyOrigin](unsafe_from_address=Int(io_ptr))[].render_table_ptr
+        var addr = Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(io_ptr))[].render_table_ptr
         if addr != 0:
-            var table = Pointer[HostRenderTable, ImmutAnyOrigin](unsafe_from_address=Int(addr))
+            var table = Pointer[HostRenderTable, ImmAnyOrigin](unsafe_from_address=Int(addr))
             if table[].surface_bytes == UInt64(SURFACE_BYTES):
                 surfaces = table[].surface_ptr
     _ = rhi_sync_world_lights_and_env(world, frame.camera_gpu_ptr, surfaces)
@@ -554,10 +554,11 @@ def rhi_step_and_sync(
     vp_h: Float32,
     dispatch_jobs: Optional[DispatchJobsFn],
     has_dispatch: Bool,
+    animate_demo: Bool = False,
 ):
     """Steps standalone ECS simulation and flushes dirty renderable tiles into GPU UploadRing."""
     var active_gpu = ecs_step_simulation(
-        world, frame.dt_seconds, frame.frame_index, dispatch_jobs, has_dispatch
+        world, frame.dt_seconds, frame.frame_index, dispatch_jobs, has_dispatch, animate_demo
     )
     world.last_flushed_tiles = system_flush_dirty_tiles_to_gpu_bda(
         world.archetypes(),

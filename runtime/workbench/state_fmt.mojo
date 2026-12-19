@@ -26,7 +26,7 @@ from ui.ui import (
 # Freestanding Zero-Alloc ASCII Formatting & Label Helpers
 # =========================================================================
 @always_inline
-def fmt_str(buf: Pointer[UInt8, MutUntrackedOrigin], mut pos: Int, cap: Int, s: StringSlice):
+def fmt_str(buf: Pointer[UInt8, MutUntrackedOrigin], mut pos: Int, cap: Int, s: StringSpan):
     var b = s.as_bytes()
     var n = min(len(b), max(cap - pos, 0))
     for i in range(n):
@@ -46,7 +46,7 @@ def fmt_string(buf: Pointer[UInt8, MutUntrackedOrigin], mut pos: Int, cap: Int, 
 @always_inline
 def fmt_bytes(
     buf: Pointer[UInt8, MutUntrackedOrigin], mut pos: Int, cap: Int,
-    src: Pointer[UInt8, ImmutAnyOrigin], src_len: Int,
+    src: Pointer[UInt8, ImmAnyOrigin], src_len: Int,
 ):
     var n = min(max(src_len, 0), max(cap - pos, 0))
     for i in range(n):
@@ -96,7 +96,7 @@ def _ascii_lower(c: UInt8) -> UInt8:
     return c + 32 if (c >= 65 and c <= 90) else c
 
 
-def bytes_eq(ptr: Pointer[UInt8, ImmutAnyOrigin], length: Int, lit: StringSlice) -> Bool:
+def bytes_eq(ptr: Pointer[UInt8, ImmAnyOrigin], length: Int, lit: StringSpan) -> Bool:
     var b = lit.as_bytes()
     if length != len(b):
         return False
@@ -107,8 +107,8 @@ def bytes_eq(ptr: Pointer[UInt8, ImmutAnyOrigin], length: Int, lit: StringSlice)
 
 
 def ascii_contains_ci(
-    hay_ptr: Pointer[UInt8, ImmutAnyOrigin], hay_len: Int,
-    needle_ptr: Pointer[UInt8, ImmutAnyOrigin], needle_len: Int,
+    hay_ptr: Pointer[UInt8, ImmAnyOrigin], hay_len: Int,
+    needle_ptr: Pointer[UInt8, ImmAnyOrigin], needle_len: Int,
 ) -> Bool:
     if needle_len <= 0:
         return True
@@ -127,7 +127,7 @@ def ascii_contains_ci(
 
 def ui_label_bytes(
     mut ctx: UiContext, rect: UiRect,
-    bytes_ptr: Pointer[UInt8, ImmutAnyOrigin], length: Int,
+    bytes_ptr: Pointer[UInt8, ImmAnyOrigin], length: Int,
     color_rgba8: UInt32 = 0, font_size: Float32 = 0.0,
     align_right: Bool = False, align_center: Bool = False,
 ):

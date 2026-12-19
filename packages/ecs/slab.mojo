@@ -310,7 +310,7 @@ struct SlabHeader(TrivialRegisterPassable):
     var cold_uniform_epoch: UInt32
     var cold_max_epoch: UInt32
     var dirty_cold_mask: UInt64
-    var pad0: UInt64
+    var synced_entities_ptr: UInt64  # Entity records for slabs with externally advanced positions
 
 
 @always_inline

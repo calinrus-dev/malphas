@@ -1,3 +1,4 @@
+from std.memory import OpaquePointer
 from std.sys import size_of
 from ecs.types import AllocPagesFn, FreePagesFn
 from math.vec import TILE_WIDTH, TileF32

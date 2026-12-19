@@ -1,4 +1,5 @@
 """Freestanding C11 ABI facade for standalone `malphas_ecs` (`libmalphas_ecs.{so,dll,dylib}`)."""
+from std.memory import OpaquePointer
 
 from std.ffi import external_call
 from std.sys import size_of
@@ -122,8 +123,8 @@ def mecs_world_destroy(world: Optional[OpaquePointer[MutUntrackedOrigin]]) abi("
 def mecs_spawn(
     world: Optional[OpaquePointer[MutUntrackedOrigin]],
     comp_mask: UInt64,
-    pos3: Optional[Pointer[Float32, ImmutAnyOrigin]],
-    vel3: Optional[Pointer[Float32, ImmutAnyOrigin]],
+    pos3: Optional[Pointer[Float32, ImmAnyOrigin]],
+    vel3: Optional[Pointer[Float32, ImmAnyOrigin]],
 ) abi("C") -> UInt64:
     if not world:
         return INVALID_ENTITY
@@ -175,7 +176,7 @@ def mecs_despawn(world: Optional[OpaquePointer[MutUntrackedOrigin]], entity_id: 
 def mecs_is_alive(world: Optional[OpaquePointer[MutUntrackedOrigin]], entity_id: UInt64) abi("C") -> Int32:
     if not world:
         return 0
-    var hp = Pointer[_MecsHandle, ImmutAnyOrigin](unsafe_from_address=Int(world.value()))
+    var hp = Pointer[_MecsHandle, ImmAnyOrigin](unsafe_from_address=Int(world.value()))
     return 1 if ecs_is_alive(hp[].world, entity_id) else 0
 
 
@@ -183,7 +184,7 @@ def mecs_is_alive(world: Optional[OpaquePointer[MutUntrackedOrigin]], entity_id:
 def mecs_entity_count(world: Optional[OpaquePointer[MutUntrackedOrigin]]) abi("C") -> UInt32:
     if not world:
         return 0
-    var hp = Pointer[_MecsHandle, ImmutAnyOrigin](unsafe_from_address=Int(world.value()))
+    var hp = Pointer[_MecsHandle, ImmAnyOrigin](unsafe_from_address=Int(world.value()))
     return hp[].world.alive_entity_count
 
 
@@ -191,7 +192,7 @@ def mecs_entity_count(world: Optional[OpaquePointer[MutUntrackedOrigin]]) abi("C
 def mecs_archetype_count(world: Optional[OpaquePointer[MutUntrackedOrigin]]) abi("C") -> UInt32:
     if not world:
         return 0
-    var hp = Pointer[_MecsHandle, ImmutAnyOrigin](unsafe_from_address=Int(world.value()))
+    var hp = Pointer[_MecsHandle, ImmAnyOrigin](unsafe_from_address=Int(world.value()))
     return hp[].world.archetype_count
 
 
@@ -199,7 +200,7 @@ def mecs_archetype_count(world: Optional[OpaquePointer[MutUntrackedOrigin]]) abi
 def mecs_set_pos(
     world: Optional[OpaquePointer[MutUntrackedOrigin]],
     entity_id: UInt64,
-    pos3: Optional[Pointer[Float32, ImmutAnyOrigin]],
+    pos3: Optional[Pointer[Float32, ImmAnyOrigin]],
 ) abi("C") -> Int32:
     if not world or not pos3:
         return -1
@@ -219,7 +220,7 @@ def mecs_get_pos(
 ) abi("C") -> Int32:
     if not world or not out_pos3:
         return -1
-    var hp = Pointer[_MecsHandle, ImmutAnyOrigin](unsafe_from_address=Int(world.value()))
+    var hp = Pointer[_MecsHandle, ImmAnyOrigin](unsafe_from_address=Int(world.value()))
     var x: Float32 = 0.0; var y: Float32 = 0.0; var z: Float32 = 0.0
     if not ecs_get_pos_checked(hp[].world, entity_id, x, y, z):
         return -2
@@ -237,7 +238,7 @@ def mecs_iter_slabs(
 ) abi("C") -> UInt32:
     if not world:
         return 0
-    var hp = Pointer[_MecsHandle, ImmutAnyOrigin](unsafe_from_address=Int(world.value()))
+    var hp = Pointer[_MecsHandle, ImmAnyOrigin](unsafe_from_address=Int(world.value()))
     var archs = hp[].world.archetypes()
     var n_arch = Int(hp[].world.archetype_count)
     var found: UInt32 = 0
@@ -279,7 +280,7 @@ def mecs_snapshot_save(
 ) abi("C") -> UInt64:
     if not world or not out_buf or buf_bytes == 0:
         return 0
-    var hp = Pointer[_MecsHandle, ImmutAnyOrigin](unsafe_from_address=Int(world.value()))
+    var hp = Pointer[_MecsHandle, ImmAnyOrigin](unsafe_from_address=Int(world.value()))
     return ecs_world_snapshot_save(hp[].world, UInt64(Int(out_buf.value())), buf_bytes, True)
 
 

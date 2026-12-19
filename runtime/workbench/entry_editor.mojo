@@ -1,3 +1,4 @@
+from std.memory import OpaquePointer
 from std.sys import size_of
 from abi.host import ComponentSchema, HostTable, MALPHAS_ABI_VERSION, verify_abi_sizes
 from audio import verify_audio_layouts
@@ -36,7 +37,7 @@ def _register_schemas(host: Pointer[HostTable, MutUntrackedOrigin]) -> Int32:
     var table_ref = Pointer(to=table)
     var ptr = Pointer[ComponentSchema, MutUntrackedOrigin](unsafe_from_address=Int(table_ref))
     var count = build_editor_schemas(ptr)
-    var opaque = OpaquePointer[ImmutAnyOrigin](unsafe_from_address=Int(table_ref))
+    var opaque = OpaquePointer[ImmAnyOrigin](unsafe_from_address=Int(table_ref))
     var rc = host[].register_schema_fn(opaque, count)
     if table_ref[].s0.schema_hash == 0:
         return -4

@@ -325,6 +325,13 @@ def ecs_spawn_archetype(
     mesh_asset_id: UInt32 = 0,
 ) -> UInt64:
     """General-purpose O(1) spawn into any compact per-archetype slab."""
+    var depth = 0
+    var valid_parent = (comp_mask & COMP_HIERARCHY) != 0 and ecs_is_alive(world, parent_entity)
+    if valid_parent:
+        depth = world.entities()[unsafe_offset=Int(entity_index(parent_entity))].depth() + 1
+        if depth >= MAX_DEPTH_LEVELS:
+            return INVALID_ENTITY
+
     var eid = _alloc_entity_handle(world)
     if eid == INVALID_ENTITY:
         return INVALID_ENTITY
@@ -383,15 +390,12 @@ def ecs_spawn_archetype(
     )
     arch_p[].entity_count += 1
 
-    var depth: Int = 0
     var ents = world.entities()
     if (comp_mask & COMP_HIERARCHY) != 0:
         var p_slab: UInt64 = 0
         var p_row: UInt16 = 0
-        var valid_parent = parent_entity != INVALID_ENTITY and ecs_is_alive(world, parent_entity)
         if valid_parent:
             var prec = ents[unsafe_offset=Int(entity_index(parent_entity))]
-            depth = min(prec.depth() + 1, MAX_DEPTH_LEVELS - 1)
             p_slab = prec.slab_ptr
             p_row = prec.row_in_slab
         var ws = _depth_bucket_add(

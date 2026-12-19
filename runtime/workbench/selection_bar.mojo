@@ -52,7 +52,7 @@ def draw_selection_bar(
         n = 0
         fmt_u64(p, n, 80, UInt64(count))
         fmt_str(p, n, 80, " selected   Same position" if eligible else " selected   Select siblings to align")
-    ui_label_bytes(state.ui_ctx, title, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p)), n, th.accent, th.font_sm)
+    ui_label_bytes(state.ui_ctx, title, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p)), n, th.accent, th.font_sm)
     n = 0
     if hint != 0:
         fmt_str(p, n, 80, "Align to primary at " if hint == 1 else "Selection order, spacing ")
@@ -60,6 +60,6 @@ def draw_selection_bar(
     else:
         fmt_str(p, n, 80, "Properties below affect only the primary")
     var h = ui_next_rect(state.ui_ctx, 0, th.scaled(20))
-    ui_label_bytes(state.ui_ctx, h, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p)), n, th.text_secondary, th.font_sm)
+    ui_label_bytes(state.ui_ctx, h, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p)), n, th.text_secondary, th.font_sm)
     _ = buf.unsafe_ptr()
     return False

@@ -108,13 +108,13 @@ struct SkinGraphSlot(Copyable, Movable):
 
 
 @always_inline
-def _f32_immut(addr: UInt64) -> Pointer[Float32, ImmutAnyOrigin]:
-    return Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(addr))
+def _f32_immut(addr: UInt64) -> Pointer[Float32, ImmAnyOrigin]:
+    return Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(addr))
 
 
 def skin_get_clip_desc(d: SkinDesc, clip_idx: UInt32) -> AnimClipDesc:
     if d.clips_ptr != 0 and clip_idx < d.clip_count:
-        return Pointer[AnimClipDesc, ImmutAnyOrigin](unsafe_from_address=Int(d.clips_ptr))[unsafe_offset=Int(clip_idx)]
+        return Pointer[AnimClipDesc, ImmAnyOrigin](unsafe_from_address=Int(d.clips_ptr))[unsafe_offset=Int(clip_idx)]
     if clip_idx == 0 and d.clip_channel_count > 0 and d.clip_channels_ptr != 0:
         return AnimClipDesc(
             d.clip_channels_ptr, d.clip_times_ptr, d.clip_values_ptr,
@@ -191,7 +191,7 @@ def skin_sample_clip_pose(skel: SkeletonAsset, c: AnimClipDesc, time_s: Float32,
         pose.set_bone(b, skel.bind_transform(b))
     if c.channel_count == 0 or c.channels_ptr == 0:
         return
-    var chans = Pointer[SkinChannel, ImmutAnyOrigin](unsafe_from_address=Int(c.channels_ptr))
+    var chans = Pointer[SkinChannel, ImmAnyOrigin](unsafe_from_address=Int(c.channels_ptr))
     for i in range(Int(c.channel_count)):
         var ch = chans[unsafe_offset=i]
         var j = Int(ch.joint_index)

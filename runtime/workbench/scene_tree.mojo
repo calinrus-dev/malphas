@@ -231,7 +231,7 @@ def draw_scene_tree_panel(
     var title_len = hn
     fmt_str(hp, hn, 32, "  ")
     fmt_u64(hp, hn, 32, UInt64(state.ecs.alive_entity_count))
-    var title = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(hp))
+    var title = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(hp))
     if ui_measure_bytes_ctx(state.ui_ctx, title, hn, th.font_sm) > hdr_r.w:
         hn = title_len if ui_measure_bytes_ctx(state.ui_ctx, title, title_len, th.font_sm) <= hdr_r.w else 0
     ui_label_bytes(
@@ -312,7 +312,7 @@ def draw_scene_tree_panel(
         state.tree_scroll.scroll_y = 0
     if not filtered and (filter_changed or state.tree_last_selection != state.selected_entity_id):
         reveal_tree_ancestors(state)
-    var s_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.tree_search_buf)))
+    var s_im = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.tree_search_buf)))
     var total_rows = build_scene_tree_dfs(
         state.ecs, state.collapsed_bits, s_im, Int(state.tree_search_len), rows_ptr, capacity, state.tree_filter_chip, state.meshes,
     )
@@ -426,7 +426,7 @@ def draw_scene_tree_panel(
         var bn = 0
         fmt_str(bp, bn, 16, "#")
         fmt_u64(bp, bn, 16, UInt64(entity_index(tr.entity_id)))
-        var im_bp = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(bp))
+        var im_bp = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(bp))
         var bw_px = ui_measure_bytes_ctx(state.ui_ctx, im_bp, bn, th.font_sm)
         var trail_w = r_rect.h - th.scaled(6.0) + th.pad_xs * 2.0
         var br = UiRect(r_rect.x1() - trail_w - bw_px - th.pad_xs, r_rect.y, bw_px, r_rect.h)

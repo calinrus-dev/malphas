@@ -1,3 +1,4 @@
+from std.memory import OpaquePointer
 from std.sys import size_of
 from math.vec import TILE_WIDTH, TileF32
 from math.xform import AabbTile, TileBool, aabb_overlap_tile, aabb_sphere_overlap_tile

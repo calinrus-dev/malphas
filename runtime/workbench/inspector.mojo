@@ -129,7 +129,7 @@ def inspector_read_field_f32(
     var addr = field_address(world, eid, comp_id, fd)
     if addr == 0:
         return False
-    out_val = Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(addr))[]
+    out_val = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(addr))[]
     return True
 
 
@@ -198,13 +198,13 @@ def _draw_comp_header(
         var buf = Array[UInt8, 32](fill=0)
         var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
         var n = ecs_get_comp_name(state.ecs, comp_id, ptr, 31)
-        ui_label_bytes(state.ui_ctx, title_r, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(ptr)), n)
+        ui_label_bytes(state.ui_ctx, title_r, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr)), n)
         _ = buf.unsafe_ptr()
     return toggled
 
 
-def _matches(state: EditorWorldState, ptr: Pointer[UInt8, ImmutAnyOrigin], length: Int) -> Bool:
-    var query = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(Pointer(to=state.inspector_input.search)))
+def _matches(state: EditorWorldState, ptr: Pointer[UInt8, ImmAnyOrigin], length: Int) -> Bool:
+    var query = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.inspector_input.search)))
     return ascii_contains_ci(ptr, length, query, Int(state.inspector_input.length))
 
 
@@ -215,14 +215,14 @@ def _field_changed(state: EditorWorldState, eid: UInt64, cid: Int, ids: SceneCom
     if addr == 0:
         return False
     if fd.dtype_code == DTYPE_F32:
-        return Pointer[Float32, ImmutAnyOrigin](unsafe_from_address=Int(addr))[] != numeric_default(cid, ids, fd)
+        return Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(addr))[] != numeric_default(cid, ids, fd)
     if cid == ids.light_cid and field_named(fd, "flags"):
         var mask = LIGHT_FLAG_ENABLED | LIGHT_FLAG_CAST_SHADOWS
-        return (Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(addr))[] & mask) != mask
+        return (Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(addr))[] & mask) != mask
     var options = choice_count(cid, ids, fd)
     if options == 0:
         return False
-    var value = Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=Int(addr))[]
+    var value = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(addr))[]
     return value < UInt32(options) and value != choice_default(cid, ids)
 
 
@@ -299,7 +299,7 @@ def _draw_component_fields(
                 fmt_f32(rp, rn, 48, vz, 2)
                 ui_label_bytes(
                     state.ui_ctx, r,
-                    Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(rp)),
+                    Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(rp)),
                     rn, state.ui_ctx.theme.text_muted, state.ui_ctx.theme.font_sm,
                 )
                 _ = rbuf.unsafe_ptr()
@@ -328,7 +328,7 @@ def _draw_component_fields(
         var fnbuf = Array[UInt8, 32](fill=0)
         var fnp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(fnbuf.unsafe_ptr()))
         var fn_len = inspector_field_name(fd, fnp, comp_id == cids.light_cid)
-        var fn_im = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(fnp))
+        var fn_im = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(fnp))
 
         if (not match_title and not _matches(state, fn_im, fn_len)) or (
             state.inspector_input.changed_only and not _field_changed(state, eid, comp_id, cids, fd)
@@ -352,7 +352,7 @@ def _draw_component_fields(
                 var vp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(vbuf.unsafe_ptr()))
                 var vn = 0
                 fmt_bytes(vp, vn, 48, fn_im, fn_len); fmt_str(vp, vn, 48, ": "); fmt_f32(vp, vn, 48, fv, 2)
-                ui_label_bytes(state.ui_ctx, r, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(vp)), vn, state.ui_ctx.theme.text_muted)
+                ui_label_bytes(state.ui_ctx, r, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(vp)), vn, state.ui_ctx.theme.text_muted)
                 _ = vbuf.unsafe_ptr()
             else:
                 var label_size = ui_measure_bytes_ctx(state.ui_ctx, fn_im, fn_len, th.font_sm)
@@ -416,7 +416,7 @@ def _draw_component_fields(
                     else:
                         fmt_u64(vp, vn, 48, UInt64(uval))
                     var gx = r.x + gico + state.ui_ctx.theme.pad_xs
-                    ui_label_bytes(state.ui_ctx, UiRect(gx, r.y, max(r.x1() - gx, Float32(20.0)), r.h), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(vp)), vn, state.ui_ctx.theme.text_muted)
+                    ui_label_bytes(state.ui_ctx, UiRect(gx, r.y, max(r.x1() - gx, Float32(20.0)), r.h), Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(vp)), vn, state.ui_ctx.theme.text_muted)
                     _ = vbuf.unsafe_ptr()
         _ = fnbuf.unsafe_ptr()
         i += 1
@@ -484,7 +484,7 @@ def draw_inspector_panel(
         fmt_str(tp, tn, 48, " ")
         fmt_str(tp, tn, 48, identity[1])
         ui_label_bytes(state.ui_ctx, UiRect(tx, rect.y + gap, tw, th.scaled(21.0)),
-                       Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(tp)), tn, th.text_primary, th.font_lg)
+                       Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(tp)), tn, th.text_primary, th.font_lg)
         _ = tbuf.unsafe_ptr()
 
         var crumb = UiRect(tx, rect.y + th.scaled(25.0), tw, th.scaled(18.0))
@@ -533,7 +533,7 @@ def draw_inspector_panel(
                 continue
             var title = inspector_section_title(cid, cids)
             var tb = title.as_bytes()
-            var match_title = _matches(state, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(tb.unsafe_ptr())), len(tb))
+            var match_title = _matches(state, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(tb.unsafe_ptr())), len(tb))
             var changed = False
             var match_field = False
             for i in range(Int(cd.field_desc_count)):
@@ -544,7 +544,7 @@ def draw_inspector_panel(
                     var name = Array[UInt8, 32](fill=0)
                     var np = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(name.unsafe_ptr()))
                     var count = inspector_field_name(fd, np, cid == cids.light_cid)
-                    match_field |= _matches(state, Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(np)), count)
+                    match_field |= _matches(state, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(np)), count)
                     _ = name.unsafe_ptr()
             if (not match_title and not match_field) or (state.inspector_input.changed_only and not changed):
                 continue
@@ -714,7 +714,7 @@ def draw_inspector_panel(
     var live_samples: UInt64 = 0
     var live_age: UInt64 = 0
     if frame.light_guides_ptr != 0:
-        var cells = Pointer[LightGuideCell, ImmutAnyOrigin](unsafe_from_address=Int(frame.light_guides_ptr))
+        var cells = Pointer[LightGuideCell, ImmAnyOrigin](unsafe_from_address=Int(frame.light_guides_ptr))
         var probe = Int(entity_index(eid) & 3)
         live_samples = UInt64(cells[unsafe_offset=probe].sample_count)
         live_age = UInt64(cells[unsafe_offset=probe].frame_age)
@@ -734,7 +734,7 @@ def draw_inspector_panel(
     fmt_str(p1, n1, 64, " | SG "); fmt_u64(p1, n1, 64, UInt64(caps.subgroup_size))
     fmt_str(p1, n1, 64, " | SMP "); fmt_u64(p1, n1, 64, live_samples)
     fmt_str(p1, n1, 64, " | AGE "); fmt_u64(p1, n1, 64, live_age)
-    ui_label_bytes(state.ui_ctx, UiRect(tel_r.x + pad, tel_r.y + state.ui_ctx.theme.scaled(28.0), tel_r.w - pad * 2.0, tl_h), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p1)), n1, state.ui_ctx.theme.text_secondary)
+    ui_label_bytes(state.ui_ctx, UiRect(tel_r.x + pad, tel_r.y + state.ui_ctx.theme.scaled(28.0), tel_r.w - pad * 2.0, tl_h), Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p1)), n1, state.ui_ctx.theme.text_secondary)
     _ = l1.unsafe_ptr()
 
     var l2 = Array[UInt8, 64](fill=0)
@@ -743,7 +743,7 @@ def draw_inspector_panel(
     fmt_str(p2, n2, 64, "ARCH "); fmt_u64(p2, n2, 64, UInt64(state.ecs.archetype_count))
     fmt_str(p2, n2, 64, " | PROMO "); fmt_u64(p2, n2, 64, UInt64(state.ecs.total_promotions))
     fmt_str(p2, n2, 64, " | FLUSH "); fmt_u64(p2, n2, 64, UInt64(state.ecs.last_flushed_tiles))
-    ui_label_bytes(state.ui_ctx, UiRect(tel_r.x + pad, tel_r.y + state.ui_ctx.theme.scaled(50.0), tel_r.w - pad * 2.0, tl_h), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p2)), n2, state.ui_ctx.theme.text_secondary)
+    ui_label_bytes(state.ui_ctx, UiRect(tel_r.x + pad, tel_r.y + state.ui_ctx.theme.scaled(50.0), tel_r.w - pad * 2.0, tl_h), Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p2)), n2, state.ui_ctx.theme.text_secondary)
     _ = l2.unsafe_ptr()
 
     var l3 = Array[UInt8, 64](fill=0)
@@ -759,7 +759,7 @@ def draw_inspector_panel(
     if caps.transfer_caps == 0:
         fmt_str(p3, n3, 64, "STAGED")
     fmt_str(p3, n3, 64, " | RQ "); fmt_u64(p3, n3, 64, UInt64(caps.hw_ray_query))
-    ui_label_bytes(state.ui_ctx, UiRect(tel_r.x + pad, tel_r.y + state.ui_ctx.theme.scaled(72.0), tel_r.w - pad * 2.0, tl_h), Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(p3)), n3, state.ui_ctx.theme.text_muted)
+    ui_label_bytes(state.ui_ctx, UiRect(tel_r.x + pad, tel_r.y + state.ui_ctx.theme.scaled(72.0), tel_r.w - pad * 2.0, tl_h), Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p3)), n3, state.ui_ctx.theme.text_muted)
     _ = l3.unsafe_ptr()
 
     _ = ui_next_rect(state.ui_ctx, 0.0, state.ui_ctx.theme.scaled(10.0))
