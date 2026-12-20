@@ -57,7 +57,7 @@ int32_t malphas_vk_renderer_create_win32(
         malphas_vk_renderer_destroy(r);
         return rc;
     }
-    return malphas_vk_renderer_create_finish(r, caps, width, height, shader_dir, out_renderer);
+    return malphas_vk_renderer_create_finish(r, caps, width, height, shader_dir, NULL, out_renderer);
 }
 
 #else

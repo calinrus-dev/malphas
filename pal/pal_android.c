@@ -36,6 +36,11 @@ struct MalphasAndroidApp {
     float              dpi_scale;
     float              mouse_x;
     float              mouse_y;
+    uint32_t           touch_active;
+    uint32_t           touch_pointer_id;
+    uint32_t           pending_release;
+    float              pending_release_x;
+    float              pending_release_y;
     uint32_t           ev_count;
     MalphasInputEvent  events[ANDROID_EVENT_CAP];
     int32_t            renderer_status;
@@ -114,6 +119,45 @@ static void android_push_ev(MalphasAndroidApp* app, uint32_t kind, uint32_t code
     }
 }
 
+/* Never drop terminal touch or resize transitions when pointer moves fill the queue. */
+static int32_t android_push_ev_priority(MalphasAndroidApp* app, uint32_t kind, uint32_t code, float x, float y) {
+    if (!app) return 0;
+    if (app->ev_count < ANDROID_EVENT_CAP) {
+        app->events[app->ev_count++] = (MalphasInputEvent){ kind, code, x, y };
+        return 1;
+    }
+    for (uint32_t i = app->ev_count; i > 0u; --i) {
+        const uint32_t idx = i - 1u;
+        if (app->events[idx].kind == MALPHAS_EVENT_POINTER_MOV) {
+            if (idx > 0u &&
+                app->events[idx - 1u].kind == MALPHAS_EVENT_POINTER_MOV &&
+                app->events[idx - 1u].code == app->events[idx].code) {
+                app->events[idx - 1u].x = app->events[idx].x;
+                app->events[idx - 1u].y = app->events[idx].y;
+            }
+            if (idx + 1u < app->ev_count) {
+                memmove(&app->events[idx], &app->events[idx + 1u],
+                        (size_t)(app->ev_count - idx - 1u) * sizeof(MalphasInputEvent));
+            }
+            app->events[app->ev_count - 1u] = (MalphasInputEvent){ kind, code, x, y };
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void android_push_move(MalphasAndroidApp* app, uint32_t pointer_id, float x, float y) {
+    if (!app) return;
+    if (app->ev_count < ANDROID_EVENT_CAP) {
+        app->events[app->ev_count++] = (MalphasInputEvent){ MALPHAS_EVENT_POINTER_MOV, pointer_id, x, y };
+    } else if (app->ev_count > 0u &&
+               app->events[app->ev_count - 1u].kind == MALPHAS_EVENT_POINTER_MOV &&
+               app->events[app->ev_count - 1u].code == pointer_id) {
+        app->events[app->ev_count - 1u].x = x;
+        app->events[app->ev_count - 1u].y = y;
+    }
+}
+
 MALPHAS_EXPORT MalphasAndroidApp* malphas_android_create(
     void*       anative_window,
     uint32_t    width,
@@ -137,8 +181,6 @@ MALPHAS_EXPORT MalphasAndroidApp* malphas_android_create(
     const int32_t probe_rc = android_init_host(&app->host, &app->vk_caps, &app->frame, &app->vk_rt);
     app->frame.io_table_ptr = (uint64_t)(uintptr_t)&app->io_table;
     app->frame.dpi_scale    = app->dpi_scale;
-
-    if (pak_path && pak_path[0] != '\0') (void)setenv("MALPHAS_PAK", pak_path, 1);
 
     void* sym_handle = RTLD_DEFAULT;
     if (core_so_path && core_so_path[0] != '\0') {
@@ -165,12 +207,12 @@ MALPHAS_EXPORT MalphasAndroidApp* malphas_android_create(
     if (probe_rc != 0) {
         app->renderer_status = probe_rc;
     } else if (anative_window) {
-        app->renderer_status = malphas_vk_renderer_create_android(
-            &app->vk_rt, &app->vk_caps, anative_window, app->width, app->height, sdir, &app->vk_renderer
+        app->renderer_status = malphas_vk_renderer_create_android_pak(
+            &app->vk_rt, &app->vk_caps, anative_window, app->width, app->height, sdir, pak_path, &app->vk_renderer
         );
     } else {
-        app->renderer_status = malphas_vk_renderer_create_headless(
-            &app->vk_rt, &app->vk_caps, app->width, app->height, sdir, &app->vk_renderer
+        app->renderer_status = malphas_vk_renderer_create_headless_pak(
+            &app->vk_rt, &app->vk_caps, app->width, app->height, sdir, pak_path, &app->vk_renderer
         );
     }
     if (!app->vk_renderer) {
@@ -198,13 +240,58 @@ MALPHAS_EXPORT void malphas_android_push_touch(
     MalphasAndroidApp* app, uint32_t action, uint32_t pointer_id, float x, float y
 ) {
     if (!app) return;
-    if (pointer_id == 0u) { app->mouse_x = x; app->mouse_y = y; }
     if (action == MALPHAS_TOUCH_DOWN) {
-        android_push_ev(app, MALPHAS_EVENT_POINTER_BTN, MALPHAS_MOUSE_LEFT, x, y);
-    } else if (action == MALPHAS_TOUCH_UP || action == MALPHAS_TOUCH_CANCEL) {
-        android_push_ev(app, MALPHAS_EVENT_POINTER_BTN, MALPHAS_MOUSE_LEFT | MALPHAS_MOUSE_RELEASE_BIT, x, y);
+        if (app->touch_active) {
+            if (pointer_id == app->touch_pointer_id) {
+                app->mouse_x = x;
+                app->mouse_y = y;
+            }
+            return;
+        }
+        if (app->pending_release) return;
+        if (android_push_ev_priority(app, MALPHAS_EVENT_POINTER_BTN, MALPHAS_MOUSE_LEFT, x, y)) {
+            app->touch_active     = 1u;
+            app->touch_pointer_id = pointer_id;
+            app->mouse_x          = x;
+            app->mouse_y          = y;
+        }
+    } else if (action == MALPHAS_TOUCH_UP) {
+        if (!app->touch_active || pointer_id != app->touch_pointer_id) return;
+        app->touch_active = 0u;
+        app->mouse_x      = x;
+        app->mouse_y      = y;
+        if (!android_push_ev_priority(
+                app, MALPHAS_EVENT_POINTER_BTN, MALPHAS_MOUSE_LEFT | MALPHAS_MOUSE_RELEASE_BIT, x, y)) {
+            app->pending_release   = 1u;
+            app->pending_release_x = x;
+            app->pending_release_y = y;
+        }
+    } else if (action == MALPHAS_TOUCH_CANCEL) {
+        if (!app->touch_active) return;
+        const float rx = (pointer_id == app->touch_pointer_id) ? x : app->mouse_x;
+        const float ry = (pointer_id == app->touch_pointer_id) ? y : app->mouse_y;
+        app->touch_active = 0u;
+        app->mouse_x      = rx;
+        app->mouse_y      = ry;
+        if (!android_push_ev_priority(
+                app, MALPHAS_EVENT_POINTER_BTN, MALPHAS_MOUSE_LEFT | MALPHAS_MOUSE_RELEASE_BIT, rx, ry)) {
+            app->pending_release   = 1u;
+            app->pending_release_x = rx;
+            app->pending_release_y = ry;
+        }
     } else if (action == MALPHAS_TOUCH_MOVE) {
-        android_push_ev(app, MALPHAS_EVENT_POINTER_MOV, pointer_id, x, y);
+        if (app->touch_active) {
+            if (pointer_id != app->touch_pointer_id) return;
+            app->mouse_x = x;
+            app->mouse_y = y;
+            android_push_move(app, pointer_id, x, y);
+        } else {
+            if (pointer_id == 0u) {
+                app->mouse_x = x;
+                app->mouse_y = y;
+            }
+            android_push_move(app, pointer_id, x, y);
+        }
     }
 }
 
@@ -219,7 +306,7 @@ MALPHAS_EXPORT void malphas_android_set_dpi(MalphasAndroidApp* app, float dpi_sc
 MALPHAS_EXPORT int32_t malphas_android_resize(MalphasAndroidApp* app, uint32_t width, uint32_t height) {
     if (!app || width == 0u || height == 0u) return -1;
     app->width = width; app->height = height;
-    android_push_ev(app, MALPHAS_EVENT_RESIZE, 0u, (float)width, (float)height);
+    (void)android_push_ev_priority(app, MALPHAS_EVENT_RESIZE, 0u, (float)width, (float)height);
     return app->vk_renderer ? malphas_vk_renderer_resize(app->vk_renderer, width, height) : 0;
 }
 
@@ -254,6 +341,15 @@ MALPHAS_EXPORT int32_t malphas_android_step(MalphasAndroidApp* app, float dt_sec
         return tick_rc;
     }
     app->ev_count = 0u;
+    if (app->pending_release) {
+        app->events[app->ev_count++] = (MalphasInputEvent){
+            MALPHAS_EVENT_POINTER_BTN,
+            MALPHAS_MOUSE_LEFT | MALPHAS_MOUSE_RELEASE_BIT,
+            app->pending_release_x,
+            app->pending_release_y
+        };
+        app->pending_release = 0u;
+    }
 
     if (app->vk_renderer && app->frame.ui_atlas_dirty != 0u && app->frame.ui_atlas_rgba_ptr != 0ULL) {
         uint32_t aw = app->frame.ui_atlas_dirty & 0xFFFFu;
