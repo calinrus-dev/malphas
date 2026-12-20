@@ -77,6 +77,22 @@ from .planar_typed import (
     ecs_set_cold,
     ecs_set_typed,
 )
+from .scene_refs import (
+    MAX_SCENE_ROLE_SLOTS,
+    ROLE_MOVE,
+    ROLE_SPIN,
+    AuthoredMeshRef,
+    SceneRoleBindings,
+    ecs_bind_role,
+    ecs_ensure_authored_mesh_cid,
+    ecs_ensure_role_bindings_cid,
+    ecs_get_authored_mesh,
+    ecs_has_role_binding,
+    ecs_resolve_role,
+    ecs_role_hash_bytes,
+    ecs_set_authored_mesh,
+    verify_scene_ref_layouts,
+)
 from .spatial import (
     Aabb32,
     SpatialGrid,

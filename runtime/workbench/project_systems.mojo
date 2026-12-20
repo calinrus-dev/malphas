@@ -2,24 +2,11 @@
 
 from std.sys import size_of
 from std.utils import StaticTuple
-from abi.host import FRAME_FLAG_PROJECT, AllocPagesFn, FrameState, FreePagesFn, HostIoTable
-from ecs.world import EcsWorld
-from input import InputActionMap, RawInputEvent
+from abi.host import FRAME_FLAG_PROJECT, AllocPagesFn, FrameState, FreePagesFn
+from input import RawInputEvent
+from sim_runtime import ProjectIo, SystemsTick, sim_tick_project_systems
 from workbench.commands import CMD_OPEN_PROJECT, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command
 from workbench.state import EditorWorldState, LOG_ERR, LOG_TEXT_CAP, LogLine, append_log_line, editor_set_status
-
-
-comptime SystemsTick = def(UInt64, UInt64, UInt32, UInt64) thin abi("C") -> Int32
-
-
-@fieldwise_init
-struct ProjectIo(TrivialRegisterPassable):
-    var base: HostIoTable
-    var root: UInt64
-    var tick: UInt64
-    var generation: UInt32
-    var status: Int32
-    var message: StaticTuple[UInt8, 80]
 
 
 def sync_project(mut state: EditorWorldState, mut frame: FrameState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn):
@@ -84,8 +71,5 @@ def tick_project(mut state: EditorWorldState, frame: FrameState):
         var raw = Pointer[RawInputEvent, ImmAnyOrigin](unsafe_from_address=Int(frame.input_events_ptr))
         state.play_keys.ingest_events(raw, min(Int(frame.input_count), 64))
     state.play_keys.evaluate(dt)
-    var tick = Pointer(to=service.tick).unsafe_bitcast[SystemsTick]()[]
-    var layout = UInt64(size_of[EcsWorld]()) << 32 | UInt64(size_of[InputActionMap]())
-    if tick(UInt64(Int(Pointer(to=state.ecs))), UInt64(Int(Pointer(to=state.play_keys))),
-            Pointer(to=dt).unsafe_bitcast[UInt32]()[], layout) != 0:
+    if sim_tick_project_systems(state.ecs, state.play_keys, dt, service.tick) != 0:
         editor_set_status(state, "Incompatible project module", LOG_ERR)

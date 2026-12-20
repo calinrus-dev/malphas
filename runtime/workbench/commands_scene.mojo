@@ -2,6 +2,7 @@
 
 from abi.host import AllocPagesFn, FreePagesFn
 from ecs.archetype import INVALID_ENTITY, entity_index
+from ecs.scene_refs import ecs_bind_role, ecs_set_authored_mesh
 from ecs.registry import DTYPE_F32, FIELD_FLAG_UI_READONLY
 from ecs.slab import (
     COL_PACKED_META,
@@ -44,6 +45,7 @@ from scene.scene_components import (
 from workbench.arrange import CMD_ALIGN, CMD_DISTRIBUTE, arrange_selection
 from workbench.command_types import (
     CMD_ATTACH_SCENE_COMP,
+    CMD_BIND_ROLE,
     CMD_CYCLE_MATERIAL,
     CMD_DELETE,
     CMD_DUPLICATE,
@@ -242,6 +244,7 @@ def _cmd_spawn_primitive(
         return CommandResult.fail(CMD_ERR_FAILED)
     if state.meshes.published and cmd.arg0 <= 6:
         _ = change_mesh(state.ecs, sp, Int(state.meshes.slots[Int(cmd.arg0) - 1]))
+        _ = ecs_set_authored_mesh(state.ecs, alloc_fn, free_fn, sp, cmd.arg0)
     if tree_parent(state.ecs, sp) != state.ecs.root_entity_id or state.ecs.wave_slots()[unsafe_offset=Int(entity_index(sp))] == 0:
         _ = ecs_despawn_recursive(state.ecs, sp)
         return CommandResult.fail()
@@ -437,4 +440,16 @@ def dispatch_scene_command(
         state.layout_dirty = 1
         editor_set_status(state, "Attached scene component")
         return CommandResult.success(eid, cmd.arg0)
+    if cmd.kind == CMD_BIND_ROLE:
+        var role = (UInt64(cmd.arg1) << 32) | UInt64(cmd.arg0)
+        guard ecs_is_alive(state.ecs, eid) and role != 0 else:
+            return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
+        guard ecs_bind_role(state.ecs, alloc_fn, free_fn, role, eid) else:
+            return CommandResult.fail(CMD_ERR_FAILED)
+        if state.mode == EDITOR_MODE_EDIT:
+            guard record_edit(state, eid, alloc_fn, free_fn, 0, cmd.kind) else:
+                return CommandResult.fail(CMD_ERR_HISTORY)
+        state.layout_dirty = 1
+        editor_set_status(state, "Bound entity role")
+        return CommandResult.success(eid)
     return None

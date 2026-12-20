@@ -1,34 +1,26 @@
 from std.memory import OpaquePointer
 from abi.host import AllocPagesFn, FrameState, FreePagesFn, HostIoTable
-from audio import audio_reset_playback, audio_trigger_modal_impact
-from ecs.archetype import ENTITY_FLAG_POSITION_SYNCED, INVALID_ENTITY, entity_index, make_entity_id
+from audio import audio_reset_playback
+from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.query import sincos_tile
 from ecs.registry import MAX_COMPONENTS
 from ecs.slab import (
-    COL_LOCAL_X, COL_WORLD_X, COL_WORLD_Y, COL_WORLD_Z,
-    COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z,
-    COL_VEL_X, COL_VEL_Y, COL_VEL_Z,
-    COMP_RENDER, COMP_VELOCITY, COMP_DISABLED, COMP_PREFAB, COMP_TRANSFORM, COMP_WORLD, COMP_HIERARCHY,
-    COL_PACKED_META, slab_col_f32, slab_col_u32, slab_has_col, slab_header, unpack_material_id,
+    COMP_TRANSFORM, COMP_WORLD, COMP_HIERARCHY,
 )
 from ecs.world import (
-    EcsWorld, ecs_get_telemetry, ecs_is_alive, ecs_mark_all_sim_dirty, ecs_propagate_waves,
-    ecs_set_local_pos, ecs_spawn_archetype, ecs_world_init, ecs_world_destroy, ecs_world_snapshot_save,
+    EcsWorld, ecs_is_alive, ecs_mark_all_sim_dirty, ecs_propagate_waves,
+    ecs_spawn_archetype, ecs_world_init, ecs_world_destroy, ecs_world_snapshot_save,
 )
-from math.vec import TileF32, Vec3f
+from math.vec import TileF32
 from physics import (
     BODY_FLAG_ALIVE,
-    BODY_FLAG_DIRTY_OUT,
     BODY_FLAG_DYNAMIC,
     BODY_FLAG_SLEEPING,
     BODY_FLAG_TRIGGER,
-    BodyDesc,
-    physics_spawn_body,
-    physics_step,
     physics_world_destroy,
-    physics_world_init,
 )
 from renderer.planner import project_world_to_screen
+from sim_runtime import sim_build_physics, sim_mark_synced_positions, sim_step_physics_with_audio
 from ui.ui import UiRect, rgba8, ui_line_2d
 from vfs.vfs import (
     MSCENE_ENV_SKY_ENABLED,
@@ -47,6 +39,7 @@ from vfs.vfs import (
     mscene_required_size,
     mscene_save_io,
 )
+from workbench.mesh_sources import rebind_scene_meshes
 from workbench.project import ProjectSpec, read_project
 from workbench.state import (
     EDITOR_MODE_EDIT,
@@ -98,169 +91,24 @@ def _pie_populate_physics(mut state: EditorWorldState, world: EcsWorld, alloc_fn
     physics_world_destroy(state.physics, free_fn)
     if state.pie_physics_enabled == 0:
         return True
-    if physics_world_init(state.physics, alloc_fn, max(Int(world.alive_entity_count) + 64, 256), 2.0) != 0:
-        return False
-    _ = physics_spawn_body(state.physics, BodyDesc.static_plane(Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 1.0, 0.0), 0.25, 0.7))
-    var ents = world.entities()
-    for idx in range(1, Int(world.next_entity_index)):
-        var rec = ents[unsafe_offset=idx]
-        if not rec.is_alive() or rec.slab_ptr == 0:
-            continue
-        var eid = make_entity_id(UInt32(idx), rec.generation)
-        var s = rec.slab_ptr
-        var r = Int(rec.row_in_slab)
-        var hdr = slab_header(s)[]
-        # Transform-only groups, cameras and lights do not own collision shapes.
-        if (hdr.comp_mask & (COMP_RENDER | COMP_VELOCITY)) == 0 or (hdr.comp_mask & (COMP_DISABLED | COMP_PREFAB)) != 0:
-            continue
-        if not slab_has_col(hdr, COL_LOCAL_X):
-            continue
-        var pose = ecs_get_telemetry(world, eid)
-        var px = pose.world_x
-        var py = pose.world_y
-        var pz = pose.world_z
-        var sx = max(abs(slab_col_f32(s, COL_SCALE_X)[unsafe_offset=r]) * 0.5, Float32(0.15)) if slab_has_col(hdr, COL_SCALE_X) else Float32(0.5)
-        var sy = max(abs(slab_col_f32(s, COL_SCALE_Y)[unsafe_offset=r]) * 0.5, Float32(0.15)) if slab_has_col(hdr, COL_SCALE_Y) else Float32(0.5)
-        var sz = max(abs(slab_col_f32(s, COL_SCALE_Z)[unsafe_offset=r]) * 0.5, Float32(0.15)) if slab_has_col(hdr, COL_SCALE_Z) else Float32(0.5)
-        if (hdr.comp_mask & COMP_VELOCITY) != 0:
-            var d = BodyDesc.dynamic_box(Vec3f(px, py, pz), Vec3f(sx, sy, sz), 1.0, 0.35, 0.55, eid)
-            if slab_has_col(hdr, COL_VEL_X):
-                d.vel = Vec3f(
-                    slab_col_f32(s, COL_VEL_X)[unsafe_offset=r],
-                    slab_col_f32(s, COL_VEL_Y)[unsafe_offset=r],
-                    slab_col_f32(s, COL_VEL_Z)[unsafe_offset=r],
-                )
-            _ = physics_spawn_body(state.physics, d)
-        elif py > -0.2:
-            _ = physics_spawn_body(state.physics, BodyDesc.static_box(Vec3f(px, py, pz), Vec3f(sx, sy, sz), 0.2, 0.7, eid))
-    return True
-
-
-def _impact_material(state: EditorWorldState, a: UInt64, b: UInt64) -> Int32:
-    from audio import AUDIO_MAT_METAL, AUDIO_MAT_STONE
-
-    # Prefer the struck surface. The implicit ground plane has no entity.
-    for side in range(2):
-        var eid = b if side == 0 else a
-        if eid == 0 or not ecs_is_alive(state.ecs, eid):
-            continue
-        var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
-        if rec.slab_ptr == 0 or not slab_has_col(slab_header(rec.slab_ptr)[], COL_PACKED_META):
-            continue
-        var slot = unpack_material_id(slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=Int(rec.row_in_slab)])
-        # Titanium, brass and native bronze. Published pack handles are opaque.
-        if not state.materials.published and (slot == 1 or slot == 2 or (slot == 9 and state.meshes.builtin_pool)):
-            return AUDIO_MAT_METAL
-        return AUDIO_MAT_STONE
-    return AUDIO_MAT_STONE
-
-
-def _step_impacts(mut state: EditorWorldState, dt_sec: Float32):
-    # After staging, Stop owns the original world. Reuse snapshot scratch to
-    # index the previous tick's contact partners before physics overwrites them.
-    var n = state.physics.high_water
-    var prev = Int(state.physics.stats.contact_count)
-    var contacts = state.physics.contacts_ptr()
-    if n <= 0 or state.pie_snapshot_ptr == 0 or UInt64((n + 2 * prev) * 4) > state.pie_snapshot_cap:
-        prev = 0
-    if prev > 0:
-        var pairs = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(state.pie_snapshot_ptr))
-        for i in range(n):
-            pairs[unsafe_offset=i] = 0
-        for i in range(prev):
-            var c = contacts[unsafe_offset=i]
-            # Sum modulo n and the smaller index uniquely identify an unordered pair.
-            var bucket = (Int(c.body_a) + Int(c.body_b)) % n
-            var edge = n + 2 * i
-            pairs[unsafe_offset=edge] = min(c.body_a, c.body_b)
-            pairs[unsafe_offset=edge + 1] = pairs[unsafe_offset=bucket]
-            pairs[unsafe_offset=bucket] = UInt32(edge)
-
-    physics_step(state.physics, dt_sec)
-    var flags = state.physics.u32_col(state.physics.off_flags)
-    var entities = state.physics.u64_col(state.physics.off_entity)
-    for i in range(Int(state.physics.stats.contact_count)):
-        var c = contacts[unsafe_offset=i]
-        var a = Int(c.body_a)
-        var b = Int(c.body_b)
-        if c.normal_impulse <= 0 or ((flags[unsafe_offset=a] | flags[unsafe_offset=b]) & BODY_FLAG_TRIGGER) != 0:
-            continue
-        if prev > 0:
-            var pairs = Pointer[UInt32, ImmUntrackedOrigin](unsafe_from_address=Int(state.pie_snapshot_ptr))
-            var edge = Int(pairs[unsafe_offset=(a + b) % n])
-            while edge != 0 and pairs[unsafe_offset=edge] != UInt32(min(a, b)):
-                edge = Int(pairs[unsafe_offset=edge + 1])
-            if edge != 0:
-                continue
-        var mat = _impact_material(state, entities[unsafe_offset=a], entities[unsafe_offset=b])
-        _ = audio_trigger_modal_impact(state.audio, mat, Vec3f(c.px, c.py, c.pz), c.normal_impulse)
+    return sim_build_physics(state.physics, world, alloc_fn, free_fn)
 
 
 def pie_step_physics(mut state: EditorWorldState, dt_sec: Float32):
     """Steps Play-in-Editor SoA physics, triggers modal impact audio on contacts, and syncs awake bodies."""
     if state.mode != EDITOR_MODE_PLAY or state.pie_physics_enabled == 0 or state.physics.storage_ptr == 0:
         return
-    _step_impacts(state, dt_sec)
-    var wfl = state.physics.u32_col(state.physics.off_flags)
-    var went = state.physics.u64_col(state.physics.off_entity)
-    var wpx = state.physics.f32_col(state.physics.off_px)
-    var wpy = state.physics.f32_col(state.physics.off_py)
-    var wpz = state.physics.f32_col(state.physics.off_pz)
-    # Publish simulated parent positions first, independent of body allocation order.
-    for idx in range(state.physics.high_water):
-        var flags = wfl[unsafe_offset=idx]
-        if (flags & (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC)) != (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC):
-            continue
-        var id = went[unsafe_offset=idx]
-        if id == 0 or not ecs_is_alive(state.ecs, id):
-            continue
-        var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(id))]
-        if rec.slab_ptr != 0 and slab_has_col(slab_header(rec.slab_ptr)[], COL_WORLD_X):
-            var row = Int(rec.row_in_slab)
-            slab_col_f32(rec.slab_ptr, COL_WORLD_X)[unsafe_offset=row] = wpx[unsafe_offset=idx]
-            slab_col_f32(rec.slab_ptr, COL_WORLD_Y)[unsafe_offset=row] = wpy[unsafe_offset=idx]
-            slab_col_f32(rec.slab_ptr, COL_WORLD_Z)[unsafe_offset=row] = wpz[unsafe_offset=idx]
-
-    for idx in range(state.physics.high_water):
-        var flg = wfl[unsafe_offset=idx]
-        if (flg & (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC | BODY_FLAG_DIRTY_OUT)) != (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC | BODY_FLAG_DIRTY_OUT):
-            continue
-        if (flg & BODY_FLAG_SLEEPING) != 0:
-            continue
-        var px = wpx[unsafe_offset=idx]
-        var py = wpy[unsafe_offset=idx]
-        var pz = wpz[unsafe_offset=idx]
-        var eid = went[unsafe_offset=idx]
-        if eid != 0 and ecs_is_alive(state.ecs, eid):
-            var parent = tree_parent(state.ecs, eid)
-            if parent != INVALID_ENTITY:
-                var origin = ecs_get_telemetry(state.ecs, parent)
-                px -= origin.world_x
-                py -= origin.world_y
-                pz -= origin.world_z
-            ecs_set_local_pos(state.ecs, eid, px, py, pz)
-        wfl[unsafe_offset=idx] = flg & ~BODY_FLAG_DIRTY_OUT
+    _ = sim_step_physics_with_audio(
+        state.ecs, state.physics, state.audio, state.pie_snapshot_ptr, state.pie_snapshot_cap,
+        dt_sec, state.materials.published, state.meshes.builtin_pool,
+    )
 
 
 def pie_mark_synced_positions(mut state: EditorWorldState):
     """Mark current rows after the project tick, which may have moved an entity."""
     if state.mode != EDITOR_MODE_PLAY or state.pie_physics_enabled == 0 or state.physics.storage_ptr == 0:
         return
-    var wfl = state.physics.u32_col(state.physics.off_flags)
-    var went = state.physics.u64_col(state.physics.off_entity)
-    for idx in range(state.physics.high_water):
-        var flags = wfl[unsafe_offset=idx]
-        if (flags & (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC)) != (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC):
-            continue
-        var id = went[unsafe_offset=idx]
-        if id == 0 or not ecs_is_alive(state.ecs, id):
-            continue
-        var idx_entity = Int(entity_index(id))
-        var rec = state.ecs.entities()[unsafe_offset=idx_entity]
-        if rec.slab_ptr != 0 and (slab_header(rec.slab_ptr)[].comp_mask & COMP_VELOCITY) != 0:
-            # Even sleeping bodies own their positions until the next physics step.
-            state.ecs.entities()[unsafe_offset=idx_entity].depth_and_alive |= ENTITY_FLAG_POSITION_SYNCED
-            slab_header(rec.slab_ptr)[].synced_entities_ptr = state.ecs.entities_ptr
+    sim_mark_synced_positions(state.ecs, state.physics)
 
 
 def pie_draw_physics_debug_wireframe(mut state: EditorWorldState, vp: UiRect):
@@ -634,6 +482,7 @@ def scene_load_mscene_path(
     var incoming = EcsWorld.empty()
     var ok = stage_snapshot(state.ecs, incoming, alloc_fn, free_fn, view.payload_ptr, view.payload_size)
     if ok:
+        _ = rebind_scene_meshes(incoming, state.meshes)
         ok = undo_push(state.undo, incoming, incoming.root_entity_id, alloc_fn, free_fn, 0, OPEN_SCENE_ACTION)
         if not ok:
             ecs_world_destroy(incoming, free_fn)

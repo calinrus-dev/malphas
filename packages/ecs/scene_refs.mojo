@@ -1,0 +1,220 @@
+"""Stable authored mesh references and generation-safe system role bindings (freestanding ECS)."""
+
+from std.sys import size_of
+from .archetype import INVALID_ENTITY, entity_index, make_entity_id
+from .planar_meta import PlanarSchema
+from .planar_typed import ecs_get_typed, ecs_register_typed, ecs_set_typed
+from .slab import COMP_DISABLED, COMP_PREFAB, COMP_RENDER, slab_header
+from .types import AllocPagesFn, FreePagesFn
+from .world_core import EcsWorld
+from .world_mutate import ecs_is_alive
+from .world_storage import ecs_find_component_by_hash
+
+comptime ROLE_SPIN: UInt64 = 0x9E3779B97F4A7C15
+comptime ROLE_MOVE: UInt64 = 0xD1B54A32D192ED03
+comptime MAX_SCENE_ROLE_SLOTS: Int = 8
+
+
+@fieldwise_init
+struct AuthoredMeshRef(Copyable, Movable, TrivialRegisterPassable):
+    """Semantic authored mesh kind (1=Cube..6=Plane) independent of catalog slot ordering."""
+
+    var kind: UInt32
+    var pad0: UInt32
+
+    @staticmethod
+    @always_inline
+    def of(kind: UInt32) -> Self:
+        return Self(kind, 0)
+
+
+@fieldwise_init
+struct SceneRoleBindings(Copyable, Movable, TrivialRegisterPassable):
+    """8-slot generation-safe role->entity table attached to the scene root (128B Planar SoA)."""
+
+    var r0: UInt64
+    var t0: UInt64
+    var r1: UInt64
+    var t1: UInt64
+    var r2: UInt64
+    var t2: UInt64
+    var r3: UInt64
+    var t3: UInt64
+    var r4: UInt64
+    var t4: UInt64
+    var r5: UInt64
+    var t5: UInt64
+    var r6: UInt64
+    var t6: UInt64
+    var r7: UInt64
+    var t7: UInt64
+
+    @staticmethod
+    @always_inline
+    def empty() -> Self:
+        return Self(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+
+    def get_role(self, slot: Int) -> UInt64:
+        if slot == 0: return self.r0
+        if slot == 1: return self.r1
+        if slot == 2: return self.r2
+        if slot == 3: return self.r3
+        if slot == 4: return self.r4
+        if slot == 5: return self.r5
+        if slot == 6: return self.r6
+        return self.r7
+
+    def get_target(self, slot: Int) -> UInt64:
+        if slot == 0: return self.t0
+        if slot == 1: return self.t1
+        if slot == 2: return self.t2
+        if slot == 3: return self.t3
+        if slot == 4: return self.t4
+        if slot == 5: return self.t5
+        if slot == 6: return self.t6
+        return self.t7
+
+    def set_slot(mut self, slot: Int, role: UInt64, target: UInt64):
+        if slot == 0: self.r0 = role; self.t0 = target
+        elif slot == 1: self.r1 = role; self.t1 = target
+        elif slot == 2: self.r2 = role; self.t2 = target
+        elif slot == 3: self.r3 = role; self.t3 = target
+        elif slot == 4: self.r4 = role; self.t4 = target
+        elif slot == 5: self.r5 = role; self.t5 = target
+        elif slot == 6: self.r6 = role; self.t6 = target
+        elif slot == 7: self.r7 = role; self.t7 = target
+
+    def find_slot(self, role: UInt64) -> Int:
+        guard role != 0 else:
+            return -1
+        for i in range(MAX_SCENE_ROLE_SLOTS):
+            if self.get_role(i) == role:
+                return i
+        return -1
+
+    def bind(mut self, role: UInt64, target: UInt64) -> Bool:
+        guard role != 0 else:
+            return False
+        var existing = self.find_slot(role)
+        if existing >= 0:
+            self.set_slot(existing, role, target)
+            return True
+        for i in range(MAX_SCENE_ROLE_SLOTS):
+            if self.get_role(i) == 0:
+                self.set_slot(i, role, target)
+                return True
+        return False
+
+
+def ecs_role_hash_bytes(ptr: Pointer[UInt8, ImmAnyOrigin], length: Int) -> UInt64:
+    """Deterministic FNV-1a 64-bit hash for role names ('spin' -> ROLE_SPIN, 'move' -> ROLE_MOVE)."""
+    if length == 4 and ptr[] == 115 and ptr[unsafe_offset=1] == 112 and ptr[unsafe_offset=2] == 105 and ptr[unsafe_offset=3] == 110:
+        return ROLE_SPIN
+    if length == 4 and ptr[] == 109 and ptr[unsafe_offset=1] == 111 and ptr[unsafe_offset=2] == 118 and ptr[unsafe_offset=3] == 101:
+        return ROLE_MOVE
+    var h: UInt64 = 14695981039346656037
+    for i in range(length):
+        h ^= UInt64(ptr[unsafe_offset=i])
+        h *= 1099511628211
+    return h if h != 0 else UInt64(1)
+
+
+def ecs_ensure_authored_mesh_cid(mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> Int:
+    var cid = ecs_find_component_by_hash(world, PlanarSchema[AuthoredMeshRef].SCHEMA_HASH)
+    if cid >= 0:
+        return cid
+    return ecs_register_typed[AuthoredMeshRef](world, alloc_fn, free_fn)
+
+
+def ecs_ensure_role_bindings_cid(mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> Int:
+    var cid = ecs_find_component_by_hash(world, PlanarSchema[SceneRoleBindings].SCHEMA_HASH)
+    if cid >= 0:
+        return cid
+    return ecs_register_typed[SceneRoleBindings](world, alloc_fn, free_fn)
+
+
+def ecs_set_authored_mesh(
+    mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn, eid: UInt64, kind: UInt32
+) -> Bool:
+    guard ecs_is_alive(world, eid) and kind > 0 else:
+        return False
+    var cid = ecs_ensure_authored_mesh_cid(world, alloc_fn, free_fn)
+    guard cid >= 0 else:
+        return False
+    return ecs_set_typed[AuthoredMeshRef](world, alloc_fn, free_fn, eid, cid, AuthoredMeshRef.of(kind))
+
+
+def ecs_get_authored_mesh(world: EcsWorld, eid: UInt64) -> UInt32:
+    var cid = ecs_find_component_by_hash(world, PlanarSchema[AuthoredMeshRef].SCHEMA_HASH)
+    guard cid >= 0 and ecs_is_alive(world, eid) else:
+        return 0
+    var ref_val = AuthoredMeshRef.of(0)
+    return ref_val.kind if ecs_get_typed[AuthoredMeshRef](world, eid, cid, ref_val) else 0
+
+
+def _scene_root(world: EcsWorld) -> UInt64:
+    if ecs_is_alive(world, world.root_entity_id):
+        return world.root_entity_id
+    if world.max_entities > 1 and world.entities_ptr != 0:
+        var rec = world.entities()[unsafe_offset=1]
+        if rec.is_alive():
+            return make_entity_id(UInt32(1), rec.generation)
+    return INVALID_ENTITY
+
+
+def ecs_bind_role(
+    mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn, role: UInt64, target: UInt64
+) -> Bool:
+    """Explicitly binds a system role on the scene root to a live generation-tagged entity handle."""
+    var root = _scene_root(world)
+    guard role != 0 and root != INVALID_ENTITY and ecs_is_alive(world, target) else:
+        return False
+    var cid = ecs_ensure_role_bindings_cid(world, alloc_fn, free_fn)
+    guard cid >= 0 else:
+        return False
+    var tbl = SceneRoleBindings.empty()
+    _ = ecs_get_typed[SceneRoleBindings](world, root, cid, tbl)
+    guard tbl.bind(role, target) else:
+        return False
+    return ecs_set_typed[SceneRoleBindings](world, alloc_fn, free_fn, root, cid, tbl)
+
+
+def ecs_has_role_binding(world: EcsWorld, role: UInt64) -> Bool:
+    """Returns True if the scene root records an entry for `role` (even if its target was deleted)."""
+    var cid = ecs_find_component_by_hash(world, PlanarSchema[SceneRoleBindings].SCHEMA_HASH)
+    var root = _scene_root(world)
+    guard cid >= 0 and root != INVALID_ENTITY else:
+        return False
+    var tbl = SceneRoleBindings.empty()
+    guard ecs_get_typed[SceneRoleBindings](world, root, cid, tbl) else:
+        return False
+    return tbl.find_slot(role) >= 0
+
+
+def ecs_resolve_role(world: EcsWorld, role: UInt64) -> UInt64:
+    """Resolves a scene role to its live generation-exact entity, or INVALID_ENTITY if absent/stale."""
+    var cid = ecs_find_component_by_hash(world, PlanarSchema[SceneRoleBindings].SCHEMA_HASH)
+    var root = _scene_root(world)
+    guard cid >= 0 and root != INVALID_ENTITY else:
+        return INVALID_ENTITY
+    var tbl = SceneRoleBindings.empty()
+    guard ecs_get_typed[SceneRoleBindings](world, root, cid, tbl) else:
+        return INVALID_ENTITY
+    var slot = tbl.find_slot(role)
+    guard slot >= 0 else:
+        return INVALID_ENTITY
+    var target = tbl.get_target(slot)
+    guard ecs_is_alive(world, target) else:
+        return INVALID_ENTITY
+    var rec = world.entities()[unsafe_offset=Int(entity_index(target))]
+    guard rec.slab_ptr != 0 else:
+        return INVALID_ENTITY
+    var mask = slab_header(rec.slab_ptr)[].comp_mask
+    if (mask & (COMP_DISABLED | COMP_PREFAB)) != 0 or (mask & COMP_RENDER) == 0:
+        return INVALID_ENTITY
+    return target
+
+
+def verify_scene_ref_layouts():
+    comptime assert size_of[AuthoredMeshRef]() == 8
+    comptime assert size_of[SceneRoleBindings]() == 128
