@@ -18,6 +18,51 @@ comptime SHAPE_BOX: UInt32 = 1
 comptime SHAPE_CAPSULE: UInt32 = 2
 comptime SHAPE_PLANE: UInt32 = 3
 
+
+enum BodyKind(Copyable, Movable, Equatable):
+    """Typed Mojo 1.3 rigid-body motion kind mirroring BODY_* SoA tags."""
+
+    case static
+    case kinematic
+    case dynamic
+
+
+enum ShapeKind(Copyable, Movable, Equatable):
+    """Typed Mojo 1.3 collider shape kind mirroring SHAPE_* SoA tags."""
+
+    case sphere
+    case box
+    case capsule
+    case plane
+
+
+def body_kind_to_u32(kind: BodyKind) -> UInt32:
+    match kind:
+        case BodyKind.static: return BODY_STATIC
+        case BodyKind.kinematic: return BODY_KINEMATIC
+        case BodyKind.dynamic: return BODY_DYNAMIC
+
+
+def body_kind_from_u32(raw: UInt32) -> BodyKind:
+    if raw == BODY_KINEMATIC: return BodyKind.kinematic
+    if raw == BODY_DYNAMIC: return BodyKind.dynamic
+    return BodyKind.static
+
+
+def shape_kind_to_u32(kind: ShapeKind) -> UInt32:
+    match kind:
+        case ShapeKind.sphere: return SHAPE_SPHERE
+        case ShapeKind.box: return SHAPE_BOX
+        case ShapeKind.capsule: return SHAPE_CAPSULE
+        case ShapeKind.plane: return SHAPE_PLANE
+
+
+def shape_kind_from_u32(raw: UInt32) -> ShapeKind:
+    if raw == SHAPE_BOX: return ShapeKind.box
+    if raw == SHAPE_CAPSULE: return ShapeKind.capsule
+    if raw == SHAPE_PLANE: return ShapeKind.plane
+    return ShapeKind.sphere
+
 # Per-body bitmask flags
 comptime BODY_FLAG_ALIVE: UInt32 = 1 << 0
 comptime BODY_FLAG_DYNAMIC: UInt32 = 1 << 1

@@ -1,4 +1,5 @@
 """Standalone isolated test & 10k-body stress gate for malphas_physics (math + physics only)."""
+from std.benchmark import keep
 from std.memory import OpaquePointer
 
 from std.ffi import external_call
@@ -12,6 +13,12 @@ from physics import (
     PHYS_EVENT_COLLISION,
     PHYS_EVENT_TRIGGER,
     SHAPE_PLANE,
+    BodyKind,
+    ShapeKind,
+    body_kind_from_u32,
+    body_kind_to_u32,
+    shape_kind_from_u32,
+    shape_kind_to_u32,
     PhysicsFixedStepper,
     PhysicsJointBank,
     PhysicsWorld,
@@ -125,6 +132,7 @@ def test_gravity_bounce_stacking_and_sleep_zero_write() raises:
     )
     assert_equal(written_awake, 1)
     assert_true(px[0] > 0.01 and py[0] > 0.5)
+    keep(handles); keep(px); keep(py); keep(pz); keep(dirty)
 
     # Generational ABA safety on despawn
     assert_true(physics_despawn_body(w, cap))
@@ -244,6 +252,7 @@ def test_raycast_overlap_and_10k_sleeping_scale() raises:
     )
     assert_equal(n_ov, 1)
     assert_equal(out_ov[0], target)
+    keep(out_ov)
 
     # 10,000 dynamic bodies bulk spawn + step + sync benchmark gate
     var count = 10000
@@ -290,6 +299,9 @@ def test_raycast_overlap_and_10k_sleeping_scale() raises:
         count,
     )
     assert_equal(pushed, 3)
+    keep(handles); keep(px); keep(py); keep(pz); keep(dirty)
+    assert_true(body_kind_from_u32(body_kind_to_u32(BodyKind.dynamic)) == BodyKind.dynamic)
+    assert_true(shape_kind_from_u32(shape_kind_to_u32(ShapeKind.capsule)) == ShapeKind.capsule)
     physics_step(w, Float32(1.0 / 60.0))
     assert_equal(w.stats.active_dynamic, UInt32(3))
 

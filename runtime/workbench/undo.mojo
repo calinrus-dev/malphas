@@ -1,3 +1,4 @@
+from std.benchmark import keep
 from std.memory import OpaquePointer
 from std.utils import StaticTuple
 from vfs.vfs import MsceneCamera
@@ -422,11 +423,13 @@ def checkpoint_save_pre_agent(
 ) -> UInt32:
     """Captures un-evictable Slot 0 ('auto:pre-agent') before an AI/IPC agent mutates the scene."""
     var b = StaticString("auto:pre-agent").as_bytes()
-    return checkpoint_save_slot(
+    var cid = checkpoint_save_slot(
         bank, 0, world, selected_eid, view_mode, time_s,
         Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(b.unsafe_ptr())), len(b),
         alloc_fn, free_fn,
     )
+    keep(b)
+    return cid
 
 
 def checkpoint_save_named(

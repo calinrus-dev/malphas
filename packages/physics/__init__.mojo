@@ -1,4 +1,4 @@
-"""Standalone Mojo 1.2 Data-Oriented SoA Rigid-Body Physics Library (depends only on math)."""
+"""Standalone Mojo 1.3 Data-Oriented SoA Rigid-Body Physics Library (depends only on math)."""
 
 from .physics import (
     BODY_STATIC,
@@ -8,6 +8,12 @@ from .physics import (
     SHAPE_BOX,
     SHAPE_CAPSULE,
     SHAPE_PLANE,
+    BodyKind,
+    ShapeKind,
+    body_kind_from_u32,
+    body_kind_to_u32,
+    shape_kind_from_u32,
+    shape_kind_to_u32,
     BODY_FLAG_ALIVE,
     BODY_FLAG_DYNAMIC,
     BODY_FLAG_KINEMATIC,
