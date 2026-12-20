@@ -43,6 +43,9 @@ class HygieneMetrics(unittest.TestCase):
                 "// shader\nstruct S { float v; /* inline */\n/* multi\nend */ float w;\n};\n",
                 (5, 3),
             ),
+            (".c", 'const char *s = "a\\\n', (1, 1)),
+            (".c", 'const char *s = "a\\\n   \\\nb";\n', (3, 2)),
+            (".mojo", 'var s = "a\\\n', (1, 1)),
         ]
         for suffix, text, expected in cases:
             with self.subTest(suffix=suffix, expected=expected):

@@ -362,24 +362,30 @@ def module_area(root: Path, path: Path) -> str:
     return top
 
 
-def _skip_quoted_literal(text: str, start: int, quote: str) -> tuple[int, int]:
-    """Advances past a single- or double-quoted literal; returns (next_index, extra_lines)."""
+def _skip_quoted_literal(text: str, start: int, quote: str) -> tuple[int, int, bool]:
+    """Advances past a single- or double-quoted literal; returns (next_index, extra_lines, line_has_code)."""
     n = len(text)
     i = start + 1
     extra_lines = 0
+    line_has_code = True
     while i < n:
         c = text[i]
         if c == "\\" and i + 1 < n:
             if text[i + 1] == "\n":
-                extra_lines += 1
+                extra_lines += int(line_has_code)
+                line_has_code = False
+            else:
+                line_has_code = True
             i += 2
             continue
         if c == quote:
-            return i + 1, extra_lines
+            return i + 1, extra_lines, True
         if c == "\n":
-            return i, extra_lines
+            return i, extra_lines, line_has_code
+        if c not in (" ", "\t", "\r"):
+            line_has_code = True
         i += 1
-    return i, extra_lines
+    return i, extra_lines, line_has_code
 
 
 def _count_mojo_code_lines(text: str) -> int:
@@ -436,8 +442,7 @@ def _count_mojo_code_lines(text: str) -> int:
                         line_has_code = True
                     i += 1
         elif ch in ('"', "'"):
-            line_has_code = True
-            i, extra = _skip_quoted_literal(text, i, ch)
+            i, extra, line_has_code = _skip_quoted_literal(text, i, ch)
             code_lines += extra
         else:
             line_has_code = True
@@ -480,8 +485,7 @@ def _count_c_like_code_lines(text: str) -> int:
             in_block = True
             i += 2
         elif ch in ('"', "'"):
-            line_has_code = True
-            i, extra = _skip_quoted_literal(text, i, ch)
+            i, extra, line_has_code = _skip_quoted_literal(text, i, ch)
             code_lines += extra
         else:
             line_has_code = True
