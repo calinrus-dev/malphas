@@ -26,8 +26,8 @@ dist = { cmd = "python3 scripts/package_dist.py", depends-on = ["build-shaders",
 
 # Interactive execution & CLI tools
 project-editor = { cmd = "python3 scripts/project_editor.py", depends-on = ["build-shaders", "build-editor", "build-pal"] }
-run-editor = { cmd = "./build/verify/pal_posix --core build/host-editor/libmalphas_core.so --shaders build/shaders --pak build/assets/showcase.mpak", depends-on = ["build-shaders", "build-editor", "build-pal", "bake-showcase"] }
-run-player = { cmd = "./build/verify/pal_posix --core build/host-player/libmalphas_core.so --shaders build/shaders --pak build/assets/showcase.mpak", depends-on = ["build-shaders", "build-player", "build-pal", "bake-showcase"] }
+run-editor = { cmd = "python3 scripts/run_host.py editor --shaders build/shaders --pak build/assets/showcase.mpak", depends-on = ["build-shaders", "build-editor", "build-pal", "bake-showcase"] }
+run-player = { cmd = "python3 scripts/run_host.py player --shaders build/shaders --pak build/assets/showcase.mpak", depends-on = ["build-shaders", "build-player", "build-pal", "bake-showcase"] }
 baker = "python3 scripts/malphas_baker.py"
 ctl = "python3 scripts/malphas_ctl.py"
 new-project = "python3 scripts/new_project.py"

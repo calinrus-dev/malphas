@@ -632,7 +632,8 @@ int main(int argc, char** argv) {
         shader_dir, pak_path, screenshot_ppm, req_w, req_h, max_frames,
         swarm_n, swarm_mode, headless_ren, vk_rc
     };
-    if (malphas_macos_run_workbench(&md) != 0)
+    if (malphas_macos_run_workbench(&md) != 0) result = 3;
+    goto shutdown;
 #endif
     {
         core.tick_fn(&host);

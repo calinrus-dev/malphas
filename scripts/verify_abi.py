@@ -449,6 +449,21 @@ def compile_and_run_c_gates() -> bool:
             if platform.system() == "Linux"
             else []
         )
+        exe_macos_loop = build_dir / "test_macos_loop"
+        subprocess.run(
+            [
+                cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+                *stress_flags,
+                f"-I{ROOT / 'pal'}",
+                f"-I{stolas_pal}",
+                str(ROOT / "tests" / "test_macos_loop.c"),
+                str(ROOT / "pal" / "pal_bench.c"),
+                *extra_libs,
+                "-o", str(exe_macos_loop),
+            ],
+            check=True,
+        )
+        subprocess.run([str(exe_macos_loop)], check=True)
         subprocess.run(
             [
                 cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-DMALPHAS_RG_STANDALONE",
