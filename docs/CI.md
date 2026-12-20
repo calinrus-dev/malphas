@@ -9,10 +9,11 @@ From the repository root with Python 3.11 or later, run the following without a 
 ```bash
 python3 scripts/check_hygiene.py
 python3 -m unittest discover -s tests -p 'test_contribution*.py'
+python3 -m unittest discover -s tests -p test_hygiene_metrics.py
 python3 -m unittest discover -s tests -p test_new_project.py
 ```
 
-Hygiene checks source budgets, import direction, freestanding code, names and documentation. Run `python3 scripts/check_docs.py` to isolate a documentation failure. Fix the file and line in the diagnostic and rerun. In a configured checkout `pixi run test-contributions` runs the contribution tests alone.
+Hygiene checks source budgets, import direction, freestanding code, names and documentation, and prints non-blocking code line and density metrics by module/area (`[6/6]`; pass `--metrics-json <path>` for machine-readable JSON). Run `python3 scripts/check_docs.py` to isolate a documentation failure. Fix the file and line in the diagnostic and rerun. In a configured checkout `pixi run test-contributions` runs the contribution tests alone.
 
 The [offline checker](../scripts/check_docs.py) reads root Markdown and guides under `docs/`, `bench/`, `sdk/` and `.github/`. It checks local destinations, ATX heading fragments, HTML anchors and simple `pixi run` examples in inline code and shell blocks. It skips external URLs, absent submodule contents, generated benchmark caches and commands for another manifest. It never runs examples. Follow the edited instructions yourself, including the first recovery step. Initialize submodules before checking links into their contents.
 
