@@ -45,7 +45,7 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 - **Qualifiers describe the algorithm, not its speed.** Prefer `_approx`, `_minimax`, `_simd`, `_tile` to `_fast`. Existing `_fast` names (`sincos_tile_fast`) are kept for API stability; do not add new ones.
 - **Format magics and version fields are data, not names.** `"MSCENE01"`, `"MALPSNAP"`, and `SNAPSHOT_VERSION` encode on-disk format revisions and are allowed.
 
-## 3. Mojo Idioms (Mojo 1.2.0+)
+## 3. Mojo Idioms (Mojo 1.3.0+)
 
 - Declare constants and compile-time parameters with `comptime`; never `alias`.
 - Use `comptime assert size_of[T]() == N` for every layout contract.

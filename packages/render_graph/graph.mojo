@@ -1,5 +1,5 @@
 """
-Declarative Render Graph compiler in freestanding Mojo 1.2.
+Declarative Render Graph compiler in freestanding Mojo 1.3.
 Compiles pass/resource declarations into topological execution order,
 dead-pass culling, minimal Vulkan 1.3 synchronization2 barriers, and
 disjoint-lifetime transient VRAM aliasing offsets with zero heap allocation.

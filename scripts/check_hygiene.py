@@ -48,7 +48,7 @@ NOMENCLATURE_ROOT_FILES: tuple[str, ...] = (
     "AGENTS.md", "CONTRIBUTING.md", "README.md", "bench/README.md", "bench/RESULTS.md", "bench/run_all.py",
 )
 # No-versioning rules apply everywhere except .github/. External versions such as
-# `Vulkan 1.3`, `SPIR-V 1.5`, `Mojo 1.2`, `glTF 2.0`, `Flecs v4.2.0`, and `Bevy 0.20.1`
+# `Vulkan 1.3`, `SPIR-V 1.5`, `Mojo 1.3`, `glTF 2.0`, `Flecs v4.2.0`, and `Bevy 0.20.1`
 # never match because each rule requires an engine subsystem prefix or a devlog label.
 VERSIONING_DIRS: tuple[str, ...] = ("packages", "modules", "runtime", "sdk", "pal", "shaders", "scripts", "docs", "tests")
 VERSIONING_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (

@@ -1,3 +1,4 @@
+from std.benchmark import keep
 from std.memory import OpaquePointer
 from std.ffi import external_call
 from std.testing import assert_almost_equal, assert_equal, assert_true, TestSuite
@@ -5,6 +6,7 @@ from vfs.vfs import (
     VFS_OK, VFS_ERR_NULL, VFS_ERR_MAGIC, VFS_ERR_VERSION, VFS_ERR_TRUNCATED,
     VFS_ERR_OVERFLOW, VFS_ERR_CAPACITY, VFS_ERR_NOT_FOUND, VFS_ERR_CORRUPT,
     VFS_ERR_DUPLICATE, VFS_ERR_STALE,
+    VfsStatus, vfs_status_from_i32, vfs_status_to_i32,
     MPAK_MAGIC, MPAK_HEADER_BYTES, MPAK_ENTRY_FLAG_RAW,
     MpakTocEntry, MpakSlice, MpakReader, MpakWriter,
     vfs_fnv1a_64, mpak_write_begin, mpak_write_abort, mpak_write_add_entry,
@@ -40,7 +42,7 @@ def _tracker_addr() -> Int:
     var key = _env_key()
     var kp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(key.unsafe_ptr()))
     var val_addr = external_call["getenv", Int](kp)
-    _ = key[0]
+    keep(key)
     if val_addr == 0:
         return 0
     var val = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=val_addr)
@@ -80,8 +82,8 @@ def _tracker_begin() -> Pointer[UInt64, MutUntrackedOrigin]:
     var kp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(key.unsafe_ptr()))
     var vp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
     _ = external_call["setenv", Int32](kp, vp, Int32(1))
-    _ = key[0]
-    _ = buf[0]
+    keep(key)
+    keep(buf)
     return blk
 
 
@@ -89,7 +91,7 @@ def _tracker_end(blk: Pointer[UInt64, MutUntrackedOrigin]):
     var key = _env_key()
     var kp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(key.unsafe_ptr()))
     _ = external_call["unsetenv", Int32](kp)
-    _ = key[0]
+    keep(key)
     external_call["free", NoneType](OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(blk)))
 
 
@@ -244,9 +246,9 @@ def test_mpak_build_lookup_and_io() raises:
 
     assert_equal(blk[unsafe_offset=0], blk[unsafe_offset=1])
     assert_equal(blk[unsafe_offset=2], blk[unsafe_offset=3])
-    _ = buf[0]
-    _ = payload[0]
-    _ = cpath
+    keep(buf)
+    keep(payload)
+    keep(cpath)
     _tracker_end(blk)
 
 
@@ -322,9 +324,12 @@ def test_mpak_corrupt_and_fuzz_rejection() raises:
 
     assert_equal(blk[unsafe_offset=0], blk[unsafe_offset=1])
     assert_equal(blk[unsafe_offset=2], blk[unsafe_offset=3])
-    _ = buf[0]
-    _ = copy[0]
-    _ = data[0]
+    assert_true(vfs_status_from_i32(VFS_OK) == VfsStatus.ok)
+    assert_true(vfs_status_from_i32(VFS_ERR_CORRUPT) == VfsStatus.corrupt)
+    assert_equal(vfs_status_to_i32(VfsStatus.truncated), VFS_ERR_TRUNCATED)
+    keep(buf)
+    keep(copy)
+    keep(data)
     _tracker_end(blk)
 
 
@@ -490,12 +495,12 @@ def test_mscene_roundtrip_io_and_fuzz() raises:
 
     assert_equal(blk[unsafe_offset=0], blk[unsafe_offset=1])
     assert_equal(blk[unsafe_offset=2], blk[unsafe_offset=3])
-    _ = schemas[0]
-    _ = payload[0]
-    _ = out[0]
-    _ = mut_copy[0]
-    _ = io_store[0]
-    _ = cpath
+    keep(schemas)
+    keep(payload)
+    keep(out)
+    keep(mut_copy)
+    keep(io_store)
+    keep(cpath)
     _tracker_end(blk)
 
 

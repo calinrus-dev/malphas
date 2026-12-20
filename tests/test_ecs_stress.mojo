@@ -1,3 +1,4 @@
+from std.benchmark import keep
 from std.memory import OpaquePointer
 from std.ffi import external_call
 from std.sys import size_of
@@ -366,7 +367,7 @@ def test_stress_100k_lifecycle_aba_and_bounded_slabs() raises:
         var post = _sum_pos_f64(ecs, MASK)
         assert_true(post > pre)
 
-    _ = pos_buf[0] + vel_buf[0] + respawn_pos[0] + respawn_vel[0]
+    keep(pos_buf); keep(vel_buf); keep(eids); keep(respawn_pos); keep(respawn_vel); keep(respawn_eids)
     ecs_world_destroy(ecs, _stress_free)
     _verify_world_destroyed(ecs)
 
@@ -708,7 +709,7 @@ def test_stress_relations_50k_edges_and_diamond_dag_cascades() raises:
     assert_equal(ecs.alive_entity_count, UInt32(0))
     assert_equal(ecs.relations.active_edge_count, UInt32(0))
 
-    _ = tmp_targets[0]
+    keep(tmp_targets)
     ecs_world_destroy(ecs, _stress_free)
     _verify_world_destroyed(ecs)
 
@@ -827,7 +828,7 @@ def test_stress_dynamic_blobs_sparse_pool_and_lifecycle_hooks() raises:
             assert_true(ecs_set_dynamic_blob(ecs, _stress_alloc, _stress_free, eid, c4, UInt64(Int(Pointer(to=val4))), 4))
             var val16 = [Float32(1.5), Float32(2.5), Float32(3.5), Float32(4.5)]
             assert_true(ecs_set_dynamic_blob(ecs, _stress_alloc, _stress_free, eid, c16, UInt64(Int(val16.unsafe_ptr())), 16))
-            _ = val4 + val16[0]
+            keep(val4); keep(val16)
             expected_blob_sets += 2
             expected_query_sum += Float64(Float32(a + k) + Float32(1.5))
 
@@ -898,7 +899,7 @@ def test_stress_dynamic_blobs_sparse_pool_and_lifecycle_hooks() raises:
     assert_equal(hc.blob_dtor, hc.blob_add)
     assert_equal(hc.sparse_dtor, hc.sparse_add)
 
-    _ = buf128[0] + Float32(sp_data[0])
+    keep(buf128); keep(sp_data)
     ecs_world_destroy(ecs, _stress_free)
     _verify_world_destroyed(ecs)
 
@@ -1205,7 +1206,7 @@ def _pthread_parallel_dispatch(
     for i in range(n):
         if tids[i] != 0:
             _ = external_call["pthread_join", Int32](tids[i], UInt64(0))
-    _ = tids[0] ^ args[0].fn_addr ^ UInt64(grain_size)
+    keep(tids); keep(args); _ = grain_size
 
 
 def _mock_multiworker_dispatch(
@@ -2220,7 +2221,7 @@ def _pthread_parallel_dispatch_16(
     for i in range(n):
         if tids[i] != 0:
             _ = external_call["pthread_join", Int32](tids[i], UInt64(0))
-    _ = tids[0] ^ args[0].fn_addr ^ UInt64(grain_size)
+    keep(tids); keep(args); _ = grain_size
 
 
 def test_planar_ecs_16_worker_deferred_commands_full_opcodes() raises:

@@ -21,6 +21,57 @@ comptime VFS_ERR_ALLOC: Int32 = -10
 comptime VFS_ERR_IO: Int32 = -11
 comptime VFS_ERR_STALE: Int32 = -12
 
+
+enum VfsStatus(Copyable, Movable, Equatable):
+    """Typed Mojo 1.3 VFS error/status enum mirroring the C-ABI Int32 codes."""
+
+    case ok
+    case null_ptr
+    case bad_magic
+    case bad_version
+    case truncated
+    case overflow
+    case capacity
+    case not_found
+    case corrupt
+    case duplicate
+    case alloc_failed
+    case io_error
+    case stale_handle
+
+
+def vfs_status_from_i32(rc: Int32) -> VfsStatus:
+    if rc == VFS_OK: return VfsStatus.ok
+    if rc == VFS_ERR_NULL: return VfsStatus.null_ptr
+    if rc == VFS_ERR_MAGIC: return VfsStatus.bad_magic
+    if rc == VFS_ERR_VERSION: return VfsStatus.bad_version
+    if rc == VFS_ERR_TRUNCATED: return VfsStatus.truncated
+    if rc == VFS_ERR_OVERFLOW: return VfsStatus.overflow
+    if rc == VFS_ERR_CAPACITY: return VfsStatus.capacity
+    if rc == VFS_ERR_NOT_FOUND: return VfsStatus.not_found
+    if rc == VFS_ERR_CORRUPT: return VfsStatus.corrupt
+    if rc == VFS_ERR_DUPLICATE: return VfsStatus.duplicate
+    if rc == VFS_ERR_ALLOC: return VfsStatus.alloc_failed
+    if rc == VFS_ERR_IO: return VfsStatus.io_error
+    return VfsStatus.stale_handle
+
+
+def vfs_status_to_i32(status: VfsStatus) -> Int32:
+    match status:
+        case VfsStatus.ok: return VFS_OK
+        case VfsStatus.null_ptr: return VFS_ERR_NULL
+        case VfsStatus.bad_magic: return VFS_ERR_MAGIC
+        case VfsStatus.bad_version: return VFS_ERR_VERSION
+        case VfsStatus.truncated: return VFS_ERR_TRUNCATED
+        case VfsStatus.overflow: return VFS_ERR_OVERFLOW
+        case VfsStatus.capacity: return VFS_ERR_CAPACITY
+        case VfsStatus.not_found: return VFS_ERR_NOT_FOUND
+        case VfsStatus.corrupt: return VFS_ERR_CORRUPT
+        case VfsStatus.duplicate: return VFS_ERR_DUPLICATE
+        case VfsStatus.alloc_failed: return VFS_ERR_ALLOC
+        case VfsStatus.io_error: return VFS_ERR_IO
+        case VfsStatus.stale_handle: return VFS_ERR_STALE
+
 # .mpak binary archive constants ("MPAK0001" little-endian)
 comptime MPAK_MAGIC: UInt64 = 0x313030304B41504D
 comptime MPAK_VERSION: UInt32 = 1

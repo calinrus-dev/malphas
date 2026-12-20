@@ -1,3 +1,4 @@
+from std.benchmark import keep
 from std.memory import OpaquePointer
 from std.sys import size_of
 from vfs.archive import (
@@ -294,7 +295,9 @@ def mscene_save_io(
         # Legacy hosts ignore write flags. Probe with an empty path before sending a real filename.
         var empty = UInt8(0)
         var probe = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=empty)))
-        if write_fn(probe, OpaquePointer[ImmAnyOrigin](unsafe_from_address=Int(probe)), 0, 1) != 1:
+        var probe_rc = write_fn(probe, OpaquePointer[ImmAnyOrigin](unsafe_from_address=Int(probe)), 0, 1)
+        keep(empty)
+        guard probe_rc == 1 else:
             return VFS_ERR_IO
     var alloc_bytes = vfs_round_page_4k(mscene_required_size(schema_count, payload_size))
     var mem = alloc_fn(alloc_bytes, 64)
@@ -330,7 +333,9 @@ def mscene_load_io(
         return VFS_ERR_ALLOC
     var read_size: UInt64 = 0
     var size_ptr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=read_size)))
-    if read_fn(path_cstr, mem.value(), max_bytes, size_ptr) != 0:
+    var read_rc = read_fn(path_cstr, mem.value(), max_bytes, size_ptr)
+    keep(read_size)
+    if read_rc != 0:
         free_fn(mem.value(), alloc_bytes)
         return VFS_ERR_IO
     var im_ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(mem.value()))

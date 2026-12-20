@@ -1,3 +1,4 @@
+from std.benchmark import keep
 from std.memory import OpaquePointer
 from std.ffi import external_call
 from std.math import cos, sin, sqrt
@@ -142,7 +143,7 @@ def _tracker_get_addr() -> Int:
     var key = _tracker_key()
     var kp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(key.unsafe_ptr()))
     var val_addr = external_call["getenv", Int](kp)
-    _ = key[0]
+    keep(key)
     if val_addr == 0:
         return 0
     var val = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=val_addr)
@@ -185,8 +186,8 @@ def _tracker_begin() -> Pointer[UInt64, MutUntrackedOrigin]:
     var kp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(key.unsafe_ptr()))
     var vp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
     _ = external_call["setenv", Int32](kp, vp, Int32(1))
-    _ = key[0]
-    _ = buf[0]
+    keep(key)
+    keep(buf)
     return blk
 
 
@@ -194,7 +195,7 @@ def _tracker_end(blk: Pointer[UInt64, MutUntrackedOrigin]):
     var key = _tracker_key()
     var kp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(key.unsafe_ptr()))
     _ = external_call["unsetenv", Int32](kp)
-    _ = key[0]
+    keep(key)
     external_call["free", NoneType](OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(blk)))
 
 
@@ -772,8 +773,8 @@ def test_spatial_50k_parity_and_leaks() raises:
         assert_equal(got_n, rv[0])
         assert_equal(gv[1], rv[1])
         assert_equal(gv[2], rv[2])
-    _ = out_buf[0]; _ = seen_stamp[0]; _ = eids[0]
-    _ = min_x[0]; _ = min_y[0]; _ = min_z[0]; _ = max_x[0]; _ = max_y[0]; _ = max_z[0]
+    keep(out_buf); keep(seen_stamp); keep(eids)
+    keep(min_x); keep(min_y); keep(min_z); keep(max_x); keep(max_y); keep(max_z)
 
     spatial_destroy(grid, _tracked_free)
     assert_equal(tr[unsafe_offset=0], UInt64(1))            # 1 PAL allocation observed
@@ -1191,7 +1192,7 @@ def test_milestone10_keyframe_scalar_and_transform_curves() raises:
     # Loop & Ping-Pong wrap modes
     assert_almost_equal(eval_scalar_curve(sp, 3, 2.5, CURVE_LINEAR, WRAP_LOOP), Float32(5.0), atol=1e-4)
     assert_almost_equal(eval_scalar_curve(sp, 3, 2.5, CURVE_LINEAR, WRAP_PING_PONG), Float32(6.0), atol=1e-4)
-    _ = sk[0]
+    keep(sk)
 
     # Apply TransformKeyframe curve directly to a live ECS entity
     var tr = _tracker_begin()
@@ -1208,7 +1209,7 @@ def test_milestone10_keyframe_scalar_and_transform_curves() raises:
     assert_almost_equal(tel.local_x, Float32(2.0), atol=1e-4)
     assert_almost_equal(tel.local_y, Float32(3.0), atol=1e-4)
     assert_almost_equal(tel.local_z, Float32(-1.0), atol=1e-4)
-    _ = tk[0]
+    keep(tk)
     ecs_world_destroy(w, _tracked_free)
     assert_equal(tr[unsafe_offset=0], tr[unsafe_offset=1])
     assert_equal(tr[unsafe_offset=2], UInt64(0))
