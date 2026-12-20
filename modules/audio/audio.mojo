@@ -242,6 +242,59 @@ def audio_world_destroy(mut world: MalphasAudioWorld, free_fn: FreePagesFn):
     world = MalphasAudioWorld()
 
 
+def audio_reset_playback(mut world: MalphasAudioWorld):
+    """Silences all voices, modal tails, and DSP delay lines in-place without reallocating."""
+    guard world.enabled != 0 and world.arena_base != 0 and world.arena_bytes > 0 else:
+        world.active_voice_count = 0
+        world.modal_rem_frames = StaticTuple[Int32, 4](fill=Int32(0))
+        world.last_peak_lin = Float32(0.0)
+        return
+    var saved_base = world.arena_base
+    var saved_bytes = world.arena_bytes
+    var saved_sr = Int(world.sample_rate)
+    var saved_bf = Int(world.block_frames)
+    var saved_stream = world.stream_opened
+    var saved_probe = world.env_probe
+    var saved_fdtd_len = world.fdtd_ir_len
+    var saved_fdtd_gpu = world.fdtd_used_gpu
+    var saved_rt60 = world.fdtd_estimated_rt60
+    var saved_blocks = world.blocks_rendered
+
+    var arena = AudioArena(Int(saved_base), Int(saved_bytes))
+    world = MalphasAudioWorld()
+    world.arena_base = saved_base
+    world.arena_bytes = saved_bytes
+    world.sample_rate = Int32(saved_sr)
+    world.block_frames = Int32(saved_bf)
+    world.stream_opened = saved_stream
+    world.env_probe = saved_probe
+    world.fdtd_ir_len = saved_fdtd_len
+    world.fdtd_used_gpu = saved_fdtd_gpu
+    world.fdtd_estimated_rt60 = saved_rt60
+    world.blocks_rendered = saved_blocks
+
+    var rc = world.spatial.init_in_arena(arena, saved_sr, saved_bf)
+    if rc == PHX_AUD_OK:
+        rc = world.modal_metal.init_in_arena(arena, saved_sr, AUDIO_MODAL_MODES, MAT_METAL)
+    if rc == PHX_AUD_OK:
+        rc = world.modal_stone.init_in_arena(arena, saved_sr, AUDIO_MODAL_MODES, MAT_STONE)
+    if rc == PHX_AUD_OK:
+        rc = world.modal_wood.init_in_arena(arena, saved_sr, AUDIO_MODAL_MODES, MAT_WOOD)
+    if rc == PHX_AUD_OK:
+        rc = world.modal_glass.init_in_arena(arena, saved_sr, AUDIO_MODAL_MODES, MAT_GLASS)
+    if rc == PHX_AUD_OK:
+        rc = world.limiter.init_in_arena(arena, saved_sr, 2, -1.0, 3.0, 50.0)
+
+    world.voices_addr = arena.alloc_bytes(AUDIO_MAX_VOICES * size_of[AudioVoice3D](), AUDIO_ALIGN, True)
+    world.ir_buf_addr = arena.alloc_f32(FDTD_IR_MAX_LEN, False)
+    world.scratch_mono_addr = arena.alloc_f32(saved_bf, True)
+    world.er_feed_addr = arena.alloc_f32(saved_bf, True)
+    world.mix_l_addr = arena.alloc_f32(saved_bf, True)
+    world.mix_r_addr = arena.alloc_f32(saved_bf, True)
+    world.interleaved_addr = arena.alloc_f32(saved_bf * 2, True)
+    world.enabled = 1 if rc == PHX_AUD_OK else 0
+
+
 def audio_spawn_voice_3d(
     mut world: MalphasAudioWorld,
     entity_id: UInt64,

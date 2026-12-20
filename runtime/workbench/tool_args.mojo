@@ -87,3 +87,36 @@ def read_uint32(ptr: Pointer[UInt8, ImmAnyOrigin], length: Int, offset: Int) -> 
     if pos >= length or (ptr[unsafe_offset=pos] != 44 and ptr[unsafe_offset=pos] != 125):
         return -1
     return index
+
+
+def parse_axis_arg(ptr: Pointer[UInt8, ImmAnyOrigin], length: Int) -> Int:
+    """Parse an alignment/distribution axis ('x'/'y'/'z' or 0..2), or -1 if invalid."""
+    var off = find_argument(ptr, length, "axis", True)
+    guard off >= 0 and off < length else:
+        return -1
+    var c = ptr[unsafe_offset=off]
+    if c == 34 and off + 2 < length and ptr[unsafe_offset=off + 2] == 34:
+        var ch = ptr[unsafe_offset=off + 1]
+        if ch == 120 or ch == 88: return 0
+        if ch == 121 or ch == 89: return 1
+        if ch == 122 or ch == 90: return 2
+        return -1
+    var n = read_uint32(ptr, length, off)
+    return n if n >= 0 and n <= 2 else -1
+
+
+def parse_opt_bool_arg(
+    ptr: Pointer[UInt8, ImmAnyOrigin], length: Int, key: StringSpan, default_val: Bool = False
+) -> Int:
+    """Parse optional bool/0/1 JSON field; returns 0, 1, or -1 if malformed."""
+    var off = find_argument(ptr, length, key, True)
+    if off == -1:
+        return 1 if default_val else 0
+    guard off >= 0 and off < length else:
+        return -1
+    if off + 4 <= length and ptr[unsafe_offset=off] == 116 and ptr[unsafe_offset=off + 1] == 114 and ptr[unsafe_offset=off + 2] == 117 and ptr[unsafe_offset=off + 3] == 101:
+        return 1
+    if off + 5 <= length and ptr[unsafe_offset=off] == 102 and ptr[unsafe_offset=off + 1] == 97 and ptr[unsafe_offset=off + 2] == 108 and ptr[unsafe_offset=off + 3] == 115 and ptr[unsafe_offset=off + 4] == 101:
+        return 0
+    var n = read_uint32(ptr, length, off)
+    return n if n == 0 or n == 1 else -1

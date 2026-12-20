@@ -67,11 +67,10 @@ def query_dynamic_blobs_update(
         var eb_b = Int(arch.cold_blob_elem_sizes[slot_b]) if b_is_cold else (4 if b_planar else Int(arch.blob_elem_sizes[slot_b]))
         var n_s = Int(arch.slab_count)
         var use_arr = arch.slab_ptrs_ptr != 0
-        var s_arr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))
         var cur = arch.head_slab_ptr
         var s_i = 0
         while (s_i < n_s) if use_arr else (cur != 0):
-            var s_addr = s_arr[unsafe_offset=s_i] if use_arr else cur
+            var s_addr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))[unsafe_offset=s_i] if use_arr else cur
             var h = slab_header(s_addr)[]
             var n_ent = Int(h.entity_count)
             if n_ent > 0:

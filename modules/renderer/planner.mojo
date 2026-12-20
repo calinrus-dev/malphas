@@ -376,15 +376,26 @@ def _pack_dirty_xform_packets_impl(
 
     for a in range(arch_count):
         var arch = archetypes[unsafe_offset=a]
-        if (arch.comp_mask & req_mask) != req_mask or (arch.comp_mask & COMP_DISABLED) != 0:
-            continue
+        var renderable = (arch.comp_mask & req_mask) == req_mask and (arch.comp_mask & COMP_DISABLED) == 0
         var use_arr = arch.slab_ptrs_ptr != 0
-        var s_arr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))
         var n_s = Int(arch.slab_count)
         var cur = arch.head_slab_ptr
         var s_i = 0
+        if not renderable:
+            # Non-rendering parents (root/Group/Light/Camera) already propagated in ecs_propagate_waves;
+            # clear their sim dirty bits so children are not re-dirtied on every idle frame.
+            while (s_i < n_s) if use_arr else (cur != 0):
+                var s_addr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))[unsafe_offset=s_i] if use_arr else cur
+                var hdr = slab_header(s_addr)
+                hdr[].dirty_pos.changed_sim_mask = 0
+                hdr[].dirty_ch2_render = 0
+                if use_arr:
+                    s_i += 1
+                else:
+                    cur = hdr[].next_slab_ptr
+            continue
         while (s_i < n_s) if use_arr else (cur != 0):
-            var s_addr = s_arr[unsafe_offset=s_i] if use_arr else cur
+            var s_addr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))[unsafe_offset=s_i] if use_arr else cur
             var hdr = slab_header(s_addr)
             var mask = hdr[].dirty_pos.changed_sim_mask | hdr[].dirty_ch2_render
             if mask != 0:

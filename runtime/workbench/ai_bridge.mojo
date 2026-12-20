@@ -1,42 +1,20 @@
+from std.benchmark import keep
 from std.memory import OpaquePointer
 from std.utils import StaticTuple
-from workbench.tool_args import find_argument as _json_find_val_start, read_uint32
+from workbench.tool_args import find_argument as _json_find_val_start, parse_axis_arg, parse_opt_bool_arg, read_uint32
 from abi.host import (
-    AI_STATE_STREAMING,
-    AI_STATE_THINKING,
-    AI_STATE_TOOL_WAIT,
-    AiBridgeTable,
-    AiStatus,
-    AllocPagesFn,
-    FrameState,
-    FreePagesFn,
+    AI_STATE_STREAMING, AI_STATE_THINKING, AI_STATE_TOOL_WAIT,
+    AiBridgeTable, AiStatus, AllocPagesFn, FrameState, FreePagesFn,
 )
 from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
 from ecs.slab import (
-    COL_SCALE_X,
-    COL_SCALE_Y,
-    COL_SCALE_Z,
-    COMP_DISABLED,
-    COMP_PREFAB,
-    COMP_RENDER,
-    slab_col_f32,
-    slab_has_col,
-    slab_header,
+    COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z, COMP_DISABLED, COMP_PREFAB, COMP_RENDER,
+    slab_col_f32, slab_has_col, slab_header,
 )
 from ecs.world import (
-    PREFAB_AMBER,
-    PREFAB_CHROME_ORB,
-    PREFAB_COLUMN,
-    PREFAB_EMERALD,
-    PREFAB_GOLD_ORB,
-    PREFAB_LIGHT_CANOPY,
-    PREFAB_MONOLITH,
-    PREFAB_PEDESTAL,
-    PREFAB_WALL_BACK,
-    PREFAB_WALL_CRIMSON,
-    PREFAB_WALL_TEAL,
-    ecs_get_telemetry,
-    ecs_is_alive,
+    PREFAB_AMBER, PREFAB_CHROME_ORB, PREFAB_COLUMN, PREFAB_EMERALD, PREFAB_GOLD_ORB,
+    PREFAB_LIGHT_CANOPY, PREFAB_MONOLITH, PREFAB_PEDESTAL, PREFAB_WALL_BACK,
+    PREFAB_WALL_CRIMSON, PREFAB_WALL_TEAL, ecs_get_telemetry, ecs_is_alive,
 )
 from renderer.planner import project_world_to_screen
 from workbench.state_fmt import bytes_eq as _bytes_eq
@@ -49,40 +27,18 @@ from workbench.scene_tools import scene_attachment_command, scene_choice_command
 from workbench.scene_color import COLOR_ALBEDO, COLOR_EMISSION, COLOR_LIGHT
 from workbench.commands import (
     CMD_SET_SCENE_CHOICE, CMD_SET_MATERIAL_PREVIEW, CMD_SET_INSPECTOR_SECTION, CMD_SET_SCENE_ICONS,
-    CMD_ERR_FILE_EXISTS, CMD_ERR_SCENE_NAME,
-    CMD_CHECKPOINT_RESTORE,
-    CMD_CHECKPOINT_SAVE,
-    CMD_CYCLE_MATERIAL,
-    CMD_DELETE,
-    CMD_DUPLICATE,
-    CMD_ERR_INVALID_ENTITY,
-    CMD_ERR_NON_FINITE,
-    CMD_ERR_PIE_ACTIVE,
-    CMD_ERR_WRITES_LOCKED,
-    CMD_FLAG_HAS_ACCENT,
-    CMD_FLAG_HAS_LIGHT,
-    CMD_FLAG_HAS_SCALE,
-    CMD_FLAG_HAS_X,
-    CMD_FLAG_HAS_Y,
-    CMD_FLAG_HAS_YAW,
-    CMD_FLAG_HAS_Z,
-    CMD_FOCUS_SELECTED,
-    CMD_LOAD_SCENE, CMD_NEW_SCENE, CMD_OPEN_PROJECT, CMD_ERR_UNSAVED,
-    CMD_PLAY_STOP,
-    CMD_PLAY_TOGGLE,
-    CMD_REDO,
-    CMD_SAVE_SCENE,
+    CMD_ERR_FILE_EXISTS, CMD_ERR_SCENE_NAME, CMD_ERR_INVALID_ENTITY, CMD_ERR_NON_FINITE,
+    CMD_ERR_PIE_ACTIVE, CMD_ERR_WRITES_LOCKED, CMD_ERR_UNSAVED,
+    CMD_CHECKPOINT_RESTORE, CMD_CHECKPOINT_SAVE, CMD_CYCLE_MATERIAL, CMD_DELETE, CMD_DUPLICATE,
+    CMD_FLAG_HAS_ACCENT, CMD_FLAG_HAS_LIGHT, CMD_FLAG_HAS_SCALE,
+    CMD_FLAG_HAS_X, CMD_FLAG_HAS_Y, CMD_FLAG_HAS_YAW, CMD_FLAG_HAS_Z,
+    CMD_FOCUS_SELECTED, CMD_LOAD_SCENE, CMD_NEW_SCENE, CMD_OPEN_PROJECT, CMD_SAVE_SCENE,
+    CMD_ALIGN, CMD_DISTRIBUTE, CMD_GROUP, CMD_UNGROUP, CMD_REPARENT,
+    CMD_PLAY_STEP, CMD_PLAY_STOP, CMD_PLAY_TOGGLE, CMD_REDO, CMD_UNDO,
     CMD_SET_ANIM, CMD_SET_CAMERA, CMD_SET_COLOR, CMD_SET_FIELD_F32, CMD_SET_SELECTION,
     CMD_SET_SIRIUS_GI, CMD_SET_THEME, CMD_SET_TRANSFORM, CMD_SET_VIEW_MODE, CMD_SET_VISIBILITY,
-    CMD_SPAWN, CMD_SPAWN_PRIMITIVE,
-    CMD_SPAWN_CHILD,
-    CMD_SRC_AGENT,
-    CMD_TOGGLE_DATA,
-    CMD_TOGGLE_VELOCITY,
-    CMD_UNDO,
-    CommandResult,
-    EditorCommand,
-    editor_dispatch_command,
+    CMD_SPAWN, CMD_SPAWN_PRIMITIVE, CMD_SPAWN_CHILD, CMD_SRC_AGENT,
+    CMD_TOGGLE_DATA, CMD_TOGGLE_VELOCITY, CommandResult, EditorCommand, editor_dispatch_command,
 )
 from workbench.hierarchy import editor_entity_icon_and_name
 from workbench.state import (
@@ -190,12 +146,14 @@ def _json_get_u32(
 
 
 def _resolve_entity_arg(
-    state: EditorWorldState, ptr: Pointer[UInt8, ImmAnyOrigin], length: Int
+    state: EditorWorldState, ptr: Pointer[UInt8, ImmAnyOrigin], length: Int, key: StringSpan = "entity_id"
 ) -> UInt64:
-    var offset = _json_find_val_start(ptr, length, "entity_id", True)
+    var offset = _json_find_val_start(ptr, length, key, True)
     if offset == -1:
-        return state.selected_entity_id
+        return state.selected_entity_id if key == "entity_id" else INVALID_ENTITY
     var index = read_uint32(ptr, length, offset)
+    if index == 0 and key == "parent_id":
+        return state.ecs.root_entity_id
     if index <= 0 or index >= Int(state.ecs.max_entities):
         return INVALID_ENTITY
     var rec = state.ecs.entities()[unsafe_offset=index]
@@ -634,6 +592,20 @@ def ai_execute_tool_json(
         cmd.kind = CMD_PLAY_TOGGLE
     elif _bytes_eq(tim, tlen, "play_stop"):
         cmd.kind = CMD_PLAY_STOP
+    elif _bytes_eq(tim, tlen, "play_step"):
+        cmd.kind = CMD_PLAY_STEP
+    elif _bytes_eq(tim, tlen, "group") or _bytes_eq(tim, tlen, "ungroup"):
+        cmd.kind = CMD_GROUP if _bytes_eq(tim, tlen, "group") else CMD_UNGROUP
+    elif _bytes_eq(tim, tlen, "align") or _bytes_eq(tim, tlen, "distribute"):
+        cmd.kind = CMD_ALIGN if _bytes_eq(tim, tlen, "align") else CMD_DISTRIBUTE
+        var ax = parse_axis_arg(req_ptr, req_len)
+        known = ax >= 0; cmd.arg0 = UInt32(max(ax, 0))
+    elif _bytes_eq(tim, tlen, "reparent"):
+        cmd.kind = CMD_REPARENT; cmd.entity_id = target
+        var par = _resolve_entity_arg(state, req_ptr, req_len, "parent_id")
+        var kw = parse_opt_bool_arg(req_ptr, req_len, "keep_world", False)
+        known = par != INVALID_ENTITY and kw >= 0
+        cmd.arg0 = UInt32(par & 0xFFFFFFFF); cmd.arg1 = UInt32(par >> 32); cmd.flags = UInt8(1 if kw == 1 else 0)
     elif _bytes_eq(tim, tlen, "open_project") and state.file_mode == 0:
         cmd.kind = CMD_OPEN_PROJECT
         var path = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.project_request)))
@@ -702,7 +674,7 @@ def ai_execute_tool_json(
         editor_set_status(state, "Agent tool blocked/failed", LOG_WARN)
     elif cmd.kind != CMD_SET_SIRIUS_GI and cmd.kind != CMD_SET_THEME and cmd.kind != CMD_SET_SELECTION:
         editor_set_status(state, "Ready", LOG_INFO)
-    _ = tname_arr[0]; _ = log_arr[0]
+    keep(tname_arr); keep(log_arr)
     return 1 if res.ok else 0
 
 
@@ -723,7 +695,7 @@ def ai_push_config(mut state: EditorWorldState, frame: FrameState):
     fmt_str(cp, n, 512, "}")
     _ = br.configure(br.ctx, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(cp)), UInt32(n), 0)
     state.ai.config_dirty = 0
-    _ = cfg[0]
+    keep(cfg)
 
 
 def ai_poll_and_sync(
@@ -745,7 +717,7 @@ def ai_poll_and_sync(
         var sn = ai_serialize_scene_json(state, frame, sp, 4095)
         _ = br.publish_scene_ctx(br.ctx, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(sp)), UInt32(sn), 0)
         state.ai.last_ctx_publish_s = frame.time_seconds
-        _ = sbuf.unsafe_ptr()
+        keep(sbuf)
 
     var st = AiStatus.empty()
     var rbuf = Array[UInt8, 2048](fill=0)
@@ -762,7 +734,7 @@ def ai_poll_and_sync(
         if rlen > 0:
             ai_chat_append_bytes(state, AI_ROLE_ASSISTANT, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(rp)), rlen)
         state.layout_dirty = 1
-    _ = rbuf.unsafe_ptr()
+    keep(rbuf)
 
     # Aligned 4096B tool request/response buffers (zero truncation vs pal_ai.c AI_TOOL_JSON_MAX)
     var rid: UInt32 = 0
@@ -782,6 +754,6 @@ def ai_poll_and_sync(
         _ = br.submit_tool_result(br.ctx, rid, ok_code, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(res_p)))
         serviced = True
         state.layout_dirty = 1
-        _ = res_buf.unsafe_ptr()
-    _ = req_buf.unsafe_ptr()
+        keep(res_buf)
+    keep(req_buf)
     return active != 0 or serviced or st.state == AI_STATE_THINKING or st.state == AI_STATE_STREAMING or st.state == AI_STATE_TOOL_WAIT or st.queued_count > 0

@@ -13,6 +13,7 @@ from .audio import (
     MalphasAudioWorld,
     audio_bake_room_fdtd,
     audio_render_block,
+    audio_reset_playback,
     audio_spawn_voice_3d,
     audio_tick_host,
     audio_trigger_modal_impact,

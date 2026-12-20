@@ -40,6 +40,7 @@ from workbench.command_types import (
     CMD_NEW_SCENE,
     CMD_NONE,
     CMD_OPEN_PROJECT,
+    CMD_PLAY_STEP,
     CMD_PLAY_STOP,
     CMD_PLAY_TOGGLE,
     CMD_REDO,
@@ -92,6 +93,7 @@ from workbench.play_session import (
 )
 from workbench.state import (
     EDITOR_MODE_EDIT,
+    EDITOR_MODE_PAUSED,
     LOG_WARN,
     EditorWorldState,
     editor_set_status,
@@ -142,7 +144,8 @@ def editor_dispatch_command(
         if state.ai.writes_locked != 0 and (
             is_mut or cmd.kind == CMD_SET_THEME or cmd.kind == CMD_SET_SCENE_ICONS
             or cmd.kind == CMD_SET_MATERIAL_PREVIEW or cmd.kind == CMD_SET_INSPECTOR_SECTION
-            or cmd.kind == CMD_SET_CAMERA or cmd.kind == CMD_SET_VIEW_MODE or cmd.kind == CMD_PLAY_TOGGLE
+            or cmd.kind == CMD_SET_CAMERA or cmd.kind == CMD_SET_VIEW_MODE
+            or cmd.kind == CMD_PLAY_TOGGLE or cmd.kind == CMD_PLAY_STEP
         ):
             return CommandResult.fail(CMD_ERR_WRITES_LOCKED)
         if state.mode != EDITOR_MODE_EDIT and is_mut and cmd.kind != CMD_PLAY_TOGGLE and cmd.kind != CMD_PLAY_STOP:
@@ -241,6 +244,13 @@ def editor_dispatch_command(
     if cmd.kind == CMD_PLAY_STOP:
         guard pie_stop(state, alloc_fn, free_fn) else:
             return CommandResult.fail()
+        return CommandResult.success()
+
+    if cmd.kind == CMD_PLAY_STEP:
+        guard state.mode == EDITOR_MODE_PAUSED else:
+            return CommandResult.fail(CMD_ERR_FAILED)
+        state.pie_step_once = True
+        state.layout_dirty = 1
         return CommandResult.success()
 
     if cmd.kind == CMD_NEW_SCENE:
