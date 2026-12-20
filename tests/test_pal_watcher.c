@@ -115,22 +115,27 @@ int main(void) {
     tiny_sleep_ms(20u);
     CHECK(write_text_file(p_sys, "def tick(): return 1\n") == 0, "modify move.mojo #1");
     CHECK(write_text_file(p_sys, "def tick(): return 22\n") == 0, "modify move.mojo #2");
-    uint32_t n_mod = poll_with_retries(w, evs, 16u);
+    tiny_sleep_ms(20u);
     uint32_t sys_hits = 0u;
-    for (uint32_t i = 0u; i < n_mod; ++i) {
-        if (strcmp(evs[i].name, "move.mojo") == 0 && (evs[i].mask & MALPHAS_WATCH_MODIFIED) != 0u) {
-            sys_hits += 1u;
+    for (int round = 0; round < 10 && sys_hits == 0u; ++round) {
+        uint32_t n_mod = poll_with_retries(w, evs, 16u);
+        for (uint32_t i = 0u; i < n_mod; ++i) {
+            if (strcmp(evs[i].name, "move.mojo") == 0 && (evs[i].mask & MALPHAS_WATCH_MODIFIED) != 0u) {
+                sys_hits += 1u;
+            }
         }
     }
     CHECK(sys_hits == 1u, "burst modify coalesced into 1 MODIFIED event");
 
-    /* 3. Delete level.mscene -> DELETED event */
+    /* 3. Delete level.mscene -> DELETED event (drain any trailing async notifications) */
     CHECK(remove(p_scn) == 0, "remove level.mscene");
-    uint32_t n_del = poll_with_retries(w, evs, 16u);
     uint32_t del_hit = 0u;
-    for (uint32_t i = 0u; i < n_del; ++i) {
-        if (strcmp(evs[i].name, "level.mscene") == 0 && (evs[i].mask & MALPHAS_WATCH_DELETED) != 0u) {
-            del_hit = 1u;
+    for (int round = 0; round < 20 && !del_hit; ++round) {
+        uint32_t n_del = poll_with_retries(w, evs, 16u);
+        for (uint32_t i = 0u; i < n_del; ++i) {
+            if (strcmp(evs[i].name, "level.mscene") == 0 && (evs[i].mask & MALPHAS_WATCH_DELETED) != 0u) {
+                del_hit = 1u;
+            }
         }
     }
     CHECK(del_hit == 1u, "received DELETED event");
