@@ -10,6 +10,7 @@ From the repository root with Python 3.11 or later, run the following without a 
 python3 scripts/check_hygiene.py
 python3 -m unittest discover -s tests -p 'test_contribution*.py'
 python3 -m unittest discover -s tests -p test_new_project.py
+python3 -m unittest discover -s tests -p test_win64_zip.py
 ```
 
 Hygiene checks source budgets, import direction, freestanding code, names and documentation. Run `python3 scripts/check_docs.py` to isolate a documentation failure. Fix the file and line in the diagnostic and rerun. In a configured checkout `pixi run test-contributions` runs the contribution tests alone.
@@ -28,7 +29,7 @@ The [offline checker](../scripts/check_docs.py) reads root Markdown and guides u
 | --- | --- |
 | `verify-abi-and-gates` | Linux C gates, Android SPIR-V tests and an NDK ARM64 cross-build |
 | `verify-mojo-shaders-and-dist` | Locked environment, test and distribution tasks, installed SDK, Android link, Player symbol isolation and restart |
-| `verify-win64-pal` | Native MSVC PAL and extracted Win64 archive |
+| `verify-win64-pal` | Native MSVC PAL, Win32 PAL loader/bench gates, and complete extracted Win64 Player archive (`malphas_core.dll`, `.spv` shaders, `showcase.mpak`, and `run-player.bat --check-player`) |
 | `verify-macos-pal` | Native Apple Silicon PAL and C tests |
 
 For local Linux verification, initialize recursive submodules, run `pixi install --locked`, then `pixi run --frozen test`, `pixi run --frozen dist` and `pixi run --frozen package-sdk` in order. They share build paths. A cross-build still needs a device run for any hardware claim.

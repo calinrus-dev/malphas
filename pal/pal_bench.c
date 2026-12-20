@@ -237,12 +237,31 @@ static double pct_sorted(const double* arr, uint32_t n, double p) {
     return arr[lo] * (1.0 - t) + arr[hi] * t;
 }
 
-void malphas_bench_stats_print(const MalphasBenchStats* st, const MalphasBenchConfig* cfg, uint32_t w, uint32_t h) {
-    if (!st || st->count == 0u || !st->gpu_us || !st->wall_us) return;
+int32_t malphas_bench_stats_format(
+    const MalphasBenchStats*  st,
+    const MalphasBenchConfig* cfg,
+    uint32_t                  w,
+    uint32_t                  h,
+    char*                     out_buf,
+    uint32_t                  out_cap
+) {
+    if (!out_buf || out_cap == 0u) return -1;
+    out_buf[0] = '\0';
+    const uint32_t requested = (cfg && cfg->bench_frames > 0u) ? cfg->bench_frames : (st ? st->cap : 0u);
+    const char* label = (cfg && cfg->bench_label) ? cfg->bench_label : "scene";
+    if (!st || st->count == 0u || !st->gpu_us || !st->wall_us) {
+        if (requested == 0u) return 0;
+        return (int32_t)snprintf(
+            out_buf, (size_t)out_cap,
+            "BENCH_SUMMARY | label=%s res=%ux%u frames=0 requested=%u status=incomplete\n",
+            label, w, h, requested
+        );
+    }
     const uint32_t n = st->count;
+    const int32_t incomplete = (requested > 0u && n < requested) ? 1 : 0;
     double* sg = (double*)malloc(n * sizeof(double));
     double* sw = (double*)malloc(n * sizeof(double));
-    if (!sg || !sw) { free(sg); free(sw); return; }
+    if (!sg || !sw) { free(sg); free(sw); return -1; }
     memcpy(sg, st->gpu_us, n * sizeof(double));
     memcpy(sw, st->wall_us, n * sizeof(double));
     qsort(sg, n, sizeof(double), cmp_double_asc);
@@ -264,16 +283,37 @@ void malphas_bench_stats_print(const MalphasBenchStats* st, const MalphasBenchCo
     const double avg_gpu_fps = avg_g_ms > 1e-6 ? (1000.0 / avg_g_ms) : 0.0;
     const double low1_gpu_fps = low1_g_ms > 1e-6 ? (1000.0 / low1_g_ms) : 0.0;
 
-    printf(
-        "BENCH_SUMMARY | label=%s res=%ux%u frames=%u avg_gpu_ms=%.3f p50_gpu_ms=%.3f "
-        "p95_gpu_ms=%.3f p99_gpu_ms=%.3f low1_gpu_ms=%.3f avg_gpu_fps=%.1f low1_gpu_fps=%.1f "
-        "avg_wall_ms=%.3f p99_wall_ms=%.3f\n",
-        (cfg && cfg->bench_label) ? cfg->bench_label : "scene",
-        w, h, n, avg_g_ms, p50_g_ms, p95_g_ms, p99_g_ms, low1_g_ms,
-        avg_gpu_fps, low1_gpu_fps, avg_w_ms, p99_w_ms
-    );
+    int written = 0;
+    if (incomplete) {
+        written = snprintf(
+            out_buf, (size_t)out_cap,
+            "BENCH_SUMMARY | label=%s res=%ux%u frames=%u avg_gpu_ms=%.3f p50_gpu_ms=%.3f "
+            "p95_gpu_ms=%.3f p99_gpu_ms=%.3f low1_gpu_ms=%.3f avg_gpu_fps=%.1f low1_gpu_fps=%.1f "
+            "avg_wall_ms=%.3f p99_wall_ms=%.3f requested=%u status=incomplete\n",
+            label, w, h, n, avg_g_ms, p50_g_ms, p95_g_ms, p99_g_ms, low1_g_ms,
+            avg_gpu_fps, low1_gpu_fps, avg_w_ms, p99_w_ms, requested
+        );
+    } else {
+        written = snprintf(
+            out_buf, (size_t)out_cap,
+            "BENCH_SUMMARY | label=%s res=%ux%u frames=%u avg_gpu_ms=%.3f p50_gpu_ms=%.3f "
+            "p95_gpu_ms=%.3f p99_gpu_ms=%.3f low1_gpu_ms=%.3f avg_gpu_fps=%.1f low1_gpu_fps=%.1f "
+            "avg_wall_ms=%.3f p99_wall_ms=%.3f\n",
+            label, w, h, n, avg_g_ms, p50_g_ms, p95_g_ms, p99_g_ms, low1_g_ms,
+            avg_gpu_fps, low1_gpu_fps, avg_w_ms, p99_w_ms
+        );
+    }
     free(sg);
     free(sw);
+    return (int32_t)written;
+}
+
+void malphas_bench_stats_print(const MalphasBenchStats* st, const MalphasBenchConfig* cfg, uint32_t w, uint32_t h) {
+    char buf[512];
+    const int32_t n = malphas_bench_stats_format(st, cfg, w, h, buf, (uint32_t)sizeof(buf));
+    if (n > 0) {
+        fputs(buf, stdout);
+    }
 }
 
 void malphas_bench_stats_destroy(MalphasBenchStats* st) {
