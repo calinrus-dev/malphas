@@ -88,6 +88,7 @@ from .character import (
     SweepHit,
     CharacterConfig,
     CharacterState,
+    physics_sweep_capsule,
     physics_sweep_sphere,
     physics_move_character,
 )

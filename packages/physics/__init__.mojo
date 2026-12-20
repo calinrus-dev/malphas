@@ -78,6 +78,7 @@ from .physics import (
     SweepHit,
     CharacterConfig,
     CharacterState,
+    physics_sweep_capsule,
     physics_sweep_sphere,
     physics_move_character,
     verify_physics_layouts,

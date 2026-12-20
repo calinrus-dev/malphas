@@ -3,6 +3,7 @@ from std.benchmark import keep
 from std.memory import OpaquePointer
 
 from std.ffi import external_call
+from std.math import atan2, sqrt
 from std.testing import assert_almost_equal, assert_equal, assert_false, assert_true, TestSuite
 from math.vec import Vec3f
 from physics import (
@@ -10,6 +11,7 @@ from physics import (
     BodyDesc,
     JOINT_DISTANCE,
     JOINT_FIXED,
+    JOINT_HINGE,
     PHYS_EVENT_COLLISION,
     PHYS_EVENT_TRIGGER,
     SHAPE_PLANE,
@@ -38,6 +40,8 @@ from physics import (
     physics_raycast,
     physics_set_position,
     physics_set_trigger,
+    physics_set_velocity,
+    physics_solve_joints,
     physics_spawn_body,
     physics_spherecast,
     physics_step,
@@ -510,6 +514,148 @@ def test_ccd_sweep_and_character_controller() raises:
     assert_true(ch.position.x > Float32(1.9))
     assert_true(ch.position.y > y_before + Float32(0.15))
     _ = buf[0]
+
+
+def test_full_collider_geometry_sweeps_raycast_overlap_and_character() raises:
+    from physics import (
+        CharacterConfig,
+        CharacterState,
+        physics_move_character,
+        physics_sweep_sphere,
+    )
+
+    # 1. Sphere sweep (r=0.1) from X=-2..2 at Z=0 across capsule (r=0.5, half_h=1.0) at origin:
+    #    both Y=0 and Y=0.8 must hit at t = 0.35 +- 0.001, and X ray at Y=1.4, Z=0.4 must miss cap.
+    var w_cap = PhysicsWorld.empty()
+    assert_equal(physics_world_init(w_cap, _test_alloc, 16, 2.0), Int32(0))
+    var cap = physics_spawn_body(w_cap, BodyDesc.static_capsule(Vec3f(0.0, 0.0, 0.0), 0.5, 1.0))
+    var sw0 = physics_sweep_sphere(w_cap, Vec3f(-2.0, 0.0, 0.0), Vec3f(2.0, 0.0, 0.0), Float32(0.1))
+    assert_equal(sw0.hit, UInt32(1))
+    assert_equal(sw0.body, cap)
+    assert_almost_equal(sw0.toi, Float32(0.35), atol=0.001)
+
+    var sw8 = physics_sweep_sphere(w_cap, Vec3f(-2.0, 0.8, 0.0), Vec3f(2.0, 0.8, 0.0), Float32(0.1))
+    assert_equal(sw8.hit, UInt32(1))
+    assert_equal(sw8.body, cap)
+    assert_almost_equal(sw8.toi, Float32(0.35), atol=0.001)
+
+    var cap_ray = physics_raycast(w_cap, Vec3f(-2.0, 1.4, 0.4), Vec3f(1.0, 0.0, 0.0), Float32(4.0))
+    assert_equal(cap_ray.hit, UInt32(0))
+    physics_world_destroy(w_cap, _test_free)
+
+    # 2a. Humanoid moving from (-2, 0, 0) by (4, 0, 0) toward waist-high bar (0.2, 0.1, 1): X <= -0.55
+    var w_bar = PhysicsWorld.empty()
+    assert_equal(physics_world_init(w_bar, _test_alloc, 16, 2.0), Int32(0))
+    _ = physics_spawn_body(w_bar, BodyDesc.static_box(Vec3f(0.0, 0.0, 0.0), Vec3f(0.2, 0.1, 1.0)))
+    var cfg = CharacterConfig.humanoid()
+    var ch = CharacterState.at(Vec3f(-2.0, 0.0, 0.0))
+    physics_move_character(w_bar, cfg, ch, Vec3f(4.0, 0.0, 0.0))
+    assert_true(ch.position.x <= Float32(-0.55))
+    physics_world_destroy(w_bar, _test_free)
+
+    # 2b. Radius-0.5 sweep at Y=Z=1.4 must miss a box of half-extent 1 (rounded corner clearance)
+    var w_box = PhysicsWorld.empty()
+    assert_equal(physics_world_init(w_box, _test_alloc, 16, 2.0), Int32(0))
+    _ = physics_spawn_body(w_box, BodyDesc.static_box(Vec3f(0.0, 0.0, 0.0), Vec3f(1.0, 1.0, 1.0)))
+    var sw_corner = physics_sweep_sphere(w_box, Vec3f(-2.0, 1.4, 1.4), Vec3f(2.0, 1.4, 1.4), Float32(0.5))
+    assert_equal(sw_corner.hit, UInt32(0))
+    var sc_corner = physics_spherecast(w_box, Vec3f(-2.0, 1.4, 1.4), Vec3f(1.0, 0.0, 0.0), Float32(0.5), Float32(4.0))
+    assert_equal(sc_corner.hit, UInt32(0))
+    physics_world_destroy(w_box, _test_free)
+
+    # 2c. Spheres of radii 1 and 0.1 at (0, 0, 0) and (0.9, 0.9, 0) must have zero overlaps
+    var w_ov = PhysicsWorld.empty()
+    assert_equal(physics_world_init(w_ov, _test_alloc, 16, 2.0), Int32(0))
+    _ = physics_spawn_body(w_ov, BodyDesc.static_sphere(Vec3f(0.0, 0.0, 0.0), Float32(1.0)))
+    var ov_out: List[UInt64] = [0, 0, 0, 0]
+    var n_ov = physics_overlap_sphere(
+        w_ov,
+        Vec3f(0.9, 0.9, 0.0),
+        Float32(0.1),
+        Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(ov_out.unsafe_ptr())),
+        4,
+    )
+    assert_equal(n_ov, 0)
+    keep(ov_out)
+    physics_world_destroy(w_ov, _test_free)
+
+
+def test_hinge_joint_explicit_axis_vs_fixed() raises:
+    var dt = Float32(1.0 / 60.0)
+
+    # 1. Z hinge with Vy=1, stiffness=0.92, damping=0.3: angular travel in XY and pivot distance ~ 1
+    var w1 = PhysicsWorld.empty()
+    assert_equal(physics_world_init(w1, _test_alloc, 16, 2.0), Int32(0))
+    w1.gravity_y = Float32(0.0)
+    var b1 = PhysicsJointBank.empty()
+    assert_equal(physics_joint_bank_init(b1, _test_alloc, 16, 16), Int32(0))
+    var piv1 = physics_spawn_body(w1, BodyDesc.static_box(Vec3f(0.0, 2.0, 0.0), Vec3f(0.1, 0.1, 0.1)))
+    var sph1 = physics_spawn_body(w1, BodyDesc.dynamic_sphere(Vec3f(1.0, 2.0, 0.0), Float32(0.1), Float32(1.0)))
+    physics_set_velocity(w1, sph1, Vec3f(0.0, 1.0, 0.0))
+    var j1 = physics_joint_add(
+        b1, JOINT_HINGE, piv1, sph1, Vec3f(0.0, 0.0, 0.0), Vec3f(-1.0, 0.0, 0.0),
+        Float32(0.0), Float32(0.92), Float32(0.3), Vec3f(0.0, 0.0, 1.0),
+    )
+    assert_true(j1 >= 0)
+    for _ in range(60):
+        physics_step(w1, dt)
+        physics_solve_joints(w1, b1, dt, 4)
+    var p1 = physics_get_position(w1, sph1)
+    var rel1 = p1 - Vec3f(0.0, 2.0, 0.0)
+    var dist1 = sqrt(rel1.length_sq())
+    var ang1 = atan2(rel1.y, rel1.x)
+    assert_almost_equal(dist1, Float32(1.0), atol=0.02)
+    assert_almost_equal(rel1.z, Float32(0.0), atol=0.01)
+    assert_true(ang1 > Float32(0.4))
+    physics_joint_bank_destroy(b1, _test_free)
+    physics_world_destroy(w1, _test_free)
+
+    # 2. Z hinge with Vz=1: stays in pivot plane (z ~= 0)
+    var w2 = PhysicsWorld.empty()
+    assert_equal(physics_world_init(w2, _test_alloc, 16, 2.0), Int32(0))
+    w2.gravity_y = Float32(0.0)
+    var b2 = PhysicsJointBank.empty()
+    assert_equal(physics_joint_bank_init(b2, _test_alloc, 16, 16), Int32(0))
+    var piv2 = physics_spawn_body(w2, BodyDesc.static_box(Vec3f(0.0, 2.0, 0.0), Vec3f(0.1, 0.1, 0.1)))
+    var sph2 = physics_spawn_body(w2, BodyDesc.dynamic_sphere(Vec3f(1.0, 2.0, 0.0), Float32(0.1), Float32(1.0)))
+    physics_set_velocity(w2, sph2, Vec3f(0.0, 0.0, 1.0))
+    var j2 = physics_joint_add(
+        b2, JOINT_HINGE, piv2, sph2, Vec3f(0.0, 0.0, 0.0), Vec3f(-1.0, 0.0, 0.0),
+        Float32(0.0), Float32(0.92), Float32(0.3), Vec3f(0.0, 0.0, 1.0),
+    )
+    assert_true(j2 >= 0)
+    for _ in range(60):
+        physics_step(w2, dt)
+        physics_solve_joints(w2, b2, dt, 4)
+    var p2 = physics_get_position(w2, sph2)
+    assert_almost_equal(p2.z, Float32(0.0), atol=0.01)
+    assert_almost_equal(sqrt((p2 - Vec3f(0.0, 2.0, 0.0)).length_sq()), Float32(1.0), atol=0.02)
+    physics_joint_bank_destroy(b2, _test_free)
+    physics_world_destroy(w2, _test_free)
+
+    # 3. Fixed joint with Vy=1: retains original offset (1, 0, 0) within solver tolerance
+    var w3 = PhysicsWorld.empty()
+    assert_equal(physics_world_init(w3, _test_alloc, 16, 2.0), Int32(0))
+    w3.gravity_y = Float32(0.0)
+    var b3 = PhysicsJointBank.empty()
+    assert_equal(physics_joint_bank_init(b3, _test_alloc, 16, 16), Int32(0))
+    var piv3 = physics_spawn_body(w3, BodyDesc.static_box(Vec3f(0.0, 2.0, 0.0), Vec3f(0.1, 0.1, 0.1)))
+    var sph3 = physics_spawn_body(w3, BodyDesc.dynamic_sphere(Vec3f(1.0, 2.0, 0.0), Float32(0.1), Float32(1.0)))
+    physics_set_velocity(w3, sph3, Vec3f(0.0, 1.0, 0.0))
+    var j3 = physics_joint_add(
+        b3, JOINT_FIXED, piv3, sph3, Vec3f(0.0, 0.0, 0.0), Vec3f(-1.0, 0.0, 0.0),
+        Float32(0.0), Float32(0.92), Float32(0.3),
+    )
+    assert_true(j3 >= 0)
+    for _ in range(60):
+        physics_step(w3, dt)
+        physics_solve_joints(w3, b3, dt, 4)
+    var p3 = physics_get_position(w3, sph3)
+    assert_almost_equal(p3.x, Float32(1.0), atol=0.01)
+    assert_almost_equal(p3.y, Float32(2.0), atol=0.01)
+    assert_almost_equal(p3.z, Float32(0.0), atol=0.01)
+    physics_joint_bank_destroy(b3, _test_free)
+    physics_world_destroy(w3, _test_free)
 
 
 def main() raises:

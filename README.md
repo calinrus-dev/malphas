@@ -84,7 +84,7 @@ Use the names below in Mojo imports. For example, `from input import InputAction
 | `phx_audio` | [Phoenix submodule](https://github.com/calinrus-dev/phoenix) | — | Spatial audio, synthesis, room response and limiting |
 | `sirius` | [Sirius](packages/sirius/) | `math` | Light guiding, reservoirs, denoising and SDF clipmaps |
 | `ecs` | [Planar ECS](packages/ecs/) | `math` | Entity storage, queries, scheduling, hierarchies and snapshots |
-| `physics` | [Physics](packages/physics/) | `math` | Rigid bodies, contacts, joints, casts and character motion |
+| `physics` | [Physics](packages/physics/) | `math` | Rigid bodies, contacts, fixed/distance/axis-hinge joints, exact collider casts/overlaps and full-capsule character motion |
 | `animation` | [Animation](packages/animation/) | `math` | Skeletons, clips, pose blending, state machines and IK |
 
 ### Consuming Standalone Libraries

@@ -5,22 +5,11 @@ from math.vec import TILE_WIDTH, TileF32, Vec3f
 comptime TileBool = SIMD[DType.bool, TILE_WIDTH]
 comptime TileI32 = SIMD[DType.int32, TILE_WIDTH]
 comptime TileU32 = SIMD[DType.uint32, TILE_WIDTH]
+comptime TileF64 = SIMD[DType.float64, TILE_WIDTH]
 
 
 @always_inline
-def sincos_tile_fast(x: TileF32) -> Tuple[TileF32, TileF32]:
-    """
-    Pure freestanding 8-wide AVX2 FMA Cody-Waite + minimax sincos.
-    Zero libm/PLT calls, max error < 2e-7 across IEEE float32 range.
-    """
-    var k = round(x * TileF32(0.63661977236758134308))
-    var r = k.fma(
-        TileF32(-7.549789948768648e-8),
-        k.fma(
-            TileF32(-4.837512969970703125e-4),
-            k.fma(TileF32(-1.5703125), x),
-        ),
-    )
+def _sincos_poly_quadrant(r: TileF32, q: TileI32) -> Tuple[TileF32, TileF32]:
     var r2 = r * r
     var s_poly = (r * r2).fma(
         r2.fma(
@@ -39,13 +28,55 @@ def sincos_tile_fast(x: TileF32) -> Tuple[TileF32, TileF32]:
         ),
         TileF32(1.0),
     )
-    var q = k.cast[DType.int32]()
     var swap = (q & 1).ne(0)
     var s_raw = swap.select(c_poly, s_poly)
     var c_raw = swap.select(s_poly, c_poly)
     var s_out = (q & 2).ne(0).select(-s_raw, s_raw)
     var c_out = ((q + 1) & 2).ne(0).select(-c_raw, c_raw)
     return (s_out, c_out)
+
+
+@always_inline
+def sincos_tile_fast(x: TileF32) -> Tuple[TileF32, TileF32]:
+    """
+    Pure freestanding 8-wide SIMD FMA Cody-Waite + minimax sincos (zero libm/PLT calls).
+
+    Error bounds against Float64 reference evaluated on the Float32 input:
+    - Fast path (|x| <= 8192 rad, including [-2*pi, 2*pi]): max abs error < 2e-7.
+    - Large-angle Float64 Cody-Waite fallback (8192 < |x| <= 2e9 rad, including
+      +-100_000_000 and +-123_456_792 rad): max abs error < 2e-7, finite in [-1, 1].
+    - Beyond |x| > 2e9 rad (where Float32 ULP exceeds 256 rad), lanes are safely
+      clamped to a bounded finite phase in [-1, 1] without integer overflow.
+    """
+    if not abs(x).gt(TileF32(8192.0)).reduce_or():
+        var k = round(x * TileF32(0.63661977236758134308))
+        var r = k.fma(
+            TileF32(-7.549789948768648e-8),
+            k.fma(
+                TileF32(-4.837512969970703125e-4),
+                k.fma(TileF32(-1.5703125), x),
+            ),
+        )
+        return _sincos_poly_quadrant(r, k.cast[DType.int32]())
+
+    # Extended 3-term Float64 Cody-Waite reduction: P1 + P2 + P3 == pi/2 to 0 ULP,
+    # with P1 and P2 truncated to 24-bit mantissas so k*P1 and k*P2 are exact for |k| < 2^29.
+    var x64 = x.cast[DType.float64]()
+    var in_range = abs(x64).le(TileF64(2.0e9))
+    var x_safe = in_range.select(x64, TileF64(0.0))
+    var k64 = round(x_safe * TileF64(0.63661977236758134308))
+    var r64 = k64.fma(
+        TileF64(1.7763568394002505e-15),
+        k64.fma(
+            TileF64(4.371138828673793e-8),
+            k64.fma(TileF64(-1.5707963705062866), x_safe),
+        ),
+    )
+    var q = (k64.cast[DType.int64]() & 3).cast[DType.int32]()
+    var sc = _sincos_poly_quadrant(r64.cast[DType.float32](), q)
+    var s_clamped = min(max(sc[0], TileF32(-1.0)), TileF32(1.0))
+    var c_clamped = min(max(sc[1], TileF32(-1.0)), TileF32(1.0))
+    return (s_clamped, c_clamped)
 
 
 @fieldwise_init

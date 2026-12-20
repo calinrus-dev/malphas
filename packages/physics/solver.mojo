@@ -18,6 +18,7 @@ from .types import (
     body_handle_make,
 )
 from .world import PhysicsWorld, _build_spatial_hash, _cell_hash
+from .geometry import ray_vs_aabb, ray_vs_sphere, ray_vs_vertical_capsule, sphere_overlaps_shape
 
 comptime BAUMGARTE_SLOP: Float32 = 0.004
 comptime BAUMGARTE_BETA: Float32 = 0.35
@@ -653,60 +654,37 @@ def physics_raycast(
                     hit_t = t
                     hit_n = n if denom < 0.0 else Vec3f(-n.x, -n.y, -n.z)
         elif sk == SHAPE_SPHERE:
-            var r = hx[unsafe_offset=idx]
-            var oc = Vec3f(origin.x - c.x, origin.y - c.y, origin.z - c.z)
-            var b = oc.dot(d)
-            var disc = b * b - (oc.dot(oc) - r * r)
-            if disc >= 0.0:
-                var t = -b - sqrt(disc)
-                if t >= 0.0 and t < best_t:
-                    hit_t = t
-                    var hp = Vec3f(origin.x + d.x * t - c.x, origin.y + d.y * t - c.y, origin.z + d.z * t - c.z)
-                    hit_n = hp.normalized()
+            var t_tmp = Float32(0.0)
+            var n_tmp = Vec3f(0.0, 1.0, 0.0)
+            if ray_vs_sphere(origin, d, best_t, c, hx[unsafe_offset=idx], False, t_tmp, n_tmp):
+                hit_t = t_tmp
+                hit_n = n_tmp
+        elif sk == SHAPE_CAPSULE:
+            var t_tmp = Float32(0.0)
+            var n_tmp = Vec3f(0.0, 1.0, 0.0)
+            if ray_vs_vertical_capsule(
+                origin, d, best_t, c, hx[unsafe_offset=idx], hy[unsafe_offset=idx], False, t_tmp, n_tmp
+            ):
+                hit_t = t_tmp
+                hit_n = n_tmp
         else:
-            # AABB slab ray test (exact for Box, tight bounding volume for Capsule)
             var ex = hx[unsafe_offset=idx]
-            var ey = (hy[unsafe_offset=idx] + hx[unsafe_offset=idx]) if sk == SHAPE_CAPSULE else hy[unsafe_offset=idx]
-            var ez = hx[unsafe_offset=idx] if sk == SHAPE_CAPSULE else hz[unsafe_offset=idx]
-            var tmin: Float32 = 0.0
-            var tmax: Float32 = best_t
-            var axis = -1
-            var sign: Float32 = 1.0
-
-            var mins = InlineTuple3(c.x - ex, c.y - ey, c.z - ez)
-            var maxs = InlineTuple3(c.x + ex, c.y + ey, c.z + ez)
-            var ok = True
-            for a in range(3):
-                var ro = origin.x if a == 0 else (origin.y if a == 1 else origin.z)
-                var rd = d.x if a == 0 else (d.y if a == 1 else d.z)
-                var lo = mins.get(a)
-                var hi = maxs.get(a)
-                if abs(rd) < 1e-7:
-                    if ro < lo or ro > hi:
-                        ok = False
-                        break
-                else:
-                    var inv_d = Float32(1.0) / rd
-                    var t1 = (lo - ro) * inv_d
-                    var t2 = (hi - ro) * inv_d
-                    var s: Float32 = -1.0
-                    if t1 > t2:
-                        var tmp = t1; t1 = t2; t2 = tmp; s = 1.0
-                    if t1 > tmin:
-                        tmin = t1; axis = a; sign = s
-                    if t2 < tmax:
-                        tmax = t2
-                    if tmin > tmax:
-                        ok = False
-                        break
-            if ok and tmin >= 0.0 and tmin < best_t:
-                hit_t = tmin
-                if axis == 0:
-                    hit_n = Vec3f(sign, 0.0, 0.0)
-                elif axis == 1:
-                    hit_n = Vec3f(0.0, sign, 0.0)
-                elif axis == 2:
-                    hit_n = Vec3f(0.0, 0.0, sign)
+            var ey = hy[unsafe_offset=idx]
+            var ez = hz[unsafe_offset=idx]
+            var t_tmp = Float32(0.0)
+            var n_tmp = Vec3f(0.0, 1.0, 0.0)
+            if ray_vs_aabb(
+                origin,
+                d,
+                best_t,
+                Vec3f(c.x - ex, c.y - ey, c.z - ez),
+                Vec3f(c.x + ex, c.y + ey, c.z + ez),
+                False,
+                t_tmp,
+                n_tmp,
+            ):
+                hit_t = t_tmp
+                hit_n = n_tmp
 
         if hit_t >= 0.0 and hit_t < best_t:
             best_t = hit_t
@@ -721,16 +699,6 @@ def physics_raycast(
     return best
 
 
-@fieldwise_init
-struct InlineTuple3(Copyable, Movable, TrivialRegisterPassable):
-    var x: Float32
-    var y: Float32
-    var z: Float32
-
-    def get(self, idx: Int) -> Float32:
-        return self.x if idx == 0 else (self.y if idx == 1 else self.z)
-
-
 def physics_overlap_sphere(
     world: PhysicsWorld,
     center: Vec3f,
@@ -738,7 +706,7 @@ def physics_overlap_sphere(
     out_handles: Pointer[UInt64, MutUntrackedOrigin],
     max_out: Int,
 ) -> Int:
-    """Returns up to `max_out` body handles overlapping the query sphere."""
+    """Returns up to `max_out` body handles overlapping the query sphere (exact narrowphase)."""
     if world.storage_ptr == 0 or radius < 0.0 or max_out <= 0:
         return 0
     var count = 0
@@ -758,13 +726,10 @@ def physics_overlap_sphere(
         if (flags[unsafe_offset=idx] & BODY_FLAG_ALIVE) == 0:
             continue
         var sk = shape[unsafe_offset=idx]
-        if sk == SHAPE_PLANE:
-            continue
-        var ext = _body_aabb_extents(sk, hx[unsafe_offset=idx], hy[unsafe_offset=idx], hz[unsafe_offset=idx])
-        var dx = max(abs(center.x - px[unsafe_offset=idx]) - ext.x, Float32(0.0))
-        var dy = max(abs(center.y - py[unsafe_offset=idx]) - ext.y, Float32(0.0))
-        var dz = max(abs(center.z - pz[unsafe_offset=idx]) - ext.z, Float32(0.0))
-        if dx * dx + dy * dy + dz * dz <= radius * radius:
+        var bp = Vec3f(px[unsafe_offset=idx], py[unsafe_offset=idx], pz[unsafe_offset=idx])
+        if sphere_overlaps_shape(
+            center, radius, sk, bp, hx[unsafe_offset=idx], hy[unsafe_offset=idx], hz[unsafe_offset=idx]
+        ):
             out_handles[unsafe_offset=count] = body_handle_make(UInt32(idx), gen[unsafe_offset=idx])
             count += 1
     return count

@@ -209,13 +209,15 @@ spawning or removing bodies and discard it before destroying the world.
 | `mphys_sweep_sphere` | On a hit, `distance_or_toi` is the fraction of travel from start to end. A result of 0.4 over five units means two units of motion. |
 | `mphys_move_character` | Pass a displacement in `desired_move`. Carry the returned position and grounded flag into the next call. |
 
-**Collision limits.** A ray tests the bounding box of a capsule. A sphere
-sweep tests a capsule as a sphere at its center and expands boxes along
-each axis. Character movement sweeps the two capsule ends. Check thin
-obstacles and corner contacts against your scene. Bodies spanning more than four
-grid cells on any axis or exceeding the remaining hash capacity go on an
-overflow list. The solver checks their full bounds. Many such bodies can
-increase pair tests. Use a plane for an unbounded floor.
+**Collision geometry & broadphase.** Raycasts test exact sphere, AABB, plane,
+and vertical capsule (cylinder plus hemispherical end-caps) shapes. Sphere sweeps
+and sphere-casts test exact Minkowski-sum capsules and rounded boxes (faces, edge
+cylinders, and corner spheres), overlap queries test exact collider distances,
+and character movement sweeps the full vertical capsule segment without vertical
+gaps. Bodies spanning more than four grid cells on any axis or exceeding the
+remaining hash capacity go on an overflow list. The solver checks their full
+bounds. Many such bodies can increase pair tests. Use a plane for an unbounded
+floor.
 
 ## Diagnose an integration
 

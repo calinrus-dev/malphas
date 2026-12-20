@@ -24,6 +24,7 @@ from .types import (
 )
 from .world import PhysicsWorld, physics_is_alive, physics_wake_body
 from .solver import _aabb_overlap, _plane_contact, physics_step
+from .geometry import ray_vs_rounded_box, ray_vs_sphere, ray_vs_vertical_capsule
 
 comptime JOINT_FIXED: UInt32 = 0
 comptime JOINT_DISTANCE: UInt32 = 1
@@ -35,7 +36,7 @@ comptime PHYS_EVENT_TRIGGER: UInt32 = 2
 
 @fieldwise_init
 struct PhysicsJoint(Copyable, Movable, TrivialRegisterPassable):
-    """64-byte freestanding joint constraint (Fixed, Distance, or Revolute/Hinge)."""
+    """72-byte freestanding joint constraint (Fixed, Distance, or Revolute/Hinge with 3D axis)."""
     var kind: UInt32
     var flags: UInt32
     var body_a: UInt64
@@ -50,6 +51,8 @@ struct PhysicsJoint(Copyable, Movable, TrivialRegisterPassable):
     var stiffness: Float32
     var damping: Float32
     var axis_x: Float32
+    var axis_y: Float32
+    var axis_z: Float32
 
 
 @fieldwise_init
@@ -207,10 +210,15 @@ def physics_joint_add(
     rest_length: Float32 = 0.0,
     stiffness: Float32 = 0.85,
     damping: Float32 = 0.25,
+    axis: Vec3f = Vec3f(0.0, 0.0, 1.0),
 ) -> Int32:
-    """Adds a Fixed, Distance, or Hinge joint constraint; returns joint index or -1 if full."""
+    """Adds a Fixed, Distance, or Hinge joint constraint; returns joint index or -1 if full.
+
+    For `JOINT_HINGE`, `axis` defines the unit rotation axis (defaulting to +Z if zero-length).
+    """
     if bank.joints_ptr == 0 or bank.joint_count >= bank.joint_cap:
         return -1
+    var u = axis.normalized() if axis.length_sq() > Float32(1e-12) else Vec3f(0.0, 0.0, 1.0)
     var idx = bank.joint_count
     bank.joints()[unsafe_offset=idx] = PhysicsJoint(
         kind, 1, body_a, body_b,
@@ -219,7 +227,7 @@ def physics_joint_add(
         max(rest_length, Float32(0.0)),
         min(max(stiffness, Float32(0.01)), Float32(1.0)),
         min(max(damping, Float32(0.0)), Float32(1.0)),
-        0.0,
+        u.x, u.y, u.z,
     )
     bank.joint_count += 1
     return Int32(idx)
@@ -253,6 +261,60 @@ def physics_solve_joints(mut world: PhysicsWorld, bank: PhysicsJointBank, dt: Fl
             var wsum = wa + wb
             if wsum <= Float32(1e-8):
                 continue
+            var fa = wa / wsum
+            var fb = wb / wsum
+
+            if j.kind == JOINT_HINGE:
+                # Revolute hinge around explicit unit axis `u` passing through pivot P = pos_a + anchor_a.
+                # Constrains axial offset along `u` and radial distance in the plane perpendicular to `u`,
+                # while keeping tangential motion around `u` completely free.
+                var raw_u = Vec3f(j.axis_x, j.axis_y, j.axis_z)
+                var u = raw_u.normalized() if raw_u.length_sq() > Float32(1e-12) else Vec3f(0.0, 0.0, 1.0)
+                var pivot = Vec3f(
+                    px[unsafe_offset=a] + j.anchor_ax,
+                    py[unsafe_offset=a] + j.anchor_ay,
+                    pz[unsafe_offset=a] + j.anchor_az,
+                )
+                var rel = Vec3f(
+                    px[unsafe_offset=b] - pivot.x,
+                    py[unsafe_offset=b] - pivot.y,
+                    pz[unsafe_offset=b] - pivot.z,
+                )
+                var r0 = Vec3f(-j.anchor_bx, -j.anchor_by, -j.anchor_bz)
+                var h_rest = r0.dot(u)
+                var r0_perp = r0 - u * h_rest
+                var r_rest = sqrt(r0_perp.length_sq())
+                if r_rest <= Float32(1e-6) and j.rest_length > Float32(0.0):
+                    r_rest = j.rest_length
+
+                var h = rel.dot(u)
+                var ax_err = h - h_rest
+                var r_perp = rel - u * h
+                var r_len = sqrt(r_perp.length_sq())
+                var r_dir = Vec3f(0.0, 0.0, 0.0)
+                var corr = u * (ax_err * j.stiffness)
+                if r_len > Float32(1e-6):
+                    r_dir = r_perp * (Float32(1.0) / r_len)
+                    corr = corr + r_dir * ((r_len - r_rest) * j.stiffness)
+                else:
+                    corr = corr + r_perp * j.stiffness
+
+                px[unsafe_offset=a] += corr.x * fa; py[unsafe_offset=a] += corr.y * fa; pz[unsafe_offset=a] += corr.z * fa
+                px[unsafe_offset=b] -= corr.x * fb; py[unsafe_offset=b] -= corr.y * fb; pz[unsafe_offset=b] -= corr.z * fb
+
+                var va = Vec3f(vx[unsafe_offset=a], vy[unsafe_offset=a], vz[unsafe_offset=a]) + corr * (fa * inv_dt)
+                var vb = Vec3f(vx[unsafe_offset=b], vy[unsafe_offset=b], vz[unsafe_offset=b]) - corr * (fb * inv_dt)
+                # Damp only constrained relative velocity (axial + radial), preserving tangential rotation
+                var v_rel = vb - va
+                var dv = u * (v_rel.dot(u) * j.damping) + r_dir * (v_rel.dot(r_dir) * j.damping)
+                va = va + dv * fa
+                vb = vb - dv * fb
+                vx[unsafe_offset=a] = va.x; vy[unsafe_offset=a] = va.y; vz[unsafe_offset=a] = va.z
+                vx[unsafe_offset=b] = vb.x; vy[unsafe_offset=b] = vb.y; vz[unsafe_offset=b] = vb.z
+                physics_wake_body(world, j.body_a)
+                physics_wake_body(world, j.body_b)
+                continue
+
             var ax = px[unsafe_offset=a] + j.anchor_ax
             var ay = py[unsafe_offset=a] + j.anchor_ay
             var az = pz[unsafe_offset=a] + j.anchor_az
@@ -262,7 +324,7 @@ def physics_solve_joints(mut world: PhysicsWorld, bank: PhysicsJointBank, dt: Fl
             var dx = bx - ax; var dy = by - ay; var dz = bz - az
 
             var corr_x: Float32 = 0.0; var corr_y: Float32 = 0.0; var corr_z: Float32 = 0.0
-            if j.kind == JOINT_FIXED or j.kind == JOINT_HINGE:
+            if j.kind == JOINT_FIXED:
                 corr_x = dx * j.stiffness
                 corr_y = dy * j.stiffness
                 corr_z = dz * j.stiffness
@@ -273,8 +335,6 @@ def physics_solve_joints(mut world: PhysicsWorld, bank: PhysicsJointBank, dt: Fl
                     var inv_d = err / dist
                     corr_x = dx * inv_d; corr_y = dy * inv_d; corr_z = dz * inv_d
 
-            var fa = wa / wsum
-            var fb = wb / wsum
             px[unsafe_offset=a] += corr_x * fa; py[unsafe_offset=a] += corr_y * fa; pz[unsafe_offset=a] += corr_z * fa
             px[unsafe_offset=b] -= corr_x * fb; py[unsafe_offset=b] -= corr_y * fb; pz[unsafe_offset=b] -= corr_z * fb
             var vdamp = Float32(1.0) - j.damping * Float32(0.15)
@@ -452,54 +512,29 @@ def physics_spherecast(
         if (fl[unsafe_offset=i] & BODY_FLAG_ALIVE) == 0:
             continue
         var sk = shp[unsafe_offset=i]
-        var cx = px[unsafe_offset=i]; var cy = py[unsafe_offset=i]; var cz = pz[unsafe_offset=i]
-        if sk == SHAPE_SPHERE:
-            var sr = hx[unsafe_offset=i] + r
-            var ocx = origin.x - cx; var ocy = origin.y - cy; var ocz = origin.z - cz
-            var b = ocx * d.x + ocy * d.y + ocz * d.z
-            var c = ocx * ocx + ocy * ocy + ocz * ocz - sr * sr
-            var disc = b * b - c
-            if disc >= 0.0:
-                var t = -b - sqrt(disc)
-                if t >= 0.0 and t < best_t:
-                    best_t = t
-                    var hp = Vec3f(origin.x + d.x * t, origin.y + d.y * t, origin.z + d.z * t)
-                    var n = Vec3f(hp.x - cx, hp.y - cy, hp.z - cz).normalized()
-                    best = RaycastHit(body_handle_make(UInt32(i), gen[unsafe_offset=i]), ent[unsafe_offset=i], hp, n, t, 1)
-        elif sk == SHAPE_BOX or sk == SHAPE_CAPSULE:
-            var ex = hx[unsafe_offset=i] + r
-            var ey = (hy[unsafe_offset=i] + hx[unsafe_offset=i] if sk == SHAPE_CAPSULE else hy[unsafe_offset=i]) + r
-            var ez = (hx[unsafe_offset=i] if sk == SHAPE_CAPSULE else hz[unsafe_offset=i]) + r
-            var tmin: Float32 = 0.0
-            var tmax = best_t
-            var hit_n = Vec3f(0.0, 1.0, 0.0)
-            var ok = True
-            for ax in range(3):
-                var ro = origin.x if ax == 0 else (origin.y if ax == 1 else origin.z)
-                var rd = d.x if ax == 0 else (d.y if ax == 1 else d.z)
-                var b0 = (cx - ex) if ax == 0 else ((cy - ey) if ax == 1 else (cz - ez))
-                var b1 = (cx + ex) if ax == 0 else ((cy + ey) if ax == 1 else (cz + ez))
-                if abs(rd) < Float32(1e-6):
-                    if ro < b0 or ro > b1:
-                        ok = False; break
-                else:
-                    var inv = Float32(1.0) / rd
-                    var t0 = (b0 - ro) * inv
-                    var t1 = (b1 - ro) * inv
-                    var sign: Float32 = -1.0
-                    if t0 > t1:
-                        var tmp = t0; t0 = t1; t1 = tmp; sign = 1.0
-                    if t0 > tmin:
-                        tmin = t0
-                        hit_n = Vec3f(sign if ax == 0 else 0.0, sign if ax == 1 else 0.0, sign if ax == 2 else 0.0)
-                    if t1 < tmax:
-                        tmax = t1
-                    if tmin > tmax:
-                        ok = False; break
-            if ok and tmin >= 0.0 and tmin < best_t:
-                best_t = tmin
-                var hp = Vec3f(origin.x + d.x * tmin, origin.y + d.y * tmin, origin.z + d.z * tmin)
-                best = RaycastHit(body_handle_make(UInt32(i), gen[unsafe_offset=i]), ent[unsafe_offset=i], hp, hit_n, tmin, 1)
+        var bp = Vec3f(px[unsafe_offset=i], py[unsafe_offset=i], pz[unsafe_offset=i])
+        var t_hit = Float32(0.0)
+        var n_hit = Vec3f(0.0, 1.0, 0.0)
+        var ok = False
+        if sk == SHAPE_PLANE:
+            var pn = Vec3f(hx[unsafe_offset=i], hy[unsafe_offset=i], hz[unsafe_offset=i]).normalized()
+            var denom = d.dot(pn)
+            if abs(denom) > Float32(1e-6):
+                var d0 = (origin - bp).dot(pn) - r
+                if d0 >= Float32(-1e-4) and denom < Float32(0.0):
+                    var t = max(Float32(0.0), -d0 / denom)
+                    if t < best_t:
+                        t_hit = t; n_hit = pn; ok = True
+        elif sk == SHAPE_SPHERE:
+            ok = ray_vs_sphere(origin, d, best_t, bp, hx[unsafe_offset=i] + r, False, t_hit, n_hit)
+        elif sk == SHAPE_CAPSULE:
+            ok = ray_vs_vertical_capsule(origin, d, best_t, bp, hx[unsafe_offset=i] + r, hy[unsafe_offset=i], False, t_hit, n_hit)
+        elif sk == SHAPE_BOX:
+            ok = ray_vs_rounded_box(origin, d, best_t, bp, hx[unsafe_offset=i], hy[unsafe_offset=i], hz[unsafe_offset=i], r, False, t_hit, n_hit)
+        if ok and t_hit >= Float32(0.0) and t_hit < best_t:
+            best_t = t_hit
+            var hp = Vec3f(origin.x + d.x * t_hit, origin.y + d.y * t_hit, origin.z + d.z * t_hit)
+            best = RaycastHit(body_handle_make(UInt32(i), gen[unsafe_offset=i]), ent[unsafe_offset=i], hp, n_hit, t_hit, 1)
     return best
 
 
@@ -608,6 +643,6 @@ def physics_trimesh_resolve_sphere(
 
 
 def verify_constraint_layouts():
-    comptime assert size_of[PhysicsJoint]() == 64, "PhysicsJoint must be 64 bytes"
+    comptime assert size_of[PhysicsJoint]() == 72, "PhysicsJoint must be 72 bytes"
     comptime assert size_of[PhysicsEvent]() == 64, "PhysicsEvent must be 64 bytes"
     comptime assert size_of[TriMeshTriangle]() == 36, "TriMeshTriangle must be 36 bytes"
