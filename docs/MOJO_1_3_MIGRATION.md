@@ -25,7 +25,7 @@ Migration follows dependency order so every submodule compiles cleanly with `--W
 
 ## Conventions for new Mojo 1.3.0 code
 
-- Adopt `enum`, `union` + `match`/`case`, `guard`, and typed `except` clauses in **new** code (gameplay components, physics/animation events, native asset import errors) instead of rewriting working code solely for syntax churn.
+- Adopt `enum`, `union` + `match`/`case`, `guard`, and typed `except` clauses in **new** code (first reference implementation: `packages/input/replay.mojo`, tested via `pixi run test-replay`) instead of rewriting working code solely for syntax churn.
 - Keep `Optional[Pointer[T, origin]]` for nullable pointers across C ABI boundaries; never pass `0` to `Pointer(unsafe_from_address=...)`.
 - When diagnosing compile-time regressions in large packages, use Mojo 1.3.0's `--elaboration-stats` and `--parser-stats`.
 - Remember `.mojoc` precompiled archives (`dist/packages/*.mojoc`) are pinned to the exact Mojo compiler version; regenerate them via `pixi run test-packages` whenever the compiler upgrades.

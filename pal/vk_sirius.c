@@ -339,31 +339,47 @@ int32_t malphas_vk_sirius_create_pipelines(MalphasVkRenderer* r, const MalphasVk
     cpci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
     cpci.stage.pName = "main";
 
+    int32_t pipe_err = 0;
     if (sdf_cs) {
         cpci.stage.module = sdf_cs; cpci.layout = s->sdf_layout; cpci.stage.pSpecializationInfo = NULL;
-        (void)r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &s->sdf_pipe);
+        if (r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &s->sdf_pipe) != VK_SUCCESS) {
+            s->sdf_pipe = 0;
+        }
     }
     if (rst_cs) {
         cpci.stage.module = rst_cs; cpci.layout = s->restir_layout;
         cpci.stage.pSpecializationInfo = &si_on;
-        (void)r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &s->restir_pipe_on);
+        if (r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &s->restir_pipe_on) != VK_SUCCESS) {
+            s->restir_pipe_on = 0;
+            fprintf(stderr, "malphas_vk_sirius: failed to create enabled ReSTIR pipeline\n");
+            pipe_err = -4;
+        }
         cpci.stage.pSpecializationInfo = &si_off;
-        (void)r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &s->restir_pipe_off);
+        if (r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &s->restir_pipe_off) != VK_SUCCESS) {
+            s->restir_pipe_off = 0;
+            fprintf(stderr, "malphas_vk_sirius: disabled ReSTIR variant unavailable (skipped when GI is off)\n");
+        }
     }
     if (spa_cs) {
         cpci.stage.module = spa_cs; cpci.layout = s->restir_layout; cpci.stage.pSpecializationInfo = NULL;
-        (void)r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &s->spatial_pipe);
+        if (r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &s->spatial_pipe) != VK_SUCCESS) {
+            s->spatial_pipe = 0;
+        }
     }
     if (den_cs) {
         cpci.stage.module = den_cs; cpci.layout = s->denoise_layout; cpci.stage.pSpecializationInfo = NULL;
-        (void)r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &s->denoise_pipe);
+        if (r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &s->denoise_pipe) != VK_SUCCESS) {
+            s->denoise_pipe = 0;
+            fprintf(stderr, "malphas_vk_sirius: failed to create SVGF denoise pipeline\n");
+            pipe_err = -5;
+        }
     }
 
     if (sdf_cs) r->destroy_shader_module(r->device, sdf_cs, NULL);
     if (rst_cs) r->destroy_shader_module(r->device, rst_cs, NULL);
     if (spa_cs) r->destroy_shader_module(r->device, spa_cs, NULL);
     if (den_cs) r->destroy_shader_module(r->device, den_cs, NULL);
-    return 0;
+    return pipe_err;
 }
 
 void malphas_vk_sirius_destroy_pipelines(MalphasVkRenderer* r) {
@@ -431,7 +447,7 @@ void malphas_vk_sirius_record_passes(
     /* Pass 7: Sirius Soft Invalidation + Optional Tier 0 SDF Clipmap */
     malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_sir_inv);
     malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_sir_inv].ts_begin, 0u);
-    if (dirty_count > 0u && frame->sirius_guiding_enabled != 0u) {
+    if (dirty_count > 0u && frame->sirius_guiding_enabled != 0u && r->sirius_invalidate_pipe != 0) {
         r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->sirius_invalidate_pipe);
         r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->sirius_layout, 0u, 1u, &r->desc_set, 0u, NULL);
         r->cmd_push_constants(cb, r->sirius_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u, pc);
@@ -468,20 +484,29 @@ void malphas_vk_sirius_record_passes(
     malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_sir_upd);
     malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_sir_upd].ts_begin, 0u);
 
-    VkPipeline sir_pipe = (frame->sirius_guiding_enabled != 0u) ? r->sirius_pipe_on : r->sirius_pipe_off;
-    /* Only the guide update uses the last 12 bytes for scene count and index address. */
-    FramePushConstants128GPU guide = *pc;
-    guide.pad[0] = scene_instances;
-    const uint64_t index = r->buf_guide_nodes.bda;
-    memcpy(guide.pad + 1, &index, sizeof(index));
-    uint32_t probe_inst = scene_instances > 4096u ? 4096u : scene_instances;
-    uint32_t guide_wg   = (probe_inst * 6u + 1536u + 63u) / 64u;
-    r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sir_pipe);
-    r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->sirius_layout, 0u, 1u, &r->desc_set, 0u, NULL);
-    r->cmd_push_constants(cb, r->sirius_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u, &guide);
-    r->cmd_dispatch(cb, guide_wg, 1u, 1u);
+    if (frame->sirius_guiding_enabled == 0u) {
+        if (s) s->gi_initialized = 0u;
+        malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_sir_upd].ts_end, 1u);
+        return;
+    }
 
-    if (s && s->restir_pipe_on && s->denoise_pipe && s->gi_img[0] && s->gi_img[1] && s->half_w > 0u && s->half_h > 0u) {
+    VkPipeline sir_pipe = r->sirius_pipe_on;
+    if (sir_pipe != 0) {
+        /* Only the guide update uses the last 12 bytes for scene count and index address. */
+        FramePushConstants128GPU guide = *pc;
+        guide.pad[0] = scene_instances;
+        const uint64_t index = r->buf_guide_nodes.bda;
+        memcpy(guide.pad + 1, &index, sizeof(index));
+        uint32_t probe_inst = scene_instances > 4096u ? 4096u : scene_instances;
+        uint32_t guide_wg   = (probe_inst * 6u + 1536u + 63u) / 64u;
+        r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sir_pipe);
+        r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->sirius_layout, 0u, 1u, &r->desc_set, 0u, NULL);
+        r->cmd_push_constants(cb, r->sirius_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u, &guide);
+        r->cmd_dispatch(cb, guide_wg, 1u, 1u);
+    }
+
+    VkPipeline rp_pipe = s ? s->restir_pipe_on : 0;
+    if (s && rp_pipe != 0 && s->denoise_pipe != 0 && s->gi_img[0] && s->gi_img[1] && s->half_w > 0u && s->half_h > 0u) {
         if (!s->gi_initialized) {
             r->cmd_fill_buffer(cb, s->buf_reservoirs[0].buf, 0ULL, VK_WHOLE_SIZE, 0u);
             r->cmd_fill_buffer(cb, s->buf_reservoirs[1].buf, 0ULL, VK_WHOLE_SIZE, 0u);
@@ -523,7 +548,6 @@ void malphas_vk_sirius_record_passes(
         rp.fb_width           = r->width;
         rp.fb_height          = r->height;
 
-        VkPipeline rp_pipe = (frame->sirius_guiding_enabled != 0u) ? s->restir_pipe_on : s->restir_pipe_off;
         r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, rp_pipe);
         r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_COMPUTE, s->restir_layout, 0u, 1u, &r->desc_set, 0u, NULL);
         r->cmd_push_constants(cb, s->restir_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(rp), &rp);
