@@ -35,6 +35,7 @@ jobs:
       - name: Test contribution rules and the project generator
         run: |
           python3 -m unittest discover -s tests -p 'test_contribution*.py'
+          python3 -m unittest discover -s tests -p test_hygiene_metrics.py
           python3 -m unittest discover -s tests -p test_new_project.py
 
   verify-abi-and-gates:
