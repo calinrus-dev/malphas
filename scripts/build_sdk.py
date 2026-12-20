@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
-from build_core import check_symbol_whitelist, strip_freestanding_abort_io  # noqa: E402
+from build_core import check_linux_linkage, check_symbol_whitelist, host_link_flags, strip_freestanding_abort_io  # noqa: E402
 
 ENGINE_VERSION = "0.1.0"
 
@@ -84,13 +84,12 @@ def build_sdk(out_dir: Path, *, target_flags: tuple[str, ...] = ()) -> list[Path
                 c_compile.insert(1, f"-march={target_flags[idx + 1]}")
         _run(c_compile)
         check_symbol_whitelist(obj_path)
-        link_cmd = [cc, "-shared", "-fPIC", str(obj_path), str(shim_obj), "-lm", "-o", str(so_path)]
+        link_cmd = [cc, *host_link_flags(cc), "-shared", "-fPIC", str(obj_path), str(shim_obj), "-lm", "-o", str(so_path)]
         if platform.system() != "Darwin":
             link_cmd.extend([f"-Wl,-soname,lib{lib_name}{ext}"])
-        if target_flags and Path(cc).name == "clang":
-            # The Pixi Clang configuration adds an absolute RPATH into its environment.
-            link_cmd.insert(1, "--no-default-config")
         _run(link_cmd)
+        if platform.system() == "Linux":
+            check_linux_linkage(so_path)
         size_kib = so_path.stat().st_size / 1024.0
         print(f"PASS SDK LIB | {so_path.relative_to(ROOT)} ({size_kib:.1f} KiB, freestanding whitelist OK)")
         built.append(so_path)

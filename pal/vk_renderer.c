@@ -289,10 +289,12 @@ int32_t malphas_vk_renderer_draw_frame(
 
     BdaBuffer capture_buf;
     memset(&capture_buf, 0, sizeof(capture_buf));
-    if (capture_ppm_path != NULL && r->swap_can_transfer_src) {
+    if (capture_ppm_path != NULL) {
         VkDeviceSize cap_sz = (VkDeviceSize)r->width * (VkDeviceSize)r->height * 4ULL;
-        if (malphas_vk_create_bda_buffer(r, cap_sz, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &capture_buf) != 0) {
+        if (!r->swap_can_transfer_src || malphas_vk_create_bda_buffer(r, cap_sz, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &capture_buf) != 0) {
             malphas_vk_destroy_bda_buffer(r, &capture_buf);
+            fprintf(stderr, "error: screenshot capture buffer unavailable for '%s'\n", capture_ppm_path);
+            return -4;
         }
     }
 
@@ -778,23 +780,22 @@ int32_t malphas_vk_renderer_draw_frame(
     if (dirty_count > 0u) r->scene_seeded = 1u;
     if (do_atlas_upload) { r->ui_atlas_upload_pending = 0u; r->ui_atlas_initialized = 1u; }
 
+    int32_t cap_rc = 0;
     if (capture_buf.buf) {
         r->wait_fences(r->device, 1u, &r->fence[fi], VK_TRUE, UINT64_MAX);
         read_completed_frame_telemetry(r, fi, caps);
-        malphas_vk_write_ppm(capture_ppm_path, (const uint8_t*)capture_buf.mapped, r->width, r->height, r->swap_format);
+        cap_rc = malphas_vk_write_ppm(capture_ppm_path, (const uint8_t*)capture_buf.mapped, r->width, r->height, r->swap_format);
         malphas_vk_destroy_bda_buffer(r, &capture_buf);
     }
-
     if (!r->headless) {
-        VkPresentInfoKHR pi;
-        memset(&pi, 0, sizeof(pi));
+        VkPresentInfoKHR pi = {0};
         pi.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
         pi.waitSemaphoreCount = 1u; pi.pWaitSemaphores = &r->sem_render[img_idx];
         pi.swapchainCount = 1u; pi.pSwapchains = &r->swapchain; pi.pImageIndices = &img_idx;
         VkResult pres = r->queue_present(r->queue, &pi);
         if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR) malphas_vk_build_swapchain_resources(r, r->width, r->height);
     }
-    return 0;
+    return cap_rc != 0 ? -4 : 0;
 }
 
 void malphas_vk_renderer_destroy(void* renderer) {
