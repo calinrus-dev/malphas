@@ -135,7 +135,7 @@ Run `pixi run build-android-shaders` with SPIRV-Tools installed. Pass `build/and
 See [Verifying a contribution](docs/CI.md) for the checks selected by the [CI workflow](.github/workflows/ci.yml), the tested revision and how to investigate a failure.
 
 - **Linux host** · `pixi run build-editor` and `pixi run build-player` generate separate `libmalphas_core.so` files. `pixi run build-pal` builds the host. CI inspects the Linux Player library and Win64 Player object for editor symbols.
-- **Windows x64** · `pixi run build-win64` and `pixi run build-win64-player` build the cores. Stage the DLL and shaders with the Windows host before running `python3 scripts/package_dist.py --win64-zip`. Inspect the archive for both resources.
+- **Windows x64** · `pixi run build-win64` and `pixi run build-win64-player` build the cores. Stage `build/win64-player/malphas_core.dll`, all compiled `build/shaders/*.spv` targets and `build/assets/showcase.mpak` with the Windows host before running `python3 scripts/package_dist.py --win64-zip`; missing staging inputs fail naming the missing file, and `run-player.bat` forwards arguments cleanly (for example `--headless-render --width 1280 --height 720 --max-frames 3 --screenshot frame.ppm`).
 - **Android ARM64** · Run `pixi run build-android` first, then `python3 scripts/build_android_pal.py --api 31 --require-ndk` with an NDK available. Check the linked `libmalphas_android_pal.so`. Use a null or empty `core_so_path` for the linked Player. Check every `malphas_android_step` result.
 - **macOS Apple Silicon** · On macOS, `python3 scripts/verify_abi.py --compile-pal` builds the Cocoa host with the Stolas platform code. Check the native core and MoltenVK at launch.
 - **Linux archives (`pixi run dist`)**

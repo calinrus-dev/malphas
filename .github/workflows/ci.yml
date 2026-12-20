@@ -32,11 +32,12 @@ jobs:
         run: git diff --check HEAD^1 HEAD
       - name: Check documentation, naming and layers
         run: python3 scripts/check_hygiene.py
-      - name: Test contribution rules and the project generator
+      - name: Test contribution rules, project generator, and Win64 archive gate
         run: |
           python3 -m unittest discover -s tests -p 'test_contribution*.py'
           python3 -m unittest discover -s tests -p test_hygiene_metrics.py
           python3 -m unittest discover -s tests -p test_new_project.py
+          python3 -m unittest discover -s tests -p test_win64_zip.py
 
   verify-abi-and-gates:
     name: Linux C11 PAL, Android NDK ARM64 PAL & ASan/UBSan Gates
@@ -102,19 +103,36 @@ jobs:
           LD_LIBRARY_PATH="$PWD/build/host-player" build/verify/test_player_lifecycle
       - name: Check Workbench audio delivery with the Linux null backend
         run: pixi run --frozen test-audio-host
+      - name: Upload Win64 Player staging inputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: win64-player-inputs
+          path: |
+            build/win64-player/malphas_core.dll
+            build/shaders/*.spv
+            build/assets/showcase.mpak
+          if-no-files-found: error
+          retention-days: 1
 
   verify-win64-pal:
     name: Win64 MSVC /W4 /WX PAL, Vulkan 1.3 & Relocatable Zip Gates
-    needs: contributions
+    needs: [contributions, verify-mojo-shaders-and-dist]
     if: needs.contributions.outputs.scope == 'full'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
+      - name: Download Win64 Player staging inputs
+        uses: actions/download-artifact@v4
+        with:
+          name: win64-player-inputs
+          path: build
       - name: Compile Win64 PAL & Run ABI / TLSF / RenderGraph / Bench / Audio / Stream Gates (MSVC /W4 /WX)
         run: python3 scripts/verify_abi.py --compile-pal
-      - name: Build & Verify Relocatable Win64 Zip Archive (SHA-256 + --headless-check)
+      - name: Verify Win64 staging rejection rules
+        run: python3 -m unittest discover -s tests -p test_win64_zip.py
+      - name: Build & Verify Complete Relocatable Win64 Player Zip Archive
         run: python3 scripts/package_dist.py --win64-zip
 
   verify-macos-pal:
