@@ -113,7 +113,7 @@ In 3D Edit mode, click a light or camera icon in the viewport to select the obje
 
 ### Inspect the hierarchy from an agent
 
-With Workbench running, open a second terminal at the repository root and run `pixi run ctl status` to check the connection. For a custom socket, set `MALPHAS_AI_IPC` to the same path for the client. The following JSON examples are requests to the editor bridge. Use the command palette for **Step One Frame** and **Restart from Authored Scene**.
+With Workbench running, open a second terminal at the repository root and run `pixi run ctl status` to check the connection. For a custom socket, set `MALPHAS_AI_IPC` to the same path for the client. The following JSON examples are requests to the editor bridge. Agents can step a paused Play session with `{"tool":"play_step"}` and edit sibling hierarchy or layout with `group`, `ungroup`, `reparent` (`{"tool":"reparent","entity_id":4,"parent_id":2,"keep_world":true}`), `align` (`{"tool":"align","axis":"x"}`) and `distribute` (`{"tool":"distribute","axis":"x"}`). Use the command palette for **Restart from Authored Scene**.
 
 `pixi run ctl inspect` or `{"tool":"inspect_scene"}` returns the first page in ascending entity ID order. If `next_after` is 24, request `pixi run ctl inspect --after 24` or `{"tool":"inspect_scene","after":24}`. Stop at `"next_after":null`. The optional `--limit` or `limit` accepts 1–24 rows and defaults to 24. A page may be shorter to fit IPC. Use the cursor even when IDs have gaps. Each page reads the current scene, so restart after structural edits.
 
@@ -173,7 +173,7 @@ For a spot light, set **Inner cone (deg)** below **Outer cone (deg)** between 0 
 | Open by name | Ctrl+Shift+O | Enter a basename. Escape dismisses the dialog. |
 | Reload current file | Ctrl+O | Load into a temporary world. A successful load selects the root and adds a history entry. Undo and Redo follow the scene name, saved revision, camera and lighting across Open. Save valuable edits before reloading. |
 | Play or pause | Space | Start an isolated simulation or toggle pause. Editing files is disabled during simulation. |
-| Step | Ctrl+K, Step One Frame | Advance a paused simulation by 1/60 second. |
+| Step | Ctrl+K, Step One Frame | Advance a paused simulation by 1/60 second. Also available via the agent bridge as `play_step`. |
 | Restart | Ctrl+K, Restart from Authored Scene | Stop the simulation and create a fresh copy. |
 | Stop | Stop or Escape after closing menus, help and the enlarged view | Discard the simulation and return to the original world and selection. |
 

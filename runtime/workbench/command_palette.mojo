@@ -46,7 +46,7 @@ from workbench.commands import (
     CMD_FLAG_HAS_LIGHT,
     CMD_FOCUS_SELECTED,
     CMD_LOAD_SCENE, CMD_NEW_SCENE,
-    CMD_PLAY_TOGGLE, CMD_PLAY_STOP,
+    CMD_PLAY_STEP, CMD_PLAY_TOGGLE, CMD_PLAY_STOP,
     CMD_REDO,
     CMD_SAVE_SCENE,
     CMD_SET_SIRIUS_GI,
@@ -368,7 +368,7 @@ def draw_command_palette(
             state.cmd_palette_open = 0
     if state.mode == EDITOR_MODE_PAUSED:
         if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_step", String("Step One Frame"), String("1/60 s"), ICON_PLAY):
-            state.pie_step_once = True
+            _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_STEP, CMD_SRC_HUMAN), alloc_fn, free_fn)
             state.cmd_palette_open = 0
     if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_history", String("Show Edit History"), String(""), ICON_UNDO):
         state.viewport_maximized = 0

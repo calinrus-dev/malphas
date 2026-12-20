@@ -116,6 +116,34 @@ int main(void) {
         CHECK(tick(&host, i == 0 ? &down : NULL) == 0 && !frame.request_idle_wait);
         CHECK(camera->cam_local_m[0] == x && camera->cam_local_m[2] == z);
     }
+
+    /* Issue #216: viewport matches framebuffer dimensions & aspect stays finite across 0x0 resize */
+    frame.dt_seconds = 1.0f / 60.0f;
+    frame.fb_width = 320u; frame.fb_height = 240u;
+    CHECK(tick(&host, NULL) == 0);
+    CHECK(frame.vp_x == 0u && frame.vp_y == 0u && frame.vp_w == 320u && frame.vp_h == 240u);
+    {
+        const float r0_sq = camera->view_proj[0]*camera->view_proj[0] + camera->view_proj[4]*camera->view_proj[4] + camera->view_proj[8]*camera->view_proj[8];
+        const float r1_sq = camera->view_proj[1]*camera->view_proj[1] + camera->view_proj[5]*camera->view_proj[5] + camera->view_proj[9]*camera->view_proj[9];
+        const float want = (4.0f / 3.0f) * (4.0f / 3.0f);
+        const float diff = (r1_sq / r0_sq) - want;
+        CHECK(r0_sq > 0.0f && diff > -1e-2f && diff < 1e-2f);
+    }
+    const uint32_t resizes[3][2] = { { 640u, 360u }, { 0u, 0u }, { 360u, 640u } };
+    for (unsigned r = 0; r < 3u; ++r) {
+        frame.fb_width = resizes[r][0]; frame.fb_height = resizes[r][1];
+        CHECK(tick(&host, NULL) == 0);
+        CHECK(frame.vp_x == 0u && frame.vp_y == 0u && frame.vp_w == resizes[r][0] && frame.vp_h == resizes[r][1]);
+        for (int k = 0; k < 16; ++k) CHECK(isfinite(camera->view_proj[k]));
+    }
+    {
+        const float r0_sq = camera->view_proj[0]*camera->view_proj[0] + camera->view_proj[4]*camera->view_proj[4] + camera->view_proj[8]*camera->view_proj[8];
+        const float r1_sq = camera->view_proj[1]*camera->view_proj[1] + camera->view_proj[5]*camera->view_proj[5] + camera->view_proj[9]*camera->view_proj[9];
+        const float want = (9.0f / 16.0f) * (9.0f / 16.0f);
+        const float diff = (r1_sq / r0_sq) - want;
+        CHECK(r0_sq > 0.0f && diff > -1e-2f && diff < 1e-2f);
+    }
+
     free_pages(camera, CAMERA_LIGHT_BUFFER_BYTES);
     frame.camera_gpu_ptr = 0;
     malphas_shutdown(&host);

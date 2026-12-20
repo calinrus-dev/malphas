@@ -408,12 +408,11 @@ def system_integrate_velocity_parallel[track_workers: Bool = True](
         if arch.residency != RESIDENCY_CPU_HOT or (arch.comp_mask & req_mask) != req_mask or (arch.comp_mask & excl_mask) != 0:
             continue
         var use_arr = arch.slab_ptrs_ptr != 0
-        var s_arr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))
         var cnt = Int(arch.slab_count)
         var cur = arch.head_slab_ptr
         var s_i = 0
         while (s_i < cnt) if use_arr else (cur != 0):
-            var s_addr = s_arr[unsafe_offset=s_i] if use_arr else cur
+            var s_addr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))[unsafe_offset=s_i] if use_arr else cur
             if slab_header(s_addr)[].entity_count > 0:
                 slab_scratch_ptr[unsafe_offset=n_slabs] = s_addr
                 n_slabs += 1
@@ -457,11 +456,10 @@ def query_frag_data_scale[accumulate: Bool = True](
         var arch = archetypes[unsafe_offset=Int(matches[unsafe_offset=m])]
         var n_s = Int(arch.slab_count)
         var use_arr = arch.slab_ptrs_ptr != 0
-        var s_arr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))
         var cur = arch.head_slab_ptr
         var s_i = 0
         while (s_i < n_s) if use_arr else (cur != 0):
-            var s_addr = s_arr[unsafe_offset=s_i] if use_arr else cur
+            var s_addr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))[unsafe_offset=s_i] if use_arr else cur
             var h = slab_header(s_addr)[]
             var n_ent = Int(h.entity_count)
             if n_ent > 0:
@@ -551,11 +549,10 @@ def query_heavy_transform_simd(
         var arch = archetypes[unsafe_offset=Int(matches[unsafe_offset=m])]
         var n_s = Int(arch.slab_count)
         var use_arr = arch.slab_ptrs_ptr != 0
-        var s_arr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))
         var cur = arch.head_slab_ptr
         var s_i = 0
         while (s_i < n_s) if use_arr else (cur != 0):
-            var s_addr = s_arr[unsafe_offset=s_i] if use_arr else cur
+            var s_addr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))[unsafe_offset=s_i] if use_arr else cur
             var hdr = slab_header(s_addr)
             var n_ent = Int(hdr[].entity_count)
             var full_tiles = n_ent >> 3
@@ -626,11 +623,10 @@ def query_changed_since_epoch(
         var arch = archetypes[unsafe_offset=Int(matches[unsafe_offset=m])]
         var n_s = Int(arch.slab_count)
         var use_arr = arch.slab_ptrs_ptr != 0
-        var s_arr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))
         var cur = arch.head_slab_ptr
         var s_i = 0
         while (s_i < n_s) if use_arr else (cur != 0):
-            var s_addr = s_arr[unsafe_offset=s_i] if use_arr else cur
+            var s_addr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))[unsafe_offset=s_i] if use_arr else cur
             var h = slab_header(s_addr)[]
             if h.slab_max_epoch > last_ep:
                 var n_ent = Int(h.entity_count)
@@ -668,11 +664,10 @@ def query_sparse_changed_sweep(
         var arch = archetypes[unsafe_offset=Int(matches[unsafe_offset=m])]
         var n_s = Int(arch.slab_count)
         var use_arr = arch.slab_ptrs_ptr != 0
-        var s_arr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))
         var cur = arch.head_slab_ptr
         var s_i = 0
         while (s_i < n_s) if use_arr else (cur != 0):
-            var s_addr = s_arr[unsafe_offset=s_i] if use_arr else cur
+            var s_addr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))[unsafe_offset=s_i] if use_arr else cur
             var hdr = slab_header(s_addr)
             var mask = hdr[].dirty_pos.changed_sim_mask
             if mask != 0:

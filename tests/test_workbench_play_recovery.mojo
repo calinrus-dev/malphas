@@ -1,20 +1,25 @@
 """Exercise Play failure, retry and exact recovery through the command bus."""
 
+from std.benchmark import keep
 from std.testing import assert_almost_equal, assert_equal, assert_true
 from abi.host import FrameState, VkCaps, VK_CAP_REBAR
+from audio import audio_render_block, audio_trigger_modal_impact, AUDIO_MAT_METAL
 from ecs.archetype import entity_index
 from ecs.slab import (
     slab_col_u32, COL_GPU_SLOT, COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD,
 )
 from ecs.world import ecs_get_telemetry, ecs_set_local_pos, ecs_spawn_archetype
+from math.vec import Vec3f
 from renderer.planner import DirtyXformPacket
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from ui.ui import UIPrimitive
+from workbench.ai_bridge import ai_execute_tool_json
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.commands import (
-    CMD_NEW_SCENE, CMD_PLAY_TOGGLE, CMD_PLAY_STOP, CMD_SAVE_SCENE, CMD_LOAD_SCENE, CMD_ERR_PIE_ACTIVE,
-    EditorCommand, editor_dispatch_command,
+    CMD_NEW_SCENE, CMD_PLAY_STEP, CMD_PLAY_TOGGLE, CMD_PLAY_STOP, CMD_SAVE_SCENE, CMD_LOAD_SCENE,
+    CMD_ERR_PIE_ACTIVE, CMD_UNDO, EditorCommand, editor_dispatch_command,
 )
+from workbench.hierarchy_move import tree_parent
 from workbench.state import EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, EDITOR_MODE_PAUSED, EditorWorldState
 
 
@@ -78,9 +83,118 @@ def check_play_motion() raises:
     editor_world_destroy(state, _test_free_pages)
 
 
+def _run_tool(mut s: EditorWorldState, mut f: FrameState, req: String) -> Int32:
+    var out = List[UInt8](capacity=512)
+    for _ in range(512):
+        out.append(0)
+    var rb = req.as_bytes()
+    var rc = ai_execute_tool_json(
+        s, f,
+        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(rb.unsafe_ptr())), len(rb),
+        Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(out.unsafe_ptr())), 511,
+        _test_alloc_pages, _test_free_pages,
+    )
+    keep(req)
+    keep(out)
+    return rc
+
+
+def check_issue_211_and_218() raises:
+    var state = EditorWorldState()
+    assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
+    var frame = _make_empty_frame()
+    var ui = _test_alloc_pages(16384 * 64, 64).value()
+    var prims = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(ui))
+    var ring = _test_alloc_pages(4096, 64).value()
+    frame.upload_ring_ptr = UInt64(Int(ring))
+    frame.upload_ring_capacity = 32
+    var caps = VkCaps(0, 1, 32, 0, 0, 0, 0, 0, 0, VK_CAP_REBAR, 65536)
+
+    # Built-in scene Play tick with active GPU upload ring (exercises snapshot-cloned archetypes with slab_ptrs_ptr == 0)
+    assert_true(play_command(state, frame, CMD_PLAY_TOGGLE))
+    _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    assert_true(play_command(state, frame, CMD_PLAY_STOP))
+
+    # #211.1: play_step rejected in Edit, advances exactly 1/60s in Paused without resuming
+    assert_equal(_run_tool(state, frame, String('{"tool":"play_step"}')), Int32(0))
+    assert_true(not play_command(state, frame, CMD_PLAY_STEP))
+    assert_true(play_command(state, frame, CMD_NEW_SCENE))
+    var mask = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY | COMP_VELOCITY
+    var root = state.ecs.root_entity_id
+    _ = ecs_spawn_archetype(state.ecs, _test_alloc_pages, _test_free_pages, mask, 0, root, 0.0, 0.5, 0.0, 6.0)
+    assert_true(play_command(state, frame, CMD_PLAY_TOGGLE))
+    assert_true(play_command(state, frame, CMD_PLAY_TOGGLE))
+    assert_equal(state.mode, EDITOR_MODE_PAUSED)
+    assert_equal(_run_tool(state, frame, String('{"tool":"play_step"}')), Int32(1))
+    _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    assert_equal(state.mode, EDITOR_MODE_PAUSED)
+    assert_almost_equal(state.ecs.sim_time, Float32(1.0 / 60.0), atol=1e-6)
+    assert_true(play_command(state, frame, CMD_PLAY_STOP))
+
+    # #211.2: group, ungroup, reparent, align, distribute via command bus & AI bridge
+    var a = ecs_spawn_archetype(state.ecs, _test_alloc_pages, _test_free_pages, mask, 0, root, 0.0, 1.0, 0.0)
+    var b = ecs_spawn_archetype(state.ecs, _test_alloc_pages, _test_free_pages, mask, 0, root, 2.0, 4.0, 0.0)
+    var c = ecs_spawn_archetype(state.ecs, _test_alloc_pages, _test_free_pages, mask, 0, root, 9.0, 7.0, 0.0)
+    state.selected_entity_id = a
+    state.tree_selection.clear()
+    assert_true(state.tree_selection.reserve(3, _test_alloc_pages, _test_free_pages))
+    var sel = state.tree_selection.ids()
+    sel[unsafe_offset=0] = a; sel[unsafe_offset=1] = b; sel[unsafe_offset=2] = c
+    state.tree_selection.count = 3
+    state.tree_selection.primary = a
+    state.tree_selection.primary_slot = 0
+    state.tree_selection.anchor = a
+    assert_equal(_run_tool(state, frame, String('{"tool":"distribute","axis":"x"}')), Int32(1))
+    assert_almost_equal(ecs_get_telemetry(state.ecs, b).local_x, Float32(4.5), atol=1e-4)
+    assert_equal(_run_tool(state, frame, String('{"tool":"align","axis":"y"}')), Int32(1))
+    assert_almost_equal(ecs_get_telemetry(state.ecs, c).local_y, Float32(1.0), atol=1e-4)
+    assert_equal(_run_tool(state, frame, String('{"tool":"align","axis":"w"}')), Int32(0))
+    assert_equal(_run_tool(state, frame, String('{"tool":"group"}')), Int32(1))
+    var grp = state.selected_entity_id
+    assert_equal(tree_parent(state.ecs, a), grp)
+    assert_equal(_run_tool(state, frame, String('{"tool":"ungroup"}')), Int32(1))
+    assert_equal(tree_parent(state.ecs, a), root)
+    var rep_req = String('{"tool":"reparent","entity_id":') + String(entity_index(b)) + String(',"parent_id":') + String(entity_index(a)) + String(',"keep_world":true}')
+    assert_equal(_run_tool(state, frame, rep_req), Int32(1))
+    assert_equal(tree_parent(state.ecs, b), a)
+    assert_true(play_command(state, frame, CMD_UNDO))
+    assert_equal(tree_parent(state.ecs, b), root)
+
+    # #218: Stop clears pending Play modal audio and DSP tails before idle
+    for hz in [60, 120]:
+        frame.dt_seconds = Float32(1.0) / Float32(hz)
+        assert_true(play_command(state, frame, CMD_PLAY_TOGGLE))
+        _ = audio_trigger_modal_impact(state.audio, AUDIO_MAT_METAL, Vec3f(0.0, 0.5, 0.0), Float32(0.9))
+        assert_true(state.audio.modal_rem_frames[0] > 0)
+        for _ in range(12):
+            _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+            frame.frame_index += 1
+        assert_true(play_command(state, frame, CMD_PLAY_STOP))
+        assert_equal(state.physics.storage_ptr, 0)
+        for k in range(4):
+            assert_equal(state.audio.modal_rem_frames[k], Int32(0))
+        assert_equal(state.audio.active_voice_count, UInt32(0))
+        for _ in range(4):
+            _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+            frame.frame_index += 1
+        assert_equal(frame.request_idle_wait, UInt32(1))
+        var pcm = List[Float32](capacity=256)
+        for _ in range(256): pcm.append(Float32(1.0))
+        for _ in range(4):
+            _ = audio_render_block(state.audio, Vec3f(0.0, 1.0, 3.0), 0.0, 0.0, Int(pcm.unsafe_ptr()), 128)
+            for s in range(256):
+                assert_almost_equal(pcm[s], Float32(0.0), atol=1e-7)
+        keep(pcm)
+
+    _test_free_pages(ring, 4096)
+    _test_free_pages(ui, 16384 * 64)
+    editor_world_destroy(state, _test_free_pages)
+
+
 def main() raises:
     var track = _trk_begin()
     check_play_motion()
+    check_issue_211_and_218()
     var state = EditorWorldState()
     assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages, 8), Int32(0))
     var frame = _make_empty_frame()

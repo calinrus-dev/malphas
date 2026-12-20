@@ -312,11 +312,11 @@ def dispatch_scene_command(
     if cmd.kind == CMD_SET_TRANSFORM:
         return _cmd_set_transform(state, eid, cmd, alloc_fn, free_fn)
     if cmd.kind == CMD_ALIGN or cmd.kind == CMD_DISTRIBUTE:
-        if cmd.source == CMD_SRC_HUMAN and arrange_selection(state, cmd.kind, Int(cmd.arg0), alloc_fn, free_fn):
+        if arrange_selection(state, cmd.kind, Int(cmd.arg0), alloc_fn, free_fn):
             return CommandResult.success(state.selected_entity_id)
         return CommandResult.fail()
     if cmd.kind == CMD_GROUP or cmd.kind == CMD_UNGROUP:
-        if cmd.source == CMD_SRC_HUMAN and scene_group(state, cmd.kind == CMD_UNGROUP, alloc_fn, free_fn, cmd.kind):
+        if scene_group(state, cmd.kind == CMD_UNGROUP, alloc_fn, free_fn, cmd.kind):
             return CommandResult.success(state.selected_entity_id)
         return CommandResult.fail()
     if cmd.kind == CMD_REPARENT:

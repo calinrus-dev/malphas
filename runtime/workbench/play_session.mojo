@@ -1,6 +1,6 @@
 from std.memory import OpaquePointer
 from abi.host import AllocPagesFn, FrameState, FreePagesFn, HostIoTable
-from audio import audio_trigger_modal_impact
+from audio import audio_reset_playback, audio_trigger_modal_impact
 from ecs.archetype import ENTITY_FLAG_POSITION_SYNCED, INVALID_ENTITY, entity_index, make_entity_id
 from ecs.query import sincos_tile
 from ecs.registry import MAX_COMPONENTS
@@ -392,6 +392,7 @@ def pie_stop(
         editor_set_status(state, "Stop failed. Original scene unavailable", LOG_ERR)
         return False
     physics_world_destroy(state.physics, free_fn)
+    audio_reset_playback(state.audio)
     ecs_world_destroy(state.ecs, free_fn)
     state.ecs = state.pie_authored.copy()
     state.pie_authored = EcsWorld.empty()

@@ -389,12 +389,11 @@ def ecs_propagate_waves(mut world: EcsWorld, force_all: Bool = False) -> UInt32:
         if (arch.comp_mask & non_h_req) != non_h_req or (arch.comp_mask & COMP_HIERARCHY) != 0:
             continue
         var n_slabs = Int(arch.slab_count)
-        var s_arr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))
         var cur = arch.head_slab_ptr
         var use_arr = arch.slab_ptrs_ptr != 0
         var s_idx = 0
         while (s_idx < n_slabs) if use_arr else (cur != 0):
-            var s_addr = s_arr[unsafe_offset=s_idx] if use_arr else cur
+            var s_addr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))[unsafe_offset=s_idx] if use_arr else cur
             var hdr = slab_header(s_addr)
             var mask = hdr[].dirty_pos.changed_sim_mask
             if mask != 0:
