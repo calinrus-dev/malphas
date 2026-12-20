@@ -9,18 +9,14 @@
 #include <string.h>
 
 int32_t malphas_vk_renderer_create_finish(
-    MalphasVkRenderer* r,
-    MalphasVkCaps*     caps,
-    uint32_t           width,
-    uint32_t           height,
-    const char*        shader_dir,
-    void**             out_renderer
+    MalphasVkRenderer* r, MalphasVkCaps* caps, uint32_t width, uint32_t height,
+    const char* shader_dir, const char* pak_path, void** out_renderer
 ) {
     int32_t rc = malphas_vk_create_descriptors(r);
     if (rc == 0) rc = malphas_vk_alloc_renderer_buffers(r, caps);
     if (rc == 0 && malphas_vk_create_ui_atlas(r, UI_ATLAS_DEFAULT_W, UI_ATLAS_DEFAULT_H) != 0) rc = -15;
     if (rc == 0) {
-        if (malphas_vk_mesh_pool_init(r, NULL) != 0) rc = -15;
+        if (malphas_vk_mesh_pool_init(r, pak_path) != 0) rc = -15;
         if (rc == 0 && malphas_vk_build_swapchain_resources(r, width, height) != 0) rc = -16;
     }
     if (rc == 0) rc = malphas_vk_create_pipelines(r, caps, shader_dir);
@@ -42,7 +38,7 @@ int32_t malphas_vk_renderer_create_xcb(
     if (!r) return -3;
     int32_t rc = malphas_vk_device_init_xcb(r, rt, caps, xcb_conn, xcb_window);
     if (rc != 0) { malphas_vk_renderer_destroy(r); return rc; }
-    return malphas_vk_renderer_create_finish(r, caps, width, height, shader_dir, out_renderer);
+    return malphas_vk_renderer_create_finish(r, caps, width, height, shader_dir, NULL, out_renderer);
 }
 
 int32_t malphas_vk_renderer_create_wayland(
@@ -54,19 +50,14 @@ int32_t malphas_vk_renderer_create_wayland(
     if (!r) return -3;
     int32_t rc = malphas_vk_device_init_wayland(r, rt, caps, wl_display, wl_surface);
     if (rc != 0) { malphas_vk_renderer_destroy(r); return rc; }
-    return malphas_vk_renderer_create_finish(r, caps, width, height, shader_dir, out_renderer);
+    return malphas_vk_renderer_create_finish(r, caps, width, height, shader_dir, NULL, out_renderer);
 }
 
 int32_t malphas_vk_renderer_create_headless(
     MalphasVkRuntime* rt, MalphasVkCaps* caps, uint32_t width, uint32_t height,
     const char* shader_dir, void** out_renderer
 ) {
-    if (!rt || !rt->loader_module || !rt->vk_instance || !rt->vk_physical_device) return -1;
-    MalphasVkRenderer* r = (MalphasVkRenderer*)calloc(1u, sizeof(MalphasVkRenderer));
-    if (!r) return -3;
-    int32_t rc = malphas_vk_device_init_headless(r, rt, caps);
-    if (rc != 0) { malphas_vk_renderer_destroy(r); return rc; }
-    return malphas_vk_renderer_create_finish(r, caps, width, height, shader_dir, out_renderer);
+    return malphas_vk_renderer_create_headless_pak(rt, caps, width, height, shader_dir, NULL, out_renderer);
 }
 
 int32_t malphas_vk_renderer_resize(void* renderer, uint32_t width, uint32_t height) {

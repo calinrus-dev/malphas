@@ -32,13 +32,14 @@ static int32_t malphas_vk_device_init_android(
     return malphas_vk_device_init_common(r, caps, gipa);
 }
 
-int32_t malphas_vk_renderer_create_android(
+int32_t malphas_vk_renderer_create_android_pak(
     MalphasVkRuntime* rt,
     MalphasVkCaps*    caps,
     void*             anative_window,
     uint32_t          width,
     uint32_t          height,
     const char*       shader_dir,
+    const char*       pak_path,
     void**            out_renderer
 ) {
     if (!rt || !rt->loader_module || !rt->vk_instance || !rt->vk_physical_device ||
@@ -52,7 +53,43 @@ int32_t malphas_vk_renderer_create_android(
         malphas_vk_renderer_destroy(r);
         return rc;
     }
-    return malphas_vk_renderer_create_finish(r, caps, width, height, shader_dir, out_renderer);
+    return malphas_vk_renderer_create_finish(r, caps, width, height, shader_dir, pak_path, out_renderer);
+}
+
+int32_t malphas_vk_renderer_create_android(
+    MalphasVkRuntime* rt,
+    MalphasVkCaps*    caps,
+    void*             anative_window,
+    uint32_t          width,
+    uint32_t          height,
+    const char*       shader_dir,
+    void**            out_renderer
+) {
+    return malphas_vk_renderer_create_android_pak(
+        rt, caps, anative_window, width, height, shader_dir, NULL, out_renderer
+    );
+}
+
+int32_t malphas_vk_renderer_create_headless_pak(
+    MalphasVkRuntime* rt,
+    MalphasVkCaps*    caps,
+    uint32_t          width,
+    uint32_t          height,
+    const char*       shader_dir,
+    const char*       pak_path,
+    void**            out_renderer
+) {
+    if (!rt || !rt->loader_module || !rt->vk_instance || !rt->vk_physical_device || !out_renderer) {
+        return -1;
+    }
+    MalphasVkRenderer* r = (MalphasVkRenderer*)calloc(1u, sizeof(MalphasVkRenderer));
+    if (!r) return -3;
+    int32_t rc = malphas_vk_device_init_headless(r, rt, caps);
+    if (rc != 0) {
+        malphas_vk_renderer_destroy(r);
+        return rc;
+    }
+    return malphas_vk_renderer_create_finish(r, caps, width, height, shader_dir, pak_path, out_renderer);
 }
 
 static int32_t malphas_vk_device_init_metal(
@@ -101,5 +138,5 @@ int32_t malphas_vk_renderer_create_metal(
         malphas_vk_renderer_destroy(r);
         return rc;
     }
-    return malphas_vk_renderer_create_finish(r, caps, width, height, shader_dir, out_renderer);
+    return malphas_vk_renderer_create_finish(r, caps, width, height, shader_dir, NULL, out_renderer);
 }

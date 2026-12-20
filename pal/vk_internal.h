@@ -536,7 +536,7 @@ void malphas_vk_fill_image_barrier2(
     uint32_t old_layout, uint32_t new_layout
 );
 int32_t malphas_vk_device_init_common(MalphasVkRenderer* r, MalphasVkCaps* caps, PFN_vkGetInstanceProcAddr gipa);
-int32_t malphas_vk_renderer_create_finish(MalphasVkRenderer* r, MalphasVkCaps* caps, uint32_t width, uint32_t height, const char* shader_dir, void** out_renderer);
+int32_t malphas_vk_renderer_create_finish(MalphasVkRenderer* r, MalphasVkCaps* caps, uint32_t width, uint32_t height, const char* shader_dir, const char* pak_path, void** out_renderer);
 void    malphas_vk_mesh_apply_lights(const MalphasVkRenderer* r, GpuLightEnvHeader32* env);
 void    malphas_vk_mesh_seed_pak_instances(MalphasVkRenderer* r, uint32_t fi, uint32_t* io_dirty, uint32_t* io_draw);
 uint32_t malphas_vk_find_mem_type(const VkPhysicalDeviceMemoryProperties* mp, uint32_t type_bits, VkFlags req);
