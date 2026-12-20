@@ -5,13 +5,17 @@ from std.ffi import external_call, OwnedDLHandle
 from std.sys import argv, size_of
 from std.testing import assert_almost_equal, assert_equal, assert_true
 from ecs.archetype import INVALID_ENTITY, entity_index
+from ecs.scene_refs import (
+    ROLE_MOVE, ROLE_SPIN, ecs_bind_role, ecs_ensure_authored_mesh_cid, ecs_ensure_role_bindings_cid,
+    ecs_resolve_role, ecs_set_authored_mesh, verify_scene_ref_layouts,
+)
 from ecs.slab import (
     COL_YAW, COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_WORLD,
     slab_clear_channel, slab_col_f32, slab_header,
 )
 from ecs.world import (
     EcsWorld, ecs_despawn, ecs_get_telemetry, ecs_spawn_archetype, ecs_step_simulation,
-    ecs_world_destroy, ecs_world_init,
+    ecs_world_destroy, ecs_world_init, ecs_world_snapshot_load, ecs_world_snapshot_save,
 )
 from input import INPUT_EVENT_KEY, INPUT_EVENT_KEY_UP, InputActionMap
 from systems import MoveWithInput, tick
@@ -47,6 +51,7 @@ def main() raises:
     var root = ecs_spawn_archetype(world, _alloc, _free, COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY,
                                    0, INVALID_ENTITY, 0, 0, 0)
     assert_equal(root, UInt64(1))
+    world.root_entity_id = root
     assert_equal(_mesh(world, 0, -1.35), UInt64(2))
     assert_equal(_mesh(world, 1, 1.35), UInt64(3))
     var floor = _mesh(world, 0, 0)
@@ -123,5 +128,43 @@ def main() raises:
     tick(world, keys, dt)
     assert_equal(_yaw(world, other), Float32(0))
     assert_equal(ecs_get_telemetry(world, replacement).local_x, Float32(4))
+
+    # Issue #212: explicit role bindings + AuthoredMeshRef survive catalog reordering and snapshot reload,
+    # while stale bindings never control a replacement spawned into a reused entity slot.
+    verify_scene_ref_layouts()
+    var reordered_cube = _mesh(world, 9, -2)
+    var reordered_sphere = _mesh(world, 4, 6)
+    assert_true(ecs_set_authored_mesh(world, _alloc, _free, reordered_cube, 1))
+    assert_true(ecs_set_authored_mesh(world, _alloc, _free, reordered_sphere, 2))
+    assert_true(ecs_bind_role(world, _alloc, _free, ROLE_SPIN, reordered_cube))
+    assert_true(ecs_bind_role(world, _alloc, _free, ROLE_MOVE, reordered_sphere))
+    tick(world, keys, dt)
+    assert_true(_yaw(world, reordered_cube) > Float32(0))
+    assert_true(ecs_get_telemetry(world, reordered_sphere).local_x < Float32(6))
+
+    var old_slot = entity_index(reordered_sphere)
+    assert_true(ecs_despawn(world, reordered_sphere))
+    var reused_sphere = _mesh(world, 4, 8)
+    assert_equal(entity_index(reused_sphere), old_slot)
+    assert_equal(ecs_resolve_role(world, ROLE_MOVE), INVALID_ENTITY)
+    tick(world, keys, dt)
+    assert_equal(ecs_get_telemetry(world, reused_sphere).local_x, Float32(8))
+
+    assert_true(ecs_bind_role(world, _alloc, _free, ROLE_MOVE, reused_sphere))
+    var snap = _alloc(65536, 64).value()
+    var slen = ecs_world_snapshot_save(world, UInt64(Int(snap)), 65536, True)
+    assert_true(slen > 0)
+    var reloaded = EcsWorld.empty()
+    assert_equal(ecs_world_init(reloaded, _alloc, 1, 1024, _free), Int32(0))
+    _ = ecs_ensure_authored_mesh_cid(reloaded, _alloc, _free)
+    _ = ecs_ensure_role_bindings_cid(reloaded, _alloc, _free)
+    assert_true(ecs_world_snapshot_load(reloaded, _alloc, _free, UInt64(Int(snap)), slen) > 0)
+    _free(snap, 65536)
+    assert_equal(ecs_resolve_role(reloaded, ROLE_SPIN), reordered_cube)
+    assert_equal(ecs_resolve_role(reloaded, ROLE_MOVE), reused_sphere)
+    tick(reloaded, keys, dt)
+    assert_true(ecs_get_telemetry(reloaded, reused_sphere).local_x < Float32(8))
+    ecs_world_destroy(reloaded, _free)
+
     ecs_world_destroy(world, _free)
     print("Project systems passed")

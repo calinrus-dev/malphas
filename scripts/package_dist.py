@@ -765,7 +765,15 @@ def main() -> int:
     parser.add_argument("--player-bundle", action="store_true", help="Build zero-editor zstd player shipping bundle + tarball")
     parser.add_argument("--verify-bundle", action="store_true", help="Verify extracted release and Player bundles, including C11 headers via pkg-config")
     parser.add_argument("--win64-zip", action="store_true", help="Build & verify Win64 relocatable zip bundle")
+    parser.add_argument("--project-bundle", type=Path, help="Package a project directory with the standalone zero-editor Player")
     args = parser.parse_args()
+
+    if args.project_bundle:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from package_project_player import build_project_player_bundle, verify_project_player_bundle
+        out = build_project_player_bundle(args.project_bundle, DIST_DIR / f"{args.project_bundle.resolve().name}-player")
+        verify_project_player_bundle(out)
+        return 0
 
     if args.sdk:
         build_linux_sdk_bundle()

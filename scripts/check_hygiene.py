@@ -36,9 +36,10 @@ LAYER_ALLOWED_DEPS: dict[str, frozenset[str]] = {
     "audio": frozenset({"abi", "math", "phx_audio", "audio"}),
     "renderer": frozenset({"abi", "math", "ecs", "sirius", "render_graph", "scene", "renderer"}),
     "anim_runtime": frozenset({"abi", "math", "ecs", "animation", "scene", "anim_runtime"}),
+    "sim_runtime": frozenset({"abi", "math", "ecs", "vfs", "input", "physics", "audio", "scene", "renderer", "anim_runtime", "sim_runtime"}),
     # runtime/player & runtime/workbench
-    "player": frozenset({"abi", "math", "ecs", "vfs", "input", "audio", "phx_audio", "physics", "animation", "render_graph", "ui", "sirius", "scene", "renderer", "anim_runtime", "player"}),
-    "workbench": frozenset({"abi", "math", "ecs", "vfs", "input", "audio", "phx_audio", "physics", "animation", "render_graph", "ui", "sirius", "scene", "renderer", "anim_runtime", "workbench"}),
+    "player": frozenset({"abi", "math", "ecs", "vfs", "input", "audio", "phx_audio", "physics", "animation", "render_graph", "ui", "sirius", "scene", "renderer", "anim_runtime", "sim_runtime", "player"}),
+    "workbench": frozenset({"abi", "math", "ecs", "vfs", "input", "audio", "phx_audio", "physics", "animation", "render_graph", "ui", "sirius", "scene", "renderer", "anim_runtime", "sim_runtime", "workbench"}),
 }
 
 # Tokens are split so this file never matches its own rules.

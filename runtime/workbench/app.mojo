@@ -108,6 +108,7 @@ from workbench.inspector import draw_inspector_panel
 from workbench.color_dialog import draw_color_dialog
 from workbench.profiler_overlay import draw_profiler_overlay
 from workbench.viewport_icons import draw_viewport_icons
+from workbench.mesh_sources import rebind_scene_meshes
 from workbench.project_systems import sync_project, tick_project
 from workbench.project_updates import sync_updates
 from workbench.play_session import (
@@ -449,6 +450,7 @@ def step_workbench_world(
 
     # Publish geometry before either input path can create a primitive, even on the first tick.
     if state.meshes.sync_builtin_pool(frame.gpu_telemetry_ptr):
+        _ = rebind_scene_meshes(state.ecs, state.meshes)
         state.layout_dirty = 1
     sync_project(state, frame, alloc_fn, free_fn)
     sync_updates(state, frame)

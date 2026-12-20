@@ -92,3 +92,27 @@ static void project_refresh(ProjectIo* io, const char* stage, void** active, Mal
     io->tick = tick;
     io->status = 0;
 }
+
+static int project_load_library(ProjectIo* io, const char* lib_path, void** active, MalphasHostTable* host) {
+    if (!io || !lib_path || !lib_path[0] || !active || !host) return -1;
+    io->generation += 1u;
+    io->status = -2;
+    void* next = dlopen(lib_path, RTLD_NOW | RTLD_LOCAL);
+    if (!next) {
+        fprintf(stderr, "Project library load failed: %s\n", dlerror());
+        return -1;
+    }
+    MalphasReloadFn reload;
+    int32_t (*tick)(uint64_t, uint64_t, uint32_t, uint64_t);
+    LOAD_CORE_SYM(reload, next, "malphas_reload");
+    LOAD_CORE_SYM(tick, next, "malphas_system_tick");
+    if (!reload || !tick || reload(host, host->frame_state->world_state_ptr) != 0) {
+        dlclose(next);
+        return -2;
+    }
+    if (*active) dlclose(*active);
+    *active = next;
+    io->tick = tick;
+    io->status = 0;
+    return 0;
+}

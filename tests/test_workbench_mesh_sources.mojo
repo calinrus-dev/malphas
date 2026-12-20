@@ -1,16 +1,24 @@
 """Feed two reordered catalogs to the same Workbench, without a renderer or a pack."""
 
 from std.testing import assert_equal, assert_true, assert_almost_equal
-from abi.host import FrameState, GpuTelemetry, MESH_POOL_BUILTIN, VkCaps, VK_CAP_REBAR
+from abi.host import FrameState, GpuTelemetry, HostIoTable, MESH_POOL_BUILTIN, VkCaps, VK_CAP_REBAR
 from workbench.ai_bridge import ai_execute_tool_json, ai_serialize_scene_json
 from workbench.state_fmt import ascii_contains_ci
 from ui.ui import UIPrimitive
+from ecs.archetype import INVALID_ENTITY, entity_index
+from ecs.scene_refs import ROLE_MOVE, ROLE_SPIN, ecs_get_authored_mesh, ecs_has_role_binding, ecs_resolve_role
 from ecs.world import ecs_get_telemetry, ecs_propagate_waves
 from scene.scene_components import PRIM_CUBE, PRIM_SPHERE, PRIM_PLANE
-from test_core import _buf_contains, _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
+from test_core import (
+    _buf_contains, _make_empty_frame, _mock_read_file, _mock_write_file,
+    _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end,
+)
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
-from workbench.commands import CMD_SPAWN_PRIMITIVE, CMD_REPLACE_MESH, CMD_UNDO, EditorCommand, editor_dispatch_command
-from workbench.mesh_sources import object_mesh, floor_target
+from workbench.commands import (
+    CMD_DELETE, CMD_NEW_SCENE, CMD_REPLACE_MESH,
+    CMD_SPAWN_PRIMITIVE, CMD_UNDO, EditorCommand, editor_dispatch_command,
+)
+from workbench.mesh_sources import object_mesh, floor_target, rebind_scene_meshes
 from workbench.state import EditorWorldState
 
 
@@ -162,5 +170,64 @@ def main() raises:
     assert_true(tool(state, frame, String('{"tool":"spawn_primitive","kind":"point"}')))
     assert_true(tool(state, frame, String('{"tool":"spawn_primitive","kind":"camera"}')))
     editor_world_destroy(state, _test_free_pages)
+
+    # Issue #212: save cube + sphere, reverse catalog and reopen; delete/recreate sphere in reused slot & rebind
+    var s2 = EditorWorldState()
+    assert_equal(editor_world_init(s2, _test_alloc_pages, _test_free_pages), Int32(0))
+    var f2 = _make_empty_frame()
+    var io = HostIoTable(_mock_read_file, _mock_write_file, 0, 0)
+    f2.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    assert_true(editor_dispatch_command(s2, f2, EditorCommand.make(CMD_NEW_SCENE), _test_alloc_pages, _test_free_pages).ok)
+    s2.meshes.begin_pack()
+    assert_true(s2.meshes.bind(PRIM_CUBE, 0, 3, -0.5))
+    assert_true(s2.meshes.bind(PRIM_SPHERE, 1, 3, -0.5))
+    assert_true(tool(s2, f2, String('{"tool":"spawn_primitive","kind":"cube","x":-1,"y":1,"z":0}')))
+    var cube_id = s2.selected_entity_id
+    assert_true(tool(s2, f2, String('{"tool":"bind_role","role":"spin","entity_id":') + String(entity_index(cube_id)) + '}'))
+    assert_true(tool(s2, f2, String('{"tool":"spawn_primitive","kind":"sphere","x":1,"y":1,"z":0}')))
+    var sphere_id = s2.selected_entity_id
+    assert_true(tool(s2, f2, String('{"tool":"bind_role","role":"move","entity_id":') + String(entity_index(sphere_id)) + '}'))
+    assert_equal(object_mesh(s2.ecs, cube_id), 0)
+    assert_equal(object_mesh(s2.ecs, sphere_id), 1)
+    assert_true(tool(s2, f2, String('{"tool":"save_scene","name":"stable_refs","confirm":true}')))
+
+    # Reverse catalog order (cube -> 5, sphere -> 2) and reopen saved .mscene
+    s2.meshes.begin_pack()
+    assert_true(s2.meshes.bind(PRIM_CUBE, 5, 9, -0.5))
+    assert_true(s2.meshes.bind(PRIM_SPHERE, 2, 9, -0.5))
+    assert_true(tool(s2, f2, String('{"tool":"load_scene","name":"stable_refs"}')))
+    assert_equal(object_mesh(s2.ecs, cube_id), 5)
+    assert_equal(object_mesh(s2.ecs, sphere_id), 2)
+    assert_equal(ecs_get_authored_mesh(s2.ecs, cube_id), PRIM_CUBE)
+    assert_equal(ecs_get_authored_mesh(s2.ecs, sphere_id), PRIM_SPHERE)
+    assert_equal(ecs_resolve_role(s2.ecs, ROLE_SPIN), cube_id)
+    assert_equal(ecs_resolve_role(s2.ecs, ROLE_MOVE), sphere_id)
+
+    # Delete sphere and recreate in the reused entity slot; stale binding must not resolve to replacement
+    var reused_idx = entity_index(sphere_id)
+    s2.selected_entity_id = sphere_id
+    assert_true(editor_dispatch_command(s2, f2, EditorCommand.make(CMD_DELETE), _test_alloc_pages, _test_free_pages).ok)
+    assert_true(tool(s2, f2, String('{"tool":"spawn_primitive","kind":"sphere","x":2,"y":1,"z":0}')))
+    var new_sphere = s2.selected_entity_id
+    assert_equal(entity_index(new_sphere), reused_idx)
+    assert_true(new_sphere != sphere_id)
+    assert_true(ecs_has_role_binding(s2.ecs, ROLE_MOVE))
+    assert_equal(ecs_resolve_role(s2.ecs, ROLE_MOVE), INVALID_ENTITY)
+
+    # Explicit rebinding survives save & reload (even across another catalog reorder)
+    assert_true(tool(s2, f2, String('{"tool":"bind_role","role":"move","entity_id":') + String(entity_index(new_sphere)) + '}'))
+    assert_equal(ecs_resolve_role(s2.ecs, ROLE_MOVE), new_sphere)
+    assert_true(tool(s2, f2, String('{"tool":"save_scene","name":"stable_refs","confirm":true}')))
+    s2.meshes.begin_pack()
+    assert_true(s2.meshes.bind(PRIM_CUBE, 1, 3, -0.5))
+    assert_true(s2.meshes.bind(PRIM_SPHERE, 0, 3, -0.5))
+    assert_true(tool(s2, f2, String('{"tool":"load_scene","name":"stable_refs"}')))
+    assert_equal(object_mesh(s2.ecs, cube_id), 1)
+    assert_equal(object_mesh(s2.ecs, new_sphere), 0)
+    assert_equal(ecs_resolve_role(s2.ecs, ROLE_SPIN), cube_id)
+    assert_equal(ecs_resolve_role(s2.ecs, ROLE_MOVE), new_sphere)
+    _ = rebind_scene_meshes(s2.ecs, s2.meshes)
+    _ = io.read_file_fn
+    editor_world_destroy(s2, _test_free_pages)
     assert_equal(tracker[], tracker[unsafe_offset=1])
     _trk_end(tracker)

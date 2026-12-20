@@ -2,6 +2,7 @@
 
 from abi.host import AllocPagesFn, FreePagesFn
 from ecs.archetype import INVALID_ENTITY, entity_index
+from ecs.scene_refs import ecs_get_authored_mesh, ecs_set_authored_mesh
 from ecs.slab import (
     COL_LOCAL_X, COL_LOCAL_Y, COL_LOCAL_Z, COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z,
     COL_YAW, COL_PACKED_META, COL_VEL_X, COL_VEL_Y, COL_VEL_Z, COL_DATA_0,
@@ -22,11 +23,15 @@ def replace_mesh(
     if state.mode != EDITOR_MODE_EDIT or not state.meshes.published or not state.meshes.available(kind):
         return False
     var before = object_mesh(state.ecs, eid)
+    var before_kind = ecs_get_authored_mesh(state.ecs, eid)
     var after = Int(state.meshes.slots[Int(kind) - 1])
     if before == after or not change_mesh(state.ecs, eid, after):
         return False
+    _ = ecs_set_authored_mesh(state.ecs, alloc_fn, free_fn, eid, kind)
     if not undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, 0, CMD_REPLACE_MESH):
         _ = change_mesh(state.ecs, eid, before)
+        if before_kind != 0:
+            _ = ecs_set_authored_mesh(state.ecs, alloc_fn, free_fn, eid, before_kind)
         return False
     state.layout_dirty = 1
     return True
@@ -60,7 +65,11 @@ def _cmd_duplicate_entity(mut state: EditorWorldState, src: UInt64, alloc_fn: Al
     var mat = unpack_material_id(meta_raw)
     var mesh_id = unpack_mesh_asset_id(meta_raw)
     var d0 = slab_col_f32(rec.slab_ptr, COL_DATA_0)[unsafe_offset=r] if (hdr.comp_mask & COMP_DATA) != 0 else Float32(0.0)
-    return ecs_spawn_archetype(
+    var clone = ecs_spawn_archetype(
         state.ecs, alloc_fn, free_fn, arch.comp_mask, arch.prefab_pair, parent,
         lx + Float32(0.65), ly, lz, vx, vy, vz, sx, sy, sz, yaw, mat, d0, mesh_id,
     )
+    var authored = ecs_get_authored_mesh(state.ecs, src)
+    if clone != INVALID_ENTITY and authored != 0:
+        _ = ecs_set_authored_mesh(state.ecs, alloc_fn, free_fn, clone, authored)
+    return clone

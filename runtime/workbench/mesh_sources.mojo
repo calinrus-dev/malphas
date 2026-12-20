@@ -2,7 +2,8 @@
 
 from std.utils import StaticTuple
 from abi.host import GpuTelemetry, MESH_POOL_BUILTIN
-from ecs.archetype import entity_index
+from ecs.archetype import entity_index, make_entity_id
+from ecs.scene_refs import ecs_get_authored_mesh
 from ecs.slab import (
     COL_PACKED_META, COL_SCALE_Y, DIRTY_CH_XFORM, DIRTY_CH_RENDER, DIRTY_CH_EDITOR,
     slab_col_f32, slab_col_u32, slab_header, slab_has_col, slab_mark_row_epoch, unpack_mesh_asset_id,
@@ -130,3 +131,22 @@ def floor_target(src: MeshSources, world: EcsWorld, eid: UInt64, mut y: Float32)
             y = t.local_y - t.world_y - src.bottoms[i] * sy
             return abs(y) < 1e20
     return False
+
+
+def rebind_scene_meshes(mut world: EcsWorld, src: MeshSources) -> Int:
+    """Remap every live AuthoredMeshRef entity's raw mesh slot to the active catalog order."""
+    guard src.published else:
+        return 0
+    var remapped = 0
+    var ents = world.entities()
+    for idx in range(1, Int(world.max_entities)):
+        var rec = ents[unsafe_offset=idx]
+        if not rec.is_alive():
+            continue
+        var eid = make_entity_id(UInt32(idx), rec.generation)
+        var kind = ecs_get_authored_mesh(world, eid)
+        if kind >= PRIM_CUBE and kind <= PRIM_PLANE and src.available(kind):
+            var want = Int(src.slots[Int(kind) - 1])
+            if object_mesh(world, eid) != want and change_mesh(world, eid, want):
+                remapped += 1
+    return remapped

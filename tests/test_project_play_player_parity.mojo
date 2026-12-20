@@ -1,0 +1,304 @@
+"""Issue #213: Exact fixed-step parity between Workbench Play and standalone Player."""
+
+from std.benchmark import keep
+from std.ffi import external_call
+from std.memory import OpaquePointer
+from std.sys import argv
+from std.testing import assert_almost_equal, assert_equal, assert_true
+from std.utils import StaticTuple
+from abi.host import (
+    EVENT_KEY, EVENT_KEY_UP, FRAME_FLAG_PROJECT, MALPHAS_ABI_VERSION,
+    VK_CAP_REBAR, FrameState, HostIoTable, HostTable, InputEvent, VkCaps,
+)
+from audio import MalphasAudioWorld, audio_render_block
+from ecs.archetype import entity_index
+from ecs.scene_refs import ROLE_MOVE, ROLE_SPIN, ecs_bind_role, ecs_resolve_role, ecs_set_authored_mesh
+from ecs.slab import (
+    COL_YAW, COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD,
+    slab_col_f32,
+)
+from ecs.world import EcsWorld, ecs_get_telemetry, ecs_get_typed, ecs_set_typed, ecs_spawn_archetype
+from math.vec import Vec3f
+from player.entry_player import PlayerWorldState, malphas_init, malphas_shutdown, malphas_tick
+from scene.scene_components import PRIM_CUBE, PRIM_SPHERE, SceneAnimator, rhi_register_scene_components
+from sim_runtime import ProjectIo
+from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
+from ui.ui import UIPrimitive
+from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
+from workbench.commands import (
+    CMD_NEW_SCENE, CMD_PLAY_STOP, CMD_PLAY_TOGGLE,
+    EditorCommand, editor_dispatch_command,
+)
+from workbench.play_session import scene_save_mscene_path
+from workbench.state import EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, EditorWorldState
+
+
+def _posix_read_file(
+    path: Pointer[UInt8, ImmAnyOrigin],
+    out_buf: OpaquePointer[MutUntrackedOrigin],
+    cap: UInt64,
+    out_size: Pointer[UInt64, MutUntrackedOrigin],
+) abi("C") -> Int32:
+    var mode = String("rb\0")
+    var fp = external_call["fopen", Int](path, mode.as_bytes().unsafe_ptr())
+    keep(mode)
+    if fp == 0:
+        out_size[] = 0
+        return -1
+    _ = external_call["fseek", Int32](fp, Int64(0), Int32(2))
+    var sz = external_call["ftell", Int64](fp)
+    _ = external_call["fseek", Int32](fp, Int64(0), Int32(0))
+    if sz < 0 or UInt64(sz) > cap:
+        _ = external_call["fclose", Int32](fp)
+        out_size[] = 0
+        return -2
+    var rd = external_call["fread", UInt64](out_buf, UInt64(1), UInt64(sz), fp)
+    _ = external_call["fclose", Int32](fp)
+    out_size[] = rd
+    return 0 if rd == UInt64(sz) else -3
+
+
+def _posix_write_file(
+    path: Pointer[UInt8, ImmAnyOrigin],
+    buf: OpaquePointer[ImmAnyOrigin],
+    size: UInt64,
+    flags: UInt32,
+) abi("C") -> Int32:
+    var mode = String("wb\0")
+    var fp = external_call["fopen", Int](path, mode.as_bytes().unsafe_ptr())
+    keep(mode)
+    if fp == 0:
+        return -1
+    var wr = external_call["fwrite", UInt64](buf, UInt64(1), size, fp)
+    _ = external_call["fclose", Int32](fp)
+    return 0 if wr == size else -2
+
+
+comptime JobItemFn = def(UInt64, UInt32, UInt32, UInt32) thin abi("C") -> None
+
+
+def _dummy_dispatch(fn_ptr: UInt64, ctx: UInt64, count: UInt32, grain: UInt32) abi("C"):
+    if fn_ptr != 0 and count > 0:
+        var addr = fn_ptr
+        var job = Pointer(to=addr).unsafe_bitcast[JobItemFn]()[]
+        job(ctx, 0, count, 0)
+
+
+def _dummy_reg_schema(ptr: OpaquePointer[ImmAnyOrigin], count: UInt32) abi("C") -> Int32:
+    return Int32(count)
+
+
+def _dummy_log(level: UInt32, msg: Pointer[UInt8, ImmAnyOrigin], length: UInt32) abi("C"):
+    pass
+
+
+def _yaw(world: EcsWorld, eid: UInt64) -> Float32:
+    var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
+    return slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=Int(rec.row_in_slab)]
+
+
+def _assert_zero_pcm(mut world_audio: MalphasAudioWorld) raises:
+    for k in range(4):
+        assert_equal(world_audio.modal_rem_frames[k], Int32(0))
+    assert_equal(world_audio.active_voice_count, UInt32(0))
+    var pcm = List[Float32](capacity=256)
+    for _ in range(256):
+        pcm.append(Float32(1.0))
+    for _ in range(4):
+        _ = audio_render_block(world_audio, Vec3f(0.0, 1.0, 3.0), 0.0, 0.0, Int(pcm.unsafe_ptr()), 128)
+        for s in range(256):
+            assert_almost_equal(pcm[s], Float32(0.0), atol=1e-7)
+    keep(pcm)
+
+
+def main() raises:
+    var tracker = _trk_begin()
+    var proj_dir = String(argv()[1])
+    var proj_cstr = proj_dir + String("\0")
+    var scene_cstr = proj_dir + String("/main.mscene\0")
+    var sys_path = String(argv()[2]) + String("\0")
+    var sym_name = String("malphas_system_tick\0")
+    var dl_handle = external_call["dlopen", Int](sys_path.as_bytes().unsafe_ptr(), Int32(2))
+    assert_true(dl_handle != 0)
+    var tick_addr = UInt64(external_call["dlsym", Int](dl_handle, sym_name.as_bytes().unsafe_ptr()))
+    keep(sys_path); keep(sym_name)
+    assert_true(tick_addr != 0)
+
+    var io_base = HostIoTable(_posix_read_file, _posix_write_file, 0, 0)
+    var pio = ProjectIo(
+        io_base,
+        UInt64(Int(proj_cstr.as_bytes().unsafe_ptr())),
+        tick_addr,
+        1,
+        0,
+        StaticTuple[UInt8, 80](fill=0),
+    )
+
+    # Author a shared project main.mscene containing:
+    # - Cube bound to ROLE_SPIN
+    # - Sphere bound to ROLE_MOVE + SceneAnimator(clip_idx=2)
+    # - Dynamic box at Y=0.75 with COMP_VELOCITY so it falls onto the ground plane & triggers modal impact audio
+    var author = EditorWorldState()
+    assert_equal(editor_world_init(author, _test_alloc_pages, _test_free_pages), Int32(0))
+    var af = _make_empty_frame()
+    af.io_table_ptr = UInt64(Int(Pointer(to=io_base)))
+    assert_true(editor_dispatch_command(author, af, EditorCommand.make(CMD_NEW_SCENE), _test_alloc_pages, _test_free_pages).ok)
+    var root = author.ecs.root_entity_id
+    var static_mask = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
+    var dyn_mask = static_mask | COMP_VELOCITY
+    var cube = ecs_spawn_archetype(author.ecs, _test_alloc_pages, _test_free_pages, static_mask, 0, root, -1.5, 0.6, 0.0, mesh_asset_id=0)
+    var sphere = ecs_spawn_archetype(author.ecs, _test_alloc_pages, _test_free_pages, static_mask, 0, root, 1.5, 0.6, 0.0, mesh_asset_id=1)
+    var dropper = ecs_spawn_archetype(author.ecs, _test_alloc_pages, _test_free_pages, dyn_mask, 0, root, 0.0, 0.72, 0.0, 0.0, -2.5, 0.0, mesh_asset_id=0)
+    assert_true(ecs_set_authored_mesh(author.ecs, _test_alloc_pages, _test_free_pages, cube, PRIM_CUBE))
+    assert_true(ecs_set_authored_mesh(author.ecs, _test_alloc_pages, _test_free_pages, sphere, PRIM_SPHERE))
+    assert_true(ecs_bind_role(author.ecs, _test_alloc_pages, _test_free_pages, ROLE_SPIN, cube))
+    assert_true(ecs_bind_role(author.ecs, _test_alloc_pages, _test_free_pages, ROLE_MOVE, sphere))
+    var sc_cids = rhi_register_scene_components(author.ecs, _test_alloc_pages, _test_free_pages)
+    var anim = SceneAnimator.default()
+    anim.clip_index = 2
+    assert_true(ecs_set_typed[SceneAnimator](author.ecs, _test_alloc_pages, _test_free_pages, sphere, sc_cids.animator_cid, anim))
+    assert_equal(
+        scene_save_mscene_path(
+            author, af, _test_alloc_pages, _test_free_pages,
+            Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(scene_cstr.as_bytes().unsafe_ptr())),
+        ),
+        Int32(0),
+    )
+    editor_world_destroy(author, _test_free_pages)
+
+    # --- RUN A: Workbench Play ---
+    var wb = EditorWorldState()
+    assert_equal(editor_world_init(wb, _test_alloc_pages, _test_free_pages), Int32(0))
+    var wf = _make_empty_frame()
+    wf.dt_seconds = Float32(1.0 / 60.0)
+    wf.io_table_ptr = UInt64(Int(Pointer(to=pio)))
+    wf.frame_flags = FRAME_FLAG_PROJECT
+    var ui_mem = _test_alloc_pages(16384 * 64, 64).value()
+    var prims = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(ui_mem))
+    var caps = VkCaps(0, 1, 32, 0, 0, 0, 0, 0, 0, VK_CAP_REBAR, 65536)
+
+    # Frame 0 opens project via sync_project; then enter Play.
+    _ = step_workbench_world(wb, wf, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    wf.frame_index += 1
+    assert_true(editor_dispatch_command(wb, wf, EditorCommand.make(CMD_PLAY_TOGGLE), _test_alloc_pages, _test_free_pages).ok)
+    assert_equal(wb.mode, EDITOR_MODE_PLAY)
+
+    var wb_yaw = List[Float32]()
+    var wb_sx = List[Float32]()
+    var wb_sz = List[Float32]()
+    var wb_dy = List[Float32]()
+    var wb_contacts = List[UInt32]()
+    var wb_modal = List[Int32]()
+    var wb_clip = List[UInt32]()
+    var wb_had_impact = False
+
+    for step in range(30):
+        var evs = List[InputEvent]()
+        if step == 0:
+            evs.append(InputEvent(EVENT_KEY, UInt32(ord("W")), 0.0, 0.0))
+            evs.append(InputEvent(EVENT_KEY, UInt32(ord("D")), 0.0, 0.0))
+        elif step == 20:
+            evs.append(InputEvent(EVENT_KEY_UP, UInt32(ord("W")), 0.0, 0.0))
+            evs.append(InputEvent(EVENT_KEY_UP, UInt32(ord("D")), 0.0, 0.0))
+            evs.append(InputEvent(EVENT_KEY, UInt32(ord("A")), 0.0, 0.0))
+        wf.input_count = UInt32(len(evs))
+        wf.input_events_ptr = UInt64(Int(evs.unsafe_ptr())) if len(evs) > 0 else 0
+        wf.dt_seconds = Float32(1.0 / 60.0)
+        _ = step_workbench_world(wb, wf, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+        keep(evs)
+        wf.frame_index += 1
+        if wb.physics.stats.contact_count > 0:
+            wb_had_impact = True
+        if step == 10 or step == 20 or step == 29:
+            wb_yaw.append(_yaw(wb.ecs, cube))
+            var sp = ecs_get_telemetry(wb.ecs, sphere)
+            wb_sx.append(sp.world_x); wb_sz.append(sp.world_z)
+            wb_dy.append(ecs_get_telemetry(wb.ecs, dropper).world_y)
+            wb_contacts.append(wb.physics.stats.contact_count)
+            wb_modal.append(wb.audio.modal_rem_frames[0] + wb.audio.modal_rem_frames[1])
+            var a_out = SceneAnimator.default()
+            var a_cid = rhi_register_scene_components(wb.ecs, _test_alloc_pages, _test_free_pages).animator_cid
+            assert_true(ecs_get_typed[SceneAnimator](wb.ecs, sphere, a_cid, a_out))
+            wb_clip.append(a_out.clip_index)
+
+    assert_true(wb_had_impact)
+    assert_true(wb_modal[len(wb_modal) - 1] > 0)
+    # Stop Workbench Play: exact authored state & zero retained voices
+    assert_true(editor_dispatch_command(wb, wf, EditorCommand.make(CMD_PLAY_STOP), _test_alloc_pages, _test_free_pages).ok)
+    assert_equal(wb.mode, EDITOR_MODE_EDIT)
+    assert_almost_equal(_yaw(wb.ecs, cube), Float32(0.0), atol=1e-6)
+    assert_almost_equal(ecs_get_telemetry(wb.ecs, sphere).local_x, Float32(1.5), atol=1e-6)
+    assert_almost_equal(ecs_get_telemetry(wb.ecs, dropper).local_y, Float32(0.72), atol=1e-6)
+    _assert_zero_pcm(wb.audio)
+    _test_free_pages(ui_mem, 16384 * 64)
+    editor_world_destroy(wb, _test_free_pages)
+
+    # --- RUN B: Standalone Player ---
+    var pf = _make_empty_frame()
+    pf.fb_width = 1280; pf.fb_height = 720
+    pf.dt_seconds = Float32(1.0 / 60.0)
+    pf.io_table_ptr = UInt64(Int(Pointer(to=pio)))
+    pf.frame_flags = FRAME_FLAG_PROJECT
+    var host = HostTable(
+        MALPHAS_ABI_VERSION, 2, _test_alloc_pages, _test_free_pages,
+        _dummy_dispatch, _dummy_reg_schema, _dummy_log,
+        Pointer[VkCaps, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=caps))),
+        Pointer[FrameState, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=pf))),
+    )
+    var hptr = Pointer[HostTable, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=host)))
+    assert_equal(malphas_init(hptr), Int32(0))
+    var wp = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(pf.world_state_ptr))
+    assert_equal(wp[].project_mode, UInt32(1))
+    assert_equal(ecs_resolve_role(wp[].ecs, ROLE_SPIN), cube)
+    assert_equal(ecs_resolve_role(wp[].ecs, ROLE_MOVE), sphere)
+
+    var sample_idx = 0
+    for step in range(30):
+        var evs = List[InputEvent]()
+        if step == 0:
+            evs.append(InputEvent(EVENT_KEY, UInt32(ord("W")), 0.0, 0.0))
+            evs.append(InputEvent(EVENT_KEY, UInt32(ord("D")), 0.0, 0.0))
+        elif step == 20:
+            evs.append(InputEvent(EVENT_KEY_UP, UInt32(ord("W")), 0.0, 0.0))
+            evs.append(InputEvent(EVENT_KEY_UP, UInt32(ord("D")), 0.0, 0.0))
+            evs.append(InputEvent(EVENT_KEY, UInt32(ord("A")), 0.0, 0.0))
+        pf.input_count = UInt32(len(evs))
+        pf.input_events_ptr = UInt64(Int(evs.unsafe_ptr())) if len(evs) > 0 else 0
+        pf.dt_seconds = Float32(1.0 / 60.0)
+        assert_equal(malphas_tick(hptr), Int32(0))
+        keep(evs)
+        pf.frame_index += 1
+        if step == 10 or step == 20 or step == 29:
+            assert_almost_equal(_yaw(wp[].ecs, cube), wb_yaw[sample_idx], atol=1e-5)
+            var sp = ecs_get_telemetry(wp[].ecs, sphere)
+            assert_almost_equal(sp.world_x, wb_sx[sample_idx], atol=1e-5)
+            assert_almost_equal(sp.world_z, wb_sz[sample_idx], atol=1e-5)
+            assert_almost_equal(ecs_get_telemetry(wp[].ecs, dropper).world_y, wb_dy[sample_idx], atol=1e-5)
+            assert_equal(wp[].physics.stats.contact_count, wb_contacts[sample_idx])
+            assert_equal(wp[].audio.modal_rem_frames[0] + wp[].audio.modal_rem_frames[1], wb_modal[sample_idx])
+            var a_out = SceneAnimator.default()
+            var a_cid = rhi_register_scene_components(wp[].ecs, _test_alloc_pages, _test_free_pages).animator_cid
+            assert_true(ecs_get_typed[SceneAnimator](wp[].ecs, sphere, a_cid, a_out))
+            assert_equal(a_out.clip_index, wb_clip[sample_idx])
+            sample_idx += 1
+
+    # Restart Player via R key (paused on restart tick with dt=0 -> original authored state + zero audio voices)
+    var rev = List[InputEvent]()
+    rev.append(InputEvent(EVENT_KEY, UInt32(ord("R")), 0.0, 0.0))
+    pf.input_count = 1
+    pf.input_events_ptr = UInt64(Int(rev.unsafe_ptr()))
+    pf.dt_seconds = 0.0
+    assert_equal(malphas_tick(hptr), Int32(0))
+    keep(rev)
+    assert_almost_equal(_yaw(wp[].ecs, cube), Float32(0.0), atol=1e-6)
+    assert_almost_equal(ecs_get_telemetry(wp[].ecs, sphere).local_x, Float32(1.5), atol=1e-6)
+    assert_almost_equal(ecs_get_telemetry(wp[].ecs, dropper).local_y, Float32(0.72), atol=1e-6)
+    _assert_zero_pcm(wp[].audio)
+
+    malphas_shutdown(hptr)
+    assert_equal(pf.world_state_ptr, UInt64(0))
+    keep(proj_cstr); keep(scene_cstr); keep(pio); keep(io_base); keep(host); keep(caps); keep(pf)
+    _ = external_call["dlclose", Int32](dl_handle)
+    assert_equal(tracker[], tracker[unsafe_offset=1])
+    _trk_end(tracker)
+    print("PASS PLAY/PLAYER PARITY | transforms, animation, collisions, modal audio & clean restart match 100%")

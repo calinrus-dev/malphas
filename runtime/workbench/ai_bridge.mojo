@@ -7,6 +7,7 @@ from abi.host import (
     AiBridgeTable, AiStatus, AllocPagesFn, FrameState, FreePagesFn,
 )
 from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
+from ecs.scene_refs import ecs_role_hash_bytes
 from ecs.slab import (
     COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z, COMP_DISABLED, COMP_PREFAB, COMP_RENDER,
     slab_col_f32, slab_has_col, slab_header,
@@ -33,7 +34,7 @@ from workbench.commands import (
     CMD_FLAG_HAS_ACCENT, CMD_FLAG_HAS_LIGHT, CMD_FLAG_HAS_SCALE,
     CMD_FLAG_HAS_X, CMD_FLAG_HAS_Y, CMD_FLAG_HAS_YAW, CMD_FLAG_HAS_Z,
     CMD_FOCUS_SELECTED, CMD_LOAD_SCENE, CMD_NEW_SCENE, CMD_OPEN_PROJECT, CMD_SAVE_SCENE,
-    CMD_ALIGN, CMD_DISTRIBUTE, CMD_GROUP, CMD_UNGROUP, CMD_REPARENT,
+    CMD_ALIGN, CMD_BIND_ROLE, CMD_DISTRIBUTE, CMD_GROUP, CMD_UNGROUP, CMD_REPARENT,
     CMD_PLAY_STEP, CMD_PLAY_STOP, CMD_PLAY_TOGGLE, CMD_REDO, CMD_UNDO,
     CMD_SET_ANIM, CMD_SET_CAMERA, CMD_SET_COLOR, CMD_SET_FIELD_F32, CMD_SET_SELECTION,
     CMD_SET_SIRIUS_GI, CMD_SET_THEME, CMD_SET_TRANSFORM, CMD_SET_VIEW_MODE, CMD_SET_VISIBILITY,
@@ -606,6 +607,15 @@ def ai_execute_tool_json(
         var kw = parse_opt_bool_arg(req_ptr, req_len, "keep_world", False)
         known = par != INVALID_ENTITY and kw >= 0
         cmd.arg0 = UInt32(par & 0xFFFFFFFF); cmd.arg1 = UInt32(par >> 32); cmd.flags = UInt8(1 if kw == 1 else 0)
+    elif _bytes_eq(tim, tlen, "bind_role"):
+        cmd.kind = CMD_BIND_ROLE; cmd.entity_id = target
+        var rbuf = StaticTuple[UInt8, 32](fill=0)
+        var rp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=rbuf)))
+        var rlen = _json_get_str(req_ptr, req_len, "role", rp, 32, unique=True)
+        known = rlen > 0 and target != INVALID_ENTITY
+        var rh = ecs_role_hash_bytes(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(rp)), rlen) if rlen > 0 else UInt64(0)
+        cmd.arg0 = UInt32(rh & 0xFFFFFFFF); cmd.arg1 = UInt32(rh >> 32)
+        keep(rbuf)
     elif _bytes_eq(tim, tlen, "open_project") and state.file_mode == 0:
         cmd.kind = CMD_OPEN_PROJECT
         var path = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.project_request)))

@@ -320,6 +320,7 @@ int main(int argc, char** argv) {
     ProjectIo project = {0};
     int updates_fd = -1;
     const char* stage = NULL;
+    const char* systems_lib = NULL;
     void* systems = NULL;
 #endif
     const char* core_lib = NULL;
@@ -335,6 +336,7 @@ int main(int argc, char** argv) {
         else if (strcmp(argv[i], "--project") == 0 && i + 1 < argc) project.root = argv[++i];
         else if (strcmp(argv[i], "--updates-fd") == 0 && i + 1 < argc) updates_fd = atoi(argv[++i]);
         else if (strcmp(argv[i], "--systems-stage") == 0 && i + 1 < argc) stage = argv[++i];
+        else if (strcmp(argv[i], "--systems-lib") == 0 && i + 1 < argc) systems_lib = argv[++i];
 #endif
         else if (strcmp(argv[i], "--pak") == 0 && i + 1 < argc) pak_path = argv[++i];
         else if (strcmp(argv[i], "--max-frames") == 0 && i + 1 < argc) max_frames = (uint32_t)strtoul(argv[++i], NULL, 10);
@@ -429,7 +431,16 @@ int main(int argc, char** argv) {
         frame.dt_seconds = 1.0f / 60.0f;
         frame.fb_width = req_w;
         frame.fb_height = req_h;
-        if (!frame.world_state_ptr || core.tick_fn(&host) != 0) result = 3;
+#if defined(__linux__)
+        if (project.root) {
+            if (systems_lib && project_load_library(&project, systems_lib, &systems, &host) != 0) result = 4;
+            else if (stage) project_refresh(&project, stage, &systems, &host);
+            project.base = io_table;
+            frame.io_table_ptr = (uint64_t)(uintptr_t)&project;
+            frame.frame_flags |= MALPHAS_FRAME_FLAG_PROJECT;
+        }
+#endif
+        if (!result && (!frame.world_state_ptr || core.tick_fn(&host) != 0)) result = 3;
         if (!result) {
             frame.frame_flags |= MALPHAS_FRAME_FLAG_CLOSE_REQUEST;
             if (core.tick_fn(&host) != 0 || (frame.frame_flags & MALPHAS_FRAME_FLAG_CLOSE_REQUEST) ||
@@ -438,6 +449,10 @@ int main(int argc, char** argv) {
                 result = 5;
             }
         }
+#if defined(__linux__)
+        frame.io_table_ptr = (uint64_t)(uintptr_t)&io_table;
+        frame.frame_flags &= ~MALPHAS_FRAME_FLAG_PROJECT;
+#endif
         goto shutdown;
     }
 #if defined(__linux__)
@@ -637,12 +652,13 @@ int main(int argc, char** argv) {
             frame.ui_primitive_capacity = malphas_vk_renderer_ui_capacity(vk_renderer);
             frame.dirty_packet_count    = 0u;
 
-            if (project.root && stage) {
+            if (project.root && (stage || systems_lib)) {
                 if (updates_fd >= 0) {
                     project_receive(&project, &updates_fd);
                     frame.frame_flags |= PROJECT_UPDATES_FLAG;
                 }
-                if (frame.request_idle_wait || frame.frame_index % 12u == 0) project_refresh(&project, stage, &systems, &host);
+                if (systems_lib && !systems) (void)project_load_library(&project, systems_lib, &systems, &host);
+                else if (stage && (frame.request_idle_wait || frame.frame_index % 12u == 0)) project_refresh(&project, stage, &systems, &host);
                 project.base = io_table;
                 frame.io_table_ptr = (uint64_t)(uintptr_t)&project;
                 frame.frame_flags |= MALPHAS_FRAME_FLAG_PROJECT;
