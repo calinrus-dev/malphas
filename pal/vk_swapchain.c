@@ -310,13 +310,19 @@ void malphas_vk_fill_dirty_packet(
     pkt->entity_id         = entity_id;
 }
 
-void malphas_vk_write_ppm(const char* path, const uint8_t* px, uint32_t w, uint32_t h, int32_t fmt) {
+int32_t malphas_vk_write_ppm(const char* path, const uint8_t* px, uint32_t w, uint32_t h, int32_t fmt) {
+    if (!path || !path[0] || !px || w == 0u || h == 0u) return -1;
     FILE* f = fopen(path, "wb");
-    if (!f) return;
-    fprintf(f, "P6\n%u %u\n255\n", w, h);
+    if (!f) {
+        fprintf(stderr, "error: failed to open screenshot '%s'\n", path);
+        return -2;
+    }
+    int32_t rc = 0;
+    if (fprintf(f, "P6\n%u %u\n255\n", w, h) < 0) rc = -3;
     const int is_bgra = (fmt == VK_FORMAT_B8G8R8A8_UNORM || fmt == VK_FORMAT_B8G8R8A8_SRGB);
-    uint8_t* row = (uint8_t*)malloc((size_t)w * 3u);
-    if (row) {
+    uint8_t* row = rc == 0 ? (uint8_t*)malloc((size_t)w * 3u) : NULL;
+    if (rc == 0 && !row) rc = -4;
+    if (rc == 0) {
         for (uint32_t y = 0; y < h; ++y) {
             const uint8_t* src = px + (size_t)y * (size_t)w * 4u;
             for (uint32_t x = 0; x < w; ++x) {
@@ -330,9 +336,15 @@ void malphas_vk_write_ppm(const char* path, const uint8_t* px, uint32_t w, uint3
                     row[x * 3u + 2u] = src[x * 4u + 2u];
                 }
             }
-            fwrite(row, 1u, (size_t)w * 3u, f);
+            if (fwrite(row, 1u, (size_t)w * 3u, f) != (size_t)w * 3u) { rc = -5; break; }
         }
-        free(row);
     }
-    fclose(f);
+    free(row);
+    if (rc == 0 && fflush(f) != 0) rc = -6;
+    if (fclose(f) != 0 && rc == 0) rc = -7;
+    if (rc != 0) {
+        (void)remove(path);
+        fprintf(stderr, "error: failed to write screenshot '%s' (rc=%d)\n", path, rc);
+    }
+    return rc;
 }

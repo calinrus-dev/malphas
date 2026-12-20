@@ -544,5 +544,5 @@ void     malphas_vk_make_camera_view_proj(float aspect, float eye_x, float eye_y
 void     malphas_vk_begin_surfaces(MalphasVkRenderer* r, uint32_t fi);
 uint32_t malphas_vk_surface_flags(const MalphasVkRenderer* r, uint32_t fi);
 void     malphas_vk_fill_dirty_packet(DirtyXformPacket* pkt, float tx, float ty, float tz, float sx, float sy, float sz, float yaw_rad, uint32_t gpu_slot, uint32_t entity_id);
-void     malphas_vk_write_ppm(const char* path, const uint8_t* px, uint32_t w, uint32_t h, int32_t fmt);
+int32_t  malphas_vk_write_ppm(const char* path, const uint8_t* px, uint32_t w, uint32_t h, int32_t fmt);
 #endif /* MALPHAS_VK_INTERNAL_H */

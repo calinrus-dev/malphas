@@ -368,14 +368,14 @@ def build_release_bundle() -> tuple[Path, Path]:
             shutil.copy2(src_c, stage / "share" / "malphas" / "cross" / dst_name)
             cross_included.append(dst_name)
 
-    # Relocatable POSIX launchers
+    # Relocatable POSIX launchers (preserve caller CWD so user documents never write into share/malphas)
     for mode, lib_name in (("editor", f"libmalphas_editor{lib_ext}"), ("player", f"libmalphas_player{lib_ext}")):
         launcher = stage / "bin" / f"malphas-{mode}"
         launcher.write_text(
             "#!/usr/bin/env sh\n"
             "set -eu\n"
             'ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"\n'
-            'cd "$ROOT/share/malphas"\n'
+            'export MALPHAS_RESOURCE_DIR="$ROOT/share/malphas"\n'
             f'exec "$ROOT/libexec/malphas_pal" \\\n'
             f'  --core "$ROOT/lib/{lib_name}" \\\n'
             '  --shaders "$ROOT/share/malphas/shaders" \\\n'
@@ -529,7 +529,7 @@ def build_player_shipping_bundle() -> tuple[Path, Path]:
         '  fi\n'
         '  mv -f "$TMP_PAK" "$PAK"\n'
         'fi\n'
-        'cd "$ROOT/share/malphas"\n'
+        'export MALPHAS_RESOURCE_DIR="$ROOT/share/malphas"\n'
         f'exec "$ROOT/libexec/malphas_pal" \\\n'
         f'  --core "$ROOT/lib/libmalphas_player{lib_ext}" \\\n'
         '  --shaders "$ROOT/share/malphas/shaders" \\\n'
@@ -581,15 +581,48 @@ def build_player_shipping_bundle() -> tuple[Path, Path]:
     return stage, tar_path
 
 
+def _isolated_env(tmp: Path) -> dict[str, str]:
+    """Minimal environment stripped of Pixi/Conda/compiler build-tree paths."""
+    base_path = "/usr/bin:/bin" if platform.system() == "Linux" else os.environ["PATH"]
+    return {"PATH": base_path, "XDG_CACHE_HOME": str(tmp / "cache"), "HOME": str(tmp)}
+
+
+def _check_linux_bundle_linkage(root: Path) -> None:
+    """Reject build-tree RPATH/RUNPATH or non-system NEEDED entries across all packaged Linux ELF binaries."""
+    if platform.system() != "Linux":
+        return
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from build_core import check_linux_linkage
+
+    bins = [root / "libexec" / "malphas_pal", *sorted((root / "lib").glob("*.so"))]
+    for binary in bins:
+        if binary.is_file():
+            check_linux_linkage(binary)
+
+
 def _verify_player_boot(root: Path, tmp: Path) -> None:
     """Exercise the shipped launcher without relying on the build environment or a display."""
-    env = {"PATH": os.environ["PATH"], "XDG_CACHE_HOME": str(tmp / "cache"), "HOME": str(tmp)}
+    env = _isolated_env(tmp)
     cmd = [str(root / "bin" / "malphas-player"), "--check-player"]
     res = subprocess.run(cmd, cwd=tmp, env=env, text=True, stdout=subprocess.PIPE, timeout=60, check=True)
     if "PASS PLAYER | init tick shutdown" not in res.stdout.splitlines():
         raise RuntimeError("The launcher did not complete the Player lifecycle")
     print("PASS PLAYER | init tick shutdown")
     subprocess.run([cmd[0], "--headless-check"], cwd=tmp, env=env, timeout=60, check=True)
+    # Explicit headless render against missing shaders must fail nonzero without producing a screenshot.
+    bad_ppm = tmp / "should_not_exist.ppm"
+    bad = subprocess.run(
+        [
+            cmd[0], "--headless-render", "--width", "320", "--height", "180",
+            "--max-frames", "2", "--shaders", str(tmp / "no-such-shaders"),
+            "--screenshot", str(bad_ppm),
+        ],
+        cwd=tmp, env=env, text=True, capture_output=True, timeout=60, check=False,
+    )
+    if bad.returncode == 0 or bad_ppm.exists():
+        raise RuntimeError(
+            f"Expected nonzero exit and no screenshot for missing shaders (rc={bad.returncode}, exists={bad_ppm.exists()})"
+        )
 
 
 def verify_player_shipping_tarball(tar_path: Path) -> None:
@@ -622,6 +655,7 @@ def verify_player_shipping_tarball(tar_path: Path) -> None:
         if _sha256_file(hydrated) != manifest["mpak_raw_sha256"]:
             raise RuntimeError("Player bundle .mpak.zst round-trip SHA256 mismatch")
 
+        _check_linux_bundle_linkage(broot)
         _verify_player_boot(broot, tmp)
         cached = tmp / "cache" / f"malphas-player-{manifest['mpak_raw_sha256'][:12]}" / "showcase.mpak"
         if _sha256_file(cached) != manifest["mpak_raw_sha256"]:
@@ -657,8 +691,10 @@ def verify_release_tarball(tar_path: Path) -> None:
             raise RuntimeError("Installed header list does not match SHA256SUMS")
         _verify_installed_headers(broot, "malphas-abi", headers)
 
-        # 2. Verify relocatable Player lifecycle and baker CLI.
+        # 2. Verify relocatable linkage, Player/Editor boot, and baker CLI.
+        _check_linux_bundle_linkage(broot)
         _verify_player_boot(broot, tmp)
+        subprocess.run([str(broot / "bin" / "malphas-editor"), "--headless-check"], cwd=tmp, env=_isolated_env(tmp), timeout=60, check=True)
         _run([
             sys.executable, str(broot / "bin" / "malphas-baker"),
             "--inspect", str(broot / "share" / "malphas" / "assets" / "showcase.mpak"),

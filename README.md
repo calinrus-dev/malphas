@@ -143,7 +143,7 @@ See [Verifying a contribution](docs/CI.md) for the checks selected by the [CI wo
   - From the extracted engine root, run `export PKG_CONFIG_PATH="$PWD/lib/pkgconfig"` then `pkg-config --cflags malphas-abi`. The include path points to `include/malphas`, including `pal_bench.h` and `vk_types.h`. Packaging checks each header independently with `cc -std=c11 -fsyntax-only`.
   - `dist/malphas-player-0.1.0-linux-x86_64.tar.gz` contains the Player, compressed showcase, shaders, manifest and checksums.
   - On first run, zstd archives require the `zstd` command or Python with `compression.zstd`. Archives built with the zlib fallback require Python with `zlib`.
-  - Both archive checks run `--check-player` to load the core, initialize a world, tick and shut down, then `--headless-check` to probe the PAL. Neither requires a display or GPU. Use `--headless-render` to exercise Vulkan.
+  - Both archive checks verify zero build-tree `RPATH`/`NEEDED` entries, run `--check-player` and `--headless-check` without a display, and verify that `--headless-render` fails nonzero when Vulkan init, drawing, or screenshot capture fails. Launchers preserve the caller's working directory (locating read-only bundled resources via `MALPHAS_RESOURCE_DIR`) so saved `.mscene` documents stay outside the installation directory.
 
 ---
 
