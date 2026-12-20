@@ -198,6 +198,51 @@ struct BodyDesc(Copyable, Movable, TrivialRegisterPassable):
         )
 
     @staticmethod
+    def static_sphere(
+        pos: Vec3f,
+        radius: Float32,
+        restitution: Float32 = 0.2,
+        friction: Float32 = 0.65,
+        user_entity_id: UInt64 = 0,
+    ) -> Self:
+        return Self(
+            BODY_STATIC,
+            SHAPE_SPHERE,
+            pos,
+            Vec3f(0.0, 0.0, 0.0),
+            Vec3f(radius, radius, radius),
+            0.0,
+            restitution,
+            friction,
+            0.0,
+            0.0,
+            user_entity_id,
+        )
+
+    @staticmethod
+    def static_capsule(
+        pos: Vec3f,
+        radius: Float32,
+        half_height: Float32,
+        restitution: Float32 = 0.2,
+        friction: Float32 = 0.65,
+        user_entity_id: UInt64 = 0,
+    ) -> Self:
+        return Self(
+            BODY_STATIC,
+            SHAPE_CAPSULE,
+            pos,
+            Vec3f(0.0, 0.0, 0.0),
+            Vec3f(radius, half_height, radius),
+            0.0,
+            restitution,
+            friction,
+            0.0,
+            0.0,
+            user_entity_id,
+        )
+
+    @staticmethod
     def kinematic_box(
         pos: Vec3f,
         half_extents: Vec3f,

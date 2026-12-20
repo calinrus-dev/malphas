@@ -3,9 +3,11 @@ from std.memory import OpaquePointer
 # Must compile and pass with ZERO visibility of `abi`, `pal`, `rhi`, `sirius`, `ui`, `vfs`, or `editor`.
 
 from std.ffi import external_call
+from std.math import cos as f64_cos, isnan, isinf, sin as f64_sin
 from std.sys import size_of
-from std.testing import assert_equal, assert_true, assert_almost_equal, TestSuite
+from std.testing import assert_equal, assert_false, assert_true, assert_almost_equal, TestSuite
 from math.vec import TILE_WIDTH, TileF32
+from math.xform import sincos_tile_fast
 from ecs.types import (
     AllocPagesFn,
     FreePagesFn,
@@ -68,6 +70,7 @@ from ecs.sparse_rel import (
 from ecs.query import (
     IntegrateJobCtx,
     query_refresh_cache,
+    sincos_tile,
     system_integrate_velocity_parallel,
 )
 from ecs.access import (
@@ -933,6 +936,81 @@ def test_standalone_spatial_packed_aabb32_parity() raises:
                 exp_sph += 1
     assert_equal(got_sph, UInt32(exp_sph))
     spatial_destroy(g, _standalone_free)
+
+
+def test_simd_sincos_range_reduction() raises:
+    # 1. Sweep 4097 evenly spaced angles in [-2*pi, 2*pi], rounding each to Float32
+    #    before evaluating Float64 reference; both ECS and math must be within 2e-7.
+    comptime N = 4097
+    comptime TWO_PI: Float64 = 6.28318530717958647692
+    var tol: Float64 = 2e-7
+    var i = 0
+    while i < N:
+        var v = TileF32(0.0)
+        for lane in range(TILE_WIDTH):
+            var idx = i + lane if i + lane < N else N - 1
+            var ang64 = -TWO_PI + (Float64(idx) / Float64(N - 1)) * (2.0 * TWO_PI)
+            v[lane] = Float32(ang64)
+        var ecs_sc = sincos_tile(v)
+        var math_sc = sincos_tile_fast(v)
+        for lane in range(TILE_WIDTH):
+            var x_f64 = Float64(v[lane])
+            var ref_s = f64_sin(x_f64)
+            var ref_c = f64_cos(x_f64)
+            assert_equal(ecs_sc[0][lane], math_sc[0][lane])
+            assert_equal(ecs_sc[1][lane], math_sc[1][lane])
+            assert_true(abs(Float64(ecs_sc[0][lane]) - ref_s) < tol)
+            assert_true(abs(Float64(ecs_sc[1][lane]) - ref_c) < tol)
+        i += TILE_WIDTH
+
+    # 2. Mixed SIMD lanes with normal + large angles (+-100000000 and +-123456792 rad)
+    var mixed = TileF32(
+        Float32(0.5),
+        Float32(100000000.0),
+        Float32(-100000000.0),
+        Float32(123456792.0),
+        Float32(-123456792.0),
+        Float32(-1.25),
+        Float32(3.1415926),
+        Float32(-6.2831853),
+    )
+    var ecs_m = sincos_tile(mixed)
+    var math_m = sincos_tile_fast(mixed)
+    for lane in range(TILE_WIDTH):
+        var s = ecs_m[0][lane]
+        var c = ecs_m[1][lane]
+        assert_false(isnan(s) or isinf(s))
+        assert_false(isnan(c) or isinf(c))
+        assert_true(s >= Float32(-1.0) and s <= Float32(1.0))
+        assert_true(c >= Float32(-1.0) and c <= Float32(1.0))
+        assert_equal(s, math_m[0][lane])
+        assert_equal(c, math_m[1][lane])
+        var x_f64 = Float64(mixed[lane])
+        assert_true(abs(Float64(s) - f64_sin(x_f64)) < tol)
+        assert_true(abs(Float64(c) - f64_cos(x_f64)) < tol)
+
+    # 3. Extreme float32 inputs beyond 2e9 rad remain finite and bounded in [-1, 1]
+    var extreme = TileF32(
+        Float32(1e12),
+        Float32(-1e12),
+        Float32(1e20),
+        Float32(-1e20),
+        Float32(123456792.0),
+        Float32(-123456792.0),
+        Float32(0.0),
+        Float32(1.0),
+    )
+    var ext_sc = sincos_tile(extreme)
+    var ext_math = sincos_tile_fast(extreme)
+    for lane in range(TILE_WIDTH):
+        var s = ext_sc[0][lane]
+        var c = ext_sc[1][lane]
+        assert_false(isnan(s) or isinf(s))
+        assert_false(isnan(c) or isinf(c))
+        assert_true(s >= Float32(-1.0) and s <= Float32(1.0))
+        assert_true(c >= Float32(-1.0) and c <= Float32(1.0))
+        assert_equal(s, ext_math[0][lane])
+        assert_equal(c, ext_math[1][lane])
 
 
 def main() raises:

@@ -1,6 +1,6 @@
-from std.math import round
 from std.sys import size_of
 from math.vec import TILE_WIDTH, TileF32
+from math.xform import sincos_tile_fast
 from ecs.types import DispatchJobsFn
 from ecs.slab import (
     SLAB_HEADER_BYTES,
@@ -66,42 +66,11 @@ def can_run_in_parallel[
 @always_inline
 def sincos_tile(x: TileF32) -> Tuple[TileF32, TileF32]:
     """
-    Pure freestanding 8-wide AVX2 FMA Cody-Waite + minimax sincos.
-    Zero libm/PLT calls, max error < 2e-7 across IEEE float32 range.
+    Pure freestanding 8-wide SIMD FMA Cody-Waite + minimax sincos.
+    Delegates directly to `math.xform.sincos_tile_fast` so ECS and math paths
+    are bit-identical (< 2e-7 abs error on [-2*pi, 2*pi] and up to +-2e9 rad).
     """
-    var k = round(x * TileF32(0.63661977236758134308))
-    var r = k.fma(
-        TileF32(-7.549789948768648e-8),
-        k.fma(
-            TileF32(-4.837512969970703125e-4),
-            k.fma(TileF32(-1.5703125), x),
-        ),
-    )
-    var r2 = r * r
-    var s_poly = (r * r2).fma(
-        r2.fma(
-            r2.fma(TileF32(-1.9515295891e-4), TileF32(8.3321608736e-3)),
-            TileF32(-1.6666654611e-1),
-        ),
-        r,
-    )
-    var c_poly = r2.fma(
-        r2.fma(
-            r2.fma(
-                r2.fma(TileF32(2.443315711809948e-5), TileF32(-1.388731625493765e-3)),
-                TileF32(4.166664568298827e-2),
-            ),
-            TileF32(-0.5),
-        ),
-        TileF32(1.0),
-    )
-    var q = k.cast[DType.int32]()
-    var swap = (q & 1).ne(0)
-    var s_raw = swap.select(c_poly, s_poly)
-    var c_raw = swap.select(s_poly, c_poly)
-    var s_out = (q & 2).ne(0).select(-s_raw, s_raw)
-    var c_out = ((q + 1) & 2).ne(0).select(-c_raw, c_raw)
-    return (s_out, c_out)
+    return sincos_tile_fast(x)
 
 
 @always_inline

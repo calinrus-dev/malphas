@@ -1,6 +1,5 @@
-"""Freestanding Continuous Collision Detection (CCD) sphere sweep & 3D Kinematic Character Controller."""
+"""Freestanding Continuous Collision Detection (CCD) sphere/capsule sweeps & 3D Kinematic Character Controller."""
 
-from std.math import sqrt
 from math.vec import Vec3f
 from .types import (
     BODY_FLAG_ALIVE,
@@ -13,6 +12,7 @@ from .types import (
     body_handle_make,
 )
 from .world import PhysicsWorld
+from .geometry import ray_vs_rounded_box, ray_vs_sphere, ray_vs_vertical_capsule
 
 
 @fieldwise_init
@@ -60,93 +60,24 @@ struct CharacterState(TrivialRegisterPassable):
         return Self(pos, Vec3f(0.0, 0.0, 0.0), 0, Vec3f(0.0, 1.0, 0.0), INVALID_BODY)
 
 
-def _sweep_sphere_vs_aabb(
-    start: Vec3f,
-    delta: Vec3f,
-    bmin: Vec3f,
-    bmax: Vec3f,
-    mut out_t: Float32,
-    mut out_n: Vec3f,
-) -> Bool:
-    """Slab raycast against Minkowski-expanded AABB [bmin, bmax] for t in [0, 1]."""
-    out_t = Float32(1.0)
-    out_n = Vec3f(0.0, 1.0, 0.0)
-    var tmin = Float32(0.0)
-    var tmax = Float32(1.0)
-    var hit_n = Vec3f(0.0, 1.0, 0.0)
-
-    # X slab
-    if abs(delta.x) < Float32(1e-8):
-        if start.x < bmin.x or start.x > bmax.x:
-            return False
-    else:
-        var inv = Float32(1.0) / delta.x
-        var t1 = (bmin.x - start.x) * inv
-        var t2 = (bmax.x - start.x) * inv
-        var nx: Float32 = -1.0 if inv > 0.0 else 1.0
-        if t1 > t2:
-            var tmp = t1; t1 = t2; t2 = tmp
-        if t1 > tmin:
-            tmin = t1; hit_n = Vec3f(nx, 0.0, 0.0)
-        if t2 < tmax:
-            tmax = t2
-        if tmin > tmax:
-            return False
-
-    # Y slab
-    if abs(delta.y) < Float32(1e-8):
-        if start.y < bmin.y or start.y > bmax.y:
-            return False
-    else:
-        var inv = Float32(1.0) / delta.y
-        var t1 = (bmin.y - start.y) * inv
-        var t2 = (bmax.y - start.y) * inv
-        var ny: Float32 = -1.0 if inv > 0.0 else 1.0
-        if t1 > t2:
-            var tmp = t1; t1 = t2; t2 = tmp
-        if t1 > tmin:
-            tmin = t1; hit_n = Vec3f(0.0, ny, 0.0)
-        if t2 < tmax:
-            tmax = t2
-        if tmin > tmax:
-            return False
-
-    # Z slab
-    if abs(delta.z) < Float32(1e-8):
-        if start.z < bmin.z or start.z > bmax.z:
-            return False
-    else:
-        var inv = Float32(1.0) / delta.z
-        var t1 = (bmin.z - start.z) * inv
-        var t2 = (bmax.z - start.z) * inv
-        var nz: Float32 = -1.0 if inv > 0.0 else 1.0
-        if t1 > t2:
-            var tmp = t1; t1 = t2; t2 = tmp
-        if t1 > tmin:
-            tmin = t1; hit_n = Vec3f(0.0, 0.0, nz)
-        if t2 < tmax:
-            tmax = t2
-        if tmin > tmax:
-            return False
-
-    out_t = tmin
-    out_n = hit_n
-    return True
-
-
-def physics_sweep_sphere(
+def physics_sweep_capsule(
     w: PhysicsWorld,
     start: Vec3f,
     end: Vec3f,
     radius: Float32,
+    half_height: Float32,
     ignore_body: UInt64 = INVALID_BODY,
 ) -> SweepHit:
-    """Continuous sphere sweep (CCD) from start to end against all solid world bodies."""
+    """Exact continuous sweep of a vertical capsule (radius, half_height) from start to end."""
     var best = SweepHit.none()
-    var delta = end - start
-    var d_len_sq = delta.length_sq()
-    if d_len_sq <= Float32(1e-12):
+    if w.storage_ptr == 0:
         return best
+    var delta = end - start
+    if delta.length_sq() <= Float32(1e-12):
+        return best
+
+    var r = max(radius, Float32(0.0))
+    var ch = max(half_height, Float32(0.0))
 
     var flags_p = w.u32_col(w.off_flags)
     var shape_p = w.u32_col(w.off_shape)
@@ -175,58 +106,55 @@ def physics_sweep_sphere(
         if kind == SHAPE_PLANE:
             var pn = Vec3f(hx, hy, hz).normalized()
             var pd = bp.dot(pn)
-            var d0 = start.dot(pn) - pd - radius
-            var d1 = end.dot(pn) - pd - radius
+            var support = r + abs(pn.y) * ch
+            var d0 = start.dot(pn) - pd - support
+            var d1 = end.dot(pn) - pd - support
             if d0 >= Float32(-1e-4) and d1 < Float32(0.0):
                 var denom = d0 - d1
                 if denom > Float32(1e-6):
                     var t = max(Float32(0.0), d0 / denom)
                     if t < best.toi:
-                        var hp = start + delta * t - pn * radius
+                        var y_off = ch if pn.y > Float32(0.0) else (-ch if pn.y < Float32(0.0) else Float32(0.0))
+                        var hp = start + delta * t - pn * r - Vec3f(0.0, y_off, 0.0)
                         best = SweepHit(1, handle, t, hp, pn)
-        elif kind == SHAPE_SPHERE or kind == SHAPE_CAPSULE:
-            var r_sum = radius + hx
-            var m = start - bp
-            var b = m.dot(delta)
-            var c = m.dot(m) - r_sum * r_sum
-            if c > Float32(0.0) and b > Float32(0.0):
-                continue
-            var disc = b * b - d_len_sq * c
-            if disc < Float32(0.0):
-                continue
-            var t = (-b - sqrt(disc)) / d_len_sq
-            if t < Float32(0.0):
-                t = Float32(0.0)
-            if t < best.toi:
-                var cp = start + delta * t
-                var n = (cp - bp).normalized()
-                best = SweepHit(1, handle, t, cp - n * radius, n)
-        elif kind == SHAPE_BOX:
-            var ex = Vec3f(hx + radius, hy + radius, hz + radius)
-            var t_hit: Float32 = 1.0
+        elif kind == SHAPE_SPHERE:
+            var t_hit = Float32(1.0)
             var n_hit = Vec3f(0.0, 1.0, 0.0)
-            if _sweep_sphere_vs_aabb(start, delta, bp - ex, bp + ex, t_hit, n_hit):
+            var ok = (
+                ray_vs_vertical_capsule(start, delta, best.toi, bp, r + hx, ch, True, t_hit, n_hit)
+                if ch > Float32(1e-6)
+                else ray_vs_sphere(start, delta, best.toi, bp, r + hx, True, t_hit, n_hit)
+            )
+            if ok and t_hit < best.toi:
+                var cp = start + delta * t_hit
+                best = SweepHit(1, handle, t_hit, cp - n_hit * r, n_hit)
+        elif kind == SHAPE_CAPSULE:
+            var t_hit = Float32(1.0)
+            var n_hit = Vec3f(0.0, 1.0, 0.0)
+            if ray_vs_vertical_capsule(start, delta, best.toi, bp, r + hx, ch + hy, True, t_hit, n_hit):
                 if t_hit < best.toi:
                     var cp = start + delta * t_hit
-                    best = SweepHit(1, handle, t_hit, cp - n_hit * radius, n_hit)
+                    best = SweepHit(1, handle, t_hit, cp - n_hit * r, n_hit)
+        elif kind == SHAPE_BOX:
+            var t_hit = Float32(1.0)
+            var n_hit = Vec3f(0.0, 1.0, 0.0)
+            if ray_vs_rounded_box(start, delta, best.toi, bp, hx, hy + ch, hz, r, True, t_hit, n_hit):
+                if t_hit < best.toi:
+                    var cp = start + delta * t_hit
+                    best = SweepHit(1, handle, t_hit, cp - n_hit * r, n_hit)
 
     return best
 
 
-def _sweep_capsule_approx(
+def physics_sweep_sphere(
     w: PhysicsWorld,
-    cfg: CharacterConfig,
     start: Vec3f,
     end: Vec3f,
-    ignore_body: UInt64,
+    radius: Float32,
+    ignore_body: UInt64 = INVALID_BODY,
 ) -> SweepHit:
-    """Sweeps bottom & top hemisphere centers of a vertical capsule, returning earliest TOI."""
-    var off = Vec3f(0.0, cfg.half_height, 0.0)
-    var h_bot = physics_sweep_sphere(w, start - off, end - off, cfg.radius, ignore_body)
-    var h_top = physics_sweep_sphere(w, start + off, end + off, cfg.radius, ignore_body)
-    if h_bot.hit != 0 and (h_top.hit == 0 or h_bot.toi <= h_top.toi):
-        return h_bot
-    return h_top
+    """Continuous sphere sweep (CCD) from start to end against all solid world bodies."""
+    return physics_sweep_capsule(w, start, end, radius, Float32(0.0), ignore_body)
 
 
 def physics_move_character(
@@ -236,7 +164,7 @@ def physics_move_character(
     desired_move: Vec3f,
     ignore_body: UInt64 = INVALID_BODY,
 ):
-    """Moves a kinematic 3D character with collide-and-slide, auto-step, and ground detection."""
+    """Moves a kinematic 3D character with exact full-capsule collide-and-slide, auto-step, and ground detection."""
     var pos = state.position
     var rem = desired_move
     var was_grounded = state.grounded != 0
@@ -244,7 +172,7 @@ def physics_move_character(
     for _ in range(4):
         if rem.length_sq() <= Float32(1e-10):
             break
-        var hit = _sweep_capsule_approx(w, cfg, pos, pos + rem, ignore_body)
+        var hit = physics_sweep_capsule(w, pos, pos + rem, cfg.radius, cfg.half_height, ignore_body)
         if hit.hit == 0:
             pos = pos + rem
             break
@@ -253,13 +181,13 @@ def physics_move_character(
         var is_wall = hit.normal.y < cfg.max_slope_cos
         if was_grounded and is_wall and cfg.step_height > Float32(0.01):
             var up_pos = pos + Vec3f(0.0, cfg.step_height, 0.0)
-            var up_hit = _sweep_capsule_approx(w, cfg, pos, up_pos, ignore_body)
+            var up_hit = physics_sweep_capsule(w, pos, up_pos, cfg.radius, cfg.half_height, ignore_body)
             if up_hit.hit == 0:
                 var horiz_rem = Vec3f(rem.x, 0.0, rem.z)
-                var fwd_hit = _sweep_capsule_approx(w, cfg, up_pos, up_pos + horiz_rem, ignore_body)
+                var fwd_hit = physics_sweep_capsule(w, up_pos, up_pos + horiz_rem, cfg.radius, cfg.half_height, ignore_body)
                 if fwd_hit.hit == 0 or fwd_hit.toi > hit.toi + Float32(0.05):
                     var moved_up = up_pos + horiz_rem * (Float32(1.0) if fwd_hit.hit == 0 else max(Float32(0.0), fwd_hit.toi - Float32(0.01)))
-                    var dn_hit = _sweep_capsule_approx(w, cfg, moved_up, moved_up - Vec3f(0.0, cfg.step_height + Float32(0.05), 0.0), ignore_body)
+                    var dn_hit = physics_sweep_capsule(w, moved_up, moved_up - Vec3f(0.0, cfg.step_height + Float32(0.05), 0.0), cfg.radius, cfg.half_height, ignore_body)
                     if dn_hit.hit != 0 and dn_hit.normal.y >= cfg.max_slope_cos:
                         pos = moved_up - Vec3f(0.0, (cfg.step_height + Float32(0.05)) * dn_hit.toi, 0.0) + dn_hit.normal * cfg.skin_width
                         break
@@ -272,7 +200,14 @@ def physics_move_character(
             rem = rem - hit.normal * into
 
     # Ground probe below feet
-    var probe = _sweep_capsule_approx(w, cfg, pos, pos - Vec3f(0.0, cfg.skin_width * Float32(4.0) + Float32(0.04), 0.0), ignore_body)
+    var probe = physics_sweep_capsule(
+        w,
+        pos,
+        pos - Vec3f(0.0, cfg.skin_width * Float32(4.0) + Float32(0.04), 0.0),
+        cfg.radius,
+        cfg.half_height,
+        ignore_body,
+    )
     if probe.hit != 0 and probe.normal.y >= cfg.max_slope_cos:
         state.grounded = 1
         state.ground_normal = probe.normal
