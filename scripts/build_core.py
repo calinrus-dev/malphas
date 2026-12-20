@@ -176,6 +176,19 @@ def check_symbol_whitelist(obj_path: Path, require_tool: bool = True) -> None:
         raise RuntimeError(f"Non-freestanding undefined symbols in {obj_path.name}: {violations}")
 
 
+def host_core_ext(system: str | None = None) -> str:
+    """Return the native shared library suffix for the target host OS."""
+    return ".dylib" if (system or platform.system()) == "Darwin" else ".so"
+
+
+def host_core_lib(entry: str, *, system: str | None = None, root: Path | None = None) -> Path:
+    """Return the build path for the native host editor or Player shared library."""
+    if entry not in ("editor", "player"):
+        raise ValueError(f"Unsupported host core entry: {entry!r}")
+    rel = Path("build") / f"host-{entry}" / f"libmalphas_core{host_core_ext(system)}"
+    return (root / rel) if root is not None else rel
+
+
 def host_link_flags(cc: str) -> list[str]:
     # The Pixi Clang configuration injects an absolute RPATH into the build environment.
     return ["--no-default-config"] if platform.system() == "Linux" and Path(cc).name == "clang" else []
@@ -231,8 +244,7 @@ def main() -> int:
     ]
 
     if args.target == "host":
-        ext = ".dylib" if platform.system() == "Darwin" else ".so"
-        out_lib = build_dir / f"libmalphas_core{ext}"
+        out_lib = build_dir / f"libmalphas_core{host_core_ext()}"
         cc = shutil.which("clang") or shutil.which("cc")
         if not cc:
             raise RuntimeError("A C compiler is required to link the host core")

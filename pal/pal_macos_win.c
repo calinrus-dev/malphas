@@ -1,4 +1,4 @@
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(MALPHAS_TEST_MACOS_PAL)
 
 #if !defined(_DARWIN_C_SOURCE)
   #define _DARWIN_C_SOURCE
@@ -9,6 +9,7 @@
 
 #include "pal_macos_win.h"
 #include "stolas_macos.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -31,20 +32,28 @@ int32_t malphas_macos_run_workbench(const MalphasMacosRunDesc* d) {
     int use_headless = 0, have_window = 0;
     uint32_t max_frames = d->max_frames;
 
-    if (d->headless_ren && d->vk_rc == 0) {
-        if (malphas_vk_renderer_create_headless(
-                d->vk_rt, d->vk_caps, d->req_w, d->req_h, d->shader_dir, &vk_renderer) == 0) {
-            use_headless = 1; have_window = 1;
-            if (max_frames == 0u) max_frames = 3u;
+    if (d->headless_ren) {
+        if (d->vk_rc != 0) return d->vk_rc;
+        const int32_t rrc = malphas_vk_renderer_create_headless(
+            d->vk_rt, d->vk_caps, d->req_w, d->req_h, d->shader_dir, &vk_renderer);
+        if (rrc != 0) {
+            if (vk_renderer) malphas_vk_renderer_destroy(vk_renderer);
+            return rrc;
         }
-    }
-    if (!have_window && d->vk_rc == 0 && d->vk_rt->has_metal_surface != 0u) {
+        if (!vk_renderer) return -2;
+        use_headless = 1;
+        have_window = 1;
+        if (max_frames == 0u) max_frames = 3u;
+    } else if (d->vk_rc == 0 && d->vk_rt->has_metal_surface != 0u) {
         if (stolas_macos_open(&win, d->req_w, d->req_h, "Malphas Engine — macOS (MoltenVK)") == STOLAS_OK) {
-            if (malphas_vk_renderer_create_metal(
-                    d->vk_rt, d->vk_caps, win.metal_layer, win.width, win.height, d->shader_dir, &vk_renderer) == 0) {
+            const int32_t rrc = malphas_vk_renderer_create_metal(
+                d->vk_rt, d->vk_caps, win.metal_layer, win.width, win.height, d->shader_dir, &vk_renderer);
+            if (rrc == 0 && vk_renderer) {
                 have_window = 1;
             } else {
+                if (vk_renderer) malphas_vk_renderer_destroy(vk_renderer);
                 stolas_macos_close(&win);
+                return rrc != 0 ? rrc : -2;
             }
         }
     }
@@ -58,12 +67,15 @@ int32_t malphas_macos_run_workbench(const MalphasMacosRunDesc* d) {
     if (d->io_table) d->io_table->render_table_ptr = (uint64_t)(uintptr_t)malphas_vk_renderer_render_table_ptr(vk_renderer);
 
     MalphasBenchStats stats;
+    MalphasBenchClock bench_clock;
+    memset(&bench_clock, 0, sizeof(bench_clock));
     malphas_bench_stats_init(&stats, d->bench ? d->bench->bench_frames : 0u);
     StolasInputEvent events[64];
     uint32_t win_w = use_headless ? d->req_w : win.width;
     uint32_t win_h = use_headless ? d->req_h : win.height;
     double t_prev = macos_monotonic_sec();
     uint32_t rendered = 0u;
+    int32_t run_rc = 0;
     int running = 1;
 
     while (running) {
@@ -80,10 +92,10 @@ int32_t malphas_macos_run_workbench(const MalphasMacosRunDesc* d) {
             if (need_resize) (void)malphas_vk_renderer_resize(vk_renderer, win_w, win_h);
         }
         const double t_now = macos_monotonic_sec();
-        const double wall_us = (t_now - t_prev) * 1e6;
+        const double dt_sec = t_now - t_prev;
         t_prev = t_now;
 
-        d->frame->dt_seconds       = (float)(wall_us * 1e-6);
+        d->frame->dt_seconds       = (float)dt_sec;
         d->frame->time_seconds    += d->frame->dt_seconds;
         d->frame->fb_width         = win_w;
         d->frame->fb_height        = win_h;
@@ -91,8 +103,15 @@ int32_t malphas_macos_run_workbench(const MalphasMacosRunDesc* d) {
         d->frame->input_events_ptr = (uint64_t)(uintptr_t)events;
         d->frame->io_table_ptr     = (uint64_t)(uintptr_t)d->io_table;
 
-        (void)malphas_vk_renderer_begin_frame(vk_renderer, d->frame->frame_index, d->vk_caps);
-        if (d->bench && d->bench->bench_frames > 0u && rendered > 1u) {
+        const int32_t brc = malphas_vk_renderer_begin_frame(vk_renderer, d->frame->frame_index, d->vk_caps);
+        if (brc != 0) {
+            fprintf(stderr, "error: Vulkan begin_frame failed (rc=%d)\n", brc);
+            run_rc = brc;
+            break;
+        }
+        double wall_us = 0.0;
+        if (d->bench && d->bench->bench_frames > 0u &&
+            malphas_bench_frame_wall_us(&bench_clock, rendered, t_now, &wall_us)) {
             malphas_bench_stats_record(&stats, d->bench->warmup_frames,
                                        malphas_vk_renderer_last_gpu_us(vk_renderer), wall_us);
         }
@@ -104,7 +123,12 @@ int32_t malphas_macos_run_workbench(const MalphasMacosRunDesc* d) {
         d->frame->upload_ring_capacity  = malphas_vk_renderer_upload_ring_capacity(vk_renderer);
         d->frame->ui_primitive_capacity = malphas_vk_renderer_ui_capacity(vk_renderer);
 
-        d->tick_fn(d->host);
+        const int32_t trc = d->tick_fn(d->host);
+        if (trc != 0) {
+            fprintf(stderr, "error: macOS core tick failed (rc=%d)\n", trc);
+            run_rc = trc;
+            break;
+        }
         if (!use_headless) stolas_macos_set_cursor(&win, d->frame->cursor_shape);
         if (d->bench && d->bench->hide_ui) {
             d->frame->ui_primitive_count = 0u;
@@ -125,28 +149,45 @@ int32_t malphas_macos_run_workbench(const MalphasMacosRunDesc* d) {
         }
         const uint32_t show_guides = (d->frame->frame_flags & MALPHAS_FRAME_FLAG_SHOW_GUIDES) != 0u ? 1u : 0u;
         const char* cap = (max_frames > 0u && rendered + 1u == max_frames) ? d->screenshot_ppm : NULL;
-        (void)malphas_vk_renderer_draw_frame(
+        int32_t drc = malphas_vk_renderer_draw_frame(
             vk_renderer, d->frame, d->vk_caps, d->frame->selected_entity_id, show_guides,
             d->frame->vp_x, d->frame->vp_y, d->frame->vp_w, d->frame->vp_h, cap
         );
-        rendered++;
-        if (d->frame->pick_drain_frames > 0u) d->frame->pick_drain_frames--;
-        d->frame->frame_index += 1ULL;
+        if (drc == 1) {
+            drc = malphas_vk_renderer_draw_frame(
+                vk_renderer, d->frame, d->vk_caps, d->frame->selected_entity_id, show_guides,
+                d->frame->vp_x, d->frame->vp_y, d->frame->vp_w, d->frame->vp_h, cap
+            );
+        }
+        if (drc < 0) {
+            fprintf(stderr, "error: Vulkan draw_frame failed (rc=%d)\n", drc);
+            run_rc = drc;
+            break;
+        }
+        if (drc == 0) {
+            rendered++;
+            if (d->frame->pick_drain_frames > 0u) d->frame->pick_drain_frames--;
+            d->frame->frame_index += 1ULL;
+        } else if (drc != 1) {
+            fprintf(stderr, "error: Vulkan draw_frame unexpected status (rc=%d)\n", drc);
+            run_rc = -1;
+            break;
+        }
         if (max_frames > 0u && rendered >= max_frames) break;
     }
 
-    if (d->bench && d->bench->bench_frames > 0u) {
+    if (run_rc == 0 && d->bench && d->bench->bench_frames > 0u) {
         malphas_bench_stats_print(&stats, d->bench, win_w, win_h);
     }
     malphas_bench_stats_destroy(&stats);
     if (d->io_table) d->io_table->render_table_ptr = 0ULL;
     malphas_vk_renderer_destroy(vk_renderer);
     if (!use_headless) stolas_macos_close(&win);
-    return 0;
+    return run_rc;
 }
 
 #else
 
 typedef int malphas_pal_macos_win_nonempty_tu;
 
-#endif /* __APPLE__ */
+#endif /* __APPLE__ || MALPHAS_TEST_MACOS_PAL */
