@@ -239,6 +239,7 @@ typedef struct MalphasVkRenderer {
     MalphasRgTimings                 rg_timings;
     MalphasGpuTelemetry              gpu_telemetry;
     uint32_t                         rg_pass_count_submitted[FRAMES_IN_FLIGHT];
+    const char*                      rg_pass_names_submitted[FRAMES_IN_FLIGHT][MALPHAS_RG_MAX_PASSES];
 
     VkSwapchainKHR    swapchain;
     int32_t           swap_format;

@@ -125,6 +125,7 @@ typedef struct MalphasRgPlan {
 typedef struct MalphasRgTimings {
     float    pass_us[MALPHAS_RG_MAX_PASSES];
     float    total_gpu_us;
+    float    span_gpu_us;
     uint32_t pass_count;
     uint32_t draw_p1_count;
     uint32_t draw_p2_count;
@@ -214,6 +215,7 @@ void     malphas_vk_hiz_record_cull(
 );
 
 void malphas_vk_rg_emit_pass_barriers(struct MalphasVkRenderer* r, VkCommandBuffer cb, const MalphasRgPlan* plan, uint32_t pass_id);
+void malphas_vk_rg_record_submitted_plan(struct MalphasVkRenderer* r, uint32_t fi, uint32_t pass_count);
 void malphas_vk_rg_begin_timestamps(struct MalphasVkRenderer* r, VkCommandBuffer cb, uint32_t fi);
 void malphas_vk_rg_write_timestamp(struct MalphasVkRenderer* r, VkCommandBuffer cb, uint32_t fi, uint32_t query_idx, uint32_t is_end);
 void malphas_vk_rg_read_timestamps(struct MalphasVkRenderer* r, uint32_t fi, uint32_t pass_count);

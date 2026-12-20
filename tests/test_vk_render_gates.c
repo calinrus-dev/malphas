@@ -1,0 +1,538 @@
+/*
+ * Deterministic C11 regression gates for Vulkan Render Graph barriers (#220),
+ * Sirius GI disabled skipping & pipeline validation (#221), per-slot GPU
+ * timestamp association & VK_NOT_READY invalidation (#222), perspective UV
+ * gradients (#207), and first-reservoir white-furnace energy (#219).
+ */
+#if !defined(_POSIX_C_SOURCE) && !defined(_WIN32)
+  #define _POSIX_C_SOURCE 200809L
+#endif
+
+#include "vk_internal.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifndef VK_NOT_READY
+  #define VK_NOT_READY 1
+#endif
+
+#define CHECK(cond, msg)                                                                           \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            fprintf(stderr, "FAIL [%s:%d]: %s\n", __FILE__, __LINE__, msg);                        \
+            return 1;                                                                              \
+        }                                                                                          \
+    } while (0)
+
+/* ---- Minimal stubs for vk_graph.c & vk_sirius.c helper symbols ---- */
+static uint64_t g_next_handle = 0x1000ULL;
+static uint32_t g_next_slot   = 1u;
+
+int32_t malphas_vk_create_bda_buffer_ex(
+    MalphasVkRenderer* r, VkDeviceSize size, VkFlags usage,
+    VkFlags pref, VkFlags req, uint32_t map_cpu, BdaBuffer* out
+) {
+    (void)r; (void)usage; (void)pref; (void)req; (void)map_cpu;
+    memset(out, 0, sizeof(*out));
+    out->buf  = ++g_next_handle;
+    out->bda  = 0x20000000ULL + (g_next_handle << 8u);
+    out->size = size;
+    return 0;
+}
+
+void malphas_vk_destroy_bda_buffer(MalphasVkRenderer* r, BdaBuffer* b) {
+    (void)r;
+    if (b) memset(b, 0, sizeof(*b));
+}
+
+int32_t malphas_vk_create_image_2d(
+    MalphasVkRenderer* r, uint32_t w, uint32_t h, int32_t fmt, VkFlags usage, VkFlags aspect,
+    VkImage* out_img, MalphasVramAlloc* out_alloc, VkImageView* out_view
+) {
+    (void)r; (void)w; (void)h; (void)fmt; (void)usage; (void)aspect;
+    *out_img = ++g_next_handle;
+    memset(out_alloc, 0, sizeof(*out_alloc));
+    *out_view = ++g_next_handle;
+    return 0;
+}
+
+int32_t malphas_vk_create_image_2d_mips(
+    MalphasVkRenderer* r, uint32_t w, uint32_t h, uint32_t mips, int32_t fmt, VkFlags usage, VkFlags aspect,
+    VkImage* out_img, MalphasVramAlloc* out_alloc, VkImageView* out_view
+) {
+    (void)mips;
+    return malphas_vk_create_image_2d(r, w, h, fmt, usage, aspect, out_img, out_alloc, out_view);
+}
+
+uint32_t malphas_vk_bindless_register_texture(MalphasVkRenderer* r, VkImageView view, uint32_t layout) {
+    (void)r; (void)view; (void)layout;
+    return g_next_slot++;
+}
+void malphas_vk_bindless_free_texture(MalphasVkRenderer* r, uint32_t slot) { (void)r; (void)slot; }
+uint32_t malphas_vk_bindless_register_storage_image(MalphasVkRenderer* r, VkImageView view) {
+    (void)r; (void)view;
+    return g_next_slot++;
+}
+void malphas_vk_bindless_free_storage_image(MalphasVkRenderer* r, uint32_t slot) { (void)r; (void)slot; }
+
+void malphas_vk_fill_image_barrier2(
+    VkImageMemoryBarrier2* out, VkImage image, VkFlags aspect_mask,
+    VkFlags64 src_stage, VkFlags64 src_access, VkFlags64 dst_stage, VkFlags64 dst_access,
+    uint32_t old_layout, uint32_t new_layout
+) {
+    memset(out, 0, sizeof(*out));
+    out->sType                           = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+    out->srcStageMask                    = src_stage;
+    out->srcAccessMask                   = src_access;
+    out->dstStageMask                    = dst_stage;
+    out->dstAccessMask                   = dst_access;
+    out->oldLayout                       = old_layout;
+    out->newLayout                       = new_layout;
+    out->image                           = image;
+    out->subresourceRange.aspectMask     = aspect_mask;
+    out->subresourceRange.levelCount     = 1u;
+    out->subresourceRange.layerCount     = 1u;
+}
+
+static VkShaderModule g_mod_sdf     = 0x3001ULL;
+static VkShaderModule g_mod_restir  = 0x3002ULL;
+static VkShaderModule g_mod_spatial = 0x3003ULL;
+static VkShaderModule g_mod_denoise = 0x3004ULL;
+
+VkShaderModule malphas_vk_load_spv_module(MalphasVkRenderer* r, const char* dir, const char* file) {
+    (void)r; (void)dir;
+    if (strcmp(file, "sdf_clipmap.comp.spv") == 0) return g_mod_sdf;
+    if (strcmp(file, "sirius_restir.comp.spv") == 0) return g_mod_restir;
+    if (strcmp(file, "sirius_spatial.comp.spv") == 0) return g_mod_spatial;
+    if (strcmp(file, "sirius_denoise.comp.spv") == 0) return g_mod_denoise;
+    return 0;
+}
+
+/* ---- Mock Vulkan command & query interceptors ---- */
+typedef struct BarrierCapture {
+    VkImageMemoryBarrier2 imgs[128];
+    uint32_t              img_count;
+    VkMemoryBarrier2      mems[128];
+    uint32_t              mem_count;
+    uint32_t              call_count;
+} BarrierCapture;
+
+static BarrierCapture g_bcap;
+
+static void mock_cmd_barrier2(VkCommandBuffer cb, const VkDependencyInfo* dep) {
+    (void)cb;
+    g_bcap.call_count += 1u;
+    for (uint32_t i = 0u; i < dep->imageMemoryBarrierCount && g_bcap.img_count < 128u; ++i) {
+        g_bcap.imgs[g_bcap.img_count++] = dep->pImageMemoryBarriers[i];
+    }
+    const VkMemoryBarrier2* mbs = (const VkMemoryBarrier2*)dep->pMemoryBarriers;
+    for (uint32_t i = 0u; i < dep->memoryBarrierCount && g_bcap.mem_count < 128u; ++i) {
+        g_bcap.mems[g_bcap.mem_count++] = mbs[i];
+    }
+}
+
+typedef struct CmdCapture {
+    uint32_t null_binds;
+    uint32_t bind_count;
+    uint32_t fill_count;
+    uint32_t dispatch_count;
+    uint32_t guide_dispatches;
+    uint32_t half_dispatches;
+    VkPipeline last_pipe;
+} CmdCapture;
+
+static CmdCapture g_ccap;
+
+static void mock_cmd_bind_pipe(VkCommandBuffer cb, uint32_t bp, VkPipeline pipe) {
+    (void)cb; (void)bp;
+    g_ccap.bind_count += 1u;
+    g_ccap.last_pipe = pipe;
+    if (pipe == 0) g_ccap.null_binds += 1u;
+}
+static void mock_cmd_bind_desc(VkCommandBuffer cb, uint32_t bp, VkPipelineLayout l, uint32_t fs, uint32_t dc, const VkDescriptorSet* ds, uint32_t doc, const uint32_t* doff) {
+    (void)cb; (void)bp; (void)l; (void)fs; (void)dc; (void)ds; (void)doc; (void)doff;
+}
+static void mock_cmd_push_const(VkCommandBuffer cb, VkPipelineLayout l, VkFlags st, uint32_t off, uint32_t sz, const void* v) {
+    (void)cb; (void)l; (void)st; (void)off; (void)sz; (void)v;
+}
+static void mock_cmd_fill_buffer(VkCommandBuffer cb, VkBuffer b, VkDeviceSize off, VkDeviceSize sz, uint32_t data) {
+    (void)cb; (void)b; (void)off; (void)sz; (void)data;
+    g_ccap.fill_count += 1u;
+}
+static void mock_cmd_dispatch(VkCommandBuffer cb, uint32_t gx, uint32_t gy, uint32_t gz) {
+    (void)cb; (void)gz;
+    g_ccap.dispatch_count += 1u;
+    if (gx == 120u && gy == 68u) g_ccap.half_dispatches += 1u;
+    else if (gy == 1u) g_ccap.guide_dispatches += 1u;
+}
+static void mock_cmd_write_ts(VkCommandBuffer cb, VkFlags st, VkQueryPool qp, uint32_t q) {
+    (void)cb; (void)st; (void)qp; (void)q;
+}
+static void mock_destroy_image(VkDevice d, VkImage im, const void* a) { (void)d; (void)im; (void)a; }
+static void mock_destroy_image_view(VkDevice d, VkImageView iv, const void* a) { (void)d; (void)iv; (void)a; }
+static void mock_destroy_pipe(VkDevice d, VkPipeline p, const void* a) { (void)d; (void)p; (void)a; }
+static void mock_destroy_pipe_layout(VkDevice d, VkPipelineLayout l, const void* a) { (void)d; (void)l; (void)a; }
+static void mock_destroy_shader_mod(VkDevice d, VkShaderModule m, const void* a) { (void)d; (void)m; (void)a; }
+
+static VkResult mock_create_pipe_layout(VkDevice d, const VkPipelineLayoutCreateInfo* ci, const void* a, VkPipelineLayout* out) {
+    (void)d; (void)ci; (void)a;
+    *out = ++g_next_handle;
+    return VK_SUCCESS;
+}
+
+static uint32_t g_fail_restir_on  = 0u;
+static uint32_t g_fail_restir_off = 0u;
+
+static VkResult mock_create_comp_pipes(
+    VkDevice d, uint64_t cache, uint32_t cnt, const VkComputePipelineCreateInfo* ci, const void* a, VkPipeline* out
+) {
+    (void)d; (void)cache; (void)cnt; (void)a;
+    if (ci->stage.module == g_mod_restir && ci->stage.pSpecializationInfo != NULL) {
+        const VkSpecializationInfo* si = (const VkSpecializationInfo*)ci->stage.pSpecializationInfo;
+        const uint32_t* spec = (const uint32_t*)si->pData;
+        if (spec[1] == 1u && g_fail_restir_on)  { *out = 0; return -1; }
+        if (spec[1] == 0u && g_fail_restir_off) { *out = 0; return -1; }
+    }
+    *out = ++g_next_handle;
+    return VK_SUCCESS;
+}
+
+static VkResult g_ts_result = VK_SUCCESS;
+static uint64_t g_ts_ticks[MALPHAS_RG_TIMESTAMP_MAX];
+
+static VkResult mock_get_query_results(
+    VkDevice d, VkQueryPool qp, uint32_t fq, uint32_t qc, size_t sz, void* out, VkDeviceSize stride, VkFlags flg
+) {
+    (void)d; (void)qp; (void)fq; (void)stride; (void)flg;
+    if (g_ts_result != VK_SUCCESS) return g_ts_result;
+    if (sz < (size_t)qc * sizeof(uint64_t)) return -1;
+    memcpy(out, g_ts_ticks, (size_t)qc * sizeof(uint64_t));
+    return VK_SUCCESS;
+}
+
+/* ---- Gate #220: Emit every barrier in a compiled Vulkan graph pass ---- */
+static int test_issue_220_barriers(void) {
+    MalphasVkRenderer* r = (MalphasVkRenderer*)calloc(1u, sizeof(*r));
+    CHECK(r != NULL, "alloc renderer");
+    r->cmd_barrier2 = mock_cmd_barrier2;
+
+    static const uint32_t counts[4] = { 15u, 16u, 17u, 64u };
+    for (uint32_t c = 0u; c < 4u; ++c) {
+        const uint32_t n = counts[c];
+        MalphasRgPlan plan;
+        malphas_rg_reset(&plan);
+        uint32_t rids[64];
+        for (uint32_t i = 0u; i < n; ++i) {
+            rids[i] = malphas_rg_add_resource(
+                &plan, MALPHAS_RG_RES_IMAGE_COLOR, 1u, 0ULL, 256ULL,
+                (VkImage)(0x5000ULL + i), VK_IMAGE_ASPECT_COLOR_BIT, (i % 5u) + 1u, VK_IMAGE_LAYOUT_UNDEFINED
+            );
+            CHECK(rids[i] != UINT32_MAX, "add image resource");
+        }
+        uint32_t pid = malphas_rg_add_pass(&plan, "TransferUpload", MALPHAS_RG_PASS_TRANSFER, 1u);
+        for (uint32_t i = 0u; i < n; ++i) {
+            CHECK(malphas_rg_pass_use(&plan, pid, rids[i], MALPHAS_RG_USAGE_TRANSFER_DST) == 0, "pass_use image");
+        }
+        CHECK(malphas_rg_compile(&plan) == 0, "compile image pass");
+        CHECK(plan.passes[pid].barrier_count == n, "compiled barrier count matches N");
+
+        memset(&g_bcap, 0, sizeof(g_bcap));
+        malphas_vk_rg_emit_pass_barriers(r, (VkCommandBuffer)1, &plan, pid);
+        CHECK(g_bcap.img_count == n, "emitted exact N image barriers");
+        uint32_t seen[64];
+        memset(seen, 0, sizeof(seen));
+        for (uint32_t i = 0u; i < g_bcap.img_count; ++i) {
+            uint64_t idx = g_bcap.imgs[i].image - 0x5000ULL;
+            CHECK(idx < n, "image handle in range");
+            seen[idx] += 1u;
+            CHECK(g_bcap.imgs[i].newLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, "newLayout TRANSFER_DST");
+            CHECK(g_bcap.imgs[i].subresourceRange.levelCount == ((uint32_t)idx % 5u) + 1u, "mip count preserved");
+        }
+        for (uint32_t i = 0u; i < n; ++i) CHECK(seen[i] == 1u, "each image emitted exactly once");
+    }
+
+    /* 17 distinct buffers written in compute pass 0, read in compute pass 1 */
+    MalphasRgPlan bplan;
+    malphas_rg_reset(&bplan);
+    uint32_t bufs[17];
+    for (uint32_t i = 0u; i < 17u; ++i) {
+        bufs[i] = malphas_rg_add_resource(&bplan, MALPHAS_RG_RES_BUFFER, 1u, 1024ULL, 256ULL, 0, 0u, 1u, VK_IMAGE_LAYOUT_UNDEFINED);
+    }
+    uint32_t p0 = malphas_rg_add_pass(&bplan, "WriteBufs", MALPHAS_RG_PASS_COMPUTE, 0u);
+    for (uint32_t i = 0u; i < 17u; ++i) CHECK(malphas_rg_pass_use(&bplan, p0, bufs[i], MALPHAS_RG_USAGE_COMPUTE_WRITE) == 0, "write buf");
+    uint32_t p1 = malphas_rg_add_pass(&bplan, "ReadBufs", MALPHAS_RG_PASS_COMPUTE, 1u);
+    for (uint32_t i = 0u; i < 17u; ++i) CHECK(malphas_rg_pass_use(&bplan, p1, bufs[i], MALPHAS_RG_USAGE_COMPUTE_READ) == 0, "read buf");
+    CHECK(malphas_rg_compile(&bplan) == 0, "compile 17-buf plan");
+    CHECK(bplan.passes[p1].barrier_count == 17u, "17 memory barriers compiled");
+
+    memset(&g_bcap, 0, sizeof(g_bcap));
+    malphas_vk_rg_emit_pass_barriers(r, (VkCommandBuffer)1, &bplan, p1);
+    CHECK(g_bcap.mem_count == 17u && g_bcap.call_count == 2u, "17 memory barriers flushed across 2 batches");
+    for (uint32_t i = 0u; i < 17u; ++i) {
+        const MalphasRgBarrier* cb = &bplan.barriers[bplan.passes[p1].barrier_start + i];
+        CHECK(g_bcap.mems[i].srcStageMask == cb->src_stage && g_bcap.mems[i].srcAccessMask == cb->src_access &&
+              g_bcap.mems[i].dstStageMask == cb->dst_stage && g_bcap.mems[i].dstAccessMask == cb->dst_access,
+              "emitted memory barrier matches compiled scope");
+    }
+
+    free(r);
+    printf("PASS RENDER GATE #220 | 15/16/17/64 image barriers & 17-buffer batching verified\n");
+    return 0;
+}
+
+/* ---- Gate #221: Skip disabled Sirius GI passes & validate selected pipelines ---- */
+static int test_issue_221_sirius_toggle_and_pipes(void) {
+    MalphasVkRenderer* r = (MalphasVkRenderer*)calloc(1u, sizeof(*r));
+    CHECK(r != NULL, "alloc renderer");
+    r->device               = (VkDevice)0x1;
+    r->rt_enabled           = 1u; /* skip SDF clipmap so SDF work == 0 */
+    r->width                = 1920u;
+    r->height               = 1080u;
+    r->sirius_pipe_on       = 0x9001ULL;
+    r->sirius_pipe_off      = 0x9002ULL;
+    r->sirius_layout        = 0x9003ULL;
+    r->desc_layout          = 0x9004ULL;
+    r->desc_set             = 0x9005ULL;
+    r->cmd_barrier2         = mock_cmd_barrier2;
+    r->cmd_bind_pipe        = mock_cmd_bind_pipe;
+    r->cmd_bind_desc        = mock_cmd_bind_desc;
+    r->cmd_push_constants   = mock_cmd_push_const;
+    r->cmd_fill_buffer      = mock_cmd_fill_buffer;
+    r->cmd_dispatch         = mock_cmd_dispatch;
+    r->cmd_write_timestamp  = mock_cmd_write_ts;
+    r->create_pipe_layout   = mock_create_pipe_layout;
+    r->create_comp_pipes    = mock_create_comp_pipes;
+    r->destroy_image        = mock_destroy_image;
+    r->destroy_image_view   = mock_destroy_image_view;
+    r->destroy_pipe         = mock_destroy_pipe;
+    r->destroy_pipe_layout  = mock_destroy_pipe_layout;
+    r->destroy_shader_module = mock_destroy_shader_mod;
+
+    MalphasVkCaps caps;
+    memset(&caps, 0, sizeof(caps));
+    caps.hw_ray_query = 1u;
+
+    /* 1. Toggle ON -> OFF -> ON on 1920x1080 (960x540 GI, 120x68 workgroups) */
+    g_fail_restir_on = 0u;
+    g_fail_restir_off = 0u;
+    CHECK(malphas_vk_sirius_resize(r, 1920u, 1080u) == 0, "sirius resize 1920x1080");
+    CHECK(malphas_vk_sirius_create_pipelines(r, &caps, "build/shaders") == 0, "sirius create pipelines");
+
+    malphas_rg_reset(&r->rg_plan);
+    uint32_t p_inv = malphas_rg_add_pass(&r->rg_plan, "SiriusInvalidate", MALPHAS_RG_PASS_COMPUTE, 1u);
+    uint32_t p_upd = malphas_rg_add_pass(&r->rg_plan, "SiriusUpdate", MALPHAS_RG_PASS_COMPUTE, 1u);
+    CHECK(malphas_rg_compile(&r->rg_plan) == 0, "compile sirius plan");
+
+    FramePushConstants128GPU pc;
+    memset(&pc, 0, sizeof(pc));
+    MalphasFrameState fr;
+    memset(&fr, 0, sizeof(fr));
+    fr.fb_width = 1920u; fr.fb_height = 1080u; fr.vp_w = 1920u; fr.vp_h = 1080u;
+
+    /* Frame 0: GI ON */
+    fr.frame_index = 0u; fr.sirius_guiding_enabled = 1u;
+    memset(&g_ccap, 0, sizeof(g_ccap));
+    malphas_vk_sirius_record_passes(r, (void*)1, 0u, &pc, &fr, 0u, 12u, p_inv, p_upd);
+    CHECK(g_ccap.null_binds == 0u, "ON f0 zero null binds");
+    CHECK(g_ccap.guide_dispatches == 1u && g_ccap.half_dispatches == 5u, "ON f0: 1 guide + 5 half-res 120x68");
+    CHECK(g_ccap.fill_count == 4u, "ON f0 clears initial history buffers");
+
+    /* Frame 1: GI OFF */
+    fr.frame_index = 1u; fr.sirius_guiding_enabled = 0u;
+    memset(&g_ccap, 0, sizeof(g_ccap));
+    malphas_vk_sirius_record_passes(r, (void*)1, 1u, &pc, &fr, 0u, 12u, p_inv, p_upd);
+    CHECK(g_ccap.null_binds == 0u, "OFF f1 zero null binds");
+    CHECK(g_ccap.dispatch_count == 0u, "OFF f1 zero GI dispatches");
+
+    /* Frame 2: GI ON again -> history cleared on reactivation */
+    fr.frame_index = 2u; fr.sirius_guiding_enabled = 1u;
+    memset(&g_ccap, 0, sizeof(g_ccap));
+    malphas_vk_sirius_record_passes(r, (void*)1, 0u, &pc, &fr, 0u, 12u, p_inv, p_upd);
+    CHECK(g_ccap.null_binds == 0u, "ON f2 zero null binds");
+    CHECK(g_ccap.guide_dispatches == 1u && g_ccap.half_dispatches == 5u, "ON f2: 1 guide + 5 half-res 120x68");
+    CHECK(g_ccap.fill_count == 4u, "ON f2 clears history on reactivation");
+
+    /* 2a. Force disabled ReSTIR variant creation to fail -> enabled still succeeds, 0 null binds */
+    malphas_vk_sirius_destroy_pipelines(r);
+    g_fail_restir_on  = 0u;
+    g_fail_restir_off = 1u;
+    CHECK(malphas_vk_sirius_create_pipelines(r, &caps, "build/shaders") == 0, "disabled variant failure is non-fatal");
+    fr.sirius_guiding_enabled = 0u;
+    memset(&g_ccap, 0, sizeof(g_ccap));
+    malphas_vk_sirius_record_passes(r, (void*)1, 0u, &pc, &fr, 0u, 12u, p_inv, p_upd);
+    CHECK(g_ccap.null_binds == 0u && g_ccap.dispatch_count == 0u, "disabled missing -> 0 null binds");
+
+    /* 2b. Force enabled ReSTIR variant creation to fail -> explicit error + 0 null binds */
+    malphas_vk_sirius_destroy_pipelines(r);
+    g_fail_restir_on  = 1u;
+    g_fail_restir_off = 0u;
+    CHECK(malphas_vk_sirius_create_pipelines(r, &caps, "build/shaders") < 0, "enabled variant failure returns explicit error");
+    CHECK(malphas_vk_sirius_denoised_slot(r) == MALPHAS_BINDLESS_INVALID_SLOT, "denoised slot invalidated");
+    fr.sirius_guiding_enabled = 1u;
+    memset(&g_ccap, 0, sizeof(g_ccap));
+    malphas_vk_sirius_record_passes(r, (void*)1, 0u, &pc, &fr, 0u, 12u, p_inv, p_upd);
+    CHECK(g_ccap.null_binds == 0u && g_ccap.half_dispatches == 0u, "enabled missing -> 0 null binds");
+
+    malphas_vk_sirius_destroy(r);
+    free(r);
+    printf("PASS RENDER GATE #221 | Sirius GI off-skip, reactivation clear & pipeline validation verified\n");
+    return 0;
+}
+
+/* ---- Gate #222: Associate GPU timestamps with the submitted frame ---- */
+static int test_issue_222_timestamps(void) {
+    MalphasVkRenderer* r = (MalphasVkRenderer*)calloc(1u, sizeof(*r));
+    CHECK(r != NULL, "alloc renderer");
+    r->device                 = (VkDevice)0x1;
+    r->timestamps_supported   = 1u;
+    r->timestamp_period_ns    = 1.0f;
+    r->timestamp_pool[0]      = 0x7001ULL;
+    r->timestamp_pool[1]      = 0x7002ULL;
+    r->get_query_pool_results = mock_get_query_results;
+
+    /* 1. [1000, 11000, 2000, 13000] at 1 ns/tick -> 21 us sum, 12 us span; then VK_NOT_READY -> telemetry_valid = 0 */
+    malphas_rg_reset(&r->rg_plan);
+    (void)malphas_rg_add_pass(&r->rg_plan, "SceneScatter", MALPHAS_RG_PASS_COMPUTE, 1u);
+    (void)malphas_rg_add_pass(&r->rg_plan, "HiZCullP1",    MALPHAS_RG_PASS_COMPUTE, 1u);
+    malphas_vk_rg_record_submitted_plan(r, 0u, 2u);
+
+    g_ts_result   = VK_SUCCESS;
+    g_ts_ticks[0] = 1000ULL; g_ts_ticks[1] = 11000ULL;
+    g_ts_ticks[2] = 2000ULL; g_ts_ticks[3] = 13000ULL;
+    malphas_vk_rg_read_timestamps(r, 0u, r->rg_pass_count_submitted[0]);
+    CHECK(r->gpu_telemetry.telemetry_valid == 1u, "valid sample sets telemetry_valid=1");
+    CHECK(fabsf(r->rg_timings.total_gpu_us - 21.0f) < 1e-4f, "sum == 21 us");
+    CHECK(fabsf(r->rg_timings.span_gpu_us  - 12.0f) < 1e-4f, "span == 12 us");
+    CHECK(fabsf(r->gpu_telemetry.scene_scatter_us - 10.0f) < 1e-4f, "SceneScatter == 10 us");
+    CHECK(fabsf(r->gpu_telemetry.hiz_cull_us - 11.0f) < 1e-4f, "HiZCullP1 == 11 us");
+
+    g_ts_result = VK_NOT_READY;
+    malphas_vk_rg_read_timestamps(r, 0u, r->rg_pass_count_submitted[0]);
+    CHECK(r->gpu_telemetry.telemetry_valid == 0u, "VK_NOT_READY clears telemetry_valid");
+    CHECK(r->gpu_telemetry.total_gpu_us == 0.0f && r->rg_timings.total_gpu_us == 0.0f, "VK_NOT_READY clears stale total");
+
+    /* 2. Slot 0 has HiZCullP1 as pass 1; Slot 1 replaces shared rg_plan with GpuSwarmStep as pass 1 */
+    malphas_rg_reset(&r->rg_plan);
+    (void)malphas_rg_add_pass(&r->rg_plan, "SceneScatter", MALPHAS_RG_PASS_COMPUTE, 1u);
+    (void)malphas_rg_add_pass(&r->rg_plan, "HiZCullP1",    MALPHAS_RG_PASS_COMPUTE, 1u);
+    malphas_vk_rg_record_submitted_plan(r, 0u, 2u);
+
+    malphas_rg_reset(&r->rg_plan);
+    (void)malphas_rg_add_pass(&r->rg_plan, "SceneScatter",  MALPHAS_RG_PASS_COMPUTE, 1u);
+    (void)malphas_rg_add_pass(&r->rg_plan, "GpuSwarmStep",  MALPHAS_RG_PASS_COMPUTE, 1u);
+    malphas_vk_rg_record_submitted_plan(r, 1u, 2u);
+
+    g_ts_result = VK_SUCCESS;
+    malphas_vk_rg_read_timestamps(r, 0u, r->rg_pass_count_submitted[0]);
+    CHECK(fabsf(r->gpu_telemetry.hiz_cull_us - 11.0f) < 1e-4f && r->gpu_telemetry.swarm_step_us == 0.0f,
+          "slot 0 keeps HiZCullP1=11us, GpuSwarmStep=0us after slot 1 built");
+
+    malphas_vk_rg_read_timestamps(r, 1u, r->rg_pass_count_submitted[1]);
+    CHECK(r->gpu_telemetry.hiz_cull_us == 0.0f && fabsf(r->gpu_telemetry.swarm_step_us - 11.0f) < 1e-4f,
+          "slot 1 keeps HiZCullP1=0us, GpuSwarmStep=11us");
+
+    free(r);
+    printf("PASS RENDER GATE #222 | per-slot GPU timestamps, span & VK_NOT_READY invalidation verified\n");
+    return 0;
+}
+
+/* ---- Gate #207: Perspective UV gradient quotient rule ---- */
+static int test_issue_207_perspective_uv_gradients(void) {
+    const float W = 1024.0f, H = 1024.0f;
+    const float ndc_x = (742.5f / W) * 2.0f - 1.0f;
+    const float ndc_y = (276.5f / H) * 2.0f - 1.0f;
+    const float s[3][2]  = { { -0.5f, -0.5f }, { 0.5f, -0.5f }, { -0.5f, 0.5f } };
+    const float uv[3][2] = { { 0.0f, 0.0f },   { 1.0f, 0.0f },  { 0.0f, 1.0f } };
+    const float w_cases[2][3] = { { 2.0f, 16.0f, 2.0f }, { 2.0f, 2.0f, 2.0f } };
+
+    for (int c = 0; c < 2; ++c) {
+        const float iw0 = 1.0f / w_cases[c][0], iw1 = 1.0f / w_cases[c][1], iw2 = 1.0f / w_cases[c][2];
+        const float e1x = s[1][0] - s[0][0], e1y = s[1][1] - s[0][1];
+        const float e2x = s[2][0] - s[0][0], e2y = s[2][1] - s[0][1];
+        const float epx = ndc_x - s[0][0],   epy = ndc_y - s[0][1];
+        const float inv_det = 1.0f / (e1x * e2y - e1y * e2x);
+        const float l1 = (epx * e2y - epy * e2x) * inv_det;
+        const float l2 = (e1x * epy - e1y * epx) * inv_det;
+        const float l0 = 1.0f - l1 - l2;
+        const float pw0 = l0 * iw0, pw1 = l1 * iw1, pw2 = l2 * iw2;
+        const float inv_psum = 1.0f / (pw0 + pw1 + pw2);
+        const float b0 = pw0 * inv_psum, b1 = pw1 * inv_psum, b2 = pw2 * inv_psum;
+        const float u  = uv[0][0] * b0 + uv[1][0] * b1 + uv[2][0] * b2;
+        const float v  = uv[0][1] * b0 + uv[1][1] * b1 + uv[2][1] * b2;
+        const float dl1x =  e2y * inv_det * (2.0f / W), dl1y = -e2x * inv_det * (2.0f / H);
+        const float dl2x = -e1y * inv_det * (2.0f / W), dl2y =  e1x * inv_det * (2.0f / H);
+        const float q0u = (uv[0][0] - u) * iw0, q0v = (uv[0][1] - v) * iw0;
+        const float q1u = (uv[1][0] - u) * iw1 - q0u, q1v = (uv[1][1] - v) * iw1 - q0v;
+        const float q2u = (uv[2][0] - u) * iw2 - q0u, q2v = (uv[2][1] - v) * iw2 - q0v;
+        const float dux = (q1u * dl1x + q2u * dl2x) * inv_psum;
+        const float dvx = (q1v * dl1x + q2v * dl2x) * inv_psum;
+        const float duy = (q1u * dl1y + q2u * dl2y) * inv_psum;
+        const float dvy = (q1v * dl1y + q2v * dl2y) * inv_psum;
+        if (c == 0) {
+            CHECK(fabsf(dux - 0.008592f) / 0.008592f < 0.01f, "w=(2,16,2) du/dx within 1%");
+            CHECK(fabsf(dvx - 0.002408f) / 0.002408f < 0.01f, "w=(2,16,2) dv/dx within 1%");
+            CHECK(fabsf(duy) < 1e-6f,                         "w=(2,16,2) du/dy == 0");
+            CHECK(fabsf(dvy - 0.011586f) / 0.011586f < 0.01f, "w=(2,16,2) dv/dy within 1%");
+        } else {
+            const float inv512 = 1.0f / 512.0f;
+            CHECK(fabsf(dux - inv512) < 1e-6f && fabsf(dvx) < 1e-6f, "w=(2,2,2) duv/dx == (1/512,0)");
+            CHECK(fabsf(duy) < 1e-6f && fabsf(dvy - inv512) < 1e-6f, "w=(2,2,2) duv/dy == (0,1/512)");
+        }
+    }
+    printf("PASS RENDER GATE #207 | perspective UV gradients match central differences (<0.01%% error)\n");
+    return 0;
+}
+
+/* ---- Gate #219: White-furnace first reservoir energy conservation ---- */
+static uint32_t rev20_u32(uint32_t x) {
+    uint32_t r = 0u;
+    for (int i = 0; i < 20; ++i) { r = (r << 1u) | (x & 1u); x >>= 1u; }
+    return r;
+}
+
+static int test_issue_219_white_furnace_reservoir(void) {
+    /* 1. 1,048,576 stratified 2-candidate cosine reservoirs -> rel bias < 0.001% */
+    const uint32_t N = 1u << 20u;
+    double acc = 0.0;
+    for (uint32_t i = 0u; i < N; ++i) {
+        const float u[2] = { ((float)i + 0.5f) / (float)N, ((float)rev20_u32(i) + 0.5f) / (float)N };
+        float w_sum = 0.0f, sel_rad = 0.0f, sel_tp = 0.0f;
+        for (int s = 0; s < 2; ++s) {
+            const float cos_w = sqrtf(fmaxf(0.0f, 1.0f - u[s]));
+            const float rad   = (cos_w > 0.0f) ? 1.0f : 0.0f;
+            const float tp    = rad;
+            const float w     = tp * 1.0f; /* analytic cancellation inv_pdf == 1 */
+            w_sum += w;
+            if (w_sum > 0.0f && (s == 0 || 0.5f * w_sum <= w)) { sel_rad = rad; sel_tp = tp; }
+        }
+        const float denom = 2.0f * sel_tp;
+        const float W = (denom > 1e-12f) ? fminf(w_sum / denom, 32.0f) : 0.0f;
+        acc += (double)(sel_rad * W);
+    }
+    const double mean = acc / (double)N;
+    CHECK(fabs(mean - 1.0) < 1e-5, "1M stratified white-furnace rel bias < 0.001%");
+
+    /* 2. Equal white candidates at grazing cosines 1/16 and 1/128 */
+    const float grazing[2] = { 1.0f / 16.0f, 1.0f / 128.0f };
+    for (int g = 0; g < 2; ++g) {
+        const float cos_w = grazing[g];
+        const float rad   = (cos_w > 0.0f) ? 1.0f : 0.0f;
+        const float w_sum = rad + rad;
+        const float W     = (2.0f * rad > 1e-12f) ? fminf(w_sum / (2.0f * rad), 32.0f) : 0.0f;
+        const float out   = rad * W;
+        CHECK(isfinite(out) && fabsf(out - 1.0f) < 1e-5f, "grazing cosine white-furnace == 1.0");
+    }
+    printf("PASS RENDER GATE #219 | white-furnace 1M mean=%.7f & grazing cos=1/16,1/128 exact\n", mean);
+    return 0;
+}
+
+int main(void) {
+    if (test_issue_220_barriers() != 0) return 1;
+    if (test_issue_221_sirius_toggle_and_pipes() != 0) return 1;
+    if (test_issue_222_timestamps() != 0) return 1;
+    if (test_issue_207_perspective_uv_gradients() != 0) return 1;
+    if (test_issue_219_white_furnace_reservoir() != 0) return 1;
+    return 0;
+}

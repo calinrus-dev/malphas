@@ -103,6 +103,8 @@ def compile_and_run_c_gates() -> bool:
     if os.name == "nt" and shutil.which("cl"):
         exe_test = build_dir / "test_abi_and_furnace.exe"
         exe_alloc = build_dir / "test_vk_alloc.exe"
+        exe_render = build_dir / "test_vk_render_gates.exe"
+        exe_watcher = build_dir / "test_pal_watcher.exe"
         exe_audio = build_dir / "test_pal_audio.exe"
         exe_stream = build_dir / "test_pal_stream.exe"
         exe_pal = build_dir / "pal_win32.exe"
@@ -211,8 +213,35 @@ def compile_and_run_c_gates() -> bool:
             ],
             check=True,
         )
+        subprocess.run(
+            [
+                "cl", "/nologo", "/std:c11", "/W4", "/WX", "/O2", "/D_CRT_SECURE_NO_WARNINGS",
+                f"/I{ROOT / 'pal'}",
+                f"/I{stolas_pal}",
+                str(ROOT / "tests" / "test_vk_render_gates.c"),
+                str(stolas_pal / "stolas_vk_alloc.c"),
+                str(ROOT / "pal" / "vk_graph.c"),
+                str(ROOT / "pal" / "vk_sirius.c"),
+                f"/Fe:{exe_render}",
+                f"/Fo:{build_dir}\\",
+            ],
+            check=True,
+        )
+        subprocess.run(
+            [
+                "cl", "/nologo", "/std:c11", "/W4", "/WX", "/O2", "/D_CRT_SECURE_NO_WARNINGS",
+                f"/I{ROOT / 'pal'}",
+                str(ROOT / "tests" / "test_pal_watcher.c"),
+                str(ROOT / "pal" / "pal_watcher.c"),
+                f"/Fe:{exe_watcher}",
+                f"/Fo:{build_dir}\\",
+            ],
+            check=True,
+        )
         subprocess.run([str(exe_test)], check=True)
         subprocess.run([str(exe_alloc)], check=True)
+        subprocess.run([str(exe_render)], check=True)
+        subprocess.run([str(exe_watcher)], check=True)
         subprocess.run([str(exe_audio)], check=True)
         subprocess.run([str(exe_stream)], check=True)
         subprocess.run([str(exe_pal), "--headless-check"], check=True)
@@ -222,6 +251,8 @@ def compile_and_run_c_gates() -> bool:
     if vcvars is not None:
         exe_test = build_dir / "test_abi_and_furnace.exe"
         exe_alloc = build_dir / "test_vk_alloc.exe"
+        exe_render = build_dir / "test_vk_render_gates.exe"
+        exe_watcher = build_dir / "test_pal_watcher.exe"
         exe_audio = build_dir / "test_pal_audio.exe"
         exe_stream = build_dir / "test_pal_stream.exe"
         exe_pal = build_dir / "pal_win32.exe"
@@ -290,12 +321,26 @@ def compile_and_run_c_gates() -> bool:
             f'"{ROOT / "tests" / "test_pal_stream.c"}" '
             f'"{ROOT / "pal" / "pal_stream.c"}" '
             f'"{ROOT / "pal" / "vk_mesh.c"}" '
-            f'/Fe:"{exe_stream}" /Fo:"{build_dir}\\\\" || exit /b 1\r\n',
+            f'/Fe:"{exe_stream}" /Fo:"{build_dir}\\\\" || exit /b 1\r\n'
+            f'cl /nologo /std:c11 /W4 /WX /O2 /D_CRT_SECURE_NO_WARNINGS '
+            f'/I"{ROOT / "pal"}" /I"{stolas_pal}" '
+            f'"{ROOT / "tests" / "test_vk_render_gates.c"}" '
+            f'"{stolas_pal / "stolas_vk_alloc.c"}" '
+            f'"{ROOT / "pal" / "vk_graph.c"}" '
+            f'"{ROOT / "pal" / "vk_sirius.c"}" '
+            f'/Fe:"{exe_render}" /Fo:"{build_dir}\\\\" || exit /b 1\r\n'
+            f'cl /nologo /std:c11 /W4 /WX /O2 /D_CRT_SECURE_NO_WARNINGS '
+            f'/I"{ROOT / "pal"}" '
+            f'"{ROOT / "tests" / "test_pal_watcher.c"}" '
+            f'"{ROOT / "pal" / "pal_watcher.c"}" '
+            f'/Fe:"{exe_watcher}" /Fo:"{build_dir}\\\\" || exit /b 1\r\n',
             encoding="utf-8",
         )
         subprocess.run(["cmd.exe", "/d", "/c", str(batch)], check=True)
         subprocess.run([str(exe_test)], check=True)
         subprocess.run([str(exe_alloc)], check=True)
+        subprocess.run([str(exe_render)], check=True)
+        subprocess.run([str(exe_watcher)], check=True)
         subprocess.run([str(exe_audio)], check=True)
         subprocess.run([str(exe_stream)], check=True)
         subprocess.run([str(exe_pal), "--headless-check"], check=True)
@@ -304,6 +349,8 @@ def compile_and_run_c_gates() -> bool:
     if cc is not None and os.name != "nt":
         exe_test = build_dir / "test_abi_and_furnace"
         exe_alloc = build_dir / "test_vk_alloc"
+        exe_render = build_dir / "test_vk_render_gates"
+        exe_watcher = build_dir / "test_pal_watcher"
         exe_audio = build_dir / "test_pal_audio"
         exe_stream = build_dir / "test_pal_stream"
         exe_pal = build_dir / "pal_posix"
@@ -468,8 +515,37 @@ def compile_and_run_c_gates() -> bool:
             ],
             check=True,
         )
+        subprocess.run(
+            [
+                cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+                *stress_flags,
+                f"-I{ROOT / 'pal'}",
+                f"-I{stolas_pal}",
+                str(ROOT / "tests" / "test_vk_render_gates.c"),
+                str(stolas_pal / "stolas_vk_alloc.c"),
+                str(ROOT / "pal" / "vk_graph.c"),
+                str(ROOT / "pal" / "vk_sirius.c"),
+                *extra_libs,
+                "-o", str(exe_render),
+            ],
+            check=True,
+        )
+        subprocess.run(
+            [
+                cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+                *stress_flags,
+                f"-I{ROOT / 'pal'}",
+                str(ROOT / "tests" / "test_pal_watcher.c"),
+                str(ROOT / "pal" / "pal_watcher.c"),
+                *extra_libs,
+                "-o", str(exe_watcher),
+            ],
+            check=True,
+        )
         subprocess.run([str(exe_test)], check=True)
         subprocess.run([str(exe_alloc)], check=True)
+        subprocess.run([str(exe_render)], check=True)
+        subprocess.run([str(exe_watcher)], check=True)
         subprocess.run([str(exe_stream)], check=True)
         audio_env = dict(os.environ)
         # System libdbus / PipeWire / Vulkan ICD drivers keep process-lifetime caches after dlclose()

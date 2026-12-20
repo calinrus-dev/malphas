@@ -127,8 +127,10 @@ void reconstruct_barycentric_surface(
     float3 b = float3(1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f);
     float2 dl1 = float2(0.0f, 0.0f);
     float2 dl2 = float2(0.0f, 0.0f);
+    float inv_w0 = 1.0f, inv_w1 = 1.0f, inv_w2 = 1.0f;
+    float inv_psum = 0.0f;
     if (c0.w > 0.01f && c1.w > 0.01f && c2.w > 0.01f) {
-        float inv_w0 = 1.0f / c0.w, inv_w1 = 1.0f / c1.w, inv_w2 = 1.0f / c2.w;
+        inv_w0 = 1.0f / c0.w; inv_w1 = 1.0f / c1.w; inv_w2 = 1.0f / c2.w;
         float2 s0 = c0.xy * inv_w0, s1 = c1.xy * inv_w1, s2 = c2.xy * inv_w2;
         float2 e1 = s1 - s0, e2 = s2 - s0, ep = ndc_p - s0;
         float det = e1.x * e2.y - e1.y * e2.x;
@@ -141,7 +143,10 @@ void reconstruct_barycentric_surface(
             l2 = clamp(l2, -0.25f, 1.25f);
             float pw0 = l0 * inv_w0, pw1 = l1 * inv_w1, pw2 = l2 * inv_w2;
             float psum = pw0 + pw1 + pw2;
-            if (abs(psum) > 1e-8f) b = float3(pw0, pw1, pw2) * (1.0f / psum);
+            if (abs(psum) > 1e-8f) {
+                inv_psum = 1.0f / psum;
+                b = float3(pw0, pw1, pw2) * inv_psum;
+            }
             float2 ndc_step = 2.0f * inv_vp_size;
             dl1 = float2( e2.y * inv_det * ndc_step.x, -e2.x * inv_det * ndc_step.y);
             dl2 = float2(-e1.y * inv_det * ndc_step.x,  e1.x * inv_det * ndc_step.y);
@@ -157,10 +162,18 @@ void reconstruct_barycentric_surface(
         GpuVertexAttr32 a0 = attrs[i0], a1 = attrs[i1], a2 = attrs[i2];
         interpolate_frame(xf.world_rel_cam, a0, a1, a2, b, out_world_n, out_world_t, out_bitan_sign);
         out_uv = a0.uv * b.x + a1.uv * b.y + a2.uv * b.z;
-        float2 d1 = a1.uv - a0.uv;
-        float2 d2 = a2.uv - a0.uv;
-        out_duv_dx = clamp(d1 * dl1.x + d2 * dl2.x, float2(-0.5f, -0.5f), float2(0.5f, 0.5f));
-        out_duv_dy = clamp(d1 * dl1.y + d2 * dl2.y, float2(-0.5f, -0.5f), float2(0.5f, 0.5f));
+        if (inv_psum > 0.0f) {
+            float2 q0 = (a0.uv - out_uv) * inv_w0;
+            float2 q1 = (a1.uv - out_uv) * inv_w1 - q0;
+            float2 q2 = (a2.uv - out_uv) * inv_w2 - q0;
+            out_duv_dx = clamp((q1 * dl1.x + q2 * dl2.x) * inv_psum, float2(-0.5f, -0.5f), float2(0.5f, 0.5f));
+            out_duv_dy = clamp((q1 * dl1.y + q2 * dl2.y) * inv_psum, float2(-0.5f, -0.5f), float2(0.5f, 0.5f));
+        } else {
+            float2 d1 = a1.uv - a0.uv;
+            float2 d2 = a2.uv - a0.uv;
+            out_duv_dx = clamp(d1 * dl1.x + d2 * dl2.x, float2(-0.5f, -0.5f), float2(0.5f, 0.5f));
+            out_duv_dy = clamp(d1 * dl1.y + d2 * dl2.y, float2(-0.5f, -0.5f), float2(0.5f, 0.5f));
+        }
     } else {
         float3 fn = cross(wp1 - wp0, wp2 - wp0);
         float fl2 = dot(fn, fn);

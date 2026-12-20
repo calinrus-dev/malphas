@@ -601,6 +601,27 @@ void malphas_vk_hiz_record_cull(
     r->cmd_dispatch(cb, (draw_instances + 63u) / 64u, 1u, 1u);
 }
 
+static void rg_flush_barriers(
+    MalphasVkRenderer*     r,
+    VkCommandBuffer        cb,
+    VkMemoryBarrier2*      mbs,
+    uint32_t*              mc,
+    VkImageMemoryBarrier2* ibs,
+    uint32_t*              ic
+) {
+    if (*mc == 0u && *ic == 0u) return;
+    VkDependencyInfo dep;
+    memset(&dep, 0, sizeof(dep));
+    dep.sType                   = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+    dep.memoryBarrierCount      = *mc;
+    dep.pMemoryBarriers         = *mc > 0u ? mbs : NULL;
+    dep.imageMemoryBarrierCount = *ic;
+    dep.pImageMemoryBarriers    = *ic > 0u ? ibs : NULL;
+    r->cmd_barrier2(cb, &dep);
+    *mc = 0u;
+    *ic = 0u;
+}
+
 void malphas_vk_rg_emit_pass_barriers(
     MalphasVkRenderer*   r,
     VkCommandBuffer      cb,
@@ -618,7 +639,8 @@ void malphas_vk_rg_emit_pass_barriers(
     for (uint32_t i = 0u; i < pass->barrier_count; ++i) {
         const MalphasRgBarrier* b  = &plan->barriers[pass->barrier_start + i];
         const MalphasRgResource* rs = &plan->resources[b->resource_id];
-        if (b->is_image && rs->vk_image && ic < 16u) {
+        if (b->is_image && rs->vk_image) {
+            if (ic == 16u) rg_flush_barriers(r, cb, mbs, &mc, ibs, &ic);
             VkImageMemoryBarrier2* im = &ibs[ic++];
             malphas_vk_fill_image_barrier2(
                 im, rs->vk_image, rs->aspect_mask,
@@ -627,7 +649,8 @@ void malphas_vk_rg_emit_pass_barriers(
                 b->old_layout, b->new_layout
             );
             im->subresourceRange.levelCount = rs->mip_levels;
-        } else if (!b->is_image && mc < 16u) {
+        } else if (!b->is_image) {
+            if (mc == 16u) rg_flush_barriers(r, cb, mbs, &mc, ibs, &ic);
             VkMemoryBarrier2* mb = &mbs[mc++];
             memset(mb, 0, sizeof(*mb));
             mb->sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
@@ -638,15 +661,20 @@ void malphas_vk_rg_emit_pass_barriers(
         }
     }
 
-    if (mc > 0u || ic > 0u) {
-        VkDependencyInfo dep;
-        memset(&dep, 0, sizeof(dep));
-        dep.sType                   = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
-        dep.memoryBarrierCount      = mc;
-        dep.pMemoryBarriers         = mc > 0u ? mbs : NULL;
-        dep.imageMemoryBarrierCount = ic;
-        dep.pImageMemoryBarriers    = ic > 0u ? ibs : NULL;
-        r->cmd_barrier2(cb, &dep);
+    rg_flush_barriers(r, cb, mbs, &mc, ibs, &ic);
+}
+
+void malphas_vk_rg_record_submitted_plan(MalphasVkRenderer* r, uint32_t fi, uint32_t pass_count) {
+    if (!r || fi >= FRAMES_IN_FLIGHT) return;
+    uint32_t np = pass_count;
+    if (np > MALPHAS_RG_MAX_PASSES) np = MALPHAS_RG_MAX_PASSES;
+    if (np > r->rg_plan.pass_count) np = r->rg_plan.pass_count;
+    r->rg_pass_count_submitted[fi] = np;
+    for (uint32_t p = 0u; p < np; ++p) {
+        r->rg_pass_names_submitted[fi][p] = r->rg_plan.passes[p].name;
+    }
+    for (uint32_t p = np; p < MALPHAS_RG_MAX_PASSES; ++p) {
+        r->rg_pass_names_submitted[fi][p] = NULL;
     }
 }
 
@@ -670,7 +698,7 @@ void malphas_vk_rg_write_timestamp(
     r->cmd_write_timestamp(cb, stage, r->timestamp_pool[fi], query_idx);
 }
 
-static void vk_sync_gpu_telemetry_snapshot(MalphasVkRenderer* r, uint32_t has_timestamps) {
+static void vk_sync_gpu_telemetry_snapshot(MalphasVkRenderer* r, int32_t ts_state, uint32_t fi) {
     if (!r) return;
     MalphasGpuTelemetry* t = &r->gpu_telemetry;
     MalphasVramStats vst;
@@ -690,10 +718,10 @@ static void vk_sync_gpu_telemetry_snapshot(MalphasVkRenderer* r, uint32_t has_ti
     t->draw_p2_count       = r->rg_timings.draw_p2_count;
     t->frustum_culled      = r->rg_timings.frustum_culled;
     t->hiz_occluded        = r->rg_timings.hiz_occluded;
-    if (!has_timestamps) return;
+    if (ts_state == 0) return;
 
-    t->total_gpu_us     = r->rg_timings.total_gpu_us;
-    t->rg_pass_count    = r->rg_timings.pass_count;
+    t->total_gpu_us     = 0.0f;
+    t->rg_pass_count    = 0u;
     t->scene_scatter_us = 0.0f;
     t->swarm_step_us    = 0.0f;
     t->tlas_build_us    = 0.0f;
@@ -702,10 +730,20 @@ static void vk_sync_gpu_telemetry_snapshot(MalphasVkRenderer* r, uint32_t has_ti
     t->hiz_build_us     = 0.0f;
     t->sirius_us        = 0.0f;
     t->resolve_ui_us    = 0.0f;
+    if (ts_state < 0) {
+        t->telemetry_valid = 0u;
+        return;
+    }
+
+    t->total_gpu_us  = r->rg_timings.total_gpu_us;
+    t->rg_pass_count = r->rg_timings.pass_count;
     uint32_t np = r->rg_timings.pass_count;
-    if (np > r->rg_plan.pass_count) np = r->rg_plan.pass_count;
+    if (np > MALPHAS_RG_MAX_PASSES) np = MALPHAS_RG_MAX_PASSES;
+    const uint32_t has_slot_names = (fi < FRAMES_IN_FLIGHT && r->rg_pass_count_submitted[fi] > 0u) ? 1u : 0u;
     for (uint32_t p = 0u; p < np; ++p) {
-        const char* nm = r->rg_plan.passes[p].name;
+        const char* nm = has_slot_names
+            ? r->rg_pass_names_submitted[fi][p]
+            : (p < r->rg_plan.pass_count ? r->rg_plan.passes[p].name : NULL);
         const float us = r->rg_timings.pass_us[p];
         if (!nm) continue;
         if (strcmp(nm, "SceneScatter") == 0) t->scene_scatter_us += us;
@@ -725,9 +763,12 @@ static void vk_sync_gpu_telemetry_snapshot(MalphasVkRenderer* r, uint32_t has_ti
 
 void malphas_vk_rg_read_timestamps(MalphasVkRenderer* r, uint32_t fi, uint32_t pass_count) {
     if (!r) return;
-    if (!r->timestamps_supported || !r->timestamp_pool[fi] ||
+    if (fi >= FRAMES_IN_FLIGHT || !r->timestamps_supported || !r->timestamp_pool[fi] ||
         !r->get_query_pool_results || pass_count == 0u) {
-        vk_sync_gpu_telemetry_snapshot(r, 0u);
+        r->rg_timings.pass_count   = 0u;
+        r->rg_timings.total_gpu_us = 0.0f;
+        r->rg_timings.span_gpu_us  = 0.0f;
+        vk_sync_gpu_telemetry_snapshot(r, -1, fi);
         return;
     }
     uint32_t np = pass_count > MALPHAS_RG_MAX_PASSES ? MALPHAS_RG_MAX_PASSES : pass_count;
@@ -737,26 +778,40 @@ void malphas_vk_rg_read_timestamps(MalphasVkRenderer* r, uint32_t fi, uint32_t p
             r->device, r->timestamp_pool[fi], 0u, np * 2u,
             (size_t)(np * 2u) * sizeof(uint64_t), ticks, sizeof(uint64_t),
             VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) {
-        vk_sync_gpu_telemetry_snapshot(r, 0u);
+        r->rg_timings.pass_count   = 0u;
+        r->rg_timings.total_gpu_us = 0.0f;
+        r->rg_timings.span_gpu_us  = 0.0f;
+        vk_sync_gpu_telemetry_snapshot(r, -1, fi);
         return;
     }
-    float total = 0.0f;
+    float    total    = 0.0f;
+    uint64_t min_t0   = UINT64_MAX;
+    uint64_t max_t1   = 0ULL;
+    uint32_t any_span = 0u;
     for (uint32_t p = 0u; p < np; ++p) {
         uint64_t t0 = ticks[p * 2u];
         uint64_t t1 = ticks[p * 2u + 1u];
         float us = (t1 >= t0) ? ((float)(double)(t1 - t0) * r->timestamp_period_ns * 0.001f) : 0.0f;
         r->rg_timings.pass_us[p] = us;
         total += us;
+        if (t1 >= t0) {
+            if (t0 < min_t0) min_t0 = t0;
+            if (t1 > max_t1) max_t1 = t1;
+            any_span = 1u;
+        }
     }
     r->rg_timings.pass_count   = np;
     r->rg_timings.total_gpu_us = total;
-    vk_sync_gpu_telemetry_snapshot(r, 1u);
+    r->rg_timings.span_gpu_us  = (any_span && max_t1 >= min_t0)
+        ? ((float)(double)(max_t1 - min_t0) * r->timestamp_period_ns * 0.001f)
+        : 0.0f;
+    vk_sync_gpu_telemetry_snapshot(r, 1, fi);
 }
 
 const MalphasGpuTelemetry* malphas_vk_renderer_telemetry_ptr(void* renderer) {
     MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
     if (!r) return NULL;
-    vk_sync_gpu_telemetry_snapshot(r, 0u);
+    vk_sync_gpu_telemetry_snapshot(r, 0, 0u);
     return &r->gpu_telemetry;
 }
 

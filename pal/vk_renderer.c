@@ -771,8 +771,8 @@ int32_t malphas_vk_renderer_draw_frame(
         const uint32_t submitted = r->rt_enabled ? r->rt_tlas_instances : r->sdf_instances;
         if (submitted != r->pak_inst_count) r->last_partial_frame = r->scene_frames;
     }
-    r->frame_submitted[fi]         = 1u;
-    r->rg_pass_count_submitted[fi] = (post_ready ? p_tonemap : p_resolve) + 1u;
+    r->frame_submitted[fi] = 1u;
+    malphas_vk_rg_record_submitted_plan(r, fi, (post_ready ? p_tonemap : p_resolve) + 1u);
     r->scene_buffers_cleared       = 1u;
     r->hiz_valid                   = 1u;
     if (dirty_count > 0u) r->scene_seeded = 1u;

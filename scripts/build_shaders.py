@@ -61,6 +61,10 @@ TARGETS = (
     ("shaders/skinning.slang", "cs_skin_mesh", "compute", "skinning.comp.spv", (), False),
 )
 
+PROBE_TARGETS = (
+    ("tests/guide_probe.slang", "cs_probe", "compute", "guide_probe.comp.spv", (), False),
+)
+
 
 def main() -> int:
     slangc = shutil.which("slangc")
@@ -75,7 +79,7 @@ def main() -> int:
     use_external_opt = False
     opt_mode = "slangc -O2"
 
-    for src_rel, entry, stage, out_name, extra_args, needs_rq in TARGETS:
+    for src_rel, entry, stage, out_name, extra_args, needs_rq in (*TARGETS, *PROBE_TARGETS):
         src = ROOT / src_rel
         dst = OUT_DIR / out_name
         caps = "spvGroupNonUniform+spvGroupNonUniformBallot" + ("+spvRayQueryKHR" if needs_rq else "")

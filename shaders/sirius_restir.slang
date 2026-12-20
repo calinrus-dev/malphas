@@ -569,22 +569,28 @@ void cs_sirius_restir(uint3 tid : SV_DispatchThreadID) {
         float pdf = INV_FOUR_PI;
         float3 rd;
         bool guided = (SPEC_SIRIUS_GUIDING != 0u && has_cell);
-        if (guided) {
-            rd = sample_guided_defensive_mis(cell, us, u1, u2, pdf);
-        } else {
-            rd = sample_cosine_hemisphere(N, u1, u2);
-            pdf = max(dot(rd, N), 1e-4f) * (1.0f / PI);
-        }
-        float cos_w = max(dot(rd, N), 0.0f);
         float3 rad = float3(0.0f, 0.0f, 0.0f);
         float dist = 48.0f;
-        if (cos_w > 0.01f) {
-            trace_secondary_bounce(ro, rd, sun, lh.sun_intensity, outdoor, lh.sky_mode, rad, dist);
-            rad *= cos_w;
+        float inv_pdf = 1.0f;
+        if (guided) {
+            rd = sample_guided_defensive_mis(cell, us, u1, u2, pdf);
+            float cos_w = max(dot(rd, N), 0.0f);
+            if (cos_w > 0.0f) {
+                trace_secondary_bounce(ro, rd, sun, lh.sun_intensity, outdoor, lh.sky_mode, rad, dist);
+                rad *= cos_w;
+            }
+            inv_pdf = (1.0f / PI) / max(pdf, 1e-6f);
+        } else {
+            rd = sample_cosine_hemisphere(N, u1, u2);
+            float cos_w = max(dot(rd, N), 0.0f);
+            if (cos_w > 0.0f) {
+                trace_secondary_bounce(ro, rd, sun, lh.sun_intensity, outdoor, lh.sky_mode, rad, dist);
+            }
+            // Cosine PDF = cos_w / PI cancels analytically against diffuse (1 / PI) * cos_w.
+            inv_pdf = 1.0f;
         }
-        float inv_pdf = (1.0f / PI) / max(pdf, 1e-4f);
         float3 cand_rad = rad + em_di / max(inv_pdf, 1e-3f);
-        float tp = max(dot(cand_rad, float3(0.2126f, 0.7152f, 0.0722f)), 1e-4f);
+        float tp = max(dot(cand_rad, float3(0.2126f, 0.7152f, 0.0722f)), 0.0f);
         reservoir_stream(res, rd, cand_rad, tp, inv_pdf, dist, N, rand01(rng), guided ? 1u : 0u);
     }
 
@@ -643,7 +649,7 @@ void cs_sirius_restir(uint3 tid : SV_DispatchThreadID) {
     }
 
     float denom = float(unclamp_m) * res.target_p;
-    res.weight_W = (unclamp_m > 0u && denom > 1e-8f) ? clamp(res.w_sum / denom, 0.0f, 8.0f) : 0.0f;
+    res.weight_W = (unclamp_m > 0u && denom > 1e-12f) ? clamp(res.w_sum / denom, 0.0f, 32.0f) : 0.0f;
     if (!(res.weight_W >= 0.0f && res.weight_W < 1e20f)) res.weight_W = 0.0f;
     res.m_and_flags = min(unclamp_m, 20u) | (res.m_and_flags & 0xFFFF0000u);
     rpc.bda_res_curr[idx] = res;
