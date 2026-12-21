@@ -1,0 +1,112 @@
+{
+  "schema": 1,
+  "release": "0.1.0",
+  "updated": "2026-12-21",
+  "scale": "0-100 evidence-backed engineering maturity; scores reflect verified tests, CI gates, and documented gaps.",
+  "charts": [
+    {
+      "id": "engine",
+      "title": "Engine Maturity",
+      "subtitle": "Core runtime, renderer, physics, audio & SDK",
+      "output_svg": "docs/assets/radar_engine.svg",
+      "accent": "#58a6ff",
+      "accent_secondary": "#38bdf8",
+      "axes": [
+        {
+          "label": "ECS & Data Plane",
+          "short_lines": ["ECS & Data Plane"],
+          "score": 94,
+          "evidence": "Planar SoA slabs, 8-lane SIMD tiles, AccessSpec DAG, prefabs, binary snapshots (1614 MB/s), FNV-64 deterministic ReplayStream",
+          "next": "External Linux SDK soak and standalone WASM target"
+        },
+        {
+          "label": "Vulkan 1.3 & Sirius GI",
+          "short_lines": ["Vulkan 1.3 &", "Sirius GI"],
+          "score": 86,
+          "evidence": "Bindless Visibility Buffer, 2-phase Hi-Z culling, 1M-entity GPU Swarm & voxel hooks, ReSTIR/SDF clipmap + HW RT, Lavapipe visual CI",
+          "next": "Finer SDF proxy fidelity on thin occluders and opacity micromaps"
+        },
+        {
+          "label": "Physics & Dynamics",
+          "short_lines": ["Physics &", "Dynamics"],
+          "score": 82,
+          "evidence": "SoA rigid-body solver, 3D rotational dynamics, exact OBB/capsule/sphere casts & overlaps, fixed/distance/hinge joints, full-capsule character controller",
+          "next": "Continuous collision detection (CCD) and convex-hull decomposition"
+        },
+        {
+          "label": "Animation & Audio",
+          "short_lines": ["Animation & Audio"],
+          "score": 80,
+          "evidence": "Skeleton/IBM hierarchy, SIMD skinning, state machine with loop/exit-time & blending, 2-bone IK; Phoenix FOA/HRTF spatial audio, modal synth & FDTD",
+          "next": "Timeline clip cue authoring and ragdoll/cloth pose blending"
+        },
+        {
+          "label": "Cross-Platform PAL & SDK",
+          "short_lines": ["Cross-Platform", "PAL & SDK"],
+          "score": 84,
+          "evidence": "Linux Wayland/XCB + io_uring, Win64 MSVC /W4 /WX ZIP, macOS ARM64 Cocoa + MoltenVK, Android ARM64 NDK API 31+, zero-RPATH bundles, C11/Python/Rust SDK",
+          "next": "Physical hardware soak runs on Windows 11, macOS, and Android APK presentation"
+        },
+        {
+          "label": "Tooling, CLI & CI",
+          "short_lines": ["Tooling, CLI", "& CI"],
+          "score": 90,
+          "evidence": "Unified malphas CLI (doctor/new/dev/play/pack), install.sh & install.ps1, debug/release pack profiles, native C11 AssetWatcher, 7/7 CI gates",
+          "next": "Native in-engine glTF/GLB importer and signed release binaries"
+        }
+      ]
+    },
+    {
+      "id": "workbench",
+      "title": "Workbench Maturity",
+      "subtitle": "Authoring, viewport, assets, Play parity & IPC",
+      "output_svg": "docs/assets/radar_workbench.svg",
+      "accent": "#a371f7",
+      "accent_secondary": "#d2a8ff",
+      "axes": [
+        {
+          "label": "Scene & Hierarchy",
+          "short_lines": ["Scene & Hierarchy"],
+          "score": 88,
+          "evidence": "Lossless .mscene save/reopen, DFS tree, multi-select, group/align/distribute commands, stable authored refs, undo/redo",
+          "next": "Origin-aware human/agent undo separation and nested prefab overrides"
+        },
+        {
+          "label": "Viewport & Gizmos",
+          "short_lines": ["Viewport &", "Gizmos"],
+          "score": 82,
+          "evidence": "3D translate/rotate/scale gizmos, bit-31 GPU visibility picking, perspective/orthographic toggle, camera focus (F), live Sirius PBR viewport",
+          "next": "Spline/light-volume manipulators and split multi-viewport layouts"
+        },
+        {
+          "label": "Assets & glTF/MPAK",
+          "short_lines": ["Assets &", "glTF / MPAK"],
+          "score": 80,
+          "evidence": "glTF 2.0/GLB conformant baker (skinning, morphs, punctual lights, MASK/BLEND/transmission/emission), searchable Asset Browser & catalog",
+          "next": "Native drag-and-drop .glb importer without Python in the editor loop"
+        },
+        {
+          "label": "PIE & Player Parity",
+          "short_lines": ["PIE & Player Parity"],
+          "score": 88,
+          "evidence": "Shared project_runtime between Play and standalone Player, play_step parity, clean Play audio reset, exact Stop rollback, zero-editor Player isolation",
+          "next": "Live mid-Play ECS inspector scrubbing and multi-client preview"
+        },
+        {
+          "label": "Profiler & AI IPC",
+          "short_lines": ["Profiler &", "AI IPC"],
+          "score": 84,
+          "evidence": "Per-subsystem memory HUD (TLSF VRAM + ECS/Physics/Audio), JSON trace comparator, bilingual command bus & malphas-ctl IPC",
+          "next": "Native MCP server with reduced-res viewport capture and session isolation"
+        },
+        {
+          "label": "UX, Setup & Hot-Reload",
+          "short_lines": ["UX, Setup &", "Hot-Reload"],
+          "score": 84,
+          "evidence": "Welcome banner, filterable console, F5/F/Ctrl+K shortcuts, project templates, native C11 multi-dir AssetWatcher hot-reload",
+          "next": "Windows zero-Python ProjectIo hot-reload wiring and dock layout persistence"
+        }
+      ]
+    }
+  ]
+}
