@@ -1,0 +1,115 @@
+name: Visual CI (Lavapipe)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "pal/**"
+      - "shaders/**"
+      - "modules/renderer/**"
+      - "scripts/visual_diff.py"
+      - "tests/test_visual_regression.py"
+      - ".github/workflows/visual-ci.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: visual-ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lavapipe-visual-gate:
+    name: Headless Vulkan visual regression gate (Lavapipe)
+    runs-on: ubuntu-latest
+    env:
+      MALPHAS_DISABLE_RT: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Install Mesa Lavapipe Vulkan software ICD
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers vulkan-tools spirv-tools
+          LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json /etc/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n 1 || true)"
+          if [ -z "$LVP_ICD" ] || [ ! -f "$LVP_ICD" ]; then
+            echo "error: Lavapipe ICD manifest not found" >&2
+            ls -la /usr/share/vulkan/icd.d /etc/vulkan/icd.d 2>/dev/null || true
+            exit 1
+          fi
+          echo "Using Lavapipe ICD: $LVP_ICD"
+          echo "VK_ICD_FILENAMES=$LVP_ICD" >> "$GITHUB_ENV"
+          VK_ICD_FILENAMES="$LVP_ICD" vulkaninfo --summary
+
+      - name: Set up Pixi (Mojo 1.3 + Slang + Clang/LLD + LLVM)
+        uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          cache: true
+          activate-environment: true
+          locked: true
+
+      - name: Build PAL, SPIR-V shaders, Player core, and showcase archive
+        run: |
+          pixi run --frozen build-pal
+          pixi run --frozen build-shaders
+          pixi run --frozen build-player
+          pixi run --frozen bake-showcase
+
+      - name: Run visual regression unit and live Lavapipe tests
+        run: python3 -m unittest -v tests/test_visual_regression.py
+
+      - name: Render consecutive headless showcase frames over Lavapipe
+        run: |
+          mkdir -p build/visual-ci
+          ./build/verify/pal_posix \
+            --core build/host-player/libmalphas_core.so \
+            --shaders build/shaders \
+            --pak build/assets/showcase.mpak \
+            --headless-render --width 640 --height 360 --max-frames 3 \
+            --swarm 0 --hide-ui \
+            --screenshot build/visual-ci/run_a.ppm
+          ./build/verify/pal_posix \
+            --core build/host-player/libmalphas_core.so \
+            --shaders build/shaders \
+            --pak build/assets/showcase.mpak \
+            --headless-render --width 640 --height 360 --max-frames 3 \
+            --swarm 0 --hide-ui \
+            --screenshot build/visual-ci/run_b.ppm
+
+      - name: Validate frame non-uniformity and temporal consistency
+        run: |
+          python3 scripts/visual_diff.py \
+            --check-frame build/visual-ci/run_a.ppm \
+            --width 640 --height 360 --min-stddev 5.0 --json
+          python3 scripts/visual_diff.py \
+            --check-frame build/visual-ci/run_b.ppm \
+            --width 640 --height 360 --min-stddev 5.0 --json
+          python3 scripts/visual_diff.py \
+            --compare build/visual-ci/run_a.ppm build/visual-ci/run_b.ppm \
+            --min-psnr 35.0 --min-ssim 0.98 --max-mae 5.0 \
+            --diff-out build/visual-ci/diff.ppm --json
+
+      - name: Export PNG previews for artifact inspection
+        if: always()
+        run: |
+          for name in run_a run_b diff; do
+            if [ -f "build/visual-ci/${name}.ppm" ]; then
+              python3 scripts/visual_diff.py \
+                --to-png "build/visual-ci/${name}.ppm" "build/visual-ci/${name}.png"
+            fi
+          done
+
+      - name: Upload Lavapipe visual artifacts (PPM + PNG)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lavapipe-visual-frames
+          path: |
+            build/visual-ci/*.ppm
+            build/visual-ci/*.png
+          if-no-files-found: warn
+          retention-days: 14

@@ -76,7 +76,7 @@ float4 fs_forward_alpha(AlphaVSOut input, float4 frag_coord : SV_Position) : SV_
         uint mcnt = max(pc.bda_sirius_globals[0].pad.x, 1u);
         uint midx = (input.mat_id > 0u) ? ((input.mat_id - 1u) % mcnt) : 0u;
         GpuMaterial32 mat = ((GpuMaterial32*)pc.bda_sirius_globals[0].bda_materials)[midx];
-        InstanceSurface* surface = instance_surface(pc.bda_sirius_globals, input.entity_id);
+        SurfaceOverride surface = load_surface(pc.bda_sirius_globals, input.entity_id);
         emission = mat.emissive;
         uint slot = emission_slot(pc.bda_sirius_globals[0].bda_materials, midx);
         if (slot < 4096u) {

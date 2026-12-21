@@ -164,7 +164,7 @@ float3 trace_specular_ray_rt(float3 ro, float3 rd, float3 sun, float sun_scale, 
                 huv = attrs[idxs[tb]].uv * b0 + attrs[idxs[tb + 1u]].uv * b.x + attrs[idxs[tb + 2u]].uv * b.y;
             }
         }
-        InstanceSurface* hit_surface = instance_surface(spc.bda_sirius_globals, hm.entity_id);
+        SurfaceOverride hit_surface = load_surface(spc.bda_sirius_globals, hm.entity_id);
         huv *= surface_uv_scale(hit_surface);
         float3 alb = float3(0.68f, 0.70f, 0.74f);
         float3 em  = float3(0.0f, 0.0f, 0.0f);
@@ -272,7 +272,7 @@ void cs_specular_trace(uint3 tid : SV_DispatchThreadID) {
         return;
     }
 
-    InstanceSurface* surface = instance_surface(spc.bda_sirius_globals, vis.x);
+    SurfaceOverride surface = load_surface(spc.bda_sirius_globals, vis.x);
     suv *= surface_uv_scale(surface);
     // Load material roughness & normal map to enforce roughness <= 0.65 gate
     uint material_id = (vis.y >> 22u) & 0x3FFu;

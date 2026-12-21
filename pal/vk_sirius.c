@@ -535,11 +535,12 @@ void malphas_vk_sirius_record_passes(
         rp.bda_sdf_clipmap    = s->buf_sdf_clipmap.bda;
         rp.bda_sirius_globals = pc->bda_sirius_globals;
         rp.bda_res_curr       = s->buf_reservoirs[curr_slot].bda;
-        rp.bda_res_prev       = s->gi_initialized ? s->buf_reservoirs[prev_slot].bda : 0ULL;
+        /* Keep prev reservoir address valid on frame 0 (zero-filled above); frame_index=0 disables temporal reuse. */
+        rp.bda_res_prev       = s->buf_reservoirs[prev_slot].bda;
         rp.vp_xy_packed       = (vp_x & 0xFFFFu) | ((vp_y & 0xFFFFu) << 16u);
         rp.vp_wh_packed       = (vp_w & 0xFFFFu) | ((vp_h & 0xFFFFu) << 16u);
         rp.half_wh_packed     = (s->half_w & 0xFFFFu) | ((s->half_h & 0xFFFFu) << 16u);
-        rp.frame_index        = (uint32_t)frame->frame_index;
+        rp.frame_index        = s->gi_initialized ? (uint32_t)frame->frame_index : 0u;
         rp.bucket_mask        = pc->light_guide_bucket_mask;
         rp.sun_dir[0]         = pc->sun_dir[0];
         rp.sun_dir[1]         = pc->sun_dir[1];
@@ -605,7 +606,7 @@ void malphas_vk_sirius_record_passes(
             memset(&dp, 0, sizeof(dp));
             dp.bda_res_curr       = denoise_res_bda;
             dp.bda_moments_curr   = s->buf_moments[mom_curr].bda;
-            dp.bda_moments_prev   = s->gi_initialized ? s->buf_moments[mom_prev].bda : 0ULL;
+            dp.bda_moments_prev   = s->buf_moments[mom_prev].bda;
             dp.bda_sirius_globals = pc->bda_sirius_globals;
             dp.half_w             = s->half_w;
             dp.half_h             = s->half_h;

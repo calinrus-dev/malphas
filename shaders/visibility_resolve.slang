@@ -552,7 +552,7 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
         }
 
         float3 N_geom = N;
-        InstanceSurface* surface = instance_surface(pc.bda_sirius_globals, entity_id);
+        SurfaceOverride surface = load_surface(pc.bda_sirius_globals, entity_id);
         float uv_scale = surface_uv_scale(surface);
         surf_uv *= uv_scale;
         duv_dx *= uv_scale;
@@ -606,7 +606,7 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
 
         float sun_vis = (sao_valid > 0.5f) ? sao_sample.x : ((dot(N_geom, sun) > 0.0f) ? 1.0f : 0.0f);
         float ao = (sao_valid > 0.5f) ? sao_sample.y : 1.0f;
-        if (surface != nullptr) ao = lerp(1.0f, ao, saturate(surface[0].ao_strength));
+        if (surface.active) ao = lerp(1.0f, ao, saturate(surface.data.ao_strength));
         float ao_diff = lerp(0.28f, 1.0f, ao);
         float3 sun_rad = SUN_RADIANCE * lh.sun_intensity;
         float3 hdr = eval_ggx_direct(N, V, sun, mat.albedo, mat.roughness, mat.metallic, sun_rad * sun_vis);
@@ -665,9 +665,9 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
             }
         }
 
-        if (surface != nullptr && surface[0].clearcoat > 0.0f) {
+        if (surface.active && surface.data.clearcoat > 0.0f) {
             // Fixed smooth dielectric layer. Attenuate the base by its Fresnel reflectance.
-            float weight = saturate(surface[0].clearcoat);
+            float weight = saturate(surface.data.clearcoat);
             float fresnel = 0.04f + 0.96f * pow(1.0f - ndv, 5.0f);
             float3 coat = eval_ggx_direct(N, V, sun, float3(0.0f), 0.12f, 0.0f, sun_rad * sun_vis);
             hdr = hdr * (1.0f - weight * fresnel) + weight * (coat + env_refl * fresnel * amb_scale);

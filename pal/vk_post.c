@@ -374,7 +374,8 @@ uint64_t malphas_vk_post_update_frame_ext(
     ext->vol_tex_slot       = malphas_vk_taa_vol_slot(r, frame_index);
     ext->bloom_tex_slot     = malphas_vk_taa_bloom_slot(r);
     ext->bda_half_gbuf_curr = p->buf_half_gbuf[curr_slot].bda;
-    ext->bda_half_gbuf_prev = p->gbuf_cleared ? p->buf_half_gbuf[prev_slot].bda : 0ULL;
+    /* Keep prev history address valid on frame 0 (zero-filled before compute) so Lavapipe SIMD cannot fault on 0x0. */
+    ext->bda_half_gbuf_prev = p->buf_half_gbuf[prev_slot].bda;
     ext->bda_shadow_ao_hist = malphas_vk_spec_shadow_hist_bda(r, frame_index);
     ext->bda_shadow_ao_scratch = malphas_vk_spec_shadow_out_bda(r);
     ext->bda_emissive_tris  = malphas_vk_sirius_emissive_bda(r);

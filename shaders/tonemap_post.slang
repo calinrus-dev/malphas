@@ -123,11 +123,12 @@ float4 fs_tonemap(TonemapVSOut input, float4 frag_coord : SV_Position) : SV_Targ
     }
 
     float exp_mul = 1.0f;
-    if (has_ext && ext[0].bda_auto_exposure != 0ULL) {
-        AutoExposureTail16* ae = (AutoExposureTail16*)(ext[0].bda_auto_exposure + 1024ULL);
-        float em = ae[0].exp_mul;
-        if (ae[0].initialized > 0.5f && !isnan(em) && !isinf(em)) {
-            exp_mul = clamp(em, 0.55f, 2.20f);
+    uint64_t ae_bda = has_ext ? ext[0].bda_auto_exposure : 0ULL;
+    uint64_t ae_safe = (ae_bda != 0ULL) ? (ae_bda + 1024ULL) : ext_bda;
+    if (ae_safe != 0ULL) {
+        AutoExposureTail16 ae_val = ((AutoExposureTail16*)ae_safe)[0];
+        if (ae_bda != 0ULL && ae_val.initialized > 0.5f && !isnan(ae_val.exp_mul) && !isinf(ae_val.exp_mul)) {
+            exp_mul = clamp(ae_val.exp_mul, 0.55f, 2.20f);
         }
     }
     if ((lh.flags & ENV_FLAG_EXPOSURE) != 0u) {

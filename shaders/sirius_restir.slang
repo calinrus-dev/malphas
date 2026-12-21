@@ -276,11 +276,13 @@ float3 eval_vose_emissive_di(
     out_dir = N;
     out_dist = 32.0f;
     uint n_em = ext[0].emissive_tri_count;
-    if (n_em == 0u || ext[0].bda_emissive_tris == 0ULL || rpc.bda_mesh_assets == 0ULL ||
+    uint64_t em_bda = ext[0].bda_emissive_tris;
+    if (n_em == 0u || em_bda == 0ULL || rpc.bda_mesh_assets == 0ULL ||
         rpc.bda_sirius_globals == nullptr || rpc.bda_sirius_globals[0].bda_materials == 0ULL) {
         return float3(0.0f, 0.0f, 0.0f);
     }
-    EmissiveTri32* etris = (EmissiveTri32*)ext[0].bda_emissive_tris;
+    EmissiveTri32* etris = (EmissiveTri32*)((em_bda != 0ULL) ? em_bda : uint64_t(rpc.bda_sirius_globals));
+    uint safe_n_em = max(n_em, 1u);
     GpuMaterial32* mats  = (GpuMaterial32*)rpc.bda_sirius_globals[0].bda_materials;
     GpuMeshAsset*  mtbl  = (GpuMeshAsset*)rpc.bda_mesh_assets;
     uint mcnt = max(rpc.bda_sirius_globals[0].pad.x, 1u);
@@ -294,10 +296,10 @@ float3 eval_vose_emissive_di(
 
     for (uint s = 0u; s < 8u; ++s) {
         float u_pick = rand01(rng) * float(n_em);
-        uint k = min(uint(u_pick), n_em - 1u);
-        EmissiveTri32 et = etris[k];
+        uint k = min(uint(u_pick), safe_n_em - 1u);
+        EmissiveTri32 et = etris[(em_bda != 0ULL) ? k : 0u];
         if ((u_pick - float(k)) >= et.prob && et.alias_idx < n_em) {
-            et = etris[et.alias_idx];
+            et = etris[(em_bda != 0ULL) ? et.alias_idx : 0u];
         }
         GpuInstanceXform xf = rpc.bda_instances[et.inst_idx];
         GpuInstanceMeta  mt = rpc.bda_inst_meta[et.inst_idx];
@@ -403,7 +405,7 @@ bool trace_secondary_bounce(
             }
         }
 
-        InstanceSurface* hit_surface = instance_surface(rpc.bda_sirius_globals, hm.entity_id);
+        SurfaceOverride hit_surface = load_surface(rpc.bda_sirius_globals, hm.entity_id);
         huv *= surface_uv_scale(hit_surface);
         float3 alb = float3(0.68f, 0.70f, 0.74f);
         float3 em  = float3(0.0f, 0.0f, 0.0f);
