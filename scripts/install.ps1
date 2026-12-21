@@ -104,12 +104,38 @@ $BinDir = Join-Path $Prefix "bin"
 $RuntimeDir = Join-Path $Prefix "runtime"
 
 if ($Uninstall) {
-    Remove-FromUserPath -Entry $BinDir
-    if (Test-Path -LiteralPath $Prefix) {
-        Remove-Item -LiteralPath $Prefix -Recurse -Force
-        Write-Host "Removed installation: $Prefix"
+    $removedAny = $false
+    foreach ($shim in @("malphas-player.cmd", "malphas.cmd")) {
+        $shimPath = Join-Path $BinDir $shim
+        if (Test-Path -LiteralPath $shimPath -PathType Leaf) {
+            Remove-Item -LiteralPath $shimPath -Force
+            Write-Host "Removed shim: $shimPath"
+            $removedAny = $true
+        }
+    }
+    if (Test-Path -LiteralPath $RuntimeDir -PathType Container) {
+        Remove-Item -LiteralPath $RuntimeDir -Recurse -Force
+        Write-Host "Removed runtime: $RuntimeDir"
+        $removedAny = $true
+    }
+    if (Test-Path -LiteralPath $BinDir -PathType Container) {
+        $remainingBin = Get-ChildItem -LiteralPath $BinDir -Force
+        if (-not $remainingBin) {
+            Remove-Item -LiteralPath $BinDir -Force
+            Remove-FromUserPath -Entry $BinDir
+        }
     } else {
-        Write-Host "No installation found at $Prefix."
+        Remove-FromUserPath -Entry $BinDir
+    }
+    if (Test-Path -LiteralPath $Prefix -PathType Container) {
+        $remainingPrefix = Get-ChildItem -LiteralPath $Prefix -Force
+        if (-not $remainingPrefix) {
+            Remove-Item -LiteralPath $Prefix -Force
+            Write-Host "Removed empty directory: $Prefix"
+        }
+    }
+    if (-not $removedAny) {
+        Write-Host "No Malphas files found under $Prefix."
     }
     Write-Host "Malphas uninstalled."
     exit 0
