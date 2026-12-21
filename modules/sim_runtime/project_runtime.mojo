@@ -338,22 +338,48 @@ def sim_step_physics_with_audio(
     var flags = physics.u32_col(physics.off_flags)
     var entities = physics.u64_col(physics.off_entity)
     var triggered = UInt32(0)
-    for i in range(Int(physics.stats.contact_count)):
-        var c = contacts[unsafe_offset=i]
+    var total_contacts = Int(physics.stats.contact_count)
+    var ci = 0
+    while ci < total_contacts:
+        var c = contacts[unsafe_offset=ci]
         var a = Int(c.body_a)
         var b = Int(c.body_b)
-        if c.normal_impulse <= 0 or ((flags[unsafe_offset=a] | flags[unsafe_offset=b]) & BODY_FLAG_TRIGGER) != 0:
-            continue
-        if prev > 0:
+        var cj = ci + 1
+        while (
+            cj < total_contacts
+            and Int(contacts[unsafe_offset=cj].body_a) == a
+            and Int(contacts[unsafe_offset=cj].body_b) == b
+        ):
+            cj += 1
+        var is_trigger = ((flags[unsafe_offset=a] | flags[unsafe_offset=b]) & BODY_FLAG_TRIGGER) != 0
+        var was_contact = False
+        if prev > 0 and not is_trigger:
             var pairs = Pointer[UInt32, ImmUntrackedOrigin](unsafe_from_address=Int(scratch_ptr))
             var edge = Int(pairs[unsafe_offset=(a + b) % n])
             while edge != 0 and pairs[unsafe_offset=edge] != UInt32(min(a, b)):
                 edge = Int(pairs[unsafe_offset=edge + 1])
-            if edge != 0:
-                continue
-        var mat = _sim_impact_material(ecs, entities[unsafe_offset=a], entities[unsafe_offset=b], materials_published, builtin_pool)
-        if audio_trigger_modal_impact(audio, mat, Vec3f(c.px, c.py, c.pz), c.normal_impulse) == 0:
-            triggered += 1
+            was_contact = edge != 0
+        if not is_trigger and not was_contact:
+            var impulse_sum = Float32(0.0)
+            var px_sum = Float32(0.0)
+            var py_sum = Float32(0.0)
+            var pz_sum = Float32(0.0)
+            var hit_count = 0
+            for ck_idx in range(ci, cj):
+                var ck = contacts[unsafe_offset=ck_idx]
+                if ck.normal_impulse > 0:
+                    impulse_sum += ck.normal_impulse
+                    px_sum += ck.px
+                    py_sum += ck.py
+                    pz_sum += ck.pz
+                    hit_count += 1
+            if hit_count > 0:
+                var inv_cnt = Float32(1.0) / Float32(hit_count)
+                var pos = Vec3f(px_sum * inv_cnt, py_sum * inv_cnt, pz_sum * inv_cnt)
+                var mat = _sim_impact_material(ecs, entities[unsafe_offset=a], entities[unsafe_offset=b], materials_published, builtin_pool)
+                if audio_trigger_modal_impact(audio, mat, pos, impulse_sum) == 0:
+                    triggered += 1
+        ci = cj
 
     var wfl = physics.u32_col(physics.off_flags)
     var went = physics.u64_col(physics.off_entity)
