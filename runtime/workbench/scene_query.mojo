@@ -104,6 +104,8 @@ def ai_serialize_scene_json(
         _number(out_buf, pos, cap, tel.local_z)
         fmt_str(out_buf, pos, cap, "],\"hidden\":")
         fmt_u64(out_buf, pos, cap, UInt64(1 if (arch.comp_mask & COMP_DISABLED) != 0 else 0))
+        fmt_str(out_buf, pos, cap, ",\"editor_id\":")
+        fmt_u64(out_buf, pos, cap, state.editor_ids.get(state.ecs, eid))
         fmt_str(out_buf, pos, cap, "}")
         # Roll back the comma too. A short page must always advance the cursor.
         if pos + len(StaticString('],"next_after":4294967295}').as_bytes()) >= cap:

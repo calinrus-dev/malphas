@@ -1,4 +1,11 @@
 from std.testing import TestSuite, assert_equal, assert_true
+from render_graph import (
+    RgPassKind,
+    RgResourceKind,
+    RgUsage,
+    rg_usage_enum_to_vk,
+    rg_usage_to_vk,
+)
 from renderer.graph import (
     RenderGraph,
     RG_RES_BUFFER,
@@ -180,6 +187,33 @@ def test_canonical_malphas_11pass_frame_graph_and_non_overlap() raises:
     assert_equal(rg_build_malphas_frame_graph(rg, 2560, 1440, True), Int32(0))
     assert_equal(rg.live_pass_count, UInt32(11))
     assert_true(rg.barrier_count <= b_f0)
+
+
+def test_render_graph_enums_and_vk_parity() raises:
+    for r in range(5):
+        var rk = RgResourceKind.from_u32(UInt32(r))
+        assert_equal(rk.to_u32(), UInt32(r))
+        assert_true(RgResourceKind.from_u32(rk.to_u32()) == rk)
+    for p in range(3):
+        var pk = RgPassKind.from_u32(UInt32(p))
+        assert_equal(pk.to_u32(), UInt32(p))
+        assert_true(RgPassKind.from_u32(pk.to_u32()) == pk)
+    for u in range(13):
+        var ug = RgUsage.from_u32(UInt32(u))
+        assert_equal(ug.to_u32(), UInt32(u))
+        assert_true(RgUsage.from_u32(ug.to_u32()) == ug)
+        var s_buf = rg_usage_enum_to_vk(ug, RgResourceKind.buffer)
+        var t_buf = rg_usage_to_vk(UInt32(u), RgResourceKind.buffer.to_u32())
+        assert_equal(s_buf.stage, t_buf.stage)
+        assert_equal(s_buf.access, t_buf.access)
+        assert_equal(s_buf.layout, t_buf.layout)
+        assert_equal(s_buf.is_write, t_buf.is_write)
+        var s_img = rg_usage_enum_to_vk(ug, RgResourceKind.image_color)
+        var t_img = rg_usage_to_vk(UInt32(u), RgResourceKind.image_color.to_u32())
+        assert_equal(s_img.stage, t_img.stage)
+        assert_equal(s_img.access, t_img.access)
+        assert_equal(s_img.layout, t_img.layout)
+        assert_equal(s_img.is_write, t_img.is_write)
 
 
 def main() raises:

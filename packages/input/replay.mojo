@@ -8,7 +8,6 @@ verification, and tick-level desync detection without requiring a GPU.
 
 from std.memory import bitcast
 from std.sys import size_of
-from std.utils import StaticTuple
 from .input import RawInputEvent, InputActionMap
 
 comptime REPLAY_MAGIC: UInt32 = 0x504C524D  # "MRLP"
@@ -159,8 +158,8 @@ struct ReplayStream(Copyable, Movable):
     var cursor_event: UInt32
     var cursor_checkpoint: UInt32
     var payload_fnv64: UInt64
-    var events: StaticTuple[RecordedInput, REPLAY_MAX_EVENTS]
-    var checkpoints: StaticTuple[ReplayCheckpoint, REPLAY_MAX_CHECKPOINTS]
+    var events: Array[RecordedInput, REPLAY_MAX_EVENTS]
+    var checkpoints: Array[ReplayCheckpoint, REPLAY_MAX_CHECKPOINTS]
 
     def __init__(out self):
         self.mode = ReplayMode.idle
@@ -171,8 +170,8 @@ struct ReplayStream(Copyable, Movable):
         self.cursor_event = 0
         self.cursor_checkpoint = 0
         self.payload_fnv64 = FNV64_OFFSET_BASIS
-        self.events = StaticTuple[RecordedInput, REPLAY_MAX_EVENTS](fill=RecordedInput.empty())
-        self.checkpoints = StaticTuple[ReplayCheckpoint, REPLAY_MAX_CHECKPOINTS](fill=ReplayCheckpoint.empty())
+        self.events = Array[RecordedInput, REPLAY_MAX_EVENTS](fill=RecordedInput.empty())
+        self.checkpoints = Array[ReplayCheckpoint, REPLAY_MAX_CHECKPOINTS](fill=ReplayCheckpoint.empty())
 
     def start_recording(mut self, seed: UInt64):
         self.mode = ReplayMode.recording

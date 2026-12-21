@@ -632,12 +632,12 @@ def audio_render_block(
     var sr_ms = Float64(world.sample_rate) * 0.001
     var er_g = Float64(probe.early_gain) * 0.25
     if er_g > 1e-5:
-        var delays = StaticTuple[Float32, 4](
+        var delays: Array[Float32, 4] = [
             probe.er_delay_ms_0, probe.er_delay_ms_1, probe.er_delay_ms_2, probe.er_delay_ms_3
-        )
-        var azims = StaticTuple[Float32, 4](
+        ]
+        var azims: Array[Float32, 4] = [
             probe.er_azim_rad_0, probe.er_azim_rad_1, probe.er_azim_rad_2, probe.er_azim_rad_3
-        )
+        ]
         for t in range(4):
             var ds = Int(Float64(delays[t]) * sr_ms)
             if ds < 1:

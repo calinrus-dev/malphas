@@ -13,6 +13,7 @@ from ecs.typed_views import (
     EcsStatus,
     StorageClass,
     UiColorTag,
+    UiReadOnlyTag,
     ecs_for_each_planar,
     ecs_for_each_planar_ctx,
     planar_col_named,
@@ -45,6 +46,8 @@ from ecs.registry import (
     FIELD_FLAG_GPU_POD,
     FIELD_FLAG_PLANAR_SOA,
     FIELD_FLAG_UI_ANGLE,
+    FIELD_FLAG_UI_COLOR,
+    FIELD_FLAG_UI_READONLY,
     FIELD_FLAG_UI_VEC3_GROUP,
     FIELD_FLAG_UI_CHECKBOX,
     CompMask256,
@@ -1119,6 +1122,25 @@ def test_mojo_13_typed_views_spans_and_annotations() raises:
             assert_equal(out_k.id, UInt32(100 + row))
     _ = planar_col_named[Kin13, "x", DType.float32]
     ecs_world_destroy(world, _standalone_free)
+
+
+@__annotation(UiColorTag(1))
+@__annotation(UiReadOnlyTag(1))
+@fieldwise_init
+struct AnnotatedSwatch(Copyable, Movable, TrivialRegisterPassable):
+    var c0: Float32
+    var c1: Float32
+    var c2: Float32
+
+
+def test_annotation_driven_ui_metadata() raises:
+    var out = Array[FieldDesc, 4](fill=FieldDesc.empty())
+    var ptr = Pointer[FieldDesc, MutUntrackedOrigin](unsafe_from_address=Int(out.unsafe_ptr()))
+    var count = PlanarSchema[AnnotatedSwatch].emit_field_descs(ptr, 4, 7)
+    assert_equal(count, 3)
+    for i in range(3):
+        assert_true((out[i].flags & FIELD_FLAG_UI_COLOR) != 0)
+        assert_true((out[i].flags & FIELD_FLAG_UI_READONLY) != 0)
 
 
 def main() raises:

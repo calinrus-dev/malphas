@@ -11,6 +11,9 @@ from math.vec import TILE_WIDTH
 from ecs.planar_meta import (
     EcsColdTag,
     PlanarView,
+    UiAngleTag,
+    UiColorTag,
+    UiReadOnlyTag,
     ecs_arch_planar_view,
     has_struct_annotation,
 )
@@ -88,27 +91,6 @@ enum EcsStatus(Copyable, Movable, Equatable):
         if rc == -4:
             return EcsStatus.corrupt_snapshot
         return EcsStatus.oom
-
-
-@fieldwise_init
-struct UiColorTag(TrivialRegisterPassable):
-    """Declarative @__annotation(UiColorTag(1)) marker for reflected color fields."""
-
-    var flag: UInt8
-
-
-@fieldwise_init
-struct UiAngleTag(TrivialRegisterPassable):
-    """Declarative @__annotation(UiAngleTag(1)) marker for reflected angle fields."""
-
-    var flag: UInt8
-
-
-@fieldwise_init
-struct UiReadOnlyTag(TrivialRegisterPassable):
-    """Declarative @__annotation(UiReadOnlyTag(1)) marker for read-only Inspector fields."""
-
-    var flag: UInt8
 
 
 @always_inline

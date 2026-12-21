@@ -92,6 +92,10 @@ struct PoseBuffer(Copyable, Movable):
         if idx >= 0 and idx < self.bone_count:
             self.bones.unsafe_ptr()[unsafe_offset=idx] = xf
 
+    @always_inline
+    def bones_span(self) -> Span[BoneTransform, origin_of(self.bones)]:
+        return Span(unsafe_ptr=self.bones.unsafe_ptr(), length=self.bone_count)
+
 
 struct BoneMask(Copyable, Movable):
     """Per-bone [0, 1] blend weight mask for partial-body layered animation."""
@@ -113,6 +117,10 @@ struct BoneMask(Copyable, Movable):
         if bone_idx < 0 or bone_idx >= MAX_ANIM_BONES:
             return Float32(0.0)
         return self.weights.unsafe_ptr()[unsafe_offset=bone_idx]
+
+    @always_inline
+    def weights_span(self) -> Span[Float32, origin_of(self.weights)]:
+        return Span(unsafe_ptr=self.weights.unsafe_ptr(), length=self.bone_count)
 
 
 def verify_anim_core_layouts():

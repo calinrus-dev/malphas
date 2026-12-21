@@ -198,7 +198,16 @@ def editor_world_init(
     state.ui_atlas_bytes = atlas_bytes
     state.atlas_uploaded = 0
 
+    if not state.editor_ids.init(alloc_fn):
+        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(state.ui_atlas_ptr)), state.ui_atlas_bytes)
+        state.ui_atlas_ptr = 0
+        state.ui_atlas_bytes = 0
+        ui_ctx_destroy(state.ui_ctx, free_fn)
+        ecs_world_destroy(state.ecs, free_fn)
+        return -7
+
     state.document.saved_camera = build_mscene_camera(state)
+    state.editor_ids.reconcile(state.ecs)
     _ = undo_capture_baseline(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn)
     _ = audio_world_init(state.audio, alloc_fn, free_fn)
     editor_set_status(state, "Ready")
@@ -207,6 +216,7 @@ def editor_world_init(
 
 def editor_world_destroy(mut state: EditorWorldState, free_fn: FreePagesFn):
     """Releases all PAL memory owned by EditorWorldState (0 leaks)."""
+    state.editor_ids.release(free_fn)
     state.tree_selection.release(free_fn)
     if state.tree_rows_ptr != 0:
         free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(state.tree_rows_ptr)), state.tree_rows_bytes)

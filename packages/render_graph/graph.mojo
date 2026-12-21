@@ -38,6 +38,97 @@ comptime RG_PASS_TRANSFER: UInt32 = 0
 comptime RG_PASS_COMPUTE: UInt32 = 1
 comptime RG_PASS_GRAPHICS: UInt32 = 2
 
+
+enum RgResourceKind(Copyable, Movable, Equatable):
+    case buffer
+    case image_color
+    case image_depth
+    case image_hiz
+    case swapchain
+
+    def to_u32(self) -> UInt32:
+        match self:
+            case RgResourceKind.buffer: return RG_RES_BUFFER
+            case RgResourceKind.image_color: return RG_RES_IMAGE_COLOR
+            case RgResourceKind.image_depth: return RG_RES_IMAGE_DEPTH
+            case RgResourceKind.image_hiz: return RG_RES_IMAGE_HIZ
+            case RgResourceKind.swapchain: return RG_RES_SWAPCHAIN
+
+    @staticmethod
+    def from_u32(v: UInt32) -> Self:
+        if v == RG_RES_IMAGE_COLOR: return RgResourceKind.image_color
+        if v == RG_RES_IMAGE_DEPTH: return RgResourceKind.image_depth
+        if v == RG_RES_IMAGE_HIZ: return RgResourceKind.image_hiz
+        if v == RG_RES_SWAPCHAIN: return RgResourceKind.swapchain
+        return RgResourceKind.buffer
+
+
+enum RgUsage(Copyable, Movable, Equatable):
+    case none
+    case transfer_src
+    case transfer_dst
+    case compute_read
+    case compute_write
+    case compute_rw
+    case indirect_read
+    case vertex_read
+    case fragment_sampled
+    case color_write
+    case depth_write
+    case depth_read
+    case present
+
+    def to_u32(self) -> UInt32:
+        match self:
+            case RgUsage.none: return RG_USAGE_NONE
+            case RgUsage.transfer_src: return RG_USAGE_TRANSFER_SRC
+            case RgUsage.transfer_dst: return RG_USAGE_TRANSFER_DST
+            case RgUsage.compute_read: return RG_USAGE_COMPUTE_READ
+            case RgUsage.compute_write: return RG_USAGE_COMPUTE_WRITE
+            case RgUsage.compute_rw: return RG_USAGE_COMPUTE_RW
+            case RgUsage.indirect_read: return RG_USAGE_INDIRECT_READ
+            case RgUsage.vertex_read: return RG_USAGE_VERTEX_READ
+            case RgUsage.fragment_sampled: return RG_USAGE_FRAGMENT_SAMPLED
+            case RgUsage.color_write: return RG_USAGE_COLOR_WRITE
+            case RgUsage.depth_write: return RG_USAGE_DEPTH_WRITE
+            case RgUsage.depth_read: return RG_USAGE_DEPTH_READ
+            case RgUsage.present: return RG_USAGE_PRESENT
+
+    @staticmethod
+    def from_u32(v: UInt32) -> Self:
+        if v == RG_USAGE_TRANSFER_SRC: return RgUsage.transfer_src
+        if v == RG_USAGE_TRANSFER_DST: return RgUsage.transfer_dst
+        if v == RG_USAGE_COMPUTE_READ: return RgUsage.compute_read
+        if v == RG_USAGE_COMPUTE_WRITE: return RgUsage.compute_write
+        if v == RG_USAGE_COMPUTE_RW: return RgUsage.compute_rw
+        if v == RG_USAGE_INDIRECT_READ: return RgUsage.indirect_read
+        if v == RG_USAGE_VERTEX_READ: return RgUsage.vertex_read
+        if v == RG_USAGE_FRAGMENT_SAMPLED: return RgUsage.fragment_sampled
+        if v == RG_USAGE_COLOR_WRITE: return RgUsage.color_write
+        if v == RG_USAGE_DEPTH_WRITE: return RgUsage.depth_write
+        if v == RG_USAGE_DEPTH_READ: return RgUsage.depth_read
+        if v == RG_USAGE_PRESENT: return RgUsage.present
+        return RgUsage.none
+
+
+enum RgPassKind(Copyable, Movable, Equatable):
+    case transfer
+    case compute
+    case graphics
+
+    def to_u32(self) -> UInt32:
+        match self:
+            case RgPassKind.transfer: return RG_PASS_TRANSFER
+            case RgPassKind.compute: return RG_PASS_COMPUTE
+            case RgPassKind.graphics: return RG_PASS_GRAPHICS
+
+    @staticmethod
+    def from_u32(v: UInt32) -> Self:
+        if v == RG_PASS_COMPUTE: return RgPassKind.compute
+        if v == RG_PASS_GRAPHICS: return RgPassKind.graphics
+        return RgPassKind.transfer
+
+
 # Vulkan 1.3 synchronization2 stage / access / layout constants
 comptime VK_STAGE2_NONE: UInt64 = 0
 comptime VK_STAGE2_DRAW_INDIRECT: UInt64 = 2
@@ -82,54 +173,61 @@ struct RgUsageState(TrivialRegisterPassable):
 
 
 @always_inline
+def rg_usage_enum_to_vk(usage: RgUsage, res_kind: RgResourceKind) -> RgUsageState:
+    match usage:
+        case RgUsage.transfer_src:
+            return RgUsageState(VK_STAGE2_TRANSFER, VK_ACCESS2_TRANSFER_READ, VK_LAYOUT_TRANSFER_SRC, 0)
+        case RgUsage.transfer_dst:
+            return RgUsageState(VK_STAGE2_TRANSFER, VK_ACCESS2_TRANSFER_WRITE, VK_LAYOUT_TRANSFER_DST, 1)
+        case RgUsage.compute_read:
+            var acc = VK_ACCESS2_SHADER_STORAGE_READ if res_kind == RgResourceKind.buffer else VK_ACCESS2_SHADER_SAMPLED_READ
+            return RgUsageState(VK_STAGE2_COMPUTE_SHADER, acc, VK_LAYOUT_SHADER_READ_ONLY, 0)
+        case RgUsage.compute_write:
+            return RgUsageState(VK_STAGE2_COMPUTE_SHADER, VK_ACCESS2_SHADER_STORAGE_WRITE, VK_LAYOUT_GENERAL, 1)
+        case RgUsage.compute_rw:
+            return RgUsageState(
+                VK_STAGE2_COMPUTE_SHADER,
+                VK_ACCESS2_SHADER_STORAGE_READ | VK_ACCESS2_SHADER_STORAGE_WRITE,
+                VK_LAYOUT_GENERAL,
+                1,
+            )
+        case RgUsage.indirect_read:
+            return RgUsageState(VK_STAGE2_DRAW_INDIRECT, VK_ACCESS2_INDIRECT_READ, VK_LAYOUT_UNDEFINED, 0)
+        case RgUsage.vertex_read:
+            return RgUsageState(
+                VK_STAGE2_VERTEX_SHADER | VK_STAGE2_INDEX_INPUT,
+                VK_ACCESS2_SHADER_STORAGE_READ | VK_ACCESS2_INDEX_READ,
+                VK_LAYOUT_UNDEFINED,
+                0,
+            )
+        case RgUsage.fragment_sampled:
+            var acc = VK_ACCESS2_SHADER_STORAGE_READ if res_kind == RgResourceKind.buffer else VK_ACCESS2_SHADER_SAMPLED_READ
+            return RgUsageState(VK_STAGE2_FRAGMENT_SHADER, acc, VK_LAYOUT_SHADER_READ_ONLY, 0)
+        case RgUsage.color_write:
+            return RgUsageState(VK_STAGE2_COLOR_ATTACHMENT_OUT, VK_ACCESS2_COLOR_WRITE, VK_LAYOUT_COLOR_ATTACHMENT, 1)
+        case RgUsage.depth_write:
+            return RgUsageState(
+                VK_STAGE2_EARLY_FRAG_TESTS | VK_STAGE2_LATE_FRAG_TESTS,
+                VK_ACCESS2_DEPTH_RW,
+                VK_LAYOUT_DEPTH_STENCIL_ATTACHMENT,
+                1,
+            )
+        case RgUsage.depth_read:
+            return RgUsageState(
+                VK_STAGE2_EARLY_FRAG_TESTS | VK_STAGE2_LATE_FRAG_TESTS,
+                VK_ACCESS2_DEPTH_READ,
+                VK_LAYOUT_DEPTH_READ_ONLY,
+                0,
+            )
+        case RgUsage.present:
+            return RgUsageState(VK_STAGE2_NONE, VK_ACCESS2_NONE, VK_LAYOUT_PRESENT_SRC, 1)
+        case RgUsage.none:
+            return RgUsageState(VK_STAGE2_NONE, VK_ACCESS2_NONE, VK_LAYOUT_UNDEFINED, 0)
+
+
+@always_inline
 def rg_usage_to_vk(usage: UInt32, res_kind: UInt32) -> RgUsageState:
-    if usage == RG_USAGE_TRANSFER_SRC:
-        return RgUsageState(VK_STAGE2_TRANSFER, VK_ACCESS2_TRANSFER_READ, VK_LAYOUT_TRANSFER_SRC, 0)
-    if usage == RG_USAGE_TRANSFER_DST:
-        return RgUsageState(VK_STAGE2_TRANSFER, VK_ACCESS2_TRANSFER_WRITE, VK_LAYOUT_TRANSFER_DST, 1)
-    if usage == RG_USAGE_COMPUTE_READ:
-        var acc = VK_ACCESS2_SHADER_STORAGE_READ if res_kind == RG_RES_BUFFER else VK_ACCESS2_SHADER_SAMPLED_READ
-        return RgUsageState(VK_STAGE2_COMPUTE_SHADER, acc, VK_LAYOUT_SHADER_READ_ONLY, 0)
-    if usage == RG_USAGE_COMPUTE_WRITE:
-        return RgUsageState(VK_STAGE2_COMPUTE_SHADER, VK_ACCESS2_SHADER_STORAGE_WRITE, VK_LAYOUT_GENERAL, 1)
-    if usage == RG_USAGE_COMPUTE_RW:
-        return RgUsageState(
-            VK_STAGE2_COMPUTE_SHADER,
-            VK_ACCESS2_SHADER_STORAGE_READ | VK_ACCESS2_SHADER_STORAGE_WRITE,
-            VK_LAYOUT_GENERAL,
-            1,
-        )
-    if usage == RG_USAGE_INDIRECT_READ:
-        return RgUsageState(VK_STAGE2_DRAW_INDIRECT, VK_ACCESS2_INDIRECT_READ, VK_LAYOUT_UNDEFINED, 0)
-    if usage == RG_USAGE_VERTEX_READ:
-        return RgUsageState(
-            VK_STAGE2_VERTEX_SHADER | VK_STAGE2_INDEX_INPUT,
-            VK_ACCESS2_SHADER_STORAGE_READ | VK_ACCESS2_INDEX_READ,
-            VK_LAYOUT_UNDEFINED,
-            0,
-        )
-    if usage == RG_USAGE_FRAGMENT_SAMPLED:
-        var acc = VK_ACCESS2_SHADER_STORAGE_READ if res_kind == RG_RES_BUFFER else VK_ACCESS2_SHADER_SAMPLED_READ
-        return RgUsageState(VK_STAGE2_FRAGMENT_SHADER, acc, VK_LAYOUT_SHADER_READ_ONLY, 0)
-    if usage == RG_USAGE_COLOR_WRITE:
-        return RgUsageState(VK_STAGE2_COLOR_ATTACHMENT_OUT, VK_ACCESS2_COLOR_WRITE, VK_LAYOUT_COLOR_ATTACHMENT, 1)
-    if usage == RG_USAGE_DEPTH_WRITE:
-        return RgUsageState(
-            VK_STAGE2_EARLY_FRAG_TESTS | VK_STAGE2_LATE_FRAG_TESTS,
-            VK_ACCESS2_DEPTH_RW,
-            VK_LAYOUT_DEPTH_STENCIL_ATTACHMENT,
-            1,
-        )
-    if usage == RG_USAGE_DEPTH_READ:
-        return RgUsageState(
-            VK_STAGE2_EARLY_FRAG_TESTS | VK_STAGE2_LATE_FRAG_TESTS,
-            VK_ACCESS2_DEPTH_READ,
-            VK_LAYOUT_DEPTH_READ_ONLY,
-            0,
-        )
-    if usage == RG_USAGE_PRESENT:
-        return RgUsageState(VK_STAGE2_NONE, VK_ACCESS2_NONE, VK_LAYOUT_PRESENT_SRC, 1)
-    return RgUsageState(VK_STAGE2_NONE, VK_ACCESS2_NONE, VK_LAYOUT_UNDEFINED, 0)
+    return rg_usage_enum_to_vk(RgUsage.from_u32(usage), RgResourceKind.from_u32(res_kind))
 
 
 @always_inline

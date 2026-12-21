@@ -53,16 +53,37 @@ struct EcsColdTag(TrivialRegisterPassable):
     var flag: UInt8
 
 
+@fieldwise_init
+struct UiColorTag(TrivialRegisterPassable):
+    """Declarative @__annotation(UiColorTag(1)) marker for reflected color fields."""
+    var flag: UInt8
+
+
+@fieldwise_init
+struct UiAngleTag(TrivialRegisterPassable):
+    """Declarative @__annotation(UiAngleTag(1)) marker for reflected angle fields."""
+    var flag: UInt8
+
+
+@fieldwise_init
+struct UiReadOnlyTag(TrivialRegisterPassable):
+    """Declarative @__annotation(UiReadOnlyTag(1)) marker for read-only Inspector fields."""
+    var flag: UInt8
+
+
 def has_struct_annotation[T: AnyType, Ann: AnyType]() -> Bool:
     """Compile-time check for a struct annotation attached via @__annotation(...)."""
-    comptime anns = reflect[T].annotations()
-    comptime if len(anns) == 0:
+    comptime if not reflect[T].is_struct():
         return False
     else:
-        comptime for i in range(len(anns)):
-            comptime if reflect[type_of(anns[i])].name() == reflect[Ann].name():
-                return True
-        return False
+        comptime anns = reflect[T].annotations()
+        comptime if len(anns) == 0:
+            return False
+        else:
+            comptime for i in range(len(anns)):
+                comptime if reflect[type_of(anns[i])].name() == reflect[Ann].name():
+                    return True
+            return False
 
 
 @fieldwise_init
@@ -604,6 +625,17 @@ def _is_vec3_struct[T: AnyType]() -> Bool:
         )
 
 
+def _ui_annotation_flags[T: AnyType]() -> UInt32:
+    var fl: UInt32 = 0
+    comptime if has_struct_annotation[T, UiColorTag]():
+        fl |= FIELD_FLAG_UI_COLOR
+    comptime if has_struct_annotation[T, UiAngleTag]():
+        fl |= FIELD_FLAG_UI_ANGLE
+    comptime if has_struct_annotation[T, UiReadOnlyTag]():
+        fl |= FIELD_FLAG_UI_READONLY
+    return fl
+
+
 def _emit_field_descs_rec[T: AnyType](
     out_buf: Pointer[FieldDesc, MutUntrackedOrigin],
     max_out: Int,
@@ -625,7 +657,7 @@ def _emit_field_descs_rec[T: AnyType](
             if nlen == 0:
                 _append_path_24(0, 0, 0, 0, last_seg, w0, w1, w2, nlen)
             var nh = _fnv_packed_24(w0, w1, w2, nlen)
-            var ui_fl = _ui_hint_flags_for_leaf(eff_code, last_seg)
+            var ui_fl = _ui_hint_flags_for_leaf(eff_code, last_seg) | _ui_annotation_flags[T]()
             var leaf_bits = UInt32(cursor & 0xFF) << FIELD_LEAF_SHIFT
             out_buf[unsafe_offset=cursor] = FieldDesc(
                 nh, w0, w1, w2,
@@ -639,6 +671,7 @@ def _emit_field_descs_rec[T: AnyType](
         comptime types = reflect[T].field_types()
         comptime is_cold_wrap = is_cold_type[T]()
         comptime vec_flag = FIELD_FLAG_UI_VEC3_GROUP if _is_vec3_struct[T]() else UInt32(0)
+        comptime ann_flag = _ui_annotation_flags[T]()
         comptime for i in range(n):
             comptime fnm = names[i]
             comptime F = types[i]
@@ -647,7 +680,7 @@ def _emit_field_descs_rec[T: AnyType](
             comptime if not (is_cold_wrap and fnm == "value"):
                 _append_path_24(pw0, pw1, pw2, plen, fnm, cw0, cw1, cw2, clen)
             _emit_field_descs_rec[F](
-                out_buf, max_out, comp_id, base_flags | vec_flag, base_off + foff,
+                out_buf, max_out, comp_id, base_flags | vec_flag | ann_flag, base_off + foff,
                 cw0, cw1, cw2, clen, fnm, cursor,
             )
 

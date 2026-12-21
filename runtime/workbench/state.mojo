@@ -24,6 +24,7 @@ from workbench.profiler_history import ProfilerHistory
 from workbench.inspector_input import InspectorInput
 from workbench.project import ProjectSpec
 from workbench.project_recents import RecentProjects
+from workbench.editor_ids import EditorIdTable
 from workbench.ux_state import WorkbenchUxState
 from workbench.state_fmt import (
     fmt_str,
@@ -494,6 +495,7 @@ struct EditorWorldState(Copyable, Movable):
     var tree_last_selection: UInt64
     var tree_keyboard: Bool
     var ux: WorkbenchUxState
+    var editor_ids: EditorIdTable
 
     def __init__(out self):
         self.schema_hash = WORKBENCH_SCHEMA_HASH
@@ -618,6 +620,7 @@ struct EditorWorldState(Copyable, Movable):
         self.materials = MaterialShelf()
         self.asset_shelf = AssetShelf()
         self.recent_projects = RecentProjects.empty()
+        self.editor_ids = EditorIdTable()
         self.project_request = StaticTuple[UInt8, 256](fill=0)
         self.document = SceneDocument.empty()
         self.file_mode = 0

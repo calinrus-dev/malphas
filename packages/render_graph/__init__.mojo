@@ -65,7 +65,10 @@ from .graph import (
     RgAccessDesc,
     RgBarrierDesc,
     RgPassDesc,
+    RgPassKind,
     RgResourceDesc,
+    RgResourceKind,
+    RgUsage,
     RgUsageState,
     rg_add_explicit_edge,
     rg_add_pass,
@@ -73,6 +76,7 @@ from .graph import (
     rg_compile,
     rg_pass_use,
     rg_reset,
+    rg_usage_enum_to_vk,
     rg_usage_to_vk,
     verify_render_graph_layouts,
 )

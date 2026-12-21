@@ -183,10 +183,16 @@ def editor_dispatch_command(
     # 2. Scene mutations & media/UI/camera/audio/animation routers
     var scene_res = dispatch_scene_command(state, eid, cmd, alloc_fn, free_fn)
     if scene_res:
-        return scene_res.value()
+        var out_scene = scene_res.value()
+        if out_scene.ok:
+            state.editor_ids.reconcile(state.ecs)
+        return out_scene
     var media_res = dispatch_media_command(state, frame, eid, cmd, alloc_fn, free_fn)
     if media_res:
-        return media_res.value()
+        var out_media = media_res.value()
+        if out_media.ok:
+            state.editor_ids.reconcile(state.ecs)
+        return out_media
 
     # 3. History, checkpoints, Play session, and document lifecycle
     if cmd.kind == CMD_UNDO:
@@ -199,6 +205,7 @@ def editor_dispatch_command(
                 _swap_open_document(state, frame, before)
             state.layout_dirty = 1
             state.tree_selection.clear()
+            state.editor_ids.reconcile(state.ecs)
             editor_set_status(state, "Undo")
             return CommandResult.success(state.selected_entity_id)
         return CommandResult.fail(CMD_ERR_FAILED)
@@ -208,6 +215,7 @@ def editor_dispatch_command(
             _swap_open_document(state, frame, Int(state.undo.cursor))
             state.layout_dirty = 1
             state.tree_selection.clear()
+            state.editor_ids.reconcile(state.ecs)
             editor_set_status(state, "Redo")
             return CommandResult.success(state.selected_entity_id)
         return CommandResult.fail(CMD_ERR_FAILED)
@@ -239,6 +247,7 @@ def editor_dispatch_command(
             return CommandResult.fail(CMD_ERR_HISTORY)
         state.ai.agent_burst_armed = 1
         state.layout_dirty = 1
+        state.editor_ids.reconcile(state.ecs)
         editor_set_status(state, "Restored pre-agent checkpoint" if cmd.arg0 == 0 else "Restored RAM checkpoint")
         return CommandResult.success(state.selected_entity_id, cmd.arg0)
 
@@ -253,6 +262,7 @@ def editor_dispatch_command(
     if cmd.kind == CMD_PLAY_STOP:
         guard pie_stop(state, alloc_fn, free_fn) else:
             return CommandResult.fail()
+        state.editor_ids.reconcile(state.ecs)
         return CommandResult.success()
 
     if cmd.kind == CMD_PLAY_STEP:
@@ -266,6 +276,7 @@ def editor_dispatch_command(
         guard scene_create_empty(state, frame, cmd.kind, alloc_fn, free_fn) else:
             editor_set_status(state, "New scene failed. Current scene kept", LOG_WARN)
             return CommandResult.fail()
+        state.editor_ids.reconcile(state.ecs)
         return CommandResult.success(state.selected_entity_id)
 
     if cmd.kind == CMD_SAVE_SCENE:
@@ -284,6 +295,7 @@ def editor_dispatch_command(
     if cmd.kind == CMD_LOAD_SCENE:
         var loaded = scene_load_default(state, frame, alloc_fn, free_fn) == VFS_OK
         if loaded:
+            state.editor_ids.reconcile(state.ecs)
             state.layout_dirty = 1
         return CommandResult.success() if loaded else CommandResult.fail(CMD_ERR_FAILED)
 

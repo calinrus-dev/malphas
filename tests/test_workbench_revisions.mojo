@@ -3,8 +3,8 @@
 from std.pathlib import Path
 from std.testing import assert_equal, assert_true
 from abi.host import HostIoTable
-from ecs.archetype import make_entity_id
-from ecs.world import ecs_step_simulation
+from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
+from ecs.world import ecs_step_simulation, ecs_world_state_hash_fnv64
 from scene.scene_components import rhi_lookup_scene_comp_ids
 from test_core import (
     MOCK_FILE_CAP, _make_empty_frame, _mock_read_file, _mock_write_file,
@@ -13,7 +13,7 @@ from test_core import (
 from test_workbench_documents import agent_command, command, expect_document
 from workbench.app import editor_world_destroy, editor_world_init
 from workbench.commands import (
-    CMD_CHECKPOINT_RESTORE, CMD_ERR_WRITES_LOCKED, CMD_FLAG_HAS_X,
+    CMD_CHECKPOINT_RESTORE, CMD_DELETE, CMD_ERR_WRITES_LOCKED, CMD_FLAG_HAS_X,
     CMD_LOAD_SCENE, CMD_REDO, CMD_SAVE_SCENE, CMD_SET_TRANSFORM,
     CMD_SPAWN, CMD_SRC_AGENT, CMD_SRC_HUMAN, CMD_UNDO,
     EditorCommand, editor_dispatch_command,
@@ -67,6 +67,57 @@ def test_origin_aware_agent_undo_protects_human_edits() raises:
 
     # 4. Human undo still navigates cleanly across origins
     assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_UNDO, CMD_SRC_HUMAN), _test_alloc_pages, _test_free_pages).ok)
+    editor_world_destroy(state, _test_free_pages)
+    assert_equal(track[], track[unsafe_offset=1])
+    _trk_end(track)
+
+
+def test_monotonic_editor_id_never_recycled_and_excluded_from_state_hash() raises:
+    var track = _trk_begin()
+    var state = EditorWorldState()
+    assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
+    var frame = _make_empty_frame()
+
+    var sp_a = editor_dispatch_command(
+        state, frame, EditorCommand.make(CMD_SPAWN, CMD_SRC_HUMAN), _test_alloc_pages, _test_free_pages
+    )
+    assert_true(sp_a.ok)
+    var eid_a = sp_a.entity_id
+    var ed_a = state.editor_ids.get(state.ecs, eid_a)
+    assert_true(ed_a >= 1)
+    assert_equal(state.editor_ids.resolve_entity(state.ecs, ed_a), eid_a)
+
+    var h_before = ecs_world_state_hash_fnv64(state.ecs)
+    state.editor_ids.reconcile(state.ecs)
+    assert_equal(ecs_world_state_hash_fnv64(state.ecs), h_before)
+    assert_equal(state.editor_ids.get(state.ecs, eid_a), ed_a)
+
+    var del_a = EditorCommand.make(CMD_DELETE, CMD_SRC_HUMAN)
+    del_a.entity_id = eid_a
+    assert_true(editor_dispatch_command(state, frame, del_a, _test_alloc_pages, _test_free_pages).ok)
+    assert_equal(state.editor_ids.resolve_entity(state.ecs, ed_a), INVALID_ENTITY)
+
+    var sp_b = editor_dispatch_command(
+        state, frame, EditorCommand.make(CMD_SPAWN, CMD_SRC_HUMAN), _test_alloc_pages, _test_free_pages
+    )
+    assert_true(sp_b.ok)
+    var eid_b = sp_b.entity_id
+    var ed_b = state.editor_ids.get(state.ecs, eid_b)
+    assert_true(ed_b > ed_a)
+    assert_equal(entity_index(eid_b), entity_index(eid_a))
+    assert_equal(state.editor_ids.resolve_entity(state.ecs, ed_a), INVALID_ENTITY)
+    assert_equal(state.editor_ids.resolve_entity(state.ecs, ed_b), eid_b)
+
+    var next_before_undo = state.editor_ids.next_id
+    var h_before_undo = ecs_world_state_hash_fnv64(state.ecs)
+    assert_equal(state.editor_ids.get(state.ecs, eid_b), ed_b)
+    assert_equal(ecs_world_state_hash_fnv64(state.ecs), h_before_undo)
+
+    assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_UNDO, CMD_SRC_HUMAN), _test_alloc_pages, _test_free_pages).ok)
+    assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_UNDO, CMD_SRC_HUMAN), _test_alloc_pages, _test_free_pages).ok)
+    assert_true(state.editor_ids.next_id >= next_before_undo)
+    assert_true(state.editor_ids.get(state.ecs, eid_a) >= 1)
+
     editor_world_destroy(state, _test_free_pages)
     assert_equal(track[], track[unsafe_offset=1])
     _trk_end(track)
@@ -146,3 +197,4 @@ def main() raises:
     _ = io.audio_table_ptr
     _trk_end(track)
     test_origin_aware_agent_undo_protects_human_edits()
+    test_monotonic_editor_id_never_recycled_and_excluded_from_state_hash()
