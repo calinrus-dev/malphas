@@ -302,7 +302,8 @@ void malphas_vk_spec_record_shadow_ao(
     SpecularPush128GPU push;
     fill_spec_push(r, sp, pc, frame, &push);
     push.bda_aux0 = sp->buf_shadow_ao[curr].bda;
-    push.bda_aux1 = sp->shadow_init ? sp->buf_shadow_ao[prev].bda : 0ULL;
+    /* Keep prev history address valid on frame 0 (zero-filled above); bit 2 of flags disables temporal reuse. */
+    push.bda_aux1 = sp->buf_shadow_ao[prev].bda;
     push.flags    = (r->rt_enabled ? 1u : 0u) | (r->outdoor_sky ? 2u : 0u) | (sp->shadow_init ? 4u : 0u);
 
     r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sp->shadow_trace_pipe);

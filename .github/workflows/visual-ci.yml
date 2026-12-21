@@ -65,23 +65,25 @@ jobs:
       - name: Capture Lavapipe diagnostic backtrace on failure
         if: failure()
         run: |
-          echo "=== Vulkan Validation Layer Run ==="
-          VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation ./build/verify/pal_posix \
-            --core build/host-player/libmalphas_core.so \
-            --shaders build/shaders \
-            --pak build/assets/showcase.mpak \
-            --headless-render --width 640 --height 360 --max-frames 3 \
-            --swarm 0 --hide-ui \
-            --screenshot /tmp/diag_val.ppm || true
-          echo "=== GDB Backtrace Run ==="
-          gdb -batch -ex "run" -ex "bt full" -ex "info registers" -ex "x/16i \$pc-16" -ex "thread apply all bt" \
-            --args ./build/verify/pal_posix \
-            --core build/host-player/libmalphas_core.so \
-            --shaders build/shaders \
-            --pak build/assets/showcase.mpak \
-            --headless-render --width 640 --height 360 --max-frames 3 \
-            --swarm 0 --hide-ui \
-            --screenshot /tmp/diag_gdb.ppm || true
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            CACHE_DIR="/tmp/mesa_cache_diag_${i}"
+            rm -rf "$CACHE_DIR" && mkdir -p "$CACHE_DIR"
+            echo "=== GDB Backtrace Run ${i} (fresh cache) ==="
+            MESA_SHADER_CACHE_DIR="$CACHE_DIR" gdb -batch \
+              -ex "run" -ex "bt full" -ex "info registers" -ex "x/16i \$pc-16" -ex "thread apply all bt" \
+              --args ./build/verify/pal_posix \
+              --core build/host-player/libmalphas_core.so \
+              --shaders build/shaders \
+              --pak build/assets/showcase.mpak \
+              --headless-render --width 640 --height 360 --max-frames 3 \
+              --swarm 0 --hide-ui \
+              --screenshot "/tmp/diag_gdb_${i}.ppm" > "/tmp/gdb_run_${i}.log" 2>&1 || true
+            if grep -qE "SIGSEGV|SIGABRT|SIGBUS|SIGFPE|SIGILL|Program received" "/tmp/gdb_run_${i}.log"; then
+              cat "/tmp/gdb_run_${i}.log"
+              break
+            fi
+            echo "Run ${i} exited normally"
+          done
 
       - name: Render consecutive headless showcase frames over Lavapipe
         run: |
