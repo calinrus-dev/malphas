@@ -403,7 +403,7 @@ bool trace_secondary_bounce(
             }
         }
 
-        InstanceSurface* hit_surface = instance_surface(rpc.bda_sirius_globals, hm.entity_id);
+        SurfaceOverride hit_surface = load_surface(rpc.bda_sirius_globals, hm.entity_id);
         huv *= surface_uv_scale(hit_surface);
         float3 alb = float3(0.68f, 0.70f, 0.74f);
         float3 em  = float3(0.0f, 0.0f, 0.0f);

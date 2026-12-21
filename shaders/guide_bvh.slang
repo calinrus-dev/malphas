@@ -22,15 +22,12 @@ struct GuideRay {
 GuideRay guide_ray(float3 rd, uint count) {
     GuideRay ray;
     ray.cursor = 0u;
-    ray.end = count;
-    // Prevent NIR/LLVMpipe if-conversion from speculatively loading guide_nodes[0] when null.
-    uint64_t raw_nodes = uint64_t(spc.guide_nodes);
-    [branch]
-    if (raw_nodes != 0ULL) {
-        uint64_t safe_addr = (uint64_t(spc.bda_sirius_globals) != 0ULL) ? uint64_t(spc.bda_sirius_globals) : spc.bda_pick_readback;
-        GuideNode32* safe_nodes = (GuideNode32*)((raw_nodes != 0ULL) ? raw_nodes : safe_addr);
-        ray.end = safe_nodes[0].escape;
-    }
+    // Compute safe non-null address unconditionally so Lavapipe SIMD lowering cannot fault on 0x0.
+    uint64_t raw = uint64_t(spc.guide_nodes);
+    uint64_t fallback = (uint64_t(spc.bda_sirius_globals) != 0ULL)
+        ? uint64_t(spc.bda_sirius_globals) : spc.bda_pick_readback;
+    uint root_escape = ((GuideNode32*)((raw != 0ULL) ? raw : fallback))[0].escape;
+    ray.end = (raw != 0ULL) ? root_escape : count;
     ray.parallel = rd == float3(0.0f);
     ray.inv = 1.0f / select(ray.parallel, float3(1.0f), rd);
     return ray;
@@ -38,9 +35,12 @@ GuideRay guide_ray(float3 rd, uint count) {
 
 // Walk in preorder. A missed node skips both children. No index means a full scan.
 uint guide_candidate(inout GuideRay ray, float3 ro, float far_t) {
-    [branch]
-    if (spc.guide_nodes == nullptr) return ray.cursor++;
-    GuideNode32 node = spc.guide_nodes[ray.cursor++];
+    uint64_t raw = uint64_t(spc.guide_nodes);
+    uint64_t fallback = (uint64_t(spc.bda_sirius_globals) != 0ULL)
+        ? uint64_t(spc.bda_sirius_globals) : spc.bda_pick_readback;
+    uint idx = ray.cursor++;
+    GuideNode32 node = ((GuideNode32*)((raw != 0ULL) ? raw : fallback))[(raw != 0ULL) ? idx : 0u];
+    if (raw == 0ULL) return idx;
     float3 a = (node.lo - ro) * ray.inv;
     float3 b = (node.hi - ro) * ray.inv;
     float3 lo = select(ray.parallel, float3(0.0f), min(a, b));

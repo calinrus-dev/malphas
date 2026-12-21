@@ -197,38 +197,48 @@ struct InstanceSurface {
     float uv_scale;
 };
 
-InstanceSurface* instance_surface(SiriusGlobalsGPU* scene, uint entity_id) {
-    if (scene == nullptr || entity_id >= 4096u || (scene[0].flags & 4u) == 0u) return nullptr;
-    uint64_t mask = uint64_t(scene) + 128ULL;
-    if ((((uint*)mask)[entity_id >> 5u] & (1u << (entity_id & 31u))) == 0u) return nullptr;
-    return (InstanceSurface*)(mask + 512ULL + uint64_t(entity_id) * 48ULL);
+struct SurfaceOverride {
+    InstanceSurface data;
+    bool active;
+};
+
+// Load optional per-entity surface by value with non-null fallback so software Vulkan
+// (Lavapipe) SIMD if-conversion can never speculatively dereference 0x0.
+SurfaceOverride load_surface(SiriusGlobalsGPU* scene, uint entity_id) {
+    SurfaceOverride out_s;
+    out_s.data = (InstanceSurface)0;
+    out_s.active = false;
+    if (scene == nullptr) return out_s;
+    uint64_t base = uint64_t(scene);
+    bool in_range = (entity_id < 4096u) && ((scene[0].flags & 4u) != 0u);
+    uint64_t mask_addr = in_range ? (base + 128ULL + uint64_t(entity_id >> 5u) * 4ULL) : base;
+    uint mask_word = ((uint*)mask_addr)[0];
+    bool ok = in_range && ((mask_word & (1u << (entity_id & 31u))) != 0u);
+    uint64_t surf_addr = ok ? (base + 128ULL + 512ULL + uint64_t(entity_id) * 48ULL) : base;
+    out_s.data = ((InstanceSurface*)surf_addr)[0];
+    out_s.active = ok;
+    return out_s;
 }
 
-float surface_uv_scale(InstanceSurface* surface) {
-    [branch]
-    if (surface != nullptr) return max(0.0f, surface[0].uv_scale);
-    return 1.0f;
+float surface_uv_scale(SurfaceOverride surface) {
+    return surface.active ? max(0.0f, surface.data.uv_scale) : 1.0f;
 }
 
-void apply_surface_color(InstanceSurface* surface, inout float3 albedo, inout float3 emission) {
-    [branch]
-    if (surface == nullptr) return;
-    albedo *= saturate(surface[0].albedo);
-    emission += saturate(surface[0].emissive) * max(surface[0].emissive_strength, 0.0f);
+void apply_surface_color(SurfaceOverride surface, inout float3 albedo, inout float3 emission) {
+    if (!surface.active) return;
+    albedo *= saturate(surface.data.albedo);
+    emission += saturate(surface.data.emissive) * max(surface.data.emissive_strength, 0.0f);
 }
 
-float surface_roughness(InstanceSurface* surface, float base) {
-    [branch]
-    if (surface != nullptr) return clamp(surface[0].roughness, 0.04f, 0.98f);
-    return base;
+float surface_roughness(SurfaceOverride surface, float base) {
+    return surface.active ? clamp(surface.data.roughness, 0.04f, 0.98f) : base;
 }
 
-void apply_surface(InstanceSurface* surface, inout GpuMaterial32 material) {
-    [branch]
-    if (surface == nullptr) return;
+void apply_surface(SurfaceOverride surface, inout GpuMaterial32 material) {
+    if (!surface.active) return;
     apply_surface_color(surface, material.albedo, material.emissive);
     material.roughness = surface_roughness(surface, material.roughness);
-    material.metallic = saturate(surface[0].metallic);
+    material.metallic = saturate(surface.data.metallic);
 }
 
 GpuMaterialTexInfo16 mask_material(SiriusGlobalsGPU* scene, uint material_id) {
@@ -243,8 +253,13 @@ uint* surface_draw_words(SiriusGlobalsGPU* scene) {
 }
 
 uint surface_draw_flags(SiriusGlobalsGPU* scene, uint entity_id) {
-    if (instance_surface(scene, entity_id) == nullptr) return 0u;
-    return surface_draw_words(scene)[entity_id * 6u];
+    if (scene == nullptr) return 0u;
+    SurfaceOverride surface = load_surface(scene, entity_id);
+    uint64_t base = uint64_t(scene);
+    uint64_t flag_addr = surface.active
+        ? (base + 128ULL + 512ULL + 4096ULL * 48ULL + uint64_t(entity_id) * 24ULL) : base;
+    uint word = ((uint*)flag_addr)[0];
+    return surface.active ? word : 0u;
 }
 
 // The visibility buffer carries the public selection ID. Only a dense MINST or startup
@@ -270,8 +285,8 @@ bool visibility_slot(SiriusGlobalsGPU* scene, GpuInstanceMeta* metas, uint entit
 
 GpuMaterialTexInfo16 surface_coverage(SiriusGlobalsGPU* scene, uint material_id, uint entity_id) {
     GpuMaterialTexInfo16 info = mask_material(scene, material_id);
-    InstanceSurface* surface = instance_surface(scene, entity_id);
-    if (surface != nullptr) {
+    SurfaceOverride surface = load_surface(scene, entity_id);
+    if (surface.active) {
         info.uv_scale *= surface_uv_scale(surface);
         uint flags = surface_draw_flags(scene, entity_id);
         if ((flags & 1u) != 0u) {

@@ -49,7 +49,7 @@ float4 fs_workbench(UIVSOut input) : SV_Target0 {
     uint mode = p.fg_rgba8;
     uint index = (max(1u, handle) - 1u) % max(1u, scene[0].pad.x);
     GpuMaterial32 mat = ((GpuMaterial32*)materials)[index];
-    InstanceSurface* surface = instance_surface(scene, id);
+    SurfaceOverride surface = load_surface(scene, id);
     GpuMaterialTexInfo16 ti = surface_coverage(scene, handle, id);
     float2 v = (uv - 0.5f) * float2(2.0f, -2.0f);
     float rr = dot(v, v);
@@ -84,10 +84,9 @@ float4 fs_workbench(UIVSOut input) : SV_Target0 {
     float3 t = normalize(float3(normal.z, 0, -normal.x));
     float3 n = normalize(t * tangent_n.x + cross(t, normal) * tangent_n.y + normal * tangent_n.z);
     float coat = 0.0f, ao = 1.0f;
-    [branch]
-    if (surface != nullptr) {
-        coat = surface[0].clearcoat;
-        ao -= surface[0].ao_strength * 0.45f * saturate(-normal.y);
+    if (surface.active) {
+        coat = surface.data.clearcoat;
+        ao -= surface.data.ao_strength * 0.45f * saturate(-normal.y);
     }
     float3 lit = studio(n, mat, coat, ao);
     float3 col = display_rgb(lit / (1.0f + lit));
