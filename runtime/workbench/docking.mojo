@@ -17,7 +17,6 @@ from abi.host import (
 from ui.ui import (
     ICON_AI_SPARK,
     ICON_ASSETS,
-    ICON_CARET_DOWN,
     ICON_CLOSE,
     ICON_CONSOLE,
     ICON_GIZMO_MOVE,
@@ -42,7 +41,6 @@ from ui.ui import (
     ICON_STOP,
     ICON_THEME_MOON,
     ICON_THEME_SUN,
-    ICON_TRASH,
     ICON_UNDO,
     UI_BTN_LEFT,
     UIPrimitive,
@@ -54,25 +52,18 @@ from ui.ui import (
     ui_id,
     ui_label,
     ui_measure_bytes_ctx,
-    ui_next_rect,
     ui_overlay_begin,
     ui_overlay_end,
     ui_panel,
     ui_push_prim,
-    ui_scroll_begin,
-    ui_scroll_end,
     ui_segmented_3,
     ui_split_h,
     ui_splitter,
     ui_toggle_pill,
     ui_tooltip,
 )
-from workbench.asset_browser import draw_asset_browser_body
-from workbench.history import draw_history
 from workbench.documents import run_file_action, draw_document_name
 from workbench.project_updates import draw_update_button
-from workbench.state import LOG_CAP, ascii_contains_ci
-from ui.ui import ui_text_input
 from workbench.commands import (
     CMD_FLAG_HAS_ACCENT,
     CMD_FLAG_HAS_LIGHT,
@@ -91,20 +82,16 @@ from workbench.commands import (
 )
 from workbench.state import (
     BOTTOM_TAB_ASSETS,
-    BOTTOM_TAB_CONSOLE, BOTTOM_TAB_HISTORY,
+    BOTTOM_TAB_CONSOLE,
     EDITOR_MODE_EDIT,
     EDITOR_MODE_PAUSED,
     EDITOR_MODE_PLAY,
     GIZMO_MODE_MOVE,
     GIZMO_MODE_ROTATE,
     GIZMO_MODE_SCALE,
-    LOG_ERR,
-    LOG_WARN,
     VIEW_MODE_2D,
     VIEW_MODE_3D,
     EditorWorldState,
-    editor_log_at,
-    editor_log_count,
     editor_set_status,
     fmt_f32,
     fmt_str,
@@ -358,7 +345,7 @@ def draw_topbar(
     var play_id = ui_id("tb_play") if editing else ui_id("tb_pause")
     var icon = ICON_PAUSE if playing else ICON_PLAY
     var toggle: Bool
-    var tip = String("Play (Space)") if editing else (String("Pause (Space)") if playing else String("Resume (Space)"))
+    var tip = String("Play (F5 / Space)") if editing else (String("Pause (Space)") if playing else String("Resume (Space)"))
     if show_labels:
         var label = String("Play") if editing else (String("Pause") if playing else String("Resume"))
         toggle = ui_toggle_pill(state.ui_ctx, play_id, play_r, label, True, icon, th.warning if playing else th.accent)
@@ -383,9 +370,9 @@ def draw_topbar(
         if show_labels:
             stop = ui_toggle_pill(state.ui_ctx, ui_id("tb_stop"), stop_r, String("Stop"), False, ICON_STOP)
             if state.ui_ctx.input.hot_id == ui_id("tb_stop"):
-                ui_tooltip(state.ui_ctx, stop_r, String("Stop (Esc)"))
+                ui_tooltip(state.ui_ctx, stop_r, String("Stop (F5 / Esc)"))
         else:
-            stop = ui_icon_button(state.ui_ctx, ui_id("tb_stop"), stop_r, ICON_STOP, False, th.danger, String("Stop (Esc)"))
+            stop = ui_icon_button(state.ui_ctx, ui_id("tb_stop"), stop_r, ICON_STOP, False, th.danger, String("Stop (F5 / Esc)"))
         if stop:
             _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_STOP, CMD_SRC_HUMAN), alloc_fn, free_fn)
 
@@ -524,7 +511,7 @@ def draw_shortcuts_overlay(mut state: EditorWorldState, fb_w: Float32, fb_h: Flo
     _draw_shortcut_row(state, x0, y0 + rh * 4.0, col_w, rh, String("N / Ctrl+D / Del"), String("Spawn / Duplicate / Delete"))
     _draw_shortcut_row(state, x0, y0 + rh * 5.0, col_w, rh, String("Ctrl+Z / Ctrl+Y"), String("Undo / Redo snapshot"))
     _draw_shortcut_row(state, x0, y0 + rh * 6.0, col_w, rh, String("Ctrl+S / Ctrl+O"), String("Save / Load .mscene"))
-    _draw_shortcut_row(state, x0, y0 + rh * 7.0, col_w, rh, String("Space / Esc"), String("Play / Pause / Stop PIE"))
+    _draw_shortcut_row(state, x0, y0 + rh * 7.0, col_w, rh, String("F5 / Space / Esc"), String("Play/Stop / Pause / Stop"))
     _draw_shortcut_row(state, x0, y0 + rh * 8.0, col_w, rh, String("G / L"), String("Sirius GI / 4x4 Guide lobes"))
     _draw_shortcut_row(state, x0, y0 + rh * 9.0, col_w, rh, String("T"), String("Toggle Dark / Light theme"))
 
@@ -543,135 +530,6 @@ def draw_shortcuts_overlay(mut state: EditorWorldState, fb_w: Float32, fb_h: Flo
         state.shortcuts_open = 0
         state.layout_dirty = 1
     ui_overlay_end(state.ui_ctx)
-
-
-def draw_console_panel(
-    mut state: EditorWorldState,
-    mut frame: FrameState,
-    rect: UiRect,
-    alloc_fn: AllocPagesFn,
-    free_fn: FreePagesFn,
-):
-    """Collapsible tabbed bottom drawer: Console log ring buffer | VFS Asset Browser."""
-    if rect.h <= 1.0:
-        return
-    var th = state.ui_ctx.theme
-    var s = th.dpi_scale
-    var h_px = state.console_h * s
-    if ui_splitter(state.ui_ctx, ui_id("split_console"), UiRect(rect.x, rect.y - 3.0, rect.w, 6.0), False, h_px, Float32(112.0) * s, Float32(480.0) * s, True):
-        state.console_h = h_px / s
-        state.layout_dirty = 1
-    ui_panel(state.ui_ctx, rect, th.bg_panel, 0, 0, 0)
-    _hairline(state, rect.x, rect.y, rect.x1(), rect.y + 1.0, th.border)
-
-    var hdr_h = th.scaled(30.0)
-    var pad = th.pad_sm
-    var n = editor_log_count(state)
-    var tx = rect.x + th.pad_md
-    var ty = rect.y + (hdr_h - th.scaled(22.0)) * 0.5
-    var th_btn = th.scaled(22.0)
-    var tab_w = min(th.scaled(108.0), max(th.scaled(74.0), (rect.w - th.scaled(88)) / 3))
-    if ui_toggle_pill(state.ui_ctx, ui_id("bot_tab_con"), UiRect(tx, ty, tab_w, th_btn), String("Console"), state.bottom_tab == BOTTOM_TAB_CONSOLE, ICON_CONSOLE):
-        state.bottom_tab = BOTTOM_TAB_CONSOLE
-        state.layout_dirty = 1
-    tx += tab_w + th.pad_xs
-    if ui_toggle_pill(state.ui_ctx, ui_id("bot_tab_ast"), UiRect(tx, ty, tab_w, th_btn), String("Assets"), state.bottom_tab == BOTTOM_TAB_ASSETS, ICON_ASSETS):
-        state.bottom_tab = BOTTOM_TAB_ASSETS
-        state.layout_dirty = 1
-    tx += tab_w + pad
-    if ui_toggle_pill(state.ui_ctx, ui_id("bot_history"), UiRect(tx, ty, tab_w, th_btn), String("History"), state.bottom_tab == BOTTOM_TAB_HISTORY, ICON_UNDO):
-        state.bottom_tab = BOTTOM_TAB_HISTORY
-        state.layout_dirty = 1
-    tx += tab_w + pad
-    var indices = StaticTuple[Int, LOG_CAP](fill=0)
-    if state.bottom_tab == BOTTOM_TAB_CONSOLE:
-        var qp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.log_query)))
-        var qw = min(th.scaled(216), rect.x1() - tx - th.scaled(156))
-        if qw >= th.scaled(72):
-            var search = ui_text_input(state.ui_ctx, ui_id("log_search"), UiRect(tx, ty, qw, th_btn), qp, state.log_query_len, 64, String("Find in console"))
-            if search.changed:
-                state.console_scroll.scroll_y = 0
-            tx += qw + pad
-        var hits = 0
-        for i in range(n):
-            var line = editor_log_at(state, i)
-            if ascii_contains_ci(
-                Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=line.text))), Int(line.length),
-                Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(qp)), Int(state.log_query_len),
-            ):
-                indices[hits] = i
-                hits += 1
-        n = hits
-    var cbuf = Array[UInt8, 32](fill=0)
-    var cp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(cbuf.unsafe_ptr()))
-    var cn = 0
-    if state.bottom_tab == BOTTOM_TAB_ASSETS:
-        fmt_str(cp, cn, 32, "Click to place or drag")
-    elif state.bottom_tab == BOTTOM_TAB_HISTORY:
-        fmt_u64(cp, cn, 32, UInt64(max(0, Int(state.undo.cursor))))
-        fmt_str(cp, cn, 32, " undo   ")
-        fmt_u64(cp, cn, 32, UInt64(max(0, Int(state.undo.count - state.undo.cursor - 1))))
-        fmt_str(cp, cn, 32, " redo")
-    else:
-        fmt_u64(cp, cn, 32, UInt64(n)); fmt_str(cp, cn, 32, " events")
-    if rect.x1() - tx > (th.scaled(238.0) if state.bottom_tab == BOTTOM_TAB_ASSETS else th.scaled(116.0)):
-        ui_label_bytes(state.ui_ctx, UiRect(tx, rect.y, th.scaled(220.0), hdr_h), Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(cp)), cn, th.text_muted, th.font_sm)
-    _ = cbuf.unsafe_ptr()
-
-    var bsz = th.scaled(22.0)
-    var bx = rect.x1() - th.pad_md - bsz * 2.0 - th.pad_xs
-    var by = rect.y + (hdr_h - bsz) * 0.5
-    if state.bottom_tab == BOTTOM_TAB_CONSOLE:
-        if ui_icon_button(state.ui_ctx, ui_id("con_clear"), UiRect(bx, by, bsz, bsz), ICON_TRASH, False, 0, String("Clear console")):
-            state.log_total = 0
-            n = 0
-            state.layout_dirty = 1
-    if ui_icon_button(state.ui_ctx, ui_id("con_hide"), UiRect(bx + bsz + th.pad_xs, by, bsz, bsz), ICON_CARET_DOWN, False, 0, String("Hide drawer")):
-        state.console_open = 0
-        state.layout_dirty = 1
-    _hairline(state, rect.x, rect.y + hdr_h, rect.x1(), rect.y + hdr_h + 1.0, th.border_subtle)
-
-    var list_vp = UiRect(rect.x, rect.y + hdr_h + 1.0, rect.w, max(rect.h - hdr_h - 1.0, Float32(0.0)))
-    if state.bottom_tab == BOTTOM_TAB_ASSETS:
-        draw_asset_browser_body(state, frame, list_vp, alloc_fn, free_fn)
-        return
-    if state.bottom_tab == BOTTOM_TAB_HISTORY:
-        draw_history(state, list_vp)
-        return
-    var line_h = th.scaled(18.0)
-    # Clamp follow-tail against this frame's filtered log, including newly appended errors.
-    state.console_scroll.content_height = Float32(n) * line_h + 2 * pad
-    _ = ui_scroll_begin(state.ui_ctx, ui_id("console_scroll"), list_vp, state.console_scroll, Float32(0.0), pad)
-    var first_vis = max(Int(state.console_scroll.scroll_y / line_h) - 1, 0)
-    var last_vis = min(first_vis + Int(list_vp.h / line_h) + 3, n)
-    if first_vis > 0:
-        _ = ui_next_rect(state.ui_ctx, 0.0, Float32(first_vis) * line_h)
-    for i in range(first_vis, last_vis):
-        var ln = editor_log_at(state, indices[i])
-        var r = ui_next_rect(state.ui_ctx, 0.0, line_h)
-        var dot = th.danger if ln.level == LOG_ERR else (th.warning if ln.level == LOG_WARN else th.border)
-        var ds = th.scaled(6.0)
-        ui_panel(state.ui_ctx, UiRect(r.x + 2.0, r.y + (r.h - ds) * 0.5, ds, ds), dot, 0, UInt8(Int(ds * 0.5)), 0)
-        var tbuf = Array[UInt8, 24](fill=0)
-        var tp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(tbuf.unsafe_ptr()))
-        var tn = 0
-        fmt_f32(tp, tn, 24, ln.time_s, 2); fmt_str(tp, tn, 24, "s")
-        var t_x = r.x + ds + pad
-        var t_w = th.scaled(64.0)
-        ui_label_bytes(state.ui_ctx, UiRect(t_x, r.y, t_w, r.h), Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(tp)), tn, th.text_muted, th.font_sm, True, False)
-        _ = tbuf.unsafe_ptr()
-        var lvl = String("ERR") if ln.level == LOG_ERR else (String("WARN") if ln.level == LOG_WARN else String("INFO"))
-        var l_x = t_x + t_w + pad
-        ui_label(state.ui_ctx, UiRect(l_x, r.y, th.scaled(40.0), r.h), lvl, th.text_muted, th.font_sm)
-        var m_x = l_x + th.scaled(40.0)
-        ui_label_bytes(
-            state.ui_ctx, UiRect(m_x, r.y, max(r.x1() - m_x, Float32(0.0)), r.h),
-            Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=ln.text))), Int(ln.length),
-            th.text_primary, th.font_sm,
-        )
-    if last_vis < n:
-        _ = ui_next_rect(state.ui_ctx, 0.0, Float32(n - last_vis) * line_h)
-    ui_scroll_end(state.ui_ctx, state.console_scroll)
 
 
 def draw_status_bar(

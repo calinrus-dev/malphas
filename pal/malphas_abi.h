@@ -143,11 +143,23 @@ typedef int32_t (*MalphasAiPollToolFn)(void* ctx, uint32_t* out_req_id, char* ou
 typedef int32_t (*MalphasAiToolResultFn)(void* ctx, uint32_t req_id, int32_t ok_code, const char* res_json_ptr);
 typedef int32_t (*MalphasAiPublishCtxFn)(void* ctx, const char* scene_json_ptr, uint32_t byte_len, uint32_t flags);
 
-/* Host render services (skeletal skin palettes); see MalphasHostRenderTable */
+/* GPU Swarm execution modes & external voxel instance flags */
+#define MALPHAS_SWARM_MODE_ORBIT          0u
+#define MALPHAS_SWARM_MODE_FIELD          1u
+#define MALPHAS_SWARM_MODE_EXTERNAL_VOXEL 2u
+
+#define MALPHAS_VOXEL_FLAG_HIDDEN         1u
+#define MALPHAS_VOXEL_FLAG_EMISSIVE       2u
+#define MALPHAS_VOXEL_META_FLAG_ARGB      64u
+#define MALPHAS_VOXEL_META_FLAG_EMISSIVE  128u
+
+/* Host render services (skeletal skin palettes & GPU Swarm voxel uploads); see MalphasHostRenderTable */
 typedef uint32_t (*MalphasSkinSlotCountFn)(void* ctx);
 typedef int32_t  (*MalphasSkinDescribeFn)(void* ctx, uint32_t slot, void* out_desc_96b);
 typedef int32_t  (*MalphasSkinSetPaletteFn)(void* ctx, uint32_t slot, const float* rows_3x4, uint32_t bone_count);
 typedef int32_t  (*MalphasSkinSetMorphFn)(void* ctx, uint32_t slot, const float* weights, uint32_t target_count);
+typedef int32_t  (*MalphasSwarmConfigureFn)(void* ctx, uint32_t count, uint32_t mode);
+typedef int32_t  (*MalphasSwarmWriteVoxelsFn)(void* ctx, uint32_t first_slot, const void* voxels_ptr, uint32_t count);
 
 /* 64-byte live AI runtime telemetry block */
 typedef struct MALPHAS_ALIGN(8) MalphasAiStatus {
@@ -247,6 +259,24 @@ typedef struct MALPHAS_ALIGN(8) MalphasSkinDesc {
 } MalphasSkinDesc;
 
 MALPHAS_STATIC_ASSERT(sizeof(MalphasSkinDesc) == 96, "MalphasSkinDesc must be 96 bytes");
+
+/* 32-byte compact external GPU Swarm voxel instance (MALPHAS_SWARM_MODE_EXTERNAL_VOXEL) */
+typedef struct MalphasVoxelInstance32 {
+    float    pos[3];           /* world-space voxel center (x, y, z) */
+    float    scale;            /* uniform edge scale; <= 0.0f hides/culls slot */
+    uint32_t color_argb;       /* 0xAARRGGBB: A = material/flags, R/G/B = sRGB albedo */
+    uint32_t damage_u8_packed; /* [7:0] = grayscale hardness/damage (0=black/hardest..255=white/shattered), [31:8] = chunk/mesh/flags */
+    uint32_t mesh_id;          /* mesh asset index in Malphas mesh pool (0 = unit cube) */
+    uint32_t flags;            /* bit 0 = hidden (MALPHAS_VOXEL_FLAG_HIDDEN), bit 1 = emissive */
+} MalphasVoxelInstance32;
+
+MALPHAS_STATIC_ASSERT(sizeof(MalphasVoxelInstance32) == 32, "MalphasVoxelInstance32 must be 32 bytes");
+MALPHAS_STATIC_ASSERT(offsetof(MalphasVoxelInstance32, pos) == 0, "MalphasVoxelInstance32.pos offset mismatch");
+MALPHAS_STATIC_ASSERT(offsetof(MalphasVoxelInstance32, scale) == 12, "MalphasVoxelInstance32.scale offset mismatch");
+MALPHAS_STATIC_ASSERT(offsetof(MalphasVoxelInstance32, color_argb) == 16, "MalphasVoxelInstance32.color_argb offset mismatch");
+MALPHAS_STATIC_ASSERT(offsetof(MalphasVoxelInstance32, damage_u8_packed) == 20, "MalphasVoxelInstance32.damage_u8_packed offset mismatch");
+MALPHAS_STATIC_ASSERT(offsetof(MalphasVoxelInstance32, mesh_id) == 24, "MalphasVoxelInstance32.mesh_id offset mismatch");
+MALPHAS_STATIC_ASSERT(offsetof(MalphasVoxelInstance32, flags) == 28, "MalphasVoxelInstance32.flags offset mismatch");
 
 /* 64-byte host render service table (pointed to by io_table->render_table_ptr; NULL when headless-check) */
 typedef struct MALPHAS_ALIGN(8) MalphasHostRenderTable {

@@ -60,12 +60,14 @@ VSOut vs_main(
     o.sv_pos = clip;
     o.uv = local_uv;
     o.entity_id = meta.entity_id;
-    o.material_id = meta.material_id;
+    // Voxel instances carry 32-bit ARGB in meta.material_id; bit 31 tells fs_main to skip alpha-mask table lookup.
+    o.material_id = ((meta.flags & INSTANCE_VOXEL_ARGB) != 0u) ? 0x80000000u : meta.material_id;
     return o;
 }
 
 [shader("fragment")]
 uint2 fs_main(VSOut input, uint prim_id : SV_PrimitiveID) : SV_Target0 {
-    if (!mask_solid(surface_coverage(pc.bda_sirius_globals, input.material_id, input.entity_id), input.uv)) discard;
+    if ((input.material_id & 0x80000000u) == 0u &&
+        !mask_solid(surface_coverage(pc.bda_sirius_globals, input.material_id, input.entity_id), input.uv)) discard;
     return uint2(input.entity_id, (prim_id & 0x003FFFFFu) | ((input.material_id & 0x3FFu) << 22u));
 }

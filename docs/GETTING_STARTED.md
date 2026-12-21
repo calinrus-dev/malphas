@@ -1,0 +1,162 @@
+# Getting Started with Malphas Engine
+
+Get from download to a running Malphas project in two minutes — no Pixi required for prebuilt release bundles, and one unified `malphas` CLI whether you install a release archive or work from a source checkout.
+
+## 1. Two-Minute Zero-Pixi Install
+
+### Linux / macOS
+
+Download and extract the release tarball (`malphas-engine-0.1.0-<os>-<arch>.tar.gz`), then run the POSIX installer:
+
+```bash
+tar -xzf malphas-engine-0.1.0-linux-x86_64.tar.gz
+cd malphas-engine-0.1.0-linux-x86_64
+./install.sh
+```
+
+`install.sh` installs the relocatable bundle into `${PREFIX:-$HOME/.local}/lib/malphas-engine` and links `malphas`, `malphas-editor`, `malphas-player`, `malphas-baker`, and `malphas-ctl` into `${PREFIX:-$HOME/.local}/bin`.
+
+```bash
+# Custom install prefix
+./install.sh --prefix "$HOME/.local"
+
+# Uninstall cleanly without touching unrelated binaries
+./install.sh --uninstall --prefix "$HOME/.local"
+```
+
+If `~/.local/bin` is not yet on your `PATH`, add:
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+### Windows (x64)
+
+Download the Win64 Player ZIP (`malphas-player-0.1.0-win64-x86_64.zip`) and run [scripts/install.ps1](../scripts/install.ps1) in PowerShell:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
+  -ZipPath .\malphas-player-0.1.0-win64-x86_64.zip -AddToPath
+```
+
+To uninstall:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Uninstall
+```
+
+### From a Source Checkout (Contributors & Engine Developers)
+
+If you are building from Git, see [Setup from a Clone](SETUP.md) or run:
+
+```bash
+git clone --recurse-submodules https://github.com/calinrus-dev/malphas-engine.git
+cd malphas-engine
+pixi install --locked
+pixi run build-shaders
+pixi run build-pal
+pixi run build-editor
+pixi run build-player
+python3 scripts/malphas_cli.py doctor
+```
+
+---
+
+## 2. Verify Your Environment (`malphas doctor`)
+
+Run `malphas doctor` to inspect your OS/architecture, Vulkan loader and ICDs (hardware GPUs and Mesa Lavapipe), compiled SPIR-V shaders, host PAL/core binaries, and optional Mojo/C11 toolchains:
+
+```bash
+malphas doctor
+```
+
+For CI scripts or automated tooling, emit machine-readable JSON:
+
+```bash
+malphas doctor --json
+```
+
+`malphas doctor` prints green (`[OK]`), yellow (`[WARN]`), and red (`[FAIL]`) diagnostics with actionable hints and never crashes when optional tools are absent.
+
+---
+
+## 3. Create a Project (`malphas new`)
+
+Scaffold a ready-to-run external project outside the engine directory:
+
+```bash
+malphas new ~/games/my-game
+```
+
+Choose from three starter templates via `--template`:
+
+| Template | Command | Best for |
+| --- | --- | --- |
+| `blank` (default) | `malphas new my-game --template blank` | Minimal `malphas.project` + `main.mscene` + basic spin/move systems |
+| `third-person` | `malphas new my-game --template third-person` | Third-person avatar controller & spring-arm camera rig following [Sanctum Demo](../examples/sanctum_demo/README.md) |
+| `voxel` | `malphas new my-voxel-game --template voxel` | GPU-first external voxel repositories (32-byte `VoxelInstance`, `16x16x16` chunk indexing, ARGB/damage helpers) |
+
+---
+
+## 4. Develop and Play (`malphas dev` & `malphas play`)
+
+Launch **Malphas Workbench** (editor) or **Malphas Player** (zero-editor runtime) with a single command. The CLI automatically discovers either an installed release bundle (`libexec/malphas_pal` + `lib/libmalphas_{editor,player}`) or a source build tree (`build/`):
+
+```bash
+# Open your project in Workbench
+malphas dev ~/games/my-game
+
+# Run your project in the standalone Player
+malphas play ~/games/my-game
+
+# Forward extra host flags cleanly (for example headless probes)
+malphas play ~/games/my-game --headless-check
+```
+
+See the [Workbench guide](WORKBENCH.md) for scene authoring, live Play/Stop iteration, and IPC automation.
+
+---
+
+## 5. Package for Distribution (`malphas pack`)
+
+Build a verified, zero-editor standalone Player bundle from your project:
+
+```bash
+# Fast debug bundle (loose assets, O1 systems)
+malphas pack ~/games/my-game --profile debug --out ~/games/my-game/dist/debug
+
+# Shipping release bundle (compressed MPAK archive, O3 systems, SHA256SUMS)
+malphas pack ~/games/my-game --profile release --out ~/games/my-game/dist/release
+```
+
+`malphas pack` validates `malphas.project`, verifies zero editor leakage, writes `manifest.json`, `MANIFEST.txt`, and `SHA256SUMS`, and verifies archive integrity before returning.
+
+---
+
+## 6. External-Repository Consumption
+
+Keep your game in its own Git repository and reference Malphas via `MALPHAS_HOME` — no engine vendoring required:
+
+```bash
+# Point to an installed release bundle (or a local Malphas checkout)
+export MALPHAS_HOME="$HOME/.local/lib/malphas-engine"
+
+# Scaffold a GPU-first voxel or third-person external repo
+malphas new ~/projects/my-voxel-world --template voxel
+cd ~/projects/my-voxel-world
+
+# Check runtime & Vulkan readiness
+malphas doctor
+
+# Import precompiled standalone Mojo packages (.mojoc)
+mojo run -I "$MALPHAS_HOME/packages" -I systems my_entry.mojo
+```
+
+For C11, Python, or Rust host integration against the installed engine headers and libraries:
+
+```bash
+export PKG_CONFIG_PATH="$MALPHAS_HOME/lib/pkgconfig"
+pkg-config --cflags malphas-abi
+```
+
+See [the C11 SDK guide](../sdk/README.md) for standalone `malphas_ecs` and `malphas_physics` usage, and [README.md](../README.md) for the full platform matrix and repository layout.

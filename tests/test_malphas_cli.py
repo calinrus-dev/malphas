@@ -1,0 +1,400 @@
+"""Tests for unified malphas CLI, multi-template scaffolding, pack delegation, and install.sh."""
+
+from __future__ import annotations
+
+import json
+import os
+import platform
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = ROOT / "scripts"
+CLI = SCRIPTS_DIR / "malphas_cli.py"
+INSTALL_SH = SCRIPTS_DIR / "install.sh"
+INSTALL_PS1 = SCRIPTS_DIR / "install.ps1"
+
+
+def _lib_ext() -> str:
+    return ".dylib" if platform.system().lower() == "darwin" else ".so"
+
+
+def _build_stub_shared_lib(out_path: Path, symbol_name: str) -> None:
+    cc = shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")
+    if not cc:
+        out_path.write_bytes(b"\x7fELFstub")
+        return
+    src = f"int {symbol_name}(void) {{ return 7; }}\n"
+    res = subprocess.run(
+        [cc, "-shared", "-fPIC", "-x", "c", "-", "-o", str(out_path)],
+        input=src,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"Failed compiling test shared library: {res.stderr}")
+
+
+def _make_fake_build_dir(base: Path) -> Path:
+    build_dir = base / "build"
+    (build_dir / "verify").mkdir(parents=True, exist_ok=True)
+    (build_dir / "host-editor").mkdir(parents=True, exist_ok=True)
+    (build_dir / "host-player").mkdir(parents=True, exist_ok=True)
+    (build_dir / "shaders").mkdir(parents=True, exist_ok=True)
+
+    pal = build_dir / "verify" / "pal_posix"
+    pal.write_text("#!/usr/bin/env sh\necho 'PASS PAL STUB'\n", encoding="utf-8")
+    pal.chmod(0o755)
+
+    ext = _lib_ext()
+    _build_stub_shared_lib(build_dir / "host-editor" / f"libmalphas_core{ext}", "malphas_editor_stub")
+    _build_stub_shared_lib(build_dir / "host-player" / f"libmalphas_core{ext}", "malphas_player_stub")
+
+    spv_magic = b"\x03\x02\x23\x07" + b"\x00" * 28
+    for i in range(24):
+        (build_dir / "shaders" / f"pass_{i:02d}.spv").write_bytes(spv_magic)
+    return build_dir
+
+
+def _make_fake_release_bundle(base: Path) -> Path:
+    bundle = base / "malphas-engine-0.1.0-linux-x86_64"
+    for sub in (
+        "bin",
+        "libexec",
+        "lib",
+        "share/malphas/shaders",
+        "share/malphas/assets",
+        "share/malphas/scripts",
+    ):
+        (bundle / sub).mkdir(parents=True, exist_ok=True)
+
+    pal = bundle / "libexec" / "malphas_pal"
+    pal.write_text("#!/usr/bin/env sh\necho \"PAL_ARGS:$*\"\n", encoding="utf-8")
+    pal.chmod(0o755)
+
+    ext = _lib_ext()
+    (bundle / "lib" / f"libmalphas_editor{ext}").write_bytes(b"\x7fELFeditor")
+    (bundle / "lib" / f"libmalphas_player{ext}").write_bytes(b"\x7fELFplayer")
+
+    spv_magic = b"\x03\x02\x23\x07" + b"\x00" * 28
+    for i in range(24):
+        (bundle / "share" / "malphas" / "shaders" / f"pass_{i:02d}.spv").write_bytes(spv_magic)
+    (bundle / "share" / "malphas" / "assets" / "showcase.mpak").write_bytes(b"MPAK0001" + b"\x00" * 64)
+
+    shutil.copy2(CLI, bundle / "bin" / "malphas")
+    (bundle / "bin" / "malphas").chmod(0o755)
+    shutil.copy2(SCRIPTS_DIR / "new_project.py", bundle / "share" / "malphas" / "scripts" / "new_project.py")
+    shutil.copytree(ROOT / "examples" / "project", bundle / "share" / "malphas" / "templates" / "blank")
+
+    for mode, lib_name in (("editor", f"libmalphas_editor{ext}"), ("player", f"libmalphas_player{ext}")):
+        launcher = bundle / "bin" / f"malphas-{mode}"
+        launcher.write_text(
+            "#!/usr/bin/env sh\n"
+            "set -eu\n"
+            'SCRIPT="$0"\n'
+            'while [ -L "$SCRIPT" ]; do\n'
+            '  LINK="$(readlink "$SCRIPT")"\n'
+            '  case "$LINK" in\n'
+            '    /*) SCRIPT="$LINK" ;;\n'
+            '    *) SCRIPT="$(dirname -- "$SCRIPT")/$LINK" ;;\n'
+            '  esac\n'
+            'done\n'
+            'ROOT="$(CDPATH= cd -- "$(dirname -- "$SCRIPT")/.." && pwd)"\n'
+            'export MALPHAS_RESOURCE_DIR="$ROOT/share/malphas"\n'
+            f'exec "$ROOT/libexec/malphas_pal" --core "$ROOT/lib/{lib_name}" "$@"\n',
+            encoding="utf-8",
+        )
+        launcher.chmod(0o755)
+
+    for tool in ("malphas-baker", "malphas-ctl"):
+        p = bundle / "bin" / tool
+        p.write_text("#!/usr/bin/env sh\necho \"TOOL:" + tool + "\"\n", encoding="utf-8")
+        p.chmod(0o755)
+
+    shutil.copy2(INSTALL_SH, bundle / "install.sh")
+    (bundle / "install.sh").chmod(0o755)
+    (bundle / "manifest.json").write_text(json.dumps({"name": "malphas-engine", "version": "0.1.0"}) + "\n", encoding="utf-8")
+    return bundle
+
+
+class TestMalphasCLI(unittest.TestCase):
+    def setUp(self) -> None:
+        td = tempfile.TemporaryDirectory(prefix="malphas_cli_test_")
+        self.addCleanup(td.cleanup)
+        self.tmp = Path(td.name)
+
+    def _run_cli(self, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        run_env = os.environ.copy() if env is None else env
+        return subprocess.run(
+            [sys.executable, str(CLI), *args],
+            cwd=str(self.tmp),
+            env=run_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_doctor_json_source_and_missing_tools(self) -> None:
+        # Run with stripped PATH to confirm doctor never crashes on missing external tools.
+        minimal_env = {"PATH": "", "HOME": str(self.tmp)}
+        res = self._run_cli("doctor", "--json", env=minimal_env)
+        # Should always emit valid JSON regardless of host Vulkan presence.
+        data = json.loads(res.stdout)
+        self.assertEqual(data["schema"], 1)
+        self.assertEqual(data["mode"], "source")
+        self.assertIn("environment", data)
+        self.assertIn("vulkan", data)
+        self.assertIn("shaders", data)
+        self.assertIn("artifacts", data)
+        self.assertIn("toolchain", data)
+        check_ids = {c["id"] for c in data["checks"]}
+        self.assertTrue({"platform", "vulkan", "shaders", "pal", "editor_lib", "player_lib", "toolchain"} <= check_ids)
+        for check in data["checks"]:
+            self.assertIn(check["status"], ("ok", "warn", "fail"))
+
+    def test_doctor_json_installed_bundle(self) -> None:
+        bundle = _make_fake_release_bundle(self.tmp)
+        res = self._run_cli("--engine-root", str(bundle), "doctor", "--json")
+        data = json.loads(res.stdout)
+        self.assertEqual(data["mode"], "bundle")
+        self.assertEqual(data["shaders"]["count"], 24)
+        self.assertTrue(data["artifacts"]["pal"].endswith("libexec/malphas_pal"))
+        self.assertIsNotNone(data["artifacts"]["editor_lib"])
+        self.assertIsNotNone(data["artifacts"]["player_lib"])
+
+    def test_new_templates_blank_third_person_voxel(self) -> None:
+        for template, expected_token in (
+            ("blank", "MoveWithInput"),
+            ("third-person", "ThirdPersonCameraRig"),
+            ("voxel", "VoxelInstance"),
+        ):
+            with self.subTest(template=template):
+                dest = self.tmp / f"proj_{template}"
+                res = self._run_cli("new", str(dest), "--template", template)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                manifest = (dest / "malphas.project").read_text(encoding="utf-8")
+                self.assertIn("schema=1", manifest)
+                self.assertIn("scenes=main", manifest)
+                self.assertEqual((dest / "main.mscene").read_bytes()[:8], b"MSCENE01")
+                self.assertTrue((dest / "assets").is_dir())
+                self.assertTrue((dest / ".malphas-template.json").is_file())
+                gameplay = (dest / "systems" / "gameplay.mojo").read_text(encoding="utf-8")
+                self.assertIn(expected_token, gameplay)
+                self.assertIn("def tick(", gameplay)
+                if template == "voxel":
+                    self.assertIn("CHUNK_EDGE", gameplay)
+                    self.assertIn("pack_argb", gameplay)
+                    self.assertTrue((dest / "README.md").is_file())
+                elif template == "third-person":
+                    self.assertIn("sim_runtime", gameplay)
+                    self.assertTrue((dest / "README.md").is_file())
+
+    def test_dev_and_play_discovery_and_arg_forwarding(self) -> None:
+        proj = self.tmp / "my_game"
+        self.assertEqual(self._run_cli("new", str(proj), "--template", "voxel").returncode, 0)
+
+        # 1. Installed bundle discovery
+        bundle = _make_fake_release_bundle(self.tmp)
+        for subcmd, expected_lib in (("dev", f"libmalphas_editor{_lib_ext()}"), ("play", f"libmalphas_player{_lib_ext()}")):
+            res = self._run_cli(
+                "--engine-root",
+                str(bundle),
+                subcmd,
+                str(proj),
+                "--dry-run",
+                "--headless-check",
+                "--width",
+                "640",
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            payload = json.loads(res.stdout)
+            cmd = payload["command"]
+            self.assertEqual(payload["mode"], "bundle")
+            self.assertTrue(cmd[0].endswith("libexec/malphas_pal"))
+            self.assertIn(str(bundle / "lib" / expected_lib), cmd)
+            self.assertIn("--project", cmd)
+            self.assertIn(str(proj.resolve()), cmd)
+            self.assertIn("--headless-check", cmd)
+            self.assertIn("--width", cmd)
+            self.assertIn("640", cmd)
+
+        # 2. Explicit `--` passthrough without project_dir must not bind flags to project_dir.
+        res_sep = self._run_cli("--engine-root", str(bundle), "dev", "--dry-run", "--", "--headless-check", "--width", "800")
+        self.assertEqual(res_sep.returncode, 0, res_sep.stderr)
+        sep_cmd = json.loads(res_sep.stdout)["command"]
+        self.assertNotIn("--project", sep_cmd)
+        self.assertIn("--headless-check", sep_cmd)
+        self.assertIn("--width", sep_cmd)
+        self.assertIn("800", sep_cmd)
+
+        # 3. Source build-tree discovery
+        fake_repo = self.tmp / "fake_repo"
+        (fake_repo / "scripts").mkdir(parents=True)
+        (fake_repo / "pixi.toml").write_text("[workspace]\nname = 'malphas-engine'\n", encoding="utf-8")
+        _make_fake_build_dir(fake_repo)
+        res_src = self._run_cli("--engine-root", str(fake_repo), "play", "--dry-run", "--check-player")
+        self.assertEqual(res_src.returncode, 0, res_src.stderr)
+        src_cmd = json.loads(res_src.stdout)["command"]
+        self.assertTrue(src_cmd[0].endswith("build/verify/pal_posix"))
+        self.assertIn(str(fake_repo / "build" / "host-player" / f"libmalphas_core{_lib_ext()}"), src_cmd)
+        self.assertIn("--check-player", src_cmd)
+
+    def test_pack_delegation_debug_and_release(self) -> None:
+        proj = self.tmp / "voxel_pack_game"
+        res_new = self._run_cli("new", str(proj), "--template", "voxel")
+        self.assertEqual(res_new.returncode, 0, res_new.stderr)
+        (proj / "assets" / "palette.json").write_text('{"palette": [0, 255]}\n', encoding="utf-8")
+        fake_build = _make_fake_build_dir(self.tmp)
+
+        for profile in ("debug", "release"):
+            with self.subTest(profile=profile):
+                out_dir = self.tmp / f"packed-{profile}"
+                res = self._run_cli(
+                    "pack",
+                    str(proj),
+                    "--profile",
+                    profile,
+                    "--out",
+                    str(out_dir),
+                    "--build-dir",
+                    str(fake_build),
+                    "--skip-systems-build",
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIn(f"PASS PACK PROJECT | profile={profile}", res.stdout)
+                manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+                self.assertEqual(manifest["profile"], profile)
+                self.assertEqual(manifest["editor_bytes"], 0)
+                self.assertTrue((out_dir / "SHA256SUMS").is_file())
+
+    @unittest.skipIf(os.name == "nt", "POSIX shell installer test")
+    def test_install_sh_install_and_uninstall_roundtrip(self) -> None:
+        bundle = _make_fake_release_bundle(self.tmp)
+        prefix = self.tmp / "user_prefix"
+        (prefix / "bin").mkdir(parents=True)
+        unrelated = prefix / "bin" / "keep-me"
+        unrelated.write_text("#!/usr/bin/env sh\necho ok\n", encoding="utf-8")
+
+        # Install into temporary PREFIX
+        inst = subprocess.run(
+            ["sh", str(bundle / "install.sh"), "--prefix", str(prefix)],
+            cwd=str(bundle),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(inst.returncode, 0, inst.stderr)
+
+        expected_tools = ("malphas", "malphas-editor", "malphas-player", "malphas-baker", "malphas-ctl")
+        for tool in expected_tools:
+            link = prefix / "bin" / tool
+            self.assertTrue(link.is_symlink(), f"Expected symlink {link}")
+            self.assertTrue(link.resolve().is_file(), f"Broken symlink {link}")
+            self.assertTrue(os.access(link, os.X_OK), f"Symlink target not executable: {link}")
+
+        # Exercise symlinked `malphas doctor --json`, `malphas new`, and `malphas-player`
+        doc = subprocess.run(
+            [str(prefix / "bin" / "malphas"), "doctor", "--json"],
+            cwd=str(self.tmp),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        doc_json = json.loads(doc.stdout)
+        self.assertEqual(doc_json["mode"], "bundle")
+        self.assertEqual(doc_json["shaders"]["count"], 24)
+
+        installed_proj = self.tmp / "from_installed_cli"
+        mk = subprocess.run(
+            [str(prefix / "bin" / "malphas"), "new", str(installed_proj), "--template", "voxel"],
+            cwd=str(self.tmp),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(mk.returncode, 0, mk.stderr)
+        self.assertTrue((installed_proj / "malphas.project").is_file())
+
+        player_run = subprocess.run(
+            [str(prefix / "bin" / "malphas-player"), "--headless-check"],
+            cwd=str(self.tmp),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(player_run.returncode, 0, player_run.stderr)
+        self.assertIn("PAL_ARGS:--core", player_run.stdout)
+        self.assertIn("--headless-check", player_run.stdout)
+
+        # Uninstall cleanly and verify unrelated user files remain intact
+        uninst = subprocess.run(
+            ["sh", str(bundle / "install.sh"), "--prefix", str(prefix), "--uninstall"],
+            cwd=str(self.tmp),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(uninst.returncode, 0, uninst.stderr)
+        for tool in expected_tools:
+            self.assertFalse((prefix / "bin" / tool).exists())
+            self.assertFalse((prefix / "bin" / tool).is_symlink())
+        self.assertFalse((prefix / "lib" / "malphas-engine").exists())
+        self.assertTrue(unrelated.is_file())
+
+    @unittest.skipIf(os.name == "nt", "POSIX shell installer test")
+    def test_install_sh_relative_prefix_creates_valid_symlinks(self) -> None:
+        bundle = _make_fake_release_bundle(self.tmp)
+        inst = subprocess.run(
+            ["sh", str(bundle / "install.sh"), "--prefix", "./rel_prefix"],
+            cwd=str(self.tmp),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(inst.returncode, 0, inst.stderr)
+
+        prefix = self.tmp / "rel_prefix"
+        for tool in ("malphas", "malphas-editor", "malphas-player", "malphas-baker", "malphas-ctl"):
+            link = prefix / "bin" / tool
+            self.assertTrue(link.is_symlink(), f"Expected symlink {link}")
+            self.assertTrue(link.resolve().is_file(), f"Broken symlink with relative --prefix: {link} -> {os.readlink(link)}")
+            self.assertTrue(os.access(link, os.X_OK))
+
+        doc = subprocess.run(
+            [str(prefix / "bin" / "malphas"), "doctor", "--json"],
+            cwd=str(self.tmp),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(json.loads(doc.stdout)["mode"], "bundle")
+
+        uninst = subprocess.run(
+            ["sh", str(bundle / "install.sh"), "--prefix", "./rel_prefix", "--uninstall"],
+            cwd=str(self.tmp),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(uninst.returncode, 0, uninst.stderr)
+        self.assertFalse((prefix / "bin" / "malphas").exists())
+        self.assertFalse((prefix / "lib" / "malphas-engine").exists())
+
+    def test_install_ps1_present_and_well_formed(self) -> None:
+        self.assertTrue(INSTALL_PS1.is_file())
+        text = INSTALL_PS1.read_text(encoding="utf-8")
+        for required in ("-Prefix", "-ZipPath", "-Uninstall", "Expand-Archive", "SHA256SUMS", "pal_win32.exe", "malphas-player.cmd"):
+            self.assertIn(required, text)
+        # Ensure uninstall does not unconditionally recursively delete a shared $Prefix.
+        self.assertNotIn("Remove-Item -LiteralPath $Prefix -Recurse -Force", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -2,7 +2,7 @@
 
 Malphas is a game engine in development. Build a scene in **Malphas Workbench**, run a simulation in **Player**, or use the **ECS and physics libraries** in your own process. Simulation runs in Mojo. A C11 host connects the core to Vulkan, [Stolas](https://github.com/calinrus-dev/stolas) supplies platform and UI code, and [Phoenix](https://github.com/calinrus-dev/phoenix) provides audio.
 
-[Quick Start](#quick-start) · [Edit a scene](docs/WORKBENCH.md) · [Use the C11 SDK](sdk/README.md) · [Architecture](docs/ARCHITECTURE.md) · [Benchmarks](bench/README.md) · [Roadmap](docs/ROADMAP.md)
+[Getting Started](docs/GETTING_STARTED.md) · [Quick Start](#quick-start) · [Edit a scene](docs/WORKBENCH.md) · [Use the C11 SDK](sdk/README.md) · [Architecture](docs/ARCHITECTURE.md) · [Benchmarks](bench/README.md) · [Roadmap](docs/ROADMAP.md)
 
 <p align="center">
   <picture>
@@ -17,7 +17,7 @@ Malphas is a game engine in development. Build a scene in **Malphas Workbench**,
   <sub><em>Vulkan captures on RTX 3070 Ti, from left to right — Malphas Workbench, <a href="bench/BISTRO_RESULTS.md">Bistro Exterior</a> and <a href="bench/SPONZA2022_RESULTS.md">Sponza 2022</a>. See also the <a href="bench/ZERODAY_RESULTS.md">synthetic emissive stress test</a>. These historical captures predate the packed-scene ray coverage correction. See the <a href="docs/ROADMAP.md#sdf-coverage-limits">SDF coverage limits</a> before comparing rendering paths.</em></sub>
 </p>
 
-**Starting on Linux?** Follow [setup from a clone or pull request](docs/SETUP.md). Run `python3 scripts/setup_workbench.py --check` to see the plan before installing or building.
+**New to Malphas?** Start with the [2-Minute Getting Started Guide](docs/GETTING_STARTED.md) (`install.sh` / `install.ps1`, `malphas doctor`, `malphas new`, `malphas dev`, `malphas play`, `malphas pack`). Building from a clone or PR? Follow [setup from a clone](docs/SETUP.md) or run `python3 scripts/setup_workbench.py --check`.
 
 ---
 
