@@ -32,240 +32,15 @@
 #include "pal_file.h"
 #include "pal_bench.h"
 #include "pal_jobs.h"
+#include "pal_posix_host.h"
 #if defined(__APPLE__)
   #include "pal_macos_win.h"
 #endif
 #include "vk_bootstrap.h"
 
-/* Host Callbacks (Strict <= 4 Scalar Args C ABI) */
-#define MAX_REGISTERED_SCHEMAS 32u
-
-static MalphasComponentSchema g_schemas[MAX_REGISTERED_SCHEMAS];
-static uint32_t g_schema_count = 0u;
-static int32_t  g_schema_validating_reload = 0;
-
-static void* host_alloc_pages(uint64_t size_bytes, uint32_t align_bytes) {
-    (void)align_bytes;
-    void* p = mmap(NULL, (size_t)size_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    return (p == MAP_FAILED) ? NULL : p;
-}
-
-static void host_free_pages(void* ptr, uint64_t size_bytes) {
-    if (ptr && size_bytes > 0ULL) munmap(ptr, (size_t)size_bytes);
-}
-
-static int32_t host_register_schema(const void* schema_ptr, uint32_t count) {
-    if (!schema_ptr || count == 0u || count > MAX_REGISTERED_SCHEMAS) return -1;
-    const MalphasComponentSchema* incoming = (const MalphasComponentSchema*)schema_ptr;
-    for (uint32_t i = 0; i < count; ++i) {
-        if (incoming[i].schema_hash == 0ULL || incoming[i].element_size == 0u) return -1;
-    }
-    if (g_schema_validating_reload && g_schema_count > 0u) {
-        if (count != g_schema_count) return -2;
-        for (uint32_t i = 0; i < count; ++i) {
-            if (incoming[i].schema_hash != g_schemas[i].schema_hash ||
-                incoming[i].element_size != g_schemas[i].element_size ||
-                incoming[i].alignment != g_schemas[i].alignment) {
-                return -2;
-            }
-        }
-        return (int32_t)count;
-    }
-    memcpy(g_schemas, incoming, (size_t)count * sizeof(MalphasComponentSchema));
-    g_schema_count = count;
-    return (int32_t)count;
-}
-
-static void host_log_msg(uint32_t level, const char* utf8_ptr, uint32_t byte_len) {
-    (void)level;
-    if (utf8_ptr && byte_len > 0u) {
-        fwrite(utf8_ptr, 1u, (size_t)byte_len, stdout);
-        fputc('\n', stdout);
-    }
-}
-
-static int32_t host_read_file(const char* path, void* out_buf, uint64_t max_bytes, uint64_t* out_size) {
-    if (!path || path[0] == '\0' || !out_size) return -1;
-    *out_size = 0ULL;
-    int fd = open(path, O_RDONLY);
-    if (fd < 0) return -1;
-    struct stat st;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
-        close(fd);
-        return -1;
-    }
-    const uint64_t fsz = (uint64_t)st.st_size;
-    *out_size = fsz;
-    if (!out_buf) {
-        close(fd);
-        return 0;
-    }
-    if (fsz > max_bytes) {
-        close(fd);
-        return -2;
-    }
-    uint8_t* dst = (uint8_t*)out_buf;
-    uint64_t off = 0ULL;
-    while (off < fsz) {
-        const size_t chunk = (fsz - off > 65536ULL) ? 65536u : (size_t)(fsz - off);
-        ssize_t n = read(fd, dst + off, chunk);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            close(fd);
-            return -3;
-        }
-        if (n == 0) break;
-        off += (uint64_t)n;
-    }
-    close(fd);
-    *out_size = off;
-    return (off == fsz) ? 0 : -4;
-}
-
-/* Hot-Reloadable Freestanding Core Module (mtime + schema_hash validated) */
-typedef struct CoreModule {
-    void*             handle;
-    MalphasInitFn     init_fn;
-    MalphasTickFn     tick_fn;
-    MalphasReloadFn   reload_fn;
-    MalphasShutdownFn shutdown_fn;
-    uint64_t          mtime_ns;
-    uint64_t          file_size;
-    uint32_t          generation;
-    char              staged_path[256];
-} CoreModule;
-
-static int stat_core_file(const char* path, uint64_t* out_mtime_ns, uint64_t* out_size) {
-    struct stat st;
-    if (stat(path, &st) != 0) return -1;
-#if defined(__APPLE__)
-    *out_mtime_ns = (uint64_t)st.st_mtimespec.tv_sec * 1000000000ULL + (uint64_t)st.st_mtimespec.tv_nsec;
-#else
-    *out_mtime_ns = (uint64_t)st.st_mtim.tv_sec * 1000000000ULL + (uint64_t)st.st_mtim.tv_nsec;
-#endif
-    *out_size = (uint64_t)st.st_size;
-    return 0;
-}
-
-static int copy_file_bytes(const char* src, const char* dst) {
-    int in_fd = open(src, O_RDONLY);
-    if (in_fd < 0) return -1;
-    int out_fd = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0700);
-    if (out_fd < 0) { close(in_fd); return -2; }
-    uint8_t buf[16384];
-    ssize_t n;
-    int rc = 0;
-    while ((n = read(in_fd, buf, sizeof(buf))) > 0) {
-        ssize_t off = 0;
-        while (off < n) {
-            ssize_t w = write(out_fd, buf + off, (size_t)(n - off));
-            if (w <= 0) { rc = -3; break; }
-            off += w;
-        }
-        if (rc != 0) break;
-    }
-    if (n < 0) rc = -4;
-    close(out_fd);
-    close(in_fd);
-    return rc;
-}
-
-#define LOAD_CORE_SYM(dst, h, name) \
-    do { void* _sym = dlsym((h), (name)); memcpy(&(dst), &_sym, sizeof(dst)); } while (0)
-
-static int core_load_staged(const char* src_path, uint32_t gen, CoreModule* out) {
-    memset(out, 0, sizeof(*out));
-    if (stat_core_file(src_path, &out->mtime_ns, &out->file_size) != 0 || out->file_size == 0ULL) {
-        return -1;
-    }
-    snprintf(out->staged_path, sizeof(out->staged_path), "/tmp/malphas_core_%d_%u.so", (int)getpid(), gen);
-    if (copy_file_bytes(src_path, out->staged_path) != 0) {
-        unlink(out->staged_path);
-        return -2;
-    }
-    void* h = dlopen(out->staged_path, RTLD_NOW | RTLD_LOCAL);
-    if (!h) {
-        unlink(out->staged_path);
-        return -3;
-    }
-    out->handle     = h;
-    out->generation = gen;
-    LOAD_CORE_SYM(out->init_fn,     h, "malphas_init");
-    LOAD_CORE_SYM(out->tick_fn,     h, "malphas_tick");
-    LOAD_CORE_SYM(out->reload_fn,   h, "malphas_reload");
-    LOAD_CORE_SYM(out->shutdown_fn, h, "malphas_shutdown");
-    if (!out->init_fn || !out->tick_fn || !out->reload_fn || !out->shutdown_fn) {
-        dlclose(h);
-        unlink(out->staged_path);
-        memset(out, 0, sizeof(*out));
-        return -4;
-    }
-    return 0;
-}
-
-static void core_unload(CoreModule* m) {
-    if (!m) return;
-    if (m->handle) dlclose(m->handle);
-    if (m->staged_path[0]) unlink(m->staged_path);
-    memset(m, 0, sizeof(*m));
-}
-
 #if defined(__linux__)
 
 #include "pal_project.h"
-
-static int core_try_hot_reload(const char* core_path, CoreModule* active, MalphasHostTable* host) {
-    uint64_t mtime_ns = 0ULL, fsize = 0ULL;
-    if (stat_core_file(core_path, &mtime_ns, &fsize) != 0) return 0;
-    if (mtime_ns == active->mtime_ns && fsize == active->file_size) return 0;
-
-    CoreModule candidate;
-    if (core_load_staged(core_path, active->generation + 1u, &candidate) != 0) {
-        return -1;
-    }
-    const uint64_t prev_world = host->frame_state->world_state_ptr;
-    g_schema_validating_reload = 1;
-    const int32_t rc = candidate.reload_fn(host, prev_world);
-    g_schema_validating_reload = 0;
-
-    if (rc != 0) {
-        fprintf(stderr, "HOT-RELOAD REJECTED | schema_hash mismatch or reload rc=%d (keeping gen=%u)\n", rc, active->generation);
-        core_unload(&candidate);
-        active->mtime_ns  = mtime_ns;
-        active->file_size = fsize;
-        return -2;
-    }
-
-    core_unload(active);
-    *active = candidate;
-    printf("HOT-RELOAD OK | gen=%u schemas=%u world=0x%llx\n",
-           active->generation, g_schema_count, (unsigned long long)host->frame_state->world_state_ptr);
-    fflush(stdout);
-    return 1;
-}
-
-static int setup_inotify_watch(const char* core_path) {
-    int ifd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
-    if (ifd < 0) return -1;
-    char dir[512];
-    const char* slash = strrchr(core_path, '/');
-    if (slash && (size_t)(slash - core_path) < sizeof(dir) - 1u) {
-        size_t len = (size_t)(slash - core_path);
-        memcpy(dir, core_path, len);
-        dir[len] = '\0';
-        if (len == 0u) strcpy(dir, "/");
-    } else {
-        strcpy(dir, ".");
-    }
-    inotify_add_watch(ifd, dir, IN_CLOSE_WRITE | IN_MOVED_TO | IN_ATTRIB);
-    return ifd;
-}
-
-static void drain_inotify(int ifd) {
-    if (ifd < 0) return;
-    char buf[1024];
-    while (read(ifd, buf, sizeof(buf)) > 0) {}
-}
 
 static double now_monotonic_sec(void) {
     struct timespec ts;
@@ -311,10 +86,14 @@ int main(int argc, char** argv) {
     uint32_t req_w = 1280u, req_h = 720u, max_frames = 0u, verify_idle_ms = 0u, spawn_n = 0u, swarm_n = 0u, swarm_mode = 0u;
     float pick_at_x = 0.0f, pick_at_y = 0.0f, click_at_x = 0.0f, click_at_y = 0.0f;
     const char *screenshot_ppm = NULL, *shader_dir = "./build/shaders", *pak_path = NULL, *ai_ipc_path = NULL;
+    const char *resource_dir = getenv("MALPHAS_RESOURCE_DIR");
     MalphasBenchConfig bench;
     malphas_bench_config_init(&bench);
     const char* env_swarm      = getenv("MALPHAS_SWARM_COUNT");
     if (env_swarm && env_swarm[0] != '\0') swarm_n = (uint32_t)strtoul(env_swarm, NULL, 10);
+    uint32_t fail_draw_frame = 0u;
+    const char* env_fail_draw = getenv("MALPHAS_TEST_FAIL_DRAW_FRAME");
+    if (env_fail_draw && env_fail_draw[0] != '\0') fail_draw_frame = (uint32_t)strtoul(env_fail_draw, NULL, 10);
 
 #if defined(__linux__)
     ProjectIo project = {0};
@@ -332,6 +111,7 @@ int main(int argc, char** argv) {
         else if (strcmp(argv[i], "--height") == 0 && i + 1 < argc) req_h = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--core") == 0 && i + 1 < argc) core_lib = argv[++i];
         else if (strcmp(argv[i], "--shaders") == 0 && i + 1 < argc) shader_dir = argv[++i];
+        else if (strcmp(argv[i], "--resource-dir") == 0 && i + 1 < argc) resource_dir = argv[++i];
 #if defined(__linux__)
         else if (strcmp(argv[i], "--project") == 0 && i + 1 < argc) project.root = argv[++i];
         else if (strcmp(argv[i], "--updates-fd") == 0 && i + 1 < argc) updates_fd = atoi(argv[++i]);
@@ -375,7 +155,10 @@ int main(int argc, char** argv) {
     (void)verify_idle_ms; (void)spawn_n; (void)force_guides; (void)force_ai_open; (void)ai_ipc_path;
     (void)has_pick_at; (void)pick_at_x; (void)pick_at_y;
     (void)has_click_at; (void)click_at_x; (void)click_at_y;
+    (void)fail_draw_frame;
 #endif
+    g_resource_dir = resource_dir;
+    g_pak_path = (pak_path && pak_path[0] != '\0') ? pak_path : getenv("MALPHAS_PAK");
 
     MALPHAS_ALIGN(64) MalphasVkCaps      vk_caps;
     MALPHAS_ALIGN(64) MalphasFrameState  frame = {0};
@@ -468,11 +251,20 @@ int main(int argc, char** argv) {
     const char* force_backend = getenv("MALPHAS_BACKEND");
     const char* wl_disp = getenv("WAYLAND_DISPLAY");
     if (pak_path && pak_path[0] != '\0') (void)setenv("MALPHAS_PAK", pak_path, 1);
-    if (headless_ren && vk_rc == 0) {
-        if (malphas_vk_renderer_create_headless(&vk_rt, &vk_caps, req_w, req_h, shader_dir, &vk_renderer) == 0) {
-            use_headless = 1; have_window = 1;
-            if (max_frames == 0u) max_frames = 3u;
+    if (headless_ren) {
+        if (vk_rc != 0) {
+            fprintf(stderr, "error: --headless-render requires Vulkan (vk_rc=%d)\n", vk_rc);
+            result = 3;
+            goto shutdown;
         }
+        const int32_t rrc = malphas_vk_renderer_create_headless(&vk_rt, &vk_caps, req_w, req_h, shader_dir, &vk_renderer);
+        if (rrc != 0) {
+            fprintf(stderr, "error: headless Vulkan renderer init failed (rc=%d, shaders=%s)\n", rrc, shader_dir);
+            result = 3;
+            goto shutdown;
+        }
+        use_headless = 1; have_window = 1;
+        if (max_frames == 0u) max_frames = 3u;
     }
     const int try_wl  = !use_headless && (wl_disp != NULL && wl_disp[0] != '\0') && (force_backend == NULL || strcmp(force_backend, "xcb") != 0);
     const int try_xcb = !use_headless && (force_backend == NULL || strcmp(force_backend, "wayland") != 0);
@@ -567,7 +359,7 @@ int main(int argc, char** argv) {
         const double t_start = now_monotonic_sec();
         double t_prev = t_start;
         uint32_t rendered_frames = 0u, idle_entries = 0u, last_sel_id = 0u;
-        int running = 1, idle_verified = 0;
+        int running = 1, idle_verified = 0, screenshot_written = 0;
 
         while (running) {
             uint32_t need_resize = 0u, closed = 0u, ev_count = 0u;
@@ -750,11 +542,13 @@ int main(int argc, char** argv) {
                 active_ppm = ai_cap_tmp;
             }
 
-            int32_t drc = malphas_vk_renderer_draw_frame(
-                vk_renderer, &frame, &vk_caps, sel_id, show_guides,
-                frame.vp_x, frame.vp_y, frame.vp_w, frame.vp_h,
-                active_ppm
-            );
+            int32_t drc = (fail_draw_frame > 0u && rendered_frames + 1u == fail_draw_frame)
+                ? -99
+                : malphas_vk_renderer_draw_frame(
+                    vk_renderer, &frame, &vk_caps, sel_id, show_guides,
+                    frame.vp_x, frame.vp_y, frame.vp_w, frame.vp_h,
+                    active_ppm
+                );
             if (drc == 1) {
                 drc = malphas_vk_renderer_draw_frame(
                     vk_renderer, &frame, &vk_caps, sel_id, show_guides,
@@ -776,10 +570,17 @@ int main(int argc, char** argv) {
                 pal_ai_complete_capture(ai_rt, cok, cw, ch, cok ? "" : "swapchain_capture_failed");
             }
             if (drc < 0) {
-                fprintf(stderr, "error: Vulkan draw_frame failed (rc=%d)\n", drc);
+                if (drc == -4 && active_ppm) {
+                    fprintf(stderr, "error: screenshot capture failed (rc=%d, path=%s)\n", drc, active_ppm);
+                    result = 5;
+                } else {
+                    fprintf(stderr, "error: Vulkan draw_frame failed (rc=%d, frame=%u)\n", drc, rendered_frames + 1u);
+                    result = 4;
+                }
                 break;
             }
             if (drc == 0) {
+                if (capture_now) screenshot_written = 1;
                 ++rendered_frames;
                 ++frame.frame_index;
                 if (frame.pick_drain_frames > 0u) frame.pick_drain_frames -= 1u;
@@ -796,6 +597,15 @@ int main(int argc, char** argv) {
             if (max_frames > 0u && rendered_frames >= max_frames && verify_idle_ms == 0u) {
                 break;
             }
+        }
+
+        if (result == 0 && use_headless && (rendered_frames == 0u || (max_frames > 0u && rendered_frames < max_frames))) {
+            fprintf(stderr, "error: headless render completed %u/%u frames\n", rendered_frames, max_frames);
+            result = 4;
+        }
+        if (result == 0 && screenshot_ppm != NULL && !screenshot_written) {
+            fprintf(stderr, "error: requested screenshot '%s' was not captured\n", screenshot_ppm);
+            result = 5;
         }
 
         malphas_bench_stats_print(&bench_stats, &bench, win_w, win_h);
@@ -822,7 +632,8 @@ int main(int argc, char** argv) {
         shader_dir, pak_path, screenshot_ppm, req_w, req_h, max_frames,
         swarm_n, swarm_mode, headless_ren, vk_rc
     };
-    if (malphas_macos_run_workbench(&md) != 0)
+    if (malphas_macos_run_workbench(&md) != 0) result = 3;
+    goto shutdown;
 #endif
     {
         core.tick_fn(&host);

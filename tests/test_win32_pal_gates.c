@@ -1,0 +1,586 @@
+/*
+ * Cross-platform C11 gate suite for Win32 PAL core loader (#226) and
+ * Win32 benchmark sample budgeting, incomplete reporting, and retry handling (#227).
+ * Compiles cleanly under Linux/macOS Clang/GCC (-std=c11 -Wall -Wextra -Werror)
+ * with ASan/UBSan and Windows MSVC (/std:c11 /W4 /WX).
+ */
+#if defined(_WIN32) && !defined(_CRT_SECURE_NO_WARNINGS)
+  #define _CRT_SECURE_NO_WARNINGS
+#endif
+
+#include "malphas_abi.h"
+#include "pal_bench.h"
+#include "pal_win32_core.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(cond, msg)                                                           \
+    do {                                                                           \
+        if (!(cond)) {                                                             \
+            fprintf(stderr, "FAIL [%s:%d]: %s\n", __FILE__, __LINE__, (msg));      \
+            return 1;                                                              \
+        }                                                                          \
+    } while (0)
+
+/* =========================================================================
+ * Mock Core Registry for Issue #226 Loader & Hot-Reload State Machine Tests
+ * ========================================================================= */
+typedef struct MockCoreSlot {
+    int32_t           id;
+    int32_t           loaded;
+    int32_t           unload_count;
+    int32_t           init_calls;
+    int32_t           tick_calls;
+    int32_t           reload_calls;
+    int32_t           shutdown_calls;
+    uint64_t          last_world_seen;
+    int32_t           has_init;
+    int32_t           has_tick;
+    int32_t           has_reload;
+    int32_t           has_shutdown;
+    MalphasInitFn     init_fn;
+    MalphasTickFn     tick_fn;
+    MalphasReloadFn   reload_fn;
+    MalphasShutdownFn shutdown_fn;
+} MockCoreSlot;
+
+typedef struct MockLoaderEnv {
+    int32_t       file_exists;
+    uint64_t      mtime;
+    uint64_t      file_size;
+    int32_t       stage_load_rc;
+    MockCoreSlot* current_on_disk;
+    int32_t       schema_validating;
+} MockLoaderEnv;
+
+static MockCoreSlot g_slot_a;
+static MockCoreSlot g_slot_b;
+static MockCoreSlot g_slot_c;
+static int32_t      g_tick_override_rc = 0;
+
+static int32_t core_a_init(MalphasHostTable* host) {
+    g_slot_a.init_calls++;
+    host->frame_state->world_state_ptr = 0xCAFE0001ULL;
+    return 0;
+}
+static int32_t core_a_init_fail(MalphasHostTable* host) {
+    (void)host;
+    g_slot_a.init_calls++;
+    return -5;
+}
+static int32_t core_a_tick(MalphasHostTable* host) {
+    g_slot_a.tick_calls++;
+    g_slot_a.last_world_seen = host->frame_state->world_state_ptr;
+    return g_tick_override_rc;
+}
+static int32_t core_a_reload(MalphasHostTable* host, uint64_t prev_world) {
+    g_slot_a.reload_calls++;
+    g_slot_a.last_world_seen = prev_world;
+    host->frame_state->world_state_ptr = prev_world;
+    return 0;
+}
+static void core_a_shutdown(MalphasHostTable* host) {
+    g_slot_a.shutdown_calls++;
+    host->frame_state->world_state_ptr = 0ULL;
+}
+
+static int32_t core_b_init(MalphasHostTable* host) {
+    (void)host;
+    g_slot_b.init_calls++;
+    return 0;
+}
+static int32_t core_b_tick(MalphasHostTable* host) {
+    g_slot_b.tick_calls++;
+    g_slot_b.last_world_seen = host->frame_state->world_state_ptr;
+    return 0;
+}
+static int32_t core_b_reload_reject(MalphasHostTable* host, uint64_t prev_world) {
+    g_slot_b.reload_calls++;
+    g_slot_b.last_world_seen = prev_world;
+    /* Attempt to corrupt world pointer before returning -1 to verify host rollback. */
+    host->frame_state->world_state_ptr = 0xDEADBEEFULL;
+    return -1;
+}
+static void core_b_shutdown(MalphasHostTable* host) {
+    (void)host;
+    g_slot_b.shutdown_calls++;
+}
+
+static int32_t core_c_init(MalphasHostTable* host) {
+    (void)host;
+    g_slot_c.init_calls++;
+    return 0;
+}
+static int32_t core_c_tick(MalphasHostTable* host) {
+    g_slot_c.tick_calls++;
+    g_slot_c.last_world_seen = host->frame_state->world_state_ptr;
+    return 0;
+}
+static int32_t core_c_reload_ok(MalphasHostTable* host, uint64_t prev_world) {
+    g_slot_c.reload_calls++;
+    g_slot_c.last_world_seen = prev_world;
+    host->frame_state->world_state_ptr = prev_world;
+    return 0;
+}
+static void core_c_shutdown(MalphasHostTable* host) {
+    g_slot_c.shutdown_calls++;
+    host->frame_state->world_state_ptr = 0ULL;
+}
+
+static int32_t mock_stat_file(void* ctx, const char* path, uint64_t* out_mtime, uint64_t* out_size) {
+    (void)path;
+    MockLoaderEnv* env = (MockLoaderEnv*)ctx;
+    if (!env->file_exists) return -1;
+    *out_mtime = env->mtime;
+    *out_size  = env->file_size;
+    return 0;
+}
+
+static int32_t mock_stage_and_load(
+    void* ctx, const char* src_path, uint32_t gen, void** out_handle,
+    char* out_staged, uint32_t staged_cap
+) {
+    (void)src_path;
+    MockLoaderEnv* env = (MockLoaderEnv*)ctx;
+    *out_handle = NULL;
+    if (env->stage_load_rc != 0 || !env->current_on_disk) return -2;
+    snprintf(out_staged, (size_t)staged_cap, "staged_core_gen_%u.dll", gen);
+    env->current_on_disk->loaded = 1;
+    *out_handle = (void*)env->current_on_disk;
+    return 0;
+}
+
+static void* mock_resolve_sym(void* ctx, void* handle, const char* sym_name) {
+    (void)ctx;
+    MockCoreSlot* s = (MockCoreSlot*)handle;
+    void* out = NULL;
+    if (strcmp(sym_name, "malphas_init") == 0 && s->has_init) {
+        memcpy(&out, &s->init_fn, sizeof(out));
+    } else if (strcmp(sym_name, "malphas_tick") == 0 && s->has_tick) {
+        memcpy(&out, &s->tick_fn, sizeof(out));
+    } else if (strcmp(sym_name, "malphas_reload") == 0 && s->has_reload) {
+        memcpy(&out, &s->reload_fn, sizeof(out));
+    } else if (strcmp(sym_name, "malphas_shutdown") == 0 && s->has_shutdown) {
+        memcpy(&out, &s->shutdown_fn, sizeof(out));
+    }
+    return out;
+}
+
+static void mock_unload_module(void* ctx, void* handle, const char* staged_path) {
+    (void)ctx;
+    (void)staged_path;
+    if (handle) {
+        MockCoreSlot* s = (MockCoreSlot*)handle;
+        s->loaded = 0;
+        s->unload_count++;
+    }
+}
+
+static void mock_set_schema_validating(void* ctx, int32_t validating) {
+    MockLoaderEnv* env = (MockLoaderEnv*)ctx;
+    env->schema_validating = validating;
+}
+
+static const Win32CoreOps g_mock_core_ops = {
+    mock_stat_file,
+    mock_stage_and_load,
+    mock_resolve_sym,
+    mock_unload_module,
+    mock_set_schema_validating
+};
+
+/* =========================================================================
+ * Mock Renderer for Issue #226 Error Gates & Issue #227 Bench Simulation
+ * ========================================================================= */
+typedef struct MockRenderer {
+    int32_t  begin_rc;
+    int32_t  draw_rc;
+    uint32_t draw_calls;
+    uint32_t submitted_count;
+    double   slot_gpu_us[2];
+    int32_t  slot_submitted[2];
+    double   last_readback_gpu_us;
+    uint32_t retry_on_submit;   /* 1-based submission index to inject rc==1 retry, 0 = none */
+    uint32_t retries_remaining; /* number of consecutive rc==1 responses to return */
+    uint32_t retry_events;
+} MockRenderer;
+
+static int32_t mock_begin_frame(void* ctx, uint64_t frame_index) {
+    MockRenderer* r = (MockRenderer*)ctx;
+    if (r->begin_rc < 0) return r->begin_rc;
+    const uint32_t fi = (uint32_t)(frame_index & 1ULL);
+    if (r->slot_submitted[fi]) {
+        r->last_readback_gpu_us = r->slot_gpu_us[fi];
+    }
+    return 0;
+}
+
+static double mock_last_gpu_us(void* ctx) {
+    const MockRenderer* r = (const MockRenderer*)ctx;
+    return r->last_readback_gpu_us;
+}
+
+static int32_t mock_draw_frame(void* ctx, const char* capture_ppm_path) {
+    (void)capture_ppm_path;
+    MockRenderer* r = (MockRenderer*)ctx;
+    r->draw_calls++;
+    if (r->draw_rc < 0) return r->draw_rc;
+    if (r->retry_on_submit > 0u &&
+        r->submitted_count + 1u == r->retry_on_submit &&
+        r->retries_remaining > 0u) {
+        r->retries_remaining--;
+        r->retry_events++;
+        return 1;
+    }
+    const uint32_t fi = r->submitted_count & 1u;
+    /* Encode unique, verifiable GPU sample value per submitted frame: 1000 + frame_num * 10 us */
+    r->slot_gpu_us[fi]    = 1000.0 + (double)r->submitted_count * 10.0;
+    r->slot_submitted[fi] = 1;
+    r->submitted_count++;
+    return 0;
+}
+
+static const Win32FrameOps g_mock_frame_ops = {
+    mock_begin_frame,
+    mock_last_gpu_us,
+    NULL,
+    mock_draw_frame
+};
+
+static void reset_mock_slots(void) {
+    memset(&g_slot_a, 0, sizeof(g_slot_a));
+    memset(&g_slot_b, 0, sizeof(g_slot_b));
+    memset(&g_slot_c, 0, sizeof(g_slot_c));
+    g_tick_override_rc = 0;
+
+    g_slot_a.id = 1;
+    g_slot_a.has_init = 1; g_slot_a.has_tick = 1; g_slot_a.has_reload = 1; g_slot_a.has_shutdown = 1;
+    g_slot_a.init_fn = core_a_init; g_slot_a.tick_fn = core_a_tick;
+    g_slot_a.reload_fn = core_a_reload; g_slot_a.shutdown_fn = core_a_shutdown;
+
+    g_slot_b.id = 2;
+    g_slot_b.has_init = 1; g_slot_b.has_tick = 1; g_slot_b.has_reload = 1; g_slot_b.has_shutdown = 1;
+    g_slot_b.init_fn = core_b_init; g_slot_b.tick_fn = core_b_tick;
+    g_slot_b.reload_fn = core_b_reload_reject; g_slot_b.shutdown_fn = core_b_shutdown;
+
+    g_slot_c.id = 3;
+    g_slot_c.has_init = 1; g_slot_c.has_tick = 1; g_slot_c.has_reload = 1; g_slot_c.has_shutdown = 1;
+    g_slot_c.init_fn = core_c_init; g_slot_c.tick_fn = core_c_tick;
+    g_slot_c.reload_fn = core_c_reload_ok; g_slot_c.shutdown_fn = core_c_shutdown;
+}
+
+/* =========================================================================
+ * Issue #226 Gate Tests
+ * ========================================================================= */
+static int test_issue_226_startup_and_errors(void) {
+    MalphasFrameState frame;
+    MalphasHostTable  host;
+    MockLoaderEnv     env;
+    Win32CoreLib      core;
+    MockRenderer      ren;
+
+    /* 1. Missing DLL on startup fails nonzero before first draw. */
+    reset_mock_slots();
+    memset(&frame, 0, sizeof(frame));
+    memset(&host, 0, sizeof(host));
+    memset(&env, 0, sizeof(env));
+    memset(&ren, 0, sizeof(ren));
+    host.frame_state = &frame;
+    env.file_exists = 0;
+    CHECK(win32_core_load_initial(&core, "missing.dll", &host, &g_mock_core_ops, &env) < 0,
+          "missing DLL must fail initial load");
+    CHECK(core.handle == NULL && ren.draw_calls == 0u, "missing DLL must not leave handle or draw");
+
+    /* 2. DLL without malphas_init fails nonzero before first draw and unloads candidate. */
+    reset_mock_slots();
+    g_slot_a.has_init = 0;
+    env.file_exists = 1; env.mtime = 10ULL; env.file_size = 4096ULL; env.current_on_disk = &g_slot_a;
+    CHECK(win32_core_load_initial(&core, "no_init.dll", &host, &g_mock_core_ops, &env) == -3,
+          "DLL without malphas_init must fail with -3");
+    CHECK(core.handle == NULL && g_slot_a.loaded == 0 && g_slot_a.unload_count == 1 && ren.draw_calls == 0u,
+          "DLL without malphas_init must be unloaded before drawing");
+
+    /* 3. DLL missing tick/reload/shutdown must also be rejected on startup. */
+    for (int missing = 0; missing < 3; ++missing) {
+        reset_mock_slots();
+        if (missing == 0) g_slot_a.has_tick = 0;
+        if (missing == 1) g_slot_a.has_reload = 0;
+        if (missing == 2) g_slot_a.has_shutdown = 0;
+        env.current_on_disk = &g_slot_a;
+        CHECK(win32_core_load_initial(&core, "incomplete.dll", &host, &g_mock_core_ops, &env) == -3,
+              "DLL missing any required export must fail");
+        CHECK(g_slot_a.loaded == 0 && g_slot_a.unload_count == 1, "incomplete DLL unloaded");
+    }
+
+    /* 4. DLL whose malphas_init returns nonzero fails startup and unloads cleanly. */
+    reset_mock_slots();
+    g_slot_a.init_fn = core_a_init_fail;
+    env.current_on_disk = &g_slot_a;
+    CHECK(win32_core_load_initial(&core, "bad_init.dll", &host, &g_mock_core_ops, &env) == -5,
+          "failing malphas_init must return nonzero");
+    CHECK(core.handle == NULL && g_slot_a.loaded == 0 && g_slot_a.unload_count == 1,
+          "failing malphas_init candidate unloaded");
+
+    /* 5. Valid DLL returning -2 from malphas_tick stops before drawing. */
+    reset_mock_slots();
+    memset(&frame, 0, sizeof(frame));
+    memset(&ren, 0, sizeof(ren));
+    env.file_exists = 1; env.mtime = 100ULL; env.file_size = 4096ULL; env.current_on_disk = &g_slot_a;
+    CHECK(win32_core_load_initial(&core, "valid.dll", &host, &g_mock_core_ops, &env) == 0,
+          "valid DLL startup load");
+    g_tick_override_rc = -2;
+    Win32FrameLoopState loop;
+    win32_frame_loop_init(&loop, 2u);
+    const int32_t step_rc = win32_frame_step(
+        &loop, &core, "valid.dll", &host, NULL, NULL, 0.016,
+        1, 1, NULL, &g_mock_core_ops, &env, &g_mock_frame_ops, &ren
+    );
+    CHECK(step_rc == WIN32_STEP_ERR_TICK && loop.last_error_rc == -2,
+          "tick returning -2 must report WIN32_STEP_ERR_TICK");
+    CHECK(ren.draw_calls == 0u && loop.rendered_frames == 0u,
+          "tick error must stop BEFORE first draw");
+
+    /* 6. Fatal draw_frame error (< 0) stops the loop with WIN32_STEP_ERR_DRAW. */
+    g_tick_override_rc = 0;
+    ren.draw_rc = -7;
+    const int32_t draw_err_rc = win32_frame_step(
+        &loop, &core, "valid.dll", &host, NULL, NULL, 0.032,
+        1, 1, NULL, &g_mock_core_ops, &env, &g_mock_frame_ops, &ren
+    );
+    CHECK(draw_err_rc == WIN32_STEP_ERR_DRAW && loop.last_error_rc == -7 && loop.rendered_frames == 0u,
+          "draw error must report WIN32_STEP_ERR_DRAW without advancing rendered_frames");
+
+    win32_core_unload(&core, &g_mock_core_ops, &env);
+    CHECK(g_slot_a.loaded == 0 && g_slot_a.unload_count == 1, "active core cleanly unloaded at shutdown");
+    return 0;
+}
+
+static int test_issue_226_reload_validation(void) {
+    MalphasFrameState frame;
+    MalphasHostTable  host;
+    MockLoaderEnv     env;
+    Win32CoreLib      core;
+    MockRenderer      ren;
+    Win32FrameLoopState loop;
+
+    reset_mock_slots();
+    memset(&frame, 0, sizeof(frame));
+    memset(&host, 0, sizeof(host));
+    memset(&env, 0, sizeof(env));
+    memset(&ren, 0, sizeof(ren));
+    host.frame_state = &frame;
+
+    /* Load working core A. */
+    env.file_exists = 1; env.mtime = 100ULL; env.file_size = 8192ULL; env.current_on_disk = &g_slot_a;
+    CHECK(win32_core_load_initial(&core, "core.dll", &host, &g_mock_core_ops, &env) == 0,
+          "initial core A load");
+    CHECK(frame.world_state_ptr == 0xCAFE0001ULL && g_slot_a.loaded == 1, "core A world active");
+
+    win32_frame_loop_init(&loop, 10u);
+
+    /* Offer replacement core B whose malphas_reload returns -1, then tick twice. */
+    env.mtime = 200ULL;
+    env.current_on_disk = &g_slot_b;
+    CHECK(win32_frame_step(&loop, &core, "core.dll", &host, NULL, NULL, 0.016,
+                           1, 1, NULL, &g_mock_core_ops, &env, &g_mock_frame_ops, &ren) == WIN32_STEP_OK,
+          "tick 1 after rejected reload keeps running");
+    CHECK(win32_frame_step(&loop, &core, "core.dll", &host, NULL, NULL, 0.032,
+                           1, 1, NULL, &g_mock_core_ops, &env, &g_mock_frame_ops, &ren) == WIN32_STEP_OK,
+          "tick 2 after rejected reload keeps running");
+
+    CHECK(g_slot_b.reload_calls == 1 && g_slot_b.loaded == 0 && g_slot_b.unload_count == 1,
+          "rejected replacement B tried once and unloaded");
+    CHECK(g_slot_b.tick_calls == 0, "rejected replacement B must never be ticked");
+    CHECK(g_slot_a.loaded == 1 && g_slot_a.unload_count == 0, "original core A remained loaded");
+    CHECK(g_slot_a.tick_calls == 2 && g_slot_a.last_world_seen == 0xCAFE0001ULL,
+          "original core A ticked twice with world preserved");
+    CHECK(frame.world_state_ptr == 0xCAFE0001ULL, "world pointer restored after failed reload");
+
+    /* Subsequent valid replacement core C must take over exactly once. */
+    env.mtime = 300ULL;
+    env.current_on_disk = &g_slot_c;
+    CHECK(win32_frame_step(&loop, &core, "core.dll", &host, NULL, NULL, 0.048,
+                           1, 1, NULL, &g_mock_core_ops, &env, &g_mock_frame_ops, &ren) == WIN32_STEP_OK,
+          "tick 3 swaps in valid core C");
+    CHECK(win32_frame_step(&loop, &core, "core.dll", &host, NULL, NULL, 0.064,
+                           1, 1, NULL, &g_mock_core_ops, &env, &g_mock_frame_ops, &ren) == WIN32_STEP_OK,
+          "tick 4 runs core C without re-reloading");
+
+    CHECK(g_slot_c.reload_calls == 1 && g_slot_c.last_world_seen == 0xCAFE0001ULL,
+          "valid replacement C took over exactly once with preserved world");
+    CHECK(g_slot_c.loaded == 1 && g_slot_c.tick_calls == 2, "core C active and ticked twice");
+    CHECK(g_slot_a.loaded == 0 && g_slot_a.unload_count == 1 && g_slot_a.tick_calls == 2,
+          "core A unloaded only after core C validated and took over");
+
+    win32_core_unload(&core, &g_mock_core_ops, &env);
+    CHECK(g_slot_c.loaded == 0 && g_slot_c.unload_count == 1, "core C unloaded cleanly");
+    return 0;
+}
+
+/* =========================================================================
+ * Issue #227 Benchmark Budgeting, Incomplete Summary, and Retry Gate Tests
+ * ========================================================================= */
+static int run_bench_sim(
+    uint32_t warmup,
+    uint32_t req_samples,
+    uint32_t explicit_max_frames,
+    uint32_t retry_on_submit,
+    uint32_t retries_count,
+    uint32_t* out_submissions,
+    MalphasBenchStats* out_stats,
+    char* out_summary,
+    uint32_t out_summary_cap
+) {
+    MalphasBenchConfig bench;
+    malphas_bench_config_init(&bench);
+    bench.warmup_frames = warmup;
+    bench.bench_frames  = req_samples;
+    bench.bench_label   = "win32_sim";
+
+    const uint32_t budget = malphas_bench_frame_budget(&bench, explicit_max_frames);
+
+    MalphasFrameState frame;
+    MalphasHostTable  host;
+    MockLoaderEnv     env;
+    Win32CoreLib      core;
+    MockRenderer      ren;
+    Win32FrameLoopState loop;
+
+    reset_mock_slots();
+    memset(&frame, 0, sizeof(frame));
+    memset(&host, 0, sizeof(host));
+    memset(&env, 0, sizeof(env));
+    memset(&ren, 0, sizeof(ren));
+    host.frame_state = &frame;
+    env.file_exists = 1; env.mtime = 500ULL; env.file_size = 4096ULL; env.current_on_disk = &g_slot_a;
+    if (win32_core_load_initial(&core, "bench_core.dll", &host, &g_mock_core_ops, &env) != 0) return -1;
+
+    ren.retry_on_submit   = retry_on_submit;
+    ren.retries_remaining = retries_count;
+
+    malphas_bench_stats_init(out_stats, bench.bench_frames);
+    win32_frame_loop_init(&loop, budget);
+
+    double now_sec = 0.0;
+    uint32_t guard = 0u;
+    while (guard < 1000u) {
+        ++guard;
+        now_sec += 0.010;
+        const int32_t rc = win32_frame_step(
+            &loop, &core, "bench_core.dll", &host, &bench, out_stats, now_sec,
+            1, 1, NULL, &g_mock_core_ops, &env, &g_mock_frame_ops, &ren
+        );
+        if (rc < 0) {
+            win32_core_unload(&core, &g_mock_core_ops, &env);
+            return -2;
+        }
+        if (rc == WIN32_STEP_STOP) break;
+    }
+
+    *out_submissions = ren.submitted_count;
+    (void)malphas_bench_stats_format(out_stats, &bench, 1280u, 720u, out_summary, out_summary_cap);
+    win32_core_unload(&core, &g_mock_core_ops, &env);
+    return (loop.rendered_frames == ren.submitted_count) ? 0 : -3;
+}
+
+static int test_issue_227_bench_budget_and_retries(void) {
+    /* 1. Uncapped: warmup=20 with bench_frames=1, 2, 120 -> 23, 24, 142 submissions and 1, 2, 120 samples. */
+    const uint32_t reqs[3] = { 1u, 2u, 120u };
+    const uint32_t exp_subs[3] = { 23u, 24u, 142u };
+    for (uint32_t i = 0u; i < 3u; ++i) {
+        MalphasBenchStats st;
+        uint32_t subs = 0u;
+        char summary[512];
+        CHECK(run_bench_sim(20u, reqs[i], 0u, 0u, 0u, &subs, &st, summary, (uint32_t)sizeof(summary)) == 0,
+              "uncapped bench sim succeeded");
+        CHECK(subs == exp_subs[i], "exact submission count for 2-frame readback lag");
+        CHECK(st.count == reqs[i], "exact measured sample count");
+        char needle[64];
+        snprintf(needle, sizeof(needle), "frames=%u ", reqs[i]);
+        CHECK(strstr(summary, needle) != NULL, "summary reports exact measured sample count");
+        CHECK(strstr(summary, "status=incomplete") == NULL, "complete summary must not be marked incomplete");
+        for (uint32_t k = 0u; k < st.count; ++k) {
+            const double expected_gpu = 1000.0 + (double)(20u + k) * 10.0;
+            CHECK(fabs(st.gpu_us[k] - expected_gpu) < 1e-6, "distinct sequential GPU samples after warmup");
+        }
+        malphas_bench_stats_destroy(&st);
+    }
+
+    /* 2a. Explicit --max-frames 140 cap preserved -> 140 submissions, 118/120 reported as incomplete. */
+    {
+        MalphasBenchStats st;
+        uint32_t subs = 0u;
+        char summary[512];
+        CHECK(run_bench_sim(20u, 120u, 140u, 0u, 0u, &subs, &st, summary, (uint32_t)sizeof(summary)) == 0,
+              "capped bench sim succeeded");
+        CHECK(subs == 140u && st.count == 118u, "explicit max-frames 140 preserves cap and collects 118 samples");
+        CHECK(strstr(summary, "frames=118 ") != NULL &&
+              strstr(summary, "requested=120 ") != NULL &&
+              strstr(summary, "status=incomplete") != NULL,
+              "capped run reports 118/120 samples as incomplete");
+        malphas_bench_stats_destroy(&st);
+    }
+
+    /* 2b. Zero-sample cap (--max-frames 10 < warmup 20) still reports 0/120 incomplete. */
+    {
+        MalphasBenchStats st;
+        uint32_t subs = 0u;
+        char summary[512];
+        CHECK(run_bench_sim(20u, 120u, 10u, 0u, 0u, &subs, &st, summary, (uint32_t)sizeof(summary)) == 0,
+              "zero-sample capped sim succeeded");
+        CHECK(subs == 10u && st.count == 0u, "zero measured samples collected under warmup cap");
+        CHECK(strstr(summary, "frames=0 requested=120 status=incomplete") != NULL,
+              "zero-sample run reports 0/120 incomplete");
+        malphas_bench_stats_destroy(&st);
+    }
+
+    /* 2c. Uncapped + injected immediate draw retry (1x rc==1 -> retry succeeds) -> 120 distinct samples. */
+    {
+        MalphasBenchStats st;
+        uint32_t subs = 0u;
+        char summary[512];
+        CHECK(run_bench_sim(20u, 120u, 0u, 30u, 1u, &subs, &st, summary, (uint32_t)sizeof(summary)) == 0,
+              "immediate draw retry sim succeeded");
+        CHECK(subs == 142u && st.count == 120u, "immediate retry collects 120 samples across 142 submissions");
+        CHECK(strstr(summary, "frames=120 ") != NULL && strstr(summary, "status=incomplete") == NULL,
+              "immediate retry summary complete");
+        for (uint32_t k = 0u; k < st.count; ++k) {
+            const double expected_gpu = 1000.0 + (double)(20u + k) * 10.0;
+            CHECK(fabs(st.gpu_us[k] - expected_gpu) < 1e-6, "immediate retry produces 120 distinct samples");
+        }
+        malphas_bench_stats_destroy(&st);
+    }
+
+    /* 2d. Uncapped + cross-iteration draw retry (2x rc==1 -> WIN32_STEP_RETRY -> next iter succeeds) -> 120 distinct samples. */
+    {
+        MalphasBenchStats st;
+        uint32_t subs = 0u;
+        char summary[512];
+        CHECK(run_bench_sim(20u, 120u, 0u, 30u, 2u, &subs, &st, summary, (uint32_t)sizeof(summary)) == 0,
+              "cross-iteration draw retry sim succeeded");
+        CHECK(subs == 142u && st.count == 120u, "cross-iter retry collects 120 samples across 142 submissions");
+        CHECK(strstr(summary, "frames=120 ") != NULL && strstr(summary, "status=incomplete") == NULL,
+              "cross-iter retry summary complete");
+        for (uint32_t k = 0u; k < st.count; ++k) {
+            const double expected_gpu = 1000.0 + (double)(20u + k) * 10.0;
+            CHECK(fabs(st.gpu_us[k] - expected_gpu) < 1e-6, "cross-iter retry produces 120 distinct samples without dupes");
+        }
+        /* Frame 29 (sample index 9) experienced the cross-iteration retry so its wall time is 20ms instead of 10ms. */
+        CHECK(fabs(st.wall_us[9] - 20000.0) < 1.0 && fabs(st.wall_us[8] - 10000.0) < 1.0,
+              "retry wall time attributed to the retried frame without corrupting neighbors");
+        malphas_bench_stats_destroy(&st);
+    }
+
+    return 0;
+}
+
+int main(void) {
+    if (test_issue_226_startup_and_errors() != 0) return 1;
+    if (test_issue_226_reload_validation() != 0) return 1;
+    if (test_issue_227_bench_budget_and_retries() != 0) return 1;
+    puts("PASS WIN32 PAL GATES | #226 validate-before-replace/errors & #227 2-frame-lag bench/retry OK");
+    return 0;
+}

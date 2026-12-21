@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 from dataclasses import dataclass
@@ -83,6 +84,41 @@ IMPORT_PLAIN_RE = re.compile(r"^\s*import\s+(.+)$")
 class FileSizeEntry:
     rel_path: str
     lines: int
+
+
+METRICS_AREA_ORDER: dict[str, int] = {
+    "packages": 0,
+    "modules": 1,
+    "runtime": 2,
+    "pal": 3,
+    "shaders": 4,
+}
+
+
+@dataclass(frozen=True)
+class ModuleMetrics:
+    module: str
+    files: int
+    total_lines: int
+    code_lines: int
+
+    @property
+    def mean_lines_per_file(self) -> float:
+        return self.total_lines / self.files if self.files else 0.0
+
+    @property
+    def code_density_pct(self) -> float:
+        return (100.0 * self.code_lines / self.total_lines) if self.total_lines else 0.0
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "module": self.module,
+            "files": self.files,
+            "total_lines": self.total_lines,
+            "code_lines": self.code_lines,
+            "mean_lines_per_file": round(self.mean_lines_per_file, 1),
+            "code_density_pct": round(self.code_density_pct, 1),
+        }
 
 
 def strip_mojo_comments_and_strings(text: str) -> str:
@@ -316,13 +352,240 @@ def check_clean_nomenclature(root: Path) -> tuple[int, list[str]]:
     return len(files), failures
 
 
+def module_area(root: Path, path: Path) -> str:
+    rel = path.relative_to(root)
+    if not rel.parts:
+        return ""
+    top = rel.parts[0]
+    if top in MOJO_SOURCE_ROOTS and len(rel.parts) >= 3:
+        return f"{top}/{rel.parts[1]}"
+    return top
+
+
+def _skip_quoted_literal(text: str, start: int, quote: str) -> tuple[int, int, bool]:
+    """Advances past a single- or double-quoted literal; returns (next_index, extra_lines, line_has_code)."""
+    n = len(text)
+    i = start + 1
+    extra_lines = 0
+    line_has_code = True
+    while i < n:
+        c = text[i]
+        if c == "\\" and i + 1 < n:
+            if text[i + 1] == "\n":
+                extra_lines += int(line_has_code)
+                line_has_code = False
+            else:
+                line_has_code = True
+            i += 2
+            continue
+        if c == quote:
+            return i + 1, extra_lines, True
+        if c == "\n":
+            return i, extra_lines, line_has_code
+        if c not in (" ", "\t", "\r"):
+            line_has_code = True
+        i += 1
+    return i, extra_lines, line_has_code
+
+
+def _count_mojo_code_lines(text: str) -> int:
+    """Counts non-blank, non-comment, non-docstring lines in Mojo source."""
+    code_lines = 0
+    line_has_code = False
+    in_docstring: str | None = None
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        if in_docstring is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+            elif text[i : i + 3] == in_docstring:
+                in_docstring = None
+                i += 3
+            else:
+                i += 1
+            continue
+
+        if ch == "\n":
+            code_lines += int(line_has_code)
+            line_has_code = False
+            i += 1
+        elif ch in (" ", "\t", "\r"):
+            i += 1
+        elif ch == "#":
+            nl = text.find("\n", i)
+            i = n if nl == -1 else nl
+        elif text[i : i + 3] in ('"""', "'''"):
+            quote = text[i : i + 3]
+            if not line_has_code:
+                in_docstring = quote
+                i += 3
+                continue
+            i += 3
+            while i < n:
+                if text[i] == "\\" and i + 1 < n:
+                    if text[i + 1] == "\n":
+                        code_lines += int(line_has_code)
+                        line_has_code = False
+                    i += 2
+                elif text[i : i + 3] == quote:
+                    line_has_code = True
+                    i += 3
+                    break
+                elif text[i] == "\n":
+                    code_lines += int(line_has_code)
+                    line_has_code = False
+                    i += 1
+                else:
+                    if text[i] not in (" ", "\t", "\r"):
+                        line_has_code = True
+                    i += 1
+        elif ch in ('"', "'"):
+            i, extra, line_has_code = _skip_quoted_literal(text, i, ch)
+            code_lines += extra
+        else:
+            line_has_code = True
+            i += 1
+
+    return code_lines + int(line_has_code)
+
+
+def _count_c_like_code_lines(text: str) -> int:
+    """Counts non-blank, non-comment lines in C, Objective-C, and Slang source."""
+    code_lines = 0
+    line_has_code = False
+    in_block = False
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        if in_block:
+            if ch == "\n":
+                code_lines += int(line_has_code)
+                line_has_code = False
+                i += 1
+            elif text[i : i + 2] == "*/":
+                in_block = False
+                i += 2
+            else:
+                i += 1
+            continue
+
+        if ch == "\n":
+            code_lines += int(line_has_code)
+            line_has_code = False
+            i += 1
+        elif ch in (" ", "\t", "\r"):
+            i += 1
+        elif text[i : i + 2] == "//":
+            nl = text.find("\n", i)
+            i = n if nl == -1 else nl
+        elif text[i : i + 2] == "/*":
+            in_block = True
+            i += 2
+        elif ch in ('"', "'"):
+            i, extra, line_has_code = _skip_quoted_literal(text, i, ch)
+            code_lines += extra
+        else:
+            line_has_code = True
+            i += 1
+
+    return code_lines + int(line_has_code)
+
+
+def count_code_lines(text: str, suffix: str) -> tuple[int, int]:
+    """Returns (total_lines, code_lines) for a source file."""
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    total_lines = len(normalized.splitlines())
+    if total_lines == 0:
+        return 0, 0
+    if suffix.lower() == ".mojo":
+        return total_lines, _count_mojo_code_lines(normalized)
+    return total_lines, _count_c_like_code_lines(normalized)
+
+
+def collect_code_metrics(
+    root: Path,
+    files: list[Path],
+) -> tuple[list[ModuleMetrics], ModuleMetrics]:
+    """Aggregates file count, total lines, and code lines per module/area."""
+    buckets: dict[str, list[int]] = {}
+    for path in files:
+        area = module_area(root, path)
+        total, code = count_code_lines(path.read_text(encoding="utf-8"), path.suffix)
+        acc = buckets.get(area)
+        if acc is None:
+            buckets[area] = [1, total, code]
+        else:
+            acc[0] += 1
+            acc[1] += total
+            acc[2] += code
+
+    ordered = sorted(
+        buckets.items(),
+        key=lambda item: (METRICS_AREA_ORDER.get(item[0].split("/", 1)[0], 99), item[0]),
+    )
+    modules = [
+        ModuleMetrics(module=name, files=counts[0], total_lines=counts[1], code_lines=counts[2])
+        for name, counts in ordered
+    ]
+    totals = ModuleMetrics(
+        module="TOTAL",
+        files=sum(m.files for m in modules),
+        total_lines=sum(m.total_lines for m in modules),
+        code_lines=sum(m.code_lines for m in modules),
+    )
+    return modules, totals
+
+
+def build_metrics_payload(
+    modules: list[ModuleMetrics],
+    totals: ModuleMetrics,
+) -> dict[str, object]:
+    totals_dict = totals.to_dict()
+    totals_dict.pop("module", None)
+    return {
+        "schema": 1,
+        "modules": [m.to_dict() for m in modules],
+        "totals": totals_dict,
+    }
+
+
+def format_metrics_table(modules: list[ModuleMetrics], totals: ModuleMetrics) -> str:
+    name_width = max([len("Module"), *(len(m.module) for m in modules)])
+    header = (
+        f"  {'Module':<{name_width}}  {'Files':>5}  {'Total':>7}  {'Code':>7}  "
+        f"{'Mean/File':>9}  {'Density':>7}"
+    )
+    divider = "  " + "-" * (len(header) - 2)
+    rows = [header]
+    for m in modules:
+        rows.append(
+            f"  {m.module:<{name_width}}  {m.files:5d}  {m.total_lines:7d}  {m.code_lines:7d}  "
+            f"{m.mean_lines_per_file:9.1f}  {m.code_density_pct:6.1f}%"
+        )
+    rows.append(divider)
+    rows.append(
+        f"  {'TOTAL':<{name_width}}  {totals.files:5d}  {totals.total_lines:7d}  {totals.code_lines:7d}  "
+        f"{totals.mean_lines_per_file:9.1f}  {totals.code_density_pct:6.1f}%"
+    )
+    return "\n".join(rows)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Static hygiene gate: file-size budgets, import layering, freestanding core, doc links, and nomenclature."
+        description="Static hygiene gate: file-size budgets, import layering, freestanding core, doc links, nomenclature, and code metrics."
     )
     parser.add_argument("--root", type=Path, default=ROOT, help="Repository root directory")
     parser.add_argument("--warn-lines", type=int, default=800, help="Soft line-count warning threshold (default: 800)")
     parser.add_argument("--max-lines", type=int, default=850, help="Hard line-count failure cap (default: 850)")
+    parser.add_argument(
+        "--metrics-json",
+        type=Path,
+        default=None,
+        help="Optional output path for machine-readable code line & density metrics JSON",
+    )
     args = parser.parse_args()
 
     root = args.root.resolve()
@@ -336,8 +599,9 @@ def main() -> int:
     freestanding_fails = check_freestanding_core(root, mojo_files)
     links_checked, link_fails = check_docs(root)
     nomen_checked, nomen_fails = check_clean_nomenclature(root)
+    module_metrics, total_metrics = collect_code_metrics(root, all_src_files)
 
-    print(f"=== [1/5] File-Size Budget (warn > {args.warn_lines}, fail > {args.max_lines}) ===")
+    print(f"=== [1/6] File-Size Budget (warn > {args.warn_lines}, fail > {args.max_lines}) ===")
     print(f"Scanned {len(mojo_files)} Mojo files (packages/modules/runtime), {len(pal_files)} C11 files in pal/, and {len(shader_files)} Slang shaders in shaders/.")
     print("Top 10 largest source files:")
     for rank, entry in enumerate(size_entries[:10], start=1):
@@ -347,7 +611,7 @@ def main() -> int:
         for entry in size_fails[10:]:
             print(f"      {entry.lines:5d} lines  [FAIL]  {entry.rel_path}")
 
-    print("\n=== [2/5] Strict Unidirectional Import Layering (packages/ -> modules/ -> runtime/) ===")
+    print("\n=== [2/6] Strict Unidirectional Import Layering (packages/ -> modules/ -> runtime/) ===")
     for w in layer_warns:
         print(f"  WARN: {w}")
     if layer_fails:
@@ -356,26 +620,36 @@ def main() -> int:
     else:
         print(f"  OK: 0 layering violations across {len(mojo_files)} Mojo modules.")
 
-    print("\n=== [3/5] Freestanding Core Checks (packages/, modules/, runtime/) ===")
+    print("\n=== [3/6] Freestanding Core Checks (packages/, modules/, runtime/) ===")
     if freestanding_fails:
         for f in freestanding_fails:
             print(f"  FAIL: {f}")
     else:
         print(f"  OK: 0 Python/OS/parallelize violations across {len(mojo_files)} Mojo modules.")
 
-    print("\n=== [4/5] Documentation Links, Anchors and Pixi Examples ===")
+    print("\n=== [4/6] Documentation Links, Anchors and Pixi Examples ===")
     if link_fails:
         for f in link_fails:
             print(f"  FAIL: {f}")
     else:
         print(f"  OK: all {links_checked} local links and Pixi commands checked.")
 
-    print("\n=== [5/5] Clean Nomenclature Gate (Sirius Naming, No Internal Versions or Devlog Labels) ===")
+    print("\n=== [5/6] Clean Nomenclature Gate (Sirius Naming, No Internal Versions or Devlog Labels) ===")
     if nomen_fails:
         for f in nomen_fails:
             print(f"  FAIL: {f}")
     else:
         print(f"  OK: 0 nomenclature or versioning hits across {nomen_checked} scanned files.")
+
+    print("\n=== [6/6] Code Line & Density Metrics (Non-Blocking) ===")
+    print(format_metrics_table(module_metrics, total_metrics))
+    if args.metrics_json is not None:
+        args.metrics_json.parent.mkdir(parents=True, exist_ok=True)
+        args.metrics_json.write_text(
+            json.dumps(build_metrics_payload(module_metrics, total_metrics), indent=2) + "\n",
+            encoding="utf-8",
+        )
+        print(f"  Wrote metrics JSON: {args.metrics_json}")
 
     total_fails = (
         len(size_fails)

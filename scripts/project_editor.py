@@ -11,12 +11,26 @@ import sys
 import tempfile
 from threading import Thread
 
+from build_core import host_core_lib
 from workbench_updates import serve
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EDITOR = ["./build/verify/pal_posix", "--core", "build/host-editor/libmalphas_core.so",
-          "--shaders", "build/shaders", "--pak", "@builtin"]
+
+
+def editor_command(system: str | None = None) -> list[str]:
+    return [
+        "./build/verify/pal_posix",
+        "--core",
+        str(host_core_lib("editor", system=system)),
+        "--shaders",
+        "build/shaders",
+        "--pak",
+        "@builtin",
+    ]
+
+
+EDITOR = editor_command()
 
 
 def build(stage: Path, generation: int) -> None:

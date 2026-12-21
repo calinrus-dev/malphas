@@ -2,11 +2,32 @@
 #define _GNU_SOURCE
 #define __ANDROID__ 1
 #include "pal_android.h"
-static int32_t probe_rc = -5, headless_rc = -7;
-static int headless_calls;
-#define malphas_vk_renderer_create_headless(...) (++headless_calls, headless_rc)
-#include "pal_android.c"
+#include "vk_internal.h"
 #include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int32_t probe_rc = -5, headless_rc = -7;
+static int headless_calls, android_pak_calls, fake_renderer_mode;
+
+static int32_t test_create_headless_pak(
+    MalphasVkRuntime* rt, MalphasVkCaps* caps, uint32_t width, uint32_t height,
+    const char* shader_dir, const char* pak_path, void** out_renderer
+);
+static int32_t test_create_android_pak(
+    MalphasVkRuntime* rt, MalphasVkCaps* caps, void* anative_window, uint32_t width, uint32_t height,
+    const char* shader_dir, const char* pak_path, void** out_renderer
+);
+
+#define malphas_vk_renderer_create_headless_pak test_create_headless_pak
+#define malphas_vk_renderer_create_android_pak  test_create_android_pak
+#include "pal_android.c"
+#undef malphas_vk_renderer_create_headless_pak
+#undef malphas_vk_renderer_create_android_pak
 
 int32_t __wrap_malphas_vk_probe(MalphasVkRuntime* rt, MalphasVkCaps* caps) {
     (void)rt; (void)caps;
@@ -18,20 +39,571 @@ MalphasAudioHost* __wrap_pal_audio_attach(MalphasHostIoTable* io) {
     return NULL;
 }
 
+/* ---- Core tick observer (strict lifecycle mode vs touch inspection mode) ---- */
 static int init_rc = -7, tick_rc = -2, init_count, shutdown_count;
+static int tick_mode; /* 0 = strict lifecycle assertions, 1 = touch/event recorder */
+static uint32_t last_presses, last_releases, last_moves, last_resizes, last_scrolls;
+static uint32_t last_ev_count, sim_left_held;
+static float last_move_x, last_move_y;
+
 MALPHAS_EXPORT int32_t malphas_init(MalphasHostTable* host) {
     assert(host->platform_id == MALPHAS_PLATFORM_ANDROID);
     ++init_count;
     return init_rc;
 }
+
 MALPHAS_EXPORT int32_t malphas_tick(MalphasHostTable* host) {
-    assert(host->frame_state->frame_index == 0 && host->frame_state->input_count == 1);
-    assert(host->frame_state->time_seconds == 0.25f);
-    return tick_rc;
+    if (tick_mode == 0) {
+        assert(host->frame_state->frame_index == 0 && host->frame_state->input_count == 1);
+        assert(host->frame_state->time_seconds == 0.25f);
+        return tick_rc;
+    }
+    if (tick_rc != 0) return tick_rc;
+    last_presses  = 0u;
+    last_releases = 0u;
+    last_moves    = 0u;
+    last_resizes  = 0u;
+    last_scrolls  = 0u;
+    last_ev_count = host->frame_state->input_count;
+    const MalphasInputEvent* evs = (const MalphasInputEvent*)(uintptr_t)host->frame_state->input_events_ptr;
+    for (uint32_t i = 0u; i < last_ev_count; ++i) {
+        const MalphasInputEvent e = evs[i];
+        if (e.kind == MALPHAS_EVENT_POINTER_BTN) {
+            const uint32_t released = (e.code & MALPHAS_MOUSE_RELEASE_BIT) != 0u;
+            const uint32_t btn      = e.code & 0xFFu;
+            assert(btn == MALPHAS_MOUSE_LEFT);
+            if (released) {
+                ++last_releases;
+                sim_left_held = 0u;
+            } else {
+                ++last_presses;
+                sim_left_held = 1u;
+            }
+        } else if (e.kind == MALPHAS_EVENT_POINTER_MOV) {
+            ++last_moves;
+            last_move_x = e.x;
+            last_move_y = e.y;
+        } else if (e.kind == MALPHAS_EVENT_RESIZE) {
+            ++last_resizes;
+        } else if (e.kind == MALPHAS_EVENT_POINTER_SCROLL) {
+            ++last_scrolls;
+        }
+    }
+    return 0;
 }
+
 MALPHAS_EXPORT void malphas_shutdown(MalphasHostTable* host) {
-    assert(host->frame_state->frame_index == (shutdown_count == 0 ? 1u : 0u));
+    if (tick_mode == 0) {
+        assert(host->frame_state->frame_index == (shutdown_count == 0 ? 1u : 0u));
+    }
     ++shutdown_count;
+}
+
+/* ---- Lightweight CPU-backed Vulkan buffer mock to exercise real malphas_vk_mesh_pool_init ---- */
+typedef struct FakeVkBuf {
+    uint64_t size;
+} FakeVkBuf;
+
+static VkResult VK_CALL fake_device_wait_idle(VkDevice dev) { (void)dev; return VK_SUCCESS; }
+
+static VkResult VK_CALL fake_create_buffer(
+    VkDevice dev, const VkBufferCreateInfo* ci, const void* alloc, VkBuffer* out_buf
+) {
+    (void)dev; (void)alloc;
+    FakeVkBuf* b = (FakeVkBuf*)calloc(1u, sizeof(FakeVkBuf));
+    if (!b) return ((VkResult)-1);
+    b->size = ci->size > 0ULL ? ci->size : 64ULL;
+    *out_buf = (VkBuffer)(uintptr_t)b;
+    return VK_SUCCESS;
+}
+
+static void VK_CALL fake_destroy_buffer(VkDevice dev, VkBuffer buf, const void* alloc) {
+    (void)dev; (void)alloc;
+    free((void*)(uintptr_t)buf);
+}
+
+static void VK_CALL fake_get_buf_mem_req(VkDevice dev, VkBuffer buf, VkMemoryRequirements* req) {
+    (void)dev;
+    const FakeVkBuf* b = (const FakeVkBuf*)(uintptr_t)buf;
+    req->size           = b ? b->size : 64ULL;
+    req->alignment      = 64ULL;
+    req->memoryTypeBits = 1u;
+}
+
+static VkResult VK_CALL fake_alloc_mem(
+    VkDevice dev, const VkMemoryAllocateInfo* ai, const void* alloc, VkDeviceMemory* out_mem
+) {
+    (void)dev; (void)alloc;
+    const size_t sz = ai->allocationSize > 0ULL ? (size_t)ai->allocationSize : 64u;
+    void* p = calloc(1u, sz);
+    if (!p) return ((VkResult)-1);
+    *out_mem = (VkDeviceMemory)(uintptr_t)p;
+    return VK_SUCCESS;
+}
+
+static void VK_CALL fake_free_mem(VkDevice dev, VkDeviceMemory mem, const void* alloc) {
+    (void)dev; (void)alloc;
+    free((void*)(uintptr_t)mem);
+}
+
+static VkResult VK_CALL fake_map_mem(
+    VkDevice dev, VkDeviceMemory mem, VkDeviceSize off, VkDeviceSize sz, VkFlags flags, void** pp
+) {
+    (void)dev; (void)sz; (void)flags;
+    *pp = (uint8_t*)(uintptr_t)mem + (size_t)off;
+    return VK_SUCCESS;
+}
+
+static void VK_CALL fake_unmap_mem(VkDevice dev, VkDeviceMemory mem) { (void)dev; (void)mem; }
+
+static VkResult VK_CALL fake_bind_buf_mem(VkDevice dev, VkBuffer buf, VkDeviceMemory mem, VkDeviceSize off) {
+    (void)dev; (void)buf; (void)mem; (void)off;
+    return VK_SUCCESS;
+}
+
+static VkDeviceAddress VK_CALL fake_get_buf_bda(VkDevice dev, const VkBufferDeviceAddressInfo* info) {
+    (void)dev;
+    return ((VkDeviceAddress)(uintptr_t)info->buffer) | 0x10000ULL;
+}
+
+static int32_t fake_vram_alloc_cb(void* ctx, uint32_t mem_type, uint64_t size, uint32_t bda, uint64_t* out_mem) {
+    MalphasVkRenderer* r = (MalphasVkRenderer*)ctx;
+    (void)bda;
+    VkMemoryAllocateInfo mai;
+    memset(&mai, 0, sizeof(mai));
+    mai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    mai.allocationSize  = size;
+    mai.memoryTypeIndex = mem_type;
+    VkDeviceMemory mem = 0;
+    if (r->alloc_mem(r->device, &mai, NULL, &mem) != VK_SUCCESS || !mem) return -1;
+    *out_mem = mem;
+    return 0;
+}
+
+static void fake_vram_free_cb(void* ctx, uint64_t mem) {
+    MalphasVkRenderer* r = (MalphasVkRenderer*)ctx;
+    if (r && mem) r->free_mem(r->device, (VkDeviceMemory)mem, NULL);
+}
+
+static int32_t fake_vram_map_cb(void* ctx, uint64_t mem, uint64_t size, void** out_ptr) {
+    MalphasVkRenderer* r = (MalphasVkRenderer*)ctx;
+    return r->map_mem(r->device, (VkDeviceMemory)mem, 0ULL, size, 0u, out_ptr) == VK_SUCCESS ? 0 : -1;
+}
+
+static void fake_vram_unmap_cb(void* ctx, uint64_t mem) {
+    MalphasVkRenderer* r = (MalphasVkRenderer*)ctx;
+    if (r && mem) r->unmap_mem(r->device, (VkDeviceMemory)mem);
+}
+
+static int32_t fake_create_mesh_renderer(const char* pak_path, void** out_renderer) {
+    MalphasVkRenderer* r = (MalphasVkRenderer*)calloc(1u, sizeof(MalphasVkRenderer));
+    if (!r) return -3;
+    r->device           = (VkDevice)(uintptr_t)1u;
+    r->headless         = 1u;
+    r->device_wait_idle = fake_device_wait_idle;
+    r->create_buffer    = fake_create_buffer;
+    r->destroy_buffer   = fake_destroy_buffer;
+    r->get_buf_mem_req  = fake_get_buf_mem_req;
+    r->alloc_mem        = fake_alloc_mem;
+    r->free_mem         = fake_free_mem;
+    r->map_mem          = fake_map_mem;
+    r->unmap_mem        = fake_unmap_mem;
+    r->bind_buf_mem     = fake_bind_buf_mem;
+    r->get_buf_bda      = fake_get_buf_bda;
+    r->mem_props.memoryTypeCount = 1u;
+    r->mem_props.memoryTypes[0].propertyFlags =
+        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+
+    MalphasVkMemBackend vram_be = {
+        fake_vram_alloc_cb, fake_vram_free_cb, fake_vram_map_cb, fake_vram_unmap_cb, r
+    };
+    assert(malphas_vram_init(&r->vram, &vram_be, 4ULL * 1024ULL * 1024ULL, 4ULL * 1024ULL * 1024ULL) == 0);
+
+    r->mesh_vcounts = (uint32_t*)calloc(MAX_MESH_ASSETS, sizeof(uint32_t));
+    r->mesh_bounds  = (GpuMeshBounds32*)calloc(MAX_MESH_ASSETS, sizeof(GpuMeshBounds32));
+    if (!r->mesh_vcounts || !r->mesh_bounds ||
+        malphas_vk_create_bda_buffer(r, (VkDeviceSize)MAX_MESH_ASSETS * sizeof(GpuMeshAsset),
+                                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &r->buf_mesh_assets) != 0) {
+        malphas_vk_renderer_destroy(r);
+        return -10;
+    }
+
+    int32_t rc = malphas_vk_mesh_pool_init(r, pak_path);
+    if (rc != 0) {
+        malphas_vk_renderer_destroy(r);
+        return rc;
+    }
+    *out_renderer = r;
+    return 0;
+}
+
+static int32_t test_create_headless_pak(
+    MalphasVkRuntime* rt, MalphasVkCaps* caps, uint32_t width, uint32_t height,
+    const char* shader_dir, const char* pak_path, void** out_renderer
+) {
+    (void)rt; (void)caps; (void)width; (void)height; (void)shader_dir;
+    ++headless_calls;
+    if (!fake_renderer_mode) return headless_rc;
+    return fake_create_mesh_renderer(pak_path, out_renderer);
+}
+
+static int32_t test_create_android_pak(
+    MalphasVkRuntime* rt, MalphasVkCaps* caps, void* anative_window, uint32_t width, uint32_t height,
+    const char* shader_dir, const char* pak_path, void** out_renderer
+) {
+    ++android_pak_calls;
+    if (!fake_renderer_mode) {
+        return malphas_vk_renderer_create_android_pak(
+            rt, caps, anative_window, width, height, shader_dir, pak_path, out_renderer
+        );
+    }
+    (void)rt; (void)caps; (void)anative_window; (void)width; (void)height; (void)shader_dir;
+    return fake_create_mesh_renderer(pak_path, out_renderer);
+}
+
+/* ---- Valid MPAK0001 builder with distinct MINST mesh_id ---- */
+typedef struct TestMpakEntry {
+    const char*    path;
+    uint64_t       hash;
+    const uint8_t* data;
+    size_t         size;
+    uint32_t       kind;
+} TestMpakEntry;
+
+static void write_test_mpak(const char* file_path, uint32_t mesh_id) {
+    MbakManifestC man;
+    memset(&man, 0, sizeof(man));
+    man.magic          = MALPHAS_MBAK_MAGIC_U64;
+    man.version        = MALPHAS_ASSET_VERSION_U32;
+    man.mesh_count     = 6u;
+    man.material_count = 1u;
+
+    uint8_t mmesh_buf[64u + 64u + 128u + 64u];
+    memset(mmesh_buf, 0, sizeof(mmesh_buf));
+    MmeshHeaderC mh;
+    memset(&mh, 0, sizeof(mh));
+    mh.magic        = MALPHAS_MMSH_MAGIC_U64;
+    mh.version      = MALPHAS_ASSET_VERSION_U32;
+    mh.vertex_count = 3u;
+    mh.index_count  = 3u;
+    mh.aabb_max[0]  = 1.0f;
+    mh.aabb_max[1]  = 1.0f;
+    mh.aabb_max[2]  = 1.0f;
+    mh.bound_radius = 1.0f;
+    memcpy(mmesh_buf, &mh, sizeof(mh));
+    const float pos[9] = { 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f };
+    memcpy(mmesh_buf + 64u, pos, sizeof(pos));
+    const uint32_t idx[3] = { 0u, 1u, 2u };
+    memcpy(mmesh_buf + 64u + 64u + 128u, idx, sizeof(idx));
+
+    uint8_t minst_buf[sizeof(MinstHeaderC) + sizeof(MinstRecord64)];
+    memset(minst_buf, 0, sizeof(minst_buf));
+    MinstHeaderC ih;
+    memset(&ih, 0, sizeof(ih));
+    ih.magic          = MALPHAS_MINST_MAGIC_U64;
+    ih.version        = MALPHAS_ASSET_VERSION_U32;
+    ih.instance_count = 1u;
+    MinstRecord64 rec;
+    memset(&rec, 0, sizeof(rec));
+    rec.world[0]    = 1.0f;
+    rec.world[5]    = 1.0f;
+    rec.world[10]   = 1.0f;
+    rec.mesh_id     = mesh_id;
+    rec.material_id = 1u;
+    memcpy(minst_buf, &ih, sizeof(ih));
+    memcpy(minst_buf + sizeof(MinstHeaderC), &rec, sizeof(rec));
+
+    TestMpakEntry entries[3] = {
+        { "manifest.mbak",   malphas_fnv1a_64("manifest.mbak", 13u),   (const uint8_t*)&man, sizeof(man),       1u },
+        { "mesh/0.mmesh",    malphas_fnv1a_64("mesh/0.mmesh", 12u),    mmesh_buf,            sizeof(mmesh_buf), 2u },
+        { "instances.minst", malphas_fnv1a_64("instances.minst", 15u), minst_buf,            sizeof(minst_buf), 4u },
+    };
+    for (int i = 0; i < 3; ++i) {
+        for (int j = i + 1; j < 3; ++j) {
+            if (entries[j].hash < entries[i].hash) {
+                TestMpakEntry tmp = entries[i];
+                entries[i] = entries[j];
+                entries[j] = tmp;
+            }
+        }
+    }
+
+    MpakTocEntryC toc[3];
+    memset(toc, 0, sizeof(toc));
+    uint64_t off = (uint64_t)sizeof(MpakHeaderC) + (uint64_t)sizeof(toc);
+    for (int i = 0; i < 3; ++i) {
+        toc[i].path_hash   = entries[i].hash;
+        toc[i].data_offset = off;
+        toc[i].data_size   = (uint64_t)entries[i].size;
+        toc[i].kind        = entries[i].kind;
+        off += (uint64_t)entries[i].size;
+    }
+
+    MpakHeaderC hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.magic        = MALPHAS_MPAK_MAGIC_U64;
+    hdr.version      = MALPHAS_ASSET_VERSION_U32;
+    hdr.entry_count  = 3u;
+    hdr.toc_offset   = (uint64_t)sizeof(MpakHeaderC);
+    hdr.data_offset  = (uint64_t)sizeof(MpakHeaderC) + (uint64_t)sizeof(toc);
+    hdr.total_size   = off;
+    hdr.toc_checksum = malphas_fnv1a_64(toc, sizeof(toc));
+
+    FILE* f = fopen(file_path, "wb");
+    assert(f != NULL);
+    assert(fwrite(&hdr, 1u, sizeof(hdr), f) == sizeof(hdr));
+    assert(fwrite(toc, 1u, sizeof(toc), f) == sizeof(toc));
+    for (int i = 0; i < 3; ++i) {
+        assert(fwrite(entries[i].data, 1u, entries[i].size, f) == entries[i].size);
+    }
+    assert(fclose(f) == 0);
+}
+
+static void run_cancel_load_case(MalphasAndroidApp* app, uint32_t n_moves, uint32_t cancel_pointer_id, int with_resize) {
+    sim_left_held = 0u;
+    malphas_android_push_touch(app, MALPHAS_TOUCH_DOWN, 7u, 10.0f, 20.0f);
+    for (uint32_t i = 0u; i < n_moves; ++i) {
+        malphas_android_push_touch(app, MALPHAS_TOUCH_MOVE, 7u, 11.0f + (float)i, 21.0f + (float)i);
+    }
+    if (with_resize) {
+        assert(malphas_android_resize(app, 1080u, 1920u) == 0);
+    }
+    malphas_android_push_touch(app, MALPHAS_TOUCH_CANCEL, cancel_pointer_id, 99.0f, 88.0f);
+
+    assert(malphas_android_step(app, 1.0f / 60.0f) == 0);
+    assert(last_presses == 1u);
+    assert(last_releases == 1u);
+    assert(sim_left_held == 0u);
+    assert(app->touch_active == 0u);
+    if (with_resize) assert(last_resizes == 1u);
+    if (n_moves > 0u) {
+        assert(fabsf(last_move_x - (10.0f + (float)n_moves)) < 1e-4f);
+        assert(fabsf(last_move_y - (20.0f + (float)n_moves)) < 1e-4f);
+    }
+
+    /* Next tick must deliver no duplicate release and leave no button active. */
+    assert(malphas_android_step(app, 1.0f / 60.0f) == 0);
+    assert(last_presses == 0u);
+    assert(last_releases == 0u);
+    assert(last_ev_count == 0u);
+    assert(sim_left_held == 0u);
+    assert(app->touch_active == 0u);
+}
+
+static void test_touch_ownership_and_cancel_under_load(void) {
+    probe_rc           = -5; /* simulation-only mode (no Vulkan needed for touch tests) */
+    fake_renderer_mode = 0;
+    init_rc            = 0;
+    tick_rc            = 0;
+    tick_mode          = 1;
+
+    MalphasAndroidApp* app = malphas_android_create(NULL, 640u, 360u, NULL, NULL, NULL);
+    assert(app != NULL);
+
+    /* #231 AC 1: DOWN(0), DOWN(1), UP(1) -> 1 press, 0 releases, contact 0 still held. */
+    sim_left_held = 0u;
+    malphas_android_push_touch(app, MALPHAS_TOUCH_DOWN, 0u, 100.0f, 200.0f);
+    malphas_android_push_touch(app, MALPHAS_TOUCH_DOWN, 1u, 300.0f, 400.0f);
+    malphas_android_push_touch(app, MALPHAS_TOUCH_MOVE, 1u, 350.0f, 450.0f);
+    malphas_android_push_touch(app, MALPHAS_TOUCH_UP,   1u, 350.0f, 450.0f);
+    assert(malphas_android_step(app, 1.0f / 60.0f) == 0);
+    assert(last_presses == 1u);
+    assert(last_releases == 0u);
+    assert(last_moves == 0u);
+    assert(sim_left_held == 1u);
+    assert(app->touch_active == 1u && app->touch_pointer_id == 0u);
+    assert(app->frame.mouse_x == 100.0f && app->frame.mouse_y == 200.0f);
+
+    /* Now UP(0) -> 1 release, zero held buttons, and no stray release on next tick. */
+    malphas_android_push_touch(app, MALPHAS_TOUCH_UP, 0u, 120.0f, 220.0f);
+    assert(malphas_android_step(app, 1.0f / 60.0f) == 0);
+    assert(last_presses == 0u);
+    assert(last_releases == 1u);
+    assert(sim_left_held == 0u);
+    assert(app->touch_active == 0u);
+    assert(app->frame.mouse_x == 120.0f && app->frame.mouse_y == 220.0f);
+
+    assert(malphas_android_step(app, 1.0f / 60.0f) == 0);
+    assert(last_presses == 0u && last_releases == 0u && sim_left_held == 0u);
+
+    /* #231 AC 2: DOWN(7) + 62, 63, 64 moves + CANCEL (both matching and gesture-wide pointer_id). */
+    const uint32_t counts[3] = { 62u, 63u, 64u };
+    for (int c = 0; c < 3; ++c) {
+        run_cancel_load_case(app, counts[c], 7u, 0);
+        run_cancel_load_case(app, counts[c], 0u, 0);
+    }
+
+    /* Repeat across resize (both before and interleaved under full move load). */
+    assert(malphas_android_resize(app, 1280u, 720u) == 0);
+    assert(malphas_android_step(app, 1.0f / 60.0f) == 0);
+    assert(last_resizes == 1u);
+    for (int c = 0; c < 3; ++c) {
+        run_cancel_load_case(app, counts[c], 7u, 1);
+    }
+
+    /* Failed tick retry must preserve full queue including terminal CANCEL without duplicate release. */
+    sim_left_held = 0u;
+    malphas_android_push_touch(app, MALPHAS_TOUCH_DOWN, 7u, 10.0f, 20.0f);
+    for (uint32_t i = 0u; i < 63u; ++i) {
+        malphas_android_push_touch(app, MALPHAS_TOUCH_MOVE, 7u, 20.0f + (float)i, 30.0f);
+    }
+    malphas_android_push_touch(app, MALPHAS_TOUCH_CANCEL, 7u, 83.0f, 30.0f);
+    tick_rc = -2;
+    assert(malphas_android_step(app, 1.0f / 60.0f) == -2);
+    tick_rc = 0;
+    assert(malphas_android_step(app, 1.0f / 60.0f) == 0);
+    assert(last_presses == 1u && last_releases == 1u && sim_left_held == 0u);
+    assert(malphas_android_step(app, 1.0f / 60.0f) == 0);
+    assert(last_presses == 0u && last_releases == 0u && sim_left_held == 0u);
+
+    /* Saturated non-MOVE queue fallback (63 scrolls after DOWN): release delivered on next tick without loss. */
+    sim_left_held = 0u;
+    malphas_android_push_touch(app, MALPHAS_TOUCH_DOWN, 7u, 5.0f, 6.0f);
+    for (uint32_t i = 0u; i < 63u; ++i) malphas_android_push_scroll(app, 0.0f, 1.0f);
+    malphas_android_push_touch(app, MALPHAS_TOUCH_CANCEL, 7u, 5.0f, 6.0f);
+    assert(malphas_android_step(app, 1.0f / 60.0f) == 0);
+    assert(last_presses == 1u && last_scrolls == 63u && last_releases == 0u && app->touch_active == 0u);
+    assert(malphas_android_step(app, 1.0f / 60.0f) == 0);
+    assert(last_presses == 0u && last_releases == 1u && sim_left_held == 0u);
+    assert(malphas_android_step(app, 1.0f / 60.0f) == 0);
+    assert(last_presses == 0u && last_releases == 0u && sim_left_held == 0u);
+
+    /* Resume (destroy while contact 7 is held, recreate fresh app): zero leaked held state. */
+    malphas_android_push_touch(app, MALPHAS_TOUCH_DOWN, 7u, 15.0f, 25.0f);
+    assert(app->touch_active == 1u);
+    malphas_android_destroy(app);
+
+    app = malphas_android_create(NULL, 640u, 360u, NULL, NULL, NULL);
+    assert(app != NULL && app->touch_active == 0u);
+    for (int c = 0; c < 3; ++c) {
+        run_cancel_load_case(app, counts[c], 7u, 0);
+    }
+    malphas_android_destroy(app);
+    puts("PASS ANDROID TOUCH | ownership, multi-touch isolation, cancel under load, resize and resume");
+}
+
+static uint32_t app_scene_mesh_id(const MalphasAndroidApp* app) {
+    assert(app != NULL && app->vk_renderer != NULL);
+    const MalphasVkRenderer* r = (const MalphasVkRenderer*)app->vk_renderer;
+    assert(r->pak_inst_count == 1u && r->pak_insts != NULL);
+    return r->pak_insts[0].mesh_id;
+}
+
+static void test_scoped_pak_selection(void) {
+    char orig_cwd[1024];
+    assert(getcwd(orig_cwd, sizeof(orig_cwd)) != NULL);
+    const char* orig_pak_env = getenv("MALPHAS_PAK");
+    char saved_pak[1024];
+    int had_pak_env = 0;
+    if (orig_pak_env) {
+        strncpy(saved_pak, orig_pak_env, sizeof(saved_pak) - 1u);
+        saved_pak[sizeof(saved_pak) - 1u] = '\0';
+        had_pak_env = 1;
+    }
+
+    char tmp_dir[] = "/tmp/malphas_android_pak_XXXXXX";
+    assert(mkdtemp(tmp_dir) != NULL);
+
+    char build_dir[1152], assets_dir[1152];
+    char first_pak[1200], default_pak[1200], second_pak[1200], failed_pak[1200], showcase_pak[1200];
+    snprintf(build_dir,    sizeof(build_dir),    "%s/build", tmp_dir);
+    snprintf(assets_dir,   sizeof(assets_dir),   "%s/build/assets", tmp_dir);
+    snprintf(first_pak,    sizeof(first_pak),    "%s/first.mpak", tmp_dir);
+    snprintf(default_pak,  sizeof(default_pak),  "%s/default.mpak", tmp_dir);
+    snprintf(second_pak,   sizeof(second_pak),   "%s/second.mpak", tmp_dir);
+    snprintf(failed_pak,   sizeof(failed_pak),   "%s/failed.mpak", tmp_dir);
+    snprintf(showcase_pak, sizeof(showcase_pak), "%s/build/assets/showcase.mpak", tmp_dir);
+
+    assert(mkdir(build_dir, 0700) == 0);
+    assert(mkdir(assets_dir, 0700) == 0);
+    write_test_mpak(first_pak,    1u);
+    write_test_mpak(default_pak,  2u);
+    write_test_mpak(second_pak,   3u);
+    write_test_mpak(showcase_pak, 4u);
+    write_test_mpak(failed_pak,   5u);
+    assert(chdir(tmp_dir) == 0);
+
+    probe_rc           = 0;
+    fake_renderer_mode = 1;
+    init_rc            = 0;
+    tick_rc            = 0;
+    tick_mode          = 1;
+
+    /* #232 AC 1: MALPHAS_PAK unset -> create+destroy with first.mpak -> create with NULL. */
+    assert(unsetenv("MALPHAS_PAK") == 0);
+    assert(getenv("MALPHAS_PAK") == NULL);
+
+    MalphasAndroidApp* app1 = malphas_android_create(NULL, 640u, 360u, NULL, first_pak, NULL);
+    assert(app1 != NULL && malphas_android_renderer_status(app1) == 0);
+    assert(app_scene_mesh_id(app1) == 1u);
+    assert(getenv("MALPHAS_PAK") == NULL);
+    malphas_android_destroy(app1);
+    assert(getenv("MALPHAS_PAK") == NULL);
+
+    MalphasAndroidApp* app_def = malphas_android_create(NULL, 640u, 360u, NULL, NULL, NULL);
+    assert(app_def != NULL && malphas_android_renderer_status(app_def) == 0);
+    assert(app_scene_mesh_id(app_def) == 4u); /* distinct default scene (showcase.mpak) */
+    assert(getenv("MALPHAS_PAK") == NULL);
+    malphas_android_destroy(app_def);
+    assert(getenv("MALPHAS_PAK") == NULL);
+
+    /* Without showcase.mpak in cwd, NULL still selects builtin procedural pool and leaves env unset. */
+    assert(unlink(showcase_pak) == 0);
+    MalphasAndroidApp* app_builtin = malphas_android_create(NULL, 640u, 360u, NULL, NULL, NULL);
+    assert(app_builtin != NULL && malphas_android_renderer_status(app_builtin) == 0);
+    {
+        const MalphasVkRenderer* rb = (const MalphasVkRenderer*)app_builtin->vk_renderer;
+        assert(rb->pak_inst_count == 0u && rb->mesh_count == 4u);
+        assert(rb->gpu_telemetry.reserved0 == MALPHAS_MESH_POOL_BUILTIN);
+    }
+    assert(getenv("MALPHAS_PAK") == NULL);
+    malphas_android_destroy(app_builtin);
+
+    /* #232 AC 2: MALPHAS_PAK=default.mpak -> failed creation with failed.mpak + missing core ->
+     * second.mpak -> NULL (default.mpak). Env remains default.mpak throughout. */
+    assert(setenv("MALPHAS_PAK", default_pak, 1) == 0);
+    assert(!malphas_android_create(NULL, 640u, 360u, NULL, failed_pak, "/dev/null/no-player.so"));
+    assert(getenv("MALPHAS_PAK") != NULL && strcmp(getenv("MALPHAS_PAK"), default_pak) == 0);
+
+    MalphasAndroidApp* app2 = malphas_android_create(NULL, 640u, 360u, NULL, second_pak, NULL);
+    assert(app2 != NULL && malphas_android_renderer_status(app2) == 0);
+    assert(app_scene_mesh_id(app2) == 3u);
+    assert(getenv("MALPHAS_PAK") != NULL && strcmp(getenv("MALPHAS_PAK"), default_pak) == 0);
+
+    /* Concurrent session with NULL resolves MALPHAS_PAK=default.mpak independently of app2. */
+    MalphasAndroidApp* app3 = malphas_android_create(NULL, 640u, 360u, NULL, NULL, NULL);
+    assert(app3 != NULL && malphas_android_renderer_status(app3) == 0);
+    assert(app_scene_mesh_id(app3) == 2u);
+    assert(app_scene_mesh_id(app2) == 3u);
+    assert(getenv("MALPHAS_PAK") != NULL && strcmp(getenv("MALPHAS_PAK"), default_pak) == 0);
+    malphas_android_destroy(app3);
+    malphas_android_destroy(app2);
+    assert(getenv("MALPHAS_PAK") != NULL && strcmp(getenv("MALPHAS_PAK"), default_pak) == 0);
+
+    /* Windowed path also scopes pak_path per instance without mutating MALPHAS_PAK. */
+    int window_sentinel = 1;
+    const int prev_android_calls = android_pak_calls;
+    MalphasAndroidApp* app_win = malphas_android_create(&window_sentinel, 640u, 360u, NULL, first_pak, NULL);
+    assert(app_win != NULL && malphas_android_renderer_status(app_win) == 0);
+    assert(android_pak_calls == prev_android_calls + 1);
+    assert(app_scene_mesh_id(app_win) == 1u);
+    assert(getenv("MALPHAS_PAK") != NULL && strcmp(getenv("MALPHAS_PAK"), default_pak) == 0);
+    malphas_android_destroy(app_win);
+
+    /* Restore cwd & environment and clean up temp directory. */
+    assert(chdir(orig_cwd) == 0);
+    if (had_pak_env) assert(setenv("MALPHAS_PAK", saved_pak, 1) == 0);
+    else assert(unsetenv("MALPHAS_PAK") == 0);
+    (void)unlink(first_pak);
+    (void)unlink(default_pak);
+    (void)unlink(second_pak);
+    (void)unlink(failed_pak);
+    (void)rmdir(assets_dir);
+    (void)rmdir(build_dir);
+    (void)rmdir(tmp_dir);
+    puts("PASS ANDROID PAK | per-instance asset pack scoping, failed init safety and env isolation");
 }
 
 int main(void) {
@@ -64,5 +636,8 @@ int main(void) {
     malphas_android_destroy(app);
     assert(shutdown_count == 5 && malphas_android_renderer_status(NULL) != 0);
     puts("PASS ANDROID LIFECYCLE | core selection, failed init, tick retry, renderer status and shutdown");
+
+    test_touch_ownership_and_cancel_under_load();
+    test_scoped_pak_selection();
     return 0;
 }

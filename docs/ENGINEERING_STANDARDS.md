@@ -32,7 +32,7 @@ When examples or defaults change, update the [corresponding guide](../CONTRIBUTI
   - `packages/ecs/`, `packages/sirius/`, `packages/animation/` and `packages/physics/` may import **only** `math` and their own package (zero `abi`, `pal`, `rhi`, `ui`, `vfs`, `audio`, `editor`, or sibling imports).
   - Verified with the real Mojo compiler inside clean temporary `-I` directories by [`scripts/check_standalone_packages.py`](../scripts/check_standalone_packages.py) (`pixi run test-standalone`, `10/10`).
 - **Unidirectional Dependencies:** Follow the strict layer graph in [`docs/ARCHITECTURE.md`](ARCHITECTURE.md). Runtime modules and `runtime/player/entry_player.mojo` must never import `runtime/workbench/`.
-- **Naming & No Versioning:** Follow [`NAMING_GUIDE.md`](NAMING_GUIDE.md). Code, shaders, tests, scripts, and docs use canonical names (`Sirius` GI, `Planar ECS`, `Edge-cached O(1)`, `Non-fragmenting SparsePool`) and never carry internal version labels (`<Subsystem> vN`), versioned file or identifier suffixes (`*_vN`, `*_new`), or devlog milestone labels. External versions (`Vulkan 1.3`, `Mojo 1.3.0`, `Flecs v4.2.0`) stay explicit. Enforced by `scripts/check_hygiene.py` (`[5/5] Clean Nomenclature Gate`).
+- **Naming & No Versioning:** Follow [`NAMING_GUIDE.md`](NAMING_GUIDE.md). Code, shaders, tests, scripts, and docs use canonical names (`Sirius` GI, `Planar ECS`, `Edge-cached O(1)`, `Non-fragmenting SparsePool`) and never carry internal version labels (`<Subsystem> vN`), versioned file or identifier suffixes (`*_vN`, `*_new`), or devlog milestone labels. External versions (`Vulkan 1.3`, `Mojo 1.3.0`, `Flecs v4.2.0`) stay explicit. Enforced by `scripts/check_hygiene.py` (`[5/6] Clean Nomenclature Gate`).
 
 ---
 

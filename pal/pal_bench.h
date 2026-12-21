@@ -43,6 +43,28 @@ typedef struct MalphasBenchClock {
     uint32_t next_frame;
 } MalphasBenchClock;
 
+#define MALPHAS_BENCH_READBACK_LAG 2u
+
+/* Budget submissions for warmup + requested samples + 2-frame readback lag unless capped. */
+static inline uint32_t malphas_bench_frame_budget(
+    const MalphasBenchConfig* cfg, uint32_t explicit_max_frames
+) {
+    if (explicit_max_frames > 0u) return explicit_max_frames;
+    if (!cfg || cfg->bench_frames == 0u) return 0u;
+    const uint64_t total = (uint64_t)cfg->warmup_frames +
+                           (uint64_t)cfg->bench_frames +
+                           (uint64_t)MALPHAS_BENCH_READBACK_LAG;
+    return total > (uint64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)total;
+}
+
+static inline int32_t malphas_bench_stats_is_incomplete(
+    const MalphasBenchStats* st, const MalphasBenchConfig* cfg
+) {
+    const uint32_t requested = (cfg && cfg->bench_frames > 0u) ? cfg->bench_frames : (st ? st->cap : 0u);
+    if (requested == 0u) return 0;
+    return (!st || st->count < requested) ? 1 : 0;
+}
+
 /* At frame N the GPU reports N-2. Keep the first start time across retries. */
 static inline int32_t malphas_bench_frame_wall_us(
     MalphasBenchClock* timer, uint32_t frame, double now_sec, double* wall_us
@@ -52,7 +74,7 @@ static inline int32_t malphas_bench_frame_wall_us(
     timer->older_sec = timer->newer_sec;
     timer->newer_sec = now_sec;
     ++timer->next_frame;
-    return frame >= 2u;
+    return frame >= MALPHAS_BENCH_READBACK_LAG;
 }
 
 void    malphas_bench_config_init(MalphasBenchConfig* cfg);
@@ -67,6 +89,14 @@ void    malphas_bench_write_camera(
 );
 void    malphas_bench_stats_init(MalphasBenchStats* st, uint32_t cap);
 void    malphas_bench_stats_record(MalphasBenchStats* st, uint32_t warmup, double gpu_us, double wall_us);
+int32_t malphas_bench_stats_format(
+    const MalphasBenchStats*  st,
+    const MalphasBenchConfig* cfg,
+    uint32_t                  w,
+    uint32_t                  h,
+    char*                     out_buf,
+    uint32_t                  out_cap
+);
 void    malphas_bench_stats_print(const MalphasBenchStats* st, const MalphasBenchConfig* cfg, uint32_t w, uint32_t h);
 void    malphas_bench_stats_destroy(MalphasBenchStats* st);
 

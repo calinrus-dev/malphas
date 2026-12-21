@@ -135,7 +135,7 @@ Run `pixi run build-android-shaders` with SPIRV-Tools installed. Pass `build/and
 See [Verifying a contribution](docs/CI.md) for the checks selected by the [CI workflow](.github/workflows/ci.yml), the tested revision and how to investigate a failure.
 
 - **Linux host** · `pixi run build-editor` and `pixi run build-player` generate separate `libmalphas_core.so` files. `pixi run build-pal` builds the host. CI inspects the Linux Player library and Win64 Player object for editor symbols.
-- **Windows x64** · `pixi run build-win64` and `pixi run build-win64-player` build the cores. Stage the DLL and shaders with the Windows host before running `python3 scripts/package_dist.py --win64-zip`. Inspect the archive for both resources.
+- **Windows x64** · `pixi run build-win64` and `pixi run build-win64-player` build the cores. Stage `build/win64-player/malphas_core.dll`, all compiled `build/shaders/*.spv` targets and `build/assets/showcase.mpak` with the Windows host before running `python3 scripts/package_dist.py --win64-zip`; missing staging inputs fail naming the missing file, and `run-player.bat` forwards arguments cleanly (for example `--headless-render --width 1280 --height 720 --max-frames 3 --screenshot frame.ppm`).
 - **Android ARM64** · Run `pixi run build-android` first, then `python3 scripts/build_android_pal.py --api 31 --require-ndk` with an NDK available. Check the linked `libmalphas_android_pal.so`. Use a null or empty `core_so_path` for the linked Player. Check every `malphas_android_step` result.
 - **macOS Apple Silicon** · On macOS, `python3 scripts/verify_abi.py --compile-pal` builds the Cocoa host with the Stolas platform code. Check the native core and MoltenVK at launch.
 - **Linux archives (`pixi run dist`)**
@@ -143,7 +143,7 @@ See [Verifying a contribution](docs/CI.md) for the checks selected by the [CI wo
   - From the extracted engine root, run `export PKG_CONFIG_PATH="$PWD/lib/pkgconfig"` then `pkg-config --cflags malphas-abi`. The include path points to `include/malphas`, including `pal_bench.h` and `vk_types.h`. Packaging checks each header independently with `cc -std=c11 -fsyntax-only`.
   - `dist/malphas-player-0.1.0-linux-x86_64.tar.gz` contains the Player, compressed showcase, shaders, manifest and checksums.
   - On first run, zstd archives require the `zstd` command or Python with `compression.zstd`. Archives built with the zlib fallback require Python with `zlib`.
-  - Both archive checks run `--check-player` to load the core, initialize a world, tick and shut down, then `--headless-check` to probe the PAL. Neither requires a display or GPU. Use `--headless-render` to exercise Vulkan.
+  - Both archive checks verify zero build-tree `RPATH`/`NEEDED` entries, run `--check-player` and `--headless-check` without a display, and verify that `--headless-render` fails nonzero when Vulkan init, drawing, or screenshot capture fails. Launchers preserve the caller's working directory (locating read-only bundled resources via `MALPHAS_RESOURCE_DIR`) so saved `.mscene` documents stay outside the installation directory.
 
 ---
 

@@ -10,6 +10,7 @@
 #include "pal_audio.h"
 #include "pal_file.h"
 #include "pal_bench.h"
+#include "pal_win32_core.h"
 #include "vk_bootstrap.h"
 
 #ifndef WM_MOUSEHWHEEL
@@ -24,6 +25,12 @@ typedef UINT (WINAPI *PFN_GetDpiForWindow)(HWND);
 /* =========================================================================
  * Host Callbacks & Win32 Binary File I/O Table
  * ========================================================================= */
+#define WIN32_MAX_REGISTERED_SCHEMAS 32u
+
+static MalphasComponentSchema g_win32_schemas[WIN32_MAX_REGISTERED_SCHEMAS];
+static uint32_t g_win32_schema_count = 0u;
+static int32_t  g_win32_schema_validating_reload = 0;
+
 static void* host_alloc_pages(uint64_t size_bytes, uint32_t align_bytes) {
     (void)align_bytes;
     return VirtualAlloc(NULL, (SIZE_T)size_bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
@@ -36,16 +43,34 @@ static void host_free_pages(void* ptr, uint64_t size_bytes) {
 
 static void host_dispatch_jobs(void* job_fn_ptr, void* job_ctx, uint32_t item_count, uint32_t grain_size) {
     if (!job_fn_ptr || item_count == 0u) return;
-    MalphasJobFn fn = (MalphasJobFn)job_fn_ptr;
+    MalphasJobFn fn = NULL;
+    memcpy(&fn, &job_fn_ptr, sizeof(fn));
     const uint32_t step = grain_size == 0u ? item_count : grain_size;
-    for (uint32_t i = 0; i < item_count; i += step) {
+    for (uint32_t i = 0u; i < item_count; i += step) {
         const uint32_t end = (i + step < item_count) ? (i + step) : item_count;
         fn(job_ctx, i, end, 0u);
     }
 }
 
 static int32_t host_register_schema(const void* schema_ptr, uint32_t count) {
-    (void)schema_ptr;
+    if (!schema_ptr || count == 0u || count > WIN32_MAX_REGISTERED_SCHEMAS) return -1;
+    const MalphasComponentSchema* incoming = (const MalphasComponentSchema*)schema_ptr;
+    for (uint32_t i = 0u; i < count; ++i) {
+        if (incoming[i].schema_hash == 0ULL || incoming[i].element_size == 0u) return -1;
+    }
+    if (g_win32_schema_validating_reload && g_win32_schema_count > 0u) {
+        if (count != g_win32_schema_count) return -2;
+        for (uint32_t i = 0u; i < count; ++i) {
+            if (incoming[i].schema_hash != g_win32_schemas[i].schema_hash ||
+                incoming[i].element_size != g_win32_schemas[i].element_size ||
+                incoming[i].alignment != g_win32_schemas[i].alignment) {
+                return -2;
+            }
+        }
+        return (int32_t)count;
+    }
+    memcpy(g_win32_schemas, incoming, (size_t)count * sizeof(MalphasComponentSchema));
+    g_win32_schema_count = count;
     return (int32_t)count;
 }
 
@@ -95,48 +120,81 @@ static int32_t host_read_file(const char* path, void* out_buf, uint64_t max_byte
 }
 
 /* =========================================================================
- * Hot-Reload Core DLL
+ * Win32 Core DLL Loader Operations (Validate-Before-Replace)
  * ========================================================================= */
-typedef struct Win32CoreLib {
-    HMODULE           module;
-    FILETIME          last_write;
-    MalphasInitFn     init_fn;
-    MalphasTickFn     tick_fn;
-    MalphasReloadFn   reload_fn;
-    MalphasShutdownFn shutdown_fn;
-} Win32CoreLib;
-
-static int32_t reload_core_dll(Win32CoreLib* lib, const char* dll_path, MalphasHostTable* host) {
+static int32_t win32_stat_core_file(void* ctx, const char* path, uint64_t* out_mtime, uint64_t* out_size) {
+    (void)ctx;
     WIN32_FILE_ATTRIBUTE_DATA attr;
-    if (!GetFileAttributesExA(dll_path, GetFileExInfoStandard, &attr)) {
-        return -1;
-    }
-    if (lib->module && CompareFileTime(&attr.ftLastWriteTime, &lib->last_write) == 0) {
-        return 0;
-    }
-
-    const uint64_t prev_world = host->frame_state->world_state_ptr;
-    if (lib->module) {
-        FreeLibrary(lib->module);
-        memset(lib, 0, sizeof(*lib));
-    }
-
-    CopyFileA(dll_path, "malphas_core.live.dll", FALSE);
-    HMODULE m = LoadLibraryA("malphas_core.live.dll");
-    if (!m) return -2;
-
-    lib->module      = m;
-    lib->last_write  = attr.ftLastWriteTime;
-    lib->init_fn     = (MalphasInitFn)(void*)GetProcAddress(m, "malphas_init");
-    lib->tick_fn     = (MalphasTickFn)(void*)GetProcAddress(m, "malphas_tick");
-    lib->reload_fn   = (MalphasReloadFn)(void*)GetProcAddress(m, "malphas_reload");
-    lib->shutdown_fn = (MalphasShutdownFn)(void*)GetProcAddress(m, "malphas_shutdown");
-
-    if (prev_world != 0ULL && lib->reload_fn) {
-        return lib->reload_fn(host, prev_world);
-    }
-    return lib->init_fn ? lib->init_fn(host) : 0;
+    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &attr)) return -1;
+    if ((attr.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u) return -1;
+    *out_mtime = ((uint64_t)attr.ftLastWriteTime.dwHighDateTime << 32u) |
+                 (uint64_t)attr.ftLastWriteTime.dwLowDateTime;
+    *out_size  = ((uint64_t)attr.nFileSizeHigh << 32u) | (uint64_t)attr.nFileSizeLow;
+    return 0;
 }
+
+static int32_t win32_stage_and_load_core(
+    void* ctx, const char* src_path, uint32_t gen, void** out_handle,
+    char* out_staged, uint32_t staged_cap
+) {
+    (void)ctx;
+    *out_handle = NULL;
+    if (!out_staged || staged_cap < 32u) return -2;
+    out_staged[0] = '\0';
+
+    char tmp_dir[MAX_PATH];
+    const DWORD n = GetTempPathA((DWORD)sizeof(tmp_dir), tmp_dir);
+    const unsigned long pid = (unsigned long)GetCurrentProcessId();
+    int written = 0;
+    if (n > 0u && n < (DWORD)(sizeof(tmp_dir) - 64u)) {
+        written = snprintf(out_staged, (size_t)staged_cap, "%smalphas_core_%lu_%u.dll", tmp_dir, pid, gen);
+    } else {
+        written = snprintf(out_staged, (size_t)staged_cap, "malphas_core_%lu_%u.live.dll", pid, gen);
+    }
+    if (written <= 0 || (uint32_t)written >= staged_cap) {
+        out_staged[0] = '\0';
+        return -2;
+    }
+    if (!CopyFileA(src_path, out_staged, FALSE)) {
+        out_staged[0] = '\0';
+        return -2;
+    }
+    HMODULE m = LoadLibraryA(out_staged);
+    if (!m) {
+        DeleteFileA(out_staged);
+        out_staged[0] = '\0';
+        return -2;
+    }
+    *out_handle = (void*)m;
+    return 0;
+}
+
+static void* win32_resolve_core_sym(void* ctx, void* handle, const char* sym_name) {
+    (void)ctx;
+    FARPROC sym = GetProcAddress((HMODULE)handle, sym_name);
+    void* ptr = NULL;
+    memcpy(&ptr, &sym, sizeof(ptr));
+    return ptr;
+}
+
+static void win32_unload_core_module(void* ctx, void* handle, const char* staged_path) {
+    (void)ctx;
+    if (handle) FreeLibrary((HMODULE)handle);
+    if (staged_path && staged_path[0] != '\0') DeleteFileA(staged_path);
+}
+
+static void win32_set_schema_validating(void* ctx, int32_t validating) {
+    (void)ctx;
+    g_win32_schema_validating_reload = validating;
+}
+
+static const Win32CoreOps g_win32_core_ops = {
+    win32_stat_core_file,
+    win32_stage_and_load_core,
+    win32_resolve_core_sym,
+    win32_unload_core_module,
+    win32_set_schema_validating
+};
 
 /* =========================================================================
  * Win32 Input Normalization & Dynamic DPI Query
@@ -198,7 +256,9 @@ static void win32_push_ev(uint32_t kind, uint32_t code, float x, float y) {
 static float win32_query_dpi_scale(HWND hwnd) {
     HMODULE u32 = GetModuleHandleA("user32.dll");
     if (u32) {
-        PFN_GetDpiForWindow fn_dpi = (PFN_GetDpiForWindow)(void*)GetProcAddress(u32, "GetDpiForWindow");
+        FARPROC sym = GetProcAddress(u32, "GetDpiForWindow");
+        PFN_GetDpiForWindow fn_dpi = NULL;
+        memcpy(&fn_dpi, &sym, sizeof(fn_dpi));
         if (fn_dpi) {
             const UINT dpi = fn_dpi(hwnd);
             if (dpi >= 48u && dpi <= 480u) return (float)dpi / 96.0f;
@@ -321,8 +381,83 @@ static LRESULT CALLBACK malphas_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     return DefWindowProcA(hwnd, msg, wp, lp);
 }
 
+/* =========================================================================
+ * Win32 Frame-Step Callbacks
+ * ========================================================================= */
+typedef struct Win32FrameContext {
+    void*                     vk_renderer;
+    MalphasVkCaps*            vk_caps;
+    MalphasFrameState*        frame;
+    const MalphasBenchConfig* bench;
+    uint32_t                  cur_w;
+    uint32_t                  cur_h;
+} Win32FrameContext;
+
+static int32_t win32_cb_begin_frame(void* ctx, uint64_t frame_index) {
+    Win32FrameContext* f = (Win32FrameContext*)ctx;
+    const int32_t rc = malphas_vk_renderer_begin_frame(f->vk_renderer, frame_index, f->vk_caps);
+    if (rc < 0) return rc;
+    f->frame->ui_primitives_ptr     = (uint64_t)(uintptr_t)malphas_vk_renderer_ui_buffer_ptr(f->vk_renderer, frame_index);
+    f->frame->light_guides_ptr      = (uint64_t)(uintptr_t)malphas_vk_renderer_guides_readback_ptr(f->vk_renderer, frame_index);
+    f->frame->upload_ring_ptr       = (uint64_t)(uintptr_t)malphas_vk_renderer_upload_ring_ptr(f->vk_renderer, frame_index);
+    f->frame->camera_gpu_ptr        = (uint64_t)(uintptr_t)malphas_vk_renderer_camera_buffer_ptr(f->vk_renderer, frame_index);
+    f->frame->gpu_telemetry_ptr     = (uint64_t)(uintptr_t)malphas_vk_renderer_telemetry_ptr(f->vk_renderer);
+    f->frame->upload_ring_capacity  = malphas_vk_renderer_upload_ring_capacity(f->vk_renderer);
+    f->frame->ui_primitive_capacity = malphas_vk_renderer_ui_capacity(f->vk_renderer);
+    return rc;
+}
+
+static double win32_cb_last_gpu_us(void* ctx) {
+    Win32FrameContext* f = (Win32FrameContext*)ctx;
+    return malphas_vk_renderer_last_gpu_us(f->vk_renderer);
+}
+
+static void win32_cb_after_tick(void* ctx) {
+    Win32FrameContext* f = (Win32FrameContext*)ctx;
+    g_win32.cursor_shape = f->frame->cursor_shape;
+    if (f->bench->hide_ui) {
+        f->frame->ui_primitive_count = 0u;
+        f->frame->vp_x = 0u;
+        f->frame->vp_y = 0u;
+        f->frame->vp_w = f->cur_w;
+        f->frame->vp_h = f->cur_h;
+    }
+    if (f->bench->cam_override != 0u && f->frame->camera_gpu_ptr != 0ULL) {
+        const uint32_t cw = f->frame->vp_w ? f->frame->vp_w : f->cur_w;
+        const uint32_t ch = f->frame->vp_h ? f->frame->vp_h : f->cur_h;
+        malphas_bench_write_camera(f->bench, cw, ch, (void*)(uintptr_t)f->frame->camera_gpu_ptr);
+        f->frame->frame_flags |= MALPHAS_FRAME_FLAG_CAMERA_WRITTEN;
+    }
+    if (f->vk_renderer && f->frame->ui_atlas_dirty != 0u && f->frame->ui_atlas_rgba_ptr != 0ULL) {
+        uint32_t aw = f->frame->ui_atlas_dirty & 0xFFFFu;
+        uint32_t ah = (f->frame->ui_atlas_dirty >> 16u) & 0xFFFFu;
+        if (aw == 0u) aw = 512u;
+        if (ah == 0u) ah = 512u;
+        if (malphas_vk_renderer_upload_ui_atlas(
+                f->vk_renderer, (const void*)(uintptr_t)f->frame->ui_atlas_rgba_ptr, aw, ah) == 0) {
+            f->frame->ui_atlas_dirty = 0u;
+        }
+    }
+}
+
+static int32_t win32_cb_draw_frame(void* ctx, const char* capture_ppm_path) {
+    Win32FrameContext* f = (Win32FrameContext*)ctx;
+    const uint32_t show_guides = (f->frame->frame_flags & MALPHAS_FRAME_FLAG_SHOW_GUIDES) != 0u ? 1u : 0u;
+    return malphas_vk_renderer_draw_frame(
+        f->vk_renderer, f->frame, f->vk_caps, f->frame->selected_entity_id, show_guides,
+        f->frame->vp_x, f->frame->vp_y, f->frame->vp_w, f->frame->vp_h, capture_ppm_path
+    );
+}
+
+static const Win32FrameOps g_win32_frame_ops = {
+    win32_cb_begin_frame,
+    win32_cb_last_gpu_us,
+    win32_cb_after_tick,
+    win32_cb_draw_frame
+};
+
 int main(int argc, char** argv) {
-    int headless = 0, headless_ren = 0;
+    int headless = 0, check_player = 0, headless_ren = 0;
     const char* core_dll = "malphas_core.dll";
     const char* shader_dir = "build/shaders";
     const char* pak_path = NULL;
@@ -335,6 +470,7 @@ int main(int argc, char** argv) {
     malphas_bench_config_init(&bench);
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--headless-check") == 0) headless = 1;
+        else if (strcmp(argv[i], "--check-player") == 0) check_player = 1;
         else if (strcmp(argv[i], "--headless-render") == 0) headless_ren = 1;
         else if (strcmp(argv[i], "--width") == 0 && i + 1 < argc) req_w = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--height") == 0 && i + 1 < argc) req_h = (uint32_t)strtoul(argv[++i], NULL, 10);
@@ -354,7 +490,7 @@ int main(int argc, char** argv) {
             if (!parsed) core_dll = argv[i];
         }
     }
-    if (bench.bench_frames > 0u && max_frames == 0u) max_frames = bench.warmup_frames + bench.bench_frames;
+    max_frames = malphas_bench_frame_budget(&bench, max_frames);
     if (req_w < 320u) req_w = 1440u;
     if (req_h < 240u) req_h = 900u;
 
@@ -389,7 +525,7 @@ int main(int argc, char** argv) {
     host.vk_caps         = &vk_caps;
     host.frame_state     = &frame;
 
-    if (headless) {
+    if (headless && !check_player) {
         printf("PAL=win64 ABI=%u VK_RC=%d GPU=\"%s\" TIER=%u SUBGROUP=%u WIN32_SURF=%u\n",
                host.abi_version, vk_rc,
                vk_rc == 0 ? vk_rt.device_name : "none",
@@ -401,6 +537,42 @@ int main(int argc, char** argv) {
 
     if (pak_path && pak_path[0] != '\0') (void)_putenv_s("MALPHAS_PAK", pak_path);
 
+    Win32CoreLib core;
+    memset(&core, 0, sizeof(core));
+    const int32_t load_rc = win32_core_load_initial(&core, core_dll, &host, &g_win32_core_ops, NULL);
+    if (load_rc != 0) {
+        fprintf(stderr, "error: failed to load or initialize core '%s' (rc=%d)\n", core_dll, load_rc);
+        pal_audio_detach(audio_host);
+        malphas_vk_unload(&vk_rt);
+        return (load_rc <= -4) ? 2 : 1;
+    }
+
+    int exit_code = 0;
+    if (check_player) {
+        frame.dt_seconds = 1.0f / 60.0f;
+        frame.fb_width   = req_w;
+        frame.fb_height  = req_h;
+        if (!frame.world_state_ptr || core.tick_fn(&host) != 0) {
+            exit_code = 3;
+        }
+        if (exit_code == 0) {
+            frame.frame_flags |= MALPHAS_FRAME_FLAG_CLOSE_REQUEST;
+            if (core.tick_fn(&host) != 0 ||
+                (frame.frame_flags & MALPHAS_FRAME_FLAG_CLOSE_REQUEST) != 0u ||
+                (frame.frame_flags & MALPHAS_FRAME_FLAG_CLOSE_APPROVED) == 0u) {
+                fprintf(stderr, "Player did not acknowledge close\n");
+                exit_code = 5;
+            }
+        }
+        core.shutdown_fn(&host);
+        if (exit_code == 0 && frame.world_state_ptr != 0ULL) exit_code = 4;
+        win32_core_unload(&core, &g_win32_core_ops, NULL);
+        pal_audio_detach(audio_host);
+        malphas_vk_unload(&vk_rt);
+        if (exit_code == 0) puts("PASS PLAYER | init tick shutdown");
+        return exit_code;
+    }
+
     HWND hwnd = NULL;
     HINSTANCE hinst = GetModuleHandleA(NULL);
     uint32_t last_w = req_w;
@@ -408,14 +580,23 @@ int main(int argc, char** argv) {
     void* vk_renderer = NULL;
     int use_headless = 0;
 
-    if (headless_ren && vk_rc == 0) {
-        if (malphas_vk_renderer_create_headless(&vk_rt, &vk_caps, req_w, req_h, shader_dir, &vk_renderer) == 0) {
-            use_headless = 1;
-            if (max_frames == 0u) max_frames = 3u;
+    if (headless_ren) {
+        if (vk_rc != 0) {
+            fprintf(stderr, "error: --headless-render requires Vulkan 1.3 (vk_probe rc=%d)\n", vk_rc);
+            exit_code = 3;
+            goto shutdown_core;
         }
-    }
-
-    if (!use_headless) {
+        const int32_t rrc = malphas_vk_renderer_create_headless(
+            &vk_rt, &vk_caps, req_w, req_h, shader_dir, &vk_renderer
+        );
+        if (rrc != 0 || !vk_renderer) {
+            fprintf(stderr, "error: headless Vulkan renderer init failed (rc=%d, shaders=%s)\n", rrc, shader_dir);
+            exit_code = 3;
+            goto shutdown_core;
+        }
+        use_headless = 1;
+        if (max_frames == 0u) max_frames = 3u;
+    } else {
         WNDCLASSEXA wc;
         memset(&wc, 0, sizeof(wc));
         wc.cbSize        = sizeof(wc);
@@ -429,9 +610,8 @@ int main(int argc, char** argv) {
             CW_USEDEFAULT, CW_USEDEFAULT, (int)req_w, (int)req_h, NULL, NULL, hinst, NULL
         );
         if (!hwnd) {
-            pal_audio_detach(audio_host);
-            malphas_vk_unload(&vk_rt);
-            return 1;
+            exit_code = 1;
+            goto shutdown_core;
         }
         g_win32.dpi_scale = win32_query_dpi_scale(hwnd);
 
@@ -455,7 +635,7 @@ int main(int argc, char** argv) {
         }
         malphas_vk_renderer_set_env(vk_renderer, &bench);
         if (bench.hdri_path) (void)malphas_vk_renderer_load_hdri(vk_renderer, shader_dir, bench.hdri_path);
-        io_table.render_table_ptr = (uint64_t)(uintptr_t)malphas_vk_renderer_render_table_ptr(vk_renderer);
+        io_table.render_table_ptr   = (uint64_t)(uintptr_t)malphas_vk_renderer_render_table_ptr(vk_renderer);
         frame.upload_ring_capacity  = malphas_vk_renderer_upload_ring_capacity(vk_renderer);
         frame.ui_primitive_capacity = malphas_vk_renderer_ui_capacity(vk_renderer);
     }
@@ -463,8 +643,6 @@ int main(int argc, char** argv) {
     MalphasBenchStats bench_stats;
     malphas_bench_stats_init(&bench_stats, bench.bench_frames);
 
-    Win32CoreLib core;
-    memset(&core, 0, sizeof(core));
     MalphasAiRuntime* ai_rt = (strstr(core_dll, "player") != NULL) ? NULL : pal_ai_create(NULL, NULL);
     MalphasAiBridgeTable ai_bridge;
     memset(&ai_bridge, 0, sizeof(ai_bridge));
@@ -472,15 +650,25 @@ int main(int argc, char** argv) {
         pal_ai_fill_bridge(ai_rt, &ai_bridge);
         frame.ai_bridge_ptr = (uint64_t)(uintptr_t)&ai_bridge;
     }
-    reload_core_dll(&core, core_dll, &host);
 
-    LARGE_INTEGER freq, prev;
+    LARGE_INTEGER freq, t_start, prev;
     QueryPerformanceFrequency(&freq);
-    QueryPerformanceCounter(&prev);
-    uint32_t rendered_frames = 0u;
+    QueryPerformanceCounter(&t_start);
+    prev = t_start;
+
+    Win32FrameLoopState loop;
+    win32_frame_loop_init(&loop, max_frames);
+
+    Win32FrameContext fctx;
+    fctx.vk_renderer = vk_renderer;
+    fctx.vk_caps     = &vk_caps;
+    fctx.frame       = &frame;
+    fctx.bench       = &bench;
+    fctx.cur_w       = last_w;
+    fctx.cur_h       = last_h;
 
     while (g_win32.running) {
-        if (!use_headless && frame.request_idle_wait != 0u && frame.pick_drain_frames == 0u && max_frames == 0u) {
+        if (!use_headless && frame.request_idle_wait != 0u && frame.pick_drain_frames == 0u && loop.max_frames == 0u) {
             WaitMessage(); /* 0.0% CPU & GPU idle block until OS event arrives */
         }
 
@@ -494,8 +682,6 @@ int main(int argc, char** argv) {
             }
             if (!g_win32.running) break;
         }
-
-        reload_core_dll(&core, core_dll, &host);
 
         uint32_t cur_w = last_w, cur_h = last_h;
         if (!use_headless && hwnd) {
@@ -512,88 +698,65 @@ int main(int argc, char** argv) {
 
         LARGE_INTEGER now;
         QueryPerformanceCounter(&now);
+        const double now_sec       = (double)(now.QuadPart - t_start.QuadPart) / (double)freq.QuadPart;
         const double frame_wall_us = ((double)(now.QuadPart - prev.QuadPart) * 1e6) / (double)freq.QuadPart;
-        frame.dt_seconds       = (float)(frame_wall_us * 1e-6);
-        frame.time_seconds    += frame.dt_seconds;
-        frame.fb_width         = cur_w;
-        frame.fb_height        = cur_h;
-        frame.dpi_scale        = use_headless ? 1.0f : g_win32.dpi_scale;
-        frame.mouse_x          = g_win32.mouse_x;
-        frame.mouse_y          = g_win32.mouse_y;
-        frame.key_modifiers    = g_win32.mod_bits;
-        frame.input_count      = g_win32.ev_count;
-        frame.input_events_ptr = (uint64_t)(uintptr_t)g_win32.events;
-        frame.io_table_ptr     = (uint64_t)(uintptr_t)&io_table;
-        frame.ai_bridge_ptr    = ai_rt ? (uint64_t)(uintptr_t)&ai_bridge : 0ULL;
-        prev                   = now;
+        frame.dt_seconds           = (float)(frame_wall_us * 1e-6);
+        frame.time_seconds        += frame.dt_seconds;
+        frame.fb_width             = cur_w;
+        frame.fb_height            = cur_h;
+        frame.dpi_scale            = use_headless ? 1.0f : g_win32.dpi_scale;
+        frame.mouse_x              = g_win32.mouse_x;
+        frame.mouse_y              = g_win32.mouse_y;
+        frame.key_modifiers        = g_win32.mod_bits;
+        frame.input_count          = g_win32.ev_count;
+        frame.input_events_ptr     = (uint64_t)(uintptr_t)g_win32.events;
+        frame.io_table_ptr         = (uint64_t)(uintptr_t)&io_table;
+        frame.ai_bridge_ptr        = ai_rt ? (uint64_t)(uintptr_t)&ai_bridge : 0ULL;
+        prev                       = now;
 
-        if (vk_renderer) {
-            (void)malphas_vk_renderer_begin_frame(vk_renderer, frame.frame_index, &vk_caps);
-            if (bench.bench_frames > 0u && rendered_frames > 1u) {
-                malphas_bench_stats_record(&bench_stats, bench.warmup_frames,
-                                           malphas_vk_renderer_last_gpu_us(vk_renderer), frame_wall_us);
-            }
-            frame.ui_primitives_ptr     = (uint64_t)(uintptr_t)malphas_vk_renderer_ui_buffer_ptr(vk_renderer, frame.frame_index);
-            frame.light_guides_ptr      = (uint64_t)(uintptr_t)malphas_vk_renderer_guides_readback_ptr(vk_renderer, frame.frame_index);
-            frame.upload_ring_ptr       = (uint64_t)(uintptr_t)malphas_vk_renderer_upload_ring_ptr(vk_renderer, frame.frame_index);
-            frame.camera_gpu_ptr        = (uint64_t)(uintptr_t)malphas_vk_renderer_camera_buffer_ptr(vk_renderer, frame.frame_index);
-            frame.gpu_telemetry_ptr     = (uint64_t)(uintptr_t)malphas_vk_renderer_telemetry_ptr(vk_renderer);
-            frame.upload_ring_capacity  = malphas_vk_renderer_upload_ring_capacity(vk_renderer);
-            frame.ui_primitive_capacity = malphas_vk_renderer_ui_capacity(vk_renderer);
-        }
+        fctx.cur_w = cur_w;
+        fctx.cur_h = cur_h;
 
-        if (core.tick_fn) {
-            core.tick_fn(&host);
-            g_win32.cursor_shape = frame.cursor_shape;
+        const int32_t step_rc = win32_frame_step(
+            &loop, &core, core_dll, &host, &bench, &bench_stats, now_sec,
+            vk_renderer != NULL ? 1 : 0, (cur_w > 0u && cur_h > 0u) ? 1 : 0,
+            screenshot_ppm, &g_win32_core_ops, NULL, &g_win32_frame_ops, &fctx
+        );
+        if (step_rc == WIN32_STEP_ERR_RENDER) {
+            fprintf(stderr, "error: Vulkan begin_frame failed (rc=%d)\n", loop.last_error_rc);
+            exit_code = 4;
+            break;
         }
-        if (bench.hide_ui) {
-            frame.ui_primitive_count = 0u;
-            frame.vp_x = 0u; frame.vp_y = 0u; frame.vp_w = cur_w; frame.vp_h = cur_h;
+        if (step_rc == WIN32_STEP_ERR_TICK) {
+            fprintf(stderr, "error: malphas_tick failed (rc=%d)\n", loop.last_error_rc);
+            exit_code = 3;
+            break;
         }
-        if (bench.cam_override != 0u && frame.camera_gpu_ptr != 0ULL) {
-            malphas_bench_write_camera(&bench, cur_w, cur_h, (void*)(uintptr_t)frame.camera_gpu_ptr);
+        if (step_rc == WIN32_STEP_ERR_DRAW) {
+            fprintf(stderr, "error: Vulkan draw_frame failed (rc=%d)\n", loop.last_error_rc);
+            exit_code = 4;
+            break;
         }
-
-        if (vk_renderer && frame.ui_atlas_dirty != 0u && frame.ui_atlas_rgba_ptr != 0ULL) {
-            uint32_t aw = frame.ui_atlas_dirty & 0xFFFFu;
-            uint32_t ah = (frame.ui_atlas_dirty >> 16u) & 0xFFFFu;
-            if (aw == 0u) aw = 512u;
-            if (ah == 0u) ah = 512u;
-            if (malphas_vk_renderer_upload_ui_atlas(
-                    vk_renderer, (const void*)(uintptr_t)frame.ui_atlas_rgba_ptr, aw, ah) == 0) {
-                frame.ui_atlas_dirty = 0u;
-            }
+        if (step_rc == WIN32_STEP_STOP) {
+            break;
         }
-
-        if (vk_renderer && cur_w > 0u && cur_h > 0u) {
-            const uint32_t show_guides = (frame.frame_flags & MALPHAS_FRAME_FLAG_SHOW_GUIDES) != 0u ? 1u : 0u;
-            const char* cap_path = (max_frames > 0u && rendered_frames + 1u == max_frames) ? screenshot_ppm : NULL;
-            (void)malphas_vk_renderer_draw_frame(
-                vk_renderer, &frame, &vk_caps, frame.selected_entity_id, show_guides,
-                frame.vp_x, frame.vp_y, frame.vp_w, frame.vp_h, cap_path
-            );
-            rendered_frames += 1u;
-            if (max_frames > 0u && rendered_frames >= max_frames) {
-                g_win32.running = 0;
-            }
-        }
-
-        if (frame.pick_drain_frames > 0u) frame.pick_drain_frames -= 1u;
-        frame.frame_index += 1ULL;
     }
 
-    if (bench.bench_frames > 0u) {
+    if (bench.bench_frames > 0u && exit_code == 0) {
         malphas_bench_stats_print(&bench_stats, &bench, last_w, last_h);
     }
     malphas_bench_stats_destroy(&bench_stats);
+    if (ai_rt) pal_ai_destroy(ai_rt);
+
+shutdown_core:
     if (core.shutdown_fn) core.shutdown_fn(&host);
     io_table.render_table_ptr = 0ULL;
     if (vk_renderer) malphas_vk_renderer_destroy(vk_renderer);
-    if (ai_rt) pal_ai_destroy(ai_rt);
     pal_audio_detach(audio_host);
-    if (core.module) FreeLibrary(core.module);
+    win32_core_unload(&core, &g_win32_core_ops, NULL);
+    if (hwnd) DestroyWindow(hwnd);
     malphas_vk_unload(&vk_rt);
-    return 0;
+    return exit_code;
 }
 
 #else

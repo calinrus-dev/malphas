@@ -14,6 +14,7 @@ import base64
 import io
 import json
 import math
+import os
 import struct
 import sys
 import tempfile
@@ -839,7 +840,9 @@ def write_mpak(entries: list[tuple[str, int, bytes]], out_path: Path) -> int:
     out[0:MPAK_HEADER_BYTES] = header
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_bytes(out)
+    tmp_path = out_path.with_name(f".{out_path.name}.tmp.{os.getpid()}")
+    tmp_path.write_bytes(out)
+    tmp_path.replace(out_path)
     return total_size
 
 
@@ -1285,6 +1288,37 @@ def _normalize_scene(meshes: list[BakedMesh], instances: list[BakedInstance]) ->
     return center, extent
 
 
+def _gltf_default_material() -> BakedMaterial:
+    """glTF 2.0 spec default material (baseColor=1, metallic=1, roughness=1, emissive=0)."""
+    return BakedMaterial((1.0, 1.0, 1.0), 1.0, (0.0, 0.0, 0.0), 1.0)
+
+
+def _collect_material_texcoords(mat_index: int, mdesc: dict, pbr: dict, trans_ext: dict) -> tuple[set[int], bool]:
+    """Collects all texCoord sets referenced by a glTF material and whether any selector was explicit."""
+    sets: set[int] = set()
+    explicit = False
+    tex_infos = (
+        pbr.get("baseColorTexture"),
+        pbr.get("metallicRoughnessTexture"),
+        mdesc.get("normalTexture"),
+        mdesc.get("occlusionTexture"),
+        mdesc.get("emissiveTexture"),
+        trans_ext.get("transmissionTexture") if isinstance(trans_ext, dict) else None,
+    )
+    for info in tex_infos:
+        if not isinstance(info, dict) or "index" not in info:
+            continue
+        raw_tc = info.get("texCoord")
+        if raw_tc is not None:
+            if isinstance(raw_tc, bool) or not isinstance(raw_tc, int) or raw_tc < 0:
+                raise ValueError(f"Material {mat_index} specifies invalid texCoord {raw_tc!r}")
+            sets.add(raw_tc)
+            explicit = True
+        else:
+            sets.add(0)
+    return sets, explicit
+
+
 def load_gltf_or_glb_instanced(
     path: Path, normalize_unit: bool = False, max_tex_size: int = 256, instanced: bool = False,
     *, lights_out: list[bytes] | None = None,
@@ -1341,11 +1375,15 @@ def load_gltf_or_glb_instanced(
         return images_ktx2[sidx] if sidx is not None else None
 
     materials: list[BakedMaterial] = []
-    for mdesc in mats_desc:
+    mat_texcoord_reqs: list[tuple[set[int], bool]] = []
+    for midx_src, mdesc in enumerate(mats_desc):
         pbr = mdesc.get("pbrMetallicRoughness", {})
         bc = pbr.get("baseColorFactor", [1.0, 1.0, 1.0, 1.0])
-        rough = float(pbr.get("roughnessFactor", 0.55))
-        metal = float(pbr.get("metallicFactor", 0.0))
+        # glTF 2.0 spec Section 5.22: roughnessFactor and metallicFactor both default to 1.0
+        rough_raw = pbr.get("roughnessFactor")
+        metal_raw = pbr.get("metallicFactor")
+        rough = 1.0 if rough_raw is None else float(rough_raw)
+        metal = 1.0 if metal_raw is None else float(metal_raw)
         em = mdesc.get("emissiveFactor", [0.0, 0.0, 0.0])
         em_info = mdesc.get("emissiveTexture")
         em_map = resolve_tex_ktx2(em_info)
@@ -1452,8 +1490,12 @@ def load_gltf_or_glb_instanced(
                 transmission=max(0.0, min(1.0, trans_factor)),
             )
         )
+        mat_texcoord_reqs.append(_collect_material_texcoords(midx_src, mdesc, pbr, trans_ext))
+    default_mat_idx: int | None = None
     if not materials:
-        materials.append(BakedMaterial((0.72, 0.74, 0.78), 0.45, (0.0, 0.0, 0.0), 0.05))
+        materials.append(_gltf_default_material())
+        mat_texcoord_reqs.append((set(), False))
+        default_mat_idx = 1
 
     node_instances: list[tuple[int, list[float], str, int, list[float] | None]] = []
     light_nodes: list[tuple[dict, list[float]]] = []
@@ -1617,10 +1659,36 @@ def load_gltf_or_glb_instanced(
             else:
                 normals = compute_smooth_normals(positions, indices)
 
-            mat_idx = int(prim.get("material", 0)) + 1
-            if "TEXCOORD_0" in attrs:
-                uv_raw = _decode_accessor(gltf, buffers, int(attrs["TEXCOORD_0"]))
+            raw_mat = prim.get("material")
+            if raw_mat is None:
+                if default_mat_idx is None:
+                    validate_material_count(len(materials) + 1)
+                    materials.append(_gltf_default_material())
+                    mat_texcoord_reqs.append((set(), False))
+                    default_mat_idx = len(materials)
+                mat_idx = default_mat_idx
+            else:
+                mat_slot = int(raw_mat)
+                if mat_slot < 0 or mat_slot >= len(mats_desc):
+                    raise ValueError(f"Mesh {mi}, primitive {pi} references out-of-range material {mat_slot}")
+                mat_idx = mat_slot + 1
+
+            tc_sets, explicit_tc = mat_texcoord_reqs[mat_idx - 1]
+            if len(tc_sets) > 1:
+                names = ", ".join(f"TEXCOORD_{t}" for t in sorted(tc_sets))
+                raise ValueError(
+                    f"Mesh {mi}, primitive {pi} (material {mat_idx - 1}) selects multiple texture coordinate sets "
+                    f"({names}); Malphas packs one UV set per primitive."
+                )
+            want_tc = next(iter(tc_sets)) if tc_sets else 0
+            uv_attr = f"TEXCOORD_{want_tc}"
+            if uv_attr in attrs:
+                uv_raw = _decode_accessor(gltf, buffers, int(attrs[uv_attr]))
                 uvs = [(u[0], u[1]) for u in uv_raw]
+            elif want_tc != 0 or explicit_tc:
+                raise ValueError(
+                    f"Mesh {mi}, primitive {pi} (material {mat_idx - 1}) requests missing attribute {uv_attr}."
+                )
             elif 0 < mat_idx <= len(materials) and materials[mat_idx - 1].emission_ktx2:
                 raise ValueError("Emission texture requires TEXCOORD_0 on its primitive")
             else:

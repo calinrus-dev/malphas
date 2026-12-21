@@ -79,6 +79,16 @@ int32_t malphas_vk_renderer_create_android(
     const char*       shader_dir,
     void**            out_renderer
 );
+int32_t malphas_vk_renderer_create_android_pak(
+    MalphasVkRuntime* rt,
+    MalphasVkCaps*    caps,
+    void*             anative_window,
+    uint32_t          width,
+    uint32_t          height,
+    const char*       shader_dir,
+    const char*       pak_path,
+    void**            out_renderer
+);
 int32_t malphas_vk_renderer_create_metal(
     MalphasVkRuntime* rt,
     MalphasVkCaps*    caps,
@@ -94,6 +104,15 @@ int32_t malphas_vk_renderer_create_headless(
     uint32_t          width,
     uint32_t          height,
     const char*       shader_dir,
+    void**            out_renderer
+);
+int32_t malphas_vk_renderer_create_headless_pak(
+    MalphasVkRuntime* rt,
+    MalphasVkCaps*    caps,
+    uint32_t          width,
+    uint32_t          height,
+    const char*       shader_dir,
+    const char*       pak_path,
     void**            out_renderer
 );
 int32_t  malphas_vk_renderer_resize(void* renderer, uint32_t width, uint32_t height);
