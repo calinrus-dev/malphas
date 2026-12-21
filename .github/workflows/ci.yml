@@ -38,6 +38,8 @@ jobs:
           python3 -m unittest discover -s tests -p test_hygiene_metrics.py
           python3 -m unittest discover -s tests -p test_new_project.py
           python3 -m unittest discover -s tests -p test_win64_zip.py
+          python3 scripts/update_status_charts.py --check
+          python3 -m unittest discover -s tests -p test_status_charts.py
 
   verify-abi-and-gates:
     name: Linux C11 PAL, Android NDK ARM64 PAL & ASan/UBSan Gates

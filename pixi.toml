@@ -32,6 +32,7 @@ baker = "python3 scripts/malphas_baker.py"
 ctl = "python3 scripts/malphas_ctl.py"
 new-project = "python3 scripts/new_project.py"
 update = "python3 scripts/update.py"
+update-status-charts = "python3 scripts/update_status_charts.py"
 bench-scenes = { cmd = "python3 bench/run_scene_suite.py", depends-on = ["build-shaders", "build-player", "build-pal"] }
 bench-lights = { cmd = "python3 bench/run_lights.py .", depends-on = ["build-shaders", "build-player", "build-pal", "bake-showcase"] }
 bench-gpu = { cmd = "python3 bench/run_gpu_bench.py", depends-on = ["build-shaders", "build-player", "build-pal", "bake-showcase"] }

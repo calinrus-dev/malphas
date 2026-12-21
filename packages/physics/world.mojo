@@ -4,6 +4,8 @@ from std.memory import OpaquePointer
 from std.math import floor
 from std.sys import size_of
 from math.vec import TILE_WIDTH, Vec3f
+from math.xform import Quat
+from .inertia import body_world_aabb_extents, compute_local_inv_inertia, world_inv_inertia_mul
 from .types import (
     BODY_DYNAMIC,
     BODY_FLAG_ALIVE,
@@ -42,6 +44,7 @@ def _round_tile(v: Int) -> Int:
     return v if rem == 0 else v + (TILE_WIDTH - rem)
 
 
+@fieldwise_init
 struct PhysicsWorld(Copyable, Movable):
     """Freestanding 64B-aligned Planar SoA rigid-body simulation world (0 heap allocs per step)."""
 
@@ -83,7 +86,9 @@ struct PhysicsWorld(Copyable, Movable):
     var off_hy: Int
     var off_hz: Int
     var off_inv_mass: Int
-    var off_inv_inertia: Int
+    var off_inv_ix: Int
+    var off_inv_iy: Int
+    var off_inv_iz: Int
     var off_restitution: Int
     var off_friction: Int
     var off_lin_damp: Int
@@ -115,131 +120,9 @@ struct PhysicsWorld(Copyable, Movable):
             0.0, -9.81, 0.0, 2.0, 0.5, 6, 0.0025, 0.0025, 0.45,
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
             PhysicsStats(0, 0, 0, 0, 0, 0),
         )
-
-    def __init__(
-        out self,
-        storage_ptr: Int,
-        storage_bytes: UInt64,
-        capacity: Int,
-        high_water: Int,
-        body_count: Int,
-        free_count: Int,
-        plane_count: Int,
-        contact_cap: Int,
-        hash_node_cap: Int,
-        gravity_x: Float32,
-        gravity_y: Float32,
-        gravity_z: Float32,
-        cell_size: Float32,
-        inv_cell_size: Float32,
-        solver_iterations: Int,
-        sleep_lin_vel2: Float32,
-        sleep_ang_vel2: Float32,
-        sleep_delay_sec: Float32,
-        off_px: Int,
-        off_py: Int,
-        off_pz: Int,
-        off_qx: Int,
-        off_qy: Int,
-        off_qz: Int,
-        off_qw: Int,
-        off_vx: Int,
-        off_vy: Int,
-        off_vz: Int,
-        off_wx: Int,
-        off_wy: Int,
-        off_wz: Int,
-        off_hx: Int,
-        off_hy: Int,
-        off_hz: Int,
-        off_inv_mass: Int,
-        off_inv_inertia: Int,
-        off_restitution: Int,
-        off_friction: Int,
-        off_lin_damp: Int,
-        off_ang_damp: Int,
-        off_sleep_timer: Int,
-        off_min_x: Int,
-        off_min_y: Int,
-        off_min_z: Int,
-        off_max_x: Int,
-        off_max_y: Int,
-        off_max_z: Int,
-        off_flags: Int,
-        off_shape: Int,
-        off_gen: Int,
-        off_entity: Int,
-        off_free_stack: Int,
-        off_planes: Int,
-        off_contacts: Int,
-        off_hash_head: Int,
-        off_hash_next: Int,
-        off_hash_body: Int,
-        off_pair_stamp: Int,
-        stats: PhysicsStats,
-    ):
-        self.storage_ptr = storage_ptr
-        self.storage_bytes = storage_bytes
-        self.capacity = capacity
-        self.high_water = high_water
-        self.body_count = body_count
-        self.free_count = free_count
-        self.plane_count = plane_count
-        self.contact_cap = contact_cap
-        self.hash_node_cap = hash_node_cap
-        self.gravity_x = gravity_x
-        self.gravity_y = gravity_y
-        self.gravity_z = gravity_z
-        self.cell_size = cell_size
-        self.inv_cell_size = inv_cell_size
-        self.solver_iterations = solver_iterations
-        self.sleep_lin_vel2 = sleep_lin_vel2
-        self.sleep_ang_vel2 = sleep_ang_vel2
-        self.sleep_delay_sec = sleep_delay_sec
-        self.off_px = off_px
-        self.off_py = off_py
-        self.off_pz = off_pz
-        self.off_qx = off_qx
-        self.off_qy = off_qy
-        self.off_qz = off_qz
-        self.off_qw = off_qw
-        self.off_vx = off_vx
-        self.off_vy = off_vy
-        self.off_vz = off_vz
-        self.off_wx = off_wx
-        self.off_wy = off_wy
-        self.off_wz = off_wz
-        self.off_hx = off_hx
-        self.off_hy = off_hy
-        self.off_hz = off_hz
-        self.off_inv_mass = off_inv_mass
-        self.off_inv_inertia = off_inv_inertia
-        self.off_restitution = off_restitution
-        self.off_friction = off_friction
-        self.off_lin_damp = off_lin_damp
-        self.off_ang_damp = off_ang_damp
-        self.off_sleep_timer = off_sleep_timer
-        self.off_min_x = off_min_x
-        self.off_min_y = off_min_y
-        self.off_min_z = off_min_z
-        self.off_max_x = off_max_x
-        self.off_max_y = off_max_y
-        self.off_max_z = off_max_z
-        self.off_flags = off_flags
-        self.off_shape = off_shape
-        self.off_gen = off_gen
-        self.off_entity = off_entity
-        self.off_free_stack = off_free_stack
-        self.off_planes = off_planes
-        self.off_contacts = off_contacts
-        self.off_hash_head = off_hash_head
-        self.off_hash_next = off_hash_next
-        self.off_hash_body = off_hash_body
-        self.off_pair_stamp = off_pair_stamp
-        self.stats = stats
 
     def f32_col(self, off: Int) -> Pointer[Float32, MutUntrackedOrigin]:
         return Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=self.storage_ptr + off)
@@ -326,7 +209,7 @@ def physics_world_required_bytes(max_bodies: Int = 16384) -> UInt64:
     var f32_bytes = _align64(cap * 4)
     var u32_bytes = _align64(cap * 4)
     var u64_bytes = _align64(cap * 8)
-    var cur = f32_bytes * 29 + u32_bytes * 5 + u64_bytes
+    var cur = f32_bytes * 31 + u32_bytes * 5 + u64_bytes
     cur += _align64(MAX_PLANE_BODIES * 4)
     cur += _align64(contact_cap * size_of[ContactManifold]())
     cur += _align64(HASH_TABLE_SIZE * 4)
@@ -378,7 +261,9 @@ def physics_world_init_in_buffer(
     world.off_hy = cur; cur += f32_bytes
     world.off_hz = cur; cur += f32_bytes
     world.off_inv_mass = cur; cur += f32_bytes
-    world.off_inv_inertia = cur; cur += f32_bytes
+    world.off_inv_ix = cur; cur += f32_bytes
+    world.off_inv_iy = cur; cur += f32_bytes
+    world.off_inv_iz = cur; cur += f32_bytes
     world.off_restitution = cur; cur += f32_bytes
     world.off_friction = cur; cur += f32_bytes
     world.off_lin_damp = cur; cur += f32_bytes
@@ -460,22 +345,46 @@ def physics_is_alive(world: PhysicsWorld, handle: UInt64) -> Bool:
     return world.u32_col(world.off_gen)[unsafe_offset=idx] == body_handle_gen(handle)
 
 
-def _compute_inv_inertia(shape: UInt32, hx: Float32, hy: Float32, hz: Float32, mass: Float32) -> Float32:
-    if mass <= 1e-6:
-        return 0.0
-    var inertia: Float32
-    if shape == SHAPE_SPHERE:
-        inertia = Float32(0.4) * mass * max(hx * hx, Float32(1e-4))
-    elif shape == SHAPE_CAPSULE:
-        var r2 = max(hx * hx, Float32(1e-4))
-        var h2 = (hy * 2.0) * (hy * 2.0)
-        inertia = mass * (Float32(0.25) * r2 + Float32(0.0833333) * h2)
-    else:
-        var sx = max(hx * 2.0, Float32(0.05))
-        var sy = max(hy * 2.0, Float32(0.05))
-        var sz = max(hz * 2.0, Float32(0.05))
-        inertia = Float32(0.0833333) * mass * (sx * sx + sy * sy + sz * sz) * Float32(0.6666667)
-    return Float32(1.0) / max(inertia, Float32(1e-5))
+@always_inline
+def body_quat(world: PhysicsWorld, idx: Int) -> Quat:
+    return Quat(
+        world.f32_col(world.off_qx)[unsafe_offset=idx],
+        world.f32_col(world.off_qy)[unsafe_offset=idx],
+        world.f32_col(world.off_qz)[unsafe_offset=idx],
+        world.f32_col(world.off_qw)[unsafe_offset=idx],
+    )
+
+
+@always_inline
+def body_inv_inertia(world: PhysicsWorld, idx: Int) -> Vec3f:
+    return Vec3f(
+        world.f32_col(world.off_inv_ix)[unsafe_offset=idx],
+        world.f32_col(world.off_inv_iy)[unsafe_offset=idx],
+        world.f32_col(world.off_inv_iz)[unsafe_offset=idx],
+    )
+
+
+@always_inline
+def _refresh_body_aabb(mut world: PhysicsWorld, idx: Int):
+    var sk = world.u32_col(world.off_shape)[unsafe_offset=idx]
+    if sk == SHAPE_PLANE:
+        return
+    var ext = body_world_aabb_extents(
+        sk,
+        world.f32_col(world.off_hx)[unsafe_offset=idx],
+        world.f32_col(world.off_hy)[unsafe_offset=idx],
+        world.f32_col(world.off_hz)[unsafe_offset=idx],
+        body_quat(world, idx),
+    )
+    var px = world.f32_col(world.off_px)[unsafe_offset=idx]
+    var py = world.f32_col(world.off_py)[unsafe_offset=idx]
+    var pz = world.f32_col(world.off_pz)[unsafe_offset=idx]
+    world.f32_col(world.off_min_x)[unsafe_offset=idx] = px - ext.x
+    world.f32_col(world.off_min_y)[unsafe_offset=idx] = py - ext.y
+    world.f32_col(world.off_min_z)[unsafe_offset=idx] = pz - ext.z
+    world.f32_col(world.off_max_x)[unsafe_offset=idx] = px + ext.x
+    world.f32_col(world.off_max_y)[unsafe_offset=idx] = py + ext.y
+    world.f32_col(world.off_max_z)[unsafe_offset=idx] = pz + ext.z
 
 
 def physics_spawn_body(mut world: PhysicsWorld, desc: BodyDesc) -> UInt64:
@@ -503,12 +412,12 @@ def physics_spawn_body(mut world: PhysicsWorld, desc: BodyDesc) -> UInt64:
 
     var flg: UInt32 = BODY_FLAG_ALIVE
     var inv_m: Float32 = 0.0
-    var inv_i: Float32 = 0.0
+    var inv_i = Vec3f(0.0, 0.0, 0.0)
     if desc.motion_type == BODY_DYNAMIC and desc.shape_kind != SHAPE_PLANE:
         flg |= BODY_FLAG_DYNAMIC | BODY_FLAG_DIRTY_OUT
         var m = max(desc.mass, Float32(1e-4))
         inv_m = Float32(1.0) / m
-        inv_i = _compute_inv_inertia(desc.shape_kind, desc.half_extents.x, desc.half_extents.y, desc.half_extents.z, m)
+        inv_i = compute_local_inv_inertia(desc.shape_kind, desc.half_extents.x, desc.half_extents.y, desc.half_extents.z, m)
     elif desc.motion_type == BODY_KINEMATIC:
         flg |= BODY_FLAG_KINEMATIC
 
@@ -529,7 +438,9 @@ def physics_spawn_body(mut world: PhysicsWorld, desc: BodyDesc) -> UInt64:
     world.f32_col(world.off_hy)[unsafe_offset=idx] = desc.half_extents.y
     world.f32_col(world.off_hz)[unsafe_offset=idx] = desc.half_extents.z
     world.f32_col(world.off_inv_mass)[unsafe_offset=idx] = inv_m
-    world.f32_col(world.off_inv_inertia)[unsafe_offset=idx] = inv_i
+    world.f32_col(world.off_inv_ix)[unsafe_offset=idx] = inv_i.x
+    world.f32_col(world.off_inv_iy)[unsafe_offset=idx] = inv_i.y
+    world.f32_col(world.off_inv_iz)[unsafe_offset=idx] = inv_i.z
     world.f32_col(world.off_restitution)[unsafe_offset=idx] = min(max(desc.restitution, Float32(0.0)), Float32(1.0))
     world.f32_col(world.off_friction)[unsafe_offset=idx] = max(desc.friction, Float32(0.0))
     world.f32_col(world.off_lin_damp)[unsafe_offset=idx] = max(desc.linear_damping, Float32(0.0))
@@ -538,6 +449,7 @@ def physics_spawn_body(mut world: PhysicsWorld, desc: BodyDesc) -> UInt64:
     world.u32_col(world.off_flags)[unsafe_offset=idx] = flg
     world.u32_col(world.off_shape)[unsafe_offset=idx] = desc.shape_kind
     world.u64_col(world.off_entity)[unsafe_offset=idx] = desc.user_entity_id
+    _refresh_body_aabb(world, idx)
 
     if desc.shape_kind == SHAPE_PLANE:
         world.u32_col(world.off_planes)[unsafe_offset=world.plane_count] = UInt32(idx)
@@ -587,6 +499,90 @@ def physics_set_position(mut world: PhysicsWorld, handle: UInt64, pos: Vec3f):
     world.f32_col(world.off_px)[unsafe_offset=idx] = pos.x
     world.f32_col(world.off_py)[unsafe_offset=idx] = pos.y
     world.f32_col(world.off_pz)[unsafe_offset=idx] = pos.z
+    _refresh_body_aabb(world, idx)
+    physics_wake_body(world, handle)
+
+
+def physics_get_orientation(world: PhysicsWorld, handle: UInt64) -> Quat:
+    if not physics_is_alive(world, handle):
+        return Quat.identity()
+    return body_quat(world, body_handle_index(handle))
+
+
+def physics_set_orientation(mut world: PhysicsWorld, handle: UInt64, q: Quat):
+    if not physics_is_alive(world, handle):
+        return
+    var idx = body_handle_index(handle)
+    var qn = q.normalized()
+    world.f32_col(world.off_qx)[unsafe_offset=idx] = qn.x
+    world.f32_col(world.off_qy)[unsafe_offset=idx] = qn.y
+    world.f32_col(world.off_qz)[unsafe_offset=idx] = qn.z
+    world.f32_col(world.off_qw)[unsafe_offset=idx] = qn.w
+    _refresh_body_aabb(world, idx)
+    physics_wake_body(world, handle)
+
+
+def physics_get_angular_velocity(world: PhysicsWorld, handle: UInt64) -> Vec3f:
+    if not physics_is_alive(world, handle):
+        return Vec3f(0.0, 0.0, 0.0)
+    var idx = body_handle_index(handle)
+    return Vec3f(
+        world.f32_col(world.off_wx)[unsafe_offset=idx],
+        world.f32_col(world.off_wy)[unsafe_offset=idx],
+        world.f32_col(world.off_wz)[unsafe_offset=idx],
+    )
+
+
+def physics_set_angular_velocity(mut world: PhysicsWorld, handle: UInt64, ang_vel: Vec3f):
+    if not physics_is_alive(world, handle):
+        return
+    var idx = body_handle_index(handle)
+    world.f32_col(world.off_wx)[unsafe_offset=idx] = ang_vel.x
+    world.f32_col(world.off_wy)[unsafe_offset=idx] = ang_vel.y
+    world.f32_col(world.off_wz)[unsafe_offset=idx] = ang_vel.z
+    physics_wake_body(world, handle)
+
+
+def physics_apply_angular_impulse(mut world: PhysicsWorld, handle: UInt64, ang_impulse: Vec3f):
+    if not physics_is_alive(world, handle):
+        return
+    var idx = body_handle_index(handle)
+    var inv_i = body_inv_inertia(world, idx)
+    if inv_i.x <= Float32(0.0) and inv_i.y <= Float32(0.0) and inv_i.z <= Float32(0.0):
+        return
+    var dw = world_inv_inertia_mul(body_quat(world, idx), inv_i, ang_impulse)
+    world.f32_col(world.off_wx)[unsafe_offset=idx] += dw.x
+    world.f32_col(world.off_wy)[unsafe_offset=idx] += dw.y
+    world.f32_col(world.off_wz)[unsafe_offset=idx] += dw.z
+    physics_wake_body(world, handle)
+
+
+def physics_apply_impulse_at_point(
+    mut world: PhysicsWorld,
+    handle: UInt64,
+    impulse: Vec3f,
+    world_point: Vec3f,
+):
+    if not physics_is_alive(world, handle):
+        return
+    var idx = body_handle_index(handle)
+    var im = world.f32_col(world.off_inv_mass)[unsafe_offset=idx]
+    if im <= Float32(0.0):
+        return
+    world.f32_col(world.off_vx)[unsafe_offset=idx] += impulse.x * im
+    world.f32_col(world.off_vy)[unsafe_offset=idx] += impulse.y * im
+    world.f32_col(world.off_vz)[unsafe_offset=idx] += impulse.z * im
+    var pos = Vec3f(
+        world.f32_col(world.off_px)[unsafe_offset=idx],
+        world.f32_col(world.off_py)[unsafe_offset=idx],
+        world.f32_col(world.off_pz)[unsafe_offset=idx],
+    )
+    var r = world_point - pos
+    var torque_imp = r.cross(impulse)
+    var dw = world_inv_inertia_mul(body_quat(world, idx), body_inv_inertia(world, idx), torque_imp)
+    world.f32_col(world.off_wx)[unsafe_offset=idx] += dw.x
+    world.f32_col(world.off_wy)[unsafe_offset=idx] += dw.y
+    world.f32_col(world.off_wz)[unsafe_offset=idx] += dw.z
     physics_wake_body(world, handle)
 
 

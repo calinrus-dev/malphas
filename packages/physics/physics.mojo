@@ -33,6 +33,12 @@ from .types import (
     body_handle_gen,
     verify_physics_layouts,
 )
+from .inertia import (
+    body_world_aabb_extents,
+    compute_local_inv_inertia,
+    integrate_quat,
+    world_inv_inertia_mul,
+)
 from .world import (
     PhysicsWorld,
     physics_world_required_bytes,
@@ -49,6 +55,12 @@ from .world import (
     physics_apply_impulse,
     physics_get_position,
     physics_get_velocity,
+    physics_get_orientation,
+    physics_set_orientation,
+    physics_get_angular_velocity,
+    physics_set_angular_velocity,
+    physics_apply_angular_impulse,
+    physics_apply_impulse_at_point,
     physics_is_sleeping,
     physics_sync_from_soa,
     physics_sync_to_soa,

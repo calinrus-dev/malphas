@@ -2,7 +2,9 @@
 
 from std.math import sqrt
 from math.vec import Vec3f
+from math.xform import Quat
 from .types import SHAPE_BOX, SHAPE_CAPSULE, SHAPE_PLANE, SHAPE_SPHERE
+from .inertia import is_identity_quat
 
 
 @always_inline
@@ -397,3 +399,211 @@ def sphere_overlaps_shape(
     var dy = max(abs(center.y - bp.y) - hy, Float32(0.0))
     var dz = max(abs(center.z - bp.z) - hz, Float32(0.0))
     return dx * dx + dy * dy + dz * dz <= radius * radius
+
+
+def sphere_overlaps_oriented_shape(
+    center: Vec3f,
+    radius: Float32,
+    shape_kind: UInt32,
+    bp: Vec3f,
+    q: Quat,
+    hx: Float32,
+    hy: Float32,
+    hz: Float32,
+) -> Bool:
+    """Exact narrowphase overlap between query sphere and oriented Sphere/Capsule/OBB body."""
+    if shape_kind == SHAPE_PLANE:
+        return False
+    if shape_kind == SHAPE_SPHERE or is_identity_quat(q):
+        return sphere_overlaps_shape(center, radius, shape_kind, bp, hx, hy, hz)
+    var local_c = q.conjugate().rotate_vec3(center - bp)
+    return sphere_overlaps_shape(local_c, radius, shape_kind, Vec3f(0.0, 0.0, 0.0), hx, hy, hz)
+
+
+def ray_vs_oriented_box(
+    origin: Vec3f,
+    delta: Vec3f,
+    max_t: Float32,
+    bp: Vec3f,
+    q: Quat,
+    hx: Float32,
+    hy: Float32,
+    hz: Float32,
+    allow_inside: Bool,
+    mut out_t: Float32,
+    mut out_n: Vec3f,
+) -> Bool:
+    """Exact ray/segment intersection against oriented bounding box (fast-path when q is identity)."""
+    if is_identity_quat(q):
+        return ray_vs_aabb(
+            origin,
+            delta,
+            max_t,
+            Vec3f(bp.x - hx, bp.y - hy, bp.z - hz),
+            Vec3f(bp.x + hx, bp.y + hy, bp.z + hz),
+            allow_inside,
+            out_t,
+            out_n,
+        )
+    var qi = q.conjugate()
+    var lo_o = qi.rotate_vec3(origin - bp)
+    var lo_d = qi.rotate_vec3(delta)
+    var n_loc = Vec3f(0.0, 1.0, 0.0)
+    if not ray_vs_aabb(
+        lo_o,
+        lo_d,
+        max_t,
+        Vec3f(-hx, -hy, -hz),
+        Vec3f(hx, hy, hz),
+        allow_inside,
+        out_t,
+        n_loc,
+    ):
+        return False
+    out_n = q.rotate_vec3(n_loc)
+    return True
+
+
+def ray_vs_oriented_capsule(
+    origin: Vec3f,
+    delta: Vec3f,
+    max_t: Float32,
+    bp: Vec3f,
+    q: Quat,
+    radius: Float32,
+    half_h: Float32,
+    allow_inside: Bool,
+    mut out_t: Float32,
+    mut out_n: Vec3f,
+) -> Bool:
+    """Exact ray/segment intersection against oriented capsule (fast-path when q is identity)."""
+    if is_identity_quat(q):
+        return ray_vs_vertical_capsule(origin, delta, max_t, bp, radius, half_h, allow_inside, out_t, out_n)
+    var qi = q.conjugate()
+    var lo_o = qi.rotate_vec3(origin - bp)
+    var lo_d = qi.rotate_vec3(delta)
+    var n_loc = Vec3f(0.0, 1.0, 0.0)
+    if not ray_vs_vertical_capsule(
+        lo_o, lo_d, max_t, Vec3f(0.0, 0.0, 0.0), radius, half_h, allow_inside, out_t, n_loc
+    ):
+        return False
+    out_n = q.rotate_vec3(n_loc)
+    return True
+
+
+def ray_vs_rounded_obb(
+    origin: Vec3f,
+    delta: Vec3f,
+    max_t: Float32,
+    bp: Vec3f,
+    q: Quat,
+    hx: Float32,
+    hy: Float32,
+    hz: Float32,
+    radius: Float32,
+    allow_inside: Bool,
+    mut out_t: Float32,
+    mut out_n: Vec3f,
+) -> Bool:
+    """Exact ray/segment intersection against Minkowski sum of OBB and sphere(radius)."""
+    if is_identity_quat(q):
+        return ray_vs_rounded_box(origin, delta, max_t, bp, hx, hy, hz, radius, allow_inside, out_t, out_n)
+    var qi = q.conjugate()
+    var lo_o = qi.rotate_vec3(origin - bp)
+    var lo_d = qi.rotate_vec3(delta)
+    var n_loc = Vec3f(0.0, 1.0, 0.0)
+    if not ray_vs_rounded_box(
+        lo_o, lo_d, max_t, Vec3f(0.0, 0.0, 0.0), hx, hy, hz, radius, allow_inside, out_t, n_loc
+    ):
+        return False
+    out_n = q.rotate_vec3(n_loc)
+    return True
+
+
+def closest_points_segments(
+    p1: Vec3f,
+    q1: Vec3f,
+    p2: Vec3f,
+    q2: Vec3f,
+) -> Tuple[Vec3f, Vec3f]:
+    """Exact closest points (c1, c2) between two 3D line segments [p1, q1] and [p2, q2]."""
+    var d1 = q1 - p1
+    var d2 = q2 - p2
+    var r = p1 - p2
+    var a = d1.dot(d1)
+    var e = d2.dot(d2)
+    var f = d2.dot(r)
+    var s: Float32 = 0.0
+    var t: Float32 = 0.0
+    if a <= Float32(1e-12) and e <= Float32(1e-12):
+        return p1, p2
+    if a <= Float32(1e-12):
+        t = min(max(f / e, Float32(0.0)), Float32(1.0))
+    else:
+        var c = d1.dot(r)
+        if e <= Float32(1e-12):
+            s = min(max(-c / a, Float32(0.0)), Float32(1.0))
+        else:
+            var b = d1.dot(d2)
+            var denom = a * e - b * b
+            if denom > Float32(1e-12):
+                s = min(max((b * f - c * e) / denom, Float32(0.0)), Float32(1.0))
+            else:
+                s = Float32(0.0)
+            t = (b * s + f) / e
+            if t < Float32(0.0):
+                t = Float32(0.0)
+                s = min(max(-c / a, Float32(0.0)), Float32(1.0))
+            elif t > Float32(1.0):
+                t = Float32(1.0)
+                s = min(max((b - c) / a, Float32(0.0)), Float32(1.0))
+    return p1 + d1 * s, p2 + d2 * t
+
+
+def sphere_vs_obb_contact(
+    sp: Vec3f,
+    sr: Float32,
+    bp: Vec3f,
+    bq: Quat,
+    ex: Float32,
+    ey: Float32,
+    ez: Float32,
+    mut out_s2b: Vec3f,
+    mut out_pen: Float32,
+    mut out_cp: Vec3f,
+) -> Bool:
+    """Exact narrowphase Sphere-vs-OBB contact returning normal (sphere->box), penetration, and world contact point."""
+    var id_q = is_identity_quat(bq)
+    var local = (sp - bp) if id_q else bq.conjugate().rotate_vec3(sp - bp)
+    var clx = min(max(local.x, -ex), ex)
+    var cly = min(max(local.y, -ey), ey)
+    var clz = min(max(local.z, -ez), ez)
+    var dx = local.x - clx
+    var dy = local.y - cly
+    var dz = local.z - clz
+    var d2 = dx * dx + dy * dy + dz * dz
+    if d2 >= sr * sr:
+        return False
+    var s2b_loc: Vec3f
+    if d2 > Float32(1e-10):
+        var d = sqrt(d2)
+        var inv_d = Float32(1.0) / d
+        s2b_loc = Vec3f(-dx * inv_d, -dy * inv_d, -dz * inv_d)
+        out_pen = sr - d
+    else:
+        var ox = ex - abs(local.x)
+        var oy = ey - abs(local.y)
+        var oz = ez - abs(local.z)
+        if ox <= oy and ox <= oz:
+            s2b_loc = Vec3f(Float32(-1.0) if local.x >= 0.0 else Float32(1.0), 0.0, 0.0)
+            out_pen = ox + sr
+        elif oy <= oz:
+            s2b_loc = Vec3f(0.0, Float32(-1.0) if local.y >= 0.0 else Float32(1.0), 0.0)
+            out_pen = oy + sr
+        else:
+            s2b_loc = Vec3f(0.0, 0.0, Float32(-1.0) if local.z >= 0.0 else Float32(1.0))
+            out_pen = oz + sr
+    var cl = Vec3f(clx, cly, clz)
+    out_s2b = s2b_loc if id_q else bq.rotate_vec3(s2b_loc)
+    out_cp = (bp + cl) if id_q else (bp + bq.rotate_vec3(cl))
+    return True

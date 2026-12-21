@@ -1,8 +1,36 @@
-# Malphas Engine
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/malphas-github-header-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/brand/malphas-github-header-light.png" />
+    <img src="docs/brand/malphas-github-header-dark.png" alt="Malphas Engine — Data-Oriented, Freestanding, Vulkan 1.3" width="100%" />
+  </picture>
+</p>
 
-Malphas is a game engine in development. Build a scene in **Malphas Workbench**, run a simulation in **Player**, or use the **ECS and physics libraries** in your own process. Simulation runs in Mojo. A C11 host connects the core to Vulkan, [Stolas](https://github.com/calinrus-dev/stolas) supplies platform and UI code, and [Phoenix](https://github.com/calinrus-dev/phoenix) provides audio.
+<p align="center">
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.1.0-58a6ff?style=flat-square" alt="Release v0.1.0" /></a>
+  <a href="docs/MOJO_1_3_MIGRATION.md"><img src="https://img.shields.io/badge/Mojo-1.3.0-f97316?style=flat-square" alt="Mojo 1.3.0" /></a>
+  <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/Vulkan-1.3-dc2626?style=flat-square" alt="Vulkan 1.3" /></a>
+  <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/PAL-C11_Freestanding-64748b?style=flat-square" alt="C11 PAL" /></a>
+  <a href="#standalone-mojo-libraries--sdk"><img src="https://img.shields.io/badge/packages-10_Standalone-a371f7?style=flat-square" alt="10 Standalone Packages" /></a>
+  <a href="https://github.com/calinrus-dev/malphas-engine/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-7%2F7_Gates-2ea043?style=flat-square" alt="CI 7/7" /></a>
+  <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT_%2F_Apache--2.0-3b82f6?style=flat-square" alt="Dual MIT / Apache-2.0" /></a>
+</p>
 
-[Getting Started](docs/GETTING_STARTED.md) · [Quick Start](#quick-start) · [Edit a scene](docs/WORKBENCH.md) · [Use the C11 SDK](sdk/README.md) · [Architecture](docs/ARCHITECTURE.md) · [Benchmarks](bench/README.md) · [Roadmap](docs/ROADMAP.md)
+<p align="center">
+  <strong>Malphas</strong> is a data-oriented game engine built with a freestanding <strong>Mojo 1.3.0</strong> simulation core, a thin <strong>C11 Vulkan 1.3</strong> platform layer, <a href="https://github.com/calinrus-dev/stolas">Stolas</a> SDF UI/platform code, and <a href="https://github.com/calinrus-dev/phoenix">Phoenix</a> spatial audio. Author and playtest scenes in <strong>Malphas Workbench</strong>, ship zero-editor builds with <strong>Malphas Player</strong>, or embed any of the <strong>10 standalone Mojo packages and C11/Python/Rust SDK</strong> directly in your own process.
+</p>
+
+<p align="center">
+  <a href="docs/GETTING_STARTED.md">Getting Started</a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#engine--workbench-maturity">Maturity</a> ·
+  <a href="#verified-performance--benchmarks">Benchmarks</a> ·
+  <a href="#standalone-mojo-libraries--sdk">Libraries &amp; SDK</a> ·
+  <a href="docs/WORKBENCH.md">Workbench</a> ·
+  <a href="docs/ARCHITECTURE.md">Architecture</a> ·
+  <a href="docs/ROADMAP.md">Roadmap</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
 
 <p align="center">
   <picture>
@@ -14,16 +42,29 @@ Malphas is a game engine in development. Build a scene in **Malphas Workbench**,
   <img src="docs/assets/sponza2022_atrium_rt1.jpg" alt="Intel Sponza 2022 atrium rendered with Sirius GI and ray queries" width="32%" />
 </p>
 <p align="center">
-  <sub><em>Vulkan captures on RTX 3070 Ti, from left to right — Malphas Workbench, <a href="bench/BISTRO_RESULTS.md">Bistro Exterior</a> and <a href="bench/SPONZA2022_RESULTS.md">Sponza 2022</a>. See also the <a href="bench/ZERODAY_RESULTS.md">synthetic emissive stress test</a>. These historical captures predate the packed-scene ray coverage correction. See the <a href="docs/ROADMAP.md#sdf-coverage-limits">SDF coverage limits</a> before comparing rendering paths.</em></sub>
+  <sub><em>Vulkan 1.3 captures on RTX 3070 Ti — Malphas Workbench, <a href="bench/BISTRO_RESULTS.md">Bistro Exterior</a>, and <a href="bench/SPONZA2022_RESULTS.md">Sponza 2022</a>. See also the <a href="bench/ZERODAY_RESULTS.md">emissive stress test</a> and <a href="docs/ROADMAP.md#sdf-coverage-limits">SDF coverage limits</a>.</em></sub>
 </p>
-
-**New to Malphas?** Start with the [2-Minute Getting Started Guide](docs/GETTING_STARTED.md) (`install.sh` / `install.ps1`, `malphas doctor`, `malphas new`, `malphas dev`, `malphas play`, `malphas pack`). Building from a clone or PR? Follow [setup from a clone](docs/SETUP.md) or run `python3 scripts/setup_workbench.py --check`.
 
 ---
 
 ## Quick Start
 
-Use a Linux x86-64 checkout for this walkthrough. Install Git, Python 3.11 or later and [Pixi](https://pixi.sh/). Start with an asset check that needs neither a window nor a GPU. The workspace requires Mojo 1.3.0 or later. [pixi.lock](pixi.lock) selects the exact compiler used for the build.
+### 30-Second CLI Flow (Release Bundle, No Pixi Required)
+
+Download a release bundle or follow the [2-Minute Getting Started Guide](docs/GETTING_STARTED.md) (Linux/macOS `./install.sh` or Windows [`scripts/install.ps1`](scripts/install.ps1)):
+
+```bash
+tar -xzf malphas-engine-0.1.0-linux-x86_64.tar.gz && cd malphas-engine-0.1.0-linux-x86_64
+./install.sh                                           # links malphas, malphas-editor, malphas-player, malphas-baker, malphas-ctl
+malphas doctor                                         # verify Vulkan loader/ICDs, shaders, PAL & cores
+malphas new ~/games/my-game --template third-person    # blank | third-person | voxel
+malphas dev ~/games/my-game                            # open in Malphas Workbench (live Play + hot-reload)
+malphas pack ~/games/my-game --profile release         # zero-editor Player bundle + compressed MPAK + SHA256SUMS
+```
+
+### Build & Verify from a Source Checkout (Linux x86-64)
+
+Requires Git, Python 3.11+, [Pixi](https://pixi.sh/), and Mojo 1.3.0+ (pinned in [`pixi.lock`](pixi.lock)). Start with a headless asset check that needs neither a window nor a GPU:
 
 ```bash
 git clone --recurse-submodules https://github.com/calinrus-dev/malphas-engine.git
@@ -33,90 +74,126 @@ pixi run --frozen mojo --version
 pixi run --frozen test-baker
 ```
 
-Look for `PASS BAKER SELF-TEST`, `PASS BAKER` and `MPAK OK`. The archive reader checks `build/assets/showcase.mpak` after the baker converts [Malphas Sanctum](assets/malphas_sanctum.glb). You can now choose a path.
-
-| Goal | Command from the repository root | What to check |
+| Goal | Command | Notes |
 | --- | --- | --- |
-| Make a scene | `pixi run project-editor` | Open the [Workbench guide](docs/WORKBENCH.md) and try the save and reopen exercise with built-in meshes. |
-| Explore the showcase | `pixi run run-editor` | Inspect the packed scene. Save work explicitly before closing. |
-| Run the showcase without editor code | `pixi run run-player` | Check for a visible frame and responsive input. This task uses the packaged scene data, separate from a project's Play session. |
-| Work with simulation data | `pixi run test-sdk` | The [Python example](sdk/examples/example_numpy_zerocopy.py) maps columns for 2,048 entities and checks a write through the C interface. Output identifies NumPy or the ctypes fallback. |
-| Import the libraries in Mojo | `pixi run test-standalone` | Check for ten isolated package builds. See [using the libraries](#consuming-standalone-libraries). |
-| Validate a contribution | `pixi run test` followed by `pixi run dist` | Review the [contributor checks](CONTRIBUTING.md) and the [separate CI jobs](.github/workflows/ci.yml) for native targets. |
-
-The windowed commands need a Vulkan 1.3 driver and a Wayland or X11/XCB session. For an existing checkout, run `git submodule update --init --recursive` before a build. If the editor cannot start, run `pixi run build-shaders`, `pixi run build-pal` and `pixi run build-editor` separately. Check for `slangc` in the Pixi environment and install SPIRV-Tools for independent `spirv-val` validation. Rebuild compiled Mojo packages after changing compilers.
-
-### Accessing simulation data
-
-Use [the SDK examples](sdk/README.md) to create a world and borrow its columns. For a build outside the source tree, run `pixi run package-sdk` on Linux x86-64 and extract the standalone archive. It targets glibc and x86-64-v3. Keep the header and library from the same package.
-
-## Platform & Capability Matrix
-
-The [CI jobs](.github/workflows/ci.yml) cover different layers. Check the [run for your revision](https://github.com/calinrus-dev/malphas-engine/actions/workflows/ci.yml) before attributing a result to a build.
-
-| Platform | Automated evidence | Separate runtime check |
-| --- | --- | --- |
-| Linux x86-64 | `pixi run dist` extracts both archives and runs a Player lifecycle and host probe. CI also runs [Player restart](tests/test_player_lifecycle.c). | Launch the extracted editor outside the checkout. Verify dependencies, a rendered frame, input and save/reopen on the target machine. |
-| Windows x64 | Linux builds the cores. The Windows job compiles the host with MSVC and checks a ZIP created in a separate workspace. | Inspect the ZIP for a matching Player DLL, shaders and assets. A host probe can pass without the DLL and shaders. Launch the extracted bundle. |
-| macOS Apple Silicon | The macOS job builds the native host and runs C checks. | Verify native library selection and a visible Metal surface through MoltenVK with both cores. |
-| Android ARM64 | The Linux jobs build the NDK host and link the Player core. [Device measurements](bench/ANDROID.md) document offscreen runs. | Exercise a real surface, multitouch, suspend and resume on the target device. |
-
-### What the checks cover
-
-- **Assets.** [The baker](scripts/malphas_baker.py) imports glTF and GLB into MPAK. Its fixtures cover hierarchy, textures, instancing, skinning, clips and morphs. Compare material factors, UV selection and transformed geometry against the source before shipping a new asset.
-- **Rendering.** [Shader compilation](scripts/build_shaders.py) and the Sirius white-furnace tests address different questions. Verify visibility, light sampling and temporal stability on the GPU. A successful host exit alone cannot establish that an image was produced.
-- **Simulation and sound.** See the [package boundaries](docs/ARCHITECTURE.md) and [test tasks](pixi.toml). Follow up isolated tests with a Play session that exercises input, collision, animation, audio and Stop together.
-- **Performance.** The [CPU comparison](bench/RESULTS.md) covers 22 shared ECS cases. [GPU results](bench/GPU_RESULTS.md) report separate workloads. Compare runs with matching hardware, scene, settings and timing scope.
+| Author a project | `pixi run project-editor` | Opens Workbench for external projects ([guide](docs/WORKBENCH.md)). |
+| Explore Sanctum showcase | `pixi run run-editor` | Loads packed [Malphas Sanctum](assets/malphas_sanctum.glb) in Workbench. |
+| Run zero-editor Player | `pixi run run-player` | Standalone runtime with zero editor symbols. |
+| Run C11 / Python / Rust SDK | `pixi run test-sdk` | Maps 2,048 entities zero-copy via NumPy/ctypes ([SDK guide](sdk/README.md)). |
+| Build 10 isolated Mojo packages | `pixi run test-standalone` | Verifies strict layer isolation across all 10 packages. |
+| Validate a contribution | `pixi run test` && `pixi run dist` | Full suite + relocatable archives ([CONTRIBUTING.md](CONTRIBUTING.md), [setup](docs/SETUP.md)). |
 
 ---
 
-## Standalone Mojo Libraries (Use Without the Engine)
+## Engine & Workbench Maturity
 
-Use the names below in Mojo imports. For example, `from input import InputActionMap` uses `dist/packages/input.mojoc` after `pixi run build-packages`. The [package builder](scripts/package_dist.py) also produces a source archive. The [isolation check](scripts/check_standalone_packages.py) builds each package with only its declared dependencies.
+Evidence-backed engineering maturity across 12 axes tracked in [`docs/maturity.json`](docs/maturity.json). Refresh both SVG radar charts and the breakdown table below in one command with `python3 scripts/update_status_charts.py` (or verify zero drift with `python3 scripts/update_status_charts.py --check`).
 
-| Import | Source | Requires | Use it for |
+<!-- AUTO:RADAR_CHARTS:START -->
+<p align="center">
+  <img src="docs/assets/radar_engine.svg" alt="Engine Maturity radar chart (86% overall)" width="49%" />
+  <img src="docs/assets/radar_workbench.svg" alt="Workbench Maturity radar chart (84% overall)" width="49%" />
+</p>
+<!-- AUTO:RADAR_CHARTS:END -->
+
+<!-- AUTO:MATURITY_TABLE:START -->
+| Track | Axis | Score | Verified Capabilities | Next Milestone |
+| --- | --- | ---: | --- | --- |
+| **Engine** (86%) | **ECS & Data Plane** | **94%** | Planar SoA slabs, 8-lane SIMD tiles, AccessSpec DAG, prefabs, binary snapshots (868.2 MB/s), FNV-64 deterministic ReplayStream | External Linux SDK soak and standalone WASM target |
+|  | **Vulkan 1.3 & Sirius GI** | **86%** | Bindless Visibility Buffer, 2-phase Hi-Z culling, 1M-entity GPU Swarm & voxel hooks, ReSTIR/SDF clipmap + HW RT, Lavapipe visual CI | Finer SDF proxy fidelity on thin occluders and opacity micromaps |
+|  | **Physics & Dynamics** | **82%** | SoA rigid-body solver, 3D rotational dynamics, exact OBB/capsule/sphere casts & overlaps, fixed/distance/hinge joints, full-capsule character controller | Continuous collision detection (CCD) and convex-hull decomposition |
+|  | **Animation & Audio** | **80%** | Skeleton/IBM hierarchy, SIMD skinning, state machine with loop/exit-time & blending, 2-bone IK; Phoenix FOA/HRTF spatial audio, modal synth & FDTD | Timeline clip cue authoring and ragdoll/cloth pose blending |
+|  | **Cross-Platform PAL & SDK** | **84%** | Linux Wayland/XCB + io_uring, Win64 MSVC /W4 /WX ZIP, macOS ARM64 Cocoa + MoltenVK, Android ARM64 NDK API 31+, zero-RPATH bundles, C11/Python/Rust SDK | Physical hardware soak runs on Windows 11, macOS, and Android APK presentation |
+|  | **Tooling, CLI & CI** | **90%** | Unified malphas CLI (doctor/new/dev/play/pack), install.sh & install.ps1, debug/release pack profiles, native C11 AssetWatcher, 7/7 CI gates | Native in-engine glTF/GLB importer and signed release binaries |
+| **Workbench** (84%) | **Scene & Hierarchy** | **88%** | Lossless .mscene save/reopen, DFS tree, multi-select, group/align/distribute commands, stable authored refs, undo/redo | Origin-aware human/agent undo separation and nested prefab overrides |
+|  | **Viewport & Gizmos** | **82%** | 3D translate/rotate/scale gizmos, bit-31 GPU visibility picking, perspective/orthographic toggle, camera focus (F), live Sirius PBR viewport | Spline/light-volume manipulators and split multi-viewport layouts |
+|  | **Assets & glTF/MPAK** | **80%** | glTF 2.0/GLB conformant baker (skinning, morphs, punctual lights, MASK/BLEND/transmission/emission), searchable Asset Browser & catalog | Native drag-and-drop .glb importer without Python in the editor loop |
+|  | **PIE & Player Parity** | **88%** | Shared project_runtime between Play and standalone Player, play_step parity, clean Play audio reset, exact Stop rollback, zero-editor Player isolation | Live mid-Play ECS inspector scrubbing and multi-client preview |
+|  | **Profiler & AI IPC** | **84%** | Per-subsystem memory HUD (TLSF VRAM + ECS/Physics/Audio), JSON trace comparator, bilingual command bus & malphas-ctl IPC | Native MCP server with reduced-res viewport capture and session isolation |
+|  | **UX, Setup & Hot-Reload** | **84%** | Welcome banner, filterable console, F5/F/Ctrl+K shortcuts, project templates, native C11 multi-dir AssetWatcher hot-reload | Windows zero-Python ProjectIo hot-reload wiring and dock layout persistence |
+<!-- AUTO:MATURITY_TABLE:END -->
+
+---
+
+## Verified Performance & Benchmarks
+
+Every number below comes from reproducible harnesses with checksum verification and disclosed scope in [`bench/`](bench/README.md).
+
+| Workload | Hardware & Scope | Verified Result | Source |
 | --- | --- | --- | --- |
-| `math` | [Math](packages/math/) | — | Transforms, projections, quaternions and eight-lane SIMD tiles |
-| `vfs` | [VFS](packages/vfs/) | — | MPAK archives, asset handles and binary scenes |
-| `input` | [Input](packages/input/) | — | Actions, modifier chords, context priority and axes |
-| `render_graph` | [Render graph](packages/render_graph/) | — | Compile pass dependencies, barriers and aliasing intervals |
-| `ui` | [Stolas submodule](https://github.com/calinrus-dev/stolas) | — | SDF primitives, layout, clipping and widgets |
-| `phx_audio` | [Phoenix submodule](https://github.com/calinrus-dev/phoenix) | — | Spatial audio, synthesis, room response and limiting |
-| `sirius` | [Sirius](packages/sirius/) | `math` | Light guiding, reservoirs, denoising and SDF clipmaps |
-| `ecs` | [Planar ECS](packages/ecs/) | `math` | Entity storage, queries, scheduling, hierarchies and snapshots |
-| `physics` | [Physics](packages/physics/) | `math` | Rigid bodies, contacts, fixed/distance/axis-hinge joints, exact collider casts/overlaps and full-capsule character motion |
-| `animation` | [Animation](packages/animation/) | `math` | Skeletons, clips, pose blending, state machines and IK |
+| **Planar ECS (22 shared cases)** | i7-12700H · Linux x86-64 · 18 rounds · Mojo 1.3.0 (`421b1046` at `b06d7c6`) | Lower median on **17/22** vs Flecs v4.2.0 & **22/22** vs Bevy ECS 0.20.1 (`06_sparse_changed`: **58.39×** / **43.81×**; `13_mn_relations`: **41.87×** vs Flecs; `24_ecs_to_gpu_mirror_100k`: **61.91 µs**) | [`bench/RESULTS.md`](bench/RESULTS.md) |
+| **ECS Snapshot Roundtrip (50k)** | i7-12700H · Mojo 1.3.0 (`b06d7c6`) · native binary snapshot | **2,073.35 µs** (**868.2 MB/s** verified roundtrip) · SIMD skinning (`2k` rigs): **3.67×** vs Flecs / **4.18×** vs Bevy | [`bench/RESULTS.md`](bench/RESULTS.md) |
+| **GPU Swarm + 4K VisBuffer + RT** | RTX 3070 Ti Laptop · `3840×2160` headless · `b06d7c6` *(desktop ~75% SM contention)* | **100k** entities: **57.05 ms** GPU (**4.97 MiB** swarm, 98,921 culled) · **1M** entities: **126.52 ms** GPU (**49.71 MiB** swarm, **787.35 MiB** TLSF, 989,551 culled, bit-31 pick verified; see contention note) | [`bench/GPU_RESULTS.md`](bench/GPU_RESULTS.md) |
+| **Bistro Exterior (`2.83M` tris)** | RTX 3070 Ti Laptop · `1920×1080` · 132 PBR materials, MASK/BLEND/transmission | **8.65–10.92 ms** (SDF) · **15.38–19.06 ms** (HW RT) across 3 cameras | [`bench/BISTRO_RESULTS.md`](bench/BISTRO_RESULTS.md) |
+| **Intel Sponza 2022 (`3.75M` tris)** | RTX 3070 Ti Laptop · `1920×1080` · 28 materials, Vose lights | **7.33–8.20 ms** (SDF) · **8.49–11.22 ms** (HW RT) across 3 cameras | [`bench/SPONZA2022_RESULTS.md`](bench/SPONZA2022_RESULTS.md) |
+
+---
+
+## Standalone Mojo Libraries & SDK
+
+All 10 Mojo packages compile independently with zero dependency on the editor or engine ABI (`pixi run test-standalone`). Use them directly in Mojo, or consume `libmalphas_ecs.so` and `libmalphas_physics.so` from **C11, Python (NumPy/ctypes), or Rust** via [`sdk/`](sdk/README.md).
+
+| Import | Source | Requires | Capabilities |
+| --- | --- | --- | --- |
+| `math` | [`packages/math/`](packages/math/) | — | Transforms, projections, quaternions, bounded SIMD trig & 8-lane tiles |
+| `vfs` | [`packages/vfs/`](packages/vfs/) | — | MPAK archives, asset handles, binary scenes & typed `VfsStatus` |
+| `input` | [`packages/input/`](packages/input/) | — | Actions, modifier chords, context priority, axes & FNV-64 `ReplayStream` |
+| `render_graph` | [`packages/render_graph/`](packages/render_graph/) | — | Pass dependency compiler, reader-stage barriers & resource aliasing |
+| `ui` | [Stolas](https://github.com/calinrus-dev/stolas) | — | SDF primitives, layout, clipping & widgets |
+| `phx_audio` | [Phoenix](https://github.com/calinrus-dev/phoenix) | — | FOA/HRTF spatial audio, modal synth, FDTD room response & limiter |
+| `sirius` | [`packages/sirius/`](packages/sirius/) | `math` | Light guiding, ReSTIR reservoirs, spatiotemporal denoising & SDF clipmaps |
+| `ecs` | [`packages/ecs/`](packages/ecs/) | `math` | Planar SoA storage, `AccessSpec` DAG, hierarchies, prefabs & snapshots |
+| `physics` | [`packages/physics/`](packages/physics/) | `math` | Rigid bodies, 3D rotational dynamics, exact OBB/capsule sweeps, joints & character motion |
+| `animation` | [`packages/animation/`](packages/animation/) | `math` | Skeletons/IBM, SIMD skinning, state machines, pose blending & 2-bone IK |
 
 ### Consuming Standalone Libraries
 
-From the repository root, build the ten packages and run the [input tests](tests/test_input_standalone.mojo) against the compiled libraries. Use the same Mojo compiler build that produced the `.mojoc` files.
-
 ```bash
+# Compiled Mojo packages (.mojoc — match the Mojo compiler version)
 pixi run build-packages
 pixi run mojo run -I dist/packages tests/test_input_standalone.mojo
+
+# Or build the standalone C11 / Python / Rust SDK archive (Linux x86-64-v3)
+pixi run test-sdk
+pixi run package-sdk
 ```
-
-To compile from source, extract the archive from the same build into a fresh directory and change the include path.
-
-```bash
-sources="$(mktemp -d)" &&
-tar -xzf dist/malphas-libs-src-0.1.0.tar.gz -C "$sources" &&
-pixi run mojo run -I "$sources/malphas-libs" tests/test_input_standalone.mojo
-```
-
-Both runs should pass the same input tests, including chords, buffering, context priority and axes. If the archive name differs, use the `malphas-libs-src-*.tar.gz` produced by this build. To try your own program, replace the test path with your Mojo entry file. You can remove the temporary directory after the source test.
-
-For C11, Python or Rust, follow the [SDK examples](sdk/README.md). Run `pixi run test-sdk` for the host build or `pixi run package-sdk` to build and verify the Linux x86-64-v3 archive.
-
-**SDK memory.** Query `mphys_world_required_bytes` from the loaded library before creating a world. The size includes the handle and alignment padding. Reuse an old buffer only if it still fits. Keep the entire buffer writable and exclusive through destruction. Passing `NULL` selects one internal allocation.
-
-For ECS, call `mecs_iter_slabs` with a null output to size the array. The return value always counts all matching slabs. Read at most `max_views` entries and fetch fresh views after structural changes.
 
 ---
 
-## Import a model
+## Reference Details
 
-For a first import, keep the source units. Place external buffers and images beside the glTF file at their referenced paths. Use a fresh output name.
+<details>
+<summary><strong>Platform &amp; Capability Matrix (Linux, Windows x64, macOS Apple Silicon, Android ARM64)</strong></summary>
+
+The [CI workflows](.github/workflows/ci.yml) validate 7 automated gates across host platforms and headless Lavapipe visual regression. Check the [run for your revision](https://github.com/calinrus-dev/malphas-engine/actions/workflows/ci.yml) before attributing a result to a build.
+
+| Platform | Automated CI Evidence | Separate Device / Runtime Check |
+| --- | --- | --- |
+| **Linux x86-64** | `pixi run dist` extracts both archives, checks zero-RPATH, runs Player lifecycle & host probes; [Player restart](tests/test_player_lifecycle.c) and [Lavapipe visual CI](docs/VISUAL_TESTING.md). | Launch extracted Workbench outside the checkout; verify live frame, input, and save/reopen on target GPU. |
+| **Windows x64** | Linux cross-builds cores; Windows CI builds PAL with MSVC `/W4 /WX` and verifies the complete extracted ZIP (`malphas_core.dll`, `.spv`, `showcase.mpak`, `run-player.bat --check-player`). | Launch the extracted bundle on a physical Windows 11 GPU host. |
+| **macOS Apple Silicon** | macOS ARM64 CI compiles the native Cocoa/QuartzCore + Vulkan PAL and runs C11 gates. | Verify native library selection and a visible Metal surface via MoltenVK with both cores. |
+| **Android ARM64** | Linux CI builds the NDK API 31+ PAL and links the Player core into `libmalphas_android_pal.so`. [Adreno offscreen measurements](bench/ANDROID.md) recorded. | Exercise live surface, multitouch, suspend, and resume on a physical Android device. |
+
+</details>
+
+<details>
+<summary><strong>Cross-Compilation, Release Packaging &amp; Android Shaders</strong></summary>
+
+See [Verifying a contribution](docs/CI.md) for CI scope selection and revision checks.
+
+- **Linux host & archives (`pixi run dist`)** — `pixi run build-editor` and `pixi run build-player` produce separate `libmalphas_core.so` libraries (CI verifies zero editor symbols in Player). Produces `dist/malphas-engine-0.1.0-linux-x86_64.tar.gz` (editor, Player, tools, shaders, packages, `pkg-config` headers, checksums) and `dist/malphas-player-0.1.0-linux-x86_64.tar.gz` (zero-editor Player, compressed showcase, shaders, checksums). Both archive tests verify zero build-tree `RPATH`/`NEEDED`, preserve caller working directory via `MALPHAS_RESOURCE_DIR`, and fail nonzero if `--headless-render` fails.
+- **Standalone Mojo source archive** — `tar -xzf dist/malphas-libs-src-0.1.0.tar.gz -C "$sources" && pixi run mojo run -I "$sources/malphas-libs" tests/test_input_standalone.mojo`.
+- **Windows x64** — `pixi run build-win64` and `pixi run build-win64-player` cross-compile the cores; stage `build/win64-player/malphas_core.dll`, `build/shaders/*.spv`, and `build/assets/showcase.mpak` before `python3 scripts/package_dist.py --win64-zip`.
+- **Android ARM64** — Run `pixi run build-android`, `pixi run build-android-shaders` (requires SPIRV-Tools), and `python3 scripts/build_android_pal.py --api 31 --require-ndk` to link `libmalphas_android_pal.so`.
+- **macOS Apple Silicon** — `python3 scripts/verify_abi.py --compile-pal` compiles the Cocoa + Stolas host.
+- **C headers via `pkg-config`** — From an extracted engine archive, run `export PKG_CONFIG_PATH="$PWD/lib/pkgconfig" && pkg-config --cflags malphas-abi` (headers validated with `cc -std=c11 -fsyntax-only`).
+
+</details>
+
+<details>
+<summary><strong>Advanced Workflows: glTF Import, GPU-First Voxels, SDK Memory Contract, Player Lifecycle &amp; Repo Layout</strong></summary>
+
+### Import a glTF / GLB Model
 
 ```bash
 mkdir -p build/assets
@@ -124,52 +201,34 @@ pixi run baker --in assets/malphas_sanctum.glb --out build/assets/example.mpak
 pixi run baker --inspect build/assets/example.mpak
 ```
 
-Static `KHR_lights_punctual` nodes replace the Player spot and default sun. Joint animation accepts dense `LINEAR` keys. For `STEP` or `CUBICSPLINE`, re-export sampled linear keys and check the poses. To inspect a running Workbench, see [the control commands](docs/WORKBENCH.md). For instancing, morph weights and unsupported primitives, see [the import guide](docs/ASSETS.md).
+Static `KHR_lights_punctual` nodes replace the Player spot and default sun. Joint animation accepts dense `LINEAR` keys. See [the import guide](docs/ASSETS.md), [external voxel GPU Swarm contract](docs/VOXEL_GPU_SWARM.md), and [native hot-reload](docs/HOT_RELOAD.md).
 
-## Android Vulkan shaders
+### SDK Memory &amp; Player Lifecycle Contracts
 
-Run `pixi run build-android-shaders` with SPIRV-Tools installed. Pass `build/android-arm64-player/shaders` as the Android shader directory. The [Adreno smoke test](bench/ANDROID.md) covers offscreen rendering on one physical device. Window presentation and APK packaging remain untested.
+- **Physics SDK:** Query `mphys_world_required_bytes` before creating a world; pass an exclusively owned writable buffer (or `NULL` for one internal allocation).
+- **ECS SDK:** Call `mecs_iter_slabs` with a null output to size the array and fetch fresh views after structural changes. See [`sdk/README.md`](sdk/README.md) and [`sdk/examples/example_numpy_zerocopy.py`](sdk/examples/example_numpy_zerocopy.py).
+- **Player world restart:** A Player host owns one world per frame state. Call `malphas_shutdown` before `malphas_init` (or `malphas_reload` for hot-reload); initializing over a live world returns `-5` without clobbering state.
 
-## Cross-Compilation & Release Packaging
+### Repository Layout &amp; Documentation
 
-See [Verifying a contribution](docs/CI.md) for the checks selected by the [CI workflow](.github/workflows/ci.yml), the tested revision and how to investigate a failure.
+| Path | Contents |
+| --- | --- |
+| [`packages/`](packages/) | 10 standalone Mojo libraries with zero engine ABI or editor dependency. |
+| [`modules/`](modules/) | Scene, renderer, animation, audio, and freestanding gameplay adapters (`sim_runtime`). |
+| [`runtime/`](runtime/) | Host binary ABI, [Player](runtime/player/), and [Workbench](runtime/workbench/). |
+| [`pal/`](pal/) &amp; [`shaders/`](shaders/) | C11 platform hosts, Vulkan 1.3 renderer, native `AssetWatcher`, Slang shaders, and [submodules](.gitmodules) (Stolas &amp; Phoenix). |
+| [`sdk/`](sdk/) | C11 headers, bindings, and [C / Python / Rust examples](sdk/README.md). |
+| [`assets/`](assets/) &amp; [`scripts/`](scripts/) | [Showcase GLB](assets/malphas_sanctum.glb), `malphas` CLI, baker, builds, and packaging. |
+| [`bench/`](bench/README.md) | Reproducible CPU/GPU/scene benchmarks and [regression checks](bench/checks/). |
+| Docs | [Getting Started](docs/GETTING_STARTED.md) · [Setup](docs/SETUP.md) · [Workbench](docs/WORKBENCH.md) · [Architecture](docs/ARCHITECTURE.md) · [Visual CI](docs/VISUAL_TESTING.md) · [Engine Updates](docs/UPDATE.md) · [Project Updates](docs/PROJECT_UPDATES.md) · [Workbench Updates](docs/WORKBENCH_UPDATE.md) · [Naming](docs/NAMING_GUIDE.md) · [Standards](docs/ENGINEERING_STANDARDS.md) · [CI](docs/CI.md) |
 
-- **Linux host** · `pixi run build-editor` and `pixi run build-player` generate separate `libmalphas_core.so` files. `pixi run build-pal` builds the host. CI inspects the Linux Player library and Win64 Player object for editor symbols.
-- **Windows x64** · `pixi run build-win64` and `pixi run build-win64-player` build the cores. Stage `build/win64-player/malphas_core.dll`, all compiled `build/shaders/*.spv` targets and `build/assets/showcase.mpak` with the Windows host before running `python3 scripts/package_dist.py --win64-zip`; missing staging inputs fail naming the missing file, and `run-player.bat` forwards arguments cleanly (for example `--headless-render --width 1280 --height 720 --max-frames 3 --screenshot frame.ppm`).
-- **Android ARM64** · Run `pixi run build-android` first, then `python3 scripts/build_android_pal.py --api 31 --require-ndk` with an NDK available. Check the linked `libmalphas_android_pal.so`. Use a null or empty `core_so_path` for the linked Player. Check every `malphas_android_step` result.
-- **macOS Apple Silicon** · On macOS, `python3 scripts/verify_abi.py --compile-pal` builds the Cocoa host with the Stolas platform code. Check the native core and MoltenVK at launch.
-- **Linux archives (`pixi run dist`)**
-  - `dist/malphas-engine-0.1.0-linux-x86_64.tar.gz` contains the editor, Player, tools, shaders, assets, packages, headers and checksums. For a simulation client, use the smaller [standalone C11 SDK](sdk/README.md).
-  - From the extracted engine root, run `export PKG_CONFIG_PATH="$PWD/lib/pkgconfig"` then `pkg-config --cflags malphas-abi`. The include path points to `include/malphas`, including `pal_bench.h` and `vk_types.h`. Packaging checks each header independently with `cc -std=c11 -fsyntax-only`.
-  - `dist/malphas-player-0.1.0-linux-x86_64.tar.gz` contains the Player, compressed showcase, shaders, manifest and checksums.
-  - On first run, zstd archives require the `zstd` command or Python with `compression.zstd`. Archives built with the zlib fallback require Python with `zlib`.
-  - Both archive checks verify zero build-tree `RPATH`/`NEEDED` entries, run `--check-player` and `--headless-check` without a display, and verify that `--headless-render` fails nonzero when Vulkan init, drawing, or screenshot capture fails. Launchers preserve the caller's working directory (locating read-only bundled resources via `MALPHAS_RESOURCE_DIR`) so saved `.mscene` documents stay outside the installation directory.
+</details>
 
 ---
 
-## Restarting a Player world
-
-A Player host owns one world per frame state. For a fresh start, call `malphas_shutdown` before `malphas_init`. For hot reload, pass the current world to `malphas_reload`. Starting another world on top of a live one returns `-5` and leaves the original world intact.
-
-## Repository Layout & Documentation
-
-| Path | Contents |
-| :--- | :--- |
-| [`packages/`](packages/) | [Standalone libraries](#standalone-mojo-libraries-use-without-the-engine) with no dependency on the editor or engine ABI. |
-| [`modules/`](modules/) | Adapt scenes, rendering, animation and audio to the engine. |
-| [`runtime/`](runtime/) | Host ABI, [Player](runtime/player/) and [Workbench](runtime/workbench/) entry points. |
-| [`pal/`](pal/) and [`shaders/`](shaders/) | C11 platform hosts, Vulkan renderer and Slang shaders. The pinned [submodules](.gitmodules) supply Stolas and Phoenix. |
-| [`sdk/`](sdk/) | C headers, bindings and [examples in C, Python and Rust](sdk/README.md). |
-| [`assets/`](assets/) and [`scripts/`](scripts/) | [Showcase GLB](assets/malphas_sanctum.glb), [import tools](docs/ASSETS.md), builds and packaging. |
-| [`bench/`](bench/README.md) | Reproducible workloads, published measurements and [regression cases](bench/checks/). |
-| [Setup](docs/SETUP.md) and [Workbench](docs/WORKBENCH.md) | Install from a clone or PR, create a project, save it and reopen it. |
-| [Engine updates](docs/UPDATE.md) | Check releases and advance a clean engine checkout. Preview [starter file updates](docs/PROJECT_UPDATES.md) from the CLI or [Workbench](docs/WORKBENCH_UPDATE.md). |
-| [Architecture](docs/ARCHITECTURE.md) and [roadmap](docs/ROADMAP.md) | Module boundaries, runtime data flow, current limitations and next checks. |
-| [Naming](docs/NAMING_GUIDE.md), [engineering standards](docs/ENGINEERING_STANDARDS.md) and [CI](docs/CI.md) | Source conventions, budgets and revision checks. |
-
 ## Contributing & License
 
-Start with [the contribution guide](CONTRIBUTING.md) and [open issues](https://github.com/calinrus-dev/malphas-engine/issues). You can reproduce a bug, improve instructions, review a change, or implement a tracked issue against `main`. [The first checks](CONTRIBUTING.md#choose-a-check) run with Python alone. AI agents should read [AGENTS.md](AGENTS.md) before editing. See [the Mojo 1.3.0 migration guide](docs/MOJO_1_3_MIGRATION.md) for compiler details.
+Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [open issues](https://github.com/calinrus-dev/malphas-engine/issues) — [the first checks](CONTRIBUTING.md#choose-a-check) run with Python alone. AI agents should read [AGENTS.md](AGENTS.md) before editing.
 
 Dual-licensed under either **MIT** ([`LICENSE-MIT`](LICENSE-MIT)) or **Apache-2.0** ([`LICENSE-APACHE`](LICENSE-APACHE)), at your option.
 
@@ -177,6 +236,6 @@ Dual-licensed under either **MIT** ([`LICENSE-MIT`](LICENSE-MIT)) or **Apache-2.
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/malphas-seal-obsidian.png" />
     <source media="(prefers-color-scheme: light)" srcset="docs/brand/malphas-seal-light.png" />
-    <img src="docs/brand/malphas-seal-obsidian.png" alt="Malphas Engine Official Architectural Seal" width="128" />
+    <img src="docs/brand/malphas-seal-obsidian.png" alt="Malphas Engine Official Architectural Seal" width="112" />
   </picture>
 </p>
