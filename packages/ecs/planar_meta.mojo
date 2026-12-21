@@ -48,6 +48,24 @@ struct Cold[T: Copyable & Deinitable](Copyable):
 
 
 @fieldwise_init
+struct EcsColdTag(TrivialRegisterPassable):
+    """Declarative @__annotation(EcsColdTag(1)) marker routing a component to cold storage."""
+    var flag: UInt8
+
+
+def has_struct_annotation[T: AnyType, Ann: AnyType]() -> Bool:
+    """Compile-time check for a struct annotation attached via @__annotation(...)."""
+    comptime anns = reflect[T].annotations()
+    comptime if len(anns) == 0:
+        return False
+    else:
+        comptime for i in range(len(anns)):
+            comptime if reflect[type_of(anns[i])].name() == reflect[Ann].name():
+                return True
+        return False
+
+
+@fieldwise_init
 struct GpuPlanarLayoutDesc(TrivialRegisterPassable):
     """
     GPU_SWARM SoA BDA layout contract derived at comptime from PlanarSchema[T].
@@ -315,8 +333,8 @@ def _name_contains_ptr_or_str(s: StringSpan) -> Bool:
 
 @always_inline
 def is_cold_type[T: AnyType]() -> Bool:
-    """Compile-time predicate detecting Cold[U] wrapper types."""
-    return _name_contains_cold(reflect[T].name())
+    """Compile-time predicate detecting Cold[U] wrappers and @__annotation(EcsColdTag(1))."""
+    return has_struct_annotation[T, EcsColdTag]() or _name_contains_cold(reflect[T].name())
 
 
 @always_inline

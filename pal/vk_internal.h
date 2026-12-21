@@ -370,6 +370,7 @@ typedef struct MalphasVkRenderer {
     BdaBuffer         buf_rt_tlas_scratch;
     BdaBuffer         buf_rt_tlas_instances;
     uint32_t          instance_capacity;
+    uint32_t          max_draw_indirect_count;
     uint32_t          swarm_count;
     uint32_t          swarm_base_slot;
     uint32_t          swarm_mode;
@@ -590,5 +591,13 @@ void malphas_vk_record_shading_and_ui_passes(
     uint32_t dirty_count, uint32_t ray_slots, uint32_t vp_x, uint32_t vp_y, uint32_t vp_w, uint32_t vp_h,
     VkBuffer capture_buf
 );
+
+static inline uint32_t malphas_vk_effective_max_draws(const MalphasVkRenderer* r, uint32_t requested) {
+    uint32_t cap = requested > 0u ? requested : MAX_SCENE_INSTANCES;
+    if (r && r->max_draw_indirect_count > 0u && cap > r->max_draw_indirect_count) {
+        cap = r->max_draw_indirect_count;
+    }
+    return cap;
+}
 
 #endif /* MALPHAS_VK_INTERNAL_H */

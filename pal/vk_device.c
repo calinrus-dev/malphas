@@ -249,12 +249,16 @@ int32_t malphas_vk_device_init_common(
     if (chosen_q == UINT32_MAX) return -6;
     r->queue_family = chosen_q;
     get_mp(r->phys, &r->mem_props);
-    r->timestamp_period_ns  = 1.0f;
-    r->timestamps_supported = (qfps[chosen_q].timestampValidBits >= 32u) ? 1u : 0u;
+    r->timestamp_period_ns     = 1.0f;
+    r->timestamps_supported    = (qfps[chosen_q].timestampValidBits >= 32u) ? 1u : 0u;
+    r->max_draw_indirect_count = MAX_SCENE_INSTANCES;
     if (get_props) {
         VkPhysicalDeviceProperties pdp;
         memset(&pdp, 0, sizeof(pdp));
         get_props(r->phys, &pdp);
+        uint32_t max_ind = 0u;
+        memcpy(&max_ind, ((const uint8_t*)&pdp) + 560u, sizeof(uint32_t));
+        if (max_ind > 0u) r->max_draw_indirect_count = max_ind;
         float ts_ns = 0.0f;
         memcpy(&ts_ns, ((const uint8_t*)&pdp) + 720u, sizeof(float));
         if (ts_ns > 0.0f) r->timestamp_period_ns = ts_ns;

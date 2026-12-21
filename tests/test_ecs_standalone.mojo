@@ -8,6 +8,21 @@ from std.sys import size_of
 from std.testing import assert_equal, assert_false, assert_true, assert_almost_equal, TestSuite
 from math.vec import TILE_WIDTH, TileF32
 from math.xform import sincos_tile_fast
+from ecs.planar_meta import EcsColdTag, PlanarView, has_struct_annotation
+from ecs.typed_views import (
+    EcsStatus,
+    StorageClass,
+    UiColorTag,
+    ecs_for_each_planar,
+    ecs_for_each_planar_ctx,
+    planar_col_named,
+    planar_field_index,
+    planar_load_tile_named,
+    planar_read_row,
+    planar_span_named,
+    planar_store_tile_named,
+    planar_write_row,
+)
 from ecs.types import (
     AllocPagesFn,
     FreePagesFn,
@@ -1011,6 +1026,99 @@ def test_simd_sincos_range_reduction() raises:
         assert_true(c >= Float32(-1.0) and c <= Float32(1.0))
         assert_equal(s, ext_math[0][lane])
         assert_equal(c, ext_math[1][lane])
+
+
+@__annotation(EcsColdTag(1))
+@fieldwise_init
+struct AnnotatedColdMeta(TrivialRegisterPassable):
+    var lod_bias: Float32
+    var sector_id: UInt32
+
+
+@__annotation(UiColorTag(1))
+@fieldwise_init
+struct Kin13(TrivialRegisterPassable):
+    var x: Float32
+    var vx: Float32
+    var id: UInt32
+
+
+def _sweep_kin13_add_vx(view: PlanarView[Kin13]):
+    var xs = planar_span_named[Kin13, "x", DType.float32](view)
+    var vxs = planar_span_named[Kin13, "vx", DType.float32](view)
+    for t in range(view.full_tiles()):
+        var xt = planar_load_tile_named[Kin13, "x", DType.float32](view, t)
+        var vt = planar_load_tile_named[Kin13, "vx", DType.float32](view, t)
+        planar_store_tile_named[Kin13, "x", DType.float32](view, t, xt + vt)
+    for row in range(view.full_tiles() * TILE_WIDTH, Int(view.entity_count)):
+        xs[row] = xs[row] + vxs[row]
+
+
+def _sweep_kin13_count(view: PlanarView[Kin13], mut total: Int):
+    total += Int(view.entity_count)
+
+
+def test_mojo_13_typed_views_spans_and_annotations() raises:
+    # 1. Enum roundtrips
+    assert_true(StorageClass.from_u8(StorageClass.planar_soa.to_u8()) == StorageClass.planar_soa)
+    assert_true(StorageClass.from_u8(StorageClass.table_cold.to_u8()) == StorageClass.table_cold)
+    assert_true(StorageClass.from_u8(StorageClass.sparse_set.to_u8()) == StorageClass.sparse_set)
+    assert_true(EcsStatus.from_code(0) == EcsStatus.ok)
+    assert_true(EcsStatus.from_code(-1) == EcsStatus.invalid_entity)
+    assert_true(EcsStatus.from_code(-4) == EcsStatus.corrupt_snapshot)
+
+    # 2. Annotation detection & automatic Cold routing
+    assert_true(has_struct_annotation[AnnotatedColdMeta, EcsColdTag]())
+    assert_false(has_struct_annotation[Kin13, EcsColdTag]())
+    assert_true(has_struct_annotation[Kin13, UiColorTag]())
+
+    var world = EcsWorld.empty()
+    assert_equal(ecs_world_init(world, _standalone_alloc, 0, 128, _standalone_free), Int32(0))
+    var cold_cid = ecs_register_typed[AnnotatedColdMeta](world, _standalone_alloc, _standalone_free)
+    var kin_cid = ecs_register_typed[Kin13](world, _standalone_alloc, _standalone_free)
+    assert_true(cold_cid >= 0 and kin_cid >= 0)
+    assert_equal(world.comp_descs()[unsafe_offset=cold_cid].storage_kind, STORAGE_TABLE_COLD)
+    assert_equal(world.comp_descs()[unsafe_offset=kin_cid].storage_kind, STORAGE_TABLE_PLANAR_SOA)
+
+    # 3. Named field index, Span, SIMD tile load/store, and field_ref scatter/gather
+    assert_equal(planar_field_index[Kin13, "x"](), 0)
+    assert_equal(planar_field_index[Kin13, "vx"](), 1)
+    assert_equal(planar_field_index[Kin13, "id"](), 2)
+
+    var mask = CompMask256.zero()
+    mask = mask.with_bit(kin_cid)
+    for i in range(10):
+        var e = ecs_spawn_dynamic_archetype_256(world, _standalone_alloc, _standalone_free, mask.w0, mask.w1, mask.w2, mask.w3)
+        assert_true(e != INVALID_ENTITY)
+        var rec = world.entities()[unsafe_offset=Int(entity_index(e))]
+        var arch = world.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
+        var pv = ecs_arch_planar_view[Kin13](arch, rec.slab_ptr, kin_cid)
+        assert_true(pv.is_valid())
+        planar_write_row[Kin13](pv, Int(rec.row_in_slab), Kin13(Float32(i), Float32(2.5), UInt32(100 + i)))
+
+    ecs_for_each_planar[Kin13, _sweep_kin13_add_vx](world, kin_cid)
+    var seen_rows = 0
+    ecs_for_each_planar_ctx[Kin13, Int, _sweep_kin13_count](world, kin_cid, seen_rows)
+    assert_equal(seen_rows, 10)
+
+    # Check both SIMD tile rows (0..7) and tail rows (8..9) via field_ref read
+    var archs = world.archetypes()
+    for ai in range(Int(world.archetype_count)):
+        var arch = archs[unsafe_offset=ai]
+        var slot = arch.find_blob_slot(UInt8(kin_cid))
+        if slot < 0:
+            continue
+        var pv = ecs_arch_planar_view[Kin13](arch, arch.head_slab_ptr, kin_cid)
+        var xs = planar_span_named[Kin13, "x", DType.float32](pv)
+        assert_equal(len(xs), 10)
+        for row in range(10):
+            var out_k = Kin13(0.0, 0.0, 0)
+            planar_read_row[Kin13](pv, row, out_k)
+            assert_almost_equal(out_k.x, Float32(row) + Float32(2.5), atol=1e-5)
+            assert_almost_equal(xs[row], out_k.x, atol=1e-5)
+            assert_equal(out_k.id, UInt32(100 + row))
+    _ = planar_col_named[Kin13, "x", DType.float32]
+    ecs_world_destroy(world, _standalone_free)
 
 
 def main() raises:

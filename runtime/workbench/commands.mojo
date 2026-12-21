@@ -106,6 +106,7 @@ from workbench.undo import (
     record_edit,
     undo_apply_redo,
     undo_apply_undo,
+    undo_is_top_agent,
 )
 
 
@@ -165,6 +166,7 @@ def editor_dispatch_command(
             editor_set_status(state, "Save changes before changing documents", LOG_WARN)
             return CommandResult.fail(CMD_ERR_UNSAVED)
 
+    state.undo.active_source = cmd.source
     if cmd.source == CMD_SRC_AGENT:
         if is_mut and cmd.kind != CMD_CHECKPOINT_RESTORE and cmd.kind != CMD_UNDO and state.ai.agent_burst_armed != 0:
             guard checkpoint_save_pre_agent(
@@ -188,6 +190,9 @@ def editor_dispatch_command(
 
     # 3. History, checkpoints, Play session, and document lifecycle
     if cmd.kind == CMD_UNDO:
+        if cmd.source == CMD_SRC_AGENT and not undo_is_top_agent(state.undo):
+            editor_set_status(state, "Agent undo blocked: human edit protected", LOG_WARN)
+            return CommandResult.fail(CMD_ERR_WRITES_LOCKED)
         var before = Int(state.undo.cursor)
         if state.mode == EDITOR_MODE_EDIT and undo_apply_undo(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn):
             if before != Int(state.undo.cursor):
@@ -225,6 +230,9 @@ def editor_dispatch_command(
     if cmd.kind == CMD_CHECKPOINT_RESTORE:
         guard state.mode == EDITOR_MODE_EDIT else:
             return CommandResult.fail(CMD_ERR_PIE_ACTIVE)
+        if cmd.source == CMD_SRC_AGENT and cmd.arg0 == 0 and state.undo.human_edit_after_agent:
+            editor_set_status(state, "Agent checkpoint restore blocked: later human edit protected", LOG_WARN)
+            return CommandResult.fail(CMD_ERR_WRITES_LOCKED)
         guard checkpoint_restore_by_id(state.checkpoints, cmd.arg0, state.ecs, state.selected_entity_id, state.view_mode, alloc_fn, free_fn) else:
             return CommandResult.fail(CMD_ERR_FAILED)
         guard record_edit(state, state.selected_entity_id, alloc_fn, free_fn, 0, cmd.kind) else:

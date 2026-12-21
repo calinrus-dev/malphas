@@ -226,9 +226,10 @@ static void record_vis_raster_pass(
     r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, r->vis_layout, 0u, 1u, &r->desc_set, 0u, NULL);
     r->cmd_bind_index_buf(cb, r->buf_indices.buf, 0ULL, VK_INDEX_TYPE_UINT32);
     r->cmd_push_constants(cb, r->vis_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0u, 128u, pc);
+    const uint32_t max_draws = malphas_vk_effective_max_draws(r, inst_cap);
     r->cmd_draw_indexed_indirect_count(
         cb, indirect_buf, 0ULL, r->buf_draw_counts[fi].buf, count_offset,
-        inst_cap, (uint32_t)sizeof(VkDrawIndexedIndirectCommand)
+        max_draws, (uint32_t)sizeof(VkDrawIndexedIndirectCommand)
     );
     r->cmd_end_rendering(cb);
     malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[pass_id].ts_end, 1u);

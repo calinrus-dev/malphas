@@ -12,12 +12,64 @@ from test_core import (
 )
 from test_workbench_documents import agent_command, command, expect_document
 from workbench.app import editor_world_destroy, editor_world_init
-from workbench.commands import CMD_LOAD_SCENE, CMD_SAVE_SCENE, CMD_UNDO, CMD_REDO
+from workbench.commands import (
+    CMD_CHECKPOINT_RESTORE, CMD_ERR_WRITES_LOCKED, CMD_FLAG_HAS_X,
+    CMD_LOAD_SCENE, CMD_REDO, CMD_SAVE_SCENE, CMD_SET_TRANSFORM,
+    CMD_SPAWN, CMD_SRC_AGENT, CMD_SRC_HUMAN, CMD_UNDO,
+    EditorCommand, editor_dispatch_command,
+)
 from workbench.documents import document_dirty
 from workbench.inspector import inspector_read_field_f32
 from workbench.scene_color import COLOR_ALBEDO, scene_color
 from workbench.state import EditorWorldState
-from workbench.undo import current_revision, undo_can_redo
+from workbench.undo import current_revision, undo_can_redo, undo_is_top_agent
+
+
+def test_origin_aware_agent_undo_protects_human_edits() raises:
+    var track = _trk_begin()
+    var state = EditorWorldState()
+    assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
+    var frame = _make_empty_frame()
+
+    # 1. Human spawn -> Agent transform -> Agent undo succeeds without touching human spawn
+    var h_spawn = EditorCommand.make(CMD_SPAWN, CMD_SRC_HUMAN)
+    var sr = editor_dispatch_command(state, frame, h_spawn, _test_alloc_pages, _test_free_pages)
+    assert_true(sr.ok)
+    var eid = sr.entity_id
+    var alive_after_human = state.ecs.alive_entity_count
+    var a_move = EditorCommand.make(CMD_SET_TRANSFORM, CMD_SRC_AGENT)
+    a_move.entity_id = eid; a_move.flags = CMD_FLAG_HAS_X; a_move.f0 = Float32(4.0)
+    assert_true(editor_dispatch_command(state, frame, a_move, _test_alloc_pages, _test_free_pages).ok)
+    assert_true(undo_is_top_agent(state.undo))
+    assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_UNDO, CMD_SRC_AGENT), _test_alloc_pages, _test_free_pages).ok)
+    assert_equal(state.ecs.alive_entity_count, alive_after_human)
+
+    # 2. Agent spawn -> Human transform -> Agent undo blocked & pre-agent restore blocked
+    var a_spawn = EditorCommand.make(CMD_SPAWN, CMD_SRC_AGENT)
+    var ar = editor_dispatch_command(state, frame, a_spawn, _test_alloc_pages, _test_free_pages)
+    assert_true(ar.ok)
+    var h_move = EditorCommand.make(CMD_SET_TRANSFORM, CMD_SRC_HUMAN)
+    h_move.entity_id = ar.entity_id; h_move.flags = CMD_FLAG_HAS_X; h_move.f0 = Float32(9.0); h_move.merge_key = 42
+    assert_true(editor_dispatch_command(state, frame, h_move, _test_alloc_pages, _test_free_pages).ok)
+    assert_true(not undo_is_top_agent(state.undo))
+    var a_undo_blk = editor_dispatch_command(state, frame, EditorCommand.make(CMD_UNDO, CMD_SRC_AGENT), _test_alloc_pages, _test_free_pages)
+    assert_true(not a_undo_blk.ok and a_undo_blk.err_code == CMD_ERR_WRITES_LOCKED)
+    var a_cp_blk = EditorCommand.make(CMD_CHECKPOINT_RESTORE, CMD_SRC_AGENT); a_cp_blk.arg0 = 0
+    var cp_res = editor_dispatch_command(state, frame, a_cp_blk, _test_alloc_pages, _test_free_pages)
+    assert_true(not cp_res.ok and cp_res.err_code == CMD_ERR_WRITES_LOCKED)
+
+    # 3. Cross-origin merge_key must NOT coalesce human + agent entries
+    var count_before_agent_merge = state.undo.count
+    var a_move2 = EditorCommand.make(CMD_SET_TRANSFORM, CMD_SRC_AGENT)
+    a_move2.entity_id = ar.entity_id; a_move2.flags = CMD_FLAG_HAS_X; a_move2.f0 = Float32(12.0); a_move2.merge_key = 42
+    assert_true(editor_dispatch_command(state, frame, a_move2, _test_alloc_pages, _test_free_pages).ok)
+    assert_equal(state.undo.count, count_before_agent_merge + 1)
+
+    # 4. Human undo still navigates cleanly across origins
+    assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_UNDO, CMD_SRC_HUMAN), _test_alloc_pages, _test_free_pages).ok)
+    editor_world_destroy(state, _test_free_pages)
+    assert_equal(track[], track[unsafe_offset=1])
+    _trk_end(track)
 
 
 def main() raises:
@@ -93,3 +145,4 @@ def main() raises:
     assert_equal(track[], track[unsafe_offset=1])
     _ = io.audio_table_ptr
     _trk_end(track)
+    test_origin_aware_agent_undo_protects_human_edits()

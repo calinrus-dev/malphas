@@ -173,13 +173,14 @@ struct UndoEntry(TrivialRegisterPassable):
     var merge_key: UInt64
     var revision: UInt64
     var action: UInt16
+    var source: UInt8
     var other_document: SceneDocument
     var other_camera: MsceneCamera
 
     @staticmethod
     @always_inline
     def empty() -> Self:
-        return Self(0, 0, 0, INVALID_ENTITY, 0, 0, 0, SceneDocument.empty(), MsceneCamera.default())
+        return Self(0, 0, 0, INVALID_ENTITY, 0, 0, 0, 0, SceneDocument.empty(), MsceneCamera.default())
 
 
 struct UndoStack(Copyable, Movable):
@@ -189,6 +190,8 @@ struct UndoStack(Copyable, Movable):
     var cursor: Int32
     var serial: UInt64
     var failed: Bool
+    var active_source: UInt8
+    var human_edit_after_agent: Bool
 
     def __init__(out self):
         self.entries = StaticTuple[UndoEntry, UNDO_MAX_SLOTS](fill=UndoEntry.empty())
@@ -196,6 +199,8 @@ struct UndoStack(Copyable, Movable):
         self.cursor = -1
         self.serial = 0
         self.failed = False
+        self.active_source = 0
+        self.human_edit_after_agent = False
 
 
 @fieldwise_init

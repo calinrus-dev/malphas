@@ -219,6 +219,12 @@ def undo_can_redo(stack: UndoStack) -> Bool:
 
 
 @always_inline
+def undo_is_top_agent(stack: UndoStack) -> Bool:
+    """Returns True iff the active undo entry at cursor was authored by CMD_SRC_AGENT (1)."""
+    return stack.cursor > 0 and not stack.failed and stack.entries[Int(stack.cursor)].source == 1
+
+
+@always_inline
 def undo_seal_coalesce(mut stack: UndoStack):
     """Seals the current Undo entry on drag release so the next edit creates a distinct step."""
     if stack.cursor >= 0 and Int(stack.cursor) < UNDO_MAX_SLOTS:
@@ -241,9 +247,10 @@ def undo_capture_baseline(
     if not _capture_snapshot_into(world, alloc_fn, free_fn, buf_ptr, buf_cap, byte_len):
         return False
     undo_destroy(stack, free_fn)
-    stack.entries[0] = UndoEntry(buf_ptr, buf_cap, byte_len, selected_eid, 0, stack.serial, 0, SceneDocument.empty(), MsceneCamera.default())
+    stack.entries[0] = UndoEntry(buf_ptr, buf_cap, byte_len, selected_eid, 0, stack.serial, 0, 0, SceneDocument.empty(), MsceneCamera.default())
     stack.count = 1
     stack.cursor = 0
+    stack.human_edit_after_agent = False
     return True
 
 
@@ -272,7 +279,11 @@ def undo_push(
         stack.entries[0].revision = stack.serial
         return True
     var i = Int(stack.cursor)
-    var merge = merge_key != 0 and i > 0 and i + 1 == Int(stack.count) and stack.entries[i].merge_key == merge_key
+    var merge = (
+        merge_key != 0 and i > 0 and i + 1 == Int(stack.count)
+        and stack.entries[i].merge_key == merge_key
+        and stack.entries[i].source == stack.active_source
+    )
     var ptr: UInt64 = stack.entries[i].buf_ptr if merge else 0
     var cap: UInt64 = stack.entries[i].buf_cap if merge else 0
     var n: UInt64 = 0
@@ -288,7 +299,15 @@ def undo_push(
                 stack.entries[j] = stack.entries[j + 1]
         else:
             i += 1
-    stack.entries[i] = UndoEntry(ptr, cap, n, selected_eid, merge_key, stack.serial, action, SceneDocument.empty(), MsceneCamera.default())
+    var src = stack.active_source
+    if src == 1:
+        stack.human_edit_after_agent = False
+    elif src == 0:
+        for k in range(1, i):
+            if stack.entries[k].source == 1:
+                stack.human_edit_after_agent = True
+                break
+    stack.entries[i] = UndoEntry(ptr, cap, n, selected_eid, merge_key, stack.serial, action, src, SceneDocument.empty(), MsceneCamera.default())
     stack.cursor = Int32(i)
     stack.count = stack.cursor + 1
     stack.failed = False

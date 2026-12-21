@@ -597,6 +597,13 @@ static int test_voxel_gpu_swarm_hooks(void) {
     CHECK(sizeof(MalphasGpuTelemetry) == 128u, "MalphasGpuTelemetry preserved at 128B");
     CHECK(offsetof(MalphasGpuTelemetry, swarm_table_ptr) == 120u, "swarm_table_ptr offset 120");
     CHECK(sizeof(SwarmPushConstantsGPU) == 120u, "SwarmPushConstantsGPU == 120B");
+    MalphasVkRenderer cap_r;
+    memset(&cap_r, 0, sizeof(cap_r));
+    cap_r.max_draw_indirect_count = 0u;
+    CHECK(malphas_vk_effective_max_draws(&cap_r, 262144u) == 262144u, "max_draw_indirect_count=0 leaves cap unclamped");
+    cap_r.max_draw_indirect_count = 32768u;
+    CHECK(malphas_vk_effective_max_draws(&cap_r, 262144u) == 32768u, "maxDrawIndirectCount clamps oversized draws");
+    CHECK(malphas_vk_effective_max_draws(&cap_r, 16384u) == 16384u, "maxDrawIndirectCount preserves smaller draws");
 
     /* 2. Configure SWARM_MODE_EXTERNAL_VOXEL, validate bounds & dirty-coalesced dispatches */
     MalphasVkRenderer* r = (MalphasVkRenderer*)calloc(1u, sizeof(*r));

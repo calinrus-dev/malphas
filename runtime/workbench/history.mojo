@@ -80,6 +80,8 @@ def draw_history(mut state: EditorWorldState, rect: UiRect):
             fmt_str(p, n, 96, "Initial scene")
         else:
             fmt_str(p, n, 96, describe_edit(item.action))
+            if item.source == 1:
+                fmt_str(p, n, 96, "  [AI]")
             if item.selected_eid != INVALID_ENTITY:
                 fmt_str(p, n, 96, "    Selection #")
                 fmt_u64(p, n, 96, UInt64(entity_index(item.selected_eid)))

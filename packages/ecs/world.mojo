@@ -177,6 +177,26 @@ from ecs.world_snapshot import (
     ecs_world_snapshot_save,
     ecs_world_snapshot_load,
 )
+from ecs.planar_meta import (
+    EcsColdTag,
+    has_struct_annotation,
+)
+from ecs.typed_views import (
+    EcsStatus,
+    StorageClass,
+    UiAngleTag,
+    UiColorTag,
+    UiReadOnlyTag,
+    ecs_for_each_planar,
+    ecs_for_each_planar_ctx,
+    planar_col_named,
+    planar_field_index,
+    planar_load_tile_named,
+    planar_read_row,
+    planar_span_named,
+    planar_store_tile_named,
+    planar_write_row,
+)
 from ecs.world_runtime import (
     ecs_ensure_cmd_buffers,
     ecs_cmd_push_worker,

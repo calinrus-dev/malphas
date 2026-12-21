@@ -114,10 +114,9 @@ Defined in [pal/malphas_abi.h](../pal/malphas_abi.h), verified in [pal/vk_swarm.
 
 1. **Direct Core ABI `MalphasSwarmTable` (32B POD):** Exposed at `MalphasGpuTelemetry.swarm_table_ptr` (byte offset `120`, preserving the 128-byte telemetry layout and 64-byte `MalphasHostRenderTable`) and mirrored in `runtime/abi/host.mojo` (`SwarmTable`). External project `systems/` receive the active pointer via the generic ECS resource keyed by `RESOURCE_HOST_SWARM_HASH` (`0x4D4C50485357524D`), populated by `sim_bind_host_swarm_resource()` before `sim_tick_project_systems()` in both Workbench Play and standalone Player.
 2. **Sub-Range Compute Scatter:** `SwarmPushConstantsGPU` (`120 B <= 128 B`) now passes `(dirty_first, dirty_count)`. `malphas_vk_swarm_write_voxels()` accumulates a tight half-open `[dirty_min, dirty_max)` dirty span so single-block edits dispatch only `ceil(dirty_count / 64)` workgroups (`1` workgroup for a single edit), while `ctrl->alive_count` uses the exact CPU-cached visibility counter (zero write-combined BAR reads and zero global atomics).
-3. **Live `VkCaps.max_gpu_instances` Sync:** `malphas_vk_renderer_begin_frame()` refreshes `caps->max_gpu_instances = r->instance_capacity` so dynamic buffer growth beyond `65,536` slots propagates cleanly to Mojo.
+3. **Live `VkCaps.max_gpu_instances` Sync & `maxDrawIndirectCount` Clamp:** `malphas_vk_renderer_begin_frame()` refreshes `caps->max_gpu_instances = r->instance_capacity` so dynamic buffer growth beyond `65,536` slots propagates cleanly to Mojo, and `malphas_vk_effective_max_draws()` clamps both Hi-Z cull dispatches and `vkCmdDrawIndexedIndirectCount` against `VkPhysicalDeviceLimits::maxDrawIndirectCount` (offset `560`).
 
 ### Optional Future Malphas Engine Upgrades
 
-1. **Hardware `maxDrawIndirectCount` Clamping:** Clamp `maxDrawCount` against `VkPhysicalDeviceLimits::maxDrawIndirectCount` for constrained mobile GPUs.
-2. **Optional GPU Compute 6-Neighbor Surface Culler & Chunk Pre-Cull:** Only needed if a future game streams `>500,000` raw voxel edits per second or exceeds `1,048,576` active surface voxels simultaneously.
-3. **Voxel Sirius GI / RT Participation:** Feeding a coarse voxel-occupancy clipmap into Sirius GI so real-time underground tunnel carving dynamically updates multi-bounce cave illumination.
+1. **Optional GPU Compute 6-Neighbor Surface Culler & Chunk Pre-Cull:** Only needed if a future game streams `>500,000` raw voxel edits per second or exceeds `1,048,576` active surface voxels simultaneously.
+2. **Voxel Sirius GI / RT Participation:** Feeding a coarse voxel-occupancy clipmap into Sirius GI so real-time underground tunnel carving dynamically updates multi-bounce cave illumination.
