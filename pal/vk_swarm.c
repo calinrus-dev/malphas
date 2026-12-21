@@ -18,6 +18,7 @@ struct MalphasVkSwarmExt {
     BdaBuffer buf_voxel_in;
     BdaBuffer buf_control[FRAMES_IN_FLIGHT];
     BdaBuffer buf_event_ring[FRAMES_IN_FLIGHT];
+    uint32_t* voxel_vis_bitset; /* CPU-cached RAM mirror for zero WC BAR reads on write_voxels */
     uint32_t  last_event_count;
     uint32_t  last_alive_count;
     uint32_t  total_events_drained;
@@ -81,6 +82,7 @@ void malphas_vk_swarm_destroy(MalphasVkRenderer* r) {
             malphas_vk_destroy_bda_buffer(r, &r->swarm_ext->buf_control[i]);
             malphas_vk_destroy_bda_buffer(r, &r->swarm_ext->buf_event_ring[i]);
         }
+        free(r->swarm_ext->voxel_vis_bitset);
         free(r->swarm_ext);
         r->swarm_ext = NULL;
     }
@@ -168,7 +170,10 @@ int32_t malphas_vk_swarm_configure(MalphasVkRenderer* r, uint32_t count, uint32_
     if (!r->swarm_ext) return -4;
 
     if (is_voxel_mode) {
-        if (malphas_vk_create_bda_buffer_ex(r, voxel_bytes, ssbo, rebar_pref, host_coh, 1u, &r->swarm_ext->buf_voxel_in) != 0 ||
+        const size_t vis_words = (size_t)((count + 31u) / 32u);
+        r->swarm_ext->voxel_vis_bitset = (uint32_t*)calloc(vis_words > 0u ? vis_words : 1u, sizeof(uint32_t));
+        if (!r->swarm_ext->voxel_vis_bitset ||
+            malphas_vk_create_bda_buffer_ex(r, voxel_bytes, ssbo, rebar_pref, host_coh, 1u, &r->swarm_ext->buf_voxel_in) != 0 ||
             malphas_vk_create_bda_buffer_ex(r, bitset_bytes, ssbo, dev_local, dev_local, 0u, &r->swarm_ext->buf_alive_bitset) != 0 ||
             malphas_vk_create_bda_buffer_ex(r, free_bytes, ssbo, dev_local, dev_local, 0u, &r->swarm_ext->buf_free_stack) != 0) {
             malphas_vk_swarm_destroy(r);
@@ -223,20 +228,26 @@ int32_t malphas_vk_swarm_write_voxels(
     }
     if (count == 0u) return 0;
     if (!voxels_ptr) return -2;
-    if (!r->swarm_ext->buf_voxel_in.mapped) return -4;
+    if (!r->swarm_ext->buf_voxel_in.mapped || !r->swarm_ext->voxel_vis_bitset) return -4;
 
-    MalphasVoxelInstance32* dst = (MalphasVoxelInstance32*)r->swarm_ext->buf_voxel_in.mapped;
+    /* Track visibility transitions strictly in cached CPU RAM so buf_voxel_in stays write-only (0 WC BAR reads). */
+    uint32_t* vis_bits = r->swarm_ext->voxel_vis_bitset;
     for (uint32_t i = 0u; i < count; ++i) {
-        const MalphasVoxelInstance32* old_v = &dst[first_slot + i];
+        const uint32_t slot = first_slot + i;
+        const uint32_t widx = slot >> 5u;
+        const uint32_t mask = 1u << (slot & 31u);
+        const uint32_t was_vis = (vis_bits[widx] & mask) != 0u ? 1u : 0u;
         const MalphasVoxelInstance32* new_v = &voxels_ptr[i];
-        const uint32_t was_vis = (old_v->scale > 0.0f && (old_v->flags & MALPHAS_VOXEL_FLAG_HIDDEN) == 0u) ? 1u : 0u;
         const uint32_t now_vis = (new_v->scale > 0.0f && (new_v->flags & MALPHAS_VOXEL_FLAG_HIDDEN) == 0u) ? 1u : 0u;
         if (now_vis && !was_vis) {
+            vis_bits[widx] |= mask;
             r->swarm_ext->voxel_visible_count += 1u;
-        } else if (!now_vis && was_vis && r->swarm_ext->voxel_visible_count > 0u) {
-            r->swarm_ext->voxel_visible_count -= 1u;
+        } else if (!now_vis && was_vis) {
+            vis_bits[widx] &= ~mask;
+            if (r->swarm_ext->voxel_visible_count > 0u) r->swarm_ext->voxel_visible_count -= 1u;
         }
     }
+    MalphasVoxelInstance32* dst = (MalphasVoxelInstance32*)r->swarm_ext->buf_voxel_in.mapped;
     memcpy(dst + first_slot, voxels_ptr, (size_t)count * sizeof(MalphasVoxelInstance32));
     r->swarm_ext->voxel_dirty = 1u;
     return 0;
