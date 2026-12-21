@@ -10,7 +10,7 @@ Initial public preview release of Malphas Engine: a freestanding Mojo 1.3.0 simu
 ### Core, Packages & SDK
 - **Mojo 1.3.0 freestanding core:** Strict three-root unidirectional architecture (`packages/` -> `modules/` -> `runtime/`) with zero Python, OS stdlib I/O, or unmanaged FFI inside core Mojo sources, enforced by `scripts/check_hygiene.py`.
 - **10 standalone Mojo packages:** `math`, `vfs`, `input`, `render_graph`, `ui` (Stolas), `phx_audio` (Phoenix), `sirius`, `ecs`, `physics`, and `animation`, each verified in isolation (`pixi run test-standalone`) and shipped as `.mojoc` and source archives.
-- **Planar ECS & deterministic replay:** Archetype/slab SoA storage, 8-lane SIMD tiles, `AccessSpec` DAG scheduler, prefabs, binary snapshots (`1,614 MB/s` roundtrip), and freestanding FNV-64 deterministic `ReplayStream` (`packages/input/replay.mojo`).
+- **Planar ECS & deterministic replay:** Archetype/slab SoA storage, 8-lane SIMD tiles, `AccessSpec` DAG scheduler, prefabs, binary snapshots (`868.2 MB/s` verified roundtrip on Mojo 1.3.0), and freestanding FNV-64 deterministic `ReplayStream` (`packages/input/replay.mojo`).
 - **Freestanding C11, Python & Rust SDK:** `libmalphas_ecs.so` and `libmalphas_physics.so` with zero-copy NumPy/ctypes and Rust examples (`sdk/README.md`), explicit caller-sized memory contract, and relocatable Linux x86-64-v3 SDK archives (`pixi run package-sdk`).
 
 ### Rendering, Sirius GI & GPU Swarm
