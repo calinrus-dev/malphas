@@ -91,14 +91,16 @@ from workbench.commands import (
     EditorCommand,
     editor_dispatch_command,
 )
+from workbench.console_ux import draw_console_panel
 from workbench.docking import (
     compute_dock_layout,
-    draw_console_panel,
     draw_shortcuts_overlay,
     draw_splitters_and_viewport_hole,
     draw_status_bar,
     draw_topbar,
 )
+from workbench.ux_state import WORKBENCH_KEY_F5, WORKBENCH_X11_F5
+from workbench.welcome_banner import draw_welcome_banner, welcome_dismiss, welcome_should_show
 from workbench.gizmos import (
     gizmo_interact_and_draw,
     resolve_picked_entity,
@@ -267,7 +269,12 @@ def _process_shortcuts(
     free_fn: FreePagesFn,
 ):
     """Processes normalized cross-platform workbench shortcuts directly from frame input queue."""
-    if frame.input_count == 0 or frame.input_events_ptr == 0 or state.ui_ctx.input.keyboard_consumed:
+    if (
+        frame.input_count == 0
+        or frame.input_events_ptr == 0
+        or state.ui_ctx.input.keyboard_consumed
+        or state.ui_ctx.input.text_edit.active
+    ):
         return
     var events = Pointer[InputEvent, ImmAnyOrigin](unsafe_from_address=Int(frame.input_events_ptr))
     var n_ev = min(Int(frame.input_count), 64)
@@ -329,6 +336,9 @@ def _process_shortcuts(
         if c == KEY_F1:  # F1 Keyboard Shortcuts overlay
             state.shortcuts_open = 0 if state.shortcuts_open != 0 else 1
             state.layout_dirty = 1
+        elif c == WORKBENCH_KEY_F5 or c == WORKBENCH_X11_F5:  # F5 Play / Stop toggle
+            var pcmd = CMD_PLAY_TOGGLE if state.mode == EDITOR_MODE_EDIT else CMD_PLAY_STOP
+            _ = editor_dispatch_command(state, frame, EditorCommand.make(pcmd, CMD_SRC_HUMAN), alloc_fn, free_fn)
         elif c == KEY_F11 or ((c == KEY_SPACE or c == 32) and shift):  # F11 / Shift+Space Maximize Viewport
             state.viewport_maximized = 0 if state.viewport_maximized != 0 else 1
             state.layout_dirty = 1
@@ -355,13 +365,15 @@ def _process_shortcuts(
             elif state.shortcuts_open != 0:
                 state.shortcuts_open = 0
                 state.layout_dirty = 1
+            elif welcome_should_show(state):
+                welcome_dismiss(state)
             elif state.viewport_maximized != 0:
                 state.viewport_maximized = 0
                 state.layout_dirty = 1
                 editor_set_status(state, "Layout restored")
             elif state.mode != EDITOR_MODE_EDIT:
                 _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_STOP, CMD_SRC_HUMAN), alloc_fn, free_fn)
-        elif c == 70 or c == 102:  # 'F' Focus selected entity
+        elif (c == 70 or c == 102) and state.vp_drag_mode == VP_DRAG_NONE:  # 'F' Focus selected entity
             _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_FOCUS_SELECTED, CMD_SRC_HUMAN), alloc_fn, free_fn)
         elif (c == 87 or c == 119) and state.vp_drag_mode == VP_DRAG_NONE and state.mode == EDITOR_MODE_EDIT:  # 'W' Move
             state.gizmo_mode = GIZMO_MODE_MOVE
@@ -622,6 +634,8 @@ def step_workbench_world(
     if state.pie_bounds:
         pie_draw_physics_debug_wireframe(state, vp)
     asset_drag_interact_and_draw(state, frame, vp, alloc_fn, free_fn)
+    if not modal:
+        draw_welcome_banner(state, frame, vp, alloc_fn, free_fn)
 
     if (
         not state.ui_ctx.input.hover_consumed
@@ -732,4 +746,7 @@ def _theme_key(state: EditorWorldState) -> UInt64:
     bits |= UInt64(state.cmd_palette_open & 1) << 19
     bits |= UInt64(state.tree_filter_chip & 7) << 20
     bits |= UInt64(state.custom_accent_rgba) << 24
+    bits |= UInt64(state.ux.log_filter & 3) << 56
+    bits |= (UInt64(1) if welcome_should_show(state) else UInt64(0)) << 58
+    bits |= UInt64(state.bottom_tab & 3) << 59
     return bits

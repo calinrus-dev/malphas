@@ -1,0 +1,378 @@
+"""Unit tests for Workbench UX polish: Console level filtering, Welcome banner, F5/F shortcuts, and GPU Swarm HUD."""
+
+from std.testing import assert_almost_equal, assert_equal, assert_true
+from std.utils import StaticTuple
+from abi.host import (
+    EVENT_KEY,
+    EVENT_POINTER_BTN,
+    FrameState,
+    GpuTelemetry,
+    HostIoTable,
+    InputEvent,
+    KEY_ESC,
+    KEY_SPACE,
+    MOUSE_LEFT,
+    MOUSE_RELEASE_BIT,
+    VK_CAP_REBAR,
+    VkCaps,
+)
+from ecs.world import ecs_get_telemetry, ecs_set_local_pos
+from test_core import (
+    _make_empty_frame,
+    _mock_read_file,
+    _mock_write_file,
+    _test_alloc_pages,
+    _test_free_pages,
+    _trk_begin,
+    _trk_end,
+)
+from ui.ui import UI_FLAG_CLIP_ACTIVE, UIPrimitive, UiRect, ui_begin_frame, ui_end_frame
+from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
+from workbench.commands import CMD_NEW_SCENE, CMD_PLAY_TOGGLE, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command
+from workbench.console_ux import (
+    console_clear_log,
+    console_collect_filtered,
+    console_level_counts,
+    console_set_level_filter,
+    draw_console_panel,
+)
+from workbench.profiler_overlay import capture_gpu_swarm_stats, draw_profiler_overlay
+from workbench.state import (
+    BOTTOM_TAB_CONSOLE,
+    EDITOR_MODE_EDIT,
+    EDITOR_MODE_PAUSED,
+    EDITOR_MODE_PLAY,
+    LOG_CAP,
+    LOG_ERR,
+    LOG_INFO,
+    LOG_WARN,
+    EditorWorldState,
+    editor_log,
+    editor_log_at,
+    editor_log_count,
+)
+from workbench.ux_state import (
+    LOG_FILTER_ALL,
+    LOG_FILTER_ERR,
+    LOG_FILTER_INFO,
+    LOG_FILTER_WARN,
+    WORKBENCH_KEY_F5,
+    WORKBENCH_X11_F5,
+)
+from workbench.welcome_banner import (
+    welcome_banner_rect,
+    welcome_dismiss,
+    welcome_should_show,
+    welcome_toggle,
+)
+
+
+def _send(
+    mut state: EditorWorldState,
+    mut frame: FrameState,
+    kind: UInt32,
+    code: UInt32,
+    x: Float32 = 0.0,
+    y: Float32 = 0.0,
+    mods: UInt32 = 0,
+) -> UInt32:
+    var ev = InputEvent(kind, code, x, y)
+    frame.input_events_ptr = UInt64(Int(Pointer(to=ev)))
+    frame.input_count = 1
+    frame.key_modifiers = mods
+    frame.frame_index += 1
+    frame.time_seconds += Float32(0.016)
+    var prims = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(frame.ui_primitives_ptr))
+    var caps = VkCaps(0, 1, 32, 0, 0, 0, 0, 0, 0, VK_CAP_REBAR, 65536)
+    var n = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    _ = ev.code
+    frame.key_modifiers = 0
+    return n
+
+
+def _click(mut state: EditorWorldState, mut frame: FrameState, x: Float32, y: Float32):
+    _ = _send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, x, y)
+    _ = _send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, x, y)
+
+
+def _set_recent_project(mut state: EditorWorldState, slot: Int, path: String):
+    var b = path.as_bytes()
+    var n = min(len(b), 239)
+    for i in range(n):
+        state.recent_projects.folders[slot].path[i] = b[i]
+    state.recent_projects.folders[slot].length = n
+
+
+def test_console_filtering_and_clear(mut state: EditorWorldState, mut frame: FrameState) raises:
+    console_clear_log(state)
+    assert_equal(editor_log_count(state), 0)
+
+    editor_log(state, LOG_INFO, "Shader cache warmed")
+    editor_log(state, LOG_WARN, "Hot-reload fallback active")
+    editor_log(state, LOG_ERR, "Save failed: read-only target")
+    editor_log(state, LOG_WARN, "Asset checksum warning")
+    editor_log(state, LOG_INFO, "Scene synced")
+
+    var counts = console_level_counts(state)
+    assert_equal(counts[0], UInt32(2))
+    assert_equal(counts[1], UInt32(2))
+    assert_equal(counts[2], UInt32(1))
+
+    var idx = StaticTuple[Int, LOG_CAP](fill=0)
+    console_set_level_filter(state, LOG_FILTER_ALL)
+    assert_equal(console_collect_filtered(state, idx), 5)
+
+    console_set_level_filter(state, LOG_FILTER_INFO)
+    assert_equal(console_collect_filtered(state, idx), 2)
+    assert_equal(editor_log_at(state, idx[0]).level, LOG_INFO)
+
+    console_set_level_filter(state, LOG_FILTER_WARN)
+    assert_equal(console_collect_filtered(state, idx), 2)
+    assert_equal(editor_log_at(state, idx[0]).level, LOG_WARN)
+    assert_equal(editor_log_at(state, idx[1]).level, LOG_WARN)
+
+    console_set_level_filter(state, LOG_FILTER_ERR)
+    assert_equal(console_collect_filtered(state, idx), 1)
+    assert_equal(editor_log_at(state, idx[0]).level, LOG_ERR)
+
+    # Combine level filter + text query
+    console_set_level_filter(state, LOG_FILTER_WARN)
+    var q = String("reload").as_bytes()
+    for i in range(len(q)):
+        state.log_query[i] = q[i]
+    state.log_query_len = Int32(len(q))
+    assert_equal(console_collect_filtered(state, idx), 1)
+    state.log_query_len = 0
+
+    # Render Console panel and click filter pills + Clear button via real UI input
+    state.console_open = 1
+    state.bottom_tab = BOTTOM_TAB_CONSOLE
+    var prims = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(frame.ui_primitives_ptr))
+    var drawer = UiRect(0.0, 520.0, 1280.0, 172.0)
+
+    # Click ERR filter pill in the 26px filter bar (y = 520 + 31 + 13 = 564)
+    # Pills start at x = pad_md(12): ALL(38) + gap(4) + INFO(44) + gap(4) + WARN(52) + gap(4) + ERR(44) -> ERR = [158, 202]
+    ui_begin_frame(state.ui_ctx, 1280.0, 720.0, 1.0, prims, 16384, None, 0, 1.0)
+    state.ui_ctx.input.mouse_x = Float32(178.0)
+    state.ui_ctx.input.mouse_y = Float32(564.0)
+    state.ui_ctx.input.mouse_pressed_mask = 2
+    state.ui_ctx.input.mouse_down_mask = 2
+    draw_console_panel(state, frame, drawer, _test_alloc_pages, _test_free_pages)
+    _ = ui_end_frame(state.ui_ctx)
+    ui_begin_frame(state.ui_ctx, 1280.0, 720.0, 1.0, prims, 16384, None, 0, 1.05)
+    state.ui_ctx.input.mouse_x = Float32(178.0)
+    state.ui_ctx.input.mouse_y = Float32(564.0)
+    state.ui_ctx.input.mouse_down_mask = 0
+    state.ui_ctx.input.mouse_released_mask = 2
+    draw_console_panel(state, frame, drawer, _test_alloc_pages, _test_free_pages)
+    var drawn_err = ui_end_frame(state.ui_ctx)
+    assert_true(drawn_err > 15)
+    assert_equal(state.ux.log_filter, LOG_FILTER_ERR)
+
+    # Click Clear button on the right of the filter bar (x = 1280 - 12 - 32 = 1236, y = 564)
+    ui_begin_frame(state.ui_ctx, 1280.0, 720.0, 1.0, prims, 16384, None, 0, 1.1)
+    state.ui_ctx.input.mouse_x = Float32(1236.0)
+    state.ui_ctx.input.mouse_y = Float32(564.0)
+    state.ui_ctx.input.mouse_pressed_mask = 2
+    state.ui_ctx.input.mouse_down_mask = 2
+    draw_console_panel(state, frame, drawer, _test_alloc_pages, _test_free_pages)
+    _ = ui_end_frame(state.ui_ctx)
+    ui_begin_frame(state.ui_ctx, 1280.0, 720.0, 1.0, prims, 16384, None, 0, 1.15)
+    state.ui_ctx.input.mouse_x = Float32(1236.0)
+    state.ui_ctx.input.mouse_y = Float32(564.0)
+    state.ui_ctx.input.mouse_down_mask = 0
+    state.ui_ctx.input.mouse_released_mask = 2
+    draw_console_panel(state, frame, drawer, _test_alloc_pages, _test_free_pages)
+    _ = ui_end_frame(state.ui_ctx)
+    assert_equal(editor_log_count(state), 0)
+
+    console_set_level_filter(state, LOG_FILTER_ALL)
+    state.console_open = 0
+
+
+def test_welcome_banner(mut state: EditorWorldState, mut frame: FrameState) raises:
+    # Default scene is not untitled -> banner stays hidden on startup
+    assert_true(not state.document.untitled)
+    assert_true(not welcome_should_show(state))
+
+    # Creating a new untitled scene with no active project automatically shows the Quick-Start banner
+    assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_NEW_SCENE, CMD_SRC_HUMAN), _test_alloc_pages, _test_free_pages).ok)
+    assert_true(state.document.untitled)
+    assert_true(welcome_should_show(state))
+
+    # Populate recent projects and verify banner renders cleanly without blocking keyboard/IPC
+    state.recent_projects.loaded = True
+    state.recent_projects.count = 2
+    _set_recent_project(state, 0, "/workspace/sanctum-demo")
+    _set_recent_project(state, 1, "/workspace/goetia-voxels")
+
+    var prim_count = _send(state, frame, EVENT_KEY, 0)
+    assert_true(prim_count > 30)
+    assert_true(welcome_should_show(state))
+    assert_true(not state.ui_ctx.input.keyboard_consumed)
+
+    # Esc dismisses the banner immediately
+    _ = _send(state, frame, EVENT_KEY, KEY_ESC)
+    assert_true(not welcome_should_show(state))
+
+    # Toggleable on demand and dismissible with 1 click on its close button
+    welcome_toggle(state)
+    assert_true(welcome_should_show(state))
+    _ = _send(state, frame, EVENT_KEY, 0)
+    var vp = UiRect(Float32(frame.vp_x), Float32(frame.vp_y), Float32(frame.vp_w), Float32(frame.vp_h))
+    var card = welcome_banner_rect(vp, state)
+    assert_true(not card.is_empty())
+    assert_true(card.h > Float32(80.0))  # includes Recent projects row
+
+    var th = state.ui_ctx.theme
+    var close_cx = card.x1() - th.pad_sm - th.scaled(11.0)
+    var close_cy = card.y + th.pad_sm + th.scaled(12.0)
+    _click(state, frame, close_cx, close_cy)
+    assert_true(not welcome_should_show(state))
+
+    # Reset banner state cleanly
+    welcome_dismiss(state)
+    state.recent_projects.count = 0
+
+
+def test_shortcuts_f5_and_focus(mut state: EditorWorldState, mut frame: FrameState) raises:
+    # 1. F5 Play/Stop toggle: Edit -> Play -> Edit
+    assert_equal(state.mode, EDITOR_MODE_EDIT)
+    _ = _send(state, frame, EVENT_KEY, WORKBENCH_KEY_F5)
+    assert_equal(state.mode, EDITOR_MODE_PLAY)
+
+    # Space pauses, then F5 stops back to Edit (restoring authored state)
+    _ = _send(state, frame, EVENT_KEY, KEY_SPACE)
+    assert_equal(state.mode, EDITOR_MODE_PAUSED)
+    _ = _send(state, frame, EVENT_KEY, WORKBENCH_KEY_F5)
+    assert_equal(state.mode, EDITOR_MODE_EDIT)
+
+    # X11 keysym fallback also toggles Play/Stop
+    _ = _send(state, frame, EVENT_KEY, WORKBENCH_X11_F5)
+    assert_equal(state.mode, EDITOR_MODE_PLAY)
+    _ = _send(state, frame, EVENT_KEY, WORKBENCH_X11_F5)
+    assert_equal(state.mode, EDITOR_MODE_EDIT)
+
+    # 2. 'F' Focus camera on selected entity (smooth target update)
+    var eid = state.selected_entity_id
+    ecs_set_local_pos(state.ecs, eid, Float32(7.5), Float32(2.25), Float32(-4.0))
+    _ = _send(state, frame, EVENT_KEY, 0)  # sync world transforms
+    var tel = ecs_get_telemetry(state.ecs, eid)
+    state.ecs.cam_target_x = Float32(0.0)
+    state.ecs.cam_target_y = Float32(0.0)
+    state.ecs.cam_target_z = Float32(0.0)
+    state.cam_anim_active = 0
+
+    _ = _send(state, frame, EVENT_KEY, UInt32(ord("F")))
+    assert_equal(state.cam_anim_active, UInt32(1))
+    assert_almost_equal(state.cam_anim_goal_tx, tel.world_x, atol=1e-3)
+    assert_almost_equal(state.cam_anim_goal_ty, tel.world_y, atol=1e-3)
+    assert_almost_equal(state.cam_anim_goal_tz, tel.world_z, atol=1e-3)
+    for _ in range(40):
+        _ = _send(state, frame, EVENT_KEY, 0)
+    assert_almost_equal(state.ecs.cam_target_x, tel.world_x, atol=0.05)
+    assert_almost_equal(state.ecs.cam_target_y, tel.world_y, atol=0.05)
+    assert_almost_equal(state.ecs.cam_target_z, tel.world_z, atol=0.05)
+
+    # 3. Zero conflict when a text input owns focus (text_edit.active == True)
+    state.cam_anim_active = 0
+    state.ecs.cam_target_x = Float32(-9.0)
+    state.ui_ctx.input.text_edit.active = True
+    _ = _send(state, frame, EVENT_KEY, WORKBENCH_KEY_F5)
+    assert_equal(state.mode, EDITOR_MODE_EDIT)
+    _ = _send(state, frame, EVENT_KEY, UInt32(ord("f")))
+    assert_equal(state.cam_anim_active, UInt32(0))
+    state.ui_ctx.input.text_edit.active = False
+
+
+def test_profiler_gpu_swarm_hud(mut state: EditorWorldState, mut frame: FrameState) raises:
+    var prims = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(frame.ui_primitives_ptr))
+    var rect = UiRect(0.0, 440.0, 1280.0, 250.0)
+    state.profiler_open = 1
+
+    # 1. Inactive / headless (null telemetry pointer) -> graceful 0
+    frame.gpu_telemetry_ptr = 0
+    var caps_zero = VkCaps(0, 0, 32, 0, 0, 0, 0, 0, 0, 0, 0)
+    var s_zero = capture_gpu_swarm_stats(frame, caps_zero)
+    assert_equal(s_zero.active_instances, UInt32(0))
+    assert_equal(s_zero.budget_instances, UInt32(0))
+    assert_equal(s_zero.active, False)
+    assert_almost_equal(s_zero.utilization_pct(), Float32(0.0), atol=1e-5)
+
+    var caps = VkCaps(0, 1, 32, 0, 0, 0, 0, 0, 0, VK_CAP_REBAR, 65536)
+    frame.frame_index += 1
+    ui_begin_frame(state.ui_ctx, 1280.0, 720.0, 1.0, prims, 16384, None, 0, 2.0)
+    draw_profiler_overlay(state, frame, caps, rect)
+    var n_idle = Int(ui_end_frame(state.ui_ctx))
+    assert_true(n_idle > 40 and n_idle < 16384)
+    assert_equal(state.profiler_history.last_swarm.active_instances, UInt32(0))
+    assert_equal(state.profiler_history.last_swarm.budget_instances, UInt32(65536))
+    assert_equal(state.profiler_history.last_swarm.active, False)
+
+    # 2. Active GPU Swarm telemetry (16,384 / 65,536 = 25.0%, 420.0 us)
+    var gt = GpuTelemetry.empty()
+    gt.telemetry_valid = 1
+    gt.total_gpu_us = Float32(3100.0)
+    gt.swarm_count = 16384
+    gt.swarm_step_us = Float32(420.0)
+    gt.vram_used_bytes = UInt64(32) * UInt64(1048576)
+    gt.vram_reserved_bytes = UInt64(128) * UInt64(1048576)
+    frame.gpu_telemetry_ptr = UInt64(Int(Pointer(to=gt)))
+    frame.frame_index += 1
+
+    var s_live = capture_gpu_swarm_stats(frame, caps)
+    assert_equal(s_live.active_instances, UInt32(16384))
+    assert_equal(s_live.budget_instances, UInt32(65536))
+    assert_equal(s_live.active, True)
+    assert_almost_equal(s_live.utilization_pct(), Float32(25.0), atol=1e-3)
+
+    ui_begin_frame(state.ui_ctx, 1280.0, 720.0, 1.0, prims, 16384, None, 0, 2.5)
+    draw_profiler_overlay(state, frame, caps, rect)
+    var n_live = Int(ui_end_frame(state.ui_ctx))
+    assert_true(n_live > n_idle and n_live < 16384)
+    assert_equal(state.profiler_history.last_swarm.active_instances, UInt32(16384))
+    assert_equal(state.profiler_history.swarm_peak_instances, UInt32(16384))
+    for k in range(n_live):
+        var p = prims[unsafe_offset=k]
+        assert_true((p.flags & UI_FLAG_CLIP_ACTIVE) != 0)
+        assert_true(p.clip_x0 >= rect.x and p.clip_x1 <= rect.x1())
+        assert_true(p.clip_y0 >= rect.y and p.clip_y1 <= rect.y1())
+
+    # 3. Return to inactive -> graceful 0 while preserving peak
+    gt.swarm_count = 0
+    gt.swarm_step_us = Float32(0.0)
+    frame.frame_index += 1
+    ui_begin_frame(state.ui_ctx, 1280.0, 720.0, 1.0, prims, 16384, None, 0, 3.0)
+    draw_profiler_overlay(state, frame, caps, rect)
+    _ = ui_end_frame(state.ui_ctx)
+    assert_equal(state.profiler_history.last_swarm.active_instances, UInt32(0))
+    assert_equal(state.profiler_history.last_swarm.active, False)
+    assert_equal(state.profiler_history.swarm_peak_instances, UInt32(16384))
+
+    _ = gt.swarm_count
+    frame.gpu_telemetry_ptr = 0
+    state.profiler_open = 0
+
+
+def main() raises:
+    var track = _trk_begin()
+    var state = EditorWorldState()
+    assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
+
+    var frame = _make_empty_frame()
+    var io = HostIoTable(_mock_read_file, _mock_write_file, 0, 0)
+    frame.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    var mem = _test_alloc_pages(16384 * 64, 64).value()
+    frame.ui_primitives_ptr = UInt64(Int(mem))
+
+    test_console_filtering_and_clear(state, frame)
+    test_welcome_banner(state, frame)
+    test_shortcuts_f5_and_focus(state, frame)
+    test_profiler_gpu_swarm_hud(state, frame)
+
+    _ = io.audio_table_ptr
+    editor_world_destroy(state, _test_free_pages)
+    _test_free_pages(mem, 16384 * 64)
+    assert_equal(track[], track[unsafe_offset=1])
+    _trk_end(track)
+    print("Workbench UX tests passed")

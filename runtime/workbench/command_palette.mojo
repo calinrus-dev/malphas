@@ -62,6 +62,7 @@ from workbench.state import (
     ascii_contains_ci,
     editor_set_status,
 )
+from workbench.welcome_banner import welcome_toggle
 
 
 def step_camera_focus_anim(mut state: EditorWorldState, dt_seconds: Float32) -> Bool:
@@ -337,7 +338,7 @@ def draw_command_palette(
         t.arg0 = 0 if th.is_light else 1
         _ = editor_dispatch_command(state, frame, t, alloc_fn, free_fn)
         state.cmd_palette_open = 0
-    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_play", String("Play / Pause Simulation"), String("Space"), ICON_PLAY):
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_play", String("Play / Pause Simulation"), String("F5 / Space"), ICON_PLAY):
         _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_TOGGLE, CMD_SRC_HUMAN), alloc_fn, free_fn)
         state.cmd_palette_open = 0
     if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_undo", String("Undo Last Action"), String("Ctrl+Z"), ICON_UNDO):
@@ -374,6 +375,9 @@ def draw_command_palette(
         state.viewport_maximized = 0
         state.console_open = 1
         state.bottom_tab = BOTTOM_TAB_HISTORY
+        state.cmd_palette_open = 0
+    if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_welcome", String("Toggle Quick-Start Banner"), String(""), ICON_OPEN):
+        welcome_toggle(state)
         state.cmd_palette_open = 0
     state.palette_count = shown
     if shown == 0:

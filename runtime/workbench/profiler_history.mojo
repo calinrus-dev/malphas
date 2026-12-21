@@ -85,6 +85,28 @@ struct SubsystemMemoryStats(TrivialRegisterPassable):
         return Float32(self.total_cpu_bytes) / _BYTES_PER_MIB
 
 
+@fieldwise_init
+struct GpuSwarmStats(TrivialRegisterPassable):
+    """Zero-allocation snapshot of live GPU Swarm instance budget and utilization."""
+
+    var active_instances: UInt32
+    var budget_instances: UInt32
+    var step_us: Float32
+    var active: Bool
+
+    @staticmethod
+    @always_inline
+    def empty() -> Self:
+        return Self(0, 0, Float32(0.0), False)
+
+    @always_inline
+    def utilization_pct(self) -> Float32:
+        if self.active_instances == 0 or self.budget_instances == 0:
+            return Float32(0.0)
+        var pct = Float32(self.active_instances) * Float32(100.0) / Float32(self.budget_instances)
+        return min(max(pct, Float32(0.0)), Float32(100.0))
+
+
 struct ProfilerHistory(Copyable, Movable):
     var gpu_ms: StaticTuple[Float32, PROFILER_SAMPLES]
     var ui_counts: StaticTuple[UInt32, PROFILER_SAMPLES]
@@ -97,6 +119,8 @@ struct ProfilerHistory(Copyable, Movable):
     var vram_peak_bytes: UInt64
     var cpu_peak_bytes: UInt64
     var last_memory: SubsystemMemoryStats
+    var swarm_peak_instances: UInt32
+    var last_swarm: GpuSwarmStats
 
     def __init__(out self):
         self.gpu_ms = StaticTuple[Float32, PROFILER_SAMPLES](fill=-1)
@@ -110,6 +134,8 @@ struct ProfilerHistory(Copyable, Movable):
         self.vram_peak_bytes = 0
         self.cpu_peak_bytes = 0
         self.last_memory = SubsystemMemoryStats.empty()
+        self.swarm_peak_instances = 0
+        self.last_swarm = GpuSwarmStats.empty()
 
     def record(mut self, frame: UInt64, gpu_us: Float32, valid: Bool, ui_count: UInt32):
         if self.count > 0 and frame == self.last_frame:
@@ -140,6 +166,12 @@ struct ProfilerHistory(Copyable, Movable):
             self.vram_peak_bytes = stats.vram_used_bytes
         if stats.total_cpu_bytes > self.cpu_peak_bytes:
             self.cpu_peak_bytes = stats.total_cpu_bytes
+
+    @always_inline
+    def record_swarm(mut self, stats: GpuSwarmStats):
+        self.last_swarm = stats
+        if stats.active_instances > self.swarm_peak_instances:
+            self.swarm_peak_instances = stats.active_instances
 
     @always_inline
     def slot(self, index: Int) -> Int:

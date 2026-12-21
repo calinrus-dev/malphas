@@ -24,6 +24,7 @@ from workbench.profiler_history import ProfilerHistory
 from workbench.inspector_input import InspectorInput
 from workbench.project import ProjectSpec
 from workbench.project_recents import RecentProjects
+from workbench.ux_state import WorkbenchUxState
 from workbench.state_fmt import (
     fmt_str,
     fmt_string,
@@ -487,6 +488,7 @@ struct EditorWorldState(Copyable, Movable):
     var tree_rows_bytes: UInt64
     var tree_last_selection: UInt64
     var tree_keyboard: Bool
+    var ux: WorkbenchUxState
 
     def __init__(out self):
         self.schema_hash = WORKBENCH_SCHEMA_HASH
@@ -641,6 +643,7 @@ struct EditorWorldState(Copyable, Movable):
         self.tree_rows_bytes = 0
         self.tree_last_selection = INVALID_ENTITY
         self.tree_keyboard = False
+        self.ux = WorkbenchUxState.empty()
 
 
 @always_inline
