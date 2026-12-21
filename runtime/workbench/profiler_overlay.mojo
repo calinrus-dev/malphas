@@ -33,7 +33,7 @@ from ui.ui import (
     ui_panel,
     ui_push_prim,
 )
-from workbench.profiler_history import PROFILER_SAMPLES, SubsystemMemoryStats
+from workbench.profiler_history import PROFILER_SAMPLES, GpuSwarmStats, SubsystemMemoryStats
 from workbench.state import (
     CHECKPOINT_MAX_SLOTS,
     UNDO_MAX_SLOTS,
@@ -56,6 +56,20 @@ def _fmt_mem_bytes(buf: Pointer[UInt8, MutUntrackedOrigin], mut pos: Int, cap: I
     else:
         fmt_u64(buf, pos, cap, nbytes)
         fmt_str(buf, pos, cap, " B")
+
+
+def capture_gpu_swarm_stats(frame: FrameState, caps: VkCaps) -> GpuSwarmStats:
+    """Computes a zero-allocation snapshot of GPU Swarm instance budget & utilization (graceful 0 when inactive)."""
+    var stats = GpuSwarmStats.empty()
+    stats.budget_instances = caps.max_gpu_instances
+    if frame.gpu_telemetry_ptr != 0:
+        var gt = Pointer[GpuTelemetry, ImmAnyOrigin](unsafe_from_address=Int(frame.gpu_telemetry_ptr))[]
+        stats.active_instances = gt.swarm_count
+        stats.step_us = gt.swarm_step_us if gt.swarm_step_us > Float32(0.0) else Float32(0.0)
+        if stats.active_instances > stats.budget_instances:
+            stats.budget_instances = stats.active_instances
+        stats.active = stats.active_instances > 0 or stats.step_us > Float32(0.05)
+    return stats
 
 
 def capture_subsystem_memory(state: EditorWorldState, frame: FrameState) -> SubsystemMemoryStats:
@@ -347,6 +361,7 @@ def _draw_memory_stats(
     mut state: EditorWorldState,
     gt: GpuTelemetry,
     mem: SubsystemMemoryStats,
+    swarm: GpuSwarmStats,
     rect: UiRect,
 ) -> Float32:
     var th = state.ui_ctx.theme
@@ -468,7 +483,44 @@ def _draw_memory_stats(
     _ = abuf.unsafe_ptr()
     y += th.scaled(15.0)
 
-    # 4. GPU culling & asset pool counters (when GPU telemetry is available)
+    # 4. GPU Swarm instance budget & utilization (always visible, graceful 0 when inactive)
+    var swbuf = Array[UInt8, 96](fill=0)
+    var swp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(swbuf.unsafe_ptr()))
+    var swn = 0
+    fmt_str(swp, swn, 96, "Swarm ")
+    fmt_u64(swp, swn, 96, UInt64(swarm.active_instances))
+    fmt_str(swp, swn, 96, "/")
+    fmt_u64(swp, swn, 96, UInt64(swarm.budget_instances))
+    fmt_str(swp, swn, 96, " (")
+    fmt_f32(swp, swn, 96, swarm.utilization_pct(), 1)
+    fmt_str(swp, swn, 96, "%)")
+    if swarm.active:
+        fmt_str(swp, swn, 96, " | ")
+        if swarm.step_us >= Float32(1000.0):
+            fmt_f32(swp, swn, 96, swarm.step_us * Float32(0.001), 2); fmt_str(swp, swn, 96, "ms")
+        else:
+            fmt_f32(swp, swn, 96, swarm.step_us, 1); fmt_str(swp, swn, 96, "us")
+    else:
+        fmt_str(swp, swn, 96, " | idle")
+    ui_label_bytes(
+        state.ui_ctx, UiRect(x, y, inner_w, th.scaled(14.0)),
+        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(swp)), swn,
+        th.text_primary if swarm.active else th.text_muted, f_xs,
+    )
+    _ = swbuf.unsafe_ptr()
+    y += th.scaled(14.0)
+    var sw_frac = min(max(swarm.utilization_pct() * Float32(0.01), Float32(0.0)), Float32(1.0))
+    ui_push_prim(state.ui_ctx, UIPrimitive.panel_clipped(
+        x, y, x + inner_w, y + bar_h, cl.x, cl.y, cl.x1(), cl.y1(), th.bg_input, 0, UInt8(2), 0,
+    ))
+    if sw_frac > Float32(0.001):
+        ui_push_prim(state.ui_ctx, UIPrimitive.panel_clipped(
+            x, y, x + max(inner_w * sw_frac, Float32(2.0)), y + bar_h,
+            cl.x, cl.y, cl.x1(), cl.y1(), rgba8(196, 118, 228), 0, UInt8(2), 0,
+        ))
+    y += th.scaled(6.0)
+
+    # 5. GPU culling & asset pool counters (when GPU telemetry is available)
     if mem.vram_telemetry_valid:
         var cbuf = Array[UInt8, 96](fill=0)
         var cp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(cbuf.unsafe_ptr()))
@@ -480,14 +532,12 @@ def _draw_memory_stats(
         fmt_str(cp, cn, 96, " | "); fmt_u64(cp, cn, 96, UInt64(gt.mesh_count)); fmt_str(cp, cn, 96, "m ")
         fmt_u64(cp, cn, 96, UInt64(gt.material_count)); fmt_str(cp, cn, 96, "mt ")
         fmt_u64(cp, cn, 96, UInt64(gt.pbr_tex_count)); fmt_str(cp, cn, 96, "tx")
-        if gt.swarm_count > 0:
-            fmt_str(cp, cn, 96, " SW:"); fmt_u64(cp, cn, 96, UInt64(gt.swarm_count))
         ui_label_bytes(
             state.ui_ctx, UiRect(x, y, inner_w, th.scaled(14.0)),
             Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(cp)), cn, th.text_muted, f_xs,
         )
         _ = cbuf.unsafe_ptr()
-        y += th.scaled(15.0)
+        y += th.scaled(14.0)
     return y
 
 
@@ -495,6 +545,7 @@ def _draw_scene_stats(
     mut state: EditorWorldState,
     gt: GpuTelemetry,
     mem: SubsystemMemoryStats,
+    swarm: GpuSwarmStats,
     frame: FrameState,
     caps: VkCaps,
     rect: UiRect,
@@ -504,7 +555,7 @@ def _draw_scene_stats(
     var x = rect.x
     var inner_w = rect.w
     var f_xs = th.font_sm
-    var y = _draw_memory_stats(state, gt, mem, rect)
+    var y = _draw_memory_stats(state, gt, mem, swarm, rect)
     _prof_divider(state, x, y, x + inner_w, th.border_subtle)
     y += th.scaled(4.0)
 
@@ -604,6 +655,8 @@ def draw_profiler_overlay(
     state.profiler_history.record(frame.frame_index, gt.total_gpu_us, gt.telemetry_valid != 0, frame.ui_primitive_count)
     var mem_stats = capture_subsystem_memory(state, frame)
     state.profiler_history.record_memory(mem_stats)
+    var swarm_stats = capture_gpu_swarm_stats(frame, caps)
+    state.profiler_history.record_swarm(swarm_stats)
     _ensure_ecs_dag_compiled(state)
 
     var th = state.ui_ctx.theme
@@ -672,7 +725,7 @@ def draw_profiler_overlay(
         state.ui_ctx.clip.pop()
     if wide or state.profiler_history.tab == 2:
         state.ui_ctx.clip.push(details)
-        _draw_scene_stats(state, gt, mem_stats, frame, caps, details)
+        _draw_scene_stats(state, gt, mem_stats, swarm_stats, frame, caps, details)
         state.ui_ctx.clip.pop()
     if ui_hit_test(state.ui_ctx, panel):
         state.ui_ctx.input.hover_consumed = True
