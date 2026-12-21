@@ -21,6 +21,8 @@ comptime CHUNK_TIER_2_TILES: Int = 64   # 512 entities
 comptime SLAB_FLAG_DIRECT_PAL: UInt16 = 1 << 0       # Hot chunk carved directly from PAL (> 16 KiB)
 comptime SLAB_FLAG_COLD_DIRECT_PAL: UInt16 = 1 << 1  # Cold sibling carved directly from PAL (> 16 KiB)
 comptime SLAB_FLAG_FIXED_TILES: UInt16 = 1 << 2      # Uses fixed-tile tiers (8 -> 64 -> 512)
+comptime SLAB_FLAG_HAS_SYNCED_ENTS: UInt16 = 1 << 3  # Mirrors synced_entities_ptr != 0 in Cache Line 0
+comptime SLAB_FLAG_KINEMATICS_ALL: UInt16 = 1 << 4   # All capacity tiles marked in dirty_ch1_kinematics
 
 # 4 logical dirty bitmask channels (64 bits each = up to 512 entities per chunk)
 comptime DIRTY_CH_XFORM: UInt32 = 1 << 0       # ch0: dirty_pos.changed_sim_mask
@@ -443,6 +445,7 @@ def slab_clear_channel(slab_addr: UInt64, channel_idx: Int):
         hdr[].dirty_pos.changed_sim_mask = 0
     elif channel_idx == 1:
         hdr[].dirty_ch1_kinematics = 0
+        hdr[].slab_flags &= ~SLAB_FLAG_KINEMATICS_ALL
     elif channel_idx == 2:
         hdr[].dirty_ch2_render = 0
     elif channel_idx == 3:
@@ -490,12 +493,15 @@ def slab_mark_all_epochs(
     var hdr = slab_header(slab_addr)
     var m = tile_bitmask_all(entity_count)
     if m != 0:
-        if (channel_mask & DIRTY_CH_XFORM) != 0:
+        if (channel_mask & DIRTY_CH_XFORM) != 0 and (hdr[].dirty_pos.changed_sim_mask & m) != m:
             hdr[].dirty_pos.changed_sim_mask |= m
-        if (channel_mask & DIRTY_CH_EDITOR) != 0:
+        if (channel_mask & DIRTY_CH_EDITOR) != 0 and (hdr[].dirty_pos.changed_editor_mask & m) != m:
             hdr[].dirty_pos.changed_editor_mask |= m
-        if (channel_mask & DIRTY_CH_KINEMATICS) != 0 and (hdr[].dirty_ch1_kinematics & m) != m:
-            hdr[].dirty_ch1_kinematics |= m
+        if (channel_mask & DIRTY_CH_KINEMATICS) != 0 and (hdr[].slab_flags & SLAB_FLAG_KINEMATICS_ALL) == 0:
+            if (hdr[].dirty_ch1_kinematics & m) != m:
+                hdr[].dirty_ch1_kinematics |= m
+            if entity_count >= Int(hdr[].entity_capacity):
+                hdr[].slab_flags |= SLAB_FLAG_KINEMATICS_ALL
         if (channel_mask & DIRTY_CH_RENDER) != 0 and (hdr[].dirty_ch2_render & m) != m:
             hdr[].dirty_ch2_render |= m
     if epoch > hdr[].uniform_epoch:

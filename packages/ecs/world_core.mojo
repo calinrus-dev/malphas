@@ -157,6 +157,8 @@ struct EcsWorld(Copyable, Movable):
     var aux_bytes: UInt64
     var wave_slots_ptr: UInt64
     var gpu_slot_owners_ptr: UInt64
+    var wave_plan_ptr: UInt64
+    var wave_plan_bytes: UInt64
     var cmds_ptr: UInt64
     var cmd_payload_ptr: UInt64
     var events_ptr: UInt64
@@ -184,6 +186,7 @@ struct EcsWorld(Copyable, Movable):
     var comp_hook_mask_lo: UInt64
     var change_epoch: UInt32
     var waves_dirty: UInt32
+    var wave_plan_dirty: UInt32
     var total_promotions: UInt32
     var last_flushed_tiles: UInt32
     var last_worker_count: UInt32
@@ -217,10 +220,10 @@ struct EcsWorld(Copyable, Movable):
     @always_inline
     def empty() -> Self:
         return Self(
-            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
             RelationStore.empty(),
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            1, 0, 0, 0, 1, 0,
+            1, 0, 1, 0, 0, 1, 0,
             0.0, 0.0, 0.0, 0.0, 0.0, 0.72, 0.0, 0, 0, 0,
             0, 0, 0, 0, 0, 0, 0,
             0, 0, 0, 0, 0, -1, 0,
@@ -543,10 +546,10 @@ def ecs_world_init(
 
     world = EcsWorld(
         ECS_WORLD_SCHEMA_HASH,
-        ep, ent_bytes, ap, xp, aux_bytes, 0, 0, 0, 0, 0, alloc_addr, free_addr,
+        ep, ent_bytes, ap, xp, aux_bytes, 0, 0, 0, 0, 0, 0, 0, alloc_addr, free_addr,
         RelationStore.empty(),
         0, 0, UInt32(cap), 1, 0, 0, 0, 0, 1, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        1, 0, 0, 0, 1, sim_running,
+        1, 0, 1, 0, 0, 1, sim_running,
         0.0, -0.22, 0.17, 6.70, 0.08, 1.06, -0.35, INVALID_ENTITY, 0, 0,
         0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, -1, 0,
@@ -633,6 +636,8 @@ def ecs_world_destroy(mut world: EcsWorld, free_fn: FreePagesFn):
     if world.gpu_slot_owners_ptr != 0:
         var gs_bytes = _round_page_4k(UInt64(Int(world.max_entities) * 8))
         free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(world.gpu_slot_owners_ptr)), gs_bytes)
+    if world.wave_plan_ptr != 0:
+        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(world.wave_plan_ptr)), world.wave_plan_bytes)
     if world.cmds_ptr != 0:
         free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(world.cmds_ptr)), POOL_CMDS_BYTES)
     if world.cmd_payload_ptr != 0:

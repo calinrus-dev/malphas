@@ -644,6 +644,11 @@ def ecs_world_reset(mut world: EcsWorld, free_fn: FreePagesFn):
         _zero_raw_bytes(world.wave_slots_ptr, max_e * 4)
     if world.gpu_slot_owners_ptr != 0:
         _zero_raw_bytes(world.gpu_slot_owners_ptr, max_e * 8)
+    if world.wave_plan_ptr != 0:
+        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(world.wave_plan_ptr)), world.wave_plan_bytes)
+        world.wave_plan_ptr = 0
+        world.wave_plan_bytes = 0
+    world.wave_plan_dirty = 1
 
     var ah = world.arch_hash()
     for i in range(ARCH_HASH_SLOTS):

@@ -12,6 +12,7 @@ from ecs.slab import (
     COL_LOCAL_X, COL_PACKED_META, COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z,
     COL_VEL_X, COL_VEL_Y, COL_VEL_Z, COL_WORLD_X, COL_WORLD_Y, COL_WORLD_Z,
     COMP_DISABLED, COMP_PREFAB, COMP_RENDER, COMP_VELOCITY,
+    SLAB_FLAG_HAS_SYNCED_ENTS,
     slab_col_f32, slab_col_u32, slab_has_col, slab_header, unpack_material_id,
 )
 from ecs.world import (
@@ -440,7 +441,9 @@ def sim_mark_synced_positions(mut ecs: EcsWorld, physics: PhysicsWorld):
         var rec = ecs.entities()[unsafe_offset=idx_entity]
         if rec.slab_ptr != 0 and (slab_header(rec.slab_ptr)[].comp_mask & COMP_VELOCITY) != 0:
             ecs.entities()[unsafe_offset=idx_entity].depth_and_alive |= ENTITY_FLAG_POSITION_SYNCED
-            slab_header(rec.slab_ptr)[].synced_entities_ptr = ecs.entities_ptr
+            var sh = slab_header(rec.slab_ptr)
+            sh[].synced_entities_ptr = ecs.entities_ptr
+            sh[].slab_flags |= SLAB_FLAG_HAS_SYNCED_ENTS
 
 
 def sim_bind_host_swarm_resource(mut ecs: EcsWorld, gpu_telemetry_ptr: UInt64):

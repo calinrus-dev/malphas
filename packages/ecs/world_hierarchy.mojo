@@ -42,6 +42,7 @@ from ecs.world_core import (
     ecs_is_alive,
 )
 from ecs.world_storage import _ensure_relations_init, _ensure_wave_slots
+from ecs.world_wave_plan import _compile_wave_plan, _execute_wave_plan
 
 
 # =========================================================================
@@ -105,6 +106,7 @@ def _depth_bucket_add(
     if run >= 2:
         world.depth_clean()[unsafe_offset=32 + d] = 1
     counts[unsafe_offset=d] = UInt32(cnt + 1)
+    world.wave_plan_dirty = 1
     return Int32(cnt)
 
 
@@ -127,6 +129,7 @@ def _depth_bucket_remove(mut world: EcsWorld, wave_slot: Int32, depth: Int):
             world.wave_slots()[unsafe_offset=midx] = UInt32(slot + 1)
         world.depth_clean()[unsafe_offset=d] = 0
     counts[unsafe_offset=d] = UInt32(last)
+    world.wave_plan_dirty = 1
 
 
 def _heal_depth_bucket(mut world: EcsWorld, d: Int):
@@ -174,7 +177,7 @@ def _heal_depth_bucket(mut world: EcsWorld, d: Int):
 
 
 @always_inline
-def _sync_node_self_ptr(world: EcsWorld, entity_idx: Int, rec: EntityRecord):
+def _sync_node_self_ptr(mut world: EcsWorld, entity_idx: Int, rec: EntityRecord):
     var ws1 = world.wave_slot_of(entity_idx)
     if ws1 > 0:
         var d = rec.depth()
@@ -185,6 +188,7 @@ def _sync_node_self_ptr(world: EcsWorld, entity_idx: Int, rec: EntityRecord):
             node.self_slab = rec.slab_ptr
             node.self_row = rec.row_in_slab
             bucket[unsafe_offset=slot] = node
+            world.wave_plan_dirty = 1
 
 
 def _refresh_parent_wave_ptrs(mut world: EcsWorld):
@@ -215,6 +219,7 @@ def _refresh_parent_wave_ptrs(mut world: EcsWorld):
                 node.parent_row = 0
             bucket[unsafe_offset=i] = node
     world.waves_dirty = 0
+    world.wave_plan_dirty = 1
 
 
 def _is_ancestor_of(world: EcsWorld, candidate_anc: UInt64, node_entity: UInt64) -> Bool:
@@ -390,15 +395,16 @@ def ecs_propagate_waves(mut world: EcsWorld, force_all: Bool = False) -> UInt32:
     var non_h_req = COMP_TRANSFORM | COMP_WORLD
     var archs = world.archetypes()
     for a in range(Int(world.archetype_count)):
-        var arch = archs[unsafe_offset=a]
-        if (arch.comp_mask & non_h_req) != non_h_req or (arch.comp_mask & COMP_HIERARCHY) != 0:
+        var arch_p = archs.unsafe_offset(a)
+        var amask = arch_p[].comp_mask
+        if (amask & non_h_req) != non_h_req or (amask & COMP_HIERARCHY) != 0:
             continue
-        var n_slabs = Int(arch.slab_count)
-        var cur = arch.head_slab_ptr
-        var use_arr = arch.slab_ptrs_ptr != 0
+        var n_slabs = Int(arch_p[].slab_count)
+        var cur = arch_p[].head_slab_ptr
+        var use_arr = arch_p[].slab_ptrs_ptr != 0
         var s_idx = 0
         while (s_idx < n_slabs) if use_arr else (cur != 0):
-            var s_addr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))[unsafe_offset=s_idx] if use_arr else cur
+            var s_addr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch_p[].slab_ptrs_ptr))[unsafe_offset=s_idx] if use_arr else cur
             var hdr = slab_header(s_addr)
             var mask = hdr[].dirty_pos.changed_sim_mask
             if mask != 0:
@@ -420,6 +426,15 @@ def ecs_propagate_waves(mut world: EcsWorld, force_all: Bool = False) -> UInt32:
                 s_idx += 1
             else:
                 cur = hdr[].next_slab_ptr
+
+    if force_all:
+        if world.wave_plan_dirty != 0:
+            for dh in range(MAX_DEPTH_LEVELS):
+                if d_clean[unsafe_offset=dh] == 0 and d_cnts[unsafe_offset=dh] > 0:
+                    _heal_depth_bucket(world, dh)
+            _ = _compile_wave_plan(world)
+        if world.wave_plan_dirty == 0 and world.wave_plan_ptr != 0:
+            return updated + _execute_wave_plan(world)
 
     var c0_s: UInt64 = 0
     var c0_lx = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)

@@ -1,9 +1,11 @@
 from std.sys import size_of
+from std.sys.intrinsics import prefetch, PrefetchOptions
 from math.vec import TILE_WIDTH, TileF32
 from math.xform import sincos_tile_fast
 from ecs.types import DispatchJobsFn
 from ecs.slab import (
     SLAB_HEADER_BYTES,
+    SLAB_FLAG_HAS_SYNCED_ENTS,
     DIRTY_CH_XFORM,
     DIRTY_CH_KINEMATICS,
     DIRTY_CH_EDITOR,
@@ -75,35 +77,36 @@ def sincos_tile(x: TileF32) -> Tuple[TileF32, TileF32]:
 
 @always_inline
 def _fma_col_4x(
-    dst: Pointer[Float32, MutUntrackedOrigin],
-    src: Pointer[Float32, MutUntrackedOrigin],
+    dst_in: Pointer[Float32, MutUntrackedOrigin],
+    src_in: Pointer[Float32, MutUntrackedOrigin],
     n_tiles: Int,
     vdt: TileF32,
 ):
-    """4x-unrolled column-major AVX2 FMA: loads 8 YMM registers before stores to avoid alias stalls."""
-    var t = 0
-    while t + 4 <= n_tiles:
-        var o0 = t * TILE_WIDTH
-        var o1 = o0 + TILE_WIDTH
-        var o2 = o0 + 2 * TILE_WIDTH
-        var o3 = o0 + 3 * TILE_WIDTH
-        var v0 = src.unsafe_load[width=TILE_WIDTH](o0)
-        var v1 = src.unsafe_load[width=TILE_WIDTH](o1)
-        var v2 = src.unsafe_load[width=TILE_WIDTH](o2)
-        var v3 = src.unsafe_load[width=TILE_WIDTH](o3)
-        var p0 = dst.unsafe_load[width=TILE_WIDTH](o0)
-        var p1 = dst.unsafe_load[width=TILE_WIDTH](o1)
-        var p2 = dst.unsafe_load[width=TILE_WIDTH](o2)
-        var p3 = dst.unsafe_load[width=TILE_WIDTH](o3)
-        dst.unsafe_store(o0, v0.fma(vdt, p0))
-        dst.unsafe_store(o1, v1.fma(vdt, p1))
-        dst.unsafe_store(o2, v2.fma(vdt, p2))
-        dst.unsafe_store(o3, v3.fma(vdt, p3))
-        t += 4
-    while t < n_tiles:
-        var o = t * TILE_WIDTH
-        dst.unsafe_store(o, src.unsafe_load[width=TILE_WIDTH](o).fma(vdt, dst.unsafe_load[width=TILE_WIDTH](o)))
-        t += 1
+    """4x-unrolled base-only AVX2 FMA: pointer increments avoid indexed-addressing unlamination."""
+    var dst = dst_in
+    var src = src_in
+    var rem = n_tiles
+    while rem >= 4:
+        var v0 = src.unsafe_load[width=TILE_WIDTH](0)
+        var v1 = src.unsafe_load[width=TILE_WIDTH](TILE_WIDTH)
+        var v2 = src.unsafe_load[width=TILE_WIDTH](2 * TILE_WIDTH)
+        var v3 = src.unsafe_load[width=TILE_WIDTH](3 * TILE_WIDTH)
+        var p0 = dst.unsafe_load[width=TILE_WIDTH](0)
+        var p1 = dst.unsafe_load[width=TILE_WIDTH](TILE_WIDTH)
+        var p2 = dst.unsafe_load[width=TILE_WIDTH](2 * TILE_WIDTH)
+        var p3 = dst.unsafe_load[width=TILE_WIDTH](3 * TILE_WIDTH)
+        dst.unsafe_store(0, v0.fma(vdt, p0))
+        dst.unsafe_store(TILE_WIDTH, v1.fma(vdt, p1))
+        dst.unsafe_store(2 * TILE_WIDTH, v2.fma(vdt, p2))
+        dst.unsafe_store(3 * TILE_WIDTH, v3.fma(vdt, p3))
+        dst = dst.unsafe_offset(4 * TILE_WIDTH)
+        src = src.unsafe_offset(4 * TILE_WIDTH)
+        rem -= 4
+    while rem > 0:
+        dst.unsafe_store(0, src.unsafe_load[width=TILE_WIDTH](0).fma(vdt, dst.unsafe_load[width=TILE_WIDTH](0)))
+        dst = dst.unsafe_offset(TILE_WIDTH)
+        src = src.unsafe_offset(TILE_WIDTH)
+        rem -= 1
 
 
 def _integrate_unsynced_rows(s_addr: UInt64, dt: Float32, epoch: UInt32):
@@ -111,6 +114,7 @@ def _integrate_unsynced_rows(s_addr: UInt64, dt: Float32, epoch: UInt32):
     var hdr = slab_header(s_addr)
     var entities = Pointer[EntityRecord, MutUntrackedOrigin](unsafe_from_address=Int(hdr[].synced_entities_ptr))
     hdr[].synced_entities_ptr = 0
+    hdr[].slab_flags &= ~SLAB_FLAG_HAS_SYNCED_ENTS
     var ids = slab_col_entity_ids(s_addr)
     for row in range(Int(hdr[].entity_count)):
         var idx = Int(entity_index(ids[unsafe_offset=row]))
@@ -125,37 +129,65 @@ def _integrate_unsynced_rows(s_addr: UInt64, dt: Float32, epoch: UInt32):
 
 
 @always_inline
-def _integrate_slab_pure_avx2(s_addr: UInt64, vdt: TileF32, epoch: UInt32):
+def _prefetch_next_slab_kin(next_s_addr: UInt64, base_off: Int, vx_off: Int):
+    """Exact-offset slab-boundary prefetch (zero hardcoded sizes): hides L3 latency & RFO stalls."""
+    var np = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(next_s_addr))
+    comptime PF_R = PrefetchOptions().for_read().high_locality().to_data_cache()
+    comptime PF_W = PrefetchOptions().for_write().high_locality().to_data_cache()
+    prefetch[PF_R](np)
+    prefetch[PF_W](np.unsafe_offset(base_off))
+    prefetch[PF_W](np.unsafe_offset(base_off + 64))
+    prefetch[PF_W](np.unsafe_offset(base_off + 128))
+    prefetch[PF_W](np.unsafe_offset(base_off + 192))
+    prefetch[PF_R](np.unsafe_offset(vx_off))
+    prefetch[PF_R](np.unsafe_offset(vx_off + 64))
+    prefetch[PF_R](np.unsafe_offset(vx_off + 128))
+    prefetch[PF_R](np.unsafe_offset(vx_off + 192))
+
+
+@always_inline
+def _integrate_slab_pure_avx2(
+    s_addr: UInt64,
+    vdt: TileF32,
+    epoch: UInt32,
+    next_s_addr: UInt64 = 0,
+):
     """Planar W=8 column-major AVX2 integration for ordinary velocity slabs."""
     var hdr = slab_header(s_addr)
-    if hdr[].synced_entities_ptr != 0:
+    if (hdr[].slab_flags & SLAB_FLAG_HAS_SYNCED_ENTS) != 0:
         _integrate_unsynced_rows(s_addr, vdt[0], epoch)
         return
     var n_ent = Int(hdr[].entity_count)
     var n_tiles = (n_ent + TILE_WIDTH - 1) >> 3
     if n_tiles <= 0:
         return
-    var px_p: Pointer[Float32, MutUntrackedOrigin]
-    var py_p: Pointer[Float32, MutUntrackedOrigin]
-    var pz_p: Pointer[Float32, MutUntrackedOrigin]
-    var vx_p: Pointer[Float32, MutUntrackedOrigin]
-    var vy_p: Pointer[Float32, MutUntrackedOrigin]
-    var vz_p: Pointer[Float32, MutUntrackedOrigin]
     if (hdr[].active_col_mask & 0x3F) == 0x3F:
-        var base = Int(s_addr) + SLAB_HEADER_BYTES + Int(hdr[].epoch_col_bytes) + Int(hdr[].ent_col_bytes)
+        var base_off = SLAB_HEADER_BYTES + Int(hdr[].epoch_col_bytes) + Int(hdr[].ent_col_bytes)
         var st = Int(hdr[].col_stride_64) << 6
-        px_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base)
-        py_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + st)
-        pz_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + st * 2)
-        vx_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + st * 3)
-        vy_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + st * 4)
-        vz_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + st * 5)
+        var vx_off = base_off + st * 3
+        if next_s_addr != 0:
+            _prefetch_next_slab_kin(next_s_addr, base_off, vx_off)
+        var base = Int(s_addr) + base_off
+        var px_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base)
+        var vx_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(s_addr) + vx_off)
+        if n_tiles * 32 == st:
+            _fma_col_4x(px_p, vx_p, n_tiles * 3, vdt)
+        else:
+            _fma_col_4x(px_p, vx_p, n_tiles, vdt)
+            _fma_col_4x(
+                Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + st),
+                Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + st * 4),
+                n_tiles, vdt,
+            )
+            _fma_col_4x(
+                Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + st * 2),
+                Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + st * 5),
+                n_tiles, vdt,
+            )
     else:
-        px_p = slab_col_f32(s_addr, COL_LOCAL_X); py_p = slab_col_f32(s_addr, COL_LOCAL_Y); pz_p = slab_col_f32(s_addr, COL_LOCAL_Z)
-        vx_p = slab_col_f32(s_addr, COL_VEL_X); vy_p = slab_col_f32(s_addr, COL_VEL_Y); vz_p = slab_col_f32(s_addr, COL_VEL_Z)
-    _fma_col_4x(px_p, vx_p, n_tiles, vdt)
-    _fma_col_4x(py_p, vy_p, n_tiles, vdt)
-    _fma_col_4x(pz_p, vz_p, n_tiles, vdt)
+        _fma_col_4x(slab_col_f32(s_addr, COL_LOCAL_X), slab_col_f32(s_addr, COL_VEL_X), n_tiles, vdt)
+        _fma_col_4x(slab_col_f32(s_addr, COL_LOCAL_Y), slab_col_f32(s_addr, COL_VEL_Y), n_tiles, vdt)
+        _fma_col_4x(slab_col_f32(s_addr, COL_LOCAL_Z), slab_col_f32(s_addr, COL_VEL_Z), n_tiles, vdt)
     slab_mark_all_epochs(s_addr, n_ent, epoch, DIRTY_CH_XFORM | DIRTY_CH_KINEMATICS | DIRTY_CH_EDITOR)
 
 
@@ -312,14 +344,16 @@ def query_integrate_pos_vel_simd(
     var matches = Pointer[UInt16, MutUntrackedOrigin](unsafe_from_address=Int(qc.matches_ptr))
     var vdt = TileF32(dt)
     for m in range(Int(qc.match_count)):
-        var arch = archetypes[unsafe_offset=Int(matches[unsafe_offset=m])]
-        if arch.slab_ptrs_ptr != 0:
-            var s_arr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))
-            var n_s = Int(arch.slab_count)
+        var arch_p = archetypes.unsafe_offset(Int(matches[unsafe_offset=m]))
+        var s_ptrs = arch_p[].slab_ptrs_ptr
+        if s_ptrs != 0:
+            var s_arr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(s_ptrs))
+            var n_s = Int(arch_p[].slab_count)
             for s_i in range(n_s):
-                _integrate_slab_pure_avx2(s_arr[unsafe_offset=s_i], vdt, epoch)
+                var nxt: UInt64 = s_arr[unsafe_offset=s_i + 1] if (s_i + 1 < n_s) else 0
+                _integrate_slab_pure_avx2(s_arr[unsafe_offset=s_i], vdt, epoch, nxt)
         else:
-            var cur = arch.head_slab_ptr
+            var cur = arch_p[].head_slab_ptr
             while cur != 0:
                 _integrate_slab_pure_avx2(cur, vdt, epoch)
                 cur = slab_header(cur)[].next_slab_ptr
