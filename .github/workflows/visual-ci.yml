@@ -34,7 +34,7 @@ jobs:
       - name: Install Mesa Lavapipe Vulkan software ICD
         run: |
           sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers vulkan-tools
+          sudo apt-get install -y mesa-vulkan-drivers vulkan-tools spirv-tools gdb vulkan-validationlayers
           LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json /etc/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n 1 || true)"
           if [ -z "$LVP_ICD" ] || [ ! -f "$LVP_ICD" ]; then
             echo "error: Lavapipe ICD manifest not found" >&2
@@ -61,6 +61,27 @@ jobs:
 
       - name: Run visual regression unit and live Lavapipe tests
         run: python3 -m unittest -v tests/test_visual_regression.py
+
+      - name: Capture Lavapipe diagnostic backtrace on failure
+        if: failure()
+        run: |
+          echo "=== Vulkan Validation Layer Run ==="
+          VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation ./build/verify/pal_posix \
+            --core build/host-player/libmalphas_core.so \
+            --shaders build/shaders \
+            --pak build/assets/showcase.mpak \
+            --headless-render --width 640 --height 360 --max-frames 3 \
+            --swarm 0 --hide-ui \
+            --screenshot /tmp/diag_val.ppm || true
+          echo "=== GDB Backtrace Run ==="
+          gdb -batch -ex "run" -ex "bt full" -ex "info registers" -ex "x/16i \$pc-16" -ex "thread apply all bt" \
+            --args ./build/verify/pal_posix \
+            --core build/host-player/libmalphas_core.so \
+            --shaders build/shaders \
+            --pak build/assets/showcase.mpak \
+            --headless-render --width 640 --height 360 --max-frames 3 \
+            --swarm 0 --hide-ui \
+            --screenshot /tmp/diag_gdb.ppm || true
 
       - name: Render consecutive headless showcase frames over Lavapipe
         run: |
