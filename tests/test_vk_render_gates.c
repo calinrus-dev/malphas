@@ -34,17 +34,24 @@ int32_t malphas_vk_create_bda_buffer_ex(
     MalphasVkRenderer* r, VkDeviceSize size, VkFlags usage,
     VkFlags pref, VkFlags req, uint32_t map_cpu, BdaBuffer* out
 ) {
-    (void)r; (void)usage; (void)pref; (void)req; (void)map_cpu;
+    (void)r; (void)usage; (void)pref; (void)req;
     memset(out, 0, sizeof(*out));
     out->buf  = ++g_next_handle;
     out->bda  = 0x20000000ULL + (g_next_handle << 8u);
     out->size = size;
+    if (map_cpu && size > 0ULL) {
+        out->mapped = calloc(1u, (size_t)size);
+        if (!out->mapped) return -1;
+    }
     return 0;
 }
 
 void malphas_vk_destroy_bda_buffer(MalphasVkRenderer* r, BdaBuffer* b) {
     (void)r;
-    if (b) memset(b, 0, sizeof(*b));
+    if (b) {
+        free(b->mapped);
+        memset(b, 0, sizeof(*b));
+    }
 }
 
 int32_t malphas_vk_create_image_2d(
@@ -528,11 +535,179 @@ static int test_issue_219_white_furnace_reservoir(void) {
     return 0;
 }
 
+/* ---- Gate Voxel GPU Swarm: 32B ABI layout, external voxel writes & grayscale damage mask ---- */
+static float srgb_chan_to_lin(uint32_t c8) {
+    float x = (float)(c8 & 0xFFu) * (1.0f / 255.0f);
+    if (x <= 0.04045f) return x * (1.0f / 12.92f);
+    return powf((x + 0.055f) * (1.0f / 1.055f), 2.4f);
+}
+
+static void eval_voxel_damage_cpu(
+    uint32_t color_argb, uint32_t damage_u8, float u, float v, float out_rgb[3]
+) {
+    float base[3] = {
+        srgb_chan_to_lin((color_argb >> 16u) & 0xFFu),
+        srgb_chan_to_lin((color_argb >> 8u)  & 0xFFu),
+        srgb_chan_to_lin( color_argb         & 0xFFu),
+    };
+    if (damage_u8 == 0u) {
+        out_rgb[0] = base[0]; out_rgb[1] = base[1]; out_rgb[2] = base[2];
+        return;
+    }
+    if (damage_u8 >= 255u) {
+        out_rgb[0] = 1.0f; out_rgb[1] = 1.0f; out_rgb[2] = 1.0f;
+        return;
+    }
+    float d = (float)damage_u8 * (1.0f / 255.0f);
+    float whiten = d * d * 0.65f + d * 0.35f;
+    if (whiten > 1.0f) whiten = 1.0f;
+    float lit[3];
+    for (int i = 0; i < 3; ++i) lit[i] = base[i] + (1.0f - base[i]) * whiten;
+
+    float fpx = (u - floorf(u)) - 0.5f;
+    float fpy = (v - floorf(v)) - 0.5f;
+    float c0 = fabsf(fpx * 0.866f + fpy * 0.5f + 0.08f * sinf(fpy * 12.56637f));
+    float c1 = fabsf(fpx * 0.5f - fpy * 0.866f + 0.08f * cosf(fpx * 12.56637f));
+    float vein = c0 < c1 ? c0 : c1;
+    float width = d * 0.18f;
+    float edge0 = width * 0.35f;
+    float edge1 = width > 1e-4f ? width : 1e-4f;
+    float t = (vein - edge0) / (edge1 - edge0);
+    if (t < 0.0f) t = 0.0f;
+    if (t > 1.0f) t = 1.0f;
+    float smooth = t * t * (3.0f - 2.0f * t);
+    float crack = (1.0f - smooth) * d;
+    if (crack > 1.0f) crack = 1.0f;
+    for (int i = 0; i < 3; ++i) out_rgb[i] = lit[i] + (1.0f - lit[i]) * crack;
+}
+
+static int test_voxel_gpu_swarm_hooks(void) {
+    /* 1. Verify compact 32B POD layout and ABI size invariants */
+    CHECK(sizeof(MalphasVoxelInstance32) == 32u, "MalphasVoxelInstance32 == 32B");
+    CHECK(offsetof(MalphasVoxelInstance32, pos) == 0u, "pos offset 0");
+    CHECK(offsetof(MalphasVoxelInstance32, scale) == 12u, "scale offset 12");
+    CHECK(offsetof(MalphasVoxelInstance32, color_argb) == 16u, "color_argb offset 16");
+    CHECK(offsetof(MalphasVoxelInstance32, damage_u8_packed) == 20u, "damage_u8_packed offset 20");
+    CHECK(offsetof(MalphasVoxelInstance32, mesh_id) == 24u, "mesh_id offset 24");
+    CHECK(offsetof(MalphasVoxelInstance32, flags) == 28u, "flags offset 28");
+    CHECK(sizeof(MalphasHostRenderTable) == 64u, "MalphasHostRenderTable preserved at 64B");
+    CHECK(sizeof(SwarmPushConstantsGPU) == 112u, "SwarmPushConstantsGPU preserved at 112B");
+
+    /* 2. Configure SWARM_MODE_EXTERNAL_VOXEL, validate bounds & dirty-coalesced dispatches */
+    MalphasVkRenderer* r = (MalphasVkRenderer*)calloc(1u, sizeof(*r));
+    CHECK(r != NULL, "alloc voxel swarm renderer");
+    r->device               = (VkDevice)0x1;
+    r->instance_capacity    = MAX_SCENE_INSTANCES;
+    r->swarm_layout         = 0x8001ULL;
+    r->swarm_init_pipe      = 0x8002ULL;
+    r->swarm_step_pipe      = 0x8003ULL;
+    r->cmd_barrier2         = mock_cmd_barrier2;
+    r->cmd_bind_pipe        = mock_cmd_bind_pipe;
+    r->cmd_push_constants   = mock_cmd_push_const;
+    r->cmd_fill_buffer      = mock_cmd_fill_buffer;
+    r->cmd_dispatch         = mock_cmd_dispatch;
+
+    /* Inactive swarm rejects writes cleanly */
+    MalphasVoxelInstance32 v[3];
+    memset(v, 0, sizeof(v));
+    CHECK(malphas_vk_swarm_write_voxels(r, 0u, v, 1u) < 0, "inactive swarm rejects write");
+
+    /* Non-voxel mode (orbit) rejects voxel writes cleanly */
+    CHECK(malphas_vk_swarm_configure(r, 128u, MALPHAS_SWARM_MODE_ORBIT) == 0, "configure orbit mode");
+    CHECK(malphas_vk_swarm_write_voxels(r, 0u, v, 1u) < 0, "orbit mode rejects voxel write");
+
+    /* External voxel mode allocates zero orbit SOA buffers and accepts valid slices */
+    CHECK(malphas_vk_swarm_configure(r, 256u, MALPHAS_SWARM_MODE_EXTERNAL_VOXEL) == 0, "configure voxel mode");
+    CHECK(r->buf_swarm_pos.buf == 0ULL && r->buf_swarm_vel.buf == 0ULL && r->buf_swarm_meta.buf == 0ULL,
+          "voxel mode skips unused orbit SOA buffers");
+    CHECK(r->swarm_count == 256u && r->swarm_mode == MALPHAS_SWARM_MODE_EXTERNAL_VOXEL, "voxel state active");
+
+    /* Bounds & null pointer validation (including uint32 wraparound) */
+    CHECK(malphas_vk_swarm_write_voxels(r, 0u, NULL, 1u) == -2, "null ptr with count>0 fails");
+    CHECK(malphas_vk_swarm_write_voxels(r, 256u, v, 1u) == -3, "first_slot==count out of bounds");
+    CHECK(malphas_vk_swarm_write_voxels(r, 255u, v, 2u) == -3, "range exceeding swarm_count fails");
+    CHECK(malphas_vk_swarm_write_voxels(r, 10u, v, UINT32_MAX) == -3, "uint32 overflow fails");
+    CHECK(malphas_vk_swarm_write_voxels(r, 256u, NULL, 0u) == 0, "zero-count at end is clean no-op");
+
+    v[0].pos[0] = 1.0f; v[0].pos[1] = 2.0f; v[0].pos[2] = 3.0f;
+    v[0].scale = 1.0f; v[0].color_argb = 0xFF3A7BD5u; v[0].damage_u8_packed = 0u;
+    v[1].pos[0] = 2.0f; v[1].pos[1] = 2.0f; v[1].pos[2] = 3.0f;
+    v[1].scale = 1.0f; v[1].color_argb = 0xFF8C5A3Cu; v[1].damage_u8_packed = 128u;
+    v[2].pos[0] = 3.0f; v[2].pos[1] = 2.0f; v[2].pos[2] = 3.0f;
+    v[2].scale = 0.0f; v[2].color_argb = 0xFFFFFFFFu; v[2].damage_u8_packed = 255u;
+    CHECK(malphas_vk_renderer_write_swarm_voxels(r, 4u, v, 3u) == 0, "valid voxel slice write succeeds");
+
+    /* Frame 0: init clears bitset/free stack and dispatches swarm_step once (no redundant swarm_init) */
+    memset(&g_ccap, 0, sizeof(g_ccap));
+    malphas_vk_swarm_record_pass(r, (void*)1, 0u, 0u, 0.016f, 0.0f);
+    CHECK(g_ccap.fill_count == 2u, "frame 0 clears alive_bitset + free_stack");
+    CHECK(g_ccap.dispatch_count == 1u && g_ccap.last_pipe == r->swarm_step_pipe, "frame 0 single step dispatch");
+
+    /* Frame 1 (static, no writes): 0 dispatches -> 0.0 us GPU cost and exact visible count (2) preserved */
+    memset(&g_ccap, 0, sizeof(g_ccap));
+    malphas_vk_swarm_record_pass(r, (void*)1, 1u, 1u, 0.016f, 0.016f);
+    CHECK(g_ccap.dispatch_count == 0u, "static voxel frame emits 0 compute dispatches");
+    uint32_t alive_f1 = 0u;
+    (void)malphas_vk_swarm_drain_events(r, 1u, NULL, 0u, &alive_f1);
+    CHECK(alive_f1 == 2u, "static frame preserves exact visible voxel count across double-buffered slots");
+
+    /* Frame 2 (after hiding v[1] via MALPHAS_VOXEL_FLAG_HIDDEN): 1 dispatch, visible count drops to 1 */
+    v[1].damage_u8_packed = 220u;
+    v[1].flags = MALPHAS_VOXEL_FLAG_HIDDEN;
+    CHECK(malphas_vk_swarm_write_voxels(r, 5u, &v[1], 1u) == 0, "incremental damage/hide write succeeds");
+    memset(&g_ccap, 0, sizeof(g_ccap));
+    malphas_vk_swarm_record_pass(r, (void*)1, 0u, 2u, 0.016f, 0.032f);
+    CHECK(g_ccap.dispatch_count == 1u, "dirty voxel frame emits 1 compute dispatch");
+    /* Next static frame reports exact decremented visible count (1) */
+    memset(&g_ccap, 0, sizeof(g_ccap));
+    malphas_vk_swarm_record_pass(r, (void*)1, 1u, 3u, 0.016f, 0.048f);
+    CHECK(g_ccap.dispatch_count == 0u, "post-update static frame skips dispatch");
+    (void)malphas_vk_swarm_drain_events(r, 1u, NULL, 0u, &alive_f1);
+    CHECK(alive_f1 == 1u, "hidden flag decrements tracked visible voxel count to 1");
+
+    /* Zero-count teardown leaves zero VRAM state */
+    CHECK(malphas_vk_swarm_configure(r, 0u, MALPHAS_SWARM_MODE_EXTERNAL_VOXEL) == 0, "configure count=0 tears down");
+    CHECK(r->swarm_count == 0u && r->swarm_ext == NULL, "zero-tax teardown complete");
+
+    /* 3. Verify grayscale hardness/damage mask math (0 = base darkest -> 255 = pure white shattered) */
+    const uint32_t rock_argb = 0xFF405060u;
+    const uint32_t samples[5] = { 0u, 64u, 128u, 192u, 255u };
+    float prev_luma = -1.0f;
+    for (int s = 0; s < 5; ++s) {
+        float rgb[3];
+        eval_voxel_damage_cpu(rock_argb, samples[s], 0.35f, 0.65f, rgb);
+        float luma = 0.2126f * rgb[0] + 0.7152f * rgb[1] + 0.0722f * rgb[2];
+        CHECK(luma >= prev_luma - 1e-6f, "grayscale damage mask brightens monotonically toward white");
+        if (samples[s] == 0u) {
+            CHECK(fabsf(rgb[0] - srgb_chan_to_lin(0x40u)) < 1e-6f, "damage=0 keeps exact linear R");
+            CHECK(fabsf(rgb[1] - srgb_chan_to_lin(0x50u)) < 1e-6f, "damage=0 keeps exact linear G");
+            CHECK(fabsf(rgb[2] - srgb_chan_to_lin(0x60u)) < 1e-6f, "damage=0 keeps exact linear B");
+        }
+        if (samples[s] == 255u) {
+            CHECK(fabsf(rgb[0] - 1.0f) < 1e-6f && fabsf(rgb[1] - 1.0f) < 1e-6f && fabsf(rgb[2] - 1.0f) < 1e-6f,
+                  "damage=255 reaches pure white shattered state");
+        }
+        prev_luma = luma;
+    }
+
+    /* Crack vein center (u=0.5, v=0.5) must be at least as bright as uncracked corner at mid-damage */
+    float mid_corner[3], mid_crack[3];
+    eval_voxel_damage_cpu(rock_argb, 128u, 0.12f, 0.12f, mid_corner);
+    eval_voxel_damage_cpu(rock_argb, 128u, 0.50f, 0.50f, mid_crack);
+    CHECK(mid_crack[0] >= mid_corner[0] && mid_crack[1] >= mid_corner[1] && mid_crack[2] >= mid_corner[2],
+          "procedural fracture vein brightens along crack plane");
+
+    free(r);
+    printf("PASS RENDER GATE VOXEL | 32B POD layout, external voxel swarm bounds/dirty dispatch & damage mask verified\n");
+    return 0;
+}
+
 int main(void) {
     if (test_issue_220_barriers() != 0) return 1;
     if (test_issue_221_sirius_toggle_and_pipes() != 0) return 1;
     if (test_issue_222_timestamps() != 0) return 1;
     if (test_issue_207_perspective_uv_gradients() != 0) return 1;
     if (test_issue_219_white_furnace_reservoir() != 0) return 1;
+    if (test_voxel_gpu_swarm_hooks() != 0) return 1;
     return 0;
 }

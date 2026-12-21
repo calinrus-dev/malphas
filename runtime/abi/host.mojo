@@ -76,6 +76,15 @@ comptime VK_CAP_UMA_COHERENT: UInt32 = 1
 comptime VK_CAP_REBAR: UInt32 = 2
 comptime VK_CAP_ASYNC_TRANSFER: UInt32 = 4
 
+comptime SWARM_MODE_ORBIT: UInt32 = 0
+comptime SWARM_MODE_FIELD: UInt32 = 1
+comptime SWARM_MODE_EXTERNAL_VOXEL: UInt32 = 2
+
+comptime VOXEL_FLAG_HIDDEN: UInt32 = 1
+comptime VOXEL_FLAG_EMISSIVE: UInt32 = 2
+comptime VOXEL_META_FLAG_ARGB: UInt32 = 64
+comptime VOXEL_META_FLAG_EMISSIVE: UInt32 = 128
+
 comptime AllocPagesFn = def(UInt64, UInt32) thin abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]
 comptime FreePagesFn = def(OpaquePointer[MutUntrackedOrigin], UInt64) thin abi("C") -> None
 comptime DispatchJobsFn = def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None
@@ -174,6 +183,17 @@ comptime SkinSetMorphFn = def(
     Optional[Pointer[Float32, ImmAnyOrigin]],
     UInt32,
 ) thin abi("C") -> Int32
+comptime SwarmConfigureFn = def(
+    OpaquePointer[MutUntrackedOrigin],
+    UInt32,
+    UInt32,
+) thin abi("C") -> Int32
+comptime SwarmWriteVoxelsFn = def(
+    OpaquePointer[MutUntrackedOrigin],
+    UInt32,
+    OpaquePointer[ImmAnyOrigin],
+    UInt32,
+) thin abi("C") -> Int32
 
 
 @fieldwise_init
@@ -242,6 +262,24 @@ struct SkinDesc(TrivialRegisterPassable):
     @staticmethod
     def zero() -> Self:
         return Self(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0, 0, 0, 0, 0)
+
+
+@fieldwise_init
+struct VoxelInstance32(TrivialRegisterPassable):
+    """32-byte GPU Swarm external voxel instance (mirrors MalphasVoxelInstance32)."""
+    var pos_x: Float32
+    var pos_y: Float32
+    var pos_z: Float32
+    var scale: Float32
+    var color_argb: UInt32
+    var damage_u8_packed: UInt32
+    var mesh_id: UInt32
+    var flags: UInt32
+
+    @staticmethod
+    @always_inline
+    def empty() -> Self:
+        return Self(0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0)
 
 
 @fieldwise_init
@@ -463,6 +501,7 @@ def verify_abi_sizes():
     comptime assert size_of[HostIoTable]() == 32, "HostIoTable must be 32 bytes"
     comptime assert size_of[AnimClipDesc]() == 40, "AnimClipDesc must be 40 bytes"
     comptime assert size_of[SkinDesc]() == 96, "SkinDesc must be 96 bytes"
+    comptime assert size_of[VoxelInstance32]() == 32, "VoxelInstance32 must be 32 bytes"
     comptime assert size_of[HostRenderTable]() == 64, "HostRenderTable must be 64 bytes"
     comptime assert size_of[AudioTelemetry]() == 64, "AudioTelemetry must be 64 bytes"
     comptime assert size_of[FdtdBakeDesc]() == 64, "FdtdBakeDesc must be 64 bytes"

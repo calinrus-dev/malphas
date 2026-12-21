@@ -223,6 +223,7 @@ def compile_and_run_c_gates() -> bool:
                 str(stolas_pal / "stolas_vk_alloc.c"),
                 str(ROOT / "pal" / "vk_graph.c"),
                 str(ROOT / "pal" / "vk_sirius.c"),
+                str(ROOT / "pal" / "vk_swarm.c"),
                 f"/Fe:{exe_render}",
                 f"/Fo:{build_dir}\\",
             ],
@@ -343,6 +344,7 @@ def compile_and_run_c_gates() -> bool:
             f'"{stolas_pal / "stolas_vk_alloc.c"}" '
             f'"{ROOT / "pal" / "vk_graph.c"}" '
             f'"{ROOT / "pal" / "vk_sirius.c"}" '
+            f'"{ROOT / "pal" / "vk_swarm.c"}" '
             f'/Fe:"{exe_render}" /Fo:"{build_dir}\\\\" || exit /b 1\r\n'
             f'cl /nologo /std:c11 /W4 /WX /O2 /D_CRT_SECURE_NO_WARNINGS '
             f'/I"{ROOT / "pal"}" '
@@ -562,6 +564,7 @@ def compile_and_run_c_gates() -> bool:
                 str(stolas_pal / "stolas_vk_alloc.c"),
                 str(ROOT / "pal" / "vk_graph.c"),
                 str(ROOT / "pal" / "vk_sirius.c"),
+                str(ROOT / "pal" / "vk_swarm.c"),
                 *extra_libs,
                 "-o", str(exe_render),
             ],
