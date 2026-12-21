@@ -68,6 +68,7 @@ ConstantBuffer<SdfUpdatePush64> spc;
 
 // A group covers 32 x 8 x 1 voxels. Reuse this storage until every slot has been visited.
 static const uint SDF_BATCH = 256u;
+groupshared uint candidate_flags[SDF_BATCH];
 groupshared uint candidates[SDF_BATCH];
 groupshared uint candidate_count;
 
@@ -94,9 +95,10 @@ float proxy_distance(float3 p, SdfInstanceXform xf, uint mesh_id, uint flags, fl
             uint mid = (mesh_id < 2048u) ? mesh_id : 0u;
             if (spc.bda_mesh_assets != 0ULL) {
                 SdfMeshAsset* mtbl = (SdfMeshAsset*)spc.bda_mesh_assets;
-                if (mtbl[mid].meshlet_bounds_bda != 0ULL) {
-                    SdfMeshBounds32* mb = (SdfMeshBounds32*)mtbl[mid].meshlet_bounds_bda;
-                    bmin = mb[0].min_p; bmax = mb[0].max_p;
+                uint64_t mb_bda = mtbl[mid].meshlet_bounds_bda;
+                SdfMeshBounds32 mb0 = ((SdfMeshBounds32*)((mb_bda != 0ULL) ? mb_bda : spc.bda_sdf_clipmap))[0];
+                if (mb_bda != 0ULL) {
+                    bmin = mb0.min_p; bmax = mb0.max_p;
                 }
             }
             float3 center = 0.5f * (bmin + bmax);
@@ -151,27 +153,46 @@ void cs_sdf_clipmap_update(uint3 tid : SV_DispatchThreadID, uint3 group : SV_Gro
     float4 best = max_d;
 
     for (uint base = 0u; base < spc.active_instances; base += SDF_BATCH) {
-        if (gid == 0u) candidate_count = 0u;
-        GroupMemoryBarrierWithGroupSync();
         uint end = min(base + SDF_BATCH, spc.active_instances);
-        for (uint j = base + gid; j < end; j += 64u) {
-            SdfInstanceMeta m = spc.bda_inst_meta[j];
-            if (m.flags == 0u || (m.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u ||
-                (m.flags & (MESH_SKYLIGHT | INSTANCE_EMPTY_COVERAGE)) != 0u) continue;
-            float4 sphere = spc.bda_instances[j].bound_sphere;
-            float3 delta = max(abs(sphere.xyz - (tile_min + half_tile)) - half_tile, 0.0f);
-            float radius = max(sphere.w, 0.05f) + max_d;
-            if (dot(delta, delta) <= radius * radius) {
-                uint slot;
-                InterlockedAdd(candidate_count, 1u, slot);
-                candidates[slot] = j;
+        uint batch_len = end - base;
+        // Uniform 4-slot pass per thread avoids divergent workgroup atomics that fault on Lavapipe LLVMpipe.
+        for (uint s = gid; s < SDF_BATCH; s += 64u) {
+            uint hit = 0u;
+            if (s < batch_len) {
+                uint j = base + s;
+                SdfInstanceMeta m = spc.bda_inst_meta[j];
+                if (m.flags != 0u && (m.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) == 0u &&
+                    (m.flags & (MESH_SKYLIGHT | INSTANCE_EMPTY_COVERAGE)) == 0u) {
+                    float4 sphere = spc.bda_instances[j].bound_sphere;
+                    float3 delta = max(abs(sphere.xyz - (tile_min + half_tile)) - half_tile, 0.0f);
+                    float radius = max(sphere.w, 0.05f) + max_d;
+                    if (dot(delta, delta) <= radius * radius) {
+                        hit = 1u;
+                    }
+                }
             }
+            candidate_flags[s] = hit;
+            candidates[s] = base;
         }
         GroupMemoryBarrierWithGroupSync();
-        for (uint k = 0u; k < candidate_count; ++k) {
+        if (gid == 0u) {
+            uint cnt = 0u;
+            for (uint s = 0u; s < batch_len; ++s) {
+                if (candidate_flags[s] != 0u) {
+                    candidates[cnt] = base + s;
+                    cnt += 1u;
+                }
+            }
+            candidate_count = cnt;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        uint count = min(candidate_count, batch_len);
+        for (uint k = 0u; k < count; ++k) {
             uint j = candidates[k];
-            SdfInstanceXform xf = spc.bda_instances[j];
-            SdfInstanceMeta meta = spc.bda_inst_meta[j];
+            if (j >= spc.active_instances) continue;
+            uint safe_j = (j < spc.active_instances) ? j : 0u;
+            SdfInstanceXform xf = spc.bda_instances[safe_j];
+            SdfInstanceMeta meta = spc.bda_inst_meta[safe_j];
             float radius = max(xf.bound_sphere.w, 0.05f) + max_d;
             for (uint lane = 0u; lane < 4u; ++lane) {
                 float3 p = wp + float3(float(lane) * vsize, 0.0f, 0.0f);
