@@ -1,8 +1,21 @@
 from abi.host import FrameState, GpuTelemetry, VkCaps
+from ecs.archetype import MAX_ARCHETYPES
 from ecs.registry import (
     CompMask256,
     schedule_add_system_256,
     schedule_build,
+)
+from ecs.slab import (
+    SLAB_FLAG_COLD_DIRECT_PAL,
+    SLAB_FLAG_DIRECT_PAL,
+    slab_header,
+)
+from ecs.world_layout import (
+    POOL_ARCHETYPES_BYTES,
+    POOL_CMDS_BYTES,
+    POOL_CMD_PAYLOAD_BYTES,
+    POOL_EVENTS_BYTES,
+    SLAB_ARENA_BLOCK_BYTES,
 )
 from ecs.world_runtime import ecs_make_schedule
 from ui.ui import (
@@ -20,14 +33,139 @@ from ui.ui import (
     ui_panel,
     ui_push_prim,
 )
-from workbench.profiler_history import PROFILER_SAMPLES
+from workbench.profiler_history import PROFILER_SAMPLES, SubsystemMemoryStats
 from workbench.state import (
+    CHECKPOINT_MAX_SLOTS,
+    UNDO_MAX_SLOTS,
     EditorWorldState,
     fmt_f32,
     fmt_str,
     fmt_u64,
     ui_label_bytes,
 )
+
+
+def _fmt_mem_bytes(buf: Pointer[UInt8, MutUntrackedOrigin], mut pos: Int, cap: Int, nbytes: UInt64):
+    """Formats a byte count concisely as B, KiB, or MiB without heap allocations."""
+    if nbytes >= UInt64(1048576):
+        fmt_f32(buf, pos, cap, Float32(nbytes) / Float32(1048576.0), 2)
+        fmt_str(buf, pos, cap, " MiB")
+    elif nbytes >= UInt64(1024):
+        fmt_f32(buf, pos, cap, Float32(nbytes) / Float32(1024.0), 1)
+        fmt_str(buf, pos, cap, " KiB")
+    else:
+        fmt_u64(buf, pos, cap, nbytes)
+        fmt_str(buf, pos, cap, " B")
+
+
+def capture_subsystem_memory(state: EditorWorldState, frame: FrameState) -> SubsystemMemoryStats:
+    """Computes a zero-allocation snapshot of live VRAM and CPU subsystem memory footprints."""
+    var s = SubsystemMemoryStats.empty()
+
+    # 1. VRAM (TLSF allocator via GpuTelemetry; safe zero fallback when headless/null)
+    if frame.gpu_telemetry_ptr != 0:
+        var gt = Pointer[GpuTelemetry, ImmAnyOrigin](unsafe_from_address=Int(frame.gpu_telemetry_ptr))[]
+        s.vram_telemetry_valid = True
+        s.vram_used_bytes = gt.vram_used_bytes
+        s.vram_reserved_bytes = gt.vram_reserved_bytes
+        s.vram_active_blocks = gt.vram_active_blocks
+        s.vram_active_allocs = gt.vram_active_allocs
+
+    # 2. ECS Slabs & Archetypes
+    s.ecs_entity_count = state.ecs.alive_entity_count
+    s.ecs_archetype_count = state.ecs.archetype_count
+    var core_bytes: UInt64 = state.ecs.entities_bytes + state.ecs.aux_bytes
+    if state.ecs.archetypes_ptr != 0:
+        core_bytes += POOL_ARCHETYPES_BYTES
+    if state.ecs.cmds_ptr != 0:
+        core_bytes += POOL_CMDS_BYTES
+    if state.ecs.cmd_payload_ptr != 0:
+        core_bytes += POOL_CMD_PAYLOAD_BYTES
+    if state.ecs.events_ptr != 0:
+        core_bytes += POOL_EVENTS_BYTES
+    s.ecs_core_bytes = core_bytes
+
+    var active_slabs: UInt32 = 0
+    var slab_bytes: UInt64 = 0
+    var direct_slab_bytes: UInt64 = 0
+    var slab_ptrs_bytes: UInt64 = 0
+    if state.ecs.archetypes_ptr != 0 and state.ecs.archetype_count > 0:
+        var archs = state.ecs.archetypes()
+        var n_arch = min(Int(state.ecs.archetype_count), MAX_ARCHETYPES)
+        for a in range(n_arch):
+            var arch = archs[unsafe_offset=a]
+            active_slabs += arch.slab_count
+            if arch.slab_ptrs_ptr != 0 and arch.slab_ptrs_cap > 0:
+                slab_ptrs_bytes += (UInt64(Int(arch.slab_ptrs_cap) * 8) + 4095) & ~UInt64(4095)
+            var cur = arch.head_slab_ptr
+            var walked = 0
+            var walk_limit = max(Int(arch.slab_count), 1) + 64
+            while cur != 0 and walked < walk_limit:
+                var hdr = slab_header(cur)[]
+                var hot_b = UInt64(hdr.capacity_bytes)
+                var cold_b = UInt64(hdr.cold_capacity_bytes) if hdr.cold_slab_ptr != 0 else UInt64(0)
+                slab_bytes += hot_b + cold_b
+                if (hdr.slab_flags & SLAB_FLAG_DIRECT_PAL) != 0:
+                    direct_slab_bytes += hot_b
+                if hdr.cold_slab_ptr != 0 and (hdr.slab_flags & SLAB_FLAG_COLD_DIRECT_PAL) != 0:
+                    direct_slab_bytes += cold_b
+                cur = hdr.next_slab_ptr
+                walked += 1
+            if walked == 0 and arch.slab_count > 0:
+                var tier_kib = max(Int(arch.preferred_tier_kib), 1)
+                slab_bytes += UInt64(arch.slab_count) * UInt64(tier_kib) * UInt64(1024)
+    s.ecs_active_slabs = active_slabs
+    s.ecs_slab_bytes = slab_bytes
+    var arena_bytes = UInt64(state.ecs.arena_block_count) * SLAB_ARENA_BLOCK_BYTES + direct_slab_bytes + slab_ptrs_bytes
+    s.ecs_arena_bytes = arena_bytes
+    s.ecs_total_bytes = core_bytes + max(arena_bytes, slab_bytes)
+
+    # 3. Undo ring, checkpoints & PIE snapshots
+    var undo_slots: UInt32 = 0
+    var undo_used: UInt64 = 0
+    var undo_res: UInt64 = 0
+    for i in range(UNDO_MAX_SLOTS):
+        var entry = state.undo.entries[i]
+        if entry.buf_ptr != 0 or entry.buf_cap > 0 or entry.byte_len > 0:
+            undo_slots += 1
+            undo_used += entry.byte_len
+            undo_res += max(entry.buf_cap, entry.byte_len)
+    s.undo_slot_count = undo_slots
+    s.undo_used_bytes = undo_used
+    s.undo_reserved_bytes = undo_res
+
+    var cp_bytes: UInt64 = 0
+    for i in range(CHECKPOINT_MAX_SLOTS):
+        var slot = state.checkpoints.slots[i]
+        if slot.occupied != 0 or slot.buf_ptr != 0 or slot.buf_cap > 0:
+            cp_bytes += max(slot.buf_cap, slot.byte_len)
+    s.checkpoint_bytes = cp_bytes
+    s.pie_snapshot_bytes = state.pie_snapshot_cap if state.pie_snapshot_ptr != 0 else UInt64(0)
+
+    # 4. Physics, Audio, Skin & UI Arenas
+    if state.physics.storage_ptr != 0:
+        s.physics_bytes = state.physics.storage_bytes
+        s.physics_bodies = UInt32(max(state.physics.body_count, 0))
+    if state.audio.arena_base != 0:
+        s.audio_bytes = state.audio.arena_bytes
+    if state.skin.block_ptr != 0:
+        s.skin_bytes = state.skin.block_bytes
+    s.ui_atlas_bytes = state.ui_atlas_bytes
+    if state.tree_rows_ptr != 0:
+        s.ui_tree_bytes = state.tree_rows_bytes
+
+    s.total_cpu_bytes = (
+        s.ecs_total_bytes
+        + s.undo_reserved_bytes
+        + s.checkpoint_bytes
+        + s.pie_snapshot_bytes
+        + s.physics_bytes
+        + s.audio_bytes
+        + s.skin_bytes
+        + s.ui_atlas_bytes
+        + s.ui_tree_bytes
+    )
+    return s
 
 
 @always_inline
@@ -205,74 +343,170 @@ def _draw_pass_groups(mut state: EditorWorldState, gt: GpuTelemetry, rect: UiRec
         _draw_pass_bar_row(state, x, y, inner_w, row_h, "GPU Swarm", gt.swarm_step_us, max_pass, rgba8(196, 118, 228)); y += row_h
 
 
-def _draw_memory_stats(mut state: EditorWorldState, gt: GpuTelemetry, rect: UiRect) -> Float32:
+def _draw_memory_stats(
+    mut state: EditorWorldState,
+    gt: GpuTelemetry,
+    mem: SubsystemMemoryStats,
+    rect: UiRect,
+) -> Float32:
     var th = state.ui_ctx.theme
     var cl = state.ui_ctx.clip.current()
     var x = rect.x
     var y = rect.y
     var inner_w = rect.w
     var f_xs = th.font_sm
-    # GPU memory, culling and asset pool
-    var used_mib = Float32(gt.vram_used_bytes) / Float32(1048576.0)
-    var res_mib = Float32(gt.vram_reserved_bytes) / Float32(1048576.0)
-    var vbuf = Array[UInt8, 80](fill=0)
+
+    # 1. VRAM (TLSF) row + usage bar (safe headless fallback when telemetry pointer is null)
+    var used_mib = mem.vram_used_mib()
+    var res_mib = mem.vram_reserved_mib()
+    var vbuf = Array[UInt8, 96](fill=0)
     var vp_ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(vbuf.unsafe_ptr()))
     var vn = 0
-    fmt_str(vp_ptr, vn, 80, "VRAM ")
-    fmt_f32(vp_ptr, vn, 80, used_mib, 1); fmt_str(vp_ptr, vn, 80, "/")
-    fmt_f32(vp_ptr, vn, 80, res_mib, 1); fmt_str(vp_ptr, vn, 80, " MiB | ")
-    fmt_u64(vp_ptr, vn, 80, UInt64(gt.vram_active_allocs)); fmt_str(vp_ptr, vn, 80, " allocs | ")
-    fmt_u64(vp_ptr, vn, 80, UInt64(gt.vram_active_blocks)); fmt_str(vp_ptr, vn, 80, " blk")
-    ui_label_bytes(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(16.0)), Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(vp_ptr)), vn, th.text_primary, f_xs)
+    if mem.vram_telemetry_valid:
+        fmt_str(vp_ptr, vn, 96, "VRAM ")
+        fmt_f32(vp_ptr, vn, 96, used_mib, 1); fmt_str(vp_ptr, vn, 96, "/")
+        fmt_f32(vp_ptr, vn, 96, res_mib, 1); fmt_str(vp_ptr, vn, 96, " MiB | ")
+        fmt_u64(vp_ptr, vn, 96, UInt64(mem.vram_active_allocs)); fmt_str(vp_ptr, vn, 96, " allocs | ")
+        fmt_u64(vp_ptr, vn, 96, UInt64(mem.vram_active_blocks)); fmt_str(vp_ptr, vn, 96, " blk")
+    else:
+        fmt_str(vp_ptr, vn, 96, "VRAM headless (0.0/0.0 MiB) | 0 allocs | 0 blk")
+    ui_label_bytes(
+        state.ui_ctx, UiRect(x, y, inner_w, th.scaled(15.0)),
+        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(vp_ptr)), vn,
+        th.text_primary if mem.vram_telemetry_valid else th.text_muted, f_xs,
+    )
     _ = vbuf.unsafe_ptr()
-    y += th.scaled(17.0)
+    y += th.scaled(15.0)
 
     var vfrac = min(max(used_mib / max(res_mib, Float32(1.0)), Float32(0.0)), Float32(1.0))
+    var bar_h = th.scaled(4.0)
     ui_push_prim(state.ui_ctx, UIPrimitive.panel_clipped(
-        x, y, x + inner_w, y + th.scaled(5.0), cl.x, cl.y, cl.x1(), cl.y1(), th.bg_input, 0, UInt8(2), 0,
+        x, y, x + inner_w, y + bar_h, cl.x, cl.y, cl.x1(), cl.y1(), th.bg_input, 0, UInt8(2), 0,
     ))
     if vfrac > 0.002:
         ui_push_prim(state.ui_ctx, UIPrimitive.panel_clipped(
-            x, y, x + max(inner_w * vfrac, Float32(2.0)), y + th.scaled(5.0), cl.x, cl.y, cl.x1(), cl.y1(), th.accent, 0, UInt8(2), 0,
+            x, y, x + max(inner_w * vfrac, Float32(2.0)), y + bar_h,
+            cl.x, cl.y, cl.x1(), cl.y1(), th.accent, 0, UInt8(2), 0,
         ))
-    y += th.scaled(9.0)
+    y += th.scaled(7.0)
 
-    var cbuf = Array[UInt8, 80](fill=0)
-    var cp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(cbuf.unsafe_ptr()))
-    var cn = 0
-    fmt_str(cp, cn, 80, "CULL P1:"); fmt_u64(cp, cn, 80, UInt64(gt.draw_p1_count))
-    fmt_str(cp, cn, 80, " P2:"); fmt_u64(cp, cn, 80, UInt64(gt.draw_p2_count))
-    fmt_str(cp, cn, 80, " Frust:"); fmt_u64(cp, cn, 80, UInt64(gt.frustum_culled))
-    fmt_str(cp, cn, 80, " Occ:"); fmt_u64(cp, cn, 80, UInt64(gt.hiz_occluded))
-    ui_label_bytes(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(15.0)), Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(cp)), cn, th.text_secondary, f_xs)
-    _ = cbuf.unsafe_ptr()
-    y += th.scaled(16.0)
+    # 2. CPU Engine Arenas total + ECS Slabs & Undo Snapshot breakdown
+    var mbuf = Array[UInt8, 112](fill=0)
+    var mp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(mbuf.unsafe_ptr()))
+    var mn = 0
+    fmt_str(mp, mn, 112, "CPU ")
+    _fmt_mem_bytes(mp, mn, 112, mem.total_cpu_bytes)
+    fmt_str(mp, mn, 112, " | ECS ")
+    _fmt_mem_bytes(mp, mn, 112, mem.ecs_total_bytes)
+    fmt_str(mp, mn, 112, " (")
+    fmt_u64(mp, mn, 112, UInt64(mem.ecs_active_slabs))
+    fmt_str(mp, mn, 112, "s/")
+    _fmt_mem_bytes(mp, mn, 112, mem.ecs_slab_bytes)
+    fmt_str(mp, mn, 112, ") | Undo ")
+    _fmt_mem_bytes(mp, mn, 112, mem.snapshot_total_bytes())
+    ui_label_bytes(
+        state.ui_ctx, UiRect(x, y, inner_w, th.scaled(15.0)),
+        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(mp)), mn, th.text_primary, f_xs,
+    )
+    _ = mbuf.unsafe_ptr()
+    y += th.scaled(15.0)
 
-    var pbuf = Array[UInt8, 80](fill=0)
-    var pp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(pbuf.unsafe_ptr()))
-    var pn = 0
-    fmt_str(pp, pn, 80, "POOL "); fmt_u64(pp, pn, 80, UInt64(gt.mesh_count)); fmt_str(pp, pn, 80, " meshes | ")
-    fmt_u64(pp, pn, 80, UInt64(gt.material_count)); fmt_str(pp, pn, 80, " mats | ")
-    fmt_u64(pp, pn, 80, UInt64(gt.pbr_tex_count)); fmt_str(pp, pn, 80, " tex")
-    if gt.swarm_count > 0:
-        fmt_str(pp, pn, 80, " | SW "); fmt_u64(pp, pn, 80, UInt64(gt.swarm_count))
-    ui_label_bytes(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(15.0)), Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(pp)), pn, th.text_muted, f_xs)
-    _ = pbuf.unsafe_ptr()
-    y += th.scaled(18.0)
+    # Stacked proportional CPU subsystem bar (ECS | Snapshots | Phys+Audio | UI+Skin)
+    ui_push_prim(state.ui_ctx, UIPrimitive.panel_clipped(
+        x, y, x + inner_w, y + bar_h, cl.x, cl.y, cl.x1(), cl.y1(), th.bg_input, 0, UInt8(2), 0,
+    ))
+    if mem.total_cpu_bytes > 0:
+        var denom = Float32(mem.total_cpu_bytes)
+        var sx = x
+        var ecs_w = inner_w * (Float32(mem.ecs_total_bytes) / denom)
+        if ecs_w >= Float32(1.0):
+            ui_push_prim(state.ui_ctx, UIPrimitive.panel_clipped(
+                sx, y, min(sx + ecs_w, x + inner_w), y + bar_h,
+                cl.x, cl.y, cl.x1(), cl.y1(), rgba8(88, 178, 224), 0, UInt8(1), 0,
+            ))
+            sx += ecs_w
+        var snap_w = inner_w * (Float32(mem.snapshot_total_bytes()) / denom)
+        if snap_w >= Float32(1.0):
+            ui_push_prim(state.ui_ctx, UIPrimitive.panel_clipped(
+                sx, y, min(sx + snap_w, x + inner_w), y + bar_h,
+                cl.x, cl.y, cl.x1(), cl.y1(), rgba8(236, 178, 68), 0, UInt8(1), 0,
+            ))
+            sx += snap_w
+        var pa_w = inner_w * (Float32(mem.physics_audio_bytes()) / denom)
+        if pa_w >= Float32(1.0):
+            ui_push_prim(state.ui_ctx, UIPrimitive.panel_clipped(
+                sx, y, min(sx + pa_w, x + inner_w), y + bar_h,
+                cl.x, cl.y, cl.x1(), cl.y1(), rgba8(92, 198, 134), 0, UInt8(1), 0,
+            ))
+            sx += pa_w
+        var ui_skin = mem.ui_atlas_bytes + mem.ui_tree_bytes + mem.skin_bytes
+        var us_w = inner_w * (Float32(ui_skin) / denom)
+        if us_w >= Float32(1.0):
+            ui_push_prim(state.ui_ctx, UIPrimitive.panel_clipped(
+                sx, y, min(sx + us_w, x + inner_w), y + bar_h,
+                cl.x, cl.y, cl.x1(), cl.y1(), rgba8(196, 118, 228), 0, UInt8(1), 0,
+            ))
+    y += th.scaled(7.0)
+
+    # 3. Physics, Audio, UI Atlas & Skin Arenas
+    var abuf = Array[UInt8, 112](fill=0)
+    var ap = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(abuf.unsafe_ptr()))
+    var an = 0
+    fmt_str(ap, an, 112, "Phys ")
+    _fmt_mem_bytes(ap, an, 112, mem.physics_bytes)
+    fmt_str(ap, an, 112, " | Aud ")
+    _fmt_mem_bytes(ap, an, 112, mem.audio_bytes)
+    fmt_str(ap, an, 112, " | UI ")
+    _fmt_mem_bytes(ap, an, 112, mem.ui_atlas_bytes)
+    if mem.skin_bytes > 0:
+        fmt_str(ap, an, 112, " | Skin ")
+        _fmt_mem_bytes(ap, an, 112, mem.skin_bytes)
+    ui_label_bytes(
+        state.ui_ctx, UiRect(x, y, inner_w, th.scaled(14.0)),
+        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ap)), an, th.text_secondary, f_xs,
+    )
+    _ = abuf.unsafe_ptr()
+    y += th.scaled(15.0)
+
+    # 4. GPU culling & asset pool counters (when GPU telemetry is available)
+    if mem.vram_telemetry_valid:
+        var cbuf = Array[UInt8, 96](fill=0)
+        var cp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(cbuf.unsafe_ptr()))
+        var cn = 0
+        fmt_str(cp, cn, 96, "CULL P1:"); fmt_u64(cp, cn, 96, UInt64(gt.draw_p1_count))
+        fmt_str(cp, cn, 96, " P2:"); fmt_u64(cp, cn, 96, UInt64(gt.draw_p2_count))
+        fmt_str(cp, cn, 96, " F:"); fmt_u64(cp, cn, 96, UInt64(gt.frustum_culled))
+        fmt_str(cp, cn, 96, " O:"); fmt_u64(cp, cn, 96, UInt64(gt.hiz_occluded))
+        fmt_str(cp, cn, 96, " | "); fmt_u64(cp, cn, 96, UInt64(gt.mesh_count)); fmt_str(cp, cn, 96, "m ")
+        fmt_u64(cp, cn, 96, UInt64(gt.material_count)); fmt_str(cp, cn, 96, "mt ")
+        fmt_u64(cp, cn, 96, UInt64(gt.pbr_tex_count)); fmt_str(cp, cn, 96, "tx")
+        if gt.swarm_count > 0:
+            fmt_str(cp, cn, 96, " SW:"); fmt_u64(cp, cn, 96, UInt64(gt.swarm_count))
+        ui_label_bytes(
+            state.ui_ctx, UiRect(x, y, inner_w, th.scaled(14.0)),
+            Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(cp)), cn, th.text_muted, f_xs,
+        )
+        _ = cbuf.unsafe_ptr()
+        y += th.scaled(15.0)
     return y
 
 
-def _draw_scene_stats(mut state: EditorWorldState, gt: GpuTelemetry, frame: FrameState, caps: VkCaps, rect: UiRect):
+def _draw_scene_stats(
+    mut state: EditorWorldState,
+    gt: GpuTelemetry,
+    mem: SubsystemMemoryStats,
+    frame: FrameState,
+    caps: VkCaps,
+    rect: UiRect,
+):
     var th = state.ui_ctx.theme
     var cl = state.ui_ctx.clip.current()
     var x = rect.x
-    var y = rect.y
     var inner_w = rect.w
     var f_xs = th.font_sm
-    if frame.gpu_telemetry_ptr != 0:
-        y = _draw_memory_stats(state, gt, rect)
+    var y = _draw_memory_stats(state, gt, mem, rect)
     _prof_divider(state, x, y, x + inner_w, th.border_subtle)
-    y += th.scaled(5.0)
+    y += th.scaled(4.0)
 
     # Planar ECS telemetry
     var ebuf = Array[UInt8, 96](fill=0)
@@ -368,6 +602,8 @@ def draw_profiler_overlay(
         gt = Pointer[GpuTelemetry, ImmAnyOrigin](unsafe_from_address=Int(frame.gpu_telemetry_ptr))[]
     # The host assigns the final primitive count after the UI frame has ended.
     state.profiler_history.record(frame.frame_index, gt.total_gpu_us, gt.telemetry_valid != 0, frame.ui_primitive_count)
+    var mem_stats = capture_subsystem_memory(state, frame)
+    state.profiler_history.record_memory(mem_stats)
     _ensure_ecs_dag_compiled(state)
 
     var th = state.ui_ctx.theme
@@ -436,7 +672,7 @@ def draw_profiler_overlay(
         state.ui_ctx.clip.pop()
     if wide or state.profiler_history.tab == 2:
         state.ui_ctx.clip.push(details)
-        _draw_scene_stats(state, gt, frame, caps, details)
+        _draw_scene_stats(state, gt, mem_stats, frame, caps, details)
         state.ui_ctx.clip.pop()
     if ui_hit_test(state.ui_ctx, panel):
         state.ui_ctx.input.hover_consumed = True
