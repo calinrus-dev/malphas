@@ -3,11 +3,25 @@
 // Phase 2B: O(1) alive_bitset, atomic GPU free-list, frame-budgeted incremental compaction,
 // and coherent N+1 GpuToCpuEventRing (32B GpuSwarmEvent32, zero WC BAR reads).
 
-static const uint VIS_ENTITY_GPU_SWARM_BIT = 0x80000000u;
-static const uint SWARM_EVENT_RING_CAP     = 1024u;
-static const uint SWARM_EVT_BOUNDARY       = 1u;
-static const uint SWARM_EVT_DESPAWN        = 2u;
-static const uint SWARM_EVT_RESPAWN        = 3u;
+static const uint VIS_ENTITY_GPU_SWARM_BIT    = 0x80000000u;
+static const uint SWARM_EVENT_RING_CAP        = 1024u;
+static const uint SWARM_EVT_BOUNDARY          = 1u;
+static const uint SWARM_EVT_DESPAWN           = 2u;
+static const uint SWARM_EVT_RESPAWN           = 3u;
+static const uint SWARM_MODE_EXTERNAL_VOXEL   = 2u;
+static const uint VOXEL_FLAG_HIDDEN           = 1u;
+static const uint VOXEL_FLAG_EMISSIVE         = 2u;
+static const uint INSTANCE_VOXEL_ARGB         = 64u;
+static const uint INSTANCE_VOXEL_EMISSIVE     = 128u;
+
+struct GpuVoxelInstance32 {
+    float3 pos;
+    float  scale;
+    uint   color_argb;
+    uint   damage_u8_packed;
+    uint   mesh_id;
+    uint   flags;
+};
 
 struct GpuInstanceXform {
     float3x4 world_rel_cam;
@@ -67,7 +81,7 @@ struct SwarmPushConstants {
     float              dt;
     float              sim_time;
     uint               seed;
-    uint               mode;            // 0 = Sirius Gallery Orbit Halo, 1 = Dense Volumetric Bench Field
+    uint               mode;            // 0 = Orbit Halo, 1 = Volumetric Bench Field, 2 = External Voxel Instances
 };
 
 [[vk::push_constant]]
@@ -136,11 +150,75 @@ void write_swarm_instance(uint id, float4 ps, float yaw, uint packed_mm, uint ac
     pc.bda_inst_meta[inst_slot]  = meta;
 }
 
+void write_voxel_instance(uint id) {
+    if (pc.bda_pos_scale == nullptr) return;
+    GpuVoxelInstance32* voxels = (GpuVoxelInstance32*)pc.bda_pos_scale;
+    GpuVoxelInstance32  v = voxels[id];
+    uint inst_slot = pc.inst_base_slot + id;
+    uint word_idx  = id >> 5u;
+    uint bit_mask  = 1u << (id & 31u);
+
+    bool visible = (v.scale > 0.0f) && ((v.flags & VOXEL_FLAG_HIDDEN) == 0u);
+    if (!visible) {
+        pc.bda_inst_xform[inst_slot] = (GpuInstanceXform)0;
+        pc.bda_inst_meta[inst_slot]  = (GpuInstanceMeta)0;
+        if (pc.bda_alive_bitset != nullptr) {
+            uint old_w;
+            InterlockedAnd(pc.bda_alive_bitset[word_idx], ~bit_mask, old_w);
+        }
+        return;
+    }
+
+    uint m_cnt   = max(pc.mesh_count, 1u);
+    uint mesh_id = (v.mesh_id < m_cnt) ? v.mesh_id : 0u;
+    float sc     = v.scale;
+
+    GpuInstanceXform xf;
+    xf.world_rel_cam[0] = float4(sc,   0.0f, 0.0f, v.pos.x);
+    xf.world_rel_cam[1] = float4(0.0f, sc,   0.0f, v.pos.y);
+    xf.world_rel_cam[2] = float4(0.0f, 0.0f, sc,   v.pos.z);
+
+    float local_r = 0.8660254f;
+    if (pc.bda_mesh_bounds != 0ULL && mesh_id < 2048u) {
+        GpuMeshBounds32* bnds = (GpuMeshBounds32*)pc.bda_mesh_bounds;
+        GpuMeshBounds32 mb = bnds[mesh_id];
+        float3 ext = max(abs(mb.min_p), abs(mb.max_p));
+        local_r = max(length(ext), 0.1f);
+    }
+    xf.bound_sphere = float4(v.pos, local_r * sc);
+
+    uint damage_u8 = v.damage_u8_packed & 0xFFu;
+    uint mat_hint  = (v.color_argb >> 24u) & 0xFFu;
+    uint emissive  = ((v.flags & VOXEL_FLAG_EMISSIVE) != 0u) ? INSTANCE_VOXEL_EMISSIVE : 0u;
+
+    GpuInstanceMeta meta;
+    meta.mesh_asset_id = mesh_id;
+    meta.material_id   = v.color_argb;
+    meta.entity_id     = VIS_ENTITY_GPU_SWARM_BIT | inst_slot;
+    meta.flags         = 1u | INSTANCE_VOXEL_ARGB | emissive | (damage_u8 << 8u) | (mat_hint << 16u);
+
+    pc.bda_inst_xform[inst_slot] = xf;
+    pc.bda_inst_meta[inst_slot]  = meta;
+
+    if (pc.bda_alive_bitset != nullptr) {
+        uint old_w;
+        InterlockedOr(pc.bda_alive_bitset[word_idx], bit_mask, old_w);
+    }
+    if (pc.bda_control != nullptr) {
+        uint old_a;
+        InterlockedAdd(pc.bda_control[0].alive_count, 1u, old_a);
+    }
+}
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void cs_swarm_init(uint3 gid : SV_DispatchThreadID) {
     uint id = gid.x;
     if (id >= pc.swarm_count) return;
+    if (pc.mode == SWARM_MODE_EXTERNAL_VOXEL) {
+        write_voxel_instance(id);
+        return;
+    }
 
     uint rng = pcg_hash(id ^ (pc.seed * 0x9E3779B9u + 1u));
     float u0 = rand01(rng);
@@ -187,6 +265,10 @@ void cs_swarm_init(uint3 gid : SV_DispatchThreadID) {
 void cs_swarm_step(uint3 gid : SV_DispatchThreadID) {
     uint id = gid.x;
     if (id >= pc.swarm_count) return;
+    if (pc.mode == SWARM_MODE_EXTERNAL_VOXEL) {
+        write_voxel_instance(id);
+        return;
+    }
 
     uint word_idx = id >> 5u;
     uint bit_mask = 1u << (id & 31u);

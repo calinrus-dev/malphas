@@ -12,6 +12,10 @@ static const uint VIS_ENTITY_GPU_SWARM_BIT    = 0x80000000u;
 static const uint VIS_ENTITY_EDITOR_GIZMO_BIT = 0x40000000u;
 static const uint VIS_ENTITY_ID_MASK          = 0x3FFFFFFFu;
 
+// Instance metadata flags for GPU Swarm external voxel ARGB + grayscale damage shading.
+static const uint INSTANCE_VOXEL_ARGB         = 64u;
+static const uint INSTANCE_VOXEL_EMISSIVE     = 128u;
+
 static const uint SIRIUS_FLAG_GUIDING      = 1u;
 static const uint SIRIUS_FLAG_OUTDOOR_SKY  = 2u;
 
@@ -526,6 +530,58 @@ float3 srgb_to_linear(float3 c) {
     float3 lo = x * (1.0f / 12.92f);
     float3 hi = pow((x + 0.055f) * (1.0f / 1.055f), float3(2.4f, 2.4f, 2.4f));
     return select(x <= float3(0.04045f, 0.04045f, 0.04045f), lo, hi);
+}
+
+// Unpacks 0xAARRGGBB sRGB color into linear RGB albedo.
+float3 unpack_argb_srgb_to_linear(uint color_argb) {
+    float3 srgb = float3(
+        float((color_argb >> 16u) & 0xFFu),
+        float((color_argb >> 8u)  & 0xFFu),
+        float( color_argb         & 0xFFu)
+    ) * (1.0f / 255.0f);
+    return srgb_to_linear(srgb);
+}
+
+// Evaluates progressive grayscale hardness/damage whitening + procedural fracture cracks.
+// damage_u8: 0 = pure black / hardest intact (base albedo), 255 = pure white / fractured shatter.
+float3 eval_voxel_damage_albedo(float3 base_albedo, uint damage_u8, float2 uv) {
+    uint d_clamped = min(damage_u8, 255u);
+    if (d_clamped == 0u) return base_albedo;
+    if (d_clamped >= 255u) return float3(1.0f, 1.0f, 1.0f);
+
+    float d = float(d_clamped) * (1.0f / 255.0f);
+    float whiten = saturate(d * d * 0.65f + d * 0.35f);
+    float3 lit = lerp(base_albedo, float3(1.0f, 1.0f, 1.0f), whiten);
+
+    float2 fp = frac(uv) - 0.5f;
+    float c0 = abs(fp.x * 0.866f + fp.y * 0.5f + 0.08f * sin(fp.y * 12.56637f));
+    float c1 = abs(fp.x * 0.5f - fp.y * 0.866f + 0.08f * cos(fp.x * 12.56637f));
+    float vein = min(c0, c1);
+    float width = d * 0.18f;
+    float crack = 1.0f - smoothstep(width * 0.35f, max(width, 1e-4f), vein);
+    return lerp(lit, float3(1.0f, 1.0f, 1.0f), saturate(crack * d));
+}
+
+// Resolves a full PBR GpuMaterial32 from packed voxel ARGB + damage flags (zero texture/BDA reads).
+GpuMaterial32 eval_voxel_material(uint color_argb, uint inst_flags, float2 uv) {
+    GpuMaterial32 mat;
+    float3 base_lin = unpack_argb_srgb_to_linear(color_argb);
+    uint damage_u8  = (inst_flags >> 8u) & 0xFFu;
+    uint mat_a      = (color_argb >> 24u) & 0xFFu;
+    float d         = float(damage_u8) * (1.0f / 255.0f);
+
+    float roughness = 0.82f;
+    float metallic  = 0.0f;
+    if (mat_a > 0u && mat_a < 255u) {
+        roughness = 0.15f + (float(mat_a & 0x0Fu) * (1.0f / 15.0f)) * 0.80f;
+        metallic  = float((mat_a >> 4u) & 0x0Fu) * (1.0f / 15.0f);
+    }
+
+    mat.albedo    = eval_voxel_damage_albedo(base_lin, damage_u8, uv);
+    mat.roughness = clamp(lerp(roughness, 0.94f, d * 0.5f), 0.04f, 0.98f);
+    mat.metallic  = saturate(metallic * (1.0f - d * 0.65f));
+    mat.emissive  = ((inst_flags & INSTANCE_VOXEL_EMISSIVE) != 0u) ? (base_lin * 2.2f) : float3(0.0f, 0.0f, 0.0f);
+    return mat;
 }
 
 // Unprojects viewport UV [0,1]^2 through inv_unjit_view_proj (Vulkan Z in [0,1], Y-down clip).

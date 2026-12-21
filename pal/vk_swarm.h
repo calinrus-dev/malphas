@@ -22,6 +22,9 @@ extern "C" {
 #define MALPHAS_SWARM_EVT_DESPAWN     2u
 #define MALPHAS_SWARM_EVT_RESPAWN     3u
 
+/* MalphasVoxelInstance32 (32B POD) & MALPHAS_SWARM_MODE_EXTERNAL_VOXEL (2u) live in malphas_abi.h. */
+MALPHAS_STATIC_ASSERT(sizeof(MalphasVoxelInstance32) == 32, "MalphasVoxelInstance32 must remain 32 bytes");
+
 typedef struct GpuSwarmEvent32 {
     uint32_t entity_id;
     uint32_t event_kind;
@@ -72,6 +75,12 @@ struct MalphasVkRenderer;
 int32_t  malphas_vk_swarm_create_pipelines(struct MalphasVkRenderer* r, const char* shader_dir);
 void     malphas_vk_swarm_destroy_pipelines(struct MalphasVkRenderer* r);
 int32_t  malphas_vk_swarm_configure(struct MalphasVkRenderer* r, uint32_t count, uint32_t mode);
+int32_t  malphas_vk_swarm_write_voxels(
+    struct MalphasVkRenderer*     r,
+    uint32_t                      first_slot,
+    const MalphasVoxelInstance32* voxels_ptr,
+    uint32_t                      count
+);
 void     malphas_vk_swarm_destroy(struct MalphasVkRenderer* r);
 void     malphas_vk_swarm_record_pass(
     struct MalphasVkRenderer* r,
