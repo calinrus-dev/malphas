@@ -1,4 +1,4 @@
-"""Tests for scripts/update_status_charts.py and docs/maturity.json."""
+"""Tests for scripts/update_status_charts.py and schema v2 docs/maturity.json."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ import update_status_charts as charts_mod
 
 
 class StatusChartsTests(unittest.TestCase):
-    def test_live_repo_check_passes_with_zero_drift(self) -> None:
+    def test_live_repo_check_and_probes_pass(self) -> None:
         result = subprocess.run(
             [sys.executable, str(SCRIPT), "--root", str(ROOT), "--check"],
             capture_output=True,
@@ -28,9 +28,12 @@ class StatusChartsTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
         self.assertIn("PASS STATUS CHARTS", result.stdout)
+        self.assertIn("criteria |", result.stdout)
+        self.assertIn("test/CI gates", result.stdout)
 
     def test_generated_svgs_are_valid_xml_with_exact_vertices_and_bounds(self) -> None:
         data = charts_mod.load_maturity(ROOT)
+        self.assertEqual(int(data.get("schema", 1)), 2)
         self.assertEqual(len(data["charts"]), 2)
 
         for chart in data["charts"]:
@@ -62,15 +65,10 @@ class StatusChartsTests(unittest.TestCase):
                     self.assertGreater(y, 0.0)
                     self.assertLess(y, height)
 
-            # Verify concentric rings and vertex dots match axis count
             rings_group = svg.find(f".//{SVG_NS}g[@id='grid-rings']")
             self.assertIsNotNone(rings_group)
-            self.assertEqual(
-                len(rings_group.findall(f"{SVG_NS}polygon")),
-                len(charts_mod.RING_LEVELS),
-            )
+            self.assertEqual(len(rings_group.findall(f"{SVG_NS}polygon")), len(charts_mod.RING_LEVELS))
 
-            # Verify scale ticks match ring levels
             ticks_group = svg.find(f".//{SVG_NS}g[@id='grid-ticks']")
             self.assertIsNotNone(ticks_group)
             self.assertEqual(
@@ -82,7 +80,6 @@ class StatusChartsTests(unittest.TestCase):
             self.assertIsNotNone(verts_group)
             self.assertEqual(len(verts_group.findall(f"{SVG_NS}circle")), expected_axes * 2)
 
-            # Verify all axis label text elements stay cleanly inside card bounds
             labels_group = svg.find(f".//{SVG_NS}g[@id='axis-labels']")
             self.assertIsNotNone(labels_group)
             for txt in labels_group.findall(f"{SVG_NS}text"):
@@ -105,18 +102,16 @@ class StatusChartsTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # Check must fail before generation
             fail_before = subprocess.run(
-                [sys.executable, str(SCRIPT), "--root", str(work), "--check"],
+                [sys.executable, str(SCRIPT), "--root", str(work), "--check", "--skip-probes"],
                 capture_output=True,
                 text=True,
             )
             self.assertNotEqual(fail_before.returncode, 0)
             self.assertIn("DRIFT:", fail_before.stderr)
 
-            # Run --update-readme to generate SVGs and sync README
             gen_first = subprocess.run(
-                [sys.executable, str(SCRIPT), "--root", str(work), "--update-readme"],
+                [sys.executable, str(SCRIPT), "--root", str(work), "--update-readme", "--skip-probes"],
                 capture_output=True,
                 text=True,
             )
@@ -126,9 +121,8 @@ class StatusChartsTests(unittest.TestCase):
             snap_workbench = (work / "docs/assets/radar_workbench.svg").read_text(encoding="utf-8")
             snap_readme = (work / "README.md").read_text(encoding="utf-8")
 
-            # Second run must be byte-for-byte identical
             gen_second = subprocess.run(
-                [sys.executable, str(SCRIPT), "--root", str(work)],
+                [sys.executable, str(SCRIPT), "--root", str(work), "--skip-probes"],
                 capture_output=True,
                 text=True,
             )
@@ -137,27 +131,84 @@ class StatusChartsTests(unittest.TestCase):
             self.assertEqual(snap_workbench, (work / "docs/assets/radar_workbench.svg").read_text(encoding="utf-8"))
             self.assertEqual(snap_readme, (work / "README.md").read_text(encoding="utf-8"))
 
-            # Check must now pass
-            ok_after = subprocess.run(
-                [sys.executable, str(SCRIPT), "--root", str(work), "--check"],
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(ok_after.returncode, 0, msg=ok_after.stdout + ok_after.stderr)
-
-            # Mutating maturity.json must immediately trigger drift failure
+            # Flipping a planned criterion to verified without a check must fail schema validation
             maturity = json.loads((work / "docs/maturity.json").read_text(encoding="utf-8"))
-            maturity["charts"][0]["axes"][0]["score"] = 50
+            maturity["charts"][0]["axes"][0]["criteria"][-1]["status"] = "verified"
             (work / "docs/maturity.json").write_text(json.dumps(maturity, indent=2), encoding="utf-8")
+            bad_schema = subprocess.run(
+                [sys.executable, str(SCRIPT), "--root", str(work), "--check", "--skip-probes"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(bad_schema.returncode, 0)
+            self.assertIn("requires at least one repo check", bad_schema.stderr)
 
-            drift_after = subprocess.run(
+    def test_failed_probe_rejects_unverified_criterion(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / "docs").mkdir(parents=True)
+            sample = {
+                "schema": 2,
+                "release": "0.2.0-dev",
+                "charts": [
+                    {
+                        "id": "demo",
+                        "title": "Demo Maturity",
+                        "subtitle": "Fixture",
+                        "output_svg": "docs/demo.svg",
+                        "accent": "#10b981",
+                        "axes": [
+                            {
+                                "label": f"Axis {i}",
+                                "next": "TBD",
+                                "criteria": [
+                                    {
+                                        "id": "crit_a",
+                                        "label": "Requires missing file",
+                                        "weight": 100,
+                                        "status": "verified",
+                                        "checks": {"file_exists": ["does/not/exist.mojo"]},
+                                    }
+                                ],
+                            }
+                            for i in range(3)
+                        ],
+                    }
+                ],
+            }
+            (work / "docs/maturity.json").write_text(json.dumps(sample, indent=2), encoding="utf-8")
+            res = subprocess.run(
                 [sys.executable, str(SCRIPT), "--root", str(work), "--check"],
                 capture_output=True,
                 text=True,
             )
-            self.assertNotEqual(drift_after.returncode, 0)
-            self.assertIn("Out-of-date SVG: docs/assets/radar_engine.svg", drift_after.stderr)
-            self.assertIn("Out-of-date auto blocks in README.md", drift_after.stderr)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("executable anchor", res.stderr)
+
+            # Structural-only verified criterion must be rejected even if file exists
+            (work / "docs" / "stub.txt").write_text("ok", encoding="utf-8")
+            for ax in sample["charts"][0]["axes"]:
+                ax["criteria"][0]["checks"] = {"file_exists": ["docs/stub.txt"]}
+            (work / "docs/maturity.json").write_text(json.dumps(sample, indent=2), encoding="utf-8")
+            no_exec = subprocess.run(
+                [sys.executable, str(SCRIPT), "--root", str(work), "--check"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(no_exec.returncode, 0)
+            self.assertIn("executable anchor", no_exec.stderr)
+
+            # Verified criterion with missing test_file must fail live probe check
+            for ax in sample["charts"][0]["axes"]:
+                ax["criteria"][0]["checks"] = {"test_file": ["tests/missing_probe.mojo"]}
+            (work / "docs/maturity.json").write_text(json.dumps(sample, indent=2), encoding="utf-8")
+            bad_probe = subprocess.run(
+                [sys.executable, str(SCRIPT), "--root", str(work), "--check"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(bad_probe.returncode, 0)
+            self.assertIn("UNVERIFIED CRITERION", bad_probe.stderr)
 
 
 if __name__ == "__main__":

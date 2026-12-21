@@ -278,6 +278,18 @@ MALPHAS_STATIC_ASSERT(offsetof(MalphasVoxelInstance32, damage_u8_packed) == 20, 
 MALPHAS_STATIC_ASSERT(offsetof(MalphasVoxelInstance32, mesh_id) == 24, "MalphasVoxelInstance32.mesh_id offset mismatch");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasVoxelInstance32, flags) == 28, "MalphasVoxelInstance32.flags offset mismatch");
 
+/* 32-byte host GPU Swarm service table (pointed to by GpuTelemetry.swarm_table_ptr; NULL when headless) */
+typedef struct MALPHAS_ALIGN(8) MalphasSwarmTable {
+    void*                     ctx;
+    MalphasSwarmConfigureFn   configure;
+    MalphasSwarmWriteVoxelsFn write_voxels;
+    uint32_t                  max_entities;
+    uint32_t                  reserved0;
+} MalphasSwarmTable;
+
+MALPHAS_STATIC_ASSERT(sizeof(MalphasSwarmTable) == 32 || sizeof(void*) != 8,
+                      "MalphasSwarmTable must be 32 bytes on 64-bit targets");
+
 /* 64-byte host render service table (pointed to by io_table->render_table_ptr; NULL when headless-check) */
 typedef struct MALPHAS_ALIGN(8) MalphasHostRenderTable {
     void*                   ctx;
@@ -455,11 +467,12 @@ typedef struct MALPHAS_ALIGN(64) MalphasGpuTelemetry {
     uint32_t swarm_count;
     uint32_t reserved0;
     uint32_t reserved1;
-    uint64_t reserved2;
+    uint64_t swarm_table_ptr;
 } MalphasGpuTelemetry;
 
 MALPHAS_STATIC_ASSERT(sizeof(MalphasGpuTelemetry) == 128, "MalphasGpuTelemetry must be 128 bytes");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasGpuTelemetry, vram_used_bytes) == 64, "vram_used_bytes must start at byte 64");
+MALPHAS_STATIC_ASSERT(offsetof(MalphasGpuTelemetry, swarm_table_ptr) == 120, "swarm_table_ptr must start at byte 120");
 
 /* 192-byte typed per-frame state block (3 cache lines, zero bit-packed reserved fields) */
 typedef struct MALPHAS_ALIGN(64) MalphasFrameState {

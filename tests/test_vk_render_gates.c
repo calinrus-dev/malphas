@@ -145,6 +145,7 @@ typedef struct CmdCapture {
     uint32_t bind_count;
     uint32_t fill_count;
     uint32_t dispatch_count;
+    uint32_t last_dispatch_x;
     uint32_t guide_dispatches;
     uint32_t half_dispatches;
     VkPipeline last_pipe;
@@ -171,6 +172,7 @@ static void mock_cmd_fill_buffer(VkCommandBuffer cb, VkBuffer b, VkDeviceSize of
 static void mock_cmd_dispatch(VkCommandBuffer cb, uint32_t gx, uint32_t gy, uint32_t gz) {
     (void)cb; (void)gz;
     g_ccap.dispatch_count += 1u;
+    g_ccap.last_dispatch_x = gx;
     if (gx == 120u && gy == 68u) g_ccap.half_dispatches += 1u;
     else if (gy == 1u) g_ccap.guide_dispatches += 1u;
 }
@@ -591,7 +593,10 @@ static int test_voxel_gpu_swarm_hooks(void) {
     CHECK(offsetof(MalphasVoxelInstance32, mesh_id) == 24u, "mesh_id offset 24");
     CHECK(offsetof(MalphasVoxelInstance32, flags) == 28u, "flags offset 28");
     CHECK(sizeof(MalphasHostRenderTable) == 64u, "MalphasHostRenderTable preserved at 64B");
-    CHECK(sizeof(SwarmPushConstantsGPU) == 112u, "SwarmPushConstantsGPU preserved at 112B");
+    CHECK(sizeof(MalphasSwarmTable) == 32u, "MalphasSwarmTable == 32B");
+    CHECK(sizeof(MalphasGpuTelemetry) == 128u, "MalphasGpuTelemetry preserved at 128B");
+    CHECK(offsetof(MalphasGpuTelemetry, swarm_table_ptr) == 120u, "swarm_table_ptr offset 120");
+    CHECK(sizeof(SwarmPushConstantsGPU) == 120u, "SwarmPushConstantsGPU == 120B");
 
     /* 2. Configure SWARM_MODE_EXTERNAL_VOXEL, validate bounds & dirty-coalesced dispatches */
     MalphasVkRenderer* r = (MalphasVkRenderer*)calloc(1u, sizeof(*r));
@@ -616,8 +621,12 @@ static int test_voxel_gpu_swarm_hooks(void) {
     CHECK(malphas_vk_swarm_configure(r, 128u, MALPHAS_SWARM_MODE_ORBIT) == 0, "configure orbit mode");
     CHECK(malphas_vk_swarm_write_voxels(r, 0u, v, 1u) < 0, "orbit mode rejects voxel write");
 
-    /* External voxel mode allocates zero orbit SOA buffers and accepts valid slices */
-    CHECK(malphas_vk_swarm_configure(r, 256u, MALPHAS_SWARM_MODE_EXTERNAL_VOXEL) == 0, "configure voxel mode");
+    /* External voxel mode via MalphasSwarmTable skips unused orbit SOA buffers */
+    MalphasSwarmTable* swarm_tbl = (MalphasSwarmTable*)malphas_vk_renderer_swarm_table_ptr(r);
+    CHECK(swarm_tbl != NULL && swarm_tbl->ctx == r && swarm_tbl->configure != NULL && swarm_tbl->write_voxels != NULL,
+          "swarm table populated");
+    CHECK(swarm_tbl->max_entities == MALPHAS_SWARM_MAX_ENTITIES, "swarm table max_entities set");
+    CHECK(swarm_tbl->configure(swarm_tbl->ctx, 256u, MALPHAS_SWARM_MODE_EXTERNAL_VOXEL) == 0, "configure voxel mode");
     CHECK(r->buf_swarm_pos.buf == 0ULL && r->buf_swarm_vel.buf == 0ULL && r->buf_swarm_meta.buf == 0ULL,
           "voxel mode skips unused orbit SOA buffers");
     CHECK(r->swarm_count == 256u && r->swarm_mode == MALPHAS_SWARM_MODE_EXTERNAL_VOXEL, "voxel state active");
@@ -635,13 +644,14 @@ static int test_voxel_gpu_swarm_hooks(void) {
     v[1].scale = 1.0f; v[1].color_argb = 0xFF8C5A3Cu; v[1].damage_u8_packed = 128u;
     v[2].pos[0] = 3.0f; v[2].pos[1] = 2.0f; v[2].pos[2] = 3.0f;
     v[2].scale = 0.0f; v[2].color_argb = 0xFFFFFFFFu; v[2].damage_u8_packed = 255u;
-    CHECK(malphas_vk_renderer_write_swarm_voxels(r, 4u, v, 3u) == 0, "valid voxel slice write succeeds");
+    CHECK(swarm_tbl->write_voxels(swarm_tbl->ctx, 4u, v, 3u) == 0, "valid voxel slice write succeeds");
 
-    /* Frame 0: init clears bitset/free stack and dispatches swarm_step once (no redundant swarm_init) */
+    /* Frame 0: init clears bitset/free stack and dispatches full swarm_step (4 workgroups for 256 slots) */
     memset(&g_ccap, 0, sizeof(g_ccap));
     malphas_vk_swarm_record_pass(r, (void*)1, 0u, 0u, 0.016f, 0.0f);
     CHECK(g_ccap.fill_count == 2u, "frame 0 clears alive_bitset + free_stack");
-    CHECK(g_ccap.dispatch_count == 1u && g_ccap.last_pipe == r->swarm_step_pipe, "frame 0 single step dispatch");
+    CHECK(g_ccap.dispatch_count == 1u && g_ccap.last_dispatch_x == 4u && g_ccap.last_pipe == r->swarm_step_pipe,
+          "frame 0 full init step dispatch");
 
     /* Frame 1 (static, no writes): 0 dispatches -> 0.0 us GPU cost and exact visible count (2) preserved */
     memset(&g_ccap, 0, sizeof(g_ccap));
@@ -651,13 +661,13 @@ static int test_voxel_gpu_swarm_hooks(void) {
     (void)malphas_vk_swarm_drain_events(r, 1u, NULL, 0u, &alive_f1);
     CHECK(alive_f1 == 2u, "static frame preserves exact visible voxel count across double-buffered slots");
 
-    /* Frame 2 (after hiding v[1] via MALPHAS_VOXEL_FLAG_HIDDEN): 1 dispatch, visible count drops to 1 */
+    /* Frame 2 (after hiding v[1] via MALPHAS_VOXEL_FLAG_HIDDEN): sub-range 1-workgroup dispatch, count drops to 1 */
     v[1].damage_u8_packed = 220u;
     v[1].flags = MALPHAS_VOXEL_FLAG_HIDDEN;
-    CHECK(malphas_vk_swarm_write_voxels(r, 5u, &v[1], 1u) == 0, "incremental damage/hide write succeeds");
+    CHECK(swarm_tbl->write_voxels(swarm_tbl->ctx, 5u, &v[1], 1u) == 0, "incremental damage/hide write succeeds");
     memset(&g_ccap, 0, sizeof(g_ccap));
     malphas_vk_swarm_record_pass(r, (void*)1, 0u, 2u, 0.016f, 0.032f);
-    CHECK(g_ccap.dispatch_count == 1u, "dirty voxel frame emits 1 compute dispatch");
+    CHECK(g_ccap.dispatch_count == 1u && g_ccap.last_dispatch_x == 1u, "dirty voxel frame emits 1-wg sub-range dispatch");
     /* Next static frame reports exact decremented visible count (1) */
     memset(&g_ccap, 0, sizeof(g_ccap));
     malphas_vk_swarm_record_pass(r, (void*)1, 1u, 3u, 0.016f, 0.048f);

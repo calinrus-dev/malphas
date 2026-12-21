@@ -4,7 +4,7 @@ from std.benchmark import keep
 from std.memory import OpaquePointer
 from std.sys import size_of
 from std.utils import StaticTuple
-from abi.host import AllocPagesFn, FreePagesFn, HostIoTable
+from abi.host import AllocPagesFn, FreePagesFn, GpuTelemetry, HostIoTable, RESOURCE_HOST_SWARM_HASH
 from audio import AUDIO_MAT_METAL, AUDIO_MAT_STONE, MalphasAudioWorld, audio_reset_playback, audio_trigger_modal_impact
 from ecs.archetype import ENTITY_FLAG_POSITION_SYNCED, INVALID_ENTITY, entity_index, make_entity_id
 from ecs.scene_refs import ecs_ensure_authored_mesh_cid, ecs_ensure_role_bindings_cid
@@ -16,8 +16,9 @@ from ecs.slab import (
 )
 from ecs.world import (
     EcsWorld, ecs_get_telemetry, ecs_is_alive, ecs_mark_all_sim_dirty,
-    ecs_propagate_waves, ecs_query_relation_targets, ecs_set_local_pos,
-    ecs_world_destroy, ecs_world_init, ecs_world_snapshot_load,
+    ecs_propagate_waves, ecs_query_relation_targets, ecs_register_resource,
+    ecs_set_local_pos, ecs_set_resource, ecs_world_destroy, ecs_world_init,
+    ecs_world_snapshot_load,
 )
 from input import InputActionMap
 from math.vec import Vec3f
@@ -440,6 +441,26 @@ def sim_mark_synced_positions(mut ecs: EcsWorld, physics: PhysicsWorld):
         if rec.slab_ptr != 0 and (slab_header(rec.slab_ptr)[].comp_mask & COMP_VELOCITY) != 0:
             ecs.entities()[unsafe_offset=idx_entity].depth_and_alive |= ENTITY_FLAG_POSITION_SYNCED
             slab_header(rec.slab_ptr)[].synced_entities_ptr = ecs.entities_ptr
+
+
+def sim_bind_host_swarm_resource(mut ecs: EcsWorld, gpu_telemetry_ptr: UInt64):
+    """Publishes the host MalphasSwarmTable address as a generic ECS resource for project systems."""
+    var swarm_addr: UInt64 = 0
+    if gpu_telemetry_ptr != 0:
+        swarm_addr = Pointer[GpuTelemetry, ImmAnyOrigin](unsafe_from_address=Int(gpu_telemetry_ptr))[].swarm_table_ptr
+    var rid = -1
+    var slots = ecs.resources()
+    for i in range(Int(ecs.resource_count)):
+        var slot = slots[unsafe_offset=i]
+        if slot.active != 0 and slot.type_hash == RESOURCE_HOST_SWARM_HASH:
+            rid = i
+            break
+    if rid < 0:
+        rid = ecs_register_resource(ecs, RESOURCE_HOST_SWARM_HASH, 8, 8)
+    if rid >= 0:
+        var val = swarm_addr
+        _ = ecs_set_resource(ecs, rid, UInt64(Int(Pointer(to=val))), 8)
+        keep(val)
 
 
 def sim_tick_project_systems(

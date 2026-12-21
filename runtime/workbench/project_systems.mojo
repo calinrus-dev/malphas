@@ -4,7 +4,7 @@ from std.sys import size_of
 from std.utils import StaticTuple
 from abi.host import FRAME_FLAG_PROJECT, AllocPagesFn, FrameState, FreePagesFn
 from input import RawInputEvent
-from sim_runtime import ProjectIo, SystemsTick, sim_tick_project_systems
+from sim_runtime import ProjectIo, SystemsTick, sim_bind_host_swarm_resource, sim_tick_project_systems
 from workbench.commands import CMD_OPEN_PROJECT, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command
 from workbench.state import EditorWorldState, LOG_ERR, LOG_TEXT_CAP, LogLine, append_log_line, editor_set_status
 
@@ -71,5 +71,6 @@ def tick_project(mut state: EditorWorldState, frame: FrameState):
         var raw = Pointer[RawInputEvent, ImmAnyOrigin](unsafe_from_address=Int(frame.input_events_ptr))
         state.play_keys.ingest_events(raw, min(Int(frame.input_count), 64))
     state.play_keys.evaluate(dt)
+    sim_bind_host_swarm_resource(state.ecs, frame.gpu_telemetry_ptr)
     if sim_tick_project_systems(state.ecs, state.play_keys, dt, service.tick) != 0:
         editor_set_status(state, "Incompatible project module", LOG_ERR)

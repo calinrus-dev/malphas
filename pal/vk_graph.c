@@ -560,6 +560,7 @@ static void vk_sync_gpu_telemetry_snapshot(MalphasVkRenderer* r, int32_t ts_stat
     t->material_count      = r->material_count;
     t->pbr_tex_count       = r->pbr_tex_count;
     t->swarm_count         = r->swarm_count;
+    t->swarm_table_ptr     = (uint64_t)(uintptr_t)malphas_vk_renderer_swarm_table_ptr(r);
     t->draw_p1_count       = r->rg_timings.draw_p1_count;
     t->draw_p2_count       = r->rg_timings.draw_p2_count;
     t->frustum_culled      = r->rg_timings.frustum_culled;

@@ -24,6 +24,8 @@ struct MalphasVkSwarmExt {
     uint32_t  total_events_drained;
     uint32_t  voxel_dirty;
     uint32_t  voxel_visible_count;
+    uint32_t  dirty_min;
+    uint32_t  dirty_max;
 };
 
 int32_t malphas_vk_swarm_create_pipelines(MalphasVkRenderer* r, const char* shader_dir) {
@@ -183,6 +185,8 @@ int32_t malphas_vk_swarm_configure(MalphasVkRenderer* r, uint32_t count, uint32_
             memset(r->swarm_ext->buf_voxel_in.mapped, 0, (size_t)voxel_bytes);
         }
         r->swarm_ext->voxel_dirty = 1u;
+        r->swarm_ext->dirty_min   = 0u;
+        r->swarm_ext->dirty_max   = count;
     } else if (
         malphas_vk_create_bda_buffer_ex(r, soa_bytes, ssbo, dev_local, dev_local, 0u, &r->buf_swarm_pos) != 0 ||
         malphas_vk_create_bda_buffer_ex(r, soa_bytes, ssbo, dev_local, dev_local, 0u, &r->buf_swarm_vel) != 0 ||
@@ -249,7 +253,15 @@ int32_t malphas_vk_swarm_write_voxels(
     }
     MalphasVoxelInstance32* dst = (MalphasVoxelInstance32*)r->swarm_ext->buf_voxel_in.mapped;
     memcpy(dst + first_slot, voxels_ptr, (size_t)count * sizeof(MalphasVoxelInstance32));
-    r->swarm_ext->voxel_dirty = 1u;
+    const uint32_t end_slot = first_slot + count;
+    if (!r->swarm_ext->voxel_dirty) {
+        r->swarm_ext->dirty_min   = first_slot;
+        r->swarm_ext->dirty_max   = end_slot;
+        r->swarm_ext->voxel_dirty = 1u;
+    } else {
+        if (first_slot < r->swarm_ext->dirty_min) r->swarm_ext->dirty_min = first_slot;
+        if (end_slot > r->swarm_ext->dirty_max)   r->swarm_ext->dirty_max = end_slot;
+    }
     return 0;
 }
 
@@ -267,11 +279,25 @@ void malphas_vk_swarm_record_pass(
 
     const uint32_t is_voxel_mode = (r->swarm_mode == MALPHAS_SWARM_MODE_EXTERNAL_VOXEL) ? 1u : 0u;
     const uint32_t do_voxel_dispatch = is_voxel_mode ? (r->swarm_needs_init || r->swarm_ext->voxel_dirty) : 1u;
+    uint32_t d_first = 0u;
+    uint32_t d_count = r->swarm_count;
+    if (is_voxel_mode) {
+        if (r->swarm_needs_init) {
+            d_first = 0u;
+            d_count = r->swarm_count;
+        } else if (r->swarm_ext->voxel_dirty && r->swarm_ext->dirty_max > r->swarm_ext->dirty_min) {
+            d_first = r->swarm_ext->dirty_min;
+            d_count = r->swarm_ext->dirty_max - r->swarm_ext->dirty_min;
+        } else {
+            d_first = 0u;
+            d_count = 0u;
+        }
+    }
 
     GpuSwarmControl64* ctrl = (GpuSwarmControl64*)r->swarm_ext->buf_control[fi].mapped;
     if (ctrl) {
         ctrl->alive_count      = is_voxel_mode
-            ? (do_voxel_dispatch ? 0u : r->swarm_ext->voxel_visible_count)
+            ? r->swarm_ext->voxel_visible_count
             : r->swarm_count;
         ctrl->free_head        = 0u;
         ctrl->event_write_head = 0u;
@@ -304,6 +330,8 @@ void malphas_vk_swarm_record_pass(
     spc.sim_time         = sim_time;
     spc.seed             = 0x51A7F00Du;
     spc.mode             = r->swarm_mode;
+    spc.dirty_first      = d_first;
+    spc.dirty_count      = d_count;
 
     const uint32_t wg = (r->swarm_count + 63u) / 64u;
     if (r->swarm_needs_init) {
@@ -333,10 +361,17 @@ void malphas_vk_swarm_record_pass(
     }
 
     if (do_voxel_dispatch) {
-        r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->swarm_step_pipe);
-        r->cmd_push_constants(cb, r->swarm_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(spc), &spc);
-        r->cmd_dispatch(cb, wg, 1u, 1u);
-        if (is_voxel_mode) r->swarm_ext->voxel_dirty = 0u;
+        const uint32_t step_wg = is_voxel_mode ? ((d_count + 63u) / 64u) : wg;
+        if (step_wg > 0u) {
+            r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->swarm_step_pipe);
+            r->cmd_push_constants(cb, r->swarm_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(spc), &spc);
+            r->cmd_dispatch(cb, step_wg, 1u, 1u);
+        }
+        if (is_voxel_mode) {
+            r->swarm_ext->voxel_dirty = 0u;
+            r->swarm_ext->dirty_min   = 0u;
+            r->swarm_ext->dirty_max   = 0u;
+        }
     }
 }
 
@@ -384,7 +419,33 @@ int32_t malphas_vk_renderer_write_swarm_voxels(
     return malphas_vk_swarm_write_voxels((MalphasVkRenderer*)renderer, first_slot, voxels_ptr, count);
 }
 
+static int32_t swarm_table_configure(void* ctx, uint32_t count, uint32_t mode) {
+    return malphas_vk_swarm_configure((MalphasVkRenderer*)ctx, count, mode);
+}
+
+static int32_t swarm_table_write_voxels(void* ctx, uint32_t first_slot, const void* voxels_ptr, uint32_t count) {
+    return malphas_vk_swarm_write_voxels(
+        (MalphasVkRenderer*)ctx, first_slot, (const MalphasVoxelInstance32*)voxels_ptr, count
+    );
+}
+
+void* malphas_vk_renderer_swarm_table_ptr(void* renderer) {
+    MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
+    if (!r) return NULL;
+    r->swarm_table.ctx          = r;
+    r->swarm_table.configure    = swarm_table_configure;
+    r->swarm_table.write_voxels = swarm_table_write_voxels;
+    r->swarm_table.max_entities = MALPHAS_SWARM_MAX_ENTITIES;
+    r->swarm_table.reserved0    = 0u;
+    return &r->swarm_table;
+}
+
 #else
+
+void* malphas_vk_renderer_swarm_table_ptr(void* renderer) {
+    (void)renderer;
+    return NULL;
+}
 
 int32_t malphas_vk_renderer_set_swarm(void* renderer, uint32_t count, uint32_t mode) {
     (void)renderer; (void)count; (void)mode;

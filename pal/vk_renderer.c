@@ -95,6 +95,9 @@ int32_t malphas_vk_renderer_begin_frame(void* renderer, uint64_t frame_index, Ma
         read_completed_frame_telemetry(r, fi, caps);
     }
     malphas_vk_begin_surfaces(r, fi);
+    if (caps && r->instance_capacity > 0u) {
+        caps->max_gpu_instances = r->instance_capacity;
+    }
     return 0;
 }
 

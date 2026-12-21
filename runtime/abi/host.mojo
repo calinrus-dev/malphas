@@ -84,6 +84,7 @@ comptime VOXEL_FLAG_HIDDEN: UInt32 = 1
 comptime VOXEL_FLAG_EMISSIVE: UInt32 = 2
 comptime VOXEL_META_FLAG_ARGB: UInt32 = 64
 comptime VOXEL_META_FLAG_EMISSIVE: UInt32 = 128
+comptime RESOURCE_HOST_SWARM_HASH: UInt64 = 0x4D4C50485357524D  # "MLPHSWRM"
 
 comptime AllocPagesFn = def(UInt64, UInt32) thin abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]
 comptime FreePagesFn = def(OpaquePointer[MutUntrackedOrigin], UInt64) thin abi("C") -> None
@@ -283,6 +284,16 @@ struct VoxelInstance32(TrivialRegisterPassable):
 
 
 @fieldwise_init
+struct SwarmTable(TrivialRegisterPassable):
+    """32-byte host GPU Swarm service table (mirrors MalphasSwarmTable)."""
+    var ctx: OpaquePointer[MutUntrackedOrigin]
+    var configure: SwarmConfigureFn
+    var write_voxels: SwarmWriteVoxelsFn
+    var max_entities: UInt32
+    var reserved0: UInt32
+
+
+@fieldwise_init
 struct HostRenderTable(TrivialRegisterPassable):
     """64-byte host render service table (mirrors MalphasHostRenderTable)."""
     var ctx: OpaquePointer[MutUntrackedOrigin]
@@ -429,7 +440,7 @@ struct GpuTelemetry(TrivialRegisterPassable):
     var swarm_count: UInt32
     var reserved0: UInt32
     var reserved1: UInt32
-    var reserved2: UInt64
+    var swarm_table_ptr: UInt64
 
     @staticmethod
     @always_inline
@@ -502,6 +513,7 @@ def verify_abi_sizes():
     comptime assert size_of[AnimClipDesc]() == 40, "AnimClipDesc must be 40 bytes"
     comptime assert size_of[SkinDesc]() == 96, "SkinDesc must be 96 bytes"
     comptime assert size_of[VoxelInstance32]() == 32, "VoxelInstance32 must be 32 bytes"
+    comptime assert size_of[SwarmTable]() == 32, "SwarmTable must be 32 bytes"
     comptime assert size_of[HostRenderTable]() == 64, "HostRenderTable must be 64 bytes"
     comptime assert size_of[AudioTelemetry]() == 64, "AudioTelemetry must be 64 bytes"
     comptime assert size_of[FdtdBakeDesc]() == 64, "FdtdBakeDesc must be 64 bytes"

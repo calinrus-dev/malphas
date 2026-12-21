@@ -92,11 +92,11 @@ pixi run --frozen test-baker
 
 ## Engine & Workbench Maturity
 
-Evidence-backed engineering maturity across 12 axes tracked in [`docs/maturity.json`](docs/maturity.json). Refresh both SVG radar charts and the breakdown table below in one command with `python3 scripts/update_status_charts.py` (or verify zero drift with `python3 scripts/update_status_charts.py --check`).
+Probe-certified engineering maturity across 12 axes tracked in [`docs/maturity.json`](docs/maturity.json) (schema v2 weighted criteria verified by automated repo probes). Refresh both SVG radar charts and the breakdown table below with `python3 scripts/update_status_charts.py` (or verify zero drift and probes with `python3 scripts/update_status_charts.py --check`).
 
 <!-- AUTO:RADAR_CHARTS:START -->
 <p align="center">
-  <img src="docs/assets/radar_engine.svg" alt="Engine Maturity radar chart (86% overall)" width="49%" />
+  <img src="docs/assets/radar_engine.svg" alt="Engine Maturity radar chart (85% overall)" width="49%" />
   <img src="docs/assets/radar_workbench.svg" alt="Workbench Maturity radar chart (84% overall)" width="49%" />
 </p>
 <!-- AUTO:RADAR_CHARTS:END -->
@@ -105,23 +105,25 @@ Evidence-backed engineering maturity across 12 axes tracked in [`docs/maturity.j
 <summary><strong>Explore full 12-axis evidence &amp; next milestones</strong></summary>
 
 <!-- AUTO:MATURITY_TABLE:START -->
-| Track | Axis | Score | Verified Capabilities | Next Milestone |
-| --- | --- | ---: | --- | --- |
-| **Engine** (86%) | **ECS & Data Plane** | **94%** | Planar SoA slabs, 8-lane SIMD tiles, AccessSpec DAG, prefabs, binary snapshots (868.2 MB/s), FNV-64 deterministic ReplayStream | External Linux SDK soak and standalone WASM target |
-|  | **Vulkan 1.3 & Sirius GI** | **86%** | Bindless Visibility Buffer, 2-phase Hi-Z culling, 1M-entity GPU Swarm & voxel hooks, ReSTIR/SDF clipmap + HW RT, Lavapipe visual CI | Finer SDF proxy fidelity on thin occluders and opacity micromaps |
-|  | **Physics & Dynamics** | **82%** | SoA rigid-body solver, 3D rotational dynamics, exact OBB/capsule/sphere casts & overlaps, fixed/distance/hinge joints, full-capsule character controller | Continuous collision detection (CCD) and convex-hull decomposition |
-|  | **Animation & Audio** | **80%** | Skeleton/IBM hierarchy, SIMD skinning, state machine with loop/exit-time & blending, 2-bone IK; Phoenix FOA/HRTF spatial audio, modal synth & FDTD | Timeline clip cue authoring and ragdoll/cloth pose blending |
-|  | **Cross-Platform PAL & SDK** | **84%** | Linux Wayland/XCB + io_uring, Win64 MSVC /W4 /WX ZIP, macOS ARM64 Cocoa + MoltenVK, Android ARM64 NDK API 31+, zero-RPATH bundles, C11/Python/Rust SDK | Physical hardware soak runs on Windows 11, macOS, and Android APK presentation |
-|  | **Tooling, CLI & CI** | **90%** | Unified malphas CLI (doctor/new/dev/play/pack), install.sh & install.ps1, debug/release pack profiles, native C11 AssetWatcher, 7/7 CI gates | Native in-engine glTF/GLB importer and signed release binaries |
-| **Workbench** (84%) | **Scene & Hierarchy** | **88%** | Lossless .mscene save/reopen, DFS tree, multi-select, group/align/distribute commands, stable authored refs, undo/redo | Origin-aware human/agent undo separation and nested prefab overrides |
-|  | **Viewport & Gizmos** | **82%** | 3D translate/rotate/scale gizmos, bit-31 GPU visibility picking, perspective/orthographic toggle, camera focus (F), live Sirius PBR viewport | Spline/light-volume manipulators and split multi-viewport layouts |
-|  | **Assets & glTF/MPAK** | **80%** | glTF 2.0/GLB conformant baker (skinning, morphs, punctual lights, MASK/BLEND/transmission/emission), searchable Asset Browser & catalog | Native drag-and-drop .glb importer without Python in the editor loop |
-|  | **PIE & Player Parity** | **88%** | Shared project_runtime between Play and standalone Player, play_step parity, clean Play audio reset, exact Stop rollback, zero-editor Player isolation | Live mid-Play ECS inspector scrubbing and multi-client preview |
-|  | **Profiler & AI IPC** | **84%** | Per-subsystem memory HUD (TLSF VRAM + ECS/Physics/Audio), JSON trace comparator, bilingual command bus & malphas-ctl IPC | Native MCP server with reduced-res viewport capture and session isolation |
-|  | **UX, Setup & Hot-Reload** | **84%** | Welcome banner, filterable console, F5/F/Ctrl+K shortcuts, project templates, native C11 multi-dir AssetWatcher hot-reload | Windows zero-Python ProjectIo hot-reload wiring and dock layout persistence |
+| Track | Axis | Score | Verified | Probe-Backed Capabilities | Next Milestone |
+| --- | --- | ---: | :---: | --- | --- |
+| **Engine** (85%) | **ECS & Data Plane** | **85%** | `4/5` | Planar SoA slabs & SIMD query plane; AccessSpec DAG, relations & prefabs; Binary snapshots & validated roundtrip; FNV-64 deterministic ReplayStream | External Linux SDK soak and standalone WASM target |
+|  | **Vulkan 1.3 & Sirius GI** | **90%** | `4/5` | Bindless Visibility Buffer & 2-phase Hi-Z culling; GPU Swarm, voxel mode, MalphasSwarmTable & sub-range scatter; Sirius ReSTIR/SDF clipmap & HW RT; C11 RenderGraph/barrier gates & visual diff | Finer SDF proxy fidelity on thin occluders and opacity micromaps |
+|  | **Physics & Dynamics** | **80%** | `3/4` | SoA rigid-body solver & 3D inertia tensors; Exact OBB/capsule/sphere casts & overlaps; Joint constraints & capsule character controller | Continuous collision detection (CCD) and convex-hull decomposition |
+|  | **Animation & Audio** | **80%** | `2/3` | Skeleton/IBM, SIMD skinning, state machine & 2-bone IK; Phoenix spatial audio bridge & null-backend host test | Timeline clip cue authoring and ragdoll/cloth pose blending |
+|  | **Cross-Platform PAL & SDK** | **85%** | `4/5` | Linux Wayland/XCB + zero-RPATH bundles; Win64 MSVC /W4 /WX PAL & relocatable ZIP; macOS ARM64 MoltenVK & Android NDK ARM64 PAL; C11 / Python / Rust SDK verified outside checkout | Physical hardware soak runs on Windows 11, macOS, and Android APK presentation |
+|  | **Tooling, CLI & CI** | **90%** | `4/5` | Unified malphas CLI & cross-platform installers; Hygiene, naming, layers & schema-v2 radar gates; 9-category disk/AI-token footprint auditor & CI gate; Bael rules/memory presets & 0-editor Player CI check | Native in-engine glTF/GLB importer and signed release binaries |
+| **Workbench** (84%) | **Scene & Hierarchy** | **85%** | `3/4` | Lossless .mscene save/reopen & documents; DFS tree, multi-select, group/align/distribute; Undo/redo & authored refs history | Origin-aware human/agent undo separation and nested prefab overrides |
+|  | **Viewport & Gizmos** | **80%** | `3/4` | 3D translate/rotate/scale gizmos & spatial drag; Bit-31 GPU visibility picking & viewport icons; Live Sirius PBR material & light inspection | Spline/light-volume manipulators and split multi-viewport layouts |
+|  | **Assets & glTF/MPAK** | **80%** | `2/3` | glTF 2.0/GLB conformant MPAK baker; Searchable Asset Browser & catalog | Native drag-and-drop .glb importer without Python in the editor loop |
+|  | **PIE & Player Parity** | **90%** | `4/5` | Shared sim_runtime across Play & Player; PIE/Player parity & external systems tests; Generic ECS host MalphasSwarmTable binding; Player restart lifecycle & zero-editor check | Live mid-Play ECS inspector scrubbing and multi-client preview |
+|  | **Profiler & AI IPC** | **85%** | `3/4` | Per-subsystem memory HUD & profiler history; JSON trace comparator & tests; Bilingual command bus, AI panel & malphas-ctl IPC | Native MCP server with reduced-res viewport capture and session isolation |
+|  | **UX, Setup & Hot-Reload** | **85%** | `3/4` | Welcome banner, console UX, command palette & docking; Project generator, setup & update flows; Native C11 multi-dir AssetWatcher hot-reload | Windows zero-Python ProjectIo hot-reload wiring and dock layout persistence |
 <!-- AUTO:MATURITY_TABLE:END -->
 
 </details>
+
+> **Tracked weight & AI-context budget:** Automated disk and token audit in [`docs/REPO_FOOTPRINT.md`](docs/REPO_FOOTPRINT.md) ([SVG](docs/assets/repo_footprint.svg)) — inspect local caches/builds in GB with `pixi run footprint`.
 
 ---
 
@@ -186,6 +188,8 @@ The [CI workflows](.github/workflows/ci.yml) validate 7 automated gates across h
 
 </details>
 
+> **Tracked weight & AI-context budget:** Automated disk and token audit in [`docs/REPO_FOOTPRINT.md`](docs/REPO_FOOTPRINT.md) ([SVG](docs/assets/repo_footprint.svg)) — inspect local caches/builds in GB with `pixi run footprint`.
+
 <details>
 <summary><strong>Cross-Compilation, Release Packaging &amp; Android Shaders</strong></summary>
 
@@ -199,6 +203,8 @@ See [Verifying a contribution](docs/CI.md) for CI scope selection and revision c
 - **C headers via `pkg-config`** — From an extracted engine archive, run `export PKG_CONFIG_PATH="$PWD/lib/pkgconfig" && pkg-config --cflags malphas-abi` (headers validated with `cc -std=c11 -fsyntax-only`).
 
 </details>
+
+> **Tracked weight & AI-context budget:** Automated disk and token audit in [`docs/REPO_FOOTPRINT.md`](docs/REPO_FOOTPRINT.md) ([SVG](docs/assets/repo_footprint.svg)) — inspect local caches/builds in GB with `pixi run footprint`.
 
 <details>
 <summary><strong>Advanced Workflows: glTF Import, GPU-First Voxels, SDK Memory Contract, Player Lifecycle &amp; Repo Layout</strong></summary>
@@ -233,6 +239,8 @@ Static `KHR_lights_punctual` nodes replace the Player spot and default sun. Join
 | Docs | [Getting Started](docs/GETTING_STARTED.md) · [Setup](docs/SETUP.md) · [Workbench](docs/WORKBENCH.md) · [Architecture](docs/ARCHITECTURE.md) · [Visual CI](docs/VISUAL_TESTING.md) · [Engine Updates](docs/UPDATE.md) · [Project Updates](docs/PROJECT_UPDATES.md) · [Workbench Updates](docs/WORKBENCH_UPDATE.md) · [Naming](docs/NAMING_GUIDE.md) · [Standards](docs/ENGINEERING_STANDARDS.md) · [CI](docs/CI.md) |
 
 </details>
+
+> **Tracked weight & AI-context budget:** Automated disk and token audit in [`docs/REPO_FOOTPRINT.md`](docs/REPO_FOOTPRINT.md) ([SVG](docs/assets/repo_footprint.svg)) — inspect local caches/builds in GB with `pixi run footprint`.
 
 ---
 

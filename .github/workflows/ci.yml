@@ -40,6 +40,8 @@ jobs:
           python3 -m unittest discover -s tests -p test_win64_zip.py
           python3 scripts/update_status_charts.py --check
           python3 -m unittest discover -s tests -p test_status_charts.py
+          python3 scripts/repo_footprint.py --check
+          python3 -m unittest discover -s tests -p test_repo_footprint.py
 
   verify-abi-and-gates:
     name: Linux C11 PAL, Android NDK ARM64 PAL & ASan/UBSan Gates
@@ -74,6 +76,8 @@ jobs:
           locked: true
       - name: Run Authoritative Full Test Suite (pixi run test)
         run: pixi run --frozen test
+      - name: Audit root + submodule disk/AI-token footprint
+        run: python3 scripts/repo_footprint.py --with-submodules
       - name: Build & Validate SPIR-V Shaders, Freestanding Cores, Cross-Targets & Relocatable Bundles (pixi run dist)
         run: pixi run --frozen dist
       - name: Verify the standalone Linux SDK outside the checkout

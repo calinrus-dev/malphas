@@ -32,6 +32,7 @@ from .project_runtime import (
     parse_project_manifest,
     project_first_scene_path,
     read_project_manifest,
+    sim_bind_host_swarm_resource,
     sim_build_physics,
     sim_load_mscene,
     sim_mark_synced_positions,

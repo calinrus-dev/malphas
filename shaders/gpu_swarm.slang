@@ -82,6 +82,8 @@ struct SwarmPushConstants {
     float              sim_time;
     uint               seed;
     uint               mode;            // 0 = Orbit Halo, 1 = Volumetric Bench Field, 2 = External Voxel Instances
+    uint               dirty_first;
+    uint               dirty_count;
 };
 
 [[vk::push_constant]]
@@ -204,10 +206,6 @@ void write_voxel_instance(uint id) {
         uint old_w;
         InterlockedOr(pc.bda_alive_bitset[word_idx], bit_mask, old_w);
     }
-    if (pc.bda_control != nullptr) {
-        uint old_a;
-        InterlockedAdd(pc.bda_control[0].alive_count, 1u, old_a);
-    }
 }
 
 [shader("compute")]
@@ -263,12 +261,15 @@ void cs_swarm_init(uint3 gid : SV_DispatchThreadID) {
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void cs_swarm_step(uint3 gid : SV_DispatchThreadID) {
-    uint id = gid.x;
-    if (id >= pc.swarm_count) return;
     if (pc.mode == SWARM_MODE_EXTERNAL_VOXEL) {
+        if (gid.x >= pc.dirty_count) return;
+        uint id = pc.dirty_first + gid.x;
+        if (id >= pc.swarm_count) return;
         write_voxel_instance(id);
         return;
     }
+    uint id = gid.x;
+    if (id >= pc.swarm_count) return;
 
     uint word_idx = id >> 5u;
     uint bit_mask = 1u << (id & 31u);

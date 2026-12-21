@@ -67,8 +67,10 @@ typedef struct SwarmPushConstantsGPU {
     float    sim_time;
     uint32_t seed;
     uint32_t mode;
+    uint32_t dirty_first;
+    uint32_t dirty_count;
 } SwarmPushConstantsGPU;
-MALPHAS_STATIC_ASSERT(sizeof(SwarmPushConstantsGPU) == 112, "SwarmPushConstantsGPU must be 112 bytes <= 128B");
+MALPHAS_STATIC_ASSERT(sizeof(SwarmPushConstantsGPU) == 120, "SwarmPushConstantsGPU must be 120 bytes <= 128B");
 
 struct MalphasVkRenderer;
 

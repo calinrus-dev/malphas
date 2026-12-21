@@ -33,6 +33,10 @@ ctl = "python3 scripts/malphas_ctl.py"
 new-project = "python3 scripts/new_project.py"
 update = "python3 scripts/update.py"
 update-status-charts = "python3 scripts/update_status_charts.py"
+footprint = "python3 scripts/repo_footprint.py --local"
+footprint-full = "python3 scripts/repo_footprint.py --with-submodules"
+update-footprint = "python3 scripts/repo_footprint.py --update"
+test-footprint = "python3 scripts/repo_footprint.py --check"
 bench-scenes = { cmd = "python3 bench/run_scene_suite.py", depends-on = ["build-shaders", "build-player", "build-pal"] }
 bench-lights = { cmd = "python3 bench/run_lights.py .", depends-on = ["build-shaders", "build-player", "build-pal", "bake-showcase"] }
 bench-gpu = { cmd = "python3 bench/run_gpu_bench.py", depends-on = ["build-shaders", "build-player", "build-pal", "bake-showcase"] }
@@ -69,7 +73,7 @@ MALPHAS_AUDIO_BACKEND=null mojo run -O0 -I packages -I modules -I runtime -I tes
 -Xlinker build/test_audio_host.so tests/test_audio_host.mojo"""
 test-skin-runtime = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_skin_runtime.mojo"
 test-sdk = "python3 scripts/build_sdk.py --test"
-test = { depends-on = ["test-hygiene", "test-contributions", "test-project", "test-project-systems", "test-project-parity", "test-bench", "test-abi", "test-standalone", "test-baker", "test-packages", "test-sdk", "test-mojo", "test-workbench", "test-render-graph", "test-stress", "test-subsystems", "test-replay", "test-audio", "test-skin-runtime"] }
+test = { depends-on = ["test-hygiene", "test-contributions", "test-footprint", "test-project", "test-project-systems", "test-project-parity", "test-bench", "test-abi", "test-standalone", "test-baker", "test-packages", "test-sdk", "test-mojo", "test-workbench", "test-render-graph", "test-stress", "test-subsystems", "test-replay", "test-audio", "test-skin-runtime"] }
 
 [dependencies]
 mojo = ">=1.3,<2.0"

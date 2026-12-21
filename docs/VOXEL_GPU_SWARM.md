@@ -110,10 +110,14 @@ Defined in [pal/malphas_abi.h](../pal/malphas_abi.h), verified in [pal/vk_swarm.
 - Free-list allocator mapping exposed surface voxels to `[0, swarm_count)` slots and calling `write_swarm_voxels` on dirty ranges.
 - DDA 3D mining/placement raycast, O(1) voxel-grid player collision, first/third-person camera controller, dynamic debris bursts (`packages/physics` + `packages/ecs`), and hardness-scaled modal audio (`deps/phoenix`).
 
+### Implemented v0.2.0 Upgrades
+
+1. **Direct Core ABI `MalphasSwarmTable` (32B POD):** Exposed at `MalphasGpuTelemetry.swarm_table_ptr` (byte offset `120`, preserving the 128-byte telemetry layout and 64-byte `MalphasHostRenderTable`) and mirrored in `runtime/abi/host.mojo` (`SwarmTable`). External project `systems/` receive the active pointer via the generic ECS resource keyed by `RESOURCE_HOST_SWARM_HASH` (`0x4D4C50485357524D`), populated by `sim_bind_host_swarm_resource()` before `sim_tick_project_systems()` in both Workbench Play and standalone Player.
+2. **Sub-Range Compute Scatter:** `SwarmPushConstantsGPU` (`120 B <= 128 B`) now passes `(dirty_first, dirty_count)`. `malphas_vk_swarm_write_voxels()` accumulates a tight half-open `[dirty_min, dirty_max)` dirty span so single-block edits dispatch only `ceil(dirty_count / 64)` workgroups (`1` workgroup for a single edit), while `ctrl->alive_count` uses the exact CPU-cached visibility counter (zero write-combined BAR reads and zero global atomics).
+3. **Live `VkCaps.max_gpu_instances` Sync:** `malphas_vk_renderer_begin_frame()` refreshes `caps->max_gpu_instances = r->instance_capacity` so dynamic buffer growth beyond `65,536` slots propagates cleanly to Mojo.
+
 ### Optional Future Malphas Engine Upgrades
 
-1. **Direct Core ABI Voxel Table:** `MalphasHostRenderTable` is currently saturated at 64 bytes (8 × 8-byte slots under ABI version 1). Typed callbacks `MalphasSwarmConfigureFn` and `MalphasSwarmWriteVoxelsFn` (`<= 4` register args) are already defined in [pal/malphas_abi.h](../pal/malphas_abi.h) and [runtime/abi/host.mojo](../runtime/abi/host.mojo); exposing them directly to freestanding Mojo Core without a PAL host wrapper can be wired via a dedicated `swarm_table_ptr` or coordinated render-table expansion in a future ABI revision.
-2. **Sub-Range Compute Scatter:** Passing `(dirty_first, dirty_count)` in push constants when a single block breaks (updating `<= 7` voxels) avoids scanning the full `swarm_count` buffer on small edits.
-3. **Hardware `maxDrawIndirectCount` Clamping & Live Caps Sync:** Updating `MalphasVkCaps.max_gpu_instances` after `grow_instance_buffers()` and clamping `maxDrawCount` against `VkPhysicalDeviceLimits::maxDrawIndirectCount` for constrained mobile GPUs.
-4. **Optional GPU Compute 6-Neighbor Surface Culler & Chunk Pre-Cull:** Only needed if a future game streams `>500,000` raw voxel edits per second or exceeds `1,048,576` active surface voxels simultaneously.
-5. **Voxel Sirius GI / RT Participation:** Feeding a coarse voxel-occupancy clipmap into Sirius GI so real-time underground tunnel carving dynamically updates multi-bounce cave illumination.
+1. **Hardware `maxDrawIndirectCount` Clamping:** Clamp `maxDrawCount` against `VkPhysicalDeviceLimits::maxDrawIndirectCount` for constrained mobile GPUs.
+2. **Optional GPU Compute 6-Neighbor Surface Culler & Chunk Pre-Cull:** Only needed if a future game streams `>500,000` raw voxel edits per second or exceeds `1,048,576` active surface voxels simultaneously.
+3. **Voxel Sirius GI / RT Participation:** Feeding a coarse voxel-occupancy clipmap into Sirius GI so real-time underground tunnel carving dynamically updates multi-bounce cave illumination.
