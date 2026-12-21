@@ -41,6 +41,23 @@
 #if defined(__linux__)
 
 #include "pal_project.h"
+#include "pal_asset_reload.h"
+
+typedef struct PosixAssetReloadCtx {
+    void*                vk_renderer;
+    const MalphasVkCaps* vk_caps;
+} PosixAssetReloadCtx;
+
+static int32_t posix_reload_shaders_cb(void* user, const char* sdir, const char* changed_file) {
+    (void)changed_file;
+    PosixAssetReloadCtx* ctx = (PosixAssetReloadCtx*)user;
+    return malphas_vk_renderer_reload_shaders(ctx->vk_renderer, ctx->vk_caps, sdir);
+}
+
+static int32_t posix_reload_pak_cb(void* user, const char* ppath) {
+    PosixAssetReloadCtx* ctx = (PosixAssetReloadCtx*)user;
+    return malphas_vk_renderer_load_pak(ctx->vk_renderer, ppath);
+}
 
 static double now_monotonic_sec(void) {
     struct timespec ts;
@@ -309,6 +326,15 @@ int main(int argc, char** argv) {
             frame.ai_bridge_ptr = (uint64_t)(uintptr_t)&ai_bridge;
         }
         int wake_mux_fd = epoll_create1(EPOLL_CLOEXEC);
+        PosixAssetReloadCtx reload_ctx = { vk_renderer, &vk_caps };
+        MalphasAssetReloader asset_reloader;
+        const MalphasAssetReloaderConfig reload_cfg = {
+            shader_dir, resource_dir, g_pak_path, project.root, NULL, MALPHAS_WATCH_DEFAULT_DEBOUNCE_MS, 1u
+        };
+        const MalphasAssetReloadCallbacks reload_cbs = {
+            &reload_ctx, posix_reload_shaders_cb, posix_reload_pak_cb, NULL
+        };
+        (void)malphas_reloader_init(&asset_reloader, &reload_cfg, &reload_cbs);
         if (project.root && stage && inotify_fd >= 0) (void)inotify_add_watch(inotify_fd, stage, IN_MOVED_TO);
         if (wake_mux_fd >= 0) {
             if (updates_fd >= 0 && project.root && stage) {
@@ -325,6 +351,7 @@ int main(int argc, char** argv) {
                 struct epoll_event ev = { EPOLLIN, { .fd = ai_fd } };
                 (void)epoll_ctl(wake_mux_fd, EPOLL_CTL_ADD, ai_fd, &ev);
             }
+            (void)malphas_reloader_attach_epoll(&asset_reloader, wake_mux_fd);
         }
         const int poll_extra_fd = (wake_mux_fd >= 0) ? wake_mux_fd : inotify_fd;
         MalphasInputEvent events[64];
@@ -415,7 +442,8 @@ int main(int argc, char** argv) {
             }
 
             const int reloaded = core_try_hot_reload(core_lib, &core, &host);
-            if (reloaded > 0 && ev_count < 64u) {
+            const uint32_t asset_reloaded = malphas_reloader_poll(&asset_reloader);
+            if ((reloaded > 0 || asset_reloaded != MALPHAS_RELOAD_NONE) && ev_count < 64u) {
                 events[ev_count++] = (MalphasInputEvent){ MALPHAS_EVENT_RESIZE, 0u, (float)win_w, (float)win_h };
             }
 
@@ -510,7 +538,7 @@ int main(int argc, char** argv) {
                     const double wall_ms   = (now_monotonic_sec() - w0) * 1000.0;
                     const double cpu_pct   = wall_ms > 0.0 ? (cpu_delta / wall_ms) * 100.0 : 0.0;
                     if (prc > 0) {
-                        if (reload_ready) { drain_inotify(inotify_fd); pal_ai_drain_wake(ai_rt); }
+                        if (reload_ready) { drain_inotify(inotify_fd); pal_ai_drain_wake(ai_rt); malphas_reloader_note_wake(&asset_reloader); }
                         continue;
                     }
                     printf("IDLE_VERIFY | wall=%.1fms cpu=%.3fms (%.3f%%) gpu_frames_during_idle=%u poll_rc=%d\n",
@@ -521,11 +549,14 @@ int main(int argc, char** argv) {
                     continue;
                 }
 
+                const int32_t idle_tmo = malphas_reloader_idle_timeout_ms(
+                    &asset_reloader, -1, malphas_watcher_now_ms()
+                );
                 int32_t prc = wait_for_os_or_reload(
-                    use_wayland, &wl_win, &xcb_win, poll_extra_fd, -1, &reload_ready
+                    use_wayland, &wl_win, &xcb_win, poll_extra_fd, idle_tmo, &reload_ready
                 );
                 if (prc < 0) { running = 0; break; }
-                if (reload_ready) { drain_inotify(inotify_fd); pal_ai_drain_wake(ai_rt); }
+                if (reload_ready) { drain_inotify(inotify_fd); pal_ai_drain_wake(ai_rt); malphas_reloader_note_wake(&asset_reloader); }
                 continue;
             }
 
@@ -610,13 +641,15 @@ int main(int argc, char** argv) {
 
         malphas_bench_stats_print(&bench_stats, &bench, win_w, win_h);
         malphas_bench_stats_destroy(&bench_stats);
-        printf("WORKBENCH EXIT | backend=%s rendered_frames=%u idle_waits=%u selected=%u picked=%llu ui_prims=%u reloads=%u\n",
+        printf("WORKBENCH EXIT | backend=%s rendered_frames=%u idle_waits=%u selected=%u picked=%llu ui_prims=%u reloads=%u asset_reloads=%u\n",
                be_name,
                rendered_frames, idle_entries, last_sel_id,
                (unsigned long long)vk_caps.picked_entity_id,
-               frame.ui_primitive_count, core.generation);
+               frame.ui_primitive_count, core.generation,
+               asset_reloader.stats.shader_reloads_ok + asset_reloader.stats.pak_reloads_ok);
 
         if (wake_mux_fd >= 0) close(wake_mux_fd);
+        malphas_reloader_destroy(&asset_reloader);
         if (inotify_fd >= 0) close(inotify_fd);
         if (ai_rt) pal_ai_destroy(ai_rt);
         if (systems) dlclose(systems);

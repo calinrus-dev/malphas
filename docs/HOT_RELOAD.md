@@ -1,0 +1,55 @@
+# Native Hot-Reload & `AssetWatcher` Architecture
+
+Malphas Engine provides a zero-Python, strict C11 filesystem watcher and live reload subsystem in `pal/` so edits to compiled shaders, packed assets, and project systems wake the native workbench cleanly out of idle sleep with zero polling CPU.
+
+## Components
+
+| File | Role |
+| :--- | :--- |
+| [pal_watcher.h](../pal/pal_watcher.h) / [pal_watcher.c](../pal/pal_watcher.c) | Cross-platform C11 `MalphasAssetWatcher` (`inotify` on Linux, `ReadDirectoryChangesW` on Windows, `posix-stat` snapshot fallback on macOS/BSD), multi-directory registry, path classification, editor swap/temp filtering, and deterministic debounce/coalescing. |
+| [pal_asset_reload.h](../pal/pal_asset_reload.h) | Header-only C11 `MalphasAssetReloader` wiring `MalphasAssetWatcher` into the host event loop (`epoll` on Linux), pre-flight SPIR-V and `MPAK0001` partial-write validation, and reload telemetry. |
+| [vk_pipelines.c](../pal/vk_pipelines.c) / [vk_bootstrap.h](../pal/vk_bootstrap.h) | `malphas_vk_renderer_reload_shaders()` — validates required `.spv` binaries before waiting idle, destroying old pipelines, and rebuilding Vulkan 1.3 pipelines safely. |
+| [pal_posix.c](../pal/pal_posix.c) | Integrates `MalphasAssetReloader` into the Linux `wake_mux_fd` `epoll` multiplexer alongside Wayland/XCB input, core `.so` hot-reload, project update sockets, and AI IPC. |
+| [test_pal_watcher.c](../tests/test_pal_watcher.c) | Native ASan/UBSan test suite covering classification, temp-file filtering, multi-directory watches, burst debouncing, `epoll` wakeup, and partial-write guards. |
+
+## Event Classification & Filtering
+
+`malphas_watcher_classify_path()` maps filenames (case-insensitively) to portable `<stdint.h>` category constants:
+
+- `MALPHAS_WATCH_KIND_SHADER` (`2u`): `.spv`, `.slang`
+- `MALPHAS_WATCH_KIND_ASSET` (`3u`): `.mpak`, `.mscene`, `.glb`, `.gltf`, `.png`, `.ktx2`, `.hdr`, `.exr`, `.wav`, `.ogg`, `.mui`
+- `MALPHAS_WATCH_KIND_SYSTEM` (`1u`): `.mojo`
+- `MALPHAS_WATCH_KIND_OTHER` (`0u`): unrecognized files (ignored by reload dispatchers)
+
+`malphas_watcher_should_ignore_name()` filters editor noise before events enter the pending queue: dotfiles (`.swp`, `.#file`), Emacs autosaves (`#file#`), backup tildes (`file~`), Vim probe files (`4913`), atomic save intermediates (`*.tmp`, `*.tmp.*`, `*.part`, `*.new`), and lock/backup suffixes (`*.bak`, `*.orig`, `*.lock`).
+
+## Zero-CPU Idle Wake & Debouncing
+
+On Linux, `pal_posix.c` registers `malphas_reloader_wake_fd()` (the non-blocking `inotify` descriptor) into its `epoll` wake multiplexer (`wake_mux_fd`):
+
+1. **Idle state**: When no debounced events are pending, `malphas_reloader_idle_timeout_ms(&reloader, -1, now_ms)` returns `-1`, so the host blocks indefinitely in `poll(-1)` with zero CPU usage.
+2. **Wake & drain**: Modifying a file in a watched directory wakes `epoll`. `malphas_reloader_note_wake()` drains `inotify` into the watcher's internal debounce queue so level-triggered `epoll` does not spin.
+3. **Coalesced debounce window**: While rapid writes arrive within the debounce window (`MALPHAS_WATCH_DEFAULT_DEBOUNCE_MS`, 40 ms), duplicate events for the same `(watch_id, filename)` coalesce their change bitmasks (`CREATED | MODIFIED | DELETED | RENAMED`) and extend the deadline. `malphas_reloader_idle_timeout_ms()` supplies the exact remaining wait time to `poll()`.
+4. **Validated reload dispatch**: Once the burst settles, `malphas_reloader_poll()` validates modified `.spv` headers (SPIR-V magic `0x07230203`, 4-byte alignment, minimum 5 words) and `.mpak` headers (`MPAK0001` magic, version 1, TOC bounds <= actual file size) before invoking `malphas_vk_renderer_reload_shaders()` or `malphas_vk_renderer_load_pak()`. Truncated or in-flight writes are safely deferred (`shader_reloads_deferred` / `pak_reloads_deferred`) without touching live GPU resources.
+
+## Watched Directories in the Native Host
+
+When launching the workbench (`pal_posix`), `MalphasAssetReloader` automatically registers existing directories from host flags:
+
+- `--shaders <dir>` (default `./build/shaders`) -> `MALPHAS_WATCH_KIND_SHADER`
+- `--pak <file>` / `MALPHAS_PAK` parent directory and `--resource-dir <dir>` -> `MALPHAS_WATCH_KIND_ASSET`
+- `--project <root>` -> watches `<root>`, `<root>/systems` (`MALPHAS_WATCH_KIND_SYSTEM`), `<root>/scenes`, and `<root>/assets` (`MALPHAS_WATCH_KIND_ASSET`)
+
+## Verification
+
+Run the C11 PAL ABI audit, host compilation, and ASan/UBSan `test_pal_watcher` gate:
+
+```bash
+pixi run test-abi
+```
+
+Run the repository hygiene and documentation link gate:
+
+```bash
+pixi run test-hygiene
+```

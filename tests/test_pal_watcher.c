@@ -1,13 +1,17 @@
 /*
- * Native C11 AssetWatcher test: creates, modifies, and removes .mojo/.slang/.mscene
- * files in a temporary directory and verifies real OS notifications (inotify on Linux,
- * ReadDirectoryChangesW on Windows, stat-diff on macOS) + coalescing under ASan/UBSan.
+ * Native C11 AssetWatcher & AssetReloader test suite:
+ *   - Path classification (.mojo / .slang / .spv / .mpak / .mscene / .glb)
+ *   - Editor swap/temp/dotfile filtering
+ *   - Multi-directory watching + deduplication
+ *   - Deterministic debounce window & burst coalescing
+ *   - MalphasAssetReloader lifecycle, Linux epoll wake, and partial-write guards
+ * Compiled and executed under ASan/UBSan via scripts/verify_abi.py --compile-pal.
  */
 #if !defined(_POSIX_C_SOURCE) && !defined(_WIN32)
   #define _POSIX_C_SOURCE 200809L
 #endif
 
-#include "pal_watcher.h"
+#include "pal_asset_reload.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,13 +45,38 @@
         }                                                                                          \
     } while (0)
 
-static int write_text_file(const char* path, const char* text) {
+static int write_bytes_file(const char* path, const void* data, size_t len) {
     FILE* f = fopen(path, "wb");
     if (!f) return -1;
-    size_t n = strlen(text);
-    size_t w = fwrite(text, 1u, n, f);
+    size_t w = (len > 0u) ? fwrite(data, 1u, len, f) : 0u;
     fclose(f);
-    return (w == n) ? 0 : -2;
+    return (w == len) ? 0 : -2;
+}
+
+static int write_text_file(const char* path, const char* text) {
+    return write_bytes_file(path, text, strlen(text));
+}
+
+static int write_valid_spv(const char* path, uint32_t bound) {
+    uint32_t words[5] = { 0x07230203u, 0x00010500u, 0u, bound, 0u };
+    return write_bytes_file(path, words, sizeof(words));
+}
+
+static int write_valid_mpak(const char* path, uint32_t flags) {
+    uint8_t hdr[64];
+    memset(hdr, 0, sizeof(hdr));
+    uint64_t magic = MALPHAS_RELOADER_MPAK_MAGIC;
+    uint32_t ver = 1u;
+    uint32_t entries = 0u;
+    uint64_t off = 64ULL;
+    memcpy(hdr + 0u,  &magic,   sizeof(magic));
+    memcpy(hdr + 8u,  &ver,     sizeof(ver));
+    memcpy(hdr + 12u, &flags,   sizeof(flags));
+    memcpy(hdr + 16u, &entries, sizeof(entries));
+    memcpy(hdr + 24u, &off,     sizeof(off));
+    memcpy(hdr + 32u, &off,     sizeof(off));
+    memcpy(hdr + 40u, &off,     sizeof(off));
+    return write_bytes_file(path, hdr, sizeof(hdr));
 }
 
 static uint32_t poll_with_retries(MalphasAssetWatcher* w, MalphasWatchEvent* evs, uint32_t cap) {
@@ -59,75 +88,175 @@ static uint32_t poll_with_retries(MalphasAssetWatcher* w, MalphasWatchEvent* evs
     return 0u;
 }
 
-int main(void) {
+static void drain_with_retries(MalphasAssetWatcher* w, uint64_t now_ms) {
+    for (int attempt = 0; attempt < 25; ++attempt) {
+        if (malphas_watcher_drain_os(w, now_ms) > 0u) return;
+        tiny_sleep_ms(10u);
+    }
+}
+
+typedef struct ReloadSpy {
+    uint32_t shader_calls;
+    uint32_t pak_calls;
+    uint32_t event_calls;
+    int32_t  fail_next_shader;
+    char     last_shader_file[MALPHAS_WATCH_NAME_MAX];
+    char     last_pak_path[MALPHAS_RELOADER_PATH_MAX];
+} ReloadSpy;
+
+static int32_t spy_reload_shaders(void* user, const char* shader_dir, const char* changed_file) {
+    (void)shader_dir;
+    ReloadSpy* s = (ReloadSpy*)user;
+    s->shader_calls += 1u;
+    malphas_reloader_copy_str(s->last_shader_file, sizeof(s->last_shader_file), changed_file);
+    if (s->fail_next_shader) {
+        s->fail_next_shader = 0;
+        return -7;
+    }
+    return 0;
+}
+
+static int32_t spy_reload_pak(void* user, const char* pak_path) {
+    ReloadSpy* s = (ReloadSpy*)user;
+    s->pak_calls += 1u;
+    malphas_reloader_copy_str(s->last_pak_path, sizeof(s->last_pak_path), pak_path);
+    return 0;
+}
+
+static void spy_on_event(void* user, uint32_t kind, uint32_t mask, const char* full_path) {
+    (void)kind; (void)mask; (void)full_path;
+    ReloadSpy* s = (ReloadSpy*)user;
+    s->event_calls += 1u;
+}
+
+static int test_classification_and_filters(void) {
     CHECK(malphas_watcher_classify_path("player.mojo") == MALPHAS_WATCH_KIND_SYSTEM, "classify .mojo");
     CHECK(malphas_watcher_classify_path("tonemap.slang") == MALPHAS_WATCH_KIND_SHADER, "classify .slang");
     CHECK(malphas_watcher_classify_path("vis.spv") == MALPHAS_WATCH_KIND_SHADER, "classify .spv");
+    CHECK(malphas_watcher_classify_path("VIS.SPV") == MALPHAS_WATCH_KIND_SHADER, "classify .SPV case-insensitive");
     CHECK(malphas_watcher_classify_path("sanctum.mscene") == MALPHAS_WATCH_KIND_ASSET, "classify .mscene");
+    CHECK(malphas_watcher_classify_path("showcase.mpak") == MALPHAS_WATCH_KIND_ASSET, "classify .mpak");
     CHECK(malphas_watcher_classify_path("hero.GLB") == MALPHAS_WATCH_KIND_ASSET, "classify .GLB case-insensitive");
+    CHECK(malphas_watcher_classify_path("sky.hdr") == MALPHAS_WATCH_KIND_ASSET, "classify .hdr");
+    CHECK(malphas_watcher_classify_path("ui_atlas.mui") == MALPHAS_WATCH_KIND_ASSET, "classify .mui");
     CHECK(malphas_watcher_classify_path("readme.txt") == MALPHAS_WATCH_KIND_OTHER, "classify .txt");
+    CHECK(malphas_watcher_classify_path("") == MALPHAS_WATCH_KIND_OTHER, "classify empty");
+    CHECK(malphas_watcher_classify_path(NULL) == MALPHAS_WATCH_KIND_OTHER, "classify NULL");
 
-    char dir[256];
-#if defined(_WIN32)
-    const char* tmp = getenv("TEMP");
-    if (!tmp) tmp = ".";
-    snprintf(dir, sizeof(dir), "%s\\malphas_watch_test_%lu", tmp, (unsigned long)GetCurrentProcessId());
-#else
-    snprintf(dir, sizeof(dir), "/tmp/malphas_watch_test_%d", (int)getpid());
-#endif
-    CHECK(MKDIR_TMP(dir) == 0, "create temp watch dir");
+    CHECK(strcmp(malphas_watcher_kind_name(MALPHAS_WATCH_KIND_SYSTEM), "system") == 0, "kind_name system");
+    CHECK(strcmp(malphas_watcher_kind_name(MALPHAS_WATCH_KIND_SHADER), "shader") == 0, "kind_name shader");
+    CHECK(strcmp(malphas_watcher_kind_name(MALPHAS_WATCH_KIND_ASSET), "asset") == 0, "kind_name asset");
+    CHECK(strcmp(malphas_watcher_kind_name(MALPHAS_WATCH_KIND_OTHER), "other") == 0, "kind_name other");
+
+    /* Ignored editor swap/temp/dot files */
+    CHECK(malphas_watcher_should_ignore_name(NULL) == 1u, "ignore NULL");
+    CHECK(malphas_watcher_should_ignore_name("") == 1u, "ignore empty");
+    CHECK(malphas_watcher_should_ignore_name(".swap.tmp") == 1u, "ignore dotfile");
+    CHECK(malphas_watcher_should_ignore_name(".#move.mojo") == 1u, "ignore emacs lock");
+    CHECK(malphas_watcher_should_ignore_name("#move.mojo#") == 1u, "ignore emacs autosave");
+    CHECK(malphas_watcher_should_ignore_name("move.mojo~") == 1u, "ignore tilde backup");
+    CHECK(malphas_watcher_should_ignore_name("4913") == 1u, "ignore vim probe");
+    CHECK(malphas_watcher_should_ignore_name("vis.spv.tmp") == 1u, "ignore .tmp");
+    CHECK(malphas_watcher_should_ignore_name("vis.spv.tmp.8812") == 1u, "ignore atomic .tmp.pid");
+    CHECK(malphas_watcher_should_ignore_name("showcase.mpak.part") == 1u, "ignore .part");
+    CHECK(malphas_watcher_should_ignore_name("level.mscene.swp") == 1u, "ignore .swp");
+    CHECK(malphas_watcher_should_ignore_name("move.mojo.bak") == 1u, "ignore .bak");
+    CHECK(malphas_watcher_should_ignore_name("move.mojo") == 0u, "keep .mojo");
+    CHECK(malphas_watcher_should_ignore_name("visibility.vert.spv") == 0u, "keep .spv");
+    CHECK(malphas_watcher_should_ignore_name("showcase.mpak") == 0u, "keep .mpak");
+    return 0;
+}
+
+static int test_multi_dir_and_debounce(const char* root) {
+    char d_sh[320], d_as[320], d_sy[320], d_sh_slash[324];
+    snprintf(d_sh, sizeof(d_sh), "%s/shaders", root);
+    snprintf(d_as, sizeof(d_as), "%s/assets", root);
+    snprintf(d_sy, sizeof(d_sy), "%s/systems", root);
+    snprintf(d_sh_slash, sizeof(d_sh_slash), "%s/shaders/", root);
+    CHECK(MKDIR_TMP(d_sh) == 0 && MKDIR_TMP(d_as) == 0 && MKDIR_TMP(d_sy) == 0, "mkdir multi-dir");
 
     MalphasAssetWatcher* w = malphas_watcher_create();
     CHECK(w != NULL, "watcher create");
-    int32_t wid = malphas_watcher_add_dir(w, dir);
-    CHECK(wid == 0, "add temp watch dir");
+    int32_t wid_sh = malphas_watcher_add_dir_kind(w, d_sh, MALPHAS_WATCH_KIND_SHADER);
+    int32_t wid_as = malphas_watcher_add_dir_kind(w, d_as, MALPHAS_WATCH_KIND_ASSET);
+    int32_t wid_sy = malphas_watcher_add_dir_kind(w, d_sy, MALPHAS_WATCH_KIND_SYSTEM);
+    CHECK(wid_sh == 0 && wid_as == 1 && wid_sy == 2, "add 3 typed watch dirs");
+    CHECK(malphas_watcher_add_dir_kind(w, d_sh_slash, MALPHAS_WATCH_KIND_SHADER) == wid_sh, "dedupe dir with trailing slash");
+    CHECK(malphas_watcher_dir_count(w) == 3u, "dir_count == 3");
+    CHECK(malphas_watcher_dir_kind(w, (uint32_t)wid_sh) == MALPHAS_WATCH_KIND_SHADER, "dir_kind shader");
+    CHECK(malphas_watcher_dir_kind(w, (uint32_t)wid_as) == MALPHAS_WATCH_KIND_ASSET, "dir_kind asset");
+    CHECK(malphas_watcher_dir_kind(w, (uint32_t)wid_sy) == MALPHAS_WATCH_KIND_SYSTEM, "dir_kind system");
     CHECK(malphas_watcher_add_dir(w, "/nonexistent_malphas_dir_xyz_999") < 0, "reject missing dir");
+    CHECK(malphas_watcher_next_timeout_ms(w, 1000ULL) == -1, "idle watcher timeout == -1");
 
-    /* 1. Create a .mojo system and a .mscene asset + ignored dotfile */
-    char p_sys[320], p_scn[320], p_dot[320];
-    snprintf(p_sys, sizeof(p_sys), "%s/move.mojo", dir);
-    snprintf(p_scn, sizeof(p_scn), "%s/level.mscene", dir);
-    snprintf(p_dot, sizeof(p_dot), "%s/.swap.tmp", dir);
-    CHECK(write_text_file(p_sys, "def tick(): pass\n") == 0, "write move.mojo");
+    /* 1. Multi-dir creates + swap/dot/temp filter */
+    char p_spv[384], p_scn[384], p_sys[384], p_dot[384], p_tmp[384], p_bak[384];
+    snprintf(p_spv, sizeof(p_spv), "%s/vis.spv", d_sh);
+    snprintf(p_scn, sizeof(p_scn), "%s/level.mscene", d_as);
+    snprintf(p_sys, sizeof(p_sys), "%s/move.mojo", d_sy);
+    snprintf(p_dot, sizeof(p_dot), "%s/.swap.tmp", d_sy);
+    snprintf(p_tmp, sizeof(p_tmp), "%s/vis.spv.tmp", d_sh);
+    snprintf(p_bak, sizeof(p_bak), "%s/move.mojo~", d_sy);
+
+    CHECK(write_valid_spv(p_spv, 1u) == 0, "write vis.spv");
     CHECK(write_text_file(p_scn, "mscene-data\n") == 0, "write level.mscene");
+    CHECK(write_text_file(p_sys, "def tick(): pass\n") == 0, "write move.mojo");
     CHECK(write_text_file(p_dot, "ignored\n") == 0, "write .swap.tmp");
+    CHECK(write_text_file(p_tmp, "ignored\n") == 0, "write vis.spv.tmp");
+    CHECK(write_text_file(p_bak, "ignored\n") == 0, "write move.mojo~");
 
     MalphasWatchEvent evs[16];
-    uint32_t seen_sys = 0u, seen_scn = 0u, seen_dot = 0u;
-    for (int round = 0; round < 20 && !(seen_sys && seen_scn); ++round) {
+    uint32_t seen_sh = 0u, seen_as = 0u, seen_sy = 0u, seen_ignored = 0u;
+    for (int round = 0; round < 20 && !(seen_sh && seen_as && seen_sy); ++round) {
         uint32_t n = poll_with_retries(w, evs, 16u);
         for (uint32_t i = 0u; i < n; ++i) {
-            CHECK(evs[i].watch_id == 0u, "watch_id == 0");
-            if (strcmp(evs[i].name, "move.mojo") == 0) {
-                CHECK(evs[i].kind == MALPHAS_WATCH_KIND_SYSTEM, "move.mojo classified as SYSTEM");
-                seen_sys = 1u;
+            if (strcmp(evs[i].name, "vis.spv") == 0) {
+                CHECK(evs[i].watch_id == (uint32_t)wid_sh, "vis.spv watch_id");
+                CHECK(evs[i].kind == MALPHAS_WATCH_KIND_SHADER, "vis.spv kind SHADER");
+                char joined[512];
+                CHECK(malphas_watcher_join_path(w, &evs[i], joined, (uint32_t)sizeof(joined)) > 0, "join_path");
+                CHECK(strcmp(joined, p_spv) == 0, "join_path exact match");
+                seen_sh = 1u;
             } else if (strcmp(evs[i].name, "level.mscene") == 0) {
-                CHECK(evs[i].kind == MALPHAS_WATCH_KIND_ASSET, "level.mscene classified as ASSET");
-                seen_scn = 1u;
-            } else if (evs[i].name[0] == '.') {
-                seen_dot = 1u;
+                CHECK(evs[i].watch_id == (uint32_t)wid_as, "level.mscene watch_id");
+                CHECK(evs[i].kind == MALPHAS_WATCH_KIND_ASSET, "level.mscene kind ASSET");
+                seen_as = 1u;
+            } else if (strcmp(evs[i].name, "move.mojo") == 0) {
+                CHECK(evs[i].watch_id == (uint32_t)wid_sy, "move.mojo watch_id");
+                CHECK(evs[i].kind == MALPHAS_WATCH_KIND_SYSTEM, "move.mojo kind SYSTEM");
+                seen_sy = 1u;
+            } else {
+                seen_ignored = 1u;
             }
         }
     }
-    CHECK(seen_sys == 1u && seen_scn == 1u && seen_dot == 0u, "received system+asset events and filtered dotfile");
+    CHECK(seen_sh && seen_as && seen_sy && !seen_ignored, "multi-dir shader+asset+system events & filters");
 
-    /* 2. Modify move.mojo twice in a burst -> coalesced into a single MODIFIED event */
+    /* 2. Deterministic debounce & burst coalescing */
+    malphas_watcher_set_debounce_ms(w, 60u);
+    CHECK(malphas_watcher_debounce_ms(w) == 60u, "debounce_ms == 60");
     tiny_sleep_ms(20u);
-    CHECK(write_text_file(p_sys, "def tick(): return 1\n") == 0, "modify move.mojo #1");
-    CHECK(write_text_file(p_sys, "def tick(): return 22\n") == 0, "modify move.mojo #2");
-    tiny_sleep_ms(20u);
-    uint32_t sys_hits = 0u;
-    for (int round = 0; round < 10 && sys_hits == 0u; ++round) {
-        uint32_t n_mod = poll_with_retries(w, evs, 16u);
-        for (uint32_t i = 0u; i < n_mod; ++i) {
-            if (strcmp(evs[i].name, "move.mojo") == 0 && (evs[i].mask & MALPHAS_WATCH_MODIFIED) != 0u) {
-                sys_hits += 1u;
-            }
-        }
-    }
-    CHECK(sys_hits == 1u, "burst modify coalesced into 1 MODIFIED event");
+    CHECK(write_text_file(p_sys, "def tick(): return 1\n") == 0, "burst modify #1");
+    drain_with_retries(w, 1000ULL);
+    CHECK(malphas_watcher_pending_count(w) >= 1u, "event queued during debounce");
+    CHECK(malphas_watcher_poll_at(w, 1020ULL, evs, 16u) == 0u, "no premature flush before 60ms");
+    int32_t tmo = malphas_watcher_next_timeout_ms(w, 1020ULL);
+    CHECK(tmo > 0 && tmo <= 40, "remaining debounce timeout in (0, 40]");
 
-    /* 3. Delete level.mscene -> DELETED event (drain any trailing async notifications) */
+    /* Second burst resets debounce deadline to 1030 + 60 = 1090 */
+    CHECK(write_text_file(p_sys, "def tick(): return 22\n") == 0, "burst modify #2");
+    drain_with_retries(w, 1030ULL);
+    CHECK(malphas_watcher_poll_at(w, 1070ULL, evs, 16u) == 0u, "deadline extended by second burst");
+
+    uint32_t n_deb = malphas_watcher_poll_at(w, 1100ULL, evs, 16u);
+    CHECK(n_deb == 1u, "burst coalesced into exactly 1 debounced event");
+    CHECK(strcmp(evs[0].name, "move.mojo") == 0, "debounced event name");
+    CHECK((evs[0].mask & MALPHAS_WATCH_MODIFIED) != 0u, "debounced event MODIFIED");
+    CHECK(malphas_watcher_pending_count(w) == 0u, "pending empty after flush");
+    CHECK(malphas_watcher_next_timeout_ms(w, 1100ULL) == -1, "timeout returns to -1 when idle");
+
+    /* 3. Delete event + flush */
+    malphas_watcher_set_debounce_ms(w, 0u);
     CHECK(remove(p_scn) == 0, "remove level.mscene");
     uint32_t del_hit = 0u;
     for (int round = 0; round < 20 && !del_hit; ++round) {
@@ -141,11 +270,151 @@ int main(void) {
     CHECK(del_hit == 1u, "received DELETED event");
 
     malphas_watcher_destroy(w);
+    (void)remove(p_spv);
     (void)remove(p_sys);
     (void)remove(p_dot);
-    (void)RMDIR_TMP(dir);
+    (void)remove(p_tmp);
+    (void)remove(p_bak);
+    (void)RMDIR_TMP(d_sh);
+    (void)RMDIR_TMP(d_as);
+    (void)RMDIR_TMP(d_sy);
+    return 0;
+}
 
-    printf("PASS PAL_WATCHER | backend=%s create+coalesced-modify+delete+dotfile-filter OK\n",
+static int test_asset_reloader_lifecycle(const char* root) {
+    char d_sh[320], d_as[320], d_pr[320], d_sy[320], d_sc[320];
+    snprintf(d_sh, sizeof(d_sh), "%s/r_shaders", root);
+    snprintf(d_as, sizeof(d_as), "%s/r_assets", root);
+    snprintf(d_pr, sizeof(d_pr), "%s/r_proj", root);
+    snprintf(d_sy, sizeof(d_sy), "%s/r_proj/systems", root);
+    snprintf(d_sc, sizeof(d_sc), "%s/r_proj/scenes", root);
+    CHECK(MKDIR_TMP(d_sh) == 0 && MKDIR_TMP(d_as) == 0 && MKDIR_TMP(d_pr) == 0 &&
+          MKDIR_TMP(d_sy) == 0 && MKDIR_TMP(d_sc) == 0, "mkdir reloader dirs");
+
+    char p_spv[384], p_pak[384], p_sys[384], p_scn[384];
+    snprintf(p_spv, sizeof(p_spv), "%s/visibility.vert.spv", d_sh);
+    snprintf(p_pak, sizeof(p_pak), "%s/showcase.mpak", d_as);
+    snprintf(p_sys, sizeof(p_sys), "%s/player.mojo", d_sy);
+    snprintf(p_scn, sizeof(p_scn), "%s/sanctum.mscene", d_sc);
+
+    ReloadSpy spy;
+    memset(&spy, 0, sizeof(spy));
+    MalphasAssetReloader rel;
+    const MalphasAssetReloaderConfig cfg = { d_sh, d_as, p_pak, d_pr, NULL, 50u, 0u };
+    const MalphasAssetReloadCallbacks cbs = { &spy, spy_reload_shaders, spy_reload_pak, spy_on_event };
+    CHECK(malphas_reloader_init(&rel, &cfg, &cbs) == 0, "reloader init");
+    CHECK(malphas_watcher_dir_count(rel.watcher) >= 4u, "reloader watches shaders+assets+proj+systems+scenes");
+    CHECK(malphas_reloader_idle_timeout_ms(&rel, -1, 1000ULL) == -1, "reloader idle timeout == -1");
+
+#if defined(__linux__)
+    int epfd = epoll_create1(EPOLL_CLOEXEC);
+    CHECK(epfd >= 0, "epoll_create1");
+    CHECK(malphas_reloader_attach_epoll(&rel, epfd) == 0, "attach reloader to epoll");
+    struct epoll_event eev;
+    CHECK(epoll_wait(epfd, &eev, 1, 0) == 0, "epoll quiet when idle");
+#endif
+
+    /* 1. Partial/corrupt SPIR-V write must be deferred safely without calling reload_shaders */
+    uint8_t partial_spv[8] = { 0x03, 0x02, 0x23, 0x07, 0, 0, 0, 0 };
+    CHECK(write_bytes_file(p_spv, partial_spv, sizeof(partial_spv)) == 0, "write partial .spv");
+#if defined(__linux__)
+    CHECK(epoll_wait(epfd, &eev, 1, 200) == 1, "epoll woke on .spv write");
+    CHECK(eev.data.fd == malphas_reloader_wake_fd(&rel), "epoll fd matches watcher wake_fd");
+    malphas_reloader_note_wake(&rel);
+    CHECK(rel.stats.wake_count >= 1u, "wake_count incremented");
+    CHECK(epoll_wait(epfd, &eev, 1, 0) == 0, "inotify drained so epoll does not spin");
+#else
+    drain_with_retries(rel.watcher, malphas_watcher_now_ms());
+#endif
+    uint64_t t_after = malphas_watcher_now_ms() + 100ULL;
+    uint32_t act = malphas_reloader_poll_at(&rel, t_after);
+    CHECK((act & MALPHAS_RELOAD_SHADERS) == 0u, "partial spv did not trigger shader reload");
+    CHECK(spy.shader_calls == 0u && rel.stats.shader_reloads_deferred == 1u, "partial spv deferred safely");
+
+    /* 2. Valid SPIR-V write triggers shader reload callback */
+    tiny_sleep_ms(15u);
+    CHECK(write_valid_spv(p_spv, 42u) == 0, "write valid .spv");
+    drain_with_retries(rel.watcher, t_after + 10ULL);
+    act = malphas_reloader_poll_at(&rel, t_after + 100ULL);
+    CHECK((act & MALPHAS_RELOAD_SHADERS) != 0u, "valid spv triggered shader reload");
+    CHECK(spy.shader_calls == 1u && rel.stats.shader_reloads_ok == 1u, "shader_reloads_ok == 1");
+    CHECK(strcmp(spy.last_shader_file, "visibility.vert.spv") == 0, "shader trigger file matches");
+
+    /* 3. Partial MPAK write deferred safely; valid MPAK triggers pak reload */
+    uint8_t partial_pak[16] = { 'M', 'P', 'A', 'K', '0', '0', '0', '1', 1, 0, 0, 0, 0, 0, 0, 0 };
+    CHECK(write_bytes_file(p_pak, partial_pak, sizeof(partial_pak)) == 0, "write partial .mpak");
+    drain_with_retries(rel.watcher, t_after + 120ULL);
+    act = malphas_reloader_poll_at(&rel, t_after + 220ULL);
+    CHECK((act & MALPHAS_RELOAD_PAK) == 0u, "partial mpak skipped");
+    CHECK(spy.pak_calls == 0u && rel.stats.pak_reloads_deferred == 1u, "pak_reloads_deferred == 1");
+
+    tiny_sleep_ms(15u);
+    CHECK(write_valid_mpak(p_pak, 1u) == 0, "write valid .mpak");
+    drain_with_retries(rel.watcher, t_after + 240ULL);
+    act = malphas_reloader_poll_at(&rel, t_after + 340ULL);
+    CHECK((act & MALPHAS_RELOAD_PAK) != 0u, "valid mpak triggered pak reload");
+    CHECK(spy.pak_calls == 1u && rel.stats.pak_reloads_ok == 1u, "pak_reloads_ok == 1");
+
+    /* 4. Project .mojo system + .mscene scene notices */
+    CHECK(write_text_file(p_sys, "def step(): pass\n") == 0, "write project system .mojo");
+    CHECK(write_text_file(p_scn, "scene: sanctum\n") == 0, "write project scene .mscene");
+    uint32_t combined = 0u;
+    uint64_t t_proj = t_after + 400ULL;
+    for (int round = 0; round < 10 && (combined & (MALPHAS_RELOAD_SYSTEM | MALPHAS_RELOAD_SCENE)) != (MALPHAS_RELOAD_SYSTEM | MALPHAS_RELOAD_SCENE); ++round) {
+        drain_with_retries(rel.watcher, t_proj);
+        t_proj += 100ULL;
+        combined |= malphas_reloader_poll_at(&rel, t_proj);
+    }
+    CHECK((combined & MALPHAS_RELOAD_SYSTEM) != 0u, "project .mojo triggered SYSTEM notice");
+    CHECK((combined & MALPHAS_RELOAD_SCENE) != 0u, "project .mscene triggered SCENE notice");
+    CHECK(rel.stats.system_notices >= 1u && rel.stats.scene_notices >= 1u, "system & scene telemetry");
+
+    /* 5. Callback failure increments shader_reloads_failed cleanly */
+    spy.fail_next_shader = 1;
+    tiny_sleep_ms(15u);
+    CHECK(write_valid_spv(p_spv, 99u) == 0, "write valid .spv for failure telemetry");
+    drain_with_retries(rel.watcher, t_proj + 10ULL);
+    act = malphas_reloader_poll_at(&rel, t_proj + 110ULL);
+    CHECK((act & MALPHAS_RELOAD_SHADERS) == 0u, "failed callback did not report SHADERS success");
+    CHECK(rel.stats.shader_reloads_failed == 1u, "shader_reloads_failed == 1");
+
+#if defined(__linux__)
+    close(epfd);
+#endif
+    malphas_reloader_destroy(&rel);
+    malphas_reloader_destroy(&rel); /* idempotent double-destroy */
+
+    (void)remove(p_spv);
+    (void)remove(p_pak);
+    (void)remove(p_sys);
+    (void)remove(p_scn);
+    (void)RMDIR_TMP(d_sy);
+    (void)RMDIR_TMP(d_sc);
+    (void)RMDIR_TMP(d_pr);
+    (void)RMDIR_TMP(d_as);
+    (void)RMDIR_TMP(d_sh);
+    return 0;
+}
+
+int main(void) {
+    if (test_classification_and_filters() != 0) return 1;
+
+    char root[256];
+#if defined(_WIN32)
+    const char* tmp = getenv("TEMP");
+    if (!tmp) tmp = ".";
+    snprintf(root, sizeof(root), "%s\\malphas_watch_test_%lu", tmp, (unsigned long)GetCurrentProcessId());
+#else
+    snprintf(root, sizeof(root), "/tmp/malphas_watch_test_%d", (int)getpid());
+#endif
+    CHECK(MKDIR_TMP(root) == 0, "create temp root dir");
+
+    int rc = test_multi_dir_and_debounce(root);
+    if (rc == 0) rc = test_asset_reloader_lifecycle(root);
+    (void)RMDIR_TMP(root);
+    if (rc != 0) return rc;
+
+    printf("PASS PAL_WATCHER | backend=%s multi-dir+debounce+filters+reloader+epoll+partial-write-guard OK\n",
            malphas_watcher_backend_name());
     return 0;
 }

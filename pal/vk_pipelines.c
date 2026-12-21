@@ -587,24 +587,68 @@ void malphas_vk_destroy_pipelines(MalphasVkRenderer* r) {
     malphas_vk_sirius_destroy_pipelines(r);
     malphas_vk_rt_destroy_pipeline(r);
     malphas_vk_swarm_destroy_pipelines(r);
-    if (r->vis_pipe)               r->destroy_pipe(r->device, r->vis_pipe, NULL);
-    if (r->resolve_pipe)           r->destroy_pipe(r->device, r->resolve_pipe, NULL);
-    if (r->resolve_rt_pipe)        r->destroy_pipe(r->device, r->resolve_rt_pipe, NULL);
-    if (r->ui_pipe)                r->destroy_pipe(r->device, r->ui_pipe, NULL);
-    if (r->ui_blur_pipe)           r->destroy_pipe(r->device, r->ui_blur_pipe, NULL);
-    if (r->sirius_pipe_on)         r->destroy_pipe(r->device, r->sirius_pipe_on, NULL);
-    if (r->sirius_pipe_off)        r->destroy_pipe(r->device, r->sirius_pipe_off, NULL);
-    if (r->sirius_invalidate_pipe) r->destroy_pipe(r->device, r->sirius_invalidate_pipe, NULL);
-    if (r->scatter_pipe)           r->destroy_pipe(r->device, r->scatter_pipe, NULL);
-    if (r->hiz_build_pipe)         r->destroy_pipe(r->device, r->hiz_build_pipe, NULL);
-    if (r->cull_hiz_p1_pipe)       r->destroy_pipe(r->device, r->cull_hiz_p1_pipe, NULL);
-    if (r->cull_hiz_p2_pipe)       r->destroy_pipe(r->device, r->cull_hiz_p2_pipe, NULL);
-    if (r->vis_layout)             r->destroy_pipe_layout(r->device, r->vis_layout, NULL);
-    if (r->resolve_layout)         r->destroy_pipe_layout(r->device, r->resolve_layout, NULL);
-    if (r->ui_layout)              r->destroy_pipe_layout(r->device, r->ui_layout, NULL);
-    if (r->sirius_layout)          r->destroy_pipe_layout(r->device, r->sirius_layout, NULL);
-    if (r->scatter_layout)         r->destroy_pipe_layout(r->device, r->scatter_layout, NULL);
-    if (r->hiz_build_layout)       r->destroy_pipe_layout(r->device, r->hiz_build_layout, NULL);
-    if (r->cull_hiz_layout)        r->destroy_pipe_layout(r->device, r->cull_hiz_layout, NULL);
-    if (r->ui_blur_layout)         r->destroy_pipe_layout(r->device, r->ui_blur_layout, NULL);
+    if (r->vis_pipe)               { r->destroy_pipe(r->device, r->vis_pipe, NULL);               r->vis_pipe = 0; }
+    if (r->resolve_pipe)           { r->destroy_pipe(r->device, r->resolve_pipe, NULL);           r->resolve_pipe = 0; }
+    if (r->resolve_rt_pipe)        { r->destroy_pipe(r->device, r->resolve_rt_pipe, NULL);        r->resolve_rt_pipe = 0; }
+    if (r->ui_pipe)                { r->destroy_pipe(r->device, r->ui_pipe, NULL);                r->ui_pipe = 0; }
+    if (r->ui_blur_pipe)           { r->destroy_pipe(r->device, r->ui_blur_pipe, NULL);           r->ui_blur_pipe = 0; }
+    if (r->sirius_pipe_on)         { r->destroy_pipe(r->device, r->sirius_pipe_on, NULL);         r->sirius_pipe_on = 0; }
+    if (r->sirius_pipe_off)        { r->destroy_pipe(r->device, r->sirius_pipe_off, NULL);        r->sirius_pipe_off = 0; }
+    if (r->sirius_invalidate_pipe) { r->destroy_pipe(r->device, r->sirius_invalidate_pipe, NULL); r->sirius_invalidate_pipe = 0; }
+    if (r->scatter_pipe)           { r->destroy_pipe(r->device, r->scatter_pipe, NULL);           r->scatter_pipe = 0; }
+    if (r->hiz_build_pipe)         { r->destroy_pipe(r->device, r->hiz_build_pipe, NULL);         r->hiz_build_pipe = 0; }
+    if (r->cull_hiz_p1_pipe)       { r->destroy_pipe(r->device, r->cull_hiz_p1_pipe, NULL);       r->cull_hiz_p1_pipe = 0; }
+    if (r->cull_hiz_p2_pipe)       { r->destroy_pipe(r->device, r->cull_hiz_p2_pipe, NULL);       r->cull_hiz_p2_pipe = 0; }
+    if (r->vis_layout)             { r->destroy_pipe_layout(r->device, r->vis_layout, NULL);       r->vis_layout = 0; }
+    if (r->resolve_layout)         { r->destroy_pipe_layout(r->device, r->resolve_layout, NULL);   r->resolve_layout = 0; }
+    if (r->ui_layout)              { r->destroy_pipe_layout(r->device, r->ui_layout, NULL);        r->ui_layout = 0; }
+    if (r->sirius_layout)          { r->destroy_pipe_layout(r->device, r->sirius_layout, NULL);    r->sirius_layout = 0; }
+    if (r->scatter_layout)         { r->destroy_pipe_layout(r->device, r->scatter_layout, NULL);   r->scatter_layout = 0; }
+    if (r->hiz_build_layout)       { r->destroy_pipe_layout(r->device, r->hiz_build_layout, NULL); r->hiz_build_layout = 0; }
+    if (r->cull_hiz_layout)        { r->destroy_pipe_layout(r->device, r->cull_hiz_layout, NULL);  r->cull_hiz_layout = 0; }
+    if (r->ui_blur_layout)         { r->destroy_pipe_layout(r->device, r->ui_blur_layout, NULL);   r->ui_blur_layout = 0; }
+}
+
+static int32_t malphas_vk_spv_file_valid(const char* dir, const char* file) {
+    char path[512];
+    int n = snprintf(path, sizeof(path), "%s/%s", dir, file);
+    if (n <= 0 || (size_t)n >= sizeof(path)) return 0;
+    FILE* f = fopen(path, "rb");
+    if (!f) return 0;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
+    long sz = ftell(f);
+    if (sz < 20L || (sz & 3L) != 0L) { fclose(f); return 0; }
+    rewind(f);
+    uint32_t hdr[5];
+    size_t got = fread(hdr, 1u, sizeof(hdr), f);
+    fclose(f);
+    return (got == sizeof(hdr) && hdr[0] == 0x07230203u && hdr[4] == 0u) ? 1 : 0;
+}
+
+int32_t malphas_vk_renderer_reload_shaders(void* renderer, const MalphasVkCaps* caps, const char* shader_dir) {
+    MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
+    if (!r || !r->device || !shader_dir || !shader_dir[0]) return -1;
+    static const char* const core_spvs[] = {
+        "visibility.vert.spv",
+        "visibility.frag.spv",
+        "visibility_resolve.vert.spv",
+        "visibility_resolve.frag.spv",
+        "ui_sdf.vert.spv",
+        "ui_sdf.frag.spv",
+        "sirius_invalidate.comp.spv",
+        "scene_scatter.comp.spv",
+        "hiz_build.comp.spv",
+        "cull_hiz_p1.comp.spv",
+        "cull_hiz_p2.comp.spv",
+    };
+    for (uint32_t i = 0u; i < (uint32_t)(sizeof(core_spvs) / sizeof(core_spvs[0])); ++i) {
+        if (!malphas_vk_spv_file_valid(shader_dir, core_spvs[i])) return -2;
+    }
+    if (!malphas_vk_spv_file_valid(shader_dir, "sirius_guide.comp.spv") &&
+        (!r->rt_enabled || !malphas_vk_spv_file_valid(shader_dir, "sirius_guide_rt.comp.spv"))) {
+        return -2;
+    }
+    if (r->device_wait_idle) r->device_wait_idle(r->device);
+    malphas_vk_destroy_pipelines(r);
+    return malphas_vk_create_pipelines(r, caps, shader_dir);
 }
