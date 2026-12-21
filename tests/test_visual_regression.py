@@ -1,0 +1,328 @@
+"""Unit and live headless Vulkan regression tests for scripts/visual_diff.py."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = ROOT / "scripts"
+sys.path.insert(0, str(SCRIPTS_DIR))
+
+from visual_diff import (  # noqa: E402
+    PpmImage,
+    analyze_frame,
+    build_diff_heatmap,
+    compare_images,
+    read_ppm,
+    write_png,
+    write_ppm,
+)
+
+
+def _make_gradient_image(width: int = 32, height: int = 24) -> PpmImage:
+    buf = bytearray(width * height * 3)
+    idx = 0
+    for y in range(height):
+        for x in range(width):
+            buf[idx] = (x * 255) // max(1, width - 1)
+            buf[idx + 1] = (y * 255) // max(1, height - 1)
+            buf[idx + 2] = ((x + y) * 127) // max(1, width + height - 2)
+            idx += 3
+    return PpmImage(width=width, height=height, maxval=255, data=bytes(buf))
+
+
+def _make_solid_image(rgb: tuple[int, int, int], width: int = 32, height: int = 24) -> PpmImage:
+    return PpmImage(width=width, height=height, maxval=255, data=bytes(rgb) * (width * height))
+
+
+def _run_cli(*cli_args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "visual_diff.py"), *cli_args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _find_lavapipe_icd() -> Path | None:
+    icd_dir = Path("/usr/share/vulkan/icd.d")
+    if not icd_dir.is_dir():
+        return None
+    matches = sorted(icd_dir.glob("lvp_icd*.json"))
+    return matches[0] if matches else None
+
+
+def _live_render_assets() -> tuple[Path, Path, Path, Path] | None:
+    pal = ROOT / "build" / "verify" / "pal_posix"
+    core = ROOT / "build" / "host-player" / "libmalphas_core.so"
+    shaders = ROOT / "build" / "shaders"
+    pak = ROOT / "build" / "assets" / "showcase.mpak"
+    if pal.is_file() and core.is_file() and shaders.is_dir() and pak.is_file():
+        return pal, core, shaders, pak
+    return None
+
+
+class VisualDiffUnitTests(unittest.TestCase):
+    def test_identical_frames_psnr_inf_and_ssim_one(self) -> None:
+        img = _make_gradient_image(40, 32)
+        metrics = compare_images(img, img)
+        self.assertEqual(metrics.mae, 0.0)
+        self.assertEqual(metrics.rmse, 0.0)
+        self.assertTrue(math.isinf(metrics.psnr))
+        self.assertAlmostEqual(metrics.ssim, 1.0, places=9)
+        self.assertEqual(metrics.max_abs_diff, 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p_a = Path(tmp) / "a.ppm"
+            p_b = Path(tmp) / "b.ppm"
+            write_ppm(p_a, img)
+            write_ppm(p_b, img)
+            res = _run_cli(
+                "--compare", str(p_a), str(p_b),
+                "--min-psnr", "50", "--min-ssim", "0.999", "--max-mae", "0.0", "--json",
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            report = json.loads(res.stdout)
+            self.assertTrue(report["passed"])
+            self.assertEqual(report["metrics"]["psnr_db"], "inf")
+            self.assertAlmostEqual(report["metrics"]["ssim"], 1.0, places=6)
+
+    def test_imperceptible_one_lsb_jitter_passes(self) -> None:
+        ref = _make_gradient_image(48, 32)
+        jittered = bytearray(ref.data)
+        for i in range(0, len(jittered), 2):
+            jittered[i] = min(255, jittered[i] + 1) if jittered[i] < 255 else jittered[i] - 1
+        actual = PpmImage(ref.width, ref.height, 255, bytes(jittered))
+
+        metrics = compare_images(actual, ref)
+        self.assertGreater(metrics.psnr, 48.0)
+        self.assertGreater(metrics.ssim, 0.995)
+        self.assertLessEqual(metrics.mae, 0.51)
+        self.assertEqual(metrics.max_abs_diff, 1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p_act = Path(tmp) / "actual.ppm"
+            p_ref = Path(tmp) / "ref.ppm"
+            write_ppm(p_act, actual)
+            write_ppm(p_ref, ref)
+            res = _run_cli(
+                "--compare", str(p_act), str(p_ref),
+                "--min-psnr", "35.0", "--min-ssim", "0.98", "--max-mae", "2.0",
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("PASS COMPARE", res.stdout)
+
+    def test_major_visual_regression_fails_with_clear_diagnostics(self) -> None:
+        ref = _make_gradient_image(48, 32)
+        corrupted = bytearray(ref.data)
+        # Invert top half of the image to simulate a major shader/lighting regression.
+        half = (ref.width * (ref.height // 2)) * 3
+        for i in range(half):
+            corrupted[i] = 255 - corrupted[i]
+        actual = PpmImage(ref.width, ref.height, 255, bytes(corrupted))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p_act = Path(tmp) / "actual.ppm"
+            p_ref = Path(tmp) / "ref.ppm"
+            write_ppm(p_act, actual)
+            write_ppm(p_ref, ref)
+            res = _run_cli(
+                "--compare", str(p_act), str(p_ref),
+                "--min-psnr", "35.0", "--min-ssim", "0.98", "--max-mae", "5.0", "--json",
+            )
+            self.assertNotEqual(res.returncode, 0)
+            report = json.loads(res.stdout)
+            self.assertFalse(report["passed"])
+            joined = " | ".join(report["errors"])
+            self.assertIn("PSNR", joined)
+            self.assertIn("SSIM", joined)
+            self.assertIn("MAE", joined)
+
+    def test_blank_black_and_solid_frames_fail_non_uniformity(self) -> None:
+        for label, rgb in (("black", (0, 0, 0)), ("solid-red", (255, 0, 0)), ("white", (255, 255, 255))):
+            with self.subTest(case=label):
+                solid = _make_solid_image(rgb, 32, 24)
+                stats = analyze_frame(solid)
+                self.assertEqual(stats.stddev, 0.0)
+                self.assertEqual(stats.distinct_colors, 1)
+
+                with tempfile.TemporaryDirectory() as tmp:
+                    path = Path(tmp) / f"{label}.ppm"
+                    write_ppm(path, solid)
+                    res = _run_cli(
+                        "--check-frame", str(path),
+                        "--width", "32", "--height", "24", "--min-stddev", "5.0", "--json",
+                    )
+                    self.assertNotEqual(res.returncode, 0)
+                    report = json.loads(res.stdout)
+                    self.assertFalse(report["passed"])
+                    self.assertTrue(any("uniform/blank" in e for e in report["errors"]))
+
+    def test_wrong_dimensions_rejected_in_check_and_compare(self) -> None:
+        img_a = _make_gradient_image(32, 24)
+        img_b = _make_gradient_image(40, 24)
+        with tempfile.TemporaryDirectory() as tmp:
+            p_a = Path(tmp) / "a.ppm"
+            p_b = Path(tmp) / "b.ppm"
+            write_ppm(p_a, img_a)
+            write_ppm(p_b, img_b)
+
+            res_check = _run_cli("--check-frame", str(p_a), "--width", "64", "--height", "24")
+            self.assertNotEqual(res_check.returncode, 0)
+            self.assertIn("width mismatch", res_check.stdout)
+
+            res_cmp = _run_cli("--compare", str(p_a), str(p_b))
+            self.assertNotEqual(res_cmp.returncode, 0)
+            self.assertIn("dimension mismatch", res_cmp.stdout)
+
+    def test_corrupt_and_commented_ppm_handling(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # Valid P6 with header comments must parse cleanly.
+            commented = Path(tmp) / "commented.ppm"
+            commented.write_bytes(b"P6\n# synthetic test\n2 2\n# max\n255\n" + bytes(range(12)))
+            parsed = read_ppm(commented)
+            self.assertEqual((parsed.width, parsed.height), (2, 2))
+            self.assertEqual(parsed.data, bytes(range(12)))
+
+            corrupt_cases = {
+                "bad-magic": b"P3\n2 2\n255\n" + bytes(12),
+                "truncated": b"P6\n4 4\n255\n" + bytes(10),
+                "trailing-bytes": b"P6\n2 2\n255\n" + bytes(15),
+                "bad-maxval": b"P6\n2 2\n65535\n" + bytes(12),
+                "zero-dim": b"P6\n0 2\n255\n",
+                "too-short": b"P6\n",
+            }
+            for name, raw in corrupt_cases.items():
+                with self.subTest(case=name):
+                    bad = Path(tmp) / f"{name}.ppm"
+                    bad.write_bytes(raw)
+                    with self.assertRaises(ValueError):
+                        read_ppm(bad)
+                    res = _run_cli("--check-frame", str(bad))
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertIn("FAIL CHECK-FRAME", res.stdout)
+
+    def test_diff_heatmap_and_png_export(self) -> None:
+        ref = _make_gradient_image(30, 18)  # Non-multiple of 8 exercises partial SSIM blocks too.
+        modified = bytearray(ref.data)
+        # Modify a single 4x4 patch in the top-left corner.
+        for y in range(4):
+            for x in range(4):
+                off = (y * ref.width + x) * 3
+                modified[off] = 255 - modified[off]
+        actual = PpmImage(ref.width, ref.height, 255, bytes(modified))
+
+        same_heat = build_diff_heatmap(ref, ref)
+        self.assertEqual(set(same_heat.data), {0})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p_act = Path(tmp) / "act.ppm"
+            p_ref = Path(tmp) / "ref.ppm"
+            p_diff = Path(tmp) / "diff.ppm"
+            p_png = Path(tmp) / "act.png"
+            write_ppm(p_act, actual)
+            write_ppm(p_ref, ref)
+
+            res = _run_cli("--compare", str(p_act), str(p_ref), "--diff-out", str(p_diff))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            diff_img = read_ppm(p_diff)
+            self.assertEqual((diff_img.width, diff_img.height), (ref.width, ref.height))
+            # Corner pixel (0, 0) differs strongly; bottom-right pixel is identical (0, 0, 0).
+            self.assertNotEqual(diff_img.data[0:3], b"\x00\x00\x00")
+            self.assertEqual(diff_img.data[-3:], b"\x00\x00\x00")
+
+            res_png = _run_cli("--to-png", str(p_act), str(p_png))
+            self.assertEqual(res_png.returncode, 0, res_png.stdout + res_png.stderr)
+            raw_png = p_png.read_bytes()
+            self.assertTrue(raw_png.startswith(b"\x89PNG\r\n\x1a\n"))
+            self.assertIn(b"IHDR", raw_png)
+            self.assertIn(b"IEND", raw_png)
+            # Also verify direct API write_png produces identical bytes.
+            p_png_api = Path(tmp) / "api.png"
+            write_png(p_png_api, actual)
+            self.assertEqual(p_png_api.read_bytes(), raw_png)
+
+
+class LiveHeadlessVulkanTests(unittest.TestCase):
+    def _run_headless_consistency(self, extra_env: dict[str, str], label: str) -> None:
+        assets = _live_render_assets()
+        if assets is None:
+            self.skipTest("build/verify/pal_posix, host-player core, shaders, or showcase.mpak not built")
+        pal, core, shaders, pak = assets
+
+        width, height = 640, 360
+        env = os.environ.copy()
+        env.update(extra_env)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            frame_a = Path(tmp) / f"{label}_a.ppm"
+            frame_b = Path(tmp) / f"{label}_b.ppm"
+            for out_ppm in (frame_a, frame_b):
+                cmd = [
+                    str(pal),
+                    "--core", str(core),
+                    "--shaders", str(shaders),
+                    "--pak", str(pak),
+                    "--headless-render",
+                    "--width", str(width),
+                    "--height", str(height),
+                    "--max-frames", "3",
+                    "--swarm", "0",
+                    "--hide-ui",
+                    "--screenshot", str(out_ppm),
+                ]
+                proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=180, check=False)
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    f"{label} headless render failed (rc={proc.returncode}):\n{proc.stdout}\n{proc.stderr}",
+                )
+                self.assertTrue(out_ppm.is_file(), f"{label} did not emit {out_ppm}")
+
+            img_a = read_ppm(frame_a)
+            img_b = read_ppm(frame_b)
+            self.assertEqual((img_a.width, img_a.height), (width, height))
+            self.assertEqual((img_b.width, img_b.height), (width, height))
+
+            stats_a = analyze_frame(img_a)
+            self.assertGreaterEqual(stats_a.stddev, 5.0, f"{label} rendered a blank/uniform frame")
+            self.assertGreaterEqual(stats_a.distinct_colors, 32, f"{label} rendered too few colors")
+
+            metrics = compare_images(img_a, img_b)
+            self.assertGreaterEqual(
+                metrics.psnr,
+                35.0,
+                f"{label} temporal drift: PSNR={metrics.psnr:.2f} dB, SSIM={metrics.ssim:.5f}",
+            )
+            self.assertGreaterEqual(
+                metrics.ssim,
+                0.98,
+                f"{label} structural drift: PSNR={metrics.psnr:.2f} dB, SSIM={metrics.ssim:.5f}",
+            )
+
+    def test_live_headless_vulkan_hardware_or_default(self) -> None:
+        if _live_render_assets() is None:
+            self.skipTest("live headless Vulkan artifacts not present in build/")
+        self._run_headless_consistency({}, "default_vk")
+
+    def test_live_headless_vulkan_lavapipe(self) -> None:
+        if _live_render_assets() is None:
+            self.skipTest("live headless Vulkan artifacts not present in build/")
+        icd = _find_lavapipe_icd()
+        if icd is None:
+            self.skipTest("Lavapipe ICD (/usr/share/vulkan/icd.d/lvp_icd*.json) not installed")
+        self._run_headless_consistency(
+            {"VK_ICD_FILENAMES": str(icd), "MALPHAS_DISABLE_RT": "1"},
+            "lavapipe",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
