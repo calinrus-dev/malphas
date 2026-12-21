@@ -84,6 +84,7 @@ float4 fs_workbench(UIVSOut input) : SV_Target0 {
     float3 t = normalize(float3(normal.z, 0, -normal.x));
     float3 n = normalize(t * tangent_n.x + cross(t, normal) * tangent_n.y + normal * tangent_n.z);
     float coat = 0.0f, ao = 1.0f;
+    [branch]
     if (surface != nullptr) {
         coat = surface[0].clearcoat;
         ao -= surface[0].ao_strength * 0.45f * saturate(-normal.y);

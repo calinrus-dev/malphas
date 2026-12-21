@@ -606,6 +606,7 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
 
         float sun_vis = (sao_valid > 0.5f) ? sao_sample.x : ((dot(N_geom, sun) > 0.0f) ? 1.0f : 0.0f);
         float ao = (sao_valid > 0.5f) ? sao_sample.y : 1.0f;
+        [branch]
         if (surface != nullptr) ao = lerp(1.0f, ao, saturate(surface[0].ao_strength));
         float ao_diff = lerp(0.28f, 1.0f, ao);
         float3 sun_rad = SUN_RADIANCE * lh.sun_intensity;
@@ -665,12 +666,15 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
             }
         }
 
-        if (surface != nullptr && surface[0].clearcoat > 0.0f) {
-            // Fixed smooth dielectric layer. Attenuate the base by its Fresnel reflectance.
-            float weight = saturate(surface[0].clearcoat);
-            float fresnel = 0.04f + 0.96f * pow(1.0f - ndv, 5.0f);
-            float3 coat = eval_ggx_direct(N, V, sun, float3(0.0f), 0.12f, 0.0f, sun_rad * sun_vis);
-            hdr = hdr * (1.0f - weight * fresnel) + weight * (coat + env_refl * fresnel * amb_scale);
+        [branch]
+        if (surface != nullptr) {
+            if (surface[0].clearcoat > 0.0f) {
+                // Fixed smooth dielectric layer. Attenuate the base by its Fresnel reflectance.
+                float weight = saturate(surface[0].clearcoat);
+                float fresnel = 0.04f + 0.96f * pow(1.0f - ndv, 5.0f);
+                float3 coat = eval_ggx_direct(N, V, sun, float3(0.0f), 0.12f, 0.0f, sun_rad * sun_vis);
+                hdr = hdr * (1.0f - weight * fresnel) + weight * (coat + env_refl * fresnel * amb_scale);
+            }
         }
         hdr += mat.emissive;
         if (lh.fog_density > 1e-5f) {

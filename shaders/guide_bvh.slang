@@ -23,7 +23,14 @@ GuideRay guide_ray(float3 rd, uint count) {
     GuideRay ray;
     ray.cursor = 0u;
     ray.end = count;
-    if (spc.guide_nodes != nullptr) ray.end = spc.guide_nodes[0].escape;
+    // Prevent NIR/LLVMpipe if-conversion from speculatively loading guide_nodes[0] when null.
+    uint64_t raw_nodes = uint64_t(spc.guide_nodes);
+    [branch]
+    if (raw_nodes != 0ULL) {
+        uint64_t safe_addr = (uint64_t(spc.bda_sirius_globals) != 0ULL) ? uint64_t(spc.bda_sirius_globals) : spc.bda_pick_readback;
+        GuideNode32* safe_nodes = (GuideNode32*)((raw_nodes != 0ULL) ? raw_nodes : safe_addr);
+        ray.end = safe_nodes[0].escape;
+    }
     ray.parallel = rd == float3(0.0f);
     ray.inv = 1.0f / select(ray.parallel, float3(1.0f), rd);
     return ray;
@@ -31,6 +38,7 @@ GuideRay guide_ray(float3 rd, uint count) {
 
 // Walk in preorder. A missed node skips both children. No index means a full scan.
 uint guide_candidate(inout GuideRay ray, float3 ro, float far_t) {
+    [branch]
     if (spc.guide_nodes == nullptr) return ray.cursor++;
     GuideNode32 node = spc.guide_nodes[ray.cursor++];
     float3 a = (node.lo - ro) * ray.inv;

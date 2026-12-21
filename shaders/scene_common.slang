@@ -205,22 +205,26 @@ InstanceSurface* instance_surface(SiriusGlobalsGPU* scene, uint entity_id) {
 }
 
 float surface_uv_scale(InstanceSurface* surface) {
+    [branch]
     if (surface != nullptr) return max(0.0f, surface[0].uv_scale);
     return 1.0f;
 }
 
 void apply_surface_color(InstanceSurface* surface, inout float3 albedo, inout float3 emission) {
+    [branch]
     if (surface == nullptr) return;
     albedo *= saturate(surface[0].albedo);
     emission += saturate(surface[0].emissive) * max(surface[0].emissive_strength, 0.0f);
 }
 
 float surface_roughness(InstanceSurface* surface, float base) {
+    [branch]
     if (surface != nullptr) return clamp(surface[0].roughness, 0.04f, 0.98f);
     return base;
 }
 
 void apply_surface(InstanceSurface* surface, inout GpuMaterial32 material) {
+    [branch]
     if (surface == nullptr) return;
     apply_surface_color(surface, material.albedo, material.emissive);
     material.roughness = surface_roughness(surface, material.roughness);
