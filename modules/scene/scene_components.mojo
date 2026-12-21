@@ -1,6 +1,6 @@
 from std.math import cos, sin, sqrt
 from std.sys import size_of
-from ecs.archetype import INVALID_ENTITY, entity_index
+from ecs.archetype import Archetype, EntityRecord, INVALID_ENTITY, entity_index
 from ecs.slab import (
     COL_GPU_SLOT, COL_PACKED_META, slab_col_u32, unpack_mesh_asset_id,
     COL_WORLD_X,
@@ -491,6 +491,100 @@ def rhi_sync_lights_and_env_counts(
 
 
 @always_inline
+def _sync_entity_surface(
+    world: EcsWorld,
+    cids: SceneCompIds,
+    surfaces: UInt64,
+    idx: Int,
+    rec: EntityRecord,
+    arch: Archetype,
+):
+    var draws = Pointer[SurfaceDraw, MutUntrackedOrigin](unsafe_from_address=Int(surfaces) + SURFACE_DRAW_OFFSET)
+    var slot = slab_col_u32(rec.slab_ptr, COL_GPU_SLOT)[unsafe_offset=Int(rec.row_in_slab)]
+    draws[unsafe_offset=idx].slot = slot
+    if cids.material_cid < 0 or not arch.mask256().has(cids.material_cid):
+        return
+    var surface = PbrMaterial.default_dielectric()
+    var entity = UInt64(idx) | (UInt64(rec.generation) << 32)
+    if not ecs_get_typed[PbrMaterial](world, entity, cids.material_cid, surface):
+        return
+    var dst = Pointer[PbrMaterial, MutUntrackedOrigin](unsafe_from_address=Int(surfaces) + SURFACE_MASK_BYTES)
+    dst[unsafe_offset=idx] = surface
+    var draw = SurfaceDraw(0, slot, 0, 0, 0, 0)
+    if cids.coverage_cid >= 0 and arch.mask256().has(cids.coverage_cid):
+        var options = MaterialCoverage.opaque()
+        if (arch.comp_mask & COMP_WORLD) != 0 and ecs_get_typed[MaterialCoverage](world, entity, cids.coverage_cid, options):
+            var row = Int(rec.row_in_slab)
+            var slab = rec.slab_ptr
+            var meta = slab_col_u32(slab, COL_PACKED_META)[unsafe_offset=row]
+            draw = SurfaceDraw(
+                options.packed(), slot, unpack_mesh_asset_id(meta),
+                slab_col_f32(slab, COL_WORLD_X)[unsafe_offset=row], slab_col_f32(slab, COL_WORLD_Y)[unsafe_offset=row],
+                slab_col_f32(slab, COL_WORLD_Z)[unsafe_offset=row],
+            )
+    draws[unsafe_offset=idx] = draw
+    var mask = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(surfaces))
+    mask[unsafe_offset=idx // 32] |= UInt32(1) << UInt32(idx % 32)
+
+
+@always_inline
+def _sync_entity_env(world: EcsWorld, cids: SceneCompIds, eid: UInt64, mut hdr: GpuLightEnvHeader32) -> Bool:
+    var p0 = ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 0)
+    if p0 == 0:
+        return False
+    hdr.sky_mode = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(p0))[]
+    hdr.sun_intensity = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 3)))[]
+    hdr.exposure_ev100 = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 4)))[]
+    hdr.ambient_intensity = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 5)))[]
+    hdr.tonemap_mode = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 8)))[]
+    hdr.fog_density = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 9)))[]
+    hdr.flags |= ENV_FLAG_EXPOSURE | ENV_FLAG_AMBIENT
+    return True
+
+
+@always_inline
+def _pack_entity_light(
+    world: EcsWorld,
+    cids: SceneCompIds,
+    eid: UInt64,
+    rec: EntityRecord,
+    lflags: UInt32,
+) -> GpuLight64:
+    var lkind = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 0)))[]
+    var cr = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 1)))[]
+    var cg = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 2)))[]
+    var cb = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 3)))[]
+    var lint = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 4)))[]
+    var lrng = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 5)))[]
+    var dx = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 6)))[]
+    var dy = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 7)))[]
+    var dz = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 8)))[]
+    var ic = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 9)))[]
+    var oc = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 10)))[]
+
+    var wx: Float32 = 0.0
+    var wy: Float32 = 2.0
+    var wz: Float32 = 0.0
+    var sh = slab_header(rec.slab_ptr)[]
+    var row = Int(rec.row_in_slab)
+    if slab_has_col(sh, COL_WORLD_X):
+        wx = slab_col_f32(rec.slab_ptr, COL_WORLD_X)[unsafe_offset=row]
+        wy = slab_col_f32(rec.slab_ptr, COL_WORLD_Y)[unsafe_offset=row]
+        wz = slab_col_f32(rec.slab_ptr, COL_WORLD_Z)[unsafe_offset=row]
+
+    var ktmp = lkind
+    var ftmp = lflags
+    var kbits = Pointer(to=ktmp).unsafe_bitcast[Float32]()[]
+    var fbits = Pointer(to=ftmp).unsafe_bitcast[Float32]()[]
+    return GpuLight64(
+        wx, wy, wz, max(lrng, Float32(0.1)),
+        cr, cg, cb, max(lint, Float32(0.0)),
+        dx, dy, dz, ic,
+        oc, kbits, fbits, 0.15,
+    )
+
+
+@always_inline
 def _rhi_sync_lights_and_env[count_overflow: Bool](
     world: EcsWorld,
     cids: SceneCompIds,
@@ -511,11 +605,9 @@ def _rhi_sync_lights_and_env[count_overflow: Bool](
     var lim = min(Int(world.next_entity_index), Int(world.max_entities))
 
     if surfaces != 0:
-        # Entity zero is reserved. Publish the live slot count in its unused draw record.
         var header = Pointer[SurfaceDraw, MutUntrackedOrigin](unsafe_from_address=Int(surfaces) + SURFACE_DRAW_OFFSET)
         header[].slot = world.active_gpu_count
 
-    # Share one entity walk for surfaces, environment and enabled lights.
     var found_env = False
     for idx in range(1, lim):
         var rec = ents[unsafe_offset=idx]
@@ -524,52 +616,15 @@ def _rhi_sync_lights_and_env[count_overflow: Bool](
         var arch = archs[unsafe_offset=Int(rec.archetype_idx)]
         if (arch.comp_mask & (COMP_DISABLED | COMP_PREFAB)) != 0:
             continue
-
         if surfaces != 0 and idx < SURFACE_CAPACITY and (arch.comp_mask & COMP_RENDER) != 0:
-            # Entity indices survive deletion and compaction. GPU slots do not.
-            var draws = Pointer[SurfaceDraw, MutUntrackedOrigin](unsafe_from_address=Int(surfaces) + SURFACE_DRAW_OFFSET)
-            var slot = slab_col_u32(rec.slab_ptr, COL_GPU_SLOT)[unsafe_offset=Int(rec.row_in_slab)]
-            draws[unsafe_offset=idx].slot = slot
-            if cids.material_cid >= 0 and arch.mask256().has(cids.material_cid):
-                var surface = PbrMaterial.default_dielectric()
-                var entity = UInt64(idx) | (UInt64(rec.generation) << 32)
-                if ecs_get_typed[PbrMaterial](world, entity, cids.material_cid, surface):
-                    var dst = Pointer[PbrMaterial, MutUntrackedOrigin](unsafe_from_address=Int(surfaces) + SURFACE_MASK_BYTES)
-                    dst[unsafe_offset=idx] = surface
-                    var draw = SurfaceDraw(0, slot, 0, 0, 0, 0)
-                    if cids.coverage_cid >= 0 and arch.mask256().has(cids.coverage_cid):
-                        var options = MaterialCoverage.opaque()
-                        if (arch.comp_mask & COMP_WORLD) != 0 and ecs_get_typed[MaterialCoverage](world, entity, cids.coverage_cid, options):
-                            var row = Int(rec.row_in_slab)
-                            var slab = rec.slab_ptr
-                            var meta = slab_col_u32(slab, COL_PACKED_META)[unsafe_offset=row]
-                            draw = SurfaceDraw(
-                                options.packed(), slot, unpack_mesh_asset_id(meta),
-                                slab_col_f32(slab, COL_WORLD_X)[unsafe_offset=row], slab_col_f32(slab, COL_WORLD_Y)[unsafe_offset=row],
-                                slab_col_f32(slab, COL_WORLD_Z)[unsafe_offset=row],
-                            )
-                    draws[unsafe_offset=idx] = draw
-                    var mask = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(surfaces))
-                    mask[unsafe_offset=idx // 32] |= UInt32(1) << UInt32(idx % 32)
-
+            _sync_entity_surface(world, cids, surfaces, idx, rec, arch)
+        var eid = UInt64(idx) | (UInt64(rec.generation) << 32)
         if not found_env and cids.env_cid >= 0 and arch.mask256().has(cids.env_cid):
-            var eid = UInt64(idx) | (UInt64(rec.generation) << 32)
-            var p0 = ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 0)
-            if p0 != 0:
-                hdr.sky_mode = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(p0))[]
-                hdr.sun_intensity = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 3)))[]
-                hdr.exposure_ev100 = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 4)))[]
-                hdr.ambient_intensity = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 5)))[]
-                hdr.tonemap_mode = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 8)))[]
-                hdr.fog_density = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 9)))[]
-                hdr.flags |= ENV_FLAG_EXPOSURE | ENV_FLAG_AMBIENT
-                found_env = True
-
+            found_env = _sync_entity_env(world, cids, eid, hdr)
         comptime if not count_overflow:
             if Int(n_lights) >= MAX_GPU_LIGHTS:
                 continue
         if cids.light_cid >= 0 and arch.mask256().has(cids.light_cid):
-            var eid = UInt64(idx) | (UInt64(rec.generation) << 32)
             var p_flags = ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 11)
             if p_flags == 0:
                 continue
@@ -580,38 +635,7 @@ def _rhi_sync_lights_and_env[count_overflow: Bool](
                 if Int(n_lights) >= MAX_GPU_LIGHTS:
                     discarded += 1
                     continue
-            var lkind = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 0)))[]
-            var cr = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 1)))[]
-            var cg = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 2)))[]
-            var cb = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 3)))[]
-            var lint = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 4)))[]
-            var lrng = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 5)))[]
-            var dx = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 6)))[]
-            var dy = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 7)))[]
-            var dz = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 8)))[]
-            var ic = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 9)))[]
-            var oc = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 10)))[]
-
-            var wx: Float32 = 0.0
-            var wy: Float32 = 2.0
-            var wz: Float32 = 0.0
-            var sh = slab_header(rec.slab_ptr)[]
-            var row = Int(rec.row_in_slab)
-            if slab_has_col(sh, COL_WORLD_X):
-                wx = slab_col_f32(rec.slab_ptr, COL_WORLD_X)[unsafe_offset=row]
-                wy = slab_col_f32(rec.slab_ptr, COL_WORLD_Y)[unsafe_offset=row]
-                wz = slab_col_f32(rec.slab_ptr, COL_WORLD_Z)[unsafe_offset=row]
-
-            var ktmp = lkind
-            var ftmp = lflags
-            var kbits = Pointer(to=ktmp).unsafe_bitcast[Float32]()[]
-            var fbits = Pointer(to=ftmp).unsafe_bitcast[Float32]()[]
-            out_lights[unsafe_offset=Int(n_lights)] = GpuLight64(
-                wx, wy, wz, max(lrng, Float32(0.1)),
-                cr, cg, cb, max(lint, Float32(0.0)),
-                dx, dy, dz, ic,
-                oc, kbits, fbits, 0.15,
-            )
+            out_lights[unsafe_offset=Int(n_lights)] = _pack_entity_light(world, cids, eid, rec, lflags)
             n_lights += 1
 
     hdr.light_count = n_lights

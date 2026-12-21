@@ -551,32 +551,16 @@ def _encode_modal_bank(
     world.modal_rem_frames[mat] -= Int32(n)
 
 
-def audio_render_block(
+def _render_spatial_voices(
     mut world: MalphasAudioWorld,
+    n: Int,
+    inv_sr: Float32,
     listener_pos: Vec3f,
-    listener_yaw: Float32,
-    listener_pitch: Float32,
-    out_interleaved_addr: Int,
-    num_frames: Int = AUDIO_BLOCK_FRAMES,
-) -> Int32:
-    """Renders up to 64 spatial voices + 4 modal banks -> FOA -> HRTF + FDN -> -1.0 dBTP True-Peak Limiter."""
-    if world.arena_base == 0 or out_interleaved_addr == 0 or num_frames <= 0:
-        return -1
-    var n = min(num_frames, Int(world.block_frames))
-    var sr = Float32(world.sample_rate)
-    var inv_sr = Float32(1.0) / sr
-
-    world.spatial.foa.clear(n)
-    zero_bytes(world.er_feed_addr, n * 4)
-    zero_bytes(world.mix_l_addr, n * 4)
-    zero_bytes(world.mix_r_addr, n * 4)
-
+    er_feed: Pointer[Float32, MutUntrackedOrigin],
+) -> UInt32:
     var voices = Pointer[AudioVoice3D, MutUntrackedOrigin](unsafe_from_address=world.voices_addr)
     var sm = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=world.scratch_mono_addr)
-    var er_feed = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=world.er_feed_addr)
     var active_cnt: UInt32 = 0
-
-    # 1. Synthesize all active 3D spatial voices directly into the 4-ch FOA Ambisonics bus
     for vi in range(AUDIO_MAX_VOICES):
         var v = voices[unsafe_offset=vi]
         if v.active == 0:
@@ -593,7 +577,6 @@ def audio_render_block(
         var ph = v.phase
         var env = v.env
         var g = v.gain
-
         for i in range(n):
             var s = (sin(ph) + Float32(0.25) * sin(ph * Float32(2.0))) * g * env
             sm[unsafe_offset=i] = sanitize_f32_scalar(s)
@@ -601,27 +584,28 @@ def audio_render_block(
             if ph >= AUDIO_TWO_PI:
                 ph -= AUDIO_TWO_PI
             env *= decay_step
-
         v.phase = ph
         v.env = env
         if (v.flags & VOICE_FLAG_LOOPING) == 0 and env < Float32(1e-4):
             v.active = 0
         voices[unsafe_offset=vi] = v
-
         world.spatial.foa.encode_source_add(
             world.scratch_mono_addr, n, dx * inv_d, dy * inv_d, dz * inv_d, att
         )
         var a32 = Float32(att)
         for i in range(n):
             er_feed[unsafe_offset=i] = sanitize_f32_scalar(er_feed[unsafe_offset=i] + sm[unsafe_offset=i] * a32)
+    return active_cnt
 
-    # 2. Mix active physical W=8 SIMD modal material resonators into FOA + room reverb send
-    for mat in range(4):
-        _encode_modal_bank(world, mat, n, listener_pos, er_feed)
-        if world.modal_rem_frames[mat] > 0:
-            active_cnt += 1
 
-    # 3. Directional Early Reflections from AcousticEnvProbe into FOA bus
+def _render_room_reflections_and_reverb(
+    mut world: MalphasAudioWorld,
+    n: Int,
+    listener_yaw: Float32,
+    listener_pitch: Float32,
+    er_feed: Pointer[Float32, MutUntrackedOrigin],
+):
+    var sm = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=world.scratch_mono_addr)
     var er_buf = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=world.spatial.er_buf_addr)
     var er_mask = world.spatial.er_mask
     var er_w = world.spatial.er_write
@@ -650,18 +634,16 @@ def audio_render_block(
             world.spatial.foa.encode_source_add(world.scratch_mono_addr, n, cos(az), sin(az), 0.0, er_g)
     world.spatial.er_write = (er_w + n) & er_mask
 
-    # 4. Rotate FOA soundfield by listener head orientation & Binaural HRTF decode
     world.spatial.foa.rotate_listener(Float64(listener_yaw), Float64(listener_pitch), 0.0, n)
     if world.spatial.use_binaural:
         world.spatial.binaural.decode_binaural(world.spatial.foa, world.mix_l_addr, world.mix_r_addr, n)
     else:
         FoaBinauralDecoder.decode_stereo_fallback(world.spatial.foa, world.mix_l_addr, world.mix_r_addr, n)
 
-    # 5. Late 8x8 Householder FDN Reverb driven by FDTD-calibrated AcousticEnvProbe RT60
     var late_g = probe.late_gain
-    var ml = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=world.mix_l_addr)
-    var mr = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=world.mix_r_addr)
     if late_g > Float32(1e-5):
+        var ml = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=world.mix_l_addr)
+        var mr = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=world.mix_r_addr)
         world.spatial.fdn.set_rt60(Float64(probe.rt60_low), Float64(probe.rt60_mid), Float64(probe.rt60_high))
         var sl = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=world.spatial.scratch_l_addr)
         var sr_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=world.spatial.scratch_r_addr)
@@ -674,7 +656,36 @@ def audio_render_block(
             ml[unsafe_offset=i] = sanitize_f32_scalar(ml[unsafe_offset=i] + sl[unsafe_offset=i] * late_g)
             mr[unsafe_offset=i] = sanitize_f32_scalar(mr[unsafe_offset=i] + sr_p[unsafe_offset=i] * late_g)
 
-    # 6. Interleave stereo & enforce ITU-R BS.1770-4 4x oversampled -1.0 dBTP True-Peak ceiling
+
+def audio_render_block(
+    mut world: MalphasAudioWorld,
+    listener_pos: Vec3f,
+    listener_yaw: Float32,
+    listener_pitch: Float32,
+    out_interleaved_addr: Int,
+    num_frames: Int = AUDIO_BLOCK_FRAMES,
+) -> Int32:
+    """Renders up to 64 spatial voices + 4 modal banks -> FOA -> HRTF + FDN -> -1.0 dBTP True-Peak Limiter."""
+    if world.arena_base == 0 or out_interleaved_addr == 0 or num_frames <= 0:
+        return -1
+    var n = min(num_frames, Int(world.block_frames))
+    var inv_sr = Float32(1.0) / Float32(world.sample_rate)
+
+    world.spatial.foa.clear(n)
+    zero_bytes(world.er_feed_addr, n * 4)
+    zero_bytes(world.mix_l_addr, n * 4)
+    zero_bytes(world.mix_r_addr, n * 4)
+
+    var er_feed = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=world.er_feed_addr)
+    var active_cnt = _render_spatial_voices(world, n, inv_sr, listener_pos, er_feed)
+    for mat in range(4):
+        _encode_modal_bank(world, mat, n, listener_pos, er_feed)
+        if world.modal_rem_frames[mat] > 0:
+            active_cnt += 1
+    _render_room_reflections_and_reverb(world, n, listener_yaw, listener_pitch, er_feed)
+
+    var ml = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=world.mix_l_addr)
+    var mr = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=world.mix_r_addr)
     var out = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=out_interleaved_addr)
     for i in range(n):
         out[unsafe_offset=i * 2 + 0] = ml[unsafe_offset=i]

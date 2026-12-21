@@ -333,7 +333,7 @@ def build_release_bundle() -> tuple[Path, Path]:
 
     for hdr in (
         "malphas_abi.h", "pal_audio.h", "pal_bench.h", "pal_stream.h", "vk_alloc.h", "vk_graph.h",
-        "vk_mesh.h", "vk_tex.h", "vk_rt.h", "vk_sirius.h", "vk_swarm.h", "vk_bootstrap.h", "vk_types.h",
+        "vk_mesh.h", "vk_tex.h", "vk_rt.h", "vk_sirius.h", "vk_swarm.h", "vk_bootstrap.h", "vk_types.h", "vk_types_cmd.h",
     ):
         shutil.copy2(ROOT / "pal" / hdr, stage / "include" / "malphas" / hdr)
     for stolas_hdr in ("stolas_abi.h", "stolas_vk_alloc.h"):
@@ -403,6 +403,11 @@ def build_release_bundle() -> tuple[Path, Path]:
     scripts_stage = stage / "share" / "malphas" / "scripts"
     scripts_stage.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "scripts" / "new_project.py", scripts_stage / "new_project.py")
+    shutil.copytree(
+        ROOT / "scripts" / "baker",
+        scripts_stage / "baker",
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
 
     # Standard pkg-config descriptor for C ABI consumers
     pc_file = stage / "lib" / "pkgconfig" / "malphas-abi.pc"

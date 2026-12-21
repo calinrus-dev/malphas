@@ -352,6 +352,89 @@ def project_world_to_screen(
 
 
 @always_inline
+def _pack_slab_dirty_tiles(
+    s_addr: UInt64,
+    out_ring: Pointer[DirtyXformPacket, MutUntrackedOrigin],
+    ring_capacity: UInt32,
+    max_gpu_slots: UInt32,
+    mut emitted: UInt32,
+    mut flushed_tiles: UInt32,
+) -> Bool:
+    var hdr = slab_header(s_addr)
+    var mask = hdr[].dirty_pos.changed_sim_mask | hdr[].dirty_ch2_render
+    if mask == 0:
+        return False
+    var n_ent = Int(hdr[].entity_count)
+    var eids = slab_col_entity_ids(s_addr)
+    var wx = slab_col_f32(s_addr, COL_WORLD_X)
+    var wy = slab_col_f32(s_addr, COL_WORLD_Y)
+    var wz = slab_col_f32(s_addr, COL_WORLD_Z)
+    var sx = slab_col_f32(s_addr, COL_SCALE_X)
+    var sy = slab_col_f32(s_addr, COL_SCALE_Y)
+    var sz = slab_col_f32(s_addr, COL_SCALE_Z)
+    var yw = slab_col_f32(s_addr, COL_YAW)
+    var mt = slab_col_u32(s_addr, COL_PACKED_META)
+    var gs = slab_col_u32(s_addr, COL_GPU_SLOT)
+
+    var cleared_bits: UInt64 = 0
+    var ring_full = False
+    while mask != 0:
+        var tile = pop_next_dirty_tile(mask)
+        var bit = UInt64(1) << UInt64(tile)
+        var o = tile * TILE_WIDTH
+        if o >= n_ent:
+            cleared_bits |= bit
+            continue
+        var count_in_tile = min(TILE_WIDTH, n_ent - o)
+        if emitted + UInt32(count_in_tile) > ring_capacity:
+            ring_full = True
+            break
+
+        var v_wx = wx.unsafe_load[width=TILE_WIDTH](o)
+        var v_wy = wy.unsafe_load[width=TILE_WIDTH](o)
+        var v_wz = wz.unsafe_load[width=TILE_WIDTH](o)
+        var v_sx = sx.unsafe_load[width=TILE_WIDTH](o)
+        var v_sy = sy.unsafe_load[width=TILE_WIDTH](o)
+        var v_sz = sz.unsafe_load[width=TILE_WIDTH](o)
+        var v_yw = yw.unsafe_load[width=TILE_WIDTH](o)
+
+        var sc = sincos_tile(v_yw)
+        var v_s = sc[0]
+        var v_c = sc[1]
+        var v_c0x = v_c * v_sx
+        var v_c0z = -(v_s * v_sx)
+        var v_c2x = v_s * v_sz
+        var v_c2z = v_c * v_sz
+        var v_rad = sqrt(v_sx * v_sx + v_sy * v_sy + v_sz * v_sz) * TileF32(0.5)
+
+        for lane in range(count_in_tile):
+            var r = o + lane
+            var gpu_slot = gs[unsafe_offset=r]
+            if gpu_slot != INVALID_GPU_SLOT and gpu_slot < max_gpu_slots:
+                var meta = mt[unsafe_offset=r]
+                var eid_low = UInt32(eids[unsafe_offset=r] & 0xFFFFFFFF)
+                out_ring[unsafe_offset=Int(emitted)] = DirtyXformPacket(
+                    v_c0x[lane], 0.0, v_c0z[lane],
+                    0.0, v_sy[lane], 0.0,
+                    v_c2x[lane], 0.0, v_c2z[lane],
+                    v_wx[lane], v_wy[lane], v_wz[lane],
+                    v_wx[lane], v_wy[lane], v_wz[lane], v_rad[lane],
+                    gpu_slot,
+                    unpack_mesh_asset_id(meta),
+                    unpack_material_id(meta),
+                    eid_low,
+                )
+                emitted += 1
+        cleared_bits |= bit
+        flushed_tiles += 1
+
+    if cleared_bits != 0:
+        hdr[].dirty_pos.changed_sim_mask &= ~cleared_bits
+        hdr[].dirty_ch2_render &= ~cleared_bits
+    return ring_full
+
+
+@always_inline
 def _pack_dirty_xform_packets_impl(
     archetypes: Pointer[Archetype, MutUntrackedOrigin],
     arch_count: Int,
@@ -396,83 +479,13 @@ def _pack_dirty_xform_packets_impl(
             continue
         while (s_i < n_s) if use_arr else (cur != 0):
             var s_addr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))[unsafe_offset=s_i] if use_arr else cur
-            var hdr = slab_header(s_addr)
-            var mask = hdr[].dirty_pos.changed_sim_mask | hdr[].dirty_ch2_render
-            if mask != 0:
-                var n_ent = Int(hdr[].entity_count)
-                var eids = slab_col_entity_ids(s_addr)
-                var wx = slab_col_f32(s_addr, COL_WORLD_X)
-                var wy = slab_col_f32(s_addr, COL_WORLD_Y)
-                var wz = slab_col_f32(s_addr, COL_WORLD_Z)
-                var sx = slab_col_f32(s_addr, COL_SCALE_X)
-                var sy = slab_col_f32(s_addr, COL_SCALE_Y)
-                var sz = slab_col_f32(s_addr, COL_SCALE_Z)
-                var yw = slab_col_f32(s_addr, COL_YAW)
-                var mt = slab_col_u32(s_addr, COL_PACKED_META)
-                var gs = slab_col_u32(s_addr, COL_GPU_SLOT)
-
-                var cleared_bits: UInt64 = 0
-                var ring_full = False
-                while mask != 0:
-                    var tile = pop_next_dirty_tile(mask)
-                    var bit = UInt64(1) << UInt64(tile)
-                    var o = tile * TILE_WIDTH
-                    if o >= n_ent:
-                        cleared_bits |= bit
-                        continue
-                    var count_in_tile = min(TILE_WIDTH, n_ent - o)
-                    if emitted + UInt32(count_in_tile) > ring_capacity:
-                        ring_full = True
-                        break
-
-                    var v_wx = wx.unsafe_load[width=TILE_WIDTH](o)
-                    var v_wy = wy.unsafe_load[width=TILE_WIDTH](o)
-                    var v_wz = wz.unsafe_load[width=TILE_WIDTH](o)
-                    var v_sx = sx.unsafe_load[width=TILE_WIDTH](o)
-                    var v_sy = sy.unsafe_load[width=TILE_WIDTH](o)
-                    var v_sz = sz.unsafe_load[width=TILE_WIDTH](o)
-                    var v_yw = yw.unsafe_load[width=TILE_WIDTH](o)
-
-                    var sc = sincos_tile(v_yw)
-                    var v_s = sc[0]
-                    var v_c = sc[1]
-                    var v_c0x = v_c * v_sx
-                    var v_c0z = -(v_s * v_sx)
-                    var v_c2x = v_s * v_sz
-                    var v_c2z = v_c * v_sz
-                    var v_rad = sqrt(v_sx * v_sx + v_sy * v_sy + v_sz * v_sz) * TileF32(0.5)
-
-                    for lane in range(count_in_tile):
-                        var r = o + lane
-                        var gpu_slot = gs[unsafe_offset=r]
-                        if gpu_slot != INVALID_GPU_SLOT and gpu_slot < max_gpu_slots:
-                            var meta = mt[unsafe_offset=r]
-                            var eid_low = UInt32(eids[unsafe_offset=r] & 0xFFFFFFFF)
-                            out_ring[unsafe_offset=Int(emitted)] = DirtyXformPacket(
-                                v_c0x[lane], 0.0, v_c0z[lane],
-                                0.0, v_sy[lane], 0.0,
-                                v_c2x[lane], 0.0, v_c2z[lane],
-                                v_wx[lane], v_wy[lane], v_wz[lane],
-                                v_wx[lane], v_wy[lane], v_wz[lane], v_rad[lane],
-                                gpu_slot,
-                                unpack_mesh_asset_id(meta),
-                                unpack_material_id(meta),
-                                eid_low,
-                            )
-                            emitted += 1
-                    cleared_bits |= bit
-                    flushed_tiles += 1
-
-                if cleared_bits != 0:
-                    hdr[].dirty_pos.changed_sim_mask &= ~cleared_bits
-                    hdr[].dirty_ch2_render &= ~cleared_bits
-                if ring_full:
-                    out_flushed_tiles = flushed_tiles
-                    return emitted
+            if _pack_slab_dirty_tiles(s_addr, out_ring, ring_capacity, max_gpu_slots, emitted, flushed_tiles):
+                out_flushed_tiles = flushed_tiles
+                return emitted
             if use_arr:
                 s_i += 1
             else:
-                cur = hdr[].next_slab_ptr
+                cur = slab_header(s_addr)[].next_slab_ptr
 
     out_flushed_tiles = flushed_tiles
     return emitted
