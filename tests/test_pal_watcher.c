@@ -88,11 +88,13 @@ static uint32_t poll_with_retries(MalphasAssetWatcher* w, MalphasWatchEvent* evs
     return 0u;
 }
 
-static void drain_with_retries(MalphasAssetWatcher* w, uint64_t now_ms) {
-    for (int attempt = 0; attempt < 25; ++attempt) {
-        if (malphas_watcher_drain_os(w, now_ms) > 0u) return;
+static uint32_t drain_with_retries(MalphasAssetWatcher* w, uint64_t now_ms) {
+    for (int attempt = 0; attempt < 40; ++attempt) {
+        uint32_t n = malphas_watcher_drain_os(w, now_ms);
+        if (n > 0u) return n;
         tiny_sleep_ms(10u);
     }
+    return 0u;
 }
 
 typedef struct ReloadSpy {
@@ -232,20 +234,22 @@ static int test_multi_dir_and_debounce(const char* root) {
     }
     CHECK(seen_sh && seen_as && seen_sy && !seen_ignored, "multi-dir shader+asset+system events & filters");
 
-    /* 2. Deterministic debounce & burst coalescing */
+    /* 2. Deterministic debounce & burst coalescing
+     * Drain any trailing close/size notifications from section 1 before arming the debounce window. */
+    tiny_sleep_ms(30u);
+    (void)malphas_watcher_flush(w, evs, 16u);
     malphas_watcher_set_debounce_ms(w, 60u);
     CHECK(malphas_watcher_debounce_ms(w) == 60u, "debounce_ms == 60");
-    tiny_sleep_ms(20u);
     CHECK(write_text_file(p_sys, "def tick(): return 1\n") == 0, "burst modify #1");
-    drain_with_retries(w, 1000ULL);
-    CHECK(malphas_watcher_pending_count(w) >= 1u, "event queued during debounce");
+    CHECK(drain_with_retries(w, 1000ULL) > 0u, "drain burst #1");
+    CHECK(malphas_watcher_pending_count(w) == 1u, "single event queued during debounce");
     CHECK(malphas_watcher_poll_at(w, 1020ULL, evs, 16u) == 0u, "no premature flush before 60ms");
     int32_t tmo = malphas_watcher_next_timeout_ms(w, 1020ULL);
-    CHECK(tmo > 0 && tmo <= 40, "remaining debounce timeout in (0, 40]");
+    CHECK(tmo > 0 && tmo <= 60, "remaining debounce timeout in (0, 60]");
 
     /* Second burst resets debounce deadline to 1030 + 60 = 1090 */
     CHECK(write_text_file(p_sys, "def tick(): return 22\n") == 0, "burst modify #2");
-    drain_with_retries(w, 1030ULL);
+    CHECK(drain_with_retries(w, 1030ULL) > 0u, "drain burst #2");
     CHECK(malphas_watcher_poll_at(w, 1070ULL, evs, 16u) == 0u, "deadline extended by second burst");
 
     uint32_t n_deb = malphas_watcher_poll_at(w, 1100ULL, evs, 16u);

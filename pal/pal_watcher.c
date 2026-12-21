@@ -382,35 +382,36 @@ uint32_t malphas_watcher_drain_os(MalphasAssetWatcher* w, uint64_t now_ms) {
     uint32_t ingested = 0u;
     for (uint32_t d = 0u; d < w->common.dir_count; ++d) {
         WinWatchDir* wd = &w->dirs[d];
-        if (!wd->pending || !wd->ov.hEvent) continue;
-        DWORD bytes = 0;
-        if (!GetOverlappedResult(wd->handle, &wd->ov, &bytes, FALSE)) continue;
-        CloseHandle(wd->ov.hEvent);
-        wd->ov.hEvent = NULL;
-        wd->pending = 0u;
-        size_t off = 0u;
-        while (bytes >= sizeof(FILE_NOTIFY_INFORMATION) && off < (size_t)bytes) {
-            const FILE_NOTIFY_INFORMATION* fni = (const FILE_NOTIFY_INFORMATION*)(wd->buf + off);
-            char utf8[MALPHAS_WATCH_NAME_MAX];
-            int u8n = WideCharToMultiByte(
-                CP_UTF8, 0, fni->FileName, (int)(fni->FileNameLength / sizeof(WCHAR)),
-                utf8, (int)(sizeof(utf8) - 1u), NULL, NULL
-            );
-            if (u8n > 0) {
-                utf8[u8n] = '\0';
-                uint32_t m = 0u;
-                if (fni->Action == FILE_ACTION_ADDED)            m = MALPHAS_WATCH_CREATED;
-                else if (fni->Action == FILE_ACTION_MODIFIED)    m = MALPHAS_WATCH_MODIFIED;
-                else if (fni->Action == FILE_ACTION_REMOVED)     m = MALPHAS_WATCH_DELETED;
-                else if (fni->Action == FILE_ACTION_RENAMED_OLD_NAME || fni->Action == FILE_ACTION_RENAMED_NEW_NAME) {
-                    m = MALPHAS_WATCH_RENAMED;
+        for (uint32_t iter = 0u; iter < 16u && wd->pending && wd->ov.hEvent; ++iter) {
+            DWORD bytes = 0;
+            if (!GetOverlappedResult(wd->handle, &wd->ov, &bytes, FALSE)) break;
+            CloseHandle(wd->ov.hEvent);
+            wd->ov.hEvent = NULL;
+            wd->pending = 0u;
+            size_t off = 0u;
+            while (bytes >= sizeof(FILE_NOTIFY_INFORMATION) && off < (size_t)bytes) {
+                const FILE_NOTIFY_INFORMATION* fni = (const FILE_NOTIFY_INFORMATION*)(wd->buf + off);
+                char utf8[MALPHAS_WATCH_NAME_MAX];
+                int u8n = WideCharToMultiByte(
+                    CP_UTF8, 0, fni->FileName, (int)(fni->FileNameLength / sizeof(WCHAR)),
+                    utf8, (int)(sizeof(utf8) - 1u), NULL, NULL
+                );
+                if (u8n > 0) {
+                    utf8[u8n] = '\0';
+                    uint32_t m = 0u;
+                    if (fni->Action == FILE_ACTION_ADDED)            m = MALPHAS_WATCH_CREATED;
+                    else if (fni->Action == FILE_ACTION_MODIFIED)    m = MALPHAS_WATCH_MODIFIED;
+                    else if (fni->Action == FILE_ACTION_REMOVED)     m = MALPHAS_WATCH_DELETED;
+                    else if (fni->Action == FILE_ACTION_RENAMED_OLD_NAME || fni->Action == FILE_ACTION_RENAMED_NEW_NAME) {
+                        m = MALPHAS_WATCH_RENAMED;
+                    }
+                    ingested += push_pending_event(&w->common, d, m, utf8, now_ms);
                 }
-                ingested += push_pending_event(&w->common, d, m, utf8, now_ms);
+                if (fni->NextEntryOffset == 0u) break;
+                off += (size_t)fni->NextEntryOffset;
             }
-            if (fni->NextEntryOffset == 0u) break;
-            off += (size_t)fni->NextEntryOffset;
+            win_arm_watch(wd);
         }
-        win_arm_watch(wd);
     }
     return ingested;
 }
