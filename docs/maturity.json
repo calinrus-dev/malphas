@@ -16,7 +16,7 @@
           "label": "ECS & Data Plane",
           "short_lines": ["ECS & Data Plane"],
           "score": 94,
-          "evidence": "Planar SoA slabs, 8-lane SIMD tiles, AccessSpec DAG, prefabs, binary snapshots (1614 MB/s), FNV-64 deterministic ReplayStream",
+          "evidence": "Planar SoA slabs, 8-lane SIMD tiles, AccessSpec DAG, prefabs, binary snapshots (868.2 MB/s), FNV-64 deterministic ReplayStream",
           "next": "External Linux SDK soak and standalone WASM target"
         },
         {

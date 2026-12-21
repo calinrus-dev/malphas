@@ -99,7 +99,7 @@ Evidence-backed engineering maturity across 12 axes tracked in [`docs/maturity.j
 <!-- AUTO:MATURITY_TABLE:START -->
 | Track | Axis | Score | Verified Capabilities | Next Milestone |
 | --- | --- | ---: | --- | --- |
-| **Engine** (86%) | **ECS & Data Plane** | **94%** | Planar SoA slabs, 8-lane SIMD tiles, AccessSpec DAG, prefabs, binary snapshots (1614 MB/s), FNV-64 deterministic ReplayStream | External Linux SDK soak and standalone WASM target |
+| **Engine** (86%) | **ECS & Data Plane** | **94%** | Planar SoA slabs, 8-lane SIMD tiles, AccessSpec DAG, prefabs, binary snapshots (868.2 MB/s), FNV-64 deterministic ReplayStream | External Linux SDK soak and standalone WASM target |
 |  | **Vulkan 1.3 & Sirius GI** | **86%** | Bindless Visibility Buffer, 2-phase Hi-Z culling, 1M-entity GPU Swarm & voxel hooks, ReSTIR/SDF clipmap + HW RT, Lavapipe visual CI | Finer SDF proxy fidelity on thin occluders and opacity micromaps |
 |  | **Physics & Dynamics** | **82%** | SoA rigid-body solver, 3D rotational dynamics, exact OBB/capsule/sphere casts & overlaps, fixed/distance/hinge joints, full-capsule character controller | Continuous collision detection (CCD) and convex-hull decomposition |
 |  | **Animation & Audio** | **80%** | Skeleton/IBM hierarchy, SIMD skinning, state machine with loop/exit-time & blending, 2-bone IK; Phoenix FOA/HRTF spatial audio, modal synth & FDTD | Timeline clip cue authoring and ragdoll/cloth pose blending |
@@ -121,9 +121,9 @@ Every number below comes from reproducible harnesses with checksum verification 
 
 | Workload | Hardware & Scope | Verified Result | Source |
 | --- | --- | --- | --- |
-| **Planar ECS (22 shared cases)** | i7-12700H · Linux x86-64 · 18 rounds · Mojo 1.2.0 baseline (`dbb9f97`) | Lower median on **17/22** vs Flecs v4.2.0 & **22/22** vs Bevy ECS 0.20.1 (`06_sparse_changed`: **50.29×** / **33.54×**; `13_mn_relations`: **40.63×** vs Flecs; `24_ecs_to_gpu_mirror_100k`: **30.50 µs**) | [`bench/RESULTS.md`](bench/RESULTS.md) |
-| **ECS Snapshot Roundtrip (50k)** | i7-12700H · native Malphas binary snapshot | **1,115.29 µs** (**1,614.0 MB/s** verified roundtrip) | [`bench/RESULTS.md`](bench/RESULTS.md) |
-| **GPU Swarm + 4K VisBuffer + RT** | RTX 3070 Ti Laptop · `3840×2160` headless · `showcase.mpak` | **100k** entities: **20.40 ms** GPU (**82.9 µs** step, **1.21B steps/s**) · **1M** entities: **41.30 ms** GPU (**601.1 µs** step, **1.66B steps/s**, 989,268 Hi-Z culled, bit-31 GPU pick verified) | [`bench/GPU_RESULTS.md`](bench/GPU_RESULTS.md) |
+| **Planar ECS (22 shared cases)** | i7-12700H · Linux x86-64 · 18 rounds · Mojo 1.3.0 (`421b1046` at `b06d7c6`) | Lower median on **17/22** vs Flecs v4.2.0 & **22/22** vs Bevy ECS 0.20.1 (`06_sparse_changed`: **58.39×** / **43.81×**; `13_mn_relations`: **41.87×** vs Flecs; `24_ecs_to_gpu_mirror_100k`: **61.91 µs**) | [`bench/RESULTS.md`](bench/RESULTS.md) |
+| **ECS Snapshot Roundtrip (50k)** | i7-12700H · Mojo 1.3.0 (`b06d7c6`) · native binary snapshot | **2,073.35 µs** (**868.2 MB/s** verified roundtrip) · SIMD skinning (`2k` rigs): **3.67×** vs Flecs / **4.18×** vs Bevy | [`bench/RESULTS.md`](bench/RESULTS.md) |
+| **GPU Swarm + 4K VisBuffer + RT** | RTX 3070 Ti Laptop · `3840×2160` headless · `b06d7c6` *(desktop ~75% SM contention)* | **100k** entities: **57.05 ms** GPU (**4.97 MiB** swarm, 98,921 culled) · **1M** entities: **126.52 ms** GPU (**49.71 MiB** swarm, **787.35 MiB** TLSF, 989,551 culled, bit-31 pick verified; see contention note) | [`bench/GPU_RESULTS.md`](bench/GPU_RESULTS.md) |
 | **Bistro Exterior (`2.83M` tris)** | RTX 3070 Ti Laptop · `1920×1080` · 132 PBR materials, MASK/BLEND/transmission | **8.65–10.92 ms** (SDF) · **15.38–19.06 ms** (HW RT) across 3 cameras | [`bench/BISTRO_RESULTS.md`](bench/BISTRO_RESULTS.md) |
 | **Intel Sponza 2022 (`3.75M` tris)** | RTX 3070 Ti Laptop · `1920×1080` · 28 materials, Vose lights | **7.33–8.20 ms** (SDF) · **8.49–11.22 ms** (HW RT) across 3 cameras | [`bench/SPONZA2022_RESULTS.md`](bench/SPONZA2022_RESULTS.md) |
 
