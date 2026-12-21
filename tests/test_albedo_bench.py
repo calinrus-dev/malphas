@@ -42,7 +42,7 @@ export __extern_cpp uint visible_slot(SiriusGlobalsGPU* scene, GpuInstanceMeta* 
 export __extern_cpp float tint(SiriusGlobalsGPU* scene, uint id) {
     GpuMaterial32 mat = (GpuMaterial32)0;
     mat.albedo = float3(0.5f);
-    apply_surface(instance_surface(scene, id), mat);
+    apply_surface(load_surface(scene, id), mat);
     return mat.albedo.x;
 }
 export __extern_cpp uint authored_flags(SiriusGlobalsGPU* scene, uint id) {
@@ -50,7 +50,7 @@ export __extern_cpp uint authored_flags(SiriusGlobalsGPU* scene, uint id) {
 }
 export __extern_cpp float surface_value(SiriusGlobalsGPU* scene, uint id, uint prop) {
     GpuMaterial32 mat = (GpuMaterial32)0;
-    InstanceSurface* s = instance_surface(scene, id);
+    SurfaceOverride s = load_surface(scene, id);
     apply_surface(s, mat);
     if (prop == 0) return mat.roughness;
     if (prop == 1) return mat.metallic;
