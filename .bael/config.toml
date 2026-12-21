@@ -1,0 +1,82 @@
+line_threshold = 500
+
+[[presets]]
+name = "ai-brief"
+description = "Compact AI onboarding pack (docs + ABI + player entrypoints, <= 24k)"
+paths = ["README.md", "AGENTS.md", "docs/ROADMAP.md", "pal/malphas_abi.h", "runtime/abi/", "runtime/player/"]
+roles = ["code", "doc"]
+mode = "skeleton"
+budget = 24000
+include_toc = true
+
+[[presets]]
+name = "engine-core"
+description = "Engine core skeleton without workbench, deps, tests, or bench (<= 120k)"
+paths = ["packages/", "modules/", "runtime/abi/", "runtime/player/", "sdk/", "shaders/"]
+roles = ["code", "shader"]
+mode = "skeleton"
+budget = 120000
+include_toc = true
+
+[[presets]]
+name = "workbench"
+description = "Malphas Workbench UI/editor runtime (skeleton, <= 32k)"
+paths = ["runtime/workbench/"]
+roles = ["code"]
+mode = "skeleton"
+budget = 32000
+include_toc = true
+
+[[presets]]
+name = "core-packages"
+description = "Standalone Mojo core packages (skeleton)"
+paths = ["packages/"]
+roles = ["code"]
+mode = "skeleton"
+budget = 24000
+include_toc = true
+
+[[presets]]
+name = "runtime-modules"
+description = "Engine modules and runtime layers (skeleton)"
+paths = ["modules/", "runtime/"]
+roles = ["code"]
+mode = "skeleton"
+budget = 24000
+include_toc = true
+
+[[presets]]
+name = "pal-vulkan"
+description = "C11 platform abstraction layer and Vulkan 1.3 renderer (skeleton)"
+paths = ["pal/"]
+roles = ["code"]
+mode = "skeleton"
+budget = 24000
+include_toc = true
+
+[[presets]]
+name = "shaders"
+description = "Slang GPU shaders (skeleton)"
+paths = ["shaders/"]
+roles = ["shader"]
+mode = "skeleton"
+budget = 16000
+include_toc = true
+
+[[presets]]
+name = "abi-boundary"
+description = "Host C11 ABI header and Mojo ABI mirror (full)"
+paths = ["pal/malphas_abi.h", "runtime/abi/"]
+roles = ["code"]
+mode = "full"
+budget = 16000
+include_toc = true
+
+[[presets]]
+name = "docs"
+description = "Repository documentation and guidelines (full)"
+paths = ["README.md", "AGENTS.md", "CONTRIBUTING.md", "docs/"]
+roles = ["doc"]
+mode = "full"
+budget = 20000
+include_toc = true

@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from package_dist import ENGINE_VERSION, _assert_zero_editor_symbols, _make_executable, _sha256_file  # noqa: E402
+from package_common import ENGINE_VERSION, _assert_zero_editor_symbols, _make_executable, _sha256_file  # noqa: E402
 from project_editor import build as build_project_systems  # noqa: E402
 
 

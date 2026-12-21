@@ -178,6 +178,7 @@ def compile_and_run_c_gates() -> bool:
                 str(ROOT / "pal" / "vk_bootstrap.c"),
                 str(stolas_pal / "stolas_vk_alloc.c"),
                 str(ROOT / "pal" / "vk_graph.c"),
+                str(ROOT / "pal" / "vk_hiz.c"),
                 str(ROOT / "pal" / "vk_device.c"),
                 str(ROOT / "pal" / "vk_swapchain.c"),
                 str(ROOT / "pal" / "vk_win32.c"),
@@ -194,6 +195,7 @@ def compile_and_run_c_gates() -> bool:
                 str(ROOT / "pal" / "vk_swarm.c"),
                 str(ROOT / "pal" / "vk_pipelines.c"),
                 str(ROOT / "pal" / "vk_renderer.c"),
+                str(ROOT / "pal" / "vk_frame_passes.c"),
                 "user32.lib",
                 f"/Fe:{exe_pal}",
                 f"/Fo:{build_dir}\\",
@@ -315,6 +317,7 @@ def compile_and_run_c_gates() -> bool:
             f'"{ROOT / "pal" / "vk_bootstrap.c"}" '
             f'"{stolas_pal / "stolas_vk_alloc.c"}" '
             f'"{ROOT / "pal" / "vk_graph.c"}" '
+            f'"{ROOT / "pal" / "vk_hiz.c"}" '
             f'"{ROOT / "pal" / "vk_device.c"}" '
             f'"{ROOT / "pal" / "vk_swapchain.c"}" '
             f'"{ROOT / "pal" / "vk_win32.c"}" '
@@ -330,7 +333,8 @@ def compile_and_run_c_gates() -> bool:
             f'"{ROOT / "pal" / "vk_taa_post.c"}" '
             f'"{ROOT / "pal" / "vk_swarm.c"}" '
             f'"{ROOT / "pal" / "vk_pipelines.c"}" '
-            f'"{ROOT / "pal" / "vk_renderer.c"}" user32.lib '
+            f'"{ROOT / "pal" / "vk_renderer.c"}" '
+            f'"{ROOT / "pal" / "vk_frame_passes.c"}" user32.lib '
             f'/Fe:"{exe_pal}" /Fo:"{build_dir}\\\\" || exit /b 1\r\n'
             f'cl /nologo /std:c11 /W4 /WX /O2 /DMALPHAS_RG_STANDALONE /D_CRT_SECURE_NO_WARNINGS '
             f'/I"{ROOT / "pal"}" /I"{stolas_pal}" '
@@ -432,6 +436,7 @@ def compile_and_run_c_gates() -> bool:
                 str(ROOT / "pal" / "vk_bootstrap.c"),
                 str(stolas_pal / "stolas_vk_alloc.c"),
                 str(ROOT / "pal" / "vk_graph.c"),
+                str(ROOT / "pal" / "vk_hiz.c"),
                 str(ROOT / "pal" / "vk_device.c"),
                 str(ROOT / "pal" / "vk_swapchain.c"),
                 str(ROOT / "pal" / "vk_win32.c"),
@@ -448,6 +453,7 @@ def compile_and_run_c_gates() -> bool:
                 str(ROOT / "pal" / "vk_swarm.c"),
                 str(ROOT / "pal" / "vk_pipelines.c"),
                 str(ROOT / "pal" / "vk_renderer.c"),
+                str(ROOT / "pal" / "vk_frame_passes.c"),
                 *darwin_pal_objs,
                 *darwin_link_flags,
                 *extra_libs,

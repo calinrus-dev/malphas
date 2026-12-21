@@ -37,6 +37,7 @@ ANDROID_C_SOURCES = (
     PHOENIX_PAL / "phx_vk_fdtd.c",
     ROOT / "pal" / "vk_bootstrap.c",
     ROOT / "pal" / "vk_graph.c",
+    ROOT / "pal" / "vk_hiz.c",
     ROOT / "pal" / "vk_device.c",
     ROOT / "pal" / "vk_swapchain.c",
     ROOT / "pal" / "vk_surfaces.c",
@@ -52,6 +53,7 @@ ANDROID_C_SOURCES = (
     ROOT / "pal" / "vk_swarm.c",
     ROOT / "pal" / "vk_pipelines.c",
     ROOT / "pal" / "vk_renderer.c",
+    ROOT / "pal" / "vk_frame_passes.c",
 )
 
 

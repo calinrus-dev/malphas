@@ -32,7 +32,7 @@ from malphas_baker import (  # noqa: E402
     fnv1a_64,
     write_mpak,
 )
-from package_dist import (  # noqa: E402
+from package_common import (  # noqa: E402
     ENGINE_VERSION,
     _assert_zero_editor_symbols,
     _capture,

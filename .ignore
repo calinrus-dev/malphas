@@ -1,0 +1,13 @@
+# Duplicate nested submodule copy of deps/stolas (identical commit)
+deps/phoenix/deps/stolas/
+
+# Vendored third-party SDK headers & generated SPIR-V hex arrays
+deps/phoenix/pal/third_party/
+deps/phoenix/pal/phx_vk_spv.h
+
+# Lockfiles & generated benchmark baselines
+pixi.lock
+deps/phoenix/pixi.lock
+deps/stolas/pixi.lock
+bench/bevy/Cargo.lock
+bench/baseline_*.json

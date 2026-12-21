@@ -22,6 +22,7 @@ set(MALPHAS_ANDROID_SOURCES
     "${PHOENIX_PAL}/phx_vk_fdtd.c"
     "${MALPHAS_ROOT}/pal/vk_bootstrap.c"
     "${MALPHAS_ROOT}/pal/vk_graph.c"
+    "${MALPHAS_ROOT}/pal/vk_hiz.c"
     "${MALPHAS_ROOT}/pal/vk_device.c"
     "${MALPHAS_ROOT}/pal/vk_swapchain.c"
     "${MALPHAS_ROOT}/pal/vk_surfaces.c"
@@ -37,6 +38,7 @@ set(MALPHAS_ANDROID_SOURCES
     "${MALPHAS_ROOT}/pal/vk_swarm.c"
     "${MALPHAS_ROOT}/pal/vk_pipelines.c"
     "${MALPHAS_ROOT}/pal/vk_renderer.c"
+    "${MALPHAS_ROOT}/pal/vk_frame_passes.c"
 )
 
 add_library(malphas_android_pal SHARED ${MALPHAS_ANDROID_SOURCES})

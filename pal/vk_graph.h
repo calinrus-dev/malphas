@@ -189,7 +189,7 @@ uint32_t malphas_rg_add_pass(MalphasRgPlan* plan, const char* name, uint32_t kin
 int32_t  malphas_rg_pass_use(MalphasRgPlan* plan, uint32_t pass_id, uint32_t resource_id, uint32_t usage);
 int32_t  malphas_rg_compile(MalphasRgPlan* plan);
 
-/* Renderer integration helpers (implemented in pal/vk_graph.c) */
+/* Renderer integration (implemented in pal/vk_graph.c and pal/vk_hiz.c) */
 struct MalphasVkRenderer;
 int32_t  malphas_vk_bindless_init(struct MalphasVkRenderer* r);
 void     malphas_vk_bindless_destroy(struct MalphasVkRenderer* r);

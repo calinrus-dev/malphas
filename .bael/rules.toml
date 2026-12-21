@@ -1,0 +1,55 @@
+warn_file_lines = 500
+max_file_lines = 800
+max_function_lines = 120
+check_cycles = true
+check_todos = true
+
+[[layer_rules]]
+from = "packages/**"
+forbid_to = "modules/**"
+reason = "Standalone packages must remain isolated from engine modules"
+
+[[layer_rules]]
+from = "packages/**"
+forbid_to = "runtime/**"
+reason = "Standalone packages must remain isolated from runtime and ABI"
+
+[[layer_rules]]
+from = "packages/**"
+forbid_to = "pal/**"
+reason = "Standalone packages must not depend on C11 PAL"
+
+[[layer_rules]]
+from = "modules/**"
+forbid_to = "runtime/player/**"
+reason = "Engine modules must not depend on player runtime entrypoints"
+
+[[layer_rules]]
+from = "modules/**"
+forbid_to = "runtime/workbench/**"
+reason = "Engine modules must stay isolated from Malphas Workbench"
+
+[[layer_rules]]
+from = "runtime/abi/**"
+forbid_to = "packages/**"
+reason = "ABI mirror must remain dependency-free"
+
+[[layer_rules]]
+from = "runtime/abi/**"
+forbid_to = "modules/**"
+reason = "ABI mirror must remain dependency-free"
+
+[[layer_rules]]
+from = "runtime/abi/**"
+forbid_to = "runtime/player/**"
+reason = "ABI mirror must remain dependency-free"
+
+[[layer_rules]]
+from = "runtime/abi/**"
+forbid_to = "runtime/workbench/**"
+reason = "ABI mirror must remain dependency-free"
+
+[[layer_rules]]
+from = "runtime/player/**"
+forbid_to = "runtime/workbench/**"
+reason = "Standalone player builds must contain zero workbench bytes"

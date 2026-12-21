@@ -545,4 +545,49 @@ void     malphas_vk_begin_surfaces(MalphasVkRenderer* r, uint32_t fi);
 uint32_t malphas_vk_surface_flags(const MalphasVkRenderer* r, uint32_t fi);
 void     malphas_vk_fill_dirty_packet(DirtyXformPacket* pkt, float tx, float ty, float tz, float sx, float sy, float sz, float yaw_rad, uint32_t gpu_slot, uint32_t entity_id);
 int32_t  malphas_vk_write_ppm(const char* path, const uint8_t* px, uint32_t w, uint32_t h, int32_t fmt);
+typedef struct MalphasVkFramePasses {
+    uint32_t post_ready;
+    uint32_t spec_ready;
+    uint32_t taa_ready;
+    uint32_t p_scatter;
+    uint32_t p_swarm;
+    uint32_t p_tlas;
+    uint32_t p_cull1;
+    uint32_t p_vis1;
+    uint32_t p_hiz1;
+    uint32_t p_cull2;
+    uint32_t p_vis2;
+    uint32_t p_hiz2;
+    uint32_t p_motion;
+    uint32_t p_halfgb;
+    uint32_t p_sir_inv;
+    uint32_t p_sir_upd;
+    uint32_t p_shadow_ao;
+    uint32_t p_specular;
+    uint32_t p_resolve;
+    uint32_t p_vol;
+    uint32_t p_taa;
+    uint32_t p_bloom;
+    uint32_t p_exp;
+    uint32_t p_tonemap;
+    uint32_t p_present;
+} MalphasVkFramePasses;
+
+void malphas_vk_build_frame_graph(
+    MalphasVkRenderer* r, uint32_t img_idx, uint32_t has_capture, MalphasVkFramePasses* out
+);
+void malphas_vk_record_geometry_passes(
+    MalphasVkRenderer* r, VkCommandBuffer cb, uint32_t fi, const MalphasFrameState* frame,
+    const FramePushConstants128GPU* pc, const MalphasVkFramePasses* fp,
+    uint32_t dirty_count, uint32_t draw_instances, uint32_t ray_slots, uint32_t inst_cap,
+    uint32_t vp_x, uint32_t vp_y, uint32_t vp_w, uint32_t vp_h
+);
+void malphas_vk_record_shading_and_ui_passes(
+    MalphasVkRenderer* r, VkCommandBuffer cb, uint32_t fi, uint32_t img_idx,
+    const MalphasFrameState* frame, const GpuLightEnvHeader32* env,
+    const FramePushConstants128GPU* pc, const MalphasVkFramePasses* fp,
+    uint32_t dirty_count, uint32_t ray_slots, uint32_t vp_x, uint32_t vp_y, uint32_t vp_w, uint32_t vp_h,
+    VkBuffer capture_buf
+);
+
 #endif /* MALPHAS_VK_INTERNAL_H */
