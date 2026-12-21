@@ -1,5 +1,29 @@
 """Shared freestanding project & simulation runtime used identically by Workbench Play and Player."""
 
+from .gameplay import (
+    GAMEPLAY_ACTION_JUMP,
+    GAMEPLAY_ACTION_SPRINT,
+    GAMEPLAY_TRIGGER_TAG_SHIFT,
+    GameplayStepReport,
+    GameplayTriggerKind,
+    LocomotionState,
+    SanctumDemoArena,
+    ThirdPersonCameraRig,
+    ThirdPersonConfig,
+    ThirdPersonController,
+    ThirdPersonInput,
+    controller_emit_audio,
+    encode_trigger_entity_tag,
+    gameplay_trigger_from_u32,
+    gameplay_trigger_to_u32,
+    locomotion_state_to_u32,
+    make_third_person_input_map,
+    sanctum_demo_destroy,
+    sanctum_demo_init,
+    sanctum_demo_state_hash,
+    sanctum_demo_step,
+    third_person_input_from_map,
+)
 from .project_runtime import (
     ProjectIo,
     ProjectManifest,
