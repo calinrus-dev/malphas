@@ -9,7 +9,8 @@ Install Mesa's Vulkan software driver on Debian/Ubuntu to reproduce the CI envir
 ```bash
 sudo apt-get update
 sudo apt-get install -y mesa-vulkan-drivers vulkan-tools
-VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json vulkaninfo --summary
+LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json /etc/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n 1)"
+VK_ICD_FILENAMES="$LVP_ICD" vulkaninfo --summary
 ```
 
 Build the POSIX PAL host, SPIR-V shaders, Player core, and showcase archive:
@@ -27,7 +28,8 @@ Run `pal_posix` in headless mode against either your hardware GPU or Lavapipe (`
 
 ```bash
 mkdir -p build/visual-local
-VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json MALPHAS_DISABLE_RT=1 \
+LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json /etc/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n 1)"
+VK_ICD_FILENAMES="$LVP_ICD" MALPHAS_DISABLE_RT=1 \
   ./build/verify/pal_posix \
   --core build/host-player/libmalphas_core.so \
   --shaders build/shaders \
@@ -79,6 +81,6 @@ Run the full unit and live headless suite locally:
 python3 -m unittest -v tests/test_visual_regression.py
 ```
 
-Live Vulkan tests execute automatically when `build/verify/pal_posix`, `build/host-player/libmalphas_core.so`, `build/shaders/`, and `build/assets/showcase.mpak` are present, and also run explicitly against Lavapipe whenever `/usr/share/vulkan/icd.d/lvp_icd*.json` is installed.
+Live Vulkan tests execute automatically when `build/verify/pal_posix`, `build/host-player/libmalphas_core.so`, `build/shaders/`, and `build/assets/showcase.mpak` are present, and also run explicitly against Lavapipe whenever an `lvp_icd*.json` manifest is installed under `/usr/share/vulkan/icd.d/` or `/etc/vulkan/icd.d/`.
 
 The dedicated workflow [`.github/workflows/visual-ci.yml`](../.github/workflows/visual-ci.yml) triggers on `workflow_dispatch` and pull requests touching `pal/**`, `shaders/**`, `modules/renderer/**`, `scripts/visual_diff.py`, or `tests/test_visual_regression.py`. Every run uploads both raw PPM frames and PNG previews (including the amplified diff heatmap) as the `lavapipe-visual-frames` workflow artifact.

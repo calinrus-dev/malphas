@@ -52,11 +52,13 @@ def _run_cli(*cli_args: str) -> subprocess.CompletedProcess[str]:
 
 
 def _find_lavapipe_icd() -> Path | None:
-    icd_dir = Path("/usr/share/vulkan/icd.d")
-    if not icd_dir.is_dir():
-        return None
-    matches = sorted(icd_dir.glob("lvp_icd*.json"))
-    return matches[0] if matches else None
+    for icd_dir in (Path("/usr/share/vulkan/icd.d"), Path("/etc/vulkan/icd.d")):
+        if not icd_dir.is_dir():
+            continue
+        matches = sorted(icd_dir.glob("lvp_icd*.json"))
+        if matches:
+            return matches[0]
+    return None
 
 
 def _live_render_assets() -> tuple[Path, Path, Path, Path] | None:
