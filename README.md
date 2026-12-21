@@ -7,13 +7,13 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.1.0-58a6ff?style=flat-square" alt="Release v0.1.0" /></a>
-  <a href="docs/MOJO_1_3_MIGRATION.md"><img src="https://img.shields.io/badge/Mojo-1.3.0-f97316?style=flat-square" alt="Mojo 1.3.0" /></a>
-  <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/Vulkan-1.3-dc2626?style=flat-square" alt="Vulkan 1.3" /></a>
-  <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/PAL-C11_Freestanding-64748b?style=flat-square" alt="C11 PAL" /></a>
-  <a href="#standalone-mojo-libraries--sdk"><img src="https://img.shields.io/badge/packages-10_Standalone-a371f7?style=flat-square" alt="10 Standalone Packages" /></a>
-  <a href="https://github.com/calinrus-dev/malphas-engine/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-7%2F7_Gates-2ea043?style=flat-square" alt="CI 7/7" /></a>
-  <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT_%2F_Apache--2.0-3b82f6?style=flat-square" alt="Dual MIT / Apache-2.0" /></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.1.0-10b981?style=flat-square&labelColor=0b0e13" alt="Release v0.1.0" /></a>
+  <a href="docs/MOJO_1_3_MIGRATION.md"><img src="https://img.shields.io/badge/Mojo-1.3.0-f59e0b?style=flat-square&labelColor=0b0e13" alt="Mojo 1.3.0" /></a>
+  <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/Vulkan-1.3-0ea5e9?style=flat-square&labelColor=0b0e13" alt="Vulkan 1.3" /></a>
+  <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/PAL-C11_Freestanding-334155?style=flat-square&labelColor=0b0e13" alt="C11 PAL" /></a>
+  <a href="#standalone-mojo-libraries--sdk"><img src="https://img.shields.io/badge/packages-10_Standalone-10b981?style=flat-square&labelColor=0b0e13" alt="10 Standalone Packages" /></a>
+  <a href="https://github.com/calinrus-dev/malphas-engine/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-7%2F7_Gates-10b981?style=flat-square&labelColor=0b0e13" alt="CI 7/7" /></a>
+  <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT_%2F_Apache--2.0-475569?style=flat-square&labelColor=0b0e13" alt="Dual MIT / Apache-2.0" /></a>
 </p>
 
 <p align="center">
@@ -44,6 +44,11 @@
 <p align="center">
   <sub><em>Vulkan 1.3 captures on RTX 3070 Ti — Malphas Workbench, <a href="bench/BISTRO_RESULTS.md">Bistro Exterior</a>, and <a href="bench/SPONZA2022_RESULTS.md">Sponza 2022</a>. See also the <a href="bench/ZERODAY_RESULTS.md">emissive stress test</a> and <a href="docs/ROADMAP.md#sdf-coverage-limits">SDF coverage limits</a>.</em></sub>
 </p>
+
+| **Planar ECS** | **Vulkan 1.3 &amp; Sirius GI** | **Physics &amp; Standalone SDK** | **Platforms &amp; CI** |
+| :---: | :---: | :---: | :---: |
+| **17/22** vs Flecs · **22/22** vs Bevy | **1M** GPU Swarm · **4K** VisBuffer | **6-DOF** Physics · **10** Standalone Packages | **4** Platforms · **7/7** CI Gates |
+| <sub>868.2 MB/s snapshots · 61.91 µs GPU mirror</sub> | <sub>Bindless Hi-Z · ReSTIR/SDF + HW RT</sub> | <sub>C11 / Python / Rust zero-copy SDK</sub> | <sub>Linux · Win64 · macOS ARM64 · Android</sub> |
 
 ---
 
@@ -96,6 +101,9 @@ Evidence-backed engineering maturity across 12 axes tracked in [`docs/maturity.j
 </p>
 <!-- AUTO:RADAR_CHARTS:END -->
 
+<details>
+<summary><strong>Explore full 12-axis evidence &amp; next milestones</strong></summary>
+
 <!-- AUTO:MATURITY_TABLE:START -->
 | Track | Axis | Score | Verified Capabilities | Next Milestone |
 | --- | --- | ---: | --- | --- |
@@ -112,6 +120,8 @@ Evidence-backed engineering maturity across 12 axes tracked in [`docs/maturity.j
 |  | **Profiler & AI IPC** | **84%** | Per-subsystem memory HUD (TLSF VRAM + ECS/Physics/Audio), JSON trace comparator, bilingual command bus & malphas-ctl IPC | Native MCP server with reduced-res viewport capture and session isolation |
 |  | **UX, Setup & Hot-Reload** | **84%** | Welcome banner, filterable console, F5/F/Ctrl+K shortcuts, project templates, native C11 multi-dir AssetWatcher hot-reload | Windows zero-Python ProjectIo hot-reload wiring and dock layout persistence |
 <!-- AUTO:MATURITY_TABLE:END -->
+
+</details>
 
 ---
 
