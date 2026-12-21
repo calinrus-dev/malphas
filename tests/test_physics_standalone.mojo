@@ -5,7 +5,8 @@ from std.memory import OpaquePointer
 from std.ffi import external_call
 from std.math import atan2, sqrt
 from std.testing import assert_almost_equal, assert_equal, assert_false, assert_true, TestSuite
-from math.vec import Vec3f
+from math.vec import HALF_PI, QUARTER_PI, Vec3f
+from math.xform import Quat
 from physics import (
     INVALID_BODY,
     BodyDesc,
@@ -14,11 +15,15 @@ from physics import (
     JOINT_HINGE,
     PHYS_EVENT_COLLISION,
     PHYS_EVENT_TRIGGER,
+    SHAPE_BOX,
+    SHAPE_CAPSULE,
     SHAPE_PLANE,
+    SHAPE_SPHERE,
     BodyKind,
     ShapeKind,
     body_kind_from_u32,
     body_kind_to_u32,
+    compute_local_inv_inertia,
     shape_kind_from_u32,
     shape_kind_to_u32,
     PhysicsFixedStepper,
@@ -26,9 +31,13 @@ from physics import (
     PhysicsWorld,
     TriMeshTriangle,
     body_handle_index,
+    physics_apply_angular_impulse,
     physics_apply_impulse,
+    physics_apply_impulse_at_point,
     physics_collect_events,
     physics_despawn_body,
+    physics_get_angular_velocity,
+    physics_get_orientation,
     physics_get_position,
     physics_get_velocity,
     physics_is_alive,
@@ -38,6 +47,8 @@ from physics import (
     physics_joint_bank_init,
     physics_overlap_sphere,
     physics_raycast,
+    physics_set_angular_velocity,
+    physics_set_orientation,
     physics_set_position,
     physics_set_trigger,
     physics_set_velocity,
@@ -57,6 +68,7 @@ from physics import (
     physics_world_init,
     verify_constraint_layouts,
     verify_physics_layouts,
+    world_inv_inertia_mul,
 )
 
 
@@ -656,6 +668,235 @@ def test_hinge_joint_explicit_axis_vs_fixed() raises:
     assert_almost_equal(p3.z, Float32(0.0), atol=0.01)
     physics_joint_bank_destroy(b3, _test_free)
     physics_world_destroy(w3, _test_free)
+
+
+def test_analytical_inertia_and_offcenter_impulse() raises:
+    # 1. Analytical local inverse inertia tensors
+    var inv_sph = compute_local_inv_inertia(SHAPE_SPHERE, 0.5, 0.5, 0.5, 2.0)
+    assert_almost_equal(inv_sph.x, Float32(5.0), atol=1e-4)
+    assert_almost_equal(inv_sph.y, Float32(5.0), atol=1e-4)
+    assert_almost_equal(inv_sph.z, Float32(5.0), atol=1e-4)
+
+    var inv_box = compute_local_inv_inertia(SHAPE_BOX, 1.0, 0.5, 0.25, 3.0)
+    assert_almost_equal(inv_box.x, Float32(3.2), atol=1e-4)
+    assert_almost_equal(inv_box.y, Float32(1.0 / 1.0625), atol=1e-4)
+    assert_almost_equal(inv_box.z, Float32(0.8), atol=1e-4)
+
+    var inv_cap0 = compute_local_inv_inertia(SHAPE_CAPSULE, 0.5, 0.0, 0.5, 2.0)
+    assert_almost_equal(inv_cap0.x, Float32(5.0), atol=1e-3)
+    assert_almost_equal(inv_cap0.y, Float32(5.0), atol=1e-3)
+    var inv_cap = compute_local_inv_inertia(SHAPE_CAPSULE, 0.5, 1.0, 0.5, 2.0)
+    assert_almost_equal(inv_cap.x, inv_cap.z, atol=1e-5)
+    assert_true(inv_cap.y > inv_cap.x)
+
+    var inv_stat = compute_local_inv_inertia(SHAPE_BOX, 1.0, 1.0, 1.0, 0.0)
+    assert_almost_equal(inv_stat.x, Float32(0.0), atol=1e-6)
+    assert_almost_equal(inv_stat.y, Float32(0.0), atol=1e-6)
+    assert_almost_equal(inv_stat.z, Float32(0.0), atol=1e-6)
+
+    # World inverse inertia tensor rotation (90 deg Z maps local X -> world Y, local Y -> world -X)
+    var q90z = Quat.from_axis_angle(Vec3f(0.0, 0.0, 1.0), HALF_PI)
+    var w_tx = world_inv_inertia_mul(q90z, inv_box, Vec3f(1.0, 0.0, 0.0))
+    var w_ty = world_inv_inertia_mul(q90z, inv_box, Vec3f(0.0, 1.0, 0.0))
+    assert_almost_equal(w_tx.x, inv_box.y, atol=1e-4)
+    assert_almost_equal(w_ty.y, inv_box.x, atol=1e-4)
+
+    # 2. Off-center impulse imparts both linear and angular velocity and rotates quaternion
+    var w = PhysicsWorld.empty()
+    assert_equal(physics_world_init(w, _test_alloc, 16, 2.0), Int32(0))
+    w.gravity_y = Float32(0.0)
+    var box = physics_spawn_body(w, BodyDesc.dynamic_box(Vec3f(0.0, 5.0, 0.0), Vec3f(1.0, 0.5, 0.5), 2.0))
+    physics_apply_impulse_at_point(w, box, Vec3f(0.0, 2.0, 0.0), Vec3f(1.0, 5.0, 0.0))
+    var lin_v = physics_get_velocity(w, box)
+    var ang_v = physics_get_angular_velocity(w, box)
+    var exp_iz = compute_local_inv_inertia(SHAPE_BOX, 1.0, 0.5, 0.5, 2.0).z
+    assert_almost_equal(lin_v.y, Float32(1.0), atol=1e-4)
+    assert_almost_equal(ang_v.z, Float32(2.0) * exp_iz, atol=1e-4)
+
+    for _ in range(30):
+        physics_step(w, Float32(1.0 / 60.0))
+    var q_after = physics_get_orientation(w, box)
+    var x_axis = q_after.rotate_vec3(Vec3f(1.0, 0.0, 0.0))
+    assert_true(q_after.z > Float32(0.2))
+    assert_true(x_axis.y > Float32(0.4))
+    assert_almost_equal(q_after.dot(q_after), Float32(1.0), atol=1e-4)
+
+    physics_apply_angular_impulse(w, box, Vec3f(0.0, 0.0, -2.0))
+    assert_true(physics_get_angular_velocity(w, box).z < ang_v.z)
+    physics_set_angular_velocity(w, box, Vec3f(0.0, 3.0, 0.0))
+    assert_almost_equal(physics_get_angular_velocity(w, box).y, Float32(3.0), atol=1e-5)
+    physics_world_destroy(w, _test_free)
+
+
+def test_tilted_box_tips_flat_and_rolling_sphere() raises:
+    # 1. Tilted dynamic box dropped onto floor tips over, settles flat, and sleeps cleanly
+    var w = PhysicsWorld.empty()
+    assert_equal(physics_world_init(w, _test_alloc, 32, 2.0), Int32(0))
+    _ = physics_spawn_body(w, BodyDesc.static_plane(Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 1.0, 0.0), 0.0, 0.8))
+    var box = physics_spawn_body(w, BodyDesc.dynamic_box(Vec3f(0.0, 0.8, 0.0), Vec3f(0.5, 0.25, 0.5), 2.0, 0.0, 0.7))
+    physics_set_orientation(w, box, Quat.from_axis_angle(Vec3f(0.0, 0.0, 1.0), Float32(0.42)))
+
+    for _ in range(300):
+        physics_step(w, Float32(1.0 / 60.0))
+
+    var p_box = physics_get_position(w, box)
+    var q_box = physics_get_orientation(w, box)
+    var up = q_box.rotate_vec3(Vec3f(0.0, 1.0, 0.0))
+    assert_almost_equal(p_box.y, Float32(0.25), atol=0.04)
+    assert_true(abs(up.y) > Float32(0.995))
+    assert_true(abs(q_box.w) > Float32(0.995))
+    assert_true(physics_is_sleeping(w, box))
+    physics_world_destroy(w, _test_free)
+
+    # 2. Sphere sliding on high-friction floor acquires rolling angular velocity wz ~= -vx / r
+    var w2 = PhysicsWorld.empty()
+    assert_equal(physics_world_init(w2, _test_alloc, 32, 2.0), Int32(0))
+    _ = physics_spawn_body(w2, BodyDesc.static_plane(Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 1.0, 0.0), 0.0, 0.85))
+    var r = Float32(0.5)
+    var sdesc = BodyDesc.dynamic_sphere(Vec3f(0.0, r, 0.0), r, 1.0, 0.0, 0.85)
+    sdesc.vel = Vec3f(4.0, 0.0, 0.0)
+    sdesc.linear_damping = 0.0
+    sdesc.angular_damping = 0.0
+    var sph = physics_spawn_body(w2, sdesc)
+
+    for _ in range(30):
+        physics_step(w2, Float32(1.0 / 60.0))
+
+    var sv = physics_get_velocity(w2, sph)
+    var sw = physics_get_angular_velocity(w2, sph)
+    var sq = physics_get_orientation(w2, sph)
+    assert_true(sv.x > Float32(2.0) and sv.x < Float32(3.5))
+    assert_almost_equal(sw.z, -sv.x / r, atol=0.15)
+    assert_true(abs(sq.w) < Float32(0.99))
+    physics_world_destroy(w2, _test_free)
+
+
+def test_rotated_obb_and_capsule_queries_and_broadphase() raises:
+    from physics import physics_sweep_sphere
+
+    var w = PhysicsWorld.empty()
+    assert_equal(physics_world_init(w, _test_alloc, 32, 2.0), Int32(0))
+
+    # 45-degree Y-rotated unit box: corners at (+-sqrt(2), +-1, 0) and (0, +-1, +-sqrt(2)),
+    # while unrotated corner (0.95, 0, 0.95) lies well outside!
+    var obb = physics_spawn_body(w, BodyDesc.static_box(Vec3f(0.0, 0.0, 0.0), Vec3f(1.0, 1.0, 1.0), 0.0, 0.6, 501))
+    physics_set_orientation(w, obb, Quat.from_yaw(QUARTER_PI))
+
+    # Raycast hits rotated corner at (1.3, 0, 0) and misses old AABB corner at (0.95, 0, 0.95)
+    var r_hit = physics_raycast(w, Vec3f(1.3, -2.0, 0.0), Vec3f(0.0, 1.0, 0.0), Float32(4.0))
+    assert_equal(r_hit.hit, UInt32(1))
+    assert_equal(r_hit.body_handle, obb)
+    var r_miss = physics_raycast(w, Vec3f(0.95, -2.0, 0.95), Vec3f(0.0, 1.0, 0.0), Float32(4.0))
+    assert_equal(r_miss.hit, UInt32(0))
+
+    # Horizontal ray along -X hits rotated corner at x ~= sqrt(2) ~= 1.4142 (distance ~= 1.5858, not 2.0)
+    var r_x = physics_raycast(w, Vec3f(3.0, 0.0, 0.0), Vec3f(-1.0, 0.0, 0.0), Float32(5.0))
+    assert_equal(r_x.hit, UInt32(1))
+    assert_almost_equal(r_x.distance, Float32(3.0) - sqrt(Float32(2.0)), atol=0.01)
+
+    # Sphere sweep & SphereCast match rotated OBB exactly
+    var sw_hit = physics_sweep_sphere(w, Vec3f(1.3, -2.0, 0.0), Vec3f(1.3, 2.0, 0.0), Float32(0.1))
+    assert_equal(sw_hit.hit, UInt32(1))
+    assert_equal(sw_hit.body, obb)
+    var sw_miss = physics_sweep_sphere(w, Vec3f(0.95, -2.0, 0.95), Vec3f(0.95, 2.0, 0.95), Float32(0.1))
+    assert_equal(sw_miss.hit, UInt32(0))
+
+    var sc_hit = physics_spherecast(w, Vec3f(1.3, -2.0, 0.0), Vec3f(0.0, 1.0, 0.0), Float32(0.1), Float32(4.0))
+    assert_equal(sc_hit.hit, UInt32(1))
+    var sc_miss = physics_spherecast(w, Vec3f(0.95, -2.0, 0.95), Vec3f(0.0, 1.0, 0.0), Float32(0.1), Float32(4.0))
+    assert_equal(sc_miss.hit, UInt32(0))
+
+    # Overlap sphere matches rotated OBB
+    var ov_out: List[UInt64] = [0, 0, 0, 0]
+    var ov_ptr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(ov_out.unsafe_ptr()))
+    assert_equal(physics_overlap_sphere(w, Vec3f(1.3, 0.0, 0.0), Float32(0.1), ov_ptr, 4), 1)
+    assert_equal(ov_out[0], obb)
+    assert_equal(physics_overlap_sphere(w, Vec3f(0.95, 0.0, 0.95), Float32(0.1), ov_ptr, 4), 0)
+
+    # Dynamic sphere dropped onto the rotated OBB corner at x=1.25 collides cleanly (broadphase + narrowphase)
+    var drop = physics_spawn_body(w, BodyDesc.dynamic_sphere(Vec3f(1.25, 1.8, 0.0), Float32(0.25), 1.0, 0.0, 0.7))
+    for _ in range(90):
+        physics_step(w, Float32(1.0 / 60.0))
+    assert_almost_equal(physics_get_position(w, drop).y, Float32(1.25), atol=0.06)
+
+    # 90-degree Z-rotated horizontal static capsule at (10, 0, 0) along X axis
+    var cap = physics_spawn_body(w, BodyDesc.static_capsule(Vec3f(10.0, 0.0, 0.0), Float32(0.3), Float32(1.0), 0.0, 0.5, 502))
+    physics_set_orientation(w, cap, Quat.from_axis_angle(Vec3f(0.0, 0.0, 1.0), HALF_PI))
+    var cr_hit = physics_raycast(w, Vec3f(11.0, 2.0, 0.0), Vec3f(0.0, -1.0, 0.0), Float32(4.0))
+    assert_equal(cr_hit.hit, UInt32(1))
+    assert_equal(cr_hit.body_handle, cap)
+    var cr_miss = physics_raycast(w, Vec3f(10.0, 1.1, 2.0), Vec3f(0.0, 0.0, -1.0), Float32(4.0))
+    assert_equal(cr_miss.hit, UInt32(0))
+    assert_equal(physics_overlap_sphere(w, Vec3f(11.0, 0.0, 0.0), Float32(0.1), ov_ptr, 4), 1)
+    assert_equal(physics_overlap_sphere(w, Vec3f(10.0, 1.1, 0.0), Float32(0.1), ov_ptr, 4), 0)
+    keep(ov_out)
+    physics_world_destroy(w, _test_free)
+
+
+def test_rotational_hinge_and_fixed_orientation_lock() raises:
+    var dt = Float32(1.0 / 60.0)
+
+    # 1. Off-center box on Z hinge rotates quaternion q consistently with orbital angle around Z
+    var w = PhysicsWorld.empty()
+    assert_equal(physics_world_init(w, _test_alloc, 16, 2.0), Int32(0))
+    w.gravity_y = Float32(0.0)
+    var bank = PhysicsJointBank.empty()
+    assert_equal(physics_joint_bank_init(bank, _test_alloc, 16, 16), Int32(0))
+
+    var piv = physics_spawn_body(w, BodyDesc.static_box(Vec3f(0.0, 2.0, 0.0), Vec3f(0.1, 0.1, 0.1)))
+    var arm = physics_spawn_body(w, BodyDesc.dynamic_box(Vec3f(1.0, 2.0, 0.0), Vec3f(0.2, 0.1, 0.1), 1.0))
+    physics_set_velocity(w, arm, Vec3f(0.0, 1.5, 0.0))
+    var j_h = physics_joint_add(
+        bank, JOINT_HINGE, piv, arm, Vec3f(0.0, 0.0, 0.0), Vec3f(-1.0, 0.0, 0.0),
+        Float32(0.0), Float32(0.95), Float32(0.2), Vec3f(0.0, 0.0, 1.0),
+    )
+    assert_true(j_h >= 0)
+    for _ in range(60):
+        physics_step(w, dt)
+        physics_solve_joints(w, bank, dt, 4)
+
+    var p = physics_get_position(w, arm)
+    var q = physics_get_orientation(w, arm)
+    var rel = p - Vec3f(0.0, 2.0, 0.0)
+    var dist = sqrt(rel.length_sq())
+    var orbit_ang = atan2(rel.y, rel.x)
+    var local_x_world = q.rotate_vec3(Vec3f(1.0, 0.0, 0.0))
+    var local_z_world = q.rotate_vec3(Vec3f(0.0, 0.0, 1.0))
+    var quat_ang = atan2(local_x_world.y, local_x_world.x)
+
+    assert_almost_equal(dist, Float32(1.0), atol=0.02)
+    assert_almost_equal(rel.z, Float32(0.0), atol=0.01)
+    assert_true(orbit_ang > Float32(0.6))
+    assert_almost_equal(quat_ang, orbit_ang, atol=0.04)
+    assert_almost_equal(local_z_world.z, Float32(1.0), atol=1e-3)
+    physics_joint_bank_destroy(bank, _test_free)
+    physics_world_destroy(w, _test_free)
+
+    # 2. Fixed joint locks both anchor position and relative orientation against angular impulse
+    var wf = PhysicsWorld.empty()
+    assert_equal(physics_world_init(wf, _test_alloc, 16, 2.0), Int32(0))
+    wf.gravity_y = Float32(0.0)
+    var bf = PhysicsJointBank.empty()
+    assert_equal(physics_joint_bank_init(bf, _test_alloc, 16, 16), Int32(0))
+    var pf = physics_spawn_body(wf, BodyDesc.static_box(Vec3f(0.0, 2.0, 0.0), Vec3f(0.1, 0.1, 0.1)))
+    var cf = physics_spawn_body(wf, BodyDesc.dynamic_box(Vec3f(1.0, 2.0, 0.0), Vec3f(0.2, 0.2, 0.2), 1.0))
+    var j_f = physics_joint_add(
+        bf, JOINT_FIXED, pf, cf, Vec3f(0.0, 0.0, 0.0), Vec3f(-1.0, 0.0, 0.0),
+        Float32(0.0), Float32(0.95), Float32(0.2),
+    )
+    assert_true(j_f >= 0)
+    physics_apply_angular_impulse(wf, cf, Vec3f(0.5, 0.3, 1.2))
+    for _ in range(60):
+        physics_step(wf, dt)
+        physics_solve_joints(wf, bf, dt, 4)
+    var qf = physics_get_orientation(wf, cf)
+    var posf = physics_get_position(wf, cf)
+    assert_almost_equal(posf.x, Float32(1.0), atol=0.01)
+    assert_almost_equal(posf.y, Float32(2.0), atol=0.01)
+    assert_almost_equal(posf.z, Float32(0.0), atol=0.01)
+    assert_true(abs(qf.w) > Float32(0.995))
+    physics_joint_bank_destroy(bf, _test_free)
+    physics_world_destroy(wf, _test_free)
 
 
 def main() raises:

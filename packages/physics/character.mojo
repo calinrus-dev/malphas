@@ -11,8 +11,9 @@ from .types import (
     SHAPE_SPHERE,
     body_handle_make,
 )
-from .world import PhysicsWorld
-from .geometry import ray_vs_rounded_box, ray_vs_sphere, ray_vs_vertical_capsule
+from .inertia import is_identity_quat
+from .world import PhysicsWorld, body_quat
+from .geometry import ray_vs_oriented_capsule, ray_vs_rounded_box, ray_vs_rounded_obb, ray_vs_sphere, ray_vs_vertical_capsule
 
 
 @fieldwise_init
@@ -131,17 +132,63 @@ def physics_sweep_capsule(
         elif kind == SHAPE_CAPSULE:
             var t_hit = Float32(1.0)
             var n_hit = Vec3f(0.0, 1.0, 0.0)
-            if ray_vs_vertical_capsule(start, delta, best.toi, bp, r + hx, ch + hy, True, t_hit, n_hit):
-                if t_hit < best.toi:
-                    var cp = start + delta * t_hit
-                    best = SweepHit(1, handle, t_hit, cp - n_hit * r, n_hit)
+            var q = body_quat(w, i)
+            var ok = False
+            if is_identity_quat(q):
+                ok = ray_vs_vertical_capsule(start, delta, best.toi, bp, r + hx, ch + hy, True, t_hit, n_hit)
+            elif ch <= Float32(1e-6):
+                ok = ray_vs_oriented_capsule(start, delta, best.toi, bp, q, r + hx, hy, True, t_hit, n_hit)
+            else:
+                var qi = q.conjugate()
+                var up_lo = qi.rotate_vec3(Vec3f(0.0, 1.0, 0.0))
+                if abs(up_lo.y) > Float32(0.9999):
+                    ok = ray_vs_oriented_capsule(start, delta, best.toi, bp, q, r + hx, ch + hy, True, t_hit, n_hit)
+                else:
+                    var lo_d = qi.rotate_vec3(delta)
+                    var best_cap_t = best.toi
+                    var best_cap_n = Vec3f(0.0, 1.0, 0.0)
+                    for s_idx in range(3):
+                        var sy = Float32(-1.0) if s_idx == 0 else (Float32(0.0) if s_idx == 1 else Float32(1.0))
+                        var lo_s = qi.rotate_vec3(start + Vec3f(0.0, sy * ch, 0.0) - bp)
+                        var ts = Float32(1.0)
+                        var ns = Vec3f(0.0, 1.0, 0.0)
+                        if ray_vs_vertical_capsule(lo_s, lo_d, best_cap_t, Vec3f(0.0, 0.0, 0.0), r + hx, hy, True, ts, ns):
+                            best_cap_t = ts
+                            best_cap_n = q.rotate_vec3(ns)
+                            ok = True
+                    t_hit = best_cap_t
+                    n_hit = best_cap_n
+            if ok and t_hit < best.toi:
+                var cp = start + delta * t_hit
+                best = SweepHit(1, handle, t_hit, cp - n_hit * r, n_hit)
         elif kind == SHAPE_BOX:
             var t_hit = Float32(1.0)
             var n_hit = Vec3f(0.0, 1.0, 0.0)
-            if ray_vs_rounded_box(start, delta, best.toi, bp, hx, hy + ch, hz, r, True, t_hit, n_hit):
-                if t_hit < best.toi:
-                    var cp = start + delta * t_hit
-                    best = SweepHit(1, handle, t_hit, cp - n_hit * r, n_hit)
+            var q = body_quat(w, i)
+            var ok: Bool
+            if is_identity_quat(q):
+                ok = ray_vs_rounded_box(start, delta, best.toi, bp, hx, hy + ch, hz, r, True, t_hit, n_hit)
+            elif ch <= Float32(1e-6):
+                ok = ray_vs_rounded_obb(start, delta, best.toi, bp, q, hx, hy, hz, r, True, t_hit, n_hit)
+            else:
+                var up_lo = q.conjugate().rotate_vec3(Vec3f(0.0, 1.0, 0.0))
+                ok = ray_vs_rounded_obb(
+                    start,
+                    delta,
+                    best.toi,
+                    bp,
+                    q,
+                    hx + abs(up_lo.x) * ch,
+                    hy + abs(up_lo.y) * ch,
+                    hz + abs(up_lo.z) * ch,
+                    r,
+                    True,
+                    t_hit,
+                    n_hit,
+                )
+            if ok and t_hit < best.toi:
+                var cp = start + delta * t_hit
+                best = SweepHit(1, handle, t_hit, cp - n_hit * r, n_hit)
 
     return best
 

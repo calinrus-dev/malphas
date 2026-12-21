@@ -2,6 +2,7 @@
 
 from std.math import sqrt
 from math.vec import TILE_WIDTH, TileF32, Vec3f
+from math.xform import Quat, QuatTile, quat_normalize_tile
 from .types import (
     BODY_FLAG_ALIVE,
     BODY_FLAG_DIRTY_OUT,
@@ -17,268 +18,23 @@ from .types import (
     RaycastHit,
     body_handle_make,
 )
-from .world import PhysicsWorld, _build_spatial_hash, _cell_hash
-from .geometry import ray_vs_aabb, ray_vs_sphere, ray_vs_vertical_capsule, sphere_overlaps_shape
+from .inertia import (
+    body_world_aabb_extents,
+    integrate_quat,
+    world_inv_inertia_mul,
+)
+from .world import PhysicsWorld, _build_spatial_hash, _cell_hash, body_inv_inertia, body_quat
+from .geometry import (
+    ray_vs_oriented_box,
+    ray_vs_oriented_capsule,
+    ray_vs_sphere,
+    sphere_overlaps_oriented_shape,
+)
+from .narrowphase import _aabb_overlap, _collide_pair, _collide_plane, _plane_contact
 
 comptime BAUMGARTE_SLOP: Float32 = 0.004
 comptime BAUMGARTE_BETA: Float32 = 0.35
 comptime RESTITUTION_VEL_THRESHOLD: Float32 = 0.8
-
-
-def _body_aabb_extents(shape: UInt32, hx: Float32, hy: Float32, hz: Float32) -> Vec3f:
-    if shape == SHAPE_SPHERE:
-        return Vec3f(hx, hx, hx)
-    if shape == SHAPE_CAPSULE:
-        return Vec3f(hx, hy + hx, hx)
-    return Vec3f(hx, hy, hz)
-
-
-def _plane_contact(world: PhysicsWorld, a: Int, plane_idx: Int) -> Tuple[Float32, Vec3f, Vec3f]:
-    var px = world.f32_col(world.off_px)[unsafe_offset=a]
-    var py = world.f32_col(world.off_py)[unsafe_offset=a]
-    var pz = world.f32_col(world.off_pz)[unsafe_offset=a]
-    var hx = world.f32_col(world.off_hx)[unsafe_offset=a]
-    var hy = world.f32_col(world.off_hy)[unsafe_offset=a]
-    var hz = world.f32_col(world.off_hz)[unsafe_offset=a]
-    var shape = world.u32_col(world.off_shape)[unsafe_offset=a]
-
-    var p0x = world.f32_col(world.off_px)[unsafe_offset=plane_idx]
-    var p0y = world.f32_col(world.off_py)[unsafe_offset=plane_idx]
-    var p0z = world.f32_col(world.off_pz)[unsafe_offset=plane_idx]
-    var nx = world.f32_col(world.off_hx)[unsafe_offset=plane_idx]
-    var ny = world.f32_col(world.off_hy)[unsafe_offset=plane_idx]
-    var nz = world.f32_col(world.off_hz)[unsafe_offset=plane_idx]
-
-    var dist = (px - p0x) * nx + (py - p0y) * ny + (pz - p0z) * nz
-    var support: Float32 = hx
-    if shape == SHAPE_BOX:
-        support = abs(nx) * hx + abs(ny) * hy + abs(nz) * hz
-    elif shape == SHAPE_CAPSULE:
-        support = hx + abs(ny) * hy
-
-    # Normal points from A into the plane.
-    return support - dist, Vec3f(-nx, -ny, -nz), Vec3f(px - nx * support, py - ny * support, pz - nz * support)
-
-
-def _collide_plane(
-    world: PhysicsWorld,
-    a: Int,
-    plane_idx: Int,
-    out_contacts: Pointer[ContactManifold, MutUntrackedOrigin],
-    mut contact_count: Int,
-):
-    if contact_count >= world.contact_cap:
-        return
-    var pen, normal, point = _plane_contact(world, a, plane_idx)
-    if pen <= 0.0:
-        return
-
-    var rest = min(
-        world.f32_col(world.off_restitution)[unsafe_offset=a],
-        world.f32_col(world.off_restitution)[unsafe_offset=plane_idx],
-    )
-    var fric = sqrt(
-        world.f32_col(world.off_friction)[unsafe_offset=a]
-        * world.f32_col(world.off_friction)[unsafe_offset=plane_idx]
-    )
-    out_contacts[unsafe_offset=contact_count] = ContactManifold(
-        UInt32(a),
-        UInt32(plane_idx),
-        normal.x, normal.y, normal.z,
-        pen,
-        point.x, point.y, point.z,
-        0.0,
-        rest,
-        fric,
-    )
-    contact_count += 1
-
-
-@always_inline
-def _aabb_overlap(world: PhysicsWorld, a: Int, b: Int) -> Bool:
-    return not (
-        world.f32_col(world.off_max_x)[unsafe_offset=a] < world.f32_col(world.off_min_x)[unsafe_offset=b]
-        or world.f32_col(world.off_min_x)[unsafe_offset=a] > world.f32_col(world.off_max_x)[unsafe_offset=b]
-        or world.f32_col(world.off_max_y)[unsafe_offset=a] < world.f32_col(world.off_min_y)[unsafe_offset=b]
-        or world.f32_col(world.off_min_y)[unsafe_offset=a] > world.f32_col(world.off_max_y)[unsafe_offset=b]
-        or world.f32_col(world.off_max_z)[unsafe_offset=a] < world.f32_col(world.off_min_z)[unsafe_offset=b]
-        or world.f32_col(world.off_min_z)[unsafe_offset=a] > world.f32_col(world.off_max_z)[unsafe_offset=b]
-    )
-
-
-def _collide_pair(
-    world: PhysicsWorld,
-    a: Int,
-    b: Int,
-    out_contacts: Pointer[ContactManifold, MutUntrackedOrigin],
-    mut contact_count: Int,
-):
-    if contact_count >= world.contact_cap or not _aabb_overlap(world, a, b):
-        return
-
-    var sa = world.u32_col(world.off_shape)[unsafe_offset=a]
-    var sb = world.u32_col(world.off_shape)[unsafe_offset=b]
-    var ax = world.f32_col(world.off_px)[unsafe_offset=a]
-    var ay = world.f32_col(world.off_py)[unsafe_offset=a]
-    var az = world.f32_col(world.off_pz)[unsafe_offset=a]
-    var bx = world.f32_col(world.off_px)[unsafe_offset=b]
-    var by = world.f32_col(world.off_py)[unsafe_offset=b]
-    var bz = world.f32_col(world.off_pz)[unsafe_offset=b]
-    var ahx = world.f32_col(world.off_hx)[unsafe_offset=a]
-    var ahy = world.f32_col(world.off_hy)[unsafe_offset=a]
-    var ahz = world.f32_col(world.off_hz)[unsafe_offset=a]
-    var bhx = world.f32_col(world.off_hx)[unsafe_offset=b]
-    var bhy = world.f32_col(world.off_hy)[unsafe_offset=b]
-    var bhz = world.f32_col(world.off_hz)[unsafe_offset=b]
-
-    var nx: Float32 = 0.0
-    var ny: Float32 = 1.0
-    var nz: Float32 = 0.0
-    var pen: Float32
-    var cx: Float32 = (ax + bx) * 0.5
-    var cy: Float32 = (ay + by) * 0.5
-    var cz: Float32 = (az + bz) * 0.5
-
-    if sa == SHAPE_SPHERE and sb == SHAPE_SPHERE:
-        var dx = bx - ax; var dy = by - ay; var dz = bz - az
-        var rsum = ahx + bhx
-        var d2 = dx * dx + dy * dy + dz * dz
-        if d2 >= rsum * rsum:
-            return
-        var d = sqrt(max(d2, Float32(1e-12)))
-        if d > 1e-5:
-            var inv_d = Float32(1.0) / d
-            nx = dx * inv_d; ny = dy * inv_d; nz = dz * inv_d
-        pen = rsum - d
-        cx = ax + nx * ahx; cy = ay + ny * ahx; cz = az + nz * ahx
-    elif (sa == SHAPE_SPHERE and sb == SHAPE_BOX) or (sa == SHAPE_BOX and sb == SHAPE_SPHERE):
-        var sp_is_a = sa == SHAPE_SPHERE
-        var sx = ax if sp_is_a else bx
-        var sy = ay if sp_is_a else by
-        var sz = az if sp_is_a else bz
-        var sr = ahx if sp_is_a else bhx
-        var box_x = bx if sp_is_a else ax
-        var box_y = by if sp_is_a else ay
-        var box_z = bz if sp_is_a else az
-        var ex = bhx if sp_is_a else ahx
-        var ey = bhy if sp_is_a else ahy
-        var ez = bhz if sp_is_a else ahz
-
-        var lx = sx - box_x; var ly = sy - box_y; var lz = sz - box_z
-        var clx = min(max(lx, -ex), ex)
-        var cly = min(max(ly, -ey), ey)
-        var clz = min(max(lz, -ez), ez)
-        var dx = lx - clx; var dy = ly - cly; var dz = lz - clz
-        var d2 = dx * dx + dy * dy + dz * dz
-        if d2 >= sr * sr:
-            return
-        var s2b_x: Float32
-        var s2b_y: Float32
-        var s2b_z: Float32
-        if d2 > 1e-10:
-            var d = sqrt(d2)
-            var inv_d = Float32(1.0) / d
-            # Vector from sphere to box closest point is (-dx, -dy, -dz)
-            s2b_x = -dx * inv_d; s2b_y = -dy * inv_d; s2b_z = -dz * inv_d
-            pen = sr - d
-        else:
-            var ox = ex - abs(lx); var oy = ey - abs(ly); var oz = ez - abs(lz)
-            if ox <= oy and ox <= oz:
-                s2b_x = Float32(-1.0) if lx >= 0.0 else Float32(1.0)
-                s2b_y = 0.0; s2b_z = 0.0; pen = ox + sr
-            elif oy <= oz:
-                s2b_x = 0.0; s2b_y = Float32(-1.0) if ly >= 0.0 else Float32(1.0)
-                s2b_z = 0.0; pen = oy + sr
-            else:
-                s2b_x = 0.0; s2b_y = 0.0
-                s2b_z = Float32(-1.0) if lz >= 0.0 else Float32(1.0); pen = oz + sr
-        var sign: Float32 = 1.0 if sp_is_a else -1.0
-        nx = s2b_x * sign; ny = s2b_y * sign; nz = s2b_z * sign
-        cx = box_x + clx; cy = box_y + cly; cz = box_z + clz
-    elif sa == SHAPE_CAPSULE or sb == SHAPE_CAPSULE:
-        # Closest point on vertical capsule segment vs sphere/box/capsule
-        var ca_is_a = sa == SHAPE_CAPSULE
-        var cpx = ax if ca_is_a else bx
-        var cpy = ay if ca_is_a else by
-        var cpz = az if ca_is_a else bz
-        var cr = ahx if ca_is_a else bhx
-        var ch = ahy if ca_is_a else bhy
-        var opx = bx if ca_is_a else ax
-        var opy = by if ca_is_a else ay
-        var opz = bz if ca_is_a else az
-        var oshape = sb if ca_is_a else sa
-        var ohx = bhx if ca_is_a else ahx
-        var ohy = bhy if ca_is_a else ahy
-        var ohz = bhz if ca_is_a else ahz
-
-        var seg_y = min(max(opy, cpy - ch), cpy + ch)
-        var other_y = opy
-        if oshape == SHAPE_CAPSULE:
-            other_y = min(max(seg_y, opy - ohy), opy + ohy)
-            seg_y = min(max(other_y, cpy - ch), cpy + ch)
-        elif oshape == SHAPE_BOX:
-            var clx = min(max(cpx - opx, -ohx), ohx)
-            var cly = min(max(seg_y - opy, -ohy), ohy)
-            var clz = min(max(cpz - opz, -ohz), ohz)
-            var dx = (opx + clx) - cpx
-            var dy = (opy + cly) - seg_y
-            var dz = (opz + clz) - cpz
-            var d2 = dx * dx + dy * dy + dz * dz
-            if d2 >= cr * cr:
-                return
-            var d = sqrt(max(d2, Float32(1e-12)))
-            var sign: Float32 = 1.0 if ca_is_a else -1.0
-            if d > 1e-5:
-                nx = (dx / d) * sign; ny = (dy / d) * sign; nz = (dz / d) * sign
-            pen = cr - d
-            cx = opx + clx; cy = opy + cly; cz = opz + clz
-            out_contacts[unsafe_offset=contact_count] = ContactManifold(
-                UInt32(a), UInt32(b), nx, ny, nz, pen, cx, cy, cz, 0.0,
-                min(world.f32_col(world.off_restitution)[unsafe_offset=a], world.f32_col(world.off_restitution)[unsafe_offset=b]),
-                sqrt(world.f32_col(world.off_friction)[unsafe_offset=a] * world.f32_col(world.off_friction)[unsafe_offset=b]),
-            )
-            contact_count += 1
-            return
-
-        var dx = opx - cpx; var dy = other_y - seg_y; var dz = opz - cpz
-        var rsum = cr + ohx
-        var d2 = dx * dx + dy * dy + dz * dz
-        if d2 >= rsum * rsum:
-            return
-        var d = sqrt(max(d2, Float32(1e-12)))
-        var sign: Float32 = 1.0 if ca_is_a else -1.0
-        if d > 1e-5:
-            nx = (dx / d) * sign; ny = (dy / d) * sign; nz = (dz / d) * sign
-        pen = rsum - d
-    else:
-        # Box-Box minimum penetration axis (3-axis SAT)
-        var dx = bx - ax; var dy = by - ay; var dz = bz - az
-        var ox = (ahx + bhx) - abs(dx)
-        var oy = (ahy + bhy) - abs(dy)
-        var oz = (ahz + bhz) - abs(dz)
-        if ox <= 0.0 or oy <= 0.0 or oz <= 0.0:
-            return
-        if oy <= ox and oy <= oz:
-            nx = 0.0; ny = Float32(1.0) if dy >= 0.0 else Float32(-1.0); nz = 0.0; pen = oy
-        elif ox <= oz:
-            nx = Float32(1.0) if dx >= 0.0 else Float32(-1.0); ny = 0.0; nz = 0.0; pen = ox
-        else:
-            nx = 0.0; ny = 0.0; nz = Float32(1.0) if dz >= 0.0 else Float32(-1.0); pen = oz
-
-    if pen <= 0.0:
-        return
-    var rest = min(
-        world.f32_col(world.off_restitution)[unsafe_offset=a],
-        world.f32_col(world.off_restitution)[unsafe_offset=b],
-    )
-    var fric = sqrt(
-        world.f32_col(world.off_friction)[unsafe_offset=a]
-        * world.f32_col(world.off_friction)[unsafe_offset=b]
-    )
-    out_contacts[unsafe_offset=contact_count] = ContactManifold(
-        UInt32(a), UInt32(b), nx, ny, nz, pen, cx, cy, cz, 0.0, rest, fric
-    )
-    contact_count += 1
 
 
 def _wake_idx(mut world: PhysicsWorld, idx: Int):
@@ -315,6 +71,10 @@ def physics_step(mut world: PhysicsWorld, dt_raw: Float32):
     var px = world.f32_col(world.off_px)
     var py = world.f32_col(world.off_py)
     var pz = world.f32_col(world.off_pz)
+    var qx = world.f32_col(world.off_qx)
+    var qy = world.f32_col(world.off_qy)
+    var qz = world.f32_col(world.off_qz)
+    var qw = world.f32_col(world.off_qw)
     var vx = world.f32_col(world.off_vx)
     var vy = world.f32_col(world.off_vy)
     var vz = world.f32_col(world.off_vz)
@@ -337,11 +97,12 @@ def physics_step(mut world: PhysicsWorld, dt_raw: Float32):
     var flags = world.u32_col(world.off_flags)
     var shape = world.u32_col(world.off_shape)
 
-    # Pass 1: Semi-implicit Euler gravity + damping + position update (W=8 SIMD fast path for awake chunks)
+    # Pass 1: Semi-implicit Euler linear + quaternion integration (W=8 SIMD fast path for awake chunks)
     var gx_dt = TileF32(world.gravity_x * dt)
     var gy_dt = TileF32(world.gravity_y * dt)
     var gz_dt = TileF32(world.gravity_z * dt)
     var dt_v = TileF32(dt)
+    var half_dt_v = TileF32(Float32(0.5) * dt)
     var one_v = TileF32(1.0)
     var zero_v = TileF32(0.0)
 
@@ -361,20 +122,47 @@ def physics_step(mut world: PhysicsWorld, dt_raw: Float32):
             var nvx = (vx.unsafe_load[width=TILE_WIDTH](i) + gx_dt) * lscale
             var nvy = (vy.unsafe_load[width=TILE_WIDTH](i) + gy_dt) * lscale
             var nvz = (vz.unsafe_load[width=TILE_WIDTH](i) + gz_dt) * lscale
+            var nwx = wx.unsafe_load[width=TILE_WIDTH](i) * ascale
+            var nwy = wy.unsafe_load[width=TILE_WIDTH](i) * ascale
+            var nwz = wz.unsafe_load[width=TILE_WIDTH](i) * ascale
             vx.unsafe_store[width=TILE_WIDTH](i, nvx)
             vy.unsafe_store[width=TILE_WIDTH](i, nvy)
             vz.unsafe_store[width=TILE_WIDTH](i, nvz)
-            wx.unsafe_store[width=TILE_WIDTH](i, wx.unsafe_load[width=TILE_WIDTH](i) * ascale)
-            wy.unsafe_store[width=TILE_WIDTH](i, wy.unsafe_load[width=TILE_WIDTH](i) * ascale)
-            wz.unsafe_store[width=TILE_WIDTH](i, wz.unsafe_load[width=TILE_WIDTH](i) * ascale)
+            wx.unsafe_store[width=TILE_WIDTH](i, nwx)
+            wy.unsafe_store[width=TILE_WIDTH](i, nwy)
+            wz.unsafe_store[width=TILE_WIDTH](i, nwz)
             px.unsafe_store[width=TILE_WIDTH](i, px.unsafe_load[width=TILE_WIDTH](i) + nvx * dt_v)
             py.unsafe_store[width=TILE_WIDTH](i, py.unsafe_load[width=TILE_WIDTH](i) + nvy * dt_v)
             pz.unsafe_store[width=TILE_WIDTH](i, pz.unsafe_load[width=TILE_WIDTH](i) + nvz * dt_v)
+            var qxv = qx.unsafe_load[width=TILE_WIDTH](i)
+            var qyv = qy.unsafe_load[width=TILE_WIDTH](i)
+            var qzv = qz.unsafe_load[width=TILE_WIDTH](i)
+            var qwv = qw.unsafe_load[width=TILE_WIDTH](i)
+            var dqx = nwx * qwv + nwy * qzv - nwz * qyv
+            var dqy = nwy * qwv + nwz * qxv - nwx * qzv
+            var dqz = nwz * qwv + nwx * qyv - nwy * qxv
+            var dqw = -(nwx * qxv + nwy * qyv + nwz * qzv)
+            var qn = quat_normalize_tile(
+                QuatTile(
+                    qxv + dqx * half_dt_v,
+                    qyv + dqy * half_dt_v,
+                    qzv + dqz * half_dt_v,
+                    qwv + dqw * half_dt_v,
+                )
+            )
+            qx.unsafe_store[width=TILE_WIDTH](i, qn.x)
+            qy.unsafe_store[width=TILE_WIDTH](i, qn.y)
+            qz.unsafe_store[width=TILE_WIDTH](i, qn.z)
+            qw.unsafe_store[width=TILE_WIDTH](i, qn.w)
             active_dyn += UInt32(TILE_WIDTH)
             for k in range(TILE_WIDTH):
                 var idx = i + k
                 flags[unsafe_offset=idx] |= BODY_FLAG_DIRTY_OUT
-                var ext = _body_aabb_extents(shape[unsafe_offset=idx], hx[unsafe_offset=idx], hy[unsafe_offset=idx], hz[unsafe_offset=idx])
+                var ext = body_world_aabb_extents(
+                    shape[unsafe_offset=idx],
+                    hx[unsafe_offset=idx], hy[unsafe_offset=idx], hz[unsafe_offset=idx],
+                    Quat(qx[unsafe_offset=idx], qy[unsafe_offset=idx], qz[unsafe_offset=idx], qw[unsafe_offset=idx]),
+                )
                 min_x[unsafe_offset=idx] = px[unsafe_offset=idx] - ext.x
                 min_y[unsafe_offset=idx] = py[unsafe_offset=idx] - ext.y
                 min_z[unsafe_offset=idx] = pz[unsafe_offset=idx] - ext.z
@@ -405,9 +193,20 @@ def physics_step(mut world: PhysicsWorld, dt_raw: Float32):
                     px[unsafe_offset=idx] += vx[unsafe_offset=idx] * dt
                     py[unsafe_offset=idx] += vy[unsafe_offset=idx] * dt
                     pz[unsafe_offset=idx] += vz[unsafe_offset=idx] * dt
+                    var q_new = integrate_quat(
+                        Quat(qx[unsafe_offset=idx], qy[unsafe_offset=idx], qz[unsafe_offset=idx], qw[unsafe_offset=idx]),
+                        Vec3f(wx[unsafe_offset=idx], wy[unsafe_offset=idx], wz[unsafe_offset=idx]),
+                        dt,
+                    )
+                    qx[unsafe_offset=idx] = q_new.x; qy[unsafe_offset=idx] = q_new.y
+                    qz[unsafe_offset=idx] = q_new.z; qw[unsafe_offset=idx] = q_new.w
                     flags[unsafe_offset=idx] = f | BODY_FLAG_DIRTY_OUT
             if shape[unsafe_offset=idx] != SHAPE_PLANE:
-                var ext = _body_aabb_extents(shape[unsafe_offset=idx], hx[unsafe_offset=idx], hy[unsafe_offset=idx], hz[unsafe_offset=idx])
+                var ext = body_world_aabb_extents(
+                    shape[unsafe_offset=idx],
+                    hx[unsafe_offset=idx], hy[unsafe_offset=idx], hz[unsafe_offset=idx],
+                    Quat(qx[unsafe_offset=idx], qy[unsafe_offset=idx], qz[unsafe_offset=idx], qw[unsafe_offset=idx]),
+                )
                 min_x[unsafe_offset=idx] = px[unsafe_offset=idx] - ext.x
                 min_y[unsafe_offset=idx] = py[unsafe_offset=idx] - ext.y
                 min_z[unsafe_offset=idx] = pz[unsafe_offset=idx] - ext.z
@@ -425,15 +224,30 @@ def physics_step(mut world: PhysicsWorld, dt_raw: Float32):
                 else:
                     active_dyn += 1
                     var ls = max(Float32(1.0) - lin_d[unsafe_offset=i] * dt, Float32(0.0))
+                    var as_ = max(Float32(1.0) - ang_d[unsafe_offset=i] * dt, Float32(0.0))
                     vx[unsafe_offset=i] = (vx[unsafe_offset=i] + world.gravity_x * dt) * ls
                     vy[unsafe_offset=i] = (vy[unsafe_offset=i] + world.gravity_y * dt) * ls
                     vz[unsafe_offset=i] = (vz[unsafe_offset=i] + world.gravity_z * dt) * ls
+                    wx[unsafe_offset=i] *= as_
+                    wy[unsafe_offset=i] *= as_
+                    wz[unsafe_offset=i] *= as_
                     px[unsafe_offset=i] += vx[unsafe_offset=i] * dt
                     py[unsafe_offset=i] += vy[unsafe_offset=i] * dt
                     pz[unsafe_offset=i] += vz[unsafe_offset=i] * dt
+                    var q_new = integrate_quat(
+                        Quat(qx[unsafe_offset=i], qy[unsafe_offset=i], qz[unsafe_offset=i], qw[unsafe_offset=i]),
+                        Vec3f(wx[unsafe_offset=i], wy[unsafe_offset=i], wz[unsafe_offset=i]),
+                        dt,
+                    )
+                    qx[unsafe_offset=i] = q_new.x; qy[unsafe_offset=i] = q_new.y
+                    qz[unsafe_offset=i] = q_new.z; qw[unsafe_offset=i] = q_new.w
                     flags[unsafe_offset=i] = f | BODY_FLAG_DIRTY_OUT
             if shape[unsafe_offset=i] != SHAPE_PLANE:
-                var ext = _body_aabb_extents(shape[unsafe_offset=i], hx[unsafe_offset=i], hy[unsafe_offset=i], hz[unsafe_offset=i])
+                var ext = body_world_aabb_extents(
+                    shape[unsafe_offset=i],
+                    hx[unsafe_offset=i], hy[unsafe_offset=i], hz[unsafe_offset=i],
+                    Quat(qx[unsafe_offset=i], qy[unsafe_offset=i], qz[unsafe_offset=i], qw[unsafe_offset=i]),
+                )
                 min_x[unsafe_offset=i] = px[unsafe_offset=i] - ext.x
                 min_y[unsafe_offset=i] = py[unsafe_offset=i] - ext.y
                 min_z[unsafe_offset=i] = pz[unsafe_offset=i] - ext.z
@@ -507,7 +321,7 @@ def physics_step(mut world: PhysicsWorld, dt_raw: Float32):
                         pair_stamp[unsafe_offset=other] = stamp_val
                         _test_pair(world, idx, other, contact_count, pairs_tested)
 
-    # Pass 4: Sequential Impulse velocity solver + Coulomb friction + Baumgarte position stabilization
+    # Pass 4: Full 6-DOF Sequential Impulse velocity solver (linear + angular + Coulomb friction)
     for _ in range(world.solver_iterations):
         var any_impulse = False
         for ci in range(contact_count):
@@ -517,65 +331,103 @@ def physics_step(mut world: PhysicsWorld, dt_raw: Float32):
             var ima = inv_m[unsafe_offset=a]
             var imb = inv_m[unsafe_offset=b]
             var inv_sum = ima + imb
-            if inv_sum <= 0.0:
+            if inv_sum <= Float32(0.0):
                 continue
 
-            var vax = vx[unsafe_offset=a]; var vay = vy[unsafe_offset=a]; var vaz = vz[unsafe_offset=a]
-            var vbx = vx[unsafe_offset=b]; var vby = vy[unsafe_offset=b]; var vbz = vz[unsafe_offset=b]
-            var rvx = vbx - vax
-            var rvy = vby - vay
-            var rvz = vbz - vaz
-            var vel_n = rvx * c.nx + rvy * c.ny + rvz * c.nz
-            if vel_n >= -1e-6:
+            var qa = body_quat(world, a)
+            var qb = body_quat(world, b)
+            var inv_ia = body_inv_inertia(world, a)
+            var inv_ib = body_inv_inertia(world, b)
+            var cp = Vec3f(c.px, c.py, c.pz)
+            var ra = cp - Vec3f(px[unsafe_offset=a], py[unsafe_offset=a], pz[unsafe_offset=a])
+            var rb = cp - Vec3f(px[unsafe_offset=b], py[unsafe_offset=b], pz[unsafe_offset=b])
+            var n = Vec3f(c.nx, c.ny, c.nz)
+            var va = Vec3f(vx[unsafe_offset=a], vy[unsafe_offset=a], vz[unsafe_offset=a])
+            var vb = Vec3f(vx[unsafe_offset=b], vy[unsafe_offset=b], vz[unsafe_offset=b])
+            var wa = Vec3f(wx[unsafe_offset=a], wy[unsafe_offset=a], wz[unsafe_offset=a])
+            var wb = Vec3f(wx[unsafe_offset=b], wy[unsafe_offset=b], wz[unsafe_offset=b])
+
+            var vrel = (vb + wb.cross(rb)) - (va + wa.cross(ra))
+            var vel_n = vrel.dot(n)
+            var old_imp = c.normal_impulse
+            if vel_n >= Float32(-1e-6) and old_imp <= Float32(0.0):
+                continue
+
+            var ra_x_n = ra.cross(n)
+            var rb_x_n = rb.cross(n)
+            var ia_rn = world_inv_inertia_mul(qa, inv_ia, ra_x_n)
+            var ib_rn = world_inv_inertia_mul(qb, inv_ib, rb_x_n)
+            var inv_m_n = inv_sum + ia_rn.cross(ra).dot(n) + ib_rn.cross(rb).dot(n)
+            if inv_m_n <= Float32(1e-10):
                 continue
 
             var e = c.restitution if (-vel_n > RESTITUTION_VEL_THRESHOLD) else Float32(0.0)
-            var j = -(Float32(1.0) + e) * vel_n / inv_sum
-            var old_imp = c.normal_impulse
+            var j = -(Float32(1.0) + e) * vel_n / inv_m_n
             var new_imp = max(old_imp + j, Float32(0.0))
             var dj = new_imp - old_imp
-            if dj <= 1e-7:
+            if abs(dj) <= Float32(1e-7):
                 continue
             any_impulse = True
             contacts[unsafe_offset=ci].normal_impulse = new_imp
 
-            var jx = dj * c.nx; var jy = dj * c.ny; var jz = dj * c.nz
-            vax -= jx * ima; vay -= jy * ima; vaz -= jz * ima
-            vbx += jx * imb; vby += jy * imb; vbz += jz * imb
+            var jn_vec = n * dj
+            va = va - jn_vec * ima
+            vb = vb + jn_vec * imb
+            wa = wa - ia_rn * dj
+            wb = wb + ib_rn * dj
 
-            # Coulomb tangential friction
-            rvx = vbx - vax; rvy = vby - vay; rvz = vbz - vaz
-            var vn2 = rvx * c.nx + rvy * c.ny + rvz * c.nz
-            var tx = rvx - vn2 * c.nx
-            var ty = rvy - vn2 * c.ny
-            var tz = rvz - vn2 * c.nz
-            var t2 = tx * tx + ty * ty + tz * tz
-            if t2 > 1e-10:
-                var inv_t = Float32(1.0) / sqrt(t2)
-                tx *= inv_t; ty *= inv_t; tz *= inv_t
-                var jt = -(rvx * tx + rvy * ty + rvz * tz) / inv_sum
-                var max_f = new_imp * c.friction
-                jt = min(max(jt, -max_f), max_f)
-                vax -= jt * tx * ima; vay -= jt * ty * ima; vaz -= jt * tz * ima
-                vbx += jt * tx * imb; vby += jt * ty * imb; vbz += jt * tz * imb
+            # Coulomb tangential friction (6-DOF linear + angular impulse)
+            vrel = (vb + wb.cross(rb)) - (va + wa.cross(ra))
+            var t_raw = vrel - n * vrel.dot(n)
+            var t2 = t_raw.length_sq()
+            if t2 > Float32(1e-10) and new_imp > Float32(0.0):
+                var t = t_raw * (Float32(1.0) / sqrt(t2))
+                var ra_x_t = ra.cross(t)
+                var rb_x_t = rb.cross(t)
+                var ia_rt = world_inv_inertia_mul(qa, inv_ia, ra_x_t)
+                var ib_rt = world_inv_inertia_mul(qb, inv_ib, rb_x_t)
+                var inv_m_t = inv_sum + ia_rt.cross(ra).dot(t) + ib_rt.cross(rb).dot(t)
+                if inv_m_t > Float32(1e-10):
+                    var jt = -vrel.dot(t) / inv_m_t
+                    var max_f = new_imp * c.friction
+                    jt = min(max(jt, -max_f), max_f)
+                    var jt_vec = t * jt
+                    va = va - jt_vec * ima
+                    vb = vb + jt_vec * imb
+                    wa = wa - ia_rt * jt
+                    wb = wb + ib_rt * jt
 
-            vx[unsafe_offset=a] = vax; vy[unsafe_offset=a] = vay; vz[unsafe_offset=a] = vaz
-            vx[unsafe_offset=b] = vbx; vy[unsafe_offset=b] = vby; vz[unsafe_offset=b] = vbz
+            vx[unsafe_offset=a] = va.x; vy[unsafe_offset=a] = va.y; vz[unsafe_offset=a] = va.z
+            vx[unsafe_offset=b] = vb.x; vy[unsafe_offset=b] = vb.y; vz[unsafe_offset=b] = vb.z
+            wx[unsafe_offset=a] = wa.x; wy[unsafe_offset=a] = wa.y; wz[unsafe_offset=a] = wa.z
+            wx[unsafe_offset=b] = wb.x; wy[unsafe_offset=b] = wb.y; wz[unsafe_offset=b] = wb.z
         if not any_impulse:
             break
 
-    # Baumgarte positional projection (prevents sinking without injecting bounce energy)
-    for ci in range(contact_count):
-        var c = contacts[unsafe_offset=ci]
-        var corr_mag = max(c.penetration - BAUMGARTE_SLOP, Float32(0.0)) * BAUMGARTE_BETA
-        if corr_mag <= 0.0:
+    # Baumgarte positional projection (deduplicated per body pair so multi-corner OBBs never overcorrect)
+    var ci_pos = 0
+    while ci_pos < contact_count:
+        var c = contacts[unsafe_offset=ci_pos]
+        var max_pen = c.penetration
+        var cj = ci_pos + 1
+        while (
+            cj < contact_count
+            and contacts[unsafe_offset=cj].body_a == c.body_a
+            and contacts[unsafe_offset=cj].body_b == c.body_b
+        ):
+            if contacts[unsafe_offset=cj].penetration > max_pen:
+                max_pen = contacts[unsafe_offset=cj].penetration
+            cj += 1
+        ci_pos = cj
+        var corr_mag = max(max_pen - BAUMGARTE_SLOP, Float32(0.0)) * BAUMGARTE_BETA
+        if corr_mag <= Float32(0.0):
             continue
         var a = Int(c.body_a)
         var b = Int(c.body_b)
         var ima = inv_m[unsafe_offset=a]
         var imb = inv_m[unsafe_offset=b]
         var inv_sum = ima + imb
-        if inv_sum <= 0.0:
+        if inv_sum <= Float32(0.0):
             continue
         var scale = corr_mag / inv_sum
         px[unsafe_offset=a] -= c.nx * scale * ima
@@ -662,23 +514,23 @@ def physics_raycast(
         elif sk == SHAPE_CAPSULE:
             var t_tmp = Float32(0.0)
             var n_tmp = Vec3f(0.0, 1.0, 0.0)
-            if ray_vs_vertical_capsule(
-                origin, d, best_t, c, hx[unsafe_offset=idx], hy[unsafe_offset=idx], False, t_tmp, n_tmp
+            if ray_vs_oriented_capsule(
+                origin, d, best_t, c, body_quat(world, idx), hx[unsafe_offset=idx], hy[unsafe_offset=idx], False, t_tmp, n_tmp
             ):
                 hit_t = t_tmp
                 hit_n = n_tmp
         else:
-            var ex = hx[unsafe_offset=idx]
-            var ey = hy[unsafe_offset=idx]
-            var ez = hz[unsafe_offset=idx]
             var t_tmp = Float32(0.0)
             var n_tmp = Vec3f(0.0, 1.0, 0.0)
-            if ray_vs_aabb(
+            if ray_vs_oriented_box(
                 origin,
                 d,
                 best_t,
-                Vec3f(c.x - ex, c.y - ey, c.z - ez),
-                Vec3f(c.x + ex, c.y + ey, c.z + ez),
+                c,
+                body_quat(world, idx),
+                hx[unsafe_offset=idx],
+                hy[unsafe_offset=idx],
+                hz[unsafe_offset=idx],
                 False,
                 t_tmp,
                 n_tmp,
@@ -727,8 +579,15 @@ def physics_overlap_sphere(
             continue
         var sk = shape[unsafe_offset=idx]
         var bp = Vec3f(px[unsafe_offset=idx], py[unsafe_offset=idx], pz[unsafe_offset=idx])
-        if sphere_overlaps_shape(
-            center, radius, sk, bp, hx[unsafe_offset=idx], hy[unsafe_offset=idx], hz[unsafe_offset=idx]
+        if sphere_overlaps_oriented_shape(
+            center,
+            radius,
+            sk,
+            bp,
+            body_quat(world, idx),
+            hx[unsafe_offset=idx],
+            hy[unsafe_offset=idx],
+            hz[unsafe_offset=idx],
         ):
             out_handles[unsafe_offset=count] = body_handle_make(UInt32(idx), gen[unsafe_offset=idx])
             count += 1

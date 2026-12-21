@@ -5,6 +5,7 @@ from std.memory import OpaquePointer
 from std.math import sqrt
 from std.sys import size_of
 from math.vec import Vec3f
+from math.xform import Quat
 from .types import (
     BODY_FLAG_ALIVE,
     BODY_FLAG_DYNAMIC,
@@ -22,9 +23,10 @@ from .types import (
     body_handle_index,
     body_handle_make,
 )
-from .world import PhysicsWorld, physics_is_alive, physics_wake_body
+from .inertia import axis_inv_inertia, rotate_quat_by_axis_angle, world_inv_inertia_mul
+from .world import PhysicsWorld, body_inv_inertia, body_quat, physics_is_alive, physics_wake_body
 from .solver import _aabb_overlap, _plane_contact, physics_step
-from .geometry import ray_vs_rounded_box, ray_vs_sphere, ray_vs_vertical_capsule
+from .geometry import ray_vs_oriented_capsule, ray_vs_rounded_obb, ray_vs_sphere
 
 comptime JOINT_FIXED: UInt32 = 0
 comptime JOINT_DISTANCE: UInt32 = 1
@@ -234,15 +236,22 @@ def physics_joint_add(
 
 
 def physics_solve_joints(mut world: PhysicsWorld, bank: PhysicsJointBank, dt: Float32, iterations: Int = 4):
-    """Gauss-Seidel positional & velocity solver for Fixed, Distance, and Hinge joints."""
+    """Gauss-Seidel 6-DOF positional & rotational solver for Fixed, Distance, and Hinge joints."""
     if world.storage_ptr == 0 or bank.joints_ptr == 0 or bank.joint_count == 0 or dt <= 0.0:
         return
     var px = world.f32_col(world.off_px)
     var py = world.f32_col(world.off_py)
     var pz = world.f32_col(world.off_pz)
+    var qx = world.f32_col(world.off_qx)
+    var qy = world.f32_col(world.off_qy)
+    var qz = world.f32_col(world.off_qz)
+    var qw = world.f32_col(world.off_qw)
     var vx = world.f32_col(world.off_vx)
     var vy = world.f32_col(world.off_vy)
     var vz = world.f32_col(world.off_vz)
+    var wx = world.f32_col(world.off_wx)
+    var wy = world.f32_col(world.off_wy)
+    var wz = world.f32_col(world.off_wz)
     var inv_m = world.f32_col(world.off_inv_mass)
     var inv_dt = Float32(1.0) / max(dt, Float32(1e-4))
     var js = bank.joints()
@@ -256,84 +265,189 @@ def physics_solve_joints(mut world: PhysicsWorld, bank: PhysicsJointBank, dt: Fl
                 continue
             var a = body_handle_index(j.body_a)
             var b = body_handle_index(j.body_b)
-            var wa = inv_m[unsafe_offset=a]
-            var wb = inv_m[unsafe_offset=b]
-            var wsum = wa + wb
+            var ima = inv_m[unsafe_offset=a]
+            var imb = inv_m[unsafe_offset=b]
+            var wsum = ima + imb
             if wsum <= Float32(1e-8):
                 continue
-            var fa = wa / wsum
-            var fb = wb / wsum
+            var fa = ima / wsum
+            var fb = imb / wsum
+            var qa = body_quat(world, a)
+            var qb = body_quat(world, b)
+            var inv_ia = body_inv_inertia(world, a)
+            var inv_ib = body_inv_inertia(world, b)
+            var anc_a = Vec3f(j.anchor_ax, j.anchor_ay, j.anchor_az)
+            var anc_b = Vec3f(j.anchor_bx, j.anchor_by, j.anchor_bz)
 
             if j.kind == JOINT_HINGE:
-                # Revolute hinge around explicit unit axis `u` passing through pivot P = pos_a + anchor_a.
-                # Constrains axial offset along `u` and radial distance in the plane perpendicular to `u`,
-                # while keeping tangential motion around `u` completely free.
                 var raw_u = Vec3f(j.axis_x, j.axis_y, j.axis_z)
-                var u = raw_u.normalized() if raw_u.length_sq() > Float32(1e-12) else Vec3f(0.0, 0.0, 1.0)
-                var pivot = Vec3f(
-                    px[unsafe_offset=a] + j.anchor_ax,
-                    py[unsafe_offset=a] + j.anchor_ay,
-                    pz[unsafe_offset=a] + j.anchor_az,
-                )
-                var rel = Vec3f(
-                    px[unsafe_offset=b] - pivot.x,
-                    py[unsafe_offset=b] - pivot.y,
-                    pz[unsafe_offset=b] - pivot.z,
-                )
-                var r0 = Vec3f(-j.anchor_bx, -j.anchor_by, -j.anchor_bz)
-                var h_rest = r0.dot(u)
-                var r0_perp = r0 - u * h_rest
-                var r_rest = sqrt(r0_perp.length_sq())
-                if r_rest <= Float32(1e-6) and j.rest_length > Float32(0.0):
-                    r_rest = j.rest_length
+                var u_loc = raw_u.normalized() if raw_u.length_sq() > Float32(1e-12) else Vec3f(0.0, 0.0, 1.0)
+                var u = qa.rotate_vec3(u_loc)
+                var u_b = qb.rotate_vec3(u_loc)
+                var wa = Vec3f(wx[unsafe_offset=a], wy[unsafe_offset=a], wz[unsafe_offset=a])
+                var wb = Vec3f(wx[unsafe_offset=b], wy[unsafe_offset=b], wz[unsafe_offset=b])
 
-                var h = rel.dot(u)
-                var ax_err = h - h_rest
-                var r_perp = rel - u * h
-                var r_len = sqrt(r_perp.length_sq())
-                var r_dir = Vec3f(0.0, 0.0, 0.0)
-                var corr = u * (ax_err * j.stiffness)
-                if r_len > Float32(1e-6):
-                    r_dir = r_perp * (Float32(1.0) / r_len)
-                    corr = corr + r_dir * ((r_len - r_rest) * j.stiffness)
+                # 1. Align body B hinge axis to body A hinge axis & cancel off-axis angular velocity
+                var w_rel = wb - wa
+                var w_perp = w_rel - u * w_rel.dot(u)
+                var wp_len2 = w_perp.length_sq()
+                if wp_len2 > Float32(1e-10):
+                    var wp_len = sqrt(wp_len2)
+                    var wp_dir = w_perp * (Float32(1.0) / wp_len)
+                    var ia_d = world_inv_inertia_mul(qa, inv_ia, wp_dir)
+                    var ib_d = world_inv_inertia_mul(qb, inv_ib, wp_dir)
+                    var k_w = ia_d.dot(wp_dir) + ib_d.dot(wp_dir)
+                    if k_w > Float32(1e-8):
+                        var imp_w = -wp_len / k_w
+                        wa = wa - ia_d * imp_w
+                        wb = wb + ib_d * imp_w
+
+                var ang_ax = u_b.cross(u)
+                var sin_e = ang_ax.length()
+                if sin_e > Float32(1e-6):
+                    var ax_dir = ang_ax * (Float32(1.0) / sin_e)
+                    var ia_e = world_inv_inertia_mul(qa, inv_ia, ax_dir).dot(ax_dir)
+                    var ib_e = world_inv_inertia_mul(qb, inv_ib, ax_dir).dot(ax_dir)
+                    var k_e = ia_e + ib_e
+                    if k_e > Float32(1e-8):
+                        var theta = min(sin_e, Float32(1.0)) * j.stiffness
+                        qa = rotate_quat_by_axis_angle(qa, ax_dir, -theta * (ia_e / k_e))
+                        qb = rotate_quat_by_axis_angle(qb, ax_dir, theta * (ib_e / k_e))
+                        u = qa.rotate_vec3(u_loc)
+
+                # 2. 3-DOF pivot anchor positional + velocity constraint coupled with 1-DOF spin around `u`
+                var pa = Vec3f(px[unsafe_offset=a], py[unsafe_offset=a], pz[unsafe_offset=a])
+                var pb = Vec3f(px[unsafe_offset=b], py[unsafe_offset=b], pz[unsafe_offset=b])
+                var va = Vec3f(vx[unsafe_offset=a], vy[unsafe_offset=a], vz[unsafe_offset=a])
+                var vb = Vec3f(vx[unsafe_offset=b], vy[unsafe_offset=b], vz[unsafe_offset=b])
+                var inv_iua = axis_inv_inertia(qa, inv_ia, u)
+                var inv_iub = axis_inv_inertia(qb, inv_ib, u)
+                var rb_init = qb.rotate_vec3(anc_b)
+                var r_perp = rb_init - u * rb_init.dot(u)
+                if r_perp.length_sq() <= Float32(1e-10):
+                    var ra_init = qa.rotate_vec3(anc_a)
+                    r_perp = ra_init - u * ra_init.dot(u)
+                var e1: Vec3f
+                if r_perp.length_sq() > Float32(1e-10):
+                    e1 = r_perp.normalized()
                 else:
-                    corr = corr + r_perp * j.stiffness
+                    var ref_v = Vec3f(1.0, 0.0, 0.0) if abs(u.x) < Float32(0.9) else Vec3f(0.0, 1.0, 0.0)
+                    e1 = ref_v.cross(u).normalized()
+                var e2 = u.cross(e1)
 
-                px[unsafe_offset=a] += corr.x * fa; py[unsafe_offset=a] += corr.y * fa; pz[unsafe_offset=a] += corr.z * fa
-                px[unsafe_offset=b] -= corr.x * fb; py[unsafe_offset=b] -= corr.y * fb; pz[unsafe_offset=b] -= corr.z * fb
+                for ax_i in range(3):
+                    var d = u if ax_i == 0 else (e1 if ax_i == 1 else e2)
+                    var ra = qa.rotate_vec3(anc_a)
+                    var rb = qb.rotate_vec3(anc_b)
+                    var err_d = ((pb + rb) - (pa + ra)).dot(d)
+                    var ga = ra.cross(d).dot(u)
+                    var gb = rb.cross(d).dot(u)
+                    var k = wsum + inv_iua * ga * ga + inv_iub * gb * gb
+                    if k > Float32(1e-8):
+                        var lam = -(err_d * j.stiffness) / k
+                        pa = pa - d * (lam * ima)
+                        pb = pb + d * (lam * imb)
+                        if inv_iua > Float32(0.0):
+                            qa = rotate_quat_by_axis_angle(qa, u, -(lam * inv_iua * ga))
+                        if inv_iub > Float32(0.0):
+                            qb = rotate_quat_by_axis_angle(qb, u, lam * inv_iub * gb)
+                        ra = qa.rotate_vec3(anc_a)
+                        rb = qb.rotate_vec3(anc_b)
+                        ga = ra.cross(d).dot(u)
+                        gb = rb.cross(d).dot(u)
+                        k = wsum + inv_iua * ga * ga + inv_iub * gb * gb
+                        var v_err = ((vb + wb.cross(rb)) - (va + wa.cross(ra))).dot(d)
+                        var lam_v = -v_err / max(k, Float32(1e-8))
+                        va = va - d * (lam_v * ima)
+                        vb = vb + d * (lam_v * imb)
+                        wa = wa - u * (lam_v * inv_iua * ga)
+                        wb = wb + u * (lam_v * inv_iub * gb)
 
-                var va = Vec3f(vx[unsafe_offset=a], vy[unsafe_offset=a], vz[unsafe_offset=a]) + corr * (fa * inv_dt)
-                var vb = Vec3f(vx[unsafe_offset=b], vy[unsafe_offset=b], vz[unsafe_offset=b]) - corr * (fb * inv_dt)
-                # Damp only constrained relative velocity (axial + radial), preserving tangential rotation
-                var v_rel = vb - va
-                var dv = u * (v_rel.dot(u) * j.damping) + r_dir * (v_rel.dot(r_dir) * j.damping)
-                va = va + dv * fa
-                vb = vb - dv * fb
+                px[unsafe_offset=a] = pa.x; py[unsafe_offset=a] = pa.y; pz[unsafe_offset=a] = pa.z
+                px[unsafe_offset=b] = pb.x; py[unsafe_offset=b] = pb.y; pz[unsafe_offset=b] = pb.z
+                qx[unsafe_offset=a] = qa.x; qy[unsafe_offset=a] = qa.y; qz[unsafe_offset=a] = qa.z; qw[unsafe_offset=a] = qa.w
+                qx[unsafe_offset=b] = qb.x; qy[unsafe_offset=b] = qb.y; qz[unsafe_offset=b] = qb.z; qw[unsafe_offset=b] = qb.w
                 vx[unsafe_offset=a] = va.x; vy[unsafe_offset=a] = va.y; vz[unsafe_offset=a] = va.z
                 vx[unsafe_offset=b] = vb.x; vy[unsafe_offset=b] = vb.y; vz[unsafe_offset=b] = vb.z
+                wx[unsafe_offset=a] = wa.x; wy[unsafe_offset=a] = wa.y; wz[unsafe_offset=a] = wa.z
+                wx[unsafe_offset=b] = wb.x; wy[unsafe_offset=b] = wb.y; wz[unsafe_offset=b] = wb.z
                 physics_wake_body(world, j.body_a)
                 physics_wake_body(world, j.body_b)
                 continue
 
-            var ax = px[unsafe_offset=a] + j.anchor_ax
-            var ay = py[unsafe_offset=a] + j.anchor_ay
-            var az = pz[unsafe_offset=a] + j.anchor_az
-            var bx = px[unsafe_offset=b] + j.anchor_bx
-            var by = py[unsafe_offset=b] + j.anchor_by
-            var bz = pz[unsafe_offset=b] + j.anchor_bz
-            var dx = bx - ax; var dy = by - ay; var dz = bz - az
-
-            var corr_x: Float32 = 0.0; var corr_y: Float32 = 0.0; var corr_z: Float32 = 0.0
             if j.kind == JOINT_FIXED:
-                corr_x = dx * j.stiffness
-                corr_y = dy * j.stiffness
-                corr_z = dz * j.stiffness
-            else:
-                var dist = sqrt(dx * dx + dy * dy + dz * dz)
-                if dist > Float32(1e-6):
-                    var err = (dist - j.rest_length) * j.stiffness
-                    var inv_d = err / dist
-                    corr_x = dx * inv_d; corr_y = dy * inv_d; corr_z = dz * inv_d
+                # 1. Lock relative orientation (q_b -> q_a) and angular velocity (w_b -> w_a)
+                var wa = Vec3f(wx[unsafe_offset=a], wy[unsafe_offset=a], wz[unsafe_offset=a])
+                var wb = Vec3f(wx[unsafe_offset=b], wy[unsafe_offset=b], wz[unsafe_offset=b])
+                var w_rel = wb - wa
+                var wr2 = w_rel.length_sq()
+                if wr2 > Float32(1e-10):
+                    var wr_len = sqrt(wr2)
+                    var wd = w_rel * (Float32(1.0) / wr_len)
+                    var ia_w = world_inv_inertia_mul(qa, inv_ia, wd)
+                    var ib_w = world_inv_inertia_mul(qb, inv_ib, wd)
+                    var kw = ia_w.dot(wd) + ib_w.dot(wd)
+                    if kw > Float32(1e-8):
+                        var imp_w = -wr_len / kw
+                        wa = wa - ia_w * imp_w
+                        wb = wb + ib_w * imp_w
+
+                var q_err = qa.mul(qb.conjugate())
+                var sign_w = Float32(-1.0) if q_err.w < Float32(0.0) else Float32(1.0)
+                var err_v = Vec3f(q_err.x * sign_w, q_err.y * sign_w, q_err.z * sign_w) * Float32(2.0)
+                var e_len = err_v.length()
+                if e_len > Float32(1e-6):
+                    var ed = err_v * (Float32(1.0) / e_len)
+                    var ia_e = world_inv_inertia_mul(qa, inv_ia, ed).dot(ed)
+                    var ib_e = world_inv_inertia_mul(qb, inv_ib, ed).dot(ed)
+                    var ke = ia_e + ib_e
+                    if ke > Float32(1e-8):
+                        var ang = min(e_len, Float32(1.0)) * j.stiffness
+                        qa = rotate_quat_by_axis_angle(qa, ed, -ang * (ia_e / ke))
+                        qb = rotate_quat_by_axis_angle(qb, ed, ang * (ib_e / ke))
+
+                # 2. Lock world anchor positions and relative velocity
+                var pa = Vec3f(px[unsafe_offset=a], py[unsafe_offset=a], pz[unsafe_offset=a])
+                var pb = Vec3f(px[unsafe_offset=b], py[unsafe_offset=b], pz[unsafe_offset=b])
+                var ra = qa.rotate_vec3(anc_a)
+                var rb = qb.rotate_vec3(anc_b)
+                var corr = ((pb + rb) - (pa + ra)) * j.stiffness
+                pa = pa + corr * fa
+                pb = pb - corr * fb
+                var va = Vec3f(vx[unsafe_offset=a], vy[unsafe_offset=a], vz[unsafe_offset=a])
+                var vb = Vec3f(vx[unsafe_offset=b], vy[unsafe_offset=b], vz[unsafe_offset=b])
+                var v_rel = (vb + wb.cross(rb)) - (va + wa.cross(ra))
+                va = va + v_rel * fa
+                vb = vb - v_rel * fb
+
+                px[unsafe_offset=a] = pa.x; py[unsafe_offset=a] = pa.y; pz[unsafe_offset=a] = pa.z
+                px[unsafe_offset=b] = pb.x; py[unsafe_offset=b] = pb.y; pz[unsafe_offset=b] = pb.z
+                qx[unsafe_offset=a] = qa.x; qy[unsafe_offset=a] = qa.y; qz[unsafe_offset=a] = qa.z; qw[unsafe_offset=a] = qa.w
+                qx[unsafe_offset=b] = qb.x; qy[unsafe_offset=b] = qb.y; qz[unsafe_offset=b] = qb.z; qw[unsafe_offset=b] = qb.w
+                vx[unsafe_offset=a] = va.x; vy[unsafe_offset=a] = va.y; vz[unsafe_offset=a] = va.z
+                vx[unsafe_offset=b] = vb.x; vy[unsafe_offset=b] = vb.y; vz[unsafe_offset=b] = vb.z
+                wx[unsafe_offset=a] = wa.x; wy[unsafe_offset=a] = wa.y; wz[unsafe_offset=a] = wa.z
+                wx[unsafe_offset=b] = wb.x; wy[unsafe_offset=b] = wb.y; wz[unsafe_offset=b] = wb.z
+                physics_wake_body(world, j.body_a)
+                physics_wake_body(world, j.body_b)
+                continue
+
+            # JOINT_DISTANCE with world-rotated anchors
+            var ra = qa.rotate_vec3(anc_a)
+            var rb = qb.rotate_vec3(anc_b)
+            var ax = px[unsafe_offset=a] + ra.x
+            var ay = py[unsafe_offset=a] + ra.y
+            var az = pz[unsafe_offset=a] + ra.z
+            var bx = px[unsafe_offset=b] + rb.x
+            var by = py[unsafe_offset=b] + rb.y
+            var bz = pz[unsafe_offset=b] + rb.z
+            var dx = bx - ax; var dy = by - ay; var dz = bz - az
+            var corr_x: Float32 = 0.0; var corr_y: Float32 = 0.0; var corr_z: Float32 = 0.0
+            var dist = sqrt(dx * dx + dy * dy + dz * dz)
+            if dist > Float32(1e-6):
+                var err = (dist - j.rest_length) * j.stiffness
+                var inv_d = err / dist
+                corr_x = dx * inv_d; corr_y = dy * inv_d; corr_z = dz * inv_d
 
             px[unsafe_offset=a] += corr_x * fa; py[unsafe_offset=a] += corr_y * fa; pz[unsafe_offset=a] += corr_z * fa
             px[unsafe_offset=b] -= corr_x * fb; py[unsafe_offset=b] -= corr_y * fb; pz[unsafe_offset=b] -= corr_z * fb
@@ -528,9 +642,13 @@ def physics_spherecast(
         elif sk == SHAPE_SPHERE:
             ok = ray_vs_sphere(origin, d, best_t, bp, hx[unsafe_offset=i] + r, False, t_hit, n_hit)
         elif sk == SHAPE_CAPSULE:
-            ok = ray_vs_vertical_capsule(origin, d, best_t, bp, hx[unsafe_offset=i] + r, hy[unsafe_offset=i], False, t_hit, n_hit)
+            ok = ray_vs_oriented_capsule(
+                origin, d, best_t, bp, body_quat(world, i), hx[unsafe_offset=i] + r, hy[unsafe_offset=i], False, t_hit, n_hit
+            )
         elif sk == SHAPE_BOX:
-            ok = ray_vs_rounded_box(origin, d, best_t, bp, hx[unsafe_offset=i], hy[unsafe_offset=i], hz[unsafe_offset=i], r, False, t_hit, n_hit)
+            ok = ray_vs_rounded_obb(
+                origin, d, best_t, bp, body_quat(world, i), hx[unsafe_offset=i], hy[unsafe_offset=i], hz[unsafe_offset=i], r, False, t_hit, n_hit
+            )
         if ok and t_hit >= Float32(0.0) and t_hit < best_t:
             best_t = t_hit
             var hp = Vec3f(origin.x + d.x * t_hit, origin.y + d.y * t_hit, origin.z + d.z * t_hit)
