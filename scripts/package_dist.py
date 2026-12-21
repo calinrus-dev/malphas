@@ -368,13 +368,21 @@ def build_release_bundle() -> tuple[Path, Path]:
             shutil.copy2(src_c, stage / "share" / "malphas" / "cross" / dst_name)
             cross_included.append(dst_name)
 
-    # Relocatable POSIX launchers (preserve caller CWD so user documents never write into share/malphas)
+    # Relocatable POSIX launchers (resolve symlinks so install.sh symlinks work and preserve caller CWD)
     for mode, lib_name in (("editor", f"libmalphas_editor{lib_ext}"), ("player", f"libmalphas_player{lib_ext}")):
         launcher = stage / "bin" / f"malphas-{mode}"
         launcher.write_text(
             "#!/usr/bin/env sh\n"
             "set -eu\n"
-            'ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"\n'
+            'SCRIPT="$0"\n'
+            'while [ -L "$SCRIPT" ]; do\n'
+            '  LINK="$(readlink "$SCRIPT")"\n'
+            '  case "$LINK" in\n'
+            '    /*) SCRIPT="$LINK" ;;\n'
+            '    *) SCRIPT="$(dirname -- "$SCRIPT")/$LINK" ;;\n'
+            '  esac\n'
+            'done\n'
+            'ROOT="$(CDPATH= cd -- "$(dirname -- "$SCRIPT")/.." && pwd)"\n'
             'export MALPHAS_RESOURCE_DIR="$ROOT/share/malphas"\n'
             f'exec "$ROOT/libexec/malphas_pal" \\\n'
             f'  --core "$ROOT/lib/{lib_name}" \\\n'
@@ -385,10 +393,25 @@ def build_release_bundle() -> tuple[Path, Path]:
         )
         _make_executable(launcher)
 
-    for cli_src, cli_name in (("malphas_baker.py", "malphas-baker"), ("malphas_ctl.py", "malphas-ctl")):
+    for cli_src, cli_name in (
+        ("malphas_cli.py", "malphas"),
+        ("malphas_baker.py", "malphas-baker"),
+        ("malphas_ctl.py", "malphas-ctl"),
+    ):
         dst_cli = stage / "bin" / cli_name
         shutil.copy2(ROOT / "scripts" / cli_src, dst_cli)
         _make_executable(dst_cli)
+
+    installer_dst = stage / "install.sh"
+    shutil.copy2(ROOT / "scripts" / "install.sh", installer_dst)
+    _make_executable(installer_dst)
+
+    # Stage project generator & blank starter template so `malphas new` works in installed bundles.
+    tpl_dst = stage / "share" / "malphas" / "templates" / "blank"
+    shutil.copytree(ROOT / "examples" / "project", tpl_dst)
+    scripts_stage = stage / "share" / "malphas" / "scripts"
+    scripts_stage.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT / "scripts" / "new_project.py", scripts_stage / "new_project.py")
 
     # Standard pkg-config descriptor for C ABI consumers
     pc_file = stage / "lib" / "pkgconfig" / "malphas-abi.pc"
@@ -691,8 +714,20 @@ def verify_release_tarball(tar_path: Path) -> None:
             raise RuntimeError("Installed header list does not match SHA256SUMS")
         _verify_installed_headers(broot, "malphas-abi", headers)
 
-        # 2. Verify relocatable linkage, Player/Editor boot, and baker CLI.
+        # 2. Verify relocatable linkage, unified CLI, Player/Editor boot, and baker CLI.
         _check_linux_bundle_linkage(broot)
+        if not (broot / "bin" / "malphas").is_file() or not (broot / "install.sh").is_file():
+            raise RuntimeError("Release bundle missing bin/malphas or install.sh")
+        doc_res = subprocess.run(
+            [sys.executable, str(broot / "bin" / "malphas"), "doctor", "--json"],
+            cwd=tmp, env=_isolated_env(tmp), text=True, capture_output=True, timeout=30, check=False,
+        )
+        try:
+            doc_json = json.loads(doc_res.stdout)
+        except ValueError as exc:
+            raise RuntimeError(f"bin/malphas doctor --json did not output valid JSON: {doc_res.stderr}") from exc
+        if doc_json.get("mode") != "bundle" or not doc_json.get("artifacts", {}).get("pal"):
+            raise RuntimeError(f"bin/malphas doctor did not detect extracted bundle cleanly: {doc_json}")
         _verify_player_boot(broot, tmp)
         subprocess.run([str(broot / "bin" / "malphas-editor"), "--headless-check"], cwd=tmp, env=_isolated_env(tmp), timeout=60, check=True)
         _run([
