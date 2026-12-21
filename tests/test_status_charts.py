@@ -65,7 +65,18 @@ class StatusChartsTests(unittest.TestCase):
             # Verify concentric rings and vertex dots match axis count
             rings_group = svg.find(f".//{SVG_NS}g[@id='grid-rings']")
             self.assertIsNotNone(rings_group)
-            self.assertEqual(len(rings_group.findall(f"{SVG_NS}polygon")), 5)
+            self.assertEqual(
+                len(rings_group.findall(f"{SVG_NS}polygon")),
+                len(charts_mod.RING_LEVELS),
+            )
+
+            # Verify scale ticks match ring levels
+            ticks_group = svg.find(f".//{SVG_NS}g[@id='grid-ticks']")
+            self.assertIsNotNone(ticks_group)
+            self.assertEqual(
+                [t.text for t in ticks_group.findall(f"{SVG_NS}text")],
+                [str(level) for level in charts_mod.RING_LEVELS],
+            )
 
             verts_group = svg.find(f".//{SVG_NS}g[@id='data-vertices']")
             self.assertIsNotNone(verts_group)

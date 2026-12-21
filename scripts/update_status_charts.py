@@ -29,11 +29,11 @@ TABLE_START = "<!-- AUTO:MATURITY_TABLE:START -->"
 TABLE_END = "<!-- AUTO:MATURITY_TABLE:END -->"
 
 CARD_WIDTH = 560
-CARD_HEIGHT = 468
+CARD_HEIGHT = 484
 CENTER_X = 280.0
-CENTER_Y = 258.0
-RADIUS = 118.0
-RING_LEVELS: tuple[int, ...] = (20, 40, 60, 80, 100)
+CENTER_Y = 272.0
+RADIUS = 114.0
+RING_LEVELS: tuple[int, ...] = (25, 50, 75, 100)
 
 
 def load_maturity(root: Path) -> dict[str, Any]:
@@ -77,9 +77,10 @@ def _score_badge(
     top_y: float,
     score: int,
     accent: str,
+    accent_secondary: str,
     align: str,
 ) -> list[str]:
-    badge_w = 46.0
+    badge_w = 44.0
     badge_h = 18.0
     if align == "middle":
         rect_x = cx - badge_w / 2.0
@@ -91,10 +92,10 @@ def _score_badge(
     text_y = top_y + 12.6
     return [
         f'    <rect x="{rect_x:.1f}" y="{top_y:.1f}" width="{badge_w:.1f}" height="{badge_h:.1f}" '
-        f'rx="9" fill="{accent}" fill-opacity="0.16" stroke="{accent}" stroke-opacity="0.55" stroke-width="1"/>',
+        f'rx="9" fill="{accent}" fill-opacity="0.14" stroke="{accent}" stroke-opacity="0.52" stroke-width="1"/>',
         f'    <text x="{text_x:.1f}" y="{text_y:.1f}" text-anchor="middle" '
         f'font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" '
-        f'font-size="10.5" font-weight="700" fill="{accent}">{score}%</text>',
+        f'font-size="10.5" font-weight="700" fill="{accent_secondary}">{score}%</text>',
     ]
 
 
@@ -110,6 +111,18 @@ def render_radar_svg(chart: dict[str, Any], release: str) -> str:
 
     grad_id = f"poly-fill-{chart_id}"
     card_grad_id = f"card-bg-{chart_id}"
+    top_bar_grad_id = f"top-bar-{chart_id}"
+    glow_id = f"radar-glow-{chart_id}"
+    gauge_grad_id = f"gauge-arc-{chart_id}"
+    card_clip_id = f"card-clip-{chart_id}"
+
+    eyebrow = f"MALPHAS {chart_id.upper()} · TELEMETRY"
+
+    gauge_cx = 504.0
+    gauge_cy = 44.0
+    gauge_r = 27.0
+    gauge_circ = 2.0 * math.pi * gauge_r
+    gauge_arc = gauge_circ * (avg / 100.0)
 
     lines: list[str] = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {CARD_WIDTH} {CARD_HEIGHT}" '
@@ -117,58 +130,110 @@ def render_radar_svg(chart: dict[str, Any], release: str) -> str:
         f'aria-label="{_escape(title)} radar chart ({avg}% overall)">',
         f"  <title>{_escape(title)} — {avg}% overall</title>",
         "  <defs>",
+        f'    <clipPath id="{card_clip_id}">',
+        f'      <rect x="0.5" y="0.5" width="{CARD_WIDTH - 1}" height="{CARD_HEIGHT - 1}" rx="14"/>',
+        "    </clipPath>",
         f'    <linearGradient id="{card_grad_id}" x1="0%" y1="0%" x2="100%" y2="100%">',
-        '      <stop offset="0%" stop-color="#0d1117"/>',
-        '      <stop offset="100%" stop-color="#111824"/>',
+        '      <stop offset="0%" stop-color="#0b0e13"/>',
+        '      <stop offset="100%" stop-color="#11161f"/>',
         "    </linearGradient>",
+        f'    <linearGradient id="{top_bar_grad_id}" x1="0%" y1="0%" x2="100%" y2="0%">',
+        f'      <stop offset="0%" stop-color="{accent}" stop-opacity="0.95"/>',
+        f'      <stop offset="55%" stop-color="{accent_secondary}" stop-opacity="0.85"/>',
+        f'      <stop offset="100%" stop-color="{accent}" stop-opacity="0.22"/>',
+        "    </linearGradient>",
+        f'    <radialGradient id="{glow_id}" cx="50%" cy="50%" r="50%">',
+        f'      <stop offset="0%" stop-color="{accent}" stop-opacity="0.16"/>',
+        f'      <stop offset="55%" stop-color="{accent}" stop-opacity="0.05"/>',
+        f'      <stop offset="100%" stop-color="{accent}" stop-opacity="0"/>',
+        "    </radialGradient>",
         f'    <linearGradient id="{grad_id}" x1="0%" y1="0%" x2="100%" y2="100%">',
         f'      <stop offset="0%" stop-color="{accent}" stop-opacity="0.34"/>',
-        f'      <stop offset="100%" stop-color="{accent_secondary}" stop-opacity="0.14"/>',
+        f'      <stop offset="100%" stop-color="{accent_secondary}" stop-opacity="0.12"/>',
+        "    </linearGradient>",
+        f'    <linearGradient id="{gauge_grad_id}" x1="0%" y1="0%" x2="100%" y2="100%">',
+        f'      <stop offset="0%" stop-color="{accent_secondary}"/>',
+        f'      <stop offset="100%" stop-color="{accent}"/>',
         "    </linearGradient>",
         "  </defs>",
         "",
-        "  <!-- Card frame (high contrast on both GitHub Light and GitHub Dark) -->",
+        "  <!-- Obsidian telemetry card frame (readable on both GitHub Light and Dark) -->",
         f'  <rect x="0.5" y="0.5" width="{CARD_WIDTH - 1}" height="{CARD_HEIGHT - 1}" '
-        f'rx="14" fill="url(#{card_grad_id})" stroke="#30363d" stroke-width="1"/>',
+        f'rx="14" fill="url(#{card_grad_id})" stroke="#272e3a" stroke-width="1"/>',
+        f'  <g clip-path="url(#{card_clip_id})">',
+        f'    <rect x="0" y="0" width="{CARD_WIDTH}" height="2.5" fill="url(#{top_bar_grad_id})"/>',
+        f'    <circle cx="{CENTER_X:.1f}" cy="{CENTER_Y:.1f}" r="{RADIUS + 46.0:.1f}" fill="url(#{glow_id})"/>',
+        "  </g>",
+        "",
+        "  <!-- Corner reticle ticks -->",
+        '  <g id="corner-reticles" fill="none" stroke="#272e3a" stroke-width="1.1" stroke-linecap="square">',
+        '    <path d="M 16 102 L 16 94 L 24 94"/>',
+        '    <path d="M 536 94 L 544 94 L 544 102"/>',
+        '    <path d="M 16 428 L 16 436 L 24 436"/>',
+        '    <path d="M 536 436 L 544 436 L 544 428"/>',
+        "  </g>",
         "",
         "  <!-- Header -->",
-        f'  <text x="24" y="34" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" '
-        f'font-size="18" font-weight="700" fill="#f0f6fc">{_escape(title)}</text>',
-        f'  <text x="24" y="54" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" '
-        f'font-size="11.5" fill="#8b949e">{_escape(subtitle)} · Release {_escape(release)}</text>',
-        f'  <rect x="444" y="16" width="92" height="40" rx="10" fill="{accent}" '
-        f'fill-opacity="0.14" stroke="{accent}" stroke-opacity="0.55" stroke-width="1.2"/>',
-        f'  <text x="490" y="36" text-anchor="middle" '
+        '  <g id="card-header">',
+        f'    <polygon points="27.5,17.2 31.0,20.7 27.5,24.2 24.0,20.7" fill="{accent}"/>',
+        f'    <text x="37" y="24" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" '
+        f'font-size="9.5" font-weight="600" letter-spacing="1.2" fill="{accent_secondary}">{_escape(eyebrow)}</text>',
+        f'    <text x="24" y="48" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" '
+        f'font-size="19" font-weight="700" fill="#f0f6fc">{_escape(title)}</text>',
+        f'    <text x="24" y="67" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" '
+        f'font-size="11.5" fill="#8b949e">{_escape(subtitle)}</text>',
+        "    <!-- Circular radial progress gauge -->",
+        f'    <circle cx="{gauge_cx:.1f}" cy="{gauge_cy:.1f}" r="{gauge_r:.1f}" '
+        f'fill="#0d1118" stroke="#1f2630" stroke-width="4.2"/>',
+        f'    <circle cx="{gauge_cx:.1f}" cy="{gauge_cy:.1f}" r="{gauge_r:.1f}" fill="none" '
+        f'stroke="{accent}" stroke-width="7.2" stroke-opacity="0.16" stroke-linecap="round" '
+        f'stroke-dasharray="{gauge_arc:.2f} {gauge_circ:.2f}" '
+        f'transform="rotate(-90 {gauge_cx:.1f} {gauge_cy:.1f})"/>',
+        f'    <circle cx="{gauge_cx:.1f}" cy="{gauge_cy:.1f}" r="{gauge_r:.1f}" fill="none" '
+        f'stroke="url(#{gauge_grad_id})" stroke-width="4.2" stroke-linecap="round" '
+        f'stroke-dasharray="{gauge_arc:.2f} {gauge_circ:.2f}" '
+        f'transform="rotate(-90 {gauge_cx:.1f} {gauge_cy:.1f})"/>',
+        f'    <text x="{gauge_cx:.1f}" y="{gauge_cy + 1.5:.1f}" text-anchor="middle" '
         f'font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" '
-        f'font-size="16" font-weight="700" fill="#f0f6fc">{avg}%</text>',
-        '  <text x="490" y="49" text-anchor="middle" '
+        f'font-size="13.5" font-weight="700" fill="#f0f6fc">{avg}%</text>',
+        f'    <text x="{gauge_cx:.1f}" y="{gauge_cy + 12.0:.1f}" text-anchor="middle" '
         'font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" '
-        'font-size="8.5" font-weight="600" letter-spacing="0.9" fill="#8b949e">OVERALL</text>',
-        '  <line x1="20" y1="70" x2="540" y2="70" stroke="#21262d" stroke-width="1"/>',
+        'font-size="6.8" font-weight="600" letter-spacing="0.8" fill="#8b949e">OVERALL</text>',
+        '    <line x1="20" y1="82" x2="540" y2="82" stroke="#1e242e" stroke-width="1"/>',
+        "  </g>",
         "",
         "  <!-- Concentric percentage rings -->",
         '  <g id="grid-rings">',
     ]
 
-    for idx, pct in enumerate(reversed(RING_LEVELS)):
+    for pct in reversed(RING_LEVELS):
         r = RADIUS * (pct / 100.0)
         pts = [_polar_point(CENTER_X, CENTER_Y, r, i, n) for i in range(n)]
-        ring_fill = "#161b22" if idx % 2 == 0 else "#0d1117"
-        stroke_col = "#3b434b" if pct == 100 else "#262c36"
-        stroke_w = "1.2" if pct == 100 else "1"
-        lines.append(
-            f'    <polygon points="{_format_points(pts)}" fill="{ring_fill}" '
-            f'fill-opacity="0.65" stroke="{stroke_col}" stroke-width="{stroke_w}"/>'
-        )
+        if pct == 100:
+            lines.append(
+                f'    <polygon points="{_format_points(pts)}" fill="#0e131b" '
+                f'fill-opacity="0.58" stroke="#364152" stroke-width="1.25"/>'
+            )
+        else:
+            lines.append(
+                f'    <polygon points="{_format_points(pts)}" fill="none" '
+                f'stroke="#232b38" stroke-width="1" stroke-dasharray="3 3"/>'
+            )
     lines.append("  </g>")
     lines.append("")
 
-    lines.append("  <!-- Radial axes -->")
-    lines.append('  <g id="grid-axes" stroke="#30363d" stroke-width="1">')
+    lines.append("  <!-- Radial axes and outer-vertex micro-ticks -->")
+    lines.append('  <g id="grid-axes">')
     for i in range(n):
         vx, vy = _polar_point(CENTER_X, CENTER_Y, RADIUS, i, n)
+        tx, ty = _polar_point(CENTER_X, CENTER_Y, RADIUS + 6.5, i, n)
         lines.append(
-            f'    <line x1="{CENTER_X:.1f}" y1="{CENTER_Y:.1f}" x2="{vx:.1f}" y2="{vy:.1f}"/>'
+            f'    <line x1="{CENTER_X:.1f}" y1="{CENTER_Y:.1f}" x2="{vx:.1f}" y2="{vy:.1f}" '
+            'stroke="#242c38" stroke-width="1"/>'
+        )
+        lines.append(
+            f'    <line x1="{vx:.1f}" y1="{vy:.1f}" x2="{tx:.1f}" y2="{ty:.1f}" '
+            'stroke="#475569" stroke-width="1.2" stroke-linecap="round"/>'
         )
     lines.append("  </g>")
     lines.append("")
@@ -184,21 +249,26 @@ def render_radar_svg(chart: dict[str, Any], release: str) -> str:
             "  <!-- Data polygon with layered soft glow -->",
             '  <g id="data-polygon">',
             f'    <polygon points="{pts_str}" fill="none" stroke="{accent}" '
-            f'stroke-width="6.5" stroke-opacity="0.22" stroke-linejoin="round"/>',
+            f'stroke-width="7.0" stroke-opacity="0.20" stroke-linejoin="round"/>',
             f'    <polygon points="{pts_str}" fill="url(#{grad_id})" stroke="{accent}" '
-            f'stroke-width="2.4" stroke-linejoin="round"/>',
+            f'stroke-width="2.3" stroke-linejoin="round"/>',
             "  </g>",
             "",
-            "  <!-- Scale tick labels -->",
+            "  <!-- Scale tick labels along 30-deg upper-right bisector (clear of vertices and strokes) -->",
             '  <g id="grid-ticks" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" '
-            'font-size="9.5" fill="#8b949e">',
+            'font-size="8.5" fill="#94a3b8">',
         ]
     )
+    bisector_angle = -math.pi / 2.0 + math.pi / n  # -60 deg (30 deg clockwise from north)
+    apothem_scale = math.cos(math.pi / n)
     for pct in RING_LEVELS:
-        ty = CENTER_Y - RADIUS * (pct / 100.0) + 3.5
+        base_r = RADIUS * (pct / 100.0) * apothem_scale
+        tick_r = base_r + 8.5 if pct == 100 else base_r - 2.5
+        tx = CENTER_X + tick_r * math.cos(bisector_angle)
+        ty = CENTER_Y + tick_r * math.sin(bisector_angle) + 3.0
         lines.append(
-            f'    <text x="{CENTER_X + 7.0:.1f}" y="{ty:.1f}" '
-            f'stroke="#0d1117" stroke-width="2.5" paint-order="stroke">{pct}</text>'
+            f'    <text x="{tx:.1f}" y="{ty:.1f}" text-anchor="middle" '
+            f'stroke="#0b0e13" stroke-opacity="0.72" stroke-width="2.6" paint-order="stroke">{pct}</text>'
         )
     lines.extend(
         [
@@ -210,11 +280,11 @@ def render_radar_svg(chart: dict[str, Any], release: str) -> str:
     )
     for px, py in data_pts:
         lines.append(
-            f'    <circle cx="{px:.1f}" cy="{py:.1f}" r="5.2" fill="#0d1117" '
-            f'stroke="{accent}" stroke-width="2.2"/>'
+            f'    <circle cx="{px:.1f}" cy="{py:.1f}" r="4.2" fill="#0b0e13" '
+            f'stroke="{accent}" stroke-width="2.1"/>'
         )
         lines.append(
-            f'    <circle cx="{px:.1f}" cy="{py:.1f}" r="2.2" fill="#f0f6fc"/>'
+            f'    <circle cx="{px:.1f}" cy="{py:.1f}" r="1.7" fill="#f0f6fc"/>'
         )
     lines.append("  </g>")
     lines.append("")
@@ -234,8 +304,8 @@ def render_radar_svg(chart: dict[str, Any], release: str) -> str:
             align = "middle"
             lx = CENTER_X
             if sin_a < 0:
-                badge_top = vy - 34.0
-                first_line_y = badge_top - 6.0 - (len(short_lines) - 1) * line_h
+                badge_top = vy - 33.0
+                first_line_y = badge_top - 7.0 - (len(short_lines) - 1) * line_h
             else:
                 first_line_y = vy + 24.0
                 badge_top = first_line_y + (len(short_lines) - 1) * line_h + 7.0
@@ -257,19 +327,25 @@ def render_radar_svg(chart: dict[str, Any], release: str) -> str:
             lines.append(
                 f'    <text x="{lx:.1f}" y="{ly:.1f}" text-anchor="{align}" '
                 f'font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" '
-                f'font-size="12" font-weight="600" fill="#e6edf3">{_escape(text)}</text>'
+                f'font-size="12" font-weight="600" fill="#f0f6fc">{_escape(text)}</text>'
             )
-        lines.extend(_score_badge(lx, badge_top, score, accent, align))
+        lines.extend(_score_badge(lx, badge_top, score, accent, accent_secondary, align))
     lines.append("  </g>")
     lines.append("")
 
     lines.extend(
         [
             "  <!-- Footer -->",
-            '  <text x="280" y="454" text-anchor="middle" '
-            'font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" '
-            'font-size="9.5" fill="#6e7681">'
-            "Source: docs/maturity.json · Refresh: python3 scripts/update_status_charts.py</text>",
+            '  <g id="card-footer">',
+            '    <line x1="20" y1="448" x2="540" y2="448" stroke="#1e242e" stroke-width="1"/>',
+            '    <text x="24" y="469" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" '
+            f'font-size="9.5" fill="#8b949e">v{_escape(release)} · Evidence-backed · docs/maturity.json</text>',
+            f'    <rect x="446" y="456" width="90" height="19" rx="9.5" fill="{accent}" '
+            f'fill-opacity="0.11" stroke="{accent}" stroke-opacity="0.42" stroke-width="1"/>',
+            f'    <circle cx="458.0" cy="465.5" r="2.4" fill="{accent_secondary}"/>',
+            '    <text x="466.0" y="468.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" '
+            f'font-size="8.2" font-weight="700" letter-spacing="0.5" fill="{accent_secondary}">CI-VERIFIED</text>',
+            "  </g>",
             "</svg>",
             "",
         ]

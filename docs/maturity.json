@@ -9,8 +9,8 @@
       "title": "Engine Maturity",
       "subtitle": "Core runtime, renderer, physics, audio & SDK",
       "output_svg": "docs/assets/radar_engine.svg",
-      "accent": "#58a6ff",
-      "accent_secondary": "#38bdf8",
+      "accent": "#10b981",
+      "accent_secondary": "#34d399",
       "axes": [
         {
           "label": "ECS & Data Plane",
@@ -61,8 +61,8 @@
       "title": "Workbench Maturity",
       "subtitle": "Authoring, viewport, assets, Play parity & IPC",
       "output_svg": "docs/assets/radar_workbench.svg",
-      "accent": "#a371f7",
-      "accent_secondary": "#d2a8ff",
+      "accent": "#f59e0b",
+      "accent_secondary": "#fbbf24",
       "axes": [
         {
           "label": "Scene & Hierarchy",
