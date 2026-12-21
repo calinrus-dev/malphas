@@ -122,7 +122,8 @@ def ecs_instantiate_prefab(
 
         if has_hier:
             var ws = _depth_bucket_add(world, alloc_fn, free_fn, eid, INVALID_ENTITY, islab, UInt16(irow), 0, 0, 0)
-            world.wave_slots()[unsafe_offset=eidx] = UInt32(ws + 1) if ws >= 0 else UInt32(0)
+            if world.wave_slots_ptr != 0:
+                world.wave_slots()[unsafe_offset=eidx] = UInt32(ws + 1) if ws >= 0 else UInt32(0)
 
         if rel_ok:
             if world.relations.free_edge_head < 0 and world.relations.edge_used >= world.relations.edge_cap:

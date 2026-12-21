@@ -60,6 +60,7 @@ from ecs.world_core import (
 )
 from ecs.world_arena import _find_archetype_256
 from ecs.world_chunk import _ensure_slab_capacity
+from ecs.world_storage import _ensure_wave_slots, _ensure_gpu_slot_owners
 from ecs.world_hierarchy import _depth_bucket_add
 
 comptime SNAPSHOT_VERSION: UInt32 = 2
@@ -528,6 +529,8 @@ def _rebuild_restored_hierarchy_buckets(
     free_fn: FreePagesFn,
 ):
     """Rebuilds depth buckets & wave_slots for restored COMP_HIERARCHY entities."""
+    if not _ensure_wave_slots(world, alloc_fn):
+        return
     var arch_cnt = Int(world.archetype_count)
     var archs = world.archetypes()
     var ents = world.entities()
@@ -598,6 +601,8 @@ def _spawn_exact_handles_arch(
         unsafe_from_address=Int(world.archetypes()) + arch_idx * size_of[Archetype]()
     )
     var has_render = (dst_w0 & COMP_RENDER) != 0
+    if has_render and not _ensure_gpu_slot_owners(world, alloc_fn):
+        return 0
     var d_ch = (DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR) if has_render else (DIRTY_CH_XFORM | DIRTY_CH_EDITOR)
     var spawned = 0
     for k in range(n_ent):

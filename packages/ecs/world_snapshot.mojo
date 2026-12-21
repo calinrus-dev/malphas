@@ -690,7 +690,7 @@ def ecs_world_snapshot_load(
         var fl = world.free_list()
         # Spawning allocates slots in archetype order. Restore the validated
         # permutation once all owners exist, unless migration added renderers.
-        if world.active_gpu_count == val.render_ents:
+        if world.active_gpu_count == val.render_ents and world.gpu_slot_owners_ptr != 0:
             for slot in range(Int(val.render_ents)):
                 var eid = slot_owners[unsafe_offset=slot]
                 var rec = ents_fix[unsafe_offset=Int(entity_index(eid))]

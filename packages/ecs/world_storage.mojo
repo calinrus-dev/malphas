@@ -49,10 +49,35 @@ from ecs.world_core import (
     POOL_EVENTS_BYTES,
     EcsWorld,
     _alloc_raw,
+    _round_page_4k,
+    _zero_u64_aligned,
     _copy_raw_bytes,
     ecs_is_alive,
     _fire_comp_lifecycle,
 )
+
+
+def _ensure_wave_slots(mut world: EcsWorld, alloc_fn: AllocPagesFn) -> Bool:
+    if world.wave_slots_ptr != 0:
+        return True
+    var bytes = _round_page_4k(UInt64(Int(world.max_entities) * 4))
+    var p = _alloc_raw(alloc_fn, bytes)
+    if p == 0:
+        return False
+    _zero_u64_aligned(p, bytes)
+    world.wave_slots_ptr = p
+    return True
+
+
+def _ensure_gpu_slot_owners(mut world: EcsWorld, alloc_fn: AllocPagesFn) -> Bool:
+    if world.gpu_slot_owners_ptr != 0:
+        return True
+    var bytes = _round_page_4k(UInt64(Int(world.max_entities) * 8))
+    var p = _alloc_raw(alloc_fn, bytes)
+    if p == 0:
+        return False
+    world.gpu_slot_owners_ptr = p
+    return True
 
 
 # =========================================================================

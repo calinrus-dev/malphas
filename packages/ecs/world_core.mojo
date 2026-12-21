@@ -155,6 +155,8 @@ struct EcsWorld(Copyable, Movable):
     var archetypes_ptr: UInt64
     var aux_ptr: UInt64
     var aux_bytes: UInt64
+    var wave_slots_ptr: UInt64
+    var gpu_slot_owners_ptr: UInt64
     var cmds_ptr: UInt64
     var cmd_payload_ptr: UInt64
     var events_ptr: UInt64
@@ -215,7 +217,7 @@ struct EcsWorld(Copyable, Movable):
     @always_inline
     def empty() -> Self:
         return Self(
-            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
             RelationStore.empty(),
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
             1, 0, 0, 0, 1, 0,
@@ -333,20 +335,26 @@ struct EcsWorld(Copyable, Movable):
 
     @always_inline
     def wave_slots(self) -> Pointer[UInt32, MutUntrackedOrigin]:
-        return Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(self.aux_ptr) + Int(self.max_entities) * 4)
+        return Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(self.wave_slots_ptr))
+
+    @always_inline
+    def wave_slot_of(self, idx: Int) -> UInt32:
+        if self.wave_slots_ptr == 0:
+            return 0
+        return Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(self.wave_slots_ptr))[unsafe_offset=idx]
 
     @always_inline
     def gpu_slot_owners(self) -> Pointer[UInt64, MutUntrackedOrigin]:
-        return Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(self.aux_ptr) + Int(self.max_entities) * 8)
+        return Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(self.gpu_slot_owners_ptr))
 
     @always_inline
     def job_ctx(self) -> Pointer[IntegrateJobCtx, MutUntrackedOrigin]:
-        var off = Int(self.max_entities) * 16
+        var off = Int(self.max_entities) * 4
         return Pointer[IntegrateJobCtx, MutUntrackedOrigin](unsafe_from_address=Int(self.aux_ptr) + off)
 
     @always_inline
     def slab_scratch(self) -> Pointer[UInt64, MutUntrackedOrigin]:
-        var off = Int(self.max_entities) * 16 + 128
+        var off = Int(self.max_entities) * 4 + 128
         return Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(self.aux_ptr) + off)
 
     @always_inline
@@ -510,7 +518,7 @@ def ecs_world_init(
     """Initializes a lean, pay-for-what-you-use EcsWorld with zero leaks on partial init failure."""
     var cap = (max(max_entities, 1024) + 1) & ~1
     var ent_bytes = _round_page_4k(UInt64(cap * size_of[EntityRecord]()))
-    var aux_bytes = _round_page_4k(UInt64(cap * 16 + 128 + MAX_SLAB_SCRATCH * 8))
+    var aux_bytes = _round_page_4k(UInt64(cap * 4 + 128 + MAX_SLAB_SCRATCH * 8))
 
     var ep = _alloc_raw(alloc_fn, ent_bytes)
     var ap = _alloc_raw(alloc_fn, POOL_ARCHETYPES_BYTES)
@@ -527,7 +535,6 @@ def ecs_world_init(
         return -1
 
     _zero_u64_aligned(ep, ent_bytes)
-    _zero_u64_aligned(xp + UInt64(cap * 4), UInt64(cap * 4))
     _zero_u64_aligned(ap + UInt64(OFF_COMP_REGISTRY), UInt64(OFF_QUERY_SCRATCH - OFF_COMP_REGISTRY))
     _zero_u64_aligned(ap + UInt64(OFF_FIELD_DESCS), POOL_ARCHETYPES_BYTES - UInt64(OFF_FIELD_DESCS))
 
@@ -536,7 +543,7 @@ def ecs_world_init(
 
     world = EcsWorld(
         ECS_WORLD_SCHEMA_HASH,
-        ep, ent_bytes, ap, xp, aux_bytes, 0, 0, 0, alloc_addr, free_addr,
+        ep, ent_bytes, ap, xp, aux_bytes, 0, 0, 0, 0, 0, alloc_addr, free_addr,
         RelationStore.empty(),
         0, 0, UInt32(cap), 1, 0, 0, 0, 0, 1, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         1, 0, 0, 0, 1, sim_running,
@@ -620,6 +627,12 @@ def ecs_world_destroy(mut world: EcsWorld, free_fn: FreePagesFn):
         free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(world.archetypes_ptr)), POOL_ARCHETYPES_BYTES)
     if world.aux_ptr != 0:
         free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(world.aux_ptr)), world.aux_bytes)
+    if world.wave_slots_ptr != 0:
+        var ws_bytes = _round_page_4k(UInt64(Int(world.max_entities) * 4))
+        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(world.wave_slots_ptr)), ws_bytes)
+    if world.gpu_slot_owners_ptr != 0:
+        var gs_bytes = _round_page_4k(UInt64(Int(world.max_entities) * 8))
+        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(world.gpu_slot_owners_ptr)), gs_bytes)
     if world.cmds_ptr != 0:
         free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(world.cmds_ptr)), POOL_CMDS_BYTES)
     if world.cmd_payload_ptr != 0:

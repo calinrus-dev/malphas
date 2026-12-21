@@ -245,7 +245,7 @@ def _cmd_spawn_primitive(
     if state.meshes.published and cmd.arg0 <= 6:
         _ = change_mesh(state.ecs, sp, Int(state.meshes.slots[Int(cmd.arg0) - 1]))
         _ = ecs_set_authored_mesh(state.ecs, alloc_fn, free_fn, sp, cmd.arg0)
-    if tree_parent(state.ecs, sp) != state.ecs.root_entity_id or state.ecs.wave_slots()[unsafe_offset=Int(entity_index(sp))] == 0:
+    if tree_parent(state.ecs, sp) != state.ecs.root_entity_id or state.ecs.wave_slot_of(Int(entity_index(sp))) == 0:
         _ = ecs_despawn_recursive(state.ecs, sp)
         return CommandResult.fail()
     _ = ecs_propagate_waves(state.ecs, True)

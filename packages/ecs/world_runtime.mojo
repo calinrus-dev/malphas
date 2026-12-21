@@ -640,9 +640,10 @@ def ecs_world_reset(mut world: EcsWorld, free_fn: FreePagesFn):
 
     if world.entities_ptr != 0:
         _zero_u64_aligned(world.entities_ptr, world.entities_bytes)
-    if world.aux_ptr != 0:
-        _zero_raw_bytes(UInt64(Int(world.wave_slots())), max_e * 4)
-        _zero_raw_bytes(UInt64(Int(world.gpu_slot_owners())), max_e * 8)
+    if world.wave_slots_ptr != 0:
+        _zero_raw_bytes(world.wave_slots_ptr, max_e * 4)
+    if world.gpu_slot_owners_ptr != 0:
+        _zero_raw_bytes(world.gpu_slot_owners_ptr, max_e * 8)
 
     var ah = world.arch_hash()
     for i in range(ARCH_HASH_SLOTS):

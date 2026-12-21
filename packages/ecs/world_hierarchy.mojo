@@ -41,7 +41,7 @@ from ecs.world_core import (
     _copy_raw_bytes,
     ecs_is_alive,
 )
-from ecs.world_storage import _ensure_relations_init
+from ecs.world_storage import _ensure_relations_init, _ensure_wave_slots
 
 
 # =========================================================================
@@ -83,7 +83,7 @@ def _depth_bucket_add(
     depth: Int,
 ) -> Int32:
     var d = min(max(depth, 0), MAX_DEPTH_LEVELS - 1)
-    if not _depth_bucket_ensure(world, alloc_fn, free_fn, d):
+    if not _ensure_wave_slots(world, alloc_fn) or not _depth_bucket_ensure(world, alloc_fn, free_fn, d):
         return -1
     var counts = world.depth_counts()
     var cnt = Int(counts[unsafe_offset=d])
@@ -123,7 +123,8 @@ def _depth_bucket_remove(mut world: EcsWorld, wave_slot: Int32, depth: Int):
         var moved = bucket[unsafe_offset=last]
         bucket[unsafe_offset=slot] = moved
         var midx = Int(entity_index(moved.self_entity))
-        world.wave_slots()[unsafe_offset=midx] = UInt32(slot + 1)
+        if world.wave_slots_ptr != 0:
+            world.wave_slots()[unsafe_offset=midx] = UInt32(slot + 1)
         world.depth_clean()[unsafe_offset=d] = 0
     counts[unsafe_offset=d] = UInt32(last)
 
@@ -174,7 +175,7 @@ def _heal_depth_bucket(mut world: EcsWorld, d: Int):
 
 @always_inline
 def _sync_node_self_ptr(world: EcsWorld, entity_idx: Int, rec: EntityRecord):
-    var ws1 = world.wave_slots()[unsafe_offset=entity_idx]
+    var ws1 = world.wave_slot_of(entity_idx)
     if ws1 > 0:
         var d = rec.depth()
         if world.depth_level_ptrs()[unsafe_offset=d] != 0:
@@ -218,6 +219,8 @@ def _refresh_parent_wave_ptrs(mut world: EcsWorld):
 
 def _is_ancestor_of(world: EcsWorld, candidate_anc: UInt64, node_entity: UInt64) -> Bool:
     """Bounded cycle check walking parent pointers; fails closed (True) if step budget exhausts."""
+    if world.wave_slots_ptr == 0:
+        return False
     var ents = world.entities()
     var max_e = Int(world.max_entities)
     var ws = world.wave_slots()
@@ -301,14 +304,15 @@ def ecs_reparent(
     if not _subtree_fits(world, child_entity, new_depth):
         return False
     var old_depth = crec.depth()
-    var old_ws1 = world.wave_slots()[unsafe_offset=cidx]
+    var old_ws1 = world.wave_slot_of(cidx)
     if old_ws1 > 0:
         _depth_bucket_remove(world, Int32(old_ws1 - 1), old_depth)
     var new_ws = _depth_bucket_add(
         world, alloc_fn, free_fn, child_entity, new_parent_entity if valid_p else INVALID_ENTITY,
         crec.slab_ptr, crec.row_in_slab, p_slab, p_row, new_depth,
     )
-    world.wave_slots()[unsafe_offset=cidx] = UInt32(new_ws + 1) if new_ws >= 0 else UInt32(0)
+    if world.wave_slots_ptr != 0:
+        world.wave_slots()[unsafe_offset=cidx] = UInt32(new_ws + 1) if new_ws >= 0 else UInt32(0)
     crec.depth_and_alive = make_depth_alive(new_depth, 1)
     ents[unsafe_offset=cidx] = crec
     world.depth_clean()[unsafe_offset=new_depth] = 0
@@ -353,14 +357,15 @@ def ecs_reparent(
                 var kd_old = krec.depth()
                 var kd_new = par_d + 1
                 if kd_new != kd_old:
-                    var kws1 = world.wave_slots()[unsafe_offset=kidx]
+                    var kws1 = world.wave_slot_of(kidx)
                     if kws1 > 0:
                         _depth_bucket_remove(world, Int32(kws1 - 1), kd_old)
                     var n_kws = _depth_bucket_add(
                         world, alloc_fn, free_fn, kid, par,
                         krec.slab_ptr, krec.row_in_slab, par_rec.slab_ptr, par_rec.row_in_slab, kd_new,
                     )
-                    world.wave_slots()[unsafe_offset=kidx] = UInt32(n_kws + 1) if n_kws >= 0 else UInt32(0)
+                    if world.wave_slots_ptr != 0:
+                        world.wave_slots()[unsafe_offset=kidx] = UInt32(n_kws + 1) if n_kws >= 0 else UInt32(0)
                     krec.depth_and_alive = make_depth_alive(kd_new, 1)
                     ents[unsafe_offset=kidx] = krec
                     world.depth_clean()[unsafe_offset=kd_new] = 0

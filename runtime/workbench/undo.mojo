@@ -98,6 +98,8 @@ def restore_draw_order(src: EcsWorld, mut dst: EcsWorld) -> Bool:
     # the original per-slot mesh bindings before publishing the edit.
     # Swap both directions so an unmatched entity never loses its own slot.
     var exact = src.active_gpu_count == dst.active_gpu_count
+    if src.gpu_slot_owners_ptr == 0 or dst.gpu_slot_owners_ptr == 0:
+        return exact
     var owners = dst.gpu_slot_owners()
     for i in range(Int(min(src.active_gpu_count, dst.active_gpu_count))):
         var eid = src.gpu_slot_owners()[unsafe_offset=i]

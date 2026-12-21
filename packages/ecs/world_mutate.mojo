@@ -77,6 +77,7 @@ from ecs.world_arena import (
     _find_or_create_archetype_256,
 )
 from ecs.world_chunk import _ensure_slab_capacity, _ensure_cold_slab
+from ecs.world_storage import _ensure_gpu_slot_owners
 from ecs.world_hierarchy import _depth_bucket_remove, _sync_node_self_ptr
 
 
@@ -196,7 +197,7 @@ def _enqueue_victim_dedup(
 
 def _release_gpu_slot(mut world: EcsWorld, slab: UInt64, row: Int):
     """Releases an entity's 32-bit GPU BDA slot with bounds and column-presence guards."""
-    if world.active_gpu_count == 0 or slab == 0:
+    if world.active_gpu_count == 0 or slab == 0 or world.gpu_slot_owners_ptr == 0:
         return
     if not slab_has_col(slab_header(slab)[], COL_GPU_SLOT):
         return
@@ -223,7 +224,11 @@ def _init_gpu_slot(mut world: EcsWorld, entity_id: UInt64, slab: UInt64, row: In
     if slab == 0 or not slab_has_col(slab_header(slab)[], COL_GPU_SLOT):
         return
     var gpu_slot: UInt32 = INVALID_GPU_SLOT
-    if world.active_gpu_count < world.max_entities and world.active_gpu_count < INVALID_GPU_SLOT:
+    if (
+        world.gpu_slot_owners_ptr != 0
+        and world.active_gpu_count < world.max_entities
+        and world.active_gpu_count < INVALID_GPU_SLOT
+    ):
         gpu_slot = world.active_gpu_count
         world.gpu_slot_owners()[unsafe_offset=Int(gpu_slot)] = entity_id
         world.active_gpu_count += 1
@@ -277,7 +282,7 @@ def _ecs_despawn_single(
         _release_gpu_slot(world, slab, row)
 
     # 4. Unconditionally remove from hierarchy depth wave bucket if registered
-    var ws1 = world.wave_slots()[unsafe_offset=idx]
+    var ws1 = world.wave_slot_of(idx)
     if ws1 > 0:
         _depth_bucket_remove(world, Int32(ws1 - 1), rec.depth())
         world.wave_slots()[unsafe_offset=idx] = 0
@@ -576,6 +581,9 @@ def _ecs_transition_comp_id_slow(
     if dst_arch_p[].cold_blob_col_count > 0 and src_hdr.cold_slab_ptr != 0 and dst_hdr[].cold_slab_ptr == 0:
         if _ensure_cold_slab(world, alloc_fn, dst_slab, dst_arch_p) == 0:
             return False
+    if (src_m.w0 & COMP_RENDER) == 0 and (dst_m.w0 & COMP_RENDER) != 0:
+        if not _ensure_gpu_slot_owners(world, alloc_fn):
+            return False
 
     if (src_m.w0 & COMP_RENDER) != 0 and (dst_m.w0 & COMP_RENDER) == 0:
         _release_gpu_slot(world, rec.slab_ptr, Int(rec.row_in_slab))
@@ -614,7 +622,7 @@ def _ecs_transition_comp_id_slow(
         var d_old = rec.depth()
         world.depth_clean()[unsafe_offset=d_old] = 0
         if (dst_m.w0 & COMP_HIERARCHY) == 0:
-            var ws1 = world.wave_slots()[unsafe_offset=idx]
+            var ws1 = world.wave_slot_of(idx)
             if ws1 > 0:
                 _depth_bucket_remove(world, Int32(ws1 - 1), d_old)
                 world.wave_slots()[unsafe_offset=idx] = 0

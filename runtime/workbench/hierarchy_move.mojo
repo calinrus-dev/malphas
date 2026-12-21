@@ -41,7 +41,7 @@ def _branch_fits(world: EcsWorld, child: UInt64, parent: UInt64) -> Bool:
         var end = tail
         while head < end:
             var eid = queue[unsafe_offset=head]
-            if eid == parent or not ecs_is_alive(world, eid) or world.wave_slots()[unsafe_offset=Int(entity_index(eid))] == 0:
+            if eid == parent or not ecs_is_alive(world, eid) or world.wave_slot_of(Int(entity_index(eid))) == 0:
                 return False
             head += 1
             tail += ecs_query_relation_sources(world, world.childof_rel_id, eid, queue.unsafe_offset(tail), cap - tail)

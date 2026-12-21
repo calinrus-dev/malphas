@@ -320,7 +320,7 @@ def scene_create_empty(
     var root = ecs_spawn_archetype(
         incoming, alloc_fn, free_fn, COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY, 0, INVALID_ENTITY, 0, 0, 0,
     )
-    if root == INVALID_ENTITY or incoming.wave_slots()[unsafe_offset=Int(entity_index(root))] == 0:
+    if root == INVALID_ENTITY or incoming.wave_slot_of(Int(entity_index(root))) == 0:
         ecs_world_destroy(incoming, free_fn)
         return False
     incoming.root_entity_id = root

@@ -240,6 +240,8 @@ def _verify_world_destroyed(world: EcsWorld) raises:
     assert_equal(world.entities_ptr, UInt64(0))
     assert_equal(world.archetypes_ptr, UInt64(0))
     assert_equal(world.aux_ptr, UInt64(0))
+    assert_equal(world.wave_slots_ptr, UInt64(0))
+    assert_equal(world.gpu_slot_owners_ptr, UInt64(0))
     assert_equal(world.relations.edges_ptr, UInt64(0))
     assert_equal(world.cmds_ptr, UInt64(0))
     assert_equal(world.events_ptr, UInt64(0))
