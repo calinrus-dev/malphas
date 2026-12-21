@@ -1,5 +1,5 @@
 [workspace]
-name = "malphas-engine"
+name = "malphas"
 version = "0.1.0"
 description = "Data-oriented Mojo 1.3 game engine with ten standalone Mojo packages, Vulkan 1.3 RHI, Sirius GI, and Stolas PAL/UI"
 channels = ["https://conda.modular.com/max", "conda-forge"]

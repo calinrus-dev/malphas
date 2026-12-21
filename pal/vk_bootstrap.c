@@ -82,7 +82,7 @@ int32_t malphas_vk_probe(MalphasVkRuntime* out_rt, MalphasVkCaps* out_caps) {
     VkApplicationInfo app_info;
     memset(&app_info, 0, sizeof(app_info));
     app_info.sType              = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-    app_info.pApplicationName   = "MalphasEngine";
+    app_info.pApplicationName   = "Malphas";
     app_info.applicationVersion = 1u;
     app_info.pEngineName        = "Malphas";
     app_info.engineVersion      = 1u;

@@ -2,7 +2,7 @@
 
 ## Current direction
 
-Malphas Engine has shipped **`v0.1.0`** (freestanding Mojo 1.3.0 core, Vulkan 1.3 Visibility Buffer + Sirius GI + HW RT, Play/Player parity, `malphas` CLI, C11/Python/Rust SDK, and `MalphasSwarmTable` GPU-first voxel hook validated live with **Goetia**).
+Malphas has shipped **`v0.1.0`** (freestanding Mojo 1.3.0 core, Vulkan 1.3 Visibility Buffer + Sirius GI + HW RT, Play/Player parity, `malphas` CLI, C11/Python/Rust SDK, and `MalphasSwarmTable` GPU-first voxel hook validated live with **Goetia**).
 
 From `v0.2` through `v0.4`, the roadmap combines the strongest ideas from **Godot** (authoring ergonomics, nested prefab overrides, timeline cues, 1-click export) and **Bevy** (composable plugins, declarative schedules on `AccessSpec`, metadata-reflected Inspector, async typed `AssetServer`), while doubling down on Malphas's unique strengths: Mojo 1.3 freestanding Planar SoA SIMD, Vulkan 1.3 GPU-driven rendering, Phoenix modal/FDTD audio, and a **bilingual human + AI Workbench** backed by real game dogfooding (**Goetia**). Every new editor capability enters through the bilingual [command bus](../runtime/workbench/commands.mojo).
 

@@ -32,7 +32,7 @@ import malphas_baker as mb  # noqa: E402
 SPONZA_DIR = ROOT / "bench" / ".cache" / "sponza2022"
 INTEL_SPONZA_BASE_URL = "https://cdrdv2.intel.com/v1/dl/getContent/830833"
 INTEL_SPONZA_CURTAINS_URL = "https://cdrdv2.intel.com/v1/dl/getContent/726650"
-USER_AGENT = "MalphasEngine-Bench/1.0 (+https://github.com/calinrus-dev/malphas-engine)"
+USER_AGENT = "Malphas-Bench/1.0 (+https://github.com/calinrus-dev/malphas)"
 
 
 class RemoteZipFile(io.RawIOBase):

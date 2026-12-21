@@ -290,7 +290,7 @@ malphas pack . --profile release --out dist/voxel-game
 Point `MALPHAS_HOME` to an installed Malphas release bundle (or source checkout) to import standalone Mojo `.mojoc` packages or link C11 ABI headers without vendoring the engine:
 
 ```bash
-export MALPHAS_HOME="$HOME/.local/lib/malphas-engine"
+export MALPHAS_HOME="$HOME/.local/lib/malphas"
 mojo run -I "$MALPHAS_HOME/packages" -I systems systems/gameplay.mojo
 ```
 

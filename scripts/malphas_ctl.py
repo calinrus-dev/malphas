@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-malphas_ctl.py — Bilingual Human + Agent CLI for Malphas Engine.
+malphas_ctl.py — Bilingual Human + Agent CLI for Malphas.
 
 Zero third-party dependencies (Python 3.11+ stdlib only):
   - Live IPC control over $MALPHAS_AI_IPC (scene, ECS, spatial vision, RAM checkpoints, file rollback)
@@ -339,7 +339,7 @@ def _cmd_arena(args: argparse.Namespace, ipc_path: str, repo: Path) -> int:
 
 def _print_help_agent() -> int:
     print(
-        """Malphas Engine — Bilingual Human + Agent CLI (`pixi run ctl`)
+        """Malphas — Bilingual Human + Agent CLI (`pixi run ctl`)
 
 Every mutating command passes through the exact same 64B `EditorCommand` bus as UI clicks:
   - Automatic un-evictable Slot 0 RAM checkpoint (`auto:pre-agent`) before first agent mutation
@@ -372,7 +372,7 @@ def _scene_cursor(value: str) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="malphas_ctl.py", description="Bilingual Human + Agent CLI for Malphas Engine")
+    p = argparse.ArgumentParser(prog="malphas_ctl.py", description="Bilingual Human + Agent CLI for Malphas")
     p.add_argument("--ipc", default=None, help="Unix socket path (default: $MALPHAS_AI_IPC or XDG runtime socket)")
     p.add_argument("--repo", default=".", help="Repository path for git/arena commands")
     p.add_argument("--json", action="store_true", help="Pretty-print raw JSON output")

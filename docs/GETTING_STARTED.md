@@ -1,4 +1,4 @@
-# Getting Started with Malphas Engine
+# Getting Started with Malphas
 
 Get from download to a running Malphas project in two minutes — no Pixi required for prebuilt release bundles, and one unified `malphas` CLI whether you install a release archive or work from a source checkout.
 
@@ -6,15 +6,15 @@ Get from download to a running Malphas project in two minutes — no Pixi requir
 
 ### Linux / macOS
 
-Download and extract the release tarball (`malphas-engine-0.1.0-<os>-<arch>.tar.gz`), then run the POSIX installer:
+Download and extract the release tarball (`malphas-0.1.0-<os>-<arch>.tar.gz`), then run the POSIX installer:
 
 ```bash
-tar -xzf malphas-engine-0.1.0-linux-x86_64.tar.gz
-cd malphas-engine-0.1.0-linux-x86_64
+tar -xzf malphas-0.1.0-linux-x86_64.tar.gz
+cd malphas-0.1.0-linux-x86_64
 ./install.sh
 ```
 
-`install.sh` installs the relocatable bundle into `${PREFIX:-$HOME/.local}/lib/malphas-engine` and links `malphas`, `malphas-editor`, `malphas-player`, `malphas-baker`, and `malphas-ctl` into `${PREFIX:-$HOME/.local}/bin`.
+`install.sh` installs the relocatable bundle into `${PREFIX:-$HOME/.local}/lib/malphas` and links `malphas`, `malphas-editor`, `malphas-player`, `malphas-baker`, and `malphas-ctl` into `${PREFIX:-$HOME/.local}/bin`.
 
 ```bash
 # Custom install prefix
@@ -50,8 +50,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Unins
 If you are building from Git, see [Setup from a Clone](SETUP.md) or run:
 
 ```bash
-git clone --recurse-submodules https://github.com/calinrus-dev/malphas-engine.git
-cd malphas-engine
+git clone --recurse-submodules https://github.com/calinrus-dev/malphas.git
+cd malphas
 pixi install --locked
 pixi run build-shaders
 pixi run build-pal
@@ -139,7 +139,7 @@ Keep your game in its own Git repository and reference Malphas via `MALPHAS_HOME
 
 ```bash
 # Point to an installed release bundle (or a local Malphas checkout)
-export MALPHAS_HOME="$HOME/.local/lib/malphas-engine"
+export MALPHAS_HOME="$HOME/.local/lib/malphas"
 
 # Scaffold a GPU-first voxel or third-person external repo
 malphas new ~/projects/my-voxel-world --template voxel

@@ -45,7 +45,7 @@ int32_t malphas_macos_run_workbench(const MalphasMacosRunDesc* d) {
         have_window = 1;
         if (max_frames == 0u) max_frames = 3u;
     } else if (d->vk_rc == 0 && d->vk_rt->has_metal_surface != 0u) {
-        if (stolas_macos_open(&win, d->req_w, d->req_h, "Malphas Engine — macOS (MoltenVK)") == STOLAS_OK) {
+        if (stolas_macos_open(&win, d->req_w, d->req_h, "Malphas — macOS (MoltenVK)") == STOLAS_OK) {
             const int32_t rrc = malphas_vk_renderer_create_metal(
                 d->vk_rt, d->vk_caps, win.metal_layer, win.width, win.height, d->shader_dir, &vk_renderer);
             if (rrc == 0 && vk_renderer) {

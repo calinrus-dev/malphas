@@ -1,4 +1,4 @@
-# Contributing to Malphas Engine
+# Contributing to Malphas
 
 You can help with a failing example, a clearer instruction, a test, a capture from a device we lack, a review or a patch. Pick one result a second person can check.
 
@@ -8,13 +8,13 @@ You can help with a failing example, a clearer instruction, a test, a capture fr
 
 | What you can do | Where to start | Useful first result |
 | --- | --- | --- |
-| Pick a tracked task or bug | [Open issues](https://github.com/calinrus-dev/malphas-engine/issues) (filtered by area label: `render`, `workbench`, `physics`, `linux`, `windows`, `macos`, `android`) | One failing regression test from the issue's acceptance criteria and a focused PR against `main`. |
-| Reproduce or review a change | [Open PRs](https://github.com/calinrus-dev/malphas-engine/pulls?q=is%3Apr+is%3Aopen) | The tested commit, platform and actual result. A negative result is useful too. |
-| Report a new problem | [Search first](https://github.com/calinrus-dev/malphas-engine/issues?q=is%3Aissue), then [open a report](https://github.com/calinrus-dev/malphas-engine/issues/new/choose) | A small input, one command or click sequence and the observed difference. For private reports follow [SECURITY.md](SECURITY.md). |
+| Pick a tracked task or bug | [Open issues](https://github.com/calinrus-dev/malphas/issues) (filtered by area label: `render`, `workbench`, `physics`, `linux`, `windows`, `macos`, `android`) | One failing regression test from the issue's acceptance criteria and a focused PR against `main`. |
+| Reproduce or review a change | [Open PRs](https://github.com/calinrus-dev/malphas/pulls?q=is%3Apr+is%3Aopen) | The tested commit, platform and actual result. A negative result is useful too. |
+| Report a new problem | [Search first](https://github.com/calinrus-dev/malphas/issues?q=is%3Aissue), then [open a report](https://github.com/calinrus-dev/malphas/issues/new/choose) | A small input, one command or click sequence and the observed difference. For private reports follow [SECURITY.md](SECURITY.md). |
 
 **Issues hold plans; PRs hold code.** Open a pull request against `main` once you have an implementation and a test. The repository uses squash-only merges and deletes merged branches automatically.
 
-For example, [buffered input](https://github.com/calinrus-dev/malphas-engine/pull/153) asks whether two consumers can spend the same press. One useful contribution is a test where the first read succeeds, the second fails and the ordinary pressed flag remains visible. [Wide colliders](https://github.com/calinrus-dev/malphas-engine/pull/144) illustrates a different task. Review the implementation by changing the grid size or swapping the order in which bodies are created.
+For example, [buffered input](https://github.com/calinrus-dev/malphas/pull/153) asks whether two consumers can spend the same press. One useful contribution is a test where the first read succeeds, the second fails and the ordinary pressed flag remains visible. [Wide colliders](https://github.com/calinrus-dev/malphas/pull/144) illustrates a different task. Review the implementation by changing the grid size or swapping the order in which bodies are created.
 
 ### Coordinate in the existing thread
 
@@ -33,10 +33,10 @@ Always branch from current `main` and open one focused PR directly against `main
 [Fork the project on GitHub](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/proposing-changes-to-your-work-with-pull-requests/creating-a-pull-request-from-a-fork). Replace `YOUR-LOGIN` with your account. In this example `origin` is your fork and `upstream` is this project. For an existing clone, check `git remote` before reusing its remotes. The commands below use Bash, Git and an authenticated GitHub CLI.
 
 ```bash
-repo=calinrus-dev/malphas-engine
-git clone https://github.com/YOUR-LOGIN/malphas-engine.git
-cd malphas-engine
-git remote add upstream https://github.com/calinrus-dev/malphas-engine.git
+repo=calinrus-dev/malphas
+git clone https://github.com/YOUR-LOGIN/malphas.git
+cd malphas
+git remote add upstream https://github.com/calinrus-dev/malphas.git
 git fetch upstream main
 ```
 
@@ -74,7 +74,7 @@ git diff --stat FETCH_HEAD...HEAD
 gh pr list -R "$repo" --state open --base "$target" --limit 4
 ```
 
-If the target moved, reconcile the changes and repeat the checks. For a follow-up, confirm the parent is still open on that branch. Once the destination and diff are correct, publish your branch with `git push -u origin HEAD`. With a free slot, use **Compare across forks**. Set the base to `calinrus-dev/malphas-engine` and `$target`, and the head to your fork and branch. Verify the diff contains only your changes. You can also open the draft with GitHub CLI.
+If the target moved, reconcile the changes and repeat the checks. For a follow-up, confirm the parent is still open on that branch. Once the destination and diff are correct, publish your branch with `git push -u origin HEAD`. With a free slot, use **Compare across forks**. Set the base to `calinrus-dev/malphas` and `$target`, and the head to your fork and branch. Verify the diff contains only your changes. You can also open the draft with GitHub CLI.
 
 ```bash
 gh pr create -R "$repo" --draft --base "$target" --head "YOUR-LOGIN:$(git branch --show-current)"
@@ -176,4 +176,4 @@ The maintainer checks the destination, resolves dependencies and brings the bran
 
 ## Licensing
 
-Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in Malphas Engine is dual-licensed under `MIT OR Apache-2.0` ([LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE)), without additional terms or conditions.
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in Malphas is dual-licensed under `MIT OR Apache-2.0` ([LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE)), without additional terms or conditions.

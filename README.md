@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/malphas-github-header-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="docs/brand/malphas-github-header-light.png" />
-    <img src="docs/brand/malphas-github-header-dark.png" alt="Malphas Engine — Data-Oriented, Freestanding, Vulkan 1.3" width="100%" />
+    <img src="docs/brand/malphas-github-header-dark.png" alt="Malphas — Data-Oriented, Freestanding, Vulkan 1.3" width="100%" />
   </picture>
 </p>
 
@@ -12,7 +12,7 @@
   <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/Vulkan-1.3-0ea5e9?style=flat-square&labelColor=0b0e13" alt="Vulkan 1.3" /></a>
   <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/PAL-C11_Freestanding-334155?style=flat-square&labelColor=0b0e13" alt="C11 PAL" /></a>
   <a href="#standalone-mojo-libraries--sdk"><img src="https://img.shields.io/badge/packages-10_Standalone-10b981?style=flat-square&labelColor=0b0e13" alt="10 Standalone Packages" /></a>
-  <a href="https://github.com/calinrus-dev/malphas-engine/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-7%2F7_Gates-10b981?style=flat-square&labelColor=0b0e13" alt="CI 7/7" /></a>
+  <a href="https://github.com/calinrus-dev/malphas/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-7%2F7_Gates-10b981?style=flat-square&labelColor=0b0e13" alt="CI 7/7" /></a>
   <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT_%2F_Apache--2.0-475569?style=flat-square&labelColor=0b0e13" alt="Dual MIT / Apache-2.0" /></a>
 </p>
 
@@ -47,8 +47,8 @@
 
 | **Planar ECS** | **Vulkan 1.3 &amp; Sirius GI** | **Physics &amp; Standalone SDK** | **Platforms &amp; CI** |
 | :---: | :---: | :---: | :---: |
-| **17/22** vs Flecs · **22/22** vs Bevy | **1M** GPU Swarm · **4K** VisBuffer | **6-DOF** Physics · **10** Standalone Packages | **4** Platforms · **7/7** CI Gates |
-| <sub>868.2 MB/s snapshots · 61.91 µs GPU mirror</sub> | <sub>Bindless Hi-Z · ReSTIR/SDF + HW RT</sub> | <sub>C11 / Python / Rust zero-copy SDK</sub> | <sub>Linux · Win64 · macOS ARM64 · Android</sub> |
+| **19/22** vs Flecs · **22/22** vs Bevy | **1M** GPU Swarm · **4K** VisBuffer | **6-DOF** Physics · **10** Standalone Packages | **4** Platforms · **7/7** CI Gates |
+| <sub>2,238.6 MB/s snapshots · 28.81 µs GPU mirror</sub> | <sub>Bindless Hi-Z · ReSTIR/SDF + HW RT</sub> | <sub>C11 / Python / Rust zero-copy SDK</sub> | <sub>Linux · Win64 · macOS ARM64 · Android</sub> |
 
 ---
 
@@ -59,7 +59,7 @@
 Download a release bundle or follow the [2-Minute Getting Started Guide](docs/GETTING_STARTED.md) (Linux/macOS `./install.sh` or Windows [`scripts/install.ps1`](scripts/install.ps1)):
 
 ```bash
-tar -xzf malphas-engine-0.1.0-linux-x86_64.tar.gz && cd malphas-engine-0.1.0-linux-x86_64
+tar -xzf malphas-0.1.0-linux-x86_64.tar.gz && cd malphas-0.1.0-linux-x86_64
 ./install.sh                                           # links malphas, malphas-editor, malphas-player, malphas-baker, malphas-ctl
 malphas doctor                                         # verify Vulkan loader/ICDs, shaders, PAL & cores
 malphas new ~/games/my-game --template third-person    # blank | third-person | voxel
@@ -72,8 +72,8 @@ malphas pack ~/games/my-game --profile release         # zero-editor Player bund
 Requires Git, Python 3.11+, [Pixi](https://pixi.sh/), and Mojo 1.3.0+ (pinned in [`pixi.lock`](pixi.lock)). Start with a headless asset check that needs neither a window nor a GPU:
 
 ```bash
-git clone --recurse-submodules https://github.com/calinrus-dev/malphas-engine.git
-cd malphas-engine
+git clone --recurse-submodules https://github.com/calinrus-dev/malphas.git
+cd malphas
 pixi install --locked
 pixi run --frozen mojo --version
 pixi run --frozen test-baker
@@ -177,7 +177,7 @@ pixi run package-sdk
 <details>
 <summary><strong>Platform &amp; Capability Matrix (Linux, Windows x64, macOS Apple Silicon, Android ARM64)</strong></summary>
 
-The [CI workflows](.github/workflows/ci.yml) validate 7 automated gates across host platforms and headless Lavapipe visual regression. Check the [run for your revision](https://github.com/calinrus-dev/malphas-engine/actions/workflows/ci.yml) before attributing a result to a build.
+The [CI workflows](.github/workflows/ci.yml) validate 7 automated gates across host platforms and headless Lavapipe visual regression. Check the [run for your revision](https://github.com/calinrus-dev/malphas/actions/workflows/ci.yml) before attributing a result to a build.
 
 | Platform | Automated CI Evidence | Separate Device / Runtime Check |
 | --- | --- | --- |
@@ -195,7 +195,7 @@ The [CI workflows](.github/workflows/ci.yml) validate 7 automated gates across h
 
 See [Verifying a contribution](docs/CI.md) for CI scope selection and revision checks.
 
-- **Linux host & archives (`pixi run dist`)** — `pixi run build-editor` and `pixi run build-player` produce separate `libmalphas_core.so` libraries (CI verifies zero editor symbols in Player). Produces `dist/malphas-engine-0.1.0-linux-x86_64.tar.gz` (editor, Player, tools, shaders, packages, `pkg-config` headers, checksums) and `dist/malphas-player-0.1.0-linux-x86_64.tar.gz` (zero-editor Player, compressed showcase, shaders, checksums). Both archive tests verify zero build-tree `RPATH`/`NEEDED`, preserve caller working directory via `MALPHAS_RESOURCE_DIR`, and fail nonzero if `--headless-render` fails.
+- **Linux host & archives (`pixi run dist`)** — `pixi run build-editor` and `pixi run build-player` produce separate `libmalphas_core.so` libraries (CI verifies zero editor symbols in Player). Produces `dist/malphas-0.1.0-linux-x86_64.tar.gz` (editor, Player, tools, shaders, packages, `pkg-config` headers, checksums) and `dist/malphas-player-0.1.0-linux-x86_64.tar.gz` (zero-editor Player, compressed showcase, shaders, checksums). Both archive tests verify zero build-tree `RPATH`/`NEEDED`, preserve caller working directory via `MALPHAS_RESOURCE_DIR`, and fail nonzero if `--headless-render` fails.
 - **Standalone Mojo source archive** — `tar -xzf dist/malphas-libs-src-0.1.0.tar.gz -C "$sources" && pixi run mojo run -I "$sources/malphas-libs" tests/test_input_standalone.mojo`.
 - **Windows x64** — `pixi run build-win64` and `pixi run build-win64-player` cross-compile the cores; stage `build/win64-player/malphas_core.dll`, `build/shaders/*.spv`, and `build/assets/showcase.mpak` before `python3 scripts/package_dist.py --win64-zip`.
 - **Android ARM64** — Run `pixi run build-android`, `pixi run build-android-shaders` (requires SPIRV-Tools), and `python3 scripts/build_android_pal.py --api 31 --require-ndk` to link `libmalphas_android_pal.so`.
@@ -246,7 +246,7 @@ Static `KHR_lights_punctual` nodes replace the Player spot and default sun. Join
 
 ## Contributing & License
 
-Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [open issues](https://github.com/calinrus-dev/malphas-engine/issues) — [the first checks](CONTRIBUTING.md#choose-a-check) run with Python alone. AI agents should read [AGENTS.md](AGENTS.md) before editing.
+Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [open issues](https://github.com/calinrus-dev/malphas/issues) — [the first checks](CONTRIBUTING.md#choose-a-check) run with Python alone. AI agents should read [AGENTS.md](AGENTS.md) before editing.
 
 Dual-licensed under either **MIT** ([`LICENSE-MIT`](LICENSE-MIT)) or **Apache-2.0** ([`LICENSE-APACHE`](LICENSE-APACHE)), at your option.
 
@@ -254,6 +254,6 @@ Dual-licensed under either **MIT** ([`LICENSE-MIT`](LICENSE-MIT)) or **Apache-2.
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/malphas-seal-obsidian.png" />
     <source media="(prefers-color-scheme: light)" srcset="docs/brand/malphas-seal-light.png" />
-    <img src="docs/brand/malphas-seal-obsidian.png" alt="Malphas Engine Official Architectural Seal" width="112" />
+    <img src="docs/brand/malphas-seal-obsidian.png" alt="Malphas Official Architectural Seal" width="112" />
   </picture>
 </p>

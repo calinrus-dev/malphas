@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unified pure-stdlib CLI for Malphas Engine: doctor, new, dev, play, pack."""
+"""Unified pure-stdlib CLI for Malphas: doctor, new, dev, play, pack."""
 
 from __future__ import annotations
 
@@ -670,7 +670,7 @@ def cmd_pack(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="malphas",
-        description="Unified CLI for Malphas Engine (doctor, new, dev, play, pack).",
+        description="Unified CLI for Malphas (doctor, new, dev, play, pack).",
     )
     parser.add_argument("--version", action="version", version=f"malphas {ENGINE_VERSION}")
     parser.add_argument(

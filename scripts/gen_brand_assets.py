@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export the approved minimalist Malphas Engine brand kit into docs/brand/."""
+"""Export the approved minimalist Malphas brand kit into docs/brand/."""
 import math
 import subprocess
 from pathlib import Path

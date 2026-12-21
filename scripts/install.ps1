@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Zero-Pixi Windows PowerShell installer for Malphas Engine Win64 ZIP bundles.
+    Zero-Pixi Windows PowerShell installer for Malphas Win64 ZIP bundles.
 .DESCRIPTION
     Installs an extracted Malphas Win64 bundle or a Malphas Win64 .zip archive into
     $env:LOCALAPPDATA\Programs\Malphas (or a custom -Prefix), verifies SHA256SUMS when
@@ -33,7 +33,7 @@ function Show-Usage {
     @"
 Usage: install.ps1 [-Prefix DIR] [-ZipPath FILE.zip] [-AddToPath] [-Uninstall] [-Help]
 
-Install or uninstall a Malphas Engine Win64 ZIP bundle without Pixi.
+Install or uninstall a Malphas Win64 ZIP bundle without Pixi.
 
 Examples:
   powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -ZipPath .\malphas-player-0.1.0-win64-x86_64.zip -AddToPath

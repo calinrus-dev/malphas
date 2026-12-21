@@ -106,7 +106,7 @@ static void ai_run_http_or_cli(
             } else {
                 if (api_key && api_key[0]) fprintf(cf, "header = \"Authorization: Bearer %s\"\n", api_key);
                 if (provider_id == MALPHAS_AI_PROV_OPENROUTER) {
-                    fprintf(cf, "header = \"HTTP-Referer: https://github.com/calinrus-dev/malphas-engine\"\nheader = \"X-Title: Malphas Engine\"\n");
+                    fprintf(cf, "header = \"HTTP-Referer: https://github.com/calinrus-dev/malphas\"\nheader = \"X-Title: Malphas\"\n");
                 }
             }
             fclose(cf);

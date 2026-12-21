@@ -3,8 +3,8 @@
 # Runs Amazon Bistro Exterior + Intel Sponza 2022 + Zero-Day 10K-Emissive completely headless (--headless-render).
 #
 # Usage in a Google Colab cell:
-#   !git clone --recursive https://github.com/calinrus-dev/malphas-engine.git
-#   !cd malphas-engine && bash bench/colab_l4_aaa_suite.sh
+#   !git clone --recursive https://github.com/calinrus-dev/malphas.git
+#   !cd malphas && bash bench/colab_l4_aaa_suite.sh
 
 set -euo pipefail
 export PATH="$HOME/.pixi/bin:$HOME/.local/bin:$PATH"

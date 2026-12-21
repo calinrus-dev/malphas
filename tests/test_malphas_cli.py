@@ -64,7 +64,7 @@ def _make_fake_build_dir(base: Path) -> Path:
 
 
 def _make_fake_release_bundle(base: Path) -> Path:
-    bundle = base / "malphas-engine-0.1.0-linux-x86_64"
+    bundle = base / "malphas-0.1.0-linux-x86_64"
     for sub in (
         "bin",
         "libexec",
@@ -120,7 +120,7 @@ def _make_fake_release_bundle(base: Path) -> Path:
 
     shutil.copy2(INSTALL_SH, bundle / "install.sh")
     (bundle / "install.sh").chmod(0o755)
-    (bundle / "manifest.json").write_text(json.dumps({"name": "malphas-engine", "version": "0.1.0"}) + "\n", encoding="utf-8")
+    (bundle / "manifest.json").write_text(json.dumps({"name": "malphas", "version": "0.1.0"}) + "\n", encoding="utf-8")
     return bundle
 
 
@@ -237,7 +237,7 @@ class TestMalphasCLI(unittest.TestCase):
         # 3. Source build-tree discovery
         fake_repo = self.tmp / "fake_repo"
         (fake_repo / "scripts").mkdir(parents=True)
-        (fake_repo / "pixi.toml").write_text("[workspace]\nname = 'malphas-engine'\n", encoding="utf-8")
+        (fake_repo / "pixi.toml").write_text("[workspace]\nname = 'malphas'\n", encoding="utf-8")
         _make_fake_build_dir(fake_repo)
         res_src = self._run_cli("--engine-root", str(fake_repo), "play", "--dry-run", "--check-player")
         self.assertEqual(res_src.returncode, 0, res_src.stderr)
@@ -345,7 +345,7 @@ class TestMalphasCLI(unittest.TestCase):
         for tool in expected_tools:
             self.assertFalse((prefix / "bin" / tool).exists())
             self.assertFalse((prefix / "bin" / tool).is_symlink())
-        self.assertFalse((prefix / "lib" / "malphas-engine").exists())
+        self.assertFalse((prefix / "lib" / "malphas").exists())
         self.assertTrue(unrelated.is_file())
 
     @unittest.skipIf(os.name == "nt", "POSIX shell installer test")
@@ -385,7 +385,7 @@ class TestMalphasCLI(unittest.TestCase):
         )
         self.assertEqual(uninst.returncode, 0, uninst.stderr)
         self.assertFalse((prefix / "bin" / "malphas").exists())
-        self.assertFalse((prefix / "lib" / "malphas-engine").exists())
+        self.assertFalse((prefix / "lib" / "malphas").exists())
 
     def test_install_ps1_present_and_well_formed(self) -> None:
         self.assertTrue(INSTALL_PS1.is_file())

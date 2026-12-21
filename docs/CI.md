@@ -1,6 +1,6 @@
 # Verifying a contribution
 
-Run the smallest check that can fail for your change. See [Contributing](../CONTRIBUTING.md) for reproductions and review. Before merging, check the exact revision in [Actions](https://github.com/calinrus-dev/malphas-engine/actions/workflows/ci.yml).
+Run the smallest check that can fail for your change. See [Contributing](../CONTRIBUTING.md) for reproductions and review. Before merging, check the exact revision in [Actions](https://github.com/calinrus-dev/malphas/actions/workflows/ci.yml).
 
 ## Fast checks
 

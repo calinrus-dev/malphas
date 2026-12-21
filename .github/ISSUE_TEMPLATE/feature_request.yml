@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Check [existing issues](https://github.com/calinrus-dev/malphas-engine/issues?q=is%3Aissue) and [draft pull requests](https://github.com/calinrus-dev/malphas-engine/pulls?q=is%3Apr+is%3Aopen+draft%3Atrue). If one matches, add your use case there.
+        Check [existing issues](https://github.com/calinrus-dev/malphas/issues?q=is%3Aissue) and [draft pull requests](https://github.com/calinrus-dev/malphas/pulls?q=is%3Apr+is%3Aopen+draft%3Atrue). If one matches, add your use case there.
   - type: textarea
     id: problem
     attributes:

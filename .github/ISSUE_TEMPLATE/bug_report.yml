@@ -5,8 +5,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        Check [existing issues](https://github.com/calinrus-dev/malphas-engine/issues?q=is%3Aissue) and [draft pull requests](https://github.com/calinrus-dev/malphas-engine/pulls?q=is%3Apr+is%3Aopen+draft%3Atrue). If one matches, add your example there.
-        [Report security problems privately](https://github.com/calinrus-dev/malphas-engine/security/advisories/new).
+        Check [existing issues](https://github.com/calinrus-dev/malphas/issues?q=is%3Aissue) and [draft pull requests](https://github.com/calinrus-dev/malphas/pulls?q=is%3Apr+is%3Aopen+draft%3Atrue). If one matches, add your example there.
+        [Report security problems privately](https://github.com/calinrus-dev/malphas/security/advisories/new).
   - type: textarea
     id: reproduce
     attributes:

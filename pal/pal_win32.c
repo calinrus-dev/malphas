@@ -606,7 +606,7 @@ int main(int argc, char** argv) {
         RegisterClassExA(&wc);
 
         hwnd = CreateWindowExA(
-            0, wc.lpszClassName, "Malphas Engine", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            0, wc.lpszClassName, "Malphas", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT, CW_USEDEFAULT, (int)req_w, (int)req_h, NULL, NULL, hinst, NULL
         );
         if (!hwnd) {

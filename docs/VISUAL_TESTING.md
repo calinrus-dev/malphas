@@ -1,6 +1,6 @@
 # Visual regression testing (Lavapipe)
 
-Malphas Engine validates headless Vulkan rendering deterministically on CPU-only Linux hosts using Mesa Lavapipe and the zero-dependency perceptual diff tool [`scripts/visual_diff.py`](../scripts/visual_diff.py).
+Malphas validates headless Vulkan rendering deterministically on CPU-only Linux hosts using Mesa Lavapipe and the zero-dependency perceptual diff tool [`scripts/visual_diff.py`](../scripts/visual_diff.py).
 
 ## Local setup
 

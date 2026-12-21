@@ -128,7 +128,7 @@ static int32_t pal_audio_open_cb(
     cfg.channels       = ch;
     cfg.quantum_frames = 128u;
     cfg.flags          = PHX_AUDIO_FLAG_PLAYBACK;
-    cfg.app_name       = "Malphas Engine";
+    cfg.app_name       = "Malphas";
 
     int32_t rc = phx_audio_open(&cfg, malphas_audio_rt_cb, h, &h->stream);
     if (rc != PHX_AUDIO_OK || !h->stream) {

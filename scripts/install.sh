@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Zero-Pixi POSIX installer for extracted Malphas Engine release bundles (Linux/macOS).
+# Zero-Pixi POSIX installer for extracted Malphas release bundles (Linux/macOS).
 set -eu
 
 PREFIX="${PREFIX:-$HOME/.local}"
@@ -10,7 +10,7 @@ usage() {
     cat <<'EOF'
 Usage: install.sh [OPTIONS]
 
-Install or uninstall an extracted Malphas Engine release bundle without Pixi.
+Install or uninstall an extracted Malphas release bundle without Pixi.
 
 Options:
   --prefix DIR     Installation prefix (default: ${PREFIX:-$HOME/.local})
@@ -19,7 +19,7 @@ Options:
   -h, --help       Show this help message
 
 Installed layout:
-  $PREFIX/lib/malphas-engine/      Relocatable engine bundle
+  $PREFIX/lib/malphas/      Relocatable engine bundle
   $PREFIX/bin/malphas              Symlink to unified CLI
   $PREFIX/bin/malphas-editor       Symlink to Workbench launcher
   $PREFIX/bin/malphas-player       Symlink to Player launcher
@@ -84,7 +84,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
     if [ -d "$PREFIX" ]; then
         PREFIX="$(CDPATH= cd -- "$PREFIX" && pwd)"
     fi
-    INSTALL_DIR="$PREFIX/lib/malphas-engine"
+    INSTALL_DIR="$PREFIX/lib/malphas"
     BIN_DIR="$PREFIX/bin"
     TOOLS="malphas malphas-editor malphas-player malphas-baker malphas-ctl"
     for tool in $TOOLS; do
@@ -110,14 +110,14 @@ fi
 
 mkdir -p "$PREFIX"
 PREFIX="$(CDPATH= cd -- "$PREFIX" && pwd)"
-INSTALL_DIR="$PREFIX/lib/malphas-engine"
+INSTALL_DIR="$PREFIX/lib/malphas"
 BIN_DIR="$PREFIX/bin"
 TOOLS="malphas malphas-editor malphas-player malphas-baker malphas-ctl"
 
 mkdir -p "$BIN_DIR" "$PREFIX/lib"
 
 # Stage into a sibling directory before swapping so partial copies never corrupt an existing install.
-STAGE_DIR="$PREFIX/lib/.malphas-engine-stage.$$"
+STAGE_DIR="$PREFIX/lib/.malphas-stage.$$"
 rm -rf "$STAGE_DIR"
 mkdir -p "$STAGE_DIR"
 cp -R "$BUNDLE_DIR"/. "$STAGE_DIR"/
@@ -137,7 +137,7 @@ if [ -f "$INSTALL_DIR/libexec/malphas_pal" ]; then
 fi
 
 echo ""
-echo "Malphas Engine installed to $INSTALL_DIR"
+echo "Malphas installed to $INSTALL_DIR"
 case ":${PATH:-}:" in
     *":$BIN_DIR:"*)
         echo "Ready! Run: malphas doctor"

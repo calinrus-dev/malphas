@@ -1,6 +1,6 @@
 # Naming Guide
 
-Canonical names for libraries, modules, symbols, files, and documentation in Malphas Engine. When in doubt, prefer the longer descriptive name over a short opaque one. Rules marked **(gated)** are enforced by `scripts/check_hygiene.py` (`[5/6] Clean Nomenclature Gate`).
+Canonical names for libraries, modules, symbols, files, and documentation in Malphas. When in doubt, prefer the longer descriptive name over a short opaque one. Rules marked **(gated)** are enforced by `scripts/check_hygiene.py` (`[5/6] Clean Nomenclature Gate`).
 
 ---
 

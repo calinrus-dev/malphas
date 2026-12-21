@@ -427,7 +427,7 @@ def test_230_readonly_install_and_document_saves(engine_tar: Path) -> None:
 
 
 def main() -> int:
-    engine_tars = sorted(DIST_DIR.glob("malphas-engine-*-linux-*.tar.gz"))
+    engine_tars = sorted(DIST_DIR.glob("malphas-[0-9]*-linux-*.tar.gz"))
     player_tars = sorted(DIST_DIR.glob("malphas-player-*-linux-*.tar.gz"))
     sdk_tars = sorted(DIST_DIR.glob("malphas-sdk-*-linux-*.tar.gz"))
     if not engine_tars or not player_tars:

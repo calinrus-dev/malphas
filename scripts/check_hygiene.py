@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Standalone stdlib-only static architecture & hygiene gate for Malphas Engine."""
+"""Standalone stdlib-only static architecture & hygiene gate for Malphas."""
 
 from __future__ import annotations
 

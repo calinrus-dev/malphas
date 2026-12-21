@@ -1,6 +1,6 @@
 # GPU-First Voxel World Readiness Audit (`MALPHAS_SWARM_MODE_EXTERNAL_VOXEL`)
 
-Technical readiness audit and integration contract for GPU-first destructible voxel games (such as **Goetia**) built externally on top of **Malphas Engine**.
+Technical readiness audit and integration contract for GPU-first destructible voxel games (such as **Goetia**) built externally on top of **Malphas**.
 
 ---
 
@@ -20,7 +20,7 @@ Every limit below is verified directly against the current C11 PAL and Slang sha
 | Inactive swarm tax | `swarm_count == 0` (`pal/vk_swarm.c`) | **0 bytes VRAM / 0 dispatches** | Strictly opt-in; zero overhead for non-voxel projects |
 
 > **Hardware Limit Check (`65,536` vs `1,048,576`):**
-> Malphas Engine already grows all five GPU instance and indirect-draw buffers beyond `65,536` up to `1,052,672` slots when `malphas_vk_swarm_configure(r, count, MALPHAS_SWARM_MODE_EXTERNAL_VOXEL)` is invoked. However, note two practical hardware details:
+> Malphas already grows all five GPU instance and indirect-draw buffers beyond `65,536` up to `1,052,672` slots when `malphas_vk_swarm_configure(r, count, MALPHAS_SWARM_MODE_EXTERNAL_VOXEL)` is invoked. However, note two practical hardware details:
 > 1. `MalphasVkCaps.max_gpu_instances` reflects the initial `65,536` allocation at device init (before swarm configuration).
 > 2. `vkCmdDrawIndexedIndirectCount` is subject to the GPU driver's `VkPhysicalDeviceLimits::maxDrawIndirectCount` (typically `>= 2^30` on desktop Vulkan 1.3 drivers, though some mobile/integrated GPUs cap it lower). With 6-neighbor surface culling + 2-phase Hi-Z occlusion culling, visible surface voxel draws per frame typically stay well below `100,000`.
 
@@ -56,7 +56,7 @@ A **262,144-slot** surface pool fits **350–650 active chunks** in just **~40 M
 
 ---
 
-## 3. What Malphas Engine Already Provides
+## 3. What Malphas Already Provides
 
 External voxel games inherit the full engine stack without forking internals:
 
@@ -116,7 +116,7 @@ Defined in [pal/malphas_abi.h](../pal/malphas_abi.h), verified in [pal/vk_swarm.
 2. **Sub-Range Compute Scatter:** `SwarmPushConstantsGPU` (`120 B <= 128 B`) now passes `(dirty_first, dirty_count)`. `malphas_vk_swarm_write_voxels()` accumulates a tight half-open `[dirty_min, dirty_max)` dirty span so single-block edits dispatch only `ceil(dirty_count / 64)` workgroups (`1` workgroup for a single edit), while `ctrl->alive_count` uses the exact CPU-cached visibility counter (zero write-combined BAR reads and zero global atomics).
 3. **Live `VkCaps.max_gpu_instances` Sync & `maxDrawIndirectCount` Clamp:** `malphas_vk_renderer_begin_frame()` refreshes `caps->max_gpu_instances = r->instance_capacity` so dynamic buffer growth beyond `65,536` slots propagates cleanly to Mojo, and `malphas_vk_effective_max_draws()` clamps both Hi-Z cull dispatches and `vkCmdDrawIndexedIndirectCount` against `VkPhysicalDeviceLimits::maxDrawIndirectCount` (offset `560`).
 
-### Optional Future Malphas Engine Upgrades
+### Optional Future Malphas Upgrades
 
 1. **Optional GPU Compute 6-Neighbor Surface Culler & Chunk Pre-Cull:** Only needed if a future game streams `>500,000` raw voxel edits per second or exceeds `1,048,576` active surface voxels simultaneously.
 2. **Voxel Sirius GI / RT Participation:** Feeding a coarse voxel-occupancy clipmap into Sirius GI so real-time underground tunnel carving dynamically updates multi-bounce cave illumination.

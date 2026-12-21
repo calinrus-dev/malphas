@@ -1,11 +1,11 @@
 # Changelog
 
-All notable changes to **Malphas Engine** are documented in this file.
+All notable changes to **Malphas** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
 ## [0.1.0] — 2026-12-21
 
-Initial public preview release of Malphas Engine: a freestanding Mojo 1.3.0 simulation core paired with a C11 Vulkan 1.3 platform layer, 10 standalone libraries, Malphas Workbench, zero-editor Malphas Player, and cross-platform packaging.
+Initial public preview release of Malphas: a freestanding Mojo 1.3.0 simulation core paired with a C11 Vulkan 1.3 platform layer, 10 standalone libraries, Malphas Workbench, zero-editor Malphas Player, and cross-platform packaging.
 
 ### Core, Packages & SDK
 - **Mojo 1.3.0 freestanding core:** Strict three-root unidirectional architecture (`packages/` -> `modules/` -> `runtime/`) with zero Python, OS stdlib I/O, or unmanaged FFI inside core Mojo sources, enforced by `scripts/check_hygiene.py`.

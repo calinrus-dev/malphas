@@ -14,8 +14,8 @@ from project_update import update_project
 
 
 ROOT = Path(__file__).resolve().parents[1]
-UPSTREAM = "https://github.com/calinrus-dev/malphas-engine.git"
-RELEASE = "https://api.github.com/repos/calinrus-dev/malphas-engine/releases/latest"
+UPSTREAM = "https://github.com/calinrus-dev/malphas.git"
+RELEASE = "https://api.github.com/repos/calinrus-dev/malphas/releases/latest"
 
 
 def latest_release() -> str | None:

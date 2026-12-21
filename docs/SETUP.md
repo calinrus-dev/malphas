@@ -7,8 +7,8 @@ Use a Linux x86-64 desktop with a Vulkan 1.3 driver and Wayland or X11. Have Git
 Run these commands from a directory where you can create both the engine checkout and a project. The example creates `My Game` beside the engine. Keeping the game outside the clone avoids untracked files that block [engine updates](UPDATE.md). If the folder exists, choose another name or [reopen it](#choose-a-different-starting-point).
 
 ```bash
-git clone https://github.com/calinrus-dev/malphas-engine.git
-cd malphas-engine
+git clone https://github.com/calinrus-dev/malphas.git
+cd malphas
 python3 scripts/setup_workbench.py --new "../My Game"
 ```
 
@@ -40,7 +40,7 @@ From the pull request, copy the number and the **full commit SHA of its latest h
 ```bash
 read -rp "Pull request number " pr
 review=$(mktemp -d) &&
-  git clone --no-checkout https://github.com/calinrus-dev/malphas-engine.git "$review/engine" &&
+  git clone --no-checkout https://github.com/calinrus-dev/malphas.git "$review/engine" &&
   cd "$review/engine" &&
   git fetch origin "refs/pull/$pr/head" &&
   git rev-parse FETCH_HEAD

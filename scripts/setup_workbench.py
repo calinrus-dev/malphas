@@ -55,7 +55,7 @@ def main() -> int:
         if not shutil.which(tool):
             parser.error(f"{tool} missing from PATH. See docs/SETUP.md, then reopen your terminal.")
     if not (ROOT / ".git").exists() or Path(git("rev-parse", "--show-toplevel").strip()) != ROOT:
-        parser.error("Run from a Git clone of Malphas Engine, not a source archive.")
+        parser.error("Run from a Git clone of Malphas, not a source archive.")
     if not (ROOT / "pixi.lock").is_file():
         parser.error("Missing pixi.lock. Use the lockfile committed with this checkout.")
 

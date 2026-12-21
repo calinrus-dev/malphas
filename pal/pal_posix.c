@@ -264,7 +264,7 @@ int main(int argc, char** argv) {
 
     void* vk_renderer = NULL;
     int use_wayland = 0, use_headless = 0, have_window = 0;
-    const char* title = "Malphas Engine — Visual Workbench (Vulkan 1.3)";
+    const char* title = "Malphas — Visual Workbench (Vulkan 1.3)";
     const char* force_backend = getenv("MALPHAS_BACKEND");
     const char* wl_disp = getenv("WAYLAND_DISPLAY");
     if (pak_path && pak_path[0] != '\0') (void)setenv("MALPHAS_PAK", pak_path, 1);

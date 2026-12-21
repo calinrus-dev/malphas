@@ -1,6 +1,6 @@
 # Engineering Standards
 
-Non-negotiable engineering budgets, standalone library isolation rules, whole-frame Amdahl cache/transfer discipline, memory lifetime contracts, verification gates, and audit procedures for Malphas Engine.
+Non-negotiable engineering budgets, standalone library isolation rules, whole-frame Amdahl cache/transfer discipline, memory lifetime contracts, verification gates, and audit procedures for Malphas.
 
 ---
 

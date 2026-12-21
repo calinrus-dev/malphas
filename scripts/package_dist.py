@@ -293,7 +293,7 @@ def build_release_bundle() -> tuple[Path, Path]:
     sys_name = platform.system().lower()
     arch = platform.machine().lower()
     lib_ext = ".dylib" if sys_name == "darwin" else ".so"
-    bundle_name = f"malphas-engine-{ENGINE_VERSION}-{sys_name}-{arch}"
+    bundle_name = f"malphas-{ENGINE_VERSION}-{sys_name}-{arch}"
     stage = DIST_DIR / bundle_name
     if stage.exists():
         shutil.rmtree(stage)
@@ -416,7 +416,7 @@ def build_release_bundle() -> tuple[Path, Path]:
         "includedir=${prefix}/include/malphas\n"
         "libdir=${prefix}/lib\n\n"
         "Name: malphas-abi\n"
-        "Description: Malphas Engine freestanding C11/Mojo ABI headers and shared cores\n"
+        "Description: Malphas freestanding C11/Mojo ABI headers and shared cores\n"
         f"Version: {ENGINE_VERSION}\n"
         "Cflags: -I${includedir}\n",
         encoding="utf-8",
@@ -431,7 +431,7 @@ def build_release_bundle() -> tuple[Path, Path]:
     git_sha = _capture(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"])
     mojo_ver = _capture(["mojo", "--version"])
     manifest = {
-        "name": "malphas-engine",
+        "name": "malphas",
         "version": ENGINE_VERSION,
         "git_sha": git_sha,
         "platform": f"{sys_name}-{arch}",
@@ -776,7 +776,7 @@ def main() -> int:
         sys_name = platform.system().lower()
         arch = platform.machine().lower()
         if tar_path is None:
-            tar_path = DIST_DIR / f"malphas-engine-{ENGINE_VERSION}-{sys_name}-{arch}.tar.gz"
+            tar_path = DIST_DIR / f"malphas-{ENGINE_VERSION}-{sys_name}-{arch}.tar.gz"
         verify_release_tarball(tar_path)
         if player_tar is None:
             player_tar = DIST_DIR / f"malphas-player-{ENGINE_VERSION}-{sys_name}-{arch}.tar.gz"

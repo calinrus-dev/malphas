@@ -1,6 +1,6 @@
 # Native Hot-Reload & `AssetWatcher` Architecture
 
-Malphas Engine provides a zero-Python, strict C11 filesystem watcher and live reload subsystem in `pal/` so edits to compiled shaders, packed assets, and project systems wake the native workbench cleanly out of idle sleep with zero polling CPU.
+Malphas provides a zero-Python, strict C11 filesystem watcher and live reload subsystem in `pal/` so edits to compiled shaders, packed assets, and project systems wake the native workbench cleanly out of idle sleep with zero polling CPU.
 
 ## Components
 

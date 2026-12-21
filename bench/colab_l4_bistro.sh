@@ -3,8 +3,8 @@
 # Designed for Google Colab (NVIDIA L4 24 GB / A100 / T4) or any headless Linux Vulkan GPU host.
 #
 # Usage in a Colab cell:
-#   !git clone --recursive https://github.com/calinrus-dev/malphas-engine.git
-#   !cd malphas-engine && bash bench/colab_l4_bistro.sh
+#   !git clone --recursive https://github.com/calinrus-dev/malphas.git
+#   !cd malphas && bash bench/colab_l4_bistro.sh
 
 set -euo pipefail
 

@@ -1,4 +1,4 @@
-# Update Malphas Engine
+# Update Malphas
 
 Run from the root of a Git clone. Check the engine first. After rebuilding it, [compare each game with the installed template](PROJECT_UPDATES.md). Keep your games in separate directories outside the engine clone. Commit or copy work you want to keep.
 
@@ -8,7 +8,7 @@ Run from the root of a Git clone. Check the engine first. After rebuilding it, [
 pixi run --frozen update
 ```
 
-With just Git and Python 3.11 or later, use `python3 scripts/update.py` with the same arguments. This route also works before installing Pixi. The default check looks up the [latest published release](https://docs.github.com/en/rest/releases/releases#get-the-latest-release) and resolves its tag against [the upstream repository](https://github.com/calinrus-dev/malphas-engine/releases). It leaves the checkout and Git references alone. It never uploads game files.
+With just Git and Python 3.11 or later, use `python3 scripts/update.py` with the same arguments. This route also works before installing Pixi. The default check looks up the [latest published release](https://docs.github.com/en/rest/releases/releases#get-the-latest-release) and resolves its tag against [the upstream repository](https://github.com/calinrus-dev/malphas/releases). It leaves the checkout and Git references alone. It never uploads game files.
 
 | Result | Next step |
 | --- | --- |

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cross-platform freestanding Mojo core builder & symbol gate for Malphas Engine."""
+"""Cross-platform freestanding Mojo core builder & symbol gate for Malphas."""
 
 from __future__ import annotations
 
