@@ -725,11 +725,19 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     raw = list(sys.argv[1:] if argv is None else argv)
 
-    # For `dev` and `play`, forward unknown flags cleanly to `malphas_pal`.
-    if any(tok in ("dev", "play") for tok in raw):
-        args, extra = parser.parse_known_args(raw)
+    # Split explicit `--` passthrough before parse_known_args so flags like
+    # `malphas dev --dry-run -- --headless-check` never bind to optional `project_dir`.
+    if "--" in raw:
+        sep = raw.index("--")
+        head, passthrough = raw[:sep], raw[sep + 1 :]
+    else:
+        head, passthrough = raw, []
+
+    # For `dev` and `play`, forward unknown flags and `--` tail cleanly to `malphas_pal`.
+    if any(tok in ("dev", "play") for tok in head):
+        args, extra = parser.parse_known_args(head)
         if args.command in ("dev", "play"):
-            return _run_launch(args.command, args, extra)
+            return _run_launch(args.command, args, [*extra, *passthrough])
         # Another subcommand happened to have a positional arg named 'dev'/'play' (e.g. `malphas new dev`).
         args = parser.parse_args(raw)
     else:

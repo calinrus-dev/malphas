@@ -80,11 +80,13 @@ else
     BUNDLE_DIR="$(CDPATH= cd -- "$BUNDLE_DIR" && pwd)"
 fi
 
-INSTALL_DIR="$PREFIX/lib/malphas-engine"
-BIN_DIR="$PREFIX/bin"
-TOOLS="malphas malphas-editor malphas-player malphas-baker malphas-ctl"
-
 if [ "$UNINSTALL" -eq 1 ]; then
+    if [ -d "$PREFIX" ]; then
+        PREFIX="$(CDPATH= cd -- "$PREFIX" && pwd)"
+    fi
+    INSTALL_DIR="$PREFIX/lib/malphas-engine"
+    BIN_DIR="$PREFIX/bin"
+    TOOLS="malphas malphas-editor malphas-player malphas-baker malphas-ctl"
     for tool in $TOOLS; do
         target="$BIN_DIR/$tool"
         if [ -L "$target" ]; then
@@ -105,6 +107,12 @@ if [ ! -d "$BUNDLE_DIR/bin" ]; then
     echo "Extract the release .tar.gz first, then run ./install.sh from inside the extracted folder." >&2
     exit 1
 fi
+
+mkdir -p "$PREFIX"
+PREFIX="$(CDPATH= cd -- "$PREFIX" && pwd)"
+INSTALL_DIR="$PREFIX/lib/malphas-engine"
+BIN_DIR="$PREFIX/bin"
+TOOLS="malphas malphas-editor malphas-player malphas-baker malphas-ctl"
 
 mkdir -p "$BIN_DIR" "$PREFIX/lib"
 

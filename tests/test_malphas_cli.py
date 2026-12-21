@@ -225,7 +225,16 @@ class TestMalphasCLI(unittest.TestCase):
             self.assertIn("--width", cmd)
             self.assertIn("640", cmd)
 
-        # 2. Source build-tree discovery
+        # 2. Explicit `--` passthrough without project_dir must not bind flags to project_dir.
+        res_sep = self._run_cli("--engine-root", str(bundle), "dev", "--dry-run", "--", "--headless-check", "--width", "800")
+        self.assertEqual(res_sep.returncode, 0, res_sep.stderr)
+        sep_cmd = json.loads(res_sep.stdout)["command"]
+        self.assertNotIn("--project", sep_cmd)
+        self.assertIn("--headless-check", sep_cmd)
+        self.assertIn("--width", sep_cmd)
+        self.assertIn("800", sep_cmd)
+
+        # 3. Source build-tree discovery
         fake_repo = self.tmp / "fake_repo"
         (fake_repo / "scripts").mkdir(parents=True)
         (fake_repo / "pixi.toml").write_text("[workspace]\nname = 'malphas-engine'\n", encoding="utf-8")
@@ -339,11 +348,52 @@ class TestMalphasCLI(unittest.TestCase):
         self.assertFalse((prefix / "lib" / "malphas-engine").exists())
         self.assertTrue(unrelated.is_file())
 
+    @unittest.skipIf(os.name == "nt", "POSIX shell installer test")
+    def test_install_sh_relative_prefix_creates_valid_symlinks(self) -> None:
+        bundle = _make_fake_release_bundle(self.tmp)
+        inst = subprocess.run(
+            ["sh", str(bundle / "install.sh"), "--prefix", "./rel_prefix"],
+            cwd=str(self.tmp),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(inst.returncode, 0, inst.stderr)
+
+        prefix = self.tmp / "rel_prefix"
+        for tool in ("malphas", "malphas-editor", "malphas-player", "malphas-baker", "malphas-ctl"):
+            link = prefix / "bin" / tool
+            self.assertTrue(link.is_symlink(), f"Expected symlink {link}")
+            self.assertTrue(link.resolve().is_file(), f"Broken symlink with relative --prefix: {link} -> {os.readlink(link)}")
+            self.assertTrue(os.access(link, os.X_OK))
+
+        doc = subprocess.run(
+            [str(prefix / "bin" / "malphas"), "doctor", "--json"],
+            cwd=str(self.tmp),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(json.loads(doc.stdout)["mode"], "bundle")
+
+        uninst = subprocess.run(
+            ["sh", str(bundle / "install.sh"), "--prefix", "./rel_prefix", "--uninstall"],
+            cwd=str(self.tmp),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(uninst.returncode, 0, uninst.stderr)
+        self.assertFalse((prefix / "bin" / "malphas").exists())
+        self.assertFalse((prefix / "lib" / "malphas-engine").exists())
+
     def test_install_ps1_present_and_well_formed(self) -> None:
         self.assertTrue(INSTALL_PS1.is_file())
         text = INSTALL_PS1.read_text(encoding="utf-8")
-        for required in ("-Prefix", "-ZipPath", "-Uninstall", "Expand-Archive", "SHA256SUMS", "pal_win32.exe"):
+        for required in ("-Prefix", "-ZipPath", "-Uninstall", "Expand-Archive", "SHA256SUMS", "pal_win32.exe", "malphas-player.cmd"):
             self.assertIn(required, text)
+        # Ensure uninstall does not unconditionally recursively delete a shared $Prefix.
+        self.assertNotIn("Remove-Item -LiteralPath $Prefix -Recurse -Force", text)
 
 
 if __name__ == "__main__":
