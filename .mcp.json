@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "malphas": {
+      "command": "python3",
+      "args": ["${CLAUDE_PROJECT_DIR:-.}/scripts/malphas_mcp.py"]
+    }
+  }
+}

@@ -22,3 +22,6 @@ __pycache__/
 .DS_Store
 Thumbs.db
 .malphas-recent
+CLAUDE.local.md
+.claude/settings.local.json
+.claude/audit-report.md

@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "Bash(bael overview *)",
+      "Bash(bael tree *)",
+      "Bash(bael stats *)",
+      "Bash(bael outline *)",
+      "Bash(bael slice *)",
+      "Bash(bael graph *)",
+      "Bash(bael impact *)",
+      "Bash(bael audit *)",
+      "Bash(bael docs *)",
+      "Bash(bael memory list *)",
+      "Bash(bael memory search *)",
+      "Bash(rg *)",
+      "Bash(git status *)",
+      "Bash(git diff *)",
+      "Bash(git log *)",
+      "Bash(git show *)",
+      "Bash(git ls-files *)",
+      "Bash(gitleaks protect --staged *)",
+      "Bash(gitleaks git --staged *)",
+      "Bash(pixi run test*)",
+      "Bash(pixi run --frozen test*)",
+      "Bash(pixi run build-*)",
+      "Bash(pixi run --frozen build-*)",
+      "Bash(pixi run dist)",
+      "Bash(pixi run --frozen dist)",
+      "Bash(pixi run footprint*)",
+      "Bash(pixi run update-footprint)",
+      "Bash(pixi run update-status-charts)",
+      "Bash(python3 scripts/check_hygiene.py *)",
+      "Bash(python3 scripts/check_docs.py *)",
+      "Bash(python3 scripts/check_ci.py *)",
+      "Bash(python3 scripts/check_standalone_packages.py *)",
+      "Bash(python3 scripts/verify_abi.py *)",
+      "Bash(python3 scripts/repo_footprint.py *)",
+      "Bash(python3 scripts/update_status_charts.py *)",
+      "Bash(python3 scripts/run_workbench_tests.py *)",
+      "Bash(python3 scripts/malphas_baker.py --self-test)",
+      "Bash(python3 -m unittest discover -s tests *)",
+      "mcp__malphas__malphas_status",
+      "mcp__malphas__malphas_inspect_scene",
+      "mcp__malphas__malphas_spatial_view"
+    ],
+    "ask": [
+      "Bash(git commit *)",
+      "Bash(git push *)",
+      "Bash(gh pr create *)",
+      "Bash(gh pr merge *)",
+      "mcp__malphas__malphas_workspace_write"
+    ],
+    "deny": [
+      "Bash(rg *--pre *)",
+      "Bash(rg *--pre=*)",
+      "Bash(git push *--force*)",
+      "Bash(git push -f *)",
+      "Bash(git push * -f*)",
+      "Bash(git reset --hard*)",
+      "Bash(git clean *)",
+      "Bash(git commit *--no-verify*)",
+      "Bash(gh repo delete *)",
+      "Read(.env)",
+      "Read(.env.*)",
+      "Read(*.pem)",
+      "Read(*.p12)",
+      "Read(*.pfx)",
+      "Read(*.jks)",
+      "Read(*.keystore)",
+      "Read(~/.ssh/**)",
+      "Read(~/.gnupg/**)",
+      "Read(~/.aws/**)",
+      "Read(~/.netrc)",
+      "Read(~/.config/gh/hosts.yml)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(git *)",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR}/.claude/hooks/commit_gate.py\"",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}
