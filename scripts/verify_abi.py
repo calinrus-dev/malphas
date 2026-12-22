@@ -627,18 +627,52 @@ def compile_and_run_c_gates() -> bool:
     return False
 
 
+def check_win32_syntax() -> bool:
+    """Parse the `_WIN32` branches of pal/ with clang. Returns False when the host has no Win32 headers."""
+    clang = shutil.which("clang")
+    header_sets = (
+        ("/usr/x86_64-w64-mingw32/include",),
+        ("/usr/include/wine/windows", "/usr/include/wine/msvcrt"),
+    )
+    headers = next((dirs for dirs in header_sets if (Path(dirs[0]) / "windows.h").is_file()), None)
+    if clang is None or headers is None:
+        return False
+    sources = [src for src in sorted((ROOT / "pal").glob("*.c")) if "_WIN32" in src.read_text(encoding="utf-8")]
+    subprocess.run(
+        [
+            clang, "-fsyntax-only", "--target=x86_64-w64-mingw32", "-std=c11",
+            "-Werror=implicit-function-declaration", "-Werror=incompatible-pointer-types",
+            *(arg for path in headers for arg in ("-isystem", path)),
+            f"-I{ROOT / 'pal'}",
+            f"-I{ROOT / 'deps' / 'stolas' / 'pal'}",
+            f"-I{ROOT / 'deps' / 'phoenix' / 'pal'}",
+            *map(str, sources),
+        ],
+        check=True,
+    )
+    print(f"PASS WIN32 SYNTAX | {len(sources)} pal/*.c files parsed with {headers[0]}")
+    return True
+
+
 def main() -> int:
     import platform as _plat  # local import keeps top tidy
     globals()["platform"] = _plat
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--compile-pal", action="store_true", help="Fail if no native C11 compiler is found")
+    parser.add_argument("--require-win32-headers", action="store_true", help="Fail if the Win32 syntax check cannot run")
     args = parser.parse_args()
 
     verify_editor_isolation()
     verify_c_abi_header_rules()
     verify_ir_scrubber()
     print("PASS STATIC GATES | editor isolation, <=4-reg ABI contract, <stdint.h> portability, Win64 IR scrubber")
+
+    if os.name != "nt" and not check_win32_syntax():
+        if args.require_win32_headers:
+            print("error: --require-win32-headers needs clang and MinGW-w64 or Wine headers", file=sys.stderr)
+            return 1
+        print("SKIP WIN32 SYNTAX | clang with MinGW-w64 or Wine headers not found")
 
     compiled = compile_and_run_c_gates()
     if not compiled and args.compile_pal:

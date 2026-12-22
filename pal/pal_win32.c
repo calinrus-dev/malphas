@@ -121,10 +121,12 @@ static int32_t host_read_file(const char* path, void* out_buf, uint64_t max_byte
     return (off == fsz) ? 0 : -4;
 }
 
-/* =========================================================================
- * Win32 Core DLL Loader Operations (Validate-Before-Replace)
- * ========================================================================= */
-static int32_t win32_stat_core_file(void* ctx, const char* path, uint64_t* out_mtime, uint64_t* out_size) {
+/* Win32 Core & Project Systems DLL loader ops; ctx is the staged file stem so
+ * core and systems generations never overwrite each other's live DLL. */
+static char g_win32_core_stem[]    = "malphas_core";
+static char g_win32_systems_stem[] = "malphas_systems";
+
+static int32_t win32_stat_module_file(void* ctx, const char* path, uint64_t* out_mtime, uint64_t* out_size) {
     (void)ctx;
     WIN32_FILE_ATTRIBUTE_DATA attr;
     if (!GetFileAttributesExA(path, GetFileExInfoStandard, &attr)) return -1;
@@ -135,11 +137,11 @@ static int32_t win32_stat_core_file(void* ctx, const char* path, uint64_t* out_m
     return 0;
 }
 
-static int32_t win32_stage_and_load_core(
+static int32_t win32_stage_and_load_module(
     void* ctx, const char* src_path, uint32_t gen, void** out_handle,
     char* out_staged, uint32_t staged_cap
 ) {
-    (void)ctx;
+    const char* stem = (const char*)ctx;
     *out_handle = NULL;
     if (!out_staged || staged_cap < 32u) return -2;
     out_staged[0] = '\0';
@@ -149,9 +151,9 @@ static int32_t win32_stage_and_load_core(
     const unsigned long pid = (unsigned long)GetCurrentProcessId();
     int written = 0;
     if (n > 0u && n < (DWORD)(sizeof(tmp_dir) - 64u)) {
-        written = snprintf(out_staged, (size_t)staged_cap, "%smalphas_core_%lu_%u.dll", tmp_dir, pid, gen);
+        written = snprintf(out_staged, (size_t)staged_cap, "%s%s_%lu_%u.dll", tmp_dir, stem, pid, gen);
     } else {
-        written = snprintf(out_staged, (size_t)staged_cap, "malphas_core_%lu_%u.live.dll", pid, gen);
+        written = snprintf(out_staged, (size_t)staged_cap, "%s_%lu_%u.live.dll", stem, pid, gen);
     }
     if (written <= 0 || (uint32_t)written >= staged_cap) {
         out_staged[0] = '\0';
@@ -171,7 +173,7 @@ static int32_t win32_stage_and_load_core(
     return 0;
 }
 
-static void* win32_resolve_core_sym(void* ctx, void* handle, const char* sym_name) {
+static void* win32_resolve_module_sym(void* ctx, void* handle, const char* sym_name) {
     (void)ctx;
     FARPROC sym = GetProcAddress((HMODULE)handle, sym_name);
     void* ptr = NULL;
@@ -179,7 +181,7 @@ static void* win32_resolve_core_sym(void* ctx, void* handle, const char* sym_nam
     return ptr;
 }
 
-static void win32_unload_core_module(void* ctx, void* handle, const char* staged_path) {
+static void win32_unload_module(void* ctx, void* handle, const char* staged_path) {
     (void)ctx;
     if (handle) FreeLibrary((HMODULE)handle);
     if (staged_path && staged_path[0] != '\0') DeleteFileA(staged_path);
@@ -191,10 +193,10 @@ static void win32_set_schema_validating(void* ctx, int32_t validating) {
 }
 
 static const Win32CoreOps g_win32_core_ops = {
-    win32_stat_core_file,
-    win32_stage_and_load_core,
-    win32_resolve_core_sym,
-    win32_unload_core_module,
+    win32_stat_module_file,
+    win32_stage_and_load_module,
+    win32_resolve_module_sym,
+    win32_unload_module,
     win32_set_schema_validating
 };
 
@@ -547,7 +549,7 @@ int main(int argc, char** argv) {
 
     Win32CoreLib core;
     memset(&core, 0, sizeof(core));
-    const int32_t load_rc = win32_core_load_initial(&core, core_dll, &host, &g_win32_core_ops, NULL);
+    const int32_t load_rc = win32_core_load_initial(&core, core_dll, &host, &g_win32_core_ops, g_win32_core_stem);
     if (load_rc != 0) {
         fprintf(stderr, "error: failed to load or initialize core '%s' (rc=%d)\n", core_dll, load_rc);
         pal_audio_detach(audio_host);
@@ -574,7 +576,7 @@ int main(int argc, char** argv) {
         }
         core.shutdown_fn(&host);
         if (exit_code == 0 && frame.world_state_ptr != 0ULL) exit_code = 4;
-        win32_core_unload(&core, &g_win32_core_ops, NULL);
+        win32_core_unload(&core, &g_win32_core_ops, g_win32_core_stem);
         pal_audio_detach(audio_host);
         malphas_vk_unload(&vk_rt);
         if (exit_code == 0) puts("PASS PLAYER | init tick shutdown");
@@ -655,7 +657,9 @@ int main(int argc, char** argv) {
     memset(&project, 0, sizeof(project));
     memset(&project_sys, 0, sizeof(project_sys));
     project.root = project_root;
-    const Win32ProjectOps proj_ops = { win32_op_stat_file, win32_op_stage_and_load, win32_op_resolve_sym, win32_op_unload_module };
+    const Win32ProjectOps proj_ops = {
+        win32_stat_module_file, win32_stage_and_load_module, win32_resolve_module_sym, win32_unload_module
+    };
     MalphasAssetReloader asset_reloader;
     const MalphasAssetReloaderConfig reload_cfg = { shader_dir, NULL, pak_path, project_root, NULL, MALPHAS_WATCH_DEFAULT_DEBOUNCE_MS, 0u };
     const MalphasAssetReloadCallbacks reload_cbs = { NULL, NULL, NULL, NULL };
@@ -678,13 +682,7 @@ int main(int argc, char** argv) {
     Win32FrameLoopState loop;
     win32_frame_loop_init(&loop, max_frames);
 
-    Win32FrameContext fctx;
-    fctx.vk_renderer = vk_renderer;
-    fctx.vk_caps     = &vk_caps;
-    fctx.frame       = &frame;
-    fctx.bench       = &bench;
-    fctx.cur_w       = last_w;
-    fctx.cur_h       = last_h;
+    Win32FrameContext fctx = { vk_renderer, &vk_caps, &frame, &bench, last_w, last_h };
 
     while (g_win32.running) {
         if (!use_headless && frame.request_idle_wait != 0u && frame.pick_drain_frames == 0u && loop.max_frames == 0u) {
@@ -733,9 +731,9 @@ int main(int argc, char** argv) {
         const uint32_t reload_ev = malphas_reloader_poll(&asset_reloader);
         if (project.root && (systems_stage || systems_lib)) {
             if (systems_lib && (!project_sys.handle || (reload_ev & MALPHAS_RELOAD_SYSTEM) != 0u)) {
-                (void)win32_project_try_reload_library(&project, &project_sys, systems_lib, &host, &proj_ops, NULL);
+                (void)win32_project_try_reload_library(&project, &project_sys, systems_lib, &host, &proj_ops, g_win32_systems_stem);
             } else if (systems_stage && ((reload_ev & MALPHAS_RELOAD_SYSTEM) != 0u || frame.frame_index % 12u == 0u)) {
-                (void)win32_project_refresh_stage(&project, &project_sys, systems_stage, &host, &proj_ops, NULL);
+                (void)win32_project_refresh_stage(&project, &project_sys, systems_stage, &host, &proj_ops, g_win32_systems_stem);
             }
             project.base = io_table;
             frame.io_table_ptr = (uint64_t)(uintptr_t)&project;
@@ -750,7 +748,7 @@ int main(int argc, char** argv) {
         const int32_t step_rc = win32_frame_step(
             &loop, &core, core_dll, &host, &bench, &bench_stats, now_sec,
             vk_renderer != NULL ? 1 : 0, (cur_w > 0u && cur_h > 0u) ? 1 : 0,
-            screenshot_ppm, &g_win32_core_ops, NULL, &g_win32_frame_ops, &fctx
+            screenshot_ppm, &g_win32_core_ops, g_win32_core_stem, &g_win32_frame_ops, &fctx
         );
         if (step_rc == WIN32_STEP_ERR_RENDER) {
             fprintf(stderr, "error: Vulkan begin_frame failed (rc=%d)\n", loop.last_error_rc);
@@ -777,7 +775,7 @@ int main(int argc, char** argv) {
     }
     malphas_bench_stats_destroy(&bench_stats);
     malphas_reloader_destroy(&asset_reloader);
-    win32_project_unload(&project, &project_sys, &proj_ops, NULL);
+    win32_project_unload(&project, &project_sys, &proj_ops, g_win32_systems_stem);
     if (ai_rt) pal_ai_destroy(ai_rt);
 
 shutdown_core:
@@ -785,7 +783,7 @@ shutdown_core:
     io_table.render_table_ptr = 0ULL;
     if (vk_renderer) malphas_vk_renderer_destroy(vk_renderer);
     pal_audio_detach(audio_host);
-    win32_core_unload(&core, &g_win32_core_ops, NULL);
+    win32_core_unload(&core, &g_win32_core_ops, g_win32_core_stem);
     if (hwnd) DestroyWindow(hwnd);
     malphas_vk_unload(&vk_rt);
     return exit_code;

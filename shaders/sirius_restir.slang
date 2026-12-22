@@ -529,7 +529,9 @@ void cs_sirius_restir(uint3 tid : SV_DispatchThreadID, uint3 wg_id : SV_GroupID)
     float3 em_dir = N;
     float3 em_hit_n = -N;
     float em_dist = 1e4f;
-    if (has_ext && ext[0].emissive_tri_count > 0u && ext[0].bda_emissive_tris != 0ULL && tiles_bda != 0ULL && tile_count > 0u) {
+    // The host publishes tiles only with a nonempty emissive table. Testing the table's count and pointer here
+    // as well makes llvmpipe load bda_emissive_tris through a null ext and crash.
+    if (has_ext && tiles_bda != 0ULL && tile_count > 0u) {
         EmissiveTri32* etris = (EmissiveTri32*)ext[0].bda_emissive_tris;
         inv_em_total_power = etris[0].inv_total_power;
         em_di = eval_light_tile_emissive_di(
