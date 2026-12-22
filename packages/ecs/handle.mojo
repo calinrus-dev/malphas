@@ -52,7 +52,7 @@ from ecs.world_storage import (
 # =========================================================================
 @fieldwise_init
 struct Entity(TrivialRegisterPassable, Equatable):
-    """Generational 64-bit entity handle (32-bit index + 16-bit generation)."""
+    """Generational 64-bit entity handle (32-bit index + 31-bit generation)."""
 
     var _raw: UInt64
 
@@ -67,7 +67,7 @@ struct Entity(TrivialRegisterPassable, Equatable):
         return entity_index(self._raw)
 
     @always_inline
-    def generation(self) -> UInt16:
+    def generation(self) -> UInt32:
         return entity_generation(self._raw)
 
     @always_inline
@@ -81,7 +81,7 @@ struct Entity(TrivialRegisterPassable, Equatable):
 
     @staticmethod
     @always_inline
-    def from_parts(index: UInt32, generation: UInt16) -> Self:
+    def from_parts(index: UInt32, generation: UInt32) -> Self:
         return Self(make_entity_id(index, generation))
 
     @always_inline

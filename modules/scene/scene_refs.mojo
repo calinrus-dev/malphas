@@ -160,7 +160,7 @@ def _scene_root(world: EcsWorld) -> UInt64:
     if world.max_entities > 1 and world.entities_ptr != 0:
         var rec = world.entities()[unsafe_offset=1]
         if rec.is_alive():
-            return make_entity_id(UInt32(1), rec.generation)
+            return make_entity_id(UInt32(1), world.generation_of(1))
     return INVALID_ENTITY
 
 

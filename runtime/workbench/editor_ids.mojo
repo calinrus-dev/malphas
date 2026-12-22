@@ -130,7 +130,7 @@ struct EditorIdTable(Copyable, Movable):
                 if slots[unsafe_offset=idx].editor_id != EDITOR_ID_INVALID:
                     slots[unsafe_offset=idx] = EditorIdSlot.empty()
             else:
-                var eid = make_entity_id(UInt32(idx), rec.generation)
+                var eid = make_entity_id(UInt32(idx), world.generation_of(idx))
                 var cur = slots[unsafe_offset=idx]
                 if cur.entity_id != eid or cur.editor_id == EDITOR_ID_INVALID:
                     var assigned = self.next_id

@@ -210,7 +210,7 @@ def ecs_get_planar_fast[T: Copyable & Deinitable](
     if idx <= 0 or idx >= Int(world.max_entities) or comp_id < 64 or comp_id >= MAX_COMPONENTS:
         return None
     var rec = world.entities()[unsafe_offset=idx]
-    if not rec.is_alive() or rec.generation != entity_generation(entity_id):
+    if not rec.is_alive() or world.generation_of(idx) != entity_generation(entity_id):
         return None
     var arch_p = world.archetypes().unsafe_offset(Int(rec.archetype_idx))
     comptime all_4b = planar_is_all_4b[T]()

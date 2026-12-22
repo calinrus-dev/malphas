@@ -22,7 +22,7 @@ from ecs.slab_ops import (
 )
 from ecs.planar_views import planar_is_all_4b, planar_scatter_strided, planar_scatter_uniform_4b, planar_write_slot_val
 from ecs.archetype import (
-    INVALID_ENTITY, OBS_ON_ADD, OBS_ON_REMOVE, OBS_ON_SET,
+    INVALID_ENTITY, ENTITY_GEN_MASK, OBS_ON_ADD, OBS_ON_REMOVE, OBS_ON_SET,
     ENTITY_FLAG_QUEUED, ENTITY_FLAG_POSITION_SYNCED, HOOK_MASK_DYN_SENTINEL,
     Archetype, EntityRecord, entity_index, entity_generation,
 )
@@ -210,11 +210,14 @@ def _ecs_despawn_single(
     # 5. Compact-to-tail swap-remove from hot+cold chunk (auto-recycles/frees emptied tail chunk)
     _slab_swap_remove_row(world, slab, row, arch_idx)
 
-    # 6. Invalidate entity handle & recycle slot (clears alive and ENTITY_FLAG_QUEUED)
+    # 6. Invalidate entity handle & recycle slot (31-bit non-zero generation prevents wraparound)
     rec.depth_and_alive = 0
     rec.slab_ptr = 0
-    rec.generation += 1
     ents[unsafe_offset=idx] = rec
+    var next_gen = (world.generations()[unsafe_offset=idx] + 1) & ENTITY_GEN_MASK
+    if next_gen == 0:
+        next_gen = 1
+    world.generations()[unsafe_offset=idx] = next_gen
     world.free_list()[unsafe_offset=Int(world.free_count)] = UInt32(idx)
     world.free_count += 1
     if world.alive_entity_count > 0:
@@ -649,7 +652,7 @@ def ecs_insert_planar_fast[T: Copyable & Deinitable](
         return False
     var ents = world.entities()
     var rec = ents[unsafe_offset=idx]
-    if not rec.is_alive() or rec.generation != entity_generation(entity_id):
+    if not rec.is_alive() or world.generation_of(idx) != entity_generation(entity_id):
         return False
     var archs = world.archetypes()
     var src_arch_p = archs.unsafe_offset(Int(rec.archetype_idx))
@@ -706,7 +709,7 @@ def ecs_transition_comp_id(
     if idx <= 0 or idx >= Int(world.max_entities) or comp_id < 0 or comp_id >= MAX_COMPONENTS:
         return False
     var rec = world.entities()[unsafe_offset=idx]
-    if not rec.is_alive() or rec.generation != entity_generation(entity_id):
+    if not rec.is_alive() or world.generation_of(idx) != entity_generation(entity_id):
         return False
     var src_arch_p = world.archetypes().unsafe_offset(Int(rec.archetype_idx))
     if _try_inline_transition(world, idx, rec, src_arch_p, comp_id, is_remove, True) >= 0:
@@ -732,7 +735,7 @@ def ecs_set_local_pos(mut world: EcsWorld, entity_id: UInt64, x: Float32, y: Flo
     if idx <= 0 or idx >= Int(world.max_entities):
         return
     var rec = world.entities()[unsafe_offset=idx]
-    if not rec.is_alive() or rec.generation != entity_generation(entity_id):
+    if not rec.is_alive() or world.generation_of(idx) != entity_generation(entity_id):
         return
     var hdr = slab_header(rec.slab_ptr)[]
     if (hdr.comp_mask & COMP_TRANSFORM) == 0:
@@ -756,7 +759,7 @@ def ecs_get_pos_checked(
     if idx <= 0 or idx >= Int(world.max_entities):
         return False
     var rec = world.entities()[unsafe_offset=idx]
-    if not rec.is_alive() or rec.generation != entity_generation(entity_id):
+    if not rec.is_alive() or world.generation_of(idx) != entity_generation(entity_id):
         return False
     var hdr_p = slab_header(rec.slab_ptr)
     if (hdr_p[].comp_mask & COMP_TRANSFORM) == 0:

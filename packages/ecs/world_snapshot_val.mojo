@@ -68,7 +68,8 @@ comptime SNAP_FLAG_HAS_BLOBS: UInt32 = 1 << 0
 comptime SNAP_FLAG_HAS_SPARSE: UInt32 = 1 << 1
 comptime SNAP_FLAG_HAS_RELATIONS: UInt32 = 1 << 2
 comptime SNAP_FLAG_EXACT_HANDLES: UInt32 = 1 << 3
-comptime SNAP_FLAG_ALL_VALID: UInt32 = 0xF
+comptime SNAP_FLAG_HAS_GENERATIONS: UInt32 = 1 << 4
+comptime SNAP_FLAG_ALL_VALID: UInt32 = 0x1F
 comptime MAX_SNAP_SRC_ENTITY_IDX: UInt32 = 1048576
 comptime MAX_SNAP_REL_EDGES: UInt32 = 16777216
 comptime CHILDOF_NAME_HASH: UInt64 = 0x4348494C444F46
@@ -138,11 +139,12 @@ struct SnapshotValResult(TrivialRegisterPassable):
     var rel_type_cnt: UInt32
     var rel_edge_cnt: UInt32
     var render_ents: UInt32
+    var snap_next_idx: UInt32
 
     @staticmethod
     @always_inline
     def err(code: Int32) -> Self:
-        return Self(code, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        return Self(code, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 
 
 def _validate_blob_descs_p1(
@@ -492,6 +494,20 @@ def _snapshot_validate_pass1(
                 seen_nh_cnt += 1
                 new_rel_needed += 1
         _ = seen_nh_arr.unsafe_ptr()
+    scan_off += UInt64(rel_edge_cnt) * 16
+
+    var snap_next_idx: UInt32 = 0
+    if (section_flags & SNAP_FLAG_HAS_GENERATIONS) != 0:
+        if UInt64(4) > buf_bytes - scan_off:
+            return SnapshotValResult.err(-3)
+        snap_next_idx = _read_u32(in_buf_addr + scan_off)
+        scan_off += 4
+        if snap_next_idx < 1 or snap_next_idx > world.max_entities or snap_next_idx > MAX_SNAP_SRC_ENTITY_IDX + 1:
+            return SnapshotValResult.err(-3)
+        var gen_bytes = UInt64(snap_next_idx - 1) * 4
+        if gen_bytes > buf_bytes - scan_off:
+            return SnapshotValResult.err(-3)
+        scan_off += gen_bytes
 
     _ = p1_kind_arr.unsafe_ptr()
     _ = p1_size_arr.unsafe_ptr()
@@ -499,7 +515,7 @@ def _snapshot_validate_pass1(
     _ = arch_hdr_arr.unsafe_ptr()
     return SnapshotValResult(
         0, Int32(arch_cnt), total_ents_hdr, saved_epoch, section_flags,
-        max_src_idx, sparse_sec_cnt, rel_type_cnt, rel_edge_cnt, render_ents,
+        max_src_idx, sparse_sec_cnt, rel_type_cnt, rel_edge_cnt, render_ents, snap_next_idx,
     )
 
 
@@ -630,8 +646,9 @@ def _spawn_exact_handles_arch(
         slab_mark_row_epoch(slab, row, world.change_epoch, d_ch)
         arch_p[].entity_count += 1
         ents[unsafe_offset=idx] = EntityRecord(
-            slab, UInt16(arch_idx), UInt16(row), gen, slab_col0_block(h), make_depth_alive(0, 1)
+            slab, UInt16(arch_idx), UInt16(row), UInt16(0), slab_col0_block(h), make_depth_alive(0, 1)
         )
+        world.generations()[unsafe_offset=idx] = gen
         world.alive_entity_count += 1
         sp_eids[unsafe_offset=k] = eid
         _fire_observers(world, dst_w0, OBS_ON_ADD, eid)

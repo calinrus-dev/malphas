@@ -15,7 +15,7 @@ def select_three(mut s: EditorWorldState) raises:
     assert_true(s.tree_selection.reserve(3, _test_alloc_pages, _test_free_pages))
     var ids = s.tree_selection.ids()
     for i in range(3):
-        ids[unsafe_offset=i] = make_entity_id(UInt32(i + 2), s.ecs.entities()[unsafe_offset=i + 2].generation)
+        ids[unsafe_offset=i] = make_entity_id(UInt32(i + 2), s.ecs.generation_of(i + 2))
     s.tree_selection.count = 3
     s.tree_selection.primary_slot = 1
     s.tree_selection.primary = ids[unsafe_offset=1]

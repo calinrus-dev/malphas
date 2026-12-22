@@ -342,7 +342,7 @@ def ecs_get_planar_fast[T: TrivialRegisterPassable](
     if idx <= 0 or idx >= Int(world.max_entities) or comp_id < 64 or comp_id >= MAX_COMPONENTS:
         return False
     var rec = world.entities()[unsafe_offset=idx]
-    if not rec.is_alive() or rec.generation != entity_generation(entity_id):
+    if not rec.is_alive() or world.generation_of(idx) != entity_generation(entity_id):
         return False
     var arch_p = world.archetypes().unsafe_offset(Int(rec.archetype_idx))
     var b_slot = _find_blob_slot_fast(arch_p, UInt8(comp_id))
@@ -373,7 +373,7 @@ def ecs_set_planar_fast[T: TrivialRegisterPassable](
     if idx <= 0 or idx >= Int(world.max_entities) or comp_id < 64 or comp_id >= MAX_COMPONENTS:
         return False
     var rec = world.entities()[unsafe_offset=idx]
-    if not rec.is_alive() or rec.generation != entity_generation(entity_id):
+    if not rec.is_alive() or world.generation_of(idx) != entity_generation(entity_id):
         return False
     var arch_p = world.archetypes().unsafe_offset(Int(rec.archetype_idx))
     var b_slot = _find_blob_slot_fast(arch_p, UInt8(comp_id))

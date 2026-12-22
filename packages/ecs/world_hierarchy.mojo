@@ -182,7 +182,7 @@ def _refresh_parent_wave_ptrs(mut world: EcsWorld):
             var pidx = Int(entity_index(node.parent_entity))
             if pidx > 0 and pidx < max_e:
                 var prec = ents[unsafe_offset=pidx]
-                if prec.is_alive() and prec.generation == entity_generation(node.parent_entity):
+                if prec.is_alive() and world.generation_of(pidx) == entity_generation(node.parent_entity):
                     node.parent_slab = prec.slab_ptr
                     node.parent_row = prec.row_in_slab
                 else:
@@ -214,7 +214,7 @@ def _is_ancestor_of(world: EcsWorld, candidate_anc: UInt64, node_entity: UInt64)
         if idx <= 0 or idx >= max_e:
             return False
         var rec = ents[unsafe_offset=idx]
-        if not rec.is_alive() or rec.generation != entity_generation(cur):
+        if not rec.is_alive() or world.generation_of(idx) != entity_generation(cur):
             return False
         var ws1 = ws[unsafe_offset=idx]
         if ws1 == 0 or d_ptrs[unsafe_offset=rec.depth()] == 0:

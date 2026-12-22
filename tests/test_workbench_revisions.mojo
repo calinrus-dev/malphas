@@ -139,8 +139,8 @@ def main() raises:
         data[unsafe_offset=j] = saved[j]
     assert_true(command(state, frame, CMD_LOAD_SCENE))
     var ids = rhi_lookup_scene_comp_ids(state.ecs)
-    var sphere = make_entity_id(21, state.ecs.entities()[unsafe_offset=21].generation)
-    var light = make_entity_id(22, state.ecs.entities()[unsafe_offset=22].generation)
+    var sphere = make_entity_id(21, state.ecs.generation_of(21))
+    var light = make_entity_id(22, state.ecs.generation_of(22))
     var revisions = Array[UInt64, 3](fill=0)
     var reopened = EditorWorldState()
     var steps = [0, 1, 2, 1, 0, 1, 2]

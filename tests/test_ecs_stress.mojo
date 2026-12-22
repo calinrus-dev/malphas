@@ -359,7 +359,7 @@ def test_stress_100k_lifecycle_aba_and_bounded_slabs() raises:
             if (i & 1) == parity:
                 var nid = respawn_eids[rk]
                 assert_true(ecs_is_alive(ecs, nid))
-                assert_true(entity_generation(nid) >= UInt16(1))
+                assert_true(entity_generation(nid) >= UInt32(1))
                 eids[i] = nid
                 rk += 1
 

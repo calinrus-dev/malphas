@@ -140,7 +140,7 @@ def build_scene_tree_dfs(
             var rec = ents[unsafe_offset=i]
             if not rec.is_alive() or (archs[unsafe_offset=Int(rec.archetype_idx)].comp_mask & COMP_PREFAB) != 0:
                 continue
-            var eid = make_entity_id(UInt32(i), rec.generation)
+            var eid = make_entity_id(UInt32(i), world.generation_of(i))
             if _entity_matches_comp_chip(world, cids, eid, chip) and _entity_matches_filter(world, cids, eid, search_ptr, search_len, meshes):
                 out_rows[unsafe_offset=out_n] = TreeRow(eid, 0, 0, 1)
                 out_n += 1
@@ -161,7 +161,7 @@ def build_scene_tree_dfs(
         var rec = ents[unsafe_offset=i]
         if not rec.is_alive() or (archs[unsafe_offset=Int(rec.archetype_idx)].comp_mask & COMP_PREFAB) != 0:
             continue
-        var parent = tree_parent(world, make_entity_id(UInt32(i), rec.generation))
+        var parent = tree_parent(world, make_entity_id(UInt32(i), world.generation_of(i)))
         var p = Int(entity_index(parent))
         sibling[unsafe_offset=i] = first[unsafe_offset=p]
         first[unsafe_offset=p] = UInt32(i)
@@ -169,7 +169,7 @@ def build_scene_tree_dfs(
     var idx = Int(first[])
     var depth = 0
     while idx != 0 and out_n < max_rows:
-        var eid = make_entity_id(UInt32(idx), ents[unsafe_offset=idx].generation)
+        var eid = make_entity_id(UInt32(idx), world.generation_of(idx))
         var child = Int(first[unsafe_offset=idx])
         var expanded = _is_expanded_bits(collapsed_bits, eid)
         if _entity_matches_comp_chip(world, cids, eid, chip) and _entity_matches_filter(world, cids, eid, search_ptr, search_len, meshes):
@@ -184,7 +184,7 @@ def build_scene_tree_dfs(
         # Climb only after visiting the last sibling at a level.
         while sibling[unsafe_offset=idx] == 0 and depth > 0:
             idx = Int(entity_index(tree_parent(world, eid)))
-            eid = make_entity_id(UInt32(idx), ents[unsafe_offset=idx].generation)
+            eid = make_entity_id(UInt32(idx), world.generation_of(idx))
             depth -= 1
         idx = Int(sibling[unsafe_offset=idx])
     return out_n

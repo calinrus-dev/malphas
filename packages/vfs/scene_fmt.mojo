@@ -154,11 +154,10 @@ struct MsceneView(TrivialRegisterPassable):
 
     def payload_span[o: ImmOrigin](self, buf: Span[UInt8, o]) -> Span[UInt8, o]:
         """Bounds-checked, origin-tracked payload slice tied to `buf`'s lifetime."""
-        var start = Int(self.header.payload_offset)
-        var end = start + Int(self.payload_size)
-        if start < 0 or end < start or end > len(buf):
+        if self.header.payload_offset > UInt64(len(buf)) or self.payload_size > UInt64(len(buf)) - self.header.payload_offset:
             return buf[0:0]
-        return buf[start:end]
+        var start = Int(self.header.payload_offset)
+        return buf[start : start + Int(self.payload_size)]
 
     def schema_at(self, index: UInt32) -> Optional[MsceneSchemaEntry]:
         var entry = MsceneSchemaEntry.empty()
@@ -312,7 +311,12 @@ def mscene_save_io(
         keep(empty)
         guard probe_rc == 1 else:
             return VFS_ERR_IO
-    var alloc_bytes = vfs_round_page_4k(mscene_required_size(schema_count, payload_size))
+    if schema_count > MSCENE_MAX_SCHEMAS:
+        return VFS_ERR_OVERFLOW
+    var header_and_schemas = MSCENE_HEADER_BYTES + UInt64(schema_count) * MSCENE_SCHEMA_ENTRY_BYTES
+    if payload_size > (UInt64(0xFFFFFFFFFFFFFFFF) - UInt64(4095) - header_and_schemas):
+        return VFS_ERR_OVERFLOW
+    var alloc_bytes = vfs_round_page_4k(header_and_schemas + payload_size)
     var mem = alloc_fn(alloc_bytes, 64)
     if not mem:
         return VFS_ERR_ALLOC
@@ -351,6 +355,9 @@ def mscene_load_io(
     if read_rc != 0:
         free_fn(mem.value(), alloc_bytes)
         return VFS_ERR_IO
+    if read_size > max_bytes:
+        free_fn(mem.value(), alloc_bytes)
+        return VFS_ERR_OVERFLOW
     var im_ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(mem.value()))
     var rc = mscene_load(im_ptr, read_size, out_view)
     if rc != VFS_OK:

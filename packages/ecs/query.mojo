@@ -239,13 +239,13 @@ def _job_integrate_slabs(
     var ctx = Pointer[IntegrateJobCtx, MutUntrackedOrigin](unsafe_from_address=Int(ctx_raw))
     var w_slots = ctx[].pad0
     if w_slots != 0:
-        if w_slots != 1:
-            var wid = Int(worker_id & 15)
+        if w_slots != 1 and worker_id < 16:
+            var wid = Int(worker_id)
             var ws = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(w_slots) + (wid << 6))
             if ws[] == 0:
                 ws[] = 1
-    else:
-        var wid = Int(worker_id & 15)
+    elif worker_id < 16:
+        var wid = Int(worker_id)
         var w_flags = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(ctx_raw) + 64)
         if w_flags[unsafe_offset=wid] == 0:
             w_flags[unsafe_offset=wid] = 1

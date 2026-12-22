@@ -9,6 +9,8 @@ from .types import (
     SHAPE_CAPSULE,
     SHAPE_PLANE,
     SHAPE_SPHERE,
+    _f32_finite,
+    _vec3_finite,
     body_handle_make,
 )
 from .inertia import is_identity_quat
@@ -71,7 +73,12 @@ def physics_sweep_capsule(
 ) -> SweepHit:
     """Exact continuous sweep of a vertical capsule (radius, half_height) from start to end."""
     var best = SweepHit.none()
-    if w.storage_ptr == 0:
+    if (
+        w.storage_ptr == 0
+        or not (_vec3_finite(start) and _vec3_finite(end) and _f32_finite(radius) and _f32_finite(half_height))
+        or radius < Float32(0.0)
+        or half_height < Float32(0.0)
+    ):
         return best
     var delta = end - start
     if delta.length_sq() <= Float32(1e-12):
@@ -212,6 +219,19 @@ def physics_move_character(
     ignore_body: UInt64 = INVALID_BODY,
 ):
     """Moves a kinematic 3D character with exact full-capsule collide-and-slide, auto-step, and ground detection."""
+    if (
+        not (_vec3_finite(state.position) and _vec3_finite(desired_move))
+        or not (
+            _f32_finite(cfg.radius)
+            and _f32_finite(cfg.half_height)
+            and _f32_finite(cfg.step_height)
+            and _f32_finite(cfg.max_slope_cos)
+            and _f32_finite(cfg.skin_width)
+        )
+        or cfg.radius < Float32(0.0)
+        or cfg.half_height < Float32(0.0)
+    ):
+        return
     var pos = state.position
     var rem = desired_move
     var was_grounded = state.grounded != 0

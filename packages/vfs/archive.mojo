@@ -294,22 +294,20 @@ struct MpakReader(TrivialRegisterPassable):
         var entry = MpakTocEntry.empty()
         if mpak_find(self, path, entry) != VFS_OK:
             return None
-        var start = Int(entry.data_offset)
-        var end = start + Int(entry.data_size)
-        if start < 0 or end < start or end > len(buf):
+        if entry.data_offset > UInt64(len(buf)) or entry.data_size > UInt64(len(buf)) - entry.data_offset:
             return None
-        return buf[start:end]
+        var start = Int(entry.data_offset)
+        return buf[start : start + Int(entry.data_size)]
 
     def slice_span_hash[o: ImmOrigin](self, buf: Span[UInt8, o], path_hash: UInt64) -> Optional[Span[UInt8, o]]:
         """Bounds-checked, origin-tracked slice lookup by FNV1a-64 path hash."""
         var entry = MpakTocEntry.empty()
         if mpak_find_hash(self, path_hash, entry) != VFS_OK:
             return None
-        var start = Int(entry.data_offset)
-        var end = start + Int(entry.data_size)
-        if start < 0 or end < start or end > len(buf):
+        if entry.data_offset > UInt64(len(buf)) or entry.data_size > UInt64(len(buf)) - entry.data_offset:
             return None
-        return buf[start:end]
+        var start = Int(entry.data_offset)
+        return buf[start : start + Int(entry.data_size)]
 
 @fieldwise_init
 struct MpakWriter(TrivialRegisterPassable):
@@ -594,6 +592,9 @@ def mpak_load_via_io(
     if read_fn(path_cstr, mem.value(), max_bytes, Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=out_size)))) != 0:
         free_fn(mem.value(), alloc_bytes)
         return VFS_ERR_IO
+    if out_size > max_bytes:
+        free_fn(mem.value(), alloc_bytes)
+        return VFS_ERR_OVERFLOW
     var open_rc = mpak_open(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(mem.value())), out_size, out_reader)
     if open_rc != VFS_OK:
         free_fn(mem.value(), alloc_bytes)

@@ -123,6 +123,15 @@ struct EcsWorld(Copyable, Movable):
         return Pointer[EntityRecord, MutUntrackedOrigin](unsafe_from_address=Int(self.entities_ptr))
 
     @always_inline
+    def generations(self) -> Pointer[UInt32, MutUntrackedOrigin]:
+        var off = Int(self.max_entities) * size_of[EntityRecord]()
+        return Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(self.entities_ptr) + off)
+
+    @always_inline
+    def generation_of(self, idx: Int) -> UInt32:
+        return self.generations()[unsafe_offset=idx]
+
+    @always_inline
     def archetypes(self) -> Pointer[Archetype, MutUntrackedOrigin]:
         return Pointer[Archetype, MutUntrackedOrigin](unsafe_from_address=Int(self.archetypes_ptr) + OFF_ARCHETYPES)
 
@@ -404,7 +413,7 @@ def ecs_world_init(
 ) -> Int32:
     """Initializes a lean, pay-for-what-you-use EcsWorld with zero leaks on partial init failure."""
     var cap = (max(max_entities, 1024) + 1) & ~1
-    var ent_bytes = _round_page_4k(UInt64(cap * size_of[EntityRecord]()))
+    var ent_bytes = _round_page_4k(UInt64(cap * (size_of[EntityRecord]() + 4)))
     var aux_bytes = _round_page_4k(UInt64(cap * 4 + 128 + MAX_SLAB_SCRATCH * 8))
 
     var ep = _alloc_raw(alloc_fn, ent_bytes)
@@ -586,12 +595,11 @@ def ecs_is_alive(world: EcsWorld, entity_id: UInt64) -> Bool:
     if idx <= 0 or idx >= Int(world.max_entities):
         return False
     var rec = world.entities()[unsafe_offset=idx]
-    return rec.is_alive() and rec.generation == entity_generation(entity_id)
+    return rec.is_alive() and world.generation_of(idx) == entity_generation(entity_id)
 
 
 @always_inline
 def _alloc_entity_handle(mut world: EcsWorld) -> UInt64:
-    var ents = world.entities()
     var idx: UInt32
     if world.free_count > 0:
         world.free_count -= 1
@@ -601,7 +609,7 @@ def _alloc_entity_handle(mut world: EcsWorld) -> UInt64:
             return INVALID_ENTITY
         idx = world.next_entity_index
         world.next_entity_index += 1
-    var gen = ents[unsafe_offset=Int(idx)].generation
+    var gen = world.generation_of(Int(idx))
     return make_entity_id(idx, gen)
 
 

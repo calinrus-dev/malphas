@@ -160,7 +160,7 @@ def _resolve_entity_arg(
     if index <= 0 or index >= Int(state.ecs.max_entities):
         return INVALID_ENTITY
     var rec = state.ecs.entities()[unsafe_offset=index]
-    return make_entity_id(UInt32(index), rec.generation) if rec.is_alive() else INVALID_ENTITY
+    return make_entity_id(UInt32(index), state.ecs.generation_of(index)) if rec.is_alive() else INVALID_ENTITY
 
 
 def _err_str(code: UInt32) -> StaticString:
@@ -216,7 +216,7 @@ def ai_serialize_spatial_view_json(
         var arch = archs[unsafe_offset=Int(rec.archetype_idx)]
         if (arch.comp_mask & (COMP_PREFAB | COMP_DISABLED)) != 0:
             continue
-        var eid = make_entity_id(UInt32(idx), rec.generation)
+        var eid = make_entity_id(UInt32(idx), state.ecs.generation_of(idx))
         var tel = ecs_get_telemetry(state.ecs, eid)
         var hx: Float32 = 0.5; var hy: Float32 = 0.5; var hz: Float32 = 0.5
         var hdr = slab_header(rec.slab_ptr)[]
@@ -704,7 +704,7 @@ def ai_push_config(mut state: EditorWorldState, frame: FrameState):
     fmt_str(cp, n, 512, "\",\"key_env\":\""); fmt_bytes(cp, n, 512, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.ai.key_env_buf))), Int(state.ai.key_env_len))
     fmt_str(cp, n, 512, "\",\"temperature\":"); fmt_f32(cp, n, 512, state.ai.temperature, 2)
     fmt_str(cp, n, 512, ",\"max_tokens\":"); fmt_i32(cp, n, 512, state.ai.max_tokens)
-    fmt_str(cp, n, 512, ",\"auto_approve\":"); fmt_u64(cp, n, 512, UInt64(0 if state.ai.writes_locked != 0 else 1))
+    fmt_str(cp, n, 512, ",\"auto_approve\":"); fmt_u64(cp, n, 512, UInt64(0 if (state.ai.writes_locked != 0 or state.ai.auto_approve_tools == 0) else 1))
     fmt_str(cp, n, 512, "}")
     _ = br.configure(br.ctx, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(cp)), UInt32(n), 0)
     state.ai.config_dirty = 0

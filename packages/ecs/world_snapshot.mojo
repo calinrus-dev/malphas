@@ -8,15 +8,12 @@ from ecs.registry import (
 from ecs.sparse_rel import RelationEdge, RelationTypeDesc, sparse_pool_set
 from ecs.slab import (
     align_up_64, SLAB_HEADER_BYTES, SLAB_SMALL_BYTES, SLAB_LARGE_BYTES,
-    CHUNK_TIER_0_TILES, CHUNK_TIER_1_TILES, CHUNK_TIER_2_TILES,
-    COMP_RENDER, COMP_HIERARCHY, COL_GPU_SLOT,
+    CHUNK_TIER_0_TILES, CHUNK_TIER_1_TILES, CHUNK_TIER_2_TILES, COMP_RENDER, COMP_HIERARCHY, COL_GPU_SLOT,
     slab_header, slab_has_col, slab_col0_block, slab_col_entity_ids, slab_col_u32,
     slab_col_byte_offset, slab_blob_col_addr, cold_slab_col_addr, slab_mark_cold_all_epochs,
 )
 from ecs.slab_ops import slab_mark_all_slots
-from ecs.archetype import (
-    INVALID_ENTITY, Archetype, EntityRecord, entity_generation, entity_index, make_depth_alive,
-)
+from ecs.archetype import ENTITY_GEN_MASK, INVALID_ENTITY, Archetype, EntityRecord, entity_generation, entity_index, make_depth_alive
 from ecs.world_core import (
     SNAPSHOT_MAGIC, EcsWorld, _alloc_raw, _round_page_4k, _zero_u64_aligned,
     _copy_raw_bytes, _zero_raw_bytes, _fire_world_hooks_snapshot,
@@ -30,7 +27,7 @@ from ecs.world_spawn import ecs_spawn_dynamic_archetype_256, ecs_spawn_batch_dyn
 from ecs.world_runtime import ecs_world_reset
 from ecs.world_snapshot_val import (
     SNAPSHOT_VERSION, SNAP_FLAG_HAS_BLOBS, SNAP_FLAG_HAS_SPARSE, SNAP_FLAG_HAS_RELATIONS,
-    SNAP_FLAG_EXACT_HANDLES, _align_up_4, _write_u64_align4, _read_u64_align4,
+    SNAP_FLAG_EXACT_HANDLES, SNAP_FLAG_HAS_GENERATIONS, _align_up_4, _write_u64_align4, _read_u64_align4,
     _write_u32, _read_u32, _write_u16, _read_u16, _write_u8, _read_u8,
     _snapshot_validate_pass1, _rebuild_restored_hierarchy_buckets, _spawn_exact_handles_arch,
 )
@@ -50,13 +47,8 @@ def _planar_layout_packed(lay: CompPlanarLayout, eb: Int) -> Bool:
 
 
 def _spawn_exact_handles_batch(
-    mut world: EcsWorld,
-    alloc_fn: AllocPagesFn,
-    free_fn: FreePagesFn,
-    arch_idx: Int,
-    eids_src_addr: UInt64,
-    n_ent: Int,
-    sp_eids: Pointer[UInt64, MutUntrackedOrigin],
+    mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+    arch_idx: Int, eids_src_addr: UInt64, n_ent: Int, sp_eids: Pointer[UInt64, MutUntrackedOrigin],
 ) -> Int:
     """Bulk slab-level exact-handle restore when no render columns, observers, or hooks are active."""
     var ents = world.entities()
@@ -79,7 +71,7 @@ def _spawn_exact_handles_batch(
             eids_p[unsafe_offset=r] = eid
             sp_eids[unsafe_offset=spawned + k] = eid
             ents[unsafe_offset=Int(entity_index(eid))] = EntityRecord(
-                slab, UInt16(arch_idx), UInt16(r), entity_generation(eid), col0_blk, make_depth_alive(0, 1)
+                slab, UInt16(arch_idx), UInt16(r), UInt16(0), col0_blk, make_depth_alive(0, 1)
             )
         hdr[].entity_count = UInt16(start_row + batch)
         slab_mark_all_slots(slab, start_row + batch, world.change_epoch)
@@ -126,6 +118,8 @@ def ecs_world_snapshot_save(
     var layouts = world.comp_planar_layouts()
 
     var section_flags: UInt32 = SNAP_FLAG_EXACT_HANDLES if exact_handles else UInt32(0)
+    if exact_handles and world.next_entity_index > 1 and world.alive_entity_count < world.next_entity_index - 1:
+        section_flags |= SNAP_FLAG_HAS_GENERATIONS
     for a in range(arch_cnt):
         var arch = archs[unsafe_offset=a]
         if arch.blob_col_count > 0 or arch.cold_blob_col_count > 0:
@@ -376,6 +370,18 @@ def ecs_world_snapshot_save(
                 written_edges += 1
         if written_edges != rel_edge_cnt:
             return 0
+
+    # Section 4: Full 31-bit entity generation table (preserves dead-slot generations against resurrection)
+    if (section_flags & SNAP_FLAG_HAS_GENERATIONS) != 0:
+        var gen_cnt = Int(world.next_entity_index) - 1
+        var gen_need = UInt64(4) + UInt64(gen_cnt) * 4
+        if gen_need > buf_bytes - off:
+            return 0
+        _write_u32(out_buf_addr + off, world.next_entity_index)
+        off += 4
+        if gen_cnt > 0:
+            _copy_raw_bytes(out_buf_addr + off, UInt64(Int(world.generations().unsafe_offset(1))), gen_cnt * 4)
+            off += UInt64(gen_cnt) * 4
 
     return off
 
@@ -746,10 +752,22 @@ def ecs_world_snapshot_load(
                     if dst_rid != 0 and src_e != INVALID_ENTITY and tgt_e != INVALID_ENTITY:
                         _ = ecs_add_relation(world, alloc_fn, free_fn, src_e, dst_rid, tgt_e, pay)
 
+    var has_gens = (val.section_flags & SNAP_FLAG_HAS_GENERATIONS) != 0
+    if has_gens:
+        var snap_next = Int(_read_u32(in_buf_addr + off))
+        off += 4
+        if snap_next > 1:
+            _copy_raw_bytes(UInt64(Int(world.generations().unsafe_offset(1))), in_buf_addr + off, (snap_next - 1) * 4)
+            off += UInt64(snap_next - 1) * 4
+
     if exact_handles:
-        world.next_entity_index = val.max_src_idx + 1 if val.max_src_idx > 0 else UInt32(1)
+        var target_next = val.max_src_idx + 1 if val.max_src_idx > 0 else UInt32(1)
+        if val.snap_next_idx > target_next:
+            target_next = val.snap_next_idx
+        world.next_entity_index = target_next
         world.free_count = 0
         var ents_fix = world.entities()
+        var gens_fix = world.generations()
         var fl = world.free_list()
         # Spawning allocates slots in archetype order. Restore the validated
         # permutation once all owners exist, unless migration added renderers.
@@ -761,10 +779,12 @@ def ecs_world_snapshot_load(
             _fire_world_hooks_snapshot(world, alloc_fn)
         for i in range(1, Int(world.next_entity_index)):
             var er = ents_fix[unsafe_offset=i]
-            if not er.is_alive():
-                if er.generation == 0:
-                    er.generation = 1
-                    ents_fix[unsafe_offset=i] = er
+            if er.is_alive():
+                gens_fix[unsafe_offset=i] = entity_generation(slab_col_entity_ids(er.slab_ptr)[unsafe_offset=Int(er.row_in_slab)])
+            else:
+                gens_fix[unsafe_offset=i] &= ENTITY_GEN_MASK
+                if not has_gens and gens_fix[unsafe_offset=i] == 0:
+                    gens_fix[unsafe_offset=i] = 1
                 fl[unsafe_offset=Int(world.free_count)] = UInt32(i)
                 world.free_count += 1
 

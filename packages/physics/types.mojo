@@ -464,6 +464,56 @@ struct PhysicsStats(Copyable, Movable, TrivialRegisterPassable):
     var sync_written: UInt32
 
 
+@always_inline
+def _f32_finite(x: Float32) -> Bool:
+    return x == x and (x - x) == Float32(0.0)
+
+
+@always_inline
+def _vec3_finite(v: Vec3f) -> Bool:
+    return _f32_finite(v.x) and _f32_finite(v.y) and _f32_finite(v.z)
+
+
+@always_inline
+def _quat_valid(x: Float32, y: Float32, z: Float32, w: Float32) -> Bool:
+    if not (_f32_finite(x) and _f32_finite(y) and _f32_finite(z) and _f32_finite(w)):
+        return False
+    var n2 = x * x + y * y + z * z + w * w
+    return _f32_finite(n2) and n2 > Float32(1e-12)
+
+
+def physics_body_desc_valid(desc: BodyDesc) -> Bool:
+    """Validates BodyDesc enum tags, finite scalars/vectors, and shape geometry."""
+    if desc.motion_type > BODY_DYNAMIC or desc.shape_kind > SHAPE_PLANE:
+        return False
+    if not (_vec3_finite(desc.pos) and _vec3_finite(desc.vel) and _vec3_finite(desc.half_extents)):
+        return False
+    if not (
+        _f32_finite(desc.mass)
+        and _f32_finite(desc.restitution)
+        and _f32_finite(desc.friction)
+        and _f32_finite(desc.linear_damping)
+        and _f32_finite(desc.angular_damping)
+    ):
+        return False
+    if desc.mass < Float32(0.0):
+        return False
+    if desc.motion_type == BODY_DYNAMIC and desc.shape_kind != SHAPE_PLANE and desc.mass <= Float32(0.0):
+        return False
+    if desc.shape_kind == SHAPE_PLANE:
+        var n2 = desc.half_extents.length_sq()
+        return _f32_finite(n2) and n2 > Float32(1e-12)
+    if desc.shape_kind == SHAPE_SPHERE:
+        return desc.half_extents.x > Float32(0.0)
+    if desc.shape_kind == SHAPE_CAPSULE:
+        return desc.half_extents.x > Float32(0.0) and desc.half_extents.y >= Float32(0.0)
+    return (
+        desc.half_extents.x > Float32(0.0)
+        and desc.half_extents.y > Float32(0.0)
+        and desc.half_extents.z > Float32(0.0)
+    )
+
+
 def verify_physics_layouts():
     comptime assert size_of[ContactManifold]() == 48, "ContactManifold must be 48 bytes"
     comptime assert size_of[RaycastHit]() == 48, "RaycastHit must be 48 bytes"

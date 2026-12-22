@@ -2,6 +2,7 @@ from std.sys import size_of
 from ecs.registry import CompMask128, CompMask256
 
 comptime ENTITY_PAIR_FLAG: UInt64 = UInt64(1) << 63
+comptime ENTITY_GEN_MASK: UInt32 = 0x7FFFFFFF
 comptime INVALID_ENTITY: UInt64 = 0
 comptime REL_ISA: UInt32 = 1
 
@@ -24,8 +25,8 @@ comptime MAX_DEPTH_LEVELS: Int = 32       # Deep hierarchies (skeletal rigs, nes
 comptime MAX_OBSERVERS: Int = 32
 comptime MAX_QUERY_CACHE_MATCHES: Int = 1024  # Zero silent truncation (matches 100% of archetypes)
 comptime MAX_QUERY_CACHES: Int = 64
-comptime MAX_WORKERS: Int = 16            # Scales cleanly to 16-thread PAL JobPool
-comptime CMDS_PER_WORKER: Int = 4096      # Lock-free per-worker deferred command rings (65,536 total)
+comptime MAX_WORKERS: Int = 64            # Matches 64-thread PAL JobPool (0..63, zero aliasing)
+comptime CMDS_PER_WORKER: Int = 2048      # Lock-free per-worker deferred command rings (131,072 total)
 comptime CMD_PAYLOAD_BYTES_PER_WORKER: Int = 65536  # 64 KiB lock-free per-worker payload arena
 
 # Deferred CommandBuffer opcodes (recorded lock-free per worker_id, flushed deterministically)
@@ -60,8 +61,8 @@ comptime WorldHookFn = def(UInt64, UInt64) thin abi("C") -> None
 
 
 @always_inline
-def make_entity_id(index: UInt32, generation: UInt16) -> UInt64:
-    return UInt64(index) | (UInt64(generation) << 32)
+def make_entity_id(index: UInt32, generation: UInt32) -> UInt64:
+    return UInt64(index) | (UInt64(generation & ENTITY_GEN_MASK) << 32)
 
 
 @always_inline
@@ -70,8 +71,8 @@ def entity_index(entity_id: UInt64) -> UInt32:
 
 
 @always_inline
-def entity_generation(entity_id: UInt64) -> UInt16:
-    return UInt16((entity_id >> 32) & 0xFFFF)
+def entity_generation(entity_id: UInt64) -> UInt32:
+    return UInt32((entity_id >> 32) & 0x7FFFFFFF)
 
 
 @always_inline
@@ -142,7 +143,7 @@ struct EntityRecord(TrivialRegisterPassable):
     var slab_ptr: UInt64
     var archetype_idx: UInt16
     var row_in_slab: UInt16
-    var generation: UInt16
+    var _pad_u16: UInt16
     var col0_block: UInt8
     var depth_and_alive: UInt8   # bit 0 = alive, bits 1..5 = depth_level (0..31)
 

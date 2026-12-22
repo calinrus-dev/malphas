@@ -54,7 +54,6 @@ def ecs_spawn_dynamic_archetype_256(
     if eid == INVALID_ENTITY:
         return INVALID_ENTITY
     var idx = Int(entity_index(eid))
-    var gen = entity_generation(eid)
     var arch_idx = _find_or_create_archetype_256(world, w0, w1, w2, w3, prefab_pair)
     if arch_idx < 0:
         _release_unused_entity_slot(world, UInt32(idx))
@@ -111,7 +110,7 @@ def ecs_spawn_dynamic_archetype_256(
     slab_mark_row_all_slots(slab, row, world.change_epoch, dirty_ch)
     arch_p[].entity_count += 1
     world.entities()[unsafe_offset=idx] = EntityRecord(
-        slab, UInt16(arch_idx), UInt16(row), gen, slab_col0_block(h_val), make_depth_alive(0, 1)
+        slab, UInt16(arch_idx), UInt16(row), UInt16(0), slab_col0_block(h_val), make_depth_alive(0, 1)
     )
     world.alive_entity_count += 1
     _fire_observers(world, w0, OBS_ON_ADD, eid)
@@ -207,7 +206,7 @@ def ecs_spawn_batch_dynamic_256(
                 if out_entities_ptr != 0:
                     out_eids[unsafe_offset=spawned + k] = eid
                 ents[unsafe_offset=eidx] = EntityRecord(
-                    slab, UInt16(arch_idx), UInt16(row), entity_generation(eid), col0_blk, make_depth_alive(0, 1)
+                    slab, UInt16(arch_idx), UInt16(row), UInt16(0), col0_blk, make_depth_alive(0, 1)
                 )
                 actual += 1
         if actual == 0:
@@ -301,7 +300,6 @@ def ecs_spawn_archetype(
     if eid == INVALID_ENTITY:
         return INVALID_ENTITY
     var idx = Int(entity_index(eid))
-    var gen = entity_generation(eid)
 
     var arch_idx = _find_or_create_archetype(world, comp_mask, prefab_pair)
     if arch_idx < 0:
@@ -370,7 +368,7 @@ def ecs_spawn_archetype(
             _ = relation_add_pair(world.relations, eid, world.childof_rel_id, parent_entity)
 
     ents[unsafe_offset=idx] = EntityRecord(
-        slab, UInt16(arch_idx), UInt16(row), gen, col0_blk, make_depth_alive(depth, 1)
+        slab, UInt16(arch_idx), UInt16(row), UInt16(0), col0_blk, make_depth_alive(depth, 1)
     )
     world.alive_entity_count += 1
     _fire_observers(world, comp_mask, OBS_ON_ADD, eid)
@@ -468,7 +466,7 @@ def ecs_spawn_batch_from_buffers(
                     if out_entities_ptr != 0:
                         out_eids[unsafe_offset=spawned + k] = eid
                     ents[unsafe_offset=eidx] = EntityRecord(
-                        slab, UInt16(arch_idx), UInt16(row), entity_generation(eid), col0_blk, make_depth_alive(0, 1)
+                        slab, UInt16(arch_idx), UInt16(row), UInt16(0), col0_blk, make_depth_alive(0, 1)
                     )
             if has_pos_in:
                 var lx_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=p_base) if fast_pv else slab_col_f32(slab, COL_LOCAL_X)
@@ -625,7 +623,7 @@ def _spawn_planar_commit_arch(
     slab_mark_row_all_slots(slab, row, world.change_epoch)
     arch_p[].entity_count += 1
     world.entities()[unsafe_offset=Int(entity_index(eid))] = EntityRecord(
-        slab, UInt16(arch_idx), UInt16(row), entity_generation(eid), UInt8(col0_bytes >> 6), make_depth_alive(0, 1)
+        slab, UInt16(arch_idx), UInt16(row), UInt16(0), UInt8(col0_bytes >> 6), make_depth_alive(0, 1)
     )
     world.alive_entity_count += 1
     if ((world.observer_mask | world.comp_hook_mask_lo) & HOOK_MASK_DYN_SENTINEL) != 0:

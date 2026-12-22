@@ -28,14 +28,14 @@ comptime OFF_SCHEDULE_SYSTEMS: Int = 764416                        #   32 * 112 
 comptime OFF_SCHEDULE_ORDER: Int = 768000                          #   32 * 2   =      64 B
 comptime OFF_SCHEDULE_STARTS: Int = 768064                         #   33 * 2   =      66 B
 comptime OFF_SCHEDULE_CTX: Int = 768192                            # 64 B
-comptime OFF_WORKER_CMD_COUNTS: Int = 768256                       #   16 * 64  =   1,024 B (64B padded)
-comptime OFF_DEPTH_LEVEL_PTRS: Int = 769280                        #   32 * 8   =     256 B
-comptime OFF_DEPTH_LEVEL_CAPS: Int = 769536                        #   32 * 4   =     128 B
-comptime OFF_DEPTH_COUNTS: Int = 769664                            #   32 * 4   =     128 B
-comptime OFF_DEPTH_CLEAN: Int = 769792                             #   32 * 1   =      32 B
-comptime OFF_COMP_PLANAR_LAYOUTS: Int = 769856                     #  256 * 64  =  16,384 B
-comptime OFF_COMP_NAMES: Int = 786240                              #  256 * 32  =   8,192 B
-comptime POOL_ARCHETYPES_BYTES: UInt64 = 819200                    # 800 KiB
+comptime OFF_WORKER_CMD_COUNTS: Int = 768256                       #   64 * 64  =   4,096 B (64B padded)
+comptime OFF_DEPTH_LEVEL_PTRS: Int = 772352                        #   32 * 8   =     256 B
+comptime OFF_DEPTH_LEVEL_CAPS: Int = 772608                        #   32 * 4   =     128 B
+comptime OFF_DEPTH_COUNTS: Int = 772736                            #   32 * 4   =     128 B
+comptime OFF_DEPTH_CLEAN: Int = 772864                             #   32 * 1   =      32 B
+comptime OFF_COMP_PLANAR_LAYOUTS: Int = 772928                     #  256 * 64  =  16,384 B
+comptime OFF_COMP_NAMES: Int = 789312                              #  256 * 32  =   8,192 B
+comptime POOL_ARCHETYPES_BYTES: UInt64 = 819200                    # 800 KiB (797,504 B used)
 
 comptime POOL_CMDS_BYTES: UInt64 = UInt64(MAX_WORKERS * CMDS_PER_WORKER * 48)
 comptime POOL_CMD_PAYLOAD_BYTES: UInt64 = UInt64(MAX_WORKERS * CMD_PAYLOAD_BYTES_PER_WORKER)

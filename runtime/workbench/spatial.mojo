@@ -79,7 +79,7 @@ def _frame_group(mut state: EditorWorldState, vp: UiRect):
         var rec = state.ecs.entities()[unsafe_offset=i]
         if not rec.is_alive():
             continue
-        var eid = make_entity_id(UInt32(i), rec.generation)
+        var eid = make_entity_id(UInt32(i), state.ecs.generation_of(i))
         if not _is_ancestor_of(state.ecs, root, eid):
             continue
         var t = ecs_get_telemetry(state.ecs, eid)

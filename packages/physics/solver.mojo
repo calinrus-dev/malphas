@@ -16,6 +16,8 @@ from .types import (
     SHAPE_SPHERE,
     ContactManifold,
     RaycastHit,
+    _f32_finite,
+    _vec3_finite,
     body_handle_make,
 )
 from .inertia import (
@@ -63,7 +65,7 @@ def _test_pair(mut world: PhysicsWorld, idx: Int, other: Int, mut count: Int, mu
 
 def physics_step(mut world: PhysicsWorld, dt_raw: Float32):
     """Steps SoA rigid-body dynamics: SIMD integrate -> spatial hash -> narrowphase -> impulse solver -> sleep."""
-    if world.storage_ptr == 0 or world.body_count == 0:
+    if world.storage_ptr == 0 or world.body_count == 0 or not _f32_finite(dt_raw) or dt_raw <= Float32(0.0):
         return
     var dt = min(max(dt_raw, Float32(1e-4)), Float32(0.05))
     var n = world.high_water
@@ -473,7 +475,12 @@ def physics_raycast(
 ) -> RaycastHit:
     """Exact 3D raycast against all alive Sphere, Box, Capsule, and Plane bodies."""
     var best = RaycastHit.miss()
-    if world.storage_ptr == 0 or max_dist <= 0.0:
+    if (
+        world.storage_ptr == 0
+        or not (_vec3_finite(origin) and _vec3_finite(dir) and _f32_finite(max_dist))
+        or max_dist <= 0.0
+        or dir.length_sq() <= Float32(1e-12)
+    ):
         return best
     var d = dir.normalized()
     var best_t = max_dist
@@ -559,7 +566,7 @@ def physics_overlap_sphere(
     max_out: Int,
 ) -> Int:
     """Returns up to `max_out` body handles overlapping the query sphere (exact narrowphase)."""
-    if world.storage_ptr == 0 or radius < 0.0 or max_out <= 0:
+    if world.storage_ptr == 0 or not (_vec3_finite(center) and _f32_finite(radius)) or radius < 0.0 or max_out <= 0:
         return 0
     var count = 0
     var flags = world.u32_col(world.off_flags)

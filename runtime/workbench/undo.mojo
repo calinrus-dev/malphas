@@ -45,7 +45,7 @@ def _find_restored_root(world: EcsWorld) -> UInt64:
     for i in range(1, lim):
         var rec = ents[unsafe_offset=i]
         if rec.is_alive():
-            return make_entity_id(UInt32(i), rec.generation)
+            return make_entity_id(UInt32(i), world.generation_of(i))
     return INVALID_ENTITY
 
 

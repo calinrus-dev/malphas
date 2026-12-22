@@ -224,7 +224,7 @@ struct AiUiState(Copyable, Movable):
         self.settings_open = 0
         self.provider_id = AI_PROVIDER_OPENROUTER
         self.model_idx = 0
-        self.auto_approve_tools = 1
+        self.auto_approve_tools = 0
         self.writes_locked = 0
         self.agent_burst_armed = 1
         self.config_dirty = 1

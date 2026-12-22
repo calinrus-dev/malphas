@@ -292,10 +292,11 @@ def draw_ai_panel(
     var locked = state.ai.writes_locked != 0
     if ui_button(state.ui_ctx, ui_id("ai_lock_btn"), UiRect(sx, y, bw4, bar_h), String("Locked") if locked else String("Lock AI"), locked):
         state.ai.writes_locked = 0 if locked else 1
-        state.ai.auto_approve_tools = 0 if state.ai.writes_locked != 0 else 1
+        if state.ai.writes_locked != 0:
+            state.ai.auto_approve_tools = 0
         state.ai.config_dirty = 1
         state.layout_dirty = 1
-        editor_set_status(state, "AI writes LOCKED (read-only)" if state.ai.writes_locked != 0 else "AI writes UNLOCKED")
+        editor_set_status(state, "AI writes LOCKED (read-only)" if state.ai.writes_locked != 0 else "AI scene edits unlocked (disk writes still gated)")
     sx += bw4 + gap
     if ui_button(state.ui_ctx, ui_id("ai_ckpt_save"), UiRect(sx, y, bw4, bar_h), String("+Ckpt"), False):
         var cmd = EditorCommand.make(CMD_CHECKPOINT_SAVE, CMD_SRC_HUMAN)
@@ -351,10 +352,11 @@ def draw_ai_panel(
             state.ai.max_tokens = Int32(mtok_f)
             state.ai.config_dirty = 1
         cy += th.scaled(26.0)
-        var allow_w = state.ai.writes_locked == 0
-        if ui_checkbox(state.ui_ctx, ui_id("ai_auto"), UiRect(cfg_r.x + gap, cy, cw * 0.58, th.scaled(20.0)), String("Allow AI writes"), allow_w):
-            state.ai.writes_locked = 0 if allow_w else 1
-            state.ai.auto_approve_tools = 1 if allow_w else 0
+        var allow_disk = (state.ai.writes_locked == 0 and state.ai.auto_approve_tools != 0)
+        if ui_checkbox(state.ui_ctx, ui_id("ai_auto"), UiRect(cfg_r.x + gap, cy, cw * 0.58, th.scaled(20.0)), String("Allow disk writes"), allow_disk):
+            state.ai.auto_approve_tools = 1 if allow_disk else 0
+            if allow_disk:
+                state.ai.writes_locked = 0
             state.ai.config_dirty = 1
         ui_label(state.ui_ctx, UiRect(cfg_r.x + gap + cw * 0.58, cy, cw * 0.42, th.scaled(20.0)), String("IPC: .sock"), th.success, th.font_sm, True, False)
         y += cfg_h + gap

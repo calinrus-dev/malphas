@@ -124,12 +124,13 @@ def ecs_cmd_push_worker(
     payload_len: UInt32 = 0,
 ) -> Bool:
     """
-    Lock-free thread-safe deferred command push into worker_id's private command ring (0..15)
+    Lock-free thread-safe deferred command push into worker_id's private command ring (0..63)
     with 64B-padded per-worker counters eliminating both data races and false sharing.
+    Rejects out-of-range worker_id rather than aliasing onto another worker's slot.
     """
-    if world.cmds_ptr == 0:
+    if world.cmds_ptr == 0 or worker_id < 0 or worker_id >= MAX_WORKERS:
         return False
-    var wid = worker_id & (MAX_WORKERS - 1)
+    var wid = worker_id
     var cnt_p = world.worker_cmd_count_ptr(wid)
     var n = Int(cnt_p[])
     if n >= CMDS_PER_WORKER:
@@ -151,7 +152,7 @@ def ecs_cmd_push_blob_worker(
     size_bytes: Int,
 ) -> Bool:
     """Lock-free worker deferred write for any hot (BLOB/PLANAR_SOA) or cold (COLD) component."""
-    if world.cmds_ptr == 0 or world.cmd_payload_ptr == 0 or size_bytes <= 0 or comp_id < 64 or comp_id >= MAX_COMPONENTS:
+    if world.cmds_ptr == 0 or world.cmd_payload_ptr == 0 or worker_id < 0 or worker_id >= MAX_WORKERS or size_bytes <= 0 or comp_id < 64 or comp_id >= MAX_COMPONENTS:
         return False
     var cd = world.comp_descs()[unsafe_offset=comp_id]
     if cd.name_hash == 0 or (
@@ -160,7 +161,7 @@ def ecs_cmd_push_blob_worker(
         and cd.storage_kind != STORAGE_TABLE_PLANAR_SOA
     ):
         return False
-    var wid = worker_id & (MAX_WORKERS - 1)
+    var wid = worker_id
     var cnt_p = world.worker_cmd_count_ptr(wid)
     var n = Int(cnt_p[])
     if n >= CMDS_PER_WORKER:
@@ -192,7 +193,7 @@ def ecs_cmd_push_sparse_worker(
     size_bytes: Int,
 ) -> Bool:
     """Lock-free worker deferred write for Non-fragmenting SparsePool components (bounds-checked)."""
-    if world.cmds_ptr == 0 or world.cmd_payload_ptr == 0 or size_bytes <= 0 or comp_id < 64 or comp_id >= MAX_COMPONENTS:
+    if world.cmds_ptr == 0 or world.cmd_payload_ptr == 0 or worker_id < 0 or worker_id >= MAX_WORKERS or size_bytes <= 0 or comp_id < 64 or comp_id >= MAX_COMPONENTS:
         return False
     var cd = world.comp_descs()[unsafe_offset=comp_id]
     if cd.name_hash == 0 or cd.storage_kind != STORAGE_SPARSE_SET or cd.sparse_pool_idx < 0:
@@ -200,7 +201,7 @@ def ecs_cmd_push_sparse_worker(
     var pool = world.sparse_pools()[unsafe_offset=Int(cd.sparse_pool_idx)]
     if pool.active == 0 or size_bytes < Int(pool.elem_bytes):
         return False
-    var wid = worker_id & (MAX_WORKERS - 1)
+    var wid = worker_id
     var cnt_p = world.worker_cmd_count_ptr(wid)
     var n = Int(cnt_p[])
     if n >= CMDS_PER_WORKER:
@@ -271,7 +272,7 @@ def ecs_cmd_push(
 
 
 def ecs_cmd_flush(mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> UInt32:
-    """Deterministic barrier merge across workers 0..15 in strict (worker_id, seq) order."""
+    """Deterministic barrier merge across workers 0..63 in strict (worker_id, seq) order."""
     if world.cmds_ptr == 0:
         return 0
     var total: UInt32 = 0

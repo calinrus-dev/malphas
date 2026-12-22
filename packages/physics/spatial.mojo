@@ -4,7 +4,7 @@ from std.memory import OpaquePointer
 from std.sys import size_of
 from math.vec import TILE_WIDTH, TileF32
 from math.xform import AabbTile, TileBool, aabb_overlap_tile, aabb_sphere_overlap_tile
-from .types import PhysicsAllocFn, PhysicsFreeFn
+from .types import PhysicsAllocFn, PhysicsFreeFn, _f32_finite
 
 comptime INVALID_SPATIAL_SLOT: UInt32 = 0xFFFFFFFF
 comptime SPATIAL_NODE_NULL: Int32 = -1
@@ -175,7 +175,7 @@ def spatial_init(
 ) -> Bool:
     """Initializes SpatialGrid with a single 64B-aligned PAL virtual-page allocation."""
     grid = SpatialGrid.empty()
-    if max_entities <= 0 or cell_size <= 0.0:
+    if max_entities <= 0 or not _f32_finite(cell_size) or cell_size <= 0.0 or not _f32_finite(fat_margin):
         return False
 
     var cap = (max(max_entities, TILE_WIDTH) + TILE_WIDTH - 1) & ~(TILE_WIDTH - 1)
@@ -391,7 +391,15 @@ def spatial_insert_entity(
     min_x: Float32, min_y: Float32, min_z: Float32, max_x: Float32, max_y: Float32, max_z: Float32,
 ) -> UInt32:
     """O(1) entity insert with fat-AABB margin; returns dense slot or INVALID_SPATIAL_SLOT."""
-    if grid.base_ptr == 0 or grid.free_slot_head < 0:
+    if (
+        grid.base_ptr == 0
+        or grid.free_slot_head < 0
+        or not (
+            _f32_finite(min_x) and _f32_finite(min_y) and _f32_finite(min_z)
+            and _f32_finite(max_x) and _f32_finite(max_y) and _f32_finite(max_z)
+        )
+        or min_x > max_x or min_y > max_y or min_z > max_z
+    ):
         return INVALID_SPATIAL_SLOT
     var slot = UInt32(grid.free_slot_head)
     if not _id_map_insert(grid, entity_id, Int32(slot)):
@@ -451,7 +459,15 @@ def spatial_update_slot(
     min_x: Float32, min_y: Float32, min_z: Float32, max_x: Float32, max_y: Float32, max_z: Float32,
 ) -> Bool:
     """Incremental Fat-AABB update by slot (2 cache lines vs 12 SoA arrays): zero re-bucketing inside FatAABB."""
-    if grid.base_ptr == 0 or slot >= grid.capacity:
+    if (
+        grid.base_ptr == 0
+        or slot >= grid.capacity
+        or not (
+            _f32_finite(min_x) and _f32_finite(min_y) and _f32_finite(min_z)
+            and _f32_finite(max_x) and _f32_finite(max_y) and _f32_finite(max_z)
+        )
+        or min_x > max_x or min_y > max_y or min_z > max_z
+    ):
         return False
     var s = Int(slot)
     var packed = grid.packed_aabbs()

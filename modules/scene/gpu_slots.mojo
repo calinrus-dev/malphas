@@ -221,7 +221,7 @@ def scene_gpu_slots_rebuild(mut world: EcsWorld) -> Bool:
         var slot = slab_col_u32(rec.slab_ptr, COL_GPU_SLOT)[unsafe_offset=Int(rec.row_in_slab)]
         if slot == INVALID_GPU_SLOT or slot >= tbl_p[].capacity:
             continue
-        var eid = make_entity_id(UInt32(idx), rec.generation)
+        var eid = make_entity_id(UInt32(idx), world.generation_of(idx))
         Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(tbl_p[].owners_ptr))[unsafe_offset=Int(slot)] = eid
         count += 1
         if slot + 1 > max_slot_plus_one:

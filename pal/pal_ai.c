@@ -306,8 +306,13 @@ static int32_t ai_submit_cb(void* ctx, const char* utf8_ptr, uint32_t byte_len, 
         char req[512], res[1024];
         size_t n = (byte_len < sizeof(req) - 1u) ? (size_t)byte_len : (sizeof(req) - 1u);
         memcpy(req, utf8_ptr, n); req[n] = '\0';
-        /* Fast pure-RAM host op (e.g. file_rollback triggered by human UI click -> bypasses agent lock) */
-        if (pal_ai_exec_workspace_tool_ex(rt->file_ring, rt->workspace_root, req, 0u, res, (uint32_t)sizeof(res))) {
+        char tname[48];
+        uint32_t host_locked = 1u;
+        if (pal_ai_json_find_str(req, "tool", tname, (uint32_t)sizeof(tname)) &&
+            (strcmp(tname, "file_rollback") == 0 || strcmp(tname, "approve_write") == 0 || strcmp(tname, "reject_write") == 0)) {
+            host_locked = 0u;
+        }
+        if (pal_ai_exec_workspace_tool_ex(rt->file_ring, rt->workspace_root, req, host_locked, res, (uint32_t)sizeof(res))) {
             pthread_mutex_lock(&rt->mu);
             ai_set_response_locked(rt, res, MALPHAS_AI_STATE_IDLE, 0u);
             pthread_mutex_unlock(&rt->mu);
@@ -543,7 +548,7 @@ MalphasAiRuntime* pal_ai_create(const char* workspace_root, const char* ipc_path
     strcpy(rt->model, "anthropic/claude-sonnet-4");
     strcpy(rt->endpoint, "https://openrouter.ai/api/v1/chat/completions");
     strcpy(rt->key_env, "OPENROUTER_API_KEY");
-    rt->temperature = 0.2f; rt->max_tokens = 2048u; rt->auto_approve = 1u;
+    rt->temperature = 0.2f; rt->max_tokens = 2048u; rt->auto_approve = 0u;
 
     if (pipe(rt->wake_fds) == 0) {
         (void)fcntl(rt->wake_fds[0], F_SETFL, O_NONBLOCK); (void)fcntl(rt->wake_fds[1], F_SETFL, O_NONBLOCK);

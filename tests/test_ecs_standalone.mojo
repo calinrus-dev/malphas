@@ -73,7 +73,9 @@ from ecs.slab import (
     slab_col_f32,
 )
 from ecs.archetype import (
+    CMD_DESPAWN,
     INVALID_ENTITY,
+    MAX_WORKERS,
     REL_ISA,
     RESIDENCY_CPU_HOT,
     RESIDENCY_GPU_SWARM,
@@ -109,6 +111,7 @@ from ecs.world import (
     EcsWorld,
     MAX_SLAB_SCRATCH,
     SNAP_FLAG_EXACT_HANDLES,
+    SNAP_FLAG_HAS_GENERATIONS,
     Cold,
     PlanarSchema,
     PlanarView,
@@ -116,6 +119,9 @@ from ecs.world import (
     ecs_world_init,
     ecs_world_reset,
     ecs_world_destroy,
+    ecs_ensure_cmd_buffers,
+    ecs_cmd_push_worker,
+    ecs_cmd_flush,
     ecs_advance_epoch,
     ecs_is_alive,
     ecs_spawn_archetype,
@@ -1047,6 +1053,83 @@ def test_annotation_driven_ui_metadata() raises:
     for i in range(3):
         assert_true((out[i].flags & FIELD_FLAG_UI_COLOR) != 0)
         assert_true((out[i].flags & FIELD_FLAG_UI_READONLY) != 0)
+
+
+def test_dead_handle_no_resurrection_31bit_gen_and_64_workers() raises:
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _standalone_alloc, 256, _standalone_free), Int32(0))
+
+    # 1. Dead-slot generation preservation across snapshot save/load (prevents resurrection!)
+    var s1_g0 = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 1.0, 0.0, 0.0)
+    assert_true(ecs_despawn(w, s1_g0))  # slot 1 -> gen 1
+    var s1_g1 = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 2.0, 0.0, 0.0)
+    assert_equal(entity_index(s1_g1), entity_index(s1_g0))
+    assert_equal(entity_generation(s1_g1), UInt32(1))
+    assert_true(ecs_despawn(w, s1_g1))  # slot 1 -> gen 2 (dead hole)
+    var s1_g2 = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 3.0, 0.0, 0.0)
+    assert_equal(entity_generation(s1_g2), UInt32(2))
+    assert_true(ecs_despawn(w, s1_g2))  # slot 1 -> gen 3 (dead hole)
+    var live_anchor = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 4.0, 0.0, 0.0)
+    var s2_g0 = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 5.0, 0.0, 0.0)
+    assert_true(ecs_despawn(w, s2_g0))  # trailing dead slot above max live index (gen 1)
+    assert_true(not ecs_is_alive(w, s1_g0) and not ecs_is_alive(w, s1_g1) and not ecs_is_alive(w, s1_g2) and not ecs_is_alive(w, s2_g0))
+
+    var buf = _standalone_alloc(1 << 16, 64).value()
+    var slen = ecs_world_snapshot_save(w, UInt64(Int(buf)), 1 << 16, True)
+    assert_true(slen > 64)
+    var snap_flags = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(buf) + 24)[]
+    assert_true((snap_flags & SNAP_FLAG_HAS_GENERATIONS) != 0)
+
+    ecs_world_reset(w, _standalone_free)
+    assert_equal(ecs_world_snapshot_load(w, _standalone_alloc, _standalone_free, UInt64(Int(buf)), slen), Int32(1))
+    assert_true(ecs_is_alive(w, live_anchor))
+    assert_true(not ecs_is_alive(w, s1_g0) and not ecs_is_alive(w, s1_g1) and not ecs_is_alive(w, s1_g2) and not ecs_is_alive(w, s2_g0))
+
+    # Spawning into recycled slots must NEVER resurrect s1_g1 (gen 1) or s1_g2 (gen 2) or s2_g0 (gen 0)!
+    var reused_a = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 6.0, 0.0, 0.0)
+    var reused_b = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 7.0, 0.0, 0.0)
+    assert_true(not ecs_is_alive(w, s1_g0) and not ecs_is_alive(w, s1_g1) and not ecs_is_alive(w, s1_g2) and not ecs_is_alive(w, s2_g0))
+    assert_true(reused_a != s1_g1 and reused_a != s1_g2 and reused_a != s2_g0)
+    assert_true(reused_b != s1_g1 and reused_b != s1_g2 and reused_b != s2_g0)
+    _standalone_free(buf, 1 << 16)
+
+    # 2. 31-bit entity generations exceed 16-bit 65536 wrap limit without ABA collision
+    ecs_world_reset(w, _standalone_free)
+    var first_h = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 0.0, 0.0, 0.0)
+    var stale_4464 = INVALID_ENTITY
+    var cur_h = first_h
+    for cyc in range(70000):
+        if cyc == 4464:
+            stale_4464 = cur_h
+        assert_true(ecs_despawn(w, cur_h))
+        cur_h = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 0.0, 0.0, 0.0)
+    assert_equal(entity_index(cur_h), entity_index(first_h))
+    assert_equal(entity_generation(cur_h), UInt32(70000))
+    assert_true(ecs_is_alive(w, cur_h))
+    assert_true(not ecs_is_alive(w, first_h))
+    assert_true(not ecs_is_alive(w, stale_4464))
+
+    # 3. 64-worker lock-free command rings: workers 0..63 distinct, out-of-range rejected
+    assert_equal(MAX_WORKERS, 64)
+    assert_true(ecs_ensure_cmd_buffers(w, _standalone_alloc))
+    var targets = List[UInt64](capacity=5)
+    for _ in range(5):
+        targets.append(ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 0.0, 0.0, 0.0))
+    assert_true(ecs_cmd_push_worker(w, 0, CMD_DESPAWN, targets[0], 0))
+    assert_true(ecs_cmd_push_worker(w, 16, CMD_DESPAWN, targets[1], 0))
+    assert_true(ecs_cmd_push_worker(w, 31, CMD_DESPAWN, targets[2], 0))
+    assert_true(ecs_cmd_push_worker(w, 48, CMD_DESPAWN, targets[3], 0))
+    assert_true(ecs_cmd_push_worker(w, 63, CMD_DESPAWN, targets[4], 0))
+    assert_equal(w.worker_cmd_count_ptr(0)[], UInt32(1))
+    assert_equal(w.worker_cmd_count_ptr(16)[], UInt32(1))
+    assert_equal(w.worker_cmd_count_ptr(63)[], UInt32(1))
+    assert_false(ecs_cmd_push_worker(w, -1, CMD_DESPAWN, cur_h, 0))
+    assert_false(ecs_cmd_push_worker(w, 64, CMD_DESPAWN, cur_h, 0))
+    assert_equal(ecs_cmd_flush(w, _standalone_alloc, _standalone_free), UInt32(5))
+    for i in range(5):
+        assert_false(ecs_is_alive(w, targets[i]))
+    assert_true(ecs_is_alive(w, cur_h))
+    ecs_world_destroy(w, _standalone_free)
 
 
 def main() raises:

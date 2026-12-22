@@ -20,6 +20,8 @@ from .types import (
     PhysicsAllocFn,
     PhysicsFreeFn,
     RaycastHit,
+    _f32_finite,
+    _vec3_finite,
     body_handle_index,
     body_handle_make,
 )
@@ -218,7 +220,13 @@ def physics_joint_add(
 
     For `JOINT_HINGE`, `axis` defines the unit rotation axis (defaulting to +Z if zero-length).
     """
-    if bank.joints_ptr == 0 or bank.joint_count >= bank.joint_cap:
+    if (
+        bank.joints_ptr == 0
+        or bank.joint_count >= bank.joint_cap
+        or kind > JOINT_HINGE
+        or not (_vec3_finite(anchor_a) and _vec3_finite(anchor_b) and _vec3_finite(axis))
+        or not (_f32_finite(rest_length) and _f32_finite(stiffness) and _f32_finite(damping))
+    ):
         return -1
     var u = axis.normalized() if axis.length_sq() > Float32(1e-12) else Vec3f(0.0, 0.0, 1.0)
     var idx = bank.joint_count
@@ -237,7 +245,7 @@ def physics_joint_add(
 
 def physics_solve_joints(mut world: PhysicsWorld, bank: PhysicsJointBank, dt: Float32, iterations: Int = 4):
     """Gauss-Seidel 6-DOF positional & rotational solver for Fixed, Distance, and Hinge joints."""
-    if world.storage_ptr == 0 or bank.joints_ptr == 0 or bank.joint_count == 0 or dt <= 0.0:
+    if world.storage_ptr == 0 or bank.joints_ptr == 0 or bank.joint_count == 0 or not _f32_finite(dt) or dt <= 0.0:
         return
     var px = world.f32_col(world.off_px)
     var py = world.f32_col(world.off_py)
@@ -556,7 +564,14 @@ def physics_step_fixed(
     Keep the first event_cap events in substep order and discard later events.
     """
     bank.event_count = 0
-    if world.storage_ptr == 0 or stepper.prev_ptr == 0:
+    if (
+        world.storage_ptr == 0
+        or stepper.prev_ptr == 0
+        or not _f32_finite(frame_dt)
+        or frame_dt < Float32(0.0)
+        or not _f32_finite(stepper.fixed_dt)
+        or stepper.fixed_dt <= Float32(0.0)
+    ):
         return 0
     stepper.accumulator += min(max(frame_dt, Float32(0.0)), Float32(0.1))
     var substeps = 0
@@ -610,7 +625,13 @@ def physics_spherecast(
 ) -> RaycastHit:
     """Swept sphere-cast against all alive bodies (expanded Minkowski sum ray-vs-AABB/Sphere)."""
     var best = RaycastHit.miss()
-    if world.storage_ptr == 0 or max_dist <= 0.0:
+    if (
+        world.storage_ptr == 0
+        or not (_vec3_finite(origin) and _vec3_finite(direction) and _f32_finite(radius) and _f32_finite(max_dist))
+        or max_dist <= 0.0
+        or radius < 0.0
+        or direction.length_sq() <= Float32(1e-12)
+    ):
         return best
     var d = direction.normalized()
     var r = max(radius, Float32(0.0))

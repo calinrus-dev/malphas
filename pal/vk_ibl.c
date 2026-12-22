@@ -102,12 +102,12 @@ static int32_t ibl_parse_radiance_hdr(const char* path, uint16_t** out_rgba16f, 
                     if (b > 128) {
                         uint32_t cnt = (uint32_t)(b - 128);
                         int val = fgetc(fp);
-                        if (val == EOF || x + cnt > w) { free(dst); free(scan); fclose(fp); return -6; }
+                        if (val == EOF || cnt > w - x) { free(dst); free(scan); fclose(fp); return -6; }
                         for (uint32_t k = 0u; k < cnt; ++k) scan[(x + k) * 4u + ch] = (uint8_t)val;
                         x += cnt;
                     } else {
                         uint32_t cnt = (uint32_t)b;
-                        if (cnt == 0u || x + cnt > w) { free(dst); free(scan); fclose(fp); return -7; }
+                        if (cnt == 0u || cnt > w - x) { free(dst); free(scan); fclose(fp); return -7; }
                         for (uint32_t k = 0u; k < cnt; ++k) {
                             int val = fgetc(fp);
                             if (val == EOF) { free(dst); free(scan); fclose(fp); return -8; }

@@ -1043,5 +1043,97 @@ def test_physics_collider_union_and_spans() raises:
     physics_world_destroy(w, _test_free)
 
 
+def test_physics_rejects_nan_inf_and_invalid_shapes() raises:
+    from physics import (
+        BODY_DYNAMIC,
+        CharacterConfig,
+        CharacterState,
+        physics_move_character,
+        physics_sweep_sphere,
+        physics_world_init_in_buffer,
+        physics_world_required_bytes,
+    )
+
+    var zero = Float32(0.0)
+    var nan = zero / zero
+    var inf = Float32(1.0) / zero
+
+    var nbytes = physics_world_required_bytes(16)
+    var buf = List[UInt8](length=Int(nbytes), fill=UInt8(0))
+    var w_bad = PhysicsWorld.empty()
+    assert_equal(physics_world_init_in_buffer(w_bad, Int(buf.unsafe_ptr()), nbytes, 16, nan), Int32(-1))
+    assert_equal(physics_world_init_in_buffer(w_bad, Int(buf.unsafe_ptr()), nbytes, 16, Float32(0.0)), Int32(-1))
+    _ = buf[0]
+
+    var w = PhysicsWorld.empty()
+    assert_equal(physics_world_init(w, _test_alloc, 16, 2.0), Int32(0))
+
+    # Reject invalid shape_kind (99), invalid motion_type (99), NaN/Inf, negative mass, non-positive extents
+    var bad_shape = BodyDesc.dynamic_sphere(Vec3f(0.0, 2.0, 0.0), 0.5)
+    bad_shape.shape_kind = 99
+    assert_equal(physics_spawn_body(w, bad_shape), INVALID_BODY)
+
+    var bad_motion = BodyDesc.dynamic_sphere(Vec3f(0.0, 2.0, 0.0), 0.5)
+    bad_motion.motion_type = 99
+    assert_equal(physics_spawn_body(w, bad_motion), INVALID_BODY)
+
+    assert_equal(physics_spawn_body(w, BodyDesc.dynamic_sphere(Vec3f(nan, 2.0, 0.0), 0.5)), INVALID_BODY)
+    assert_equal(physics_spawn_body(w, BodyDesc.dynamic_sphere(Vec3f(0.0, inf, 0.0), 0.5)), INVALID_BODY)
+    assert_equal(physics_spawn_body(w, BodyDesc.dynamic_sphere(Vec3f(0.0, 2.0, 0.0), nan)), INVALID_BODY)
+    assert_equal(physics_spawn_body(w, BodyDesc.dynamic_sphere(Vec3f(0.0, 2.0, 0.0), 0.0)), INVALID_BODY)
+    assert_equal(physics_spawn_body(w, BodyDesc.dynamic_sphere(Vec3f(0.0, 2.0, 0.0), 0.5, mass=nan)), INVALID_BODY)
+    assert_equal(physics_spawn_body(w, BodyDesc.dynamic_sphere(Vec3f(0.0, 2.0, 0.0), 0.5, mass=-1.0)), INVALID_BODY)
+    assert_equal(physics_spawn_body(w, BodyDesc.dynamic_box(Vec3f(0.0, 2.0, 0.0), Vec3f(1.0, -0.5, 1.0))), INVALID_BODY)
+    assert_equal(physics_spawn_body(w, BodyDesc(BODY_DYNAMIC, SHAPE_SPHERE, Vec3f(0.0, 2.0, 0.0), Vec3f(nan, 0.0, 0.0), Vec3f(0.5, 0.5, 0.5), 1.0, 0.2, 0.5, 0.05, 0.05, 0)), INVALID_BODY)
+    assert_equal(w.body_count, 0)
+    assert_equal(w.high_water, 0)
+
+    # Spawn a valid dynamic body and verify NaN/Inf setters, impulses, step, and queries never poison state
+    var b = physics_spawn_body(w, BodyDesc.dynamic_sphere(Vec3f(0.0, 5.0, 0.0), 0.5, mass=1.0))
+    assert_true(physics_is_alive(w, b))
+    physics_set_velocity(w, b, Vec3f(1.0, 0.0, 0.0))
+
+    physics_set_position(w, b, Vec3f(nan, 1.0, 0.0))
+    physics_set_position(w, b, Vec3f(inf, 1.0, 0.0))
+    physics_set_velocity(w, b, Vec3f(0.0, nan, 0.0))
+    physics_set_angular_velocity(w, b, Vec3f(0.0, 0.0, nan))
+    physics_set_orientation(w, b, Quat(0.0, 0.0, 0.0, 0.0))
+    physics_set_orientation(w, b, Quat(nan, 0.0, 0.0, 1.0))
+    physics_apply_impulse(w, b, Vec3f(nan, 0.0, 0.0))
+    physics_apply_angular_impulse(w, b, Vec3f(0.0, inf, 0.0))
+    physics_apply_impulse_at_point(w, b, Vec3f(1.0, 0.0, 0.0), Vec3f(nan, 0.0, 0.0))
+    physics_step(w, nan)
+    physics_step(w, inf)
+    physics_step(w, Float32(-0.016))
+
+    var p = physics_get_position(w, b)
+    var v = physics_get_velocity(w, b)
+    var q = physics_get_orientation(w, b)
+    assert_almost_equal(p.y, Float32(5.0), atol=1e-5)
+    assert_almost_equal(v.x, Float32(1.0), atol=1e-5)
+    assert_almost_equal(q.w, Float32(1.0), atol=1e-5)
+
+    # Queries and character/joint APIs reject NaN/Inf and invalid kinds cleanly
+    assert_equal(physics_raycast(w, Vec3f(nan, 5.0, 0.0), Vec3f(1.0, 0.0, 0.0), 10.0).hit, UInt32(0))
+    assert_equal(physics_raycast(w, Vec3f(0.0, 5.0, 0.0), Vec3f(0.0, 0.0, 0.0), 10.0).hit, UInt32(0))
+    assert_equal(physics_raycast(w, Vec3f(0.0, 5.0, 0.0), Vec3f(1.0, 0.0, 0.0), nan).hit, UInt32(0))
+    assert_equal(physics_spherecast(w, Vec3f(0.0, 5.0, 0.0), Vec3f(1.0, 0.0, 0.0), nan, 10.0).hit, UInt32(0))
+    assert_equal(physics_sweep_sphere(w, Vec3f(0.0, 5.0, 0.0), Vec3f(nan, 5.0, 0.0), 0.5).hit, UInt32(0))
+    var ov_out = List[UInt64](length=4, fill=0)
+    assert_equal(physics_overlap_sphere(w, Vec3f(nan, 5.0, 0.0), 1.0, Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(ov_out.unsafe_ptr())), 4), 0)
+    _ = ov_out[0]
+
+    var ch = CharacterState.at(Vec3f(0.0, 2.0, 0.0))
+    physics_move_character(w, CharacterConfig.humanoid(), ch, Vec3f(nan, 0.0, 0.0))
+    assert_almost_equal(ch.position.x, Float32(0.0), atol=1e-5)
+
+    var jb = PhysicsJointBank.empty()
+    assert_equal(physics_joint_bank_init(jb, _test_alloc, 4, 4), Int32(0))
+    assert_equal(physics_joint_add(jb, 99, b, b, Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 0.0, 0.0)), Int32(-1))
+    assert_equal(physics_joint_add(jb, JOINT_FIXED, b, b, Vec3f(nan, 0.0, 0.0), Vec3f(0.0, 0.0, 0.0)), Int32(-1))
+    physics_joint_bank_destroy(jb, _test_free)
+    physics_world_destroy(w, _test_free)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

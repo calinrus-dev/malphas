@@ -498,7 +498,7 @@ def skin_runtime_sync_ecs(mut world: EcsWorld, mut rt: SkinRuntime) -> Int:
         var arch = archs[unsafe_offset=Int(rec.archetype_idx)]
         if (arch.comp_mask & (COMP_DISABLED | COMP_PREFAB)) != 0 or not arch.mask256().has(cids.animator_cid):
             continue
-        var eid = UInt64(idx) | (UInt64(rec.generation) << 32)
+        var eid = UInt64(idx) | (UInt64(world.generation_of(idx)) << 32)
         var p0 = ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 0)
         if p0 == 0:
             continue

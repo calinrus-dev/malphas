@@ -262,7 +262,7 @@ def sim_build_physics(
         var rec = ents[unsafe_offset=idx]
         if not rec.is_alive() or rec.slab_ptr == 0:
             continue
-        var eid = make_entity_id(UInt32(idx), rec.generation)
+        var eid = make_entity_id(UInt32(idx), world.generation_of(idx))
         var s = rec.slab_ptr
         var r = Int(rec.row_in_slab)
         var hdr = slab_header(s)[]
@@ -540,7 +540,7 @@ def sim_load_mscene(
 
     var st = scene_state_get(incoming)
     if incoming.max_entities > 1 and incoming.entities()[unsafe_offset=1].is_alive():
-        st.root_entity_id = make_entity_id(UInt32(1), incoming.entities()[unsafe_offset=1].generation)
+        st.root_entity_id = make_entity_id(UInt32(1), incoming.generation_of(1))
     st.cam_yaw = out_cam.yaw
     st.cam_pitch = out_cam.pitch
     st.cam_dist = min(max(out_cam.dist, Float32(0.5)), Float32(250.0))
@@ -584,7 +584,7 @@ def sim_restart_authored(
         return False
     var st = scene_state_get(fresh)
     if fresh.max_entities > 1 and fresh.entities()[unsafe_offset=1].is_alive():
-        st.root_entity_id = make_entity_id(UInt32(1), fresh.entities()[unsafe_offset=1].generation)
+        st.root_entity_id = make_entity_id(UInt32(1), fresh.generation_of(1))
     st.cam_yaw = cam.yaw
     st.cam_pitch = cam.pitch
     st.cam_dist = min(max(cam.dist, Float32(0.5)), Float32(250.0))

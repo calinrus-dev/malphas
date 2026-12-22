@@ -12,6 +12,7 @@
 
 #include "../pal/malphas_abi.h"
 #include "../pal/pal_ai.h"
+#include "../pal/vk_skin.h"
 #include "../pal/pal_jobs.h"
 #include "../pal/pal_keys.h"
 #include "../pal/vk_internal.h"
@@ -767,19 +768,43 @@ static int test_ai_runtime_and_ipc(void) {
     CHECK(pal_ai_resolve_workspace_path(ws_dir, "escape_link", abs_p, (uint32_t)sizeof(abs_p)) == 0, "dangling symlink blocked");
     (void)unlink(dlink);
 
-    /* String-aware JSON scanner ignores embedded keys inside string values */
+    /* String-aware JSON scanner ignores embedded keys inside string values & decodes \uXXXX to UTF-8 */
     char parsed_p[64];
     const char* tricky = "{\"content\":\"fake \\\"path\\\":\\\"evil\\\"\",\"path\":\"real.mojo\"}";
     CHECK(pal_ai_json_find_str(tricky, "path", parsed_p, (uint32_t)sizeof(parsed_p)) == 1 && strcmp(parsed_p, "real.mojo") == 0, "string-aware json");
+    CHECK(pal_ai_json_find_str("{\"text\":\"a\\u00f1o \\uD83D\\uDE80\"}", "text", parsed_p, (uint32_t)sizeof(parsed_p)) == 1 &&
+          strcmp(parsed_p, "a\xC3\xB1o \xF0\x9F\x9A\x80") == 0, "unicode \\uXXXX + surrogate pair utf8");
+    CHECK(pal_ai_json_find_str("{\"text\":\"bad\\u0000nul\"}", "text", parsed_p, (uint32_t)sizeof(parsed_p)) == 0, "reject \\u0000 NUL");
+    CHECK(pal_ai_json_find_str("{\"text\":\"bad\\uD800\"}", "text", parsed_p, (uint32_t)sizeof(parsed_p)) == 0, "reject lone surrogate");
 
-    /* Lossless RAM file snapshot ring + rollback + writes_locked enforcement */
+    /* Lossless RAM file snapshot ring + diff-gated approval + permission preservation + rollback */
     MalphasFileSnapRing* ring = pal_ai_file_ring_create();
     CHECK(ring != NULL, "file ring create");
-    CHECK(pal_ai_exec_workspace_tool_ex(ring, ws_dir, "{\"tool\":\"write_file\",\"path\":\"hello.mojo\",\"content\":\"v1\"}", 1u, res, (uint32_t)sizeof(res)) == 1 && strstr(res, "writes_locked") != NULL, "writes_locked blocks write");
+    CHECK(pal_ai_exec_workspace_tool_ex(ring, ws_dir, "{\"tool\":\"write_file\",\"path\":\"hello.mojo\",\"content\":\"v1\"}", 1u, res, (uint32_t)sizeof(res)) == 1 &&
+          strstr(res, "writes_locked") != NULL && strstr(res, "\"approval_required\":true") != NULL && strstr(res, "\"pending_id\":1") != NULL && strstr(res, "\"diff\":") != NULL,
+          "writes_locked stages diff and blocks disk write");
+    CHECK(pal_ai_exec_workspace_tool_ex(ring, ws_dir, "{\"tool\":\"read_file\",\"path\":\"hello.mojo\"}", 1u, res, (uint32_t)sizeof(res)) == 1 && strstr(res, "file_not_found") != NULL, "locked write touched nothing on disk");
+    CHECK(pal_ai_exec_workspace_tool_ex(ring, ws_dir, "{\"tool\":\"approve_write\",\"pending_id\":1}", 1u, res, (uint32_t)sizeof(res)) == 1 && strstr(res, "writes_locked") != NULL, "agent cannot self-approve");
+    CHECK(pal_ai_exec_workspace_tool_ex(ring, ws_dir, "{\"tool\":\"reject_write\",\"pending_id\":1}", 0u, res, (uint32_t)sizeof(res)) == 1 && strstr(res, "\"ok\":true") != NULL, "reject_write clears staged diff");
     CHECK(pal_ai_exec_workspace_tool_ex(ring, ws_dir, "{\"tool\":\"write_file\",\"path\":\"hello.mojo\",\"content\":\"def f(): pass\"}", 0u, res, (uint32_t)sizeof(res)) == 1, "write_file v1");
     CHECK(strstr(res, "\"ok\":true") != NULL && strstr(res, "\"snap_id\":1") != NULL, "write_file snap 1");
+    /* Executable script mode (0755) must survive write_file and file_rollback */
+    char exec_p[512];
+    snprintf(exec_p, sizeof(exec_p), "%s/run_me.sh", ws_dir);
+    FILE* ef = fopen(exec_p, "wb");
+    CHECK(ef != NULL, "create exec script");
+    fprintf(ef, "#!/bin/sh\necho ok\n");
+    fclose(ef);
+    CHECK(chmod(exec_p, 0755) == 0, "chmod 0755");
+    CHECK(pal_ai_exec_workspace_tool_ex(ring, ws_dir, "{\"tool\":\"write_file\",\"path\":\"run_me.sh\",\"content\":\"#!/bin/sh\\necho a\\u00f1o\\n\"}", 1u, res, (uint32_t)sizeof(res)) == 1 && strstr(res, "\"pending_id\":2") != NULL, "stage exec script edit");
+    CHECK(pal_ai_exec_workspace_tool_ex(ring, ws_dir, "{\"tool\":\"approve_write\",\"pending_id\":2}", 0u, res, (uint32_t)sizeof(res)) == 1 && strstr(res, "\"ok\":true") != NULL, "approve staged exec script edit");
+    struct stat est;
+    CHECK(stat(exec_p, &est) == 0 && (est.st_mode & 0777) == 0755, "write preserves 0755 permissions");
+    CHECK(pal_ai_exec_workspace_tool_ex(ring, ws_dir, "{\"tool\":\"file_rollback\",\"path\":\"run_me.sh\"}", 0u, res, (uint32_t)sizeof(res)) == 1 && strstr(res, "\"ok\":true") != NULL, "rollback exec script");
+    CHECK(stat(exec_p, &est) == 0 && (est.st_mode & 0777) == 0755, "rollback preserves 0755 permissions");
+    (void)unlink(exec_p);
     CHECK(pal_ai_exec_workspace_tool_ex(ring, ws_dir, "{\"tool\":\"write_file\",\"path\":\"hello.mojo\",\"content\":\"CORRUPTED_BY_AGENT\"}", 0u, res, (uint32_t)sizeof(res)) == 1, "write_file v2");
-    CHECK(pal_ai_exec_workspace_tool_ex(ring, ws_dir, "{\"tool\":\"file_history\",\"path\":\"hello.mojo\"}", 0u, res, (uint32_t)sizeof(res)) == 1 && strstr(res, "\"id\":2") != NULL, "file_history");
+    CHECK(pal_ai_exec_workspace_tool_ex(ring, ws_dir, "{\"tool\":\"file_history\",\"path\":\"hello.mojo\"}", 0u, res, (uint32_t)sizeof(res)) == 1 && strstr(res, "\"path\":\"hello.mojo\"") != NULL, "file_history");
     CHECK(pal_ai_exec_workspace_tool_ex(ring, ws_dir, "{\"tool\":\"file_rollback\",\"path\":\"hello.mojo\"}", 0u, res, (uint32_t)sizeof(res)) == 1 && strstr(res, "\"ok\":true") != NULL, "file_rollback to v1");
     CHECK(pal_ai_exec_workspace_tool_ex(ring, ws_dir, "{\"tool\":\"read_file\",\"path\":\"hello.mojo\"}", 0u, res, (uint32_t)sizeof(res)) == 1 && strstr(res, "def f(): pass") != NULL && strstr(res, "\"truncated\":false") != NULL, "read_file restored v1");
     /* Rollback snap 1 (before file existed) removes agent-created file cleanly */
@@ -850,6 +875,26 @@ static int test_ai_runtime_and_ipc(void) {
     pthread_join(ctid, NULL);
     CHECK(serviced == 1 && creq.ok == 1, "ipc tool roundtrip serviced");
     CHECK(strstr(creq.resp_line, "\"entities\":4") != NULL, "ipc tool response payload");
+
+    /* 4. Default-locked disk write defense: fresh runtime blocks write_file over IPC (zero disk mutation) */
+    IpcClientReq wreq;
+    memset(&wreq, 0, sizeof(wreq));
+    snprintf(wreq.sock_path, sizeof(wreq.sock_path), "%s", sock_path);
+    snprintf(wreq.req_line, sizeof(wreq.req_line), "{\"tool\":\"write_file\",\"path\":\"pwned.py\",\"content\":\"import os\"}\n");
+    CHECK(pthread_create(&ctid, NULL, ipc_client_thread, &wreq) == 0, "spawn ipc write client");
+    pthread_join(ctid, NULL);
+    CHECK(wreq.ok == 1 && strstr(wreq.resp_line, "writes_locked") != NULL && strstr(wreq.resp_line, "\"approval_required\":true") != NULL, "default runtime blocks ipc write_file");
+    char pwn_abs[256];
+    snprintf(pwn_abs, sizeof(pwn_abs), "%s/pwned.py", ws_dir);
+    CHECK(access(pwn_abs, F_OK) != 0, "blocked ipc write_file never created file on disk");
+
+    /* 5. Malicious MANIM channel uint32 overflow (off + cnt wrap) rejected safely */
+    ManimChannel16 evil_ch = { 0u, 0u, 0xFFFFFFFFu, 2u };
+    ManimChannel16 good_ch = { 0u, 1u, 10u, 6u };
+    CHECK(malphas_manim_channel_valid(&evil_ch, 16u) == 0, "reject off+cnt uint32 wrap");
+    CHECK(malphas_manim_channel_valid(&good_ch, 16u) == 1, "accept valid manim channel");
+    evil_ch.key_offset = 0u; evil_ch.key_count = 17u;
+    CHECK(malphas_manim_channel_valid(&evil_ch, 16u) == 0, "reject cnt > keyframe_count");
 
     pal_ai_destroy(rt);
     char hello_abs[256];

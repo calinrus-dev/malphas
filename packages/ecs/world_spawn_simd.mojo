@@ -625,7 +625,7 @@ def _batch_alloc_scalar_ent(
     if has_out:
         out_eids[unsafe_offset=out_idx] = eid
     ents[unsafe_offset=Int(entity_index(eid))] = EntityRecord(
-        slab, UInt16(arch_idx), UInt16(row), entity_generation(eid), col0_blk, make_depth_alive(0, 1)
+        slab, UInt16(arch_idx), UInt16(row), UInt16(0), col0_blk, make_depth_alive(0, 1)
     )
     return True
 

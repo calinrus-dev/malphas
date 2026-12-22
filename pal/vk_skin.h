@@ -67,6 +67,12 @@ typedef struct ManimChannel16 {
 } ManimChannel16;
 MALPHAS_STATIC_ASSERT(sizeof(ManimChannel16) == 16, "ManimChannel16 must be 16 bytes");
 
+static inline int32_t malphas_manim_channel_valid(const ManimChannel16* ch, uint32_t keyframe_count) {
+    if (!ch || ch->target_path > 2u || ch->key_count == 0u) return 0;
+    if (ch->key_count > keyframe_count || ch->key_offset > keyframe_count - ch->key_count) return 0;
+    return 1;
+}
+
 struct MalphasVkRenderer;
 
 int32_t  malphas_vk_skin_create_pipeline(struct MalphasVkRenderer* r, const char* shader_dir);

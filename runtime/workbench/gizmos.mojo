@@ -93,7 +93,7 @@ def resolve_picked_entity(ecs: EcsWorld, raw_picked_index: UInt64) -> UInt64:
     var rec = ecs.entities()[unsafe_offset=idx]
     if not rec.is_alive():
         return INVALID_ENTITY
-    return make_entity_id(UInt32(idx), rec.generation)
+    return make_entity_id(UInt32(idx), ecs.generation_of(idx))
 
 
 def gizmo_focus_selected(mut state: EditorWorldState):

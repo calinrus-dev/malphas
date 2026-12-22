@@ -375,7 +375,7 @@ def rhi_seed_sanctum_lighting(
     if Int(world.next_entity_index) > 8 and cids.light_cid >= 0:
         var rec8 = ents[unsafe_offset=8]
         if rec8.is_alive():
-            var canopy_eid = UInt64(8) | (UInt64(rec8.generation) << 32)
+            var canopy_eid = UInt64(8) | (UInt64(world.generation_of(8)) << 32)
             var canopy_spot = SceneLight.spot(1.0, 0.94, 0.84, 0.0, -1.0, 0.0, 8.5, 11.0, 32.0, 58.0)
             _ = ecs_set_typed[SceneLight](world, alloc_fn, free_fn, canopy_eid, cids.light_cid, canopy_spot)
 
@@ -508,7 +508,7 @@ def _sync_entity_surface(
     if cids.material_cid < 0 or not arch.mask256().has(cids.material_cid):
         return
     var surface = PbrMaterial.default_dielectric()
-    var entity = UInt64(idx) | (UInt64(rec.generation) << 32)
+    var entity = UInt64(idx) | (UInt64(world.generation_of(idx)) << 32)
     if not ecs_get_typed[PbrMaterial](world, entity, cids.material_cid, surface):
         return
     var dst = Pointer[PbrMaterial, MutUntrackedOrigin](unsafe_from_address=Int(surfaces) + SURFACE_MASK_BYTES)
@@ -621,7 +621,7 @@ def _rhi_sync_lights_and_env[count_overflow: Bool](
             continue
         if surfaces != 0 and idx < SURFACE_CAPACITY and (arch.comp_mask & COMP_RENDER) != 0:
             _sync_entity_surface(world, cids, surfaces, idx, rec, arch)
-        var eid = UInt64(idx) | (UInt64(rec.generation) << 32)
+        var eid = UInt64(idx) | (UInt64(world.generation_of(idx)) << 32)
         if not found_env and cids.env_cid >= 0 and arch.mask256().has(cids.env_cid):
             found_env = _sync_entity_env(world, cids, eid, hdr)
         comptime if not count_overflow:

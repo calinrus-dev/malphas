@@ -4,6 +4,7 @@ from std.memory import OpaquePointer
 from std.ffi import external_call
 from std.sys import size_of
 from math import Vec3f
+from physics.types import _f32_finite, _vec3_finite
 from physics import (
     INVALID_BODY,
     BodyDesc,
@@ -134,7 +135,7 @@ def mphys_world_create(
     var hmem: Int
     var owned = 0
     if ext_buf:
-        if ext_bytes < req + _EXTERNAL_PREFIX:
+        if ext_bytes < _EXTERNAL_PREFIX or req > ext_bytes - _EXTERNAL_PREFIX:
             return None
         hmem = (Int(ext_buf.value()) + 63) & ~63
     else:
@@ -199,7 +200,7 @@ def mphys_despawn_body(world: Optional[OpaquePointer[MutUntrackedOrigin]], handl
 
 @export("mphys_step")
 def mphys_step(world: Optional[OpaquePointer[MutUntrackedOrigin]], dt_seconds: Float32) abi("C") -> Int32:
-    if not world or dt_seconds <= Float32(0.0):
+    if not world or not _f32_finite(dt_seconds) or dt_seconds <= Float32(0.0):
         return -1
     var hp = Pointer[_MphysHandle, MutUntrackedOrigin](unsafe_from_address=Int(world.value()))
     physics_step(hp[].world, dt_seconds)
@@ -235,7 +236,10 @@ def mphys_set_vel(
     if not physics_is_alive(hp[].world, handle):
         return -2
     var v = vel3.value()
-    physics_set_velocity(hp[].world, handle, Vec3f(v[unsafe_offset=0], v[unsafe_offset=1], v[unsafe_offset=2]))
+    var vv = Vec3f(v[unsafe_offset=0], v[unsafe_offset=1], v[unsafe_offset=2])
+    if not _vec3_finite(vv):
+        return -1
+    physics_set_velocity(hp[].world, handle, vv)
     return 0
 
 
@@ -303,9 +307,24 @@ def mphys_move_character(
         return -1
     var hp = Pointer[_MphysHandle, ImmAnyOrigin](unsafe_from_address=Int(world.value()))
     var d = desc.value()[]
+    var pos_in = Vec3f(d.px, d.py, d.pz)
+    var move_in = Vec3f(d.mx, d.my, d.mz)
+    if (
+        not (_vec3_finite(pos_in) and _vec3_finite(move_in))
+        or not (
+            _f32_finite(d.radius)
+            and _f32_finite(d.half_height)
+            and _f32_finite(d.step_height)
+            and _f32_finite(d.max_slope_cos)
+            and _f32_finite(d.skin_width)
+        )
+        or d.radius < Float32(0.0)
+        or d.half_height < Float32(0.0)
+    ):
+        return -1
     var cfg = CharacterConfig(d.radius, d.half_height, d.step_height, d.max_slope_cos, d.skin_width)
-    var st = CharacterState(Vec3f(d.px, d.py, d.pz), Vec3f(0.0, 0.0, 0.0), d.grounded_in, Vec3f(0.0, 1.0, 0.0), INVALID_BODY)
-    physics_move_character(hp[].world, cfg, st, Vec3f(d.mx, d.my, d.mz))
+    var st = CharacterState(pos_in, Vec3f(0.0, 0.0, 0.0), d.grounded_in, Vec3f(0.0, 1.0, 0.0), INVALID_BODY)
+    physics_move_character(hp[].world, cfg, st, move_in)
     out_res.value()[] = MphysCharMoveResultC(
         st.position.x, st.position.y, st.position.z,
         st.ground_normal.x, st.ground_normal.y, st.ground_normal.z,

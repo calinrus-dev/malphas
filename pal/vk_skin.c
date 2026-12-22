@@ -105,9 +105,9 @@ static void mat3x4_mul(const float a[12], const float b[12], float out[12]) {
 }
 
 static void sample_clip_channel(const SkinClipData* clip, const ManimChannel16* ch, float t, float out4[4]) {
+    if (!malphas_manim_channel_valid(ch, clip->keyframe_count)) return;
     const uint32_t off = ch->key_offset;
     const uint32_t cnt = ch->key_count;
-    if (cnt == 0u || off + cnt > clip->keyframe_count) return;
     if (cnt == 1u || t <= clip->times[off]) {
         memcpy(out4, clip->values + (size_t)off * 4u, 16u);
         return;
@@ -280,6 +280,11 @@ int32_t malphas_vk_skin_load_from_mpak(MalphasVkRenderer* r, const MalphasMpakVi
                     }
                     const uint8_t* ptr = sl.data + sizeof(MskinHeader32);
                     memcpy(slot->parents,  ptr, sz_par); ptr += sz_par;
+                    for (uint32_t jb = 0u; jb < hdr.joint_count; ++jb) {
+                        if (slot->parents[jb] < -1 || (slot->parents[jb] >= 0 && (uint32_t)slot->parents[jb] >= hdr.joint_count)) {
+                            slot->parents[jb] = -1;
+                        }
+                    }
                     memcpy(slot->inv_bind, ptr, sz_ibm); ptr += sz_ibm;
                     memcpy(slot->bind_trs, ptr, sz_trs); ptr += sz_trs;
                     memcpy(slot->buf_skin_verts.mapped, ptr, sz_sv);
@@ -317,10 +322,19 @@ int32_t malphas_vk_skin_load_from_mpak(MalphasVkRenderer* r, const MalphasMpakVi
             malphas_vk_skin_unload(r);
             return -4;
         }
-        const size_t pos_off  = (size_t)(assets[mi].vertex_pos_bda - r->buf_verts.bda);
-        const size_t attr_off = (size_t)(assets[mi].vertex_attr_bda - r->buf_attrs.bda);
-        memcpy(slot->buf_rest_pos.mapped,  (const uint8_t*)r->buf_verts.mapped + pos_off,  (size_t)pos_bytes);
-        memcpy(slot->buf_rest_attr.mapped, (const uint8_t*)r->buf_attrs.mapped + attr_off, (size_t)attr_bytes);
+        if (assets[mi].vertex_pos_bda < r->buf_verts.bda || assets[mi].vertex_attr_bda < r->buf_attrs.bda) {
+            malphas_vk_skin_unload(r);
+            return -5;
+        }
+        const VkDeviceSize pos_off  = (VkDeviceSize)(assets[mi].vertex_pos_bda - r->buf_verts.bda);
+        const VkDeviceSize attr_off = (VkDeviceSize)(assets[mi].vertex_attr_bda - r->buf_attrs.bda);
+        if (pos_off > r->buf_verts.size || pos_bytes > r->buf_verts.size - pos_off ||
+            attr_off > r->buf_attrs.size || attr_bytes > r->buf_attrs.size - attr_off) {
+            malphas_vk_skin_unload(r);
+            return -5;
+        }
+        memcpy(slot->buf_rest_pos.mapped,  (const uint8_t*)r->buf_verts.mapped + (size_t)pos_off,  (size_t)pos_bytes);
+        memcpy(slot->buf_rest_attr.mapped, (const uint8_t*)r->buf_attrs.mapped + (size_t)attr_off, (size_t)attr_bytes);
         sk->mesh_count++;
     }
 
@@ -354,6 +368,17 @@ int32_t malphas_vk_skin_load_from_mpak(MalphasVkRenderer* r, const MalphasMpakVi
         memcpy(dst->channels, p, sz_ch); p += sz_ch;
         memcpy(dst->times,    p, sz_tm); p += sz_tm;
         memcpy(dst->values,   p, sz_vl);
+        int clip_valid = isfinite(ah.duration) && ah.duration >= 0.0f;
+        for (uint32_t k = 0u; clip_valid && k < ah.channel_count; ++k) {
+            if (!malphas_manim_channel_valid(&dst->channels[k], ah.keyframe_count)) {
+                clip_valid = 0;
+            }
+        }
+        if (!clip_valid) {
+            free(dst->channels); free(dst->times); free(dst->values);
+            memset(dst, 0, sizeof(*dst));
+            continue;
+        }
         dst->channel_count  = ah.channel_count;
         dst->keyframe_count = ah.keyframe_count;
         dst->duration       = ah.duration > 1e-4f ? ah.duration : 1.0f;

@@ -192,7 +192,7 @@ def ecs_world_state_hash_fnv64(world: EcsWorld) -> UInt64:
         var hdr = slab_header(slab)[]
         var row = Int(rec.row_in_slab)
 
-        h = replay_fnv64_mix_u64(h, make_entity_id(UInt32(idx), rec.generation))
+        h = replay_fnv64_mix_u64(h, make_entity_id(UInt32(idx), world.generation_of(idx)))
         h = replay_fnv64_mix_u64(h, hdr.comp_mask)
         if slab_has_col(hdr, COL_LOCAL_X):
             h = _mix_vec3_cols(h, slab, row, COL_LOCAL_X, COL_LOCAL_Y, COL_LOCAL_Z)

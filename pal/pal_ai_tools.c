@@ -30,117 +30,7 @@
 #define AI_FILE_SNAP_MAX   (2u * 1024u * 1024u)
 #define AI_FILE_READ_MAX   16384u
 
-/* =========================================================================
- * String- and Depth-Aware Minimal JSON Helpers (Zero Substring Hijacking)
- * ========================================================================= */
-uint32_t pal_ai_json_append_str(char* dst, uint32_t cap, uint32_t pos, const char* s) {
-    if (!dst || !s || pos >= cap) return pos;
-    while (*s && pos + 1u < cap) dst[pos++] = *s++;
-    dst[pos] = '\0';
-    return pos;
-}
-
-uint32_t pal_ai_json_append_escaped(
-    char* dst, uint32_t cap, uint32_t pos, const char* src, uint32_t len
-) {
-    if (!dst || !src || pos >= cap) return pos;
-    for (uint32_t i = 0u; i < len && pos + 2u < cap; ++i) {
-        const unsigned char c = (unsigned char)src[i];
-        if (c == '"' || c == '\\') { dst[pos++] = '\\'; dst[pos++] = (char)c; }
-        else if (c == '\n')        { dst[pos++] = '\\'; dst[pos++] = 'n'; }
-        else if (c == '\r')        { dst[pos++] = '\\'; dst[pos++] = 'r'; }
-        else if (c == '\t')        { dst[pos++] = '\\'; dst[pos++] = 't'; }
-        else if (c >= 32u)         { dst[pos++] = (char)c; }
-    }
-    dst[pos] = '\0';
-    return pos;
-}
-
-static const char* json_skip_ws(const char* p) {
-    while (p && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) ++p;
-    return p;
-}
-
-/* Walks JSON objects tracking quotes & escapes; matches key at depth 1 (or any object key if nested=1). */
-static const char* json_scan_key(const char* json, const char* key, int allow_nested) {
-    if (!json || !key || !key[0]) return NULL;
-    const size_t klen = strlen(key);
-    const char* p = json;
-    int depth = 0;
-    while (*p) {
-        if (*p == '"') {
-            const char* ks = p + 1;
-            ++p;
-            while (*p && *p != '"') {
-                if (*p == '\\' && p[1]) p += 2;
-                else ++p;
-            }
-            if (*p != '"') return NULL;
-            const size_t slen = (size_t)(p - ks);
-            ++p;
-            const char* after = json_skip_ws(p);
-            if (*after == ':' && (depth == 1 || (allow_nested && depth >= 1)) &&
-                slen == klen && memcmp(ks, key, klen) == 0) {
-                return json_skip_ws(after + 1);
-            }
-            continue;
-        }
-        if (*p == '{' || *p == '[') ++depth;
-        else if ((*p == '}' || *p == ']') && depth > 0) --depth;
-        ++p;
-    }
-    return NULL;
-}
-
-/* Returns 1 on complete unescaped match, 0 on missing/invalid/truncated string. */
-int32_t pal_ai_json_find_str(const char* json, const char* key, char* out, uint32_t cap) {
-    if (!out || cap == 0u) return 0;
-    out[0] = '\0';
-    const char* p = json_scan_key(json, key, 0);
-    if (!p) p = json_scan_key(json, key, 1);
-    if (!p || *p != '"') return 0;
-    ++p;
-    uint32_t w = 0u;
-    while (*p && *p != '"') {
-        char ch = *p;
-        if (ch == '\\') {
-            if (p[1] == '\0') { out[0] = '\0'; return 0; }
-            ++p;
-            ch = *p;
-            if (ch == 'n') ch = '\n';
-            else if (ch == 'r') ch = '\r';
-            else if (ch == 't') ch = '\t';
-        }
-        if (w + 1u >= cap) { out[0] = '\0'; return 0; } /* reject silent truncation */
-        out[w++] = ch;
-        ++p;
-    }
-    if (*p != '"') { out[0] = '\0'; return 0; }
-    out[w] = '\0';
-    return 1;
-}
-
-int32_t pal_ai_json_find_u32(const char* json, const char* key, uint32_t* out_val) {
-    const char* p = json_scan_key(json, key, 0);
-    if (!p) p = json_scan_key(json, key, 1);
-    if (!p || !isdigit((unsigned char)*p)) return 0;
-    char* end = NULL;
-    unsigned long v = strtoul(p, &end, 10);
-    if (end == p) return 0;
-    if (out_val) *out_val = (uint32_t)v;
-    return 1;
-}
-
-int32_t pal_ai_json_find_f32(const char* json, const char* key, float* out_val) {
-    const char* p = json_scan_key(json, key, 0);
-    if (!p) p = json_scan_key(json, key, 1);
-    if (!p || (!isdigit((unsigned char)*p) && *p != '-' && *p != '+')) return 0;
-    char* end = NULL;
-    double v = strtod(p, &end);
-    if (end == p) return 0;
-    if (out_val) *out_val = (float)v;
-    return 1;
-}
+#include "pal_ai_json.h"
 
 /* =========================================================================
  * Hardened Canonical Workspace Path Validator (.git/, .., Symlink Blocking)
@@ -227,6 +117,7 @@ typedef struct FileSnap {
     uint32_t id;
     uint32_t existed;
     uint32_t byte_len;
+    uint32_t file_mode;
     char     rel_path[256];
     char     label[48];
     uint8_t* data;
@@ -235,6 +126,10 @@ typedef struct FileSnap {
 struct MalphasFileSnapRing {
     FileSnap slots[AI_FILE_RING_CAP];
     uint32_t next_id;
+    uint32_t pending_id;
+    uint32_t pending_len;
+    char     pending_rel[256];
+    uint8_t* pending_data;
 #if !defined(_WIN32)
     pthread_mutex_t mu;
 #endif
@@ -255,18 +150,25 @@ void pal_ai_file_ring_destroy(MalphasFileSnapRing* ring) {
         free(ring->slots[i].data);
         ring->slots[i].data = NULL;
     }
+    free(ring->pending_data);
+    ring->pending_data = NULL;
 #if !defined(_WIN32)
     pthread_mutex_destroy(&ring->mu);
 #endif
     free(ring);
 }
 
-static int32_t atomic_write_bytes(const char* abs_p, const void* data, size_t len) {
+static int32_t atomic_write_bytes(const char* abs_p, const void* data, size_t len, uint32_t mode_hint) {
 #if !defined(_WIN32)
+    mode_t mode = (mode_hint != 0u) ? (mode_t)(mode_hint & 07777u) : (mode_t)0644;
+    if (mode_hint == 0u) {
+        struct stat st;
+        if (stat(abs_p, &st) == 0 && S_ISREG(st.st_mode)) mode = (mode_t)(st.st_mode & 07777u);
+    }
     char tmp_p[PATH_MAX];
     int tn = snprintf(tmp_p, sizeof(tmp_p), "%s.malphas_tmp_%d", abs_p, (int)getpid());
     if (tn <= 0 || (size_t)tn >= sizeof(tmp_p)) return 0;
-    int fd = open(tmp_p, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+    int fd = open(tmp_p, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) return 0;
     const uint8_t* src = (const uint8_t*)data;
     size_t off = 0u;
@@ -279,10 +181,12 @@ static int32_t atomic_write_bytes(const char* abs_p, const void* data, size_t le
         }
         off += (size_t)w;
     }
+    (void)fchmod(fd, mode);
     if (close(fd) != 0) { (void)unlink(tmp_p); return 0; }
     if (rename(tmp_p, abs_p) != 0) { (void)unlink(tmp_p); return 0; }
     return 1;
 #else
+    (void)mode_hint;
     FILE* f = fopen(abs_p, "wb");
     if (!f) return 0;
     size_t wr = (len > 0u) ? fwrite(data, 1u, len, f) : 0u;
@@ -291,13 +195,35 @@ static int32_t atomic_write_bytes(const char* abs_p, const void* data, size_t le
 #endif
 }
 
+static uint32_t build_write_diff_preview(const char* abs_p, const char* rel, const char* next_s, size_t next_len, char* out, uint32_t cap) {
+    uint32_t pos = 0u;
+    char old_buf[512];
+    size_t old_n = 0u;
+    FILE* f = fopen(abs_p, "rb");
+    if (f) { old_n = fread(old_buf, 1u, sizeof(old_buf) - 1u, f); fclose(f); }
+    old_buf[old_n] = '\0';
+    pos = pal_ai_json_append_str(out, cap, pos, "--- a/");
+    pos = pal_ai_json_append_str(out, cap, pos, rel);
+    pos = pal_ai_json_append_str(out, cap, pos, "\n+++ b/");
+    pos = pal_ai_json_append_str(out, cap, pos, rel);
+    pos = pal_ai_json_append_str(out, cap, pos, "\n- ");
+    pos = pal_ai_json_append_str(out, cap, pos, old_n > 0u ? old_buf : "(new file)");
+    pos = pal_ai_json_append_str(out, cap, pos, "\n+ ");
+    size_t show = (next_len < 384u) ? next_len : 384u;
+    if (pos + (uint32_t)show + 1u < cap) {
+        memcpy(out + pos, next_s, show);
+        pos += (uint32_t)show;
+        out[pos] = '\0';
+    }
+    return pos;
+}
+
 /* Returns snapshot id (>0) on lossless capture, or 0 on error (too large / non-regular / OOM -> ABORT write). */
 static uint32_t ring_capture_before_write(
     MalphasFileSnapRing* ring, const char* abs_p, const char* rel_path, const char* label
 ) {
     if (!ring) return 1u;
-    uint32_t existed = 0u;
-    uint32_t flen = 0u;
+    uint32_t existed = 0u, flen = 0u, fmode = 0644u;
     uint8_t* copy = NULL;
 
 #if !defined(_WIN32)
@@ -310,6 +236,7 @@ static uint32_t ring_capture_before_write(
         }
         existed = 1u;
         flen = (uint32_t)st.st_size;
+        fmode = (uint32_t)(st.st_mode & 07777u);
         if (flen > 0u) {
             copy = (uint8_t*)malloc((size_t)flen);
             if (!copy) { close(fd); return 0u; }
@@ -350,10 +277,11 @@ static uint32_t ring_capture_before_write(
     const uint32_t slot = (id - 1u) % AI_FILE_RING_CAP;
     free(ring->slots[slot].data);
     memset(&ring->slots[slot], 0, sizeof(FileSnap));
-    ring->slots[slot].id       = id;
-    ring->slots[slot].existed  = existed;
-    ring->slots[slot].byte_len = flen;
-    ring->slots[slot].data     = copy;
+    ring->slots[slot].id        = id;
+    ring->slots[slot].existed   = existed;
+    ring->slots[slot].byte_len  = flen;
+    ring->slots[slot].file_mode = fmode;
+    ring->slots[slot].data      = copy;
     snprintf(ring->slots[slot].rel_path, sizeof(ring->slots[slot].rel_path), "%s", rel_path);
     snprintf(ring->slots[slot].label, sizeof(ring->slots[slot].label), "%s", (label && label[0]) ? label : "pre-edit");
 #if !defined(_WIN32)
@@ -425,10 +353,6 @@ int32_t pal_ai_exec_workspace_tool_ex(
     }
 
     if (strcmp(tool, "write_file") == 0) {
-        if (writes_locked) {
-            snprintf(out_res_json, (size_t)out_cap, "{\"ok\":false,\"error\":\"writes_locked\"}");
-            return 1;
-        }
         char rel[256], abs_p[1024];
         if (!pal_ai_json_find_str(tool_json, "path", rel, (uint32_t)sizeof(rel)) ||
             strcmp(rel, ".") == 0 ||
@@ -443,17 +367,95 @@ int32_t pal_ai_exec_workspace_tool_ex(
             snprintf(out_res_json, (size_t)out_cap, "{\"ok\":false,\"error\":\"missing_or_too_large_content\"}");
             return 1;
         }
+        const size_t len = strlen(content);
+        if (writes_locked) {
+            uint32_t pid = 0u;
+            if (ring) {
+#if !defined(_WIN32)
+                pthread_mutex_lock(&ring->mu);
+#endif
+                free(ring->pending_data);
+                ring->pending_data = (uint8_t*)malloc(len + 1u);
+                if (ring->pending_data) {
+                    memcpy(ring->pending_data, content, len + 1u);
+                    ring->pending_len = (uint32_t)len;
+                    ring->pending_id += 1u;
+                    pid = ring->pending_id;
+                    snprintf(ring->pending_rel, sizeof(ring->pending_rel), "%s", rel);
+                }
+#if !defined(_WIN32)
+                pthread_mutex_unlock(&ring->mu);
+#endif
+            }
+            char diff_buf[1024];
+            diff_buf[0] = '\0';
+            (void)build_write_diff_preview(abs_p, rel, content, len, diff_buf, (uint32_t)sizeof(diff_buf));
+            free(content);
+            char hdr[160];
+            snprintf(hdr, sizeof(hdr), "{\"ok\":false,\"error\":\"writes_locked\",\"approval_required\":true,\"pending_id\":%u,\"path\":\"", pid);
+            uint32_t pos = pal_ai_json_append_str(out_res_json, out_cap, 0u, hdr);
+            pos = pal_ai_json_append_escaped(out_res_json, out_cap, pos, rel, (uint32_t)strlen(rel));
+            pos = pal_ai_json_append_str(out_res_json, out_cap, pos, "\",\"diff\":\"");
+            pos = pal_ai_json_append_escaped(out_res_json, out_cap, pos, diff_buf, (uint32_t)strlen(diff_buf));
+            (void)pal_ai_json_append_str(out_res_json, out_cap, pos, "\"}");
+            return 1;
+        }
         const uint32_t snap_id = ring_capture_before_write(ring, abs_p, rel, "pre-write");
         if (snap_id == 0u) {
             free(content);
             snprintf(out_res_json, (size_t)out_cap, "{\"ok\":false,\"error\":\"snapshot_failed_or_file_too_large\"}");
             return 1;
         }
-        const size_t len = strlen(content);
-        const int32_t ok = atomic_write_bytes(abs_p, content, len);
+        const int32_t ok = atomic_write_bytes(abs_p, content, len, 0u);
         free(content);
         snprintf(out_res_json, (size_t)out_cap, "{\"ok\":%s,\"tool\":\"write_file\",\"bytes\":%u,\"snap_id\":%u}",
                  ok ? "true" : "false", (unsigned)len, snap_id);
+        return 1;
+    }
+
+    if (strcmp(tool, "approve_write") == 0 || strcmp(tool, "reject_write") == 0) {
+        if (!ring) { snprintf(out_res_json, (size_t)out_cap, "{\"ok\":false,\"error\":\"no_file_ring\"}"); return 1; }
+        if (strcmp(tool, "approve_write") == 0 && writes_locked) {
+            snprintf(out_res_json, (size_t)out_cap, "{\"ok\":false,\"error\":\"writes_locked\"}");
+            return 1;
+        }
+        uint32_t req_pid = 0u;
+        int has_pid = pal_ai_json_find_u32(tool_json, "pending_id", &req_pid);
+#if !defined(_WIN32)
+        pthread_mutex_lock(&ring->mu);
+#endif
+        if (!ring->pending_data || (has_pid && req_pid != ring->pending_id)) {
+#if !defined(_WIN32)
+            pthread_mutex_unlock(&ring->mu);
+#endif
+            snprintf(out_res_json, (size_t)out_cap, "{\"ok\":false,\"error\":\"no_pending_write\"}");
+            return 1;
+        }
+        uint32_t pid = ring->pending_id, plen = ring->pending_len;
+        char rel[256], abs_p[1024];
+        snprintf(rel, sizeof(rel), "%s", ring->pending_rel);
+        uint8_t* staged = ring->pending_data;
+        ring->pending_data = NULL;
+        ring->pending_len = 0u;
+        ring->pending_rel[0] = '\0';
+#if !defined(_WIN32)
+        pthread_mutex_unlock(&ring->mu);
+#endif
+        if (strcmp(tool, "reject_write") == 0) {
+            free(staged);
+            snprintf(out_res_json, (size_t)out_cap, "{\"ok\":true,\"tool\":\"reject_write\",\"pending_id\":%u}", pid);
+            return 1;
+        }
+        if (!pal_ai_resolve_workspace_path(workspace_root, rel, abs_p, (uint32_t)sizeof(abs_p))) {
+            free(staged);
+            snprintf(out_res_json, (size_t)out_cap, "{\"ok\":false,\"error\":\"invalid_path\"}");
+            return 1;
+        }
+        const uint32_t snap_id = ring_capture_before_write(ring, abs_p, rel, "pre-approve");
+        const int32_t ok = (snap_id != 0u) ? atomic_write_bytes(abs_p, staged, (size_t)plen, 0u) : 0;
+        free(staged);
+        snprintf(out_res_json, (size_t)out_cap, "{\"ok\":%s,\"tool\":\"approve_write\",\"pending_id\":%u,\"bytes\":%u,\"snap_id\":%u}",
+                 ok ? "true" : "false", pid, plen, snap_id);
         return 1;
     }
 
@@ -524,7 +526,7 @@ int32_t pal_ai_exec_workspace_tool_ex(
         }
         char rel[256], abs_p[1024];
         snprintf(rel, sizeof(rel), "%s", tgt->rel_path);
-        const uint32_t sid = tgt->id, existed = tgt->existed, blen = tgt->byte_len;
+        const uint32_t sid = tgt->id, existed = tgt->existed, blen = tgt->byte_len, fmode = tgt->file_mode;
         uint8_t* dup = NULL;
         if (existed && blen > 0u) {
             dup = (uint8_t*)malloc((size_t)blen);
@@ -546,7 +548,7 @@ int32_t pal_ai_exec_workspace_tool_ex(
             return 1;
         }
         (void)ring_capture_before_write(ring, abs_p, rel, "pre-rollback");
-        int32_t ok = existed ? atomic_write_bytes(abs_p, dup, (size_t)blen) : ((remove(abs_p) == 0) ? 1 : 0);
+        int32_t ok = existed ? atomic_write_bytes(abs_p, dup, (size_t)blen, fmode) : ((remove(abs_p) == 0) ? 1 : 0);
         free(dup);
         uint32_t pos = 0u;
         char hdr[144];
@@ -596,7 +598,7 @@ int32_t pal_ai_exec_workspace_tool_ex(
 int32_t pal_ai_exec_workspace_tool(
     const char* workspace_root, const char* tool_json, char* out_res_json, uint32_t out_cap
 ) {
-    return pal_ai_exec_workspace_tool_ex(NULL, workspace_root, tool_json, 0u, out_res_json, out_cap);
+    return pal_ai_exec_workspace_tool_ex(NULL, workspace_root, tool_json, 1u, out_res_json, out_cap);
 }
 
 /* =========================================================================
@@ -611,7 +613,7 @@ int32_t pal_ai_crop_downsample_ppm(
     FILE* fi = fopen(src_ppm, "rb");
     if (!fi) return 0;
     unsigned sw = 0u, sh = 0u, maxv = 0u;
-    if (fscanf(fi, "P6 %u %u %u", &sw, &sh, &maxv) != 3 || sw == 0u || sh == 0u || maxv != 255u) {
+    if (fscanf(fi, "P6 %u %u %u", &sw, &sh, &maxv) != 3 || sw == 0u || sh == 0u || sw > 16384u || sh > 16384u || maxv != 255u) {
         fclose(fi); return 0;
     }
     (void)fgetc(fi); /* consume single whitespace byte after header */
@@ -624,8 +626,8 @@ int32_t pal_ai_crop_downsample_ppm(
 
     if (crop_x >= sw) crop_x = 0u;
     if (crop_y >= sh) crop_y = 0u;
-    if (crop_w == 0u || crop_x + crop_w > sw) crop_w = sw - crop_x;
-    if (crop_h == 0u || crop_y + crop_h > sh) crop_h = sh - crop_y;
+    if (crop_w == 0u || crop_w > sw - crop_x) crop_w = sw - crop_x;
+    if (crop_h == 0u || crop_h > sh - crop_y) crop_h = sh - crop_y;
     if (max_w < 64u) max_w = 640u;
 
     uint32_t dw = crop_w, dh = crop_h;

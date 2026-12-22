@@ -7,30 +7,11 @@ from math.vec import TILE_WIDTH, Vec3f
 from math.xform import Quat
 from .inertia import body_world_aabb_extents, compute_local_inv_inertia, world_inv_inertia_mul
 from .types import (
-    BODY_DYNAMIC,
-    BODY_FLAG_ALIVE,
-    BODY_FLAG_DIRTY_OUT,
-    BODY_FLAG_DYNAMIC,
-    BODY_FLAG_KINEMATIC,
-    BODY_FLAG_SLEEPING,
-    BODY_KINEMATIC,
-    HASH_TABLE_MASK,
-    HASH_TABLE_SIZE,
-    INVALID_BODY,
-    SHAPE_BOX,
-    SHAPE_CAPSULE,
-    SHAPE_PLANE,
-    SHAPE_SPHERE,
-    BodyDesc,
-    ColliderShape,
-    ContactManifold,
-    PhysicsAllocFn,
-    PhysicsFreeFn,
-    PhysicsStats,
-    body_handle_gen,
-    body_handle_index,
-    body_handle_make,
-    collider_shape_from_raw,
+    BODY_DYNAMIC, BODY_FLAG_ALIVE, BODY_FLAG_DIRTY_OUT, BODY_FLAG_DYNAMIC, BODY_FLAG_KINEMATIC, BODY_FLAG_SLEEPING,
+    BODY_KINEMATIC, HASH_TABLE_MASK, HASH_TABLE_SIZE, INVALID_BODY, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_PLANE, SHAPE_SPHERE,
+    BodyDesc, ColliderShape, ContactManifold, PhysicsAllocFn, PhysicsFreeFn, PhysicsStats,
+    _f32_finite, _quat_valid, _vec3_finite, body_handle_gen, body_handle_index, body_handle_make,
+    collider_shape_from_raw, physics_body_desc_valid,
 )
 
 comptime MAX_PLANE_BODIES: Int = 32
@@ -268,7 +249,7 @@ def physics_world_init_in_buffer(
 ) -> Int32:
     """Initializes a Planar SoA PhysicsWorld inside a caller-owned buffer (e.g. `List[UInt8]`, zero FFI)."""
     var req = physics_world_required_bytes(max_bodies)
-    if base_addr == 0 or byte_len < req:
+    if base_addr == 0 or byte_len < req or not _f32_finite(cell_size) or cell_size <= Float32(0.0):
         return -1
     var aligned = (base_addr + 63) & ~63
     var cap = _round_tile(max(max_bodies, 64))
@@ -430,7 +411,7 @@ def _refresh_body_aabb(mut world: PhysicsWorld, idx: Int):
 
 
 def physics_spawn_body(mut world: PhysicsWorld, desc: BodyDesc) -> UInt64:
-    if world.storage_ptr == 0:
+    if world.storage_ptr == 0 or not physics_body_desc_valid(desc):
         return INVALID_BODY
     var idx: Int
     if world.free_count > 0:
@@ -535,7 +516,7 @@ def physics_wake_body(mut world: PhysicsWorld, handle: UInt64):
 
 
 def physics_set_position(mut world: PhysicsWorld, handle: UInt64, pos: Vec3f):
-    if not physics_is_alive(world, handle):
+    if not physics_is_alive(world, handle) or not _vec3_finite(pos):
         return
     var idx = body_handle_index(handle)
     world.f32_col(world.off_px)[unsafe_offset=idx] = pos.x
@@ -552,7 +533,7 @@ def physics_get_orientation(world: PhysicsWorld, handle: UInt64) -> Quat:
 
 
 def physics_set_orientation(mut world: PhysicsWorld, handle: UInt64, q: Quat):
-    if not physics_is_alive(world, handle):
+    if not physics_is_alive(world, handle) or not _quat_valid(q.x, q.y, q.z, q.w):
         return
     var idx = body_handle_index(handle)
     var qn = q.normalized()
@@ -576,7 +557,7 @@ def physics_get_angular_velocity(world: PhysicsWorld, handle: UInt64) -> Vec3f:
 
 
 def physics_set_angular_velocity(mut world: PhysicsWorld, handle: UInt64, ang_vel: Vec3f):
-    if not physics_is_alive(world, handle):
+    if not physics_is_alive(world, handle) or not _vec3_finite(ang_vel):
         return
     var idx = body_handle_index(handle)
     world.f32_col(world.off_wx)[unsafe_offset=idx] = ang_vel.x
@@ -586,7 +567,7 @@ def physics_set_angular_velocity(mut world: PhysicsWorld, handle: UInt64, ang_ve
 
 
 def physics_apply_angular_impulse(mut world: PhysicsWorld, handle: UInt64, ang_impulse: Vec3f):
-    if not physics_is_alive(world, handle):
+    if not physics_is_alive(world, handle) or not _vec3_finite(ang_impulse):
         return
     var idx = body_handle_index(handle)
     var inv_i = body_inv_inertia(world, idx)
@@ -605,7 +586,7 @@ def physics_apply_impulse_at_point(
     impulse: Vec3f,
     world_point: Vec3f,
 ):
-    if not physics_is_alive(world, handle):
+    if not physics_is_alive(world, handle) or not (_vec3_finite(impulse) and _vec3_finite(world_point)):
         return
     var idx = body_handle_index(handle)
     var im = world.f32_col(world.off_inv_mass)[unsafe_offset=idx]
@@ -629,7 +610,7 @@ def physics_apply_impulse_at_point(
 
 
 def physics_set_velocity(mut world: PhysicsWorld, handle: UInt64, vel: Vec3f):
-    if not physics_is_alive(world, handle):
+    if not physics_is_alive(world, handle) or not _vec3_finite(vel):
         return
     var idx = body_handle_index(handle)
     world.f32_col(world.off_vx)[unsafe_offset=idx] = vel.x
@@ -639,7 +620,7 @@ def physics_set_velocity(mut world: PhysicsWorld, handle: UInt64, vel: Vec3f):
 
 
 def physics_apply_impulse(mut world: PhysicsWorld, handle: UInt64, impulse: Vec3f):
-    if not physics_is_alive(world, handle):
+    if not physics_is_alive(world, handle) or not _vec3_finite(impulse):
         return
     var idx = body_handle_index(handle)
     var im = world.f32_col(world.off_inv_mass)[unsafe_offset=idx]
@@ -704,10 +685,13 @@ def physics_sync_from_soa(
         var h = handles[unsafe_offset=i]
         if not physics_is_alive(world, h):
             continue
+        var sx = src_px[unsafe_offset=i]; var sy = src_py[unsafe_offset=i]; var sz = src_pz[unsafe_offset=i]
+        if not (_f32_finite(sx) and _f32_finite(sy) and _f32_finite(sz)):
+            continue
         var idx = body_handle_index(h)
-        wpx[unsafe_offset=idx] = src_px[unsafe_offset=i]
-        wpy[unsafe_offset=idx] = src_py[unsafe_offset=i]
-        wpz[unsafe_offset=idx] = src_pz[unsafe_offset=i]
+        wpx[unsafe_offset=idx] = sx
+        wpy[unsafe_offset=idx] = sy
+        wpz[unsafe_offset=idx] = sz
         wfl[unsafe_offset=idx] &= ~BODY_FLAG_SLEEPING
         wst[unsafe_offset=idx] = 0.0
         synced += 1

@@ -81,6 +81,7 @@ from .views import (
     scale_col_4x,
 )
 from .archetype import (
+    ENTITY_GEN_MASK,
     INVALID_ENTITY,
     CompMask256,
     entity_generation,
@@ -120,6 +121,7 @@ from .types import (
 from .world import (
     ECS_WORLD_SCHEMA_HASH,
     SNAP_FLAG_EXACT_HANDLES,
+    SNAP_FLAG_HAS_GENERATIONS,
     EcsColdTag,
     EcsStatus,
     EcsWorld,

@@ -52,6 +52,7 @@ from ecs.registry import (
     schedule_build,
 )
 from ecs.archetype import (
+    ENTITY_GEN_MASK,
     RESIDENCY_CPU_HOT,
     RESIDENCY_GPU_SWARM,
     WorldHookFn,
@@ -165,6 +166,7 @@ from ecs.world_snapshot_val import (
     SNAP_FLAG_HAS_SPARSE,
     SNAP_FLAG_HAS_RELATIONS,
     SNAP_FLAG_EXACT_HANDLES,
+    SNAP_FLAG_HAS_GENERATIONS,
 )
 from ecs.world_snapshot import (
     ecs_world_snapshot_save,

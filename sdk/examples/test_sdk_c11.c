@@ -160,6 +160,18 @@ static int test_physics_c11(void) {
     CHECK(mphys_move_character(pw, &cd, &cres) == 0, "mphys_move_character failed");
     CHECK(cres.pos[0] <= 2.20f && cres.pos[2] > 0.35f, "character did not stop at wall and slide along Z");
 
+    /* C11 ABI validation: reject NaN/Inf and invalid shape_kind without poisoning state */
+    MphysBodyDesc bad_desc = ball;
+    bad_desc.shape_kind = 99u;
+    CHECK(mphys_spawn_body(pw, &bad_desc) == MPHYS_INVALID_BODY, "shape_kind=99 must be rejected");
+    bad_desc = ball;
+    bad_desc.pos[0] = NAN;
+    CHECK(mphys_spawn_body(pw, &bad_desc) == MPHYS_INVALID_BODY, "NaN body pos must be rejected");
+    CHECK(mphys_step(pw, NAN) == -1, "mphys_step(NaN) must fail");
+    const float bad_vel[3] = { NAN, 0.0f, 0.0f };
+    CHECK(mphys_set_vel(pw, h_ball, bad_vel) == -1, "mphys_set_vel(NaN) must fail");
+    CHECK(mphys_soa_view(pw, &view) == 0 && view.body_count == 3u, "rejected spawns must not leak body slots");
+
     mphys_world_destroy(pw);
 
     /* A caller owns both the handle and the SoA storage, even at unaligned addresses. */

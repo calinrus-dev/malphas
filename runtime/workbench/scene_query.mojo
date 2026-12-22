@@ -91,7 +91,7 @@ def ai_serialize_scene_json(
             more = True
             break
         var start = pos
-        var eid = make_entity_id(UInt32(idx), rec.generation)
+        var eid = make_entity_id(UInt32(idx), state.ecs.generation_of(idx))
         var tel = ecs_get_telemetry(state.ecs, eid)
         if emitted > 0:
             fmt_str(out_buf, pos, cap, ",")
