@@ -22,7 +22,7 @@ comptime VFS_ERR_IO: Int32 = -11
 comptime VFS_ERR_STALE: Int32 = -12
 
 
-enum VfsStatus(Copyable, Movable, Equatable):
+enum VfsStatus(TrivialRegisterPassable, Equatable):
     """Typed Mojo 1.3 VFS error/status enum mirroring the C-ABI Int32 codes."""
 
     case ok
@@ -39,21 +39,55 @@ enum VfsStatus(Copyable, Movable, Equatable):
     case io_error
     case stale_handle
 
+    @always_inline
+    def is_ok(self) -> Bool:
+        return self == VfsStatus.ok
+
+    @always_inline
+    def to_i32(self) -> Int32:
+        return vfs_status_to_i32(self)
+
+    @staticmethod
+    @always_inline
+    def from_i32(rc: Int32) -> Self:
+        return vfs_status_from_i32(rc)
+
+
+enum MpakEntryMode(TrivialRegisterPassable, Equatable):
+    """Typed `.mpak` payload storage mode mirroring `MPAK_ENTRY_FLAG_*`."""
+
+    case raw
+    case compressed
+
+    @always_inline
+    def to_u32(self) -> UInt32:
+        match self:
+            case MpakEntryMode.raw: return MPAK_ENTRY_FLAG_RAW
+            case MpakEntryMode.compressed: return MPAK_ENTRY_FLAG_COMPRESSED
+
+    @staticmethod
+    @always_inline
+    def from_u32(flags: UInt32) -> Self:
+        if (flags & MPAK_ENTRY_FLAG_COMPRESSED) != 0:
+            return MpakEntryMode.compressed
+        return MpakEntryMode.raw
+
 
 def vfs_status_from_i32(rc: Int32) -> VfsStatus:
-    if rc == VFS_OK: return VfsStatus.ok
-    if rc == VFS_ERR_NULL: return VfsStatus.null_ptr
-    if rc == VFS_ERR_MAGIC: return VfsStatus.bad_magic
-    if rc == VFS_ERR_VERSION: return VfsStatus.bad_version
-    if rc == VFS_ERR_TRUNCATED: return VfsStatus.truncated
-    if rc == VFS_ERR_OVERFLOW: return VfsStatus.overflow
-    if rc == VFS_ERR_CAPACITY: return VfsStatus.capacity
-    if rc == VFS_ERR_NOT_FOUND: return VfsStatus.not_found
-    if rc == VFS_ERR_CORRUPT: return VfsStatus.corrupt
-    if rc == VFS_ERR_DUPLICATE: return VfsStatus.duplicate
-    if rc == VFS_ERR_ALLOC: return VfsStatus.alloc_failed
-    if rc == VFS_ERR_IO: return VfsStatus.io_error
-    return VfsStatus.stale_handle
+    match rc:
+        case 0: return VfsStatus.ok
+        case -1: return VfsStatus.null_ptr
+        case -2: return VfsStatus.bad_magic
+        case -3: return VfsStatus.bad_version
+        case -4: return VfsStatus.truncated
+        case -5: return VfsStatus.overflow
+        case -6: return VfsStatus.capacity
+        case -7: return VfsStatus.not_found
+        case -8: return VfsStatus.corrupt
+        case -9: return VfsStatus.duplicate
+        case -10: return VfsStatus.alloc_failed
+        case -11: return VfsStatus.io_error
+        case _: return VfsStatus.stale_handle
 
 
 def vfs_status_to_i32(status: VfsStatus) -> Int32:
@@ -122,16 +156,84 @@ def vfs_wr_u32_le(base: Pointer[UInt8, MutUntrackedOrigin], off: Int, val: UInt3
 def vfs_wr_u64_le(base: Pointer[UInt8, MutUntrackedOrigin], off: Int, val: UInt64):
     vfs_wr_u32_le(base, off, UInt32(val & 0xFFFFFFFF)); vfs_wr_u32_le(base, off + 4, UInt32((val >> 32) & 0xFFFFFFFF))
 @always_inline
-def vfs_fnv1a_64_bytes(ptr: Pointer[UInt8, ImmAnyOrigin], byte_len: Int) -> UInt64:
+def vfs_fnv1a_64_bytes[o: Origin](ptr: Pointer[UInt8, o], byte_len: Int) -> UInt64:
     var h: UInt64 = 0xCBF29CE484222325
     for i in range(byte_len):
         h ^= UInt64(ptr[unsafe_offset=i]); h *= 0x00000100000001B3
     return h
 @always_inline
+def vfs_fnv1a_64_span[o: ImmOrigin](data: Span[UInt8, o]) -> UInt64:
+    var h: UInt64 = 0xCBF29CE484222325
+    for i in range(len(data)):
+        h ^= UInt64(data[i])
+        h *= 0x00000100000001B3
+    return h
+
+
+@always_inline
+def vfs_rd_u16_span[o: ImmOrigin](data: Span[UInt8, o], off: Int) -> Optional[UInt16]:
+    if off < 0 or off + 2 > len(data):
+        return None
+    return UInt16(data[off]) | (UInt16(data[off + 1]) << 8)
+
+
+@always_inline
+def vfs_rd_u32_span[o: ImmOrigin](data: Span[UInt8, o], off: Int) -> Optional[UInt32]:
+    if off < 0 or off + 4 > len(data):
+        return None
+    return (
+        UInt32(data[off])
+        | (UInt32(data[off + 1]) << 8)
+        | (UInt32(data[off + 2]) << 16)
+        | (UInt32(data[off + 3]) << 24)
+    )
+
+
+@always_inline
+def vfs_rd_u64_span[o: ImmOrigin](data: Span[UInt8, o], off: Int) -> Optional[UInt64]:
+    var lo = vfs_rd_u32_span(data, off)
+    var hi = vfs_rd_u32_span(data, off + 4)
+    if not lo or not hi:
+        return None
+    return UInt64(lo.value()) | (UInt64(hi.value()) << 32)
+
+
+@always_inline
+def vfs_wr_u16_span[o: MutOrigin](data: Span[UInt8, o], off: Int, val: UInt16) -> Bool:
+    if off < 0 or off + 2 > len(data):
+        return False
+    data[off] = UInt8(val & 0xFF)
+    data[off + 1] = UInt8((val >> 8) & 0xFF)
+    return True
+
+
+@always_inline
+def vfs_wr_u32_span[o: MutOrigin](data: Span[UInt8, o], off: Int, val: UInt32) -> Bool:
+    if off < 0 or off + 4 > len(data):
+        return False
+    data[off] = UInt8(val & 0xFF)
+    data[off + 1] = UInt8((val >> 8) & 0xFF)
+    data[off + 2] = UInt8((val >> 16) & 0xFF)
+    data[off + 3] = UInt8((val >> 24) & 0xFF)
+    return True
+
+
+@always_inline
+def vfs_wr_u64_span[o: MutOrigin](data: Span[UInt8, o], off: Int, val: UInt64) -> Bool:
+    if off < 0 or off + 8 > len(data):
+        return False
+    _ = vfs_wr_u32_span(data, off, UInt32(val & 0xFFFFFFFF))
+    _ = vfs_wr_u32_span(data, off + 4, UInt32((val >> 32) & 0xFFFFFFFF))
+    return True
+
+
+@always_inline
 def vfs_fnv1a_64(path: String) -> UInt64:
-    var span = path.as_bytes(); var h: UInt64 = 0xCBF29CE484222325
+    var span = path.as_bytes()
+    var h: UInt64 = 0xCBF29CE484222325
     for i in range(len(span)):
-        h ^= UInt64(span[i]); h *= 0x00000100000001B3
+        h ^= UInt64(span[i])
+        h *= 0x00000100000001B3
     return h
 
 
@@ -186,6 +288,28 @@ struct MpakReader(TrivialRegisterPassable):
     @always_inline
     def empty() -> Self:
         return Self(0, 0, 0, 0, 0, 0)
+
+    def slice_span[o: ImmOrigin](self, buf: Span[UInt8, o], path: String) -> Optional[Span[UInt8, o]]:
+        """Bounds-checked, origin-tracked slice view tied to `buf`'s lifetime."""
+        var entry = MpakTocEntry.empty()
+        if mpak_find(self, path, entry) != VFS_OK:
+            return None
+        var start = Int(entry.data_offset)
+        var end = start + Int(entry.data_size)
+        if start < 0 or end < start or end > len(buf):
+            return None
+        return buf[start:end]
+
+    def slice_span_hash[o: ImmOrigin](self, buf: Span[UInt8, o], path_hash: UInt64) -> Optional[Span[UInt8, o]]:
+        """Bounds-checked, origin-tracked slice lookup by FNV1a-64 path hash."""
+        var entry = MpakTocEntry.empty()
+        if mpak_find_hash(self, path_hash, entry) != VFS_OK:
+            return None
+        var start = Int(entry.data_offset)
+        var end = start + Int(entry.data_size)
+        if start < 0 or end < start or end > len(buf):
+            return None
+        return buf[start:end]
 
 @fieldwise_init
 struct MpakWriter(TrivialRegisterPassable):
@@ -333,8 +457,7 @@ def mpak_write_finish(mut w: MpakWriter, free_fn: VfsFreeFn, mut out_total_bytes
             vfs_wr_u32_le(out_u8, off + 24, e.kind)
             vfs_wr_u32_le(out_u8, off + 28, e.flags)
     var total_size = toc_offset + toc_bytes
-    var toc_immut = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(w.out_buf_ptr + toc_offset))
-    var toc_csum = vfs_fnv1a_64_bytes(toc_immut, Int(toc_bytes))
+    var toc_csum = vfs_fnv1a_64_bytes(out_u8.unsafe_offset(Int(toc_offset)), Int(toc_bytes))
     vfs_wr_u64_le(out_u8, 0, MPAK_MAGIC)
     vfs_wr_u32_le(out_u8, 8, MPAK_VERSION)
     vfs_wr_u32_le(out_u8, 12, w.flags)
@@ -387,8 +510,7 @@ def mpak_open(buf_ptr: Pointer[UInt8, ImmAnyOrigin], buf_len: UInt64, mut out_re
         return VFS_ERR_CORRUPT
     if toc_bytes > total_size - toc_offset:
         return VFS_ERR_TRUNCATED
-    var toc_ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(base_addr + toc_offset))
-    if vfs_fnv1a_64_bytes(toc_ptr, Int(toc_bytes)) != toc_csum:
+    if vfs_fnv1a_64_bytes(buf_ptr.unsafe_offset(Int(toc_offset)), Int(toc_bytes)) != toc_csum:
         return VFS_ERR_CORRUPT
     var toc_end = toc_offset + toc_bytes
     var prev_hash: UInt64 = 0
@@ -484,6 +606,35 @@ def mpak_unload_io(free_fn: VfsFreeFn, mut alloc_ptr: UInt64, mut alloc_bytes: U
     if alloc_ptr != 0 and alloc_bytes > 0:
         free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(alloc_ptr)), alloc_bytes)
     alloc_ptr = 0; alloc_bytes = 0
+
+
+def mpak_write_begin_span[o: MutOrigin](
+    mut w: MpakWriter, out_buf: Span[UInt8, o], max_entries: UInt32,
+    alloc_fn: VfsAllocFn, flags: UInt32 = MPAK_FLAG_NONE,
+) -> VfsStatus:
+    var p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(out_buf.unsafe_ptr()))
+    return vfs_status_from_i32(mpak_write_begin(w, p, UInt64(len(out_buf)), max_entries, alloc_fn, flags))
+
+
+def mpak_write_add_span[o: ImmOrigin](
+    mut w: MpakWriter, path: String, kind: UInt32, mode: MpakEntryMode, data: Span[UInt8, o],
+) -> VfsStatus:
+    var opt_p: Optional[Pointer[UInt8, ImmAnyOrigin]] = None
+    if len(data) > 0:
+        opt_p = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(data.unsafe_ptr()))
+    return vfs_status_from_i32(mpak_write_add_entry_path(w, path, kind, mode.to_u32(), opt_p, UInt64(len(data))))
+
+
+def mpak_write_finish_status(mut w: MpakWriter, free_fn: VfsFreeFn, mut out_total_bytes: UInt64) -> VfsStatus:
+    return vfs_status_from_i32(mpak_write_finish(w, free_fn, out_total_bytes))
+
+
+def mpak_open_span[o: ImmOrigin](buf: Span[UInt8, o], mut out_reader: MpakReader) -> VfsStatus:
+    if len(buf) == 0:
+        out_reader = MpakReader.empty()
+        return VfsStatus.truncated
+    var p = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
+    return vfs_status_from_i32(mpak_open(p, UInt64(len(buf)), out_reader))
 
 
 def verify_mpak_layouts():

@@ -10,6 +10,16 @@ from .types import (
     SHAPE_PLANE,
     BodyKind,
     ShapeKind,
+    JointKind,
+    PhysicsEventKind,
+    SphereShape,
+    BoxShape,
+    CapsuleShape,
+    PlaneShape,
+    ColliderShape,
+    collider_shape_kind,
+    collider_shape_to_raw,
+    collider_shape_from_raw,
     body_kind_from_u32,
     body_kind_to_u32,
     shape_kind_from_u32,
@@ -36,7 +46,9 @@ from .types import (
 from .inertia import (
     body_world_aabb_extents,
     compute_local_inv_inertia,
+    compute_shape_inv_inertia,
     integrate_quat,
+    shape_world_aabb_extents,
     world_inv_inertia_mul,
 )
 from .world import (
@@ -63,7 +75,9 @@ from .world import (
     physics_apply_impulse_at_point,
     physics_is_sleeping,
     physics_sync_from_soa,
+    physics_sync_from_spans,
     physics_sync_to_soa,
+    physics_sync_to_spans,
 )
 from .solver import (
     physics_step,

@@ -22,6 +22,7 @@ from .types import (
     SHAPE_PLANE,
     SHAPE_SPHERE,
     BodyDesc,
+    ColliderShape,
     ContactManifold,
     PhysicsAllocFn,
     PhysicsFreeFn,
@@ -29,6 +30,7 @@ from .types import (
     body_handle_gen,
     body_handle_index,
     body_handle_make,
+    collider_shape_from_raw,
 )
 
 comptime MAX_PLANE_BODIES: Int = 32
@@ -138,6 +140,46 @@ struct PhysicsWorld(Copyable, Movable):
 
     def contacts_ptr(self) -> Pointer[ContactManifold, MutUntrackedOrigin]:
         return Pointer[ContactManifold, MutUntrackedOrigin](unsafe_from_address=self.storage_ptr + self.off_contacts)
+
+    @always_inline
+    def contacts_span(self) -> Span[ContactManifold, origin_of(self)]:
+        """Origin-tracked bounds-checked view of active contact manifolds."""
+        var n = min(Int(self.stats.contact_count), self.contact_cap) if self.storage_ptr != 0 else 0
+        var p = Pointer[ContactManifold, origin_of(self)](unsafe_from_address=self.storage_ptr + self.off_contacts)
+        return Span(unsafe_ptr=p, length=n)
+
+    @always_inline
+    def pos_x_span(self) -> Span[Float32, origin_of(self)]:
+        var n = self.high_water if self.storage_ptr != 0 else 0
+        return Span(unsafe_ptr=Pointer[Float32, origin_of(self)](unsafe_from_address=self.storage_ptr + self.off_px), length=n)
+
+    @always_inline
+    def pos_y_span(self) -> Span[Float32, origin_of(self)]:
+        var n = self.high_water if self.storage_ptr != 0 else 0
+        return Span(unsafe_ptr=Pointer[Float32, origin_of(self)](unsafe_from_address=self.storage_ptr + self.off_py), length=n)
+
+    @always_inline
+    def pos_z_span(self) -> Span[Float32, origin_of(self)]:
+        var n = self.high_water if self.storage_ptr != 0 else 0
+        return Span(unsafe_ptr=Pointer[Float32, origin_of(self)](unsafe_from_address=self.storage_ptr + self.off_pz), length=n)
+
+    @always_inline
+    def flags_span(self) -> Span[UInt32, origin_of(self)]:
+        var n = self.high_water if self.storage_ptr != 0 else 0
+        return Span(unsafe_ptr=Pointer[UInt32, origin_of(self)](unsafe_from_address=self.storage_ptr + self.off_flags), length=n)
+
+    def body_shape(self, handle: UInt64) -> Optional[ColliderShape]:
+        if not physics_is_alive(self, handle):
+            return None
+        var idx = body_handle_index(handle)
+        return collider_shape_from_raw(
+            self.u32_col(self.off_shape)[unsafe_offset=idx],
+            Vec3f(
+                self.f32_col(self.off_hx)[unsafe_offset=idx],
+                self.f32_col(self.off_hy)[unsafe_offset=idx],
+                self.f32_col(self.off_hz)[unsafe_offset=idx],
+            ),
+        )
 
     @always_inline
     def _grid_bounds(self, idx: Int) -> Tuple[Int, Int, Int, Int, Int, Int]:
@@ -705,3 +747,47 @@ def physics_sync_to_soa(
 
     world.stats.sync_written = UInt32(written)
     return written
+
+
+def physics_sync_from_spans[ho: ImmOrigin, xo: ImmOrigin, yo: ImmOrigin, zo: ImmOrigin, do: ImmOrigin](
+    mut world: PhysicsWorld,
+    handles: Span[UInt64, ho],
+    src_px: Span[Float32, xo],
+    src_py: Span[Float32, yo],
+    src_pz: Span[Float32, zo],
+    dirty_bits: Span[UInt64, do],
+) -> Int:
+    var n = min(len(handles), min(len(src_px), min(len(src_py), len(src_pz))))
+    if n <= 0 or len(dirty_bits) * 64 < n:
+        return 0
+    return physics_sync_from_soa(
+        world,
+        Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(handles.unsafe_ptr())),
+        Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(src_px.unsafe_ptr())),
+        Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(src_py.unsafe_ptr())),
+        Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(src_pz.unsafe_ptr())),
+        Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(dirty_bits.unsafe_ptr())),
+        n,
+    )
+
+
+def physics_sync_to_spans[ho: ImmOrigin, xo: MutOrigin, yo: MutOrigin, zo: MutOrigin, do: MutOrigin](
+    mut world: PhysicsWorld,
+    handles: Span[UInt64, ho],
+    dst_px: Span[Float32, xo],
+    dst_py: Span[Float32, yo],
+    dst_pz: Span[Float32, zo],
+    dst_dirty_bits: Span[UInt64, do],
+) -> Int:
+    var n = min(len(handles), min(len(dst_px), min(len(dst_py), len(dst_pz))))
+    if n <= 0 or len(dst_dirty_bits) * 64 < n:
+        return 0
+    return physics_sync_to_soa(
+        world,
+        Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(handles.unsafe_ptr())),
+        Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(dst_px.unsafe_ptr())),
+        Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(dst_py.unsafe_ptr())),
+        Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(dst_pz.unsafe_ptr())),
+        Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(dst_dirty_bits.unsafe_ptr())),
+        n,
+    )

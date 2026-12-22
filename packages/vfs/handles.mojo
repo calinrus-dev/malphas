@@ -14,8 +14,49 @@ comptime ASSET_HASH_EMPTY: UInt32 = 0; comptime ASSET_HASH_TOMBSTONE: UInt32 = 0
 comptime ASSET_MAX_CAPACITY: UInt32 = 1048576
 
 
+enum AssetKind(TrivialRegisterPassable, Equatable):
+    """Typed Mojo 1.3 asset kind enum mirroring `ASSET_KIND_*` UInt8 codes."""
+
+    case none
+    case mesh
+    case texture
+    case material
+    case shader
+    case scene
+    case font
+    case audio
+    case raw
+
+    @always_inline
+    def to_u8(self) -> UInt8:
+        match self:
+            case AssetKind.none: return ASSET_KIND_NONE
+            case AssetKind.mesh: return ASSET_KIND_MESH
+            case AssetKind.texture: return ASSET_KIND_TEXTURE
+            case AssetKind.material: return ASSET_KIND_MATERIAL
+            case AssetKind.shader: return ASSET_KIND_SHADER
+            case AssetKind.scene: return ASSET_KIND_SCENE
+            case AssetKind.font: return ASSET_KIND_FONT
+            case AssetKind.audio: return ASSET_KIND_AUDIO
+            case AssetKind.raw: return ASSET_KIND_RAW
+
+    @staticmethod
+    @always_inline
+    def from_u8(v: UInt8) -> Self:
+        match v:
+            case 1: return AssetKind.mesh
+            case 2: return AssetKind.texture
+            case 3: return AssetKind.material
+            case 4: return AssetKind.shader
+            case 5: return AssetKind.scene
+            case 6: return AssetKind.font
+            case 7: return AssetKind.audio
+            case 8: return AssetKind.raw
+            case _: return AssetKind.none
+
+
 @fieldwise_init
-struct AssetHandle(TrivialRegisterPassable):
+struct AssetHandle(TrivialRegisterPassable, Equatable):
     """64-bit generational asset handle (index + generation + kind + flags)."""
     var index: UInt32
     var generation: UInt16
@@ -28,6 +69,8 @@ struct AssetHandle(TrivialRegisterPassable):
     @always_inline
     def is_valid(self) -> Bool: return self.index != 0 and self.generation != 0
     @always_inline
+    def kind_enum(self) -> AssetKind: return AssetKind.from_u8(self.kind)
+    @always_inline
     def to_u64(self) -> UInt64:
         return UInt64(self.index) | (UInt64(self.generation) << 32) | (UInt64(self.kind) << 48) | (UInt64(self.flags) << 56)
     @staticmethod
@@ -37,6 +80,9 @@ struct AssetHandle(TrivialRegisterPassable):
     @always_inline
     def equals(self, other: Self) -> Bool:
         return self.index == other.index and self.generation == other.generation and self.kind == other.kind
+    @always_inline
+    def __eq__(self, other: Self) -> Bool:
+        return self.equals(other)
 
 
 comptime INVALID_ASSET_HANDLE = AssetHandle(0, 0, 0, 0)
@@ -84,6 +130,18 @@ struct AssetRegistry(TrivialRegisterPassable):
     @always_inline
     def empty() -> Self: return Self(0, 0, 0, 0, 0, 0, 0, 0, -1, 0, 0)
 
+    @always_inline
+    def _slots(self) -> Pointer[AssetSlot, MutUntrackedOrigin]:
+        return Pointer[AssetSlot, MutUntrackedOrigin](unsafe_from_address=Int(self.slots_ptr))
+
+    @always_inline
+    def _keys(self) -> Pointer[UInt64, MutUntrackedOrigin]:
+        return Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(self.hash_keys_ptr))
+
+    @always_inline
+    def _vals(self) -> Pointer[UInt32, MutUntrackedOrigin]:
+        return Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(self.hash_vals_ptr))
+
 
 @always_inline
 def _next_pow2(v: UInt32) -> UInt32:
@@ -100,9 +158,9 @@ def _hash_mix(h: UInt64) -> UInt64:
 
 def _reg_rehash(mut reg: AssetRegistry):
     var cap_h = Int(reg.hash_mask) + 1
-    var keys = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(reg.hash_keys_ptr))
-    var vals = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(reg.hash_vals_ptr))
-    var slots = Pointer[AssetSlot, MutUntrackedOrigin](unsafe_from_address=Int(reg.slots_ptr))
+    var keys = reg._keys()
+    var vals = reg._vals()
+    var slots = reg._slots()
     for i in range(cap_h):
         keys[unsafe_offset=i] = 0; vals[unsafe_offset=i] = ASSET_HASH_EMPTY
     reg.tombstone_count = 0
@@ -149,7 +207,7 @@ def asset_reg_destroy(mut reg: AssetRegistry, free_fn: VfsFreeFn):
 def asset_is_valid(reg: AssetRegistry, h: AssetHandle) -> Bool:
     if reg.slots_ptr == 0 or not h.is_valid() or h.index >= reg.capacity:
         return False
-    var s = Pointer[AssetSlot, ImmAnyOrigin](unsafe_from_address=Int(reg.slots_ptr))[unsafe_offset=Int(h.index)]
+    var s = reg._slots()[unsafe_offset=Int(h.index)]
     return s.alive != 0 and s.generation == h.generation and s.kind == h.kind
 
 
@@ -157,9 +215,9 @@ def asset_find_by_hash(reg: AssetRegistry, path_hash: UInt64) -> AssetHandle:
     if reg.slots_ptr == 0 or path_hash == 0:
         return INVALID_ASSET_HANDLE
     var cap_h = Int(reg.hash_mask) + 1
-    var keys = Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(reg.hash_keys_ptr))
-    var vals = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(reg.hash_vals_ptr))
-    var slots = Pointer[AssetSlot, ImmAnyOrigin](unsafe_from_address=Int(reg.slots_ptr))
+    var keys = reg._keys()
+    var vals = reg._vals()
+    var slots = reg._slots()
     var pos = Int(_hash_mix(path_hash) & UInt64(reg.hash_mask))
     for _ in range(cap_h):
         var v = vals[unsafe_offset=pos]
@@ -184,7 +242,7 @@ def asset_register(
         if existing.is_valid():
             if existing.kind != kind:
                 return INVALID_ASSET_HANDLE
-            Pointer[AssetSlot, MutUntrackedOrigin](unsafe_from_address=Int(reg.slots_ptr))[unsafe_offset=Int(existing.index)].refcount += 1
+            reg._slots()[unsafe_offset=Int(existing.index)].refcount += 1
             return existing
     if reg.free_head <= 0:
         return INVALID_ASSET_HANDLE
@@ -192,7 +250,7 @@ def asset_register(
     if Int(reg.live_count + reg.tombstone_count) * 2 >= cap_h:
         _reg_rehash(reg)
     var slot_idx = reg.free_head
-    var slots = Pointer[AssetSlot, MutUntrackedOrigin](unsafe_from_address=Int(reg.slots_ptr))
+    var slots = reg._slots()
     var old_slot = slots[unsafe_offset=Int(slot_idx)]
     reg.free_head = old_slot.next_free
     var gen = old_slot.generation if old_slot.generation != 0 else UInt16(1)
@@ -200,8 +258,8 @@ def asset_register(
     slots[unsafe_offset=Int(slot_idx)] = AssetSlot(path_hash, data_ptr, data_size, mtime_ns, 1, 1, gen, kind, fl, 1, 0, 0, -1, 0, 0)
     reg.live_count += 1
     if path_hash != 0:
-        var keys = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(reg.hash_keys_ptr))
-        var vals = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(reg.hash_vals_ptr))
+        var keys = reg._keys()
+        var vals = reg._vals()
         var pos = Int(_hash_mix(path_hash) & UInt64(reg.hash_mask))
         var first_tomb: Int = -1
         for _ in range(cap_h):
@@ -218,10 +276,17 @@ def asset_register(
     return AssetHandle(UInt32(slot_idx), gen, kind, fl)
 
 
+def asset_register_kind(
+    mut reg: AssetRegistry, path_hash: UInt64, kind: AssetKind,
+    data_ptr: UInt64, data_size: UInt64, mtime_ns: UInt64,
+) -> AssetHandle:
+    return asset_register(reg, path_hash, kind.to_u8(), data_ptr, data_size, mtime_ns)
+
+
 def asset_acquire(mut reg: AssetRegistry, h: AssetHandle) -> Int32:
     if not asset_is_valid(reg, h):
         return VFS_ERR_STALE
-    var slots = Pointer[AssetSlot, MutUntrackedOrigin](unsafe_from_address=Int(reg.slots_ptr))
+    var slots = reg._slots()
     slots[unsafe_offset=Int(h.index)].refcount += 1
     return Int32(slots[unsafe_offset=Int(h.index)].refcount)
 
@@ -230,7 +295,7 @@ def asset_release(mut reg: AssetRegistry, h: AssetHandle, mut out_evicted_data_p
     out_evicted_data_ptr = 0
     if not asset_is_valid(reg, h):
         return VFS_ERR_STALE
-    var slots = Pointer[AssetSlot, MutUntrackedOrigin](unsafe_from_address=Int(reg.slots_ptr))
+    var slots = reg._slots()
     var s = slots[unsafe_offset=Int(h.index)]
     if s.refcount > 1:
         s.refcount -= 1; slots[unsafe_offset=Int(h.index)] = s
@@ -238,8 +303,8 @@ def asset_release(mut reg: AssetRegistry, h: AssetHandle, mut out_evicted_data_p
     out_evicted_data_ptr = s.data_ptr
     if s.path_hash != 0:
         var cap_h = Int(reg.hash_mask) + 1
-        var keys = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(reg.hash_keys_ptr))
-        var vals = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(reg.hash_vals_ptr))
+        var keys = reg._keys()
+        var vals = reg._vals()
         var pos = Int(_hash_mix(s.path_hash) & UInt64(reg.hash_mask))
         for _ in range(cap_h):
             var v = vals[unsafe_offset=pos]
@@ -260,12 +325,12 @@ def asset_release(mut reg: AssetRegistry, h: AssetHandle, mut out_evicted_data_p
 def asset_get_slot(reg: AssetRegistry, h: AssetHandle, mut out_slot: AssetSlot) -> Int32:
     out_slot = AssetSlot.empty()
     if not asset_is_valid(reg, h): return VFS_ERR_STALE
-    out_slot = Pointer[AssetSlot, ImmAnyOrigin](unsafe_from_address=Int(reg.slots_ptr))[unsafe_offset=Int(h.index)]
+    out_slot = reg._slots()[unsafe_offset=Int(h.index)]
     return VFS_OK
 
 def asset_set_payload(mut reg: AssetRegistry, h: AssetHandle, data_ptr: UInt64, data_size: UInt64, user_tag: UInt32) -> Int32:
     if not asset_is_valid(reg, h): return VFS_ERR_STALE
-    var slots = Pointer[AssetSlot, MutUntrackedOrigin](unsafe_from_address=Int(reg.slots_ptr))
+    var slots = reg._slots()
     var s = slots[unsafe_offset=Int(h.index)]
     s.data_ptr = data_ptr; s.data_size = data_size; s.user_tag = user_tag
     if data_ptr != 0: s.flags |= ASSET_FLAG_LOADED
@@ -274,7 +339,7 @@ def asset_set_payload(mut reg: AssetRegistry, h: AssetHandle, data_ptr: UInt64, 
 
 def asset_mark_reloaded(mut reg: AssetRegistry, h: AssetHandle, new_data_ptr: UInt64, new_data_size: UInt64, new_mtime_ns: UInt64) -> Int32:
     if not asset_is_valid(reg, h): return VFS_ERR_STALE
-    var slots = Pointer[AssetSlot, MutUntrackedOrigin](unsafe_from_address=Int(reg.slots_ptr))
+    var slots = reg._slots()
     var s = slots[unsafe_offset=Int(h.index)]
     s.data_ptr = new_data_ptr; s.data_size = new_data_size; s.mtime_ns = new_mtime_ns; s.reload_version += 1
     s.flags |= ASSET_FLAG_RELOADED | (ASSET_FLAG_LOADED if new_data_ptr != 0 else ASSET_FLAG_NONE)
@@ -283,11 +348,11 @@ def asset_mark_reloaded(mut reg: AssetRegistry, h: AssetHandle, new_data_ptr: UI
 
 def asset_needs_reload(reg: AssetRegistry, h: AssetHandle, observed_mtime_ns: UInt64) -> Bool:
     if not asset_is_valid(reg, h): return False
-    return observed_mtime_ns > Pointer[AssetSlot, ImmAnyOrigin](unsafe_from_address=Int(reg.slots_ptr))[unsafe_offset=Int(h.index)].mtime_ns
+    return observed_mtime_ns > reg._slots()[unsafe_offset=Int(h.index)].mtime_ns
 
 def asset_clear_reloaded_flag(mut reg: AssetRegistry, h: AssetHandle) -> Int32:
     if not asset_is_valid(reg, h): return VFS_ERR_STALE
-    Pointer[AssetSlot, MutUntrackedOrigin](unsafe_from_address=Int(reg.slots_ptr))[unsafe_offset=Int(h.index)].flags &= ~ASSET_FLAG_RELOADED
+    reg._slots()[unsafe_offset=Int(h.index)].flags &= ~ASSET_FLAG_RELOADED
     return VFS_OK
 
 

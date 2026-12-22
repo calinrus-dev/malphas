@@ -6,22 +6,25 @@ from vfs.vfs import (
     VFS_OK, VFS_ERR_NULL, VFS_ERR_MAGIC, VFS_ERR_VERSION, VFS_ERR_TRUNCATED,
     VFS_ERR_OVERFLOW, VFS_ERR_CAPACITY, VFS_ERR_NOT_FOUND, VFS_ERR_CORRUPT,
     VFS_ERR_DUPLICATE, VFS_ERR_STALE,
-    VfsStatus, vfs_status_from_i32, vfs_status_to_i32,
+    VfsStatus, vfs_status_from_i32, vfs_status_to_i32, MpakEntryMode, AssetKind,
     MPAK_MAGIC, MPAK_HEADER_BYTES, MPAK_ENTRY_FLAG_RAW,
     MpakTocEntry, MpakSlice, MpakReader, MpakWriter,
-    vfs_fnv1a_64, mpak_write_begin, mpak_write_abort, mpak_write_add_entry,
-    mpak_write_add_entry_path, mpak_write_finish, mpak_open, mpak_find,
+    vfs_fnv1a_64, vfs_fnv1a_64_span, vfs_rd_u16_span, vfs_rd_u32_span, vfs_rd_u64_span,
+    vfs_wr_u16_span, vfs_wr_u32_span, vfs_wr_u64_span,
+    mpak_write_begin, mpak_write_begin_span, mpak_write_abort, mpak_write_add_entry,
+    mpak_write_add_entry_path, mpak_write_add_span, mpak_write_finish, mpak_write_finish_status,
+    mpak_open, mpak_open_span, mpak_find,
     mpak_read_slice, mpak_entry_at, mpak_load_via_io, mpak_unload_io,
     ASSET_KIND_MESH, ASSET_KIND_TEXTURE, ASSET_KIND_SHADER, ASSET_FLAG_RELOADED,
     INVALID_ASSET_HANDLE, AssetHandle, AssetSlot, AssetRegistry,
     asset_reg_init, asset_reg_destroy, asset_is_valid, asset_find_by_hash,
-    asset_register, asset_acquire, asset_release, asset_get_slot,
+    asset_register, asset_register_kind, asset_acquire, asset_release, asset_get_slot,
     asset_set_payload, asset_mark_reloaded, asset_needs_reload,
     asset_clear_reloaded_flag,
     MSCENE_MAGIC, MSCENE_SIRIUS_GUIDING, MSCENE_ENV_SKY_ENABLED,
     MsceneCamera, MsceneSchemaEntry, MsceneView,
-    mscene_required_size, mscene_save, mscene_load, mscene_read_schema,
-    mscene_save_io, mscene_load_io, verify_vfs_layouts,
+    mscene_required_size, mscene_save, mscene_save_span, mscene_load, mscene_load_span,
+    mscene_read_schema, mscene_save_io, mscene_load_io, verify_vfs_layouts,
 )
 from vfs.archive import vfs_wr_u32_le, vfs_wr_u64_le, vfs_fnv1a_64_bytes
 
@@ -501,6 +504,85 @@ def test_mscene_roundtrip_io_and_fuzz() raises:
     keep(mut_copy)
     keep(io_store)
     keep(cpath)
+    _tracker_end(blk)
+
+
+def test_vfs_span_and_enum_api() raises:
+    var blk = _tracker_begin()
+
+    # Bounds-checked Span LE read/write & FNV1a
+    var scratch = List[UInt8](capacity=16)
+    for _ in range(16):
+        scratch.append(0)
+    assert_true(vfs_wr_u16_span(Span(scratch), 0, UInt16(0xBEEF)))
+    assert_true(vfs_wr_u32_span(Span(scratch), 2, UInt32(0xCAFEBABE)))
+    assert_true(vfs_wr_u64_span(Span(scratch), 6, UInt64(0x0102030405060708)))
+    assert_true(not vfs_wr_u64_span(Span(scratch), 12, UInt64(1)))
+    assert_equal(vfs_rd_u16_span(Span(scratch), 0).value(), UInt16(0xBEEF))
+    assert_equal(vfs_rd_u32_span(Span(scratch), 2).value(), UInt32(0xCAFEBABE))
+    assert_equal(vfs_rd_u64_span(Span(scratch), 6).value(), UInt64(0x0102030405060708))
+    assert_true(not vfs_rd_u32_span(Span(scratch), 14))
+    assert_equal(vfs_fnv1a_64_span(String("mesh/hero.mmesh").as_bytes()), vfs_fnv1a_64(String("mesh/hero.mmesh")))
+
+    # AssetKind & MpakEntryMode enums + AssetHandle equality
+    assert_true(AssetKind.from_u8(AssetKind.shader.to_u8()) == AssetKind.shader)
+    assert_true(AssetKind.from_u8(99) == AssetKind.none)
+    assert_true(MpakEntryMode.from_u32(MpakEntryMode.compressed.to_u32()) == MpakEntryMode.compressed)
+    assert_true(VfsStatus.from_i32(VfsStatus.corrupt.to_i32()) == VfsStatus.corrupt)
+    var reg = AssetRegistry.empty()
+    assert_equal(asset_reg_init(reg, _mock_alloc, 16), VFS_OK)
+    var h = asset_register_kind(reg, vfs_fnv1a_64(String("shaders/gi.spv")), AssetKind.shader, 0x1000, 64, 10)
+    assert_true(h.is_valid())
+    assert_true(h.kind_enum() == AssetKind.shader)
+    assert_true(h == asset_find_by_hash(reg, vfs_fnv1a_64(String("shaders/gi.spv"))))
+    asset_reg_destroy(reg, _mock_free)
+
+    # Zero-unsafe .mpak Span roundtrip
+    var out = List[UInt8](capacity=2048)
+    for _ in range(2048):
+        out.append(0)
+    var w = MpakWriter.empty()
+    assert_true(mpak_write_begin_span(w, Span(out), 8, _mock_alloc).is_ok())
+    assert_true(mpak_write_add_span(w, String("a/hello.txt"), UInt32(AssetKind.raw.to_u8()), MpakEntryMode.raw, String("hello malphas").as_bytes()).is_ok())
+    var total: UInt64 = 0
+    assert_true(mpak_write_finish_status(w, _mock_free, total).is_ok())
+    var r = MpakReader.empty()
+    var archive_span = Span(out)[0:Int(total)]
+    assert_true(mpak_open_span(archive_span, r).is_ok())
+    var slice = r.slice_span(archive_span, String("a/hello.txt"))
+    assert_true(Bool(slice))
+    assert_equal(len(slice.value()), 13)
+    assert_equal(slice.value()[0], UInt8(ord("h")))
+    assert_equal(slice.value()[12], UInt8(ord("s")))
+    assert_true(not r.slice_span(archive_span, String("missing.bin")))
+
+    # Zero-unsafe .mscene Span roundtrip
+    var schemas = List[MsceneSchemaEntry](capacity=1)
+    schemas.append(MsceneSchemaEntry.from_name(64, 12, 5, 0x11223344, String("Pos")))
+    var payload = List[UInt8](capacity=64)
+    for i in range(64):
+        payload.append(UInt8((i * 7) & 0xFF))
+    var scene_out = List[UInt8](capacity=512)
+    for _ in range(512):
+        scene_out.append(0)
+    var written: UInt64 = 0
+    assert_true(
+        mscene_save_span(
+            MsceneCamera.default(), MSCENE_SIRIUS_GUIDING, MSCENE_ENV_SKY_ENABLED,
+            Span(schemas), Span(payload), Span(scene_out), written,
+        ).is_ok()
+    )
+    var view = MsceneView.empty()
+    var scene_span = Span(scene_out)[0:Int(written)]
+    assert_true(mscene_load_span(scene_span, view).is_ok())
+    var sc = view.schema_at(0)
+    assert_true(Bool(sc) and sc.value().name_equals(String("Pos")))
+    var p_span = view.payload_span(scene_span)
+    assert_equal(len(p_span), 64)
+    assert_equal(p_span[5], UInt8(35))
+
+    assert_equal(blk[unsafe_offset=0], blk[unsafe_offset=1])
+    assert_equal(blk[unsafe_offset=2], blk[unsafe_offset=3])
     _tracker_end(blk)
 
 

@@ -22,6 +22,18 @@ from physics import (
     SHAPE_SPHERE,
     BodyKind,
     ShapeKind,
+    JointKind,
+    PhysicsEventKind,
+    SphereShape,
+    BoxShape,
+    CapsuleShape,
+    PlaneShape,
+    ColliderShape,
+    collider_shape_kind,
+    compute_shape_inv_inertia,
+    shape_world_aabb_extents,
+    physics_sync_from_spans,
+    physics_sync_to_spans,
     body_kind_from_u32,
     body_kind_to_u32,
     compute_local_inv_inertia,
@@ -975,6 +987,60 @@ def test_spatial_packed_aabb32_parity() raises:
                 exp_sph += 1
     assert_equal(got_sph, UInt32(exp_sph))
     spatial_destroy(g, _test_free)
+
+
+def test_physics_collider_union_and_spans() raises:
+    # Exhaustive ColliderShape sum type + inertia & rotated AABB parity
+    var sph = ColliderShape.sphere(SphereShape(0.5))
+    var bx = ColliderShape.box(BoxShape(Vec3f(1.0, 2.0, 3.0)))
+    var cap = ColliderShape.capsule(CapsuleShape(0.4, 0.9))
+    var pln = ColliderShape.plane(PlaneShape(Vec3f(0.0, 1.0, 0.0)))
+    assert_true(collider_shape_kind(sph) == ShapeKind.sphere)
+    assert_true(collider_shape_kind(bx) == ShapeKind.box)
+    assert_true(collider_shape_kind(cap) == ShapeKind.capsule)
+    assert_true(collider_shape_kind(pln) == ShapeKind.plane)
+    assert_true(JointKind.from_u32(JointKind.hinge.to_u32()) == JointKind.hinge)
+    assert_true(PhysicsEventKind.from_u32(PhysicsEventKind.trigger.to_u32()) == PhysicsEventKind.trigger)
+
+    var inv_b = compute_shape_inv_inertia(bx, 3.0)
+    assert_true(inv_b.x > 0.0 and inv_b.y > 0.0 and inv_b.z > 0.0)
+    assert_equal(compute_shape_inv_inertia(pln, 3.0).x, Float32(0.0))
+    var ext_c = shape_world_aabb_extents(cap, Quat.identity())
+    assert_almost_equal(ext_c.y, Float32(1.3), atol=1e-5)
+
+    # Spawn via ColliderShape + verify origin-tracked contacts_span / pos_y_span / body_shape
+    var w = PhysicsWorld.empty()
+    assert_equal(physics_world_init(w, _test_alloc, 16, 2.0), Int32(0))
+    var floor_h = physics_spawn_body(w, BodyDesc.from_shape(BodyKind.static, pln, Vec3f(0.0, 0.0, 0.0)))
+    var ball_h = physics_spawn_body(w, BodyDesc.from_shape(BodyKind.dynamic, sph, Vec3f(0.0, 0.45, 0.0), mass=1.0))
+    assert_true(physics_is_alive(w, floor_h) and physics_is_alive(w, ball_h))
+    var bs = w.body_shape(ball_h)
+    assert_true(Bool(bs) and collider_shape_kind(bs.value()) == ShapeKind.sphere)
+    physics_step(w, Float32(1.0 / 60.0))
+    var contacts = w.contacts_span()
+    assert_true(len(contacts) >= 1)
+    assert_true(abs(contacts[0].ny) > Float32(0.5))
+    assert_true(contacts[0].penetration > Float32(0.0))
+    var ys = w.pos_y_span()
+    assert_equal(len(ys), 2)
+    assert_true(ys[1] > Float32(0.4))
+
+    # Span-based SoA sync roundtrip
+    var hs = List[UInt64](capacity=1)
+    hs.append(ball_h)
+    var px = List[Float32](capacity=1); px.append(0.0)
+    var py = List[Float32](capacity=1); py.append(0.0)
+    var pz = List[Float32](capacity=1); pz.append(0.0)
+    var db = List[UInt64](capacity=1); db.append(0)
+    var synced_out = physics_sync_to_spans(w, Span(hs), Span(px), Span(py), Span(pz), Span(db))
+    assert_equal(synced_out, 1)
+    assert_true(py[0] > Float32(0.4) and (db[0] & 1) == 1)
+    px[0] = Float32(2.5)
+    var synced_in = physics_sync_from_spans(w, Span(hs), Span(px), Span(py), Span(pz), Span(db))
+    assert_equal(synced_in, 1)
+    assert_almost_equal(physics_get_position(w, ball_h).x, Float32(2.5), atol=1e-5)
+
+    physics_world_destroy(w, _test_free)
 
 
 def main() raises:

@@ -6,6 +6,7 @@ from vfs.archive import (
     VFS_OK, VFS_ERR_NULL, VFS_ERR_MAGIC, VFS_ERR_VERSION, VFS_ERR_TRUNCATED,
     VFS_ERR_OVERFLOW, VFS_ERR_CAPACITY, VFS_ERR_CORRUPT, VFS_ERR_NOT_FOUND,
     VFS_ERR_ALLOC, VFS_ERR_IO, VFS_ERR_DUPLICATE,
+    VfsStatus, vfs_status_from_i32,
     vfs_copy_bytes, vfs_round_page_4k, vfs_rd_u16_le, vfs_rd_u32_le, vfs_rd_u64_le,
     vfs_wr_u16_le, vfs_wr_u32_le, vfs_wr_u64_le, vfs_fnv1a_64_bytes,
 )
@@ -151,6 +152,20 @@ struct MsceneView(TrivialRegisterPassable):
     def empty() -> Self:
         return Self(MsceneHeader.empty(), 0, 0, 0, 0)
 
+    def payload_span[o: ImmOrigin](self, buf: Span[UInt8, o]) -> Span[UInt8, o]:
+        """Bounds-checked, origin-tracked payload slice tied to `buf`'s lifetime."""
+        var start = Int(self.header.payload_offset)
+        var end = start + Int(self.payload_size)
+        if start < 0 or end < start or end > len(buf):
+            return buf[0:0]
+        return buf[start:end]
+
+    def schema_at(self, index: UInt32) -> Optional[MsceneSchemaEntry]:
+        var entry = MsceneSchemaEntry.empty()
+        if mscene_read_schema(self, index, entry) != VFS_OK:
+            return None
+        return entry
+
 
 @always_inline
 def mscene_required_size(schema_count: UInt32, payload_size: UInt64) -> UInt64:
@@ -191,8 +206,7 @@ def mscene_save(
             vfs_wr_u64_le(out_buf, off + 40, s.name3)
     if payload_size > 0:
         vfs_copy_bytes(out_addr + payload_offset, UInt64(Int(payload_ptr.value())), payload_size)
-    var body_ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(out_addr + MSCENE_HEADER_BYTES))
-    var csum = vfs_fnv1a_64_bytes(body_ptr, Int(schema_bytes + payload_size))
+    var csum = vfs_fnv1a_64_bytes(out_buf.unsafe_offset(Int(MSCENE_HEADER_BYTES)), Int(schema_bytes + payload_size))
     vfs_wr_u64_le(out_buf, 0, MSCENE_MAGIC)
     vfs_wr_u32_le(out_buf, 8, MSCENE_VERSION)
     vfs_wr_u32_le(out_buf, 12, flags)
@@ -257,8 +271,7 @@ def mscene_load(buf_ptr: Pointer[UInt8, ImmAnyOrigin], buf_len: UInt64, mut out_
     if payload_size > buf_len - payload_offset:
         return VFS_ERR_TRUNCATED
     var body_len = (payload_offset - MSCENE_HEADER_BYTES) + payload_size
-    var body_ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(base_addr + MSCENE_HEADER_BYTES))
-    if vfs_fnv1a_64_bytes(body_ptr, Int(body_len)) != csum:
+    if vfs_fnv1a_64_bytes(buf_ptr.unsafe_offset(Int(MSCENE_HEADER_BYTES)), Int(body_len)) != csum:
         return VFS_ERR_CORRUPT
     var hdr = MsceneHeader(MSCENE_MAGIC, MSCENE_VERSION, flags, cam, sirius_flags, env_flags, schema_count, reserved0, payload_offset, payload_size, csum)
     var s_ptr = base_addr + MSCENE_HEADER_BYTES if schema_count > 0 else 0
@@ -346,6 +359,33 @@ def mscene_load_io(
     out_alloc_ptr = UInt64(Int(mem.value()))
     out_alloc_bytes = alloc_bytes
     return VFS_OK
+
+
+def mscene_save_span[so: ImmOrigin, po: ImmOrigin, oo: MutOrigin](
+    camera: MsceneCamera, sirius_flags: UInt32, env_flags: UInt32,
+    schemas: Span[MsceneSchemaEntry, so], payload: Span[UInt8, po],
+    out_buf: Span[UInt8, oo], mut out_written: UInt64,
+    flags: UInt32 = MSCENE_FLAG_NONE,
+) -> VfsStatus:
+    var sp: Optional[Pointer[MsceneSchemaEntry, ImmAnyOrigin]] = None
+    if len(schemas) > 0:
+        sp = Pointer[MsceneSchemaEntry, ImmAnyOrigin](unsafe_from_address=Int(schemas.unsafe_ptr()))
+    var pp: Optional[Pointer[UInt8, ImmAnyOrigin]] = None
+    if len(payload) > 0:
+        pp = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(payload.unsafe_ptr()))
+    var out_p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(out_buf.unsafe_ptr()))
+    return vfs_status_from_i32(mscene_save(
+        camera, sirius_flags, env_flags, sp, UInt32(len(schemas)),
+        pp, UInt64(len(payload)), out_p, UInt64(len(out_buf)), out_written, flags,
+    ))
+
+
+def mscene_load_span[o: ImmOrigin](buf: Span[UInt8, o], mut out_view: MsceneView) -> VfsStatus:
+    if len(buf) == 0:
+        out_view = MsceneView.empty()
+        return VfsStatus.truncated
+    var p = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
+    return vfs_status_from_i32(mscene_load(p, UInt64(len(buf)), out_view))
 
 
 def verify_mscene_layouts():
