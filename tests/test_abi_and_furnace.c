@@ -35,19 +35,22 @@ static void clarberg_encode(float dx, float dy, float dz, float* out_u, float* o
     float len = sqrtf(dx * dx + dy * dy + dz * dz);
     dx /= len; dy /= len; dz /= len;
     float ax = fabsf(dx), ay = fabsf(dy), az = fabsf(dz);
-    float r = sqrtf(fmaxf(0.0f, 1.0f - az));
-    float mx = fmaxf(ax, ay);
-    float mn = fminf(ax, ay);
-    float phi = atan2f(mn, fmaxf(mx, 1e-20f));
-    float v = r * phi * (2.0f / PI_F);
+    float q = ax * ax + ay * ay;
+    float n = sqrtf(q + az * az);
+    float r = fminf(sqrtf(q / fmaxf(n * (n + az), 1e-30f)), 1.0f);
+    float t = fminf(ax, ay) / fmaxf(fmaxf(ax, ay), 1e-30f);
+    float s = t * t;
+    float poly = 0.05656052f + s * (-0.0352493f + s * (0.0150439f + s * -0.00307272f));
+    poly = 0.27323939f + s * (-0.15116404f + s * (0.10329859f + s * (-0.07696706f + s * poly)));
+    float v = 0.5f * r * (t + t * (1.0f - s) * poly);
     float u = r - v;
     if (dz < 0.0f) {
-        float t = u;
+        float tmp = u;
         u = 1.0f - v;
-        v = 1.0f - t;
+        v = 1.0f - tmp;
     }
     if (ax < ay) {
-        float s = u; u = v; v = s;
+        float tmp = u; u = v; v = tmp;
     }
     float su = (dx >= 0.0f) ? u : -u;
     float sv = (dy >= 0.0f) ? v : -v;
@@ -59,14 +62,22 @@ static void clarberg_decode(float u_in, float v_in, float* ox, float* oy, float*
     float sx = u_in * 2.0f - 1.0f;
     float sy = v_in * 2.0f - 1.0f;
     float u = fabsf(sx), v = fabsf(sy);
-    float sd = 1.0f - (u + v);
-    float r = 1.0f - fabsf(sd);
-    float phi = (r > 1e-12f) ? (((v - u) / r + 1.0f) * QUARTER_PI_F) : 0.0f;
-    float z_mag = 1.0f - r * r;
-    float z = (sd >= 0.0f) ? z_mag : -z_mag;
+    int lower = u + v > 1.0f;
+    if (lower) {
+        float tmp = u;
+        u = 1.0f - v;
+        v = 1.0f - tmp;
+    }
+    float r = u + v;
+    float t = fminf(u, v) / fmaxf(r, 1e-30f);
+    float s = t * t;
+    float sin_phi = t * (1.57079631f + s * (-0.64596294f + s * (0.0796759f + s * -0.00459229f)));
+    float cos_phi = 1.0f - s * (1.23370054f + s * (-0.253669244f + s * (0.0208602885f + s * -9.04021671e-4f)));
     float st = r * sqrtf(fmaxf(0.0f, 2.0f - r * r));
-    float x = cosf(phi) * st * (sx < 0.0f ? -1.0f : 1.0f);
-    float y = sinf(phi) * st * (sy < 0.0f ? -1.0f : 1.0f);
+    float x = (u >= v ? cos_phi : sin_phi) * st * (sx < 0.0f ? -1.0f : 1.0f);
+    float y = (u >= v ? sin_phi : cos_phi) * st * (sy < 0.0f ? -1.0f : 1.0f);
+    float z_mag = 1.0f - r * r;
+    float z = lower ? -z_mag : z_mag;
     float len = sqrtf(x * x + y * y + z * z);
     *ox = x / len; *oy = y / len; *oz = z / len;
 }
@@ -188,8 +199,8 @@ static void cell_sample(
 
     int chosen_w = (int)cell->bins_u8x16[row * 4 + col];
     *out_pdf = ((float)chosen_w / (float)total) * (16.0f * INV_FOUR_PI_F);
-    float su = ((float)col + clampf(rem_c, 0.0f, 1.0f)) * 0.25f;
-    float sv = ((float)row + clampf(rem_r, 0.0f, 1.0f)) * 0.25f;
+    float su = ((float)col + clampf(rem_c, 0x1p-22f, 1.0f - 0x1p-22f)) * 0.25f;
+    float sv = ((float)row + clampf(rem_r, 0x1p-22f, 1.0f - 0x1p-22f)) * 0.25f;
     clarberg_decode(su, sv, ox, oy, oz);
 }
 

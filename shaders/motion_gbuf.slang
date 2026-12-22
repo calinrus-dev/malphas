@@ -40,7 +40,7 @@ float3 xform_normal_cof(GpuInstanceXform xf, float3 ln) {
     float sgn = (dot(c0, n0) < 0.0f) ? -1.0f : 1.0f;
     float3 wn = (n0 * ln.x + n1 * ln.y + n2 * ln.z) * sgn;
     float l2 = dot(wn, wn);
-    return (l2 > 1e-12f) ? (wn * rsqrt(l2)) : float3(0.0f, 1.0f, 0.0f);
+    return (l2 > 1e-30f) ? (wn * rsqrt(l2)) : float3(0.0f, 1.0f, 0.0f);
 }
 
 bool reconstruct_pos_normal(
@@ -73,7 +73,7 @@ bool reconstruct_pos_normal(
     } else {
         float3 fn = cross(wp1 - wp0, wp2 - wp0);
         float l2 = dot(fn, fn);
-        out_world_n = (l2 > 1e-12f) ? (fn * rsqrt(l2)) : float3(0.0f, 1.0f, 0.0f);
+        out_world_n = (l2 > 1e-30f) ? (fn * rsqrt(l2)) : float3(0.0f, 1.0f, 0.0f);
     }
     return true;
 }
