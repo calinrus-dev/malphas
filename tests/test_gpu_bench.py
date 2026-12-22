@@ -77,10 +77,12 @@ class BenchTest(unittest.TestCase):
                 if post:
                     args.append("--headless")
                 with patch.object(sys, "argv", args), patch.object(Path, "exists", return_value=True), \
+                     patch.object(gpu, "revision", return_value="`abc123` (clean working tree)"), \
                      patch.object(subprocess, "run", side_effect=lambda *a, **k: telemetry(*a, post=post, rt=rt, **k)) as run:
                     self.assertEqual(gpu.main(), 0)
                 text = path.read_text()
                 self.assertIn(target, text)
+                self.assertIn("**Revision:** `abc123` (clean working tree)", text)
                 self.assertIn("| 5.100 | 6.500 | 8.000 | 9.000 |", text)
                 self.assertEqual(text.count(f"| 20.0 | {total}.0 |"), 5 + rt)
                 self.assertIn("| 0 | 1 | 20 |" if rt else "| 0 | 0 | 10 |", text)

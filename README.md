@@ -12,7 +12,7 @@
   <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/Vulkan-1.3-0ea5e9?style=flat-square&labelColor=0b0e13" alt="Vulkan 1.3" /></a>
   <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/PAL-C11_Freestanding-334155?style=flat-square&labelColor=0b0e13" alt="C11 PAL" /></a>
   <a href="#standalone-mojo-libraries--sdk"><img src="https://img.shields.io/badge/packages-10_Standalone-10b981?style=flat-square&labelColor=0b0e13" alt="10 Standalone Packages" /></a>
-  <a href="https://github.com/calinrus-dev/malphas/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-7%2F7_Gates-10b981?style=flat-square&labelColor=0b0e13" alt="CI 7/7" /></a>
+  <a href="https://github.com/calinrus-dev/malphas/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/calinrus-dev/malphas/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0b0e13" alt="CI status on main" /></a>
   <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT_%2F_Apache--2.0-475569?style=flat-square&labelColor=0b0e13" alt="Dual MIT / Apache-2.0" /></a>
 </p>
 
@@ -47,7 +47,7 @@
 
 | **Planar ECS** | **Vulkan 1.3 &amp; Sirius GI** | **Physics &amp; Standalone SDK** | **Platforms &amp; CI** |
 | :---: | :---: | :---: | :---: |
-| **18/22** vs Flecs · **22/22** vs Bevy | **1M** GPU Swarm · **4K** VisBuffer | **6-DOF** Physics · **10** Standalone Packages | **4** Platforms · **7/7** CI Gates |
+| **18/22** vs Flecs · **22/22** vs Bevy | **1M** GPU Swarm · **4K** VisBuffer | **6-DOF** Physics · **10** Standalone Packages | **4** Platforms · **7** CI Gates |
 | <sub>3,329.1 MB/s snapshots · 45.71 µs GPU mirror</sub> | <sub>Bindless Hi-Z · ReSTIR/SDF + HW RT</sub> | <sub>C11 / Python / Rust zero-copy SDK</sub> | <sub>Linux · Win64 · macOS ARM64 · Android</sub> |
 
 ---
@@ -135,9 +135,9 @@ Every number below comes from reproducible harnesses with checksum verification 
 | --- | --- | --- | --- |
 | **Planar ECS (22 shared cases)** | i7-12700H · Linux x86-64 · 18 rounds · Mojo 1.3.0 (`421b1046` at `3e5f705`) · safe user-struct API | Lower median on **18/22** vs Flecs v4.2.0 & **22/22** vs Bevy ECS 0.20.1 (`01_simple_insert_10k`: **98.83 µs**, **2.50×** / **6.18×**; `02_batch_insert_10k`: **19.67 µs**, **2.12×** / **13.41×**; `06_sparse_changed`: **29.24×** / **21.98×**; `13_mn_relations`: **19.06×** vs Flecs; `24_ecs_to_gpu_mirror_100k`: **45.71 µs**, **1.26×** / **3.00×**) | [`bench/RESULTS.md`](bench/RESULTS.md) |
 | **ECS Snapshot Roundtrip (50k)** | i7-12700H · Mojo 1.3.0 (`3e5f705`) · native binary snapshot | **660.87 µs** (**3,329.1 MB/s** verified roundtrip) · SIMD skinning (`2k` rigs): **3.57×** vs Flecs / **3.82×** vs Bevy | [`bench/RESULTS.md`](bench/RESULTS.md) |
-| **GPU Swarm + 4K VisBuffer + RT** | RTX 3070 Ti Laptop · `3840×2160` headless · `b06d7c6` *(desktop ~75% SM contention)* | **100k** entities: **57.05 ms** GPU (**4.97 MiB** swarm, 98,921 culled) · **1M** entities: **126.52 ms** GPU (**49.71 MiB** swarm, **787.35 MiB** TLSF, 989,551 culled, bit-31 pick verified; see contention note) | [`bench/GPU_RESULTS.md`](bench/GPU_RESULTS.md) |
-| **Bistro Exterior (`2.83M` tris)** | RTX 3070 Ti Laptop · `1920×1080` · 132 PBR materials, MASK/BLEND/transmission | **8.65–10.92 ms** (SDF) · **15.38–19.06 ms** (HW RT) across 3 cameras | [`bench/BISTRO_RESULTS.md`](bench/BISTRO_RESULTS.md) |
-| **Intel Sponza 2022 (`3.75M` tris)** | RTX 3070 Ti Laptop · `1920×1080` · 28 materials, Vose lights | **7.33–8.20 ms** (SDF) · **8.49–11.22 ms** (HW RT) across 3 cameras | [`bench/SPONZA2022_RESULTS.md`](bench/SPONZA2022_RESULTS.md) |
+| **GPU Swarm + 4K VisBuffer + RT** | RTX 3070 Ti Laptop · `3840×2160` headless · mean / p99 *(noisy run, see variance note)* | **100k** entities: **30.05 / 71.52 ms** GPU (**4.97 MiB** swarm, 98,933 culled) · **1M** entities: **93.05 / 155.05 ms** GPU (**49.71 MiB** swarm, **787.35 MiB** TLSF, 989,650 culled, bit-31 pick verified) | [`bench/GPU_RESULTS.md`](bench/GPU_RESULTS.md) |
+| **Bistro Exterior (`2.83M` tris)** | RTX 3070 Ti Laptop · `1920×1080` · 132 PBR materials, MASK/BLEND/transmission | **9.07–11.96 ms** (SDF) · **13.17–16.65 ms** (HW RT) across 3 cameras | [`bench/BISTRO_RESULTS.md`](bench/BISTRO_RESULTS.md) |
+| **Intel Sponza 2022 (`3.75M` tris)** | RTX 3070 Ti Laptop · `1920×1080` · 28 materials, Vose lights | **7.36–8.24 ms** (SDF) · **9.24–16.32 ms** (HW RT) across 3 cameras | [`bench/SPONZA2022_RESULTS.md`](bench/SPONZA2022_RESULTS.md) |
 
 ---
 
