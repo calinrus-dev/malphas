@@ -53,7 +53,7 @@ After retargeting a draft, refresh it against the destination and trigger fresh 
 
 | What you see | Next check |
 | --- | --- |
-| A platform job was cancelled before its first step | Confirm that the head and destination still match the run. Retry the cancelled job and check the dependent revision result. |
+| A platform job was cancelled before its first step | Confirm that the head and destination still match the run. Retry the cancelled job and check the dependent revision result. On `main`, [one automatic retry](../.github/workflows/retry-unassigned.yml) runs first. |
 | A test or build step failed | Read the first failing step. Reproduce its command on the tested revision with the same compiler and flags. Record any difference before changing the code. |
 | The run was superseded or its base moved | Find the run for the current pair of commits. Rerunning an old event cannot validate a different revision. |
 | A follow-up passed on a working branch | Verify that its changes reached the parent. Run checks on the combined change against the intended destination. |
