@@ -38,7 +38,8 @@ from .gameplay import (
 THIRD_PERSON_GAMEPLAY = '''"""Third-person starter systems following the Sanctum vertical-slice pattern."""
 
 from ecs.archetype import INVALID_ENTITY, entity_index
-from ecs.scene_refs import ROLE_MOVE, ROLE_SPIN, ecs_resolve_role
+from scene.scene_refs import ROLE_MOVE, ROLE_SPIN, ecs_resolve_role
+from scene.scene_state import scene_state_get
 from ecs.slab import (
     COL_YAW,
     DIRTY_CH_EDITOR,
@@ -94,7 +95,8 @@ def tick(mut world: EcsWorld, keys: InputActionMap, dt: Float32):
         return
     var inp = third_person_input_from_map(keys)
     var rig = ThirdPersonCameraRig.default()
-    rig.set_orbit_target(world.cam_yaw + inp.orbit_yaw, world.cam_pitch + inp.orbit_pitch)
+    var cam_st = scene_state_get(world)
+    rig.set_orbit_target(cam_st.cam_yaw + inp.orbit_yaw, cam_st.cam_pitch + inp.orbit_pitch)
     rig.yaw = rig.target_yaw
     rig.pitch = rig.target_pitch
 
@@ -165,7 +167,7 @@ from .gameplay import (
 VOXEL_GAMEPLAY = '''"""Freestanding voxel starter systems for GPU Swarm & Visibility Buffer external repos."""
 
 from ecs.archetype import INVALID_ENTITY, entity_index
-from ecs.scene_refs import ROLE_MOVE, ROLE_SPIN, ecs_has_role_binding, ecs_resolve_role
+from scene.scene_refs import ROLE_MOVE, ROLE_SPIN, ecs_has_role_binding, ecs_resolve_role
 from ecs.slab import (
     COL_YAW,
     DIRTY_CH_EDITOR,

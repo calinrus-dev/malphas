@@ -1,8 +1,7 @@
-"""Freestanding deterministic tick replay stream & FNV-64 ECS world checksums.
+"""Freestanding deterministic tick replay stream and FNV-64 ECS world checksums.
 
-Strict Layer-1 freestanding Mojo 1.3 (`packages/ecs`, depends only on `ecs`/`math`):
-zero OS, Python, FFI, or coroutine imports; canonical little-endian binary codec
-into caller buffers; pointer-free deterministic FNV-1a 64-bit world hashing in slot order.
+Lives in `modules/sim_runtime`: canonical little-endian binary codec into caller buffers
+and pointer-free deterministic FNV-1a 64-bit world hashing in entity slot order.
 """
 
 from std.memory import bitcast
@@ -97,6 +96,7 @@ struct ReplayCheckpoint(Copyable, Movable, TrivialRegisterPassable):
 def replay_fnv64_mix_u8(h: UInt64, b: UInt8) -> UInt64:
     return (h ^ UInt64(b)) * REPLAY_FNV64_PRIME
 
+
 @always_inline
 def replay_fnv64_mix_u32(h_in: UInt64, v: UInt32) -> UInt64:
     var h = replay_fnv64_mix_u8(h_in, UInt8(v & 0xFF))
@@ -104,9 +104,11 @@ def replay_fnv64_mix_u32(h_in: UInt64, v: UInt32) -> UInt64:
     h = replay_fnv64_mix_u8(h, UInt8((v >> 16) & 0xFF))
     return replay_fnv64_mix_u8(h, UInt8((v >> 24) & 0xFF))
 
+
 @always_inline
 def replay_fnv64_mix_u64(h_in: UInt64, v: UInt64) -> UInt64:
     return replay_fnv64_mix_u32(replay_fnv64_mix_u32(h_in, UInt32(v & 0xFFFFFFFF)), UInt32((v >> 32) & 0xFFFFFFFF))
+
 
 @always_inline
 def replay_fnv64_mix_f32(h_in: UInt64, v: Float32) -> UInt64:
@@ -117,6 +119,7 @@ def replay_fnv64_mix_f32(h_in: UInt64, v: Float32) -> UInt64:
     elif (bits & 0x7F800000) == 0x7F800000 and (bits & 0x007FFFFF) != 0:
         bits = 0x7FC00000
     return replay_fnv64_mix_u32(h_in, bits)
+
 
 @always_inline
 def _fnv64_bytes(ptr: Pointer[UInt8, ImmAnyOrigin], byte_len: Int) -> UInt64:
@@ -133,14 +136,17 @@ def _put_u32_le(dst: Pointer[UInt8, MutUntrackedOrigin], off: Int, v: UInt32):
     dst[unsafe_offset=off + 2] = UInt8((v >> 16) & 0xFF)
     dst[unsafe_offset=off + 3] = UInt8((v >> 24) & 0xFF)
 
+
 @always_inline
 def _put_u64_le(dst: Pointer[UInt8, MutUntrackedOrigin], off: Int, v: UInt64):
     _put_u32_le(dst, off, UInt32(v & 0xFFFFFFFF))
     _put_u32_le(dst, off + 4, UInt32((v >> 32) & 0xFFFFFFFF))
 
+
 @always_inline
 def _put_f32_le(dst: Pointer[UInt8, MutUntrackedOrigin], off: Int, v: Float32):
     _put_u32_le(dst, off, bitcast[DType.uint32, 1](v))
+
 
 @always_inline
 def _get_u32_le(src: Pointer[UInt8, ImmAnyOrigin], off: Int) -> UInt32:
@@ -149,9 +155,11 @@ def _get_u32_le(src: Pointer[UInt8, ImmAnyOrigin], off: Int) -> UInt32:
         | (UInt32(src[unsafe_offset=off + 2]) << 16) | (UInt32(src[unsafe_offset=off + 3]) << 24)
     )
 
+
 @always_inline
 def _get_u64_le(src: Pointer[UInt8, ImmAnyOrigin], off: Int) -> UInt64:
     return UInt64(_get_u32_le(src, off)) | (UInt64(_get_u32_le(src, off + 4)) << 32)
+
 
 @always_inline
 def _get_f32_le(src: Pointer[UInt8, ImmAnyOrigin], off: Int) -> Float32:
@@ -166,12 +174,7 @@ def _mix_vec3_cols(h_in: UInt64, slab: UInt64, row: Int, cx: Int, cy: Int, cz: I
 
 
 def ecs_world_state_hash_fnv64(world: EcsWorld) -> UInt64:
-    """Deterministic FNV-1a 64-bit world hash over alive entities and planar simulation state.
-
-    Scans entity slots in ascending index order (1..next_entity_index), hashing alive count,
-    entity handles, component masks, and canonicalized IEEE-754 local/world transforms,
-    velocities, render scale/yaw/meta, and scalar data while ignoring transient pointers.
-    """
+    """Deterministic FNV-1a 64-bit world hash over alive entities and planar simulation state."""
     var h = replay_fnv64_mix_u32(REPLAY_FNV64_OFFSET, world.alive_entity_count)
     guard world.entities_ptr != 0 else:
         return h

@@ -18,6 +18,7 @@ from ecs.world_layout import (
     SLAB_ARENA_BLOCK_BYTES,
 )
 from ecs.world_runtime import ecs_make_schedule
+from scene.gpu_slots import scene_gpu_slot_count, scene_gpu_slots_allocated
 from ui.ui import (
     ICON_CLOSE,
     ICON_PROFILER,
@@ -91,7 +92,7 @@ def capture_subsystem_memory(state: EditorWorldState, frame: FrameState) -> Subs
     var core_bytes: UInt64 = state.ecs.entities_bytes + state.ecs.aux_bytes
     if state.ecs.wave_slots_ptr != 0:
         core_bytes += (UInt64(state.ecs.max_entities) * 4 + 4095) & ~UInt64(4095)
-    if state.ecs.gpu_slot_owners_ptr != 0:
+    if scene_gpu_slots_allocated(state.ecs):
         core_bytes += (UInt64(state.ecs.max_entities) * 8 + 4095) & ~UInt64(4095)
     if state.ecs.wave_plan_ptr != 0:
         core_bytes += state.ecs.wave_plan_bytes
@@ -571,7 +572,7 @@ def _draw_scene_stats(
     var en = 0
     fmt_str(ep, en, 96, "ECS "); fmt_u64(ep, en, 96, UInt64(state.ecs.alive_entity_count)); fmt_str(ep, en, 96, " ent | ")
     fmt_u64(ep, en, 96, UInt64(state.ecs.archetype_count)); fmt_str(ep, en, 96, " arch | ")
-    fmt_u64(ep, en, 96, UInt64(state.ecs.active_gpu_count)); fmt_str(ep, en, 96, " gpu | ep ")
+    fmt_u64(ep, en, 96, UInt64(scene_gpu_slot_count(state.ecs))); fmt_str(ep, en, 96, " gpu | ep ")
     fmt_u64(ep, en, 96, UInt64(state.ecs.change_epoch))
     ui_label_bytes(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(15.0)), Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ep)), en, th.text_primary, f_xs)
     _ = ebuf.unsafe_ptr()

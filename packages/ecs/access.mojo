@@ -9,13 +9,17 @@ from ecs.registry import (
 from ecs.slab import COMP_DISABLED, COMP_PREFAB
 from ecs.archetype import QueryCache
 from ecs.world_core import EcsWorld, ecs_make_query_cache_256
-from ecs.world_storage import ecs_find_component_by_hash
+from ecs.world_storage import ecs_find_component_by_hash, ecs_find_resource_by_hash
 from ecs.planar_meta import schema_hash_of
 
 comptime ACCESS_READ: UInt8 = 1
 comptime ACCESS_MUT: UInt8 = 2
 comptime ACCESS_WITH: UInt8 = 3
 comptime ACCESS_WITHOUT: UInt8 = 4
+comptime ACCESS_CHANGED: UInt8 = 5
+comptime ACCESS_OPT_READ: UInt8 = 6
+comptime ACCESS_READ_RES: UInt8 = 7
+comptime ACCESS_MUT_RES: UInt8 = 8
 
 
 # Built-in core planar component marker types (IDs 0..7) for typed AccessSpec declarations
@@ -84,7 +88,8 @@ def _access_target_hash[T: AnyType]() -> UInt64:
 
 
 trait AccessMarker:
-    """Compile-time component access declaration trait (Read / Mut / With / Without)."""
+    """Compile-time component/resource access declaration trait (Read/Mut/With/Without/Changed/Opt/Res)."""
+    comptime Target: AnyType
     comptime ACCESS_KIND: UInt8
     comptime BUILTIN_CID: Int
     comptime TARGET_HASH: UInt64
@@ -92,6 +97,7 @@ trait AccessMarker:
 
 struct Read[T: AnyType](AccessMarker):
     """Declares shared read-only access to component T."""
+    comptime Target = Self.T
     comptime ACCESS_KIND: UInt8 = ACCESS_READ
     comptime BUILTIN_CID: Int = _builtin_cid_of[Self.T]()
     comptime TARGET_HASH: UInt64 = _access_target_hash[Self.T]()
@@ -99,6 +105,7 @@ struct Read[T: AnyType](AccessMarker):
 
 struct Mut[T: AnyType](AccessMarker):
     """Declares exclusive mutable access to component T."""
+    comptime Target = Self.T
     comptime ACCESS_KIND: UInt8 = ACCESS_MUT
     comptime BUILTIN_CID: Int = _builtin_cid_of[Self.T]()
     comptime TARGET_HASH: UInt64 = _access_target_hash[Self.T]()
@@ -106,6 +113,7 @@ struct Mut[T: AnyType](AccessMarker):
 
 struct With[T: AnyType](AccessMarker):
     """Declares structural presence filter on component T (zero data borrow)."""
+    comptime Target = Self.T
     comptime ACCESS_KIND: UInt8 = ACCESS_WITH
     comptime BUILTIN_CID: Int = _builtin_cid_of[Self.T]()
     comptime TARGET_HASH: UInt64 = _access_target_hash[Self.T]()
@@ -113,16 +121,49 @@ struct With[T: AnyType](AccessMarker):
 
 struct Without[T: AnyType](AccessMarker):
     """Declares structural exclusion filter on component T (zero data borrow)."""
+    comptime Target = Self.T
     comptime ACCESS_KIND: UInt8 = ACCESS_WITHOUT
     comptime BUILTIN_CID: Int = _builtin_cid_of[Self.T]()
     comptime TARGET_HASH: UInt64 = _access_target_hash[Self.T]()
 
 
+struct Changed[T: AnyType](AccessMarker):
+    """Declares change-detection filter on component T (matches only slabs/tiles modified since last read)."""
+    comptime Target = Self.T
+    comptime ACCESS_KIND: UInt8 = ACCESS_CHANGED
+    comptime BUILTIN_CID: Int = _builtin_cid_of[Self.T]()
+    comptime TARGET_HASH: UInt64 = _access_target_hash[Self.T]()
+
+
+struct Opt[T: AnyType](AccessMarker):
+    """Declares optional shared read-only access to component T (does not restrict archetype match)."""
+    comptime Target = Self.T
+    comptime ACCESS_KIND: UInt8 = ACCESS_OPT_READ
+    comptime BUILTIN_CID: Int = _builtin_cid_of[Self.T]()
+    comptime TARGET_HASH: UInt64 = _access_target_hash[Self.T]()
+
+
+struct ReadRes[R: AnyType](AccessMarker):
+    """Declares shared read-only access to world singleton resource R for schedule DAG waves."""
+    comptime Target = Self.R
+    comptime ACCESS_KIND: UInt8 = ACCESS_READ_RES
+    comptime BUILTIN_CID: Int = -1
+    comptime TARGET_HASH: UInt64 = schema_hash_of[Self.R]()
+
+
+struct MutRes[R: AnyType](AccessMarker):
+    """Declares exclusive mutable access to world singleton resource R for schedule DAG waves."""
+    comptime Target = Self.R
+    comptime ACCESS_KIND: UInt8 = ACCESS_MUT_RES
+    comptime BUILTIN_CID: Int = -1
+    comptime TARGET_HASH: UInt64 = schema_hash_of[Self.R]()
+
+
 def access_is_disjoint[*Ts: AccessMarker]() -> Bool:
     """
     Compile-time aliasing check over an AccessSpec parameter pack:
-    returns False if any component T appears twice as Mut[T], or as both Mut[T] and Read[T].
-    Also rejects contradictory With[T] + Without[T] on the same component T.
+    returns False if any component appears twice as Mut[T], as both Mut[T] and Read[T]/Opt[T],
+    as conflicting MutRes[R]/ReadRes[R], or as contradictory With/Changed/Read/Mut + Without[T].
     """
     comptime n = len(Ts)
     comptime for i in range(n):
@@ -132,13 +173,25 @@ def access_is_disjoint[*Ts: AccessMarker]() -> Bool:
             comptime for j in range(n):
                 comptime if i != j:
                     comptime kj = Ts[j].ACCESS_KIND
-                    comptime if (kj == ACCESS_MUT or kj == ACCESS_READ) and Ts[j].TARGET_HASH == hi:
+                    comptime if (
+                        (kj == ACCESS_MUT or kj == ACCESS_READ or kj == ACCESS_OPT_READ)
+                        and Ts[j].TARGET_HASH == hi
+                    ):
+                        return False
+        comptime if ki == ACCESS_MUT_RES:
+            comptime for j in range(n):
+                comptime if i != j:
+                    comptime kj = Ts[j].ACCESS_KIND
+                    comptime if (kj == ACCESS_MUT_RES or kj == ACCESS_READ_RES) and Ts[j].TARGET_HASH == hi:
                         return False
         comptime if ki == ACCESS_WITHOUT:
             comptime for j in range(n):
                 comptime if i != j:
                     comptime kj = Ts[j].ACCESS_KIND
-                    comptime if (kj == ACCESS_READ or kj == ACCESS_MUT or kj == ACCESS_WITH) and Ts[j].TARGET_HASH == hi:
+                    comptime if (
+                        (kj == ACCESS_READ or kj == ACCESS_MUT or kj == ACCESS_WITH or kj == ACCESS_CHANGED)
+                        and Ts[j].TARGET_HASH == hi
+                    ):
                         return False
     return True
 
@@ -176,19 +229,31 @@ def ecs_schedule_add_typed[*Ts: AccessMarker](
     assert_disjoint_access[*Ts]()
     var r_mask = CompMask256.zero()
     var w_mask = CompMask256.zero()
+    var eff_r_res = read_res
+    var eff_w_res = write_res
     comptime n = len(Ts)
     comptime for i in range(n):
         comptime k = Ts[i].ACCESS_KIND
-        comptime if k == ACCESS_READ or k == ACCESS_MUT:
+        comptime if k == ACCESS_READ or k == ACCESS_MUT or k == ACCESS_OPT_READ:
             var cid = _resolve_marker_cid[Ts[i]](world)
             if cid < 0:
-                return -1
-            comptime if k == ACCESS_READ:
-                r_mask = r_mask.with_bit(cid)
+                comptime if k != ACCESS_OPT_READ:
+                    return -1
             else:
-                w_mask = w_mask.with_bit(cid)
+                comptime if k == ACCESS_MUT:
+                    w_mask = w_mask.with_bit(cid)
+                else:
+                    r_mask = r_mask.with_bit(cid)
+        elif k == ACCESS_READ_RES or k == ACCESS_MUT_RES:
+            var rid = ecs_find_resource_by_hash(world, Ts[i].TARGET_HASH)
+            if rid >= 0:
+                var rbit = UInt64(1) << UInt64(rid & 63)
+                comptime if k == ACCESS_MUT_RES:
+                    eff_w_res |= rbit
+                else:
+                    eff_r_res |= rbit
     return schedule_add_system_256(
-        sched, fn_addr, ctx_addr, r_mask, w_mask, read_res, write_res, exclusive, flush_after
+        sched, fn_addr, ctx_addr, r_mask, w_mask, eff_r_res, eff_w_res, exclusive, flush_after
     )
 
 
@@ -197,7 +262,7 @@ def ecs_make_query_typed[*Ts: AccessMarker](
     slot: Int,
 ) -> QueryCache:
     """
-    Builds a 256-bit cached QueryCache directly from typed Read/Mut/With/Without AccessSpec markers.
+    Builds a 256-bit cached QueryCache directly from typed Read/Mut/With/Without/Changed/Opt markers.
     Enforces assert_disjoint_access[*Ts]() at comptime; excludes COMP_DISABLED | COMP_PREFAB unless requested.
     """
     assert_disjoint_access[*Ts]()
@@ -206,17 +271,18 @@ def ecs_make_query_typed[*Ts: AccessMarker](
     comptime n = len(Ts)
     comptime for i in range(n):
         comptime k = Ts[i].ACCESS_KIND
-        var cid = _resolve_marker_cid[Ts[i]](world)
-        if cid >= 0:
-            comptime if k == ACCESS_WITHOUT:
-                exc = exc.with_bit(cid)
+        comptime if k == ACCESS_READ or k == ACCESS_MUT or k == ACCESS_WITH or k == ACCESS_WITHOUT or k == ACCESS_CHANGED:
+            var cid = _resolve_marker_cid[Ts[i]](world)
+            if cid >= 0:
+                comptime if k == ACCESS_WITHOUT:
+                    exc = exc.with_bit(cid)
+                else:
+                    inc = inc.with_bit(cid)
+                    if cid == 5 or cid == 6:
+                        exc = exc.without_bit(cid)
             else:
-                inc = inc.with_bit(cid)
-                if cid == 5 or cid == 6:
-                    exc = exc.without_bit(cid)
-        else:
-            comptime if k != ACCESS_WITHOUT:
-                # Unregistered required component: force an unsatisfiable (inc & exc) match.
-                inc.w0 |= 1
-                exc.w0 |= 1
+                comptime if k != ACCESS_WITHOUT:
+                    # Unregistered required component: force an unsatisfiable (inc & exc) match.
+                    inc.w0 |= 1
+                    exc.w0 |= 1
     return ecs_make_query_cache_256(world, slot, inc, exc)

@@ -3,13 +3,13 @@
 from std.utils import StaticTuple
 from abi.host import GpuTelemetry, MESH_POOL_BUILTIN
 from ecs.archetype import entity_index, make_entity_id
-from ecs.scene_refs import ecs_get_authored_mesh
 from ecs.slab import (
     COL_PACKED_META, COL_SCALE_Y, DIRTY_CH_XFORM, DIRTY_CH_RENDER, DIRTY_CH_EDITOR,
     slab_col_f32, slab_col_u32, slab_header, slab_has_col, slab_mark_row_epoch, unpack_mesh_asset_id,
 )
 from ecs.world import EcsWorld, ecs_get_telemetry, ecs_is_alive
 from scene.scene_components import PRIM_CUBE, PRIM_SPHERE, PRIM_TORUS, PRIM_PLANE
+from scene.scene_refs import ecs_get_authored_mesh
 
 
 struct MeshSources(Copyable, Movable):

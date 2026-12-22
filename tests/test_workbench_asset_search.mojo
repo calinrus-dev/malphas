@@ -5,7 +5,8 @@ from abi.host import (
     EVENT_KEY, EVENT_POINTER_BTN, EVENT_TEXT_CHAR, KEY_BACKSPACE, KEY_ENTER, HostIoTable, MOUSE_LEFT, MOUSE_RELEASE_BIT,
     VK_CAP_REBAR, FrameState, InputEvent, VkCaps,
 )
-from ecs.world import PREFAB_EMERALD, ecs_get_telemetry, ecs_set_local_pos
+from ecs.world import ecs_get_telemetry, ecs_set_local_pos
+from scene.scene_prefabs import PREFAB_EMERALD
 from test_core import _make_empty_frame, _mock_read_file, _mock_write_file, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from ui.ui import UIPrimitive
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world

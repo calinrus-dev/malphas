@@ -26,7 +26,7 @@ def main() -> None:
         if (stage / "ready").read_text().splitlines()[0] != "2 0":
             raise AssertionError("Build did not publish the edited module")
         gameplay.write_text(code)
-        subprocess.run(["mojo", "run", "-I", "packages", "-I", str(project),
+        subprocess.run(["mojo", "run", "-I", "packages", "-I", "modules", "-I", str(project),
                         "tests/test_project_systems.mojo", str(stage / "systems-1.so"),
                         str(stage / "systems-2.so")], cwd=ROOT, check=True)
 

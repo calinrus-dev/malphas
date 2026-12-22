@@ -1,5 +1,5 @@
 from ecs.archetype import INVALID_ENTITY, entity_index
-from ecs.scene_refs import ROLE_MOVE, ROLE_SPIN, ecs_get_authored_mesh, ecs_has_role_binding, ecs_resolve_role
+from scene.scene_refs import ROLE_MOVE, ROLE_SPIN, ecs_get_authored_mesh, ecs_has_role_binding, ecs_resolve_role
 from ecs.slab import (
     COL_PACKED_META, COL_YAW, COMP_DISABLED, COMP_PREFAB, COMP_RENDER,
     DIRTY_CH_EDITOR, DIRTY_CH_RENDER, DIRTY_CH_XFORM, slab_col_f32, slab_col_u32,

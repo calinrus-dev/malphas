@@ -6,14 +6,52 @@ import io
 import itertools
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT))
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
 from bench import ecs_protocol as protocol, run_all as suite
+from check_hygiene import strip_mojo_comments_and_strings
+
+BENCH_SMOKE_UNSAFE_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("untracked/any origin", re.compile(r"\b(?:Mut|Imm|Immut)(?:Untracked|Any)Origin\b")),
+    ("raw pointer escape", re.compile(r"\b(?:UnsafePointer|unsafe_from_address|unsafe_offset|unsafe_load|unsafe_store|unsafe_bitcast|unsafe_ptr)\b")),
+)
+BENCH_SMOKE_SHORTCUT_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("built-in COMP_* shortcut", re.compile(r"\bCOMP_(?:TRANSFORM|VELOCITY|WORLD|RENDER|HIERARCHY|DATA|PREFAB|DISABLED)\b")),
+    ("built-in COL_* shortcut", re.compile(r"\bCOL_(?:LOCAL|VEL|WORLD|SCALE|YAW|PACKED_META|GPU_SLOT|DATA)[A-Z0-9_]*\b")),
+    ("built-in tag_bit shortcut", re.compile(r"\btag_bit\b")),
+    ("internal slab bypass", re.compile(r"\b(?:slab_(?:header|col_|mark_|ptrs_ptr)[A-Za-z0-9_]*|pop_next_dirty_tile|dirty_pos|clear_sim)\b")),
+    ("internal ecs_* shortcut", re.compile(
+        r"\becs_(?:spawn_batch_pos_vel|spawn_batch_from_buffers|spawn_archetype|"
+        r"get_local_x_fast|get_pos_checked|set_local_pos|propagate_waves|"
+        r"arch_planar_view|arch_cold_view|world_init|world_destroy)\b"
+    )),
+    ("hardcoded engine benchmark kernel", re.compile(
+        r"\b(?:query_(?:integrate_pos_vel_simd|frag_data_scale|heavy_transform_simd|"
+        r"changed_since_epoch|refresh_cache)|system_integrate_velocity_parallel|"
+        r"renderer\.planner|rhi_pack_dirty_xform_packets)\b"
+    )),
+)
+
+
+def find_benchmark_smoke_violations(text: str, *, allow_abi_unsafe: bool = False) -> list[str]:
+    """Scan comment/string-stripped Mojo benchmark source for unsafe escapes or ECS shortcuts."""
+    rules = BENCH_SMOKE_SHORTCUT_RULES if allow_abi_unsafe else (*BENCH_SMOKE_UNSAFE_RULES, *BENCH_SMOKE_SHORTCUT_RULES)
+    cleaned = strip_mojo_comments_and_strings(text)
+    hits: list[str] = []
+    for lineno, line in enumerate(cleaned.splitlines(), start=1):
+        for label, pattern in rules:
+            match = pattern.search(line)
+            if match:
+                hits.append(f"L{lineno}: {label} ({match.group(0)})")
+    return hits
 
 
 class BenchmarkProtocolTests(unittest.TestCase):
@@ -151,8 +189,42 @@ class BenchmarkProtocolTests(unittest.TestCase):
             names = {"malphas": "bench_malphas", "flecs": "bench_flecs", "bevy": "bevy_ecs_bench"}
             self.assertEqual(calls, [names[e] for order in data["config"]["round_orders"] for e in order])
             self.assertEqual(data["benchmarks"][0]["paired_wins"], {"flecs": 0, "bevy": 18})
+            self.assertNotIn("schema_version", data)
             self.assertIn("0/18 | 18/18", report.read_text())
             self.assertIn("no verified CPU pinning", report.read_text())
+
+    def test_malphas_benchmarks_have_zero_smoke_shortcuts(self):
+        # Verify detector catches real escapes/shortcuts and ignores comments/strings.
+        self.assertEqual(
+            find_benchmark_smoke_violations('# MutUntrackedOrigin COMP_TRANSFORM\nvar s = "query_integrate_pos_vel_simd"\n'),
+            [],
+        )
+        for bad_snippet in (
+            "var p = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=0)",
+            "var m = COMP_TRANSFORM | COMP_VELOCITY",
+            "query_integrate_pos_vel_simd(qc, w)",
+            "from renderer.planner import rhi_pack_dirty_xform_packets",
+        ):
+            self.assertTrue(find_benchmark_smoke_violations(bad_snippet), msg=bad_snippet)
+
+        malphas_dir = REPO_ROOT / "bench" / "malphas"
+        kernel_files = sorted(p for p in malphas_dir.glob("*.mojo") if p.name != "bench_abi.mojo")
+        self.assertTrue(kernel_files, "Expected bench/malphas/bench_malphas_lib.mojo")
+        for path in kernel_files:
+            hits = find_benchmark_smoke_violations(path.read_text(encoding="utf-8"))
+            self.assertEqual(hits, [], f"Anti-smoke violation(s) in {path.name}: {hits[:10]}")
+
+        abi_path = malphas_dir / "bench_abi.mojo"
+        if abi_path.is_file():
+            abi_text = abi_path.read_text(encoding="utf-8")
+            self.assertLessEqual(len(abi_text.splitlines()), 220, "bench_abi.mojo must stay a thin C-ABI shim")
+            cleaned_abi = strip_mojo_comments_and_strings(abi_text)
+            self.assertNotIn("@export", cleaned_abi, "bench_abi.mojo must not define @export benchmarks")
+            self.assertEqual(
+                find_benchmark_smoke_violations(abi_text, allow_abi_unsafe=True),
+                [],
+                "bench_abi.mojo must not import built-in ECS or renderer shortcuts",
+            )
 
 
 if __name__ == "__main__":

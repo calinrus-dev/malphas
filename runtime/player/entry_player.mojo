@@ -16,9 +16,12 @@ from input import (
 from math.vec import TileF32, Vec3f
 from ecs.query import sincos_tile
 from ecs.world import (
-    ECS_WORLD_SCHEMA_HASH, EcsWorld, ecs_populate_default_scene,
-    ecs_world_destroy, ecs_world_init, verify_ecs_layouts,
+    ECS_WORLD_SCHEMA_HASH, EcsWorld,
+    ecs_world_destroy, verify_ecs_layouts,
 )
+from scene.scene_prefabs import scene_populate_default_scene
+from scene.scene_runtime import scene_world_init
+from scene.scene_state import scene_set_sim_running, scene_sim_running, scene_state_get, scene_state_set
 from audio import (
     MalphasAudioWorld, audio_reset_playback, audio_tick_host,
     audio_world_destroy, audio_world_init, verify_audio_layouts,
@@ -132,7 +135,7 @@ def _try_boot_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrack
             wp.contact_scratch_ptr = UInt64(Int(smem.value()))
             wp.contact_scratch_cap = PLAYER_CONTACT_SCRATCH_BYTES
     _ = sim_build_physics(wp.physics, wp.ecs, h[].alloc_pages_fn, h[].free_pages_fn)
-    wp.ecs.sim_running = 1
+    scene_set_sim_running(wp.ecs, 1)
     wp.project_mode = 1
     return True
 
@@ -145,16 +148,18 @@ def _register_player_schema(host: Pointer[HostTable, MutUntrackedOrigin]) -> Int
 
 
 def _pan_player_camera(mut ecs: EcsWorld, dx: Float32, dy: Float32):
-    var sc = sincos_tile(TileF32(ecs.cam_pitch, ecs.cam_yaw, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
+    var st = scene_state_get(ecs)
+    var sc = sincos_tile(TileF32(st.cam_pitch, st.cam_yaw, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
     var sp = sc[0][0]; var cp = sc[1][0]; var sy = sc[0][1]; var cy = sc[1][1]
     var fx = -(cp * sy); var fy = -sp; var fz = -(cp * cy)
     var sx = -fz; var sz = fx
     var inv_sl = Float32(1.0) / sqrt(max(sx * sx + sz * sz, Float32(1e-12)))
     sx *= inv_sl; sz *= inv_sl
-    var scale = max(ecs.cam_dist, Float32(1.0)) * Float32(0.0022)
-    ecs.cam_target_x += (-dx * sx + dy * (-(sz * fy))) * scale
-    ecs.cam_target_y += (dy * (sz * fx - sx * fz)) * scale
-    ecs.cam_target_z += (-dx * sz + dy * (sx * fy)) * scale
+    var scale = max(st.cam_dist, Float32(1.0)) * Float32(0.0022)
+    st.cam_target_x += (-dx * sx + dy * (-(sz * fy))) * scale
+    st.cam_target_y += (dy * (sz * fx - sx * fz)) * scale
+    st.cam_target_z += (-dx * sz + dy * (sx * fy)) * scale
+    scene_state_set(ecs, st)
 
 
 @export("malphas_init")
@@ -183,11 +188,11 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
         return -3
 
     var ecs = EcsWorld.empty()
-    if ecs_world_init(ecs, h[].alloc_pages_fn, 1, 4096, h[].free_pages_fn) != 0:
+    if scene_world_init(ecs, h[].alloc_pages_fn, 1, 4096, h[].free_pages_fn) != 0:
         h[].free_pages_fn(mem.value(), PLAYER_PAGE_BYTES)
         return -4
 
-    _ = ecs_populate_default_scene(ecs, h[].alloc_pages_fn, h[].free_pages_fn, 8)
+    _ = scene_populate_default_scene(ecs, h[].alloc_pages_fn, h[].free_pages_fn, 8)
     var sc_cids = rhi_register_scene_components(ecs, h[].alloc_pages_fn, h[].free_pages_fn)
     rhi_seed_sanctum_lighting(ecs, sc_cids, h[].alloc_pages_fn, h[].free_pages_fn)
     var world_ptr = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(mem.value()))
@@ -233,7 +238,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     wp[].input_map.evaluate(dt)
 
     if wp[].input_map.action_just_pressed(ACT_TOGGLE_SIM):
-        wp[].ecs.sim_running = 0 if wp[].ecs.sim_running != 0 else 1
+        scene_set_sim_running(wp[].ecs, UInt32(0) if scene_sim_running(wp[].ecs) != 0 else UInt32(1))
     if wp[].input_map.action_just_pressed(ACT_TOGGLE_SIRIUS):
         fp[].sirius_guiding_enabled = 0 if fp[].sirius_guiding_enabled != 0 else 1
     if wp[].input_map.action_just_pressed(ACT_TOGGLE_GUIDES):
@@ -256,7 +261,8 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
             var raw_p = Pointer[RawInputEvent, ImmAnyOrigin](unsafe_from_address=Int(fp[].input_events_ptr))
             wp[].play_keys.ingest_events(raw_p, min(Int(fp[].input_count), 64))
         wp[].play_keys.evaluate(dt)
-        if not restarted and wp[].ecs.sim_running != 0 and dt > 0.0:
+        var cur_running = scene_sim_running(wp[].ecs)
+        if not restarted and cur_running != 0 and dt > 0.0:
             wp[].last_collision_triggers = sim_step_physics_with_audio(
                 wp[].ecs, wp[].physics, wp[].audio,
                 wp[].contact_scratch_ptr, wp[].contact_scratch_cap, dt, False, True,
@@ -267,7 +273,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
                 _ = sim_tick_project_systems(wp[].ecs, wp[].play_keys, dt, svc.tick)
             sim_mark_synced_positions(wp[].ecs, wp[].physics)
         var audio_active = (
-            (not restarted and wp[].ecs.sim_running != 0)
+            (not restarted and cur_running != 0)
             or wp[].audio.active_voice_count > 0
             or wp[].audio.modal_rem_frames[0] > 0
             or wp[].audio.modal_rem_frames[1] > 0
@@ -275,48 +281,55 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
             or wp[].audio.modal_rem_frames[3] > 0
         )
         if audio_active or wp[].audio.stream_opened != 0:
-            var lpos = Vec3f(wp[].ecs.cam_target_x, wp[].ecs.cam_target_y, wp[].ecs.cam_target_z)
+            var cam_st = scene_state_get(wp[].ecs)
+            var lpos = Vec3f(cam_st.cam_target_x, cam_st.cam_target_y, cam_st.cam_target_z)
             _ = audio_tick_host(
-                wp[].audio, fp[], lpos, wp[].ecs.cam_yaw, wp[].ecs.cam_pitch,
-                paused=restarted or wp[].ecs.sim_running == 0 or not audio_active,
+                wp[].audio, fp[], lpos, cam_st.cam_yaw, cam_st.cam_pitch,
+                paused=restarted or cam_st.sim_running == 0 or not audio_active,
             )
     else:
         var zoom = wp[].input_map.axis(AXIS_ZOOM)
         if abs(zoom) > 1e-4:
-            wp[].ecs.cam_dist = min(max(wp[].ecs.cam_dist - zoom * Float32(0.55), Float32(2.0)), Float32(24.0))
+            var zst = scene_state_get(wp[].ecs)
+            zst.cam_dist = min(max(zst.cam_dist - zoom * Float32(0.55), Float32(2.0)), Float32(24.0))
+            scene_state_set(wp[].ecs, zst)
 
         var dx = wp[].input_map.axis(AXIS_LOOK_X)
         var dy = wp[].input_map.axis(AXIS_LOOK_Y)
         if wp[].input_map.action_down(ACT_PAN) and (abs(dx) > 0.0 or abs(dy) > 0.0):
             _pan_player_camera(wp[].ecs, dx, dy)
         elif wp[].input_map.action_down(ACT_ORBIT) and (abs(dx) > 0.0 or abs(dy) > 0.0):
-            wp[].ecs.cam_yaw -= dx * Float32(0.008)
-            wp[].ecs.cam_pitch = min(max(wp[].ecs.cam_pitch + dy * Float32(0.006), Float32(-1.2)), Float32(1.35))
+            var ost = scene_state_get(wp[].ecs)
+            ost.cam_yaw -= dx * Float32(0.008)
+            ost.cam_pitch = min(max(ost.cam_pitch + dy * Float32(0.006), Float32(-1.2)), Float32(1.35))
+            scene_state_set(wp[].ecs, ost)
 
         var move = wp[].input_map.axis_2d(AXIS_MOVE_X, AXIS_MOVE_Z, True)
         var up_down = wp[].input_map.axis(AXIS_MOVE_Y)
         moving = abs(move[0]) > 1e-4 or abs(move[1]) > 1e-4 or abs(up_down) > 1e-4
         if moving:
-            var sc = sincos_tile(TileF32(wp[].ecs.cam_yaw, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
+            var mst = scene_state_get(wp[].ecs)
+            var sc = sincos_tile(TileF32(mst.cam_yaw, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
             var sy = sc[0][0]; var cy = sc[1][0]
             var speed = Float32(4.0) * dt
-            wp[].ecs.cam_target_x += (move[0] * cy - move[1] * sy) * speed
-            wp[].ecs.cam_target_z += (-move[0] * sy - move[1] * cy) * speed
-            wp[].ecs.cam_target_y += up_down * speed
+            mst.cam_target_x += (move[0] * cy - move[1] * sy) * speed
+            mst.cam_target_z += (-move[0] * sy - move[1] * cy) * speed
+            mst.cam_target_y += up_down * speed
+            scene_state_set(wp[].ecs, mst)
 
     var fb_w = fp[].fb_width
     var fb_h = fp[].fb_height
     fp[].vp_x = 0; fp[].vp_y = 0; fp[].vp_w = fb_w; fp[].vp_h = fb_h
     var cam_w = Float32(fb_w) if fb_w > 0 else Float32(1.0)
     var cam_h = Float32(fb_h) if fb_h > 0 else Float32(1.0)
-    var saved_sim = wp[].ecs.sim_running
+    var saved_sim = scene_sim_running(wp[].ecs)
     if restarted:
-        wp[].ecs.sim_running = 0
+        scene_set_sim_running(wp[].ecs, 0)
     rhi_step_and_sync(
         wp[].ecs, fp[], cam_w, cam_h, h[].dispatch_jobs_fn, True, animate_demo=wp[].project_mode == 0,
     )
     if restarted:
-        wp[].ecs.sim_running = saved_sim
+        scene_set_sim_running(wp[].ecs, saved_sim)
     rhi_sync_frame_inputs(wp[].ecs, fp[])
     _ = skin_runtime_sync(wp[].skin, fp[], h[].alloc_pages_fn, h[].free_pages_fn)
     _ = skin_runtime_sync_ecs(wp[].ecs, wp[].skin)
@@ -331,7 +344,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     fp[].selected_entity_id = 0
     fp[].cursor_shape = CURSOR_DEFAULT
     var is_idle = (
-        wp[].ecs.sim_running == 0 and fp[].dirty_packet_count == 0 and skin_animated == 0
+        scene_sim_running(wp[].ecs) == 0 and fp[].dirty_packet_count == 0 and skin_animated == 0
         and not moving and fp[].input_count == 0 and fp[].pick_drain_frames == 0 and fp[].frame_index > 1
     )
     fp[].request_idle_wait = 1 if is_idle else 0

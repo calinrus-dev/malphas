@@ -86,7 +86,7 @@ class HygieneMetrics(unittest.TestCase):
         self.assertIn("PASS HYGIENE GATE", result.stdout)
 
         payload = json.loads(metrics_path.read_text(encoding="utf-8"))
-        self.assertEqual(payload["schema"], 1)
+        self.assertNotIn("schema", payload)
         self.assertEqual(
             [m["module"] for m in payload["modules"]],
             ["packages/math", "modules/scene", "runtime/abi", "pal", "shaders"],
@@ -133,6 +133,119 @@ class HygieneMetrics(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("0.0%", result.stdout)
+
+    def test_nomenclature_rejects_slop_and_opaque_symbols(self):
+        self.write(
+            "docs/notes.md",
+            "\n".join([
+                "2-phase Hi-Z culling and cs_cull_phase1 stay valid.",
+                "Tracking " + "pha" + "se 1 milestone.",
+                "Using " + "sche" + "ma v2 format.",
+                "Marked " + "pro" + "be-certified.",
+            ]) + "\n",
+        )
+        self.write(
+            "packages/math/bad.mojo",
+            "\n".join([
+                "# Allowed comment mentioning helpers and manager.",
+                "def utilization_pct() -> Int:",
+                "    return 1",
+                "struct Entity" + "Helper:",
+                "    pass",
+                "def ecs_" + "util():",
+                "    pass",
+            ]) + "\n",
+        )
+        _, failures = check_hygiene.check_clean_nomenclature(self.root)
+        joined = "\n".join(failures)
+        self.assertEqual(len(failures), 5, joined)
+        self.assertIn("devlog milestone label", joined)
+        self.assertIn("internal version label", joined)
+        self.assertIn("marketing buzzword", joined)
+        self.assertIn("Entity" + "Helper", joined)
+        self.assertIn("ecs_" + "util", joined)
+
+    def test_examples_reject_unsafe_escapes(self):
+        self.write(
+            "examples/demo/main.mojo",
+            "\n".join([
+                "# Comment mentioning " + "MutUntracked" + "Origin is ignored.",
+                "def f(p: Pointer[Int, " + "MutUntracked" + "Origin]):",
+                "    var q = Pointer[Int, MutAnyOrigin](" + "unsafe_from_" + "address=1)",
+            ]) + "\n",
+        )
+        checked, failures = check_hygiene.check_safe_user_boundaries(self.root)
+        self.assertEqual(checked, 1)
+        self.assertEqual(len(failures), 2, "\n".join(failures))
+
+    def test_public_ecs_api_and_purity_guards(self):
+        self.write(
+            "packages/ecs/api.mojo",
+            "\n".join([
+                "def ok_body(x: Int) -> Int:",
+                "    var p = Pointer[Int, " + "MutUntracked" + "Origin](unsafe_from_address=1)",
+                "    return x",
+                "def bad_sig(",
+                "    p: Pointer[Int, " + "MutUntracked" + "Origin],",
+                ") -> Int:",
+                "    return 0",
+                "def ok_inline(x: Int) -> Int: return Int(Pointer[Int, " + "MutUntracked" + "Origin](unsafe_from_address=1))",
+            ]) + "\n",
+        )
+        self.write(
+            "packages/ecs/world_core.mojo",
+            "\n".join([
+                "# Comment mentioning " + "cam_" + "yaw is ignored.",
+                "var " + "cam_" + "yaw: Float32 = 0.0",
+                "comptime X = " + "PREFAB_" + "MONOLITH",
+                "var y = " + "synced_" + "entities_ptr",
+            ]) + "\n",
+        )
+        self.write(
+            "tests/test_ecs_api.mojo",
+            "\n".join([
+                "comptime _P = OpaquePointer[" + "MutUntracked" + "Origin]",
+                "def t():",
+                "    var a = p[" + "unsafe_" + "offset=0]",
+                "    var b = p." + "unsafe_" + "load(0)",
+                "    p." + "unsafe_" + "store(0, b)",
+                "    var q = Pointer[Int, MutAnyOrigin](" + "unsafe_from_" + "address=1)",
+            ]) + "\n",
+        )
+        checked, failures = check_hygiene.check_safe_user_boundaries(self.root)
+        joined = "\n".join(failures)
+        self.assertEqual(checked, 4)
+        self.assertEqual(len(failures), 9, joined)
+        self.assertIn("packages/ecs/api.mojo:5: public ECS API violation", joined)
+        self.assertIn("tests/test_ecs_api.mojo:1: safe API test violation", joined)
+        self.assertIn("tests/test_ecs_api.mojo:3: safe API test violation", joined)
+        self.assertIn("tests/test_ecs_api.mojo:4: safe API test violation", joined)
+        self.assertIn("tests/test_ecs_api.mojo:5: safe API test violation", joined)
+        self.assertIn("tests/test_ecs_api.mojo:6: safe API test violation", joined)
+        self.assertIn("pure ECS violation (engine/demo identifier '" + "cam_" + "yaw')", joined)
+        self.assertIn("pure ECS violation (engine/demo identifier '" + "PREFAB_" + "MONOLITH')", joined)
+        self.assertIn("pure ECS violation (engine/demo identifier '" + "synced_" + "entities_ptr')", joined)
+
+    def test_bench_malphas_anti_smoke_guard(self):
+        self.write(
+            "bench/malphas/bench_malphas_lib.mojo",
+            "\n".join([
+                "# Comment with " + "MutUntracked" + "Origin and COMP_TRANSFORM is ignored.",
+                "var p = Pointer[Int, " + "MutUntracked" + "Origin](" + "unsafe_from_" + "address=1)",
+                "var m = COMP_TRANSFORM",
+                "var c = COL_LOCAL_X",
+                "var h = slab_header(0)",
+            ]) + "\n",
+        )
+        checked, failures = check_hygiene.check_safe_user_boundaries(self.root)
+        joined = "\n".join(failures)
+        self.assertEqual(checked, 1)
+        self.assertEqual(len(failures), 5, joined)
+        self.assertIn("untracked/any origin", joined)
+        self.assertIn("raw pointer escape", joined)
+        self.assertIn("built-in COMP_* shortcut", joined)
+        self.assertIn("built-in COL_* shortcut", joined)
+        self.assertIn("internal slab bypass", joined)
 
 
 if __name__ == "__main__":

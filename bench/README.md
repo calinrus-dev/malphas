@@ -43,7 +43,7 @@ The first build may need network access. Outputs go to `bench/build/`.
 
 | Implementation | Build and inputs |
 | --- | --- |
-| [Malphas](malphas/bench_malphas_lib.mojo) | Mojo on PATH or through Pixi. The runner builds a shared library and a [C11 driver](malphas/bench_malphas_driver.c) with GCC. |
+| [Malphas](malphas/bench_malphas_lib.mojo) | Mojo on PATH or through Pixi. The runner builds a shared library (`-I packages -I bench/malphas`, with zero `modules/` or `runtime/` imports) from the safe public `ecs` API, a thin [C-ABI shim](malphas/bench_abi.mojo), and a [C11 driver](malphas/bench_malphas_driver.c) with GCC. |
 | [Flecs](flecs/bench_flecs.c) | GCC, GNU ld.bfd and LTO. The runner checks SHA-256 for the Flecs 4.2.0 amalgamation and recompiles its object. Seed missing `flecs.c` and `flecs.h` from `FLECS_CACHE_DIR` or let it fetch them into `bench/.cache/flecs/`. |
 | [Bevy ECS](bevy/src/main.rs) | Rust with edition 2024 support and Cargo. The [release profile](bevy/Cargo.toml) uses thin LTO and one codegen unit. Cargo builds with [the lockfile](bevy/Cargo.lock), `--release --locked` and a native CPU target. |
 
@@ -128,11 +128,19 @@ rounds and engines with relative tolerance `1e-5` and absolute tolerance
 | 22 | 81,152 overlaps, ID sum 2,020,520,488 and sum of per-query XORs 1,235,953,792. The checksum must equal their sum. |
 | 24 | 2,100 packets and 168,000 bytes per frame. The checksum samples three transform fields in the final two buffers. |
 
+All 22 shared CPU workloads in [bench_malphas_lib.mojo](malphas/bench_malphas_lib.mojo)
+use ordinary user-defined structs (`Pos`, `Vel`, `WorldPos`, `DataVal`,
+`Blob4..64`, `SparseTagData`, `RenderTransform`, `GpuRenderMeta`, etc.) through
+the safe public Mojo 1.3 `World`/`Query` API with automatic per-component
+change detection, zero `unsafe_*`/`MutUntrackedOrigin`, zero built-in `COMP_*`
+shortcuts, and zero `modules/renderer` imports — enforced by
+`tests/test_ecs_bench.py`.
+
 Interpret cases 01, 02 and 18 with their allocation and registration paths
 in mind. In case 02 Bevy allocates an ID vector in the timed interval,
 Malphas reuses a buffer and Flecs returns an internal pointer. Cases 06
-and 17 time two readers after the writes. Detection operates on Bevy
-entities, eight-row Malphas tiles or Flecs tables.
+and 17 time two non-destructive readers after the writes. Detection operates
+on Bevy entities, eight-row Malphas per-component tiles or Flecs tables.
 
 ## Vulkan frame measurements
 

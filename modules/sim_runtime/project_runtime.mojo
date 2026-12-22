@@ -6,19 +6,18 @@ from std.sys import size_of
 from std.utils import StaticTuple
 from abi.host import AllocPagesFn, FreePagesFn, GpuTelemetry, HostIoTable, RESOURCE_HOST_SWARM_HASH
 from audio import AUDIO_MAT_METAL, AUDIO_MAT_STONE, MalphasAudioWorld, audio_reset_playback, audio_trigger_modal_impact
-from ecs.archetype import ENTITY_FLAG_POSITION_SYNCED, INVALID_ENTITY, entity_index, make_entity_id
-from ecs.scene_refs import ecs_ensure_authored_mesh_cid, ecs_ensure_role_bindings_cid
+from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
 from ecs.slab import (
     COL_LOCAL_X, COL_PACKED_META, COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z,
     COL_VEL_X, COL_VEL_Y, COL_VEL_Z, COL_WORLD_X, COL_WORLD_Y, COL_WORLD_Z,
     COMP_DISABLED, COMP_PREFAB, COMP_RENDER, COMP_VELOCITY,
-    SLAB_FLAG_HAS_SYNCED_ENTS,
     slab_col_f32, slab_col_u32, slab_has_col, slab_header, unpack_material_id,
 )
+from ecs.world_mutate import ecs_mark_position_synced
 from ecs.world import (
     EcsWorld, ecs_get_telemetry, ecs_is_alive, ecs_mark_all_sim_dirty,
     ecs_propagate_waves, ecs_query_relation_targets, ecs_register_resource,
-    ecs_set_local_pos, ecs_set_resource, ecs_world_destroy, ecs_world_init,
+    ecs_set_local_pos, ecs_set_resource, ecs_world_destroy,
     ecs_world_snapshot_load,
 )
 from input import InputActionMap
@@ -28,6 +27,9 @@ from physics import (
     BodyDesc, PhysicsWorld, physics_spawn_body, physics_step, physics_world_destroy, physics_world_init,
 )
 from scene.scene_components import rhi_register_scene_components
+from scene.scene_refs import ecs_ensure_authored_mesh_cid, ecs_ensure_role_bindings_cid
+from scene.scene_runtime import scene_world_init
+from scene.scene_state import scene_state_get, scene_state_set
 from vfs.vfs import (
     MSCENE_MAX_SCHEMAS, MsceneCamera, MsceneView, VFS_ERR_ALLOC, VFS_ERR_CORRUPT,
     VFS_ERR_NULL, VFS_ERR_OVERFLOW, VFS_OK, mscene_load_io, mscene_required_size,
@@ -435,15 +437,8 @@ def sim_mark_synced_positions(mut ecs: EcsWorld, physics: PhysicsWorld):
         if (flags & (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC)) != (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC):
             continue
         var id = went[unsafe_offset=idx]
-        if id == 0 or not ecs_is_alive(ecs, id):
-            continue
-        var idx_entity = Int(entity_index(id))
-        var rec = ecs.entities()[unsafe_offset=idx_entity]
-        if rec.slab_ptr != 0 and (slab_header(rec.slab_ptr)[].comp_mask & COMP_VELOCITY) != 0:
-            ecs.entities()[unsafe_offset=idx_entity].depth_and_alive |= ENTITY_FLAG_POSITION_SYNCED
-            var sh = slab_header(rec.slab_ptr)
-            sh[].synced_entities_ptr = ecs.entities_ptr
-            sh[].slab_flags |= SLAB_FLAG_HAS_SYNCED_ENTS
+        if id != 0:
+            ecs_mark_position_synced(ecs, id)
 
 
 def sim_bind_host_swarm_resource(mut ecs: EcsWorld, gpu_telemetry_ptr: UInt64):
@@ -510,7 +505,7 @@ def sim_load_mscene(
         return VFS_ERR_OVERFLOW
 
     var incoming = EcsWorld.empty()
-    if ecs_world_init(incoming, alloc_fn, 1, 4096, free_fn) != 0:
+    if scene_world_init(incoming, alloc_fn, 1, 4096, free_fn) != 0:
         free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(alloc_ptr)), alloc_bytes)
         return VFS_ERR_ALLOC
     _ = rhi_register_scene_components(incoming, alloc_fn, free_fn)
@@ -543,14 +538,16 @@ def sim_load_mscene(
     out_cam = view.header.camera
     out_sirius_flags = view.header.sirius_flags
 
+    var st = scene_state_get(incoming)
     if incoming.max_entities > 1 and incoming.entities()[unsafe_offset=1].is_alive():
-        incoming.root_entity_id = make_entity_id(UInt32(1), incoming.entities()[unsafe_offset=1].generation)
-    incoming.cam_yaw = out_cam.yaw
-    incoming.cam_pitch = out_cam.pitch
-    incoming.cam_dist = min(max(out_cam.dist, Float32(0.5)), Float32(250.0))
-    incoming.cam_target_x = out_cam.target_x
-    incoming.cam_target_y = out_cam.target_y
-    incoming.cam_target_z = out_cam.target_z
+        st.root_entity_id = make_entity_id(UInt32(1), incoming.entities()[unsafe_offset=1].generation)
+    st.cam_yaw = out_cam.yaw
+    st.cam_pitch = out_cam.pitch
+    st.cam_dist = min(max(out_cam.dist, Float32(0.5)), Float32(250.0))
+    st.cam_target_x = out_cam.target_x
+    st.cam_target_y = out_cam.target_y
+    st.cam_target_z = out_cam.target_z
+    scene_state_set(incoming, st)
     _ = ecs_propagate_waves(incoming, True)
     ecs_mark_all_sim_dirty(incoming)
 
@@ -577,7 +574,7 @@ def sim_restart_authored(
     audio_reset_playback(audio)
 
     var fresh = EcsWorld.empty()
-    guard ecs_world_init(fresh, alloc_fn, 1, 4096, free_fn) == 0 else:
+    guard scene_world_init(fresh, alloc_fn, 1, 4096, free_fn) == 0 else:
         return False
     _ = rhi_register_scene_components(fresh, alloc_fn, free_fn)
     _ = ecs_ensure_authored_mesh_cid(fresh, alloc_fn, free_fn)
@@ -585,15 +582,17 @@ def sim_restart_authored(
     if ecs_world_snapshot_load(fresh, alloc_fn, free_fn, snap_ptr, snap_len) == 0:
         ecs_world_destroy(fresh, free_fn)
         return False
+    var st = scene_state_get(fresh)
     if fresh.max_entities > 1 and fresh.entities()[unsafe_offset=1].is_alive():
-        fresh.root_entity_id = make_entity_id(UInt32(1), fresh.entities()[unsafe_offset=1].generation)
-    fresh.cam_yaw = cam.yaw
-    fresh.cam_pitch = cam.pitch
-    fresh.cam_dist = min(max(cam.dist, Float32(0.5)), Float32(250.0))
-    fresh.cam_target_x = cam.target_x
-    fresh.cam_target_y = cam.target_y
-    fresh.cam_target_z = cam.target_z
-    fresh.sim_running = 1
+        st.root_entity_id = make_entity_id(UInt32(1), fresh.entities()[unsafe_offset=1].generation)
+    st.cam_yaw = cam.yaw
+    st.cam_pitch = cam.pitch
+    st.cam_dist = min(max(cam.dist, Float32(0.5)), Float32(250.0))
+    st.cam_target_x = cam.target_x
+    st.cam_target_y = cam.target_y
+    st.cam_target_z = cam.target_z
+    st.sim_running = 1
+    scene_state_set(fresh, st)
     _ = ecs_propagate_waves(fresh, True)
     ecs_mark_all_sim_dirty(fresh)
     ecs_world_destroy(ecs, free_fn)

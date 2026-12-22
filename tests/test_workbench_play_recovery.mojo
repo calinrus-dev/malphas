@@ -11,6 +11,8 @@ from ecs.slab import (
 from ecs.world import ecs_get_telemetry, ecs_set_local_pos, ecs_spawn_archetype
 from math.vec import Vec3f
 from renderer.planner import DirtyXformPacket
+from scene.gpu_slots import scene_gpu_slot_count, scene_gpu_slot_owner
+from scene.scene_state import scene_root, scene_sim_time, scene_state_get, scene_state_set
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from ui.ui import UIPrimitive
 from workbench.ai_bridge import ai_execute_tool_json
@@ -33,7 +35,7 @@ def check_play_motion() raises:
     var frame = _make_empty_frame()
     assert_true(play_command(state, frame, CMD_NEW_SCENE))
     var mask = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY | COMP_VELOCITY
-    var root = state.ecs.root_entity_id
+    var root = scene_root(state.ecs)
     var box = ecs_spawn_archetype(state.ecs, _test_alloc_pages, _test_free_pages, mask, 0, root, 0, 0.6, 0, 6)
     var ui = _test_alloc_pages(16384 * 64, 64).value()
     var prims = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(ui))
@@ -67,7 +69,7 @@ def check_play_motion() raises:
             assert_equal(state.mode, EDITOR_MODE_PLAY if tick < 3 else EDITOR_MODE_PAUSED)
             assert_almost_equal(pose.world_x, x, atol=1e-4)
             assert_almost_equal(pose.world_y, state.physics.f32_col(state.physics.off_py)[unsafe_offset=1], atol=1e-4)
-            assert_almost_equal(state.ecs.sim_time, elapsed, atol=1e-6)
+            assert_almost_equal(scene_sim_time(state.ecs), elapsed, atol=1e-6)
             assert_almost_equal(ecs_get_telemetry(state.ecs, free).world_x, 3 * elapsed, atol=1e-4)
             if advance:
                 assert_true(x > last_x)
@@ -120,7 +122,7 @@ def check_issue_211_and_218() raises:
     assert_true(not play_command(state, frame, CMD_PLAY_STEP))
     assert_true(play_command(state, frame, CMD_NEW_SCENE))
     var mask = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY | COMP_VELOCITY
-    var root = state.ecs.root_entity_id
+    var root = scene_root(state.ecs)
     _ = ecs_spawn_archetype(state.ecs, _test_alloc_pages, _test_free_pages, mask, 0, root, 0.0, 0.5, 0.0, 6.0)
     assert_true(play_command(state, frame, CMD_PLAY_TOGGLE))
     assert_true(play_command(state, frame, CMD_PLAY_TOGGLE))
@@ -128,7 +130,7 @@ def check_issue_211_and_218() raises:
     assert_equal(_run_tool(state, frame, String('{"tool":"play_step"}')), Int32(1))
     _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
     assert_equal(state.mode, EDITOR_MODE_PAUSED)
-    assert_almost_equal(state.ecs.sim_time, Float32(1.0 / 60.0), atol=1e-6)
+    assert_almost_equal(scene_sim_time(state.ecs), Float32(1.0 / 60.0), atol=1e-6)
     assert_true(play_command(state, frame, CMD_PLAY_STOP))
 
     # #211.2: group, ungroup, reparent, align, distribute via command bus & AI bridge
@@ -200,7 +202,7 @@ def main() raises:
     var frame = _make_empty_frame()
     var selected = state.selected_entity_id
     var x = ecs_get_telemetry(state.ecs, selected).local_x
-    var camera = state.ecs.cam_dist
+    var camera = scene_state_get(state.ecs).cam_dist
     var authored = state.ecs.entities_ptr
     track[unsafe_offset=5] = 1
     assert_true(not play_command(state, frame, CMD_PLAY_TOGGLE))
@@ -210,18 +212,21 @@ def main() raises:
     assert_true(play_command(state, frame, CMD_PLAY_TOGGLE))
     assert_equal(state.mode, EDITOR_MODE_PLAY)
     assert_true(state.ecs.entities_ptr != authored)
-    assert_equal(state.ecs.active_gpu_count, state.pie_authored.active_gpu_count)
-    for i in range(Int(state.ecs.active_gpu_count)):
-        assert_equal(state.ecs.gpu_slot_owners()[unsafe_offset=i], state.pie_authored.gpu_slot_owners()[unsafe_offset=i])
-        var eid = state.ecs.gpu_slot_owners()[unsafe_offset=i]
+    var live_gpu_cnt = scene_gpu_slot_count(state.ecs)
+    assert_equal(live_gpu_cnt, scene_gpu_slot_count(state.pie_authored))
+    for i in range(Int(live_gpu_cnt)):
+        var eid = scene_gpu_slot_owner(state.ecs, i)
+        assert_equal(eid, scene_gpu_slot_owner(state.pie_authored, i))
         var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
         assert_equal(slab_col_u32(rec.slab_ptr, COL_GPU_SLOT)[unsafe_offset=Int(rec.row_in_slab)], UInt32(i))
     for op in [CMD_SAVE_SCENE, CMD_LOAD_SCENE]:
         var result = editor_dispatch_command(state, frame, EditorCommand.make(op), _test_alloc_pages, _test_free_pages)
         assert_equal(result.err_code, CMD_ERR_PIE_ACTIVE)
     ecs_set_local_pos(state.ecs, selected, 117, 0, 0)
-    state.ecs.cam_dist = 2
-    state.selected_entity_id = state.ecs.root_entity_id
+    var st_play = scene_state_get(state.ecs)
+    st_play.cam_dist = 2
+    scene_state_set(state.ecs, st_play)
+    state.selected_entity_id = scene_root(state.ecs)
     assert_true(play_command(state, frame, CMD_PLAY_TOGGLE))
     assert_equal(state.mode, EDITOR_MODE_PAUSED)
     state.pie_authored.entities_ptr = 0
@@ -237,7 +242,7 @@ def main() raises:
     assert_equal(state.ecs.entities_ptr, authored)
     assert_equal(state.selected_entity_id, selected)
     assert_equal(ecs_get_telemetry(state.ecs, selected).local_x, x)
-    assert_equal(state.ecs.cam_dist, camera)
+    assert_equal(scene_state_get(state.ecs).cam_dist, camera)
     assert_equal(state.physics.storage_ptr, 0)
     assert_true(not play_command(state, frame, CMD_PLAY_TOGGLE))
     assert_equal(state.ecs.entities_ptr, authored)

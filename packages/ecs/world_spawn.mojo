@@ -8,88 +8,34 @@ from ecs.sparse_rel import (
     relation_add_pair,
 )
 from ecs.slab import (
-    align_up_64,
-    SLAB_HEADER_BYTES,
-    SLAB_SMALL_BYTES,
-    SLAB_MEDIUM_BYTES,
-    SLAB_LARGE_BYTES,
-    CHUNK_TIER_0_TILES,
-    CHUNK_TIER_1_TILES,
-    CHUNK_TIER_2_TILES,
-    DIRTY_CH_XFORM,
-    DIRTY_CH_RENDER,
-    DIRTY_CH_EDITOR,
-    COMP_TRANSFORM,
-    COMP_VELOCITY,
-    COMP_WORLD,
-    COMP_RENDER,
-    COMP_HIERARCHY,
-    COMP_DATA,
-    COL_LOCAL_X,
-    COL_LOCAL_Y,
-    COL_LOCAL_Z,
-    COL_VEL_X,
-    COL_VEL_Y,
-    COL_VEL_Z,
-    COL_WORLD_X,
-    COL_WORLD_Y,
-    COL_WORLD_Z,
-    COL_SCALE_X,
-    COL_SCALE_Y,
-    COL_SCALE_Z,
-    COL_YAW,
-    COL_PACKED_META,
-    COL_GPU_SLOT,
-    COL_DATA_0,
-    INVALID_GPU_SLOT,
-    slab_header,
-    slab_planar_base,
-    slab_col0_block,
-    slab_col_entity_ids,
-    slab_col_f32,
-    slab_col_u32,
-    slab_blob_col_addr,
-    slab_mark_row_epoch,
-    slab_mark_all_epochs,
+    align_up_64, SLAB_HEADER_BYTES, SLAB_SMALL_BYTES, SLAB_MEDIUM_BYTES, SLAB_LARGE_BYTES,
+    CHUNK_TIER_0_TILES, CHUNK_TIER_1_TILES, CHUNK_TIER_2_TILES,
+    DIRTY_CH_XFORM, DIRTY_CH_RENDER, DIRTY_CH_EDITOR,
+    COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD, COMP_RENDER, COMP_HIERARCHY, COMP_DATA,
+    COL_LOCAL_X, COL_LOCAL_Y, COL_LOCAL_Z, COL_VEL_X, COL_VEL_Y, COL_VEL_Z,
+    COL_WORLD_X, COL_WORLD_Y, COL_WORLD_Z, COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z,
+    COL_YAW, COL_PACKED_META, COL_GPU_SLOT, COL_DATA_0, INVALID_GPU_SLOT,
+    SlabHeader, slab_header, slab_planar_base, slab_col0_block, slab_col_entity_ids,
+    slab_col_f32, slab_col_u32, slab_blob_col_addr, slab_mark_row_epoch, slab_mark_all_epochs,
     pack_render_meta,
 )
-from ecs.slab_ops import cold_slab_zero_row
+from ecs.slab_ops import cold_slab_zero_row, slab_mark_row_all_slots, slab_mark_all_slots
 from ecs.archetype import (
-    INVALID_ENTITY,
-    REL_ISA,
-    MAX_DEPTH_LEVELS,
-    OBS_ON_ADD,
-    EntityRecord,
-    Archetype,
-    make_depth_alive,
-    entity_index,
-    entity_generation,
-    make_schema_pair,
+    INVALID_ENTITY, MAX_DEPTH_LEVELS, OBS_ON_ADD, HOOK_MASK_DYN_SENTINEL,
+    EntityRecord, Archetype, make_depth_alive, entity_index, entity_generation,
 )
 from ecs.world_core import (
-    EcsWorld,
-    _zero_raw_bytes,
-    ecs_is_alive,
-    _alloc_entity_handle,
-    _release_unused_entity_slot,
-    _fire_observers,
-    _fire_comp_lifecycle,
-    _fire_lo_comp_lifecycles,
+    EcsWorld, _zero_raw_bytes, ecs_is_alive, _alloc_entity_handle, _release_unused_entity_slot,
+    _fire_observers, _fire_observers_comp_id, _fire_comp_lifecycle, _fire_lo_comp_lifecycles,
 )
-from ecs.world_arena import (
-    _find_or_create_archetype_256,
-    _find_or_create_archetype,
-)
-from ecs.world_chunk import (
-    _ensure_cold_slab,
-    _ensure_slab_capacity,
-)
-from ecs.world_storage import _ensure_relations_init, _ensure_gpu_slot_owners
+from ecs.world_arena import _find_or_create_archetype_256, _find_or_create_archetype
+from ecs.world_chunk import _ensure_cold_slab, _ensure_slab_capacity
+from ecs.world_storage import _ensure_relations_init
 from ecs.world_hierarchy import _depth_bucket_add
+from ecs.planar_views import planar_write_slot_val
 from ecs.world_spawn_simd import (
-    _write_ents_8wide,
-    _transpose_vec3_aos_to_soa,
-    _spawn_pv_fused_8wide,
+    _write_ents_8wide, _transpose_vec3_aos_to_soa, _spawn_pv_fused_8wide,
+    ecs_spawn_batch_planar_1, ecs_spawn_batch_planar_2, ecs_spawn_batch_planar_3,
 )
 
 
@@ -113,9 +59,6 @@ def ecs_spawn_dynamic_archetype_256(
     if arch_idx < 0:
         _release_unused_entity_slot(world, UInt32(idx))
         return INVALID_ENTITY
-    if (w0 & COMP_RENDER) != 0 and not _ensure_gpu_slot_owners(world, alloc_fn):
-        _release_unused_entity_slot(world, UInt32(idx))
-        return INVALID_ENTITY
     var slab = _ensure_slab_capacity(world, arch_idx, alloc_fn, free_fn)
     if slab == 0:
         _release_unused_entity_slot(world, UInt32(idx))
@@ -133,20 +76,13 @@ def ecs_spawn_dynamic_archetype_256(
         for c in range(p_cols):
             Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=p_base + c * stride)[unsafe_offset=row] = 0
     if (w0 & COMP_RENDER) != 0:
-        var gpu_slot: UInt32 = INVALID_GPU_SLOT
-        if world.active_gpu_count < world.max_entities and world.active_gpu_count < INVALID_GPU_SLOT:
-            gpu_slot = world.active_gpu_count
-            world.gpu_slot_owners()[unsafe_offset=Int(gpu_slot)] = eid
-            world.active_gpu_count += 1
         slab_col_f32(slab, COL_SCALE_X)[unsafe_offset=row] = 1.0
         slab_col_f32(slab, COL_SCALE_Y)[unsafe_offset=row] = 1.0
         slab_col_f32(slab, COL_SCALE_Z)[unsafe_offset=row] = 1.0
         slab_col_u32(slab, COL_PACKED_META)[unsafe_offset=row] = pack_render_meta(1)
-        slab_col_u32(slab, COL_GPU_SLOT)[unsafe_offset=row] = gpu_slot
+        slab_col_u32(slab, COL_GPU_SLOT)[unsafe_offset=row] = INVALID_GPU_SLOT
 
-    var arch_p = Pointer[Archetype, MutUntrackedOrigin](
-        unsafe_from_address=Int(world.archetypes()) + arch_idx * size_of[Archetype]()
-    )
+    var arch_p = world.archetypes().unsafe_offset(arch_idx)
     var n_blobs = Int(arch_p[].blob_col_count)
     if n_blobs > 0:
         var b_sizes = arch_p[].blob_elem_sizes
@@ -172,7 +108,7 @@ def ecs_spawn_dynamic_archetype_256(
         )
 
     var dirty_ch = (DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR) if (w0 & COMP_RENDER) != 0 else (DIRTY_CH_XFORM | DIRTY_CH_EDITOR)
-    slab_mark_row_epoch(slab, row, world.change_epoch, dirty_ch)
+    slab_mark_row_all_slots(slab, row, world.change_epoch, dirty_ch)
     arch_p[].entity_count += 1
     world.entities()[unsafe_offset=idx] = EntityRecord(
         slab, UInt16(arch_idx), UInt16(row), gen, slab_col0_block(h_val), make_depth_alive(0, 1)
@@ -181,10 +117,16 @@ def ecs_spawn_dynamic_archetype_256(
     _fire_observers(world, w0, OBS_ON_ADD, eid)
     if (world.comp_hook_mask_lo & w0) != 0:
         _fire_lo_comp_lifecycles(world, w0, OBS_ON_ADD, eid)
-    for b in range(n_blobs):
-        _fire_comp_lifecycle(world, Int(arch_p[].blob_comp_ids[b]), OBS_ON_ADD, eid)
-    for cb in range(Int(arch_p[].cold_blob_col_count)):
-        _fire_comp_lifecycle(world, Int(arch_p[].cold_blob_comp_ids[cb]), OBS_ON_ADD, eid)
+    if (world.observer_mask & HOOK_MASK_DYN_SENTINEL) != 0:
+        for b in range(n_blobs):
+            _fire_observers_comp_id(world, Int(arch_p[].blob_comp_ids[b]), OBS_ON_ADD, eid)
+        for cb in range(Int(arch_p[].cold_blob_col_count)):
+            _fire_observers_comp_id(world, Int(arch_p[].cold_blob_comp_ids[cb]), OBS_ON_ADD, eid)
+    if (world.comp_hook_mask_lo & HOOK_MASK_DYN_SENTINEL) != 0:
+        for b in range(n_blobs):
+            _fire_comp_lifecycle(world, Int(arch_p[].blob_comp_ids[b]), OBS_ON_ADD, eid)
+        for cb in range(Int(arch_p[].cold_blob_col_count)):
+            _fire_comp_lifecycle(world, Int(arch_p[].cold_blob_comp_ids[cb]), OBS_ON_ADD, eid)
     return eid
 
 
@@ -215,11 +157,9 @@ def ecs_spawn_batch_dynamic_256(
     var arch_idx = _find_or_create_archetype_256(world, mask.w0, mask.w1, mask.w2, mask.w3, 0)
     if arch_idx < 0:
         return 0
-    if (mask.w0 & COMP_RENDER) != 0 and not _ensure_gpu_slot_owners(world, alloc_fn):
-        return 0
-    var arch_p = Pointer[Archetype, MutUntrackedOrigin](
-        unsafe_from_address=Int(world.archetypes()) + arch_idx * size_of[Archetype]()
-    )
+    var arch_p = world.archetypes().unsafe_offset(arch_idx)
+    var has_obs = (world.observer_mask & mask.w0) != 0
+    var has_hooks = (world.comp_hook_mask_lo & mask.w0) != 0
     var ents = world.entities()
     var out_eids = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(out_entities_ptr)) if out_entities_ptr != 0 else Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=64)
     var init_tiles = CHUNK_TIER_2_TILES if count > 64 else (CHUNK_TIER_1_TILES if count > 8 else CHUNK_TIER_0_TILES)
@@ -243,19 +183,33 @@ def ecs_spawn_batch_dynamic_256(
         var eids_p = slab_col_entity_ids(slab)
 
         var actual = 0
-        for k in range(batch):
-            var eid = _alloc_entity_handle(world)
-            if eid == INVALID_ENTITY:
+        if world.free_count == 0:
+            var rem_cap = Int(world.max_entities) - Int(world.next_entity_index)
+            if batch > rem_cap:
+                batch = rem_cap
+            if batch <= 0:
                 break
-            var row = start_row + k
-            var eidx = Int(entity_index(eid))
-            eids_p[unsafe_offset=row] = eid
-            if out_entities_ptr != 0:
-                out_eids[unsafe_offset=spawned + k] = eid
-            ents[unsafe_offset=eidx] = EntityRecord(
-                slab, UInt16(arch_idx), UInt16(row), entity_generation(eid), col0_blk, make_depth_alive(0, 1)
+            var base_eidx = Int(world.next_entity_index)
+            world.next_entity_index = UInt32(base_eidx + batch)
+            _write_ents_8wide(
+                ents, eids_p, out_eids, out_entities_ptr != 0, slab,
+                base_eidx, start_row, spawned, batch, UInt16(arch_idx), col0_blk, make_depth_alive(0, 1),
             )
-            actual += 1
+            actual = batch
+        else:
+            for k in range(batch):
+                var eid = _alloc_entity_handle(world)
+                if eid == INVALID_ENTITY:
+                    break
+                var row = start_row + k
+                var eidx = Int(entity_index(eid))
+                eids_p[unsafe_offset=row] = eid
+                if out_entities_ptr != 0:
+                    out_eids[unsafe_offset=spawned + k] = eid
+                ents[unsafe_offset=eidx] = EntityRecord(
+                    slab, UInt16(arch_idx), UInt16(row), entity_generation(eid), col0_blk, make_depth_alive(0, 1)
+                )
+                actual += 1
         if actual == 0:
             break
 
@@ -272,19 +226,13 @@ def ecs_spawn_batch_dynamic_256(
             var sz = slab_col_f32(slab, COL_SCALE_Z)
             var pm = slab_col_u32(slab, COL_PACKED_META)
             var gs = slab_col_u32(slab, COL_GPU_SLOT)
-            var owners = world.gpu_slot_owners()
             for k in range(actual):
                 var r = start_row + k
-                var gpu_slot: UInt32 = INVALID_GPU_SLOT
-                if world.active_gpu_count < world.max_entities and world.active_gpu_count < INVALID_GPU_SLOT:
-                    gpu_slot = world.active_gpu_count
-                    owners[unsafe_offset=Int(gpu_slot)] = eids_p[unsafe_offset=r]
-                    world.active_gpu_count += 1
                 sx[unsafe_offset=r] = 1.0
                 sy[unsafe_offset=r] = 1.0
                 sz[unsafe_offset=r] = 1.0
                 pm[unsafe_offset=r] = pack_render_meta(1)
-                gs[unsafe_offset=r] = gpu_slot
+                gs[unsafe_offset=r] = INVALID_GPU_SLOT
         var p_mask = arch_p[].blob_planar_mask
         var layouts = world.comp_planar_layouts()
         var cap = Int(h.entity_capacity)
@@ -306,9 +254,16 @@ def ecs_spawn_batch_dynamic_256(
 
         hdr[].entity_count = UInt16(start_row + actual)
         var d_ch = (DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR) if has_render else (DIRTY_CH_XFORM | DIRTY_CH_EDITOR)
-        slab_mark_all_epochs(slab, start_row + actual, world.change_epoch, d_ch)
+        slab_mark_all_slots(slab, start_row + actual, world.change_epoch, d_ch)
         arch_p[].entity_count += UInt32(actual)
         world.alive_entity_count += UInt32(actual)
+        if has_obs or has_hooks:
+            for k in range(actual):
+                var ek = eids_p[unsafe_offset=start_row + k]
+                if has_obs:
+                    _fire_observers(world, mask.w0, OBS_ON_ADD, ek)
+                if has_hooks:
+                    _fire_lo_comp_lifecycles(world, mask.w0, OBS_ON_ADD, ek)
         spawned += actual
     return spawned
 
@@ -353,10 +308,6 @@ def ecs_spawn_archetype(
         _release_unused_entity_slot(world, UInt32(idx))
         return INVALID_ENTITY
 
-    if (comp_mask & COMP_RENDER) != 0 and not _ensure_gpu_slot_owners(world, alloc_fn):
-        _release_unused_entity_slot(world, UInt32(idx))
-        return INVALID_ENTITY
-
     var slab = _ensure_slab_capacity(world, arch_idx, alloc_fn, free_fn)
     if slab == 0:
         _release_unused_entity_slot(world, UInt32(idx))
@@ -382,17 +333,12 @@ def ecs_spawn_archetype(
         slab_col_f32(slab, COL_WORLD_Y)[unsafe_offset=row] = ly
         slab_col_f32(slab, COL_WORLD_Z)[unsafe_offset=row] = lz
     if (comp_mask & COMP_RENDER) != 0:
-        var gpu_slot: UInt32 = INVALID_GPU_SLOT
-        if world.active_gpu_count < world.max_entities and world.active_gpu_count < INVALID_GPU_SLOT:
-            gpu_slot = world.active_gpu_count
-            world.gpu_slot_owners()[unsafe_offset=Int(gpu_slot)] = eid
-            world.active_gpu_count += 1
         slab_col_f32(slab, COL_SCALE_X)[unsafe_offset=row] = sx
         slab_col_f32(slab, COL_SCALE_Y)[unsafe_offset=row] = sy
         slab_col_f32(slab, COL_SCALE_Z)[unsafe_offset=row] = sz
         slab_col_f32(slab, COL_YAW)[unsafe_offset=row] = yaw
         slab_col_u32(slab, COL_PACKED_META)[unsafe_offset=row] = pack_render_meta(material_id, mesh_asset_id)
-        slab_col_u32(slab, COL_GPU_SLOT)[unsafe_offset=row] = gpu_slot
+        slab_col_u32(slab, COL_GPU_SLOT)[unsafe_offset=row] = INVALID_GPU_SLOT
     if (comp_mask & COMP_DATA) != 0:
         slab_col_f32(slab, COL_DATA_0)[unsafe_offset=row] = data0
 
@@ -457,8 +403,6 @@ def ecs_spawn_batch_from_buffers(
     var has_world = (comp_mask & COMP_WORLD) != 0
     var has_render = (comp_mask & COMP_RENDER) != 0
     var has_data = (comp_mask & COMP_DATA) != 0
-    if has_render and not _ensure_gpu_slot_owners(world, alloc_fn):
-        return 0
     var ents = world.entities()
     var arch_p = Pointer[Archetype, MutUntrackedOrigin](
         unsafe_from_address=Int(world.archetypes()) + arch_idx * size_of[Archetype]()
@@ -563,20 +507,14 @@ def ecs_spawn_batch_from_buffers(
                 var yw = slab_col_f32(slab, COL_YAW)
                 var pm = slab_col_u32(slab, COL_PACKED_META)
                 var gs = slab_col_u32(slab, COL_GPU_SLOT)
-                var owners = world.gpu_slot_owners()
                 for k in range(batch):
                     var r = start_row + k
-                    var gpu_slot: UInt32 = INVALID_GPU_SLOT
-                    if world.active_gpu_count < world.max_entities and world.active_gpu_count < INVALID_GPU_SLOT:
-                        gpu_slot = world.active_gpu_count
-                        owners[unsafe_offset=Int(gpu_slot)] = eids_p[unsafe_offset=r]
-                        world.active_gpu_count += 1
                     sx[unsafe_offset=r] = 1.0
                     sy[unsafe_offset=r] = 1.0
                     sz[unsafe_offset=r] = 1.0
                     yw[unsafe_offset=r] = 0.0
                     pm[unsafe_offset=r] = pack_render_meta(1)
-                    gs[unsafe_offset=r] = gpu_slot
+                    gs[unsafe_offset=r] = INVALID_GPU_SLOT
             if has_data:
                 var d_p = slab_col_f32(slab, COL_DATA_0)
                 for k in range(batch):
@@ -601,15 +539,8 @@ def ecs_spawn_batch_from_buffers(
 
 
 def ecs_spawn_batch_pos_vel(
-    mut world: EcsWorld,
-    alloc_fn: AllocPagesFn,
-    free_fn: FreePagesFn,
-    count: Int,
-    comp_mask: UInt64,
-    vx: Float32,
-    vy: Float32,
-    vz: Float32,
-    mut out_first_id: UInt64,
+    mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+    count: Int, comp_mask: UInt64, vx: Float32, vy: Float32, vz: Float32, mut out_first_id: UInt64,
 ) -> Int:
     """Convenience bulk spawner for internal tests & scene generation."""
     var spawned = ecs_spawn_batch_from_buffers(world, alloc_fn, free_fn, count, comp_mask, 0, 0, 0)
@@ -654,27 +585,175 @@ def ecs_spawn_batch_pos_vel(
     return spawned
 
 
-def ecs_spawn_from_prefab(
-    mut world: EcsWorld,
-    alloc_fn: AllocPagesFn,
-    free_fn: FreePagesFn,
-    prefab_id: UInt32,
-    parent_entity: UInt64,
-    lx: Float32,
-    ly: Float32,
-    lz: Float32,
-    yaw_override: Float32 = 999.0,
+# =========================================================================
+# First-Class Planar SoA Typed Single Spawners (Cached Arch + Direct Write)
+# =========================================================================
+@always_inline
+def ecs_resolve_archetype_256(mut world: EcsWorld, mask: CompMask256, prefab_pair: UInt64 = 0) -> Int:
+    """Resolves or creates a 256-bit archetype index once for cached spawners."""
+    return _find_or_create_archetype_256(world, mask.w0, mask.w1, mask.w2, mask.w3, prefab_pair)
+
+
+@always_inline
+def _spawn_planar_alloc_arch(
+    mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn, arch_idx: Int,
+    mut out_slab: UInt64, mut out_row: Int,
 ) -> UInt64:
-    var pf_idx = Int(prefab_id) - 1
-    if pf_idx < 0 or pf_idx >= Int(world.prefab_count):
-        pf_idx = 0
-    var pf = world.prefabs()[unsafe_offset=pf_idx]
-    var pair = make_schema_pair(REL_ISA, pf.prefab_id)
-    var eff_yaw = pf.default_yaw if yaw_override > 900.0 else yaw_override
-    return ecs_spawn_archetype(
-        world, alloc_fn, free_fn,
-        pf.default_comp_mask, pair, parent_entity,
-        lx, ly, lz, 0.0, 0.0, 0.0,
-        pf.scale_x, pf.scale_y, pf.scale_z,
-        eff_yaw, UInt32(pf.material_id), 0.0, UInt32(pf.mesh_asset_id),
+    var eid = _alloc_entity_handle(world)
+    if eid == INVALID_ENTITY:
+        return INVALID_ENTITY
+    var arch_p = world.archetypes().unsafe_offset(arch_idx)
+    var slab = arch_p[].tail_slab_ptr
+    if slab == 0 or slab_header(slab)[].entity_count >= slab_header(slab)[].entity_capacity:
+        slab = _ensure_slab_capacity(world, arch_idx, alloc_fn, free_fn)
+        if slab == 0:
+            _release_unused_entity_slot(world, entity_index(eid))
+            return INVALID_ENTITY
+    var hdr_p = slab_header(slab)
+    var row = Int(hdr_p[].entity_count)
+    hdr_p[].entity_count = UInt16(row + 1)
+    slab_col_entity_ids(slab)[unsafe_offset=row] = eid
+    out_slab = slab; out_row = row
+    return eid
+
+
+@always_inline
+def _spawn_planar_commit_arch(
+    mut world: EcsWorld, arch_idx: Int, arch_p: Pointer[Archetype, MutUntrackedOrigin],
+    slab: UInt64, col0_bytes: Int, row: Int, eid: UInt64,
+):
+    slab_mark_row_all_slots(slab, row, world.change_epoch)
+    arch_p[].entity_count += 1
+    world.entities()[unsafe_offset=Int(entity_index(eid))] = EntityRecord(
+        slab, UInt16(arch_idx), UInt16(row), entity_generation(eid), UInt8(col0_bytes >> 6), make_depth_alive(0, 1)
+    )
+    world.alive_entity_count += 1
+    if ((world.observer_mask | world.comp_hook_mask_lo) & HOOK_MASK_DYN_SENTINEL) != 0:
+        if (world.observer_mask & HOOK_MASK_DYN_SENTINEL) != 0:
+            for b in range(Int(arch_p[].blob_col_count)):
+                _fire_observers_comp_id(world, Int(arch_p[].blob_comp_ids[b]), OBS_ON_ADD, eid)
+        if (world.comp_hook_mask_lo & HOOK_MASK_DYN_SENTINEL) != 0:
+            for b in range(Int(arch_p[].blob_col_count)):
+                _fire_comp_lifecycle(world, Int(arch_p[].blob_comp_ids[b]), OBS_ON_ADD, eid)
+
+
+@always_inline
+def ecs_spawn_planar_arch_0(
+    mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn, arch_idx: Int,
+) -> UInt64:
+    """Cached-archetype O(1) spawn for empty or ZST-tag-only archetypes."""
+    var slab: UInt64 = 0; var row = 0
+    var eid = _spawn_planar_alloc_arch(world, alloc_fn, free_fn, arch_idx, slab, row)
+    if eid == INVALID_ENTITY:
+        return INVALID_ENTITY
+    var hdr_p = slab_header(slab)
+    var col0_bytes = SLAB_HEADER_BYTES + Int(hdr_p[].epoch_col_bytes) + Int(hdr_p[].ent_col_bytes)
+    _spawn_planar_commit_arch(world, arch_idx, world.archetypes().unsafe_offset(arch_idx), slab, col0_bytes, row, eid)
+    return eid
+
+
+@always_inline
+def ecs_spawn_planar_arch_1[T1: Copyable & Deinitable](
+    mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn, arch_idx: Int, slot1: Int, v1: T1,
+) -> UInt64:
+    """Cached-archetype O(1) spawn for 1 planar struct (plus any ZST tags baked into arch_idx)."""
+    var slab: UInt64 = 0; var row = 0
+    var eid = _spawn_planar_alloc_arch(world, alloc_fn, free_fn, arch_idx, slab, row)
+    if eid == INVALID_ENTITY:
+        return INVALID_ENTITY
+    var hdr_p = slab_header(slab); var arch_p = world.archetypes().unsafe_offset(arch_idx)
+    var col0_bytes = SLAB_HEADER_BYTES + Int(hdr_p[].epoch_col_bytes) + Int(hdr_p[].ent_col_bytes)
+    var stride_4b = Int(hdr_p[].col_stride_64) << 6
+    planar_write_slot_val[T1](v1, slab, hdr_p, arch_p, slot1, stride_4b, col0_bytes, row)
+    _spawn_planar_commit_arch(world, arch_idx, arch_p, slab, col0_bytes, row, eid)
+    return eid
+
+
+@always_inline
+def ecs_spawn_planar_arch_2[T1: Copyable & Deinitable, T2: Copyable & Deinitable](
+    mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+    arch_idx: Int, slot1: Int, v1: T1, slot2: Int, v2: T2,
+) -> UInt64:
+    """Cached-archetype O(1) spawn for 2 planar structs (plus any ZST tags baked into arch_idx)."""
+    var slab: UInt64 = 0; var row = 0
+    var eid = _spawn_planar_alloc_arch(world, alloc_fn, free_fn, arch_idx, slab, row)
+    if eid == INVALID_ENTITY:
+        return INVALID_ENTITY
+    var hdr_p = slab_header(slab); var arch_p = world.archetypes().unsafe_offset(arch_idx)
+    var col0_bytes = SLAB_HEADER_BYTES + Int(hdr_p[].epoch_col_bytes) + Int(hdr_p[].ent_col_bytes)
+    var stride_4b = Int(hdr_p[].col_stride_64) << 6
+    planar_write_slot_val[T1](v1, slab, hdr_p, arch_p, slot1, stride_4b, col0_bytes, row)
+    planar_write_slot_val[T2](v2, slab, hdr_p, arch_p, slot2, stride_4b, col0_bytes, row)
+    _spawn_planar_commit_arch(world, arch_idx, arch_p, slab, col0_bytes, row, eid)
+    return eid
+
+
+@always_inline
+def ecs_spawn_planar_arch_3[T1: Copyable & Deinitable, T2: Copyable & Deinitable, T3: Copyable & Deinitable](
+    mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+    arch_idx: Int, slot1: Int, v1: T1, slot2: Int, v2: T2, slot3: Int, v3: T3,
+) -> UInt64:
+    """Cached-archetype O(1) spawn for 3 planar structs (plus any ZST tags baked into arch_idx)."""
+    var slab: UInt64 = 0; var row = 0
+    var eid = _spawn_planar_alloc_arch(world, alloc_fn, free_fn, arch_idx, slab, row)
+    if eid == INVALID_ENTITY:
+        return INVALID_ENTITY
+    var hdr_p = slab_header(slab); var arch_p = world.archetypes().unsafe_offset(arch_idx)
+    var col0_bytes = SLAB_HEADER_BYTES + Int(hdr_p[].epoch_col_bytes) + Int(hdr_p[].ent_col_bytes)
+    var stride_4b = Int(hdr_p[].col_stride_64) << 6
+    planar_write_slot_val[T1](v1, slab, hdr_p, arch_p, slot1, stride_4b, col0_bytes, row)
+    planar_write_slot_val[T2](v2, slab, hdr_p, arch_p, slot2, stride_4b, col0_bytes, row)
+    planar_write_slot_val[T3](v3, slab, hdr_p, arch_p, slot3, stride_4b, col0_bytes, row)
+    _spawn_planar_commit_arch(world, arch_idx, arch_p, slab, col0_bytes, row, eid)
+    return eid
+
+
+@always_inline
+def ecs_spawn_planar_1[T1: Copyable & Deinitable](
+    mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+    cid1: Int, v1: T1, extra_mask: CompMask256 = CompMask256.zero(),
+) -> UInt64:
+    """Single-shot O(1) spawn for 1 STORAGE_TABLE_PLANAR_SOA user struct (zero double-write)."""
+    var arch_idx = ecs_resolve_archetype_256(world, extra_mask.with_bit(cid1))
+    if arch_idx < 0:
+        return INVALID_ENTITY
+    var slot1 = world.archetypes().unsafe_offset(arch_idx)[].find_blob_slot(UInt8(cid1))
+    return ecs_spawn_planar_arch_1[T1](world, alloc_fn, free_fn, arch_idx, slot1, v1)
+
+
+@always_inline
+def ecs_spawn_planar_2[T1: Copyable & Deinitable, T2: Copyable & Deinitable](
+    mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+    cid1: Int, v1: T1, cid2: Int, v2: T2, extra_mask: CompMask256 = CompMask256.zero(),
+) -> UInt64:
+    """Single-shot O(1) spawn for 2 STORAGE_TABLE_PLANAR_SOA user structs."""
+    var arch_idx = ecs_resolve_archetype_256(world, extra_mask.with_bit(cid1).with_bit(cid2))
+    if arch_idx < 0:
+        return INVALID_ENTITY
+    var arch_p = world.archetypes().unsafe_offset(arch_idx)
+    return ecs_spawn_planar_arch_2[T1, T2](
+        world, alloc_fn, free_fn, arch_idx,
+        arch_p[].find_blob_slot(UInt8(cid1)), v1,
+        arch_p[].find_blob_slot(UInt8(cid2)), v2,
+    )
+
+
+@always_inline
+def ecs_spawn_planar_3[
+    T1: Copyable & Deinitable, T2: Copyable & Deinitable, T3: Copyable & Deinitable
+](
+    mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+    cid1: Int, v1: T1, cid2: Int, v2: T2, cid3: Int, v3: T3,
+    extra_mask: CompMask256 = CompMask256.zero(),
+) -> UInt64:
+    """Single-shot O(1) spawn for 3 STORAGE_TABLE_PLANAR_SOA user structs."""
+    var arch_idx = ecs_resolve_archetype_256(world, extra_mask.with_bit(cid1).with_bit(cid2).with_bit(cid3))
+    if arch_idx < 0:
+        return INVALID_ENTITY
+    var arch_p = world.archetypes().unsafe_offset(arch_idx)
+    return ecs_spawn_planar_arch_3[T1, T2, T3](
+        world, alloc_fn, free_fn, arch_idx,
+        arch_p[].find_blob_slot(UInt8(cid1)), v1,
+        arch_p[].find_blob_slot(UInt8(cid2)), v2,
+        arch_p[].find_blob_slot(UInt8(cid3)), v3,
     )

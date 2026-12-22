@@ -12,7 +12,8 @@ from abi.host import (
 )
 from audio import MalphasAudioWorld, audio_render_block
 from ecs.archetype import entity_index
-from ecs.scene_refs import ROLE_MOVE, ROLE_SPIN, ecs_bind_role, ecs_resolve_role, ecs_set_authored_mesh
+from scene.scene_refs import ROLE_MOVE, ROLE_SPIN, ecs_bind_role, ecs_resolve_role, ecs_set_authored_mesh
+from scene.scene_state import scene_root
 from ecs.slab import (
     COL_YAW, COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD,
     slab_col_f32,
@@ -143,7 +144,7 @@ def main() raises:
     var af = _make_empty_frame()
     af.io_table_ptr = UInt64(Int(Pointer(to=io_base)))
     assert_true(editor_dispatch_command(author, af, EditorCommand.make(CMD_NEW_SCENE), _test_alloc_pages, _test_free_pages).ok)
-    var root = author.ecs.root_entity_id
+    var root = scene_root(author.ecs)
     var static_mask = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
     var dyn_mask = static_mask | COMP_VELOCITY
     var cube = ecs_spawn_archetype(author.ecs, _test_alloc_pages, _test_free_pages, static_mask, 0, root, -1.5, 0.6, 0.0, mesh_asset_id=0)

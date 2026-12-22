@@ -9,6 +9,7 @@ from audio import (
     audio_trigger_modal_impact, audio_world_destroy, audio_world_init,
 )
 from ecs.world import EcsWorld
+from scene.scene_state import scene_set_camera
 from input import INPUT_KEY_SPACE, INPUT_MOD_SHIFT, InputActionMap
 from math.vec import Vec3f, clamp_f32
 from physics import (
@@ -187,8 +188,7 @@ struct ThirdPersonCameraRig(Copyable, Movable, TrivialRegisterPassable):
         self.camera_pos = self.pivot + arm_dir * self.current_dist
 
     def sync_to_ecs_camera(self, mut ecs: EcsWorld):
-        ecs.cam_yaw = self.yaw; ecs.cam_pitch = self.pitch; ecs.cam_dist = self.current_dist
-        ecs.cam_target_x = self.pivot.x; ecs.cam_target_y = self.pivot.y; ecs.cam_target_z = self.pivot.z
+        scene_set_camera(ecs, self.yaw, self.pitch, self.current_dist, self.pivot.x, self.pivot.y, self.pivot.z)
 
 
 @fieldwise_init

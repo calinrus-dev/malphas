@@ -9,9 +9,11 @@ from abi.host import (
     EVENT_RESIZE, EVENT_TEXT_CHAR, KEY_BACKSPACE, MOUSE_LEFT, MOUSE_RELEASE_BIT,
     VK_CAP_REBAR, FrameState, InputEvent, VkCaps,
 )
-from ecs.world import PREFAB_AMBER, ecs_get_telemetry, ecs_spawn_from_prefab
+from ecs.world import ecs_get_telemetry
 from renderer.planner import DirtyXformPacket
 from scene.scene_components import CAMERA_LIGHT_ARRAY_OFFSET, MAX_GPU_LIGHTS, GpuLight64
+from scene.scene_prefabs import PREFAB_AMBER, scene_spawn_from_prefab
+from scene.scene_state import scene_root
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from ui.ui import UIPrimitive
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
@@ -95,9 +97,9 @@ def main() raises:
     var track = _trk_begin()
     var s = EditorWorldState()
     assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
-    var root = s.ecs.root_entity_id
+    var root = scene_root(s.ecs)
     for i in range(124):
-        _ = ecs_spawn_from_prefab(
+        _ = scene_spawn_from_prefab(
             s.ecs, _test_alloc_pages, _test_free_pages, PREFAB_AMBER, root,
             Float32(i % 16 - 8) * 2, 1, Float32(i // 16 + 2) * 2,
         )

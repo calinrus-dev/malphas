@@ -1,14 +1,15 @@
-"""Stable authored mesh references and generation-safe system role bindings (freestanding ECS)."""
+"""Stable authored mesh references and generation-safe system role bindings."""
 
 from std.sys import size_of
-from .archetype import INVALID_ENTITY, entity_index, make_entity_id
-from .planar_meta import PlanarSchema
-from .planar_typed import ecs_get_typed, ecs_register_typed, ecs_set_typed
-from .slab import COMP_DISABLED, COMP_PREFAB, COMP_RENDER, slab_header
-from .types import AllocPagesFn, FreePagesFn
-from .world_core import EcsWorld
-from .world_mutate import ecs_is_alive
-from .world_storage import ecs_find_component_by_hash
+from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
+from ecs.planar_meta import PlanarSchema
+from ecs.planar_typed import ecs_get_typed, ecs_register_typed, ecs_set_typed
+from ecs.slab import COMP_DISABLED, COMP_PREFAB, COMP_RENDER, slab_header
+from ecs.types import AllocPagesFn, FreePagesFn
+from ecs.world_core import EcsWorld
+from ecs.world_mutate import ecs_is_alive
+from ecs.world_storage import ecs_find_component_by_hash
+from scene.scene_state import scene_root
 
 comptime ROLE_SPIN: UInt64 = 0x9E3779B97F4A7C15
 comptime ROLE_MOVE: UInt64 = 0xD1B54A32D192ED03
@@ -153,8 +154,9 @@ def ecs_get_authored_mesh(world: EcsWorld, eid: UInt64) -> UInt32:
 
 
 def _scene_root(world: EcsWorld) -> UInt64:
-    if ecs_is_alive(world, world.root_entity_id):
-        return world.root_entity_id
+    var root = scene_root(world)
+    if ecs_is_alive(world, root):
+        return root
     if world.max_entities > 1 and world.entities_ptr != 0:
         var rec = world.entities()[unsafe_offset=1]
         if rec.is_alive():

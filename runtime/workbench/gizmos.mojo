@@ -5,6 +5,7 @@ from ecs.query import sincos_tile
 from ecs.world import EcsWorld, ecs_get_telemetry
 from math.vec import TileF32
 from renderer.planner import CameraDataGPU, ScreenProj, project_world_to_screen
+from scene.scene_state import scene_state_get, scene_state_set
 from ui.ui import (
     UI_BTN_LEFT,
     UI_BTN_MIDDLE,
@@ -100,10 +101,12 @@ def gizmo_focus_selected(mut state: EditorWorldState):
     var tel = ecs_get_telemetry(state.ecs, state.selected_entity_id)
     if tel.alive == 0:
         return
-    state.ecs.cam_target_x = tel.world_x
-    state.ecs.cam_target_y = tel.world_y
-    state.ecs.cam_target_z = tel.world_z
-    state.ecs.cam_dist = min(max(state.ecs.cam_dist, Float32(2.6)), Float32(5.5))
+    var st = scene_state_get(state.ecs)
+    st.cam_target_x = tel.world_x
+    st.cam_target_y = tel.world_y
+    st.cam_target_z = tel.world_z
+    st.cam_dist = min(max(st.cam_dist, Float32(2.6)), Float32(5.5))
+    scene_state_set(state.ecs, st)
     state.layout_dirty = 1
     editor_set_status(state, "Camera focused on selection")
 
@@ -182,19 +185,23 @@ def viewport_update_camera(mut state: EditorWorldState, vp: UiRect, dt_seconds: 
                 state.ortho_pan_x -= dx * units_per_px
                 state.ortho_pan_y += dy * units_per_px
             elif state.vp_drag_mode == VP_DRAG_ORBIT:
-                state.ecs.cam_yaw -= dx * Float32(0.0075)
-                state.ecs.cam_pitch = min(
-                    max(state.ecs.cam_pitch + dy * Float32(0.006), Float32(-1.35)), Float32(1.569)
+                var st = scene_state_get(state.ecs)
+                st.cam_yaw -= dx * Float32(0.0075)
+                st.cam_pitch = min(
+                    max(st.cam_pitch + dy * Float32(0.006), Float32(-1.35)), Float32(1.569)
                 )
+                scene_state_set(state.ecs, st)
             else:
+                var st = scene_state_get(state.ecs)
                 var fx: Float32 = 0.0; var fy: Float32 = 0.0; var fz: Float32 = 0.0
                 var sx: Float32 = 0.0; var sz: Float32 = 0.0
                 var ux: Float32 = 0.0; var uy: Float32 = 0.0; var uz: Float32 = 0.0
-                _camera_basis(state.ecs.cam_yaw, state.ecs.cam_pitch, fx, fy, fz, sx, sz, ux, uy, uz)
-                var scale = max(state.ecs.cam_dist, Float32(1.0)) * Float32(0.0018)
-                state.ecs.cam_target_x += (-dx * sx + dy * ux) * scale
-                state.ecs.cam_target_y += (dy * uy) * scale
-                state.ecs.cam_target_z += (-dx * sz + dy * uz) * scale
+                _camera_basis(st.cam_yaw, st.cam_pitch, fx, fy, fz, sx, sz, ux, uy, uz)
+                var scale = max(st.cam_dist, Float32(1.0)) * Float32(0.0018)
+                st.cam_target_x += (-dx * sx + dy * ux) * scale
+                st.cam_target_y += (dy * uy) * scale
+                st.cam_target_z += (-dx * sz + dy * uz) * scale
+                scene_state_set(state.ecs, st)
             state.layout_dirty = 1
 
     # Scroll dolly / 2D zoom inside viewport
@@ -203,7 +210,9 @@ def viewport_update_camera(mut state: EditorWorldState, vp: UiRect, dt_seconds: 
         if state.view_mode != VIEW_MODE_3D:
             state.ortho_zoom = min(max(state.ortho_zoom * factor, Float32(0.4)), Float32(30.0))
         else:
-            state.ecs.cam_dist = min(max(state.ecs.cam_dist * factor, Float32(1.5)), Float32(45.0))
+            var st = scene_state_get(state.ecs)
+            st.cam_dist = min(max(st.cam_dist * factor, Float32(1.5)), Float32(45.0))
+            scene_state_set(state.ecs, st)
         state.ui_ctx.input.hover_consumed = True
         state.layout_dirty = 1
 
@@ -213,21 +222,23 @@ def viewport_update_camera(mut state: EditorWorldState, vp: UiRect, dt_seconds: 
         and state.keys_held_mask != 0
         and not state.ui_ctx.input.keyboard_consumed
     ):
+        var st = scene_state_get(state.ecs)
         var fx: Float32 = 0.0; var fy: Float32 = 0.0; var fz: Float32 = 0.0
         var sx: Float32 = 0.0; var sz: Float32 = 0.0
         var ux: Float32 = 0.0; var uy: Float32 = 0.0; var uz: Float32 = 0.0
-        _camera_basis(state.ecs.cam_yaw, state.ecs.cam_pitch, fx, fy, fz, sx, sz, ux, uy, uz)
+        _camera_basis(st.cam_yaw, st.cam_pitch, fx, fy, fz, sx, sz, ux, uy, uz)
         var dt = min(max(dt_seconds, Float32(0.004)), Float32(0.05))
-        var spd = max(state.ecs.cam_dist * Float32(0.85), Float32(3.5)) * dt
+        var spd = max(st.cam_dist * Float32(0.85), Float32(3.5)) * dt
         if (mods & UI_MOD_SHIFT) != 0:
             spd *= Float32(2.2)
         var fwd: Float32 = (Float32(1.0) if (state.keys_held_mask & FLY_KEY_W) != 0 else Float32(0.0)) - (Float32(1.0) if (state.keys_held_mask & FLY_KEY_S) != 0 else Float32(0.0))
         var strf: Float32 = (Float32(1.0) if (state.keys_held_mask & FLY_KEY_D) != 0 else Float32(0.0)) - (Float32(1.0) if (state.keys_held_mask & FLY_KEY_A) != 0 else Float32(0.0))
         var vert: Float32 = (Float32(1.0) if (state.keys_held_mask & FLY_KEY_E) != 0 else Float32(0.0)) - (Float32(1.0) if (state.keys_held_mask & FLY_KEY_Q) != 0 else Float32(0.0))
         if abs(fwd) > 0.0 or abs(strf) > 0.0 or abs(vert) > 0.0:
-            state.ecs.cam_target_x += (fx * fwd + sx * strf) * spd
-            state.ecs.cam_target_y += (fy * fwd + vert) * spd
-            state.ecs.cam_target_z += (fz * fwd + sz * strf) * spd
+            st.cam_target_x += (fx * fwd + sx * strf) * spd
+            st.cam_target_y += (fy * fwd + vert) * spd
+            st.cam_target_z += (fz * fwd + sz * strf) * spd
+            scene_state_set(state.ecs, st)
             state.layout_dirty = 1
 
 
@@ -455,7 +466,7 @@ def gizmo_interact_and_draw(
         var ox = tel.world_x
         var oy = tel.world_y
         var oz = tel.world_z
-        var axis_len = max(state.ecs.cam_dist * Float32(0.18), Float32(0.45))
+        var axis_len = max(scene_state_get(state.ecs).cam_dist * Float32(0.18), Float32(0.45))
 
         var p_o = project_world_to_screen(state.last_cam, ox, oy, oz, vp.x, vp.y, vp.w, vp.h)
         var p_x = project_world_to_screen(state.last_cam, ox + ca * axis_len, oy, oz - sa * axis_len, vp.x, vp.y, vp.w, vp.h)

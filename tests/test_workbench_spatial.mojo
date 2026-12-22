@@ -7,6 +7,7 @@ from abi.host import (
 )
 from ecs.world import ecs_get_telemetry
 from scene.scene_components import PRIM_CAMERA, PRIM_POINT_LIGHT
+from scene.scene_state import scene_root, scene_state_get
 from workbench.commands import (
     CMD_FLAG_HAS_X, CMD_SET_SCENE_ICONS, CMD_SPAWN_PRIMITIVE, EditorCommand, editor_dispatch_command,
 )
@@ -60,7 +61,7 @@ def main() raises:
     assert_equal(state.selected_entity_id, eid)
     assert_equal(snap_value(-1.25, 0.5), Float32(-1.5))
     var tel = ecs_get_telemetry(state.ecs, eid)
-    var length = state.ecs.cam_dist * Float32(0.18)
+    var length = scene_state_get(state.ecs).cam_dist * Float32(0.18)
     var vx = Float32(frame.vp_x)
     var vy = Float32(frame.vp_y)
     var vw = Float32(frame.vp_w)
@@ -150,30 +151,33 @@ def main() raises:
     assert_true(state.grid_visible)
     assert_true(grid_line_alpha(-2.5, 0.5, 1) > grid_line_alpha(-2, 0.5, 1))
     assert_true(grid_line_alpha(5, 1, 0) > grid_line_alpha(5, 1, 10))
-    var original_yaw = state.ecs.cam_yaw
-    var original_pitch = state.ecs.cam_pitch
-    var original_dist = state.ecs.cam_dist
-    var original_x = state.ecs.cam_target_x
+    var orig_cam = scene_state_get(state.ecs)
+    var original_yaw = orig_cam.cam_yaw
+    var original_pitch = orig_cam.cam_pitch
+    var original_dist = orig_cam.cam_dist
+    var original_x = orig_cam.cam_target_x
     click(state, frame, vx + 45, vy + vh - 73)
-    assert_true(state.ecs.cam_pitch > 1.56)
+    assert_true(scene_state_get(state.ecs).cam_pitch > 1.56)
     click(state, frame, vx + 73, vy + vh - 45)
-    assert_true(state.ecs.cam_yaw > 1.56)
+    assert_true(scene_state_get(state.ecs).cam_yaw > 1.56)
     click(state, frame, vx + 17, vy + vh - 45)
-    assert_equal(state.ecs.cam_yaw, Float32(0))
-    assert_equal(state.ecs.cam_pitch, Float32(0))
-    state.selected_entity_id = state.ecs.root_entity_id
+    assert_equal(scene_state_get(state.ecs).cam_yaw, Float32(0))
+    assert_equal(scene_state_get(state.ecs).cam_pitch, Float32(0))
+    state.selected_entity_id = scene_root(state.ecs)
     click(state, frame, vx + 172, vy + vh - 20)
-    assert_true(state.ecs.cam_dist > 6.7)
+    assert_true(scene_state_get(state.ecs).cam_dist > 6.7)
     click(state, frame, vx + 115, vy + vh - 48)
     assert_true(not state.has_previous_orbit)
-    assert_equal(state.ecs.cam_yaw, original_yaw)
-    assert_equal(state.ecs.cam_pitch, original_pitch)
-    assert_equal(state.ecs.cam_dist, original_dist)
-    assert_equal(state.ecs.cam_target_x, original_x)
+    var restored_cam = scene_state_get(state.ecs)
+    assert_equal(restored_cam.cam_yaw, original_yaw)
+    assert_equal(restored_cam.cam_pitch, original_pitch)
+    assert_equal(restored_cam.cam_dist, original_dist)
+    assert_equal(restored_cam.cam_target_x, original_x)
     click(state, frame, vx + 115, vy + vh - 20)
-    assert_equal(state.ecs.cam_dist, Float32(6.7))
-    assert_equal(state.ecs.cam_pitch, Float32(0.17))
-    assert_equal(state.ecs.cam_yaw, Float32(-0.22))
+    var reset_cam = scene_state_get(state.ecs)
+    assert_equal(reset_cam.cam_dist, Float32(6.7))
+    assert_equal(reset_cam.cam_pitch, Float32(0.17))
+    assert_equal(reset_cam.cam_yaw, Float32(-0.22))
     assert_equal(state.pending_pick_click, UInt32(0))
     # In a narrow viewport the Icons switch stays clear of the grid and orbit controls.
     click(state, frame, vx + 27, vy + 20)

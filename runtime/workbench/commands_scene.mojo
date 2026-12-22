@@ -2,7 +2,6 @@
 
 from abi.host import AllocPagesFn, FreePagesFn
 from ecs.archetype import INVALID_ENTITY, entity_index
-from ecs.scene_refs import ecs_bind_role, ecs_set_authored_mesh
 from ecs.registry import DTYPE_F32, FIELD_FLAG_UI_READONLY
 from ecs.slab import (
     COL_PACKED_META,
@@ -31,8 +30,6 @@ from ecs.world import (
     ecs_is_alive,
     ecs_propagate_waves,
     ecs_set_local_pos,
-    ecs_spawn_from_prefab,
-    ecs_spawn_next_workbench_entity,
     ecs_transition_component,
 )
 from scene.scene_components import (
@@ -42,6 +39,9 @@ from scene.scene_components import (
     rhi_lookup_scene_comp_ids,
     rhi_register_scene_components,
 )
+from scene.scene_prefabs import scene_spawn_from_prefab
+from scene.scene_refs import ecs_bind_role, ecs_set_authored_mesh
+from scene.scene_state import scene_root
 from workbench.arrange import CMD_ALIGN, CMD_DISTRIBUTE, arrange_selection
 from workbench.command_types import (
     CMD_ATTACH_SCENE_COMP,
@@ -105,6 +105,27 @@ from workbench.state import (
 from workbench.undo import record_edit, undo_push
 
 
+def _workbench_spawn_next_entity(
+    mut state: EditorWorldState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn
+) -> UInt64:
+    var c = Int(state.spawn_cursor)
+    state.spawn_cursor += 1
+    var pf_id = UInt32((c % 3) + 1)
+    var col = c % 5
+    var row = (c // 5) % 4
+    var lx = Float32(-2.1 + Float32(col) * 1.05)
+    var lz = Float32(-1.35 + Float32(row) * 0.90)
+    var ly = Float32(0.52 + Float32((c // 20) % 3) * 0.72)
+    var eid = scene_spawn_from_prefab(state.ecs, alloc_fn, free_fn, pf_id, scene_root(state.ecs), lx, ly, lz, Float32(c) * 0.42)
+    if ecs_is_alive(state.ecs, eid):
+        var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
+        var r = Int(rec.row_in_slab)
+        slab_col_f32(rec.slab_ptr, COL_SCALE_X)[unsafe_offset=r] = 0.56
+        slab_col_f32(rec.slab_ptr, COL_SCALE_Y)[unsafe_offset=r] = 0.56
+        slab_col_f32(rec.slab_ptr, COL_SCALE_Z)[unsafe_offset=r] = 0.56
+    return eid
+
+
 def _cmd_spawn(
     mut state: EditorWorldState, cmd: EditorCommand, alloc_fn: AllocPagesFn, free_fn: FreePagesFn
 ) -> CommandResult:
@@ -116,7 +137,7 @@ def _cmd_spawn(
     var py = cmd.f1 if (cmd.flags & CMD_FLAG_HAS_Y) != 0 else Float32(0.72)
     var pz = cmd.f2 if (cmd.flags & CMD_FLAG_HAS_Z) != 0 else Float32(0.0)
     var yaw = cmd.f4 if (cmd.flags & CMD_FLAG_HAS_YAW) != 0 else Float32(0.0)
-    var sp = ecs_spawn_from_prefab(state.ecs, alloc_fn, free_fn, pf_id, state.ecs.root_entity_id, px, py, pz, yaw) if pf_id != 0 else ecs_spawn_next_workbench_entity(state.ecs, alloc_fn, free_fn)
+    var sp = scene_spawn_from_prefab(state.ecs, alloc_fn, free_fn, pf_id, scene_root(state.ecs), px, py, pz, yaw) if pf_id != 0 else _workbench_spawn_next_entity(state, alloc_fn, free_fn)
     guard sp != INVALID_ENTITY else:
         return CommandResult.fail(CMD_ERR_FAILED)
     if has_pos and pf_id == 0:
@@ -237,19 +258,20 @@ def _cmd_spawn_primitive(
     var px = cmd.f0 if (cmd.flags & CMD_FLAG_HAS_X) != 0 else Float32(0.0)
     var py = cmd.f1 if (cmd.flags & CMD_FLAG_HAS_Y) != 0 else Float32(1.25)
     var pz = cmd.f2 if (cmd.flags & CMD_FLAG_HAS_Z) != 0 else Float32(0.0)
+    var root = scene_root(state.ecs)
     var sp = ecs_spawn_primitive(
-        state.ecs, cids, cmd.arg0, px, py, pz, alloc_fn, free_fn, state.ecs.root_entity_id
+        state.ecs, cids, cmd.arg0, px, py, pz, alloc_fn, free_fn, root
     )
     guard sp != INVALID_ENTITY else:
         return CommandResult.fail(CMD_ERR_FAILED)
     if state.meshes.published and cmd.arg0 <= 6:
         _ = change_mesh(state.ecs, sp, Int(state.meshes.slots[Int(cmd.arg0) - 1]))
         _ = ecs_set_authored_mesh(state.ecs, alloc_fn, free_fn, sp, cmd.arg0)
-    if tree_parent(state.ecs, sp) != state.ecs.root_entity_id or state.ecs.wave_slot_of(Int(entity_index(sp))) == 0:
+    if tree_parent(state.ecs, sp) != root or state.ecs.wave_slot_of(Int(entity_index(sp))) == 0:
         _ = ecs_despawn_recursive(state.ecs, sp)
         return CommandResult.fail()
     _ = ecs_propagate_waves(state.ecs, True)
-    editor_set_expanded(state, state.ecs.root_entity_id, True)
+    editor_set_expanded(state, root, True)
     state.selected_entity_id = sp
     if state.mode == EDITOR_MODE_EDIT and cmd.arg1 == 0:
         guard record_edit(state, sp, alloc_fn, free_fn, cmd.merge_key, cmd.kind) else:
@@ -270,10 +292,10 @@ def dispatch_scene_command(
     if cmd.kind == CMD_SPAWN:
         return _cmd_spawn(state, cmd, alloc_fn, free_fn)
     if cmd.kind == CMD_SPAWN_CHILD:
-        var parent = eid if ecs_is_alive(state.ecs, eid) else state.ecs.root_entity_id
-        var pf_id = UInt32((Int(state.ecs.spawn_cursor) % 3) + 1)
-        state.ecs.spawn_cursor += 1
-        var child = ecs_spawn_from_prefab(state.ecs, alloc_fn, free_fn, pf_id, parent, 0.85, 0.45, 0.0, 0.35)
+        var parent = eid if ecs_is_alive(state.ecs, eid) else scene_root(state.ecs)
+        var pf_id = UInt32((Int(state.spawn_cursor) % 3) + 1)
+        state.spawn_cursor += 1
+        var child = scene_spawn_from_prefab(state.ecs, alloc_fn, free_fn, pf_id, parent, 0.85, 0.45, 0.0, 0.35)
         guard child != INVALID_ENTITY else:
             return CommandResult.fail(CMD_ERR_FAILED)
         var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(child))]
@@ -301,11 +323,12 @@ def dispatch_scene_command(
         editor_set_status(state, "Duplicated entity")
         return CommandResult.success(clone, entity_index(clone))
     if cmd.kind == CMD_DELETE:
-        guard ecs_is_alive(state.ecs, eid) and eid != state.ecs.root_entity_id else:
+        var root = scene_root(state.ecs)
+        guard ecs_is_alive(state.ecs, eid) and eid != root else:
             return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
         guard ecs_despawn_recursive(state.ecs, eid) != 0 else:
             return CommandResult.fail(CMD_ERR_FAILED)
-        state.selected_entity_id = state.ecs.root_entity_id
+        state.selected_entity_id = root
         if state.mode == EDITOR_MODE_EDIT:
             guard record_edit(state, state.selected_entity_id, alloc_fn, free_fn, 0, cmd.kind) else:
                 return CommandResult.fail(CMD_ERR_HISTORY)

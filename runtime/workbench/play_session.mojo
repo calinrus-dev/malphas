@@ -9,7 +9,11 @@ from ecs.slab import (
 )
 from ecs.world import (
     EcsWorld, ecs_is_alive, ecs_mark_all_sim_dirty, ecs_propagate_waves,
-    ecs_spawn_archetype, ecs_world_init, ecs_world_destroy, ecs_world_snapshot_save,
+    ecs_spawn_archetype, ecs_world_destroy, ecs_world_snapshot_save,
+)
+from scene.scene_runtime import scene_world_init
+from scene.scene_state import (
+    scene_root, scene_set_camera, scene_set_root, scene_set_sim_running, scene_state_get,
 )
 from math.vec import TileF32
 from physics import (
@@ -201,13 +205,13 @@ def pie_enter(
         ecs_world_destroy(sandbox, free_fn)
         editor_set_status(state, "Play failed. Scene unchanged", LOG_ERR)
         return False
-    sandbox.root_entity_id = state.ecs.root_entity_id
+    scene_set_root(sandbox, scene_root(state.ecs))
     state.pie_saved_selected = state.selected_entity_id
     state.pie_authored = state.ecs.copy()
     state.ecs = sandbox^
     state.pie_step_once = False
     state.mode = EDITOR_MODE_PLAY
-    state.ecs.sim_running = 1
+    scene_set_sim_running(state.ecs, 1)
     state.layout_dirty = 1
     editor_set_status(state, "Playing")
     return True
@@ -216,12 +220,12 @@ def pie_enter(
 def pie_toggle_pause(mut state: EditorWorldState):
     if state.mode == EDITOR_MODE_PLAY:
         state.mode = EDITOR_MODE_PAUSED
-        state.ecs.sim_running = 0
+        scene_set_sim_running(state.ecs, 0)
         state.layout_dirty = 1
         editor_set_status(state, "PIE: Paused")
     elif state.mode == EDITOR_MODE_PAUSED:
         state.mode = EDITOR_MODE_PLAY
-        state.ecs.sim_running = 1
+        scene_set_sim_running(state.ecs, 1)
         state.layout_dirty = 1
         editor_set_status(state, "PIE: Resumed")
 
@@ -236,7 +240,7 @@ def pie_stop(
         return False
     if state.pie_authored.entities_ptr == 0:
         state.mode = EDITOR_MODE_PAUSED
-        state.ecs.sim_running = 0
+        scene_set_sim_running(state.ecs, 0)
         editor_set_status(state, "Stop failed. Original scene unavailable", LOG_ERR)
         return False
     physics_world_destroy(state.physics, free_fn)
@@ -246,29 +250,30 @@ def pie_stop(
     state.pie_authored = EcsWorld.empty()
     state.pie_step_once = False
     state.mode = EDITOR_MODE_EDIT
-    state.ecs.sim_running = 0
+    scene_set_sim_running(state.ecs, 0)
     state.cam_anim_active = 0
     ecs_mark_all_sim_dirty(state.ecs)
-    state.selected_entity_id = state.pie_saved_selected if ecs_is_alive(state.ecs, state.pie_saved_selected) else state.ecs.root_entity_id
+    state.selected_entity_id = state.pie_saved_selected if ecs_is_alive(state.ecs, state.pie_saved_selected) else scene_root(state.ecs)
     state.layout_dirty = 1
     editor_set_status(state, "Editing original scene")
     return True
 
 
 def build_mscene_camera(state: EditorWorldState) -> MsceneCamera:
-    var sc = sincos_tile(TileF32(state.ecs.cam_pitch, state.ecs.cam_yaw, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
+    var st = scene_state_get(state.ecs)
+    var sc = sincos_tile(TileF32(st.cam_pitch, st.cam_yaw, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
     var sp = sc[0][0]
     var cp = sc[1][0]
     var sy = sc[0][1]
     var cy = sc[1][1]
-    var d = max(state.ecs.cam_dist, Float32(0.2))
-    var ex = state.ecs.cam_target_x + d * cp * sy
-    var ey = state.ecs.cam_target_y + d * sp
-    var ez = state.ecs.cam_target_z + d * cp * cy
+    var d = max(st.cam_dist, Float32(0.2))
+    var ex = st.cam_target_x + d * cp * sy
+    var ey = st.cam_target_y + d * sp
+    var ez = st.cam_target_z + d * cp * cy
     return MsceneCamera(
         ex, ey, ez,
-        state.ecs.cam_target_x, state.ecs.cam_target_y, state.ecs.cam_target_z,
-        state.ecs.cam_yaw, state.ecs.cam_pitch, d, Float32(45.0),
+        st.cam_target_x, st.cam_target_y, st.cam_target_z,
+        st.cam_yaw, st.cam_pitch, d, Float32(45.0),
     )
 
 
@@ -276,19 +281,15 @@ def restore_scene_camera(mut state: EditorWorldState, cam: MsceneCamera):
     state.cam_anim_active = 0
     state.pending_pick_click = 0
     state.has_previous_orbit = False
-    state.ecs.cam_yaw = cam.yaw
-    state.ecs.cam_pitch = cam.pitch
-    state.ecs.cam_dist = cam.dist
-    state.ecs.cam_target_x = cam.target_x
-    state.ecs.cam_target_y = cam.target_y
-    state.ecs.cam_target_z = cam.target_z
+    scene_set_camera(state.ecs, cam.yaw, cam.pitch, cam.dist, cam.target_x, cam.target_y, cam.target_z)
 
 
 def camera_changed(state: EditorWorldState, cam: MsceneCamera) -> Bool:
+    var st = scene_state_get(state.ecs)
     return (
-        state.ecs.cam_yaw != cam.yaw or state.ecs.cam_pitch != cam.pitch or state.ecs.cam_dist != cam.dist
-        or state.ecs.cam_target_x != cam.target_x or state.ecs.cam_target_y != cam.target_y
-        or state.ecs.cam_target_z != cam.target_z
+        st.cam_yaw != cam.yaw or st.cam_pitch != cam.pitch or st.cam_dist != cam.dist
+        or st.cam_target_x != cam.target_x or st.cam_target_y != cam.target_y
+        or st.cam_target_z != cam.target_z
     )
 
 
@@ -312,7 +313,7 @@ def scene_create_empty(
 ) -> Bool:
     # Prepare the logical root and its history entry before replacing any live data.
     var incoming = EcsWorld.empty()
-    if ecs_world_init(incoming, alloc_fn, 0, Int(state.ecs.max_entities), free_fn) != 0:
+    if scene_world_init(incoming, alloc_fn, 0, Int(state.ecs.max_entities), free_fn) != 0:
         return False
     if not copy_scene_types(state.ecs, incoming, alloc_fn, free_fn):
         ecs_world_destroy(incoming, free_fn)
@@ -323,7 +324,7 @@ def scene_create_empty(
     if root == INVALID_ENTITY or incoming.wave_slot_of(Int(entity_index(root))) == 0:
         ecs_world_destroy(incoming, free_fn)
         return False
-    incoming.root_entity_id = root
+    scene_set_root(incoming, root)
     # A previous allocation failure can leave a saved world without a history entry.
     if state.undo.cursor < 0 or state.undo.failed:
         if not undo_push(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn):
@@ -483,7 +484,7 @@ def scene_load_mscene_path(
     var ok = stage_snapshot(state.ecs, incoming, alloc_fn, free_fn, view.payload_ptr, view.payload_size)
     if ok:
         _ = rebind_scene_meshes(incoming, state.meshes)
-        ok = undo_push(state.undo, incoming, incoming.root_entity_id, alloc_fn, free_fn, 0, OPEN_SCENE_ACTION)
+        ok = undo_push(state.undo, incoming, scene_root(incoming), alloc_fn, free_fn, 0, OPEN_SCENE_ACTION)
         if not ok:
             ecs_world_destroy(incoming, free_fn)
     if ok:
@@ -500,7 +501,7 @@ def scene_load_mscene_path(
         state.document.guiding = frame.sirius_guiding_enabled
         state.document.lobes = 1 if (view.header.sirius_flags & MSCENE_SIRIUS_SHOW_LOBES) != 0 else 0
         state.tree_selection.clear()
-        state.selected_entity_id = state.ecs.root_entity_id
+        state.selected_entity_id = scene_root(state.ecs)
         if not recovery:
             _mark_saved(state, state.ecs.change_epoch)
         state.layout_dirty = 1

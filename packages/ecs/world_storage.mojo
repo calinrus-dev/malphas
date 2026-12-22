@@ -24,6 +24,7 @@ from ecs.sparse_rel import (
     REL_FLAG_ON_DELETE_REMOVE,
     MAX_SPARSE_POOLS,
     RelationEdge,
+    RelationTypeDesc,
     sparse_pool_init,
     sparse_pool_set,
     sparse_pool_get,
@@ -43,6 +44,7 @@ from ecs.archetype import (
     OBS_ON_ADD,
     OBS_ON_REMOVE,
     OBS_ON_SET,
+    HOOK_MASK_DYN_SENTINEL,
     entity_index,
 )
 from ecs.world_core import (
@@ -66,17 +68,6 @@ def _ensure_wave_slots(mut world: EcsWorld, alloc_fn: AllocPagesFn) -> Bool:
         return False
     _zero_u64_aligned(p, bytes)
     world.wave_slots_ptr = p
-    return True
-
-
-def _ensure_gpu_slot_owners(mut world: EcsWorld, alloc_fn: AllocPagesFn) -> Bool:
-    if world.gpu_slot_owners_ptr != 0:
-        return True
-    var bytes = _round_page_4k(UInt64(Int(world.max_entities) * 8))
-    var p = _alloc_raw(alloc_fn, bytes)
-    if p == 0:
-        return False
-    world.gpu_slot_owners_ptr = p
     return True
 
 
@@ -139,8 +130,11 @@ def ecs_register_component_at_id(
         0,
         0,
     )
-    if cid < 64 and (on_add_fn | on_remove_fn | on_set_fn | dtor_fn) != 0:
-        world.comp_hook_mask_lo |= UInt64(1) << UInt64(cid)
+    if (on_add_fn | on_remove_fn | on_set_fn | dtor_fn) != 0:
+        if cid < 64:
+            world.comp_hook_mask_lo |= UInt64(1) << UInt64(cid)
+        else:
+            world.comp_hook_mask_lo |= HOOK_MASK_DYN_SENTINEL
     if UInt32(cid + 1) > world.comp_count:
         world.comp_count = UInt32(cid + 1)
     return cid
@@ -337,6 +331,42 @@ def ecs_resource_changed_since(world: EcsWorld, res_id: Int, last_epoch: UInt32)
     if res_id < 0 or res_id >= Int(world.resource_count):
         return False
     return world.resources()[unsafe_offset=res_id].changed_epoch > last_epoch
+
+
+def ecs_find_resource_by_hash(world: EcsWorld, type_hash: UInt64) -> Int:
+    """Returns registered resource slot index matching type_hash, or -1."""
+    if type_hash == 0:
+        return -1
+    var slots = world.resources()
+    for i in range(Int(world.resource_count)):
+        var s = slots[unsafe_offset=i]
+        if s.active != 0 and s.type_hash == type_hash:
+            return i
+    return -1
+
+
+def ecs_find_event_channel_by_hash(world: EcsWorld, type_hash: UInt64) -> Int:
+    """Returns registered event channel index matching type_hash, or -1."""
+    if type_hash == 0:
+        return -1
+    var chs = world.event_channels()
+    for i in range(Int(world.event_channel_count)):
+        var ch = chs[unsafe_offset=i]
+        if ch.active != 0 and ch.type_hash == type_hash:
+            return i
+    return -1
+
+
+def ecs_find_relation_by_hash(world: EcsWorld, name_hash: UInt64) -> UInt32:
+    """Returns registered relation ID matching name_hash, or 0 if not registered."""
+    if name_hash == 0 or world.relations.types_ptr == 0:
+        return 0
+    var types = Pointer[RelationTypeDesc, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.types_ptr))
+    for i in range(Int(world.relations.type_count)):
+        var td = types[unsafe_offset=i]
+        if td.name_hash == name_hash:
+            return td.rel_id
+    return 0
 
 
 def ecs_register_event_channel(mut world: EcsWorld, alloc_fn: AllocPagesFn, type_hash: UInt64) -> Int:

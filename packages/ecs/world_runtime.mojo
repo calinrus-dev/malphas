@@ -27,12 +27,11 @@ from ecs.slab import (
     COL_WORLD_X,
     COL_WORLD_Y,
     COL_WORLD_Z,
-    COL_SCALE_X,
-    COL_SCALE_Y,
-    COL_SCALE_Z,
     slab_header,
     slab_has_col,
     slab_col_f32,
+    slab_get_channel_mask,
+    slab_clear_channel,
     slab_mark_all_epochs,
 )
 from ecs.archetype import (
@@ -59,17 +58,6 @@ from ecs.archetype import (
     entity_index,
     pair_target_id,
 )
-from ecs.query import (
-    INTEGRATE_DEMO, INTEGRATE_LINEAR,
-    SYS_INTEGRATE_READ,
-    SYS_INTEGRATE_WRITE,
-    SYS_PROPAGATE_READ,
-    SYS_PROPAGATE_WRITE,
-    SYS_GPU_FLUSH_READ,
-    SYS_GPU_FLUSH_WRITE,
-    can_run_in_parallel,
-    system_integrate_velocity_parallel,
-)
 from ecs.world_core import (
     OFF_SCHEDULE_SYSTEMS,
     OFF_SCHEDULE_ORDER,
@@ -77,19 +65,7 @@ from ecs.world_core import (
     OFF_SCHEDULE_CTX,
     POOL_CMDS_BYTES,
     POOL_CMD_PAYLOAD_BYTES,
-    MAX_SLAB_SCRATCH,
     SLAB_ARENA_BLOCK_BYTES,
-    PREFAB_MONOLITH,
-    PREFAB_AMBER,
-    PREFAB_EMERALD,
-    PREFAB_PEDESTAL,
-    PREFAB_WALL_CRIMSON,
-    PREFAB_WALL_TEAL,
-    PREFAB_WALL_BACK,
-    PREFAB_COLUMN,
-    PREFAB_LIGHT_CANOPY,
-    PREFAB_CHROME_ORB,
-    PREFAB_GOLD_ORB,
     EntityTelemetry,
     EcsWorld,
     _alloc_raw,
@@ -97,6 +73,7 @@ from ecs.world_core import (
     _zero_u64_aligned,
     _copy_raw_bytes,
     _zero_raw_bytes,
+    _fire_world_hooks_reset,
     ecs_advance_epoch,
     ecs_is_alive,
 )
@@ -106,11 +83,8 @@ from ecs.world_storage import (
     ecs_add_relation,
     ecs_remove_relation,
 )
-from ecs.world_hierarchy import ecs_reparent, ecs_propagate_waves
-from ecs.world_spawn import (
-    ecs_spawn_archetype,
-    ecs_spawn_from_prefab,
-)
+from ecs.world_hierarchy import ecs_reparent
+from ecs.world_spawn import ecs_spawn_archetype
 from ecs.world_mutate import (
     ecs_despawn,
     ecs_despawn_recursive,
@@ -431,7 +405,7 @@ def ecs_schedule_run(
 
 
 # =========================================================================
-# Telemetry, Scene Helpers & Engine Step Integration
+# Telemetry, Dirty Channels & World Reset
 # =========================================================================
 def ecs_get_telemetry(world: EcsWorld, entity_id: UInt64) -> EntityTelemetry:
     if not ecs_is_alive(world, entity_id):
@@ -459,23 +433,24 @@ def ecs_get_telemetry(world: EcsWorld, entity_id: UInt64) -> EntityTelemetry:
     )
 
 
-def ecs_any_editor_dirty(world: EcsWorld) -> Bool:
+def ecs_any_dirty_channel(world: EcsWorld, channel: Int) -> Bool:
     var archs = world.archetypes()
     for a in range(Int(world.archetype_count)):
         var cur = archs[unsafe_offset=a].head_slab_ptr
         while cur != 0:
-            if slab_header(cur)[].dirty_pos.changed_editor_mask != 0:
+            var hdr = slab_header(cur)[]
+            if slab_get_channel_mask(hdr, channel) != 0:
                 return True
-            cur = slab_header(cur)[].next_slab_ptr
+            cur = hdr.next_slab_ptr
     return False
 
 
-def ecs_clear_all_editor_dirty(mut world: EcsWorld):
+def ecs_clear_dirty_channel(mut world: EcsWorld, channel: Int):
     var archs = world.archetypes()
     for a in range(Int(world.archetype_count)):
         var cur = archs[unsafe_offset=a].head_slab_ptr
         while cur != 0:
-            slab_header(cur)[].dirty_pos.clear_editor()
+            slab_clear_channel(cur, channel)
             cur = slab_header(cur)[].next_slab_ptr
 
 
@@ -489,79 +464,11 @@ def ecs_mark_all_sim_dirty(mut world: EcsWorld):
             cur = hdr[].next_slab_ptr
 
 
-def ecs_populate_default_scene(
-    mut world: EcsWorld,
-    alloc_fn: AllocPagesFn,
-    free_fn: FreePagesFn,
-    extra_ring_count: Int = 0,
-) -> UInt64:
-    var root = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_PEDESTAL, INVALID_ENTITY, 0.0, -0.05, 0.25)
-    world.root_entity_id = root
-    var e1 = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_MONOLITH, root, 0.0, 1.44, -0.42)
-    _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_AMBER, root, -2.26, 0.74, 0.20)
-    _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_EMERALD, root, 2.22, 0.855, 0.0)
-
-    if extra_ring_count >= 1:
-        _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_WALL_CRIMSON, root, -3.72, 2.43, 0.0)
-    if extra_ring_count >= 2:
-        _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_WALL_TEAL, root, 3.62, 2.43, 0.0)
-    if extra_ring_count >= 3:
-        _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_WALL_BACK, root, 0.0, 2.43, -3.35)
-    if extra_ring_count >= 4:
-        _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_LIGHT_CANOPY, root, 0.0, 4.65, -0.40)
-    if extra_ring_count >= 5:
-        _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_COLUMN, root, -2.52, 2.28, -2.42)
-    if extra_ring_count >= 6:
-        _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_COLUMN, root, 2.52, 2.28, -2.42)
-    if extra_ring_count >= 7:
-        _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_CHROME_ORB, root, 0.0, 0.015, -0.35)
-    if extra_ring_count >= 8:
-        _ = ecs_spawn_from_prefab(world, alloc_fn, free_fn, PREFAB_GOLD_ORB, root, -0.1291, 0.186, -0.35)
-
-    for i in range(8, extra_ring_count):
-        var pf_id = UInt32(((i - 8) % 3) + 1)
-        var angle = Float32(i) * 0.78539816
-        var rx = Float32(-1.8 + Float32((i - 8) % 4) * 1.20)
-        var rz = Float32(-0.95 if (i - 8) < 4 else 0.95)
-        var ry = Float32(0.55 + Float32(i % 2) * 0.35)
-        var child = ecs_spawn_from_prefab(world, alloc_fn, free_fn, pf_id, e1, rx, ry, rz, angle)
-        if ecs_is_alive(world, child):
-            var rec = world.entities()[unsafe_offset=Int(entity_index(child))]
-            var r = Int(rec.row_in_slab)
-            slab_col_f32(rec.slab_ptr, COL_SCALE_X)[unsafe_offset=r] = 0.48
-            slab_col_f32(rec.slab_ptr, COL_SCALE_Y)[unsafe_offset=r] = 0.48
-            slab_col_f32(rec.slab_ptr, COL_SCALE_Z)[unsafe_offset=r] = 0.48
-    return e1
-
-
-def ecs_spawn_next_workbench_entity(
-    mut world: EcsWorld,
-    alloc_fn: AllocPagesFn,
-    free_fn: FreePagesFn,
-) -> UInt64:
-    var c = Int(world.spawn_cursor)
-    world.spawn_cursor += 1
-    var pf_id = UInt32((c % 3) + 1)
-    var col = c % 5
-    var row = (c // 5) % 4
-    var lx = Float32(-2.1 + Float32(col) * 1.05)
-    var lz = Float32(-1.35 + Float32(row) * 0.90)
-    var ly = Float32(0.52 + Float32((c // 20) % 3) * 0.72)
-    var eid = ecs_spawn_from_prefab(world, alloc_fn, free_fn, pf_id, world.root_entity_id, lx, ly, lz, Float32(c) * 0.42)
-    if ecs_is_alive(world, eid):
-        var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
-        var r = Int(rec.row_in_slab)
-        slab_col_f32(rec.slab_ptr, COL_SCALE_X)[unsafe_offset=r] = 0.56
-        slab_col_f32(rec.slab_ptr, COL_SCALE_Y)[unsafe_offset=r] = 0.56
-        slab_col_f32(rec.slab_ptr, COL_SCALE_Z)[unsafe_offset=r] = 0.56
-    return eid
-
-
 def ecs_world_reset(mut world: EcsWorld, free_fn: FreePagesFn):
     """
     Resets all live entities, slabs, archetypes, hierarchy buckets, sparse entries, and relation edges
     with 0 PAL leaks while preserving registered component schemas, CompPlanarLayouts, CompNameEntries,
-    FieldDescs, relation types, prefabs, resources, and camera state (Undo/Redo & Play-in-Editor ready).
+    FieldDescs, relation types, world hooks, and resources.
     """
     if world.archetypes_ptr == 0:
         return
@@ -642,8 +549,6 @@ def ecs_world_reset(mut world: EcsWorld, free_fn: FreePagesFn):
         _zero_u64_aligned(world.entities_ptr, world.entities_bytes)
     if world.wave_slots_ptr != 0:
         _zero_raw_bytes(world.wave_slots_ptr, max_e * 4)
-    if world.gpu_slot_owners_ptr != 0:
-        _zero_raw_bytes(world.gpu_slot_owners_ptr, max_e * 8)
     if world.wave_plan_ptr != 0:
         free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(world.wave_plan_ptr)), world.wave_plan_bytes)
         world.wave_plan_ptr = 0
@@ -668,46 +573,7 @@ def ecs_world_reset(mut world: EcsWorld, free_fn: FreePagesFn):
     world.next_entity_index = 1
     world.free_count = 0
     world.alive_entity_count = 0
-    world.active_gpu_count = 0
     world.waves_dirty = 0
-    world.root_entity_id = INVALID_ENTITY
-    world.spawn_cursor = 0
     world.has_pending_cmds = 0
     world.change_epoch += 1
-
-
-def ecs_step_simulation(
-    mut world: EcsWorld,
-    dt_seconds: Float32,
-    frame_index: UInt64,
-    dispatch_jobs: Optional[DispatchJobsFn],
-    has_dispatch: Bool,
-    animate_demo: Bool = False,
-) -> UInt32:
-    """Advances ECS simulation epoch, integrates motion, and propagates depth waves; returns active_gpu_count."""
-    comptime assert not can_run_in_parallel[SYS_INTEGRATE_READ, SYS_INTEGRATE_WRITE, SYS_PROPAGATE_READ, SYS_PROPAGATE_WRITE]()
-    comptime assert can_run_in_parallel[SYS_GPU_FLUSH_READ, SYS_GPU_FLUSH_WRITE, SYS_GPU_FLUSH_READ, SYS_GPU_FLUSH_WRITE]()
-
-    _ = ecs_advance_epoch(world)
-    if frame_index == 0:
-        ecs_mark_all_sim_dirty(world)
-
-    if world.sim_running != 0:
-        var dt = min(max(dt_seconds, Float32(0.001)), Float32(0.05))
-        world.sim_time += dt
-        world.last_worker_count = system_integrate_velocity_parallel(
-            world.archetypes(),
-            Int(world.archetype_count),
-            world.job_ctx(),
-            world.slab_scratch(),
-            MAX_SLAB_SCRATCH,
-            dt,
-            world.sim_time,
-            INTEGRATE_DEMO if animate_demo else INTEGRATE_LINEAR,
-            world.change_epoch,
-            dispatch_jobs,
-            has_dispatch,
-        )
-
-    _ = ecs_propagate_waves(world, False)
-    return world.active_gpu_count
+    _fire_world_hooks_reset(world, free_fn)

@@ -77,7 +77,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C706861731E
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C706861731F
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x6869657261726304
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
@@ -218,6 +218,7 @@ struct EditorWorldState(Copyable, Movable):
     var asset_search_buf: StaticTuple[UInt8, 64]
     var asset_search_len: Int32
     var asset_spawn_seq: UInt32
+    var spawn_cursor: UInt32
     var asset_drag_active: UInt32
     var asset_drag_idx: Int32
     var asset_drag_wx: Float32
@@ -377,6 +378,7 @@ struct EditorWorldState(Copyable, Movable):
         self.asset_search_buf = StaticTuple[UInt8, 64](fill=0)
         self.asset_search_len = 0
         self.asset_spawn_seq = 0
+        self.spawn_cursor = 0
         self.asset_drag_active = 0
         self.asset_drag_idx = -1
         self.asset_drag_wx = 0.0

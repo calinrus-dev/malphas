@@ -2,7 +2,6 @@
 
 from abi.host import AllocPagesFn, FreePagesFn
 from ecs.archetype import INVALID_ENTITY, entity_index
-from ecs.scene_refs import ecs_get_authored_mesh, ecs_set_authored_mesh
 from ecs.slab import (
     COL_LOCAL_X, COL_LOCAL_Y, COL_LOCAL_Z, COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z,
     COL_YAW, COL_PACKED_META, COL_VEL_X, COL_VEL_Y, COL_VEL_Z, COL_DATA_0,
@@ -10,6 +9,7 @@ from ecs.slab import (
     slab_has_col, unpack_material_id, unpack_mesh_asset_id,
 )
 from ecs.world import ecs_is_alive, ecs_spawn_archetype, ecs_query_relation_targets
+from scene.scene_refs import ecs_get_authored_mesh, ecs_set_authored_mesh
 from workbench.state import EDITOR_MODE_EDIT, EditorWorldState
 from workbench.mesh_sources import change_mesh, object_mesh
 from workbench.undo import undo_push

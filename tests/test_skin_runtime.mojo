@@ -491,7 +491,7 @@ def test_scene_animator_ecs_sync() raises:
     assert_equal(skin_runtime_sync(rt, frame, _test_alloc, _test_free), 1)
 
     var ecs = EcsWorld.empty()
-    assert_equal(ecs_world_init(ecs, _test_alloc, 1, 64, _test_free), 0)
+    assert_equal(ecs_world_init(ecs, _test_alloc, 64, _test_free), 0)
     var cids = rhi_register_scene_components(ecs, _test_alloc, _test_free)
     assert_true(cids.animator_cid >= 0)
     var eid = ecs_spawn_archetype(ecs, _test_alloc, _test_free, 1, 0, 0, 0.0, 0.0, 0.0)

@@ -8,7 +8,8 @@ from abi.host import (
 from ecs.archetype import entity_index
 from ecs.slab import slab_col_u32, COL_PACKED_META
 from workbench.commands import CMD_CYCLE_MATERIAL, CMD_UNDO, EditorCommand, editor_dispatch_command
-from ecs.world import PREFAB_EMERALD, ecs_get_telemetry
+from ecs.world import ecs_get_telemetry
+from scene.scene_prefabs import PREFAB_EMERALD
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from ui.ui import UIPrimitive
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world

@@ -7,11 +7,13 @@ from abi.host import (
     FrameState, InputEvent, VkCaps,
 )
 from ecs.archetype import entity_index
-from ecs.world import PREFAB_AMBER, PREFAB_EMERALD, ecs_get_telemetry, ecs_spawn_from_prefab
+from ecs.world import ecs_get_telemetry
 from scene.scene_components import (
     LIGHT_KIND_AREA, PRIM_CAMERA, PRIM_CUBE, PRIM_DIR_LIGHT, PRIM_EMPTY_GROUP,
     PRIM_POINT_LIGHT, PRIM_SPHERE, PRIM_SPOT_LIGHT, rhi_lookup_scene_comp_ids,
 )
+from scene.scene_prefabs import PREFAB_AMBER, PREFAB_EMERALD, scene_spawn_from_prefab
+from scene.scene_state import scene_root
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from ui.ui import UIPrimitive
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
@@ -93,7 +95,7 @@ def main() raises:
     var track = _trk_begin()
     var state = EditorWorldState()
     assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
-    var root = state.ecs.root_entity_id
+    var root = scene_root(state.ecs)
     var child = state.selected_entity_id
     var data = _test_alloc_pages(16384 * 64, 64).value()
     var rows = Pointer[TreeRow, MutUntrackedOrigin](unsafe_from_address=Int(data))
@@ -101,13 +103,13 @@ def main() raises:
     var search = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(query.unsafe_ptr()))
     var last = child
     for i in range(510):
-        last = ecs_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_AMBER, root, 0, 0, 0)
+        last = scene_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_AMBER, root, 0, 0, 0)
         # Initial root has three children, one more here makes 129 siblings.
         if i == 125 or i == 508:
             var count = 130 if i == 125 else 513
             assert_equal(build_scene_tree_dfs(state.ecs, state.collapsed_bits, search, 0, rows, 1024), count)
             assert_equal(rows[unsafe_offset=count - 1].entity_id, last)
-    var leaf = ecs_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_EMERALD, last, 0, 0, 0)
+    var leaf = scene_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_EMERALD, last, 0, 0, 0)
     assert_equal(entity_index(leaf), UInt32(515))
     assert_equal(build_scene_tree_dfs(state.ecs, state.collapsed_bits, search, 0, rows, 1024), 515)
     for i in range(515):
@@ -186,7 +188,7 @@ def main() raises:
     assert_equal(state.tree_rows_ptr, cached)
     track[unsafe_offset=5] = 0
     for _ in range(3072 - 515):
-        last = ecs_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_AMBER, root, 0, 0, 0)
+        last = scene_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_AMBER, root, 0, 0, 0)
     assert_equal(entity_index(last), UInt32(3072))
     state.selected_entity_id = last
     send(state, frame, EVENT_POINTER_MOV, 0)
@@ -197,7 +199,7 @@ def main() raises:
     editor_world_destroy(state, _test_free_pages)
     # Move a real row by drag. The command carries both halves of a generation handle.
     assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
-    root = state.ecs.root_entity_id
+    root = scene_root(state.ecs)
     child = state.selected_entity_id
     click(state, frame, 95, 198)
     var parent = state.selected_entity_id

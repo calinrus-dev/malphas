@@ -156,7 +156,7 @@ def build_malphas() -> tuple[Path, Path]:
     pixi = shutil.which("pixi", path=env["PATH"])
     out_so = BUILD_DIR / "libbench_malphas.so"
     mojo_src = BENCH_DIR / "malphas" / "bench_malphas_lib.mojo"
-    mojo_incs = ["-I", str(REPO_ROOT / "packages"), "-I", str(REPO_ROOT / "modules"), "-I", str(REPO_ROOT / "runtime")]
+    mojo_incs = ["-I", str(REPO_ROOT / "packages"), "-I", str(BENCH_DIR / "malphas")]
     if mojo:
         mojo_cmd = [mojo, "build", *mojo_incs, "--emit", "shared-lib", str(mojo_src), "-o", str(out_so)]
     elif pixi:
@@ -482,7 +482,6 @@ def write_outputs(
         benchmarks_out.append(entry)
 
     payload = {
-        "schema_version": 2,
         **metadata,
         "config": {
             "mode": mode,
@@ -498,7 +497,7 @@ def write_outputs(
             "compiler_flags": {
                 "flecs": "-O3 -march=native -fno-math-errno -DNDEBUG -DFLECS_NDEBUG -flto=auto -std=gnu11 -fuse-ld=bfd",
                 "bevy": "cargo --release (lto=thin, codegen-units=1) RUSTFLAGS='-C target-cpu=native'",
-                "malphas": "mojo build -I packages -I modules -I runtime --emit shared-lib (+ gcc -O3 -march=native driver)",
+                "malphas": "mojo build -I packages -I bench/malphas --emit shared-lib (+ gcc -O3 -march=native driver)",
             },
         },
         "checksum_verification": "PASS",

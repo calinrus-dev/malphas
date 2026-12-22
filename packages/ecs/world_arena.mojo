@@ -18,10 +18,12 @@ from ecs.slab import (
     MAX_BYTES_PER_ENTITY,
     active_col_mask_for_comps,
     pack_planar_slot_meta,
+    slab_bytes_for_exact_blobs,
 )
 from ecs.archetype import (
     MAX_ARCHETYPES,
     ARCH_HASH_SLOTS,
+    ARCH_FLAG_ADAPTIVE_PLANAR,
     Archetype,
     compute_archetype_hash_256,
 )
@@ -153,6 +155,10 @@ def _scan_word_blobs_ptr(
     mut h_bytes: Int,
     mut c_cnt: Int,
     mut c_bytes: Int,
+    mut all_planar_4p: Bool,
+    mut all_4b_leaves: Bool,
+    mut total_4b_leaves: Int,
+    mut max_gran_tiles: Int,
 ) -> Bool:
     var scan = word_bits
     while scan != 0:
@@ -166,12 +172,32 @@ def _scan_word_blobs_ptr(
             arch_p[].blob_comp_ids[h_cnt] = UInt8(cid)
             if d.storage_kind == STORAGE_TABLE_PLANAR_SOA:
                 var lay = layouts[unsafe_offset=cid]
-                if lay.leaf_count > 0:
-                    arch_p[].blob_elem_sizes[h_cnt] = pack_planar_slot_meta(Int(lay.leaf_count), lay.sum_leaf_bytes())
+                var lc = Int(lay.leaf_count)
+                if lc > 0:
+                    var min_lsz = 8
+                    for k in range(lc):
+                        var lsz = Int(lay.leaf_sizes[k])
+                        if lsz < min_lsz:
+                            min_lsz = lsz
+                        if lsz != 4:
+                            all_4b_leaves = False
+                    var min_shift = 3 if min_lsz >= 8 else (2 if min_lsz >= 4 else (1 if min_lsz >= 2 else 0))
+                    if min_shift < 2:
+                        all_planar_4p = False
+                    else:
+                        var gt = (64 >> min_shift) >> 3
+                        if gt > max_gran_tiles:
+                            max_gran_tiles = gt
+                    total_4b_leaves += lc
+                    arch_p[].blob_elem_sizes[h_cnt] = pack_planar_slot_meta(lc, lay.sum_leaf_bytes(), min_shift)
                     arch_p[].blob_planar_mask |= UInt32(1) << UInt32(h_cnt)
                 else:
+                    all_planar_4p = False
+                    all_4b_leaves = False
                     arch_p[].blob_elem_sizes[h_cnt] = d.size_bytes
             else:
+                all_planar_4p = False
+                all_4b_leaves = False
                 arch_p[].blob_elem_sizes[h_cnt] = d.size_bytes
             h_bytes += Int(d.size_bytes)
             if h_bytes > MAX_BYTES_PER_ENTITY:
@@ -210,7 +236,7 @@ def _find_or_create_archetype_256(
 
     var h = compute_archetype_hash_256(w0, w1, w2, w3, prefab_pair)
     var ah = world.arch_hash()
-    var archs_base = Int(world.archetypes())
+    var archs = world.archetypes()
     var mask = ARCH_HASH_SLOTS - 1
     var slot = Int(h) & mask
     for _ in range(ARCH_HASH_SLOTS):
@@ -220,9 +246,7 @@ def _find_or_create_archetype_256(
             if n >= MAX_ARCHETYPES:
                 return -1
             # Initialize directly in-place inside world.archetypes()[n] (zero 512B stack copy!)
-            var arch_p = Pointer[Archetype, MutUntrackedOrigin](
-                unsafe_from_address=archs_base + n * size_of[Archetype]()
-            )
+            var arch_p = archs.unsafe_offset(n)
             arch_p[] = Archetype.empty()
             var col_m = active_col_mask_for_comps(w0)
             arch_p[].archetype_hash = h
@@ -238,18 +262,33 @@ def _find_or_create_archetype_256(
             var h_bytes = 0
             var c_cnt = 0
             var c_bytes = 0
+            var all_planar_4p = True
+            var all_4b_leaves = True
+            var total_4b_leaves = 0
+            var max_gran_tiles = 1
             var descs = world.comp_descs()
             var layouts = world.comp_planar_layouts()
-            if not _scan_word_blobs_ptr(descs, layouts, w1, 64, arch_p, h_cnt, h_bytes, c_cnt, c_bytes):
+            if not _scan_word_blobs_ptr(descs, layouts, w1, 64, arch_p, h_cnt, h_bytes, c_cnt, c_bytes, all_planar_4p, all_4b_leaves, total_4b_leaves, max_gran_tiles):
                 return -1
-            if not _scan_word_blobs_ptr(descs, layouts, w2, 128, arch_p, h_cnt, h_bytes, c_cnt, c_bytes):
+            if not _scan_word_blobs_ptr(descs, layouts, w2, 128, arch_p, h_cnt, h_bytes, c_cnt, c_bytes, all_planar_4p, all_4b_leaves, total_4b_leaves, max_gran_tiles):
                 return -1
-            if not _scan_word_blobs_ptr(descs, layouts, w3, 192, arch_p, h_cnt, h_bytes, c_cnt, c_bytes):
+            if not _scan_word_blobs_ptr(descs, layouts, w3, 192, arch_p, h_cnt, h_bytes, c_cnt, c_bytes, all_planar_4p, all_4b_leaves, total_4b_leaves, max_gran_tiles):
                 return -1
             arch_p[].blob_col_count = UInt16(h_cnt)
             arch_p[].blob_bytes_per_ent = UInt16(h_bytes)
             arch_p[].cold_blob_col_count = UInt16(c_cnt)
             arch_p[].cold_blob_bytes_per_ent = UInt16(c_bytes)
+            if (
+                arch_p[].col_count == 0
+                and c_cnt == 0
+                and h_cnt > 0
+                and all_planar_4p
+                and slab_bytes_for_exact_blobs(8, 0, h_cnt, arch_p[].blob_elem_sizes, arch_p[].blob_planar_mask) <= SLAB_LARGE_BYTES
+            ):
+                arch_p[].arch_flags = ARCH_FLAG_ADAPTIVE_PLANAR
+                arch_p[].planar_gran_tiles = UInt8(max_gran_tiles)
+                if all_4b_leaves and total_4b_leaves > 0 and total_4b_leaves <= 255:
+                    arch_p[].uniform_4b_leaf_count = UInt8(total_4b_leaves)
 
             ah[unsafe_offset=slot] = Int16(n)
             world.archetype_count = UInt32(n + 1)
@@ -261,9 +300,7 @@ def _find_or_create_archetype_256(
             world.last_arch_prefab = prefab_pair
             world.last_arch_idx = Int32(n)
             return n
-        var ex_p = Pointer[Archetype, MutUntrackedOrigin](
-            unsafe_from_address=archs_base + entry * size_of[Archetype]()
-        )
+        var ex_p = archs.unsafe_offset(entry)
         if (
             ex_p[].comp_mask == w0
             and ex_p[].comp_mask_hi == w1
@@ -308,16 +345,14 @@ def _find_archetype_256(
     """Read-only O(1) 256-bit archetype hash probe (zero mutation; used by atomic snapshot pre-checks)."""
     var h = compute_archetype_hash_256(w0, w1, w2, w3, prefab_pair)
     var ah = world.arch_hash()
-    var archs_base = Int(world.archetypes())
+    var archs = world.archetypes()
     var mask = ARCH_HASH_SLOTS - 1
     var slot = Int(h) & mask
     for _ in range(ARCH_HASH_SLOTS):
         var entry = Int(ah[unsafe_offset=slot])
         if entry < 0:
             return -1
-        var ex_p = Pointer[Archetype, MutUntrackedOrigin](
-            unsafe_from_address=archs_base + entry * size_of[Archetype]()
-        )
+        var ex_p = archs.unsafe_offset(entry)
         if (
             ex_p[].comp_mask == w0
             and ex_p[].comp_mask_hi == w1

@@ -51,6 +51,7 @@ from scene.scene_components import (
     PRIM_SPOT_LIGHT,
     rhi_lookup_scene_comp_ids,
 )
+from scene.scene_state import scene_root
 from workbench.property_names import draw_tree_name
 from workbench.scene_color import COLOR_ALBEDO, COLOR_LIGHT, scene_color
 from workbench.scene_icons import TREE_MESH, creation_item, draw_scene_symbol, scene_symbol, symbol_name
@@ -471,7 +472,7 @@ def draw_scene_tree_panel(
                 var inspect = EditorCommand.make(CMD_SET_INSPECTOR_SECTION, CMD_SRC_HUMAN)
                 inspect.arg0 = 2 if light else 1
                 _ = editor_dispatch_command(state, frame, inspect, alloc_fn, free_fn)
-            elif single and state.mode == EDITOR_MODE_EDIT and tr.entity_id != state.ecs.root_entity_id and not res.double_clicked:
+            elif single and state.mode == EDITOR_MODE_EDIT and tr.entity_id != scene_root(state.ecs) and not res.double_clicked:
                 state.ui_ctx.input.active_id = ui_id_u64(drag_id, tr.entity_id)
                 state.ui_ctx.input.drag_origin_y = state.ui_ctx.input.mouse_y
         if res.right_clicked:

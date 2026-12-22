@@ -7,6 +7,7 @@ from ecs.world import (
     EcsWorld, ecs_get_telemetry, ecs_is_alive, ecs_propagate_waves,
     ecs_query_relation_sources, ecs_query_relation_targets, ecs_reparent, ecs_set_local_pos,
 )
+from scene.scene_state import scene_root
 from workbench.state import EDITOR_MODE_EDIT, LOG_ERR, EditorWorldState, editor_set_expanded, editor_set_status
 from workbench.undo import undo_push
 
@@ -51,7 +52,7 @@ def _branch_fits(world: EcsWorld, child: UInt64, parent: UInt64) -> Bool:
 
 
 def can_reparent(state: EditorWorldState, child: UInt64, parent: UInt64) -> Bool:
-    if state.mode != EDITOR_MODE_EDIT or child == state.ecs.root_entity_id or child == parent:
+    if state.mode != EDITOR_MODE_EDIT or child == scene_root(state.ecs) or child == parent:
         return False
     if not ecs_is_alive(state.ecs, child) or not ecs_is_alive(state.ecs, parent):
         return False

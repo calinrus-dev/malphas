@@ -4,7 +4,7 @@ from abi.host import AllocPagesFn, FrameState, FreePagesFn, GpuTelemetry, HostIo
 from ecs.query import sincos_tile
 from math.vec import TileF32
 from renderer.planner import project_world_to_screen
-from ecs.world import (
+from scene.scene_prefabs import (
     PREFAB_AMBER,
     PREFAB_CHROME_ORB,
     PREFAB_COLUMN,
@@ -17,6 +17,7 @@ from ecs.world import (
     PREFAB_WALL_CRIMSON,
     PREFAB_WALL_TEAL,
 )
+from scene.scene_state import scene_state_get
 from ui.ui import (
     ICON_CUBE,
     ICON_GRID,
@@ -234,9 +235,10 @@ def _spawn_asset_card(
     var ang = seq * Float32(1.18)
     var sc = sincos_tile(TileF32(ang, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
     var ring = Float32(1.15) + Float32(Int(state.asset_spawn_seq) % 3) * Float32(0.45)
-    var px = state.ecs.cam_target_x + sc[1][0] * ring
+    var st = scene_state_get(state.ecs)
+    var px = st.cam_target_x + sc[1][0] * ring
     var py = Float32(0.75) if spec.prefab_id != PREFAB_LIGHT_CANOPY else Float32(2.65)
-    var pz = state.ecs.cam_target_z + sc[0][0] * ring
+    var pz = st.cam_target_z + sc[0][0] * ring
     state.asset_spawn_seq += 1
 
     var cmd = EditorCommand.make(CMD_SPAWN, CMD_SRC_HUMAN)
@@ -526,14 +528,15 @@ def _project_cursor_to_ground(
         var wy = state.ortho_pan_y + ndc_y * state.ortho_zoom
         return (wx, wy, Float32(0.0))
 
-    var cy = cos(state.ecs.cam_yaw)
-    var sy = sin(state.ecs.cam_yaw)
-    var cp = cos(state.ecs.cam_pitch)
-    var sp = sin(state.ecs.cam_pitch)
-    var dist = max(state.ecs.cam_dist, Float32(0.5))
-    var ex = state.ecs.cam_target_x + sy * cp * dist
-    var ey = state.ecs.cam_target_y + sp * dist
-    var ez = state.ecs.cam_target_z + cy * cp * dist
+    var st = scene_state_get(state.ecs)
+    var cy = cos(st.cam_yaw)
+    var sy = sin(st.cam_yaw)
+    var cp = cos(st.cam_pitch)
+    var sp = sin(st.cam_pitch)
+    var dist = max(st.cam_dist, Float32(0.5))
+    var ex = st.cam_target_x + sy * cp * dist
+    var ey = st.cam_target_y + sp * dist
+    var ez = st.cam_target_z + cy * cp * dist
 
     # Camera orthonormal basis (matching build_orbit_camera_gpu)
     var fx = -sy * cp

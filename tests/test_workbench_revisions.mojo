@@ -4,8 +4,9 @@ from std.pathlib import Path
 from std.testing import assert_equal, assert_true
 from abi.host import HostIoTable
 from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
-from ecs.world import ecs_step_simulation, ecs_world_state_hash_fnv64
+from sim_runtime.replay import ecs_world_state_hash_fnv64
 from scene.scene_components import rhi_lookup_scene_comp_ids
+from scene.scene_runtime import scene_step_simulation
 from test_core import (
     MOCK_FILE_CAP, _make_empty_frame, _mock_read_file, _mock_write_file,
     _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end,
@@ -161,7 +162,7 @@ def main() raises:
         assert_equal(document_dirty(state), i > 0)
         if i > 0:
             expect_document(state, frame, "scene.mscene*")
-        _ = ecs_step_simulation(state.ecs, 0, 1, None, False)
+        _ = scene_step_simulation(state.ecs, 0, 1, None, False)
         var epoch = state.ecs.change_epoch if i > 0 else state.document.saved_epoch
         assert_true(command(state, frame, CMD_SAVE_SCENE))
         assert_true(not document_dirty(state))
@@ -183,7 +184,7 @@ def main() raises:
     assert_true(command(state, frame, CMD_UNDO) and document_dirty(state))
     assert_true(command(state, frame, CMD_REDO) and not document_dirty(state))
     for _ in range(2):
-        _ = ecs_step_simulation(state.ecs, 0, 1, None, False)
+        _ = scene_step_simulation(state.ecs, 0, 1, None, False)
     assert_true(command(state, frame, CMD_SAVE_SCENE))
     assert_equal(track[unsafe_offset=4], UInt64(len(saved)))
     for j in range(len(saved)):

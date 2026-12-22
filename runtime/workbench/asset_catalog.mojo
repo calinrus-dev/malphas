@@ -1,7 +1,7 @@
 """Session-local asset preferences keyed by prefab identity, never by display order."""
 
 from std.utils import StaticTuple
-from ecs.world import PREFAB_GOLD_ORB
+from scene.scene_prefabs import PREFAB_GOLD_ORB
 
 comptime ASSET_CATALOG_COUNT: Int = Int(PREFAB_GOLD_ORB)
 comptime ASSET_FAVORITES: UInt32 = 4

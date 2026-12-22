@@ -1,6 +1,6 @@
 // Opt-In Hybrid GPU-Resident ECS (RESIDENCY_GPU_SWARM) in portable Vulkan 1.3 Slang compute.
 // Zero CUDA lock-in; strictly 0 bytes VRAM & 0 dispatches when swarm_count == 0.
-// Phase 2B: O(1) alive_bitset, atomic GPU free-list, frame-budgeted incremental compaction,
+// Dynamic GPU swarm: O(1) alive_bitset, atomic GPU free-list, frame-budgeted incremental compaction,
 // and coherent N+1 GpuToCpuEventRing (32B GpuSwarmEvent32, zero WC BAR reads).
 
 static const uint VIS_ENTITY_GPU_SWARM_BIT    = 0x80000000u;

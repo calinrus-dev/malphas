@@ -4,7 +4,7 @@
 /*
  * Opt-in Hybrid GPU-Resident ECS (RESIDENCY_GPU_SWARM) Vulkan 1.3 compute backend.
  * Zero VRAM allocated and zero dispatches emitted when swarm_count == 0 (0.0% CPU_HOT tax).
- * Phase 2B extensions: O(1) alive_bitset, atomic GPU free-list, incremental compaction,
+ * Dynamic swarm state: O(1) alive_bitset, atomic GPU free-list, incremental compaction,
  * and coherent N+1 GpuToCpuEventRing (zero WC BAR reads).
  */
 #include "malphas_abi.h"

@@ -8,7 +8,9 @@ from abi.host import (
 )
 from ecs.archetype import INVALID_ENTITY
 from ecs.world import ecs_get_telemetry, ecs_is_alive, ecs_propagate_waves, ecs_set_local_pos
+from scene.gpu_slots import scene_gpu_slot_owner
 from scene.scene_components import PRIM_CUBE, PRIM_POINT_LIGHT, PRIM_SPHERE
+from scene.scene_state import scene_root
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from ui.ui import UIPrimitive, UI_KIND_GLYPH_MTSDF, UI_KIND_RECT_SDF
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
@@ -49,7 +51,7 @@ def main() raises:
     var track = _trk_begin()
     var state = EditorWorldState()
     assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
-    var root = state.ecs.root_entity_id
+    var root = scene_root(state.ecs)
     var first = state.selected_entity_id
     var data = _test_alloc_pages(16384 * 64, 64).value()
     var frame = _make_empty_frame()
@@ -170,7 +172,7 @@ def main() raises:
     spawn.arg0 = PRIM_SPHERE
     assert_true(editor_dispatch_command(state, frame, spawn, _test_alloc_pages, _test_free_pages).ok)
     var sphere = state.selected_entity_id
-    var cube_slot = state.ecs.gpu_slot_owners()[unsafe_offset=4]
+    var cube_slot = scene_gpu_slot_owner(state.ecs, 4)
     click(state, frame, 254, MOD_CTRL)
     assert_equal(count(state), 2)
     assert_equal(state.selected_entity_id, cube)
@@ -178,7 +180,7 @@ def main() raises:
     group = state.selected_entity_id
     assert_equal(tree_parent(state.ecs, cube), group)
     assert_equal(tree_parent(state.ecs, sphere), group)
-    assert_equal(state.ecs.gpu_slot_owners()[unsafe_offset=4], cube_slot)
+    assert_equal(scene_gpu_slot_owner(state.ecs, 4), cube_slot)
     # Move the container just before Play, without first propagating an editor frame.
     ecs_set_local_pos(state.ecs, group, 10, 4, -3)
     ecs_set_local_pos(state.ecs, cube, 0, 3, 0)

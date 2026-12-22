@@ -5,6 +5,13 @@ comptime ENTITY_PAIR_FLAG: UInt64 = UInt64(1) << 63
 comptime INVALID_ENTITY: UInt64 = 0
 comptime REL_ISA: UInt32 = 1
 
+# Archetype flags (Archetype.arch_flags)
+comptime ARCH_FLAG_ADAPTIVE_PLANAR: UInt8 = 1 << 0  # Pure 4B/8B planar user archetype using adaptive 1K..16K SlabArena
+
+# ObserverEntry.comp_id sentinel for legacy 64-bit bitmask observers
+comptime OBS_COMP_ID_MASK: UInt16 = 0xFFFF
+# Sentinel bit in EcsWorld.comp_hook_mask_lo / observer_mask for zero-cost dynamic (cid >= 64) skip
+comptime HOOK_MASK_DYN_SENTINEL: UInt64 = UInt64(1) << 63
 # Archetype residency classes (reserved in Archetype.residency)
 comptime RESIDENCY_CPU_HOT: UInt8 = 0
 comptime RESIDENCY_GPU_SWARM: UInt8 = 1
@@ -12,7 +19,7 @@ comptime RESIDENCY_GPU_SWARM: UInt8 = 1
 comptime DEFAULT_MAX_ENTITIES: Int = 4096
 comptime MAX_ARCHETYPES: Int = 1024
 comptime ARCH_HASH_SLOTS: Int = 2048      # Power-of-two O(1) open-addressing archetype table
-comptime MAX_PREFABS: Int = 32
+comptime MAX_WORLD_HOOKS: Int = 16
 comptime MAX_DEPTH_LEVELS: Int = 32       # Deep hierarchies (skeletal rigs, nested UI, 24+ levels)
 comptime MAX_OBSERVERS: Int = 32
 comptime MAX_QUERY_CACHE_MATCHES: Int = 1024  # Zero silent truncation (matches 100% of archetypes)
@@ -48,6 +55,8 @@ comptime ENTITY_FLAG_POSITION_SYNCED: UInt8 = 0x80
 
 # <=4 scalar C-ABI args: (world_addr, user_ctx, entity_id, comp_id_and_kind)
 comptime ObserverFn = def(UInt64, UInt64, UInt64, UInt32) thin abi("C") -> None
+# 2 scalar C-ABI args: (world_addr, aux_fn_addr)
+comptime WorldHookFn = def(UInt64, UInt64) thin abi("C") -> None
 
 
 @always_inline
@@ -152,16 +161,12 @@ struct EntityRecord(TrivialRegisterPassable):
 
 
 @fieldwise_init
-struct PrefabTemplate(TrivialRegisterPassable):
-    """32-byte zero-copy (IsA, Prefab) template inherited by spawned instances."""
-    var prefab_id: UInt32
-    var material_id: UInt16
-    var mesh_asset_id: UInt16
-    var default_comp_mask: UInt64
-    var scale_x: Float32
-    var scale_y: Float32
-    var scale_z: Float32
-    var default_yaw: Float32
+struct WorldHookEntry(TrivialRegisterPassable):
+    """32-byte world lifecycle hook (reset, destroy, snapshot-load) for external modules."""
+    var tag_hash: UInt64
+    var on_reset_fn: UInt64
+    var on_destroy_fn: UInt64
+    var on_snapshot_fn: UInt64
 
 
 @fieldwise_init
@@ -206,11 +211,13 @@ struct Archetype(TrivialRegisterPassable):
     var cold_blob_col_count: UInt16
     var cold_blob_bytes_per_ent: UInt16
     var residency: UInt8               # RESIDENCY_CPU_HOT (0) or RESIDENCY_GPU_SWARM (1)
-    var pad0: UInt8
+    var uniform_4b_leaf_count: UInt8   # Non-zero iff pure 4B-leaf planar SoA (total 4B leaf cols)
     var blob_planar_mask: UInt32       # Bit b == 1 iff hot blob slot b uses STORAGE_TABLE_PLANAR_SOA
     var cold_planar_mask: UInt32       # Bit c == 1 iff cold slot c uses planar SoA layout
     var gpu_swarm_pool_idx: Int32      # GPU_SWARM pool index (-1 on CPU_HOT)
-    var pad2: UInt32
+    var planar_gran_tiles: UInt8       # Required tile multiple (1 or 2) for adaptive planar SlabArena
+    var arch_flags: UInt8              # ARCH_FLAG_* bits
+    var pad2: UInt16
     var pad3: UInt64
     var blob_elem_sizes: SIMD[DType.uint16, 32]
     var cold_blob_elem_sizes: SIMD[DType.uint16, 32]
@@ -235,7 +242,7 @@ struct Archetype(TrivialRegisterPassable):
         var e = ArchetypeEdge(0, 0, -1, 0)
         return Self(
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0,
-            RESIDENCY_CPU_HOT, 0, 0, 0, -1, 0, 0,
+            RESIDENCY_CPU_HOT, 0, 0, 0, -1, 1, 0, 0, 0,
             SIMD[DType.uint16, 32](0),
             SIMD[DType.uint16, 32](0),
             SIMD[DType.uint8, 32](0),
@@ -252,8 +259,12 @@ struct Archetype(TrivialRegisterPassable):
         return CompMask256(self.comp_mask, self.comp_mask_hi, self.comp_mask_w2, self.comp_mask_w3)
 
     @always_inline
+    def is_adaptive_planar_mode(self) -> Bool:
+        return (self.arch_flags & ARCH_FLAG_ADAPTIVE_PLANAR) != 0
+
+    @always_inline
     def is_fixed_tile_mode(self) -> Bool:
-        return self.blob_col_count > 0 or self.cold_blob_col_count > 0
+        return (self.blob_col_count > 0 or self.cold_blob_col_count > 0) and not self.is_adaptive_planar_mode()
 
     @always_inline
     def find_blob_slot(self, comp_id: UInt8) -> Int:
@@ -358,12 +369,13 @@ struct DeferredCommand(TrivialRegisterPassable):
 
 @fieldwise_init
 struct ObserverEntry(TrivialRegisterPassable):
-    """32-byte reactive hook (OnAdd / OnRemove / OnSet / OnReplace) with user_ctx."""
+    """32-byte reactive hook (OnAdd / OnRemove / OnSet / OnReplace) supporting 64-bit masks and 256-ID comps."""
     var comp_mask: UInt64
     var fn_addr: UInt64
     var user_ctx: UInt64
     var hook_kind: UInt32
-    var active: UInt32
+    var active: UInt16
+    var comp_id: UInt16  # OBS_COMP_ID_MASK (0xFFFF) for comp_mask mode, or 0..255 exact component ID
 
 
 @fieldwise_init
@@ -479,7 +491,7 @@ def query_refresh_cache(
 def verify_archetype_layouts():
     comptime assert size_of[HierarchyNode]() == 40, "HierarchyNode must be 40 bytes"
     comptime assert size_of[EntityRecord]() == 16, "EntityRecord must be 16 bytes"
-    comptime assert size_of[PrefabTemplate]() == 32, "PrefabTemplate must be 32 bytes"
+    comptime assert size_of[WorldHookEntry]() == 32, "WorldHookEntry must be 32 bytes"
     comptime assert size_of[DeferredCommand]() == 48, "DeferredCommand must be 48 bytes"
     comptime assert size_of[ObserverEntry]() == 32, "ObserverEntry must be 32 bytes"
     comptime assert size_of[QueryCache]() == 112, "QueryCache must be 112 bytes"

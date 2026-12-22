@@ -6,7 +6,7 @@ from workbench.ai_bridge import ai_execute_tool_json, ai_serialize_scene_json
 from workbench.state_fmt import ascii_contains_ci
 from ui.ui import UIPrimitive
 from ecs.archetype import INVALID_ENTITY, entity_index
-from ecs.scene_refs import ROLE_MOVE, ROLE_SPIN, ecs_get_authored_mesh, ecs_has_role_binding, ecs_resolve_role
+from scene.scene_refs import ROLE_MOVE, ROLE_SPIN, ecs_get_authored_mesh, ecs_has_role_binding, ecs_resolve_role
 from ecs.world import ecs_get_telemetry, ecs_propagate_waves
 from scene.scene_components import PRIM_CUBE, PRIM_SPHERE, PRIM_PLANE
 from test_core import (

@@ -2,7 +2,7 @@
 #define MALPHAS_VK_SIRIUS_H
 
 /*
- * Sirius Phase 3 Vulkan 1.3 Compute Backend:
+ * Sirius Vulkan 1.3 Compute Backend:
  *   - Tier 0 incremental 128^3 3-cascade Global SDF Clipmap (6.0 MiB SNORM8 BDA buffer)
  *   - Half-res ReSTIR DI + Guided ReSTIR PT ping-pong 32B reservoir buffers
  *   - Half-res spatiotemporal variance-guided bilateral denoiser -> global bindless GI texture

@@ -32,7 +32,9 @@ from ecs.slab import (
 )
 from ecs.archetype import Archetype
 from ecs.query import sincos_tile
-from ecs.world import EcsWorld, ecs_step_simulation
+from ecs.world import EcsWorld
+from scene.scene_runtime import scene_step_simulation
+from scene.scene_state import scene_state_get
 
 comptime RAY_TIER_SOFTWARE_SDF: UInt32 = 0
 comptime RAY_TIER_HARDWARE_RQ: UInt32 = 1
@@ -581,23 +583,24 @@ def rhi_step_and_sync(
     animate_demo: Bool = False,
 ):
     """Steps standalone ECS simulation and flushes dirty renderable tiles into GPU UploadRing."""
-    var active_gpu = ecs_step_simulation(
+    var active_gpu = scene_step_simulation(
         world, frame.dt_seconds, frame.frame_index, dispatch_jobs, has_dispatch, animate_demo
     )
+    var st = scene_state_get(world)
     world.last_flushed_tiles = system_flush_dirty_tiles_to_gpu_bda(
         world.archetypes(),
         Int(world.archetype_count),
         frame,
         world.max_entities,
-        world.cam_yaw,
-        world.cam_pitch,
-        world.cam_dist,
-        world.cam_target_x,
-        world.cam_target_y,
-        world.cam_target_z,
+        st.cam_yaw,
+        st.cam_pitch,
+        st.cam_dist,
+        st.cam_target_x,
+        st.cam_target_y,
+        st.cam_target_z,
         vp_w,
         vp_h,
-        world.sim_running,
+        st.sim_running,
     )
     frame.active_entity_count = active_gpu
     frame.frame_flags |= FRAME_FLAG_SCENE_WRITTEN

@@ -8,6 +8,7 @@ from scene.scene_components import (
     PRIM_CAMERA, PRIM_CAPSULE, PRIM_CUBE, PRIM_CYLINDER, PRIM_DIR_LIGHT, PRIM_EMPTY_GROUP,
     PRIM_PLANE, PRIM_POINT_LIGHT, PRIM_SPHERE, PRIM_SPOT_LIGHT, PRIM_TORUS,
 )
+from scene.scene_state import scene_root
 from ui.ui import (
     ICON_CAMERA, ICON_CUBE, ICON_GRID, ICON_LIGHT, ICON_OPEN, ICON_SIRIUS, ICON_SPHERE, ICON_THEME_SUN,
     UiContext, UiRect, rgba8_with_alpha, ui_context_menu_item, ui_emit_icon_ctx, ui_label, ui_line_2d,
@@ -41,7 +42,7 @@ def scene_symbol(world: EcsWorld, ids: SceneCompIds, eid: UInt64, meshes: MeshSo
     if ids.env_cid >= 0 and mask.has(ids.env_cid):
         return TREE_ENVIRONMENT
     if (arch.comp_mask & COMP_RENDER) == 0:
-        return TREE_ROOT if eid == world.root_entity_id else PRIM_EMPTY_GROUP
+        return TREE_ROOT if eid == scene_root(world) else PRIM_EMPTY_GROUP
     # Slot numbers can denote arbitrary geometry. Trust only the active pack's bindings.
     if meshes.published:
         var mesh = object_mesh(world, eid)

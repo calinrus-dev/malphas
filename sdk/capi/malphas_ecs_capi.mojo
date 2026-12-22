@@ -101,7 +101,7 @@ def mecs_world_create(
     if not mem:
         return None
     var w = EcsWorld.empty()
-    if ecs_world_init(w, af, 1, cap, ff) != 0:
+    if ecs_world_init(w, af, cap, ff) != 0:
         ff(mem.value(), UInt64(size_of[_MecsHandle]()))
         return None
     var hp = Pointer[_MecsHandle, MutUntrackedOrigin](unsafe_from_address=Int(mem.value()))
@@ -294,7 +294,7 @@ def mecs_snapshot_load(
         return -1
     var hp = Pointer[_MecsHandle, MutUntrackedOrigin](unsafe_from_address=Int(world.value()))
     var fresh = EcsWorld.empty()
-    if ecs_world_init(fresh, hp[].alloc_fn, 1, Int(hp[].world.max_entities), hp[].free_fn) != 0:
+    if ecs_world_init(fresh, hp[].alloc_fn, Int(hp[].world.max_entities), hp[].free_fn) != 0:
         return -4
     var rc = ecs_world_snapshot_load(fresh, hp[].alloc_fn, hp[].free_fn, UInt64(Int(in_buf.value())), buf_bytes, 0)
     if rc < 0:

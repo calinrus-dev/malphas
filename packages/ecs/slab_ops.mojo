@@ -2,7 +2,13 @@ from std.bit import pop_count
 from math.vec import TILE_WIDTH
 from ecs.registry import CompPlanarLayout
 from ecs.slab import (
+    SLAB_HEADER_BYTES,
+    DIRTY_CH_XFORM,
+    DIRTY_CH_EDITOR,
+    SlabHeader,
     align_up_64,
+    tile_bitmask_all,
+    slab_tile_epoch_lane_bytes,
     blob_slot_span_bytes,
     slab_header,
     slab_tile_epochs,
@@ -10,8 +16,149 @@ from ecs.slab import (
     slab_planar_base,
     slab_blob_section_base,
     slab_get_tile_epoch,
+    slab_mark_row_epoch,
+    slab_mark_all_epochs,
     pop_next_dirty_tile,
 )
+
+
+# =========================================================================
+# Per-Blob-Slot Multi-Consumer Tile Epoch Tracking (Zero Cross-Comp False Triggers)
+# =========================================================================
+@always_inline
+def slab_slot_meta_ptr(slab_addr: UInt64, h: SlabHeader, slot: Int) -> Pointer[UInt32, MutUntrackedOrigin]:
+    """Pointer to [max_epoch, uniform_epoch] for hot blob slot >= 1."""
+    var lane = slab_tile_epoch_lane_bytes(Int(h.entity_capacity) >> 3)
+    var off = SLAB_HEADER_BYTES + Int(h.blob_col_count) * lane + (slot - 1) * 8
+    return Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(slab_addr) + off)
+
+
+@always_inline
+def slab_slot_tile_epochs(slab_addr: UInt64, h: SlabHeader, slot: Int) -> Pointer[UInt32, MutUntrackedOrigin]:
+    """Per-tile UInt32 write epoch array for hot blob slot `slot` (0..blob_col_count-1)."""
+    var lane = slab_tile_epoch_lane_bytes(Int(h.entity_capacity) >> 3)
+    return Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(slab_addr) + SLAB_HEADER_BYTES + slot * lane)
+
+
+@always_inline
+def slab_slot_max_epoch(slab_addr: UInt64, h: SlabHeader, slot: Int) -> UInt32:
+    if slot <= 0:
+        return h.slab_max_epoch
+    return slab_slot_meta_ptr(slab_addr, h, slot)[unsafe_offset=0]
+
+
+@always_inline
+def slab_slot_uniform_epoch(slab_addr: UInt64, h: SlabHeader, slot: Int) -> UInt32:
+    if slot <= 0:
+        return h.uniform_epoch
+    return slab_slot_meta_ptr(slab_addr, h, slot)[unsafe_offset=1]
+
+
+@always_inline
+def slab_slot_any_changed(slab_addr: UInt64, h: SlabHeader, slot: Int, since_epoch: UInt32) -> Bool:
+    return slab_slot_max_epoch(slab_addr, h, slot) > since_epoch
+
+
+@always_inline
+def slab_slot_all_changed(slab_addr: UInt64, h: SlabHeader, slot: Int, since_epoch: UInt32) -> Bool:
+    return slab_slot_uniform_epoch(slab_addr, h, slot) > since_epoch
+
+
+@always_inline
+def slab_slot_tile_changed(slab_addr: UInt64, h: SlabHeader, slot: Int, tile: Int, since_epoch: UInt32) -> Bool:
+    if Int(h.entity_capacity) <= TILE_WIDTH:
+        return slab_slot_max_epoch(slab_addr, h, slot) > since_epoch
+    var te = slab_slot_tile_epochs(slab_addr, h, slot)[unsafe_offset=tile]
+    var uni = slab_slot_uniform_epoch(slab_addr, h, slot)
+    var eff = te if te >= uni else uni
+    return eff > since_epoch
+
+
+@always_inline
+def slab_slot_changed_mask(slab_addr: UInt64, h: SlabHeader, slot: Int, since_epoch: UInt32) -> UInt64:
+    """Returns exact 64-bit changed-tile bitmask for hot blob slot `slot` since `since_epoch` (multi-reader safe)."""
+    var n_ent = Int(h.entity_count)
+    if n_ent <= 0 or slab_slot_max_epoch(slab_addr, h, slot) <= since_epoch:
+        return 0
+    if Int(h.entity_capacity) <= TILE_WIDTH:
+        return 1
+    if slab_slot_uniform_epoch(slab_addr, h, slot) > since_epoch:
+        return tile_bitmask_all(n_ent)
+    var n_tiles = (n_ent + TILE_WIDTH - 1) >> 3
+    var ep = slab_slot_tile_epochs(slab_addr, h, slot)
+    var v_ep = SIMD[DType.uint32, 8](since_epoch)
+    var mask: UInt64 = 0
+    var t = 0
+    while t + 8 <= n_tiles:
+        var cmp = ep.unsafe_load[width=8](t).gt(v_ep)
+        if cmp.reduce_or():
+            comptime for k in range(8):
+                if cmp[k]:
+                    mask |= UInt64(1) << UInt64(t + k)
+        t += 8
+    while t < n_tiles:
+        if ep[unsafe_offset=t] > since_epoch:
+            mask |= UInt64(1) << UInt64(t)
+        t += 1
+    return mask
+
+
+@always_inline
+def slab_slot_mark_row(slab_addr: UInt64, slot: Int, row: Int, epoch: UInt32):
+    """Marks a single row dirty strictly on hot blob slot `slot` (zero cross-component false triggers)."""
+    if slot <= 0:
+        slab_mark_row_epoch(slab_addr, row, epoch)
+        return
+    var h = slab_header(slab_addr)[]
+    if slot >= Int(h.blob_col_count):
+        return
+    if Int(h.entity_capacity) > TILE_WIDTH:
+        slab_slot_tile_epochs(slab_addr, h, slot)[unsafe_offset=(row >> 3) & 63] = epoch
+    var mp = slab_slot_meta_ptr(slab_addr, h, slot)
+    if epoch > mp[unsafe_offset=0]:
+        mp[unsafe_offset=0] = epoch
+
+
+@always_inline
+def slab_slot_mark_all(slab_addr: UInt64, slot: Int, entity_count: Int, epoch: UInt32):
+    """O(1) 8-byte uniform epoch update strictly on hot blob slot `slot`."""
+    if slot <= 0:
+        slab_mark_all_epochs(slab_addr, entity_count, epoch)
+        return
+    var h = slab_header(slab_addr)[]
+    if slot >= Int(h.blob_col_count):
+        return
+    var mp = slab_slot_meta_ptr(slab_addr, h, slot)
+    if epoch > mp[unsafe_offset=1]:
+        mp[unsafe_offset=1] = epoch
+    if epoch > mp[unsafe_offset=0]:
+        mp[unsafe_offset=0] = epoch
+
+
+@always_inline
+def slab_mark_row_all_slots(
+    slab_addr: UInt64,
+    row: Int,
+    epoch: UInt32,
+    channel_mask: UInt32 = DIRTY_CH_XFORM | DIRTY_CH_EDITOR,
+):
+    slab_mark_row_epoch(slab_addr, row, epoch, channel_mask)
+    var n_blobs = Int(slab_header(slab_addr)[].blob_col_count)
+    for s in range(1, n_blobs):
+        slab_slot_mark_row(slab_addr, s, row, epoch)
+
+
+@always_inline
+def slab_mark_all_slots(
+    slab_addr: UInt64,
+    entity_count: Int,
+    epoch: UInt32,
+    channel_mask: UInt32 = DIRTY_CH_XFORM | DIRTY_CH_EDITOR,
+):
+    slab_mark_all_epochs(slab_addr, entity_count, epoch, channel_mask)
+    var n_blobs = Int(slab_header(slab_addr)[].blob_col_count)
+    for s in range(1, n_blobs):
+        slab_slot_mark_all(slab_addr, s, entity_count, epoch)
 
 
 @always_inline
@@ -165,7 +312,16 @@ def _planar_copy_row(
     var n_leaves = Int(layout.leaf_count)
     for k in range(n_leaves):
         var lsz = Int(layout.leaf_sizes[k])
-        _copy_raw_elem(d_off + dst_row * lsz, s_off + src_row * lsz, lsz)
+        if lsz == 4:
+            Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=d_off)[unsafe_offset=dst_row] = (
+                Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=s_off)[unsafe_offset=src_row]
+            )
+        elif lsz == 8:
+            Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=d_off)[unsafe_offset=dst_row] = (
+                Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=s_off)[unsafe_offset=src_row]
+            )
+        else:
+            _copy_raw_elem(d_off + dst_row * lsz, s_off + src_row * lsz, lsz)
         d_off += align_up_64(dst_cap * lsz)
         s_off += align_up_64(src_cap * lsz)
 
@@ -182,7 +338,12 @@ def _planar_zero_row(
     var n_leaves = Int(layout.leaf_count)
     for k in range(n_leaves):
         var lsz = Int(layout.leaf_sizes[k])
-        _zero_raw_elem(d_off + dst_row * lsz, lsz)
+        if lsz == 4:
+            Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=d_off)[unsafe_offset=dst_row] = 0
+        elif lsz == 8:
+            Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=d_off)[unsafe_offset=dst_row] = 0
+        else:
+            _zero_raw_elem(d_off + dst_row * lsz, lsz)
         d_off += align_up_64(dst_cap * lsz)
 
 
@@ -195,13 +356,21 @@ def _planar_promote_slot(
     entity_count: Int,
     layout: CompPlanarLayout,
 ):
-    """Bulk-copies all entity_count rows leaf-by-leaf during fixed-tile chunk promotion (8 -> 64 -> 512)."""
+    """Bulk-copies all entity_count rows leaf-by-leaf during chunk promotion."""
     var d_off = dst_slot_base
     var s_off = src_slot_base
     var n_leaves = Int(layout.leaf_count)
+    var n_tiles = (entity_count + TILE_WIDTH - 1) >> 3
     for k in range(n_leaves):
         var lsz = Int(layout.leaf_sizes[k])
-        _copy_raw_elem(d_off, s_off, entity_count * lsz)
+        if lsz == 4:
+            var sp = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=s_off)
+            var dp = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=d_off)
+            for t in range(n_tiles):
+                var off = t * TILE_WIDTH
+                dp.unsafe_store(off, sp.unsafe_load[width=TILE_WIDTH](off))
+        else:
+            _copy_raw_elem(d_off, s_off, entity_count * lsz)
         d_off += align_up_64(dst_cap * lsz)
         s_off += align_up_64(src_cap * lsz)
 
@@ -216,16 +385,23 @@ def slab_copy_row_same_mask(
     blob_planar_mask: UInt32 = 0,
     blob_comp_ids: SIMD[DType.uint8, 32] = SIMD[DType.uint8, 32](0),
     planar_layouts_addr: UInt64 = 0,
+    uniform_4b_leaves: Int = 0,
 ):
     """General O(active_cols + hot_blob/planar_cols) row copy between chunks with identical schema."""
     var sh = slab_header(src_slab)[]
     var dh = slab_header(dst_slab)[]
     slab_col_entity_ids(dst_slab)[unsafe_offset=dst_row] = slab_col_entity_ids(src_slab)[unsafe_offset=src_row]
-    var n_cols = Int(pop_count(sh.active_col_mask))
     var s_base = slab_planar_base(src_slab, sh)
     var d_base = slab_planar_base(dst_slab, dh)
     var s_stride = Int(sh.col_stride_64) << 6
     var d_stride = Int(dh.col_stride_64) << 6
+    if uniform_4b_leaves > 0 and sh.active_col_mask == 0:
+        for c in range(uniform_4b_leaves):
+            Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=d_base + c * d_stride)[unsafe_offset=dst_row] = (
+                Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=s_base + c * s_stride)[unsafe_offset=src_row]
+            )
+        return
+    var n_cols = Int(pop_count(sh.active_col_mask))
     for c in range(n_cols):
         Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=d_base + c * d_stride)[unsafe_offset=dst_row] = (
             Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=s_base + c * s_stride)[unsafe_offset=src_row]
@@ -345,8 +521,9 @@ def slab_promote_copy(
     blob_planar_mask: UInt32 = 0,
     blob_comp_ids: SIMD[DType.uint8, 32] = SIMD[DType.uint8, 32](0),
     planar_layouts_addr: UInt64 = 0,
+    uniform_4b_leaves: Int = 0,
 ):
-    """Vectorized bulk column copy during adaptive or fixed-tile (8 -> 64 -> 512) promotion."""
+    """Vectorized bulk column + per-slot epoch copy during adaptive or fixed-tile chunk promotion."""
     var sh = slab_header(old_slab)
     var dh = slab_header(new_slab)
     var sh_val = sh[]
@@ -358,39 +535,63 @@ def slab_promote_copy(
         d_eids[unsafe_offset=i] = s_eids[unsafe_offset=i]
 
     var n_tiles = (n + TILE_WIDTH - 1) >> 3
-    if dh_val.epoch_col_bytes > 0:
+    var n_blobs = Int(sh_val.blob_col_count)
+    if Int(dh_val.entity_capacity) > TILE_WIDTH and dh_val.epoch_col_bytes > 0:
         var d_ep = slab_tile_epochs(new_slab)
         for t in range(n_tiles):
             d_ep[unsafe_offset=t] = slab_get_tile_epoch(old_slab, sh_val, t)
+        for s in range(1, n_blobs):
+            var dst_se = slab_slot_tile_epochs(new_slab, dh_val, s)
+            var src_max = slab_slot_max_epoch(old_slab, sh_val, s)
+            var src_uni = slab_slot_uniform_epoch(old_slab, sh_val, s)
+            if Int(sh_val.entity_capacity) <= TILE_WIDTH:
+                for t in range(n_tiles):
+                    dst_se[unsafe_offset=t] = src_max
+            else:
+                var src_se = slab_slot_tile_epochs(old_slab, sh_val, s)
+                for t in range(n_tiles):
+                    var v = src_se[unsafe_offset=t]
+                    dst_se[unsafe_offset=t] = v if v >= src_uni else src_uni
+    for s in range(1, n_blobs):
+        var dm = slab_slot_meta_ptr(new_slab, dh_val, s)
+        dm[unsafe_offset=0] = slab_slot_max_epoch(old_slab, sh_val, s)
+        dm[unsafe_offset=1] = slab_slot_uniform_epoch(old_slab, sh_val, s)
 
-    var n_cols = Int(pop_count(sh_val.active_col_mask))
     var s_base = slab_planar_base(old_slab, sh_val)
     var d_base = slab_planar_base(new_slab, dh_val)
     var s_stride = Int(sh_val.col_stride_64) << 6
     var d_stride = Int(dh_val.col_stride_64) << 6
 
-    for c in range(n_cols):
-        var sp = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=s_base + c * s_stride)
-        var dp = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=d_base + c * d_stride)
-        for t in range(n_tiles):
-            var off = t * TILE_WIDTH
-            dp.unsafe_store(off, sp.unsafe_load[width=TILE_WIDTH](off))
+    if uniform_4b_leaves > 0 and sh_val.active_col_mask == 0:
+        for c in range(uniform_4b_leaves):
+            var sp = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=s_base + c * s_stride)
+            var dp = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=d_base + c * d_stride)
+            for t in range(n_tiles):
+                var off = t * TILE_WIDTH
+                dp.unsafe_store(off, sp.unsafe_load[width=TILE_WIDTH](off))
+    else:
+        var n_cols = Int(pop_count(sh_val.active_col_mask))
+        for c in range(n_cols):
+            var sp = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=s_base + c * s_stride)
+            var dp = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=d_base + c * d_stride)
+            for t in range(n_tiles):
+                var off = t * TILE_WIDTH
+                dp.unsafe_store(off, sp.unsafe_load[width=TILE_WIDTH](off))
 
-    var n_blobs = Int(sh_val.blob_col_count)
-    if n_blobs > 0:
-        var sb = s_base + n_cols * s_stride
-        var db = d_base + n_cols * d_stride
-        var s_cap = Int(sh_val.entity_capacity)
-        var d_cap = Int(dh_val.entity_capacity)
-        for b in range(n_blobs):
-            if ((blob_planar_mask >> UInt32(b)) & 1) != 0 and planar_layouts_addr != 0:
-                var lay = Pointer[CompPlanarLayout, MutUntrackedOrigin](unsafe_from_address=Int(planar_layouts_addr))[unsafe_offset=Int(blob_comp_ids[b])]
-                _planar_promote_slot(db, d_cap, sb, s_cap, n, lay)
-            else:
-                var eb = Int(blob_elem_sizes[b])
-                _copy_raw_elem(db, sb, n * eb)
-            sb += blob_slot_span_bytes(s_cap, b, blob_elem_sizes, blob_planar_mask)
-            db += blob_slot_span_bytes(d_cap, b, blob_elem_sizes, blob_planar_mask)
+        if n_blobs > 0:
+            var sb = s_base + n_cols * s_stride
+            var db = d_base + n_cols * d_stride
+            var s_cap = Int(sh_val.entity_capacity)
+            var d_cap = Int(dh_val.entity_capacity)
+            for b in range(n_blobs):
+                if ((blob_planar_mask >> UInt32(b)) & 1) != 0 and planar_layouts_addr != 0:
+                    var lay = Pointer[CompPlanarLayout, MutUntrackedOrigin](unsafe_from_address=Int(planar_layouts_addr))[unsafe_offset=Int(blob_comp_ids[b])]
+                    _planar_promote_slot(db, d_cap, sb, s_cap, n, lay)
+                else:
+                    var eb = Int(blob_elem_sizes[b])
+                    _copy_raw_elem(db, sb, n * eb)
+                sb += blob_slot_span_bytes(s_cap, b, blob_elem_sizes, blob_planar_mask)
+                db += blob_slot_span_bytes(d_cap, b, blob_elem_sizes, blob_planar_mask)
 
     dh[].entity_count = sh_val.entity_count
     dh[].dirty_pos = sh_val.dirty_pos

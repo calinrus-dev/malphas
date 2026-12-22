@@ -105,21 +105,9 @@ from ecs.access import (
     ecs_schedule_add_typed,
     ecs_make_query_typed,
 )
-from ecs.spatial import (
-    Aabb32,
-    SpatialGrid,
-    verify_spatial_layouts,
-    spatial_init,
-    spatial_destroy,
-    spatial_insert_entity,
-    spatial_update_entity,
-    spatial_remove_entity,
-    spatial_query_aabb_simd,
-    spatial_query_sphere_simd,
-)
-from ecs.anim import verify_anim_layouts
 from ecs.world import (
     EcsWorld,
+    MAX_SLAB_SCRATCH,
     SNAP_FLAG_EXACT_HANDLES,
     Cold,
     PlanarSchema,
@@ -137,7 +125,6 @@ from ecs.world import (
     ecs_set_local_pos,
     ecs_get_pos_checked,
     ecs_get_telemetry,
-    ecs_populate_default_scene,
     ecs_transition_component,
     ecs_register_typed,
     ecs_register_cold,
@@ -152,7 +139,6 @@ from ecs.world import (
     ecs_make_query_cache_256,
     ecs_make_schedule,
     ecs_schedule_run,
-    ecs_step_simulation,
     ecs_propagate_waves,
     ecs_register_relation,
     ecs_add_relation,
@@ -280,34 +266,33 @@ def _comp_name_str(world: EcsWorld, cid: Int) -> String:
 
 
 # =========================================================================
-# 1. Layouts, Defaults, and Standalone ecs_step_simulation
+# 1. Layouts, Defaults, and Pure ECS Velocity Integration
 # =========================================================================
 def test_standalone_layouts_and_step() raises:
     verify_types_layouts()
     verify_ecs_layouts()
-    verify_spatial_layouts()
-    verify_anim_layouts()
     assert_equal(size_of[PlanarSchemaInfo](), 32)
     assert_equal(size_of[Archetype](), 512)
     assert_equal(size_of[SlabHeader](), 128)
     assert_equal(size_of[CompPlanarLayout](), 64)
     assert_equal(size_of[CompNameEntry](), 32)
-    assert_equal(size_of[Aabb32](), 32)
 
     var w = EcsWorld.empty()
-    assert_almost_equal(w.cam_target_x, Float32(0.0), atol=1e-6)
-    assert_almost_equal(w.cam_target_y, Float32(0.72), atol=1e-6)
-    assert_almost_equal(w.cam_target_z, Float32(0.0), atol=1e-6)
-
-    assert_equal(ecs_world_init(w, _standalone_alloc, 0, 1024, _standalone_free), Int32(0))
+    assert_equal(ecs_world_init(w, _standalone_alloc, 1024, _standalone_free), Int32(0))
     var e = ecs_spawn_archetype(
         w, _standalone_alloc, _standalone_free,
-        COMP_TRANSFORM | COMP_VELOCITY | COMP_RENDER, 0, INVALID_ENTITY,
-        1.0, 2.0, 3.0,
+        COMP_TRANSFORM | COMP_VELOCITY | COMP_WORLD | COMP_RENDER, 0, INVALID_ENTITY,
+        1.0, 2.0, 3.0, 10.0, 0.0, 0.0,
     )
     assert_true(e != INVALID_ENTITY)
-    var active_gpu = ecs_step_simulation(w, Float32(0.016), UInt64(1), None, False)
-    assert_equal(active_gpu, UInt32(1))
+    var ep = ecs_advance_epoch(w)
+    _ = system_integrate_velocity_parallel(
+        w.archetypes(), Int(w.archetype_count), w.job_ctx(), w.slab_scratch(),
+        MAX_SLAB_SCRATCH, Float32(0.1), ep, None, False, w.entities_ptr,
+    )
+    _ = ecs_propagate_waves(w, False)
+    assert_equal(w.alive_entity_count, UInt32(1))
+    assert_almost_equal(ecs_get_telemetry(w, e).world_x, Float32(2.0), atol=1e-4)
     ecs_world_destroy(w, _standalone_free)
 
 
@@ -316,7 +301,7 @@ def test_default_velocity_integration() raises:
         (-5, 0, False), (0, 0, False), (5, 0, False), (5, 7, False), (5, 0, True), (5, 7, True),
     ]:
         var w = EcsWorld.empty()
-        assert_equal(ecs_world_init(w, _standalone_alloc, 1, 1024, _standalone_free), Int32(0))
+        assert_equal(ecs_world_init(w, _standalone_alloc, 1024, _standalone_free), Int32(0))
         var mask = COMP_TRANSFORM | COMP_WORLD | COMP_VELOCITY
         if render: mask |= COMP_RENDER
         var e = INVALID_ENTITY
@@ -328,8 +313,13 @@ def test_default_velocity_integration() raises:
         assert_true(e != INVALID_ENTITY)
         var rec = w.entities()[unsafe_offset=Int(entity_index(e))]
         assert_equal(Int(rec.row_in_slab), lane)
-        for frame in range(60):
-            _ = ecs_step_simulation(w, 1.0 / 60.0, UInt64(frame), None, False)
+        for _ in range(60):
+            var ep = ecs_advance_epoch(w)
+            _ = system_integrate_velocity_parallel(
+                w.archetypes(), Int(w.archetype_count), w.job_ctx(), w.slab_scratch(),
+                MAX_SLAB_SCRATCH, Float32(1.0 / 60.0), ep, None, False, w.entities_ptr,
+            )
+            _ = ecs_propagate_waves(w, False)
         var p = ecs_get_telemetry(w, e)
         assert_almost_equal(p.world_x, Float32(1), atol=0.001)
         assert_almost_equal(p.world_y, Float32(vy), atol=0.001)
@@ -340,20 +330,6 @@ def test_default_velocity_integration() raises:
         if render:
             assert_equal(slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=lane], Float32(0.25))
         ecs_world_destroy(w, _standalone_free)
-
-
-def test_demo_motion_requires_opt_in() raises:
-    var w = EcsWorld.empty()
-    assert_equal(ecs_world_init(w, _standalone_alloc, 1, 1024, _standalone_free), Int32(0))
-    var e = ecs_populate_default_scene(w, _standalone_alloc, _standalone_free, 8)
-    assert_true(e != INVALID_ENTITY)
-    var rec = w.entities()[unsafe_offset=Int(entity_index(e))]
-    var yaw = slab_col_f32(rec.slab_ptr, COL_YAW)
-    for frame in range(60):
-        _ = ecs_step_simulation(w, 1.0 / 60.0, UInt64(frame), None, False, animate_demo=True)
-    assert_almost_equal(ecs_get_telemetry(w, e).world_y, Float32(1.59264), atol=0.001)
-    assert_almost_equal(yaw[unsafe_offset=Int(rec.row_in_slab)], Float32(0.31), atol=0.001)
-    ecs_world_destroy(w, _standalone_free)
 
 
 # =========================================================================
@@ -399,7 +375,7 @@ def test_standalone_planar_soa_reflection_and_gpu_layout() raises:
     #    chunk promotion (8 -> 64 -> 512), PlanarView[T] 64B-aligned AVX2 tiles,
     #    swap-remove, archetype transition, and binary snapshot roundtrip!
     var w = EcsWorld.empty()
-    assert_equal(ecs_world_init(w, _standalone_alloc, 0, 2048, _standalone_free), Int32(0))
+    assert_equal(ecs_world_init(w, _standalone_alloc, 2048, _standalone_free), Int32(0))
     var cid_wh = ecs_register_typed[WrapHealth](w, _standalone_alloc, _standalone_free)
     var cid_rs = ecs_register_typed[RigidState](w, _standalone_alloc, _standalone_free)
     assert_equal(w.comp_descs()[unsafe_offset=cid_wh].storage_kind, STORAGE_TABLE_PLANAR_SOA)
@@ -488,7 +464,7 @@ def test_standalone_planar_soa_reflection_and_gpu_layout() raises:
     var slen = ecs_world_snapshot_save(w, UInt64(Int(snap_buf)), 1 << 18, True)
     assert_true(slen > 64)
     var w2 = EcsWorld.empty()
-    assert_equal(ecs_world_init(w2, _standalone_alloc, 0, 2048, _standalone_free), Int32(0))
+    assert_equal(ecs_world_init(w2, _standalone_alloc, 2048, _standalone_free), Int32(0))
     _ = ecs_register_typed[WrapHealth](w2, _standalone_alloc, _standalone_free)
     var cid_rs2 = ecs_register_typed[RigidState](w2, _standalone_alloc, _standalone_free)
     assert_equal(cid_rs2, cid_rs)
@@ -555,7 +531,7 @@ def test_standalone_access_spec_auto_dag() raises:
     assert_disjoint_access[Read[CoreTransform], Mut[CoreVelocity], Mut[WrapHealth]]()
 
     var w = EcsWorld.empty()
-    assert_equal(ecs_world_init(w, _standalone_alloc, 0, 512, _standalone_free), Int32(0))
+    assert_equal(ecs_world_init(w, _standalone_alloc, 512, _standalone_free), Int32(0))
     var cid_hp = ecs_register_typed[WrapHealth](w, _standalone_alloc, _standalone_free)
     var cid_bf = ecs_register_typed[BoolFlags](w, _standalone_alloc, _standalone_free)
 
@@ -614,7 +590,7 @@ def test_standalone_access_spec_auto_dag() raises:
 # =========================================================================
 def test_standalone_unfragmented_prefabs() raises:
     var w = EcsWorld.empty()
-    assert_equal(ecs_world_init(w, _standalone_alloc, 0, 2048, _standalone_free), Int32(0))
+    assert_equal(ecs_world_init(w, _standalone_alloc, 2048, _standalone_free), Int32(0))
     var cid_hp = ecs_register_typed[WrapHealth](w, _standalone_alloc, _standalone_free)
     var cid_stats = ecs_register_cold[PrefabStats](w, _standalone_alloc, _standalone_free)
 
@@ -709,7 +685,7 @@ def test_standalone_unfragmented_prefabs() raises:
 def test_standalone_instantiate_non_prefab_promotes_source_chunk() raises:
     # Instancing a non-COMP_PREFAB source targets its own archetype; chunk promotion must not leave a dangling source row.
     var w = EcsWorld.empty()
-    assert_equal(ecs_world_init(w, _standalone_alloc, 0, 512, _poison_free), Int32(0))
+    assert_equal(ecs_world_init(w, _standalone_alloc, 512, _poison_free), Int32(0))
     var cid = ecs_register_component(w, _standalone_alloc, 0xB10B_0256, 256, 16, STORAGE_TABLE_BLOB, free_fn=_poison_free)
     var m = CompMask256.zero().with_bit(cid)
     m.w0 = COMP_TRANSFORM
@@ -743,7 +719,7 @@ def test_standalone_instantiate_non_prefab_promotes_source_chunk() raises:
 # =========================================================================
 def test_standalone_residency_names_reset_and_exact_handles() raises:
     var w = EcsWorld.empty()
-    assert_equal(ecs_world_init(w, _standalone_alloc, 0, 1024, _standalone_free), Int32(0))
+    assert_equal(ecs_world_init(w, _standalone_alloc, 1024, _standalone_free), Int32(0))
 
     # A. Core CompNameEntry + built-in FieldDescs for cid 0..7
     assert_equal(_comp_name_str(w, 0), "Transform")
@@ -787,7 +763,7 @@ def test_standalone_residency_names_reset_and_exact_handles() raises:
     var m_arr = Pointer[UInt16, MutUntrackedOrigin](unsafe_from_address=Int(qc.matches_ptr))
     assert_equal(Int(m_arr[unsafe_offset=0]), Int(r_cpu.archetype_idx))
 
-    var jctx = IntegrateJobCtx(0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    var jctx = IntegrateJobCtx(0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
     var scratch = List[UInt64](capacity=8)
     for _ in range(8):
         scratch.append(0)
@@ -795,7 +771,7 @@ def test_standalone_residency_names_reset_and_exact_handles() raises:
         w.archetypes(), Int(w.archetype_count),
         Pointer[IntegrateJobCtx, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=jctx))),
         Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(scratch.unsafe_ptr())),
-        8, Float32(1.0), 0.0, 1, ecs_advance_epoch(w), None, False,
+        8, Float32(1.0), ecs_advance_epoch(w), None, False, w.entities_ptr,
     )
     var cx: Float32 = 0.0; var cy: Float32 = 0.0; var cz: Float32 = 0.0
     var gx: Float32 = 0.0; var gy: Float32 = 0.0; var gz: Float32 = 0.0
@@ -810,7 +786,6 @@ def test_standalone_residency_names_reset_and_exact_handles() raises:
     assert_equal(w.alive_entity_count, UInt32(0))
     assert_equal(w.archetype_count, UInt32(0))
     assert_equal(w.comp_count, UInt32(65))
-    assert_equal(w.active_gpu_count, UInt32(0))
 
     var cid_h2 = ecs_register_typed[WrapHealth](w, _standalone_alloc, _standalone_free)
     assert_equal(cid_h2, cid_hp)  # Idempotent schema preservation across reset!
@@ -885,75 +860,6 @@ def test_standalone_residency_names_reset_and_exact_handles() raises:
 
     _standalone_free(buf, 1 << 18)
     ecs_world_destroy(w, _standalone_free)
-
-
-# =========================================================================
-# 6. Packed 32B Aabb32 SpatialGrid Brute-Force Parity
-# =========================================================================
-def test_standalone_spatial_packed_aabb32_parity() raises:
-    comptime N = 2000
-    var g = SpatialGrid.empty()
-    assert_true(spatial_init(g, _standalone_alloc, 4096, Float32(4.0)))
-
-    var mn_x = List[Float32](capacity=N); var mn_y = List[Float32](capacity=N); var mn_z = List[Float32](capacity=N)
-    var mx_x = List[Float32](capacity=N); var mx_y = List[Float32](capacity=N); var mx_z = List[Float32](capacity=N)
-    var alive = List[UInt8](capacity=N)
-    var seed: UInt64 = 0x9E3779B97F4A7C15
-    for i in range(N):
-        seed = seed * 6364136223846793005 + 1442695040888963407
-        var px = Float32(Int((seed >> 16) & 0xFFFF)) * Float32(0.003) - 100.0
-        seed = seed * 6364136223846793005 + 1442695040888963407
-        var py = Float32(Int((seed >> 16) & 0xFFFF)) * Float32(0.001) - 30.0
-        seed = seed * 6364136223846793005 + 1442695040888963407
-        var pz = Float32(Int((seed >> 16) & 0xFFFF)) * Float32(0.003) - 100.0
-        mn_x.append(px - 0.75); mn_y.append(py - 0.75); mn_z.append(pz - 0.75)
-        mx_x.append(px + 0.75); mx_y.append(py + 0.75); mx_z.append(pz + 0.75)
-        alive.append(1)
-        assert_true(spatial_insert_entity(g, UInt64(i + 1), mn_x[i], mn_y[i], mn_z[i], mx_x[i], mx_y[i], mx_z[i]) != UInt32(0xFFFFFFFF))
-
-    # Update & remove subset
-    for i in range(0, N, 5):
-        mn_x[i] += 2.5; mx_x[i] += 2.5
-        assert_true(spatial_update_entity(g, UInt64(i + 1), mn_x[i], mn_y[i], mn_z[i], mx_x[i], mx_y[i], mx_z[i]))
-    for i in range(0, N, 11):
-        alive[i] = 0
-        assert_true(spatial_remove_entity(g, UInt64(i + 1)))
-
-    var out = List[UInt64](capacity=N)
-    for _ in range(N):
-        out.append(0)
-    var out_p = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(out.unsafe_ptr()))
-
-    # Verify AABB query 100% parity against brute force
-    var qmnx = Float32(-12.0); var qmny = Float32(-10.0); var qmnz = Float32(-15.0)
-    var qmxx = Float32(18.0); var qmxy = Float32(12.0); var qmxz = Float32(14.0)
-    var got_aabb = spatial_query_aabb_simd(g, qmnx, qmny, qmnz, qmxx, qmxy, qmxz, out_p, N)
-    var exp_aabb = 0
-    for i in range(N):
-        if alive[i] != 0 and mn_x[i] <= qmxx and mx_x[i] >= qmnx and mn_y[i] <= qmxy and mx_y[i] >= qmny and mn_z[i] <= qmxz and mx_z[i] >= qmnz:
-            exp_aabb += 1
-    assert_equal(got_aabb, UInt32(exp_aabb))
-
-    # Verify Sphere query 100% parity against brute force
-    var cx = Float32(5.0); var cy = Float32(0.0); var cz = Float32(-5.0); var r = Float32(20.0)
-    var got_sph = spatial_query_sphere_simd(g, cx, cy, cz, r, out_p, N)
-    var exp_sph = 0
-    var r2 = r * r
-    for i in range(N):
-        if alive[i] != 0:
-            var dx = Float32(0.0)
-            if cx < mn_x[i]: dx = mn_x[i] - cx
-            elif cx > mx_x[i]: dx = cx - mx_x[i]
-            var dy = Float32(0.0)
-            if cy < mn_y[i]: dy = mn_y[i] - cy
-            elif cy > mx_y[i]: dy = cy - mx_y[i]
-            var dz = Float32(0.0)
-            if cz < mn_z[i]: dz = mn_z[i] - cz
-            elif cz > mx_z[i]: dz = cz - mx_z[i]
-            if dx * dx + dy * dy + dz * dz <= r2:
-                exp_sph += 1
-    assert_equal(got_sph, UInt32(exp_sph))
-    spatial_destroy(g, _standalone_free)
 
 
 def test_simd_sincos_range_reduction() raises:
@@ -1076,7 +982,7 @@ def test_mojo_13_typed_views_spans_and_annotations() raises:
     assert_true(has_struct_annotation[Kin13, UiColorTag]())
 
     var world = EcsWorld.empty()
-    assert_equal(ecs_world_init(world, _standalone_alloc, 0, 128, _standalone_free), Int32(0))
+    assert_equal(ecs_world_init(world, _standalone_alloc, 128, _standalone_free), Int32(0))
     var cold_cid = ecs_register_typed[AnnotatedColdMeta](world, _standalone_alloc, _standalone_free)
     var kin_cid = ecs_register_typed[Kin13](world, _standalone_alloc, _standalone_free)
     assert_true(cold_cid >= 0 and kin_cid >= 0)

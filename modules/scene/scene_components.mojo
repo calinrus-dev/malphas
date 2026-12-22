@@ -31,6 +31,8 @@ from ecs.world import (
     ecs_set_typed,
     ecs_spawn_archetype,
 )
+from scene.gpu_slots import scene_gpu_slot_count
+from scene.scene_state import scene_root
 
 # =========================================================================
 # First-Class Data-Oriented Scene Components (Compile-Time Planar SoA)
@@ -363,9 +365,10 @@ def rhi_seed_sanctum_lighting(
     free_fn: FreePagesFn,
 ):
     """Attaches SceneEnvironment + architectural accent SceneLight to existing Sanctum entities (0 extra entities)."""
-    if ecs_is_alive(world, world.root_entity_id) and cids.env_cid >= 0:
+    var root = scene_root(world)
+    if ecs_is_alive(world, root) and cids.env_cid >= 0:
         _ = ecs_set_typed[SceneEnvironment](
-            world, alloc_fn, free_fn, world.root_entity_id, cids.env_cid, SceneEnvironment.studio_default()
+            world, alloc_fn, free_fn, root, cids.env_cid, SceneEnvironment.studio_default()
         )
     # Attach warm architectural skylight spot to Sanctum Light Canopy (entity #8 when full ring is populated)
     var ents = world.entities()
@@ -606,7 +609,7 @@ def _rhi_sync_lights_and_env[count_overflow: Bool](
 
     if surfaces != 0:
         var header = Pointer[SurfaceDraw, MutUntrackedOrigin](unsafe_from_address=Int(surfaces) + SURFACE_DRAW_OFFSET)
-        header[].slot = world.active_gpu_count
+        header[].slot = scene_gpu_slot_count(world)
 
     var found_env = False
     for idx in range(1, lim):

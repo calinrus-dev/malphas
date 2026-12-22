@@ -60,7 +60,7 @@ from ecs.world_core import (
 )
 from ecs.world_arena import _find_archetype_256
 from ecs.world_chunk import _ensure_slab_capacity
-from ecs.world_storage import _ensure_wave_slots, _ensure_gpu_slot_owners
+from ecs.world_storage import _ensure_wave_slots
 from ecs.world_hierarchy import _depth_bucket_add
 
 comptime SNAPSHOT_VERSION: UInt32 = 2
@@ -601,8 +601,6 @@ def _spawn_exact_handles_arch(
         unsafe_from_address=Int(world.archetypes()) + arch_idx * size_of[Archetype]()
     )
     var has_render = (dst_w0 & COMP_RENDER) != 0
-    if has_render and not _ensure_gpu_slot_owners(world, alloc_fn):
-        return 0
     var d_ch = (DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR) if has_render else (DIRTY_CH_XFORM | DIRTY_CH_EDITOR)
     var spawned = 0
     for k in range(n_ent):
@@ -624,16 +622,11 @@ def _spawn_exact_handles_arch(
             for c in range(p_cols):
                 Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=p_base + c * stride)[unsafe_offset=row] = 0
         if has_render:
-            var gpu_slot: UInt32 = INVALID_GPU_SLOT
-            if world.active_gpu_count < world.max_entities and world.active_gpu_count < INVALID_GPU_SLOT:
-                gpu_slot = world.active_gpu_count
-                world.gpu_slot_owners()[unsafe_offset=Int(gpu_slot)] = eid
-                world.active_gpu_count += 1
             slab_col_f32(slab, COL_SCALE_X)[unsafe_offset=row] = 1.0
             slab_col_f32(slab, COL_SCALE_Y)[unsafe_offset=row] = 1.0
             slab_col_f32(slab, COL_SCALE_Z)[unsafe_offset=row] = 1.0
             slab_col_u32(slab, COL_PACKED_META)[unsafe_offset=row] = pack_render_meta(1)
-            slab_col_u32(slab, COL_GPU_SLOT)[unsafe_offset=row] = gpu_slot
+            slab_col_u32(slab, COL_GPU_SLOT)[unsafe_offset=row] = INVALID_GPU_SLOT
         slab_mark_row_epoch(slab, row, world.change_epoch, d_ch)
         arch_p[].entity_count += 1
         ents[unsafe_offset=idx] = EntityRecord(

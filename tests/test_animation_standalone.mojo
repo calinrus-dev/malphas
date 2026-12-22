@@ -35,11 +35,13 @@ from animation import (
     verify_anim_core_layouts,
     verify_curve_layouts,
 )
+from animation.rig_pool import verify_anim_layouts
 
 
 def test_skeleton_ibm_skinning_and_curves() raises:
     verify_anim_core_layouts()
     verify_curve_layouts()
+    verify_anim_layouts()
 
     var skel_buf = List[UInt8](length=Int(skeleton_required_bytes(4)) + 64, fill=0)
     var skel = SkeletonAsset.empty()

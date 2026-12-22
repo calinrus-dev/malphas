@@ -31,6 +31,9 @@ class RepoFootprintTests(unittest.TestCase):
     def test_generated_svg_is_valid_xml(self) -> None:
         svg_path = ROOT / "docs" / "assets" / "repo_footprint.svg"
         self.assertTrue(svg_path.is_file())
+        svg_text = svg_path.read_text(encoding="utf-8")
+        self.assertIn("9 CATEGORIES", svg_text)
+        self.assertNotIn("TAXONOMY " + "V2", svg_text)
         svg = ET.parse(svg_path).getroot()
         self.assertEqual(svg.tag, f"{SVG_NS}svg")
         self.assertIsNotNone(svg.find(f".//{SVG_NS}g[@id='disk-bars']"))

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Generate evidence-certified SVG radar charts and sync README maturity sections.
+"""Generate maturity SVG radar charts and sync README status tables.
 
 Pure Python 3.11+ stdlib implementation (zero third-party dependencies).
-Reads `docs/maturity.json` (schema v2 weighted criteria backed by live repo
-probes: file_exists, symbol_regex, ci_gate, pixi_task, bench_file), verifies
-every probe against the checkout, computes axis scores strictly from verified
+Reads `docs/maturity.json` weighted criteria backed by live repo checks
+(file_exists, symbol_regex, ci_gate, pixi_task, bench_file), verifies
+every check against the checkout, computes axis scores strictly from verified
 weights, renders `docs/assets/radar_engine.svg` and
 `docs/assets/radar_workbench.svg`, and syncs README.md auto blocks:
   <!-- AUTO:RADAR_CHARTS:START --> ... <!-- AUTO:RADAR_CHARTS:END -->
@@ -44,14 +44,8 @@ VALID_CHECKS = {"file_exists", "symbol_regex", "test_file", "ci_gate", "pixi_tas
 EXEC_CHECKS = {"test_file", "ci_gate", "pixi_task"}
 
 
-def _validate_axis(path: Path, chart_id: str, axis: dict[str, Any], schema: int) -> None:
+def _validate_axis(path: Path, chart_id: str, axis: dict[str, Any]) -> None:
     label = str(axis.get("label", "<unnamed>"))
-    if schema == 1:
-        score = axis.get("score")
-        if not isinstance(score, int) or not (0 <= score <= 100):
-            raise ValueError(f"{path}: axis '{label}' score must be an int in [0, 100]")
-        return
-
     criteria = axis.get("criteria")
     if not isinstance(criteria, list) or not criteria:
         raise ValueError(f"{path}: chart '{chart_id}' axis '{label}' must define non-empty 'criteria'")
@@ -110,10 +104,8 @@ def _criterion_earned(crit: dict[str, Any]) -> int:
     return 0
 
 
-def axis_stats(axis: dict[str, Any], schema: int) -> tuple[int, int, int]:
+def axis_stats(axis: dict[str, Any]) -> tuple[int, int, int]:
     """Return (score, verified_count, total_count)."""
-    if schema == 1:
-        return int(axis["score"]), 1, 1
     criteria: list[dict[str, Any]] = list(axis["criteria"])
     score = sum(_criterion_earned(c) for c in criteria)
     verified = sum(1 for c in criteria if c["status"] == "verified")
@@ -123,9 +115,6 @@ def axis_stats(axis: dict[str, Any], schema: int) -> tuple[int, int, int]:
 def load_maturity(root: Path) -> dict[str, Any]:
     path = root / MATURITY_REL
     data = json.loads(path.read_text(encoding="utf-8"))
-    schema = int(data.get("schema", 1))
-    if schema not in {1, 2}:
-        raise ValueError(f"{path}: unsupported schema '{schema}'")
     charts = data.get("charts")
     if not isinstance(charts, list) or not charts:
         raise ValueError(f"{path}: 'charts' must be a non-empty list")
@@ -134,7 +123,7 @@ def load_maturity(root: Path) -> dict[str, Any]:
         if not isinstance(axes, list) or len(axes) < 3:
             raise ValueError(f"{path}: chart '{chart.get('id')}' must have at least 3 axes")
         for axis in axes:
-            _validate_axis(path, str(chart.get("id", "")), axis, schema)
+            _validate_axis(path, str(chart.get("id", "")), axis)
     return data
 
 
@@ -167,11 +156,8 @@ def _empty_tiers() -> dict[str, int]:
 
 
 def verify_criteria_probes(root: Path, data: dict[str, Any]) -> tuple[dict[str, dict[str, int]], list[str]]:
-    """Run every declared repo probe in schema v2 and return per-chart tiered counts."""
-    schema = int(data.get("schema", 1))
+    """Verify every declared repo check and return per-chart counts."""
     tiers: dict[str, dict[str, int]] = {}
-    if schema == 1:
-        return tiers, []
 
     ci_text = (root / CI_REL).read_text(encoding="utf-8") if (root / CI_REL).is_file() else ""
     pixi_tasks = _extract_pixi_tasks(root / PIXI_REL)
@@ -234,8 +220,8 @@ def verify_criteria_probes(root: Path, data: dict[str, Any]) -> tuple[dict[str, 
     return tiers, failures
 
 
-def overall_score(axes: list[dict[str, Any]], schema: int) -> int:
-    return round(sum(axis_stats(axis, schema)[0] for axis in axes) / len(axes))
+def overall_score(axes: list[dict[str, Any]]) -> int:
+    return round(sum(axis_stats(axis)[0] for axis in axes) / len(axes))
 
 
 def _polar_point(cx: float, cy: float, radius: float, index: int, total: int) -> tuple[float, float]:
@@ -257,12 +243,11 @@ def _score_badge(
     score: int,
     verified_cnt: int,
     total_cnt: int,
-    schema: int,
     accent: str,
     accent_secondary: str,
     align: str,
 ) -> list[str]:
-    badge_w = 46.0 if schema == 2 else 44.0
+    badge_w = 46.0
     badge_h = 18.0
     if align == "middle":
         rect_x = cx - badge_w / 2.0
@@ -272,28 +257,23 @@ def _score_badge(
         rect_x = cx - badge_w
     text_x = rect_x + badge_w / 2.0
     text_y = top_y + 12.6
-    out = [
+    sub_x = rect_x + badge_w + 5.0 if align in {"start", "middle"} else rect_x - 5.0
+    sub_anchor = "start" if align in {"start", "middle"} else "end"
+    return [
         f'    <rect x="{rect_x:.1f}" y="{top_y:.1f}" width="{badge_w:.1f}" height="{badge_h:.1f}" '
         f'rx="9" fill="{accent}" fill-opacity="0.14" stroke="{accent}" stroke-opacity="0.52" stroke-width="1"/>',
         f'    <text x="{text_x:.1f}" y="{text_y:.1f}" text-anchor="middle" '
         f'font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" '
         f'font-size="10.5" font-weight="700" fill="{accent_secondary}">{score}%</text>',
+        f'    <text x="{sub_x:.1f}" y="{text_y - 0.5:.1f}" text-anchor="{sub_anchor}" '
+        f'font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" '
+        f'font-size="8.6" fill="#94a3b8">{verified_cnt}/{total_cnt}</text>',
     ]
-    if schema == 2:
-        sub_x = rect_x + badge_w + 5.0 if align == "start" else (rect_x - 5.0 if align == "end" else rect_x + badge_w + 5.0)
-        sub_anchor = "start" if align in {"start", "middle"} else "end"
-        out.append(
-            f'    <text x="{sub_x:.1f}" y="{text_y - 0.5:.1f}" text-anchor="{sub_anchor}" '
-            f'font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" '
-            f'font-size="8.6" fill="#94a3b8">{verified_cnt}/{total_cnt}</text>'
-        )
-    return out
 
 
 def render_radar_svg(
     chart: dict[str, Any],
     release: str,
-    schema: int,
     chart_tiers: dict[str, int] | None = None,
 ) -> str:
     chart_id = str(chart["id"])
@@ -303,7 +283,7 @@ def render_radar_svg(
     accent_secondary = str(chart.get("accent_secondary", accent))
     axes: list[dict[str, Any]] = list(chart["axes"])
     n = len(axes)
-    stats = [axis_stats(axis, schema) for axis in axes]
+    stats = [axis_stats(axis) for axis in axes]
     avg = round(sum(s[0] for s in stats) / n)
 
     grad_id = f"poly-fill-{chart_id}"
@@ -313,7 +293,7 @@ def render_radar_svg(
     gauge_grad_id = f"gauge-arc-{chart_id}"
     card_clip_id = f"card-clip-{chart_id}"
 
-    eyebrow = f"MALPHAS {chart_id.upper()} · PROBE-CERTIFIED" if schema == 2 else f"MALPHAS {chart_id.upper()} · TELEMETRY"
+    eyebrow = f"MALPHAS {chart_id.upper()} · STATUS"
     gauge_cx, gauge_cy, gauge_r = 504.0, 44.0, 27.0
     gauge_circ = 2.0 * math.pi * gauge_r
     gauge_arc = gauge_circ * (avg / 100.0)
@@ -444,23 +424,20 @@ def render_radar_svg(
         for line_idx, text in enumerate(short_lines):
             ly = first_line_y + line_idx * line_h
             lines.append(f'    <text x="{lx:.1f}" y="{ly:.1f}" text-anchor="{align}" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#f0f6fc">{_escape(text)}</text>')
-        lines.extend(_score_badge(lx, badge_top, score, verified_cnt, total_cnt, schema, accent, accent_secondary, align))
+        lines.extend(_score_badge(lx, badge_top, score, verified_cnt, total_cnt, accent, accent_secondary, align))
     lines.append("  </g>")
 
     v_total = sum(s[1] for s in stats)
     c_total = sum(s[2] for s in stats)
-    if schema == 2 and chart_tiers is not None:
+    if chart_tiers is not None:
         footer_left = (
             f"v{_escape(release)} · {chart_tiers['exec_anchors']} test/CI gates · "
             f"{chart_tiers['symbol_checks']} symbols · {chart_tiers['bench_reports']} benches"
         )
         pill_label = f"{chart_tiers['criteria_verified']}/{chart_tiers['criteria_total']} CRITERIA"
-    elif schema == 2:
-        footer_left = f"v{_escape(release)} · schema v2 · fixture mode"
-        pill_label = f"{v_total}/{c_total} CRITERIA"
     else:
-        footer_left = f"v{_escape(release)} · Evidence-backed · docs/maturity.json"
-        pill_label = "CI-VERIFIED"
+        footer_left = f"v{_escape(release)} · fixture mode"
+        pill_label = f"{v_total}/{c_total} CRITERIA"
     lines.extend([
         '  <g id="card-footer">',
         '    <line x1="20" y1="448" x2="540" y2="448" stroke="#1e242e" stroke-width="1"/>',
@@ -476,37 +453,32 @@ def render_radar_svg(
 
 
 def render_readme_charts_block(data: dict[str, Any]) -> str:
-    schema = int(data.get("schema", 1))
     imgs = [
-        f'  <img src="{c["output_svg"]}" alt="{c["title"]} radar chart ({overall_score(c["axes"], schema)}% overall)" width="49%" />'
+        f'  <img src="{c["output_svg"]}" alt="{c["title"]} radar chart ({overall_score(c["axes"])}% overall)" width="49%" />'
         for c in data["charts"]
     ]
     return "\n".join(['<p align="center">', *imgs, "</p>"])
 
 
-def _axis_evidence_text(axis: dict[str, Any], schema: int) -> str:
-    if schema == 1:
-        return str(axis["evidence"])
+def _axis_evidence_text(axis: dict[str, Any]) -> str:
     parts = [str(c["label"]) for c in axis["criteria"] if c["status"] in {"verified", "partial"}]
     return "; ".join(parts) if parts else "Planned"
 
 
 def render_readme_table_block(data: dict[str, Any]) -> str:
-    schema = int(data.get("schema", 1))
     rows = [
-        "| Track | Axis | Score | Verified | Probe-Backed Capabilities | Next Milestone |",
+        "| Track | Axis | Score | Verified | Verified Capabilities | Next Milestone |",
         "| --- | --- | ---: | :---: | --- | --- |",
     ]
     for chart in data["charts"]:
         track = chart["title"].replace(" Maturity", "")
-        avg = overall_score(chart["axes"], schema)
+        avg = overall_score(chart["axes"])
         for idx, axis in enumerate(chart["axes"]):
-            score, v_cnt, t_cnt = axis_stats(axis, schema)
+            score, v_cnt, t_cnt = axis_stats(axis)
             track_cell = f"**{track}** ({avg}%)" if idx == 0 else ""
-            ver_cell = f"`{v_cnt}/{t_cnt}`" if schema == 2 else "`v1`"
             rows.append(
-                f"| {track_cell} | **{axis['label']}** | **{score}%** | {ver_cell} "
-                f"| {_axis_evidence_text(axis, schema)} | {axis['next']} |"
+                f"| {track_cell} | **{axis['label']}** | **{score}%** | `{v_cnt}/{t_cnt}` "
+                f"| {_axis_evidence_text(axis)} | {axis['next']} |"
             )
     return "\n".join(rows)
 
@@ -528,7 +500,6 @@ def compute_expected_readme(readme_text: str, data: dict[str, Any]) -> str:
 
 def sync_or_check(root: Path, check: bool, update_readme: bool, skip_probes: bool = False) -> int:
     data = load_maturity(root)
-    schema = int(data.get("schema", 1))
     release = str(data.get("release", "0.1.0"))
     tiers: dict[str, dict[str, int]] = {}
     if not skip_probes:
@@ -543,7 +514,7 @@ def sync_or_check(root: Path, check: bool, update_readme: bool, skip_probes: boo
     for chart in data["charts"]:
         svg_path = root / chart["output_svg"]
         chart_tiers = tiers.get(str(chart["id"])) if not skip_probes else None
-        expected_svg = render_radar_svg(chart, release, schema, chart_tiers)
+        expected_svg = render_radar_svg(chart, release, chart_tiers)
         if check:
             if not svg_path.is_file():
                 drifts.append(f"Missing SVG: {chart['output_svg']}")
@@ -552,7 +523,7 @@ def sync_or_check(root: Path, check: bool, update_readme: bool, skip_probes: boo
         else:
             svg_path.parent.mkdir(parents=True, exist_ok=True)
             svg_path.write_text(expected_svg, encoding="utf-8")
-            print(f"Wrote {chart['output_svg']} ({overall_score(chart['axes'], schema)}% weighted)")
+            print(f"Wrote {chart['output_svg']} ({overall_score(chart['axes'])}% weighted)")
 
     if update_readme or check:
         readme_path = root / README_REL
@@ -583,7 +554,7 @@ def sync_or_check(root: Path, check: bool, update_readme: bool, skip_probes: boo
                 print(f"DRIFT: {item}", file=sys.stderr)
             print("Run `python3 scripts/update_status_charts.py` to refresh SVGs and README.", file=sys.stderr)
             return 1
-        if schema == 2 and not skip_probes:
+        if not skip_probes:
             tot_v = sum(t["criteria_verified"] for t in tiers.values())
             tot_c = sum(t["criteria_total"] for t in tiers.values())
             tot_e = sum(t["exec_anchors"] for t in tiers.values())
@@ -598,7 +569,7 @@ def sync_or_check(root: Path, check: bool, update_readme: bool, skip_probes: boo
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Generate probe-certified maturity SVG radar charts and sync README.md.")
+    parser = argparse.ArgumentParser(description="Generate maturity SVG radar charts and sync README.md.")
     parser.add_argument("--root", type=Path, default=ROOT, help="Repository root directory")
     parser.add_argument("--check", action="store_true", help="Verify probes, SVGs, and README auto blocks with zero drift")
     parser.add_argument("--update-readme", action="store_true", help="Update README.md auto blocks (enabled by default)")

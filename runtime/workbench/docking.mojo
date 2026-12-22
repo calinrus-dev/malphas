@@ -62,6 +62,7 @@ from ui.ui import (
     ui_toggle_pill,
     ui_tooltip,
 )
+from scene.gpu_slots import scene_gpu_slot_count
 from workbench.documents import run_file_action, draw_document_name
 from workbench.project_updates import draw_update_button
 from workbench.commands import (
@@ -590,7 +591,7 @@ def draw_status_bar(
     var sn = 0
     fmt_str(sp, sn, 128, "ENT "); fmt_u64(sp, sn, 128, UInt64(state.ecs.alive_entity_count))
     fmt_str(sp, sn, 128, "   ARCH "); fmt_u64(sp, sn, 128, UInt64(state.ecs.archetype_count))
-    fmt_str(sp, sn, 128, "   GPU "); fmt_u64(sp, sn, 128, UInt64(state.ecs.active_gpu_count))
+    fmt_str(sp, sn, 128, "   GPU "); fmt_u64(sp, sn, 128, UInt64(scene_gpu_slot_count(state.ecs)))
     fmt_str(sp, sn, 128, "   PKTS "); fmt_u64(sp, sn, 128, UInt64(frame.dirty_packet_count))
     fmt_str(sp, sn, 128, "   ")
     if (caps.transfer_caps & VK_CAP_UMA_COHERENT) != 0:

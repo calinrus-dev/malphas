@@ -4,17 +4,18 @@ from std.utils import StaticTuple
 from vfs.vfs import MsceneCamera
 from abi.host import AllocPagesFn, FreePagesFn
 from ecs.archetype import INVALID_ENTITY, make_entity_id
-from ecs.archetype import entity_index
-from ecs.slab import COL_GPU_SLOT, slab_col_u32, slab_has_col, slab_header
 from ecs.world import (
     EcsWorld,
     ecs_is_alive,
     ecs_mark_all_sim_dirty,
     ecs_propagate_waves,
-    ecs_world_init, ecs_world_destroy, ecs_register_component_at_id,
+    ecs_world_destroy, ecs_register_component_at_id,
     ecs_world_snapshot_load,
     ecs_world_snapshot_save,
 )
+from scene.gpu_slots import scene_restore_draw_order
+from scene.scene_runtime import scene_world_init
+from scene.scene_state import scene_root, scene_set_camera, scene_set_root, scene_state_get, scene_state_set
 from workbench.state import (
     CHECKPOINT_MAX_SLOTS,
     UNDO_DEFAULT_SNAP_BYTES,
@@ -64,7 +65,7 @@ def restore_world_exact_snapshot(
     )
     if rc < 0:
         return False
-    world.root_entity_id = _find_restored_root(world)
+    scene_set_root(world, _find_restored_root(world))
     _ = ecs_propagate_waves(world, True)
     ecs_mark_all_sim_dirty(world)
     return True
@@ -94,44 +95,14 @@ def copy_scene_types(
 
 
 def restore_draw_order(src: EcsWorld, mut dst: EcsWorld) -> Bool:
-    # A structural edit on a staged copy can reshuffle slots. Restore
-    # the original per-slot mesh bindings before publishing the edit.
-    # Swap both directions so an unmatched entity never loses its own slot.
-    var exact = src.active_gpu_count == dst.active_gpu_count
-    if src.gpu_slot_owners_ptr == 0 or dst.gpu_slot_owners_ptr == 0:
-        return exact
-    var owners = dst.gpu_slot_owners()
-    for i in range(Int(min(src.active_gpu_count, dst.active_gpu_count))):
-        var eid = src.gpu_slot_owners()[unsafe_offset=i]
-        if not ecs_is_alive(dst, eid):
-            exact = False
-            continue
-        var record = dst.entities()[unsafe_offset=Int(entity_index(eid))]
-        if record.slab_ptr == 0 or not slab_has_col(slab_header(record.slab_ptr)[], COL_GPU_SLOT):
-            exact = False
-            continue
-        var slots = slab_col_u32(record.slab_ptr, COL_GPU_SLOT)
-        var row = Int(record.row_in_slab)
-        var j = Int(slots[unsafe_offset=row])
-        if j >= Int(dst.active_gpu_count) or owners[unsafe_offset=j] != eid:
-            exact = False
-            continue
-        if j == i:
-            continue
-        var other = owners[unsafe_offset=i]
-        var displaced = dst.entities()[unsafe_offset=Int(entity_index(other))]
-        slab_col_u32(displaced.slab_ptr, COL_GPU_SLOT)[unsafe_offset=Int(displaced.row_in_slab)] = UInt32(j)
-        slots[unsafe_offset=row] = UInt32(i)
-        owners[unsafe_offset=j] = other
-        owners[unsafe_offset=i] = eid
-    return exact
+    return scene_restore_draw_order(src, dst)
 
 
 def stage_snapshot(
     src: EcsWorld, mut incoming: EcsWorld, alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn, buf_ptr: UInt64, byte_len: UInt64, require_exact_slots: Bool = False,
 ) -> Bool:
-    if ecs_world_init(incoming, alloc_fn, 0, Int(src.max_entities), free_fn) != 0:
+    if scene_world_init(incoming, alloc_fn, 0, Int(src.max_entities), free_fn) != 0:
         return False
     if not copy_scene_types(src, incoming, alloc_fn, free_fn) or not restore_world_exact_snapshot(
         incoming, alloc_fn, free_fn, buf_ptr, byte_len
@@ -143,13 +114,15 @@ def stage_snapshot(
     if require_exact_slots and not restore_draw_order(src, incoming):
         ecs_world_destroy(incoming, free_fn)
         return False
-    incoming.cam_yaw = src.cam_yaw
-    incoming.cam_pitch = src.cam_pitch
-    incoming.cam_dist = src.cam_dist
-    incoming.cam_target_x = src.cam_target_x
-    incoming.cam_target_y = src.cam_target_y
-    incoming.cam_target_z = src.cam_target_z
-    incoming.spawn_cursor = src.spawn_cursor
+    var src_st = scene_state_get(src)
+    var dst_st = scene_state_get(incoming)
+    dst_st.cam_yaw = src_st.cam_yaw
+    dst_st.cam_pitch = src_st.cam_pitch
+    dst_st.cam_dist = src_st.cam_dist
+    dst_st.cam_target_x = src_st.cam_target_x
+    dst_st.cam_target_y = src_st.cam_target_y
+    dst_st.cam_target_z = src_st.cam_target_z
+    scene_state_set(incoming, dst_st)
     return True
 
 
@@ -354,7 +327,7 @@ def undo_apply_undo(
         return False
     stack.failed = False
     stack.cursor = Int32(target)
-    selected_eid = entry.selected_eid if ecs_is_alive(world, entry.selected_eid) else world.root_entity_id
+    selected_eid = entry.selected_eid if ecs_is_alive(world, entry.selected_eid) else scene_root(world)
     return True
 
 
@@ -373,7 +346,7 @@ def undo_apply_redo(
         return False
     stack.failed = False
     stack.cursor = Int32(target)
-    selected_eid = entry.selected_eid if ecs_is_alive(world, entry.selected_eid) else world.root_entity_id
+    selected_eid = entry.selected_eid if ecs_is_alive(world, entry.selected_eid) else scene_root(world)
     return True
 
 
@@ -423,11 +396,12 @@ def checkpoint_save_slot(
         lbl[i] = label_ptr[unsafe_offset=i]
     var cid = bank.next_id
     bank.next_id += 1
+    var st = scene_state_get(world)
     bank.slots[slot_idx] = CheckpointEntry(
         b_ptr, b_cap, b_len, selected_eid,
         cid, world.alive_entity_count, view_mode, 1, UInt8(ln), 0,
-        world.cam_yaw, world.cam_pitch, world.cam_dist,
-        world.cam_target_x, world.cam_target_y, world.cam_target_z,
+        st.cam_yaw, st.cam_pitch, st.cam_dist,
+        st.cam_target_x, st.cam_target_y, st.cam_target_z,
         time_s, lbl,
     )
     return cid
@@ -497,13 +471,8 @@ def checkpoint_restore_slot(
         return False
     if not restore_history(world, alloc_fn, free_fn, cp.buf_ptr, cp.byte_len):
         return False
-    selected_eid = cp.selected_eid if ecs_is_alive(world, cp.selected_eid) else world.root_entity_id
-    world.cam_yaw = cp.cam_yaw
-    world.cam_pitch = cp.cam_pitch
-    world.cam_dist = cp.cam_dist
-    world.cam_target_x = cp.cam_tx
-    world.cam_target_y = cp.cam_ty
-    world.cam_target_z = cp.cam_tz
+    selected_eid = cp.selected_eid if ecs_is_alive(world, cp.selected_eid) else scene_root(world)
+    scene_set_camera(world, cp.cam_yaw, cp.cam_pitch, cp.cam_dist, cp.cam_tx, cp.cam_ty, cp.cam_tz)
     view_mode = cp.view_mode
     return True
 

@@ -35,7 +35,7 @@ EDITOR = editor_command()
 
 def build(stage: Path, generation: int) -> None:
     target = stage / f"systems-{generation}.so"
-    cmd = ["mojo", "build", "-I", str(stage), "-I", "packages", "-I", "runtime",
+    cmd = ["mojo", "build", "-I", str(stage), "-I", "packages", "-I", "modules", "-I", "runtime",
            "--emit", "shared-lib", "scripts/project_module.mojo", "-o", str(target)]
     try:
         job = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, errors="replace")

@@ -1,18 +1,26 @@
 """Standalone Malphas Planar ECS Library (`malphas_ecs`, depends only on `math`).
 
-Quick-start:
-    from ecs import (
-        EcsWorld, AllocPagesFn, FreePagesFn, COMP_TRANSFORM, COMP_VELOCITY,
-        ecs_world_init, ecs_world_destroy, ecs_spawn_archetype, ecs_set_local_pos,
-        ecs_register_typed, ecs_set_typed, ecs_get_typed,
-    )
+Quick-start (safe Mojo 1.3 owned `World` + cached `Query` API, zero `unsafe`):
+    from ecs import World, Entity, Mut, Read, Changed, Without, PagePtr
+
+    var world = World.create(my_alloc, my_free)
+    var e = world.spawn(Pos(0.0, 0.0, 0.0), Vel(1.0, 0.0, 0.0))
+    var q = world.query[Mut[Pos], Read[Vel]]()
+    for slab in q.slabs(world):
+        slab.fma_all[Pos, Vel](dt)
 """
 
 from .access import (
+    ACCESS_CHANGED,
     ACCESS_MUT,
+    ACCESS_MUT_RES,
+    ACCESS_OPT_READ,
     ACCESS_READ,
+    ACCESS_READ_RES,
     ACCESS_WITH,
     ACCESS_WITHOUT,
+    AccessMarker,
+    Changed,
     CoreData,
     CoreDisabled,
     CoreHierarchy,
@@ -22,13 +30,55 @@ from .access import (
     CoreVelocity,
     CoreWorld,
     Mut,
+    MutRes,
+    Opt,
     Read,
+    ReadRes,
     With,
     Without,
     access_is_disjoint,
     assert_disjoint_access,
     ecs_make_query_typed,
     ecs_schedule_add_typed,
+)
+from .api import (
+    EventReader,
+    Query,
+    Schedule,
+    Spawner,
+    World,
+)
+from .handle import (
+    ChildOf,
+    Commands,
+    ComponentId,
+    EcsError,
+    EcsSparseTag,
+    Entity,
+    EventIter,
+    EventWriter,
+    OnDeletePolicy,
+    RelationId,
+    Res,
+    ResMut,
+    Sparse,
+    SystemCtx,
+    TriggerKind,
+    WorldRef,
+)
+from .views import (
+    MutPlanar,
+    MutRow,
+    MutSlab,
+    MutTile,
+    ReadPlanar,
+    ReadRow,
+    ReadSlab,
+    ReadTile,
+    add_col_4x,
+    copy_col_4x,
+    fma_col_4x,
+    scale_col_4x,
 )
 from .archetype import (
     INVALID_ENTITY,
@@ -46,22 +96,6 @@ from .slab import (
     COMP_VELOCITY,
     COMP_WORLD,
 )
-from .keyframes import (
-    CURVE_CUBIC_HERMITE,
-    CURVE_EASE_IN_OUT,
-    CURVE_LINEAR,
-    CURVE_STEP,
-    WRAP_CLAMP,
-    WRAP_LOOP,
-    WRAP_PING_PONG,
-    ScalarKeyframe,
-    TransformKeyframe,
-    curve_wrap_time,
-    ecs_apply_transform_curve,
-    eval_scalar_curve,
-    eval_transform_curve,
-    verify_keyframe_layouts,
-)
 from .planar_meta import (
     Cold,
     PlanarSchema,
@@ -77,36 +111,6 @@ from .planar_typed import (
     ecs_set_cold,
     ecs_set_typed,
 )
-from .scene_refs import (
-    MAX_SCENE_ROLE_SLOTS,
-    ROLE_MOVE,
-    ROLE_SPIN,
-    AuthoredMeshRef,
-    SceneRoleBindings,
-    ecs_bind_role,
-    ecs_ensure_authored_mesh_cid,
-    ecs_ensure_role_bindings_cid,
-    ecs_get_authored_mesh,
-    ecs_has_role_binding,
-    ecs_resolve_role,
-    ecs_role_hash_bytes,
-    ecs_set_authored_mesh,
-    verify_scene_ref_layouts,
-)
-from .spatial import (
-    Aabb32,
-    SpatialGrid,
-    spatial_destroy,
-    spatial_init,
-    spatial_insert_batch,
-    spatial_insert_entity,
-    spatial_lookup_slot,
-    spatial_query_aabb_simd,
-    spatial_query_sphere_simd,
-    spatial_remove_entity,
-    spatial_update_entity,
-    verify_spatial_layouts,
-)
 from .types import (
     AllocPagesFn,
     DispatchJobsFn,
@@ -119,15 +123,18 @@ from .world import (
     EcsColdTag,
     EcsStatus,
     EcsWorld,
+    PagePtr,
     StorageClass,
     UiAngleTag,
     UiColorTag,
     UiReadOnlyTag,
     ecs_add_relation,
     ecs_advance_epoch,
+    ecs_any_dirty_channel,
     ecs_arch_blob_view,
     ecs_arch_cold_view,
     ecs_arch_planar_view,
+    ecs_clear_dirty_channel,
     ecs_cmd_flush,
     ecs_cmd_push,
     ecs_despawn,
@@ -150,6 +157,7 @@ from .world import (
     ecs_register_event_channel,
     ecs_register_relation,
     ecs_register_resource,
+    ecs_register_world_hook,
     ecs_reparent,
     ecs_schedule_run,
     ecs_send_event,
@@ -159,7 +167,6 @@ from .world import (
     ecs_spawn_archetype,
     ecs_spawn_batch_dynamic_256,
     ecs_spawn_dynamic_archetype_256,
-    ecs_spawn_from_prefab,
     ecs_transition_component,
     ecs_world_destroy,
     ecs_world_init,
@@ -176,27 +183,4 @@ from .world import (
     planar_write_row,
     schedule_build,
     verify_ecs_layouts,
-)
-from .replay import (
-    REPLAY_CHECKPOINT_BYTES,
-    REPLAY_EVENT_BYTES,
-    REPLAY_FNV64_OFFSET,
-    REPLAY_FNV64_PRIME,
-    REPLAY_HEADER_BYTES,
-    REPLAY_MAGIC,
-    REPLAY_VERSION,
-    ReplayCheckpoint,
-    ReplayHeader,
-    ReplayStatus,
-    ReplayTickEvent,
-    ecs_world_state_hash_fnv64,
-    replay_decode,
-    replay_encode,
-    replay_encoded_size,
-    replay_fnv64_mix_f32,
-    replay_fnv64_mix_u32,
-    replay_fnv64_mix_u64,
-    replay_fnv64_mix_u8,
-    replay_verify_checkpoints,
-    verify_replay_layouts,
 )

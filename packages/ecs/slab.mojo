@@ -21,7 +21,7 @@ comptime CHUNK_TIER_2_TILES: Int = 64   # 512 entities
 comptime SLAB_FLAG_DIRECT_PAL: UInt16 = 1 << 0       # Hot chunk carved directly from PAL (> 16 KiB)
 comptime SLAB_FLAG_COLD_DIRECT_PAL: UInt16 = 1 << 1  # Cold sibling carved directly from PAL (> 16 KiB)
 comptime SLAB_FLAG_FIXED_TILES: UInt16 = 1 << 2      # Uses fixed-tile tiers (8 -> 64 -> 512)
-comptime SLAB_FLAG_HAS_SYNCED_ENTS: UInt16 = 1 << 3  # Mirrors synced_entities_ptr != 0 in Cache Line 0
+comptime SLAB_FLAG_HAS_SYNCED_ENTS: UInt16 = 1 << 3  # Slab contains externally synced physics rows
 comptime SLAB_FLAG_KINEMATICS_ALL: UInt16 = 1 << 4   # All capacity tiles marked in dirty_ch1_kinematics
 
 # 4 logical dirty bitmask channels (64 bits each = up to 512 entities per chunk)
@@ -116,9 +116,24 @@ def slab_bytes_for_layout(
 
 
 @always_inline
-def pack_planar_slot_meta(leaf_count: Int, sum_leaf_bytes: Int) -> UInt16:
-    """Packs (leaf_count - 1) in bits 12..15 and sum_leaf_bytes in bits 0..11 for O(1) planar span math."""
-    return UInt16((((leaf_count - 1) & 0xF) << 12) | (sum_leaf_bytes & 0xFFF))
+def slab_tile_epoch_lane_bytes(tile_count: Int) -> Int:
+    """Bytes for one per-tile UInt32 epoch array (0 for 1-tile slabs that reuse max_epoch)."""
+    return 0 if tile_count <= 1 else align_up_64(tile_count * 4)
+
+
+@always_inline
+def slab_epoch_section_bytes(tile_count: Int, blob_col_count: Int) -> Int:
+    """Total 64B-aligned byte span of per-slot tile epochs and extra slot (max, uniform) metadata."""
+    var lane = slab_tile_epoch_lane_bytes(tile_count)
+    if blob_col_count <= 1:
+        return lane
+    return blob_col_count * lane + align_up_64((blob_col_count - 1) * 8)
+
+
+@always_inline
+def pack_planar_slot_meta(leaf_count: Int, sum_leaf_bytes: Int, min_leaf_shift: Int = 0) -> UInt16:
+    """Packs (leaf_count - 1) in bits 12..15, min_leaf_shift in bits 8..9, sum_leaf_bytes in bits 0..7."""
+    return UInt16((((leaf_count - 1) & 0xF) << 12) | ((min_leaf_shift & 0x3) << 8) | (sum_leaf_bytes & 0xFF))
 
 
 @always_inline
@@ -128,19 +143,15 @@ def blob_slot_span_bytes(
     blob_elem_sizes: SIMD[DType.uint16, 32],
     blob_planar_mask: UInt32 = 0,
 ) -> Int:
-    """
-    Exact 64B-aligned byte span of hot blob slot `slot` in a chunk of `entity_capacity` rows.
-    For STORAGE_TABLE_PLANAR_SOA slots (bit `slot` set in blob_planar_mask), returns exact
-    sum_{k} align_up_64(entity_capacity * leaf_size_k) bit-identical to GpuPlanarLayoutDesc:
-    - Fixed-tile tier 0 (cap == 8): each scalar leaf (<= 8B) occupies 64B -> leaf_count * 64B.
-    - Fixed-tile tiers 1/2 (cap == 64 or 512): cap * leaf_size_k is 64B-multiple -> cap * sum_leaf_bytes.
-    """
+    """Exact 64B-aligned byte span of hot blob or STORAGE_TABLE_PLANAR_SOA slot `slot`."""
     var raw = Int(blob_elem_sizes[slot])
     if ((blob_planar_mask >> UInt32(slot)) & 1) == 0:
         return align_up_64(entity_capacity * raw)
     var leaf_cnt = ((raw >> 12) & 0xF) + 1
-    var sum_leaf = raw & 0xFFF
-    if entity_capacity < 64:
+    var min_shift = (raw >> 8) & 0x3
+    var sum_leaf = raw & 0xFF
+    var gran = 64 >> min_shift
+    if entity_capacity < gran:
         return leaf_cnt * 64
     return align_up_64(entity_capacity * sum_leaf)
 
@@ -154,7 +165,7 @@ def slab_bytes_for_exact_blobs(
     blob_planar_mask: UInt32 = 0,
 ) -> Int:
     """Exact 64B-aligned byte footprint of a planar + dynamic hot blob/planar-SoA chunk for tile_count W=8 tiles."""
-    var epoch_bytes = 0 if tile_count <= 1 else align_up_64(tile_count * 4)
+    var epoch_bytes = slab_epoch_section_bytes(tile_count, blob_col_count)
     var ent_cap = tile_count * TILE_WIDTH
     var ent_bytes = ent_cap * 8
     var f32_stride = align_up_64(ent_cap * 4)
@@ -162,6 +173,27 @@ def slab_bytes_for_exact_blobs(
     for b in range(blob_col_count):
         blob_bytes += blob_slot_span_bytes(ent_cap, b, blob_elem_sizes, blob_planar_mask)
     return SLAB_HEADER_BYTES + epoch_bytes + ent_bytes + planar_col_count * f32_stride + blob_bytes
+
+
+@always_inline
+def max_tiles_for_planar_slab(
+    capacity_bytes: Int,
+    blob_col_count: Int,
+    blob_elem_sizes: SIMD[DType.uint16, 32],
+    blob_planar_mask: UInt32,
+    gran_tiles: Int,
+) -> Int:
+    """Largest W=8 tile count (<= 64, multiple of gran_tiles or 1) fitting inside capacity_bytes."""
+    var step = max(gran_tiles, 1)
+    var best = 1
+    var t = step
+    while t <= 64:
+        if slab_bytes_for_exact_blobs(t, 0, blob_col_count, blob_elem_sizes, blob_planar_mask) <= capacity_bytes:
+            best = t
+            t += step
+        else:
+            break
+    return best
 
 
 @always_inline
@@ -312,7 +344,7 @@ struct SlabHeader(TrivialRegisterPassable):
     var cold_uniform_epoch: UInt32
     var cold_max_epoch: UInt32
     var dirty_cold_mask: UInt64
-    var synced_entities_ptr: UInt64  # Entity records for slabs with externally advanced positions
+    var reserved1: UInt64            # Reserved (keeps SlabHeader strictly 128 B / 2 cache lines)
 
 
 @always_inline
@@ -362,7 +394,7 @@ def slab_init_tiles(
     """Initializes a chunk with an explicit W=8 tile count (1..64) and 64B-aligned column layout."""
     var eff_tiles = min(max(tiles, 1), 64)
     var col_mask = active_col_mask_for_comps(comp_mask)
-    var epoch_bytes = 0 if eff_tiles <= 1 else align_up_64(eff_tiles * 4)
+    var epoch_bytes = slab_epoch_section_bytes(eff_tiles, blob_col_count)
     var ent_bytes = eff_tiles * TILE_WIDTH * 8
     var f32_stride = align_up_64(eff_tiles * TILE_WIDTH * 4)
     var hdr = Pointer[SlabHeader, MutUntrackedOrigin](unsafe_from_address=Int(slab_addr))
@@ -405,7 +437,7 @@ def slab_init(
 @always_inline
 def slab_get_tile_epoch(slab_addr: UInt64, hdr: SlabHeader, tile: Int) -> UInt32:
     """Exact non-destructive tile epoch: max(hdr.uniform_epoch, tile_epochs[tile])."""
-    if hdr.epoch_col_bytes == 0:
+    if Int(hdr.entity_capacity) <= TILE_WIDTH or hdr.epoch_col_bytes == 0:
         return hdr.slab_max_epoch
     var te = slab_tile_epochs(slab_addr)[unsafe_offset=tile]
     return te if te >= hdr.uniform_epoch else hdr.uniform_epoch
@@ -473,7 +505,7 @@ def slab_mark_row_epoch(
         hdr[].dirty_ch1_kinematics |= bit
     if (channel_mask & DIRTY_CH_RENDER) != 0:
         hdr[].dirty_ch2_render |= bit
-    if hdr[].epoch_col_bytes > 0:
+    if Int(hdr[].entity_capacity) > TILE_WIDTH and hdr[].epoch_col_bytes > 0:
         slab_tile_epochs(slab_addr)[unsafe_offset=tile] = epoch
     if epoch > hdr[].slab_max_epoch:
         hdr[].slab_max_epoch = epoch

@@ -1,6 +1,6 @@
 from std.utils import StaticTuple
 from ecs.slab import SLAB_SMALL_BYTES, SLAB_SMALL_2K_BYTES, SLAB_MEDIUM_BYTES
-from ecs.world import (
+from scene.scene_prefabs import (
     PREFAB_MONOLITH,
     PREFAB_AMBER,
     PREFAB_EMERALD,

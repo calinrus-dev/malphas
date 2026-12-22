@@ -1,0 +1,132 @@
+"""Scene simulation step orchestration and optional Sanctum demo motion."""
+
+from math.vec import TILE_WIDTH, TileF32
+from ecs.archetype import DEFAULT_MAX_ENTITIES, RESIDENCY_CPU_HOT
+from ecs.query import (
+    SYS_GPU_FLUSH_READ,
+    SYS_GPU_FLUSH_WRITE,
+    SYS_INTEGRATE_READ,
+    SYS_INTEGRATE_WRITE,
+    SYS_PROPAGATE_READ,
+    SYS_PROPAGATE_WRITE,
+    can_run_in_parallel,
+    sincos_tile,
+    system_integrate_velocity_parallel,
+)
+from ecs.slab import (
+    COL_VEL_Y,
+    COL_YAW,
+    COMP_DISABLED,
+    COMP_PREFAB,
+    COMP_TRANSFORM,
+    COMP_VELOCITY,
+    SLAB_FLAG_HAS_SYNCED_ENTS,
+    slab_col_f32,
+    slab_has_col,
+    slab_header,
+)
+from ecs.types import AllocPagesFn, DispatchJobsFn, FreePagesFn
+from ecs.world import (
+    MAX_SLAB_SCRATCH,
+    EcsWorld,
+    ecs_advance_epoch,
+    ecs_mark_all_sim_dirty,
+    ecs_propagate_waves,
+    ecs_world_init,
+)
+from scene.gpu_slots import scene_attach_gpu_slots, scene_gpu_slot_count
+from scene.scene_state import scene_state_get, scene_state_init, scene_state_set
+
+
+def scene_world_init(
+    mut world: EcsWorld,
+    alloc_fn: AllocPagesFn,
+    sim_running: UInt32 = 0,
+    max_entities: Int = DEFAULT_MAX_ENTITIES,
+    free_fn: Optional[FreePagesFn] = None,
+) -> Int32:
+    """Initializes a pure ECS world and attaches SceneState plus dense GPU slot lifecycle hooks."""
+    var rc = ecs_world_init(world, alloc_fn, max_entities, free_fn)
+    if rc != 0:
+        return rc
+    if not scene_state_init(world, sim_running):
+        return -5
+    if not scene_attach_gpu_slots(world):
+        return -6
+    return 0
+
+
+def scene_animate_demo_slabs(world: EcsWorld, sim_time: Float32, dt: Float32):
+    """Applies the Sanctum showcase's bob and spin to non-physics dynamic slabs before integration."""
+    comptime REQ_MASK = COMP_TRANSFORM | COMP_VELOCITY
+    comptime EXCL_MASK = COMP_DISABLED | COMP_PREFAB
+    var phase_base = TileF32(0.0, 0.7, 1.4, 2.1, 2.8, 3.5, 4.2, 4.9)
+    var yaw_rate = TileF32(0.45, -0.55, 0.65, -0.40, 0.50, -0.60, 0.35, -0.48) * TileF32(dt)
+    var archs = world.archetypes()
+    for a in range(Int(world.archetype_count)):
+        var arch = archs[unsafe_offset=a]
+        if arch.residency != RESIDENCY_CPU_HOT or (arch.comp_mask & REQ_MASK) != REQ_MASK or (arch.comp_mask & EXCL_MASK) != 0:
+            continue
+        var use_arr = arch.slab_ptrs_ptr != 0
+        var cnt = Int(arch.slab_count)
+        var cur = arch.head_slab_ptr
+        var s_i = 0
+        while (s_i < cnt) if use_arr else (cur != 0):
+            var s_addr = (
+                Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))[unsafe_offset=s_i]
+                if use_arr
+                else cur
+            )
+            var hdr = slab_header(s_addr)[]
+            if hdr.entity_count > 0 and (hdr.slab_flags & SLAB_FLAG_HAS_SYNCED_ENTS) == 0 and slab_has_col(hdr, COL_YAW):
+                var vy_p = slab_col_f32(s_addr, COL_VEL_Y)
+                var yw_p = slab_col_f32(s_addr, COL_YAW)
+                for tile in range((Int(hdr.entity_count) + TILE_WIDTH - 1) >> 3):
+                    var o = tile * TILE_WIDTH
+                    var sc = sincos_tile(TileF32(sim_time * 2.1 + Float32(tile) * 0.4) + phase_base)
+                    vy_p.unsafe_store(o, sc[0] * TileF32(0.28))
+                    yw_p.unsafe_store(o, yw_p.unsafe_load[width=TILE_WIDTH](o) + yaw_rate)
+            if use_arr:
+                s_i += 1
+            else:
+                cur = hdr.next_slab_ptr
+
+
+def scene_step_simulation(
+    mut world: EcsWorld,
+    dt_seconds: Float32,
+    frame_index: UInt64,
+    dispatch_jobs: Optional[DispatchJobsFn],
+    has_dispatch: Bool,
+    animate_demo: Bool = False,
+) -> UInt32:
+    """Advances simulation epoch, optionally runs demo motion + velocity integration, and propagates waves."""
+    comptime assert not can_run_in_parallel[SYS_INTEGRATE_READ, SYS_INTEGRATE_WRITE, SYS_PROPAGATE_READ, SYS_PROPAGATE_WRITE]()
+    comptime assert can_run_in_parallel[SYS_GPU_FLUSH_READ, SYS_GPU_FLUSH_WRITE, SYS_GPU_FLUSH_READ, SYS_GPU_FLUSH_WRITE]()
+
+    _ = ecs_advance_epoch(world)
+    if frame_index == 0:
+        ecs_mark_all_sim_dirty(world)
+
+    var st = scene_state_get(world)
+    if st.sim_running != 0:
+        var dt = min(max(dt_seconds, Float32(0.001)), Float32(0.05))
+        st.sim_time += dt
+        scene_state_set(world, st)
+        if animate_demo:
+            scene_animate_demo_slabs(world, st.sim_time, dt)
+        world.last_worker_count = system_integrate_velocity_parallel(
+            world.archetypes(),
+            Int(world.archetype_count),
+            world.job_ctx(),
+            world.slab_scratch(),
+            MAX_SLAB_SCRATCH,
+            dt,
+            world.change_epoch,
+            dispatch_jobs,
+            has_dispatch,
+            world.entities_ptr,
+        )
+
+    _ = ecs_propagate_waves(world, False)
+    return scene_gpu_slot_count(world)

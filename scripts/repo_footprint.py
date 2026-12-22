@@ -444,7 +444,7 @@ def render_footprint_svg(tracked: dict[str, Any]) -> str:
         '  <line x1="20" y1="410" x2="900" y2="410" stroke="#1e242e" stroke-width="1"/>',
         '  <text x="24" y="431" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#8b949e">Green/Blue = first-party authored · Amber = vendored / locks / binaries · run --with-submodules for deps/</text>',
         '  <rect x="774" y="418" width="122" height="19" rx="9.5" fill="#38bdf8" fill-opacity="0.11" stroke="#38bdf8" stroke-opacity="0.42" stroke-width="1"/>',
-        '  <text x="835" y="430.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="8.2" font-weight="700" fill="#7dd3fc">TAXONOMY V2</text>',
+        '  <text x="835" y="430.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="8.2" font-weight="700" fill="#7dd3fc">9 CATEGORIES</text>',
         "</svg>",
         "",
     ]

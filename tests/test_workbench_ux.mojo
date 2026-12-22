@@ -17,6 +17,7 @@ from abi.host import (
     VkCaps,
 )
 from ecs.world import ecs_get_telemetry, ecs_set_local_pos
+from scene.scene_state import scene_state_get, scene_state_set
 from test_core import (
     _make_empty_frame,
     _mock_read_file,
@@ -258,9 +259,11 @@ def test_shortcuts_f5_and_focus(mut state: EditorWorldState, mut frame: FrameSta
     ecs_set_local_pos(state.ecs, eid, Float32(7.5), Float32(2.25), Float32(-4.0))
     _ = _send(state, frame, EVENT_KEY, 0)  # sync world transforms
     var tel = ecs_get_telemetry(state.ecs, eid)
-    state.ecs.cam_target_x = Float32(0.0)
-    state.ecs.cam_target_y = Float32(0.0)
-    state.ecs.cam_target_z = Float32(0.0)
+    var st0 = scene_state_get(state.ecs)
+    st0.cam_target_x = Float32(0.0)
+    st0.cam_target_y = Float32(0.0)
+    st0.cam_target_z = Float32(0.0)
+    scene_state_set(state.ecs, st0)
     state.cam_anim_active = 0
 
     _ = _send(state, frame, EVENT_KEY, UInt32(ord("F")))
@@ -270,13 +273,15 @@ def test_shortcuts_f5_and_focus(mut state: EditorWorldState, mut frame: FrameSta
     assert_almost_equal(state.cam_anim_goal_tz, tel.world_z, atol=1e-3)
     for _ in range(40):
         _ = _send(state, frame, EVENT_KEY, 0)
-    assert_almost_equal(state.ecs.cam_target_x, tel.world_x, atol=0.05)
-    assert_almost_equal(state.ecs.cam_target_y, tel.world_y, atol=0.05)
-    assert_almost_equal(state.ecs.cam_target_z, tel.world_z, atol=0.05)
+    var st_after = scene_state_get(state.ecs)
+    assert_almost_equal(st_after.cam_target_x, tel.world_x, atol=0.05)
+    assert_almost_equal(st_after.cam_target_y, tel.world_y, atol=0.05)
+    assert_almost_equal(st_after.cam_target_z, tel.world_z, atol=0.05)
 
     # 3. Zero conflict when a text input owns focus (text_edit.active == True)
     state.cam_anim_active = 0
-    state.ecs.cam_target_x = Float32(-9.0)
+    st_after.cam_target_x = Float32(-9.0)
+    scene_state_set(state.ecs, st_after)
     state.ui_ctx.input.text_edit.active = True
     _ = _send(state, frame, EVENT_KEY, WORKBENCH_KEY_F5)
     assert_equal(state.mode, EDITOR_MODE_EDIT)

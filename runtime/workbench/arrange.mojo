@@ -4,6 +4,7 @@ from abi.host import AllocPagesFn, FreePagesFn
 from ecs.archetype import entity_index
 from ecs.slab import COMP_TRANSFORM
 from ecs.world import ecs_get_telemetry, ecs_propagate_waves, ecs_set_local_pos
+from scene.scene_state import scene_root
 from workbench.hierarchy_move import tree_parent
 from workbench.state import EDITOR_MODE_EDIT, LOG_ERR, EditorWorldState, editor_set_status
 from workbench.tree_selection import selection_count
@@ -36,7 +37,7 @@ def arrangement(state: EditorWorldState, axis: Int) -> Arrangement:
     for i in range(count):
         var eid = ids[unsafe_offset=i]
         var t = ecs_get_telemetry(state.ecs, eid)
-        if t.alive == 0 or eid == state.ecs.root_entity_id or tree_parent(state.ecs, eid) != parent:
+        if t.alive == 0 or eid == scene_root(state.ecs) or tree_parent(state.ecs, eid) != parent:
             return result
         var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
         if (state.ecs.archetypes()[unsafe_offset=Int(rec.archetype_idx)].comp_mask & COMP_TRANSFORM) == 0:

@@ -1,8 +1,7 @@
 {
-  "schema": 2,
   "release": "0.2.0-dev",
   "updated": "2026-12-21",
-  "scale": "0-100 evidence-backed engineering maturity; every verified criterion requires at least one executable anchor (test_file, ci_gate, or pixi_task).",
+  "scale": "0-100 verified maturity; each verified criterion requires an executable check (test_file, ci_gate, or pixi_task).",
   "charts": [
     {
       "id": "engine",
@@ -60,7 +59,7 @@
               "weight": 20,
               "status": "verified",
               "checks": {
-                "file_exists": ["packages/ecs/replay.mojo"],
+                "file_exists": ["modules/sim_runtime/replay.mojo"],
                 "test_file": ["tests/test_replay_deterministic.mojo", "tests/test_replay.mojo"],
                 "pixi_task": ["test-replay"]
               }
@@ -300,7 +299,7 @@
             },
             {
               "id": "hygiene_and_charts",
-              "label": "Hygiene, naming, layers & schema-v2 radar gates",
+              "label": "Hygiene, naming, layers & status radar gates",
               "weight": 25,
               "status": "verified",
               "checks": {

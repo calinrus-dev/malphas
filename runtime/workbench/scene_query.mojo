@@ -5,6 +5,7 @@ from ecs.archetype import entity_index, make_entity_id
 from ecs.slab import COMP_DISABLED, COMP_PREFAB
 from ecs.world import ecs_get_telemetry
 from scene.scene_components import rhi_lookup_scene_comp_ids
+from scene.scene_state import scene_state_get
 from workbench.hierarchy import editor_entity_icon_and_name
 from workbench.hierarchy_move import tree_parent
 from workbench.state import EditorWorldState, VIEW_MODE_2D, VIEW_MODE_3D
@@ -55,10 +56,11 @@ def ai_serialize_scene_json(
     fmt_u64(out_buf, pos, cap, UInt64(entity_index(state.selected_entity_id)))
     fmt_str(out_buf, pos, cap, ",\"alive\":")
     fmt_u64(out_buf, pos, cap, UInt64(state.ecs.alive_entity_count))
+    var cam_st = scene_state_get(state.ecs)
     fmt_str(out_buf, pos, cap, ",\"cam\":[")
-    _number(out_buf, pos, cap, state.ecs.cam_yaw); fmt_str(out_buf, pos, cap, ",")
-    _number(out_buf, pos, cap, state.ecs.cam_pitch); fmt_str(out_buf, pos, cap, ",")
-    _number(out_buf, pos, cap, state.ecs.cam_dist)
+    _number(out_buf, pos, cap, cam_st.cam_yaw); fmt_str(out_buf, pos, cap, ",")
+    _number(out_buf, pos, cap, cam_st.cam_pitch); fmt_str(out_buf, pos, cap, ",")
+    _number(out_buf, pos, cap, cam_st.cam_dist)
     fmt_str(out_buf, pos, cap, "],\"mesh_kinds\":[")
     var first_kind = True
     for i in range(1, 7):

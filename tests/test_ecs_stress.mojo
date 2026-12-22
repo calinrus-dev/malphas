@@ -95,7 +95,7 @@ from ecs.access import (
     assert_disjoint_access,
     ecs_schedule_add_typed,
 )
-from ecs.spatial import (
+from physics.spatial import (
     Aabb32,
     SpatialGrid,
     spatial_init,
@@ -103,6 +103,9 @@ from ecs.spatial import (
     spatial_insert_entity,
     spatial_query_aabb_simd,
 )
+from scene.gpu_slots import scene_gpu_slot_count, scene_gpu_slot_owner, scene_gpu_slots_allocated
+from scene.scene_runtime import scene_step_simulation, scene_world_init
+from scene.scene_state import scene_state_get
 from ecs.world import (
     EcsWorld,
     SNAPSHOT_MAGIC,
@@ -140,7 +143,6 @@ from ecs.world import (
     ecs_get_inherited,
     ecs_get_inherited_blob,
     ecs_world_reset,
-    ecs_step_simulation,
     ecs_add_relation,
     ecs_advance_epoch,
     ecs_cmd_flush,
@@ -241,7 +243,7 @@ def _verify_world_destroyed(world: EcsWorld) raises:
     assert_equal(world.archetypes_ptr, UInt64(0))
     assert_equal(world.aux_ptr, UInt64(0))
     assert_equal(world.wave_slots_ptr, UInt64(0))
-    assert_equal(world.gpu_slot_owners_ptr, UInt64(0))
+    assert_true(not scene_gpu_slots_allocated(world))
     assert_equal(world.wave_plan_ptr, UInt64(0))
     assert_equal(world.relations.edges_ptr, UInt64(0))
     assert_equal(world.cmds_ptr, UInt64(0))
@@ -257,7 +259,7 @@ def test_stress_100k_lifecycle_aba_and_bounded_slabs() raises:
     comptime MASK = COMP_TRANSFORM | COMP_VELOCITY
 
     var ecs = EcsWorld.empty()
-    assert_equal(ecs_world_init(ecs, _stress_alloc, 0, 131072, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(ecs, _stress_alloc, 131072, _stress_free), Int32(0))
 
     var pos_buf = List[Float32](capacity=N * 3)
     var vel_buf = List[Float32](capacity=N * 3)
@@ -382,7 +384,7 @@ def test_incremental_reparent_updates_render_packets() raises:
     from renderer.planner import DirtyXformPacket, rhi_pack_dirty_xform_packets
 
     var w = EcsWorld.empty()
-    assert_equal(ecs_world_init(w, _stress_alloc, 0, 1024, _stress_free), Int32(0))
+    assert_equal(scene_world_init(w, _stress_alloc, 0, 1024, _stress_free), Int32(0))
     # Separate slabs keep one dirty tile from masking a missed descendant update.
     var mask = COMP_HIERARCHY | COMP_TRANSFORM | COMP_WORLD | COMP_RENDER
     var a = ecs_spawn_archetype(w, _stress_alloc, _stress_free, mask | COMP_DATA, 0, INVALID_ENTITY, 10, 0, 0)
@@ -398,7 +400,7 @@ def test_incremental_reparent_updates_render_packets() raises:
     for frame in range(1, 3):
         assert_equal(rhi_pack_dirty_xform_packets(w.archetypes(), count, ring, 4, 4), UInt32(0))
         assert_true(ecs_reparent(w, _stress_alloc, _stress_free, child, b if frame == 1 else a))
-        _ = ecs_step_simulation(w, 0.016, UInt64(frame), None, False)
+        _ = scene_step_simulation(w, 0.016, UInt64(frame), None, False)
         var x = Float32(101 if frame == 1 else 11)
         assert_equal(ecs_get_telemetry(w, child).world_x, x)
         assert_equal(ecs_get_telemetry(w, leaf).world_x, x + 2)
@@ -415,7 +417,7 @@ def test_incremental_reparent_updates_render_packets() raises:
 
 def test_hierarchy_depth_limit() raises:
     var w = EcsWorld.empty()
-    assert_equal(ecs_world_init(w, _stress_alloc, 0, 1024, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(w, _stress_alloc, 1024, _stress_free), Int32(0))
     var mask = COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY
     var chain = List[UInt64](capacity=32)
     var parent = INVALID_ENTITY
@@ -464,7 +466,7 @@ def test_stress_deep_hierarchy_24_levels_reparent_cycles_and_recursive_despawn()
     comptime H_MASK = COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY
 
     var ecs = EcsWorld.empty()
-    assert_equal(ecs_world_init(ecs, _stress_alloc, 0, 16384, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(ecs, _stress_alloc, 16384, _stress_free), Int32(0))
 
     var nodes = List[UInt64](capacity=12000)
     var parent_idx = List[Int](capacity=12000)
@@ -630,7 +632,7 @@ def test_stress_relations_50k_edges_and_diamond_dag_cascades() raises:
     comptime N_ENT = 10000
     var ecs = EcsWorld.empty()
     # Initial edge_cap = 12000 * 4 = 48000, so 50,000+ edges forces dynamic RelationStore growth!
-    assert_equal(ecs_world_init(ecs, _stress_alloc, 0, 12000, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(ecs, _stress_alloc, 12000, _stress_free), Int32(0))
 
     var rel_excl = ecs_register_relation(ecs, _stress_alloc, _stress_free, 0xE001, REL_FLAG_EXCLUSIVE | REL_FLAG_ON_DELETE_REMOVE)
     var rel_rem = ecs_register_relation(ecs, _stress_alloc, _stress_free, 0xE002, REL_FLAG_ON_DELETE_REMOVE)
@@ -762,7 +764,7 @@ def _hook_sparse_dtor(w: UInt64, ctx: UInt64, eid: UInt64, cid: UInt32) abi("C")
 
 def test_stress_dynamic_blobs_sparse_pool_and_lifecycle_hooks() raises:
     var ecs = EcsWorld.empty()
-    assert_equal(ecs_world_init(ecs, _stress_alloc, 0, 16384, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(ecs, _stress_alloc, 16384, _stress_free), Int32(0))
 
     var hc = HookCounts(0, 0, 0, 0, 0, 0)
     var hc_addr = UInt64(Int(Pointer(to=hc)))
@@ -916,7 +918,7 @@ def test_stress_multi_consumer_change_detection_and_fragmented_queries() raises:
     comptime TOTAL = N_ARCH * PER_ARCH  # 11,000 entities across 220 distinct archetypes
 
     var ecs = EcsWorld.empty()
-    assert_equal(ecs_world_init(ecs, _stress_alloc, 0, 16384, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(ecs, _stress_alloc, 16384, _stress_free), Int32(0))
 
     var eids = List[UInt64](capacity=TOTAL)
     for a in range(N_ARCH):
@@ -998,7 +1000,7 @@ def test_stress_multi_consumer_change_detection_and_fragmented_queries() raises:
 def test_fuzz_binary_snapshot_corruption_and_10k_schema_migration() raises:
     comptime N_SRC = 10500
     var src = EcsWorld.empty()
-    assert_equal(ecs_world_init(src, _stress_alloc, 0, 16384, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(src, _stress_alloc, 16384, _stress_free), Int32(0))
 
     # Populate 10,500 entities across 5 archetypes
     var src_sum_pos: Float64 = 0.0
@@ -1024,7 +1026,7 @@ def test_fuzz_binary_snapshot_corruption_and_10k_schema_migration() raises:
 
     # Reusable clean target world for corruption rejection checks (must stay 0 alive on every bad input!)
     var dst = EcsWorld.empty()
-    assert_equal(ecs_world_init(dst, _stress_alloc, 0, 16384, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(dst, _stress_alloc, 16384, _stress_free), Int32(0))
 
     # A. Null pointer & truncated headers
     assert_true(ecs_world_snapshot_load(dst, _stress_alloc, _stress_free, 0, 128) < 0)
@@ -1324,7 +1326,7 @@ def _dag_sys7_w4_post(w_addr: UInt64, c_addr: UInt64, wid: UInt32, ep: UInt32) a
 
 def test_stress_parallel_schedule_dag_and_worker_deferred_commands() raises:
     var ecs = EcsWorld.empty()
-    assert_equal(ecs_world_init(ecs, _stress_alloc, 0, 16384, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(ecs, _stress_alloc, 16384, _stress_free), Int32(0))
     assert_true(ecs_ensure_cmd_buffers(ecs, _stress_alloc))
 
     # Spawn 500 initial target entities
@@ -1444,7 +1446,7 @@ def test_stress_parallel_schedule_dag_and_worker_deferred_commands() raises:
 def test_audit_regressions_gpu_slots_reparent_cycles_snapshot_atomicity() raises:
     # A. Blocker #1: COMP_RENDER add/remove GPU slot lifecycle + zero blob corruption on despawn
     var ecs = EcsWorld.empty()
-    assert_equal(ecs_world_init(ecs, _stress_alloc, 0, 2048, _stress_free), Int32(0))
+    assert_equal(scene_world_init(ecs, _stress_alloc, 0, 2048, _stress_free), Int32(0))
     var cid_blob = ecs_register_component(ecs, _stress_alloc, 0xAA01, 16, 8, STORAGE_TABLE_BLOB, 0, 0, 0, 0, 0, _stress_free)
     var b_hi = UInt64(1) << UInt64(cid_blob - 64)
     var ent_a = ecs_spawn_archetype(ecs, _stress_alloc, _stress_free, COMP_TRANSFORM | COMP_RENDER, 0, INVALID_ENTITY, 1.0, 2.0, 3.0)
@@ -1452,7 +1454,7 @@ def test_audit_regressions_gpu_slots_reparent_cycles_snapshot_atomicity() raises
     var sentinel = [UInt64(0xDEADBEEF12345678), UInt64(0xCAFEBABE87654321)]
     assert_true(ecs_set_dynamic_blob(ecs, _stress_alloc, _stress_free, ent_b, cid_blob, UInt64(Int(sentinel.unsafe_ptr())), 16))
     _ = sentinel[0]
-    assert_equal(ecs.active_gpu_count, UInt32(2))
+    assert_equal(scene_gpu_slot_count(ecs), UInt32(2))
 
     # Even a well-formed exact snapshot must not replace a live world if two
     # entities claim one GPU slot or a slot falls outside the dense owner table.
@@ -1467,26 +1469,26 @@ def test_audit_regressions_gpu_slots_reparent_cycles_snapshot_atomicity() raises
         assert_true(n > 0)
         var rc = ecs_world_snapshot_load(ecs, _stress_alloc, _stress_free, UInt64(Int(scratch)), n, replace_existing=True)
         assert_equal(rc, Int32(-5))
-        assert_equal(ecs.active_gpu_count, UInt32(2))
-        assert_equal(ecs.gpu_slot_owners()[unsafe_offset=1], ent_b)
+        assert_equal(scene_gpu_slot_count(ecs), UInt32(2))
+        assert_equal(scene_gpu_slot_owner(ecs, 1), ent_b)
         assert_equal(ecs.entities()[unsafe_offset=Int(entity_index(ent_b))].slab_ptr, slot_rec.slab_ptr)
     _stress_free(scratch, 4096)
 
     # Removing COMP_RENDER from ent_b must release its GPU slot immediately
     assert_true(ecs_transition_component(ecs, _stress_alloc, _stress_free, ent_b, COMP_RENDER, 1))
-    assert_equal(ecs.active_gpu_count, UInt32(1))
+    assert_equal(scene_gpu_slot_count(ecs), UInt32(1))
     # Despawning ent_a must NOT touch ent_b's slab/blob
     assert_true(ecs_despawn(ecs, ent_a))
-    assert_equal(ecs.active_gpu_count, UInt32(0))
+    assert_equal(scene_gpu_slot_count(ecs), UInt32(0))
     var b_ptr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(ecs_get_dynamic_blob(ecs, ent_b, cid_blob)))
     assert_equal(b_ptr[unsafe_offset=0], UInt64(0xDEADBEEF12345678))
     assert_equal(b_ptr[unsafe_offset=1], UInt64(0xCAFEBABE87654321))
     # Re-adding COMP_RENDER allocates a fresh GPU slot cleanly and despawn frees it
     assert_true(ecs_transition_component(ecs, _stress_alloc, _stress_free, ent_b, COMP_RENDER, 0))
-    assert_equal(ecs.active_gpu_count, UInt32(1))
-    assert_equal(ecs.gpu_slot_owners()[unsafe_offset=0], ent_b)
+    assert_equal(scene_gpu_slot_count(ecs), UInt32(1))
+    assert_equal(scene_gpu_slot_owner(ecs, 0), ent_b)
     assert_true(ecs_despawn(ecs, ent_b))
-    assert_equal(ecs.active_gpu_count, UInt32(0))
+    assert_equal(scene_gpu_slot_count(ecs), UInt32(0))
 
     # B. Blocker #2: ecs_reparent rejects non-hierarchy child and non-COMP_WORLD parent
     var no_hier = ecs_spawn_archetype(ecs, _stress_alloc, _stress_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 0.0, 0.0, 0.0)
@@ -1526,7 +1528,7 @@ def test_audit_regressions_gpu_slots_reparent_cycles_snapshot_atomicity() raises
 
     # E. Blocker #3: Snapshot Pass-1 max_entities - 1 atomicity & archetype budget atomicity
     var s_full = EcsWorld.empty()
-    assert_equal(ecs_world_init(s_full, _stress_alloc, 0, 1024, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(s_full, _stress_alloc, 1024, _stress_free), Int32(0))
     for i in range(1023):
         assert_true(ecs_spawn_archetype(s_full, _stress_alloc, _stress_free, COMP_TRANSFORM, 0, INVALID_ENTITY, Float32(i), 0.0, 0.0) != INVALID_ENTITY)
     var snap_buf = _stress_alloc(65536, 64).value()
@@ -1536,20 +1538,20 @@ def test_audit_regressions_gpu_slots_reparent_cycles_snapshot_atomicity() raises
 
     # 1 alive + 1023 incoming == 1024 > 1023 (slot 0 reserved): MUST fail atomically with alive_entity_count == 1!
     var d_off1 = EcsWorld.empty()
-    assert_equal(ecs_world_init(d_off1, _stress_alloc, 0, 1024, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(d_off1, _stress_alloc, 1024, _stress_free), Int32(0))
     _ = ecs_spawn_archetype(d_off1, _stress_alloc, _stress_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 99.0, 0.0, 0.0)
     assert_true(ecs_world_snapshot_load(d_off1, _stress_alloc, _stress_free, snap_addr, snap_len) < 0)
     assert_equal(d_off1.alive_entity_count, UInt32(1))
 
     # 0 alive + 1023 incoming == 1023: MUST succeed cleanly!
     var d_exact = EcsWorld.empty()
-    assert_equal(ecs_world_init(d_exact, _stress_alloc, 0, 1024, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(d_exact, _stress_alloc, 1024, _stress_free), Int32(0))
     assert_equal(ecs_world_snapshot_load(d_exact, _stress_alloc, _stress_free, snap_addr, snap_len), Int32(1023))
     assert_equal(d_exact.alive_entity_count, UInt32(1023))
 
     # F. Warning #2 + Archetype budget: odd-column/odd-entity snapshot roundtrip (4B-aligned UInt64 headers)
     var odd_src = EcsWorld.empty()
-    assert_equal(ecs_world_init(odd_src, _stress_alloc, 0, 2048, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(odd_src, _stress_alloc, 2048, _stress_free), Int32(0))
     # Arch 0: 1 entity * 3 cols = 12 bytes (next header at offset 76 = 4 mod 8!)
     _ = ecs_spawn_archetype(odd_src, _stress_alloc, _stress_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 11.25, 22.5, 33.75)
     # Arch 1: 3 entities * 1 col = 12 bytes (next header at offset 120)
@@ -1561,13 +1563,13 @@ def test_audit_regressions_gpu_slots_reparent_cycles_snapshot_atomicity() raises
     assert_true(odd_len > 128)
 
     var odd_dst = EcsWorld.empty()
-    assert_equal(ecs_world_init(odd_dst, _stress_alloc, 0, 2048, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(odd_dst, _stress_alloc, 2048, _stress_free), Int32(0))
     assert_equal(ecs_world_snapshot_load(odd_dst, _stress_alloc, _stress_free, snap_addr, odd_len), Int32(5))
     assert_almost_equal(_sum_pos_f64(odd_dst, COMP_TRANSFORM), _sum_pos_f64(odd_src, COMP_TRANSFORM), atol=1e-4)
 
     # Archetype budget atomicity: 1022 existing archetypes + 3 new snapshot archetypes > 1024 -> atomic reject!
     var d_arch = EcsWorld.empty()
-    assert_equal(ecs_world_init(d_arch, _stress_alloc, 0, 2048, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(d_arch, _stress_alloc, 2048, _stress_free), Int32(0))
     for a in range(MAX_ARCHETYPES - 2):
         var mask = COMP_VELOCITY
         for bit in range(10):
@@ -1674,7 +1676,7 @@ def test_planar_ecs_schema_reflection_cold_and_typed_api() raises:
 
     # C. Typed registration (auto STORAGE_TABLE_PLANAR_SOA), FieldDesc introspection, lazy Cold sibling, PlanarView[T]
     var ecs = EcsWorld.empty()
-    assert_equal(ecs_world_init(ecs, _stress_alloc, 0, 2048, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(ecs, _stress_alloc, 2048, _stress_free), Int32(0))
 
     var cid_kin = ecs_register_typed[StressKinematics](ecs, _stress_alloc, _stress_free)
     var cid_inv = ecs_register_cold[StressInventoryCold](ecs, _stress_alloc, _stress_free)
@@ -1776,7 +1778,7 @@ def test_planar_ecs_schema_reflection_cold_and_typed_api() raises:
 def test_planar_ecs_50k_complex_24_comp_hot_cold_zero_leaks_and_over_4096_chunks() raises:
     comptime N = 50000
     var ecs = EcsWorld.empty()
-    assert_equal(ecs_world_init(ecs, _stress_alloc, 0, 65536, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(ecs, _stress_alloc, 65536, _stress_free), Int32(0))
 
     # Register 24 components: 2 planar core (Transform+Vel) + 12 hot blobs (480 B) + 10 cold blobs (560 B) = ~1064 B/ent!
     # Also register 120 dummy components to push active component IDs into w2/w3 (>128, CompMask256)!
@@ -1845,7 +1847,7 @@ def test_planar_ecs_50k_complex_24_comp_hot_cold_zero_leaks_and_over_4096_chunks
 
     # Verify O(1) uniform_epoch + 4-channel dirty masks + parallel integrate across all 98 direct-PAL chunks!
     var ep1 = ecs_advance_epoch(ecs)
-    var job_ctx = IntegrateJobCtx(0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    var job_ctx = IntegrateJobCtx(0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
     var job_ctx_p = Pointer[IntegrateJobCtx, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=job_ctx)))
     var scratch = List[UInt64](capacity=16)
     for _ in range(16):
@@ -1855,7 +1857,7 @@ def test_planar_ecs_50k_complex_24_comp_hot_cold_zero_leaks_and_over_4096_chunks
     _ = system_integrate_velocity_parallel(
         ecs.archetypes(), Int(ecs.archetype_count),
         job_ctx_p, scratch_p, 16,
-        Float32(0.5), 0.0, 1, ep1, disp, True,
+        Float32(0.5), ep1, disp, True, ecs.entities_ptr,
     )
     # 50,000 entities: local_x went 1.0 -> 2.0 across ALL 98 chunks despite max_scratch=16!
     assert_almost_equal(_sum_pos_f64(ecs, COMP_TRANSFORM), Float64(N) * 2.0, atol=1e-1)
@@ -1899,7 +1901,7 @@ def test_planar_ecs_50k_complex_24_comp_hot_cold_zero_leaks_and_over_4096_chunks
     # Multi-archetype batched flush AND single-archetype > 4096 chunks zero-truncation proof!
     var expected_multi: Float64 = 0.0
     var w_multi = EcsWorld.empty()
-    assert_equal(ecs_world_init(w_multi, _stress_alloc, 0, 65536, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(w_multi, _stress_alloc, 65536, _stress_free), Int32(0))
     var pb = List[Float32](capacity=6000 * 3)
     var vb = List[Float32](capacity=6000 * 3)
     var ob = List[UInt64](capacity=6000)
@@ -1920,7 +1922,7 @@ def test_planar_ecs_50k_complex_24_comp_hot_cold_zero_leaks_and_over_4096_chunks
     _ = system_integrate_velocity_parallel(
         w_multi.archetypes(), Int(w_multi.archetype_count),
         job_ctx_p, scratch_p, 16,
-        Float32(0.5), 0.0, 1, ecs_advance_epoch(w_multi), disp, True,
+        Float32(0.5), ecs_advance_epoch(w_multi), disp, True, w_multi.entities_ptr,
     )
     assert_almost_equal(_sum_pos_f64(w_multi, COMP_TRANSFORM | COMP_VELOCITY), expected_multi, atol=1e-1)
     ecs_world_destroy(w_multi, _stress_free)
@@ -1928,7 +1930,7 @@ def test_planar_ecs_50k_complex_24_comp_hot_cold_zero_leaks_and_over_4096_chunks
     # Real > 4096 slabs test (4,120+ slabs across 1 archetype -> zero silent truncation at MAX_SLAB_SCRATCH = 4096!)
     # 14-col planar archetype (COMP_TRANSFORM|VELOCITY|WORLD|RENDER|DATA) fits 224 ents/16 KiB slab -> 925,000 ents = 4,130 slabs!
     var w_big = EcsWorld.empty()
-    assert_equal(ecs_world_init(w_big, _stress_alloc, 0, 950000, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(w_big, _stress_alloc, 950000, _stress_free), Int32(0))
     var big_mask = CompMask256.zero()
     big_mask.w0 = COMP_TRANSFORM | COMP_VELOCITY | COMP_WORLD | COMP_RENDER | COMP_DATA
     comptime N_BIG = 925000
@@ -1944,7 +1946,7 @@ def test_planar_ecs_50k_complex_24_comp_hot_cold_zero_leaks_and_over_4096_chunks
     _ = system_integrate_velocity_parallel(
         w_big.archetypes(), Int(w_big.archetype_count),
         job_ctx_p, scratch_p, 16,
-        Float32(1.0), 0.0, 1, ecs_advance_epoch(w_big), disp, True,
+        Float32(1.0), ecs_advance_epoch(w_big), disp, True, w_big.entities_ptr,
     )
     # Verify slab #4129 (> 4096!) was genuinely integrated (would have been 0.0 under old MAX_SLAB_SCRATCH truncation!)
     var tail_x = slab_col_f32(big_s_arr[unsafe_offset=Int(big_arch.slab_count) - 1], COL_LOCAL_X)[unsafe_offset=0]
@@ -1960,7 +1962,7 @@ def test_planar_ecs_50k_complex_24_comp_hot_cold_zero_leaks_and_over_4096_chunks
 def test_planar_ecs_hierarchy_depth_clean_self_healing() raises:
     comptime HMASK = COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY
     var ecs = EcsWorld.empty()
-    assert_equal(ecs_world_init(ecs, _stress_alloc, 0, 2048, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(ecs, _stress_alloc, 2048, _stress_free), Int32(0))
 
     var root_a = ecs_spawn_archetype(ecs, _stress_alloc, _stress_free, HMASK, 0, INVALID_ENTITY, 10.0, 20.0, 30.0)
     var root_b = ecs_spawn_archetype(ecs, _stress_alloc, _stress_free, HMASK, 0, INVALID_ENTITY, -5.0, 2.0, 4.0)
@@ -2027,7 +2029,7 @@ def test_planar_ecs_hierarchy_depth_clean_self_healing() raises:
 # =========================================================================
 def test_planar_ecs_snapshot_full_world_and_corruption() raises:
     var src = EcsWorld.empty()
-    assert_equal(ecs_world_init(src, _stress_alloc, 0, 4096, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(src, _stress_alloc, 4096, _stress_free), Int32(0))
 
     # Push component IDs across w1 and w2 (>128) to test full 256-bit snapshot masks!
     for d in range(66):
@@ -2080,7 +2082,7 @@ def test_planar_ecs_snapshot_full_world_and_corruption() raises:
 
     # Corruption atomicity check on tail sections (sparse/relations truncated or bad flags)
     var dst_bad = EcsWorld.empty()
-    assert_equal(ecs_world_init(dst_bad, _stress_alloc, 0, 4096, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(dst_bad, _stress_alloc, 4096, _stress_free), Int32(0))
     assert_true(ecs_world_snapshot_load(dst_bad, _stress_alloc, _stress_free, buf_addr, slen - 12) < 0)
     assert_equal(dst_bad.alive_entity_count, UInt32(0))
     Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(buf_addr + 24))[] = UInt32(0x80)
@@ -2091,7 +2093,7 @@ def test_planar_ecs_snapshot_full_world_and_corruption() raises:
 
     # Full atomic restore into completely fresh world (with zero pre-registered dynamic components!)
     var dst = EcsWorld.empty()
-    assert_equal(ecs_world_init(dst, _stress_alloc, 0, 4096, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(dst, _stress_alloc, 4096, _stress_free), Int32(0))
     var loaded = ecs_world_snapshot_load(dst, _stress_alloc, _stress_free, buf_addr, slen)
     assert_equal(loaded, Int32(N_ENT))
     assert_equal(dst.alive_entity_count, UInt32(N_ENT))
@@ -2229,7 +2231,7 @@ def _pthread_parallel_dispatch_16(
 
 def test_planar_ecs_16_worker_deferred_commands_full_opcodes() raises:
     var ecs = EcsWorld.empty()
-    assert_equal(ecs_world_init(ecs, _stress_alloc, 0, 1024, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(ecs, _stress_alloc, 1024, _stress_free), Int32(0))
     assert_true(ecs_ensure_cmd_buffers(ecs, _stress_alloc))
 
     var cid_hot = ecs_register_component(ecs, _stress_alloc, 0x9101, 8, 8, STORAGE_TABLE_BLOB, 0, 0, 0, 0, 0, _stress_free)
@@ -2365,7 +2367,7 @@ def test_planar_ecs_snapshot_command_typed_regressions() raises:
     _snap_w32(b1, 132, 1)  # ep=1
 
     var w_b1 = EcsWorld.empty()
-    assert_equal(ecs_world_init(w_b1, _stress_alloc, 0, 1024, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(w_b1, _stress_alloc, 1024, _stress_free), Int32(0))
     assert_true(ecs_world_snapshot_load(w_b1, _stress_alloc, _stress_free, b1, 144) < 0)
     assert_equal(w_b1.alive_entity_count, UInt32(0))
     assert_equal(w_b1.sparse_pool_count, UInt32(0))
@@ -2415,7 +2417,7 @@ def test_planar_ecs_snapshot_command_typed_regressions() raises:
     off2 += 12  # 12B trailing zero counts
 
     var w_b2 = EcsWorld.empty()
-    assert_equal(ecs_world_init(w_b2, _stress_alloc, 0, 1024, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(w_b2, _stress_alloc, 1024, _stress_free), Int32(0))
     assert_true(ecs_world_snapshot_load(w_b2, _stress_alloc, _stress_free, b2, UInt64(off2)) < 0)
     assert_equal(w_b2.alive_entity_count, UInt32(0))
     assert_equal(w_b2.archetype_count, UInt32(0))
@@ -2427,7 +2429,7 @@ def test_planar_ecs_snapshot_command_typed_regressions() raises:
     # Blocker #3: CMD_SET_SPARSE / CMD_SET_BLOB payload bounds & zero-fill on null data_addr
     # ---------------------------------------------------------------------
     var w_b3 = EcsWorld.empty()
-    assert_equal(ecs_world_init(w_b3, _stress_alloc, 0, 1024, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(w_b3, _stress_alloc, 1024, _stress_free), Int32(0))
     assert_true(ecs_ensure_cmd_buffers(w_b3, _stress_alloc))
     var cid_sp64 = ecs_register_component(w_b3, _stress_alloc, 0x7701, 64, 8, STORAGE_SPARSE_SET, 0, 0, 0, 0, 0, _stress_free)
     var cid_bl16 = ecs_register_component(w_b3, _stress_alloc, 0x7702, 16, 8, STORAGE_TABLE_BLOB, 0, 0, 0, 0, 0, _stress_free)
@@ -2463,7 +2465,7 @@ def test_planar_ecs_snapshot_command_typed_regressions() raises:
     # Blocker #4: ecs_set_typed/get_typed size check + <4B sparse binary snapshot roundtrip
     # ---------------------------------------------------------------------
     var w_b4 = EcsWorld.empty()
-    assert_equal(ecs_world_init(w_b4, _stress_alloc, 0, 1024, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(w_b4, _stress_alloc, 1024, _stress_free), Int32(0))
     var cid_f32 = ecs_register_typed[Float32](w_b4, _stress_alloc, _stress_free)
     var cid_u8_sp = ecs_register_typed[UInt8](w_b4, _stress_alloc, _stress_free, STORAGE_SPARSE_SET)
     var cid_u16_sp = ecs_register_typed[UInt16](w_b4, _stress_alloc, _stress_free, STORAGE_SPARSE_SET)
@@ -2492,7 +2494,7 @@ def test_planar_ecs_snapshot_command_typed_regressions() raises:
     var b4_len = ecs_world_snapshot_save(w_b4, UInt64(Int(b4_snap)), 65536)
     assert_true(b4_len > 64)
     var w_b4_pre = EcsWorld.empty()
-    assert_equal(ecs_world_init(w_b4_pre, _stress_alloc, 0, 1024, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(w_b4_pre, _stress_alloc, 1024, _stress_free), Int32(0))
     _ = ecs_register_typed[Float32](w_b4_pre, _stress_alloc, _stress_free)
     var cid_u8_pre = ecs_register_typed[UInt8](w_b4_pre, _stress_alloc, _stress_free, STORAGE_SPARSE_SET)
     var cid_u16_pre = ecs_register_typed[UInt16](w_b4_pre, _stress_alloc, _stress_free, STORAGE_SPARSE_SET)
@@ -2516,27 +2518,27 @@ def test_planar_ecs_snapshot_command_typed_regressions() raises:
     # Blocker #5: ecs_spawn_batch_dynamic_256 with COMP_RENDER allocates valid GPU slots
     # ---------------------------------------------------------------------
     var w_b5 = EcsWorld.empty()
-    assert_equal(ecs_world_init(w_b5, _stress_alloc, 0, 1024, _stress_free), Int32(0))
+    assert_equal(scene_world_init(w_b5, _stress_alloc, 0, 1024, _stress_free), Int32(0))
     var e_real = ecs_spawn_archetype(w_b5, _stress_alloc, _stress_free, COMP_TRANSFORM | COMP_RENDER, 0, INVALID_ENTITY, 0.0, 0.0, 0.0)
-    assert_equal(w_b5.active_gpu_count, UInt32(1))
-    assert_equal(w_b5.gpu_slot_owners()[unsafe_offset=0], e_real)
+    assert_equal(scene_gpu_slot_count(w_b5), UInt32(1))
+    assert_equal(scene_gpu_slot_owner(w_b5, 0), e_real)
     var b5_eids = List[UInt64](capacity=8)
     for _ in range(8):
         b5_eids.append(0)
     var m_ren = CompMask256.zero()
     m_ren.w0 = COMP_TRANSFORM | COMP_RENDER
     assert_equal(ecs_spawn_batch_dynamic_256(w_b5, _stress_alloc, _stress_free, 8, m_ren, UInt64(Int(b5_eids.unsafe_ptr()))), 8)
-    assert_equal(w_b5.active_gpu_count, UInt32(9))
+    assert_equal(scene_gpu_slot_count(w_b5), UInt32(9))
     var rec_b0 = w_b5.entities()[unsafe_offset=Int(entity_index(b5_eids[0]))]
     assert_almost_equal(slab_col_f32(rec_b0.slab_ptr, COL_SCALE_X)[unsafe_offset=Int(rec_b0.row_in_slab)], Float32(1.0), atol=1e-5)
     assert_true(slab_col_u32(rec_b0.slab_ptr, COL_GPU_SLOT)[unsafe_offset=Int(rec_b0.row_in_slab)] != UInt32(0))
     assert_true(ecs_despawn(w_b5, b5_eids[0]))
-    assert_equal(w_b5.active_gpu_count, UInt32(8))
-    assert_equal(w_b5.gpu_slot_owners()[unsafe_offset=0], e_real)
+    assert_equal(scene_gpu_slot_count(w_b5), UInt32(8))
+    assert_equal(scene_gpu_slot_owner(w_b5, 0), e_real)
     for k in range(1, 8):
         assert_true(ecs_despawn(w_b5, b5_eids[k]))
     assert_true(ecs_despawn(w_b5, e_real))
-    assert_equal(w_b5.active_gpu_count, UInt32(0))
+    assert_equal(scene_gpu_slot_count(w_b5), UInt32(0))
     ecs_world_destroy(w_b5, _stress_free)
 
     # ---------------------------------------------------------------------
@@ -2544,7 +2546,7 @@ def test_planar_ecs_snapshot_command_typed_regressions() raises:
     # ---------------------------------------------------------------------
     comptime HMASK = COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY
     var w_hsrc = EcsWorld.empty()
-    assert_equal(ecs_world_init(w_hsrc, _stress_alloc, 0, 1024, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(w_hsrc, _stress_alloc, 1024, _stress_free), Int32(0))
     for _ in range(25):
         _ = ecs_advance_epoch(w_hsrc)
     var hr = ecs_spawn_archetype(w_hsrc, _stress_alloc, _stress_free, HMASK, 0, INVALID_ENTITY, 10.0, 20.0, 30.0)
@@ -2556,7 +2558,7 @@ def test_planar_ecs_snapshot_command_typed_regressions() raises:
     assert_true(h_len > 64)
 
     var w_hdst = EcsWorld.empty()
-    assert_equal(ecs_world_init(w_hdst, _stress_alloc, 0, 1024, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(w_hdst, _stress_alloc, 1024, _stress_free), Int32(0))
     assert_equal(ecs_world_snapshot_load(w_hdst, _stress_alloc, _stress_free, UInt64(Int(h_snap)), h_len), Int32(3))
     assert_true(w_hdst.change_epoch >= w_hsrc.change_epoch)
     assert_equal(w_hdst.depth_counts()[unsafe_offset=0], UInt32(1))
@@ -2578,7 +2580,7 @@ def test_planar_ecs_snapshot_command_typed_regressions() raises:
     # Warning #2: query_dynamic_blobs_update on untouched cold chunks
     # ---------------------------------------------------------------------
     var w_q = EcsWorld.empty()
-    assert_equal(ecs_world_init(w_q, _stress_alloc, 0, 1024, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(w_q, _stress_alloc, 1024, _stress_free), Int32(0))
     var q_hot = ecs_register_typed[Float32](w_q, _stress_alloc, _stress_free)
     var q_cold = ecs_register_cold[Float32](w_q, _stress_alloc, _stress_free)
     var qm = CompMask256.zero()
@@ -2611,7 +2613,7 @@ def test_planar_ecs_snapshot_command_typed_regressions() raises:
     # Warning #3: _ecs_transition_comp_id_slow OOM preserves GPU slot cleanly
     # ---------------------------------------------------------------------
     var w_oom = EcsWorld.empty()
-    assert_equal(ecs_world_init(w_oom, _stress_alloc, 0, 1024, _stress_free), Int32(0))
+    assert_equal(scene_world_init(w_oom, _stress_alloc, 0, 1024, _stress_free), Int32(0))
     # 4096B cold component -> 8 ents * 4096B = 32 KiB > 16 KiB -> forces direct PAL alloc_fn in _ensure_cold_slab!
     var o_cold = ecs_register_component(w_oom, _stress_alloc, 0x7901, 4096, 8, STORAGE_TABLE_COLD, 0, 0, 0, 0, 0, _stress_free)
     var m_dst = CompMask256.zero()
@@ -2625,19 +2627,19 @@ def test_planar_ecs_snapshot_command_typed_regressions() raises:
     var o_val: UInt64 = 0xCAFE
     assert_true(ecs_set_cold_blob(w_oom, _stress_alloc, _stress_free, e_oom, o_cold, UInt64(Int(Pointer(to=o_val))), 8))
     _ = o_val
-    assert_equal(w_oom.active_gpu_count, UInt32(1))
-    assert_equal(w_oom.gpu_slot_owners()[unsafe_offset=0], e_oom)
+    assert_equal(scene_gpu_slot_count(w_oom), UInt32(1))
+    assert_equal(scene_gpu_slot_owner(w_oom, 0), e_oom)
     # Transition removing COMP_RENDER fails inside _ensure_cold_slab under _fail_alloc -> GPU slot MUST stay intact!
     assert_true(not ecs_transition_component(w_oom, _fail_alloc, _stress_free, e_oom, COMP_RENDER, 1))
-    assert_equal(w_oom.active_gpu_count, UInt32(1))
-    assert_equal(w_oom.gpu_slot_owners()[unsafe_offset=0], e_oom)
+    assert_equal(scene_gpu_slot_count(w_oom), UInt32(1))
+    assert_equal(scene_gpu_slot_owner(w_oom, 0), e_oom)
     ecs_world_destroy(w_oom, _stress_free)
 
     # ---------------------------------------------------------------------
     # Warning #5: binary snapshot bulk load hook parity for cid >= 64 on_add_fn
     # ---------------------------------------------------------------------
     var w_hk_src = EcsWorld.empty()
-    assert_equal(ecs_world_init(w_hk_src, _stress_alloc, 0, 1024, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(w_hk_src, _stress_alloc, 1024, _stress_free), Int32(0))
     var cid_hk = ecs_register_component(w_hk_src, _stress_alloc, 0x8801, 8, 8, STORAGE_TABLE_BLOB, 0, 0, 0, 0, 0, _stress_free)
     var mh = CompMask256.zero()
     mh.w0 = COMP_TRANSFORM
@@ -2648,7 +2650,7 @@ def test_planar_ecs_snapshot_command_typed_regressions() raises:
     assert_true(hk_len > 64)
 
     var w_hk_dst = EcsWorld.empty()
-    assert_equal(ecs_world_init(w_hk_dst, _stress_alloc, 0, 1024, _stress_free), Int32(0))
+    assert_equal(ecs_world_init(w_hk_dst, _stress_alloc, 1024, _stress_free), Int32(0))
     var on_add_hits: UInt32 = 0
     var hk_fn: def(UInt64, UInt64, UInt64, UInt32) thin abi("C") -> None = _hi_on_add_hook
     var hk_addr = Pointer(to=hk_fn).unsafe_bitcast[UInt64]()[]
@@ -2689,8 +2691,8 @@ def _p1c_dag_c(w_addr: UInt64, c_addr: UInt64, wid: UInt32, ep: UInt32) abi("C")
 def test_planar_ecs_soa_access_prefabs_reset_residency_spatial() raises:
     # A. 1,024-entity STORAGE_TABLE_PLANAR_SOA multi-slab SIMD + 50% swap-remove + transition + binary snapshot
     var w = EcsWorld.empty()
-    assert_almost_equal(w.cam_target_y, Float32(0.72), atol=1e-6)
-    assert_equal(ecs_world_init(w, _stress_alloc, 0, 4096, _stress_free), Int32(0))
+    assert_equal(scene_world_init(w, _stress_alloc, 0, 4096, _stress_free), Int32(0))
+    assert_almost_equal(scene_state_get(w).cam_target_y, Float32(1.06), atol=1e-6)
     var cid_k = ecs_register_typed[StressKinematics](w, _stress_alloc, _stress_free)
     var cid_c = ecs_register_cold[StressInventoryCold](w, _stress_alloc, _stress_free)
     assert_equal(w.comp_descs()[unsafe_offset=cid_k].storage_kind, STORAGE_TABLE_PLANAR_SOA)
@@ -2801,7 +2803,7 @@ def test_planar_ecs_soa_access_prefabs_reset_residency_spatial() raises:
     var qc = ecs_make_query_cache_256(w, 0, qm)
     query_refresh_cache(qc, w.archetypes(), Int(w.archetype_count), w.archetype_generation)
     assert_equal(qc.match_count, UInt32(0))
-    assert_equal(ecs_step_simulation(w, Float32(0.016), UInt64(1), None, False), w.active_gpu_count)
+    assert_equal(scene_step_simulation(w, Float32(0.016), UInt64(1), None, False), scene_gpu_slot_count(w))
 
     # E. SpatialGrid packed 32B Aabb32 parity check
     assert_equal(size_of[Aabb32](), 32)

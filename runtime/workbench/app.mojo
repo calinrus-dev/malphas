@@ -27,13 +27,14 @@ from math.vec import Vec3f
 from ecs.world import (
     ECS_WORLD_SCHEMA_HASH,
     EcsWorld,
-    ecs_any_editor_dirty,
-    ecs_clear_all_editor_dirty,
+    ecs_any_dirty_channel,
+    ecs_clear_dirty_channel,
     ecs_is_alive,
-    ecs_populate_default_scene,
     ecs_world_destroy,
-    ecs_world_init,
 )
+from scene.scene_prefabs import scene_populate_default_scene
+from scene.scene_runtime import scene_world_init
+from scene.scene_state import scene_root, scene_set_sim_running, scene_sim_running, scene_state_get
 from renderer.planner import (
     CameraDataGPU,
     build_orbit_camera_gpu,
@@ -171,10 +172,10 @@ def editor_world_init(
 ) -> Int32:
     """Initializes EditorWorldState, EcsWorld, UiContext, 256x128 SDF atlas, and Undo baseline (0 leaks on fail)."""
     state = EditorWorldState()
-    if ecs_world_init(state.ecs, alloc_fn, 0, 4096, free_fn) != 0:
+    if scene_world_init(state.ecs, alloc_fn, 0, 4096, free_fn) != 0:
         return -4
 
-    var e1 = ecs_populate_default_scene(state.ecs, alloc_fn, free_fn, extra_ring_count)
+    var e1 = scene_populate_default_scene(state.ecs, alloc_fn, free_fn, extra_ring_count)
     state.selected_entity_id = e1
     state.document.animate_demo = True
     verify_scene_component_layouts()
@@ -468,7 +469,7 @@ def step_workbench_world(
         state.layout_dirty = 1
 
     if state.selected_entity_id != INVALID_ENTITY and not ecs_is_alive(state.ecs, state.selected_entity_id):
-        state.selected_entity_id = state.ecs.root_entity_id
+        state.selected_entity_id = scene_root(state.ecs)
 
     # Publish geometry before either input path can create a primitive, even on the first tick.
     if state.meshes.sync_builtin_pool(frame.gpu_telemetry_ptr):
@@ -513,7 +514,7 @@ def step_workbench_world(
     var skin_animated = skin_runtime_tick(state.skin, frame, frame.dt_seconds)
     var can_try_idle = (
         (frame.frame_flags & FRAME_FLAG_CLOSE_REQUEST) == 0
-        and state.ecs.sim_running == 0
+        and scene_sim_running(state.ecs) == 0
         and skin_animated == 0
         and not state.pie_step_once
         and not ai_active
@@ -526,7 +527,7 @@ def step_workbench_world(
         and state.gizmo_drag_axis == GIZMO_AXIS_NONE
         and state.vp_drag_mode == VP_DRAG_NONE
         and state.asset_drag_active == 0
-        and not ecs_any_editor_dirty(state.ecs)
+        and not ecs_any_dirty_channel(state.ecs, 3)
         and frame.frame_index > 1
     )
     if can_try_idle:
@@ -634,9 +635,10 @@ def step_workbench_world(
     if state.view_mode != VIEW_MODE_3D:
         state.last_cam = build_ortho_2d_camera_gpu(aspect, state.ortho_zoom, state.ortho_pan_x, state.ortho_pan_y)
     else:
+        var cam_st = scene_state_get(state.ecs)
         state.last_cam = build_orbit_camera_gpu(
-            aspect, state.ecs.cam_yaw, state.ecs.cam_pitch, state.ecs.cam_dist,
-            state.ecs.cam_target_x, state.ecs.cam_target_y, state.ecs.cam_target_z,
+            aspect, cam_st.cam_yaw, cam_st.cam_pitch, cam_st.cam_dist,
+            cam_st.cam_target_x, cam_st.cam_target_y, cam_st.cam_target_z,
         )
     if not modal:
         draw_viewport_icons(state, frame, vp, alloc_fn, free_fn)
@@ -671,7 +673,7 @@ def step_workbench_world(
     state.pie_step_once = False
     if single_step:
         frame.dt_seconds = 1.0 / 60.0
-        state.ecs.sim_running = 1
+        scene_set_sim_running(state.ecs, 1)
         state.mode = EDITOR_MODE_PLAY
     if state.mode == EDITOR_MODE_PLAY:
         pie_step_physics(state, frame.dt_seconds)
@@ -688,9 +690,10 @@ def step_workbench_world(
         or state.audio.modal_rem_frames[3] > 0
     )
     if audio_active or state.audio.stream_opened != 0:
-        var lpos = Vec3f(state.ecs.cam_target_x, state.ecs.cam_target_y, state.ecs.cam_target_z)
+        var aud_st = scene_state_get(state.ecs)
+        var lpos = Vec3f(aud_st.cam_target_x, aud_st.cam_target_y, aud_st.cam_target_z)
         _ = audio_tick_host(
-            state.audio, frame, lpos, state.ecs.cam_yaw, state.ecs.cam_pitch,
+            state.audio, frame, lpos, aud_st.cam_yaw, aud_st.cam_pitch,
             paused=state.mode == EDITOR_MODE_PAUSED or single_step or not audio_active,
         )
     frame.vp_x = UInt32(max(Int(vp.x), 0))
@@ -699,7 +702,7 @@ def step_workbench_world(
     frame.vp_h = UInt32(max(Int(vp.h), 1))
     rhi_step_and_sync(state.ecs, frame, vp.w, vp.h, dispatch_fn, has_dispatch, state.document.animate_demo)
     if single_step:
-        state.ecs.sim_running = 0
+        scene_set_sim_running(state.ecs, 0)
         state.mode = EDITOR_MODE_PAUSED
         frame.dt_seconds = saved_dt
     rhi_sync_frame_inputs(state.ecs, frame)
@@ -725,7 +728,7 @@ def step_workbench_world(
         state.ui_ctx.input.mouse_released(UI_BTN_LEFT) or state.ui_ctx.input.keys_pressed_count != 0
         or _theme_key(state) != theme_key or _console_h(state) != console_before
     ) else 0
-    ecs_clear_all_editor_dirty(state.ecs)
+    ecs_clear_dirty_channel(state.ecs, 3)
     handle_close(state, frame, close_choice, alloc_fn, free_fn)
     return ui_end_frame(state.ui_ctx)
 

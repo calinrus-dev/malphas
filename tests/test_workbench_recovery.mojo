@@ -3,6 +3,7 @@
 from std.testing import assert_equal, assert_true
 from abi.host import FRAME_FLAG_CLOSE_APPROVED, FRAME_FLAG_CLOSE_REQUEST, FrameState, HostIoTable
 from ecs.world import ecs_get_telemetry, ecs_set_local_pos
+from scene.scene_state import scene_state_get, scene_state_set
 from test_core import (
     _make_empty_frame, _mock_read_file, _mock_write_file, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end,
 )
@@ -65,7 +66,9 @@ def check_native_close(mut state: EditorWorldState, mut frame: FrameState) raise
     assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(24))
 
     state.document.untitled = True
-    state.ecs.cam_dist += 1
+    var st_cam = scene_state_get(state.ecs)
+    st_cam.cam_dist += 1
+    scene_state_set(state.ecs, st_cam)
     for save in [False, True]:
         assert_true(not request(state, frame))
         assert_true(not request(state, frame, CLOSE_SAVE))

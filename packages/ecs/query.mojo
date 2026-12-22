@@ -109,18 +109,19 @@ def _fma_col_4x(
         rem -= 1
 
 
-def _integrate_unsynced_rows(s_addr: UInt64, dt: Float32, epoch: UInt32):
+def _integrate_unsynced_rows(s_addr: UInt64, entities_ptr: UInt64, dt: Float32, epoch: UInt32):
     """External motion can share a tile with ordinary velocity rows."""
     var hdr = slab_header(s_addr)
-    var entities = Pointer[EntityRecord, MutUntrackedOrigin](unsafe_from_address=Int(hdr[].synced_entities_ptr))
-    hdr[].synced_entities_ptr = 0
     hdr[].slab_flags &= ~SLAB_FLAG_HAS_SYNCED_ENTS
     var ids = slab_col_entity_ids(s_addr)
+    var has_ents = entities_ptr != 0
+    var entities = Pointer[EntityRecord, MutUntrackedOrigin](unsafe_from_address=Int(entities_ptr)) if has_ents else Pointer[EntityRecord, MutUntrackedOrigin](unsafe_from_address=64)
     for row in range(Int(hdr[].entity_count)):
-        var idx = Int(entity_index(ids[unsafe_offset=row]))
-        if (entities[unsafe_offset=idx].depth_and_alive & ENTITY_FLAG_POSITION_SYNCED) != 0:
-            entities[unsafe_offset=idx].depth_and_alive &= ~ENTITY_FLAG_POSITION_SYNCED
-            continue
+        if has_ents:
+            var idx = Int(entity_index(ids[unsafe_offset=row]))
+            if (entities[unsafe_offset=idx].depth_and_alive & ENTITY_FLAG_POSITION_SYNCED) != 0:
+                entities[unsafe_offset=idx].depth_and_alive &= ~ENTITY_FLAG_POSITION_SYNCED
+                continue
         comptime for axis in range(3):
             var pos = slab_col_f32(s_addr, COL_LOCAL_X + axis)
             var vel = slab_col_f32(s_addr, COL_VEL_X + axis)
@@ -150,12 +151,13 @@ def _integrate_slab_pure_avx2(
     s_addr: UInt64,
     vdt: TileF32,
     epoch: UInt32,
+    entities_ptr: UInt64 = 0,
     next_s_addr: UInt64 = 0,
 ):
     """Planar W=8 column-major AVX2 integration for ordinary velocity slabs."""
     var hdr = slab_header(s_addr)
     if (hdr[].slab_flags & SLAB_FLAG_HAS_SYNCED_ENTS) != 0:
-        _integrate_unsynced_rows(s_addr, vdt[0], epoch)
+        _integrate_unsynced_rows(s_addr, entities_ptr, vdt[0], epoch)
         return
     var n_ent = Int(hdr[].entity_count)
     var n_tiles = (n_ent + TILE_WIDTH - 1) >> 3
@@ -191,20 +193,15 @@ def _integrate_slab_pure_avx2(
     slab_mark_all_epochs(s_addr, n_ent, epoch, DIRTY_CH_XFORM | DIRTY_CH_KINEMATICS | DIRTY_CH_EDITOR)
 
 
-comptime INTEGRATE_DEMO: UInt32 = 0
-comptime INTEGRATE_LINEAR: UInt32 = 1
-
-
 @fieldwise_init
 struct IntegrateJobCtx(TrivialRegisterPassable):
     """128-byte (2 cache lines) dispatch context scaling cleanly up to 16 workers."""
     var slab_ptrs_addr: UInt64
     var dt: Float32
-    var sim_time: Float32
-    var mode: UInt32
     var epoch: UInt32
+    var pad_hdr: UInt64
     var pad0: UInt64
-    var pad1: UInt64
+    var entities_ptr: UInt64
     var pad2: UInt64
     var pad3: UInt64
     var pad4: UInt64
@@ -256,34 +253,11 @@ def _job_integrate_slabs(
     var slabs = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(ctx[].slab_ptrs_addr))
     var vdt = TileF32(ctx[].dt)
     var epoch = ctx[].epoch
-    if ctx[].mode == INTEGRATE_DEMO:
-        _animate_demo_slabs(slabs, Int(begin_idx), Int(end_idx), ctx[].sim_time, vdt)
+    var ents_ptr = ctx[].entities_ptr
     for s_idx in range(Int(begin_idx), Int(end_idx)):
         var s_addr = slabs[unsafe_offset=s_idx]
         if s_addr != 0:
-            _integrate_slab_pure_avx2(s_addr, vdt, epoch)
-
-
-def _animate_demo_slabs(
-    slabs: Pointer[UInt64, MutUntrackedOrigin], begin: Int, end: Int, sim_t: Float32, vdt: TileF32,
-):
-    """Apply the sample scene's bob and spin before integrating positions."""
-    var phase_base = TileF32(0.0, 0.7, 1.4, 2.1, 2.8, 3.5, 4.2, 4.9)
-    var yaw_rate = TileF32(0.45, -0.55, 0.65, -0.40, 0.50, -0.60, 0.35, -0.48) * vdt
-    for s_idx in range(begin, end):
-        var s_addr = slabs[unsafe_offset=s_idx]
-        if s_addr == 0:
-            continue
-        var hdr = slab_header(s_addr)[]
-        if hdr.synced_entities_ptr != 0 or not slab_has_col(hdr, COL_YAW):
-            continue
-        var vy_p = slab_col_f32(s_addr, COL_VEL_Y)
-        var yw_p = slab_col_f32(s_addr, COL_YAW)
-        for tile in range((Int(hdr.entity_count) + TILE_WIDTH - 1) >> 3):
-            var o = tile * TILE_WIDTH
-            var sc = sincos_tile(TileF32(sim_t * 2.1 + Float32(tile) * 0.4) + phase_base)
-            vy_p.unsafe_store(o, sc[0] * TileF32(0.28))
-            yw_p.unsafe_store(o, yw_p.unsafe_load[width=TILE_WIDTH](o) + yaw_rate)
+            _integrate_slab_pure_avx2(s_addr, vdt, epoch, ents_ptr)
 
 
 @always_inline
@@ -292,12 +266,11 @@ def _dispatch_slab_slice[track_workers: Bool = True](
     slabs_addr: UInt64,
     n_slabs: Int,
     dt: Float32,
-    sim_time: Float32,
-    mode: UInt32,
     epoch: UInt32,
     dispatch_jobs: Optional[DispatchJobsFn],
     has_dispatch: Bool,
     worker_slots_addr: UInt64 = 0,
+    entities_ptr: UInt64 = 0,
 ) -> UInt32:
     if n_slabs <= 0 or slabs_addr == 0:
         return 0
@@ -308,8 +281,8 @@ def _dispatch_slab_slice[track_workers: Bool = True](
             for wi in range(16):
                 Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(worker_slots_addr) + (wi << 6))[] = 0
     job_ctx_ptr[] = IntegrateJobCtx(
-        slabs_addr, dt, sim_time, mode, epoch,
-        slot_cfg, 0, 0, 0, 0,
+        slabs_addr, dt, epoch, 0,
+        slot_cfg, entities_ptr, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0,
     )
@@ -338,6 +311,7 @@ def query_integrate_pos_vel_simd(
     world_arch_gen: UInt32,
     dt: Float32,
     epoch: UInt32 = 1,
+    entities_ptr: UInt64 = 0,
 ):
     """Cached single-threaded W=8 column-major AVX2 integration + O(1) uniform_epoch over contiguous slab_ptrs."""
     query_refresh_cache(qc, archetypes, arch_count, world_arch_gen)
@@ -351,11 +325,11 @@ def query_integrate_pos_vel_simd(
             var n_s = Int(arch_p[].slab_count)
             for s_i in range(n_s):
                 var nxt: UInt64 = s_arr[unsafe_offset=s_i + 1] if (s_i + 1 < n_s) else 0
-                _integrate_slab_pure_avx2(s_arr[unsafe_offset=s_i], vdt, epoch, nxt)
+                _integrate_slab_pure_avx2(s_arr[unsafe_offset=s_i], vdt, epoch, entities_ptr, nxt)
         else:
             var cur = arch_p[].head_slab_ptr
             while cur != 0:
-                _integrate_slab_pure_avx2(cur, vdt, epoch)
+                _integrate_slab_pure_avx2(cur, vdt, epoch, entities_ptr)
                 cur = slab_header(cur)[].next_slab_ptr
 
 
@@ -366,11 +340,10 @@ def system_integrate_velocity_parallel[track_workers: Bool = True](
     slab_scratch_ptr: Pointer[UInt64, MutUntrackedOrigin],
     max_scratch: Int,
     dt: Float32,
-    sim_time: Float32,
-    mode: UInt32,
     epoch: UInt32,
     dispatch_jobs: Optional[DispatchJobsFn],
     has_dispatch: Bool,
+    entities_ptr: UInt64 = 0,
 ) -> UInt32:
     """
     Zero-truncation parallel velocity integrator over contiguous Archetype.slab_ptrs:
@@ -400,7 +373,7 @@ def system_integrate_velocity_parallel[track_workers: Bool = True](
             var w_slots = UInt64(Int(slab_scratch_ptr)) if max_scratch >= 128 else UInt64(0)
             return _dispatch_slab_slice[track_workers](
                 job_ctx_ptr, arch.slab_ptrs_ptr, Int(arch.slab_count),
-                dt, sim_time, mode, epoch, dispatch_jobs, has_dispatch, w_slots,
+                dt, epoch, dispatch_jobs, has_dispatch, w_slots, entities_ptr,
             )
 
     var eff_max = max(max_scratch, 1)
@@ -422,7 +395,7 @@ def system_integrate_velocity_parallel[track_workers: Bool = True](
                 if n_slabs >= eff_max:
                     var w = _dispatch_slab_slice[track_workers](
                         job_ctx_ptr, UInt64(Int(slab_scratch_ptr)), n_slabs,
-                        dt, sim_time, mode, epoch, dispatch_jobs, has_dispatch,
+                        dt, epoch, dispatch_jobs, has_dispatch, 0, entities_ptr,
                     )
                     if w > max_workers_seen:
                         max_workers_seen = w
@@ -435,7 +408,7 @@ def system_integrate_velocity_parallel[track_workers: Bool = True](
     if n_slabs > 0:
         var w = _dispatch_slab_slice[track_workers](
             job_ctx_ptr, UInt64(Int(slab_scratch_ptr)), n_slabs,
-            dt, sim_time, mode, epoch, dispatch_jobs, has_dispatch,
+            dt, epoch, dispatch_jobs, has_dispatch, 0, entities_ptr,
         )
         if w > max_workers_seen:
             max_workers_seen = w
@@ -691,3 +664,81 @@ def query_sparse_changed_sweep(
 
 
 from ecs.query_blobs import query_dynamic_blobs_update
+
+
+# =========================================================================
+# Generic Freestanding Parallel Slab Dispatcher (Zero COMP_* Hardcoding)
+# =========================================================================
+comptime SlabKernelFn = def(UInt64, UInt64, UInt64, UInt64) thin abi("C") -> None
+
+
+@fieldwise_init
+struct SlabDispatchCtx(TrivialRegisterPassable):
+    """64-byte freestanding parallel slab dispatch context (<= 4 scalar C-ABI args)."""
+    var slabs_addr: UInt64
+    var arch_addr: UInt64
+    var user_ctx: UInt64
+    var kernel_fn_addr: UInt64
+    var slab_count: UInt32
+    var pad0: UInt32
+    var pad1: UInt64
+    var pad2: UInt64
+    var pad3: UInt64
+
+
+def _job_dispatch_planar_slabs(
+    ctx_raw: UInt64,
+    begin_idx: UInt32,
+    end_idx: UInt32,
+    worker_id: UInt32,
+) abi("C"):
+    if ctx_raw == 0:
+        return
+    var ctx = Pointer[SlabDispatchCtx, ImmAnyOrigin](unsafe_from_address=Int(ctx_raw))[]
+    var slabs = Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(ctx.slabs_addr))
+    var kfn_raw = ctx.kernel_fn_addr
+    var kfn = Pointer(to=kfn_raw).unsafe_bitcast[SlabKernelFn]()[]
+    var end_i = Int(end_idx)
+    var n_total = Int(ctx.slab_count)
+    for s_i in range(Int(begin_idx), end_i):
+        var s_addr = slabs[unsafe_offset=s_i]
+        if s_addr != 0:
+            var nxt: UInt64 = slabs[unsafe_offset=s_i + 1] if (s_i + 1 < n_total) else 0
+            kfn(ctx.arch_addr, s_addr, nxt, ctx.user_ctx)
+
+
+def query_dispatch_slabs_parallel(
+    mut qc: QueryCache,
+    archetypes: Pointer[Archetype, MutUntrackedOrigin],
+    arch_count: Int,
+    world_arch_gen: UInt32,
+    kernel_fn: SlabKernelFn,
+    user_ctx: UInt64,
+    dispatch_jobs: Optional[DispatchJobsFn],
+    has_dispatch: Bool,
+) -> UInt32:
+    """Dispatches any cached 256-bit QueryCache across contiguous arch.slab_ptrs with O(1) setup."""
+    comptime assert size_of[SlabDispatchCtx]() == 64
+    query_refresh_cache(qc, archetypes, arch_count, world_arch_gen)
+    var matches = Pointer[UInt16, ImmAnyOrigin](unsafe_from_address=Int(qc.matches_ptr))
+    var k_local = kernel_fn
+    var k_addr = Pointer(to=k_local).unsafe_bitcast[UInt64]()[]
+    var job_fn: def(UInt64, UInt32, UInt32, UInt32) thin abi("C") -> None = _job_dispatch_planar_slabs
+    var job_addr = Pointer(to=job_fn).unsafe_bitcast[UInt64]()[]
+    var dispatched: UInt32 = 0
+    for m in range(Int(qc.match_count)):
+        var arch_p = archetypes.unsafe_offset(Int(matches[unsafe_offset=m]))
+        var n_s = Int(arch_p[].slab_count)
+        if n_s <= 0 or arch_p[].slab_ptrs_ptr == 0:
+            continue
+        var ctx = SlabDispatchCtx(
+            arch_p[].slab_ptrs_ptr, UInt64(Int(arch_p)), user_ctx, k_addr, UInt32(n_s), 0, 0, 0, 0
+        )
+        var ctx_addr = UInt64(Int(Pointer(to=ctx)))
+        if has_dispatch and dispatch_jobs and n_s > 1:
+            dispatch_jobs.value()(job_addr, ctx_addr, UInt32(n_s), UInt32(0))
+        else:
+            _job_dispatch_planar_slabs(ctx_addr, 0, UInt32(n_s), 0)
+        _ = ctx.slab_count
+        dispatched += UInt32(n_s)
+    return dispatched

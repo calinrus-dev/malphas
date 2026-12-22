@@ -9,6 +9,7 @@ from abi.host import (
 from ecs.archetype import entity_index
 from ecs.world import ecs_get_planar_leaf_ptr
 from scene.scene_components import PRIM_CAMERA, PRIM_CUBE, PRIM_POINT_LIGHT, SceneCompIds, rhi_lookup_scene_comp_ids
+from scene.scene_state import scene_root, scene_state_get
 from test_core import (
     _make_empty_frame, _mock_read_file, _mock_write_file, _test_alloc_pages,
     _test_free_pages, _trk_begin, _trk_end,
@@ -564,22 +565,24 @@ def _check_tool_color_and_camera(
 
     # The orbit, target and orthographic zoom share a single 64-byte command.
     assert_true(_tool(state, frame, String('{"tool":"set_camera","yaw":0.5,"pitch":-1,"dist":10,"target_x":1,"target_y":2,"target_z":-6.25,"ortho_zoom":3.5}')))
-    assert_equal(state.ecs.cam_yaw, Float32(0.5))
-    assert_equal(state.ecs.cam_pitch, Float32(-1))
-    assert_equal(state.ecs.cam_dist, Float32(10))
-    assert_equal(state.ecs.cam_target_x, Float32(1))
-    assert_equal(state.ecs.cam_target_y, Float32(2))
-    assert_equal(state.ecs.cam_target_z, Float32(-6.25))
+    var c0 = scene_state_get(state.ecs)
+    assert_equal(c0.cam_yaw, Float32(0.5))
+    assert_equal(c0.cam_pitch, Float32(-1))
+    assert_equal(c0.cam_dist, Float32(10))
+    assert_equal(c0.cam_target_x, Float32(1))
+    assert_equal(c0.cam_target_y, Float32(2))
+    assert_equal(c0.cam_target_z, Float32(-6.25))
     assert_equal(state.ortho_zoom, Float32(3.5))
     assert_true(_tool(state, frame, String('{"tool":"set_camera","target_z":-7}')))
     assert_equal(state.ortho_zoom, Float32(3.5))
     assert_true(_tool(state, frame, String('{"tool":"set_camera","target_y":4,"ortho_zoom":90}')))
-    assert_equal(state.ecs.cam_target_y, Float32(4))
-    assert_equal(state.ecs.cam_target_z, Float32(-7))
+    var c1 = scene_state_get(state.ecs)
+    assert_equal(c1.cam_target_y, Float32(4))
+    assert_equal(c1.cam_target_z, Float32(-7))
     assert_equal(state.ortho_zoom, Float32(30))
     assert_true(_tool(state, frame, String('{"tool":"set_camera","ortho_zoom":1.75}')))
     assert_true(not _tool(state, frame, String('{"tool":"set_camera","target_z":5,"ortho_zoom":10000e35}')))
-    assert_equal(state.ecs.cam_target_z, Float32(-7))
+    assert_equal(scene_state_get(state.ecs).cam_target_z, Float32(-7))
     assert_equal(state.ortho_zoom, Float32(1.75))
 
 
@@ -706,13 +709,13 @@ def _check_agent_attachments_parent_and_ellipsis(
     _send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, 840, parent_y)
     assert_equal(state.selected_entity_id, group)
     _send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 1105, parent_y, quick_click=True)
-    assert_equal(state.selected_entity_id, state.ecs.root_entity_id)
+    assert_equal(state.selected_entity_id, scene_root(state.ecs))
     assert_equal(state.inspector_section, UInt32(0))
     _click(state, frame, 1105, parent_y)
-    assert_equal(state.selected_entity_id, state.ecs.root_entity_id)
+    assert_equal(state.selected_entity_id, scene_root(state.ecs))
     assert_true(_tool(state, frame, String('{"tool":"set_selection","entity_id":') + group_id + String('}')))
     _click(state, frame, 1105, parent_y)
-    assert_equal(state.selected_entity_id, state.ecs.root_entity_id)
+    assert_equal(state.selected_entity_id, scene_root(state.ecs))
     assert_equal(state.undo.serial, before_invalid)
 
     # Glyph cells must end in three dots before the ID and visibility column.

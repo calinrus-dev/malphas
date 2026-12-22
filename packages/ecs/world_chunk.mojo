@@ -15,6 +15,7 @@ from ecs.slab import (
     COMP_HIERARCHY,
     slab_bytes_for_layout,
     slab_bytes_for_exact_blobs,
+    max_tiles_for_planar_slab,
     cold_slab_bytes_for_layout,
     next_slab_tier_bytes,
     next_fixed_tile_tier,
@@ -124,153 +125,169 @@ def _promote_sync_entities(
     var ents = world.entities()
     var eids = slab_col_entity_ids(new_slab)
     var n_ent = Int(slab_header(new_slab)[].entity_count)
-    var had_hierarchy = (arch_p[].comp_mask & COMP_HIERARCHY) != 0
+    var has_waves = (arch_p[].comp_mask & COMP_HIERARCHY) != 0 or world.wave_slots_ptr != 0
     for r in range(n_ent):
         var eidx = Int(entity_index(eids[unsafe_offset=r]))
         var rec = ents[unsafe_offset=eidx]
         rec.slab_ptr = new_slab
         rec.col0_block = new_col0
         ents[unsafe_offset=eidx] = rec
-        if had_hierarchy:
+        if has_waves:
             _sync_node_self_ptr(world, eidx, rec)
-    if had_hierarchy:
+    if has_waves:
         world.waves_dirty = 1
 
 
-def _ensure_slab_capacity(
+@always_inline
+def _init_adaptive_slab(
+    slab_addr: UInt64,
+    size_bytes: Int,
+    arch_p: Pointer[Archetype, MutUntrackedOrigin],
+):
+    var b_cols = Int(arch_p[].blob_col_count)
+    if b_cols > 0:
+        var tiles = max_tiles_for_planar_slab(
+            size_bytes, b_cols, arch_p[].blob_elem_sizes, arch_p[].blob_planar_mask, Int(arch_p[].planar_gran_tiles)
+        )
+        slab_init_tiles(slab_addr, size_bytes, tiles, arch_p[].comp_mask, b_cols, 0, 0)
+    else:
+        slab_init(slab_addr, size_bytes, arch_p[].comp_mask, 0, 0, 0, 0)
+
+
+def _promote_or_chain_fixed(
     mut world: EcsWorld,
-    arch_idx: Int,
+    arch_p: Pointer[Archetype, MutUntrackedOrigin],
+    tail: UInt64,
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
-    initial_bytes: Int = 0,
-    initial_tiles: Int = 0,
 ) -> UInt64:
-    """
-    Hybrid Chunk Allocator:
-    - Complex/blob archetypes: fixed-tile chunks (8 -> 64 -> 512 entities) carved from SlabArena (<= 16 KiB)
-      or direct PAL pages (> 16 KiB), eliminating the 16 KiB failure cliff with zero leaks.
-    - Lightweight planar-only archetypes: L1-packed adaptive 1K/2K -> 4K -> 16K SlabArena chunks.
-    """
-    _record_pal_fns(world, alloc_fn, free_fn)
-    var arch_p = Pointer[Archetype, MutUntrackedOrigin](
-        unsafe_from_address=Int(world.archetypes()) + arch_idx * size_of[Archetype]()
-    )
-    var tail = arch_p[].tail_slab_ptr
+    var hdr = slab_header(tail)
     var b_cols = Int(arch_p[].blob_col_count)
     var c_cols = Int(arch_p[].cold_blob_col_count)
-    var is_fixed = arch_p[].is_fixed_tile_mode()
-
-    if tail != 0:
-        var hdr = slab_header(tail)
-        if hdr[].entity_count < hdr[].entity_capacity:
-            return tail
-
-        if is_fixed:
-            var cur_tiles = Int(hdr[].entity_capacity) >> 3
-            var nxt_tiles = next_fixed_tile_tier(cur_tiles)
-            if nxt_tiles > 0 and arch_p[].slab_count == 1:
-                var need = slab_bytes_for_exact_blobs(
-                    nxt_tiles, Int(arch_p[].col_count), b_cols, arch_p[].blob_elem_sizes, arch_p[].blob_planar_mask
-                )
-                var alloc_bytes = 0
-                var is_direct = False
-                var new_slab = _alloc_chunk_mem(world, alloc_fn, need, alloc_bytes, is_direct)
-                if new_slab == 0:
-                    return 0
-                var s_flags = SLAB_FLAG_FIXED_TILES | (SLAB_FLAG_DIRECT_PAL if is_direct else UInt16(0))
-                slab_init_tiles(new_slab, alloc_bytes, nxt_tiles, arch_p[].comp_mask, b_cols, c_cols, s_flags)
-                slab_promote_copy(
-                    tail, new_slab, arch_p[].blob_elem_sizes,
-                    arch_p[].blob_planar_mask, arch_p[].blob_comp_ids, world.comp_planar_layouts_addr(),
-                )
-
-                var old_cold = hdr[].cold_slab_ptr
-                if old_cold != 0:
-                    var new_cold = _ensure_cold_slab(world, alloc_fn, new_slab, arch_p)
-                    if new_cold == 0:
-                        _free_chunk_mem(world, new_slab, alloc_bytes, is_direct)
-                        return 0
-                    cold_slab_promote_copy(
-                        old_cold, Int(hdr[].entity_capacity),
-                        new_cold, Int(slab_header(new_slab)[].entity_capacity),
-                        Int(hdr[].entity_count), c_cols, arch_p[].cold_blob_elem_sizes,
-                    )
-                    _free_chunk_mem(
-                        world, old_cold, Int(hdr[].cold_capacity_bytes),
-                        (hdr[].slab_flags & SLAB_FLAG_COLD_DIRECT_PAL) != 0,
-                    )
-
-                _promote_sync_entities(world, arch_p, new_slab)
-                _free_chunk_mem(
-                    world, tail, Int(hdr[].capacity_bytes),
-                    (hdr[].slab_flags & SLAB_FLAG_DIRECT_PAL) != 0,
-                )
-                arch_p[].head_slab_ptr = new_slab
-                arch_p[].tail_slab_ptr = new_slab
-                Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch_p[].slab_ptrs_ptr))[unsafe_offset=0] = new_slab
-                slab_header(new_slab)[].slab_array_idx = 0
-                if UInt16(nxt_tiles) > arch_p[].preferred_tier_tiles:
-                    arch_p[].preferred_tier_tiles = UInt16(nxt_tiles)
-                world.total_promotions += 1
-                return new_slab
-
-            if not _arch_ensure_slab_ptrs_cap(arch_p, alloc_fn, free_fn, Int(arch_p[].slab_count) + 1):
+    var cur_tiles = Int(hdr[].entity_capacity) >> 3
+    var nxt_tiles = next_fixed_tile_tier(cur_tiles)
+    if nxt_tiles > 0 and arch_p[].slab_count == 1:
+        var need = slab_bytes_for_exact_blobs(
+            nxt_tiles, Int(arch_p[].col_count), b_cols, arch_p[].blob_elem_sizes, arch_p[].blob_planar_mask
+        )
+        var alloc_bytes = 0
+        var is_direct = False
+        var new_slab = _alloc_chunk_mem(world, alloc_fn, need, alloc_bytes, is_direct)
+        if new_slab == 0:
+            return 0
+        var s_flags = SLAB_FLAG_FIXED_TILES | (SLAB_FLAG_DIRECT_PAL if is_direct else UInt16(0))
+        slab_init_tiles(new_slab, alloc_bytes, nxt_tiles, arch_p[].comp_mask, b_cols, c_cols, s_flags)
+        slab_promote_copy(
+            tail, new_slab, arch_p[].blob_elem_sizes,
+            arch_p[].blob_planar_mask, arch_p[].blob_comp_ids, world.comp_planar_layouts_addr(),
+        )
+        var old_cold = hdr[].cold_slab_ptr
+        if old_cold != 0:
+            var new_cold = _ensure_cold_slab(world, alloc_fn, new_slab, arch_p)
+            if new_cold == 0:
+                _free_chunk_mem(world, new_slab, alloc_bytes, is_direct)
                 return 0
-            var need = slab_bytes_for_exact_blobs(
-                CHUNK_TIER_2_TILES, Int(arch_p[].col_count), b_cols, arch_p[].blob_elem_sizes, arch_p[].blob_planar_mask
+            cold_slab_promote_copy(
+                old_cold, Int(hdr[].entity_capacity),
+                new_cold, Int(slab_header(new_slab)[].entity_capacity),
+                Int(hdr[].entity_count), c_cols, arch_p[].cold_blob_elem_sizes,
             )
-            var alloc_bytes = 0
-            var is_direct = False
-            var chained = _alloc_chunk_mem(world, alloc_fn, need, alloc_bytes, is_direct)
-            if chained == 0:
-                return 0
-            var s_flags = SLAB_FLAG_FIXED_TILES | (SLAB_FLAG_DIRECT_PAL if is_direct else UInt16(0))
-            slab_init_tiles(chained, alloc_bytes, CHUNK_TIER_2_TILES, arch_p[].comp_mask, b_cols, c_cols, s_flags)
-            slab_header(chained)[].prev_slab_ptr = tail
-            hdr[].next_slab_ptr = chained
-            arch_p[].tail_slab_ptr = chained
-            _arch_push_slab(arch_p, chained)
-            arch_p[].preferred_tier_tiles = UInt16(CHUNK_TIER_2_TILES)
-            return chained
+            _free_chunk_mem(
+                world, old_cold, Int(hdr[].cold_capacity_bytes),
+                (hdr[].slab_flags & SLAB_FLAG_COLD_DIRECT_PAL) != 0,
+            )
+        _promote_sync_entities(world, arch_p, new_slab)
+        _free_chunk_mem(
+            world, tail, Int(hdr[].capacity_bytes),
+            (hdr[].slab_flags & SLAB_FLAG_DIRECT_PAL) != 0,
+        )
+        arch_p[].head_slab_ptr = new_slab
+        arch_p[].tail_slab_ptr = new_slab
+        Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch_p[].slab_ptrs_ptr))[unsafe_offset=0] = new_slab
+        slab_header(new_slab)[].slab_array_idx = 0
+        if UInt16(nxt_tiles) > arch_p[].preferred_tier_tiles:
+            arch_p[].preferred_tier_tiles = UInt16(nxt_tiles)
+        world.total_promotions += 1
+        return new_slab
 
-        # Lightweight planar-only adaptive path (1K/2K -> 4K -> 16K SlabArena)
-        var next_bytes = next_slab_tier_bytes(Int(hdr[].capacity_bytes))
-        if next_bytes > 0 and arch_p[].slab_count == 1:
-            var new_slab = _arena_alloc_slab(world, alloc_fn, next_bytes)
-            if new_slab == 0:
-                return 0
-            slab_init(new_slab, next_bytes, arch_p[].comp_mask, 0, 0, 0, 0)
-            slab_promote_copy(tail, new_slab, arch_p[].blob_elem_sizes)
-            _promote_sync_entities(world, arch_p, new_slab)
-            _arena_free_slab(world, tail, Int(hdr[].capacity_bytes))
-            arch_p[].head_slab_ptr = new_slab
-            arch_p[].tail_slab_ptr = new_slab
-            Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch_p[].slab_ptrs_ptr))[unsafe_offset=0] = new_slab
-            slab_header(new_slab)[].slab_array_idx = 0
-            var new_kib = UInt16(next_bytes >> 10)
-            if new_kib > arch_p[].preferred_tier_kib:
-                arch_p[].preferred_tier_kib = new_kib
-            world.total_promotions += 1
-            return new_slab
+    if not _arch_ensure_slab_ptrs_cap(arch_p, alloc_fn, free_fn, Int(arch_p[].slab_count) + 1):
+        return 0
+    var need = slab_bytes_for_exact_blobs(
+        CHUNK_TIER_2_TILES, Int(arch_p[].col_count), b_cols, arch_p[].blob_elem_sizes, arch_p[].blob_planar_mask
+    )
+    var alloc_bytes = 0
+    var is_direct = False
+    var chained = _alloc_chunk_mem(world, alloc_fn, need, alloc_bytes, is_direct)
+    if chained == 0:
+        return 0
+    var s_flags = SLAB_FLAG_FIXED_TILES | (SLAB_FLAG_DIRECT_PAL if is_direct else UInt16(0))
+    slab_init_tiles(chained, alloc_bytes, CHUNK_TIER_2_TILES, arch_p[].comp_mask, b_cols, c_cols, s_flags)
+    slab_header(chained)[].prev_slab_ptr = tail
+    hdr[].next_slab_ptr = chained
+    arch_p[].tail_slab_ptr = chained
+    _arch_push_slab(arch_p, chained)
+    arch_p[].preferred_tier_tiles = UInt16(CHUNK_TIER_2_TILES)
+    return chained
 
-        if not _arch_ensure_slab_ptrs_cap(arch_p, alloc_fn, free_fn, Int(arch_p[].slab_count) + 1):
+
+def _promote_or_chain_adaptive(
+    mut world: EcsWorld,
+    arch_p: Pointer[Archetype, MutUntrackedOrigin],
+    tail: UInt64,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+) -> UInt64:
+    var hdr = slab_header(tail)
+    var next_bytes = next_slab_tier_bytes(Int(hdr[].capacity_bytes))
+    if next_bytes > 0 and arch_p[].slab_count == 1:
+        var new_slab = _arena_alloc_slab(world, alloc_fn, next_bytes)
+        if new_slab == 0:
             return 0
-        var chained = _arena_alloc_slab(world, alloc_fn, SLAB_LARGE_BYTES)
-        if chained == 0:
-            return 0
-        slab_init(chained, SLAB_LARGE_BYTES, arch_p[].comp_mask, 0, 0, 0, 0)
-        slab_header(chained)[].prev_slab_ptr = tail
-        hdr[].next_slab_ptr = chained
-        arch_p[].tail_slab_ptr = chained
-        _arch_push_slab(arch_p, chained)
-        arch_p[].preferred_tier_kib = 16
-        return chained
+        _init_adaptive_slab(new_slab, next_bytes, arch_p)
+        slab_promote_copy(
+            tail, new_slab, arch_p[].blob_elem_sizes,
+            arch_p[].blob_planar_mask, arch_p[].blob_comp_ids,
+            world.comp_planar_layouts_addr(), Int(arch_p[].uniform_4b_leaf_count),
+        )
+        _promote_sync_entities(world, arch_p, new_slab)
+        _arena_free_slab(world, tail, Int(hdr[].capacity_bytes))
+        arch_p[].head_slab_ptr = new_slab
+        arch_p[].tail_slab_ptr = new_slab
+        Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch_p[].slab_ptrs_ptr))[unsafe_offset=0] = new_slab
+        slab_header(new_slab)[].slab_array_idx = 0
+        var new_kib = UInt16(next_bytes >> 10)
+        if new_kib > arch_p[].preferred_tier_kib:
+            arch_p[].preferred_tier_kib = new_kib
+        world.total_promotions += 1
+        return new_slab
 
-    # First chunk allocation for archetype
+    if not _arch_ensure_slab_ptrs_cap(arch_p, alloc_fn, free_fn, Int(arch_p[].slab_count) + 1):
+        return 0
+    var chained = _arena_alloc_slab(world, alloc_fn, SLAB_LARGE_BYTES)
+    if chained == 0:
+        return 0
+    _init_adaptive_slab(chained, SLAB_LARGE_BYTES, arch_p)
+    slab_header(chained)[].prev_slab_ptr = tail
+    hdr[].next_slab_ptr = chained
+    arch_p[].tail_slab_ptr = chained
+    _arch_push_slab(arch_p, chained)
+    arch_p[].preferred_tier_kib = 16
+    return chained
+
+
+def _alloc_first_slab(
+    mut world: EcsWorld,
+    arch_p: Pointer[Archetype, MutUntrackedOrigin],
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+    initial_bytes: Int,
+    initial_tiles: Int,
+) -> UInt64:
     if not _arch_ensure_slab_ptrs_cap(arch_p, alloc_fn, free_fn, 1):
         return 0
-
-    if is_fixed:
+    var b_cols = Int(arch_p[].blob_col_count)
+    var c_cols = Int(arch_p[].cold_blob_col_count)
+    if arch_p[].is_fixed_tile_mode():
         var req_tiles = initial_tiles if initial_tiles > 0 else Int(arch_p[].preferred_tier_tiles)
         if req_tiles <= CHUNK_TIER_0_TILES:
             req_tiles = CHUNK_TIER_0_TILES
@@ -297,7 +314,11 @@ def _ensure_slab_capacity(
     if req_bytes < SLAB_SMALL_BYTES:
         req_bytes = SLAB_SMALL_BYTES
     var p_cols = Int(arch_p[].col_count)
-    var min_needed = slab_bytes_for_layout(1, p_cols, 0, 0)
+    var min_needed = (
+        slab_bytes_for_exact_blobs(1, 0, b_cols, arch_p[].blob_elem_sizes, arch_p[].blob_planar_mask)
+        if b_cols > 0
+        else slab_bytes_for_layout(1, p_cols, 0, 0)
+    )
     if min_needed > req_bytes:
         if min_needed <= SLAB_SMALL_2K_BYTES:
             req_bytes = SLAB_SMALL_2K_BYTES
@@ -310,8 +331,34 @@ def _ensure_slab_capacity(
     var s = _arena_alloc_slab(world, alloc_fn, req_bytes)
     if s == 0:
         return 0
-    slab_init(s, req_bytes, arch_p[].comp_mask, 0, 0, 0, 0)
+    _init_adaptive_slab(s, req_bytes, arch_p)
     arch_p[].head_slab_ptr = s
     arch_p[].tail_slab_ptr = s
     _arch_push_slab(arch_p, s)
     return s
+
+
+def _ensure_slab_capacity(
+    mut world: EcsWorld,
+    arch_idx: Int,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+    initial_bytes: Int = 0,
+    initial_tiles: Int = 0,
+) -> UInt64:
+    """
+    Hybrid Chunk Allocator:
+    - Complex/cold/mixed-blob archetypes: fixed-tile chunks (8 -> 64 -> 512 entities) via SlabArena or direct PAL.
+    - Lightweight core or pure 4B/8B planar user archetypes: L1-packed adaptive 1K/2K -> 4K -> 16K SlabArena chunks.
+    """
+    _record_pal_fns(world, alloc_fn, free_fn)
+    var arch_p = world.archetypes().unsafe_offset(arch_idx)
+    var tail = arch_p[].tail_slab_ptr
+    if tail != 0:
+        var hdr = slab_header(tail)
+        if hdr[].entity_count < hdr[].entity_capacity:
+            return tail
+        if arch_p[].is_fixed_tile_mode():
+            return _promote_or_chain_fixed(world, arch_p, tail, alloc_fn, free_fn)
+        return _promote_or_chain_adaptive(world, arch_p, tail, alloc_fn, free_fn)
+    return _alloc_first_slab(world, arch_p, alloc_fn, free_fn, initial_bytes, initial_tiles)

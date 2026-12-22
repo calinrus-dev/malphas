@@ -4,45 +4,19 @@ from std.sys import size_of
 from ecs.types import AllocPagesFn, FreePagesFn
 from math.vec import TILE_WIDTH
 from ecs.sparse_rel import (
-    WILDCARD_TARGET,
-    RelationEdge,
-    relation_store_ensure_edge_cap,
-    relation_add_pair,
-    relation_remove_pair,
+    WILDCARD_TARGET, RelationEdge, relation_store_ensure_edge_cap, relation_add_pair, relation_remove_pair,
 )
 from ecs.slab import (
-    COMP_TRANSFORM,
-    COMP_WORLD,
-    COMP_HIERARCHY,
-    COL_LOCAL_X,
-    COL_LOCAL_Y,
-    COL_LOCAL_Z,
-    COL_WORLD_X,
-    COL_WORLD_Y,
-    COL_WORLD_Z,
-    slab_header,
-    slab_planar_base,
-    slab_col_f32,
-    slab_mark_row_epoch,
+    COMP_TRANSFORM, COMP_WORLD, COMP_HIERARCHY,
+    COL_LOCAL_X, COL_LOCAL_Y, COL_LOCAL_Z, COL_WORLD_X, COL_WORLD_Y, COL_WORLD_Z,
+    slab_header, slab_planar_base, slab_col_f32, slab_mark_row_epoch,
 )
 from ecs.archetype import (
-    INVALID_ENTITY,
-    MAX_DEPTH_LEVELS,
-    HierarchyNode,
-    EntityRecord,
-    make_depth_alive,
-    entity_index,
-    entity_generation,
+    INVALID_ENTITY, MAX_DEPTH_LEVELS, HierarchyNode, EntityRecord, make_depth_alive, entity_index, entity_generation,
 )
-from ecs.world_core import (
-    EcsWorld,
-    _alloc_raw,
-    _round_page_4k,
-    _copy_raw_bytes,
-    ecs_is_alive,
-)
+from ecs.world_core import EcsWorld, _alloc_raw, _round_page_4k, _copy_raw_bytes, ecs_is_alive
 from ecs.world_storage import _ensure_relations_init, _ensure_wave_slots
-from ecs.world_wave_plan import _compile_wave_plan, _execute_wave_plan
+from ecs.world_wave_plan import _wave_plan_matches, _compile_wave_plan, _execute_wave_plan
 
 
 # =========================================================================
@@ -268,17 +242,81 @@ def _subtree_fits(world: EcsWorld, entity: UInt64, depth: Int) -> Bool:
     return True
 
 
+def _ensure_root_in_wave0(
+    mut world: EcsWorld,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+    entity_id: UInt64,
+):
+    """Registers a root parent into depth_bucket[0] if not yet tracked in wave_slots."""
+    var idx = Int(entity_index(entity_id))
+    if world.wave_slot_of(idx) > 0:
+        return
+    var rec = world.entities()[unsafe_offset=idx]
+    var ws = _depth_bucket_add(
+        world, alloc_fn, free_fn, entity_id, INVALID_ENTITY,
+        rec.slab_ptr, rec.row_in_slab, 0, 0, 0,
+    )
+    if world.wave_slots_ptr != 0:
+        world.wave_slots()[unsafe_offset=idx] = UInt32(ws + 1) if ws >= 0 else UInt32(0)
+
+
+def ecs_attach_hierarchy_node(
+    mut world: EcsWorld,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+    child_entity: UInt64,
+    parent_entity: UInt64 = INVALID_ENTITY,
+) -> Bool:
+    """Fast O(1) spawn-time hierarchy attachment for user ChildOf entities (core or planar components)."""
+    if not ecs_is_alive(world, child_entity) or child_entity == parent_entity:
+        return False
+    var ents = world.entities()
+    var cidx = Int(entity_index(child_entity))
+    var crec = ents[unsafe_offset=cidx]
+    var depth = 0
+    var p_slab: UInt64 = 0
+    var p_row: UInt16 = 0
+    var valid_p = parent_entity != INVALID_ENTITY and ecs_is_alive(world, parent_entity)
+    if valid_p:
+        var pidx = Int(entity_index(parent_entity))
+        if world.wave_slot_of(pidx) == 0:
+            _ensure_root_in_wave0(world, alloc_fn, free_fn, parent_entity)
+        var prec = ents[unsafe_offset=pidx]
+        depth = prec.depth() + 1
+        if depth >= MAX_DEPTH_LEVELS:
+            return False
+        p_slab = prec.slab_ptr
+        p_row = prec.row_in_slab
+    var ws = _depth_bucket_add(
+        world, alloc_fn, free_fn, child_entity, parent_entity if valid_p else INVALID_ENTITY,
+        crec.slab_ptr, crec.row_in_slab, p_slab, p_row, depth,
+    )
+    if ws < 0:
+        return False
+    if world.wave_slots_ptr != 0:
+        world.wave_slots()[unsafe_offset=cidx] = UInt32(ws + 1)
+    crec.depth_and_alive = make_depth_alive(depth, 1)
+    ents[unsafe_offset=cidx] = crec
+    if valid_p and _ensure_relations_init(world, alloc_fn, free_fn):
+        if world.relations.free_edge_head < 0 and world.relations.edge_used >= world.relations.edge_cap:
+            _ = relation_store_ensure_edge_cap(world.relations, alloc_fn, free_fn)
+        _ = relation_add_pair(world.relations, child_entity, world.childof_rel_id, parent_entity)
+    return True
+
+
 def ecs_reparent(
     mut world: EcsWorld,
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
     child_entity: UInt64,
     new_parent_entity: UInt64,
+    require_core_comps: Bool = True,
 ) -> Bool:
     """
     Cycle-checked dynamic reparenting across 32 depth levels:
-    validates required hierarchy/transform/world masks, rejects self-parenting, dead parents,
-    and ancestor cycles; updates child and all descendants via unbounded RelationStore BFS.
+    rejects self-parenting, dead parents, depth overflows, and ancestor cycles; updates child
+    and all descendants via unbounded RelationStore BFS (supports both core and user planar entities).
     """
     if not ecs_is_alive(world, child_entity) or child_entity == new_parent_entity:
         return False
@@ -286,9 +324,10 @@ def ecs_reparent(
     var archs = world.archetypes()
     var cidx = Int(entity_index(child_entity))
     var crec = ents[unsafe_offset=cidx]
-    var req_child = COMP_HIERARCHY | COMP_TRANSFORM | COMP_WORLD
-    if (archs[unsafe_offset=Int(crec.archetype_idx)].comp_mask & req_child) != req_child:
-        return False
+    if require_core_comps:
+        var req_child = COMP_HIERARCHY | COMP_TRANSFORM | COMP_WORLD
+        if (archs[unsafe_offset=Int(crec.archetype_idx)].comp_mask & req_child) != req_child:
+            return False
     var valid_p = False
     var new_depth: Int = 0
     var p_slab: UInt64 = 0
@@ -296,11 +335,15 @@ def ecs_reparent(
     if new_parent_entity != INVALID_ENTITY:
         if not ecs_is_alive(world, new_parent_entity):
             return False
-        var prec = ents[unsafe_offset=Int(entity_index(new_parent_entity))]
-        if (archs[unsafe_offset=Int(prec.archetype_idx)].comp_mask & COMP_WORLD) == 0:
+        var pidx_n = Int(entity_index(new_parent_entity))
+        var prec = ents[unsafe_offset=pidx_n]
+        if require_core_comps and (archs[unsafe_offset=Int(prec.archetype_idx)].comp_mask & COMP_WORLD) == 0:
             return False
         if _is_ancestor_of(world, child_entity, new_parent_entity):
             return False
+        if not require_core_comps and world.wave_slot_of(pidx_n) == 0:
+            _ensure_root_in_wave0(world, alloc_fn, free_fn, new_parent_entity)
+            prec = ents[unsafe_offset=pidx_n]
         valid_p = True
         new_depth = prec.depth() + 1
         p_slab = prec.slab_ptr
@@ -381,6 +424,43 @@ def ecs_reparent(
     return True
 
 
+@always_inline
+def _bind_core_lw_ptrs(
+    s: UInt64,
+    mut lx: Pointer[Float32, MutUntrackedOrigin], mut ly: Pointer[Float32, MutUntrackedOrigin], mut lz: Pointer[Float32, MutUntrackedOrigin],
+    mut wx: Pointer[Float32, MutUntrackedOrigin], mut wy: Pointer[Float32, MutUntrackedOrigin], mut wz: Pointer[Float32, MutUntrackedOrigin],
+):
+    var sh = slab_header(s)[]
+    if sh.active_col_mask == 0x1C7:
+        var sb = slab_planar_base(s, sh)
+        var st = Int(sh.col_stride_64) << 6
+        lx = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb)
+        ly = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st)
+        lz = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st * 2)
+        wx = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st * 3)
+        wy = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st * 4)
+        wz = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st * 5)
+    else:
+        lx = slab_col_f32(s, COL_LOCAL_X); ly = slab_col_f32(s, COL_LOCAL_Y); lz = slab_col_f32(s, COL_LOCAL_Z)
+        wx = slab_col_f32(s, COL_WORLD_X); wy = slab_col_f32(s, COL_WORLD_Y); wz = slab_col_f32(s, COL_WORLD_Z)
+
+
+@always_inline
+def _bind_core_w_ptrs(
+    ps: UInt64,
+    mut wx: Pointer[Float32, MutUntrackedOrigin], mut wy: Pointer[Float32, MutUntrackedOrigin], mut wz: Pointer[Float32, MutUntrackedOrigin],
+):
+    var ph = slab_header(ps)[]
+    if ph.active_col_mask == 0x1C7:
+        var pb = slab_planar_base(ps, ph)
+        var pst = Int(ph.col_stride_64) << 6
+        wx = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=pb + pst * 3)
+        wy = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=pb + pst * 4)
+        wz = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=pb + pst * 5)
+    else:
+        wx = slab_col_f32(ps, COL_WORLD_X); wy = slab_col_f32(ps, COL_WORLD_Y); wz = slab_col_f32(ps, COL_WORLD_Z)
+
+
 def ecs_propagate_waves(mut world: EcsWorld, force_all: Bool = False) -> UInt32:
     """
     Propagates all active hierarchy waves (0..31) with self-healing depth_clean[d]
@@ -428,12 +508,12 @@ def ecs_propagate_waves(mut world: EcsWorld, force_all: Bool = False) -> UInt32:
                 cur = hdr[].next_slab_ptr
 
     if force_all:
-        if world.wave_plan_dirty != 0:
+        if not _wave_plan_matches(world, 0, 2):
             for dh in range(MAX_DEPTH_LEVELS):
                 if d_clean[unsafe_offset=dh] == 0 and d_cnts[unsafe_offset=dh] > 0:
                     _heal_depth_bucket(world, dh)
-            _ = _compile_wave_plan(world)
-        if world.wave_plan_dirty == 0 and world.wave_plan_ptr != 0:
+            _ = _compile_wave_plan(world, 0, 2)
+        if _wave_plan_matches(world, 0, 2):
             return updated + _execute_wave_plan(world)
 
     var c0_s: UInt64 = 0
@@ -458,19 +538,7 @@ def ecs_propagate_waves(mut world: EcsWorld, force_all: Bool = False) -> UInt32:
                 if s != 0:
                     if s != c0_s:
                         c0_s = s
-                        var sh = slab_header(s)[]
-                        if sh.active_col_mask == 0x1C7:
-                            var sb = slab_planar_base(s, sh)
-                            var st = Int(sh.col_stride_64) << 6
-                            c0_lx = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb)
-                            c0_ly = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st)
-                            c0_lz = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st * 2)
-                            c0_wx = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st * 3)
-                            c0_wy = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st * 4)
-                            c0_wz = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st * 5)
-                        else:
-                            c0_lx = slab_col_f32(s, COL_LOCAL_X); c0_ly = slab_col_f32(s, COL_LOCAL_Y); c0_lz = slab_col_f32(s, COL_LOCAL_Z)
-                            c0_wx = slab_col_f32(s, COL_WORLD_X); c0_wy = slab_col_f32(s, COL_WORLD_Y); c0_wz = slab_col_f32(s, COL_WORLD_Z)
+                        _bind_core_lw_ptrs(s, c0_lx, c0_ly, c0_lz, c0_wx, c0_wy, c0_wz)
                     var r = Int(node.self_row)
                     c0_wx[unsafe_offset=r] = c0_lx[unsafe_offset=r]
                     c0_wy[unsafe_offset=r] = c0_ly[unsafe_offset=r]
@@ -490,12 +558,7 @@ def ecs_propagate_waves(mut world: EcsWorld, force_all: Bool = False) -> UInt32:
                     continue
                 if s != c0_s:
                     c0_s = s
-                    c0_lx = slab_col_f32(s, COL_LOCAL_X)
-                    c0_ly = slab_col_f32(s, COL_LOCAL_Y)
-                    c0_lz = slab_col_f32(s, COL_LOCAL_Z)
-                    c0_wx = slab_col_f32(s, COL_WORLD_X)
-                    c0_wy = slab_col_f32(s, COL_WORLD_Y)
-                    c0_wz = slab_col_f32(s, COL_WORLD_Z)
+                    _bind_core_lw_ptrs(s, c0_lx, c0_ly, c0_lz, c0_wx, c0_wy, c0_wz)
                 if i0 + TILE_WIDTH <= d0_cnt and b0[unsafe_offset=i0 + TILE_WIDTH - 1].flags >= UInt16(TILE_WIDTH):
                     c0_wx.unsafe_store(r, c0_lx.unsafe_load[width=TILE_WIDTH](r))
                     c0_wy.unsafe_store(r, c0_ly.unsafe_load[width=TILE_WIDTH](r))
@@ -538,19 +601,7 @@ def ecs_propagate_waves(mut world: EcsWorld, force_all: Bool = False) -> UInt32:
                 if s != 0:
                     if s != cs:
                         cs = s
-                        var sh = slab_header(s)[]
-                        if sh.active_col_mask == 0x1C7:
-                            var sb = slab_planar_base(s, sh)
-                            var st = Int(sh.col_stride_64) << 6
-                            s_lx = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb)
-                            s_ly = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st)
-                            s_lz = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st * 2)
-                            s_wx = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st * 3)
-                            s_wy = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st * 4)
-                            s_wz = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st * 5)
-                        else:
-                            s_lx = slab_col_f32(s, COL_LOCAL_X); s_ly = slab_col_f32(s, COL_LOCAL_Y); s_lz = slab_col_f32(s, COL_LOCAL_Z)
-                            s_wx = slab_col_f32(s, COL_WORLD_X); s_wy = slab_col_f32(s, COL_WORLD_Y); s_wz = slab_col_f32(s, COL_WORLD_Z)
+                        _bind_core_lw_ptrs(s, s_lx, s_ly, s_lz, s_wx, s_wy, s_wz)
                     var r = Int(node.self_row)
                     if ps != 0:
                         if ps != cps:
@@ -558,15 +609,7 @@ def ecs_propagate_waves(mut world: EcsWorld, force_all: Bool = False) -> UInt32:
                             if ps == cs:
                                 p_wx = s_wx; p_wy = s_wy; p_wz = s_wz
                             else:
-                                var ph = slab_header(ps)[]
-                                if ph.active_col_mask == 0x1C7:
-                                    var pb = slab_planar_base(ps, ph)
-                                    var pst = Int(ph.col_stride_64) << 6
-                                    p_wx = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=pb + pst * 3)
-                                    p_wy = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=pb + pst * 4)
-                                    p_wz = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=pb + pst * 5)
-                                else:
-                                    p_wx = slab_col_f32(ps, COL_WORLD_X); p_wy = slab_col_f32(ps, COL_WORLD_Y); p_wz = slab_col_f32(ps, COL_WORLD_Z)
+                                _bind_core_w_ptrs(ps, p_wx, p_wy, p_wz)
                         var pr = Int(node.parent_row)
                         s_wx[unsafe_offset=r] = p_wx[unsafe_offset=pr] + s_lx[unsafe_offset=r]
                         s_wy[unsafe_offset=r] = p_wy[unsafe_offset=pr] + s_ly[unsafe_offset=r]
@@ -607,12 +650,7 @@ def ecs_propagate_waves(mut world: EcsWorld, force_all: Bool = False) -> UInt32:
                     continue
                 if s != cs:
                     cs = s
-                    s_lx = slab_col_f32(s, COL_LOCAL_X)
-                    s_ly = slab_col_f32(s, COL_LOCAL_Y)
-                    s_lz = slab_col_f32(s, COL_LOCAL_Z)
-                    s_wx = slab_col_f32(s, COL_WORLD_X)
-                    s_wy = slab_col_f32(s, COL_WORLD_Y)
-                    s_wz = slab_col_f32(s, COL_WORLD_Z)
+                    _bind_core_lw_ptrs(s, s_lx, s_ly, s_lz, s_wx, s_wy, s_wz)
                 var r = Int(node.self_row)
                 if ps == 0:
                     s_wx[unsafe_offset=r] = s_lx[unsafe_offset=r]
@@ -623,9 +661,7 @@ def ecs_propagate_waves(mut world: EcsWorld, force_all: Bool = False) -> UInt32:
                     continue
                 if ps != cps:
                     cps = ps
-                    p_wx = slab_col_f32(ps, COL_WORLD_X)
-                    p_wy = slab_col_f32(ps, COL_WORLD_Y)
-                    p_wz = slab_col_f32(ps, COL_WORLD_Z)
+                    _bind_core_w_ptrs(ps, p_wx, p_wy, p_wz)
                 var pr = Int(node.parent_row)
                 var px = p_wx[unsafe_offset=pr]
                 var py = p_wy[unsafe_offset=pr]
@@ -668,12 +704,7 @@ def ecs_propagate_waves(mut world: EcsWorld, force_all: Bool = False) -> UInt32:
                 var pr = Int(node.parent_row)
                 if s != cs:
                     cs = s
-                    s_lx = slab_col_f32(s, COL_LOCAL_X)
-                    s_ly = slab_col_f32(s, COL_LOCAL_Y)
-                    s_lz = slab_col_f32(s, COL_LOCAL_Z)
-                    s_wx = slab_col_f32(s, COL_WORLD_X)
-                    s_wy = slab_col_f32(s, COL_WORLD_Y)
-                    s_wz = slab_col_f32(s, COL_WORLD_Z)
+                    _bind_core_lw_ptrs(s, s_lx, s_ly, s_lz, s_wx, s_wy, s_wz)
                 if ps == 0:
                     s_wx[unsafe_offset=r] = s_lx[unsafe_offset=r]
                     s_wy[unsafe_offset=r] = s_ly[unsafe_offset=r]
@@ -704,3 +735,24 @@ def ecs_propagate_waves(mut world: EcsWorld, force_all: Bool = False) -> UInt32:
                 updated += 1
                 i += 1
     return updated
+
+
+def ecs_propagate_planar_3f(
+    mut world: EcsWorld,
+    local_cid: Int,
+    world_cid: Int,
+    force_all: Bool = True,
+) -> UInt32:
+    """Propagates 32-level ChildOf hierarchy over arbitrary 3xF32 STORAGE_TABLE_PLANAR_SOA [LocalT, WorldT] via AVX2 WavePlan."""
+    _ = force_all
+    _refresh_parent_wave_ptrs(world)
+    if not _wave_plan_matches(world, local_cid, world_cid):
+        var d_cnts = world.depth_counts()
+        var d_clean = world.depth_clean()
+        for dh in range(MAX_DEPTH_LEVELS):
+            if d_clean[unsafe_offset=dh] == 0 and d_cnts[unsafe_offset=dh] > 0:
+                _heal_depth_bucket(world, dh)
+        _ = _compile_wave_plan(world, local_cid, world_cid)
+    if _wave_plan_matches(world, local_cid, world_cid):
+        return _execute_wave_plan(world)
+    return 0

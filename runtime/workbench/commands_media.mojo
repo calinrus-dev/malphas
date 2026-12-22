@@ -18,6 +18,7 @@ from ecs.archetype import INVALID_ENTITY
 from ecs.world import ecs_get_planar_leaf_ptr, ecs_get_telemetry
 from math.vec import Vec3f
 from scene.scene_components import rhi_lookup_scene_comp_ids
+from scene.scene_state import scene_state_get, scene_state_set
 from ui.ui import ui_set_theme
 from workbench.command_types import (
     CMD_AUDIO_BAKE_FDTD,
@@ -116,11 +117,13 @@ def dispatch_media_command(
         var zoom = cmd.camera_zoom()
         guard (cmd.flags & CMD_FLAG_HAS_YAW) == 0 or finite_value(zoom) else:
             return CommandResult.fail(CMD_ERR_NON_FINITE)
-        if (cmd.flags & CMD_FLAG_HAS_X) != 0: state.ecs.cam_yaw = cmd.f0
-        if (cmd.flags & CMD_FLAG_HAS_Y) != 0: state.ecs.cam_pitch = min(max(cmd.f1, Float32(-1.45)), Float32(1.45))
-        if (cmd.flags & CMD_FLAG_HAS_Z) != 0: state.ecs.cam_dist = min(max(cmd.f2, Float32(0.5)), Float32(250.0))
+        var st = scene_state_get(state.ecs)
+        if (cmd.flags & CMD_FLAG_HAS_X) != 0: st.cam_yaw = cmd.f0
+        if (cmd.flags & CMD_FLAG_HAS_Y) != 0: st.cam_pitch = min(max(cmd.f1, Float32(-1.45)), Float32(1.45))
+        if (cmd.flags & CMD_FLAG_HAS_Z) != 0: st.cam_dist = min(max(cmd.f2, Float32(0.5)), Float32(250.0))
         if (cmd.flags & CMD_FLAG_HAS_SCALE) != 0:
-            state.ecs.cam_target_x = cmd.f3; state.ecs.cam_target_y = cmd.f4; state.ecs.cam_target_z = cmd.f5
+            st.cam_target_x = cmd.f3; st.cam_target_y = cmd.f4; st.cam_target_z = cmd.f5
+        scene_state_set(state.ecs, st)
         if (cmd.flags & CMD_FLAG_HAS_YAW) != 0:
             state.ortho_zoom = min(max(zoom, Float32(0.4)), Float32(30.0))
         state.layout_dirty = 1
@@ -129,7 +132,8 @@ def dispatch_media_command(
         var tel = ecs_get_telemetry(state.ecs, eid)
         guard tel.alive != 0 else:
             return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
-        var target_dist = min(max(state.ecs.cam_dist, Float32(2.6)), Float32(5.5))
+        var st = scene_state_get(state.ecs)
+        var target_dist = min(max(st.cam_dist, Float32(2.6)), Float32(5.5))
         if cmd.source == CMD_SRC_HUMAN and cmd.arg0 == 0:
             state.cam_anim_goal_tx = tel.world_x
             state.cam_anim_goal_ty = tel.world_y
@@ -137,10 +141,11 @@ def dispatch_media_command(
             state.cam_anim_goal_dist = target_dist
             state.cam_anim_active = 1
         else:
-            state.ecs.cam_target_x = tel.world_x
-            state.ecs.cam_target_y = tel.world_y
-            state.ecs.cam_target_z = tel.world_z
-            state.ecs.cam_dist = target_dist
+            st.cam_target_x = tel.world_x
+            st.cam_target_y = tel.world_y
+            st.cam_target_z = tel.world_z
+            st.cam_dist = target_dist
+            scene_state_set(state.ecs, st)
             state.cam_anim_active = 0
         state.layout_dirty = 1
         editor_set_status(state, "Camera focused on selection")

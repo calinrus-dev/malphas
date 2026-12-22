@@ -1,5 +1,6 @@
 """Typed world registration, checked get/set, and inherited (REL_ISA) component resolution."""
 
+from std.benchmark import keep
 from std.reflection import reflect
 from std.sys import size_of
 from ecs.types import AllocPagesFn, FreePagesFn
@@ -15,7 +16,8 @@ from ecs.registry import (
     CompNameEntry,
 )
 from ecs.slab import align_up_64, slab_header, slab_blob_col_addr
-from ecs.archetype import INVALID_ENTITY, entity_index
+from ecs.archetype import INVALID_ENTITY, entity_generation, entity_index
+from ecs.planar_views import planar_gather_strided, planar_gather_uniform_4b, planar_is_all_4b, planar_slot_base_addr
 from ecs.world_core import EcsWorld, _copy_raw_bytes, ecs_is_alive
 from ecs.world_storage import (
     ecs_register_component,
@@ -185,28 +187,65 @@ def ecs_set_typed[T: Copyable & Deinitable](
         and sk != STORAGE_SPARSE_SET
     ):
         return False
-    var local_copy = val.copy()
-    var addr = UInt64(Int(Pointer(to=local_copy)))
+    var addr = UInt64(Int(Pointer(to=val)))
     var ok: Bool
     if sk == STORAGE_SPARSE_SET:
         if cd.sparse_pool_idx < 0 or Int(world.sparse_pools()[unsafe_offset=Int(cd.sparse_pool_idx)].elem_bytes) != size_of[T]():
-            _ = local_copy^
             return False
         ok = ecs_set_sparse_component(world, alloc_fn, free_fn, entity_id, comp_id, addr)
-        if ok:
-            var dst = ecs_get_sparse_component(world, entity_id, comp_id)
-            if dst != 0:
-                Pointer[T, MutUntrackedOrigin](unsafe_from_address=Int(dst))[] = local_copy.copy()
-    elif sk == STORAGE_TABLE_PLANAR_SOA:
-        ok = ecs_set_dynamic_blob(world, alloc_fn, free_fn, entity_id, comp_id, addr, size_of[T]())
     else:
         ok = ecs_set_dynamic_blob(world, alloc_fn, free_fn, entity_id, comp_id, addr, size_of[T]())
-        if ok:
-            var dst = ecs_get_dynamic_blob(world, entity_id, comp_id)
-            if dst != 0:
-                Pointer[T, MutUntrackedOrigin](unsafe_from_address=Int(dst))[] = local_copy.copy()
-    _ = local_copy^
+    keep(val)
     return ok
+
+
+@always_inline
+def ecs_get_planar_fast[T: Copyable & Deinitable](
+    world: EcsWorld,
+    entity_id: UInt64,
+    comp_id: Int,
+) -> Optional[T]:
+    """Zero-spill O(1) checked random lookup for STORAGE_TABLE_PLANAR_SOA user structs."""
+    var idx = Int(entity_index(entity_id))
+    if idx <= 0 or idx >= Int(world.max_entities) or comp_id < 64 or comp_id >= MAX_COMPONENTS:
+        return None
+    var rec = world.entities()[unsafe_offset=idx]
+    if not rec.is_alive() or rec.generation != entity_generation(entity_id):
+        return None
+    var arch_p = world.archetypes().unsafe_offset(Int(rec.archetype_idx))
+    comptime all_4b = planar_is_all_4b[T]()
+    comptime if all_4b:
+        if (
+            arch_p[].uniform_4b_leaf_count > 0
+            and arch_p[].blob_col_count > 0
+            and arch_p[].blob_comp_ids[0] == UInt8(comp_id)
+        ):
+            var stride_4b = Int(slab_header(rec.slab_ptr)[].col_stride_64) << 6
+            var base = Int(rec.slab_ptr) + (Int(rec.col0_block) << 6)
+            return planar_gather_uniform_4b[T](base, stride_4b, Int(rec.row_in_slab))
+    var b_slot = arch_p[].find_blob_slot(UInt8(comp_id))
+    if b_slot < 0 or ((arch_p[].blob_planar_mask >> UInt32(b_slot)) & 1) == 0:
+        return None
+    var hdr_p = slab_header(rec.slab_ptr)
+    var stride_4b = Int(hdr_p[].col_stride_64) << 6
+    var base = planar_slot_base_addr(rec.slab_ptr, hdr_p, arch_p, b_slot, stride_4b, Int(rec.col0_block) << 6)
+    comptime if all_4b:
+        if arch_p[].uniform_4b_leaf_count > 0:
+            return planar_gather_uniform_4b[T](base, stride_4b, Int(rec.row_in_slab))
+    return planar_gather_strided[T](base, Int(hdr_p[].entity_capacity), stride_4b, Int(rec.row_in_slab))
+
+
+@always_inline
+def ecs_get_sparse_fast[T: Copyable & Deinitable](
+    world: EcsWorld,
+    entity_id: UInt64,
+    comp_id: Int,
+) -> Optional[T]:
+    """Zero-overhead checked O(1) lookup for STORAGE_SPARSE_SET user structs."""
+    var src = ecs_get_sparse_component(world, entity_id, comp_id)
+    if src == 0:
+        return None
+    return Pointer[T, ImmAnyOrigin](unsafe_from_address=Int(src))[].copy()
 
 
 def ecs_get_typed[T: Copyable & Deinitable](

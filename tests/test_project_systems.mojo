@@ -5,17 +5,19 @@ from std.ffi import external_call, OwnedDLHandle
 from std.sys import argv, size_of
 from std.testing import assert_almost_equal, assert_equal, assert_true
 from ecs.archetype import INVALID_ENTITY, entity_index
-from ecs.scene_refs import (
+from scene.scene_refs import (
     ROLE_MOVE, ROLE_SPIN, ecs_bind_role, ecs_ensure_authored_mesh_cid, ecs_ensure_role_bindings_cid,
     ecs_resolve_role, ecs_set_authored_mesh, verify_scene_ref_layouts,
 )
+from scene.scene_runtime import scene_step_simulation, scene_world_init
+from scene.scene_state import scene_set_root
 from ecs.slab import (
     COL_YAW, COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_WORLD,
     slab_clear_channel, slab_col_f32, slab_header,
 )
 from ecs.world import (
-    EcsWorld, ecs_despawn, ecs_get_telemetry, ecs_spawn_archetype, ecs_step_simulation,
-    ecs_world_destroy, ecs_world_init, ecs_world_snapshot_load, ecs_world_snapshot_save,
+    EcsWorld, ecs_despawn, ecs_get_telemetry, ecs_spawn_archetype,
+    ecs_world_destroy, ecs_world_snapshot_load, ecs_world_snapshot_save,
 )
 from input import INPUT_EVENT_KEY, INPUT_EVENT_KEY_UP, InputActionMap
 from systems import MoveWithInput, tick
@@ -47,11 +49,11 @@ def _yaw(world: EcsWorld, entity: UInt64) -> Float32:
 
 def main() raises:
     var world = EcsWorld.empty()
-    assert_equal(ecs_world_init(world, _alloc, 1, 1024, _free), Int32(0))
+    assert_equal(scene_world_init(world, _alloc, 1, 1024, _free), Int32(0))
     var root = ecs_spawn_archetype(world, _alloc, _free, COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY,
                                    0, INVALID_ENTITY, 0, 0, 0)
     assert_equal(root, UInt64(1))
-    world.root_entity_id = root
+    scene_set_root(world, root)
     assert_equal(_mesh(world, 0, -1.35), UInt64(2))
     assert_equal(_mesh(world, 1, 1.35), UInt64(3))
     var floor = _mesh(world, 0, 0)
@@ -77,7 +79,7 @@ def main() raises:
         assert_equal(rc, Int32(0))
         assert_true(slab_header(slab)[].dirty_pos.changed_sim_mask != 0)
         assert_true(slab_header(slab)[].dirty_ch2_render != 0)
-        _ = ecs_step_simulation(world, dt, UInt64(frame + 1), None, False)
+        _ = scene_step_simulation(world, dt, UInt64(frame + 1), None, False)
         slab_clear_channel(slab, 0)
         slab_clear_channel(slab, 2)
     assert_almost_equal(_yaw(world, 2), Float32(1), atol=1e-5)
@@ -155,7 +157,7 @@ def main() raises:
     var slen = ecs_world_snapshot_save(world, UInt64(Int(snap)), 65536, True)
     assert_true(slen > 0)
     var reloaded = EcsWorld.empty()
-    assert_equal(ecs_world_init(reloaded, _alloc, 1, 1024, _free), Int32(0))
+    assert_equal(scene_world_init(reloaded, _alloc, 1, 1024, _free), Int32(0))
     _ = ecs_ensure_authored_mesh_cid(reloaded, _alloc, _free)
     _ = ecs_ensure_role_bindings_cid(reloaded, _alloc, _free)
     assert_true(ecs_world_snapshot_load(reloaded, _alloc, _free, UInt64(Int(snap)), slen) > 0)

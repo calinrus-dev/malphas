@@ -9,6 +9,7 @@ from scene.scene_components import (
     PRIM_POINT_LIGHT,
     PRIM_SPOT_LIGHT,
 )
+from scene.scene_state import scene_state_get, scene_state_set
 from ui.ui import (
     ICON_AI_SPARK,
     ICON_CAMERA,
@@ -71,23 +72,26 @@ def step_camera_focus_anim(mut state: EditorWorldState, dt_seconds: Float32) -> 
         return False
     var dt = min(max(dt_seconds, Float32(1.0 / 240.0)), Float32(0.05))
     var alpha = Float32(1.0) - exp(-dt * Float32(14.0))
-    var dx = state.cam_anim_goal_tx - state.ecs.cam_target_x
-    var dy = state.cam_anim_goal_ty - state.ecs.cam_target_y
-    var dz = state.cam_anim_goal_tz - state.ecs.cam_target_z
-    var dd = state.cam_anim_goal_dist - state.ecs.cam_dist
+    var st = scene_state_get(state.ecs)
+    var dx = state.cam_anim_goal_tx - st.cam_target_x
+    var dy = state.cam_anim_goal_ty - st.cam_target_y
+    var dz = state.cam_anim_goal_tz - st.cam_target_z
+    var dd = state.cam_anim_goal_dist - st.cam_dist
     var err = abs(dx) + abs(dy) + abs(dz) + abs(dd)
     if err < Float32(0.0025):
-        state.ecs.cam_target_x = state.cam_anim_goal_tx
-        state.ecs.cam_target_y = state.cam_anim_goal_ty
-        state.ecs.cam_target_z = state.cam_anim_goal_tz
-        state.ecs.cam_dist = state.cam_anim_goal_dist
+        st.cam_target_x = state.cam_anim_goal_tx
+        st.cam_target_y = state.cam_anim_goal_ty
+        st.cam_target_z = state.cam_anim_goal_tz
+        st.cam_dist = state.cam_anim_goal_dist
+        scene_state_set(state.ecs, st)
         state.cam_anim_active = 0
         state.layout_dirty = 1
         return False
-    state.ecs.cam_target_x += dx * alpha
-    state.ecs.cam_target_y += dy * alpha
-    state.ecs.cam_target_z += dz * alpha
-    state.ecs.cam_dist += dd * alpha
+    st.cam_target_x += dx * alpha
+    st.cam_target_y += dy * alpha
+    st.cam_target_z += dz * alpha
+    st.cam_dist += dd * alpha
+    scene_state_set(state.ecs, st)
     return True
 
 

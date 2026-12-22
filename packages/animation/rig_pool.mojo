@@ -1,6 +1,7 @@
+"""PAL-backed W=8 SIMD batched character rig pool and frustum-culled bone palette evaluator."""
+
 from std.memory import OpaquePointer
 from std.sys import size_of
-from ecs.types import AllocPagesFn, FreePagesFn
 from math.vec import TILE_WIDTH, TileF32
 from math.xform import (
     AabbTile,
@@ -14,6 +15,7 @@ from math.xform import (
     quat_nlerp_tile,
     quat_to_mat3x4_tile,
 )
+from .types import AnimAllocFn, AnimFreeFn
 
 
 @always_inline
@@ -67,7 +69,7 @@ struct SkeletonAsset(TrivialRegisterPassable):
 
 def skeleton_init(
     mut skel: SkeletonAsset,
-    alloc_fn: AllocPagesFn,
+    alloc_fn: AnimAllocFn,
     bone_count: Int,
 ) -> Bool:
     """Allocates a PAL-backed SkeletonAsset initialized to root identity bind poses."""
@@ -100,7 +102,7 @@ def skeleton_init(
     return True
 
 
-def skeleton_destroy(mut skel: SkeletonAsset, free_fn: FreePagesFn):
+def skeleton_destroy(mut skel: SkeletonAsset, free_fn: AnimFreeFn):
     if skel.base_ptr != 0:
         free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(skel.base_ptr)), skel.base_bytes)
     skel = SkeletonAsset.empty()
@@ -164,7 +166,7 @@ struct AnimClipAsset(TrivialRegisterPassable):
 
 def anim_clip_init(
     mut clip: AnimClipAsset,
-    alloc_fn: AllocPagesFn,
+    alloc_fn: AnimAllocFn,
     bone_count: Int,
     keyframe_count: Int = 2,
     duration: Float32 = 1.0,
@@ -203,7 +205,7 @@ def anim_clip_init(
     return True
 
 
-def anim_clip_destroy(mut clip: AnimClipAsset, free_fn: FreePagesFn):
+def anim_clip_destroy(mut clip: AnimClipAsset, free_fn: AnimFreeFn):
     if clip.base_ptr != 0:
         free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(clip.base_ptr)), clip.base_bytes)
     clip = AnimClipAsset.empty()
@@ -275,7 +277,7 @@ struct AnimRigPool(TrivialRegisterPassable):
 
 def anim_pool_init(
     mut pool: AnimRigPool,
-    alloc_fn: AllocPagesFn,
+    alloc_fn: AnimAllocFn,
     max_rigs: Int,
     max_bones: Int = 64,
 ) -> Bool:
@@ -320,7 +322,7 @@ def anim_pool_init(
     return True
 
 
-def anim_pool_destroy(mut pool: AnimRigPool, free_fn: FreePagesFn):
+def anim_pool_destroy(mut pool: AnimRigPool, free_fn: AnimFreeFn):
     if pool.base_ptr != 0:
         free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(pool.base_ptr)), pool.base_bytes)
     pool = AnimRigPool.empty()

@@ -10,6 +10,7 @@ from ecs.world import (
     ecs_query_relation_sources, ecs_query_relation_targets, ecs_reparent, ecs_set_local_pos, ecs_spawn_archetype,
     ecs_transition_component, ecs_world_destroy,
 )
+from scene.scene_state import scene_root, scene_set_root
 from workbench.hierarchy_move import _branch_fits, tree_parent
 from workbench.state import EDITOR_MODE_EDIT, LOG_ERR, TREE_FILTER_ALL, EditorWorldState, editor_set_expanded, editor_set_status
 from workbench.tree_selection import selection_at, selection_count
@@ -19,7 +20,7 @@ comptime GROUP_MASK = COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY
 
 
 def can_ungroup(world: EcsWorld, eid: UInt64) -> Bool:
-    if eid == world.root_entity_id or not ecs_is_alive(world, eid) or tree_parent(world, eid) == INVALID_ENTITY:
+    if eid == scene_root(world) or not ecs_is_alive(world, eid) or tree_parent(world, eid) == INVALID_ENTITY:
         return False
     var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
     var arch = world.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
@@ -45,7 +46,7 @@ def can_group(state: EditorWorldState) -> Bool:
     var parent = tree_parent(state.ecs, state.selected_entity_id)
     for i in range(count):
         var eid = selection_at(state.tree_selection, state.ecs, state.selected_entity_id, i)
-        if eid == INVALID_ENTITY or eid == state.ecs.root_entity_id or tree_parent(state.ecs, eid) != parent:
+        if eid == INVALID_ENTITY or eid == scene_root(state.ecs) or tree_parent(state.ecs, eid) != parent:
             return False
     return True
 
@@ -101,7 +102,7 @@ def _edit_group(
         y += t.world_y
         z += t.world_z
     if parent == INVALID_ENTITY:
-        parent = world.root_entity_id
+        parent = scene_root(world)
     var base = ecs_get_telemetry(world, parent)
     var group = ecs_spawn_archetype(
         world, alloc_fn, free_fn, GROUP_MASK, 0, parent,
@@ -140,7 +141,7 @@ def scene_group(
     if not ready:
         editor_set_status(state, "Could not stage group edit", LOG_ERR)
         return False
-    candidate.root_entity_id = state.ecs.root_entity_id
+    scene_set_root(candidate, scene_root(state.ecs))
     var selected = _edit_group(candidate, state, ungroup, alloc_fn, free_fn)
     if selected == INVALID_ENTITY or not restore_draw_order(state.ecs, candidate):
         ecs_world_destroy(candidate, free_fn)

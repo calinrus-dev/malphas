@@ -4,6 +4,7 @@ from std.testing import assert_equal, assert_true, assert_almost_equal
 from audio import AUDIO_MAT_METAL, AUDIO_MAT_STONE
 from ecs.slab import COMP_RENDER, COMP_WORLD, COMP_TRANSFORM, COMP_HIERARCHY, COMP_VELOCITY
 from ecs.world import ecs_spawn_archetype
+from scene.scene_state import scene_root
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from test_workbench_play_recovery import play_command
 from workbench.app import editor_world_destroy, editor_world_init
@@ -20,7 +21,7 @@ def main() raises:
         var frame = _make_empty_frame()
         assert_true(play_command(state, frame, CMD_NEW_SCENE))
         var mask = COMP_RENDER | COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY | COMP_VELOCITY
-        var root = state.ecs.root_entity_id
+        var root = scene_root(state.ecs)
         var box: UInt64 = 0
         var raised = scene == 2
         for i in range(2):

@@ -34,7 +34,7 @@
   </g>
   <g id="card-header">
     <polygon points="27.5,17.2 31.0,20.7 27.5,24.2 24.0,20.7" fill="#10b981"/>
-    <text x="37" y="24" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="600" letter-spacing="1.2" fill="#34d399">MALPHAS ENGINE · PROBE-CERTIFIED</text>
+    <text x="37" y="24" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="600" letter-spacing="1.2" fill="#34d399">MALPHAS ENGINE · STATUS</text>
     <text x="24" y="48" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="19" font-weight="700" fill="#f0f6fc">Engine Maturity</text>
     <text x="24" y="67" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="11.5" fill="#8b949e">Core runtime, renderer, physics, audio &amp; SDK</text>
     <circle cx="504.0" cy="44.0" r="27.0" fill="#0d1118" stroke="#1f2630" stroke-width="4.2"/>

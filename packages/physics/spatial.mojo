@@ -1,8 +1,10 @@
+"""PAL-backed 3D uniform spatial hash broadphase and W=8 SIMD AABB/sphere queries."""
+
 from std.memory import OpaquePointer
 from std.sys import size_of
 from math.vec import TILE_WIDTH, TileF32
 from math.xform import AabbTile, TileBool, aabb_overlap_tile, aabb_sphere_overlap_tile
-from ecs.types import AllocPagesFn, FreePagesFn
+from .types import PhysicsAllocFn, PhysicsFreeFn
 
 comptime INVALID_SPATIAL_SLOT: UInt32 = 0xFFFFFFFF
 comptime SPATIAL_NODE_NULL: Int32 = -1
@@ -165,7 +167,7 @@ struct SpatialGrid(TrivialRegisterPassable):
 
 def spatial_init(
     mut grid: SpatialGrid,
-    alloc_fn: AllocPagesFn,
+    alloc_fn: PhysicsAllocFn,
     max_entities: Int,
     cell_size: Float32 = 4.0,
     fat_margin: Float32 = 0.15,
@@ -235,7 +237,7 @@ def spatial_init(
     return True
 
 
-def spatial_destroy(mut grid: SpatialGrid, free_fn: FreePagesFn):
+def spatial_destroy(mut grid: SpatialGrid, free_fn: PhysicsFreeFn):
     """Releases all PAL pages owned by SpatialGrid with zero leaks."""
     if grid.base_ptr != 0:
         free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(grid.base_ptr)), grid.base_bytes)

@@ -7,16 +7,18 @@ from abi.host import (
     AiBridgeTable, AiStatus, AllocPagesFn, FrameState, FreePagesFn,
 )
 from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
-from ecs.scene_refs import ecs_role_hash_bytes
 from ecs.slab import (
     COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z, COMP_DISABLED, COMP_PREFAB, COMP_RENDER,
     slab_col_f32, slab_has_col, slab_header,
 )
-from ecs.world import (
+from ecs.world import ecs_get_telemetry, ecs_is_alive
+from scene.scene_prefabs import (
     PREFAB_AMBER, PREFAB_CHROME_ORB, PREFAB_COLUMN, PREFAB_EMERALD, PREFAB_GOLD_ORB,
     PREFAB_LIGHT_CANOPY, PREFAB_MONOLITH, PREFAB_PEDESTAL, PREFAB_WALL_BACK,
-    PREFAB_WALL_CRIMSON, PREFAB_WALL_TEAL, ecs_get_telemetry, ecs_is_alive,
+    PREFAB_WALL_CRIMSON, PREFAB_WALL_TEAL,
 )
+from scene.scene_refs import ecs_role_hash_bytes
+from scene.scene_state import scene_root, scene_state_get
 from renderer.planner import project_world_to_screen
 from workbench.state_fmt import bytes_eq as _bytes_eq
 from workbench.light_properties import light_property_command
@@ -154,7 +156,7 @@ def _resolve_entity_arg(
         return state.selected_entity_id if key == "entity_id" else INVALID_ENTITY
     var index = read_uint32(ptr, length, offset)
     if index == 0 and key == "parent_id":
-        return state.ecs.root_entity_id
+        return scene_root(state.ecs)
     if index <= 0 or index >= Int(state.ecs.max_entities):
         return INVALID_ENTITY
     var rec = state.ecs.entities()[unsafe_offset=index]
@@ -523,9 +525,10 @@ def ai_execute_tool_json(
         var ty_ok = _json_get_f32(req_ptr, req_len, "target_y", cmd.f4)
         var tz_ok = _json_get_f32(req_ptr, req_len, "target_z", cmd.f5)
         if tx_ok or ty_ok or tz_ok:
-            if not tx_ok: cmd.f3 = state.ecs.cam_target_x
-            if not ty_ok: cmd.f4 = state.ecs.cam_target_y
-            if not tz_ok: cmd.f5 = state.ecs.cam_target_z
+            var cam_st = scene_state_get(state.ecs)
+            if not tx_ok: cmd.f3 = cam_st.cam_target_x
+            if not ty_ok: cmd.f4 = cam_st.cam_target_y
+            if not tz_ok: cmd.f5 = cam_st.cam_target_z
             cmd.flags |= CMD_FLAG_HAS_SCALE
         var zoom: Float32 = 0
         if _json_get_f32(req_ptr, req_len, "ortho_zoom", zoom):

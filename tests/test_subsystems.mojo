@@ -24,7 +24,7 @@ from math.xform import (
     sincos_tile_fast,
     verify_xform_layouts,
 )
-from ecs.spatial import (
+from physics.spatial import (
     INVALID_SPATIAL_SLOT,
     SpatialGrid,
     spatial_destroy,
@@ -40,7 +40,7 @@ from ecs.spatial import (
     spatial_update_slot,
     verify_spatial_layouts,
 )
-from ecs.anim import (
+from animation.rig_pool import (
     AnimClipAsset,
     AnimRigPool,
     SkeletonAsset,
@@ -61,7 +61,7 @@ from ecs.anim import (
     skeleton_set_bone,
     verify_anim_layouts,
 )
-from ecs.keyframes import (
+from animation.curves import (
     CURVE_CUBIC_HERMITE,
     CURVE_EASE_IN_OUT,
     CURVE_LINEAR,
@@ -71,11 +71,11 @@ from ecs.keyframes import (
     WRAP_PING_PONG,
     ScalarKeyframe,
     TransformKeyframe,
-    ecs_apply_transform_curve,
     eval_scalar_curve,
     eval_transform_curve,
-    verify_keyframe_layouts,
+    verify_curve_layouts,
 )
+from anim_runtime.curve_sync import ecs_apply_transform_curve
 from ecs.archetype import INVALID_ENTITY
 from ecs.slab import COMP_DISABLED, COMP_PREFAB, COMP_TRANSFORM
 from ecs.world import (
@@ -1003,7 +1003,7 @@ def test_milestone9_scene_components_lights_camera_primitives_and_roundtrip() ra
     verify_scene_component_layouts()
     var tr = _tracker_begin()
     var w = EcsWorld.empty()
-    assert_equal(ecs_world_init(w, _tracked_alloc, 0, 256, _tracked_free), Int32(0))
+    assert_equal(ecs_world_init(w, _tracked_alloc, 256, _tracked_free), Int32(0))
 
     var cids = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
     assert_true(cids.light_cid >= 64)
@@ -1109,7 +1109,7 @@ def test_milestone9_scene_components_lights_camera_primitives_and_roundtrip() ra
 def test_scene_light_counts_and_gpu_capacity() raises:
     var tr = _tracker_begin()
     var w = EcsWorld.empty()
-    assert_equal(ecs_world_init(w, _tracked_alloc, 0, 512, _tracked_free), Int32(0))
+    assert_equal(ecs_world_init(w, _tracked_alloc, 512, _tracked_free), Int32(0))
     var cids = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
     # Disabled entities, prefabs and lights with the enabled flag cleared never consume a slot.
     var excluded: List[UInt64] = [COMP_DISABLED, COMP_PREFAB, 0]
@@ -1176,7 +1176,7 @@ def test_scene_light_counts_and_gpu_capacity() raises:
 # Test 7: Milestone 10 - Keyframe Property & Transform Curve Tracks + ECS Sync
 # ==============================================================================
 def test_milestone10_keyframe_scalar_and_transform_curves() raises:
-    verify_keyframe_layouts()
+    verify_curve_layouts()
     var sk = List[ScalarKeyframe](capacity=3)
     sk.append(ScalarKeyframe(0.0, 0.0, 0.0, 2.0))
     sk.append(ScalarKeyframe(1.0, 10.0, 2.0, 0.0))
@@ -1197,7 +1197,7 @@ def test_milestone10_keyframe_scalar_and_transform_curves() raises:
     # Apply TransformKeyframe curve directly to a live ECS entity
     var tr = _tracker_begin()
     var w = EcsWorld.empty()
-    assert_equal(ecs_world_init(w, _tracked_alloc, 0, 64, _tracked_free), Int32(0))
+    assert_equal(ecs_world_init(w, _tracked_alloc, 64, _tracked_free), Int32(0))
     var cids = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
     var eid = ecs_spawn_primitive(w, cids, PRIM_CUBE, 0.0, 0.0, 0.0, _tracked_alloc, _tracked_free)
     var tk = List[TransformKeyframe](capacity=2)

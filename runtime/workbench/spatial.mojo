@@ -5,6 +5,7 @@ from ecs.archetype import make_entity_id
 from ecs.query import sincos_tile
 from ecs.world import ecs_get_telemetry, ecs_is_alive
 from ecs.world_hierarchy import _is_ancestor_of
+from scene.scene_state import scene_set_camera, scene_state_get, scene_state_set
 from workbench.play_session import build_mscene_camera
 from workbench.inspector import inspector_read_field_f32
 from math.vec import TileF32
@@ -104,10 +105,12 @@ def _frame_group(mut state: EditorWorldState, vp: UiRect):
     var radius = Float32(0.5) * sqrt(dx * dx + dy * dy + dz * dz)
     var tangent = Float32(0.41421356) * min(vp.w / vp.h, Float32(1))
     var dist = radius * Float32(1.08) * sqrt(1 + tangent * tangent) / tangent
-    state.ecs.cam_target_x = (x0 + x1) * Float32(0.5)
-    state.ecs.cam_target_y = (y0 + y1) * Float32(0.5)
-    state.ecs.cam_target_z = (z0 + z1) * Float32(0.5)
-    state.ecs.cam_dist = min(max(dist, Float32(1.5)), Float32(45))
+    var st = scene_state_get(state.ecs)
+    st.cam_target_x = (x0 + x1) * Float32(0.5)
+    st.cam_target_y = (y0 + y1) * Float32(0.5)
+    st.cam_target_z = (z0 + z1) * Float32(0.5)
+    st.cam_dist = min(max(dist, Float32(1.5)), Float32(45))
+    scene_state_set(state.ecs, st)
     state.cam_anim_active = 0
     state.layout_dirty = 1
 
@@ -162,25 +165,18 @@ def draw_spatial_controls(mut state: EditorWorldState, vp: UiRect):
         if ui_button(state.ui_ctx, ui_id("vp_back"), back, String("Back"), False):
             var orbit = state.previous_orbit
             state.cam_anim_active = 0
-            state.ecs.cam_yaw = orbit.yaw
-            state.ecs.cam_pitch = orbit.pitch
-            state.ecs.cam_dist = orbit.dist
-            state.ecs.cam_target_x = orbit.target_x
-            state.ecs.cam_target_y = orbit.target_y
-            state.ecs.cam_target_z = orbit.target_z
+            scene_set_camera(
+                state.ecs, orbit.yaw, orbit.pitch, orbit.dist,
+                orbit.target_x, orbit.target_y, orbit.target_z,
+            )
             state.has_previous_orbit = False
             state.layout_dirty = 1
         ui_tooltip(state.ui_ctx, back, String("Return to the camera before switching axes"))
     if ui_button(state.ui_ctx, ui_id("vp_home"), home, String("Home"), False):
         state.has_previous_orbit = False
-        # Keep in sync with ecs_world_init's default orbit.
+        # Keep in sync with SceneState.default()'s default orbit.
         state.cam_anim_active = 0
-        state.ecs.cam_yaw = -0.22
-        state.ecs.cam_pitch = 0.17
-        state.ecs.cam_dist = 6.70
-        state.ecs.cam_target_x = 0.08
-        state.ecs.cam_target_y = 1.06
-        state.ecs.cam_target_z = -0.35
+        scene_set_camera(state.ecs, -0.22, 0.17, 6.70, 0.08, 1.06, -0.35)
         state.layout_dirty = 1
     ui_tooltip(state.ui_ctx, home, String("Reset orbit camera"))
     home.x += home.w + gap
@@ -190,7 +186,8 @@ def draw_spatial_controls(mut state: EditorWorldState, vp: UiRect):
     ui_tooltip(state.ui_ctx, home, String("Frame selection and its children"))
 
     # Signs match the Y-flipped Vulkan projection in build_orbit_camera_gpu.
-    var sc = sincos_tile(TileF32(state.ecs.cam_pitch, state.ecs.cam_yaw, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
+    var cam_st = scene_state_get(state.ecs)
+    var sc = sincos_tile(TileF32(cam_st.cam_pitch, cam_st.cam_yaw, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
     var unit = th.scaled(28.0)
     var cx = vp.x + th.scaled(45.0)
     var cy = vp.y1() - th.scaled(45.0)
@@ -215,8 +212,10 @@ def draw_spatial_controls(mut state: EditorWorldState, vp: UiRect):
                     state.previous_orbit = orbit
                     state.has_previous_orbit = True
                 state.cam_anim_active = 0
-                state.ecs.cam_yaw = Float32(1.570796327) if k == 0 else Float32(0)
-                state.ecs.cam_pitch = Float32(1.569) if k == 1 else Float32(0)
+                var vst = scene_state_get(state.ecs)
+                vst.cam_yaw = Float32(1.570796327) if k == 0 else Float32(0)
+                vst.cam_pitch = Float32(1.569) if k == 1 else Float32(0)
+                scene_state_set(state.ecs, vst)
                 state.layout_dirty = 1
     if overlay:
         ui_overlay_end(state.ui_ctx)
@@ -272,10 +271,11 @@ def draw_ground_grid(mut state: EditorWorldState, vp: UiRect):
     if not state.grid_visible or abs(state.last_cam.cam_local_y) < 0.01:
         return
     var th = state.ui_ctx.theme
-    var d = state.ecs.cam_dist
+    var st = scene_state_get(state.ecs)
+    var d = st.cam_dist
     var spacing = Float32(0.25) if d < 3 else (Float32(0.5) if d < 7 else (Float32(1) if d < 14 else (Float32(2) if d < 28 else Float32(5))))
-    var cx = snap_value(state.ecs.cam_target_x, spacing)
-    var cz = snap_value(state.ecs.cam_target_z, spacing)
+    var cx = snap_value(st.cam_target_x, spacing)
+    var cz = snap_value(st.cam_target_z, spacing)
     var half = spacing * 10
     for i in range(-10, 11):
         var x = cx + spacing * Float32(i)

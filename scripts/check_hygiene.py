@@ -45,25 +45,95 @@ LAYER_ALLOWED_DEPS: dict[str, frozenset[str]] = {
 
 # Tokens are split so this file never matches its own rules.
 LEGACY_GI_RE = re.compile("sol" + "ari|ser" + "ius", re.IGNORECASE)
-NOMENCLATURE_DIRS: tuple[str, ...] = ("packages", "modules", "runtime", "sdk", "pal", "shaders", "scripts", "docs", "tests", ".github")
+NOMENCLATURE_DIRS: tuple[str, ...] = ("packages", "modules", "runtime", "sdk", "pal", "shaders", "scripts", "docs", "tests", "examples", ".github")
 NOMENCLATURE_ROOT_FILES: tuple[str, ...] = (
     "AGENTS.md", "CONTRIBUTING.md", "README.md", "bench/README.md", "bench/RESULTS.md", "bench/run_all.py",
 )
 # No-versioning rules apply everywhere except .github/. External versions such as
 # `Vulkan 1.3`, `SPIR-V 1.5`, `Mojo 1.3`, `glTF 2.0`, `Flecs v4.2.0`, and `Bevy 0.20.1`
 # never match because each rule requires an engine subsystem prefix or a devlog label.
-VERSIONING_DIRS: tuple[str, ...] = ("packages", "modules", "runtime", "sdk", "pal", "shaders", "scripts", "docs", "tests")
+VERSIONING_DIRS: tuple[str, ...] = ("packages", "modules", "runtime", "sdk", "pal", "shaders", "scripts", "docs", "tests", "examples")
 VERSIONING_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("internal version label", re.compile(
-        r"\b(?:malphas|ecs|snapshot|planar|sirius|rcpg|ui|vfs|pal|rhi|workbench|editor|engine|scene|archive|mpak|mscene)"
+        r"\b(?:malphas|ecs|snapshot|planar|sirius|rcpg|ui|vfs|pal|rhi|workbench|editor|engine|scene|archive|mpak|mscene|"
+        + "sche" + "ma|taxo" + "nomy|matu" + "rity)"
         r"[\s_-]*v\d+\b",
         re.IGNORECASE,
     )),
     ("versioned identifier suffix", re.compile(r"\b[A-Za-z][A-Za-z0-9]*_v\d+\b")),
-    ("devlog milestone label", re.compile(r"(?<![A-Za-z])pha" + r"se[\s_-]*(?:0|1[a-c])(?![0-9A-Za-z])", re.IGNORECASE)),
+    ("devlog milestone label", re.compile(r"(?<![A-Za-z0-9_])pha" + r"se[\s_-]*[0-9]+[a-z]?(?![0-9A-Za-z_])", re.IGNORECASE)),
     ("devlog codename", re.compile(r"\bnext[\s-]gen\b|\bvan" + r"guard\b", re.IGNORECASE)),
+    ("marketing buzzword", re.compile(
+        r"\b(?:pro" + r"be|evid" + r"ence)[\s-]+certi" + r"fied\b|"
+        r"\b(?:world|produc" + r"tion|enter" + r"prise)[\s-]+(?:cl" + r"ass|gr" + r"ade)\b|"
+        r"\bbat" + r"tle[\s-]+tes" + r"ted\b|\bzero[\s-]+compro" + r"mise\b",
+        re.IGNORECASE,
+    )),
     ("Rust ecosystem term (use Mojo package)", re.compile(r"\bcra" + r"te(?:s(?!\.io\b))?\b", re.IGNORECASE)),
 )
+OPAQUE_CODE_DIRS: frozenset[str] = frozenset({"packages", "modules", "runtime", "pal", "shaders", "scripts", "examples"})
+OPAQUE_CODE_SUFFIXES: frozenset[str] = frozenset({".mojo", ".c", ".h", ".m", ".slang", ".py"})
+OPAQUE_PASCAL_RE = re.compile(
+    r"\b[A-Za-z0-9_]*(?:Hel" + r"per|Hel" + r"pers|Ut" + r"il|Ut" + r"ils|M" + r"gr|Mana" + r"ger|Mi" + r"sc)(?![a-z])"
+)
+OPAQUE_DECL_RE = re.compile(
+    r"\b(?:def|fn|struct|class|typedef|enum)\s+(?:[A-Za-z0-9_]*_)?(?:hel" + r"per|hel" + r"pers|ut" + r"il|ut" + r"ils|m" + r"gr|mana" + r"ger|mi" + r"sc)(?:_[A-Za-z0-9_]*)?\b"
+)
+OPAQUE_CALL_DECL_RE = re.compile(
+    r"\b[a-z][a-z0-9_]*_(?:hel" + r"per|hel" + r"pers|ut" + r"il|ut" + r"ils|m" + r"gr|mana" + r"ger|mi" + r"sc)(?:_[a-z0-9_]+)?\s*\("
+)
+SAFE_USER_MOJO_DIRS: tuple[str, ...] = ("examples",)
+SAFE_USER_FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("untracked mutable origin", re.compile(r"\bMutUntracked" + r"Origin\b")),
+    ("raw address pointer escape", re.compile(r"\bunsafe_from_" + r"address\b")),
+)
+ECS_PUBLIC_API_FILES: tuple[str, ...] = (
+    "packages/ecs/handle.mojo",
+    "packages/ecs/views.mojo",
+    "packages/ecs/api.mojo",
+)
+ECS_PUBLIC_SIG_FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("untracked mutable origin in public signature", re.compile(r"\bMutUntracked" + r"Origin\b")),
+)
+SAFE_API_TEST_FILES: tuple[str, ...] = ("tests/test_ecs_api.mojo",)
+SAFE_API_TEST_FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("untracked mutable origin", re.compile(r"\bMutUntracked" + r"Origin\b")),
+    ("raw address pointer escape", re.compile(r"\bunsafe_from_" + r"address\b")),
+    ("raw pointer offset escape", re.compile(r"\bunsafe_" + r"offset\b")),
+    ("raw pointer load escape", re.compile(r"\bunsafe_" + r"load\b")),
+    ("raw pointer store escape", re.compile(r"\bunsafe_" + r"store\b")),
+)
+BENCH_SAFE_KERNEL_FILES: tuple[str, ...] = ("bench/malphas/bench_malphas_lib.mojo",)
+BENCH_KERNEL_FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("untracked/any origin", re.compile(r"\b(?:Mut|Imm|Immut)(?:Untracked|Any)" + r"Origin\b")),
+    ("raw pointer escape", re.compile(
+        r"\b(?:Unsafe" + r"Pointer|unsafe_from_" + r"address|unsafe_" + r"offset|"
+        r"unsafe_" + r"load|unsafe_" + r"store|unsafe_" + r"bitcast|unsafe_" + r"ptr)\b"
+    )),
+    ("built-in COMP_* shortcut", re.compile(
+        r"\bCOMP_(?:TRANSFORM|VELOCITY|WORLD|RENDER|HIERARCHY|DATA|PREFAB|DISABLED)\b"
+    )),
+    ("built-in COL_* shortcut", re.compile(
+        r"\bCOL_(?:LOCAL|VEL|WORLD|SCALE|YAW|PACKED_META|GPU_SLOT|DATA)[A-Z0-9_]*\b"
+    )),
+    ("internal slab bypass", re.compile(
+        r"\bslab_(?:header|col_|mark_|ptrs_ptr|slot_|tile_|blob_|cold_|fma_|scale_|prefetch_)[A-Za-z0-9_]*\b"
+    )),
+    ("hardcoded engine benchmark kernel", re.compile(
+        r"\b(?:query_(?:integrate_pos_vel_simd|frag_data_scale|heavy_transform_simd|"
+        r"changed_since_epoch|refresh_cache)|system_integrate_velocity_parallel|"
+        r"renderer\.planner|rhi_pack_dirty_xform_packets)\b"
+    )),
+)
+ECS_FORBIDDEN_LEAK_RE = re.compile(
+    r"\b(?:"
+    + "cam_" + "yaw|cam_" + "pitch|cam_" + "dist|cam_" + "target_[A-Za-z0-9_]*|"
+    + "sim_" + "running|sim_" + "time|"
+    + "PREFAB_" + "MONOLITH|_animate_" + "demo_slabs|INTEGRATE_" + "DEMO|"
+    + "active_gpu_" + "count|gpu_slot_" + "owners_ptr|synced_" + "entities_ptr|ecs_any_" + "editor_dirty"
+    + r")\b"
+)
+MOJO_DEF_START_RE = re.compile(r"^\s*(?:def|fn)\s+")
 NOMENCLATURE_SKIP_SUFFIXES: frozenset[str] = frozenset({
     ".pyc", ".pyo", ".spv", ".o", ".obj", ".so", ".dylib", ".dll", ".exe", ".png", ".ppm",
 })
@@ -147,6 +217,56 @@ def strip_mojo_comments_and_strings(text: str) -> str:
                     out.append("\n" if text[i + 1] == "\n" else " ")
                     i += 2
                     continue
+                out.append("\n" if text[i] == "\n" else " ")
+                i += 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            out.append(" ")
+            i += 1
+            while i < n:
+                c = text[i]
+                if c == "\\" and i + 1 < n:
+                    out.append(" ")
+                    out.append("\n" if text[i + 1] == "\n" else " ")
+                    i += 2
+                    continue
+                if c == quote:
+                    out.append(" ")
+                    i += 1
+                    break
+                if c == "\n":
+                    out.append("\n")
+                    i += 1
+                    break
+                out.append(" ")
+                i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def strip_c_comments_and_strings(text: str) -> str:
+    """Replaces C/ObjC/Slang comments and string literals with spaces while preserving line numbers."""
+    out: list[str] = []
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        if text[i : i + 2] == "//":
+            while i < n and text[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+        if text[i : i + 2] == "/*":
+            out.append("  ")
+            i += 2
+            while i < n:
+                if text[i : i + 2] == "*/":
+                    out.append("  ")
+                    i += 2
+                    break
                 out.append("\n" if text[i] == "\n" else " ")
                 i += 1
             continue
@@ -315,6 +435,101 @@ def check_freestanding_core(root: Path, mojo_files: list[Path]) -> list[str]:
     return failures
 
 
+def _iter_mojo_sig_lines(cleaned: str) -> list[tuple[int, str]]:
+    """Returns (lineno, signature_slice) entries for every Mojo def/fn header."""
+    out: list[tuple[int, str]] = []
+    in_sig = False
+    depth = 0
+    for lineno, line in enumerate(cleaned.splitlines(), start=1):
+        if not in_sig:
+            if not MOJO_DEF_START_RE.match(line):
+                continue
+            in_sig = True
+            depth = 0
+        end_idx: int | None = None
+        for idx, ch in enumerate(line):
+            if ch in "([":
+                depth += 1
+            elif ch in ")]":
+                if depth > 0:
+                    depth -= 1
+            elif ch == ":" and depth == 0:
+                end_idx = idx
+                break
+        if end_idx is not None:
+            out.append((lineno, line[: end_idx + 1]))
+            in_sig = False
+            depth = 0
+        else:
+            out.append((lineno, line))
+    return out
+
+
+def check_safe_user_boundaries(root: Path) -> tuple[int, list[str]]:
+    mojo_files: list[Path] = []
+    for dname in SAFE_USER_MOJO_DIRS:
+        base = root / dname
+        if base.is_dir():
+            mojo_files.extend(sorted(base.rglob("*.mojo")))
+    failures: list[str] = []
+    checked = 0
+    for path in mojo_files:
+        checked += 1
+        rel = path.relative_to(root).as_posix()
+        cleaned = strip_mojo_comments_and_strings(path.read_text(encoding="utf-8"))
+        for lineno, line in enumerate(cleaned.splitlines(), start=1):
+            for label, pattern in SAFE_USER_FORBIDDEN:
+                if pattern.search(line):
+                    failures.append(f"{rel}:{lineno}: safe user boundary violation ({label})")
+
+    for rel in ECS_PUBLIC_API_FILES:
+        path = root / rel
+        if not path.is_file():
+            continue
+        checked += 1
+        cleaned = strip_mojo_comments_and_strings(path.read_text(encoding="utf-8"))
+        for lineno, sig_chunk in _iter_mojo_sig_lines(cleaned):
+            for label, pattern in ECS_PUBLIC_SIG_FORBIDDEN:
+                if pattern.search(sig_chunk):
+                    failures.append(f"{rel}:{lineno}: public ECS API violation ({label})")
+
+    for rel in SAFE_API_TEST_FILES:
+        path = root / rel
+        if not path.is_file():
+            continue
+        checked += 1
+        cleaned = strip_mojo_comments_and_strings(path.read_text(encoding="utf-8"))
+        for lineno, line in enumerate(cleaned.splitlines(), start=1):
+            for label, pattern in SAFE_API_TEST_FORBIDDEN:
+                if pattern.search(line):
+                    failures.append(f"{rel}:{lineno}: safe API test violation ({label})")
+
+    for rel in BENCH_SAFE_KERNEL_FILES:
+        path = root / rel
+        if not path.is_file():
+            continue
+        checked += 1
+        cleaned = strip_mojo_comments_and_strings(path.read_text(encoding="utf-8"))
+        for lineno, line in enumerate(cleaned.splitlines(), start=1):
+            for label, pattern in BENCH_KERNEL_FORBIDDEN:
+                match = pattern.search(line)
+                if match:
+                    failures.append(f"{rel}:{lineno}: benchmark anti-smoke violation ({label}: '{match.group(0)}')")
+
+    ecs_dir = root / "packages" / "ecs"
+    if ecs_dir.is_dir():
+        for path in sorted(ecs_dir.rglob("*.mojo")):
+            checked += 1
+            rel = path.relative_to(root).as_posix()
+            cleaned = strip_mojo_comments_and_strings(path.read_text(encoding="utf-8"))
+            for lineno, line in enumerate(cleaned.splitlines(), start=1):
+                match = ECS_FORBIDDEN_LEAK_RE.search(line)
+                if match:
+                    failures.append(f"{rel}:{lineno}: pure ECS violation (engine/demo identifier '{match.group(0)}')")
+
+    return checked, failures
+
+
 def check_clean_nomenclature(root: Path) -> tuple[int, list[str]]:
     files: list[Path] = []
     for dname in NOMENCLATURE_DIRS:
@@ -339,7 +554,8 @@ def check_clean_nomenclature(root: Path) -> tuple[int, list[str]]:
             text = path.read_text(encoding="utf-8")
         except UnicodeDecodeError:
             continue
-        versioned = rel.split("/", 1)[0] in VERSIONING_DIRS or rel in NOMENCLATURE_ROOT_FILES
+        top = rel.split("/", 1)[0]
+        versioned = top in VERSIONING_DIRS or rel in NOMENCLATURE_ROOT_FILES
         for lineno, line in enumerate(text.splitlines(), start=1):
             if LEGACY_GI_RE.search(line):
                 failures.append(f"{rel}:{lineno}: legacy or misspelled GI name (use 'Sirius')")
@@ -349,6 +565,19 @@ def check_clean_nomenclature(root: Path) -> tuple[int, list[str]]:
                 match = pattern.search(line)
                 if match:
                     failures.append(f"{rel}:{lineno}: {label} '{match.group(0)}'")
+        suffix = path.suffix.lower()
+        if top in OPAQUE_CODE_DIRS and suffix in OPAQUE_CODE_SUFFIXES:
+            code_only = (
+                strip_mojo_comments_and_strings(text)
+                if suffix in {".mojo", ".py"}
+                else strip_c_comments_and_strings(text)
+            )
+            for lineno, line in enumerate(code_only.splitlines(), start=1):
+                for pattern in (OPAQUE_PASCAL_RE, OPAQUE_DECL_RE, OPAQUE_CALL_DECL_RE):
+                    match = pattern.search(line)
+                    if match:
+                        failures.append(f"{rel}:{lineno}: opaque symbol name '{match.group(0).strip()}'")
+                        break
     return len(files), failures
 
 
@@ -546,7 +775,6 @@ def build_metrics_payload(
     totals_dict = totals.to_dict()
     totals_dict.pop("module", None)
     return {
-        "schema": 1,
         "modules": [m.to_dict() for m in modules],
         "totals": totals_dict,
     }
@@ -597,6 +825,7 @@ def main() -> int:
     )
     layer_warns, layer_fails = check_import_layering(root, mojo_files)
     freestanding_fails = check_freestanding_core(root, mojo_files)
+    boundary_checked, boundary_fails = check_safe_user_boundaries(root)
     links_checked, link_fails = check_docs(root)
     nomen_checked, nomen_fails = check_clean_nomenclature(root)
     module_metrics, total_metrics = collect_code_metrics(root, all_src_files)
@@ -620,12 +849,15 @@ def main() -> int:
     else:
         print(f"  OK: 0 layering violations across {len(mojo_files)} Mojo modules.")
 
-    print("\n=== [3/6] Freestanding Core Checks (packages/, modules/, runtime/) ===")
-    if freestanding_fails:
-        for f in freestanding_fails:
+    print("\n=== [3/6] Freestanding Core, ECS Purity & Safe Boundary Checks ===")
+    if freestanding_fails or boundary_fails:
+        for f in (*freestanding_fails, *boundary_fails):
             print(f"  FAIL: {f}")
     else:
-        print(f"  OK: 0 Python/OS/parallelize violations across {len(mojo_files)} Mojo modules.")
+        print(
+            f"  OK: 0 freestanding violations across {len(mojo_files)} Mojo modules; "
+            f"0 boundary/ECS-purity violations across {boundary_checked} checked files."
+        )
 
     print("\n=== [4/6] Documentation Links, Anchors and Pixi Examples ===")
     if link_fails:
@@ -655,6 +887,7 @@ def main() -> int:
         len(size_fails)
         + len(layer_fails)
         + len(freestanding_fails)
+        + len(boundary_fails)
         + len(link_fails)
         + len(nomen_fails)
     )
@@ -663,7 +896,8 @@ def main() -> int:
         f"\n{'PASS' if total_fails == 0 else 'FAIL'} HYGIENE GATE | "
         f"size_fails={len(size_fails)} size_warns={len(size_warns)} "
         f"layer_fails={len(layer_fails)} freestanding_fails={len(freestanding_fails)} "
-        f"link_fails={len(link_fails)} nomenclature_fails={len(nomen_fails)} warnings={total_warns}"
+        f"boundary_fails={len(boundary_fails)} link_fails={len(link_fails)} "
+        f"nomenclature_fails={len(nomen_fails)} warnings={total_warns}"
     )
     return 0 if total_fails == 0 else 1
 

@@ -3,76 +3,90 @@ from std.bit import count_trailing_zeros, pop_count
 from std.sys import size_of
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.registry import (
-    STORAGE_TABLE_BLOB,
-    STORAGE_TABLE_COLD,
-    STORAGE_SPARSE_SET,
-    CompMask256,
+    STORAGE_TABLE_BLOB, STORAGE_TABLE_COLD, STORAGE_SPARSE_SET, CompMask256, CompPlanarLayout,
 )
-from ecs.sparse_rel import (
-    RelationEdge,
-    RelationTypeDesc,
-    sparse_pool_set,
-)
+from ecs.sparse_rel import RelationEdge, RelationTypeDesc, sparse_pool_set
 from ecs.slab import (
-    align_up_64,
-    COMP_RENDER,
-    COMP_HIERARCHY,
-    COL_GPU_SLOT,
-    slab_header,
-    slab_has_col,
-    slab_col_entity_ids,
-    slab_col_u32,
-    slab_col_byte_offset,
-    slab_blob_col_addr,
-    cold_slab_col_addr,
-    slab_mark_cold_all_epochs,
+    align_up_64, SLAB_HEADER_BYTES, SLAB_SMALL_BYTES, SLAB_LARGE_BYTES,
+    CHUNK_TIER_0_TILES, CHUNK_TIER_1_TILES, CHUNK_TIER_2_TILES,
+    COMP_RENDER, COMP_HIERARCHY, COL_GPU_SLOT,
+    slab_header, slab_has_col, slab_col0_block, slab_col_entity_ids, slab_col_u32,
+    slab_col_byte_offset, slab_blob_col_addr, cold_slab_col_addr, slab_mark_cold_all_epochs,
 )
+from ecs.slab_ops import slab_mark_all_slots
 from ecs.archetype import (
-    INVALID_ENTITY,
-    Archetype,
-    entity_index,
+    INVALID_ENTITY, Archetype, EntityRecord, entity_generation, entity_index, make_depth_alive,
 )
 from ecs.world_core import (
-    SNAPSHOT_MAGIC,
-    EcsWorld,
-    _alloc_raw,
-    _round_page_4k,
-    _zero_u64_aligned,
-    _copy_raw_bytes,
-    _zero_raw_bytes,
+    SNAPSHOT_MAGIC, EcsWorld, _alloc_raw, _round_page_4k, _zero_u64_aligned,
+    _copy_raw_bytes, _zero_raw_bytes, _fire_world_hooks_snapshot,
 )
 from ecs.world_arena import _find_or_create_archetype_256
-from ecs.world_chunk import _ensure_cold_slab
+from ecs.world_chunk import _ensure_cold_slab, _ensure_slab_capacity
 from ecs.world_storage import (
-    ecs_register_component_at_id,
-    _ensure_relations_init,
-    ecs_register_relation,
-    ecs_add_relation,
+    ecs_register_component_at_id, _ensure_relations_init, ecs_register_relation, ecs_add_relation,
 )
-from ecs.world_spawn import (
-    ecs_spawn_dynamic_archetype_256,
-    ecs_spawn_batch_dynamic_256,
-)
+from ecs.world_spawn import ecs_spawn_dynamic_archetype_256, ecs_spawn_batch_dynamic_256
 from ecs.world_runtime import ecs_world_reset
 from ecs.world_snapshot_val import (
-    SNAPSHOT_VERSION,
-    SNAP_FLAG_HAS_BLOBS,
-    SNAP_FLAG_HAS_SPARSE,
-    SNAP_FLAG_HAS_RELATIONS,
-    SNAP_FLAG_EXACT_HANDLES,
-    _align_up_4,
-    _write_u64_align4,
-    _read_u64_align4,
-    _write_u32,
-    _read_u32,
-    _write_u16,
-    _read_u16,
-    _write_u8,
-    _read_u8,
-    _snapshot_validate_pass1,
-    _rebuild_restored_hierarchy_buckets,
-    _spawn_exact_handles_arch,
+    SNAPSHOT_VERSION, SNAP_FLAG_HAS_BLOBS, SNAP_FLAG_HAS_SPARSE, SNAP_FLAG_HAS_RELATIONS,
+    SNAP_FLAG_EXACT_HANDLES, _align_up_4, _write_u64_align4, _read_u64_align4,
+    _write_u32, _read_u32, _write_u16, _read_u16, _write_u8, _read_u8,
+    _snapshot_validate_pass1, _rebuild_restored_hierarchy_buckets, _spawn_exact_handles_arch,
 )
+
+comptime BLOB_SNAP_PLANAR_COLS: UInt8 = 1
+
+
+@always_inline
+def _planar_layout_packed(lay: CompPlanarLayout, eb: Int) -> Bool:
+    var n = Int(lay.leaf_count)
+    if n <= 0:
+        return False
+    var total = 0
+    for lk in range(n):
+        total += Int(lay.leaf_sizes[lk])
+    return total == eb
+
+
+def _spawn_exact_handles_batch(
+    mut world: EcsWorld,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+    arch_idx: Int,
+    eids_src_addr: UInt64,
+    n_ent: Int,
+    sp_eids: Pointer[UInt64, MutUntrackedOrigin],
+) -> Int:
+    """Bulk slab-level exact-handle restore when no render columns, observers, or hooks are active."""
+    var ents = world.entities()
+    var arch_p = world.archetypes().unsafe_offset(arch_idx)
+    var init_b = SLAB_LARGE_BYTES if n_ent > 56 else SLAB_SMALL_BYTES
+    var init_t = CHUNK_TIER_2_TILES if n_ent > 64 else (CHUNK_TIER_1_TILES if n_ent > 8 else CHUNK_TIER_0_TILES)
+    var spawned = 0
+    while spawned < n_ent:
+        var slab = _ensure_slab_capacity(world, arch_idx, alloc_fn, free_fn, init_b, init_t)
+        if slab == 0:
+            break
+        var hdr = slab_header(slab)
+        var start_row = Int(hdr[].entity_count)
+        var batch = min(n_ent - spawned, Int(hdr[].entity_capacity) - start_row)
+        var col0_blk = UInt8((SLAB_HEADER_BYTES + Int(hdr[].epoch_col_bytes) + Int(hdr[].ent_col_bytes)) >> 6)
+        var eids_p = slab_col_entity_ids(slab)
+        for k in range(batch):
+            var eid = _read_u64_align4(eids_src_addr + UInt64((spawned + k) * 8))
+            var r = start_row + k
+            eids_p[unsafe_offset=r] = eid
+            sp_eids[unsafe_offset=spawned + k] = eid
+            ents[unsafe_offset=Int(entity_index(eid))] = EntityRecord(
+                slab, UInt16(arch_idx), UInt16(r), entity_generation(eid), col0_blk, make_depth_alive(0, 1)
+            )
+        hdr[].entity_count = UInt16(start_row + batch)
+        slab_mark_all_slots(slab, start_row + batch, world.change_epoch)
+        arch_p[].entity_count += UInt32(batch)
+        world.alive_entity_count += UInt32(batch)
+        spawned += batch
+    return spawned
 
 
 def _mask_has_hi_on_add_hook(world: EcsWorld, w1: UInt64, w2: UInt64, w3: UInt64) -> Bool:
@@ -167,9 +181,11 @@ def ecs_world_snapshot_save(
 
         for b in range(h_blobs):
             var cid = Int(arch.blob_comp_ids[b])
-            var eb_u16 = descs[unsafe_offset=cid].size_bytes if ((arch.blob_planar_mask >> UInt32(b)) & 1) != 0 else arch.blob_elem_sizes[b]
+            var is_pl = ((arch.blob_planar_mask >> UInt32(b)) & 1) != 0
+            var eb_u16 = descs[unsafe_offset=cid].size_bytes if is_pl else arch.blob_elem_sizes[b]
+            var b_flags = BLOB_SNAP_PLANAR_COLS if (is_pl and arch.entity_count >= 64 and _planar_layout_packed(layouts[unsafe_offset=cid], Int(eb_u16))) else UInt8(0)
             _write_u8(out_buf_addr + off, UInt8(cid))
-            _write_u8(out_buf_addr + off + 1, 0)
+            _write_u8(out_buf_addr + off + 1, b_flags)
             _write_u16(out_buf_addr + off + 2, eb_u16)
             off += 4
         for cb in range(c_blobs):
@@ -226,28 +242,46 @@ def ecs_world_snapshot_save(
             var aligned_b = _align_up_4(raw_b)
             if aligned_b > buf_bytes - off:
                 return 0
-            var cur = arch.head_slab_ptr
-            while cur != 0:
-                var sh = slab_header(cur)[]
-                var n_e = Int(sh.entity_count)
-                if n_e > 0:
-                    var src_addr = slab_blob_col_addr(cur, sh, b, arch.blob_elem_sizes, arch.blob_planar_mask)
-                    var nb = n_e * eb
-                    if is_planar:
-                        var lay = layouts[unsafe_offset=cid]
-                        var cap = Int(sh.entity_capacity)
-                        _zero_raw_bytes(out_buf_addr + off, nb)
-                        var lb = src_addr
-                        for lk in range(Int(lay.leaf_count)):
-                            var lsz = Int(lay.leaf_sizes[lk])
-                            var foff = Int(lay.leaf_struct_offsets[lk])
-                            for r in range(n_e):
-                                _copy_raw_bytes(out_buf_addr + off + UInt64(r * eb + foff), lb + UInt64(r * lsz), lsz)
-                            lb += UInt64(align_up_64(cap * lsz))
-                    else:
-                        _copy_raw_bytes(out_buf_addr + off, src_addr, nb)
-                    off += UInt64(nb)
-                cur = sh.next_slab_ptr
+            if is_planar and arch.entity_count >= 64 and _planar_layout_packed(layouts[unsafe_offset=cid], eb):
+                var lay = layouts[unsafe_offset=cid]
+                for lk in range(Int(lay.leaf_count)):
+                    var lsz = Int(lay.leaf_sizes[lk])
+                    var cur = arch.head_slab_ptr
+                    while cur != 0:
+                        var sh = slab_header(cur)[]
+                        var n_e = Int(sh.entity_count)
+                        if n_e > 0:
+                            var cap = Int(sh.entity_capacity)
+                            var lb = slab_blob_col_addr(cur, sh, b, arch.blob_elem_sizes, arch.blob_planar_mask)
+                            for pk in range(lk):
+                                lb += UInt64(align_up_64(cap * Int(lay.leaf_sizes[pk])))
+                            var nb = n_e * lsz
+                            _copy_raw_bytes(out_buf_addr + off, lb, nb)
+                            off += UInt64(nb)
+                        cur = sh.next_slab_ptr
+            else:
+                var cur = arch.head_slab_ptr
+                while cur != 0:
+                    var sh = slab_header(cur)[]
+                    var n_e = Int(sh.entity_count)
+                    if n_e > 0:
+                        var src_addr = slab_blob_col_addr(cur, sh, b, arch.blob_elem_sizes, arch.blob_planar_mask)
+                        var nb = n_e * eb
+                        if is_planar:
+                            var lay = layouts[unsafe_offset=cid]
+                            var cap = Int(sh.entity_capacity)
+                            _zero_raw_bytes(out_buf_addr + off, nb)
+                            var lb = src_addr
+                            for lk in range(Int(lay.leaf_count)):
+                                var lsz = Int(lay.leaf_sizes[lk])
+                                var foff = Int(lay.leaf_struct_offsets[lk])
+                                for r in range(n_e):
+                                    _copy_raw_bytes(out_buf_addr + off + UInt64(r * eb + foff), lb + UInt64(r * lsz), lsz)
+                                lb += UInt64(align_up_64(cap * lsz))
+                        else:
+                            _copy_raw_bytes(out_buf_addr + off, src_addr, nb)
+                        off += UInt64(nb)
+                    cur = sh.next_slab_ptr
             var pad = Int(aligned_b - raw_b)
             if pad > 0:
                 _zero_raw_bytes(out_buf_addr + off, pad)
@@ -423,6 +457,7 @@ def ecs_world_snapshot_load(
 
     var off: UInt64 = 32
     var restored: Int32 = 0
+    var restored_render_ents: UInt32 = 0
     var any_hierarchy = False
 
     for _ in range(Int(val.arch_cnt)):
@@ -465,6 +500,8 @@ def ecs_world_snapshot_load(
             continue
         if (dst_w0 & COMP_HIERARCHY) != 0:
             any_hierarchy = True
+        if (dst_w0 & COMP_RENDER) != 0:
+            restored_render_ents += UInt32(n_ent)
         var src_eids_off = off
         if has_ent_ids:
             off += UInt64(n_ent * (8 if exact_handles else 4))
@@ -491,9 +528,14 @@ def ecs_world_snapshot_load(
 
         var got_n = 0
         if exact_handles:
-            got_n = _spawn_exact_handles_arch(
-                world, alloc_fn, free_fn, arch_idx, dst_w0, in_buf_addr + src_eids_off, n_ent, sp_eids
-            )
+            if (dst_w0 & COMP_RENDER) == 0 and (world.observer_mask | world.comp_hook_mask_lo) == 0 and src_col_mask == 0:
+                got_n = _spawn_exact_handles_batch(
+                    world, alloc_fn, free_fn, arch_idx, in_buf_addr + src_eids_off, n_ent, sp_eids
+                )
+            else:
+                got_n = _spawn_exact_handles_arch(
+                    world, alloc_fn, free_fn, arch_idx, dst_w0, in_buf_addr + src_eids_off, n_ent, sp_eids
+                )
         elif can_bulk:
             got_n = ecs_spawn_batch_dynamic_256(
                 world, alloc_fn, free_fn, n_ent, CompMask256(dst_w0, w1, w2, w3), spawned_eids_ptr
@@ -545,10 +587,11 @@ def ecs_world_snapshot_load(
                     _copy_raw_bytes(dst_col_addr, col_src + UInt64(k * 4), run * 4)
                 k += run
 
-        # Copy hot blob and STORAGE_TABLE_PLANAR_SOA columns
+        # Copy hot blob and STORAGE_TABLE_PLANAR_SOA columns (bulk slab-run coalescing)
         var layouts = world.comp_planar_layouts()
         for b in range(h_blobs):
             var cid = _read_u8(in_buf_addr + h_desc_off + UInt64(b * 4))
+            var b_flags = _read_u8(in_buf_addr + h_desc_off + UInt64(b * 4) + 1)
             var eb = Int(_read_u16(in_buf_addr + h_desc_off + UInt64(b * 4) + 2))
             var raw_b = UInt64(n_ent * eb)
             var dst_slot = arch_p[].find_blob_slot(cid)
@@ -558,17 +601,37 @@ def ecs_world_snapshot_load(
                 var col_src = in_buf_addr + off
                 if is_planar:
                     var lay = layouts[unsafe_offset=Int(cid)]
-                    for k in range(n_ent):
-                        var rk = ents[unsafe_offset=Int(entity_index(sp_eids[unsafe_offset=k]))]
-                        var dh = slab_header(rk.slab_ptr)[]
+                    var is_col_wire = b_flags == BLOB_SNAP_PLANAR_COLS and _planar_layout_packed(lay, eb)
+                    var k = 0
+                    while k < n_ent:
+                        var rec0 = ents[unsafe_offset=Int(entity_index(sp_eids[unsafe_offset=k]))]
+                        var s0 = rec0.slab_ptr
+                        var r0 = Int(rec0.row_in_slab)
+                        var dh = slab_header(s0)[]
                         var cap = Int(dh.entity_capacity)
-                        var lb = slab_blob_col_addr(rk.slab_ptr, dh, dst_slot, arch_p[].blob_elem_sizes, arch_p[].blob_planar_mask)
-                        var src_row_addr = col_src + UInt64(k * eb)
-                        for lk in range(Int(lay.leaf_count)):
-                            var lsz = Int(lay.leaf_sizes[lk])
-                            var foff = Int(lay.leaf_struct_offsets[lk])
-                            _copy_raw_bytes(lb + UInt64(Int(rk.row_in_slab) * lsz), src_row_addr + UInt64(foff), lsz)
-                            lb += UInt64(align_up_64(cap * lsz))
+                        var run = 1
+                        while k + run < n_ent:
+                            var reck = ents[unsafe_offset=Int(entity_index(sp_eids[unsafe_offset=k + run]))]
+                            if reck.slab_ptr != s0 or Int(reck.row_in_slab) != r0 + run:
+                                break
+                            run += 1
+                        var lb = slab_blob_col_addr(s0, dh, dst_slot, arch_p[].blob_elem_sizes, arch_p[].blob_planar_mask)
+                        if is_col_wire:
+                            var leaf_prefix = 0
+                            for lk in range(Int(lay.leaf_count)):
+                                var lsz = Int(lay.leaf_sizes[lk])
+                                var leaf_src = col_src + UInt64(leaf_prefix * n_ent + k * lsz)
+                                _copy_raw_bytes(lb + UInt64(r0 * lsz), leaf_src, run * lsz)
+                                lb += UInt64(align_up_64(cap * lsz))
+                                leaf_prefix += lsz
+                        else:
+                            for lk in range(Int(lay.leaf_count)):
+                                var lsz = Int(lay.leaf_sizes[lk])
+                                var foff = Int(lay.leaf_struct_offsets[lk])
+                                for j in range(run):
+                                    _copy_raw_bytes(lb + UInt64((r0 + j) * lsz), col_src + UInt64((k + j) * eb + foff), lsz)
+                                lb += UInt64(align_up_64(cap * lsz))
+                        k += run
                 else:
                     var k = 0
                     while k < n_ent:
@@ -690,12 +753,12 @@ def ecs_world_snapshot_load(
         var fl = world.free_list()
         # Spawning allocates slots in archetype order. Restore the validated
         # permutation once all owners exist, unless migration added renderers.
-        if world.active_gpu_count == val.render_ents and world.gpu_slot_owners_ptr != 0:
+        if restored_render_ents == val.render_ents and val.render_ents > 0:
             for slot in range(Int(val.render_ents)):
                 var eid = slot_owners[unsafe_offset=slot]
                 var rec = ents_fix[unsafe_offset=Int(entity_index(eid))]
-                world.gpu_slot_owners()[unsafe_offset=slot] = eid
                 slab_col_u32(rec.slab_ptr, COL_GPU_SLOT)[unsafe_offset=Int(rec.row_in_slab)] = UInt32(slot)
+            _fire_world_hooks_snapshot(world, alloc_fn)
         for i in range(1, Int(world.next_entity_index)):
             var er = ents_fix[unsafe_offset=i]
             if not er.is_alive():

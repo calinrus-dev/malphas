@@ -3,142 +3,44 @@ from std.bit import count_trailing_zeros
 from std.sys import size_of
 from ecs.types import AllocPagesFn, FreePagesFn, verify_types_layouts
 from ecs.registry import (
-    STORAGE_PLANAR_SOA,
-    STORAGE_TAG_ZERO,
-    DTYPE_F32,
-    DTYPE_U32,
-    FIELD_FLAG_GPU_POD,
-    FIELD_FLAG_PLANAR_SOA,
-    FIELD_FLAG_UI_SLIDER,
-    FIELD_FLAG_UI_ANGLE,
-    FIELD_FLAG_UI_READONLY,
-    FIELD_FLAG_UI_VEC3_GROUP,
-    FIELD_LEAF_SHIFT,
-    MAX_COMPONENTS,
-    MAX_FIELD_DESCS,
-    MAX_EVENT_CHANNELS,
-    EVENT_CHANNEL_CAP,
-    CompMask256,
-    LifecycleFn,
-    FieldDesc,
-    CompPlanarLayout,
-    CompNameEntry,
-    ComponentDesc,
-    ResourceSlot,
-    EventChannel,
-    verify_registry_layouts,
+    STORAGE_PLANAR_SOA, STORAGE_TAG_ZERO, DTYPE_F32, DTYPE_U32,
+    FIELD_FLAG_GPU_POD, FIELD_FLAG_PLANAR_SOA, FIELD_FLAG_UI_SLIDER,
+    FIELD_FLAG_UI_ANGLE, FIELD_FLAG_UI_READONLY, FIELD_FLAG_UI_VEC3_GROUP, FIELD_LEAF_SHIFT,
+    MAX_COMPONENTS, MAX_FIELD_DESCS, MAX_EVENT_CHANNELS, EVENT_CHANNEL_CAP,
+    CompMask256, LifecycleFn, FieldDesc, CompPlanarLayout, CompNameEntry,
+    ComponentDesc, ResourceSlot, EventChannel, verify_registry_layouts,
 )
 from ecs.sparse_rel import (
-    SparsePoolHeader,
-    RelationStore,
-    sparse_pool_destroy,
-    relation_store_destroy,
-    verify_sparse_rel_layouts,
+    SparsePoolHeader, RelationStore, sparse_pool_destroy, relation_store_destroy, verify_sparse_rel_layouts,
 )
 from ecs.slab import (
-    SLAB_FLAG_DIRECT_PAL,
-    SLAB_FLAG_COLD_DIRECT_PAL,
-    COMP_TRANSFORM,
-    COMP_VELOCITY,
-    COMP_WORLD,
-    COMP_RENDER,
-    COMP_HIERARCHY,
-    COMP_PREFAB,
-    COMP_DISABLED,
-    COL_LOCAL_X,
-    COL_LOCAL_Y,
-    COL_LOCAL_Z,
-    COL_VEL_X,
-    COL_VEL_Y,
-    COL_VEL_Z,
-    COL_WORLD_X,
-    COL_WORLD_Y,
-    COL_WORLD_Z,
-    COL_SCALE_X,
-    COL_SCALE_Y,
-    COL_SCALE_Z,
-    COL_YAW,
-    COL_PACKED_META,
-    COL_GPU_SLOT,
-    COL_DATA_0,
-    slab_header,
-    verify_slab_layouts,
+    SLAB_FLAG_DIRECT_PAL, SLAB_FLAG_COLD_DIRECT_PAL,
+    COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD, COMP_RENDER, COMP_HIERARCHY, COMP_PREFAB, COMP_DISABLED,
+    COL_LOCAL_X, COL_LOCAL_Y, COL_LOCAL_Z, COL_VEL_X, COL_VEL_Y, COL_VEL_Z,
+    COL_WORLD_X, COL_WORLD_Y, COL_WORLD_Z, COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z,
+    COL_YAW, COL_PACKED_META, COL_GPU_SLOT, COL_DATA_0, slab_header, verify_slab_layouts,
 )
 from ecs.archetype import (
-    INVALID_ENTITY,
-    DEFAULT_MAX_ENTITIES,
-    MAX_ARCHETYPES,
-    ARCH_HASH_SLOTS,
-    MAX_DEPTH_LEVELS,
-    MAX_OBSERVERS,
-    MAX_QUERY_CACHE_MATCHES,
-    MAX_QUERY_CACHES,
-    MAX_WORKERS,
-    CMDS_PER_WORKER,
-    CMD_PAYLOAD_BYTES_PER_WORKER,
-    OBS_ON_ADD,
-    OBS_ON_REMOVE,
-    OBS_ON_SET,
-    ObserverFn,
-    HierarchyNode,
-    EntityRecord,
-    PrefabTemplate,
-    Archetype,
-    DeferredCommand,
-    ObserverEntry,
-    QueryCache,
-    make_entity_id,
-    entity_index,
-    entity_generation,
-    verify_archetype_layouts,
+    INVALID_ENTITY, DEFAULT_MAX_ENTITIES, MAX_ARCHETYPES, ARCH_HASH_SLOTS, MAX_WORLD_HOOKS,
+    MAX_DEPTH_LEVELS, MAX_OBSERVERS, MAX_QUERY_CACHE_MATCHES, MAX_QUERY_CACHES,
+    MAX_WORKERS, CMDS_PER_WORKER, CMD_PAYLOAD_BYTES_PER_WORKER,
+    OBS_ON_ADD, OBS_ON_REMOVE, OBS_ON_SET, OBS_COMP_ID_MASK, HOOK_MASK_DYN_SENTINEL,
+    ObserverFn, WorldHookFn, HierarchyNode, EntityRecord, WorldHookEntry, Archetype,
+    DeferredCommand, ObserverEntry, QueryCache, make_entity_id, entity_index,
+    entity_generation, verify_archetype_layouts,
 )
 from ecs.query import IntegrateJobCtx
 from ecs.world_layout import (
-    ECS_WORLD_SCHEMA_HASH,
-    SNAPSHOT_MAGIC,
-    OFF_ARCHETYPES,
-    OFF_ARCH_HASH,
-    OFF_PREFABS,
-    OFF_OBSERVERS,
-    OFF_COMP_REGISTRY,
-    OFF_SPARSE_POOLS,
-    OFF_RESOURCES,
-    OFF_RESOURCE_ARENA,
-    OFF_EVENT_CHANNELS,
-    OFF_ARENA_BLOCKS,
-    OFF_QUERY_SCRATCH,
-    OFF_FIELD_DESCS,
-    OFF_SCHEDULE_SYSTEMS,
-    OFF_SCHEDULE_ORDER,
-    OFF_SCHEDULE_STARTS,
-    OFF_SCHEDULE_CTX,
-    OFF_WORKER_CMD_COUNTS,
-    OFF_DEPTH_LEVEL_PTRS,
-    OFF_DEPTH_LEVEL_CAPS,
-    OFF_DEPTH_COUNTS,
-    OFF_DEPTH_CLEAN,
-    OFF_COMP_PLANAR_LAYOUTS,
-    OFF_COMP_NAMES,
-    POOL_ARCHETYPES_BYTES,
-    POOL_CMDS_BYTES,
-    POOL_CMD_PAYLOAD_BYTES,
-    POOL_EVENTS_BYTES,
-    MAX_SLAB_SCRATCH,
-    SLAB_ARENA_BLOCK_BYTES,
-    MAX_ARENA_BLOCKS,
-    PREFAB_MONOLITH,
-    PREFAB_AMBER,
-    PREFAB_EMERALD,
-    PREFAB_PEDESTAL,
-    PREFAB_WALL_CRIMSON,
-    PREFAB_WALL_TEAL,
-    PREFAB_WALL_BACK,
-    PREFAB_COLUMN,
-    PREFAB_LIGHT_CANOPY,
-    PREFAB_CHROME_ORB,
-    PREFAB_GOLD_ORB,
-    fnv1a_64,
-    EntityTelemetry,
+    ECS_WORLD_SCHEMA_HASH, SNAPSHOT_MAGIC,
+    OFF_ARCHETYPES, OFF_ARCH_HASH, OFF_WORLD_HOOKS, OFF_OBSERVERS, OFF_COMP_REGISTRY,
+    OFF_SPARSE_POOLS, OFF_RESOURCES, OFF_RESOURCE_ARENA, OFF_EVENT_CHANNELS,
+    OFF_ARENA_BLOCKS, OFF_QUERY_SCRATCH, OFF_FIELD_DESCS, OFF_SCHEDULE_SYSTEMS,
+    OFF_SCHEDULE_ORDER, OFF_SCHEDULE_STARTS, OFF_SCHEDULE_CTX, OFF_WORKER_CMD_COUNTS,
+    OFF_DEPTH_LEVEL_PTRS, OFF_DEPTH_LEVEL_CAPS, OFF_DEPTH_COUNTS, OFF_DEPTH_CLEAN,
+    OFF_COMP_PLANAR_LAYOUTS, OFF_COMP_NAMES,
+    POOL_ARCHETYPES_BYTES, POOL_CMDS_BYTES, POOL_CMD_PAYLOAD_BYTES, POOL_EVENTS_BYTES,
+    MAX_SLAB_SCRATCH, SLAB_ARENA_BLOCK_BYTES, MAX_ARENA_BLOCKS,
+    fnv1a_64, EntityTelemetry,
 )
 
 @fieldwise_init
@@ -156,7 +58,6 @@ struct EcsWorld(Copyable, Movable):
     var aux_ptr: UInt64
     var aux_bytes: UInt64
     var wave_slots_ptr: UInt64
-    var gpu_slot_owners_ptr: UInt64
     var wave_plan_ptr: UInt64
     var wave_plan_bytes: UInt64
     var cmds_ptr: UInt64
@@ -171,7 +72,6 @@ struct EcsWorld(Copyable, Movable):
     var next_entity_index: UInt32
     var free_count: UInt32
     var alive_entity_count: UInt32
-    var active_gpu_count: UInt32
     var archetype_count: UInt32
     var archetype_generation: UInt32
     var comp_count: UInt32
@@ -180,7 +80,7 @@ struct EcsWorld(Copyable, Movable):
     var resource_count: UInt32
     var resource_arena_used: UInt32
     var event_channel_count: UInt32
-    var prefab_count: UInt32
+    var world_hook_count: UInt32
     var observer_count: UInt32
     var observer_mask: UInt64
     var comp_hook_mask_lo: UInt64
@@ -190,16 +90,6 @@ struct EcsWorld(Copyable, Movable):
     var total_promotions: UInt32
     var last_flushed_tiles: UInt32
     var last_worker_count: UInt32
-    var sim_running: UInt32
-    var sim_time: Float32
-    var cam_yaw: Float32
-    var cam_pitch: Float32
-    var cam_dist: Float32
-    var cam_target_x: Float32
-    var cam_target_y: Float32
-    var cam_target_z: Float32
-    var root_entity_id: UInt64
-    var spawn_cursor: UInt32
     var arena_block_count: UInt32
     var arena_cur_ptr: UInt64
     var arena_end_ptr: UInt64
@@ -220,11 +110,10 @@ struct EcsWorld(Copyable, Movable):
     @always_inline
     def empty() -> Self:
         return Self(
-            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
             RelationStore.empty(),
-            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
             1, 0, 1, 0, 0, 1, 0,
-            0.0, 0.0, 0.0, 0.0, 0.0, 0.72, 0.0, 0, 0, 0,
             0, 0, 0, 0, 0, 0, 0,
             0, 0, 0, 0, 0, -1, 0,
         )
@@ -242,8 +131,8 @@ struct EcsWorld(Copyable, Movable):
         return Pointer[Int16, MutUntrackedOrigin](unsafe_from_address=Int(self.archetypes_ptr) + OFF_ARCH_HASH)
 
     @always_inline
-    def prefabs(self) -> Pointer[PrefabTemplate, MutUntrackedOrigin]:
-        return Pointer[PrefabTemplate, MutUntrackedOrigin](unsafe_from_address=Int(self.archetypes_ptr) + OFF_PREFABS)
+    def world_hooks(self) -> Pointer[WorldHookEntry, MutUntrackedOrigin]:
+        return Pointer[WorldHookEntry, MutUntrackedOrigin](unsafe_from_address=Int(self.archetypes_ptr) + OFF_WORLD_HOOKS)
 
     @always_inline
     def observers(self) -> Pointer[ObserverEntry, MutUntrackedOrigin]:
@@ -345,10 +234,6 @@ struct EcsWorld(Copyable, Movable):
         if self.wave_slots_ptr == 0:
             return 0
         return Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(self.wave_slots_ptr))[unsafe_offset=idx]
-
-    @always_inline
-    def gpu_slot_owners(self) -> Pointer[UInt64, MutUntrackedOrigin]:
-        return Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(self.gpu_slot_owners_ptr))
 
     @always_inline
     def job_ctx(self) -> Pointer[IntegrateJobCtx, MutUntrackedOrigin]:
@@ -514,7 +399,6 @@ def _init_core_comp_metadata(mut world: EcsWorld):
 def ecs_world_init(
     mut world: EcsWorld,
     alloc_fn: AllocPagesFn,
-    sim_running: UInt32 = 0,
     max_entities: Int = DEFAULT_MAX_ENTITIES,
     free_fn: Optional[FreePagesFn] = None,
 ) -> Int32:
@@ -538,7 +422,7 @@ def ecs_world_init(
         return -1
 
     _zero_u64_aligned(ep, ent_bytes)
-    _zero_u64_aligned(ap + UInt64(OFF_COMP_REGISTRY), UInt64(OFF_QUERY_SCRATCH - OFF_COMP_REGISTRY))
+    _zero_u64_aligned(ap + UInt64(OFF_WORLD_HOOKS), UInt64(OFF_QUERY_SCRATCH - OFF_WORLD_HOOKS))
     _zero_u64_aligned(ap + UInt64(OFF_FIELD_DESCS), POOL_ARCHETYPES_BYTES - UInt64(OFF_FIELD_DESCS))
 
     var alloc_addr = _fn_alloc_to_u64(alloc_fn)
@@ -546,11 +430,10 @@ def ecs_world_init(
 
     world = EcsWorld(
         ECS_WORLD_SCHEMA_HASH,
-        ep, ent_bytes, ap, xp, aux_bytes, 0, 0, 0, 0, 0, 0, 0, alloc_addr, free_addr,
+        ep, ent_bytes, ap, xp, aux_bytes, 0, 0, 0, 0, 0, 0, alloc_addr, free_addr,
         RelationStore.empty(),
-        0, 0, UInt32(cap), 1, 0, 0, 0, 0, 1, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        1, 0, 1, 0, 0, 1, sim_running,
-        0.0, -0.22, 0.17, 6.70, 0.08, 1.06, -0.35, INVALID_ENTITY, 0, 0,
+        0, 0, UInt32(cap), 1, 0, 0, 0, 1, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        1, 0, 1, 0, 0, 1, 0,
         0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, -1, 0,
     )
@@ -564,27 +447,74 @@ def ecs_world_init(
         dc[unsafe_offset=d] = 1
 
     _init_core_comp_metadata(world)
-
-    var base_dyn = COMP_TRANSFORM | COMP_VELOCITY | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
-    var base_static = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
-    var pfs = world.prefabs()
-    pfs[unsafe_offset=0]  = PrefabTemplate(PREFAB_MONOLITH,     1,  0, base_dyn,    2.06, 2.12, 1.38, -0.14)
-    pfs[unsafe_offset=1]  = PrefabTemplate(PREFAB_AMBER,        2,  1, base_dyn,    1.26, 1.36, 1.26,  0.28)
-    pfs[unsafe_offset=2]  = PrefabTemplate(PREFAB_EMERALD,      3,  2, base_dyn,    1.12, 1.12, 1.12, -0.36)
-    pfs[unsafe_offset=3]  = PrefabTemplate(PREFAB_PEDESTAL,     4,  3, base_static, 9.20, 0.78, 9.60,  0.00)
-    pfs[unsafe_offset=4]  = PrefabTemplate(PREFAB_WALL_CRIMSON, 6,  6, base_static, 0.76, 4.80, 8.80,  0.00)
-    pfs[unsafe_offset=5]  = PrefabTemplate(PREFAB_WALL_TEAL,    7,  7, base_static, 0.52, 4.80, 8.80,  0.00)
-    pfs[unsafe_offset=6]  = PrefabTemplate(PREFAB_WALL_BACK,    9,  8, base_static, 8.40, 4.80, 0.76,  0.00)
-    pfs[unsafe_offset=7]  = PrefabTemplate(PREFAB_COLUMN,       5,  4, base_static, 0.68, 4.46, 0.68,  0.00)
-    pfs[unsafe_offset=8]  = PrefabTemplate(PREFAB_LIGHT_CANOPY, 8,  5, base_static, 3.60, 0.18, 2.40,  0.00)
-    pfs[unsafe_offset=9]  = PrefabTemplate(PREFAB_CHROME_ORB,  10,  9, base_static, 3.68, 0.04, 3.28,  0.00)
-    pfs[unsafe_offset=10] = PrefabTemplate(PREFAB_GOLD_ORB,     2, 10, base_static, 5.12, 0.27, 3.38,  0.00)
-    world.prefab_count = 11
     return 0
+
+
+def ecs_register_world_hook(
+    mut world: EcsWorld,
+    tag_hash: UInt64,
+    on_reset_fn: UInt64,
+    on_destroy_fn: UInt64,
+    on_snapshot_fn: UInt64 = 0,
+) -> Int:
+    """Idempotently registers world reset/destroy/snapshot lifecycle callbacks for external modules."""
+    if world.archetypes_ptr == 0 or tag_hash == 0:
+        return -1
+    var hooks = world.world_hooks()
+    var n = Int(world.world_hook_count)
+    for i in range(n):
+        if hooks[unsafe_offset=i].tag_hash == tag_hash:
+            hooks[unsafe_offset=i] = WorldHookEntry(tag_hash, on_reset_fn, on_destroy_fn, on_snapshot_fn)
+            return i
+    if n >= MAX_WORLD_HOOKS:
+        return -1
+    hooks[unsafe_offset=n] = WorldHookEntry(tag_hash, on_reset_fn, on_destroy_fn, on_snapshot_fn)
+    world.world_hook_count = UInt32(n + 1)
+    return n
+
+
+def _fire_world_hooks_reset(mut world: EcsWorld, free_fn: FreePagesFn):
+    if world.archetypes_ptr == 0 or world.world_hook_count == 0:
+        return
+    var w_addr = UInt64(Int(Pointer(to=world)))
+    var f_addr = _fn_free_to_u64(free_fn)
+    var hooks = world.world_hooks()
+    for i in range(Int(world.world_hook_count)):
+        var fn_addr = hooks[unsafe_offset=i].on_reset_fn
+        if fn_addr != 0:
+            var fp = Pointer(to=fn_addr).unsafe_bitcast[WorldHookFn]()[]
+            fp(w_addr, f_addr)
+
+
+def _fire_world_hooks_destroy(mut world: EcsWorld, free_fn: FreePagesFn):
+    if world.archetypes_ptr == 0 or world.world_hook_count == 0:
+        return
+    var w_addr = UInt64(Int(Pointer(to=world)))
+    var f_addr = _fn_free_to_u64(free_fn)
+    var hooks = world.world_hooks()
+    for i in range(Int(world.world_hook_count)):
+        var fn_addr = hooks[unsafe_offset=i].on_destroy_fn
+        if fn_addr != 0:
+            var fp = Pointer(to=fn_addr).unsafe_bitcast[WorldHookFn]()[]
+            fp(w_addr, f_addr)
+
+
+def _fire_world_hooks_snapshot(mut world: EcsWorld, alloc_fn: AllocPagesFn):
+    if world.archetypes_ptr == 0 or world.world_hook_count == 0:
+        return
+    var w_addr = UInt64(Int(Pointer(to=world)))
+    var a_addr = _fn_alloc_to_u64(alloc_fn)
+    var hooks = world.world_hooks()
+    for i in range(Int(world.world_hook_count)):
+        var fn_addr = hooks[unsafe_offset=i].on_snapshot_fn
+        if fn_addr != 0:
+            var fp = Pointer(to=fn_addr).unsafe_bitcast[WorldHookFn]()[]
+            fp(w_addr, a_addr)
 
 
 def ecs_world_destroy(mut world: EcsWorld, free_fn: FreePagesFn):
     if world.archetypes_ptr != 0:
+        _fire_world_hooks_destroy(world, free_fn)
         var archs = world.archetypes()
         for a in range(Int(world.archetype_count)):
             var arch = archs[unsafe_offset=a]
@@ -633,9 +563,6 @@ def ecs_world_destroy(mut world: EcsWorld, free_fn: FreePagesFn):
     if world.wave_slots_ptr != 0:
         var ws_bytes = _round_page_4k(UInt64(Int(world.max_entities) * 4))
         free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(world.wave_slots_ptr)), ws_bytes)
-    if world.gpu_slot_owners_ptr != 0:
-        var gs_bytes = _round_page_4k(UInt64(Int(world.max_entities) * 8))
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(world.gpu_slot_owners_ptr)), gs_bytes)
     if world.wave_plan_ptr != 0:
         free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(world.wave_plan_ptr)), world.wave_plan_bytes)
     if world.cmds_ptr != 0:
@@ -723,9 +650,27 @@ def ecs_register_observer(
     var n = Int(world.observer_count)
     if n >= MAX_OBSERVERS:
         return -1
-    world.observers()[unsafe_offset=n] = ObserverEntry(comp_mask, fn_addr, user_ctx, hook_kind, 1)
+    world.observers()[unsafe_offset=n] = ObserverEntry(comp_mask, fn_addr, user_ctx, hook_kind, 1, OBS_COMP_ID_MASK)
     world.observer_count = UInt32(n + 1)
     world.observer_mask |= comp_mask
+    return n
+
+
+def ecs_register_observer_comp_id(
+    mut world: EcsWorld,
+    comp_id: Int,
+    hook_kind: UInt32,
+    fn_addr: UInt64,
+    user_ctx: UInt64 = 0,
+) -> Int:
+    """Registers a reactive observer on any 256-ID component (0..255)."""
+    var n = Int(world.observer_count)
+    if n >= MAX_OBSERVERS or comp_id < 0 or comp_id >= MAX_COMPONENTS:
+        return -1
+    var lo_bit = (UInt64(1) << UInt64(comp_id)) if comp_id < 64 else UInt64(0)
+    world.observers()[unsafe_offset=n] = ObserverEntry(lo_bit, fn_addr, user_ctx, hook_kind, 1, UInt16(comp_id))
+    world.observer_count = UInt32(n + 1)
+    world.observer_mask |= lo_bit if comp_id < 64 else HOOK_MASK_DYN_SENTINEL
     return n
 
 
@@ -740,6 +685,31 @@ def _fire_observers(mut world: EcsWorld, comp_bit: UInt64, hook_kind: UInt32, en
     for i in range(Int(world.observer_count)):
         var o = obs[unsafe_offset=i]
         if o.active != 0 and o.hook_kind == hook_kind and (o.comp_mask & comp_bit) != 0 and o.fn_addr != 0:
+            var fp = Pointer(to=o.fn_addr).unsafe_bitcast[ObserverFn]()[]
+            fp(w_addr, o.user_ctx, entity_id, cid_kind)
+
+
+@always_inline
+def _fire_observers_comp_id(mut world: EcsWorld, comp_id: Int, hook_kind: UInt32, entity_id: UInt64):
+    """Zero-cost fast skip for 256-ID component observers (bits 0..63 + dynamic 64..255)."""
+    if comp_id < 0 or comp_id >= MAX_COMPONENTS:
+        return
+    if comp_id < 64:
+        if (world.observer_mask & (UInt64(1) << UInt64(comp_id))) == 0:
+            return
+    elif (world.observer_mask & HOOK_MASK_DYN_SENTINEL) == 0:
+        return
+    var w_addr = UInt64(Int(Pointer(to=world)))
+    var obs = world.observers()
+    var cid_kind = UInt32(comp_id & 0xFFFF) | (hook_kind << 16)
+    for i in range(Int(world.observer_count)):
+        var o = obs[unsafe_offset=i]
+        if o.active == 0 or o.hook_kind != hook_kind or o.fn_addr == 0:
+            continue
+        var matched = Int(o.comp_id) == comp_id
+        if not matched and o.comp_id == OBS_COMP_ID_MASK and comp_id < 64:
+            matched = (o.comp_mask & (UInt64(1) << UInt64(comp_id))) != 0
+        if matched:
             var fp = Pointer(to=o.fn_addr).unsafe_bitcast[ObserverFn]()[]
             fp(w_addr, o.user_ctx, entity_id, cid_kind)
 

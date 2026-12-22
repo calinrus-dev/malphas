@@ -4,6 +4,7 @@ from std.memory import OpaquePointer
 
 from std.ffi import external_call
 from std.math import atan2, sqrt
+from std.sys import size_of
 from std.testing import assert_almost_equal, assert_equal, assert_false, assert_true, TestSuite
 from math.vec import HALF_PI, QUARTER_PI, Vec3f
 from math.xform import Quat
@@ -69,6 +70,18 @@ from physics import (
     verify_constraint_layouts,
     verify_physics_layouts,
     world_inv_inertia_mul,
+)
+from physics.spatial import (
+    Aabb32,
+    SpatialGrid,
+    spatial_destroy,
+    spatial_init,
+    spatial_insert_entity,
+    spatial_query_aabb_simd,
+    spatial_query_sphere_simd,
+    spatial_remove_entity,
+    spatial_update_entity,
+    verify_spatial_layouts,
 )
 
 
@@ -897,6 +910,71 @@ def test_rotational_hinge_and_fixed_orientation_lock() raises:
     assert_true(abs(qf.w) > Float32(0.995))
     physics_joint_bank_destroy(bf, _test_free)
     physics_world_destroy(wf, _test_free)
+
+
+def test_spatial_packed_aabb32_parity() raises:
+    verify_spatial_layouts()
+    assert_equal(size_of[Aabb32](), 32)
+    comptime N = 2000
+    var g = SpatialGrid.empty()
+    assert_true(spatial_init(g, _test_alloc, 4096, Float32(4.0)))
+
+    var mn_x = List[Float32](capacity=N); var mn_y = List[Float32](capacity=N); var mn_z = List[Float32](capacity=N)
+    var mx_x = List[Float32](capacity=N); var mx_y = List[Float32](capacity=N); var mx_z = List[Float32](capacity=N)
+    var alive = List[UInt8](capacity=N)
+    var seed: UInt64 = 0x9E3779B97F4A7C15
+    for i in range(N):
+        seed = seed * 6364136223846793005 + 1442695040888963407
+        var px = Float32(Int((seed >> 16) & 0xFFFF)) * Float32(0.003) - 100.0
+        seed = seed * 6364136223846793005 + 1442695040888963407
+        var py = Float32(Int((seed >> 16) & 0xFFFF)) * Float32(0.001) - 30.0
+        seed = seed * 6364136223846793005 + 1442695040888963407
+        var pz = Float32(Int((seed >> 16) & 0xFFFF)) * Float32(0.003) - 100.0
+        mn_x.append(px - 0.75); mn_y.append(py - 0.75); mn_z.append(pz - 0.75)
+        mx_x.append(px + 0.75); mx_y.append(py + 0.75); mx_z.append(pz + 0.75)
+        alive.append(1)
+        assert_true(spatial_insert_entity(g, UInt64(i + 1), mn_x[i], mn_y[i], mn_z[i], mx_x[i], mx_y[i], mx_z[i]) != UInt32(0xFFFFFFFF))
+
+    for i in range(0, N, 5):
+        mn_x[i] += 2.5; mx_x[i] += 2.5
+        assert_true(spatial_update_entity(g, UInt64(i + 1), mn_x[i], mn_y[i], mn_z[i], mx_x[i], mx_y[i], mx_z[i]))
+    for i in range(0, N, 11):
+        alive[i] = 0
+        assert_true(spatial_remove_entity(g, UInt64(i + 1)))
+
+    var out = List[UInt64](capacity=N)
+    for _ in range(N):
+        out.append(0)
+    var out_p = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(out.unsafe_ptr()))
+
+    var qmnx = Float32(-12.0); var qmny = Float32(-10.0); var qmnz = Float32(-15.0)
+    var qmxx = Float32(18.0); var qmxy = Float32(12.0); var qmxz = Float32(14.0)
+    var got_aabb = spatial_query_aabb_simd(g, qmnx, qmny, qmnz, qmxx, qmxy, qmxz, out_p, N)
+    var exp_aabb = 0
+    for i in range(N):
+        if alive[i] != 0 and mn_x[i] <= qmxx and mx_x[i] >= qmnx and mn_y[i] <= qmxy and mx_y[i] >= qmny and mn_z[i] <= qmxz and mx_z[i] >= qmnz:
+            exp_aabb += 1
+    assert_equal(got_aabb, UInt32(exp_aabb))
+
+    var cx = Float32(5.0); var cy = Float32(0.0); var cz = Float32(-5.0); var r = Float32(20.0)
+    var got_sph = spatial_query_sphere_simd(g, cx, cy, cz, r, out_p, N)
+    var exp_sph = 0
+    var r2 = r * r
+    for i in range(N):
+        if alive[i] != 0:
+            var dx = Float32(0.0)
+            if cx < mn_x[i]: dx = mn_x[i] - cx
+            elif cx > mx_x[i]: dx = cx - mx_x[i]
+            var dy = Float32(0.0)
+            if cy < mn_y[i]: dy = mn_y[i] - cy
+            elif cy > mx_y[i]: dy = cy - mx_y[i]
+            var dz = Float32(0.0)
+            if cz < mn_z[i]: dz = mn_z[i] - cz
+            elif cz > mx_z[i]: dz = cz - mx_z[i]
+            if dx * dx + dy * dy + dz * dz <= r2:
+                exp_sph += 1
+    assert_equal(got_sph, UInt32(exp_sph))
+    spatial_destroy(g, _test_free)
 
 
 def main() raises:

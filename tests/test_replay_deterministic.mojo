@@ -1,6 +1,6 @@
 """Standalone deterministic ECS tick replay, FNV-64 checkpoint & snapshot parity tests.
 
-Compiles with `-I packages --Werror` (depends only on `ecs` + `math`).
+Compiles with `-I packages -I modules --Werror` (depends on `ecs`, `math`, `scene`, and `sim_runtime`).
 Verifies:
 1. 120-tick scripted input session replayed twice from scratch yields bit-identical
    FNV-64 world hashes at every checkpoint despite distinct heap allocation addresses.
@@ -24,26 +24,10 @@ from ecs import (
     COMP_VELOCITY,
     COMP_WORLD,
     EcsWorld,
-    REPLAY_CHECKPOINT_BYTES,
-    REPLAY_EVENT_BYTES,
-    REPLAY_HEADER_BYTES,
-    REPLAY_MAGIC,
-    REPLAY_VERSION,
-    ReplayCheckpoint,
-    ReplayHeader,
-    ReplayStatus,
-    ReplayTickEvent,
     ecs_spawn_archetype,
     ecs_world_destroy,
-    ecs_world_init,
     ecs_world_snapshot_load,
     ecs_world_snapshot_save,
-    ecs_world_state_hash_fnv64,
-    replay_decode,
-    replay_encode,
-    replay_encoded_size,
-    replay_verify_checkpoints,
-    verify_replay_layouts,
 )
 from ecs.archetype import entity_index
 from ecs.slab import (
@@ -54,7 +38,25 @@ from ecs.slab import (
     COL_YAW,
     slab_col_f32,
 )
-from ecs.world import ecs_step_simulation
+from scene.scene_runtime import scene_step_simulation, scene_world_init
+from scene.scene_state import scene_set_sim_running, scene_sim_time
+from sim_runtime.replay import (
+    REPLAY_CHECKPOINT_BYTES,
+    REPLAY_EVENT_BYTES,
+    REPLAY_HEADER_BYTES,
+    REPLAY_MAGIC,
+    REPLAY_VERSION,
+    ReplayCheckpoint,
+    ReplayHeader,
+    ReplayStatus,
+    ReplayTickEvent,
+    ecs_world_state_hash_fnv64,
+    replay_decode,
+    replay_encode,
+    replay_encoded_size,
+    replay_verify_checkpoints,
+    verify_replay_layouts,
+)
 
 comptime TOTAL_TICKS: Int = 120
 comptime CHECKPOINT_INTERVAL: Int = 15
@@ -116,7 +118,7 @@ def _build_scripted_inputs() -> List[ReplayTickEvent]:
 
 
 def _init_scene(mut world: EcsWorld) raises -> List[UInt64]:
-    var rc = ecs_world_init(world, _test_alloc, UInt32(1), 1024, _test_free)
+    var rc = scene_world_init(world, _test_alloc, UInt32(1), 1024, _test_free)
     assert_equal(rc, Int32(0))
 
     var mask_dyn = COMP_TRANSFORM | COMP_VELOCITY | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
@@ -179,7 +181,7 @@ def _apply_input_and_step(
         var rp = Int(rec_p.row_in_slab)
         slab_col_f32(rec_p.slab_ptr, COL_VEL_X)[unsafe_offset=rp] -= ev.axis_x * Float32(2.0) * dt
 
-    _ = ecs_step_simulation(world, dt, UInt64(ev.tick), None, False, False)
+    _ = scene_step_simulation(world, dt, UInt64(ev.tick), None, False, False)
 
     # Deterministic ground clamp after integration.
     var ly_h = slab_col_f32(rec_h.slab_ptr, COL_LOCAL_Y)
@@ -205,7 +207,7 @@ def _run_session(
         _apply_input_and_step(world, ids, events[t], FIXED_DT)
         if (t + 1) % CHECKPOINT_INTERVAL == 0:
             var h = ecs_world_state_hash_fnv64(world)
-            cps.append(ReplayCheckpoint(UInt32(t), world.alive_entity_count, h, world.sim_time, 0))
+            cps.append(ReplayCheckpoint(UInt32(t), world.alive_entity_count, h, scene_sim_time(world), 0))
         if capture_snapshot and t == SNAPSHOT_TICK:
             out_snap_bytes = ecs_world_snapshot_save(
                 world,
@@ -263,7 +265,7 @@ def test_deterministic_replay_and_midrun_snapshot() raises:
         True,
     )
     assert_equal(restored, Int32(5))
-    snap_world.sim_running = 1
+    scene_set_sim_running(snap_world, 1)
     var mid_cp_idx = (SNAPSHOT_TICK + 1) // CHECKPOINT_INTERVAL - 1
     assert_equal(ecs_world_state_hash_fnv64(snap_world), cps_a[mid_cp_idx].state_hash)
 
@@ -272,7 +274,7 @@ def test_deterministic_replay_and_midrun_snapshot() raises:
         _apply_input_and_step(snap_world, snap_ids, events[t], FIXED_DT)
         if (t + 1) % CHECKPOINT_INTERVAL == 0:
             var h = ecs_world_state_hash_fnv64(snap_world)
-            cps_tail.append(ReplayCheckpoint(UInt32(t), snap_world.alive_entity_count, h, snap_world.sim_time, 0))
+            cps_tail.append(ReplayCheckpoint(UInt32(t), snap_world.alive_entity_count, h, scene_sim_time(snap_world), 0))
 
     assert_equal(ecs_world_state_hash_fnv64(snap_world), final_a)
     var expected_tail = List[ReplayCheckpoint](capacity=len(cps_tail))

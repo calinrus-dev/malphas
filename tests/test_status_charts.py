@@ -1,4 +1,4 @@
-"""Tests for scripts/update_status_charts.py and schema v2 docs/maturity.json."""
+"""Tests for scripts/update_status_charts.py and docs/maturity.json."""
 
 from __future__ import annotations
 
@@ -33,12 +33,15 @@ class StatusChartsTests(unittest.TestCase):
 
     def test_generated_svgs_are_valid_xml_with_exact_vertices_and_bounds(self) -> None:
         data = charts_mod.load_maturity(ROOT)
-        self.assertEqual(int(data.get("schema", 1)), 2)
+        self.assertNotIn("schema", data)
         self.assertEqual(len(data["charts"]), 2)
 
         for chart in data["charts"]:
             svg_path = ROOT / chart["output_svg"]
             self.assertTrue(svg_path.is_file(), f"Missing {svg_path}")
+            svg_text = svg_path.read_text(encoding="utf-8")
+            self.assertNotIn("PROBE-" + "CERTIFIED", svg_text)
+            self.assertNotIn("sche" + "ma v2", svg_text)
             tree = ET.parse(svg_path)
             svg = tree.getroot()
             self.assertEqual(svg.tag, f"{SVG_NS}svg")
@@ -148,7 +151,6 @@ class StatusChartsTests(unittest.TestCase):
             work = Path(tmp)
             (work / "docs").mkdir(parents=True)
             sample = {
-                "schema": 2,
                 "release": "0.2.0-dev",
                 "charts": [
                     {
