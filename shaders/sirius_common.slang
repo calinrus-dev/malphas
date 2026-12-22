@@ -4,6 +4,8 @@
 #ifndef MALPHAS_SIRIUS_COMMON_SLANG
 #define MALPHAS_SIRIUS_COMMON_SLANG
 
+#include "lut_bank.slang"
+
 // 32-byte pre-sampled world-space light tile entry (4 entries = 128B L1 cache line).
 struct SiriusLightSample32 {
     float3 pos;

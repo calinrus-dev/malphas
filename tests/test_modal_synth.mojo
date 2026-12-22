@@ -1,18 +1,46 @@
 """Standalone verification for FEM Modal Impact Synthesis (`modules/audio/modal_synth.mojo`)."""
 
+from std.ffi import external_call
+from std.memory import OpaquePointer
 from std.testing import assert_true, assert_equal
-from modules.audio.modal_synth import (
-    ModalBank,
-    ModalImpactVoice,
+from audio import (
+    AUDIO_BLOCK_FRAMES,
+    AUDIO_MAT_METAL,
+    AUDIO_MAT_WOOD,
+    AUDIO_SAMPLE_RATE,
+    EarlyReflectionBank,
     GEOM_BAR_BEAM,
     GEOM_HOLLOW_CYLINDER,
-    MAT_STEEL,
     MAT_BRONZE_BELL,
     MAT_OAK_WOOD,
+    MAT_STEEL,
+    MalphasAudioWorld,
+    ModalBank,
+    ModalImpactVoice,
+    ROOM_GOTHIC_CATHEDRAL,
+    ROOM_SMALL_BEDROOM,
     ZONE_CENTER,
-    ZONE_EDGE,
     ZONE_CORNER,
+    ZONE_EDGE,
+    audio_apply_fdtd_room_reflections,
+    audio_apply_fem_modal_bank,
+    audio_render_block,
+    audio_trigger_modal_impact,
+    audio_world_destroy,
+    audio_world_init,
 )
+from math.vec import Vec3f
+
+
+def _test_alloc(size_bytes: UInt64, align_bytes: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
+    var p = external_call["malloc", Int](Int(size_bytes) + 64)
+    if p == 0:
+        return None
+    return OpaquePointer[MutUntrackedOrigin](unsafe_from_address=p)
+
+
+def _test_free(ptr: OpaquePointer[MutUntrackedOrigin], size_bytes: UInt64) abi("C"):
+    external_call["free", NoneType](ptr)
 
 
 def _read_file_bytes(path: String) raises -> List[UInt8]:
@@ -68,4 +96,46 @@ def main() raises:
             tail_st += a * a
             tail_wd += b * b
     assert_true(tail_st > tail_wd * Float32(10.0))
-    print("PASS FEM MODAL SYNTH | objects=72 | steel_d0=", d_steel, "wood_d0=", d_wood, "tail_ratio=", tail_st / max(tail_wd, Float32(1e-9)))
+
+    # Live MalphasAudioWorld integration: load 72-object FEM bank + 18-room FDTD reflection bank and render stereo blocks
+    var er_raw = _read_file_bytes("assets/acoustics/phoenix_early_reflections.bin")
+    var er_bank = EarlyReflectionBank.load_bytes(er_raw)
+    assert_equal(er_bank.count, 18)
+
+    var world = MalphasAudioWorld.empty()
+    assert_equal(audio_world_init(world, _test_alloc, _test_free, AUDIO_SAMPLE_RATE, AUDIO_BLOCK_FRAMES), Int32(0))
+    assert_equal(audio_apply_fem_modal_bank(world, bank, GEOM_BAR_BEAM, ZONE_EDGE), Int32(0))
+    assert_equal(audio_apply_fdtd_room_reflections(world, er_bank, ROOM_GOTHIC_CATHEDRAL, Float32(3.767)), Int32(0))
+    assert_true(world.env_probe.er_delay_ms_0 > Float32(1.0) and world.env_probe.er_delay_ms_3 > world.env_probe.er_delay_ms_0)
+
+    # Verify live stereo render of FEM-loaded steel vs wood impact through FOA/HRTF + FDN pipeline
+    assert_equal(audio_trigger_modal_impact(world, AUDIO_MAT_METAL, Vec3f(1.5, 0.0, -2.0), Float32(1.0), Float32(1.0)), AUDIO_MAT_METAL)
+    var out_lr = List[Float32](length=AUDIO_BLOCK_FRAMES * 2, fill=Float32(0.0))
+    var world_rms = Float32(0.0)
+    for _ in range(16):
+        var rendered = audio_render_block(
+            world,
+            Vec3f(0.0, 0.0, 0.0),
+            Float32(0.0),
+            Float32(0.0),
+            Int(out_lr.unsafe_ptr()),
+            AUDIO_BLOCK_FRAMES,
+        )
+        assert_equal(rendered, Int32(AUDIO_BLOCK_FRAMES))
+        for i in range(AUDIO_BLOCK_FRAMES * 2):
+            world_rms += out_lr[i] * out_lr[i]
+    assert_true(world_rms > Float32(1e-4))
+
+    assert_equal(audio_apply_fdtd_room_reflections(world, er_bank, ROOM_SMALL_BEDROOM, Float32(1.218)), Int32(0))
+    assert_equal(audio_trigger_modal_impact(world, AUDIO_MAT_WOOD, Vec3f(-1.0, 0.0, -1.5), Float32(0.9), Float32(1.0)), AUDIO_MAT_WOOD)
+    audio_world_destroy(world, _test_free)
+    print(
+        "PASS FEM MODAL SYNTH | objects=72 rooms=18 | steel_d0=",
+        d_steel,
+        "wood_d0=",
+        d_wood,
+        "tail_ratio=",
+        tail_st / max(tail_wd, Float32(1e-9)),
+        "live_rms=",
+        world_rms,
+    )

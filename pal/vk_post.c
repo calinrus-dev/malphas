@@ -7,6 +7,7 @@
 #if !defined(MALPHAS_RG_STANDALONE)
 
 #include "vk_internal.h"
+#include "vk_lut_bank.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,6 +33,7 @@ struct MalphasVkPost {
 
     BdaBuffer        buf_half_gbuf[2];
     BdaBuffer        buf_frame_ext[FRAMES_IN_FLIGHT];
+    MalphasVkLutBank lut_bank;
     uint32_t         half_w;
     uint32_t         half_h;
     uint32_t         gbuf_cleared;
@@ -186,15 +188,16 @@ int32_t malphas_vk_post_resize(MalphasVkRenderer* r, uint32_t fb_w, uint32_t fb_
     }
 
     const VkFlags host_vis = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    const VkDeviceSize ext_bytes = (VkDeviceSize)(sizeof(FrameExt320GPU) + sizeof(LutBankHeaderGPU));
     for (uint32_t i = 0u; i < FRAMES_IN_FLIGHT; ++i) {
         if (!p->buf_frame_ext[i].buf) {
             if (malphas_vk_create_bda_buffer_ex(
-                    r, sizeof(FrameExt320GPU), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                    r, ext_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                     host_vis, host_vis, 1u, &p->buf_frame_ext[i]) != 0) {
                 malphas_vk_post_destroy_screen(r);
                 return -7;
             }
-            memset(p->buf_frame_ext[i].mapped, 0, sizeof(FrameExt320GPU));
+            memset(p->buf_frame_ext[i].mapped, 0, (size_t)ext_bytes);
         }
     }
 
@@ -258,6 +261,9 @@ int32_t malphas_vk_post_create_pipelines(MalphasVkRenderer* r, const char* shade
     if (gb_cs)  r->destroy_shader_module(r->device, gb_cs, NULL);
     if (tm_vs)  r->destroy_shader_module(r->device, tm_vs, NULL);
     if (tm_fs)  r->destroy_shader_module(r->device, tm_fs, NULL);
+    if (ok == 0) {
+        malphas_vk_lut_bank_init(r, &p->lut_bank, shader_dir);
+    }
     return ok;
 }
 
@@ -276,6 +282,7 @@ void malphas_vk_post_destroy(MalphasVkRenderer* r) {
     if (!r || !r->post) return;
     malphas_vk_post_destroy_screen(r);
     malphas_vk_post_destroy_pipelines(r);
+    malphas_vk_lut_bank_destroy(r, &r->post->lut_bank);
     for (uint32_t i = 0u; i < FRAMES_IN_FLIGHT; ++i) {
         malphas_vk_destroy_bda_buffer(r, &r->post->buf_frame_ext[i]);
     }
@@ -385,6 +392,8 @@ uint64_t malphas_vk_post_update_frame_ext(
     ext->half_h             = p->half_h;
     ext->pad[0]             = malphas_vk_ibl_tex_slot(r);
     ext->pad[1]             = malphas_vk_ibl_mip_count(r);
+    ext->flags              = (p->lut_bank.hdr.flags != 0u) ? 1u : 0u;
+    memcpy((uint8_t*)ext + sizeof(FrameExt320GPU), &p->lut_bank.hdr, sizeof(LutBankHeaderGPU));
     return p->buf_frame_ext[fi].bda;
 }
 

@@ -472,7 +472,10 @@ void cs_sirius_restir(uint3 tid : SV_DispatchThreadID, uint3 wg_id : SV_GroupID)
     float inv_pdf = 1.0f;
     bool guided = false;
     {
-        float u1 = sirius_rand01(rng), u2 = sirius_rand01(rng), us = sirius_rand01(rng);
+        float2 uv_stbn = lut_stbn_vec2(ext_bda, tid.xy, rpc.frame_index, float2(sirius_rand01(rng), sirius_rand01(rng)));
+        float u1 = uv_stbn.x;
+        float u2 = uv_stbn.y;
+        float us = lut_stbn_scalar(ext_bda, tid.xy, rpc.frame_index, 0u, sirius_rand01(rng));
         LightGuideCellVis cell = (LightGuideCellVis)0;
         bool has_cell = false;
         if (SPEC_SIRIUS_GUIDING != 0u && rpc.bda_light_guides != 0ULL && has_g) {

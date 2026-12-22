@@ -64,7 +64,7 @@ test-stress = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I 
 test-subsystems = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_subsystems.mojo"
 test-replay = "mojo run -I packages -I modules -I runtime tests/test_replay.mojo"
 test-audio = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_audio_integration.mojo"
-test-modal-synth = "mojo run -O3 -I . -I packages -I modules tests/test_modal_synth.mojo"
+test-modal-synth = "mojo run -O3 -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_modal_synth.mojo"
 test-audio-host = """
 mkdir -p build && cc -std=c11 -O2 -shared -fPIC -Ipal -Ideps/stolas/pal -Ideps/phoenix/pal \
 pal/pal_audio.c deps/stolas/pal/stolas_os.c deps/stolas/pal/stolas_jobs.c \

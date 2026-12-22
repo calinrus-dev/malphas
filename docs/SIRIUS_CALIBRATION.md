@@ -25,7 +25,7 @@ Baked on NVIDIA A100-SXM4-80GB (`4.2 MiB` raw). Manifest lives in [`assets/acous
 
 - **18 rooms simulated with 3D FDTD Wave Equation:** 48 kHz stereo PCM WAV impulse responses under `assets/acoustics/ir_wavs/*_48k.wav` (RT60 ranging from `0.909 s` `tight_closet` to `3.767 s` `gothic_cathedral`, including corridors, alcoves, pillars, trusses, cathedral nave, courtyard, and forest clearing) plus early-reflection tap table `phoenix_early_reflections.bin` (`3.4 KiB`).
 - **72 3D Hex8 linear-elasticity FEM modal objects (`phoenix_fem_modal_72.bin`, `13.8 KiB`):** Generalized eigenproblem $K\Phi = \omega^2 M\Phi$ solved across 12 materials (`steel`, `bronze_bell`, `aluminum`, `iron_cast`, `oak_wood`, `pine_wood`, `granite_stone`, `glass`, `ceramic`, `terracotta`, `crystal`, `bone`) × 6 canonical geometries (`bar_beam`, `thin_plate`, `hollow_cylinder`, `solid_block`, `hollow_box`, `disk_gong`), storing `16` eigenmodes (frequency, Rayleigh damping decay) and `4` spatial contact-zone gains (`center`, `edge`, `corner`, `mid_span`).
-- **Mojo SIMD-16 resonator bank:** [`modules/audio/modal_synth.mojo`](../modules/audio/modal_synth.mojo) parses `phoenix_fem_modal_72.bin` and advances all 16 damped complex-exponential modes in a single `SIMD[DType.float32, 16]` vector from impact impulse, scale, and contact zone. Verified by [`tests/test_modal_synth.mojo`](../tests/test_modal_synth.mojo) (`pixi run test-modal-synth`).
+- **Mojo SIMD-16 resonator bank and runtime wiring:** [`modules/audio/modal_synth.mojo`](../modules/audio/modal_synth.mojo) parses both `phoenix_fem_modal_72.bin` (`ModalBank`) and `phoenix_early_reflections.bin` (`EarlyReflectionBank`), advances all 16 damped complex-exponential modes in a single `SIMD[DType.float32, 16]` vector, and exposes `audio_apply_fem_modal_bank` and `audio_apply_fdtd_room_reflections` to load solved FEM eigenmodes and 3D FDTD early reflections directly into `MalphasAudioWorld`. Verified end-to-end through `audio_trigger_modal_impact` and `audio_render_block` in [`tests/test_modal_synth.mojo`](../tests/test_modal_synth.mojo) (`pixi run test-modal-synth`).
 
 ## Mitsuba 3 Golden Master Suite and Sirius GI Calibration
 
@@ -37,26 +37,27 @@ A permanent local reference battery lives under `bench/.cache/golden_master/` (g
 2. **World-cache emitter NEE placement ([`shaders/sirius_guide.slang`](../shaders/sirius_guide.slang)):** Moved `sirius_guide_emissive_nee` from hit-point `h_p` (16 shadow rays/cell) to probe center `p_v` on `bin_idx == 0` (1 shadow ray/cell, `16×` fewer cache shadow rays) with exact complement MIS and no double counting. On `01_cornell_classic`, FLIP dropped from `0.455` to `0.240` (`−47%`), PSNR rose from `16.55` to `21.82 dB` (`+5.27 dB`), and interior energy ratio rose from `0.540` to `0.799`.
 3. **Indirect resolve energy & RTAO decoupling ([`shaders/visibility_resolve.slang`](../shaders/visibility_resolve.slang)):** Removed screen-space RTAO double-occlusion on raytraced ReSTIR GI, suppressed synthetic studio reflection fallback when Sirius GI is active without an HDRI, and routed rough specular / metallic lobes cleanly without double-applying `ms_comp` over hemispherical `gi_irrad`.
 4. **ReSTIR reservoir weight clamp ([`shaders/sirius_restir.slang`](../shaders/sirius_restir.slang), [`shaders/sirius_reuse.slang`](../shaders/sirius_reuse.slang)):** [`bench/autotune_sirius.py`](../bench/autotune_sirius.py) swept 8 hyperparameter candidates across 6 diverse scenes (`01`, `02`, `03`, `05`, `07`, `12`, 96 frames). Raising the reservoir `weight_W` clamp from `32.0 / 16.0` to `64.0` was the best candidate (`mean FLIP 0.31987 -> 0.31738`, `|E-1| 0.2808 -> 0.2766`, `GPU 1.226 -> 1.228 ms`, `SPIR-V 229,968 -> 229,952 B`).
+5. **GPU LUT bank wiring ([`pal/vk_lut_bank.h`](../pal/vk_lut_bank.h), [`pal/vk_post.c`](../pal/vk_post.c), [`shaders/lut_bank.slang`](../shaders/lut_bank.slang)):** Packs the validated `assets/luts/` tables into one ReBAR-preferred BDA buffer exposed via a 64-byte `LutBankHeaderGPU` appended to `FrameExt320GPU` (`0` C ABI or descriptor-set changes, aligned 32-bit BDA loads with no `VK_KHR_8bit_storage` requirement). [`shaders/sirius_restir.slang`](../shaders/sirius_restir.slang) and [`shaders/sirius_reuse.slang`](../shaders/sirius_reuse.slang) now draw toroidal STBN `128×128×64` samples (improving 12-scene `f128` FLIP from `0.2989` to `0.2978`, PSNR `19.63 -> 19.67 dB`, `Sirius=0.47 ms`), and [`shaders/volumetrics.slang`](../shaders/volumetrics.slang) uses STBN ray-march jitter plus `128³` divergence-free Curl-Worley volumetric density modulation.
 
-### 12-Scene Golden Master Baseline (RTX 3070 Ti, 128 frames, `960×540`)
+### 12-Scene Golden Master Baseline (RTX 3070 Ti, 128 frames, `960×540`, STBN active)
 
-Measured with [`bench/run_golden_master.py`](../bench/run_golden_master.py) (`--frames 128`):
+Measured with [`bench/run_golden_master.py`](../bench/run_golden_master.py) (`--frames 128`; early convergence aggregates: `f4 FLIP=0.3411 / 18.29 dB`, `f16 FLIP=0.3297 / 18.75 dB`):
 
 | Scene | Ref spp | FLIP | FLIP p95 | ROI PSNR (dB) | ROI Energy | GPU (ms) | Sirius (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `01_cornell_classic` | 4096 | 0.2402 | 0.4786 | 21.82 | 0.799 | 1.52 | 0.39 |
-| `02_cornell_glossy_boxes` | 4096 | 0.2809 | 0.6887 | 20.28 | 0.850 | 1.10 | 0.37 |
-| `03_slit_aperture_indirect` | 8192 | 0.4986 | 0.7107 | 15.78 | 0.592 | 1.21 | 0.44 |
-| `04_rough_metallic_gallery` | 4096 | 0.3800 | 0.7564 | 14.72 | 0.657 | 1.29 | 0.43 |
-| `05_small_area_contact` | 8192 | 0.2472 | 0.6305 | 20.57 | 0.626 | 1.18 | 1.75 |
-| `06_color_bleed_corridor` | 4096 | 0.0691 | 0.1591 | 29.07 | 0.776 | 1.13 | 0.44 |
-| `07_thin_wall_leak_test` | 4096 | 0.3719 | 0.7361 | 16.46 | 0.652 | 1.12 | 0.43 |
-| `08_emissive_grid_16` | 4096 | 0.2532 | 0.5430 | 21.18 | 0.862 | 1.26 | 0.46 |
-| `09_grazing_floor_reflections` | 4096 | 0.3050 | 0.4955 | 20.30 | 0.843 | 1.22 | 0.46 |
-| `10_double_sided_baffles` | 4096 | 0.4195 | 0.6581 | 16.46 | 0.594 | 1.18 | 0.45 |
-| `11_white_furnace_room` | 4096 | 0.2732 | 0.5034 | 19.78 | 0.744 | 1.15 | 0.44 |
-| `12_high_contrast_alcove` | 8192 | 0.2479 | 0.5693 | 19.12 | 0.844 | 1.23 | 0.45 |
-| **Aggregate (12 scenes)** | — | **0.2989** | — | **19.63** | **0.737** | **1.22** | **0.54** |
+| `01_cornell_classic` | 4096 | 0.2410 | 0.4797 | 21.90 | 0.798 | 1.49 | 0.39 |
+| `02_cornell_glossy_boxes` | 4096 | 0.2801 | 0.6858 | 20.35 | 0.851 | 1.42 | 0.37 |
+| `03_slit_aperture_indirect` | 8192 | 0.4978 | 0.7105 | 15.79 | 0.591 | 1.19 | 0.45 |
+| `04_rough_metallic_gallery` | 4096 | 0.3780 | 0.7501 | 14.78 | 0.659 | 1.63 | 0.42 |
+| `05_small_area_contact` | 8192 | 0.2462 | 0.6252 | 20.62 | 0.627 | 1.22 | 0.72 |
+| `06_color_bleed_corridor` | 4096 | 0.0692 | 0.1597 | 29.07 | 0.778 | 1.29 | 0.45 |
+| `07_thin_wall_leak_test` | 4096 | 0.3701 | 0.7395 | 16.49 | 0.654 | 1.35 | 0.46 |
+| `08_emissive_grid_16` | 4096 | 0.2521 | 0.5456 | 21.21 | 0.864 | 1.41 | 0.49 |
+| `09_grazing_floor_reflections` | 4096 | 0.3016 | 0.4868 | 20.37 | 0.843 | 1.64 | 0.47 |
+| `10_double_sided_baffles` | 4096 | 0.4183 | 0.6603 | 16.50 | 0.595 | 1.27 | 0.49 |
+| `11_white_furnace_room` | 4096 | 0.2722 | 0.5031 | 19.85 | 0.746 | 1.22 | 0.46 |
+| `12_high_contrast_alcove` | 8192 | 0.2470 | 0.5705 | 19.15 | 0.845 | 1.57 | 0.44 |
+| **Aggregate (12 scenes)** | — | **0.2978** | — | **19.67** | **0.738** | **1.39** | **0.47** |
 
 - **Temporal disocclusion pan (`temporal_pan_seq`, 5 keyframes `00, 03, 06, 09, 11`, `640×360`, 64f vs 2048-spp Mitsuba 3):** mean FLIP `0.4251` (`0.3970–0.4432`, stable across camera motion).
 - **Known remaining gaps:** narrow-slit multi-bounce transport (`03_slit_aperture_indirect`, `ROI_E=0.592`) and double-sided baffle multi-bounce (`10_double_sided_baffles`, `ROI_E=0.594`) still lose energy after the second bounce because ReSTIR GI is single-bounce plus world-cache lookup.
@@ -81,7 +82,6 @@ Measured on Colab NVIDIA L4 (`24 GB`, driver `580.82.07`, Vulkan `1.4.312` + `VK
 
 ## Next Integration Steps
 
-1. Upload `stbn_128x128x64_*.bin` as bindless 3D textures in `pal/vk_sirius.c` and replace the per-pixel PCG hash in `shaders/sirius_restir.slang` and `shaders/sirius_reuse.slang` with toroidal STBN lookups (measure FLIP delta at `f1`–`f16` on `bench/run_golden_master.py`).
-2. Bind `ltc_ggx_64.bin` and `curl_worley_128x128x128_rgba8.bin` in `pal/vk_volumetrics.c` and `shaders/volumetrics.slang` for analytic area-light specular and turbulent fog advection.
-3. Connect `modules/audio/modal_synth.mojo` directly to `packages/physics` collision impulse events and load `assets/acoustics/ir_wavs/` + `phoenix_early_reflections.bin` into the Phoenix convolution/FDTD reverb path.
-4. Close multi-bounce energy loss on `03_slit_aperture_indirect` and `10_double_sided_baffles`, and calibrate Tier-0 SDF parity against the same 12-scene Golden Master suite.
+1. Wire `ltc_ggx_64.bin` (already uploaded via `LutBankHeaderGPU::bda_ltc_ggx`) into area-light specular evaluation in `shaders/visibility_resolve.slang` once rectangular/polygonal emitters are exposed as analytic area lights.
+2. Add an offline/runtime asset-mount hook in `runtime/player` and `runtime/workbench` to load `assets/acoustics/phoenix_fem_modal_72.bin` and `phoenix_early_reflections.bin` at startup and call `audio_apply_fem_modal_bank` / `audio_apply_fdtd_room_reflections` per scene.
+3. Close multi-bounce energy loss on `03_slit_aperture_indirect` and `10_double_sided_baffles`, and calibrate Tier-0 SDF parity against the same 12-scene Golden Master suite.

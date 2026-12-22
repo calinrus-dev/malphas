@@ -253,7 +253,7 @@ void cs_sirius_spatial(uint3 tid : SV_DispatchThreadID) {
     static const float2 R2_OFF[4] = {
         float2(-1.0f, -0.6f), float2(0.8f, -1.0f), float2(1.0f, 0.7f), float2(-0.7f, 1.0f)
     };
-    float ang = sirius_rand01(rng) * 6.2831853f;
+    float ang = lut_stbn_scalar(ext_bda, tid.xy, rpc.frame_index, 1u, sirius_rand01(rng)) * 6.2831853f;
     float ca = cos(ang), sa = sin(ang);
     float radius = 8.0f;
 
