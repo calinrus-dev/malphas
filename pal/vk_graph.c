@@ -344,7 +344,10 @@ static int32_t rg_synthesize_barriers(MalphasRgPlan* plan) {
                     b->src_stage  = track[rid].used ? track[rid].stage
                                                     : (rs->kind == MALPHAS_RG_RES_SWAPCHAIN
                                                            ? VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT
-                                                           : VK_PIPELINE_STAGE_2_NONE);
+                                                           : (is_img ? (VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                                                                        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+                                                                        VK_PIPELINE_STAGE_2_TRANSFER_BIT)
+                                                                     : VK_PIPELINE_STAGE_2_NONE));
                     b->src_access = (track[rid].used && track[rid].was_write) ? track[rid].access : VK_ACCESS_2_NONE;
                 }
                 b->dst_stage   = dst.stage;

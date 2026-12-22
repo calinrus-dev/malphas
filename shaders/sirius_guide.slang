@@ -575,30 +575,23 @@ void cs_sirius_update(uint3 wg_id : SV_GroupID, uint ltid : SV_GroupIndex) {
                     float3 em_term = hm.emissive;
 
 #ifdef USE_HW_RAY_QUERY
-                    // On Tier-1 RT, spc.guide_nodes carries the Light Tiles BDA for indoor emissive multi-bounce MIS.
+                    // On Tier-1 RT, spc.guide_nodes carries the Light Tiles BDA. Emissive NEE is evaluated
+                    // once per cell at probe_pos (bin_idx == 0) so em_term carries its exact complement MIS weight.
                     uint64_t tiles_bda = uint64_t(spc.guide_nodes);
                     uint64_t ext_bda = has_g ? g.bda_radiance_staging : 0ULL;
-                    float3 em_nee_irrad = float3(0.0f, 0.0f, 0.0f);
-                    if (tiles_bda != 0ULL && ext_bda != 0ULL) {
+                    if (tiles_bda != 0ULL && ext_bda != 0ULL && hm.em_factor_lum > 0.02f) {
                         FrameExt320* ext = (FrameExt320*)ext_bda;
                         if (ext[0].emissive_tri_count > 0u && ext[0].bda_emissive_tris != 0ULL) {
-                            uint nee_seed = seed_h ^ (bin_idx * 2654435761u);
-                            uint nee_rng = sirius_pcg_u32(nee_seed);
-                            em_nee_irrad = sirius_guide_emissive_nee(
-                                (SiriusLightSample32*)tiles_bda, wg_id.x + cell_slot, h_p, resolved_n, nee_rng
-                            );
-                            if (hm.em_factor_lum > 0.02f) {
-                                float inv_tot = ((EmissiveTri32*)ext[0].bda_emissive_tris)[0].inv_total_power;
-                                float pdf_area = hm.em_factor_lum * inv_tot;
-                                float cos_e = max(abs(dot(resolved_n, -rd)), 0.05f);
-                                float d2 = max(dot(h_p - probe_pos, h_p - probe_pos), 0.04f);
-                                float pdf_nee_w = pdf_area * (d2 / cos_e);
-                                float pdf_cos_w = max(cos_w, 0.005f) * (1.0f / PI);
-                                em_term *= sirius_mis_power2(pdf_cos_w, pdf_nee_w);
-                            }
+                            float inv_tot = ((EmissiveTri32*)ext[0].bda_emissive_tris)[0].inv_total_power;
+                            float pdf_area = hm.em_factor_lum * inv_tot;
+                            float cos_e = max(abs(dot(resolved_n, -rd)), 0.05f);
+                            float d2 = max(dot(h_p - probe_pos, h_p - probe_pos), 0.04f);
+                            float pdf_nee_w = pdf_area * (d2 / cos_e);
+                            float pdf_cos_w = max(cos_w, 0.005f) * (1.0f / PI);
+                            em_term *= sirius_mis_power2(pdf_cos_w, pdf_nee_w);
                         }
                     }
-                    l_dir = em_term + safe_alb * em_nee_irrad;
+                    l_dir = em_term;
 #else
                     l_dir = em_term;
 #endif
@@ -649,6 +642,22 @@ void cs_sirius_update(uint3 wg_id : SV_GroupID, uint ltid : SV_GroupIndex) {
         // Exact equal-area cosine-weighted diffuse irradiance E(P, N) / PI:
         // (4*PI / 16) * sum(L * cos_w) / PI == 0.25 * sum(L * cos_w)  [unit furnace -> 1.0000]
         float3 new_rad = irrad_acc * 0.25f;
+#ifdef USE_HW_RAY_QUERY
+        {
+            uint64_t tiles_bda_p = uint64_t(spc.guide_nodes);
+            uint64_t ext_bda_p = has_g ? g.bda_radiance_staging : 0ULL;
+            if (tiles_bda_p != 0ULL && ext_bda_p != 0ULL) {
+                FrameExt320* ext_p = (FrameExt320*)ext_bda_p;
+                if (ext_p[0].emissive_tri_count > 0u) {
+                    uint nee_s0 = uint(key) ^ (spc.frame_index * 747796405u + 2891336453u);
+                    uint nee_r0 = sirius_pcg_u32(nee_s0);
+                    new_rad += sirius_guide_emissive_nee(
+                        (SiriusLightSample32*)tiles_bda_p, wg_id.x + cell_slot, p_v.xyz, gs_probe_n_self[cell_slot].xyz, nee_r0
+                    );
+                }
+            }
+        }
+#endif
         uint frame_age16 = spc.frame_index & 0xFFFFu;
 
         bool existing = false;

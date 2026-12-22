@@ -648,8 +648,12 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
                 : lerp(float3(0.015f, 0.020f, 0.030f), float3(0.72f, 0.64f, 0.52f), saturate(R.y * 0.5f + 0.5f)));
         float env_spec_w = (1.0f - mat.roughness) * (1.0f - mat.roughness);
         float spec_rt_blend = (spec_rt_sample.a > 0.01f) ? (spec_rt_sample.a * smoothstep(0.65f, 0.48f, mat.roughness)) : 0.0f;
-        float3 final_spec_env = lerp(env_refl * (0.12f + 0.88f * env_spec_w) * amb_scale, spec_rt_sample.rgb, spec_rt_blend);
-        hdr += F_env * ms_comp * final_spec_env * lerp(0.35f, 1.0f, ao);
+        // When Sirius GI is active without an HDRI IBL, suppress the synthetic studio env_refl fallback so
+        // enclosed rooms and rough metals receive physical Sirius bounce instead of unoccluded studio tint.
+        float fallback_spec_w = (has_ibl || gi_den_sample.a <= 0.25f) ? 1.0f : 0.0f;
+        float3 final_spec_env = lerp(env_refl * (0.12f + 0.88f * env_spec_w) * amb_scale * fallback_spec_w, spec_rt_sample.rgb, spec_rt_blend);
+        float spec_ao = (spec_rt_blend > 0.5f) ? 1.0f : lerp(0.35f, 1.0f, ao);
+        hdr += F_env * ms_comp * final_spec_env * spec_ao;
 
         float guide_heat = 0.0f;
         bool  has_heat   = false;
@@ -665,9 +669,13 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
                 ? (has_cache ? lerp(cache_irrad, gi_den_sample.rgb, gi_den_sample.a * 0.85f) : gi_den_sample.rgb)
                 : cache_irrad;
             if (has_cache || gi_den_sample.a > 0.01f) {
-                hdr += kD_env * mat.albedo * gi_irrad * ao_diff;
-                float gloss = (1.0f - mat.roughness) * (1.0f - mat.roughness) * (1.0f - spec_rt_blend);
-                hdr += F_env * gi_irrad * (0.35f + 0.90f * spec_lobe) * gloss * ao_diff;
+                // Raytraced ReSTIR GI already captures geometric occlusion; keep RTAO contact darkening only on World-Cache fallback.
+                float gi_ao = (gi_den_sample.a > 0.01f) ? lerp(ao_diff, 1.0f, saturate(gi_den_sample.a)) : ao_diff;
+                hdr += kD_env * mat.albedo * gi_irrad * gi_ao;
+                // Rough specular / rough metallic surfaces (where SpecularRT fades out): gi_irrad is already a
+                // full hemispherical integral (unit furnace = 1.0), so modulate by F_env without single-scatter ms_comp.
+                float rough_spec_w = 1.0f - spec_rt_blend;
+                hdr += F_env * gi_irrad * rough_spec_w * gi_ao;
                 if (has_cache && show_guides_overlay != 0u) { guide_heat = norm_lobe; has_heat = true; }
             }
         }

@@ -54,6 +54,7 @@ def _srgb_to_linear(img: np.ndarray) -> np.ndarray:
 def _save_heatmap_png(err: np.ndarray, out_path: Path) -> None:
     from PIL import Image
 
+    err = np.squeeze(np.asarray(err, dtype=np.float32))
     t = np.clip(err * 3.0, 0.0, 1.0)
     r = np.clip(1.5 - np.abs(4.0 * t - 3.0), 0.0, 1.0)
     g = np.clip(1.5 - np.abs(4.0 * t - 2.0), 0.0, 1.0)
@@ -90,7 +91,8 @@ def evaluate_pair(ref: np.ndarray, test: np.ndarray, heatmap_out: Path | None = 
     try:
         import flip_evaluator  # type: ignore
 
-        fmap, mean_val, _ = flip_evaluator.evaluate(ref, test, "LDR")
+        fmap, mean_val, _ = flip_evaluator.evaluate(ref, test, "LDR", applyMagma=False)
+        fmap = np.squeeze(np.asarray(fmap, dtype=np.float32))
         flip_mean = float(mean_val)
         flip_p95 = float(np.percentile(fmap, 95))
         flip_map = fmap

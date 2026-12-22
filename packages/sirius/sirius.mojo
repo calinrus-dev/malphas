@@ -67,3 +67,16 @@ from sirius.sdf_clipmap import (
     sdf_sphere_signed_distance,
     verify_sdf_clipmap_layouts,
 )
+from sirius.sampling_bank import (
+    MAGIC_CW3D,
+    MAGIC_DFG2,
+    MAGIC_KCGG,
+    MAGIC_LTC2,
+    MAGIC_SHEN,
+    MAGIC_STB2,
+    MAGIC_STBH,
+    MAGIC_STBN,
+    StbnVolumeHeader,
+    eval_ggx_directional_albedo,
+    eval_ggx_ms_factor,
+)

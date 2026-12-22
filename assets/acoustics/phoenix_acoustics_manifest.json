@@ -1,0 +1,560 @@
+{
+  "gpu": "NVIDIA A100-SXM4-80GB",
+  "binary_tables": {
+    "early_reflections": "phoenix_early_reflections.bin",
+    "fem_modal_72": "phoenix_fem_modal_72.bin"
+  },
+  "fdtd_rooms": {
+    "small_bedroom": {
+      "grid": [
+        38,
+        26,
+        42
+      ],
+      "rt60_s": 1.218,
+      "edt_s": 1.667,
+      "drr_db": -6.0,
+      "obstacle": "none",
+      "wav": "ir_wavs/small_bedroom_48k.wav",
+      "wav_bytes": 105644
+    },
+    "tight_closet": {
+      "grid": [
+        24,
+        30,
+        26
+      ],
+      "rt60_s": 0.909,
+      "edt_s": 0.942,
+      "drr_db": -2.13,
+      "obstacle": "none",
+      "wav": "ir_wavs/tight_closet_48k.wav",
+      "wav_bytes": 76844
+    },
+    "tile_bathroom": {
+      "grid": [
+        32,
+        32,
+        38
+      ],
+      "rt60_s": 2.125,
+      "edt_s": 2.642,
+      "drr_db": -8.79,
+      "obstacle": "none",
+      "wav": "ir_wavs/tile_bathroom_48k.wav",
+      "wav_bytes": 182444
+    },
+    "stone_corridor": {
+      "grid": [
+        28,
+        32,
+        92
+      ],
+      "rt60_s": 2.547,
+      "edt_s": 1.345,
+      "drr_db": -4.98,
+      "obstacle": "alcoves",
+      "wav": "ir_wavs/stone_corridor_48k.wav",
+      "wav_bytes": 240044
+    },
+    "concrete_stairwell": {
+      "grid": [
+        36,
+        76,
+        40
+      ],
+      "rt60_s": 2.84,
+      "edt_s": 3.892,
+      "drr_db": -9.18,
+      "obstacle": "landings",
+      "wav": "ir_wavs/concrete_stairwell_48k.wav",
+      "wav_bytes": 259244
+    },
+    "wood_concert_hall": {
+      "grid": [
+        64,
+        44,
+        84
+      ],
+      "rt60_s": 3.615,
+      "edt_s": 3.698,
+      "drr_db": -6.02,
+      "obstacle": "balcony",
+      "wav": "ir_wavs/wood_concert_hall_48k.wav",
+      "wav_bytes": 288044
+    },
+    "limestone_cavern": {
+      "grid": [
+        64,
+        38,
+        76
+      ],
+      "rt60_s": 3.465,
+      "edt_s": 2.334,
+      "drr_db": -6.5,
+      "obstacle": "pillars",
+      "wav": "ir_wavs/limestone_cavern_48k.wav",
+      "wav_bytes": 297644
+    },
+    "metal_warehouse": {
+      "grid": [
+        72,
+        42,
+        88
+      ],
+      "rt60_s": 3.541,
+      "edt_s": 5.676,
+      "drr_db": -13.3,
+      "obstacle": "trusses",
+      "wav": "ir_wavs/metal_warehouse_48k.wav",
+      "wav_bytes": 316844
+    },
+    "gothic_cathedral": {
+      "grid": [
+        56,
+        76,
+        92
+      ],
+      "rt60_s": 3.767,
+      "edt_s": 2.408,
+      "drr_db": -9.42,
+      "obstacle": "nave",
+      "wav": "ir_wavs/gothic_cathedral_48k.wav",
+      "wav_bytes": 364844
+    },
+    "dungeon_cell": {
+      "grid": [
+        36,
+        32,
+        40
+      ],
+      "rt60_s": 2.187,
+      "edt_s": 2.859,
+      "drr_db": -8.27,
+      "obstacle": "grate",
+      "wav": "ir_wavs/dungeon_cell_48k.wav",
+      "wav_bytes": 192044
+    },
+    "sanctum_chamber": {
+      "grid": [
+        52,
+        38,
+        62
+      ],
+      "rt60_s": 2.3,
+      "edt_s": 1.715,
+      "drr_db": -5.18,
+      "obstacle": "pillars",
+      "wav": "ir_wavs/sanctum_chamber_48k.wav",
+      "wav_bytes": 230444
+    },
+    "crypt_catacombs": {
+      "grid": [
+        44,
+        30,
+        80
+      ],
+      "rt60_s": 2.631,
+      "edt_s": 1.251,
+      "drr_db": -3.23,
+      "obstacle": "alcoves",
+      "wav": "ir_wavs/crypt_catacombs_48k.wav",
+      "wav_bytes": 249644
+    },
+    "forge_foundry": {
+      "grid": [
+        56,
+        42,
+        64
+      ],
+      "rt60_s": 2.492,
+      "edt_s": 1.72,
+      "drr_db": -5.19,
+      "obstacle": "pillars",
+      "wav": "ir_wavs/forge_foundry_48k.wav",
+      "wav_bytes": 230444
+    },
+    "royal_library": {
+      "grid": [
+        58,
+        38,
+        70
+      ],
+      "rt60_s": 2.104,
+      "edt_s": 1.784,
+      "drr_db": -4.59,
+      "obstacle": "shelves",
+      "wav": "ir_wavs/royal_library_48k.wav",
+      "wav_bytes": 163244
+    },
+    "glass_atrium": {
+      "grid": [
+        60,
+        56,
+        60
+      ],
+      "rt60_s": 3.276,
+      "edt_s": 5.301,
+      "drr_db": -11.35,
+      "obstacle": "none",
+      "wav": "ir_wavs/glass_atrium_48k.wav",
+      "wav_bytes": 297644
+    },
+    "subway_tunnel": {
+      "grid": [
+        40,
+        36,
+        96
+      ],
+      "rt60_s": 3.181,
+      "edt_s": 4.62,
+      "drr_db": -12.28,
+      "obstacle": "arch",
+      "wav": "ir_wavs/subway_tunnel_48k.wav",
+      "wav_bytes": 278444
+    },
+    "stone_courtyard": {
+      "grid": [
+        62,
+        46,
+        62
+      ],
+      "rt60_s": 1.795,
+      "edt_s": 3.567,
+      "drr_db": -8.5,
+      "obstacle": "none",
+      "wav": "ir_wavs/stone_courtyard_48k.wav",
+      "wav_bytes": 172844
+    },
+    "forest_clearing": {
+      "grid": [
+        60,
+        44,
+        60
+      ],
+      "rt60_s": 1.558,
+      "edt_s": 1.503,
+      "drr_db": -4.8,
+      "obstacle": "trees",
+      "wav": "ir_wavs/forest_clearing_48k.wav",
+      "wav_bytes": 124844
+    }
+  },
+  "fem_modal_summary": {
+    "count": 72,
+    "modes_per_object": 16,
+    "contact_zones": 4,
+    "materials": [
+      "aluminum",
+      "bone",
+      "bronze_bell",
+      "ceramic",
+      "crystal",
+      "glass",
+      "granite_stone",
+      "iron_cast",
+      "oak_wood",
+      "pine_wood",
+      "steel",
+      "terracotta"
+    ],
+    "geometries": [
+      "bar_beam",
+      "disk_gong",
+      "hollow_box",
+      "hollow_cylinder",
+      "solid_block",
+      "thin_plate"
+    ],
+    "fundamentals_hz": {
+      "steel__bar_beam": [
+        303.42,
+        1.236
+      ],
+      "bronze_bell__bar_beam": [
+        210.07,
+        0.492
+      ],
+      "aluminum__bar_beam": [
+        301.02,
+        1.465
+      ],
+      "iron_cast__bar_beam": [
+        247.31,
+        2.216
+      ],
+      "oak_wood__bar_beam": [
+        236.98,
+        14.205
+      ],
+      "pine_wood__bar_beam": [
+        248.17,
+        19.333
+      ],
+      "granite_stone__bar_beam": [
+        275.18,
+        6.289
+      ],
+      "glass__bar_beam": [
+        324.2,
+        1.072
+      ],
+      "ceramic__bar_beam": [
+        363.52,
+        2.696
+      ],
+      "terracotta__bar_beam": [
+        213.7,
+        8.286
+      ],
+      "crystal__bar_beam": [
+        372.48,
+        0.718
+      ],
+      "bone__bar_beam": [
+        176.33,
+        12.296
+      ],
+      "steel__thin_plate": [
+        229.03,
+        0.962
+      ],
+      "bronze_bell__thin_plate": [
+        157.45,
+        0.408
+      ],
+      "aluminum__thin_plate": [
+        225.96,
+        1.153
+      ],
+      "iron_cast__thin_plate": [
+        187.41,
+        1.805
+      ],
+      "oak_wood__thin_plate": [
+        177.32,
+        11.034
+      ],
+      "pine_wood__thin_plate": [
+        185.05,
+        14.746
+      ],
+      "granite_stone__thin_plate": [
+        208.87,
+        4.895
+      ],
+      "glass__thin_plate": [
+        246.82,
+        0.811
+      ],
+      "ceramic__thin_plate": [
+        276.54,
+        1.981
+      ],
+      "terracotta__thin_plate": [
+        162.33,
+        6.685
+      ],
+      "crystal__thin_plate": [
+        285.14,
+        0.514
+      ],
+      "bone__thin_plate": [
+        132.93,
+        10.442
+      ],
+      "steel__hollow_cylinder": [
+        1191.28,
+        10.404
+      ],
+      "bronze_bell__hollow_cylinder": [
+        828.3,
+        3.279
+      ],
+      "aluminum__hollow_cylinder": [
+        1185.64,
+        11.849
+      ],
+      "iron_cast__hollow_cylinder": [
+        969.51,
+        16.093
+      ],
+      "oak_wood__hollow_cylinder": [
+        935.49,
+        119.284
+      ],
+      "pine_wood__hollow_cylinder": [
+        982.47,
+        170.953
+      ],
+      "granite_stone__hollow_cylinder": [
+        1078.31,
+        53.494
+      ],
+      "glass__hollow_cylinder": [
+        1268.55,
+        9.979
+      ],
+      "ceramic__hollow_cylinder": [
+        1423.51,
+        26.999
+      ],
+      "terracotta__hollow_cylinder": [
+        837.06,
+        62.589
+      ],
+      "crystal__hollow_cylinder": [
+        1454.85,
+        7.745
+      ],
+      "bone__hollow_cylinder": [
+        692.82,
+        74.324
+      ],
+      "steel__solid_block": [
+        4974.32,
+        171.549
+      ],
+      "bronze_bell__solid_block": [
+        3419.24,
+        51.07
+      ],
+      "aluminum__solid_block": [
+        4907.12,
+        190.877
+      ],
+      "iron_cast__solid_block": [
+        4070.63,
+        262.914
+      ],
+      "oak_wood__solid_block": [
+        3850.91,
+        1909.7
+      ],
+      "pine_wood__solid_block": [
+        4018.55,
+        2718.486
+      ],
+      "granite_stone__solid_block": [
+        4529.77,
+        894.057
+      ],
+      "glass__solid_block": [
+        5361.48,
+        170.674
+      ],
+      "ceramic__solid_block": [
+        6005.33,
+        463.719
+      ],
+      "terracotta__solid_block": [
+        3525.98,
+        1035.217
+      ],
+      "crystal__solid_block": [
+        6186.1,
+        136.193
+      ],
+      "bone__solid_block": [
+        2887.16,
+        1159.777
+      ],
+      "steel__hollow_box": [
+        2645.38,
+        48.948
+      ],
+      "bronze_bell__hollow_box": [
+        1898.4,
+        15.951
+      ],
+      "aluminum__hollow_box": [
+        2713.49,
+        58.886
+      ],
+      "iron_cast__hollow_box": [
+        2114.16,
+        71.832
+      ],
+      "oak_wood__hollow_box": [
+        2147.12,
+        598.5
+      ],
+      "pine_wood__hollow_box": [
+        2261.62,
+        867.197
+      ],
+      "granite_stone__hollow_box": [
+        2338.74,
+        240.528
+      ],
+      "glass__hollow_box": [
+        2712.48,
+        44.02
+      ],
+      "ceramic__hollow_box": [
+        3056.82,
+        120.89
+      ],
+      "terracotta__hollow_box": [
+        1806.25,
+        274.979
+      ],
+      "crystal__hollow_box": [
+        3051.32,
+        33.306
+      ],
+      "bone__hollow_box": [
+        1549.03,
+        339.547
+      ],
+      "steel__disk_gong": [
+        345.84,
+        1.426
+      ],
+      "bronze_bell__disk_gong": [
+        237.86,
+        0.546
+      ],
+      "aluminum__disk_gong": [
+        341.32,
+        1.67
+      ],
+      "iron_cast__disk_gong": [
+        282.92,
+        2.514
+      ],
+      "oak_wood__disk_gong": [
+        267.92,
+        16.21
+      ],
+      "pine_wood__disk_gong": [
+        279.67,
+        22.123
+      ],
+      "granite_stone__disk_gong": [
+        315.19,
+        7.314
+      ],
+      "glass__disk_gong": [
+        372.54,
+        1.272
+      ],
+      "ceramic__disk_gong": [
+        417.38,
+        3.235
+      ],
+      "terracotta__disk_gong": [
+        245.03,
+        9.477
+      ],
+      "crystal__disk_gong": [
+        430.14,
+        0.882
+      ],
+      "bone__disk_gong": [
+        200.75,
+        13.568
+      ]
+    }
+  }
+}

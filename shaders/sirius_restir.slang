@@ -520,7 +520,7 @@ void cs_sirius_restir(uint3 tid : SV_DispatchThreadID, uint3 wg_id : SV_GroupID)
         res.hit_dist          = em_dist;
         res.normal_oct_packed = sirius_pack_oct_u16x2(N);
         res.m_and_flags       = 1u | (sirius_pack_oct_u8x2(em_hit_n) << 16u);
-        res.weight_W          = clamp(w_tot / tp_di, 0.0f, 32.0f);
+        res.weight_W          = clamp(w_tot / tp_di, 0.0f, 64.0f);
     } else {
         float tp_gi = max(dot(rad_cos, float3(0.2126f, 0.7152f, 0.0722f)), 0.0f);
         res.dir_oct_packed    = sirius_pack_oct_u16x2(rd);
@@ -529,7 +529,7 @@ void cs_sirius_restir(uint3 tid : SV_DispatchThreadID, uint3 wg_id : SV_GroupID)
         res.hit_dist          = dist;
         res.normal_oct_packed = sirius_pack_oct_u16x2(N);
         res.m_and_flags       = 1u | (sirius_pack_oct_u8x2(hit_n) << 16u);
-        res.weight_W          = (tp_gi > 1e-12f) ? clamp(w_tot / tp_gi, 0.0f, 32.0f) : 0.0f;
+        res.weight_W          = (tp_gi > 1e-12f) ? clamp(w_tot / tp_gi, 0.0f, 64.0f) : 0.0f;
     }
     if (!(res.weight_W >= 0.0f && res.weight_W < 1e20f)) res.weight_W = 0.0f;
     rpc.bda_res_curr[idx] = res;

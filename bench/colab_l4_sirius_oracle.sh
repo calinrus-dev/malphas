@@ -17,6 +17,19 @@ if ! command -v pixi >/dev/null 2>&1; then
     export PATH="$HOME/.pixi/bin:$PATH"
 fi
 
+if ! command -v git-lfs >/dev/null 2>&1 || ! command -v vulkaninfo >/dev/null 2>&1; then
+    apt-get update -qq && apt-get install -y -qq git-lfs libvulkan1 vulkan-tools libvulkan-dev libx11-dev libwayland-dev libxkbcommon-dev pkg-config zstd >/dev/null
+    git lfs install --skip-repo >/dev/null
+fi
+
+if [[ -d /usr/lib64-nvidia ]]; then
+    echo "/usr/lib64-nvidia" > /etc/ld.so.conf.d/nvidia-colab.conf
+    ldconfig
+    mkdir -p /etc/vulkan/icd.d /usr/share/glvnd/egl_vendor.d
+    printf '{"file_format_version":"1.0.0","ICD":{"library_path":"/usr/lib64-nvidia/libGLX_nvidia.so.0","api_version":"1.4.312"}}\n' > /etc/vulkan/icd.d/nvidia_icd.json
+    printf '{"file_format_version":"1.0.0","ICD":{"library_path":"libEGL_nvidia.so.0"}}\n' > /usr/share/glvnd/egl_vendor.d/10_nvidia.json
+fi
+
 python3 -m pip install -q --upgrade mitsuba flip-evaluator pillow numpy
 
 pixi install
@@ -33,8 +46,8 @@ python3 bench/colab_sirius_oracle.py \
     --width 1280 --height 720 --spp "${MALPHAS_ORACLE_SPP:-4096}"
 
 echo "=== [2/3] Zero-Day 10K-Emissive Sirius Convergence & Benchmark ==="
-pixi run python3 scripts/fetch_zeroday.py --synthetic-emissive
-pixi run python3 bench/run_zeroday_bench.py \
+python3 scripts/fetch_zeroday.py --synthetic-emissive
+python3 bench/run_zeroday_bench.py \
     --headless --width 1920 --height 1080 --frames 120 --warmup 20 --include-tier0 --write-md
 
 for frames in 4 16 64 256; do

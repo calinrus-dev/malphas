@@ -351,7 +351,7 @@ void cs_sirius_spatial(uint3 tid : SV_DispatchThreadID) {
     }
 
     acc.w_sum = w_sum;
-    acc.weight_W = (acc.target_p > 1e-12f) ? clamp(w_sum / acc.target_p, 0.0f, 16.0f) : 0.0f;
+    acc.weight_W = (acc.target_p > 1e-12f) ? clamp(w_sum / acc.target_p, 0.0f, 64.0f) : 0.0f;
     if (!(acc.weight_W >= 0.0f && acc.weight_W < 1e20f)) acc.weight_W = 0.0f;
     acc.m_and_flags = min(total_m, 20u) | (acc.m_and_flags & 0xFFFF0000u);
 

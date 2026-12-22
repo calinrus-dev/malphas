@@ -1,0 +1,144 @@
+{
+  "gpu": "NVIDIA A100-SXM4-80GB",
+  "assets": {
+    "stbn_128x128x64_scalar_r8.bin": {
+      "dims": [
+        64,
+        128,
+        128,
+        1
+      ],
+      "format": "R8_UNORM",
+      "metrics": {
+        "corr_x1": -0.3735,
+        "corr_y1": -0.3676,
+        "corr_t1": -0.8541,
+        "low_2d_pct": 0.0003,
+        "2f_var_ratio": 0.0728,
+        "4f_var_ratio": 0.0485,
+        "8f_var_ratio": 0.01152,
+        "16f_var_ratio": 0.00175
+      },
+      "bytes": 1048596,
+      "sha256": "3a9b6eca9b3a207c66c4f16e379204f1c974d3dda180b245d32d4a9bd4da926c"
+    },
+    "stbn_128x128x64_vec2_rg8.bin": {
+      "dims": [
+        64,
+        128,
+        128,
+        2
+      ],
+      "format": "RG8_UNORM",
+      "uv_cross_corr": 0.00284,
+      "u_metrics": {
+        "corr_x1": -0.3686,
+        "corr_y1": -0.3685,
+        "corr_t1": -0.8546,
+        "low_2d_pct": 0.0003,
+        "2f_var_ratio": 0.07274,
+        "4f_var_ratio": 0.04838,
+        "8f_var_ratio": 0.01144,
+        "16f_var_ratio": 0.0017
+      },
+      "v_metrics": {
+        "corr_x1": -0.3748,
+        "corr_y1": -0.3673,
+        "corr_t1": -0.8536,
+        "low_2d_pct": 0.0003,
+        "2f_var_ratio": 0.07337,
+        "4f_var_ratio": 0.04883,
+        "8f_var_ratio": 0.0113,
+        "16f_var_ratio": 0.00171
+      },
+      "bytes": 2097172,
+      "sha256": "27ff2f9eed0e2af9fba328b122d7bc8e75568d31f7f704c0b92de9e12872981e"
+    },
+    "stbn_128x128x64_hemi_rgb8.bin": {
+      "dims": [
+        64,
+        128,
+        128,
+        3
+      ],
+      "format": "RGB8_UNORM_HEMI",
+      "mean_xyz": [
+        -0.0,
+        3e-05,
+        0.66671
+      ],
+      "exact_expected_z": 0.66667,
+      "bytes": 3145748,
+      "sha256": "cdf06e69cc9803fa9b15ab0eafe80a1ea5934d04901910fbd9bffd0da29b273b"
+    },
+    "ggx_kulla_conty_128.bin": {
+      "dims": [
+        128,
+        128
+      ],
+      "e_avg_len": 128,
+      "format": "R16F",
+      "spp_per_texel": 2097152,
+      "E_1_0": 1.0,
+      "E_05_05": 0.854925,
+      "E_avg_ends": [
+        1.0,
+        0.8796,
+        0.41255
+      ],
+      "dfg_identity_max_err": 1.1920928955078125e-07,
+      "ms_white_furnace_max_err": 0.0006055831909179688,
+      "bytes": 33036,
+      "sha256": "e4b0f6f484baf2fd2d82282afc9f4905ada66c0c13a4cdbc69a02f3a4c2a9888"
+    },
+    "ggx_fresnel_dfg_128.bin": {
+      "dims": [
+        128,
+        128,
+        2
+      ],
+      "format": "RG16F",
+      "spp_per_texel": 2097152,
+      "identity_max_err": 1.1920928955078125e-07,
+      "bytes": 65548,
+      "sha256": "b218db5314b91ebe3adcd056ff091e0f323a5359e325f29e30c6e1d87a9db378"
+    },
+    "charlie_sheen_64.bin": {
+      "dims": [
+        64,
+        64
+      ],
+      "format": "R16F",
+      "spp_per_texel": 1048576,
+      "E_1_05": 0.03766,
+      "E_01_1": 0.71995,
+      "bytes": 8204,
+      "sha256": "1ad7b806beb8e0de7b6dc32157113ee6b3c4e40b6cdeba63720796b3639dbc74"
+    },
+    "ltc_ggx_64.bin": {
+      "dims": [
+        64,
+        64,
+        4
+      ],
+      "tables": 2,
+      "format": "RGBA16F",
+      "mean_l1_pdf_err": 0.36978,
+      "bytes": 65548,
+      "sha256": "09dbfb12f56e8879f1ae2a2612e4a15e48d023dc375f51fc3bfa9576a71724be"
+    },
+    "curl_worley_128x128x128_rgba8.bin": {
+      "dims": [
+        128,
+        128,
+        128,
+        4
+      ],
+      "format": "RGBA8_UNORM",
+      "div_rms": 2.7686346015798335e-07,
+      "density_mean": 0.4812,
+      "bytes": 8388624,
+      "sha256": "97733e75494a54b5cd54e15554898852dcfd737c5fac894a7734852e506ef79f"
+    }
+  }
+}

@@ -43,6 +43,9 @@ from sirius.sirius import (
     reconnection_jacobian,
     reservoir_combine,
     sample_sirius_bounce_direction,
+    StbnVolumeHeader,
+    eval_ggx_directional_albedo,
+    eval_ggx_ms_factor,
     sdf_box_signed_distance,
     sdf_clipmap_sphere_trace,
     sdf_quantize_snorm8,
@@ -530,6 +533,47 @@ def test_reconnection_jacobian_and_pairwise_mis_invariants() raises:
             m0 += pairwise_mis_canonical_term(mc_share, tp_c, nb_ms[i], tp_shift_c_to_i, inv_k)
             mi_sum += pairwise_mis_neighbor_weight(nb_ms[i], nb_tps[i], mc_share, tp_c * nb_jacs[i], inv_k)
     assert_almost_equal(m0 + mi_sum, Float32(1.0), atol=1e-5)
+
+
+def test_sampling_bank_and_kulla_conty() raises:
+    # Smooth surface (roughness ~ 0) conserves 100% energy; rough surface compensates energy loss monotonically.
+    var e_smooth = eval_ggx_directional_albedo(Float32(1.0), Float32(0.01))
+    var e_mid = eval_ggx_directional_albedo(Float32(0.5), Float32(0.5))
+    var e_rough = eval_ggx_directional_albedo(Float32(0.5), Float32(1.0))
+    assert_true(e_smooth > Float32(0.99))
+    assert_true(e_mid > Float32(0.80) and e_mid < Float32(0.92))
+    assert_true(e_rough < e_mid)
+    var ms_smooth = eval_ggx_ms_factor(Float32(1.0), Float32(0.01), Float32(1.0))
+    var ms_rough = eval_ggx_ms_factor(Float32(0.5), Float32(1.0), Float32(1.0))
+    assert_true(ms_smooth >= Float32(1.0) and ms_smooth < Float32(1.02))
+    assert_true(ms_rough > Float32(1.5) and ms_rough < Float32(3.5))
+
+    # Validate freestanding STBN binary header parser and toroidal lookup in-memory (no host filesystem dependency)
+    var buf = List[UInt8]()
+    # Magic 'STBN' (LE), width=2, height=2, depth=2, channels=1
+    var hdr_words = List[UInt32]()
+    hdr_words.append(UInt32(0x4E425453))
+    hdr_words.append(UInt32(2))
+    hdr_words.append(UInt32(2))
+    hdr_words.append(UInt32(2))
+    hdr_words.append(UInt32(1))
+    for i in range(5):
+        var w = hdr_words[i]
+        buf.append(UInt8(w & 0xFF))
+        buf.append(UInt8((w >> 8) & 0xFF))
+        buf.append(UInt8((w >> 16) & 0xFF))
+        buf.append(UInt8((w >> 24) & 0xFF))
+    for k in range(8):
+        buf.append(UInt8(k * 32))
+    var hdr = StbnVolumeHeader.parse(buf)
+    assert_equal(hdr.width, 2)
+    assert_equal(hdr.height, 2)
+    assert_equal(hdr.depth, 2)
+    assert_equal(hdr.channels, 1)
+    assert_almost_equal(hdr.sample_scalar(buf, 0, 0, 0), Float32(0.0), atol=1e-6)
+    assert_almost_equal(hdr.sample_scalar(buf, 1, 1, 1), Float32(7.0 * 32.0 / 255.0), atol=1e-5)
+    # Toroidal wrap-around: (3, 3, 3) == (1, 1, 1) for 2x2x2
+    assert_almost_equal(hdr.sample_scalar(buf, 3, 3, 3), hdr.sample_scalar(buf, 1, 1, 1), atol=1e-6)
 
 
 def main() raises:

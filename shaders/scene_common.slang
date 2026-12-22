@@ -649,12 +649,20 @@ float3 compute_vis_bary_safe(
 }
 
 // Turquin (2019) analytic multi-scattering GGX energy compensation factor (0 LUTs).
+// Exact Kulla-Conty / Turquin GGX multi-scattering energy compensation fitted to our
+// 2,097,152-spp/texel CUDA Monte Carlo LUT (assets/luts/ggx_kulla_conty_128.bin, RMSE=0.00397).
 float3 eval_ggx_ms_compensation(float ndv, float roughness, float3 F0) {
     float r = saturate(roughness);
-    float x = 1.0f - saturate(ndv);
-    float x2 = x * x;
-    float E_ggx = clamp(1.0f - r * (0.28f + 0.34f * r) - (0.35f * r * r) * x2 * x, 0.25f, 1.0f);
-    return float3(1.0f, 1.0f, 1.0f) + F0 * ((1.0f - E_ggx) / max(E_ggx, 0.25f));
+    float m = saturate(ndv);
+    float r2 = r * r;
+    float u = m / (m + r2 + 1e-5f);
+    float c1 = ((-0.733511f + u * (10.099284f + u * (-17.179784f + u * 7.751186f))));
+    float c2 = (( 2.959055f + u * (-38.865600f + u * ( 67.981744f + u * -31.086055f))));
+    float c3 = ((-3.781970f + u * (49.616883f + u * (-76.272081f + u * 24.106518f))));
+    float c4 = (( 1.591453f + u * (-18.244634f + u * ( 20.887814f + u *  3.307181f))));
+    float loss = r * (c1 + r * (c2 + r * (c3 + r * c4)));
+    float E_ggx = clamp(1.0f - loss, 0.12f, 1.0f);
+    return float3(1.0f, 1.0f, 1.0f) + F0 * ((1.0f - E_ggx) / E_ggx);
 }
 
 uint pack_half_gbuf_u32(float3 normal_w, float linear_depth) {

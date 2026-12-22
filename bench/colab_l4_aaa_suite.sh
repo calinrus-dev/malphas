@@ -14,9 +14,17 @@ if ! command -v pixi >/dev/null 2>&1; then
     export PATH="$HOME/.pixi/bin:$PATH"
 fi
 
-if ! command -v git-lfs >/dev/null 2>&1; then
-    sudo apt-get update -qq && sudo apt-get install -y -qq git-lfs libvulkan1 vulkan-tools >/dev/null
+if ! command -v git-lfs >/dev/null 2>&1 || ! command -v vulkaninfo >/dev/null 2>&1; then
+    sudo apt-get update -qq && sudo apt-get install -y -qq git-lfs libvulkan1 vulkan-tools libvulkan-dev libx11-dev libwayland-dev libxkbcommon-dev pkg-config zstd >/dev/null
     git lfs install --skip-repo >/dev/null
+fi
+
+if [[ -d /usr/lib64-nvidia ]]; then
+    echo "/usr/lib64-nvidia" | sudo tee /etc/ld.so.conf.d/nvidia-colab.conf >/dev/null
+    sudo ldconfig
+    sudo mkdir -p /etc/vulkan/icd.d /usr/share/glvnd/egl_vendor.d
+    printf '{"file_format_version":"1.0.0","ICD":{"library_path":"/usr/lib64-nvidia/libGLX_nvidia.so.0","api_version":"1.4.312"}}\n' | sudo tee /etc/vulkan/icd.d/nvidia_icd.json >/dev/null
+    printf '{"file_format_version":"1.0.0","ICD":{"library_path":"libEGL_nvidia.so.0"}}\n' | sudo tee /usr/share/glvnd/egl_vendor.d/10_nvidia.json >/dev/null
 fi
 
 pixi install
