@@ -47,8 +47,8 @@
 
 | **Planar ECS** | **Vulkan 1.3 &amp; Sirius GI** | **Physics &amp; Standalone SDK** | **Platforms &amp; CI** |
 | :---: | :---: | :---: | :---: |
-| **19/22** vs Flecs · **22/22** vs Bevy | **1M** GPU Swarm · **4K** VisBuffer | **6-DOF** Physics · **10** Standalone Packages | **4** Platforms · **7/7** CI Gates |
-| <sub>2,238.6 MB/s snapshots · 28.81 µs GPU mirror</sub> | <sub>Bindless Hi-Z · ReSTIR/SDF + HW RT</sub> | <sub>C11 / Python / Rust zero-copy SDK</sub> | <sub>Linux · Win64 · macOS ARM64 · Android</sub> |
+| **18/22** vs Flecs · **22/22** vs Bevy | **1M** GPU Swarm · **4K** VisBuffer | **6-DOF** Physics · **10** Standalone Packages | **4** Platforms · **7/7** CI Gates |
+| <sub>3,329.1 MB/s snapshots · 45.71 µs GPU mirror</sub> | <sub>Bindless Hi-Z · ReSTIR/SDF + HW RT</sub> | <sub>C11 / Python / Rust zero-copy SDK</sub> | <sub>Linux · Win64 · macOS ARM64 · Android</sub> |
 
 ---
 
@@ -133,8 +133,8 @@ Every number below comes from reproducible harnesses with checksum verification 
 
 | Workload | Hardware & Scope | Verified Result | Source |
 | --- | --- | --- | --- |
-| **Planar ECS (22 shared cases)** | i7-12700H · Linux x86-64 · 18 rounds · Mojo 1.3.0 (`421b1046` at `2ca29f0`) | Lower median on **19/22** vs Flecs v4.2.0 & **22/22** vs Bevy ECS 0.20.1 (`01_simple_insert_10k`: **1.47×** / **3.71×**; `02_batch_insert_10k`: **17.74 µs**, **2.32×** / **14.59×**; `06_sparse_changed`: **57.75×** / **43.53×**; `13_mn_relations`: **22.97×** vs Flecs; `24_ecs_to_gpu_mirror_100k`: **28.81 µs**, **1.99×** / **4.71×**) | [`bench/RESULTS.md`](bench/RESULTS.md) |
-| **ECS Snapshot Roundtrip (50k)** | i7-12700H · Mojo 1.3.0 (`2ca29f0`) · native binary snapshot | **804.12 µs** (**2,238.6 MB/s** verified roundtrip) · SIMD skinning (`2k` rigs): **3.58×** vs Flecs / **3.81×** vs Bevy | [`bench/RESULTS.md`](bench/RESULTS.md) |
+| **Planar ECS (22 shared cases)** | i7-12700H · Linux x86-64 · 18 rounds · Mojo 1.3.0 (`421b1046` at `3e5f705`) · safe user-struct API | Lower median on **18/22** vs Flecs v4.2.0 & **22/22** vs Bevy ECS 0.20.1 (`01_simple_insert_10k`: **98.83 µs**, **2.50×** / **6.18×**; `02_batch_insert_10k`: **19.67 µs**, **2.12×** / **13.41×**; `06_sparse_changed`: **29.24×** / **21.98×**; `13_mn_relations`: **19.06×** vs Flecs; `24_ecs_to_gpu_mirror_100k`: **45.71 µs**, **1.26×** / **3.00×**) | [`bench/RESULTS.md`](bench/RESULTS.md) |
+| **ECS Snapshot Roundtrip (50k)** | i7-12700H · Mojo 1.3.0 (`3e5f705`) · native binary snapshot | **660.87 µs** (**3,329.1 MB/s** verified roundtrip) · SIMD skinning (`2k` rigs): **3.57×** vs Flecs / **3.82×** vs Bevy | [`bench/RESULTS.md`](bench/RESULTS.md) |
 | **GPU Swarm + 4K VisBuffer + RT** | RTX 3070 Ti Laptop · `3840×2160` headless · `b06d7c6` *(desktop ~75% SM contention)* | **100k** entities: **57.05 ms** GPU (**4.97 MiB** swarm, 98,921 culled) · **1M** entities: **126.52 ms** GPU (**49.71 MiB** swarm, **787.35 MiB** TLSF, 989,551 culled, bit-31 pick verified; see contention note) | [`bench/GPU_RESULTS.md`](bench/GPU_RESULTS.md) |
 | **Bistro Exterior (`2.83M` tris)** | RTX 3070 Ti Laptop · `1920×1080` · 132 PBR materials, MASK/BLEND/transmission | **8.65–10.92 ms** (SDF) · **15.38–19.06 ms** (HW RT) across 3 cameras | [`bench/BISTRO_RESULTS.md`](bench/BISTRO_RESULTS.md) |
 | **Intel Sponza 2022 (`3.75M` tris)** | RTX 3070 Ti Laptop · `1920×1080` · 28 materials, Vose lights | **7.33–8.20 ms** (SDF) · **8.49–11.22 ms** (HW RT) across 3 cameras | [`bench/SPONZA2022_RESULTS.md`](bench/SPONZA2022_RESULTS.md) |
