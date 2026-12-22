@@ -103,15 +103,19 @@ void malphas_vk_fill_image_barrier2(
     out->subresourceRange.layerCount     = 1u;
 }
 
-static VkShaderModule g_mod_sdf     = 0x3001ULL;
-static VkShaderModule g_mod_restir  = 0x3002ULL;
-static VkShaderModule g_mod_spatial = 0x3003ULL;
-static VkShaderModule g_mod_denoise = 0x3004ULL;
+static VkShaderModule g_mod_sdf      = 0x3001ULL;
+static VkShaderModule g_mod_tiles    = 0x3006ULL;
+static VkShaderModule g_mod_restir   = 0x3002ULL;
+static VkShaderModule g_mod_temporal = 0x3005ULL;
+static VkShaderModule g_mod_spatial  = 0x3003ULL;
+static VkShaderModule g_mod_denoise  = 0x3004ULL;
 
 VkShaderModule malphas_vk_load_spv_module(MalphasVkRenderer* r, const char* dir, const char* file) {
     (void)r; (void)dir;
     if (strcmp(file, "sdf_clipmap.comp.spv") == 0) return g_mod_sdf;
+    if (strcmp(file, "sirius_light_tiles.comp.spv") == 0) return g_mod_tiles;
     if (strcmp(file, "sirius_restir.comp.spv") == 0) return g_mod_restir;
+    if (strcmp(file, "sirius_temporal.comp.spv") == 0) return g_mod_temporal;
     if (strcmp(file, "sirius_spatial.comp.spv") == 0) return g_mod_spatial;
     if (strcmp(file, "sirius_denoise.comp.spv") == 0) return g_mod_denoise;
     return 0;
@@ -345,7 +349,7 @@ static int test_issue_221_sirius_toggle_and_pipes(void) {
     memset(&g_ccap, 0, sizeof(g_ccap));
     malphas_vk_sirius_record_passes(r, (void*)1, 0u, &pc, &fr, 0u, 12u, p_inv, p_upd);
     CHECK(g_ccap.null_binds == 0u, "ON f0 zero null binds");
-    CHECK(g_ccap.guide_dispatches == 1u && g_ccap.half_dispatches == 5u, "ON f0: 1 guide + 5 half-res 120x68");
+    CHECK(g_ccap.guide_dispatches == 1u && g_ccap.half_dispatches == 7u, "ON f0: 1 guide + 7 half-res 120x68");
     CHECK(g_ccap.fill_count == 4u, "ON f0 clears initial history buffers");
 
     /* Frame 1: GI OFF */
@@ -360,7 +364,7 @@ static int test_issue_221_sirius_toggle_and_pipes(void) {
     memset(&g_ccap, 0, sizeof(g_ccap));
     malphas_vk_sirius_record_passes(r, (void*)1, 0u, &pc, &fr, 0u, 12u, p_inv, p_upd);
     CHECK(g_ccap.null_binds == 0u, "ON f2 zero null binds");
-    CHECK(g_ccap.guide_dispatches == 1u && g_ccap.half_dispatches == 5u, "ON f2: 1 guide + 5 half-res 120x68");
+    CHECK(g_ccap.guide_dispatches == 1u && g_ccap.half_dispatches == 7u, "ON f2: 1 guide + 7 half-res 120x68");
     CHECK(g_ccap.fill_count == 4u, "ON f2 clears history on reactivation");
 
     /* 2a. Force disabled ReSTIR variant creation to fail -> enabled still succeeds, 0 null binds */

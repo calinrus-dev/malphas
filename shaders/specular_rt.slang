@@ -9,6 +9,7 @@ Texture2D<uint2> g_vis_buffer;
 
 #include "alpha_mask.slang"
 #include "emission.slang"
+#include "sirius_common.slang"
 
 [[vk::binding(4, 0)]]
 [[vk::image_format("rgba16f")]]
@@ -55,12 +56,7 @@ uint pcg_spec(uint v) {
 }
 
 float3 sanitize_spec(float3 c) {
-    float3 r = float3(
-        (isnan(c.x) || isinf(c.x)) ? 0.0f : max(c.x, 0.0f),
-        (isnan(c.y) || isinf(c.y)) ? 0.0f : max(c.y, 0.0f),
-        (isnan(c.z) || isinf(c.z)) ? 0.0f : max(c.z, 0.0f)
-    );
-    return min(r, float3(24.0f, 24.0f, 24.0f));
+    return sirius_sanitize_hdr(c, 64.0f);
 }
 
 // Heitz (2018) "Sampling the GGX Distribution of Visible Normals"
@@ -132,7 +128,24 @@ bool spec_sun_visible(float3 ro, float3 sun) {
     return (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT);
 }
 
-float3 trace_specular_ray_rt(float3 ro, float3 rd, float3 sun, float sun_scale, bool outdoor, uint sky_mode) {
+float3 spec_emissive_nee(SiriusLightSample32* tiles, uint tile_idx, float3 P, float3 N, inout uint rng) {
+    float3 rad_w, win_L;
+    float win_dist;
+    if (!sirius_pick_light_tile_nee4(tiles, tile_idx, P, N, false, rng, rad_w, win_L, win_dist)) {
+        return float3(0.0f, 0.0f, 0.0f);
+    }
+    RayDesc ray;
+    ray.Origin    = P + N * 0.03f;
+    ray.Direction = win_L;
+    ray.TMin      = 0.015f;
+    ray.TMax      = max(win_dist - 0.04f, 0.02f);
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> q;
+    q.TraceRayInline(g_tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE, 0x01u, ray);
+    q.Proceed();
+    return (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? float3(0.0f, 0.0f, 0.0f) : sirius_sanitize_hdr(rad_w, 48.0f);
+}
+
+float3 trace_specular_ray_rt(float3 ro, float3 rd, float3 sun, float sun_scale, bool outdoor, uint sky_mode, uint tile_idx, inout uint rng) {
     RayDesc ray;
     ray.Origin = ro; ray.Direction = rd; ray.TMin = 0.02f; ray.TMax = 64.0f;
     RayQuery<RAY_FLAG_NONE> q;
@@ -160,53 +173,41 @@ float3 trace_specular_ray_rt(float3 ro, float3 rd, float3 sun, float sun_scale, 
                 float hand;
                 float3 ln = attrs[idxs[tb]].normal * b0 + attrs[idxs[tb + 1u]].normal * b.x + attrs[idxs[tb + 2u]].normal * b.y;
                 hn = frame_normal(hxf.world_rel_cam, ln, hand);
-                if (dot(hn, -rd) < 0.0f) hn = -hn;
                 huv = attrs[idxs[tb]].uv * b0 + attrs[idxs[tb + 1u]].uv * b.x + attrs[idxs[tb + 2u]].uv * b.y;
             }
         }
-        SurfaceOverride hit_surface = load_surface(spc.bda_sirius_globals, hm.entity_id);
-        huv *= surface_uv_scale(hit_surface);
-        float3 alb = float3(0.68f, 0.70f, 0.74f);
-        float3 em  = float3(0.0f, 0.0f, 0.0f);
-        if (spc.bda_sirius_globals != nullptr && spc.bda_sirius_globals[0].bda_materials != 0ULL) {
-            uint mcnt = max(spc.bda_sirius_globals[0].pad.x, 1u);
-            uint midx = (mat_id > 0u) ? ((mat_id - 1u) % mcnt) : 0u;
-            GpuMaterial32 mat = ((GpuMaterial32*)spc.bda_sirius_globals[0].bda_materials)[midx];
-            alb = mat.albedo;
-            em = sample_emission(spc.bda_sirius_globals[0].bda_materials, midx, mat.emissive, huv, 0.0f);
-            GpuMaterialTexInfo16* tinfos = (GpuMaterialTexInfo16*)(spc.bda_sirius_globals[0].bda_materials + uint64_t(MAX_GPU_MATERIALS_GPU) * 32ULL);
-            GpuMaterialTexInfo16 ti = tinfos[midx];
-            if ((ti.flags & 1u) != 0u && ti.albedo_slot < 4096u) {
-                float3 tex_alb = g_bindless_textures[NonUniformResourceIndex(ti.albedo_slot)]
-                    .SampleLevel(g_bindless_samplers[1], huv * ti.uv_scale, 1.0f).rgb;
-                alb = resolve_albedo(alb, tex_alb, ti.flags);
-            }
+        SiriusSurfaceHit hit_s = sirius_load_secondary_surface(
+            spc.bda_sirius_globals, hm.entity_id, mat_id, huv, 1.0f, 0.0f
+        );
+        float3 resolved_n;
+        if (!sirius_resolve_hit_normal(hn, rd, hit_s.mat_flags, resolved_n)) {
+            return float3(0.0f, 0.0f, 0.0f);
         }
-        apply_surface_color(hit_surface, alb, em);
+        hn = resolved_n;
         float nds = max(dot(hn, sun), 0.0f);
         float svis = (nds > 0.02f) ? (spec_sun_visible(hp + hn * 0.03f, sun) ? 1.0f : 0.0f) : 0.0f;
         float3 cache_rad = float3(0.0f, 0.0f, 0.0f);
+        bool has_cache = false;
         if (spc.bda_light_guides != 0ULL && spc.bda_sirius_globals != nullptr) {
             float bcell = max(spc.bda_sirius_globals[0].base_cell_size, 0.1f);
             uint cas = select_sirius_cascade_vis(hp, spc.bda_sirius_globals[0].origin, bcell, max(spc.bda_sirius_globals[0].cascade_count, 1u));
             uint64_t hkey = make_spatial_guide_key_vis(hp, hn, bcell * float(1u << cas), cas);
             LightGuideCellVis hcell;
-            if (probe_bucket_pair_vis((LightGuideBucketVis*)spc.bda_light_guides, spc.bda_sirius_globals[0].bucket_mask, hkey, hcell)) {
+            if (probe_bucket_pair_vis((LightGuideBucketVis*)spc.bda_light_guides, spc.bda_sirius_globals[0].bucket_mask, hkey, hcell)
+                && ((hcell.count_and_age & 0xFFFFu) >= 4u)) {
                 cache_rad = unpack_rgb9e5_vis(hcell.radiance_rgb9e5);
+                has_cache = true;
             }
         }
-        float3 amb = outdoor ? float3(0.09f, 0.12f, 0.18f) : float3(0.025f, 0.032f, 0.045f);
-        return em + alb * (SUN_RADIANCE * sun_scale * (nds * svis * (1.0f / PI)) + cache_rad * 0.85f + amb);
+        // Only run noisy per-ray Light Tile NEE on uncached hits; converged World Cache cells already carry emissive irradiance.
+        float3 em_nee = float3(0.0f, 0.0f, 0.0f);
+        if (!has_cache && spc.bda_aux0 != 0ULL) {
+            em_nee = spec_emissive_nee((SiriusLightSample32*)spc.bda_aux0, tile_idx, hp, hn, rng);
+        }
+        float3 safe_alb = min(hit_s.albedo, float3(0.95f, 0.95f, 0.95f));
+        return hit_s.emissive + safe_alb * (SUN_RADIANCE * sun_scale * (nds * svis * (1.0f / PI)) + em_nee + cache_rad);
     }
-    uint64_t ext_bda_rt = (spc.bda_sirius_globals != nullptr) ? spc.bda_sirius_globals[0].bda_radiance_staging : 0ULL;
-    FrameExt320* ext_rt = (FrameExt320*)ext_bda_rt;
-    if (ext_bda_rt != 0ULL && ext_rt[0].pad.x < 4096u && ext_rt[0].pad.y > 0u) {
-        return g_bindless_textures[NonUniformResourceIndex(ext_rt[0].pad.x)]
-            .SampleLevel(g_bindless_samplers[1], equirect_uv_from_dir(rd), 0.0f).rgb;
-    }
-    return (outdoor || sky_mode != 0u)
-        ? (eval_physical_sky(rd, sun, sky_mode, sun_scale) * 0.62f)
-        : lerp(float3(0.015f, 0.020f, 0.028f), float3(0.28f, 0.25f, 0.22f), saturate(rd.y * 0.5f + 0.5f));
+    return sirius_eval_miss_radiance(rd, sun, sun_scale, outdoor, sky_mode, spc.bda_sirius_globals, true);
 }
 #else
 float3 trace_specular_ssr(
@@ -307,6 +308,7 @@ void cs_specular_trace(uint3 tid : SV_DispatchThreadID) {
     float3 cam_pos = ((CameraData*)spc.bda_camera)[0].cam_local_m;
     float  curr_z  = max(length(P - cam_pos), 0.01f);
     float3 V = normalize(cam_pos - P);
+    N = sirius_bend_grazing_normal(N, V);
     uint h = pcg_spec((tid.y * hw + tid.x) ^ (spc.frame_index * 747796405u + 53u));
     float u1 = float(h & 0x00FFFFFFu) * (1.0f / 16777216.0f);
     float u2 = float(pcg_spec(h) & 0x00FFFFFFu) * (1.0f / 16777216.0f);
@@ -326,7 +328,9 @@ void cs_specular_trace(uint3 tid : SV_DispatchThreadID) {
     float3 ro = P + N_geom * (0.025f + 0.001f * curr_z);
 
 #ifdef USE_HW_RAY_QUERY
-    float3 refl = sanitize_spec(trace_specular_ray_rt(ro, R, sun, lh.sun_intensity, outdoor, lh.sky_mode));
+    uint spec_rng = pcg_spec(h ^ 0x9E3779B9u);
+    uint spec_tile = (tid.x >> 3u) * 1973u ^ (tid.y >> 3u) * 9277u ^ (spc.frame_index * 26699u);
+    float3 refl = sanitize_spec(trace_specular_ray_rt(ro, R, sun, lh.sun_intensity, outdoor, lh.sky_mode, spec_tile, spec_rng));
 #else
     float3 refl = sanitize_spec(trace_specular_ssr(ro, R, sun, lh.sun_intensity, outdoor, lh.sky_mode, ext, float(vp_x), float(vp_y), float(vp_w), float(vp_h)));
 #endif

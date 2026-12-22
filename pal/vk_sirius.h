@@ -14,9 +14,36 @@
 extern "C" {
 #endif
 
-#define MALPHAS_SDF_CLIPMAP_DIM   128u
-#define MALPHAS_SDF_CLIPMAP_BYTES (64ULL + 3ULL * 128ULL * 128ULL * 128ULL)
-#define MALPHAS_MAX_EMISSIVE_TRIS 65536u
+#define MALPHAS_SDF_CLIPMAP_DIM        128u
+#define MALPHAS_SDF_CLIPMAP_BYTES      (64ULL + 3ULL * 128ULL * 128ULL * 128ULL)
+#define MALPHAS_MAX_EMISSIVE_TRIS      65536u
+#define MALPHAS_SIRIUS_LIGHT_TILES     128u
+#define MALPHAS_SIRIUS_LIGHT_TILE_SIZE 512u
+#define MALPHAS_SIRIUS_LIGHT_SAMPLES   (MALPHAS_SIRIUS_LIGHT_TILES * MALPHAS_SIRIUS_LIGHT_TILE_SIZE)
+
+typedef struct SiriusLightSample32GPU {
+    float    pos[3];
+    uint32_t normal_oct;
+    uint32_t rad_rgb9e5;
+    float    inv_pdf_area;
+    float    pdf_area;
+    uint32_t flags;
+} SiriusLightSample32GPU;
+MALPHAS_STATIC_ASSERT(sizeof(SiriusLightSample32GPU) == 32, "SiriusLightSample32GPU must be 32 bytes");
+
+typedef struct SiriusLightTilePush64GPU {
+    uint64_t bda_instances;
+    uint64_t bda_inst_meta;
+    uint64_t bda_mesh_assets;
+    uint64_t bda_sirius_globals;
+    uint64_t bda_emissive_tris;
+    uint64_t bda_light_tiles;
+    uint32_t emissive_tri_count;
+    uint32_t total_samples;
+    uint32_t frame_index;
+    uint32_t pad0;
+} SiriusLightTilePush64GPU;
+MALPHAS_STATIC_ASSERT(sizeof(SiriusLightTilePush64GPU) == 64, "SiriusLightTilePush64GPU must be 64 bytes");
 
 typedef struct EmissiveTri32GPU {
     uint32_t inst_idx;
@@ -63,7 +90,9 @@ typedef struct SiriusRestirPush128GPU {
     uint32_t flags;
     uint32_t fb_width;
     uint32_t fb_height;
-    uint32_t pad[3];
+    uint32_t light_tiles_lo;
+    uint32_t light_tiles_hi;
+    uint32_t light_tile_cfg;
 } SiriusRestirPush128GPU;
 MALPHAS_STATIC_ASSERT(sizeof(SiriusRestirPush128GPU) == 128, "SiriusRestirPush128GPU must be 128 bytes");
 
@@ -95,6 +124,7 @@ uint32_t malphas_vk_sirius_denoised_slot(const struct MalphasVkRenderer* r);
 void     malphas_vk_sirius_rebuild_emissive_table(struct MalphasVkRenderer* r);
 uint64_t malphas_vk_sirius_emissive_bda(const struct MalphasVkRenderer* r);
 uint32_t malphas_vk_sirius_emissive_count(const struct MalphasVkRenderer* r);
+uint64_t malphas_vk_sirius_light_tiles_bda(const struct MalphasVkRenderer* r);
 void     malphas_vk_sirius_record_passes(
     struct MalphasVkRenderer* r,
     void*                     cb_ptr,

@@ -190,6 +190,21 @@ def sirius_ema_alpha(
 
 
 @always_inline
+def sirius_luminance_adaptive_ema_alpha(
+    next_samples: UInt32,
+    prev_lum: Float32,
+    new_lum: Float32,
+    warmup_samples: UInt32 = UInt32(24),
+    min_alpha: Float32 = EMA_MIN_ALPHA,
+) -> Float32:
+    """Luminance-reactive EMA step (matches shaders/sirius_guide.slang): smooth in steady state, fast on light toggles."""
+    var base_a = sirius_ema_alpha(next_samples, warmup_samples, min_alpha)
+    var rel_diff = abs(new_lum - prev_lum) / max(max(prev_lum, new_lum), Float32(0.1))
+    var t = min(max((rel_diff - Float32(0.35)) * Float32(0.6), Float32(0.0)), Float32(1.0))
+    return min(max(base_a + t * Float32(0.25), min_alpha), Float32(0.35))
+
+
+@always_inline
 def sirius_cell_world_bounds(
     ix: Int32,
     iy: Int32,

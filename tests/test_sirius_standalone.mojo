@@ -1,5 +1,6 @@
 """Standalone verification suite for malphas_sirius (compiles with ONLY math + sirius)."""
 
+from std.math import sqrt
 from std.testing import assert_almost_equal, assert_equal, assert_true, TestSuite
 from math.vec import (
     FOUR_PI,
@@ -27,6 +28,7 @@ from sirius.sirius import (
     sirius_cell_world_bounds,
     sirius_ema_alpha,
     sirius_hash_bucket_pair,
+    sirius_luminance_adaptive_ema_alpha,
     unpack_rgb9e5,
     unpack_spatial_guide_key,
     verify_sirius_layouts,
@@ -34,7 +36,11 @@ from sirius.sirius import (
     SiriusReservoir,
     SdfClipmapHeader,
     eval_bilateral_denoise_weight,
+    pack_oct_unorm8x2,
     pack_oct_unorm16x2,
+    pairwise_mis_canonical_term,
+    pairwise_mis_neighbor_weight,
+    reconnection_jacobian,
     reservoir_combine,
     sample_sirius_bounce_direction,
     sdf_box_signed_distance,
@@ -42,6 +48,7 @@ from sirius.sirius import (
     sdf_quantize_snorm8,
     sdf_select_cascade,
     sirius_luminance,
+    unpack_oct_unorm8x2,
     unpack_oct_unorm16x2,
     verify_restir_layouts,
     verify_sdf_clipmap_layouts,
@@ -291,6 +298,12 @@ def test_ema_soft_invalidation_rgb9e5_and_rr_detachment() raises:
     assert_almost_equal(sirius_ema_alpha(8), Float32(0.125), atol=1e-6)
     assert_almost_equal(sirius_ema_alpha(64), Float32(0.04), atol=1e-6)
 
+    # Luminance-adaptive EMA stays smooth in steady state and accelerates on dynamic lighting changes
+    var steady_a = sirius_luminance_adaptive_ema_alpha(64, Float32(1.0), Float32(1.05))
+    var toggle_a = sirius_luminance_adaptive_ema_alpha(64, Float32(0.1), Float32(2.5))
+    assert_almost_equal(steady_a, Float32(0.04166667), atol=1e-4)
+    assert_true(toggle_a >= Float32(0.12) and toggle_a <= Float32(0.35))
+
     # Accumulate 3 updates of +4 samples (4 -> 16) with zero input bins: strict >= 1 floor holds!
     var zero_bins = SIMD[DType.uint8, 16](0)
     for step in range(3):
@@ -467,6 +480,56 @@ def test_tier0_sdf_clipmap_sphere_trace() raises:
     var miss = sdf_clipmap_sphere_trace(vptr, hdr, Vec3f(0.0, 0.0, 0.5), Vec3f(0.0, 1.0, 0.0), Float32(0.05), Float32(6.0), miss_t)
     assert_true(not miss)
     _ = buf[0]
+
+
+def test_reconnection_jacobian_and_pairwise_mis_invariants() raises:
+    # 1. 8:8 octahedral secondary hit normal roundtrip (< 1.5 deg error)
+    var n_in = Vec3f(-0.42, 0.81, 0.41).normalized()
+    var n_rt = unpack_oct_unorm8x2(pack_oct_unorm8x2(n_in))
+    assert_true(n_in.dot(n_rt) > Float32(0.998))
+
+    # 2. Solid-angle reconnection Jacobian reciprocity: |J(a->b)| * |J(b->a)| == 1.0
+    var xa = Vec3f(0.0, 0.0, 0.0)
+    var xb = Vec3f(0.35, 0.0, -0.20)
+    var xs = Vec3f(1.2, 2.4, 0.8)
+    var hit_n = Vec3f(-0.3, -0.9, -0.2).normalized()
+    var va = Vec3f(xs.x - xa.x, xs.y - xa.y, xs.z - xa.z)
+    var da = sqrt(va.dot(va))
+    var dir_a = Vec3f(va.x / da, va.y / da, va.z / da)
+
+    var dir_b = Vec3f(0.0, 1.0, 0.0)
+    var db: Float32 = 0.0
+    var jac_ab = reconnection_jacobian(xa, dir_a, da, hit_n, xb, dir_b, db)
+    assert_true(jac_ab > Float32(0.1) and jac_ab < Float32(5.0))
+
+    var dir_a2 = Vec3f(0.0, 1.0, 0.0)
+    var da2: Float32 = 0.0
+    var jac_ba = reconnection_jacobian(xb, dir_b, db, hit_n, xa, dir_a2, da2)
+    assert_almost_equal(jac_ab * jac_ba, Float32(1.0), atol=1e-4)
+
+    # Sky miss (dist >= 90m) preserves directional Jacobian == 1.0
+    var sky_dir = Vec3f(0.0, 0.0, 0.0)
+    var sky_d: Float32 = 0.0
+    var jac_sky = reconnection_jacobian(xa, dir_a, Float32(1e4), hit_n, xb, sky_dir, sky_d)
+    assert_almost_equal(jac_sky, Float32(1.0), atol=1e-6)
+
+    # 3. Generalized Pairwise MIS partition of unity: m_0(x) + sum_i m_i(x) == 1.0 identically
+    var inv_k = Float32(0.25)
+    var mc_share = Float32(20.0) * inv_k
+    var tp_c = Float32(1.8)
+    var m0: Float32 = 0.0
+    var mi_sum: Float32 = 0.0
+    var nb_ms = SIMD[DType.float32, 4](12.0, 8.0, 0.0, 16.0)
+    var nb_tps = SIMD[DType.float32, 4](1.4, 2.3, 0.0, 0.9)
+    var nb_jacs = SIMD[DType.float32, 4](0.85, 1.25, 0.0, 0.95)
+    for i in range(4):
+        if nb_ms[i] <= Float32(0.0):
+            m0 += inv_k
+        else:
+            var tp_shift_c_to_i = nb_tps[i] / nb_jacs[i]
+            m0 += pairwise_mis_canonical_term(mc_share, tp_c, nb_ms[i], tp_shift_c_to_i, inv_k)
+            mi_sum += pairwise_mis_neighbor_weight(nb_ms[i], nb_tps[i], mc_share, tp_c * nb_jacs[i], inv_k)
+    assert_almost_equal(m0 + mi_sum, Float32(1.0), atol=1e-5)
 
 
 def main() raises:

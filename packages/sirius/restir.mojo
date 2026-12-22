@@ -47,6 +47,94 @@ def unpack_oct_unorm16x2(packed: UInt32) -> Vec3f:
 
 
 @always_inline
+def pack_oct_unorm8x2(dir: Vec3f) -> UInt32:
+    """Packs a unit 3D normal into 8:8 UNORM Clarberg octahedral bits (fits in m_and_flags high 16b)."""
+    var uv = clarberg_oct_encode(dir)
+    var ux = UInt32(min(max(Int(uv.x * 255.0 + 0.5), 0), 255))
+    var uy = UInt32(min(max(Int(uv.y * 255.0 + 0.5), 0), 255))
+    return ux | (uy << 8)
+
+
+@always_inline
+def unpack_oct_unorm8x2(packed16: UInt32) -> Vec3f:
+    """Unpacks 8:8 UNORM Clarberg octahedral bits into a unit 3D normal."""
+    var u = Float32(packed16 & 0xFF) * Float32(1.0 / 255.0)
+    var v = Float32((packed16 >> 8) & 0xFF) * Float32(1.0 / 255.0)
+    return clarberg_oct_decode(Vec2f(u, v))
+
+
+@always_inline
+def reconnection_jacobian(
+    x_src: Vec3f,
+    dir_src: Vec3f,
+    dist_src: Float32,
+    hit_n_src: Vec3f,
+    x_dst: Vec3f,
+    mut out_dir_dst: Vec3f,
+    mut out_dist_dst: Float32,
+) -> Float32:
+    """Computes exact ReSTIR GI solid-angle reconnection Jacobian |J| = (cos_dst/cos_src)*(d_src^2/d_dst^2)."""
+    if dist_src >= Float32(90.0):
+        out_dir_dst = dir_src
+        out_dist_dst = dist_src
+        return Float32(1.0)
+    var xs = Vec3f(
+        x_src.x + dir_src.x * dist_src,
+        x_src.y + dir_src.y * dist_src,
+        x_src.z + dir_src.z * dist_src,
+    )
+    var v = Vec3f(xs.x - x_dst.x, xs.y - x_dst.y, xs.z - x_dst.z)
+    var d2 = v.dot(v)
+    if d2 < Float32(0.0025):
+        out_dir_dst = dir_src
+        out_dist_dst = dist_src
+        return Float32(0.0)
+    var d = sqrt(d2)
+    var inv_d = Float32(1.0) / d
+    var d_dst = Vec3f(v.x * inv_d, v.y * inv_d, v.z * inv_d)
+    var cos_src = abs(hit_n_src.dot(Vec3f(-dir_src.x, -dir_src.y, -dir_src.z)))
+    var cos_dst = abs(hit_n_src.dot(Vec3f(-d_dst.x, -d_dst.y, -d_dst.z)))
+    if cos_src <= Float32(0.02) or cos_dst <= Float32(0.02):
+        out_dir_dst = d_dst
+        out_dist_dst = d
+        return Float32(0.0)
+    var jac = (cos_dst / cos_src) * ((dist_src * dist_src) / d2)
+    out_dir_dst = d_dst
+    out_dist_dst = d
+    if jac < Float32(0.05) or jac > Float32(10.0) or not (jac == jac):
+        return Float32(0.0)
+    return jac
+
+
+@always_inline
+def pairwise_mis_neighbor_weight(
+    m_neighbor: Float32,
+    tp_neighbor: Float32,
+    m_canonical_share: Float32,
+    tp_at_canonical_jac: Float32,
+    inv_k: Float32,
+) -> Float32:
+    """Generalized Pairwise MIS weight m_i for neighbor sample shifted to canonical pixel."""
+    var num = m_neighbor * tp_neighbor
+    var den = max(num + m_canonical_share * tp_at_canonical_jac, Float32(1e-12))
+    return inv_k * (num / den)
+
+
+@always_inline
+def pairwise_mis_canonical_term(
+    m_canonical_share: Float32,
+    tp_canonical: Float32,
+    m_neighbor: Float32,
+    tp_at_neighbor_jac: Float32,
+    inv_k: Float32,
+) -> Float32:
+    """Canonical Pairwise MIS slice for one neighbor pair (sums with neighbor weights to 1.0)."""
+    var num = m_canonical_share * tp_canonical
+    var den = max(m_neighbor * tp_at_neighbor_jac + num, Float32(1e-12))
+    return inv_k * (num / den)
+
+
+@always_inline
 def sirius_luminance(rgb: Vec3f) -> Float32:
     return max(Float32(0.0), Float32(0.2126) * rgb.x + Float32(0.7152) * rgb.y + Float32(0.0722) * rgb.z)
 

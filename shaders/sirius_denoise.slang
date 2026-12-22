@@ -1,8 +1,8 @@
-// SiriusGI: 3-Pass Spatiotemporal Variance-Guided Bilateral À-Trous SVGF Denoiser (step = 1, 2, 4).
-// - Pass 0 (step=1): reads SiriusReservoir32, motion-reprojects 8B packed moments (fp16 mean, mean^2,
-//   history, variance) with half_gbuf disocclusion reset, computes spatial variance boost for young pixels,
-//   and writes filtered RGB + variance into gi_img[0] (RGBA16F).
-// - Pass 1 & 2 (step=2, 4): ping-pong variance-guided edge-stopping bilateral filter using half_gbuf normal & depth.
+// SiriusGI: 4-Pass Spatiotemporal Variance-Guided Bilateral À-Trous SVGF Denoiser.
+// - Pass 0 (temporal): reads SiriusReservoir32, motion-reprojects prior gi_img[0] RGB + 8B moments
+//   with half_gbuf disocclusion reset and luminance-reactive alpha, computes spatial variance boost for
+//   young pixels, and writes temporally-stabilized RGB + variance into gi_img[1] (RGBA16F).
+// - Passes 1..3 (step=1, 2, 4): ping-pong variance-guided À-Trous filter (gi[1]->gi[0]->gi[1]->gi[0]).
 
 #include "scene_common.slang"
 
@@ -51,7 +51,9 @@ float3 sanitize_rgb(float3 c) {
         (isnan(c.y) || isinf(c.y)) ? 0.0f : max(c.y, 0.0f),
         (isnan(c.z) || isinf(c.z)) ? 0.0f : max(c.z, 0.0f)
     );
-    return min(r, float3(24.0f, 24.0f, 24.0f));
+    float lum = dot(r, float3(0.2126f, 0.7152f, 0.0722f));
+    if (lum > 64.0f) r *= (64.0f / lum);
+    return r;
 }
 
 uint2 pack_moment8(float4 m) {
@@ -108,8 +110,9 @@ void cs_sirius_denoise(uint3 tid : SV_DispatchThreadID) {
         float3 c_rad = sanitize_rgb(unpack_rgb9e5_vis(center.radiance_rgb9e5) * center.weight_W);
         float  c_lum = dot(c_rad, float3(0.2126f, 0.7152f, 0.0722f));
 
-        // Motion-reprojected temporal moments with disocclusion reset
+        // Motion-reprojected temporal RGB + moments with half_gbuf normal/depth disocclusion reset
         float4 mom = float4(c_lum, c_lum * c_lum, 1.0f, 0.25f);
+        float3 accum_rgb = c_rad;
         if (dpc.bda_moments_prev != nullptr && dpc.frame_index > 0u) {
             int2 prev_hp = int2(int(tid.x), int(tid.y));
             bool valid_prev = true;
@@ -142,50 +145,60 @@ void cs_sirius_denoise(uint3 tid : SV_DispatchThreadID) {
             if (valid_prev) {
                 float4 pm = unpack_moment8(dpc.bda_moments_prev[uint(prev_hp.y) * dpc.half_w + uint(prev_hp.x)]);
                 if (pm.z >= 0.5f) {
-                    float hlen = min(pm.z + 1.0f, 32.0f);
-                    float alpha = max(1.0f / hlen, 0.06f);
+                    float rel_diff = abs(c_lum - pm.x) / max(max(c_lum, pm.x), 0.1f);
+                    float adapt = saturate((rel_diff - 0.50f) * 0.5f) * 0.25f;
+                    float hlen = min(pm.z + 1.0f, 20.0f);
+                    float alpha = clamp(max(1.0f / hlen, 0.08f) + adapt, 0.08f, 0.35f);
                     float m1 = lerp(pm.x, c_lum, alpha);
                     float m2 = lerp(pm.y, c_lum * c_lum, alpha);
                     mom = float4(m1, m2, hlen, max(m2 - m1 * m1, 0.0f));
+                    if (dpc.src_img_slot < 64u) {
+                        float4 prev_gi = g_storage_images[NonUniformResourceIndex(dpc.src_img_slot)][prev_hp];
+                        if (prev_gi.a > 0.5f) {
+                            accum_rgb = lerp(sanitize_rgb(prev_gi.rgb), c_rad, alpha);
+                        }
+                    }
                 }
             }
         }
 
-        // Pass 0 bilateral step=1 filter + spatial variance estimate for young disoccluded pixels
-        float3 sum_rgb = c_rad;
+        // Spatial variance estimate for young disoccluded pixels
+        float3 sum_rgb = accum_rgb;
         float  sum_l   = c_lum;
         float  sum_l2  = c_lum * c_lum;
         float  sum_w   = 1.0f;
         float  sigma_l = max(sqrt(max(mom.w, 0.0f)), 0.04f);
 
-        [unroll]
-        for (int dy = -1; dy <= 1; ++dy) {
+        if (mom.z < 4.0f) {
             [unroll]
-            for (int dx = -1; dx <= 1; ++dx) {
-                if (dx == 0 && dy == 0) continue;
-                int nx = clamp(int(tid.x) + dx, 0, int(dpc.half_w) - 1);
-                int ny = clamp(int(tid.y) + dy, 0, int(dpc.half_h) - 1);
-                uint nidx = uint(ny) * dpc.half_w + uint(nx);
-                SiriusReservoir32 tap = dpc.bda_res_curr[nidx];
-                if ((tap.m_and_flags & 0xFFFFu) == 0u) continue;
-                float3 tn; float tz;
-                if (gb_bda != 0ULL) {
-                    if (!unpack_half_gbuf_u32(gb_curr[nidx], tn, tz)) continue;
-                } else {
-                    tn = clarberg_decode_vis(float2(float(tap.normal_oct_packed & 0xFFFFu), float(tap.normal_oct_packed >> 16u)) * (1.0f / 65535.0f));
-                    tz = max(tap.hit_dist, 0.05f);
-                }
-                float3 t_rad = sanitize_rgb(unpack_rgb9e5_vis(tap.radiance_rgb9e5) * tap.weight_W);
-                float  t_lum = dot(t_rad, float3(0.2126f, 0.7152f, 0.0722f));
-                float  wn = pow(max(dot(c_n, tn), 0.0f), 32.0f);
-                float  wz = exp(-min(abs(c_z - tz) / (0.12f * c_z + 0.05f), 16.0f));
-                float  wl = exp(-min(abs(c_lum - t_lum) / (4.0f * sigma_l + 0.02f), 16.0f));
-                float  w  = K3[dx + 1] * K3[dy + 1] * wn * wz * wl;
-                if (w > 1e-5f) {
-                    sum_rgb += t_rad * w;
-                    sum_l   += t_lum * w;
-                    sum_l2  += (t_lum * t_lum) * w;
-                    sum_w   += w;
+            for (int dy = -1; dy <= 1; ++dy) {
+                [unroll]
+                for (int dx = -1; dx <= 1; ++dx) {
+                    if (dx == 0 && dy == 0) continue;
+                    int nx = clamp(int(tid.x) + dx, 0, int(dpc.half_w) - 1);
+                    int ny = clamp(int(tid.y) + dy, 0, int(dpc.half_h) - 1);
+                    uint nidx = uint(ny) * dpc.half_w + uint(nx);
+                    SiriusReservoir32 tap = dpc.bda_res_curr[nidx];
+                    if ((tap.m_and_flags & 0xFFFFu) == 0u) continue;
+                    float3 tn; float tz;
+                    if (gb_bda != 0ULL) {
+                        if (!unpack_half_gbuf_u32(gb_curr[nidx], tn, tz)) continue;
+                    } else {
+                        tn = clarberg_decode_vis(float2(float(tap.normal_oct_packed & 0xFFFFu), float(tap.normal_oct_packed >> 16u)) * (1.0f / 65535.0f));
+                        tz = max(tap.hit_dist, 0.05f);
+                    }
+                    float3 t_rad = sanitize_rgb(unpack_rgb9e5_vis(tap.radiance_rgb9e5) * tap.weight_W);
+                    float  t_lum = dot(t_rad, float3(0.2126f, 0.7152f, 0.0722f));
+                    float  wn = pow(max(dot(c_n, tn), 0.0f), 32.0f);
+                    float  wz = exp(-min(abs(c_z - tz) / (0.12f * c_z + 0.05f), 16.0f));
+                    float  wl = exp(-min(abs(c_lum - t_lum) / (4.0f * sigma_l + 0.02f), 16.0f));
+                    float  w  = K3[dx + 1] * K3[dy + 1] * wn * wz * wl;
+                    if (w > 1e-5f) {
+                        sum_rgb += t_rad * w;
+                        sum_l   += t_lum * w;
+                        sum_l2  += (t_lum * t_lum) * w;
+                        sum_w   += w;
+                    }
                 }
             }
         }
@@ -199,7 +212,7 @@ void cs_sirius_denoise(uint3 tid : SV_DispatchThreadID) {
         return;
     }
 
-    // Passes 1 & 2 (step = 2, 4): Variance-guided À-Trous edge-stopping filter on gi_img ping-pong
+    // Passes 1..3 (step = 1, 2, 4): Variance-guided À-Trous edge-stopping filter on gi_img ping-pong
     if (dpc.src_img_slot >= 64u) return;
     float4 c_val = g_storage_images[NonUniformResourceIndex(dpc.src_img_slot)][int2(tid.xy)];
     if (!has_cgb && dot(c_val.rgb, float3(1.0f, 1.0f, 1.0f)) <= 0.0f) {
@@ -246,6 +259,6 @@ void cs_sirius_denoise(uint3 tid : SV_DispatchThreadID) {
 
     float inv_w = 1.0f / max(sum_w, 1e-5f);
     float3 out_rgb = sanitize_rgb(sum_rgb * inv_w);
-    float out_a = (dpc.pass_idx >= 2u) ? 1.0f : (sum_var / max(sum_w * sum_w, 1e-5f));
+    float out_a = (dpc.pass_idx >= 3u) ? 1.0f : (sum_var / max(sum_w * sum_w, 1e-5f));
     g_storage_images[NonUniformResourceIndex(dpc.dst_img_slot)][int2(tid.xy)] = float4(out_rgb, out_a);
 }

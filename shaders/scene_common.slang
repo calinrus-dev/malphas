@@ -132,6 +132,7 @@ float3 resolve_albedo(float3 factor, float3 texel, uint flags) {
 }
 
 static const uint MAT_FLAG_ALPHA_MASK = 4u;
+static const uint MAT_FLAG_DOUBLE_SIDED = 8u;
 static const uint MAT_FLAG_ALPHA_BLEND = 16u;
 static const uint MAT_FLAG_TRANSMISSION = 64u;
 
@@ -438,14 +439,12 @@ bool probe_bucket_pair_vis(
     out_cell = (LightGuideCellVis)0;
     if ((key & 1ULL) == 0ULL) return false;
     uint2 bp = sirius_hash_bucket_pair_vis(key, bucket_mask);
-    LightGuideBucketVis b0 = table[bp.x];
     [unroll] for (uint i = 0u; i < 4u; ++i) {
-        if (b0.slots[i].key == key) { out_cell = b0.slots[i]; return true; }
+        if (table[bp.x].slots[i].key == key) { out_cell = table[bp.x].slots[i]; return true; }
     }
     if (bp.y != bp.x) {
-        LightGuideBucketVis b1 = table[bp.y];
         [unroll] for (uint i = 0u; i < 4u; ++i) {
-            if (b1.slots[i].key == key) { out_cell = b1.slots[i]; return true; }
+            if (table[bp.y].slots[i].key == key) { out_cell = table[bp.y].slots[i]; return true; }
         }
     }
     return false;

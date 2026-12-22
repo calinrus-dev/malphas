@@ -1,0 +1,318 @@
+// Shared physical shading, packing, and surface helpers for Sirius GI and Specular RT.
+// Included after scene_common.slang, alpha_mask.slang, and emission.slang.
+
+#ifndef MALPHAS_SIRIUS_COMMON_SLANG
+#define MALPHAS_SIRIUS_COMMON_SLANG
+
+// 32-byte pre-sampled world-space light tile entry (4 entries = 128B L1 cache line).
+struct SiriusLightSample32 {
+    float3 pos;
+    uint   normal_oct;
+    uint   rad_rgb9e5;
+    float  inv_pdf_area;
+    float  pdf_area;
+    uint   flags;
+};
+
+static const uint SIRIUS_LIGHT_TILE_COUNT = 128u;
+static const uint SIRIUS_LIGHT_TILE_SIZE  = 512u;
+
+// 32-byte binary-compatible SiriusReservoir (matches packages/sirius/restir.mojo & sirius_denoise.slang)
+struct SiriusReservoir32 {
+    uint  dir_oct_packed;
+    uint  radiance_rgb9e5;
+    float w_sum;
+    float weight_W;
+    float target_p;
+    uint  m_and_flags;
+    float hit_dist;
+    uint  normal_oct_packed;
+};
+
+struct SiriusRestirPush128 {
+    uint64_t           bda_camera;
+    GpuInstanceXform*  bda_instances;
+    GpuInstanceMeta*   bda_inst_meta;
+    uint64_t           bda_light_guides;
+    uint64_t           bda_mesh_assets;
+    uint64_t           bda_sdf_clipmap;
+    SiriusGlobalsGPU*  bda_sirius_globals;
+    SiriusReservoir32* bda_res_curr;
+    SiriusReservoir32* bda_res_prev;
+    uint               vp_xy_packed;
+    uint               vp_wh_packed;
+    uint               half_wh_packed;
+    uint               frame_index;
+    uint               bucket_mask;
+    float              sun_x;
+    float              sun_y;
+    float              sun_z;
+    uint               flags;
+    uint               fb_width;
+    uint               fb_height;
+    uint               light_tiles_lo;
+    uint               light_tiles_hi;
+    uint               light_tile_cfg; // low16 = tile_count, high16 = tile_size
+};
+
+uint sirius_pcg_u32(inout uint state) {
+    state = state * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+float sirius_rand01(inout uint state) {
+    return float(sirius_pcg_u32(state) & 0x00FFFFFFu) * (1.0f / 16777216.0f);
+}
+
+uint sirius_pack_oct_u16x2(float3 dir) {
+    float2 uv = clarberg_encode_vis(dir);
+    return min(uint(uv.x * 65535.0f + 0.5f), 65535u)
+         | (min(uint(uv.y * 65535.0f + 0.5f), 65535u) << 16u);
+}
+
+float3 sirius_unpack_oct_u16x2(uint p) {
+    return clarberg_decode_vis(float2(float(p & 0xFFFFu), float(p >> 16u)) * (1.0f / 65535.0f));
+}
+
+uint sirius_pack_oct_u8x2(float3 dir) {
+    float2 uv = clarberg_encode_vis(dir);
+    return min(uint(uv.x * 255.0f + 0.5f), 255u)
+         | (min(uint(uv.y * 255.0f + 0.5f), 255u) << 8u);
+}
+
+float3 sirius_unpack_oct_u8x2(uint p16) {
+    return clarberg_decode_vis(float2(float(p16 & 0xFFu), float((p16 >> 8u) & 0xFFu)) * (1.0f / 255.0f));
+}
+
+uint sirius_pack_rgb9e5(float3 rgb_in) {
+    float3 c = clamp(rgb_in, float3(0.0f, 0.0f, 0.0f), float3(65408.0f, 65408.0f, 65408.0f));
+    float max_c = max(c.x, max(c.y, c.z));
+    if (max_c < 1.52587890625e-5f) return 0u;
+    int exp_s = clamp(int(floor(log2(max_c))) + 1, -15, 16);
+    float scale = 512.0f / exp2(float(exp_s));
+    return min(uint(c.x * scale + 0.5f), 511u)
+         | (min(uint(c.y * scale + 0.5f), 511u) << 9u)
+         | (min(uint(c.z * scale + 0.5f), 511u) << 18u)
+         | (uint(exp_s + 15) << 27u);
+}
+
+uint sirius_row_sum4(uint r) {
+    uint p = (r & 0x00FF00FFu) + ((r >> 8u) & 0x00FF00FFu);
+    return (p & 0xFFFFu) + (p >> 16u);
+}
+
+uint sirius_extract_u8(uint packed_row, uint col) {
+    return (packed_row >> (col * 8u)) & 0xFFu;
+}
+
+// Power-heuristic (beta=2) MIS weight between two solid-angle PDFs.
+float sirius_mis_power2(float pdf_a, float pdf_b) {
+    float a2 = pdf_a * pdf_a;
+    float b2 = pdf_b * pdf_b;
+    return (a2 + b2 > 1e-20f) ? (a2 / (a2 + b2)) : 0.5f;
+}
+
+// Hue-preserving NaN/Inf sanitizer with soft luminance ceiling (avoids per-channel color shifts).
+float3 sirius_sanitize_hdr(float3 c, float max_lum) {
+    float3 r = float3(
+        (isnan(c.x) || isinf(c.x)) ? 0.0f : max(c.x, 0.0f),
+        (isnan(c.y) || isinf(c.y)) ? 0.0f : max(c.y, 0.0f),
+        (isnan(c.z) || isinf(c.z)) ? 0.0f : max(c.z, 0.0f)
+    );
+    float lum = dot(r, float3(0.2126f, 0.7152f, 0.0722f));
+    if (lum > max_lum) {
+        r *= (max_lum / lum);
+    }
+    return r;
+}
+
+// 4-candidate L1-coherent Light Tile RIS selection (caller traces 1 visibility ray to out_L up to out_dist).
+// When apply_mis == true, multiplies candidate by exact power-heuristic w_NEE against cosine reference PDF.
+bool sirius_pick_light_tile_nee4(
+    SiriusLightSample32* tiles, uint tile_idx, float3 P, float3 N, bool apply_mis, inout uint rng,
+    out float3 out_rad_weighted, out float3 out_L, out float out_dist
+) {
+    out_rad_weighted = float3(0.0f, 0.0f, 0.0f);
+    out_L = N;
+    out_dist = 32.0f;
+    if (tiles == nullptr) return false;
+
+    uint tile_base = (tile_idx & (SIRIUS_LIGHT_TILE_COUNT - 1u)) * SIRIUS_LIGHT_TILE_SIZE;
+    uint size_mask = SIRIUS_LIGHT_TILE_SIZE - 1u;
+    uint start_off = sirius_pcg_u32(rng) & size_mask;
+
+    float w_sum = 0.0f;
+    float win_tp = 0.0f;
+    float3 win_rad = float3(0.0f, 0.0f, 0.0f);
+    float3 win_L = N;
+    float win_dist = 32.0f;
+
+    [unroll]
+    for (uint s = 0u; s < 4u; ++s) {
+        SiriusLightSample32 ls = tiles[tile_base + ((start_off + s) & size_mask)];
+        if ((ls.flags & 1u) == 0u) continue;
+        float3 to_e = ls.pos - P;
+        float d2 = dot(to_e, to_e);
+        if (d2 < 1e-4f) continue;
+        float dist = sqrt(d2);
+        float3 L = to_e / dist;
+        float cos_s = max(dot(N, L), 0.0f);
+        if (cos_s <= 0.005f) continue;
+        float3 ne = sirius_unpack_oct_u16x2(ls.normal_oct);
+        float cos_e = max(abs(dot(ne, -L)), 0.05f);
+        float safe_d2 = max(d2, 0.04f);
+        float G = (cos_s * cos_e) / safe_d2;
+
+        float w_mis = 1.0f;
+        if (apply_mis) {
+            float pdf_nee_w = ls.pdf_area * (safe_d2 / cos_e);
+            float pdf_cos_w = cos_s * (1.0f / PI);
+            w_mis = sirius_mis_power2(pdf_nee_w, pdf_cos_w);
+        }
+
+        float3 em = unpack_rgb9e5_vis(ls.rad_rgb9e5);
+        float3 contrib = em * (G * (1.0f / PI) * w_mis);
+        float tp = dot(contrib, float3(0.2126f, 0.7152f, 0.0722f));
+        float w = tp * ls.inv_pdf_area;
+        if (w > 0.0f && w < 1e12f) {
+            w_sum += w;
+            if (sirius_rand01(rng) * w_sum <= w) {
+                win_tp = tp; win_rad = contrib; win_L = L; win_dist = dist;
+            }
+        }
+    }
+    if (w_sum <= 0.0f || win_tp <= 1e-6f) return false;
+    out_rad_weighted = win_rad * (w_sum / (4.0f * win_tp));
+    out_L = win_L;
+    out_dist = win_dist;
+    return true;
+}
+
+float3 sirius_xform_normal(GpuInstanceXform xf, float3 ln) {
+    float3 c0 = float3(xf.world_rel_cam[0][0], xf.world_rel_cam[1][0], xf.world_rel_cam[2][0]);
+    float3 c1 = float3(xf.world_rel_cam[0][1], xf.world_rel_cam[1][1], xf.world_rel_cam[2][1]);
+    float3 c2 = float3(xf.world_rel_cam[0][2], xf.world_rel_cam[1][2], xf.world_rel_cam[2][2]);
+    float3 n0 = cross(c1, c2), n1 = cross(c2, c0), n2 = cross(c0, c1);
+    float sgn = (dot(c0, n0) < 0.0f) ? -1.0f : 1.0f;
+    float3 wn = (n0 * ln.x + n1 * ln.y + n2 * ln.z) * sgn;
+    float l2 = dot(wn, wn);
+    return (l2 > 1e-12f) ? (wn * rsqrt(l2)) : float3(0.0f, 1.0f, 0.0f);
+}
+
+// Gently bends shading normal toward view vector at grazing angles to prevent black grazing pixels.
+float3 sirius_bend_grazing_normal(float3 N, float3 V) {
+    float ndv = dot(N, V);
+    if (ndv >= 0.05f) return N;
+    float3 bent = N + V * (0.05f - ndv);
+    float l2 = dot(bent, bent);
+    return (l2 > 1e-12f) ? (bent * rsqrt(l2)) : N;
+}
+
+// Returns false when a secondary ray hits the backface of a single-sided surface (rejects cache leaks).
+bool sirius_resolve_hit_normal(float3 raw_n, float3 ray_dir, uint mat_flags, out float3 out_n) {
+    if (dot(raw_n, ray_dir) > 0.0f) {
+        if ((mat_flags & MAT_FLAG_DOUBLE_SIDED) == 0u) {
+            out_n = raw_n;
+            return false;
+        }
+        out_n = -raw_n;
+        return true;
+    }
+    out_n = raw_n;
+    return true;
+}
+
+struct SiriusSurfaceHit {
+    float3 albedo;
+    float3 emissive;
+    float  roughness;
+    float  metallic;
+    float  em_factor_lum;
+    uint   mat_flags;
+};
+
+SiriusSurfaceHit sirius_load_secondary_surface(
+    SiriusGlobalsGPU* scene, uint entity_id, uint material_id, float2 uv, float albedo_mip, float emissive_mip
+) {
+    SiriusSurfaceHit out_s;
+    out_s.albedo        = float3(0.68f, 0.70f, 0.74f);
+    out_s.emissive      = float3(0.0f, 0.0f, 0.0f);
+    out_s.roughness     = 0.6f;
+    out_s.metallic      = 0.0f;
+    out_s.em_factor_lum = 0.0f;
+    out_s.mat_flags     = 0u;
+
+    SurfaceOverride ov = load_surface(scene, entity_id);
+    float2 huv = uv * surface_uv_scale(ov);
+
+    if (scene != nullptr && scene[0].bda_materials != 0ULL) {
+        uint mcnt = max(scene[0].pad.x, 1u);
+        uint midx = (material_id > 0u) ? ((material_id - 1u) % mcnt) : 0u;
+        GpuMaterial32 mat = ((GpuMaterial32*)scene[0].bda_materials)[midx];
+        out_s.albedo        = mat.albedo;
+        out_s.roughness     = mat.roughness;
+        out_s.metallic      = mat.metallic;
+        out_s.em_factor_lum = max(dot(mat.emissive, float3(0.2126f, 0.7152f, 0.0722f)), 0.0f);
+        out_s.emissive      = sample_emission(scene[0].bda_materials, midx, mat.emissive, huv, emissive_mip);
+
+        GpuMaterialTexInfo16* tinfos = (GpuMaterialTexInfo16*)(scene[0].bda_materials + uint64_t(MAX_GPU_MATERIALS_GPU) * 32ULL);
+        GpuMaterialTexInfo16 ti = tinfos[midx];
+        out_s.mat_flags = ti.flags;
+        if ((ti.flags & 1u) != 0u && ti.albedo_slot < 4096u) {
+            float3 tex_alb = g_bindless_textures[NonUniformResourceIndex(ti.albedo_slot)]
+                .SampleLevel(g_bindless_samplers[1], huv * ti.uv_scale, albedo_mip).rgb;
+            out_s.albedo = resolve_albedo(out_s.albedo, tex_alb, ti.flags);
+        }
+    }
+    apply_surface_color(ov, out_s.albedo, out_s.emissive);
+    if (ov.active) {
+        out_s.roughness = surface_roughness(ov, out_s.roughness);
+        out_s.metallic  = saturate(ov.data.metallic);
+        uint draw_flags = surface_draw_flags(scene, entity_id);
+        if ((draw_flags & 1u) != 0u) {
+            out_s.mat_flags = (out_s.mat_flags & 0xABu) | (draw_flags & ~1u);
+        }
+    }
+    return out_s;
+}
+
+// Unified environment miss radiance (bound HDRI IBL -> physical sky -> studio indoor sky).
+// Indirect/cache rays pass include_sun_disc=false because sun NEE already evaluates direct sunlight.
+float3 sirius_eval_miss_radiance(
+    float3 rd, float3 sun, float sun_scale, bool outdoor, uint sky_mode,
+    SiriusGlobalsGPU* scene, bool include_sun_disc
+) {
+    uint64_t ext_bda = (scene != nullptr) ? scene[0].bda_radiance_staging : 0ULL;
+    if (ext_bda != 0ULL) {
+        FrameExt320* ext = (FrameExt320*)ext_bda;
+        if (ext[0].pad.x < 4096u && ext[0].pad.y > 0u) {
+            float mip = include_sun_disc ? 0.0f : min(2.0f, float(ext[0].pad.y - 1u));
+            return g_bindless_textures[NonUniformResourceIndex(ext[0].pad.x)]
+                .SampleLevel(g_bindless_samplers[1], equirect_uv_from_dir(rd), mip).rgb;
+        }
+    }
+    if (outdoor || sky_mode != 0u) {
+        if (include_sun_disc) {
+            return eval_physical_sky(rd, sun, sky_mode, sun_scale) * 0.62f;
+        }
+        float3 d = normalize(rd);
+        float h = saturate(d.y);
+        float3 zenith  = (sky_mode == 2u) ? float3(0.025f, 0.045f, 0.11f) : float3(0.14f, 0.34f, 0.72f);
+        float3 horizon = (sky_mode == 2u) ? float3(0.32f, 0.17f, 0.11f)   : float3(0.56f, 0.66f, 0.78f);
+        float3 ground  = (sky_mode == 2u) ? float3(0.02f, 0.02f, 0.03f)   : float3(0.11f, 0.10f, 0.09f);
+        float3 sky = (d.y >= 0.0f)
+            ? lerp(horizon, zenith, pow(h, 0.52f))
+            : lerp(horizon * 0.45f, ground, saturate(-d.y * 3.0f));
+        float cos_t = max(dot(d, normalize(sun)), 0.0f);
+        float mie = pow(cos_t, 6.0f) * 0.12f;
+        float3 tint = (sky_mode == 2u) ? float3(0.85f, 0.40f, 0.18f) : float3(0.95f, 0.88f, 0.75f);
+        return sky * ((sky_mode == 2u) ? 0.65f : 0.82f) + tint * mie * sun_scale;
+    }
+    float up_t = saturate(rd.y * 0.5f + 0.5f);
+    return include_sun_disc
+        ? lerp(float3(0.015f, 0.020f, 0.028f), float3(0.28f, 0.25f, 0.22f), up_t)
+        : lerp(float3(0.012f, 0.015f, 0.022f), float3(0.042f, 0.055f, 0.078f), up_t);
+}
+
+#endif // MALPHAS_SIRIUS_COMMON_SLANG

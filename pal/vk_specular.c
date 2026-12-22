@@ -361,6 +361,7 @@ void malphas_vk_spec_record_specular(
     /* Trace pass: reads prior frame's denoised spec_img[0] (temporal history) -> writes raw+EMA into spec_img[1] */
     SpecularPush128GPU push;
     fill_spec_push(r, sp, pc, frame, &push);
+    push.bda_aux0     = malphas_vk_sirius_light_tiles_bda(r);
     push.src_img_slot = sp->spec_storage_slot[0];
     push.dst_img_slot = sp->spec_storage_slot[1];
     push.flags        = (r->rt_enabled ? 1u : 0u) | (r->outdoor_sky ? 2u : 0u) | (sp->spec_init ? 4u : 0u);

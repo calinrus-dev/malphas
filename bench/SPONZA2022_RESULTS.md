@@ -1,6 +1,6 @@
 # Intel Sponza 2022 — headless Vulkan
 
-2026-12-17 UTC · NVIDIA GeForce RTX 3070 Ti Laptop GPU · 1920 × 1080 · Linux-7.3.9-1-cachyos-x86_64-with-glibc2.44
+2026-12-22 UTC · NVIDIA GeForce RTX 3070 Ti Laptop GPU · 1920 × 1080 · Linux-7.3.9-1-cachyos-x86_64-with-glibc2.44
 
 405 instances reference 405 packed meshes and 28 materials. The meshes contain 3,747,018 triangles. Counting every instance gives 3,747,018 triangles before culling. 134,935 packed vertices have negative tangent handedness. The loaded pool adds 0 reserve meshes and 0 reserve materials. Automatic exposure. Player lights and swarm disabled. SDF uses analytic proxies.
 
@@ -8,12 +8,12 @@ Median of 3 runs per camera and path. Each run measured 120 frames after 20 warm
 
 | Camera | Path | GPU mean | GPU p50 | GPU p95 | GPU p99 | Wall mean | Wall p99 | GPU means by trial |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `cam1_atrium` | RT | 11.223 | 11.197 | 11.567 | 11.633 | 11.250 | 12.075 | 11.063, 11.223, 11.684 |
-| `cam1_atrium` | SDF | 8.203 | 8.178 | 8.605 | 8.683 | 8.229 | 9.192 | 8.203, 8.074, 8.445 |
-| `cam2_colonnade` | RT | 10.525 | 10.448 | 10.954 | 11.000 | 10.554 | 11.766 | 10.378, 10.525, 10.888 |
-| `cam2_colonnade` | SDF | 7.725 | 7.702 | 8.098 | 8.148 | 7.755 | 8.514 | 7.717, 7.725, 8.037 |
-| `cam3_balcony` | RT | 8.494 | 8.467 | 8.788 | 8.847 | 8.525 | 9.266 | 8.474, 8.494, 8.684 |
-| `cam3_balcony` | SDF | 7.334 | 7.305 | 7.725 | 7.789 | 7.363 | 8.395 | 7.295, 7.334, 7.415 |
+| `cam1_atrium` | RT | 11.274 | 10.212 | 17.076 | 18.338 | 11.292 | 18.713 | 11.274, 11.066, 12.336 |
+| `cam1_atrium` | SDF | 7.364 | 7.005 | 8.441 | 14.372 | 7.388 | 14.560 | 6.962, 8.018, 7.364 |
+| `cam2_colonnade` | RT | 16.324 | 14.818 | 28.660 | 34.235 | 16.722 | 34.452 | 9.774, 16.324, 17.436 |
+| `cam2_colonnade` | SDF | 7.919 | 7.127 | 11.345 | 11.845 | 7.938 | 11.669 | 7.919, 6.887, 13.298 |
+| `cam3_balcony` | RT | 9.244 | 7.944 | 15.019 | 16.274 | 9.292 | 16.274 | 8.902, 18.324, 9.244 |
+| `cam3_balcony` | SDF | 8.239 | 6.875 | 14.369 | 14.975 | 8.245 | 15.016 | 6.206, 17.646, 8.239 |
 
 The four BLEND decal instances account for 8,140 of the packed triangles. The live Vose table indexed 8,098 light bulb triangles.
 

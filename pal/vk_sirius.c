@@ -21,8 +21,10 @@ struct MalphasVkSirius {
     VkPipelineLayout restir_layout;
     VkPipelineLayout denoise_layout;
     VkPipeline       sdf_pipe;
+    VkPipeline       light_tiles_pipe;
     VkPipeline       restir_pipe_on;
     VkPipeline       restir_pipe_off;
+    VkPipeline       temporal_pipe;
     VkPipeline       spatial_pipe;
     VkPipeline       denoise_pipe;
 
@@ -32,6 +34,7 @@ struct MalphasVkSirius {
 
     BdaBuffer        buf_emissive_tris;
     uint32_t         emissive_tri_count;
+    BdaBuffer        buf_light_tiles;
 
     BdaBuffer        buf_reservoirs[2];
     BdaBuffer        buf_moments[2];
@@ -187,6 +190,13 @@ void malphas_vk_sirius_rebuild_emissive_table(MalphasVkRenderer* r) {
                                             host_rebar, host_vis, 1u, &s->buf_emissive_tris) == 0) {
             memcpy(s->buf_emissive_tris.mapped, tris, (size_t)bytes);
             s->emissive_tri_count = cnt;
+            if (s->buf_light_tiles.buf == 0) {
+                const VkDeviceSize tile_bytes = (VkDeviceSize)MALPHAS_SIRIUS_LIGHT_SAMPLES * (VkDeviceSize)sizeof(SiriusLightSample32GPU);
+                const VkFlags dev_local = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+                (void)malphas_vk_create_bda_buffer_ex(
+                    r, tile_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, dev_local, dev_local, 0u, &s->buf_light_tiles
+                );
+            }
             fprintf(stderr, "SIRIUS VOSE | indexed %u emissive triangles (%.1f KiB VRAM, total_power=%.1f)\n",
                     cnt, (double)bytes / 1024.0, total_power);
         }
@@ -203,6 +213,10 @@ uint64_t malphas_vk_sirius_emissive_bda(const MalphasVkRenderer* r) {
 
 uint32_t malphas_vk_sirius_emissive_count(const MalphasVkRenderer* r) {
     return (r && r->sirius) ? r->sirius->emissive_tri_count : 0u;
+}
+
+uint64_t malphas_vk_sirius_light_tiles_bda(const MalphasVkRenderer* r) {
+    return (r && r->sirius && r->sirius->emissive_tri_count > 0u) ? r->sirius->buf_light_tiles.bda : 0ULL;
 }
 
 void malphas_vk_sirius_destroy_screen(MalphasVkRenderer* r) {
@@ -318,9 +332,12 @@ int32_t malphas_vk_sirius_create_pipelines(MalphasVkRenderer* r, const MalphasVk
     }
 
     VkShaderModule sdf_cs = malphas_vk_load_spv_module(r, shader_dir, "sdf_clipmap.comp.spv");
+    VkShaderModule ltl_cs = malphas_vk_load_spv_module(r, shader_dir, "sirius_light_tiles.comp.spv");
     VkShaderModule rst_cs = r->rt_enabled ? malphas_vk_load_spv_module(r, shader_dir, "sirius_restir_rt.comp.spv") : 0;
     if (!rst_cs) rst_cs = malphas_vk_load_spv_module(r, shader_dir, "sirius_restir.comp.spv");
-    VkShaderModule spa_cs = malphas_vk_load_spv_module(r, shader_dir, "sirius_spatial.comp.spv");
+    VkShaderModule tmp_cs = malphas_vk_load_spv_module(r, shader_dir, "sirius_temporal.comp.spv");
+    VkShaderModule spa_cs = r->rt_enabled ? malphas_vk_load_spv_module(r, shader_dir, "sirius_spatial_rt.comp.spv") : 0;
+    if (!spa_cs) spa_cs = malphas_vk_load_spv_module(r, shader_dir, "sirius_spatial.comp.spv");
     VkShaderModule den_cs = malphas_vk_load_spv_module(r, shader_dir, "sirius_denoise.comp.spv");
 
     const VkSpecializationMapEntry spec_entries[2] = {
@@ -346,6 +363,12 @@ int32_t malphas_vk_sirius_create_pipelines(MalphasVkRenderer* r, const MalphasVk
             s->sdf_pipe = 0;
         }
     }
+    if (ltl_cs) {
+        cpci.stage.module = ltl_cs; cpci.layout = s->denoise_layout; cpci.stage.pSpecializationInfo = NULL;
+        if (r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &s->light_tiles_pipe) != VK_SUCCESS) {
+            s->light_tiles_pipe = 0;
+        }
+    }
     if (rst_cs) {
         cpci.stage.module = rst_cs; cpci.layout = s->restir_layout;
         cpci.stage.pSpecializationInfo = &si_on;
@@ -358,6 +381,12 @@ int32_t malphas_vk_sirius_create_pipelines(MalphasVkRenderer* r, const MalphasVk
         if (r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &s->restir_pipe_off) != VK_SUCCESS) {
             s->restir_pipe_off = 0;
             fprintf(stderr, "malphas_vk_sirius: disabled ReSTIR variant unavailable (skipped when GI is off)\n");
+        }
+    }
+    if (tmp_cs) {
+        cpci.stage.module = tmp_cs; cpci.layout = s->restir_layout; cpci.stage.pSpecializationInfo = NULL;
+        if (r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &s->temporal_pipe) != VK_SUCCESS) {
+            s->temporal_pipe = 0;
         }
     }
     if (spa_cs) {
@@ -376,7 +405,9 @@ int32_t malphas_vk_sirius_create_pipelines(MalphasVkRenderer* r, const MalphasVk
     }
 
     if (sdf_cs) r->destroy_shader_module(r->device, sdf_cs, NULL);
+    if (ltl_cs) r->destroy_shader_module(r->device, ltl_cs, NULL);
     if (rst_cs) r->destroy_shader_module(r->device, rst_cs, NULL);
+    if (tmp_cs) r->destroy_shader_module(r->device, tmp_cs, NULL);
     if (spa_cs) r->destroy_shader_module(r->device, spa_cs, NULL);
     if (den_cs) r->destroy_shader_module(r->device, den_cs, NULL);
     return pipe_err;
@@ -385,9 +416,11 @@ int32_t malphas_vk_sirius_create_pipelines(MalphasVkRenderer* r, const MalphasVk
 void malphas_vk_sirius_destroy_pipelines(MalphasVkRenderer* r) {
     if (!r || !r->sirius || !r->device) return;
     struct MalphasVkSirius* s = r->sirius;
-    if (s->sdf_pipe)        { r->destroy_pipe(r->device, s->sdf_pipe, NULL);        s->sdf_pipe = 0; }
+    if (s->sdf_pipe)         { r->destroy_pipe(r->device, s->sdf_pipe, NULL);         s->sdf_pipe = 0; }
+    if (s->light_tiles_pipe) { r->destroy_pipe(r->device, s->light_tiles_pipe, NULL); s->light_tiles_pipe = 0; }
     if (s->restir_pipe_on)  { r->destroy_pipe(r->device, s->restir_pipe_on, NULL);  s->restir_pipe_on = 0; }
     if (s->restir_pipe_off) { r->destroy_pipe(r->device, s->restir_pipe_off, NULL); s->restir_pipe_off = 0; }
+    if (s->temporal_pipe)   { r->destroy_pipe(r->device, s->temporal_pipe, NULL);   s->temporal_pipe = 0; }
     if (s->spatial_pipe)    { r->destroy_pipe(r->device, s->spatial_pipe, NULL);    s->spatial_pipe = 0; }
     if (s->denoise_pipe)    { r->destroy_pipe(r->device, s->denoise_pipe, NULL);    s->denoise_pipe = 0; }
     if (s->sdf_layout)      { r->destroy_pipe_layout(r->device, s->sdf_layout, NULL);     s->sdf_layout = 0; }
@@ -401,6 +434,7 @@ void malphas_vk_sirius_destroy(MalphasVkRenderer* r) {
     malphas_vk_sirius_destroy_pipelines(r);
     malphas_vk_destroy_bda_buffer(r, &r->sirius->buf_sdf_clipmap);
     malphas_vk_destroy_bda_buffer(r, &r->sirius->buf_emissive_tris);
+    malphas_vk_destroy_bda_buffer(r, &r->sirius->buf_light_tiles);
     free(r->sirius);
     r->sirius = NULL;
 }
@@ -490,15 +524,35 @@ void malphas_vk_sirius_record_passes(
         return;
     }
 
+    if (s && s->light_tiles_pipe != 0 && s->emissive_tri_count > 0u && s->buf_light_tiles.bda != 0ULL) {
+        SiriusLightTilePush64GPU ltp;
+        memset(&ltp, 0, sizeof(ltp));
+        ltp.bda_instances      = pc->bda_instances;
+        ltp.bda_inst_meta      = pc->bda_inst_meta;
+        ltp.bda_mesh_assets    = pc->bda_mesh_assets;
+        ltp.bda_sirius_globals = pc->bda_sirius_globals;
+        ltp.bda_emissive_tris  = s->buf_emissive_tris.bda;
+        ltp.bda_light_tiles    = s->buf_light_tiles.bda;
+        ltp.emissive_tri_count = s->emissive_tri_count;
+        ltp.total_samples      = MALPHAS_SIRIUS_LIGHT_SAMPLES;
+        ltp.frame_index        = (uint32_t)frame->frame_index;
+        r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, s->light_tiles_pipe);
+        r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_COMPUTE, s->denoise_layout, 0u, 1u, &r->desc_set, 0u, NULL);
+        r->cmd_push_constants(cb, s->denoise_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(ltp), &ltp);
+        r->cmd_dispatch(cb, (MALPHAS_SIRIUS_LIGHT_SAMPLES + 63u) / 64u, 1u, 1u);
+        emit_compute_mem_barrier(r, cb);
+    }
+
     VkPipeline sir_pipe = r->sirius_pipe_on;
     if (sir_pipe != 0) {
-        /* Only the guide update uses the last 12 bytes for scene count and index address. */
+        /* On Tier-1 RT pass Light Tiles BDA in pad[1..2] for cache NEE; on Tier-0 keep guide BVH nodes. */
         FramePushConstants128GPU guide = *pc;
         guide.pad[0] = scene_instances;
-        const uint64_t index = r->buf_guide_nodes.bda;
-        memcpy(guide.pad + 1, &index, sizeof(index));
-        uint32_t probe_inst = scene_instances > 4096u ? 4096u : scene_instances;
-        uint32_t guide_wg   = (probe_inst * 6u + 1536u + 63u) / 64u;
+        const uint64_t guide_aux = r->rt_enabled ? malphas_vk_sirius_light_tiles_bda(r) : r->buf_guide_nodes.bda;
+        memcpy(guide.pad + 1, &guide_aux, sizeof(guide_aux));
+        /* 16-lane cooperative update: 4 probe cells per 64-thread workgroup (rolling 256 anchors + 2304 live screen probes). */
+        uint32_t probe_inst = scene_instances > 256u ? 256u : scene_instances;
+        uint32_t guide_wg   = (probe_inst * 6u + 2304u + 3u) / 4u;
         r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sir_pipe);
         r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->sirius_layout, 0u, 1u, &r->desc_set, 0u, NULL);
         r->cmd_push_constants(cb, r->sirius_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u, &guide);
@@ -546,13 +600,27 @@ void malphas_vk_sirius_record_passes(
         rp.sun_dir[1]         = pc->sun_dir[1];
         rp.sun_dir[2]         = pc->sun_dir[2];
         rp.flags              = frame->sirius_guiding_enabled ? 1u : 0u;
+        const uint64_t tiles_bda = (s->emissive_tri_count > 0u) ? s->buf_light_tiles.bda : 0ULL;
         rp.fb_width           = r->width;
         rp.fb_height          = r->height;
+        rp.light_tiles_lo     = (uint32_t)(tiles_bda & 0xFFFFFFFFULL);
+        rp.light_tiles_hi     = (uint32_t)(tiles_bda >> 32u);
+        rp.light_tile_cfg     = tiles_bda
+            ? ((MALPHAS_SIRIUS_LIGHT_TILES & 0xFFFFu) | ((MALPHAS_SIRIUS_LIGHT_TILE_SIZE & 0xFFFFu) << 16u))
+            : 0u;
 
         r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, rp_pipe);
         r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_COMPUTE, s->restir_layout, 0u, 1u, &r->desc_set, 0u, NULL);
         r->cmd_push_constants(cb, s->restir_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(rp), &rp);
         r->cmd_dispatch(cb, wg_x, wg_y, 1u);
+
+        if (s->temporal_pipe != 0) {
+            emit_compute_mem_barrier(r, cb);
+            /* Separate temporal reuse updates buf[curr_slot] in-place against read-only buf[prev_slot] */
+            r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, s->temporal_pipe);
+            r->cmd_push_constants(cb, s->restir_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(rp), &rp);
+            r->cmd_dispatch(cb, wg_x, wg_y, 1u);
+        }
 
         uint64_t denoise_res_bda = s->buf_reservoirs[curr_slot].bda;
         if (use_spatial) {
@@ -592,16 +660,16 @@ void malphas_vk_sirius_record_passes(
         VkDependencyInfo dep_d = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 1u, &mb_rd, 0u, NULL, 2u, ib_gen };
         r->cmd_barrier2(cb, &dep_d);
 
-        /* 3-pass SVGF À-Trous denoiser (step = 1 -> gi[0], step = 2 -> gi[1], step = 4 -> gi[0]) */
+        /* 4-pass SVGF denoiser: Pass 0 temporal RGB+moments (gi[0]->gi[1]), then À-Trous step 1/2/4 -> gi[0] */
         const uint32_t mom_curr = (uint32_t)(frame->frame_index & 1ULL);
         const uint32_t mom_prev = mom_curr ^ 1u;
-        const uint32_t steps[3]    = { 1u, 2u, 4u };
-        const uint32_t src_idx[3]  = { 0u, 0u, 1u };
-        const uint32_t dst_idx[3]  = { 0u, 1u, 0u };
+        const uint32_t steps[4]   = { 1u, 1u, 2u, 4u };
+        const uint32_t src_idx[4] = { 0u, 1u, 0u, 1u };
+        const uint32_t dst_idx[4] = { 1u, 0u, 1u, 0u };
 
         r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, s->denoise_pipe);
         r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_COMPUTE, s->denoise_layout, 0u, 1u, &r->desc_set, 0u, NULL);
-        for (uint32_t pass = 0u; pass < 3u; ++pass) {
+        for (uint32_t pass = 0u; pass < 4u; ++pass) {
             SiriusDenoisePush64GPU dp;
             memset(&dp, 0, sizeof(dp));
             dp.bda_res_curr       = denoise_res_bda;
@@ -618,7 +686,7 @@ void malphas_vk_sirius_record_passes(
             dp.flags              = frame->sirius_guiding_enabled ? 1u : 0u;
             r->cmd_push_constants(cb, s->denoise_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(dp), &dp);
             r->cmd_dispatch(cb, wg_x, wg_y, 1u);
-            if (pass < 2u) emit_compute_mem_barrier(r, cb);
+            if (pass < 3u) emit_compute_mem_barrier(r, cb);
         }
 
         /* Transition final denoised gi_img[0] -> SHADER_READ_ONLY_OPTIMAL for fs_resolve */
