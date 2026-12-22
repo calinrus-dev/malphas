@@ -119,6 +119,18 @@ class RepoFootprintTests(unittest.TestCase):
         self.assertEqual(fp_mod.classify_file("tests/t.mojo", False), "tests")
         self.assertEqual(fp_mod.classify_file("docs/a.png", True), "binary_assets")
 
+    def test_crlf_and_lf_text_files_yield_identical_footprint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            subprocess.run(["git", "init", "-q"], cwd=work, check=True)
+            ps1 = work / "install.ps1"
+            ps1.write_bytes(b"echo one\necho two\n")
+            subprocess.run(["git", "add", "install.ps1"], cwd=work, check=True)
+            lf_fp = fp_mod.collect_tracked_footprint(work)
+            ps1.write_bytes(b"echo one\r\necho two\r\n")
+            crlf_fp = fp_mod.collect_tracked_footprint(work)
+            self.assertEqual(lf_fp["totals"], crlf_fp["totals"])
+
         tracked = fp_mod.collect_tracked_footprint(ROOT)
         self.assertEqual(
             sum(c["disk_bytes"] for c in tracked["categories"]),

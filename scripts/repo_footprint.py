@@ -80,22 +80,17 @@ def _est_tokens(text_bytes: int) -> int:
     return (text_bytes + 3) // 4
 
 
-def _is_binary(path: Path) -> bool:
-    try:
-        with path.open("rb") as fh:
-            return b"\x00" in fh.read(4096)
-    except OSError:
-        return True
-
-
-def _count_loc(path: Path) -> int:
+def _read_normalized(path: Path) -> tuple[int, bool, int]:
+    """Return canonical (size_bytes, is_binary, loc) normalizing CRLF -> LF for text files."""
     try:
         raw = path.read_bytes()
     except OSError:
-        return 0
-    if not raw:
-        return 0
-    return raw.count(b"\n") + (0 if raw.endswith(b"\n") else 1)
+        return 0, True, 0
+    if b"\x00" in raw[:4096]:
+        return len(raw), True, 0
+    norm = raw.replace(b"\r\n", b"\n")
+    loc = 0 if not norm else norm.count(b"\n") + (0 if norm.endswith(b"\n") else 1)
+    return len(norm), False, loc
 
 
 def classify_file(rel_path: str, is_binary: bool) -> str:
@@ -211,14 +206,12 @@ def _scan_git_repo(
         fpath = repo_dir / rel
         if not fpath.is_file():
             continue
-        size = fpath.stat().st_size
-        is_bin = _is_binary(fpath)
+        size, is_bin, loc = _read_normalized(fpath)
         cat = classify_file(rel, is_bin)
         if exclude_bench and cat == "benchmarks":
             continue
         if only_core and cat != "engine_core":
             continue
-        loc = 0 if is_bin else _count_loc(fpath)
         _add_file(totals, size, is_bin, loc)
         _add_file(by_cat[cat], size, is_bin, loc)
         _add_file(authored if cat in AUTHORED_CATS else non_authored, size, is_bin, loc)

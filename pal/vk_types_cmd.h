@@ -1,6 +1,8 @@
 #ifndef MALPHAS_VK_TYPES_CMD_H
 #define MALPHAS_VK_TYPES_CMD_H
 
+#include "vk_types.h"
+
 /* Command submission, descriptors, synchronization2 barriers, queries, and WSI surface types. */
 
 typedef struct VkSemaphoreCreateInfo { int32_t sType; const void* pNext; VkFlags flags; uint32_t pad0; } VkSemaphoreCreateInfo;
