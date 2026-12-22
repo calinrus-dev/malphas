@@ -83,7 +83,9 @@ void cs_sirius_light_tiles(uint3 tid : SV_DispatchThreadID) {
     uint mcnt = max(lpc.bda_sirius_globals[0].pad.x, 1u);
     uint mi = et.mat_idx % mcnt;
     GpuMaterial32* mats = (GpuMaterial32*)lpc.bda_sirius_globals[0].bda_materials;
+    GpuMaterialTexInfo16* tinfos = (GpuMaterialTexInfo16*)(lpc.bda_sirius_globals[0].bda_materials + uint64_t(MAX_GPU_MATERIALS_GPU) * 32ULL);
     float3 em = mats[mi].emissive;
+    uint ds_bit = ((tinfos[mi].flags & MAT_FLAG_DOUBLE_SIDED) != 0u) ? 2u : 0u;
 
     uint slot = emission_slot(lpc.bda_sirius_globals[0].bda_materials, mi);
     if (slot < 4096u && mesh.vertex_attr_bda != 0ULL) {
@@ -99,6 +101,6 @@ void cs_sirius_light_tiles(uint3 tid : SV_DispatchThreadID) {
     out_s.rad_rgb9e5   = sirius_pack_rgb9e5(em);
     out_s.inv_pdf_area = 1.0f / pdf_area;
     out_s.pdf_area     = pdf_area;
-    out_s.flags        = 1u | ((et.inst_idx & 0x7FFFFFFFu) << 1u);
+    out_s.flags        = 1u | ds_bit | ((et.inst_idx & 0x3FFFFFFFu) << 2u);
     lpc.bda_light_tiles[idx] = out_s;
 }

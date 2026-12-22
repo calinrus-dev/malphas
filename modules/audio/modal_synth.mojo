@@ -6,8 +6,10 @@ and contact zone: center / edge / corner / mid-span) using a single SIMD[DType.f
 coupled complex-exponential resonator bank.
 """
 
+from std.benchmark import keep
 from std.math import cos, exp, sin
-from std.memory import bitcast
+from std.memory import OpaquePointer, bitcast
+from abi.host import AllocPagesFn, FreePagesFn, HostIoTable
 from .audio import MalphasAudioWorld
 from phx_audio.physics_synth import ModalSynthSimd
 
@@ -312,6 +314,179 @@ def audio_apply_fem_modal_bank(
     if rc != 0:
         return rc
     return apply_fem_preset_to_modal_synth(world.modal_glass, bank.presets[bank.preset_index(geom_id, MAT_GLASS)], contact_zone)
+
+
+@always_inline
+def _rd_u32_ptr(ptr: Pointer[UInt8, ImmAnyOrigin], off: Int) -> UInt32:
+    return (
+        UInt32(ptr[unsafe_offset=off])
+        | (UInt32(ptr[unsafe_offset=off + 1]) << 8)
+        | (UInt32(ptr[unsafe_offset=off + 2]) << 16)
+        | (UInt32(ptr[unsafe_offset=off + 3]) << 24)
+    )
+
+
+@always_inline
+def _rd_f32_ptr(ptr: Pointer[UInt8, ImmAnyOrigin], off: Int) -> Float32:
+    return bitcast[DType.float32, 1](_rd_u32_ptr(ptr, off))
+
+
+def _load_fem_preset_from_ptr(
+    ptr: Pointer[UInt8, ImmAnyOrigin],
+    byte_len: Int,
+    geom_id: Int,
+    mat_id: Int,
+    mut out_preset: ModalObjectPreset,
+) -> Bool:
+    if byte_len < 12 or _rd_u32_ptr(ptr, 0) != MODAL_MAGIC:
+        return False
+    var count = Int(_rd_u32_ptr(ptr, 4))
+    var modes = Int(_rd_u32_ptr(ptr, 8))
+    if modes != MODAL_MODES or count < 72:
+        return False
+    var idx = geom_id * 12 + mat_id
+    if idx < 0 or idx >= count:
+        return False
+    var stride = 16 + MODAL_MODES * 24
+    if 12 + (idx + 1) * stride > byte_len:
+        return False
+    var off = 12 + idx * stride + 16
+    out_preset = ModalObjectPreset()
+    for k in range(MODAL_MODES):
+        out_preset.freqs_hz[k] = _rd_f32_ptr(ptr, off + k * 4)
+    off += MODAL_MODES * 4
+    for k in range(MODAL_MODES):
+        out_preset.decays_s[k] = _rd_f32_ptr(ptr, off + k * 4)
+    off += MODAL_MODES * 4
+    for k in range(MODAL_MODES):
+        out_preset.gain_center[k] = _rd_f32_ptr(ptr, off + k * 4)
+    off += MODAL_MODES * 4
+    for k in range(MODAL_MODES):
+        out_preset.gain_edge[k] = _rd_f32_ptr(ptr, off + k * 4)
+    off += MODAL_MODES * 4
+    for k in range(MODAL_MODES):
+        out_preset.gain_corner[k] = _rd_f32_ptr(ptr, off + k * 4)
+    off += MODAL_MODES * 4
+    for k in range(MODAL_MODES):
+        out_preset.gain_mid[k] = _rd_f32_ptr(ptr, off + k * 4)
+    return True
+
+
+def audio_apply_fem_modal_bytes(
+    mut world: MalphasAudioWorld,
+    ptr: Pointer[UInt8, ImmAnyOrigin],
+    byte_len: Int,
+    geom_id: Int = GEOM_BAR_BEAM,
+    contact_zone: Int = ZONE_EDGE,
+) -> Int32:
+    """Freestanding zero-alloc loader applying `phoenix_fem_modal_72.bin` directly to `MalphasAudioWorld`."""
+    if world.arena_base == 0 or Int(ptr) == 0 or byte_len < 12:
+        return -1
+    var preset = ModalObjectPreset()
+    if not _load_fem_preset_from_ptr(ptr, byte_len, geom_id, MAT_STEEL, preset):
+        return -2
+    if apply_fem_preset_to_modal_synth(world.modal_metal, preset, contact_zone) != 0:
+        return -3
+    if not _load_fem_preset_from_ptr(ptr, byte_len, geom_id, MAT_GRANITE_STONE, preset):
+        return -2
+    if apply_fem_preset_to_modal_synth(world.modal_stone, preset, contact_zone) != 0:
+        return -3
+    if not _load_fem_preset_from_ptr(ptr, byte_len, geom_id, MAT_OAK_WOOD, preset):
+        return -2
+    if apply_fem_preset_to_modal_synth(world.modal_wood, preset, contact_zone) != 0:
+        return -3
+    if not _load_fem_preset_from_ptr(ptr, byte_len, geom_id, MAT_GLASS, preset):
+        return -2
+    return apply_fem_preset_to_modal_synth(world.modal_glass, preset, contact_zone)
+
+
+def audio_apply_fdtd_room_bytes(
+    mut world: MalphasAudioWorld,
+    ptr: Pointer[UInt8, ImmAnyOrigin],
+    byte_len: Int,
+    room_id: Int = ROOM_SANCTUM_CHAMBER,
+    rt60_override_s: Float32 = 0.0,
+) -> Int32:
+    """Freestanding zero-alloc loader applying `phoenix_early_reflections.bin` directly to `MalphasAudioWorld`."""
+    if world.arena_base == 0 or Int(ptr) == 0 or byte_len < 12 or _rd_u32_ptr(ptr, 0) != ROOM_MAGIC:
+        return -1
+    var room_count = Int(_rd_u32_ptr(ptr, 4))
+    var tap_count = Int(_rd_u32_ptr(ptr, 8))
+    if tap_count != ROOM_EARLY_TAPS or room_id < 0 or room_id >= room_count:
+        return -2
+    var stride = tap_count * 12
+    if 12 + (room_id + 1) * stride > byte_len:
+        return -2
+    var off = 12 + room_id * stride
+    var rm = RoomEarlyReflections()
+    for t in range(ROOM_EARLY_TAPS):
+        rm.delay_ms[t] = _rd_f32_ptr(ptr, off)
+        rm.gain_l[t] = _rd_f32_ptr(ptr, off + 4)
+        rm.gain_r[t] = _rd_f32_ptr(ptr, off + 8)
+        off += 12
+    var d0 = max(rm.delay_ms[1], Float32(1.0))
+    var d1 = max(rm.delay_ms[2], d0 + Float32(0.5))
+    var d2 = max(rm.delay_ms[3], d1 + Float32(0.5))
+    var d3 = max(rm.delay_ms[4], d2 + Float32(0.5))
+    world.env_probe.er_delay_ms_0 = d0
+    world.env_probe.er_delay_ms_1 = d1
+    world.env_probe.er_delay_ms_2 = d2
+    world.env_probe.er_delay_ms_3 = d3
+    var rt = min(max(rt60_override_s if rt60_override_s > Float32(0.05) else Float32(1.8), Float32(0.35)), Float32(4.0))
+    world.env_probe.rt60_low = rt * Float32(1.15)
+    world.env_probe.rt60_mid = rt
+    world.env_probe.rt60_high = rt * Float32(0.74)
+    world.env_probe.early_gain = Float32(0.45)
+    world.env_probe.late_gain = Float32(0.35)
+    return 0
+
+
+def audio_mount_default_acoustics(
+    mut world: MalphasAudioWorld,
+    io_table_ptr: UInt64,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+    room_id: Int = ROOM_SANCTUM_CHAMBER,
+    geom_id: Int = GEOM_BAR_BEAM,
+    contact_zone: Int = ZONE_EDGE,
+) -> Int32:
+    """Mounts `assets/acoustics/phoenix_fem_modal_72.bin` and `phoenix_early_reflections.bin` via HostIoTable.
+
+    Returns bitmask: bit 0 = FEM modal bank mounted, bit 1 = FDTD room reflections mounted (0 if absent).
+    """
+    if world.arena_base == 0 or io_table_ptr == 0:
+        return 0
+    var io = Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(io_table_ptr))[]
+    var read_fn = io.read_file_fn
+    if Int(Pointer(to=read_fn).unsafe_bitcast[UInt64]()[]) == 0:
+        return 0
+
+    comptime SCRATCH_BYTES: UInt64 = 24576
+    var mem = alloc_fn(SCRATCH_BYTES, 64)
+    if not mem:
+        return 0
+    var buf_ptr = mem.value()
+    var u8_ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(buf_ptr))
+    var mounted: Int32 = 0
+
+    var fem_path = StaticString("assets/acoustics/phoenix_fem_modal_72.bin\0")
+    var out_sz: UInt64 = 0
+    var sz_ptr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=out_sz)))
+    if read_fn(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(fem_path.unsafe_ptr())), buf_ptr, SCRATCH_BYTES, sz_ptr) == 0:
+        if out_sz >= 12 and out_sz <= SCRATCH_BYTES:
+            if audio_apply_fem_modal_bytes(world, u8_ptr, Int(out_sz), geom_id, contact_zone) == 0:
+                mounted |= 1
+
+    var er_path = StaticString("assets/acoustics/phoenix_early_reflections.bin\0")
+    out_sz = 0
+    if read_fn(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(er_path.unsafe_ptr())), buf_ptr, SCRATCH_BYTES, sz_ptr) == 0:
+        if out_sz >= 12 and out_sz <= SCRATCH_BYTES:
+            if audio_apply_fdtd_room_bytes(world, u8_ptr, Int(out_sz), room_id) == 0:
+                mounted |= 2
+    keep(out_sz)
+
+    free_fn(buf_ptr, SCRATCH_BYTES)
+    return mounted
 
 
 def audio_apply_fdtd_room_reflections(

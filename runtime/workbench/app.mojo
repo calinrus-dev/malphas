@@ -21,7 +21,7 @@ from abi.host import (
     MOD_CTRL,
     MOD_SHIFT,
 )
-from audio import audio_tick_host, audio_world_destroy, audio_world_init
+from audio import ROOM_SANCTUM_CHAMBER, audio_mount_default_acoustics, audio_tick_host, audio_world_destroy, audio_world_init
 from ecs.archetype import INVALID_ENTITY, HierarchyNode, entity_index
 from math.vec import Vec3f
 from ecs.world import (
@@ -102,6 +102,7 @@ from workbench.docking import (
 )
 from workbench.ux_state import WORKBENCH_KEY_F5, WORKBENCH_X11_F5
 from workbench.welcome_banner import draw_welcome_banner, welcome_dismiss, welcome_should_show
+from workbench.workspace_io import workbench_workspace_tick
 from workbench.gizmos import (
     gizmo_interact_and_draw,
     resolve_picked_entity,
@@ -475,6 +476,10 @@ def step_workbench_world(
     if state.meshes.sync_builtin_pool(frame.gpu_telemetry_ptr):
         _ = rebind_scene_meshes(state.ecs, state.meshes)
         state.layout_dirty = 1
+    if state.acoustics_mounted == 0 and frame.io_table_ptr != 0:
+        _ = audio_mount_default_acoustics(state.audio, frame.io_table_ptr, alloc_fn, free_fn, ROOM_SANCTUM_CHAMBER)
+        state.acoustics_mounted = 1
+    workbench_workspace_tick(state, frame, alloc_fn, free_fn)
     sync_project(state, frame, alloc_fn, free_fn)
     sync_updates(state, frame)
     _update_held_keys_and_resize(state, frame)

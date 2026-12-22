@@ -11,6 +11,7 @@
 #include "malphas_abi.h"
 #include "pal_bench.h"
 #include "pal_win32_core.h"
+#include "pal_win32_project.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -577,10 +578,81 @@ static int test_issue_227_bench_budget_and_retries(void) {
     return 0;
 }
 
+static int32_t g_proj_reload_ok_calls = 0;
+static int32_t g_proj_tick_v1(uint64_t a, uint64_t b, uint32_t c, uint64_t d) { (void)a; (void)b; (void)c; (void)d; return 11; }
+static int32_t g_proj_tick_v2(uint64_t a, uint64_t b, uint32_t c, uint64_t d) { (void)a; (void)b; (void)c; (void)d; return 22; }
+static int32_t g_proj_reload_ok(MalphasHostTable* h, uint64_t prev) { (void)h; (void)prev; g_proj_reload_ok_calls++; return 0; }
+static int32_t g_proj_reload_fail(MalphasHostTable* h, uint64_t prev) { (void)h; (void)prev; return -1; }
+
+typedef struct MockProjEnv {
+    uint64_t mtime;
+    uint64_t size;
+    int32_t  version;
+    int32_t  unloads;
+} MockProjEnv;
+
+static int32_t mock_proj_stat(void* ctx, const char* path, uint64_t* mt, uint64_t* sz) {
+    (void)path;
+    MockProjEnv* e = (MockProjEnv*)ctx;
+    *mt = e->mtime; *sz = e->size;
+    return 0;
+}
+static int32_t mock_proj_load(void* ctx, const char* src, uint32_t gen, void** out_h, char* staged, uint32_t cap) {
+    (void)src; (void)gen;
+    MockProjEnv* e = (MockProjEnv*)ctx;
+    *out_h = (void*)(uintptr_t)(0x1000u + (uint32_t)e->version);
+    snprintf(staged, cap, "staged_proj_%d.dll", e->version);
+    return 0;
+}
+static void* mock_proj_sym(void* ctx, void* h, const char* name) {
+    (void)ctx;
+    const uintptr_t tag = (uintptr_t)h - 0x1000u;
+    void* p = NULL;
+    if (strcmp(name, "malphas_reload") == 0) {
+        MalphasReloadFn fn = (tag == 3u) ? g_proj_reload_fail : g_proj_reload_ok;
+        memcpy(&p, &fn, sizeof(p));
+    } else if (strcmp(name, "malphas_system_tick") == 0) {
+        Win32ProjectTickFn fn = (tag == 2u) ? g_proj_tick_v2 : g_proj_tick_v1;
+        memcpy(&p, &fn, sizeof(p));
+    }
+    return p;
+}
+static void mock_proj_unload(void* ctx, void* h, const char* staged) {
+    (void)h; (void)staged;
+    ((MockProjEnv*)ctx)->unloads++;
+}
+
+static int test_win32_project_io_reload(void) {
+    MalphasFrameState fs; memset(&fs, 0, sizeof(fs)); fs.world_state_ptr = 0xABCDULL;
+    MalphasHostTable host; memset(&host, 0, sizeof(host)); host.frame_state = &fs;
+    Win32ProjectIo io; memset(&io, 0, sizeof(io)); io.root = "/tmp/demo_proj";
+    Win32ProjectSystems sys; memset(&sys, 0, sizeof(sys));
+    MockProjEnv env = { 100ULL, 4096ULL, 1, 0 };
+    const Win32ProjectOps ops = { mock_proj_stat, mock_proj_load, mock_proj_sym, mock_proj_unload };
+    g_proj_reload_ok_calls = 0;
+
+    CHECK(win32_project_try_reload_library(&io, &sys, "systems.dll", &host, &ops, &env) == 1, "initial systems load");
+    CHECK(io.status == 0 && io.generation == 1u && io.tick && io.tick(0, 0, 0, 0) == 11, "v1 tick active");
+    CHECK(win32_project_try_reload_library(&io, &sys, "systems.dll", &host, &ops, &env) == 0, "unchanged stat skipped");
+
+    env.mtime = 200ULL; env.version = 3; /* failing reload must preserve v1 */
+    CHECK(win32_project_try_reload_library(&io, &sys, "systems.dll", &host, &ops, &env) == -4, "bad reload rejected");
+    CHECK(io.tick && io.tick(0, 0, 0, 0) == 11 && env.unloads == 1, "v1 preserved after failed reload");
+
+    env.mtime = 300ULL; env.version = 2; /* valid v2 replaces v1 cleanly */
+    CHECK(win32_project_try_reload_library(&io, &sys, "systems.dll", &host, &ops, &env) == 1, "v2 hot-reload swapped");
+    CHECK(io.status == 0 && io.generation == 2u && io.tick && io.tick(0, 0, 0, 0) == 22, "v2 tick active");
+    CHECK(env.unloads == 2 && g_proj_reload_ok_calls == 2, "previous v1 unloaded cleanly");
+    win32_project_unload(&io, &sys, &ops, &env);
+    CHECK(io.tick == NULL && env.unloads == 3, "clean project shutdown");
+    return 0;
+}
+
 int main(void) {
     if (test_issue_226_startup_and_errors() != 0) return 1;
     if (test_issue_226_reload_validation() != 0) return 1;
     if (test_issue_227_bench_budget_and_retries() != 0) return 1;
-    puts("PASS WIN32 PAL GATES | #226 validate-before-replace/errors & #227 2-frame-lag bench/retry OK");
+    if (test_win32_project_io_reload() != 0) return 1;
+    puts("PASS WIN32 PAL GATES | #226 validate-before-replace/errors, #227 2-frame-lag bench/retry & ProjectIo reload OK");
     return 0;
 }

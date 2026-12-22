@@ -30,6 +30,7 @@ run-editor = { cmd = "python3 scripts/run_host.py editor --shaders build/shaders
 run-player = { cmd = "python3 scripts/run_host.py player --shaders build/shaders --pak build/assets/showcase.mpak", depends-on = ["build-shaders", "build-player", "build-pal", "bake-showcase"] }
 baker = "python3 scripts/malphas_baker.py"
 ctl = "python3 scripts/malphas_ctl.py"
+mcp = "python3 scripts/malphas_mcp.py"
 new-project = "python3 scripts/new_project.py"
 update = "python3 scripts/update.py"
 update-status-charts = "python3 scripts/update_status_charts.py"
@@ -47,6 +48,7 @@ bench-zeroday = { cmd = "python3 scripts/fetch_zeroday.py --synthetic-emissive &
 # Authoritative verification suites (executed in full by GitHub Actions CI)
 test-hygiene = "python3 scripts/check_hygiene.py"
 test-contributions = "python3 -m unittest discover -s tests -p 'test_contribution*.py'"
+test-mcp = "python3 -m unittest discover -s tests -p 'test_malphas_mcp.py'"
 test-project-systems = "python3 scripts/test_project_systems.py"
 test-project-parity = "python3 scripts/test_project_player_parity.py"
 test-project = "python3 -m unittest discover -s tests -p 'test_*project*.py'"
@@ -76,7 +78,7 @@ MALPHAS_AUDIO_BACKEND=null mojo run -O0 -I packages -I modules -I runtime -I tes
 -Xlinker build/test_audio_host.so tests/test_audio_host.mojo"""
 test-skin-runtime = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_skin_runtime.mojo"
 test-sdk = "python3 scripts/build_sdk.py --test"
-test = { depends-on = ["test-hygiene", "test-contributions", "test-footprint", "test-project", "test-project-systems", "test-project-parity", "test-bench", "test-abi", "test-standalone", "test-baker", "test-packages", "test-sdk", "test-ecs-api", "test-mojo", "test-workbench", "test-render-graph", "test-stress", "test-subsystems", "test-replay", "test-audio", "test-modal-synth", "test-skin-runtime"] }
+test = { depends-on = ["test-hygiene", "test-contributions", "test-mcp", "test-footprint", "test-project", "test-project-systems", "test-project-parity", "test-bench", "test-abi", "test-standalone", "test-baker", "test-packages", "test-sdk", "test-ecs-api", "test-mojo", "test-workbench", "test-render-graph", "test-stress", "test-subsystems", "test-replay", "test-audio", "test-modal-synth", "test-skin-runtime"] }
 
 [dependencies]
 mojo = ">=1.3,<2.0"

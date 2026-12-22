@@ -1,8 +1,10 @@
 """Standalone verification for FEM Modal Impact Synthesis (`modules/audio/modal_synth.mojo`)."""
 
+from std.benchmark import keep
 from std.ffi import external_call
 from std.memory import OpaquePointer
 from std.testing import assert_true, assert_equal
+from abi.host import HostIoTable
 from audio import (
     AUDIO_BLOCK_FRAMES,
     AUDIO_MAT_METAL,
@@ -18,12 +20,14 @@ from audio import (
     ModalBank,
     ModalImpactVoice,
     ROOM_GOTHIC_CATHEDRAL,
+    ROOM_SANCTUM_CHAMBER,
     ROOM_SMALL_BEDROOM,
     ZONE_CENTER,
     ZONE_CORNER,
     ZONE_EDGE,
     audio_apply_fdtd_room_reflections,
     audio_apply_fem_modal_bank,
+    audio_mount_default_acoustics,
     audio_render_block,
     audio_trigger_modal_impact,
     audio_world_destroy,
@@ -41,6 +45,31 @@ def _test_alloc(size_bytes: UInt64, align_bytes: UInt32) abi("C") -> Optional[Op
 
 def _test_free(ptr: OpaquePointer[MutUntrackedOrigin], size_bytes: UInt64) abi("C"):
     external_call["free", NoneType](ptr)
+
+
+def _host_read_file_c(
+    path_cstr: Pointer[UInt8, ImmAnyOrigin],
+    dst: OpaquePointer[MutUntrackedOrigin],
+    max_bytes: UInt64,
+    out_size: Pointer[UInt64, MutUntrackedOrigin],
+) abi("C") -> Int32:
+    var mode = StaticString("rb\0")
+    var fp = external_call["fopen", Int](path_cstr, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(mode.unsafe_ptr())))
+    if fp == 0:
+        return -1
+    var n = external_call["fread", UInt64](dst, UInt64(1), max_bytes, fp)
+    _ = external_call["fclose", Int32](fp)
+    out_size[] = n
+    return 0
+
+
+def _host_write_file_noop(
+    path_cstr: Pointer[UInt8, ImmAnyOrigin],
+    src: OpaquePointer[ImmAnyOrigin],
+    byte_len: UInt64,
+    flags: UInt32,
+) abi("C") -> Int32:
+    return -1
 
 
 def _read_file_bytes(path: String) raises -> List[UInt8]:
@@ -128,6 +157,16 @@ def main() raises:
 
     assert_equal(audio_apply_fdtd_room_reflections(world, er_bank, ROOM_SMALL_BEDROOM, Float32(1.218)), Int32(0))
     assert_equal(audio_trigger_modal_impact(world, AUDIO_MAT_WOOD, Vec3f(-1.0, 0.0, -1.5), Float32(0.9), Float32(1.0)), AUDIO_MAT_WOOD)
+
+    # Verify freestanding HostIoTable startup mount loads both FEM modal & FDTD early-reflection banks cleanly
+    var io = HostIoTable(_host_read_file_c, _host_write_file_noop, 0, 0)
+    var mounted_mask = audio_mount_default_acoustics(
+        world, UInt64(Int(Pointer(to=io))), _test_alloc, _test_free, ROOM_SANCTUM_CHAMBER
+    )
+    keep(io)
+    assert_equal(mounted_mask, Int32(3))
+    assert_true(world.env_probe.er_delay_ms_0 > Float32(1.0))
+
     audio_world_destroy(world, _test_free)
     print(
         "PASS FEM MODAL SYNTH | objects=72 rooms=18 | steel_d0=",

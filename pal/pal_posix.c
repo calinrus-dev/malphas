@@ -118,6 +118,7 @@ int main(int argc, char** argv) {
     const char* stage = NULL;
     const char* systems_lib = NULL;
     void* systems = NULL;
+    uint64_t systems_lib_mtime = 0ULL, systems_lib_size = 0ULL;
 #endif
     const char* core_lib = NULL;
     for (int i = 1; i < argc; ++i) {
@@ -335,6 +336,7 @@ int main(int argc, char** argv) {
             &reload_ctx, posix_reload_shaders_cb, posix_reload_pak_cb, NULL
         };
         (void)malphas_reloader_init(&asset_reloader, &reload_cfg, &reload_cbs);
+        malphas_reloader_watch_project_stage(&asset_reloader, stage, systems_lib);
         if (project.root && stage && inotify_fd >= 0) (void)inotify_add_watch(inotify_fd, stage, IN_MOVED_TO);
         if (wake_mux_fd >= 0) {
             if (updates_fd >= 0 && project.root && stage) {
@@ -477,8 +479,23 @@ int main(int argc, char** argv) {
                     project_receive(&project, &updates_fd);
                     frame.frame_flags |= PROJECT_UPDATES_FLAG;
                 }
-                if (systems_lib && !systems) (void)project_load_library(&project, systems_lib, &systems, &host);
-                else if (stage && (frame.request_idle_wait || frame.frame_index % 12u == 0)) project_refresh(&project, stage, &systems, &host);
+                if (systems_lib) {
+                    if (!systems || (asset_reloaded & MALPHAS_RELOAD_SYSTEM) != 0u) {
+                        struct stat sbs;
+                        if (stat(systems_lib, &sbs) == 0 && sbs.st_size > 0) {
+                            const uint64_t mt = (uint64_t)sbs.st_mtime;
+                            const uint64_t sz = (uint64_t)sbs.st_size;
+                            if (!systems || mt != systems_lib_mtime || sz != systems_lib_size) {
+                                if (project_load_library(&project, systems_lib, &systems, &host) == 0) {
+                                    systems_lib_mtime = mt;
+                                    systems_lib_size = sz;
+                                }
+                            }
+                        }
+                    }
+                } else if (stage && ((asset_reloaded & MALPHAS_RELOAD_SYSTEM) != 0u || frame.request_idle_wait || frame.frame_index % 12u == 0)) {
+                    project_refresh(&project, stage, &systems, &host);
+                }
                 project.base = io_table;
                 frame.io_table_ptr = (uint64_t)(uintptr_t)&project;
                 frame.frame_flags |= MALPHAS_FRAME_FLAG_PROJECT;

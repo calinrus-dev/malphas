@@ -296,6 +296,12 @@ struct EditorWorldState(Copyable, Movable):
     var tree_keyboard: Bool
     var ux: WorkbenchUxState
     var editor_ids: EditorIdTable
+    var acoustics_mounted: UInt8
+    var workspace_loaded: UInt8
+    var autosave_dirty: UInt8
+    var autosave_timer_s: Float32
+    var layout_save_timer_s: Float32
+    var layout_last_hash: UInt64
 
     def __init__(out self):
         self.schema_hash = WORKBENCH_SCHEMA_HASH
@@ -453,6 +459,12 @@ struct EditorWorldState(Copyable, Movable):
         self.tree_last_selection = INVALID_ENTITY
         self.tree_keyboard = False
         self.ux = WorkbenchUxState.empty()
+        self.acoustics_mounted = 0
+        self.workspace_loaded = 0
+        self.autosave_dirty = 0
+        self.autosave_timer_s = 0.0
+        self.layout_save_timer_s = 0.0
+        self.layout_last_hash = 0
 
 
 @always_inline

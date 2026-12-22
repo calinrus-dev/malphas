@@ -162,7 +162,9 @@ bool sirius_pick_light_tile_nee4(
         float cos_s = max(dot(N, L), 0.0f);
         if (cos_s <= 0.005f) continue;
         float3 ne = sirius_unpack_oct_u16x2(ls.normal_oct);
-        float cos_e = max(abs(dot(ne, -L)), 0.05f);
+        float raw_cos_e = dot(ne, -L);
+        float cos_e = ((ls.flags & 2u) != 0u) ? abs(raw_cos_e) : raw_cos_e;
+        if (cos_e <= 0.005f) continue;
         float safe_d2 = max(d2, 0.04f);
         float G = (cos_s * cos_e) / safe_d2;
 

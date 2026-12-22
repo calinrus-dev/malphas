@@ -37,6 +37,7 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_contribution*.py'
           python3 -m unittest discover -s tests -p test_hygiene_metrics.py
           python3 -m unittest discover -s tests -p test_new_project.py
+          python3 -m unittest discover -s tests -p test_malphas_mcp.py
           python3 -m unittest discover -s tests -p test_win64_zip.py
           python3 scripts/update_status_charts.py --check
           python3 -m unittest discover -s tests -p test_status_charts.py

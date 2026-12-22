@@ -16,6 +16,12 @@ from workbench.window_close import CLOSE_WAIT, FILE_CLOSE, FILE_CLOSE_FAILED, ha
 from workbench.recovery import CLOSE_CANCEL, CLOSE_DISCARD, CLOSE_SAVE, RecoverySession, resolve_close
 from workbench.state import EditorWorldState
 from workbench.undo import undo_push
+from workbench.workspace_io import (
+    workbench_autosave_recover,
+    workbench_autosave_write,
+    workbench_layout_load,
+    workbench_layout_save,
+)
 
 
 def check_native_close(mut state: EditorWorldState, mut frame: FrameState) raises:
@@ -121,6 +127,45 @@ def main() raises:
     assert_true(resolve_close(state, frame, CLOSE_SAVE, _test_alloc_pages, _test_free_pages))
     assert_true(document_can_close(state))
     check_native_close(state, frame)
+
+    # Verify dock layout persistence (.malphas/layout.cfg) roundtrips and rejects corrupt bytes
+    state.left_w = 312.0
+    state.right_w = 364.0
+    state.ai.panel_w = 410.0
+    state.console_h = 220.0
+    state.left_collapsed = 1
+    state.ai.open = 1
+    assert_true(workbench_layout_save(state, frame))
+    state.left_w = 248.0
+    state.right_w = 308.0
+    state.ai.panel_w = 320.0
+    state.left_collapsed = 0
+    state.ai.open = 0
+    assert_true(workbench_layout_load(state, frame))
+    assert_equal(state.left_w, Float32(312.0))
+    assert_equal(state.right_w, Float32(364.0))
+    assert_equal(state.ai.panel_w, Float32(410.0))
+    assert_equal(state.left_collapsed, UInt32(1))
+    assert_equal(state.ai.open, UInt32(1))
+
+    # Corrupt checksum must be rejected without mutating live layout
+    var raw_mock = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(tracker) + 64)
+    raw_mock[unsafe_offset=60] ^= UInt8(0xFF)
+    state.left_w = 277.0
+    assert_true(not workbench_layout_load(state, frame))
+    assert_equal(state.left_w, Float32(277.0))
+
+    # Separate .malphas/autosave.mscene write & recover keeps document dirty
+    var aeid = state.selected_entity_id
+    ecs_set_local_pos(state.ecs, aeid, 77.0, 0.0, 0.0)
+    assert_true(undo_push(state.undo, state.ecs, aeid, _test_alloc_pages, _test_free_pages))
+    assert_equal(workbench_autosave_write(state, frame, _test_alloc_pages, _test_free_pages), Int32(0))
+    assert_true(document_dirty(state))
+    ecs_set_local_pos(state.ecs, aeid, -19.0, 0.0, 0.0)
+    assert_equal(workbench_autosave_recover(state, frame, _test_alloc_pages, _test_free_pages), Int32(0))
+    assert_equal(ecs_get_telemetry(state.ecs, aeid).local_x, Float32(77.0))
+    assert_true(document_dirty(state))
+
     _ = io.audio_table_ptr
     _ = path.as_bytes()[0]
     editor_world_destroy(state, _test_free_pages)

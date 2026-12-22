@@ -2,6 +2,15 @@ name: Visual CI (Lavapipe)
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "pal/**"
+      - "shaders/**"
+      - "modules/renderer/**"
+      - "scripts/visual_diff.py"
+      - "tests/test_visual_regression.py"
+      - ".github/workflows/visual-ci.yml"
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
@@ -79,24 +88,41 @@ jobs:
             --headless-render --width 640 --height 360 --max-frames 3 \
             --swarm 0 --hide-ui \
             --screenshot build/visual-ci/run_b.ppm
+          ./build/verify/pal_posix \
+            --core build/host-player/libmalphas_core.so \
+            --shaders build/shaders \
+            --pak build/assets/showcase.mpak \
+            --headless-render --width 640 --height 360 --max-frames 3 \
+            --cam-lookat "3.5,2.2,4.5,0.0,0.8,0.0" \
+            --swarm 0 --hide-ui \
+            --screenshot build/visual-ci/cam_alt.ppm
 
-      - name: Validate frame non-uniformity and temporal consistency
+      - name: Validate frame non-uniformity, exposure bounds, camera response, and temporal consistency
         run: |
           python3 scripts/visual_diff.py \
             --check-frame build/visual-ci/run_a.ppm \
-            --width 640 --height 360 --min-stddev 5.0 --json
+            --width 640 --height 360 --min-stddev 5.0 \
+            --min-mean-luma 8.0 --max-mean-luma 240.0 --max-clipped-pct 25.0 --json
           python3 scripts/visual_diff.py \
             --check-frame build/visual-ci/run_b.ppm \
-            --width 640 --height 360 --min-stddev 5.0 --json
+            --width 640 --height 360 --min-stddev 5.0 \
+            --min-mean-luma 8.0 --max-mean-luma 240.0 --max-clipped-pct 25.0 --json
+          python3 scripts/visual_diff.py \
+            --check-frame build/visual-ci/cam_alt.ppm \
+            --width 640 --height 360 --min-stddev 5.0 \
+            --min-mean-luma 8.0 --max-mean-luma 240.0 --max-clipped-pct 25.0 --json
           python3 scripts/visual_diff.py \
             --compare build/visual-ci/run_a.ppm build/visual-ci/run_b.ppm \
             --min-psnr 35.0 --min-ssim 0.98 --max-mae 5.0 \
             --diff-out build/visual-ci/diff.ppm --json
+          python3 scripts/visual_diff.py \
+            --compare build/visual-ci/run_a.ppm build/visual-ci/cam_alt.ppm \
+            --min-diff-mae 2.0 --json
 
       - name: Export PNG previews for artifact inspection
         if: always()
         run: |
-          for name in run_a run_b diff; do
+          for name in run_a run_b cam_alt diff; do
             if [ -f "build/visual-ci/${name}.ppm" ]; then
               python3 scripts/visual_diff.py \
                 --to-png "build/visual-ci/${name}.ppm" "build/visual-ci/${name}.png"

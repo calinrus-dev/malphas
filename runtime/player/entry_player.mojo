@@ -23,7 +23,7 @@ from scene.scene_prefabs import scene_populate_default_scene
 from scene.scene_runtime import scene_world_init
 from scene.scene_state import scene_set_sim_running, scene_sim_running, scene_state_get, scene_state_set
 from audio import (
-    MalphasAudioWorld, audio_reset_playback, audio_tick_host,
+    MalphasAudioWorld, ROOM_SANCTUM_CHAMBER, audio_mount_default_acoustics, audio_reset_playback, audio_tick_host,
     audio_world_destroy, audio_world_init, verify_audio_layouts,
 )
 from physics import PhysicsWorld, physics_world_destroy, verify_physics_layouts
@@ -77,6 +77,7 @@ struct PlayerWorldState(Copyable, Movable):
     var contact_scratch_ptr: UInt64
     var contact_scratch_cap: UInt64
     var last_collision_triggers: UInt32
+    var acoustics_mounted: UInt8
 
 
 def _make_player_input_map() -> InputActionMap:
@@ -129,6 +130,9 @@ def _try_boot_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrack
     fp[].sirius_guiding_enabled = 1 if (sirius_flags & MSCENE_SIRIUS_GUIDING) != 0 else 0
     if wp.audio.arena_base == 0:
         _ = audio_world_init(wp.audio, h[].alloc_pages_fn, h[].free_pages_fn)
+    if wp.acoustics_mounted == 0 and wp.audio.arena_base != 0 and fp[].io_table_ptr != 0:
+        _ = audio_mount_default_acoustics(wp.audio, fp[].io_table_ptr, h[].alloc_pages_fn, h[].free_pages_fn, ROOM_SANCTUM_CHAMBER)
+        wp.acoustics_mounted = 1
     if wp.contact_scratch_ptr == 0:
         var smem = h[].alloc_pages_fn(PLAYER_CONTACT_SCRATCH_BYTES, 64)
         if smem:
@@ -199,7 +203,7 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     world_ptr[] = PlayerWorldState(
         ecs^, _make_player_input_map(), make_gameplay_input_map(),
         PhysicsWorld.empty(), MalphasAudioWorld(), 0, SkinRuntime.empty(),
-        0, MsceneCamera(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 45.0), 0, 0, 0, 0, 0, 0,
+        0, MsceneCamera(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 45.0), 0, 0, 0, 0, 0, 0, 0,
     )
     h[].frame_state[].world_state_ptr = UInt64(Int(world_ptr))
     h[].frame_state[].sirius_guiding_enabled = 1

@@ -143,6 +143,17 @@ float sample_sdf_clipmap(float3 p, out uint out_cas) {
     return sdf_decode_snorm8(words[widx], uint(ic.x) & 3u) * (vsize * hdr[0].range_voxels);
 }
 
+float3 sample_sdf_normal(float3 p, float h) {
+    uint c0, c1, c2, c3;
+    float d0 = sample_sdf_clipmap(p + float3( h, -h, -h), c0);
+    float d1 = sample_sdf_clipmap(p + float3(-h, -h,  h), c1);
+    float d2 = sample_sdf_clipmap(p + float3(-h,  h, -h), c2);
+    float d3 = sample_sdf_clipmap(p + float3( h,  h,  h), c3);
+    float3 g = float3(d0 - d1 - d2 + d3, -d0 - d1 + d2 + d3, -d0 + d1 - d2 + d3);
+    float l2 = dot(g, g);
+    return (l2 > 1e-12f) ? (g * rsqrt(l2)) : float3(0.0f, 1.0f, 0.0f);
+}
+
 bool trace_visibility_ray(float3 ro, float3 rd, float t_max_ray) {
 #ifdef USE_HW_RAY_QUERY
     RayDesc ray;
@@ -156,18 +167,40 @@ bool trace_visibility_ray(float3 ro, float3 rd, float t_max_ray) {
     return (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT);
 #else
     if (rpc.bda_sdf_clipmap != 0ULL) {
-        float t = 0.05f;
-        for (uint st = 0u; st < 20u; ++st) {
+        SdfClipmapHeader64* hdr = (SdfClipmapHeader64*)rpc.bda_sdf_clipmap;
+        if (hdr[0].flags == 0u) return true;
+        float v0 = max(hdr[0].base_voxel_size, 0.05f);
+        float t = max(v0 * 1.15f, 0.14f);
+        float t_end = t_max_ray - max(v0 * 1.25f, 0.14f);
+        if (t >= t_end) return true;
+        for (uint st = 0u; st < 48u; ++st) {
             uint cas;
             float d = sample_sdf_clipmap(ro + rd * t, cas);
-            if (cas >= 3u) break;
-            float eps = 0.025f * float(1u << cas);
+            if (cas >= 3u) return true;
+            float eps = 0.015f * float(1u << cas);
             if (d <= eps) return false;
-            t += max(d, eps);
-            if (t >= t_max_ray) break;
+            t += max(d * 0.90f, eps * 0.75f);
+            if (t >= t_end) return true;
         }
+        return false;
     }
     return true;
+#endif
+}
+
+bool trace_visibility_ray_opaque(float3 ro, float3 rd, float t_max_ray) {
+#ifdef USE_HW_RAY_QUERY
+    RayDesc ray;
+    ray.Origin    = ro;
+    ray.Direction = rd;
+    ray.TMin      = 0.015f;
+    ray.TMax      = t_max_ray;
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> q;
+    q.TraceRayInline(g_tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE, 0x01u, ray);
+    q.Proceed();
+    return (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT);
+#else
+    return trace_visibility_ray(ro, rd, t_max_ray);
 #endif
 }
 
@@ -210,7 +243,9 @@ float3 eval_light_tile_emissive_di(
         if (cos_s <= 0.005f) continue;
 
         float3 ne = sirius_unpack_oct_u16x2(ls.normal_oct);
-        float cos_e = max(abs(dot(ne, -L)), 0.05f);
+        float raw_cos_e = dot(ne, -L);
+        float cos_e = ((ls.flags & 2u) != 0u) ? abs(raw_cos_e) : raw_cos_e;
+        if (cos_e <= 0.005f) continue;
         float safe_d2 = max(d2, 0.04f);
         float G = (cos_s * cos_e) / safe_d2;
 
@@ -241,7 +276,7 @@ float3 eval_light_tile_emissive_di(
 
 bool trace_secondary_bounce(
     float3 ro, float3 rd, float3 primary_N, float3 sun, float sun_scale, bool outdoor, uint sky_mode,
-    float inv_em_total_power,
+    float inv_em_total_power, uint64_t tiles_bda, uint tile_count, uint wg_tile_seed, inout uint rng,
     out float3 out_rad, out float out_dist, out float3 out_hit_n
 ) {
     out_rad = float3(0.0f, 0.0f, 0.0f);
@@ -310,15 +345,28 @@ bool trace_secondary_bounce(
         float sun_vis = (nds > 0.02f) ? (trace_visibility_ray(hp + hn * 0.03f, sun, 96.0f) ? 1.0f : 0.0f) : 0.0f;
         float3 direct_irrad = SUN_RADIANCE * sun_scale * (nds * sun_vis * (1.0f / PI));
 
-        // Infinite multi-bounce via Sirius World Cache lookup at secondary hit
+        // Infinite multi-bounce via Sirius World Cache lookup at secondary hit (+ off-screen NEE on miss)
         float3 cache_rad = float3(0.0f, 0.0f, 0.0f);
+        bool got_cache = false;
         if (rpc.bda_light_guides != 0ULL && rpc.bda_sirius_globals != nullptr) {
             float bcell = max(rpc.bda_sirius_globals[0].base_cell_size, 0.1f);
-            uint cas = select_sirius_cascade_vis(hp, rpc.bda_sirius_globals[0].origin, bcell, max(rpc.bda_sirius_globals[0].cascade_count, 1u));
+            uint ccnt = max(rpc.bda_sirius_globals[0].cascade_count, 1u);
+            uint cas = select_sirius_cascade_vis(hp, rpc.bda_sirius_globals[0].origin, bcell, ccnt);
             uint64_t hkey = make_spatial_guide_key_vis(hp, hn, bcell * float(1u << cas), cas);
             LightGuideCellVis hcell;
-            if (probe_bucket_pair_vis((LightGuideBucketVis*)rpc.bda_light_guides, rpc.bucket_mask, hkey, hcell)) {
+            got_cache = probe_bucket_pair_vis((LightGuideBucketVis*)rpc.bda_light_guides, rpc.bucket_mask, hkey, hcell)
+                        && ((hcell.count_and_age & 0xFFFFu) >= 1u);
+            if (got_cache) {
                 cache_rad = unpack_rgb9e5_vis(hcell.radiance_rgb9e5);
+            }
+        }
+        if (!got_cache && tiles_bda != 0ULL && tile_count > 0u && inv_em_total_power > 0.0f) {
+            float3 nee_rad, nee_L;
+            float nee_dist;
+            if (sirius_pick_light_tile_nee4((SiriusLightSample32*)tiles_bda, wg_tile_seed % tile_count, hp, hn, false, rng, nee_rad, nee_L, nee_dist)) {
+                if (trace_visibility_ray_opaque(hp + hn * 0.03f, nee_L, max(nee_dist - 0.03f, 0.02f))) {
+                    cache_rad = sirius_sanitize_hdr(nee_rad, 32.0f);
+                }
             }
         }
         float3 safe_alb = min(hit_s.albedo, float3(0.95f, 0.95f, 0.95f));
@@ -327,31 +375,54 @@ bool trace_secondary_bounce(
     }
 #else
     if (rpc.bda_sdf_clipmap != 0ULL) {
-        float t = 0.06f;
-        for (uint step = 0u; step < 36u; ++step) {
-            float3 p = ro + rd * t;
-            uint cas;
-            float d = sample_sdf_clipmap(p, cas);
-            if (cas >= 3u) break;
-            float eps = 0.025f * float(1u << cas);
-            if (d <= eps) {
-                out_dist = t;
-                float3 hit_irrad = float3(0.0f, 0.0f, 0.0f);
-                if (rpc.bda_light_guides != 0ULL && rpc.bda_sirius_globals != nullptr) {
-                    float bcell = max(rpc.bda_sirius_globals[0].base_cell_size, 0.1f);
-                    uint64_t hkey = make_spatial_guide_key_vis(p, -rd, bcell, 0u);
-                    LightGuideCellVis hcell;
-                    if (probe_bucket_pair_vis((LightGuideBucketVis*)rpc.bda_light_guides, rpc.bucket_mask, hkey, hcell)) {
-                        hit_irrad = unpack_rgb9e5_vis(hcell.radiance_rgb9e5);
+        SdfClipmapHeader64* hdr = (SdfClipmapHeader64*)rpc.bda_sdf_clipmap;
+        if (hdr[0].flags != 0u) {
+            float v0 = max(hdr[0].base_voxel_size, 0.05f);
+            float t = max(v0 * 1.15f, 0.14f);
+            for (uint step = 0u; step < 48u; ++step) {
+                float3 p = ro + rd * t;
+                uint cas;
+                float d = sample_sdf_clipmap(p, cas);
+                if (cas >= 3u) break;
+                float eps = 0.015f * float(1u << cas);
+                if (d <= eps) {
+                    out_dist = t;
+                    float3 hn = sample_sdf_normal(p, max(v0 * 0.5f * float(1u << cas), 0.05f));
+                    if (dot(hn, rd) > 0.0f) hn = -hn;
+                    out_hit_n = hn;
+                    float3 hit_irrad = float3(0.0f, 0.0f, 0.0f);
+                    bool got_cache = false;
+                    if (rpc.bda_light_guides != 0ULL && rpc.bda_sirius_globals != nullptr) {
+                        float bcell = max(rpc.bda_sirius_globals[0].base_cell_size, 0.1f);
+                        uint ccnt = max(rpc.bda_sirius_globals[0].cascade_count, 1u);
+                        uint gcas = select_sirius_cascade_vis(p, rpc.bda_sirius_globals[0].origin, bcell, ccnt);
+                        uint64_t hkey = make_spatial_guide_key_vis(p, hn, bcell * float(1u << gcas), gcas);
+                        LightGuideCellVis hcell;
+                        got_cache = probe_bucket_pair_vis((LightGuideBucketVis*)rpc.bda_light_guides, rpc.bucket_mask, hkey, hcell)
+                                    && ((hcell.count_and_age & 0xFFFFu) >= 1u);
+                        if (got_cache) {
+                            hit_irrad = unpack_rgb9e5_vis(hcell.radiance_rgb9e5);
+                        }
                     }
-                } else {
-                    hit_irrad = float3(0.28f, 0.27f, 0.26f) * (0.25f + 0.55f * saturate(rd.y * 0.5f + 0.5f));
+                    if (!got_cache && tiles_bda != 0ULL && tile_count > 0u && inv_em_total_power > 0.0f) {
+                        float3 nee_rad, nee_L;
+                        float nee_dist;
+                        if (sirius_pick_light_tile_nee4((SiriusLightSample32*)tiles_bda, wg_tile_seed % tile_count, p, hn, false, rng, nee_rad, nee_L, nee_dist)) {
+                            if (trace_visibility_ray(p + hn * 0.04f, nee_L, max(nee_dist - 0.04f, 0.04f))) {
+                                hit_irrad = sirius_sanitize_hdr(nee_rad, 32.0f);
+                            }
+                        }
+                    }
+                    float nds = max(dot(hn, sun), 0.0f);
+                    if (sun_scale > 0.0f && nds > 0.02f && trace_visibility_ray(p + hn * 0.04f, sun, 64.0f)) {
+                        hit_irrad += SUN_RADIANCE * sun_scale * (nds * (1.0f / PI));
+                    }
+                    out_rad = hit_irrad * 0.72f;
+                    return true;
                 }
-                out_rad = hit_irrad;
-                return true;
+                t += max(d * 0.90f, eps * 0.75f);
+                if (t > 32.0f) break;
             }
-            t += max(d, eps);
-            if (t > 32.0f) break;
         }
     }
 #endif
@@ -501,7 +572,11 @@ void cs_sirius_restir(uint3 tid : SV_DispatchThreadID, uint3 wg_id : SV_GroupID)
     float dist = 1e4f;
     float cos_w = max(dot(rd, N), 0.0f);
     if (cos_w > 0.0f) {
-        trace_secondary_bounce(ro, rd, N, sun, lh.sun_intensity, outdoor, lh.sky_mode, inv_em_total_power, rad_raw, dist, hit_n);
+        uint wg_tseed = (wg_id.x * 1973u) ^ (wg_id.y * 9277u) ^ (rpc.frame_index * 26699u);
+        trace_secondary_bounce(
+            ro, rd, N, sun, lh.sun_intensity, outdoor, lh.sky_mode, inv_em_total_power,
+            tiles_bda, tile_count, sirius_pcg_u32(wg_tseed), rng, rad_raw, dist, hit_n
+        );
     }
 
     // Store uniform L * cos(N, rd) for BOTH guided and cosine branches so spatial/temporal Jacobian shifts are exact.

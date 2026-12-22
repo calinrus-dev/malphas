@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #if defined(_WIN32)
   #ifndef WIN32_LEAN_AND_MEAN
@@ -28,6 +29,13 @@ static int32_t malphas_write_file(const char* path, const void* data, uint64_t s
         return MALPHAS_WRITE_CREATE_ONLY;
     const uint32_t exclusive = flags & MALPHAS_WRITE_CREATE_ONLY;
     if (!path || !path[0] || (!data && size_bytes != 0u)) return -1;
+    if (strncmp(path, ".malphas/", 9u) == 0) {
+#if defined(_WIN32)
+        (void)CreateDirectoryA(".malphas", NULL);
+#else
+        (void)mkdir(".malphas", 0755);
+#endif
+    }
     const uint8_t* src = (const uint8_t*)data;
     uint64_t off = 0u;
     int32_t rc = 0;

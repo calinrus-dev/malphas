@@ -68,6 +68,9 @@ from .modal_synth import (
     ModalObjectPreset,
     RoomEarlyReflections,
     apply_fem_preset_to_modal_synth,
+    audio_apply_fdtd_room_bytes,
     audio_apply_fdtd_room_reflections,
     audio_apply_fem_modal_bank,
+    audio_apply_fem_modal_bytes,
+    audio_mount_default_acoustics,
 )

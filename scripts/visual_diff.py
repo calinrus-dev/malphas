@@ -41,17 +41,21 @@ class FrameStats:
     min_val: int
     max_val: int
     distinct_colors: int
+    mean_luma: float = 0.0
+    clipped_white_pct: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "width": self.width,
             "height": self.height,
             "mean_rgb": [round(v, 4) for v in self.mean_rgb],
+            "mean_luma": round(self.mean_luma, 4),
             "stddev_rgb": [round(v, 4) for v in self.stddev_rgb],
             "stddev": round(self.stddev, 4),
             "min_val": self.min_val,
             "max_val": self.max_val,
             "distinct_colors": self.distinct_colors,
+            "clipped_white_pct": round(self.clipped_white_pct, 4),
         }
 
 
@@ -211,6 +215,9 @@ def analyze_frame(image: PpmImage) -> FrameStats:
 
     rms_stddev = math.sqrt((variances[0] + variances[1] + variances[2]) / 3.0)
     distinct = len(set(zip(ch_r, ch_g, ch_b)))
+    mean_luma = 0.2126 * means[0] + 0.7152 * means[1] + 0.0722 * means[2]
+    clipped = sum(1 for r, g, b in zip(ch_r, ch_g, ch_b) if r >= 254 and g >= 254 and b >= 254)
+    clipped_pct = (100.0 * clipped) / pixel_count
     return FrameStats(
         width=image.width,
         height=image.height,
@@ -220,6 +227,8 @@ def analyze_frame(image: PpmImage) -> FrameStats:
         min_val=min(data),
         max_val=max(data),
         distinct_colors=distinct,
+        mean_luma=mean_luma,
+        clipped_white_pct=clipped_pct,
     )
 
 
@@ -382,6 +391,18 @@ def run_check_frame(args: argparse.Namespace) -> int:
         errors.append(
             f"too few distinct colors: {stats.distinct_colors} < min_distinct={args.min_distinct}"
         )
+    if args.min_mean_luma is not None and stats.mean_luma < args.min_mean_luma:
+        errors.append(
+            f"frame too dark: mean_luma={stats.mean_luma:.4f} < min_mean_luma={args.min_mean_luma:.4f}"
+        )
+    if args.max_mean_luma is not None and stats.mean_luma > args.max_mean_luma:
+        errors.append(
+            f"frame overexposed: mean_luma={stats.mean_luma:.4f} > max_mean_luma={args.max_mean_luma:.4f}"
+        )
+    if args.max_clipped_pct is not None and stats.clipped_white_pct > args.max_clipped_pct:
+        errors.append(
+            f"excessive white clipping: clipped_white_pct={stats.clipped_white_pct:.3f}% > max_clipped_pct={args.max_clipped_pct:.3f}%"
+        )
 
     passed = len(errors) == 0
     payload = {
@@ -446,6 +467,8 @@ def run_compare(args: argparse.Namespace) -> int:
         errors.append(f"SSIM {metrics.ssim:.5f} < min_ssim {args.min_ssim:.5f}")
     if args.max_mae is not None and metrics.mae > args.max_mae:
         errors.append(f"MAE {metrics.mae:.4f} > max_mae {args.max_mae:.4f}")
+    if args.min_diff_mae is not None and metrics.mae < args.min_diff_mae:
+        errors.append(f"frames unexpectedly identical: MAE {metrics.mae:.4f} < min_diff_mae {args.min_diff_mae:.4f}")
     if args.min_stddev is not None and metrics.actual_stats.stddev < args.min_stddev:
         errors.append(
             f"actual frame stddev {metrics.actual_stats.stddev:.4f} < min_stddev {args.min_stddev:.4f}"
@@ -539,6 +562,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--min-psnr", type=float, default=None, help="Minimum PSNR in dB")
     parser.add_argument("--min-ssim", type=float, default=None, help="Minimum mean 8x8 SSIM [0..1]")
     parser.add_argument("--max-mae", type=float, default=None, help="Maximum MAE [0..255]")
+    parser.add_argument("--min-diff-mae", type=float, default=None, help="Minimum MAE [0..255] proving distinct renders")
+    parser.add_argument("--min-mean-luma", type=float, default=None, help="Minimum Rec.709 mean luma [0..255]")
+    parser.add_argument("--max-mean-luma", type=float, default=None, help="Maximum Rec.709 mean luma [0..255]")
+    parser.add_argument("--max-clipped-pct", type=float, default=None, help="Maximum clipped-white pixel percentage [0..100]")
     parser.add_argument("--diff-out", metavar="HEATMAP_PPM", default=None, help="Write amplified diff heatmap PPM")
     parser.add_argument("--json", action="store_true", help="Emit strict RFC 8259 JSON report")
     return parser

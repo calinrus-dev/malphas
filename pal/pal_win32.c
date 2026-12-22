@@ -10,7 +10,9 @@
 #include "pal_audio.h"
 #include "pal_file.h"
 #include "pal_bench.h"
+#include "pal_asset_reload.h"
 #include "pal_win32_core.h"
+#include "pal_win32_project.h"
 #include "vk_bootstrap.h"
 
 #ifndef WM_MOUSEHWHEEL
@@ -462,6 +464,9 @@ int main(int argc, char** argv) {
     const char* shader_dir = "build/shaders";
     const char* pak_path = NULL;
     const char* screenshot_ppm = NULL;
+    const char* project_root = NULL;
+    const char* systems_stage = NULL;
+    const char* systems_lib = NULL;
     uint32_t req_w = 1440u, req_h = 900u;
     uint32_t max_frames = 0u;
     uint32_t swarm_n = 0u;
@@ -476,6 +481,9 @@ int main(int argc, char** argv) {
         else if (strcmp(argv[i], "--height") == 0 && i + 1 < argc) req_h = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--core") == 0 && i + 1 < argc) core_dll = argv[++i];
         else if (strcmp(argv[i], "--shaders") == 0 && i + 1 < argc) shader_dir = argv[++i];
+        else if (strcmp(argv[i], "--project") == 0 && i + 1 < argc) project_root = argv[++i];
+        else if (strcmp(argv[i], "--systems-stage") == 0 && i + 1 < argc) systems_stage = argv[++i];
+        else if (strcmp(argv[i], "--systems-lib") == 0 && i + 1 < argc) systems_lib = argv[++i];
         else if (strcmp(argv[i], "--pak") == 0 && i + 1 < argc) pak_path = argv[++i];
         else if (strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) screenshot_ppm = argv[++i];
         else if (strcmp(argv[i], "--max-frames") == 0 && i + 1 < argc) max_frames = (uint32_t)strtoul(argv[++i], NULL, 10);
@@ -642,6 +650,17 @@ int main(int argc, char** argv) {
 
     MalphasBenchStats bench_stats;
     malphas_bench_stats_init(&bench_stats, bench.bench_frames);
+    Win32ProjectIo project;
+    Win32ProjectSystems project_sys;
+    memset(&project, 0, sizeof(project));
+    memset(&project_sys, 0, sizeof(project_sys));
+    project.root = project_root;
+    const Win32ProjectOps proj_ops = { win32_op_stat_file, win32_op_stage_and_load, win32_op_resolve_sym, win32_op_unload_module };
+    MalphasAssetReloader asset_reloader;
+    const MalphasAssetReloaderConfig reload_cfg = { shader_dir, NULL, pak_path, project_root, NULL, MALPHAS_WATCH_DEFAULT_DEBOUNCE_MS, 0u };
+    const MalphasAssetReloadCallbacks reload_cbs = { NULL, NULL, NULL, NULL };
+    (void)malphas_reloader_init(&asset_reloader, &reload_cfg, &reload_cbs);
+    malphas_reloader_watch_project_stage(&asset_reloader, systems_stage, systems_lib);
 
     MalphasAiRuntime* ai_rt = (strstr(core_dll, "player") != NULL) ? NULL : pal_ai_create(NULL, NULL);
     MalphasAiBridgeTable ai_bridge;
@@ -711,6 +730,17 @@ int main(int argc, char** argv) {
         frame.input_count          = g_win32.ev_count;
         frame.input_events_ptr     = (uint64_t)(uintptr_t)g_win32.events;
         frame.io_table_ptr         = (uint64_t)(uintptr_t)&io_table;
+        const uint32_t reload_ev = malphas_reloader_poll(&asset_reloader);
+        if (project.root && (systems_stage || systems_lib)) {
+            if (systems_lib && (!project_sys.handle || (reload_ev & MALPHAS_RELOAD_SYSTEM) != 0u)) {
+                (void)win32_project_try_reload_library(&project, &project_sys, systems_lib, &host, &proj_ops, NULL);
+            } else if (systems_stage && ((reload_ev & MALPHAS_RELOAD_SYSTEM) != 0u || frame.frame_index % 12u == 0u)) {
+                (void)win32_project_refresh_stage(&project, &project_sys, systems_stage, &host, &proj_ops, NULL);
+            }
+            project.base = io_table;
+            frame.io_table_ptr = (uint64_t)(uintptr_t)&project;
+            frame.frame_flags |= MALPHAS_FRAME_FLAG_PROJECT;
+        }
         frame.ai_bridge_ptr        = ai_rt ? (uint64_t)(uintptr_t)&ai_bridge : 0ULL;
         prev                       = now;
 
@@ -746,6 +776,8 @@ int main(int argc, char** argv) {
         malphas_bench_stats_print(&bench_stats, &bench, last_w, last_h);
     }
     malphas_bench_stats_destroy(&bench_stats);
+    malphas_reloader_destroy(&asset_reloader);
+    win32_project_unload(&project, &project_sys, &proj_ops, NULL);
     if (ai_rt) pal_ai_destroy(ai_rt);
 
 shutdown_core:

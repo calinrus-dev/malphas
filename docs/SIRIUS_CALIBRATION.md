@@ -37,30 +37,31 @@ A permanent local reference battery lives under `bench/.cache/golden_master/` (g
 2. **World-cache emitter NEE placement ([`shaders/sirius_guide.slang`](../shaders/sirius_guide.slang)):** Moved `sirius_guide_emissive_nee` from hit-point `h_p` (16 shadow rays/cell) to probe center `p_v` on `bin_idx == 0` (1 shadow ray/cell, `16×` fewer cache shadow rays) with exact complement MIS and no double counting. On `01_cornell_classic`, FLIP dropped from `0.455` to `0.240` (`−47%`), PSNR rose from `16.55` to `21.82 dB` (`+5.27 dB`), and interior energy ratio rose from `0.540` to `0.799`.
 3. **Indirect resolve energy & RTAO decoupling ([`shaders/visibility_resolve.slang`](../shaders/visibility_resolve.slang)):** Removed screen-space RTAO double-occlusion on raytraced ReSTIR GI, suppressed synthetic studio reflection fallback when Sirius GI is active without an HDRI, and routed rough specular / metallic lobes cleanly without double-applying `ms_comp` over hemispherical `gi_irrad`.
 4. **ReSTIR reservoir weight clamp ([`shaders/sirius_restir.slang`](../shaders/sirius_restir.slang), [`shaders/sirius_reuse.slang`](../shaders/sirius_reuse.slang)):** [`bench/autotune_sirius.py`](../bench/autotune_sirius.py) swept 8 hyperparameter candidates across 6 diverse scenes (`01`, `02`, `03`, `05`, `07`, `12`, 96 frames). Raising the reservoir `weight_W` clamp from `32.0 / 16.0` to `64.0` was the best candidate (`mean FLIP 0.31987 -> 0.31738`, `|E-1| 0.2808 -> 0.2766`, `GPU 1.226 -> 1.228 ms`, `SPIR-V 229,968 -> 229,952 B`).
-5. **GPU LUT bank wiring ([`pal/vk_lut_bank.h`](../pal/vk_lut_bank.h), [`pal/vk_post.c`](../pal/vk_post.c), [`shaders/lut_bank.slang`](../shaders/lut_bank.slang)):** Packs the validated `assets/luts/` tables into one ReBAR-preferred BDA buffer exposed via a 64-byte `LutBankHeaderGPU` appended to `FrameExt320GPU` (`0` C ABI or descriptor-set changes, aligned 32-bit BDA loads with no `VK_KHR_8bit_storage` requirement). [`shaders/sirius_restir.slang`](../shaders/sirius_restir.slang) and [`shaders/sirius_reuse.slang`](../shaders/sirius_reuse.slang) now draw toroidal STBN `128×128×64` samples (improving 12-scene `f128` FLIP from `0.2989` to `0.2978`, PSNR `19.63 -> 19.67 dB`, `Sirius=0.47 ms`), and [`shaders/volumetrics.slang`](../shaders/volumetrics.slang) uses STBN ray-march jitter plus `128³` divergence-free Curl-Worley volumetric density modulation.
+5. **GPU LUT bank wiring ([`pal/vk_lut_bank.h`](../pal/vk_lut_bank.h), [`pal/vk_post.c`](../pal/vk_post.c), [`shaders/lut_bank.slang`](../shaders/lut_bank.slang)):** Packs the validated `assets/luts/` tables into one ReBAR-preferred BDA buffer exposed via a 64-byte `LutBankHeaderGPU` appended to `FrameExt320GPU` (`0` C ABI or descriptor-set changes, aligned 32-bit BDA loads with no `VK_KHR_8bit_storage` requirement). [`shaders/sirius_restir.slang`](../shaders/sirius_restir.slang) and [`shaders/sirius_reuse.slang`](../shaders/sirius_reuse.slang) now draw toroidal STBN `128×128×64` samples, and [`shaders/volumetrics.slang`](../shaders/volumetrics.slang) uses STBN ray-march jitter plus `128³` divergence-free Curl-Worley volumetric density modulation.
+6. **Off-screen bounce-2 emissive NEE, single-sided emitter flags & Tier-0 SDF parity ([`shaders/sirius_light_tiles.slang`](../shaders/sirius_light_tiles.slang), [`shaders/sirius_common.slang`](../shaders/sirius_common.slang), [`shaders/sirius_guide.slang`](../shaders/sirius_guide.slang), [`shaders/sirius_restir.slang`](../shaders/sirius_restir.slang)):** Packed `MAT_FLAG_DOUBLE_SIDED` into `SiriusLightSample32::flags` bit 1 so single-sided area emitters no longer illuminate behind their backface; added unbiased Light-Tile NEE on World Cache misses at secondary hits (opaque shadow ray) so off-screen slit/baffle surfaces no longer drop 2nd/3rd-bounce transport; fixed Tier-0 SDF clipmap self-occlusion (`t >= max(1.15 * v0, 0.14)`), step-exhaustion leak (`return false`), 4-tap tetrahedron SDF normals, and multi-cascade cache lookup.
 
-### 12-Scene Golden Master Baseline (RTX 3070 Ti, 128 frames, `960×540`, STBN active)
+### 12-Scene Golden Master Baseline (RTX 3070 Ti, `960×540`, STBN + Off-Screen NEE Active)
 
-Measured with [`bench/run_golden_master.py`](../bench/run_golden_master.py) (`--frames 128`; early convergence aggregates: `f4 FLIP=0.3411 / 18.29 dB`, `f16 FLIP=0.3297 / 18.75 dB`):
+Measured with [`bench/run_golden_master.py`](../bench/run_golden_master.py) (`--frames 128` Tier-1 RT; `--frames 64 --disable-rt` Tier-0 SDF):
 
-| Scene | Ref spp | FLIP | FLIP p95 | ROI PSNR (dB) | ROI Energy | GPU (ms) | Sirius (ms) |
+| Scene | Ref spp | Tier-1 PSNR (dB) | Tier-1 Energy | Tier-1 GPU (ms) | Tier-0 SDF PSNR (dB) | Tier-0 Energy | Tier-0 GPU (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `01_cornell_classic` | 4096 | 0.2410 | 0.4797 | 21.90 | 0.798 | 1.49 | 0.39 |
-| `02_cornell_glossy_boxes` | 4096 | 0.2801 | 0.6858 | 20.35 | 0.851 | 1.42 | 0.37 |
-| `03_slit_aperture_indirect` | 8192 | 0.4978 | 0.7105 | 15.79 | 0.591 | 1.19 | 0.45 |
-| `04_rough_metallic_gallery` | 4096 | 0.3780 | 0.7501 | 14.78 | 0.659 | 1.63 | 0.42 |
-| `05_small_area_contact` | 8192 | 0.2462 | 0.6252 | 20.62 | 0.627 | 1.22 | 0.72 |
-| `06_color_bleed_corridor` | 4096 | 0.0692 | 0.1597 | 29.07 | 0.778 | 1.29 | 0.45 |
-| `07_thin_wall_leak_test` | 4096 | 0.3701 | 0.7395 | 16.49 | 0.654 | 1.35 | 0.46 |
-| `08_emissive_grid_16` | 4096 | 0.2521 | 0.5456 | 21.21 | 0.864 | 1.41 | 0.49 |
-| `09_grazing_floor_reflections` | 4096 | 0.3016 | 0.4868 | 20.37 | 0.843 | 1.64 | 0.47 |
-| `10_double_sided_baffles` | 4096 | 0.4183 | 0.6603 | 16.50 | 0.595 | 1.27 | 0.49 |
-| `11_white_furnace_room` | 4096 | 0.2722 | 0.5031 | 19.85 | 0.746 | 1.22 | 0.46 |
-| `12_high_contrast_alcove` | 8192 | 0.2470 | 0.5705 | 19.15 | 0.845 | 1.57 | 0.44 |
-| **Aggregate (12 scenes)** | — | **0.2978** | — | **19.67** | **0.738** | **1.39** | **0.47** |
+| `01_cornell_classic` | 4096 | 22.79 | 0.830 | 1.63 | 20.54 | 0.814 | 1.43 |
+| `02_cornell_glossy_boxes` | 4096 | 20.99 | 0.877 | 1.23 | 20.15 | 0.817 | 1.62 |
+| `03_slit_aperture_indirect` | 8192 | 21.21 | 0.842 | 1.32 | 17.62 | 1.648 | 1.76 |
+| `04_rough_metallic_gallery` | 4096 | 16.51 | 0.743 | 3.73 | 19.83 | 0.878 | 1.87 |
+| `05_small_area_contact` | 8192 | 21.05 | 0.649 | 2.23 | 21.09 | 1.593 | 1.98 |
+| `06_color_bleed_corridor` | 4096 | 28.03 | 0.630 | 2.78 | 17.26 | 9.495 | 1.29 |
+| `07_thin_wall_leak_test` | 4096 | 20.87 | 0.798 | 4.09 | 13.07 | 0.979 | 1.61 |
+| `08_emissive_grid_16` | 4096 | 22.08 | 0.885 | 1.37 | 22.44 | 1.005 | 2.27 |
+| `09_grazing_floor_reflections` | 4096 | 21.84 | 0.876 | 1.43 | 21.66 | 0.858 | 1.54 |
+| `10_double_sided_baffles` | 4096 | 19.05 | 0.700 | 1.32 | 19.83 | 0.908 | 1.72 |
+| `11_white_furnace_room` | 4096 | 21.00 | 0.777 | 1.57 | 16.17 | 0.631 | 1.90 |
+| `12_high_contrast_alcove` | 8192 | 22.54 | 0.921 | 1.34 | 21.73 | 1.132 | 1.89 |
+| **Aggregate (12 scenes)** | — | **21.50** | **0.794** | **2.00** | **19.28** | **1.730** | **1.74** |
 
+- **Improvement vs prior STBN baseline:** Tier-1 RT aggregate ROI PSNR rose from `19.67 dB` to **`21.50 dB`** (`+1.83 dB`, energy `0.738 -> 0.794`), with `+5.42 dB` on `03_slit_aperture_indirect` (`15.79 -> 21.21 dB`, `ROI_E 0.591 -> 0.842`), `+4.38 dB` on `07_thin_wall_leak_test`, `+3.39 dB` on `12_high_contrast_alcove`, and `+2.55 dB` on `10_double_sided_baffles` (`16.50 -> 19.05 dB`, `ROI_E 0.595 -> 0.700`). Tier-0 SDF rose from `12.13 dB` (5-scene subset) to **`19.28 dB`** across all 12 scenes (within `2.22 dB` of Tier-1 HW RT; thin sub-voxel walls like `06_color_bleed_corridor` remain a documented `0.125 m` SDF clipmap limit).
 - **Temporal disocclusion pan (`temporal_pan_seq`, 5 keyframes `00, 03, 06, 09, 11`, `640×360`, 64f vs 2048-spp Mitsuba 3):** mean FLIP `0.4251` (`0.3970–0.4432`, stable across camera motion).
-- **Known remaining gaps:** narrow-slit multi-bounce transport (`03_slit_aperture_indirect`, `ROI_E=0.592`) and double-sided baffle multi-bounce (`10_double_sided_baffles`, `ROI_E=0.594`) still lose energy after the second bounce because ReSTIR GI is single-bounce plus world-cache lookup.
 
 ## Headless NVIDIA L4 (24 GB Ada) Reference Benchmarks
 
@@ -83,5 +84,5 @@ Measured on Colab NVIDIA L4 (`24 GB`, driver `580.82.07`, Vulkan `1.4.312` + `VK
 ## Next Integration Steps
 
 1. Wire `ltc_ggx_64.bin` (already uploaded via `LutBankHeaderGPU::bda_ltc_ggx`) into area-light specular evaluation in `shaders/visibility_resolve.slang` once rectangular/polygonal emitters are exposed as analytic area lights.
-2. Add an offline/runtime asset-mount hook in `runtime/player` and `runtime/workbench` to load `assets/acoustics/phoenix_fem_modal_72.bin` and `phoenix_early_reflections.bin` at startup and call `audio_apply_fem_modal_bank` / `audio_apply_fdtd_room_reflections` per scene.
-3. Close multi-bounce energy loss on `03_slit_aperture_indirect` and `10_double_sided_baffles`, and calibrate Tier-0 SDF parity against the same 12-scene Golden Master suite.
+2. Startup mounting of `assets/acoustics/phoenix_fem_modal_72.bin` and `phoenix_early_reflections.bin` is now live in `runtime/player/entry_player.mojo` and `runtime/workbench/app.mojo` via `audio_mount_default_acoustics` (`modules/audio/modal_synth.mojo`).
+3. Evaluate finer thin-occluder SDF proxies / `VK_KHR_opacity_micromap` for sub-voxel walls (`06_color_bleed_corridor` Tier-0 SDF).

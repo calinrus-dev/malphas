@@ -165,6 +165,7 @@ def compile_and_run_c_gates() -> bool:
                 f"/I{stolas_pal}",
                 f"/I{phoenix_pal}",
                 str(ROOT / "pal" / "pal_win32.c"),
+                str(ROOT / "pal" / "pal_watcher.c"),
                 str(ROOT / "pal" / "pal_bench.c"),
                 str(ROOT / "pal" / "pal_ai.c"),
                 str(ROOT / "pal" / "pal_ai_tools.c"),
@@ -304,6 +305,7 @@ def compile_and_run_c_gates() -> bool:
             f'cl /nologo /std:c11 /experimental:c11atomics /W4 /WX /O2 /D_CRT_SECURE_NO_WARNINGS '
             f'/I"{ROOT / "pal"}" /I"{stolas_pal}" /I"{phoenix_pal}" '
             f'"{ROOT / "pal" / "pal_win32.c"}" '
+            f'"{ROOT / "pal" / "pal_watcher.c"}" '
             f'"{ROOT / "pal" / "pal_bench.c"}" '
             f'"{ROOT / "pal" / "pal_ai.c"}" '
             f'"{ROOT / "pal" / "pal_ai_tools.c"}" '

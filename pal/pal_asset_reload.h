@@ -76,10 +76,13 @@ typedef struct MalphasAssetReloader {
     int32_t                     asset_watch_id;
     int32_t                     system_watch_id;
     int32_t                     project_watch_id;
+    int32_t                     stage_watch_id;
+    int32_t                     systems_lib_watch_id;
     uint32_t                    verbose_log;
     char                        shader_dir[MALPHAS_RELOADER_PATH_MAX];
     char                        pak_path[MALPHAS_RELOADER_PATH_MAX];
     char                        pak_basename[MALPHAS_WATCH_NAME_MAX];
+    char                        systems_lib_basename[MALPHAS_WATCH_NAME_MAX];
     char                        last_action[160];
 } MalphasAssetReloader;
 
@@ -207,6 +210,8 @@ static inline int32_t malphas_reloader_init(
     r->asset_watch_id   = -1;
     r->system_watch_id  = -1;
     r->project_watch_id = -1;
+    r->stage_watch_id   = -1;
+    r->systems_lib_watch_id = -1;
     if (cbs) r->callbacks = *cbs;
 
     r->watcher = malphas_watcher_create();
@@ -253,6 +258,23 @@ static inline int32_t malphas_reloader_init(
     return 0;
 }
 
+static inline void malphas_reloader_watch_project_stage(
+    MalphasAssetReloader* r, const char* stage_dir, const char* systems_lib_path
+) {
+    if (!r || !r->watcher) return;
+    if (stage_dir && stage_dir[0]) {
+        r->stage_watch_id = malphas_watcher_add_dir_kind(r->watcher, stage_dir, MALPHAS_WATCH_KIND_SYSTEM);
+    }
+    if (systems_lib_path && systems_lib_path[0]) {
+        char lib_dir[MALPHAS_RELOADER_PATH_MAX];
+        malphas_reloader_split_parent(
+            systems_lib_path, lib_dir, sizeof(lib_dir),
+            r->systems_lib_basename, sizeof(r->systems_lib_basename)
+        );
+        r->systems_lib_watch_id = malphas_watcher_add_dir_kind(r->watcher, lib_dir, MALPHAS_WATCH_KIND_SYSTEM);
+    }
+}
+
 static inline void malphas_reloader_destroy(MalphasAssetReloader* r) {
     if (!r) return;
     if (r->watcher) malphas_watcher_destroy(r->watcher);
@@ -261,6 +283,8 @@ static inline void malphas_reloader_destroy(MalphasAssetReloader* r) {
     r->asset_watch_id   = -1;
     r->system_watch_id  = -1;
     r->project_watch_id = -1;
+    r->stage_watch_id   = -1;
+    r->systems_lib_watch_id = -1;
 }
 
 static inline int32_t malphas_reloader_wake_fd(const MalphasAssetReloader* r) {
@@ -347,7 +371,10 @@ static inline uint32_t malphas_reloader_poll_at(MalphasAssetReloader* r, uint64_
                 actions |= MALPHAS_RELOAD_ASSET;
                 snprintf(r->last_action, sizeof(r->last_action), "asset:%s", ev->name);
             }
-        } else if (ev->kind == MALPHAS_WATCH_KIND_SYSTEM) {
+        } else if (ev->kind == MALPHAS_WATCH_KIND_SYSTEM ||
+                   (r->stage_watch_id >= 0 && (int32_t)ev->watch_id == r->stage_watch_id) ||
+                   (r->systems_lib_watch_id >= 0 && (int32_t)ev->watch_id == r->systems_lib_watch_id &&
+                    (!r->systems_lib_basename[0] || strcmp(r->systems_lib_basename, ev->name) == 0))) {
             r->stats.system_events += 1u;
             r->stats.system_notices += 1u;
             actions |= MALPHAS_RELOAD_SYSTEM;

@@ -403,12 +403,12 @@ groupshared uint4  gs_probe_meta[4];      // x = key_lo, y = key_hi, z = entity_
 groupshared float4 gs_bin_irrad_e[64];    // xyz = l_dir * cos_w, w = bin_e
 
 #ifdef USE_HW_RAY_QUERY
-float3 sirius_guide_emissive_nee(
-    SiriusLightSample32* tiles, uint tile_idx, float3 P, float3 N, inout uint rng
+static float3 sirius_guide_emissive_nee_opt(
+    SiriusLightSample32* tiles, uint tile_idx, float3 P, float3 N, bool apply_mis, inout uint rng
 ) {
     float3 rad_w, win_L;
     float win_dist;
-    if (!sirius_pick_light_tile_nee4(tiles, tile_idx, P, N, true, rng, rad_w, win_L, win_dist)) {
+    if (!sirius_pick_light_tile_nee4(tiles, tile_idx, P, N, apply_mis, rng, rad_w, win_L, win_dist)) {
         return float3(0.0f, 0.0f, 0.0f);
     }
     RayDesc ray;
@@ -420,6 +420,12 @@ float3 sirius_guide_emissive_nee(
     q.TraceRayInline(g_tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE, 0x01u, ray);
     q.Proceed();
     return (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? float3(0.0f, 0.0f, 0.0f) : sirius_sanitize_hdr(rad_w, 32.0f);
+}
+
+float3 sirius_guide_emissive_nee(
+    SiriusLightSample32* tiles, uint tile_idx, float3 P, float3 N, inout uint rng
+) {
+    return sirius_guide_emissive_nee_opt(tiles, tile_idx, P, N, true, rng);
 }
 #endif
 
@@ -610,6 +616,14 @@ void cs_sirius_update(uint3 wg_id : SV_GroupID, uint ltid : SV_GroupIndex) {
                     if (probe_bucket_pair_vis(table, bucket_mask, hkey, hcell) && ((hcell.count_and_age & 0xFFFFu) >= 1u)) {
                         l_dir += safe_alb * unpack_rgb9e5_vis(hcell.radiance_rgb9e5);
                     }
+#ifdef USE_HW_RAY_QUERY
+                    else if (tiles_bda != 0ULL && ext_bda != 0ULL && ((FrameExt320*)ext_bda)[0].emissive_tri_count > 0u) {
+                        uint h_rng = seed_h ^ (bin_idx * 2654435761u + 97u);
+                        l_dir += safe_alb * sirius_guide_emissive_nee_opt(
+                            (SiriusLightSample32*)tiles_bda, wg_id.x + cell_slot + bin_idx, h_p, resolved_n, false, h_rng
+                        );
+                    }
+#endif
                 }
             } else {
                 l_dir = sirius_eval_miss_radiance(

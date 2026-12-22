@@ -251,6 +251,36 @@ class VisualDiffUnitTests(unittest.TestCase):
             write_png(p_png_api, actual)
             self.assertEqual(p_png_api.read_bytes(), raw_png)
 
+    def test_luma_clipping_and_min_diff_gates(self) -> None:
+        grad = _make_gradient_image(32, 24)
+        bright = _make_solid_image((255, 255, 255), 32, 24)
+        with tempfile.TemporaryDirectory() as tmp:
+            p_grad = Path(tmp) / "grad.ppm"
+            p_bright = Path(tmp) / "bright.ppm"
+            write_ppm(p_grad, grad)
+            write_ppm(p_bright, bright)
+
+            ok = _run_cli(
+                "--check-frame", str(p_grad), "--min-stddev", "5.0",
+                "--min-mean-luma", "20.0", "--max-mean-luma", "220.0", "--max-clipped-pct", "5.0", "--json",
+            )
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+
+            bad = _run_cli(
+                "--check-frame", str(p_bright), "--min-stddev", "0.0", "--min-distinct", "1",
+                "--max-mean-luma", "220.0", "--max-clipped-pct", "10.0", "--json",
+            )
+            self.assertNotEqual(bad.returncode, 0)
+            rep = json.loads(bad.stdout)
+            joined = " | ".join(rep["errors"])
+            self.assertIn("overexposed", joined)
+            self.assertIn("white clipping", joined)
+
+            same_fail = _run_cli("--compare", str(p_grad), str(p_grad), "--min-diff-mae", "2.0", "--json")
+            self.assertNotEqual(same_fail.returncode, 0)
+            diff_ok = _run_cli("--compare", str(p_grad), str(p_bright), "--min-diff-mae", "2.0", "--json")
+            self.assertEqual(diff_ok.returncode, 0, diff_ok.stdout + diff_ok.stderr)
+
 
 class LiveHeadlessVulkanTests(unittest.TestCase):
     def _run_headless_consistency(self, extra_env: dict[str, str], label: str) -> None:
