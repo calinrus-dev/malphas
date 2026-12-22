@@ -35,7 +35,7 @@ from ecs.world import (
     ecs_world_init,
 )
 from scene.gpu_slots import scene_attach_gpu_slots, scene_gpu_slot_count
-from scene.scene_state import scene_state_get, scene_state_init, scene_state_set
+from scene.scene_state import scene_state_bind_hooks, scene_state_get, scene_state_init, scene_state_set
 
 
 def scene_world_init(
@@ -54,6 +54,12 @@ def scene_world_init(
     if not scene_attach_gpu_slots(world):
         return -6
     return 0
+
+
+def scene_rebind_world_hooks(mut world: EcsWorld):
+    """Points the scene hooks of a persistent world at this core image. The host unmaps the old one after a reload."""
+    scene_state_bind_hooks(world)
+    _ = scene_attach_gpu_slots(world)
 
 
 def scene_animate_demo_slabs(world: EcsWorld, sim_time: Float32, dt: Float32):

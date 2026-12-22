@@ -7,6 +7,7 @@ from input import verify_input_layouts
 from physics import verify_physics_layouts
 from renderer.planner import verify_rhi_layouts
 from anim_runtime.skin_runtime import skin_runtime_release
+from scene.scene_runtime import scene_rebind_world_hooks
 from sirius.light_guide import verify_sirius_layouts
 from ui.ui import UI_ATLAS_H, UI_ATLAS_W, UIPrimitive, verify_all_ui_layouts
 from vfs.vfs import verify_vfs_layouts
@@ -132,6 +133,10 @@ def malphas_reload(host: Optional[Pointer[HostTable, MutUntrackedOrigin]], prev_
         var state_ptr = Pointer[EditorWorldState, MutUntrackedOrigin](unsafe_from_address=Int(prev_world_ptr))
         if state_ptr[].schema_hash != WORKBENCH_SCHEMA_HASH:
             return -3
+        scene_rebind_world_hooks(state_ptr[].ecs)
+        # Play keeps the authored world aside until Stop.
+        if state_ptr[].pie_authored.entities_ptr != 0:
+            scene_rebind_world_hooks(state_ptr[].pie_authored)
         state_ptr[].reload_count += 1
         state_ptr[].layout_dirty = 1
         state_ptr[].atlas_uploaded = 0
