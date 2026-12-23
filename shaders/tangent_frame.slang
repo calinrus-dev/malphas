@@ -12,7 +12,7 @@ float3 frame_normal(float3x4 m, float3 n, out float hand) {
     hand = dot(c0, n0) < 0.0f ? -1.0f : 1.0f;
     float3 wn = (n0 * n.x + cross(c2, c0) * n.y + cross(c0, c1) * n.z) * hand;
     float l2 = dot(wn, wn);
-    return l2 > 1e-12f ? wn * rsqrt(l2) : float3(0, 1, 0);
+    return l2 > 1e-30f ? wn * rsqrt(l2) : float3(0, 1, 0);
 }
 
 void transform_frame(float3x4 m, float3 normal, float4 tangent,

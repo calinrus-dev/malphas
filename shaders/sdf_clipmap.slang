@@ -79,7 +79,7 @@ float proxy_distance(float3 p, SdfInstanceXform xf, uint mesh_id, uint flags, fl
     float3 tr = float3(xf.world_rel_cam[0][3], xf.world_rel_cam[1][3], xf.world_rel_cam[2][3]);
     float3 n0 = cross(c1, c2), n1 = cross(c2, c0), n2 = cross(c0, c1);
     float det = dot(c0, n0);
-    if (abs(det) >= 1e-8f) {
+    if (det * det > 1e-12f * dot(c0, c0) * dot(c1, c1) * dot(c2, c2)) {
         float inv_det = 1.0f / det;
         float3 dp = p - tr;
         float3 lp = float3(dot(n0, dp), dot(n1, dp), dot(n2, dp)) * inv_det;

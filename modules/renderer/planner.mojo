@@ -635,12 +635,11 @@ def build_camera_from_component(
     var inv_f = 1.0 / max(fl, Float32(1e-5))
     fx *= inv_f; fy *= inv_f; fz *= inv_f
 
-    var rx = -fz
+    # cross(f, +Y) / |cos pitch|, from yaw alone so it stays unit length at 90 degrees.
+    var side: Float32 = -1.0 if cp < -1e-6 else 1.0
+    var rx = cy * side
     var ry: Float32 = 0.0
-    var rz = fx
-    var rl = sqrt(rx * rx + rz * rz)
-    var inv_r = 1.0 / max(rl, Float32(1e-5))
-    rx *= inv_r; rz *= inv_r
+    var rz = -sy * side
 
     var ux = ry * fz - rz * fy
     var uy = rz * fx - rx * fz

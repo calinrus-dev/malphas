@@ -1,6 +1,7 @@
 // Straight-alpha coverage and optional screen-space transmission over the opaque depth buffer.
 
 #include "scene_common.slang"
+#include "tangent_frame.slang"
 
 [[vk::push_constant]]
 ConstantBuffer<FramePushConstants128> pc;
@@ -45,11 +46,8 @@ AlphaVSOut vs_forward_alpha(uint vid : SV_VertexID, uint inst_id : SV_StartInsta
     o.world_p = wp;
     if (mesh.vertex_attr_bda != 0ULL) {
         GpuVertexAttr32 a = ((GpuVertexAttr32*)mesh.vertex_attr_bda)[vid];
-        o.world_n = normalize(float3(
-            dot(xf.world_rel_cam[0].xyz, a.normal),
-            dot(xf.world_rel_cam[1].xyz, a.normal),
-            dot(xf.world_rel_cam[2].xyz, a.normal)
-        ));
+        float hand;
+        o.world_n = frame_normal(xf.world_rel_cam, a.normal, hand);
         o.uv = a.uv;
     }
     o.entity_id = mt.entity_id;

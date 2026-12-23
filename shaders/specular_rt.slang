@@ -113,7 +113,7 @@ bool reconstruct_spec_primary(
     } else {
         float3 fn = cross(wp1 - wp0, wp2 - wp0);
         float l2 = dot(fn, fn);
-        out_n = (l2 > 1e-12f) ? (fn * rsqrt(l2)) : float3(0.0f, 1.0f, 0.0f);
+        out_n = (l2 > 1e-30f) ? (fn * rsqrt(l2)) : float3(0.0f, 1.0f, 0.0f);
     }
     return true;
 }

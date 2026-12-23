@@ -30,36 +30,6 @@ def _zero_u64_bytes(addr: UInt64, n_bytes: UInt64):
         p[unsafe_offset=i] = 0
 
 
-def _invert_mat3x4_affine(m: Mat3x4) -> Mat3x4:
-    """Inverts a general 3x4 affine matrix (supports rotation, uniform/non-uniform scale, translation)."""
-    var a00 = m.c0x; var a01 = m.c1x; var a02 = m.c2x
-    var a10 = m.c0y; var a11 = m.c1y; var a12 = m.c2y
-    var a20 = m.c0z; var a21 = m.c1z; var a22 = m.c2z
-
-    var c00 = a11 * a22 - a12 * a21
-    var c01 = -(a10 * a22 - a12 * a20)
-    var c02 = a10 * a21 - a11 * a20
-    var det = a00 * c00 + a01 * c01 + a02 * c02
-    if abs(det) < Float32(1e-10):
-        return Mat3x4.identity()
-    var inv_d = Float32(1.0) / det
-
-    var i00 = c00 * inv_d
-    var i01 = -(a01 * a22 - a02 * a21) * inv_d
-    var i02 = (a01 * a12 - a02 * a11) * inv_d
-    var i10 = c01 * inv_d
-    var i11 = (a00 * a22 - a02 * a20) * inv_d
-    var i12 = -(a00 * a12 - a02 * a10) * inv_d
-    var i20 = c02 * inv_d
-    var i21 = -(a00 * a21 - a01 * a20) * inv_d
-    var i22 = (a00 * a11 - a01 * a10) * inv_d
-
-    var tx = -(i00 * m.c3x + i01 * m.c3y + i02 * m.c3z)
-    var ty = -(i10 * m.c3x + i11 * m.c3y + i12 * m.c3z)
-    var tz = -(i20 * m.c3x + i21 * m.c3y + i22 * m.c3z)
-    return Mat3x4(i00, i10, i20, i01, i11, i21, i02, i12, i22, tx, ty, tz)
-
-
 @fieldwise_init
 struct SkeletonAsset(Copyable, Movable, TrivialRegisterPassable):
     """
@@ -221,7 +191,7 @@ def skeleton_compute_inv_bind_from_bind_pose(mut skel: SkeletonAsset):
         var p = skel.parent_of(b)
         var m = model.unsafe_ptr()[unsafe_offset=p].mul(local_m) if (p >= 0 and p < b) else local_m
         model.unsafe_ptr()[unsafe_offset=b] = m
-        ibms[unsafe_offset=b] = _invert_mat3x4_affine(m)
+        ibms[unsafe_offset=b] = m.inverse_affine()
 
 
 def skeleton_build_branch_mask(
