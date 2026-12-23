@@ -84,6 +84,8 @@ int32_t pal_ai_resolve_workspace_path(
     if (realpath(joined, target_real) != NULL) {
         if (strncmp(target_real, root_real, rlen) != 0) return 0;
         if (target_real[rlen] != '\0' && target_real[rlen] != '/') return 0;
+        /* A linked parent directory can lead into .git, so check where the path resolved too. */
+        if (path_has_forbidden_segment(target_real + rlen)) return 0;
         if (strlen(target_real) + 1u > (size_t)out_cap) return 0;
         strcpy(out_abs, target_real);
         return 1;
@@ -101,6 +103,7 @@ int32_t pal_ai_resolve_workspace_path(
     if (!realpath(parent, parent_real)) return 0;
     if (strncmp(parent_real, root_real, rlen) != 0) return 0;
     if (parent_real[rlen] != '\0' && parent_real[rlen] != '/') return 0;
+    if (path_has_forbidden_segment(parent_real + rlen)) return 0;
     int fn = snprintf(out_abs, (size_t)out_cap, "%s/%s", parent_real, base);
     return (fn > 0 && (uint32_t)fn < out_cap) ? 1 : 0;
 #else
@@ -195,26 +198,54 @@ static int32_t atomic_write_bytes(const char* abs_p, const void* data, size_t le
 #endif
 }
 
-static uint32_t build_write_diff_preview(const char* abs_p, const char* rel, const char* next_s, size_t next_len, char* out, uint32_t cap) {
+#define AI_DIFF_NEW_MAX 384u
+/* Per-side limits in response bytes, so the escaped diff and both paths fit the 4 KiB tool reply. */
+#define AI_DIFF_OLD_BUDGET 1100u
+#define AI_DIFF_NEW_BUDGET 1900u
+#define AI_DIFF_CAP        4096u
+#define AI_DIFF_MARK       "\n[truncated]"
+
+/* JSON escaping drops control bytes, so spell them as visible \u00XX text. A CR before LF is kept.
+   Returns 1 when the budget cut the text. */
+static int diff_append_visible(char* out, uint32_t cap, uint32_t* pos, const char* s, size_t len, uint32_t budget) {
+    for (size_t i = 0u; i < len; ++i) {
+        const unsigned char c = (unsigned char)s[i];
+        const int crlf = c == '\r' && i + 1u < len && s[i + 1u] == '\n';
+        const int hidden = (c < 32u && c != '\n' && c != '\t' && !crlf) || c == 127u;
+        char piece[8] = { (char)c, '\0' };
+        uint32_t n = 1u, cost = (c == '"' || c == '\\' || c < 32u) ? 2u : 1u;
+        if (hidden) { n = (uint32_t)snprintf(piece, sizeof(piece), "\\u%04x", c); cost = n + 1u; }
+        if (cost > budget || *pos + n >= cap) return 1;
+        memcpy(out + *pos, piece, n);
+        *pos += n;
+        out[*pos] = '\0';
+        budget -= cost;
+    }
+    return 0;
+}
+
+static uint32_t build_write_diff_preview(
+    const char* abs_p, const char* rel, const char* next_s, size_t next_len, char* out, uint32_t cap, int* out_truncated
+) {
     uint32_t pos = 0u;
     char old_buf[512];
     size_t old_n = 0u;
+    int old_cut = 0;
     FILE* f = fopen(abs_p, "rb");
-    if (f) { old_n = fread(old_buf, 1u, sizeof(old_buf) - 1u, f); fclose(f); }
-    old_buf[old_n] = '\0';
+    if (f) { old_n = fread(old_buf, 1u, sizeof(old_buf) - 1u, f); old_cut = old_n == sizeof(old_buf) - 1u && fgetc(f) != EOF; fclose(f); }
     pos = pal_ai_json_append_str(out, cap, pos, "--- a/");
     pos = pal_ai_json_append_str(out, cap, pos, rel);
     pos = pal_ai_json_append_str(out, cap, pos, "\n+++ b/");
     pos = pal_ai_json_append_str(out, cap, pos, rel);
     pos = pal_ai_json_append_str(out, cap, pos, "\n- ");
-    pos = pal_ai_json_append_str(out, cap, pos, old_n > 0u ? old_buf : "(new file)");
+    if (old_n == 0u) pos = pal_ai_json_append_str(out, cap, pos, "(new file)");
+    old_cut |= diff_append_visible(out, cap, &pos, old_buf, old_n, AI_DIFF_OLD_BUDGET);
+    if (old_cut) pos = pal_ai_json_append_str(out, cap, pos, AI_DIFF_MARK);
     pos = pal_ai_json_append_str(out, cap, pos, "\n+ ");
-    size_t show = (next_len < 384u) ? next_len : 384u;
-    if (pos + (uint32_t)show + 1u < cap) {
-        memcpy(out + pos, next_s, show);
-        pos += (uint32_t)show;
-        out[pos] = '\0';
-    }
+    const size_t show = (next_len < AI_DIFF_NEW_MAX) ? next_len : AI_DIFF_NEW_MAX;
+    const int new_cut = diff_append_visible(out, cap, &pos, next_s, show, AI_DIFF_NEW_BUDGET) || next_len > show;
+    if (new_cut) pos = pal_ai_json_append_str(out, cap, pos, AI_DIFF_MARK);
+    *out_truncated = old_cut || new_cut;
     return pos;
 }
 
@@ -387,15 +418,17 @@ int32_t pal_ai_exec_workspace_tool_ex(
                 pthread_mutex_unlock(&ring->mu);
 #endif
             }
-            char diff_buf[1024];
+            char diff_buf[AI_DIFF_CAP];
             diff_buf[0] = '\0';
-            (void)build_write_diff_preview(abs_p, rel, content, len, diff_buf, (uint32_t)sizeof(diff_buf));
+            int truncated = 0;
+            (void)build_write_diff_preview(abs_p, rel, content, len, diff_buf, (uint32_t)sizeof(diff_buf), &truncated);
             free(content);
             char hdr[160];
             snprintf(hdr, sizeof(hdr), "{\"ok\":false,\"error\":\"writes_locked\",\"approval_required\":true,\"pending_id\":%u,\"path\":\"", pid);
             uint32_t pos = pal_ai_json_append_str(out_res_json, out_cap, 0u, hdr);
             pos = pal_ai_json_append_escaped(out_res_json, out_cap, pos, rel, (uint32_t)strlen(rel));
-            pos = pal_ai_json_append_str(out_res_json, out_cap, pos, "\",\"diff\":\"");
+            snprintf(hdr, sizeof(hdr), "\",\"new_bytes\":%u,\"diff_truncated\":%s,\"diff\":\"", (unsigned)len, truncated ? "true" : "false");
+            pos = pal_ai_json_append_str(out_res_json, out_cap, pos, hdr);
             pos = pal_ai_json_append_escaped(out_res_json, out_cap, pos, diff_buf, (uint32_t)strlen(diff_buf));
             (void)pal_ai_json_append_str(out_res_json, out_cap, pos, "\"}");
             return 1;

@@ -1,0 +1,132 @@
+/* Workspace write sandbox, approval diff marks, staged libraries and project library reload (POSIX).
+   Built with -shared -DFIXTURE_VERSION=N, this file is the project library that the gate reloads. */
+#ifdef FIXTURE_VERSION
+#include <stdint.h>
+int32_t malphas_reload(void* host, uint64_t world) { (void)host; (void)world; return 0; }
+int32_t malphas_system_tick(uint64_t a, uint64_t b, uint32_t c, uint64_t d) {
+    (void)a; (void)b; (void)c; (void)d; return FIXTURE_VERSION;
+}
+void malphas_init(void) {}
+void malphas_tick(void) {}
+void malphas_shutdown(void) {}
+#else
+#define _DEFAULT_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "pal_ai.h"
+#include <stddef.h>
+#include "pal_posix_host.h"
+#include "pal_project.h"
+
+#define CHECK(expr, what) do { if (!(expr)) { fprintf(stderr, "FAIL PAL SANDBOX: %s\n", (what)); ++failures; } } while (0)
+
+static int failures = 0;
+
+static void write_bytes(const char* path, char fill, int count) {
+    FILE* f = fopen(path, "wb");
+    if (!f) { perror(path); exit(2); }
+    for (int i = 0; i < count; ++i) fputc(fill, f);
+    fclose(f);
+}
+
+static int copy_file(const char* src, const char* dst) {
+    FILE* in = fopen(src, "rb");
+    FILE* out = fopen(dst, "wb");
+    int ok = in != NULL && out != NULL;
+    char buf[16384];
+    size_t n;
+    while (ok && (n = fread(buf, 1u, sizeof(buf), in)) > 0u) ok = fwrite(buf, 1u, n, out) == n;
+    if (in) fclose(in);
+    if (out && fclose(out) != 0) ok = 0;
+    return ok;
+}
+
+int main(int argc, char** argv) {
+    if (argc != 3) { fprintf(stderr, "usage: %s <library returning 1> <library returning 2>\n", argv[0]); return 2; }
+    char ws[] = "/tmp/malphas_sandbox_XXXXXX";
+    if (!mkdtemp(ws) || chdir(ws) != 0) return 2;
+    if (mkdir(".git", 0700) || mkdir(".git/hooks", 0700) || symlink(".git/hooks", "hk") || symlink(".git", "meta")) return 2;
+    write_bytes(".git/config", 'c', 8); /* existing target: the other links take the parent branch */
+
+    static const char* linked[] = { "hk/new-file", "meta/config", "meta/hooks/new-file" };
+    char abs_p[1024];
+    for (uint32_t i = 0u; i < sizeof(linked) / sizeof(linked[0]); ++i) {
+        CHECK(!pal_ai_resolve_workspace_path(ws, linked[i], abs_p, sizeof(abs_p)), linked[i]);
+    }
+
+    char rel[64], req[1024], res[4096], next[401];
+    memset(rel, 'a', 60); memcpy(rel + 60, ".md", 4);
+    memset(next, 'n', 400); next[400] = '\0';
+    memcpy(next, "NEWSTART", 8);
+    write_bytes(rel, 'o', 600);
+    MalphasFileSnapRing* ring = pal_ai_file_ring_create();
+    snprintf(req, sizeof(req), "{\"tool\":\"write_file\",\"path\":\"%s\",\"content\":\"%s\"}", rel, next);
+    CHECK(pal_ai_exec_workspace_tool_ex(ring, ws, req, 1u, res, sizeof(res)) == 1, "stage write");
+    CHECK(strstr(res, "NEWSTART") != NULL, "long path keeps the new content in the diff");
+    CHECK(strstr(res, "o\\n[truncated]\\n+ ") != NULL, "cut old content is marked");
+    CHECK(strstr(res, "n\\n[truncated]\"}") != NULL, "cut new content is marked");
+    CHECK(strstr(res, "\"new_bytes\":400,\"diff_truncated\":true") != NULL, "truncation fields");
+    pal_ai_file_ring_destroy(ring);
+
+    /* Control bytes must show up in the preview, in the old content too. */
+    FILE* old = fopen("ctl.txt", "wb");
+    if (!old || fwrite("a\0b\rc", 1u, 5u, old) != 5u || fclose(old) != 0) return 2;
+    ring = pal_ai_file_ring_create();
+    CHECK(pal_ai_exec_workspace_tool_ex(ring, ws, "{\"tool\":\"write_file\",\"path\":\"ctl.txt\",\"content\":\"x\\b\\f\\u001b[2K\\u007f\"}",
+                                        1u, res, sizeof(res)) == 1, "stage control bytes");
+    CHECK(strstr(res, "- a\\\\u0000b\\\\u000dc\\n+ x\\\\u0008\\\\u000c\\\\u001b[2K\\\\u007f\"") != NULL, "control bytes are visible");
+    pal_ai_file_ring_destroy(ring);
+
+    /* The worst-case expansion must still give a complete reply that admits the cut. */
+    char big[2560];
+    size_t n = (size_t)snprintf(big, sizeof(big), "{\"tool\":\"write_file\",\"path\":\"ctl.txt\",\"content\":\"");
+    for (int i = 0; i < 384; ++i) n += (size_t)snprintf(big + n, sizeof(big) - n, "\\u0001");
+    snprintf(big + n, sizeof(big) - n, "\"}");
+    ring = pal_ai_file_ring_create();
+    CHECK(pal_ai_exec_workspace_tool_ex(ring, ws, big, 1u, res, sizeof(res)) == 1, "stage many control bytes");
+    CHECK(strstr(res, "\"diff_truncated\":true") != NULL && strstr(res, "\\n[truncated]\"}") != NULL, "expanded diff stays whole");
+    pal_ai_file_ring_destroy(ring);
+
+    /* A link planted at the former fixed staging name must not receive the core bytes. */
+    char planted[256], victim[256], kept[16] = {0};
+    snprintf(victim, sizeof(victim), "%s/victim", ws);
+    write_bytes(victim, 'v', 4);
+    write_bytes("core", 'x', 8);
+    snprintf(planted, sizeof(planted), "/tmp/malphas_core_%d_7.so", (int)getpid());
+    if (symlink(victim, planted) != 0) return 2;
+    CoreModule module;
+    CHECK(core_load_staged("core", 7u, &module) != 0, "a non-ELF core is rejected");
+    unlink(planted);
+    FILE* f = fopen(victim, "rb");
+    CHECK(f && fread(kept, 1u, sizeof(kept) - 1u, f) == 4u && memcmp(kept, "vvvv", 4) == 0, "staging followed a planted link");
+    if (f) fclose(f);
+    CHECK(access(module.staged_path, F_OK) != 0, "failed load leaves no staged file");
+
+    /* The host can die at any time after a load: no staged copy may stay behind. */
+    CHECK(core_load_staged(argv[1], 8u, &module) == 0, "load a core");
+    CHECK(module.staged_path[0] != '\0' && access(module.staged_path, F_OK) != 0, "a loaded core leaves no file");
+    core_unload(&module);
+
+    /* A rebuilt library renamed over the loaded one must replace the running code. */
+    MalphasFrameState frame = {0};
+    MalphasHostTable host = { .frame_state = &frame };
+    ProjectIo io = {0};
+    void* active = NULL;
+    for (int version = 1; version <= 2; ++version) {
+        CHECK(copy_file(argv[version], "next.so") && rename("next.so", "lib.so") == 0, "publish project library");
+        char lib[256];
+        snprintf(lib, sizeof(lib), "%s/lib.so", ws);
+        CHECK(project_load_library(&io, lib, &active, &host) == 0, "load project library");
+        CHECK(io.tick && io.tick(0u, 0u, 0u, 0u) == version, "reload runs the new project code");
+    }
+    if (active) dlclose(active);
+    unlink("lib.so");
+
+    unlink(rel); unlink("core"); unlink("victim"); unlink("hk"); unlink("meta"); unlink("ctl.txt"); unlink(".git/config");
+    rmdir(".git/hooks"); rmdir(".git");
+    if (chdir("/") != 0 || rmdir(ws) != 0) return 2;
+    if (failures == 0) printf("PASS PAL SANDBOX\n");
+    return failures != 0;
+}
+#endif

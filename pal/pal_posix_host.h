@@ -139,11 +139,9 @@ static int stat_core_file(const char* path, uint64_t* out_mtime_ns, uint64_t* ou
     return 0;
 }
 
-static int copy_file_bytes(const char* src, const char* dst) {
+static int copy_file_bytes(const char* src, int out_fd) {
     int in_fd = open(src, O_RDONLY);
     if (in_fd < 0) return -1;
-    int out_fd = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0700);
-    if (out_fd < 0) { close(in_fd); return -2; }
     uint8_t buf[16384];
     ssize_t n;
     int rc = 0;
@@ -157,8 +155,19 @@ static int copy_file_bytes(const char* src, const char* dst) {
         if (rc != 0) break;
     }
     if (n < 0) rc = -4;
-    close(out_fd);
     close(in_fd);
+    return rc;
+}
+
+/* Copies a library to a new private file so each load maps the current bytes. mkstemps creates it
+   (O_EXCL) under an unpredictable name in the shared directory. The caller unlinks it. */
+static int stage_library(const char* src, const char* stem, uint32_t gen, char* out, size_t cap) {
+    snprintf(out, cap, "/tmp/malphas_%s_%d_%u_XXXXXX.so", stem, (int)getpid(), gen);
+    const int out_fd = mkstemps(out, 3);
+    if (out_fd < 0) return -1;
+    const int rc = copy_file_bytes(src, out_fd);
+    close(out_fd);
+    if (rc != 0) unlink(out);
     return rc;
 }
 
@@ -170,15 +179,12 @@ static int core_load_staged(const char* src_path, uint32_t gen, CoreModule* out)
     if (stat_core_file(src_path, &out->mtime_ns, &out->file_size) != 0 || out->file_size == 0ULL) {
         return -1;
     }
-    snprintf(out->staged_path, sizeof(out->staged_path), "/tmp/malphas_core_%d_%u.so", (int)getpid(), gen);
-    if (copy_file_bytes(src_path, out->staged_path) != 0) {
-        unlink(out->staged_path);
-        return -2;
-    }
+    if (stage_library(src_path, "core", gen, out->staged_path, sizeof(out->staged_path)) != 0) return -2;
     void* h = dlopen(out->staged_path, RTLD_NOW | RTLD_LOCAL);
+    /* The mapping outlives the name, so a later crash cannot strand the copy in /tmp. */
+    unlink(out->staged_path);
     if (!h) {
         fprintf(stderr, "error: dlopen('%s') failed: %s\n", src_path, dlerror());
-        unlink(out->staged_path);
         return -3;
     }
     out->handle     = h;
@@ -189,7 +195,6 @@ static int core_load_staged(const char* src_path, uint32_t gen, CoreModule* out)
     LOAD_CORE_SYM(out->shutdown_fn, h, "malphas_shutdown");
     if (!out->init_fn || !out->tick_fn || !out->reload_fn || !out->shutdown_fn) {
         dlclose(h);
-        unlink(out->staged_path);
         memset(out, 0, sizeof(*out));
         return -4;
     }
@@ -199,7 +204,6 @@ static int core_load_staged(const char* src_path, uint32_t gen, CoreModule* out)
 static void core_unload(CoreModule* m) {
     if (!m) return;
     if (m->handle) dlclose(m->handle);
-    if (m->staged_path[0]) unlink(m->staged_path);
     memset(m, 0, sizeof(*m));
 }
 
