@@ -23,10 +23,21 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from malphas_ctl import _discover_ipc, _ipc_request, _parse_ppm_p6, _write_png_rgb  # noqa: E402
+from malphas_ctl import _capture_path, _discover_ipc, _ipc_request, _parse_ppm_p6, _write_png_rgb  # noqa: E402
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
 SERVER_INFO = {"name": "malphas-mcp", "version": "0.2.0"}
+MAX_FRAME_BYTES = 1 << 20
+
+# Top-level arguments read by the Workbench command parser and the PAL read tools.
+SCENE_ARG_KEYS = frozenset(
+    """accent_hex action after axis blend bone comp_id confirm dist enabled entity_id field field_idx hex id keep_world
+    kind label light limit max_w mode name ortho_zoom parent_id path pitch prefab role scale scope section slot target
+    target_x target_y target_z value visible weight x y yaw z""".split()
+)
+# Writes and their approval stay with the editor's user.
+BLOCKED_SCENE_TOOLS = ("", "write_file", "approve_write", "reject_write", "file_rollback")
+_JSON_TYPES = {"integer": int, "string": str, "object": dict}
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -121,6 +132,32 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
+def _argument_error(name: str, arguments: dict[str, Any]) -> str | None:
+    schema = next((t["inputSchema"] for t in TOOLS if t["name"] == name), None)
+    if schema is None:
+        return None
+    properties = schema["properties"]
+    for key in schema.get("required", ()):
+        if key not in arguments:
+            return f"missing argument: {key}"
+    for key, value in arguments.items():
+        if key not in properties:
+            return f"unknown argument: {key}"
+        kind = properties[key]["type"]
+        if not isinstance(value, _JSON_TYPES[kind]) or isinstance(value, bool):
+            return f"argument {key} must be of type {kind}"
+        if value not in properties[key].get("enum", (value,)):
+            return f"argument {key} is not an allowed value"
+    if name == "malphas_scene_command":
+        for key, value in arguments.get("args", {}).items():
+            if key not in SCENE_ARG_KEYS or isinstance(value, (dict, list)):
+                return f"unsupported scene argument: {key}"
+        # `action` is the animation verb, a number; a string is an IPC control request.
+        if isinstance(arguments.get("args", {}).get("action"), str):
+            return "scene argument action must be a number"
+    return None
+
+
 class MalphasMcpSession:
     def __init__(self, ipc_path: str, session_id: str | None = None, timeout_s: float = 6.0) -> None:
         self.ipc_path = ipc_path
@@ -153,15 +190,14 @@ class MalphasMcpSession:
         if name == "malphas_spatial_view":
             return self._text_result(self._call_ipc({"tool": "spatial_view"}))
         if name == "malphas_capture_viewport":
-            scope = str(arguments.get("scope", "viewport"))
-            if scope not in ("viewport", "window"):
-                scope = "viewport"
-            max_w = max(64, min(1280, int(arguments.get("max_w", 640))))
+            scope = arguments.get("scope", "viewport")
+            max_w = max(64, min(1280, arguments.get("max_w", 640)))
             res = self._call_ipc({"tool": "capture_viewport", "scope": scope, "max_w": max_w})
             if not res.get("ok") or not res.get("path"):
                 return self._text_result(res, is_error=True)
-            ppm_path = Path(str(res["path"]))
+            ppm_path = None
             try:
+                ppm_path = _capture_path(res["path"])
                 w, h, rgb = _parse_ppm_p6(ppm_path)
                 with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
                     png_path = Path(tf.name)
@@ -173,7 +209,8 @@ class MalphasMcpSession:
             except (OSError, ValueError) as exc:
                 return self._text_result({"ok": False, "error": "capture_decode_failed", "detail": str(exc)}, is_error=True)
             finally:
-                ppm_path.unlink(missing_ok=True)
+                if ppm_path is not None:
+                    ppm_path.unlink(missing_ok=True)
             meta = {"ok": True, "w": w, "h": h, "scope": scope, "mcp_session_id": self.session_id}
             return {
                 "content": [
@@ -184,13 +221,12 @@ class MalphasMcpSession:
             }
         if name == "malphas_scene_command":
             tool = str(arguments.get("tool", "")).strip()
-            if not tool or tool in ("write_file", "approve_write", "file_rollback"):
+            if tool in BLOCKED_SCENE_TOOLS:
                 return self._text_result(
                     {"ok": False, "error": "disallowed_scene_tool", "tool": tool}, is_error=True
                 )
-            payload = dict(arguments.get("args") or {})
-            payload["tool"] = tool
-            return self._text_result(self._call_ipc(payload))
+            # `tool` goes first so that no argument can push it out of the PAL request buffer.
+            return self._text_result(self._call_ipc({"tool": tool, **arguments.get("args", {})}))
         if name == "malphas_checkpoint_save":
             label = str(arguments.get("label", "mcp"))
             return self._text_result(self._call_ipc({"tool": "checkpoint_save", "label": label}))
@@ -215,10 +251,20 @@ class MalphasMcpSession:
             "isError": err,
         }
 
-    def handle_message(self, msg: dict[str, Any]) -> dict[str, Any] | None:
+    def handle_message(self, msg: Any) -> dict[str, Any] | None:
+        if not isinstance(msg, dict):
+            return self._rpc_error(None, -32600, "Request must be an object")
         method = msg.get("method")
         req_id = msg.get("id")
-        params = msg.get("params") or {}
+        params = msg.get("params")
+        if params is None:
+            params = {}
+        if not isinstance(method, str):
+            if "result" in msg or "error" in msg:
+                return None
+            return self._rpc_error(req_id, -32600, "Request needs a method name")
+        if not isinstance(params, dict):
+            return self._rpc_error(req_id, -32602, "Params must be an object") if "id" in msg else None
         if method == "notifications/initialized" or method == "notifications/cancelled":
             return None
         if method == "initialize":
@@ -238,9 +284,14 @@ class MalphasMcpSession:
             return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
         if method == "tools/call":
             tname = str(params.get("name", ""))
-            targs = params.get("arguments") or {}
+            targs = params.get("arguments")
+            if targs is None:
+                targs = {}
             if not isinstance(targs, dict):
                 return self._rpc_error(req_id, -32602, "Tool arguments must be an object")
+            invalid = _argument_error(tname, targs)
+            if invalid:
+                return self._rpc_error(req_id, -32602, invalid)
             return {"jsonrpc": "2.0", "id": req_id, "result": self.call_tool(tname, targs)}
         if req_id is None:
             return None
@@ -251,7 +302,7 @@ class MalphasMcpSession:
         return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
 
 
-def _read_message(stream: Any) -> tuple[dict[str, Any] | None, str]:
+def _read_message(stream: Any) -> tuple[Any, str]:
     line = stream.readline()
     if not line:
         return None, "eof"
@@ -264,6 +315,11 @@ def _read_message(stream: Any) -> tuple[dict[str, Any] | None, str]:
             hdr = stream.readline()
             if not hdr or hdr in (b"\r\n", b"\n"):
                 break
+        if not 0 <= length <= MAX_FRAME_BYTES:
+            # Skip the body, or its bytes would be read as the next requests.
+            while length > 0 and (chunk := stream.read(min(length, 65536))):
+                length -= len(chunk)
+            raise ValueError("Content-Length out of range")
         body = stream.read(length)
         return json.loads(body.decode("utf-8")), "framed"
     return json.loads(text), "jsonl"
@@ -283,14 +339,17 @@ def serve_stdio(session: MalphasMcpSession, in_stream: Any, out_stream: Any) -> 
     while True:
         try:
             msg, mode = _read_message(in_stream)
-        except (ValueError, json.JSONDecodeError) as exc:
+        except (ValueError, RecursionError) as exc:
             _write_message(out_stream, session._rpc_error(None, -32700, f"Parse error: {exc}"), "jsonl")
             continue
         if mode == "eof":
             return 0
-        if mode == "blank" or msg is None:
+        if mode == "blank":
             continue
-        reply = session.handle_message(msg)
+        try:
+            reply = session.handle_message(msg)
+        except Exception as exc:  # one failing request must not end the session
+            reply = session._rpc_error(msg.get("id"), -32603, f"Internal error: {type(exc).__name__}")
         if reply is not None:
             _write_message(out_stream, reply, mode)
 

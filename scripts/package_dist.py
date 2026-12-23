@@ -518,7 +518,7 @@ def build_player_shipping_bundle() -> tuple[Path, Path]:
         "set -eu\n"
         'ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"\n'
         'ZST="$ROOT/share/malphas/assets/showcase.mpak.zst"\n'
-        f'CACHE_DIR="${{XDG_CACHE_HOME:-/tmp}}/malphas-player-{raw_sha256[:12]}"\n'
+        f'CACHE_DIR="${{XDG_CACHE_HOME:-${{HOME:?}}/.cache}}/malphas-player-{raw_sha256[:12]}"\n'
         'PAK="$CACHE_DIR/showcase.mpak"\n'
         'if [ ! -f "$PAK" ]; then\n'
         '  mkdir -p "$CACHE_DIR"\n'

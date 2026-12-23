@@ -18,9 +18,11 @@
 #if !defined(_WIN32)
   #include <errno.h>
   #include <fcntl.h>
+  #include <limits.h>
   #include <poll.h>
   #include <pthread.h>
   #include <signal.h>
+  #include <strings.h>
   #include <sys/socket.h>
   #include <sys/stat.h>
   #include <sys/types.h>
@@ -35,6 +37,7 @@
 #define AI_RESP_MAX      8192u
 #define AI_SCENE_CTX_MAX 8192u
 #define AI_TOOL_JSON_MAX 4096u
+#define AI_IPC_READ_MS   1000
 
 #if !defined(_WIN32)
 
@@ -183,6 +186,35 @@ static int32_t run_child_capture(
     return WIFEXITED(wst) ? (int32_t)WEXITSTATUS(wst) : -2;
 }
 
+/* XDG_RUNTIME_DIR, or a directory under /tmp that only this user can enter. */
+static int ai_capture_dir(char* out, size_t cap) {
+    const char* xdg = getenv("XDG_RUNTIME_DIR");
+    if (xdg && xdg[0]) { snprintf(out, cap, "%s", xdg); return 1; }
+    snprintf(out, cap, "/tmp/malphas-%u", (unsigned)getuid());
+    if (mkdir(out, 0700) != 0 && errno != EEXIST) return 0;
+    struct stat st;
+    return lstat(out, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == getuid() && (st.st_mode & 0077) == 0;
+}
+
+/* Agent writes never touch secrets, CI workflows or agent settings. Checked on the resolved path. */
+static int ai_write_is_protected(const char* workspace_root, const char* req_json) {
+    char rel[256], abs_p[1024], root[PATH_MAX];
+    if (!pal_ai_json_find_str(req_json, "path", rel, (uint32_t)sizeof(rel)) ||
+        !pal_ai_resolve_workspace_path(workspace_root, rel, abs_p, (uint32_t)sizeof(abs_p)) ||
+        !realpath(workspace_root, root)) return 0; /* the write tool rejects these itself */
+    for (const char* seg = abs_p + strlen(root); *seg; ) {
+        seg += strspn(seg, "/");
+        const size_t n = strcspn(seg, "/");
+        static const char* const names[] = { ".github", ".claude", ".mcp.json" };
+        for (size_t i = 0u; i < sizeof(names) / sizeof(names[0]); ++i) {
+            if (n == strlen(names[i]) && strncasecmp(seg, names[i], n) == 0) return 1;
+        }
+        if (n >= 4u && strncasecmp(seg, ".env", 4u) == 0) return 1;
+        seg += n;
+    }
+    return 0;
+}
+
 static int32_t dispatch_capture_viewport(
     MalphasAiRuntime* rt, const char* req_json, char* out_res_json, size_t out_cap
 ) {
@@ -199,10 +231,13 @@ static int32_t dispatch_capture_viewport(
         (void)pthread_cond_timedwait(&rt->tool_cv, &rt->mu, &ts);
     }
     if (rt->shutdown) { pthread_mutex_unlock(&rt->mu); snprintf(out_res_json, out_cap, "{\"ok\":false,\"error\":\"shutdown\"}"); return -1; }
-    const char* xdg = getenv("XDG_RUNTIME_DIR");
-    const uint32_t seq = ++rt->cap_seq;
-    if (xdg && xdg[0]) snprintf(rt->cap_path, sizeof(rt->cap_path), "%s/malphas-vp-%u.ppm", xdg, seq);
-    else snprintf(rt->cap_path, sizeof(rt->cap_path), "/tmp/malphas-vp-%u-%u.ppm", (unsigned)getuid(), seq);
+    char dir[160];
+    if (!ai_capture_dir(dir, sizeof(dir))) {
+        pthread_mutex_unlock(&rt->mu);
+        snprintf(out_res_json, out_cap, "{\"ok\":false,\"error\":\"no_private_capture_dir\"}");
+        return -1;
+    }
+    snprintf(rt->cap_path, sizeof(rt->cap_path), "%s/malphas-vp-%u.ppm", dir, ++rt->cap_seq);
     rt->cap_scope_window = scope_win; rt->cap_max_w = max_w;
     rt->cap_ok = 0; rt->cap_out_w = 0u; rt->cap_out_h = 0u; rt->cap_err[0] = '\0';
     rt->cap_ready = 0; rt->cap_pending = 1;
@@ -232,9 +267,14 @@ static int32_t dispatch_capture_viewport(
 static int32_t dispatch_editor_tool(
     MalphasAiRuntime* rt, const char* req_json, char* out_res_json, size_t out_cap, uint32_t timeout_ms
 ) {
-    char tname[48];
-    if (pal_ai_json_find_str(req_json, "tool", tname, (uint32_t)sizeof(tname)) && strcmp(tname, "capture_viewport") == 0) {
+    char tname[48] = "";
+    (void)pal_ai_json_find_str(req_json, "tool", tname, (uint32_t)sizeof(tname));
+    if (strcmp(tname, "capture_viewport") == 0) {
         return dispatch_capture_viewport(rt, req_json, out_res_json, out_cap);
+    }
+    if (strcmp(tname, "write_file") == 0 && ai_write_is_protected(rt->workspace_root, req_json)) {
+        snprintf(out_res_json, out_cap, "{\"ok\":false,\"error\":\"protected_path\"}");
+        return -1;
     }
     pthread_mutex_lock(&rt->mu);
     const uint32_t locked = (rt->auto_approve == 0u) ? 1u : 0u;
@@ -431,20 +471,43 @@ static int32_t ai_publish_ctx_cb(void* ctx, const char* scene_json_ptr, uint32_t
     return 0;
 }
 
+static int ai_stopping(MalphasAiRuntime* rt) {
+    pthread_mutex_lock(&rt->mu);
+    const int stop = rt->shutdown;
+    pthread_mutex_unlock(&rt->mu);
+    return stop;
+}
+
+/* One request per client, complete at a newline or EOF within a total deadline. */
+static size_t ai_ipc_read_request(MalphasAiRuntime* rt, int cfd, char* req, size_t cap) {
+    struct pollfd pfd = { cfd, POLLIN, 0 };
+    struct timespec start, now;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    size_t len = 0u;
+    while (len + 1u < cap && !ai_stopping(rt)) {
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if ((now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000 >= AI_IPC_READ_MS) break;
+        if (poll(&pfd, 1, 50) <= 0) continue;
+        ssize_t n = read(cfd, req + len, cap - 1u - len);
+        if (n < 0) break;
+        len += (size_t)n; req[len] = '\0';
+        if (n == 0 || memchr(req, '\n', len) != NULL) return len;
+    }
+    if (len + 1u >= cap) { /* a truncated request can lose keys: refuse it */
+        static const char big[] = "{\"ok\":false,\"error\":\"request_too_large\"}\n";
+        ssize_t wr = send(cfd, big, sizeof(big) - 1u, MSG_NOSIGNAL);
+        (void)wr;
+    }
+    return 0u;
+}
+
 static void ai_ipc_handle_client(MalphasAiRuntime* rt, int cfd) {
     char req[AI_TOOL_JSON_MAX], reply[AI_TOOL_JSON_MAX], action[32];
-    size_t rlen = 0u;
-    struct pollfd pfd = { cfd, POLLIN, 0 };
-    while (rlen + 1u < sizeof(req)) {
-        if (poll(&pfd, 1, 1000) <= 0) break;
-        ssize_t n = read(cfd, req + rlen, sizeof(req) - 1u - rlen);
-        if (n <= 0) break;
-        rlen += (size_t)n; req[rlen] = '\0';
-        if (strchr(req, '\n') != NULL) break;
-    }
-    if (rlen == 0u) return;
+    if (ai_ipc_read_request(rt, cfd, req, sizeof(req)) == 0u) return;
 
-    if (pal_ai_json_find_str(req, "action", action, (uint32_t)sizeof(action))) {
+    /* A request that names a tool is a tool call; `action` is then one of its arguments. */
+    if (!pal_ai_json_has_top_key(req, "tool") &&
+        pal_ai_json_find_str(req, "action", action, (uint32_t)sizeof(action))) {
         if (strcmp(action, "status") == 0) {
             MalphasAiStatus st;
             (void)ai_poll_state_cb(rt, &st, NULL, 0u);
@@ -526,6 +589,19 @@ void pal_ai_complete_capture(
     pthread_mutex_unlock(&rt->mu);
 }
 
+/* Free when nothing is there, or a socket left behind by a process that no longer listens. */
+static int ai_ipc_claim_path(const struct sockaddr_un* addr) {
+    struct stat st;
+    if (lstat(addr->sun_path, &st) != 0) return errno == ENOENT;
+    if (!S_ISSOCK(st.st_mode)) return 0;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return 0;
+    (void)fcntl(fd, F_SETFL, O_NONBLOCK);
+    const int stale = connect(fd, (const struct sockaddr*)addr, sizeof(*addr)) != 0 && errno == ECONNREFUSED;
+    close(fd);
+    return stale && unlink(addr->sun_path) == 0;
+}
+
 MalphasAiRuntime* pal_ai_create(const char* workspace_root, const char* ipc_path) {
     MalphasAiRuntime* rt = (MalphasAiRuntime*)calloc(1u, sizeof(MalphasAiRuntime));
     if (!rt) return NULL;
@@ -563,15 +639,18 @@ MalphasAiRuntime* pal_ai_create(const char* workspace_root, const char* ipc_path
         memset(&addr, 0, sizeof(addr));
         addr.sun_family = AF_UNIX;
         snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", rt->ipc_path);
-        (void)unlink(rt->ipc_path);
+        const int claimed = strlen(rt->ipc_path) < sizeof(addr.sun_path) && ai_ipc_claim_path(&addr);
         mode_t prev_um = umask(0077);
-        int brc = bind(sfd, (struct sockaddr*)&addr, sizeof(addr));
+        int brc = claimed ? bind(sfd, (struct sockaddr*)&addr, sizeof(addr)) : -1;
         (void)umask(prev_um);
         if (brc == 0 && listen(sfd, 8) == 0) {
             (void)chmod(rt->ipc_path, 0600);
             rt->ipc_listen_fd = sfd;
             if (pthread_create(&rt->ipc_tid, NULL, ai_ipc_main, rt) == 0) rt->ipc_started = 1;
-        } else { close(sfd); }
+        } else {
+            fprintf(stderr, "warning: assistant IPC disabled, %s is in use or unusable\n", rt->ipc_path);
+            close(sfd);
+        }
     }
     return rt;
 }
