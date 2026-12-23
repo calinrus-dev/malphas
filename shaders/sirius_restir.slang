@@ -334,7 +334,8 @@ bool trace_secondary_bounce(
                 float d = sample_sdf(rpc.bda_sdf_clipmap, p, cas);
                 if (cas >= 3u) break;
                 float eps = 0.015f * float(1u << cas);
-                if (d <= eps) {
+                // A ray that skims a wall runs out of steps beside it. It ends there: past the loop it would see the sky.
+                if (d <= eps || step == 47u) {
                     out_dist = t;
                     float3 hn = sample_sdf_normal(p, max(v0 * 0.5f * float(1u << cas), 0.05f));
                     if (dot(hn, rd) > 0.0f) hn = -hn;
