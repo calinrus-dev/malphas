@@ -11,7 +11,15 @@ python3 scripts/check_hygiene.py
 python3 -m unittest discover -s tests -p 'test_contribution*.py'
 python3 -m unittest discover -s tests -p test_hygiene_metrics.py
 python3 -m unittest discover -s tests -p test_new_project.py
+python3 -m unittest discover -s tests -p test_malphas_mcp.py
 python3 -m unittest discover -s tests -p test_win64_zip.py
+python3 -m unittest discover -s tests -p test_compare_traces.py
+python3 -m unittest discover -s tests -p test_native_core_launch.py
+python3 -m unittest discover -s tests -p test_malphas_cli.py
+python3 scripts/update_status_charts.py --check
+python3 -m unittest discover -s tests -p test_status_charts.py
+python3 scripts/repo_footprint.py --check
+python3 -m unittest discover -s tests -p test_repo_footprint.py
 ```
 
 Hygiene checks source budgets, import direction, freestanding code, names and documentation, and prints non-blocking code line and density metrics by module/area (`[6/6]`; pass `--metrics-json <path>` for machine-readable JSON). Run `python3 scripts/check_docs.py` to isolate a documentation failure. Fix the file and line in the diagnostic and rerun. In a configured checkout `pixi run test-contributions` runs the contribution tests alone.
