@@ -33,6 +33,7 @@ from ecs.slab import (
     slab_get_channel_mask,
     slab_clear_channel,
     slab_mark_all_epochs,
+    slab_tile_epochs,
 )
 from ecs.archetype import (
     INVALID_ENTITY,
@@ -460,6 +461,26 @@ def ecs_mark_all_sim_dirty(mut world: EcsWorld):
             var hdr = slab_header(cur)
             slab_mark_all_epochs(cur, Int(hdr[].entity_count), world.change_epoch)
             cur = hdr[].next_slab_ptr
+
+
+def ecs_restart_epochs(mut world: EcsWorld):
+    """Restarts the epoch counter before it wraps. Every stamp becomes 1, so readers must drop the ticks they hold."""
+    var archs = world.archetypes()
+    for a in range(Int(world.archetype_count)):
+        var cur = archs[unsafe_offset=a].head_slab_ptr
+        while cur != 0:
+            var hdr = slab_header(cur)
+            hdr[].slab_max_epoch = min(hdr[].slab_max_epoch, UInt32(1))
+            hdr[].uniform_epoch = min(hdr[].uniform_epoch, UInt32(1))
+            hdr[].cold_max_epoch = min(hdr[].cold_max_epoch, UInt32(1))
+            hdr[].cold_uniform_epoch = min(hdr[].cold_uniform_epoch, UInt32(1))
+            var stamps = slab_tile_epochs(cur)      # the lanes of every slot and their (max, uniform) pairs
+            for i in range(Int(hdr[].epoch_col_bytes) >> 2):
+                stamps[unsafe_offset=i] = min(stamps[unsafe_offset=i], UInt32(1))
+            cur = hdr[].next_slab_ptr
+    for rid in range(Int(world.resource_count)):
+        world.resources()[unsafe_offset=rid].changed_epoch = min(world.resources()[unsafe_offset=rid].changed_epoch, UInt32(1))
+    world.change_epoch = 2
 
 
 def ecs_world_reset(mut world: EcsWorld, free_fn: FreePagesFn):

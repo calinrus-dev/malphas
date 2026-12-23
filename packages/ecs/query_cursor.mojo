@@ -158,6 +158,15 @@ def _has_sparse_filter[*Ts: AccessMarker]() -> Bool:
 
 
 @always_inline
+def _has_change_column[M: AccessMarker]() -> Bool:
+    """False for tags, the built-in Prefab (5) and Disabled (6) included: no column records when they were added."""
+    comptime if M.BUILTIN_CID >= 0:
+        return M.BUILTIN_CID != 5 and M.BUILTIN_CID != 6
+    else:
+        return size_of[M.Target]() > 0
+
+
+@always_inline
 def _changed_tiles[*Ts: AccessMarker](
     s_addr: UInt64, slots: Array[Int8, len(Ts)], since_epoch: UInt32
 ) -> UInt64:
@@ -171,6 +180,7 @@ def _changed_tiles[*Ts: AccessMarker](
                 if h.cold_max_epoch <= since_epoch:
                     return 0
             else:
+                # Built-in columns have no slot of their own and share the stamps of slot 0.
                 mask &= slab_slot_changed_mask(s_addr, h, max(sl, 0), since_epoch)
     return mask
 

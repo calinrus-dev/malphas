@@ -114,7 +114,8 @@ def slab_slot_mark_row(slab_addr: UInt64, slot: Int, row: Int, epoch: UInt32):
     if slot >= Int(h.blob_col_count):
         return
     if Int(h.entity_capacity) > TILE_WIDTH:
-        slab_slot_tile_epochs(slab_addr, h, slot)[unsafe_offset=(row >> 3) & 63] = epoch
+        var ep = slab_slot_tile_epochs(slab_addr, h, slot).unsafe_offset((row >> 3) & 63)
+        ep[] = max(ep[], epoch)
     var mp = slab_slot_meta_ptr(slab_addr, h, slot)
     if epoch > mp[unsafe_offset=0]:
         mp[unsafe_offset=0] = epoch
