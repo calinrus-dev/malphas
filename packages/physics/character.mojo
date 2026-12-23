@@ -4,11 +4,13 @@ from math.vec import Vec3f
 from math.xform import Quat
 from .distance import ConvexCore, Vec3d, _wide, core_distance, core_touch_time
 from .types import (
+    ALL_LAYERS,
     BODY_FLAG_ALIVE,
     BODY_FLAG_TRIGGER,
     INVALID_BODY,
     SHAPE_BOX,
     SHAPE_CAPSULE,
+    SHAPE_HULL,
     SHAPE_PLANE,
     SHAPE_SPHERE,
     _f32_finite,
@@ -16,6 +18,7 @@ from .types import (
     body_handle_index,
     body_handle_make,
 )
+from .hull_bodies import body_core, sweep_core_hull
 from .inertia import is_identity_quat
 from .world import PhysicsWorld, body_quat, load_vec3
 from .geometry import ray_vs_oriented_capsule, ray_vs_rounded_box, ray_vs_rounded_obb, ray_vs_sphere, ray_vs_vertical_capsule
@@ -111,6 +114,7 @@ def physics_sweep_capsule(
     radius: Float32,
     half_height: Float32,
     ignore_body: UInt64 = INVALID_BODY,
+    mask: UInt32 = ALL_LAYERS,
 ) -> SweepHit:
     """Exact continuous sweep of a vertical capsule (radius, half_height) from start to end."""
     var best = SweepHit.none()
@@ -129,6 +133,7 @@ def physics_sweep_capsule(
     var ch = max(half_height, Float32(0.0))
 
     var flags_p = w.u32_col(w.off_flags)
+    var layers_p = w.u32_col(w.off_layers)
     var shape_p = w.u32_col(w.off_shape)
     var gen_p = w.u32_col(w.off_gen)
     var px_p = w.f32_col(w.off_px)
@@ -140,7 +145,7 @@ def physics_sweep_capsule(
 
     for i in range(w.high_water):
         var fl = flags_p[unsafe_offset=i]
-        if (fl & BODY_FLAG_ALIVE) == 0 or (fl & BODY_FLAG_TRIGGER) != 0:
+        if (fl & BODY_FLAG_ALIVE) == 0 or (fl & BODY_FLAG_TRIGGER) != 0 or (layers_p[unsafe_offset=i] & mask) == 0:
             continue
         var handle = body_handle_make(UInt32(i), gen_p[unsafe_offset=i])
         if handle == ignore_body:
@@ -208,6 +213,11 @@ def physics_sweep_capsule(
             if ok and t_hit < best.toi:
                 var cp = start + delta * t_hit
                 best = SweepHit(1, handle, t_hit, cp - n_hit * r, n_hit)
+        elif kind == SHAPE_HULL:
+            var t_hit = best.toi
+            var n_hit = Vec3f(0.0, 1.0, 0.0)
+            if sweep_core_hull(w, i, _upright_core(r, ch), start, delta, r, t_hit, n_hit):
+                best = SweepHit(1, handle, t_hit, start + delta * t_hit - n_hit * r, n_hit)
 
     var hit = body_handle_index(best.body)
     if best.hit != 0 and ch > Float32(0.0) and shape_p[unsafe_offset=hit] != SHAPE_PLANE:
@@ -215,7 +225,7 @@ def physics_sweep_capsule(
         var at = start + delta * best.toi
         var c = core_distance(
             _upright_core(r, ch),
-            ConvexCore.of(shape_p[unsafe_offset=hit], load_vec3(w, w.off_hx, w.off_hy, w.off_hz, hit), body_quat(w, hit)),
+            body_core(w, hit),
             _wide(load_vec3(w, w.off_px, w.off_py, w.off_pz, hit)) - _wide(at),
         )
         best.point = at + _narrow(c.on_a) - best.normal * r
@@ -228,9 +238,10 @@ def physics_sweep_sphere(
     end: Vec3f,
     radius: Float32,
     ignore_body: UInt64 = INVALID_BODY,
+    mask: UInt32 = ALL_LAYERS,
 ) -> SweepHit:
     """Continuous sphere sweep (CCD) from start to end against all solid world bodies."""
-    return physics_sweep_capsule(w, start, end, radius, Float32(0.0), ignore_body)
+    return physics_sweep_capsule(w, start, end, radius, Float32(0.0), ignore_body, mask)
 
 
 def physics_move_character(
@@ -239,6 +250,7 @@ def physics_move_character(
     mut state: CharacterState,
     desired_move: Vec3f,
     ignore_body: UInt64 = INVALID_BODY,
+    mask: UInt32 = ALL_LAYERS,
 ):
     """Moves a kinematic 3D character with exact full-capsule collide-and-slide, auto-step, and ground detection."""
     if (
@@ -261,7 +273,7 @@ def physics_move_character(
     for _ in range(4):
         if rem.length_sq() <= Float32(1e-10):
             break
-        var hit = physics_sweep_capsule(w, pos, pos + rem, cfg.radius, cfg.half_height, ignore_body)
+        var hit = physics_sweep_capsule(w, pos, pos + rem, cfg.radius, cfg.half_height, ignore_body, mask)
         if hit.hit == 0:
             pos = pos + rem
             break
@@ -270,13 +282,13 @@ def physics_move_character(
         var is_wall = hit.normal.y < cfg.max_slope_cos
         if was_grounded and is_wall and cfg.step_height > Float32(0.01):
             var up_pos = pos + Vec3f(0.0, cfg.step_height, 0.0)
-            var up_hit = physics_sweep_capsule(w, pos, up_pos, cfg.radius, cfg.half_height, ignore_body)
+            var up_hit = physics_sweep_capsule(w, pos, up_pos, cfg.radius, cfg.half_height, ignore_body, mask)
             if up_hit.hit == 0:
                 var horiz_rem = Vec3f(rem.x, 0.0, rem.z)
-                var fwd_hit = physics_sweep_capsule(w, up_pos, up_pos + horiz_rem, cfg.radius, cfg.half_height, ignore_body)
+                var fwd_hit = physics_sweep_capsule(w, up_pos, up_pos + horiz_rem, cfg.radius, cfg.half_height, ignore_body, mask)
                 if fwd_hit.hit == 0 or fwd_hit.toi > hit.toi + Float32(0.05):
                     var moved_up = up_pos + horiz_rem * (Float32(1.0) if fwd_hit.hit == 0 else max(Float32(0.0), fwd_hit.toi - Float32(0.01)))
-                    var dn_hit = physics_sweep_capsule(w, moved_up, moved_up - Vec3f(0.0, cfg.step_height + Float32(0.05), 0.0), cfg.radius, cfg.half_height, ignore_body)
+                    var dn_hit = physics_sweep_capsule(w, moved_up, moved_up - Vec3f(0.0, cfg.step_height + Float32(0.05), 0.0), cfg.radius, cfg.half_height, ignore_body, mask)
                     if dn_hit.hit != 0 and dn_hit.normal.y >= cfg.max_slope_cos:
                         pos = moved_up - Vec3f(0.0, (cfg.step_height + Float32(0.05)) * dn_hit.toi, 0.0) + dn_hit.normal * cfg.skin_width
                         break
@@ -296,6 +308,7 @@ def physics_move_character(
         cfg.radius,
         cfg.half_height,
         ignore_body,
+        mask,
     )
     if probe.hit != 0 and probe.normal.y >= cfg.max_slope_cos:
         state.grounded = 1

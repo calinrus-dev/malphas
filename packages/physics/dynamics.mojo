@@ -16,9 +16,10 @@ from math.xform import (
     Quat, QuatTile, TileBool, TileU32, quat_mul_tile, quat_normalize_tile, sincos_tile_fast,
 )
 from .inertia import SymMat3Tile, SymMat3f
+from .jobs import BODY_GRAIN, CrewPtr, LoopArgs, run_loop
 from .storage import STATE_FLOATS
 from .types import BODY_FLAG_ALIVE, BODY_FLAG_DYNAMIC, BODY_FLAG_KINEMATIC, BODY_FLAG_SLEEPING
-from .world import PhysicsWorld
+from .world import PhysicsWorld, _clear_state_row
 
 # The impulses of the last substep are only a guess for the next one, and applied to bodies that
 # have turned since they add energy. They fade once that exceeds this share of their own.
@@ -144,7 +145,27 @@ def gather_row[W: SIMDLength, //](world: PhysicsWorld, idx: SIMD[DType.uint32, W
 
 
 @always_inline
-def scatter_row[W: SIMDLength, //](world: PhysicsWorld, idx: SIMD[DType.uint32, W], row: Int, block: RowLanes[W]):
+def _store_row[only_moving: Bool](base: RowPtr, idx: UInt32, r: TileF32):
+    comptime if only_moving:
+        if r[3] == Float32(0.0):
+            return
+    base.unsafe_store[width=TILE_WIDTH](Int(idx) * STATE_FLOATS, r)
+
+
+@always_inline
+def scatter_motion[W: SIMDLength, //](world: PhysicsWorld, idx: SIMD[DType.uint32, W], block: RowLanes[W]):
+    """Stores the velocities of the bodies with mass. Every thread reads the fixed ones and the one
+    that stands in for an empty lane, so none writes them."""
+    if block.d.gt(SIMD[DType.float32, W](0.0)).reduce_and():
+        scatter_row(world, idx, 0, block)
+    else:
+        scatter_row[only_moving=True](world, idx, 0, block)
+
+
+@always_inline
+def scatter_row[W: SIMDLength, //, only_moving: Bool = False](
+    world: PhysicsWorld, idx: SIMD[DType.uint32, W], row: Int, block: RowLanes[W]
+):
     var base = state_row(world, 0, row)
     comptime for i in range(0, W, TILE_WIDTH):
         var r = _transposed(RowBlock(
@@ -152,14 +173,14 @@ def scatter_row[W: SIMDLength, //](world: PhysicsWorld, idx: SIMD[DType.uint32, 
             block.d.slice[TILE_WIDTH, offset=i](), block.e.slice[TILE_WIDTH, offset=i](), block.f.slice[TILE_WIDTH, offset=i](),
             block.g.slice[TILE_WIDTH, offset=i](), block.h.slice[TILE_WIDTH, offset=i](),
         ))
-        base.unsafe_store[width=TILE_WIDTH](Int(idx[i + 0]) * STATE_FLOATS, r.a)
-        base.unsafe_store[width=TILE_WIDTH](Int(idx[i + 1]) * STATE_FLOATS, r.b)
-        base.unsafe_store[width=TILE_WIDTH](Int(idx[i + 2]) * STATE_FLOATS, r.c)
-        base.unsafe_store[width=TILE_WIDTH](Int(idx[i + 3]) * STATE_FLOATS, r.d)
-        base.unsafe_store[width=TILE_WIDTH](Int(idx[i + 4]) * STATE_FLOATS, r.e)
-        base.unsafe_store[width=TILE_WIDTH](Int(idx[i + 5]) * STATE_FLOATS, r.f)
-        base.unsafe_store[width=TILE_WIDTH](Int(idx[i + 6]) * STATE_FLOATS, r.g)
-        base.unsafe_store[width=TILE_WIDTH](Int(idx[i + 7]) * STATE_FLOATS, r.h)
+        _store_row[only_moving](base, idx[i + 0], r.a)
+        _store_row[only_moving](base, idx[i + 1], r.b)
+        _store_row[only_moving](base, idx[i + 2], r.c)
+        _store_row[only_moving](base, idx[i + 3], r.d)
+        _store_row[only_moving](base, idx[i + 4], r.e)
+        _store_row[only_moving](base, idx[i + 5], r.f)
+        _store_row[only_moving](base, idx[i + 6], r.g)
+        _store_row[only_moving](base, idx[i + 7], r.h)
 
 
 @always_inline
@@ -309,6 +330,7 @@ def turn_free(mut q: QuatTile, mut w: Vec3Tile, inv_i: Vec3Tile, h: TileF32):
     if not round_body.reduce_and():
         var half = h * TileF32(0.5)
         var start = l
+        var rolled = q
         _spin_axis[0](q, l, dx * half)
         _spin_axis[1](q, l, dy * half)
         _spin_axis[2](q, l, dz * h)
@@ -316,7 +338,12 @@ def turn_free(mut q: QuatTile, mut w: Vec3Tile, inv_i: Vec3Tile, h: TileF32):
         _spin_axis[0](q, l, dx * half)
         _restore_energy(q, l, start, i)
         var r = _rotate(q, Vec3Tile(i.x * l.x, i.y * l.y, i.z * l.z))
+        # A round body keeps its bits whatever lies in the other lanes, even an empty slot.
         w = Vec3Tile(round_body.select(w.x, r.x), round_body.select(w.y, r.y), round_body.select(w.z, r.z))
+        q = QuatTile(
+            round_body.select(rolled.x, q.x), round_body.select(rolled.y, q.y), round_body.select(rolled.z, q.z),
+            round_body.select(rolled.w, q.w),
+        )
     q = quat_normalize_tile(q)
 
 
@@ -356,11 +383,11 @@ def _gather_quat(world: PhysicsWorld, idx: TileU32) -> QuatTile:
     )
 
 
-def load_active_bodies(world: PhysicsWorld, count: Int):
+def load_bodies(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
     """Fills the state rows of the constrained bodies from the SoA columns."""
     var zero = TileF32(0.0)
     var one = TileF32(1.0)
-    for i in range(0, count, TILE_WIDTH):
+    for i in range(begin * TILE_WIDTH, end * TILE_WIDTH, TILE_WIDTH):
         var idx = active_tile(world, i)
         var q = _gather_quat(world, idx)
         var inv_i = Vec3Tile(
@@ -382,14 +409,15 @@ def load_active_bodies(world: PhysicsWorld, count: Int):
         scatter_row(world, idx, 1, RowBlock(zero, zero, zero, zero, zero, zero, zero, one))
         scatter_row(world, idx, 2, RowBlock(m.xx, m.yy, m.zz, inv_m, m.xy, m.xz, m.yz, zero))
         scatter_row(world, idx, 3, RowBlock(q.x, q.y, q.z, q.w, inv_i.x, inv_i.y, inv_i.z, half.dot(half)))
+    return 0
 
 
-def integrate_velocities(world: PhysicsWorld, count: Int, h: Float32):
+def integrate_velocities(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
     """Gravity and damping over one substep. Kinematic bodies keep their velocity."""
-    var ht = TileF32(h)
+    var ht = TileF32(args.h)
     var zero = TileF32(0.0)
     var one = TileF32(1.0)
-    for i in range(0, count, TILE_WIDTH):
+    for i in range(begin * TILE_WIDTH, end * TILE_WIDTH, TILE_WIDTH):
         var idx = active_tile(world, i)
         var r = gather_row(world, idx, 0)
         var free = r.d.gt(zero)
@@ -404,13 +432,14 @@ def integrate_velocities(world: PhysicsWorld, count: Int, h: Float32):
             r.c.fma(e, gt * TileF32(world.gravity_z)),
             r.d, r.e * ea, r.f * ea, r.g * ea, r.h,
         ))
+    return 0
 
 
-def integrate_positions(world: PhysicsWorld, count: Int, h: Float32):
+def integrate_positions(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
     """Moves and turns the constrained bodies by one substep and refreshes their inertia."""
-    var ht = TileF32(h)
+    var ht = TileF32(args.h)
     var zero = TileF32(0.0)
-    for i in range(0, count, TILE_WIDTH):
+    for i in range(begin * TILE_WIDTH, end * TILE_WIDTH, TILE_WIDTH):
         var idx = active_tile(world, i)
         var r = gather_row(world, idx, 0)
         var dp = gather_row(world, idx, 1)
@@ -428,12 +457,13 @@ def integrate_positions(world: PhysicsWorld, count: Int, h: Float32):
         ))
         scatter_row(world, idx, 2, RowBlock(m.xx, m.yy, m.zz, r.d, m.xy, m.xz, m.yz, zero))
         scatter_row(world, idx, 3, RowBlock(q.x, q.y, q.z, q.w, inv_i.x, inv_i.y, inv_i.z, o.h))
+    return 0
 
 
-def store_active_bodies(world: PhysicsWorld, count: Int):
+def store_bodies(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
     """Writes the state rows of the constrained bodies back to the SoA columns."""
     var active = world.u32_col(world.arrays.active)
-    for i in range(count):
+    for i in range(begin * TILE_WIDTH, end * TILE_WIDTH):
         var idx = Int(active[unsafe_offset=i])
         if idx == world.capacity:
             continue
@@ -453,21 +483,36 @@ def store_active_bodies(world: PhysicsWorld, count: Int):
         world.f32_col(world.off_wx)[unsafe_offset=idx] = m.w.x
         world.f32_col(world.off_wy)[unsafe_offset=idx] = m.w.y
         world.f32_col(world.off_wz)[unsafe_offset=idx] = m.w.z
+        if m.inv_m == Float32(0.0):
+            # The turn that rounding left in the row of a fixed body would reach the contacts of later steps.
+            _clear_state_row(world, idx)
+    return 0
 
 
-def fly_free_bodies(world: PhysicsWorld, dt: Float32, substeps: Int):
+def fly_free_bodies(world: PhysicsWorld, crew: CrewPtr, dt: Float32, substeps: Int):
     """Advances the bodies that touch nothing by the closed-form solution for the whole step.
 
     Linear motion solves v' = g - c v, so a trajectory does not depend on the step length.
     Damped rotation is undamped rotation over the shorter time (1 - exp(-c t)) / c.
     """
+    _ = run_loop[_fly_block](crew, world, body_tiles(world), BODY_GRAIN, LoopArgs.of(dt, substeps))
+
+
+@always_inline
+def body_tiles(world: PhysicsWorld) -> Int:
+    return (world.high_water + TILE_WIDTH - 1) // TILE_WIDTH
+
+
+def _fly_block(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
+    var dt = args.h
+    var substeps = args.first
     var flags = world.u32_col(world.off_flags)
     var mark = world.u32_col(world.arrays.mark)
     var kinds = BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC | BODY_FLAG_KINEMATIC | BODY_FLAG_SLEEPING
     var t = TileF32(dt)
     var zero = TileF32(0.0)
     var one = TileF32(1.0)
-    for i in range(0, world.high_water, TILE_WIDTH):
+    for i in range(begin * TILE_WIDTH, end * TILE_WIDTH, TILE_WIDTH):
         var kind = flags.unsafe_load[width=TILE_WIDTH](i) & kinds
         var loose = mark.unsafe_load[width=TILE_WIDTH](i).eq(0)
         var dynamic = kind.eq(BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC) & loose
@@ -513,6 +558,7 @@ def fly_free_bodies(world: PhysicsWorld, dt: Float32, substeps: Int):
         world.f32_col(world.off_qy).unsafe_store[width=TILE_WIDTH](i, moves.select(q.y, q0.y))
         world.f32_col(world.off_qz).unsafe_store[width=TILE_WIDTH](i, moves.select(q.z, q0.z))
         world.f32_col(world.off_qw).unsafe_store[width=TILE_WIDTH](i, moves.select(q.w, q0.w))
+    return 0
 
 
 @always_inline

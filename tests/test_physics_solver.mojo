@@ -432,6 +432,26 @@ def test_embedded_body_leaves_the_floor_before_it_sleeps() raises:
         physics_world_destroy(w, free)
 
 
+def test_nothing_sleeps_in_the_air() raises:
+    """Under weak gravity a thrown pair is slow for a second at the top. Without gravity it may rest there."""
+    for g in [Float32(-0.05), Float32(0)]:
+        var w = world()
+        w.sleep_delay_sec = 0.45
+        w.gravity_y = g
+        var bank = PhysicsJointBank.empty()
+        _ = physics_joint_bank_init(bank, alloc, 16, 16)
+        var a = physics_spawn_body(w, solid(SHAPE_SPHERE, Vec3f(0, 1, 0)))
+        var b = physics_spawn_body(w, solid(SHAPE_SPHERE, Vec3f(2, 1, 0)))
+        _ = physics_joint_add(bank, JOINT_DISTANCE, a, b, Vec3f(0, 0, 0), Vec3f(0, 0, 0), 2)
+        if g != 0:
+            physics_set_velocity(w, a, Vec3f(0, 0.1, 0))
+            physics_set_velocity(w, b, Vec3f(0, 0.1, 0))
+        for _ in range(900):
+            physics_step(w, bank, DT)
+        assert_true(physics_is_sleeping(w, a))
+        assert_almost_equal(physics_get_position(w, a).y, Float32(0.5) if g != 0 else Float32(1), atol=2e-3)
+
+
 def test_trigger_changes_and_new_walls_wake_sleepers() raises:
     for mode in range(3):
         var w = world()
