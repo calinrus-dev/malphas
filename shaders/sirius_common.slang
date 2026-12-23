@@ -204,6 +204,13 @@ bool sirius_pick_light_tile_nee4(
     return true;
 }
 
+// The front of a triangle is the side from which its corners turn counterclockwise, as in glTF. Vertex normals can
+// point to the back; a hit that followed them would see an emitter shine on the side that light sampling leaves dark.
+float3 sirius_front_normal(float3 ln, float3* verts, uint i0, uint i1, uint i2) {
+    float3 face = cross(verts[i1] - verts[i0], verts[i2] - verts[i0]);
+    return (dot(ln, face) < 0.0f) ? -ln : ln;
+}
+
 float3 sirius_xform_normal(GpuInstanceXform xf, float3 ln) {
     float3 c0 = float3(xf.world_rel_cam[0][0], xf.world_rel_cam[1][0], xf.world_rel_cam[2][0]);
     float3 c1 = float3(xf.world_rel_cam[0][1], xf.world_rel_cam[1][1], xf.world_rel_cam[2][1]);

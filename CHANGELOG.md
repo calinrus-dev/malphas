@@ -26,7 +26,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - **Math:** octahedral, RGB9E5, inverse and projection helpers at small scales and range edges, equal on CPU and GPU.
 - **Input replay:** a modifier released without another event is recorded.
 - **Render graph:** the first use of reused transient memory waits for the resource that held it before.
-- **Sirius GI:** reuse counts samples that found no light, so it no longer brightens shadowed regions. Emissive shadow rays end at the light sample, and the SDF clipmap and World Cache follow the camera.
+- **Sirius GI:** reuse counts samples that found no light, so it no longer brightens shadowed regions. Emissive shadow rays end at the light sample. A light in a mirrored instance, or with vertex normals that point to its back, shines from its front face. The SDF clipmap and World Cache follow the camera.
 - **Tier 0:** walls thinner than a voxel block light in the SDF clipmap, at least one voxel thick. The Golden Master mean rises from 18.3 to 20.0 dB.
 - **Rendering:** invalid barriers, and entities or scene data lost when a table grows or a pack fails to reload. Hidden entities leave the image, and a small window no longer stops the renderer. The view reaches 1,000 m, and an imported mesh no longer vanishes while part of it is in view. The sun angles of the Environment turn the sun. Under an authored sky, fog density 0 draws no haze.
 - **Play:** scenes keep real time down to 4 fps, colliders follow the entities that a project moves, spawns or despawns, and a jump press is buffered once. The third-person camera and the direction of sounds match the view.

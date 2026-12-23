@@ -268,6 +268,7 @@ bool trace_secondary_bounce(
                 GpuVertexAttr32* attrs = (GpuVertexAttr32*)mesh.vertex_attr_bda;
                 float b0 = 1.0f - b.x - b.y;
                 float3 ln = attrs[idxs[tb]].normal * b0 + attrs[idxs[tb + 1u]].normal * b.x + attrs[idxs[tb + 2u]].normal * b.y;
+                ln = sirius_front_normal(ln, (float3*)mesh.vertex_pos_bda, idxs[tb], idxs[tb + 1u], idxs[tb + 2u]);
                 hn = sirius_xform_normal(hxf, ln);
                 huv = attrs[idxs[tb]].uv * b0 + attrs[idxs[tb + 1u]].uv * b.x + attrs[idxs[tb + 2u]].uv * b.y;
             }
