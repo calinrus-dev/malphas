@@ -344,7 +344,7 @@ def world_inv_inertia_tile(q: QuatTile, inv_i: Vec3Tile) -> SymMat3Tile:
 
 
 @always_inline
-def _active_tile(world: PhysicsWorld, i: Int) -> TileU32:
+def active_tile(world: PhysicsWorld, i: Int) -> TileU32:
     return world.u32_col(world.arrays.active).unsafe_load[width=TILE_WIDTH](i)
 
 
@@ -361,7 +361,7 @@ def load_active_bodies(world: PhysicsWorld, count: Int):
     var zero = TileF32(0.0)
     var one = TileF32(1.0)
     for i in range(0, count, TILE_WIDTH):
-        var idx = _active_tile(world, i)
+        var idx = active_tile(world, i)
         var q = _gather_quat(world, idx)
         var inv_i = Vec3Tile(
             gather_col(world, world.off_inv_ix, idx),
@@ -370,6 +370,9 @@ def load_active_bodies(world: PhysicsWorld, count: Int):
         )
         var m = world_inv_inertia_tile(q, inv_i)
         var inv_m = gather_col(world, world.off_inv_mass, idx)
+        var half = Vec3Tile(
+            gather_col(world, world.off_hx, idx), gather_col(world, world.off_hy, idx), gather_col(world, world.off_hz, idx)
+        )
         scatter_row(world, idx, 0, RowBlock(
             gather_col(world, world.off_vx, idx), gather_col(world, world.off_vy, idx),
             gather_col(world, world.off_vz, idx), inv_m,
@@ -378,7 +381,7 @@ def load_active_bodies(world: PhysicsWorld, count: Int):
         ))
         scatter_row(world, idx, 1, RowBlock(zero, zero, zero, zero, zero, zero, zero, one))
         scatter_row(world, idx, 2, RowBlock(m.xx, m.yy, m.zz, inv_m, m.xy, m.xz, m.yz, zero))
-        scatter_row(world, idx, 3, RowBlock(q.x, q.y, q.z, q.w, inv_i.x, inv_i.y, inv_i.z, zero))
+        scatter_row(world, idx, 3, RowBlock(q.x, q.y, q.z, q.w, inv_i.x, inv_i.y, inv_i.z, half.dot(half)))
 
 
 def integrate_velocities(world: PhysicsWorld, count: Int, h: Float32):
@@ -387,7 +390,7 @@ def integrate_velocities(world: PhysicsWorld, count: Int, h: Float32):
     var zero = TileF32(0.0)
     var one = TileF32(1.0)
     for i in range(0, count, TILE_WIDTH):
-        var idx = _active_tile(world, i)
+        var idx = active_tile(world, i)
         var r = gather_row(world, idx, 0)
         var free = r.d.gt(zero)
         var lin = decay_factors(gather_col(world, world.off_lin_damp, idx) * ht)
@@ -408,7 +411,7 @@ def integrate_positions(world: PhysicsWorld, count: Int, h: Float32):
     var ht = TileF32(h)
     var zero = TileF32(0.0)
     for i in range(0, count, TILE_WIDTH):
-        var idx = _active_tile(world, i)
+        var idx = active_tile(world, i)
         var r = gather_row(world, idx, 0)
         var dp = gather_row(world, idx, 1)
         var o = gather_row(world, idx, 3)
@@ -424,7 +427,7 @@ def integrate_positions(world: PhysicsWorld, count: Int, h: Float32):
             r.a.fma(ht, dp.a), r.b.fma(ht, dp.b), r.c.fma(ht, dp.c), zero, dq.x, dq.y, dq.z, dq.w,
         ))
         scatter_row(world, idx, 2, RowBlock(m.xx, m.yy, m.zz, r.d, m.xy, m.xz, m.yz, zero))
-        scatter_row(world, idx, 3, RowBlock(q.x, q.y, q.z, q.w, inv_i.x, inv_i.y, inv_i.z, zero))
+        scatter_row(world, idx, 3, RowBlock(q.x, q.y, q.z, q.w, inv_i.x, inv_i.y, inv_i.z, o.h))
 
 
 def store_active_bodies(world: PhysicsWorld, count: Int):

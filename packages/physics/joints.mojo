@@ -331,20 +331,33 @@ def joints_warm_start(world: PhysicsWorld, bank: PhysicsJointBank, h: Float32):
 def _shift(world: PhysicsWorld, idx: Int, move: Vec3f, turn: Vec3f):
     """Displaces a solver body by a translation and a world rotation vector.
 
-    The angular velocity turns with the body, or a rod turned across its spin would gain energy.
+    The turn is a correction and no torque, so the angular momentum stays: carried along with the
+    body, the axis of a fast top would sink. On the axis of a thin rod a trace of momentum is a wild
+    spin, so there the moment counts as half the largest one, as in a disc. The energy stays too, or
+    a chain would gain some with every correction.
     """
     var d, t = load_displacement(world, idx)
     var by = integrate_quat(Quat.identity(), turn, Float32(1.0))
     d = d + move
     t = by.mul(t).normalized()
-    var q = by.mul(load_orientation(world, idx)).normalized()
-    var m = load_motion(world, idx)
-    m.w = by.rotate_vec3(m.w)
-    store_motion(world, idx, m)
+    var before = load_orientation(world, idx)
+    var q = by.mul(before).normalized()
+    var turned = state_row(world, idx, 3)
+    var inv = Vec3f(turned[unsafe_offset=4], turned[unsafe_offset=5], turned[unsafe_offset=6])
+    if not (inv.x == inv.y and inv.y == inv.z):
+        var m = load_motion(world, idx)
+        var w = before.conjugate().rotate_vec3(m.w)
+        var l = Vec3f(w.x / inv.x, w.y / inv.y, w.z / inv.z)
+        var change = q.conjugate().rotate_vec3(before.rotate_vec3(l)) - l  # Seen from the body
+        var most = Float32(2.0) * min(inv.x, min(inv.y, inv.z))
+        var u = w + Vec3f(change.x * min(inv.x, most), change.y * min(inv.y, most), change.z * min(inv.z, most))
+        var energy = u.x * u.x / inv.x + u.y * u.y / inv.y + u.z * u.z / inv.z
+        if energy > Float32(0.0):
+            m.w = q.rotate_vec3(u * sqrt(w.dot(l) / energy))
+            store_motion(world, idx, m)
     var pose = state_row(world, idx, 1)
     pose[unsafe_offset=0] = d.x; pose[unsafe_offset=1] = d.y; pose[unsafe_offset=2] = d.z
     pose[unsafe_offset=4] = t.x; pose[unsafe_offset=5] = t.y; pose[unsafe_offset=6] = t.z; pose[unsafe_offset=7] = t.w
-    var turned = state_row(world, idx, 3)
     turned[unsafe_offset=0] = q.x; turned[unsafe_offset=1] = q.y
     turned[unsafe_offset=2] = q.z; turned[unsafe_offset=3] = q.w
 
@@ -368,6 +381,20 @@ def _impulse(block: JointBlock, slip: Vec3f, spin: Vec3f) -> Tuple[Vec3f, Vec3f]
     if block.line > Float32(0.0):
         return block.normal * (-block.line * slip.dot(block.normal)), Vec3f(0.0, 0.0, 0.0)
     return block.solve(slip, spin)
+
+
+@always_inline
+def _closing_impulse(
+    s: JointState, ma: Motion, mb: Motion, ia: SymMat3f, ib: SymMat3f, slip: Vec3f, spin: Vec3f
+) -> Tuple[Vec3f, Vec3f]:
+    """The impulse that stops `slip` and `spin`. Rounding can leave the block too stiff for a small
+    body on a long arm, so it is scaled to take out the most energy it can: by 1 for an exact block."""
+    var f, t = _impulse(s.block, slip, spin)
+    var ta = s.arm_a.cross(f) + t
+    var tb = s.arm_b.cross(f) + t
+    var work = f.length_sq() * (ma.inv_m + mb.inv_m) + ta.dot(ia.mul(ta)) + tb.dot(ib.mul(tb))
+    var share = -(slip.dot(f) + spin.dot(t)) / work if work > Float32(0.0) else Float32(0.0)
+    return f * share, t * share
 
 
 def _project(world: PhysicsWorld, joint: PhysicsJoint, mut s: JointState, h: Float32):
@@ -438,24 +465,40 @@ def joints_solve(world: PhysicsWorld, mut bank: PhysicsJointBank, h: Float32, us
                 s.bias_turn = s.turn * s.rate
             slip = slip + s.bias
             spin = spin + s.bias_turn
-            f, t = s.block.solve(slip, spin)
-            # Rounding can leave the block too stiff for a small body on a long arm. The impulse that
-            # takes the most energy out along (f, t) is `share` of it, 1 for an exact block.
-            var ta = s.arm_a.cross(f) + t
-            var tb = s.arm_b.cross(f) + t
-            var work = (
-                f.length_sq() * (ma.inv_m + mb.inv_m)
-                + ta.dot(load_inv_inertia(world, a).mul(ta)) + tb.dot(load_inv_inertia(world, b).mul(tb))
-            )
-            var share = -(slip.dot(f) + spin.dot(t)) / work if work > Float32(0.0) else Float32(0.0)
-            f = f * (s.mass_scale * share) - s.force * s.impulse_scale
-            t = t * (s.mass_scale * share) - s.torque * s.impulse_scale
+            f, t = _closing_impulse(s, ma, mb, load_inv_inertia(world, a), load_inv_inertia(world, b), slip, spin)
+            f = f * s.mass_scale - s.force * s.impulse_scale
+            t = t * s.mass_scale - s.torque * s.impulse_scale
             s.force = s.force + f
             s.torque = s.torque + t
         _apply(ma, mb, load_inv_inertia(world, a), load_inv_inertia(world, b), s.arm_a, s.arm_b, f, t)
         store_motion(world, a, ma)
         store_motion(world, b, mb)
         ss[unsafe_offset=k] = s
+
+
+def joints_follow(world: PhysicsWorld, mut bank: PhysicsJointBank, now: UInt32):
+    """Takes the bodies of rigid joints along with an impact, which strikes them too. The joints do not
+    keep that impulse: a warm start would repeat the blow."""
+    var blow = world.u32_col(world.arrays.mark)
+    for k in range(bank.joint_count):
+        var j = bank.joints()[unsafe_offset=k]
+        var s = bank.states()[unsafe_offset=k]
+        if j.kind == _JOINT_FREE or not s.active or s.impulse_scale != Float32(0.0):
+            continue
+        _refresh(world, j, s)
+        var a = Int(s.a)
+        var b = Int(s.b)
+        var ma = load_motion(world, a)
+        var mb = load_motion(world, b)
+        var ia = load_inv_inertia(world, a)
+        var ib = load_inv_inertia(world, b)
+        var slip = (mb.v + mb.w.cross(s.arm_b)) - (ma.v + ma.w.cross(s.arm_a))
+        var f, t = _closing_impulse(s, ma, mb, ia, ib, slip, mb.w - ma.w)
+        _apply(ma, mb, ia, ib, s.arm_a, s.arm_b, f, t)
+        store_motion(world, a, ma)
+        store_motion(world, b, mb)
+        blow[unsafe_offset=a] = now
+        blow[unsafe_offset=b] = now
 
 
 @always_inline

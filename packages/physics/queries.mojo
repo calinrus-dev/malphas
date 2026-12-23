@@ -13,6 +13,9 @@ from .types import (
 from .world import PhysicsWorld, body_quat
 
 
+comptime TINY: Float32 = 1.1754944e-38  # Smallest divisor that keeps a degenerate triangle finite
+
+
 @fieldwise_init
 struct TriMeshTriangle(Copyable, Movable, TrivialRegisterPassable):
     """36-byte static triangle collider (v0, v1, v2)."""
@@ -221,11 +224,6 @@ def _vsub(a: Vec3f, b: Vec3f) -> Vec3f:
     return Vec3f(a.x - b.x, a.y - b.y, a.z - b.z)
 
 
-@always_inline
-def _vcross(a: Vec3f, b: Vec3f) -> Vec3f:
-    return Vec3f(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
-
-
 def physics_trimesh_raycast(
     tris: Pointer[TriMeshTriangle, ImmAnyOrigin],
     tri_count: Int,
@@ -233,37 +231,56 @@ def physics_trimesh_raycast(
     direction: Vec3f,
     max_dist: Float32,
 ) -> RaycastHit:
-    """Watertight Möller-Trumbore ray-vs-TriMesh intersection for static level geometry."""
+    """Watertight ray against the triangles of a static level (Woop, Benthin and Wald 2013).
+
+    The ray becomes an axis, and each edge a line in the plane across it. Two triangles that share
+    an edge see the ray on opposite sides of it, or on it: products of Float32 are exact in Float64.
+    """
     var best = RaycastHit.miss()
     if tri_count <= 0 or max_dist <= 0.0:
         return best
     var d = direction.normalized()
+    var along = 0 if abs(d.x) > max(abs(d.y), abs(d.z)) else (1 if abs(d.y) > abs(d.z) else 2)
     var best_t = max_dist
     for i in range(tri_count):
         var tri = tris[unsafe_offset=i]
-        var e1 = _vsub(tri.v1, tri.v0)
-        var e2 = _vsub(tri.v2, tri.v0)
-        var h = _vcross(d, e2)
-        var a = e1.dot(h)
-        if abs(a) < Float32(1e-7):
+        var a = _across_ray(tri.v0 - origin, d, along)
+        var b = _across_ray(tri.v1 - origin, d, along)
+        var c = _across_ray(tri.v2 - origin, d, along)
+        var u = _edge_side(c, b)
+        var v = _edge_side(a, c)
+        var w = _edge_side(b, a)
+        if min(u, v, w) < 0.0 and max(u, v, w) > 0.0:
             continue
-        var f = Float32(1.0) / a
-        var s = _vsub(origin, tri.v0)
-        var u = f * s.dot(h)
-        if u < 0.0 or u > 1.0:
+        var area = u + v + w
+        if area == 0.0:
             continue
-        var q = _vcross(s, e1)
-        var v = f * d.dot(q)
-        if v < 0.0 or u + v > 1.0:
-            continue
-        var t = f * e2.dot(q)
+        var t = Float32((u * Float64(a.z) + v * Float64(b.z) + w * Float64(c.z)) / area)
         if t > Float32(1e-5) and t < best_t:
             best_t = t
-            var n = _vcross(e1, e2).normalized()
+            var n = (tri.v1 - tri.v0).cross(tri.v2 - tri.v0).normalized()
             if n.dot(d) > 0.0:
-                n = Vec3f(-n.x, -n.y, -n.z)
-            best = RaycastHit(UInt64(i), UInt64(i), Vec3f(origin.x + d.x * t, origin.y + d.y * t, origin.z + d.z * t), n, t, 1)
+                n = -n
+            best = RaycastHit(UInt64(i), UInt64(i), origin + d * t, n, t, 1)
     return best
+
+
+@always_inline
+def _across_ray(p: Vec3f, d: Vec3f, along: Int) -> Vec3f:
+    """`p` sheared so that the ray `d` runs along z, which then is the distance on the ray."""
+    if along == 0:
+        var t = p.x / d.x
+        return Vec3f(p.y - d.y * t, p.z - d.z * t, t)
+    if along == 1:
+        var t = p.y / d.y
+        return Vec3f(p.z - d.z * t, p.x - d.x * t, t)
+    var t = p.z / d.z
+    return Vec3f(p.x - d.x * t, p.y - d.y * t, t)
+
+
+@always_inline
+def _edge_side(p: Vec3f, q: Vec3f) -> Float64:
+    return Float64(p.x) * Float64(q.y) - Float64(p.y) * Float64(q.x)
 
 
 def _closest_point_on_tri(p: Vec3f, a: Vec3f, b: Vec3f, c: Vec3f) -> Vec3f:
@@ -277,7 +294,7 @@ def _closest_point_on_tri(p: Vec3f, a: Vec3f, b: Vec3f, c: Vec3f) -> Vec3f:
         return b
     var vc = d1 * d4 - d3 * d2
     if vc <= 0.0 and d1 >= 0.0 and d3 <= 0.0:
-        var v = d1 / max(d1 - d3, Float32(1e-7))
+        var v = d1 / max(d1 - d3, TINY)
         return Vec3f(a.x + ab.x * v, a.y + ab.y * v, a.z + ab.z * v)
     var cp = _vsub(p, c)
     var d5 = ab.dot(cp); var d6 = ac.dot(cp)
@@ -285,14 +302,14 @@ def _closest_point_on_tri(p: Vec3f, a: Vec3f, b: Vec3f, c: Vec3f) -> Vec3f:
         return c
     var vb = d5 * d2 - d1 * d6
     if vb <= 0.0 and d2 >= 0.0 and d6 <= 0.0:
-        var w = d2 / max(d2 - d6, Float32(1e-7))
+        var w = d2 / max(d2 - d6, TINY)
         return Vec3f(a.x + ac.x * w, a.y + ac.y * w, a.z + ac.z * w)
     var va = d3 * d6 - d5 * d4
     if va <= 0.0 and (d4 - d3) >= 0.0 and (d5 - d6) >= 0.0:
-        var w = (d4 - d3) / max((d4 - d3) + (d5 - d6), Float32(1e-7))
+        var w = (d4 - d3) / max((d4 - d3) + (d5 - d6), TINY)
         var bc = _vsub(c, b)
         return Vec3f(b.x + bc.x * w, b.y + bc.y * w, b.z + bc.z * w)
-    var denom = Float32(1.0) / max(va + vb + vc, Float32(1e-7))
+    var denom = Float32(1.0) / max(va + vb + vc, TINY)
     var v = vb * denom; var w = vc * denom
     return Vec3f(a.x + ab.x * v + ac.x * w, a.y + ab.y * v + ac.y * w, a.z + ab.z * v + ac.z * w)
 
