@@ -1,3 +1,4 @@
+from std.builtin.rebind import downcast
 from std.reflection import reflect
 from std.sys import size_of, align_of
 from math.vec import TILE_WIDTH, TileF32
@@ -343,15 +344,24 @@ def _hash_leaves[T: AnyType](h_in: UInt64, base_off: Int) -> UInt64:
         return h
 
 
+trait _BuiltinMarker:
+    """A tag that names a built-in component slot, so it must hash like that slot."""
+
+    comptime BUILTIN_HASH: UInt64
+
+
 def schema_hash_of[T: AnyType]() -> UInt64:
     """
     Deterministic compile-time FNV-1a 64-bit schema hash over reflect[T].name()
     plus every flattened leaf's name, dtype code, byte size, and byte offset.
     """
-    var h: UInt64 = 14695981039346656037
-    h = _fnv_slice(h, reflect[T].name())
-    h = _hash_leaves[T](h, 0)
-    return h | 1
+    comptime if conforms_to(T, _BuiltinMarker):
+        return downcast[T, _BuiltinMarker].BUILTIN_HASH
+    else:
+        var h: UInt64 = 14695981039346656037
+        h = _fnv_slice(h, reflect[T].name())
+        h = _hash_leaves[T](h, 0)
+        return h | 1
 
 
 def _fill_leaf_meta[T: AnyType](

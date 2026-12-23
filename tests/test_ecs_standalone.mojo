@@ -1117,7 +1117,7 @@ def test_dead_handle_no_resurrection_31bit_gen_and_64_workers() raises:
         assert_true(ecs_despawn(w, cur_h))
         cur_h = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 0.0, 0.0, 0.0)
     assert_equal(entity_index(cur_h), entity_index(first_h))
-    assert_equal(entity_generation(cur_h), UInt32(70000))
+    assert_equal(entity_generation(cur_h), entity_generation(first_h) + UInt32(70000))
     assert_true(ecs_is_alive(w, cur_h))
     assert_true(not ecs_is_alive(w, first_h))
     assert_true(not ecs_is_alive(w, stale_4464))
@@ -1349,6 +1349,26 @@ def test_snapshot_loads_into_a_world_with_other_component_ids() raises:
     _standalone_free(buf, BYTES)
     _standalone_free(copy, BYTES)
     ecs_world_destroy(r, _standalone_free)
+
+
+def test_reset_keeps_earlier_handles_dead() raises:
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _standalone_alloc, 256, _standalone_free), Int32(0))
+    var live = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 1.0, 0.0, 0.0)
+    var dead = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 2.0, 0.0, 0.0)
+    assert_true(ecs_despawn(w, dead))
+    ecs_world_reset(w, _standalone_free)
+
+    var fresh = Array[UInt64, 3](fill=INVALID_ENTITY)
+    var out = UInt64(Int(fresh.unsafe_ptr()))
+    assert_equal(ecs_spawn_batch_dynamic_256(w, _standalone_alloc, _standalone_free, 3, CompMask256.from_lo(COMP_TRANSFORM), out), 3)
+    assert_false(ecs_is_alive(w, live))
+    assert_false(ecs_is_alive(w, dead))
+    for i in range(3):
+        assert_true(ecs_is_alive(w, fresh[i]))
+        assert_equal(entity_index(fresh[i]), UInt32(i + 1))
+        assert_true(fresh[i] != live and fresh[i] != dead)
+    ecs_world_destroy(w, _standalone_free)
 
 
 def test_synced_rows_keep_their_flag_when_they_move() raises:

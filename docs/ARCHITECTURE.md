@@ -153,6 +153,7 @@ The Player stores the owning world pointer in the host frame state. Initializati
 - **Automatic Per-Field SoA (`STORAGE_TABLE_PLANAR_SOA = 5`) & `PlanarView[T]`:**
   - `ecs_register_typed[T]` automatically routes hot scalar POD structs (`LEAF_COUNT <= 16`) into **True Per-Field SoA** columns (`CompPlanarLayout` side-table inside `POOL_ARCHETYPES_BYTES`, preserving `Archetype == 512 B` and `SlabHeader == 128 B`).
   - `ecs_arch_planar_view[T](arch, slab_addr, comp_id) -> PlanarView[T]` returns 64B-aligned per-leaf column pointers (`col_f32/u32/i32`, `load_f32_tile`, `store_f32_tile`, `load_tile`, `store_tile`) with layout bit-identical to `GpuPlanarLayoutDesc`.
+  - The slab views `planar[T]()` and `mut_planar[T]()` check the tile index of `load_tile`, `store_tile` and their `_idx` forms: outside the view a load returns zeros and a store does nothing. The `unsafe_` forms skip the check. `PlanarView[T]` does not check.
 - **Six Storage Backends + `CompMask256` (`MAX_COMPONENTS = 256`):**
   1. `STORAGE_PLANAR_SOA`: Built-in 64B-aligned `W = 8` SIMD core columns (`Transform`, `Velocity`, `WorldTransform`, `Render`, `Data`).
   2. `STORAGE_TABLE_PLANAR_SOA`: User-defined True Per-Field SoA structs with `W = 8` SIMD leaf columns.

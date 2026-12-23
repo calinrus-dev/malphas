@@ -10,7 +10,7 @@ from ecs.slab import COMP_DISABLED, COMP_PREFAB
 from ecs.archetype import QueryCache
 from ecs.world_core import EcsWorld, ecs_make_query_cache_256
 from ecs.world_storage import ecs_find_component_by_hash, ecs_find_resource_by_hash
-from ecs.planar_meta import schema_hash_of
+from ecs.planar_meta import _BuiltinMarker, schema_hash_of
 
 comptime ACCESS_READ: UInt8 = 1
 comptime ACCESS_MUT: UInt8 = 2
@@ -43,12 +43,12 @@ struct CoreHierarchy:
     pass
 
 
-struct CorePrefab:
-    pass
+struct CorePrefab(_BuiltinMarker):
+    comptime BUILTIN_HASH: UInt64 = 0x1006
 
 
-struct CoreDisabled:
-    pass
+struct CoreDisabled(_BuiltinMarker):
+    comptime BUILTIN_HASH: UInt64 = 0x1007
 
 
 struct CoreData:
