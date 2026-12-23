@@ -1,6 +1,6 @@
 """Core-side skeletal & morph-target animation runtime over `MalphasHostRenderTable`.
 
-Supports multi-clip playback with smooth crossfade blending, per-slot `AnimStateMachine`,
+Supports multi-clip playback with inertialized transitions, per-slot `AnimStateMachine`,
 partial-body `BoneMask` / additive layers, analytic Two-Bone & LookAt IK, ECS `SceneAnimator`
 synchronization, live pose overrides (`skin_runtime_sample_pose` / `skin_runtime_submit_pose`),
 and up to 8 GPU morph targets per slot.
@@ -17,7 +17,6 @@ from animation import (
     PoseBuffer,
     SkeletonAsset,
     anim_compute_skin_palette,
-    anim_pose_blend,
     skeleton_destroy,
     skeleton_init,
     skeleton_set_bone,
@@ -41,7 +40,9 @@ from anim_runtime.skin_anim_graph import (
     skin_advance_clip_time,
     skin_get_clip_desc,
     skin_graph_apply_post_base,
+    skin_graph_inertialize,
     skin_graph_init_default_fsm,
+    skin_graph_measure_pending,
     skin_graph_step,
     skin_sample_clip_pose,
     verify_skin_graph_layouts,
@@ -53,7 +54,7 @@ comptime SKIN_RUNTIME_MAX_MORPHS: Int = 8
 
 @fieldwise_init
 struct SkinSlot(TrivialRegisterPassable):
-    """Per-slot runtime state (multi-clip crossfade + morph target weights)."""
+    """Per-slot runtime state (playing clip + morph target weights)."""
     var skel: SkeletonAsset
     var desc: SkinDesc
     var time_s: Float32
@@ -62,10 +63,6 @@ struct SkinSlot(TrivialRegisterPassable):
     var driven: UInt32
     var valid: UInt32
     var active_clip: UInt32
-    var prev_clip: UInt32
-    var prev_time_s: Float32
-    var blend_elapsed: Float32
-    var blend_duration: Float32
     var morph_dirty: UInt32
     var morph_w0: Float32
     var morph_w1: Float32
@@ -81,7 +78,7 @@ struct SkinSlot(TrivialRegisterPassable):
         return Self(
             SkeletonAsset.empty(), SkinDesc.zero(),
             0.0, 1.0, 1, 0, 0,
-            0, 0, 0.0, 0.0, 0.0, 0,
+            0, 0,
             0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
         )
 
@@ -213,7 +210,7 @@ def _build_slot(alloc_fn: AllocPagesFn, d: SkinDesc, mut out: SkinSlot) -> Bool:
         ok = ok and placed and skeleton_set_inv_bind(skel, b, _mat_from_rows(ibm, b * 12))
     out = SkinSlot(
         skel, d, 0.0, 1.0, 1, 0, UInt32(1) if ok else UInt32(0),
-        0, 0, 0.0, 0.0, 0.0, 0,
+        0, 0,
         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
     )
     return ok
@@ -266,36 +263,22 @@ def skin_runtime_sync(
 
 
 def skin_runtime_sample_pose(rt: SkinRuntime, slot: Int, mut pose: PoseBuffer) -> Bool:
-    """Samples active clip/FSM (with crossfade), applies BoneMask/additive layer & IK into `pose`."""
+    """Samples active clip/FSM plus its transition offset, applies BoneMask/additive layer & IK into `pose`."""
     if rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count):
         return False
     var s = _slots(rt)[unsafe_offset=slot]
     if s.valid == 0 or s.skel.bone_count == 0:
         return False
     var gp = _graph_at(rt, slot)
+    var clip = s.active_clip
+    var time_s = s.time_s
     if gp[].fsm_enabled != 0 and gp[].fsm.state_count > 0:
-        var st = gp[].fsm.states.unsafe_ptr()[unsafe_offset=gp[].fsm.current_state]
-        var cur_c = skin_get_clip_desc(s.desc, UInt32(max(Int(st.clip_idx), 0)))
-        skin_sample_clip_pose(s.skel, cur_c, gp[].fsm.current_time_s, pose)
-        if gp[].fsm.is_blending():
-            var pst = gp[].fsm.states.unsafe_ptr()[unsafe_offset=gp[].fsm.prev_state]
-            var prev_c = skin_get_clip_desc(s.desc, UInt32(max(Int(pst.clip_idx), 0)))
-            var prev_pose = PoseBuffer(0)
-            skin_sample_clip_pose(s.skel, prev_c, gp[].fsm.prev_time_s, prev_pose)
-            var blended = PoseBuffer(0)
-            anim_pose_blend(prev_pose, pose, gp[].fsm.blend_alpha(), blended)
-            pose = blended^
-    else:
-        var cur_c = skin_get_clip_desc(s.desc, s.active_clip)
-        skin_sample_clip_pose(s.skel, cur_c, s.time_s, pose)
-        if s.blend_duration > Float32(1e-4) and s.blend_elapsed < s.blend_duration:
-            var prev_pose = PoseBuffer(0)
-            var prev_c = skin_get_clip_desc(s.desc, s.prev_clip)
-            skin_sample_clip_pose(s.skel, prev_c, s.prev_time_s, prev_pose)
-            var alpha = min(max(s.blend_elapsed / s.blend_duration, Float32(0.0)), Float32(1.0))
-            var blended = PoseBuffer(0)
-            anim_pose_blend(prev_pose, pose, alpha, blended)
-            pose = blended^
+        var pending = gp[].fsm.inertia_pending
+        var idx = gp[].fsm.prev_state if pending else gp[].fsm.current_state
+        clip = UInt32(max(Int(gp[].fsm.states.unsafe_ptr()[unsafe_offset=idx].clip_idx), 0))
+        time_s = gp[].fsm.prev_time_s if pending else gp[].fsm.current_time_s
+    skin_sample_clip_pose(s.skel, skin_get_clip_desc(s.desc, clip), time_s, pose)
+    gp[].fsm.inertia.apply(pose)
 
     skin_graph_apply_post_base(s.skel, s.desc, gp[], pose)
     return True
@@ -342,22 +325,34 @@ def skin_runtime_set_playback(mut rt: SkinRuntime, slot: Int, speed: Float32, pl
     slots[unsafe_offset=slot] = s
 
 
-def skin_runtime_crossfade_clip(mut rt: SkinRuntime, slot: Int, target_clip: UInt32, blend_duration_s: Float32 = 0.25):
-    """Switches `slot` to `target_clip` with a linear crossfade over `blend_duration_s` seconds."""
+def skin_runtime_crossfade_clip(
+    mut rt: SkinRuntime, slot: Int, target_clip: UInt32, blend_duration_s: Float32 = 0.25
+) -> Bool:
+    """Switches `slot` to `target_clip`, decaying the pose offset over `blend_duration_s` seconds. Returns False
+    for a bad slot or clip, and while the state machine owns the slot."""
     if rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count):
-        return
+        return False
     var slots = _slots(rt)
     var s = slots[unsafe_offset=slot]
     var max_c = s.desc.clip_count if s.desc.clip_count > 0 else UInt32(1)
-    if target_clip >= max_c or target_clip == s.active_clip:
-        return
-    s.prev_clip = s.active_clip
-    s.prev_time_s = s.time_s
+    var gp = _graph_at(rt, slot)
+    if target_clip >= max_c or gp[].fsm_enabled != 0:
+        return False
+    if target_clip == s.active_clip:
+        return True
+    if blend_duration_s > Float32(1e-4) and s.skel.bone_count > 0:
+        var speed = s.speed if s.playing != 0 else Float32(0.0)
+        skin_graph_inertialize(
+            s.skel, s.desc, gp[], s.active_clip, s.time_s, speed, target_clip, 0.0, speed, blend_duration_s,
+            gp[].fsm.holding,
+        )
+    else:
+        gp[].fsm.inertia.reset()
     s.active_clip = target_clip
     s.time_s = 0.0
-    s.blend_elapsed = 0.0
-    s.blend_duration = max(blend_duration_s, Float32(0.0))
+    gp[].fsm.holding = False
     slots[unsafe_offset=slot] = s
+    return True
 
 
 def skin_runtime_set_morph_weight(mut rt: SkinRuntime, slot: Int, target_idx: Int, weight: Float32):
@@ -369,10 +364,31 @@ def skin_runtime_set_morph_weight(mut rt: SkinRuntime, slot: Int, target_idx: In
     slots[unsafe_offset=slot] = s
 
 
+def _start_fsm(mut rt: SkinRuntime, slot: Int):
+    """Hand playback to the FSM at the clip and time on screen, when one of its states plays that clip."""
+    var gp = _graph_at(rt, slot)
+    if gp[].fsm_enabled != 0:
+        return
+    gp[].fsm_enabled = 1
+    var s = _slots(rt)[unsafe_offset=slot]
+    for i in range(gp[].fsm.state_count):
+        if UInt32(gp[].fsm.states.unsafe_ptr()[unsafe_offset=i].clip_idx) == s.active_clip:
+            gp[].fsm.current_state = i
+            gp[].fsm.current_time_s = s.time_s
+            gp[].fsm.loops = 0
+            return
+    gp[].fsm.inertia.reset()  # No state plays that clip: the hand-over is a cut.
+
+
 def skin_runtime_enable_fsm(mut rt: SkinRuntime, slot: Int, enabled: Bool):
     if rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count):
         return
-    _graph_at(rt, slot)[].fsm_enabled = UInt32(1) if enabled else UInt32(0)
+    if enabled:
+        _start_fsm(rt, slot)
+        return
+    var gp = _graph_at(rt, slot)
+    gp[].fsm_enabled = 0
+    gp[].fsm.inertia_pending = False
 
 
 def skin_runtime_fsm_add_transition(
@@ -386,17 +402,15 @@ def skin_runtime_fsm_add_transition(
 ) -> Int:
     if rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count):
         return -1
-    var gp = _graph_at(rt, slot)
-    gp[].fsm_enabled = 1
-    return gp[].fsm.add_transition(from_state, to_state, trigger_id, fade_duration_s, exit_time_norm)
+    _start_fsm(rt, slot)
+    return _graph_at(rt, slot)[].fsm.add_transition(from_state, to_state, trigger_id, fade_duration_s, exit_time_norm)
 
 
 def skin_runtime_fsm_trigger(mut rt: SkinRuntime, slot: Int, trigger_id: UInt32):
     if rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count):
         return
-    var gp = _graph_at(rt, slot)
-    gp[].fsm_enabled = 1
-    gp[].fsm.trigger(trigger_id)
+    _start_fsm(rt, slot)
+    _graph_at(rt, slot)[].fsm.trigger(trigger_id)
 
 
 def skin_runtime_get_fsm_state(rt: SkinRuntime, slot: Int) -> Int:
@@ -529,7 +543,7 @@ def skin_runtime_sync_ecs(mut world: EcsWorld, mut rt: SkinRuntime) -> Int:
                 p_trig[] = ANIM_COMP_TRIGGER_NONE
         else:
             skin_runtime_enable_fsm(rt, slot, False)
-            skin_runtime_crossfade_clip(rt, slot, clip_idx, bdur)
+            _ = skin_runtime_crossfade_clip(rt, slot, clip_idx, bdur)
 
         skin_runtime_set_layer(rt, slot, l_clip, l_root, l_w, (flg & ANIM_COMP_FLAG_LAYER_ADDITIVE) != 0)
         if ik_m == SKIN_IK_LOOK_AT and ik_w > Float32(1e-4):
@@ -568,20 +582,20 @@ def skin_runtime_tick(mut rt: SkinRuntime, frame: FrameState, dt: Float32) -> In
             updated = True
         if s.playing != 0 and s.skel.bone_count > 0:
             var gp = _graph_at(rt, i)
+            var fsm_on = gp[].fsm_enabled != 0 and gp[].fsm.state_count > 0
+            if fsm_on:
+                skin_graph_measure_pending(s.skel, s.desc, gp[], s.speed)
             skin_graph_step(gp[], s.desc, dt, s.speed)
-            if gp[].fsm_enabled != 0 and gp[].fsm.state_count > 0:
+            if fsm_on:
+                skin_graph_measure_pending(s.skel, s.desc, gp[], s.speed)
                 var st = gp[].fsm.states.unsafe_ptr()[unsafe_offset=gp[].fsm.current_state]
                 s.active_clip = UInt32(max(Int(st.clip_idx), 0))
                 s.time_s = gp[].fsm.current_time_s
             else:
                 var cur_c = skin_get_clip_desc(s.desc, s.active_clip)
+                gp[].fsm.track_hold(s.time_s, s.speed, cur_c.duration, cur_c.looping != 0, dt)
                 s.time_s = skin_advance_clip_time(s.time_s, dt, s.speed, cur_c)
-                if s.blend_duration > Float32(1e-4) and s.blend_elapsed < s.blend_duration:
-                    var prev_c = skin_get_clip_desc(s.desc, s.prev_clip)
-                    s.prev_time_s = skin_advance_clip_time(s.prev_time_s, dt, s.speed, prev_c)
-                    s.blend_elapsed += dt
-                    if s.blend_elapsed >= s.blend_duration:
-                        s.blend_duration = 0.0
+                gp[].fsm.inertia.advance(dt)
             slots[unsafe_offset=i] = s
             if skin_runtime_sample_pose(rt, i, pose) and skin_runtime_submit_pose(rt, frame, i, pose):
                 updated = True

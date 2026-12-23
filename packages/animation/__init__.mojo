@@ -60,6 +60,11 @@ from .blend import (
     anim_pose_blend_masked,
     anim_pose_make_additive,
 )
+from .inertia import (
+    ANIM_VELOCITY_STEP_S,
+    PoseInertializer,
+    anim_velocity_sample,
+)
 from .state_machine import (
     ANIM_TRIGGER_NONE,
     MAX_ANIM_STATES,

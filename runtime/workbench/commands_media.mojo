@@ -70,7 +70,9 @@ def _cmd_set_anim(mut state: EditorWorldState, cmd: EditorCommand) -> CommandRes
     elif cmd.arg1 == 1:
         var tgt = UInt32(max(Int(cmd.f0), 0))
         var dur = cmd.f1 if cmd.f1 >= Float32(0.0) else Float32(0.25)
-        skin_runtime_crossfade_clip(state.skin, slot, tgt, dur)
+        if not skin_runtime_crossfade_clip(state.skin, slot, tgt, dur):
+            editor_set_status(state, "Animation: Clip rejected (unknown clip, or FSM in control)")
+            return CommandResult.fail(CMD_ERR_FAILED)
         editor_set_status(state, "Animation: Crossfade clip")
     elif cmd.arg1 == 2:
         skin_runtime_set_playback(state.skin, slot, cmd.f0, sl.playing != 0)

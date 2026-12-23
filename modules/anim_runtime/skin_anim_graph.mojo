@@ -6,6 +6,7 @@ from abi.host import AnimClipDesc, SkinDesc
 from math import Quat, Vec3f
 from animation import (
     ANIM_TRIGGER_NONE,
+    ANIM_VELOCITY_STEP_S,
     MAX_ANIM_STATES,
     AnimStateMachine,
     BoneMask,
@@ -13,11 +14,11 @@ from animation import (
     PoseBuffer,
     SkeletonAsset,
     anim_pose_apply_additive,
-    anim_pose_blend,
     anim_pose_blend_masked,
     anim_pose_make_additive,
     anim_solve_look_at_ik,
     anim_solve_two_bone_ik,
+    anim_velocity_sample,
     skeleton_build_branch_mask,
 )
 
@@ -219,41 +220,69 @@ def skin_graph_init_default_fsm(mut g: SkinGraphSlot, clip_count: UInt32):
 
 
 def skin_graph_step(mut g: SkinGraphSlot, d: SkinDesc, dt: Float32, speed: Float32):
-    """Advances FSM state/transitions/crossfade and optional partial-body layer clock."""
+    """Advances FSM state/transitions and the optional partial-body layer clock."""
     if g.fsm_enabled != 0 and g.fsm.state_count > 0:
         var cur = g.fsm.states.unsafe_ptr()[unsafe_offset=g.fsm.current_state]
         var cur_c = skin_get_clip_desc(d, UInt32(max(Int(cur.clip_idx), 0)))
-        var eff_speed = cur.speed * speed
-        var start = g.fsm.current_time_s
-        var end = start + dt * eff_speed
-        g.fsm.current_time_s = _skin_sample_time(start, end, cur_c)
-
-        if g.fsm.is_blending():
-            var prev = g.fsm.states.unsafe_ptr()[unsafe_offset=g.fsm.prev_state]
-            var prev_c = skin_get_clip_desc(d, UInt32(max(Int(prev.clip_idx), 0)))
-            g.fsm.prev_time_s = skin_advance_clip_time(g.fsm.prev_time_s, dt, prev.speed * speed, prev_c)
-            g.fsm.blend_elapsed_s += dt
-            if g.fsm.blend_elapsed_s >= g.fsm.blend_duration_s:
-                g.fsm.prev_state = -1
-                g.fsm.blend_duration_s = 0.0
-
-        for i in range(g.fsm.transition_count):
-            var tr = g.fsm.transitions.unsafe_ptr()[unsafe_offset=i]
-            if Int(tr.from_state) != g.fsm.current_state:
-                continue
-            var trigger_hit = tr.trigger_id != ANIM_TRIGGER_NONE and tr.trigger_id == g.fsm.pending_trigger
-            var exit_hit = tr.crosses_exit(start, end, cur_c.duration, cur_c.looping != 0)
-            if trigger_hit or exit_hit:
-                g.fsm.force_state(Int(tr.to_state), tr.fade_duration_s)
-                g.fsm.pending_trigger = ANIM_TRIGGER_NONE
-                break
-        if g.default_clip_triggers and g.fsm.pending_trigger < UInt32(g.fsm.state_count):
-            g.fsm.force_state(Int(g.fsm.pending_trigger), 0.25)
-        g.fsm.pending_trigger = ANIM_TRIGGER_NONE
+        var trigger = g.fsm.pending_trigger
+        var fired = g.fsm.step(dt, speed, cur_c.duration, cur_c.looping != 0, True)
+        if not fired and g.default_clip_triggers and trigger < UInt32(g.fsm.state_count):
+            g.fsm.force_state(Int(trigger), 0.25)
 
     if g.layer.enabled != 0 and g.layer.weight > Float32(1e-4):
         var lc = skin_get_clip_desc(d, g.layer.clip_idx)
         g.layer.time_s = skin_advance_clip_time(g.layer.time_s, dt, g.layer.speed * speed, lc)
+
+
+def skin_graph_inertialize(
+    skel: SkeletonAsset,
+    d: SkinDesc,
+    mut g: SkinGraphSlot,
+    from_clip: UInt32,
+    from_time_s: Float32,
+    from_speed: Float32,
+    to_clip: UInt32,
+    to_time_s: Float32,
+    to_speed: Float32,
+    duration_s: Float32,
+    from_holding: Bool,
+):
+    """Start a decay from what `from_clip` shows, offset included, to `to_clip`. `from_holding` says that a
+    one-shot source already stands still at an end."""
+    var a = skin_get_clip_desc(d, from_clip)
+    var b = skin_get_clip_desc(d, to_clip)
+    var time_s = from_time_s
+    var speed = from_speed
+    if a.looping == 0:
+        time_s = min(max(time_s, Float32(0.0)), a.duration)
+        if from_holding:
+            speed = 0.0
+    var back = anim_velocity_sample(time_s, speed, a.duration, a.looping != 0, -ANIM_VELOCITY_STEP_S)
+    var ahead = anim_velocity_sample(to_time_s, to_speed, b.duration, b.looping != 0, ANIM_VELOCITY_STEP_S)
+    var source = PoseBuffer(0)
+    var source_other = PoseBuffer(0)
+    var target = PoseBuffer(0)
+    var target_other = PoseBuffer(0)
+    skin_sample_clip_pose(skel, a, time_s, source)
+    skin_sample_clip_pose(skel, a, back[0], source_other)
+    skin_sample_clip_pose(skel, b, to_time_s, target)
+    skin_sample_clip_pose(skel, b, ahead[0], target_other)
+    g.fsm.inertia.begin(source, source_other, back[1], target, target_other, ahead[1], duration_s)
+
+
+def skin_graph_measure_pending(skel: SkeletonAsset, d: SkinDesc, mut g: SkinGraphSlot, speed: Float32):
+    """Measure the offset of a transition the FSM took since the last pose."""
+    if not g.fsm.inertia_pending:
+        return
+    var src = g.fsm.states.unsafe_ptr()[unsafe_offset=g.fsm.prev_state]
+    var dst = g.fsm.states.unsafe_ptr()[unsafe_offset=g.fsm.current_state]
+    skin_graph_inertialize(
+        skel, d, g,
+        UInt32(max(Int(src.clip_idx), 0)), g.fsm.prev_time_s, src.speed * speed,
+        UInt32(max(Int(dst.clip_idx), 0)), g.fsm.current_time_s, dst.speed * speed,
+        g.fsm.blend_duration_s, g.fsm.prev_holding,
+    )
+    g.fsm.inertia_pending = False
 
 
 def skin_graph_apply_post_base(skel: SkeletonAsset, d: SkinDesc, g: SkinGraphSlot, mut pose: PoseBuffer):

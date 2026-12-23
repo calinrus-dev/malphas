@@ -283,9 +283,10 @@ def test_skin_runtime_crossfade_and_morph_weights() raises:
     var rt = SkinRuntime.empty()
     assert_equal(skin_runtime_sync(rt, frame, _test_alloc, _test_free), 1)
 
-    # Crossfade clip 0 (+90 deg at t=1) -> clip 1 (-90 deg at t=1) over 1.0s; at t=0.5 both are
-    # +/-45 deg and 50/50 blend cancels rotation back to ~0 deg.
-    skin_runtime_crossfade_clip(rt, 0, 1, Float32(1.0))
+    # Clip 0 (+90 deg at t=1) -> clip 1 (-90 deg at t=1) over 1.0 s. Both start at 0 deg, spinning at
+    # +/-sqrt(2) rad/s, so the offset at s = 0.5 is v0 T s (1-s)^4 = 2 sqrt(2) / 32 rad. Clip 1 is at -45 deg
+    # there: the bone reads -0.697010 rad.
+    _ = skin_runtime_crossfade_clip(rt, 0, 1, Float32(1.0))
     skin_runtime_set_morph_weight(rt, 0, 0, Float32(0.75))
     skin_runtime_set_morph_weight(rt, 0, 1, Float32(0.25))
     assert_equal(skin_runtime_tick(rt, frame, Float32(0.5)), 1)
@@ -293,8 +294,8 @@ def test_skin_runtime_crossfade_and_morph_weights() raises:
     var r = _f32p(state, OFF_ROWS)
     var px = r[unsafe_offset=12 + 1] * 2.0 + r[unsafe_offset=12 + 3]
     var py = r[unsafe_offset=12 + 5] * 2.0 + r[unsafe_offset=12 + 7]
-    assert_almost_equal(px, Float32(0.0), atol=2e-3)
-    assert_almost_equal(py, Float32(2.0), atol=2e-3)
+    assert_almost_equal(px, Float32(0.641924), atol=2e-3)
+    assert_almost_equal(py, Float32(1.766767), atol=2e-3)
 
     assert_equal(Int(_u32p(state, OFF_MORPH_CALLS)[]), 1)
     assert_equal(Int(_u32p(state, OFF_MORPH_COUNT)[]), 2)
@@ -403,6 +404,7 @@ def _check_loop_exit(
 def test_loop_exit_boundaries() raises:
     _check_loop_exit(0, 1.0 / 32, 1.0, 32, 64, 0.0)
     _check_loop_exit(0, 1.0 / 32, 0.75, 24, 64, 0.75)
+    _check_loop_exit(0, 1.0 / 32, 2.5, 80, 96, 0.5)
 
 
 def test_loop_exit_waits_for_next_crossing() raises:
@@ -438,6 +440,85 @@ def test_default_clip_triggers() raises:
             assert_equal(g.fsm.current_state, 2)
             assert_equal(g.fsm.blend_duration_s, Float32(0.5))
     _ = clips.unsafe_ptr()
+
+
+def test_any_state_transition() raises:
+    var skin = SkinDesc.zero()
+    var g = SkinGraphSlot()
+    g.fsm_enabled = 1
+    _ = g.fsm.add_state(0)
+    _ = g.fsm.add_state(0)
+    _ = g.fsm.add_transition(-1, 1, trigger_id=7)
+    g.fsm.trigger(7)
+    skin_graph_step(g, skin, 0.016, 1.0)
+    assert_equal(g.fsm.current_state, 1)
+
+
+def test_interrupted_crossfade_and_fsm_takeover_keep_the_pose() raises:
+    var state = _make_mock_state()
+    var tbl_addr = 0
+    var io_addr = 0
+    var frame = _make_frame(state, tbl_addr, io_addr)
+    var rt = SkinRuntime.empty()
+    assert_equal(skin_runtime_sync(rt, frame, _test_alloc, _test_free), 1)
+    var before = PoseBuffer(0)
+    var after = PoseBuffer(0)
+
+    _ = skin_runtime_crossfade_clip(rt, 0, 1, Float32(1.0))
+    assert_equal(skin_runtime_tick(rt, frame, Float32(0.125)), 1)
+    assert_true(skin_runtime_sample_pose(rt, 0, before))
+    _ = skin_runtime_crossfade_clip(rt, 0, 0, Float32(1.0))
+    assert_true(skin_runtime_sample_pose(rt, 0, after))
+    assert_almost_equal(after.get_bone(1).rot.z, before.get_bone(1).rot.z, atol=1e-6)
+
+    # A trigger hands playback to the FSM from the clip on screen, not from state 0.
+    _ = skin_runtime_crossfade_clip(rt, 0, 1, Float32(0.0))
+    assert_equal(skin_runtime_tick(rt, frame, Float32(0.5)), 1)
+    assert_true(skin_runtime_sample_pose(rt, 0, before))
+    skin_runtime_fsm_trigger(rt, 0, 0)
+    assert_equal(skin_runtime_get_fsm_state(rt, 0), 1)
+    assert_true(skin_runtime_sample_pose(rt, 0, after))
+    assert_almost_equal(after.get_bone(1).rot.z, before.get_bone(1).rot.z, atol=1e-6)
+    assert_equal(skin_runtime_tick(rt, frame, Float32(0.001)), 1)
+    assert_equal(skin_runtime_get_fsm_state(rt, 0), 0)
+    assert_true(skin_runtime_sample_pose(rt, 0, after))
+    assert_almost_equal(after.get_bone(1).rot.z, before.get_bone(1).rot.z, atol=2e-3)
+
+    # While the FSM owns the slot, a clip request leaves its pose and offset alone.
+    assert_true(not skin_runtime_crossfade_clip(rt, 0, 1, Float32(1.0)))
+    assert_true(skin_runtime_sample_pose(rt, 0, before))
+    assert_almost_equal(before.get_bone(1).rot.z, after.get_bone(1).rot.z, atol=1e-6)
+
+    skin_runtime_release(rt, frame, _test_free)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl_addr), 64)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 32)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=state), UInt64(STATE_BYTES))
+
+
+def test_leaving_a_held_clip_does_not_overshoot() raises:
+    var state = _make_mock_state()
+    var clips = Pointer[AnimClipDesc, MutUntrackedOrigin](unsafe_from_address=state + OFF_CLIPS)
+    clips[unsafe_offset=0].looping = 0
+    var tbl_addr = 0
+    var io_addr = 0
+    var frame = _make_frame(state, tbl_addr, io_addr)
+    var rt = SkinRuntime.empty()
+    assert_equal(skin_runtime_sync(rt, frame, _test_alloc, _test_free), 1)
+    for _ in range(3):
+        assert_equal(skin_runtime_tick(rt, frame, Float32(0.5)), 1)
+
+    # Clip 0 holds +90 deg. Its offset to clip 1 starts at rest, so the joint only comes back from there.
+    assert_true(skin_runtime_crossfade_clip(rt, 0, 1, Float32(1.0)))
+    var pose = PoseBuffer(0)
+    for _ in range(32):
+        assert_equal(skin_runtime_tick(rt, frame, Float32(1.0 / 64)), 1)
+        assert_true(skin_runtime_sample_pose(rt, 0, pose))
+        assert_true(pose.get_bone(1).rot.z < 0.70710678 + 1e-5)
+
+    skin_runtime_release(rt, frame, _test_free)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl_addr), 64)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 32)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=state), UInt64(STATE_BYTES))
 
 
 def test_skin_runtime_fsm_layer_and_ik() raises:
