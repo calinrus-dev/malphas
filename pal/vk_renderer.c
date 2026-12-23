@@ -111,6 +111,7 @@ void malphas_vk_renderer_set_env(void* renderer, const MalphasBenchConfig* bench
     MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
     if (!r || !bench) return;
     r->outdoor_sky = bench->outdoor_sky;
+    r->no_sun = bench->no_sun;
     r->no_local_lights = bench->no_local_lights;
     r->exposure = bench->exposure;
     r->sun_override_active = bench->sun_override;
@@ -239,6 +240,10 @@ static void prepare_frame_inputs(
     GpuLightEnvHeader32* env = (GpuLightEnvHeader32*)((unsigned char*)cam + sizeof(CameraDataGPU));
     malphas_vk_mesh_apply_lights(r, env);
     if (r->no_local_lights) env->light_count = 0u;
+    if (r->no_sun) {
+        env->flags |= 2u; /* ENV_FLAG_AMBIENT makes explicit zero sun intensity meaningful. */
+        env->sun_intensity = 0.0f;
+    }
     r->last_light_count = env->light_count;
     malphas_bench_apply_exposure(&r->exposure, &env->flags, &env->exposure_ev100);
     *out_env = env;

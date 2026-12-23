@@ -3,23 +3,9 @@
 // Total VRAM = 64B header + 3 * 128^3 bytes = 6.00 MiB for hardware-independent Tier 0 tracing.
 
 #include "mesh_flags.slang"
+#include "sdf_sample.slang"
 
 static const uint VIS_ENTITY_EDITOR_GIZMO_BIT = 0x40000000u;
-
-struct SdfClipmapHeader64 {
-    float3 origin;
-    float  base_voxel_size;
-    uint   dim;
-    uint   cascade_count;
-    float  range_voxels;
-    uint   frame_index;
-    uint   dirty_slice_idx;
-    uint   active_instances;
-    uint   flags;
-    uint   reserved0;
-    uint64_t reserved1;
-    uint64_t reserved2;
-};
 
 struct SdfInstanceXform {
     float3x4 world_rel_cam;
@@ -60,13 +46,13 @@ struct SdfUpdatePush64 {
     uint              active_instances;
     uint              slice_start;
     uint              slice_count;
-    uint              frame_index;
+    uint              slice_axis;
 };
 
 [[vk::push_constant]]
 ConstantBuffer<SdfUpdatePush64> spc;
 
-// A group covers 32 x 8 x 1 voxels. Reuse this storage until every slot has been visited.
+// A group covers 4 x 8 x 8 voxels. Reuse this storage until every slot has been visited.
 static const uint SDF_BATCH = 256u;
 groupshared uint candidate_flags[SDF_BATCH];
 groupshared uint candidates[SDF_BATCH];
@@ -117,29 +103,24 @@ uint quantize_snorm8_byte(float dist_m, float max_d) {
     return uint(q) & 0xFFu;
 }
 
-// Dispatch: ((128/4 + 7)/8, (128 + 7)/8, slice_count * 3) = (4, 16, slice_count * 3)
+// Rebuilds slice_count voxels of every cascade across slice_axis, from slice_start inside the window.
+// The cascades are stacked along Z in the dispatch.
 [shader("compute")]
-[numthreads(8, 8, 1)]
-void cs_sdf_clipmap_update(uint3 tid : SV_DispatchThreadID, uint3 group : SV_GroupID, uint gid : SV_GroupIndex) {
+[numthreads(1, 8, 8)]
+void cs_sdf_clipmap_update(uint3 tid : SV_DispatchThreadID, uint3 lane_id : SV_GroupThreadID, uint gid : SV_GroupIndex) {
     if (spc.bda_sdf_clipmap == 0ULL) return;
-    uint x4 = tid.x;
-    uint y  = tid.y;
-    uint z_slice_total = tid.z;
-    if (group.x >= 4u || group.y >= 16u) return;
+    uint depth = (spc.slice_axis == 2u) ? spc.slice_count : 128u;
+    uint cascade = tid.z / depth;
+    int3 local = int3(tid.x * 4u, tid.y, tid.z % depth);
+    local[spc.slice_axis] += int(spc.slice_start);
 
-    uint scnt = max(spc.slice_count, 1u);
-    uint cascade = z_slice_total / scnt;
-    if (cascade >= 3u) return;
-    uint z = (spc.slice_start + (z_slice_total % scnt)) & 127u;
-
-    if (tid.x == 0u && tid.y == 0u && tid.z == 0u) {
+    if (all(tid == 0u)) {
         SdfClipmapHeader64* hdr = (SdfClipmapHeader64*)spc.bda_sdf_clipmap;
         hdr->origin           = spc.origin;
         hdr->base_voxel_size  = spc.base_voxel_size;
         hdr->dim              = 128u;
         hdr->cascade_count    = 3u;
         hdr->range_voxels     = 8.0f;
-        hdr->frame_index      = spc.frame_index;
         hdr->dirty_slice_idx  = spc.slice_start;
         hdr->active_instances = spc.active_instances;
         hdr->flags            = 1u;
@@ -147,9 +128,9 @@ void cs_sdf_clipmap_update(uint3 tid : SV_DispatchThreadID, uint3 group : SV_Gro
 
     float vsize = max(spc.base_voxel_size, 0.05f) * float(1u << cascade);
     float max_d = vsize * 8.0f;
-    float3 tile_min = spc.origin + (float3(group.x * 32u, group.y * 8u, z) - 63.5f) * vsize;
-    float3 half_tile = float3(15.5f, 3.5f, 0.0f) * vsize;
-    float3 wp = spc.origin + (float3(x4 * 4u, y, z) - 63.5f) * vsize;
+    float3 wp = spc.origin + (float3(local) - 63.5f) * vsize;
+    float3 half_tile = float3(1.5f, 3.5f, 3.5f) * vsize;
+    float3 tile_center = wp - float3(lane_id) * vsize + half_tile;
     float4 best = max_d;
 
     for (uint base = 0u; base < spc.active_instances; base += SDF_BATCH) {
@@ -164,7 +145,7 @@ void cs_sdf_clipmap_update(uint3 tid : SV_DispatchThreadID, uint3 group : SV_Gro
                 if (m.flags != 0u && (m.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) == 0u &&
                     (m.flags & (MESH_SKYLIGHT | INSTANCE_EMPTY_COVERAGE)) == 0u) {
                     float4 sphere = spc.bda_instances[j].bound_sphere;
-                    float3 delta = max(abs(sphere.xyz - (tile_min + half_tile)) - half_tile, 0.0f);
+                    float3 delta = max(abs(sphere.xyz - tile_center) - half_tile, 0.0f);
                     float radius = max(sphere.w, 0.05f) + max_d;
                     if (dot(delta, delta) <= radius * radius) {
                         hit = 1u;
@@ -210,7 +191,6 @@ void cs_sdf_clipmap_update(uint3 tid : SV_DispatchThreadID, uint3 group : SV_Gro
         packed |= quantize_snorm8_byte(best[lane], max_d) << (lane * 8u);
     }
 
-    uint* vox_words = (uint*)(spc.bda_sdf_clipmap + 64ULL);
-    uint word_idx = (cascade * 128u * 128u * 32u) + (z * 128u * 32u) + (y * 32u) + x4;
-    vox_words[word_idx] = packed;
+    int3 origin_voxel = int3(round(spc.origin / vsize));
+    ((uint*)(spc.bda_sdf_clipmap + 64ULL))[sdf_voxel_slot(local + origin_voxel, cascade) >> 2u] = packed;
 }

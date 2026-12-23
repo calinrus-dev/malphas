@@ -19,6 +19,7 @@ typedef struct MalphasBenchConfig {
     float    cam_fov_deg;
     uint32_t sun_override;
     float    sun_dir[3];
+    uint32_t no_sun;           /* zero the directional light; the sky or HDRI stays */
     uint32_t outdoor_sky;
     uint32_t no_local_lights;  /* preserve the sky, sun and emissive materials */
     MalphasBenchExposure exposure;

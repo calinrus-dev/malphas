@@ -153,6 +153,7 @@ typedef struct CmdCapture {
     uint32_t guide_dispatches;
     uint32_t half_dispatches;
     VkPipeline last_pipe;
+    SdfUpdatePush64GPU sdf;
 } CmdCapture;
 
 static CmdCapture g_ccap;
@@ -167,7 +168,8 @@ static void mock_cmd_bind_desc(VkCommandBuffer cb, uint32_t bp, VkPipelineLayout
     (void)cb; (void)bp; (void)l; (void)fs; (void)dc; (void)ds; (void)doc; (void)doff;
 }
 static void mock_cmd_push_const(VkCommandBuffer cb, VkPipelineLayout l, VkFlags st, uint32_t off, uint32_t sz, const void* v) {
-    (void)cb; (void)l; (void)st; (void)off; (void)sz; (void)v;
+    (void)cb; (void)l; (void)st; (void)off;
+    if (sz == sizeof(g_ccap.sdf)) memcpy(&g_ccap.sdf, v, sizeof(g_ccap.sdf));
 }
 static void mock_cmd_fill_buffer(VkCommandBuffer cb, VkBuffer b, VkDeviceSize off, VkDeviceSize sz, uint32_t data) {
     (void)cb; (void)b; (void)off; (void)sz; (void)data;
@@ -322,6 +324,11 @@ static int test_issue_221_sirius_toggle_and_pipes(void) {
     r->destroy_pipe         = mock_destroy_pipe;
     r->destroy_pipe_layout  = mock_destroy_pipe_layout;
     r->destroy_shader_module = mock_destroy_shader_mod;
+    CameraDataGPU cam;
+    SiriusGlobalsGPU globals;
+    memset(&cam, 0, sizeof(cam));
+    memset(&globals, 0, sizeof(globals));
+    for (uint32_t f = 0u; f < 2u; ++f) { r->buf_camera[f].mapped = &cam; r->buf_sirius_globals[f].mapped = &globals; }
 
     MalphasVkCaps caps;
     memset(&caps, 0, sizeof(caps));
@@ -387,6 +394,32 @@ static int test_issue_221_sirius_toggle_and_pipes(void) {
     memset(&g_ccap, 0, sizeof(g_ccap));
     malphas_vk_sirius_record_passes(r, (void*)1, 0u, &pc, &fr, 0u, 12u, p_inv, p_upd);
     CHECK(g_ccap.null_binds == 0u && g_ccap.half_dispatches == 0u, "enabled missing -> 0 null binds");
+
+    /* 3. Tier 0: the clipmap follows the camera on a 2 m grid and fills the slab of voxels that a move exposes */
+    malphas_vk_sirius_destroy_pipelines(r);
+    g_fail_restir_on = 0u;
+    r->rt_enabled = 0u;
+    CHECK(malphas_vk_sirius_create_pipelines(r, &caps, "build/shaders") == 0, "tier 0 pipelines");
+    fr.sirius_guiding_enabled = 0u;
+    static const struct { float cam[3], origin[3]; uint32_t axis, start, count; } path[] = {
+        {{40.3f, 0.0f, 0.0f},     {40.0f, 0.0f, 0.0f},    0u, 0u, 128u}, /* first use */
+        {{41.9f, 0.0f, 0.0f},     {40.0f, 0.0f, 0.0f},    2u, 0u, 16u},  /* rolling refresh */
+        {{42.1f, 0.0f, 0.0f},     {42.0f, 0.0f, 0.0f},    0u, 112u, 16u},
+        {{41.0f, -2.1f, 0.0f},    {42.0f, -2.0f, 0.0f},   1u, 0u, 16u},
+        {{42.0f, -2.0f, 3.9f},    {42.0f, -2.0f, 4.0f},   2u, 96u, 32u},
+        {{39.0f, 1.0f, 4.0f},     {40.0f, -2.0f, 4.0f},   0u, 0u, 16u},  /* two axes take two frames */
+        {{39.0f, 1.0f, 4.0f},     {40.0f, 2.0f, 4.0f},    1u, 96u, 32u},
+        {{39.0f, 1.0f, 4.0f},     {40.0f, 2.0f, 4.0f},    2u, 16u, 16u},
+        {{42.5f, 1.0f, -1000.7f}, {42.0f, 2.0f, -1000.0f}, 2u, 0u, 128u},
+    };
+    for (size_t i = 0u; i < sizeof(path) / sizeof(path[0]); ++i) {
+        memcpy(cam.cam_local_m, path[i].cam, sizeof(path[i].cam));
+        malphas_vk_sirius_record_passes(r, (void*)1, 0u, &pc, &fr, 0u, 12u, p_inv, p_upd);
+        CHECK(memcmp(g_ccap.sdf.origin, path[i].origin, 12u) == 0 && memcmp(&globals.origin_x, path[i].origin, 12u) == 0,
+              "cascades centered on the camera");
+        CHECK(g_ccap.sdf.slice_axis == path[i].axis && g_ccap.sdf.slice_start == path[i].start
+              && g_ccap.sdf.slice_count == path[i].count, "slab covers what the move exposes");
+    }
 
     malphas_vk_sirius_destroy(r);
     free(r);

@@ -10,6 +10,7 @@ Texture2D<uint2> g_vis_buffer;
 #include "alpha_mask.slang"
 #include "emission.slang"
 #include "sirius_common.slang"
+#include "sdf_sample.slang"
 
 [[vk::binding(4, 0)]]
 [[vk::image_format("rgba16f")]]
@@ -136,9 +137,8 @@ float3 spec_emissive_nee(SiriusLightSample32* tiles, uint tile_idx, float3 P, fl
     }
     RayDesc ray;
     ray.Origin    = P + N * 0.03f;
-    ray.Direction = win_L;
+    ray.Direction = sirius_shadow_dir(ray.Origin, P, win_L, win_dist, ray.TMax);
     ray.TMin      = 0.015f;
-    ray.TMax      = max(win_dist - 0.04f, 0.02f);
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> q;
     q.TraceRayInline(g_tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE, 0x01u, ray);
     q.Proceed();
@@ -231,6 +231,14 @@ float3 trace_specular_ssr(
                     .SampleLevel(g_bindless_samplers[0], saturate(suv), 0.0f).rgb;
             }
             t += 0.12f * (1.0f + float(st) * 0.18f);
+        }
+    }
+    // Bound HDRI, as in the ray-query tier. Not one && chain: Lavapipe then loads pad through a null ext and crashes.
+    if (ext != nullptr) {
+        if (ext[0].pad.x < 4096u && ext[0].pad.y > 0u) {
+            return sdf_visible(spc.bda_sdf_clipmap, P, rd, 64.0f)
+                ? sirius_eval_miss_radiance(rd, sun, sun_scale, outdoor, sky_mode, spc.bda_sirius_globals, true)
+                : float3(0.0f, 0.0f, 0.0f);
         }
     }
     return (outdoor || sky_mode != 0u)

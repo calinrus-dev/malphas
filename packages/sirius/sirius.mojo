@@ -64,6 +64,7 @@ from sirius.sdf_clipmap import (
     sdf_dequantize_snorm8,
     sdf_quantize_snorm8,
     sdf_select_cascade,
+    sdf_voxel_slot,
     sdf_sphere_signed_distance,
     verify_sdf_clipmap_layouts,
 )
