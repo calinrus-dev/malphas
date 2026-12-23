@@ -438,6 +438,10 @@ struct InputActionMap(Copyable, Movable):
                     self.mouse_down &= ~bit
                 else:
                     self.mouse_down |= bit
+                    # A touch lands without a move: its jump from the last contact is not a drag.
+                    self.mouse_x = x
+                    self.mouse_y = y
+                    self.pointer_valid = 1
                 self._resolve_actions()
         elif kind == INPUT_EVENT_POINTER_SCROLL:
             self.scroll_x += x
