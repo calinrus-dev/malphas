@@ -27,16 +27,6 @@ RaytracingAccelerationStructure g_tlas;
 [[vk::push_constant]]
 ConstantBuffer<SiriusRestirPush128> rpc;
 
-float3 sample_cosine_hemisphere(float3 N, float u1, float u2) {
-    float r = sqrt(saturate(u1));
-    float phi = 6.2831853f * u2;
-    float x = r * cos(phi), y = r * sin(phi), z = sqrt(max(0.0f, 1.0f - u1));
-    float3 up = (abs(N.y) < 0.92f) ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
-    float3 T = normalize(cross(up, N));
-    float3 B = cross(N, T);
-    return normalize(T * x + B * y + N * z);
-}
-
 float3 sample_guided_defensive_mis(LightGuideCellVis cell, float u_sel, float u1, float u2, out float out_pdf) {
     uint4 rs = uint4(sirius_row_sum4(cell.bins_packed_rows.x), sirius_row_sum4(cell.bins_packed_rows.y),
                      sirius_row_sum4(cell.bins_packed_rows.z), sirius_row_sum4(cell.bins_packed_rows.w));
