@@ -14,6 +14,7 @@ from test_core import (
     _test_free_pages, _trk_begin, _trk_end,
 )
 from ui.ui import UIPrimitive
+from workbench.play_session import scene_load_default
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.commands import CMD_LOAD_SCENE, CMD_SAVE_SCENE, EditorCommand, editor_dispatch_command
 from workbench.state import (
@@ -115,7 +116,9 @@ def main() raises:
     send(state, frame, EVENT_KEY, 90, 0, 0, MOD_CTRL)
     assert_equal(ecs_get_telemetry(state.ecs, eid).local_y, Float32(1.25))
     send(state, frame, EVENT_KEY, 89, 0, 0, MOD_CTRL)
-    send(state, frame, EVENT_KEY, 79, 0, 0, MOD_CTRL)
+    send(state, frame, EVENT_KEY, 79, 0, 0, MOD_CTRL)  # Refused: the resets are unsaved.
+    assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(0))
+    assert_equal(scene_load_default(state, frame, _test_alloc_pages, _test_free_pages), Int32(0))
     assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(-2))
     assert_equal(ecs_get_telemetry(state.ecs, eid).local_y, Float32(1.25))
 

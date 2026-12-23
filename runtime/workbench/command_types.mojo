@@ -56,6 +56,7 @@ comptime CMD_PLAY_STEP: UInt16 = 55
 comptime CMD_BIND_ROLE: UInt16 = 56
 
 comptime CMD_FLAG_CREATE_ONLY: UInt8 = 1  # CMD_SAVE_SCENE
+comptime CMD_FLAG_REPLACE: UInt8 = 2  # CMD_SAVE_SCENE: the user confirmed replacing the file
 comptime CMD_FLAG_HAS_X: UInt8 = 1 << 0
 comptime CMD_FLAG_HAS_Y: UInt8 = 1 << 1
 comptime CMD_FLAG_HAS_Z: UInt8 = 1 << 2

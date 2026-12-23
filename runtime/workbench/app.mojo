@@ -103,6 +103,7 @@ from workbench.docking import (
 from workbench.ux_state import WORKBENCH_KEY_F5, WORKBENCH_X11_F5
 from workbench.welcome_banner import draw_welcome_banner, welcome_dismiss, welcome_should_show
 from workbench.workspace_io import workbench_workspace_tick
+from workbench.recovery import draw_recovery_banner, recovery_tick
 from workbench.gizmos import (
     gizmo_interact_and_draw,
     resolve_picked_entity,
@@ -537,7 +538,8 @@ def step_workbench_world(
         and not ecs_any_dirty_channel(state.ecs, 3)
         and frame.frame_index > 1
     )
-    if can_try_idle:
+    # An idle host sleeps until the next input, so pending edits are copied now.
+    if can_try_idle and not recovery_tick(state, frame, alloc_fn, free_fn, idle=True):
         rhi_step_and_sync(state.ecs, frame, vp.w, vp.h, dispatch_fn, has_dispatch)
         rhi_sync_frame_inputs(state.ecs, frame)
         if state.view_mode != VIEW_MODE_3D and frame.camera_gpu_ptr != 0:
@@ -655,6 +657,7 @@ def step_workbench_world(
     asset_drag_interact_and_draw(state, frame, vp, alloc_fn, free_fn)
     if not modal:
         draw_welcome_banner(state, frame, vp, alloc_fn, free_fn)
+        draw_recovery_banner(state, frame, vp, alloc_fn, free_fn)
 
     if (
         not state.ui_ctx.input.hover_consumed

@@ -45,6 +45,7 @@ def main() raises:
     var memory = _test_alloc_pages(capacity, 64).value()
     var file = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=_trk_addr() + 64)
     file[] = UInt64(Int(memory))
+    file[unsafe_offset=1] = 0  # No scene file yet. The tracker block is not zeroed past its header.
     var io = HostIoTable(read_scene, write_scene, 0, 0)
     var frame = _make_empty_frame()
     frame.io_table_ptr = UInt64(Int(Pointer(to=io)))

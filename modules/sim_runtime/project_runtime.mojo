@@ -491,7 +491,7 @@ def sim_load_mscene(
     _ = ecs_ensure_role_bindings_cid(incoming, alloc_fn, free_fn)
 
     var restored = ecs_world_snapshot_load(incoming, alloc_fn, free_fn, view.payload_ptr, view.payload_size)
-    if restored == 0:
+    if restored <= 0:
         ecs_world_destroy(incoming, free_fn)
         free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(alloc_ptr)), alloc_bytes)
         return VFS_ERR_CORRUPT
@@ -557,7 +557,7 @@ def sim_restart_authored(
     _ = rhi_register_scene_components(fresh, alloc_fn, free_fn)
     _ = ecs_ensure_authored_mesh_cid(fresh, alloc_fn, free_fn)
     _ = ecs_ensure_role_bindings_cid(fresh, alloc_fn, free_fn)
-    if ecs_world_snapshot_load(fresh, alloc_fn, free_fn, snap_ptr, snap_len) == 0:
+    if ecs_world_snapshot_load(fresh, alloc_fn, free_fn, snap_ptr, snap_len) <= 0:
         ecs_world_destroy(fresh, free_fn)
         return False
     var st = scene_state_get(fresh)

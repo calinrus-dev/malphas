@@ -11,7 +11,7 @@ from workbench.project_systems import current_project_io
 from workbench.project_updates import FILE_UPDATES, draw_updates
 from workbench.tool_args import find_argument
 from workbench.commands import (
-    CMD_ERR_SCENE_NAME, CMD_ERR_UNSAVED, CMD_FLAG_CREATE_ONLY, CommandResult,
+    CMD_ERR_SCENE_NAME, CMD_ERR_UNSAVED, CMD_FLAG_CREATE_ONLY, CMD_FLAG_REPLACE, CommandResult,
     CMD_LOAD_SCENE, CMD_SAVE_SCENE, CMD_OPEN_PROJECT, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command,
 )
 from workbench.play_session import document_dirty, scene_path
@@ -78,6 +78,8 @@ def submit_filename(
         state.layout_dirty = 1
         return False
     var cmd = EditorCommand.make(CMD_LOAD_SCENE if state.file_mode == FILE_OPEN else CMD_SAVE_SCENE, CMD_SRC_HUMAN)
+    if state.file_mode == FILE_CONFIRM:
+        cmd.flags |= CMD_FLAG_REPLACE
     var result = _dispatch_named_scene(state, frame, cmd, ptr, n, alloc_fn, free_fn)
     finish_file_dialog(state)
     return result.ok
@@ -110,15 +112,30 @@ def _value_end(req: Pointer[UInt8, ImmAnyOrigin], length: Int, index: Int) -> Bo
     return False
 
 
+def _confirmed(req: Pointer[UInt8, ImmAnyOrigin], length: Int) -> Bool:
+    var at = find_argument(req, length, "confirm", True)
+    if at < 0 or not _value_end(req, length, at + 4):
+        return False
+    var token = StaticString("true").as_bytes()
+    for i in range(4):
+        if req[unsafe_offset=at + i] != token[i]:
+            return False
+    return True
+
+
 def agent_file_action(
     mut state: EditorWorldState, mut frame: FrameState, cmd: EditorCommand,
     req: Pointer[UInt8, ImmAnyOrigin], length: Int, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ) -> CommandResult:
     if state.file_mode != 0:
         return CommandResult.fail()
+    var file = cmd
+    if cmd.kind == CMD_SAVE_SCENE:
+        # Only `confirm` may set these bits, never another argument of the request.
+        file.flags = CMD_FLAG_REPLACE if _confirmed(req, length) else 0
     var start = find_argument(req, length, "name", True)
     if start == -1:
-        return editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn)
+        return editor_dispatch_command(state, frame, file, alloc_fn, free_fn)
     if start < 0 or start >= length or req[unsafe_offset=start] != 34:
         return CommandResult.fail(CMD_ERR_SCENE_NAME)
     # Accept only literal UI basenames. Do not truncate or unescape into a different filename.
@@ -130,7 +147,6 @@ def agent_file_action(
     var ptr = req.unsafe_offset(start)
     if not _value_end(req, length, end + 1) or not valid_scene_name(ptr, n):
         return CommandResult.fail(CMD_ERR_SCENE_NAME)
-    var file = cmd
     if cmd.kind == CMD_SAVE_SCENE:
         var path = scene_path(state)
         # valid_scene_name bounds n to 31. scene_path has 40 bytes including the suffix.
@@ -138,15 +154,8 @@ def agent_file_action(
         var same = not state.document.untitled and current[unsafe_offset=n] == 46
         for i in range(n):
             same &= current[unsafe_offset=i] == ptr[unsafe_offset=i]
-        if not same:
-            var at = find_argument(req, length, "confirm", True)
-            var confirmed = at >= 0 and _value_end(req, length, at + 4)
-            if confirmed:
-                var token = StaticString("true").as_bytes()
-                for i in range(4):
-                    confirmed &= req[unsafe_offset=at + i] == token[i]
-            if not confirmed:
-                file.flags |= CMD_FLAG_CREATE_ONLY
+        if not same and file.flags == 0:
+            file.flags = CMD_FLAG_CREATE_ONLY
     elif document_dirty(state):
         return CommandResult.fail(CMD_ERR_UNSAVED)
     return _dispatch_named_scene(state, frame, file, ptr, n, alloc_fn, free_fn)

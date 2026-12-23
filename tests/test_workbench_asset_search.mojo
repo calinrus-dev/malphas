@@ -9,8 +9,9 @@ from ecs.world import ecs_get_telemetry, ecs_set_local_pos
 from scene.scene_prefabs import PREFAB_EMERALD
 from test_core import _make_empty_frame, _mock_read_file, _mock_write_file, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from ui.ui import UIPrimitive
+from workbench.play_session import scene_load_default
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
-from workbench.commands import CMD_PLAY_TOGGLE, CMD_PLAY_STOP, CMD_LOAD_SCENE, CMD_SAVE_SCENE, EditorCommand, editor_dispatch_command
+from workbench.commands import CMD_PLAY_TOGGLE, CMD_PLAY_STOP, CMD_SAVE_SCENE, EditorCommand, editor_dispatch_command
 from workbench.state import ASSET_FILTER_ORBS, EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, EditorWorldState
 
 
@@ -94,7 +95,8 @@ def main() raises:
     assert_equal(state.selected_entity_id, jade)
     assert_equal(ecs_get_telemetry(state.ecs, jade).local_x, Float32(7))
     ecs_set_local_pos(state.ecs, jade, 23, 0, 0)
-    assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_LOAD_SCENE), _test_alloc_pages, _test_free_pages).ok)
+    # The command keeps unsaved edits. Exercise the restore itself.
+    assert_equal(scene_load_default(state, frame, _test_alloc_pages, _test_free_pages), Int32(0))
     assert_equal(ecs_get_telemetry(state.ecs, jade).prefab_id, PREFAB_EMERALD)
     assert_equal(ecs_get_telemetry(state.ecs, jade).local_x, Float32(7))
 

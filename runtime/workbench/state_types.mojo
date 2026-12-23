@@ -67,12 +67,14 @@ struct SceneDocument(TrivialRegisterPassable):
     var untitled: Bool
     var animate_demo: Bool
     var project: ProjectSpec
+    var identity: UInt64  # Set by New and Open, kept by Save As. Scopes checkpoints.
+    var disk: UInt64  # Hash of the scene file last read or written, 0 if none.
 
     @staticmethod
     def empty() -> Self:
         return Self(
             StaticTuple[UInt8, 32](fill=0), 0, 0, 0, 1, 0,
-            MSCENE_SIRIUS_GUIDING, MsceneCamera.default(), False, False, ProjectSpec.empty(),
+            MSCENE_SIRIUS_GUIDING, MsceneCamera.default(), False, False, ProjectSpec.empty(), 0, 0,
         )
 
     def flags(self) -> UInt32:
@@ -140,13 +142,14 @@ struct CheckpointEntry(TrivialRegisterPassable):
     var cam_tz: Float32
     var time_s: Float32
     var label: StaticTuple[UInt8, 32]
+    var document: UInt64
 
     @staticmethod
     @always_inline
     def empty() -> Self:
         return Self(
             0, 0, 0, INVALID_ENTITY, 0, 0, 0, 0, 0, 0,
-            0.0, 0.0, 6.7, 0.0, 0.72, 0.0, 0.0, StaticTuple[UInt8, 32](fill=0),
+            0.0, 0.0, 6.7, 0.0, 0.72, 0.0, 0.0, StaticTuple[UInt8, 32](fill=0), 0,
         )
 
 
@@ -155,8 +158,10 @@ struct CheckpointBank(Copyable, Movable):
     var slots: StaticTuple[CheckpointEntry, CHECKPOINT_MAX_SLOTS]
     var next_id: UInt32
     var next_named_slot: Int32
+    var active_document: UInt64
 
     def __init__(out self):
+        self.active_document = 0
         self.slots = StaticTuple[CheckpointEntry, CHECKPOINT_MAX_SLOTS](fill=CheckpointEntry.empty())
         self.next_id = 1
         self.next_named_slot = 1
