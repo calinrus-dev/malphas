@@ -117,7 +117,8 @@ def physics_sweep_capsule(
             var support = r + abs(pn.y) * ch
             var d0 = start.dot(pn) - pd - support
             var d1 = end.dot(pn) - pd - support
-            if d0 >= Float32(-1e-4) and d1 < Float32(0.0):
+            # A start under the surface is a hit at once, as with the other shapes, up to the center.
+            if d0 >= -support and d1 < Float32(0.0):
                 var denom = d0 - d1
                 if denom > Float32(1e-6):
                     var t = max(Float32(0.0), d0 / denom)

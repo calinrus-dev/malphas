@@ -240,6 +240,7 @@ class StandalonePackage:
     allowed_pkgs: tuple[str, ...]
     test_relpath: str | None  # None -> use MATH_SMOKE_MOJO
     src_root: str = "packages"
+    more_tests: tuple[str, ...] = ()
 
 
 PACKAGES: tuple[StandalonePackage, ...] = (
@@ -250,7 +251,10 @@ PACKAGES: tuple[StandalonePackage, ...] = (
     StandalonePackage("phoenix_audio", "phx_audio", ("phx_audio",), "deps/phoenix/tests/test_audio.mojo", "deps/phoenix/src"),
     StandalonePackage("malphas_sirius", "sirius", ("math", "sirius"), "tests/test_sirius_standalone.mojo"),
     StandalonePackage("malphas_ecs", "ecs", ("math", "ecs"), "tests/test_ecs_standalone.mojo"),
-    StandalonePackage("malphas_physics", "physics", ("math", "physics"), "tests/test_physics_standalone.mojo"),
+    StandalonePackage(
+        "malphas_physics", "physics", ("math", "physics"), "tests/test_physics_standalone.mojo",
+        more_tests=("tests/test_physics_solver.mojo", "tests/test_physics_joints.mojo", "tests/test_physics_queries.mojo"),
+    ),
     StandalonePackage("malphas_animation", "animation", ("math", "animation"), "tests/test_animation_standalone.mojo"),
     StandalonePackage("malphas_render_graph", "render_graph", ("render_graph",), "tests/test_render_graph_standalone.mojo"),
 )
@@ -292,26 +296,30 @@ def verify_package(root: Path, mojo_cmd: list[str], pkg_spec: StandalonePackage)
         if pkg_spec.test_relpath is None:
             entry_path = run_dir / "test_math_standalone.mojo"
             entry_path.write_text(MATH_SMOKE_MOJO, encoding="utf-8")
+            entries = [entry_path]
         else:
-            src_test = root / pkg_spec.test_relpath
-            if not src_test.is_file():
-                return False, 0.0, f"missing standalone test file: {src_test}"
-            entry_path = run_dir / src_test.name
-            shutil.copy2(src_test, entry_path)
+            entries = []
+            for relpath in (pkg_spec.test_relpath, *pkg_spec.more_tests):
+                src_test = root / relpath
+                if not src_test.is_file():
+                    return False, 0.0, f"missing standalone test file: {src_test}"
+                entries.append(run_dir / src_test.name)
+                shutil.copy2(src_test, entries[-1])
 
-        cmd = [*mojo_cmd, "run", "-I", str(inc_dir), str(entry_path)]
-        res = subprocess.run(
-            cmd,
-            cwd=str(tmp_root),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        elapsed = time.perf_counter() - t0
-        if res.returncode != 0:
-            detail = (res.stdout + "\n" + res.stderr).strip()
-            return False, elapsed, detail
-        return True, elapsed, (res.stdout.strip() or "ok")
+        output = []
+        for entry in entries:
+            res = subprocess.run(
+                [*mojo_cmd, "run", "-I", str(inc_dir), str(entry)],
+                cwd=str(tmp_root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if res.returncode != 0:
+                detail = (res.stdout + "\n" + res.stderr).strip()
+                return False, time.perf_counter() - t0, detail
+            output.append(res.stdout.strip())
+        return True, time.perf_counter() - t0, ("\n".join(output).strip() or "ok")
 
 
 def main() -> int:

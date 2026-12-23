@@ -79,6 +79,7 @@ from .physics import (
     physics_apply_angular_impulse,
     physics_apply_impulse_at_point,
     physics_is_sleeping,
+    physics_contact_began,
     physics_sync_from_soa,
     physics_sync_from_spans,
     physics_sync_to_soa,

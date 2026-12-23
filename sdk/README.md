@@ -214,10 +214,12 @@ and vertical capsule (cylinder plus hemispherical end-caps) shapes. Sphere sweep
 and sphere-casts test exact Minkowski-sum capsules and rounded boxes (faces, edge
 cylinders, and corner spheres), overlap queries test exact collider distances,
 and character movement sweeps the full vertical capsule segment without vertical
-gaps. Bodies spanning more than four grid cells on any axis or exceeding the
-remaining hash capacity go on an overflow list. The solver checks their full
-bounds. Many such bodies can increase pair tests. Use a plane for an unbounded
-floor.
+gaps. The broadphase sorts the bounds of all bodies along the axis on which they
+spread the most and sweeps them eight at a time, so body sizes can differ by any
+factor. A few very wide bodies cost one bounds test per body and step. A world
+holds 16 candidate pairs and 24 contacts per body of its capacity; beyond that,
+pairs between moving bodies are dropped before pairs with fixed ones. Use a plane
+for an unbounded floor.
 
 ## Diagnose an integration
 

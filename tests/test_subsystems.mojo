@@ -77,7 +77,7 @@ from animation.curves import (
 )
 from anim_runtime.curve_sync import ecs_apply_transform_curve
 from ecs.archetype import INVALID_ENTITY
-from ecs.slab import COMP_DISABLED, COMP_PREFAB, COMP_TRANSFORM
+from ecs.slab import COMP_DISABLED, COMP_PREFAB, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD
 from ecs.world import (
     EcsWorld,
     ecs_get_planar_leaf_ptr,
@@ -126,6 +126,9 @@ from scene.scene_components import (
     verify_scene_component_layouts,
 )
 from renderer.planner import build_camera_from_component
+from audio import MalphasAudioWorld
+from physics import PhysicsWorld, physics_world_destroy
+from sim_runtime import sim_build_physics, sim_step_physics_with_audio
 
 
 # --- Exact PAL allocation/free leak tracker (works across abi("C") callbacks) ---
@@ -1227,6 +1230,30 @@ def test_milestone10_keyframe_scalar_and_transform_curves() raises:
     assert_equal(tr[unsafe_offset=0], tr[unsafe_offset=1])
     assert_equal(tr[unsafe_offset=2], UInt64(0))
     _tracker_end(tr)
+
+
+def test_scene_physics_follows_yaw_and_keeps_the_resting_pose() raises:
+    comptime STATIC = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _tracked_alloc, 64, _tracked_free), Int32(0))
+    # A 4 m wall turned by 45 degrees, with a box above its far end
+    _ = ecs_spawn_archetype(
+        w, _tracked_alloc, _tracked_free, STATIC, 0, INVALID_ENTITY, 0, 1, 0, sx=4, sy=2, sz=0.4, yaw=0.7853982
+    )
+    var box = ecs_spawn_archetype(
+        w, _tracked_alloc, _tracked_free, STATIC | COMP_VELOCITY, 0, INVALID_ENTITY, 1.2, 2.55, -1.2
+    )
+    var physics = PhysicsWorld.empty()
+    var audio = MalphasAudioWorld.empty()
+    assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
+    for _ in range(180):
+        _ = sim_step_physics_with_audio(w, physics, audio, 0, 0, Float32(1.0 / 60.0))
+    assert_equal(physics.stats.sleeping_count, UInt32(1))
+    var pose = ecs_get_telemetry(w, box)
+    assert_almost_equal(pose.world_y, Float32(2.5), atol=5e-3)
+    assert_equal(pose.world_y, physics.f32_col(physics.off_py)[unsafe_offset=2])
+    physics_world_destroy(physics, _tracked_free)
+    ecs_world_destroy(w, _tracked_free)
 
 
 def main() raises:

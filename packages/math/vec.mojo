@@ -130,6 +130,41 @@ struct Vec3f(TrivialRegisterPassable):
 
 
 @fieldwise_init
+struct Vec3Lanes[W: SIMDLength](TrivialRegisterPassable):
+    """`W` 3D vectors in SoA form (x, y, z)."""
+    var x: SIMD[DType.float32, Self.W]
+    var y: SIMD[DType.float32, Self.W]
+    var z: SIMD[DType.float32, Self.W]
+
+    @always_inline
+    def __add__(self, other: Self) -> Self:
+        return Self(self.x + other.x, self.y + other.y, self.z + other.z)
+
+    @always_inline
+    def __sub__(self, other: Self) -> Self:
+        return Self(self.x - other.x, self.y - other.y, self.z - other.z)
+
+    @always_inline
+    def __mul__(self, s: SIMD[DType.float32, Self.W]) -> Self:
+        return Self(self.x * s, self.y * s, self.z * s)
+
+    @always_inline
+    def dot(self, other: Self) -> SIMD[DType.float32, Self.W]:
+        return self.x.fma(other.x, self.y.fma(other.y, self.z * other.z))
+
+    @always_inline
+    def cross(self, other: Self) -> Self:
+        return Self(
+            self.y.fma(other.z, -(self.z * other.y)),
+            self.z.fma(other.x, -(self.x * other.z)),
+            self.x.fma(other.y, -(self.y * other.x)),
+        )
+
+
+comptime Vec3Tile = Vec3Lanes[TILE_WIDTH]
+
+
+@fieldwise_init
 struct Vec4f(TrivialRegisterPassable):
     var x: Float32
     var y: Float32

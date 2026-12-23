@@ -16,7 +16,7 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 | `phoenix_audio` *(external)* | `deps/phoenix/src/phx_audio/` | **Phoenix Spatial Audio** | `phx_*` / type-led | Zero-heap FOA/HRTF DSP, modal/waveguide synth, FDTD, true-peak limiter (via `deps/phoenix`). |
 | `malphas_render_graph` | `packages/render_graph/` | **Declarative Render Graph** | `rg_*` | Pure Vulkan 1.3 `synchronization2` DAG compiler, barrier synthesis, transient aliasing. |
 | `malphas_sirius` | `packages/sirius/` | **Sirius GI** | `sirius_*`, `sdf_*` | Radiance cache, ReSTIR DI/PT, denoiser, Global SDF Clipmap. |
-| `malphas_physics` | `packages/physics/` | **SoA Physics** | `physics_*` | 64B Planar SoA rigid bodies, sleeping islands, Sequential Impulse, raycasts. |
+| `malphas_physics` | `packages/physics/` | **SoA Physics** | `physics_*` | SoA rigid bodies, sleeping islands, sub-stepped soft contacts, raycasts. |
 | `malphas_animation` | `packages/animation/` | **Skeletal Animation & IK** | `skeleton_*`, `anim_*` | Bind/IBM skeletons, SoA clips, pose blending, root motion, state machine, Two-Bone & LookAt IK. |
 | `malphas_audio` | `modules/audio/` | **Audio Bridge** | `audio_*` | 64-voice spatial audio world, PIE modal contacts, FDTD room IR calibration. |
 | `malphas_rhi` | `modules/renderer/` | Malphas RHI | `rhi_*` | Vulkan command planning, GPU scene mirror. |

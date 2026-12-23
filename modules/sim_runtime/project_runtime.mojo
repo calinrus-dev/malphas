@@ -1,6 +1,7 @@
 """Shared freestanding simulation & project lifecycle for Workbench Play and standalone Player."""
 
 from std.benchmark import keep
+from std.math import atan2
 from std.memory import OpaquePointer
 from std.sys import size_of
 from std.utils import StaticTuple
@@ -9,7 +10,7 @@ from audio import AUDIO_MAT_METAL, AUDIO_MAT_STONE, MalphasAudioWorld, audio_res
 from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
 from ecs.slab import (
     COL_LOCAL_X, COL_PACKED_META, COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z,
-    COL_VEL_X, COL_VEL_Y, COL_VEL_Z, COL_WORLD_X, COL_WORLD_Y, COL_WORLD_Z,
+    COL_VEL_X, COL_VEL_Y, COL_VEL_Z, COL_WORLD_X, COL_WORLD_Y, COL_WORLD_Z, COL_YAW,
     COMP_DISABLED, COMP_PREFAB, COMP_RENDER, COMP_VELOCITY,
     slab_col_f32, slab_col_u32, slab_has_col, slab_header, unpack_material_id,
 )
@@ -22,10 +23,13 @@ from ecs.world import (
 )
 from input import InputActionMap
 from math.vec import Vec3f
+from math.xform import Quat
 from physics import (
-    BODY_FLAG_ALIVE, BODY_FLAG_DIRTY_OUT, BODY_FLAG_DYNAMIC, BODY_FLAG_SLEEPING, BODY_FLAG_TRIGGER,
-    BodyDesc, PhysicsWorld, physics_spawn_body, physics_step, physics_world_destroy, physics_world_init,
+    BODY_FLAG_ALIVE, BODY_FLAG_DIRTY_OUT, BODY_FLAG_DYNAMIC,
+    BodyDesc, PhysicsWorld, physics_contact_began, physics_set_orientation, physics_spawn_body, physics_step,
+    physics_world_destroy, physics_world_init,
 )
+from physics.world import body_quat, load_vec3
 from scene.scene_components import rhi_register_scene_components
 from scene.scene_refs import ecs_ensure_authored_mesh_cid, ecs_ensure_role_bindings_cid
 from scene.scene_runtime import scene_world_init
@@ -254,7 +258,7 @@ def sim_build_physics(
 ) -> Bool:
     """Populates the authoritative SoA PhysicsWorld from live renderable/velocity ECS entities."""
     physics_world_destroy(physics, free_fn)
-    if physics_world_init(physics, alloc_fn, max(Int(world.alive_entity_count) + 64, 256), 2.0) != 0:
+    if physics_world_init(physics, alloc_fn, max(Int(world.alive_entity_count) + 64, 256)) != 0:
         return False
     _ = physics_spawn_body(physics, BodyDesc.static_plane(Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 1.0, 0.0), 0.25, 0.7))
     var ents = world.entities()
@@ -277,6 +281,7 @@ def sim_build_physics(
         var sx = max(abs(slab_col_f32(s, COL_SCALE_X)[unsafe_offset=r]) * 0.5, Float32(0.15)) if slab_has_col(hdr, COL_SCALE_X) else Float32(0.5)
         var sy = max(abs(slab_col_f32(s, COL_SCALE_Y)[unsafe_offset=r]) * 0.5, Float32(0.15)) if slab_has_col(hdr, COL_SCALE_Y) else Float32(0.5)
         var sz = max(abs(slab_col_f32(s, COL_SCALE_Z)[unsafe_offset=r]) * 0.5, Float32(0.15)) if slab_has_col(hdr, COL_SCALE_Z) else Float32(0.5)
+        var body: UInt64
         if (hdr.comp_mask & COMP_VELOCITY) != 0:
             var d = BodyDesc.dynamic_box(Vec3f(px, py, pz), Vec3f(sx, sy, sz), 1.0, 0.35, 0.55, eid)
             if slab_has_col(hdr, COL_VEL_X):
@@ -285,9 +290,14 @@ def sim_build_physics(
                     slab_col_f32(s, COL_VEL_Y)[unsafe_offset=r],
                     slab_col_f32(s, COL_VEL_Z)[unsafe_offset=r],
                 )
-            _ = physics_spawn_body(physics, d)
+            body = physics_spawn_body(physics, d)
         elif py > -0.2:
-            _ = physics_spawn_body(physics, BodyDesc.static_box(Vec3f(px, py, pz), Vec3f(sx, sy, sz), 0.2, 0.7, eid))
+            body = physics_spawn_body(physics, BodyDesc.static_box(Vec3f(px, py, pz), Vec3f(sx, sy, sz), 0.2, 0.7, eid))
+        else:
+            continue
+        if slab_has_col(hdr, COL_YAW):
+            var yaw = slab_col_f32(s, COL_YAW)[unsafe_offset=r]
+            physics_set_orientation(physics, body, Quat.from_axis_angle(Vec3f(0.0, 1.0, 0.0), yaw))
     return True
 
 
@@ -308,6 +318,60 @@ def _sim_impact_material(
     return AUDIO_MAT_STONE
 
 
+def _sim_strike_new_contacts(
+    ecs: EcsWorld, physics: PhysicsWorld, mut audio: MalphasAudioWorld, materials_published: Bool, builtin_pool: Bool
+) -> UInt32:
+    """Plays one impact per pair of bodies that began to touch in the last step."""
+    var entities = physics.u64_col(physics.off_entity)
+    var contacts = physics.contacts_ptr()
+    var total = Int(physics.stats.contact_count)
+    var triggered = UInt32(0)
+    var i = 0
+    while i < total:
+        var first = contacts[unsafe_offset=i]
+        var began = physics_contact_began(physics, i)
+        var impulse = Float32(0.0)
+        var center = Vec3f(0.0, 0.0, 0.0)
+        var hits = 0
+        while i < total and contacts[unsafe_offset=i].body_a == first.body_a and contacts[unsafe_offset=i].body_b == first.body_b:
+            var c = contacts[unsafe_offset=i]
+            if c.normal_impulse > 0:
+                impulse += c.normal_impulse
+                center = center + Vec3f(c.px, c.py, c.pz)
+                hits += 1
+            i += 1
+        if not began or hits == 0:
+            continue
+        var mat = _sim_impact_material(
+            ecs, entities[unsafe_offset=Int(first.body_a)], entities[unsafe_offset=Int(first.body_b)],
+            materials_published, builtin_pool,
+        )
+        if audio_trigger_modal_impact(audio, mat, center * (Float32(1.0) / Float32(hits)), impulse) >= 0:
+            triggered += 1
+    return triggered
+
+
+def _sim_write_pose(mut ecs: EcsWorld, eid: UInt64, pos: Vec3f, q: Quat):
+    """Moves an entity to a world position and to the turn of `q` about +Y, all a scene can store."""
+    var rec = ecs.entities()[unsafe_offset=Int(entity_index(eid))]
+    if rec.slab_ptr == 0:
+        return
+    var hdr = slab_header(rec.slab_ptr)[]
+    var row = Int(rec.row_in_slab)
+    if slab_has_col(hdr, COL_WORLD_X):
+        slab_col_f32(rec.slab_ptr, COL_WORLD_X)[unsafe_offset=row] = pos.x
+        slab_col_f32(rec.slab_ptr, COL_WORLD_Y)[unsafe_offset=row] = pos.y
+        slab_col_f32(rec.slab_ptr, COL_WORLD_Z)[unsafe_offset=row] = pos.z
+    if slab_has_col(hdr, COL_YAW):
+        slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=row] = Float32(2.0) * atan2(q.y, q.w)
+    var local = pos
+    var parent = _sim_parent(ecs, eid)
+    if parent != INVALID_ENTITY:
+        var origin = ecs_get_telemetry(ecs, parent)
+        local = pos - Vec3f(origin.world_x, origin.world_y, origin.world_z)
+    ecs_set_local_pos(ecs, eid, local.x, local.y, local.z)
+
+
 def sim_step_physics_with_audio(
     mut ecs: EcsWorld,
     mut physics: PhysicsWorld,
@@ -318,111 +382,25 @@ def sim_step_physics_with_audio(
     materials_published: Bool = False,
     builtin_pool: Bool = True,
 ) -> UInt32:
-    """Steps physics, triggers modal impact audio on new contacts, and syncs awake bodies back to ECS."""
+    """Steps physics, plays an impact per new contact, and writes the poses of the awake bodies to the
+    ECS. A body that falls asleep is written once more. The scratch buffer is no longer read."""
     guard physics.storage_ptr != 0 else:
         return 0
-    var n = physics.high_water
-    var prev = Int(physics.stats.contact_count)
-    var contacts = physics.contacts_ptr()
-    if n <= 0 or scratch_ptr == 0 or UInt64((n + 2 * prev) * 4) > scratch_cap:
-        prev = 0
-    if prev > 0:
-        var pairs = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(scratch_ptr))
-        for i in range(n):
-            pairs[unsafe_offset=i] = 0
-        for i in range(prev):
-            var c = contacts[unsafe_offset=i]
-            var bucket = (Int(c.body_a) + Int(c.body_b)) % n
-            var edge = n + 2 * i
-            pairs[unsafe_offset=edge] = min(c.body_a, c.body_b)
-            pairs[unsafe_offset=edge + 1] = pairs[unsafe_offset=bucket]
-            pairs[unsafe_offset=bucket] = UInt32(edge)
-
     physics_step(physics, dt_sec)
+    var triggered = _sim_strike_new_contacts(ecs, physics, audio, materials_published, builtin_pool)
+
     var flags = physics.u32_col(physics.off_flags)
     var entities = physics.u64_col(physics.off_entity)
-    var triggered = UInt32(0)
-    var total_contacts = Int(physics.stats.contact_count)
-    var ci = 0
-    while ci < total_contacts:
-        var c = contacts[unsafe_offset=ci]
-        var a = Int(c.body_a)
-        var b = Int(c.body_b)
-        var cj = ci + 1
-        while (
-            cj < total_contacts
-            and Int(contacts[unsafe_offset=cj].body_a) == a
-            and Int(contacts[unsafe_offset=cj].body_b) == b
-        ):
-            cj += 1
-        var is_trigger = ((flags[unsafe_offset=a] | flags[unsafe_offset=b]) & BODY_FLAG_TRIGGER) != 0
-        var was_contact = False
-        if prev > 0 and not is_trigger:
-            var pairs = Pointer[UInt32, ImmUntrackedOrigin](unsafe_from_address=Int(scratch_ptr))
-            var edge = Int(pairs[unsafe_offset=(a + b) % n])
-            while edge != 0 and pairs[unsafe_offset=edge] != UInt32(min(a, b)):
-                edge = Int(pairs[unsafe_offset=edge + 1])
-            was_contact = edge != 0
-        if not is_trigger and not was_contact:
-            var impulse_sum = Float32(0.0)
-            var px_sum = Float32(0.0)
-            var py_sum = Float32(0.0)
-            var pz_sum = Float32(0.0)
-            var hit_count = 0
-            for ck_idx in range(ci, cj):
-                var ck = contacts[unsafe_offset=ck_idx]
-                if ck.normal_impulse > 0:
-                    impulse_sum += ck.normal_impulse
-                    px_sum += ck.px
-                    py_sum += ck.py
-                    pz_sum += ck.pz
-                    hit_count += 1
-            if hit_count > 0:
-                var inv_cnt = Float32(1.0) / Float32(hit_count)
-                var pos = Vec3f(px_sum * inv_cnt, py_sum * inv_cnt, pz_sum * inv_cnt)
-                var mat = _sim_impact_material(ecs, entities[unsafe_offset=a], entities[unsafe_offset=b], materials_published, builtin_pool)
-                if audio_trigger_modal_impact(audio, mat, pos, impulse_sum) == 0:
-                    triggered += 1
-        ci = cj
-
-    var wfl = physics.u32_col(physics.off_flags)
-    var went = physics.u64_col(physics.off_entity)
-    var wpx = physics.f32_col(physics.off_px)
-    var wpy = physics.f32_col(physics.off_py)
-    var wpz = physics.f32_col(physics.off_pz)
+    comptime MOVED = BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC | BODY_FLAG_DIRTY_OUT
     for idx in range(physics.high_water):
-        var fl = wfl[unsafe_offset=idx]
-        if (fl & (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC)) != (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC):
+        var flg = flags[unsafe_offset=idx]
+        if (flg & MOVED) != MOVED:
             continue
-        var id = went[unsafe_offset=idx]
-        if id == 0 or not ecs_is_alive(ecs, id):
-            continue
-        var rec = ecs.entities()[unsafe_offset=Int(entity_index(id))]
-        if rec.slab_ptr != 0 and slab_has_col(slab_header(rec.slab_ptr)[], COL_WORLD_X):
-            var row = Int(rec.row_in_slab)
-            slab_col_f32(rec.slab_ptr, COL_WORLD_X)[unsafe_offset=row] = wpx[unsafe_offset=idx]
-            slab_col_f32(rec.slab_ptr, COL_WORLD_Y)[unsafe_offset=row] = wpy[unsafe_offset=idx]
-            slab_col_f32(rec.slab_ptr, COL_WORLD_Z)[unsafe_offset=row] = wpz[unsafe_offset=idx]
-
-    for idx in range(physics.high_water):
-        var flg = wfl[unsafe_offset=idx]
-        if (flg & (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC | BODY_FLAG_DIRTY_OUT)) != (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC | BODY_FLAG_DIRTY_OUT):
-            continue
-        if (flg & BODY_FLAG_SLEEPING) != 0:
-            continue
-        var px = wpx[unsafe_offset=idx]
-        var py = wpy[unsafe_offset=idx]
-        var pz = wpz[unsafe_offset=idx]
-        var eid = went[unsafe_offset=idx]
+        var eid = entities[unsafe_offset=idx]
         if eid != 0 and ecs_is_alive(ecs, eid):
-            var parent = _sim_parent(ecs, eid)
-            if parent != INVALID_ENTITY:
-                var origin = ecs_get_telemetry(ecs, parent)
-                px -= origin.world_x
-                py -= origin.world_y
-                pz -= origin.world_z
-            ecs_set_local_pos(ecs, eid, px, py, pz)
-        wfl[unsafe_offset=idx] = flg & ~BODY_FLAG_DIRTY_OUT
+            var pos = load_vec3(physics, physics.off_px, physics.off_py, physics.off_pz, idx)
+            _sim_write_pose(ecs, eid, pos, body_quat(physics, idx))
+        flags[unsafe_offset=idx] = flg & ~BODY_FLAG_DIRTY_OUT
     return triggered
 
 

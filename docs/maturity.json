@@ -140,7 +140,7 @@
         {
           "label": "Physics & Dynamics",
           "short_lines": ["Physics &", "Dynamics"],
-          "next": "Continuous collision detection (CCD) and convex-hull decomposition",
+          "next": "Convex-hull colliders",
           "criteria": [
             {
               "id": "rigid_body_solver",
@@ -169,14 +169,24 @@
               "weight": 25,
               "status": "verified",
               "checks": {
-                "file_exists": ["packages/physics/constraints.mojo", "packages/physics/character.mojo"],
-                "test_file": ["tests/test_physics_standalone.mojo", "tests/test_subsystems.mojo"]
+                "file_exists": ["packages/physics/joints.mojo", "packages/physics/character.mojo"],
+                "test_file": ["tests/test_physics_joints.mojo", "tests/test_physics_standalone.mojo", "tests/test_subsystems.mojo"]
               }
             },
             {
-              "id": "ccd_and_hulls",
-              "label": "Continuous collision detection (CCD) & convex hulls",
-              "weight": 20,
+              "id": "ccd",
+              "label": "Continuous collision detection (CCD)",
+              "weight": 10,
+              "status": "verified",
+              "checks": {
+                "file_exists": ["packages/physics/ccd.mojo", "packages/physics/distance.mojo"],
+                "test_file": ["tests/test_physics_solver.mojo"]
+              }
+            },
+            {
+              "id": "convex_hulls",
+              "label": "Convex-hull colliders",
+              "weight": 10,
               "status": "planned",
               "checks": {}
             }

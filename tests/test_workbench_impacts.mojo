@@ -40,7 +40,7 @@ def main() raises:
             pie_step_physics(state, 1.0 / 60.0)
             var hit = state.physics.stats.contact_count > 0
             if hit and not landed:
-                assert_equal(state.physics.stats.contact_count, UInt32(1 if raised else 4))
+                assert_equal(state.physics.stats.contact_count, UInt32(4))
                 var c = state.physics.contacts_ptr()[]
                 assert_equal(state.physics.u64_col(state.physics.off_entity)[unsafe_offset=Int(c.body_a)], box)
                 assert_true(state.audio.modal_rem_frames[mat] > 0)
