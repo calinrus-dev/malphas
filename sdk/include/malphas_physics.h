@@ -4,6 +4,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifndef MPHYS_API
+#  if defined(_WIN32)
+#    define MPHYS_API __declspec(dllimport)
+#  elif defined(__GNUC__)
+#    define MPHYS_API __attribute__((visibility("default")))
+#  else
+#    define MPHYS_API
+#  endif
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -74,25 +84,25 @@ typedef struct MphysSoaView {
     uint32_t body_count;
 } MphysSoaView;
 
-uint32_t    mphys_abi_version(void);
+MPHYS_API uint32_t    mphys_abi_version(void);
 /* Query the loaded library for the buffer size, including handle and padding (multiple of 64). */
-uint64_t    mphys_world_required_bytes(uint32_t max_bodies);
+MPHYS_API uint64_t    mphys_world_required_bytes(uint32_t max_bodies);
 /* NULL requests one internal allocation. A writable buffer of the queried size at any
  * alignment requires no allocation. Keep it exclusively available until destroy.
  * Creation returns NULL for short buffers. Destroy never frees caller-owned storage. */
-MphysWorld* mphys_world_create(uint32_t max_bodies, void* ext_buf, uint64_t ext_bytes);
-void        mphys_world_destroy(MphysWorld* world);
+MPHYS_API MphysWorld* mphys_world_create(uint32_t max_bodies, void* ext_buf, uint64_t ext_bytes);
+MPHYS_API void        mphys_world_destroy(MphysWorld* world);
 
-uint64_t    mphys_spawn_body(MphysWorld* world, const MphysBodyDesc* desc);
-int32_t     mphys_despawn_body(MphysWorld* world, uint64_t handle);
-int32_t     mphys_step(MphysWorld* world, float dt_seconds);
-int32_t     mphys_get_pos(const MphysWorld* world, uint64_t handle, float* out_pos3);
-int32_t     mphys_set_vel(MphysWorld* world, uint64_t handle, const float* vel3);
+MPHYS_API uint64_t    mphys_spawn_body(MphysWorld* world, const MphysBodyDesc* desc);
+MPHYS_API int32_t     mphys_despawn_body(MphysWorld* world, uint64_t handle);
+MPHYS_API int32_t     mphys_step(MphysWorld* world, float dt_seconds);
+MPHYS_API int32_t     mphys_get_pos(const MphysWorld* world, uint64_t handle, float* out_pos3);
+MPHYS_API int32_t     mphys_set_vel(MphysWorld* world, uint64_t handle, const float* vel3);
 
-int32_t     mphys_raycast(const MphysWorld* world, const float* origin3, const float* dir3, float max_dist, MphysHit* out_hit);
-int32_t     mphys_sweep_sphere(const MphysWorld* world, const float* start3, const float* end3, float radius, MphysHit* out_hit);
-int32_t     mphys_move_character(const MphysWorld* world, const MphysCharMoveDesc* desc, MphysCharMoveResult* out_res);
-int32_t     mphys_soa_view(const MphysWorld* world, MphysSoaView* out_view);
+MPHYS_API int32_t     mphys_raycast(const MphysWorld* world, const float* origin3, const float* dir3, float max_dist, MphysHit* out_hit);
+MPHYS_API int32_t     mphys_sweep_sphere(const MphysWorld* world, const float* start3, const float* end3, float radius, MphysHit* out_hit);
+MPHYS_API int32_t     mphys_move_character(const MphysWorld* world, const MphysCharMoveDesc* desc, MphysCharMoveResult* out_res);
+MPHYS_API int32_t     mphys_soa_view(const MphysWorld* world, MphysSoaView* out_view);
 
 #ifdef __cplusplus
 }
