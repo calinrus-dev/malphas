@@ -12,7 +12,7 @@ from ecs.access import ACCESS_CHANGED, ACCESS_MUT, ACCESS_OPT_READ, ACCESS_READ,
 from ecs.handle import Entity, is_sparse_type
 from ecs.planar_meta import MAX_PLANAR_SOA_LEAVES, PlanarSchema, is_cold_type, schema_hash_of
 from ecs.planar_views import slab_fma_col_4x, slab_scale_col_4x
-from ecs.slab import align_up_64, slab_col_entity_ids, slab_mark_cold_row_epoch
+from ecs.slab import COLD_UNWRITTEN, align_up_64, slab_col_entity_ids, slab_mark_cold_row_epoch
 from ecs.slab_ops import slab_slot_mark_row
 from ecs.world_core import EcsWorld
 from ecs.world_storage import ecs_get_sparse_component
@@ -118,6 +118,15 @@ def _query_has_mut[*Ts: AccessMarker]() -> Bool:
     comptime for i in range(len(Ts)):
         comptime if Ts[i].ACCESS_KIND == ACCESS_MUT:
             return True
+    return False
+
+
+@always_inline
+def _query_writes_cold[*Ts: AccessMarker]() -> Bool:
+    comptime for i in range(len(Ts)):
+        comptime if Ts[i].ACCESS_KIND == ACCESS_MUT:
+            comptime if is_cold_type[Ts[i].Target]():
+                return True
     return False
 
 
@@ -430,7 +439,7 @@ struct ReadSlab[origin: ImmOrigin, *Ts: AccessMarker](Copyable, Movable, Sized):
         comptime m_idx = _marker_index_read[T, *Self.Ts]()
         comptime assert m_idx >= 0, "Component T not declared in Query"
         var base = self._slot_bases[m_idx]
-        if base == 0:
+        if base <= COLD_UNWRITTEN:
             return ImmSpan[T, Self.origin](unsafe_ptr=Pointer[T, Self.origin](unsafe_from_address=64), length=0)
         return ImmSpan[T, Self.origin](unsafe_ptr=Pointer[T, Self.origin](unsafe_from_address=Int(base)), length=Int(self._count))
 
@@ -507,7 +516,7 @@ struct MutSlab[origin: MutOrigin, *Ts: AccessMarker](Copyable, Movable, Sized):
         comptime m_idx = _marker_index_read[T, *Self.Ts]()
         comptime assert m_idx >= 0, "Component T not declared in Query"
         var base = self._slot_bases[m_idx]
-        if base == 0:
+        if base <= COLD_UNWRITTEN:
             return ImmSpan[T, origin_of(Self.origin)](unsafe_ptr=Pointer[T, origin_of(Self.origin)](unsafe_from_address=64), length=0)
         return ImmSpan[T, origin_of(Self.origin)](unsafe_ptr=Pointer[T, origin_of(Self.origin)](unsafe_from_address=Int(base)), length=Int(self._count))
 
@@ -516,7 +525,7 @@ struct MutSlab[origin: MutOrigin, *Ts: AccessMarker](Copyable, Movable, Sized):
         comptime m_idx = _marker_index_mut[T, *Self.Ts]()
         comptime assert m_idx >= 0, "Component T not declared as Mut[T] in Query"
         var base = self._slot_bases[m_idx]
-        if base == 0:
+        if base <= COLD_UNWRITTEN:
             return Span[T, Self.origin](unsafe_ptr=Pointer[T, Self.origin](unsafe_from_address=64), length=0)
         return Span[T, Self.origin](unsafe_ptr=Pointer[T, Self.origin](unsafe_from_address=Int(base)), length=Int(self._count))
 
@@ -636,13 +645,17 @@ struct MutTile[origin: MutOrigin, *Ts: AccessMarker](Copyable, Movable):
 def _row_read[T: Copyable & Deinitable](
     base: UInt64, cap: Int, row: Int, world_addr: UInt64, entity: Entity, cid: Int
 ) -> T:
-    comptime if PlanarSchema[T].IS_PLANAR_ELIGIBLE and not is_sparse_type[T]():
-        return _gather_planar[T](_planar_leaf_addrs[T](base, cap), row)
-    elif is_sparse_type[T]():
+    comptime if is_sparse_type[T]():
         var wp = Pointer[EcsWorld, ImmAnyOrigin](unsafe_from_address=Int(world_addr))
         var ptr = ecs_get_sparse_component(wp[], entity.raw(), cid)
         return Pointer[T, ImmAnyOrigin](unsafe_from_address=Int(ptr))[].copy()
+    elif PlanarSchema[T].IS_PLANAR_ELIGIBLE:
+        return _gather_planar[T](_planar_leaf_addrs[T](base, cap), row)
     else:
+        comptime if is_cold_type[T]():
+            if base == COLD_UNWRITTEN:
+                var zero = Array[UInt64, (size_of[T]() + 7) // 8](fill=0)
+                return Pointer(to=zero).unsafe_bitcast[T]()[].copy()
         return Pointer[T, ImmAnyOrigin](unsafe_from_address=Int(base) + row * size_of[T]())[].copy()
 
 
@@ -652,15 +665,12 @@ def _row_read_opt[T: Copyable & Deinitable](
 ) -> Optional[T]:
     comptime if is_sparse_type[T]():
         var wp = Pointer[EcsWorld, ImmAnyOrigin](unsafe_from_address=Int(world_addr))
-        var ptr = ecs_get_sparse_component(wp[], entity.raw(), cid)
-        if ptr == 0:
+        if ecs_get_sparse_component(wp[], entity.raw(), cid) == 0:
             return None
-        return Pointer[T, ImmAnyOrigin](unsafe_from_address=Int(ptr))[].copy()
-    if base == 0:
-        return None
-    comptime if PlanarSchema[T].IS_PLANAR_ELIGIBLE:
-        return _gather_planar[T](_planar_leaf_addrs[T](base, cap), row)
-    return Pointer[T, ImmAnyOrigin](unsafe_from_address=Int(base) + row * size_of[T]())[].copy()
+    else:
+        if base == 0:
+            return None
+    return _row_read[T](base, cap, row, world_addr, entity, cid)
 
 
 struct ReadRow[origin: ImmOrigin, *Ts: AccessMarker](Copyable, Movable):
@@ -737,13 +747,16 @@ struct MutRow[origin: MutOrigin, *Ts: AccessMarker](Copyable, Movable):
             var slot = Int(self._blob_slots[m_idx])
             if slot >= 0:
                 slab_slot_mark_row(self._slab._slab_addr, slot, self._row, self._epoch)
-        elif is_cold_type[T]():
-            if base != 0:
-                Pointer[T, MutAnyOrigin](unsafe_from_address=Int(base) + self._row * size_of[T]())[] = val.copy()
+        elif is_sparse_type[T]():
+            var wp = Pointer[EcsWorld, ImmAnyOrigin](unsafe_from_address=Int(self._world_addr))
+            var ptr = ecs_get_sparse_component(wp[], self.entity().raw(), Int(self._comp_ids[m_idx]))
+            if ptr != 0:
+                Pointer[T, MutAnyOrigin](unsafe_from_address=Int(ptr))[] = val.copy()
+        else:
+            if base <= COLD_UNWRITTEN:
+                return
+            Pointer[T, MutAnyOrigin](unsafe_from_address=Int(base) + self._row * size_of[T]())[] = val.copy()
+            comptime if is_cold_type[T]():
                 slab_mark_cold_row_epoch(self._slab._slab_addr, self._row, self._epoch)
-        elif not is_sparse_type[T]():
-            if base != 0:
-                Pointer[T, MutAnyOrigin](unsafe_from_address=Int(base) + self._row * size_of[T]())[] = val.copy()
-                var slot = Int(self._blob_slots[m_idx])
-                if slot >= 0:
-                    slab_slot_mark_row(self._slab._slab_addr, slot, self._row, self._epoch)
+            else:
+                slab_slot_mark_row(self._slab._slab_addr, max(Int(self._blob_slots[m_idx]), 0), self._row, self._epoch)

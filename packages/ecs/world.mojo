@@ -72,10 +72,6 @@ from ecs.world_core import (
     OFF_ARENA_BLOCKS,
     OFF_QUERY_SCRATCH,
     OFF_FIELD_DESCS,
-    OFF_SCHEDULE_SYSTEMS,
-    OFF_SCHEDULE_ORDER,
-    OFF_SCHEDULE_STARTS,
-    OFF_SCHEDULE_CTX,
     OFF_WORKER_CMD_COUNTS,
     OFF_DEPTH_LEVEL_PTRS,
     OFF_DEPTH_LEVEL_CAPS,
@@ -142,9 +138,8 @@ from ecs.world_spawn import (
     ecs_spawn_batch_from_buffers,
     ecs_spawn_batch_pos_vel,
 )
+from ecs.world_despawn import ecs_despawn, ecs_despawn_recursive
 from ecs.world_mutate import (
-    ecs_despawn,
-    ecs_despawn_recursive,
     ecs_set_dynamic_blob,
     ecs_get_dynamic_blob,
     ecs_get_planar_leaf_ptr,

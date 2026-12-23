@@ -7,30 +7,36 @@ types by `PlanarSchema[T]`, proves access disjointness at comptime, and exposes
 
 from std.benchmark import keep
 from std.sys import align_of, size_of
-from ecs.access import ACCESS_MUT, ACCESS_MUT_RES, ACCESS_OPT_READ, ACCESS_READ, ACCESS_READ_RES, ACCESS_WITHOUT, AccessMarker, assert_disjoint_access
-from ecs.archetype import Archetype, DEFAULT_MAX_ENTITIES, INVALID_ENTITY, MAX_QUERY_CACHES, ObserverFn, QueryCache, query_refresh_cache
+from ecs.access import (
+    ACCESS_CHANGED, ACCESS_MUT_RES, ACCESS_OPT_READ, ACCESS_READ_RES, ACCESS_WITHOUT,
+    AccessMarker, assert_disjoint_access, ecs_schedule_add_typed,
+)
+from ecs.archetype import Archetype, DEFAULT_MAX_ENTITIES, INVALID_ENTITY, ObserverFn, QueryCache, archetype_matches
 from ecs.handle import (
     Commands, ComponentId, EcsError, Entity, EventIter, EventWriter, OnDeletePolicy,
-    Res, ResMut, SystemCtx, TriggerKind, WorldRef, _Q_CACHE_ARCHS, _QueryCursor,
-    _ensure_comp_id, _mark_mut_from_slots, _mark_mut_tile_from_slots, _observer_trampoline,
-    _prefetch_next_slab, _resolve_arch_slots, _resolve_slab_from_slots,
+    Res, ResMut, SystemCtx, TriggerKind, WorldRef, _ensure_comp_id, _observer_trampoline, _owns_cid,
     _spawner_all_planar_or_zst, _spawner_nonzero_count, _spawner_nth_nonzero,
     _system_trampoline, _world_get_by_cid, is_sparse_type,
 )
 from ecs.planar_meta import PlanarSchema, schema_hash_of
 from ecs.planar_typed import ecs_get_inherited, ecs_set_typed
-from ecs.query import query_dispatch_slabs_parallel
-from ecs.registry import CompMask256, EcsSchedule, EventRecord, SystemRunFn, schedule_add_system_256, schedule_build
+from ecs.query import query_dispatch_arch_slabs
+from ecs.query_cursor import (
+    _Q_CACHE_ARCHS, _Q_MATCH_WORDS, _QueryCursor, _changed_tiles, _has_sparse_filter, _mark_mut_from_slots,
+    _mark_mut_tile_from_slots, _prefetch_next_slab, _resolve_arch_slots, _resolve_slab_from_slots,
+)
+from ecs.registry import CompMask256, EcsSchedule, EventRecord, SystemRunFn, schedule_build
 from ecs.slab import COMP_DISABLED, COMP_PREFAB, slab_header
 from ecs.sparse_rel import WILDCARD_TARGET
 from ecs.typed_views import StorageClass
 from ecs.types import AllocPagesFn, DispatchJobsFn, FreePagesFn
-from ecs.views import MutRow, MutSlab, MutTile, ReadRow, ReadSlab, ReadTile, _query_has_mut
-from ecs.world_core import EcsWorld, ecs_advance_epoch, ecs_is_alive, ecs_make_query_cache_256, ecs_register_observer_comp_id, ecs_world_destroy, ecs_world_init
+from ecs.views import MutRow, MutSlab, MutTile, ReadRow, ReadSlab, ReadTile, _query_has_changed, _query_has_mut, _query_writes_cold
+from ecs.world_core import EcsWorld, ecs_advance_epoch, ecs_is_alive, ecs_register_observer_comp_id, ecs_world_destroy, ecs_world_init
 from ecs.world_hierarchy import ecs_propagate_planar_3f, ecs_reparent
-from ecs.world_mutate import ecs_despawn, ecs_despawn_recursive, ecs_insert_planar_fast, ecs_transition_comp_id
+from ecs.world_despawn import ecs_despawn, ecs_despawn_recursive
+from ecs.world_mutate import ecs_insert_planar_fast, ecs_transition_comp_id
 from ecs.world_prefab import ecs_instantiate_prefab
-from ecs.world_runtime import ecs_cmd_flush, ecs_ensure_cmd_buffers, ecs_make_schedule, ecs_schedule_run
+from ecs.world_runtime import ecs_cmd_flush, ecs_ensure_cmd_buffers, ecs_schedule_run
 from ecs.world_snapshot import ecs_world_snapshot_load, ecs_world_snapshot_save
 from ecs.world_spawn import (
     ecs_resolve_archetype_256, ecs_spawn_batch_dynamic_256, ecs_spawn_batch_planar_1,
@@ -75,42 +81,22 @@ struct EventReader[Ev: TrivialRegisterPassable](TrivialRegisterPassable):
         )
 
 
-struct Schedule(TrivialRegisterPassable):
+struct Schedule(Movable):
     """Typed automatic DAG parallel system schedule (zero raw `fn_addr`/`ctx_addr`)."""
 
     var _raw: EcsSchedule
 
     @always_inline
-    def __init__(out self, raw: EcsSchedule):
-        self._raw = raw
+    def __init__(out self):
+        self._raw = EcsSchedule()
 
     def add_system[func: def(mut SystemCtx) thin -> None, *Ts: AccessMarker](
         mut self, mut world: World, exclusive: Bool = False, flush_after: Bool = False
     ) -> Int:
-        assert_disjoint_access[*Ts]()
-        var r_mask = CompMask256.zero(); var w_mask = CompMask256.zero()
-        var r_res: UInt64 = 0; var w_res: UInt64 = 0
-        comptime for i in range(len(Ts)):
-            comptime k = Ts[i].ACCESS_KIND
-            comptime if k == ACCESS_READ or k == ACCESS_MUT:
-                var cid = ecs_find_component_by_hash(world._raw, Ts[i].TARGET_HASH)
-                if cid < 0:
-                    return -1
-                comptime if k == ACCESS_READ:
-                    r_mask = r_mask.with_bit(cid)
-                else:
-                    w_mask = w_mask.with_bit(cid)
-            elif k == ACCESS_READ_RES or k == ACCESS_MUT_RES:
-                var rid = ecs_find_resource_by_hash(world._raw, Ts[i].TARGET_HASH)
-                if rid < 0:
-                    return -1
-                comptime if k == ACCESS_READ_RES:
-                    r_res |= UInt64(1) << UInt64(rid & 63)
-                else:
-                    w_res |= UInt64(1) << UInt64(rid & 63)
+        world._register_components[*Ts]()
         var fp: SystemRunFn = _system_trampoline[func]
-        return schedule_add_system_256(
-            self._raw, Pointer(to=fp).unsafe_bitcast[UInt64]()[], 0, r_mask, w_mask, r_res, w_res,
+        return ecs_schedule_add_typed[*Ts](
+            world._raw, self._raw, Pointer(to=fp).unsafe_bitcast[UInt64]()[], 0, 0, 0,
             UInt8(1) if exclusive else UInt8(0), UInt8(1) if flush_after else UInt8(0),
         )
 
@@ -130,7 +116,9 @@ struct Schedule(TrivialRegisterPassable):
 struct ReadSlabIter[origin: ImmOrigin, *Ts: AccessMarker](Iterator, Movable):
     comptime Element = ReadSlab[Self.origin, *Self.Ts]
     var _cur: _QueryCursor[*Self.Ts]
+    @always_inline
     def __init__(out self, var cur: _QueryCursor[*Self.Ts]): self._cur = cur^
+    @always_inline
     def __iter__(var self) -> Self: return self^
     @always_inline
     def __next__(mut self) raises StopIteration -> Self.Element:
@@ -143,7 +131,9 @@ struct ReadSlabIter[origin: ImmOrigin, *Ts: AccessMarker](Iterator, Movable):
 struct MutSlabIter[origin: MutOrigin, *Ts: AccessMarker](Iterator, Movable):
     comptime Element = MutSlab[Self.origin, *Self.Ts]
     var _cur: _QueryCursor[*Self.Ts]
+    @always_inline
     def __init__(out self, var cur: _QueryCursor[*Self.Ts]): self._cur = cur^
+    @always_inline
     def __iter__(var self) -> Self: return self^
     @always_inline
     def __next__(mut self) raises StopIteration -> Self.Element:
@@ -157,8 +147,10 @@ struct MutSlabIter[origin: MutOrigin, *Ts: AccessMarker](Iterator, Movable):
 struct MutTileIter[origin: MutOrigin, *Ts: AccessMarker](Iterator, Movable):
     comptime Element = MutTile[Self.origin, *Self.Ts]
     var _cur: _QueryCursor[*Self.Ts]; var _slab: MutSlab[Self.origin, *Self.Ts]; var _last_slab: UInt64
+    @always_inline
     def __init__(out self, var cur: _QueryCursor[*Self.Ts]):
         self._cur = cur^; self._slab = MutSlab[Self.origin, *Self.Ts](0, Array[UInt64, len(Self.Ts)](fill=0), 0, 0); self._last_slab = 0
+    @always_inline
     def __iter__(var self) -> Self: return self^
     @always_inline
     def __next__(mut self) raises StopIteration -> Self.Element:
@@ -167,7 +159,7 @@ struct MutTileIter[origin: MutOrigin, *Ts: AccessMarker](Iterator, Movable):
             var bases = Array[UInt64, len(Self.Ts)](fill=0); self._cur.resolve(True, bases)
             self._slab = MutSlab[Self.origin, *Self.Ts](self._cur.cur_slab, bases^, UInt32(self._cur.cur_count), UInt32(self._cur.cur_cap))
             self._last_slab = self._cur.cur_slab
-        var t = self._cur.tile_idx - 1
+        var t = self._cur.tile_idx
         _mark_mut_tile_from_slots[*Self.Ts](self._cur.cur_slab, self._cur.cur_slots, t, self._cur.cur_epoch)
         return MutTile[Self.origin, *Self.Ts](self._slab, t, self._cur.row_end - self._cur.row_idx)
 
@@ -175,8 +167,10 @@ struct MutTileIter[origin: MutOrigin, *Ts: AccessMarker](Iterator, Movable):
 struct ReadTileIter[origin: ImmOrigin, *Ts: AccessMarker](Iterator, Movable):
     comptime Element = ReadTile[Self.origin, *Self.Ts]
     var _cur: _QueryCursor[*Self.Ts]; var _slab: ReadSlab[Self.origin, *Self.Ts]; var _last_slab: UInt64
+    @always_inline
     def __init__(out self, var cur: _QueryCursor[*Self.Ts]):
         self._cur = cur^; self._slab = ReadSlab[Self.origin, *Self.Ts](0, Array[UInt64, len(Self.Ts)](fill=0), 0, 0); self._last_slab = 0
+    @always_inline
     def __iter__(var self) -> Self: return self^
     @always_inline
     def __next__(mut self) raises StopIteration -> Self.Element:
@@ -185,110 +179,160 @@ struct ReadTileIter[origin: ImmOrigin, *Ts: AccessMarker](Iterator, Movable):
             var bases = Array[UInt64, len(Self.Ts)](fill=0); self._cur.resolve(False, bases)
             self._slab = ReadSlab[Self.origin, *Self.Ts](self._cur.cur_slab, bases^, UInt32(self._cur.cur_count), UInt32(self._cur.cur_cap))
             self._last_slab = self._cur.cur_slab
-        return ReadTile[Self.origin, *Self.Ts](self._slab, self._cur.tile_idx - 1, self._cur.row_end - self._cur.row_idx)
+        return ReadTile[Self.origin, *Self.Ts](self._slab, self._cur.tile_idx, self._cur.row_end - self._cur.row_idx)
 
 
 struct MutRowIter[origin: MutOrigin, *Ts: AccessMarker](Iterator, Movable):
     comptime Element = MutRow[Self.origin, *Self.Ts]
     var _cur: _QueryCursor[*Self.Ts]; var _slab: MutSlab[Self.origin, *Self.Ts]; var _last_slab: UInt64
+    @always_inline
     def __init__(out self, var cur: _QueryCursor[*Self.Ts]):
         self._cur = cur^; self._slab = MutSlab[Self.origin, *Self.Ts](0, Array[UInt64, len(Self.Ts)](fill=0), 0, 0); self._last_slab = 0
+    @always_inline
     def __iter__(var self) -> Self: return self^
     @always_inline
     def __next__(mut self) raises StopIteration -> Self.Element:
-        while self._cur.row_idx >= self._cur.row_end:
-            if not self._cur.next_tile(): raise StopIteration()
-            if self._cur.cur_slab != self._last_slab:
-                var bases = Array[UInt64, len(Self.Ts)](fill=0); self._cur.resolve(True, bases)
-                self._slab = MutSlab[Self.origin, *Self.Ts](self._cur.cur_slab, bases^, UInt32(self._cur.cur_count), UInt32(self._cur.cur_cap))
-                self._last_slab = self._cur.cur_slab
-        var r = self._cur.row_idx; self._cur.row_idx += 1
+        while True:
+            while self._cur.row_idx >= self._cur.row_end:
+                if not self._cur.next_tile(): raise StopIteration()
+                if self._cur.cur_slab != self._last_slab:
+                    var bases = Array[UInt64, len(Self.Ts)](fill=0); self._cur.resolve(True, bases)
+                    self._slab = MutSlab[Self.origin, *Self.Ts](self._cur.cur_slab, bases^, UInt32(self._cur.cur_count), UInt32(self._cur.cur_cap))
+                    self._last_slab = self._cur.cur_slab
+            self._cur.row_idx += 1
+            if self._cur.row_in_pools(self._cur.row_idx - 1): break
+        var r = self._cur.row_idx - 1
         return MutRow[Self.origin, *Self.Ts](self._slab, r, self._cur.world_addr, self._cur.comp_ids, self._cur.cur_slots, self._cur.cur_epoch)
 
 
 struct ReadRowIter[origin: ImmOrigin, *Ts: AccessMarker](Iterator, Movable):
     comptime Element = ReadRow[Self.origin, *Self.Ts]
     var _cur: _QueryCursor[*Self.Ts]; var _slab: ReadSlab[Self.origin, *Self.Ts]; var _last_slab: UInt64
+    @always_inline
     def __init__(out self, var cur: _QueryCursor[*Self.Ts]):
         self._cur = cur^; self._slab = ReadSlab[Self.origin, *Self.Ts](0, Array[UInt64, len(Self.Ts)](fill=0), 0, 0); self._last_slab = 0
+    @always_inline
     def __iter__(var self) -> Self: return self^
     @always_inline
     def __next__(mut self) raises StopIteration -> Self.Element:
-        while self._cur.row_idx >= self._cur.row_end:
-            if not self._cur.next_tile(): raise StopIteration()
-            if self._cur.cur_slab != self._last_slab:
-                var bases = Array[UInt64, len(Self.Ts)](fill=0); self._cur.resolve(False, bases)
-                self._slab = ReadSlab[Self.origin, *Self.Ts](self._cur.cur_slab, bases^, UInt32(self._cur.cur_count), UInt32(self._cur.cur_cap))
-                self._last_slab = self._cur.cur_slab
-        var r = self._cur.row_idx; self._cur.row_idx += 1
+        while True:
+            while self._cur.row_idx >= self._cur.row_end:
+                if not self._cur.next_tile(): raise StopIteration()
+                if self._cur.cur_slab != self._last_slab:
+                    var bases = Array[UInt64, len(Self.Ts)](fill=0); self._cur.resolve(False, bases)
+                    self._slab = ReadSlab[Self.origin, *Self.Ts](self._cur.cur_slab, bases^, UInt32(self._cur.cur_count), UInt32(self._cur.cur_cap))
+                    self._last_slab = self._cur.cur_slab
+            self._cur.row_idx += 1
+            if self._cur.row_in_pools(self._cur.row_idx - 1): break
+        var r = self._cur.row_idx - 1
         return ReadRow[Self.origin, *Self.Ts](self._slab, r, self._cur.world_addr, self._cur.comp_ids)
 
 
 struct Query[*Ts: AccessMarker](Copyable, Movable):
-    """Cached 256-bit ECS query with comptime aliasing proof, auto-dirty epochs, and 3 safe tiers."""
+    """Cached 256-bit ECS query with comptime aliasing proof, auto-dirty epochs, and 3 safe tiers.
 
-    var _cache: QueryCache
+    `Sparse[T]` components live outside the archetype, so their markers need the row tier (`iter`/`read_iter`).
+    """
+
     var _comp_ids: Array[Int16, len(Self.Ts)]
-    var _arch_slots: Array[Int8, _Q_CACHE_ARCHS * max(len(Self.Ts), 1)]
+    var _matches: SIMD[DType.uint64, _Q_MATCH_WORDS]
+    var _match_count: Int
+    var _arch_slots: Array[SIMD[DType.int8, _Q_CACHE_ARCHS], max(len(Self.Ts), 1)]
     var _last_epoch: UInt32
-    var _slots_gen: UInt32
+    var _synced_gen: UInt32
+    var _synced_world: UInt64
 
     @always_inline
-    def __init__(out self, cache: QueryCache, comp_ids: Array[Int16, len(Self.Ts)]):
+    def __init__(out self):
         assert_disjoint_access[*Self.Ts]()
-        self._cache = cache; self._comp_ids = comp_ids.copy()
-        self._arch_slots = Array[Int8, _Q_CACHE_ARCHS * max(len(Self.Ts), 1)](fill=-1)
-        self._last_epoch = 0; self._slots_gen = 0
+        self._comp_ids = Array[Int16, len(Self.Ts)](fill=-1)
+        self._matches = 0; self._match_count = 0
+        self._arch_slots = Array[SIMD[DType.int8, _Q_CACHE_ARCHS], max(len(Self.Ts), 1)](fill=-1)
+        self._last_epoch = 0; self._synced_gen = 0; self._synced_world = 0
 
-    @always_inline
-    def _sync_slots(mut self, world: World):
-        var gen = world._raw.archetype_generation
-        if self._slots_gen == gen and self._cache.cached_gen == gen:
-            return
-        query_refresh_cache(self._cache, world._raw.archetypes(), Int(world._raw.archetype_count), gen)
-        self._slots_gen = gen
+    def _sync(mut self, world: World):
+        """Resolves component ids, matching archetypes and their slots for this world."""
         comptime N = len(Self.Ts)
-        var lim = min(Int(self._cache.match_count), _Q_CACHE_ARCHS)
-        var matches = Pointer[UInt16, ImmAnyOrigin](unsafe_from_address=Int(self._cache.matches_ptr))
-        var arch_base = Int(world._raw.archetypes())
-        for m in range(lim):
-            var ap = Pointer[Archetype, ImmAnyOrigin](unsafe_from_address=arch_base + Int(matches[unsafe_offset=m]) * size_of[Archetype]())
-            var sl = _resolve_arch_slots[*Self.Ts](ap, self._comp_ids)
-            comptime for i in range(N):
-                self._arch_slots[m * N + i] = sl[i]
+        self._synced_gen = world._raw.archetype_generation; self._synced_world = world._raw.archetypes_ptr
+        self._matches = 0
+        var inc = CompMask256.zero(); var exc = CompMask256.from_lo(COMP_DISABLED | COMP_PREFAB)
+        var no_match = False
+        comptime for i in range(N):
+            comptime k = Self.Ts[i].ACCESS_KIND
+            var cid = Self.Ts[i].BUILTIN_CID if Self.Ts[i].BUILTIN_CID >= 0 else ecs_find_component_by_hash(world._raw, Self.Ts[i].TARGET_HASH)
+            self._comp_ids[i] = Int16(cid)
+            if cid < 0:
+                self._synced_world = 0      # another world: look again, it may register the type later
+                comptime if k != ACCESS_WITHOUT and k != ACCESS_OPT_READ:
+                    no_match = True
+            comptime if not is_sparse_type[Self.Ts[i].Target]():
+                if cid >= 0:
+                    comptime if k == ACCESS_WITHOUT:
+                        exc = exc.with_bit(cid)
+                    elif k != ACCESS_OPT_READ:
+                        inc = inc.with_bit(cid)
+                        if cid == 5 or cid == 6:
+                            exc = exc.without_bit(cid)
+        self._match_count = 0
+        if no_match:
+            return
+        var masks = QueryCache.create_256(inc, exc, CompMask256.zero(), 0)
+        var archs = world._raw.archetypes(); var m = 0
+        for a in range(Int(world._raw.archetype_count)):
+            if not archetype_matches(archs[unsafe_offset=a], masks):
+                continue
+            self._matches[a >> 6] |= UInt64(1) << UInt64(a & 63)
+            if m < _Q_CACHE_ARCHS:
+                var ap = Pointer[Archetype, ImmAnyOrigin](unsafe_from_address=Int(archs.unsafe_offset(a)))
+                var sl = _resolve_arch_slots[*Self.Ts](ap, self._comp_ids)
+                comptime for i in range(N):
+                    self._arch_slots[i][m] = sl[i]
+            m += 1
+        self._match_count = m
 
     @always_inline
     def _begin(mut self, world: World) -> _QueryCursor[*Self.Ts]:
-        self._sync_slots(world)
+        if self._synced_gen != world._raw.archetype_generation or self._synced_world != world._raw.archetypes_ptr:
+            self._sync(world)
         var since = self._last_epoch; var cur = world._raw.change_epoch; self._last_epoch = cur
         return _QueryCursor[*Self.Ts](
-            UInt64(Int(Pointer(to=world._raw))), self._cache, UInt64(Int(self._arch_slots.unsafe_ptr())),
-            self._comp_ids, world._alloc, since, cur,
+            UInt64(Int(Pointer(to=world._raw))), self._matches, self._match_count, self._arch_slots, self._comp_ids, world._alloc, since, cur,
         )
 
+    @always_inline
+    def _begin_slabs(mut self, world: World) -> _QueryCursor[*Self.Ts]:
+        comptime assert not _has_sparse_filter[*Self.Ts](), "Sparse[T] markers filter rows; use iter or read_iter"
+        return self._begin(world)
+
+    @always_inline
     def iter[o: MutOrigin, //](mut self, ref [o] world: World) -> MutRowIter[o, *Self.Ts]:
         return MutRowIter[o, *Self.Ts](self._begin(world))
 
+    @always_inline
     def read_iter[o: ImmOrigin, //](mut self, ref [o] world: World) -> ReadRowIter[o, *Self.Ts]:
         comptime assert not _query_has_mut[*Self.Ts](), "Query has Mut[T]; use iter(mut world)"
         return ReadRowIter[o, *Self.Ts](self._begin(world))
 
+    @always_inline
     def slabs[o: MutOrigin, //](mut self, ref [o] world: World) -> MutSlabIter[o, *Self.Ts]:
-        return MutSlabIter[o, *Self.Ts](self._begin(world))
+        return MutSlabIter[o, *Self.Ts](self._begin_slabs(world))
 
+    @always_inline
     def read_slabs[o: ImmOrigin, //](mut self, ref [o] world: World) -> ReadSlabIter[o, *Self.Ts]:
         comptime assert not _query_has_mut[*Self.Ts](), "Query has Mut[T]; use slabs(mut world)"
-        return ReadSlabIter[o, *Self.Ts](self._begin(world))
+        return ReadSlabIter[o, *Self.Ts](self._begin_slabs(world))
 
+    @always_inline
     def tiles[o: MutOrigin, //](mut self, ref [o] world: World) -> MutTileIter[o, *Self.Ts]:
-        return MutTileIter[o, *Self.Ts](self._begin(world))
+        return MutTileIter[o, *Self.Ts](self._begin_slabs(world))
 
+    @always_inline
     def read_tiles[o: ImmOrigin, //](mut self, ref [o] world: World) -> ReadTileIter[o, *Self.Ts]:
         comptime assert not _query_has_mut[*Self.Ts](), "Query has Mut[T]; use tiles(mut world)"
-        return ReadTileIter[o, *Self.Ts](self._begin(world))
+        return ReadTileIter[o, *Self.Ts](self._begin_slabs(world))
 
     def each_slab[func: def[o: MutOrigin](MutSlab[o, *Self.Ts]) thin -> None](mut self, mut world: World):
-        var cur = self._begin(world)
+        var cur = self._begin_slabs(world)
         while cur.next_slab():
             var bases = Array[UInt64, len(Self.Ts)](fill=0)
             cur.resolve(True, bases)
@@ -296,7 +340,7 @@ struct Query[*Ts: AccessMarker](Copyable, Movable):
             func(MutSlab[MutAnyOrigin, *Self.Ts](cur.cur_slab, bases^, UInt32(cur.cur_count), UInt32(cur.cur_cap)))
 
     def each_slab_ctx[Ctx: AnyType, func: def[o: MutOrigin](MutSlab[o, *Self.Ts], mut Ctx) thin -> None](mut self, mut world: World, mut ctx: Ctx):
-        var cur = self._begin(world)
+        var cur = self._begin_slabs(world)
         while cur.next_slab():
             var bases = Array[UInt64, len(Self.Ts)](fill=0)
             cur.resolve(True, bases)
@@ -312,11 +356,14 @@ struct Query[*Ts: AccessMarker](Copyable, Movable):
             func(tile, ctx)
 
     def par_each_slab[Ctx: AnyType, func: def[o: MutOrigin](MutSlab[o, *Self.Ts], Ctx) thin -> None](mut self, mut world: World, ctx: Ctx) -> UInt32:
-        var cur = self._begin(world); var comp_ids = self._comp_ids.copy()
-        var w_addr = UInt64(Int(Pointer(to=world._raw))); var epoch = cur.cur_epoch; var disp = world._dispatch
+        var cur = self._begin_slabs(world); var comp_ids = self._comp_ids.copy()
+        # Workers must not allocate: commit the cold chunks they will write first.
+        comptime if _query_writes_cold[*Self.Ts]():
+            var warm = cur.copy(); var bases = Array[UInt64, len(Self.Ts)](fill=0)
+            while warm.next_slab(): warm.resolve(True, bases)
 
         def _run_one(arch_addr: UInt64, s_addr: UInt64, nxt_addr: UInt64, payload_addr: UInt64) abi("C"):
-            var pp = Pointer[Tuple[UInt64, UInt64, UInt64, UInt32], ImmAnyOrigin](unsafe_from_address=Int(payload_addr))
+            var pp = Pointer[Tuple[UInt64, UInt64, UInt64, UInt32, UInt32], ImmAnyOrigin](unsafe_from_address=Int(payload_addr))
             var wp = Pointer[EcsWorld, MutAnyOrigin](unsafe_from_address=Int(pp[][0]))
             var cp = Pointer[Array[Int16, len(Self.Ts)], ImmAnyOrigin](unsafe_from_address=Int(pp[][1]))
             var up = Pointer[Ctx, ImmAnyOrigin](unsafe_from_address=Int(pp[][2]))
@@ -325,6 +372,9 @@ struct Query[*Ts: AccessMarker](Copyable, Movable):
             if cnt == 0:
                 return
             var slots = _resolve_arch_slots[*Self.Ts](ap, cp[])
+            comptime if _query_has_changed[*Self.Ts]():
+                if _changed_tiles[*Self.Ts](s_addr, slots, pp[][4]) == 0:
+                    return
             var bases = Array[UInt64, len(Self.Ts)](fill=0)
             var af = Pointer(to=wp[].alloc_fn_addr).unsafe_bitcast[AllocPagesFn]()[]
             _resolve_slab_from_slots[*Self.Ts](wp[], af, ap, s_addr, slots, False, bases)
@@ -332,17 +382,21 @@ struct Query[*Ts: AccessMarker](Copyable, Movable):
             func(MutSlab[MutAnyOrigin, *Self.Ts](s_addr, bases^, UInt32(cnt), UInt32(hp[].entity_capacity)), up[])
             _mark_mut_from_slots[*Self.Ts](s_addr, slots, cnt, pp[][3])
 
-        var pack = Tuple[UInt64, UInt64, UInt64, UInt32](w_addr, UInt64(Int(Pointer(to=comp_ids))), UInt64(Int(Pointer(to=ctx))), epoch)
-        var workers = query_dispatch_slabs_parallel(
-            self._cache, world._raw.archetypes(), Int(world._raw.archetype_count),
-            world._raw.archetype_generation, _run_one, UInt64(Int(Pointer(to=pack))), disp, Bool(disp),
+        var pack = Tuple[UInt64, UInt64, UInt64, UInt32, UInt32](
+            cur.world_addr, UInt64(Int(Pointer(to=comp_ids))), UInt64(Int(Pointer(to=ctx))), cur.cur_epoch, cur.since_epoch
         )
+        var visited: UInt32 = 0
+        while cur.next_arch():
+            visited += query_dispatch_arch_slabs(cur.arch_ptr(), _run_one, UInt64(Int(Pointer(to=pack))), world._dispatch)
         keep(pack); keep(comp_ids)
-        return workers
+        return visited
 
 
 struct Spawner[*Ts: Copyable & Deinitable](Copyable, Movable):
-    """Cached-archetype O(1) entity spawner (`world.spawner[Pos, Vel]()`)."""
+    """Cached-archetype O(1) entity spawner (`world.spawner[Pos, Vel]()`).
+
+    The cache is checked on every spawn: after `load_snapshot`, or in another world, it is resolved again.
+    """
 
     var _arch_idx: Int32
     var _mask: CompMask256
@@ -357,35 +411,47 @@ struct Spawner[*Ts: Copyable & Deinitable](Copyable, Movable):
     def is_valid(self) -> Bool: return self._arch_idx >= 0
 
     @always_inline
+    def _in_world(self, mut world: World) -> Self:
+        var hit = 0 <= self._arch_idx < Int32(world._raw.archetype_count)
+        if hit:
+            var ap = world._raw.archetypes().unsafe_offset(Int(self._arch_idx))
+            hit = ap[].mask256().equals(self._mask) and ap[].prefab_pair == 0
+        comptime for i in range(len(Self.Ts)):
+            hit = hit and _owns_cid(world._raw, ComponentId[Self.Ts[i]](Int32(self._cids[i])))
+        return self.copy() if hit else world.spawner[*Self.Ts]()
+
+    @always_inline
     def spawn_empty(self, mut world: World) -> Entity:
-        if self._arch_idx < 0: return Entity.INVALID
-        return Entity.from_raw(ecs_spawn_planar_arch_0(world._raw, world._alloc, world._free, Int(self._arch_idx)))
+        var cached = self._in_world(world)
+        if cached._arch_idx < 0: return Entity.INVALID
+        return Entity.from_raw(ecs_spawn_planar_arch_0(world._raw, world._alloc, world._free, Int(cached._arch_idx)))
 
     @always_inline
     def spawn(self, mut world: World, *comps: *Self.Ts) -> Entity:
-        if self._arch_idx < 0: return Entity.INVALID
+        var cached = self._in_world(world)
+        if cached._arch_idx < 0: return Entity.INVALID
         comptime all_p = _spawner_all_planar_or_zst[*Self.Ts]()
         comptime nd = _spawner_nonzero_count[*Self.Ts]()
         comptime if all_p and nd == 0:
-            return Entity.from_raw(ecs_spawn_planar_arch_0(world._raw, world._alloc, world._free, Int(self._arch_idx)))
+            return Entity.from_raw(ecs_spawn_planar_arch_0(world._raw, world._alloc, world._free, Int(cached._arch_idx)))
         elif all_p and nd == 1:
             comptime i0 = _spawner_nth_nonzero[0, *Self.Ts]()
-            return Entity.from_raw(ecs_spawn_planar_arch_1[Self.Ts[i0]](world._raw, world._alloc, world._free, Int(self._arch_idx), Int(self._slots[i0]), comps[i0]))
+            return Entity.from_raw(ecs_spawn_planar_arch_1[Self.Ts[i0]](world._raw, world._alloc, world._free, Int(cached._arch_idx), Int(cached._slots[i0]), comps[i0]))
         elif all_p and nd == 2:
             comptime i0 = _spawner_nth_nonzero[0, *Self.Ts](); comptime i1 = _spawner_nth_nonzero[1, *Self.Ts]()
-            return Entity.from_raw(ecs_spawn_planar_arch_2[Self.Ts[i0], Self.Ts[i1]](world._raw, world._alloc, world._free, Int(self._arch_idx), Int(self._slots[i0]), comps[i0], Int(self._slots[i1]), comps[i1]))
+            return Entity.from_raw(ecs_spawn_planar_arch_2[Self.Ts[i0], Self.Ts[i1]](world._raw, world._alloc, world._free, Int(cached._arch_idx), Int(cached._slots[i0]), comps[i0], Int(cached._slots[i1]), comps[i1]))
         elif all_p and nd == 3:
             comptime i0 = _spawner_nth_nonzero[0, *Self.Ts](); comptime i1 = _spawner_nth_nonzero[1, *Self.Ts](); comptime i2 = _spawner_nth_nonzero[2, *Self.Ts]()
-            return Entity.from_raw(ecs_spawn_planar_arch_3[Self.Ts[i0], Self.Ts[i1], Self.Ts[i2]](world._raw, world._alloc, world._free, Int(self._arch_idx), Int(self._slots[i0]), comps[i0], Int(self._slots[i1]), comps[i1], Int(self._slots[i2]), comps[i2]))
+            return Entity.from_raw(ecs_spawn_planar_arch_3[Self.Ts[i0], Self.Ts[i1], Self.Ts[i2]](world._raw, world._alloc, world._free, Int(cached._arch_idx), Int(cached._slots[i0]), comps[i0], Int(cached._slots[i1]), comps[i1], Int(cached._slots[i2]), comps[i2]))
         else:
-            var eid = ecs_spawn_dynamic_archetype_256(world._raw, world._alloc, world._free, self._mask.w0, self._mask.w1, self._mask.w2, self._mask.w3)
+            var eid = ecs_spawn_dynamic_archetype_256(world._raw, world._alloc, world._free, cached._mask.w0, cached._mask.w1, cached._mask.w2, cached._mask.w3)
             if eid == INVALID_ENTITY: return Entity.INVALID
             comptime for i in range(len(Self.Ts)):
                 comptime if size_of[Self.Ts[i]]() > 0:
                     comptime if PlanarSchema[Self.Ts[i]].IS_PLANAR_ELIGIBLE and not is_sparse_type[Self.Ts[i]]():
-                        _ = ecs_insert_planar_fast[Self.Ts[i]](world._raw, world._alloc, world._free, eid, Int(self._cids[i]), comps[i])
+                        _ = ecs_insert_planar_fast[Self.Ts[i]](world._raw, world._alloc, world._free, eid, Int(cached._cids[i]), comps[i])
                     else:
-                        _ = ecs_set_typed[Self.Ts[i]](world._raw, world._alloc, world._free, eid, Int(self._cids[i]), comps[i])
+                        _ = ecs_set_typed[Self.Ts[i]](world._raw, world._alloc, world._free, eid, Int(cached._cids[i]), comps[i])
             return Entity.from_raw(eid)
 
 
@@ -396,11 +462,11 @@ struct World(Movable):
     """Non-copyable owned Mojo 1.3 ECS World storing PAL allocator & job callbacks."""
 
     var _raw: EcsWorld; var _alloc: AllocPagesFn; var _free: FreePagesFn
-    var _dispatch: Optional[DispatchJobsFn]; var _next_query_slot: UInt8; var _alive: Bool
+    var _dispatch: Optional[DispatchJobsFn]; var _alive: Bool
 
     def __init__(out self, var raw: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn, dispatch_jobs: Optional[DispatchJobsFn] = None):
         self._raw = raw^; self._alloc = alloc_fn; self._free = free_fn
-        self._dispatch = dispatch_jobs; self._next_query_slot = 0; self._alive = True
+        self._dispatch = dispatch_jobs; self._alive = True
 
     @staticmethod
     def create(alloc_fn: AllocPagesFn, free_fn: FreePagesFn, max_entities: Int = DEFAULT_MAX_ENTITIES, dispatch_jobs: Optional[DispatchJobsFn] = None) raises EcsError -> Self:
@@ -542,10 +608,10 @@ struct World(Movable):
         return None if cid < 0 else _world_get_by_cid[T](self._raw, e, cid)
     @always_inline
     def get[T: Copyable & Deinitable](self, e: Entity, cid: ComponentId[T]) -> Optional[T]:
-        return None if not cid.is_valid() else _world_get_by_cid[T](self._raw, e, cid.raw())
+        return None if not _owns_cid(self._raw, cid) else _world_get_by_cid[T](self._raw, e, cid.raw())
     @always_inline
     def has[T: AnyType](self, e: Entity, cid: ComponentId[T]) -> Bool:
-        if not cid.is_valid() or not ecs_is_alive(self._raw, e.raw()):
+        if not _owns_cid(self._raw, cid) or not ecs_is_alive(self._raw, e.raw()):
             return False
         comptime if is_sparse_type[T]():
             return ecs_get_sparse_component(self._raw, e.raw(), cid.raw()) != 0
@@ -561,13 +627,13 @@ struct World(Movable):
         return False if cid < 0 else self.set(e, ComponentId[T](Int32(cid)), val)
     @always_inline
     def set[T: Copyable & Deinitable](mut self, e: Entity, cid: ComponentId[T], val: T) -> Bool:
-        if not cid.is_valid(): return False
+        if not _owns_cid(self._raw, cid): return False
         comptime if PlanarSchema[T].IS_PLANAR_ELIGIBLE and not is_sparse_type[T]():
             return ecs_insert_planar_fast[T](self._raw, self._alloc, self._free, e.raw(), cid.raw(), val)
         return ecs_set_typed[T](self._raw, self._alloc, self._free, e.raw(), cid.raw(), val)
     @always_inline
     def insert[T: Copyable & Deinitable](mut self, e: Entity, cid: ComponentId[T], val: T) -> Bool:
-        if not cid.is_valid(): return False
+        if not _owns_cid(self._raw, cid): return False
         comptime if size_of[T]() == 0:
             return ecs_transition_comp_id(self._raw, self._alloc, self._free, e.raw(), cid.raw(), 0)
         comptime if PlanarSchema[T].IS_PLANAR_ELIGIBLE and not is_sparse_type[T]():
@@ -578,13 +644,13 @@ struct World(Movable):
         return False if cid < 0 else self.insert(e, ComponentId[T](Int32(cid)), val)
     @always_inline
     def add_tag[T: AnyType](mut self, e: Entity, cid: ComponentId[T]) -> Bool:
-        return False if not cid.is_valid() else ecs_transition_comp_id(self._raw, self._alloc, self._free, e.raw(), cid.raw(), 0)
+        return False if not _owns_cid(self._raw, cid) else ecs_transition_comp_id(self._raw, self._alloc, self._free, e.raw(), cid.raw(), 0)
     def add_tag[T: AnyType](mut self, e: Entity) -> Bool:
-        var cid = _ensure_comp_id[T](self._raw, self._alloc, self._free, StorageClass.tag_zero)
+        var cid = _ensure_comp_id[T](self._raw, self._alloc, self._free)
         return False if cid < 0 else ecs_transition_comp_id(self._raw, self._alloc, self._free, e.raw(), cid, 0)
     @always_inline
     def remove[T: AnyType](mut self, e: Entity, cid: ComponentId[T]) -> Bool:
-        if not cid.is_valid():
+        if not _owns_cid(self._raw, cid):
             return False
         comptime if is_sparse_type[T]():
             return ecs_remove_sparse_component(self._raw, e.raw(), cid.raw())
@@ -593,24 +659,17 @@ struct World(Movable):
         var cid = ecs_find_component_by_hash(self._raw, PlanarSchema[T].SCHEMA_HASH)
         return False if cid < 0 else self.remove(e, ComponentId[T](Int32(cid)))
 
-    def query[*Ts: AccessMarker](mut self) -> Query[*Ts]:
-        assert_disjoint_access[*Ts]()
-        var inc = CompMask256.zero(); var exc = CompMask256.from_lo(COMP_DISABLED | COMP_PREFAB)
-        var cids = Array[Int16, len(Ts)](fill=-1)
+    def _register_components[*Ts: AccessMarker](mut self):
         comptime for i in range(len(Ts)):
-            comptime k = Ts[i].ACCESS_KIND; comptime T = Ts[i].Target
-            var cid = Ts[i].BUILTIN_CID if Ts[i].BUILTIN_CID >= 0 else _ensure_comp_id[T](self._raw, self._alloc, self._free)
-            cids[i] = Int16(cid)
-            if cid >= 0:
-                comptime if k == ACCESS_WITHOUT:
-                    exc = exc.with_bit(cid)
-                elif k != ACCESS_OPT_READ and not is_sparse_type[T]():
-                    inc = inc.with_bit(cid)
-                    if cid == 5 or cid == 6:
-                        exc = exc.without_bit(cid)
-        var slot = Int(self._next_query_slot) & (MAX_QUERY_CACHES - 1)
-        self._next_query_slot = UInt8((slot + 1) & (MAX_QUERY_CACHES - 1))
-        return Query[*Ts](ecs_make_query_cache_256(self._raw, slot, inc, exc), cids)
+            comptime k = Ts[i].ACCESS_KIND
+            comptime if Ts[i].BUILTIN_CID < 0 and k != ACCESS_READ_RES and k != ACCESS_MUT_RES:
+                _ = _ensure_comp_id[Ts[i].Target](self._raw, self._alloc, self._free)
+
+    def query[*Ts: AccessMarker](mut self) -> Query[*Ts]:
+        comptime for i in range(len(Ts)):
+            comptime assert Ts[i].ACCESS_KIND != ACCESS_CHANGED or not is_sparse_type[Ts[i].Target](), "Changed[Sparse[T]] is not tracked"
+        self._register_components[*Ts]()
+        return Query[*Ts]()
 
     def commands(mut self, worker_id: Int = 0) -> Commands[origin_of(self._raw)]:
         _ = ecs_ensure_cmd_buffers(self._raw, self._alloc)
@@ -671,7 +730,7 @@ struct World(Movable):
         return ecs_register_observer_comp_id(self._raw, cid, kind.to_u32(), Pointer(to=fp).unsafe_bitcast[UInt64]()[], 0) >= 0
 
     @always_inline
-    def schedule(mut self) -> Schedule: return Schedule(ecs_make_schedule(self._raw))
+    def schedule(self) -> Schedule: return Schedule()
     @always_inline
     def reparent(mut self, child: Entity, parent: Entity) -> Bool:
         return ecs_reparent(self._raw, self._alloc, self._free, child.raw(), parent.raw(), require_core_comps=False)

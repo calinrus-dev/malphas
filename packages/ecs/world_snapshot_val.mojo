@@ -24,7 +24,6 @@ from ecs.slab import (
     DIRTY_CH_EDITOR,
     COMP_RENDER,
     COMP_HIERARCHY,
-    COMP_WORLD,
     COL_SCALE_X,
     COL_SCALE_Y,
     COL_SCALE_Z,
@@ -60,8 +59,8 @@ from ecs.world_core import (
 )
 from ecs.world_arena import _find_archetype_256
 from ecs.world_chunk import _ensure_slab_capacity
-from ecs.world_storage import _ensure_wave_slots
-from ecs.world_hierarchy import _depth_bucket_add
+from ecs.world_storage import _ensure_wave_slots, _find_exclusive_target
+from ecs.world_hierarchy import _depth_bucket_add, _detach_hierarchy_node
 
 comptime SNAPSHOT_VERSION: UInt32 = 2
 comptime SNAP_FLAG_HAS_BLOBS: UInt32 = 1 << 0
@@ -214,6 +213,50 @@ def _scan_mask_word_p1(
     return True
 
 
+def _map_exact_handles(
+    in_buf_addr: UInt64, val: SnapshotValResult, ent_map: Pointer[UInt64, MutUntrackedOrigin],
+    slot_owners: Pointer[UInt64, MutUntrackedOrigin], mut has_slots: Bool,
+) -> Bool:
+    """Fills index -> handle and GPU slot -> handle. False if two rows share either one, or a slot is out of range.
+
+    Pass 1 checked the column spans. Render slots are either all assigned or, in a world without a slot table, all unassigned.
+    """
+    var slotted: UInt32 = 0
+    var unslotted: UInt32 = 0
+    var off: UInt64 = 32
+    for _ in range(Int(val.arch_cnt)):
+        var render = (_read_u64_align4(in_buf_addr + off) & COMP_RENDER) != 0
+        var cn = Int(_read_u32(in_buf_addr + off + 40))
+        var cm = _read_u16(in_buf_addr + off + 44)
+        var descs = Int(_read_u8(in_buf_addr + off + 46)) + Int(_read_u8(in_buf_addr + off + 47))
+        var desc_off = off + 48
+        off = desc_off + UInt64(descs * 4)
+        if cn == 0:
+            continue
+        var lower = Int(pop_count(cm & UInt16((1 << COL_GPU_SLOT) - 1)))
+        var slots = in_buf_addr + off + UInt64(cn * (8 + 4 * lower))
+        for k in range(cn):
+            var raw_e = _read_u64_align4(in_buf_addr + off + UInt64(k * 8))
+            var sidx = Int(raw_e & 0xFFFFFFFF)
+            if ent_map[unsafe_offset=sidx] != 0:
+                return False
+            ent_map[unsafe_offset=sidx] = raw_e
+            if render:
+                var slot = _read_u32(slots + UInt64(k * 4))
+                if slot == INVALID_GPU_SLOT:
+                    unslotted += 1
+                    continue
+                if slot >= val.render_ents or slot_owners[unsafe_offset=Int(slot)] != 0:
+                    return False
+                slot_owners[unsafe_offset=Int(slot)] = raw_e
+                slotted += 1
+        off += UInt64(cn * 8) + UInt64(cn * Int(pop_count(cm)) * 4)
+        for d in range(descs):
+            off += _align_up_4(UInt64(cn) * UInt64(_read_u16(in_buf_addr + desc_off + UInt64(d * 4) + 2)))
+    has_slots = slotted != 0
+    return slotted == 0 or unslotted == 0
+
+
 def _snapshot_validate_pass1(
     world: EcsWorld,
     in_buf_addr: UInt64,
@@ -341,7 +384,7 @@ def _snapshot_validate_pass1(
                     for k in range(Int(n_ent_u32)):
                         var raw_eid = _read_u64_align4(in_buf_addr + scan_off + UInt64(k * 8))
                         var sidx = UInt32(raw_eid & 0xFFFFFFFF)
-                        if sidx == 0 or sidx >= world.max_entities or sidx > MAX_SNAP_SRC_ENTITY_IDX or (raw_eid >> 48) != 0:
+                        if sidx == 0 or sidx >= world.max_entities or (raw_eid >> 63) != 0:
                             return SnapshotValResult.err(-3)
                         if sidx > max_src_idx:
                             max_src_idx = sidx
@@ -352,7 +395,7 @@ def _snapshot_validate_pass1(
                         return SnapshotValResult.err(-3)
                     for k in range(Int(n_ent_u32)):
                         var sidx = _read_u32(in_buf_addr + scan_off + UInt64(k * 4))
-                        if sidx == 0 or sidx > MAX_SNAP_SRC_ENTITY_IDX:
+                        if sidx == 0 or sidx > max(MAX_SNAP_SRC_ENTITY_IDX, UInt32(world.max_entities)):
                             return SnapshotValResult.err(-3)
                         if sidx > max_src_idx:
                             max_src_idx = sidx
@@ -502,7 +545,7 @@ def _snapshot_validate_pass1(
             return SnapshotValResult.err(-3)
         snap_next_idx = _read_u32(in_buf_addr + scan_off)
         scan_off += 4
-        if snap_next_idx < 1 or snap_next_idx > world.max_entities or snap_next_idx > MAX_SNAP_SRC_ENTITY_IDX + 1:
+        if snap_next_idx < 1 or snap_next_idx > world.max_entities:
             return SnapshotValResult.err(-3)
         var gen_bytes = UInt64(snap_next_idx - 1) * 4
         if gen_bytes > buf_bytes - scan_off:
@@ -519,24 +562,16 @@ def _snapshot_validate_pass1(
     )
 
 
-def _find_childof_parent(world: EcsWorld, entity_id: UInt64) -> UInt64:
+def _has_childof_child(world: EcsWorld, entity_idx: Int) -> Bool:
     if world.childof_rel_id == 0 or world.relations.edges_ptr == 0:
-        return INVALID_ENTITY
-    var idx = Int(entity_index(entity_id))
-    if idx <= 0 or idx >= Int(world.relations.max_entities):
-        return INVALID_ENTITY
-    var src_heads = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.src_head_ptr))
+        return False
     var edges = Pointer[RelationEdge, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.edges_ptr))
-    var e_idx = src_heads[unsafe_offset=idx]
-    var co = world.childof_rel_id
-    var steps = 0
-    while e_idx >= 0 and steps < 1024:
-        var ed = edges[unsafe_offset=Int(e_idx)]
-        if ed.alive != 0 and ed.rel_id == co and ed.source_entity == entity_id:
-            return ed.target_entity
-        e_idx = ed.next_src_edge
-        steps += 1
-    return INVALID_ENTITY
+    var cur = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.tgt_head_ptr))[unsafe_offset=entity_idx])
+    while cur >= 0:
+        if edges[unsafe_offset=cur].rel_id == world.childof_rel_id:
+            return True
+        cur = Int(edges[unsafe_offset=cur].next_tgt_edge)
+    return False
 
 
 def _rebuild_restored_hierarchy_buckets(
@@ -544,18 +579,16 @@ def _rebuild_restored_hierarchy_buckets(
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
 ):
-    """Rebuilds depth buckets & wave_slots for restored COMP_HIERARCHY entities."""
+    """Rebuilds depth buckets & wave_slots for restored COMP_HIERARCHY entities and both ends of every ChildOf edge."""
     if not _ensure_wave_slots(world, alloc_fn):
         return
     var arch_cnt = Int(world.archetype_count)
     var archs = world.archetypes()
     var ents = world.entities()
     var ws_arr = world.wave_slots()
-    var max_steps = MAX_DEPTH_LEVELS
     for a in range(arch_cnt):
         var arch = archs[unsafe_offset=a]
-        if (arch.comp_mask & COMP_HIERARCHY) == 0 or arch.entity_count == 0:
-            continue
+        var tagged = (arch.comp_mask & COMP_HIERARCHY) != 0
         var cur = arch.head_slab_ptr
         while cur != 0:
             var sh = slab_header(cur)[]
@@ -564,37 +597,34 @@ def _rebuild_restored_hierarchy_buckets(
             for r in range(n_e):
                 var eid = eids[unsafe_offset=r]
                 var eidx = Int(entity_index(eid))
+                var par = _find_exclusive_target(world, eid, world.childof_rel_id)
                 if ws_arr[unsafe_offset=eidx] != 0:
+                    if par == INVALID_ENTITY or ents[unsafe_offset=eidx].depth() > 0:
+                        continue
+                    _detach_hierarchy_node(world, eidx)  # a batch spawn tracked it as a root
+                if not tagged and par == INVALID_ENTITY and not _has_childof_child(world, eidx):
                     continue
-                var par = _find_childof_parent(world, eid)
                 var valid_par = INVALID_ENTITY
                 var p_slab: UInt64 = 0
                 var p_row: UInt16 = 0
                 var depth = 0
                 if par != INVALID_ENTITY and par != eid and ecs_is_alive(world, par):
                     var prec = ents[unsafe_offset=Int(entity_index(par))]
-                    if (archs[unsafe_offset=Int(prec.archetype_idx)].comp_mask & COMP_WORLD) != 0:
-                        valid_par = par
-                        p_slab = prec.slab_ptr
-                        p_row = prec.row_in_slab
-                        depth = 1
-                        var anc = _find_childof_parent(world, par)
-                        var steps = 1
-                        while anc != INVALID_ENTITY and anc != eid and steps < max_steps:
-                            if not ecs_is_alive(world, anc):
-                                break
-                            depth += 1
-                            anc = _find_childof_parent(world, anc)
-                            steps += 1
-                        if depth >= MAX_DEPTH_LEVELS:
-                            depth = MAX_DEPTH_LEVELS - 1
+                    valid_par = par
+                    p_slab = prec.slab_ptr
+                    p_row = prec.row_in_slab
+                    depth = 1
+                    var anc = _find_exclusive_target(world, par, world.childof_rel_id)
+                    while anc != INVALID_ENTITY and anc != eid and depth < MAX_DEPTH_LEVELS - 1:
+                        depth += 1
+                        anc = _find_exclusive_target(world, anc, world.childof_rel_id)
                 var rec = ents[unsafe_offset=eidx]
                 var ws = _depth_bucket_add(
                     world, alloc_fn, free_fn, eid, valid_par,
                     rec.slab_ptr, rec.row_in_slab, p_slab, p_row, depth,
                 )
                 ws_arr[unsafe_offset=eidx] = UInt32(ws + 1) if ws >= 0 else UInt32(0)
-                rec.depth_and_alive = make_depth_alive(depth, 1)
+                rec.set_depth(depth)
                 ents[unsafe_offset=eidx] = rec
                 world.depth_clean()[unsafe_offset=depth] = 0
                 world.waves_dirty = 1

@@ -3,9 +3,10 @@
 from std.benchmark import keep
 from std.reflection import reflect
 from std.sys import size_of
+from math.vec import TILE_WIDTH
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.archetype import (
-    INVALID_ENTITY, OBS_ON_ADD, HOOK_MASK_DYN_SENTINEL,
+    INVALID_ENTITY, OBS_ON_ADD,
     Archetype, EntityRecord, entity_generation, entity_index, make_depth_alive,
 )
 from ecs.registry import CompMask256, DTYPE_F32, DTYPE_UNKNOWN
@@ -15,7 +16,7 @@ from ecs.slab import (
 )
 from ecs.slab_ops import slab_mark_all_slots
 from ecs.planar_meta import MAX_PLANAR_SOA_LEAVES, PlanarSchema, leaf_dtype_code
-from ecs.world_core import EcsWorld, _alloc_entity_handle, _fire_comp_lifecycle, _fire_observers_comp_id
+from ecs.world_core import EcsWorld, _alloc_entity_handle, _fire_entity_callbacks, _has_callbacks, ecs_is_alive
 from ecs.world_arena import _find_or_create_archetype_256
 from ecs.world_chunk import _ensure_slab_capacity
 
@@ -581,6 +582,16 @@ def _planar_slot_leaves[T: AnyType](
     return _resolve_planar_leaves[T](base, Int(h.entity_capacity), Int(h.col_stride_64) << 6)
 
 
+def _fire_batch_on_add(mut world: EcsWorld, m: CompMask256, eids_p: Pointer[UInt64, MutUntrackedOrigin], count: Int):
+    """Fires on_add for the new rows of one slab. A callback may move rows, so this walks a copy of the ids."""
+    var ids = Array[UInt64, CHUNK_TIER_2_TILES * TILE_WIDTH](uninitialized=True)
+    for k in range(count):
+        ids[k] = eids_p[unsafe_offset=k]
+    for k in range(count):
+        if ecs_is_alive(world, ids[k]):
+            _fire_entity_callbacks(world, m, OBS_ON_ADD, ids[k])
+
+
 @always_inline
 def _commit_planar_batch_slab(
     mut world: EcsWorld,
@@ -594,15 +605,8 @@ def _commit_planar_batch_slab(
     slab_mark_all_slots(slab, start_row + batch, world.change_epoch)
     arch_p[].entity_count += UInt32(batch)
     world.alive_entity_count += UInt32(batch)
-    if ((world.observer_mask | world.comp_hook_mask_lo) & HOOK_MASK_DYN_SENTINEL) != 0:
-        for k in range(batch):
-            var eid = eids_p[unsafe_offset=start_row + k]
-            if (world.observer_mask & HOOK_MASK_DYN_SENTINEL) != 0:
-                for b in range(Int(arch_p[].blob_col_count)):
-                    _fire_observers_comp_id(world, Int(arch_p[].blob_comp_ids[b]), OBS_ON_ADD, eid)
-            if (world.comp_hook_mask_lo & HOOK_MASK_DYN_SENTINEL) != 0:
-                for b in range(Int(arch_p[].blob_col_count)):
-                    _fire_comp_lifecycle(world, Int(arch_p[].blob_comp_ids[b]), OBS_ON_ADD, eid)
+    if _has_callbacks(world, arch_p[].mask256()):
+        _fire_batch_on_add(world, arch_p[].mask256(), eids_p.unsafe_offset(start_row), batch)
 
 
 @always_inline

@@ -34,8 +34,7 @@ from ecs.world_layout import (
     ECS_WORLD_SCHEMA_HASH, SNAPSHOT_MAGIC,
     OFF_ARCHETYPES, OFF_ARCH_HASH, OFF_WORLD_HOOKS, OFF_OBSERVERS, OFF_COMP_REGISTRY,
     OFF_SPARSE_POOLS, OFF_RESOURCES, OFF_RESOURCE_ARENA, OFF_EVENT_CHANNELS,
-    OFF_ARENA_BLOCKS, OFF_QUERY_SCRATCH, OFF_FIELD_DESCS, OFF_SCHEDULE_SYSTEMS,
-    OFF_SCHEDULE_ORDER, OFF_SCHEDULE_STARTS, OFF_SCHEDULE_CTX, OFF_WORKER_CMD_COUNTS,
+    OFF_ARENA_BLOCKS, OFF_QUERY_SCRATCH, OFF_FIELD_DESCS, OFF_WORKER_CMD_COUNTS,
     OFF_DEPTH_LEVEL_PTRS, OFF_DEPTH_LEVEL_CAPS, OFF_DEPTH_COUNTS, OFF_DEPTH_CLEAN,
     OFF_COMP_PLANAR_LAYOUTS, OFF_COMP_NAMES,
     POOL_ARCHETYPES_BYTES, POOL_CMDS_BYTES, POOL_CMD_PAYLOAD_BYTES, POOL_EVENTS_BYTES,
@@ -754,6 +753,31 @@ def _fire_lo_comp_lifecycles(mut world: EcsWorld, comp_mask_lo: UInt64, hook_kin
         _fire_comp_lifecycle(world, cid, hook_kind, entity_id)
 
 
+@always_inline
+def _has_callbacks(world: EcsWorld, m: CompMask256) -> Bool:
+    return ((world.observer_mask | world.comp_hook_mask_lo) & (m.w0 | HOOK_MASK_DYN_SENTINEL)) != 0
+
+
+@always_inline
+def _has_comp_callbacks(world: EcsWorld, comp_id: Int) -> Bool:
+    var bit = UInt64(1) << UInt64(comp_id) if comp_id < 64 else HOOK_MASK_DYN_SENTINEL
+    return ((world.observer_mask | world.comp_hook_mask_lo) & bit) != 0
+
+
+def _fire_entity_callbacks(mut world: EcsWorld, m: CompMask256, hook_kind: UInt32, entity_id: UInt64):
+    """Runs the observers and then the lifecycle hooks of every component and tag in `m`."""
+    _fire_observers(world, m.w0, hook_kind, entity_id)
+    if (world.observer_mask & HOOK_MASK_DYN_SENTINEL) != 0:
+        for cid in range(64, Int(world.comp_count)):
+            if m.has(cid):
+                _fire_observers_comp_id(world, cid, hook_kind, entity_id)
+    _fire_lo_comp_lifecycles(world, m.w0, hook_kind, entity_id)
+    if (world.comp_hook_mask_lo & HOOK_MASK_DYN_SENTINEL) != 0:
+        for cid in range(64, Int(world.comp_count)):
+            if m.has(cid):
+                _fire_comp_lifecycle(world, cid, hook_kind, entity_id)
+
+
 def verify_ecs_layouts():
     verify_types_layouts()
     verify_registry_layouts()
@@ -761,7 +785,7 @@ def verify_ecs_layouts():
     verify_slab_layouts()
     verify_archetype_layouts()
     comptime assert size_of[Archetype]() * MAX_ARCHETYPES <= OFF_ARCH_HASH, "Archetypes overflow hash table offset"
-    comptime assert OFF_FIELD_DESCS + MAX_FIELD_DESCS * size_of[FieldDesc]() <= OFF_SCHEDULE_SYSTEMS, "FieldDescs overflow schedule"
+    comptime assert OFF_FIELD_DESCS + MAX_FIELD_DESCS * size_of[FieldDesc]() <= OFF_WORKER_CMD_COUNTS, "FieldDescs overflow the command counters"
     comptime assert OFF_DEPTH_CLEAN + 64 <= OFF_COMP_PLANAR_LAYOUTS, "Depth clean overflows CompPlanarLayout"
     comptime assert OFF_COMP_PLANAR_LAYOUTS + MAX_COMPONENTS * size_of[CompPlanarLayout]() <= OFF_COMP_NAMES, "CompPlanarLayout overflows CompNameEntry"
     comptime assert OFF_COMP_NAMES + MAX_COMPONENTS * size_of[CompNameEntry]() <= Int(POOL_ARCHETYPES_BYTES), "CompNameEntry overflows POOL_ARCHETYPES_BYTES"

@@ -160,6 +160,11 @@ struct EntityRecord(TrivialRegisterPassable):
     def depth(self) -> Int:
         return Int((self.depth_and_alive >> 1) & 31)
 
+    @always_inline
+    def set_depth(mut self, depth: Int):
+        """Replaces the depth level and keeps the alive, queued and synced flags."""
+        self.depth_and_alive = (self.depth_and_alive & ~UInt8(31 << 1)) | UInt8((depth & 31) << 1)
+
 
 @fieldwise_init
 struct WorldHookEntry(TrivialRegisterPassable):
@@ -441,6 +446,37 @@ struct QueryCache(TrivialRegisterPassable):
         )
 
 
+@always_inline
+def archetype_matches(arch: Archetype, qc: QueryCache) -> Bool:
+    """Tests one CPU-resident archetype against the include, exclude and any-of masks of `qc`."""
+    if arch.residency != RESIDENCY_CPU_HOT:
+        return False
+    var w0 = arch.comp_mask
+    var w1 = arch.comp_mask_hi
+    var w2 = arch.comp_mask_w2
+    var w3 = arch.comp_mask_w3
+    if (
+        (w0 & qc.include_lo) != qc.include_lo
+        or (w1 & qc.include_hi) != qc.include_hi
+        or (w2 & qc.include_w2) != qc.include_w2
+        or (w3 & qc.include_w3) != qc.include_w3
+    ):
+        return False
+    if (
+        (w0 & qc.exclude_lo)
+        | (w1 & qc.exclude_hi)
+        | (w2 & qc.exclude_w2)
+        | (w3 & qc.exclude_w3)
+    ) != 0:
+        return False
+    return (qc.any_lo | qc.any_hi | qc.any_w2 | qc.any_w3) == 0 or (
+        (w0 & qc.any_lo)
+        | (w1 & qc.any_hi)
+        | (w2 & qc.any_w2)
+        | (w3 & qc.any_w3)
+    ) != 0
+
+
 def query_refresh_cache(
     mut qc: QueryCache,
     archetypes: Pointer[Archetype, MutUntrackedOrigin],
@@ -451,38 +487,9 @@ def query_refresh_cache(
     if qc.cached_gen == world_arch_gen:
         return
     var matches = Pointer[UInt16, MutUntrackedOrigin](unsafe_from_address=Int(qc.matches_ptr))
-    var has_any = (qc.any_lo | qc.any_hi | qc.any_w2 | qc.any_w3) != 0
     var cnt = 0
     for a in range(arch_count):
-        var arch = archetypes[unsafe_offset=a]
-        if arch.residency != RESIDENCY_CPU_HOT:
-            continue
-        var w0 = arch.comp_mask
-        var w1 = arch.comp_mask_hi
-        var w2 = arch.comp_mask_w2
-        var w3 = arch.comp_mask_w3
-        if (
-            (w0 & qc.include_lo) != qc.include_lo
-            or (w1 & qc.include_hi) != qc.include_hi
-            or (w2 & qc.include_w2) != qc.include_w2
-            or (w3 & qc.include_w3) != qc.include_w3
-        ):
-            continue
-        if (
-            (w0 & qc.exclude_lo)
-            | (w1 & qc.exclude_hi)
-            | (w2 & qc.exclude_w2)
-            | (w3 & qc.exclude_w3)
-        ) != 0:
-            continue
-        if has_any and (
-            (w0 & qc.any_lo)
-            | (w1 & qc.any_hi)
-            | (w2 & qc.any_w2)
-            | (w3 & qc.any_w3)
-        ) == 0:
-            continue
-        if cnt < MAX_QUERY_CACHE_MATCHES:
+        if cnt < MAX_QUERY_CACHE_MATCHES and archetype_matches(archetypes[unsafe_offset=a], qc):
             matches[unsafe_offset=cnt] = UInt16(a)
             cnt += 1
     qc.match_count = UInt32(cnt)
