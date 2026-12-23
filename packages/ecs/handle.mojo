@@ -11,7 +11,7 @@ from ecs.archetype import (
     CMD_ADD_COMP, CMD_DESPAWN, CMD_DESPAWN_RECURSIVE, CMD_REMOVE_COMP,
     CMD_REPARENT, INVALID_ENTITY, entity_generation, entity_index, make_entity_id,
 )
-from ecs.planar_meta import PlanarSchema, has_struct_annotation, is_cold_type, schema_hash_of
+from ecs.planar_meta import PlanarSchema, assert_pod_component, has_struct_annotation, is_cold_type, schema_hash_of
 from ecs.planar_typed import (
     _attach_schema_fields, _populate_planar_layout, _short_comp_name_entry,
     ecs_get_planar_fast, ecs_get_sparse_fast, ecs_get_typed, ecs_set_typed,
@@ -179,6 +179,21 @@ struct ChildOf(TrivialRegisterPassable, Equatable):
     @always_inline
     def __ne__(self, other: Self) -> Bool:
         return self.parent != other.parent
+
+
+@always_inline
+def _is_child_of[R: AnyType]() -> Bool:
+    """`ChildOf` names the built-in parent relation, not a relation type of its own."""
+    return schema_hash_of[R]() == schema_hash_of[ChildOf]()
+
+
+@always_inline
+def _relation_id[R: AnyType](world: EcsWorld) -> UInt32:
+    """Relation id of `R`, or 0 while the world has none."""
+    comptime if _is_child_of[R]():
+        return world.childof_rel_id
+    else:
+        return ecs_find_relation_by_hash(world, schema_hash_of[R]())
 
 
 enum EcsError(Copyable, Movable, Equatable):
@@ -364,6 +379,7 @@ def _storage_u8_of[T: AnyType]() -> UInt8:
 def _ensure_comp_id[T: AnyType](
     mut raw: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn, storage: StorageClass = StorageClass.auto
 ) -> Int:
+    assert_pod_component[T]()
     var existing = ecs_find_component_by_hash(raw, PlanarSchema[T].SCHEMA_HASH)
     if existing >= 0:
         return existing
@@ -501,13 +517,20 @@ struct Commands[origin: MutOrigin](TrivialRegisterPassable):
 
     @always_inline
     def relate[R: AnyType](self, src: Entity, dst: Entity, payload: UInt32 = 0) -> Bool:
-        var rid = ecs_find_relation_by_hash(self._world_ptr[], schema_hash_of[R]())
-        return False if rid == 0 else ecs_cmd_push_relation_worker(self._world_ptr[], self._worker_id, False, src.raw(), rid, dst.raw(), payload)
+        comptime if _is_child_of[R]():
+            return False if payload != 0 else self.reparent(src, dst)
+        else:
+            var rid = ecs_find_relation_by_hash(self._world_ptr[], schema_hash_of[R]())
+            return False if rid == 0 else ecs_cmd_push_relation_worker(self._world_ptr[], self._worker_id, False, src.raw(), rid, dst.raw(), payload)
 
     @always_inline
     def unrelate[R: AnyType](self, src: Entity, dst: Entity) -> Bool:
-        var rid = ecs_find_relation_by_hash(self._world_ptr[], schema_hash_of[R]())
-        return False if rid == 0 else ecs_cmd_push_relation_worker(self._world_ptr[], self._worker_id, True, src.raw(), rid, dst.raw())
+        comptime if _is_child_of[R]():
+            # Relation id 0 asks the flush to detach `src` from `dst`; the parent link may not exist yet.
+            return ecs_cmd_push_relation_worker(self._world_ptr[], self._worker_id, True, src.raw(), 0, dst.raw())
+        else:
+            var rid = ecs_find_relation_by_hash(self._world_ptr[], schema_hash_of[R]())
+            return False if rid == 0 else ecs_cmd_push_relation_worker(self._world_ptr[], self._worker_id, True, src.raw(), rid, dst.raw())
 
     @always_inline
     def emit[E: TrivialRegisterPassable](self, ev: E) -> Bool:

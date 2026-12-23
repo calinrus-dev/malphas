@@ -68,7 +68,11 @@ comptime SNAP_FLAG_HAS_SPARSE: UInt32 = 1 << 1
 comptime SNAP_FLAG_HAS_RELATIONS: UInt32 = 1 << 2
 comptime SNAP_FLAG_EXACT_HANDLES: UInt32 = 1 << 3
 comptime SNAP_FLAG_HAS_GENERATIONS: UInt32 = 1 << 4
-comptime SNAP_FLAG_ALL_VALID: UInt32 = 0x1F
+comptime SNAP_FLAG_HAS_SCHEMAS: UInt32 = 1 << 5
+comptime SNAP_FLAG_ALL_VALID: UInt32 = 0x3F
+# Schema entry: u32 id, u64 hash, u16 size, u16 align, u8 storage kind, u8 leaf count, u16 layout flags,
+# then per leaf of a planar component: u8 size, u8 0, u16 struct offset.
+comptime SNAP_SCHEMA_BYTES: UInt64 = 20
 comptime MAX_SNAP_SRC_ENTITY_IDX: UInt32 = 1048576
 comptime MAX_SNAP_REL_EDGES: UInt32 = 16777216
 comptime CHILDOF_NAME_HASH: UInt64 = 0x4348494C444F46
@@ -123,6 +127,11 @@ def _write_u8(addr: UInt64, val: UInt8):
 @always_inline
 def _read_u8(addr: UInt64) -> UInt8:
     return Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(addr))[]
+
+
+@always_inline
+def _schema_entry_bytes(entry: UInt64) -> UInt64:
+    return SNAP_SCHEMA_BYTES + UInt64(_read_u8(entry + 17)) * 4
 
 
 @fieldwise_init
@@ -271,6 +280,7 @@ def _snapshot_validate_pass1(
     - Cross-archetype (w1, w2, w3) parity against blob/cold descriptors & MAX_BLOB_COLS_PER_ARCH/MAX_BYTES_PER_ENTITY
     - Duplicate/conflicting sparse component IDs and MAX_SPARSE_POOLS / MAX_RELATION_TYPES budgets
     - Overflow-safe byte bounds across every section.
+    `_snapshot_match_schemas` has already checked the entries of the schema section.
     """
     if in_buf_addr == 0 or buf_bytes < 44:
         return SnapshotValResult.err(-1)
@@ -282,8 +292,9 @@ def _snapshot_validate_pass1(
     var total_ents_hdr = _read_u32(in_buf_addr + 16)
     var saved_epoch = _read_u32(in_buf_addr + 20)
     var section_flags = _read_u32(in_buf_addr + 24)
-    var reserved = _read_u32(in_buf_addr + 28)
-    if reserved != 0 or (section_flags & ~SNAP_FLAG_ALL_VALID) != 0:
+    var schemas_off = UInt64(_read_u32(in_buf_addr + 28))
+    var has_schemas = (section_flags & SNAP_FLAG_HAS_SCHEMAS) != 0
+    if (schemas_off != 0 and not has_schemas) or (section_flags & ~SNAP_FLAG_ALL_VALID) != 0:
         return SnapshotValResult.err(-2)
 
     var max_live = UInt64(world.max_entities - 1) if world.max_entities > 0 else UInt64(0)
@@ -315,6 +326,20 @@ def _snapshot_validate_pass1(
                 p1_size[unsafe_offset=cid] = pools_chk[unsafe_offset=Int(cd.sparse_pool_idx)].elem_bytes
             else:
                 p1_size[unsafe_offset=cid] = cd.size_bytes
+
+    # Components that the load will register take their kind and size from the schema section
+    var new_sparse_needed = 0
+    if has_schemas:
+        var entry = in_buf_addr + schemas_off + 4
+        for _ in range(Int(_read_u32(in_buf_addr + schemas_off))):
+            var cid = Int(_read_u32(entry))
+            if p1_kind[unsafe_offset=cid] == 0:
+                var kind = _read_u8(entry + 16)
+                p1_kind[unsafe_offset=cid] = STORAGE_TABLE_BLOB if kind == STORAGE_TABLE_PLANAR_SOA else kind
+                p1_size[unsafe_offset=cid] = _read_u16(entry + 12)
+                if kind == STORAGE_SPARSE_SET:
+                    new_sparse_needed += 1
+            entry += _schema_entry_bytes(entry)
 
     var has_ent_ids = exact_handles or (section_flags & (SNAP_FLAG_HAS_SPARSE | SNAP_FLAG_HAS_RELATIONS)) != 0
     var arch_cnt = Int(arch_cnt_u32)
@@ -466,7 +491,6 @@ def _snapshot_validate_pass1(
     if (sparse_sec_cnt > 0 or rel_edge_cnt > 0) and not has_ent_ids:
         return SnapshotValResult.err(-3)
 
-    var new_sparse_needed = 0
     for _ in range(Int(sparse_sec_cnt)):
         if buf_bytes - scan_off < 16:
             return SnapshotValResult.err(-3)
@@ -551,6 +575,8 @@ def _snapshot_validate_pass1(
         if gen_bytes > buf_bytes - scan_off:
             return SnapshotValResult.err(-3)
         scan_off += gen_bytes
+    if has_schemas and schemas_off != scan_off:
+        return SnapshotValResult.err(-3)
 
     _ = p1_kind_arr.unsafe_ptr()
     _ = p1_size_arr.unsafe_ptr()

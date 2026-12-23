@@ -32,6 +32,7 @@ from ecs.planar_meta import (
     MAX_PLANAR_SOA_LEAVES,
     STORAGE_AUTO,
     PlanarSchema,
+    assert_pod_component,
 )
 
 
@@ -121,6 +122,7 @@ def ecs_register_typed[T: Copyable & Deinitable](
     - Routes larger/opaque hot structs -> STORAGE_TABLE_BLOB
     - Records CompPlanarLayout, CompNameEntry, schema_hash_of[T](), and runtime FieldDesc table.
     """
+    assert_pod_component[T]()
     var eff_kind = storage_kind
     if eff_kind == STORAGE_AUTO:
         if PlanarSchema[T].IS_COLD:
@@ -174,6 +176,7 @@ def ecs_set_typed[T: Copyable & Deinitable](
     val: T,
 ) -> Bool:
     """Type-safe write for any planar-SoA, hot AoS blob, cold sibling, or Non-fragmenting SparsePool component."""
+    assert_pod_component[T]()
     if comp_id < 64 or comp_id >= MAX_COMPONENTS:
         return False
     var cd = world.comp_descs()[unsafe_offset=comp_id]

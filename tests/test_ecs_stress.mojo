@@ -2104,7 +2104,7 @@ def test_planar_ecs_snapshot_full_world_and_corruption() raises:
     var slen = ecs_world_snapshot_save(src, buf_addr, CAP)
     assert_true(slen > 1000)
     var flags = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(buf_addr + 24))[]
-    assert_equal(flags, UInt32(0x7))  # BLOBS | SPARSE | RELATIONS
+    assert_equal(flags, UInt32(0x27))  # BLOBS | SPARSE | RELATIONS | SCHEMAS
 
     # Corruption atomicity check on tail sections (sparse/relations truncated or bad flags)
     var dst_bad = EcsWorld.empty()

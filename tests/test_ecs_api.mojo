@@ -11,9 +11,9 @@ from std.ffi import external_call
 from std.testing import TestSuite, assert_almost_equal, assert_equal, assert_false, assert_true
 from math.vec import TILE_WIDTH, TileF32
 from ecs import (
-    AccessMarker, Changed, Cold, CoreDisabled, CorePrefab, DispatchJobsFn, EcsError, Entity, Mut, MutSlab, MutTile,
-    OnDeletePolicy, Opt, PagePtr, Query, Read, Schedule, Sparse, Spawner, StorageClass, SystemCtx, TriggerKind, With,
-    Without, World, WorldRef, scale_col_4x,
+    AccessMarker, Changed, ChildOf, Cold, CoreDisabled, CorePrefab, DispatchJobsFn, EcsError, Entity, Mut, MutSlab,
+    MutTile, OnDeletePolicy, Opt, PagePtr, Query, Read, Schedule, Sparse, Spawner, StorageClass, SystemCtx, TriggerKind,
+    With, Without, World, WorldRef, scale_col_4x,
 )
 
 
@@ -814,6 +814,32 @@ def test_core_marker_tags_disable_and_hide_entities() raises:
     assert_equal(rows, 3)
 
 
+def test_snapshot_loads_with_another_registration_order() raises:
+    var world = _make_world()
+    var ents = List[Entity]()
+    for i in range(70):  # Enough rows for the planar columns to be saved as columns
+        ents.append(world.spawn(Pos(Float32(i), 2.0, 3.0), Vel(4.0, Float32(i), 6.0)))
+    var snap = List[UInt8](length=1 << 16, fill=0)
+    var saved = world.save_snapshot(Span(snap), exact_handles=True)
+
+    var swapped = _make_world()
+    _ = swapped.register[Vel]()
+    _ = swapped.register[Pos]()
+    var fresh = _make_world()
+    try:
+        _ = swapped.load_snapshot(Span(snap)[0:saved])
+        _ = fresh.load_snapshot(Span(snap)[0:saved])
+    except e:
+        raise Error("load_snapshot failed")
+    _ = fresh.register[Pos]()
+    for i in range(70):
+        var pos = swapped.get[Pos](ents[i]).value()
+        var vel = swapped.get[Vel](ents[i]).value()
+        assert_true(pos.x == Float32(i) and pos.z == 3.0 and vel.vx == 4.0 and vel.vy == Float32(i))
+        pos = fresh.get[Pos](ents[i]).value()
+        assert_true(pos.x == Float32(i) and pos.y == 2.0 and pos.z == 3.0)
+
+
 def test_hierarchy_skips_ancestors_without_the_columns() raises:
     var world = _make_world()
     var folder = world.spawn(DataVal(1.0))
@@ -837,6 +863,45 @@ def test_hierarchy_with_more_than_65535_slab_pairs() raises:
     assert_equal(world.propagate_hierarchy[Pos, WorldPos](), UInt32(KIDS + 2))
     for i in range(KIDS):
         assert_equal(world.get[WorldPos](ents[i + 2]).value().x, Float32(21.0) if (i & 1) != 0 else Float32(11.0))
+
+
+def test_childof_relation_is_the_hierarchy() raises:
+    var world = _make_world()
+    var first = world.spawn(DataVal(1.0))
+    var second = world.spawn(DataVal(2.0))
+    var child = world.spawn(DataVal(3.0))
+    var found = List[Entity](length=2, fill=Entity.INVALID)
+
+    assert_true(world.add_relation[ChildOf](child, first))
+    assert_true(world.reparent(child, second))
+    assert_true(world.has_relation[ChildOf](child, second) and world.has_any_relation[ChildOf](child))
+    assert_false(world.has_relation[ChildOf](child, first))
+    assert_equal(world.relation_targets[ChildOf](child, Span(found)), 1)
+    assert_true(found[0] == second)
+    assert_equal(world.relation_sources[ChildOf](second, Span(found)), 1)
+    assert_true(found[0] == child)
+
+    # Cycles, cascade policies and payloads are refused and leave the parent alone
+    assert_false(world.add_relation[ChildOf](second, child))
+    assert_false(world.add_relation[ChildOf](child, first, OnDeletePolicy.cascade))
+    assert_false(world.add_relation[ChildOf](child, first, payload=1))
+    assert_false(world.remove_relation[ChildOf](child, first))
+    assert_true(world.has_relation[ChildOf](child, second))
+    assert_true(world.remove_relation[ChildOf](child, second))
+    assert_false(world.has_any_relation[ChildOf](child))
+
+    # Deferred forms, including an unrelate queued before the parent link exists
+    var deferred = world.commands()
+    assert_true(deferred.relate[ChildOf](child, first) and deferred.unrelate[ChildOf](child, first))
+    assert_true(deferred.relate[ChildOf](second, first))
+    assert_false(deferred.relate[ChildOf](child, second, payload=1))
+    _ = world.flush_commands()
+    assert_false(world.has_any_relation[ChildOf](child))
+    assert_true(world.has_relation[ChildOf](second, first))
+
+    assert_true(world.add_relation[ChildOf](child, second, OnDeletePolicy.exclusive_remove))
+    _ = world.despawn_recursive(first)
+    assert_false(world.is_alive(second) or world.is_alive(child))
 
 
 def main() raises:

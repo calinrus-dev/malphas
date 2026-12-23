@@ -162,6 +162,7 @@ from ecs.world_snapshot_val import (
     SNAP_FLAG_HAS_RELATIONS,
     SNAP_FLAG_EXACT_HANDLES,
     SNAP_FLAG_HAS_GENERATIONS,
+    SNAP_FLAG_HAS_SCHEMAS,
 )
 from ecs.world_snapshot import (
     ecs_world_snapshot_save,
