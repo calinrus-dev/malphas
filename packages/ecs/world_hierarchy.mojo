@@ -15,7 +15,7 @@ from ecs.archetype import (
     ENTITY_FLAG_QUEUED, INVALID_ENTITY, MAX_DEPTH_LEVELS, HierarchyNode, EntityRecord, entity_index, entity_generation,
 )
 from ecs.world_core import EcsWorld, _alloc_raw, _round_page_4k, _copy_raw_bytes, ecs_is_alive
-from ecs.world_storage import _ensure_relations_init, _ensure_wave_slots
+from ecs.world_storage import _ensure_relations_init, _ensure_wave_slots, ecs_has_relation
 from ecs.world_wave_plan import _wave_plan_matches, _compile_wave_plan, _execute_wave_plan
 
 
@@ -428,6 +428,15 @@ def ecs_reparent(
                     q_tail += 1
     world.waves_dirty = 1
     return True
+
+
+def ecs_remove_parent(
+    mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn, child_entity: UInt64, parent_entity: UInt64,
+) -> Bool:
+    """Makes the child a root when `parent_entity` is its current parent."""
+    return ecs_has_relation(world, child_entity, world.childof_rel_id, parent_entity) and ecs_reparent(
+        world, alloc_fn, free_fn, child_entity, INVALID_ENTITY, require_core_comps=False
+    )
 
 
 @always_inline
