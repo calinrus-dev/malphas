@@ -54,8 +54,8 @@ bool sdf_visible(uint64_t clipmap, float3 ro, float3 rd, float t_max) {
     SdfClipmapHeader64* hdr = (SdfClipmapHeader64*)clipmap;
     if (clipmap == 0ULL) return true;
     if (hdr[0].flags == 0u) return true;
-    float t     = 1.15f * sdf_voxel_size(hdr, ro);
-    float t_end = t_max - 1.5f * sdf_voxel_size(hdr, ro + rd * t_max); // voxel rounding, proxy thickness and hit epsilon
+    float t     = 1.65f * sdf_voxel_size(hdr, ro);
+    float t_end = t_max - 2.0f * sdf_voxel_size(hdr, ro + rd * t_max); // voxel rounding, proxy thickness and hit epsilon
     if (t >= t_end) return true;
     for (uint st = 0u; st < 48u; ++st) {
         uint cas;
