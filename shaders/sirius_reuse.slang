@@ -1,5 +1,5 @@
 // SiriusGI: Exact ReSTIR GI Reconnection Jacobian |J|, Generalized Pairwise MIS,
-// and Winner-Only RT Spatial Visibility Validation.
+// and RT Spatial Visibility Validation.
 // Decoupled from initial ray tracing to preserve L1D/BVH residency and I-cache locality.
 
 #include "scene_common.slang"
@@ -158,7 +158,7 @@ void cs_sirius_temporal(uint3 tid : SV_DispatchThreadID) {
 
     SiriusReservoir32 prev = rpc.bda_res_prev[uint(prev_hp.y) * hw + uint(prev_hp.x)];
     uint pm = min(prev.m_and_flags & 0xFFFFu, 16u);
-    if (pm == 0u || prev.weight_W <= 0.0f || prev.weight_W >= 1e20f) return;
+    if (pm == 0u) return; // zero weight still counts: the history looked and found no light
 
     float3 pn = sirius_unpack_oct_u16x2(prev.normal_oct_packed);
     if (dot(pn, N) <= 0.85f) return;
@@ -219,7 +219,7 @@ void cs_sirius_temporal(uint3 tid : SV_DispatchThreadID) {
 }
 
 // 4-Tap R2 Spatial Reuse with Exact Solid-Angle Jacobian |J|, Generalized Pairwise MIS,
-// Stochastic Zero-Culling, and Winner-Only RT Visibility Validation (reads prev, writes curr).
+// Stochastic Zero-Culling, and RT Visibility for the winner and one neighbor's MIS share (reads prev, writes curr).
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void cs_sirius_spatial(uint3 tid : SV_DispatchThreadID) {
@@ -272,6 +272,12 @@ void cs_sirius_spatial(uint3 tid : SV_DispatchThreadID) {
     float w_sum = 0.0f;
     uint total_m = cm;
 
+    // MIS share that the neighbors take from the center sample. A neighbor that cannot see the sample takes none.
+    // One neighbor, drawn in proportion to its share, answers for all: the estimate stays unbiased with one ray.
+    float shared = 0.0f;
+    float3 share_x = xc, share_n = cn, share_dir = c_dir;
+    float  share_dist = 0.0f;
+
     SiriusReservoir32 acc = center;
     bool selected_neighbor = false;
     float3 win_dir = c_dir;
@@ -288,7 +294,7 @@ void cs_sirius_spatial(uint3 tid : SV_DispatchThreadID) {
 
         SiriusReservoir32 nb = rpc.bda_res_prev[nidx];
         uint nm = min(nb.m_and_flags & 0xFFFFu, 12u);
-        if (nm == 0u || nb.weight_W <= 0.0f || nb.weight_W >= 1e20f) { m_c_total += inv_K; continue; }
+        if (nm == 0u) { m_c_total += inv_K; continue; }
 
         float3 nn = sirius_unpack_oct_u16x2(nb.normal_oct_packed);
         float nz = cz;
@@ -302,18 +308,24 @@ void cs_sirius_spatial(uint3 tid : SV_DispatchThreadID) {
             ? sirius_reconstruct_half_pos(cam_pos, ext[0].inv_unjit_view_proj, int2(nx, ny), vp_w, vp_h, nz)
             : float3(0.0f, 0.0f, 0.0f);
 
+        float nm_f = float(nm);
+        total_m   += nm;
+        m_c_total += inv_K;
+
         // 1. Reverse shift (center -> neighbor) for canonical Pairwise MIS term
-        float tp_n_of_yc_J = 0.0f;
         if (c_tp > 1e-6f) {
             float3 rev_dir, rev_rad;
             float rev_dist, rev_jac;
             if (sirius_reconnection_shift(xc, cn, c_dir, center.hit_dist, c_hit_n, c_rad,
                                           xn, nn, rev_dir, rev_dist, rev_rad, rev_jac)) {
-                tp_n_of_yc_J = max(dot(rev_rad, float3(0.2126f, 0.7152f, 0.0722f)), 0.0f) * rev_jac;
+                float tp_n_of_yc_J = max(dot(rev_rad, float3(0.2126f, 0.7152f, 0.0722f)), 0.0f) * rev_jac;
+                float share = inv_K * ((nm_f * tp_n_of_yc_J) / (nm_f * tp_n_of_yc_J + mc_share * c_tp));
+                shared += share;
+                if (sirius_rand01(rng) * shared < share) {
+                    share_x = xn; share_n = nn; share_dir = rev_dir; share_dist = rev_dist;
+                }
             }
         }
-        float nm_f = float(nm);
-        m_c_total += inv_K * ((mc_share * c_tp) / max(nm_f * tp_n_of_yc_J + mc_share * c_tp, 1e-12f));
 
         // 2. Forward shift (neighbor -> center) with solid-angle Jacobian + zero-contribution culling
         float3 n_dir   = sirius_unpack_oct_u16x2(nb.dir_oct_packed);
@@ -331,7 +343,6 @@ void cs_sirius_spatial(uint3 tid : SV_DispatchThreadID) {
                 float w_i = m_i * tp_shifted * nb.weight_W;
                 if (w_i > 0.0f && w_i < 1e12f) {
                     w_sum += w_i;
-                    total_m += nm;
                     if (sirius_rand01(rng) * w_sum <= w_i) {
                         selected_neighbor     = true;
                         win_dir               = s_dir;
@@ -347,6 +358,13 @@ void cs_sirius_spatial(uint3 tid : SV_DispatchThreadID) {
             }
         }
     }
+
+#ifdef USE_HW_RAY_QUERY
+    if (shared > 0.0f && has_world_recon && !sirius_spatial_vis_unoccluded(share_x, share_n, share_dir, share_dist)) {
+        shared = 0.0f;
+    }
+#endif
+    m_c_total -= shared;
 
     // 3. Stream canonical center sample with accumulated Pairwise MIS weight m_c_total
     float w_c = m_c_total * c_tp * center.weight_W;

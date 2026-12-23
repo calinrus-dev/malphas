@@ -37,6 +37,7 @@ from ecs.slab import (
     COMP_WORLD,
     COMP_RENDER,
     COMP_HIERARCHY,
+    COMP_DISABLED,
     COMP_PREFAB,
     COMP_DATA,
     COL_LOCAL_X,
@@ -411,6 +412,31 @@ def test_incremental_reparent_updates_render_packets() raises:
             assert_true(packet.entity_id == entity_index(child) or packet.entity_id == entity_index(leaf))
             assert_equal(packet.c3x, x if packet.entity_id == entity_index(child) else x + 2)
             assert_equal(packet.sphere_x, packet.c3x)
+    _stress_free(storage, bytes)
+    ecs_world_destroy(w, _stress_free)
+
+
+def test_hidden_entity_empties_its_gpu_instance() raises:
+    from renderer.planner import DirtyXformPacket, rhi_pack_dirty_xform_packets
+
+    var w = EcsWorld.empty()
+    assert_equal(scene_world_init(w, _stress_alloc, 0, 1024, _stress_free), Int32(0))
+    var mask = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER
+    var eid = ecs_spawn_archetype(w, _stress_alloc, _stress_free, mask, 0, INVALID_ENTITY, 3, 0, 0)
+    var bytes = UInt64(size_of[DirtyXformPacket]())
+    var storage = _stress_alloc(bytes, 64).value()
+    var ring = Pointer[DirtyXformPacket, MutUntrackedOrigin](unsafe_from_address=Int(storage))
+    _ = scene_step_simulation(w, 0.016, UInt64(1), None, False)
+    assert_equal(rhi_pack_dirty_xform_packets(w.archetypes(), Int(w.archetype_count), ring, 1, 4), UInt32(1))
+    var slot = ring[].gpu_slot
+    for shown in range(2):
+        assert_true(ecs_transition_component(w, _stress_alloc, _stress_free, eid, COMP_DISABLED, UInt32(shown)))
+        _ = scene_step_simulation(w, 0.016, UInt64(shown + 2), None, False)
+        assert_equal(rhi_pack_dirty_xform_packets(w.archetypes(), Int(w.archetype_count), ring, 1, 4), UInt32(1))
+        assert_equal(ring[].gpu_slot, slot)
+        assert_equal(ring[].c0x, Float32(shown))
+        assert_equal(ring[].sphere_r > 0.0, shown == 1)
+        assert_equal(rhi_pack_dirty_xform_packets(w.archetypes(), Int(w.archetype_count), ring, 1, 4), UInt32(0))
     _stress_free(storage, bytes)
     ecs_world_destroy(w, _stress_free)
 

@@ -82,6 +82,13 @@ def test_dead_pass_culling_and_transient_aliasing() raises:
     assert_equal(rg.resources[Int(r_a)].alias_offset, rg.resources[Int(r_c)].alias_offset)
     assert_true(rg.resources[Int(r_b)].alias_offset != rg.resources[Int(r_a)].alias_offset)
 
+    # The first barrier of r_c waits for the last access of r_a, a read
+    var reuse = rg.barriers[Int(rg.passes[Int(p2)].barrier_start) + 1]
+    assert_equal(reuse.resource_id, r_c)
+    assert_equal(reuse.src_stage, rg_usage_to_vk(RG_USAGE_FRAGMENT_SAMPLED, RG_RES_IMAGE_COLOR).stage)
+    assert_equal(reuse.src_access, UInt64(0))
+    assert_equal(reuse.old_layout, UInt32(0))
+
     # Zero spurious barrier on r_b read-after-read in p3 (only r_c + r_swap transition)
     assert_equal(rg.passes[Int(p3)].barrier_count, UInt32(2))
 
@@ -154,6 +161,20 @@ def test_cycle_invalidates_plan_and_reset_restores_reader_scopes() raises:
             assert_equal(b.src_access, scopes[i].src_access)
             assert_equal(b.dst_stage, scopes[i].dst_stage)
             assert_equal(b.dst_access, scopes[i].dst_access)
+
+
+def test_buffer_waits_for_the_memory_it_reuses() raises:
+    var rg = RenderGraph()
+    for i in range(2):
+        var buf = rg_add_resource(rg, RG_RES_BUFFER, False, 1024, 256)
+        assert_equal(rg_pass_use(rg, rg_add_pass(rg, UInt32(i), RG_PASS_COMPUTE, True), buf, RG_USAGE_COMPUTE_WRITE), Int32(0))
+    assert_equal(rg_compile(rg), Int32(0))
+    assert_equal(rg.transient_peak_bytes, UInt64(1024))
+    assert_equal(rg.barrier_count, UInt32(1))
+    var write = rg_usage_to_vk(RG_USAGE_COMPUTE_WRITE, RG_RES_BUFFER)
+    assert_equal(rg.barriers[0].resource_id, UInt32(1))
+    assert_equal(rg.barriers[0].src_stage, write.stage)
+    assert_equal(rg.barriers[0].src_access, write.access)
 
 
 def test_color_scope_covers_load_op() raises:

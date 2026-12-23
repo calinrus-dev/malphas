@@ -10,6 +10,7 @@ from ecs.world import (
 )
 
 comptime SCENE_STATE_RESOURCE_HASH: UInt64 = 0x5343454E45535431  # "SCENEST1"
+comptime CAM_DIST_MAX: Float32 = 250.0  # the far plane in renderer.planner lies beyond it
 
 
 @fieldwise_init

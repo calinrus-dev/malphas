@@ -1,7 +1,7 @@
 """Shared freestanding simulation & project lifecycle for Workbench Play and standalone Player."""
 
 from std.benchmark import keep
-from std.math import atan2
+from std.math import atan2, ceil
 from std.memory import OpaquePointer
 from std.sys import size_of
 from std.utils import StaticTuple
@@ -26,14 +26,16 @@ from math.vec import Vec3f
 from math.xform import Quat
 from physics import (
     BODY_FLAG_ALIVE, BODY_FLAG_DIRTY_OUT, BODY_FLAG_DYNAMIC,
-    BodyDesc, PhysicsWorld, physics_contact_began, physics_set_orientation, physics_spawn_body, physics_step,
+    BODY_DYNAMIC, BodyDesc, PhysicsWorld, body_handle_make, physics_contact_began, physics_despawn_body,
+    physics_set_angular_velocity, physics_set_orientation, physics_set_position, physics_spawn_body, physics_step,
     physics_world_destroy, physics_world_init,
 )
+from physics.solver import MAX_STEP
 from physics.world import body_quat, load_vec3
 from scene.scene_components import rhi_register_scene_components
 from scene.scene_refs import ecs_ensure_authored_mesh_cid, ecs_ensure_role_bindings_cid
 from scene.scene_runtime import scene_world_init
-from scene.scene_state import scene_state_get, scene_state_set
+from scene.scene_state import CAM_DIST_MAX, scene_state_get, scene_state_set
 from vfs.vfs import (
     MSCENE_MAX_SCHEMAS, MsceneCamera, MsceneView, VFS_ERR_ALLOC, VFS_ERR_CORRUPT,
     VFS_ERR_NULL, VFS_ERR_OVERFLOW, VFS_OK, mscene_load_io, mscene_required_size,
@@ -41,6 +43,7 @@ from vfs.vfs import (
 
 comptime SystemsTick = def(UInt64, UInt64, UInt32, UInt64) thin abi("C") -> Int32
 comptime SIM_MAX_SNAP_BYTES: UInt64 = 4 * 1024 * 1024
+comptime MAX_FRAME_STEPS: Int = 5
 
 
 @fieldwise_init
@@ -257,6 +260,66 @@ def _sim_parent(world: EcsWorld, eid: UInt64) -> UInt64:
     return out
 
 
+def _sim_body_desc(world: EcsWorld, idx: Int) -> Optional[BodyDesc]:
+    """The body of an entity slot: dynamic with a velocity, static when it only renders, or none."""
+    var rec = world.entities()[unsafe_offset=idx]
+    if not rec.is_alive() or rec.slab_ptr == 0:
+        return None
+    var s = rec.slab_ptr
+    var r = Int(rec.row_in_slab)
+    var hdr = slab_header(s)[]
+    if (hdr.comp_mask & (COMP_RENDER | COMP_VELOCITY)) == 0 or (hdr.comp_mask & (COMP_DISABLED | COMP_PREFAB)) != 0:
+        return None
+    if not slab_has_col(hdr, COL_LOCAL_X):
+        return None
+    var eid = make_entity_id(UInt32(idx), world.generation_of(idx))
+    var pose = ecs_get_telemetry(world, eid)
+    var pos = Vec3f(pose.world_x, pose.world_y, pose.world_z)
+    var half = Vec3f(
+        max(abs(slab_col_f32(s, COL_SCALE_X)[unsafe_offset=r]) * 0.5, Float32(0.15)) if slab_has_col(hdr, COL_SCALE_X) else Float32(0.5),
+        max(abs(slab_col_f32(s, COL_SCALE_Y)[unsafe_offset=r]) * 0.5, Float32(0.15)) if slab_has_col(hdr, COL_SCALE_Y) else Float32(0.5),
+        max(abs(slab_col_f32(s, COL_SCALE_Z)[unsafe_offset=r]) * 0.5, Float32(0.15)) if slab_has_col(hdr, COL_SCALE_Z) else Float32(0.5),
+    )
+    if (hdr.comp_mask & COMP_VELOCITY) != 0:
+        var d = BodyDesc.dynamic_box(pos, half, 1.0, 0.35, 0.55, eid)
+        if slab_has_col(hdr, COL_VEL_X):
+            d.vel = Vec3f(
+                slab_col_f32(s, COL_VEL_X)[unsafe_offset=r],
+                slab_col_f32(s, COL_VEL_Y)[unsafe_offset=r],
+                slab_col_f32(s, COL_VEL_Z)[unsafe_offset=r],
+            )
+        return d
+    if pos.y <= -0.2:
+        return None
+    # A part of something that moves would push it from the inside.
+    var parent = _sim_parent(world, eid)
+    while parent != INVALID_ENTITY:
+        if ecs_get_telemetry(world, parent).has_velocity != 0:
+            return None
+        parent = _sim_parent(world, parent)
+    return BodyDesc.static_box(pos, half, 0.2, 0.7, eid)
+
+
+@always_inline
+def _same(a: Vec3f, b: Vec3f) -> Bool:
+    return a.x == b.x and a.y == b.y and a.z == b.z
+
+
+def _sim_yaw(world: EcsWorld, idx: Int) -> Quat:
+    var rec = world.entities()[unsafe_offset=idx]
+    if not slab_has_col(slab_header(rec.slab_ptr)[], COL_YAW):
+        return Quat.identity()
+    var yaw = slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=Int(rec.row_in_slab)]
+    return Quat.from_axis_angle(Vec3f(0.0, 1.0, 0.0), yaw)
+
+
+def _sim_spawn_body(mut physics: PhysicsWorld, world: EcsWorld, idx: Int):
+    var desc = _sim_body_desc(world, idx)
+    if desc:
+        var body = physics_spawn_body(physics, desc.value())
+        physics_set_orientation(physics, body, _sim_yaw(world, idx))
+
+
 def sim_build_physics(
     mut physics: PhysicsWorld, world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn
 ) -> Bool:
@@ -265,44 +328,61 @@ def sim_build_physics(
     if physics_world_init(physics, alloc_fn, max(Int(world.alive_entity_count) + 64, 256)) != 0:
         return False
     _ = physics_spawn_body(physics, BodyDesc.static_plane(Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 1.0, 0.0), 0.25, 0.7))
-    var ents = world.entities()
     for idx in range(1, Int(world.next_entity_index)):
-        var rec = ents[unsafe_offset=idx]
-        if not rec.is_alive() or rec.slab_ptr == 0:
-            continue
-        var eid = make_entity_id(UInt32(idx), world.generation_of(idx))
-        var s = rec.slab_ptr
-        var r = Int(rec.row_in_slab)
-        var hdr = slab_header(s)[]
-        if (hdr.comp_mask & (COMP_RENDER | COMP_VELOCITY)) == 0 or (hdr.comp_mask & (COMP_DISABLED | COMP_PREFAB)) != 0:
-            continue
-        if not slab_has_col(hdr, COL_LOCAL_X):
-            continue
-        var pose = ecs_get_telemetry(world, eid)
-        var px = pose.world_x
-        var py = pose.world_y
-        var pz = pose.world_z
-        var sx = max(abs(slab_col_f32(s, COL_SCALE_X)[unsafe_offset=r]) * 0.5, Float32(0.15)) if slab_has_col(hdr, COL_SCALE_X) else Float32(0.5)
-        var sy = max(abs(slab_col_f32(s, COL_SCALE_Y)[unsafe_offset=r]) * 0.5, Float32(0.15)) if slab_has_col(hdr, COL_SCALE_Y) else Float32(0.5)
-        var sz = max(abs(slab_col_f32(s, COL_SCALE_Z)[unsafe_offset=r]) * 0.5, Float32(0.15)) if slab_has_col(hdr, COL_SCALE_Z) else Float32(0.5)
-        var body: UInt64
-        if (hdr.comp_mask & COMP_VELOCITY) != 0:
-            var d = BodyDesc.dynamic_box(Vec3f(px, py, pz), Vec3f(sx, sy, sz), 1.0, 0.35, 0.55, eid)
-            if slab_has_col(hdr, COL_VEL_X):
-                d.vel = Vec3f(
-                    slab_col_f32(s, COL_VEL_X)[unsafe_offset=r],
-                    slab_col_f32(s, COL_VEL_Y)[unsafe_offset=r],
-                    slab_col_f32(s, COL_VEL_Z)[unsafe_offset=r],
-                )
-            body = physics_spawn_body(physics, d)
-        elif py > -0.2:
-            body = physics_spawn_body(physics, BodyDesc.static_box(Vec3f(px, py, pz), Vec3f(sx, sy, sz), 0.2, 0.7, eid))
-        else:
-            continue
-        if slab_has_col(hdr, COL_YAW):
-            var yaw = slab_col_f32(s, COL_YAW)[unsafe_offset=r]
-            physics_set_orientation(physics, body, Quat.from_axis_angle(Vec3f(0.0, 1.0, 0.0), yaw))
+        _sim_spawn_body(physics, world, idx)
     return True
+
+
+def _sim_sync_bodies(ecs: EcsWorld, mut physics: PhysicsWorld, scratch_ptr: UInt64, scratch_cap: UInt64):
+    """Applies what the project did to its entities since the last step: removed, new, resized and moved ones.
+
+    A child with a velocity keeps the pose of its body, which its parent also moves. The scratch buffer
+    holds one bit per entity slot, and a slot beyond it gets no new body.
+    """
+    var slots = min(Int(ecs.next_entity_index), Int(scratch_cap) * 8)
+    var has_body = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(scratch_ptr))
+    for i in range((slots + 7) // 8):
+        has_body[unsafe_offset=i] = 0
+    var flags = physics.u32_col(physics.off_flags)
+    var gen = physics.u32_col(physics.off_gen)
+    var entities = physics.u64_col(physics.off_entity)
+    for b in range(physics.high_water):
+        var eid = entities[unsafe_offset=b]
+        if (flags[unsafe_offset=b] & BODY_FLAG_ALIVE) == 0 or eid == 0:
+            continue
+        var body = body_handle_make(UInt32(b), gen[unsafe_offset=b])
+        var idx = Int(entity_index(eid))
+        var want = _sim_body_desc(ecs, idx)
+        var dynamic = (flags[unsafe_offset=b] & BODY_FLAG_DYNAMIC) != 0
+        var same = Bool(want) and want.value().user_entity_id == eid and (want.value().motion_type == BODY_DYNAMIC) == dynamic
+        if not same or not _same(want.value().half_extents, load_vec3(physics, physics.off_hx, physics.off_hy, physics.off_hz, b)):
+            var vel = load_vec3(physics, physics.off_vx, physics.off_vy, physics.off_vz, b)
+            var spin = load_vec3(physics, physics.off_wx, physics.off_wy, physics.off_wz, b)
+            _ = physics_despawn_body(physics, body)
+            if same and dynamic:  # A resize keeps the motion of the body.
+                var desc = want.value()
+                desc.vel = vel
+                var resized = physics_spawn_body(physics, desc)
+                physics_set_orientation(physics, resized, _sim_yaw(ecs, idx))
+                physics_set_angular_velocity(physics, resized, spin)
+                if idx < slots:
+                    has_body[unsafe_offset=idx >> 3] |= UInt8(1) << UInt8(idx & 7)
+            continue
+        if idx < slots:
+            has_body[unsafe_offset=idx >> 3] |= UInt8(1) << UInt8(idx & 7)
+        if dynamic and _sim_parent(ecs, eid) != INVALID_ENTITY:
+            continue
+        if not _same(want.value().pos, load_vec3(physics, physics.off_px, physics.off_py, physics.off_pz, b)):
+            physics_set_position(physics, body, want.value().pos)
+        if not dynamic:
+            var turn = _sim_yaw(ecs, idx)
+            var q = turn.normalized()  # What the core stores; normalizing `q` again can change its bits.
+            var now = body_quat(physics, b)
+            if q.y != now.y or q.w != now.w:
+                physics_set_orientation(physics, body, turn)
+    for idx in range(1, slots):
+        if (has_body[unsafe_offset=idx >> 3] >> UInt8(idx & 7)) & 1 == 0:
+            _sim_spawn_body(physics, ecs, idx)
 
 
 def _sim_impact_material(
@@ -387,11 +467,17 @@ def sim_step_physics_with_audio(
     builtin_pool: Bool = True,
 ) -> UInt32:
     """Steps physics, plays an impact per new contact, and writes the poses of the awake bodies to the
-    ECS. A body that falls asleep is written once more. The scratch buffer is no longer read."""
+    ECS. A body that falls asleep is written once more. See `_sim_sync_bodies` for the scratch buffer."""
     guard physics.storage_ptr != 0 else:
         return 0
-    physics_step(physics, dt_sec)
-    var triggered = _sim_strike_new_contacts(ecs, physics, audio, materials_published, builtin_pool)
+    _sim_sync_bodies(ecs, physics, scratch_ptr, scratch_cap)
+    # `physics_step` cuts longer steps, so a slow frame takes several. Time beyond the last one is dropped.
+    var elapsed = min(dt_sec, Float32(MAX_FRAME_STEPS) * MAX_STEP)
+    var steps = max(Int(ceil(elapsed / MAX_STEP - Float32(1e-3))), 1)
+    var triggered = UInt32(0)
+    for _ in range(steps):
+        physics_step(physics, elapsed / Float32(steps))
+        triggered += _sim_strike_new_contacts(ecs, physics, audio, materials_published, builtin_pool)
 
     var flags = physics.u32_col(physics.off_flags)
     var entities = physics.u64_col(physics.off_entity)
@@ -525,7 +611,7 @@ def sim_load_mscene(
         st.root_entity_id = make_entity_id(UInt32(1), incoming.generation_of(1))
     st.cam_yaw = out_cam.yaw
     st.cam_pitch = out_cam.pitch
-    st.cam_dist = min(max(out_cam.dist, Float32(0.5)), Float32(250.0))
+    st.cam_dist = min(max(out_cam.dist, Float32(0.5)), CAM_DIST_MAX)
     st.cam_target_x = out_cam.target_x
     st.cam_target_y = out_cam.target_y
     st.cam_target_z = out_cam.target_z
@@ -569,7 +655,7 @@ def sim_restart_authored(
         st.root_entity_id = make_entity_id(UInt32(1), fresh.generation_of(1))
     st.cam_yaw = cam.yaw
     st.cam_pitch = cam.pitch
-    st.cam_dist = min(max(cam.dist, Float32(0.5)), Float32(250.0))
+    st.cam_dist = min(max(cam.dist, Float32(0.5)), CAM_DIST_MAX)
     st.cam_target_x = cam.target_x
     st.cam_target_y = cam.target_y
     st.cam_target_z = cam.target_z

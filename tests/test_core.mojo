@@ -764,6 +764,8 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     assert_almost_equal(p_ctr.sx, Float32(600.0), atol=1e-2)
     assert_almost_equal(p_ctr.sy, Float32(265.0), atol=1e-2)
     assert_true(p_rx.sx > p_ctr.sx and p_uy.sy < p_ctr.sy)
+    var far_cam = build_orbit_camera_gpu(16.0 / 9.0, 0.3, 0.2, 250.0)
+    assert_true(project_world_to_screen(far_cam, 0.0, 0.72, 0.0, 200.0, 40.0, 800.0, 450.0).visible)
 
     assert_true(is_picked_gpu_swarm(UInt64(VIS_ENTITY_GPU_SWARM_BIT | 7)))
     assert_equal(resolve_picked_entity(state.ecs, UInt64(VIS_ENTITY_GPU_SWARM_BIT | 7)), INVALID_ENTITY)

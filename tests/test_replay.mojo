@@ -5,6 +5,7 @@ from std.memory import bitcast
 from std.testing import assert_equal, assert_true, TestSuite
 from input import (
     INPUT_CTX_GAMEPLAY,
+    INPUT_MOD_SHIFT,
     INPUT_EVENT_KEY,
     INPUT_EVENT_KEY_UP,
     INPUT_EVENT_POINTER_MOV,
@@ -197,6 +198,33 @@ def test_replay_record_binary_roundtrip_and_desync_detection() raises:
             caught_desync = True
             break
     assert_true(caught_desync)
+
+
+def test_replay_keeps_a_modifier_change_without_events() raises:
+    var live = InputActionMap()
+    live.set_context_enabled(INPUT_CTX_GAMEPLAY, True)
+    _ = live.bind_key_action(ACT_JUMP, UInt32(ord("W")), INPUT_CTX_GAMEPLAY, req_mods=INPUT_MOD_SHIFT)
+    var replayed = live.copy()
+    var stream = ReplayStream()
+    stream.start_recording(1)
+    var down = List[Bool]()
+    for tick in range(4):  # Shift+W, then W alone from tick 2
+        var mods = INPUT_MOD_SHIFT if tick < 2 else UInt32(0)
+        live.begin_frame(Float32(0.016), mods)
+        if tick == 0:
+            var ev = RawInputEvent(INPUT_EVENT_KEY, UInt32(ord("W")), 0.0, 0.0)
+            live.push_event(ev.kind, ev.code, ev.x, ev.y)
+            assert_true(stream.record_event(0, mods, ev) == ReplayStatus.ok)
+        assert_true(stream.record_modifiers(UInt32(tick), mods) == ReplayStatus.ok)
+        live.evaluate(Float32(0.016))
+        down.append(live.action_down(ACT_JUMP))
+    stream.finish_recording()
+    assert_equal(stream.event_count, UInt32(2))
+    assert_true(down[1] and not down[2])
+    assert_true(stream.start_replay() == ReplayStatus.ok)
+    for tick in range(4):
+        _ = stream.step_tick(replayed, UInt32(tick), Float32(0.016))
+        assert_equal(replayed.action_down(ACT_JUMP), down[tick])
 
 
 def main() raises:

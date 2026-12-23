@@ -94,11 +94,11 @@ struct CameraDataGPU(TrivialRegisterPassable):
     var cam_sector_x: Int32
     var cam_sector_y: Int32
     var cam_sector_z: Int32
-    var pad0: UInt32
+    var sun_azimuth_deg: Float32
     var cam_local_x: Float32
     var cam_local_y: Float32
     var cam_local_z: Float32
-    var pad1: Float32
+    var sun_elevation_deg: Float32
 
     @staticmethod
     @always_inline
@@ -259,7 +259,7 @@ def build_orbit_camera_gpu(
     # tan(45 deg / 2) = 0.41421356
     comptime TAN_HALF_FOV: Float32 = 0.41421356237
     comptime ZN: Float32 = 0.1
-    comptime ZF: Float32 = 64.0
+    comptime ZF: Float32 = 1000.0
     var p0 = Float32(1.0) / (max(aspect, Float32(0.1)) * TAN_HALF_FOV)
     var p5 = Float32(-1.0) / TAN_HALF_FOV
     var p10 = ZF / (ZN - ZF)
@@ -359,9 +359,11 @@ def _pack_slab_dirty_tiles(
     out_ring: Pointer[DirtyXformPacket, MutUntrackedOrigin],
     ring_capacity: UInt32,
     max_gpu_slots: UInt32,
+    hidden: Bool,
     mut emitted: UInt32,
     mut flushed_tiles: UInt32,
 ) -> Bool:
+    """Write one packet per dirty row. A hidden row gets zero size, which empties its instance."""
     var hdr = slab_header(s_addr)
     var mask = hdr[].dirty_pos.changed_sim_mask | hdr[].dirty_ch2_render
     if mask == 0:
@@ -399,6 +401,10 @@ def _pack_slab_dirty_tiles(
         var v_sy = sy.unsafe_load[width=TILE_WIDTH](o)
         var v_sz = sz.unsafe_load[width=TILE_WIDTH](o)
         var v_yw = yw.unsafe_load[width=TILE_WIDTH](o)
+        if hidden:
+            v_sx = 0.0
+            v_sy = 0.0
+            v_sz = 0.0
 
         var sc = sincos_tile(v_yw)
         var v_s = sc[0]
@@ -461,7 +467,8 @@ def _pack_dirty_xform_packets_impl(
 
     for a in range(arch_count):
         var arch = archetypes[unsafe_offset=a]
-        var renderable = (arch.comp_mask & req_mask) == req_mask and (arch.comp_mask & COMP_DISABLED) == 0
+        var renderable = (arch.comp_mask & req_mask) == req_mask
+        var hidden = (arch.comp_mask & COMP_DISABLED) != 0
         var use_arr = arch.slab_ptrs_ptr != 0
         var n_s = Int(arch.slab_count)
         var cur = arch.head_slab_ptr
@@ -481,7 +488,7 @@ def _pack_dirty_xform_packets_impl(
             continue
         while (s_i < n_s) if use_arr else (cur != 0):
             var s_addr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))[unsafe_offset=s_i] if use_arr else cur
-            if _pack_slab_dirty_tiles(s_addr, out_ring, ring_capacity, max_gpu_slots, emitted, flushed_tiles):
+            if _pack_slab_dirty_tiles(s_addr, out_ring, ring_capacity, max_gpu_slots, hidden, emitted, flushed_tiles):
                 out_flushed_tiles = flushed_tiles
                 return emitted
             if use_arr:
