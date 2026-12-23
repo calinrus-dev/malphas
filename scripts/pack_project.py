@@ -152,6 +152,15 @@ def _compile_project_systems(
         shutil.copy2(built, out_lib)
 
 
+def _asset_files(project_dir: Path, assets_src: Path) -> list[Path]:
+    """Files of the assets folder. A link that leaves the project is refused: it would ship a file nobody sees there."""
+    files = sorted(p for p in assets_src.rglob("*") if p.is_file())
+    for fpath in files:
+        if not fpath.resolve().is_relative_to(project_dir):
+            raise RuntimeError(f"{fpath.relative_to(project_dir)} links to {fpath.resolve()}, outside the project")
+    return files
+
+
 def _stage_project_assets_loose(project_dir: Path, fields: dict[str, str], proj_dst: Path) -> list[str]:
     """Stages loose project manifest, scenes, and assets for fast debug iteration."""
     staged: list[str] = []
@@ -168,7 +177,7 @@ def _stage_project_assets_loose(project_dir: Path, fields: dict[str, str], proj_
     assets_dst = proj_dst / assets_name
     assets_dst.mkdir(parents=True, exist_ok=True)
     if assets_src.is_dir():
-        for fpath in sorted(p for p in assets_src.rglob("*") if p.is_file()):
+        for fpath in _asset_files(project_dir, assets_src):
             rel = fpath.relative_to(project_dir).as_posix()
             _check_no_editor_path(rel)
             dst = proj_dst / rel
@@ -193,7 +202,7 @@ def _pack_project_mpak(
 
     assets_src = project_dir / fields["assets"]
     if assets_src.is_dir():
-        for fpath in sorted(p for p in assets_src.rglob("*") if p.is_file()):
+        for fpath in _asset_files(project_dir, assets_src):
             rel = fpath.relative_to(project_dir).as_posix()
             _check_no_editor_path(rel)
             if rel == _scene_pack(fields):
