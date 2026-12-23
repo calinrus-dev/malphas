@@ -1,7 +1,7 @@
-"""Zero-heap Animation State Machine with smooth crossfade transitions & exit-time triggers."""
+"""Zero-heap Animation State Machine with inertialized transitions & exit-time triggers."""
 
 from std.math import floor
-from .blend import anim_pose_blend
+from .inertia import ANIM_VELOCITY_STEP_S, PoseInertializer, anim_velocity_sample
 from .skeleton import AnimClipAsset, anim_clip_sample_pose
 from .types import PoseBuffer
 
@@ -43,12 +43,17 @@ struct AnimTransition(Copyable, Movable, TrivialRegisterPassable):
         return Self(-1, -1, ANIM_TRIGGER_NONE, 0.2, -1.0)
 
     @always_inline
-    def crosses_exit(self, start: Float32, end: Float32, duration: Float32, looping: Bool) -> Bool:
-        """Check the first exit in (start, end] before wrapping the sample clock."""
+    def crosses_exit(
+        self, start: Float32, end: Float32, duration: Float32, looping: Bool, loops: Int = 0
+    ) -> Bool:
+        """Check the first exit in (start, end] before wrapping the sample clock. `loops` counts the cycles
+        already wrapped out of `start`, for exits above 1.0."""
         if self.exit_time_norm <= 0.0 or duration <= Float32(1e-4) or end <= start:
             return False
         var target = self.exit_time_norm * duration
-        if looping and self.exit_time_norm <= 1.0:
+        if looping and self.exit_time_norm > 1.0:
+            target = (self.exit_time_norm - Float32(loops)) * duration
+        elif looping:
             target += floor(start / duration) * duration
             if target <= start:
                 target += duration
@@ -56,7 +61,15 @@ struct AnimTransition(Copyable, Movable, TrivialRegisterPassable):
 
 
 struct AnimStateMachine(Copyable, Movable):
-    """Fixed-capacity freestanding animation FSM with automatic crossfade blending."""
+    """
+    Fixed-capacity freestanding animation FSM with inertialized transitions.
+
+    `current_time_s` is the phase inside the clip and `loops` the cycles completed since the state was entered.
+    Only the current state plays. `prev_state` and `prev_time_s` hold the pose that was on screen when the last
+    transition started, which `sample_pose` keeps showing until the offset to the target has been measured.
+    `holding` marks a one-shot pose that stands still at an end of its clip, `prev_holding` the same for that
+    source: the clock alone cannot tell it from the step that has just arrived there.
+    """
     var states: Array[AnimState, MAX_ANIM_STATES]
     var transitions: Array[AnimTransition, MAX_ANIM_TRANSITIONS]
     var state_count: Int
@@ -64,11 +77,16 @@ struct AnimStateMachine(Copyable, Movable):
 
     var current_state: Int
     var current_time_s: Float32
+    var loops: Int
     var prev_state: Int
     var prev_time_s: Float32
     var blend_elapsed_s: Float32
     var blend_duration_s: Float32
     var pending_trigger: UInt32
+    var inertia: PoseInertializer
+    var inertia_pending: Bool
+    var holding: Bool
+    var prev_holding: Bool
 
     def __init__(out self):
         self.states = Array[AnimState, MAX_ANIM_STATES](fill=AnimState.empty())
@@ -77,11 +95,16 @@ struct AnimStateMachine(Copyable, Movable):
         self.transition_count = 0
         self.current_state = 0
         self.current_time_s = 0.0
+        self.loops = 0
         self.prev_state = -1
         self.prev_time_s = 0.0
         self.blend_elapsed_s = 0.0
         self.blend_duration_s = 0.0
         self.pending_trigger = ANIM_TRIGGER_NONE
+        self.inertia = PoseInertializer()
+        self.inertia_pending = False
+        self.holding = False
+        self.prev_holding = False
 
     def add_state(mut self, clip_idx: Int, speed: Float32 = 1.0, looping: Bool = True) -> Int:
         if self.state_count >= MAX_ANIM_STATES:
@@ -89,6 +112,8 @@ struct AnimStateMachine(Copyable, Movable):
         var idx = self.state_count
         self.states.unsafe_ptr()[unsafe_offset=idx] = AnimState(Int32(clip_idx), speed, looping)
         self.state_count += 1
+        if idx == self.current_state:
+            self.holding = speed < 0.0
         return idx
 
     def add_transition(
@@ -115,15 +140,37 @@ struct AnimStateMachine(Copyable, Movable):
         if state_idx < 0 or state_idx >= self.state_count or state_idx == self.current_state:
             return
         if fade_duration_s > Float32(1e-4):
-            self.prev_state = self.current_state
-            self.prev_time_s = self.current_time_s
+            # A second request before the offset is measured keeps the pose that is still on screen.
+            if not self.inertia_pending:
+                self.prev_state = self.current_state
+                self.prev_time_s = self.current_time_s
+                self.prev_holding = self.holding
+            self.inertia_pending = True
             self.blend_elapsed_s = 0.0
             self.blend_duration_s = fade_duration_s
         else:
-            self.prev_state = -1
-            self.blend_duration_s = 0.0
+            self._end_blend()
+            self.inertia.reset()
         self.current_state = state_idx
         self.current_time_s = 0.0
+        self.loops = 0
+        # A state that plays backwards is entered at its end.
+        self.holding = self.states.unsafe_ptr()[unsafe_offset=state_idx].speed < 0.0
+
+    def track_hold(mut self, start: Float32, speed: Float32, duration: Float32, looping: Bool, dt_seconds: Float32):
+        """A one-shot holds once a whole step starts at the end it plays toward."""
+        if looping:
+            self.holding = False
+        elif dt_seconds > 0.0:
+            self.holding = (speed > 0.0 and start >= duration * Float32(0.99999)) or (
+                speed < 0.0 and start <= duration * Float32(1e-5)
+            )
+
+    def _end_blend(mut self):
+        self.prev_state = -1
+        self.blend_elapsed_s = 0.0
+        self.blend_duration_s = 0.0
+        self.inertia_pending = False
 
     def is_blending(self) -> Bool:
         return self.prev_state >= 0 and self.blend_duration_s > Float32(1e-4)
@@ -133,6 +180,101 @@ struct AnimStateMachine(Copyable, Movable):
             return Float32(1.0)
         return min(max(self.blend_elapsed_s / self.blend_duration_s, Float32(0.0)), Float32(1.0))
 
+    def step(
+        mut self,
+        dt_seconds: Float32,
+        speed_scale: Float32,
+        duration: Float32,
+        looping: Bool,
+        exit_fires_triggered: Bool,
+    ) -> Bool:
+        """
+        Advance the clock of the current state, whose clip is `duration` seconds long, and take at most one
+        transition. A transition with a trigger also auto-fires at its exit time when `exit_fires_triggered`.
+        Returns whether a transition matched. After it, a caller that samples poses measures the pending offset.
+        """
+        var st = self.states.unsafe_ptr()[unsafe_offset=self.current_state]
+        var start = self.current_time_s
+        var end = start + dt_seconds * st.speed * speed_scale
+        var loops = self.loops
+        self.track_hold(start, st.speed * speed_scale, duration, looping, dt_seconds)
+
+        self.inertia.advance(dt_seconds)
+        if self.is_blending():
+            self.blend_elapsed_s += dt_seconds
+            if self.blend_elapsed_s >= self.blend_duration_s:
+                self._end_blend()
+
+        if duration > Float32(1e-4):
+            if looping:
+                var cycles = Int(floor(end / duration))
+                var phase = end - Float32(cycles) * duration
+                if phase < 0.0:
+                    phase += duration
+                    cycles -= 1
+                if phase >= duration:
+                    phase = 0.0
+                    cycles += 1
+                self.current_time_s = phase
+                self.loops += cycles
+            else:
+                # A one-shot clock only has to reach the last exit that can leave the state.
+                var last: Float32 = 1.0
+                for i in range(self.transition_count):
+                    var tr = self.transitions.unsafe_ptr()[unsafe_offset=i]
+                    if Int(tr.from_state) == self.current_state or Int(tr.from_state) == -1:
+                        last = max(last, tr.exit_time_norm)
+                self.current_time_s = min(max(end, Float32(0.0)), last * duration)
+
+        var fired = False
+        for i in range(self.transition_count):
+            var tr = self.transitions.unsafe_ptr()[unsafe_offset=i]
+            if Int(tr.from_state) != self.current_state and Int(tr.from_state) != -1:
+                continue
+            var fire_trig = tr.trigger_id != ANIM_TRIGGER_NONE and tr.trigger_id == self.pending_trigger
+            var fire_exit = (
+                (exit_fires_triggered or tr.trigger_id == ANIM_TRIGGER_NONE)
+                and tr.crosses_exit(start, end, duration, looping, loops)
+            )
+            if fire_trig or fire_exit:
+                self.force_state(Int(tr.to_state), tr.fade_duration_s)
+                fired = True
+                break
+        self.pending_trigger = ANIM_TRIGGER_NONE
+        return fired
+
+    def _measure_pending(mut self, clips: Pointer[AnimClipAsset, ImmAnyOrigin], clip_count: Int):
+        if not self.inertia_pending:
+            return
+        self.inertia_pending = False
+        var src = self.states.unsafe_ptr()[unsafe_offset=self.prev_state]
+        var dst = self.states.unsafe_ptr()[unsafe_offset=self.current_state]
+        var sidx = Int(src.clip_idx)
+        var didx = Int(dst.clip_idx)
+        if sidx < 0 or sidx >= clip_count or didx < 0 or didx >= clip_count:
+            return
+        var time_s = self.prev_time_s
+        var speed = src.speed
+        var duration = clips[unsafe_offset=sidx].duration
+        if not src.looping:
+            # Sample the pose on screen: the clock may run past the clip for a later exit.
+            time_s = min(max(time_s, Float32(0.0)), duration)
+            if self.prev_holding:
+                speed = 0.0
+        var back = anim_velocity_sample(time_s, speed, duration, src.looping, -ANIM_VELOCITY_STEP_S)
+        var ahead = anim_velocity_sample(
+            self.current_time_s, dst.speed, clips[unsafe_offset=didx].duration, dst.looping, ANIM_VELOCITY_STEP_S
+        )
+        var source = PoseBuffer(0)
+        var source_other = PoseBuffer(0)
+        var target = PoseBuffer(0)
+        var target_other = PoseBuffer(0)
+        src._sample_pose(clips[unsafe_offset=sidx], time_s, source)
+        src._sample_pose(clips[unsafe_offset=sidx], back[0], source_other)
+        dst._sample_pose(clips[unsafe_offset=didx], self.current_time_s, target)
+        dst._sample_pose(clips[unsafe_offset=didx], ahead[0], target_other)
+        self.inertia.begin(source, source_other, back[1], target, target_other, ahead[1], self.blend_duration_s)
+
     def update(
         mut self,
         dt_seconds: Float32,
@@ -141,40 +283,16 @@ struct AnimStateMachine(Copyable, Movable):
     ):
         if self.state_count <= 0 or self.current_state < 0 or self.current_state >= self.state_count:
             return
-        var dt = max(dt_seconds, Float32(0.0))
+        self._measure_pending(clips, clip_count)
         var st = self.states.unsafe_ptr()[unsafe_offset=self.current_state]
-        var start = self.current_time_s
-        self.current_time_s += dt * st.speed
-
-        if self.is_blending():
-            var pst = self.states.unsafe_ptr()[unsafe_offset=self.prev_state]
-            self.prev_time_s += dt * pst.speed
-            self.blend_elapsed_s += dt
-            if self.blend_elapsed_s >= self.blend_duration_s:
-                self.prev_state = -1
-                self.blend_elapsed_s = 0.0
-                self.blend_duration_s = 0.0
-
         var curr_dur: Float32 = 1.0
         var looping = False
         var cidx = Int(st.clip_idx)
         if cidx >= 0 and cidx < clip_count:
             curr_dur = clips[unsafe_offset=cidx].duration
             looping = st.looping
-
-        for i in range(self.transition_count):
-            var tr = self.transitions.unsafe_ptr()[unsafe_offset=i]
-            if Int(tr.from_state) != self.current_state and Int(tr.from_state) != -1:
-                continue
-            var fire_trig = (tr.trigger_id != ANIM_TRIGGER_NONE and tr.trigger_id == self.pending_trigger)
-            var fire_exit = tr.trigger_id == ANIM_TRIGGER_NONE and tr.crosses_exit(
-                start, self.current_time_s, curr_dur, looping
-            )
-            if fire_trig or fire_exit:
-                self.pending_trigger = ANIM_TRIGGER_NONE
-                self.force_state(Int(tr.to_state), tr.fade_duration_s)
-                break
-        self.pending_trigger = ANIM_TRIGGER_NONE
+        _ = self.step(max(dt_seconds, Float32(0.0)), 1.0, curr_dur, looping, False)
+        self._measure_pending(clips, clip_count)
 
     def sample_pose(
         self,
@@ -184,16 +302,11 @@ struct AnimStateMachine(Copyable, Movable):
     ):
         if self.state_count <= 0 or self.current_state < 0 or self.current_state >= self.state_count:
             return
-        var st = self.states.unsafe_ptr()[unsafe_offset=self.current_state]
+        var idx = self.prev_state if self.inertia_pending else self.current_state
+        var st = self.states.unsafe_ptr()[unsafe_offset=idx]
         var cidx = Int(st.clip_idx)
         if cidx < 0 or cidx >= clip_count:
             return
-        st._sample_pose(clips[unsafe_offset=cidx], self.current_time_s, out_pose)
-        if self.is_blending():
-            var pst = self.states.unsafe_ptr()[unsafe_offset=self.prev_state]
-            var pidx = Int(pst.clip_idx)
-            if pidx >= 0 and pidx < clip_count:
-                var prev_pose = PoseBuffer(out_pose.bone_count)
-                pst._sample_pose(clips[unsafe_offset=pidx], self.prev_time_s, prev_pose)
-                var curr_copy = out_pose.copy()
-                anim_pose_blend(prev_pose, curr_copy, self.blend_alpha(), out_pose)
+        var time_s = self.prev_time_s if self.inertia_pending else self.current_time_s
+        st._sample_pose(clips[unsafe_offset=cidx], time_s, out_pose)
+        self.inertia.apply(out_pose)

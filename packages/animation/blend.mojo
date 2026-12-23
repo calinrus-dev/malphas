@@ -1,4 +1,4 @@
-"""Pose blending: crossfade, masked partial-body layers, additive poses, and root motion."""
+"""Pose blending: two-pose mix, masked partial-body layers, additive poses, and root motion."""
 
 from std.math import floor
 from math.vec import Vec3f
@@ -19,7 +19,7 @@ def anim_pose_blend(
     alpha: Float32,
     mut out_pose: PoseBuffer,
 ):
-    """Full-body crossfade blend between poses `a` and `b` using shortest-path NLERP."""
+    """Full-body blend between poses `a` and `b` using shortest-path NLERP."""
     var n = min(min(a.bone_count, b.bone_count), MAX_ANIM_BONES)
     var t = min(max(alpha, Float32(0.0)), Float32(1.0))
     out_pose.bone_count = n

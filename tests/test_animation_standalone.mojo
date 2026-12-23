@@ -47,6 +47,13 @@ def _angle_between(a: Quat, b: Quat) -> Float32:
     return Float32(2.0) * Vec3f(d.x, d.y, d.z).length()
 
 
+def _rotvec(a: Quat, b: Quat) -> Vec3f:
+    """Small rotation taking `b` to `a`, as a vector."""
+    var d = a.mul(b.conjugate())
+    var s: Float32 = -2.0 if d.w < 0.0 else 2.0
+    return Vec3f(d.x, d.y, d.z) * s
+
+
 def _random(mut state: UInt64) -> Float32:
     state = state * 6364136223846793005 + 1442695040888963407
     return Float32(Int(state >> 40)) / Float32(1 << 24)
@@ -184,11 +191,13 @@ def test_state_looping_on_shared_clip() raises:
             fsm.sample_pose(clips, 1, pose)
             assert_equal(pose.get_bone(0).pos.z, Float32(1.0 if state_loops else 4.0))
 
-            fsm.current_time_s = 0.0
+            # Only the target plays. The offset left at 0.5 s is 2 m with equal velocities, and half of it
+            # remains at half the fade.
+            fsm.current_time_s = 0.5
             fsm.force_state(1, 2.5)
             fsm.update(1.25, clips, 1)
             fsm.sample_pose(clips, 1, pose)
-            assert_equal(pose.get_bone(0).pos.z, Float32(2.5))
+            assert_almost_equal(pose.get_bone(0).pos.z, Float32(5.0 if state_loops else 2.0), atol=1e-4)
 
             _ = fsm.add_transition(1, 0, exit_time_norm=0.5)
             fsm.update(0.25, clips, 1)
@@ -227,6 +236,138 @@ def test_two_bone_and_look_at_ik() raises:
     assert_true(anim_solve_look_at_ik(skel, lpose, 0, Vec3f(5.0, 0.0, 0.0), Vec3f(0.0, 0.0, 1.0), HALF_PI, 1.0))
     var new_fwd = lpose.get_bone(0).rot.rotate_vec3(Vec3f(0.0, 0.0, 1.0))
     assert_almost_equal(new_fwd.x, Float32(1.0), atol=1e-3)
+
+
+def test_interrupted_transitions_stay_continuous() raises:
+    """Seeded random interruptions: the shown pose keeps its value and velocity, then equals the target."""
+    var rng = UInt64(7)
+    var span = Int(anim_clip_required_bytes(3, 2)) + 64
+    var buffers = List[UInt8](length=4 * span, fill=0)
+    var clips = List[AnimClipAsset]()
+    var fsm = AnimStateMachine()
+    for c in range(4):
+        var clip = AnimClipAsset.empty()
+        assert_true(anim_clip_init_in_buffer(
+            clip, Int(buffers.unsafe_ptr()) + c * span, UInt64(span), 3, 2, 64.0, False
+        ))
+        for b in range(3):
+            var axis = Vec3f(_random(rng) - 0.5, _random(rng) - 0.5, _random(rng) - 0.5)
+            var q0 = Quat.from_axis_angle(axis, _random(rng) * 2.0)
+            var turn = Vec3f(_random(rng) - 0.5, _random(rng) - 0.5, _random(rng) - 0.5)
+            var q1 = Quat.from_axis_angle(turn, 2.0).mul(q0)
+            for k in range(2):
+                var q = q0 if k == 0 else q1
+                assert_true(anim_clip_set_keyframe(
+                    clip, k, b, _random(rng), Float32(k * 64) * (_random(rng) - 0.5), _random(rng),
+                    q.x, q.y, q.z, q.w, 1.0 + _random(rng), 1.0, 1.0,
+                ))
+        clips.append(clip)
+        _ = fsm.add_state(c, 1.0 + Float32(c) * 0.25, False)
+    var cp = Pointer[AnimClipAsset, ImmAnyOrigin](unsafe_from_address=Int(clips.unsafe_ptr()))
+    var e = Float32(1.0 / 1024.0)
+    var shown = [PoseBuffer(3), PoseBuffer(3), PoseBuffer(3), PoseBuffer(3), PoseBuffer(3)]
+
+    fsm.update(0.5, cp, 4)
+    for interruption in range(40):
+        # Land anywhere in the running fade, then take samples 2e and e before the request.
+        fsm.update(e + _random(rng) * 0.3, cp, 4)
+        fsm.sample_pose(cp, 4, shown[0])
+        fsm.update(e, cp, 4)
+        fsm.sample_pose(cp, 4, shown[1])
+        fsm.update(e, cp, 4)
+        fsm.sample_pose(cp, 4, shown[2])
+        # Every third request is replaced before any update.
+        for _ in range(2 if interruption % 3 == 0 else 1):
+            var next = (fsm.current_state + 1 + Int(_random(rng) * 3.0)) % 4
+            fsm.force_state(next, 0.25 + _random(rng) * 0.25)
+        fsm.sample_pose(cp, 4, shown[3])
+        for b in range(3):
+            assert_true(shown[3].get_bone(b).pos.distance(shown[2].get_bone(b).pos) < 1e-6)
+        fsm.update(e, cp, 4)
+        fsm.sample_pose(cp, 4, shown[3])
+        fsm.update(e, cp, 4)
+        fsm.sample_pose(cp, 4, shown[4])
+        for b in range(3):
+            var a2 = shown[0].get_bone(b); var a1 = shown[1].get_bone(b); var at = shown[2].get_bone(b)
+            var c1 = shown[3].get_bone(b); var c2 = shown[4].get_bone(b)
+            # Second-order one-sided differences on both sides of the request.
+            var before = (at.pos * 3.0 - a1.pos * 4.0 + a2.pos) * (0.5 / e)
+            var after = (c1.pos * 4.0 - at.pos * 3.0 - c2.pos) * (0.5 / e)
+            assert_true(before.distance(after) < 0.05)
+            var spin_before = (_rotvec(at.rot, a1.rot) * 4.0 - _rotvec(at.rot, a2.rot)) * (0.5 / e)
+            var spin_after = (_rotvec(c1.rot, at.rot) * 4.0 - _rotvec(c2.rot, at.rot)) * (0.5 / e)
+            assert_true(spin_before.distance(spin_after) < 0.05)
+            var grow_before = (at.scale * 3.0 - a1.scale * 4.0 + a2.scale) * (0.5 / e)
+            var grow_after = (c1.scale * 4.0 - at.scale * 3.0 - c2.scale) * (0.5 / e)
+            assert_true(grow_before.distance(grow_after) < 0.05)
+
+    fsm.update(0.5, cp, 4)
+    assert_true(not fsm.is_blending())
+    var expected = PoseBuffer(3)
+    anim_clip_sample_pose(clips[fsm.current_state], fsm.current_time_s, expected)
+    fsm.sample_pose(cp, 4, shown[0])
+    for b in range(3):
+        assert_equal(shown[0].get_bone(b).pos.y, expected.get_bone(b).pos.y)
+        assert_equal(shown[0].get_bone(b).rot.w, expected.get_bone(b).rot.w)
+    _ = buffers^
+    _ = clips^
+
+
+def test_transition_velocity_from_a_one_shot_end() raises:
+    """A one-shot that holds an end leaves it at rest. The step that has just arrived keeps its velocity."""
+    var span = Int(anim_clip_required_bytes(1, 2)) + 64
+    var buf = List[UInt8](length=2 * span, fill=0)
+    var ramp = AnimClipAsset.empty()
+    var rest = AnimClipAsset.empty()
+    assert_true(anim_clip_init_in_buffer(ramp, Int(buf.unsafe_ptr()), UInt64(span), 1, 2, 1.0, False))
+    assert_true(anim_clip_init_in_buffer(rest, Int(buf.unsafe_ptr()) + span, UInt64(span), 1, 2, 1.0, False))
+    assert_true(anim_clip_set_keyframe(ramp, 1, 0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0))
+    var clips = [ramp, rest]
+    var cp = Pointer[AnimClipAsset, ImmAnyOrigin](unsafe_from_address=Int(clips.unsafe_ptr()))
+    var pose = PoseBuffer(1)
+    # Ramp speed, steps taken before leaving it, pose it then shows, velocity expected there.
+    var speeds = [Float32(1.0), 1.0, -1.0, -1.0]
+    var steps = [3, 2, 1, 0]
+    var shows = [Float32(10.0), 10.0, 0.0, 0.0]
+    var rates = [Float32(0.0), 10.0, 0.0, 0.0]
+    for i in range(4):
+        var fsm = AnimStateMachine()
+        _ = fsm.add_state(0, speeds[i], False)
+        _ = fsm.add_state(1, 1.0, False)
+        for _ in range(steps[i]):
+            fsm.update(0.5, cp, 2)
+        fsm.force_state(1, 0.25)
+        var e = Float32(1.0 / 8192.0)
+        fsm.update(e, cp, 2)
+        fsm.sample_pose(cp, 2, pose)
+        assert_almost_equal((pose.get_bone(0).pos.x - shows[i]) / e, rates[i], atol=0.05)
+        if rates[i] == 0.0:
+            # The offset starts at rest, so it only shrinks: no step outside [0, 10].
+            for _ in range(32):
+                fsm.update(1.0 / 128.0, cp, 2)
+                fsm.sample_pose(cp, 2, pose)
+                assert_true(pose.get_bone(0).pos.x >= -1e-5 and pose.get_bone(0).pos.x <= shows[i] + 1e-5)
+    _ = buf.unsafe_ptr()
+    _ = clips^
+
+
+def test_looping_clock_keeps_time_after_nine_hours() raises:
+    var buf = List[UInt8](length=Int(anim_clip_required_bytes(1, 2)) + 64, fill=0)
+    var clip = AnimClipAsset.empty()
+    assert_true(anim_clip_init_in_buffer(clip, Int(buf.unsafe_ptr()), UInt64(len(buf)), 1, 2, 3.0, True))
+    assert_true(anim_clip_set_keyframe(clip, 1, 0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 1.0))
+    var clips = Pointer[AnimClipAsset, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=clip)))
+    var fsm = AnimStateMachine()
+    _ = fsm.add_state(0)
+    fsm.update(32766.0, clips, 1)
+    for _ in range(600):
+        fsm.update(1.0 / 60.0, clips, 1)
+    var pose = PoseBuffer(1)
+    fsm.sample_pose(clips, 1, pose)
+    # (32766 + 10) mod 3 = 1.
+    assert_almost_equal(pose.get_bone(0).pos.z, Float32(1.0), atol=1e-3)
+    assert_true(fsm.current_time_s < 3.0)
+    _ = buf.unsafe_ptr()
 
 
 def test_root_motion_composes_over_splits() raises:
