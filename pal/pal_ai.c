@@ -196,17 +196,17 @@ static int ai_capture_dir(char* out, size_t cap) {
     return lstat(out, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == getuid() && (st.st_mode & 0077) == 0;
 }
 
-/* Agent writes never touch secrets, CI workflows or agent settings. Checked on the resolved path. */
-static int ai_write_is_protected(const char* workspace_root, const char* req_json) {
+/* Agents never read or write .env files, nor write CI workflows or agent settings. Checked on the resolved path. */
+static int ai_path_is_protected(const char* workspace_root, const char* req_json, int writing) {
     char rel[256], abs_p[1024], root[PATH_MAX];
     if (!pal_ai_json_find_str(req_json, "path", rel, (uint32_t)sizeof(rel)) ||
         !pal_ai_resolve_workspace_path(workspace_root, rel, abs_p, (uint32_t)sizeof(abs_p)) ||
-        !realpath(workspace_root, root)) return 0; /* the write tool rejects these itself */
+        !realpath(workspace_root, root)) return 0; /* the tool rejects these itself */
     for (const char* seg = abs_p + strlen(root); *seg; ) {
         seg += strspn(seg, "/");
         const size_t n = strcspn(seg, "/");
         static const char* const names[] = { ".github", ".claude", ".mcp.json" };
-        for (size_t i = 0u; i < sizeof(names) / sizeof(names[0]); ++i) {
+        for (size_t i = 0u; writing && i < sizeof(names) / sizeof(names[0]); ++i) {
             if (n == strlen(names[i]) && strncasecmp(seg, names[i], n) == 0) return 1;
         }
         if (n >= 4u && strncasecmp(seg, ".env", 4u) == 0) return 1;
@@ -272,7 +272,8 @@ static int32_t dispatch_editor_tool(
     if (strcmp(tname, "capture_viewport") == 0) {
         return dispatch_capture_viewport(rt, req_json, out_res_json, out_cap);
     }
-    if (strcmp(tname, "write_file") == 0 && ai_write_is_protected(rt->workspace_root, req_json)) {
+    const int writing = strcmp(tname, "write_file") == 0;
+    if ((writing || strcmp(tname, "read_file") == 0) && ai_path_is_protected(rt->workspace_root, req_json, writing)) {
         snprintf(out_res_json, out_cap, "{\"ok\":false,\"error\":\"protected_path\"}");
         return -1;
     }

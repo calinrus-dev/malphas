@@ -344,6 +344,23 @@ class MalphasPalIpcTests(unittest.TestCase):
         finally:
             self.lib.pal_ai_destroy(rt)
 
+    def test_agent_reads_skip_env_files(self) -> None:
+        (self.ws / "src").mkdir()
+        (self.ws / ".github").mkdir()
+        for path in (".env", "src/.ENV.local", ".github/ci.yml", "env.txt"):
+            (self.ws / path).write_text("KEY=1", encoding="utf-8")
+        (self.ws / "notes.txt").symlink_to(self.ws / ".env")
+        rt = self._start()
+        try:
+            for path in (".env", "./src/.ENV.local"):
+                reply = self._ask({"tool": "read_file", "path": path})
+                self.assertEqual(reply, {"ok": False, "error": "protected_path"}, path)
+            self.assertFalse(self._ask({"tool": "read_file", "path": "notes.txt"})["ok"])  # No link is followed
+            for path in (".github/ci.yml", "env.txt"):
+                self.assertEqual(self._ask({"tool": "read_file", "path": path})["content"], "KEY=1", path)
+        finally:
+            self.lib.pal_ai_destroy(rt)
+
     def test_slow_client_cannot_hold_the_server_or_its_exit(self) -> None:
         rt = self._start()
         slow = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

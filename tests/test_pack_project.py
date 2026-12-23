@@ -308,6 +308,21 @@ class TestPackProject(unittest.TestCase):
         self.assertNotEqual(res4.returncode, 0)
         self.assertIn("shaders", res4.stderr.lower())
 
+    def test_assets_that_link_outside_the_project_are_refused(self) -> None:
+        private = self.tmp / "private.txt"
+        private.write_text("not for the game", encoding="utf-8")
+        assets = self.project_dir / "assets"
+        (assets / "again.json").symlink_to(assets / "level_config.json")
+        for profile in ("debug", "release"):
+            pack = (str(self.project_dir), "--profile", profile, "--build-dir", str(self.build_dir), "--skip-systems-build")
+            inside = self._run_cli(*pack, "--out", str(self.tmp / f"out-inside-{profile}"))
+            self.assertEqual(inside.returncode, 0, msg=inside.stderr)
+            (assets / "notes.txt").symlink_to(private)
+            outside = self._run_cli(*pack, "--out", str(self.tmp / f"out-outside-{profile}"))
+            self.assertNotEqual(outside.returncode, 0)
+            self.assertIn("assets/notes.txt links to", outside.stderr)
+            (assets / "notes.txt").unlink()
+
     def test_zero_editor_leakage_gate(self) -> None:
         # 1. Editor filename inside project assets must be rejected.
         leak_proj = self.tmp / "leak_asset_proj"
