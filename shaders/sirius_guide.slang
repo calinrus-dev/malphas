@@ -265,7 +265,7 @@ bool trace_scene_ray(
                 SiriusVertexAttr32* attrs = (SiriusVertexAttr32*)mesh.vertex_attr_bda;
                 float3 ln = attrs[i0].normal * b.x + attrs[i1].normal * b.y + attrs[i2].normal * b.z;
                 out_uv_lod = float3(attrs[i0].uv * b.x + attrs[i1].uv * b.y + attrs[i2].uv * b.z, 0.0f);
-                out_hit_n = sirius_xform_normal(xf, ln);
+                out_hit_n = sirius_xform_normal(xf, sirius_front_normal(ln, (float3*)mesh.vertex_pos_bda, i0, i1, i2));
             } else if (mesh.vertex_pos_bda != 0ULL) {
                 float3* verts = (float3*)mesh.vertex_pos_bda;
                 float3 fn = cross(verts[i1] - verts[i0], verts[i2] - verts[i0]);

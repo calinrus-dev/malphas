@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import math
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -50,6 +52,37 @@ def _run_cli(*cli_args: str) -> subprocess.CompletedProcess[str]:
         text=True,
         check=False,
     )
+
+
+def _lit_floor(emitter_normal: float, mirrored: bool) -> str:
+    """glTF of a floor under a panel that shines down. A mirrored node draws the same panel: its mesh is mirrored too."""
+    side = -1.0 if mirrored else 1.0
+    quads = [
+        [(-3, 0, -3), (-3, 0, 3), (3, 0, 3), (3, 0, -3)],
+        [(-side, 1, -1), (side, 1, -1), (side, 1, 1), (-side, 1, 1)],
+    ]
+    corners = [[0, 1, 2, 0, 2, 3], [0, 2, 1, 0, 3, 2] if mirrored else [0, 1, 2, 0, 2, 3]]
+    data = b"".join(struct.pack("<3f", *p) for quad in quads for p in quad)
+    data += struct.pack("<3f", 0, 1, 0) * 4 + struct.pack("<3f", 0, emitter_normal, 0) * 4
+    data += struct.pack("<12H", *corners[0], *corners[1])
+    views = [(48 * i, 48) for i in range(4)] + [(192, 12), (204, 12)]
+    meshes = [
+        {"primitives": [{"attributes": {"POSITION": m, "NORMAL": 2 + m}, "indices": 4 + m, "material": m}]} for m in (0, 1)
+    ]
+    return json.dumps({
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0, 1]}],
+        "nodes": [{"mesh": 0}, {"mesh": 1, "scale": [side, 1, 1]}], "meshes": meshes,
+        "materials": [
+            {"pbrMetallicRoughness": {"baseColorFactor": [0.7, 0.7, 0.7, 1], "metallicFactor": 0}},
+            {"pbrMetallicRoughness": {"baseColorFactor": [0, 0, 0, 1], "metallicFactor": 0}, "emissiveFactor": [1, 1, 1]},
+        ],
+        "accessors": [
+            {"bufferView": i, "componentType": 5126, "count": 4, "type": "VEC3", "min": lo, "max": hi}
+            for i, (lo, hi) in enumerate([([-3, 0, -3], [3, 0, 3]), ([-1, 1, -1], [1, 1, 1])] + [([-1] * 3, [1] * 3)] * 2)
+        ] + [{"bufferView": i, "componentType": 5123, "count": 6, "type": "SCALAR"} for i in (4, 5)],
+        "bufferViews": [{"buffer": 0, "byteOffset": at, "byteLength": size} for at, size in views],
+        "buffers": [{"byteLength": len(data), "uri": "data:application/octet-stream;base64," + base64.b64encode(data).decode()}],
+    })
 
 
 def _find_lavapipe_icd() -> Path | None:
@@ -355,6 +388,30 @@ class LiveHeadlessVulkanTests(unittest.TestCase):
             demo = self._render(Path(tmp) / "demo.ppm", {}, "--pak", "@builtin")
             game = self._render(Path(tmp) / "game.ppm", {}, "--pak", "@builtin", "--project", str(project))
             self.assertLess(compare_images(demo, game).psnr, 30.0, "the Player drew its own scene")
+
+    def test_live_emitter_lights_the_side_of_its_winding(self) -> None:
+        """Vertex normals that point to the back, or a mirrored instance, do not turn a light around."""
+        if _live_render_assets() is None:
+            self.skipTest("live headless Vulkan artifacts not present in build/")
+        panels = {"plain": (-1.0, False), "normals": (1.0, False), "mirrored": (-1.0, True)}
+        with tempfile.TemporaryDirectory() as tmp:
+            night = Path(tmp) / "night.hdr"
+            night.write_bytes(b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4 +X 8\n" + bytes(4 * 8 * 4))
+            for name, panel in panels.items():
+                (Path(tmp) / f"{name}.gltf").write_text(_lit_floor(*panel), encoding="utf-8")
+                subprocess.run([
+                    sys.executable, str(SCRIPTS_DIR / "malphas_baker.py"), "--instanced",
+                    "--in", f"{tmp}/{name}.gltf", "--out", f"{tmp}/{name}.mpak",
+                ], check=True, capture_output=True)
+            for env in [{}] if "MALPHAS_DISABLE_RT" in os.environ else [{}, {"MALPHAS_DISABLE_RT": "1"}]:
+                plain, *others = (
+                    self._render(
+                        Path(tmp) / f"{name}.ppm", env, "--pak", f"{tmp}/{name}.mpak", "--no-sun", "--no-local-lights",
+                        "--hdri", str(night), "--fixed-ev100", "0", "--cam-lookat", "0,2.2,4.5,0,0,0,50",
+                    ) for name in panels
+                )
+                for name, image in zip(list(panels)[1:], others):
+                    self.assertGreater(compare_images(plain, image).psnr, 40.0, f"{name} {env}")
 
     def test_live_headless_vulkan_lavapipe(self) -> None:
         if _live_render_assets() is None:
