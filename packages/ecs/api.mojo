@@ -22,8 +22,8 @@ from ecs.planar_meta import PlanarSchema, assert_pod_component, schema_hash_of
 from ecs.planar_typed import ecs_get_inherited, ecs_set_typed
 from ecs.query import query_dispatch_arch_slabs
 from ecs.query_cursor import (
-    _Q_CACHE_ARCHS, _Q_MATCH_WORDS, _QueryCursor, _changed_tiles, _has_sparse_filter, _mark_mut_from_slots,
-    _prefetch_next_slab, _resolve_arch_slots, _resolve_slab_from_slots,
+    _Q_CACHE_ARCHS, _Q_MATCH_WORDS, _QueryCursor, _changed_tiles, _has_change_column, _has_sparse_filter,
+    _mark_mut_from_slots, _prefetch_next_slab, _resolve_arch_slots, _resolve_slab_from_slots,
 )
 from ecs.query_iter import MutRowIter, MutSlabIter, MutTileIter, ReadRowIter, ReadSlabIter, ReadTileIter
 from ecs.registry import CompMask256, EcsSchedule, EventRecord, SystemRunFn, schedule_build
@@ -37,7 +37,7 @@ from ecs.world_hierarchy import ecs_propagate_planar_3f, ecs_remove_parent, ecs_
 from ecs.world_despawn import ecs_despawn, ecs_despawn_recursive
 from ecs.world_mutate import ecs_insert_planar_fast, ecs_transition_comp_id
 from ecs.world_prefab import ecs_instantiate_prefab
-from ecs.world_runtime import ecs_cmd_flush, ecs_ensure_cmd_buffers, ecs_schedule_run
+from ecs.world_runtime import ecs_cmd_flush, ecs_ensure_cmd_buffers, ecs_restart_epochs, ecs_schedule_run
 from ecs.world_snapshot import ecs_world_snapshot_load, ecs_world_snapshot_save
 from ecs.world_spawn import (
     ecs_resolve_archetype_256, ecs_spawn_batch_dynamic_256, ecs_spawn_batch_planar_1,
@@ -118,6 +118,8 @@ struct Query[*Ts: AccessMarker](Copyable, Movable):
     """Cached 256-bit ECS query with comptime aliasing proof, auto-dirty epochs, and 3 safe tiers.
 
     `Sparse[T]` components live outside the archetype, so their markers need the row tier (`iter`/`read_iter`).
+    A query with `Changed[T]` closes the epoch that it reads, so every tier of it needs a mutable `World`. It does not
+    see what it writes itself through `Mut[T]`. Its first read in a world sees every row.
     """
 
     var _comp_ids: Array[Int16, len(Self.Ts)]
@@ -125,6 +127,8 @@ struct Query[*Ts: AccessMarker](Copyable, Movable):
     var _match_count: Int
     var _arch_slots: Array[SIMD[DType.int8, _Q_CACHE_ARCHS], max(len(Self.Ts), 1)]
     var _last_epoch: UInt32
+    var _epoch_world: UInt64    # world and clock that `_last_epoch` belongs to
+    var _epoch_clock: UInt32
     var _synced_gen: UInt32
     var _synced_world: UInt64
 
@@ -134,7 +138,7 @@ struct Query[*Ts: AccessMarker](Copyable, Movable):
         self._comp_ids = Array[Int16, len(Self.Ts)](fill=-1)
         self._matches = 0; self._match_count = 0
         self._arch_slots = Array[SIMD[DType.int8, _Q_CACHE_ARCHS], max(len(Self.Ts), 1)](fill=-1)
-        self._last_epoch = 0; self._synced_gen = 0; self._synced_world = 0
+        self._last_epoch = 0; self._epoch_world = 0; self._epoch_clock = 0; self._synced_gen = 0; self._synced_world = 0
 
     def _sync(mut self, world: World):
         """Resolves component ids, matching archetypes and their slots for this world."""
@@ -177,16 +181,35 @@ struct Query[*Ts: AccessMarker](Copyable, Movable):
         self._match_count = m
 
     @always_inline
-    def _begin(mut self, world: World) -> _QueryCursor[*Self.Ts]:
+    def _begin[o: Origin, //](mut self, ref [o] world: World) -> _QueryCursor[*Self.Ts]:
         if self._synced_gen != world._raw.archetype_generation or self._synced_world != world._raw.archetypes_ptr:
             self._sync(world)
-        var since = self._last_epoch; var cur = world._raw.change_epoch; self._last_epoch = cur
+        var since = self._last_epoch; var cur = world._raw.change_epoch
+        comptime if _query_has_changed[*Self.Ts]():
+            comptime assert o.mut, "Changed[T] advances the epoch of the world that it reads; pass a mutable World"
+            ref live = Pointer(to=world).unsafe_mut_cast[True]()[]
+            if cur >= _EPOCH_LIMIT:
+                ecs_restart_epochs(live._raw); live._clock += 1
+                cur = live._raw.change_epoch
+            # Each read closes its epoch, so a tick that is not older than the clock comes from a world freed at this address.
+            var first_read = self._epoch_world != live._raw.archetypes_ptr or self._epoch_clock != live._clock or since >= cur
+            comptime for i in range(len(Self.Ts)):
+                comptime if Self.Ts[i].ACCESS_KIND == ACCESS_CHANGED:
+                    var cid = Int(self._comp_ids[i])
+                    if cid >= 0 and not live._watched.has(cid):
+                        first_read = True
+                        live._watched = live._watched.with_bit(cid)
+            if first_read:
+                since = 0; self._epoch_world = live._raw.archetypes_ptr; self._epoch_clock = live._clock
+            # A later write in this epoch would carry the stamp that this read has already consumed.
+            live._raw.change_epoch = cur + 1
+        self._last_epoch = cur
         return _QueryCursor[*Self.Ts](
             UInt64(Int(Pointer(to=world._raw))), self._matches, self._match_count, self._arch_slots, self._comp_ids, world._alloc, since, cur,
         )
 
     @always_inline
-    def _begin_slabs(mut self, world: World) -> _QueryCursor[*Self.Ts]:
+    def _begin_slabs[o: Origin, //](mut self, ref [o] world: World) -> _QueryCursor[*Self.Ts]:
         comptime assert not _has_sparse_filter[*Self.Ts](), "Sparse[T] markers filter rows; use iter or read_iter"
         return self._begin(world)
 
@@ -195,27 +218,27 @@ struct Query[*Ts: AccessMarker](Copyable, Movable):
         return MutRowIter[o, *Self.Ts](self._begin(world))
 
     @always_inline
-    def read_iter[o: ImmOrigin, //](mut self, ref [o] world: World) -> ReadRowIter[o, *Self.Ts]:
+    def read_iter[o: Origin, //](mut self, ref [o] world: World) -> ReadRowIter[ImmOrigin(o), *Self.Ts]:
         comptime assert not _query_has_mut[*Self.Ts](), "Query has Mut[T]; use iter(mut world)"
-        return ReadRowIter[o, *Self.Ts](self._begin(world))
+        return ReadRowIter[ImmOrigin(o), *Self.Ts](self._begin(world))
 
     @always_inline
     def slabs[o: MutOrigin, //](mut self, ref [o] world: World) -> MutSlabIter[o, *Self.Ts]:
         return MutSlabIter[o, *Self.Ts](self._begin_slabs(world))
 
     @always_inline
-    def read_slabs[o: ImmOrigin, //](mut self, ref [o] world: World) -> ReadSlabIter[o, *Self.Ts]:
+    def read_slabs[o: Origin, //](mut self, ref [o] world: World) -> ReadSlabIter[ImmOrigin(o), *Self.Ts]:
         comptime assert not _query_has_mut[*Self.Ts](), "Query has Mut[T]; use slabs(mut world)"
-        return ReadSlabIter[o, *Self.Ts](self._begin_slabs(world))
+        return ReadSlabIter[ImmOrigin(o), *Self.Ts](self._begin_slabs(world))
 
     @always_inline
     def tiles[o: MutOrigin, //](mut self, ref [o] world: World) -> MutTileIter[o, *Self.Ts]:
         return MutTileIter[o, *Self.Ts](self._begin_slabs(world))
 
     @always_inline
-    def read_tiles[o: ImmOrigin, //](mut self, ref [o] world: World) -> ReadTileIter[o, *Self.Ts]:
+    def read_tiles[o: Origin, //](mut self, ref [o] world: World) -> ReadTileIter[ImmOrigin(o), *Self.Ts]:
         comptime assert not _query_has_mut[*Self.Ts](), "Query has Mut[T]; use tiles(mut world)"
-        return ReadTileIter[o, *Self.Ts](self._begin_slabs(world))
+        return ReadTileIter[ImmOrigin(o), *Self.Ts](self._begin_slabs(world))
 
     def each_slab[func: def[o: MutOrigin](MutSlab[o, *Self.Ts]) thin -> None](mut self, mut world: World):
         var cur = self._begin_slabs(world)
@@ -344,15 +367,21 @@ struct Spawner[*Ts: Copyable & Deinitable](Copyable, Movable):
 # =========================================================================
 # Owned Non-Copyable `World`
 # =========================================================================
+comptime _EPOCH_LIMIT: UInt32 = 0xF0000000   # leaves room for `advance_epoch` between two `Changed` reads
+
+
 struct World(Movable):
     """Non-copyable owned Mojo 1.3 ECS World storing PAL allocator & job callbacks."""
 
     var _raw: EcsWorld; var _alloc: AllocPagesFn; var _free: FreePagesFn
     var _dispatch: Optional[DispatchJobsFn]; var _alive: Bool
+    var _watched: CompMask256   # components that a `Changed` query has read here
+    var _clock: UInt32          # restarts of the epoch counter
 
     def __init__(out self, var raw: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn, dispatch_jobs: Optional[DispatchJobsFn] = None):
         self._raw = raw^; self._alloc = alloc_fn; self._free = free_fn
         self._dispatch = dispatch_jobs; self._alive = True
+        self._watched = CompMask256.zero(); self._clock = 0
 
     @staticmethod
     def create(alloc_fn: AllocPagesFn, free_fn: FreePagesFn, max_entities: Int = DEFAULT_MAX_ENTITIES, dispatch_jobs: Optional[DispatchJobsFn] = None) raises EcsError -> Self:
@@ -554,6 +583,9 @@ struct World(Movable):
     def query[*Ts: AccessMarker](mut self) -> Query[*Ts]:
         comptime for i in range(len(Ts)):
             comptime assert Ts[i].ACCESS_KIND != ACCESS_CHANGED or not is_sparse_type[Ts[i].Target](), "Changed[Sparse[T]] is not tracked"
+            comptime assert Ts[i].ACCESS_KIND != ACCESS_CHANGED or _has_change_column[Ts[i]](), (
+                "Changed[Tag] is not tracked: a zero-size component has no column to stamp; observe TriggerKind.on_add or add a field"
+            )
         self._register_components[*Ts]()
         return Query[*Ts]()
 
@@ -623,9 +655,11 @@ struct World(Movable):
         return ecs_reparent(self._raw, self._alloc, self._free, child.raw(), parent.raw(), require_core_comps=False)
 
     def propagate_hierarchy[LocalT: TrivialRegisterPassable, WorldT: TrivialRegisterPassable](mut self) -> UInt32:
+        """Writes `WorldT` down the hierarchy. The rows it moves are stamped once a `Changed[WorldT]` query has read this
+        world: the first read sees every row without stamps. Code that reads stamps through `raw()` does not count."""
         var lcid = ecs_find_component_by_hash(self._raw, PlanarSchema[LocalT].SCHEMA_HASH)
         var wcid = ecs_find_component_by_hash(self._raw, PlanarSchema[WorldT].SCHEMA_HASH)
-        return 0 if (lcid < 0 or wcid < 0) else ecs_propagate_planar_3f(self._raw, lcid, wcid)
+        return 0 if (lcid < 0 or wcid < 0) else ecs_propagate_planar_3f(self._raw, lcid, wcid, mark_moved=self._watched.has(wcid))
 
     def add_relation[R: AnyType](mut self, src: Entity, dst: Entity, policy: OnDeletePolicy = OnDeletePolicy.remove, payload: UInt32 = 0) -> Bool:
         comptime if _is_child_of[R]():

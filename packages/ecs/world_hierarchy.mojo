@@ -513,7 +513,7 @@ def ecs_propagate_waves(mut world: EcsWorld, force_all: Bool = False) -> UInt32:
                     _heal_depth_bucket(world, dh)
             _ = _compile_wave_plan(world, 0, 2)
         if _wave_plan_matches(world, 0, 2):
-            return updated + _execute_wave_plan(world)
+            return updated + _execute_wave_plan[False](world)
 
     var c0_s: UInt64 = 0
     var c0_lx = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
@@ -626,6 +626,7 @@ def ecs_propagate_planar_3f(
     local_cid: Int,
     world_cid: Int,
     force_all: Bool = True,
+    mark_moved: Bool = True,
 ) -> UInt32:
     """Propagates 32-level ChildOf hierarchy over arbitrary 3xF32 STORAGE_TABLE_PLANAR_SOA [LocalT, WorldT] via AVX2 WavePlan."""
     _ = force_all
@@ -638,5 +639,5 @@ def ecs_propagate_planar_3f(
                 _heal_depth_bucket(world, dh)
         _ = _compile_wave_plan(world, local_cid, world_cid)
     if _wave_plan_matches(world, local_cid, world_cid):
-        return _execute_wave_plan(world)
+        return _execute_wave_plan[True](world) if mark_moved else _execute_wave_plan[False](world)
     return 0
