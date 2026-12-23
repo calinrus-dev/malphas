@@ -9,14 +9,17 @@ from abi.host import (
     KEY_ESC, MOD_CTRL, VK_CAP_REBAR, FrameState,
     HostIoTable, InputEvent, VkCaps,
 )
-from ecs.archetype import INVALID_ENTITY
-from ecs.slab import COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD, COMP_DATA
+from ecs.archetype import INVALID_ENTITY, make_entity_id
+from ecs.slab import COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD, COMP_DATA, COMP_HIERARCHY
 from ecs.world import ecs_get_telemetry, ecs_set_local_pos
 from scene.gpu_slots import scene_gpu_slot_count, scene_gpu_slot_owner
-from scene.scene_components import PRIM_EMPTY_GROUP, PRIM_PLANE, PRIM_CUBE, PRIM_CAMERA, PRIM_SPOT_LIGHT, rhi_lookup_scene_comp_ids
+from scene.scene_components import PRIM_EMPTY_GROUP, PRIM_PLANE, PRIM_CUBE, PRIM_SPHERE, PRIM_CAMERA, PRIM_SPOT_LIGHT, rhi_lookup_scene_comp_ids, rhi_register_scene_components
+from scene.scene_refs import ecs_get_authored_mesh
 from scene.scene_runtime import scene_step_simulation, scene_world_init
-from scene.scene_state import scene_root, scene_sim_time, scene_state_get, scene_state_set
-from workbench.play_session import scene_load_default
+from scene.scene_state import scene_root, scene_set_root, scene_sim_time, scene_state_get, scene_state_set
+from sim_runtime import sim_load_mscene
+from vfs.vfs import MsceneCamera
+from workbench.play_session import scene_load_default, scene_load_mscene_path, scene_save_mscene_path
 from workbench.hierarchy_move import tree_parent, can_reparent
 from workbench.inspector import inspector_read_field_f32
 from test_core import (
@@ -44,7 +47,7 @@ from workbench.project_updates import (
 )
 from workbench.play_session import document_path, scene_path
 from workbench.undo import undo_apply_undo, undo_apply_redo, undo_push, undo_can_redo, stage_snapshot
-from ecs.world import EcsWorld, ecs_world_destroy, ecs_spawn_archetype, ecs_world_snapshot_save
+from ecs.world import EcsWorld, ecs_world_destroy, ecs_spawn_archetype, ecs_world_snapshot_save, ecs_register_component, ecs_get_typed, ecs_set_typed
 from workbench.state import CheckpointBank, UNDO_MAX_SNAP_BYTES
 from workbench.undo import checkpoint_save_pre_agent, checkpoint_restore_slot, checkpoint_bank_destroy
 from workbench.state import EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, EDITOR_MODE_PAUSED, EditorWorldState
@@ -338,6 +341,66 @@ def check_new_scene() raises:
     assert_equal(s.ecs.alive_entity_count, UInt32(1))
     editor_world_destroy(s, _test_free_pages)
     _ = io.audio_table_ptr
+
+
+def check_reopened_scene() raises:
+    """A scene that two sessions edited loads in the Player, whatever ids its components were saved with."""
+    comptime EXTRA: UInt64 = 0x7E57  # A component that this version does not have
+    var io = HostIoTable(read_mem, save_mem, 0, 0)
+    var name = String("A\0")
+    var path = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(name.as_bytes().unsafe_ptr()))
+    for shifted in [False, True]:
+        for session in range(2):
+            var s = EditorWorldState()
+            assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
+            var f = _make_empty_frame()
+            f.io_table_ptr = UInt64(Int(Pointer(to=io)))
+            s.meshes.published = True
+            for i in range(6):
+                s.meshes.slots[i] = Int32(i)
+            if session == 1:
+                assert_equal(scene_load_mscene_path(s, f, _test_alloc_pages, _test_free_pages, path), Int32(0))
+            elif not shifted:
+                assert_true(command(s, f, CMD_NEW_SCENE))
+            else:
+                ecs_world_destroy(s.ecs, _test_free_pages)
+                assert_equal(scene_world_init(s.ecs, _test_alloc_pages, 1, 4096, _test_free_pages), Int32(0))
+                var extra = ecs_register_component(s.ecs, _test_alloc_pages, EXTRA, 4, 4, free_fn=_test_free_pages)
+                var ids = rhi_register_scene_components(s.ecs, _test_alloc_pages, _test_free_pages)
+                assert_equal(ids.light_cid, extra + 1)
+                var root = ecs_spawn_archetype(
+                    s.ecs, _test_alloc_pages, _test_free_pages, COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY, 0, INVALID_ENTITY, 0, 0, 0
+                )
+                scene_set_root(s.ecs, root)
+                assert_true(ecs_set_typed(s.ecs, _test_alloc_pages, _test_free_pages, root, extra, UInt32(77)))
+            var spawn = EditorCommand.make(CMD_SPAWN_PRIMITIVE)
+            spawn.arg0 = PRIM_SPHERE if session == 1 else PRIM_CUBE
+            assert_true(editor_dispatch_command(s, f, spawn, _test_alloc_pages, _test_free_pages).ok)
+            assert_equal(scene_save_mscene_path(s, f, _test_alloc_pages, _test_free_pages, path), Int32(0))
+            editor_world_destroy(s, _test_free_pages)
+
+        var w = EcsWorld.empty()
+        var cam = MsceneCamera(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 45.0)
+        var flags: UInt32 = 0
+        var snap: UInt64 = 0
+        var cap: UInt64 = 0
+        var size: UInt64 = 0
+        assert_equal(
+            sim_load_mscene(w, UInt64(Int(Pointer(to=io))), path, _test_alloc_pages, _test_free_pages, cam, flags, snap, cap, size), Int32(0)
+        )
+        var kinds: List[UInt32] = [0, PRIM_CUBE, PRIM_SPHERE]
+        assert_equal(w.alive_entity_count, UInt32(3))
+        for i in range(3):
+            assert_equal(ecs_get_authored_mesh(w, make_entity_id(UInt32(i + 1), w.generation_of(i + 1))), kinds[i])
+        if shifted:
+            var kept: UInt32 = 0
+            var cid = rhi_lookup_scene_comp_ids(w).light_cid + 8  # The first id after the scene components
+            assert_true(ecs_get_typed(w, scene_root(w), cid, kept))
+            assert_equal(kept, UInt32(77))
+        _test_free_pages(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(snap)), cap)
+        ecs_world_destroy(w, _test_free_pages)
+    _ = io.audio_table_ptr
+    _ = name
 
 
 def check_primitive_parent(empty: Bool) raises:
@@ -718,6 +781,7 @@ def main() raises:
     var track = _trk_begin()
     check_round_trip()
     check_new_scene()
+    check_reopened_scene()
     check_agent_files()
     check_projects()
     check_recent_projects()

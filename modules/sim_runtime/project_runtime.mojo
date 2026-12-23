@@ -33,9 +33,9 @@ from physics import (
 from physics.solver import MAX_STEP
 from physics.world import body_quat, load_vec3
 from scene.scene_components import rhi_register_scene_components
-from scene.scene_refs import ecs_ensure_authored_mesh_cid, ecs_ensure_role_bindings_cid
 from scene.scene_runtime import scene_world_init
 from scene.scene_state import CAM_DIST_MAX, scene_state_get, scene_state_set
+from sim_runtime.scene_ids import match_scene_components
 from vfs.vfs import (
     MSCENE_MAX_SCHEMAS, MsceneCamera, MsceneView, VFS_ERR_ALLOC, VFS_ERR_CORRUPT,
     VFS_ERR_NULL, VFS_ERR_OVERFLOW, VFS_OK, mscene_load_io, mscene_required_size,
@@ -577,11 +577,11 @@ def sim_load_mscene(
         free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(alloc_ptr)), alloc_bytes)
         return VFS_ERR_ALLOC
     _ = rhi_register_scene_components(incoming, alloc_fn, free_fn)
-    _ = ecs_ensure_authored_mesh_cid(incoming, alloc_fn, free_fn)
-    _ = ecs_ensure_role_bindings_cid(incoming, alloc_fn, free_fn)
 
-    var restored = ecs_world_snapshot_load(incoming, alloc_fn, free_fn, view.payload_ptr, view.payload_size)
-    if restored <= 0:
+    if (
+        not match_scene_components(incoming, view)
+        or ecs_world_snapshot_load(incoming, alloc_fn, free_fn, view.payload_ptr, view.payload_size) <= 0
+    ):
         ecs_world_destroy(incoming, free_fn)
         free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(alloc_ptr)), alloc_bytes)
         return VFS_ERR_CORRUPT
@@ -645,8 +645,6 @@ def sim_restart_authored(
     guard scene_world_init(fresh, alloc_fn, 1, 4096, free_fn) == 0 else:
         return False
     _ = rhi_register_scene_components(fresh, alloc_fn, free_fn)
-    _ = ecs_ensure_authored_mesh_cid(fresh, alloc_fn, free_fn)
-    _ = ecs_ensure_role_bindings_cid(fresh, alloc_fn, free_fn)
     if ecs_world_snapshot_load(fresh, alloc_fn, free_fn, snap_ptr, snap_len) <= 0:
         ecs_world_destroy(fresh, free_fn)
         return False

@@ -1,5 +1,5 @@
 from std.memory import OpaquePointer
-from std.math import cos, sin, tan
+from std.math import cos, sin
 from abi.host import AllocPagesFn, FrameState, FreePagesFn, GpuTelemetry, HostIoTable
 from ecs.query import sincos_tile
 from math.vec import TileF32
@@ -545,11 +545,11 @@ def _project_cursor_to_ground(
     var rx = cy
     var ry = Float32(0.0)
     var rz = -sy
-    var ux = fy * rz - fz * ry
-    var uy = fz * rx - fx * rz
-    var uz = fx * ry - fy * rx
+    var ux = ry * fz - rz * fy
+    var uy = rz * fx - rx * fz
+    var uz = rx * fy - ry * fx
 
-    var half_h = tan(Float32(0.5235987756)) # tan(fov_y / 2), fov_y = 60 deg
+    var half_h = Float32(0.41421356237)  # tan(fov_y / 2), fov_y = 45 deg
     var half_w = half_h * aspect
     var dx = fx + rx * (ndc_x * half_w) + ux * (ndc_y * half_h)
     var dy = fy + ry * (ndc_x * half_w) + uy * (ndc_y * half_h)
@@ -558,11 +558,9 @@ def _project_cursor_to_ground(
     var t = Float32(5.0)
     if dy < Float32(-1e-4) or dy > Float32(1e-4):
         var t_hit = (ground_y - ey) / dy
-        if t_hit > Float32(0.25) and t_hit < Float32(45.0):
+        if t_hit > Float32(0.25) and t_hit < Float32(45.0) + dist:
             t = t_hit
-    var wx = max(min(ex + dx * t, Float32(24.0)), Float32(-24.0))
-    var wz = max(min(ez + dz * t, Float32(24.0)), Float32(-24.0))
-    return (wx, ground_y, wz)
+    return (ex + dx * t, ground_y, ez + dz * t)
 
 
 def asset_drag_interact_and_draw(

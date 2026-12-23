@@ -57,6 +57,7 @@ from ecs.registry import (
     FieldDesc,
     schedule_build,
 )
+from ecs.snapshot_ids import ecs_snapshot_renumber
 from ecs.slab import (
     COMP_TRANSFORM,
     COMP_VELOCITY,
@@ -1268,6 +1269,86 @@ def test_exact_snapshots_accept_every_world_that_saves() raises:
     assert_equal(ecs_get_telemetry(w, last).local_x, Float32(9.0))
     _standalone_free(buf, BYTES)
     ecs_world_destroy(w, _standalone_free)
+
+
+def _register_saved(mut w: EcsWorld, reverse: Bool) -> Array[Int, 4]:
+    """One component of each storage. The order changes their ids."""
+    var ids = Array[Int, 4](fill=0)
+    for k in range(4):
+        var i = 3 - k if reverse else k
+        if i == 0:
+            ids[0] = ecs_register_typed[RigidState](w, _standalone_alloc, _standalone_free)
+        elif i == 1:
+            ids[1] = ecs_register_typed[PrefabStats](w, _standalone_alloc, _standalone_free, STORAGE_TABLE_BLOB)
+        elif i == 2:
+            ids[2] = ecs_register_typed[WrapHealth](w, _standalone_alloc, _standalone_free, STORAGE_SPARSE_SET)
+        else:
+            ids[3] = ecs_register_typed[Vec3Pod](w, _standalone_alloc, _standalone_free, STORAGE_TABLE_COLD)
+    return ids^
+
+
+def test_snapshot_loads_into_a_world_with_other_component_ids() raises:
+    comptime BYTES = 1 << 18
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _standalone_alloc, 256, _standalone_free), Int32(0))
+    var saved_ids = _register_saved(w, False)
+    var rows = List[UInt64]()
+    for i in range(71):  # The last row is alone in its archetype
+        var eid = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, Float32(i), 0.0, 0.0)
+        if i < 70:
+            var v = Vec3Pod(Float32(i), 2.0, 3.0)
+            assert_true(ecs_set_typed(w, _standalone_alloc, _standalone_free, eid, saved_ids[0], RigidState(v, v, 4.0, 5.0, UInt32(i), True)))
+            assert_true(ecs_set_typed(w, _standalone_alloc, _standalone_free, eid, saved_ids[3], v))
+        assert_true(ecs_set_typed(w, _standalone_alloc, _standalone_free, eid, saved_ids[1], PrefabStats(6.0, UInt32(i), 7)))
+        assert_true(ecs_set_typed(w, _standalone_alloc, _standalone_free, eid, saved_ids[2], WrapHealth(Float32(i))))
+        rows.append(eid)
+    var buf = _standalone_alloc(BYTES, 64).value()
+    var copy = _standalone_alloc(BYTES, 64).value()
+    var src = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf))
+    var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(copy))
+    var size = ecs_world_snapshot_save(w, UInt64(Int(buf)), BYTES, True)
+    assert_true(size > 0)
+    ecs_world_destroy(w, _standalone_free)
+
+    var r = EcsWorld.empty()
+    assert_equal(ecs_world_init(r, _standalone_alloc, 256, _standalone_free), Int32(0))
+    var ids = _register_saved(r, True)
+    var id_map = List[UInt8]()
+    for cid in range(256):
+        id_map.append(UInt8(cid))
+    for k in range(4):
+        assert_true(ids[k] != saved_ids[k])
+        id_map[saved_ids[k]] = UInt8(ids[k])
+    var map_p = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(id_map.unsafe_ptr()))
+
+    # A cut file is refused, and nothing past the cut changes
+    for cut in range(0, Int(size), 97):
+        for i in range(Int(size)):
+            dst[unsafe_offset=i] = src[unsafe_offset=i]
+        assert_false(ecs_snapshot_renumber(UInt64(Int(copy)), UInt64(cut), map_p))
+        for i in range(cut, Int(size)):
+            assert_equal(dst[unsafe_offset=i], src[unsafe_offset=i])
+    assert_true(ecs_snapshot_renumber(UInt64(Int(buf)), size, map_p))
+    keep(id_map)
+    assert_equal(ecs_world_snapshot_load(r, _standalone_alloc, _standalone_free, UInt64(Int(buf)), size), Int32(71))
+    for i in range(71):
+        var stats = PrefabStats(0.0, 0, 0)
+        assert_true(ecs_get_typed(r, rows[i], ids[1], stats))
+        assert_equal(stats.xp_reward, UInt32(i))
+        var health = WrapHealth(-1.0)
+        assert_true(ecs_get_typed(r, rows[i], ids[2], health))
+        assert_equal(health.hp, Float32(i))
+        var state = RigidState(Vec3Pod(0.0, 0.0, 0.0), Vec3Pod(0.0, 0.0, 0.0), 0.0, 0.0, 0, False)
+        var cold = Vec3Pod(0.0, 0.0, 0.0)
+        assert_equal(ecs_get_typed(r, rows[i], ids[0], state), i < 70)
+        assert_equal(ecs_get_typed(r, rows[i], ids[3], cold), i < 70)
+        if i < 70:
+            assert_equal(state.vel.x, Float32(i))
+            assert_equal(state.flags, UInt32(i))
+            assert_equal(cold.x, Float32(i))
+    _standalone_free(buf, BYTES)
+    _standalone_free(copy, BYTES)
+    ecs_world_destroy(r, _standalone_free)
 
 
 def test_synced_rows_keep_their_flag_when_they_move() raises:

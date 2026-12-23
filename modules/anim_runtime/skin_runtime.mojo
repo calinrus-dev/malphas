@@ -10,6 +10,8 @@ from std.memory import OpaquePointer
 from std.sys import size_of
 from abi.host import AllocPagesFn, AnimClipDesc, FreePagesFn, FrameState, HostIoTable, HostRenderTable, SkinDesc
 from ecs.slab import COMP_DISABLED, COMP_PREFAB
+from ecs.archetype import INVALID_ENTITY
+from ecs.planar_typed import ecs_get_typed
 from ecs.world import EcsWorld, ecs_get_planar_leaf_ptr
 from math import Mat3x4, Vec3f
 from animation import (
@@ -26,6 +28,7 @@ from scene.scene_components import (
     ANIM_COMP_FLAG_FSM,
     ANIM_COMP_FLAG_LAYER_ADDITIVE,
     ANIM_COMP_TRIGGER_NONE,
+    SceneAnimator,
     rhi_lookup_scene_comp_ids,
 )
 from anim_runtime.skin_anim_graph import (
@@ -492,6 +495,25 @@ def skin_runtime_get_slot(rt: SkinRuntime, slot: Int) -> SkinSlot:
     if rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count):
         return SkinSlot.empty()
     return _slots(rt)[unsafe_offset=slot]
+
+
+def skin_runtime_owner(world: EcsWorld, slot: Int) -> UInt64:
+    """Entity whose `SceneAnimator` drives `slot`, or INVALID_ENTITY. `skin_runtime_sync_ecs` copies it over the slot."""
+    var owner = INVALID_ENTITY
+    var cid = rhi_lookup_scene_comp_ids(world).animator_cid
+    if cid < 0:
+        return owner
+    var animator = SceneAnimator.default(0)
+    for idx in range(1, min(Int(world.next_entity_index), Int(world.max_entities))):
+        var rec = world.entities()[unsafe_offset=idx]
+        if not rec.is_alive():
+            continue
+        if (world.archetypes()[unsafe_offset=Int(rec.archetype_idx)].comp_mask & (COMP_DISABLED | COMP_PREFAB)) != 0:
+            continue
+        var eid = UInt64(idx) | (UInt64(world.generation_of(idx)) << 32)
+        if ecs_get_typed[SceneAnimator](world, eid, cid, animator) and Int(animator.skin_slot) == slot:
+            owner = eid
+    return owner
 
 
 def skin_runtime_sync_ecs(mut world: EcsWorld, mut rt: SkinRuntime) -> Int:

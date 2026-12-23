@@ -32,6 +32,7 @@ from ecs.world import (
     ecs_spawn_archetype,
 )
 from scene.gpu_slots import scene_gpu_slot_count
+from scene.scene_refs import ecs_ensure_authored_mesh_cid, ecs_ensure_role_bindings_cid
 from scene.scene_state import scene_root
 
 # =========================================================================
@@ -355,13 +356,15 @@ def rhi_register_scene_components(
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
 ) -> SceneCompIds:
-    """Idempotently registers SceneLight, PbrMaterial, SceneCamera, SceneEnvironment & SceneAnimator via PlanarSchema[T]."""
+    """Idempotently registers every scene component. All worlds use the same ids, so a snapshot of one loads into another."""
     var l_cid = ecs_register_typed[SceneLight](world, alloc_fn, free_fn)
     var m_cid = ecs_register_typed[PbrMaterial](world, alloc_fn, free_fn)
     var c_cid = ecs_register_typed[SceneCamera](world, alloc_fn, free_fn)
     var e_cid = ecs_register_typed[SceneEnvironment](world, alloc_fn, free_fn)
     var a_cid = ecs_register_typed[SceneAnimator](world, alloc_fn, free_fn)
     var coverage = ecs_register_typed[MaterialCoverage](world, alloc_fn, free_fn)
+    _ = ecs_ensure_authored_mesh_cid(world, alloc_fn, free_fn)
+    _ = ecs_ensure_role_bindings_cid(world, alloc_fn, free_fn)
     return SceneCompIds(l_cid, m_cid, c_cid, e_cid, a_cid, coverage)
 
 

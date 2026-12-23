@@ -182,7 +182,8 @@ struct EditorWorldState(Copyable, Movable):
     var gizmo_drag_start_y: Float32
     var gizmo_drag_start_z: Float32
     var gizmo_drag_start_yaw: Float32
-    var gizmo_drag_start_angle: Float32
+    var gizmo_drag_angle: Float32
+    var gizmo_drag_turn: Float32
     var gizmo_axis_sx: Float32
     var gizmo_axis_sy: Float32
     var gizmo_axis2_sx: Float32
@@ -348,7 +349,8 @@ struct EditorWorldState(Copyable, Movable):
         self.gizmo_drag_start_y = 0.0
         self.gizmo_drag_start_z = 0.0
         self.gizmo_drag_start_yaw = 0.0
-        self.gizmo_drag_start_angle = 0.0
+        self.gizmo_drag_angle = 0.0
+        self.gizmo_drag_turn = 0.0
         self.gizmo_axis_sx = 1.0
         self.gizmo_axis_sy = 0.0
         self.gizmo_axis2_sx = 0.0

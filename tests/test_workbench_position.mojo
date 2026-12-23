@@ -132,6 +132,19 @@ def main() raises:
     var meta = slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=Int(rec.row_in_slab)]
     assert_equal(unpack_material_id(meta), UInt32(2))
 
+    # A click on another tree row accepts the value typed for this object.
+    click(state, frame, 1020, 135 + tabs)
+    for _ in range(6):
+        send(state, frame, EVENT_KEY, KEY_BACKSPACE)
+    send(state, frame, EVENT_TEXT_CHAR, 55)
+    click(state, frame, 95, 170)
+    assert_equal(state.selected_entity_id, first)
+    assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(7))
+    assert_true(not state.ui_ctx.input.text_edit.active)
+    send(state, frame, EVENT_KEY, 90, 0, 0, MOD_CTRL)
+    assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(-2))
+    assert_equal(state.selected_entity_id, eid)
+
     click(state, frame, 686, 20)
     assert_equal(state.mode, EDITOR_MODE_EDIT)
     click(state, frame, 604, 20)

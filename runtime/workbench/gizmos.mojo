@@ -546,7 +546,8 @@ def gizmo_interact_and_draw(
                     state.gizmo_drag_axis = best_axis
                     state.gizmo_drag_start_mx = mx
                     state.gizmo_drag_start_my = my
-                    state.gizmo_drag_start_angle = atan2(my - p_o.sy, mx - p_o.sx)
+                    state.gizmo_drag_angle = atan2(my - p_o.sy, mx - p_o.sx)
+                    state.gizmo_drag_turn = 0
                     if state.gizmo_mode == GIZMO_MODE_MOVE:
                         state.gizmo_drag_start_x = tel.local_x
                         state.gizmo_drag_start_y = tel.local_y

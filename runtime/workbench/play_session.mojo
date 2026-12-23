@@ -24,7 +24,7 @@ from physics import (
     physics_world_destroy,
 )
 from renderer.planner import project_world_to_screen
-from sim_runtime import sim_build_physics, sim_mark_synced_positions, sim_step_physics_with_audio
+from sim_runtime import match_scene_components, sim_build_physics, sim_mark_synced_positions, sim_step_physics_with_audio
 from ui.ui import UiRect, rgba8, ui_line_2d
 from vfs.vfs import (
     MSCENE_ENV_SKY_ENABLED,
@@ -524,7 +524,9 @@ def scene_load_mscene_path(
     # Do not destroy the live scene until the entire incoming world and
     # the undo entry for reopening it are ready.
     var incoming = EcsWorld.empty()
-    var ok = stage_snapshot(state.ecs, incoming, alloc_fn, free_fn, view.payload_ptr, view.payload_size)
+    var ok = match_scene_components(state.ecs, view) and stage_snapshot(
+        state.ecs, incoming, alloc_fn, free_fn, view.payload_ptr, view.payload_size
+    )
     if ok:
         _ = rebind_scene_meshes(incoming, state.meshes)
         ok = undo_push(state.undo, incoming, scene_root(incoming), alloc_fn, free_fn, 0, OPEN_SCENE_ACTION)

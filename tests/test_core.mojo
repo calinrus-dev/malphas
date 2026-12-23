@@ -239,6 +239,7 @@ from workbench.scene_tree import (
 from workbench.inspector import inspector_read_field_f32, inspector_write_field_f32
 from workbench.gizmos import is_picked_gpu_swarm, resolve_picked_entity, resolve_picked_gizmo_axis
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
+from workbench.workspace_io import WORKSPACE_LAYOUT_BYTES
 
 
 # Exact PAL alloc/free leak tracker for freestanding Mojo tests
@@ -708,7 +709,6 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     assert_almost_equal(st_loaded.cam_yaw, Float32(1.25), atol=1e-5)
     assert_almost_equal(st_loaded.cam_target_x, Float32(3.5), atol=1e-5)
     assert_equal(frame.sirius_guiding_enabled, UInt32(0))
-    keep(io_tbl)
     keep(path_str)
 
     # 5. DFS Pre-Order Scene Tree across multi-branch hierarchy (root -> A -> {A1, A2}, root -> B -> {B1})
@@ -798,8 +798,11 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     frame.frame_index = 4
     _ = step_workbench_world(state, frame, caps, prim_ptr, 16384, _test_alloc_pages, _test_free_pages, None, False)
     frame.frame_index = 5
+    state.left_w += Float32(8.0)
     _ = step_workbench_world(state, frame, caps, prim_ptr, 16384, _test_alloc_pages, _test_free_pages, None, False)
     assert_equal(frame.request_idle_wait, UInt32(1))
+    assert_equal(trk[unsafe_offset=4], UInt64(WORKSPACE_LAYOUT_BYTES))  # The new layout was saved before the host sleeps
+    keep(io_tbl)
 
     # Key 'L' wakes and toggles Sirius guide overlay
     var key_evs = [InputEvent(EVENT_KEY, 76, 0.0, 0.0)]
