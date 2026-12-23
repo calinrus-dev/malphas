@@ -1,6 +1,7 @@
 """Core freestanding types for `malphas_animation` (depends only on `math`)."""
 from std.memory import OpaquePointer
 
+from std.math import atan2, cos, sin
 from std.sys import size_of
 from math.vec import Vec3f
 from math.xform import Mat3x4, Quat
@@ -9,6 +10,27 @@ comptime MAX_ANIM_BONES: Int = 128
 
 comptime AnimAllocFn = def (UInt64, UInt32) thin abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]
 comptime AnimFreeFn = def (OpaquePointer[MutUntrackedOrigin], UInt64) thin abi("C") -> None
+
+
+@always_inline
+def quat_log(q: Quat) -> Vec3f:
+    """Rotation vector (axis times angle) of unit `q`, on the shortest arc."""
+    var s: Float32 = -1.0 if q.w < 0.0 else 1.0
+    var v = Vec3f(q.x * s, q.y * s, q.z * s)
+    var n = v.length()
+    if n < Float32(1e-8):
+        return v * Float32(2.0)
+    return v * (Float32(2.0) * atan2(n, q.w * s) / n)
+
+
+@always_inline
+def quat_exp(r: Vec3f) -> Quat:
+    """Unit quaternion of the rotation vector `r`."""
+    var angle = r.length()
+    if angle < Float32(1e-8):
+        return Quat(r.x * 0.5, r.y * 0.5, r.z * 0.5, 1.0).normalized()
+    var k = sin(angle * Float32(0.5)) / angle
+    return Quat(r.x * k, r.y * k, r.z * k, cos(angle * Float32(0.5)))
 
 
 @fieldwise_init
@@ -56,7 +78,7 @@ struct BoneTransform(Copyable, Movable, TrivialRegisterPassable):
 
 @fieldwise_init
 struct RootMotionDelta(Copyable, Movable, TrivialRegisterPassable):
-    """Frame-to-frame root bone displacement for physics/character controller integration."""
+    """Root bone motion over an interval, in the root's frame at its start (see `anim_extract_root_motion`)."""
     var delta_pos: Vec3f
     var delta_rot: Quat
     var valid: Bool

@@ -1,5 +1,6 @@
 """Pose blending: crossfade, masked partial-body layers, additive poses, and root motion."""
 
+from std.math import floor
 from math.vec import Vec3f
 from math.xform import Quat
 from .skeleton import AnimClipAsset, anim_clip_sample_bone
@@ -91,28 +92,58 @@ def anim_pose_apply_additive(
         )
 
 
+@always_inline
+def _rigid_mul(a: BoneTransform, b: BoneTransform) -> BoneTransform:
+    return BoneTransform(a.pos + a.rot.rotate_vec3(b.pos), a.rot.mul(b.rot).normalized(), a.scale)
+
+
+@always_inline
+def _rigid_inverse(a: BoneTransform) -> BoneTransform:
+    var q = a.rot.conjugate()
+    return BoneTransform(-q.rotate_vec3(a.pos), q, a.scale)
+
+
 def anim_extract_root_motion(
     clip: AnimClipAsset,
     prev_time_s: Float32,
     curr_time_s: Float32,
     root_bone: Int = 0,
 ) -> RootMotionDelta:
-    """Extracts root bone delta across `[prev_time_s, curr_time_s]` with loop-wrap continuity."""
+    """
+    Rigid motion of `root_bone` from `prev_time_s` to `curr_time_s`, in the root's frame at `prev_time_s`:
+    apply it as `pos += rot * delta_pos`, then `rot = rot * delta_rot`. Scale is ignored.
+
+    A looping clip takes unbounded times and repeats its whole cycle motion, turn included, once per seam
+    crossed: the delta is `inverse(M(p0)) * C^n * M(p1)` with `C = M(end) * inverse(M(0))`. A backward
+    interval gives the inverse motion. With a wrapped clock, pass `phase + n * duration` as `curr_time_s`.
+    """
     if clip.base_ptr == 0 or root_bone < 0 or root_bone >= Int(clip.bone_count):
         return RootMotionDelta.zero()
-    var dur = max(clip.duration, Float32(1e-6))
-    if clip.looping != 0 and curr_time_s >= prev_time_s:
-        var prev_cyc = Int32(prev_time_s / dur)
-        var curr_cyc = Int32(curr_time_s / dur)
-        if curr_cyc > prev_cyc:
-            var b_prev = anim_clip_sample_bone(clip, root_bone, prev_time_s)
-            var b_end = anim_clip_sample_bone(clip, root_bone, dur * Float32(0.99999))
-            var b_start = anim_clip_sample_bone(clip, root_bone, Float32(0.0))
-            var b_curr = anim_clip_sample_bone(clip, root_bone, curr_time_s)
-            var dp = (b_end.pos - b_prev.pos) + (b_curr.pos - b_start.pos)
-            var dq1 = b_end.rot.mul(b_prev.rot.conjugate()).normalized()
-            var dq2 = b_curr.rot.mul(b_start.rot.conjugate()).normalized()
-            return RootMotionDelta(dp, dq2.mul(dq1).normalized(), True)
-    var b0 = anim_clip_sample_bone(clip, root_bone, prev_time_s)
-    var b1 = anim_clip_sample_bone(clip, root_bone, curr_time_s)
-    return RootMotionDelta(b1.pos - b0.pos, b1.rot.mul(b0.rot.conjugate()).normalized(), True)
+    var keys = clip.copy()
+    keys.looping = 0  # Keep the end of the cycle on the last key instead of wrapping it to the first.
+    var u0 = prev_time_s * clip.inv_duration
+    var u1 = curr_time_s * clip.inv_duration
+    var cycles = 0
+    if clip.looping != 0:
+        var k0 = floor(u0)
+        var k1 = floor(u1)
+        u0 -= k0
+        u1 -= k1
+        cycles = Int(k1 - k0)
+    var from_m = anim_clip_sample_bone(keys, root_bone, u0 * clip.duration)
+    var to_m = anim_clip_sample_bone(keys, root_bone, u1 * clip.duration)
+    if cycles != 0:
+        var cycle = _rigid_mul(
+            anim_clip_sample_bone(keys, root_bone, clip.duration),
+            _rigid_inverse(anim_clip_sample_bone(keys, root_bone, Float32(0.0))),
+        )
+        if cycles < 0:
+            cycle = _rigid_inverse(cycle)
+        var n = abs(cycles)
+        while n > 0:
+            if (n & 1) != 0:
+                to_m = _rigid_mul(cycle, to_m)
+            cycle = _rigid_mul(cycle, cycle)
+            n >>= 1
+    var delta = _rigid_mul(_rigid_inverse(from_m), to_m)
+    return RootMotionDelta(delta.pos, delta.rot, True)

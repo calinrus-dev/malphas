@@ -378,8 +378,9 @@ def anim_rig_palette_slot(pool: AnimRigPool, rig_idx: Int) -> Int32:
     return Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(pool.rig_palette_slot_ptr))[unsafe_offset=rig_idx]
 
 
-def anim_advance_times_simd(mut pool: AnimRigPool, dt: Float32):
-    """Advances rig_time for all active rigs 8-wide in AVX2 SIMD."""
+def anim_advance_times_simd(mut pool: AnimRigPool, dt: Float32, loop_period_s: Float32 = 0.0):
+    """Advances rig_time for all active rigs 8-wide in AVX2 SIMD. Pass the looping clip's duration as
+    `loop_period_s` to keep the clocks in one cycle: an unbounded Float32 clock stops advancing."""
     if pool.base_ptr == 0 or pool.rig_count == 0:
         return
     var times = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(pool.rig_time_ptr))
@@ -387,7 +388,10 @@ def anim_advance_times_simd(mut pool: AnimRigPool, dt: Float32):
     var vdt = TileF32(dt)
     for t in range(n_tiles):
         var o = t * TILE_WIDTH
-        times.unsafe_store(o, times.unsafe_load[width=TILE_WIDTH](o) + vdt)
+        var next = times.unsafe_load[width=TILE_WIDTH](o) + vdt
+        if loop_period_s > 0.0:
+            next -= _floor_tile(next / TileF32(loop_period_s)) * TileF32(loop_period_s)
+        times.unsafe_store(o, next)
 
 
 def anim_cull_rigs_frustum_simd(mut pool: AnimRigPool, frustum: FrustumSIMD) -> UInt32:

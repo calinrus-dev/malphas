@@ -390,13 +390,15 @@ def anim_compute_skin_palette(
     out_model_mats: Pointer[Mat3x4, MutUntrackedOrigin],
     out_skin_mats: Pointer[Mat3x4, MutUntrackedOrigin],
 ):
-    """Evaluates topological FK model matrices and GPU skinning palette (`model * inv_bind`)."""
-    var n = min(min(Int(skel.bone_count), local_pose.bone_count), MAX_ANIM_BONES)
+    """Evaluates topological FK model matrices and GPU skinning palette (`model * inv_bind`).
+    Bones the pose does not cover take their bind transform."""
+    var n = min(Int(skel.bone_count), MAX_ANIM_BONES)
     if skel.base_ptr == 0 or n <= 0:
         return
     var ibms = skel.inv_bind_ptr_typed()
     for b in range(n):
-        var local_m = local_pose.bones.unsafe_ptr()[unsafe_offset=b].to_mat3x4()
+        var local = local_pose.bones.unsafe_ptr()[unsafe_offset=b] if b < local_pose.bone_count else skel.bind_transform(b)
+        var local_m = local.to_mat3x4()
         var p = skel.parent_of(b)
         var model_m = out_model_mats[unsafe_offset=p].mul(local_m) if (p >= 0 and p < b) else local_m
         out_model_mats[unsafe_offset=b] = model_m
