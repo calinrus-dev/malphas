@@ -84,7 +84,7 @@ def run_sdk_tests(sdk_dir: Path, cc: str, env: dict[str, str]) -> None:
     tests = ROOT / "sdk" / "tests"
     rpath_flag = f"-Wl,-rpath,{sdk_dir}"
     declared: list[str] = []
-    for stem, c_test in (("ecs", "test_sdk_ecs.c"),):
+    for stem, c_test in (("ecs", "test_sdk_ecs.c"), ("physics", "test_sdk_physics.c")):
         symbols = declared_symbols(ROOT / "sdk" / "include" / f"malphas_{stem}.h")
         source = (tests / c_test).read_text(encoding="utf-8")
         missing = [name for name in symbols if not re.search(rf"\b{name}\s*\(", source)]
@@ -109,11 +109,11 @@ def run_sdk_tests(sdk_dir: Path, cc: str, env: dict[str, str]) -> None:
     if missing:
         raise RuntimeError(f"test_sdk.rs never calls: {missing}")
     ffi = sdk_dir / "sdk_ffi.rs"
-    ffi.write_text(rust_bindings([ROOT / "sdk" / "include" / "malphas_ecs.h"]), encoding="utf-8")
+    ffi.write_text(rust_bindings(sorted((ROOT / "sdk" / "include").glob("*.h"))), encoding="utf-8")
     rs_bin = sdk_dir / "test_sdk_exports_rust"
     _run([
         rustc, "-O", "--edition", "2021", "-D", "warnings", str(tests / "test_sdk.rs"),
-        "-L", f"native={sdk_dir}", "-l", "dylib=malphas_ecs",
+        "-L", f"native={sdk_dir}", "-l", "dylib=malphas_ecs", "-l", "dylib=malphas_physics",
         "-C", f"link-arg={rpath_flag}", "-o", str(rs_bin),
     ], env=dict(env, SDK_FFI_RS=str(ffi)))
     _run([str(rs_bin)], env=env, cwd=sdk_dir)

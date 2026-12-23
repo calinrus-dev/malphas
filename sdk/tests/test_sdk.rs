@@ -1,4 +1,4 @@
-//! Calls every declared export of the ECS library. `scripts/build_sdk.py` generates the
+//! Calls every declared export of both SDK libraries. `scripts/build_sdk.py` generates the
 //! `extern` block from the headers; the `repr(C)` mirrors below are checked against them by size.
 #![allow(non_camel_case_types, dead_code)]
 
@@ -23,6 +23,25 @@ struct MecsSparseView { entity_ids: *const u64, data: *mut c_void, epochs: *cons
 struct MecsCommand { op: u32, component: u32, entity: u64, target: u64, data: *const c_void }
 #[repr(C)]
 struct MecsRelationQuery { source: u64, target: u64, relation: u32, reserved: u32 }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MphysBodyDesc { motion_type: u32, shape_kind: u32, pos: [f32; 3], vel: [f32; 3], half_extents: [f32; 3], mass: f32, restitution: f32, friction: f32, pad0: u32, user_entity_id: u64 }
+#[repr(C)]
+struct MphysHit { body_handle: u64, distance_or_toi: f32, pos: [f32; 3], normal: [f32; 3], hit: u32 }
+#[repr(C)]
+struct MphysCharMoveDesc { pos: [f32; 3], desired_move: [f32; 3], radius: f32, half_height: f32, step_height: f32, max_slope_cos: f32, skin_width: f32, grounded_in: u32 }
+#[repr(C)]
+struct MphysCharMoveResult { pos: [f32; 3], ground_normal: [f32; 3], ground_body: u64, grounded: u32, pad0: u32 }
+#[repr(C)]
+struct MphysSoaView { columns: [*mut f32; 6], high_water: u32, body_count: u32 }
+#[repr(C)]
+struct MphysBodyInfo { user_entity_id: u64, motion_type: u32, shape_kind: u32, flags: u32, half_extents: [f32; 3], mass: f32, restitution: f32, friction: f32, linear_damping: f32, angular_damping: f32, reserved: u32 }
+#[repr(C)]
+struct MphysStats { body_count: u32, awake_count: u32, sleeping_count: u32, pair_count: u32, contact_count: u32, reserved: [u32; 3] }
+#[repr(C)]
+struct MphysCapsuleSweep { start: [f32; 3], end: [f32; 3], radius: f32, half_height: f32, ignore_body: u64 }
+#[repr(C)]
+struct MphysBodyColumns { columns: [*mut c_void; 16], high_water: u32, body_count: u32 }
 
 include!(env!("SDK_FFI_RS"));
 
@@ -136,9 +155,107 @@ unsafe fn ecs() {
     mecs_world_destroy(w);
 }
 
+unsafe fn physics() {
+    assert_eq!(mphys_abi_version(), 1);
+    let need = mphys_world_required_bytes(64);
+    let mut storage = vec![0xA5u8; need as usize];
+    let w = mphys_world_create(64, storage.as_mut_ptr().cast(), need);
+    assert!(!w.is_null());
+    let (zero, up, down) = ([0.0f32; 3], [0.0f32, 1.0, 0.0], [0.0f32, -1.0, 0.0]);
+    let identity = [0.0f32, 0.0, 0.0, 1.0];
+    let (mut out, mut three, mut rot) = ([0.0f32; 3], [0.0f32; 3], [0.0f32; 4]);
+    assert_eq!(mphys_set_gravity(w, [0.0f32, -10.0, 0.0].as_ptr()), 0);
+    assert_eq!(mphys_get_gravity(w, out.as_mut_ptr()), 0);
+    assert_eq!(out[1], -10.0);
+    assert_eq!(mphys_set_sleep_thresholds(w, 0.5, 0.5, 1.0), 0);
+    assert_eq!(mphys_get_sleep_thresholds(w, three.as_mut_ptr()), 0);
+    assert_eq!(three, [0.5, 0.5, 1.0]);
+    let (mut dt, mut sub, mut alpha) = (0.0f32, 0u32, 0.0f32);
+    assert_eq!(mphys_set_fixed_step(w, 0.01, 4), 0);
+    assert_eq!(mphys_get_fixed_step(w, &mut dt, &mut sub), 0);
+    assert_eq!(sub, 4);
+
+    assert_eq!(size_of::<MphysBodyDesc>(), 72);
+    let mut floor: MphysBodyDesc = zeroed();
+    floor.shape_kind = 3;
+    floor.half_extents = [0.0, 3.0, 0.0];
+    let mut ball: MphysBodyDesc = zeroed();
+    ball.motion_type = 2;
+    ball.pos = [0.0, 3.0, 0.0];
+    ball.half_extents = [0.5; 3];
+    ball.mass = 1.0;
+    ball.user_entity_id = 9;
+    let f = mphys_spawn_body(w, &floor);
+    let b = mphys_spawn_body(w, &ball);
+    assert_eq!(mphys_is_alive(w, b), 1);
+    let mut info: MphysBodyInfo = zeroed();
+    assert_eq!(size_of::<MphysBodyInfo>(), 56);
+    assert_eq!(mphys_get_body_info(w, b, &mut info), 0);
+    assert!(info.user_entity_id == 9 && info.mass == 1.0);
+    assert_eq!(mphys_step(w, 0.01), 0);
+    assert_eq!(mphys_advance(w, 0.025, &mut alpha), 2);
+    assert_eq!(mphys_get_pos(w, b, out.as_mut_ptr()), 0);
+    assert!(out[1] < 3.0);
+    assert_eq!(mphys_get_pose(w, b, out.as_mut_ptr(), rot.as_mut_ptr()), 0);
+    assert_eq!(mphys_get_interpolated_pose(w, b, three.as_mut_ptr(), rot.as_mut_ptr()), 0);
+    assert_eq!(mphys_set_pos(w, b, ball.pos.as_ptr()), 0);
+    assert_eq!(mphys_set_pose(w, b, ball.pos.as_ptr(), identity.as_ptr()), 0);
+    assert_eq!(mphys_set_vel(w, b, up.as_ptr()), 0);
+    assert_eq!(mphys_get_vel(w, b, out.as_mut_ptr()), 0);
+    assert_eq!(out, up);
+    assert_eq!(mphys_set_ang_vel(w, b, up.as_ptr()), 0);
+    assert_eq!(mphys_get_ang_vel(w, b, out.as_mut_ptr()), 0);
+    assert_eq!(out, up);
+    assert_eq!(mphys_apply_impulse(w, b, up.as_ptr()), 0);
+    assert_eq!(mphys_apply_impulse_at_point(w, b, up.as_ptr(), zero.as_ptr()), 0);
+    assert_eq!(mphys_apply_angular_impulse(w, b, up.as_ptr()), 0);
+    assert_eq!(mphys_apply_impulse(w, f, up.as_ptr()), -10);
+    assert_eq!(mphys_set_damping(w, b, 0.0, 0.0), 0);
+    assert_eq!(mphys_set_material(w, b, 0.5, 0.5), 0);
+    assert_eq!(mphys_wake_body(w, b), 0);
+    assert_eq!(mphys_is_sleeping(w, b), 0);
+    assert_eq!(mphys_set_trigger(w, b, 0), 0);
+    assert_eq!(mphys_set_vel(w, b, zero.as_ptr()), 0);
+
+    let above = [0.0f32, 10.0, 0.0];
+    let below = [0.0f32, -10.0, 0.0];
+    let mut hit: MphysHit = zeroed();
+    assert_eq!(mphys_raycast(w, above.as_ptr(), down.as_ptr(), 100.0, &mut hit), 1);
+    assert_eq!(hit.body_handle, b);
+    assert_eq!(mphys_raycast(w, above.as_ptr(), zero.as_ptr(), 100.0, &mut hit), -1);
+    assert_eq!(mphys_sweep_sphere(w, above.as_ptr(), below.as_ptr(), 0.5, &mut hit), 1);
+    let sweep = MphysCapsuleSweep { start: above, end: below, radius: 0.3, half_height: 0.5, ignore_body: b };
+    assert_eq!(mphys_sweep_capsule(w, &sweep, &mut hit), 1);
+    assert_eq!(hit.body_handle, f);
+    let mut found = [0u64; 4];
+    assert_eq!(mphys_overlap_sphere(w, ball.pos.as_ptr(), 1.0, found.as_mut_ptr(), 4), 1);
+    let step = MphysCharMoveDesc { pos: [3.0, 3.0, 0.0], desired_move: [-6.0, 0.0, 0.0], radius: 0.3, half_height: 0.5, step_height: 0.3, max_slope_cos: 0.7, skin_width: 0.02, grounded_in: 0 };
+    let mut blocked: MphysCharMoveResult = zeroed();
+    let mut through: MphysCharMoveResult = zeroed();
+    assert_eq!(mphys_move_character(w, &step, &mut blocked), 0);
+    assert_eq!(mphys_move_character_ignoring(w, &step, b, &mut through), 0);
+    assert!(blocked.pos[0] > 0.0 && through.pos[0] < -2.9);
+
+    let mut soa: MphysSoaView = zeroed();
+    let mut columns: MphysBodyColumns = zeroed();
+    let mut stats: MphysStats = zeroed();
+    assert_eq!(size_of::<MphysBodyColumns>(), 136);
+    assert_eq!(mphys_soa_view(w, &mut soa), 0);
+    assert_eq!(mphys_body_columns(w, &mut columns), 0);
+    assert_eq!(columns.columns[0], soa.columns[0].cast());
+    assert_eq!(mphys_get_stats(w, &mut stats), 0);
+    assert!(stats.body_count == 2 && stats.awake_count == 1);
+    assert_eq!(mphys_despawn_body(w, b), 0);
+    assert_eq!(mphys_despawn_body(w, b), -2);
+    assert_eq!(mphys_world_clear(w), 0);
+    assert_eq!(mphys_is_alive(w, f), 0);
+    mphys_world_destroy(w);
+}
+
 fn main() {
     unsafe {
         ecs();
+        physics();
     }
-    println!("PASS SDK RUST | every mecs export");
+    println!("PASS SDK RUST | every export of both libraries");
 }
