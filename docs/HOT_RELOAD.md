@@ -1,6 +1,6 @@
 # Native Hot-Reload & `AssetWatcher` Architecture
 
-Malphas provides a zero-Python, strict C11 filesystem watcher and live reload subsystem in `pal/` so edits to compiled shaders, packed assets, and project systems wake the native workbench cleanly out of idle sleep with zero polling CPU.
+Malphas provides a zero-Python, strict C11 filesystem watcher and live reload subsystem in `pal/` so rebuilt shaders, asset packs and project systems wake the native workbench cleanly out of idle sleep with zero polling CPU.
 
 ## Components
 
@@ -39,6 +39,16 @@ When launching the workbench (`pal_posix`), `MalphasAssetReloader` automatically
 - `--shaders <dir>` (default `./build/shaders`) -> `MALPHAS_WATCH_KIND_SHADER`
 - `--pak <file>` / `MALPHAS_PAK` parent directory and `--resource-dir <dir>` -> `MALPHAS_WATCH_KIND_ASSET`
 - `--project <root>` -> watches `<root>`, `<root>/systems` (`MALPHAS_WATCH_KIND_SYSTEM`), `<root>/scenes`, and `<root>/assets` (`MALPHAS_WATCH_KIND_ASSET`)
+
+## What a Change Reloads
+
+The host loads results and compiles nothing:
+
+- A rebuilt `.spv` rebuilds the pipelines. After editing a `.slang` file, run `pixi run build-shaders`.
+- A new version of the `--pak` archive replaces the loaded pack.
+- Project systems reload once `pixi run project-editor` has compiled them.
+
+A change to a scene or a source asset wakes the editor and does nothing else. Open the scene again, or bake the pack.
 
 ## Verification
 

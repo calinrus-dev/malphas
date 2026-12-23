@@ -7,7 +7,9 @@ import shutil
 import stat
 import tempfile
 
-from new_project import BASELINE, SYSTEM_FILES, TEMPLATE, system_hashes, template_baseline
+from new_project import (
+    BASELINE, SYSTEM_FILES, TEMPLATE, TEMPLATES, system_hashes, template_baseline, template_contents,
+)
 
 
 def _manual(message: str) -> dict:
@@ -129,21 +131,26 @@ def update_project(folder: Path, apply: bool = False) -> dict:
         baseline = json.loads(saved)
     except ValueError:
         baseline = None
-    if (not isinstance(baseline, dict) or baseline.keys() != {"schema", "files"}
-            or type(baseline["schema"]) is not int or baseline["schema"] != 1):
+    if (not isinstance(baseline, dict) or baseline.keys() - {"template"} != {"schema", "files"}
+            or type(baseline["schema"]) is not int or baseline["schema"] != 1
+            or baseline.get("template", "blank") not in TEMPLATES):
         return _manual(f"Invalid or unsupported {BASELINE}. Restore a known good baseline.")
     hashes = baseline.get("files")
     if not isinstance(hashes, dict) or hashes.keys() != set(SYSTEM_FILES) or not all(
             isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value) for value in hashes.values()):
         return _manual(f"Unrecognized file list or hashes in {BASELINE}. Compare with a fresh project.")
 
+    # Older records do not name the template, but they share a file with it.
+    starters = {name: template_contents(name) for name in TEMPLATES if name != "blank"}
+    template = baseline.get("template") or next(
+        (name for name, files in starters.items() if system_hashes(files).items() & hashes.items()), "blank")
     before = {BASELINE: saved}
     incoming = {}
     for name in SYSTEM_FILES:
         if not _regular(folder / name) or not _regular(TEMPLATE / name):
             return _manual(f"Missing, linked or non-regular {name}. Review both copies manually.")
         before[name] = (folder / name).read_bytes()
-        incoming[name] = (TEMPLATE / name).read_bytes()
+        incoming[name] = starters[template][name] if template in starters else (TEMPLATE / name).read_bytes()
 
     local = system_hashes(before)
     target = system_hashes(incoming)
@@ -160,11 +167,12 @@ def update_project(folder: Path, apply: bool = False) -> dict:
         else:
             conflicts.append(name)
     if conflicts:
-        return _manual(f"Both copies changed: {', '.join(conflicts)}. Merge from examples/project manually.")
+        return _manual(f"Both copies changed: {', '.join(conflicts)}. Merge from a fresh {template} project manually.")
 
     # Advance the baseline even when a manual merge already matches the template.
-    if target != hashes:
-        changes[BASELINE] = template_baseline(target)
+    updated = template_baseline(target, template)
+    if json.loads(updated) != baseline:
+        changes[BASELINE] = updated
     result = {"status": "available" if changes else "current", "warnings": warnings, "changes": list(changes)}
     if apply and changes:
         result["backup"] = _apply(folder, before, changes)

@@ -459,7 +459,7 @@ int main(int argc, char** argv) {
             frame.ui_primitive_capacity = malphas_vk_renderer_ui_capacity(vk_renderer);
             frame.dirty_packet_count    = 0u;
 
-            if (project.root && (stage || systems_lib)) {
+            if (project.root) {
                 if (updates_fd >= 0) {
                     project_receive(&project, &updates_fd);
                     frame.frame_flags |= PROJECT_UPDATES_FLAG;

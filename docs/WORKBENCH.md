@@ -99,7 +99,10 @@ Finish text entry with Enter or cancel with Escape before using shortcuts. F1 op
 | Transform in Edit | W selects Move, E rotates yaw and R scales. Release the camera drag first. V toggles the selected entity's Velocity component. |
 | Duplicate or delete | Ctrl+D duplicates every selected entity, without its children. Delete or Backspace removes every selected subtree. Each is one Undo step. Inspect children before deleting. |
 | Inspect rendering | G toggles Sirius GI guiding. L toggles the guide lobes. Both affect the scene's saved settings. |
-| Restore panels | Ctrl+1 toggles Scene, Ctrl+2 Inspector and Ctrl+3 Assets. B also toggles Assets. P toggles the profiler. The backtick key toggles Console. |
+| Add an object | N spawns the next prefab. |
+| Play | Space plays and pauses, and Escape stops. |
+| Restore panels | Ctrl+1 toggles Scene, Ctrl+2 Inspector, Ctrl+3 Assets and Ctrl+I the AI Assistant. B also toggles Assets. P toggles the profiler. The backtick key toggles Console. |
+| Change the theme | T switches between dark and light. |
 
 ## Select and edit
 
@@ -115,11 +118,17 @@ In 3D Edit mode, click a light or camera icon in the viewport to select the obje
 
 ### Inspect the hierarchy from an agent
 
-With Workbench running, open a second terminal at the repository root and run `pixi run ctl status` to check the connection. For a custom socket, set `MALPHAS_AI_IPC` to the same path for the client. The following JSON examples are requests to the editor bridge. Agents can step a paused Play session with `{"tool":"play_step"}` and edit sibling hierarchy or layout with `group`, `ungroup`, `reparent` (`{"tool":"reparent","entity_id":4,"parent_id":2,"keep_world":true}`), `align` (`{"tool":"align","axis":"x"}`) and `distribute` (`{"tool":"distribute","axis":"x"}`). Use the command palette for **Restart from Authored Scene**.
+With Workbench running, open a second terminal at the repository root and run `pixi run ctl status` to check the connection. For a custom socket, set `MALPHAS_AI_IPC` to the same path for the client. The JSON examples in this guide are requests to the editor bridge. Send one with `pixi run ctl cmd '{"tool":"play_step"}'`. Agents can step a paused Play session with `{"tool":"play_step"}` and edit sibling hierarchy or layout with `group`, `ungroup`, `reparent` (`{"tool":"reparent","entity_id":4,"parent_id":2,"keep_world":true}`), `align` (`{"tool":"align","axis":"x"}`) and `distribute` (`{"tool":"distribute","axis":"x"}`). Use the command palette for **Restart from Authored Scene**.
 
 `pixi run ctl inspect` or `{"tool":"inspect_scene"}` returns the first page in ascending entity ID order. If `next_after` is 24, request `pixi run ctl inspect --after 24` or `{"tool":"inspect_scene","after":24}`. Stop at `"next_after":null`. The optional `--limit` or `limit` accepts 1–24 rows and defaults to 24. A page may be shorter to fit IPC. Use the cursor even when IDs have gaps. Each page reads the current scene, so restart after structural edits.
 
 Each entity has a `parent_id` from the scene tree. A zero means no visible parent. For a parent of 7, send `{"tool":"set_selection","entity_id":7}` or run `pixi run ctl select 7`. Hidden objects are included. Prefab definitions are skipped.
+
+### Connect an MCP client or the assistant
+
+`python3 scripts/malphas_mcp.py` is an MCP server on standard input and output. It forwards each call to the running editor through the same socket. [`.mcp.json`](../.mcp.json) is the entry that this repository uses.
+
+The **AI Assistant** panel (Ctrl+I) starts with OpenRouter and reads the key from `OPENROUTER_API_KEY`.
 
 ### Per-instance materials
 
@@ -287,7 +296,7 @@ Reset all published catalogs when the active pack changes. Request a redraw afte
 
 ## Checks
 
-Run `pixi run test-workbench` for the editor tests included in `pixi run test`. This includes two in-memory documents, history allocation failure, grouped colliders, playback and recovery. To measure CPU time and PAL allocations with a synthetic frame queue, run the session metrics separately.
+Run `pixi run test-workbench` for the editor tests included in `pixi run test`. This includes two in-memory documents, history allocation failure, grouped colliders, playback and recovery. Each shard needs about 4.5 GB, so only as many run at a time as fit in free memory. `--jobs N` overrides that. To measure CPU time and PAL allocations with a synthetic frame queue, run the session metrics separately.
 
 ```sh
 pixi run mojo run -I packages -I modules -I runtime -I tests \

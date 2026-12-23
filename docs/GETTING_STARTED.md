@@ -37,7 +37,7 @@ Release v0.1.0 has no Windows download. From a source checkout, [build the Win64
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
-  -ZipPath .\malphas-player-0.1.0-win64-x86_64.zip -AddToPath
+  -ZipPath .\dist\malphas-player-0.1.0-win64-x86_64.zip -AddToPath
 ```
 
 To uninstall:
@@ -60,6 +60,8 @@ pixi run build-editor
 pixi run build-player
 python3 scripts/malphas_cli.py doctor
 ```
+
+A checkout installs no `malphas` command. Use `python3 scripts/malphas_cli.py` wherever this guide says `malphas`.
 
 ---
 
@@ -114,7 +116,7 @@ malphas play ~/games/my-game
 malphas play ~/games/my-game --headless-check
 ```
 
-`malphas dev` and `malphas play` do not compile the project's Mojo systems. To run them in Workbench, use `pixi run project-editor "../My Game"` from a [source checkout](SETUP.md).
+`malphas dev` and `malphas play` open the scene of the project, but they do not compile its Mojo systems. To run them in Workbench, use `pixi run project-editor "../My Game"` from a [source checkout](SETUP.md).
 
 See the [Workbench guide](WORKBENCH.md) for scene authoring, live Play/Stop iteration, and IPC automation.
 
