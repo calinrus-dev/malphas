@@ -44,15 +44,15 @@ Only **exposed surface voxels** (typically `10%–18%` of solid blocks = `400–
 
 | Buffer | Bytes / Slot | 65,536 Slots | 262,144 Slots | 1,048,576 Slots |
 | --- | --- | --- | --- | --- |
-| `buf_voxel_in` (`MalphasVoxelInstance32`, ReBAR coherent) | 32 B | 2.00 MiB | 8.00 MiB | 32.00 MiB |
+| `buf_voxel_in` (`MalphasVoxelInstance32`, ReBAR coherent, one per frame in flight) | 64 B | 4.00 MiB | 16.00 MiB | 64.00 MiB |
 | `buf_alive_bitset` + `buf_free_stack` (DEVICE_LOCAL) | 4.125 B | 0.26 MiB | 1.03 MiB | 4.13 MiB |
 | `buf_inst_xform` (`GpuInstanceXform`) | 64 B | 4.00 MiB | 16.00 MiB | 64.00 MiB |
 | `buf_inst_meta` (`GpuInstanceMeta`) | 16 B | 1.00 MiB | 4.00 MiB | 16.00 MiB |
 | `buf_indirect_p1` + `buf_indirect_p2` (2 × 20 B) | 40 B | 2.50 MiB | 10.00 MiB | 40.00 MiB |
 | `buf_vis_flags` (`uint32_t`) | 4 B | 0.25 MiB | 1.00 MiB | 4.00 MiB |
-| **Total GPU Swarm + Instance VRAM** | **160.125 B** | **~10.0 MiB** | **~40.0 MiB** | **~160.1 MiB** |
+| **Total GPU Swarm + Instance VRAM** | **192.125 B** | **~12.0 MiB** | **~48.0 MiB** | **~192.1 MiB** |
 
-A **262,144-slot** surface pool fits **350–650 active chunks** in just **~40 MiB** of VRAM while maintaining `<= 2` CPU draw calls per frame.
+A **262,144-slot** surface pool fits **350–650 active chunks** in just **~48 MiB** of VRAM while maintaining `<= 2` CPU draw calls per frame.
 
 ---
 

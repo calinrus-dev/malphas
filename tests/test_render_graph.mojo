@@ -156,6 +156,11 @@ def test_cycle_invalidates_plan_and_reset_restores_reader_scopes() raises:
             assert_equal(b.dst_access, scopes[i].dst_access)
 
 
+def test_color_scope_covers_load_op() raises:
+    var state = rg_usage_to_vk(RG_USAGE_COLOR_WRITE, RG_RES_IMAGE_COLOR)
+    assert_equal(state.access, UInt64(128 | 256))  # color attachment read | write
+
+
 def test_canonical_malphas_11pass_frame_graph_and_non_overlap() raises:
     var rg = RenderGraph()
     assert_equal(rg_build_malphas_frame_graph(rg, 2560, 1440, False), Int32(0))

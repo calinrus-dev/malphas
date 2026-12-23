@@ -144,6 +144,7 @@ comptime VK_STAGE2_INDEX_INPUT: UInt64 = 0x1000000000
 comptime VK_ACCESS2_NONE: UInt64 = 0
 comptime VK_ACCESS2_INDIRECT_READ: UInt64 = 1
 comptime VK_ACCESS2_INDEX_READ: UInt64 = 2
+comptime VK_ACCESS2_COLOR_READ: UInt64 = 128
 comptime VK_ACCESS2_COLOR_WRITE: UInt64 = 256
 comptime VK_ACCESS2_DEPTH_READ: UInt64 = 512
 comptime VK_ACCESS2_DEPTH_RW: UInt64 = 1536
@@ -204,7 +205,9 @@ def rg_usage_enum_to_vk(usage: RgUsage, res_kind: RgResourceKind) -> RgUsageStat
             var acc = VK_ACCESS2_SHADER_STORAGE_READ if res_kind == RgResourceKind.buffer else VK_ACCESS2_SHADER_SAMPLED_READ
             return RgUsageState(VK_STAGE2_FRAGMENT_SHADER, acc, VK_LAYOUT_SHADER_READ_ONLY, 0)
         case RgUsage.color_write:
-            return RgUsageState(VK_STAGE2_COLOR_ATTACHMENT_OUT, VK_ACCESS2_COLOR_WRITE, VK_LAYOUT_COLOR_ATTACHMENT, 1)
+            return RgUsageState(
+                VK_STAGE2_COLOR_ATTACHMENT_OUT, VK_ACCESS2_COLOR_READ | VK_ACCESS2_COLOR_WRITE, VK_LAYOUT_COLOR_ATTACHMENT, 1
+            )
         case RgUsage.depth_write:
             return RgUsageState(
                 VK_STAGE2_EARLY_FRAG_TESTS | VK_STAGE2_LATE_FRAG_TESTS,

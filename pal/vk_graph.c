@@ -74,7 +74,7 @@ static RgUsageState usage_to_vk(uint32_t usage, uint32_t res_kind) {
         break;
     case MALPHAS_RG_USAGE_COLOR_WRITE:
         s.stage    = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-        s.access   = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+        s.access   = VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT; /* LOAD_OP_LOAD */
         s.layout   = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         s.is_write = 1u;
         break;

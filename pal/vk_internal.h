@@ -470,6 +470,7 @@ typedef struct MalphasVkRenderer {
     PFN_vkCmdDraw                                cmd_draw;
     PFN_vkCmdDispatch                            cmd_dispatch;
     PFN_vkCmdFillBuffer                          cmd_fill_buffer;
+    PFN_vkCmdCopyBuffer                          cmd_copy_buf;
     PFN_vkCmdCopyBufferToImage                   cmd_copy_buf_to_img;
     PFN_vkCmdCopyImageToBuffer                   cmd_copy_img_to_buf;
     PFN_vkCmdBlitImage                           cmd_blit_img;

@@ -113,6 +113,9 @@ int32_t malphas_vk_rt_rebuild_blas(MalphasVkRenderer* r) {
     const uint32_t n = r->mesh_count < MALPHAS_RT_MAX_BLAS ? r->mesh_count : MALPHAS_RT_MAX_BLAS;
     const GpuMeshAsset* assets = (const GpuMeshAsset*)r->buf_mesh_assets.mapped;
     if (!assets) return -1;
+    /* The TLAS is created before any BLAS can fail: the shaders always have it bound, and a failure
+     * leaves rt_blas_count at 0, so the next TLAS build replaces the stale one with inactive instances. */
+    if (malphas_vk_rt_ensure_tlas(r, MALPHAS_RT_MAX_TLAS_INSTANCES) != 0) return -7;
 
     const VkFlags as_store = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR;
     const VkFlags ssbo     = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
@@ -166,6 +169,7 @@ int32_t malphas_vk_rt_rebuild_blas(MalphasVkRenderer* r) {
         if (malphas_vk_create_bda_buffer_ex(r, as_bytes, as_store, dev_loc, dev_loc, 0u, &r->buf_rt_blas[i]) != 0) {
             err = -3; break;
         }
+        r->rt_blas_count = i + 1u; /* destroy_blas frees this buffer if the structure below fails */
         total_blas_bytes += as_bytes;
 
         VkAccelerationStructureCreateInfoKHR asci;
@@ -178,7 +182,6 @@ int32_t malphas_vk_rt_rebuild_blas(MalphasVkRenderer* r) {
         if (r->create_as(r->device, &asci, NULL, &r->rt_blas[i]) != VK_SUCCESS) {
             err = -4; break;
         }
-        r->rt_blas_count = i + 1u;
 
         VkAccelerationStructureDeviceAddressInfoKHR bdai;
         memset(&bdai, 0, sizeof(bdai));
@@ -247,9 +250,6 @@ int32_t malphas_vk_rt_rebuild_blas(MalphasVkRenderer* r) {
         dst[i] = (i < n) ? r->rt_blas_bda[i] : r->rt_blas_bda[0];
     }
 
-    if (malphas_vk_rt_ensure_tlas(r, MALPHAS_RT_MAX_TLAS_INSTANCES) != 0) {
-        return -7;
-    }
     fprintf(stderr, "VK_RT BLAS | built %u hardware BLASes (%.2f KiB TLSF VRAM) + TLAS cap=%u\n",
             n, (double)total_blas_bytes / 1024.0, r->rt_tlas_capacity);
     return 0;
@@ -400,7 +400,7 @@ int32_t malphas_vk_rt_ensure_tlas(MalphasVkRenderer* r, uint32_t max_instances) 
 }
 
 void malphas_vk_rt_record_tlas_build(MalphasVkRenderer* r, VkCommandBuffer cb, uint32_t active_instances) {
-    if (!r || !r->rt_enabled || !r->rt_tlas || !r->rt_tlas_inst_pipe || !r->buf_rt_blas_table.bda) return;
+    if (!r || !r->rt_enabled || !r->rt_tlas || !r->rt_tlas_inst_pipe) return;
     uint32_t cnt = active_instances;
     if (cnt == 0u) cnt = 1u;
     if (cnt > r->rt_tlas_capacity) cnt = r->rt_tlas_capacity;
@@ -423,7 +423,7 @@ void malphas_vk_rt_record_tlas_build(MalphasVkRenderer* r, VkCommandBuffer cb, u
     VkMemoryBarrier2 mb_inst = {
         VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, NULL,
         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-        VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_2_SHADER_STORAGE_READ_BIT
+        VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_2_SHADER_READ_BIT
     };
     VkDependencyInfo dep_inst = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 1u, &mb_inst, 0u, NULL, 0u, NULL };
     r->cmd_barrier2(cb, &dep_inst);

@@ -315,6 +315,17 @@ static int32_t upload_mesh_pool(
         dst_mats[i] = dst_mats[i % (final_mats > 0u ? final_mats : 1u)];
     }
 
+    if (malphas_vk_tex_check_mpak(mpak, final_mats) != 0) {
+        malphas_vk_destroy_bda_buffer(r, &n_verts);
+        malphas_vk_destroy_bda_buffer(r, &n_attrs);
+        malphas_vk_destroy_bda_buffer(r, &n_indices);
+        malphas_vk_destroy_bda_buffer(r, &n_bounds);
+        malphas_vk_destroy_bda_buffer(r, &n_mats);
+        free(v_offsets);
+        free(i_offsets);
+        return -5;
+    }
+
     if (r->device && r->device_wait_idle && r->buf_verts.buf) {
         r->device_wait_idle(r->device);
     }
@@ -365,7 +376,8 @@ static int32_t upload_mesh_pool(
     }
     free(v_offsets);
     free(i_offsets);
-    if (r->rt_enabled) (void)malphas_vk_rt_rebuild_blas(r);
+    if (r->rt_enabled && malphas_vk_rt_rebuild_blas(r) != 0)
+        fprintf(stderr, "error: BLAS build failed; ray queries see no mesh geometry\n");
     return 0;
 }
 
