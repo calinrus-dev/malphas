@@ -436,7 +436,7 @@ static void remove_burst(const char* dir, uint32_t count) {
 }
 
 static int test_lost_changes(const char* root) {
-    char d_a[320], d_b[320], d_old[320], p_pak[384], p_new[384];
+    char d_a[320], d_b[320], d_old[320], p_pak[384];
     snprintf(d_a, sizeof(d_a), "%s/l_assets", root);
     snprintf(d_b, sizeof(d_b), "%s/l_other", root);
     snprintf(d_old, sizeof(d_old), "%s/l_other_old", root);
@@ -465,6 +465,7 @@ static int test_lost_changes(const char* root) {
     MalphasAssetWatcher* w = malphas_watcher_create();
     CHECK(w != NULL, "watcher create");
     CHECK(malphas_watcher_add_dir(w, d_a) == 0 && malphas_watcher_add_dir(w, d_b) == 1, "watch two dirs");
+    char p_new[384];
     snprintf(p_new, sizeof(p_new), "%s/after.png", d_b);
     for (int swap = 0; swap < 2; ++swap) {
         MalphasWatchEvent evs[16];
