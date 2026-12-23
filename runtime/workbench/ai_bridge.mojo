@@ -1,7 +1,10 @@
 from std.benchmark import keep
 from std.memory import OpaquePointer
 from std.utils import StaticTuple
-from workbench.tool_args import find_argument as _json_find_val_start, parse_axis_arg, parse_opt_bool_arg, read_uint32
+from workbench.tool_args import (
+    _json_get_f32, _json_get_str, _json_get_u32, find_argument as _json_find_val_start, parse_axis_arg, parse_opt_bool_arg,
+    read_uint32,
+)
 from abi.host import (
     AI_STATE_STREAMING, AI_STATE_THINKING, AI_STATE_TOOL_WAIT,
     AiBridgeTable, AiStatus, AllocPagesFn, FrameState, FreePagesFn,
@@ -22,7 +25,7 @@ from scene.scene_state import scene_root, scene_state_get
 from renderer.planner import project_world_to_screen
 from workbench.state_fmt import bytes_eq as _bytes_eq
 from workbench.light_properties import light_property_command
-from ui.ui import ui_parse_f32_bytes, ui_parse_hex_color
+from ui.ui import ui_parse_hex_color
 from workbench.documents import agent_file_action
 from scene.scene_components import rhi_lookup_scene_comp_ids
 from workbench.scene_query import SCENE_PAGE_SIZE, ai_serialize_scene_json
@@ -58,94 +61,6 @@ from workbench.state import (
 
 comptime SPATIAL_GRID_W: Int = 24
 comptime SPATIAL_GRID_H: Int = 12
-
-
-def _json_get_str(
-    ptr: Pointer[UInt8, ImmAnyOrigin], length: Int, key: StringSpan,
-    out_buf: Pointer[UInt8, MutUntrackedOrigin], out_cap: Int, unique: Bool = False,
-) -> Int:
-    var p = _json_find_val_start(ptr, length, key, unique)
-    if p < 0 or p >= length or ptr[unsafe_offset=p] != 34:
-        return -1
-    p += 1
-    var w = 0
-    while p < length and ptr[unsafe_offset=p] != 34:
-        var ch = ptr[unsafe_offset=p]
-        if ch == 92 and p + 1 < length:
-            p += 1
-            var esc = ptr[unsafe_offset=p]
-            if esc == 110: ch = 10
-            elif esc == 114: ch = 13
-            elif esc == 116: ch = 9
-            else: ch = esc
-        if w + 1 < out_cap:
-            out_buf[unsafe_offset=w] = ch
-            w += 1
-        p += 1
-    if p >= length or ptr[unsafe_offset=p] != 34:
-        return -1
-    if out_cap > 0:
-        out_buf[unsafe_offset=w] = 0
-    return w
-
-
-def _json_get_f32(
-    ptr: Pointer[UInt8, ImmAnyOrigin], length: Int, key: StringSpan, mut out_val: Float32
-) -> Bool:
-    """Parses decimal or scientific notation (e.g. 1.5, -2.5e-3) into Float32."""
-    var p = _json_find_val_start(ptr, length, key)
-    if p < 0 or p >= length:
-        return False
-    var e = p
-    var exp_pos = -1
-    while e < length:
-        var c = ptr[unsafe_offset=e]
-        if (c >= 48 and c <= 57) or c == 45 or c == 43 or c == 46:
-            e += 1
-        elif (c == 101 or c == 69) and exp_pos < 0:
-            exp_pos = e
-            e += 1
-        else:
-            break
-    if e <= p:
-        return False
-    if exp_pos < 0:
-        return ui_parse_f32_bytes(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr) + p), e - p, out_val)
-    var mant: Float32 = 0.0
-    if not ui_parse_f32_bytes(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr) + p), exp_pos - p, mant):
-        return False
-    var ep = exp_pos + 1
-    var neg_e = False
-    if ep < e and ptr[unsafe_offset=ep] == 45:
-        neg_e = True; ep += 1
-    elif ep < e and ptr[unsafe_offset=ep] == 43:
-        ep += 1
-    var ex = 0
-    var dig = 0
-    while ep < e and ptr[unsafe_offset=ep] >= 48 and ptr[unsafe_offset=ep] <= 57:
-        ex = ex * 10 + Int(ptr[unsafe_offset=ep] - 48)
-        dig += 1; ep += 1
-    if dig == 0 or ex > 35:
-        return False
-    var v = Float64(mant)
-    for _ in range(ex):
-        v = v * 0.1 if neg_e else v * 10.0
-    out_val = Float32(v)
-    return True
-
-
-def _json_get_u32(
-    ptr: Pointer[UInt8, ImmAnyOrigin], length: Int, key: StringSpan, mut out_val: UInt32,
-    optional: Bool = False,
-) -> Bool:
-    var offset = _json_find_val_start(ptr, length, key, True)
-    if offset == -1:
-        return optional
-    var value = read_uint32(ptr, length, offset)
-    if value < 0:
-        return False
-    out_val = UInt32(value)
-    return True
 
 
 def _resolve_entity_arg(
@@ -206,10 +121,11 @@ def ai_serialize_spatial_view_json(
     var archs = state.ecs.archetypes()
     var lim = min(Int(state.ecs.next_entity_index), Int(state.ecs.max_entities))
     var emitted = 0
+    var truncated = 0
 
-    for idx in range(1, lim):
-        if emitted >= 24 or pos + 512 >= cap:
-            break
+    # Entities in view are listed first. The others only fill the places that are left.
+    for step in range(1, 2 * lim):
+        var idx = step % lim
         var rec = ents[unsafe_offset=idx]
         if not rec.is_alive():
             continue
@@ -248,6 +164,11 @@ def ai_serialize_spatial_view_json(
         var cu1 = min(max(u1, Float32(0.0)), Float32(1.0))
         var cv1 = min(max(v1, Float32(0.0)), Float32(1.0))
         var in_frustum = any_vis and cu1 > cu0 and cv1 > cv0
+        if in_frustum != (step < lim):
+            continue
+        if emitted >= 24 or pos + 512 >= cap:
+            truncated = 1
+            break
         var sym = _spatial_sym(emitted)
 
         if in_frustum:
@@ -281,7 +202,8 @@ def ai_serialize_spatial_view_json(
         fmt_f32(out_buf, pos, cap, cv1, 2); fmt_str(out_buf, pos, cap, "]}")
         emitted += 1
 
-    fmt_str(out_buf, pos, cap, "],\"grid\":[")
+    fmt_str(out_buf, pos, cap, "],\"truncated\":"); fmt_u64(out_buf, pos, cap, UInt64(truncated))
+    fmt_str(out_buf, pos, cap, ",\"grid\":[")
     for gy in range(SPATIAL_GRID_H):
         if gy > 0:
             fmt_str(out_buf, pos, cap, ",")
@@ -315,7 +237,14 @@ def ai_serialize_checkpoints_json(
         fmt_str(out_buf, pos, cap, ",\"time_s\":"); fmt_f32(out_buf, pos, cap, cp.time_s, 1)
         fmt_str(out_buf, pos, cap, ",\"label\":\"")
         var lp = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=cp.label)))
-        fmt_bytes(out_buf, pos, cap, lp, Int(cp.label_len))
+        for k in range(Int(cp.label_len)):
+            var ch = lp[unsafe_offset=k]
+            if ch == 34 or ch == 92:
+                fmt_str(out_buf, pos, cap, "\\")
+            if ch < 32:
+                fmt_str(out_buf, pos, cap, " ")
+            else:
+                fmt_bytes(out_buf, pos, cap, lp.unsafe_offset(k), 1)
         fmt_str(out_buf, pos, cap, "\"}")
         emitted += 1
     fmt_str(out_buf, pos, cap, "]}")
@@ -394,6 +323,7 @@ def ai_execute_tool_json(
             elif _bytes_eq(pim, plen, "crimson_wall"): cmd.arg0 = PREFAB_WALL_CRIMSON
             elif _bytes_eq(pim, plen, "teal_wall"): cmd.arg0 = PREFAB_WALL_TEAL
             elif _bytes_eq(pim, plen, "back_wall"): cmd.arg0 = PREFAB_WALL_BACK
+            else: known = False
         if _json_get_f32(req_ptr, req_len, "x", cmd.f0): cmd.flags |= CMD_FLAG_HAS_X
         if _json_get_f32(req_ptr, req_len, "y", cmd.f1): cmd.flags |= CMD_FLAG_HAS_Y
         if _json_get_f32(req_ptr, req_len, "z", cmd.f2): cmd.flags |= CMD_FLAG_HAS_Z
@@ -442,6 +372,7 @@ def ai_execute_tool_json(
         if _json_get_f32(req_ptr, req_len, "z", cmd.f2): cmd.flags |= CMD_FLAG_HAS_Z
         if _json_get_f32(req_ptr, req_len, "scale", cmd.f3): cmd.flags |= CMD_FLAG_HAS_SCALE
         if _json_get_f32(req_ptr, req_len, "yaw", cmd.f4): cmd.flags |= CMD_FLAG_HAS_YAW
+        known = cmd.flags != 0
     elif _bytes_eq(tim, tlen, "set_inspector_section"):
         cmd.kind = CMD_SET_INSPECTOR_SECTION
         known = _json_get_u32(req_ptr, req_len, "section", cmd.arg0)
@@ -542,7 +473,10 @@ def ai_execute_tool_json(
         var mp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=mbuf)))
         var mlen = _json_get_str(req_ptr, req_len, "mode", mp, 16)
         var mim = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(mp))
-        cmd.arg0 = VIEW_MODE_2D if (_bytes_eq(mim, mlen, "2d") or _bytes_eq(mim, mlen, "2D")) else (VIEW_MODE_UI if (_bytes_eq(mim, mlen, "ui") or _bytes_eq(mim, mlen, "UI")) else VIEW_MODE_3D)
+        if _bytes_eq(mim, mlen, "2d") or _bytes_eq(mim, mlen, "2D"): cmd.arg0 = VIEW_MODE_2D
+        elif _bytes_eq(mim, mlen, "ui") or _bytes_eq(mim, mlen, "UI"): cmd.arg0 = VIEW_MODE_UI
+        elif _bytes_eq(mim, mlen, "3d") or _bytes_eq(mim, mlen, "3D"): cmd.arg0 = VIEW_MODE_3D
+        else: known = False
         _ = mbuf[0]
     elif _bytes_eq(tim, tlen, "set_theme"):
         cmd.kind = CMD_SET_THEME
@@ -580,6 +514,7 @@ def ai_execute_tool_json(
         var llen = _json_get_str(req_ptr, req_len, "label", lp, 16)
         if llen > 0:
             var cn = min(llen, 8)
+            while cn < llen and (lbuf[cn] & 0xC0) == 0x80: cn -= 1  # Never split a UTF-8 code point
             for k in range(cn): cmd.tag[k] = lbuf[k]
             cmd.tag_len = UInt32(cn)
         else:

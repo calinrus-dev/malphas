@@ -506,7 +506,8 @@ def slab_mark_row_epoch(
     if (channel_mask & DIRTY_CH_RENDER) != 0:
         hdr[].dirty_ch2_render |= bit
     if Int(hdr[].entity_capacity) > TILE_WIDTH and hdr[].epoch_col_bytes > 0:
-        slab_tile_epochs(slab_addr)[unsafe_offset=tile] = epoch
+        var ep = slab_tile_epochs(slab_addr).unsafe_offset(tile)
+        ep[] = max(ep[], epoch)
     if epoch > hdr[].slab_max_epoch:
         hdr[].slab_max_epoch = epoch
 

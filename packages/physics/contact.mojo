@@ -53,9 +53,21 @@ struct ContactSet(TrivialRegisterPassable):
     def point(self, k: Int) -> Vec3f:
         return Vec3f(self.x[k], self.y[k], self.z[k])
 
+    @always_inline
+    def flip(mut self, offset: Vec3f):
+        """Exchanges A and B. `offset` is the center of the old A seen from the new one."""
+        self.normal = -self.normal
+        var r = self.radius_a
+        self.radius_a = self.radius_b
+        self.radius_b = r
+        self.x += offset.x
+        self.y += offset.y
+        self.z += offset.z
+
 
 comptime PATCH_TOUCHING: UInt32 = 1 << 0  # Carried an impulse or overlapped in its last step
 comptime PATCH_BEGAN: UInt32 = 1 << 1     # Touching now, not touching the step before
+comptime PATCH_POINT_SHIFT: UInt32 = 2    # The bits from this one on count its published points
 
 
 @fieldwise_init

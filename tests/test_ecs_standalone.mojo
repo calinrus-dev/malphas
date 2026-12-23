@@ -37,6 +37,7 @@ from ecs.registry import (
     STORAGE_TABLE_COLD,
     STORAGE_TABLE_PLANAR_SOA,
     STORAGE_SPARSE_SET,
+    STORAGE_TAG_ZERO,
     DTYPE_F32,
     DTYPE_F64,
     DTYPE_U32,
@@ -57,6 +58,7 @@ from ecs.registry import (
     FieldDesc,
     schedule_build,
 )
+from ecs.snapshot_ids import ecs_snapshot_renumber
 from ecs.slab import (
     COMP_TRANSFORM,
     COMP_VELOCITY,
@@ -119,6 +121,7 @@ from ecs.world import (
     MAX_SLAB_SCRATCH,
     SNAP_FLAG_EXACT_HANDLES,
     SNAP_FLAG_HAS_GENERATIONS,
+    SNAP_FLAG_HAS_SCHEMAS,
     Cold,
     PlanarSchema,
     PlanarView,
@@ -165,6 +168,9 @@ from ecs.world import (
     ecs_get_inherited,
     ecs_get_inherited_blob,
     ecs_register_component,
+    ecs_register_component_at_id,
+    ecs_find_component_by_hash,
+    ecs_transition_comp_id,
     ecs_set_dynamic_blob,
     ecs_get_dynamic_blob,
     ecs_world_snapshot_save,
@@ -1116,7 +1122,7 @@ def test_dead_handle_no_resurrection_31bit_gen_and_64_workers() raises:
         assert_true(ecs_despawn(w, cur_h))
         cur_h = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 0.0, 0.0, 0.0)
     assert_equal(entity_index(cur_h), entity_index(first_h))
-    assert_equal(entity_generation(cur_h), UInt32(70000))
+    assert_equal(entity_generation(cur_h), entity_generation(first_h) + UInt32(70000))
     assert_true(ecs_is_alive(w, cur_h))
     assert_true(not ecs_is_alive(w, first_h))
     assert_true(not ecs_is_alive(w, stale_4464))
@@ -1269,6 +1275,201 @@ def test_exact_snapshots_accept_every_world_that_saves() raises:
     _standalone_free(buf, BYTES)
     ecs_world_destroy(w, _standalone_free)
 
+
+def _register_saved(mut w: EcsWorld, reverse: Bool) -> Array[Int, 4]:
+    """One component of each storage. The order changes their ids."""
+    var ids = Array[Int, 4](fill=0)
+    for k in range(4):
+        var i = 3 - k if reverse else k
+        if i == 0:
+            ids[0] = ecs_register_typed[RigidState](w, _standalone_alloc, _standalone_free)
+        elif i == 1:
+            ids[1] = ecs_register_typed[PrefabStats](w, _standalone_alloc, _standalone_free, STORAGE_TABLE_BLOB)
+        elif i == 2:
+            ids[2] = ecs_register_typed[WrapHealth](w, _standalone_alloc, _standalone_free, STORAGE_SPARSE_SET)
+        else:
+            ids[3] = ecs_register_typed[Vec3Pod](w, _standalone_alloc, _standalone_free, STORAGE_TABLE_COLD)
+    return ids^
+
+
+def _spawn_saved(mut w: EcsWorld, saved_ids: Array[Int, 4]) raises -> List[UInt64]:
+    var rows = List[UInt64]()
+    for i in range(71):  # The last row is alone in its archetype
+        var eid = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, Float32(i), 0.0, 0.0)
+        if i < 70:
+            var v = Vec3Pod(Float32(i), 2.0, 3.0)
+            assert_true(ecs_set_typed(w, _standalone_alloc, _standalone_free, eid, saved_ids[0], RigidState(v, v, 4.0, 5.0, UInt32(i), True)))
+            assert_true(ecs_set_typed(w, _standalone_alloc, _standalone_free, eid, saved_ids[3], v))
+        assert_true(ecs_set_typed(w, _standalone_alloc, _standalone_free, eid, saved_ids[1], PrefabStats(6.0, UInt32(i), 7)))
+        assert_true(ecs_set_typed(w, _standalone_alloc, _standalone_free, eid, saved_ids[2], WrapHealth(Float32(i))))
+        rows.append(eid)
+    return rows^
+
+
+def _check_saved(r: EcsWorld, rows: List[UInt64], ids: Array[Int, 4]) raises:
+    for i in range(71):
+        var stats = PrefabStats(0.0, 0, 0)
+        assert_true(ecs_get_typed(r, rows[i], ids[1], stats))
+        assert_equal(stats.xp_reward, UInt32(i))
+        var health = WrapHealth(-1.0)
+        assert_true(ecs_get_typed(r, rows[i], ids[2], health))
+        assert_equal(health.hp, Float32(i))
+        var state = RigidState(Vec3Pod(0.0, 0.0, 0.0), Vec3Pod(0.0, 0.0, 0.0), 0.0, 0.0, 0, False)
+        var cold = Vec3Pod(0.0, 0.0, 0.0)
+        assert_equal(ecs_get_typed(r, rows[i], ids[0], state), i < 70)
+        assert_equal(ecs_get_typed(r, rows[i], ids[3], cold), i < 70)
+        if i < 70:
+            assert_equal(state.vel.x, Float32(i))
+            assert_equal(state.flags, UInt32(i))
+            assert_equal(cold.x, Float32(i))
+
+
+def test_snapshot_loads_into_a_world_with_other_component_ids() raises:
+    comptime BYTES = 1 << 18
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _standalone_alloc, 256, _standalone_free), Int32(0))
+    var saved_ids = _register_saved(w, False)
+    var rows = _spawn_saved(w, saved_ids)
+    var buf = _standalone_alloc(BYTES, 64).value()
+    var copy = _standalone_alloc(BYTES, 64).value()
+    var src = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf))
+    var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(copy))
+    var size = ecs_world_snapshot_save(w, UInt64(Int(buf)), BYTES, True)
+    assert_true(size > 0)
+    ecs_world_destroy(w, _standalone_free)
+
+    var r = EcsWorld.empty()
+    assert_equal(ecs_world_init(r, _standalone_alloc, 256, _standalone_free), Int32(0))
+    var ids = _register_saved(r, True)
+    var id_map = List[UInt8]()
+    for cid in range(256):
+        id_map.append(UInt8(cid))
+    for k in range(4):
+        assert_true(ids[k] != saved_ids[k])
+        id_map[saved_ids[k]] = UInt8(ids[k])
+    var map_p = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(id_map.unsafe_ptr()))
+
+    # A cut file is refused, and nothing past the cut changes
+    for cut in range(0, Int(size), 97):
+        for i in range(Int(size)):
+            dst[unsafe_offset=i] = src[unsafe_offset=i]
+        assert_false(ecs_snapshot_renumber(UInt64(Int(copy)), UInt64(cut), map_p))
+        for i in range(cut, Int(size)):
+            assert_equal(dst[unsafe_offset=i], src[unsafe_offset=i])
+    assert_true(ecs_snapshot_renumber(UInt64(Int(buf)), size, map_p))
+    keep(id_map)
+    assert_equal(ecs_world_snapshot_load(r, _standalone_alloc, _standalone_free, UInt64(Int(buf)), size), Int32(71))
+    _check_saved(r, rows, ids)
+    _standalone_free(buf, BYTES)
+    _standalone_free(copy, BYTES)
+    ecs_world_destroy(r, _standalone_free)
+
+
+def test_reset_keeps_earlier_handles_dead() raises:
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _standalone_alloc, 256, _standalone_free), Int32(0))
+    var live = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 1.0, 0.0, 0.0)
+    var dead = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 2.0, 0.0, 0.0)
+    assert_true(ecs_despawn(w, dead))
+    ecs_world_reset(w, _standalone_free)
+
+    var fresh = Array[UInt64, 3](fill=INVALID_ENTITY)
+    var out = UInt64(Int(fresh.unsafe_ptr()))
+    assert_equal(ecs_spawn_batch_dynamic_256(w, _standalone_alloc, _standalone_free, 3, CompMask256.from_lo(COMP_TRANSFORM), out), 3)
+    assert_false(ecs_is_alive(w, live))
+    assert_false(ecs_is_alive(w, dead))
+    for i in range(3):
+        assert_true(ecs_is_alive(w, fresh[i]))
+        assert_equal(entity_index(fresh[i]), UInt32(i + 1))
+        assert_true(fresh[i] != live and fresh[i] != dead)
+    ecs_world_destroy(w, _standalone_free)
+
+
+def test_snapshot_finds_components_by_their_schema() raises:
+    comptime BYTES = 1 << 18
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _standalone_alloc, 256, _standalone_free), Int32(0))
+    var saved_ids = _register_saved(w, False)
+    var rows = _spawn_saved(w, saved_ids)
+    assert_equal(ecs_register_component_at_id(w, _standalone_alloc, 100, 0x7A6, 0, 1, STORAGE_TAG_ZERO), 100)
+    assert_true(ecs_transition_comp_id(w, _standalone_alloc, _standalone_free, rows[70], 100, 0))
+    var buf = _standalone_alloc(BYTES, 64).value()
+    var addr = UInt64(Int(buf))
+    var words = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(buf))
+    var size = ecs_world_snapshot_save(w, addr, BYTES, True)
+    assert_true(size > 0 and (words[unsafe_offset=6] & SNAP_FLAG_HAS_SCHEMAS) != 0)
+    ecs_world_destroy(w, _standalone_free)
+
+    # Another registration order
+    var r = EcsWorld.empty()
+    assert_equal(ecs_world_init(r, _standalone_alloc, 256, _standalone_free), Int32(0))
+    var ids = _register_saved(r, True)
+    assert_equal(ecs_register_component_at_id(r, _standalone_alloc, 90, 0x7A6, 0, 1, STORAGE_TAG_ZERO), 90)
+    assert_equal(ecs_world_snapshot_load(r, _standalone_alloc, _standalone_free, addr, size), Int32(71))
+    _check_saved(r, rows, ids)
+    var tagged = r.archetypes()[unsafe_offset=Int(r.entities()[unsafe_offset=Int(entity_index(rows[70]))].archetype_idx)].mask256()
+    assert_true(tagged.has(90) and not tagged.has(100))
+    ecs_world_destroy(r, _standalone_free)
+
+    # A world that has another component under a saved id, and an empty one that refuses damaged sections
+    var other = EcsWorld.empty()
+    assert_equal(ecs_world_init(other, _standalone_alloc, 256, _standalone_free), Int32(0))
+    var taken = ecs_register_typed[BoolFlags](other, _standalone_alloc, _standalone_free)
+    assert_equal(taken, saved_ids[0])
+    var fresh = EcsWorld.empty()
+    assert_equal(ecs_world_init(fresh, _standalone_alloc, 256, _standalone_free), Int32(0))
+    var known = fresh.comp_count
+    assert_equal(ecs_world_snapshot_load(other, _standalone_alloc, _standalone_free, addr, size), Int32(-5))
+    assert_equal(other.alive_entity_count, UInt32(0))
+    assert_equal(other.comp_count, UInt32(taken + 1))
+
+    var section = Int(words[unsafe_offset=7]) // 4
+    var entry = section + 1  # RigidState, a planar component
+    var second = entry + 5 + Int((words[unsafe_offset=entry + 4] >> 8) & 0xFF)
+    var places: List[Int] = [
+        7, 7, 7, 7, 7, section, section, second, entry, entry, entry + 3, entry + 4, entry + 4, entry + 5, entry + 5,
+    ]
+    var values = [
+        UInt32(0), UInt32(section * 4 - 4), UInt32(section * 4 + 2), UInt32(size), UInt32(0xFFFFFFFC),
+        words[unsafe_offset=section] + 1, UInt32(0xFFFFFFFF), words[unsafe_offset=entry], UInt32(8), UInt32(256),
+        UInt32(0), UInt32(9), UInt32(0xFF05), UInt32(3), UInt32(0xFFFC0004),
+    ]
+    for k in range(len(places)):
+        var kept = words[unsafe_offset=places[k]]
+        words[unsafe_offset=places[k]] = values[k]
+        assert_true(ecs_world_snapshot_load(fresh, _standalone_alloc, _standalone_free, addr, size) < 0)
+        words[unsafe_offset=places[k]] = kept
+    for cut in range(section * 4, Int(size), 4):
+        assert_true(ecs_world_snapshot_load(fresh, _standalone_alloc, _standalone_free, addr, UInt64(cut)) < 0)
+    assert_equal(fresh.alive_entity_count, UInt32(0))
+    assert_equal(fresh.comp_count, known)
+
+    # The empty world gets the components that it lacks
+    assert_equal(ecs_world_snapshot_load(fresh, _standalone_alloc, _standalone_free, addr, size), Int32(71))
+    assert_equal(ecs_find_component_by_hash(fresh, 0x7A6), 100)
+    ids = _register_saved(fresh, True)
+    for k in range(4):
+        assert_equal(ids[k], saved_ids[k])
+    _check_saved(fresh, rows, ids)
+    ecs_world_destroy(fresh, _standalone_free)
+
+    # Without the section the ids are taken as they are
+    words[unsafe_offset=6] &= ~SNAP_FLAG_HAS_SCHEMAS
+    words[unsafe_offset=7] = 0
+    var same = EcsWorld.empty()
+    assert_equal(ecs_world_init(same, _standalone_alloc, 256, _standalone_free), Int32(0))
+    ids = _register_saved(same, False)
+    assert_equal(ecs_world_snapshot_load(same, _standalone_alloc, _standalone_free, addr, UInt64(section * 4)), Int32(71))
+    _check_saved(same, rows, ids)
+    ecs_world_destroy(same, _standalone_free)
+
+    # A world without runtime components in use saves no section
+    _ = ecs_spawn_archetype(other, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 1.0, 0.0, 0.0)
+    assert_true(ecs_world_snapshot_save(other, addr, BYTES, True) > 0)
+    assert_equal(words[unsafe_offset=6], SNAP_FLAG_EXACT_HANDLES)
+    assert_equal(words[unsafe_offset=7], UInt32(0))
+    ecs_world_destroy(other, _standalone_free)
+    _standalone_free(buf, BYTES)
 
 def test_synced_rows_keep_their_flag_when_they_move() raises:
     comptime M = COMP_TRANSFORM | COMP_VELOCITY

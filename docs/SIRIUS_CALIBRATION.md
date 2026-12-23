@@ -46,7 +46,7 @@ Measured with [`bench/run_golden_master.py`](../bench/run_golden_master.py), mea
 
 1. The engine lit by a sun and the default sky, as the runner did before. The references contain area emitters only.
 2. The same engine in the black environment of the references (`--no-sun` and a black HDRI).
-3. The current engine in that environment.
+3. The engine of that date in the same environment. [Later changes](#world-cache-probes-off-the-screen) have their own table.
 
 The step from 1 to 2 is the correction of the comparison. The step from 2 to 3 is the change in the engine. Numbers elsewhere on this page that predate the black environment, such as the FLIP and PSNR gains in the list above, include the extra light.
 
@@ -74,8 +74,33 @@ The step from 1 to 2 is the correction of the comparison. The step from 2 to 3 i
 - **Tier 0** loses most of its apparent energy in step 2: the old values contained sky that leaked through the SDF (`06_color_bleed_corridor`, `9.516`). Step 3 has two parts. Direct light keeps its full weight, because SDF hits return no emission to complement it (`09_grazing_floor_reflections` gains `1.26 dB`). A specular ray that leaves the screen reads the bound HDRI, black here, where it used to add a fixed studio gradient. That gradient had hidden missing light, so `02_cornell_glossy_boxes` and `04_rough_metallic_gallery` lose `1.3 dB`.
 - **Position.** Both tiers now give the same result anywhere in the world. Scene 11 in Tier 0 has a linear energy of `0.457`, `0.459` and `0.454` at `X = 0`, `40 m` and `10 km`; it was `0.459` and `0.358` at the first two. A shift of less than one `0.125 m` voxel still changes Tier 0, because the shader reads the nearest voxel.
 - **Tier 0 by distance.** Voxels measure `0.125`, `0.25` and `0.5 m` up to `7.6`, `15` and `30 m` from the camera. In the last cascade, light passes a wall that stands closer than `0.75 m` to the emitter: the wall of `06_color_bleed_corridor` reads `0.22` from `20 m`, against `0.001` in Tier 1. Beyond `30 m` a surface sees the sky and the sun without occlusion: `07_thin_wall_leak_test` under the default sky reads `1.02` from `35 m`, against `0.42` in Tier 1. A `1 m` cascade would only lower that to `0.90`. Removing the sky there gives `0.84`, but darkens open ground beyond `46 m` to `0.72` of Tier 1.
-- **Known limits.** The energy column includes bloom, which the references do not have: without it, Tier 1 reads up to `0.15` lower (`03_slit_aperture_indirect`). In `06_color_bleed_corridor` the vertex normals and the winding of the emitter disagree, and light sampling follows the winding. Tier 0 uses one constant albedo at bounce hits.
+- **Known limits.** The energy column includes bloom, which the references do not have: without it, Tier 1 reads up to `0.15` lower (`03_slit_aperture_indirect`). In `06_color_bleed_corridor` the vertex normals and the winding of the emitter disagree, and light follows the winding. Tier 0 uses one constant albedo at bounce hits.
 - **Temporal disocclusion pan (`temporal_pan_seq`, 5 keyframes `00, 03, 06, 09, 11`, `640×360`, 64f vs 2048-spp Mitsuba 3):** mean FLIP `0.4251` (`0.3970–0.4432`, stable across camera motion).
+
+### World Cache Probes Off the Screen
+
+The World Cache held light only for visible surfaces and for the faces of the box around each instance. In Tier 1, 44 to 71 % of the bounce rays found a cell where they landed, and the others lost every further bounce. Every other screen probe now follows a path from its visible point, half of them for one more bounce each time, and fills the cell where the path ends. A path that leaves the scene fills the cell of its last surface.
+
+`--frames 128` in both tiers, black environment, before → after, same GPU:
+
+| Scene | Tier 1 PSNR (dB) | Tier 1 energy | Tier 0 PSNR (dB) | Tier 0 energy |
+| --- | ---: | ---: | ---: | ---: |
+| `01_cornell_classic` | 27.58 → 29.22 | 0.924 → 1.026 | 18.98 → 20.56 | 0.703 → 0.763 |
+| `02_cornell_glossy_boxes` | 24.83 → 27.38 | 0.938 → 1.031 | 17.12 → 18.08 | 0.707 → 0.764 |
+| `03_slit_aperture_indirect` | 20.50 → 23.75 | 0.843 → 1.228 | 19.61 → 22.47 | 0.824 → 0.981 |
+| `04_rough_metallic_gallery` | 25.02 → 23.35 | 0.986 → 1.139 | 17.34 → 17.77 | 0.788 → 0.852 |
+| `05_small_area_contact` | 28.40 → 34.04 | 0.819 → 1.004 | 22.26 → 22.87 | 0.688 → 0.708 |
+| `06_color_bleed_corridor` | 26.63 → 31.18 | 0.012 → 0.557 | 26.43 → 30.16 | 0.002 → 1.235 |
+| `07_thin_wall_leak_test` | 27.77 → 29.50 | 0.908 → 1.091 | 20.52 → 24.34 | 0.773 → 0.861 |
+| `08_emissive_grid_16` | 24.75 → 25.61 | 0.942 → 1.011 | 20.23 → 21.39 | 0.796 → 0.853 |
+| `09_grazing_floor_reflections` | 26.99 → 25.76 | 1.046 → 1.081 | 25.37 → 25.90 | 1.030 → 1.059 |
+| `10_double_sided_baffles` | 21.79 → 27.55 | 0.804 → 0.999 | 15.62 → 16.88 | 0.581 → 0.631 |
+| `11_white_furnace_room` | 25.34 → 36.83 | 0.851 → 1.022 | 15.00 → 16.41 | 0.578 → 0.629 |
+| `12_high_contrast_alcove` | 26.63 → 26.76 | 0.993 → 1.048 | 22.66 → 22.59 | 1.096 → 1.136 |
+| **Mean, 12 scenes** | 25.52 → 28.41 | 0.839 → 1.020 | 20.10 → 21.62 | 0.714 → 0.873 |
+
+- **The gallery (`04`) and the grazing floor (`09`) lose PSNR in Tier 1.** The references use a GGX metal without multiple scattering, which darkens as it gets rougher. The engine keeps that energy, and missing cache light used to hide the difference. In `09` the loss is bloom: without it the error falls.
+- **The references stop at 8 path segments.** The engine does not. A path without a limit carries 1 % more light in scenes `01` and `05`, 3 % in `03`, `06`, `07` and `10`, and 8 % in `11`.
 
 ## Headless NVIDIA L4 (24 GB Ada) Reference Benchmarks
 

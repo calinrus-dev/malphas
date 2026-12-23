@@ -1,8 +1,10 @@
-"""A paused Play frame must not advance the skeletal clip or upload another pose."""
+"""Animation commands last beyond their frame, and a paused Play frame neither advances the clip nor uploads a pose."""
 
 from std.testing import assert_almost_equal, assert_equal, assert_true
 from abi.host import FrameState, HostIoTable, VK_CAP_REBAR, VkCaps
 from anim_runtime.skin_runtime import skin_runtime_get_slot, skin_runtime_release
+from ecs.planar_typed import ecs_get_typed
+from scene.scene_components import SceneAnimator, rhi_lookup_scene_comp_ids
 from test_core import (
     _make_empty_frame, _mock_read_file, _mock_write_file, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end,
 )
@@ -24,6 +26,27 @@ def draw(mut s: EditorWorldState, mut f: FrameState) -> Float32:
     return skin_runtime_get_slot(s.skin, 0).time_s
 
 
+def check_commands(mut s: EditorWorldState, mut f: FrameState) raises:
+    """The entity drives the slot every frame, so a command that only changed the slot would be undone."""
+    _ = draw(s, f)
+    assert_true(agent_command(s, f, '{"tool":"set_animation","slot":0,"action":6,"value":1,"bone":1,"weight":0.5}'))
+    var animator = SceneAnimator.default(0)
+    assert_true(ecs_get_typed[SceneAnimator](
+        s.ecs, s.selected_entity_id, rhi_lookup_scene_comp_ids(s.ecs).animator_cid, animator
+    ))
+    assert_equal(animator.ik_bone, UInt32(1))
+    assert_equal(animator.ik_weight, Float32(0.5))
+    for speed in [Float32(2), Float32(1)]:
+        assert_true(agent_command(
+            s, f, '{"tool":"set_animation","slot":0,"action":2,"value":2}' if speed == 2 else '{"tool":"undo"}'
+        ))
+        _ = draw(s, f)
+        assert_equal(skin_runtime_get_slot(s.skin, 0).speed, speed)
+    s.ai.writes_locked = 1
+    assert_true(not agent_command(s, f, '{"tool":"set_animation","slot":0,"action":0,"value":0}'))
+    s.ai.writes_locked = 0
+
+
 def main() raises:
     var track = _trk_begin()
     var s = EditorWorldState()
@@ -39,6 +62,7 @@ def main() raises:
     f.ui_primitives_ptr = UInt64(Int(mem))
     assert_true(agent_command(s, f, '{"tool":"new_scene"}'))
     assert_true(agent_command(s, f, '{"tool":"add_animation"}'))
+    check_commands(s, f)
     assert_true(command(s, f, CMD_PLAY_TOGGLE))
     assert_true(not agent_command(s, f, '{"tool":"play_step"}'))
     var time = draw(s, f)

@@ -5,6 +5,7 @@ from std.memory import OpaquePointer, pack_bits
 from math.vec import TILE_WIDTH, TileF32, Vec3f
 from math.xform import AabbTile, aabb_overlap_tile
 from .contact import ContactSet
+from .jobs import DispatchJobsFn
 from .joint_bank import PhysicsJointBank
 from .narrowphase import collide_bodies
 from .solver import MAX_STEP, MIN_STEP, physics_step
@@ -13,7 +14,8 @@ from .types import (
     PhysicsAllocFn, PhysicsEvent, PhysicsFreeFn, _f32_finite, body_handle_index,
 )
 from .world import (
-    PhysicsWorld, _wake_index, _wake_neighbors, body_bounds_tile, load_vec3, physics_contact_began, physics_is_alive,
+    PhysicsWorld, _wake_index, _wake_neighbors, body_bounds_tile, layers_meet, load_vec3, physics_contact_began,
+    physics_is_alive,
 )
 
 comptime PHYS_EVENT_COLLISION: UInt32 = 1
@@ -122,7 +124,7 @@ def _append_events(world: PhysicsWorld, mut bank: PhysicsJointBank):
             while bits != 0:
                 var o = base + Int(count_trailing_zeros(bits))
                 bits &= bits - 1
-                if o == t or (o < t and (fl[unsafe_offset=o] & BODY_FLAG_TRIGGER) != 0):
+                if o == t or (o < t and (fl[unsafe_offset=o] & BODY_FLAG_TRIGGER) != 0) or not layers_meet(world, t, o):
                     continue
                 if not collide_bodies(world, o if plane else t, t if plane else o, Float32(0.0), contact):
                     continue
@@ -162,13 +164,20 @@ def physics_stepper_destroy(mut stepper: PhysicsFixedStepper, free_fn: PhysicsFr
     stepper = PhysicsFixedStepper.empty()
 
 
+def physics_stepper_forget(stepper: PhysicsFixedStepper):
+    """Drops the positions to blend from. For bodies that were put elsewhere, as by loading a snapshot."""
+    for i in range(stepper.capacity):
+        _previous(stepper, i)[unsafe_offset=3] = 0.0
+
+
 def physics_step_fixed(
     mut world: PhysicsWorld,
     mut stepper: PhysicsFixedStepper,
     mut bank: PhysicsJointBank,
     frame_dt: Float32,
+    dispatch_jobs: Optional[DispatchJobsFn] = None,
 ) -> Int:
-    """Run fixed substeps and update interpolation alpha.
+    """Run fixed substeps and update interpolation alpha. `dispatch_jobs` is the one of `physics_step`.
 
     Direct collection replaces prior events. Each fixed update also starts
     with an empty event bank, even when no substep runs.
@@ -188,7 +197,7 @@ def physics_step_fixed(
     var steps = 0
     while stepper.accumulator >= stepper.fixed_dt and steps < stepper.max_substeps:
         _keep_positions(world, stepper)
-        physics_step(world, bank, stepper.fixed_dt)
+        physics_step(world, bank, stepper.fixed_dt, dispatch_jobs)
         _append_events(world, bank)
         stepper.accumulator -= stepper.fixed_dt
         steps += 1

@@ -160,8 +160,8 @@ int main(int argc, char** argv) {
     (void)has_click_at; (void)click_at_x; (void)click_at_y;
     (void)fail_draw_frame;
 #endif
-    g_resource_dir = resource_dir;
-    g_pak_path = (pak_path && pak_path[0] != '\0') ? pak_path : getenv("MALPHAS_PAK");
+    g_resources.dir = resource_dir;
+    g_resources.pak = (pak_path && pak_path[0] != '\0') ? pak_path : getenv("MALPHAS_PAK");
 
     MALPHAS_ALIGN(64) MalphasVkCaps      vk_caps;
     MALPHAS_ALIGN(64) MalphasFrameState  frame = {0};
@@ -315,7 +315,7 @@ int main(int argc, char** argv) {
         PosixAssetReloadCtx reload_ctx = { vk_renderer, &vk_caps };
         MalphasAssetReloader asset_reloader;
         const MalphasAssetReloaderConfig reload_cfg = {
-            shader_dir, resource_dir, g_pak_path, project.root, NULL, MALPHAS_WATCH_DEFAULT_DEBOUNCE_MS, 1u
+            shader_dir, resource_dir, g_resources.pak, project.root, NULL, MALPHAS_WATCH_DEFAULT_DEBOUNCE_MS, 1u
         };
         const MalphasAssetReloadCallbacks reload_cbs = {
             &reload_ctx, posix_reload_shaders_cb, posix_reload_pak_cb, NULL
@@ -459,7 +459,7 @@ int main(int argc, char** argv) {
             frame.ui_primitive_capacity = malphas_vk_renderer_ui_capacity(vk_renderer);
             frame.dirty_packet_count    = 0u;
 
-            if (project.root && (stage || systems_lib)) {
+            if (project.root) {
                 if (updates_fd >= 0) {
                     project_receive(&project, &updates_fd);
                     frame.frame_flags |= PROJECT_UPDATES_FLAG;
@@ -557,6 +557,7 @@ int main(int argc, char** argv) {
                 int32_t prc = wait_for_os_or_reload(
                     use_wayland, &wl_win, &xcb_win, poll_extra_fd, idle_tmo, &reload_ready
                 );
+                t_prev = now_monotonic_sec() - 1.0 / 60.0; /* The wait counts as one frame at 60 Hz. */
                 if (prc < 0) { running = 0; break; }
                 if (reload_ready) { drain_inotify(inotify_fd); pal_ai_drain_wake(ai_rt); malphas_reloader_note_wake(&asset_reloader); }
                 continue;

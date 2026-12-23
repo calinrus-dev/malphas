@@ -27,7 +27,8 @@ from test_core import (
     _trk_begin,
     _trk_end,
 )
-from ui.ui import UI_FLAG_CLIP_ACTIVE, UIPrimitive, UiRect, ui_begin_frame, ui_end_frame
+from ui.ui import UI_FLAG_CLIP_ACTIVE, UI_KIND_GLYPH_MTSDF, UIPrimitive, UiRect, ui_begin_frame, ui_end_frame
+from workbench.ai_panel import draw_ai_panel
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.commands import CMD_NEW_SCENE, CMD_PLAY_TOGGLE, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command
 from workbench.console_ux import (
@@ -37,8 +38,11 @@ from workbench.console_ux import (
     console_set_level_filter,
     draw_console_panel,
 )
+from workbench.docking import draw_status_bar
 from workbench.profiler_overlay import capture_gpu_swarm_stats, draw_profiler_overlay
 from workbench.state import (
+    AI_PROVIDER_CODEX,
+    AI_PROVIDER_OPENROUTER,
     BOTTOM_TAB_CONSOLE,
     EDITOR_MODE_EDIT,
     EDITOR_MODE_PAUSED,
@@ -51,6 +55,7 @@ from workbench.state import (
     editor_log,
     editor_log_at,
     editor_log_count,
+    editor_set_status,
 )
 from workbench.ux_state import (
     LOG_FILTER_ALL,
@@ -359,6 +364,43 @@ def test_profiler_gpu_swarm_hud(mut state: EditorWorldState, mut frame: FrameSta
     state.profiler_open = 0
 
 
+def _ai_panel_text(mut state: EditorWorldState, mut frame: FrameState) -> String:
+    var prims = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(frame.ui_primitives_ptr))
+    ui_begin_frame(state.ui_ctx, 1280.0, 720.0, 1.0, prims, 16384, None, 0, 4.0)
+    draw_ai_panel(state, frame, UiRect(0.0, 0.0, 360.0, 600.0), _test_alloc_pages, _test_free_pages)
+    var text = String("")
+    for k in range(Int(ui_end_frame(state.ui_ctx))):
+        var p = prims[unsafe_offset=k]
+        if p.kind == UI_KIND_GLYPH_MTSDF:
+            text += chr(Int(p.glyph_or_tex_id) + 32)
+    return text
+
+
+def test_ai_panel_provider_controls(mut state: EditorWorldState, mut frame: FrameState) raises:
+    state.ai.settings_open = 1
+    for pid in [AI_PROVIDER_OPENROUTER, AI_PROVIDER_CODEX]:
+        state.ai.provider_id = pid
+        var text = _ai_panel_text(state, frame)
+        for label in ["Next", "Temp", "MaxT"]:
+            assert_equal(String(label) in text, pid == AI_PROVIDER_OPENROUTER)
+        assert_true("writes" in text)
+    state.ai.provider_id = AI_PROVIDER_OPENROUTER
+    state.ai.settings_open = 0
+
+
+def test_status_bar_shows_a_long_message_whole(mut state: EditorWorldState, mut frame: FrameState) raises:
+    editor_set_status(state, "Unsaved edits from an earlier session found for this scene", LOG_WARN)
+    var prims = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(frame.ui_primitives_ptr))
+    ui_begin_frame(state.ui_ctx, 1280.0, 720.0, 1.0, prims, 16384, None, 0, 5.0)
+    draw_status_bar(state, frame, VkCaps(0, 1, 32, 0, 0, 0, 0, 0, 0, VK_CAP_REBAR, 65536), UiRect(0.0, 692.0, 1280.0, 28.0))
+    var text = String("")
+    for k in range(Int(ui_end_frame(state.ui_ctx))):
+        var p = prims[unsafe_offset=k]
+        if p.kind == UI_KIND_GLYPH_MTSDF and (p.x0 + p.x1) * 0.5 < p.clip_x1:
+            text += chr(Int(p.glyph_or_tex_id) + 32)
+    assert_true("Unsavededitsfromanearliersessionfoundforthisscene" in text.replace(" ", ""))
+
+
 def main() raises:
     var track = _trk_begin()
     var state = EditorWorldState()
@@ -374,6 +416,8 @@ def main() raises:
     test_welcome_banner(state, frame)
     test_shortcuts_f5_and_focus(state, frame)
     test_profiler_gpu_swarm_hud(state, frame)
+    test_ai_panel_provider_controls(state, frame)
+    test_status_bar_shows_a_long_message_whole(state, frame)
 
     _ = io.audio_table_ptr
     editor_world_destroy(state, _test_free_pages)

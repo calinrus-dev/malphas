@@ -18,26 +18,26 @@ Read the `PASS BAKER` and `MPAK OK` lines together. The checked-in [Sanctum sour
 
 | Output | Meshes | Instances | Materials | Textures | Archive entries |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `example.mpak` | 11 | 0 | 10 | 20 | 34 |
-| `instanced.mpak` | 11 | 11 | 10 | 20 | 35 |
+| `example.mpak` | 11 | 0 | 10 | 0 | 14 |
+| `instanced.mpak` | 11 | 11 | 10 | 0 | 15 |
 
-The extra entry is `instances.minst`. This scene does not reduce the mesh count. To measure reuse, reference one mesh from several nodes and compare the number of unique primitives with the number of placements. Archive inspection checks the archive header and table-of-contents checksum. Compare the rendered result with the source separately.
+The extra entry is `instances.minst`. The materials of this file have no textures. `--generate-showcase` adds the procedural ones of the built-in scene. This scene does not reduce the mesh count. To measure reuse, reference one mesh from several nodes and compare the number of unique primitives with the number of placements. Archive inspection checks the archive header and table-of-contents checksum. Compare the rendered result with the source separately.
 
 ## Choose an export path
 
 - **Default** · The baker applies each node transform to mesh geometry. A repeated mesh can consume multiple output slots. A mirrored transform also changes winding.
 - **Instanced** · Use `--instanced` to share a primitive across placements with the same morph weights. Each placement keeps its own transform.
 - **Scale** · For a static preview, `--normalize-unit` centers the scene and fits its base geometry into `[-0.5, 0.5]³`. Light positions and finite ranges follow the same transform. With `--instanced`, the baker adjusts the placement matrices and keeps vertices and morph deltas in local space. Keep source units when aligning with external collision shapes or motion.
-- **Textures** · `--max-tex-size` defaults to 256 for decoded textures. Start with a power of two. PNG decoding is built in. Check Pillow availability for JPEG and WebP. A KTX2 payload can follow a separate pass-through path.
+- **Textures** · `--max-tex-size` defaults to 256 for decoded textures. Start with a power of two. PNG decoding is built in. JPEG and WebP need Pillow. A material without textures keeps its factors. A material texture without a readable image stops the bake. A KTX2 image is copied as it is. A KTX2 normal map must hold the normal in red and green, roughness in blue and metallic in alpha, and serve as the metallic-roughness map too.
 
 ## Prepare a new asset
 
 1. Keep external buffers and image files at the paths referenced by the glTF. Pick one root scene and identify a known object, its expected bounds and its material.
 2. Triangulate before export. The importer accepts only `TRIANGLES` (mode 4, also the default). A different mode in the selected scene stops the bake and preserves the previous pack. Use the zero-based mesh and primitive indices in the error to locate and convert the geometry.
-3. Primitives without an explicit material receive the glTF 2.0 default material (`baseColor=1`, `roughness=1`, `metallic=1`), and omitted `metallicFactor`/`roughnessFactor` values preserve the glTF 2.0 default of `1.0` (while explicit `0` is preserved). Each primitive packs the single UV set (`TEXCOORD_N`) selected by its material; missing sets or mixed UV sets within one primitive stop the bake and leave any previous pack unchanged. Compare two materials sharing an image with different tints and repeat with reversed material order.
-4. Keep output within 2,048 meshes, 512 total materials (including declared unused ones plus an implicit default material when any primitive omits `material`), and 1,024 punctual light placements. Exceeding any limit rejects the bake before replacing an existing pack. Check counts even after a successful exit.
-5. For a skinned model, keep joint animation keys dense and `LINEAR`. Resample `STEP` and `CUBICSPLINE` clips before exporting. The importer takes at most 256 joints per skin and the first 16 animation inputs. It records translation, rotation and scale channels for joints of the first packed skin. Check the first and last poses of each clip.
-6. Keep at most eight morph targets per primitive. The baker reads mesh weights and ignores node overrides. Flattening transforms the base positions but copies morph deltas unchanged. For a static preview, apply the intended deformation in the authoring tool before exporting.
+3. Primitives without an explicit material receive the glTF 2.0 default material (`baseColor=1`, `roughness=1`, `metallic=1`), and omitted `metallicFactor`/`roughnessFactor` values preserve the glTF 2.0 default of `1.0` (while explicit `0` is preserved). Each primitive packs the single UV set (`TEXCOORD_N`) selected by its material, with its `KHR_texture_transform` applied. Missing sets, or maps with different sets or transforms, stop the bake and leave any previous pack unchanged. Textures always repeat and `COLOR_0` is not read. The baker prints a warning when a mesh depends on either. Compare two materials sharing an image with different tints and repeat with reversed material order.
+4. Keep output within 2,048 meshes, 512 total materials (including declared unused ones plus an implicit default material when any primitive omits `material`), 1,024 punctual light placements and 65,536 instanced placements. A mesh holds up to 1,048,576 vertices, 4,194,304 indices and 131,072 meshlets, and a clip up to 2,048 channels and 262,144 keys. Exceeding any limit rejects the bake before replacing an existing pack. Check counts even after a successful exit.
+5. For a skinned model, keep joint animation keys dense and `LINEAR`. Resample `STEP` and `CUBICSPLINE` clips before exporting. The importer takes at most 256 joints per skin and the first 16 animation inputs. It records translation, rotation and scale channels for joints of the first packed skin. Check the first and last poses of each clip. Skinned vertices stay in local space: the transform above the root joints becomes the placement, and the mesh node's transform is ignored. Joints need TRS values, no other node between two of them and one shared transform above the roots.
+6. Keep at most eight morph targets per primitive. Node weights replace mesh weights. Flattening transforms the morph deltas with the base positions.
 
 The baker writes identity placements for flattened meshes when the scene contains punctual lights or textured emission. An `instances.minst` entry alone does not establish mesh reuse. Emission maps require untransformed `TEXCOORD_0`. For KTX2 emission, use native sRGB RGBA8, BC7 or ASTC 4×4 without supercompression.
 

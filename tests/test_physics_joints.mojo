@@ -115,6 +115,27 @@ def test_compound_pendulum_period() raises:
     assert_almost_equal((last - first) / 10.0, expected, atol=expected * 1e-4)
 
 
+def test_fast_top_precesses_level() raises:
+    # A disk that spins about its arm goes round at m g r / (I spin) and stays at its height.
+    for spin in [Float32(50), Float32(200)]:
+        var w, bank = rig(-9.81)
+        var pivot = physics_spawn_body(w, BodyDesc.static_box(Vec3f(0, 0, 0), Vec3f(0.01, 0.01, 0.01)))
+        var top = physics_spawn_body(w, box(Vec3f(1, 0, 0), Vec3f(0.05, 0.5, 0.5), 2))
+        _ = physics_joint_add(bank, JOINT_DISTANCE, pivot, top, Vec3f(0, 0, 0), Vec3f(-1, 0, 0), 0.0, 1.0)
+        var rate = 9.81 * 2 * body_inv_inertia(w, body_handle_index(top)).x / spin
+        physics_set_velocity(w, top, Vec3f(0, 0, -rate))
+        physics_set_angular_velocity(w, top, Vec3f(spin, rate, 0))
+        var turned = Float32(0)
+        var before = Vec3f(1, 0, 0)
+        for _ in range(300):
+            physics_step(w, bank, DT)
+            var p = physics_get_position(w, top)
+            turned += atan2(before.cross(p).y, before.dot(p))
+            before = p
+            assert_true(abs(p.y) < Float32(0.01))
+        assert_almost_equal(turned / (5 * rate), Float32(1), atol=2e-3)
+
+
 def test_still_chain_does_not_stretch() raises:
     for kind in [JOINT_DISTANCE, JOINT_HINGE]:
         var w, bank = rig(-9.81)

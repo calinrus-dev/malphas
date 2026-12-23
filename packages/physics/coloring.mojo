@@ -3,6 +3,7 @@
 from std.bit import count_leading_zeros, count_trailing_zeros
 from math.vec import TILE_WIDTH
 from .contact import PatchPtr
+from .contact_cache import TABLE_EMPTY
 from .storage import CONTACT_COLORS
 from .types import BODY_FLAG_KINEMATIC
 from .world import PhysicsWorld
@@ -46,6 +47,12 @@ def color_patches(world: PhysicsWorld, patches: PatchPtr, count: Int, mut starts
         starts[c] = next
         next += (sizes[c] + TILE_WIDTH - 1) // TILE_WIDTH
     starts[CONTACT_COLORS + 1] = next
+    # The pair table has served its turn in this step. Until the next one it holds the patch of each lane.
+    var lanes = world.u32_col(world.arrays.table)
+    for i in range(next * TILE_WIDTH):
+        lanes[unsafe_offset=i] = TABLE_EMPTY
     for i in range(count):
         var s = Int(patches[unsafe_offset=i].slot)
-        patches[unsafe_offset=i].slot = UInt32(starts[s & 31] * TILE_WIDTH + (s >> 5))
+        var slot = starts[s & 31] * TILE_WIDTH + (s >> 5)
+        patches[unsafe_offset=i].slot = UInt32(slot)
+        lanes[unsafe_offset=slot] = UInt32(i)

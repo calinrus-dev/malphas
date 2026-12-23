@@ -97,7 +97,14 @@ static int project_load_library(ProjectIo* io, const char* lib_path, void** acti
     if (!io || !lib_path || !lib_path[0] || !active || !host) return -1;
     io->generation += 1u;
     io->status = -2;
-    void* next = dlopen(lib_path, RTLD_NOW | RTLD_LOCAL);
+    /* dlopen of a path that is already mapped returns the old image, so load a copy per generation. */
+    char staged[256];
+    if (stage_library(lib_path, "systems", io->generation, staged, sizeof(staged)) != 0) {
+        fprintf(stderr, "Project library load failed: cannot copy %s\n", lib_path);
+        return -1;
+    }
+    void* next = dlopen(staged, RTLD_NOW | RTLD_LOCAL);
+    unlink(staged);
     if (!next) {
         fprintf(stderr, "Project library load failed: %s\n", dlerror());
         return -1;

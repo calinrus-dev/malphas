@@ -21,7 +21,7 @@ from ecs.world import (
 )
 from scene.scene_prefabs import scene_populate_default_scene
 from scene.scene_runtime import scene_rebind_world_hooks, scene_world_init
-from scene.scene_state import scene_set_sim_running, scene_sim_running, scene_state_get, scene_state_set
+from scene.scene_state import CAM_DIST_MAX, scene_set_sim_running, scene_sim_running, scene_state_get, scene_state_set
 from audio import (
     MalphasAudioWorld, ROOM_SANCTUM_CHAMBER, audio_mount_default_acoustics, audio_reset_playback, audio_tick_host,
     audio_world_destroy, audio_world_init, verify_audio_layouts,
@@ -135,9 +135,10 @@ def _try_boot_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrack
         wp.acoustics_mounted = 1
     if wp.contact_scratch_ptr == 0:
         var smem = h[].alloc_pages_fn(PLAYER_CONTACT_SCRATCH_BYTES, 64)
-        if smem:
-            wp.contact_scratch_ptr = UInt64(Int(smem.value()))
-            wp.contact_scratch_cap = PLAYER_CONTACT_SCRATCH_BYTES
+        guard smem else:
+            return False
+        wp.contact_scratch_ptr = UInt64(Int(smem.value()))
+        wp.contact_scratch_cap = PLAYER_CONTACT_SCRATCH_BYTES
     _ = sim_build_physics(wp.physics, wp.ecs, h[].alloc_pages_fn, h[].free_pages_fn)
     scene_set_sim_running(wp.ecs, 1)
     wp.project_mode = 1
@@ -269,7 +270,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
         if not restarted and cur_running != 0 and dt > 0.0:
             wp[].last_collision_triggers = sim_step_physics_with_audio(
                 wp[].ecs, wp[].physics, wp[].audio,
-                wp[].contact_scratch_ptr, wp[].contact_scratch_cap, dt, False, True,
+                wp[].contact_scratch_ptr, wp[].contact_scratch_cap, dt, False, True, h[].dispatch_jobs_fn,
             )
             if (fp[].frame_flags & FRAME_FLAG_PROJECT) != 0 and fp[].io_table_ptr != 0:
                 sim_bind_host_swarm_resource(wp[].ecs, fp[].gpu_telemetry_ptr)
@@ -295,7 +296,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
         var zoom = wp[].input_map.axis(AXIS_ZOOM)
         if abs(zoom) > 1e-4:
             var zst = scene_state_get(wp[].ecs)
-            zst.cam_dist = min(max(zst.cam_dist - zoom * Float32(0.55), Float32(2.0)), Float32(24.0))
+            zst.cam_dist = min(max(zst.cam_dist - zoom * Float32(0.55), Float32(2.0)), CAM_DIST_MAX)
             scene_state_set(wp[].ecs, zst)
 
         var dx = wp[].input_map.axis(AXIS_LOOK_X)

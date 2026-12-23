@@ -197,9 +197,7 @@ void malphas_bench_write_camera(
         }
     }
     cam->cam_sector_km[0] = 0; cam->cam_sector_km[1] = 0; cam->cam_sector_km[2] = 0;
-    cam->pad0 = 0u;
     cam->cam_local_m[0] = ex; cam->cam_local_m[1] = ey; cam->cam_local_m[2] = ez;
-    cam->pad1 = 0.0f;
 }
 
 void malphas_bench_stats_init(MalphasBenchStats* st, uint32_t cap) {

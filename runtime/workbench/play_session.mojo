@@ -1,5 +1,5 @@
 from std.memory import OpaquePointer
-from abi.host import AllocPagesFn, FrameState, FreePagesFn, HostIoTable
+from abi.host import AllocPagesFn, DispatchJobsFn, FrameState, FreePagesFn, HostIoTable
 from audio import audio_reset_playback
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.query import sincos_tile
@@ -24,7 +24,7 @@ from physics import (
     physics_world_destroy,
 )
 from renderer.planner import project_world_to_screen
-from sim_runtime import sim_build_physics, sim_mark_synced_positions, sim_step_physics_with_audio
+from sim_runtime import match_scene_components, sim_build_physics, sim_mark_synced_positions, sim_step_physics_with_audio
 from ui.ui import UiRect, rgba8, ui_line_2d
 from vfs.vfs import (
     MSCENE_ENV_SKY_ENABLED,
@@ -99,13 +99,13 @@ def _pie_populate_physics(mut state: EditorWorldState, world: EcsWorld, alloc_fn
     return sim_build_physics(state.physics, world, alloc_fn, free_fn)
 
 
-def pie_step_physics(mut state: EditorWorldState, dt_sec: Float32):
+def pie_step_physics(mut state: EditorWorldState, dt_sec: Float32, dispatch_jobs: Optional[DispatchJobsFn] = None):
     """Steps Play-in-Editor SoA physics, triggers modal impact audio on contacts, and syncs awake bodies."""
     if state.mode != EDITOR_MODE_PLAY or state.pie_physics_enabled == 0 or state.physics.storage_ptr == 0:
         return
     _ = sim_step_physics_with_audio(
         state.ecs, state.physics, state.audio, state.pie_snapshot_ptr, state.pie_snapshot_cap,
-        dt_sec, state.materials.published, state.meshes.builtin_pool,
+        dt_sec, state.materials.published, state.meshes.builtin_pool, dispatch_jobs,
     )
 
 
@@ -524,7 +524,9 @@ def scene_load_mscene_path(
     # Do not destroy the live scene until the entire incoming world and
     # the undo entry for reopening it are ready.
     var incoming = EcsWorld.empty()
-    var ok = stage_snapshot(state.ecs, incoming, alloc_fn, free_fn, view.payload_ptr, view.payload_size)
+    var ok = match_scene_components(state.ecs, view) and stage_snapshot(
+        state.ecs, incoming, alloc_fn, free_fn, view.payload_ptr, view.payload_size
+    )
     if ok:
         _ = rebind_scene_meshes(incoming, state.meshes)
         ok = undo_push(state.undo, incoming, scene_root(incoming), alloc_fn, free_fn, 0, OPEN_SCENE_ACTION)

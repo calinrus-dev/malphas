@@ -70,16 +70,19 @@ def test_rebound_speed_is_restitution_times_impact() raises:
                 steps(w, 40)
                 near(physics_get_velocity(w, b).y, e * v)
                 physics_world_destroy(w, free)
-    # A drop of 3 m rebounds to e^2 * 3 m
+    # A drop of about 3 m rebounds to e^2 of its height, wherever in a substep it lands
     for e in [Float32(1.0), Float32(0.5)]:
         var w = world(e=e)
-        var b = physics_spawn_body(w, solid(SHAPE_SPHERE, Vec3f(0, 3.5, 0), e=e))
-        var top = Float32(0)
+        for i in range(40):
+            _ = physics_spawn_body(w, solid(SHAPE_SPHERE, Vec3f(Float32(2 * i), 3.5 + 0.001 * Float32(i), 0), e=e))
+        var top = Array[Float32, 41](fill=0)
         for k in range(120):
             physics_step(w, DT)
-            if k > 48:
-                top = max(top, physics_get_position(w, b).y - 0.5)
-        near(top, 3 * e * e)
+            for i in range(1, 41):
+                if k > 48:
+                    top[i] = max(top[i], w.f32_col(w.off_py)[unsafe_offset=i] - 0.5)
+        for i in range(1, 41):
+            near(top[i], (3 + 0.001 * Float32(i - 1)) * e * e)
         physics_world_destroy(w, free)
 
 
@@ -185,6 +188,38 @@ def test_fast_bodies_do_not_cross_thin_ones() raises:
             assert_true(physics_get_position(w, b).dot(dir) < Float32(0))
             assert_true(physics_get_velocity(w, b).dot(dir) < Float32(1))
             physics_world_destroy(w, free)
+    # Nor while they spin, whatever the pose in which they reach the wall
+    for seed in range(150):
+        var g = Dice(seed)
+        var w = world(floor=False)
+        w.gravity_y = 0
+        _ = physics_spawn_body(w, BodyDesc.static_box(Vec3f(0, 0, 0), Vec3f(0.01, 5, 5)))
+        var p = Vec3f(-2 - g.share(), 0, 0)
+        var b = physics_spawn_body(
+            w, BodyDesc.dynamic_box(p, Vec3f(0.05, 0.02, 0.1)) if seed % 2 == 0 else BodyDesc.dynamic_capsule(p, 0.03, 0.1)
+        )
+        physics_set_orientation(w, b, g.turn().normalized())
+        physics_set_velocity(w, b, Vec3f(Float32(50 if seed % 4 < 2 else 200), 0, 0))
+        physics_set_angular_velocity(w, b, g.vec(30))
+        steps(w, 8)
+        assert_true(physics_get_position(w, b).x < Float32(0))
+        physics_world_destroy(w, free)
+    # With the flag, a body stops at what it meets but not at the one it is tied to
+    for tied in [False, True]:
+        var w = world(floor=False)
+        w.gravity_y = 0
+        var bank = PhysicsJointBank.empty()
+        assert_equal(physics_joint_bank_init(bank, alloc, 4, 64), Int32(0))
+        var a = physics_spawn_body(w, solid(SHAPE_SPHERE, Vec3f(-1, 0, 0), 0.1))
+        var b = physics_spawn_body(w, solid(SHAPE_SPHERE, Vec3f(0, 0, 0), 0.1, 1000))
+        w.u32_col(w.off_flags)[unsafe_offset=body_handle_index(a)] |= BODY_FLAG_CCD
+        if tied:
+            _ = physics_joint_add(bank, JOINT_DISTANCE, a, b, Vec3f(0, 1, 0), Vec3f(0, 1, 0), stiffness=0, damping=0, rest_length=1)
+        physics_set_velocity(w, a, Vec3f(120, 0, 0))
+        physics_step(w, bank, DT)
+        assert_equal(physics_get_position(w, a).x > Float32(0.5), tied)
+        physics_joint_bank_destroy(bank, free)
+        physics_world_destroy(w, free)
     # A fast box sliding over flush tiles hits none of their edges
     var w = world(floor=False)
     for k in range(20):
@@ -397,6 +432,26 @@ def test_embedded_body_leaves_the_floor_before_it_sleeps() raises:
         physics_world_destroy(w, free)
 
 
+def test_nothing_sleeps_in_the_air() raises:
+    """Under weak gravity a thrown pair is slow for a second at the top. Without gravity it may rest there."""
+    for g in [Float32(-0.05), Float32(0)]:
+        var w = world()
+        w.sleep_delay_sec = 0.45
+        w.gravity_y = g
+        var bank = PhysicsJointBank.empty()
+        _ = physics_joint_bank_init(bank, alloc, 16, 16)
+        var a = physics_spawn_body(w, solid(SHAPE_SPHERE, Vec3f(0, 1, 0)))
+        var b = physics_spawn_body(w, solid(SHAPE_SPHERE, Vec3f(2, 1, 0)))
+        _ = physics_joint_add(bank, JOINT_DISTANCE, a, b, Vec3f(0, 0, 0), Vec3f(0, 0, 0), 2)
+        if g != 0:
+            physics_set_velocity(w, a, Vec3f(0, 0.1, 0))
+            physics_set_velocity(w, b, Vec3f(0, 0.1, 0))
+        for _ in range(900):
+            physics_step(w, bank, DT)
+        assert_true(physics_is_sleeping(w, a))
+        assert_almost_equal(physics_get_position(w, a).y, Float32(0.5) if g != 0 else Float32(1), atol=2e-3)
+
+
 def test_trigger_changes_and_new_walls_wake_sleepers() raises:
     for mode in range(3):
         var w = world()
@@ -555,6 +610,39 @@ def test_random_impacts_and_chains_never_gain_energy() raises:
                     if not energy(w) <= most:
                         raise Error(t"linked {linked} speed {speed} seed {seed}: {energy(w)} J of {most} J")
     physics_joint_bank_destroy(bank, free)
+    physics_world_destroy(w, free)
+
+
+def test_blows_pass_along_and_crowds_never_gain_energy() raises:
+    # A ball stops at a row of five and the last one leaves with its speed
+    var w = world(floor=False)
+    w.gravity_y = 0
+    for i in range(6):
+        var b = physics_spawn_body(w, solid(SHAPE_SPHERE, Vec3f(Float32(i) if i > 0 else -0.5, 0, 0), e=1))
+        if i == 0:
+            physics_set_velocity(w, b, Vec3f(5, 0, 0))
+    steps(w, 30)
+    near(w.f32_col(w.off_vx)[unsafe_offset=5], 5)
+    assert_almost_equal(energy(w), 12.5, atol=0.1)
+    # 27 bodies with little room in a closed box
+    for shape in [SHAPE_SPHERE, SHAPE_BOX, SHAPE_CAPSULE]:
+        var g = Dice(1)
+        physics_world_reset(w)
+        w.gravity_y = 0
+        for i in range(6):
+            var side = Float32(1 - 2 * (i % 2))
+            var inward = Vec3f(0, 0, side)
+            if i < 4:
+                inward = Vec3f(side, 0, 0) if i < 2 else Vec3f(0, side, 0)
+            _ = physics_spawn_body(w, BodyDesc.static_plane(inward * -1.6, inward, 1, 0))
+        for i in range(27):
+            var d = solid(shape, Vec3f(Float32(i % 3 - 1), Float32(i // 3 % 3 - 1), Float32(i // 9 - 1)) * 1.05, e=1)
+            d.vel = g.vec(5)
+            _ = physics_spawn_body(w, d)
+        var most = energy(w) * 1.001
+        for _ in range(60):
+            physics_step(w, DT)
+            assert_true(energy(w) <= most)
     physics_world_destroy(w, free)
 
 

@@ -588,7 +588,7 @@ void malphas_vk_sirius_record_passes(
         guide.pad[0] = scene_instances;
         const uint64_t guide_aux = r->rt_enabled ? malphas_vk_sirius_light_tiles_bda(r) : r->buf_guide_nodes.bda;
         memcpy(guide.pad + 1, &guide_aux, sizeof(guide_aux));
-        /* 16-lane cooperative update: 4 probe cells per 64-thread workgroup (rolling 256 anchors + 2304 live screen probes). */
+        /* 16-lane cooperative update: 4 probe cells per 64-thread workgroup (rolling 256 anchors + 2304 probes from the screen). */
         uint32_t probe_inst = scene_instances > 256u ? 256u : scene_instances;
         uint32_t guide_wg   = (probe_inst * 6u + 2304u + 3u) / 4u;
         r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sir_pipe);

@@ -63,7 +63,7 @@ mkdir malphas-0.1.0 && tar -xzf malphas-engine-0.1.0-linux-x86_64.tar.gz -C malp
 ./install.sh                                           # links malphas, malphas-editor, malphas-player, malphas-baker, malphas-ctl
 malphas doctor                                         # verify Vulkan loader/ICDs, shaders, PAL & cores
 malphas new ~/games/my-game --template third-person    # blank | third-person | voxel
-malphas dev ~/games/my-game                            # open in Malphas Workbench (live Play + hot-reload)
+malphas dev ~/games/my-game                            # open in Malphas Workbench
 ```
 
 The release bundle does not compile a project's Mojo systems and cannot run `malphas pack`. Both need a [source checkout](docs/GETTING_STARTED.md#5-package-for-distribution-malphas-pack).
@@ -110,7 +110,7 @@ Engineering maturity across 12 axes tracked in [`docs/maturity.json`](docs/matur
 | --- | --- | ---: | :---: | --- | --- |
 | **Engine** (85%) | **ECS & Data Plane** | **85%** | `4/5` | Planar SoA slabs, SIMD query plane & Mojo 1.3 typed Span/annotation views; AccessSpec DAG, relations & prefabs; Binary snapshots & validated roundtrip; FNV-64 deterministic ReplayStream | Bevy-style Plugins/States/Schedules, external Linux SDK soak, and standalone WASM target |
 |  | **Vulkan 1.3 & Sirius GI** | **90%** | `4/5` | Bindless Visibility Buffer & 2-phase Hi-Z culling; GPU Swarm, MalphasSwarmTable, sub-range scatter & maxDrawIndirectCount clamp; Sirius ReSTIR/SDF clipmap & HW RT; C11 RenderGraph/barrier gates & visual diff | Finer SDF proxy fidelity on thin occluders and opacity micromaps |
-|  | **Physics & Dynamics** | **90%** | `4/5` | SoA rigid-body solver & 3D inertia tensors; Exact OBB/capsule/sphere casts & overlaps; Joint constraints & capsule character controller; Continuous collision detection (CCD) | Convex-hull colliders |
+|  | **Physics & Dynamics** | **90%** | `5/6` | SoA rigid-body solver & 3D inertia tensors; Exact OBB/capsule/sphere casts & overlaps; Joint constraints & capsule character controller; Continuous collision detection (CCD); Convex-hull colliders | Static triangle-mesh colliders |
 |  | **Animation & Audio** | **80%** | `2/3` | Skeleton/IBM, SIMD skinning, state machine & 2-bone IK; Phoenix spatial audio bridge & null-backend host test | Timeline clip cue authoring and ragdoll/cloth pose blending |
 |  | **Cross-Platform PAL & SDK** | **75%** | `4/6` | Linux Wayland/XCB + zero-RPATH bundles; Win64 MSVC /W4 /WX PAL & relocatable ZIP; Android NDK ARM64 PAL; C11 / Python / Rust SDK verified outside checkout | Physical hardware soak runs on Windows 11, macOS, and Android APK presentation |
 |  | **Tooling, CLI & CI** | **90%** | `4/5` | Unified malphas CLI & cross-platform installers; Hygiene, naming, layers & status radar gates; 9-category disk/AI-token footprint auditor & CI gate; Bael rules/memory presets & 0-editor Player CI check | Native in-engine glTF/GLB importer and signed release binaries |
@@ -195,8 +195,8 @@ The [CI workflows](.github/workflows/ci.yml) validate 7 automated gates across h
 See [Verifying a contribution](docs/CI.md) for CI scope selection and revision checks.
 
 - **Linux host & archives (`pixi run dist`)** — `pixi run build-editor` and `pixi run build-player` produce separate `libmalphas_core.so` libraries (CI verifies zero editor symbols in Player). Produces `dist/malphas-0.1.0-linux-x86_64.tar.gz` (editor, Player, tools, shaders, packages, `pkg-config` headers, checksums) and `dist/malphas-player-0.1.0-linux-x86_64.tar.gz` (zero-editor Player, compressed showcase, shaders, checksums). Both archive tests verify zero build-tree `RPATH`/`NEEDED`, preserve caller working directory via `MALPHAS_RESOURCE_DIR`, and fail nonzero if `--headless-render` fails.
-- **Standalone Mojo source archive** — `tar -xzf dist/malphas-libs-src-0.1.0.tar.gz -C "$sources" && pixi run mojo run -I "$sources/malphas-libs" tests/test_input_standalone.mojo`.
-- **Windows x64** — `pixi run build-win64` and `pixi run build-win64-player` cross-compile the cores; stage `build/win64-player/malphas_core.dll`, `build/shaders/*.spv`, and `build/assets/showcase.mpak` before `python3 scripts/package_dist.py --win64-zip`.
+- **Standalone Mojo source archive** — `sources=$(mktemp -d) && tar -xzf dist/malphas-libs-src-0.1.0.tar.gz -C "$sources" && pixi run mojo run -I "$sources/malphas-libs" tests/test_input_standalone.mojo`.
+- **Windows x64** — `pixi run build-win64` and `pixi run build-win64-player` cross-compile the cores. On Windows, `python3 scripts/verify_abi.py --compile-pal` builds `build/verify/pal_win32.exe`. Stage it with `build/win64-player/malphas_core.dll`, `build/shaders/*.spv`, and `build/assets/showcase.mpak` before `python3 scripts/package_dist.py --win64-zip`.
 - **Android ARM64** — Run `pixi run build-android`, `pixi run build-android-shaders` (requires SPIRV-Tools), and `python3 scripts/build_android_pal.py --api 31 --require-ndk` to link `libmalphas_android_pal.so`.
 - **macOS Apple Silicon (not tested)** — `python3 scripts/verify_abi.py --compile-pal` compiles the Cocoa + Stolas host.
 - **C headers via `pkg-config`** — From an extracted engine archive, run `export PKG_CONFIG_PATH="$PWD/lib/pkgconfig" && pkg-config --cflags malphas-abi` (headers validated with `cc -std=c11 -fsyntax-only`).

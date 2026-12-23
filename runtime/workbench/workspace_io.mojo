@@ -4,7 +4,7 @@ from std.benchmark import keep
 from std.memory import OpaquePointer, bitcast
 from std.utils import StaticTuple
 from abi.host import AllocPagesFn, FrameState, FreePagesFn, HostIoTable
-from ui.ui import ui_set_theme
+from ui.ui import ACCENT_COUNT, ui_set_theme
 from workbench.recovery import recovery_tick
 from workbench.state import BOTTOM_TAB_CONSOLE, EditorWorldState
 
@@ -55,10 +55,15 @@ def _fnv1a_bytes(buf: Pointer[UInt8, ImmAnyOrigin], n: Int) -> UInt64:
     return h
 
 
+def _saved_accent(state: EditorWorldState) -> UInt32:
+    """A chosen colour, which carries opaque alpha, or the number of a preset."""
+    return state.custom_accent_rgba if state.custom_accent_rgba != 0 else state.ui_ctx.theme.accent_id
+
+
 def workbench_layout_hash(state: EditorWorldState) -> UInt64:
-    """Deterministic hash of persisted dock geometry and panel visibility."""
+    """Deterministic hash of the persisted dock geometry, panel visibility and theme."""
     var h: UInt64 = 0xCBF29CE484222325
-    var vals = StaticTuple[UInt32, 11](
+    var vals = StaticTuple[UInt32, 12](
         bitcast[DType.uint32, 1](state.left_w),
         bitcast[DType.uint32, 1](state.right_w),
         bitcast[DType.uint32, 1](state.ai.panel_w),
@@ -70,8 +75,9 @@ def workbench_layout_hash(state: EditorWorldState) -> UInt64:
         state.console_open,
         state.bottom_tab,
         UInt32(1) if state.ui_ctx.theme.is_light else UInt32(0),
+        _saved_accent(state),
     )
-    for i in range(11):
+    for i in range(12):
         h ^= UInt64(vals[i])
         h *= 0x100000001B3
     return h
@@ -101,7 +107,7 @@ def workbench_layout_save(state: EditorWorldState, frame: FrameState) -> Bool:
     _wr_u32(wp, 40, state.console_open)
     _wr_u32(wp, 44, state.bottom_tab)
     _wr_u32(wp, 48, UInt32(1) if state.ui_ctx.theme.is_light else UInt32(0))
-    _wr_u32(wp, 52, state.ui_ctx.theme.accent_id)
+    _wr_u32(wp, 52, _saved_accent(state))
     var csum = _fnv1a_bytes(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(wp)), 56)
     _wr_u32(wp, 56, UInt32(csum & 0xFFFFFFFF))
     _wr_u32(wp, 60, UInt32((csum >> 32) & 0xFFFFFFFF))
@@ -158,9 +164,10 @@ def workbench_layout_load(mut state: EditorWorldState, frame: FrameState) -> Boo
         keep(buf)
         return False
 
-    state.left_w = min(max(lw, Float32(180.0)), Float32(640.0))
-    state.right_w = min(max(rw, Float32(220.0)), Float32(680.0))
-    state.ai.panel_w = min(max(aw, Float32(260.0)), Float32(720.0))
+    # compute_dock_layout limits the panels to a share of the window.
+    state.left_w = max(lw, Float32(180.0))
+    state.right_w = max(rw, Float32(220.0))
+    state.ai.panel_w = max(aw, Float32(260.0))
     state.console_h = min(max(ch, Float32(100.0)), Float32(520.0))
     state.bottom_h = min(max(bh, Float32(24.0)), Float32(96.0))
     state.left_collapsed = 1 if _rd_u32(rp, 28) != 0 else 0
@@ -170,12 +177,21 @@ def workbench_layout_load(mut state: EditorWorldState, frame: FrameState) -> Boo
     var bt = _rd_u32(rp, 44)
     state.bottom_tab = bt if bt <= 2 else BOTTOM_TAB_CONSOLE
     var is_light = _rd_u32(rp, 48) != 0
-    var acc_id = _rd_u32(rp, 52)
-    if state.ui_ctx.theme.is_light != is_light or state.ui_ctx.theme.accent_id != acc_id:
-        ui_set_theme(state.ui_ctx, is_light, acc_id, state.custom_accent_rgba)
+    var accent = _rd_u32(rp, 52)
+    state.custom_accent_rgba = accent if accent >= ACCENT_COUNT else UInt32(0)
+    ui_set_theme(state.ui_ctx, is_light, accent if accent < ACCENT_COUNT else UInt32(0), state.custom_accent_rgba)
     state.layout_dirty = 1
     keep(buf)
     return True
+
+
+def workbench_layout_flush(mut state: EditorWorldState, frame: FrameState):
+    """Saves a changed layout now."""
+    var now = workbench_layout_hash(state)
+    if now != state.layout_last_hash:
+        _ = workbench_layout_save(state, frame)
+        state.layout_last_hash = now
+    state.layout_save_timer_s = 0.0
 
 
 def workbench_workspace_tick(
@@ -197,13 +213,10 @@ def workbench_workspace_tick(
     if dt > Float32(0.25):
         dt = Float32(0.25)
 
-    var cur_hash = workbench_layout_hash(state)
-    if cur_hash != state.layout_last_hash:
+    if workbench_layout_hash(state) != state.layout_last_hash:
         state.layout_save_timer_s += dt
         if state.layout_save_timer_s >= WORKSPACE_LAYOUT_SAVE_DEBOUNCE_S:
-            _ = workbench_layout_save(state, frame)
-            state.layout_last_hash = cur_hash
-            state.layout_save_timer_s = 0.0
+            workbench_layout_flush(state, frame)
     else:
         state.layout_save_timer_s = 0.0
 

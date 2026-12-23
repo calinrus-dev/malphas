@@ -419,7 +419,7 @@ def synthesize_pbr_mtex_pair(mat_idx: int, mat: BakedMaterial, size: int = 128) 
                 (heights[yp + xm] + 2.0 * heights[yp + x] + heights[yp + xp])
                 - (heights[ym + xm] + 2.0 * heights[ym + x] + heights[ym + xp])
             ) * strength
-            nx, ny, nz = vec_norm(-gx, -gy, 1.0)
+            nx, ny, nz = vec_norm(-gx, gy, 1.0)  # Rows grow down, green points up.
             idx = yc + x
             p = idx * 4
             nrm_px[p] = _clamp_u8(nx * 0.5 + 0.5)

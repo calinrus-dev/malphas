@@ -3,6 +3,50 @@
 All notable changes to **Malphas** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [Unreleased]
+
+### Added
+- **Physics:** convex hulls, collision layers, and snapshots that go back to a moment with the same bits. A step splits over the threads of the host.
+- **C SDK:** 61 functions for components, change tracking, relations, prefabs, world settings, fixed steps and queries. Existing structs and ABI versions do not change.
+- **Workbench:** a recovery copy beside each scene, offered in a banner after a crash.
+- **Projects:** `pak=` in `malphas.project` names a scene pack that `malphas pack` ships with the game.
+
+### Changed
+- **Physics:** `physics_step` solves contacts and joints together in substeps, with friction cones, persistent contacts and sleeping islands. Most scenes cost 2.3 to 4 times more than before and dense piles of small bodies a fifth. `cell_size` is gone from `physics_world_init*`, and `PhysicsEvent.pad0` is now `began`.
+- **Animation:** `RootMotionDelta` is in the frame of the root at the start of the step. Transitions play only the target clip and decay the offset to the pose on screen. One with a trigger and an exit time needs both, and keeps the trigger until the exit.
+- **ECS:** `ecs_world_reset` keeps entity generations, so ids after a reset are not those of a new world. `Schedule` is movable and no longer trivially copyable. `add_system` registers a component that the world does not know. A component or resource type that owns memory no longer compiles, and `add_relation[ChildOf]` sets the parent of the hierarchy.
+- **Golden Master:** scenes are lit like their references, so the figures do not compare with those of 0.1.0.
+- **macOS:** CI no longer builds or tests it.
+- **Builds:** host cores and packed projects target `x86-64-v3`. `clang` and `llvm-tools` need version 23.
+- **C SDK:** `mecs_despawn` and `mphys_despawn_body` return -2 for a stale handle, a failed `mecs_spawn` returns `MECS_INVALID_ENTITY`, and invalid physics queries return -1.
+- **Workbench:** Open refuses while the scene has unsaved changes, and Save refuses if the file changed on disk.
+
+### Fixed
+- **Physics:** long rays, rays at the shared edges of a mesh and capsule sweeps against turned boxes hit where they should. Spinning bodies stop at thin walls, a fast top stays up, and a crowd of impacts adds no energy. A thrown body no longer falls asleep in the air under weak gravity, and the spin of a ball no longer depends on what an empty slot of its world holds.
+- **Math:** octahedral, RGB9E5, inverse and projection helpers at small scales and range edges, equal on CPU and GPU.
+- **Input replay:** a modifier released without another event is recorded.
+- **Render graph:** the first use of reused transient memory waits for the resource that held it before.
+- **Sirius GI:** surfaces off the screen light the visible ones over several bounces. The Golden Master means rise from 25.5 to 28.4 dB with ray tracing and from 20.1 to 21.6 dB without. Reuse counts samples that found no light, so it no longer brightens shadowed regions. Emissive shadow rays end at the light sample. A light in a mirrored instance, or with vertex normals that point to its back, shines from its front face. The SDF clipmap and World Cache follow the camera.
+- **Tier 0:** walls thinner than a voxel block light in the SDF clipmap, at least one voxel thick. The Golden Master mean rises from 18.3 to 20.0 dB.
+- **Rendering:** invalid barriers, and entities or scene data lost when a table grows or a pack fails to reload. Hidden entities leave the image, and a small window no longer stops the renderer. The view reaches 1,000 m, and an imported mesh no longer vanishes while part of it is in view. The sun angles of the Environment turn the sun. Under an authored sky, fog density 0 draws no haze.
+- **Play:** scenes keep real time down to 4 fps, colliders follow the entities that a project moves, spawns or despawns, and a jump press is buffered once. The third-person camera and the direction of sounds match the view.
+- **Animation:** IK reach and chains, Hermite tangents, root motion over several cycles and clocks that stopped after days. Characters of 129 to 256 joints play the clip they are told to, where they always looped the first one.
+- **ECS:** observers that change entities, `Changed[T]` after a row moves, exact snapshots and incomplete hierarchies. A handle from before a reset stays dead, tile loads stay inside the column, and `add_tag` honours `CoreDisabled` and `CorePrefab`. A snapshot finds its runtime components by schema hash, whatever the order in which the world registered them.
+- **Audio:** impact sound banks load with the right layout, survive a reset and ring out. Rooms use their baked reverb time, and a full mixer drops the least audible voice.
+- **Hot reload:** scene hooks point at the new core. The watcher notices replaced directories and dropped events.
+- **Workbench:** Duplicate copies lights, materials and cameras, Undo keeps the edited object selected, the rotate ring follows the pointer, and a typed value survives a click on another row. Assets drop under the pointer. Pause holds the skeletal pose, and a surface needs a mesh. Animation commands change the entity and can be undone, and the last layout change is saved. Delete and Duplicate act on the whole selection, a second Environment is refused, and the AI panel shows only the settings its provider uses. In a narrow viewport the recovery banner no longer lies under the orientation axes, which took the click.
+- **Projects:** `malphas pack` refuses assets that link to files outside the project. `malphas dev` and `malphas play` open the scene of the project. An update compares `third-person` and `voxel` projects with their own template.
+- **Scene files:** a load matches components by schema, so a scene edited over two sessions loads in the Player.
+- **Assistant tools:** `read_file` refuses `.env*`, escaped text is decoded, unknown names are refused, and `spatial_view` lists the entities in view first.
+- **Hosts:** the Linux host exits when the X server dies. The Win32 host asks before closing, keeps drags that leave the window, releases keys on focus loss, handles Alt+F4 and scales with the display.
+- **glTF import:** normal maps without authored tangents are no longer inverted. Bake those packs again. Sparse accessors and shared texture transforms are applied, and a missing image or an oversized mesh stops the bake. A material without textures keeps its factors, and a skinned mesh stays under a moved armature.
+- **Android:** the library is linked with 16 KiB pages. The picture stays upright on a turned screen, a frame lost to an outdated swapchain is drawn again, and a new touch no longer jumps the camera.
+- **Window:** a failed swapchain rebuild is tried again on the next frame instead of drawing without one.
+- **Packaged games:** the bundles ship the acoustic tables.
+- **Windows Player:** the zip has the acoustic tables, and the host finds its files when it starts from another folder.
+- **Windows installer:** `install.ps1` leaves a `runtime` folder that is not its own alone, and keeps variables in the user PATH.
+- **C SDK:** wrong error values, a plane that launched bodies and a growing world that lost capacity.
+
 ## [0.1.0] — 2026-12-21
 
 Initial public preview release of Malphas: a freestanding Mojo 1.3.0 simulation core paired with a C11 Vulkan 1.3 platform layer, 10 standalone libraries, Malphas Workbench, zero-editor Malphas Player, and cross-platform packaging.

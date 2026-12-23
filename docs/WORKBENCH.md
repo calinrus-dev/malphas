@@ -79,6 +79,8 @@ The status bar shows the project folder and scene, with `*` for unsaved edits. *
 
 Open the template’s `main` scene. With **Systems ready**, press **Play** to spin the orange cube and use WASD to move the green sphere. The template turns the cube at one radian per second and moves the sphere at two units per second. **Pause** freezes the simulation and **Stop** restores the authored world. Primitives record their semantic `AuthoredMeshRef` so reopening a scene against a reordered mesh catalog remaps their slots automatically. System targets resolve generation-exact `SceneRoleBindings` (`ROLE_SPIN`, `ROLE_MOVE`) stored on the scene root — deleting and recreating an entity in a reused slot invalidates stale bindings until explicitly rebound (`{"tool":"bind_role","role":"move","entity_id":3}`). Both Workbench Play and the standalone Player execute the same shared `modules/sim_runtime/` project lifecycle; build a relocatable zero-editor project Player bundle with `python3 scripts/package_dist.py --project-bundle "../My Game"` (or run `pixi run test-project-parity`).
 
+In the Player, Space pauses or resumes the simulation, G toggles Sirius GI and L toggles the guide lobes. With a project loaded, R restarts it from the authored scene.
+
 The configured systems package exports `tick(mut world: EcsWorld, keys: InputActionMap, dt: Float32)`. It runs after the Play physics step, before rendering. The first two axes are D/A and W/S. Compiled code can import the ECS, math, input, physics and animation packages. Check the Console for build and load failures and the launching terminal for complete diagnostics. Run `pixi run test-project-systems` to build a fresh template and test 20 ticks through the shared library.
 
 To check live reload, keep Play running and change `var step = 2 * dt` in `systems/gameplay.mojo` to `var step = -2 * dt`. Save, wait for **Project systems loaded** and press D. The sphere now moves left. Restore the original expression and save again. The launcher checks Mojo sources every 400 ms and compiles outside the editor process. The host checks a complete candidate at a frame boundary and calls `malphas_reload` before replacing the active module. A compiler or loader failure keeps the last good module and the live world. With no successful build yet, Play runs without user systems. Changing the manifest or systems directory requires relaunching the project.
@@ -95,9 +97,12 @@ Finish text entry with Enter or cancel with Escape before using shortcuts. F1 op
 | Frame a selection | F centers the orbit target. **Fit** estimates framing for the selection and its children. |
 | Change view | 2 selects orthographic view and 3 returns to perspective. F11 or Shift+Space toggles the enlarged viewport. |
 | Transform in Edit | W selects Move, E rotates yaw and R scales. Release the camera drag first. V toggles the selected entity's Velocity component. |
-| Duplicate or delete | Ctrl+D duplicates the selected entity. Delete or Backspace removes the selected subtree. Inspect children before deleting. |
+| Duplicate or delete | Ctrl+D duplicates every selected entity, without its children. Delete or Backspace removes every selected subtree. Each is one Undo step. Inspect children before deleting. |
 | Inspect rendering | G toggles Sirius GI guiding. L toggles the guide lobes. Both affect the scene's saved settings. |
-| Restore panels | Ctrl+1 toggles Scene, Ctrl+2 Inspector and Ctrl+3 Assets. B also toggles Assets. P toggles the profiler. The backtick key toggles Console. |
+| Add an object | N spawns the next prefab. |
+| Play | Space plays and pauses, and Escape stops. |
+| Restore panels | Ctrl+1 toggles Scene, Ctrl+2 Inspector, Ctrl+3 Assets and Ctrl+I the AI Assistant. B also toggles Assets. P toggles the profiler. The backtick key toggles Console. |
+| Change the theme | T switches between dark and light. |
 
 ## Select and edit
 
@@ -113,11 +118,19 @@ In 3D Edit mode, click a light or camera icon in the viewport to select the obje
 
 ### Inspect the hierarchy from an agent
 
-With Workbench running, open a second terminal at the repository root and run `pixi run ctl status` to check the connection. For a custom socket, set `MALPHAS_AI_IPC` to the same path for the client. The following JSON examples are requests to the editor bridge. Agents can step a paused Play session with `{"tool":"play_step"}` and edit sibling hierarchy or layout with `group`, `ungroup`, `reparent` (`{"tool":"reparent","entity_id":4,"parent_id":2,"keep_world":true}`), `align` (`{"tool":"align","axis":"x"}`) and `distribute` (`{"tool":"distribute","axis":"x"}`). Use the command palette for **Restart from Authored Scene**.
+With Workbench running, open a second terminal at the repository root and run `pixi run ctl status` to check the connection. For a custom socket, set `MALPHAS_AI_IPC` to the same path for the client. The JSON examples in this guide are requests to the editor bridge. Send one with `pixi run ctl cmd '{"tool":"play_step"}'`. Agents can step a paused Play session with `{"tool":"play_step"}` and edit sibling hierarchy or layout with `group`, `ungroup`, `reparent` (`{"tool":"reparent","entity_id":4,"parent_id":2,"keep_world":true}`), `align` (`{"tool":"align","axis":"x"}`) and `distribute` (`{"tool":"distribute","axis":"x"}`). Use the command palette for **Restart from Authored Scene**.
+
+End each request with a newline. The client connects only to a socket owned by its user, and a second editor leaves a live socket alone. Assistant and IPC `write_file` requests return `protected_path` for `.env*`, `.mcp.json` and anything under `.github/` or `.claude/`, and `read_file` does for `.env*`.
 
 `pixi run ctl inspect` or `{"tool":"inspect_scene"}` returns the first page in ascending entity ID order. If `next_after` is 24, request `pixi run ctl inspect --after 24` or `{"tool":"inspect_scene","after":24}`. Stop at `"next_after":null`. The optional `--limit` or `limit` accepts 1–24 rows and defaults to 24. A page may be shorter to fit IPC. Use the cursor even when IDs have gaps. Each page reads the current scene, so restart after structural edits.
 
 Each entity has a `parent_id` from the scene tree. A zero means no visible parent. For a parent of 7, send `{"tool":"set_selection","entity_id":7}` or run `pixi run ctl select 7`. Hidden objects are included. Prefab definitions are skipped.
+
+### Connect an MCP client or the assistant
+
+`python3 scripts/malphas_mcp.py` is an MCP server on standard input and output. It forwards each call to the running editor through the same socket. [`.mcp.json`](../.mcp.json) is the entry that this repository uses.
+
+The **AI Assistant** panel (Ctrl+I) starts with OpenRouter and reads the key from `OPENROUTER_API_KEY`.
 
 ### Per-instance materials
 
@@ -139,9 +152,9 @@ Click the color swatch for Albedo tint, Emission or Light color. Choose a color 
 
 Use **Create** or send `{"tool":"spawn_primitive","kind":"first","x":0,"y":1,"z":0}`. Positions are local to the root. The built-in pool provides **Cube**, **Sphere** and **Torus** in Create and the palette. Agents can use `cube`, `sphere` and `torus` or their existing aliases `first`, `second` and `third`. An asset pack without a shape catalog exposes only slot order. Use `inspect_scene` and read `mesh_kinds` for the current names. Light kinds are `point`, `spot` and `directional`. Both `camera` and `group` work independently of the catalog.
 
-Use **+ Components** to attach a point light, camera, environment or animation to an existing entity. Agents can send `{"tool":"add_light"}`, `add_camera`, `add_environment` or `add_animation`. These tools use the selection unless you supply `entity_id`. Repeating an attachment fails and preserves its values. Attaching animation creates a `SceneAnimator` with default settings.
+Use **+ Components** to attach a point light, camera, environment or animation to an existing entity. Agents can send `{"tool":"add_light"}`, `add_camera`, `add_environment` or `add_animation`. These tools use the selection unless you supply `entity_id`. Repeating an attachment fails and preserves its values. A scene takes one Environment, so a second attachment fails and the status line names its owner. Attaching animation creates a `SceneAnimator` with default settings.
 
-For a camera, send `{"tool":"set_scene_choice","field":"proj_kind","value":1}` to choose orthographic projection. An optional `entity_id` targets a specific entity. Choose an integer from the table after attaching the component. Each change supports Undo and Redo.
+For a camera, send `{"tool":"set_scene_choice","field":"proj_kind","value":1}` to choose orthographic projection. An optional `entity_id` targets a specific entity. Choose an integer from the table after attaching the component. Each change supports Undo and Redo. The Camera component does not drive any view yet: the viewport and the Player use the orbit camera saved with the scene.
 
 | Component | Field | Options |
 | --- | --- | --- |
@@ -194,7 +207,8 @@ Play stages another world in memory. Pause leaves that copy active. **Step One F
 To test physics on a scratch copy of `pedestal`, select the sphere in Edit, set Y to 2 and ensure it has Velocity. Use V once if the component is absent. Start Play and open Ctrl+K → **Toggle Physics Bounds in Play**. Pause and step to compare the collision box with the visible mesh. Stop and check the authored Y of 2. Keep any experiment you want under a separate scene name.
 
 - The built-in startup scene makes renderable objects with Velocity bob and turn during Play. Creating a scene or opening a saved scene disables this demo animation.
-- At Play startup the editor adds a ground plane at Y = 0. Eligible bodies with Velocity use dynamic boxes. Renderable objects without Velocity use static boxes when their world Y is above −0.2. Disabled entities, prefab definitions and transform-only groups are skipped.
+- At Play startup the editor adds a ground plane at Y = 0. Eligible bodies with Velocity use dynamic boxes. Renderable objects without Velocity use static boxes when their world Y is above −0.2. Disabled entities, prefab definitions, transform-only groups and the parts of an object with Velocity are skipped.
+- Bodies follow what the project does to its entities: a spawned, despawned, resized or moved entity has its new collider at the next physics step. A child with Velocity keeps the pose of its body, so moving its transform has no effect. The world holds 64 bodies more than the scene had entities at startup, and never fewer than 256.
 - Each box half-extent uses half the absolute scale with a minimum of 0.15 units per axis, and the box takes the entity's yaw. The sphere and torus therefore have box-shaped collision bounds. A scene stores yaw only, so a box that tips over in the simulation is drawn upright. The overlay checks at most the first 96 body slots.
 - Physics runs before the project's tick. While a text widget consumes the keyboard or the camera is being dragged, the project input map clears held keys. Release the drag or finish the edit, then press the movement key again.
 
@@ -284,7 +298,7 @@ Reset all published catalogs when the active pack changes. Request a redraw afte
 
 ## Checks
 
-Run `pixi run test-workbench` for the editor tests included in `pixi run test`. This includes two in-memory documents, history allocation failure, grouped colliders, playback and recovery. To measure CPU time and PAL allocations with a synthetic frame queue, run the session metrics separately.
+Run `pixi run test-workbench` for the editor tests included in `pixi run test`. This includes two in-memory documents, history allocation failure, grouped colliders, playback and recovery. Each shard needs about 4.5 GB, so only as many run at a time as fit in free memory. `--jobs N` overrides that. To measure CPU time and PAL allocations with a synthetic frame queue, run the session metrics separately.
 
 ```sh
 pixi run mojo run -I packages -I modules -I runtime -I tests \

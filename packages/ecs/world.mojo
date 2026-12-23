@@ -162,6 +162,7 @@ from ecs.world_snapshot_val import (
     SNAP_FLAG_HAS_RELATIONS,
     SNAP_FLAG_EXACT_HANDLES,
     SNAP_FLAG_HAS_GENERATIONS,
+    SNAP_FLAG_HAS_SCHEMAS,
 )
 from ecs.world_snapshot import (
     ecs_world_snapshot_save,
@@ -286,11 +287,8 @@ from ecs.views import (
     ReadRow,
     ReadSlab,
     ReadTile,
-    add_col_4x,
-    copy_col_4x,
-    fma_col_4x,
-    scale_col_4x,
 )
+from ecs.planar_views import add_col_4x, copy_col_4x, fma_col_4x, scale_col_4x
 from ecs.api import (
     EventReader,
     Query,

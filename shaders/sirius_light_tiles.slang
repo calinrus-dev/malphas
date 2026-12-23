@@ -76,9 +76,7 @@ void cs_sirius_light_tiles(uint3 tid : SV_DispatchThreadID) {
     float b2 = r1 * r2;
     float3 ep = wp0 * b0 + wp1 * b1 + wp2 * b2;
 
-    float3 fn = cross(wp1 - wp0, wp2 - wp0);
-    float fl2 = dot(fn, fn);
-    float3 ne = (fl2 > 1e-30f) ? (fn * rsqrt(fl2)) : float3(0.0f, 1.0f, 0.0f);
+    float3 ne = sirius_xform_normal(xf, cross(verts[i1] - verts[i0], verts[i2] - verts[i0]));
 
     uint mcnt = max(lpc.bda_sirius_globals[0].pad.x, 1u);
     uint mi = et.mat_idx % mcnt;

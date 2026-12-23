@@ -253,5 +253,18 @@ def test_focus_loss_releases_held_input() raises:
     assert_equal(inp.mouse_dx, Float32(3))
 
 
+def test_a_touch_far_from_the_last_one_is_not_a_drag() raises:
+    var inp = InputActionMap.empty()
+    inp.push_event(INPUT_EVENT_POINTER_BTN, INPUT_MOUSE_LEFT, 10, 10)
+    inp.push_event(INPUT_EVENT_POINTER_MOV, 0, 14, 10)
+    assert_equal(inp.mouse_dx, Float32(4))
+    inp.push_event(INPUT_EVENT_POINTER_BTN, INPUT_MOUSE_LEFT | INPUT_MOUSE_RELEASE_BIT, 14, 10)
+    inp.begin_frame(0.016, 0)
+    inp.push_event(INPUT_EVENT_POINTER_BTN, INPUT_MOUSE_LEFT, 500, 300)
+    inp.push_event(INPUT_EVENT_POINTER_MOV, 0, 503, 298)
+    assert_equal(inp.mouse_dx, Float32(3))
+    assert_equal(inp.mouse_dy, Float32(-2))
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

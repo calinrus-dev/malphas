@@ -110,6 +110,7 @@ struct MalphasAudioWorld(Copyable, Movable):
     var modal_pos_y: StaticTuple[Float32, 4]
     var modal_pos_z: StaticTuple[Float32, 4]
     var modal_rem_frames: StaticTuple[Int32, 4]
+    var listener: Vec3f  # Of the last rendered block
     var fdtd_ir_len: UInt32
     var fdtd_used_gpu: UInt32
     var fdtd_estimated_rt60: Float32
@@ -143,6 +144,7 @@ struct MalphasAudioWorld(Copyable, Movable):
         self.modal_pos_y = StaticTuple[Float32, 4](fill=Float32(0.0))
         self.modal_pos_z = StaticTuple[Float32, 4](fill=Float32(0.0))
         self.modal_rem_frames = StaticTuple[Int32, 4](fill=Int32(0))
+        self.listener = Vec3f(0.0, 0.0, 0.0)
         self.fdtd_ir_len = 0
         self.fdtd_used_gpu = 0
         self.fdtd_estimated_rt60 = Float32(1.1)
@@ -266,6 +268,14 @@ def audio_reset_playback(mut world: MalphasAudioWorld):
     world.enabled = 1 if rc == PHX_AUD_OK else 0
 
 
+def _voice_attenuation(v: AudioVoice3D, listener: Vec3f) -> Float64:
+    """Gain from distance and occlusion."""
+    var dx = Float64(v.pos_x - listener.x)
+    var dy = Float64(v.pos_y - listener.y)
+    var dz = Float64(v.pos_z - listener.z)
+    return min(1.0, 1.0 / (0.5 + sqrt(dx * dx + dy * dy + dz * dz))) * (1.0 - 0.65 * Float64(v.occlusion))
+
+
 def audio_spawn_voice_3d(
     mut world: MalphasAudioWorld,
     entity_id: UInt64,
@@ -281,14 +291,15 @@ def audio_spawn_voice_3d(
     var voices = Pointer[AudioVoice3D, MutUntrackedOrigin](unsafe_from_address=world.voices_addr)
     var slot = -1
     var quietest = 0
-    var min_env = Float32(1e9)
+    var min_level = Float64(1e9)
     for i in range(AUDIO_MAX_VOICES):
         var v = voices[unsafe_offset=i]
         if v.active == 0:
             slot = i
             break
-        if v.env < min_env:
-            min_env = v.env
+        var level = Float64(v.env * v.gain) * _voice_attenuation(v, world.listener)
+        if level < min_level:
+            min_level = level
             quietest = i
     if slot < 0:
         slot = quietest
@@ -536,7 +547,7 @@ def _encode_modal_bank(
     var inv_d = 1.0 / max(dist, 0.25)
     var att = min(1.0, 1.0 / (0.6 + dist))
     world.spatial.foa.encode_source_add(
-        world.scratch_mono_addr, n, dx * inv_d, dy * inv_d, dz * inv_d, att
+        world.scratch_mono_addr, n, -dz * inv_d, -dx * inv_d, dy * inv_d, att
     )
     var sm = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=world.scratch_mono_addr)
     var a32 = Float32(att)
@@ -565,7 +576,7 @@ def _render_spatial_voices(
         var dz = Float64(v.pos_z - listener_pos.z)
         var dist = sqrt(dx * dx + dy * dy + dz * dz)
         var inv_d = 1.0 / max(dist, 0.25)
-        var att = min(1.0, 1.0 / (0.5 + dist)) * (1.0 - 0.65 * Float64(v.occlusion))
+        var att = _voice_attenuation(v, listener_pos)
         var dphi = AUDIO_TWO_PI * v.freq_hz * inv_sr
         var decay_step = Float32(exp(-Float64(v.decay_per_sec) * Float64(inv_sr))) if (v.flags & VOICE_FLAG_LOOPING) == 0 else Float32(1.0)
         var ph = v.phase
@@ -584,7 +595,7 @@ def _render_spatial_voices(
             v.active = 0
         voices[unsafe_offset=vi] = v
         world.spatial.foa.encode_source_add(
-            world.scratch_mono_addr, n, dx * inv_d, dy * inv_d, dz * inv_d, att
+            world.scratch_mono_addr, n, -dz * inv_d, -dx * inv_d, dy * inv_d, att
         )
         var a32 = Float32(att)
         for i in range(n):
@@ -664,6 +675,7 @@ def audio_render_block(
         return -1
     var n = min(num_frames, Int(world.block_frames))
     var inv_sr = Float32(1.0) / Float32(world.sample_rate)
+    world.listener = listener_pos
 
     world.spatial.foa.clear(n)
     zero_bytes(world.er_feed_addr, n * 4)

@@ -5,6 +5,7 @@ from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from ecs.archetype import INVALID_ENTITY
 from ecs.world import EntityTelemetry, ecs_get_telemetry, ecs_set_local_pos
 from renderer.planner import ScreenProj
+from scene.scene_state import scene_state_get
 from ui.ui import UI_MOD_SHIFT
 from workbench.commands import (
     CMD_FLAG_HAS_X, CMD_FLAG_HAS_Y, CMD_FLAG_HAS_Z, CMD_FLAG_HAS_YAW,
@@ -16,7 +17,7 @@ from workbench.spatial import RENDER, YAW, gizmo_step, read_render_transform, sn
 from workbench.state import (
     EditorWorldState, GIZMO_AXIS_NONE, GIZMO_AXIS_X, GIZMO_AXIS_Y, GIZMO_AXIS_Z,
     GIZMO_AXIS_XY, GIZMO_AXIS_XZ, GIZMO_AXIS_YZ, GIZMO_AXIS_UNIFORM,
-    GIZMO_MODE_MOVE, GIZMO_MODE_SCALE, GIZMO_MODE_ROTATE,
+    GIZMO_MODE_MOVE, GIZMO_MODE_SCALE, GIZMO_MODE_ROTATE, VIEW_MODE_3D,
 )
 
 
@@ -142,10 +143,15 @@ def preview_drag(
             if axis == GIZMO_AXIS_Z: z = _bounded_scale(snap_value(z + ds, step))
             val = x if axis == GIZMO_AXIS_X else (y if axis == GIZMO_AXIS_Y else z)
     else:
-        var angle = atan2(my - origin.sy, mx - origin.sx) - state.gizmo_drag_start_angle
-        if angle > 3.14159265: angle -= 6.28318530
-        elif angle < -3.14159265: angle += 6.28318530
-        yaw = snap_value(yaw - angle * fine, step)
+        var angle = atan2(my - origin.sy, mx - origin.sx)
+        var turn = angle - state.gizmo_drag_angle
+        if turn > 3.14159265: turn -= 6.28318530
+        elif turn < -3.14159265: turn += 6.28318530
+        state.gizmo_drag_angle = angle
+        # From below, the ring turns the other way on screen.
+        var below = state.view_mode == VIEW_MODE_3D and scene_state_get(state.ecs).cam_pitch < 0
+        state.gizmo_drag_turn += (turn if below else -turn) * fine
+        yaw = snap_value(yaw + state.gizmo_drag_turn, step)
         val = yaw * Float32(57.2957795)
     _preview(state, x, y, z, yaw)
     return val

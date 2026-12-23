@@ -104,9 +104,7 @@ void malphas_vk_destroy_swapchain_resources(MalphasVkRenderer* r) {
     if (r->swapchain) { r->destroy_swapchain(r->device, r->swapchain, NULL); r->swapchain = 0; }
 }
 
-int32_t malphas_vk_build_swapchain_resources(MalphasVkRenderer* r, uint32_t req_w, uint32_t req_h) {
-    r->device_wait_idle(r->device);
-    malphas_vk_destroy_swapchain_resources(r);
+static int32_t create_swapchain_resources(MalphasVkRenderer* r, uint32_t req_w, uint32_t req_h) {
     uint32_t w = req_w > 0u ? req_w : 1920u;
     uint32_t h = req_h > 0u ? req_h : 1080u;
     if (r->headless) {
@@ -156,7 +154,11 @@ int32_t malphas_vk_build_swapchain_resources(MalphasVkRenderer* r, uint32_t req_
         sci.minImageCount = img_count; sci.imageFormat = chosen.format; sci.imageColorSpace = chosen.colorSpace;
         sci.imageExtent.width = w; sci.imageExtent.height = h; sci.imageArrayLayers = 1u;
         sci.imageUsage = swap_usage; sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        sci.preTransform = caps.currentTransform; sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+        /* The frame is not drawn rotated, so on a turned screen the compositor has to rotate it. */
+        sci.preTransform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+            ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : caps.currentTransform;
+        r->swap_rotated = sci.preTransform != caps.currentTransform;
+        sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
         sci.presentMode = VK_PRESENT_MODE_FIFO_KHR; sci.clipped = VK_TRUE;
         if (r->create_swapchain(r->device, &sci, NULL, &r->swapchain) != VK_SUCCESS) return -3;
         uint32_t sc_count = MAX_SWAPCHAIN_IMAGES;
@@ -215,6 +217,15 @@ int32_t malphas_vk_build_swapchain_resources(MalphasVkRenderer* r, uint32_t req_
     wds.pImageInfo      = &dii;
     r->update_desc_sets(r->device, 1u, &wds, 0u, NULL);
     return 0;
+}
+
+/* On failure nothing is left, and malphas_vk_renderer_draw_frame tries again. */
+int32_t malphas_vk_build_swapchain_resources(MalphasVkRenderer* r, uint32_t req_w, uint32_t req_h) {
+    r->device_wait_idle(r->device);
+    malphas_vk_destroy_swapchain_resources(r);
+    const int32_t rc = create_swapchain_resources(r, req_w, req_h);
+    if (rc != 0) malphas_vk_destroy_swapchain_resources(r);
+    return rc;
 }
 
 void malphas_vk_fill_image_barrier2(

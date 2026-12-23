@@ -108,6 +108,15 @@ if [ ! -d "$BUNDLE_DIR/bin" ]; then
     exit 1
 fi
 
+if [ -f "$BUNDLE_DIR/SHA256SUMS" ]; then
+    SHA256="sha256sum"
+    command -v sha256sum >/dev/null 2>&1 || SHA256="shasum -a 256"
+    if ! (cd "$BUNDLE_DIR" && $SHA256 -c SHA256SUMS >/dev/null); then
+        echo "error: the bundle does not match its SHA256SUMS. Download and extract it again." >&2
+        exit 1
+    fi
+fi
+
 mkdir -p "$PREFIX"
 PREFIX="$(CDPATH= cd -- "$PREFIX" && pwd)"
 INSTALL_DIR="$PREFIX/lib/malphas"

@@ -33,6 +33,7 @@ from ecs.world import (
     ecs_get_component_field_range,
     ecs_get_sparse_component,
     ecs_get_telemetry,
+    ecs_is_alive,
 )
 from scene.scene_components import SceneCompIds, rhi_lookup_scene_comp_ids, LIGHT_FLAG_ENABLED, LIGHT_FLAG_CAST_SHADOWS
 from anim_runtime.skin_runtime import skin_runtime_get_slot
@@ -249,8 +250,12 @@ def _draw_component_fields(
         var is_ro = (fd.flags & FIELD_FLAG_UI_READONLY) != 0
         var leaf = Int((fd.flags >> FIELD_LEAF_SHIFT) & 0xFF)
         var scene_field = comp_id == cids.light_cid or comp_id == cids.camera_cid or comp_id == cids.env_cid
+        # The renderer does not read these three yet.
+        var unread = comp_id == cids.env_cid and (
+            field_named(fd, "bloom_threshold") or field_named(fd, "bloom_strength") or field_named(fd, "fog_height")
+        )
         if state.profiler_open == 0 and (
-            (comp_id == 3 and leaf == COL_GPU_SLOT)
+            unread or (comp_id == 3 and leaf == COL_GPU_SLOT)
             or (scene_field and (field_named(fd, "pad0") or (comp_id != cids.light_cid and field_named(fd, "flags")) or field_named(fd, "bookmark_slot")))
         ):
             i += 1
@@ -432,6 +437,14 @@ def draw_inspector_panel(
 ):
     """Draw selection, editable scene fields, world values and optional telemetry."""
     var eid = state.selected_entity_id
+    if (
+        state.inspector_input.modified and state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT)
+        and ecs_is_alive(state.ecs, state.inspector_entity)
+    ):
+        # The tree draws first and may have changed the selection on this click. The typed value still
+        # belongs to the previous object, whose field accepts it on a click outside.
+        eid = state.inspector_entity
+        state.layout_dirty = 1
     if eid != state.inspector_entity:
         cancel_inspector_text(state)
         state.inspector_entity = eid
@@ -685,7 +698,7 @@ def draw_inspector_panel(
         var sp_r = UiRect(ar.x + pad + play_w + gap, ay, max(aw - play_w - gap, Float32(44.0)), row_h)
         if ui_float_scrubber(state.ui_ctx, ui_id("anim_spd"), sp_r, String("x"), sp_v, 0.02, 0.0, 3.0, 0, 2).changed:
             var sc = EditorCommand.make(CMD_SET_ANIM, CMD_SRC_HUMAN)
-            sc.arg0 = 0; sc.arg1 = 2; sc.f0 = sp_v
+            sc.arg0 = 0; sc.arg1 = 2; sc.f0 = sp_v; sc.merge_key = ui_id("anim_spd")
             _ = editor_dispatch_command(state, frame, sc, alloc_fn, free_fn)
         ay += row_h + gap
         if n_clips > 1:

@@ -7,6 +7,7 @@ from anim_runtime.skin_runtime import (
     skin_runtime_crossfade_clip,
     skin_runtime_fsm_trigger,
     skin_runtime_get_slot,
+    skin_runtime_owner,
     skin_runtime_set_layer,
     skin_runtime_set_look_at_ik,
     skin_runtime_set_morph_weight,
@@ -15,15 +16,17 @@ from anim_runtime.skin_runtime import (
 )
 from audio import audio_bake_room_fdtd, audio_trigger_modal_impact
 from ecs.archetype import INVALID_ENTITY
+from ecs.planar_typed import ecs_get_typed, ecs_set_typed
 from ecs.world import ecs_get_planar_leaf_ptr, ecs_get_telemetry
 from math.vec import Vec3f
-from scene.scene_components import rhi_lookup_scene_comp_ids
-from scene.scene_state import scene_state_get, scene_state_set
+from scene.scene_components import ANIM_COMP_FLAG_LAYER_ADDITIVE, SceneAnimator, rhi_lookup_scene_comp_ids
+from scene.scene_state import CAM_DIST_MAX, scene_state_get, scene_state_set
 from ui.ui import ui_set_theme
 from workbench.command_types import (
     CMD_AUDIO_BAKE_FDTD,
     CMD_AUDIO_IMPACT,
     CMD_ERR_FAILED,
+    CMD_ERR_HISTORY,
     CMD_ERR_INVALID_ENTITY,
     CMD_ERR_NON_FINITE,
     CMD_FLAG_HAS_ACCENT,
@@ -48,6 +51,7 @@ from workbench.command_types import (
 )
 from workbench.inspector_values import finite_value
 from workbench.state import (
+    EDITOR_MODE_EDIT,
     VIEW_MODE_2D,
     VIEW_MODE_3D,
     VIEW_MODE_UI,
@@ -55,9 +59,45 @@ from workbench.state import (
     editor_set_custom_accent,
     editor_set_status,
 )
+from workbench.undo import record_edit
 
 
-def _cmd_set_anim(mut state: EditorWorldState, cmd: EditorCommand) -> CommandResult:
+def _write_animator(
+    mut state: EditorWorldState, owner: UInt64, cmd: EditorCommand, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+) -> Bool:
+    """Repeats a slot change on the entity that drives the slot. The next sync would undo it otherwise."""
+    var cid = rhi_lookup_scene_comp_ids(state.ecs).animator_cid
+    var a = SceneAnimator.default(0)
+    _ = ecs_get_typed[SceneAnimator](state.ecs, owner, cid, a)
+    if cmd.arg1 == 0:
+        a.playing = UInt32(1) if cmd.f0 > Float32(0.5) else UInt32(0)
+    elif cmd.arg1 == 1:
+        a.clip_index = UInt32(max(Int(cmd.f0), 0))
+        a.blend_duration = cmd.f1 if cmd.f1 >= Float32(0.0) else Float32(0.25)
+    elif cmd.arg1 == 2:
+        a.speed = cmd.f0
+    elif cmd.arg1 == 5:
+        a.layer_clip = UInt32(max(Int(cmd.f0), 0))
+        a.layer_root_bone = UInt32(max(Int(cmd.f2), 0))
+        a.layer_weight = cmd.f1
+        a.flags &= ~ANIM_COMP_FLAG_LAYER_ADDITIVE
+        if cmd.f3 > Float32(0.5):
+            a.flags |= ANIM_COMP_FLAG_LAYER_ADDITIVE
+    elif cmd.arg1 == 6:
+        a.ik_mode = UInt32(max(Int(cmd.f0), 0))
+        a.ik_bone = UInt32(max(Int(cmd.f2), 0))
+        a.ik_weight = cmd.f1 if cmd.f1 > Float32(0.0) else Float32(1.0)
+        a.ik_target_x = cmd.f3; a.ik_target_y = cmd.f4; a.ik_target_z = cmd.f5
+    else:
+        return True  # Morph weights and triggers live only in the slot
+    if not ecs_set_typed[SceneAnimator](state.ecs, alloc_fn, free_fn, owner, cid, a):
+        return False
+    return state.mode != EDITOR_MODE_EDIT or record_edit(state, owner, alloc_fn, free_fn, cmd.merge_key, cmd.kind)
+
+
+def _cmd_set_anim(
+    mut state: EditorWorldState, cmd: EditorCommand, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+) -> CommandResult:
     guard finite_value(cmd.f0) and finite_value(cmd.f1) else:
         return CommandResult.fail(CMD_ERR_NON_FINITE)
     var slot = Int(cmd.arg0)
@@ -88,8 +128,8 @@ def _cmd_set_anim(mut state: EditorWorldState, cmd: EditorCommand) -> CommandRes
         editor_set_status(state, "Animation: Layer updated")
     elif cmd.arg1 == 6:
         var ikm = UInt32(max(Int(cmd.f0), 0))
-        var ikb = UInt32(max(Int(cmd.f1), 0))
-        var ikw = cmd.f2 if cmd.f2 > Float32(0.0) else Float32(1.0)
+        var ikb = UInt32(max(Int(cmd.f2), 0))
+        var ikw = cmd.f1 if cmd.f1 > Float32(0.0) else Float32(1.0)
         var tgt = Vec3f(cmd.f3, cmd.f4, cmd.f5)
         if ikm == SKIN_IK_LOOK_AT:
             skin_runtime_set_look_at_ik(state.skin, slot, ikb, tgt, ikw)
@@ -101,7 +141,10 @@ def _cmd_set_anim(mut state: EditorWorldState, cmd: EditorCommand) -> CommandRes
     else:
         return CommandResult.fail(CMD_ERR_FAILED)
     state.layout_dirty = 1
-    return CommandResult.success(INVALID_ENTITY, cmd.arg0)
+    var owner = skin_runtime_owner(state.ecs, slot)
+    guard owner == INVALID_ENTITY or _write_animator(state, owner, cmd, alloc_fn, free_fn) else:
+        return CommandResult.fail(CMD_ERR_HISTORY)
+    return CommandResult.success(owner, cmd.arg0)
 
 
 def dispatch_media_command(
@@ -122,7 +165,7 @@ def dispatch_media_command(
         var st = scene_state_get(state.ecs)
         if (cmd.flags & CMD_FLAG_HAS_X) != 0: st.cam_yaw = cmd.f0
         if (cmd.flags & CMD_FLAG_HAS_Y) != 0: st.cam_pitch = min(max(cmd.f1, Float32(-1.45)), Float32(1.45))
-        if (cmd.flags & CMD_FLAG_HAS_Z) != 0: st.cam_dist = min(max(cmd.f2, Float32(0.5)), Float32(250.0))
+        if (cmd.flags & CMD_FLAG_HAS_Z) != 0: st.cam_dist = min(max(cmd.f2, Float32(0.5)), CAM_DIST_MAX)
         if (cmd.flags & CMD_FLAG_HAS_SCALE) != 0:
             st.cam_target_x = cmd.f3; st.cam_target_y = cmd.f4; st.cam_target_z = cmd.f5
         scene_state_set(state.ecs, st)
@@ -136,7 +179,10 @@ def dispatch_media_command(
             return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
         var st = scene_state_get(state.ecs)
         var target_dist = min(max(st.cam_dist, Float32(2.6)), Float32(5.5))
-        if cmd.source == CMD_SRC_HUMAN and cmd.arg0 == 0:
+        if cmd.source == CMD_SRC_HUMAN and cmd.arg0 == 0 and state.view_mode != VIEW_MODE_3D:
+            state.ortho_pan_x = tel.world_x
+            state.ortho_pan_y = tel.world_y
+        elif cmd.source == CMD_SRC_HUMAN and cmd.arg0 == 0:
             state.cam_anim_goal_tx = tel.world_x
             state.cam_anim_goal_ty = tel.world_y
             state.cam_anim_goal_tz = tel.world_z
@@ -215,5 +261,5 @@ def dispatch_media_command(
         editor_set_status(state, "Audio: Baked GPU FDTD IR" if state.audio.fdtd_used_gpu != 0 else "Audio: Baked CPU FDTD IR")
         return CommandResult.success(INVALID_ENTITY, state.audio.fdtd_ir_len)
     if cmd.kind == CMD_SET_ANIM:
-        return _cmd_set_anim(state, cmd)
+        return _cmd_set_anim(state, cmd, alloc_fn, free_fn)
     return None

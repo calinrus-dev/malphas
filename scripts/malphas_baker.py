@@ -76,7 +76,7 @@ def main() -> int:
         else:
             write_showcase_glb(args.emit_glb)
             src_glb = args.emit_glb
-        stats = bake_gltf_to_mpak(src_glb, out_mpak, max_tex_size=args.max_tex_size, mesh_flags=SHOWCASE_MESH_FLAGS)
+        stats = bake_gltf_to_mpak(src_glb, out_mpak, max_tex_size=args.max_tex_size, showcase=True)
         print(
             f"PASS BAKER | glb={src_glb} -> mpak={out_mpak} "
             f"meshes={stats['meshes']} mats={stats['materials']} tex={stats['textures']} "

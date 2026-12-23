@@ -185,8 +185,36 @@ def _test_hostile_modal_bytes(valid: List[UInt8]) raises:
     audio_world_destroy(world, _test_free)
 
 
+def _test_room_reverb_time() raises:
+    var manifest = open("assets/acoustics/phoenix_acoustics_manifest.json", "r").read()
+    var world = _mounted_world()
+    assert_almost_equal(world.env_probe.rt60_mid, Float32(2.3), atol=1e-4)
+    var bank = EarlyReflectionBank.load_bytes(_read_file_bytes("assets/acoustics/phoenix_early_reflections.bin"))
+    var rooms = manifest[byte=manifest.find("\"fdtd_rooms\""):].split("\"rt60_s\": ")
+    for room in range(bank.count):
+        assert_equal(audio_apply_fdtd_room_reflections(world, bank, room), Int32(0))
+        var baked = rooms[room + 1]
+        assert_almost_equal(Float64(world.env_probe.rt60_mid), atof(baked[byte=: baked.find(",")]), atol=1e-4)
+    audio_world_destroy(world, _test_free)
+
+
+def _test_a_full_mixer_drops_the_least_audible_voice() raises:
+    var world = _mounted_world()
+    _ = _render(world, AUDIO_BLOCK_FRAMES, AUDIO_BLOCK_FRAMES)
+    # Slot 0 is loud and near, slot 1 quiet and near, slot 2 loud and 400 m away.
+    for i in range(64):
+        var gain = Float32(0.05) if i == 1 else Float32(1.0)
+        var z = Float32(-400.0) if i == 2 else Float32(-1.0)
+        assert_equal(audio_spawn_voice_3d(world, UInt64(i + 1), Vec3f(0, 0, z), 440.0, gain, 0.0, True), Int32(i))
+    assert_equal(audio_spawn_voice_3d(world, 65, Vec3f(0, 0, -1), 440.0, 1.0, 0.0, True), Int32(2))
+    assert_equal(audio_spawn_voice_3d(world, 66, Vec3f(0, 0, -1), 440.0, 1.0, 0.0, True), Int32(1))
+    audio_world_destroy(world, _test_free)
+
+
 def main() raises:
     _test_startup_banks()
+    _test_room_reverb_time()
+    _test_a_full_mixer_drops_the_least_audible_voice()
     _test_reset_keeps_banks()
     _test_ring_out()
     _test_hostile_modal_bytes(_read_file_bytes("assets/acoustics/phoenix_fem_modal_72.bin"))
@@ -246,7 +274,7 @@ def main() raises:
     var world = MalphasAudioWorld.empty()
     assert_equal(audio_world_init(world, _test_alloc, _test_free, AUDIO_SAMPLE_RATE, AUDIO_BLOCK_FRAMES), Int32(0))
     assert_equal(audio_apply_fem_modal_bank(world, bank, GEOM_BAR_BEAM, ZONE_EDGE), Int32(0))
-    assert_equal(audio_apply_fdtd_room_reflections(world, er_bank, ROOM_GOTHIC_CATHEDRAL, Float32(3.767)), Int32(0))
+    assert_equal(audio_apply_fdtd_room_reflections(world, er_bank, ROOM_GOTHIC_CATHEDRAL), Int32(0))
     assert_true(world.env_probe.er_delay_ms_0 > Float32(1.0) and world.env_probe.er_delay_ms_3 > world.env_probe.er_delay_ms_0)
 
     # Verify live stereo render of FEM-loaded steel vs wood impact through FOA/HRTF + FDN pipeline
@@ -267,7 +295,7 @@ def main() raises:
             world_rms += out_lr[i] * out_lr[i]
     assert_true(world_rms > Float32(1e-4))
 
-    assert_equal(audio_apply_fdtd_room_reflections(world, er_bank, ROOM_SMALL_BEDROOM, Float32(1.218)), Int32(0))
+    assert_equal(audio_apply_fdtd_room_reflections(world, er_bank, ROOM_SMALL_BEDROOM), Int32(0))
     assert_equal(audio_trigger_modal_impact(world, AUDIO_MAT_WOOD, Vec3f(-1.0, 0.0, -1.5), Float32(0.9), Float32(1.0)), AUDIO_MAT_WOOD)
 
     # Verify freestanding HostIoTable startup mount loads both FEM modal & FDTD early-reflection banks cleanly

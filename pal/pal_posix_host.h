@@ -17,6 +17,7 @@
 #endif
 
 #include "malphas_abi.h"
+#include "pal_resource.h"
 
 /* Host Callbacks (Strict <= 4 Scalar Args C ABI) */
 #define MAX_REGISTERED_SCHEMAS 32u
@@ -24,8 +25,7 @@
 static MalphasComponentSchema g_schemas[MAX_REGISTERED_SCHEMAS];
 static uint32_t g_schema_count = 0u;
 static int32_t  g_schema_validating_reload = 0;
-static const char* g_resource_dir = NULL;
-static const char* g_pak_path = NULL;
+static MalphasResourceRoots g_resources = { NULL, NULL };
 
 static void* host_alloc_pages(uint64_t size_bytes, uint32_t align_bytes) {
     (void)align_bytes;
@@ -69,31 +69,11 @@ static void host_log_msg(uint32_t level, const char* utf8_ptr, uint32_t byte_len
 
 static int host_open_readonly_resource(const char* path) {
     int fd = open(path, O_RDONLY);
-    if (fd >= 0 || path[0] == '/') return fd;
-    if (g_pak_path && g_pak_path[0] &&
-        (strcmp(path, "build/assets/showcase.mpak") == 0 ||
-         strcmp(path, "assets/showcase.mpak") == 0 ||
-         strcmp(path, "showcase.mpak") == 0)) {
-        fd = open(g_pak_path, O_RDONLY);
-        if (fd >= 0) return fd;
+    char alt[MALPHAS_RESOURCE_PATH_CAP];
+    for (uint32_t n = 0u; fd < 0 && n < 2u; ++n) {
+        if (malphas_resource_candidate(&g_resources, path, n, alt)) fd = open(alt, O_RDONLY);
     }
-    if (g_resource_dir && g_resource_dir[0]) {
-        char alt[4096];
-        if (strstr(path, "ui_atlas.mui") != NULL) {
-            int n = snprintf(alt, sizeof(alt), "%s/assets/ui_atlas.mui", g_resource_dir);
-            if (n > 0 && (size_t)n < sizeof(alt)) {
-                fd = open(alt, O_RDONLY);
-                if (fd >= 0) return fd;
-            }
-        } else if (strncmp(path, "assets/", 7u) == 0) {
-            int n = snprintf(alt, sizeof(alt), "%s/%s", g_resource_dir, path);
-            if (n > 0 && (size_t)n < sizeof(alt)) {
-                fd = open(alt, O_RDONLY);
-                if (fd >= 0) return fd;
-            }
-        }
-    }
-    return -1;
+    return fd;
 }
 
 static int32_t host_read_file(const char* path, void* out_buf, uint64_t max_bytes, uint64_t* out_size) {
@@ -159,11 +139,9 @@ static int stat_core_file(const char* path, uint64_t* out_mtime_ns, uint64_t* ou
     return 0;
 }
 
-static int copy_file_bytes(const char* src, const char* dst) {
+static int copy_file_bytes(const char* src, int out_fd) {
     int in_fd = open(src, O_RDONLY);
     if (in_fd < 0) return -1;
-    int out_fd = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0700);
-    if (out_fd < 0) { close(in_fd); return -2; }
     uint8_t buf[16384];
     ssize_t n;
     int rc = 0;
@@ -177,8 +155,19 @@ static int copy_file_bytes(const char* src, const char* dst) {
         if (rc != 0) break;
     }
     if (n < 0) rc = -4;
-    close(out_fd);
     close(in_fd);
+    return rc;
+}
+
+/* Copies a library to a new private file so each load maps the current bytes. mkstemps creates it
+   (O_EXCL) under an unpredictable name in the shared directory. The caller unlinks it. */
+static int stage_library(const char* src, const char* stem, uint32_t gen, char* out, size_t cap) {
+    snprintf(out, cap, "/tmp/malphas_%s_%d_%u_XXXXXX.so", stem, (int)getpid(), gen);
+    const int out_fd = mkstemps(out, 3);
+    if (out_fd < 0) return -1;
+    const int rc = copy_file_bytes(src, out_fd);
+    close(out_fd);
+    if (rc != 0) unlink(out);
     return rc;
 }
 
@@ -190,15 +179,12 @@ static int core_load_staged(const char* src_path, uint32_t gen, CoreModule* out)
     if (stat_core_file(src_path, &out->mtime_ns, &out->file_size) != 0 || out->file_size == 0ULL) {
         return -1;
     }
-    snprintf(out->staged_path, sizeof(out->staged_path), "/tmp/malphas_core_%d_%u.so", (int)getpid(), gen);
-    if (copy_file_bytes(src_path, out->staged_path) != 0) {
-        unlink(out->staged_path);
-        return -2;
-    }
+    if (stage_library(src_path, "core", gen, out->staged_path, sizeof(out->staged_path)) != 0) return -2;
     void* h = dlopen(out->staged_path, RTLD_NOW | RTLD_LOCAL);
+    /* The mapping outlives the name, so a later crash cannot strand the copy in /tmp. */
+    unlink(out->staged_path);
     if (!h) {
         fprintf(stderr, "error: dlopen('%s') failed: %s\n", src_path, dlerror());
-        unlink(out->staged_path);
         return -3;
     }
     out->handle     = h;
@@ -209,7 +195,6 @@ static int core_load_staged(const char* src_path, uint32_t gen, CoreModule* out)
     LOAD_CORE_SYM(out->shutdown_fn, h, "malphas_shutdown");
     if (!out->init_fn || !out->tick_fn || !out->reload_fn || !out->shutdown_fn) {
         dlclose(h);
-        unlink(out->staged_path);
         memset(out, 0, sizeof(*out));
         return -4;
     }
@@ -219,7 +204,6 @@ static int core_load_staged(const char* src_path, uint32_t gen, CoreModule* out)
 static void core_unload(CoreModule* m) {
     if (!m) return;
     if (m->handle) dlclose(m->handle);
-    if (m->staged_path[0]) unlink(m->staged_path);
     memset(m, 0, sizeof(*m));
 }
 

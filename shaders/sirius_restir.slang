@@ -27,16 +27,6 @@ RaytracingAccelerationStructure g_tlas;
 [[vk::push_constant]]
 ConstantBuffer<SiriusRestirPush128> rpc;
 
-float3 sample_cosine_hemisphere(float3 N, float u1, float u2) {
-    float r = sqrt(saturate(u1));
-    float phi = 6.2831853f * u2;
-    float x = r * cos(phi), y = r * sin(phi), z = sqrt(max(0.0f, 1.0f - u1));
-    float3 up = (abs(N.y) < 0.92f) ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
-    float3 T = normalize(cross(up, N));
-    float3 B = cross(N, T);
-    return normalize(T * x + B * y + N * z);
-}
-
 float3 sample_guided_defensive_mis(LightGuideCellVis cell, float u_sel, float u1, float u2, out float out_pdf) {
     uint4 rs = uint4(sirius_row_sum4(cell.bins_packed_rows.x), sirius_row_sum4(cell.bins_packed_rows.y),
                      sirius_row_sum4(cell.bins_packed_rows.z), sirius_row_sum4(cell.bins_packed_rows.w));
@@ -268,6 +258,7 @@ bool trace_secondary_bounce(
                 GpuVertexAttr32* attrs = (GpuVertexAttr32*)mesh.vertex_attr_bda;
                 float b0 = 1.0f - b.x - b.y;
                 float3 ln = attrs[idxs[tb]].normal * b0 + attrs[idxs[tb + 1u]].normal * b.x + attrs[idxs[tb + 2u]].normal * b.y;
+                ln = sirius_front_normal(ln, (float3*)mesh.vertex_pos_bda, idxs[tb], idxs[tb + 1u], idxs[tb + 2u]);
                 hn = sirius_xform_normal(hxf, ln);
                 huv = attrs[idxs[tb]].uv * b0 + attrs[idxs[tb + 1u]].uv * b.x + attrs[idxs[tb + 2u]].uv * b.y;
             }
@@ -336,7 +327,7 @@ bool trace_secondary_bounce(
         SdfClipmapHeader64* hdr = (SdfClipmapHeader64*)rpc.bda_sdf_clipmap;
         if (hdr[0].flags != 0u) {
             float v0 = max(hdr[0].base_voxel_size, 0.05f);
-            float t = 1.15f * sdf_voxel_size(hdr, ro);
+            float t = 1.65f * sdf_voxel_size(hdr, ro);
             for (uint step = 0u; step < 48u; ++step) {
                 float3 p = ro + rd * t;
                 uint cas;

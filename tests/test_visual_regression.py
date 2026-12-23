@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import math
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -15,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
+from new_project import create_project  # noqa: E402
 from visual_diff import (  # noqa: E402
     PpmImage,
     analyze_frame,
@@ -49,6 +52,37 @@ def _run_cli(*cli_args: str) -> subprocess.CompletedProcess[str]:
         text=True,
         check=False,
     )
+
+
+def _lit_floor(emitter_normal: float, mirrored: bool) -> str:
+    """glTF of a floor under a panel that shines down. A mirrored node draws the same panel: its mesh is mirrored too."""
+    side = -1.0 if mirrored else 1.0
+    quads = [
+        [(-3, 0, -3), (-3, 0, 3), (3, 0, 3), (3, 0, -3)],
+        [(-side, 1, -1), (side, 1, -1), (side, 1, 1), (-side, 1, 1)],
+    ]
+    corners = [[0, 1, 2, 0, 2, 3], [0, 2, 1, 0, 3, 2] if mirrored else [0, 1, 2, 0, 2, 3]]
+    data = b"".join(struct.pack("<3f", *p) for quad in quads for p in quad)
+    data += struct.pack("<3f", 0, 1, 0) * 4 + struct.pack("<3f", 0, emitter_normal, 0) * 4
+    data += struct.pack("<12H", *corners[0], *corners[1])
+    views = [(48 * i, 48) for i in range(4)] + [(192, 12), (204, 12)]
+    meshes = [
+        {"primitives": [{"attributes": {"POSITION": m, "NORMAL": 2 + m}, "indices": 4 + m, "material": m}]} for m in (0, 1)
+    ]
+    return json.dumps({
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0, 1]}],
+        "nodes": [{"mesh": 0}, {"mesh": 1, "scale": [side, 1, 1]}], "meshes": meshes,
+        "materials": [
+            {"pbrMetallicRoughness": {"baseColorFactor": [0.7, 0.7, 0.7, 1], "metallicFactor": 0}},
+            {"pbrMetallicRoughness": {"baseColorFactor": [0, 0, 0, 1], "metallicFactor": 0}, "emissiveFactor": [1, 1, 1]},
+        ],
+        "accessors": [
+            {"bufferView": i, "componentType": 5126, "count": 4, "type": "VEC3", "min": lo, "max": hi}
+            for i, (lo, hi) in enumerate([([-3, 0, -3], [3, 0, 3]), ([-1, 1, -1], [1, 1, 1])] + [([-1] * 3, [1] * 3)] * 2)
+        ] + [{"bufferView": i, "componentType": 5123, "count": 6, "type": "SCALAR"} for i in (4, 5)],
+        "bufferViews": [{"buffer": 0, "byteOffset": at, "byteLength": size} for at, size in views],
+        "buffers": [{"byteLength": len(data), "uri": "data:application/octet-stream;base64," + base64.b64encode(data).decode()}],
+    })
 
 
 def _find_lavapipe_icd() -> Path | None:
@@ -296,45 +330,30 @@ class VisualDiffUnitTests(unittest.TestCase):
 
 
 class LiveHeadlessVulkanTests(unittest.TestCase):
+    def _render(self, out_ppm: Path, env: dict[str, str], *args: str) -> PpmImage:
+        pal, core, shaders, _ = _live_render_assets()
+        cmd = [
+            str(pal), "--core", str(core), "--shaders", str(shaders), "--headless-render",
+            "--width", "640", "--height", "360", "--max-frames", "3", "--swarm", "0", "--hide-ui",
+            "--screenshot", str(out_ppm), *args,
+        ]
+        proc = subprocess.run(
+            cmd, env={**os.environ, **env}, capture_output=True, text=True, timeout=180, check=False
+        )
+        self.assertEqual(proc.returncode, 0, f"{out_ppm.stem} render failed:\n{proc.stdout}\n{proc.stderr}")
+        self.assertTrue(out_ppm.is_file(), f"no {out_ppm.name}")
+        return read_ppm(out_ppm)
+
     def _run_headless_consistency(self, extra_env: dict[str, str], label: str) -> None:
         assets = _live_render_assets()
         if assets is None:
             self.skipTest("build/verify/pal_posix, host-player core, shaders, or showcase.mpak not built")
-        pal, core, shaders, pak = assets
-
-        width, height = 640, 360
-        env = os.environ.copy()
-        env.update(extra_env)
-
         with tempfile.TemporaryDirectory() as tmp:
-            frame_a = Path(tmp) / f"{label}_a.ppm"
-            frame_b = Path(tmp) / f"{label}_b.ppm"
-            for out_ppm in (frame_a, frame_b):
-                cmd = [
-                    str(pal),
-                    "--core", str(core),
-                    "--shaders", str(shaders),
-                    "--pak", str(pak),
-                    "--headless-render",
-                    "--width", str(width),
-                    "--height", str(height),
-                    "--max-frames", "3",
-                    "--swarm", "0",
-                    "--hide-ui",
-                    "--screenshot", str(out_ppm),
-                ]
-                proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=180, check=False)
-                self.assertEqual(
-                    proc.returncode,
-                    0,
-                    f"{label} headless render failed (rc={proc.returncode}):\n{proc.stdout}\n{proc.stderr}",
-                )
-                self.assertTrue(out_ppm.is_file(), f"{label} did not emit {out_ppm}")
-
-            img_a = read_ppm(frame_a)
-            img_b = read_ppm(frame_b)
-            self.assertEqual((img_a.width, img_a.height), (width, height))
-            self.assertEqual((img_b.width, img_b.height), (width, height))
+            img_a, img_b = (
+                self._render(Path(tmp) / f"{label}_{run}.ppm", extra_env, "--pak", str(assets[3])) for run in "ab"
+            )
+            self.assertEqual((img_a.width, img_a.height), (640, 360))
+            self.assertEqual((img_b.width, img_b.height), (640, 360))
 
             stats_a = analyze_frame(img_a)
             self.assertGreaterEqual(
@@ -359,6 +378,40 @@ class LiveHeadlessVulkanTests(unittest.TestCase):
         if _live_render_assets() is None:
             self.skipTest("live headless Vulkan artifacts not present in build/")
         self._run_headless_consistency({}, "default_vk")
+
+    def test_live_project_without_built_systems_shows_its_scene(self) -> None:
+        if _live_render_assets() is None:
+            self.skipTest("live headless Vulkan artifacts not present in build/")
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "game"
+            create_project(project)
+            demo = self._render(Path(tmp) / "demo.ppm", {}, "--pak", "@builtin")
+            game = self._render(Path(tmp) / "game.ppm", {}, "--pak", "@builtin", "--project", str(project))
+            self.assertLess(compare_images(demo, game).psnr, 30.0, "the Player drew its own scene")
+
+    def test_live_emitter_lights_the_side_of_its_winding(self) -> None:
+        """Vertex normals that point to the back, or a mirrored instance, do not turn a light around."""
+        if _live_render_assets() is None:
+            self.skipTest("live headless Vulkan artifacts not present in build/")
+        panels = {"plain": (-1.0, False), "normals": (1.0, False), "mirrored": (-1.0, True)}
+        with tempfile.TemporaryDirectory() as tmp:
+            night = Path(tmp) / "night.hdr"
+            night.write_bytes(b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4 +X 8\n" + bytes(4 * 8 * 4))
+            for name, panel in panels.items():
+                (Path(tmp) / f"{name}.gltf").write_text(_lit_floor(*panel), encoding="utf-8")
+                subprocess.run([
+                    sys.executable, str(SCRIPTS_DIR / "malphas_baker.py"), "--instanced",
+                    "--in", f"{tmp}/{name}.gltf", "--out", f"{tmp}/{name}.mpak",
+                ], check=True, capture_output=True)
+            for env in [{}] if "MALPHAS_DISABLE_RT" in os.environ else [{}, {"MALPHAS_DISABLE_RT": "1"}]:
+                plain, *others = (
+                    self._render(
+                        Path(tmp) / f"{name}.ppm", env, "--pak", f"{tmp}/{name}.mpak", "--no-sun", "--no-local-lights",
+                        "--hdri", str(night), "--fixed-ev100", "0", "--cam-lookat", "0,2.2,4.5,0,0,0,50",
+                    ) for name in panels
+                )
+                for name, image in zip(list(panels)[1:], others):
+                    self.assertGreater(compare_images(plain, image).psnr, 40.0, f"{name} {env}")
 
     def test_live_headless_vulkan_lavapipe(self) -> None:
         if _live_render_assets() is None:

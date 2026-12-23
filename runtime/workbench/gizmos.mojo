@@ -5,7 +5,7 @@ from ecs.query import sincos_tile
 from ecs.world import EcsWorld, ecs_get_telemetry
 from math.vec import TileF32
 from renderer.planner import CameraDataGPU, ScreenProj, project_world_to_screen
-from scene.scene_state import scene_state_get, scene_state_set
+from scene.scene_state import CAM_DIST_MAX, scene_state_get, scene_state_set
 from ui.ui import (
     UI_BTN_LEFT,
     UI_BTN_MIDDLE,
@@ -211,7 +211,7 @@ def viewport_update_camera(mut state: EditorWorldState, vp: UiRect, dt_seconds: 
             state.ortho_zoom = min(max(state.ortho_zoom * factor, Float32(0.4)), Float32(30.0))
         else:
             var st = scene_state_get(state.ecs)
-            st.cam_dist = min(max(st.cam_dist * factor, Float32(1.5)), Float32(45.0))
+            st.cam_dist = min(max(st.cam_dist * factor, Float32(1.5)), CAM_DIST_MAX)
             scene_state_set(state.ecs, st)
         state.ui_ctx.input.hover_consumed = True
         state.layout_dirty = 1
@@ -546,7 +546,8 @@ def gizmo_interact_and_draw(
                     state.gizmo_drag_axis = best_axis
                     state.gizmo_drag_start_mx = mx
                     state.gizmo_drag_start_my = my
-                    state.gizmo_drag_start_angle = atan2(my - p_o.sy, mx - p_o.sx)
+                    state.gizmo_drag_angle = atan2(my - p_o.sy, mx - p_o.sx)
+                    state.gizmo_drag_turn = 0
                     if state.gizmo_mode == GIZMO_MODE_MOVE:
                         state.gizmo_drag_start_x = tel.local_x
                         state.gizmo_drag_start_y = tel.local_y

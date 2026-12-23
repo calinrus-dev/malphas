@@ -12,11 +12,13 @@ from input import (
 )
 from math.vec import HALF_PI, Vec3f
 from physics import BodyDesc, PhysicsWorld, physics_spawn_body, physics_world_destroy, physics_world_init
+from renderer.planner import build_orbit_camera_gpu, project_world_to_screen
 from sim_runtime import (
     GameplayTriggerKind,
     LocomotionState,
     ProjectManifest,
     SanctumDemoArena,
+    ThirdPersonCameraRig,
     ThirdPersonController,
     ThirdPersonInput,
     locomotion_state_to_u32,
@@ -127,14 +129,14 @@ def _scripted_input(tick: Int) -> ThirdPersonInput:
         # Airborne arc (jump -> fall) and touchdown (land + landing audio cue)
         return ThirdPersonInput(0.0, 0.55, 0.0, 0.0, False, False)
     if tick < 126:
-        # Orbit camera yaw toward -HALF_PI so spring-arm sweeps into the +X colonnade wall
-        return ThirdPersonInput(0.0, 0.0, -HALF_PI / Float32(10.0), 0.0, False, False)
+        # Orbit camera yaw toward HALF_PI so spring-arm sweeps into the +X colonnade wall
+        return ThirdPersonInput(0.0, 0.0, HALF_PI / Float32(10.0), 0.0, False, False)
     if tick < 136:
         # Hold occluded angle behind wall
         return ThirdPersonInput.idle()
     if tick < 146:
         # Orbit camera back to clear +Z corridor
-        return ThirdPersonInput(0.0, 0.0, HALF_PI / Float32(10.0), 0.0, False, False)
+        return ThirdPersonInput(0.0, 0.0, -HALF_PI / Float32(10.0), 0.0, False, False)
     if tick < 156:
         # Allow spring-arm to smoothly recover toward desired_dist
         return ThirdPersonInput.idle()
@@ -275,6 +277,34 @@ def _test_coyote_time_and_input_map() raises:
     assert_equal(phys.storage_ptr, 0)
 
 
+def _test_rig_moves_along_the_drawn_view() raises:
+    var phys = PhysicsWorld.empty()
+    assert_equal(physics_world_init(phys, _alloc_pages, 16), Int32(0))
+    _ = physics_spawn_body(phys, BodyDesc.static_box(Vec3f(0.0, Float32(-0.5), 0.0), Vec3f(Float32(50.0), Float32(0.5), Float32(50.0))))
+    var rig = ThirdPersonCameraRig.default()
+    rig.yaw = Float32(0.7); rig.pitch = Float32(0.3)
+    rig.update(phys, Vec3f(2.0, 1.0, -3.0), 0.0)
+    var eye = rig.camera_pos
+    var p = rig.pivot
+    var view = build_orbit_camera_gpu(1.0, rig.yaw, rig.pitch, rig.current_dist, p.x, p.y, p.z)
+    assert_almost_equal(eye.x, view.cam_local_x, atol=1e-4)
+    assert_almost_equal(eye.y, view.cam_local_y, atol=1e-4)
+    assert_almost_equal(eye.z, view.cam_local_z, atol=1e-4)
+
+    # W walks into the screen, D walks to its right side, and the avatar turns its back to the camera.
+    var ahead = p + rig.forward_xz()
+    var aside = p + rig.right_xz()
+    var at = project_world_to_screen(view, p.x, p.y, p.z, 0.0, 0.0, 100.0, 100.0)
+    var w = project_world_to_screen(view, ahead.x, ahead.y, ahead.z, 0.0, 0.0, 100.0, 100.0)
+    var d = project_world_to_screen(view, aside.x, aside.y, aside.z, 0.0, 0.0, 100.0, 100.0)
+    assert_almost_equal(w.sx, at.sx, atol=1e-2)
+    assert_true(w.ndc_z > at.ndc_z and d.sx > at.sx + Float32(1.0))
+    var ctrl = ThirdPersonController.spawn(Vec3f(0.0, Float32(0.915), 0.0), True)
+    ctrl.step(phys, rig.forward_xz(), rig.right_xz(), ThirdPersonInput(0.0, 1.0, 0.0, 0.0, False, False), Float32(1.0 / 60.0))
+    assert_almost_equal(ctrl.facing_yaw, rig.yaw, atol=1e-5)
+    physics_world_destroy(phys, _free_pages)
+
+
 def _test_sanctum_manifest_parsers() raises:
     var path = String("examples/sanctum_demo/malphas.project\0")
     var mode = String("rb\0")
@@ -314,6 +344,7 @@ def main() raises:
     var trk = _trk_begin()
     _test_sanctum_manifest_parsers()
     _test_coyote_time_and_input_map()
+    _test_rig_moves_along_the_drawn_view()
 
     var run_a = _run_sanctum_session()
     var run_b = _run_sanctum_session()

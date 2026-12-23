@@ -1,5 +1,7 @@
+from std.builtin.rebind import downcast
 from std.reflection import reflect
 from std.sys import size_of, align_of
+from std.traits import is_trivially_copyable, is_trivially_deinitable
 from math.vec import TILE_WIDTH, TileF32
 from ecs.types import PlanarSchemaInfo
 from ecs.registry import (
@@ -181,6 +183,16 @@ def _name_contains_ptr_or_str(s: StringSpan) -> Bool:
 
 
 @always_inline
+def assert_pod_component[T: AnyType]():
+    """Components and resources are stored as bytes, so a `T` that owns memory would be read after it is freed."""
+    # Zero-size tags need not be `Copyable`: nothing of them is stored.
+    comptime assert size_of[T]() == 0 or (is_trivially_copyable[T] and is_trivially_deinitable[T]), (
+        "ECS components and resources are copied as bytes: the type must have a trivial copy and destructor, "
+        "so it cannot own memory"
+    )
+
+
+@always_inline
 def is_cold_type[T: AnyType]() -> Bool:
     """Compile-time predicate detecting Cold[U] wrappers and @__annotation(EcsColdTag(1))."""
     return has_struct_annotation[T, EcsColdTag]() or _name_contains_cold(reflect[T].name())
@@ -343,15 +355,24 @@ def _hash_leaves[T: AnyType](h_in: UInt64, base_off: Int) -> UInt64:
         return h
 
 
+trait _BuiltinMarker:
+    """A tag that names a built-in component slot, so it must hash like that slot."""
+
+    comptime BUILTIN_HASH: UInt64
+
+
 def schema_hash_of[T: AnyType]() -> UInt64:
     """
     Deterministic compile-time FNV-1a 64-bit schema hash over reflect[T].name()
     plus every flattened leaf's name, dtype code, byte size, and byte offset.
     """
-    var h: UInt64 = 14695981039346656037
-    h = _fnv_slice(h, reflect[T].name())
-    h = _hash_leaves[T](h, 0)
-    return h | 1
+    comptime if conforms_to(T, _BuiltinMarker):
+        return downcast[T, _BuiltinMarker].BUILTIN_HASH
+    else:
+        var h: UInt64 = 14695981039346656037
+        h = _fnv_slice(h, reflect[T].name())
+        h = _hash_leaves[T](h, 0)
+        return h | 1
 
 
 def _fill_leaf_meta[T: AnyType](

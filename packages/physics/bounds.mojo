@@ -3,10 +3,11 @@
 from std.math import sqrt
 from math.vec import TILE_WIDTH, TileF32, Vec3Tile
 from math.xform import QuatTile, TileBool, TileU32
+from .jobs import LoopArgs
 from .storage import COL_REACH, COL_START, _align64
 from .types import (
     BODY_FLAG_ALIVE, BODY_FLAG_DIRTY_OUT, BODY_FLAG_DYNAMIC, BODY_FLAG_KINEMATIC, BODY_FLAG_SLEEPING,
-    BODY_SPEED_LIMIT, SHAPE_BOX, SHAPE_PLANE, SHAPE_SPHERE,
+    BODY_SPEED_LIMIT, SHAPE_BOX, SHAPE_HULL, SHAPE_PLANE, SHAPE_SPHERE,
 )
 from .world import PhysicsWorld
 
@@ -87,10 +88,10 @@ def moving_lanes(world: PhysicsWorld, i: Int) -> TileBool:
 
 @always_inline
 def _core_and_round(world: PhysicsWorld, i: Int) -> Tuple[Vec3Tile, TileF32]:
-    """Half extents of the shape cores and the round margins around them."""
+    """Half extents of the shape cores and the round margins around them. A hull takes its box."""
     var kind = world.u32_col(world.off_shape).unsafe_load[width=TILE_WIDTH](i)
     var h = load_col3(world, world.off_hx, world.off_hy, world.off_hz, i)
-    var box = kind.eq(TileU32(SHAPE_BOX))
+    var box = kind.eq(TileU32(SHAPE_BOX)) | kind.eq(TileU32(SHAPE_HULL))
     var zero = TileF32(0.0)
     return (
         Vec3Tile(box.select(h.x, zero), kind.eq(TileU32(SHAPE_SPHERE)).select(zero, h.y), box.select(h.z, zero)),
@@ -139,7 +140,7 @@ def _solid_lanes(world: PhysicsWorld, i: Int) -> TileBool:
     return world.u32_col(world.off_shape).unsafe_load[width=TILE_WIDTH](i).ne(TileU32(SHAPE_PLANE))
 
 
-def stretch_bounds(world: PhysicsWorld, dt: Float32) -> Int:
+def stretch_bounds(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
     """Grows the bounds of the moving bodies by their contact margin and returns how many move.
 
     COL_REACH keeps the distance any point of the shape can cover in the step: straight motion,
@@ -147,12 +148,12 @@ def stretch_bounds(world: PhysicsWorld, dt: Float32) -> Int:
     the margin `pair_margin` gives it.
     """
     var g = sqrt(world.gravity_x * world.gravity_x + world.gravity_y * world.gravity_y + world.gravity_z * world.gravity_z)
-    var t = TileF32(dt)
+    var t = TileF32(args.h)
     var zero = TileF32(0.0)
-    var fall = TileF32(g * dt * dt)
+    var fall = TileF32(g * args.h * args.h)
     var limit = TileF32(BODY_SPEED_LIMIT)
     var count = 0
-    for i in range(0, world.high_water, TILE_WIDTH):
+    for i in range(begin * TILE_WIDTH, end * TILE_WIDTH, TILE_WIDTH):
         var moves = moving_lanes(world, i)
         var reach_col = world.f32_col(scratch_column(world, COL_REACH))
         if not moves.reduce_or():
@@ -192,10 +193,10 @@ def pair_margin(world: PhysicsWorld, a: Int, b: Int) -> Float32:
     return min(CONTACT_MARGIN, share) + min(reach[unsafe_offset=a] + reach[unsafe_offset=b], share)
 
 
-def settle_bounds(world: PhysicsWorld):
+def settle_bounds(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
     """Tight bounds of the bodies that moved, and their mark for the next position sync."""
     var flags = world.u32_col(world.off_flags)
-    for i in range(0, world.high_water, TILE_WIDTH):
+    for i in range(begin * TILE_WIDTH, end * TILE_WIDTH, TILE_WIDTH):
         var moves = moving_lanes(world, i)
         if not moves.reduce_or():
             continue
@@ -204,3 +205,4 @@ def settle_bounds(world: PhysicsWorld):
         store_bounds(world, i, moves & _solid_lanes(world, i), p - ext, p + ext)
         var f = flags.unsafe_load[width=TILE_WIDTH](i)
         flags.unsafe_store[width=TILE_WIDTH](i, moves.select(f | BODY_FLAG_DIRTY_OUT, f))
+    return 0

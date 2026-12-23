@@ -322,12 +322,17 @@ def undo_apply_undo(
         return False
     undo_seal_coalesce(stack)
     var target = Int(stack.cursor) if stack.failed else Int(stack.cursor) - 1
+    var edited = stack.entries[Int(stack.cursor)].selected_eid
     var entry = stack.entries[target]
     if not restore_history(world, alloc_fn, free_fn, entry.buf_ptr, entry.byte_len):
         return False
     stack.failed = False
     stack.cursor = Int32(target)
-    selected_eid = entry.selected_eid if ecs_is_alive(world, entry.selected_eid) else scene_root(world)
+    # Keep the object whose edit was undone. A delete selects the root, and undoing a spawn removes its object.
+    if ecs_is_alive(world, edited) and edited != scene_root(world):
+        selected_eid = edited
+    else:
+        selected_eid = entry.selected_eid if ecs_is_alive(world, entry.selected_eid) else scene_root(world)
     return True
 
 

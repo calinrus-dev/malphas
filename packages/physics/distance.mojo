@@ -1,15 +1,15 @@
 """Closest distance between convex cores and time of impact of a translating body.
 
-A core is the shape without its round margin: a point, a segment or a box. Each one is a center
-plus up to three half-extent vectors, so the Minkowski difference of two cores is again a center
-plus the vectors of both, and its support point is a sum of signs. GJK runs on that difference in
+A core is the shape without its round margin: a point, a segment, a box or a hull. The first three
+are a center plus up to three half-extent vectors, so the support point of one is a sum of signs.
+A hull looks through its vertices. GJK runs on the Minkowski difference of two cores in
 Float64: positions enter in Float32, and the simplex products no longer cancel at any distance.
 """
 
 from std.math import sqrt
-from math.vec import Vec3f
+from math.vec import TILE_WIDTH, Vec3f
 from math.xform import Quat
-from .types import SHAPE_BOX, SHAPE_CAPSULE
+from .types import HULL_VERTICES, SHAPE_BOX, SHAPE_CAPSULE
 
 comptime Vec3d = SIMD[DType.float64, 4]
 
@@ -36,11 +36,14 @@ def _wide(v: Vec3f) -> Vec3d:
 
 @fieldwise_init
 struct ConvexCore(TrivialRegisterPassable):
-    """Half-extent vectors of a core in world axes, and the round margin around it."""
+    """Half-extent vectors of a core in world axes, and the round margin around it. For a hull the
+    vectors are the axes that its `count` vertices are given in."""
     var a: Vec3d
     var b: Vec3d
     var c: Vec3d
     var radius: Float64
+    var corners: UInt64  # Address of the x of the vertices. y and z follow, HULL_VERTICES apart
+    var count: Int
 
     @staticmethod
     def of(shape: UInt32, half: Vec3f, q: Quat) -> Self:
@@ -51,16 +54,55 @@ struct ConvexCore(TrivialRegisterPassable):
                 _wide(q.rotate_vec3(Vec3f(half.x, 0.0, 0.0))),
                 _wide(q.rotate_vec3(Vec3f(0.0, half.y, 0.0))),
                 _wide(q.rotate_vec3(Vec3f(0.0, 0.0, half.z))),
-                0.0,
+                0.0, 0, 0,
             )
         if shape == SHAPE_CAPSULE:
-            return Self(_wide(q.rotate_vec3(Vec3f(0.0, half.y, 0.0))), zero, zero, Float64(half.x))
-        return Self(zero, zero, zero, Float64(half.x))
+            return Self(_wide(q.rotate_vec3(Vec3f(0.0, half.y, 0.0))), zero, zero, Float64(half.x), 0, 0)
+        return Self(zero, zero, zero, Float64(half.x), 0, 0)
+
+    @staticmethod
+    def of_corners(corners: UInt64, count: Int, q: Quat) -> Self:
+        return Self(
+            _wide(q.rotate_vec3(Vec3f(1.0, 0.0, 0.0))), _wide(q.rotate_vec3(Vec3f(0.0, 1.0, 0.0))),
+            _wide(q.rotate_vec3(Vec3f(0.0, 0.0, 1.0))), 0.0, corners, count,
+        )
+
+    @always_inline
+    def support(self, n: Vec3d) -> Vec3d:
+        """The point of the core that reaches furthest along `n`."""
+        if self.count == 0:
+            return _signed(self.a, _dot(self.a, n)) + _signed(self.b, _dot(self.b, n)) + _signed(self.c, _dot(self.c, n))
+        return self._corner(n)
+
+    def _corner(self, n: Vec3d) -> Vec3d:
+        var x = Pointer[Float32, ImmUntrackedOrigin](unsafe_from_address=Int(self.corners))
+        var y = x.unsafe_offset(HULL_VERTICES)
+        var z = y.unsafe_offset(HULL_VERTICES)
+        var u = _dot(self.a, n)
+        var v = _dot(self.b, n)
+        var w = _dot(self.c, n)
+        var best = 0
+        var most = Float64(-1e300)
+        for i in range(0, self.count, TILE_WIDTH):
+            var h = (
+                x.unsafe_load[width=TILE_WIDTH](i).cast[DType.float64]() * u
+                + y.unsafe_load[width=TILE_WIDTH](i).cast[DType.float64]() * v
+                + z.unsafe_load[width=TILE_WIDTH](i).cast[DType.float64]() * w
+            )
+            if h.reduce_max() > most:
+                most = h.reduce_max()
+                for k in range(TILE_WIDTH):
+                    if h[k] == most:
+                        best = i + k
+        return (
+            self.a * Float64(x[unsafe_offset=best]) + self.b * Float64(y[unsafe_offset=best])
+            + self.c * Float64(z[unsafe_offset=best])
+        )
 
     @always_inline
     def reach(self, n: Vec3d) -> Float64:
         """Largest extent of the core along `n`."""
-        return abs(_dot(self.a, n)) + abs(_dot(self.b, n)) + abs(_dot(self.c, n))
+        return _dot(self.support(n), n)
 
 
 @fieldwise_init
@@ -237,8 +279,8 @@ def core_distance(a: ConvexCore, b: ConvexCore, d: Vec3d) -> CoreDistance:
     var vv = Float64(1e300)
     for _ in range(GJK_ITERATIONS):
         # Support of A - B against v.
-        var pa = _signed(a.a, -_dot(a.a, v)) + _signed(a.b, -_dot(a.b, v)) + _signed(a.c, -_dot(a.c, v))
-        var pb = _signed(b.a, _dot(b.a, v)) + _signed(b.b, _dot(b.b, v)) + _signed(b.c, _dot(b.c, v))
+        var pa = a.support(-v)
+        var pb = b.support(v)
         var w = pa - d - pb
         if s.count > 0 and (vv - _dot(v, w) <= vv * GJK_TOLERANCE or s.holds(w)):
             break
@@ -284,7 +326,7 @@ def core_touch_time(a: ConvexCore, b: ConvexCore, d: Vec3d, delta: Vec3d, gap: F
         if c.distance <= 0.0:
             return touch
         touch = TouchTime(t, c.normal, delta * t + c.on_b)
-        var room = _dot(c.normal, here) - a.reach(c.normal) - b.reach(c.normal) - gap
+        var room = _dot(c.normal, here) - a.reach(c.normal) - b.reach(-c.normal) - gap
         if room <= tolerance:
             return touch
         var closing = _dot(c.normal, delta)

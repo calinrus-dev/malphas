@@ -40,3 +40,4 @@ from .project_runtime import (
     sim_step_physics_with_audio,
     sim_tick_project_systems,
 )
+from .scene_ids import match_scene_components

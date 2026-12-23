@@ -41,9 +41,9 @@ static const uint ENV_FLAG_LOCAL_RT_SHADOWS = 4u;
 struct CameraData {
     float4x4 view_proj;
     int3     cam_sector_km;
-    uint     pad0;
+    float    sun_azimuth_deg;
     float3   cam_local_m;
-    float    pad1;
+    float    sun_elevation_deg;
 };
 
 struct GpuLightEnvHeader32 {

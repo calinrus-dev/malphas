@@ -104,8 +104,7 @@ def ray_vs_sphere(
     var m = origin - center
     var a = delta.dot(delta)
     var b = m.dot(delta)
-    var c = m.dot(m) - radius * radius
-    if c <= Float32(0.0):
+    if m.dot(m) <= radius * radius:
         if allow_inside:
             out_t = Float32(0.0)
             out_n = _safe_normal(m, -delta)
@@ -113,10 +112,14 @@ def ray_vs_sphere(
         return False
     if a <= Float32(1e-12) or b > Float32(0.0):
         return False
-    var disc = b * b - a * c
-    if disc < Float32(0.0):
+    # Half the chord from the point of the ray nearest to the center. `b^2 - a c` would subtract
+    # squares of the distance to the origin, which leaves nothing of a small sphere 1 km away.
+    var middle = -b / a
+    var side = m + delta * middle
+    var chord = radius * radius - side.dot(side)
+    if chord < Float32(0.0):
         return False
-    var t = (-b - sqrt(disc)) / a
+    var t = middle - sqrt(chord / a)
     if t < Float32(0.0) or t >= max_t:
         return False
     out_t = t
@@ -159,13 +162,15 @@ def _ray_vs_axis_cylinder(
     if a <= Float32(1e-12):
         return False
     var b = ou * du + ov * dv
-    var c = ou * ou + ov * ov - radius * radius
-    if c > Float32(0.0) and b > Float32(0.0):
+    if ou * ou + ov * ov > radius * radius and b > Float32(0.0):
         return False
-    var disc = b * b - a * c
-    if disc < Float32(0.0):
+    var middle = -b / a
+    var su = ou + du * middle
+    var sv = ov + dv * middle
+    var chord = radius * radius - (su * su + sv * sv)
+    if chord < Float32(0.0):
         return False
-    var t = (-b - sqrt(disc)) / a
+    var t = middle - sqrt(chord / a)
     if t < Float32(0.0) or t >= max_t:
         return False
     var hw = ow + dw * t

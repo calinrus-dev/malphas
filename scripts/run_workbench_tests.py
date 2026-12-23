@@ -33,6 +33,9 @@ INCLUDE_DIRS = (
     ROOT / "deps" / "phoenix" / "src",
 )
 
+# Peak memory of one shard at -O0 on Linux x86-64.
+SHARD_MIB = 4500
+
 # Standalone packages ordered by dependency layer for `mojo precompile` caching.
 PRECOMPILE_PACKAGES: tuple[tuple[str, Path], ...] = (
     ("math", ROOT / "packages" / "math"),
@@ -164,6 +167,14 @@ def partition_suites(suites: list[tuple[str, str]], num_shards: int) -> list[lis
     return [b for b in buckets if b]
 
 
+def shards_in_memory(count: int, meminfo: Path = Path("/proc/meminfo")) -> int:
+    """How many of `count` shards fit in free memory, at least one. All of them where the system has no meminfo."""
+    if not meminfo.is_file():
+        return count
+    free_mib = int(re.search(r"MemAvailable:\s+(\d+)", meminfo.read_text())[1]) // 1024
+    return max(1, min(count, free_mib // SHARD_MIB))
+
+
 def _run_shard(
     shard_idx: int,
     total_shards: int,
@@ -199,7 +210,7 @@ def main() -> int:
     default_shards = max(1, min(4, cpu // 2 if cpu >= 4 else 1))
     parser = argparse.ArgumentParser(description="Sharded parallel runner for Malphas Workbench tests.")
     parser.add_argument("--shards", type=int, default=default_shards, help="Number of balanced parallel shards (default: 4)")
-    parser.add_argument("--jobs", type=int, default=0, help="Max concurrent shard processes (default: --shards)")
+    parser.add_argument("--jobs", type=int, default=0, help="Max concurrent shard processes (default: as many as fit in free memory)")
     parser.add_argument("--opt", default="O0", choices=("O0", "O1", "O2", "O3"), help="Mojo optimization level (default: O0)")
     parser.add_argument("--precompile", dest="precompile", action="store_true", default=True, help="Use cached .mojoc package precompilation (default)")
     parser.add_argument("--no-precompile", dest="precompile", action="store_false", help="Disable .mojoc package precompilation")
@@ -223,7 +234,9 @@ def main() -> int:
             return 2
 
     shards = partition_suites(suites, args.shards)
-    jobs = args.jobs if args.jobs > 0 else len(shards)
+    jobs = args.jobs if args.jobs > 0 else shards_in_memory(len(shards))
+    if jobs < len(shards):
+        print(f"Running {jobs} of {len(shards)} shards at a time", flush=True)
     cache_dir: Path | None = None
     if args.precompile and shutil.which("mojo"):
         cache_dir = ensure_precompiled_packages(jobs=jobs)

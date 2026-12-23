@@ -61,11 +61,15 @@ def verify_ir_scrubber() -> None:
     sample_ir = (
         'target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"\n'
         'target triple = "x86_64-unknown-linux-gnu"\n'
-        "define i32 @malphas_tick(ptr %0) {\n  ret i32 0\n}\n"
+        "define i32 @malphas_tick(ptr %0) {\n  call void @llvm.x86.sse2.pause()\n  ret i32 0\n}\n"
+        "declare void @llvm.x86.sse2.pause()\n"
     )
     out = build_core.scrub_llvm_ir_for_win64(sample_ir)
     assert 'target triple = "x86_64-pc-windows-msvc"' in out
     assert "m:w-" in out and "m:e" not in out
+    out = build_core.scrub_llvm_ir_for_android_arm64(sample_ir)
+    assert 'target triple = "aarch64-unknown-linux-android31"' in out
+    assert "x86" not in out and out.count("@llvm.aarch64.hint(i32") == 2
 
 
 def find_msvc_vcvars64() -> Path | None:
@@ -378,12 +382,14 @@ def compile_and_run_c_gates() -> bool:
     if cc is not None and os.name != "nt":
         exe_test = build_dir / "test_abi_and_furnace"
         exe_alloc = build_dir / "test_vk_alloc"
+        exe_mesh = build_dir / "test_vk_mesh"
         exe_render = build_dir / "test_vk_render_gates"
         exe_watcher = build_dir / "test_pal_watcher"
         exe_audio = build_dir / "test_pal_audio"
         exe_stream = build_dir / "test_pal_stream"
         exe_win32_gates = build_dir / "test_win32_pal_gates"
         exe_pal = build_dir / "pal_posix"
+        exe_sandbox = build_dir / "test_pal_sandbox"
         exe_stress = build_dir / "test_pal_stress"
         extra_libs = ["-lm"] if platform.system() == "Darwin" else ["-lm", "-ldl", "-lpthread"]
         darwin_pal_objs: list[str] = []
@@ -569,6 +575,18 @@ def compile_and_run_c_gates() -> bool:
                 *stress_flags,
                 f"-I{ROOT / 'pal'}",
                 f"-I{stolas_pal}",
+                str(ROOT / "tests" / "test_vk_mesh.c"),
+                *extra_libs,
+                "-o", str(exe_mesh),
+            ],
+            check=True,
+        )
+        subprocess.run(
+            [
+                cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+                *stress_flags,
+                f"-I{ROOT / 'pal'}",
+                f"-I{stolas_pal}",
                 str(ROOT / "tests" / "test_vk_render_gates.c"),
                 str(stolas_pal / "stolas_vk_alloc.c"),
                 str(ROOT / "pal" / "vk_graph.c"),
@@ -606,6 +624,7 @@ def compile_and_run_c_gates() -> bool:
         )
         subprocess.run([str(exe_test)], check=True)
         subprocess.run([str(exe_alloc)], check=True)
+        subprocess.run([str(exe_mesh)], check=True)
         subprocess.run([str(exe_render)], check=True)
         subprocess.run([str(exe_watcher)], check=True)
         subprocess.run([str(exe_stream)], check=True)
@@ -639,6 +658,27 @@ def compile_and_run_c_gates() -> bool:
             check=True,
         )
         subprocess.run([str(exe_rt)], check=True)
+        fixtures = [build_dir / f"pal_reload_fixture_{version}.so" for version in (1, 2)]
+        for version, fixture in zip((1, 2), fixtures):
+            subprocess.run(
+                [cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", f"-DFIXTURE_VERSION={version}",
+                 str(ROOT / "tests" / "test_pal_sandbox.c"), "-o", str(fixture)],
+                check=True,
+            )
+        subprocess.run(
+            [
+                cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-O2",
+                *stress_flags,
+                f"-I{ROOT / 'pal'}",
+                f"-I{stolas_pal}",
+                str(ROOT / "tests" / "test_pal_sandbox.c"),
+                str(ROOT / "pal" / "pal_ai_tools.c"),
+                *extra_libs,
+                "-o", str(exe_sandbox),
+            ],
+            check=True,
+        )
+        subprocess.run([str(exe_sandbox), *map(str, fixtures)], check=True)
         audio_env = dict(os.environ)
         # System libdbus / PipeWire / Vulkan ICD drivers keep process-lifetime caches after dlclose()
         audio_env["ASAN_OPTIONS"] = (

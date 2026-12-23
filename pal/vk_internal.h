@@ -24,9 +24,9 @@
 typedef struct CameraDataGPU {
     float    view_proj[16];
     int32_t  cam_sector_km[3];
-    uint32_t pad0;
+    float    sun_azimuth_deg; /* Valid with ENV_FLAG_SUN_ANGLES. */
     float    cam_local_m[3];
-    float    pad1;
+    float    sun_elevation_deg;
 } CameraDataGPU;
 MALPHAS_STATIC_ASSERT(sizeof(CameraDataGPU) == 96, "CameraDataGPU must be 96 bytes");
 
@@ -245,6 +245,7 @@ typedef struct MalphasVkRenderer {
     int32_t           swap_format;
     uint32_t          swap_is_srgb;
     uint32_t          swap_can_transfer_src;
+    uint32_t          swap_rotated;           /* 1 = the compositor rotates, so every present is suboptimal */
     uint32_t          headless;
     uint32_t          width;
     uint32_t          height;

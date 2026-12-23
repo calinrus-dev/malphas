@@ -5,6 +5,7 @@ from abi.host import FrameState
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.slab import COMP_PREFAB, COMP_TRANSFORM
 from ecs.world import ecs_spawn_archetype
+from renderer.planner import build_orbit_camera_gpu
 from scene.scene_components import PRIM_CAMERA, PRIM_CUBE
 from test_core import _buf_contains, _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from workbench.ai_bridge import ai_execute_tool_json, ai_serialize_scene_json
@@ -33,7 +34,7 @@ def _check(
     assert_equal(ptr[unsafe_offset=size - 1], UInt8(125))
     assert_equal(ptr[unsafe_offset=cap], UInt8(0x5A))
     var view = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr))
-    assert_true(_buf_contains(view, expected))
+    assert_true(_buf_contains(view, expected), String(request))
     if len(absent.as_bytes()) > 0:
         assert_true(not _buf_contains(view, absent))
     if request == '{"tool":"inspect_scene"}' and cap == 4095:
@@ -100,6 +101,20 @@ def main() raises:
     assert_true(editor_dispatch_command(state, frame, delete, _test_alloc_pages, _test_free_pages).ok)
     _check(state, frame, query, '],"next_after":null}')
     _check(state, frame, '{"tool":"inspect_scene","after":24}', '"entities":[],"next_after":null}')
+
+    # The only entity in view comes first, although the 24 places would go to older ones.
+    state.last_cam = build_orbit_camera_gpu(1.0, 0.0, 0.0, 5.0, 500.0, 0.0, 0.0)
+    _check(state, frame, '{"tool":"spawn_entity","prefab":"amber","x":500,"y":0,"z":0}', '"entity_id":25')
+    _check(state, frame, '{"tool":"spatial_view"}', '"objects":[{"id":25,')
+    _check(state, frame, '{"tool":"spatial_view"}', '],"truncated":1,"grid":[')
+
+    for request in ['{"tool":"spawn_entity","prefab":"castle"}', '{"tool":"set_transform","entity_id":1}',
+                    '{"tool":"set_view_mode","mode":"4d"}']:
+        _check(state, frame, request, '"error":"unknown_or_malformed_tool"', 0)
+
+    # json.dumps escapes every non-ASCII character. A label keeps whole characters within its 8 bytes.
+    _check(state, frame, '{"tool":"checkpoint_save","label":"\\ud83d\\ude00\\"ab\\u20ac"}', '"ok":true')
+    _check(state, frame, '{"tool":"checkpoint_list"}', '"label":"😀\\"ab"')
     editor_world_destroy(state, _test_free_pages)
     assert_equal(track[], track[unsafe_offset=1])
     _trk_end(track)

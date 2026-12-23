@@ -5,14 +5,15 @@ from std.testing import assert_almost_equal, assert_equal, assert_true
 from ecs.world import ecs_get_planar_leaf_ptr
 from abi.host import FrameState
 from scene.scene_components import (
-    CAMERA_LIGHT_ARRAY_OFFSET, GpuLight64, LIGHT_FLAG_ENABLED, LIGHT_FLAG_CAST_SHADOWS, LIGHT_KIND_POINT,
+    CAMERA_LIGHT_ARRAY_OFFSET, CAMERA_LIGHT_HEADER_OFFSET, ENV_FLAG_SUN_ANGLES, GpuLight64, LIGHT_FLAG_ENABLED, LIGHT_FLAG_CAST_SHADOWS, LIGHT_KIND_POINT,
     MAX_GPU_LIGHTS, PRIM_POINT_LIGHT, rhi_lookup_scene_comp_ids, rhi_sync_lights_and_env,
 )
+from scene.scene_state import scene_root
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from workbench.ai_bridge import ai_execute_tool_json
 from workbench.app import editor_world_destroy, editor_world_init
 from workbench.commands import (
-    CMD_REDO, CMD_RESET_PROPERTIES, CMD_SET_FIELD_F32, CMD_SET_LIGHT_FLAG, CMD_SET_SCENE_CHOICE,
+    CMD_DUPLICATE, CMD_REDO, CMD_RESET_PROPERTIES, CMD_SET_FIELD_F32, CMD_SET_LIGHT_FLAG, CMD_SET_SCENE_CHOICE,
     CMD_SPAWN_PRIMITIVE, CMD_UNDO, EditorCommand, editor_dispatch_command,
 )
 from ui.ui import UI_BTN_LEFT, UI_KEY_ESC, UIPrimitive, UiRect, ui_begin_frame, ui_end_frame
@@ -56,7 +57,16 @@ def main() raises:
     var mem = _test_alloc_pages(UInt64(BUFFER_BYTES), 64).value()
     var buf = UInt64(Int(mem))
     var lights = Pointer[GpuLight64, ImmAnyOrigin](unsafe_from_address=Int(mem) + CAMERA_LIGHT_ARRAY_OFFSET)
+    state.selected_entity_id = scene_root(state.ecs)
+    assert_true(_agent(state, frame, '{"tool":"add_environment"}'))
+    assert_true(_send(state, frame, CMD_SET_FIELD_F32, UInt32(ids.env_cid), 1, 90))
+    assert_true(_send(state, frame, CMD_SET_FIELD_F32, UInt32(ids.env_cid), 2, -10))
     var n = rhi_sync_lights_and_env(state.ecs, ids, buf)
+    var camera = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(mem))
+    assert_equal(camera[unsafe_offset=19], Float32(90))
+    assert_equal(camera[unsafe_offset=23], Float32(-10))
+    var env_flags = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(mem) + CAMERA_LIGHT_HEADER_OFFSET + 12)[]
+    assert_true((env_flags & ENV_FLAG_SUN_ANGLES) != 0)
     assert_true(_send(state, frame, CMD_SPAWN_PRIMITIVE, PRIM_POINT_LIGHT))
     var eid = state.selected_entity_id
     assert_true(_send(state, frame, CMD_SET_SCENE_CHOICE, cid, choice=2))
@@ -75,6 +85,14 @@ def main() raises:
     assert_equal(light.intensity, Float32(35.5))
     assert_equal(light.dir_x, Float32(1))
     assert_equal(light.dir_y, Float32(0))
+    assert_true(_send(state, frame, CMD_DUPLICATE))
+    assert_equal(rhi_sync_lights_and_env(state.ecs, ids, buf), n + 2)
+    for i in range(Int(n), Int(n) + 2):
+        assert_equal(lights[unsafe_offset=i].intensity, Float32(35.5))
+        assert_equal(lights[unsafe_offset=i].range_m, Float32(0.1))
+        assert_equal(lights[unsafe_offset=i].col_r, Float32(0.125))
+    assert_true(_send(state, frame, CMD_UNDO))
+    assert_equal(state.selected_entity_id, eid)
 
     var cursor = state.undo.cursor
     for request in [

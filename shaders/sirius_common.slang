@@ -140,6 +140,16 @@ float3 sirius_shadow_dir(float3 ro, float3 P, float3 L, float dist, out float t_
     return to_s / len;
 }
 
+float3 sample_cosine_hemisphere(float3 N, float u1, float u2) {
+    float r = sqrt(saturate(u1));
+    float phi = 6.2831853f * u2;
+    float x = r * cos(phi), y = r * sin(phi), z = sqrt(max(0.0f, 1.0f - u1));
+    float3 up = (abs(N.y) < 0.92f) ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
+    float3 T = normalize(cross(up, N));
+    float3 B = cross(N, T);
+    return normalize(T * x + B * y + N * z);
+}
+
 // 4-candidate L1-coherent Light Tile RIS selection (caller traces 1 visibility ray to out_L up to out_dist).
 // When apply_mis == true, multiplies candidate by exact power-heuristic w_NEE against cosine reference PDF.
 bool sirius_pick_light_tile_nee4(
@@ -202,6 +212,13 @@ bool sirius_pick_light_tile_nee4(
     out_L = win_L;
     out_dist = win_dist;
     return true;
+}
+
+// The front of a triangle is the side from which its corners turn counterclockwise, as in glTF. Vertex normals can
+// point to the back; a hit that followed them would see an emitter shine on the side that light sampling leaves dark.
+float3 sirius_front_normal(float3 ln, float3* verts, uint i0, uint i1, uint i2) {
+    float3 face = cross(verts[i1] - verts[i0], verts[i2] - verts[i0]);
+    return (dot(ln, face) < 0.0f) ? -ln : ln;
 }
 
 float3 sirius_xform_normal(GpuInstanceXform xf, float3 ln) {

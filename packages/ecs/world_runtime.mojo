@@ -33,6 +33,7 @@ from ecs.slab import (
     slab_get_channel_mask,
     slab_clear_channel,
     slab_mark_all_epochs,
+    slab_tile_epochs,
 )
 from ecs.archetype import (
     INVALID_ENTITY,
@@ -55,6 +56,8 @@ from ecs.archetype import (
     CMD_SEND_EVENT,
     HierarchyNode,
     DeferredCommand,
+    ENTITY_GEN_MASK,
+    EntityRecord,
     entity_index,
     pair_target_id,
 )
@@ -80,7 +83,7 @@ from ecs.world_storage import (
     ecs_remove_relation,
     ecs_remove_sparse_component,
 )
-from ecs.world_hierarchy import ecs_reparent
+from ecs.world_hierarchy import ecs_remove_parent, ecs_reparent
 from ecs.world_spawn import ecs_spawn_archetype
 from ecs.world_despawn import ecs_despawn, ecs_despawn_recursive
 from ecs.world_mutate import (
@@ -329,7 +332,10 @@ def ecs_cmd_flush(mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePage
             elif c.op == CMD_ADD_RELATION:
                 _ = ecs_add_relation(world, alloc_fn, free_fn, c.entity_id, c.comp_id, c.aux_u64, c.payload_len)
             elif c.op == CMD_REMOVE_RELATION:
-                _ = ecs_remove_relation(world, c.entity_id, c.comp_id, c.aux_u64)
+                if c.comp_id == 0:  # `unrelate[ChildOf]`; relation ids start at 1.
+                    _ = ecs_remove_parent(world, alloc_fn, free_fn, c.entity_id, c.aux_u64)
+                else:
+                    _ = ecs_remove_relation(world, c.entity_id, c.comp_id, c.aux_u64)
             elif c.op == CMD_SEND_EVENT:
                 _ = ecs_send_event(world, Int(c.comp_id), EventRecord(c.entity_id, c.aux_u64, c.extra_u64, c.x, c.y))
             total += 1
@@ -457,11 +463,32 @@ def ecs_mark_all_sim_dirty(mut world: EcsWorld):
             cur = hdr[].next_slab_ptr
 
 
+def ecs_restart_epochs(mut world: EcsWorld):
+    """Restarts the epoch counter before it wraps. Every stamp becomes 1, so readers must drop the ticks they hold."""
+    var archs = world.archetypes()
+    for a in range(Int(world.archetype_count)):
+        var cur = archs[unsafe_offset=a].head_slab_ptr
+        while cur != 0:
+            var hdr = slab_header(cur)
+            hdr[].slab_max_epoch = min(hdr[].slab_max_epoch, UInt32(1))
+            hdr[].uniform_epoch = min(hdr[].uniform_epoch, UInt32(1))
+            hdr[].cold_max_epoch = min(hdr[].cold_max_epoch, UInt32(1))
+            hdr[].cold_uniform_epoch = min(hdr[].cold_uniform_epoch, UInt32(1))
+            var stamps = slab_tile_epochs(cur)      # the lanes of every slot and their (max, uniform) pairs
+            for i in range(Int(hdr[].epoch_col_bytes) >> 2):
+                stamps[unsafe_offset=i] = min(stamps[unsafe_offset=i], UInt32(1))
+            cur = hdr[].next_slab_ptr
+    for rid in range(Int(world.resource_count)):
+        world.resources()[unsafe_offset=rid].changed_epoch = min(world.resources()[unsafe_offset=rid].changed_epoch, UInt32(1))
+    world.change_epoch = 2
+
+
 def ecs_world_reset(mut world: EcsWorld, free_fn: FreePagesFn):
     """
     Resets all live entities, slabs, archetypes, hierarchy buckets, sparse entries, and relation edges
     with 0 PAL leaks while preserving registered component schemas, CompPlanarLayouts, CompNameEntries,
-    FieldDescs, relation types, world hooks, and resources.
+    FieldDescs, relation types, world hooks, resources and entity generations, so handles taken before
+    the reset stay dead. Slots are reused in index order.
     """
     if world.archetypes_ptr == 0:
         return
@@ -538,8 +565,18 @@ def ecs_world_reset(mut world: EcsWorld, free_fn: FreePagesFn):
         world.relations.active_edge_count = 0
         world.relations.free_edge_head = -1
 
+    # Generations outlive the records: every used slot goes to the free list, so the next handle of a
+    # slot differs from the ones already issued. Index 1 is popped first.
+    var used = Int(world.next_entity_index) - 1
     if world.entities_ptr != 0:
-        _zero_u64_aligned(world.entities_ptr, world.entities_bytes)
+        var ents = world.entities()
+        var gens = world.generations()
+        var free = world.free_list()
+        for i in range(1, used + 1):
+            if ents[unsafe_offset=i].is_alive():
+                gens[unsafe_offset=i] = max((gens[unsafe_offset=i] + 1) & ENTITY_GEN_MASK, 1)
+            free[unsafe_offset=used - i] = UInt32(i)
+        _zero_u64_aligned(world.entities_ptr, UInt64(max_e * size_of[EntityRecord]()))
     if world.wave_slots_ptr != 0:
         _zero_raw_bytes(world.wave_slots_ptr, max_e * 4)
     if world.wave_plan_ptr != 0:
@@ -563,8 +600,7 @@ def ecs_world_reset(mut world: EcsWorld, free_fn: FreePagesFn):
     world.last_arch_mask_w3 = 0
     world.last_arch_prefab = 0
     world.last_arch_idx = -1
-    world.next_entity_index = 1
-    world.free_count = 0
+    world.free_count = UInt32(used)
     world.alive_entity_count = 0
     world.waves_dirty = 0
     world.has_pending_cmds = 0

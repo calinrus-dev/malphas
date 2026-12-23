@@ -15,7 +15,7 @@ from ecs.archetype import (
     ENTITY_FLAG_QUEUED, INVALID_ENTITY, MAX_DEPTH_LEVELS, HierarchyNode, EntityRecord, entity_index, entity_generation,
 )
 from ecs.world_core import EcsWorld, _alloc_raw, _round_page_4k, _copy_raw_bytes, ecs_is_alive
-from ecs.world_storage import _ensure_relations_init, _ensure_wave_slots
+from ecs.world_storage import _ensure_relations_init, _ensure_wave_slots, ecs_has_relation
 from ecs.world_wave_plan import _wave_plan_matches, _compile_wave_plan, _execute_wave_plan
 
 
@@ -430,6 +430,15 @@ def ecs_reparent(
     return True
 
 
+def ecs_remove_parent(
+    mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn, child_entity: UInt64, parent_entity: UInt64,
+) -> Bool:
+    """Makes the child a root when `parent_entity` is its current parent."""
+    return ecs_has_relation(world, child_entity, world.childof_rel_id, parent_entity) and ecs_reparent(
+        world, alloc_fn, free_fn, child_entity, INVALID_ENTITY, require_core_comps=False
+    )
+
+
 @always_inline
 def _bind_core_lw_ptrs(
     s: UInt64,
@@ -504,7 +513,7 @@ def ecs_propagate_waves(mut world: EcsWorld, force_all: Bool = False) -> UInt32:
                     _heal_depth_bucket(world, dh)
             _ = _compile_wave_plan(world, 0, 2)
         if _wave_plan_matches(world, 0, 2):
-            return updated + _execute_wave_plan(world)
+            return updated + _execute_wave_plan[False](world)
 
     var c0_s: UInt64 = 0
     var c0_lx = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
@@ -617,6 +626,7 @@ def ecs_propagate_planar_3f(
     local_cid: Int,
     world_cid: Int,
     force_all: Bool = True,
+    mark_moved: Bool = True,
 ) -> UInt32:
     """Propagates 32-level ChildOf hierarchy over arbitrary 3xF32 STORAGE_TABLE_PLANAR_SOA [LocalT, WorldT] via AVX2 WavePlan."""
     _ = force_all
@@ -629,5 +639,5 @@ def ecs_propagate_planar_3f(
                 _heal_depth_bucket(world, dh)
         _ = _compile_wave_plan(world, local_cid, world_cid)
     if _wave_plan_matches(world, local_cid, world_cid):
-        return _execute_wave_plan(world)
+        return _execute_wave_plan[True](world) if mark_moved else _execute_wave_plan[False](world)
     return 0

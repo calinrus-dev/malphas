@@ -135,6 +135,21 @@ int32_t malphas_vk_renderer_upload_ui_atlas(void* renderer, const void* rgba_ptr
     return 0;
 }
 
+/* Direction toward the sun: --sun, then the angles of the scene, then the default. */
+static void sun_direction(const MalphasVkRenderer* r, const CameraDataGPU* cam, float out[3]) {
+    const GpuLightEnvHeader32* env = (const GpuLightEnvHeader32*)(cam + 1);
+    if (r->sun_override_active) {
+        memcpy(out, r->sun_override_dir, sizeof(r->sun_override_dir));
+    } else if (env->flags & 8u) { /* ENV_FLAG_SUN_ANGLES in scene_components.mojo */
+        const float az = cam->sun_azimuth_deg * 0.01745329f, el = cam->sun_elevation_deg * 0.01745329f;
+        out[0] = cosf(el) * sinf(az);
+        out[1] = sinf(el);
+        out[2] = cosf(el) * cosf(az);
+    } else {
+        out[0] = -0.70f; out[1] = 0.52f; out[2] = 0.48f;
+    }
+}
+
 static void pack_frame_constants(
     MalphasVkRenderer*        r,
     const MalphasFrameState*  frame,
@@ -203,9 +218,7 @@ static void pack_frame_constants(
     out_pc->ray_tier                = r->rt_enabled;
     out_pc->sirius_guiding_enabled  = frame->sirius_guiding_enabled;
     out_pc->cursor_packed_xy        = (cx & 0xFFFFu) | ((cy & 0xFFFFu) << 16u);
-    out_pc->sun_dir[0]              = r->sun_override_active ? r->sun_override_dir[0] : -0.70f;
-    out_pc->sun_dir[1]              = r->sun_override_active ? r->sun_override_dir[1] :  0.52f;
-    out_pc->sun_dir[2]              = r->sun_override_active ? r->sun_override_dir[2] :  0.48f;
+    sun_direction(r, cam, out_pc->sun_dir);
     out_pc->sun_illuminance_lux     = 80000.0f;
     out_pc->exposure_ev100          = 0.0f;
     out_pc->pad[0]                  = selected_entity_id;
@@ -363,6 +376,7 @@ int32_t malphas_vk_renderer_draw_frame(
 ) {
     MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
     if (!r || !frame || !caps) return -1;
+    if (r->swap_count == 0u && malphas_vk_build_swapchain_resources(r, r->width, r->height) != 0) return -2;
 
     const uint32_t fi = (uint32_t)(frame->frame_index & 1ULL);
     if (r->frame_submitted[fi] && !r->slot_waited[fi]) {
@@ -454,7 +468,9 @@ int32_t malphas_vk_renderer_draw_frame(
         pi.waitSemaphoreCount = 1u; pi.pWaitSemaphores = &r->sem_render[img_idx];
         pi.swapchainCount = 1u; pi.pSwapchains = &r->swapchain; pi.pImageIndices = &img_idx;
         VkResult pres = r->queue_present(r->queue, &pi);
-        if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR) malphas_vk_build_swapchain_resources(r, r->width, r->height);
+        if (pres == VK_ERROR_OUT_OF_DATE_KHR || (pres == VK_SUBOPTIMAL_KHR && !r->swap_rotated)) {
+            malphas_vk_build_swapchain_resources(r, r->width, r->height);
+        }
     }
     return cap_rc != 0 ? -4 : 0;
 }

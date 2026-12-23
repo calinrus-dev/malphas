@@ -5,7 +5,7 @@ from ecs.archetype import make_entity_id
 from ecs.query import sincos_tile
 from ecs.world import ecs_get_telemetry, ecs_is_alive
 from ecs.world_hierarchy import _is_ancestor_of
-from scene.scene_state import scene_set_camera, scene_state_get, scene_state_set
+from scene.scene_state import CAM_DIST_MAX, scene_set_camera, scene_state_get, scene_state_set
 from workbench.play_session import build_mscene_camera
 from workbench.inspector import inspector_read_field_f32
 from math.vec import TileF32
@@ -109,7 +109,7 @@ def _frame_group(mut state: EditorWorldState, vp: UiRect):
     st.cam_target_x = (x0 + x1) * Float32(0.5)
     st.cam_target_y = (y0 + y1) * Float32(0.5)
     st.cam_target_z = (z0 + z1) * Float32(0.5)
-    st.cam_dist = min(max(dist, Float32(1.5)), Float32(45))
+    st.cam_dist = min(max(dist, Float32(1.5)), CAM_DIST_MAX)
     scene_state_set(state.ecs, st)
     state.cam_anim_active = 0
     state.layout_dirty = 1
@@ -246,7 +246,7 @@ def _ground_line(mut state: EditorWorldState, vp: UiRect, x: Float32, z: Float32
     var lo: Float32 = 0
     var hi: Float32 = 1
     if not (
-        _clip_plane(aw - 0.1, bw - 0.1, lo, hi) and _clip_plane(64 - aw, 64 - bw, lo, hi)
+        _clip_plane(aw - 0.1, bw - 0.1, lo, hi)
         and _clip_plane(aw + ax, bw + bx, lo, hi) and _clip_plane(aw - ax, bw - bx, lo, hi)
         and _clip_plane(aw + ay, bw + by, lo, hi) and _clip_plane(aw - ay, bw - by, lo, hi)
     ):
@@ -273,7 +273,7 @@ def draw_ground_grid(mut state: EditorWorldState, vp: UiRect):
     var th = state.ui_ctx.theme
     var st = scene_state_get(state.ecs)
     var d = st.cam_dist
-    var spacing = Float32(0.25) if d < 3 else (Float32(0.5) if d < 7 else (Float32(1) if d < 14 else (Float32(2) if d < 28 else Float32(5))))
+    var spacing = Float32(0.25) if d < 3 else (Float32(0.5) if d < 7 else (Float32(1) if d < 14 else (Float32(2) if d < 28 else (Float32(5) if d < 70 else Float32(20)))))
     var cx = snap_value(st.cam_target_x, spacing)
     var cz = snap_value(st.cam_target_z, spacing)
     var half = spacing * 10

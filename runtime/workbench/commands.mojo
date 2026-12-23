@@ -140,14 +140,15 @@ def editor_dispatch_command(
     4. Executes mutation once, records atomic Undo (with merge-key coalescing), marks layout dirty.
     """
     comptime assert size_of[EditorCommand]() == 64, "EditorCommand must be 64 bytes (1 cache line)"
-    var is_mut = cmd_is_scene_mutation(cmd.kind)
+    # Animation tools edit the entity in Edit and only preview during playback.
+    var is_mut = cmd_is_scene_mutation(cmd.kind) or (cmd.kind == CMD_SET_ANIM and state.mode == EDITOR_MODE_EDIT)
 
     # 1. Agent kill-switch & PIE guard
     if cmd.source == CMD_SRC_AGENT:
         if state.ai.writes_locked != 0 and (
             is_mut or cmd.kind == CMD_SET_THEME or cmd.kind == CMD_SET_SCENE_ICONS
             or cmd.kind == CMD_SET_MATERIAL_PREVIEW or cmd.kind == CMD_SET_INSPECTOR_SECTION
-            or cmd.kind == CMD_SET_CAMERA or cmd.kind == CMD_SET_VIEW_MODE
+            or cmd.kind == CMD_SET_CAMERA or cmd.kind == CMD_SET_VIEW_MODE or cmd.kind == CMD_SET_ANIM
             or cmd.kind == CMD_PLAY_TOGGLE or cmd.kind == CMD_PLAY_STEP
         ):
             return CommandResult.fail(CMD_ERR_WRITES_LOCKED)

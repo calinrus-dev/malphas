@@ -6,6 +6,7 @@ import base64
 import math
 import struct
 from pathlib import Path
+from urllib.parse import unquote
 from .constants import (
     COMPONENT_FORMATS,
     KTX2_IDENTIFIER,
@@ -42,27 +43,35 @@ def _read_gltf_buffers(gltf: dict, base_dir: Path, glb_bin: bytes | None) -> lis
             _, b64 = uri.split(",", 1)
             buffers.append(base64.b64decode(b64))
         else:
-            buffers.append((base_dir / uri).read_bytes())
+            buffers.append((base_dir / unquote(uri)).read_bytes())
     return buffers
 
 
 def _decode_accessor(gltf: dict, buffers: list[bytes], acc_idx: int) -> list[tuple[float, ...]]:
     acc = gltf["accessors"][acc_idx]
-    bv = gltf["bufferViews"][acc["bufferView"]]
-    buf = buffers[bv["buffer"]]
-    fmt_char, comp_sz, norm_div = COMPONENT_FORMATS[acc["componentType"]]
+    norm_div = COMPONENT_FORMATS[acc["componentType"]][2]
     num_comp = TYPE_COUNTS[acc["type"]]
     count = int(acc["count"])
     normalized = bool(acc.get("normalized", False))
 
-    base_off = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
-    stride = int(bv.get("byteStride", comp_sz * num_comp))
-    elem_struct = struct.Struct(f"<{num_comp}{fmt_char}")
+    def read(src: dict, component_type: int, components: int, n: int) -> list[tuple]:
+        bv = gltf["bufferViews"][src["bufferView"]]
+        fmt_char, comp_sz, _ = COMPONENT_FORMATS[component_type]
+        elem = struct.Struct(f"<{components}{fmt_char}")
+        off = int(bv.get("byteOffset", 0)) + int(src.get("byteOffset", 0))
+        stride = int(bv.get("byteStride", comp_sz * components))
+        return [elem.unpack_from(buffers[bv["buffer"]], off + i * stride) for i in range(n)]
+
+    raw = read(acc, acc["componentType"], num_comp, count) if "bufferView" in acc else [(0,) * num_comp] * count
+    if "sparse" in acc:
+        sparse = acc["sparse"]
+        n = int(sparse["count"])
+        slots = read(sparse["indices"], sparse["indices"]["componentType"], 1, n)
+        for (slot,), vals in zip(slots, read(sparse["values"], acc["componentType"], num_comp, n)):
+            raw[slot] = vals
 
     out: list[tuple[float, ...]] = []
-    for i in range(count):
-        off = base_off + i * stride
-        vals = elem_struct.unpack_from(buf, off)
+    for vals in raw:
         if normalized and acc["componentType"] != 5126:
             vals = tuple(max(-1.0, float(v) / norm_div) for v in vals)
         else:
@@ -90,7 +99,7 @@ def _read_gltf_images(
                 _, b64 = uri.split(",", 1)
                 raw_bytes = base64.b64decode(b64)
             else:
-                p = base_dir / uri
+                p = base_dir / unquote(uri)
                 if p.is_file():
                     raw_bytes = p.read_bytes()
         if raw_bytes and len(raw_bytes) >= 80 and raw_bytes[:12] == KTX2_IDENTIFIER:
@@ -299,22 +308,41 @@ def _gltf_default_material() -> BakedMaterial:
     return BakedMaterial((1.0, 1.0, 1.0), 1.0, (0.0, 0.0, 0.0), 1.0)
 
 
-def _collect_material_texcoords(mat_index: int, mdesc: dict, pbr: dict, trans_ext: dict) -> tuple[set[int], bool]:
-    """Collects all texCoord sets referenced by a glTF material and whether any selector was explicit."""
+def _uv_transform(tex_info: dict) -> tuple[float, ...]:
+    """KHR_texture_transform as (offset u, offset v, rotation, scale u, scale v)."""
+    ext = tex_info.get("extensions", {}).get("KHR_texture_transform", {})
+    return (*map(float, ext.get("offset", (0, 0))), float(ext.get("rotation", 0)), *map(float, ext.get("scale", (1, 1))))
+
+
+def _apply_uv_transform(uvs: list, transform: tuple[float, ...]) -> list[tuple[float, float]]:
+    ou, ov, rotation, su, sv = transform
+    c, s = math.cos(rotation), math.sin(rotation)
+    # Counter-clockwise on screen. V points down.
+    return [(c * su * u[0] + s * sv * u[1] + ou, -s * su * u[0] + c * sv * u[1] + ov) for u in uvs]
+
+
+def _collect_material_texcoords(
+    mat_index: int, mdesc: dict, pbr: dict, trans_ext: dict
+) -> tuple[set[int], bool, set[tuple[float, ...]]]:
+    """Collects the texCoord sets of a glTF material, whether any selector was explicit, and the UV transforms."""
     sets: set[int] = set()
     explicit = False
-    tex_infos = (
+    baked = (
         pbr.get("baseColorTexture"),
         pbr.get("metallicRoughnessTexture"),
         mdesc.get("normalTexture"),
-        mdesc.get("occlusionTexture"),
         mdesc.get("emissiveTexture"),
+    )
+    transforms = {_uv_transform(info) for info in baked if isinstance(info, dict) and "index" in info}
+    tex_infos = (
+        *baked,
+        mdesc.get("occlusionTexture"),
         trans_ext.get("transmissionTexture") if isinstance(trans_ext, dict) else None,
     )
     for info in tex_infos:
         if not isinstance(info, dict) or "index" not in info:
             continue
-        raw_tc = info.get("texCoord")
+        raw_tc = info.get("extensions", {}).get("KHR_texture_transform", {}).get("texCoord", info.get("texCoord"))
         if raw_tc is not None:
             if isinstance(raw_tc, bool) or not isinstance(raw_tc, int) or raw_tc < 0:
                 raise ValueError(f"Material {mat_index} specifies invalid texCoord {raw_tc!r}")
@@ -322,5 +350,5 @@ def _collect_material_texcoords(mat_index: int, mdesc: dict, pbr: dict, trans_ex
             explicit = True
         else:
             sets.add(0)
-    return sets, explicit
+    return sets, explicit, transforms
 

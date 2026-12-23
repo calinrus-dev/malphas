@@ -362,17 +362,22 @@ MALPHAS_EXPORT int32_t malphas_android_step(MalphasAndroidApp* app, float dt_sec
         }
     }
 
-    int32_t rc = 0;
     if (app->vk_renderer && app->width > 0u && app->height > 0u) {
         const uint32_t show_guides = (app->frame.frame_flags & MALPHAS_FRAME_FLAG_SHOW_GUIDES) != 0u ? 1u : 0u;
-        rc = malphas_vk_renderer_draw_frame(
-            app->vk_renderer, &app->frame, &app->vk_caps, app->frame.selected_entity_id, show_guides,
-            app->frame.vp_x, app->frame.vp_y, app->frame.vp_w, app->frame.vp_h, NULL
-        );
+        int32_t rc;
+        /* 1 means that the swapchain was out of date and has been rebuilt. */
+        uint32_t tries = 0u;
+        do {
+            rc = malphas_vk_renderer_draw_frame(
+                app->vk_renderer, &app->frame, &app->vk_caps, app->frame.selected_entity_id, show_guides,
+                app->frame.vp_x, app->frame.vp_y, app->frame.vp_w, app->frame.vp_h, NULL
+            );
+        } while (rc == 1 && ++tries < 2u);
+        if (rc != 0) return rc;
     }
     if (app->frame.pick_drain_frames > 0u) app->frame.pick_drain_frames--;
     app->frame.frame_index += 1ULL;
-    return rc;
+    return 0;
 }
 
 MALPHAS_EXPORT void malphas_android_destroy(MalphasAndroidApp* app) {

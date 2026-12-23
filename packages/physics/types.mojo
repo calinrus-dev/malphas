@@ -17,6 +17,9 @@ comptime SHAPE_SPHERE: UInt32 = 0
 comptime SHAPE_BOX: UInt32 = 1
 comptime SHAPE_CAPSULE: UInt32 = 2
 comptime SHAPE_PLANE: UInt32 = 3
+comptime SHAPE_HULL: UInt32 = 4      # Only through `physics_spawn_hull`
+
+comptime HULL_VERTICES: Int = 64     # At most. A richer cloud keeps the points that stand out most
 
 # Largest |position| component and half extent accepted at spawn.
 comptime BODY_COORD_LIMIT: Float32 = 1e6
@@ -139,7 +142,9 @@ def collider_shape_to_raw(shape: ColliderShape) -> Tuple[UInt32, Vec3f]:
 
 
 def collider_shape_from_raw(kind: UInt32, half_extents: Vec3f) -> ColliderShape:
+    """A hull gives the box around it."""
     match kind:
+        case 4: return ColliderShape.box(BoxShape(half_extents))
         case 1: return ColliderShape.box(BoxShape(half_extents))
         case 2: return ColliderShape.capsule(CapsuleShape(half_extents.x, half_extents.y))
         case 3: return ColliderShape.plane(PlaneShape(half_extents))
@@ -183,6 +188,7 @@ comptime BODY_FLAG_SLEEPING: UInt32 = 1 << 3
 comptime BODY_FLAG_DIRTY_OUT: UInt32 = 1 << 4
 comptime BODY_FLAG_TRIGGER: UInt32 = 1 << 5
 comptime BODY_FLAG_CCD: UInt32 = 1 << 6
+comptime ALL_LAYERS: UInt32 = 0xFFFFFFFF
 
 comptime INVALID_BODY: UInt64 = 0xFFFFFFFFFFFFFFFF
 

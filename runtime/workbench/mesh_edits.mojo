@@ -8,7 +8,12 @@ from ecs.slab import (
     COMP_VELOCITY, COMP_DATA, COMP_RENDER, slab_col_f32, slab_col_u32, slab_header,
     slab_has_col, unpack_material_id, unpack_mesh_asset_id,
 )
-from ecs.world import ecs_is_alive, ecs_spawn_archetype, ecs_query_relation_targets
+from ecs.world import (
+    EcsWorld, ecs_get_planar_leaf_ptr, ecs_is_alive, ecs_query_relation_targets, ecs_spawn_archetype,
+)
+from ecs.world_core import _copy_raw_bytes
+from ecs.world_mutate import ecs_get_dynamic_blob, ecs_set_dynamic_blob
+from scene.scene_components import rhi_lookup_scene_comp_ids
 from scene.scene_refs import ecs_get_authored_mesh, ecs_set_authored_mesh
 from workbench.state import EDITOR_MODE_EDIT, EditorWorldState
 from workbench.mesh_sources import change_mesh, object_mesh
@@ -35,6 +40,33 @@ def replace_mesh(
         return False
     state.layout_dirty = 1
     return True
+
+
+def _copy_registered_components(
+    mut world: EcsWorld, src: UInt64, dst: UInt64, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+):
+    """Copies light, material, camera and every other component with an ID from 64 on. A spawn sets only the first 64.
+    A scene has one Environment, so the copy gets none."""
+    var env_cid = rhi_lookup_scene_comp_ids(world).env_cid
+    for cid in range(64, Int(world.comp_count)):
+        var arch = world.entities()[unsafe_offset=Int(entity_index(src))].archetype_idx
+        if cid == env_cid or not world.archetypes()[unsafe_offset=Int(arch)].mask256().has(cid):
+            continue
+        # Attach first: it moves the row of the copy.
+        if not ecs_set_dynamic_blob(world, alloc_fn, free_fn, dst, cid, 0, 0):
+            continue
+        var layout = world.comp_planar_layouts()[unsafe_offset=cid]
+        if ecs_get_planar_leaf_ptr(world, src, cid, 0) != 0:
+            for leaf in range(Int(layout.leaf_count)):
+                _copy_raw_bytes(
+                    ecs_get_planar_leaf_ptr(world, dst, cid, leaf), ecs_get_planar_leaf_ptr(world, src, cid, leaf),
+                    Int(layout.leaf_sizes[leaf]),
+                )
+        else:
+            _copy_raw_bytes(
+                ecs_get_dynamic_blob(world, dst, cid), ecs_get_dynamic_blob(world, src, cid),
+                Int(world.comp_descs()[unsafe_offset=cid].size_bytes),
+            )
 
 
 def _cmd_duplicate_entity(mut state: EditorWorldState, src: UInt64, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> UInt64:
@@ -69,7 +101,6 @@ def _cmd_duplicate_entity(mut state: EditorWorldState, src: UInt64, alloc_fn: Al
         state.ecs, alloc_fn, free_fn, arch.comp_mask, arch.prefab_pair, parent,
         lx + Float32(0.65), ly, lz, vx, vy, vz, sx, sy, sz, yaw, mat, d0, mesh_id,
     )
-    var authored = ecs_get_authored_mesh(state.ecs, src)
-    if clone != INVALID_ENTITY and authored != 0:
-        _ = ecs_set_authored_mesh(state.ecs, alloc_fn, free_fn, clone, authored)
+    if clone != INVALID_ENTITY:
+        _copy_registered_components(state.ecs, src, clone, alloc_fn, free_fn)
     return clone

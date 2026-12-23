@@ -102,7 +102,7 @@ from workbench.docking import (
 )
 from workbench.ux_state import WORKBENCH_KEY_F5, WORKBENCH_X11_F5
 from workbench.welcome_banner import draw_welcome_banner, welcome_dismiss, welcome_should_show
-from workbench.workspace_io import workbench_workspace_tick
+from workbench.workspace_io import workbench_layout_flush, workbench_workspace_tick
 from workbench.recovery import draw_recovery_banner, recovery_tick
 from workbench.gizmos import (
     gizmo_interact_and_draw,
@@ -508,7 +508,7 @@ def step_workbench_world(
         state.left_collapsed == 0, state.right_collapsed == 0,
         state.ai.open != 0, state.viewport_maximized != 0,
     )
-    var vp = layout.viewport
+    var vp = _viewport_in_window(layout.viewport, frame)
     frame.vp_x = UInt32(max(Int(vp.x), 0))
     frame.vp_y = UInt32(max(Int(vp.y), 0))
     frame.vp_w = UInt32(max(Int(vp.w), 1))
@@ -541,18 +541,19 @@ def step_workbench_world(
     # An idle host sleeps until the next input, so pending edits are copied now.
     if can_try_idle and not recovery_tick(state, frame, alloc_fn, free_fn, idle=True):
         rhi_step_and_sync(state.ecs, frame, vp.w, vp.h, dispatch_fn, has_dispatch)
-        rhi_sync_frame_inputs(state.ecs, frame)
         if state.view_mode != VIEW_MODE_3D and frame.camera_gpu_ptr != 0:
             write_ortho_2d_camera_gpu(
                 Pointer[CameraDataGPU, MutUntrackedOrigin](unsafe_from_address=Int(frame.camera_gpu_ptr)),
                 vp.w / max(vp.h, Float32(1.0)), state.ortho_zoom, state.ortho_pan_x, state.ortho_pan_y,
             )
+        rhi_sync_frame_inputs(state.ecs, frame)
         frame.selected_entity_id = entity_index(state.selected_entity_id)
         if state.document.lobes != 0:
             frame.frame_flags |= FRAME_FLAG_SHOW_GUIDES_OVERLAY
         else:
             frame.frame_flags &= ~FRAME_FLAG_SHOW_GUIDES_OVERLAY
         if frame.dirty_packet_count == 0:
+            workbench_layout_flush(state, frame)
             frame.request_idle_wait = 1
             return frame.ui_primitive_count
 
@@ -575,7 +576,7 @@ def step_workbench_world(
         state.left_collapsed == 0, state.right_collapsed == 0,
         state.ai.open != 0, state.viewport_maximized != 0,
     )
-    vp = layout.viewport
+    vp = _viewport_in_window(layout.viewport, frame)
     var theme_key = _theme_key(state)
 
     # The uppermost menu owns the click, wheel and keyboard for this frame.
@@ -688,7 +689,7 @@ def step_workbench_world(
         scene_set_sim_running(state.ecs, 1)
         state.mode = EDITOR_MODE_PLAY
     if state.mode == EDITOR_MODE_PLAY:
-        pie_step_physics(state, frame.dt_seconds)
+        pie_step_physics(state, frame.dt_seconds, dispatch_fn if has_dispatch else None)
         tick_project(state, frame)
         pie_mark_synced_positions(state)
     else:
@@ -717,12 +718,12 @@ def step_workbench_world(
         scene_set_sim_running(state.ecs, 0)
         state.mode = EDITOR_MODE_PAUSED
         frame.dt_seconds = saved_dt
-    rhi_sync_frame_inputs(state.ecs, frame)
     if state.view_mode != VIEW_MODE_3D and frame.camera_gpu_ptr != 0:
         write_ortho_2d_camera_gpu(
             Pointer[CameraDataGPU, MutUntrackedOrigin](unsafe_from_address=Int(frame.camera_gpu_ptr)),
             aspect, state.ortho_zoom, state.ortho_pan_x, state.ortho_pan_y,
         )
+    rhi_sync_frame_inputs(state.ecs, frame)
 
     # 5. Bottom Status/Profiler Bar (reflects live post-step dirty_packet_count & prim count)
     draw_status_bar(state, frame, caps, layout.bottom_bar)
@@ -746,6 +747,13 @@ def step_workbench_world(
 
 
 @always_inline
+def _viewport_in_window(vp: UiRect, frame: FrameState) -> UiRect:
+    """Cuts the viewport to the window. The dock lays out at least 640x360, and the renderer cannot draw outside."""
+    var x = min(vp.x, Float32(frame.fb_width) - 1.0)
+    var y = min(vp.y, Float32(frame.fb_height) - 1.0)
+    return UiRect(x, y, min(vp.w, Float32(frame.fb_width) - x), min(vp.h, Float32(frame.fb_height) - y))
+
+
 def _console_h(state: EditorWorldState) -> Float32:
     if state.profiler_open != 0:
         return max(state.console_h, Float32(220))
