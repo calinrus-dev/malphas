@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 import struct
+import sys
 from pathlib import Path
 from .constants import (
     ASSET_VERSION,
@@ -12,9 +14,12 @@ from .constants import (
     GLB_CHUNK_JSON,
     GLB_MAGIC,
     GLB_VERSION,
+    GL_REPEAT,
     KTX2_IDENTIFIER,
     MANIM_MAGIC,
     MAX_ANIMATED_MESHES,
+    MAX_CLIP_CHANNELS,
+    MAX_CLIP_KEYS,
     MAX_GPU_LIGHTS,
     MAX_MORPH_TARGETS,
     MMORP_MAGIC,
@@ -29,6 +34,7 @@ from .constants import (
     BakedMesh,
 )
 from .gltf_math import (
+    _apply_uv_transform,
     _collect_material_texcoords,
     _decode_accessor,
     _decode_joint_keys,
@@ -105,12 +111,12 @@ def load_gltf_or_glb_instanced(
         if tidx < 0 or tidx >= len(textures):
             return None
         tdesc = textures[tidx]
-        sidx = tdesc.get("extensions", {}).get("KHR_texture_basisu", {}).get("source")
-        if sidx is None:
-            sidx = tdesc.get("source")
-        if sidx is None or int(sidx) < 0 or int(sidx) >= len(images):
-            return None
-        return int(sidx)
+        exts = tdesc.get("extensions", {})
+        sources = [exts.get(name, {}).get("source") for name in ("KHR_texture_basisu", "EXT_texture_webp")]
+        for sidx in (*sources, tdesc.get("source")):
+            if sidx is not None and 0 <= sidx < len(images) and (images[sidx] or images_ktx2[sidx]):
+                return sidx
+        raise ValueError(f"Texture {tidx} has a missing or unsupported image. JPEG and WebP need Pillow.")
 
     def resolve_tex_image(tex_info: dict | None) -> tuple[int, int, bytearray] | None:
         sidx = resolve_tex_source(tex_info)
@@ -120,8 +126,17 @@ def load_gltf_or_glb_instanced(
         sidx = resolve_tex_source(tex_info)
         return images_ktx2[sidx] if sidx is not None else None
 
+    def repeats(tex_info: dict | None) -> bool:
+        if not tex_info or "index" not in tex_info:
+            return True
+        sampler = textures[int(tex_info["index"])].get("sampler")
+        modes = gltf["samplers"][sampler] if sampler is not None else {}
+        return modes.get("wrapS", GL_REPEAT) == modes.get("wrapT", GL_REPEAT) == GL_REPEAT
+
     materials: list[BakedMaterial] = []
-    mat_texcoord_reqs: list[tuple[set[int], bool]] = []
+    mat_texcoord_reqs: list[tuple[set[int], bool, set[tuple[float, ...]]]] = []
+    clamped: set[int] = set()  # Materials with a map that must not repeat
+    ignored: set[str] = set()
     for midx_src, mdesc in enumerate(mats_desc):
         pbr = mdesc.get("pbrMetallicRoughness", {})
         bc = pbr.get("baseColorFactor", [1.0, 1.0, 1.0, 1.0])
@@ -185,9 +200,14 @@ def load_gltf_or_glb_instanced(
 
         nrm_arm_mtex: bytes | None = None
         nrm_info = mdesc.get("normalTexture")
+        mr_info = pbr.get("metallicRoughnessTexture")
         nrm_arm_ktx2 = resolve_tex_ktx2(nrm_info)
+        if (nrm_arm_ktx2 or resolve_tex_ktx2(mr_info)) and resolve_tex_source(mr_info) not in (None, resolve_tex_source(nrm_info)):
+            raise ValueError(
+                f"Material {midx_src} needs its normal and metallic-roughness maps in one KTX2 image, or both as PNG, JPEG or WebP."
+            )
         nrm_img = None if nrm_arm_ktx2 is not None else resolve_tex_image(nrm_info)
-        mr_img = None if nrm_arm_ktx2 is not None else resolve_tex_image(pbr.get("metallicRoughnessTexture"))
+        mr_img = None if nrm_arm_ktx2 is not None else resolve_tex_image(mr_info)
         if nrm_img is not None or mr_img is not None:
             ref_w = max(nrm_img[0] if nrm_img else 1, mr_img[0] if mr_img else 1)
             ref_h = max(nrm_img[1] if nrm_img else 1, mr_img[1] if mr_img else 1)
@@ -237,10 +257,12 @@ def load_gltf_or_glb_instanced(
             )
         )
         mat_texcoord_reqs.append(_collect_material_texcoords(midx_src, mdesc, pbr, trans_ext))
+        if any(not repeats(info) for info in (pbr.get("baseColorTexture"), mr_info, nrm_info, em_info)):
+            clamped.add(midx_src + 1)
     default_mat_idx: int | None = None
     if not materials:
         materials.append(_gltf_default_material())
-        mat_texcoord_reqs.append((set(), False))
+        mat_texcoord_reqs.append((set(), False, set()))
         default_mat_idx = 1
 
     node_instances: list[tuple[int, list[float], str, int, list[float] | None]] = []
@@ -289,28 +311,51 @@ def load_gltf_or_glb_instanced(
     gltf_skins = gltf.get("skins", [])
     gltf_anims = gltf.get("animations", [])
     primary_skin_joints: list[int] = []
+    node_parent = {int(c): i for i, n in enumerate(gltf_nodes) for c in n.get("children", [])}
 
-    def _pack_skin_blob(mesh_idx: int, s_idx: int, joints_raw: list[tuple[float, ...]], weights_raw: list[tuple[float, ...]]) -> bytes | None:
+    @functools.cache
+    def skin_rig(s_idx: int) -> tuple[list[int], list[int], list[float]] | None:
+        """Joint nodes parents first, the written index of each listed joint, and the matrix above the roots."""
         if s_idx < 0 or s_idx >= len(gltf_skins):
             return None
-        skin = gltf_skins[s_idx]
-        j_nodes = [int(j) for j in skin.get("joints", [])][:256]
-        if not j_nodes:
+        listed = [int(j) for j in gltf_skins[s_idx].get("joints", [])][:256]
+        if not listed:
             return None
+        order: list[int] = []
+
+        def place(nid: int) -> None:
+            if nid not in order:
+                if node_parent.get(nid) in listed:
+                    place(node_parent[nid])
+                order.append(nid)
+
+        above: list[list[float]] = []
+        for nid in listed:
+            if "matrix" in gltf_nodes[nid]:
+                raise ValueError(f"Skin {s_idx}: joint node {nid} stores a matrix. Export joints with TRS.")
+            place(nid)
+            if node_parent.get(nid) not in listed:
+                world, up = _mat4_ident(), node_parent.get(nid)
+                while up is not None:
+                    if up in listed:
+                        raise ValueError(f"Skin {s_idx}: a node between joint {up} and joint {nid} is not a joint")
+                    world = _mat4_mul(_mat4_from_node(gltf_nodes[up]), world)
+                    up = node_parent.get(up)
+                above.append(world)
+        if any(abs(a - b) > 1e-6 for m in above for a, b in zip(m, above[0])):
+            raise ValueError(f"Skin {s_idx}: its root joints sit under different transforms")
+        return order, [order.index(nid) for nid in listed], above[0]
+
+    def _pack_skin_blob(mesh_idx: int, s_idx: int, joints_raw: list[tuple[float, ...]], weights_raw: list[tuple[float, ...]]) -> bytes:
+        skin = gltf_skins[s_idx]
+        j_nodes, remap, _ = skin_rig(s_idx)
         if not primary_skin_joints:
             primary_skin_joints.extend(j_nodes)
-        node_to_joint = {nid: j for j, nid in enumerate(j_nodes)}
-        parents = [-1] * len(j_nodes)
-        for j, nid in enumerate(j_nodes):
-            if 0 <= nid < len(gltf_nodes):
-                for ch in gltf_nodes[nid].get("children", []):
-                    cj = node_to_joint.get(int(ch))
-                    if cj is not None:
-                        parents[cj] = j
+        parents = [j_nodes.index(node_parent[nid]) if node_parent.get(nid) in j_nodes else -1 for nid in j_nodes]
         inv_binds: list[float] = []
         if "inverseBindMatrices" in skin:
             ibm_raw = _decode_accessor(gltf, buffers, int(skin["inverseBindMatrices"]))
-            for j in range(len(j_nodes)):
+            for j in sorted(range(len(j_nodes)), key=remap.__getitem__):
                 m = list(ibm_raw[j]) if j < len(ibm_raw) else _mat4_ident()
                 inv_binds.extend(_mat4_to_row3x4(m))
         else:
@@ -318,7 +363,7 @@ def load_gltf_or_glb_instanced(
                 inv_binds.extend([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0])
         bind_trs: list[float] = []
         for nid in j_nodes:
-            nd = gltf_nodes[nid] if 0 <= nid < len(gltf_nodes) else {}
+            nd = gltf_nodes[nid]
             t = nd.get("translation", [0.0, 0.0, 0.0])
             r = nd.get("rotation", [0.0, 0.0, 0.0, 1.0])
             s = nd.get("scale", [1.0, 1.0, 1.0])
@@ -333,7 +378,7 @@ def load_gltf_or_glb_instanced(
         for k in range(vcount):
             jr = joints_raw[k]
             wr = weights_raw[k]
-            j4 = [max(0, min(len(j_nodes) - 1, int(jr[c]))) if c < len(jr) else 0 for c in range(4)]
+            j4 = [remap[max(0, min(len(j_nodes) - 1, int(jr[c])))] if c < len(jr) else 0 for c in range(4)]
             w4 = [max(0.0, min(1.0, float(wr[c]))) if c < len(wr) else 0.0 for c in range(4)]
             wsum = sum(w4)
             if wsum > 1e-6:
@@ -347,7 +392,8 @@ def load_gltf_or_glb_instanced(
     gltf_meshes = gltf.get("meshes", [])
     meshes: list[BakedMesh] = []
     instances: list[BakedInstance] = []
-    unique_map: dict[tuple[int, int, tuple[float, ...]], tuple[int, int]] = {}
+    unique_map: dict[tuple[int, int, tuple[float, ...], int], tuple[int, int]] = {}
+    placements: list[list[float]] = []  # Per flattened mesh
     animated_meshes = 0
     morphs = []
 
@@ -357,27 +403,30 @@ def load_gltf_or_glb_instanced(
         mdesc = gltf_meshes[mi]
         defaults = node_weights if node_weights is not None else mdesc.get("weights", [])
         mname = str(mdesc.get("name", label))
-        apply_xf = (not instanced) and (not _is_identity_mat4(world_m))
-        det_flip = 1.0
-        if apply_xf:
-            m = world_m
-            det = (m[0] * (m[5] * m[10] - m[6] * m[9])
-                   - m[4] * (m[1] * m[10] - m[2] * m[9])
-                   + m[8] * (m[1] * m[6] - m[2] * m[5]))
-            if det < 0:
-                det_flip = -1.0
         for pi, prim in enumerate(triangle_primitives(mi, mdesc)):
             targets = prim.get("targets", [])
             if len(targets) > MAX_MORPH_TARGETS:
                 raise ValueError(f"Mesh {mi}, primitive {pi} exceeds the {MAX_MORPH_TARGETS} morph target limit")
             weights = tuple(float(defaults[t]) if t < len(defaults) else 0.0 for t in range(len(targets)))
+            attrs = prim.get("attributes", {})
+            rig = skin_rig(s_idx) if "JOINTS_0" in attrs and "WEIGHTS_0" in attrs else None
+            # glTF ignores the node transform of a skinned mesh. The joints place it.
+            placement = rig[2] if rig else world_m
+            apply_xf = not instanced and not rig and not _is_identity_mat4(world_m)
+            det_flip = 1.0
+            if apply_xf:
+                m = world_m
+                det = (m[0] * (m[5] * m[10] - m[6] * m[9])
+                       - m[4] * (m[1] * m[10] - m[2] * m[9])
+                       + m[8] * (m[1] * m[6] - m[2] * m[5]))
+                if det < 0:
+                    det_flip = -1.0
             # MMORP stores weights per mesh, so only identical defaults can share a vertex buffer.
-            key = (mi, pi, weights)
+            key = (mi, pi, weights, s_idx if rig else -1)
             if instanced and key in unique_map:
                 uid, u_mat = unique_map[key]
-                instances.append(BakedInstance(_mat4_to_row3x4(world_m), uid, u_mat, 1))
+                instances.append(BakedInstance(_mat4_to_row3x4(placement), uid, u_mat, 1))
                 continue
-            attrs = prim.get("attributes", {})
             if "POSITION" not in attrs:
                 continue
             require_mesh_slot(len(meshes), instanced=instanced)
@@ -410,7 +459,7 @@ def load_gltf_or_glb_instanced(
                 if default_mat_idx is None:
                     validate_material_count(len(materials) + 1)
                     materials.append(_gltf_default_material())
-                    mat_texcoord_reqs.append((set(), False))
+                    mat_texcoord_reqs.append((set(), False, set()))
                     default_mat_idx = len(materials)
                 mat_idx = default_mat_idx
             else:
@@ -419,18 +468,27 @@ def load_gltf_or_glb_instanced(
                     raise ValueError(f"Mesh {mi}, primitive {pi} references out-of-range material {mat_slot}")
                 mat_idx = mat_slot + 1
 
-            tc_sets, explicit_tc = mat_texcoord_reqs[mat_idx - 1]
+            tc_sets, explicit_tc, uv_transforms = mat_texcoord_reqs[mat_idx - 1]
             if len(tc_sets) > 1:
                 names = ", ".join(f"TEXCOORD_{t}" for t in sorted(tc_sets))
                 raise ValueError(
                     f"Mesh {mi}, primitive {pi} (material {mat_idx - 1}) selects multiple texture coordinate sets "
                     f"({names}); Malphas packs one UV set per primitive."
                 )
+            if len(uv_transforms) > 1:
+                raise ValueError(
+                    f"Mesh {mi}, primitive {pi} (material {mat_idx - 1}) gives its maps different KHR_texture_transform "
+                    "values; Malphas packs one UV set per primitive."
+                )
             want_tc = next(iter(tc_sets)) if tc_sets else 0
             uv_attr = f"TEXCOORD_{want_tc}"
             if uv_attr in attrs:
                 uv_raw = _decode_accessor(gltf, buffers, int(attrs[uv_attr]))
                 uvs = [(u[0], u[1]) for u in uv_raw]
+                if uv_transforms:
+                    uvs = _apply_uv_transform(uvs, next(iter(uv_transforms)))
+                if mat_idx in clamped and any(not -1e-3 <= c <= 1.001 for uv in uvs for c in uv):
+                    ignored.add("clamped and mirrored textures repeat")
             elif want_tc != 0 or explicit_tc:
                 raise ValueError(
                     f"Mesh {mi}, primitive {pi} (material {mat_idx - 1}) requests missing attribute {uv_attr}."
@@ -439,6 +497,9 @@ def load_gltf_or_glb_instanced(
                 raise ValueError("Emission texture requires TEXCOORD_0 on its primitive")
             else:
                 uvs = [(p[0] + 0.5, p[2] + 0.5) for p in positions]
+
+            if "COLOR_0" in attrs:
+                ignored.add("vertex colors are not read")
 
             if "TANGENT" in attrs:
                 tan_raw = _decode_accessor(gltf, buffers, int(attrs["TANGENT"]))
@@ -454,7 +515,7 @@ def load_gltf_or_glb_instanced(
             sub_name = mname if pi == 0 else f"{mname}_{pi}"
             new_id = len(meshes)
             skin_blob: bytes | None = None
-            if s_idx >= 0 and "JOINTS_0" in attrs and "WEIGHTS_0" in attrs:
+            if rig:
                 j_raw = _decode_accessor(gltf, buffers, int(attrs["JOINTS_0"]))
                 w_raw = _decode_accessor(gltf, buffers, int(attrs["WEIGHTS_0"]))
                 skin_blob = _pack_skin_blob(new_id, s_idx, j_raw, w_raw)
@@ -476,7 +537,12 @@ def load_gltf_or_glb_instanced(
             meshes.append(BakedMesh(sub_name, positions, normals, uvs, tangents, indices, mat_idx, skin_blob))
             if instanced:
                 unique_map[key] = (new_id, mat_idx)
-                instances.append(BakedInstance(_mat4_to_row3x4(world_m), new_id, mat_idx, 1))
+                instances.append(BakedInstance(_mat4_to_row3x4(placement), new_id, mat_idx, 1))
+            else:
+                placements.append(placement if rig else _mat4_ident())
+
+    if not all(map(_is_identity_mat4, placements)):
+        instances = [BakedInstance(_mat4_to_row3x4(m), i, meshes[i].material_index, 1) for i, m in enumerate(placements)]
 
     center, extent = (0.0, 0.0, 0.0), 1.0
     if normalize_unit:
@@ -500,12 +566,15 @@ def load_gltf_or_glb_instanced(
                         if transform is not None:
                             v = _mat4_vector(transform, v)
                         # Instanced morphs inherit the scene scale from their placement matrix.
-                        if not instanced and extent != 1.0:
+                        if not instances and extent != 1.0:
                             v = tuple(x / extent for x in v)
                     elif transform is not None:
                         v = tuple(x / lengths[k] for x in _mat4_normal_cofactor(transform, v, det_flip))
                     mb.extend(struct.pack("<3f", *v))
         mesh.morph_blob = bytes(mb)
+
+    for what in sorted(ignored):
+        print(f"warning: {path.name}: {what}", file=sys.stderr)
 
     if lights_out is not None:
         lights_out.extend(_pack_light(light, world, center, extent) for light, world in light_nodes)
@@ -543,6 +612,11 @@ def load_gltf_or_glb_instanced(
                     all_times.append(tv)
                     all_vals.extend(vr if rotation else (*vr, 0.0))
                 max_t = max(max_t, all_times[-1])
+            if len(ch_recs) > MAX_CLIP_CHANNELS or len(all_times) > MAX_CLIP_KEYS:
+                raise ValueError(
+                    f"animation {clip_idx} ({anim_obj.get('name', 'unnamed')}) has {len(ch_recs)} channels and "
+                    f"{len(all_times)} keys. The limits are {MAX_CLIP_CHANNELS} and {MAX_CLIP_KEYS}. Split the clip."
+                )
             if ch_recs and all_times:
                 ab = bytearray(struct.pack("<QIIIfII", MANIM_MAGIC, ASSET_VERSION, len(ch_recs), len(all_times), max(max_t, 0.01), 1, 0))
                 for r_ch in ch_recs:

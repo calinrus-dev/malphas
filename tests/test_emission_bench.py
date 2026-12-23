@@ -42,7 +42,7 @@ class EmissionTest(unittest.TestCase):
                 path = panel(d, ext)
                 pak = d / "panel.mpak"
                 stats = baker.bake_gltf_to_mpak(path, pak)
-                self.assertEqual((stats["instances"], stats["textures"], stats["ktx2_passthrough"]), (1, 3, int(ext == "ktx2")))
+                self.assertEqual((stats["instances"], stats["textures"], stats["ktx2_passthrough"]), (1, 1, int(ext == "ktx2")))
                 raw = pak.read_bytes()
                 toc = struct.unpack_from("<Q", raw, 24)[0]
                 entries = {h: raw[o:o+n] for h, o, n, _, _ in struct.iter_unpack("<QQQII", raw[toc:])}

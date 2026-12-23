@@ -24,7 +24,6 @@ from .constants import (
     MPAK_TOC_ENTRY_BYTES,
     MPAK_VERSION,
     MSKIN_MAGIC,
-    SHOWCASE_MESH_FLAGS,
     VK_FORMAT_BC7_SRGB_BLOCK,
     VK_FORMAT_BC7_UNORM_BLOCK,
     align_up,
@@ -130,7 +129,7 @@ def run_baker_self_test() -> int:
             return struct.unpack_from("<I", data, data.index(struct.pack("<Q", MMSH_MAGIC)) + 12)[0]
 
         assert mesh_flags_in_pack() == 0
-        bake_gltf_to_mpak(glb_path, pak_path, mesh_flags=SHOWCASE_MESH_FLAGS)
+        bake_gltf_to_mpak(glb_path, pak_path, showcase=True)
         assert mesh_flags_in_pack() == MESH_SKYLIGHT
 
         # Every referenced material must fit in the table or leave the previous pack intact.

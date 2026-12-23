@@ -21,6 +21,7 @@ from .constants import (
     MPAK_MAGIC,
     MPAK_TOC_ENTRY_BYTES,
     MPAK_VERSION,
+    SHOWCASE_MESH_FLAGS,
     BakedInstance,
     align_up,
     fnv1a_64,
@@ -86,8 +87,9 @@ def write_mpak(entries: list[tuple[str, int, bytes]], out_path: Path) -> int:
 
 def bake_gltf_to_mpak(
     in_path: Path, out_mpak: Path, normalize_unit: bool = False, max_tex_size: int = 256,
-    instanced: bool = False, mesh_flags: dict[str, int] | None = None,
+    instanced: bool = False, showcase: bool = False,
 ) -> dict:
+    """Bakes a glTF scene. `showcase` adds the proxy flags and the procedural textures of the built-in scene."""
     lights: list[bytes] = []
     meshes, materials, instances, anim_blobs = load_gltf_or_glb_instanced(
         in_path, normalize_unit=normalize_unit, max_tex_size=max_tex_size, instanced=instanced, lights_out=lights
@@ -104,7 +106,7 @@ def bake_gltf_to_mpak(
 
     if lights:
         entries.append(("lights.bin", MPAK_KIND_LIGHTS, b"".join(lights)))
-    if not instanced and (lights or any(m.emission_ktx2 for m in materials)):
+    if not instances and (lights or any(m.emission_ktx2 for m in materials)):
         # Keep world-space light positions and textured emitters out of the studio layout.
         identity = _mat4_to_row3x4(_mat4_ident())
         instances = [BakedInstance(identity, i, mesh.material_index) for i, mesh in enumerate(meshes)]
@@ -116,7 +118,7 @@ def bake_gltf_to_mpak(
     skin_count = 0
     morph_count = 0
     for idx, mesh in enumerate(meshes):
-        flags = mesh_flags.get(mesh.name, 0) if mesh_flags else 0
+        flags = SHOWCASE_MESH_FLAGS.get(mesh.name, 0) if showcase else 0
         entries.append((f"mesh/{idx}.mmesh", MPAK_KIND_MMESH, pack_mmesh(mesh, flags)))
         if mesh.skin_blob is not None:
             entries.append((f"skin/{idx}.mskin", MPAK_KIND_MSKIN, mesh.skin_blob))
@@ -129,19 +131,17 @@ def bake_gltf_to_mpak(
     for a_idx, ab in enumerate(anim_blobs):
         entries.append((f"anim/{a_idx}.manim", MPAK_KIND_MANIM, ab))
 
-    tex_count = 0
     embedded_tex = 0
     ktx2_pass = 0
     for midx, mat in enumerate(materials):
         if mat.emission_ktx2 is not None:
             entries.append((f"tex/{midx}_emission.ktx2", MPAK_KIND_MTEX, mat.emission_ktx2))
-            tex_count += 1
             embedded_tex += 1
             ktx2_pass += int(mat.emission_passthrough)
         has_alb = (mat.albedo_ktx2 is not None) or (mat.albedo_mtex is not None)
         has_nrm = (mat.nrm_arm_ktx2 is not None) or (mat.nrm_arm_mtex is not None)
         synth_alb = synth_nrm = None
-        if not (has_alb and has_nrm):
+        if showcase and not (has_alb and has_nrm):
             synth_alb, synth_nrm = synthesize_pbr_mtex_pair(midx, mat, size=256)
 
         if mat.albedo_ktx2 is not None:
@@ -150,8 +150,8 @@ def bake_gltf_to_mpak(
         elif mat.albedo_mtex is not None:
             entries.append((f"tex/{midx}_albedo.mtex", MPAK_KIND_MTEX, mat.albedo_mtex))
             embedded_tex += 1
-        else:
-            entries.append((f"tex/{midx}_albedo.mtex", MPAK_KIND_MTEX, synth_alb or b""))
+        elif synth_alb is not None:
+            entries.append((f"tex/{midx}_albedo.mtex", MPAK_KIND_MTEX, synth_alb))
 
         if mat.nrm_arm_ktx2 is not None:
             entries.append((f"tex/{midx}_nrm_arm.ktx2", MPAK_KIND_MTEX, mat.nrm_arm_ktx2))
@@ -159,9 +159,8 @@ def bake_gltf_to_mpak(
         elif mat.nrm_arm_mtex is not None:
             entries.append((f"tex/{midx}_nrm_arm.mtex", MPAK_KIND_MTEX, mat.nrm_arm_mtex))
             embedded_tex += 1
-        else:
-            entries.append((f"tex/{midx}_nrm_arm.mtex", MPAK_KIND_MTEX, synth_nrm or b""))
-        tex_count += 2
+        elif synth_nrm is not None:
+            entries.append((f"tex/{midx}_nrm_arm.mtex", MPAK_KIND_MTEX, synth_nrm))
 
     total_bytes = write_mpak(entries, out_mpak)
     return {
@@ -169,7 +168,7 @@ def bake_gltf_to_mpak(
         "materials": len(materials),
         "instances": len(instances),
         "lights": len(lights),
-        "textures": tex_count,
+        "textures": sum(kind == MPAK_KIND_MTEX for _, kind, _ in entries),
         "embedded_textures": embedded_tex,
         "ktx2_passthrough": ktx2_pass,
         "vertices": total_verts,
