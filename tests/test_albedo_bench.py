@@ -35,6 +35,11 @@ export __extern_cpp float frame(float x, float size, float sx) {
     interpolate_frame(m, a, b, b, float3(0.5, 0.25, 0.25), n, t, hand);
     return cross(n, t).y * hand;
 }
+export __extern_cpp float half_res_normal(float x, float y, float z, float rounding) {
+    float3 n = normalize(float3(x, y, z));
+    uint p = pack_half_gbuf_u32(n, 1.0f);
+    return dot(n, clarberg_decode_vis(float2(p & 0xFFu, (p >> 8u) & 0xFFu) * (rounding / 255.0f)));
+}
 export __extern_cpp uint visible_slot(SiriusGlobalsGPU* scene, GpuInstanceMeta* metas, uint id) {
     uint slot;
     return visibility_slot(scene, metas, id, slot) ? slot : 0xFFFFFFFFu;
@@ -76,6 +81,17 @@ export __extern_cpp uint covered(uint flags, uint slot, float texel) {
             lib = d / "albedo.so"
             subprocess.run(["slangc", src, "-I", ROOT / "shaders", "-target", "shader-sharedlib", "-o", lib], check=True)
             cls.shader = ctypes.CDLL(str(lib))
+
+    def test_half_res_normals_survive_a_fused_decode(self):
+        kept = self.shader.half_res_normal
+        kept.argtypes = [ctypes.c_float] * 4
+        kept.restype = ctypes.c_float
+        # A GPU may fuse the unpacking, which leaves the largest code one step above 1.
+        for rounding in (1.0, 1.0 + 2.0**-23):
+            for x in (-1.0, -0.6, -0.003, 0.0, 0.003, 0.6, 1.0):
+                for y in (-1.0, -0.003, 0.0, 0.6):
+                    for z in (-1.0, 1.0):
+                        self.assertGreater(kept(x, y, z, rounding), 0.999, (x, y, z, rounding))
 
     def test_visibility_uses_draw_slots_and_validates_ownership(self):
         resolve = self.shader.visible_slot
