@@ -22,6 +22,7 @@ __pycache__/
 .DS_Store
 Thumbs.db
 .malphas-recent
+*.mscene.recovery
 CLAUDE.local.md
 .claude/settings.local.json
 .claude/audit-report.md

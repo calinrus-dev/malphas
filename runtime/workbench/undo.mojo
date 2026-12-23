@@ -402,7 +402,7 @@ def checkpoint_save_slot(
         cid, world.alive_entity_count, view_mode, 1, UInt8(ln), 0,
         st.cam_yaw, st.cam_pitch, st.cam_dist,
         st.cam_target_x, st.cam_target_y, st.cam_target_z,
-        time_s, lbl,
+        time_s, lbl, bank.active_document,
     )
     return cid
 
@@ -467,7 +467,7 @@ def checkpoint_restore_slot(
     if slot_idx < 0 or slot_idx >= CHECKPOINT_MAX_SLOTS:
         return False
     var cp = bank.slots[slot_idx]
-    if cp.occupied == 0 or cp.buf_ptr == 0 or cp.byte_len < 64:
+    if cp.occupied == 0 or cp.buf_ptr == 0 or cp.byte_len < 64 or cp.document != bank.active_document:
         return False
     if not restore_history(world, alloc_fn, free_fn, cp.buf_ptr, cp.byte_len):
         return False

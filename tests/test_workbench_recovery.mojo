@@ -1,6 +1,6 @@
 """Exercise the editor end of host-supplied atomic recovery and close negotiation."""
 
-from std.testing import assert_equal, assert_true
+from std.testing import assert_equal, assert_false, assert_true
 from abi.host import FRAME_FLAG_CLOSE_APPROVED, FRAME_FLAG_CLOSE_REQUEST, FrameState, HostIoTable
 from ecs.world import ecs_get_telemetry, ecs_set_local_pos
 from scene.scene_state import scene_state_get, scene_state_set
@@ -16,9 +16,10 @@ from workbench.window_close import CLOSE_WAIT, FILE_CLOSE, FILE_CLOSE_FAILED, ha
 from workbench.recovery import CLOSE_CANCEL, CLOSE_DISCARD, CLOSE_SAVE, RecoverySession, resolve_close
 from workbench.state import EditorWorldState
 from workbench.undo import undo_push
+from workbench.recovery import recovery_tick
+from scene_fixtures import disk_io, disk_read, disk_remove_dir, disk_temp_dir, move_x, name_scene, run, use_project
+from workbench.commands import CMD_LOAD_SCENE, CMD_SAVE_SCENE
 from workbench.workspace_io import (
-    workbench_autosave_recover,
-    workbench_autosave_write,
     workbench_layout_load,
     workbench_layout_save,
 )
@@ -90,6 +91,78 @@ def check_native_close(mut state: EditorWorldState, mut frame: FrameState) raise
         assert_equal((frame.frame_flags & FRAME_FLAG_CLOSE_APPROVED) != 0, save)
 
 
+def check_crash_copy() raises:
+    """A copy survives an unclean exit, waits for the user, and belongs to one project and scene."""
+    var dir = disk_temp_dir()
+    var elsewhere = disk_temp_dir()
+    var io = disk_io()
+    var frame = _make_empty_frame()
+    frame.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    var copy = dir + "/hall.mscene.recovery"
+
+    def tick(mut s: EditorWorldState, mut f: FrameState, now: Float32, idle: Bool = False):
+        f.time_seconds = now
+        _ = recovery_tick(s, f, _test_alloc_pages, _test_free_pages, idle)
+
+    def session(mut s: EditorWorldState, mut f: FrameState, project: String) raises:
+        assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
+        use_project(s, project)
+        name_scene(s, "hall")
+
+    var first = EditorWorldState()
+    session(first, frame, dir)
+    assert_true(run(first, frame, CMD_SAVE_SCENE))
+    var moved = first.selected_entity_id
+    tick(first, frame, 0)
+    move_x(first, frame, 31)
+    tick(first, frame, 1)
+    move_x(first, frame, 32)
+    tick(first, frame, 2)
+    var early = disk_read(copy)
+    assert_true(len(early) > 0)
+    tick(first, frame, 3, True)  # About to sleep: the interval does not apply.
+    var crashed = disk_read(copy)
+    assert_false(crashed == early)
+    editor_world_destroy(first, _test_free_pages)  # No close negotiation: a crash.
+
+    var other = EditorWorldState()
+    session(other, frame, elsewhere)
+    tick(other, frame, 0)
+    assert_false(other.recovery.pending)
+    editor_world_destroy(other, _test_free_pages)
+
+    var next = EditorWorldState()
+    session(next, frame, dir)
+    assert_true(run(next, frame, CMD_LOAD_SCENE))
+    tick(next, frame, 0)
+    assert_true(next.recovery.pending)
+    move_x(next, frame, -4)
+    tick(next, frame, 100, True)
+    assert_true(disk_read(copy) == crashed)
+    var offer = next.recovery.copy()
+    assert_true(offer.recover(next, frame, io, offer.path_ptr(), _test_alloc_pages, _test_free_pages))
+    next.recovery = offer^
+    assert_equal(ecs_get_telemetry(next.ecs, moved).local_x, Float32(32))
+    assert_true(document_dirty(next))
+    assert_true(run(next, frame, CMD_SAVE_SCENE))
+    tick(next, frame, 101)
+    assert_equal(len(disk_read(copy)), 0)
+
+    move_x(next, frame, 33)
+    tick(next, frame, 200)
+    assert_true(len(disk_read(copy)) > 0)
+    frame.frame_flags |= FRAME_FLAG_CLOSE_REQUEST
+    handle_close(next, frame, CLOSE_WAIT, _test_alloc_pages, _test_free_pages)
+    handle_close(next, frame, CLOSE_SAVE, _test_alloc_pages, _test_free_pages)
+    assert_true((frame.frame_flags & FRAME_FLAG_CLOSE_APPROVED) != 0)
+    assert_equal(len(disk_read(copy)), 0)
+    editor_world_destroy(next, _test_free_pages)
+
+    _ = io.audio_table_ptr
+    disk_remove_dir(dir, ["hall.mscene", "hall.mscene.recovery"])
+    disk_remove_dir(elsewhere, [])
+
+
 def main() raises:
     var tracker = _trk_begin()
     var state = EditorWorldState()
@@ -124,6 +197,7 @@ def main() raises:
     assert_true(not resolve_close(state, frame, CLOSE_SAVE, _test_alloc_pages, _test_free_pages))
     assert_true(resolve_close(state, frame, CLOSE_DISCARD, _test_alloc_pages, _test_free_pages))
     frame.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    tracker[unsafe_offset=4] = 0  # The one-file mock holds the recovery copy. No scene file exists yet.
     assert_true(resolve_close(state, frame, CLOSE_SAVE, _test_alloc_pages, _test_free_pages))
     assert_true(document_can_close(state))
     check_native_close(state, frame)
@@ -155,16 +229,7 @@ def main() raises:
     assert_true(not workbench_layout_load(state, frame))
     assert_equal(state.left_w, Float32(277.0))
 
-    # Separate .malphas/autosave.mscene write & recover keeps document dirty
-    var aeid = state.selected_entity_id
-    ecs_set_local_pos(state.ecs, aeid, 77.0, 0.0, 0.0)
-    assert_true(undo_push(state.undo, state.ecs, aeid, _test_alloc_pages, _test_free_pages))
-    assert_equal(workbench_autosave_write(state, frame, _test_alloc_pages, _test_free_pages), Int32(0))
-    assert_true(document_dirty(state))
-    ecs_set_local_pos(state.ecs, aeid, -19.0, 0.0, 0.0)
-    assert_equal(workbench_autosave_recover(state, frame, _test_alloc_pages, _test_free_pages), Int32(0))
-    assert_equal(ecs_get_telemetry(state.ecs, aeid).local_x, Float32(77.0))
-    assert_true(document_dirty(state))
+    check_crash_copy()
 
     _ = io.audio_table_ptr
     _ = path.as_bytes()[0]

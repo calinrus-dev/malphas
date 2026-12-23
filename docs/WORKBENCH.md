@@ -168,16 +168,16 @@ For a spot light, set **Inner cone (deg)** below **Outer cone (deg)** between 0 
 | Action | Input | Result |
 |---|---|---|
 | New Scene | Ctrl+N | Save changes first. New creates an untitled scene with one non-rendering root. The same command is available in the File menu, the palette and the agent bridge as `new_scene`. Undo and Redo switch documents. Save and Open prompt for a name until you choose a file. |
-| Save As | Ctrl+Shift+S | Enter a local basename of 1–31 ASCII letters, digits, underscores or hyphens. The editor appends `.mscene`. Choose **Continue**, review the destination and choose **Save**. This can replace an existing file. |
-| Save | Ctrl+S | Write the current scene in Edit. The asterisk tracks edits, camera changes, Sirius GI and guide lobes since the last successful save or open. |
+| Save As | Ctrl+Shift+S | Enter a local basename of 1–31 ASCII letters, digits, underscores or hyphens. The editor appends `.mscene`. Choose **Continue**, review the destination and choose **Save**. This replaces an existing file. |
+| Save | Ctrl+S | Write the current scene in Edit. Save refuses a file that changed on disk, or one this document never read. Use Save As to replace it. The asterisk tracks edits, camera changes, Sirius GI and guide lobes since the last successful save or open. |
 | Open by name | Ctrl+Shift+O | Enter a basename. Escape dismisses the dialog. |
-| Reload current file | Ctrl+O | Load into a temporary world. A successful load selects the root and adds a history entry. Undo and Redo follow the scene name, saved revision, camera and lighting across Open. Save valuable edits before reloading. |
+| Reload current file | Ctrl+O | Save changes first. Load into a temporary world. A successful load selects the root and adds a history entry. Undo and Redo follow the scene name, saved revision, camera and lighting across Open. |
 | Play or pause | Space | Start an isolated simulation or toggle pause. Editing files is disabled during simulation. |
 | Step | Ctrl+K, Step One Frame | Advance a paused simulation by 1/60 second. Also available via the agent bridge as `play_step`. |
 | Restart | Ctrl+K, Restart from Authored Scene | Stop the simulation and create a fresh copy. |
 | Stop | Stop or Escape after closing menus, help and the enlarged view | Discard the simulation and return to the original world and selection. |
 
-Agents can send `{"tool":"save_scene","name":"hall"}` or `{"tool":"load_scene","name":"hall"}` using the same basename rules. For an agent, a named load requires a clean document. If a different destination already exists, an unconfirmed named save returns `confirm_overwrite`. Supply `"confirm":true` only after confirming the replacement. Omit `name` to save or reload the active file.
+Agents can send `{"tool":"save_scene","name":"hall"}` or `{"tool":"load_scene","name":"hall"}` using the same basename rules. A load requires a clean document. If a different destination already exists, or the active file changed on disk, an unconfirmed save returns `confirm_overwrite`. Supply `"confirm":true` only after confirming the replacement. Omit `name` to save or reload the active file.
 
 ### What survives a save
 
@@ -206,7 +206,13 @@ Finish any active field edit, drag or file dialog before closing. A window close
 - **Save** closes after a successful write. An untitled scene first asks for a name and confirmation. Cancelling that dialog leaves the scene open. If a save fails, check write access and disk space, then retry or cancel and use Save As.
 - **Discard** closes without writing the changes.
 
-This prompt covers normal window close requests on Linux. Save regularly. Force quit, crashes and power loss can still lose unsaved edits. The native host does not yet schedule recovery copies or offer to reopen them after a restart.
+This prompt covers normal window close requests on Linux.
+
+### Recovery copies
+
+While a scene has unsaved edits, the editor writes `<name>.mscene.recovery` beside the scene file, or `+untitled.mscene.recovery` for an untitled one. The first copy is immediate, later ones wait 60 seconds or until the editor goes idle, and a failed write retries after five seconds. Camera moves alone write none. Saving empties the copy. **Discard** on close keeps it.
+
+Opening a scene that has a copy from an earlier run shows **Recover** and **Discard copy**. Ignoring the offer keeps the copy and writes no new ones for that scene until you choose. Recover leaves the document modified, and Undo returns to the file's content. Edits made after the last write can still be lost.
 
 ## Troubleshooting
 
@@ -222,7 +228,7 @@ This prompt covers normal window close requests on Linux. Save regularly. Force 
 | **Play failed. Scene unchanged** or **PIE: Snapshot OOM** | The editor needs the authored world, a snapshot and the disposable world at the same time. Save in Edit. Try the small template to distinguish a scene-size problem from a launcher problem. |
 | **Data only** after reopening the project | Launch the trusted folder explicitly. The systems loader compares the active project path byte for byte with the absolute launch path. A relative path to the same folder can give a different result. |
 | **Last good build** or **Systems failed** | Read Console and the launch terminal. The former retains the previous code. The latter has no usable module. Correct the source, save and wait for **Project systems loaded**. Relaunch after changing the manifest or systems directory. |
-| A scene is missing after closing | Reopen the project and use Ctrl+Shift+O with the saved basename. The recent list remembers folders. If the scene was never saved, the Linux host provides no automatic recovery prompt. Check independent backups. |
+| A scene is missing after closing | Reopen the project and use Ctrl+Shift+O with the saved basename. The recent list remembers folders. If edits were never saved, open the scene (or press Ctrl+N for an untitled one) and look for the recovery offer. |
 
 ## Build and reopen a small Sanctum
 
@@ -265,14 +271,13 @@ Copy any scenes you want to keep out of the temporary directory. Run `cd "$engin
 
 Rebuild the native host together with the editor. For unconfirmed agent saves to a different name, the host must support bit 0 of the write flags for atomic create-only publication and return `-9` when the destination exists. A probe with this flag, an empty path and zero bytes must return `1` without writing. An older host that ignores the flag cannot publish an unconfirmed Save As.
 
-These entry points live in `runtime/workbench/`. Supply data on the editor thread between frames. The native host identifies its built-in geometry through `GpuTelemetry.reserved0` before the first tick, even without GPU timestamps. External pack catalogs and recovery scheduling still need a provider.
+These entry points live in `runtime/workbench/`. Supply data on the editor thread between frames. The native host identifies its built-in geometry through `GpuTelemetry.reserved0` before the first tick, even without GPU timestamps. External pack catalogs still need a provider.
 
 | Service | Editor entry point | Host responsibility and acceptance test |
 |---|---|---|
 | Spawnable geometry | `mesh_sources.mojo`, `state.meshes.begin_pack()` then `bind(kind, slot, mesh_count, bottom_y)` | Publish only real shapes. Each slot must be unique, below the active count and within 0–4095. Supply the unscaled local minimum Y in scene units. Verify Create, Replace, Drop to Floor and Undo against two pack orders. Without a provider, Create labels the first three slots by order. |
 | Prefab names | `asset_catalog.mojo`, `state.asset_shelf.invalidate_names()` and `set_name(prefab, name)` | Supply spawnable prefab IDs and printable ASCII labels of 1–48 bytes after scanning. Verify search by the new name and unchanged identity after reordering. |
 | Material menu | `asset_catalog.mojo`, `state.materials.begin_pack()` then `bind(handle, name)` | Publish up to 32 distinct handles from 1–65535 and printable names of 1–48 bytes. Zero requests cycling. An empty published menu disables choices. Check each bind result. Without a catalog, the built-in pool uses the native palette. Other hosts fall back to the ten Sanctum slots and may mislabel other packs. |
-| Recovery | `recovery.mojo`, one `RecoverySession` per document | Pass monotonic seconds, a separate recovery path and a synchronous `HostIoTable` with atomic replacement. Call `save_if_due` on idle ticks. Successful writes wait 60 seconds before another attempt. Failures retry after five seconds. Offer `recover` after restart. Recovery leaves the document dirty. Test interruption before replacement. |
 | Close | [Window close](../runtime/workbench/window_close.mojo) and [host flags](../pal/malphas_abi.h) | Set `MALPHAS_FRAME_FLAG_CLOSE_REQUEST` on a native request and continue ticking. Destroy the window only after `MALPHAS_FRAME_FLAG_CLOSE_APPROVED`. Consume each request once. The Linux Wayland adapter clears the pinned Stolas backend’s private close latch after delivery. Recheck that behavior when updating Stolas. |
 
 Reset all published catalogs when the active pack changes. Request a redraw after publishing. A file scan can find an archive that differs from the active GPU pool. The host must identify the active pack. Durable cross-pack remapping requires persistent asset identity in the scene format.

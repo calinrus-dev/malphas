@@ -5,6 +5,7 @@ from test_workbench_impacts import main as check_impacts
 from test_workbench_documents import main as check_documents
 from test_workbench_scene_size import main as check_scene_size
 from test_workbench_recovery import main as check_recovery
+from test_workbench_scene_safety import main as check_scene_safety
 from test_workbench_revisions import main as check_revisions
 from test_workbench_hierarchy import main as check_hierarchy
 from test_workbench_selection import main as check_selection
@@ -28,6 +29,7 @@ def main() raises:
     check_documents()
     check_scene_size()
     check_recovery()
+    check_scene_safety()
     check_revisions()
     check_hierarchy()
     check_selection()

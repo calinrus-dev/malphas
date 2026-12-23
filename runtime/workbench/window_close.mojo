@@ -7,6 +7,7 @@ from ui.input import UI_KEY_ESC
 from ui.ui import UiRect, ui_id, ui_label, ui_overlay_begin, ui_overlay_end, ui_panel, ui_toggle_pill
 from workbench.commands import CMD_PLAY_STOP, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command
 from workbench.documents import FILE_SAVE_AS, begin_file_dialog, document_can_close, finish_file_dialog
+from workbench.play_session import content_dirty
 from workbench.recovery import CLOSE_CANCEL, CLOSE_DISCARD, CLOSE_SAVE, resolve_close
 from workbench.state import EDITOR_MODE_EDIT, LOG_WARN, EditorWorldState, editor_set_status
 
@@ -46,7 +47,7 @@ def draw_close_dialog(mut state: EditorWorldState, w: Float32, h: Float32) -> UI
     return choice
 
 
-def handle_close(
+def _negotiate_close(
     mut state: EditorWorldState, mut frame: FrameState, choice: UInt8,
     alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ):
@@ -88,3 +89,13 @@ def handle_close(
     state.cmd_palette_open = 0
     state.shortcuts_open = 0
     state.file_mode = FILE_CLOSE
+
+
+def handle_close(
+    mut state: EditorWorldState, mut frame: FrameState, choice: UInt8,
+    alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+):
+    _negotiate_close(state, frame, choice, alloc_fn, free_fn)
+    # No further tick runs after approval. A copy of saved work must not be offered next time.
+    if (frame.frame_flags & FRAME_FLAG_CLOSE_APPROVED) != 0 and state.recovery.owns and not content_dirty(state):
+        state.recovery.retire(frame.io_table_ptr)

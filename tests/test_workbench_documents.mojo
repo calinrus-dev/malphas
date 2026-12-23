@@ -16,6 +16,7 @@ from scene.gpu_slots import scene_gpu_slot_count, scene_gpu_slot_owner
 from scene.scene_components import PRIM_EMPTY_GROUP, PRIM_PLANE, PRIM_CUBE, PRIM_CAMERA, PRIM_SPOT_LIGHT, rhi_lookup_scene_comp_ids
 from scene.scene_runtime import scene_step_simulation, scene_world_init
 from scene.scene_state import scene_root, scene_sim_time, scene_state_get, scene_state_set
+from workbench.play_session import scene_load_default
 from workbench.hierarchy_move import tree_parent, can_reparent
 from workbench.inspector import inspector_read_field_f32
 from test_core import (
@@ -258,6 +259,9 @@ def check_agent_files() raises:
         assert_true(not agent_command(s, f, invalid))
         assert_true(document_dirty(s))
         assert_equal(scene_path(s)[0], UInt8(66))
+    assert_true(not agent_command(s, f, '{"tool":"load_scene"}'))  # Reload keeps unsaved edits.
+    assert_equal(x_pos(s), Float32(9))
+    assert_true(command(s, f, CMD_UNDO))
     assert_true(agent_command(s, f, '{"tool":"load_scene"}'))
     assert_equal(x_pos(s), Float32(7))
     assert_true(agent_command(s, f, '{"tool":"load_scene","name":"A"}'))
@@ -268,6 +272,8 @@ def check_agent_files() raises:
     assert_true(agent_command(s, f, '{"tool":"save_scene"}'))
     assert_true(agent_command(s, f, '{"tool":"save_scene","name":"A","confirm":true}'))
     assert_true(command(s, f, CMD_SET_TRANSFORM, 21))
+    assert_true(not agent_command(s, f, '{"tool":"load_scene"}'))
+    assert_true(command(s, f, CMD_UNDO))
     assert_true(agent_command(s, f, '{"tool":"load_scene"}'))
     assert_equal(x_pos(s), Float32(13))
     editor_world_destroy(s, _test_free_pages)
@@ -324,6 +330,9 @@ def check_new_scene() raises:
     c.arg0 = PRIM_CUBE
     assert_true(editor_dispatch_command(s, f, c, _test_alloc_pages, _test_free_pages).ok)
     assert_equal(scene_gpu_slot_count(s.ecs), UInt32(1))
+    assert_true(not command(s, f, CMD_LOAD_SCENE))  # Unsaved cube.
+    assert_equal(scene_gpu_slot_count(s.ecs), UInt32(1))
+    assert_true(command(s, f, CMD_UNDO))
     assert_true(command(s, f, CMD_LOAD_SCENE))
     assert_equal(scene_gpu_slot_count(s.ecs), UInt32(0))
     assert_equal(s.ecs.alive_entity_count, UInt32(1))
@@ -817,7 +826,9 @@ def main() raises:
     var before_spawn = scene_gpu_slot_count(state.ecs)
     send(state, frame, EVENT_KEY, 78)
     assert_equal(scene_gpu_slot_count(state.ecs), before_spawn + 1)
-    assert_true(file_command(state, frame, CMD_LOAD_SCENE))
+    assert_true(not file_command(state, frame, CMD_LOAD_SCENE))
+    # The command keeps unsaved edits. Exercise the restore itself.
+    assert_equal(scene_load_default(state, frame, _test_alloc_pages, _test_free_pages), Int32(0))
     assert_equal(scene_gpu_slot_count(state.ecs), before_spawn)
     assert_equal(scene_gpu_slot_owner(state.ecs, 0), first_owner)
     assert_true(not document_dirty(state))
