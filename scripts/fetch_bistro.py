@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import hashlib
 import json
 import math
 import os
@@ -40,6 +41,8 @@ KTX_URL = (
     f"https://github.com/KhronosGroup/KTX-Software/releases/download/"
     f"v{KTX_VERSION}/KTX-Software-{KTX_VERSION}-Linux-x86_64.tar.bz2"
 )
+# SHA-256 GitHub records for that release asset. Update it with KTX_VERSION.
+KTX_SHA256 = "a8781bad05f9624edbf910b7f258cd0a4ba7d3e63b49ecc0a0ab440bf6a0a245"
 BISTRO_REPO_URL = "https://github.com/qian-o/GLTF-Assets.git"
 
 
@@ -60,29 +63,18 @@ def ensure_ktx_cli() -> Path:
     if not archive.is_file():
         print(f"Downloading Khronos KTX-Software v{KTX_VERSION}...", flush=True)
         urllib.request.urlretrieve(KTX_URL, archive)
+    if hashlib.sha256(archive.read_bytes()).hexdigest() != KTX_SHA256:
+        raise RuntimeError(f"SHA-256 mismatch for {archive}. Delete it and download again.")
     print(f"Extracting {archive.name} -> {KTX_DIR}...", flush=True)
     with tarfile.open(archive, "r:bz2") as tf:
         members = tf.getmembers()
-        prefix = members[0].name.split("/")[0] if members else ""
-        for m in members:
-            rel = m.name[len(prefix) + 1 :] if prefix and m.name.startswith(prefix + "/") else m.name
-            if not rel or rel.startswith("/") or ".." in Path(rel).parts:
-                continue
-            dst = KTX_DIR / rel
-            if m.isdir():
-                dst.mkdir(parents=True, exist_ok=True)
-            elif m.issym():
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                if dst.exists() or dst.is_symlink():
-                    dst.unlink()
-                dst.symlink_to(m.linkname)
-            elif m.isfile():
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                fobj = tf.extractfile(m)
-                if fobj is not None:
-                    with open(dst, "wb") as out:
-                        shutil.copyfileobj(fobj, out)
-                    os.chmod(dst, m.mode & 0o777)
+        prefix = members[0].name.split("/")[0] + "/" if members else ""
+        for member in members:
+            member.name = member.name.removeprefix(prefix)
+            if member.islnk():
+                member.linkname = member.linkname.removeprefix(prefix)
+        # The data filter rejects paths and links that leave KTX_DIR.
+        tf.extractall(KTX_DIR, members=[m for m in members if m.name not in ("", prefix[:-1])], filter="data")
     archive.unlink(missing_ok=True)
     if not local_ktx.is_file():
         raise RuntimeError(f"ktx binary missing after extraction at {local_ktx}")

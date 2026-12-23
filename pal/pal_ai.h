@@ -55,6 +55,7 @@ void pal_ai_destroy(MalphasAiRuntime* rt);
 /* String- and depth-aware minimal JSON helpers shared across pal_ai*.c */
 uint32_t pal_ai_json_append_str(char* dst, uint32_t cap, uint32_t pos, const char* s);
 uint32_t pal_ai_json_append_escaped(char* dst, uint32_t cap, uint32_t pos, const char* src, uint32_t len);
+int32_t  pal_ai_json_has_top_key(const char* json, const char* key);
 int32_t  pal_ai_json_find_str(const char* json, const char* key, char* out, uint32_t cap);
 int32_t  pal_ai_json_find_u32(const char* json, const char* key, uint32_t* out_val);
 int32_t  pal_ai_json_find_f32(const char* json, const char* key, float* out_val);

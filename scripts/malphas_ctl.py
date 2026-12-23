@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -42,7 +43,6 @@ def _discover_ipc(explicit: str | None) -> str:
     if xdg:
         candidates.append(os.path.join(xdg, "malphas-ai.sock"))
     candidates.append(f"/tmp/malphas-ai-{os.getuid()}.sock")
-    candidates.append("/tmp/malphas-ai.sock")
     for c in candidates:
         if os.path.exists(c):
             return c
@@ -50,15 +50,23 @@ def _discover_ipc(explicit: str | None) -> str:
 
 
 def _ipc_request(sock_path: str, payload: dict[str, Any], timeout_s: float = 5.0) -> dict[str, Any]:
-    if not os.path.exists(sock_path):
+    try:
+        info = os.lstat(sock_path)
+    except OSError:
         raise SystemExit(
             f"error: Malphas IPC socket not found at {sock_path}\n"
             f"hint: launch the editor (`pixi run run-editor`) or pass --ipc / set MALPHAS_AI_IPC."
-        )
+        ) from None
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+        raise SystemExit(f"error: {sock_path} is not a socket owned by this user")
     raw = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.settimeout(timeout_s)
         s.connect(sock_path)
+        if hasattr(socket, "SO_PEERCRED"):
+            peer = s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+            if struct.unpack("3i", peer)[1] != os.getuid():
+                raise SystemExit(f"error: {sock_path} is served by another user")
         s.sendall(raw)
         chunks: list[bytes] = []
         while True:
@@ -72,9 +80,21 @@ def _ipc_request(sock_path: str, payload: dict[str, Any], timeout_s: float = 5.0
     if not text:
         return {"ok": False, "error": "empty_ipc_reply"}
     try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        return {"ok": False, "error": "invalid_json_reply", "raw": text}
+        reply = json.loads(text)
+    except (ValueError, RecursionError):
+        reply = None
+    return reply if isinstance(reply, dict) else {"ok": False, "error": "invalid_json_reply", "raw": text}
+
+
+def _capture_path(reported: object) -> Path:
+    """The editor names the capture file: accept only that name, ours, where only we can write."""
+    path = Path(str(reported))
+    if path.is_absolute() and re.fullmatch(r"malphas-vp-[0-9]+\.ppm", path.name):
+        parent, info = os.stat(path.parent), os.lstat(path)
+        uid = os.getuid()
+        if parent.st_uid == uid and not parent.st_mode & 0o022 and stat.S_ISREG(info.st_mode) and info.st_uid == uid:
+            return path
+    raise ValueError(f"refusing capture path {str(path)!r}")
 
 
 def _parse_ppm_p6(path: Path) -> tuple[int, int, bytes]:
@@ -541,7 +561,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         if not res.get("ok"):
             return _emit(res, args.json)
-        ppm_path = Path(res["path"])
+        ppm_path = _capture_path(res["path"])
         out_png = Path(args.out) if args.out else ppm_path.with_suffix(".png")
         w, h, rgb = _parse_ppm_p6(ppm_path)
         _write_png_rgb(out_png, w, h, rgb)

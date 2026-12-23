@@ -241,14 +241,20 @@ static int32_t upload_mesh_pool(
     uint32_t* v_offsets = (uint32_t*)calloc(mesh_count, sizeof(uint32_t));
     uint32_t* i_offsets = (uint32_t*)calloc(mesh_count, sizeof(uint32_t));
     if (!v_offsets || !i_offsets) { free(v_offsets); free(i_offsets); return -2; }
-    uint32_t total_verts = 0u;
-    uint32_t total_indices = 0u;
+    uint64_t total_verts = 0u;
+    uint64_t total_indices = 0u;
     for (uint32_t i = 0u; i < mesh_count; ++i) {
-        v_offsets[i] = total_verts;
-        i_offsets[i] = total_indices;
+        v_offsets[i] = (uint32_t)total_verts;
+        i_offsets[i] = (uint32_t)total_indices;
         /* Align per-mesh vertex & index starts to 16 elements (192B pos, 512B attr, 64B idx) */
-        total_verts   += (meshes[i].vcount + 15u) & ~15u;
-        total_indices += (meshes[i].icount + 15u) & ~15u;
+        total_verts   += ((uint64_t)meshes[i].vcount + 15u) & ~15ULL;
+        total_indices += ((uint64_t)meshes[i].icount + 15u) & ~15ULL;
+    }
+    /* Aliased .mpak entries can pass every per-mesh limit and still exceed the 32-bit offsets. */
+    if (total_verts > UINT32_MAX || total_indices > UINT32_MAX) {
+        free(v_offsets);
+        free(i_offsets);
+        return -5;
     }
 
     const VkFlags ssbo       = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;

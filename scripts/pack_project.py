@@ -286,7 +286,7 @@ def _write_launcher(
             "set -eu\n"
             'ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"\n'
             'ZST="$ROOT/share/malphas/assets/project.mpak.zst"\n'
-            f'CACHE_DIR="${{XDG_CACHE_HOME:-/tmp}}/malphas-project-{raw_sha[:12]}"\n'
+            f'CACHE_DIR="${{XDG_CACHE_HOME:-${{HOME:?}}/.cache}}/malphas-project-{raw_sha[:12]}"\n'
             'PAK="$CACHE_DIR/project.mpak"\n'
             'if [ ! -f "$PAK" ]; then\n'
             '  mkdir -p "$CACHE_DIR"\n'

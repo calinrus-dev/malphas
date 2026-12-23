@@ -99,6 +99,10 @@ static int32_t json_append_utf8(uint32_t cp, char* out, uint32_t* w, uint32_t ca
     return 1;
 }
 
+int32_t pal_ai_json_has_top_key(const char* json, const char* key) {
+    return json_scan_key(json, key, 0) != NULL;
+}
+
 /* Returns 1 on complete unescaped match, 0 on missing/invalid/truncated string. */
 int32_t pal_ai_json_find_str(const char* json, const char* key, char* out, uint32_t cap) {
     if (!out || cap == 0u) return 0;
