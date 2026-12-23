@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import math
 import struct
 import sys
 import tempfile
@@ -176,7 +179,7 @@ class GltfImportComplianceTest(unittest.TestCase):
             mr_rgba = bytes([0, 128, 192, 255] * 16)
             (d / "mr.png").write_bytes(baker._encode_png_rgba(4, 4, mr_rgba))
 
-            def bake_mat(pbr: dict, name: str, with_tex: bool = True) -> tuple[tuple[float, ...], list[tuple[int, int, bytes]]]:
+            def bake_mat(pbr: dict, name: str, with_tex: bool = True) -> tuple[tuple[float, ...], list[tuple[int, int, bytes]] | None]:
                 pbr_obj = dict(pbr)
                 if with_tex:
                     pbr_obj["metallicRoughnessTexture"] = {"index": 0}
@@ -194,10 +197,10 @@ class GltfImportComplianceTest(unittest.TestCase):
                 g = d / f"{name}.gltf"
                 g.write_text(json.dumps(doc))
                 pak = d / f"{name}.mpak"
-                baker.bake_gltf_to_mpak(g, pak)
+                self.assertEqual(baker.bake_gltf_to_mpak(g, pak)["textures"], int(with_tex))
                 entries = _read_mpak_entries(pak)
                 mmat = _unpack_mmat(_mpak_get(entries, "materials.mmat"))[0]
-                mips = _unpack_mtex_mips(_mpak_get(entries, "tex/0_nrm_arm.mtex"))
+                mips = _unpack_mtex_mips(_mpak_get(entries, "tex/0_nrm_arm.mtex")) if with_tex else None
                 return mmat, mips
 
             # Criterion 1: omitted factors vs explicit 1.0 must produce identical MMAT and identical mips
@@ -291,6 +294,141 @@ class GltfImportComplianceTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "TEXCOORD_0.*TEXCOORD_1"):
                 baker.bake_gltf_to_mpak(g_mixed, pak)
             self.assertEqual(pak.read_bytes(), known_good)
+
+    def test_shared_texture_transform_is_applied_and_the_rest_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            blob, bvs, accs = _write_tri_bin(d, uv0=[(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)], uv1=[(0.25, 0.25), (0.75, 0.25), (0.25, 0.75)])
+            (d / "c.png").write_bytes(baker._encode_png_rgba(4, 4, bytes([255] * 64)))
+            (d / "mr.ktx2").write_bytes(baker.KTX2_IDENTIFIER + bytes(68))
+            pak = d / "scene.mpak"
+
+            def bake(color: dict, attributes: dict | None = None, sampler: dict | None = None, **material) -> tuple[tuple[float, float], str]:
+                path, warnings = d / "scene.gltf", io.StringIO()
+                path.write_text(json.dumps({
+                    "asset": {"version": "2.0"}, "nodes": [{"mesh": 0}],
+                    "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 2, "TEXCOORD_1": 3, **(attributes or {})},
+                                                "indices": 1, "material": 0}]}],
+                    "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0, **color}, **material.pop("pbr", {})}, **material}],
+                    "images": [{"uri": "c.png"}, {"uri": "mr.ktx2"}], "samplers": [sampler or {}],
+                    "textures": [{"source": 0, "sampler": 0}, {"source": 1}],
+                    "buffers": [{"uri": "tri.bin", "byteLength": len(blob)}], "bufferViews": bvs, "accessors": accs,
+                }))
+                with contextlib.redirect_stderr(warnings):
+                    baker.bake_gltf_to_mpak(path, pak)
+                return _unpack_mmesh_meta_and_first_uv(_mpak_get(_read_mpak_entries(pak), "mesh/0.mmesh"))[1], warnings.getvalue()
+
+            moved = {"extensions": {"KHR_texture_transform": {
+                "offset": [0.5, 0.25], "rotation": math.pi / 2, "scale": [2.0, 1.0], "texCoord": 1}}}
+            # A quarter turn counter-clockwise with V down. The baker does not read occlusion maps, so theirs may differ.
+            uv, warnings = bake(moved, normalTexture={"index": 0, **moved}, occlusionTexture={"index": 0, "texCoord": 1})
+            self.assertAlmostEqual(uv[0], 0.75, places=5)
+            self.assertAlmostEqual(uv[1], -0.25, places=5)
+            self.assertEqual(warnings, "")
+            with self.assertRaisesRegex(ValueError, "different KHR_texture_transform"):
+                bake(moved, normalTexture={"index": 0, "texCoord": 1})
+            with self.assertRaisesRegex(ValueError, "one KTX2 image"):
+                bake({}, pbr={"metallicRoughnessTexture": {"index": 1}})
+            _, warnings = bake(moved, attributes={"COLOR_0": 0}, sampler={"wrapS": 33071})
+            self.assertIn("vertex colors", warnings)
+            self.assertIn("clamped and mirrored textures", warnings)
+
+    def test_issue_298_a_skin_under_a_moved_armature_is_placed_by_its_joints(self):
+        ident = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+        ibm_child = ident[:12] + [0.0, -1.0, 0.0, 1.0]
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            blob, bvs, accs = _write_tri_bin(d)
+            # Every vertex follows the first listed joint, which is the child.
+            for data, component, count, kind in ((bytes(12), 5121, 3, "VEC4"), (struct.pack("<12f", *[1.0, 0.0, 0.0, 0.0] * 3), 5126, 3, "VEC4"),
+                                                 (struct.pack("<32f", *ibm_child, *ident), 5126, 2, "MAT4")):
+                bvs.append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(data)})
+                accs.append({"bufferView": len(bvs) - 1, "componentType": component, "count": count, "type": kind})
+                blob += data
+            (d / "tri.bin").write_bytes(blob)
+
+            def bake(nodes: list[dict], **options):
+                path = d / "scene.gltf"
+                path.write_text(json.dumps({
+                    "asset": {"version": "2.0"}, "scenes": [{"nodes": [0, 1]}], "nodes": nodes,
+                    "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "JOINTS_0": 2, "WEIGHTS_0": 3}, "indices": 1}]}],
+                    "skins": [{"joints": [3, 2], "inverseBindMatrices": 4}],
+                    "buffers": [{"uri": "tri.bin", "byteLength": len(blob)}], "bufferViews": bvs, "accessors": accs,
+                }))
+                return baker.load_gltf_or_glb_instanced(path, **options)
+
+            nodes = [{"mesh": 0, "skin": 0, "translation": [7.0, 0.0, 0.0]}, {"translation": [3.0, 0.0, 0.0], "children": [2]},
+                     {"children": [3]}, {"translation": [0.0, 1.0, 0.0]}]
+            for instanced in (False, True):
+                meshes, _, instances, _ = bake(nodes, instanced=instanced)
+                self.assertEqual(meshes[0].positions[1], (1.0, 0.0, 0.0))
+                self.assertEqual(instances[0].world_3x4, (1.0, 0.0, 0.0, 3.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0))
+                skin = meshes[0].skin_blob
+                self.assertEqual(struct.unpack_from("<2i", skin, 32), (-1, 0))
+                self.assertEqual(struct.unpack_from("<f", skin, 40 + 19 * 4)[0], -1.0)  # The child's inverse bind moved with it.
+                self.assertEqual(struct.unpack_from("<4H", skin, len(skin) - 16), (1, 1, 1, 1))
+
+            identity = [{**nodes[0]}, {"children": [2]}, *nodes[2:]]
+            self.assertEqual(bake(identity)[2], [])
+            for broken, message in (
+                ([*nodes[:3], {"matrix": ident}], "stores a matrix"),
+                ([*nodes[:2], {"children": [4]}, nodes[3], {"children": [3]}], "is not a joint"),
+                ([nodes[0], {"children": [2, 4]}, {}, {}, {"translation": [1.0, 0.0, 0.0], "children": [3]}], "different transforms"),
+            ):
+                with self.assertRaisesRegex(ValueError, message):
+                    bake(broken)
+
+    def test_generated_tangents_match_an_authored_one(self):
+        # A front quad with V down, as every glTF exporter writes it. Its authored tangent is (1, 0, 0, +1).
+        points = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0), (0.0, 1.0, 0.0)]
+        normals = [(0.0, 0.0, 1.0)] * 4
+        for u, sign in ((lambda x: x, 1.0), (lambda x: 1.0 - x, -1.0)):
+            uvs = [(u(x), 1.0 - y) for x, y, _ in points]
+            tangents = baker.compute_tangents(points, normals, uvs, [0, 1, 2, 0, 2, 3])
+            self.assertEqual(tangents, [(sign * (1.0 if sign > 0 else 0.5), 0.0, 0.0)] * 4)
+
+    def test_sparse_accessor_overrides_values_and_zeros(self):
+        data = struct.pack("<6f2H3f", 1, 2, 3, 4, 5, 6, 1, 0, 7, 8, 9)
+        views = [{"buffer": 0, "byteLength": 24}, {"buffer": 0, "byteOffset": 24, "byteLength": 4},
+                 {"buffer": 0, "byteOffset": 28, "byteLength": 12}]
+        sparse = {"count": 1, "indices": {"bufferView": 1, "componentType": 5123}, "values": {"bufferView": 2}}
+        accessor = {"componentType": 5126, "count": 2, "type": "VEC3", "sparse": sparse}
+        for base, first in (({"bufferView": 0}, (1, 2, 3)), ({}, (0, 0, 0))):
+            doc = {"bufferViews": views, "accessors": [{**accessor, **base}]}
+            self.assertEqual(baker._decode_accessor(doc, [data], 0), [first, (7, 8, 9)])
+
+    def test_texture_images_are_found_or_stop_the_bake(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            blob, bvs, accs = _write_tri_bin(d, uv0=[(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)])
+            red = bytes([200, 10, 10, 255] * 16)
+            (d / "my tex.png").write_bytes(baker._encode_png_rgba(4, 4, red))
+            doc = {
+                "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+                "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 2}, "indices": 1, "material": 0}]}],
+                "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
+                "images": [{"uri": "gone.png"}, {"uri": "my%20tex.png"}],
+                "buffers": [{"uri": "tri.bin", "byteLength": len(blob)}], "bufferViews": bvs, "accessors": accs,
+            }
+            path, pak = d / "scene.gltf", d / "scene.mpak"
+            for texture in ({"source": 1}, {"source": 0, "extensions": {"EXT_texture_webp": {"source": 1}}}):
+                path.write_text(json.dumps({**doc, "textures": [texture]}))
+                baker.bake_gltf_to_mpak(path, pak)
+                albedo = _mpak_get(_read_mpak_entries(pak), "tex/0_albedo.mtex")
+                self.assertEqual(_unpack_mtex_mips(albedo)[0][2], red)
+            previous = pak.read_bytes()
+            path.write_text(json.dumps({**doc, "textures": [{"source": 0}]}))
+            with self.assertRaisesRegex(ValueError, "Texture 0 has a missing"):
+                baker.bake_gltf_to_mpak(path, pak)
+            self.assertEqual(pak.read_bytes(), previous)
+
+    def test_meshes_and_placements_beyond_the_runtime_limits_are_refused(self):
+        mesh = baker.BakedMesh("big", [(0.0, 0.0, 0.0)] * ((1 << 20) + 1), [], [], [], [], 0)
+        with self.assertRaisesRegex(ValueError, "Mesh big has 1048577 vertices"):
+            baker.pack_mmesh(mesh)
+        placement = baker.BakedInstance((1.0, 0.0, 0.0, 0.0) * 3, 0, 1, 1)
+        with self.assertRaisesRegex(ValueError, "65537 placements"):
+            baker.pack_minst([placement] * (65536 + 1))
 
 
 if __name__ == "__main__":
