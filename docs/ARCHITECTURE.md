@@ -85,7 +85,7 @@ The matrix lists permitted imports, including the package itself. For the ten st
 | **`phoenix_audio`** *(External Submodule)* | `deps/phoenix/src/phx_audio/` | `phx_audio` only | Zero internal deps. Zero-heap FOA/HRTF spatial DSP, 8x8 FDN reverb, `W=8` SIMD modal/waveguide physical synthesis, 2D/3D FDTD room acoustics, ITU-R BS.1770-4 true-peak limiter. |
 | **`malphas_sirius`** *(Standalone)* | `packages/sirius/` | `math`, `sirius` | Depends only on `math`. 32B `LightGuideCell`, lossless invertible spatial key, 2-choice `fmix64`, EMA, defensive MIS, 32B `SiriusReservoir` ReSTIR WRS, bilateral denoiser weights, Tier 0 `128^3` 3-cascade Global SDF Clipmap. |
 | **`malphas_ecs`** *(Standalone + C11 SDK)* | `packages/ecs/` + `sdk/` | `math`, `ecs` | Depends only on `math`. Planar SoA ECS, `AccessSpec` auto-DAG, `(IsA, Prefab)`, `SpatialGrid`, `BoneStreamArena`, binary snapshots; C11 ABI (`libmalphas_ecs.so`). |
-| **`malphas_physics`** *(Standalone + C11 SDK)* | `packages/physics/` + `sdk/` | `math`, `physics` | Depends only on `math`. 64B Planar SoA rigid-body dynamics, zero-FFI buffer-backed init, spatial hash broadphase, Sequential Impulse, Fixed/Distance/axis-Hinge joints, triggers, `TriMesh`, exact raycast/overlap/CCD sphere & capsule sweeps, 3D Character Controller; C11 ABI (`libmalphas_physics.so`). |
+| **`malphas_physics`** *(Standalone + C11 SDK)* | `packages/physics/` + `sdk/` | `math`, `physics` | Depends only on `math`. SoA rigid bodies in one caller-owned buffer, sort-and-sweep broadphase, [sub-stepped soft contacts](#rigid-body-step-packagesphysics), Fixed/Distance/axis-Hinge joints, island sleep, continuous collision, triggers, `TriMesh`, raycast/overlap/sweep queries, 3D Character Controller; C11 ABI (`libmalphas_physics.so`). |
 | **`malphas_animation`** *(Standalone)* | `packages/animation/` | `math`, `animation` | Depends only on `math`. `SkeletonAsset` + `Mat3x4` Inverse Bind Matrices, SoA clips, Hermite/Ease/Linear curves, `PoseBuffer`, `BoneMask` partial-body/additive layers, root motion, `AnimStateMachine`, Two-Bone & LookAt IK. |
 | **Platform ABI** | `runtime/abi/` | `abi` only | Binary ABI mirrors (`MalphasHostTable`, `MalphasHostIoTable`, `MalphasAudioTable`, `MalphasHostRenderTable`, `MalphasSkinDesc`, `MalphasAnimClipDesc`, `MalphasFrameState`, `MalphasVkCaps`, `MalphasInputEvent`) and `comptime` assertions. |
 | **Scene Module** | `modules/scene/` | `math`, `ecs`, `scene` | 48B/64B Planar SoA scene components (`SceneLight`, `PbrMaterial`, `SceneCamera`, `SceneEnvironment`, `SceneAnimator`). Zero renderer/ABI dependency. |
@@ -284,6 +284,28 @@ Sirius GI uses radiance-cached path guiding. Compare [the Mojo implementation](.
     - `capture_viewport` requests a viewport or window capture from [the Linux host](../pal/pal_posix.c). [pal_ai.c](../pal/pal_ai.c) defaults to a maximum width of 640 pixels and clamps requests to 64–1,920. [malphas_ctl.py](../scripts/malphas_ctl.py) supports `screenshot --max-w` and converts PPM output to PNG.
   - **Assistant and IPC.** [ai_panel.mojo](../runtime/workbench/ai_panel.mojo) owns the assistant panel. [The control CLI](../scripts/malphas_ctl.py) uses the local socket selected by `--ipc` or `MALPHAS_AI_IPC`. See the [Workbench guide](WORKBENCH.md) for supported operations. Its Git checkpoints are distinct from the in-memory editor checkpoints.
   - **Player isolation.** The Player entry file does not import Workbench. The CI symbol scan checks the Linux Player shared library and the Win64 Player object. The Linux host separately skips assistant initialization in Player mode. These checks address different parts of the distribution.
+
+## Rigid-Body Step (`packages/physics/`)
+
+`physics_step(world, bank, dt)` advances bodies, contacts and joints together. The variant without `bank` is for worlds without joints. A step takes nothing from the heap and depends only on the state of the world, so the same calls give the same bits on one build.
+
+| Stage | File | What it does |
+| --- | --- | --- |
+| Bounds | `bounds.mojo` | Stretches each box over the motion of the step plus a contact margin. |
+| Pairs | `broadphase.mojo` | Sorts bounds along the widest axis and sweeps them eight at a time. When the pair or contact buffer is full, pairs between moving bodies are dropped before pairs with fixed ones, and `stats.dropped_pairs` counts them. |
+| Contacts | `narrowphase.mojo`, `box_contact.mojo` | Up to four points per pair with a signed separation, so a contact exists before the bodies touch. Boxes that meet only along an edge or at a corner have none until they overlap by 0.1 % of their half extent. |
+| Warm start | `contact_cache.mojo` | Finds the patch of the pair in the last step and carries its impulses by feature id. |
+| Substeps | `contact_solver.mojo`, `joints.mojo` | Rounds of velocity, warm start, soft solve, position and relaxation, `solver_substeps` (8) for each 1/60 s, so a longer step takes more rounds of the same length. Restitution follows once. Each sweep takes the mass, the arms and the inertia of an impulse from the same pose. Contacts are colored into tiles of eight; bodies past 23 contacts go to a serial group. |
+| Free flight | `dynamics.mojo` | Bodies without contact or joint follow the closed-form solution of `v' = g - c v`, whatever the step length. |
+| Continuous collision | `ccd.mojo` | A body that moved more than half its inner radius is swept against fixed bodies and planes, and against dynamic ones with `BODY_FLAG_CCD`. It stops at the first touch. Rotation is not swept. |
+| Sleep | `islands.mojo` | An island of touching or joined bodies sleeps when all of them have been slow for `sleep_delay_sec`, by their velocity and by the distance they covered. Removing, moving or waking one body wakes the rest, and so does a joint or trigger flag that changes. |
+
+- Bodies held by a joint do not collide with each other.
+- An impulse carried over from the last substep fades when the bodies turned too far under it (`WARM_ERROR`), so it adds no energy. Known exceptions, all rare: joint chains of bodies of a few centimetres or less, and contacts above 1000 m/s.
+- `types.mojo` holds the limits of a body: position and half extents up to 1e6 m, half extents from 0.1 mm, mass up to 1e12 kg and 1e6 m/s or rad/s at the start of a step. Spawning and joints reject values outside, `physics_set_position` ignores them.
+- A step longer than 50 ms is cut to 50 ms. `physics_step_fixed` turns frame times into fixed steps and `physics_stepper_interp_pos` blends the last two positions.
+- `ContactManifold` lists the points that pushed or overlap at the end of the step, in pair order, with the impulse of the whole step. `physics_contact_began` tells a new contact from a resting one.
+- Contacts are soft: a load `F` on a contact of effective mass `m` rests `F / (m w^2)` deep, with `w = 2 pi CONTACT_HERTZ`, or twice that against a fixed body. The depth does not depend on the frame rate.
 
 ## Skeletal & Morph-Target Animation Data Flow
 

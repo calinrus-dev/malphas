@@ -463,7 +463,7 @@ def sanctum_demo_init(
 ) -> Int32:
     """Constructs the deterministic Sanctum vertical-slice physics, audio & gameplay world."""
     sanctum_demo_destroy(arena, free_fn)
-    guard physics_world_init(arena.physics, alloc_fn, 64, Float32(2.0)) == 0 else:
+    guard physics_world_init(arena.physics, alloc_fn, 64) == 0 else:
         return -1
 
     arena.floor_body = physics_spawn_body(arena.physics, BodyDesc.static_plane(Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 1.0, 0.0), 0.1, 0.75))

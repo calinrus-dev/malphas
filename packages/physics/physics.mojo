@@ -38,6 +38,7 @@ from .types import (
     ContactManifold,
     RaycastHit,
     PhysicsStats,
+    PhysicsEvent,
     body_handle_make,
     body_handle_index,
     body_handle_gen,
@@ -74,42 +75,48 @@ from .world import (
     physics_apply_angular_impulse,
     physics_apply_impulse_at_point,
     physics_is_sleeping,
+    physics_contact_began,
+)
+from .sync import (
     physics_sync_from_soa,
     physics_sync_from_spans,
     physics_sync_to_soa,
     physics_sync_to_spans,
 )
-from .solver import (
-    physics_step,
-    physics_raycast,
-    physics_overlap_sphere,
-)
-from .constraints import (
+from .solver import physics_step
+from .joint_bank import (
     JOINT_FIXED,
     JOINT_DISTANCE,
     JOINT_HINGE,
-    PHYS_EVENT_COLLISION,
-    PHYS_EVENT_TRIGGER,
     PhysicsJoint,
-    PhysicsEvent,
-    TriMeshTriangle,
     PhysicsJointBank,
-    PhysicsFixedStepper,
-    physics_set_trigger,
     physics_joint_bank_init,
     physics_joint_bank_destroy,
     physics_joint_add,
-    physics_solve_joints,
+    verify_joint_layouts,
+)
+from .joints import physics_solve_joints
+from .events import (
+    PHYS_EVENT_COLLISION,
+    PHYS_EVENT_TRIGGER,
+    PhysicsFixedStepper,
+    physics_set_trigger,
     physics_collect_events,
     physics_stepper_init,
     physics_stepper_destroy,
     physics_step_fixed,
     physics_stepper_interp_pos,
+)
+from .queries import (
+    TriMeshTriangle,
+    physics_raycast,
+    physics_overlap_sphere,
     physics_spherecast,
     physics_trimesh_raycast,
     physics_trimesh_resolve_sphere,
-    verify_constraint_layouts,
+    verify_trimesh_layout,
 )
+from .contact import verify_contact_layouts
 from .character import (
     SweepHit,
     CharacterConfig,
@@ -118,3 +125,10 @@ from .character import (
     physics_sweep_sphere,
     physics_move_character,
 )
+
+
+def verify_constraint_layouts():
+    """Layout checks of the joints, contact patches and mesh triangles."""
+    verify_joint_layouts()
+    verify_contact_layouts()
+    verify_trimesh_layout()

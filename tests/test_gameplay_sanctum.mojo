@@ -254,7 +254,7 @@ def _test_coyote_time_and_input_map() raises:
 
     # Verify coyote-time jump succeeds shortly after walking off a ledge
     var phys = PhysicsWorld.empty()
-    assert_equal(physics_world_init(phys, _alloc_pages, 16, Float32(2.0)), Int32(0))
+    assert_equal(physics_world_init(phys, _alloc_pages, 16), Int32(0))
     _ = physics_spawn_body(phys, BodyDesc.static_box(Vec3f(0.0, Float32(-0.5), 0.0), Vec3f(Float32(1.0), Float32(0.5), Float32(1.0))))
     var ctrl = ThirdPersonController.spawn(Vec3f(0.0, Float32(0.915), Float32(-0.95)), True)
     var fwd = Vec3f(0.0, 0.0, -1.0)

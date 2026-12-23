@@ -17,6 +17,8 @@ from .vec import (
     FloatingOriginPos,
     TileF32,
     Vec2f,
+    Vec3Lanes,
+    Vec3Tile,
     Vec3f,
     Vec4f,
     clamp_f32,
