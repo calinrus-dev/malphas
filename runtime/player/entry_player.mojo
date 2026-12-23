@@ -20,7 +20,7 @@ from ecs.world import (
     ecs_world_destroy, verify_ecs_layouts,
 )
 from scene.scene_prefabs import scene_populate_default_scene
-from scene.scene_runtime import scene_world_init
+from scene.scene_runtime import scene_rebind_world_hooks, scene_world_init
 from scene.scene_state import scene_set_sim_running, scene_sim_running, scene_state_get, scene_state_set
 from audio import (
     MalphasAudioWorld, ROOM_SANCTUM_CHAMBER, audio_mount_default_acoustics, audio_reset_playback, audio_tick_host,
@@ -372,6 +372,7 @@ def malphas_reload(host: Optional[Pointer[HostTable, MutUntrackedOrigin]], prev_
     var wp = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(prev_world_ptr))
     if wp[].ecs.schema_hash != ECS_WORLD_SCHEMA_HASH:
         return -3
+    scene_rebind_world_hooks(wp[].ecs)
     h[].frame_state[].world_state_ptr = prev_world_ptr
     h[].frame_state[].request_idle_wait = 0
     return 0

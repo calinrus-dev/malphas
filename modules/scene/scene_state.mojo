@@ -71,6 +71,13 @@ def scene_state_on_reset(world_addr: UInt64, aux_addr: UInt64) abi("C"):
         Pointer[SceneState, MutUntrackedOrigin](unsafe_from_address=Int(addr))[].root_entity_id = INVALID_ENTITY
 
 
+def scene_state_bind_hooks(mut world: EcsWorld):
+    """Points the SceneState reset hook at this core image (idempotent)."""
+    var reset_fn: WorldHookFn = scene_state_on_reset
+    var reset_addr = Pointer(to=reset_fn).unsafe_bitcast[UInt64]()[]
+    _ = ecs_register_world_hook(world, SCENE_STATE_RESOURCE_HASH, reset_addr, 0, 0)
+
+
 def _ensure_scene_state_rid(mut world: EcsWorld, default_sim_running: UInt32 = 0) -> Int:
     var rid = _find_scene_state_rid(world)
     if rid >= 0:
@@ -85,9 +92,7 @@ def _ensure_scene_state_rid(mut world: EcsWorld, default_sim_running: UInt32 = 0
                 default_sim_running
             )
             world.resources()[unsafe_offset=rid].changed_epoch = world.change_epoch
-        var reset_fn: WorldHookFn = scene_state_on_reset
-        var reset_addr = Pointer(to=reset_fn).unsafe_bitcast[UInt64]()[]
-        _ = ecs_register_world_hook(world, SCENE_STATE_RESOURCE_HASH, reset_addr, 0, 0)
+        scene_state_bind_hooks(world)
     return rid
 
 

@@ -103,8 +103,8 @@ from physics.spatial import (
     spatial_insert_entity,
     spatial_query_aabb_simd,
 )
-from scene.gpu_slots import scene_gpu_slot_count, scene_gpu_slot_owner, scene_gpu_slots_allocated
-from scene.scene_runtime import scene_step_simulation, scene_world_init
+from scene.gpu_slots import COMP_RENDER_ID, scene_gpu_slot_count, scene_gpu_slot_owner, scene_gpu_slots_allocated
+from scene.scene_runtime import scene_rebind_world_hooks, scene_step_simulation, scene_world_init
 from scene.scene_state import scene_state_get
 from ecs.world import (
     EcsWorld,
@@ -2820,6 +2820,41 @@ def test_planar_ecs_soa_access_prefabs_reset_residency_spatial() raises:
     _stress_free(snap, 1 << 20)
     ecs_world_destroy(w, _stress_free)
     _verify_world_destroyed(w)
+
+
+def test_scene_rebind_replaces_stale_scene_hooks() raises:
+    from ecs.archetype import WorldHookEntry
+    from scene.scene_state import scene_root, scene_set_root
+
+    var w = EcsWorld.empty()
+    assert_equal(scene_world_init(w, _stress_alloc, 0, 1024, _stress_free), Int32(0))
+    var hook_count = w.world_hook_count
+    # Addresses inside an unmapped core image: any surviving one faults when fired.
+    var stale = UInt64(0x10)
+    for i in range(Int(hook_count)):
+        var h = w.world_hooks()[unsafe_offset=i]
+        w.world_hooks()[unsafe_offset=i] = WorldHookEntry(
+            h.tag_hash, stale, stale if h.on_destroy_fn != 0 else 0, stale if h.on_snapshot_fn != 0 else 0
+        )
+    w.comp_descs()[unsafe_offset=COMP_RENDER_ID].on_add_fn = stale
+    w.comp_descs()[unsafe_offset=COMP_RENDER_ID].on_remove_fn = stale
+
+    scene_rebind_world_hooks(w)
+    assert_equal(w.world_hook_count, hook_count)
+    var e = ecs_spawn_archetype(w, _stress_alloc, _stress_free, COMP_TRANSFORM | COMP_RENDER, 0, INVALID_ENTITY, 0.0, 0.0, 0.0)
+    scene_set_root(w, e)
+    assert_equal(scene_gpu_slot_count(w), UInt32(1))
+    var scratch = _stress_alloc(4096, 64).value()
+    var n = ecs_world_snapshot_save(w, UInt64(Int(scratch)), 4096, True)
+    assert_true(ecs_despawn(w, e))
+    assert_equal(scene_gpu_slot_count(w), UInt32(0))
+    assert_true(ecs_world_snapshot_load(w, _stress_alloc, _stress_free, UInt64(Int(scratch)), n) > 0)
+    assert_equal(scene_gpu_slot_owner(w, 0), e)
+    _stress_free(scratch, 4096)
+    ecs_world_reset(w, _stress_free)
+    assert_equal(scene_gpu_slot_count(w), UInt32(0))
+    assert_equal(scene_root(w), INVALID_ENTITY)
+    ecs_world_destroy(w, _stress_free)
 
 
 def main() raises:
