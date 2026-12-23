@@ -22,12 +22,27 @@ static int32_t test_create_android_pak(
     MalphasVkRuntime* rt, MalphasVkCaps* caps, void* anative_window, uint32_t width, uint32_t height,
     const char* shader_dir, const char* pak_path, void** out_renderer
 );
+static int32_t draw_rc[2];
+static uint32_t draw_calls;
+
+/* Returns the scripted results in order. */
+static int32_t test_draw_frame(
+    void* renderer, MalphasFrameState* frame, MalphasVkCaps* caps, uint32_t selected, uint32_t guides,
+    uint32_t vp_x, uint32_t vp_y, uint32_t vp_w, uint32_t vp_h, const char* ppm
+) {
+    (void)renderer; (void)frame; (void)caps; (void)selected; (void)guides;
+    (void)vp_x; (void)vp_y; (void)vp_w; (void)vp_h; (void)ppm;
+    assert(draw_calls < 2u);
+    return draw_rc[draw_calls++];
+}
 
 #define malphas_vk_renderer_create_headless_pak test_create_headless_pak
 #define malphas_vk_renderer_create_android_pak  test_create_android_pak
+#define malphas_vk_renderer_draw_frame          test_draw_frame
 #include "pal_android.c"
 #undef malphas_vk_renderer_create_headless_pak
 #undef malphas_vk_renderer_create_android_pak
+#undef malphas_vk_renderer_draw_frame
 
 int32_t __wrap_malphas_vk_probe(MalphasVkRuntime* rt, MalphasVkCaps* caps) {
     (void)rt; (void)caps;
@@ -643,6 +658,103 @@ static void test_reload_keeps_ray_tracing(void) {
     puts("PASS ANDROID RELOAD | a missing ray tracing shader keeps the old pipelines");
 }
 
+/* An outdated swapchain is drawn again: the core has already cleared the dirty flags of that frame. */
+static void test_step_draws_an_outdated_frame_again(void) {
+    static const struct { int32_t rc[2]; uint32_t calls; uint64_t frames; } cases[] = {
+        { { 0, 0 }, 1u, 1u }, { { 1, 0 }, 2u, 1u }, { { 1, 1 }, 2u, 0u }, { { -2, 0 }, 1u, 0u },
+    };
+    probe_rc = 0; fake_renderer_mode = 1; init_rc = tick_rc = 0; tick_mode = 1;
+    for (size_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        MalphasAndroidApp* app = malphas_android_create(NULL, 640u, 360u, NULL, NULL, NULL);
+        assert(app && app->vk_renderer);
+        draw_calls = 0u;
+        memcpy(draw_rc, cases[i].rc, sizeof(draw_rc));
+        assert(malphas_android_step(app, 0.25f) == cases[i].rc[cases[i].calls - 1u]);
+        assert(draw_calls == cases[i].calls && app->frame.frame_index == cases[i].frames);
+        malphas_android_destroy(app);
+    }
+}
+
+static uint32_t images_left, live_images;
+static VkFlags used_transform;
+
+static VkResult VK_CALL fake_create_image(VkDevice dev, const VkImageCreateInfo* ci, const void* a, VkImage* out) {
+    (void)dev; (void)ci; (void)a;
+    if (images_left == 0u) return (VkResult)-2;
+    --images_left;
+    *out = (VkImage)(uintptr_t)++live_images;
+    return VK_SUCCESS;
+}
+static void VK_CALL fake_destroy_image(VkDevice dev, VkImage image, const void* a) {
+    (void)dev; (void)image; (void)a;
+    --live_images;
+}
+static void VK_CALL fake_image_requirements(VkDevice dev, VkImage image, VkMemoryRequirements* req) {
+    (void)dev; (void)image;
+    req->size = 256u; req->alignment = 64u; req->memoryTypeBits = 1u;
+}
+static VkResult VK_CALL fake_bind_image(VkDevice dev, VkImage image, VkDeviceMemory mem, VkDeviceSize off) {
+    (void)dev; (void)image; (void)mem; (void)off;
+    return VK_SUCCESS;
+}
+static VkResult VK_CALL fake_create_view(VkDevice dev, const VkImageViewCreateInfo* ci, const void* a, VkImageView* out) {
+    (void)dev; (void)ci; (void)a;
+    *out = (VkImageView)(uintptr_t)1u;
+    return VK_SUCCESS;
+}
+static void VK_CALL fake_destroy_view(VkDevice dev, VkImageView view, const void* a) { (void)dev; (void)view; (void)a; }
+static VkResult VK_CALL fake_caps(VkPhysicalDevice phys, VkSurfaceKHR surface, VkSurfaceCapabilitiesKHR* caps) {
+    (void)phys; (void)surface;
+    memset(caps, 0, sizeof(*caps));
+    caps->minImageCount = 2u;
+    caps->currentExtent = (VkExtent2D){ 2400u, 1080u };
+    caps->maxImageExtent = (VkExtent2D){ 4096u, 4096u };
+    caps->supportedTransforms = 0x1u | 0x2u;
+    caps->currentTransform = 0x2u; /* A phone held sideways: rotated by 90 degrees */
+    return VK_SUCCESS;
+}
+static VkResult VK_CALL fake_formats(VkPhysicalDevice phys, VkSurfaceKHR surface, uint32_t* n, VkSurfaceFormatKHR* out) {
+    (void)phys; (void)surface;
+    *n = 1u;
+    if (out) out[0] = (VkSurfaceFormatKHR){ VK_FORMAT_R8G8B8A8_UNORM, 0 };
+    return VK_SUCCESS;
+}
+static VkResult VK_CALL fake_swapchain(VkDevice dev, const VkSwapchainCreateInfoKHR* ci, const void* a, VkSwapchainKHR* out) {
+    (void)dev; (void)a; (void)out;
+    used_transform = ci->preTransform;
+    return (VkResult)-3;
+}
+
+static void test_failed_rebuild_leaves_no_half_built_swapchain(void) {
+    void* renderer = NULL;
+    assert(fake_create_mesh_renderer(NULL, &renderer) == 0);
+    MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
+    r->depth_bindless_slot = MALPHAS_BINDLESS_INVALID_SLOT;
+    r->create_image = fake_create_image;             r->destroy_image = fake_destroy_image;
+    r->create_image_view = fake_create_view;         r->destroy_image_view = fake_destroy_view;
+    r->get_img_mem_req = fake_image_requirements;    r->bind_img_mem = fake_bind_image;
+    r->get_surf_caps = fake_caps;                    r->get_surf_fmts = fake_formats;
+    r->create_swapchain = fake_swapchain;
+
+    MalphasFrameState frame;
+    memset(&frame, 0, sizeof(frame));
+    for (uint32_t created = 0u; created < 4u; ++created) {
+        images_left = created;
+        assert(malphas_vk_renderer_resize(r, 64u, 64u) != 0);
+        assert(live_images == 0u && r->swap_count == 0u);
+        images_left = created; /* The next frame tries again and reports the failure. */
+        assert(malphas_vk_renderer_draw_frame(r, &frame, &(MalphasVkCaps){0}, 0u, 0u, 0u, 0u, 64u, 64u, NULL) == -2);
+        assert(images_left == 0u && live_images == 0u);
+    }
+
+    r->headless = 0u;
+    assert(malphas_vk_renderer_resize(r, 64u, 64u) != 0);
+    assert(used_transform == 0x1u && r->width == 2400u && r->height == 1080u);
+    r->headless = 1u;
+    malphas_vk_renderer_destroy(r);
+    puts("PASS ANDROID SWAPCHAIN | outdated frames, failed rebuilds and rotated screens");
+}
+
 int main(void) {
     test_reload_keeps_ray_tracing();
     assert(!malphas_android_create(NULL, 640, 360, NULL, NULL, "/dev/null/no-player.so"));
@@ -677,5 +789,7 @@ int main(void) {
 
     test_touch_ownership_and_cancel_under_load();
     test_scoped_pak_selection();
+    test_step_draws_an_outdated_frame_again();
+    test_failed_rebuild_leaves_no_half_built_swapchain();
     return 0;
 }
