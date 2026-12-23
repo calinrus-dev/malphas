@@ -983,6 +983,14 @@ def test_anim_2k_rigs_64_bones_parity_and_leaks() raises:
     assert_almost_equal(pal2[unsafe_offset=10 * 2 + 1].c3x, Float32(15.0), atol=1e-5)
     assert_almost_equal(pal2[unsafe_offset=10 * 2 + 1].c3y, Float32(3.0), atol=1e-5)
 
+    # A wrapped clock keeps time after six days: unbounded, a 1/60 s step would round to zero.
+    assert_true(anim_pool_set_rig(pool2, 0, Float32(524288.25), 0, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0))
+    anim_advance_times_simd(pool2, Float32(0.0), Float32(1.0))
+    for _ in range(30):
+        anim_advance_times_simd(pool2, Float32(1.0 / 60.0), Float32(1.0))
+    var times = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(pool2.rig_time_ptr))
+    assert_almost_equal(times[unsafe_offset=0], Float32(0.75), atol=1e-5)
+
     anim_pool_destroy(pool2, _tracked_free)
     skeleton_destroy(skel2, _tracked_free)
     anim_clip_destroy(clip4, _tracked_free)
