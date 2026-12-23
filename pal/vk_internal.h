@@ -245,6 +245,7 @@ typedef struct MalphasVkRenderer {
     int32_t           swap_format;
     uint32_t          swap_is_srgb;
     uint32_t          swap_can_transfer_src;
+    uint32_t          swap_rotated;           /* 1 = the compositor rotates, so every present is suboptimal */
     uint32_t          headless;
     uint32_t          width;
     uint32_t          height;

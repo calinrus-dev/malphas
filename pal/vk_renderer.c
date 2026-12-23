@@ -376,6 +376,7 @@ int32_t malphas_vk_renderer_draw_frame(
 ) {
     MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
     if (!r || !frame || !caps) return -1;
+    if (r->swap_count == 0u && malphas_vk_build_swapchain_resources(r, r->width, r->height) != 0) return -2;
 
     const uint32_t fi = (uint32_t)(frame->frame_index & 1ULL);
     if (r->frame_submitted[fi] && !r->slot_waited[fi]) {
@@ -467,7 +468,9 @@ int32_t malphas_vk_renderer_draw_frame(
         pi.waitSemaphoreCount = 1u; pi.pWaitSemaphores = &r->sem_render[img_idx];
         pi.swapchainCount = 1u; pi.pSwapchains = &r->swapchain; pi.pImageIndices = &img_idx;
         VkResult pres = r->queue_present(r->queue, &pi);
-        if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR) malphas_vk_build_swapchain_resources(r, r->width, r->height);
+        if (pres == VK_ERROR_OUT_OF_DATE_KHR || (pres == VK_SUBOPTIMAL_KHR && !r->swap_rotated)) {
+            malphas_vk_build_swapchain_resources(r, r->width, r->height);
+        }
     }
     return cap_rc != 0 ? -4 : 0;
 }
