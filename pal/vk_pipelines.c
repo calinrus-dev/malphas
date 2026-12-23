@@ -644,8 +644,10 @@ int32_t malphas_vk_renderer_reload_shaders(void* renderer, const MalphasVkCaps* 
     for (uint32_t i = 0u; i < (uint32_t)(sizeof(core_spvs) / sizeof(core_spvs[0])); ++i) {
         if (!malphas_vk_spv_file_valid(shader_dir, core_spvs[i])) return -2;
     }
-    if (!malphas_vk_spv_file_valid(shader_dir, "sirius_guide.comp.spv") &&
-        (!r->rt_enabled || !malphas_vk_spv_file_valid(shader_dir, "sirius_guide_rt.comp.spv"))) {
+    /* Rebuilding without a ray tracing shader turns ray tracing off for good, so wait for both. */
+    if (r->rt_enabled ? !malphas_vk_spv_file_valid(shader_dir, "sirius_guide_rt.comp.spv") ||
+                        !malphas_vk_spv_file_valid(shader_dir, "rt_tlas_instances.comp.spv")
+                      : !malphas_vk_spv_file_valid(shader_dir, "sirius_guide.comp.spv")) {
         return -2;
     }
     if (r->device_wait_idle) r->device_wait_idle(r->device);

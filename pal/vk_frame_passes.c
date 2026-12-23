@@ -488,6 +488,16 @@ void malphas_vk_record_shading_and_ui_passes(
     if (ui_cnt > 0u) {
         uint32_t bd_slot = malphas_vk_ui_backdrop_record(r, cb, (uint64_t)r->swap_images[img_idx]);
         res_att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        if (bd_slot == UINT32_MAX) { /* No backdrop transitions: order the load after the scene color writes. */
+            VkMemoryBarrier2 mb_ui = {
+                VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, NULL,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
+            };
+            VkDependencyInfo dep_ui = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 1u, &mb_ui, 0u, NULL, 0u, NULL };
+            r->cmd_barrier2(cb, &dep_ui);
+        }
         r->cmd_begin_rendering(cb, &ri2);
         UIPushGPU uip = {
             r->buf_ui[fi].bda + UI_FRAME_HEADER_BYTES, 1.0f / (float)r->width, 1.0f / (float)r->height,

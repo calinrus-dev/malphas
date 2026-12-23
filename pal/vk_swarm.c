@@ -15,7 +15,8 @@
 struct MalphasVkSwarmExt {
     BdaBuffer buf_alive_bitset;
     BdaBuffer buf_free_stack;
-    BdaBuffer buf_voxel_in;
+    BdaBuffer buf_voxel_in[FRAMES_IN_FLIGHT];
+    MalphasVoxelInstance32* voxels; /* host writes land here; each slot's buffer gets its range after its fence */
     BdaBuffer buf_control[FRAMES_IN_FLIGHT];
     BdaBuffer buf_event_ring[FRAMES_IN_FLIGHT];
     uint32_t* voxel_vis_bitset; /* CPU-cached RAM mirror for zero WC BAR reads on write_voxels */
@@ -79,12 +80,13 @@ void malphas_vk_swarm_destroy(MalphasVkRenderer* r) {
     if (r->swarm_ext) {
         malphas_vk_destroy_bda_buffer(r, &r->swarm_ext->buf_alive_bitset);
         malphas_vk_destroy_bda_buffer(r, &r->swarm_ext->buf_free_stack);
-        malphas_vk_destroy_bda_buffer(r, &r->swarm_ext->buf_voxel_in);
         for (uint32_t i = 0u; i < FRAMES_IN_FLIGHT; ++i) {
+            malphas_vk_destroy_bda_buffer(r, &r->swarm_ext->buf_voxel_in[i]);
             malphas_vk_destroy_bda_buffer(r, &r->swarm_ext->buf_control[i]);
             malphas_vk_destroy_bda_buffer(r, &r->swarm_ext->buf_event_ring[i]);
         }
         free(r->swarm_ext->voxel_vis_bitset);
+        free(r->swarm_ext->voxels);
         free(r->swarm_ext);
         r->swarm_ext = NULL;
     }
@@ -95,10 +97,42 @@ void malphas_vk_swarm_destroy(MalphasVkRenderer* r) {
     r->swarm_needs_init = 0u;
 }
 
+/* Static instances are uploaded once, so a larger table must carry the current rows over. */
+static void carry_instance_rows(MalphasVkRenderer* r, const BdaBuffer* const src[3], const BdaBuffer* const dst[3]) {
+    VkCommandBuffer cb = r->cmd_buf[0];
+    r->reset_cmd_buf(cb, 0u);
+    VkCommandBufferBeginInfo cbbi = {
+        VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL
+    };
+    r->begin_cmd_buf(cb, &cbbi);
+    for (uint32_t i = 0u; i < 3u; ++i) r->cmd_fill_buffer(cb, dst[i]->buf, 0ULL, VK_WHOLE_SIZE, 0u);
+    VkMemoryBarrier2 mb = {
+        VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, NULL,
+        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT
+    };
+    VkDependencyInfo dep = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 1u, &mb, 0u, NULL, 0u, NULL };
+    r->cmd_barrier2(cb, &dep);
+    for (uint32_t i = 0u; i < 3u; ++i) {
+        const VkBufferCopy rows = { 0ULL, 0ULL, src[i]->size };
+        r->cmd_copy_buf(cb, src[i]->buf, dst[i]->buf, 1u, &rows);
+    }
+    r->end_cmd_buf(cb);
+
+    VkSubmitInfo si;
+    memset(&si, 0, sizeof(si));
+    si.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    si.commandBufferCount = 1u;
+    si.pCommandBuffers    = &cb;
+    r->queue_submit(r->queue, 1u, &si, 0);
+    r->device_wait_idle(r->device);
+}
+
 static int32_t grow_instance_buffers(MalphasVkRenderer* r, uint32_t new_cap) {
     if (new_cap <= r->instance_capacity) return 0;
 
-    const VkFlags ssbo_clr  = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    const VkFlags ssbo_clr  = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                              VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     const VkFlags ind_usage = ssbo_clr | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
     const VkFlags dev_local = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 
@@ -123,6 +157,12 @@ static int32_t grow_instance_buffers(MalphasVkRenderer* r, uint32_t new_cap) {
     }
 
     if (r->device && r->device_wait_idle) r->device_wait_idle(r->device);
+    /* Before the first frame there is nothing to keep: the frame preamble clears the new tables. */
+    if (r->scene_buffers_cleared) {
+        const BdaBuffer* const old_rows[3] = { &r->buf_inst_xform, &r->buf_inst_meta, &r->buf_vis_flags };
+        const BdaBuffer* const new_rows[3] = { &n_xf, &n_mt, &n_vf };
+        carry_instance_rows(r, old_rows, new_rows);
+    }
     malphas_vk_destroy_bda_buffer(r, &r->buf_inst_xform);
     malphas_vk_destroy_bda_buffer(r, &r->buf_inst_meta);
     malphas_vk_destroy_bda_buffer(r, &r->buf_indirect_p1);
@@ -135,8 +175,6 @@ static int32_t grow_instance_buffers(MalphasVkRenderer* r, uint32_t new_cap) {
     r->buf_indirect_p2       = n_p2;
     r->buf_vis_flags         = n_vf;
     r->instance_capacity     = new_cap;
-    r->scene_buffers_cleared = 0u;
-    r->scene_seeded          = 0u;
     return 0;
 }
 
@@ -174,15 +212,12 @@ int32_t malphas_vk_swarm_configure(MalphasVkRenderer* r, uint32_t count, uint32_
     if (is_voxel_mode) {
         const size_t vis_words = (size_t)((count + 31u) / 32u);
         r->swarm_ext->voxel_vis_bitset = (uint32_t*)calloc(vis_words > 0u ? vis_words : 1u, sizeof(uint32_t));
-        if (!r->swarm_ext->voxel_vis_bitset ||
-            malphas_vk_create_bda_buffer_ex(r, voxel_bytes, ssbo, rebar_pref, host_coh, 1u, &r->swarm_ext->buf_voxel_in) != 0 ||
+        r->swarm_ext->voxels = (MalphasVoxelInstance32*)calloc(count, sizeof(MalphasVoxelInstance32));
+        if (!r->swarm_ext->voxel_vis_bitset || !r->swarm_ext->voxels ||
             malphas_vk_create_bda_buffer_ex(r, bitset_bytes, ssbo, dev_local, dev_local, 0u, &r->swarm_ext->buf_alive_bitset) != 0 ||
             malphas_vk_create_bda_buffer_ex(r, free_bytes, ssbo, dev_local, dev_local, 0u, &r->swarm_ext->buf_free_stack) != 0) {
             malphas_vk_swarm_destroy(r);
             return -4;
-        }
-        if (r->swarm_ext->buf_voxel_in.mapped) {
-            memset(r->swarm_ext->buf_voxel_in.mapped, 0, (size_t)voxel_bytes);
         }
         r->swarm_ext->voxel_dirty = 1u;
         r->swarm_ext->dirty_min   = 0u;
@@ -198,7 +233,8 @@ int32_t malphas_vk_swarm_configure(MalphasVkRenderer* r, uint32_t count, uint32_
         return -4;
     }
     for (uint32_t i = 0u; i < FRAMES_IN_FLIGHT; ++i) {
-        if (malphas_vk_create_bda_buffer_ex(r, sizeof(GpuSwarmControl64), ssbo, host_pref, host_coh, 1u, &r->swarm_ext->buf_control[i]) != 0 ||
+        if ((is_voxel_mode && malphas_vk_create_bda_buffer_ex(r, voxel_bytes, ssbo, rebar_pref, host_coh, 1u, &r->swarm_ext->buf_voxel_in[i]) != 0) ||
+            malphas_vk_create_bda_buffer_ex(r, sizeof(GpuSwarmControl64), ssbo, host_pref, host_coh, 1u, &r->swarm_ext->buf_control[i]) != 0 ||
             malphas_vk_create_bda_buffer_ex(r, ring_bytes, ssbo, host_pref, host_coh, 1u, &r->swarm_ext->buf_event_ring[i]) != 0) {
             malphas_vk_swarm_destroy(r);
             return -5;
@@ -210,7 +246,7 @@ int32_t malphas_vk_swarm_configure(MalphasVkRenderer* r, uint32_t count, uint32_
     r->swarm_mode                 = mode;
     r->swarm_needs_init           = 1u;
     r->swarm_ext->last_alive_count = is_voxel_mode ? 0u : count;
-    const VkDeviceSize state_bytes = (is_voxel_mode ? voxel_bytes : (soa_bytes * 3ULL)) + bitset_bytes + free_bytes;
+    const VkDeviceSize state_bytes = (is_voxel_mode ? voxel_bytes * FRAMES_IN_FLIGHT : (soa_bytes * 3ULL)) + bitset_bytes + free_bytes;
     fprintf(stderr, "GPU_SWARM | active=%u mode=%u base_slot=%u inst_cap=%u state_vram=%.2fMiB event_ring=%u\n",
             count, mode, base_slot, r->instance_capacity,
             (double)state_bytes / (1024.0 * 1024.0),
@@ -232,9 +268,9 @@ int32_t malphas_vk_swarm_write_voxels(
     }
     if (count == 0u) return 0;
     if (!voxels_ptr) return -2;
-    if (!r->swarm_ext->buf_voxel_in.mapped || !r->swarm_ext->voxel_vis_bitset) return -4;
+    if (!r->swarm_ext->voxels || !r->swarm_ext->voxel_vis_bitset) return -4;
 
-    /* Track visibility transitions strictly in cached CPU RAM so buf_voxel_in stays write-only (0 WC BAR reads). */
+    /* Track visibility transitions strictly in cached CPU RAM (0 WC BAR reads). */
     uint32_t* vis_bits = r->swarm_ext->voxel_vis_bitset;
     for (uint32_t i = 0u; i < count; ++i) {
         const uint32_t slot = first_slot + i;
@@ -251,8 +287,7 @@ int32_t malphas_vk_swarm_write_voxels(
             if (r->swarm_ext->voxel_visible_count > 0u) r->swarm_ext->voxel_visible_count -= 1u;
         }
     }
-    MalphasVoxelInstance32* dst = (MalphasVoxelInstance32*)r->swarm_ext->buf_voxel_in.mapped;
-    memcpy(dst + first_slot, voxels_ptr, (size_t)count * sizeof(MalphasVoxelInstance32));
+    memcpy(r->swarm_ext->voxels + first_slot, voxels_ptr, (size_t)count * sizeof(MalphasVoxelInstance32));
     const uint32_t end_slot = first_slot + count;
     if (!r->swarm_ext->voxel_dirty) {
         r->swarm_ext->dirty_min   = first_slot;
@@ -310,9 +345,16 @@ void malphas_vk_swarm_record_pass(
         }
     }
 
+    /* The other frame in flight may still be reading its buffer; this slot's fence has been waited. The step
+     * shader reads only the dispatched range, so the rest of this buffer may be stale. */
+    if (is_voxel_mode) {
+        memcpy((MalphasVoxelInstance32*)r->swarm_ext->buf_voxel_in[fi].mapped + d_first,
+               r->swarm_ext->voxels + d_first, (size_t)d_count * sizeof(MalphasVoxelInstance32));
+    }
+
     SwarmPushConstantsGPU spc;
     memset(&spc, 0, sizeof(spc));
-    spc.bda_pos_scale    = is_voxel_mode ? r->swarm_ext->buf_voxel_in.bda : r->buf_swarm_pos.bda;
+    spc.bda_pos_scale    = is_voxel_mode ? r->swarm_ext->buf_voxel_in[fi].bda : r->buf_swarm_pos.bda;
     spc.bda_vel_phase    = is_voxel_mode ? 0ULL : r->buf_swarm_vel.bda;
     spc.bda_orbit_meta   = is_voxel_mode ? 0ULL : r->buf_swarm_meta.bda;
     spc.bda_inst_xform   = r->buf_inst_xform.bda;

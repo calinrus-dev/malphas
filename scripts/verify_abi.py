@@ -624,6 +624,21 @@ def compile_and_run_c_gates() -> bool:
                 check=True,
             )
             subprocess.run([str(exe_xcb)], check=True)
+        exe_rt = build_dir / "test_vk_rt"
+        subprocess.run(
+            [
+                cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+                *stress_flags,
+                f"-I{ROOT / 'pal'}",
+                f"-I{stolas_pal}",
+                str(ROOT / "tests" / "test_vk_rt.c"),
+                str(ROOT / "pal" / "vk_rt.c"),
+                *extra_libs,
+                "-o", str(exe_rt),
+            ],
+            check=True,
+        )
+        subprocess.run([str(exe_rt)], check=True)
         audio_env = dict(os.environ)
         # System libdbus / PipeWire / Vulkan ICD drivers keep process-lifetime caches after dlclose()
         audio_env["ASAN_OPTIONS"] = (
