@@ -27,6 +27,7 @@ extern "C" {
 #define MALPHAS_WATCH_MODIFIED            2u
 #define MALPHAS_WATCH_DELETED             4u
 #define MALPHAS_WATCH_RENAMED             8u
+#define MALPHAS_WATCH_RESCAN              16u /* changes were lost: re-read the directory, name is empty */
 
 /* Classified asset category */
 #define MALPHAS_WATCH_KIND_OTHER          0u
@@ -68,6 +69,10 @@ uint32_t             malphas_watcher_pending_count(const MalphasAssetWatcher* w)
 int32_t              malphas_watcher_next_timeout_ms(const MalphasAssetWatcher* w, uint64_t now_ms);
 uint64_t             malphas_watcher_now_ms(void);
 uint32_t             malphas_watcher_drain_os(MalphasAssetWatcher* w, uint64_t now_ms);
+#if defined(_WIN32)
+/* Event handles that signal pending changes, for the host's idle wait. Returns how many were written. */
+uint32_t             malphas_watcher_wait_handles(const MalphasAssetWatcher* w, void* out[MALPHAS_WATCH_MAX_DIRS]);
+#endif
 uint32_t             malphas_watcher_poll_at(
     MalphasAssetWatcher* w,
     uint64_t             now_ms,
