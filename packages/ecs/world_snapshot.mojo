@@ -29,7 +29,7 @@ from ecs.world_snapshot_val import (
     SNAPSHOT_VERSION, SNAP_FLAG_HAS_BLOBS, SNAP_FLAG_HAS_SPARSE, SNAP_FLAG_HAS_RELATIONS,
     SNAP_FLAG_EXACT_HANDLES, SNAP_FLAG_HAS_GENERATIONS, _align_up_4, _write_u64_align4, _read_u64_align4,
     _write_u32, _read_u32, _write_u16, _read_u16, _write_u8, _read_u8,
-    _snapshot_validate_pass1, _rebuild_restored_hierarchy_buckets, _spawn_exact_handles_arch,
+    _snapshot_validate_pass1, _map_exact_handles, _rebuild_restored_hierarchy_buckets, _spawn_exact_handles_arch,
 )
 
 comptime BLOB_SNAP_PLANAR_COLS: UInt8 = 1
@@ -52,6 +52,7 @@ def _spawn_exact_handles_batch(
 ) -> Int:
     """Bulk slab-level exact-handle restore when no render columns, observers, or hooks are active."""
     var ents = world.entities()
+    var gens = world.generations()
     var arch_p = world.archetypes().unsafe_offset(arch_idx)
     var init_b = SLAB_LARGE_BYTES if n_ent > 56 else SLAB_SMALL_BYTES
     var init_t = CHUNK_TIER_2_TILES if n_ent > 64 else (CHUNK_TIER_1_TILES if n_ent > 8 else CHUNK_TIER_0_TILES)
@@ -73,6 +74,7 @@ def _spawn_exact_handles_batch(
             ents[unsafe_offset=Int(entity_index(eid))] = EntityRecord(
                 slab, UInt16(arch_idx), UInt16(r), UInt16(0), col0_blk, make_depth_alive(0, 1)
             )
+            gens[unsafe_offset=Int(entity_index(eid))] = entity_generation(eid)
         hdr[].entity_count = UInt16(start_row + batch)
         slab_mark_all_slots(slab, start_row + batch, world.change_epoch)
         arch_p[].entity_count += UInt32(batch)
@@ -419,42 +421,14 @@ def ecs_world_snapshot_load(
         _zero_u64_aligned(ent_map_ptr, ent_map_bytes)
 
     var ent_map = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(ent_map_ptr) if ent_map_ptr != 0 else 64)
-    # Validate both identities before replacing a live world. Column spans
-    # were bounds-checked in pass 1 and every handle has a nonzero index.
+    # Validate both identities before replacing a live world.
     var slot_owners = ent_map
+    var has_slots = False
     if exact_handles and ent_map_ptr != 0:
         slot_owners = ent_map.unsafe_offset(Int(val.max_src_idx) + 1)
-        var chk_off: UInt64 = 32
-        for _ in range(Int(val.arch_cnt)):
-            var render = (_read_u64_align4(in_buf_addr + chk_off) & COMP_RENDER) != 0
-            var cn = Int(_read_u32(in_buf_addr + chk_off + 40))
-            var cm = _read_u16(in_buf_addr + chk_off + 44)
-            var ch = Int(_read_u8(in_buf_addr + chk_off + 46))
-            var cc = Int(_read_u8(in_buf_addr + chk_off + 47))
-            var ch_desc = chk_off + 48
-            var cc_desc = ch_desc + UInt64(ch * 4)
-            chk_off = cc_desc + UInt64(cc * 4)
-            if cn > 0:
-                var lower = Int(pop_count(cm & UInt16((1 << COL_GPU_SLOT) - 1)))
-                var slots = in_buf_addr + chk_off + UInt64(cn * (8 + 4 * lower))
-                for k in range(cn):
-                    var raw_e = _read_u64_align4(in_buf_addr + chk_off + UInt64(k * 8))
-                    var sidx = Int(entity_index(raw_e))
-                    if ent_map[unsafe_offset=sidx] != 0:
-                        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(ent_map_ptr)), ent_map_bytes)
-                        return -5
-                    ent_map[unsafe_offset=sidx] = raw_e
-                    if render:
-                        var slot = _read_u32(slots + UInt64(k * 4))
-                        if slot >= val.render_ents or slot_owners[unsafe_offset=Int(slot)] != 0:
-                            free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(ent_map_ptr)), ent_map_bytes)
-                            return -5
-                        slot_owners[unsafe_offset=Int(slot)] = raw_e
-                chk_off += UInt64(cn * 8) + UInt64(cn * Int(pop_count(cm)) * 4)
-                for b in range(ch):
-                    chk_off += _align_up_4(UInt64(cn) * UInt64(_read_u16(in_buf_addr + ch_desc + UInt64(b * 4) + 2)))
-                for cb in range(cc):
-                    chk_off += _align_up_4(UInt64(cn) * UInt64(_read_u16(in_buf_addr + cc_desc + UInt64(cb * 4) + 2)))
+        if not _map_exact_handles(in_buf_addr, val, ent_map, slot_owners, has_slots):
+            free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(ent_map_ptr)), ent_map_bytes)
+            return -5
 
     if replace_existing:
         ecs_world_reset(world, free_fn)
@@ -762,16 +736,15 @@ def ecs_world_snapshot_load(
 
     if exact_handles:
         var target_next = val.max_src_idx + 1 if val.max_src_idx > 0 else UInt32(1)
-        if val.snap_next_idx > target_next:
-            target_next = val.snap_next_idx
-        world.next_entity_index = target_next
+        # Never step back: slots at or above next_entity_index must still have generation 0.
+        world.next_entity_index = max(max(target_next, val.snap_next_idx), world.next_entity_index)
         world.free_count = 0
         var ents_fix = world.entities()
         var gens_fix = world.generations()
         var fl = world.free_list()
         # Spawning allocates slots in archetype order. Restore the validated
         # permutation once all owners exist, unless migration added renderers.
-        if restored_render_ents == val.render_ents and val.render_ents > 0:
+        if has_slots and restored_render_ents == val.render_ents:
             for slot in range(Int(val.render_ents)):
                 var eid = slot_owners[unsafe_offset=slot]
                 var rec = ents_fix[unsafe_offset=Int(entity_index(eid))]
@@ -788,7 +761,7 @@ def ecs_world_snapshot_load(
                 fl[unsafe_offset=Int(world.free_count)] = UInt32(i)
                 world.free_count += 1
 
-    if any_hierarchy:
+    if any_hierarchy or val.rel_edge_cnt > 0:
         _rebuild_restored_hierarchy_buckets(world, alloc_fn, free_fn)
 
     if ent_map_ptr != 0:

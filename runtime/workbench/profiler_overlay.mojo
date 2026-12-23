@@ -279,11 +279,10 @@ def _ensure_ecs_dag_compiled(mut state: EditorWorldState):
     _ = schedule_add_system_256(sched, 8, 0, m_wxf.union(m_ren), m_none, 0, 128)     # RhiMirror (parallel W2!)
 
     var wc = schedule_build(sched)
-    var starts = Pointer[UInt16, ImmAnyOrigin](unsafe_from_address=Int(sched.wave_starts_ptr))
     state.ecs_dag_waves = wc
     state.ecs_dag_sys_count = sched.system_count
     for w in range(min(Int(wc), 8)):
-        var cnt = Int(starts[unsafe_offset=w + 1]) - Int(starts[unsafe_offset=w])
+        var cnt = Int(sched.wave_starts[w + 1]) - Int(sched.wave_starts[w])
         state.ecs_dag_wave_counts[w] = UInt8(max(cnt, 0))
     state.ecs_dag_built = 1
 

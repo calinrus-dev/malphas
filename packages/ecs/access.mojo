@@ -223,8 +223,8 @@ def ecs_schedule_add_typed[*Ts: AccessMarker](
     """
     Compile-time verified typed DAG system registration:
     - Enforces assert_disjoint_access[*Ts]() at compile time (zero aliasing UB!)
-    - Automatically populates SystemNode read_comps and write_comps CompMask256 from Read[T]/Mut[T]
-    - Returns system index >= 0, or -1 if any referenced component type is not registered in world.
+    - Automatically populates SystemNode read_comps and write_comps CompMask256 (Opt[T] and Changed[T] are reads)
+    - Returns system index >= 0, or -1 if a referenced component or resource type is not registered in world.
     """
     assert_disjoint_access[*Ts]()
     var r_mask = CompMask256.zero()
@@ -234,7 +234,7 @@ def ecs_schedule_add_typed[*Ts: AccessMarker](
     comptime n = len(Ts)
     comptime for i in range(n):
         comptime k = Ts[i].ACCESS_KIND
-        comptime if k == ACCESS_READ or k == ACCESS_MUT or k == ACCESS_OPT_READ:
+        comptime if k == ACCESS_READ or k == ACCESS_MUT or k == ACCESS_OPT_READ or k == ACCESS_CHANGED:
             var cid = _resolve_marker_cid[Ts[i]](world)
             if cid < 0:
                 comptime if k != ACCESS_OPT_READ:
@@ -246,12 +246,13 @@ def ecs_schedule_add_typed[*Ts: AccessMarker](
                     r_mask = r_mask.with_bit(cid)
         elif k == ACCESS_READ_RES or k == ACCESS_MUT_RES:
             var rid = ecs_find_resource_by_hash(world, Ts[i].TARGET_HASH)
-            if rid >= 0:
-                var rbit = UInt64(1) << UInt64(rid & 63)
-                comptime if k == ACCESS_MUT_RES:
-                    eff_w_res |= rbit
-                else:
-                    eff_r_res |= rbit
+            if rid < 0:
+                return -1
+            var rbit = UInt64(1) << UInt64(rid & 63)
+            comptime if k == ACCESS_MUT_RES:
+                eff_w_res |= rbit
+            else:
+                eff_r_res |= rbit
     return schedule_add_system_256(
         sched, fn_addr, ctx_addr, r_mask, w_mask, eff_r_res, eff_w_res, exclusive, flush_after
     )

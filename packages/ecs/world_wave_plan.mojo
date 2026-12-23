@@ -5,13 +5,9 @@ from std.sys import size_of
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.slab import (
     COL_LOCAL_X,
-    COL_LOCAL_Y,
-    COL_LOCAL_Z,
     COL_WORLD_X,
-    COL_WORLD_Y,
-    COL_WORLD_Z,
     slab_header,
-    slab_planar_base,
+    slab_has_col,
     slab_col_entity_ids,
     slab_col_f32,
     slab_blob_col_addr,
@@ -70,68 +66,39 @@ struct WaveOp(TrivialRegisterPassable):
 
 
 @always_inline
-def _resolve_planar_3f_cols(world: EcsWorld, s: UInt64, cid: Int) -> Tuple[UInt64, UInt64, UInt64]:
+def _resolve_3f_cols(world: EcsWorld, s: UInt64, cid: Int) -> Tuple[UInt64, UInt64, UInt64]:
+    """Column addresses of a core (`local` 0, `world` 2) or user 3xF32 planar component, or zeros if the slab lacks it."""
     var sh = slab_header(s)[]
+    if cid < 64:
+        var x_col = COL_LOCAL_X if cid == 0 else COL_WORLD_X
+        if not slab_has_col(sh, x_col):
+            return (0, 0, 0)
+        return (
+            UInt64(Int(slab_col_f32(s, x_col))), UInt64(Int(slab_col_f32(s, x_col + 1))), UInt64(Int(slab_col_f32(s, x_col + 2)))
+        )
     if sh.entity_count == 0:
-        return (64, 64, 64)
+        return (0, 0, 0)
     var e0 = slab_col_entity_ids(s)[unsafe_offset=0]
     var a_idx = Int(world.entities()[unsafe_offset=Int(entity_index(e0))].archetype_idx)
     var arch_p = world.archetypes().unsafe_offset(a_idx)
     var slot = arch_p[].find_blob_slot(UInt8(cid))
     if slot < 0 or ((arch_p[].blob_planar_mask >> UInt32(slot)) & 1) == 0:
-        return (64, 64, 64)
+        return (0, 0, 0)
     var base = slab_blob_col_addr(s, sh, slot, arch_p[].blob_elem_sizes, arch_p[].blob_planar_mask)
     var st = UInt64(Int(sh.col_stride_64) << 6)
     return (base, base + st, base + st * 2)
 
 
 @always_inline
-def _resolve_slab_pair(world: EcsWorld, s: UInt64, ps: UInt64, local_cid: Int = 0, world_cid: Int = 2) -> WaveSlabPair:
-    var s_lx: UInt64
-    var s_ly: UInt64
-    var s_lz: UInt64
-    var s_wx: UInt64
-    var s_wy: UInt64
-    var s_wz: UInt64
-    if local_cid == 0 and world_cid == 2:
-        var sh = slab_header(s)[]
-        if sh.active_col_mask == 0x1C7:
-            var sb = UInt64(slab_planar_base(s, sh))
-            var st = UInt64(Int(sh.col_stride_64) << 6)
-            s_lx = sb; s_ly = sb + st; s_lz = sb + st * 2
-            s_wx = sb + st * 3; s_wy = sb + st * 4; s_wz = sb + st * 5
-        else:
-            s_lx = UInt64(Int(slab_col_f32(s, COL_LOCAL_X)))
-            s_ly = UInt64(Int(slab_col_f32(s, COL_LOCAL_Y)))
-            s_lz = UInt64(Int(slab_col_f32(s, COL_LOCAL_Z)))
-            s_wx = UInt64(Int(slab_col_f32(s, COL_WORLD_X)))
-            s_wy = UInt64(Int(slab_col_f32(s, COL_WORLD_Y)))
-            s_wz = UInt64(Int(slab_col_f32(s, COL_WORLD_Z)))
-    else:
-        var lc = _resolve_planar_3f_cols(world, s, local_cid)
-        var wc = _resolve_planar_3f_cols(world, s, world_cid)
-        s_lx = lc[0]; s_ly = lc[1]; s_lz = lc[2]
-        s_wx = wc[0]; s_wy = wc[1]; s_wz = wc[2]
-    var p_wx: UInt64 = 64
-    var p_wy: UInt64 = 64
-    var p_wz: UInt64 = 64
-    if ps != 0:
-        if ps == s:
-            p_wx = s_wx; p_wy = s_wy; p_wz = s_wz
-        elif local_cid == 0 and world_cid == 2:
-            var ph = slab_header(ps)[]
-            if ph.active_col_mask == 0x1C7:
-                var pb = UInt64(slab_planar_base(ps, ph))
-                var pst = UInt64(Int(ph.col_stride_64) << 6)
-                p_wx = pb + pst * 3; p_wy = pb + pst * 4; p_wz = pb + pst * 5
-            else:
-                p_wx = UInt64(Int(slab_col_f32(ps, COL_WORLD_X)))
-                p_wy = UInt64(Int(slab_col_f32(ps, COL_WORLD_Y)))
-                p_wz = UInt64(Int(slab_col_f32(ps, COL_WORLD_Z)))
-        else:
-            var pwc = _resolve_planar_3f_cols(world, ps, world_cid)
-            p_wx = pwc[0]; p_wy = pwc[1]; p_wz = pwc[2]
-    return WaveSlabPair(s_lx, s_ly, s_lz, s_wx, s_wy, s_wz, p_wx, p_wy, p_wz)
+def _resolve_slab_pair(world: EcsWorld, s: UInt64, ps: UInt64, local_cid: Int, world_cid: Int) -> WaveSlabPair:
+    var lc = _resolve_3f_cols(world, s, local_cid)
+    var wc = _resolve_3f_cols(world, s, world_cid)
+    var pwc: Tuple[UInt64, UInt64, UInt64] = (0, 0, 0)
+    if ps == s:
+        pwc = wc
+    elif ps != 0:
+        pwc = _resolve_3f_cols(world, ps, world_cid)
+    return WaveSlabPair(lc[0], lc[1], lc[2], wc[0], wc[1], wc[2], pwc[0], pwc[1], pwc[2])
 
 
 def _scan_wave_plan[emit: Bool](
@@ -156,6 +123,7 @@ def _scan_wave_plan[emit: Bool](
             continue
         var last_s: UInt64 = 0
         var last_ps: UInt64 = 0
+        var pair = WaveSlabPair(0, 0, 0, 0, 0, 0, 0, 0, 0)
         var bd = world.depth_bucket_at(d)
         var i = 0
         while i < cnt:
@@ -165,19 +133,29 @@ def _scan_wave_plan[emit: Bool](
                 i += 1
                 continue
             var ps = n0.parent_slab
-            if pair_cnt == 0 or s != last_s or ps != last_ps:
-                comptime if emit:
-                    pairs_p[unsafe_offset=pair_cnt] = _resolve_slab_pair(world, s, ps, local_cid, world_cid)
+            if s != last_s or ps != last_ps:
+                pair = _resolve_slab_pair(world, s, ps, local_cid, world_cid)
                 last_s = s
                 last_ps = ps
-                pair_cnt += 1
-            var pidx = UInt16(pair_cnt - 1)
+                if pair.s_lx != 0 and pair.s_wx != 0:
+                    comptime if emit:
+                        # A root copy never reads the parent, but the executor builds its pointers.
+                        var stored = pair
+                        if stored.p_wx == 0:
+                            stored.p_wx = pair.s_wx; stored.p_wy = pair.s_wy; stored.p_wz = pair.s_wz
+                        pairs_p[unsafe_offset=pair_cnt] = stored
+                    pair_cnt += 1
+            if pair.s_lx == 0 or pair.s_wx == 0:
+                i += 1
+                continue
+            var pidx = UInt16((pair_cnt - 1) & 0xFFFF)
             var r0 = Int(n0.self_row)
-            if ps == 0:
+            # A parent without the world component contributes nothing, as if the child were a root.
+            if ps == 0 or pair.p_wx == 0:
                 var run = 1
                 while i + run < cnt and run < WAVE_OP_MAX_COUNT:
                     var nk = bd[unsafe_offset=i + run]
-                    if nk.self_slab != s or nk.parent_slab != 0 or Int(nk.self_row) != r0 + run:
+                    if nk.self_slab != s or nk.parent_slab != ps or Int(nk.self_row) != r0 + run:
                         break
                     run += 1
                 comptime if emit:
@@ -275,8 +253,6 @@ def _compile_wave_plan(mut world: EcsWorld, local_cid: Int = 0, world_cid: Int =
     var n_ops = 0
     var total_upd: UInt32 = 0
     _scan_wave_plan[False](world, dummy_p, dummy_o, local_cid, world_cid, n_pairs, n_ops, total_upd)
-    if n_pairs > 65535:
-        return False
     var hdr_sz = size_of[WavePlanHeader]()
     var pairs_bytes = (n_pairs * size_of[WaveSlabPair]() + 63) & ~63
     var ops_off = hdr_sz + pairs_bytes
@@ -314,7 +290,9 @@ def _execute_wave_plan(world: EcsWorld) -> UInt32:
     var pairs_p = Pointer[WaveSlabPair, MutUntrackedOrigin](unsafe_from_address=base + Int(hdr.pairs_off))
     var ops_p = Pointer[WaveOp, MutUntrackedOrigin](unsafe_from_address=base + Int(hdr.ops_off))
     var n_ops = Int(hdr.op_count)
-    var cur_pair: UInt32 = 0xFFFFFFFF
+    # Ops reach every pair in order, so the 16-bit index only has to tell one pair from the next.
+    var cur_pair: UInt16 = 0xFFFF
+    var pair_i = -1
     var pair_distinct = False
     var s_lx = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
     var s_ly = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
@@ -329,10 +307,10 @@ def _execute_wave_plan(world: EcsWorld) -> UInt32:
     var idx = 0
     while idx < n_ops:
         var op = ops_p[unsafe_offset=idx]
-        var pi = UInt32(op.pair_idx)
-        if pi != cur_pair:
-            cur_pair = pi
-            var pr = pairs_p[unsafe_offset=Int(pi)]
+        if op.pair_idx != cur_pair:
+            cur_pair = op.pair_idx
+            pair_i += 1
+            var pr = pairs_p[unsafe_offset=pair_i]
             s_lx = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(pr.s_lx))
             s_ly = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(pr.s_ly))
             s_lz = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(pr.s_lz))
@@ -355,7 +333,7 @@ def _execute_wave_plan(world: EcsWorld) -> UInt32:
                 while idx + 1 < n_ops:
                     var o0 = ops_p[unsafe_offset=idx]
                     var o1 = ops_p[unsafe_offset=idx + 1]
-                    if UInt32(o0.pair_idx) != cur_pair or UInt32(o1.pair_idx) != cur_pair or o0.count_mode != 1 or o1.count_mode != 1:
+                    if o0.pair_idx != cur_pair or o1.pair_idx != cur_pair or o0.count_mode != 1 or o1.count_mode != 1:
                         break
                     var r0 = Int(o0.self_row); var pr0 = Int(o0.parent_row)
                     var r1 = Int(o1.self_row); var pr1 = Int(o1.parent_row)
@@ -371,7 +349,7 @@ def _execute_wave_plan(world: EcsWorld) -> UInt32:
             else:
                 while idx < n_ops:
                     var o0 = ops_p[unsafe_offset=idx]
-                    if UInt32(o0.pair_idx) != cur_pair or o0.count_mode != 1:
+                    if o0.pair_idx != cur_pair or o0.count_mode != 1:
                         break
                     var r0 = Int(o0.self_row); var pr0 = Int(o0.parent_row)
                     s_wx[unsafe_offset=r0] = p_wx[unsafe_offset=pr0] + s_lx[unsafe_offset=r0]

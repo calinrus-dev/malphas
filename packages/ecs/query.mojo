@@ -1,3 +1,4 @@
+from std.benchmark import keep
 from std.sys import size_of
 from std.sys.intrinsics import prefetch, PrefetchOptions
 from math.vec import TILE_WIDTH, TileF32
@@ -707,38 +708,26 @@ def _job_dispatch_planar_slabs(
             kfn(ctx.arch_addr, s_addr, nxt, ctx.user_ctx)
 
 
-def query_dispatch_slabs_parallel(
-    mut qc: QueryCache,
-    archetypes: Pointer[Archetype, MutUntrackedOrigin],
-    arch_count: Int,
-    world_arch_gen: UInt32,
+def query_dispatch_arch_slabs(
+    arch_p: Pointer[Archetype, ImmAnyOrigin],
     kernel_fn: SlabKernelFn,
     user_ctx: UInt64,
     dispatch_jobs: Optional[DispatchJobsFn],
-    has_dispatch: Bool,
 ) -> UInt32:
-    """Dispatches any cached 256-bit QueryCache across contiguous arch.slab_ptrs with O(1) setup."""
+    """Runs `kernel_fn` once per slab of one archetype, on the job pool if it has several, and returns the slab count."""
     comptime assert size_of[SlabDispatchCtx]() == 64
-    query_refresh_cache(qc, archetypes, arch_count, world_arch_gen)
-    var matches = Pointer[UInt16, ImmAnyOrigin](unsafe_from_address=Int(qc.matches_ptr))
+    var n_s = Int(arch_p[].slab_count)
+    if n_s <= 0 or arch_p[].slab_ptrs_ptr == 0:
+        return 0
     var k_local = kernel_fn
     var k_addr = Pointer(to=k_local).unsafe_bitcast[UInt64]()[]
-    var job_fn: def(UInt64, UInt32, UInt32, UInt32) thin abi("C") -> None = _job_dispatch_planar_slabs
-    var job_addr = Pointer(to=job_fn).unsafe_bitcast[UInt64]()[]
-    var dispatched: UInt32 = 0
-    for m in range(Int(qc.match_count)):
-        var arch_p = archetypes.unsafe_offset(Int(matches[unsafe_offset=m]))
-        var n_s = Int(arch_p[].slab_count)
-        if n_s <= 0 or arch_p[].slab_ptrs_ptr == 0:
-            continue
-        var ctx = SlabDispatchCtx(
-            arch_p[].slab_ptrs_ptr, UInt64(Int(arch_p)), user_ctx, k_addr, UInt32(n_s), 0, 0, 0, 0
-        )
-        var ctx_addr = UInt64(Int(Pointer(to=ctx)))
-        if has_dispatch and dispatch_jobs and n_s > 1:
-            dispatch_jobs.value()(job_addr, ctx_addr, UInt32(n_s), UInt32(0))
-        else:
-            _job_dispatch_planar_slabs(ctx_addr, 0, UInt32(n_s), 0)
-        _ = ctx.slab_count
-        dispatched += UInt32(n_s)
-    return dispatched
+    var ctx = SlabDispatchCtx(arch_p[].slab_ptrs_ptr, UInt64(Int(arch_p)), user_ctx, k_addr, UInt32(n_s), 0, 0, 0, 0)
+    var ctx_addr = UInt64(Int(Pointer(to=ctx)))
+    if dispatch_jobs and n_s > 1:
+        var job_fn: def(UInt64, UInt32, UInt32, UInt32) thin abi("C") -> None = _job_dispatch_planar_slabs
+        dispatch_jobs.value()(Pointer(to=job_fn).unsafe_bitcast[UInt64]()[], ctx_addr, UInt32(n_s), UInt32(0))
+    else:
+        _job_dispatch_planar_slabs(ctx_addr, 0, UInt32(n_s), 0)
+    # Keep the whole context: a use of one field lets the compiler drop the stores to the others.
+    keep(ctx)
+    return UInt32(n_s)

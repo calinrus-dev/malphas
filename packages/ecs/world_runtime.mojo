@@ -1,3 +1,4 @@
+from std.benchmark import keep
 from std.memory import OpaquePointer
 from std.bit import count_trailing_zeros
 from std.sys import size_of
@@ -9,7 +10,6 @@ from ecs.registry import (
     STORAGE_SPARSE_SET,
     MAX_COMPONENTS,
     SystemRunFn,
-    SystemNode,
     EventRecord,
     ScheduleWaveDispatchCtx,
     EcsSchedule,
@@ -59,10 +59,6 @@ from ecs.archetype import (
     pair_target_id,
 )
 from ecs.world_core import (
-    OFF_SCHEDULE_SYSTEMS,
-    OFF_SCHEDULE_ORDER,
-    OFF_SCHEDULE_STARTS,
-    OFF_SCHEDULE_CTX,
     POOL_CMDS_BYTES,
     POOL_CMD_PAYLOAD_BYTES,
     SLAB_ARENA_BLOCK_BYTES,
@@ -82,12 +78,12 @@ from ecs.world_storage import (
     ecs_set_sparse_component,
     ecs_add_relation,
     ecs_remove_relation,
+    ecs_remove_sparse_component,
 )
 from ecs.world_hierarchy import ecs_reparent
 from ecs.world_spawn import ecs_spawn_archetype
+from ecs.world_despawn import ecs_despawn, ecs_despawn_recursive
 from ecs.world_mutate import (
-    ecs_despawn,
-    ecs_despawn_recursive,
     ecs_set_dynamic_blob,
     ecs_transition_comp_id,
     ecs_set_local_pos,
@@ -292,13 +288,16 @@ def ecs_cmd_flush(mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePage
             elif c.op == CMD_ADD_COMP:
                 _ = ecs_transition_comp_id(world, alloc_fn, free_fn, c.entity_id, Int(c.comp_id), 0)
             elif c.op == CMD_REMOVE_COMP:
-                _ = ecs_transition_comp_id(world, alloc_fn, free_fn, c.entity_id, Int(c.comp_id), 1)
+                if c.comp_id < UInt32(MAX_COMPONENTS) and world.comp_descs()[unsafe_offset=Int(c.comp_id)].storage_kind == STORAGE_SPARSE_SET:
+                    _ = ecs_remove_sparse_component(world, c.entity_id, Int(c.comp_id))
+                else:
+                    _ = ecs_transition_comp_id(world, alloc_fn, free_fn, c.entity_id, Int(c.comp_id), 1)
             elif c.op == CMD_SET_POS:
                 ecs_set_local_pos(world, c.entity_id, c.x, c.y, c.z)
             elif c.op == CMD_SPAWN:
                 _ = ecs_spawn_archetype(world, alloc_fn, free_fn, c.aux_u64, 0, INVALID_ENTITY, c.x, c.y, c.z)
             elif c.op == CMD_REPARENT:
-                _ = ecs_reparent(world, alloc_fn, free_fn, c.entity_id, c.aux_u64)
+                _ = ecs_reparent(world, alloc_fn, free_fn, c.entity_id, c.aux_u64, require_core_comps=False)
             elif c.op == CMD_SET_BLOB:
                 if (
                     world.cmd_payload_ptr != 0
@@ -343,13 +342,7 @@ def ecs_cmd_flush(mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePage
 # Automatic Parallel DAG System Schedule Executor
 # =========================================================================
 def ecs_make_schedule(world: EcsWorld) -> EcsSchedule:
-    return EcsSchedule(
-        world.archetypes_ptr + UInt64(OFF_SCHEDULE_SYSTEMS),
-        world.archetypes_ptr + UInt64(OFF_SCHEDULE_ORDER),
-        world.archetypes_ptr + UInt64(OFF_SCHEDULE_STARTS),
-        world.archetypes_ptr + UInt64(OFF_SCHEDULE_CTX),
-        0, 0, 0, 0,
-    )
+    return EcsSchedule()
 
 
 def ecs_schedule_run(
@@ -365,41 +358,40 @@ def ecs_schedule_run(
     - Conflict-free multi-system waves run concurrently over host_dispatch_jobs (<=4 C ABI args)
     - Deterministic per-worker command flush executes between waves automatically
     - Updates each system's independent last_run_epoch for non-destructive Change Detection
+    - Advances the epoch after each wave, so a system sees what later waves and command flushes write
     """
     if sched.built == 0:
         _ = schedule_build(sched)
     if sched.wave_count == 0:
         return 0
-    var cur_epoch = ecs_advance_epoch(world)
+    _ = ecs_advance_epoch(world)
     var w_addr = UInt64(Int(Pointer(to=world)))
-    var sys_arr = Pointer[SystemNode, MutUntrackedOrigin](unsafe_from_address=Int(sched.systems_ptr))
-    var order = Pointer[UInt16, MutUntrackedOrigin](unsafe_from_address=Int(sched.wave_order_ptr))
-    var starts = Pointer[UInt16, MutUntrackedOrigin](unsafe_from_address=Int(sched.wave_starts_ptr))
-    var dctx = Pointer[ScheduleWaveDispatchCtx, MutUntrackedOrigin](unsafe_from_address=Int(sched.dispatch_ctx_ptr))
 
     for w in range(Int(sched.wave_count)):
-        var w_start = Int(starts[unsafe_offset=w])
-        var w_end = Int(starts[unsafe_offset=w + 1])
+        var w_start = Int(sched.wave_starts[w])
+        var w_end = Int(sched.wave_starts[w + 1])
         var w_len = w_end - w_start
         if w_len <= 0:
             continue
         if w_len == 1 or not has_dispatch or not dispatch_jobs:
             for k in range(w_start, w_end):
-                var s_idx = Int(order[unsafe_offset=k])
-                var node = sys_arr[unsafe_offset=s_idx]
+                var s_idx = Int(sched.wave_order[k])
+                var node = sched.systems[s_idx]
                 if node.enabled != 0 and node.fn_addr != 0:
                     var fp = Pointer(to=node.fn_addr).unsafe_bitcast[SystemRunFn]()[]
                     fp(w_addr, node.ctx_addr, 0, node.last_run_epoch)
         else:
-            dctx[] = ScheduleWaveDispatchCtx(w_addr, sched.systems_ptr, sched.wave_order_ptr, UInt32(w_start), UInt32(w_len))
+            var dctx = ScheduleWaveDispatchCtx(
+                w_addr, UInt64(Int(Pointer(to=sched.systems))), UInt64(Int(Pointer(to=sched.wave_order))),
+                UInt32(w_start), UInt32(w_len),
+            )
             var fn_ptr: def(UInt64, UInt32, UInt32, UInt32) thin abi("C") -> None = _job_run_schedule_wave
             var fn_addr = UInt64(Int(Pointer(to=fn_ptr).unsafe_bitcast[UInt64]()[]))
-            dispatch_jobs.value()(fn_addr, sched.dispatch_ctx_ptr, UInt32(w_len), 1)
+            dispatch_jobs.value()(fn_addr, UInt64(Int(Pointer(to=dctx))), UInt32(w_len), 1)
+            keep(dctx)
         for k in range(w_start, w_end):
-            var s_idx = Int(order[unsafe_offset=k])
-            var node = sys_arr[unsafe_offset=s_idx]
-            node.last_run_epoch = cur_epoch
-            sys_arr[unsafe_offset=s_idx] = node
+            sched.systems[Int(sched.wave_order[k])].last_run_epoch = world.change_epoch
+        _ = ecs_advance_epoch(world)
         if world.cmds_ptr != 0:
             _ = ecs_cmd_flush(world, alloc_fn, free_fn)
     return sched.wave_count

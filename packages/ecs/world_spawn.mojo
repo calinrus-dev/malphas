@@ -17,24 +17,24 @@ from ecs.slab import (
     COL_YAW, COL_PACKED_META, COL_GPU_SLOT, COL_DATA_0, INVALID_GPU_SLOT,
     SlabHeader, slab_header, slab_planar_base, slab_col0_block, slab_col_entity_ids,
     slab_col_f32, slab_col_u32, slab_blob_col_addr, slab_mark_row_epoch, slab_mark_all_epochs,
-    pack_render_meta,
+    pack_render_meta, slab_mark_cold_all_epochs, slab_mark_cold_row_epoch,
 )
 from ecs.slab_ops import cold_slab_zero_row, slab_mark_row_all_slots, slab_mark_all_slots
 from ecs.archetype import (
-    INVALID_ENTITY, MAX_DEPTH_LEVELS, OBS_ON_ADD, HOOK_MASK_DYN_SENTINEL,
+    INVALID_ENTITY, MAX_DEPTH_LEVELS, OBS_ON_ADD,
     EntityRecord, Archetype, make_depth_alive, entity_index, entity_generation,
 )
 from ecs.world_core import (
     EcsWorld, _zero_raw_bytes, ecs_is_alive, _alloc_entity_handle, _release_unused_entity_slot,
-    _fire_observers, _fire_observers_comp_id, _fire_comp_lifecycle, _fire_lo_comp_lifecycles,
+    _fire_entity_callbacks, _has_callbacks,
 )
 from ecs.world_arena import _find_or_create_archetype_256, _find_or_create_archetype
 from ecs.world_chunk import _ensure_cold_slab, _ensure_slab_capacity
 from ecs.world_storage import _ensure_relations_init
-from ecs.world_hierarchy import _depth_bucket_add
+from ecs.world_hierarchy import _depth_bucket_add, _ensure_root_in_wave0
 from ecs.planar_views import planar_write_slot_val
 from ecs.world_spawn_simd import (
-    _write_ents_8wide, _transpose_vec3_aos_to_soa, _spawn_pv_fused_8wide,
+    _fire_batch_on_add, _write_ents_8wide, _transpose_vec3_aos_to_soa, _spawn_pv_fused_8wide,
     ecs_spawn_batch_planar_1, ecs_spawn_batch_planar_2, ecs_spawn_batch_planar_3,
 )
 
@@ -108,24 +108,18 @@ def ecs_spawn_dynamic_archetype_256(
 
     var dirty_ch = (DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR) if (w0 & COMP_RENDER) != 0 else (DIRTY_CH_XFORM | DIRTY_CH_EDITOR)
     slab_mark_row_all_slots(slab, row, world.change_epoch, dirty_ch)
+    if arch_p[].cold_blob_col_count > 0:
+        slab_mark_cold_row_epoch(slab, row, world.change_epoch)
     arch_p[].entity_count += 1
     world.entities()[unsafe_offset=idx] = EntityRecord(
         slab, UInt16(arch_idx), UInt16(row), UInt16(0), slab_col0_block(h_val), make_depth_alive(0, 1)
     )
     world.alive_entity_count += 1
-    _fire_observers(world, w0, OBS_ON_ADD, eid)
-    if (world.comp_hook_mask_lo & w0) != 0:
-        _fire_lo_comp_lifecycles(world, w0, OBS_ON_ADD, eid)
-    if (world.observer_mask & HOOK_MASK_DYN_SENTINEL) != 0:
-        for b in range(n_blobs):
-            _fire_observers_comp_id(world, Int(arch_p[].blob_comp_ids[b]), OBS_ON_ADD, eid)
-        for cb in range(Int(arch_p[].cold_blob_col_count)):
-            _fire_observers_comp_id(world, Int(arch_p[].cold_blob_comp_ids[cb]), OBS_ON_ADD, eid)
-    if (world.comp_hook_mask_lo & HOOK_MASK_DYN_SENTINEL) != 0:
-        for b in range(n_blobs):
-            _fire_comp_lifecycle(world, Int(arch_p[].blob_comp_ids[b]), OBS_ON_ADD, eid)
-        for cb in range(Int(arch_p[].cold_blob_col_count)):
-            _fire_comp_lifecycle(world, Int(arch_p[].cold_blob_comp_ids[cb]), OBS_ON_ADD, eid)
+    if (w0 & COMP_HIERARCHY) != 0:
+        _ensure_root_in_wave0(world, alloc_fn, free_fn, eid)
+    var mask = CompMask256(w0, w1, w2, w3)
+    if _has_callbacks(world, mask):
+        _fire_entity_callbacks(world, mask, OBS_ON_ADD, eid)
     return eid
 
 
@@ -157,8 +151,6 @@ def ecs_spawn_batch_dynamic_256(
     if arch_idx < 0:
         return 0
     var arch_p = world.archetypes().unsafe_offset(arch_idx)
-    var has_obs = (world.observer_mask & mask.w0) != 0
-    var has_hooks = (world.comp_hook_mask_lo & mask.w0) != 0
     var ents = world.entities()
     var out_eids = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(out_entities_ptr)) if out_entities_ptr != 0 else Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=64)
     var init_tiles = CHUNK_TIER_2_TILES if count > 64 else (CHUNK_TIER_1_TILES if count > 8 else CHUNK_TIER_0_TILES)
@@ -254,15 +246,15 @@ def ecs_spawn_batch_dynamic_256(
         hdr[].entity_count = UInt16(start_row + actual)
         var d_ch = (DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR) if has_render else (DIRTY_CH_XFORM | DIRTY_CH_EDITOR)
         slab_mark_all_slots(slab, start_row + actual, world.change_epoch, d_ch)
+        if c_cols > 0:
+            slab_mark_cold_all_epochs(slab, start_row + actual, world.change_epoch)
         arch_p[].entity_count += UInt32(actual)
         world.alive_entity_count += UInt32(actual)
-        if has_obs or has_hooks:
+        if (mask.w0 & COMP_HIERARCHY) != 0:
             for k in range(actual):
-                var ek = eids_p[unsafe_offset=start_row + k]
-                if has_obs:
-                    _fire_observers(world, mask.w0, OBS_ON_ADD, ek)
-                if has_hooks:
-                    _fire_lo_comp_lifecycles(world, mask.w0, OBS_ON_ADD, ek)
+                _ensure_root_in_wave0(world, alloc_fn, free_fn, eids_p[unsafe_offset=start_row + k])
+        if _has_callbacks(world, mask):
+            _fire_batch_on_add(world, mask, eids_p.unsafe_offset(start_row), actual)
         spawned += actual
     return spawned
 
@@ -371,9 +363,8 @@ def ecs_spawn_archetype(
         slab, UInt16(arch_idx), UInt16(row), UInt16(0), col0_blk, make_depth_alive(depth, 1)
     )
     world.alive_entity_count += 1
-    _fire_observers(world, comp_mask, OBS_ON_ADD, eid)
-    if (world.comp_hook_mask_lo & comp_mask) != 0:
-        _fire_lo_comp_lifecycles(world, comp_mask, OBS_ON_ADD, eid)
+    if _has_callbacks(world, CompMask256.from_lo(comp_mask)):
+        _fire_entity_callbacks(world, CompMask256.from_lo(comp_mask), OBS_ON_ADD, eid)
     return eid
 
 
@@ -405,8 +396,6 @@ def ecs_spawn_batch_from_buffers(
     var arch_p = Pointer[Archetype, MutUntrackedOrigin](
         unsafe_from_address=Int(world.archetypes()) + arch_idx * size_of[Archetype]()
     )
-    var has_obs = (world.observer_mask & comp_mask) != 0
-    var has_hooks = (world.comp_hook_mask_lo & comp_mask) != 0
     var pos_in = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(pos_aos_ptr)) if pos_aos_ptr != 0 else Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
     var vel_in = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(vel_aos_ptr)) if vel_aos_ptr != 0 else Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
     var out_eids = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(out_entities_ptr)) if out_entities_ptr != 0 else Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=64)
@@ -523,13 +512,11 @@ def ecs_spawn_batch_from_buffers(
         slab_mark_all_epochs(slab, start_row + batch, world.change_epoch, d_ch)
         arch_p[].entity_count += UInt32(batch)
         world.alive_entity_count += UInt32(batch)
-        if has_obs or has_hooks:
+        if (comp_mask & COMP_HIERARCHY) != 0:
             for k in range(batch):
-                var ek = eids_p[unsafe_offset=start_row + k]
-                if has_obs:
-                    _fire_observers(world, comp_mask, OBS_ON_ADD, ek)
-                if has_hooks:
-                    _fire_lo_comp_lifecycles(world, comp_mask, OBS_ON_ADD, ek)
+                _ensure_root_in_wave0(world, alloc_fn, free_fn, eids_p[unsafe_offset=start_row + k])
+        if _has_callbacks(world, arch_p[].mask256()):
+            _fire_batch_on_add(world, arch_p[].mask256(), eids_p.unsafe_offset(start_row), batch)
         spawned += batch
         if batch == 0:
             break
@@ -626,13 +613,8 @@ def _spawn_planar_commit_arch(
         slab, UInt16(arch_idx), UInt16(row), UInt16(0), UInt8(col0_bytes >> 6), make_depth_alive(0, 1)
     )
     world.alive_entity_count += 1
-    if ((world.observer_mask | world.comp_hook_mask_lo) & HOOK_MASK_DYN_SENTINEL) != 0:
-        if (world.observer_mask & HOOK_MASK_DYN_SENTINEL) != 0:
-            for b in range(Int(arch_p[].blob_col_count)):
-                _fire_observers_comp_id(world, Int(arch_p[].blob_comp_ids[b]), OBS_ON_ADD, eid)
-        if (world.comp_hook_mask_lo & HOOK_MASK_DYN_SENTINEL) != 0:
-            for b in range(Int(arch_p[].blob_col_count)):
-                _fire_comp_lifecycle(world, Int(arch_p[].blob_comp_ids[b]), OBS_ON_ADD, eid)
+    if _has_callbacks(world, arch_p[].mask256()):
+        _fire_entity_callbacks(world, arch_p[].mask256(), OBS_ON_ADD, eid)
 
 
 @always_inline

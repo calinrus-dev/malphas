@@ -16,6 +16,7 @@ from ecs.slab import (
     slab_planar_base,
     slab_blob_section_base,
     slab_get_tile_epoch,
+    SLAB_FLAG_HAS_SYNCED_ENTS,
     slab_mark_row_epoch,
     slab_mark_all_epochs,
     pop_next_dirty_tile,
@@ -159,6 +160,30 @@ def slab_mark_all_slots(
     var n_blobs = Int(slab_header(slab_addr)[].blob_col_count)
     for s in range(1, n_blobs):
         slab_slot_mark_all(slab_addr, s, entity_count, epoch)
+
+
+@always_inline
+def slab_carry_row_epochs(src_slab: UInt64, src_row: Int, dst_slab: UInt64, dst_row: Int):
+    """After a row moves, its new tile keeps every per-slot epoch and dirty channel that the old tile had."""
+    ref sh = slab_header(src_slab)[]
+    var dh = slab_header(dst_slab)
+    var s_tile = (src_row >> 3) & 63
+    var d_bit = UInt64(1) << UInt64((dst_row >> 3) & 63)
+    dh[].slab_flags |= sh.slab_flags & SLAB_FLAG_HAS_SYNCED_ENTS
+    if ((sh.dirty_ch1_kinematics >> UInt64(s_tile)) & 1) != 0:
+        dh[].dirty_ch1_kinematics |= d_bit
+    if ((sh.dirty_ch2_render >> UInt64(s_tile)) & 1) != 0:
+        dh[].dirty_ch2_render |= d_bit
+    if ((sh.dirty_cold_mask >> UInt64(s_tile)) & 1) != 0:
+        dh[].dirty_cold_mask |= d_bit
+    if sh.cold_max_epoch > dh[].cold_max_epoch:
+        dh[].cold_max_epoch = sh.cold_max_epoch
+    for s in range(1, Int(sh.blob_col_count)):
+        var epoch = slab_slot_max_epoch(src_slab, sh, s)
+        if Int(sh.entity_capacity) > TILE_WIDTH:
+            epoch = max(slab_slot_tile_epochs(src_slab, sh, s)[unsafe_offset=s_tile], slab_slot_uniform_epoch(src_slab, sh, s))
+        if epoch != 0 and not slab_slot_tile_changed(dst_slab, dh[], s, (dst_row >> 3) & 63, epoch - 1):
+            slab_slot_mark_row(dst_slab, s, dst_row, epoch)
 
 
 @always_inline
@@ -597,6 +622,7 @@ def slab_promote_copy(
     dh[].dirty_pos = sh_val.dirty_pos
     dh[].dirty_ch1_kinematics = sh_val.dirty_ch1_kinematics
     dh[].dirty_ch2_render = sh_val.dirty_ch2_render
+    dh[].slab_flags |= sh_val.slab_flags & SLAB_FLAG_HAS_SYNCED_ENTS
     dh[].dirty_cold_mask = sh_val.dirty_cold_mask
     dh[].slab_max_epoch = sh_val.slab_max_epoch
     dh[].uniform_epoch = sh_val.uniform_epoch

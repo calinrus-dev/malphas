@@ -56,6 +56,8 @@ from ecs.world_core import (
     _copy_raw_bytes,
     ecs_is_alive,
     _fire_comp_lifecycle,
+    _fire_observers_comp_id,
+    _has_comp_callbacks,
 )
 
 
@@ -470,9 +472,11 @@ def ecs_set_sparse_component(
         data_addr,
         world.change_epoch,
     )
-    if ok:
+    if ok and _has_comp_callbacks(world, comp_id):
         if not existed:
+            _fire_observers_comp_id(world, comp_id, OBS_ON_ADD, entity_id)
             _fire_comp_lifecycle(world, comp_id, OBS_ON_ADD, entity_id)
+        _fire_observers_comp_id(world, comp_id, OBS_ON_SET, entity_id)
         _fire_comp_lifecycle(world, comp_id, OBS_ON_SET, entity_id)
     return ok
 
@@ -497,7 +501,11 @@ def ecs_remove_sparse_component(mut world: EcsWorld, entity_id: UInt64, comp_id:
     var sp_i = Int(desc.sparse_pool_idx)
     if sparse_pool_get(world.sparse_pools()[unsafe_offset=sp_i], idx) == 0:
         return False
-    _fire_comp_lifecycle(world, comp_id, OBS_ON_REMOVE, entity_id)
+    if _has_comp_callbacks(world, comp_id):
+        _fire_observers_comp_id(world, comp_id, OBS_ON_REMOVE, entity_id)
+        _fire_comp_lifecycle(world, comp_id, OBS_ON_REMOVE, entity_id)
+        if not ecs_is_alive(world, entity_id):
+            return False
     return sparse_pool_remove(world.sparse_pools()[unsafe_offset=sp_i], idx)
 
 
@@ -523,7 +531,12 @@ def _ensure_relations_init(mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn:
 
 @always_inline
 def _find_isa_target(world: EcsWorld, entity_id: UInt64) -> UInt64:
-    """O(deg_out) lookup for exclusive (entity_id, REL_ISA, prefab_entity) target, or INVALID_ENTITY."""
+    return _find_exclusive_target(world, entity_id, world.isa_rel_id if world.isa_rel_id != 0 else REL_ISA)
+
+
+@always_inline
+def _find_exclusive_target(world: EcsWorld, entity_id: UInt64, rel_id: UInt32) -> UInt64:
+    """O(deg_out) lookup for the target of an exclusive (entity_id, rel_id, *) pair, or INVALID_ENTITY."""
     if world.relations.edges_ptr == 0:
         return INVALID_ENTITY
     var idx = Int(entity_index(entity_id))
@@ -532,11 +545,10 @@ def _find_isa_target(world: EcsWorld, entity_id: UInt64) -> UInt64:
     var src_heads = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.src_head_ptr))
     var edges = Pointer[RelationEdge, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.edges_ptr))
     var cur = Int(src_heads[unsafe_offset=idx])
-    var isa_id = world.isa_rel_id if world.isa_rel_id != 0 else REL_ISA
     var steps = 0
     while cur >= 0 and steps < 1024:
         var ed = edges[unsafe_offset=cur]
-        if ed.alive != 0 and ed.rel_id == isa_id and ed.source_entity == entity_id:
+        if ed.alive != 0 and ed.rel_id == rel_id and ed.source_entity == entity_id:
             return ed.target_entity
         cur = Int(ed.next_src_edge)
         steps += 1
@@ -577,12 +589,12 @@ def ecs_add_relation(
 
 
 def ecs_remove_relation(mut world: EcsWorld, source_entity: UInt64, rel_id: UInt32, target_entity: UInt64) -> Bool:
-    return relation_remove_pair(world.relations, source_entity, rel_id, target_entity)
+    return ecs_is_alive(world, source_entity) and relation_remove_pair(world.relations, source_entity, rel_id, target_entity)
 
 
 @always_inline
 def ecs_has_relation(world: EcsWorld, source_entity: UInt64, rel_id: UInt32, target_entity: UInt64) -> Bool:
-    return relation_has_pair(world.relations, source_entity, rel_id, target_entity)
+    return ecs_is_alive(world, source_entity) and relation_has_pair(world.relations, source_entity, rel_id, target_entity)
 
 
 def ecs_query_relation_targets(
@@ -592,6 +604,8 @@ def ecs_query_relation_targets(
     out_targets: Pointer[UInt64, MutUntrackedOrigin],
     max_out: Int,
 ) -> Int:
+    if not ecs_is_alive(world, source_entity):
+        return 0
     return relation_collect_targets(world.relations, source_entity, rel_id, out_targets, max_out)
 
 
@@ -602,4 +616,6 @@ def ecs_query_relation_sources(
     out_sources: Pointer[UInt64, MutUntrackedOrigin],
     max_out: Int,
 ) -> Int:
+    if not ecs_is_alive(world, target_entity):
+        return 0
     return relation_collect_sources(world.relations, rel_id, target_entity, out_sources, max_out)
