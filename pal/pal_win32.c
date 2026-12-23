@@ -12,6 +12,7 @@
 #include "pal_bench.h"
 #include "pal_asset_reload.h"
 #include "pal_win32_core.h"
+#include "pal_win32_host.h"
 #include "pal_win32_project.h"
 #include "vk_bootstrap.h"
 
@@ -24,103 +25,6 @@
 
 typedef UINT (WINAPI *PFN_GetDpiForWindow)(HWND);
 typedef BOOL (WINAPI *PFN_SetDpiAwareness)(HANDLE);
-
-/* =========================================================================
- * Host Callbacks & Win32 Binary File I/O Table
- * ========================================================================= */
-#define WIN32_MAX_REGISTERED_SCHEMAS 32u
-
-static MalphasComponentSchema g_win32_schemas[WIN32_MAX_REGISTERED_SCHEMAS];
-static uint32_t g_win32_schema_count = 0u;
-static int32_t  g_win32_schema_validating_reload = 0;
-
-static void* host_alloc_pages(uint64_t size_bytes, uint32_t align_bytes) {
-    (void)align_bytes;
-    return VirtualAlloc(NULL, (SIZE_T)size_bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-}
-
-static void host_free_pages(void* ptr, uint64_t size_bytes) {
-    (void)size_bytes;
-    if (ptr) VirtualFree(ptr, 0, MEM_RELEASE);
-}
-
-static void host_dispatch_jobs(void* job_fn_ptr, void* job_ctx, uint32_t item_count, uint32_t grain_size) {
-    if (!job_fn_ptr || item_count == 0u) return;
-    MalphasJobFn fn = NULL;
-    memcpy(&fn, &job_fn_ptr, sizeof(fn));
-    const uint32_t step = grain_size == 0u ? item_count : grain_size;
-    for (uint32_t i = 0u; i < item_count; i += step) {
-        const uint32_t end = (i + step < item_count) ? (i + step) : item_count;
-        fn(job_ctx, i, end, 0u);
-    }
-}
-
-static int32_t host_register_schema(const void* schema_ptr, uint32_t count) {
-    if (!schema_ptr || count == 0u || count > WIN32_MAX_REGISTERED_SCHEMAS) return -1;
-    const MalphasComponentSchema* incoming = (const MalphasComponentSchema*)schema_ptr;
-    for (uint32_t i = 0u; i < count; ++i) {
-        if (incoming[i].schema_hash == 0ULL || incoming[i].element_size == 0u) return -1;
-    }
-    if (g_win32_schema_validating_reload && g_win32_schema_count > 0u) {
-        if (count != g_win32_schema_count) return -2;
-        for (uint32_t i = 0u; i < count; ++i) {
-            if (incoming[i].schema_hash != g_win32_schemas[i].schema_hash ||
-                incoming[i].element_size != g_win32_schemas[i].element_size ||
-                incoming[i].alignment != g_win32_schemas[i].alignment) {
-                return -2;
-            }
-        }
-        return (int32_t)count;
-    }
-    memcpy(g_win32_schemas, incoming, (size_t)count * sizeof(MalphasComponentSchema));
-    g_win32_schema_count = count;
-    return (int32_t)count;
-}
-
-static void host_log_msg(uint32_t level, const char* utf8_ptr, uint32_t byte_len) {
-    (void)level;
-    if (utf8_ptr && byte_len > 0u) {
-        fwrite(utf8_ptr, 1u, (size_t)byte_len, stdout);
-        fputc('\n', stdout);
-    }
-}
-
-static int32_t host_read_file(const char* path, void* out_buf, uint64_t max_bytes, uint64_t* out_size) {
-    if (!path || path[0] == '\0' || !out_size) return -1;
-    *out_size = 0ULL;
-    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) return -1;
-    LARGE_INTEGER li;
-    if (!GetFileSizeEx(h, &li) || li.QuadPart < 0) {
-        CloseHandle(h);
-        return -1;
-    }
-    const uint64_t fsz = (uint64_t)li.QuadPart;
-    *out_size = fsz;
-    if (!out_buf) {
-        CloseHandle(h);
-        return 0;
-    }
-    if (fsz > max_bytes) {
-        CloseHandle(h);
-        return -2;
-    }
-    uint8_t* dst = (uint8_t*)out_buf;
-    uint64_t off = 0ULL;
-    while (off < fsz) {
-        const DWORD chunk = (fsz - off > 0x40000000ULL) ? 0x40000000u : (DWORD)(fsz - off);
-        DWORD got = 0u;
-        if (!ReadFile(h, dst + off, chunk, &got, NULL)) {
-            CloseHandle(h);
-            return -3;
-        }
-        if (got == 0u) break;
-        off += (uint64_t)got;
-    }
-    CloseHandle(h);
-    *out_size = off;
-    return (off == fsz) ? 0 : -4;
-}
 
 /* Win32 Core & Project Systems DLL loader ops; ctx is the staged file stem so
  * core and systems generations never overwrite each other's live DLL. */
@@ -504,6 +408,7 @@ int main(int argc, char** argv) {
     const char* core_dll = "malphas_core.dll";
     const char* shader_dir = "build/shaders";
     const char* pak_path = NULL;
+    const char* resource_dir = getenv("MALPHAS_RESOURCE_DIR");
     const char* screenshot_ppm = NULL;
     const char* project_root = NULL;
     const char* systems_stage = NULL;
@@ -526,6 +431,7 @@ int main(int argc, char** argv) {
         else if (strcmp(argv[i], "--systems-stage") == 0 && i + 1 < argc) systems_stage = argv[++i];
         else if (strcmp(argv[i], "--systems-lib") == 0 && i + 1 < argc) systems_lib = argv[++i];
         else if (strcmp(argv[i], "--pak") == 0 && i + 1 < argc) pak_path = argv[++i];
+        else if (strcmp(argv[i], "--resource-dir") == 0 && i + 1 < argc) resource_dir = argv[++i];
         else if (strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) screenshot_ppm = argv[++i];
         else if (strcmp(argv[i], "--max-frames") == 0 && i + 1 < argc) max_frames = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--swarm") == 0 && i + 1 < argc) swarm_n = (uint32_t)strtoul(argv[++i], NULL, 10);
@@ -585,6 +491,8 @@ int main(int argc, char** argv) {
     }
 
     if (pak_path && pak_path[0] != '\0') (void)_putenv_s("MALPHAS_PAK", pak_path);
+    g_resources.dir = resource_dir;
+    g_resources.pak = getenv("MALPHAS_PAK");
 
     Win32CoreLib core;
     memset(&core, 0, sizeof(core));
@@ -706,7 +614,7 @@ int main(int argc, char** argv) {
         win32_stat_module_file, win32_stage_and_load_module, win32_resolve_module_sym, win32_unload_module
     };
     MalphasAssetReloader asset_reloader;
-    const MalphasAssetReloaderConfig reload_cfg = { shader_dir, NULL, pak_path, project_root, NULL, MALPHAS_WATCH_DEFAULT_DEBOUNCE_MS, 0u };
+    const MalphasAssetReloaderConfig reload_cfg = { shader_dir, resource_dir, g_resources.pak, project_root, NULL, MALPHAS_WATCH_DEFAULT_DEBOUNCE_MS, 0u };
     const MalphasAssetReloadCallbacks reload_cbs = { NULL, NULL, NULL, NULL };
     (void)malphas_reloader_init(&asset_reloader, &reload_cfg, &reload_cbs);
     malphas_reloader_watch_project_stage(&asset_reloader, systems_stage, systems_lib);

@@ -160,8 +160,8 @@ int main(int argc, char** argv) {
     (void)has_click_at; (void)click_at_x; (void)click_at_y;
     (void)fail_draw_frame;
 #endif
-    g_resource_dir = resource_dir;
-    g_pak_path = (pak_path && pak_path[0] != '\0') ? pak_path : getenv("MALPHAS_PAK");
+    g_resources.dir = resource_dir;
+    g_resources.pak = (pak_path && pak_path[0] != '\0') ? pak_path : getenv("MALPHAS_PAK");
 
     MALPHAS_ALIGN(64) MalphasVkCaps      vk_caps;
     MALPHAS_ALIGN(64) MalphasFrameState  frame = {0};
@@ -315,7 +315,7 @@ int main(int argc, char** argv) {
         PosixAssetReloadCtx reload_ctx = { vk_renderer, &vk_caps };
         MalphasAssetReloader asset_reloader;
         const MalphasAssetReloaderConfig reload_cfg = {
-            shader_dir, resource_dir, g_pak_path, project.root, NULL, MALPHAS_WATCH_DEFAULT_DEBOUNCE_MS, 1u
+            shader_dir, resource_dir, g_resources.pak, project.root, NULL, MALPHAS_WATCH_DEFAULT_DEBOUNCE_MS, 1u
         };
         const MalphasAssetReloadCallbacks reload_cbs = {
             &reload_ctx, posix_reload_shaders_cb, posix_reload_pak_cb, NULL

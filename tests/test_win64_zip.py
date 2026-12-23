@@ -45,6 +45,8 @@ class Win64ZipPackagingTest(unittest.TestCase):
                 self.assertIn(f"{prefix}/pal_win32.exe", names)
                 self.assertIn(f"{prefix}/malphas_core.dll", names)
                 self.assertIn(f"{prefix}/assets/showcase.mpak", names)
+                self.assertIn(f"{prefix}/assets/acoustics/phoenix_fem_modal_72.bin", names)
+                self.assertIn(f"{prefix}/assets/acoustics/phoenix_early_reflections.bin", names)
                 self.assertIn(f"{prefix}/shaders/visibility_resolve.frag.spv", names)
                 self.assertIn(f"{prefix}/SHA256SUMS", names)
 
@@ -59,6 +61,7 @@ class Win64ZipPackagingTest(unittest.TestCase):
                 self.assertIn('--core "%~dp0malphas_core.dll"', bat)
                 self.assertIn('--shaders "%~dp0shaders"', bat)
                 self.assertIn('--pak "%~dp0assets\\showcase.mpak"', bat)
+                self.assertIn('--resource-dir "%~dp0."', bat)
                 self.assertIn("%*", bat)
                 self.assertIn("exit /b %ERRORLEVEL%", bat)
                 # Launcher must not cd into %~dp0 so relative --screenshot paths stay in caller CWD.
