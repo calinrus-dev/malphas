@@ -50,6 +50,7 @@ extern "C" {
 #define MALPHAS_EVENT_TEXT_CHAR      STOLAS_EVENT_TEXT_CHAR
 #define MALPHAS_EVENT_POINTER_SCROLL STOLAS_EVENT_POINTER_SCROLL
 #define MALPHAS_EVENT_KEY_UP         STOLAS_EVENT_KEY_UP
+#define MALPHAS_EVENT_FOCUS_LOST     8u /* Releases held keys and buttons */
 
 /* Normalized cross-platform key codes (forwarded from Stolas ABI) */
 #define MALPHAS_KEY_NONE      STOLAS_KEY_NONE

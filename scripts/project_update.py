@@ -31,7 +31,7 @@ def _manifest(path: Path) -> dict[str, str]:
         raise ValueError(f"Missing schema in {path}")
     if fields["schema"] != "1":
         return fields
-    if fields.keys() != {"schema", "scenes", "assets", "systems", "width", "height"}:
+    if fields.keys() - {"pak"} != {"schema", "scenes", "assets", "systems", "width", "height"}:
         raise ValueError(f"Unknown or missing fields in {path}")
     for key in ("width", "height"):
         value = fields[key]
@@ -39,7 +39,10 @@ def _manifest(path: Path) -> dict[str, str]:
             raise ValueError(f"Invalid {key} in {path}")
     if len(fields["scenes"]) > 255:
         raise ValueError(f"Scene list exceeds 255 bytes in {path}")
-    for name in [fields["systems"], fields["assets"], *fields["scenes"].split(",")]:
+    names = [fields["systems"], fields["assets"], *fields["scenes"].split(",")]
+    if "pak" in fields:
+        names.append(fields["pak"])
+    for name in names:
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,31}", name) or re.fullmatch(
                 r"CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]", name.upper()):
             raise ValueError(f"Invalid scene or folder name in {path}")

@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = ROOT / "scripts"
@@ -19,6 +20,8 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 
 import new_project  # noqa: E402
 import pack_project  # noqa: E402
+import package_dist  # noqa: E402
+import package_project_player  # noqa: E402
 
 
 def _lib_ext() -> str:
@@ -185,6 +188,61 @@ class TestPackProject(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "SHA256 mismatch"):
             pack_project.verify_packed_bundle(out_dir)
 
+    def _assert_acoustics(self, bundle: Path) -> None:
+        for name in ("phoenix_fem_modal_72.bin", "phoenix_early_reflections.bin"):
+            packed = bundle / "share" / "malphas" / "assets" / "acoustics" / name
+            self.assertEqual(packed.read_bytes(), (ROOT / "assets" / "acoustics" / name).read_bytes())
+
+    def test_packers_ship_acoustics_and_the_named_scene_pack(self) -> None:
+        manifest = self.project_dir / "malphas.project"
+        manifest.write_bytes(manifest.read_bytes().replace(b"assets=assets", b"assets=content") + b"pak=level\n")
+        (self.project_dir / "assets").rename(self.project_dir / "content")
+        with self.assertRaisesRegex(FileNotFoundError, "level.mpak"):
+            pack_project.validate_project(self.project_dir)
+        (self.project_dir / "content" / "level.mpak").write_bytes(b"MPAK0001 level")
+        launch = '--pak "$ROOT/share/malphas/project/content/level.mpak"'
+
+        def check(bundle: Path) -> None:
+            self._assert_acoustics(bundle)
+            packed = bundle / "share" / "malphas" / "project" / "content" / "level.mpak"
+            self.assertEqual(packed.read_bytes(), b"MPAK0001 level")
+            self.assertIn(launch, (bundle / "bin" / "malphas-project-player").read_text(encoding="utf-8"))
+
+        for profile in pack_project.PROFILES:
+            with self.subTest(profile=profile):
+                out_dir = self.tmp / f"pak-{profile}"
+                pack_project.pack_project(
+                    self.project_dir, profile, out_dir, build_dir=self.build_dir, skip_systems_build=True)
+                check(out_dir)
+
+        def fake_systems(stage: Path, _generation: int) -> None:
+            (stage / "ready").write_text("1 0\n", encoding="ascii")
+            _build_stub_shared_lib(stage / "systems-1.so", "malphas_systems_stub")
+
+        for i in range(4, 22):
+            (self.build_dir / "shaders" / f"pass_{i:02d}.spv").write_bytes(b"\x03\x02\x23\x07")
+        with self.subTest(packer="project-player"), \
+                patch.object(package_project_player, "ROOT", self.tmp), \
+                patch.object(package_project_player, "build_project_systems", fake_systems):
+            check(package_project_player.build_project_player_bundle(self.project_dir, self.tmp / "player"))
+
+        def broken_systems(stage: Path, _generation: int) -> None:
+            (stage / "ready").write_text("1 -1 broken\n", encoding="ascii")
+
+        with self.subTest(packer="project-player, systems that do not compile"), \
+                patch.object(package_project_player, "ROOT", self.tmp), \
+                patch.object(package_project_player, "build_project_systems", broken_systems):
+            with self.assertRaisesRegex(RuntimeError, "broken"):
+                package_project_player.build_project_player_bundle(self.project_dir, self.tmp / "player")
+            check(self.tmp / "player")  # the earlier bundle is still whole
+
+        with self.subTest(packer="dist-player"), \
+                patch.object(package_dist, "ROOT", self.tmp), \
+                patch.object(package_dist, "DIST_DIR", self.tmp / "dist"):
+            (self.build_dir / "assets").mkdir()
+            (self.build_dir / "assets" / "showcase.mpak").write_bytes(b"MPAK0001 showcase")
+            self._assert_acoustics(package_dist.build_player_shipping_bundle()[0])
+
     def test_missing_inputs_fail_cleanly(self) -> None:
         # 1. Missing project directory.
         res = self._run_cli(
@@ -286,6 +344,28 @@ class TestPackProject(unittest.TestCase):
             )
             self.assertNotEqual(res_sym.returncode, 0)
             self.assertIn("Editor symbol leaked", res_sym.stderr)
+
+    def test_out_directory_that_is_not_a_bundle_is_left_alone(self) -> None:
+        def pack(out_dir: Path) -> None:
+            pack_project.pack_project(
+                self.project_dir, "debug", out_dir, build_dir=self.build_dir, skip_systems_build=True)
+
+        victim = self.tmp / "documents"
+        (victim / "lib").mkdir(parents=True)
+        (victim / "lib" / "notes.txt").write_text("keep", encoding="utf-8")
+        # A second project parent, a user prefix and the project itself must all survive.
+        for out_dir in (victim, self.project_dir, self.tmp):
+            with self.subTest(out_dir=out_dir.name), self.assertRaisesRegex(ValueError, "Refusing"):
+                pack(out_dir)
+        self.assertEqual((victim / "lib" / "notes.txt").read_text(encoding="utf-8"), "keep")
+        self.assertTrue((self.project_dir / "malphas.project").is_file())
+
+        bundle = self.tmp / "bundle"
+        bundle.mkdir()
+        pack(bundle)
+        (bundle / "manifest.json").unlink()  # an interrupted pack
+        pack(bundle)
+        self.assertTrue((bundle / "manifest.json").is_file())
 
 
 if __name__ == "__main__":

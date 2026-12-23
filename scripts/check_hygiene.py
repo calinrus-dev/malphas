@@ -144,7 +144,10 @@ FREESTANDING_FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("OS stdlib import", re.compile(r"(?:^|\s)(?:from|import)\s+(?:std\.)?(?:os|pathlib|io|subprocess)\b")),
     ("Unmanaged FFI external_call", re.compile(r"\bexternal_call\b")),
     ("Mojo coroutine parallelize", re.compile(r"\bparallelize\b")),
+    ("builtin open()", re.compile(r"(?<![\w.])(?<!def )open\(")),
 )
+ENGINE_CODE_DIRS: frozenset[str] = frozenset({"packages", "modules", "runtime", "pal"})
+VERSIONED_STEM_RE = re.compile(r"_(?:v\d+|new|old)$")
 
 IMPORT_FROM_RE = re.compile(r"^\s*from\s+(\.+[A-Za-z0-9_.]*|[A-Za-z_][A-Za-z0-9_.]*)\s+import\b")
 IMPORT_PLAIN_RE = re.compile(r"^\s*import\s+(.+)$")
@@ -391,7 +394,7 @@ def check_import_layering(root: Path, mojo_files: list[Path]) -> tuple[list[str]
         layer = source_layer(root, path)
         allowed = LAYER_ALLOWED_DEPS.get(layer)
         if allowed is None:
-            warnings.append(f"{rel}: unregistered Mojo layer '{layer}' (add to LAYER_ALLOWED_DEPS)")
+            failures.append(f"{rel}: unregistered Mojo layer '{layer}' (add to LAYER_ALLOWED_DEPS)")
 
         cleaned = strip_mojo_comments_and_strings(path.read_text(encoding="utf-8"))
         for lineno, line in enumerate(cleaned.splitlines(), start=1):
@@ -556,6 +559,10 @@ def check_clean_nomenclature(root: Path) -> tuple[int, list[str]]:
             continue
         top = rel.split("/", 1)[0]
         versioned = top in VERSIONING_DIRS or rel in NOMENCLATURE_ROOT_FILES
+        if versioned and VERSIONED_STEM_RE.search(path.stem):
+            failures.append(f"{rel}: versioned file name")
+        if top in ENGINE_CODE_DIRS and path.suffix == ".py":
+            failures.append(f"{rel}: Python source in engine code")
         for lineno, line in enumerate(text.splitlines(), start=1):
             if LEGACY_GI_RE.search(line):
                 failures.append(f"{rel}:{lineno}: legacy or misspelled GI name (use 'Sirius')")

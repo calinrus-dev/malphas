@@ -692,7 +692,7 @@ def step_workbench_world(
         tick_project(state, frame)
         pie_mark_synced_positions(state)
     else:
-        for i in range(4): state.play_keys.keys_down[i] = 0
+        state.play_keys.release_all()
     var audio_active = (
         state.mode == EDITOR_MODE_PLAY
         or state.audio.active_voice_count > 0

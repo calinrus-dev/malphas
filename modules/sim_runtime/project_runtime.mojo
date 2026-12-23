@@ -151,6 +151,10 @@ def parse_project_manifest(mut spec: ProjectManifest, data: Pointer[UInt8, ImmAn
             if not _valid_ident(val, vlen):
                 return False
             flag = 8
+        elif _bytes_eq(key, klen, "pak"):
+            if not _valid_ident(val, vlen):
+                return False
+            flag = 64
         elif _bytes_eq(key, klen, "width"):
             spec.width = _parse_dim(val, vlen)
             flag = 16
@@ -160,7 +164,7 @@ def parse_project_manifest(mut spec: ProjectManifest, data: Pointer[UInt8, ImmAn
         if flag == 0 or (seen & flag) != 0:
             return False
         seen |= flag
-    return seen == 63 and spec.width != 0 and spec.height != 0
+    return (seen & 63) == 63 and spec.width != 0 and spec.height != 0
 
 
 def _append_bytes(mut dst: Array[UInt8, 304], mut pos: Int, src: Pointer[UInt8, ImmAnyOrigin], n: Int):

@@ -23,6 +23,7 @@
 #endif
 
 typedef UINT (WINAPI *PFN_GetDpiForWindow)(HWND);
+typedef BOOL (WINAPI *PFN_SetDpiAwareness)(HANDLE);
 
 /* =========================================================================
  * Host Callbacks & Win32 Binary File I/O Table
@@ -212,6 +213,7 @@ typedef struct Win32InputState {
     float             mouse_y;
     float             dpi_scale;
     uint32_t          mod_bits;
+    uint32_t          buttons;       /* Held buttons, 1 << MALPHAS_MOUSE_* */
     uint32_t          cursor_shape;
     uint32_t          ev_count;
     MalphasInputEvent events[WIN32_EVENT_CAP];
@@ -272,6 +274,14 @@ static float win32_query_dpi_scale(HWND hwnd) {
     return 1.0f;
 }
 
+/* Without this Windows reports 96 DPI and stretches the window. Windows 10 1703 and later. */
+static void win32_enable_dpi_awareness(void) {
+    FARPROC sym = GetProcAddress(GetModuleHandleA("user32.dll"), "SetProcessDpiAwarenessContext");
+    PFN_SetDpiAwareness fn = NULL;
+    memcpy(&fn, &sym, sizeof(fn));
+    if (fn) (void)fn((HANDLE)(intptr_t)-4); /* DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 */
+}
+
 static LRESULT CALLBACK malphas_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_CLOSE: /* The core decides: it may prompt to save before it approves. */
@@ -293,6 +303,8 @@ static LRESULT CALLBACK malphas_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         case WM_DPICHANGED: {
             const uint32_t dpi = (uint32_t)((uintptr_t)wp & 0xFFFFu);
             if (dpi >= 48u && dpi <= 480u) g_win32.dpi_scale = (float)dpi / 96.0f;
+            const RECT* r = (const RECT*)lp;
+            SetWindowPos(hwnd, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
             return 0;
         }
 
@@ -320,8 +332,24 @@ static LRESULT CALLBACK malphas_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             const uint32_t is_up = (msg == WM_LBUTTONUP || msg == WM_MBUTTONUP || msg == WM_RBUTTONUP) ? 1u : 0u;
             win32_push_ev(MALPHAS_EVENT_POINTER_BTN, is_up ? (btn | MALPHAS_MOUSE_RELEASE_BIT) : btn,
                           g_win32.mouse_x, g_win32.mouse_y);
+            /* A drag keeps its release when it ends outside the window. */
+            g_win32.buttons = is_up ? (g_win32.buttons & ~(1u << btn)) : (g_win32.buttons | (1u << btn));
+            if (!is_up) SetCapture(hwnd);
+            else if (g_win32.buttons == 0u) ReleaseCapture();
             return 0;
         }
+
+        case WM_CAPTURECHANGED:
+            for (uint32_t b = MALPHAS_MOUSE_LEFT; b <= MALPHAS_MOUSE_RIGHT; ++b)
+                if ((g_win32.buttons & (1u << b)) != 0u)
+                    win32_push_ev(MALPHAS_EVENT_POINTER_BTN, b | MALPHAS_MOUSE_RELEASE_BIT, g_win32.mouse_x, g_win32.mouse_y);
+            g_win32.buttons = 0u;
+            return 0;
+
+        case WM_KILLFOCUS:
+            g_win32.mod_bits = 0u;
+            win32_push_ev(MALPHAS_EVENT_FOCUS_LOST, 0u, g_win32.mouse_x, g_win32.mouse_y);
+            return 0;
 
         case WM_MOUSEWHEEL: {
             const float dy = (float)(int16_t)(uint16_t)(((uintptr_t)wp >> 16u) & 0xFFFFu) / 120.0f;
@@ -342,6 +370,7 @@ static LRESULT CALLBACK malphas_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             if (mk != MALPHAS_KEY_NONE) {
                 win32_push_ev(MALPHAS_EVENT_KEY, mk, g_win32.mouse_x, g_win32.mouse_y);
             }
+            if (msg == WM_SYSKEYDOWN) break; /* Alt+F4, Alt+Space */
             return 0;
         }
 
@@ -352,12 +381,19 @@ static LRESULT CALLBACK malphas_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             if (mk != MALPHAS_KEY_NONE) {
                 win32_push_ev(MALPHAS_EVENT_KEY_UP, mk, g_win32.mouse_x, g_win32.mouse_y);
             }
+            if (msg == WM_SYSKEYUP) break;
             return 0;
         }
 
+        case WM_SYSCOMMAND: /* Alt or F10 alone would stop the frame loop in a menu this window does not have. */
+            if ((wp & 0xFFF0u) == SC_KEYMENU && lp != ' ') return 0;
+            break;
+
         case WM_CHAR: {
             g_win32.mod_bits = win32_query_mods();
-            if (wp >= 32u && wp <= 126u && (g_win32.mod_bits & (MALPHAS_MOD_CTRL | MALPHAS_MOD_ALT)) == 0u) {
+            const uint32_t chord = g_win32.mod_bits & (MALPHAS_MOD_CTRL | MALPHAS_MOD_ALT);
+            /* AltGr reports Ctrl and Alt together. */
+            if (wp >= 32u && wp <= 126u && (chord == 0u || chord == (MALPHAS_MOD_CTRL | MALPHAS_MOD_ALT))) {
                 win32_push_ev(MALPHAS_EVENT_TEXT_CHAR, (uint32_t)wp, g_win32.mouse_x, g_win32.mouse_y);
             }
             return 0;
@@ -617,6 +653,7 @@ int main(int argc, char** argv) {
         wc.hInstance     = hinst;
         wc.lpszClassName = "MalphasWindowClass";
         RegisterClassExA(&wc);
+        win32_enable_dpi_awareness();
 
         hwnd = CreateWindowExA(
             0, wc.lpszClassName, "Malphas", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
@@ -636,9 +673,14 @@ int main(int argc, char** argv) {
         if (last_h == 0u) last_h = req_h;
 
         if (vk_rc == 0 && vk_rt.has_win32_surface) {
-            (void)malphas_vk_renderer_create_win32(
+            const int32_t rrc = malphas_vk_renderer_create_win32(
                 &vk_rt, &vk_caps, hinst, hwnd, last_w, last_h, shader_dir, &vk_renderer
             );
+            if (rrc != 0 || !vk_renderer) {
+                fprintf(stderr, "error: Vulkan renderer init failed (rc=%d, shaders=%s)\n", rrc, shader_dir);
+                exit_code = 3;
+                goto shutdown_core;
+            }
         }
     }
 
@@ -695,6 +737,9 @@ int main(int argc, char** argv) {
             const int32_t tmo = malphas_reloader_idle_timeout_ms(&asset_reloader, -1, malphas_watcher_now_ms());
             (void)MsgWaitForMultipleObjects(n, (const HANDLE*)changes, FALSE, tmo < 0 ? INFINITE : (DWORD)tmo, QS_ALLINPUT);
         }
+
+        /* A minimized window has no present to wait for. */
+        if (!use_headless && IsIconic(hwnd)) (void)MsgWaitForMultipleObjects(0, NULL, FALSE, 16u, QS_ALLINPUT);
 
         g_win32.ev_count = 0u;
         if (!use_headless) {

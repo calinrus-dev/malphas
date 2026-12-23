@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Parallel sharded & precompile-cached runner for the 19 Workbench functional tests.
+"""Parallel sharded & precompile-cached runner for the Workbench functional tests.
 
 Reads the authoritative suite list directly from `tests/test_workbench.mojo` so every
 new test added there is picked up automatically. Uses bounded parallel Mojo invocations
@@ -53,7 +53,7 @@ COUPLED_TESTS: tuple[tuple[str, str], ...] = (
     ("test_workbench_play_recovery", "test_workbench_impacts"),
 )
 
-_IMPORT_RE = re.compile(r"^from\s+(test_workbench_[a-zA-Z0-9_]+)\s+import\s+main\s+as\s+([a-zA-Z0-9_]+)\s*$")
+_IMPORT_RE = re.compile(r"^from\s+(test_[a-zA-Z0-9_]+)\s+import\s+main\s+as\s+([a-zA-Z0-9_]+)\s*$")
 
 
 def parse_workbench_suites(monolith_path: Path = WORKBENCH_MONOLITH) -> list[tuple[str, str]]:

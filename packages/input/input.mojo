@@ -17,6 +17,7 @@ comptime INPUT_EVENT_RESIZE: UInt32 = 4
 comptime INPUT_EVENT_TEXT_CHAR: UInt32 = 5
 comptime INPUT_EVENT_POINTER_SCROLL: UInt32 = 6
 comptime INPUT_EVENT_KEY_UP: UInt32 = 7
+comptime INPUT_EVENT_FOCUS_LOST: UInt32 = 8
 
 # Cross-platform key codes (letters use ASCII 'A'..'Z', digits '0'..'9')
 comptime INPUT_KEY_NONE: UInt32 = 0
@@ -356,6 +357,13 @@ struct InputActionMap(Copyable, Movable):
             self.keys_down[word] &= ~bit
         self._resolve_actions()
 
+    def release_all(mut self):
+        """Release held keys and buttons. The next pointer event starts a new delta."""
+        self.keys_down = StaticTuple[UInt64, 4](fill=0)
+        self.mouse_down = 0
+        self.pointer_valid = 0
+        self._resolve_actions()
+
     def is_key_down(self, code: UInt32) -> Bool:
         var norm = input_normalize_key_code(code)
         if norm >= 256:
@@ -434,6 +442,8 @@ struct InputActionMap(Copyable, Movable):
         elif kind == INPUT_EVENT_POINTER_SCROLL:
             self.scroll_x += x
             self.scroll_y += y
+        elif kind == INPUT_EVENT_FOCUS_LOST:
+            self.release_all()
 
     def ingest_events(
         mut self,

@@ -63,9 +63,9 @@ width=1280
 height=720
 ```
 
-- Include all six keys exactly once. Use one `key=value` per line without extra spaces. Blank lines and lines beginning with `#` are allowed. The file limit is 4,096 bytes.
+- Include these six keys exactly once. `pak` is an optional seventh: `pak=level` names `level.mpak` in the assets folder as the scene pack that `malphas pack` ships unchanged and passes to `--pak`. Without it, a packed project draws the built-in shapes. Use one `key=value` per line without extra spaces. Blank lines and lines beginning with `#` are allowed. The file limit is 4,096 bytes.
 - `scenes` is a comma-separated list up to 255 bytes. Write basenames without `.mscene`. For example, `scenes=pedestal,main` opens `pedestal.mscene` first. Make sure that file exists beside the manifest before changing the order.
-- Scene basenames and the `assets` and `systems` subfolder names accept 1–31 ASCII letters, digits, underscores or hyphens. The editor rejects `CON`, `PRN`, `AUX`, `NUL`, `COM0` through `COM9` and `LPT0` through `LPT9` regardless of case. The project folder itself may contain spaces.
+- Scene and `pak` basenames and the `assets` and `systems` subfolder names accept 1–31 ASCII letters, digits, underscores or hyphens. The editor rejects `CON`, `PRN`, `AUX`, `NUL`, `COM0` through `COM9` and `LPT0` through `LPT9` regardless of case. The project folder itself may contain spaces.
 - `width` and `height` record intended Player dimensions from 1 to 16,384 pixels per axis. They leave the Workbench window unchanged.
 - **New Scene**, **Open by name** and **Save As** use the open project's folder. Save As changes the active destination and leaves the manifest alone. Without an open project, named files use the process working directory. Check the destination after undoing a document change.
 
@@ -219,7 +219,7 @@ Opening a scene that has a copy from an earlier run shows **Recover** and **Disc
 | Symptom | Check and next action |
 |---|---|
 | **Requires built-in meshes. Launch the project editor** or unexpected shapes | Save pending work separately. Relaunch with `pixi run project-editor` for the template and sample scenes. For another pack, reopen with the original mesh order before making edits. |
-| **Cannot read malphas.project or unsupported schema** | Check the selected folder and the six [manifest fields](#project-files-and-startup-order). Remove spaces around separators and check for duplicate keys. A valid manifest also needs a readable first scene. |
+| **Cannot read malphas.project or unsupported schema** | Check the selected folder and the [manifest fields](#project-files-and-startup-order). Remove spaces around separators and check for duplicate keys. A valid manifest also needs a readable first scene. |
 | **Stop playback first** or **Save changes before changing documents** | Stop even if paused. Commit the current field, finish any drag, then save the document. Check whether orbit or guiding changes explain a remaining asterisk. |
 | Save As appears to do nothing | The first confirmation shows a replacement warning for any destination. Review the basename. Choose **Save** only when the target is correct. If **Continue** is missing, check the name rules. |
 | **Save failed** or **Save failed: snapshot overflow** | Keep the editor open. Check the destination directory, write access and disk space. Try a fresh basename for an I/O failure. A new name cannot increase snapshot capacity. Preserve the last known-good file and avoid reloading over unsaved work. |
