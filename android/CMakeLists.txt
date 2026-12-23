@@ -48,6 +48,7 @@ target_include_directories(malphas_android_pal PRIVATE
     "${PHOENIX_PAL}"
 )
 target_compile_options(malphas_android_pal PRIVATE -Wall -Wextra -Werror -O2)
+target_link_options(malphas_android_pal PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,-z,common-page-size=16384")
 target_link_libraries(malphas_android_pal PRIVATE log m dl)
 
 # Optional static link of freestanding Mojo AArch64 core object when built via `pixi run build-android`
