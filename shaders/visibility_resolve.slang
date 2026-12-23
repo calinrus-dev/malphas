@@ -177,7 +177,7 @@ void reconstruct_barycentric_surface(
     } else {
         float3 fn = cross(wp1 - wp0, wp2 - wp0);
         float fl2 = dot(fn, fn);
-        out_world_n = (fl2 > 1e-12f) ? (fn * rsqrt(fl2)) : float3(0.0f, 1.0f, 0.0f);
+        out_world_n = (fl2 > 1e-30f) ? (fn * rsqrt(fl2)) : float3(0.0f, 1.0f, 0.0f);
     }
 }
 

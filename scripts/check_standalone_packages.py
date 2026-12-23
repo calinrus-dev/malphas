@@ -30,6 +30,7 @@ from math import (
     FrustumSIMD,
     Mat3x4,
     Mat3x4Tile,
+    Mat4f,
     Quat,
     QuatTile,
     TileF32,
@@ -48,7 +49,9 @@ from math import (
     quat_nlerp_tile,
     quat_rotate_vec3_tile,
     quat_to_mat3x4_tile,
+    remap_f32,
     sincos_tile_fast,
+    smoothstep_f32,
     verify_xform_layouts,
 )
 
@@ -63,6 +66,9 @@ def test_math_vec_and_oct_roundtrip() raises:
     assert_almost_equal(rel.x, Float32(1006.0), atol=1e-4)
     assert_almost_equal(rel.y, Float32(4.0), atol=1e-4)
     assert_almost_equal(rel.z, Float32(-4.0), atol=1e-4)
+    # 1 mm past a sector border, seen from the last Float32 before it.
+    var border = FloatingOriginPos(1, 0, 0, Vec3f(0.001, 0.0, 0.0)).relative_to_camera(0, 0, 0, Vec3f(999.99994, 0.0, 0.0))
+    assert_almost_equal(border.x, Float32(0.0010610352), atol=1e-8)
 
     var dirs = [
         Vec3f(1.0, 0.0, 0.0),
@@ -88,6 +94,62 @@ def test_math_vec_and_oct_roundtrip() raises:
     var tp = m.transform_point(Vec3f(1.0, 0.0, 0.0))
     assert_almost_equal(tp.x, Float32(2.0), atol=1e-4)
     assert_almost_equal(tp.z, Float32(-1.0), atol=1e-4)
+
+
+def test_math_ranges_in_either_order() raises:
+    assert_almost_equal(remap_f32(0.25, 1.0, 0.0, 0.0, 10.0), Float32(7.5), atol=1e-5)
+    assert_almost_equal(remap_f32(5e-8, 0.0, 1e-7, 0.0, 10.0), Float32(5.0), atol=1e-5)
+    assert_equal(remap_f32(2.0, 2.0, 2.0, 3.0, 9.0), Float32(3.0))
+    assert_almost_equal(smoothstep_f32(1.0, 0.0, 0.25), Float32(0.84375), atol=1e-6)
+    assert_equal(smoothstep_f32(2.0, 2.0, 1.5), Float32(0.0))
+    assert_equal(smoothstep_f32(2.0, 2.0, 2.0), Float32(1.0))
+
+
+def test_math_oct_near_a_pole_and_rgb9e5_words() raises:
+    # sqrt(1 - |z|) drops the azimuth this close to a pole.
+    var d = Vec3f(1e-4, 2e-4, 1.0).normalized()
+    var dec = clarberg_oct_decode(clarberg_oct_encode(d))
+    assert_almost_equal(dec.x, d.x, atol=1e-6)
+    assert_almost_equal(dec.y, d.y, atol=1e-6)
+    # EXT_texture_shared_exponent words: mantissa carry, small values, clamps and NaN.
+    var nan = Float32(0.0) / Float32(0.0)
+    var inf = Float32(1.0) / Float32(0.0)
+    assert_equal(pack_rgb9e5(0.9999, 0.0, 0.0), UInt32(0x80000100))
+    assert_equal(pack_rgb9e5(9.5367431640625e-7, 0.0, 0.0), UInt32(16))
+    assert_equal(pack_rgb9e5(nan, -1.0, inf), UInt32(0xFFFC0000))
+
+
+def test_math_mat4_edge_cases() raises:
+    # A uniform scale of 1e-4 has a determinant of 1e-12.
+    var small = Mat4f.from_trs(Vec3f(1.0, 2.0, 3.0), Quat.identity(), Vec3f(1e-4, 1e-4, 1e-4))
+    assert_almost_equal(small.inverse_affine().c0.x, Float32(1e4), atol=1e-2)
+    var flat = Mat4f.from_trs(Vec3f(1.0, 2.0, 3.0), Quat.from_yaw(0.3), Vec3f(0.0, 1.0, 1.0))
+    assert_equal(flat.inverse_affine().c3.x, Float32(0.0))
+    # Straight down with up = +Y: right stays +X and up becomes -Z.
+    var view = Mat4f.look_at(Vec3f(0.0, 5.0, 0.0), Vec3f(0.0, 0.0, 0.0))
+    assert_almost_equal(view.c0.x, Float32(1.0), atol=1e-6)
+    assert_almost_equal(view.c2.y, Float32(-1.0), atol=1e-6)
+    # Swapped near and far give reversed Z.
+    var proj = Mat4f.perspective_vk(1.0, 1.5, 100.0, 0.1)
+    assert_almost_equal(proj.transform_point(Vec3f(0.0, 0.0, -0.1)).z, Float32(1.0), atol=1e-5)
+    var ortho = Mat4f.orthographic_vk(6.0, -2.0, 3.0, -1.0, 20.0, 0.5)
+    assert_almost_equal(ortho.transform_point(Vec3f(6.0, -1.0, -20.0)).x, Float32(-1.0), atol=1e-6)
+    # w = 5e-7 still divides.
+    var w = Mat4f.perspective_vk(1.0, 1.5, 0.1, 100.0)
+    var near_eye = w.transform_point(Vec3f(1e-7, 0.0, -5e-7))
+    assert_almost_equal(near_eye.x, w.c0.x * Float32(0.2), atol=1e-6)
+
+
+def test_math_xform_lanes_and_slerp() raises:
+    var alone = sincos_tile_fast(TileF32(27.488935))
+    var mixed = TileF32(27.488935)
+    mixed[7] = 9000.0
+    assert_equal(sincos_tile_fast(mixed)[0][0], alone[0][0])
+    # Third reduction constant: cos(1991483648) = -0.50427378.
+    assert_almost_equal(sincos_tile_fast(TileF32(1991483600.0))[1][0], Float32(-0.50427378), atol=1e-7)
+    # 1/16 rad at t = 1/4, where nlerp is off by 1e-6 rad.
+    var q = Quat.identity().slerp(Quat.from_yaw(0.0625), 0.25)
+    assert_almost_equal(q.y, Float32(0.0078124205), atol=5e-8)
 
 
 def test_math_xform_simd_kernels() raises:
@@ -141,7 +203,7 @@ def test_math_xform_simd_kernels() raises:
     assert_true(not frustum_test_aabb_tile(frustum, far_box)[0])
 
     # Scalar Vec4f, Mat4f (Vulkan RH 0..1), Quat.slerp, and smoothstep_f32
-    from math import Vec4f, Mat4f, Quat, smoothstep_f32, verify_mat4_layout
+    from math import Vec4f, verify_mat4_layout
     verify_mat4_layout()
     var v4 = (Vec4f(1.0, 2.0, 3.0, 4.0) + Vec4f(1.0, 0.0, -1.0, 0.0)) * Float32(0.5)
     assert_almost_equal(v4.x, Float32(1.0), atol=1e-5)

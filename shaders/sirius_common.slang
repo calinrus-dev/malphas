@@ -87,16 +87,17 @@ float3 sirius_unpack_oct_u8x2(uint p16) {
     return clarberg_decode_vis(float2(float(p16 & 0xFFu), float((p16 >> 8u) & 0xFFu)) * (1.0f / 255.0f));
 }
 
-uint sirius_pack_rgb9e5(float3 rgb_in) {
-    float3 c = clamp(rgb_in, float3(0.0f, 0.0f, 0.0f), float3(65408.0f, 65408.0f, 65408.0f));
-    float max_c = max(c.x, max(c.y, c.z));
-    if (max_c < 1.52587890625e-5f) return 0u;
-    int exp_s = clamp(int(floor(log2(max_c))) + 1, -15, 16);
-    float scale = 512.0f / exp2(float(exp_s));
-    return min(uint(c.x * scale + 0.5f), 511u)
-         | (min(uint(c.y * scale + 0.5f), 511u) << 9u)
-         | (min(uint(c.z * scale + 0.5f), 511u) << 18u)
-         | (uint(exp_s + 15) << 27u);
+// EXT_texture_shared_exponent. NaN and negatives give 0.
+uint sirius_pack_rgb9e5(float3 rgb) {
+    // Patterns above +Inf are NaN or negative. 0x477F8000 is 65408, the largest code.
+    uint3 bits = asuint(rgb);
+    bits = select(bits > 0x7F800000u, uint3(0u), min(bits, uint3(0x477F8000u)));
+    // Adding 0x4000 carries into the exponent when the largest mantissa would round to 512.
+    uint e = max((max(bits.x, max(bits.y, bits.z)) + 0x4000u) >> 23u, 111u) - 111u;
+    float3 scaled = asfloat(bits) * asfloat((151u - e) << 23u);
+    uint3 m = uint3(scaled);
+    m += uint3(scaled - float3(m) >= 0.5f);
+    return m.x | (m.y << 9u) | (m.z << 18u) | (e << 27u);
 }
 
 uint sirius_row_sum4(uint r) {
@@ -201,7 +202,7 @@ float3 sirius_xform_normal(GpuInstanceXform xf, float3 ln) {
     float sgn = (dot(c0, n0) < 0.0f) ? -1.0f : 1.0f;
     float3 wn = (n0 * ln.x + n1 * ln.y + n2 * ln.z) * sgn;
     float l2 = dot(wn, wn);
-    return (l2 > 1e-12f) ? (wn * rsqrt(l2)) : float3(0.0f, 1.0f, 0.0f);
+    return (l2 > 1e-30f) ? (wn * rsqrt(l2)) : float3(0.0f, 1.0f, 0.0f);
 }
 
 // Gently bends shading normal toward view vector at grazing angles to prevent black grazing pixels.

@@ -146,7 +146,7 @@ bool reconstruct_vis_probe(
     } else {
         float3 fn = cross(wp1 - wp0, wp2 - wp0);
         float fl2 = dot(fn, fn);
-        out_n = (fl2 > 1e-12f) ? (fn * rsqrt(fl2)) : float3(0.0f, 1.0f, 0.0f);
+        out_n = (fl2 > 1e-30f) ? (fn * rsqrt(fl2)) : float3(0.0f, 1.0f, 0.0f);
     }
     return true;
 }
@@ -186,7 +186,7 @@ bool test_shadow_ray_sirius(float3 ro, float3 rd, uint ignore_inst, uint inst_ca
         float3 tr = float3(xf.world_rel_cam[0][3], xf.world_rel_cam[1][3], xf.world_rel_cam[2][3]);
         float3 n0 = cross(c1, c2), n1 = cross(c2, c0), n2 = cross(c0, c1);
         float det = dot(c0, n0);
-        if (abs(det) < 1e-9f) continue;
+        if (det * det <= 1e-12f * dot(c0, c0) * dot(c1, c1) * dot(c2, c2)) continue;
         float inv_det = 1.0f / det;
         float3 dro = ro - tr;
         float3 lo = float3(dot(n0, dro), dot(n1, dro), dot(n2, dro)) * inv_det;
@@ -301,7 +301,7 @@ bool trace_scene_ray(
         float3 tr = float3(xf.world_rel_cam[0][3], xf.world_rel_cam[1][3], xf.world_rel_cam[2][3]);
         float3 n0 = cross(c1, c2), n1 = cross(c2, c0), n2 = cross(c0, c1);
         float det = dot(c0, n0);
-        if (abs(det) < 1e-9f) continue;
+        if (det * det <= 1e-12f * dot(c0, c0) * dot(c1, c1) * dot(c2, c2)) continue;
         float inv_det = 1.0f / det;
         float3 dro = ro - tr;
         float3 lo = float3(dot(n0, dro), dot(n1, dro), dot(n2, dro)) * inv_det;

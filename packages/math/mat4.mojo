@@ -1,9 +1,15 @@
 """Freestanding 64-byte column-major Mat4f (Vulkan 0..1 RH clip-space projections & affine inverse)."""
 
-from std.math import tan
+from std.math import sqrt, tan
 from std.sys import size_of
 from .vec import Vec3f, Vec4f
 from .xform import Mat3x4, Quat
+
+
+@always_inline
+def _extent(lo: Float32, hi: Float32) -> Float32:
+    """Signed length of a projection range. An empty range gives 1e-5."""
+    return hi - lo if hi != lo else Float32(1e-5)
 
 
 @fieldwise_init
@@ -51,7 +57,8 @@ struct Mat4f(TrivialRegisterPassable):
     @always_inline
     def transform_point(self, p: Vec3f) -> Vec3f:
         var r = self.transform_vec4(Vec4f(p.x, p.y, p.z, 1.0))
-        if abs(r.w) > Float32(1e-6) and abs(r.w - Float32(1.0)) > Float32(1e-6):
+        # w == 1 is an affine point and w == 0 a point at infinity.
+        if r.w != Float32(0.0) and r.w != Float32(1.0):
             var inv_w = Float32(1.0) / r.w
             return Vec3f(r.x * inv_w, r.y * inv_w, r.z * inv_w)
         return r.xyz()
@@ -76,10 +83,37 @@ struct Mat4f(TrivialRegisterPassable):
     @staticmethod
     @always_inline
     def look_at(eye: Vec3f, target: Vec3f, up: Vec3f = Vec3f(0.0, 1.0, 0.0)) -> Self:
-        """Right-handed view matrix looking down -Z."""
+        """
+        Right-handed view matrix looking down -Z. When up is parallel to the view,
+        the right axis is +X, or +Z if the view is close to X, made orthogonal to it.
+        """
         var f = (target - eye).normalized()
-        var s = f.cross(up).normalized()
-        var u = s.cross(f)
+        # The cross product in Float64 keeps the right axis exact when up is nearly parallel.
+        var fx = Float64(f.x); var fy = Float64(f.y); var fz = Float64(f.z)
+        var dx = Float64(target.x) - Float64(eye.x)
+        var dy = Float64(target.y) - Float64(eye.y)
+        var dz = Float64(target.z) - Float64(eye.z)
+        var len = sqrt(dx * dx + dy * dy + dz * dz)
+        if len > 0.0:
+            fx = dx / len; fy = dy / len; fz = dz / len
+        var ux = Float64(up.x); var uy = Float64(up.y); var uz = Float64(up.z)
+        var sx = fy * uz - fz * uy
+        var sy = fz * ux - fx * uz
+        var sz = fx * uy - fy * ux
+        var s2 = sx * sx + sy * sy + sz * sz
+        if not (s2 > 1e-24 * (ux * ux + uy * uy + uz * uz)):
+            if abs(fx) < 0.9:
+                sx = 1.0 - fx * fx; sy = -fx * fy; sz = -fx * fz
+            else:
+                sx = -fz * fx; sy = -fz * fy; sz = 1.0 - fz * fz
+            s2 = sx * sx + sy * sy + sz * sz
+        var inv = 1.0 / sqrt(s2)
+        var s = Vec3f(Float32(sx * inv), Float32(sy * inv), Float32(sz * inv))
+        var u = Vec3f(
+            Float32((sy * fz - sz * fy) * inv),
+            Float32((sz * fx - sx * fz) * inv),
+            Float32((sx * fy - sy * fx) * inv),
+        )
         return Self(
             Vec4f(s.x, u.x, -f.x, 0.0),
             Vec4f(s.y, u.y, -f.y, 0.0),
@@ -92,7 +126,7 @@ struct Mat4f(TrivialRegisterPassable):
     def perspective_vk(fov_y_rad: Float32, aspect: Float32, z_near: Float32, z_far: Float32) -> Self:
         """Right-handed Vulkan clip-space perspective (Y flipped, Z in [0, 1])."""
         var f = Float32(1.0) / tan(fov_y_rad * Float32(0.5))
-        var inv_range = Float32(1.0) / max(z_far - z_near, Float32(1e-5))
+        var inv_range = Float32(1.0) / _extent(z_near, z_far)
         return Self(
             Vec4f(f / max(aspect, Float32(1e-4)), 0.0, 0.0, 0.0),
             Vec4f(0.0, -f, 0.0, 0.0),
@@ -106,9 +140,9 @@ struct Mat4f(TrivialRegisterPassable):
         left: Float32, right: Float32, bottom: Float32, top: Float32, z_near: Float32, z_far: Float32
     ) -> Self:
         """Right-handed Vulkan clip-space orthographic (Y flipped, Z in [0, 1])."""
-        var rl = Float32(1.0) / max(right - left, Float32(1e-5))
-        var tb = Float32(1.0) / max(top - bottom, Float32(1e-5))
-        var inv_fn = Float32(1.0) / max(z_far - z_near, Float32(1e-5))
+        var rl = Float32(1.0) / _extent(left, right)
+        var tb = Float32(1.0) / _extent(bottom, top)
+        var inv_fn = Float32(1.0) / _extent(z_near, z_far)
         return Self(
             Vec4f(Float32(2.0) * rl, 0.0, 0.0, 0.0),
             Vec4f(0.0, -Float32(2.0) * tb, 0.0, 0.0),
@@ -118,32 +152,14 @@ struct Mat4f(TrivialRegisterPassable):
 
     @always_inline
     def inverse_affine(self) -> Self:
-        """Exact inverse for affine 3D TRS matrices (upper-left 3x3 + translation)."""
-        var a = self.c0.xyz()
-        var b = self.c1.xyz()
-        var c = self.c2.xyz()
-        var r0 = b.cross(c)
-        var r1 = c.cross(a)
-        var r2 = a.cross(b)
-        var det = a.dot(r0)
-        if abs(det) <= Float32(1e-12):
-            return Self.identity()
-        var inv_det = Float32(1.0) / det
-        var ic0 = Vec3f(r0.x * inv_det, r1.x * inv_det, r2.x * inv_det)
-        var ic1 = Vec3f(r0.y * inv_det, r1.y * inv_det, r2.y * inv_det)
-        var ic2 = Vec3f(r0.z * inv_det, r1.z * inv_det, r2.z * inv_det)
-        var t = self.c3.xyz()
-        var it = Vec3f(
-            -(ic0.x * t.x + ic1.x * t.y + ic2.x * t.z),
-            -(ic0.y * t.x + ic1.y * t.y + ic2.y * t.z),
-            -(ic0.z * t.x + ic1.z * t.y + ic2.z * t.z),
+        """Inverse of an affine matrix (upper-left 3x3 + translation). See Mat3x4.inverse_affine."""
+        var m = Mat3x4(
+            self.c0.x, self.c0.y, self.c0.z,
+            self.c1.x, self.c1.y, self.c1.z,
+            self.c2.x, self.c2.y, self.c2.z,
+            self.c3.x, self.c3.y, self.c3.z,
         )
-        return Self(
-            Vec4f(ic0.x, ic0.y, ic0.z, 0.0),
-            Vec4f(ic1.x, ic1.y, ic1.z, 0.0),
-            Vec4f(ic2.x, ic2.y, ic2.z, 0.0),
-            Vec4f(it.x, it.y, it.z, 1.0),
-        )
+        return Self.from_mat3x4(m.inverse_affine())
 
 
 def verify_mat4_layout():

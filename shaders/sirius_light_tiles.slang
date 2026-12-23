@@ -78,7 +78,7 @@ void cs_sirius_light_tiles(uint3 tid : SV_DispatchThreadID) {
 
     float3 fn = cross(wp1 - wp0, wp2 - wp0);
     float fl2 = dot(fn, fn);
-    float3 ne = (fl2 > 1e-12f) ? (fn * rsqrt(fl2)) : float3(0.0f, 1.0f, 0.0f);
+    float3 ne = (fl2 > 1e-30f) ? (fn * rsqrt(fl2)) : float3(0.0f, 1.0f, 0.0f);
 
     uint mcnt = max(lpc.bda_sirius_globals[0].pad.x, 1u);
     uint mi = et.mat_idx % mcnt;
@@ -95,7 +95,7 @@ void cs_sirius_light_tiles(uint3 tid : SV_DispatchThreadID) {
             .SampleLevel(g_bindless_samplers[1], uv, 0.0f).rgb;
     }
 
-    float pdf_area = max((et.power * et.inv_total_power) / max(et.area, 1e-6f), 1e-8f);
+    float pdf_area = max((et.power * et.inv_total_power) / max(et.area, 1e-7f), 1e-8f);  // PAL admits area > 1e-7
     out_s.pos          = ep;
     out_s.normal_oct   = sirius_pack_oct_u16x2(ne);
     out_s.rad_rgb9e5   = sirius_pack_rgb9e5(em);

@@ -48,16 +48,19 @@ def sincos_tile_fast(x: TileF32) -> Tuple[TileF32, TileF32]:
     - Beyond |x| > 2e9 rad (where Float32 ULP exceeds 256 rad), lanes are safely
       clamped to a bounded finite phase in [-1, 1] without integer overflow.
     """
-    if not abs(x).gt(TileF32(8192.0)).reduce_or():
-        var k = round(x * TileF32(0.63661977236758134308))
-        var r = k.fma(
-            TileF32(-7.549789948768648e-8),
-            k.fma(
-                TileF32(-4.837512969970703125e-4),
-                k.fma(TileF32(-1.5703125), x),
-            ),
-        )
-        return _sincos_poly_quadrant(r, k.cast[DType.int32]())
+    var large = abs(x).gt(TileF32(8192.0))
+    var x_fast = large.select(TileF32(0.0), x)
+    var k = round(x_fast * TileF32(0.63661977236758134308))
+    var r = k.fma(
+        TileF32(-7.549789948768648e-8),
+        k.fma(
+            TileF32(-4.837512969970703125e-4),
+            k.fma(TileF32(-1.5703125), x_fast),
+        ),
+    )
+    var fast = _sincos_poly_quadrant(r, k.cast[DType.int32]())
+    if not large.reduce_or():
+        return fast
 
     # Extended 3-term Float64 Cody-Waite reduction: P1 + P2 + P3 == pi/2 to 0 ULP,
     # with P1 and P2 truncated to 24-bit mantissas so k*P1 and k*P2 are exact for |k| < 2^29.
@@ -66,7 +69,7 @@ def sincos_tile_fast(x: TileF32) -> Tuple[TileF32, TileF32]:
     var x_safe = in_range.select(x64, TileF64(0.0))
     var k64 = round(x_safe * TileF64(0.63661977236758134308))
     var r64 = k64.fma(
-        TileF64(1.7763568394002505e-15),
+        TileF64(1.7151244994428829e-15),
         k64.fma(
             TileF64(4.371138828673793e-8),
             k64.fma(TileF64(-1.5707963705062866), x_safe),
@@ -76,7 +79,7 @@ def sincos_tile_fast(x: TileF32) -> Tuple[TileF32, TileF32]:
     var sc = _sincos_poly_quadrant(r64.cast[DType.float32](), q)
     var s_clamped = min(max(sc[0], TileF32(-1.0)), TileF32(1.0))
     var c_clamped = min(max(sc[1], TileF32(-1.0)), TileF32(1.0))
-    return (s_clamped, c_clamped)
+    return (large.select(s_clamped, fast[0]), large.select(c_clamped, fast[1]))
 
 
 @fieldwise_init
@@ -163,7 +166,7 @@ struct Quat(TrivialRegisterPassable):
         var d = self.dot(b)
         var s: Float32 = -1.0 if d < 0.0 else 1.0
         var ad = abs(d)
-        if ad > Float32(0.9995):
+        if ad > Float32(0.99995):
             return self.nlerp(b, t)
         var theta = acos(min(ad, Float32(1.0)))
         var inv_sin = Float32(1.0) / sin(theta)
@@ -239,6 +242,48 @@ struct Mat3x4(TrivialRegisterPassable):
             0.0, 1.0, 0.0,
             0.0, 0.0, 1.0,
             0.0, 0.0, 0.0,
+        )
+
+    def inverse_affine(self) -> Self:
+        """
+        Cofactor inverse in Float64. A matrix that is singular to Float32 precision,
+        |det| <= 2^-22 times the permanent of the absolute entries, gives identity.
+        """
+        var a00 = Float64(self.c0x); var a01 = Float64(self.c1x); var a02 = Float64(self.c2x)
+        var a10 = Float64(self.c0y); var a11 = Float64(self.c1y); var a12 = Float64(self.c2y)
+        var a20 = Float64(self.c0z); var a21 = Float64(self.c1z); var a22 = Float64(self.c2z)
+
+        var i00 = a11 * a22 - a12 * a21
+        var i10 = a12 * a20 - a10 * a22
+        var i20 = a10 * a21 - a11 * a20
+        var det = a00 * i00 + a01 * i10 + a02 * i20
+        # Same degree in the scale of the matrix as det, so the test is scale free.
+        var perm = (
+            abs(a00) * (abs(a11 * a22) + abs(a12 * a21))
+            + abs(a01) * (abs(a12 * a20) + abs(a10 * a22))
+            + abs(a02) * (abs(a10 * a21) + abs(a11 * a20))
+        )
+        if not (abs(det) > perm * 2.384185791015625e-7):
+            return Self.identity()
+        var inv_det = 1.0 / det
+        i00 *= inv_det
+        i10 *= inv_det
+        i20 *= inv_det
+        var i01 = (a02 * a21 - a01 * a22) * inv_det
+        var i11 = (a00 * a22 - a02 * a20) * inv_det
+        var i21 = (a01 * a20 - a00 * a21) * inv_det
+        var i02 = (a01 * a12 - a02 * a11) * inv_det
+        var i12 = (a02 * a10 - a00 * a12) * inv_det
+        var i22 = (a00 * a11 - a01 * a10) * inv_det
+
+        var tx = Float64(self.c3x); var ty = Float64(self.c3y); var tz = Float64(self.c3z)
+        return Self(
+            Float32(i00), Float32(i10), Float32(i20),
+            Float32(i01), Float32(i11), Float32(i21),
+            Float32(i02), Float32(i12), Float32(i22),
+            Float32(-(i00 * tx + i01 * ty + i02 * tz)),
+            Float32(-(i10 * tx + i11 * ty + i12 * tz)),
+            Float32(-(i20 * tx + i21 * ty + i22 * tz)),
         )
 
     @always_inline
