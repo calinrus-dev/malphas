@@ -76,12 +76,20 @@ bool sirius_reconnection_shift(
 }
 
 #ifdef USE_HW_RAY_QUERY
-bool sirius_spatial_vis_unoccluded(float3 ro, float3 rd, float dist) {
+// Reused samples are known to about 4 cm: bounce distances start at the 3 cm lifted origin, and both shading points
+// are rebuilt from half-float depth. The ray stops that far short of the sample.
+bool sirius_spatial_vis_unoccluded(float3 x, float3 n, float3 dir, float dist) {
     RayDesc ray;
-    ray.Origin    = ro;
-    ray.Direction = rd;
+    ray.Origin    = x + n * 0.035f;
+    ray.Direction = dir;
     ray.TMin      = 0.02f;
-    ray.TMax      = (dist < SIRIUS_SKY_DIST_THRESH) ? max(dist - 0.04f, 0.025f) : 64.0f;
+    ray.TMax      = 64.0f;
+    if (dist < SIRIUS_SKY_DIST_THRESH) {
+        float3 to_s = x + dir * dist - ray.Origin;
+        float len = max(length(to_s), 1e-4f);
+        ray.Direction = to_s / len;
+        ray.TMax      = max(len - 0.04f, 0.025f);
+    }
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> q;
     q.TraceRayInline(g_tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE, 0x01u, ray);
     q.Proceed();
@@ -358,7 +366,7 @@ void cs_sirius_spatial(uint3 tid : SV_DispatchThreadID) {
 #ifdef USE_HW_RAY_QUERY
     // Winner-only RT visibility validation: eliminates light/shadow leaking across corners with <= 1 ray/px.
     if (selected_neighbor && acc.weight_W > 0.0f && has_world_recon) {
-        if (!sirius_spatial_vis_unoccluded(xc + cn * 0.035f, win_dir, win_dist)) {
+        if (!sirius_spatial_vis_unoccluded(xc, cn, win_dir, win_dist)) {
             acc.weight_W = 0.0f;
         }
     }

@@ -40,27 +40,41 @@ A permanent local reference battery lives under `bench/.cache/golden_master/` (g
 5. **GPU LUT bank wiring ([`pal/vk_lut_bank.h`](../pal/vk_lut_bank.h), [`pal/vk_post.c`](../pal/vk_post.c), [`shaders/lut_bank.slang`](../shaders/lut_bank.slang)):** Packs the validated `assets/luts/` tables into one ReBAR-preferred BDA buffer exposed via a 64-byte `LutBankHeaderGPU` appended to `FrameExt320GPU` (`0` C ABI or descriptor-set changes, aligned 32-bit BDA loads with no `VK_KHR_8bit_storage` requirement). [`shaders/sirius_restir.slang`](../shaders/sirius_restir.slang) and [`shaders/sirius_reuse.slang`](../shaders/sirius_reuse.slang) now draw toroidal STBN `128×128×64` samples, and [`shaders/volumetrics.slang`](../shaders/volumetrics.slang) uses STBN ray-march jitter plus `128³` divergence-free Curl-Worley volumetric density modulation.
 6. **Off-screen bounce-2 emissive NEE, single-sided emitter flags & Tier-0 SDF parity ([`shaders/sirius_light_tiles.slang`](../shaders/sirius_light_tiles.slang), [`shaders/sirius_common.slang`](../shaders/sirius_common.slang), [`shaders/sirius_guide.slang`](../shaders/sirius_guide.slang), [`shaders/sirius_restir.slang`](../shaders/sirius_restir.slang)):** Packed `MAT_FLAG_DOUBLE_SIDED` into `SiriusLightSample32::flags` bit 1 so single-sided area emitters no longer illuminate behind their backface; added unbiased Light-Tile NEE on World Cache misses at secondary hits (opaque shadow ray) so off-screen slit/baffle surfaces no longer drop 2nd/3rd-bounce transport; fixed Tier-0 SDF clipmap self-occlusion (`t >= max(1.15 * v0, 0.14)`), step-exhaustion leak (`return false`), 4-tap tetrahedron SDF normals, and multi-cascade cache lookup.
 
-### 12-Scene Golden Master Baseline (RTX 3070 Ti, `960×540`, STBN + Off-Screen NEE Active)
+### 12-Scene Golden Master Baseline (RTX 3070 Ti Laptop, `960×540`)
 
-Measured with [`bench/run_golden_master.py`](../bench/run_golden_master.py) (`--frames 128` Tier-1 RT; `--frames 64 --disable-rt` Tier-0 SDF):
+Measured with [`bench/run_golden_master.py`](../bench/run_golden_master.py), mean of three runs (two for the first value): `--frames 128` for Tier 1 (ray query) and `--frames 64 --disable-rt` for Tier 0 (SDF). Each cell holds three values:
 
-| Scene | Ref spp | Tier-1 PSNR (dB) | Tier-1 Energy | Tier-1 GPU (ms) | Tier-0 SDF PSNR (dB) | Tier-0 Energy | Tier-0 GPU (ms) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `01_cornell_classic` | 4096 | 22.79 | 0.830 | 1.63 | 20.54 | 0.814 | 1.43 |
-| `02_cornell_glossy_boxes` | 4096 | 20.99 | 0.877 | 1.23 | 20.15 | 0.817 | 1.62 |
-| `03_slit_aperture_indirect` | 8192 | 21.21 | 0.842 | 1.32 | 17.62 | 1.648 | 1.76 |
-| `04_rough_metallic_gallery` | 4096 | 16.51 | 0.743 | 3.73 | 19.83 | 0.878 | 1.87 |
-| `05_small_area_contact` | 8192 | 21.05 | 0.649 | 2.23 | 21.09 | 1.593 | 1.98 |
-| `06_color_bleed_corridor` | 4096 | 28.03 | 0.630 | 2.78 | 17.26 | 9.495 | 1.29 |
-| `07_thin_wall_leak_test` | 4096 | 20.87 | 0.798 | 4.09 | 13.07 | 0.979 | 1.61 |
-| `08_emissive_grid_16` | 4096 | 22.08 | 0.885 | 1.37 | 22.44 | 1.005 | 2.27 |
-| `09_grazing_floor_reflections` | 4096 | 21.84 | 0.876 | 1.43 | 21.66 | 0.858 | 1.54 |
-| `10_double_sided_baffles` | 4096 | 19.05 | 0.700 | 1.32 | 19.83 | 0.908 | 1.72 |
-| `11_white_furnace_room` | 4096 | 21.00 | 0.777 | 1.57 | 16.17 | 0.631 | 1.90 |
-| `12_high_contrast_alcove` | 8192 | 22.54 | 0.921 | 1.34 | 21.73 | 1.132 | 1.89 |
-| **Aggregate (12 scenes)** | — | **21.50** | **0.794** | **2.00** | **19.28** | **1.730** | **1.74** |
+1. The engine lit by a sun and the default sky, as the runner did before. The references contain area emitters only.
+2. The same engine in the black environment of the references (`--no-sun` and a black HDRI).
+3. The current engine in that environment.
 
-- **Improvement vs prior STBN baseline:** Tier-1 RT aggregate ROI PSNR rose from `19.67 dB` to **`21.50 dB`** (`+1.83 dB`, energy `0.738 -> 0.794`), with `+5.42 dB` on `03_slit_aperture_indirect` (`15.79 -> 21.21 dB`, `ROI_E 0.591 -> 0.842`), `+4.38 dB` on `07_thin_wall_leak_test`, `+3.39 dB` on `12_high_contrast_alcove`, and `+2.55 dB` on `10_double_sided_baffles` (`16.50 -> 19.05 dB`, `ROI_E 0.595 -> 0.700`). Tier-0 SDF rose from `12.13 dB` (5-scene subset) to **`19.28 dB`** across all 12 scenes (within `2.22 dB` of Tier-1 HW RT; thin sub-voxel walls like `06_color_bleed_corridor` remain a documented `0.125 m` SDF clipmap limit).
+The step from 1 to 2 is the correction of the comparison. The step from 2 to 3 is the change in the engine. Numbers elsewhere on this page that predate the black environment, such as the FLIP and PSNR gains in the list above, include the extra light.
+
+| Scene | Tier 1 energy | Tier 1 PSNR (dB) | Tier 1 FLIP | Tier 0 energy | Tier 0 PSNR (dB) | Tier 0 FLIP |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `01_cornell_classic` † | 0.829 → 0.797 → 0.925 | 22.79 → 21.40 → 27.42 | 0.217 → 0.219 → 0.149 | 0.813 → 0.675 → 0.677 | 20.54 → 18.02 → 18.07 | 0.291 → 0.334 → 0.332 |
+| `02_cornell_glossy_boxes` † | 0.878 → 0.845 → 0.938 | 20.97 → 21.72 → 24.89 | 0.258 → 0.230 → 0.176 | 0.817 → 0.749 → 0.720 | 20.15 → 18.45 → 17.15 | 0.337 → 0.350 → 0.363 |
+| `03_slit_aperture_indirect` † | 0.840 → 0.802 → 0.852 | 21.13 → 20.00 → 20.57 | 0.303 → 0.336 → 0.316 | 1.636 → 0.809 → 0.810 | 17.67 → 18.69 → 18.69 | 0.382 → 0.345 → 0.346 |
+| `04_rough_metallic_gallery` | 0.743 → 0.718 → 0.987 | 16.48 → 16.56 → 24.76 | 0.330 → 0.316 → 0.162 | 0.878 → 0.677 → 0.646 | 19.82 → 15.98 → 14.66 | 0.282 → 0.377 → 0.379 |
+| `05_small_area_contact` † | 0.649 → 0.590 → 0.809 | 21.05 → 19.66 → 27.38 | 0.231 → 0.272 → 0.180 | 1.590 → 0.641 → 0.631 | 21.11 → 21.07 → 20.94 | 0.314 → 0.291 → 0.294 |
+| `06_color_bleed_corridor` | 0.630 → 0.007 → 0.008 | 28.03 → 26.53 → 26.55 | 0.074 → 0.084 → 0.084 | 9.516 → 0.012 → 0.011 | 17.25 → 26.44 → 26.44 | 0.350 → 0.083 → 0.083 |
+| `07_thin_wall_leak_test` † | 0.799 → 0.793 → 0.908 | 20.89 → 20.51 → 27.75 | 0.254 → 0.260 → 0.176 | 0.976 → 0.935 → 0.949 | 13.09 → 12.99 → 13.01 | 0.577 → 0.566 → 0.565 |
+| `08_emissive_grid_16` | 0.885 → 0.875 → 0.939 | 22.09 → 21.71 → 24.68 | 0.228 → 0.239 → 0.189 | 1.005 → 0.689 → 0.697 | 22.40 → 17.29 → 17.43 | 0.258 → 0.373 → 0.366 |
+| `09_grazing_floor_reflections` | 0.873 → 0.870 → 1.045 | 21.75 → 21.70 → 26.41 | 0.275 → 0.276 → 0.203 | 0.847 → 0.836 → 0.923 | 21.35 → 20.56 → 21.82 | 0.291 → 0.301 → 0.276 |
+| `10_double_sided_baffles` | 0.695 → 0.681 → 0.807 | 18.98 → 18.28 → 22.08 | 0.338 → 0.355 → 0.268 | 0.906 → 0.608 → 0.612 | 19.86 → 15.18 → 15.26 | 0.302 → 0.434 → 0.432 |
+| `11_white_furnace_room` | 0.776 → 0.762 → 0.849 | 20.95 → 20.21 → 25.29 | 0.247 → 0.263 → 0.192 | 0.631 → 0.571 → 0.574 | 16.16 → 14.50 → 14.56 | 0.376 → 0.423 → 0.420 |
+| `12_high_contrast_alcove` † | 0.919 → 0.916 → 0.994 | 22.53 → 22.37 → 26.00 | 0.179 → 0.185 → 0.145 | 1.131 → 1.011 → 1.013 | 21.74 → 23.54 → 23.51 | 0.261 → 0.202 → 0.202 |
+| **Mean, 12 scenes** | 0.793 → 0.721 → 0.838 | 21.47 → 20.89 → 25.32 | 0.244 → 0.253 → 0.187 | 1.729 → 0.684 → 0.689 | 19.26 → 18.56 → 18.46 | 0.335 → 0.340 → 0.338 |
+| Mean, tuning scenes † | 0.819 → 0.791 → 0.904 | 21.56 → 20.94 → 25.67 | 0.240 → 0.250 → 0.190 | 1.161 → 0.803 → 0.800 | 19.05 → 18.79 → 18.56 | 0.360 → 0.348 → 0.350 |
+| Mean, held-out scenes | 0.767 → 0.652 → 0.772 | 21.38 → 20.83 → 24.96 | 0.249 → 0.255 → 0.183 | 2.297 → 0.565 → 0.577 | 19.47 → 18.33 → 18.36 | 0.310 → 0.332 → 0.326 |
+
+† Scene used by [`bench/autotune_sirius.py`](../bench/autotune_sirius.py). Runs differ by at most `±0.006` in energy (`±0.011` in the first Tier 0 value), `±0.08 dB` and `±0.0034` in FLIP.
+
+- **Tier 1** improved because emissive shadow rays now end at the light sample. They ended up to 3 cm behind the emitter, which then shadowed its own sample.
+- **Tier 0** loses most of its apparent energy in step 2: the old values contained sky that leaked through the SDF (`06_color_bleed_corridor`, `9.516`). Step 3 has two parts. Direct light keeps its full weight, because SDF hits return no emission to complement it (`09_grazing_floor_reflections` gains `1.26 dB`). A specular ray that leaves the screen reads the bound HDRI, black here, where it used to add a fixed studio gradient. That gradient had hidden missing light, so `02_cornell_glossy_boxes` and `04_rough_metallic_gallery` lose `1.3 dB`.
+- **Position.** Both tiers now give the same result anywhere in the world. Scene 11 in Tier 0 has a linear energy of `0.457`, `0.459` and `0.454` at `X = 0`, `40 m` and `10 km`; it was `0.459` and `0.358` at the first two. A shift of less than one `0.125 m` voxel still changes Tier 0, because the shader reads the nearest voxel.
+- **Tier 0 by distance.** Voxels measure `0.125`, `0.25` and `0.5 m` up to `7.6`, `15` and `30 m` from the camera. In the last cascade, light passes a wall that stands closer than `0.75 m` to the emitter: the wall of `06_color_bleed_corridor` reads `0.22` from `20 m`, against `0.001` in Tier 1. Beyond `30 m` a surface sees the sky and the sun without occlusion: `07_thin_wall_leak_test` under the default sky reads `1.02` from `35 m`, against `0.42` in Tier 1. A `1 m` cascade would only lower that to `0.90`. Removing the sky there gives `0.84`, but darkens open ground beyond `46 m` to `0.72` of Tier 1.
+- **Known limits.** The energy column includes bloom, which the references do not have: without it, Tier 1 reads up to `0.15` lower (`03_slit_aperture_indirect`). In `06_color_bleed_corridor` the vertex normals and the winding of the emitter disagree, and light sampling follows the winding. Tier 0 uses one constant albedo at bounce hits.
 - **Temporal disocclusion pan (`temporal_pan_seq`, 5 keyframes `00, 03, 06, 09, 11`, `640×360`, 64f vs 2048-spp Mitsuba 3):** mean FLIP `0.4251` (`0.3970–0.4432`, stable across camera motion).
 
 ## Headless NVIDIA L4 (24 GB Ada) Reference Benchmarks

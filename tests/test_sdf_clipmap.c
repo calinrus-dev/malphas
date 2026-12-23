@@ -30,7 +30,7 @@ int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
     s->bounds = (GpuMeshBounds32){{-.375f,-.375f,-.375f},0,{.375f,.375f,.375f},0};
     SdfUpdatePush64GPU push = {.bda_sdf_clipmap=address, .bda_instances=address+offsetof(Scene,xform),
         .bda_inst_meta=address+offsetof(Scene,meta), .bda_mesh_assets=address+offsetof(Scene,asset),
-        .base_voxel_size=.125f, .slice_start=Start, .slice_count=Slices, .frame_index=7};
+        .base_voxel_size=.125f, .slice_start=Start, .slice_count=Slices, .slice_axis=2};
 
     enum { Empty, Excluded, Sparse, Dense };
     static const struct { const char *name; int kind, index, samples[3]; } cases[] = {
@@ -58,7 +58,7 @@ int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
         }
         memset(s->header, 0, sizeof(s->header));
         memset(s->voxels, 0x80, sizeof(s->voxels)); // -128 is outside SNORM quantizer output.
-        dispatch(&push, 4, 16, 3 * push.slice_count);
+        dispatch(&push, 32, 16, 3 * Slices / 8);
         unsigned changed = 0, invalid = 0;
         for (int c = 0; c < 3; c++) {
             const int8_t *bytes = &s->voxels[c][Start*Plane];
@@ -88,7 +88,7 @@ int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
         s->meta[0].mesh_asset_id = proxies[t].mesh;
         s->meta[0].flags |= proxies[t].flags;
         memset(s->voxels, 0x80, sizeof(s->voxels));
-        dispatch(&push, 4, 16, 3 * push.slice_count);
+        dispatch(&push, 32, 16, 3 * Slices / 8);
         int center = s->voxels[0][Start*Plane+84*Dim+64];
         int bad = center != proxies[t].center;
         for (int c = 0; c < 3; c++) {
@@ -99,6 +99,36 @@ int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
         printf("mesh=%u count=%u flags=%u center=%d %s\n",proxies[t].mesh,proxies[t].count,
                proxies[t].flags,center,bad?"FAIL":"PASS");
         failures += bad;
+    }
+    // Filling the slab that a 2 m move exposes must leave the same bytes as a rebuild around the new center.
+    static int8_t moved[3][Dim*Plane];
+    push.active_instances = N;
+    for (unsigned i = 0; i < N; i++) {
+        box(s,i,(float)(i % 17) * 4.f - 32.f);
+        s->xform[i].bound_sphere[1] = s->xform[i].world_rel_cam[7] = (float)(i % 7) * 9.f - 27.f;
+        s->xform[i].bound_sphere[2] = s->xform[i].world_rel_cam[11] = (float)(i % 11) * 6.f - 30.f;
+    }
+    for (int m = 0; m < 6; ++m) {
+        const int axis = m / 2, forward = m % 2;
+        push.slice_axis = 2; push.slice_start = 0; push.slice_count = Dim;
+        push.origin[0] = -4.f; push.origin[1] = 6.f; push.origin[2] = 34.f;
+        dispatch(&push, 32, 16, 3 * Dim / 8);
+        push.origin[axis] += forward ? 2.f : -2.f;
+        push.slice_axis = axis; push.slice_start = forward ? Dim - Slices : 0; push.slice_count = Slices;
+        unsigned groups[3] = {32, 16, 16};
+        groups[axis] = groups[axis] * Slices / Dim;
+        dispatch(&push, groups[0], groups[1], 3 * groups[2]);
+        memcpy(moved, s->voxels, sizeof(moved));
+        push.slice_axis = 2; push.slice_start = 0; push.slice_count = Dim;
+        dispatch(&push, 32, 16, 3 * Dim / 8);
+        unsigned differ = 0, near = 0;
+        for (int c = 0; c < 3; c++) for (int i = 0; i < Dim*Plane; i++) {
+            differ += moved[c][i] != s->voxels[c][i];
+            near += s->voxels[c][i] < 127;
+        }
+        printf("move axis=%d %+d m: %u voxels differ from a rebuild, %u near geometry %s\n",
+               axis, forward ? 2 : -2, differ, near, differ || !near ? "FAIL" : "PASS");
+        failures += differ || !near;
     }
     return failures != 0;
 }

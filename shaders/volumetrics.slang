@@ -3,23 +3,8 @@
 // Tier-1 HW RayQuery / Tier-0 SDF Clipmap visibility + motion-reprojected temporal EMA.
 
 #include "scene_common.slang"
-#include "sdf_distance.slang"
+#include "sdf_sample.slang"
 #include "lut_bank.slang"
-
-struct SdfClipmapHeaderVol {
-    float3   origin;
-    float    base_voxel_size;
-    uint     dim;
-    uint     cascade_count;
-    float    range_voxels;
-    uint     frame_index;
-    uint     dirty_slice_idx;
-    uint     active_instances;
-    uint     flags;
-    uint     reserved0;
-    uint64_t reserved1;
-    uint64_t reserved2;
-};
 
 struct TaaPostPush128 {
     uint64_t bda_camera;
@@ -75,30 +60,6 @@ float henyey_greenstein(float cos_theta, float g) {
     return min((1.0f - g2) / (4.0f * PI * denom * sqrt(denom)), 1.6f);
 }
 
-#ifndef USE_HW_RAY_QUERY
-float sample_sdf_vol(uint64_t bda_sdf, float3 p) {
-    if (bda_sdf == 0ULL) return 100.0f;
-    SdfClipmapHeaderVol* hdr = (SdfClipmapHeaderVol*)bda_sdf;
-    uint dim = hdr[0].dim;
-    uint cc  = hdr[0].cascade_count;
-    if (hdr[0].flags == 0u || dim == 0u || cc == 0u) return 100.0f;
-    float half_n = float(dim) * 0.5f;
-    uint* words = (uint*)(bda_sdf + 64ULL);
-    uint c_stride = dim * dim * dim;
-    for (uint c = 0u; c < cc; ++c) {
-        float vsz = hdr[0].base_voxel_size * exp2(float(c));
-        float3 g = (p - hdr[0].origin) / vsz + float3(half_n, half_n, half_n);
-        if (all(g >= float3(0.5f, 0.5f, 0.5f)) && all(g < float3(float(dim) - 0.5f, float(dim) - 0.5f, float(dim) - 0.5f))) {
-            uint3 ci = uint3(g);
-            uint idx = c * c_stride + (ci.z * dim + ci.y) * dim + ci.x;
-            float sn = sdf_decode_snorm8(words[idx >> 2u], idx & 3u);
-            return sn * (hdr[0].range_voxels * vsz);
-        }
-    }
-    return 100.0f;
-}
-#endif
-
 float trace_vol_sun_vis(float3 p, float3 sun_dir) {
 #ifdef USE_HW_RAY_QUERY
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> rq;
@@ -114,7 +75,8 @@ float trace_vol_sun_vis(float3 p, float3 sun_dir) {
     if (tpc.bda_sdf_clipmap == 0ULL) return 1.0f;
     float t = 0.25f;
     for (uint s = 0u; s < 12u; ++s) {
-        float d = sample_sdf_vol(tpc.bda_sdf_clipmap, p + sun_dir * t);
+        uint cas;
+        float d = sample_sdf(tpc.bda_sdf_clipmap, p + sun_dir * t, cas);
         if (d < 0.08f) return 0.0f;
         t += max(d, 0.35f);
         if (t > 48.0f) break;

@@ -343,7 +343,7 @@ typedef struct MalphasVkRenderer {
     BdaBuffer         buf_guide_nodes;
     BdaBuffer         buf_materials;
     BdaBuffer         buf_mesh_assets;
-    uint32_t          mesh_count, material_count, pak_inst_count, pak_insts_seeded, outdoor_sky, sun_override_active;
+    uint32_t          mesh_count, material_count, pak_inst_count, pak_insts_seeded, outdoor_sky, sun_override_active, no_sun;
     uint32_t*         mesh_vcounts;
     uint8_t*          mesh_alpha_mask;
     GpuMeshBounds32*  mesh_bounds;
