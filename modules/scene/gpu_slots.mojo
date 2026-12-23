@@ -239,7 +239,7 @@ def scene_gpu_slots_on_snapshot(world_addr: UInt64, aux_addr: UInt64) abi("C"):
 
 
 def scene_attach_gpu_slots(mut world: EcsWorld) -> Bool:
-    """Registers GpuSlotTable resource and wires COMP_RENDER lifecycle hooks on world."""
+    """Registers GpuSlotTable if absent and points the COMP_RENDER and world hooks at this core image (idempotent)."""
     if world.archetypes_ptr == 0:
         return False
     var rid = _find_gpu_slots_rid(world)
