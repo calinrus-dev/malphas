@@ -97,7 +97,7 @@ Engineering maturity across 12 axes tracked in [`docs/maturity.json`](docs/matur
 
 <!-- AUTO:RADAR_CHARTS:START -->
 <p align="center">
-  <img src="docs/assets/radar_engine.svg" alt="Engine Maturity radar chart (87% overall)" width="49%" />
+  <img src="docs/assets/radar_engine.svg" alt="Engine Maturity radar chart (85% overall)" width="49%" />
   <img src="docs/assets/radar_workbench.svg" alt="Workbench Maturity radar chart (84% overall)" width="49%" />
 </p>
 <!-- AUTO:RADAR_CHARTS:END -->
@@ -108,11 +108,11 @@ Engineering maturity across 12 axes tracked in [`docs/maturity.json`](docs/matur
 <!-- AUTO:MATURITY_TABLE:START -->
 | Track | Axis | Score | Verified | Verified Capabilities | Next Milestone |
 | --- | --- | ---: | :---: | --- | --- |
-| **Engine** (87%) | **ECS & Data Plane** | **85%** | `4/5` | Planar SoA slabs, SIMD query plane & Mojo 1.3 typed Span/annotation views; AccessSpec DAG, relations & prefabs; Binary snapshots & validated roundtrip; FNV-64 deterministic ReplayStream | Bevy-style Plugins/States/Schedules, external Linux SDK soak, and standalone WASM target |
+| **Engine** (85%) | **ECS & Data Plane** | **85%** | `4/5` | Planar SoA slabs, SIMD query plane & Mojo 1.3 typed Span/annotation views; AccessSpec DAG, relations & prefabs; Binary snapshots & validated roundtrip; FNV-64 deterministic ReplayStream | Bevy-style Plugins/States/Schedules, external Linux SDK soak, and standalone WASM target |
 |  | **Vulkan 1.3 & Sirius GI** | **90%** | `4/5` | Bindless Visibility Buffer & 2-phase Hi-Z culling; GPU Swarm, MalphasSwarmTable, sub-range scatter & maxDrawIndirectCount clamp; Sirius ReSTIR/SDF clipmap & HW RT; C11 RenderGraph/barrier gates & visual diff | Finer SDF proxy fidelity on thin occluders and opacity micromaps |
 |  | **Physics & Dynamics** | **90%** | `4/5` | SoA rigid-body solver & 3D inertia tensors; Exact OBB/capsule/sphere casts & overlaps; Joint constraints & capsule character controller; Continuous collision detection (CCD) | Convex-hull colliders |
 |  | **Animation & Audio** | **80%** | `2/3` | Skeleton/IBM, SIMD skinning, state machine & 2-bone IK; Phoenix spatial audio bridge & null-backend host test | Timeline clip cue authoring and ragdoll/cloth pose blending |
-|  | **Cross-Platform PAL & SDK** | **85%** | `4/5` | Linux Wayland/XCB + zero-RPATH bundles; Win64 MSVC /W4 /WX PAL & relocatable ZIP; macOS ARM64 MoltenVK & Android NDK ARM64 PAL; C11 / Python / Rust SDK verified outside checkout | Physical hardware soak runs on Windows 11, macOS, and Android APK presentation |
+|  | **Cross-Platform PAL & SDK** | **75%** | `4/6` | Linux Wayland/XCB + zero-RPATH bundles; Win64 MSVC /W4 /WX PAL & relocatable ZIP; Android NDK ARM64 PAL; C11 / Python / Rust SDK verified outside checkout | Physical hardware soak runs on Windows 11, macOS, and Android APK presentation |
 |  | **Tooling, CLI & CI** | **90%** | `4/5` | Unified malphas CLI & cross-platform installers; Hygiene, naming, layers & status radar gates; 9-category disk/AI-token footprint auditor & CI gate; Bael rules/memory presets & 0-editor Player CI check | Native in-engine glTF/GLB importer and signed release binaries |
 | **Workbench** (84%) | **Scene & Hierarchy** | **85%** | `4/5` | Lossless .mscene save/reopen & documents; DFS tree, multi-select, group/align/distribute; Undo/redo & authored refs history; Origin-aware human/agent undo & checkpoint guard | Nested .mscene prefab overrides and metadata-reflected Inspector |
 |  | **Viewport & Gizmos** | **80%** | `3/4` | 3D translate/rotate/scale gizmos & spatial drag; Bit-31 GPU visibility picking & viewport icons; Live Sirius PBR material & light inspection | Spline/light-volume manipulators and split multi-viewport layouts |
@@ -184,7 +184,7 @@ The [CI workflows](.github/workflows/ci.yml) validate 7 automated gates across h
 | --- | --- | --- |
 | **Linux x86-64** | `pixi run dist` extracts both archives, checks zero-RPATH, runs Player lifecycle & host probes; [Player restart](tests/test_player_lifecycle.c) and [Lavapipe visual CI](docs/VISUAL_TESTING.md). | Launch extracted Workbench outside the checkout; verify live frame, input, and save/reopen on target GPU. |
 | **Windows x64** | Linux cross-builds cores; Windows CI builds PAL with MSVC `/W4 /WX` and verifies the complete extracted ZIP (`malphas_core.dll`, `.spv`, `showcase.mpak`, `run-player.bat --check-player`). | Launch the extracted bundle on a physical Windows 11 GPU host. |
-| **macOS Apple Silicon** | macOS ARM64 CI compiles the native Cocoa/QuartzCore + Vulkan PAL and runs C11 gates. | Verify native library selection and a visible Metal surface via MoltenVK with both cores. |
+| **macOS Apple Silicon** | None: not tested. The Cocoa/QuartzCore + Vulkan PAL has no CI job. | Build it, then verify native library selection and a visible Metal surface via MoltenVK with both cores. |
 | **Android ARM64** | Linux CI builds the NDK API 31+ PAL and links the Player core into `libmalphas_android_pal.so`. [Adreno offscreen measurements](bench/ANDROID.md) recorded. | Exercise live surface, multitouch, suspend, and resume on a physical Android device. |
 
 </details>
@@ -198,7 +198,7 @@ See [Verifying a contribution](docs/CI.md) for CI scope selection and revision c
 - **Standalone Mojo source archive** — `tar -xzf dist/malphas-libs-src-0.1.0.tar.gz -C "$sources" && pixi run mojo run -I "$sources/malphas-libs" tests/test_input_standalone.mojo`.
 - **Windows x64** — `pixi run build-win64` and `pixi run build-win64-player` cross-compile the cores; stage `build/win64-player/malphas_core.dll`, `build/shaders/*.spv`, and `build/assets/showcase.mpak` before `python3 scripts/package_dist.py --win64-zip`.
 - **Android ARM64** — Run `pixi run build-android`, `pixi run build-android-shaders` (requires SPIRV-Tools), and `python3 scripts/build_android_pal.py --api 31 --require-ndk` to link `libmalphas_android_pal.so`.
-- **macOS Apple Silicon** — `python3 scripts/verify_abi.py --compile-pal` compiles the Cocoa + Stolas host.
+- **macOS Apple Silicon (not tested)** — `python3 scripts/verify_abi.py --compile-pal` compiles the Cocoa + Stolas host.
 - **C headers via `pkg-config`** — From an extracted engine archive, run `export PKG_CONFIG_PATH="$PWD/lib/pkgconfig" && pkg-config --cflags malphas-abi` (headers validated with `cc -std=c11 -fsyntax-only`).
 
 </details>
