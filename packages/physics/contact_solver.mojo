@@ -25,7 +25,6 @@ comptime CONTACT_STIFFNESS_LIMIT: Float32 = 0.125
 comptime CONTACT_DAMPING_RATIO: Float32 = 10.0
 comptime MAX_PUSH_SPEED: Float32 = 3.0         # m/s given to a body to leave an overlap
 comptime RESTITUTION_THRESHOLD: Float32 = 0.25  # m/s, slower impacts do not bounce
-comptime RESTITUTION_SWEEPS: Int = 8
 
 # Tile rows
 comptime ROW_A: Int = 0
@@ -58,10 +57,10 @@ comptime PT_JN: Int = 12
 comptime PT_JT: Int = 13
 comptime PT_JU: Int = 14
 comptime PT_SUM: Int = 15
-comptime PT_APPROACH: Int = 16
-comptime PT_RN: Int = 17
-comptime PT_RT: Int = 18
-comptime PT_RU: Int = 19
+comptime PT_REBOUND: Int = 16  # Speed and impulses of the last round of impacts (see impacts.mojo)
+comptime PT_IMPACT_N: Int = 17
+comptime PT_IMPACT_T: Int = 18
+comptime PT_IMPACT_U: Int = 19
 
 # Rows of each point at the current pose, written when the pose changes (see `_pose_tile`)
 comptime ARM_A: Int = 0
@@ -480,26 +479,6 @@ def _solve_tile[use_bias: Bool, W: SIMDLength, serial: Bool](world: PhysicsWorld
     var one = F32W(1.0)
     var on = _only[W](lane)
     var inv_h = F32W(Float32(1.0) / h)
-    var gravity_n = _get[W](t, ROW_GRAVITY_N) * F32W(h)
-    var bounces = _get[W](t, ROW_RESTITUTION).gt(zero).reduce_or()
-    for k in range(points if bounces else 0):
-        var row = ROW_POINTS + k * POINT_ROWS
-        var ra, rb = _get_arms[W](at, k)
-        # Speed at the surface of a point about to cross it, before any point pushes back: undo the
-        # gravity of a substep that has not moved yet, then fall the remaining gap.
-        var vn = pair.slip(ra, rb).dot(n)
-        var v0 = vn
-        comptime if use_bias:
-            v0 = vn - gravity_n
-        var gap = max(_get[W, ARM_TILE_ROWS](at, k * ARM_ROWS + ARM_SEP) * inv_h, zero)
-        var hit = -sqrt(max(v0 * v0 - F32W(2.0) * gravity_n * gap, zero))
-        var fast = vn.lt(F32W(-RESTITUTION_THRESHOLD)) & (vn + gap).lt(zero)
-        fast = fast & _get_u32[W](t, ROW_COUNT).gt(SIMD[DType.uint32, W](UInt32(k)))
-        comptime if serial:
-            fast = fast & on
-        var approach = _get[W](t, row + PT_APPROACH)
-        _put(t, row + PT_APPROACH, fast.select(min(approach, hit), approach))
-
     for k in range(points):
         var row = ROW_POINTS + k * POINT_ROWS
         var ra, rb = _get_arms[W](at, k)
@@ -524,26 +503,32 @@ def _solve_tile[use_bias: Bool, W: SIMDLength, serial: Bool](world: PhysicsWorld
     var mass_scale = _get[W](t, ROW_MASS_SCALE)
     var impulse_scale = _get[W](t, ROW_IMPULSE_SCALE)
     var bias = Array[F32W, MAX_PATCH_POINTS](fill=zero)
+    var used = Array[SIMD[DType.bool, W], MAX_PATCH_POINTS](fill=SIMD[DType.bool, W](fill=False))
+    var bouncy = _get[W](t, ROW_RESTITUTION).gt(zero)
+    var any_bouncy = bouncy.reduce_or()
     var even = _EvenPush[W].empty()
     for k in range(points):
         var row = ROW_POINTS + k * POINT_ROWS
         var ra, rb = _get_arms[W](at, k)
         var sep = _get[W, ARM_TILE_ROWS](at, k * ARM_ROWS + ARM_SEP)
         var apart = sep.gt(zero)
+        used[k] = _get_u32[W](t, ROW_COUNT).gt(SIMD[DType.uint32, W](UInt32(k)))
         bias[k] = apart.select(sep * inv_h, zero)
         var give = zero
         comptime if use_bias:
             bias[k] = apart.select(bias[k], max(rate * sep, F32W(-MAX_PUSH_SPEED)))
             give = apart.select(zero, impulse_scale / (mass_scale * _get[W](t, row + PT_MASS_N)))
-        even.add(
-            _get_u32[W](t, ROW_COUNT).gt(SIMD[DType.uint32, W](UInt32(k))),
-            ra, rb, _get[W](t, row + PT_JN), bias[k], give,
-        )
+        else:
+            # A point on its way to an impact keeps its speed for the start of the next substep.
+            if any_bouncy:
+                used[k] = used[k] & ~(bouncy & pair.slip(ra, rb).dot(n).lt(F32W(-RESTITUTION_THRESHOLD)))
+        even.add(used[k], ra, rb, _get[W](t, row + PT_JN), bias[k], give)
     var shared = even.apply(pair, n, on if serial else SIMD[DType.bool, W](fill=True)) if points > 1 else zero
     for k in range(points):
         var row = ROW_POINTS + k * POINT_ROWS
         var ra, rb = _get_arms[W](at, k)
-        var jn = _get_u32[W](t, ROW_COUNT).gt(SIMD[DType.uint32, W](UInt32(k))).select(_get[W](t, row + PT_JN) + shared, zero)
+        var jn = _get[W](t, row + PT_JN)
+        jn = used[k].select(jn + shared, jn)
         var vn = pair.slip(ra, rb).dot(n)
         var ms = one
         var keep = zero
@@ -551,7 +536,7 @@ def _solve_tile[use_bias: Bool, W: SIMDLength, serial: Bool](world: PhysicsWorld
             var apart = _get[W, ARM_TILE_ROWS](at, k * ARM_ROWS + ARM_SEP).gt(zero)
             ms = apart.select(one, mass_scale)
             keep = apart.select(zero, impulse_scale)
-        var new = max(jn - _get[W](t, row + PT_MASS_N) * ms * (vn + bias[k]) - keep * jn, zero)
+        var new = used[k].select(max(jn - _get[W](t, row + PT_MASS_N) * ms * (vn + bias[k]) - keep * jn, zero), jn)
         comptime if serial:
             new = on.select(new, jn)
         _put(t, row + PT_JN, new)
@@ -641,82 +626,6 @@ def warm_start_contacts(world: PhysicsWorld, starts: GroupStarts, h: Float32):
     for t in range(starts[CONTACT_COLORS], starts[CONTACT_COLORS + 1]):
         for lane in range(TILE_WIDTH):
             _warm_tile[TILE_WIDTH, True](world, t, h, lane)
-
-
-@always_inline
-def _bounce_tile[serial: Bool](world: PhysicsWorld, tile: Int, lane: Int) -> Bool:
-    var t = _tile(world, tile)
-    var at = _arms(world, tile)
-    var e = _get(t, ROW_RESTITUTION)
-    var zero = TileF32(0.0)
-    if not e.gt(zero).reduce_or():
-        return False
-    var points = Int(_get_u32(t, ROW_COUNT).reduce_max())
-    var any = False
-    var pushed = zero
-    for k in range(points):
-        any = any or _get(t, ROW_POINTS + k * POINT_ROWS + PT_APPROACH).lt(zero).reduce_or()
-        pushed = pushed + _get(t, ROW_POINTS + k * POINT_ROWS + PT_SUM)
-    if not any:
-        return False
-    # A joint may have moved the bodies since the last sweep.
-    _pose_tile(world, tile)
-    var pair = _PairTile[TILE_WIDTH].load(world, t)
-    var n = _get3(t, ROW_N)
-    var tt = _get3(t, ROW_T)
-    var uu = _get3(t, ROW_U)
-    var mu = _get(t, ROW_FRICTION)
-    var on = _only(lane)
-    var even = _EvenPush[TILE_WIDTH].empty()
-    for k in range(points):
-        var row = ROW_POINTS + k * POINT_ROWS
-        var approach = _get(t, row + PT_APPROACH)
-        var ra, rb = _get_arms[TILE_WIDTH](at, k)
-        even.add(
-            approach.lt(zero) & e.gt(zero) & pushed.gt(zero), ra, rb, _get(t, row + PT_RN), e * approach, zero,
-        )
-    var shared = even.apply(pair, n, on if serial else TileBool(fill=True)) if points > 1 else zero
-    for k in range(points):
-        var row = ROW_POINTS + k * POINT_ROWS
-        var ra, rb = _get_arms[TILE_WIDTH](at, k)
-        var approach = _get(t, row + PT_APPROACH)
-        var active = approach.lt(zero) & e.gt(zero) & pushed.gt(zero)
-        comptime if serial:
-            active = active & on
-        var before = _get(t, row + PT_RN)
-        var jn = active.select(before + shared, before)
-        var vn = pair.slip(ra, rb).dot(n)
-        var new = active.select(max(jn - _get(t, row + PT_MASS_N) * (vn + e * approach), zero), jn)
-        _put(t, row + PT_RN, new)
-        _put(t, row + PT_SUM, _get(t, row + PT_SUM) + (new - before))
-        pair.push(ra, rb, n * (new - jn))
-        # The rebound has its own share of the friction cone.
-        var jt = _get(t, row + PT_RT)
-        var ju = _get(t, row + PT_RU)
-        var dv = pair.slip(ra, rb)
-        var j = _cone(
-            jt, ju, dv.dot(tt), dv.dot(uu),
-            _get(t, row + PT_MASS_TT), _get(t, row + PT_MASS_TU), _get(t, row + PT_MASS_UU),
-            _get(t, row + PT_SLIP), mu * new,
-        )
-        var nt = active.select(j[0], jt)
-        var nu = active.select(j[1], ju)
-        _put(t, row + PT_RT, nt)
-        _put(t, row + PT_RU, nu)
-        pair.push(ra, rb, tt * (nt - jt) + uu * (nu - ju))
-    pair.store[serial](world, lane)
-    return True
-
-
-def bounce_contacts(world: PhysicsWorld, starts: GroupStarts) -> Bool:
-    """One restitution sweep. Returns False when no contact hit fast enough to bounce."""
-    var any = False
-    for t in range(starts[CONTACT_COLORS]):
-        any = _bounce_tile[False](world, t, 0) or any
-    for t in range(starts[CONTACT_COLORS], starts[CONTACT_COLORS + 1]):
-        for lane in range(TILE_WIDTH):
-            any = _bounce_tile[True](world, t, lane) or any
-    return any
 
 
 def store_patches(mut world: PhysicsWorld, patches: PatchPtr, count: Int):

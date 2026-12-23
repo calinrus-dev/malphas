@@ -1,6 +1,8 @@
 """Freestanding Continuous Collision Detection (CCD) sphere/capsule sweeps & 3D Kinematic Character Controller."""
 
 from math.vec import Vec3f
+from math.xform import Quat
+from .distance import ConvexCore, Vec3d, _wide, core_distance, core_touch_time
 from .types import (
     BODY_FLAG_ALIVE,
     BODY_FLAG_TRIGGER,
@@ -11,10 +13,11 @@ from .types import (
     SHAPE_SPHERE,
     _f32_finite,
     _vec3_finite,
+    body_handle_index,
     body_handle_make,
 )
 from .inertia import is_identity_quat
-from .world import PhysicsWorld, body_quat
+from .world import PhysicsWorld, body_quat, load_vec3
 from .geometry import ray_vs_oriented_capsule, ray_vs_rounded_box, ray_vs_rounded_obb, ray_vs_sphere, ray_vs_vertical_capsule
 
 
@@ -61,6 +64,44 @@ struct CharacterState(TrivialRegisterPassable):
     @always_inline
     def at(pos: Vec3f) -> Self:
         return Self(pos, Vec3f(0.0, 0.0, 0.0), 0, Vec3f(0.0, 1.0, 0.0), INVALID_BODY)
+
+
+def _sweep_upright(
+    start: Vec3f, delta: Vec3f, radius: Float32, half_height: Float32,
+    kind: UInt32, center: Vec3f, q: Quat, half: Vec3f, mut t: Float32, mut n: Vec3f,
+) -> Bool:
+    """First touch before time `t` of an upright capsule with a turned box or capsule."""
+    var core = half if kind == SHAPE_BOX else Vec3f(0.0, half.y, 0.0)
+    var gap = radius if kind == SHAPE_BOX else radius + half.x
+    # The box around the sum of both shapes rules out most bodies. Its corners reach up to
+    # `half_height` past that sum, so the touch itself comes from the distance between them.
+    var up = q.conjugate().rotate_vec3(Vec3f(0.0, half_height, 0.0))
+    var enters = Float32(0.0)
+    if not ray_vs_rounded_obb(
+        start, delta, t, center, q, core.x + abs(up.x), core.y + abs(up.y), core.z + abs(up.z), gap, True, enters, n
+    ):
+        return False
+    var touch = core_touch_time(
+        _upright_core(radius, half_height), ConvexCore.of(kind, half, q),
+        _wide(center) - _wide(start), _wide(delta), Float64(gap), Float64(t),
+    )
+    if touch.t >= Float64(t):
+        return False
+    t = Float32(touch.t)
+    # Crossed cores have no closest direction and keep the way out of the box.
+    if touch.normal[0] != 0.0 or touch.normal[1] != 0.0 or touch.normal[2] != 0.0:
+        n = -_narrow(touch.normal)
+    return True
+
+
+@always_inline
+def _upright_core(radius: Float32, half_height: Float32) -> ConvexCore:
+    return ConvexCore.of(SHAPE_CAPSULE, Vec3f(radius, half_height, radius), Quat.identity())
+
+
+@always_inline
+def _narrow(v: Vec3d) -> Vec3f:
+    return Vec3f(Float32(v[0]), Float32(v[1]), Float32(v[2]))
 
 
 def physics_sweep_capsule(
@@ -141,31 +182,14 @@ def physics_sweep_capsule(
             var t_hit = Float32(1.0)
             var n_hit = Vec3f(0.0, 1.0, 0.0)
             var q = body_quat(w, i)
-            var ok = False
+            var ok: Bool
             if is_identity_quat(q):
                 ok = ray_vs_vertical_capsule(start, delta, best.toi, bp, r + hx, ch + hy, True, t_hit, n_hit)
             elif ch <= Float32(1e-6):
                 ok = ray_vs_oriented_capsule(start, delta, best.toi, bp, q, r + hx, hy, True, t_hit, n_hit)
             else:
-                var qi = q.conjugate()
-                var up_lo = qi.rotate_vec3(Vec3f(0.0, 1.0, 0.0))
-                if abs(up_lo.y) > Float32(0.9999):
-                    ok = ray_vs_oriented_capsule(start, delta, best.toi, bp, q, r + hx, ch + hy, True, t_hit, n_hit)
-                else:
-                    var lo_d = qi.rotate_vec3(delta)
-                    var best_cap_t = best.toi
-                    var best_cap_n = Vec3f(0.0, 1.0, 0.0)
-                    for s_idx in range(3):
-                        var sy = Float32(-1.0) if s_idx == 0 else (Float32(0.0) if s_idx == 1 else Float32(1.0))
-                        var lo_s = qi.rotate_vec3(start + Vec3f(0.0, sy * ch, 0.0) - bp)
-                        var ts = Float32(1.0)
-                        var ns = Vec3f(0.0, 1.0, 0.0)
-                        if ray_vs_vertical_capsule(lo_s, lo_d, best_cap_t, Vec3f(0.0, 0.0, 0.0), r + hx, hy, True, ts, ns):
-                            best_cap_t = ts
-                            best_cap_n = q.rotate_vec3(ns)
-                            ok = True
-                    t_hit = best_cap_t
-                    n_hit = best_cap_n
+                t_hit = best.toi
+                ok = _sweep_upright(start, delta, r, ch, kind, bp, q, Vec3f(hx, hy, hz), t_hit, n_hit)
             if ok and t_hit < best.toi:
                 var cp = start + delta * t_hit
                 best = SweepHit(1, handle, t_hit, cp - n_hit * r, n_hit)
@@ -179,25 +203,22 @@ def physics_sweep_capsule(
             elif ch <= Float32(1e-6):
                 ok = ray_vs_rounded_obb(start, delta, best.toi, bp, q, hx, hy, hz, r, True, t_hit, n_hit)
             else:
-                var up_lo = q.conjugate().rotate_vec3(Vec3f(0.0, 1.0, 0.0))
-                ok = ray_vs_rounded_obb(
-                    start,
-                    delta,
-                    best.toi,
-                    bp,
-                    q,
-                    hx + abs(up_lo.x) * ch,
-                    hy + abs(up_lo.y) * ch,
-                    hz + abs(up_lo.z) * ch,
-                    r,
-                    True,
-                    t_hit,
-                    n_hit,
-                )
+                t_hit = best.toi
+                ok = _sweep_upright(start, delta, r, ch, kind, bp, q, Vec3f(hx, hy, hz), t_hit, n_hit)
             if ok and t_hit < best.toi:
                 var cp = start + delta * t_hit
                 best = SweepHit(1, handle, t_hit, cp - n_hit * r, n_hit)
 
+    var hit = body_handle_index(best.body)
+    if best.hit != 0 and ch > Float32(0.0) and shape_p[unsafe_offset=hit] != SHAPE_PLANE:
+        # The touch lies off the point of the axis next to the body, which seldom is the center.
+        var at = start + delta * best.toi
+        var c = core_distance(
+            _upright_core(r, ch),
+            ConvexCore.of(shape_p[unsafe_offset=hit], load_vec3(w, w.off_hx, w.off_hy, w.off_hz, hit), body_quat(w, hit)),
+            _wide(load_vec3(w, w.off_px, w.off_py, w.off_pz, hit)) - _wide(at),
+        )
+        best.point = at + _narrow(c.on_a) - best.normal * r
     return best
 
 
