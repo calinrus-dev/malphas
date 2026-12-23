@@ -7,7 +7,7 @@ coupled complex-exponential resonator bank.
 """
 
 from std.benchmark import keep
-from std.math import cos, exp, sin
+from std.math import cos, exp, isfinite, sin
 from std.memory import OpaquePointer, bitcast
 from abi.host import AllocPagesFn, FreePagesFn, HostIoTable
 from .audio import MalphasAudioWorld
@@ -17,6 +17,10 @@ comptime MODAL_MODES: Int = 16
 comptime MODAL_MAGIC: UInt32 = 0x4D584850  # 'PHXM' little-endian
 comptime ROOM_MAGIC: UInt32 = 0x52584850   # 'PHXR' little-endian
 comptime TWO_PI: Float32 = 6.283185307179586
+
+# PHXM: 12-byte header, then per object 16 interleaved (freq f32, decay f32, 4 x u8 zone gain) records.
+comptime MODAL_HEADER_BYTES: Int = 12
+comptime MODAL_OBJECT_BYTES: Int = MODAL_MODES * 12
 
 # Material indices (matching phoenix_fem_modal_72.bin order: 6 geoms x 12 materials = 72 entries)
 comptime MAT_STEEL: Int = 0
@@ -122,32 +126,16 @@ struct ModalBank(Movable):
 
     @staticmethod
     def load_bytes(data: List[UInt8]) raises -> ModalBank:
-        if len(data) < 12:
-            raise Error("PHXM modal bank truncated header")
-        var magic = _read_u32_le(data, 0)
-        if magic != MODAL_MAGIC:
-            raise Error("PHXM modal bank invalid magic")
-        var obj_count = Int(_read_u32_le(data, 4))
-        var mode_count = Int(_read_u32_le(data, 8))
-        if mode_count != MODAL_MODES:
-            raise Error("PHXM modal bank unexpected mode count")
-        var expected = 12 + obj_count * mode_count * 12
-        if len(data) < expected:
-            raise Error("PHXM modal bank truncated payload")
+        var ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(data.unsafe_ptr()))
+        var obj_count = _modal_object_count(ptr, len(data))
+        if obj_count < 0:
+            raise Error("PHXM modal bank invalid header or truncated payload")
         var bank = ModalBank()
         bank.count = obj_count
-        var off = 12
-        var inv_255 = Float32(1.0 / 255.0)
-        for _ in range(obj_count):
+        for i in range(obj_count):
             var p = ModalObjectPreset()
-            for m in range(MODAL_MODES):
-                p.freqs_hz[m] = _read_f32_le(data, off)
-                p.decays_s[m] = _read_f32_le(data, off + 4)
-                p.gain_center[m] = Float32(data[off + 8]) * inv_255
-                p.gain_edge[m] = Float32(data[off + 9]) * inv_255
-                p.gain_corner[m] = Float32(data[off + 10]) * inv_255
-                p.gain_mid[m] = Float32(data[off + 11]) * inv_255
-                off += 12
+            if not _decode_modal_preset(ptr, i, p):
+                raise Error("PHXM modal bank non-finite or negative mode")
             bank.presets.append(p^)
         return bank^
 
@@ -331,6 +319,33 @@ def _rd_f32_ptr(ptr: Pointer[UInt8, ImmAnyOrigin], off: Int) -> Float32:
     return bitcast[DType.float32, 1](_rd_u32_ptr(ptr, off))
 
 
+def _modal_object_count(ptr: Pointer[UInt8, ImmAnyOrigin], byte_len: Int) -> Int:
+    """Object count of a PHXM bank, or -1 if its header or payload size is invalid."""
+    if byte_len < MODAL_HEADER_BYTES or _rd_u32_ptr(ptr, 0) != MODAL_MAGIC or Int(_rd_u32_ptr(ptr, 8)) != MODAL_MODES:
+        return -1
+    var count = Int(_rd_u32_ptr(ptr, 4))
+    return count if count <= (byte_len - MODAL_HEADER_BYTES) // MODAL_OBJECT_BYTES else -1
+
+
+def _decode_modal_preset(ptr: Pointer[UInt8, ImmAnyOrigin], index: Int, mut out_preset: ModalObjectPreset) -> Bool:
+    """Decodes object `index`, which must be below `_modal_object_count`."""
+    var off = MODAL_HEADER_BYTES + index * MODAL_OBJECT_BYTES
+    var inv_255 = Float32(1.0 / 255.0)
+    for m in range(MODAL_MODES):
+        var freq = _rd_f32_ptr(ptr, off)
+        var decay = _rd_f32_ptr(ptr, off + 4)
+        if not (freq >= 0 and decay >= 0 and isfinite(freq) and isfinite(decay)):
+            return False
+        out_preset.freqs_hz[m] = freq
+        out_preset.decays_s[m] = decay
+        out_preset.gain_center[m] = Float32(ptr[unsafe_offset=off + 8]) * inv_255
+        out_preset.gain_edge[m] = Float32(ptr[unsafe_offset=off + 9]) * inv_255
+        out_preset.gain_corner[m] = Float32(ptr[unsafe_offset=off + 10]) * inv_255
+        out_preset.gain_mid[m] = Float32(ptr[unsafe_offset=off + 11]) * inv_255
+        off += 12
+    return True
+
+
 def _load_fem_preset_from_ptr(
     ptr: Pointer[UInt8, ImmAnyOrigin],
     byte_len: Int,
@@ -338,38 +353,11 @@ def _load_fem_preset_from_ptr(
     mat_id: Int,
     mut out_preset: ModalObjectPreset,
 ) -> Bool:
-    if byte_len < 12 or _rd_u32_ptr(ptr, 0) != MODAL_MAGIC:
-        return False
-    var count = Int(_rd_u32_ptr(ptr, 4))
-    var modes = Int(_rd_u32_ptr(ptr, 8))
-    if modes != MODAL_MODES or count < 72:
-        return False
+    var count = _modal_object_count(ptr, byte_len)
     var idx = geom_id * 12 + mat_id
-    if idx < 0 or idx >= count:
+    if count < 72 or idx < 0 or idx >= count:
         return False
-    var stride = 16 + MODAL_MODES * 24
-    if 12 + (idx + 1) * stride > byte_len:
-        return False
-    var off = 12 + idx * stride + 16
-    out_preset = ModalObjectPreset()
-    for k in range(MODAL_MODES):
-        out_preset.freqs_hz[k] = _rd_f32_ptr(ptr, off + k * 4)
-    off += MODAL_MODES * 4
-    for k in range(MODAL_MODES):
-        out_preset.decays_s[k] = _rd_f32_ptr(ptr, off + k * 4)
-    off += MODAL_MODES * 4
-    for k in range(MODAL_MODES):
-        out_preset.gain_center[k] = _rd_f32_ptr(ptr, off + k * 4)
-    off += MODAL_MODES * 4
-    for k in range(MODAL_MODES):
-        out_preset.gain_edge[k] = _rd_f32_ptr(ptr, off + k * 4)
-    off += MODAL_MODES * 4
-    for k in range(MODAL_MODES):
-        out_preset.gain_corner[k] = _rd_f32_ptr(ptr, off + k * 4)
-    off += MODAL_MODES * 4
-    for k in range(MODAL_MODES):
-        out_preset.gain_mid[k] = _rd_f32_ptr(ptr, off + k * 4)
-    return True
+    return _decode_modal_preset(ptr, idx, out_preset)
 
 
 def audio_apply_fem_modal_bytes(
