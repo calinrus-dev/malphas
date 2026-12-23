@@ -37,9 +37,11 @@ The [offline checker](../scripts/check_docs.py) reads root Markdown and guides u
 | Full-suite job ID | What it establishes |
 | --- | --- |
 | `verify-abi-and-gates` | Linux C gates, Android SPIR-V tests and an NDK ARM64 cross-build |
-| `verify-mojo-shaders-and-dist` | Locked environment, test and distribution tasks, installed SDK, Android link, Player symbol isolation and restart |
+| `verify-mojo-tests` | `test-tools` and `test-engine`, the two halves of `pixi run test`, on separate machines |
+| `verify-mojo-shaders-and-dist` | Locked environment, distribution tasks, installed SDK, Android link, Player symbol isolation and restart |
 | `verify-win64-pal` | Native MSVC PAL, Win32 PAL loader/bench gates, and complete extracted Win64 Player archive (`malphas_core.dll`, `.spv` shaders, `showcase.mpak`, and `run-player.bat --check-player`) |
-| `verify-macos-pal` | Native Apple Silicon PAL and C tests |
+
+CI has no macOS job: hosted runners were not being assigned. The Cocoa and MoltenVK code is neither built nor tested. On a Mac, check it with `python3 scripts/verify_abi.py --compile-pal`.
 
 For local Linux verification, initialize recursive submodules, run `pixi install --locked`, then `pixi run --frozen test`, `pixi run --frozen dist` and `pixi run --frozen package-sdk` in order. They share build paths. A cross-build still needs a device run for any hardware claim.
 
