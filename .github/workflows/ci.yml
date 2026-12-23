@@ -17,6 +17,7 @@ jobs:
   contributions:
     name: Contribution checks
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       scope: ${{ steps.scope.outputs.scope }}
     steps:
@@ -39,6 +40,9 @@ jobs:
           python3 -m unittest discover -s tests -p test_new_project.py
           python3 -m unittest discover -s tests -p test_malphas_mcp.py
           python3 -m unittest discover -s tests -p test_win64_zip.py
+          python3 -m unittest discover -s tests -p test_compare_traces.py
+          python3 -m unittest discover -s tests -p test_native_core_launch.py
+          python3 -m unittest discover -s tests -p test_malphas_cli.py
           python3 scripts/update_status_charts.py --check
           python3 -m unittest discover -s tests -p test_status_charts.py
           python3 scripts/repo_footprint.py --check
@@ -49,10 +53,12 @@ jobs:
     needs: contributions
     if: needs.contributions.outputs.scope == 'full'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
+          persist-credentials: false
       - name: Install MinGW-w64 headers for the Win32 syntax check
         run: |
           sudo apt-get update
@@ -69,10 +75,12 @@ jobs:
     needs: contributions
     if: needs.contributions.outputs.scope == 'full'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
+          persist-credentials: false
       - name: Set up Pixi (Mojo 1.3 + Slang + Clang/LLD + LLVM)
         uses: prefix-dev/setup-pixi@v0.11.3
         with:
@@ -130,10 +138,12 @@ jobs:
     needs: [contributions, verify-mojo-shaders-and-dist]
     if: needs.contributions.outputs.scope == 'full'
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
+          persist-credentials: false
       - name: Download Win64 Player staging inputs
         uses: actions/download-artifact@v4
         with:
@@ -151,10 +161,12 @@ jobs:
     needs: contributions
     if: needs.contributions.outputs.scope == 'full'
     runs-on: macos-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
+          persist-credentials: false
       - name: Compile macOS ARM64 PAL (Cocoa + QuartzCore + Vulkan 1.3) & Run All C11 Gates
         run: python3 scripts/verify_abi.py --compile-pal
 
@@ -163,6 +175,7 @@ jobs:
     if: always()
     needs: [contributions, verify-abi-and-gates, verify-mojo-shaders-and-dist, verify-win64-pal, verify-macos-pal]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read

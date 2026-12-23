@@ -7,8 +7,13 @@ on:
     paths:
       - "pal/**"
       - "shaders/**"
-      - "modules/renderer/**"
-      - "scripts/visual_diff.py"
+      - "packages/**"
+      - "modules/**"
+      - "runtime/**"
+      - "deps/**"
+      - "scripts/**"
+      - "pixi.toml"
+      - "pixi.lock"
       - "tests/test_visual_regression.py"
       - ".github/workflows/visual-ci.yml"
   pull_request:
@@ -16,8 +21,13 @@ on:
     paths:
       - "pal/**"
       - "shaders/**"
-      - "modules/renderer/**"
-      - "scripts/visual_diff.py"
+      - "packages/**"
+      - "modules/**"
+      - "runtime/**"
+      - "deps/**"
+      - "scripts/**"
+      - "pixi.toml"
+      - "pixi.lock"
       - "tests/test_visual_regression.py"
       - ".github/workflows/visual-ci.yml"
 
@@ -32,6 +42,7 @@ jobs:
   lavapipe-visual-gate:
     name: Headless Vulkan visual regression gate (Lavapipe)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       MALPHAS_DISABLE_RT: "1"
     steps:

@@ -4,13 +4,14 @@ Get from download to a running Malphas project in two minutes — no Pixi requir
 
 ## 1. Two-Minute Zero-Pixi Install
 
-### Linux / macOS
+### Linux x86-64
 
-Download and extract the release tarball (`malphas-0.1.0-<os>-<arch>.tar.gz`), then run the POSIX installer:
+Download `malphas-engine-0.1.0-linux-x86_64.tar.gz` from the [releases](https://github.com/calinrus-dev/malphas/releases), extract it into a new directory and run the POSIX installer. There is no prebuilt macOS archive.
 
 ```bash
-tar -xzf malphas-0.1.0-linux-x86_64.tar.gz
-cd malphas-0.1.0-linux-x86_64
+mkdir malphas-0.1.0
+tar -xzf malphas-engine-0.1.0-linux-x86_64.tar.gz -C malphas-0.1.0 --strip-components=1
+cd malphas-0.1.0
 ./install.sh
 ```
 
@@ -32,7 +33,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ### Windows (x64)
 
-Download the Win64 Player ZIP (`malphas-player-0.1.0-win64-x86_64.zip`) and run [scripts/install.ps1](../scripts/install.ps1) in PowerShell:
+Release v0.1.0 has no Windows download. From a source checkout, [build the Win64 Player ZIP](../README.md#reference-details), then run [scripts/install.ps1](../scripts/install.ps1) in PowerShell:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
@@ -113,20 +114,27 @@ malphas play ~/games/my-game
 malphas play ~/games/my-game --headless-check
 ```
 
+`malphas dev` and `malphas play` do not compile the project's Mojo systems. To run them in Workbench, use `pixi run project-editor "../My Game"` from a [source checkout](SETUP.md).
+
 See the [Workbench guide](WORKBENCH.md) for scene authoring, live Play/Stop iteration, and IPC automation.
 
 ---
 
 ## 5. Package for Distribution (`malphas pack`)
 
-Build a verified, zero-editor standalone Player bundle from your project:
+Build a verified, zero-editor standalone Player bundle from your project. The release bundle does not include the packer, so run it from a source checkout that has built the PAL, shaders and Player:
 
 ```bash
+pixi install --locked
+pixi run --frozen build-pal
+pixi run --frozen build-shaders
+pixi run --frozen build-player
+
 # Fast debug bundle (loose assets, O1 systems)
-malphas pack ~/games/my-game --profile debug --out ~/games/my-game/dist/debug
+pixi run --frozen python3 scripts/malphas_cli.py pack ~/games/my-game --profile debug --out ~/games/my-game/dist/debug
 
 # Shipping release bundle (compressed MPAK archive, O3 systems, SHA256SUMS)
-malphas pack ~/games/my-game --profile release --out ~/games/my-game/dist/release
+pixi run --frozen python3 scripts/malphas_cli.py pack ~/games/my-game --profile release --out ~/games/my-game/dist/release
 ```
 
 `malphas pack` validates `malphas.project`, verifies zero editor leakage, writes `manifest.json`, `MANIFEST.txt`, and `SHA256SUMS`, and verifies archive integrity before returning.
