@@ -9,9 +9,9 @@ from pathlib import Path
 
 TARGETS = (
     "verify-abi-and-gates",
+    "verify-mojo-tests",
     "verify-mojo-shaders-and-dist",
     "verify-win64-pal",
-    "verify-macos-pal",
 )
 GUIDES = {"AGENTS.md", "CONTRIBUTING.md", "SECURITY.md", ".github/PULL_REQUEST_TEMPLATE.md"}
 

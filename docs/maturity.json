@@ -262,15 +262,22 @@
               }
             },
             {
-              "id": "macos_android_pal",
-              "label": "macOS ARM64 MoltenVK & Android NDK ARM64 PAL",
-              "weight": 20,
+              "id": "android_pal",
+              "label": "Android NDK ARM64 PAL",
+              "weight": 10,
               "status": "verified",
               "checks": {
-                "file_exists": ["pal/pal_macos_win.c", "pal/pal_android.c", "scripts/build_android_pal.py", "android/CMakeLists.txt"],
-                "test_file": ["tests/test_macos_loop.c", "tests/test_android_lifecycle.c"],
-                "ci_gate": ["verify-macos-pal", "build_android_pal.py"]
+                "file_exists": ["pal/pal_android.c", "scripts/build_android_pal.py", "android/CMakeLists.txt"],
+                "test_file": ["tests/test_android_lifecycle.c"],
+                "ci_gate": ["build_android_pal.py"]
               }
+            },
+            {
+              "id": "macos_pal",
+              "label": "macOS ARM64 MoltenVK PAL, built and tested",
+              "weight": 10,
+              "status": "planned",
+              "checks": {}
             },
             {
               "id": "c_py_rust_sdk",
