@@ -71,7 +71,8 @@ float3 sample_guided_defensive_mis(LightGuideCellVis cell, float u_sel, float u1
             if (target_r <= nr || r == 3u) { row = r; break; }
             acc_r = nr;
         }
-        float v_loc = saturate((target_r - acc_r) / max(float(rs[row]), 1.0f));
+        // The PDF jumps at a cell edge: stay 2^-22 inside so decode then encode keeps the cell.
+        float v_loc = clamp((target_r - acc_r) / max(float(rs[row]), 1.0f), 2.384185791015625e-7f, 0.99999976f);
         float target_c = u2 * float(rs[row]);
         float acc_c = 0.0f;
         uint cw = 1u;
@@ -81,7 +82,7 @@ float3 sample_guided_defensive_mis(LightGuideCellVis cell, float u_sel, float u1
             if (target_c <= nc || c == 3u) { col = c; break; }
             acc_c = nc;
         }
-        float u_loc = saturate((target_c - acc_c) / max(float(cw), 1.0f));
+        float u_loc = clamp((target_c - acc_c) / max(float(cw), 1.0f), 2.384185791015625e-7f, 0.99999976f);
         d = clarberg_decode_vis(float2((float(col) + u_loc) * 0.25f, (float(row) + v_loc) * 0.25f));
     }
     uint bw = max((cell.bins_packed_rows[row] >> (col * 8u)) & 0xFFu, 1u);
@@ -120,7 +121,7 @@ bool reconstruct_primary_bary(
     } else {
         float3 fn = cross(wp1 - wp0, wp2 - wp0);
         float l2 = dot(fn, fn);
-        out_n = (l2 > 1e-12f) ? (fn * rsqrt(l2)) : float3(0.0f, 1.0f, 0.0f);
+        out_n = (l2 > 1e-30f) ? (fn * rsqrt(l2)) : float3(0.0f, 1.0f, 0.0f);
     }
     return true;
 }

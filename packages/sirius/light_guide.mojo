@@ -389,9 +389,10 @@ struct LightGuideCell(TrivialRegisterPassable):
         var chosen_w = self.bin_weight(row, col)
         out_pdf = (Float32(chosen_w) / Float32(total)) * (16.0 * INV_FOUR_PI)
 
+        # The PDF jumps at a cell edge: stay 2^-22 inside so decode then encode keeps the cell.
         var uv = Vec2f(
-            (Float32(col) + min(max(rem_c, Float32(0.0)), Float32(1.0))) * 0.25,
-            (Float32(row) + min(max(rem_r, Float32(0.0)), Float32(1.0))) * 0.25,
+            (Float32(col) + min(max(rem_c, Float32(2.384185791015625e-7)), Float32(0.99999976))) * 0.25,
+            (Float32(row) + min(max(rem_r, Float32(2.384185791015625e-7)), Float32(0.99999976))) * 0.25,
         )
         return clarberg_oct_decode(uv)
 

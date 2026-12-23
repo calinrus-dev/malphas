@@ -1081,6 +1081,11 @@ def test_milestone9_scene_components_lights_camera_primitives_and_roundtrip() ra
     assert_true(c_persp.m5 < Float32(0.0) and c_persp.m0 > Float32(0.0))
     assert_true(c_ortho.m5 < Float32(0.0) and abs(c_ortho.m15 - Float32(1.0)) < Float32(1e-5))
     assert_almost_equal(c_persp.cam_local_y, Float32(2.0), atol=1e-5)
+    # Looking straight down the right axis stays a unit row, built from yaw.
+    var cam_down = SceneCamera.perspective(90.0, 0.1, 500.0)
+    cam_down.pitch = Float32(-1.5707964)
+    var c_down = build_camera_from_component(cam_down, 0.0, 10.0, 0.0, 1.0)
+    assert_almost_equal(sqrt(c_down.m0 * c_down.m0 + c_down.m8 * c_down.m8), Float32(1.0), atol=1e-5)
 
     # Binary snapshot save/reset/load round-trip preserving SceneLight/PbrMaterial/SceneCamera/SceneEnvironment
     var snap_cap: UInt64 = 131072

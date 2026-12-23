@@ -376,20 +376,26 @@ struct LightGuideBucketVis {
 
 float3 unpack_rgb9e5_vis(uint p) {
     if (p == 0u) return float3(0.0f, 0.0f, 0.0f);
-    int exp_s = int((p >> 27u) & 0x1Fu) - 15 - 9;
-    float scale = exp2(float(exp_s));
+    float scale = asfloat(((p >> 27u) + 103u) << 23u);  // 2^(e - 24), built exactly
     return float3(float(p & 0x1FFu), float((p >> 9u) & 0x1FFu), float((p >> 18u) & 0x1FFu)) * scale;
 }
 
 float2 clarberg_encode_vis(float3 dir) {
     float3 d = normalize(dir);
     float ax = abs(d.x), ay = abs(d.y), az = abs(d.z);
-    float r = sqrt(max(0.0f, 1.0f - az));
-    float phi = atan2(min(ax, ay), max(max(ax, ay), 1e-20f));
-    float v = r * phi * (2.0f / PI);
+    // r = sqrt(1 - az) written without the cancellation near the poles.
+    float q = ax * ax + ay * ay;
+    float len = sqrt(q + az * az);
+    float r = min(sqrt(q / max(len * (len + az), 1e-30f)), 1.0f);
+    // t + t (1 - t^2) Q(t^2) approximates (4 / pi) atan(t) on [0, 1].
+    float t = min(ax, ay) / max(max(ax, ay), 1e-30f);
+    float s = t * t;
+    float poly = 0.05656052f + s * (-0.0352493f + s * (0.0150439f + s * -0.00307272f));
+    poly = 0.27323939f + s * (-0.15116404f + s * (0.10329859f + s * (-0.07696706f + s * poly)));
+    float v = 0.5f * r * (t + t * (1.0f - s) * poly);
     float u = r - v;
-    if (d.z < 0.0f) { float t = u; u = 1.0f - v; v = 1.0f - t; }
-    if (ax < ay) { float s = u; u = v; v = s; }
+    if (d.z < 0.0f) { float tmp = u; u = 1.0f - v; v = 1.0f - tmp; }
+    if (ax < ay) { float tmp = u; u = v; v = tmp; }
     return saturate(float2((d.x >= 0.0f) ? u : -u, (d.y >= 0.0f) ? v : -v) * 0.5f + 0.5f);
 }
 
@@ -676,11 +682,17 @@ uint pack_half_gbuf_u32(float3 normal_w, float linear_depth) {
 float3 clarberg_decode_vis(float2 uv) {
     float2 s = uv * 2.0f - 1.0f;
     float u = abs(s.x), v = abs(s.y);
-    float sd = 1.0f - (u + v), r = 1.0f - abs(sd);
-    float phi = (r > 1e-12f) ? (((v - u) / r + 1.0f) * 0.78539816339744830962f) : 0.0f;
-    float z = (sd >= 0.0f) ? (1.0f - r * r) : -(1.0f - r * r);
-    float2 xy = float2(cos(phi), sin(phi)) * (r * sqrt(max(0.0f, 2.0f - r * r)));
-    return normalize(float3((s.x < 0.0f) ? -xy.x : xy.x, (s.y < 0.0f) ? -xy.y : xy.y, z));
+    bool lower = u + v > 1.0f;
+    if (lower) { float tmp = u; u = 1.0f - v; v = 1.0f - tmp; }
+    float r = u + v;
+    // phi = t pi / 2 with t in [0, 1/2], mirrored about the diagonal.
+    float t = min(u, v) / max(r, 1e-30f);
+    float t2 = t * t;
+    float sin_phi = t * (1.57079631f + t2 * (-0.64596294f + t2 * (0.0796759f + t2 * -0.00459229f)));
+    float cos_phi = 1.0f - t2 * (1.23370054f + t2 * (-0.253669244f + t2 * (0.0208602885f + t2 * -9.04021671e-4f)));
+    float2 xy = (u >= v ? float2(cos_phi, sin_phi) : float2(sin_phi, cos_phi)) * (r * sqrt(max(0.0f, 2.0f - r * r)));
+    float z = 1.0f - r * r;
+    return normalize(float3((s.x < 0.0f) ? -xy.x : xy.x, (s.y < 0.0f) ? -xy.y : xy.y, lower ? -z : z));
 }
 
 bool unpack_half_gbuf_u32(uint packed, out float3 out_n, out float out_depth) {
