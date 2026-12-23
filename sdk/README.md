@@ -232,24 +232,31 @@ for `half_extents`.
 | Sphere | Radius on all three axes |
 | Box | Half the width, height and depth |
 | Vertical capsule | Radius, half the center segment length, radius |
-| Plane | Unit normal, such as `(0, 1, 0)` for a horizontal floor through `pos` |
+| Plane | Normal, such as `(0, 1, 0)` for a horizontal floor through `pos`; any nonzero length |
 
-**Stepping.** Pass a positive timestep in seconds. The solver clamps each
-step to the interval from 0.0001 to 0.05 seconds. To advance a longer
-interval, accumulate elapsed time in the application and issue multiple
-fixed steps. Use `mphys_set_vel` to wake a sleeping dynamic body.
+**Stepping.** `mphys_advance` takes the frame time, runs fixed steps (1/60 s,
+at most 4 per call, both configurable) and drops the excess. Draw bodies with
+`mphys_get_interpolated_pose`. `mphys_step` runs a single step of your own
+size, which the solver clamps to the interval from 0.0001 to 0.05 seconds.
+Setters that can set a body moving, impulses and `mphys_wake_body` wake sleeping bodies.
 
 **Column access.** `mphys_soa_view` borrows six position and velocity arrays.
-`body_count` counts live bodies. `high_water` bounds allocated slots, which
-can have holes after removal. The view omits live flags. Keep your own live
-handles and use `mphys_get_pos` for sparse worlds. Refresh the view after
-spawning or removing bodies and discard it before destroying the world.
+`mphys_body_columns` adds rotation, angular velocity, user tags, generations
+and flags. `body_count` counts live bodies. `high_water` bounds allocated
+slots, which can have holes after removal, so test `MPHYS_FLAG_ALIVE`.
+Refresh the view after spawning or removing bodies and discard it before
+destroying the world.
 
 | Call | How to interpret the result |
 | --- | --- |
 | `mphys_raycast` | On a hit, `distance_or_toi` is distance along the normalized ray. |
 | `mphys_sweep_sphere` | On a hit, `distance_or_toi` is the fraction of travel from start to end. A result of 0.4 over five units means two units of motion. |
-| `mphys_move_character` | Pass a displacement in `desired_move`. Carry the returned position and grounded flag into the next call. |
+| `mphys_sweep_capsule` | As above, for a vertical capsule, optionally ignoring one body. |
+| `mphys_overlap_sphere` | Returns the number of handles written. Planes are not reported. |
+| `mphys_move_character` | Pass a displacement in `desired_move`. Carry the returned position and grounded flag into the next call. Use `mphys_move_character_ignoring` when the character has its own body. |
+
+Rays and overlaps report triggers; sweeps and character movement skip them.
+Joints and contact events are not part of this API.
 
 **Collision geometry & broadphase.** Raycasts test exact sphere, AABB, plane,
 and vertical capsule (cylinder plus hemispherical end-caps) shapes. Sphere sweeps
@@ -272,7 +279,7 @@ for an unbounded floor.
 | ABI mismatch | Compare both runtime ABI functions against the matching header constants. On this target `sizeof(MecsSlabView)` is 72 bytes. The 64-byte alignment applies to data columns. |
 | Creation or spawn fails | Check for `NULL` worlds, `MECS_INVALID_ENTITY` and `MPHYS_INVALID_BODY`. Check allocation size and capacity. The physics world allows up to 32 planes. |
 | A call fails | `int32_t` results are `0` on success, `-1` for a null or invalid argument and `-2` for a stale handle; the headers list the rest. Retain the full 64-bit handle. |
-| A query appears to hit everything | Raycasts and sphere sweeps return `1` for a hit, `0` for a miss and `-1` for a missing required pointer. Read hit data only when the return value equals `1`. |
+| A query appears to hit everything | Raycasts and sweeps return `1` for a hit, `0` for a miss and a negative code for invalid input, leaving the output untouched. Read hit data only when the return value equals `1`. |
 
 ## Build from a source checkout
 
@@ -282,7 +289,7 @@ initialized. Choose the task that matches the artifact you need.
 | Task | Result |
 | --- | --- |
 | `pixi run build-sdk` | Build host libraries and pkg-config files in `build/sdk/`. Source headers live in `sdk/include/`. |
-| `pixi run test-sdk` | Build the host libraries, run the tests of every `mecs_*` export in `sdk/tests/` and the three example clients. Rust runs when `rustc` is available. |
+| `pixi run test-sdk` | Build the host libraries, run the tests of every export in `sdk/tests/` and the three example clients. Rust runs when `rustc` is available. |
 | `pixi run package-sdk` | Build the Linux x86-64-v3 archive, extract it, verify checksums and run all three installed clients. The archive and its checksum appear in `dist/`. |
 
 Packaging needs a C11 compiler, `pkg-config`, `rustc`, `readelf` and

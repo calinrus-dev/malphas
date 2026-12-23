@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Calls every declared export of the ECS library through ctypes."""
+"""Calls every declared export of both SDK libraries through ctypes."""
 
 from __future__ import annotations
 
@@ -135,12 +135,89 @@ def test_ecs(m: dict) -> None:
     m["mecs_world_destroy"](w)
 
 
+BodyDesc = struct("BodyDesc", ("motion_type", U32), ("shape_kind", U32), ("pos", F32 * 3), ("vel", F32 * 3),
+                  ("half_extents", F32 * 3), ("mass", F32), ("restitution", F32), ("friction", F32),
+                  ("pad0", U32), ("user_entity_id", U64))
+Hit = struct("Hit", ("body", U64), ("distance", F32), ("pos", F32 * 3), ("normal", F32 * 3), ("hit", U32))
+BodyInfo = struct("BodyInfo", ("user_entity_id", U64), ("motion_type", U32), ("shape_kind", U32), ("flags", U32),
+                  ("half_extents", F32 * 3), ("mass", F32), ("restitution", F32), ("friction", F32),
+                  ("linear_damping", F32), ("angular_damping", F32), ("reserved", U32))
+Stats = struct("Stats", ("body", U32), ("awake", U32), ("sleeping", U32), ("pairs", U32), ("contacts", U32),
+               ("reserved", U32 * 3))
+Sweep = struct("Sweep", ("start", F32 * 3), ("end", F32 * 3), ("radius", F32), ("half_height", F32), ("ignore", U64))
+Move = struct("Move", ("pos", F32 * 3), ("move", F32 * 3), ("radius", F32), ("half_height", F32),
+              ("step_height", F32), ("max_slope_cos", F32), ("skin_width", F32), ("grounded", U32))
+MoveResult = struct("MoveResult", ("pos", F32 * 3), ("normal", F32 * 3), ("ground_body", U64),
+                    ("grounded", U32), ("pad0", U32))
+SoaView = struct("SoaView", *[(f"c{i}", PTR) for i in range(6)], ("high_water", U32), ("body_count", U32))
+Columns = struct("Columns", *[(f"c{i}", PTR) for i in range(16)], ("high_water", U32), ("body_count", U32))
+
+
+def test_physics(m: dict) -> None:
+    assert m["mphys_abi_version"]() == 1
+    need = m["mphys_world_required_bytes"](64)
+    storage = C.create_string_buffer(need)
+    w = m["mphys_world_create"](64, storage, need)
+    assert w and not m["mphys_world_create"](64, storage, need - 1)
+    zero, up, down = floats(0, 0, 0), floats(0, 1, 0), floats(0, -1, 0)
+    out, rot, alpha, three = floats(0, 0, 0), floats(0, 0, 0, 0), F32(), floats(0, 0, 0)
+    assert m["mphys_set_gravity"](w, floats(0, -10, 0)) == 0 and m["mphys_get_gravity"](w, out) == 0 and out[1] == -10
+    assert m["mphys_set_sleep_thresholds"](w, 0.5, 0.5, 1) == 0 and m["mphys_get_sleep_thresholds"](w, three) == 0
+    assert list(three) == [0.5, 0.5, 1]
+    sub = U32()
+    assert m["mphys_set_fixed_step"](w, 0.01, 4) == 0 and m["mphys_get_fixed_step"](w, C.byref(alpha), C.byref(sub)) == 0
+    assert sub.value == 4
+
+    floor = BodyDesc(shape_kind=3, half_extents=floats(0, 3, 0))
+    ball = BodyDesc(motion_type=2, pos=floats(0, 3, 0), half_extents=floats(0.5, 0.5, 0.5), mass=1, user_entity_id=9)
+    f = m["mphys_spawn_body"](w, C.byref(floor))
+    b = m["mphys_spawn_body"](w, C.byref(ball))
+    assert m["mphys_is_alive"](w, b) == 1
+    info = BodyInfo()
+    assert m["mphys_get_body_info"](w, b, C.byref(info)) == 0 and info.user_entity_id == 9 and info.mass == 1
+    assert m["mphys_step"](w, 0.01) == 0 and m["mphys_step"](w, math.nan) == -1
+    assert m["mphys_advance"](w, 0.025, C.byref(alpha)) == 2 and abs(alpha.value - 0.5) < 1e-3
+    assert m["mphys_get_pos"](w, b, out) == 0 and out[1] < 3
+    assert m["mphys_get_pose"](w, b, out, rot) == 0 and rot[3] == 1
+    assert m["mphys_get_interpolated_pose"](w, b, three, rot) == 0 and three[1] >= out[1]
+    assert m["mphys_set_pos"](w, b, floats(0, 3, 0)) == 0
+    assert m["mphys_set_pose"](w, b, floats(0, 3, 0), floats(0, 0, 0, 1)) == 0
+    assert m["mphys_set_vel"](w, b, up) == 0 and m["mphys_get_vel"](w, b, out) == 0 and out[1] == 1
+    assert m["mphys_set_ang_vel"](w, b, up) == 0 and m["mphys_get_ang_vel"](w, b, out) == 0 and out[1] == 1
+    assert m["mphys_apply_impulse"](w, b, up) == 0
+    assert m["mphys_apply_impulse_at_point"](w, b, up, zero) == 0
+    assert m["mphys_apply_angular_impulse"](w, b, up) == 0 and m["mphys_apply_impulse"](w, f, up) == -10
+    assert m["mphys_set_damping"](w, b, 0, 0) == 0 and m["mphys_set_material"](w, b, 0.5, 0.5) == 0
+    assert m["mphys_wake_body"](w, b) == 0 and m["mphys_is_sleeping"](w, b) == 0
+    assert m["mphys_set_trigger"](w, b, 0) == 0 and m["mphys_set_vel"](w, b, zero) == 0
+
+    hit = Hit()
+    assert m["mphys_raycast"](w, floats(0, 10, 0), down, 100, C.byref(hit)) == 1 and hit.body == b
+    assert m["mphys_raycast"](w, floats(0, 10, 0), zero, 100, C.byref(hit)) == -1
+    assert m["mphys_sweep_sphere"](w, floats(0, 10, 0), floats(0, -10, 0), 0.5, C.byref(hit)) == 1 and hit.body == b
+    sweep = Sweep(floats(0, 10, 0), floats(0, -10, 0), 0.3, 0.5, b)
+    assert m["mphys_sweep_capsule"](w, C.byref(sweep), C.byref(hit)) == 1 and hit.body == f
+    found = (U64 * 4)()
+    assert m["mphys_overlap_sphere"](w, floats(0, 3, 0), 1, found, 4) == 1 and found[0] == b
+    move = Move(floats(3, 3, 0), floats(-6, 0, 0), 0.3, 0.5, 0.3, 0.7, 0.02, 0)
+    blocked, through = MoveResult(), MoveResult()
+    assert m["mphys_move_character"](w, C.byref(move), C.byref(blocked)) == 0 and blocked.pos[0] > 0
+    assert m["mphys_move_character_ignoring"](w, C.byref(move), b, C.byref(through)) == 0 and through.pos[0] < -2.9
+    soa, columns, stats = SoaView(), Columns(), Stats()
+    assert m["mphys_soa_view"](w, C.byref(soa)) == 0 and soa.body_count == 2
+    assert m["mphys_body_columns"](w, C.byref(columns)) == 0 and columns.c0 == soa.c0
+    assert m["mphys_get_stats"](w, C.byref(stats)) == 0 and stats.body == 2 and stats.awake == 1
+    assert m["mphys_despawn_body"](w, b) == 0 and m["mphys_despawn_body"](w, b) == -2
+    assert m["mphys_world_clear"](w) == 0 and m["mphys_is_alive"](w, f) == 0
+    m["mphys_world_destroy"](w)
+
+
 def main() -> int:
     sdk_dir = Path(sys.argv[1])
     ext = ".dylib" if platform.system() == "Darwin" else ".so"
     called: set[str] = set()
     declared: list[str] = []
-    for stem, header, test in (("ecs", "malphas_ecs.h", test_ecs),):
+    for stem, header, test in (("ecs", "malphas_ecs.h", test_ecs), ("physics", "malphas_physics.h", test_physics)):
         functions, names = bind(sdk_dir / f"libmalphas_{stem}{ext}", header, called)
         declared += names
         test(functions)
