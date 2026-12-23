@@ -18,6 +18,15 @@ comptime SHAPE_BOX: UInt32 = 1
 comptime SHAPE_CAPSULE: UInt32 = 2
 comptime SHAPE_PLANE: UInt32 = 3
 
+# Largest |position| component and half extent accepted at spawn.
+comptime BODY_COORD_LIMIT: Float32 = 1e6
+# Smallest radius of a sphere or capsule and half extent of a box accepted at spawn: 0.1 mm.
+comptime BODY_SIZE_MIN: Float32 = 1e-4
+# Largest velocity component a step starts with, in m/s and rad/s.
+comptime BODY_SPEED_LIMIT: Float32 = 1e6
+# Largest mass accepted at spawn, in kg. At BODY_SPEED_LIMIT the square of its momentum is finite.
+comptime BODY_MASS_LIMIT: Float32 = 1e12
+
 
 enum BodyKind(TrivialRegisterPassable, Equatable):
     """Typed Mojo 1.3 rigid-body motion kind mirroring BODY_* SoA tags."""
@@ -176,8 +185,6 @@ comptime BODY_FLAG_TRIGGER: UInt32 = 1 << 5
 comptime BODY_FLAG_CCD: UInt32 = 1 << 6
 
 comptime INVALID_BODY: UInt64 = 0xFFFFFFFFFFFFFFFF
-comptime HASH_TABLE_SIZE: Int = 16384  # Power of two for fast spatial hash masking
-comptime HASH_TABLE_MASK: Int = HASH_TABLE_SIZE - 1
 
 
 def body_handle_make(idx: UInt32, gen: UInt32) -> UInt64:
@@ -439,6 +446,25 @@ struct ContactManifold(Copyable, Movable, TrivialRegisterPassable):
 
 
 @fieldwise_init
+struct PhysicsEvent(Copyable, Movable, TrivialRegisterPassable):
+    """64-byte (1 cache line) collision or trigger event record ready for ECS consumption."""
+    var kind: UInt32
+    var began: UInt32  # 1 on a collision whose bodies did not touch in the step before
+    var entity_a: UInt64
+    var entity_b: UInt64
+    var point_x: Float32
+    var point_y: Float32
+    var point_z: Float32
+    var normal_x: Float32
+    var normal_y: Float32
+    var normal_z: Float32
+    var impulse: Float32
+    var penetration: Float32
+    var body_a_idx: UInt32
+    var body_b_idx: UInt32
+
+
+@fieldwise_init
 struct RaycastHit(Copyable, Movable, TrivialRegisterPassable):
     """48-byte 3D raycast intersection result."""
 
@@ -462,6 +488,13 @@ struct PhysicsStats(Copyable, Movable, TrivialRegisterPassable):
     var broadphase_pairs: UInt32
     var contact_count: UInt32
     var sync_written: UInt32
+    var ccd_hits: UInt32       # Bodies stopped at a time of impact in the last step
+    var dropped_pairs: UInt32  # Pairs lost to a full array; nonzero means the world is too small
+
+    @staticmethod
+    @always_inline
+    def zero() -> Self:
+        return Self(0, 0, 0, 0, 0, 0, 0, 0)
 
 
 @always_inline
@@ -475,6 +508,11 @@ def _vec3_finite(v: Vec3f) -> Bool:
 
 
 @always_inline
+def _vec3_within(v: Vec3f, limit: Float32) -> Bool:
+    return abs(v.x) <= limit and abs(v.y) <= limit and abs(v.z) <= limit
+
+
+@always_inline
 def _quat_valid(x: Float32, y: Float32, z: Float32, w: Float32) -> Bool:
     if not (_f32_finite(x) and _f32_finite(y) and _f32_finite(z) and _f32_finite(w)):
         return False
@@ -483,10 +521,10 @@ def _quat_valid(x: Float32, y: Float32, z: Float32, w: Float32) -> Bool:
 
 
 def physics_body_desc_valid(desc: BodyDesc) -> Bool:
-    """Validates BodyDesc enum tags, finite scalars/vectors, and shape geometry."""
+    """Validates BodyDesc enum tags, finite scalars/vectors, coordinate limits, and shape geometry."""
     if desc.motion_type > BODY_DYNAMIC or desc.shape_kind > SHAPE_PLANE:
         return False
-    if not (_vec3_finite(desc.pos) and _vec3_finite(desc.vel) and _vec3_finite(desc.half_extents)):
+    if not (_vec3_finite(desc.vel) and _vec3_finite(desc.half_extents) and _vec3_within(desc.pos, BODY_COORD_LIMIT)):
         return False
     if not (
         _f32_finite(desc.mass)
@@ -496,24 +534,23 @@ def physics_body_desc_valid(desc: BodyDesc) -> Bool:
         and _f32_finite(desc.angular_damping)
     ):
         return False
-    if desc.mass < Float32(0.0):
+    if desc.mass < Float32(0.0) or desc.mass > BODY_MASS_LIMIT:
         return False
     if desc.motion_type == BODY_DYNAMIC and desc.shape_kind != SHAPE_PLANE and desc.mass <= Float32(0.0):
         return False
     if desc.shape_kind == SHAPE_PLANE:
         var n2 = desc.half_extents.length_sq()
         return _f32_finite(n2) and n2 > Float32(1e-12)
+    if not _vec3_within(desc.half_extents, BODY_COORD_LIMIT):
+        return False
     if desc.shape_kind == SHAPE_SPHERE:
-        return desc.half_extents.x > Float32(0.0)
+        return desc.half_extents.x >= BODY_SIZE_MIN
     if desc.shape_kind == SHAPE_CAPSULE:
-        return desc.half_extents.x > Float32(0.0) and desc.half_extents.y >= Float32(0.0)
-    return (
-        desc.half_extents.x > Float32(0.0)
-        and desc.half_extents.y > Float32(0.0)
-        and desc.half_extents.z > Float32(0.0)
-    )
+        return desc.half_extents.x >= BODY_SIZE_MIN and desc.half_extents.y >= Float32(0.0)
+    return min(desc.half_extents.x, min(desc.half_extents.y, desc.half_extents.z)) >= BODY_SIZE_MIN
 
 
 def verify_physics_layouts():
     comptime assert size_of[ContactManifold]() == 48, "ContactManifold must be 48 bytes"
     comptime assert size_of[RaycastHit]() == 48, "RaycastHit must be 48 bytes"
+    comptime assert size_of[PhysicsEvent]() == 64, "PhysicsEvent must be 64 bytes"

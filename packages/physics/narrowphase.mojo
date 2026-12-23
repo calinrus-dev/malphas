@@ -1,342 +1,409 @@
-"""Freestanding narrowphase contact generation for planes, spheres, oriented boxes, and oriented capsules."""
+"""Narrowphase: contact points between two placed shapes, or between a shape and a plane.
+
+Shapes are given as in `BodyDesc`: sphere (r, r, r), box half extents, capsule (r, half_h, r) with
+its segment along local Y. Every function works relative to the center of body A.
+"""
 
 from std.math import sqrt
-from math.vec import Vec3f
-from .types import (
-    SHAPE_BOX,
-    SHAPE_CAPSULE,
-    SHAPE_SPHERE,
-    ContactManifold,
+from math.vec import TileF32, Vec3f
+from math.xform import Quat
+from .box_contact import (
+    AXIS_BIAS, AXIS_NOISE, ID_VERTEX_A, ShapeAxes, _best_axis, _corner_bits, _dot3, _vec3, collide_boxes,
 )
-from .inertia import is_identity_quat
-from .world import PhysicsWorld, body_quat
-from .geometry import closest_points_segments, sphere_vs_obb_contact
+from .contact import ContactSet, PatchF32, tangent_basis
+from .types import SHAPE_BOX, SHAPE_CAPSULE, SHAPE_PLANE, SHAPE_SPHERE
+from .world import PhysicsWorld, body_quat, load_vec3
 
+# Two round shapes side by side touch along a line. Its half length is where the lateral offset of
+# the axes reaches this share of the summed radii, so it shrinks to a point as they turn apart.
+comptime LINE_SPREAD: Float32 = 0.05
+comptime LINE_MIN: Float32 = 0.2  # Shorter lines, as a share of the radii, are one point
 
-def _plane_contact(world: PhysicsWorld, a: Int, plane_idx: Int) -> Tuple[Float32, Vec3f, Vec3f]:
-    var pos = Vec3f(
-        world.f32_col(world.off_px)[unsafe_offset=a],
-        world.f32_col(world.off_py)[unsafe_offset=a],
-        world.f32_col(world.off_pz)[unsafe_offset=a],
-    )
-    var hx = world.f32_col(world.off_hx)[unsafe_offset=a]
-    var hy = world.f32_col(world.off_hy)[unsafe_offset=a]
-    var hz = world.f32_col(world.off_hz)[unsafe_offset=a]
-    var shape = world.u32_col(world.off_shape)[unsafe_offset=a]
-
-    var p0 = Vec3f(
-        world.f32_col(world.off_px)[unsafe_offset=plane_idx],
-        world.f32_col(world.off_py)[unsafe_offset=plane_idx],
-        world.f32_col(world.off_pz)[unsafe_offset=plane_idx],
-    )
-    var pn = Vec3f(
-        world.f32_col(world.off_hx)[unsafe_offset=plane_idx],
-        world.f32_col(world.off_hy)[unsafe_offset=plane_idx],
-        world.f32_col(world.off_hz)[unsafe_offset=plane_idx],
-    )
-
-    var dist = (pos - p0).dot(pn)
-    var support: Float32 = hx
-    if shape == SHAPE_BOX:
-        var q = body_quat(world, a)
-        if is_identity_quat(q):
-            support = abs(pn.x) * hx + abs(pn.y) * hy + abs(pn.z) * hz
-        else:
-            var ex = q.rotate_vec3(Vec3f(hx, 0.0, 0.0))
-            var ey = q.rotate_vec3(Vec3f(0.0, hy, 0.0))
-            var ez = q.rotate_vec3(Vec3f(0.0, 0.0, hz))
-            support = abs(ex.dot(pn)) + abs(ey.dot(pn)) + abs(ez.dot(pn))
-    elif shape == SHAPE_CAPSULE:
-        var q = body_quat(world, a)
-        var u = Vec3f(0.0, 1.0, 0.0) if is_identity_quat(q) else q.rotate_vec3(Vec3f(0.0, 1.0, 0.0))
-        support = hx + abs(u.dot(pn)) * hy
-
-    # Normal points from A into the plane.
-    return support - dist, -pn, pos - pn * support
-
-
-def _collide_plane(
-    world: PhysicsWorld,
-    a: Int,
-    plane_idx: Int,
-    out_contacts: Pointer[ContactManifold, MutUntrackedOrigin],
-    mut contact_count: Int,
-):
-    if contact_count >= world.contact_cap:
-        return
-    var shape = world.u32_col(world.off_shape)[unsafe_offset=a]
-    var rest = min(
-        world.f32_col(world.off_restitution)[unsafe_offset=a],
-        world.f32_col(world.off_restitution)[unsafe_offset=plane_idx],
-    )
-    var fric = sqrt(
-        world.f32_col(world.off_friction)[unsafe_offset=a]
-        * world.f32_col(world.off_friction)[unsafe_offset=plane_idx]
-    )
-
-    if shape == SHAPE_SPHERE:
-        var pen, normal, point = _plane_contact(world, a, plane_idx)
-        if pen <= Float32(0.0):
-            return
-        out_contacts[unsafe_offset=contact_count] = ContactManifold(
-            UInt32(a), UInt32(plane_idx),
-            normal.x, normal.y, normal.z, pen,
-            point.x, point.y, point.z, 0.0, rest, fric,
-        )
-        contact_count += 1
-        return
-
-    var pos = Vec3f(
-        world.f32_col(world.off_px)[unsafe_offset=a],
-        world.f32_col(world.off_py)[unsafe_offset=a],
-        world.f32_col(world.off_pz)[unsafe_offset=a],
-    )
-    var hx = world.f32_col(world.off_hx)[unsafe_offset=a]
-    var hy = world.f32_col(world.off_hy)[unsafe_offset=a]
-    var hz = world.f32_col(world.off_hz)[unsafe_offset=a]
-    var p0 = Vec3f(
-        world.f32_col(world.off_px)[unsafe_offset=plane_idx],
-        world.f32_col(world.off_py)[unsafe_offset=plane_idx],
-        world.f32_col(world.off_pz)[unsafe_offset=plane_idx],
-    )
-    var pn = Vec3f(
-        world.f32_col(world.off_hx)[unsafe_offset=plane_idx],
-        world.f32_col(world.off_hy)[unsafe_offset=plane_idx],
-        world.f32_col(world.off_hz)[unsafe_offset=plane_idx],
-    )
-    var n_a2b = -pn
-    var q = body_quat(world, a)
-
-    if shape == SHAPE_CAPSULE:
-        var u = Vec3f(0.0, 1.0, 0.0) if is_identity_quat(q) else q.rotate_vec3(Vec3f(0.0, 1.0, 0.0))
-        for side in range(2):
-            if contact_count >= world.contact_cap:
-                break
-            var s = Float32(-1.0) if side == 0 else Float32(1.0)
-            var end_c = pos + u * (hy * s)
-            var pen = hx - (end_c - p0).dot(pn)
-            if pen > Float32(0.0):
-                var pt = end_c - pn * hx
-                out_contacts[unsafe_offset=contact_count] = ContactManifold(
-                    UInt32(a), UInt32(plane_idx),
-                    n_a2b.x, n_a2b.y, n_a2b.z, pen,
-                    pt.x, pt.y, pt.z, 0.0, rest, fric,
-                )
-                contact_count += 1
-        return
-
-    # SHAPE_BOX: test all 8 rotated OBB corners against plane and keep up to 4 deepest contacts
-    var ex = Vec3f(hx, 0.0, 0.0) if is_identity_quat(q) else q.rotate_vec3(Vec3f(hx, 0.0, 0.0))
-    var ey = Vec3f(0.0, hy, 0.0) if is_identity_quat(q) else q.rotate_vec3(Vec3f(0.0, hy, 0.0))
-    var ez = Vec3f(0.0, 0.0, hz) if is_identity_quat(q) else q.rotate_vec3(Vec3f(0.0, 0.0, hz))
-    var best_pen = SIMD[DType.float32, 4](0.0, 0.0, 0.0, 0.0)
-    var best_x = SIMD[DType.float32, 4](0.0, 0.0, 0.0, 0.0)
-    var best_y = SIMD[DType.float32, 4](0.0, 0.0, 0.0, 0.0)
-    var best_z = SIMD[DType.float32, 4](0.0, 0.0, 0.0, 0.0)
-    var found = 0
-
-    for ix in range(2):
-        var cx = ex if ix == 1 else -ex
-        for iy in range(2):
-            var cy = ey if iy == 1 else -ey
-            for iz in range(2):
-                var cz = ez if iz == 1 else -ez
-                var corner = pos + cx + cy + cz
-                var pen = (p0 - corner).dot(pn)
-                if pen <= Float32(0.0):
-                    continue
-                if found < 4:
-                    best_pen[found] = pen
-                    best_x[found] = corner.x
-                    best_y[found] = corner.y
-                    best_z[found] = corner.z
-                    found += 1
-                else:
-                    var min_k = 0
-                    for k in range(1, 4):
-                        if best_pen[k] < best_pen[min_k]:
-                            min_k = k
-                    if pen > best_pen[min_k]:
-                        best_pen[min_k] = pen
-                        best_x[min_k] = corner.x
-                        best_y[min_k] = corner.y
-                        best_z[min_k] = corner.z
-
-    for k in range(found):
-        if contact_count >= world.contact_cap:
-            break
-        out_contacts[unsafe_offset=contact_count] = ContactManifold(
-            UInt32(a), UInt32(plane_idx),
-            n_a2b.x, n_a2b.y, n_a2b.z, best_pen[k],
-            best_x[k], best_y[k], best_z[k], 0.0, rest, fric,
-        )
-        contact_count += 1
+comptime ID_POINT: UInt32 = 1  # Single point of a round shape
+comptime ID_LOW: UInt32 = 2    # Lower and upper end of a line contact, along the capsule axis
+comptime ID_HIGH: UInt32 = 3
 
 
 @always_inline
-def _aabb_overlap(world: PhysicsWorld, a: Int, b: Int) -> Bool:
-    return not (
-        world.f32_col(world.off_max_x)[unsafe_offset=a] < world.f32_col(world.off_min_x)[unsafe_offset=b]
-        or world.f32_col(world.off_min_x)[unsafe_offset=a] > world.f32_col(world.off_max_x)[unsafe_offset=b]
-        or world.f32_col(world.off_max_y)[unsafe_offset=a] < world.f32_col(world.off_min_y)[unsafe_offset=b]
-        or world.f32_col(world.off_min_y)[unsafe_offset=a] > world.f32_col(world.off_max_y)[unsafe_offset=b]
-        or world.f32_col(world.off_max_z)[unsafe_offset=a] < world.f32_col(world.off_min_z)[unsafe_offset=b]
-        or world.f32_col(world.off_min_z)[unsafe_offset=a] > world.f32_col(world.off_max_z)[unsafe_offset=b]
-    )
+def _capsule_axis(q: Quat) -> Vec3f:
+    return q.rotate_vec3(Vec3f(0.0, 1.0, 0.0))
 
 
-def _collide_pair(
-    world: PhysicsWorld,
-    a: Int,
-    b: Int,
-    out_contacts: Pointer[ContactManifold, MutUntrackedOrigin],
-    mut contact_count: Int,
-):
-    if contact_count >= world.contact_cap or not _aabb_overlap(world, a, b):
+@always_inline
+def _clamp(x: Float32, lo: Float32, hi: Float32) -> Float32:
+    return min(max(x, lo), hi)
+
+
+@always_inline
+def _flip(mut out: ContactSet, offset: Vec3f):
+    """Exchanges A and B. `offset` is the center of the old A seen from the new one."""
+    out.normal = -out.normal
+    var r = out.radius_a
+    out.radius_a = out.radius_b
+    out.radius_b = r
+    out.x += offset.x
+    out.y += offset.y
+    out.z += offset.z
+
+
+@always_inline
+def _push_round(mut out: ContactSet, core: Vec3f, sep: Float32, id: UInt32):
+    """Point of round shape A whose core touches B at `core`, halfway between both surfaces."""
+    out.push(core + out.normal * (out.radius_a + Float32(0.5) * sep), sep, id)
+
+
+def _collide_points(core_a: Vec3f, ra: Float32, core_b: Vec3f, rb: Float32, fallback: Vec3f, margin: Float32, mut out: ContactSet):
+    """Two balls around core points. `fallback` is the unit normal of coincident ones."""
+    var v = core_b - core_a
+    var dist = v.length()
+    var sep = dist - ra - rb
+    if sep > margin:
         return
+    out.normal = v * (Float32(1.0) / dist) if dist > Float32(1e-18) else fallback
+    out.radius_a = ra
+    out.radius_b = rb
+    _push_round(out, core_a, sep, ID_POINT)
 
-    var sa = world.u32_col(world.off_shape)[unsafe_offset=a]
-    var sb = world.u32_col(world.off_shape)[unsafe_offset=b]
-    var ax = world.f32_col(world.off_px)[unsafe_offset=a]
-    var ay = world.f32_col(world.off_py)[unsafe_offset=a]
-    var az = world.f32_col(world.off_pz)[unsafe_offset=a]
-    var bx = world.f32_col(world.off_px)[unsafe_offset=b]
-    var by = world.f32_col(world.off_py)[unsafe_offset=b]
-    var bz = world.f32_col(world.off_pz)[unsafe_offset=b]
-    var ahx = world.f32_col(world.off_hx)[unsafe_offset=a]
-    var ahy = world.f32_col(world.off_hy)[unsafe_offset=a]
-    var ahz = world.f32_col(world.off_hz)[unsafe_offset=a]
-    var bhx = world.f32_col(world.off_hx)[unsafe_offset=b]
-    var bhy = world.f32_col(world.off_hy)[unsafe_offset=b]
-    var bhz = world.f32_col(world.off_hz)[unsafe_offset=b]
 
-    var nx: Float32 = 0.0
-    var ny: Float32 = 1.0
-    var nz: Float32 = 0.0
-    var pen: Float32
-    var cx: Float32
-    var cy: Float32
-    var cz: Float32
-
-    if sa == SHAPE_SPHERE and sb == SHAPE_SPHERE:
-        var dx = bx - ax; var dy = by - ay; var dz = bz - az
-        var rsum = ahx + bhx
-        var d2 = dx * dx + dy * dy + dz * dz
-        if d2 >= rsum * rsum:
-            return
-        var d = sqrt(max(d2, Float32(1e-12)))
-        if d > 1e-5:
-            var inv_d = Float32(1.0) / d
-            nx = dx * inv_d; ny = dy * inv_d; nz = dz * inv_d
-        pen = rsum - d
-        cx = ax + nx * ahx; cy = ay + ny * ahx; cz = az + nz * ahx
-    elif (sa == SHAPE_SPHERE and sb == SHAPE_BOX) or (sa == SHAPE_BOX and sb == SHAPE_SPHERE):
-        var sp_is_a = sa == SHAPE_SPHERE
-        var sp = Vec3f(ax, ay, az) if sp_is_a else Vec3f(bx, by, bz)
-        var sr = ahx if sp_is_a else bhx
-        var box_idx = b if sp_is_a else a
-        var bp = Vec3f(bx, by, bz) if sp_is_a else Vec3f(ax, ay, az)
-        var ex = bhx if sp_is_a else ahx
-        var ey = bhy if sp_is_a else ahy
-        var ez = bhz if sp_is_a else ahz
-        var s2b = Vec3f(0.0, 1.0, 0.0)
-        var cp_w = Vec3f(0.0, 0.0, 0.0)
-        pen = Float32(0.0)
-        if not sphere_vs_obb_contact(sp, sr, bp, body_quat(world, box_idx), ex, ey, ez, s2b, pen, cp_w):
-            return
-        var sign: Float32 = 1.0 if sp_is_a else -1.0
-        nx = s2b.x * sign; ny = s2b.y * sign; nz = s2b.z * sign
-        cx = cp_w.x; cy = cp_w.y; cz = cp_w.z
-    elif sa == SHAPE_CAPSULE or sb == SHAPE_CAPSULE:
-        # Oriented capsule segment vs sphere/OBB/capsule
-        var ca_is_a = sa == SHAPE_CAPSULE
-        var cap_idx = a if ca_is_a else b
-        var oth_idx = b if ca_is_a else a
-        var cap_p = Vec3f(ax, ay, az) if ca_is_a else Vec3f(bx, by, bz)
-        var cr = ahx if ca_is_a else bhx
-        var ch = ahy if ca_is_a else bhy
-        var oth_p = Vec3f(bx, by, bz) if ca_is_a else Vec3f(ax, ay, az)
-        var oshape = sb if ca_is_a else sa
-        var ohx = bhx if ca_is_a else ahx
-        var ohy = bhy if ca_is_a else ahy
-        var ohz = bhz if ca_is_a else ahz
-        var cq = body_quat(world, cap_idx)
-        var cu = Vec3f(0.0, 1.0, 0.0) if is_identity_quat(cq) else cq.rotate_vec3(Vec3f(0.0, 1.0, 0.0))
-        var sign: Float32 = 1.0 if ca_is_a else -1.0
-
-        if oshape == SHAPE_BOX:
-            var bq = body_quat(world, oth_idx)
-            var id_b = is_identity_quat(bq)
-            var lp = (cap_p - oth_p) if id_b else bq.conjugate().rotate_vec3(cap_p - oth_p)
-            var lu = cu if id_b else bq.conjugate().rotate_vec3(cu)
-            var s_cl = min(max(-lp.dot(lu), -ch), ch)
-            var seg_loc = lp + lu * s_cl
-            var cl = Vec3f(
-                min(max(seg_loc.x, -ohx), ohx),
-                min(max(seg_loc.y, -ohy), ohy),
-                min(max(seg_loc.z, -ohz), ohz),
-            )
-            s_cl = min(max((cl - lp).dot(lu), -ch), ch)
-            seg_loc = lp + lu * s_cl
-            var s2b = Vec3f(0.0, 1.0, 0.0)
-            var cp_w = Vec3f(0.0, 0.0, 0.0)
-            var seg_w = oth_p + (seg_loc if id_b else bq.rotate_vec3(seg_loc))
-            pen = Float32(0.0)
-            if not sphere_vs_obb_contact(seg_w, cr, oth_p, bq, ohx, ohy, ohz, s2b, pen, cp_w):
-                return
-            nx = s2b.x * sign; ny = s2b.y * sign; nz = s2b.z * sign
-            cx = cp_w.x; cy = cp_w.y; cz = cp_w.z
-        else:
-            var seg_pt: Vec3f
-            var oth_pt: Vec3f
-            if oshape == SHAPE_CAPSULE:
-                var oq = body_quat(world, oth_idx)
-                var ou = Vec3f(0.0, 1.0, 0.0) if is_identity_quat(oq) else oq.rotate_vec3(Vec3f(0.0, 1.0, 0.0))
-                seg_pt, oth_pt = closest_points_segments(cap_p - cu * ch, cap_p + cu * ch, oth_p - ou * ohy, oth_p + ou * ohy)
-            else:
-                var t_s = min(max((oth_p - cap_p).dot(cu), -ch), ch)
-                seg_pt = cap_p + cu * t_s
-                oth_pt = oth_p
-            var dv = oth_pt - seg_pt
-            var rsum = cr + ohx
-            var d2 = dv.length_sq()
-            if d2 >= rsum * rsum:
-                return
-            var d = sqrt(max(d2, Float32(1e-12)))
-            var n_c2o = (dv * (Float32(1.0) / d)) if d > Float32(1e-5) else Vec3f(0.0, 1.0, 0.0)
-            nx = n_c2o.x * sign; ny = n_c2o.y * sign; nz = n_c2o.z * sign
-            pen = rsum - d
-            var cp_w = seg_pt + n_c2o * cr
-            cx = cp_w.x; cy = cp_w.y; cz = cp_w.z
+def _collide_sphere_box(r: Float32, box: ShapeAxes, e: PatchF32, d: Vec3f, margin: Float32, mut out: ContactSet):
+    """Sphere A at the origin, box B at `d`."""
+    var local = box.to_local(PatchF32(-d.x, -d.y, -d.z, 0.0))
+    var off = local - min(max(local, -e), e)
+    var dist2 = _dot3(off, off)
+    var dist: Float32
+    var outward: PatchF32
+    if dist2 > Float32(1e-30):
+        dist = sqrt(dist2)
+        outward = off * (Float32(1.0) / dist)
     else:
-        # Box-Box minimum penetration axis (3-axis SAT) with overlap-center contact point
-        var dx = bx - ax; var dy = by - ay; var dz = bz - az
-        var ox = (ahx + bhx) - abs(dx)
-        var oy = (ahy + bhy) - abs(dy)
-        var oz = (ahz + bhz) - abs(dz)
-        if ox <= 0.0 or oy <= 0.0 or oz <= 0.0:
-            return
-        if oy <= ox and oy <= oz:
-            nx = 0.0; ny = Float32(1.0) if dy >= 0.0 else Float32(-1.0); nz = 0.0; pen = oy
-        elif ox <= oz:
-            nx = Float32(1.0) if dx >= 0.0 else Float32(-1.0); ny = 0.0; nz = 0.0; pen = ox
-        else:
-            nx = 0.0; ny = 0.0; nz = Float32(1.0) if dz >= 0.0 else Float32(-1.0); pen = oz
-        cx = (max(ax - ahx, bx - bhx) + min(ax + ahx, bx + bhx)) * Float32(0.5)
-        cy = (max(ay - ahy, by - bhy) + min(ay + ahy, by + bhy)) * Float32(0.5)
-        cz = (max(az - ahz, bz - bhz) + min(az + ahz, bz + bhz)) * Float32(0.5)
-
-    if pen <= 0.0:
+        # Center inside the box: leave through the nearest face.
+        var i, depth = _best_axis(abs(local) - e)
+        dist = depth
+        outward = PatchF32(0.0)
+        outward[i] = Float32(-1.0) if local[i] < Float32(0.0) else Float32(1.0)
+    var sep = dist - r
+    if sep > margin:
         return
-    var rest = min(
-        world.f32_col(world.off_restitution)[unsafe_offset=a],
-        world.f32_col(world.off_restitution)[unsafe_offset=b],
+    out.normal = -_vec3(box.to_world(outward))
+    out.radius_a = r
+    _push_round(out, Vec3f(0.0, 0.0, 0.0), sep, ID_POINT)
+
+
+@always_inline
+def _push_line(
+    mut out: ContactSet, u: Vec3f, lo: Float32, sep_lo: Float32, hi: Float32, sep_hi: Float32, margin: Float32
+):
+    if sep_lo <= margin:
+        _push_round(out, u * lo, sep_lo, ID_LOW)
+    if sep_hi <= margin:
+        _push_round(out, u * hi, sep_hi, ID_HIGH)
+
+
+def _collide_capsules(
+    ra: Float32, ha: Float32, ua: Vec3f, rb: Float32, hb: Float32, ub: Vec3f, d: Vec3f, margin: Float32, mut out: ContactSet
+):
+    """Capsule A at the origin, capsule B at `d`: closest points of the segments, or both ends of
+    their common stretch while the axes stay close to parallel."""
+    var radii = ra + rb
+    var cross = ua.cross(ub)
+    var sin2 = cross.length_sq()
+    var b = ua.dot(ub)
+    var da = d.dot(ua)
+    var db = d.dot(ub)
+
+    # Stretch of A next to B, in the parameter of A.
+    var lo = max(-ha, da - hb * abs(b))
+    var hi = min(ha, da + hb * abs(b))
+    var s = (lo + hi) * Float32(0.5)
+    if sin2 > Float32(1e-10):
+        s = (da - b * db) / sin2
+    s = _clamp(s, -ha, ha)
+    var t = _clamp(b * s - db, -hb, hb)
+    s = _clamp(da + b * t, -ha, ha)
+
+    var v = d + ub * t - ua * s
+    var dist = v.length()
+    if dist - radii > margin:
+        return
+    if dist > Float32(1e-6) * radii:
+        out.normal = v * (Float32(1.0) / dist)
+    elif sin2 > Float32(1e-10):
+        out.normal = cross * (Float32(1.0) / sqrt(sin2))
+    else:
+        out.normal = tangent_basis(ua)[0]
+    out.radius_a = ra
+    out.radius_b = rb
+
+    var spread = LINE_SPREAD * radii / sqrt(max(sin2, Float32(1e-20)))
+    lo = max(lo, s - spread)
+    hi = min(hi, s + spread)
+    if hi - lo > LINE_MIN * radii:
+        for k in range(2):
+            var sk = lo if k == 0 else hi
+            var tk = _clamp((sk - da) / b, -hb, hb)
+            var gap = d + ub * tk - ua * sk
+            var sep = gap.dot(out.normal) - radii
+            if sep <= margin:
+                # The axes lean apart by less than the spread: halve what is left of it.
+                var side = gap - out.normal * (sep + radii)
+                _push_round(out, ua * sk + side * Float32(0.5), sep, ID_LOW if k == 0 else ID_HIGH)
+        if out.count > 0:
+            return
+    _push_round(out, ua * s, dist - radii, ID_POINT)
+
+
+@always_inline
+def _segment_slope(t: TileF32, c: PatchF32, u: PatchF32, e: PatchF32) -> TileF32:
+    """Half the derivative of the squared distance from the point c + u t to the box."""
+    var g = TileF32(0.0)
+    for i in range(3):
+        var p = t * TileF32(u[i]) + TileF32(c[i])
+        g += (p - min(max(p, TileF32(-e[i])), TileF32(e[i]))) * TileF32(u[i])
+    return g
+
+
+def _closest_on_segment(c: PatchF32, u: PatchF32, h: Float32, e: PatchF32) -> Float32:
+    """Exact minimizer over |t| <= h of the distance from c + u t to the box |x| <= e.
+
+    The squared distance is convex and piecewise quadratic, so its slope is linear between the
+    six parameters where the line crosses a face plane. Its sign at those and at both ends
+    brackets the root, and one linear interpolation finds it.
+    """
+    var safe = abs(u).lt(PatchF32(1e-20)).select(PatchF32(1e-20), u)
+    var a = (-e - c) / safe
+    var b = (e - c) / safe
+    var t = min(max(TileF32(a[0], a[1], a[2], -h, b[0], b[1], b[2], h), TileF32(-h)), TileF32(h))
+    var g = _segment_slope(t, c, u, e)
+    var flat = g.eq(TileF32(0.0))
+    if flat.reduce_or():
+        var first = flat.select(t, TileF32(h)).reduce_min()
+        var last = flat.select(t, TileF32(-h)).reduce_max()
+        return (first + last) * Float32(0.5)
+    var falling = g.lt(TileF32(0.0))
+    var lo = falling.select(t, TileF32(-h)).reduce_max()
+    var hi = falling.select(TileF32(h), t).reduce_min()
+    if lo >= hi:
+        return lo
+    var ends = _segment_slope(TileF32(lo, hi, hi, hi, hi, hi, hi, hi), c, u, e)
+    if ends[1] <= ends[0]:
+        return (lo + hi) * Float32(0.5)
+    return _clamp(lo - ends[0] * (hi - lo) / (ends[1] - ends[0]), lo, hi)
+
+
+@always_inline
+def _slab(c: Float32, u: Float32, e: Float32, mut lo: Float32, mut hi: Float32):
+    """Cuts [lo, hi] down to the parameters where |c + u t| <= e."""
+    if abs(u) < Float32(1e-20):
+        return
+    var inv = Float32(1.0) / u
+    var a = (-e - c) * inv
+    var b = (e - c) * inv
+    lo = max(lo, min(a, b))
+    hi = min(hi, max(a, b))
+
+
+def _collide_capsule_box(
+    r: Float32, h: Float32, ua: Vec3f, box: ShapeAxes, e: PatchF32, d: Vec3f, margin: Float32, mut out: ContactSet
+):
+    """Capsule A at the origin with unit axis `ua`, box B at `d`. The work is done in the box frame,
+    where `side` points from the box towards the capsule."""
+    var c = box.to_local(PatchF32(-d.x, -d.y, -d.z, 0.0))
+    var u = box.to_local(PatchF32(ua.x, ua.y, ua.z, 0.0))
+    var size = e[0] + e[1] + e[2] + h + abs(c[0]) + abs(c[1]) + abs(c[2])
+    var noise = AXIS_NOISE * size
+
+    var t = _closest_on_segment(c, u, h, e)
+    var p = c + u * t
+    var off = p - min(max(p, -e), e)
+    var dist = sqrt(_dot3(off, off))
+    if dist - r > margin:
+        return
+    out.radius_a = r
+
+    var axis = -1  # Face axis, or the edge direction of a line along an edge
+    var on_face = False
+    var side = PatchF32(0.0)
+    var apart = dist > Float32(8.0) * noise
+    if apart:
+        side = off * (Float32(1.0) / dist)
+        var clear = abs(side).gt(PatchF32(1e-4))
+        var outside = (1 if clear[0] else 0) + (1 if clear[1] else 0) + (1 if clear[2] else 0)
+        if outside == 1:
+            axis = 0 if clear[0] else (1 if clear[1] else 2)
+            on_face = True
+        elif outside == 2:
+            axis = 0 if not clear[0] else (1 if not clear[1] else 2)
+    else:
+        # The segment reaches into the box: least overlap over its faces and edge crossings.
+        var face, depth = _best_axis(abs(c) - e - abs(u) * h)
+        var u1 = u.shuffle[1, 2, 0, 3]()
+        var u2 = u.shuffle[2, 0, 1, 3]()
+        var gap = c.shuffle[1, 2, 0, 3]() * u2 - c.shuffle[2, 0, 1, 3]() * u1
+        var reach = e.shuffle[1, 2, 0, 3]() * abs(u2) + e.shuffle[2, 0, 1, 3]() * abs(u1)
+        var len2 = max(u1 * u1 + u2 * u2, PatchF32(1e-16))
+        var edge, cut = _best_axis((abs(gap) - reach - PatchF32(noise)) / sqrt(len2))
+        var bias = AXIS_BIAS * min(min(e[0], e[1]), min(e[2], r)) + Float32(2.0) * noise
+        if cut > depth + bias:
+            var i1 = 1 if edge == 0 else (2 if edge == 1 else 0)
+            var i2 = 2 if edge == 0 else (0 if edge == 1 else 1)
+            var inv = Float32(1.0) / sqrt(len2[edge])
+            if gap[edge] < Float32(0.0):
+                inv = -inv
+            side[i1] = u[i2] * inv
+            side[i2] = -u[i1] * inv
+            # Parameter where the segment passes the box edge that reaches furthest along `side`.
+            var x1 = (e[i1] if side[i1] >= Float32(0.0) else -e[i1]) - c[i1]
+            var x2 = (e[i2] if side[i2] >= Float32(0.0) else -e[i2]) - c[i2]
+            t = _clamp((x1 * side[i2] - x2 * side[i1]) / (u[i1] * side[i2] - u[i2] * side[i1]), -h, h)
+            dist = (
+                (c[i1] + u[i1] * t) * side[i1] + (c[i2] + u[i2] * t) * side[i2]
+                - e[i1] * abs(side[i1]) - e[i2] * abs(side[i2])
+            )
+        else:
+            axis = face
+            on_face = True
+
+    var lo = t
+    var hi = t
+    var sep_lo = dist
+    var sep_hi = dist
+    if on_face:
+        var i1 = 1 if axis == 0 else (2 if axis == 1 else 0)
+        var i2 = 2 if axis == 0 else (0 if axis == 1 else 1)
+        var towards = side[axis] if apart else c[axis]
+        var s = Float32(-1.0) if towards < Float32(0.0) else Float32(1.0)
+        side = PatchF32(0.0)
+        side[axis] = s
+        lo = -h
+        hi = h
+        _slab(c[i1], u[i1], e[i1], lo, hi)
+        _slab(c[i2], u[i2], e[i2], lo, hi)
+        if lo > hi:
+            # Rounding left no common stretch: the closest point stands for it.
+            lo = t
+            hi = t
+        sep_lo = (c[axis] + u[axis] * lo) * s - e[axis]
+        sep_hi = (c[axis] + u[axis] * hi) * s - e[axis]
+    elif axis >= 0:
+        var sin2 = Float32(1.0) - u[axis] * u[axis]
+        var spread = LINE_SPREAD * r / sqrt(max(sin2, Float32(1e-20)))
+        lo = max(-h, t - spread)
+        hi = min(h, t + spread)
+        _slab(c[axis], u[axis], e[axis], lo, hi)
+        var bend = _dot3(u, side)
+        sep_lo = dist + bend * (lo - t)
+        sep_hi = dist + bend * (hi - t)
+
+    out.normal = -_vec3(box.to_world(side))
+    if hi - lo > LINE_MIN * r:
+        _push_line(out, ua, lo, sep_lo - r, hi, sep_hi - r, margin)
+        if out.count > 0:
+            return
+    if on_face:
+        # A short stretch is one point, at its closer end.
+        t = lo if sep_lo <= sep_hi else hi
+        dist = min(sep_lo, sep_hi)
+    _push_round(out, ua * t, dist - r, ID_POINT)
+
+
+def collide_shapes(
+    kind_a: UInt32,
+    ha: Vec3f,
+    qa: Quat,
+    kind_b: UInt32,
+    hb: Vec3f,
+    qb: Quat,
+    d: Vec3f,
+    margin: Float32,
+    mut out: ContactSet,
+) -> Bool:
+    """Contact of shape A at the origin with shape B at `d`, both in world axes.
+
+    Reports the points closer than `margin`; `out` is overwritten. Neither shape may be a plane.
+    """
+    out = ContactSet.empty()
+    var origin = Vec3f(0.0, 0.0, 0.0)
+    var up = Vec3f(0.0, 1.0, 0.0)
+    if kind_a == SHAPE_BOX and kind_b == SHAPE_BOX:
+        collide_boxes(ha, qa, hb, qb, d, margin, out)
+    elif kind_a == SHAPE_SPHERE:
+        if kind_b == SHAPE_SPHERE:
+            _collide_points(origin, ha.x, d, hb.x, up, margin, out)
+        elif kind_b == SHAPE_CAPSULE:
+            var u = _capsule_axis(qb)
+            var s = _clamp(-d.dot(u), -hb.y, hb.y)
+            _collide_points(origin, ha.x, d + u * s, hb.x, tangent_basis(u)[0], margin, out)
+        else:
+            _collide_sphere_box(ha.x, ShapeAxes.of(qb), PatchF32(hb.x, hb.y, hb.z, 0.0), d, margin, out)
+    elif kind_b == SHAPE_SPHERE or (kind_a == SHAPE_BOX and kind_b == SHAPE_CAPSULE):
+        # Rounder shape first, then exchange the roles.
+        if kind_a == SHAPE_CAPSULE:
+            var u = _capsule_axis(qa)
+            var s = _clamp(d.dot(u), -ha.y, ha.y)
+            _collide_points(origin, hb.x, u * s - d, ha.x, tangent_basis(u)[0], margin, out)
+        elif kind_b == SHAPE_SPHERE:
+            _collide_sphere_box(hb.x, ShapeAxes.of(qa), PatchF32(ha.x, ha.y, ha.z, 0.0), -d, margin, out)
+        else:
+            _collide_capsule_box(
+                hb.x, hb.y, _capsule_axis(qb), ShapeAxes.of(qa), PatchF32(ha.x, ha.y, ha.z, 0.0), -d, margin, out
+            )
+        _flip(out, d)
+    elif kind_b == SHAPE_CAPSULE:
+        _collide_capsules(ha.x, ha.y, _capsule_axis(qa), hb.x, hb.y, _capsule_axis(qb), d, margin, out)
+    else:
+        _collide_capsule_box(ha.x, ha.y, _capsule_axis(qa), ShapeAxes.of(qb), PatchF32(hb.x, hb.y, hb.z, 0.0), d, margin, out)
+    return out.count > 0
+
+
+def collide_plane(
+    kind_a: UInt32, ha: Vec3f, qa: Quat, height: Float32, n: Vec3f, margin: Float32, mut out: ContactSet
+) -> Bool:
+    """Contact of shape A, whose center is `height` above the plane, with the half-space under it.
+
+    `n` is the unit plane normal, pointing out of the solid. `out` is overwritten.
+    """
+    out = ContactSet.empty()
+    out.normal = -n
+    if kind_a == SHAPE_BOX:
+        # The face most opposed to the normal holds the deepest corner and its neighbours.
+        var axes = ShapeAxes.of(qa)
+        var h = PatchF32(ha.x, ha.y, ha.z, 0.0)
+        var slope = axes.to_local(PatchF32(n.x, n.y, n.z, 0.0))
+        var k = _best_axis(abs(slope))[0]
+        var k1 = 1 if k == 0 else (2 if k == 1 else 0)
+        var k2 = 2 if k == 0 else (0 if k == 1 else 1)
+        for i in range(4):
+            var corner = PatchF32(0.0)
+            corner[k] = Float32(1.0) if slope[k] < Float32(0.0) else Float32(-1.0)
+            corner[k1] = Float32(1.0) if i == 1 or i == 2 else Float32(-1.0)
+            corner[k2] = Float32(1.0) if i >= 2 else Float32(-1.0)
+            var p = corner * h
+            var sep = height + _dot3(p, slope)
+            if sep <= margin:
+                out.push(_vec3(axes.to_world(p)) - n * (Float32(0.5) * sep), sep, ID_VERTEX_A | _corner_bits(corner))
+        return out.count > 0
+
+    out.radius_a = ha.x
+    var u = _capsule_axis(qa) * ha.y if kind_a == SHAPE_CAPSULE else Vec3f(0.0, 0.0, 0.0)
+    var rise = u.dot(n)
+    if kind_a == SHAPE_CAPSULE and ha.y > LINE_MIN * Float32(0.5) * ha.x:
+        _push_line(out, u, Float32(-1.0), height - rise - ha.x, Float32(1.0), height + rise - ha.x, margin)
+        return out.count > 0
+    var sep = height - abs(rise) - ha.x
+    if sep <= margin:
+        _push_round(out, u * (Float32(-1.0) if rise > Float32(0.0) else Float32(1.0)), sep, ID_POINT)
+    return out.count > 0
+
+
+def collide_bodies(world: PhysicsWorld, a: Int, b: Int, margin: Float32, mut out: ContactSet) -> Bool:
+    """Contact points of two bodies. Only `b` may be a plane."""
+    var shape = world.u32_col(world.off_shape)
+    var ha = load_vec3(world, world.off_hx, world.off_hy, world.off_hz, a)
+    var hb = load_vec3(world, world.off_hx, world.off_hy, world.off_hz, b)
+    var d = load_vec3(world, world.off_px, world.off_py, world.off_pz, b) - load_vec3(
+        world, world.off_px, world.off_py, world.off_pz, a
     )
-    var fric = sqrt(
-        world.f32_col(world.off_friction)[unsafe_offset=a]
-        * world.f32_col(world.off_friction)[unsafe_offset=b]
-    )
-    out_contacts[unsafe_offset=contact_count] = ContactManifold(
-        UInt32(a), UInt32(b), nx, ny, nz, pen, cx, cy, cz, 0.0, rest, fric
-    )
-    contact_count += 1
+    var qa = body_quat(world, a)
+    if shape[unsafe_offset=b] == SHAPE_PLANE:
+        return collide_plane(shape[unsafe_offset=a], ha, qa, -d.dot(hb), hb, margin, out)
+    return collide_shapes(shape[unsafe_offset=a], ha, qa, shape[unsafe_offset=b], hb, body_quat(world, b), d, margin, out)

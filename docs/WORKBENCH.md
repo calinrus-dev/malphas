@@ -195,7 +195,7 @@ To test physics on a scratch copy of `pedestal`, select the sphere in Edit, set 
 
 - The built-in startup scene makes renderable objects with Velocity bob and turn during Play. Creating a scene or opening a saved scene disables this demo animation.
 - At Play startup the editor adds a ground plane at Y = 0. Eligible bodies with Velocity use dynamic boxes. Renderable objects without Velocity use static boxes when their world Y is above −0.2. Disabled entities, prefab definitions and transform-only groups are skipped.
-- Each box half-extent uses half the absolute scale with a minimum of 0.15 units per axis. The sphere and torus therefore have box-shaped collision bounds. The overlay checks at most the first 96 body slots.
+- Each box half-extent uses half the absolute scale with a minimum of 0.15 units per axis, and the box takes the entity's yaw. The sphere and torus therefore have box-shaped collision bounds. A scene stores yaw only, so a box that tips over in the simulation is drawn upright. The overlay checks at most the first 96 body slots.
 - Physics runs before the project's tick. While a text widget consumes the keyboard or the camera is being dragged, the project input map clears held keys. Release the drag or finish the edit, then press the movement key again.
 
 ### Closing the Linux window

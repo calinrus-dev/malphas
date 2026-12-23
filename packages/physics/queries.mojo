@@ -1,0 +1,324 @@
+"""Raycasts, sphere casts, overlaps and static triangle-mesh tests."""
+
+from std.math import sqrt
+from std.sys import size_of
+from math.vec import Vec3f
+from .geometry import (
+    ray_vs_oriented_box, ray_vs_oriented_capsule, ray_vs_rounded_obb, ray_vs_sphere, sphere_overlaps_oriented_shape,
+)
+from .types import (
+    BODY_FLAG_ALIVE, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_PLANE, SHAPE_SPHERE,
+    RaycastHit, _f32_finite, _vec3_finite, body_handle_make,
+)
+from .world import PhysicsWorld, body_quat
+
+
+@fieldwise_init
+struct TriMeshTriangle(Copyable, Movable, TrivialRegisterPassable):
+    """36-byte static triangle collider (v0, v1, v2)."""
+    var v0: Vec3f
+    var v1: Vec3f
+    var v2: Vec3f
+
+
+def physics_raycast(
+    world: PhysicsWorld,
+    origin: Vec3f,
+    dir: Vec3f,
+    max_dist: Float32,
+) -> RaycastHit:
+    """Exact 3D raycast against all alive Sphere, Box, Capsule, and Plane bodies."""
+    var best = RaycastHit.miss()
+    if (
+        world.storage_ptr == 0
+        or not (_vec3_finite(origin) and _vec3_finite(dir) and _f32_finite(max_dist))
+        or max_dist <= 0.0
+        or dir.length_sq() <= Float32(1e-12)
+    ):
+        return best
+    var d = dir.normalized()
+    var best_t = max_dist
+    var flags = world.u32_col(world.off_flags)
+    var shape = world.u32_col(world.off_shape)
+    var gen = world.u32_col(world.off_gen)
+    var ent = world.u64_col(world.off_entity)
+    var px = world.f32_col(world.off_px)
+    var py = world.f32_col(world.off_py)
+    var pz = world.f32_col(world.off_pz)
+    var hx = world.f32_col(world.off_hx)
+    var hy = world.f32_col(world.off_hy)
+    var hz = world.f32_col(world.off_hz)
+
+    for idx in range(world.high_water):
+        if (flags[unsafe_offset=idx] & BODY_FLAG_ALIVE) == 0:
+            continue
+        var sk = shape[unsafe_offset=idx]
+        var c = Vec3f(px[unsafe_offset=idx], py[unsafe_offset=idx], pz[unsafe_offset=idx])
+        var hit_t: Float32 = -1.0
+        var hit_n = Vec3f(0.0, 1.0, 0.0)
+
+        if sk == SHAPE_PLANE:
+            var n = Vec3f(hx[unsafe_offset=idx], hy[unsafe_offset=idx], hz[unsafe_offset=idx])
+            var denom = d.dot(n)
+            if abs(denom) > 1e-6:
+                var diff = Vec3f(c.x - origin.x, c.y - origin.y, c.z - origin.z)
+                var t = diff.dot(n) / denom
+                if t >= 0.0 and t < best_t:
+                    hit_t = t
+                    hit_n = n if denom < 0.0 else Vec3f(-n.x, -n.y, -n.z)
+        elif sk == SHAPE_SPHERE:
+            var t_tmp = Float32(0.0)
+            var n_tmp = Vec3f(0.0, 1.0, 0.0)
+            if ray_vs_sphere(origin, d, best_t, c, hx[unsafe_offset=idx], False, t_tmp, n_tmp):
+                hit_t = t_tmp
+                hit_n = n_tmp
+        elif sk == SHAPE_CAPSULE:
+            var t_tmp = Float32(0.0)
+            var n_tmp = Vec3f(0.0, 1.0, 0.0)
+            if ray_vs_oriented_capsule(
+                origin, d, best_t, c, body_quat(world, idx), hx[unsafe_offset=idx], hy[unsafe_offset=idx], False, t_tmp, n_tmp
+            ):
+                hit_t = t_tmp
+                hit_n = n_tmp
+        else:
+            var t_tmp = Float32(0.0)
+            var n_tmp = Vec3f(0.0, 1.0, 0.0)
+            if ray_vs_oriented_box(
+                origin,
+                d,
+                best_t,
+                c,
+                body_quat(world, idx),
+                hx[unsafe_offset=idx],
+                hy[unsafe_offset=idx],
+                hz[unsafe_offset=idx],
+                False,
+                t_tmp,
+                n_tmp,
+            ):
+                hit_t = t_tmp
+                hit_n = n_tmp
+
+        if hit_t >= 0.0 and hit_t < best_t:
+            best_t = hit_t
+            best = RaycastHit(
+                body_handle_make(UInt32(idx), gen[unsafe_offset=idx]),
+                ent[unsafe_offset=idx],
+                Vec3f(origin.x + d.x * hit_t, origin.y + d.y * hit_t, origin.z + d.z * hit_t),
+                hit_n,
+                hit_t,
+                1,
+            )
+    return best
+
+
+def physics_overlap_sphere(
+    world: PhysicsWorld,
+    center: Vec3f,
+    radius: Float32,
+    out_handles: Pointer[UInt64, MutUntrackedOrigin],
+    max_out: Int,
+) -> Int:
+    """Returns up to `max_out` body handles overlapping the query sphere (exact narrowphase)."""
+    if world.storage_ptr == 0 or not (_vec3_finite(center) and _f32_finite(radius)) or radius < 0.0 or max_out <= 0:
+        return 0
+    var count = 0
+    var flags = world.u32_col(world.off_flags)
+    var shape = world.u32_col(world.off_shape)
+    var gen = world.u32_col(world.off_gen)
+    var px = world.f32_col(world.off_px)
+    var py = world.f32_col(world.off_py)
+    var pz = world.f32_col(world.off_pz)
+    var hx = world.f32_col(world.off_hx)
+    var hy = world.f32_col(world.off_hy)
+    var hz = world.f32_col(world.off_hz)
+
+    for idx in range(world.high_water):
+        if count >= max_out:
+            break
+        if (flags[unsafe_offset=idx] & BODY_FLAG_ALIVE) == 0:
+            continue
+        var sk = shape[unsafe_offset=idx]
+        var bp = Vec3f(px[unsafe_offset=idx], py[unsafe_offset=idx], pz[unsafe_offset=idx])
+        if sphere_overlaps_oriented_shape(
+            center,
+            radius,
+            sk,
+            bp,
+            body_quat(world, idx),
+            hx[unsafe_offset=idx],
+            hy[unsafe_offset=idx],
+            hz[unsafe_offset=idx],
+        ):
+            out_handles[unsafe_offset=count] = body_handle_make(UInt32(idx), gen[unsafe_offset=idx])
+            count += 1
+    return count
+
+
+def physics_spherecast(
+    world: PhysicsWorld,
+    origin: Vec3f,
+    direction: Vec3f,
+    radius: Float32,
+    max_dist: Float32,
+) -> RaycastHit:
+    """Swept sphere-cast against all alive bodies (expanded Minkowski sum ray-vs-AABB/Sphere)."""
+    var best = RaycastHit.miss()
+    if (
+        world.storage_ptr == 0
+        or not (_vec3_finite(origin) and _vec3_finite(direction) and _f32_finite(radius) and _f32_finite(max_dist))
+        or max_dist <= 0.0
+        or radius < 0.0
+        or direction.length_sq() <= Float32(1e-12)
+    ):
+        return best
+    var d = direction.normalized()
+    var r = max(radius, Float32(0.0))
+    var best_t = max_dist
+    var fl = world.u32_col(world.off_flags)
+    var shp = world.u32_col(world.off_shape)
+    var gen = world.u32_col(world.off_gen)
+    var ent = world.u64_col(world.off_entity)
+    var px = world.f32_col(world.off_px); var py = world.f32_col(world.off_py); var pz = world.f32_col(world.off_pz)
+    var hx = world.f32_col(world.off_hx); var hy = world.f32_col(world.off_hy); var hz = world.f32_col(world.off_hz)
+
+    for i in range(world.high_water):
+        if (fl[unsafe_offset=i] & BODY_FLAG_ALIVE) == 0:
+            continue
+        var sk = shp[unsafe_offset=i]
+        var bp = Vec3f(px[unsafe_offset=i], py[unsafe_offset=i], pz[unsafe_offset=i])
+        var t_hit = Float32(0.0)
+        var n_hit = Vec3f(0.0, 1.0, 0.0)
+        var ok = False
+        if sk == SHAPE_PLANE:
+            var pn = Vec3f(hx[unsafe_offset=i], hy[unsafe_offset=i], hz[unsafe_offset=i]).normalized()
+            var denom = d.dot(pn)
+            if abs(denom) > Float32(1e-6):
+                var d0 = (origin - bp).dot(pn) - r
+                if d0 >= Float32(-1e-4) and denom < Float32(0.0):
+                    var t = max(Float32(0.0), -d0 / denom)
+                    if t < best_t:
+                        t_hit = t; n_hit = pn; ok = True
+        elif sk == SHAPE_SPHERE:
+            ok = ray_vs_sphere(origin, d, best_t, bp, hx[unsafe_offset=i] + r, False, t_hit, n_hit)
+        elif sk == SHAPE_CAPSULE:
+            ok = ray_vs_oriented_capsule(
+                origin, d, best_t, bp, body_quat(world, i), hx[unsafe_offset=i] + r, hy[unsafe_offset=i], False, t_hit, n_hit
+            )
+        elif sk == SHAPE_BOX:
+            ok = ray_vs_rounded_obb(
+                origin, d, best_t, bp, body_quat(world, i), hx[unsafe_offset=i], hy[unsafe_offset=i], hz[unsafe_offset=i], r, False, t_hit, n_hit
+            )
+        if ok and t_hit >= Float32(0.0) and t_hit < best_t:
+            best_t = t_hit
+            var hp = Vec3f(origin.x + d.x * t_hit, origin.y + d.y * t_hit, origin.z + d.z * t_hit)
+            best = RaycastHit(body_handle_make(UInt32(i), gen[unsafe_offset=i]), ent[unsafe_offset=i], hp, n_hit, t_hit, 1)
+    return best
+
+
+@always_inline
+def _vsub(a: Vec3f, b: Vec3f) -> Vec3f:
+    return Vec3f(a.x - b.x, a.y - b.y, a.z - b.z)
+
+
+@always_inline
+def _vcross(a: Vec3f, b: Vec3f) -> Vec3f:
+    return Vec3f(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+
+
+def physics_trimesh_raycast(
+    tris: Pointer[TriMeshTriangle, ImmAnyOrigin],
+    tri_count: Int,
+    origin: Vec3f,
+    direction: Vec3f,
+    max_dist: Float32,
+) -> RaycastHit:
+    """Watertight Möller-Trumbore ray-vs-TriMesh intersection for static level geometry."""
+    var best = RaycastHit.miss()
+    if tri_count <= 0 or max_dist <= 0.0:
+        return best
+    var d = direction.normalized()
+    var best_t = max_dist
+    for i in range(tri_count):
+        var tri = tris[unsafe_offset=i]
+        var e1 = _vsub(tri.v1, tri.v0)
+        var e2 = _vsub(tri.v2, tri.v0)
+        var h = _vcross(d, e2)
+        var a = e1.dot(h)
+        if abs(a) < Float32(1e-7):
+            continue
+        var f = Float32(1.0) / a
+        var s = _vsub(origin, tri.v0)
+        var u = f * s.dot(h)
+        if u < 0.0 or u > 1.0:
+            continue
+        var q = _vcross(s, e1)
+        var v = f * d.dot(q)
+        if v < 0.0 or u + v > 1.0:
+            continue
+        var t = f * e2.dot(q)
+        if t > Float32(1e-5) and t < best_t:
+            best_t = t
+            var n = _vcross(e1, e2).normalized()
+            if n.dot(d) > 0.0:
+                n = Vec3f(-n.x, -n.y, -n.z)
+            best = RaycastHit(UInt64(i), UInt64(i), Vec3f(origin.x + d.x * t, origin.y + d.y * t, origin.z + d.z * t), n, t, 1)
+    return best
+
+
+def _closest_point_on_tri(p: Vec3f, a: Vec3f, b: Vec3f, c: Vec3f) -> Vec3f:
+    var ab = _vsub(b, a); var ac = _vsub(c, a); var ap = _vsub(p, a)
+    var d1 = ab.dot(ap); var d2 = ac.dot(ap)
+    if d1 <= 0.0 and d2 <= 0.0:
+        return a
+    var bp = _vsub(p, b)
+    var d3 = ab.dot(bp); var d4 = ac.dot(bp)
+    if d3 >= 0.0 and d4 <= d3:
+        return b
+    var vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 and d1 >= 0.0 and d3 <= 0.0:
+        var v = d1 / max(d1 - d3, Float32(1e-7))
+        return Vec3f(a.x + ab.x * v, a.y + ab.y * v, a.z + ab.z * v)
+    var cp = _vsub(p, c)
+    var d5 = ab.dot(cp); var d6 = ac.dot(cp)
+    if d6 >= 0.0 and d5 <= d6:
+        return c
+    var vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 and d2 >= 0.0 and d6 <= 0.0:
+        var w = d2 / max(d2 - d6, Float32(1e-7))
+        return Vec3f(a.x + ac.x * w, a.y + ac.y * w, a.z + ac.z * w)
+    var va = d3 * d6 - d5 * d4
+    if va <= 0.0 and (d4 - d3) >= 0.0 and (d5 - d6) >= 0.0:
+        var w = (d4 - d3) / max((d4 - d3) + (d5 - d6), Float32(1e-7))
+        var bc = _vsub(c, b)
+        return Vec3f(b.x + bc.x * w, b.y + bc.y * w, b.z + bc.z * w)
+    var denom = Float32(1.0) / max(va + vb + vc, Float32(1e-7))
+    var v = vb * denom; var w = vc * denom
+    return Vec3f(a.x + ab.x * v + ac.x * w, a.y + ab.y * v + ac.y * w, a.z + ab.z * v + ac.z * w)
+
+
+def physics_trimesh_resolve_sphere(
+    tris: Pointer[TriMeshTriangle, ImmAnyOrigin],
+    tri_count: Int,
+    mut center: Vec3f,
+    radius: Float32,
+) -> Int:
+    """Pushes a sphere out of penetrating static TriMesh triangles; returns contact count."""
+    var hits = 0
+    var r2 = radius * radius
+    for i in range(tri_count):
+        var tri = tris[unsafe_offset=i]
+        var cp = _closest_point_on_tri(center, tri.v0, tri.v1, tri.v2)
+        var diff = _vsub(center, cp)
+        var d2 = diff.dot(diff)
+        if d2 < r2 and d2 > Float32(1e-12):
+            var dist = sqrt(d2)
+            var pen = radius - dist
+            var inv = pen / dist
+            center = Vec3f(center.x + diff.x * inv, center.y + diff.y * inv, center.z + diff.z * inv)
+            hits += 1
+    return hits
+
+
+def verify_trimesh_layout():
+    comptime assert size_of[TriMeshTriangle]() == 36, "TriMeshTriangle must be 36 bytes"
