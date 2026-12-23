@@ -454,6 +454,163 @@ def test_any_state_transition() raises:
     assert_equal(g.fsm.current_state, 1)
 
 
+def _leaves_at(
+    use_skin: Bool, looping: Bool, duration: Float32, speed: Float32, exit: Float32, set_at: Int
+) raises -> Int:
+    """Step of 1/8 s that takes a transition with a trigger and an exit time when the trigger is set before step
+    `set_at` (0: never). Zero if none of 24 steps does."""
+    var clip = AnimClipAsset.empty()
+    clip.duration = duration
+    var clips = Array[AnimClipAsset, 1](fill=clip)
+    var descs = Array[AnimClipDesc, 1](fill=AnimClipDesc(0, 0, 0, 0, 0, duration, UInt32(looping)))
+    var skin = SkinDesc.zero()
+    skin.clip_count = 1
+    skin.clips_ptr = UInt64(Int(descs.unsafe_ptr()))
+    var g = SkinGraphSlot()
+    g.fsm_enabled = 1
+    _ = g.fsm.add_state(0, speed, looping)
+    _ = g.fsm.add_state(0, speed, looping)
+    _ = g.fsm.add_transition(0, 1, trigger_id=7, exit_time_norm=exit)
+    var left = 0
+    for step in range(1, 25):
+        if step == set_at:
+            g.fsm.trigger(7)
+        if use_skin:
+            skin_graph_step(g, skin, 0.125, 1.0)
+        else:
+            g.fsm.update(0.125, Pointer[AnimClipAsset, ImmAnyOrigin](unsafe_from_address=Int(clips.unsafe_ptr())), 1)
+        if g.fsm.current_state == 1:
+            left = step
+            break
+    _ = descs.unsafe_ptr()
+    return left
+
+
+def test_a_triggered_exit_needs_both() raises:
+    for use_skin in [False, True]:
+        # A loop reaches the exit in every cycle, or once if it lies beyond the first.
+        assert_equal(_leaves_at(use_skin, True, 1.0, 1.0, 0.75, 0), 0)
+        assert_equal(_leaves_at(use_skin, True, 1.0, 1.0, 0.75, 2), 6)
+        assert_equal(_leaves_at(use_skin, True, 1.0, 1.0, 0.75, 7), 14)
+        assert_equal(_leaves_at(use_skin, True, 1.0, 1.0, 1.75, 2), 14)
+        assert_equal(_leaves_at(use_skin, True, 1.0, 1.0, 1.75, 17), 17)
+        # A one-shot stays past its exit, also while it holds the last pose.
+        assert_equal(_leaves_at(use_skin, False, 1.0, 1.0, 0.75, 0), 0)
+        assert_equal(_leaves_at(use_skin, False, 1.0, 1.0, 0.75, 2), 6)
+        assert_equal(_leaves_at(use_skin, False, 1.0, 1.0, 0.75, 7), 7)
+        assert_equal(_leaves_at(use_skin, False, 1.0, 1.0, 1.0, 20), 20)
+        # A still pose and a clip that plays backwards have no exit to wait for.
+        assert_equal(_leaves_at(use_skin, True, 0.0, 1.0, 0.75, 3), 3)
+        assert_equal(_leaves_at(use_skin, True, 1.0, -1.0, 0.75, 3), 3)
+
+
+def test_a_waiting_trigger_ends_with_its_state() raises:
+    var descs = Array[AnimClipDesc, 3](fill=AnimClipDesc(0, 0, 0, 0, 0, 1.0, 1))
+    var skin = SkinDesc.zero()
+    skin.clip_count = 3
+    skin.clips_ptr = UInt64(Int(descs.unsafe_ptr()))
+
+    # While trigger 1 waits, the default route to clip 1 does not take it, and it is spent at the exit.
+    var routed = SkinGraphSlot()
+    skin_graph_init_default_fsm(routed, 3)
+    routed.fsm_enabled = 1
+    _ = routed.fsm.add_transition(0, 2, trigger_id=1, exit_time_norm=0.75)
+    routed.fsm.trigger(1)
+    for step in range(1, 9):
+        skin_graph_step(routed, skin, 0.125, 1.0)
+        assert_equal(routed.fsm.current_state, 0 if step < 6 else 2)
+
+    # Another transition leaves first, so the trigger does not move the next state.
+    var left = SkinGraphSlot()
+    left.fsm_enabled = 1
+    for clip in range(3):
+        _ = left.fsm.add_state(clip)
+    _ = left.fsm.add_transition(0, 1, exit_time_norm=0.5)
+    _ = left.fsm.add_transition(0, 2, trigger_id=7, exit_time_norm=0.75)
+    _ = left.fsm.add_transition(1, 2, trigger_id=7)
+    left.fsm.trigger(7)
+    for step in range(1, 9):
+        skin_graph_step(left, skin, 0.125, 1.0)
+        assert_equal(left.fsm.current_state, 0 if step < 4 else 1)
+    _ = descs.unsafe_ptr()
+
+
+comptime CHAIN_JOINTS = 256
+comptime CHAIN_TRS = CHAIN_JOINTS * 4
+comptime CHAIN_IBM = CHAIN_TRS + CHAIN_JOINTS * 40
+comptime CHAIN_ROWS = CHAIN_IBM + CHAIN_JOINTS * 48
+comptime CHAIN_KEYS = CHAIN_ROWS + CHAIN_JOINTS * 48
+comptime CHAIN_BYTES = CHAIN_KEYS + 64
+
+
+def mock_describe_chain(
+    ctx: OpaquePointer[MutUntrackedOrigin], slot: UInt32, out_desc: OpaquePointer[MutUntrackedOrigin]
+) abi("C") -> Int32:
+    _ = slot
+    var b = Int(ctx)
+    var d = SkinDesc.zero()
+    d.joint_count = CHAIN_JOINTS
+    d.parents_ptr = UInt64(b)
+    d.bind_trs_ptr = UInt64(b + CHAIN_TRS)
+    d.inv_bind_ptr = UInt64(b + CHAIN_IBM)
+    d.clip_channels_ptr = UInt64(b + CHAIN_KEYS)
+    d.clip_times_ptr = UInt64(b + CHAIN_KEYS + 16)
+    d.clip_values_ptr = UInt64(b + CHAIN_KEYS + 32)
+    d.clip_channel_count = 1
+    d.clip_keyframe_count = 1
+    d.clip_duration = 1.0
+    Pointer[SkinDesc, MutUntrackedOrigin](unsafe_from_address=Int(out_desc))[] = d
+    return 0
+
+
+def mock_set_chain_palette(
+    ctx: OpaquePointer[MutUntrackedOrigin], slot: UInt32, rows: Optional[Pointer[Float32, ImmAnyOrigin]], bone_count: UInt32
+) abi("C") -> Int32:
+    _ = slot
+    for i in range(Int(bone_count) * 12):
+        _f32p(Int(ctx), CHAIN_ROWS)[unsafe_offset=i] = rows.value()[unsafe_offset=i]
+    return 0
+
+
+def test_a_rig_of_256_joints_is_driven() raises:
+    # A chain of joints 1 cm apart. The clip moves the last one 3 m along X.
+    var state = Int(_test_alloc(UInt64(CHAIN_BYTES), 64).value())
+    for j in range(CHAIN_JOINTS):
+        Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=state)[unsafe_offset=j] = Int32(j - 1)
+        var trs = _f32p(state, CHAIN_TRS + j * 40)
+        trs[unsafe_offset=1] = 0.01 if j > 0 else 0.0
+        for k in range(6, 10):
+            trs[unsafe_offset=k] = 1.0
+        var ibm = _f32p(state, CHAIN_IBM + j * 48)
+        for k in range(3):
+            ibm[unsafe_offset=k * 5] = 1.0
+        ibm[unsafe_offset=7] = Float32(-0.01) * Float32(j)
+    Pointer[SkinChannel, MutUntrackedOrigin](unsafe_from_address=state + CHAIN_KEYS)[] = SkinChannel(
+        CHAIN_JOINTS - 1, 0, 0, 1
+    )
+    _f32p(state, CHAIN_KEYS + 32)[unsafe_offset=0] = 3.0
+    _f32p(state, CHAIN_KEYS + 32)[unsafe_offset=1] = 0.01
+
+    var tbl_addr = 0
+    var io_addr = 0
+    var frame = _make_frame(state, tbl_addr, io_addr)
+    var table = Pointer[HostRenderTable, MutUntrackedOrigin](unsafe_from_address=tbl_addr)
+    table[].skin_describe = mock_describe_chain
+    table[].skin_set_palette = mock_set_chain_palette
+    var rt = SkinRuntime.empty()
+    assert_equal(skin_runtime_sync(rt, frame, _test_alloc, _test_free), 1)
+    assert_equal(skin_runtime_tick(rt, frame, Float32(0.25)), 1)
+    var last = _f32p(state, CHAIN_ROWS + (CHAIN_JOINTS - 1) * 48)
+    assert_almost_equal(last[unsafe_offset=0], Float32(1.0), atol=1e-5)
+    assert_almost_equal(last[unsafe_offset=3], Float32(3.0), atol=1e-5)
+    assert_almost_equal(last[unsafe_offset=7], Float32(0.0), atol=1e-3)
+
+    skin_runtime_release(rt, frame, _test_free)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl_addr), 64)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 32)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=state), UInt64(CHAIN_BYTES))
+
+
 def test_interrupted_crossfade_and_fsm_takeover_keep_the_pose() raises:
     var state = _make_mock_state()
     var tbl_addr = 0

@@ -225,8 +225,9 @@ def skin_graph_step(mut g: SkinGraphSlot, d: SkinDesc, dt: Float32, speed: Float
         var cur = g.fsm.states.unsafe_ptr()[unsafe_offset=g.fsm.current_state]
         var cur_c = skin_get_clip_desc(d, UInt32(max(Int(cur.clip_idx), 0)))
         var trigger = g.fsm.pending_trigger
-        var fired = g.fsm.step(dt, speed, cur_c.duration, cur_c.looping != 0, True)
-        if not fired and g.default_clip_triggers and trigger < UInt32(g.fsm.state_count):
+        var fired = g.fsm.step(dt, speed, cur_c.duration, cur_c.looping != 0)
+        var waiting = g.fsm.pending_trigger != ANIM_TRIGGER_NONE
+        if not fired and not waiting and g.default_clip_triggers and trigger < UInt32(g.fsm.state_count):
             g.fsm.force_state(Int(trigger), 0.25)
 
     if g.layer.enabled != 0 and g.layer.weight > Float32(1e-4):
