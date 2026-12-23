@@ -255,6 +255,22 @@ def copy_col_4x[do: MutOrigin, so: ImmOrigin](dst: Span[Float32, do], src: Span[
         dst[i] = src[i]
 
 
+@always_inline
+def _tile_in_column[W: Int, size: Int](tile: Int, count: UInt32, cap: UInt32) -> Bool:
+    """True if `W` lanes at `tile * W` start on a live row and end inside the column. Rejects `tile < 0`."""
+    var inside = UInt(tile) < UInt((Int(count) + W - 1) // W)
+    comptime if TILE_WIDTH % W == 0:
+        return inside       # the capacity is a multiple of the tile width
+    else:
+        return inside and (tile + 1) * W * size <= align_up_64(Int(cap) * size)
+
+
+@always_inline
+def _leaf_holds[T: AnyType, leaf_idx: Int, dt: DType]() -> Bool:
+    comptime sizes = PlanarSchema[T].leaf_sizes()
+    return leaf_idx < PlanarSchema[T].LEAF_COUNT and size_of[Scalar[dt]]() == Int(sizes[leaf_idx])
+
+
 # =========================================================================
 # Tracked-Origin Planar SoA Column Views (`ReadPlanar` / `MutPlanar`)
 # =========================================================================
@@ -284,11 +300,26 @@ struct ReadPlanar[T: AnyType, origin: ImmOrigin](TrivialRegisterPassable, Sized)
 
     @always_inline
     def load_tile[name: StringLiteral, dt: DType = DType.float32, W: Int = TILE_WIDTH](self, tile: Int) -> SIMD[dt, W]:
+        """Zeros for a tile that starts past the last row or does not fit in the column."""
+        if not _tile_in_column[W, size_of[Scalar[dt]]()](tile, self._count, self._cap):
+            return SIMD[dt, W]()
+        return self.unsafe_load_tile[name, dt, W](tile)
+
+    @always_inline
+    def unsafe_load_tile[name: StringLiteral, dt: DType = DType.float32, W: Int = TILE_WIDTH](self, tile: Int) -> SIMD[dt, W]:
+        """`load_tile` without the range check: the `W` lanes at `tile * W` must lie inside the column."""
         _check_field_dtype[Self.T, name, dt]()
         return Pointer[Scalar[dt], Self.origin](unsafe_from_address=Int(self._addrs[_leaf_index_of[Self.T, name]()])).unsafe_load[width=W](tile * W)
 
     @always_inline
     def load_tile_idx[leaf_idx: Int, dt: DType = DType.float32, W: Int = TILE_WIDTH](self, tile: Int) -> SIMD[dt, W]:
+        comptime assert _leaf_holds[Self.T, leaf_idx, dt](), "no leaf of that index and size"
+        if not _tile_in_column[W, size_of[Scalar[dt]]()](tile, self._count, self._cap):
+            return SIMD[dt, W]()
+        return self.unsafe_load_tile_idx[leaf_idx, dt, W](tile)
+
+    @always_inline
+    def unsafe_load_tile_idx[leaf_idx: Int, dt: DType = DType.float32, W: Int = TILE_WIDTH](self, tile: Int) -> SIMD[dt, W]:
         return Pointer[Scalar[dt], Self.origin](unsafe_from_address=Int(self._addrs[leaf_idx])).unsafe_load[width=W](tile * W)
 
 
@@ -318,20 +349,47 @@ struct MutPlanar[T: AnyType, origin: MutOrigin](TrivialRegisterPassable, Sized):
 
     @always_inline
     def load_tile[name: StringLiteral, dt: DType = DType.float32, W: Int = TILE_WIDTH](self, tile: Int) -> SIMD[dt, W]:
+        """Zeros for a tile that starts past the last row or does not fit in the column."""
+        if not _tile_in_column[W, size_of[Scalar[dt]]()](tile, self._count, self._cap):
+            return SIMD[dt, W]()
+        return self.unsafe_load_tile[name, dt, W](tile)
+
+    @always_inline
+    def unsafe_load_tile[name: StringLiteral, dt: DType = DType.float32, W: Int = TILE_WIDTH](self, tile: Int) -> SIMD[dt, W]:
+        """`load_tile` without the range check: the `W` lanes at `tile * W` must lie inside the column."""
         _check_field_dtype[Self.T, name, dt]()
         return Pointer[Scalar[dt], Self.origin](unsafe_from_address=Int(self._addrs[_leaf_index_of[Self.T, name]()])).unsafe_load[width=W](tile * W)
 
     @always_inline
     def store_tile[name: StringLiteral, dt: DType = DType.float32, W: Int = TILE_WIDTH](self, tile: Int, val: SIMD[dt, W]):
+        """Does nothing for a tile that starts past the last row or does not fit in the column."""
+        if _tile_in_column[W, size_of[Scalar[dt]]()](tile, self._count, self._cap):
+            self.unsafe_store_tile[name, dt, W](tile, val)
+
+    @always_inline
+    def unsafe_store_tile[name: StringLiteral, dt: DType = DType.float32, W: Int = TILE_WIDTH](self, tile: Int, val: SIMD[dt, W]):
         _check_field_dtype[Self.T, name, dt]()
         Pointer[Scalar[dt], Self.origin](unsafe_from_address=Int(self._addrs[_leaf_index_of[Self.T, name]()])).unsafe_store(tile * W, val)
 
     @always_inline
     def load_tile_idx[leaf_idx: Int, dt: DType = DType.float32, W: Int = TILE_WIDTH](self, tile: Int) -> SIMD[dt, W]:
+        comptime assert _leaf_holds[Self.T, leaf_idx, dt](), "no leaf of that index and size"
+        if not _tile_in_column[W, size_of[Scalar[dt]]()](tile, self._count, self._cap):
+            return SIMD[dt, W]()
+        return self.unsafe_load_tile_idx[leaf_idx, dt, W](tile)
+
+    @always_inline
+    def unsafe_load_tile_idx[leaf_idx: Int, dt: DType = DType.float32, W: Int = TILE_WIDTH](self, tile: Int) -> SIMD[dt, W]:
         return Pointer[Scalar[dt], Self.origin](unsafe_from_address=Int(self._addrs[leaf_idx])).unsafe_load[width=W](tile * W)
 
     @always_inline
     def store_tile_idx[leaf_idx: Int, dt: DType = DType.float32, W: Int = TILE_WIDTH](self, tile: Int, val: SIMD[dt, W]):
+        comptime assert _leaf_holds[Self.T, leaf_idx, dt](), "no leaf of that index and size"
+        if _tile_in_column[W, size_of[Scalar[dt]]()](tile, self._count, self._cap):
+            self.unsafe_store_tile_idx[leaf_idx, dt, W](tile, val)
+
+    @always_inline
+    def unsafe_store_tile_idx[leaf_idx: Int, dt: DType = DType.float32, W: Int = TILE_WIDTH](self, tile: Int, val: SIMD[dt, W]):
         Pointer[Scalar[dt], Self.origin](unsafe_from_address=Int(self._addrs[leaf_idx])).unsafe_store(tile * W, val)
 
     @always_inline

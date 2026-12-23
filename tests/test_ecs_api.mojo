@@ -11,9 +11,9 @@ from std.ffi import external_call
 from std.testing import TestSuite, assert_almost_equal, assert_equal, assert_false, assert_true
 from math.vec import TILE_WIDTH, TileF32
 from ecs import (
-    AccessMarker, Changed, Cold, DispatchJobsFn, EcsError, Entity, Mut, MutSlab, MutTile, OnDeletePolicy, Opt, PagePtr,
-    Query, Read, Schedule, Sparse, Spawner, StorageClass, SystemCtx, TriggerKind, With, Without, World,
-    WorldRef, scale_col_4x,
+    AccessMarker, Changed, Cold, CoreDisabled, CorePrefab, DispatchJobsFn, EcsError, Entity, Mut, MutSlab, MutTile,
+    OnDeletePolicy, Opt, PagePtr, Query, Read, Schedule, Sparse, Spawner, StorageClass, SystemCtx, TriggerKind, With,
+    Without, World, WorldRef, scale_col_4x,
 )
 
 
@@ -769,6 +769,49 @@ def test_exact_snapshot_restores_handles_and_hierarchy() raises:
     assert_equal(emptied.spawn_empty_batch[DataVal](20, Span(ents)), 20)
     for i in range(20):
         assert_true(emptied.is_alive(ents[i]))
+
+
+def test_tiles_outside_the_view_read_zeros_and_write_nothing() raises:
+    var world = _make_world()
+    var other = world.spawn(DataVal(5.0))
+    for i in range(3):
+        _ = world.spawn(Pos(Float32(i), 0.0, 0.0))
+    var q = world.query[Mut[Pos]]()
+    var junk = SIMD[DType.float32, TILE_WIDTH](1234.0)
+    for slab in q.slabs(world):
+        var p = slab.mut_planar[Pos]()
+        for t in range(-64, 64):
+            if t == 0:
+                continue
+            p.store_tile["x"](t, junk)
+            p.store_tile_idx[1](t, junk)
+            assert_equal(p.load_tile["x"](t)[0], 0.0)
+            assert_equal(slab.planar[Pos]().load_tile_idx[0](t)[0], 0.0)
+        assert_equal(p.load_tile["x"](0)[2], 2.0)
+        assert_equal(p.load_tile["x", DType.float32, 16](0)[2], 2.0)
+        assert_equal(p.load_tile_idx[1](0)[0], 0.0)
+    assert_equal(world.get[DataVal](other).value().v, 5.0)
+
+
+def test_core_marker_tags_disable_and_hide_entities() raises:
+    var world = _make_world()
+    var a = world.spawn(Pos(0.0, 0.0, 0.0))
+    var b = world.spawn(Pos(1.0, 0.0, 0.0))
+    var live = world.query[Read[Pos]]()
+    var off = world.query[Read[Pos], With[CoreDisabled]]()
+    assert_true(world.add_tag[CoreDisabled](a) and world.add_tag[CorePrefab](b))
+    assert_true(world.has[CoreDisabled](a) and world.has[CorePrefab](b))
+    var rows = 0
+    for _ in live.read_iter(world):
+        rows += 1
+    assert_equal(rows, 0)
+    for _ in off.read_iter(world):
+        rows += 1
+    assert_equal(rows, 1)
+    assert_true(world.remove[CoreDisabled](a) and world.remove[CorePrefab](b))
+    for _ in live.read_iter(world):
+        rows += 1
+    assert_equal(rows, 3)
 
 
 def test_hierarchy_skips_ancestors_without_the_columns() raises:
