@@ -116,7 +116,7 @@ float4 fs_forward_alpha(AlphaVSOut input, float4 frag_coord : SV_Position) : SV_
     float3 env = has_ibl
         ? g_bindless_textures[NonUniformResourceIndex(ext[0].pad.x)]
               .SampleLevel(g_bindless_samplers[1], equirect_uv_from_dir(R), rough * float(ext[0].pad.y - 1u)).rgb
-        : eval_physical_sky(R, sun, 1u, sun_scale) * 0.65f;
+        : eval_physical_sky(R, sun, 1u, sun_scale, false);
 
     float3 diffuse = albedo * (0.22f + SUN_RADIANCE * sun_scale * saturate(dot(N, sun)) / PI);
 

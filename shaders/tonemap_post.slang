@@ -128,7 +128,7 @@ float4 fs_tonemap(TonemapVSOut input, float4 frag_coord : SV_Position) : SV_Targ
     if (ae_safe != 0ULL) {
         AutoExposureTail16 ae_val = ((AutoExposureTail16*)ae_safe)[0];
         if (ae_bda != 0ULL && ae_val.initialized > 0.5f && !isnan(ae_val.exp_mul) && !isinf(ae_val.exp_mul)) {
-            exp_mul = clamp(ae_val.exp_mul, 0.55f, 2.20f);
+            exp_mul = ae_val.exp_mul;
         }
     }
     if ((lh.flags & ENV_FLAG_EXPOSURE) != 0u) {

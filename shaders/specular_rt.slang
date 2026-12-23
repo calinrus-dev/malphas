@@ -243,7 +243,7 @@ float3 trace_specular_ssr(
         }
     }
     return (outdoor || sky_mode != 0u)
-        ? (eval_physical_sky(rd, sun, sky_mode, sun_scale) * 0.55f)
+        ? eval_physical_sky(rd, sun, sky_mode, sun_scale, true)
         : lerp(float3(0.015f, 0.020f, 0.028f), float3(0.28f, 0.25f, 0.22f), saturate(rd.y * 0.5f + 0.5f));
 }
 #endif

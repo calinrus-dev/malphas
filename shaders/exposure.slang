@@ -52,6 +52,9 @@ static const float LOG_LUM_MIN = -8.0f;
 static const float LOG_LUM_MAX =  4.0f;
 static const float INV_LOG_RANGE = 1.0f / (LOG_LUM_MAX - LOG_LUM_MIN);
 
+static const float EXPOSURE_MIN = 0.25f;
+static const float EXPOSURE_MAX = 16.0f;
+
 groupshared uint s_hist[256];
 
 [shader("compute")]
@@ -147,13 +150,12 @@ void cs_exposure_adapt(uint gidx : SV_GroupIndex) {
         if (weight_sum > 0.5f) {
             avg_lum = exp2(weighted_log / weight_sum);
             float key = outdoor ? 0.30f : 0.36f;
-            float lo_mul = outdoor ? 0.65f : 1.00f;
-            float hi_mul = outdoor ? 1.85f : 2.15f;
-            target_mul = clamp(key / max(avg_lum, 0.04f), lo_mul, hi_mul);
+            // Cover 70 % of the stops up to the key: a dim place stays dimmer than a bright one, but can be seen.
+            target_mul = clamp(pow(key / avg_lum, 0.7f), EXPOSURE_MIN, EXPOSURE_MAX);
         }
     }
 
-    float prev_mul = (ae[0].initialized > 0.5f) ? clamp(ae[0].exp_mul, 0.25f, 4.0f) : target_mul;
+    float prev_mul = (ae[0].initialized > 0.5f) ? clamp(ae[0].exp_mul, EXPOSURE_MIN, EXPOSURE_MAX) : target_mul;
     float dt       = clamp(tpc.dt_seconds, 0.004f, 0.1f);
     float speed    = (target_mul < prev_mul) ? 3.2f : 1.5f;
     float alpha    = (ae[0].initialized > 0.5f) ? (1.0f - exp(-dt * speed)) : 1.0f;

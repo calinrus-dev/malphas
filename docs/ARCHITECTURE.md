@@ -225,6 +225,7 @@ Zero-dependency freestanding binary asset & scene layer communicating exclusivel
   - `bits 0..29`: `CPU_HOT` ECS entity index
 - **Shader builds.** [build_shaders.py](../scripts/build_shaders.py) defines 50 SPIR-V targets, including the IBL prefilter, skinning, UI and ray-query variants. Follow `TARGETS` for each source, entry point, stage, output name and capability flag. The compiler requests SPIR-V 1.5 with scalar layout. If Slang cannot load its downstream optimizer, the script retries at `-O0` and runs external `spirv-opt -O` when available. It runs `spirv-val` only when found on the build path.
 - **Post-processing.** [vk_taa_post.c](../pal/vk_taa_post.c) sizes the volumetric target to a quarter of the framebuffer width and height, rounded up. TAA runs at framebuffer resolution. The bloom chain uses five levels. The exposure stage supports automatic exposure and [fixed-exposure runs](../bench/README.md#ten-camera-scene-suite).
+- **Exposure and sky.** [exposure.slang](../shaders/exposure.slang) measures the image and covers 70 % of the stops to its target, from 0.25 to 16 times, so a dim place is shown dimmer than a bright one. `exposure_ev100` shifts the result, and `--fixed-ev100` turns the measurement off. `eval_physical_sky` gives the background, the bounces, the reflections and the fog the same sky. Only the background and mirror reflections add the disc of the sun, which has its own shadow ray elsewhere.
 
 ---
 
