@@ -42,7 +42,7 @@ comptime QD = Query[Read[CD], Changed[CD]]
 comptime QE = Query[Read[CE], Changed[CE]]
 comptime QF = Query[Read[Cold[CF]], Changed[Cold[CF]]]
 
-def read_changed[*Ts: AccessMarker](mut q: Query[*Ts], w: World, mut seen: List[Entity], mut tiles: List[Int]):
+def read_changed[*Ts: AccessMarker](mut q: Query[*Ts], mut w: World, mut seen: List[Entity], mut tiles: List[Int]):
     for t in q.read_tiles(w):
         for l in range(t.lanes): seen.append(t.entities()[l])
         tiles.append(len(seen))
@@ -603,7 +603,7 @@ struct Sim(Movable):
                     row.set(mE(st)); self.m[i].st[4] = st; self.m[i].chg[4] = ep
             self.expect_rows("blob tier", seen, 1 << 4, 0)
 
-    def _chk_changed(mut self, c: Int, seen: List[Entity], tiles: List[Int]) raises:
+    def _chk_changed(mut self, c: Int, read_ep: UInt32, seen: List[Entity], tiles: List[Int]) raises:
         """seen[tiles[t]:tiles[t+1]] are the rows of tile t."""
         var since = self.last[c]
         var mark = List[Bool](length=CAP, fill=False)
@@ -624,17 +624,18 @@ struct Sim(Movable):
                 for k in range(tiles[t], tiles[t + 1]):
                     if self.m[Int(seen[k].index())].chg[c] > since: any = True
                 if not any: raise Error("Changed[" + String(c) + "] yields a clean tile")
-        self.last[c] = self.w.epoch()
+        self.last[c] = read_ep
 
     def changed(mut self, c: Int) raises:
         var seen = List[Entity](); var tiles = List[Int](); tiles.append(0)
+        var read_ep = self.w.epoch()
         if c == 0: read_changed(self.qa, self.w, seen, tiles)
         elif c == 1: read_changed(self.qb, self.w, seen, tiles)
         elif c == 2: read_changed(self.qc, self.w, seen, tiles)
         elif c == 3: read_changed(self.qd, self.w, seen, tiles)
         elif c == 4: read_changed(self.qe, self.w, seen, tiles)
         else: read_changed(self.qf, self.w, seen, tiles)
-        self._chk_changed(c, seen, tiles)
+        self._chk_changed(c, read_ep, seen, tiles)
 
     # ------------------------------------------------------------ oracles
     def check(mut self) raises:

@@ -503,7 +503,7 @@ struct _Check:
     """Generic helpers. Test discovery cannot reference a parametric free function."""
 
     @staticmethod
-    def rows[*Ts: AccessMarker](mut q: Query[*Ts], world: World) raises -> Int:
+    def rows[*Ts: AccessMarker](mut q: Query[*Ts], mut world: World) raises -> Int:
         var n = 0
         for row in q.read_iter(world):
             assert_true(world.is_alive(row.entity()))
@@ -511,11 +511,22 @@ struct _Check:
         return n
 
     @staticmethod
-    def sees[*Ts: AccessMarker](mut q: Query[*Ts], world: World, e: Entity) -> Bool:
+    def sees[*Ts: AccessMarker](mut q: Query[*Ts], mut world: World, e: Entity) -> Bool:
         var found = False
         for row in q.read_iter(world):
             found = found or row.entity() == e
         return found
+
+    @staticmethod
+    def touch(mut q: Query[Mut[DataVal], Changed[DataVal]], mut world: World, other: Entity) -> Int:
+        """Rewrites every row of `q` and, before the first, sets `other`."""
+        var n = 0
+        for row in q.iter(world):
+            if n == 0:
+                _ = world.set(other, DataVal(-1.0))
+            row.set(DataVal(Float32(n)))
+            n += 1
+        return n
 
     @staticmethod
     def despawn_under[callback: def(mut WorldRef, Entity) thin -> None](victim: Int) raises:
@@ -902,6 +913,116 @@ def test_childof_relation_is_the_hierarchy() raises:
     assert_true(world.add_relation[ChildOf](child, second, OnDeletePolicy.exclusive_remove))
     _ = world.despawn_recursive(first)
     assert_false(world.is_alive(second) or world.is_alive(child))
+
+
+def test_changed_sees_each_write_once() raises:
+    var world = _make_world()
+    var ents = List[Entity]()
+    for i in range(24):
+        ents.append(world.spawn(DataVal(Float32(i)), Shield(0.0), Cold(Metadata(UInt64(i), 0.0))))
+    # Shield and DataVal use different stamp storage: the first column lives in the slab header.
+    var first = world.query[Read[DataVal], Changed[DataVal]]()
+    var second = world.query[Read[Shield], Changed[Shield]]()
+    var cold = world.query[Read[DataVal], Changed[Cold[Metadata]]]()
+    assert_true(_Check.rows(first, world) == 24 and _Check.rows(second, world) == 24 and _Check.rows(cold, world) == 24)
+
+    for advance in range(2):                # read in the epoch of the write, then in the next one
+        _ = world.set(ents[9], DataVal(1.0))
+        _ = world.set(ents[17], Shield(1.0))
+        _ = world.set(ents[9], Cold(Metadata(1, 0.0)))
+        if advance == 1:
+            _ = world.advance_epoch()
+        assert_true(_Check.sees(first, world, ents[9]) and _Check.sees(second, world, ents[17]) and _Check.sees(cold, world, ents[9]))
+        assert_equal(_Check.rows(first, world) + _Check.rows(second, world) + _Check.rows(cold, world), 0)
+
+    # A query skips what it writes itself, but not another write to the same tile during its loop
+    var bump = world.query[Mut[DataVal], Changed[DataVal]]()
+    _ = _Check.touch(bump, world, Entity.INVALID)
+    assert_equal(_Check.touch(bump, world, Entity.INVALID), 0)
+    _ = world.set(ents[0], DataVal(2.0))
+    assert_equal(_Check.touch(bump, world, ents[0]), 8)
+    assert_equal(_Check.touch(bump, world, Entity.INVALID), 8)
+
+
+def test_propagation_marks_the_children_it_moves() raises:
+    var world = _make_world()
+    var root = world.spawn(Pos(1.0, 0.0, 0.0), WorldPos(0.0, 0.0, 0.0))
+    var still = world.spawn(Pos(5.0, 0.0, 0.0), WorldPos(0.0, 0.0, 0.0))
+    var kids = List[Entity]()
+    for i in range(64):                     # runs, pairs and single rows of the wave plan
+        kids.append(world.spawn(Pos(Float32(i), 0.0, 0.0), WorldPos(0.0, 0.0, 0.0), Shield(0.0)))
+    for i in range(64):
+        if i < 32 or 33 <= i <= 40:
+            assert_true(world.reparent(kids[i], still if i >= 32 else (kids[i - 1] if i % 5 == 1 else root)))
+    var moved = world.query[Read[WorldPos], Changed[WorldPos]]()
+    var locals = world.query[Read[Pos], Changed[Pos]]()
+    _ = world.propagate_hierarchy[Pos, WorldPos]()
+    assert_equal(_Check.rows(moved, world), 66)     # nothing had read WorldPos before this move
+    _ = _Check.rows(locals, world)
+
+    _ = world.advance_epoch()
+    _ = world.propagate_hierarchy[Pos, WorldPos]()
+    assert_equal(_Check.rows(moved, world), 0)
+
+    _ = world.set(root, Pos(2.0, 0.0, 0.0))
+    _ = _Check.rows(locals, world)
+    _ = world.propagate_hierarchy[Pos, WorldPos]()
+    var seen = List[Bool](length=64, fill=False)
+    for row in moved.read_iter(world):
+        for i in range(64):
+            seen[i] = seen[i] or row.entity() == kids[i]
+    for i in range(64):
+        assert_equal(seen[i], i < 32)
+    assert_equal(_Check.rows(locals, world), 0)
+
+    # Children 33 to 40 are one SIMD step over two tiles, and only the last one is in the second tile
+    _ = world.set(still, Pos(6.0, 0.0, 0.0))
+    _ = world.propagate_hierarchy[Pos, WorldPos]()
+    assert_true(_Check.sees(moved, world, kids[40]))
+
+
+def test_changed_starts_over_in_another_world() raises:
+    var home = _make_world()
+    _ = home.spawn(Pos(0.0, 0.0, 0.0), WorldPos(0.0, 0.0, 0.0))
+    var q1 = home.query[Read[WorldPos], Changed[WorldPos]]()
+    var q2 = home.query[Read[WorldPos], Changed[WorldPos]]()
+    for _ in range(4):
+        _ = home.advance_epoch()
+    assert_true(_Check.rows(q1, home) == 1 and _Check.rows(q2, home) == 1)
+
+    # The clock of the other world is ahead of the ticks, and its rows are older than them
+    var other = _make_world()
+    var root = other.spawn(Pos(1.0, 0.0, 0.0), WorldPos(0.0, 0.0, 0.0))
+    var child = other.spawn(Pos(1.0, 0.0, 0.0), WorldPos(0.0, 0.0, 0.0))
+    assert_true(other.reparent(child, root))
+    _ = other.spawn(WorldPos(0.0, 0.0, 0.0), Shield(0.0))
+    for _ in range(20):
+        _ = other.advance_epoch()
+    _ = other.propagate_hierarchy[Pos, WorldPos]()
+    assert_equal(_Check.rows(q1, other), 3)
+    assert_equal(_Check.rows(q2, other), 3)
+    assert_equal(_Check.rows(q1, other) + _Check.rows(q2, other), 0)
+
+
+def test_changed_survives_the_end_of_the_epoch_counter() raises:
+    var world = _make_world()
+    var ents = List[Entity]()
+    for i in range(24):
+        ents.append(world.spawn(DataVal(Float32(i)), Shield(0.0), Cold(Metadata(UInt64(i), 0.0))))
+    var first = world.query[Read[DataVal], Changed[DataVal]]()
+    var second = world.query[Read[Shield], Changed[Shield]]()
+    var cold = world.query[Read[DataVal], Changed[Cold[Metadata]]]()
+    assert_true(_Check.rows(first, world) == 24 and _Check.rows(second, world) == 24 and _Check.rows(cold, world) == 24)
+
+    world.raw_mut().change_epoch = 0xFFFFFFFE
+    for _ in range(4):
+        _ = world.set(ents[9], DataVal(1.0))
+        _ = world.set(ents[17], Shield(1.0))
+        _ = world.set(ents[9], Cold(Metadata(1, 0.0)))
+        assert_true(_Check.sees(first, world, ents[9]) and _Check.sees(second, world, ents[17]) and _Check.sees(cold, world, ents[9]))
+        assert_equal(_Check.rows(first, world) + _Check.rows(second, world) + _Check.rows(cold, world), 0)
+    _ = world.set(ents[9], DataVal(2.0))
+    assert_equal(_Check.rows(first, world), 8)
 
 
 def main() raises:

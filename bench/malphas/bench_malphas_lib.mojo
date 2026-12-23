@@ -2063,7 +2063,7 @@ def mb_23_skeletal_hierarchy_skinning_2k_rigs(
 @always_inline
 def _pack_dirty_xform_tiles(
     mut q: Query[Read[RenderTransform], Read[GpuRenderMeta], Changed[RenderTransform]],
-    w: World,
+    mut w: World,
     mut ring: List[DirtyXformPacket],
     ring_cap: Int,
 ) -> Int:
