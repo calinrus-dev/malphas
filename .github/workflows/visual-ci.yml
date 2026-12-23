@@ -66,7 +66,7 @@ jobs:
           VK_ICD_FILENAMES="$LVP_ICD" vulkaninfo --summary
 
       - name: Set up Pixi (Mojo 1.3 + Slang + Clang/LLD + LLVM)
-        uses: prefix-dev/setup-pixi@v0.11.3
+        uses: prefix-dev/setup-pixi@v0.11.4
         with:
           cache: true
           activate-environment: true
@@ -146,7 +146,7 @@ jobs:
 
       - name: Upload Lavapipe visual artifacts (PPM + PNG)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: lavapipe-visual-frames
           path: |
