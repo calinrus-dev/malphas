@@ -11,7 +11,7 @@ from math.vec import TILE_WIDTH, TileF32
 from ecs.access import ACCESS_CHANGED, ACCESS_MUT, ACCESS_OPT_READ, ACCESS_READ, AccessMarker
 from ecs.handle import Entity, is_sparse_type
 from ecs.planar_meta import MAX_PLANAR_SOA_LEAVES, PlanarSchema, is_cold_type, schema_hash_of
-from ecs.planar_views import slab_fma_col_4x, slab_scale_col_4x
+from ecs.planar_views import _add_tiles_4x, _copy_tiles_4x, slab_fma_col_4x, slab_scale_col_4x
 from ecs.slab import COLD_UNWRITTEN, align_up_64, slab_col_entity_ids, slab_mark_cold_row_epoch
 from ecs.slab_ops import slab_slot_mark_row
 from ecs.world_core import EcsWorld
@@ -178,81 +178,6 @@ def _scatter_planar[T: Copyable & Deinitable](addrs: SIMD[DType.uint64, 16], row
         elif lsz == 1:
             Pointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(addrs[k]))[unsafe_offset=row] = src_base.unsafe_offset(foff)[]
     keep(local_v)
-
-
-# =========================================================================
-# 4x-Unrolled Base-Only AVX2 Column Kernels (Zero Bounds-Check Overhead)
-# =========================================================================
-@always_inline
-def _add_tiles_4x[do: MutOrigin, so: ImmOrigin](
-    dst_in: Pointer[Float32, do], src_in: Pointer[Float32, so], n_tiles: Int
-):
-    var dst = dst_in; var src = src_in; var rem = n_tiles
-    while rem >= 4:
-        dst.unsafe_store(0, dst.unsafe_load[width=TILE_WIDTH](0) + src.unsafe_load[width=TILE_WIDTH](0))
-        dst.unsafe_store(TILE_WIDTH, dst.unsafe_load[width=TILE_WIDTH](TILE_WIDTH) + src.unsafe_load[width=TILE_WIDTH](TILE_WIDTH))
-        dst.unsafe_store(2 * TILE_WIDTH, dst.unsafe_load[width=TILE_WIDTH](2 * TILE_WIDTH) + src.unsafe_load[width=TILE_WIDTH](2 * TILE_WIDTH))
-        dst.unsafe_store(3 * TILE_WIDTH, dst.unsafe_load[width=TILE_WIDTH](3 * TILE_WIDTH) + src.unsafe_load[width=TILE_WIDTH](3 * TILE_WIDTH))
-        dst = dst.unsafe_offset(4 * TILE_WIDTH); src = src.unsafe_offset(4 * TILE_WIDTH); rem -= 4
-    while rem > 0:
-        dst.unsafe_store(0, dst.unsafe_load[width=TILE_WIDTH](0) + src.unsafe_load[width=TILE_WIDTH](0))
-        dst = dst.unsafe_offset(TILE_WIDTH); src = src.unsafe_offset(TILE_WIDTH); rem -= 1
-
-
-@always_inline
-def _copy_tiles_4x[do: MutOrigin, so: ImmOrigin](
-    dst_in: Pointer[Float32, do], src_in: Pointer[Float32, so], n_tiles: Int
-):
-    var dst = dst_in; var src = src_in; var rem = n_tiles
-    while rem >= 4:
-        dst.unsafe_store(0, src.unsafe_load[width=TILE_WIDTH](0))
-        dst.unsafe_store(TILE_WIDTH, src.unsafe_load[width=TILE_WIDTH](TILE_WIDTH))
-        dst.unsafe_store(2 * TILE_WIDTH, src.unsafe_load[width=TILE_WIDTH](2 * TILE_WIDTH))
-        dst.unsafe_store(3 * TILE_WIDTH, src.unsafe_load[width=TILE_WIDTH](3 * TILE_WIDTH))
-        dst = dst.unsafe_offset(4 * TILE_WIDTH); src = src.unsafe_offset(4 * TILE_WIDTH); rem -= 4
-    while rem > 0:
-        dst.unsafe_store(0, src.unsafe_load[width=TILE_WIDTH](0))
-        dst = dst.unsafe_offset(TILE_WIDTH); src = src.unsafe_offset(TILE_WIDTH); rem -= 1
-
-
-@always_inline
-def fma_col_4x[do: MutOrigin, so: ImmOrigin](dst: Span[Float32, do], src: Span[Float32, so], scale: Float32):
-    """Bounds-safe 4x-unrolled AVX2 FMA (`dst[i] += src[i] * scale`) over tracked Spans."""
-    var n = min(len(dst), len(src)); var full = n >> 3
-    if full > 0:
-        slab_fma_col_4x(UInt64(Int(dst.unsafe_ptr())), UInt64(Int(src.unsafe_ptr())), full, scale)
-    for i in range(full * TILE_WIDTH, n):
-        dst[i] += src[i] * scale
-
-
-@always_inline
-def scale_col_4x[do: MutOrigin](dst: Span[Float32, do], scale: Float32):
-    """Bounds-safe 4x-unrolled AVX2 multiply (`dst[i] *= scale`) over a tracked Span."""
-    var n = len(dst); var full = n >> 3
-    if full > 0:
-        slab_scale_col_4x(UInt64(Int(dst.unsafe_ptr())), full, scale)
-    for i in range(full * TILE_WIDTH, n):
-        dst[i] *= scale
-
-
-@always_inline
-def add_col_4x[do: MutOrigin, so: ImmOrigin](dst: Span[Float32, do], src: Span[Float32, so]):
-    """Bounds-safe 4x-unrolled AVX2 add (`dst[i] += src[i]`) over tracked Spans."""
-    var n = min(len(dst), len(src)); var full = n >> 3
-    if full > 0:
-        _add_tiles_4x(dst.unsafe_ptr(), src.unsafe_ptr(), full)
-    for i in range(full * TILE_WIDTH, n):
-        dst[i] += src[i]
-
-
-@always_inline
-def copy_col_4x[do: MutOrigin, so: ImmOrigin](dst: Span[Float32, do], src: Span[Float32, so]):
-    """Bounds-safe 4x-unrolled AVX2 copy (`dst[i] = src[i]`) over tracked Spans."""
-    var n = min(len(dst), len(src)); var full = n >> 3
-    if full > 0:
-        _copy_tiles_4x(dst.unsafe_ptr(), src.unsafe_ptr(), full)
-    for i in range(full * TILE_WIDTH, n):
-        dst[i] = src[i]
 
 
 @always_inline
