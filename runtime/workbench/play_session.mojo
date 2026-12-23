@@ -36,6 +36,7 @@ from vfs.vfs import (
     MsceneView,
     VFS_ERR_ALLOC,
     VFS_ERR_CORRUPT,
+    VFS_ERR_DUPLICATE,
     VFS_ERR_NULL,
     VFS_ERR_OVERFLOW,
     VFS_OK,
@@ -300,6 +301,46 @@ def document_dirty(state: EditorWorldState) -> Bool:
     )
 
 
+def content_dirty(state: EditorWorldState) -> Bool:
+    """Unsaved work worth a recovery copy. A camera move alone is not."""
+    return current_revision(state.undo) != state.document.saved or state.document.flags() != state.document.saved_flags
+
+
+def read_file_hash(
+    io_addr: UInt64, path_cstr: Pointer[UInt8, ImmAnyOrigin], alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+) -> UInt64:
+    """FNV-1a of a scene-sized file. Zero when it is missing, empty or unreadable."""
+    if io_addr == 0:
+        return 0
+    var io = Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(io_addr))[]
+    var cap = (mscene_required_size(MSCENE_MAX_SCHEMAS, UNDO_MAX_SNAP_BYTES) + 4095) & ~UInt64(4095)
+    var mem = alloc_fn(cap, 64)
+    if not mem:
+        return 0
+    var size: UInt64 = 0
+    var rc = io.read_file_fn(path_cstr, mem.value(), cap, Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=size))))
+    var hash: UInt64 = 0
+    if rc == 0 and size > 0 and size <= cap:
+        var bytes = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(mem.value()))
+        hash = 0xCBF29CE484222325
+        for i in range(Int(size)):
+            hash = (hash ^ UInt64(bytes[unsafe_offset=i])) * 0x100000001B3
+    free_fn(mem.value(), cap)
+    return hash
+
+
+def _can_create_exclusively(io_addr: UInt64) -> Bool:
+    """Hosts that honor write flags answer 1 to an empty-path probe."""
+    if io_addr == 0:
+        return False
+    var io = Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(io_addr))[]
+    var empty = UInt8(0)
+    var probe = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=empty)))
+    var rc = io.write_file_fn(probe, OpaquePointer[ImmAnyOrigin](unsafe_from_address=Int(probe)), 0, 1)
+    _ = empty
+    return rc == 1
+
+
 def _mark_saved(mut state: EditorWorldState, epoch: UInt32):
     state.document.saved_epoch = epoch
     state.document.saved = current_revision(state.undo)
@@ -342,6 +383,7 @@ def scene_create_empty(
     state.document = SceneDocument.empty()
     state.document.project = state.undo.entries[i].other_document.project
     state.document.untitled = True
+    state.document.identity = state.undo.serial
     frame.sirius_guiding_enabled = state.document.guiding
     state.cam_anim_active = 0
     state.pending_pick_click = 0
@@ -436,11 +478,12 @@ def scene_save_mscene_path(
     )
     free_fn(schema_mem.value(), schema_bytes)
     free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(snap_ptr)), snap_cap)
-    if rc == VFS_OK:
-        undo_seal_coalesce(state.undo)
-        if not recovery:
+    # A recovery copy saves nothing for the user: keep the open Undo step and the caller's status.
+    if not recovery:
+        if rc == VFS_OK:
+            undo_seal_coalesce(state.undo)
             _mark_saved(state, header.change_epoch)
-    editor_set_status(state, "Scene saved" if rc == VFS_OK else "Save failed", LOG_INFO if rc == VFS_OK else LOG_ERR)
+        editor_set_status(state, "Scene saved" if rc == VFS_OK else "Save failed", LOG_INFO if rc == VFS_OK else LOG_ERR)
     return rc
 
 
@@ -503,6 +546,8 @@ def scene_load_mscene_path(
         state.tree_selection.clear()
         state.selected_entity_id = scene_root(state.ecs)
         if not recovery:
+            state.document.identity = state.undo.serial
+            state.document.disk = read_file_hash(frame.io_table_ptr, path_cstr, alloc_fn, free_fn)
             _mark_saved(state, state.ecs.change_epoch)
         state.layout_dirty = 1
         editor_set_status(state, "Scene opened")
@@ -516,16 +561,27 @@ def scene_load_mscene_path(
 
 def scene_save_default(
     mut state: EditorWorldState, frame: FrameState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
-    create_only: Bool = False,
+    create_only: Bool = False, replace: Bool = False,
 ) -> Int32:
+    """Without `replace`, never overwrite a file this document has not read or written."""
     if state.document.untitled:
         editor_set_status(state, "Choose a scene name first", LOG_WARN)
         return VFS_ERR_NULL
     var p = document_path(state)
-    var rc = scene_save_mscene_path(
-        state, frame, alloc_fn, free_fn,
-        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p.unsafe_ptr())), create_only=create_only,
-    )
+    var path = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p.unsafe_ptr()))
+    var exclusive = create_only
+    if not create_only and not replace:
+        var disk = read_file_hash(frame.io_table_ptr, path, alloc_fn, free_fn)
+        if disk != 0 and disk != state.document.disk:
+            editor_set_status(
+                state, "A scene file already exists. Use Save as to replace it" if state.document.disk == 0
+                else "Scene changed on disk. Use Save as to replace it", LOG_WARN,
+            )
+            return VFS_ERR_DUPLICATE
+        exclusive = disk == 0 and _can_create_exclusively(frame.io_table_ptr)
+    var rc = scene_save_mscene_path(state, frame, alloc_fn, free_fn, path, create_only=exclusive)
+    if rc == VFS_OK:
+        state.document.disk = read_file_hash(frame.io_table_ptr, path, alloc_fn, free_fn)
     _ = p.unsafe_ptr()
     return rc
 

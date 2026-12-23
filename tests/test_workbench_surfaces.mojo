@@ -2,6 +2,7 @@
 
 from std.testing import assert_equal, assert_true
 from abi.host import FrameState, HostIoTable, HostRenderTable
+from workbench.play_session import scene_load_default
 from workbench.ai_bridge import ai_execute_tool_json
 from ecs.archetype import entity_index
 from scene.scene_components import (
@@ -157,7 +158,12 @@ def main() raises:
     reset.arg0 = coverage
     for action in [CMD_SAVE_SCENE, CMD_RESET_PROPERTIES, CMD_LOAD_SCENE]:
         var cmd = reset if action == CMD_RESET_PROPERTIES else EditorCommand.make(action)
-        assert_true(editor_dispatch_command(state, frame, cmd, _test_alloc_pages, _test_free_pages).ok)
+        if action == CMD_LOAD_SCENE:
+            # The command keeps the unsaved reset. Exercise the restore itself.
+            assert_true(not editor_dispatch_command(state, frame, cmd, _test_alloc_pages, _test_free_pages).ok)
+            assert_equal(scene_load_default(state, frame, _test_alloc_pages, _test_free_pages), Int32(0))
+        else:
+            assert_true(editor_dispatch_command(state, frame, cmd, _test_alloc_pages, _test_free_pages).ok)
         rhi_sync_frame_inputs(state.ecs, frame)
         assert_equal(draws[unsafe_offset=i].flags, MaterialCoverage.opaque().packed() if action == CMD_RESET_PROPERTIES else UInt32(0x60204041))
         assert_equal(draws[unsafe_offset=j].flags, UInt32(0))

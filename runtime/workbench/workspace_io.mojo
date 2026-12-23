@@ -1,27 +1,17 @@
-"""Freestanding Workbench workspace persistence: dock layout (.malphas/layout.cfg) & separate autosave (.malphas/autosave.mscene)."""
+"""Freestanding Workbench workspace persistence: dock layout (.malphas/layout.cfg) and recovery copies."""
 
 from std.benchmark import keep
 from std.memory import OpaquePointer, bitcast
 from std.utils import StaticTuple
 from abi.host import AllocPagesFn, FrameState, FreePagesFn, HostIoTable
 from ui.ui import ui_set_theme
-from vfs.vfs import VFS_ERR_NULL, VFS_OK
-from workbench.play_session import (
-    document_dirty,
-    scene_load_mscene_path,
-    scene_save_mscene_path,
-)
-from workbench.state import (
-    BOTTOM_TAB_CONSOLE,
-    EDITOR_MODE_EDIT,
-    EditorWorldState,
-)
+from workbench.recovery import recovery_tick
+from workbench.state import BOTTOM_TAB_CONSOLE, EditorWorldState
 
 comptime WORKSPACE_LAYOUT_MAGIC: UInt32 = 0x3159414C  # "LAY1" little-endian
 comptime WORKSPACE_LAYOUT_VERSION: UInt32 = 1
 comptime WORKSPACE_LAYOUT_BYTES: Int = 64
 comptime WORKSPACE_LAYOUT_SAVE_DEBOUNCE_S: Float32 = 1.0
-comptime WORKSPACE_AUTOSAVE_INTERVAL_S: Float32 = 30.0
 
 
 @always_inline
@@ -188,51 +178,13 @@ def workbench_layout_load(mut state: EditorWorldState, frame: FrameState) -> Boo
     return True
 
 
-def workbench_autosave_write(
-    mut state: EditorWorldState,
-    frame: FrameState,
-    alloc_fn: AllocPagesFn,
-    free_fn: FreePagesFn,
-) -> Int32:
-    """Writes a separate crash-recovery snapshot to `.malphas/autosave.mscene` without altering authored save state."""
-    if frame.io_table_ptr == 0 or state.mode != EDITOR_MODE_EDIT:
-        return VFS_ERR_NULL
-    var path = StaticString(".malphas/autosave.mscene\0")
-    var rc = scene_save_mscene_path(
-        state, frame, alloc_fn, free_fn,
-        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(path.unsafe_ptr())),
-        create_only=False, recovery=True,
-    )
-    if rc == VFS_OK:
-        state.autosave_dirty = 0
-        state.autosave_timer_s = 0.0
-    return rc
-
-
-def workbench_autosave_recover(
-    mut state: EditorWorldState,
-    mut frame: FrameState,
-    alloc_fn: AllocPagesFn,
-    free_fn: FreePagesFn,
-) -> Int32:
-    """Restores `.malphas/autosave.mscene` while keeping the document dirty until the user saves explicitly."""
-    if frame.io_table_ptr == 0:
-        return VFS_ERR_NULL
-    var path = StaticString(".malphas/autosave.mscene\0")
-    return scene_load_mscene_path(
-        state, frame, alloc_fn, free_fn,
-        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(path.unsafe_ptr())),
-        recovery=True,
-    )
-
-
 def workbench_workspace_tick(
     mut state: EditorWorldState,
     frame: FrameState,
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
 ):
-    """Per-frame workspace persistence: one-shot layout restore, debounced layout save, and calm autosave."""
+    """Per-frame workspace persistence: one-shot layout restore, debounced layout save, and recovery copies."""
     if frame.io_table_ptr == 0:
         return
     if state.workspace_loaded == 0:
@@ -255,11 +207,4 @@ def workbench_workspace_tick(
     else:
         state.layout_save_timer_s = 0.0
 
-    if state.mode == EDITOR_MODE_EDIT and document_dirty(state):
-        state.autosave_dirty = 1
-        state.autosave_timer_s += dt
-        if state.autosave_timer_s >= WORKSPACE_AUTOSAVE_INTERVAL_S:
-            _ = workbench_autosave_write(state, frame, alloc_fn, free_fn)
-    else:
-        state.autosave_dirty = 0
-        state.autosave_timer_s = 0.0
+    _ = recovery_tick(state, frame, alloc_fn, free_fn)

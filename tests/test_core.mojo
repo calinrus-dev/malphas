@@ -358,12 +358,28 @@ def _test_free_pages(ptr: OpaquePointer[MutUntrackedOrigin], size_bytes: UInt64)
 
 
 # Pure in-memory mock file I/O backed by _trk_begin block[64..64+256KiB] (zero disk / zero fopen)
+def _is_recovery_copy(path_cstr: Pointer[UInt8, ImmAnyOrigin]) -> Bool:
+    """The one-file mocks model the scene file only, never its recovery copy."""
+    var n = 0
+    while path_cstr[unsafe_offset=n] != 0:
+        n += 1
+    var suffix = StaticString(".recovery").as_bytes()
+    if n < len(suffix):
+        return False
+    for i in range(len(suffix)):
+        if path_cstr[unsafe_offset=n - len(suffix) + i] != suffix[i]:
+            return False
+    return True
+
+
 def _mock_write_file(
     path_cstr: Pointer[UInt8, ImmAnyOrigin],
     data_ptr: OpaquePointer[ImmAnyOrigin],
     byte_count: UInt64,
     flags: UInt32,
 ) abi("C") -> Int32:
+    if _is_recovery_copy(path_cstr):
+        return 0
     var tr = _trk_addr()
     if tr == 0 or byte_count > MOCK_FILE_CAP:
         return -1
@@ -384,6 +400,8 @@ def _mock_read_file(
     max_bytes: UInt64,
     out_size: Pointer[UInt64, MutUntrackedOrigin],
 ) abi("C") -> Int32:
+    if _is_recovery_copy(path_cstr):
+        return -1
     var tr = _trk_addr()
     if tr == 0:
         return -1

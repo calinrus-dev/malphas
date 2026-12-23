@@ -27,6 +27,7 @@ from workbench.command_types import (
     CMD_ERR_UNSAVED,
     CMD_ERR_WRITES_LOCKED,
     CMD_FLAG_CREATE_ONLY,
+    CMD_FLAG_REPLACE,
     CMD_FLAG_HAS_ACCENT,
     CMD_FLAG_HAS_LIGHT,
     CMD_FLAG_HAS_SCALE,
@@ -162,13 +163,18 @@ def editor_dispatch_command(
     if cmd.kind == CMD_NEW_SCENE or cmd.kind == CMD_OPEN_PROJECT:
         guard state.file_mode == 0 and state.gizmo_drag_axis == 0 and state.asset_drag_active == 0 else:
             return CommandResult.fail()
+    # Load is not held back by file_mode: the Open dialog dispatches it while still open.
+    if cmd.kind == CMD_NEW_SCENE or cmd.kind == CMD_OPEN_PROJECT or cmd.kind == CMD_LOAD_SCENE:
         if document_dirty(state):
             editor_set_status(state, "Save changes before changing documents", LOG_WARN)
             return CommandResult.fail(CMD_ERR_UNSAVED)
 
     state.undo.active_source = cmd.source
+    state.checkpoints.active_document = state.document.identity
     if cmd.source == CMD_SRC_AGENT:
-        if is_mut and cmd.kind != CMD_CHECKPOINT_RESTORE and cmd.kind != CMD_UNDO and state.ai.agent_burst_armed != 0:
+        # A pre-agent checkpoint of another document cannot protect this one.
+        var stale = state.checkpoints.slots[0].document != state.document.identity
+        if is_mut and cmd.kind != CMD_CHECKPOINT_RESTORE and cmd.kind != CMD_UNDO and (state.ai.agent_burst_armed != 0 or stale):
             guard checkpoint_save_pre_agent(
                 state.checkpoints, state.ecs, state.selected_entity_id, state.view_mode, state.now_s, alloc_fn, free_fn
             ) != 0 else:
@@ -242,6 +248,7 @@ def editor_dispatch_command(
             editor_set_status(state, "Agent checkpoint restore blocked: later human edit protected", LOG_WARN)
             return CommandResult.fail(CMD_ERR_WRITES_LOCKED)
         guard checkpoint_restore_by_id(state.checkpoints, cmd.arg0, state.ecs, state.selected_entity_id, state.view_mode, alloc_fn, free_fn) else:
+            editor_set_status(state, "Checkpoint is unavailable for this scene", LOG_WARN)
             return CommandResult.fail(CMD_ERR_FAILED)
         guard record_edit(state, state.selected_entity_id, alloc_fn, free_fn, 0, cmd.kind) else:
             return CommandResult.fail(CMD_ERR_HISTORY)
@@ -280,7 +287,10 @@ def editor_dispatch_command(
         return CommandResult.success(state.selected_entity_id)
 
     if cmd.kind == CMD_SAVE_SCENE:
-        var rc = scene_save_default(state, frame, alloc_fn, free_fn, (cmd.flags & CMD_FLAG_CREATE_ONLY) != 0)
+        var rc = scene_save_default(
+            state, frame, alloc_fn, free_fn,
+            (cmd.flags & CMD_FLAG_CREATE_ONLY) != 0, (cmd.flags & CMD_FLAG_REPLACE) != 0,
+        )
         if rc == VFS_ERR_DUPLICATE:
             return CommandResult.fail(CMD_ERR_FILE_EXISTS)
         if rc == VFS_OK:

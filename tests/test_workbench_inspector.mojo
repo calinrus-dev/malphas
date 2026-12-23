@@ -15,6 +15,7 @@ from test_core import (
     _test_free_pages, _trk_begin, _trk_end,
 )
 from ui.ui import ICON_UNDO, UIPrimitive, UI_KIND_GLYPH_MTSDF, UiRect, ui_begin_frame, ui_end_frame
+from workbench.play_session import scene_load_default
 from workbench.property_names import draw_tree_name
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.commands import (
@@ -238,7 +239,8 @@ def _check_add_comp_and_camera_edits(
     assert_equal(_choice(state, camera, cid, 0), UInt32(1))
     assert_equal(_value(state, camera, cid, 1), Float32(63.123456) + 10)
     assert_true(_command(state, frame, CMD_REDO))
-    assert_true(_command(state, frame, CMD_LOAD_SCENE))
+    # The command keeps unsaved edits. Exercise the restore itself.
+    assert_equal(scene_load_default(state, frame, _test_alloc_pages, _test_free_pages), Int32(0))
     assert_equal(_choice(state, camera, cid, 0), UInt32(1))
     assert_equal(_value(state, camera, cid, 1), Float32(63.123456) + 10)
     return camera
@@ -266,7 +268,8 @@ def _check_clip_planes_and_filter(
     Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(old_fov))[] = 999
     assert_true(_command(state, frame, CMD_SAVE_SCENE))
     assert_true(_command(state, frame, CMD_SET_FIELD_F32, cid, 1, 0, 60))
-    assert_true(_command(state, frame, CMD_LOAD_SCENE))
+    # The command keeps unsaved edits. Exercise the restore itself.
+    assert_equal(scene_load_default(state, frame, _test_alloc_pages, _test_free_pages), Int32(0))
     state.selected_entity_id = camera
     assert_equal(_value(state, camera, cid, 1), Float32(999))
     _send(state, frame, EVENT_POINTER_MOV, 0)

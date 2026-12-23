@@ -23,6 +23,7 @@ from workbench.tree_selection import TreeSelection
 from workbench.profiler_history import ProfilerHistory
 from workbench.inspector_input import InspectorInput
 from workbench.project import ProjectSpec
+from workbench.recovery import RecoverySession
 from workbench.project_recents import RecentProjects
 from workbench.editor_ids import EditorIdTable
 from workbench.state_types import (
@@ -298,8 +299,7 @@ struct EditorWorldState(Copyable, Movable):
     var editor_ids: EditorIdTable
     var acoustics_mounted: UInt8
     var workspace_loaded: UInt8
-    var autosave_dirty: UInt8
-    var autosave_timer_s: Float32
+    var recovery: RecoverySession
     var layout_save_timer_s: Float32
     var layout_last_hash: UInt64
 
@@ -461,8 +461,7 @@ struct EditorWorldState(Copyable, Movable):
         self.ux = WorkbenchUxState.empty()
         self.acoustics_mounted = 0
         self.workspace_loaded = 0
-        self.autosave_dirty = 0
-        self.autosave_timer_s = 0.0
+        self.recovery = RecoverySession()
         self.layout_save_timer_s = 0.0
         self.layout_last_hash = 0
 
