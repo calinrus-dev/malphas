@@ -580,7 +580,9 @@ def draw_status_bar(
     ui_label(state.ui_ctx, UiRect(x, rect.y, mode_w, rect.h), mode_lbl, th.text_secondary, th.font_sm)
     x += mode_w
     x += draw_update_button(state, frame, UiRect(x, rect.y, rect.x1() - x, rect.h))
-    var right_msg_w = min(th.scaled(260.0), rect.w * Float32(0.4))
+    var status = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.status_buf)))
+    var status_w = ui_measure_bytes_ctx(state.ui_ctx, status, Int(state.status_len), th.font_sm)
+    var right_msg_w = min(max(th.scaled(260.0), status_w), rect.w * Float32(0.4))
     if state.document.project.length > 0 and not state.undo.failed:
         right_msg_w = min(right_msg_w, max(Float32(0), rect.x1() - x - th.scaled(360)))
     var title_w = max(Float32(0), rect.x1() - x - right_msg_w - th.pad_md - pad)
@@ -641,7 +643,5 @@ def draw_status_bar(
     elif state.status_len > 0:
         var msg_r = UiRect(rect.x1() - right_msg_w - th.pad_md, rect.y, right_msg_w, rect.h)
         ui_label_bytes(
-            state.ui_ctx, msg_r,
-            Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.status_buf))),
-            Int(state.status_len), th.text_secondary, th.font_sm, True, False,
+            state.ui_ctx, msg_r, status, Int(state.status_len), th.text_secondary, th.font_sm, True, False,
         )

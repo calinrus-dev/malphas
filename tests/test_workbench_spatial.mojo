@@ -1,27 +1,29 @@
 """Drive Workbench projection, spatial controls and drag history with pointer events."""
 
+from std.math import atan2, cos, sin
 from std.testing import assert_equal, assert_true
 from abi.host import (
     EVENT_KEY, EVENT_POINTER_BTN, EVENT_POINTER_MOV, KEY_ESC,
-    MOD_CTRL, MOUSE_LEFT, MOUSE_RELEASE_BIT, VK_CAP_REBAR, FrameState, InputEvent, VkCaps,
+    MOD_CTRL, MOD_SHIFT, MOUSE_LEFT, MOUSE_RELEASE_BIT, VK_CAP_REBAR, FrameState, InputEvent, VkCaps,
 )
 from ecs.world import ecs_get_telemetry
 from scene.scene_components import PRIM_CAMERA, PRIM_POINT_LIGHT
-from scene.scene_state import scene_root, scene_state_get
+from scene.scene_state import scene_root, scene_state_get, scene_state_set
 from workbench.commands import (
-    CMD_FLAG_HAS_X, CMD_SET_SCENE_ICONS, CMD_SPAWN_PRIMITIVE, EditorCommand, editor_dispatch_command,
+    CMD_FLAG_HAS_X, CMD_FOCUS_SELECTED, CMD_SET_SCENE_ICONS, CMD_SPAWN_PRIMITIVE, EditorCommand, editor_dispatch_command,
 )
-from renderer.planner import project_world_to_screen
+from renderer.planner import build_orbit_camera_gpu, project_world_to_screen
 from test_core import (
     _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end,
 )
-from ui.ui import UIPrimitive
+from ui.ui import UIPrimitive, UiRect
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
+from workbench.asset_browser import _project_cursor_to_ground
 from workbench.inspector import inspector_write_field_f32
 from workbench.spatial import grid_line_alpha, gizmo_step, read_render_transform, snap_value
 from workbench.state import (
-    EDITOR_MODE_PLAY, GIZMO_AXIS_X, GIZMO_AXIS_Y, GIZMO_AXIS_UNIFORM, GIZMO_MODE_ROTATE,
-    GIZMO_MODE_SCALE, EditorWorldState,
+    EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, GIZMO_AXIS_X, GIZMO_AXIS_Y, GIZMO_AXIS_UNIFORM, GIZMO_MODE_ROTATE,
+    GIZMO_MODE_SCALE, VIEW_MODE_2D, EditorWorldState,
 )
 
 
@@ -138,6 +140,27 @@ def main() raises:
     send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, center.sx, center.sy)
     assert_true(read_render_transform(state, eid, sx, sy, sz, yaw))
     assert_equal(yaw, old_yaw)
+    # Shift turns by a quarter past half a circle, and the ring follows the pointer from above and below
+    var above = scene_state_get(state.ecs)
+    for pitch in [Float32(0.5), Float32(-0.5)]:
+        var cam = above
+        cam.cam_pitch = pitch
+        scene_state_set(state.ecs, cam)
+        send(state, frame, EVENT_POINTER_MOV, 0)
+        var c = project_world_to_screen(state.last_cam, tel.world_x, tel.world_y, tel.world_z, vx, vy, vw, vh)
+        tip = project_world_to_screen(state.last_cam, tel.world_x + length * Float32(0.92), tel.world_y, tel.world_z, vx, vy, vw, vh)
+        send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, tip.sx, tip.sy)
+        assert_equal(state.gizmo_drag_axis, GIZMO_AXIS_Y)
+        var start = atan2(tip.sy - c.sy, tip.sx - c.sx)
+        for i in range(1, 6):
+            var a = start + Float32(i) * Float32(1.04719755)
+            send(state, frame, EVENT_POINTER_MOV, 0, c.sx + 90 * cos(a), c.sy + 90 * sin(a), MOD_SHIFT)
+        assert_true(read_render_transform(state, eid, sx, sy, sz, yaw))
+        var turned = Float32(-1.30899694) if pitch > 0 else Float32(1.30899694)
+        assert_true(abs(yaw - snap_value(old_yaw + turned, gizmo_step(state))) < 1e-4)
+        send(state, frame, EVENT_KEY, KEY_ESC)
+        send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, c.sx, c.sy)
+    scene_state_set(state.ecs, above)
     assert_equal(state.undo.cursor, Int32(0))
 
     frame.fb_width = 800
@@ -223,6 +246,25 @@ def main() raises:
     state.mode = EDITOR_MODE_PLAY
     click(state, frame, vx + vw - 200, vy + 20)
     assert_true(state.grid_visible)
+    # Far from the origin, a dropped asset lands under the pointer. In 2D, Focus moves the 2D view.
+    var far = scene_state_get(state.ecs)
+    far.cam_target_x = 60
+    scene_state_set(state.ecs, far)
+    var area = UiRect(0, 0, 800, 600)
+    var view = build_orbit_camera_gpu(area.w / area.h, far.cam_yaw, far.cam_pitch, far.cam_dist, 60, far.cam_target_y, far.cam_target_z)
+    for offset in [(Float32(0), Float32(0)), (Float32(1.5), Float32(1)), (Float32(-1), Float32(-2))]:
+        var x = 60 + offset[0]
+        var z = far.cam_target_z + offset[1]
+        var cursor = project_world_to_screen(view, x, far.cam_target_y, z, area.x, area.y, area.w, area.h)
+        var drop = _project_cursor_to_ground(state, area, cursor.sx, cursor.sy, far.cam_target_y)
+        assert_true(abs(drop[0] - x) < 1e-2 and abs(drop[2] - z) < 1e-2)
+    state.mode = EDITOR_MODE_EDIT
+    state.view_mode = VIEW_MODE_2D
+    state.selected_entity_id = light
+    assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_FOCUS_SELECTED), _test_alloc_pages, _test_free_pages).ok)
+    assert_equal(state.ortho_pan_x, ecs_get_telemetry(state.ecs, light).world_x)
+    assert_equal(scene_state_get(state.ecs).cam_target_x, Float32(60))
+    assert_equal(state.cam_anim_active, UInt32(0))
     editor_world_destroy(state, _test_free_pages)
     _test_free_pages(mem, 16384 * 64)
     assert_equal(track[], track[unsafe_offset=1])

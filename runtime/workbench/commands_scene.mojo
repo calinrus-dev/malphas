@@ -1,7 +1,8 @@
 """Scene entity, transform, hierarchy, material, and property command handlers."""
 
+from std.utils import StaticTuple
 from abi.host import AllocPagesFn, FreePagesFn
-from ecs.archetype import INVALID_ENTITY, entity_index
+from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id, pair_target_id
 from ecs.registry import DTYPE_F32, FIELD_FLAG_UI_READONLY
 from ecs.slab import (
     COL_PACKED_META,
@@ -11,6 +12,7 @@ from ecs.slab import (
     COL_YAW,
     COMP_DATA,
     COMP_DISABLED,
+    COMP_PREFAB,
     COMP_RENDER,
     COMP_VELOCITY,
     DIRTY_CH_EDITOR,
@@ -24,6 +26,7 @@ from ecs.slab import (
     unpack_material_id,
 )
 from ecs.world import (
+    EcsWorld,
     ecs_despawn_recursive,
     ecs_get_component_field_range,
     ecs_get_telemetry,
@@ -96,13 +99,31 @@ from workbench.inspector_values import (
 from workbench.mesh_edits import CMD_REPLACE_MESH, _cmd_duplicate_entity, replace_mesh
 from workbench.mesh_sources import change_mesh
 from workbench.scene_color import _rgb_location, write_scene_color
+from workbench.scene_icons import scene_symbol, symbol_name
+from workbench.state_fmt import fmt_str, fmt_u64
 from workbench.state import (
     EDITOR_MODE_EDIT,
+    LOG_WARN,
     EditorWorldState,
     editor_set_expanded,
     editor_set_status,
+    prefab_display_name,
 )
+from workbench.tree_selection import selection_count
 from workbench.undo import record_edit, undo_push
+
+
+def _environment_owner(world: EcsWorld, cid: Int) -> Int:
+    """Index of the first object with an Environment, or 0."""
+    var ents = world.entities()
+    for idx in range(1, min(Int(world.next_entity_index), Int(world.max_entities))):
+        var rec = ents[unsafe_offset=idx]
+        if not rec.is_alive():
+            continue
+        var arch = world.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
+        if (arch.comp_mask & COMP_PREFAB) == 0 and arch.mask256().has(cid):
+            return idx
+    return 0
 
 
 def _workbench_spawn_next_entity(
@@ -311,29 +332,54 @@ def dispatch_scene_command(
         state.layout_dirty = 1
         editor_set_status(state, "Spawned child entity")
         return CommandResult.success(child, entity_index(child))
+    # A person who names no object means the whole selection. The rows are read from the list, not from the
+    # primary object, which may go first.
+    var picked = 1
+    if cmd.entity_id == INVALID_ENTITY and cmd.source == CMD_SRC_HUMAN:
+        picked = selection_count(state.tree_selection, state.ecs, eid)
     if cmd.kind == CMD_DUPLICATE:
-        var clone = _cmd_duplicate_entity(state, eid, alloc_fn, free_fn)
+        var clone = INVALID_ENTITY
+        var made = 0
+        for i in range(picked):
+            var src = eid if picked == 1 else state.tree_selection.ids()[unsafe_offset=i]
+            var copy = _cmd_duplicate_entity(state, src, alloc_fn, free_fn)
+            if copy == INVALID_ENTITY:
+                continue
+            if picked > 1:
+                state.tree_selection.ids()[unsafe_offset=made] = copy
+            made += 1
+            if clone == INVALID_ENTITY or src == eid:
+                clone = copy
         guard clone != INVALID_ENTITY else:
             return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
         state.selected_entity_id = clone
+        if picked > 1:
+            state.tree_selection.count = made
+            state.tree_selection.primary = clone
+            state.tree_selection.primary_slot = state.tree_selection.find(clone)
+            state.tree_selection.anchor = clone
         if state.mode == EDITOR_MODE_EDIT:
             guard record_edit(state, clone, alloc_fn, free_fn, 0, cmd.kind) else:
                 return CommandResult.fail(CMD_ERR_HISTORY)
         state.layout_dirty = 1
-        editor_set_status(state, "Duplicated entity")
+        editor_set_status(state, "Duplicated entity" if picked == 1 else "Duplicated selection")
         return CommandResult.success(clone, entity_index(clone))
     if cmd.kind == CMD_DELETE:
         var root = scene_root(state.ecs)
-        guard ecs_is_alive(state.ecs, eid) and eid != root else:
+        var deleted = False
+        for i in range(picked):
+            var victim = eid if picked == 1 else state.tree_selection.ids()[unsafe_offset=i]
+            # A row that already went with its parent deletes nothing
+            if victim != root and ecs_despawn_recursive(state.ecs, victim) != 0:
+                deleted = True
+        guard deleted else:
             return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
-        guard ecs_despawn_recursive(state.ecs, eid) != 0 else:
-            return CommandResult.fail(CMD_ERR_FAILED)
         state.selected_entity_id = root
         if state.mode == EDITOR_MODE_EDIT:
             guard record_edit(state, state.selected_entity_id, alloc_fn, free_fn, 0, cmd.kind) else:
                 return CommandResult.fail(CMD_ERR_HISTORY)
         state.layout_dirty = 1
-        editor_set_status(state, "Deleted entity subtree")
+        editor_set_status(state, "Deleted entity subtree" if picked == 1 else "Deleted selection")
         return CommandResult.success(state.selected_entity_id)
     if cmd.kind == CMD_SET_TRANSFORM:
         return _cmd_set_transform(state, eid, cmd, alloc_fn, free_fn)
@@ -455,6 +501,26 @@ def dispatch_scene_command(
     if cmd.kind == CMD_ATTACH_SCENE_COMP:
         guard ecs_is_alive(state.ecs, eid) else:
             return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
+        if cmd.arg0 == 4:
+            # The renderer reads one Environment per scene.
+            var ids = rhi_register_scene_components(state.ecs, alloc_fn, free_fn)
+            var owner = _environment_owner(state.ecs, ids.env_cid)
+            if owner != 0 and owner != Int(entity_index(eid)):
+                var rec = state.ecs.entities()[unsafe_offset=owner]
+                var prefab = pair_target_id(state.ecs.archetypes()[unsafe_offset=Int(rec.archetype_idx)].prefab_pair)
+                var owner_id = make_entity_id(UInt32(owner), state.ecs.generation_of(owner))
+                var name = prefab_display_name(prefab) if prefab != 0 else symbol_name(scene_symbol(state.ecs, ids, owner_id, state.meshes))
+                # Fixed buffer: the freestanding Win64 core does not link the String allocator.
+                var text = StaticTuple[UInt8, 96](fill=0)
+                var buf = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=text)))
+                var n = 0
+                fmt_str(buf, n, 96, "Environment is already on ")
+                fmt_str(buf, n, 96, name)
+                fmt_str(buf, n, 96, " #")
+                fmt_u64(buf, n, 96, UInt64(owner))
+                editor_set_status(state, StringSpan(unsafe_from_utf8=Span(unsafe_ptr=buf, length=n)), LOG_WARN)
+                _ = text
+                return CommandResult.fail(CMD_ERR_FAILED)
         guard attach_scene_component(state.ecs, eid, cmd.arg0, alloc_fn, free_fn) else:
             return CommandResult.fail(CMD_ERR_FAILED)
         if state.mode == EDITOR_MODE_EDIT:

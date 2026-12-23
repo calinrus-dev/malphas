@@ -48,7 +48,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "malphas_spatial_view",
-        "description": "Return the 24x12 Z-buffered frustum composition grid and screen-space bounds of visible entities.",
+        "description": "Return the 24x12 Z-buffered frustum composition grid and screen-space bounds of up to 24 entities, those in view first.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
     {

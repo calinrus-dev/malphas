@@ -252,20 +252,24 @@ def draw_ai_panel(
     var inner_w = max(rect.w - pad * 2.0, Float32(120.0))
     var row_h = th.scaled(24.0)
     var prov_w = min(inner_w * Float32(0.35), th.scaled(110.0))
+    # The CLI and IPC providers take no model, endpoint, key or sampling settings.
+    var pid = state.ai.provider_id
+    var http = pid != AI_PROVIDER_CODEX and pid != AI_PROVIDER_CLAUDE_CODE and pid != AI_PROVIDER_ANTIGRAVITY
     if ui_button(state.ui_ctx, ui_id("ai_prov_cyc"), UiRect(rect.x + pad, y, prov_w, row_h), _provider_name(state.ai.provider_id), False):
         _apply_provider_defaults(state, (state.ai.provider_id + 1) % AI_PROVIDER_COUNT)
-    var mp_w = th.scaled(46.0)
-    var mod_x = rect.x + pad + prov_w + gap
-    var mod_w = max(inner_w - prov_w - mp_w - gap * 2.0, Float32(48.0))
-    var m_res = ui_text_input(
-        state.ui_ctx, ui_id("ai_model_in"), UiRect(mod_x, y, mod_w, row_h),
-        Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.ai.model_buf))),
-        state.ai.model_len, 96, String("model-id"),
-    )
-    if m_res.changed or m_res.committed:
-        state.ai.config_dirty = 1
-    if ui_button(state.ui_ctx, ui_id("ai_mod_cyc"), UiRect(mod_x + mod_w + gap, y, mp_w, row_h), String("Next")):
-        _cycle_model_preset(state)
+    if http:
+        var mp_w = th.scaled(46.0)
+        var mod_x = rect.x + pad + prov_w + gap
+        var mod_w = max(inner_w - prov_w - mp_w - gap * 2.0, Float32(48.0))
+        var m_res = ui_text_input(
+            state.ui_ctx, ui_id("ai_model_in"), UiRect(mod_x, y, mod_w, row_h),
+            Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.ai.model_buf))),
+            state.ai.model_len, 96, String("model-id"),
+        )
+        if m_res.changed or m_res.committed:
+            state.ai.config_dirty = 1
+        if pid != AI_PROVIDER_CUSTOM and ui_button(state.ui_ctx, ui_id("ai_mod_cyc"), UiRect(mod_x + mod_w + gap, y, mp_w, row_h), String("Next")):
+            _cycle_model_preset(state)
     y += row_h + gap
 
     # 3. Token Usage + Cost + Queue Telemetry Strip
@@ -321,37 +325,38 @@ def draw_ai_panel(
 
     # 4. Collapsible Advanced Config Drawer (Endpoint, Key Env, Temp, Max Tokens, Auto-Tools, IPC)
     if state.ai.settings_open != 0:
-        var cfg_h = th.scaled(124.0)
+        var cfg_h = th.scaled(124.0) if http else th.scaled(28.0)
         var cfg_r = UiRect(rect.x + pad, y, inner_w, cfg_h)
         ui_panel(state.ui_ctx, cfg_r, th.bg_card, th.border_subtle, th.radius_md, 1)
         var cy = cfg_r.y + gap
         var cw = inner_w - gap * 2.0
-        var e_res = ui_text_input(
-            state.ui_ctx, ui_id("ai_ep_in"), UiRect(cfg_r.x + gap, cy, cw, th.scaled(22.0)),
-            Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.ai.endpoint_buf))),
-            state.ai.endpoint_len, 128, String("API Endpoint URL"),
-        )
-        if e_res.changed or e_res.committed:
-            state.ai.config_dirty = 1
-        cy += th.scaled(26.0)
-        var k_res = ui_text_input(
-            state.ui_ctx, ui_id("ai_key_in"), UiRect(cfg_r.x + gap, cy, cw, th.scaled(22.0)),
-            Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.ai.key_env_buf))),
-            state.ai.key_env_len, 64, String("API Key Env Var (e.g. OPENROUTER_API_KEY)"),
-        )
-        if k_res.changed or k_res.committed:
-            state.ai.config_dirty = 1
-        cy += th.scaled(26.0)
-        var hw = (cw - gap) * 0.5
-        var t_sc = ui_float_scrubber(state.ui_ctx, ui_id("ai_temp"), UiRect(cfg_r.x + gap, cy, hw, th.scaled(22.0)), String("Temp"), state.ai.temperature, 0.02, 0.0, 2.0, th.accent, 2)
-        if t_sc.changed or t_sc.committed:
-            state.ai.config_dirty = 1
-        var mtok_f = Float32(state.ai.max_tokens)
-        var m_sc = ui_float_scrubber(state.ui_ctx, ui_id("ai_mtok"), UiRect(cfg_r.x + gap + hw + gap, cy, hw, th.scaled(22.0)), String("MaxT"), mtok_f, 32.0, 128.0, 16384.0, 0, 0)
-        if m_sc.changed or m_sc.committed:
-            state.ai.max_tokens = Int32(mtok_f)
-            state.ai.config_dirty = 1
-        cy += th.scaled(26.0)
+        if http:
+            var e_res = ui_text_input(
+                state.ui_ctx, ui_id("ai_ep_in"), UiRect(cfg_r.x + gap, cy, cw, th.scaled(22.0)),
+                Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.ai.endpoint_buf))),
+                state.ai.endpoint_len, 128, String("API Endpoint URL"),
+            )
+            if e_res.changed or e_res.committed:
+                state.ai.config_dirty = 1
+            cy += th.scaled(26.0)
+            var k_res = ui_text_input(
+                state.ui_ctx, ui_id("ai_key_in"), UiRect(cfg_r.x + gap, cy, cw, th.scaled(22.0)),
+                Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.ai.key_env_buf))),
+                state.ai.key_env_len, 64, String("API Key Env Var (e.g. OPENROUTER_API_KEY)"),
+            )
+            if k_res.changed or k_res.committed:
+                state.ai.config_dirty = 1
+            cy += th.scaled(26.0)
+            var hw = (cw - gap) * 0.5
+            var t_sc = ui_float_scrubber(state.ui_ctx, ui_id("ai_temp"), UiRect(cfg_r.x + gap, cy, hw, th.scaled(22.0)), String("Temp"), state.ai.temperature, 0.02, 0.0, 2.0, th.accent, 2)
+            if t_sc.changed or t_sc.committed:
+                state.ai.config_dirty = 1
+            var mtok_f = Float32(state.ai.max_tokens)
+            var m_sc = ui_float_scrubber(state.ui_ctx, ui_id("ai_mtok"), UiRect(cfg_r.x + gap + hw + gap, cy, hw, th.scaled(22.0)), String("MaxT"), mtok_f, 32.0, 128.0, 16384.0, 0, 0)
+            if m_sc.changed or m_sc.committed:
+                state.ai.max_tokens = Int32(mtok_f)
+                state.ai.config_dirty = 1
+            cy += th.scaled(26.0)
         var allow_disk = (state.ai.writes_locked == 0 and state.ai.auto_approve_tools != 0)
         if ui_checkbox(state.ui_ctx, ui_id("ai_auto"), UiRect(cfg_r.x + gap, cy, cw * 0.58, th.scaled(20.0)), String("Allow disk writes"), allow_disk):
             state.ai.auto_approve_tools = 1 if allow_disk else 0

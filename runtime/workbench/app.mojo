@@ -102,7 +102,7 @@ from workbench.docking import (
 )
 from workbench.ux_state import WORKBENCH_KEY_F5, WORKBENCH_X11_F5
 from workbench.welcome_banner import draw_welcome_banner, welcome_dismiss, welcome_should_show
-from workbench.workspace_io import workbench_workspace_tick
+from workbench.workspace_io import workbench_layout_flush, workbench_workspace_tick
 from workbench.recovery import draw_recovery_banner, recovery_tick
 from workbench.gizmos import (
     gizmo_interact_and_draw,
@@ -553,6 +553,7 @@ def step_workbench_world(
         else:
             frame.frame_flags &= ~FRAME_FLAG_SHOW_GUIDES_OVERLAY
         if frame.dirty_packet_count == 0:
+            workbench_layout_flush(state, frame)
             frame.request_idle_wait = 1
             return frame.ui_primitive_count
 

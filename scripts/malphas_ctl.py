@@ -157,6 +157,8 @@ def _print_spatial_pretty(res: dict[str, Any]) -> int:
                 f"{o.get('depth', 0):<7.3f} {o.get('cov', 0):<6.3f} "
                 f"[{r[0]:.2f},{r[1]:.2f},{r[2]:.2f},{r[3]:.2f}]"
             )
+    if res.get("truncated"):
+        print("More entities are not listed.")
     return 0
 
 

@@ -14,14 +14,14 @@ from workbench.documents import (
 from workbench.play_session import pie_enter, scene_load_default
 from workbench.window_close import CLOSE_WAIT, FILE_CLOSE, FILE_CLOSE_FAILED, handle_close
 from workbench.recovery import CLOSE_CANCEL, CLOSE_DISCARD, CLOSE_SAVE, RecoverySession, resolve_close
-from workbench.state import EditorWorldState
+from workbench.state import EditorWorldState, editor_cycle_accent, editor_set_custom_accent
 from workbench.undo import undo_push
 from workbench.recovery import recovery_tick
 from scene_fixtures import disk_io, disk_read, disk_remove_dir, disk_temp_dir, move_x, name_scene, run, use_project
 from workbench.commands import CMD_LOAD_SCENE, CMD_SAVE_SCENE
 from workbench.workspace_io import (
+    workbench_layout_flush,
     workbench_layout_load,
-    workbench_layout_save,
 )
 
 
@@ -204,12 +204,14 @@ def main() raises:
 
     # Verify dock layout persistence (.malphas/layout.cfg) roundtrips and rejects corrupt bytes
     state.left_w = 312.0
-    state.right_w = 364.0
+    state.right_w = 819.0  # 32% of a 2560 px window
     state.ai.panel_w = 410.0
     state.console_h = 220.0
+    editor_set_custom_accent(state, UInt32(0xFF2288FF))
     state.left_collapsed = 1
     state.ai.open = 1
-    assert_true(workbench_layout_save(state, frame))
+    workbench_layout_flush(state, frame)
+    editor_cycle_accent(state)
     state.left_w = 248.0
     state.right_w = 308.0
     state.ai.panel_w = 320.0
@@ -217,7 +219,8 @@ def main() raises:
     state.ai.open = 0
     assert_true(workbench_layout_load(state, frame))
     assert_equal(state.left_w, Float32(312.0))
-    assert_equal(state.right_w, Float32(364.0))
+    assert_equal(state.right_w, Float32(819.0))
+    assert_equal(state.custom_accent_rgba, UInt32(0xFF2288FF))
     assert_equal(state.ai.panel_w, Float32(410.0))
     assert_equal(state.left_collapsed, UInt32(1))
     assert_equal(state.ai.open, UInt32(1))

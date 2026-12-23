@@ -79,6 +79,8 @@ The status bar shows the project folder and scene, with `*` for unsaved edits. *
 
 Open the template’s `main` scene. With **Systems ready**, press **Play** to spin the orange cube and use WASD to move the green sphere. The template turns the cube at one radian per second and moves the sphere at two units per second. **Pause** freezes the simulation and **Stop** restores the authored world. Primitives record their semantic `AuthoredMeshRef` so reopening a scene against a reordered mesh catalog remaps their slots automatically. System targets resolve generation-exact `SceneRoleBindings` (`ROLE_SPIN`, `ROLE_MOVE`) stored on the scene root — deleting and recreating an entity in a reused slot invalidates stale bindings until explicitly rebound (`{"tool":"bind_role","role":"move","entity_id":3}`). Both Workbench Play and the standalone Player execute the same shared `modules/sim_runtime/` project lifecycle; build a relocatable zero-editor project Player bundle with `python3 scripts/package_dist.py --project-bundle "../My Game"` (or run `pixi run test-project-parity`).
 
+In the Player, Space pauses or resumes the simulation, G toggles Sirius GI and L toggles the guide lobes. With a project loaded, R restarts it from the authored scene.
+
 The configured systems package exports `tick(mut world: EcsWorld, keys: InputActionMap, dt: Float32)`. It runs after the Play physics step, before rendering. The first two axes are D/A and W/S. Compiled code can import the ECS, math, input, physics and animation packages. Check the Console for build and load failures and the launching terminal for complete diagnostics. Run `pixi run test-project-systems` to build a fresh template and test 20 ticks through the shared library.
 
 To check live reload, keep Play running and change `var step = 2 * dt` in `systems/gameplay.mojo` to `var step = -2 * dt`. Save, wait for **Project systems loaded** and press D. The sphere now moves left. Restore the original expression and save again. The launcher checks Mojo sources every 400 ms and compiles outside the editor process. The host checks a complete candidate at a frame boundary and calls `malphas_reload` before replacing the active module. A compiler or loader failure keeps the last good module and the live world. With no successful build yet, Play runs without user systems. Changing the manifest or systems directory requires relaunching the project.
@@ -95,7 +97,7 @@ Finish text entry with Enter or cancel with Escape before using shortcuts. F1 op
 | Frame a selection | F centers the orbit target. **Fit** estimates framing for the selection and its children. |
 | Change view | 2 selects orthographic view and 3 returns to perspective. F11 or Shift+Space toggles the enlarged viewport. |
 | Transform in Edit | W selects Move, E rotates yaw and R scales. Release the camera drag first. V toggles the selected entity's Velocity component. |
-| Duplicate or delete | Ctrl+D duplicates the selected entity. Delete or Backspace removes the selected subtree. Inspect children before deleting. |
+| Duplicate or delete | Ctrl+D duplicates every selected entity, without its children. Delete or Backspace removes every selected subtree. Each is one Undo step. Inspect children before deleting. |
 | Inspect rendering | G toggles Sirius GI guiding. L toggles the guide lobes. Both affect the scene's saved settings. |
 | Restore panels | Ctrl+1 toggles Scene, Ctrl+2 Inspector and Ctrl+3 Assets. B also toggles Assets. P toggles the profiler. The backtick key toggles Console. |
 
@@ -139,9 +141,9 @@ Click the color swatch for Albedo tint, Emission or Light color. Choose a color 
 
 Use **Create** or send `{"tool":"spawn_primitive","kind":"first","x":0,"y":1,"z":0}`. Positions are local to the root. The built-in pool provides **Cube**, **Sphere** and **Torus** in Create and the palette. Agents can use `cube`, `sphere` and `torus` or their existing aliases `first`, `second` and `third`. An asset pack without a shape catalog exposes only slot order. Use `inspect_scene` and read `mesh_kinds` for the current names. Light kinds are `point`, `spot` and `directional`. Both `camera` and `group` work independently of the catalog.
 
-Use **+ Components** to attach a point light, camera, environment or animation to an existing entity. Agents can send `{"tool":"add_light"}`, `add_camera`, `add_environment` or `add_animation`. These tools use the selection unless you supply `entity_id`. Repeating an attachment fails and preserves its values. Attaching animation creates a `SceneAnimator` with default settings.
+Use **+ Components** to attach a point light, camera, environment or animation to an existing entity. Agents can send `{"tool":"add_light"}`, `add_camera`, `add_environment` or `add_animation`. These tools use the selection unless you supply `entity_id`. Repeating an attachment fails and preserves its values. A scene takes one Environment, so a second attachment fails and the status line names its owner. Attaching animation creates a `SceneAnimator` with default settings.
 
-For a camera, send `{"tool":"set_scene_choice","field":"proj_kind","value":1}` to choose orthographic projection. An optional `entity_id` targets a specific entity. Choose an integer from the table after attaching the component. Each change supports Undo and Redo.
+For a camera, send `{"tool":"set_scene_choice","field":"proj_kind","value":1}` to choose orthographic projection. An optional `entity_id` targets a specific entity. Choose an integer from the table after attaching the component. Each change supports Undo and Redo. The Camera component does not drive any view yet: the viewport and the Player use the orbit camera saved with the scene.
 
 | Component | Field | Options |
 | --- | --- | --- |

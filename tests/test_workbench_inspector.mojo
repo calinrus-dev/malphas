@@ -19,8 +19,8 @@ from workbench.play_session import scene_load_default
 from workbench.property_names import draw_tree_name
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.commands import (
-    CMD_ATTACH_SCENE_COMP, CMD_CYCLE_MATERIAL, CMD_LOAD_SCENE, CMD_REDO, CMD_RESET_PROPERTIES, CMD_SAVE_SCENE,
-    CMD_SET_COLOR, CMD_SET_FIELD_F32, CMD_SET_SCENE_CHOICE, CMD_SET_SELECTION, CMD_SPAWN_PRIMITIVE, CMD_UNDO,
+    CMD_ATTACH_SCENE_COMP, CMD_CYCLE_MATERIAL, CMD_DELETE, CMD_LOAD_SCENE, CMD_REDO, CMD_RESET_PROPERTIES, CMD_SAVE_SCENE,
+    CMD_DUPLICATE, CMD_SET_COLOR, CMD_SET_FIELD_F32, CMD_SET_SCENE_CHOICE, CMD_SET_SELECTION, CMD_SPAWN_PRIMITIVE, CMD_UNDO,
     EditorCommand, editor_dispatch_command,
 )
 from workbench.inspector import inspector_read_field_f32
@@ -375,6 +375,24 @@ def _check_clip_planes_and_filter(
     assert_equal(state.undo.cursor, cursor)
     assert_true(_command(state, frame, CMD_SET_FIELD_F32, ids.env_cid, 2, 0, -90))
     assert_equal(_value(state, light, ids.env_cid, 2), Float32(-90))
+
+    # A second Environment is refused and the status names the owner. Deleting the owner frees it.
+    state.selected_entity_id = scene_root(state.ecs)
+    var serial = state.undo.serial
+    assert_true(not _command(state, frame, CMD_ATTACH_SCENE_COMP, 4))
+    assert_equal(state.undo.serial, serial)
+    assert_true(ecs_get_planar_leaf_ptr(state.ecs, state.selected_entity_id, ids.env_cid, 0) == 0)
+    var status = String("")
+    for i in range(Int(state.status_len)):
+        status += chr(Int(state.status_buf[i]))
+    assert_equal(status, String("Environment is already on Spot Light #") + String(UInt32(light)))
+    state.selected_entity_id = light
+    assert_true(_command(state, frame, CMD_DUPLICATE))  # the copy gets no second Environment
+    assert_true(state.selected_entity_id != light)
+    assert_true(ecs_get_planar_leaf_ptr(state.ecs, state.selected_entity_id, ids.env_cid, 0) == 0)
+    assert_true(_command(state, frame, CMD_DELETE))
+    state.selected_entity_id = light
+    assert_true(_command(state, frame, CMD_DELETE))
 
 
 def _check_color_picker_and_materials(

@@ -13,7 +13,7 @@ from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _t
 from workbench.ai_bridge import ai_execute_tool_json
 from workbench.app import editor_world_destroy, editor_world_init
 from workbench.commands import (
-    CMD_REDO, CMD_RESET_PROPERTIES, CMD_SET_FIELD_F32, CMD_SET_LIGHT_FLAG, CMD_SET_SCENE_CHOICE,
+    CMD_DUPLICATE, CMD_REDO, CMD_RESET_PROPERTIES, CMD_SET_FIELD_F32, CMD_SET_LIGHT_FLAG, CMD_SET_SCENE_CHOICE,
     CMD_SPAWN_PRIMITIVE, CMD_UNDO, EditorCommand, editor_dispatch_command,
 )
 from ui.ui import UI_BTN_LEFT, UI_KEY_ESC, UIPrimitive, UiRect, ui_begin_frame, ui_end_frame
@@ -85,6 +85,14 @@ def main() raises:
     assert_equal(light.intensity, Float32(35.5))
     assert_equal(light.dir_x, Float32(1))
     assert_equal(light.dir_y, Float32(0))
+    assert_true(_send(state, frame, CMD_DUPLICATE))
+    assert_equal(rhi_sync_lights_and_env(state.ecs, ids, buf), n + 2)
+    for i in range(Int(n), Int(n) + 2):
+        assert_equal(lights[unsafe_offset=i].intensity, Float32(35.5))
+        assert_equal(lights[unsafe_offset=i].range_m, Float32(0.1))
+        assert_equal(lights[unsafe_offset=i].col_r, Float32(0.125))
+    assert_true(_send(state, frame, CMD_UNDO))
+    assert_equal(state.selected_entity_id, eid)
 
     var cursor = state.undo.cursor
     for request in [
