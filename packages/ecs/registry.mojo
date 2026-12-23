@@ -472,27 +472,25 @@ def _job_run_schedule_wave(
             fp(w_addr, node.ctx_addr, worker_id, node.last_run_epoch)
 
 
-@fieldwise_init
-struct EcsSchedule(TrivialRegisterPassable):
-    """Automatic parallel DAG System Scheduler backed by PAL memory.
+struct EcsSchedule(Movable):
+    """Automatic parallel DAG System Scheduler that owns its nodes and wave tables.
 
     - Computes conflict-free waves in O(S^2) on build (zero per-frame graph allocation)
     - Dispatches multi-system waves concurrently via host_dispatch_jobs (<=4 C ABI args)
     - Inserts deterministic command flush barriers between waves
     """
-    var systems_ptr: UInt64        # SystemNode[MAX_SCHEDULE_SYSTEMS]
-    var wave_order_ptr: UInt64     # UInt16[MAX_SCHEDULE_SYSTEMS]
-    var wave_starts_ptr: UInt64    # UInt16[MAX_SCHEDULE_WAVES + 1]
-    var dispatch_ctx_ptr: UInt64   # ScheduleWaveDispatchCtx (PAL-owned, safe across threads)
+    var systems: Array[SystemNode, MAX_SCHEDULE_SYSTEMS]
+    var wave_order: Array[UInt16, MAX_SCHEDULE_SYSTEMS]
+    var wave_starts: Array[UInt16, MAX_SCHEDULE_WAVES + 1]
     var system_count: UInt32
     var wave_count: UInt32
     var built: UInt32
-    var pad0: UInt32
 
-    @staticmethod
-    @always_inline
-    def empty() -> Self:
-        return Self(0, 0, 0, 0, 0, 0, 0, 0)
+    def __init__(out self):
+        self.systems = Array[SystemNode, MAX_SCHEDULE_SYSTEMS](fill=SystemNode.empty())
+        self.wave_order = Array[UInt16, MAX_SCHEDULE_SYSTEMS](fill=0)
+        self.wave_starts = Array[UInt16, MAX_SCHEDULE_WAVES + 1](fill=0)
+        self.system_count = 0; self.wave_count = 0; self.built = 0
 
 
 def schedule_add_system_256(
@@ -507,10 +505,9 @@ def schedule_add_system_256(
     flush_after: UInt8 = 0,
 ) -> Int:
     var n = Int(sched.system_count)
-    if n >= MAX_SCHEDULE_SYSTEMS or sched.systems_ptr == 0:
+    if n >= MAX_SCHEDULE_SYSTEMS:
         return -1
-    var arr = Pointer[SystemNode, MutUntrackedOrigin](unsafe_from_address=Int(sched.systems_ptr))
-    arr[unsafe_offset=n] = SystemNode(
+    sched.systems[n] = SystemNode(
         fn_addr, ctx_addr, read_comps, write_comps, read_res, write_res,
         0, exclusive, flush_after, 1, 0, 0, 0, 0,
     )
@@ -549,20 +546,16 @@ def schedule_build(mut sched: EcsSchedule) -> UInt32:
     places each system into the earliest wave >= max(conflicting predecessors' wave + 1).
     """
     var n = Int(sched.system_count)
-    if n == 0 or sched.systems_ptr == 0:
+    if n == 0:
         sched.wave_count = 0
         sched.built = 1
         return 0
-    var arr = Pointer[SystemNode, MutUntrackedOrigin](unsafe_from_address=Int(sched.systems_ptr))
-    var order = Pointer[UInt16, MutUntrackedOrigin](unsafe_from_address=Int(sched.wave_order_ptr))
-    var starts = Pointer[UInt16, MutUntrackedOrigin](unsafe_from_address=Int(sched.wave_starts_ptr))
-
     var max_w = 0
     for i in range(n):
-        var cur = arr[unsafe_offset=i]
+        var cur = sched.systems[i]
         var w = 0
         for j in range(i):
-            var prev = arr[unsafe_offset=j]
+            var prev = sched.systems[j]
             if systems_conflict(prev, cur) or prev.flush_after != 0:
                 var pw = Int(prev.wave_index) + 1
                 if pw > w:
@@ -570,19 +563,19 @@ def schedule_build(mut sched: EcsSchedule) -> UInt32:
         if w >= MAX_SCHEDULE_WAVES:
             w = MAX_SCHEDULE_WAVES - 1
         cur.wave_index = UInt16(w)
-        arr[unsafe_offset=i] = cur
+        sched.systems[i] = cur
         if w > max_w:
             max_w = w
 
     var n_waves = max_w + 1
     var cursor = 0
     for w in range(n_waves):
-        starts[unsafe_offset=w] = UInt16(cursor)
+        sched.wave_starts[w] = UInt16(cursor)
         for i in range(n):
-            if Int(arr[unsafe_offset=i].wave_index) == w:
-                order[unsafe_offset=cursor] = UInt16(i)
+            if Int(sched.systems[i].wave_index) == w:
+                sched.wave_order[cursor] = UInt16(i)
                 cursor += 1
-    starts[unsafe_offset=n_waves] = UInt16(cursor)
+    sched.wave_starts[n_waves] = UInt16(cursor)
     sched.wave_count = UInt32(n_waves)
     sched.built = 1
     return UInt32(n_waves)

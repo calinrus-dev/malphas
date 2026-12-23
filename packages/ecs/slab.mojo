@@ -604,6 +604,10 @@ def slab_blob_col_addr(
     return UInt64(off)
 
 
+# Column base of a cold component whose chunk was never allocated: present in the archetype, every row zero.
+comptime COLD_UNWRITTEN: UInt64 = 1
+
+
 @always_inline
 def cold_slab_col_addr(
     cold_slab_addr: UInt64,

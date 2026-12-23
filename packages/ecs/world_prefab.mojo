@@ -7,7 +7,6 @@ from ecs.registry import STORAGE_SPARSE_SET, MAX_COMPONENTS, CompMask256
 from ecs.sparse_rel import relation_store_ensure_edge_cap, relation_add_pair
 from ecs.slab import (
     align_up_64,
-    COMP_HIERARCHY,
     COMP_PREFAB,
     COL_GPU_SLOT,
     slab_header,
@@ -17,7 +16,6 @@ from ecs.slab import (
 from ecs.archetype import INVALID_ENTITY, REL_ISA, entity_index
 from ecs.world_core import EcsWorld, _alloc_raw, _round_page_4k, _copy_raw_bytes, ecs_is_alive
 from ecs.world_storage import _ensure_relations_init, _find_isa_target, ecs_get_sparse_component
-from ecs.world_hierarchy import _depth_bucket_add
 from ecs.world_spawn import ecs_spawn_batch_dynamic_256
 from ecs.world_mutate import ecs_get_dynamic_blob
 
@@ -72,10 +70,7 @@ def ecs_instantiate_prefab(
     var pf_row = Int(pf_rec.row_in_slab)
     var pf_hdr = slab_header(pf_slab)[]
     var out_eids = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(eids_buf))
-    var inst_arch_idx = Int(ents[unsafe_offset=Int(entity_index(out_eids[unsafe_offset=0]))].archetype_idx)
-    var inst_arch = world.archetypes()[unsafe_offset=inst_arch_idx]
     var layouts = world.comp_planar_layouts()
-    var has_hier = (inst_m.w0 & COMP_HIERARCHY) != 0
     var rel_ok = _ensure_relations_init(world, alloc_fn, free_fn)
     var isa_id = world.isa_rel_id if world.isa_rel_id != 0 else REL_ISA
     var pf_blobs = Int(pf_arch.blob_col_count)
@@ -83,8 +78,11 @@ def ecs_instantiate_prefab(
 
     for k in range(got):
         var eid = out_eids[unsafe_offset=k]
-        var eidx = Int(entity_index(eid))
-        var irec = ents[unsafe_offset=eidx]
+        # An on_add callback may have despawned the instance or changed its archetype.
+        if not ecs_is_alive(world, eid):
+            continue
+        var irec = ents[unsafe_offset=Int(entity_index(eid))]
+        var inst_arch = world.archetypes().unsafe_offset(Int(irec.archetype_idx))
         var islab = irec.slab_ptr
         var irow = Int(irec.row_in_slab)
         var ihdr = slab_header(islab)[]
@@ -107,7 +105,10 @@ def ecs_instantiate_prefab(
         # Copy hot blob and STORAGE_TABLE_PLANAR_SOA columns
         for b in range(pf_blobs):
             var s_base = slab_blob_col_addr(pf_slab, pf_hdr, b, pf_arch.blob_elem_sizes, pf_arch.blob_planar_mask)
-            var d_base = slab_blob_col_addr(islab, ihdr, b, inst_arch.blob_elem_sizes, inst_arch.blob_planar_mask)
+            var d_slot = inst_arch[].find_blob_slot(pf_arch.blob_comp_ids[b])
+            if d_slot < 0:
+                continue
+            var d_base = slab_blob_col_addr(islab, ihdr, d_slot, inst_arch[].blob_elem_sizes, inst_arch[].blob_planar_mask)
             if ((pf_arch.blob_planar_mask >> UInt32(b)) & 1) != 0:
                 var lay = layouts[unsafe_offset=Int(pf_arch.blob_comp_ids[b])]
                 var sb = s_base; var db = d_base
@@ -119,11 +120,6 @@ def ecs_instantiate_prefab(
             else:
                 var eb = Int(pf_arch.blob_elem_sizes[b])
                 _copy_raw_bytes(d_base + UInt64(irow * eb), s_base + UInt64(pf_row * eb), eb)
-
-        if has_hier:
-            var ws = _depth_bucket_add(world, alloc_fn, free_fn, eid, INVALID_ENTITY, islab, UInt16(irow), 0, 0, 0)
-            if world.wave_slots_ptr != 0:
-                world.wave_slots()[unsafe_offset=eidx] = UInt32(ws + 1) if ws >= 0 else UInt32(0)
 
         if rel_ok:
             if world.relations.free_edge_head < 0 and world.relations.edge_used >= world.relations.edge_cap:

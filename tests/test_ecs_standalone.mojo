@@ -2,6 +2,7 @@ from std.memory import OpaquePointer
 # 100% Standalone verification suite for `malphas_ecs` (`src/ecs` + `src/math` ONLY).
 # Must compile and pass with ZERO visibility of `abi`, `pal`, `rhi`, `sirius`, `ui`, `vfs`, or `editor`.
 
+from std.benchmark import keep
 from std.ffi import external_call
 from std.math import cos as f64_cos, isnan, isinf, sin as f64_sin
 from std.sys import size_of
@@ -76,23 +77,29 @@ from ecs.archetype import (
     CMD_DESPAWN,
     INVALID_ENTITY,
     MAX_WORKERS,
+    OBS_ON_REMOVE,
     REL_ISA,
     RESIDENCY_CPU_HOT,
     RESIDENCY_GPU_SWARM,
     Archetype,
+    ObserverFn,
     entity_index,
     entity_generation,
 )
 from ecs.sparse_rel import (
     REL_FLAG_EXCLUSIVE,
+    REL_FLAG_ON_DELETE_CASCADE,
     REL_FLAG_ON_DELETE_REMOVE,
 )
 from ecs.query import (
     IntegrateJobCtx,
+    query_integrate_pos_vel_simd,
     query_refresh_cache,
     sincos_tile,
     system_integrate_velocity_parallel,
 )
+from ecs.world_core import ecs_register_observer_comp_id
+from ecs.world_mutate import ecs_mark_position_synced
 from ecs.access import (
     CoreTransform,
     CoreVelocity,
@@ -123,6 +130,7 @@ from ecs.world import (
     ecs_cmd_push_worker,
     ecs_cmd_flush,
     ecs_advance_epoch,
+    ecs_clear_dirty_channel,
     ecs_is_alive,
     ecs_spawn_archetype,
     ecs_spawn_dynamic_archetype_256,
@@ -147,6 +155,10 @@ from ecs.world import (
     ecs_schedule_run,
     ecs_propagate_waves,
     ecs_register_relation,
+    ecs_register_observer,
+    ecs_reparent,
+    ecs_set_sparse_component,
+    ecs_get_sparse_component,
     ecs_add_relation,
     ecs_has_relation,
     ecs_instantiate_prefab,
@@ -1129,6 +1141,161 @@ def test_dead_handle_no_resurrection_31bit_gen_and_64_workers() raises:
     for i in range(5):
         assert_false(ecs_is_alive(w, targets[i]))
     assert_true(ecs_is_alive(w, cur_h))
+    ecs_world_destroy(w, _standalone_free)
+
+
+def test_waves_follow_orphans_and_late_hierarchy_tags() raises:
+    comptime H = COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _standalone_alloc, 512, _standalone_free), Int32(0))
+    # One archetype per depth, so that each row has its own dirty tile
+    var parent = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, H | (UInt64(1) << 8), 0, INVALID_ENTITY, 100.0, 0.0, 0.0)
+    var child = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, H | (UInt64(1) << 9), 0, parent, 10.0, 0.0, 0.0)
+    var grand = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, H | (UInt64(1) << 10), 0, child, 1.0, 0.0, 0.0)
+    _ = ecs_propagate_waves(w, False)
+    assert_equal(ecs_get_telemetry(w, grand).world_x, Float32(111.0))
+    ecs_clear_dirty_channel(w, 0)
+    assert_true(ecs_despawn(w, parent))
+    _ = ecs_propagate_waves(w, False)
+    assert_equal(ecs_get_telemetry(w, child).world_x, Float32(10.0))
+    assert_equal(ecs_get_telemetry(w, grand).world_x, Float32(11.0))
+    var child_slab = w.entities()[unsafe_offset=Int(entity_index(child))].slab_ptr
+    assert_true((slab_header(child_slab)[].dirty_pos.changed_sim_mask & 1) != 0)
+
+    # COMP_HIERARCHY added by a transition, a dynamic spawn or an empty batch joins the waves as a root
+    var late = Array[UInt64, 3](fill=0)
+    late[0] = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM | COMP_WORLD, 0, INVALID_ENTITY, 1.0, 0.0, 0.0)
+    assert_true(ecs_transition_component(w, _standalone_alloc, _standalone_free, late[0], COMP_HIERARCHY, 0))
+    late[1] = ecs_spawn_dynamic_archetype_256(w, _standalone_alloc, _standalone_free, H, 0)
+    assert_equal(ecs_spawn_batch_dynamic_256(w, _standalone_alloc, _standalone_free, 1, CompMask256.from_lo(H), UInt64(Int(Pointer(to=late[2])))), 1)
+    for i in range(3):
+        ecs_set_local_pos(w, late[i], 7.0, 0.0, 0.0)
+    _ = ecs_propagate_waves(w, False)
+    for i in range(3):
+        assert_equal(ecs_get_telemetry(w, late[i]).world_x, Float32(7.0))
+    ecs_world_destroy(w, _standalone_free)
+
+
+def _react_to_remove(world_addr: UInt64, ctx: UInt64, entity: UInt64, cid_kind: UInt32) abi("C"):
+    """`ctx` picks the reaction: 0 despawns the entity again, 1 spawns an heir that it owns, any other sets that sparse component."""
+    ref w = Pointer[EcsWorld, MutUntrackedOrigin](unsafe_from_address=Int(world_addr))[]
+    if ctx == 0:
+        _ = ecs_despawn(w, entity)
+    elif ctx == 1:
+        var heir = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 0.0, 0.0, 0.0)
+        _ = ecs_add_relation(w, _standalone_alloc, _standalone_free, heir, w.relations.type_count, entity)
+    else:
+        var value: UInt64 = 7
+        _ = ecs_set_sparse_component(w, _standalone_alloc, _standalone_free, entity, Int(ctx), UInt64(Int(Pointer(to=value))))
+        keep(value)
+
+
+def _world_reacting_to(mask: UInt64, ctx: UInt64) raises -> EcsWorld:
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _standalone_alloc, 4096, _standalone_free), Int32(0))
+    _ = ecs_register_observer(w, mask, OBS_ON_REMOVE, _react_addr(), ctx)
+    return w^
+
+
+def _react_addr() -> UInt64:
+    var react: ObserverFn = _react_to_remove
+    return Pointer(to=react).unsafe_bitcast[UInt64]()[]
+
+
+def _spawn_at_origin(mut w: EcsWorld, mask: UInt64) -> UInt64:
+    return ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, mask, 0, INVALID_ENTITY, 0.0, 0.0, 0.0)
+
+
+def test_despawn_from_its_own_callback_is_ignored() raises:
+    var w = _world_reacting_to(COMP_TRANSFORM, 0)      # no relation store
+    assert_true(ecs_despawn(w, _spawn_at_origin(w, COMP_TRANSFORM)))
+    assert_equal(w.alive_entity_count, UInt32(0))
+    ecs_world_destroy(w, _standalone_free)
+
+
+def test_despawn_clears_sparse_components_that_callbacks_set() raises:
+    var w = _world_reacting_to(0, 0)
+    var cids = Array[Int, 2](fill=0)
+    for i in range(2):
+        cids[i] = ecs_register_component(w, _standalone_alloc, 0xA1 + UInt64(i), 8, 8, STORAGE_SPARSE_SET, 0, 0, 0, 0, 0, _standalone_free)
+    var e = _spawn_at_origin(w, COMP_TRANSFORM)
+    _react_to_remove(UInt64(Int(Pointer(to=w))), UInt64(cids[1]), e, 0)
+    for i in range(2):          # removing either one sets the other one
+        _ = ecs_register_observer_comp_id(w, cids[i], OBS_ON_REMOVE, _react_addr(), UInt64(cids[1 - i]))
+    assert_true(ecs_despawn(w, e))
+    var reused = _spawn_at_origin(w, COMP_TRANSFORM)
+    assert_equal(entity_index(reused), entity_index(e))
+    for i in range(2):
+        assert_equal(ecs_get_sparse_component(w, reused, cids[i]), UInt64(0))
+    ecs_world_destroy(w, _standalone_free)
+
+
+def test_despawn_reaches_more_victims_than_the_world_holds() raises:
+    comptime HEIR = UInt64(1) << 9
+    var w = _world_reacting_to(HEIR, 1)
+    var owns = ecs_register_relation(w, _standalone_alloc, _standalone_free, 0xA3, REL_FLAG_ON_DELETE_CASCADE)
+    var line = Array[UInt64, 4](fill=_spawn_at_origin(w, COMP_TRANSFORM))      # root > hub > middle > leaf
+    for i in range(1, 4):
+        line[i] = _spawn_at_origin(w, COMP_TRANSFORM)
+        assert_true(ecs_reparent(w, _standalone_alloc, _standalone_free, line[i], line[i - 1], require_core_comps=False))
+    # Each victim leaves an heir. The hub survives, and its subtree walk shares the list with the victims below it.
+    for _ in range(3000):
+        var victim = _spawn_at_origin(w, HEIR)
+        assert_true(ecs_add_relation(w, _standalone_alloc, _standalone_free, victim, owns, line[0]))
+        assert_true(ecs_reparent(w, _standalone_alloc, _standalone_free, victim, line[1], require_core_comps=False))
+    assert_true(ecs_despawn(w, line[0]))
+    assert_equal(w.alive_entity_count, UInt32(3))
+    assert_equal(w.entities()[unsafe_offset=Int(entity_index(line[3]))].depth(), 2)
+    ecs_world_destroy(w, _standalone_free)
+
+
+def test_exact_snapshots_accept_every_world_that_saves() raises:
+    # Render rows without a slot table, and more rows than the index limit for snapshots without handles
+    comptime ROWS = 1050000
+    comptime BYTES = 1 << 24
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _standalone_alloc, ROWS + 16, _standalone_free), Int32(0))
+    var render = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM | COMP_RENDER, 0, INVALID_ENTITY, 5.0, 0.0, 0.0)
+    assert_equal(ecs_spawn_batch_dynamic_256(w, _standalone_alloc, _standalone_free, ROWS, CompMask256.from_lo(UInt64(1) << 8)), ROWS)
+    var last = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 9.0, 0.0, 0.0)
+    var buf = _standalone_alloc(BYTES, 64).value()
+    var saved = ecs_world_snapshot_save(w, UInt64(Int(buf)), BYTES, True)
+    assert_true(saved > 0)
+    assert_equal(
+        ecs_world_snapshot_load(w, _standalone_alloc, _standalone_free, UInt64(Int(buf)), saved, replace_existing=True), Int32(ROWS + 2)
+    )
+    assert_equal(ecs_get_telemetry(w, render).local_x, Float32(5.0))
+    assert_equal(ecs_get_telemetry(w, last).local_x, Float32(9.0))
+    _standalone_free(buf, BYTES)
+    ecs_world_destroy(w, _standalone_free)
+
+
+def test_synced_rows_keep_their_flag_when_they_move() raises:
+    comptime M = COMP_TRANSFORM | COMP_VELOCITY
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _standalone_alloc, 1024, _standalone_free), Int32(0))
+    var rows = Array[UInt64, 3](fill=0)
+    # Row 0 follows its slab through a promotion, row 1 moves by transition, row 2 by swap-remove.
+    rows[0] = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, M, 0, INVALID_ENTITY, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    ecs_mark_position_synced(w, rows[0])
+    for _ in range(200):
+        _ = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, M, 0, INVALID_ENTITY, 0.0, 0.0, 0.0)
+    rows[1] = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, M, 0, INVALID_ENTITY, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    ecs_mark_position_synced(w, rows[1])
+    assert_true(ecs_transition_component(w, _standalone_alloc, _standalone_free, rows[1], UInt64(1) << 8, 0))
+    comptime T = M | (UInt64(1) << 9)
+    var first = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, T, 0, INVALID_ENTITY, 0.0, 0.0, 0.0)
+    for _ in range(511):
+        _ = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, T, 0, INVALID_ENTITY, 0.0, 0.0, 0.0)
+    rows[2] = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, T, 0, INVALID_ENTITY, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    ecs_mark_position_synced(w, rows[2])
+    assert_true(ecs_despawn(w, first))
+
+    var qc = ecs_make_query_cache_256(w, 0, CompMask256.from_lo(M))
+    for step in range(2):
+        query_integrate_pos_vel_simd(qc, w.archetypes(), Int(w.archetype_count), w.archetype_generation, 1.0, ecs_advance_epoch(w), w.entities_ptr)
+        for i in range(3):
+            assert_equal(ecs_get_telemetry(w, rows[i]).local_x, Float32(step))
     ecs_world_destroy(w, _standalone_free)
 
 

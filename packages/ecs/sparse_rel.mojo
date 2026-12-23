@@ -269,7 +269,7 @@ struct RelationStore(TrivialRegisterPassable):
     var src_head_ptr: UInt64    # Int32[max_entities] -> head edge index outgoing from entity
     var tgt_head_ptr: UInt64    # Int32[max_entities] -> head edge index incoming to target
     var types_ptr: UInt64       # RelationTypeDesc[MAX_RELATION_TYPES]
-    var worklist_ptr: UInt64    # UInt64[max_entities] -> unbounded BFS/cascade scratch queue
+    var worklist_ptr: UInt64    # UInt64[2 * max_entities] -> BFS/cascade scratch queue
     var edges_bytes: UInt64
     var heads_bytes: UInt64
     var edge_cap: UInt32
@@ -278,11 +278,12 @@ struct RelationStore(TrivialRegisterPassable):
     var free_edge_head: Int32   # Intrusive freelist via next_src_edge
     var type_count: UInt32
     var max_entities: UInt32
+    var worklist_base: UInt32   # First worklist entry that a nested walk may use
 
     @staticmethod
     @always_inline
     def empty() -> Self:
-        return Self(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, 0, 0)
+        return Self(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, 0, 0, 0)
 
 
 def relation_store_init(
@@ -295,7 +296,7 @@ def relation_store_init(
     var e_bytes = _round_4k(UInt64(edge_cap * size_of[RelationEdge]()))
     var t_off = (UInt64(max_entities * 8) + 63) & ~UInt64(63)
     var w_off = (t_off + UInt64(MAX_RELATION_TYPES * size_of[RelationTypeDesc]()) + 63) & ~UInt64(63)
-    var h_bytes = _round_4k(w_off + UInt64(max_entities * 8))
+    var h_bytes = _round_4k(w_off + UInt64(max_entities * 16))
     var ep = alloc_fn(e_bytes, 64)
     if not ep:
         return False
@@ -325,6 +326,7 @@ def relation_store_init(
         -1,
         0,
         UInt32(max_entities),
+        0,
     )
     return True
 

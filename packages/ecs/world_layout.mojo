@@ -24,10 +24,6 @@ comptime OFF_EVENT_CHANNELS: Int = 567296                          #   16 * 32  
 comptime OFF_ARENA_BLOCKS: Int = 567808                            # 2048 * 8   =  16,384 B
 comptime OFF_QUERY_SCRATCH: Int = 584192                           # 64 * 1024 * 2 = 131,072 B
 comptime OFF_FIELD_DESCS: Int = 715264                             # 1024 * 48  =  49,152 B
-comptime OFF_SCHEDULE_SYSTEMS: Int = 764416                        #   32 * 112 =   3,584 B
-comptime OFF_SCHEDULE_ORDER: Int = 768000                          #   32 * 2   =      64 B
-comptime OFF_SCHEDULE_STARTS: Int = 768064                         #   33 * 2   =      66 B
-comptime OFF_SCHEDULE_CTX: Int = 768192                            # 64 B
 comptime OFF_WORKER_CMD_COUNTS: Int = 768256                       #   64 * 64  =   4,096 B (64B padded)
 comptime OFF_DEPTH_LEVEL_PTRS: Int = 772352                        #   32 * 8   =     256 B
 comptime OFF_DEPTH_LEVEL_CAPS: Int = 772608                        #   32 * 4   =     128 B
@@ -35,7 +31,7 @@ comptime OFF_DEPTH_COUNTS: Int = 772736                            #   32 * 4   
 comptime OFF_DEPTH_CLEAN: Int = 772864                             #   32 * 1   =      32 B
 comptime OFF_COMP_PLANAR_LAYOUTS: Int = 772928                     #  256 * 64  =  16,384 B
 comptime OFF_COMP_NAMES: Int = 789312                              #  256 * 32  =   8,192 B
-comptime POOL_ARCHETYPES_BYTES: UInt64 = 819200                    # 800 KiB (797,504 B used)
+comptime POOL_ARCHETYPES_BYTES: UInt64 = 819200                    # 800 KiB (793,664 B used)
 
 comptime POOL_CMDS_BYTES: UInt64 = UInt64(MAX_WORKERS * CMDS_PER_WORKER * 48)
 comptime POOL_CMD_PAYLOAD_BYTES: UInt64 = UInt64(MAX_WORKERS * CMD_PAYLOAD_BYTES_PER_WORKER)

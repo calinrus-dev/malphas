@@ -7,34 +7,22 @@ zero `MutUntrackedOrigin` pointers in public signatures.
 from std.benchmark import keep
 from std.reflection import reflect
 from std.sys import size_of
-from math.vec import TILE_WIDTH
-from ecs.access import ACCESS_CHANGED, ACCESS_MUT, ACCESS_OPT_READ, ACCESS_READ, AccessMarker
 from ecs.archetype import (
-    Archetype, CMD_ADD_COMP, CMD_DESPAWN, CMD_DESPAWN_RECURSIVE, CMD_REMOVE_COMP,
-    CMD_REPARENT, INVALID_ENTITY, QueryCache, entity_generation, entity_index, make_entity_id,
+    CMD_ADD_COMP, CMD_DESPAWN, CMD_DESPAWN_RECURSIVE, CMD_REMOVE_COMP,
+    CMD_REPARENT, INVALID_ENTITY, entity_generation, entity_index, make_entity_id,
 )
 from ecs.planar_meta import PlanarSchema, has_struct_annotation, is_cold_type, schema_hash_of
 from ecs.planar_typed import (
     _attach_schema_fields, _populate_planar_layout, _short_comp_name_entry,
     ecs_get_planar_fast, ecs_get_sparse_fast, ecs_get_typed, ecs_set_typed,
 )
-from ecs.planar_views import slab_prefetch_planar_rw
 from ecs.registry import (
-    EVENT_CHANNEL_CAP, EventRecord, STORAGE_SPARSE_SET, STORAGE_TABLE_BLOB,
+    EVENT_CHANNEL_CAP, EventRecord, MAX_COMPONENTS, STORAGE_SPARSE_SET, STORAGE_TABLE_BLOB,
     STORAGE_TABLE_COLD, STORAGE_TABLE_PLANAR_SOA, STORAGE_TAG_ZERO,
-)
-from ecs.slab import (
-    blob_slot_span_bytes, cold_slab_col_addr, pop_next_dirty_tile, slab_blob_section_base,
-    slab_header, slab_mark_cold_all_epochs, slab_mark_cold_row_epoch,
-)
-from ecs.slab_ops import (
-    slab_slot_all_changed, slab_slot_any_changed, slab_slot_changed_mask, slab_slot_mark_all,
-    slab_slot_mark_row,
 )
 from ecs.sparse_rel import REL_FLAG_EXCLUSIVE, REL_FLAG_ON_DELETE_CASCADE, REL_FLAG_ON_DELETE_REMOVE
 from ecs.typed_views import StorageClass
 from ecs.types import AllocPagesFn, FreePagesFn
-from ecs.world_chunk import _ensure_cold_slab
 from ecs.world_core import EcsWorld, ecs_is_alive
 from ecs.world_mutate import ecs_insert_planar_fast
 from ecs.world_runtime import (
@@ -360,9 +348,7 @@ struct EventIter[Ev: TrivialRegisterPassable, origin: ImmOrigin](Iterator, Movab
 # Typed Lookup, Commands, Observer `WorldRef`, `SystemCtx` & Internal Bridges
 # =========================================================================
 @always_inline
-def _default_storage_u8[T: AnyType](storage: StorageClass) -> UInt8:
-    if storage != StorageClass.auto:
-        return storage.to_u8()
+def _storage_u8_of[T: AnyType]() -> UInt8:
     comptime if size_of[T]() == 0:
         return STORAGE_TAG_ZERO
     elif is_sparse_type[T]():
@@ -381,9 +367,10 @@ def _ensure_comp_id[T: AnyType](
     var existing = ecs_find_component_by_hash(raw, PlanarSchema[T].SCHEMA_HASH)
     if existing >= 0:
         return existing
-    var kind = _default_storage_u8[T](storage)
-    if kind == STORAGE_TABLE_PLANAR_SOA and not PlanarSchema[T].IS_PLANAR_ELIGIBLE:
-        kind = STORAGE_TABLE_BLOB
+    # Views pick the storage from the type at compile time, so no other class can be honoured.
+    var kind = _storage_u8_of[T]()
+    if storage != StorageClass.auto and storage.to_u8() != kind:
+        return -1
     var sz = 0 if kind == STORAGE_TAG_ZERO else PlanarSchema[T].SIZE_BYTES
     var al = 1 if kind == STORAGE_TAG_ZERO else PlanarSchema[T].ALIGN_BYTES
     var cid = ecs_register_component(raw, alloc_fn, PlanarSchema[T].SCHEMA_HASH, sz, al, kind, 0, 0, 0, 0, 0, free_fn)
@@ -394,6 +381,12 @@ def _ensure_comp_id[T: AnyType](
         if kind != STORAGE_TAG_ZERO:
             _attach_schema_fields[T](raw, cid, kind == STORAGE_TABLE_COLD, kind == STORAGE_TABLE_PLANAR_SOA)
     return cid
+
+
+@always_inline
+def _owns_cid[T: AnyType](raw: EcsWorld, cid: ComponentId[T]) -> Bool:
+    """A `ComponentId` only names `T` in a world that registered `T` under the same id."""
+    return 0 <= cid.raw() < MAX_COMPONENTS and raw.comp_descs()[unsafe_offset=cid.raw()].name_hash == PlanarSchema[T].SCHEMA_HASH
 
 
 @always_inline
@@ -465,7 +458,7 @@ struct Commands[origin: MutOrigin](TrivialRegisterPassable):
 
     @always_inline
     def insert[T: Copyable & Deinitable](self, e: Entity, cid: ComponentId[T], val: T) -> Bool:
-        if not cid.is_valid():
+        if not _owns_cid(self._world_ptr[], cid):
             return False
         comptime if size_of[T]() == 0:
             return ecs_cmd_push_worker(self._world_ptr[], self._worker_id, CMD_ADD_COMP, e.raw(), UInt32(cid.raw()))
@@ -486,7 +479,7 @@ struct Commands[origin: MutOrigin](TrivialRegisterPassable):
 
     @always_inline
     def add_tag[T: AnyType](self, e: Entity, cid: ComponentId[T]) -> Bool:
-        return False if not cid.is_valid() else ecs_cmd_push_worker(self._world_ptr[], self._worker_id, CMD_ADD_COMP, e.raw(), UInt32(cid.raw()))
+        return False if not _owns_cid(self._world_ptr[], cid) else ecs_cmd_push_worker(self._world_ptr[], self._worker_id, CMD_ADD_COMP, e.raw(), UInt32(cid.raw()))
 
     @always_inline
     def add_tag[T: Copyable & Deinitable](self, e: Entity) -> Bool:
@@ -495,7 +488,7 @@ struct Commands[origin: MutOrigin](TrivialRegisterPassable):
 
     @always_inline
     def remove[T: AnyType](self, e: Entity, cid: ComponentId[T]) -> Bool:
-        return False if not cid.is_valid() else ecs_cmd_push_worker(self._world_ptr[], self._worker_id, CMD_REMOVE_COMP, e.raw(), UInt32(cid.raw()))
+        return False if not _owns_cid(self._world_ptr[], cid) else ecs_cmd_push_worker(self._world_ptr[], self._worker_id, CMD_REMOVE_COMP, e.raw(), UInt32(cid.raw()))
 
     @always_inline
     def remove[T: Copyable & Deinitable](self, e: Entity) -> Bool:
@@ -585,211 +578,3 @@ def _system_trampoline[cb: def(mut SystemCtx) thin -> None](
     _ = ctx_addr
     var ctx = SystemCtx(WorldRef(world_addr), Int(worker_id), last_epoch)
     cb(ctx)
-
-
-@always_inline
-def _arch_slab_at(arch: Archetype, slab_idx: Int) -> UInt64:
-    if slab_idx == 0:
-        return arch.head_slab_ptr
-    if arch.slab_ptrs_ptr != 0:
-        return Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))[unsafe_offset=slab_idx]
-    var cur = arch.head_slab_ptr
-    for _ in range(slab_idx):
-        if cur == 0:
-            return 0
-        cur = slab_header(cur)[].next_slab_ptr
-    return cur
-
-
-@always_inline
-def _first_marker_kind[kind: UInt8, *Ts: AccessMarker]() -> Int:
-    comptime for i in range(len(Ts)):
-        comptime if Ts[i].ACCESS_KIND == kind:
-            return i
-    return -1
-
-
-@always_inline
-def _resolve_arch_slots[*Ts: AccessMarker](
-    arch_p: Pointer[Archetype, ImmAnyOrigin], comp_ids: Array[Int16, len(Ts)]
-) -> Array[Int8, len(Ts)]:
-    """Encodes per-marker slots once per archetype: >=0 hot blob/planar, <=-2 cold -(c+2), -1 absent."""
-    var slots = Array[Int8, len(Ts)](fill=-1)
-    comptime for i in range(len(Ts)):
-        comptime k = Ts[i].ACCESS_KIND
-        comptime if k == ACCESS_READ or k == ACCESS_MUT or k == ACCESS_OPT_READ or k == ACCESS_CHANGED:
-            var cid = Int(comp_ids[i])
-            if cid >= 0:
-                var bs = arch_p[].find_blob_slot(UInt8(cid))
-                if bs >= 0:
-                    slots[i] = Int8(bs)
-                else:
-                    var cs = arch_p[].find_cold_slot(UInt8(cid))
-                    if cs >= 0:
-                        slots[i] = Int8(-(cs + 2))
-    return slots^
-
-
-@always_inline
-def _resolve_slab_from_slots[*Ts: AccessMarker](
-    mut world: EcsWorld, alloc_fn: AllocPagesFn, arch_p: Pointer[Archetype, ImmAnyOrigin],
-    s_addr: UInt64, slots: Array[Int8, len(Ts)], ensure_cold: Bool,
-    mut out_bases: Array[UInt64, len(Ts)],
-):
-    var hdr_p = slab_header(s_addr); var cap = Int(hdr_p[].entity_capacity)
-    var blob_base = slab_blob_section_base(s_addr, hdr_p[])
-    comptime for i in range(len(Ts)):
-        comptime k = Ts[i].ACCESS_KIND
-        comptime if k == ACCESS_READ or k == ACCESS_MUT or k == ACCESS_OPT_READ:
-            var sl = Int(slots[i])
-            if sl == 0:
-                out_bases[i] = UInt64(blob_base)
-            elif sl > 0:
-                var off = blob_base
-                for b in range(sl):
-                    off += blob_slot_span_bytes(cap, b, arch_p[].blob_elem_sizes, arch_p[].blob_planar_mask)
-                out_bases[i] = UInt64(off)
-            elif sl <= -2:
-                var cslot = -(sl + 2)
-                if hdr_p[].cold_slab_ptr == 0 and ensure_cold and k == ACCESS_MUT:
-                    _ = _ensure_cold_slab(world, alloc_fn, s_addr, Pointer[Archetype, MutUntrackedOrigin](unsafe_from_address=Int(arch_p)))
-                var cp = hdr_p[].cold_slab_ptr
-                out_bases[i] = cold_slab_col_addr(cp, cap, cslot, arch_p[].cold_blob_elem_sizes) if cp != 0 else UInt64(0)
-            else:
-                out_bases[i] = 0
-
-
-@always_inline
-def _prefetch_next_slab[*Ts: AccessMarker](s_addr: UInt64, nxt_addr: UInt64, bases: Array[UInt64, len(Ts)]):
-    if nxt_addr == 0:
-        return
-    comptime wi = _first_marker_kind[ACCESS_MUT, *Ts]()
-    comptime ri = _first_marker_kind[ACCESS_READ, *Ts]()
-    var w_off = -1; var r_off = -1
-    comptime if wi >= 0:
-        if bases[wi] > s_addr:
-            w_off = Int(bases[wi] - s_addr)
-    comptime if ri >= 0:
-        if bases[ri] > s_addr:
-            r_off = Int(bases[ri] - s_addr)
-    slab_prefetch_planar_rw(nxt_addr, w_off, r_off)
-
-
-@always_inline
-def _mark_mut_from_slots[*Ts: AccessMarker](
-    s_addr: UInt64, slots: Array[Int8, len(Ts)], n_ent: Int, epoch: UInt32
-):
-    var touched_cold = False
-    comptime for i in range(len(Ts)):
-        comptime if Ts[i].ACCESS_KIND == ACCESS_MUT:
-            var sl = Int(slots[i])
-            if sl >= 0:
-                slab_slot_mark_all(s_addr, sl, n_ent, epoch)
-            elif sl <= -2:
-                touched_cold = True
-    if touched_cold:
-        slab_mark_cold_all_epochs(s_addr, n_ent, epoch)
-
-
-@always_inline
-def _mark_mut_tile_from_slots[*Ts: AccessMarker](
-    s_addr: UInt64, slots: Array[Int8, len(Ts)], tile: Int, epoch: UInt32
-):
-    var row = tile * TILE_WIDTH
-    comptime for i in range(len(Ts)):
-        comptime if Ts[i].ACCESS_KIND == ACCESS_MUT:
-            var sl = Int(slots[i])
-            if sl >= 0:
-                slab_slot_mark_row(s_addr, sl, row, epoch)
-            elif sl <= -2:
-                slab_mark_cold_row_epoch(s_addr, row, epoch)
-
-
-comptime _Q_CACHE_ARCHS: Int = 64
-
-
-struct _QueryCursor[*Ts: AccessMarker](Copyable, Movable):
-    var world_addr: UInt64; var matches_ptr: UInt64; var slots_cache_ptr: UInt64
-    var match_count: Int; var m_idx: Int; var s_idx: Int; var s_count: Int; var cur_arch_idx: Int
-    var cur_slab: UInt64; var nxt_slab: UInt64; var cur_count: Int; var cur_cap: Int; var cur_cslot: Int
-    var cur_all_changed: Bool; var cur_dirty_mask: UInt64; var tile_idx: Int; var tile_end: Int
-    var row_idx: Int; var row_end: Int; var since_epoch: UInt32; var cur_epoch: UInt32
-    var comp_ids: Array[Int16, len(Self.Ts)]; var cur_slots: Array[Int8, len(Self.Ts)]; var alloc: AllocPagesFn
-
-    @always_inline
-    def __init__(
-        out self, world_addr: UInt64, qc: QueryCache, slots_cache_ptr: UInt64,
-        comp_ids: Array[Int16, len(Self.Ts)], alloc: AllocPagesFn, since_epoch: UInt32, cur_epoch: UInt32,
-    ):
-        self.world_addr = world_addr; self.matches_ptr = qc.matches_ptr; self.slots_cache_ptr = slots_cache_ptr
-        self.match_count = Int(qc.match_count); self.m_idx = 0; self.s_idx = 0; self.s_count = 0; self.cur_arch_idx = -1
-        self.cur_slab = 0; self.nxt_slab = 0; self.cur_count = 0; self.cur_cap = 0; self.cur_cslot = -1
-        self.cur_all_changed = True; self.cur_dirty_mask = 0; self.tile_idx = 0; self.tile_end = 0
-        self.row_idx = 0; self.row_end = 0; self.since_epoch = since_epoch; self.cur_epoch = cur_epoch
-        self.comp_ids = comp_ids.copy(); self.cur_slots = Array[Int8, len(Self.Ts)](fill=-1); self.alloc = alloc
-
-    @always_inline
-    def arch_ptr(self) -> Pointer[Archetype, ImmAnyOrigin]:
-        var wp = Pointer[EcsWorld, ImmAnyOrigin](unsafe_from_address=Int(self.world_addr))
-        return Pointer[Archetype, ImmAnyOrigin](unsafe_from_address=Int(wp[].archetypes()) + self.cur_arch_idx * size_of[Archetype]())
-
-    @always_inline
-    def next_slab(mut self) -> Bool:
-        var matches = Pointer[UInt16, ImmAnyOrigin](unsafe_from_address=Int(self.matches_ptr))
-        comptime N = len(Self.Ts); comptime ci = _first_marker_kind[ACCESS_CHANGED, *Self.Ts]()
-        while True:
-            while self.s_idx >= self.s_count:
-                if self.m_idx >= self.match_count: return False
-                var m = self.m_idx; self.m_idx += 1
-                self.cur_arch_idx = Int(matches[unsafe_offset=m])
-                var ap = self.arch_ptr()
-                self.s_idx = 0; self.s_count = Int(ap[].slab_count)
-                if m < _Q_CACHE_ARCHS and self.slots_cache_ptr != 0:
-                    var sp = Pointer[Int8, ImmAnyOrigin](unsafe_from_address=Int(self.slots_cache_ptr) + m * N)
-                    comptime for i in range(N): self.cur_slots[i] = sp[unsafe_offset=i]
-                else:
-                    self.cur_slots = _resolve_arch_slots[*Self.Ts](ap, self.comp_ids)
-                comptime if ci >= 0: self.cur_cslot = Int(self.cur_slots[ci])
-                else: self.cur_cslot = -1
-            var ap = self.arch_ptr()
-            var s_addr = _arch_slab_at(ap[], self.s_idx)
-            var nxt_addr = _arch_slab_at(ap[], self.s_idx + 1) if (self.s_idx + 1 < self.s_count) else UInt64(0)
-            self.s_idx += 1
-            if s_addr == 0: continue
-            var hp = slab_header(s_addr); var cnt = Int(hp[].entity_count)
-            if cnt == 0: continue
-            comptime if ci >= 0:
-                var hv = hp[]
-                if not slab_slot_any_changed(s_addr, hv, self.cur_cslot, self.since_epoch): continue
-                self.cur_all_changed = slab_slot_all_changed(s_addr, hv, self.cur_cslot, self.since_epoch)
-                self.cur_dirty_mask = UInt64(0) if self.cur_all_changed else slab_slot_changed_mask(s_addr, hv, self.cur_cslot, self.since_epoch)
-            else:
-                self.cur_all_changed = True; self.cur_dirty_mask = 0
-            self.cur_slab = s_addr; self.nxt_slab = nxt_addr; self.cur_count = cnt; self.cur_cap = Int(hp[].entity_capacity)
-            self.tile_idx = 0; self.tile_end = (cnt + TILE_WIDTH - 1) >> 3
-            self.row_idx = 0; self.row_end = 0
-            return True
-
-    @always_inline
-    def next_tile(mut self) -> Bool:
-        comptime has_chg = _first_marker_kind[ACCESS_CHANGED, *Self.Ts]() >= 0
-        while True:
-            comptime if has_chg:
-                if not self.cur_all_changed:
-                    if self.cur_dirty_mask != 0:
-                        var t = pop_next_dirty_tile(self.cur_dirty_mask)
-                        self.tile_idx = t + 1; self.row_idx = t * TILE_WIDTH; self.row_end = min(self.row_idx + TILE_WIDTH, self.cur_count)
-                        return True
-                    if not self.next_slab(): return False
-                    continue
-            if self.tile_idx < self.tile_end:
-                var t = self.tile_idx; self.tile_idx += 1
-                self.row_idx = t * TILE_WIDTH; self.row_end = min(self.row_idx + TILE_WIDTH, self.cur_count)
-                return True
-            if not self.next_slab(): return False
-
-    @always_inline
-    def resolve(self, ensure_cold: Bool, mut bases: Array[UInt64, len(Self.Ts)]):
-        var wp = Pointer[EcsWorld, MutAnyOrigin](unsafe_from_address=Int(self.world_addr))
-        _resolve_slab_from_slots[*Self.Ts](wp[], self.alloc, self.arch_ptr(), self.cur_slab, self.cur_slots, ensure_cold, bases)
-        _prefetch_next_slab[*Self.Ts](self.cur_slab, self.nxt_slab, bases)
