@@ -172,6 +172,7 @@ float3 trace_specular_ray_rt(float3 ro, float3 rd, float3 sun, float sun_scale, 
                 float b0 = 1.0f - b.x - b.y;
                 float hand;
                 float3 ln = attrs[idxs[tb]].normal * b0 + attrs[idxs[tb + 1u]].normal * b.x + attrs[idxs[tb + 2u]].normal * b.y;
+                ln = sirius_front_normal(ln, (float3*)mesh.vertex_pos_bda, idxs[tb], idxs[tb + 1u], idxs[tb + 2u]);
                 hn = frame_normal(hxf.world_rel_cam, ln, hand);
                 huv = attrs[idxs[tb]].uv * b0 + attrs[idxs[tb + 1u]].uv * b.x + attrs[idxs[tb + 2u]].uv * b.y;
             }
