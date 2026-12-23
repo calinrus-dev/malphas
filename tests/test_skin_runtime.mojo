@@ -61,11 +61,16 @@ comptime STATE_BYTES = 1280
 
 
 def _test_alloc(size_bytes: UInt64, align_bytes: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
-    var p = external_call["aligned_alloc", Int](Int(max(align_bytes, UInt32(64))), Int((size_bytes + 63) & ~63))
-    if p == 0:
+    # Match the allocator signature used by test_core when both fixtures share a binary.
+    var alignment = max(UInt64(align_bytes), UInt64(64))
+    var size = (size_bytes + alignment - 1) & ~(alignment - 1)
+    var p = external_call["aligned_alloc", OpaquePointer[MutUntrackedOrigin]](alignment, size)
+    if Int(p) == 0:
         return None
-    external_call["memset", NoneType](p, Int32(0), Int((size_bytes + 63) & ~63))
-    return OpaquePointer[MutUntrackedOrigin](unsafe_from_address=p)
+    var buffer = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(p))
+    for i in range(Int(size)):
+        buffer[unsafe_offset=i] = 0
+    return p
 
 
 def _test_free(ptr: OpaquePointer[MutUntrackedOrigin], size_bytes: UInt64) abi("C") -> None:

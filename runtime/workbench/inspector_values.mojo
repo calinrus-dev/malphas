@@ -19,12 +19,13 @@ from scene.scene_components import (
     SceneCompIds, SceneLight, SceneCamera, SceneEnvironment, PbrMaterial, LIGHT_KIND_POINT,
     LIGHT_FLAG_ENABLED, LIGHT_FLAG_CAST_SHADOWS, rhi_lookup_scene_comp_ids,
 )
+from workbench.mesh_sources import object_mesh
 from workbench.property_names import field_named
 
 
-def attachment_id(ids: SceneCompIds, kind: UInt32) -> Int:
+def attachment_id(world: EcsWorld, eid: UInt64, ids: SceneCompIds, kind: UInt32) -> Int:
     if kind == 1: return ids.light_cid
-    if kind == 2: return ids.material_cid
+    if kind == 2: return ids.material_cid if object_mesh(world, eid) >= 0 else -1
     if kind == 3: return ids.camera_cid
     if kind == 4: return ids.env_cid
     if kind == 5: return ids.animator_cid
@@ -37,7 +38,7 @@ def attach_scene_component(
 ) -> Bool:
     # Typed writes are upserts. Add must never act like Reset.
     var ids = rhi_register_scene_components(world, alloc_fn, free_fn)
-    var cid = attachment_id(ids, kind)
+    var cid = attachment_id(world, eid, ids, kind)
     if cid < 0 or ecs_get_planar_leaf_ptr(world, eid, cid, 0) != 0:
         return False
     if kind == 1:

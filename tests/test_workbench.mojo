@@ -19,6 +19,7 @@ from test_workbench_inspector import main as check_inspector
 from test_workbench_asset_catalog import main as check_asset_catalog
 from test_workbench_asset_search import main as check_asset_search
 from test_workbench_position import main as check_position
+from test_workbench_skin_pause import main as check_skin_pause
 
 
 def main() raises:
@@ -41,4 +42,5 @@ def main() raises:
     check_asset_catalog()
     check_asset_search()
     check_position()
+    check_skin_pause()
     print("Workbench functional checks passed")

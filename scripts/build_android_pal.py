@@ -82,6 +82,13 @@ def find_ndk_clang(api_level: int) -> Path | None:
     return Path(found) if found else None
 
 
+def verify_page_alignment(readelf: Path, binary: Path) -> None:
+    result = subprocess.run([str(readelf), "-lW", str(binary)], check=True, capture_output=True, text=True)
+    loads = [line.split() for line in result.stdout.splitlines() if line.lstrip().startswith("LOAD ")]
+    if not loads or any(int(segment[-1], 0) < 16384 for segment in loads):
+        raise RuntimeError(f"{binary} requires 16 KiB alignment on every LOAD segment")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Build Android ARM64 NDK PAL + Vulkan 1.3 renderer.")
     ap.add_argument("--api", type=int, default=31, help="Android API level (default: 31)")
@@ -104,6 +111,7 @@ def main() -> int:
     cmd = [
         str(cc),
         "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-fPIC", "-shared",
+        "-Wl,-z,max-page-size=16384", "-Wl,-z,common-page-size=16384",
         f"-I{ROOT / 'pal'}",
         f"-I{STOLAS_PAL}",
         f"-I{PHOENIX_PAL}",
@@ -116,6 +124,7 @@ def main() -> int:
         cmd.insert(-4, str(core_obj))
 
     subprocess.run(cmd, check=True)
+    verify_page_alignment(cc.parent / "llvm-readelf", out_so)
     sz_kib = out_so.stat().st_size / 1024.0
 
     nm = shutil.which("llvm-nm") or str(cc.parent / "llvm-nm")
