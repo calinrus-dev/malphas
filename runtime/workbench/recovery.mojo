@@ -184,6 +184,9 @@ def draw_recovery_banner(
     var width = min(th.scaled(468), vp.w - 2 * th.pad_md)
     var row = th.scaled(24)
     var card = UiRect(vp.x + (vp.w - width) * 0.5, vp.y1() - 3 * row - th.scaled(48), width, 3 * row + 2 * th.pad_sm)
+    # The orientation axes fill the lower left corner of the viewport, above the banner, and take its clicks.
+    if card.x < vp.x + th.scaled(84):
+        card.y = vp.y1() - th.scaled(84) - card.h
     var x = card.x + th.pad_md
     var y = card.y + th.pad_sm
     var inner = width - 2 * th.pad_md

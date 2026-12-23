@@ -58,7 +58,7 @@ groupshared uint candidate_flags[SDF_BATCH];
 groupshared uint candidates[SDF_BATCH];
 groupshared uint candidate_count;
 
-float proxy_distance(float3 p, SdfInstanceXform xf, uint mesh_id, uint flags, float max_d) {
+float proxy_distance(float3 p, SdfInstanceXform xf, uint mesh_id, uint flags, float vsize, float max_d) {
     float3 c0 = float3(xf.world_rel_cam[0][0], xf.world_rel_cam[1][0], xf.world_rel_cam[2][0]);
     float3 c1 = float3(xf.world_rel_cam[0][1], xf.world_rel_cam[1][1], xf.world_rel_cam[2][1]);
     float3 c2 = float3(xf.world_rel_cam[0][2], xf.world_rel_cam[1][2], xf.world_rel_cam[2][2]);
@@ -88,7 +88,7 @@ float proxy_distance(float3 p, SdfInstanceXform xf, uint mesh_id, uint flags, fl
                 }
             }
             float3 center = 0.5f * (bmin + bmax);
-            float3 hext   = max(0.5f * (bmax - bmin), float3(0.02f, 0.02f, 0.02f));
+            float3 hext   = max(0.5f * (bmax - bmin), 0.5f * vsize / float3(sx, sy, sz));
             float3 q = abs(lp - center) - hext;
             d_local = length(max(q, float3(0.0f, 0.0f, 0.0f))) + min(max(q.x, max(q.y, q.z)), 0.0f);
         }
@@ -179,7 +179,7 @@ void cs_sdf_clipmap_update(uint3 tid : SV_DispatchThreadID, uint3 lane_id : SV_G
                 float3 p = wp + float3(float(lane) * vsize, 0.0f, 0.0f);
                 float3 delta = p - xf.bound_sphere.xyz;
                 if (dot(delta, delta) <= radius * radius) {
-                    best[lane] = min(best[lane], proxy_distance(p, xf, meta.mesh_asset_id, meta.flags, max_d));
+                    best[lane] = min(best[lane], proxy_distance(p, xf, meta.mesh_asset_id, meta.flags, vsize, max_d));
                 }
             }
         }

@@ -147,9 +147,9 @@ float trace_rtao_rt(float3 ro, float3 rd, float max_dist) {
 float trace_sun_vis_sdf(float3 p, float3 n, float3 rd) {
     if (spc.bda_sdf_clipmap == 0ULL) return 1.0f;
     SdfClipmapHeader64* hdr = (SdfClipmapHeader64*)spc.bda_sdf_clipmap;
-    // Nearest-voxel sampling is at most half a voxel diagonal off, so one voxel along the normal clears the surface
-    // at any sun angle.
-    float3 ro = p + n * sdf_voxel_size(hdr, p);
+    // Nearest-voxel sampling is at most half a voxel diagonal off, and a thin proxy is up to half a voxel too thick:
+    // one and a half voxels along the normal clear the surface at any sun angle.
+    float3 ro = p + n * (1.5f * sdf_voxel_size(hdr, p));
     float t = 0.0f;
     float vis = 1.0f;
     for (uint s = 0u; s < 32u; ++s) {
