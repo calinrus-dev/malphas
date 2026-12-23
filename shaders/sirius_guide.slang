@@ -667,7 +667,18 @@ void cs_sirius_update(uint3 wg_id : SV_GroupID, uint ltid : SV_GroupIndex) {
         out_cell.count_and_age    = next_samples | (frame_age16 << 16u);
         out_cell.bins_packed_rows = packed_rows;
         out_cell.radiance_rgb9e5  = sirius_pack_rgb9e5(final_rad);
-        spc.bda_light_guides[dst_flat] = out_cell;
+        // Probes that want the same slot must not mix their cells: one could leave its key and another its light.
+        // The first to stamp this frame on the count and age writes the cell, and the others wait for the next frame.
+        uint before = existing ? prev_cell.count_and_age : spc.bda_light_guides[dst_flat].count_and_age;
+        if (before == 0u || (before >> 16u) != frame_age16) {
+            uint seen;
+            InterlockedCompareExchange(spc.bda_light_guides[dst_flat].count_and_age, before, out_cell.count_and_age, seen);
+            if (seen == before) {
+                spc.bda_light_guides[dst_flat].bins_packed_rows = out_cell.bins_packed_rows;
+                spc.bda_light_guides[dst_flat].radiance_rgb9e5  = out_cell.radiance_rgb9e5;
+                spc.bda_light_guides[dst_flat].key              = out_cell.key;
+            }
+        }
 
         bool is_anchor = ((pmeta.w >> 16u) != 0u);
         if (is_anchor && has_g && g.bda_guide_readback != 0ULL) {
