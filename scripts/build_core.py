@@ -36,9 +36,17 @@ ALLOWED_UNDEF_PREFIXES = (
     "KGEN_CompilerRT_AlignedFree",
 )
 
+# Mojo 1.3 IR writes `f0x...` float literals, which older LLVM cannot parse.
+MIN_LLVM = 23
+
 ANDROID_AARCH64_DATALAYOUT = (
     "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32"
 )
+
+
+def host_cpu_flags() -> list[str]:
+    """Shipped x86-64 code targets the SDK baseline, not the CPU of the machine that builds it."""
+    return ["--target-cpu", "x86-64-v3"] if platform.machine() in ("x86_64", "AMD64") else []
 
 
 def _rewrite_cpu_attrs(ir_text: str, cpu_name: str) -> str:
@@ -62,6 +70,15 @@ def strip_freestanding_abort_io(ir_text: str) -> str:
     if (nc > 0 or nd > 0) and "declare void @llvm.trap()" not in new_ir:
         new_ir += "\ndeclare void @llvm.trap()\n"
     return new_ir
+
+
+def require_llvm(tool: str) -> None:
+    """Exit unless `tool` is clang or opt from LLVM 23 or later. gcc exits 0 on a `.ll` file and writes nothing."""
+    lines = subprocess.check_output([tool, "--version"], text=True).splitlines()
+    line = next((text for text in lines if re.search(r"(clang|LLVM) version", text)), lines[0]).strip()
+    found = re.search(r"(?:clang|LLVM) version (\d+)", line)
+    if not found or int(found[1]) < MIN_LLVM:
+        raise SystemExit(f"error: Mojo 1.3 IR needs LLVM {MIN_LLVM} or later, found {line} at {tool}")
 
 
 def _lower_ir_to_obj(
@@ -248,10 +265,13 @@ def main() -> int:
         cc = shutil.which("clang") or shutil.which("cc")
         if not cc:
             raise RuntimeError("A C compiler is required to link the host core")
+        require_llvm(cc)
+        if args.entry == "editor" and (opt := shutil.which("opt")):
+            require_llvm(opt)
         ir_file = build_dir / "malphas_core.ll"
         clean_ir = build_dir / "malphas_core.clean.ll"
         obj = build_dir / "malphas_core.o"
-        run_cmd([mojo, "build", *mojo_includes, "-D", "ASSERT=none", "--emit", "llvm", str(entry_file), "-o", str(ir_file)])
+        run_cmd([mojo, "build", *host_cpu_flags(), *mojo_includes, "-D", "ASSERT=none", "--emit", "llvm", str(entry_file), "-o", str(ir_file)])
         clean_ir.write_text(strip_freestanding_abort_io(ir_file.read_text(encoding="utf-8")), encoding="utf-8")
         _lower_ir_to_obj(cc, clean_ir, obj, fast_isel=(args.entry == "editor"), extra_flags=["-fPIC"])
         check_symbol_whitelist(obj)
@@ -263,17 +283,30 @@ def main() -> int:
                 "-I", str(stolas_pal), "-c", str(stolas_pal / "stolas_kgen_shim.c"), "-o", str(shim_obj),
             ])
             link_inputs.append(str(shim_obj))
+        # A running host polls the core path, so publish only a complete library.
+        staged = out_lib.with_name(f"{out_lib.name}.tmp")
         if platform.system() == "Linux":
-            run_cmd([cc, *host_link_flags(cc), "-shared", "-fPIC", "-Wl,-z,defs", *link_inputs, "-lm", "-o", str(out_lib)])
-            check_linux_linkage(out_lib)
+            link = [cc, *host_link_flags(cc), "-shared", "-fPIC", "-Wl,-z,defs", *link_inputs, "-lm"]
         else:
-            run_cmd([cc, "-shared", "-fPIC", *link_inputs, "-lm", "-o", str(out_lib)])
+            link = [cc, "-shared", "-fPIC", *link_inputs, "-lm"]
+            if platform.system() == "Darwin":
+                link.append(f"-Wl,-install_name,{out_lib}")
+        try:
+            run_cmd([*link, "-o", str(staged)])
+            if platform.system() == "Linux":
+                check_linux_linkage(staged)
+            staged.replace(out_lib)
+        finally:
+            staged.unlink(missing_ok=True)
         return 0
 
     clang = shutil.which("clang")
     if not clang:
         print("error: 'clang' + 'lld' required for cross-target lowering.", file=sys.stderr)
         return 1
+    require_llvm(clang)
+    if args.entry == "editor" and args.target == "win64" and (opt := shutil.which("opt")):
+        require_llvm(opt)
 
     ir_file = build_dir / "malphas_core.ll"
     run_cmd([

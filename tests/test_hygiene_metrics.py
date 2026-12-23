@@ -247,6 +247,22 @@ class HygieneMetrics(unittest.TestCase):
         self.assertIn("built-in COL_* shortcut", joined)
         self.assertIn("internal slab bypass", joined)
 
+    def test_engine_code_rejects_host_io_python_unknown_packages_and_versioned_files(self):
+        clean = self.write("packages/vfs/archive.mojo", "def archive_open(a: Int): pass\n# open(x)\n")
+        opened = self.write("packages/vfs/bad.mojo", 'def f():\n    var h = open("a", "r")\n')
+        unknown = self.write("packages/extra/api.mojo", "from math import Vec\n")
+        for name in ("tool.py", "solver_" + "new.mojo", "solver_" + "old.mojo"):
+            self.write(f"packages/math/{name}", "\n")
+
+        failures = check_hygiene.check_freestanding_core(self.root, [clean, opened])
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn("bad.mojo:2", failures[0])
+        _, failures = check_hygiene.check_import_layering(self.root, [clean, unknown])
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn("unregistered Mojo layer 'extra'", failures[0])
+        _, failures = check_hygiene.check_clean_nomenclature(self.root)
+        self.assertEqual(len(failures), 3, failures)
+
 
 if __name__ == "__main__":
     unittest.main()

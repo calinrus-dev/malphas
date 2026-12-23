@@ -7,6 +7,7 @@ from input import (
     INPUT_CTX_UI,
     INPUT_DEV_MOUSE_DX,
     INPUT_DEV_SCROLL_Y,
+    INPUT_EVENT_FOCUS_LOST,
     INPUT_EVENT_KEY,
     INPUT_EVENT_KEY_UP,
     INPUT_EVENT_POINTER_BTN,
@@ -226,6 +227,30 @@ def test_another_binding_keeps_the_action_held() raises:
     inp.evaluate(0.016)
     assert_true(inp.action_down(0) and inp.action_just_released(0) and inp.action_just_pressed(0))
     assert_almost_equal(inp.action_hold_sec[0], Float32(0.016), atol=1e-5)
+
+
+def test_focus_loss_releases_held_input() raises:
+    var inp = InputActionMap.empty()
+    var w = UInt32(ord("W"))
+    assert_true(inp.bind_key_action(0, w))
+    assert_true(inp.bind_key_axis(0, w, UInt32(ord("S"))))
+    inp.begin_frame(0.016, 0)
+    inp.push_event(INPUT_EVENT_KEY, w, 0, 0)
+    inp.push_event(INPUT_EVENT_POINTER_MOV, 0, 10, 10)
+    inp.push_event(INPUT_EVENT_POINTER_BTN, 1, 10, 10)
+    inp.evaluate(0.016)
+    assert_true(inp.action_down(0) and inp.is_mouse_down(1))
+    inp.begin_frame(0.016, 0)
+    inp.push_event(INPUT_EVENT_FOCUS_LOST, 0, 10, 10)
+    inp.evaluate(0.016)
+    assert_true(inp.action_just_released(0) and not inp.is_mouse_down(1))
+    assert_equal(inp.axis(0), Float32(0))
+    # The pointer comes back far away, which is not a movement.
+    inp.begin_frame(0.016, 0)
+    inp.push_event(INPUT_EVENT_POINTER_MOV, 0, 500, 300)
+    assert_equal(inp.mouse_dx, Float32(0))
+    inp.push_event(INPUT_EVENT_POINTER_MOV, 0, 503, 300)
+    assert_equal(inp.mouse_dx, Float32(3))
 
 
 def main() raises:

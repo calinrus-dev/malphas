@@ -102,6 +102,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y spirv-tools
           pixi run --frozen tests/check_guide.sh --compile-only
+      - name: Compile the SDF clipmap GPU probe and test the bundles outside the checkout
+        run: |
+          sudo apt-get install -y --no-install-recommends libvulkan-dev  # no Lavapipe: GPU cases skip
+          PATH=/usr/bin:/bin cc -std=c11 -O2 -Wall -Wextra -Werror -Ipal -Ideps/stolas/pal -Ideps/phoenix/pal \
+            tests/test_sdf_clipmap.c tests/sdf_dispatch.c -lvulkan -o build/verify/sdf_clipmap
+          python3 tests/test_linux_packaging.py
       - name: Verify Zero Editor Symbols in Host & Win64 Player Binaries
         run: |
           llvm-nm -C build/host-player/libmalphas_core.so > "$RUNNER_TEMP/linux.symbols"

@@ -303,6 +303,12 @@ def _test_sanctum_manifest_parsers() raises:
     assert_equal(wb_spec.height, UInt32(720))
     keep(buf)
 
+    var named = StaticString("schema=1\nscenes=A\nassets=a\nsystems=s\npak=level\nwidth=1\nheight=1\n").as_bytes()
+    var q = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(named.unsafe_ptr()))
+    assert_true(parse_project_manifest(manifest, q, len(named)))
+    var named_spec = ProjectSpec.empty()
+    assert_true(parse_project(named_spec, q, len(named)))
+
 
 def main() raises:
     var trk = _trk_begin()

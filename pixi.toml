@@ -63,8 +63,8 @@ test-workbench = "python3 scripts/run_workbench_tests.py"
 test-workbench-monolith = "mojo run -O0 -I packages -I modules -I runtime -I tests -I deps/stolas/src -I deps/phoenix/src tests/test_workbench.mojo"
 test-render-graph = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_render_graph.mojo"
 test-stress = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_ecs_stress.mojo"
-test-subsystems = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_subsystems.mojo"
-test-replay = "mojo run -I packages -I modules -I runtime tests/test_replay.mojo"
+test-subsystems = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_subsystems.mojo && mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_gameplay_sanctum.mojo"
+test-replay = "mojo run -I packages -I modules -I runtime tests/test_replay.mojo && mojo run -I packages -I modules -I runtime tests/test_replay_deterministic.mojo"
 test-audio = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_audio_integration.mojo"
 test-modal-synth = "mojo run -O3 -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_modal_synth.mojo"
 test-audio-host = """
@@ -87,9 +87,10 @@ test = { depends-on = ["test-hygiene", "test-contributions", "test-mcp", "test-f
 
 [dependencies]
 mojo = ">=1.3,<2.0"
-clang = ">=18"
+# Mojo 1.3 emits `f0x` float literals, which clang and opt parse from LLVM 23 on.
+clang = ">=23"
 lld = ">=18"
-llvm-tools = ">=18"
+llvm-tools = ">=23"
 python = ">=3.11"
 
 [target.linux-64.dependencies]

@@ -98,6 +98,9 @@ def parse_project(mut spec: ProjectSpec, data: Pointer[UInt8, ImmAnyOrigin], siz
             for j in range(n):
                 if flag == 4: spec.assets[j] = value[unsafe_offset=j]
                 else: spec.systems[j] = value[unsafe_offset=j]
+        elif bytes_eq(key, name_len, "pak"):
+            if not valid_scene_name(value, n): return False
+            flag = 64
         elif bytes_eq(key, name_len, "width"):
             spec.width = project_dimension(value, n)
             flag = 16
@@ -106,7 +109,7 @@ def parse_project(mut spec: ProjectSpec, data: Pointer[UInt8, ImmAnyOrigin], siz
             flag = 32
         if flag == 0 or (seen & flag) != 0: return False
         seen |= flag
-    return seen == 63 and spec.width != 0 and spec.height != 0
+    return (seen & 63) == 63 and spec.width != 0 and spec.height != 0
 
 
 def read_project(mut spec: ProjectSpec, io_addr: UInt64, folder: Pointer[UInt8, ImmAnyOrigin], n: Int) -> Bool:

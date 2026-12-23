@@ -28,6 +28,8 @@ from package_common import (  # noqa: E402
     _make_executable,
     _run,
     _sha256_file,
+    _stage_acoustics,
+    _write_tar_gz,
 )
 from package_win64 import (  # noqa: E402
     _required_win64_shaders,
@@ -173,13 +175,9 @@ def build_standalone_packages(out_dir: Path) -> list[Path]:
 
     # Bundle the same packages as source for consumers using a different compiler build.
     src_tar = out_dir.parent / f"malphas-libs-src-{ENGINE_VERSION}.tar.gz"
-    with tarfile.open(src_tar, "w:gz") as tf:
-        for pkg_name, src_root, _ in STANDALONE_PACKAGES:
-            tf.add(ROOT / src_root / pkg_name, arcname=f"malphas-libs/{pkg_name}")
-        for lic in ("LICENSE-MIT", "LICENSE-APACHE"):
-            p = ROOT / lic
-            if p.is_file():
-                tf.add(p, arcname=f"malphas-libs/{lic}")
+    sources = [(ROOT / src_root / pkg_name, f"malphas-libs/{pkg_name}") for pkg_name, src_root, _ in STANDALONE_PACKAGES]
+    sources += [(ROOT / lic, f"malphas-libs/{lic}") for lic in ("LICENSE-MIT", "LICENSE-APACHE") if (ROOT / lic).is_file()]
+    _write_tar_gz(src_tar, sources)
 
     print(f"PASS PACKAGES | precompiled {len(built)}/{len(STANDALONE_PACKAGES)} standalone .mojoc libraries into {out_dir.relative_to(ROOT)}")
     return built
@@ -240,8 +238,7 @@ def _archive_with_checksums(stage: Path) -> tuple[Path, int]:
     (stage / "SHA256SUMS").write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
 
     tar_path = stage.with_name(f"{stage.name}.tar.gz")
-    with tarfile.open(tar_path, "w:gz") as tf:
-        tf.add(stage, arcname=stage.name)
+    _write_tar_gz(tar_path, [(stage, stage.name)])
     return tar_path, len(checksum_lines)
 
 
@@ -315,6 +312,7 @@ def build_release_bundle() -> tuple[Path, Path]:
 
     for sub in ("bin", "libexec", "lib/pkgconfig", "include/malphas", "packages", "share/malphas/shaders", "share/malphas/assets"):
         (stage / sub).mkdir(parents=True, exist_ok=True)
+    _stage_acoustics(stage / "share" / "malphas")
 
     shutil.copy2(required_files["pal"], stage / "libexec" / "malphas_pal")
     _make_executable(stage / "libexec" / "malphas_pal")
@@ -491,6 +489,7 @@ def build_player_shipping_bundle() -> tuple[Path, Path]:
 
     for sub in ("bin", "libexec", "lib", "share/malphas/shaders", "share/malphas/assets"):
         (stage / sub).mkdir(parents=True, exist_ok=True)
+    _stage_acoustics(stage / "share" / "malphas")
 
     shutil.copy2(pal_bin, stage / "libexec" / "malphas_pal")
     _make_executable(stage / "libexec" / "malphas_pal")
@@ -577,8 +576,7 @@ def build_player_shipping_bundle() -> tuple[Path, Path]:
     (stage / "SHA256SUMS").write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
 
     tar_path = DIST_DIR / f"{bundle_name}.tar.gz"
-    with tarfile.open(tar_path, "w:gz") as tf:
-        tf.add(stage, arcname=bundle_name)
+    _write_tar_gz(tar_path, [(stage, bundle_name)])
 
     print(
         f"PASS PLAYER BUNDLE | {tar_path.relative_to(ROOT)} ({tar_path.stat().st_size // 1024} KiB) | "
