@@ -111,7 +111,7 @@ def third_person_input_from_map(
     var sprint_held = keys.action_down(GAMEPLAY_ACTION_SPRINT) or (keys.modifiers & INPUT_MOD_SHIFT) != 0
     return ThirdPersonInput(
         move[0], move[1], -keys.mouse_dx * orbit_sensitivity, keys.mouse_dy * orbit_sensitivity,
-        keys.action_buffered(GAMEPLAY_ACTION_JUMP), sprint_held,
+        keys.action_just_pressed(GAMEPLAY_ACTION_JUMP), sprint_held,
     )
 
 
@@ -154,10 +154,10 @@ struct ThirdPersonCameraRig(Copyable, Movable, TrivialRegisterPassable):
         self.target_pitch = clamp_f32(pitch, self.min_pitch, self.max_pitch)
 
     def forward_xz(self) -> Vec3f:
-        return Vec3f(sin(self.yaw), 0.0, -cos(self.yaw))
+        return Vec3f(-sin(self.yaw), 0.0, -cos(self.yaw))
 
     def right_xz(self) -> Vec3f:
-        return Vec3f(cos(self.yaw), 0.0, sin(self.yaw))
+        return Vec3f(cos(self.yaw), 0.0, -sin(self.yaw))
 
     def update(mut self, physics: PhysicsWorld, target_pos: Vec3f, dt: Float32, ignore_body: UInt64 = INVALID_BODY):
         if dt > Float32(0.0):
@@ -166,7 +166,8 @@ struct ThirdPersonCameraRig(Copyable, Movable, TrivialRegisterPassable):
             self.pitch += (self.target_pitch - self.pitch) * orbit_alpha
 
         var cp = cos(self.pitch)
-        var arm_dir = Vec3f(-sin(self.yaw) * cp, sin(self.pitch), cos(self.yaw) * cp)
+        # Same orbit as build_orbit_camera_gpu, which draws the view from this yaw and pitch.
+        var arm_dir = Vec3f(sin(self.yaw) * cp, sin(self.pitch), cos(self.yaw) * cp)
         self.pivot = target_pos + self.pivot_offset
         var ideal_pos = self.pivot + arm_dir * self.desired_dist
 
@@ -331,7 +332,7 @@ struct ThirdPersonController(Copyable, Movable):
             self.body.velocity.z += dvz
 
         if wish_dir.x * wish_dir.x + wish_dir.z * wish_dir.z > Float32(1e-4):
-            self.facing_yaw = atan2(wish_dir.x, -wish_dir.z)
+            self.facing_yaw = atan2(-wish_dir.x, -wish_dir.z)
 
         # Jump with coyote time & jump buffer
         var jumped = False

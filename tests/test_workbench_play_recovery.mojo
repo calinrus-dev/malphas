@@ -48,7 +48,7 @@ def check_play_motion() raises:
         frame.dt_seconds = 1.0 / Float32(hz)
         assert_true(play_command(state, frame, CMD_PLAY_TOGGLE))
         assert_equal(state.physics.u64_col(state.physics.off_entity)[unsafe_offset=1], box)
-        # A later spawn shares the slab but has no physics body.
+        # A later spawn shares the slab and gets its body on the next step.
         var free = ecs_spawn_archetype(state.ecs, _test_alloc_pages, _test_free_pages, mask, 0, root, 0, 3, 0, 3)
         var elapsed = Float32(0)
         var last_x = Float32(0)
@@ -70,7 +70,10 @@ def check_play_motion() raises:
             assert_almost_equal(pose.world_x, x, atol=1e-4)
             assert_almost_equal(pose.world_y, state.physics.f32_col(state.physics.off_py)[unsafe_offset=1], atol=1e-4)
             assert_almost_equal(scene_sim_time(state.ecs), elapsed, atol=1e-6)
-            assert_almost_equal(ecs_get_telemetry(state.ecs, free).world_x, 3 * elapsed, atol=1e-4)
+            assert_equal(state.physics.u64_col(state.physics.off_entity)[unsafe_offset=2], free)
+            var free_x = state.physics.f32_col(state.physics.off_px)[unsafe_offset=2]
+            assert_almost_equal(ecs_get_telemetry(state.ecs, free).world_x, free_x, atol=1e-4)
+            assert_almost_equal(free_x, 3 * elapsed, atol=1e-3)
             if advance:
                 assert_true(x > last_x)
                 assert_equal(frame.dirty_packet_count, UInt32(2))

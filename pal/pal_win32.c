@@ -736,6 +736,7 @@ int main(int argc, char** argv) {
             const uint32_t n = malphas_watcher_wait_handles(asset_reloader.watcher, changes);
             const int32_t tmo = malphas_reloader_idle_timeout_ms(&asset_reloader, -1, malphas_watcher_now_ms());
             (void)MsgWaitForMultipleObjects(n, (const HANDLE*)changes, FALSE, tmo < 0 ? INFINITE : (DWORD)tmo, QS_ALLINPUT);
+            QueryPerformanceCounter(&prev); prev.QuadPart -= freq.QuadPart / 60; /* The wait counts as one frame at 60 Hz. */
         }
 
         /* A minimized window has no present to wait for. */
@@ -770,7 +771,7 @@ int main(int argc, char** argv) {
         const double now_sec       = (double)(now.QuadPart - t_start.QuadPart) / (double)freq.QuadPart;
         const double frame_wall_us = ((double)(now.QuadPart - prev.QuadPart) * 1e6) / (double)freq.QuadPart;
         frame.dt_seconds           = (float)(frame_wall_us * 1e-6);
-        frame.time_seconds        += frame.dt_seconds;
+        frame.time_seconds         = (float)now_sec;
         frame.fb_width             = cur_w;
         frame.fb_height            = cur_h;
         frame.dpi_scale            = use_headless ? 1.0f : g_win32.dpi_scale;

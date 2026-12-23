@@ -59,6 +59,7 @@ comptime TONEMAP_NEUTRAL: UInt32 = 2
 comptime ENV_FLAG_EXPOSURE: UInt32 = 1
 comptime ENV_FLAG_AMBIENT: UInt32 = 2
 comptime ENV_FLAG_LOCAL_RT_SHADOWS: UInt32 = 4
+comptime ENV_FLAG_SUN_ANGLES: UInt32 = 8
 
 comptime ANIM_COMP_FLAG_FSM: UInt32 = 1
 comptime ANIM_COMP_FLAG_LAYER_ADDITIVE: UInt32 = 2
@@ -66,6 +67,9 @@ comptime ANIM_COMP_FLAG_DRIVE_MORPH0: UInt32 = 4
 comptime ANIM_COMP_TRIGGER_NONE: UInt32 = 0xFFFFFFFF
 
 comptime MAX_GPU_LIGHTS: Int = 256
+# Words of the camera block that hold the sun angles.
+comptime CAMERA_SUN_AZIMUTH_OFFSET: Int = 76
+comptime CAMERA_SUN_ELEVATION_OFFSET: Int = 92
 comptime CAMERA_LIGHT_HEADER_OFFSET: Int = 96
 comptime CAMERA_LIGHT_ARRAY_OFFSET: Int = 128
 
@@ -225,7 +229,10 @@ struct SceneCamera(Copyable, Movable, TrivialRegisterPassable):
 
 @fieldwise_init
 struct SceneEnvironment(Copyable, Movable, TrivialRegisterPassable):
-    """48-byte Planar SoA environment settings (sky model, tone mapper, exposure, fog)."""
+    """48-byte Planar SoA environment settings (sky model, tone mapper, exposure, fog).
+
+    The angles point toward the sun: azimuth from +Z to +X, elevation from the horizon.
+    """
     var sky_mode: UInt32
     var sun_azimuth_deg: Float32
     var sun_elevation_deg: Float32
@@ -242,7 +249,7 @@ struct SceneEnvironment(Copyable, Movable, TrivialRegisterPassable):
     @staticmethod
     @always_inline
     def studio_default() -> Self:
-        return Self(SKY_MODE_STUDIO, 32.0, 48.0, 1.0, 0.0, 1.0, 1.15, 0.12, TONEMAP_AGX, 0.0, 0.0, 0)
+        return Self(SKY_MODE_STUDIO, -55.56, 31.49, 1.0, 0.0, 1.0, 1.15, 0.12, TONEMAP_AGX, 0.0, 0.0, 0)
 
     @staticmethod
     @always_inline
@@ -531,7 +538,9 @@ def _sync_entity_surface(
 
 
 @always_inline
-def _sync_entity_env(world: EcsWorld, cids: SceneCompIds, eid: UInt64, mut hdr: GpuLightEnvHeader32) -> Bool:
+def _sync_entity_env(
+    world: EcsWorld, cids: SceneCompIds, eid: UInt64, camera_gpu_ptr: UInt64, mut hdr: GpuLightEnvHeader32,
+) -> Bool:
     var p0 = ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 0)
     if p0 == 0:
         return False
@@ -541,7 +550,11 @@ def _sync_entity_env(world: EcsWorld, cids: SceneCompIds, eid: UInt64, mut hdr: 
     hdr.ambient_intensity = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 5)))[]
     hdr.tonemap_mode = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 8)))[]
     hdr.fog_density = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 9)))[]
-    hdr.flags |= ENV_FLAG_EXPOSURE | ENV_FLAG_AMBIENT
+    var azimuth = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 1)))[]
+    var elevation = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.env_cid, 2)))[]
+    Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(camera_gpu_ptr) + CAMERA_SUN_AZIMUTH_OFFSET)[] = azimuth
+    Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(camera_gpu_ptr) + CAMERA_SUN_ELEVATION_OFFSET)[] = elevation
+    hdr.flags |= ENV_FLAG_EXPOSURE | ENV_FLAG_AMBIENT | ENV_FLAG_SUN_ANGLES
     return True
 
 
@@ -623,7 +636,7 @@ def _rhi_sync_lights_and_env[count_overflow: Bool](
             _sync_entity_surface(world, cids, surfaces, idx, rec, arch)
         var eid = UInt64(idx) | (UInt64(world.generation_of(idx)) << 32)
         if not found_env and cids.env_cid >= 0 and arch.mask256().has(cids.env_cid):
-            found_env = _sync_entity_env(world, cids, eid, hdr)
+            found_env = _sync_entity_env(world, cids, eid, camera_gpu_ptr, hdr)
         comptime if not count_overflow:
             if Int(n_lights) >= MAX_GPU_LIGHTS:
                 continue
