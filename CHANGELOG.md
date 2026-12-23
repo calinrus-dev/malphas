@@ -38,6 +38,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - **glTF import:** normal maps without authored tangents are no longer inverted. Bake those packs again. Sparse accessors and shared texture transforms are applied, and a missing image or an oversized mesh stops the bake. A material without textures keeps its factors, and a skinned mesh stays under a moved armature.
 - **Android:** the library is linked with 16 KiB pages.
 - **Packaged games:** the bundles ship the acoustic tables.
+- **Windows Player:** the zip has the acoustic tables, and the host finds its files when it starts from another folder.
 - **Windows installer:** `install.ps1` leaves a `runtime` folder that is not its own alone, and keeps variables in the user PATH.
 - **C SDK:** wrong error values, a plane that launched bodies and a growing world that lost capacity.
 

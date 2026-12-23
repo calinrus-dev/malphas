@@ -12,6 +12,10 @@
 #include "pal_bench.h"
 #include "pal_win32_core.h"
 #include "pal_win32_project.h"
+#include "pal_resource.h"
+#if defined(_WIN32)
+  #include "pal_win32_host.h"
+#endif
 
 #include <math.h>
 #include <stdio.h>
@@ -648,11 +652,67 @@ static int test_win32_project_io_reload(void) {
     return 0;
 }
 
+/* =========================================================================
+ * Resource Lookup (#328)
+ * ========================================================================= */
+static int test_resource_candidates(void) {
+    static const struct { const char* path; uint32_t place; const char* want; } cases[] = {
+        { "assets/showcase.mpak",            0u, "/game/own.mpak" },
+        { "assets/showcase.mpak",            1u, "/opt/malphas/assets/showcase.mpak" },
+        { "assets/acoustics/bank.bin",       0u, NULL },
+        { "assets/acoustics/bank.bin",       1u, "/opt/malphas/assets/acoustics/bank.bin" },
+        { "deps/stolas/assets/ui_atlas.mui", 1u, "/opt/malphas/assets/ui_atlas.mui" },
+        { "scenes/level.mscene",             1u, NULL },
+        { "/abs/ui_atlas.mui",               1u, NULL },
+        { "C:\\abs\\ui_atlas.mui",           1u, NULL },
+    };
+    const MalphasResourceRoots roots = { "/game/own.mpak", "/opt/malphas" };
+    const MalphasResourceRoots none = { NULL, "" };
+    char out[MALPHAS_RESOURCE_PATH_CAP];
+    for (size_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const int32_t found = malphas_resource_candidate(&roots, cases[i].path, cases[i].place, out);
+        CHECK(found == (cases[i].want != NULL), cases[i].path);
+        CHECK(!found || strcmp(out, cases[i].want) == 0, cases[i].path);
+        CHECK(!malphas_resource_candidate(&none, cases[i].path, cases[i].place, out), cases[i].path);
+    }
+    return 0;
+}
+
+#if defined(_WIN32)
+/* The file callback of the host finds a bank under the resource folder when the current one has none. */
+static int test_win32_reads_from_the_resource_folder(void) {
+    char tmp[MAX_PATH], dir[MAX_PATH + 32], assets[MAX_PATH + 64], file[MAX_PATH + 96];
+    uint8_t buf[8];
+    uint64_t size = 0u;
+    CHECK(GetTempPathA((DWORD)sizeof(tmp), tmp) > 0u, "temp path");
+    (void)snprintf(dir, sizeof(dir), "%smalphas_res_%lu", tmp, (unsigned long)GetCurrentProcessId());
+    (void)snprintf(assets, sizeof(assets), "%s\\assets", dir);
+    (void)snprintf(file, sizeof(file), "%s\\bank.bin", assets);
+    CHECK(CreateDirectoryA(dir, NULL) && CreateDirectoryA(assets, NULL), "resource folder");
+    FILE* f = fopen(file, "wb");
+    CHECK(f && fwrite("bank", 1u, 4u, f) == 4u && fclose(f) == 0, "bank file");
+    const int32_t alone = host_read_file("assets/bank.bin", buf, sizeof(buf), &size);
+    g_resources.dir = dir;
+    const int32_t found = host_read_file("assets/bank.bin", buf, sizeof(buf), &size);
+    g_resources.dir = NULL;
+    DeleteFileA(file);
+    RemoveDirectoryA(assets);
+    RemoveDirectoryA(dir);
+    CHECK(alone == -1, "no bank in the current folder");
+    CHECK(found == 0 && size == 4u && memcmp(buf, "bank", 4u) == 0, "bank from the resource folder");
+    return 0;
+}
+#endif
+
 int main(void) {
     if (test_issue_226_startup_and_errors() != 0) return 1;
     if (test_issue_226_reload_validation() != 0) return 1;
     if (test_issue_227_bench_budget_and_retries() != 0) return 1;
     if (test_win32_project_io_reload() != 0) return 1;
-    puts("PASS WIN32 PAL GATES | #226 validate-before-replace/errors, #227 2-frame-lag bench/retry & ProjectIo reload OK");
+    if (test_resource_candidates() != 0) return 1;
+#if defined(_WIN32)
+    if (test_win32_reads_from_the_resource_folder() != 0) return 1;
+#endif
+    puts("PASS WIN32 PAL GATES | #226 validate-before-replace/errors, #227 2-frame-lag bench/retry, ProjectIo reload & #328 resource lookup OK");
     return 0;
 }

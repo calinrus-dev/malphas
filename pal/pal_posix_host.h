@@ -17,6 +17,7 @@
 #endif
 
 #include "malphas_abi.h"
+#include "pal_resource.h"
 
 /* Host Callbacks (Strict <= 4 Scalar Args C ABI) */
 #define MAX_REGISTERED_SCHEMAS 32u
@@ -24,8 +25,7 @@
 static MalphasComponentSchema g_schemas[MAX_REGISTERED_SCHEMAS];
 static uint32_t g_schema_count = 0u;
 static int32_t  g_schema_validating_reload = 0;
-static const char* g_resource_dir = NULL;
-static const char* g_pak_path = NULL;
+static MalphasResourceRoots g_resources = { NULL, NULL };
 
 static void* host_alloc_pages(uint64_t size_bytes, uint32_t align_bytes) {
     (void)align_bytes;
@@ -69,31 +69,11 @@ static void host_log_msg(uint32_t level, const char* utf8_ptr, uint32_t byte_len
 
 static int host_open_readonly_resource(const char* path) {
     int fd = open(path, O_RDONLY);
-    if (fd >= 0 || path[0] == '/') return fd;
-    if (g_pak_path && g_pak_path[0] &&
-        (strcmp(path, "build/assets/showcase.mpak") == 0 ||
-         strcmp(path, "assets/showcase.mpak") == 0 ||
-         strcmp(path, "showcase.mpak") == 0)) {
-        fd = open(g_pak_path, O_RDONLY);
-        if (fd >= 0) return fd;
+    char alt[MALPHAS_RESOURCE_PATH_CAP];
+    for (uint32_t n = 0u; fd < 0 && n < 2u; ++n) {
+        if (malphas_resource_candidate(&g_resources, path, n, alt)) fd = open(alt, O_RDONLY);
     }
-    if (g_resource_dir && g_resource_dir[0]) {
-        char alt[4096];
-        if (strstr(path, "ui_atlas.mui") != NULL) {
-            int n = snprintf(alt, sizeof(alt), "%s/assets/ui_atlas.mui", g_resource_dir);
-            if (n > 0 && (size_t)n < sizeof(alt)) {
-                fd = open(alt, O_RDONLY);
-                if (fd >= 0) return fd;
-            }
-        } else if (strncmp(path, "assets/", 7u) == 0) {
-            int n = snprintf(alt, sizeof(alt), "%s/%s", g_resource_dir, path);
-            if (n > 0 && (size_t)n < sizeof(alt)) {
-                fd = open(alt, O_RDONLY);
-                if (fd >= 0) return fd;
-            }
-        }
-    }
-    return -1;
+    return fd;
 }
 
 static int32_t host_read_file(const char* path, void* out_buf, uint64_t max_bytes, uint64_t* out_size) {
