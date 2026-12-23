@@ -6,6 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 ## [Unreleased]
 
 ### Added
+- **Physics:** convex hulls, collision layers, and snapshots that go back to a moment with the same bits. A step splits over the threads of the host.
 - **C SDK:** 61 functions for components, change tracking, relations, prefabs, world settings, fixed steps and queries. Existing structs and ABI versions do not change.
 - **Workbench:** a recovery copy beside each scene, offered in a banner after a crash.
 - **Projects:** `pak=` in `malphas.project` names a scene pack that `malphas pack` ships with the game.
@@ -21,7 +22,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - **Workbench:** Open refuses while the scene has unsaved changes, and Save refuses if the file changed on disk.
 
 ### Fixed
-- **Physics:** long rays, rays at the shared edges of a mesh and capsule sweeps against turned boxes hit where they should. Spinning bodies stop at thin walls, a fast top stays up, and a crowd of impacts adds no energy.
+- **Physics:** long rays, rays at the shared edges of a mesh and capsule sweeps against turned boxes hit where they should. Spinning bodies stop at thin walls, a fast top stays up, and a crowd of impacts adds no energy. A thrown body no longer falls asleep in the air under weak gravity, and the spin of a ball no longer depends on what an empty slot of its world holds.
 - **Math:** octahedral, RGB9E5, inverse and projection helpers at small scales and range edges, equal on CPU and GPU.
 - **Input replay:** a modifier released without another event is recorded.
 - **Render graph:** the first use of reused transient memory waits for the resource that held it before.

@@ -7,6 +7,7 @@ from .types import (
     SHAPE_SPHERE,
     SHAPE_BOX,
     SHAPE_CAPSULE,
+    SHAPE_HULL,
     SHAPE_PLANE,
     BodyKind,
     ShapeKind,
@@ -30,6 +31,7 @@ from .types import (
     BODY_FLAG_SLEEPING,
     BODY_FLAG_DIRTY_OUT,
     BODY_FLAG_TRIGGER,
+    ALL_LAYERS,
     BODY_FLAG_CCD,
     INVALID_BODY,
     PhysicsAllocFn,
@@ -75,6 +77,7 @@ from .world import (
     physics_apply_angular_impulse,
     physics_apply_impulse_at_point,
     physics_is_sleeping,
+    physics_set_layers,
     physics_contact_began,
 )
 from .sync import (
@@ -83,6 +86,7 @@ from .sync import (
     physics_sync_to_soa,
     physics_sync_to_spans,
 )
+from .jobs import DispatchJobsFn
 from .solver import physics_step
 from .joint_bank import (
     JOINT_FIXED,
@@ -104,9 +108,13 @@ from .events import (
     physics_collect_events,
     physics_stepper_init,
     physics_stepper_destroy,
+    physics_stepper_forget,
     physics_step_fixed,
     physics_stepper_interp_pos,
 )
+from .hull import PhysicsHull, physics_hull_build
+from .hull_bodies import physics_spawn_hull
+from .snapshot import physics_snapshot_bytes, physics_snapshot_load, physics_snapshot_save
 from .queries import (
     TriMeshTriangle,
     physics_raycast,

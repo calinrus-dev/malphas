@@ -25,7 +25,7 @@ from input import InputActionMap
 from math.vec import Vec3f
 from math.xform import Quat
 from physics import (
-    BODY_FLAG_ALIVE, BODY_FLAG_DIRTY_OUT, BODY_FLAG_DYNAMIC,
+    DispatchJobsFn, BODY_FLAG_ALIVE, BODY_FLAG_DIRTY_OUT, BODY_FLAG_DYNAMIC,
     BODY_DYNAMIC, BodyDesc, PhysicsWorld, body_handle_make, physics_contact_began, physics_despawn_body,
     physics_set_angular_velocity, physics_set_orientation, physics_set_position, physics_spawn_body, physics_step,
     physics_world_destroy, physics_world_init,
@@ -465,6 +465,7 @@ def sim_step_physics_with_audio(
     dt_sec: Float32,
     materials_published: Bool = False,
     builtin_pool: Bool = True,
+    dispatch_jobs: Optional[DispatchJobsFn] = None,
 ) -> UInt32:
     """Steps physics, plays an impact per new contact, and writes the poses of the awake bodies to the
     ECS. A body that falls asleep is written once more. See `_sim_sync_bodies` for the scratch buffer."""
@@ -476,7 +477,7 @@ def sim_step_physics_with_audio(
     var steps = max(Int(ceil(elapsed / MAX_STEP - Float32(1e-3))), 1)
     var triggered = UInt32(0)
     for _ in range(steps):
-        physics_step(physics, elapsed / Float32(steps))
+        physics_step(physics, elapsed / Float32(steps), dispatch_jobs)
         triggered += _sim_strike_new_contacts(ecs, physics, audio, materials_published, builtin_pool)
 
     var flags = physics.u32_col(physics.off_flags)

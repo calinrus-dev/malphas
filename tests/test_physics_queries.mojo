@@ -2,7 +2,7 @@
 
 from std.ffi import external_call
 from std.memory import OpaquePointer
-from std.testing import TestSuite, assert_almost_equal, assert_equal
+from std.testing import TestSuite, assert_almost_equal, assert_equal, assert_true
 
 from math import Quat, Vec3f
 from physics.broadphase import find_pairs
@@ -10,12 +10,14 @@ from physics.character import physics_sweep_capsule
 from physics.queries import (
     TriMeshTriangle, physics_raycast, physics_spherecast, physics_trimesh_raycast, physics_trimesh_resolve_sphere,
 )
+from physics.solver import physics_step
 from physics.types import (
-    BODY_FLAG_ALIVE, BODY_FLAG_DYNAMIC, BODY_FLAG_KINEMATIC, BODY_FLAG_SLEEPING, BODY_FLAG_TRIGGER,
+    BODY_FLAG_ALIVE, BODY_FLAG_CCD, BODY_FLAG_DYNAMIC, BODY_FLAG_KINEMATIC, BODY_FLAG_SLEEPING, BODY_FLAG_TRIGGER,
     INVALID_BODY, SHAPE_PLANE, BodyDesc, body_handle_index,
 )
 from physics.world import (
-    PhysicsWorld, physics_set_orientation, physics_spawn_body, physics_world_destroy, physics_world_init,
+    PhysicsWorld, physics_get_position, physics_is_sleeping, physics_set_layers, physics_set_orientation,
+    physics_set_velocity, physics_spawn_body, physics_world_destroy, physics_world_init,
     physics_world_reset,
 )
 
@@ -79,9 +81,13 @@ def _role(w: PhysicsWorld, i: Int) -> Int:
 
 def _reference_pairs(w: PhysicsWorld) -> List[UInt64]:
     var out = List[UInt64]()
+    var layers = w.u32_col(w.off_layers)
+    var mask = w.u32_col(w.off_mask)
     for a in range(w.high_water):
         var ra = _role(w, a)
         for b in range(w.high_water):
+            if (layers[unsafe_offset=a] & mask[unsafe_offset=b]) == 0 or (layers[unsafe_offset=b] & mask[unsafe_offset=a]) == 0:
+                continue
             if _is_plane(w, b):
                 # The planes of this test face +Y
                 if ra == 3 and w.f32_col(w.off_min_y)[unsafe_offset=a] <= w.f32_col(w.off_py)[unsafe_offset=b]:
@@ -116,7 +122,7 @@ def _check_pairs(w: PhysicsWorld) raises:
 
 
 def test_pairs_match_exhaustive_reference() raises:
-    """Random worlds: every role, planes, wide floors, aligned grids, equal positions, far origins."""
+    """Random worlds: every role, layers, planes, wide floors, aligned grids, equal positions, far origins."""
     for seed in range(120):
         var r = Random(UInt64(seed))
         var w = PhysicsWorld.empty()
@@ -126,6 +132,7 @@ def test_pairs_match_exhaustive_reference() raises:
         var origin = [Float32(0.0), 1000.0, -30000.0][r.below(3)]
         var aligned = r.below(4) == 0
         var share_moving = r.between(0.0, 1.0)
+        var layered = r.below(3) == 0
         for i in range(n):
             var p = Vec3f(r.between(-span, span) + origin, r.between(-span, span), r.between(-span, span) - origin)
             var h = Vec3f(r.between(0.01, 0.5), r.between(0.01, 0.5), r.between(0.01, 0.5))
@@ -147,6 +154,8 @@ def test_pairs_match_exhaustive_reference() raises:
                 continue  # More planes than the world takes
             var flags = w.u32_col(w.off_flags)
             var idx = body_handle_index(handle)
+            if layered:
+                assert_true(physics_set_layers(w, handle, UInt32(1 << r.below(4)), UInt32(r.below(16))))
             if r.below(20) == 0:
                 flags[unsafe_offset=idx] |= BODY_FLAG_TRIGGER
             if (flags[unsafe_offset=idx] & BODY_FLAG_DYNAMIC) != 0 and r.below(4) == 0:
@@ -154,6 +163,48 @@ def test_pairs_match_exhaustive_reference() raises:
             if r.below(30) == 0 and w.u32_col(w.off_shape)[unsafe_offset=idx] != SHAPE_PLANE:
                 flags[unsafe_offset=idx] = 0
         _check_pairs(w)
+        physics_world_destroy(w, _test_free)
+
+
+def test_layers_decide_what_a_body_and_a_ray_meet() raises:
+    """Debris falls through a shelf in another layer, slow or as a bullet, and rests on the floor."""
+    comptime FLOOR = UInt32(1)
+    comptime SHELF = UInt32(2)
+    comptime DEBRIS = UInt32(4)
+    for shelf_moves in [False, True]:
+        var w = PhysicsWorld.empty()
+        assert_equal(physics_world_init(w, _test_alloc, 64), Int32(0))
+        var floor = physics_spawn_body(w, BodyDesc.static_plane(Vec3f(0, 0, 0), Vec3f(0, 1, 0)))
+        var half = Vec3f(2, 0.01, 2)
+        var shelf = physics_spawn_body(w, BodyDesc.static_box(Vec3f(0, 2, 0), half))
+        if shelf_moves:
+            shelf = physics_spawn_body(w, BodyDesc.dynamic_box(Vec3f(10, 2, 0), half))
+        var x = Float32(10) if shelf_moves else Float32(0)
+        assert_true(physics_set_layers(w, shelf, SHELF, FLOOR))
+        var debris = [
+            physics_spawn_body(w, BodyDesc.dynamic_box(Vec3f(x - 1, 4, 0), Vec3f(0.1, 0.1, 0.1), 1, 0)),
+            physics_spawn_body(w, BodyDesc.dynamic_box(Vec3f(x + 1, 4, 0), Vec3f(0.1, 0.1, 0.1), 1, 0)),
+        ]
+        for i in range(2):
+            assert_true(physics_set_layers(w, debris[i], DEBRIS, FLOOR | DEBRIS))
+        w.u32_col(w.off_flags)[unsafe_offset=body_handle_index(debris[1])] |= BODY_FLAG_CCD
+        physics_set_velocity(w, debris[1], Vec3f(0, -200, 0))
+        var down = Vec3f(0, -1, 0)
+        assert_equal(physics_raycast(w, Vec3f(x, 5, 0), down, 10, SHELF).body_handle, shelf)
+        assert_equal(physics_raycast(w, Vec3f(x, 5, 0), down, 10, FLOOR).body_handle, floor)
+        assert_equal(physics_raycast(w, Vec3f(x, 5, 0), down, 10, 8).hit, 0)
+        for _ in range(180):
+            physics_step(w, 1.0 / 60.0)
+        for i in range(2):
+            assert_almost_equal(physics_get_position(w, debris[i]).y, 0.1, atol=2e-3)
+            assert_true(physics_is_sleeping(w, debris[i]))
+        assert_true(physics_set_layers(w, debris[0], DEBRIS, FLOOR | DEBRIS))
+        assert_true(physics_is_sleeping(w, debris[0]))
+        # A floor that lets go wakes what sleeps on it
+        assert_true(physics_set_layers(w, floor, FLOOR, SHELF))
+        for _ in range(30):
+            physics_step(w, 1.0 / 60.0)
+        assert_true(physics_get_position(w, debris[0]).y < -0.5)
         physics_world_destroy(w, _test_free)
 
 

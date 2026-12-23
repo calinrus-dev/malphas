@@ -3,17 +3,25 @@
 from std.math import sqrt
 from std.sys import size_of
 from math.vec import Vec3f
+from math.xform import Quat
+from .distance import ConvexCore, _wide, core_distance
 from .geometry import (
     ray_vs_oriented_box, ray_vs_oriented_capsule, ray_vs_rounded_obb, ray_vs_sphere, sphere_overlaps_oriented_shape,
 )
+from .hull_bodies import body_core, ray_vs_hull, sweep_core_hull
 from .types import (
-    BODY_FLAG_ALIVE, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_PLANE, SHAPE_SPHERE,
+    ALL_LAYERS, BODY_FLAG_ALIVE, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PLANE, SHAPE_SPHERE,
     RaycastHit, _f32_finite, _vec3_finite, body_handle_make,
 )
 from .world import PhysicsWorld, body_quat
 
 
 comptime TINY: Float32 = 1.1754944e-38  # Smallest divisor that keeps a degenerate triangle finite
+
+
+@always_inline
+def _point() -> ConvexCore:
+    return ConvexCore.of(SHAPE_SPHERE, Vec3f(0.0, 0.0, 0.0), Quat.identity())
 
 
 @fieldwise_init
@@ -29,6 +37,7 @@ def physics_raycast(
     origin: Vec3f,
     dir: Vec3f,
     max_dist: Float32,
+    mask: UInt32 = ALL_LAYERS,
 ) -> RaycastHit:
     """Exact 3D raycast against all alive Sphere, Box, Capsule, and Plane bodies."""
     var best = RaycastHit.miss()
@@ -42,6 +51,7 @@ def physics_raycast(
     var d = dir.normalized()
     var best_t = max_dist
     var flags = world.u32_col(world.off_flags)
+    var layers = world.u32_col(world.off_layers)
     var shape = world.u32_col(world.off_shape)
     var gen = world.u32_col(world.off_gen)
     var ent = world.u64_col(world.off_entity)
@@ -53,7 +63,7 @@ def physics_raycast(
     var hz = world.f32_col(world.off_hz)
 
     for idx in range(world.high_water):
-        if (flags[unsafe_offset=idx] & BODY_FLAG_ALIVE) == 0:
+        if (flags[unsafe_offset=idx] & BODY_FLAG_ALIVE) == 0 or (layers[unsafe_offset=idx] & mask) == 0:
             continue
         var sk = shape[unsafe_offset=idx]
         var c = Vec3f(px[unsafe_offset=idx], py[unsafe_offset=idx], pz[unsafe_offset=idx])
@@ -81,6 +91,12 @@ def physics_raycast(
             if ray_vs_oriented_capsule(
                 origin, d, best_t, c, body_quat(world, idx), hx[unsafe_offset=idx], hy[unsafe_offset=idx], False, t_tmp, n_tmp
             ):
+                hit_t = t_tmp
+                hit_n = n_tmp
+        elif sk == SHAPE_HULL:
+            var t_tmp = Float32(0.0)
+            var n_tmp = Vec3f(0.0, 1.0, 0.0)
+            if ray_vs_hull(world, idx, origin, d, best_t, t_tmp, n_tmp):
                 hit_t = t_tmp
                 hit_n = n_tmp
         else:
@@ -121,12 +137,14 @@ def physics_overlap_sphere(
     radius: Float32,
     out_handles: Pointer[UInt64, MutUntrackedOrigin],
     max_out: Int,
+    mask: UInt32 = ALL_LAYERS,
 ) -> Int:
     """Returns up to `max_out` body handles overlapping the query sphere (exact narrowphase)."""
     if world.storage_ptr == 0 or not (_vec3_finite(center) and _f32_finite(radius)) or radius < 0.0 or max_out <= 0:
         return 0
     var count = 0
     var flags = world.u32_col(world.off_flags)
+    var layers = world.u32_col(world.off_layers)
     var shape = world.u32_col(world.off_shape)
     var gen = world.u32_col(world.off_gen)
     var px = world.f32_col(world.off_px)
@@ -139,11 +157,15 @@ def physics_overlap_sphere(
     for idx in range(world.high_water):
         if count >= max_out:
             break
-        if (flags[unsafe_offset=idx] & BODY_FLAG_ALIVE) == 0:
+        if (flags[unsafe_offset=idx] & BODY_FLAG_ALIVE) == 0 or (layers[unsafe_offset=idx] & mask) == 0:
             continue
         var sk = shape[unsafe_offset=idx]
         var bp = Vec3f(px[unsafe_offset=idx], py[unsafe_offset=idx], pz[unsafe_offset=idx])
-        if sphere_overlaps_oriented_shape(
+        if sk == SHAPE_HULL:
+            if core_distance(_point(), body_core(world, idx), _wide(bp) - _wide(center)).distance <= Float64(radius):
+                out_handles[unsafe_offset=count] = body_handle_make(UInt32(idx), gen[unsafe_offset=idx])
+                count += 1
+        elif sphere_overlaps_oriented_shape(
             center,
             radius,
             sk,
@@ -164,6 +186,7 @@ def physics_spherecast(
     direction: Vec3f,
     radius: Float32,
     max_dist: Float32,
+    mask: UInt32 = ALL_LAYERS,
 ) -> RaycastHit:
     """Swept sphere-cast against all alive bodies (expanded Minkowski sum ray-vs-AABB/Sphere)."""
     var best = RaycastHit.miss()
@@ -179,6 +202,7 @@ def physics_spherecast(
     var r = max(radius, Float32(0.0))
     var best_t = max_dist
     var fl = world.u32_col(world.off_flags)
+    var layers = world.u32_col(world.off_layers)
     var shp = world.u32_col(world.off_shape)
     var gen = world.u32_col(world.off_gen)
     var ent = world.u64_col(world.off_entity)
@@ -186,7 +210,7 @@ def physics_spherecast(
     var hx = world.f32_col(world.off_hx); var hy = world.f32_col(world.off_hy); var hz = world.f32_col(world.off_hz)
 
     for i in range(world.high_water):
-        if (fl[unsafe_offset=i] & BODY_FLAG_ALIVE) == 0:
+        if (fl[unsafe_offset=i] & BODY_FLAG_ALIVE) == 0 or (layers[unsafe_offset=i] & mask) == 0:
             continue
         var sk = shp[unsafe_offset=i]
         var bp = Vec3f(px[unsafe_offset=i], py[unsafe_offset=i], pz[unsafe_offset=i])
@@ -212,6 +236,10 @@ def physics_spherecast(
             ok = ray_vs_rounded_obb(
                 origin, d, best_t, bp, body_quat(world, i), hx[unsafe_offset=i], hy[unsafe_offset=i], hz[unsafe_offset=i], r, False, t_hit, n_hit
             )
+        elif sk == SHAPE_HULL:
+            var share = Float32(1.0)
+            ok = sweep_core_hull(world, i, _point(), origin, d * best_t, r, share, n_hit)
+            t_hit = share * best_t
         if ok and t_hit >= Float32(0.0) and t_hit < best_t:
             best_t = t_hit
             var hp = Vec3f(origin.x + d.x * t_hit, origin.y + d.y * t_hit, origin.z + d.z * t_hit)

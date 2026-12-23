@@ -144,6 +144,9 @@ def scrub_llvm_ir_for_android_arm64(ir_text: str) -> str:
 
     ir_text = strip_freestanding_abort_io(ir_text)
     ir_text = _rewrite_cpu_attrs(ir_text, "generic")
+    # The IR comes from an x86 host, which has already chosen its own hint for a spinning thread.
+    ir_text = ir_text.replace("call void @llvm.x86.sse2.pause()", "call void @llvm.aarch64.hint(i32 1)")
+    ir_text = ir_text.replace("declare void @llvm.x86.sse2.pause()", "declare void @llvm.aarch64.hint(i32 immarg)")
     ir_text = re.sub(
         r'target triple\s*=\s*"[^"]+"',
         'target triple = "aarch64-unknown-linux-android31"',
@@ -367,8 +370,9 @@ def main() -> int:
         arm_ir = build_dir / "malphas_core.android.ll"
         arm_ir.write_text(scrub_llvm_ir_for_android_arm64(ir_file.read_text(encoding="utf-8")), encoding="utf-8")
         obj_file = build_dir / "malphas_core_android.o"
+        # Atomics in place: the outlined ones are calls into a compiler runtime that the core does not link.
         run_cmd([
-            clang, "--target=aarch64-linux-android31", "-O3", "-fPIC", "-fno-stack-protector",
+            clang, "--target=aarch64-linux-android31", "-O3", "-fPIC", "-fno-stack-protector", "-mno-outline-atomics",
             "-Wno-override-module", "-c", str(arm_ir), "-o", str(obj_file),
         ])
         check_symbol_whitelist(obj_file)

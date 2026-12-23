@@ -61,11 +61,15 @@ def verify_ir_scrubber() -> None:
     sample_ir = (
         'target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"\n'
         'target triple = "x86_64-unknown-linux-gnu"\n'
-        "define i32 @malphas_tick(ptr %0) {\n  ret i32 0\n}\n"
+        "define i32 @malphas_tick(ptr %0) {\n  call void @llvm.x86.sse2.pause()\n  ret i32 0\n}\n"
+        "declare void @llvm.x86.sse2.pause()\n"
     )
     out = build_core.scrub_llvm_ir_for_win64(sample_ir)
     assert 'target triple = "x86_64-pc-windows-msvc"' in out
     assert "m:w-" in out and "m:e" not in out
+    out = build_core.scrub_llvm_ir_for_android_arm64(sample_ir)
+    assert 'target triple = "aarch64-unknown-linux-android31"' in out
+    assert "x86" not in out and out.count("@llvm.aarch64.hint(i32") == 2
 
 
 def find_msvc_vcvars64() -> Path | None:

@@ -253,7 +253,10 @@ PACKAGES: tuple[StandalonePackage, ...] = (
     StandalonePackage("malphas_ecs", "ecs", ("math", "ecs"), "tests/test_ecs_standalone.mojo"),
     StandalonePackage(
         "malphas_physics", "physics", ("math", "physics"), "tests/test_physics_standalone.mojo",
-        more_tests=("tests/test_physics_solver.mojo", "tests/test_physics_joints.mojo", "tests/test_physics_queries.mojo"),
+        more_tests=tuple(
+            f"tests/test_physics_{name}.mojo"
+            for name in ("solver", "joints", "queries", "hull", "snapshot", "threads")
+        ),
     ),
     StandalonePackage("malphas_animation", "animation", ("math", "animation"), "tests/test_animation_standalone.mojo"),
     StandalonePackage("malphas_render_graph", "render_graph", ("render_graph",), "tests/test_render_graph_standalone.mojo"),

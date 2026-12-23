@@ -11,7 +11,8 @@ from .box_contact import (
     AXIS_BIAS, AXIS_NOISE, ID_VERTEX_A, ShapeAxes, _best_axis, _corner_bits, _dot3, _vec3, collide_boxes,
 )
 from .contact import ContactSet, PatchF32, tangent_basis
-from .types import SHAPE_BOX, SHAPE_CAPSULE, SHAPE_PLANE, SHAPE_SPHERE
+from .hull_bodies import collide_hull_bodies
+from .types import SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PLANE, SHAPE_SPHERE
 from .world import PhysicsWorld, body_quat, load_vec3
 
 # Two round shapes side by side touch along a line. Its half length is where the lateral offset of
@@ -32,18 +33,6 @@ def _capsule_axis(q: Quat) -> Vec3f:
 @always_inline
 def _clamp(x: Float32, lo: Float32, hi: Float32) -> Float32:
     return min(max(x, lo), hi)
-
-
-@always_inline
-def _flip(mut out: ContactSet, offset: Vec3f):
-    """Exchanges A and B. `offset` is the center of the old A seen from the new one."""
-    out.normal = -out.normal
-    var r = out.radius_a
-    out.radius_a = out.radius_b
-    out.radius_b = r
-    out.x += offset.x
-    out.y += offset.y
-    out.z += offset.z
 
 
 @always_inline
@@ -347,7 +336,7 @@ def collide_shapes(
             _collide_capsule_box(
                 hb.x, hb.y, _capsule_axis(qb), ShapeAxes.of(qa), PatchF32(ha.x, ha.y, ha.z, 0.0), -d, margin, out
             )
-        _flip(out, d)
+        out.flip(d)
     elif kind_b == SHAPE_CAPSULE:
         _collide_capsules(ha.x, ha.y, _capsule_axis(qa), hb.x, hb.y, _capsule_axis(qb), d, margin, out)
     else:
@@ -403,6 +392,8 @@ def collide_bodies(world: PhysicsWorld, a: Int, b: Int, margin: Float32, mut out
     var d = load_vec3(world, world.off_px, world.off_py, world.off_pz, b) - load_vec3(
         world, world.off_px, world.off_py, world.off_pz, a
     )
+    if shape[unsafe_offset=a] == SHAPE_HULL or shape[unsafe_offset=b] == SHAPE_HULL:
+        return collide_hull_bodies(world, a, b, d, margin, out)
     var qa = body_quat(world, a)
     if shape[unsafe_offset=b] == SHAPE_PLANE:
         return collide_plane(shape[unsafe_offset=a], ha, qa, -d.dot(hb), hb, margin, out)
