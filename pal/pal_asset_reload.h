@@ -332,6 +332,7 @@ static inline uint32_t malphas_reloader_poll_at(MalphasAssetReloader* r, uint64_
     uint32_t actions = MALPHAS_RELOAD_NONE;
     uint32_t want_spv_reload = 0u;
     uint32_t want_pak_reload = 0u;
+    uint32_t rescan = 0u;
     char spv_trigger_file[MALPHAS_WATCH_NAME_MAX];
     char spv_full_path[MALPHAS_RELOADER_PATH_MAX];
     char pak_full_path[MALPHAS_RELOADER_PATH_MAX];
@@ -347,7 +348,15 @@ static inline uint32_t malphas_reloader_poll_at(MalphasAssetReloader* r, uint64_
         }
         r->stats.events_seen += 1u;
 
-        if (ev->kind == MALPHAS_WATCH_KIND_SHADER) {
+        if ((ev->mask & MALPHAS_WATCH_RESCAN) != 0u) {
+            /* Changes were lost, so treat everything watched as changed. */
+            rescan = 1u;
+            want_spv_reload = r->shader_dir[0] != '\0';
+            want_pak_reload = r->pak_path[0] != '\0';
+            malphas_reloader_copy_str(pak_full_path, sizeof(pak_full_path), r->pak_path);
+            actions |= MALPHAS_RELOAD_SYSTEM | MALPHAS_RELOAD_SCENE | MALPHAS_RELOAD_ASSET;
+            snprintf(r->last_action, sizeof(r->last_action), "rescan:%s", full);
+        } else if (ev->kind == MALPHAS_WATCH_KIND_SHADER) {
             r->stats.shader_events += 1u;
             if (malphas_reloader_ends_with_ci(ev->name, ".spv") &&
                 (ev->mask & (MALPHAS_WATCH_CREATED | MALPHAS_WATCH_MODIFIED | MALPHAS_WATCH_RENAMED)) != 0u) {
@@ -387,7 +396,8 @@ static inline uint32_t malphas_reloader_poll_at(MalphasAssetReloader* r, uint64_
     }
 
     if (want_spv_reload) {
-        if (!malphas_reloader_validate_spv(spv_full_path)) {
+        /* A rescan covers the whole directory, which reload_shaders validates itself. */
+        if (!rescan && !malphas_reloader_validate_spv(spv_full_path)) {
             r->stats.shader_reloads_deferred += 1u;
             snprintf(r->last_action, sizeof(r->last_action), "shader-deferred:%s", spv_trigger_file);
             if (r->verbose_log) {

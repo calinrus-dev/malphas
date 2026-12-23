@@ -51,7 +51,7 @@ Repeat with `--screenshot build/visual-local/run_b.ppm` to verify run-to-run sta
 
 ```bash
 python3 scripts/visual_diff.py \
-  --check-frame build/visual-local/run_a.ppm \
+  --check-frame build/visual-local/run_a.ppm --min-red-minus-blue 8.0 \
   --width 640 --height 360 --min-stddev 5.0 --json
 
 python3 scripts/visual_diff.py \

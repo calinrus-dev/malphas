@@ -24,6 +24,8 @@
   #define RMDIR_TMP(p) _rmdir(p)
   static void tiny_sleep_ms(uint32_t ms) { Sleep(ms); }
 #else
+  #include <fcntl.h>
+  #include <poll.h>
   #include <sys/stat.h>
   #include <time.h>
   #include <unistd.h>
@@ -400,6 +402,125 @@ static int test_asset_reloader_lifecycle(const char* root) {
     return 0;
 }
 
+/* Changes the watcher cannot report one by one must surface as a rescan, never vanish. */
+#if defined(__linux__)
+static int wait_for(MalphasAssetWatcher* w, uint32_t watch_id, uint32_t mask, const char* name) {
+    MalphasWatchEvent evs[16];
+    for (int round = 0; round < 200; ++round) {
+        uint32_t n = malphas_watcher_poll(w, evs, 16u);
+        for (uint32_t i = 0u; i < n; ++i) {
+            if (evs[i].watch_id == watch_id && (evs[i].mask & mask) != 0u &&
+                strcmp(evs[i].name, name) == 0) return 1;
+        }
+        if (n == 0u) tiny_sleep_ms(5u);
+    }
+    return 0;
+}
+#endif
+
+static int write_burst(const char* dir, uint32_t count) {
+    char path[384];
+    for (uint32_t i = 0u; i < count; ++i) {
+        snprintf(path, sizeof(path), "%s/burst%u.png", dir, i);
+        if (write_text_file(path, "x") != 0) return -1;
+    }
+    return 0;
+}
+
+static void remove_burst(const char* dir, uint32_t count) {
+    char path[384];
+    for (uint32_t i = 0u; i < count; ++i) {
+        snprintf(path, sizeof(path), "%s/burst%u.png", dir, i);
+        (void)remove(path);
+    }
+}
+
+static int test_lost_changes(const char* root) {
+    char d_a[320], d_b[320], d_old[320], p_pak[384], p_new[384];
+    snprintf(d_a, sizeof(d_a), "%s/l_assets", root);
+    snprintf(d_b, sizeof(d_b), "%s/l_other", root);
+    snprintf(d_old, sizeof(d_old), "%s/l_other_old", root);
+    snprintf(p_pak, sizeof(p_pak), "%s/showcase.mpak", d_a);
+    CHECK(MKDIR_TMP(d_a) == 0 && MKDIR_TMP(d_b) == 0, "mkdir lost-change dirs");
+
+    /* 1. A burst larger than the pending queue still reloads the pak written after it. */
+    ReloadSpy spy;
+    memset(&spy, 0, sizeof(spy));
+    MalphasAssetReloader rel;
+    const MalphasAssetReloaderConfig cfg = { NULL, d_a, p_pak, NULL, NULL, 0u, 0u };
+    const MalphasAssetReloadCallbacks cbs = { &spy, NULL, spy_reload_pak, NULL };
+    CHECK(malphas_reloader_init(&rel, &cfg, &cbs) == 0, "reloader init");
+    CHECK(write_burst(d_a, 100u) == 0 && write_valid_mpak(p_pak, 1u) == 0, "burst then pak");
+    for (int round = 0; round < 40 && spy.pak_calls == 0u; ++round) {
+        (void)malphas_reloader_poll(&rel);
+        tiny_sleep_ms(5u);
+    }
+    CHECK(spy.pak_calls > 0u, "pak dropped by the burst is still reloaded");
+    malphas_reloader_destroy(&rel);
+    remove_burst(d_a, 100u);
+    (void)remove(p_pak);
+
+#if defined(__linux__)
+    /* 2. A directory deleted and created again, or swapped by rename, is watched again. */
+    MalphasAssetWatcher* w = malphas_watcher_create();
+    CHECK(w != NULL, "watcher create");
+    CHECK(malphas_watcher_add_dir(w, d_a) == 0 && malphas_watcher_add_dir(w, d_b) == 1, "watch two dirs");
+    snprintf(p_new, sizeof(p_new), "%s/after.png", d_b);
+    for (int swap = 0; swap < 2; ++swap) {
+        MalphasWatchEvent evs[16];
+        CHECK((swap ? rename(d_b, d_old) : RMDIR_TMP(d_b)) == 0, "take the watched dir away");
+        for (int i = 0; i < 5; ++i) { (void)malphas_watcher_poll(w, evs, 16u); tiny_sleep_ms(5u); }
+        CHECK(malphas_watcher_next_timeout_ms(w, malphas_watcher_now_ms()) > 0, "retry while the dir is gone");
+        CHECK(MKDIR_TMP(d_b) == 0, "create it again");
+        CHECK(wait_for(w, 1u, MALPHAS_WATCH_RESCAN, ""), "rescan once the dir is back");
+        CHECK(write_text_file(p_new, "x") == 0, "write into the new dir");
+        CHECK(wait_for(w, 1u, MALPHAS_WATCH_CREATED, "after.png"), "events from the new dir");
+        CHECK(remove(p_new) == 0, "remove after.png");
+        CHECK(wait_for(w, 1u, MALPHAS_WATCH_DELETED, "after.png"), "settle");
+    }
+    (void)RMDIR_TMP(d_old);
+
+    /* A directory that another process holds open reports nothing itself; the idle wait still wakes. */
+    const int held = open(d_b, O_RDONLY | O_DIRECTORY);
+    struct pollfd wake = { malphas_watcher_wake_fd(w), POLLIN, 0 };
+    CHECK(held >= 0 && RMDIR_TMP(d_b) == 0 && MKDIR_TMP(d_b) == 0, "replace a held directory");
+    CHECK(poll(&wake, 1u, 1000) == 1, "replacing a held directory wakes the idle wait");
+    CHECK(wait_for(w, 1u, MALPHAS_WATCH_RESCAN, ""), "rescan the replaced directory");
+    CHECK(close(held) == 0, "release the old directory");
+
+    /* 3. An overflowed kernel queue names no directory, so every one is rescanned. */
+    uint32_t queue = 16384u;
+    FILE* f = fopen("/proc/sys/fs/inotify/max_queued_events", "r");
+    if (f) {
+        if (fscanf(f, "%u", &queue) != 1) queue = 16384u;
+        fclose(f);
+    }
+    CHECK(write_burst(d_a, queue) == 0, "overflow the inotify queue");
+    CHECK(wait_for(w, 1u, MALPHAS_WATCH_RESCAN, ""), "overflow rescans the untouched dir");
+    remove_burst(d_a, queue);
+    malphas_watcher_destroy(w);
+
+    /* 4. A .spv that is gone again in the same batch does not swallow the rescan. */
+    const MalphasAssetReloaderConfig sh_cfg = { d_b, NULL, NULL, NULL, NULL, 40u, 0u };
+    const MalphasAssetReloadCallbacks sh_cbs = { &spy, spy_reload_shaders, NULL, NULL };
+    memset(&spy, 0, sizeof(spy));
+    CHECK(malphas_reloader_init(&rel, &sh_cfg, &sh_cbs) == 0, "shader reloader init");
+    CHECK(rename(d_b, d_old) == 0 && MKDIR_TMP(d_b) == 0, "replace the shader dir");
+    (void)malphas_reloader_poll_at(&rel, 1000u);
+    snprintf(p_new, sizeof(p_new), "%s/scratch.spv", d_b);
+    CHECK(write_text_file(p_new, "x") == 0 && remove(p_new) == 0, "temporary .spv");
+    (void)malphas_reloader_poll_at(&rel, 1001u);
+    (void)malphas_reloader_poll_at(&rel, 1100u);
+    CHECK(spy.shader_calls == 1u, "the rescan still reloads shaders");
+    malphas_reloader_destroy(&rel);
+    (void)RMDIR_TMP(d_old);
+#endif
+
+    (void)RMDIR_TMP(d_a);
+    (void)RMDIR_TMP(d_b);
+    return 0;
+}
+
 int main(void) {
     if (test_classification_and_filters() != 0) return 1;
 
@@ -415,10 +536,11 @@ int main(void) {
 
     int rc = test_multi_dir_and_debounce(root);
     if (rc == 0) rc = test_asset_reloader_lifecycle(root);
+    if (rc == 0) rc = test_lost_changes(root);
     (void)RMDIR_TMP(root);
     if (rc != 0) return rc;
 
-    printf("PASS PAL_WATCHER | backend=%s multi-dir+debounce+filters+reloader+epoll+partial-write-guard OK\n",
+    printf("PASS PAL_WATCHER | backend=%s multi-dir+debounce+filters+reloader+epoll+partial-write-guard+lost-changes OK\n",
            malphas_watcher_backend_name());
     return 0;
 }
