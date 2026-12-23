@@ -99,11 +99,6 @@ void cs_apply_dirty_instances(uint3 tid : SV_DispatchThreadID) {
     GpuInstanceMeta  prev_meta = spc.bda_inst_meta[slot];
 
     uint curr_mesh_id = (pkt.mesh_asset_id < spc.max_mesh_assets) ? pkt.mesh_asset_id : 0u;
-    GpuInstanceXform xf;
-    xf.world_rel_cam = pkt.world_rel_cam;
-    xf.bound_sphere  = pkt.bound_sphere;
-    spc.bda_inst_xform[slot] = xf;
-
     GpuInstanceMeta meta;
     meta.mesh_asset_id = curr_mesh_id;
     meta.material_id   = pkt.material_id & 0x7FFFFFFFu;
@@ -119,14 +114,21 @@ void cs_apply_dirty_instances(uint3 tid : SV_DispatchThreadID) {
         float max_alpha = (flags & MAT_FLAG_EMPTY_ALPHA) != 0u ? 0.0f : 1.0f;
         if (!coverage_solid(flags, max_alpha)) meta.flags |= INSTANCE_EMPTY_COVERAGE;
     }
+    if (pkt.bound_sphere.w == 0.0f) meta.flags = 0u;  // Hidden or without size
     spc.bda_inst_meta[slot] = meta;
     arvo_world_aabb(pkt.world_rel_cam, curr_lmin, curr_lmax, curr_wmin, curr_wmax);
+
+    // The packet only knows the position and scale. Culling needs the sphere around the mesh.
+    GpuInstanceXform xf;
+    xf.world_rel_cam = pkt.world_rel_cam;
+    xf.bound_sphere  = float4(0.5f * (curr_wmin + curr_wmax), 0.5f * length(curr_wmax - curr_wmin));
+    spc.bda_inst_xform[slot] = xf;
 
     DirtyWorldAabb curr_aabb;
     curr_aabb.min_p    = curr_wmin;
     curr_aabb.gpu_slot = slot;
     curr_aabb.max_p    = curr_wmax;
-    curr_aabb.flags    = 1u;
+    curr_aabb.flags    = min(meta.flags, 1u);
 
     DirtyWorldAabb prev_aabb;
     prev_aabb.min_p    = curr_wmin;
@@ -154,6 +156,7 @@ void cs_apply_dirty_instances(uint3 tid : SV_DispatchThreadID) {
         if (prev_aabb.flags != 0u) {
             merged.min_p = min(prev_aabb.min_p, curr_aabb.min_p);
             merged.max_p = max(prev_aabb.max_p, curr_aabb.max_p);
+            merged.flags = 1u;
         }
         spc.bda_dirty_aabbs[idx] = merged;
     }

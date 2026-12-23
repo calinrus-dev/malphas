@@ -140,5 +140,31 @@ def test_modal_impact_and_fdtd_room_bake() raises:
     print("PASS MODAL + FDTD ACOUSTICS | rt60=", world.fdtd_estimated_rt60, "ir_peak=", ir_peak)
 
 
+def test_sources_pan_to_the_side_the_camera_shows() raises:
+    var out = Array[Float32, AUDIO_BLOCK_FRAMES * 2](fill=0.0)
+    var quarter = Float32(1.5707963)
+    # A camera with yaw 0 looks along -Z with +X on its right. A quarter turn looks along -X with -Z on its right.
+    var spots: Array[Vec3f, 5] = [
+        Vec3f(3.0, 0.0, 0.0), Vec3f(-3.0, 0.0, 0.0), Vec3f(0.0, 0.0, -3.0), Vec3f(0.0, 3.0, 0.0), Vec3f(0.0, 0.0, -3.0)
+    ]
+    var yaws: Array[Float32, 5] = [0.0, 0.0, 0.0, 0.0, quarter]
+    var sides: Array[Int, 5] = [1, -1, 0, 0, 1]
+    for c in range(5):
+        var world = MalphasAudioWorld.empty()
+        assert_equal(audio_world_init(world, _test_alloc, _test_free, AUDIO_SAMPLE_RATE, AUDIO_BLOCK_FRAMES), Int32(0))
+        world.env_probe.early_gain = 0.0; world.env_probe.late_gain = 0.0
+        _ = audio_spawn_voice_3d(world, 1, spots[c], Float32(600.0), Float32(0.25), Float32(0.0), True)
+        var left: Float64 = 0.0
+        var right: Float64 = 0.0
+        for _ in range(32):
+            _ = audio_render_block(world, Vec3f(0.0, 0.0, 0.0), yaws[c], Float32(0.0), Int(out.unsafe_ptr()), AUDIO_BLOCK_FRAMES)
+            for i in range(AUDIO_BLOCK_FRAMES):
+                left += Float64(out[i * 2]) ** 2
+                right += Float64(out[i * 2 + 1]) ** 2
+        var lean = (right - left) / (right + left)
+        assert_true(lean > 0.1 if sides[c] > 0 else (lean < -0.1 if sides[c] < 0 else abs(lean) < 0.01), String(c) + ": " + String(lean))
+        audio_world_destroy(world, _test_free)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

@@ -592,7 +592,7 @@ def rg_compile(mut rg: RenderGraph) -> Int32:
             if (outs & (UInt32(1) << UInt32(nxt))) != 0:
                 indeg[unsafe_offset=nxt] -= 1
 
-    # 4. Minimal Vulkan 1.3 synchronization2 barrier synthesis & lifetime analysis
+    # 4. Lifetime analysis
     var track_arr = Array[RgResTrack, RG_MAX_RESOURCES](fill=RgResTrack.empty())
     var track = track_arr.unsafe_ptr()
     for r in range(nr):
@@ -604,74 +604,15 @@ def rg_compile(mut rg: RenderGraph) -> Int32:
         rd.alias_offset = 0
         r_ptr[unsafe_offset=r] = rd
 
-    var barrier_count: UInt32 = 0
-    var b_ptr = rg.barriers.unsafe_ptr()
     for eo in range(Int(live_pass_count)):
-        var pid = Int(eo_ptr[unsafe_offset=eo])
-        var pd = p_ptr[unsafe_offset=pid]
-        pd.barrier_start = barrier_count
-        pd.barrier_count = 0
-
+        var pd = p_ptr[unsafe_offset=Int(eo_ptr[unsafe_offset=eo])]
         for ai in range(Int(pd.access_count)):
-            var ac = a_ptr[unsafe_offset=Int(pd.access_start) + ai]
-            var rid = Int(ac.resource_id)
+            var rid = Int(a_ptr[unsafe_offset=Int(pd.access_start) + ai].resource_id)
             var rd = r_ptr[unsafe_offset=rid]
-            var dst = rg_usage_to_vk(ac.usage, rd.kind)
-            var is_img: UInt32 = 1 if rd.kind != RG_RES_BUFFER else 0
-
             rd.is_live = 1
-            if UInt32(eo) < rd.first_exec:
-                rd.first_exec = UInt32(eo)
-            if UInt32(eo) > rd.last_exec:
-                rd.last_exec = UInt32(eo)
+            rd.first_exec = min(rd.first_exec, UInt32(eo))
+            rd.last_exec = UInt32(eo)
             r_ptr[unsafe_offset=rid] = rd
-
-            var tr = track[unsafe_offset=rid]
-            var layout_changed = (is_img != 0) and (tr.layout != dst.layout)
-            var hazard = (tr.used != 0) and ((tr.was_write != 0) or (dst.is_write != 0))
-            var consecutive_reads = tr.used != 0 and not hazard and not layout_changed
-            var extend_visibility = consecutive_reads and tr.had_write != 0 and (
-                (tr.stage & dst.stage) != dst.stage or (tr.access & dst.access) != dst.access
-            )
-            if layout_changed or hazard or extend_visibility:
-                if Int(barrier_count) >= RG_MAX_BARRIERS:
-                    return -4
-                var src_st = tr.stage if tr.used != 0 else (
-                    VK_STAGE2_COLOR_ATTACHMENT_OUT if rd.kind == RG_RES_SWAPCHAIN else VK_STAGE2_NONE
-                )
-                var src_ac = tr.access if (tr.used != 0 and tr.was_write != 0) else VK_ACCESS2_NONE
-                if extend_visibility:
-                    src_st = tr.write_stage
-                    src_ac = tr.write_access
-                b_ptr[unsafe_offset=Int(barrier_count)] = RgBarrierDesc(
-                    UInt32(rid),
-                    is_img,
-                    src_st,
-                    src_ac,
-                    dst.stage,
-                    dst.access,
-                    tr.layout,
-                    dst.layout,
-                )
-                barrier_count += 1
-                pd.barrier_count += 1
-
-            if consecutive_reads:
-                tr.stage |= dst.stage
-                tr.access |= dst.access
-            else:
-                tr.stage = dst.stage
-                tr.access = dst.access
-                tr.layout = dst.layout if is_img != 0 else VK_LAYOUT_UNDEFINED
-                tr.was_write = dst.is_write
-                tr.used = 1
-                if dst.is_write != 0:
-                    tr.write_stage = dst.stage
-                    tr.write_access = dst.access
-                    tr.had_write = 1
-            track[unsafe_offset=rid] = tr
-
-        p_ptr[unsafe_offset=pid] = pd
 
     # 5. Greedy largest-first interval packing for transient VRAM aliasing
     var tids_arr = Array[UInt32, RG_MAX_RESOURCES](fill=UInt32(0))
@@ -718,6 +659,82 @@ def rg_compile(mut rg: RenderGraph) -> Int32:
             rg.transient_peak_bytes = off + sz
         placed_tr[unsafe_offset=placed_cnt] = UInt32(cid)
         placed_cnt += 1
+
+    # 6. Minimal Vulkan 1.3 synchronization2 barrier synthesis
+    var barrier_count: UInt32 = 0
+    var b_ptr = rg.barriers.unsafe_ptr()
+    for eo in range(Int(live_pass_count)):
+        var pid = Int(eo_ptr[unsafe_offset=eo])
+        var pd = p_ptr[unsafe_offset=pid]
+        pd.barrier_start = barrier_count
+        pd.barrier_count = 0
+
+        for ai in range(Int(pd.access_count)):
+            var ac = a_ptr[unsafe_offset=Int(pd.access_start) + ai]
+            var rid = Int(ac.resource_id)
+            var rd = r_ptr[unsafe_offset=rid]
+            var dst = rg_usage_to_vk(ac.usage, rd.kind)
+            var is_img: UInt32 = 1 if rd.kind != RG_RES_BUFFER else 0
+
+            var tr = track[unsafe_offset=rid]
+            # Memory reused from resources that are already dead: wait for their last accesses.
+            var reuse_stage = VK_STAGE2_NONE
+            var reuse_access = VK_ACCESS2_NONE
+            if tr.used == 0 and rd.imported == 0:
+                for o in range(nr):
+                    var od = r_ptr[unsafe_offset=o]
+                    if (
+                        od.imported == 0 and track[unsafe_offset=o].used != 0 and od.last_exec < rd.first_exec
+                        and rd.alias_offset < od.alias_offset + od.size_bytes and od.alias_offset < rd.alias_offset + rd.size_bytes
+                    ):
+                        reuse_stage |= track[unsafe_offset=o].stage
+                        if track[unsafe_offset=o].was_write != 0:
+                            reuse_access |= track[unsafe_offset=o].access
+            var layout_changed = (is_img != 0) and (tr.layout != dst.layout)
+            var hazard = (tr.used != 0) and ((tr.was_write != 0) or (dst.is_write != 0))
+            var consecutive_reads = tr.used != 0 and not hazard and not layout_changed
+            var extend_visibility = consecutive_reads and tr.had_write != 0 and (
+                (tr.stage & dst.stage) != dst.stage or (tr.access & dst.access) != dst.access
+            )
+            if layout_changed or hazard or extend_visibility or reuse_stage != VK_STAGE2_NONE:
+                if Int(barrier_count) >= RG_MAX_BARRIERS:
+                    return -4
+                var src_st = tr.stage if tr.used != 0 else (
+                    VK_STAGE2_COLOR_ATTACHMENT_OUT if rd.kind == RG_RES_SWAPCHAIN else reuse_stage
+                )
+                var src_ac = tr.access if (tr.used != 0 and tr.was_write != 0) else reuse_access
+                if extend_visibility:
+                    src_st = tr.write_stage
+                    src_ac = tr.write_access
+                b_ptr[unsafe_offset=Int(barrier_count)] = RgBarrierDesc(
+                    UInt32(rid),
+                    is_img,
+                    src_st,
+                    src_ac,
+                    dst.stage,
+                    dst.access,
+                    tr.layout,
+                    dst.layout,
+                )
+                barrier_count += 1
+                pd.barrier_count += 1
+
+            if consecutive_reads:
+                tr.stage |= dst.stage
+                tr.access |= dst.access
+            else:
+                tr.stage = dst.stage
+                tr.access = dst.access
+                tr.layout = dst.layout if is_img != 0 else VK_LAYOUT_UNDEFINED
+                tr.was_write = dst.is_write
+                tr.used = 1
+                if dst.is_write != 0:
+                    tr.write_stage = dst.stage
+                    tr.write_access = dst.access
+                    tr.had_write = 1
+            track[unsafe_offset=rid] = tr
+
+        p_ptr[unsafe_offset=pid] = pd
 
     rg.live_pass_count = live_pass_count
     rg.barrier_count = barrier_count

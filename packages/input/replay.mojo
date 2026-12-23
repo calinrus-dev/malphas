@@ -8,7 +8,7 @@ verification, and tick-level desync detection without requiring a GPU.
 
 from std.memory import bitcast
 from std.sys import size_of
-from .input import RawInputEvent, InputActionMap
+from .input import INPUT_EVENT_NONE, RawInputEvent, InputActionMap
 
 comptime REPLAY_MAGIC: UInt32 = 0x504C524D  # "MRLP"
 comptime REPLAY_VERSION: UInt32 = 1
@@ -206,6 +206,13 @@ struct ReplayStream(Copyable, Movable):
 
     def record_event(mut self, tick: UInt32, modifiers: UInt32, ev: RawInputEvent) -> ReplayStatus:
         return self.push_record(ReplayRecord.input_event(tick, modifiers, ev))
+
+    def record_modifiers(mut self, tick: UInt32, modifiers: UInt32) -> ReplayStatus:
+        """Call once per tick after its events. A change of modifiers alone sends no event, so it gets its own record."""
+        var last = self.events[Int(self.event_count) - 1].modifiers if self.event_count > 0 else UInt32(0)
+        if modifiers == last:
+            return ReplayStatus.ok
+        return self.record_event(tick, modifiers, RawInputEvent(INPUT_EVENT_NONE, 0, 0.0, 0.0))
 
     def record_checkpoint(mut self, tick: UInt32, state_hash: UInt64) -> ReplayStatus:
         return self.push_record(ReplayRecord.checkpoint(tick, state_hash))

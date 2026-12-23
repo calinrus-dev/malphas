@@ -249,8 +249,12 @@ def _draw_component_fields(
         var is_ro = (fd.flags & FIELD_FLAG_UI_READONLY) != 0
         var leaf = Int((fd.flags >> FIELD_LEAF_SHIFT) & 0xFF)
         var scene_field = comp_id == cids.light_cid or comp_id == cids.camera_cid or comp_id == cids.env_cid
+        # The renderer does not read these three yet.
+        var unread = comp_id == cids.env_cid and (
+            field_named(fd, "bloom_threshold") or field_named(fd, "bloom_strength") or field_named(fd, "fog_height")
+        )
         if state.profiler_open == 0 and (
-            (comp_id == 3 and leaf == COL_GPU_SLOT)
+            unread or (comp_id == 3 and leaf == COL_GPU_SLOT)
             or (scene_field and (field_named(fd, "pad0") or (comp_id != cids.light_cid and field_named(fd, "flags")) or field_named(fd, "bookmark_slot")))
         ):
             i += 1

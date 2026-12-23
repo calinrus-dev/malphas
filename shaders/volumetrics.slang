@@ -100,7 +100,8 @@ void cs_volumetrics(uint3 tid : SV_DispatchThreadID) {
     }
 
     bool outdoor = (tpc.flags & 2u) != 0u;
-    bool active  = outdoor || (lh.sky_mode != 0u) || (lh.fog_density > 1e-5f);
+    // An atmosphere or dusk sky sets its own density, and 0 means no haze. The studio sky keeps the outdoor default.
+    bool active  = lh.sky_mode != 0u ? lh.fog_density > 1e-5f : outdoor || (lh.fog_density > 1e-5f);
     if (!active || tpc.bda_sirius_globals == 0ULL) {
         g_storage_images[NonUniformResourceIndex(tpc.dst_img_slot)][tid.xy] = float4(0.0f, 0.0f, 0.0f, 1.0f);
         return;

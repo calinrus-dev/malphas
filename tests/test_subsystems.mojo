@@ -76,13 +76,19 @@ from animation.curves import (
     verify_curve_layouts,
 )
 from anim_runtime.curve_sync import ecs_apply_transform_curve
-from ecs.archetype import INVALID_ENTITY
-from ecs.slab import COMP_DISABLED, COMP_PREFAB, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD
+from ecs.archetype import INVALID_ENTITY, entity_index
+from ecs.slab import (
+    COL_SCALE_Y, COL_YAW, COMP_DISABLED, COMP_HIERARCHY, COMP_PREFAB, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD,
+    slab_col_f32,
+)
 from ecs.world import (
     EcsWorld,
+    ecs_despawn,
     ecs_get_planar_leaf_ptr,
     ecs_get_telemetry,
     ecs_is_alive,
+    ecs_propagate_waves,
+    ecs_set_local_pos,
     ecs_set_typed,
     ecs_spawn_archetype,
     ecs_world_destroy,
@@ -94,6 +100,8 @@ from ecs.world import (
 from scene.scene_components import (
     CAMERA_LIGHT_ARRAY_OFFSET,
     CAMERA_LIGHT_HEADER_OFFSET,
+    CAMERA_SUN_AZIMUTH_OFFSET,
+    CAMERA_SUN_ELEVATION_OFFSET,
     ENV_FLAG_AMBIENT,
     GpuLight64,
     GpuLightEnvHeader32,
@@ -127,7 +135,8 @@ from scene.scene_components import (
 )
 from renderer.planner import build_camera_from_component
 from audio import MalphasAudioWorld
-from physics import PhysicsWorld, physics_world_destroy
+from math.vec import Vec3f
+from physics import PhysicsWorld, physics_raycast, physics_world_destroy
 from sim_runtime import sim_build_physics, sim_step_physics_with_audio
 
 
@@ -1177,7 +1186,8 @@ def test_scene_light_counts_and_gpu_capacity() raises:
             for i in range(packed):
                 assert_equal(lights[unsafe_offset=i].pos_x, Float32(i + 1))
             for i in range(CAMERA_LIGHT_HEADER_OFFSET // 4):
-                assert_equal(words[unsafe_offset=i], UInt32(0xDEADBEEF))
+                if i * 4 != CAMERA_SUN_AZIMUTH_OFFSET and i * 4 != CAMERA_SUN_ELEVATION_OFFSET:
+                    assert_equal(words[unsafe_offset=i], UInt32(0xDEADBEEF))
             for i in range((CAMERA_LIGHT_ARRAY_OFFSET + packed * 64) // 4, capacity // 4):
                 assert_equal(words[unsafe_offset=i], UInt32(0xDEADBEEF))
 
@@ -1245,13 +1255,124 @@ def test_scene_physics_follows_yaw_and_keeps_the_resting_pose() raises:
     )
     var physics = PhysicsWorld.empty()
     var audio = MalphasAudioWorld.empty()
+    var scratch = Array[UInt8, 64](fill=255)
+    var sp = UInt64(Int(scratch.unsafe_ptr()))
     assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
     for _ in range(180):
-        _ = sim_step_physics_with_audio(w, physics, audio, 0, 0, Float32(1.0 / 60.0))
+        _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, Float32(1.0 / 60.0))
     assert_equal(physics.stats.sleeping_count, UInt32(1))
     var pose = ecs_get_telemetry(w, box)
     assert_almost_equal(pose.world_y, Float32(2.5), atol=5e-3)
     assert_equal(pose.world_y, physics.f32_col(physics.off_py)[unsafe_offset=2])
+    keep(scratch)
+    physics_world_destroy(physics, _tracked_free)
+    ecs_world_destroy(w, _tracked_free)
+
+
+def test_scene_physics_keeps_real_time_at_low_frame_rates() raises:
+    var audio = MalphasAudioWorld.empty()
+    var scratch = Array[UInt8, 64](fill=255)
+    var sp = UInt64(Int(scratch.unsafe_ptr()))
+    for fps in [60, 10, 4]:
+        var w = EcsWorld.empty()
+        assert_equal(ecs_world_init(w, _tracked_alloc, 64, _tracked_free), Int32(0))
+        var box = ecs_spawn_archetype(
+            w, _tracked_alloc, _tracked_free, COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_VELOCITY, 0, INVALID_ENTITY, 0, 20, 0
+        )
+        var physics = PhysicsWorld.empty()
+        assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
+        for _ in range(fps):
+            _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, Float32(1.0) / Float32(fps))
+        assert_almost_equal(ecs_get_telemetry(w, box).world_y, Float32(15.176), atol=5e-3)
+        physics_world_destroy(physics, _tracked_free)
+        ecs_world_destroy(w, _tracked_free)
+    keep(scratch)
+
+
+def test_scene_resize_keeps_the_motion_of_a_falling_box() raises:
+    var audio = MalphasAudioWorld.empty()
+    var scratch = Array[UInt8, 64](fill=255)
+    var sp = UInt64(Int(scratch.unsafe_ptr()))
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _tracked_alloc, 64, _tracked_free), Int32(0))
+    var box = ecs_spawn_archetype(
+        w, _tracked_alloc, _tracked_free, COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_VELOCITY, 0, INVALID_ENTITY, 0, 20, 0
+    )
+    var physics = PhysicsWorld.empty()
+    assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
+    for i in range(60):
+        if i == 30:
+            var rec = w.entities()[unsafe_offset=Int(entity_index(box))]
+            slab_col_f32(rec.slab_ptr, COL_SCALE_Y)[unsafe_offset=Int(rec.row_in_slab)] = 2.0
+        _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, Float32(1.0 / 60.0))
+    assert_almost_equal(ecs_get_telemetry(w, box).world_y, Float32(15.176), atol=5e-3)  # one second of fall
+    keep(scratch)
+    physics_world_destroy(physics, _tracked_free)
+    ecs_world_destroy(w, _tracked_free)
+
+
+def test_scene_boxes_fall_asleep_on_turned_walls() raises:
+    comptime STATIC = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER
+    var audio = MalphasAudioWorld.empty()
+    var scratch = Array[UInt8, 64](fill=255)
+    var sp = UInt64(Int(scratch.unsafe_ptr()))
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _tracked_alloc, 64, _tracked_free), Int32(0))
+    var walls = List[UInt64]()
+    for i in range(16):
+        var x = Float32(i * 8)
+        walls.append(ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, STATIC, 0, INVALID_ENTITY, x, 1, 0, sx=4, sy=2, sz=4))
+        _ = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, STATIC | COMP_VELOCITY, 0, INVALID_ENTITY, x, 2.55, 0)
+    var physics = PhysicsWorld.empty()
+    assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
+    # Turn the walls after the build, so the colliders follow the new yaws.
+    for i in range(16):
+        var rec = w.entities()[unsafe_offset=Int(entity_index(walls[i]))]
+        slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=Int(rec.row_in_slab)] = Float32(i + 1) * 0.37
+    for _ in range(180):
+        _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, Float32(1.0 / 60.0))
+    assert_equal(physics.stats.sleeping_count, UInt32(16))
+    keep(scratch)
+    physics_world_destroy(physics, _tracked_free)
+    ecs_world_destroy(w, _tracked_free)
+
+
+def test_scene_colliders_follow_what_the_project_changes() raises:
+    comptime STATIC = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER
+    comptime DT = Float32(1.0 / 60.0)
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _tracked_alloc, 64, _tracked_free), Int32(0))
+    var ids = List[UInt64]()
+    for x in [0, 10, 20]:
+        ids.append(ecs_spawn_archetype(
+            w, _tracked_alloc, _tracked_free, STATIC | (COMP_VELOCITY if x == 20 else UInt64(0)), 0, INVALID_ENTITY, Float32(x), 0.5, 0
+        ))
+    # A part of the dynamic box, which must not carry it away
+    _ = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, STATIC | COMP_HIERARCHY, 0, ids[2], 0, 0.5, 0)
+    _ = ecs_propagate_waves(w)
+    var physics = PhysicsWorld.empty()
+    var audio = MalphasAudioWorld.empty()
+    var scratch = Array[UInt8, 64](fill=255)
+    var sp = UInt64(Int(scratch.unsafe_ptr()))
+    assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
+    for _ in range(120):
+        _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, DT)
+        _ = ecs_propagate_waves(w)
+    assert_equal(physics.stats.sleeping_count, UInt32(1))
+
+    ecs_set_local_pos(w, ids[0], 5, 0.5, 0)
+    ecs_set_local_pos(w, ids[2], 30, 0.5, 0)
+    _ = ecs_despawn(w, ids[1])
+    _ = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, STATIC, 0, INVALID_ENTITY, 40, 0.5, 0)
+    _ = ecs_propagate_waves(w)
+    for _ in range(3):
+        _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, DT)
+        _ = ecs_propagate_waves(w)
+    assert_equal(physics.body_count, 4)  # The ground and one box each at 5, 30 and 40
+    for x in [0, 5, 10, 20, 30, 40]:
+        var hit = physics_raycast(physics, Vec3f(Float32(x), 5, 0), Vec3f(0, -1, 0), 4.5)
+        assert_equal(hit.hit != 0, x == 5 or x == 30 or x == 40)
+    keep(scratch)
     physics_world_destroy(physics, _tracked_free)
     ecs_world_destroy(w, _tracked_free)
 

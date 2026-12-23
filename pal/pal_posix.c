@@ -557,6 +557,7 @@ int main(int argc, char** argv) {
                 int32_t prc = wait_for_os_or_reload(
                     use_wayland, &wl_win, &xcb_win, poll_extra_fd, idle_tmo, &reload_ready
                 );
+                t_prev = now_monotonic_sec() - 1.0 / 60.0; /* The wait counts as one frame at 60 Hz. */
                 if (prc < 0) { running = 0; break; }
                 if (reload_ready) { drain_inotify(inotify_fd); pal_ai_drain_wake(ai_rt); malphas_reloader_note_wake(&asset_reloader); }
                 continue;

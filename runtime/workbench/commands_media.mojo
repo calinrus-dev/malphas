@@ -18,7 +18,7 @@ from ecs.archetype import INVALID_ENTITY
 from ecs.world import ecs_get_planar_leaf_ptr, ecs_get_telemetry
 from math.vec import Vec3f
 from scene.scene_components import rhi_lookup_scene_comp_ids
-from scene.scene_state import scene_state_get, scene_state_set
+from scene.scene_state import CAM_DIST_MAX, scene_state_get, scene_state_set
 from ui.ui import ui_set_theme
 from workbench.command_types import (
     CMD_AUDIO_BAKE_FDTD,
@@ -122,7 +122,7 @@ def dispatch_media_command(
         var st = scene_state_get(state.ecs)
         if (cmd.flags & CMD_FLAG_HAS_X) != 0: st.cam_yaw = cmd.f0
         if (cmd.flags & CMD_FLAG_HAS_Y) != 0: st.cam_pitch = min(max(cmd.f1, Float32(-1.45)), Float32(1.45))
-        if (cmd.flags & CMD_FLAG_HAS_Z) != 0: st.cam_dist = min(max(cmd.f2, Float32(0.5)), Float32(250.0))
+        if (cmd.flags & CMD_FLAG_HAS_Z) != 0: st.cam_dist = min(max(cmd.f2, Float32(0.5)), CAM_DIST_MAX)
         if (cmd.flags & CMD_FLAG_HAS_SCALE) != 0:
             st.cam_target_x = cmd.f3; st.cam_target_y = cmd.f4; st.cam_target_z = cmd.f5
         scene_state_set(state.ecs, st)

@@ -579,15 +579,22 @@ void malphas_vk_spec_record_forward_alpha(
     }
     r->cmd_end_rendering(cb);
 
+    /* Later passes sample depth in the layout that the graph tracks. */
+    VkImageMemoryBarrier2 back[2];
+    uint32_t n_back = 1u;
+    malphas_vk_fill_image_barrier2(&back[0], r->depth_image, VK_IMAGE_ASPECT_DEPTH_BIT,
+        VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+        VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     if (refract_slot != MALPHAS_BINDLESS_INVALID_SLOT) {
-        VkImageMemoryBarrier2 rb;
-        malphas_vk_fill_image_barrier2(&rb, sp->spec_img[1], VK_IMAGE_ASPECT_COLOR_BIT,
+        malphas_vk_fill_image_barrier2(&back[n_back++], sp->spec_img[1], VK_IMAGE_ASPECT_COLOR_BIT,
             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
-        VkDependencyInfo dep_rb = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 0u, NULL, 0u, NULL, 1u, &rb };
-        r->cmd_barrier2(cb, &dep_rb);
     }
+    VkDependencyInfo dep_back = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 0u, NULL, 0u, NULL, n_back, back };
+    r->cmd_barrier2(cb, &dep_back);
 }
 
 #else

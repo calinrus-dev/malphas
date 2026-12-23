@@ -9,6 +9,7 @@ coupled complex-exponential resonator bank.
 from std.benchmark import keep
 from std.math import cos, exp, isfinite, sin
 from std.memory import OpaquePointer, bitcast
+from std.utils import StaticTuple
 from abi.host import AllocPagesFn, FreePagesFn, HostIoTable
 from .audio import MalphasAudioWorld
 from phx_audio.physics_synth import ModalSynthSimd
@@ -70,6 +71,12 @@ comptime ROOM_SUBWAY_TUNNEL: Int = 15
 comptime ROOM_STONE_COURTYARD: Int = 16
 comptime ROOM_FOREST_CLEARING: Int = 17
 comptime ROOM_EARLY_TAPS: Int = 16
+# `rt60_s` per room in assets/acoustics/phoenix_acoustics_manifest.json
+comptime ROOM_COUNT: Int = 18
+comptime ROOM_RT60_S = StaticTuple[Float32, ROOM_COUNT](
+    1.218, 0.909, 2.125, 2.547, 2.84, 3.615, 3.465, 3.541, 3.767, 2.187, 2.3, 2.631, 2.492, 2.104, 3.276, 3.181, 1.795,
+    1.558,
+)
 
 
 @always_inline
@@ -393,14 +400,13 @@ def audio_apply_fdtd_room_bytes(
     ptr: Pointer[UInt8, ImmAnyOrigin],
     byte_len: Int,
     room_id: Int = ROOM_SANCTUM_CHAMBER,
-    rt60_override_s: Float32 = 0.0,
 ) -> Int32:
     """Freestanding zero-alloc loader applying `phoenix_early_reflections.bin` directly to `MalphasAudioWorld`."""
     if world.arena_base == 0 or Int(ptr) == 0 or byte_len < 12 or _rd_u32_ptr(ptr, 0) != ROOM_MAGIC:
         return -1
     var room_count = Int(_rd_u32_ptr(ptr, 4))
     var tap_count = Int(_rd_u32_ptr(ptr, 8))
-    if tap_count != ROOM_EARLY_TAPS or room_id < 0 or room_id >= room_count:
+    if tap_count != ROOM_EARLY_TAPS or room_id < 0 or room_id >= min(room_count, ROOM_COUNT):
         return -2
     var stride = tap_count * 12
     if 12 + (room_id + 1) * stride > byte_len:
@@ -420,7 +426,7 @@ def audio_apply_fdtd_room_bytes(
     world.env_probe.er_delay_ms_1 = d1
     world.env_probe.er_delay_ms_2 = d2
     world.env_probe.er_delay_ms_3 = d3
-    var rt = min(max(rt60_override_s if rt60_override_s > Float32(0.05) else Float32(1.8), Float32(0.35)), Float32(4.0))
+    var rt = materialize[ROOM_RT60_S]()[room_id]
     world.env_probe.rt60_low = rt * Float32(1.15)
     world.env_probe.rt60_mid = rt
     world.env_probe.rt60_high = rt * Float32(0.74)
@@ -481,10 +487,9 @@ def audio_apply_fdtd_room_reflections(
     mut world: MalphasAudioWorld,
     bank: EarlyReflectionBank,
     room_id: Int,
-    rt60_mid_s: Float32 = Float32(1.8),
 ) -> Int32:
     """Applies baked 3D FDTD early-reflection delays and RT60 profile to `world.env_probe`."""
-    if world.arena_base == 0 or room_id < 0 or room_id >= bank.count:
+    if world.arena_base == 0 or room_id < 0 or room_id >= min(bank.count, ROOM_COUNT):
         return -1
     ref rm = bank.rooms[room_id]
     # Tap 0 is the direct wave (0 ms); taps 1..4 are the first four physical wall reflections.
@@ -492,7 +497,7 @@ def audio_apply_fdtd_room_reflections(
     world.env_probe.er_delay_ms_1 = max(rm.delay_ms[2], world.env_probe.er_delay_ms_0 + Float32(0.5))
     world.env_probe.er_delay_ms_2 = max(rm.delay_ms[3], world.env_probe.er_delay_ms_1 + Float32(0.5))
     world.env_probe.er_delay_ms_3 = max(rm.delay_ms[4], world.env_probe.er_delay_ms_2 + Float32(0.5))
-    var rt = min(max(rt60_mid_s, Float32(0.35)), Float32(4.0))
+    var rt = materialize[ROOM_RT60_S]()[room_id]
     world.env_probe.rt60_low = rt * Float32(1.15)
     world.env_probe.rt60_mid = rt
     world.env_probe.rt60_high = rt * Float32(0.74)
