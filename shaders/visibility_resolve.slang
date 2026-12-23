@@ -457,12 +457,12 @@ void sample_bilateral_half_bundle(
             float gw = 1.0f;
             if (gb_bda != 0ULL) {
                 float3 hn; float hz;
-                if (unpack_half_gbuf_u32(gb[hidx], hn, hz)) {
-                    gw = pow(max(dot(N_geom, hn), 0.0f), 16.0f) * exp(-min(abs(cam_z - hz) / (0.14f * cam_z + 0.05f), 16.0f));
-                } else gw = 0.0f;
+                if (!unpack_half_gbuf_u32(gb[hidx], hn, hz)) continue;
+                gw = pow(max(dot(N_geom, hn), 0.0f), 16.0f) * exp(-min(abs(cam_z - hz) / (0.14f * cam_z + 0.05f), 16.0f));
             }
-            float w = bw * gw;
-            if (w <= 1e-6f) continue;
+            // A tap on another surface counts so little that it only decides at an edge where all four are.
+            float w = bw * max(gw, 1e-3f);
+            if (w <= 0.0f) continue;
 
             if (gi_slot < 4096u) {
                 float4 g = g_bindless_textures[NonUniformResourceIndex(gi_slot)].Load(int3(hp, 0));
@@ -481,9 +481,9 @@ void sample_bilateral_half_bundle(
             }
         }
     }
-    if (gi_w > 1e-4f) out_gi = float4(gi_sum / gi_w, saturate(gi_w * 4.0f));
-    if (sa_w > 1e-4f) { out_sao = sa_sum / sa_w; out_sao_valid = 1.0f; }
-    if (sp_w > 1e-4f) out_spec = float4(sp_sum / sp_w, saturate(sp_w * 4.0f));
+    if (gi_w > 0.0f) out_gi = float4(gi_sum / gi_w, saturate(gi_w * 4.0f));
+    if (sa_w > 0.0f) { out_sao = sa_sum / sa_w; out_sao_valid = 1.0f; }
+    if (sp_w > 0.0f) out_spec = float4(sp_sum / sp_w, saturate(sp_w * 4.0f));
 }
 
 [shader("fragment")]
@@ -629,6 +629,16 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
         float3 kD_env = (float3(1.0f, 1.0f, 1.0f) - F_env) * (1.0f - mat.metallic);
         float3 ms_comp = eval_ggx_ms_compensation(ndv, mat.roughness, F0);
 
+        float3 cache_irrad = float3(0.0f, 0.0f, 0.0f);
+        float  spec_lobe = 0.5f, norm_lobe = 0.5f;
+        bool has_cache = pc.sirius_guiding_enabled != 0u && pc.bda_light_guides != 0ULL
+            && (gi_den_sample.a < 0.75f || show_guides_overlay != 0u) && sample_sirius_gi_smooth(
+                (LightGuideBucketVis*)pc.bda_light_guides, pc.light_guide_bucket_mask, P, N_geom, R,
+                sirius_origin, base_cell, cascade_cnt, cache_irrad, spec_lobe, norm_lobe
+            );
+        // The sky and the reflected environment below know nothing of occlusion. Use them only without other data.
+        float unlit_w = (has_cache || gi_den_sample.a > 0.0f) ? 0.0f : 1.0f;
+
         bool has_ibl = (ext_bda != 0ULL && ext[0].pad.x < 4096u && ext[0].pad.y > 0u);
         float ibl_max_mip = has_ibl ? float(ext[0].pad.y - 1u) : 0.0f;
         float3 base_sky = has_ibl
@@ -637,8 +647,7 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
             : ((outdoor || lh.sky_mode != 0u)
                 ? lerp(float3(0.14f, 0.12f, 0.10f), float3(0.24f, 0.38f, 0.66f), N.y * 0.5f + 0.5f)
                 : lerp(float3(0.022f, 0.026f, 0.036f), float3(0.055f, 0.072f, 0.105f), N.y * 0.5f + 0.5f) * 0.38f);
-        float base_sky_w = (gi_den_sample.a > 0.25f) ? 0.0f : 1.0f;
-        hdr += kD_env * mat.albedo * base_sky * (amb_scale * base_sky_w * ao_diff);
+        hdr += kD_env * mat.albedo * base_sky * (amb_scale * unlit_w * ao_diff);
 
         float3 env_refl = has_ibl
             ? g_bindless_textures[NonUniformResourceIndex(ext[0].pad.x)]
@@ -648,29 +657,17 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
                 : lerp(float3(0.015f, 0.020f, 0.030f), float3(0.72f, 0.64f, 0.52f), saturate(R.y * 0.5f + 0.5f)));
         float env_spec_w = (1.0f - mat.roughness) * (1.0f - mat.roughness);
         float spec_rt_blend = (spec_rt_sample.a > 0.01f) ? (spec_rt_sample.a * smoothstep(0.65f, 0.48f, mat.roughness)) : 0.0f;
-        // When Sirius GI is active without an HDRI IBL, suppress the synthetic studio env_refl fallback so
-        // enclosed rooms and rough metals receive physical Sirius bounce instead of unoccluded studio tint.
-        float fallback_spec_w = (has_ibl || gi_den_sample.a <= 0.25f) ? 1.0f : 0.0f;
-        float3 final_spec_env = lerp(env_refl * (0.12f + 0.88f * env_spec_w) * amb_scale * fallback_spec_w, spec_rt_sample.rgb, spec_rt_blend);
+        float3 final_spec_env = lerp(env_refl * (0.12f + 0.88f * env_spec_w) * amb_scale * unlit_w, spec_rt_sample.rgb, spec_rt_blend);
         float spec_ao = (spec_rt_blend > 0.5f) ? 1.0f : lerp(0.35f, 1.0f, ao);
         hdr += F_env * ms_comp * final_spec_env * spec_ao;
 
         float guide_heat = 0.0f;
         bool  has_heat   = false;
         if (pc.sirius_guiding_enabled != 0u) {
-            float3 cache_irrad = float3(0.0f, 0.0f, 0.0f);
-            float  spec_lobe = 0.5f, norm_lobe = 0.5f;
-            bool need_cache = (gi_den_sample.a < 0.75f) || (show_guides_overlay != 0u);
-            bool has_cache = need_cache && (pc.bda_light_guides != 0ULL) && sample_sirius_gi_smooth(
-                (LightGuideBucketVis*)pc.bda_light_guides, pc.light_guide_bucket_mask, P, N_geom, R,
-                sirius_origin, base_cell, cascade_cnt, cache_irrad, spec_lobe, norm_lobe
-            );
-            float3 gi_irrad = (gi_den_sample.a > 0.01f)
-                ? (has_cache ? lerp(cache_irrad, gi_den_sample.rgb, gi_den_sample.a * 0.85f) : gi_den_sample.rgb)
-                : cache_irrad;
-            if (has_cache || gi_den_sample.a > 0.01f) {
+            float3 gi_irrad = has_cache ? lerp(cache_irrad, gi_den_sample.rgb, gi_den_sample.a * 0.85f) : gi_den_sample.rgb;
+            if (has_cache || gi_den_sample.a > 0.0f) {
                 // Raytraced ReSTIR GI already captures geometric occlusion; keep RTAO contact darkening only on World-Cache fallback.
-                float gi_ao = (gi_den_sample.a > 0.01f) ? lerp(ao_diff, 1.0f, saturate(gi_den_sample.a)) : ao_diff;
+                float gi_ao = lerp(ao_diff, 1.0f, gi_den_sample.a);
                 hdr += kD_env * mat.albedo * gi_irrad * gi_ao;
                 // Rough specular / rough metallic surfaces (where SpecularRT fades out): gi_irrad is already a
                 // full hemispherical integral (unit furnace = 1.0), so modulate by F_env without single-scatter ms_comp.

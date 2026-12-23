@@ -681,7 +681,8 @@ uint pack_half_gbuf_u32(float3 normal_w, float linear_depth) {
 
 float3 clarberg_decode_vis(float2 uv) {
     float2 s = uv * 2.0f - 1.0f;
-    float u = abs(s.x), v = abs(s.y);
+    // A GPU that fuses 255 * (1 / 255) * 2 - 1 gets just over 1, and r below would be negative at the -Z pole.
+    float u = min(abs(s.x), 1.0f), v = min(abs(s.y), 1.0f);
     bool lower = u + v > 1.0f;
     if (lower) { float tmp = u; u = 1.0f - v; v = 1.0f - tmp; }
     float r = u + v;
