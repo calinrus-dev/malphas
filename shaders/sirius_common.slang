@@ -130,6 +130,16 @@ float3 sirius_sanitize_hdr(float3 c, float max_lum) {
     return r;
 }
 
+// Shadow ray from the lifted origin ro to the sample at P + L * dist. Tracing L for dist from ro instead ends
+// 3 cm * (1 - dot(N, L)) behind an emitter that faces P, so the emitter shadows its own sample.
+// The 0.1 % margin keeps the end point in front of the emitter plane by more than the position rounding.
+float3 sirius_shadow_dir(float3 ro, float3 P, float3 L, float dist, out float t_max) {
+    float3 to_s = P + L * dist - ro;
+    float len = max(length(to_s), 1e-4f);
+    t_max = max(len * 0.999f, 0.016f);
+    return to_s / len;
+}
+
 // 4-candidate L1-coherent Light Tile RIS selection (caller traces 1 visibility ray to out_L up to out_dist).
 // When apply_mis == true, multiplies candidate by exact power-heuristic w_NEE against cosine reference PDF.
 bool sirius_pick_light_tile_nee4(

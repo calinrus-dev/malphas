@@ -50,6 +50,7 @@ from sirius.sirius import (
     sdf_clipmap_sphere_trace,
     sdf_quantize_snorm8,
     sdf_select_cascade,
+    sdf_voxel_slot,
     sirius_luminance,
     unpack_oct_unorm8x2,
     unpack_oct_unorm16x2,
@@ -444,11 +445,12 @@ def test_restir_unbiased_furnace_and_mse_convergence() raises:
 
 def test_tier0_sdf_clipmap_sphere_trace() raises:
     # Small 16^3 x 3 test clipmap validating cascade selection, SNORM8 quantization, and sphere-trace hit!
-    var hdr = SdfClipmapHeader.default_at(Vec3f(0.0, 0.0, 0.0), Float32(0.25))
+    var org = Vec3f(3.0, -2.0, 5.0)
+    var hdr = SdfClipmapHeader.default_at(org, Float32(0.25))
     hdr.dim = UInt32(16)
-    assert_equal(sdf_select_cascade(Vec3f(0.5, 0.2, -0.5), hdr), 0)
-    assert_equal(sdf_select_cascade(Vec3f(2.5, 0.0, 0.0), hdr), 1)
-    assert_equal(sdf_select_cascade(Vec3f(5.0, 0.0, 0.0), hdr), 2)
+    assert_equal(sdf_select_cascade(org + Vec3f(0.5, 0.2, -0.5), hdr), 0)
+    assert_equal(sdf_select_cascade(org + Vec3f(2.5, 0.0, 0.0), hdr), 1)
+    assert_equal(sdf_select_cascade(org + Vec3f(5.0, 0.0, 0.0), hdr), 2)
 
     var n_vox = 16 * 16 * 16 * 3
     var buf = List[Int8](capacity=n_vox)
@@ -460,7 +462,6 @@ def test_tier0_sdf_clipmap_sphere_trace() raises:
     for cas in range(3):
         var vsize = hdr.base_voxel_size * Float32(1 << cas)
         var max_d = vsize * hdr.range_voxels
-        var base = cas * 16 * 16 * 16
         for z in range(16):
             for y in range(16):
                 for x in range(16):
@@ -470,17 +471,17 @@ def test_tier0_sdf_clipmap_sphere_trace() raises:
                         (Float32(z) + Float32(0.5) - Float32(8.0)) * vsize,
                     )
                     var d = sdf_box_signed_distance(wp, box_c, box_h)
-                    buf[base + z * 256 + y * 16 + x] = sdf_quantize_snorm8(d, max_d)
+                    buf[sdf_voxel_slot(hdr, cas, x, y, z)] = sdf_quantize_snorm8(d, max_d)
 
     var vptr = Pointer[Int8, ImmAnyOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
     var hit_t: Float32 = 0.0
-    var hit = sdf_clipmap_sphere_trace(vptr, hdr, Vec3f(0.0, 0.0, 0.5), Vec3f(0.0, 0.0, -1.0), Float32(0.05), Float32(6.0), hit_t)
+    var hit = sdf_clipmap_sphere_trace(vptr, hdr, org + Vec3f(0.0, 0.0, 0.5), Vec3f(0.0, 0.0, -1.0), Float32(0.05), Float32(6.0), hit_t)
     assert_true(hit)
     # Front face of box at z = -0.9 + 0.25 = -0.65 -> expected distance from z=0.5 is 1.15m
     assert_almost_equal(hit_t, Float32(1.15), atol=0.18)
 
     var miss_t: Float32 = 0.0
-    var miss = sdf_clipmap_sphere_trace(vptr, hdr, Vec3f(0.0, 0.0, 0.5), Vec3f(0.0, 1.0, 0.0), Float32(0.05), Float32(6.0), miss_t)
+    var miss = sdf_clipmap_sphere_trace(vptr, hdr, org + Vec3f(0.0, 0.0, 0.5), Vec3f(0.0, 1.0, 0.0), Float32(0.05), Float32(6.0), miss_t)
     assert_true(not miss)
     _ = buf[0]
 

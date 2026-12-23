@@ -15,6 +15,7 @@ extern "C" {
 #endif
 
 #define MALPHAS_SDF_CLIPMAP_DIM        128u
+#define MALPHAS_SDF_BASE_VOXEL_M       0.125f
 #define MALPHAS_SDF_CLIPMAP_BYTES      (64ULL + 3ULL * 128ULL * 128ULL * 128ULL)
 #define MALPHAS_MAX_EMISSIVE_TRIS      65536u
 #define MALPHAS_SIRIUS_LIGHT_TILES     128u
@@ -67,7 +68,7 @@ typedef struct SdfUpdatePush64GPU {
     uint32_t active_instances;
     uint32_t slice_start;
     uint32_t slice_count;
-    uint32_t frame_index;
+    uint32_t slice_axis;
 } SdfUpdatePush64GPU;
 MALPHAS_STATIC_ASSERT(sizeof(SdfUpdatePush64GPU) == 64, "SdfUpdatePush64GPU must be 64 bytes");
 

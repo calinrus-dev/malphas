@@ -31,6 +31,7 @@ struct MalphasVkSirius {
     BdaBuffer        buf_sdf_clipmap;
     uint32_t         sdf_initialized;
     uint32_t         sdf_slice_cursor;
+    float            origin[3];
 
     BdaBuffer        buf_emissive_tris;
     uint32_t         emissive_tri_count;
@@ -462,6 +463,26 @@ static void emit_compute_mem_barrier(MalphasVkRenderer* r, VkCommandBuffer cb) {
     r->cmd_barrier2(cb, &dep);
 }
 
+/* The SDF clipmap and the World Cache cascades share this center. It moves on a 2 m grid, a whole number of voxels in
+ * every cascade, once the camera is more than 2 m away. One axis moves per frame, so that one slab of voxels covers
+ * what the move exposes; a jump of a whole window rebuilds everything and does not wait. Returns the move in cascade 0
+ * voxels, at most one window. */
+#define SIRIUS_ORIGIN_STEP_M 2.0f
+static int32_t sirius_follow_camera(struct MalphasVkSirius* s, const float cam[3], uint32_t* out_axis) {
+    const float window = (float)MALPHAS_SDF_CLIPMAP_DIM;
+    int32_t moved = 0;
+    for (uint32_t a = 0u; a < 3u; ++a) {
+        if (!(fabsf(cam[a] - s->origin[a]) > SIRIUS_ORIGIN_STEP_M)) continue;
+        const float target = roundf(cam[a] / SIRIUS_ORIGIN_STEP_M) * SIRIUS_ORIGIN_STEP_M;
+        const float voxels = (target - s->origin[a]) / MALPHAS_SDF_BASE_VOXEL_M;
+        if (moved != 0 && fabsf(voxels) < window) continue;
+        s->origin[a] = target;
+        *out_axis = a;
+        moved = (int32_t)fmaxf(-window, fminf(voxels, window));
+    }
+    return moved;
+}
+
 void malphas_vk_sirius_record_passes(
     MalphasVkRenderer*       r,
     void*                    cb_ptr,
@@ -477,6 +498,13 @@ void malphas_vk_sirius_record_passes(
     MalphasRgPlan* rg  = &r->rg_plan;
     const FramePushConstants128GPU* pc = (const FramePushConstants128GPU*)pc_128;
     struct MalphasVkSirius* s = r->sirius;
+    uint32_t axis = 2u;
+    int32_t  moved = 0;
+    if (s) {
+        SiriusGlobalsGPU* sg = (SiriusGlobalsGPU*)r->buf_sirius_globals[fi].mapped;
+        moved = sirius_follow_camera(s, ((const CameraDataGPU*)r->buf_camera[fi].mapped)->cam_local_m, &axis);
+        sg->origin_x = s->origin[0]; sg->origin_y = s->origin[1]; sg->origin_z = s->origin[2];
+    }
 
     /* Pass 7: Sirius Soft Invalidation + Optional Tier 0 SDF Clipmap */
     malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_sir_inv);
@@ -488,25 +516,35 @@ void malphas_vk_sirius_record_passes(
         r->cmd_dispatch(cb, (GUIDE_BUFFER_CAP + 63u) / 64u, 1u, 1u);
     }
     if (s && s->sdf_pipe && s->buf_sdf_clipmap.bda != 0ULL) {
-        /* Rebuild all slices when another batch of packed geometry becomes available. */
-        const uint32_t incremental = s->sdf_initialized && (!r->pak_inst_count || r->sdf_instances == scene_instances);
-        const uint32_t slices = incremental ? 16u : MALPHAS_SDF_CLIPMAP_DIM;
+        /* Fill the slab that a move exposes, or refresh the next 16 slices. Another batch of packed geometry rebuilds
+         * the whole clipmap. */
+        const uint32_t dim = MALPHAS_SDF_CLIPMAP_DIM;
+        if (!s->sdf_initialized || (r->pak_inst_count && r->sdf_instances != scene_instances)) moved = (int32_t)dim;
+        uint32_t slices = 16u, start = s->sdf_slice_cursor;
+        if (moved != 0) {
+            slices = (uint32_t)abs(moved);
+            start  = moved > 0 ? dim - slices : 0u;
+        } else {
+            s->sdf_slice_cursor = (start + slices) % dim;
+        }
+        uint32_t groups[3] = { dim / 4u, dim / 8u, dim / 8u };
+        groups[axis] = groups[axis] * slices / dim;
         SdfUpdatePush64GPU sp;
         memset(&sp, 0, sizeof(sp));
         sp.bda_sdf_clipmap  = s->buf_sdf_clipmap.bda;
         sp.bda_instances    = r->buf_inst_xform.bda;
         sp.bda_inst_meta    = r->buf_inst_meta.bda;
         sp.bda_mesh_assets  = r->buf_mesh_assets.bda;
-        sp.base_voxel_size  = 0.125f;
+        memcpy(sp.origin, s->origin, sizeof(sp.origin));
+        sp.base_voxel_size  = MALPHAS_SDF_BASE_VOXEL_M;
         sp.active_instances = scene_instances;
-        sp.slice_start      = incremental ? s->sdf_slice_cursor : 0u;
+        sp.slice_start      = start;
         sp.slice_count      = slices;
-        sp.frame_index      = (uint32_t)frame->frame_index;
+        sp.slice_axis       = axis;
         r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, s->sdf_pipe);
         r->cmd_push_constants(cb, s->sdf_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(sp), &sp);
-        r->cmd_dispatch(cb, 4u, 16u, slices * 3u);
+        r->cmd_dispatch(cb, groups[0], groups[1], groups[2] * 3u);
         s->sdf_initialized  = 1u;
-        s->sdf_slice_cursor = (sp.slice_start + slices) & 127u;
         r->sdf_instances = sp.active_instances;
         emit_compute_mem_barrier(r, cb);
     } else {

@@ -504,7 +504,7 @@ int main(void) {
 
         char* fake_argv[] = {
             "pal", "--cam-quat", "-10.5,1.7,-1.0,-0.05678932,0.7372272,-0.062454797,-0.670351,60.0",
-            "--sun", "-0.3971,0.8178,0.4167", "--outdoor-sky", "--hide-ui", "--no-local-lights",
+            "--sun", "-0.3971,0.8178,0.4167", "--no-sun", "--outdoor-sky", "--hide-ui", "--no-local-lights",
             "--bench-frames", "5", "--bench-warmup", "2", "--bench-label", "unit_bistro"
         };
         const int fake_argc = (int)(sizeof(fake_argv) / sizeof(fake_argv[0]));
@@ -512,7 +512,7 @@ int main(void) {
         for (int ai = 1; ai < fake_argc; ++ai) {
             consumed += malphas_bench_parse_arg(&cfg, fake_argc, fake_argv, &ai);
         }
-        CHECK(consumed == 8 && cfg.no_local_lights == 1u, "parse 8 bench flags");
+        CHECK(consumed == 9 && cfg.no_sun == 1u && cfg.no_local_lights == 1u, "parse 9 bench flags");
         CHECK(cfg.cam_override == 2u && cfg.sun_override == 1u && cfg.outdoor_sky == 1u && cfg.hide_ui == 1u, "bench flag bits");
         CHECK(cfg.bench_frames == 5u && cfg.warmup_frames == 2u && strcmp(cfg.bench_label, "unit_bistro") == 0, "bench numeric/label");
         const float sun_len = sqrtf(cfg.sun_dir[0]*cfg.sun_dir[0] + cfg.sun_dir[1]*cfg.sun_dir[1] + cfg.sun_dir[2]*cfg.sun_dir[2]);

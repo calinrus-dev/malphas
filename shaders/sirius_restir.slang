@@ -7,7 +7,7 @@
 // - Temporal and spatial reuse execute in dedicated low-register dispatches (shaders/sirius_reuse.slang).
 
 #include "scene_common.slang"
-#include "sdf_distance.slang"
+#include "sdf_sample.slang"
 
 [[vk::constant_id(0)]] const uint SPEC_HW_RAY_QUERY   = 1u;
 [[vk::constant_id(1)]] const uint SPEC_SIRIUS_GUIDING = 1u;
@@ -23,21 +23,6 @@ Texture2D<uint2> g_vis_buffer;
 [[vk::binding(5, 0)]]
 RaytracingAccelerationStructure g_tlas;
 #endif
-
-struct SdfClipmapHeader64 {
-    float3   origin;
-    float    base_voxel_size;
-    uint     dim;
-    uint     cascade_count;
-    float    range_voxels;
-    uint     frame_index;
-    uint     dirty_slice_idx;
-    uint     active_instances;
-    uint     flags;
-    uint     reserved0;
-    uint64_t reserved1;
-    uint64_t reserved2;
-};
 
 [[vk::push_constant]]
 ConstantBuffer<SiriusRestirPush128> rpc;
@@ -126,30 +111,12 @@ bool reconstruct_primary_bary(
     return true;
 }
 
-float sample_sdf_clipmap(float3 p, out uint out_cas) {
-    out_cas = 3u;
-    if (rpc.bda_sdf_clipmap == 0ULL) return 1e6f;
-    SdfClipmapHeader64* hdr = (SdfClipmapHeader64*)rpc.bda_sdf_clipmap;
-    if (hdr[0].flags == 0u) return 1e6f;
-    float3 rel = p - hdr[0].origin;
-    float m = max(abs(rel.x), max(abs(rel.y), abs(rel.z)));
-    float h0 = hdr[0].base_voxel_size * 61.0f;
-    uint cas = (m < h0) ? 0u : ((m < h0 * 2.0f) ? 1u : ((m < h0 * 4.0f) ? 2u : 3u));
-    out_cas = cas;
-    if (cas >= 3u) return 1e6f;
-    float vsize = hdr[0].base_voxel_size * float(1u << cas);
-    int3 ic = clamp(int3(round(rel / vsize + float3(63.5f, 63.5f, 63.5f))), int3(0, 0, 0), int3(127, 127, 127));
-    uint* words = (uint*)(rpc.bda_sdf_clipmap + 64ULL);
-    uint widx = (cas * 128u * 128u * 32u) + (uint(ic.z) * 128u * 32u) + (uint(ic.y) * 32u) + (uint(ic.x) >> 2u);
-    return sdf_decode_snorm8(words[widx], uint(ic.x) & 3u) * (vsize * hdr[0].range_voxels);
-}
-
 float3 sample_sdf_normal(float3 p, float h) {
     uint c0, c1, c2, c3;
-    float d0 = sample_sdf_clipmap(p + float3( h, -h, -h), c0);
-    float d1 = sample_sdf_clipmap(p + float3(-h, -h,  h), c1);
-    float d2 = sample_sdf_clipmap(p + float3(-h,  h, -h), c2);
-    float d3 = sample_sdf_clipmap(p + float3( h,  h,  h), c3);
+    float d0 = sample_sdf(rpc.bda_sdf_clipmap, p + float3( h, -h, -h), c0);
+    float d1 = sample_sdf(rpc.bda_sdf_clipmap, p + float3(-h, -h,  h), c1);
+    float d2 = sample_sdf(rpc.bda_sdf_clipmap, p + float3(-h,  h, -h), c2);
+    float d3 = sample_sdf(rpc.bda_sdf_clipmap, p + float3( h,  h,  h), c3);
     float3 g = float3(d0 - d1 - d2 + d3, -d0 - d1 + d2 + d3, -d0 + d1 - d2 + d3);
     float l2 = dot(g, g);
     return (l2 > 1e-12f) ? (g * rsqrt(l2)) : float3(0.0f, 1.0f, 0.0f);
@@ -167,25 +134,7 @@ bool trace_visibility_ray(float3 ro, float3 rd, float t_max_ray) {
     commit_masked_hits(q, rpc.bda_inst_meta, rpc.bda_mesh_assets, rpc.bda_sirius_globals);
     return (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT);
 #else
-    if (rpc.bda_sdf_clipmap != 0ULL) {
-        SdfClipmapHeader64* hdr = (SdfClipmapHeader64*)rpc.bda_sdf_clipmap;
-        if (hdr[0].flags == 0u) return true;
-        float v0 = max(hdr[0].base_voxel_size, 0.05f);
-        float t = max(v0 * 1.15f, 0.14f);
-        float t_end = t_max_ray - max(v0 * 1.25f, 0.14f);
-        if (t >= t_end) return true;
-        for (uint st = 0u; st < 48u; ++st) {
-            uint cas;
-            float d = sample_sdf_clipmap(ro + rd * t, cas);
-            if (cas >= 3u) return true;
-            float eps = 0.015f * float(1u << cas);
-            if (d <= eps) return false;
-            t += max(d * 0.90f, eps * 0.75f);
-            if (t >= t_end) return true;
-        }
-        return false;
-    }
-    return true;
+    return sdf_visible(rpc.bda_sdf_clipmap, ro, rd, t_max_ray);
 #endif
 }
 
@@ -250,9 +199,13 @@ float3 eval_light_tile_emissive_di(
         float safe_d2 = max(d2, 0.04f);
         float G = (cos_s * cos_e) / safe_d2;
 
+#ifdef USE_HW_RAY_QUERY
         float pdf_nee_w = ls.pdf_area * (safe_d2 / cos_e);
         float pdf_cos_w = cos_s * (1.0f / PI);
         float w_mis_nee = sirius_mis_power2(pdf_nee_w, pdf_cos_w);
+#else
+        float w_mis_nee = 1.0f; // SDF hits return no emission, so no bounce carries the complementary weight
+#endif
 
         float3 em = unpack_rgb9e5_vis(ls.rad_rgb9e5);
         float3 contrib = em * (G * (1.0f / PI) * w_mis_nee);
@@ -267,7 +220,9 @@ float3 eval_light_tile_emissive_di(
     }
 
     if (w_sum <= 0.0f || win_tp <= 1e-6f) return float3(0.0f, 0.0f, 0.0f);
-    if (!trace_visibility_ray(ro, win_L, max(win_dist - 0.03f, 0.02f))) return float3(0.0f, 0.0f, 0.0f);
+    float t_max;
+    float3 shadow_d = sirius_shadow_dir(ro, P, win_L, win_dist, t_max);
+    if (!trace_visibility_ray(ro, shadow_d, t_max)) return float3(0.0f, 0.0f, 0.0f);
     float W = w_sum / (8.0f * win_tp);
     out_dir   = win_L;
     out_dist  = win_dist;
@@ -365,7 +320,9 @@ bool trace_secondary_bounce(
             float3 nee_rad, nee_L;
             float nee_dist;
             if (sirius_pick_light_tile_nee4((SiriusLightSample32*)tiles_bda, wg_tile_seed % tile_count, hp, hn, false, rng, nee_rad, nee_L, nee_dist)) {
-                if (trace_visibility_ray_opaque(hp + hn * 0.03f, nee_L, max(nee_dist - 0.03f, 0.02f))) {
+                float t_max;
+                float3 shadow_d = sirius_shadow_dir(hp + hn * 0.03f, hp, nee_L, nee_dist, t_max);
+                if (trace_visibility_ray_opaque(hp + hn * 0.03f, shadow_d, t_max)) {
                     cache_rad = sirius_sanitize_hdr(nee_rad, 32.0f);
                 }
             }
@@ -379,11 +336,11 @@ bool trace_secondary_bounce(
         SdfClipmapHeader64* hdr = (SdfClipmapHeader64*)rpc.bda_sdf_clipmap;
         if (hdr[0].flags != 0u) {
             float v0 = max(hdr[0].base_voxel_size, 0.05f);
-            float t = max(v0 * 1.15f, 0.14f);
+            float t = 1.15f * sdf_voxel_size(hdr, ro);
             for (uint step = 0u; step < 48u; ++step) {
                 float3 p = ro + rd * t;
                 uint cas;
-                float d = sample_sdf_clipmap(p, cas);
+                float d = sample_sdf(rpc.bda_sdf_clipmap, p, cas);
                 if (cas >= 3u) break;
                 float eps = 0.015f * float(1u << cas);
                 if (d <= eps) {
@@ -409,7 +366,9 @@ bool trace_secondary_bounce(
                         float3 nee_rad, nee_L;
                         float nee_dist;
                         if (sirius_pick_light_tile_nee4((SiriusLightSample32*)tiles_bda, wg_tile_seed % tile_count, p, hn, false, rng, nee_rad, nee_L, nee_dist)) {
-                            if (trace_visibility_ray(p + hn * 0.04f, nee_L, max(nee_dist - 0.04f, 0.04f))) {
+                            float t_max;
+                            float3 shadow_d = sirius_shadow_dir(p + hn * 0.04f, p, nee_L, nee_dist, t_max);
+                            if (trace_visibility_ray(p + hn * 0.04f, shadow_d, t_max)) {
                                 hit_irrad = sirius_sanitize_hdr(nee_rad, 32.0f);
                             }
                         }

@@ -24,6 +24,8 @@ import colab_sirius_oracle as oracle  # noqa: E402
 DEFAULT_SUITE = ROOT / "bench" / ".cache" / "golden_master"
 RE_SUMMARY = re.compile(r"BENCH_SUMMARY \| .*?avg_gpu_ms=([0-9.]+)")
 RE_SIRIUS = re.compile(r"SiriusUpdate=([0-9.]+)us")
+# The references hold area emitters only: every ray that leaves the room returns zero radiance.
+BLACK_HDRI = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4 +X 8\n" + bytes(4 * 8 * 4)
 
 
 def eval_scene(
@@ -41,6 +43,8 @@ def eval_scene(
     w, h = int(meta["width"]), int(meta["height"])
     out_ppm = out_dir / f"{name}_f{frames}.ppm"
     out_ppm.parent.mkdir(parents=True, exist_ok=True)
+    black_hdri = out_dir / "black.hdr"
+    black_hdri.write_bytes(BLACK_HDRI)
 
     env = os.environ.copy()
     env.pop("WAYLAND_DISPLAY", None)
@@ -59,7 +63,7 @@ def eval_scene(
         "--swarm", "0",
         "--width", str(w), "--height", str(h),
         "--cam-lookat", meta["cam_lookat"],
-        "--sun", "0.0,-1.0,0.0",
+        "--no-sun", "--hdri", str(black_hdri),
         "--no-local-lights", "--hide-ui", "--fixed-ev100", "0.0",
         "--bench-frames", str(frames), "--bench-warmup", "0",
         "--headless-render",

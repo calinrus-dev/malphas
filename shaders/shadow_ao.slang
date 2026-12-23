@@ -2,7 +2,7 @@
 // + 1-Ray 1.75m RTAO (Tier-1 HW RT) / 4-Dir Hi-Z Horizon GTAO (Tier-0) + Motion-Reprojected EMA + 3x3 Bilateral Filter.
 
 #include "scene_common.slang"
-#include "sdf_distance.slang"
+#include "sdf_sample.slang"
 
 [[vk::binding(0, 0)]]
 Texture2D<uint2> g_vis_buffer;
@@ -13,21 +13,6 @@ Texture2D<uint2> g_vis_buffer;
 [[vk::binding(5, 0)]]
 RaytracingAccelerationStructure g_tlas;
 #endif
-
-struct SdfClipmapHeaderSAO {
-    float3   origin;
-    float    base_voxel_size;
-    uint     dim;
-    uint     cascade_count;
-    float    range_voxels;
-    uint     frame_index;
-    uint     dirty_slice_idx;
-    uint     active_instances;
-    uint     flags;
-    uint     reserved0;
-    uint64_t reserved1;
-    uint64_t reserved2;
-};
 
 struct SpecularPush128 {
     uint64_t          bda_camera;
@@ -159,35 +144,23 @@ float trace_rtao_rt(float3 ro, float3 rd, float max_dist) {
     return 1.0f;
 }
 #else
-float sample_sdf_sao(float3 p, out uint out_cas) {
-    out_cas = 3u;
-    if (spc.bda_sdf_clipmap == 0ULL) return 1e6f;
-    SdfClipmapHeaderSAO* hdr = (SdfClipmapHeaderSAO*)spc.bda_sdf_clipmap;
-    if (hdr[0].flags == 0u) return 1e6f;
-    float3 rel = p - hdr[0].origin;
-    float m = max(abs(rel.x), max(abs(rel.y), abs(rel.z)));
-    float h0 = hdr[0].base_voxel_size * 61.0f;
-    uint cas = (m < h0) ? 0u : ((m < h0 * 2.0f) ? 1u : ((m < h0 * 4.0f) ? 2u : 3u));
-    out_cas = cas;
-    if (cas >= 3u) return 1e6f;
-    float vsize = hdr[0].base_voxel_size * float(1u << cas);
-    int3 ic = clamp(int3(round(rel / vsize + float3(63.5f, 63.5f, 63.5f))), int3(0, 0, 0), int3(127, 127, 127));
-    uint* words = (uint*)(spc.bda_sdf_clipmap + 64ULL);
-    uint widx = (cas * 128u * 128u * 32u) + (uint(ic.z) * 128u * 32u) + (uint(ic.y) * 32u) + (uint(ic.x) >> 2u);
-    return sdf_decode_snorm8(words[widx], uint(ic.x) & 3u) * (vsize * hdr[0].range_voxels);
-}
-
-float trace_sun_vis_sdf(float3 ro, float3 rd) {
+float trace_sun_vis_sdf(float3 p, float3 n, float3 rd) {
     if (spc.bda_sdf_clipmap == 0ULL) return 1.0f;
-    float t = 0.08f;
+    SdfClipmapHeader64* hdr = (SdfClipmapHeader64*)spc.bda_sdf_clipmap;
+    // Nearest-voxel sampling is at most half a voxel diagonal off, so one voxel along the normal clears the surface
+    // at any sun angle.
+    float3 ro = p + n * sdf_voxel_size(hdr, p);
+    float t = 0.0f;
     float vis = 1.0f;
     for (uint s = 0u; s < 32u; ++s) {
         uint cas;
-        float d = sample_sdf_sao(ro + rd * t, cas);
+        float d = sample_sdf(spc.bda_sdf_clipmap, ro + rd * t, cas);
         if (cas >= 3u) break;
         float eps = 0.025f * float(1u << cas);
         if (d <= eps) return 0.0f;
-        vis = min(vis, saturate(8.0f * d / max(t, 0.1f)));
+        // A distance clamped to the range is only a lower bound and does not narrow the penumbra.
+        float range = hdr[0].range_voxels * hdr[0].base_voxel_size * float(1u << cas);
+        if (d < range) vis = min(vis, saturate(8.0f * d / max(t, 0.1f)));
         t += max(d, eps);
         if (t > 40.0f) break;
     }
@@ -278,7 +251,7 @@ void cs_shadow_ao_trace(uint3 tid : SV_DispatchThreadID) {
 #ifdef USE_HW_RAY_QUERY
             sun_vis = trace_sun_vis_rt(ro, sun_jit);
 #else
-            sun_vis = trace_sun_vis_sdf(ro, sun_jit);
+            sun_vis = trace_sun_vis_sdf(P, N, sun_jit);
 #endif
         }
     }

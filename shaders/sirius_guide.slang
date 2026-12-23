@@ -413,9 +413,8 @@ static float3 sirius_guide_emissive_nee_opt(
     }
     RayDesc ray;
     ray.Origin    = P + N * 0.035f;
-    ray.Direction = win_L;
+    ray.Direction = sirius_shadow_dir(ray.Origin, P, win_L, win_dist, ray.TMax);
     ray.TMin      = 0.015f;
-    ray.TMax      = max(win_dist - 0.04f, 0.02f);
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> q;
     q.TraceRayInline(g_tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE, 0x01u, ray);
     q.Proceed();

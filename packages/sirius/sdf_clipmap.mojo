@@ -84,6 +84,17 @@ def sdf_select_cascade(pos: Vec3f, hdr: SdfClipmapHeader) -> Int:
 
 
 @always_inline
+def sdf_voxel_slot(hdr: SdfClipmapHeader, cascade: Int, x: Int, y: Int, z: Int) -> Int:
+    """Byte offset of the voxel at (x, y, z) in the window. Slots wrap, so a voxel keeps its slot when the origin moves."""
+    var dim = Int(hdr.dim)
+    var vsize = hdr.base_voxel_size * Float32(1 << cascade)
+    var wx = (x + Int(round(hdr.origin_x / vsize))) % dim
+    var wy = (y + Int(round(hdr.origin_y / vsize))) % dim
+    var wz = (z + Int(round(hdr.origin_z / vsize))) % dim
+    return ((cascade * dim + wz) * dim + wy) * dim + wx
+
+
+@always_inline
 def sdf_box_signed_distance(p: Vec3f, center: Vec3f, half_ext: Vec3f) -> Float32:
     """Exact analytic box signed distance matching `shaders/sdf_clipmap.slang`."""
     var qx = abs(p.x - center.x) - half_ext.x
@@ -127,18 +138,14 @@ def sdf_clipmap_sample_cascade(
     var fy = min(max(gy - Float32(y0), Float32(0.0)), Float32(1.0))
     var fz = min(max(gz - Float32(z0), Float32(0.0)), Float32(1.0))
 
-    var cbase = cascade * dim * dim * dim
-    var row_s = dim
-    var slc_s = dim * dim
-    var i000 = cbase + z0 * slc_s + y0 * row_s + x0
-    var d000 = sdf_dequantize_snorm8(voxels[unsafe_offset=i000], max_d)
-    var d100 = sdf_dequantize_snorm8(voxels[unsafe_offset=i000 + 1], max_d)
-    var d010 = sdf_dequantize_snorm8(voxels[unsafe_offset=i000 + row_s], max_d)
-    var d110 = sdf_dequantize_snorm8(voxels[unsafe_offset=i000 + row_s + 1], max_d)
-    var d001 = sdf_dequantize_snorm8(voxels[unsafe_offset=i000 + slc_s], max_d)
-    var d101 = sdf_dequantize_snorm8(voxels[unsafe_offset=i000 + slc_s + 1], max_d)
-    var d011 = sdf_dequantize_snorm8(voxels[unsafe_offset=i000 + slc_s + row_s], max_d)
-    var d111 = sdf_dequantize_snorm8(voxels[unsafe_offset=i000 + slc_s + row_s + 1], max_d)
+    var d000 = sdf_dequantize_snorm8(voxels[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0, y0, z0)], max_d)
+    var d100 = sdf_dequantize_snorm8(voxels[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0 + 1, y0, z0)], max_d)
+    var d010 = sdf_dequantize_snorm8(voxels[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0, y0 + 1, z0)], max_d)
+    var d110 = sdf_dequantize_snorm8(voxels[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0 + 1, y0 + 1, z0)], max_d)
+    var d001 = sdf_dequantize_snorm8(voxels[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0, y0, z0 + 1)], max_d)
+    var d101 = sdf_dequantize_snorm8(voxels[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0 + 1, y0, z0 + 1)], max_d)
+    var d011 = sdf_dequantize_snorm8(voxels[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0, y0 + 1, z0 + 1)], max_d)
+    var d111 = sdf_dequantize_snorm8(voxels[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0 + 1, y0 + 1, z0 + 1)], max_d)
 
     var c00 = d000 + fx * (d100 - d000)
     var c10 = d010 + fx * (d110 - d010)
