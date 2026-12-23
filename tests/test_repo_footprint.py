@@ -91,6 +91,25 @@ class RepoFootprintTests(unittest.TestCase):
             self.assertNotEqual(chk_drift.returncode, 0)
             self.assertIn("DRIFT:", chk_drift.stderr)
 
+    def test_check_asks_for_a_new_report_past_five_percent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            source = work / "packages" / "ecs" / "a.mojo"
+            source.parent.mkdir(parents=True)
+            source.write_text("# 3456789\n" * 1000, encoding="utf-8")
+            subprocess.run(["git", "init", "-q"], cwd=work, check=True)
+            subprocess.run(["git", "add", "."], cwd=work, check=True)
+            self.assertEqual(fp_mod.sync_or_check(work, check=False), 0)
+            for lines, code in ((960, 0), (1040, 0), (940, 1), (1060, 1)):
+                source.write_text("# 3456789\n" * lines, encoding="utf-8")
+                self.assertEqual(fp_mod.sync_or_check(work, check=True), code, msg=f"{lines} lines")
+
+            # After a merge that took each file from another side
+            source.write_text("# 3456789\n" * 1000, encoding="utf-8")
+            svg = work / fp_mod.SVG_REL
+            svg.write_text(svg.read_text(encoding="utf-8").replace("~2,500 tokens</title>", "~2,600 tokens</title>"), encoding="utf-8")
+            self.assertEqual(fp_mod.sync_or_check(work, check=True), 1)
+
     def test_local_json_schema(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
