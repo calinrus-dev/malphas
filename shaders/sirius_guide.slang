@@ -92,64 +92,7 @@ uint64_t fmix64(uint64_t h) {
     return h ^ (h >> 33u);
 }
 
-bool reconstruct_vis_probe(
-    uint inst_idx, uint prim_id, float2 ndc_p,
-    out float3 out_p, out float3 out_n
-) {
-    out_p = float3(0.0f, 0.5f, 0.0f);
-    out_n = float3(0.0f, 1.0f, 0.0f);
-    if (spc.bda_instances == nullptr || spc.bda_inst_meta == nullptr ||
-        spc.bda_mesh_assets == 0ULL || spc.bda_camera == 0ULL) return false;
-
-    SiriusInstanceXformGPU xf = spc.bda_instances[inst_idx];
-    SiriusInstanceMetaGPU meta = spc.bda_inst_meta[inst_idx];
-    uint mid = (meta.mesh_asset_id < 2048u) ? meta.mesh_asset_id : 0u;
-    SiriusMeshAssetGPU* mesh_tbl = (SiriusMeshAssetGPU*)spc.bda_mesh_assets;
-    SiriusMeshAssetGPU mesh = mesh_tbl[mid];
-    uint tri_base = prim_id * 3u;
-    if (mesh.index_bda == 0ULL || mesh.vertex_pos_bda == 0ULL || tri_base + 2u >= mesh.index_count) return false;
-
-    uint* indices = (uint*)mesh.index_bda;
-    float3* pos   = (float3*)mesh.vertex_pos_bda;
-    uint i0 = indices[tri_base + 0u], i1 = indices[tri_base + 1u], i2 = indices[tri_base + 2u];
-
-    float3 wp0 = mul(xf.world_rel_cam, float4(pos[i0], 1.0f));
-    float3 wp1 = mul(xf.world_rel_cam, float4(pos[i1], 1.0f));
-    float3 wp2 = mul(xf.world_rel_cam, float4(pos[i2], 1.0f));
-    SiriusCameraGPU* cam_ptr = (SiriusCameraGPU*)spc.bda_camera;
-    float4x4 vp = cam_ptr->view_proj;
-    float4 c0 = mul(vp, float4(wp0, 1.0f));
-    float4 c1 = mul(vp, float4(wp1, 1.0f));
-    float4 c2 = mul(vp, float4(wp2, 1.0f));
-
-    float iw0 = 1.0f / max(abs(c0.w), 1e-5f);
-    float iw1 = 1.0f / max(abs(c1.w), 1e-5f);
-    float iw2 = 1.0f / max(abs(c2.w), 1e-5f);
-    float2 s0 = c0.xy * iw0, s1 = c1.xy * iw1, s2 = c2.xy * iw2;
-    float2 e1 = s1 - s0, e2 = s2 - s0, ep = ndc_p - s0;
-    float det = e1.x * e2.y - e1.y * e2.x;
-    float3 b = float3(1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f);
-    if (abs(det) > 1e-12f) {
-        float idet = 1.0f / det;
-        float l1 = clamp((ep.x * e2.y - ep.y * e2.x) * idet, -0.25f, 1.25f);
-        float l2 = clamp((e1.x * ep.y - e1.y * ep.x) * idet, -0.25f, 1.25f);
-        float l0 = clamp(1.0f - l1 - l2, -0.25f, 1.25f);
-        float pw0 = l0 * iw0, pw1 = l1 * iw1, pw2 = l2 * iw2;
-        float psum = pw0 + pw1 + pw2;
-        if (abs(psum) > 1e-8f) b = float3(pw0, pw1, pw2) * (1.0f / psum);
-    }
-    out_p = wp0 * b.x + wp1 * b.y + wp2 * b.z;
-    if (mesh.vertex_attr_bda != 0ULL) {
-        SiriusVertexAttr32* attrs = (SiriusVertexAttr32*)mesh.vertex_attr_bda;
-        float3 ln = attrs[i0].normal * b.x + attrs[i1].normal * b.y + attrs[i2].normal * b.z;
-        out_n = sirius_xform_normal(xf, ln);
-    } else {
-        float3 fn = cross(wp1 - wp0, wp2 - wp0);
-        float fl2 = dot(fn, fn);
-        out_n = (fl2 > 1e-30f) ? (fn * rsqrt(fl2)) : float3(0.0f, 1.0f, 0.0f);
-    }
-    return true;
-}
+#include "guide_placement.slang"
 
 // Shadow ray test: Tier 1 hardware VK_KHR_ray_query per-triangle BVH, Tier 0 analytic fallback
 bool test_shadow_ray_sirius(float3 ro, float3 rd, uint ignore_inst, uint inst_cap) {
@@ -516,7 +459,16 @@ void cs_sirius_update(uint3 wg_id : SV_GroupID, uint ltid : SV_GroupIndex) {
                         valid = false;
                     } else {
                         float2 ndc_p = ((float2(px) + 0.5f - float2(float(vp_x), float(vp_y))) / float2(float(vp_w), float(vp_h))) * 2.0f - 1.0f;
-                        if (!reconstruct_vis_probe(self_inst, prim_id, ndc_p, probe_pos, world_n)) valid = false;
+                        valid = reconstruct_vis_probe(self_inst, prim_id, ndc_p, probe_pos, world_n);
+                        // Every other probe follows a path, half of them for one more bounce each time. So the surfaces
+                        // off the screen that secondary rays hit have cells too, and those that light them.
+                        if (valid && ((s_idx + spc.frame_index) & 1u) != 0u) {
+                            uint rng = s_idx * 1973u ^ (spc.frame_index * 26699u);
+                            for (uint k = 0u; k < 8u && (k == 0u || sirius_rand01(rng) < 0.5f); ++k) {
+                                bounce_probe(trace_cap, self_inst, probe_pos, world_n, rng);
+                            }
+                            entity_id = spc.bda_inst_meta[self_inst].entity_id;
+                        }
                     }
                 }
             }
