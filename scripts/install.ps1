@@ -42,32 +42,55 @@ Examples:
 "@ | Write-Host
 }
 
+# The registry API keeps entries such as %USERPROFILE%\bin unexpanded. [Environment] expands them on read.
+function Get-UserPathParts {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment")
+    try {
+        $value = $key.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    } finally {
+        $key.Close()
+    }
+    return @($value.Split(";") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+}
+
+function Set-UserPathParts {
+    param([string[]]$Parts)
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment", $true)
+    try {
+        $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+        if ($key.GetValueNames() -contains "Path") { $kind = $key.GetValueKind("Path") }
+        $key.SetValue("Path", ($Parts -join ";"), $kind)
+    } finally {
+        $key.Close()
+    }
+    # Clearing an unused variable makes Windows announce the change to running programs.
+    [Environment]::SetEnvironmentVariable("MALPHAS_PATH_CHANGED", $null, "User")
+}
+
 function Remove-FromUserPath {
     param([string]$Entry)
-    $current = [Environment]::GetEnvironmentVariable("Path", "User")
-    if ([string]::IsNullOrWhiteSpace($current)) { return }
     $normalized = $Entry.TrimEnd("\")
-    $parts = $current.Split(";") | Where-Object {
-        -not [string]::IsNullOrWhiteSpace($_) -and ($_.TrimEnd("\") -ine $normalized)
-    }
-    [Environment]::SetEnvironmentVariable("Path", ($parts -join ";"), "User")
+    $parts = @(Get-UserPathParts)
+    $kept = @($parts | Where-Object { $_.TrimEnd("\") -ine $normalized })
+    if ($kept.Count -lt $parts.Count) { Set-UserPathParts -Parts $kept }
 }
 
 function Add-ToUserPath {
     param([string]$Entry)
-    $current = [Environment]::GetEnvironmentVariable("Path", "User")
     $normalized = $Entry.TrimEnd("\")
-    $parts = @()
-    if (-not [string]::IsNullOrWhiteSpace($current)) {
-        $parts = $current.Split(";") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+    $parts = @(Get-UserPathParts)
+    if (-not ($parts | Where-Object { $_.TrimEnd("\") -ieq $normalized })) {
+        Set-UserPathParts -Parts ($parts + $normalized)
     }
-    foreach ($p in $parts) {
-        if ($p.TrimEnd("\") -ieq $normalized) {
-            return
-        }
+}
+
+function Remove-Runtime {
+    if (-not (Test-Path -LiteralPath $RuntimeDir)) { return $false }
+    if (-not (Test-Path -LiteralPath (Join-Path $RuntimeDir "pal_win32.exe") -PathType Leaf)) {
+        throw "$RuntimeDir exists and is not a Malphas installation. Nothing in it was changed."
     }
-    $updated = if ($parts.Count -gt 0) { ($parts + $normalized) -join ";" } else { $normalized }
-    [Environment]::SetEnvironmentVariable("Path", $updated, "User")
+    Remove-Item -LiteralPath $RuntimeDir -Recurse -Force
+    return $true
 }
 
 function Verify-Checksums {
@@ -104,7 +127,8 @@ $BinDir = Join-Path $Prefix "bin"
 $RuntimeDir = Join-Path $Prefix "runtime"
 
 if ($Uninstall) {
-    $removedAny = $false
+    $removedAny = Remove-Runtime
+    if ($removedAny) { Write-Host "Removed runtime: $RuntimeDir" }
     foreach ($shim in @("malphas-player.cmd", "malphas.cmd")) {
         $shimPath = Join-Path $BinDir $shim
         if (Test-Path -LiteralPath $shimPath -PathType Leaf) {
@@ -112,11 +136,6 @@ if ($Uninstall) {
             Write-Host "Removed shim: $shimPath"
             $removedAny = $true
         }
-    }
-    if (Test-Path -LiteralPath $RuntimeDir -PathType Container) {
-        Remove-Item -LiteralPath $RuntimeDir -Recurse -Force
-        Write-Host "Removed runtime: $RuntimeDir"
-        $removedAny = $true
     }
     if (Test-Path -LiteralPath $BinDir -PathType Container) {
         $remainingBin = Get-ChildItem -LiteralPath $BinDir -Force
@@ -171,10 +190,8 @@ try {
 
     Verify-Checksums -BundleRoot $SourceRoot
 
+    [void](Remove-Runtime)
     New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
-    if (Test-Path -LiteralPath $RuntimeDir) {
-        Remove-Item -LiteralPath $RuntimeDir -Recurse -Force
-    }
     New-Item -ItemType Directory -Path $RuntimeDir -Force | Out-Null
     Copy-Item -Path (Join-Path $SourceRoot "*") -Destination $RuntimeDir -Recurse -Force
 

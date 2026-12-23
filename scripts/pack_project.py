@@ -35,10 +35,13 @@ from malphas_baker import (  # noqa: E402
 from package_common import (  # noqa: E402
     ENGINE_VERSION,
     _assert_zero_editor_symbols,
+    _clear_bundle_dir,
     _capture,
     _make_executable,
     _sha256_file,
+    _stage_acoustics,
 )
+from build_core import host_cpu_flags  # noqa: E402
 from project_update import _manifest as parse_project_manifest  # noqa: E402
 
 PROFILES = ("debug", "release")
@@ -61,6 +64,11 @@ def _check_no_editor_path(rel_posix: str) -> None:
     for token in FORBIDDEN_PATH_TOKENS:
         if token in low:
             raise RuntimeError(f"Editor artifact leaked into packaged bundle: {rel_posix}")
+
+
+def _scene_pack(fields: dict[str, str]) -> str | None:
+    """Project-relative path of the scene pack named by `pak=`."""
+    return f"{fields['assets']}/{fields['pak']}.mpak" if "pak" in fields else None
 
 
 def validate_project(project_dir: Path) -> dict[str, str]:
@@ -90,6 +98,10 @@ def validate_project(project_dir: Path) -> dict[str, str]:
         if not scene_file.is_file() or scene_file.stat().st_size == 0:
             raise FileNotFoundError(f"Missing or empty scene '{scene_name}.mscene' in {project_dir}")
 
+    pak = _scene_pack(fields)
+    if pak and not (project_dir / pak).is_file():
+        raise FileNotFoundError(f"Missing scene pack '{pak}' in {project_dir}")
+
     return fields
 
 
@@ -113,6 +125,7 @@ def _compile_project_systems(
             mojo,
             "build",
             opt_flag,
+            *host_cpu_flags(),
             "-I",
             str(stage),
             "-I",
@@ -183,6 +196,8 @@ def _pack_project_mpak(
         for fpath in sorted(p for p in assets_src.rglob("*") if p.is_file()):
             rel = fpath.relative_to(project_dir).as_posix()
             _check_no_editor_path(rel)
+            if rel == _scene_pack(fields):
+                continue  # ships loose: the launcher hands it to --pak as it is
             entries.append((rel, _mpak_kind_for_path(rel), fpath.read_bytes()))
 
     with tempfile.TemporaryDirectory(prefix="malphas_pack_mpak_") as td:
@@ -238,6 +253,7 @@ def _write_launcher(
     lib_ext: str,
     has_systems_lib: bool,
     mpak_meta: dict[str, object] | None,
+    scene_pack: str | None,
 ) -> Path:
     launcher = out_dir / "bin" / "malphas-project-player"
     sys_line = (
@@ -245,7 +261,8 @@ def _write_launcher(
         if has_systems_lib
         else ""
     )
-    if profile == "debug" or mpak_meta is None:
+    if scene_pack or profile == "debug" or mpak_meta is None:
+        pak = f'"$ROOT/share/malphas/project/{scene_pack}"' if scene_pack else "@builtin"
         launcher.write_text(
             "#!/usr/bin/env sh\n"
             "set -eu\n"
@@ -256,7 +273,7 @@ def _write_launcher(
             '  --shaders "$ROOT/share/malphas/shaders" \\\n'
             '  --project "$ROOT/share/malphas/project" \\\n'
             f"{sys_line}"
-            '  --pak @builtin \\\n'
+            f'  --pak {pak} \\\n'
             '  "$@"\n',
             encoding="utf-8",
         )
@@ -411,8 +428,7 @@ def pack_project(
         if spv.stat().st_size == 0:
             raise RuntimeError(f"Shader file is empty: {spv}")
 
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
+    _clear_bundle_dir(out_dir, project_dir)
     for sub in (
         "bin",
         "libexec",
@@ -422,6 +438,7 @@ def pack_project(
         "share/malphas/assets",
     ):
         (out_dir / sub).mkdir(parents=True, exist_ok=True)
+    _stage_acoustics(out_dir / "share" / "malphas")
 
     shutil.copy2(pal_bin, out_dir / "libexec" / "malphas_pal")
     _make_executable(out_dir / "libexec" / "malphas_pal")
@@ -452,13 +469,17 @@ def pack_project(
         for scene_name in fields["scenes"].split(","):
             src = project_dir / f"{scene_name}.mscene"
             shutil.copy2(src, proj_dst / src.name)
+        pak = _scene_pack(fields)
+        if pak:
+            (proj_dst / fields["assets"]).mkdir()
+            shutil.copy2(project_dir / pak, proj_dst / pak)
         mpak_meta = _pack_project_mpak(
             project_dir,
             fields,
             out_dir / "share" / "malphas" / "assets" / "project.mpak.zst",
         )
 
-    _write_launcher(out_dir, profile, lib_ext, has_systems_lib, mpak_meta)
+    _write_launcher(out_dir, profile, lib_ext, has_systems_lib, mpak_meta, _scene_pack(fields))
 
     payload_files: list[dict[str, object]] = []
     agg = hashlib.sha256()

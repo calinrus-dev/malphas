@@ -248,7 +248,10 @@ def build_win64_player_zip(
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for p in sorted(stage.rglob("*")):
             if p.is_file():
-                zf.write(p, f"{bundle_name}/{p.relative_to(stage).as_posix()}")
+                # A fixed date: identical content must give identical bytes.
+                entry = zipfile.ZipInfo(f"{bundle_name}/{p.relative_to(stage).as_posix()}", (1980, 1, 1, 0, 0, 0))
+                entry.external_attr = 0o644 << 16
+                zf.writestr(entry, p.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
 
     verify_win64_player_zip(zip_path, required_shaders=required_shaders, verify_runtime=verify_runtime)
 

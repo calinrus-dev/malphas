@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -61,6 +63,17 @@ class Win64ZipPackagingTest(unittest.TestCase):
                 self.assertIn("exit /b %ERRORLEVEL%", bat)
                 # Launcher must not cd into %~dp0 so relative --screenshot paths stay in caller CWD.
                 self.assertNotIn("cd /d", bat.lower())
+
+    def test_file_times_do_not_change_the_zip_bytes(self) -> None:
+        archives = []
+        with tempfile.TemporaryDirectory(prefix="malphas_win64_repro_") as td:
+            for stamp in (1_000_000_000, 1_500_000_000):
+                root = Path(td) / str(stamp)
+                _stage_complete_win64_inputs(root)
+                for path in (root / "build").rglob("*"):
+                    os.utime(path, (stamp, stamp))
+                archives.append(package_dist.build_win64_player_zip(root=root, verify_runtime=False).read_bytes())
+        self.assertEqual(*archives)
 
     def test_missing_required_staging_inputs_fail_naming_each_file(self) -> None:
         cases = (
@@ -124,6 +137,69 @@ class Win64ZipPackagingTest(unittest.TestCase):
         self.assertIn("build/assets/showcase.mpak", ci_text)
         self.assertIn("needs: [contributions, verify-mojo-shaders-and-dist]", ci_text)
         self.assertIn("test_win64_zip.py", ci_text)
+
+
+@unittest.skipUnless(os.name == "nt", "needs Windows PowerShell and the registry")
+class InstallScriptTest(unittest.TestCase):
+    def _run(self, *args: object) -> subprocess.CompletedProcess[str]:
+        cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ROOT / "scripts" / "install.ps1")]
+        # Below PowerShell 7 this variable makes Windows PowerShell load that version's modules.
+        env = {name: value for name, value in os.environ.items() if name != "PSMODULEPATH"}
+        return subprocess.run([*cmd, *map(str, args)], env=env, capture_output=True, text=True, check=False)
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory(prefix="malphas_install_")
+        self.addCleanup(tmp.cleanup)
+        self.prefix = Path(tmp.name) / "app"
+        self.zip = Path(tmp.name) / "bundle.zip"
+        with zipfile.ZipFile(self.zip, "w") as zf:
+            zf.writestr("malphas/pal_win32.exe", b"MZ-stub")
+
+    def test_foreign_runtime_folder_survives(self) -> None:
+        notes = self.prefix / "runtime" / "notes.txt"
+        notes.parent.mkdir(parents=True)
+        notes.write_text("keep")
+        for args in (("-ZipPath", self.zip), ("-Uninstall",)):
+            result = self._run("-Prefix", self.prefix, *args)
+            self.assertNotEqual(result.returncode, 0, args)
+            self.assertIn("notaMalphasinstallation", "".join(result.stderr.split()))  # PowerShell wraps its errors
+            self.assertEqual(notes.read_text(), "keep")
+
+    def test_user_path_keeps_variables_and_separators(self) -> None:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_ALL_ACCESS) as key:
+            try:
+                saved = winreg.QueryValueEx(key, "Path")
+            except FileNotFoundError:
+                saved = None
+                self.addCleanup(self._delete_path)
+            else:
+                self.addCleanup(self._write_path, *saved)
+            for before in (r"%USERPROFILE%\bin", r"%USERPROFILE%\bin;C:\tools"):
+                self._write_path(before, winreg.REG_EXPAND_SZ)
+                for _ in range(2):  # the second run replaces the first
+                    result = self._run("-Prefix", self.prefix, "-ZipPath", self.zip, "-AddToPath")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(winreg.QueryValueEx(key, "Path"), (rf"{before};{self.prefix}\bin", winreg.REG_EXPAND_SZ))
+                result = self._run("-Prefix", self.prefix, "-Uninstall")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(winreg.QueryValueEx(key, "Path"), (before, winreg.REG_EXPAND_SZ))
+                self.assertFalse(self.prefix.exists())
+
+    @staticmethod
+    def _write_path(value: str, kind: int) -> None:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_SET_VALUE) as key:
+            winreg.SetValueEx(key, "Path", 0, kind, value)
+
+    @staticmethod
+    def _delete_path() -> None:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_SET_VALUE) as key:
+            winreg.DeleteValue(key, "Path")
 
 
 if __name__ == "__main__":

@@ -1,7 +1,6 @@
 """Run an explicitly selected project's module on the disposable Play world."""
 
 from std.sys import size_of
-from std.utils import StaticTuple
 from abi.host import FRAME_FLAG_PROJECT, AllocPagesFn, FrameState, FreePagesFn
 from input import RawInputEvent
 from sim_runtime import ProjectIo, SystemsTick, sim_bind_host_swarm_resource, sim_tick_project_systems
@@ -66,7 +65,7 @@ def tick_project(mut state: EditorWorldState, frame: FrameState):
     var dt = frame.dt_seconds
     state.play_keys.begin_frame(dt, frame.key_modifiers)
     if state.ui_ctx.input.keyboard_consumed or state.vp_drag_mode != 0:
-        state.play_keys.keys_down = StaticTuple[UInt64, 4](fill=0)
+        state.play_keys.release_all()
     elif frame.input_count > 0 and frame.input_events_ptr != 0:
         var raw = Pointer[RawInputEvent, ImmAnyOrigin](unsafe_from_address=Int(frame.input_events_ptr))
         state.play_keys.ingest_events(raw, min(Int(frame.input_count), 64))

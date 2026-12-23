@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
-from build_core import check_linux_linkage, check_symbol_whitelist, host_link_flags, strip_freestanding_abort_io  # noqa: E402
+from build_core import check_linux_linkage, check_symbol_whitelist, host_link_flags, require_llvm, strip_freestanding_abort_io  # noqa: E402
 
 ENGINE_VERSION = "0.1.0"
 
@@ -166,6 +166,7 @@ def build_sdk(out_dir: Path, *, target_flags: tuple[str, ...] = ()) -> list[Path
     cc = shutil.which("clang") or shutil.which("cc") or shutil.which("gcc")
     if not mojo or not cc:
         raise RuntimeError("Both 'mojo' and a C11 compiler ('clang'/'cc') are required to build sdk/")
+    require_llvm(cc)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     ext = ".dylib" if platform.system() == "Darwin" else ".so"

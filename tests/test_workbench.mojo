@@ -21,6 +21,9 @@ from test_workbench_asset_catalog import main as check_asset_catalog
 from test_workbench_asset_search import main as check_asset_search
 from test_workbench_position import main as check_position
 from test_workbench_skin_pause import main as check_skin_pause
+from test_workbench_ux import main as check_ux
+from test_workbench_session_metrics import main as check_session_metrics
+from test_profiler_memory import main as check_profiler_memory
 
 
 def main() raises:
@@ -45,4 +48,7 @@ def main() raises:
     check_asset_search()
     check_position()
     check_skin_pause()
+    check_ux()
+    check_session_metrics()
+    check_profiler_memory()
     print("Workbench functional checks passed")

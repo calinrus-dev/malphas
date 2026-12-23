@@ -246,6 +246,7 @@ class TestMalphasCLI(unittest.TestCase):
         self.assertIn(str(fake_repo / "build" / "host-player" / f"libmalphas_core{_lib_ext()}"), src_cmd)
         self.assertIn("--check-player", src_cmd)
 
+    @unittest.skipUnless(shutil.which("llvm-nm") or shutil.which("nm"), "the symbol gate needs llvm-nm or nm")
     def test_pack_delegation_debug_and_release(self) -> None:
         proj = self.tmp / "voxel_pack_game"
         res_new = self._run_cli("new", str(proj), "--template", "voxel")

@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import shutil
 import stat
 import subprocess
+import tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -32,6 +34,43 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _clear_bundle_dir(out_dir: Path, project_dir: Path) -> None:
+    """Remove an earlier project bundle. Refuse to delete any other directory."""
+    if not out_dir.exists():
+        return
+    bundle_entries = {"bin", "libexec", "lib", "share", "manifest.json", "MANIFEST.txt", "SHA256SUMS"}
+    earlier_bundle = (out_dir / "libexec" / "malphas_pal").is_file() and \
+        {p.name for p in out_dir.iterdir()} <= bundle_entries
+    holds_files = any(p.is_symlink() or not p.is_dir() for p in out_dir.rglob("*"))
+    if project_dir.is_relative_to(out_dir) or (holds_files and not earlier_bundle):
+        raise ValueError(f"Refusing to delete {out_dir}: it is not an earlier project bundle. "
+                         "Choose an empty or new output directory.")
+    shutil.rmtree(out_dir)
+
+
+def _anonymous(member: tarfile.TarInfo) -> tarfile.TarInfo:
+    member.uid = member.gid = member.mtime = 0
+    member.uname = member.gname = ""
+    member.mode = 0o755 if member.isdir() or member.mode & stat.S_IXUSR else 0o644
+    return member
+
+
+def _write_tar_gz(tar_path: Path, entries: list[tuple[Path, str]]) -> None:
+    """Archive without builder names or file times, so identical content gives identical bytes."""
+    with tar_path.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as packed, \
+            tarfile.open(fileobj=packed, mode="w") as tf:
+        for path, name in entries:
+            tf.add(path, arcname=name, filter=_anonymous)
+
+
+def _stage_acoustics(share_dir: Path) -> None:
+    """Copies the banks the Player mounts from `assets/acoustics/` at startup."""
+    dst = share_dir / "assets" / "acoustics"
+    dst.mkdir(parents=True, exist_ok=True)
+    for name in ("phoenix_fem_modal_72.bin", "phoenix_early_reflections.bin"):
+        shutil.copy2(ROOT / "assets" / "acoustics" / name, dst / name)
+
+
 def _make_executable(path: Path) -> None:
     mode = path.stat().st_mode
     path.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
@@ -39,9 +78,9 @@ def _make_executable(path: Path) -> None:
 
 def _assert_zero_editor_symbols(player_lib: Path) -> None:
     """Verifies with llvm-nm that the player shared library links zero runtime/workbench/ symbols."""
-    nm_bin = shutil.which("llvm-nm")
+    nm_bin = shutil.which("llvm-nm") or shutil.which("nm")
     if not nm_bin:
-        return
+        raise RuntimeError("llvm-nm / nm not found; cannot check the Player library for editor symbols")
     res = subprocess.run([nm_bin, "-C", str(player_lib)], text=True, capture_output=True, check=True)
     for line in res.stdout.splitlines():
         low = line.lower()

@@ -7,7 +7,6 @@ import argparse
 import json
 import os
 import platform
-import re
 import shutil
 import subprocess
 import sys
@@ -17,22 +16,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from package_common import ENGINE_VERSION, _assert_zero_editor_symbols, _make_executable, _sha256_file  # noqa: E402
+from package_common import (ENGINE_VERSION, _assert_zero_editor_symbols, _clear_bundle_dir,  # noqa: E402
+                            _make_executable, _sha256_file, _stage_acoustics)
 from project_editor import build as build_project_systems  # noqa: E402
-
-
-def _read_systems_dir(project_dir: Path) -> str:
-    manifest = (project_dir / "malphas.project").read_text(encoding="utf-8").splitlines()
-    modules = [line[8:] for line in manifest if line.startswith("systems=")]
-    if len(modules) != 1 or not re.fullmatch(r"[a-zA-Z0-9_-]{1,31}", modules[0]):
-        raise RuntimeError(f"Expected valid systems= entry in {project_dir / 'malphas.project'}")
-    return modules[0]
+from pack_project import _scene_pack, validate_project  # noqa: E402
 
 
 def build_project_player_bundle(project_dir: Path, out_dir: Path) -> Path:
     """Packages project data + compiled systems + zero-editor Player into a standalone directory."""
     project_dir = project_dir.resolve()
-    systems_name = _read_systems_dir(project_dir)
+    out_dir = out_dir.resolve()
+    fields = validate_project(project_dir)
+    scene_pack = _scene_pack(fields)
+    pak = f"$ROOT/share/malphas/project/{scene_pack}" if scene_pack else "@builtin"
     sys_name = platform.system().lower()
     arch = platform.machine().lower()
     lib_ext = ".dylib" if sys_name == "darwin" else ".so"
@@ -45,31 +41,32 @@ def build_project_player_bundle(project_dir: Path, out_dir: Path) -> Path:
             raise RuntimeError(f"Missing required Player artifact '{label}' at {path}")
 
     _assert_zero_editor_symbols(player_lib)
-
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
-    for sub in ("bin", "libexec", "lib", "share/malphas/shaders", "share/malphas/project"):
-        (out_dir / sub).mkdir(parents=True, exist_ok=True)
+    spv_files = sorted(shaders_dir.glob("*.spv"))
+    if len(spv_files) < 22:
+        raise RuntimeError(f"Expected >= 22 SPIR-V shaders, found {len(spv_files)}")
 
     # Compile project systems into an isolated shared library (zero editor symbols).
     with tempfile.TemporaryDirectory(prefix="malphas_proj_sys_") as td:
         stage = Path(td)
-        (stage / "game_systems").symlink_to(project_dir / systems_name, target_is_directory=True)
+        (stage / "game_systems").symlink_to(project_dir / fields["systems"], target_is_directory=True)
         build_project_systems(stage, 1)
         ready = (stage / "ready").read_text(encoding="ascii").splitlines()
         if not ready or ready[0] != "1 0":
             raise RuntimeError(f"Project systems build failed: {ready}")
         built_sys = stage / "systems-1.so"
         _assert_zero_editor_symbols(built_sys)
+
+        # The earlier bundle is replaced only once the project compiles.
+        _clear_bundle_dir(out_dir, project_dir)
+        for sub in ("bin", "libexec", "lib", "share/malphas/shaders", "share/malphas/project"):
+            (out_dir / sub).mkdir(parents=True, exist_ok=True)
+        _stage_acoustics(out_dir / "share" / "malphas")
         shutil.copy2(built_sys, out_dir / "lib" / f"libmalphas_project_systems{lib_ext}")
 
     shutil.copy2(pal_bin, out_dir / "libexec" / "malphas_pal")
     _make_executable(out_dir / "libexec" / "malphas_pal")
     shutil.copy2(player_lib, out_dir / "lib" / f"libmalphas_player{lib_ext}")
 
-    spv_files = sorted(shaders_dir.glob("*.spv"))
-    if len(spv_files) < 22:
-        raise RuntimeError(f"Expected >= 22 SPIR-V shaders, found {len(spv_files)}")
     for spv in spv_files:
         shutil.copy2(spv, out_dir / "share" / "malphas" / "shaders" / spv.name)
 
@@ -77,9 +74,9 @@ def build_project_player_bundle(project_dir: Path, out_dir: Path) -> Path:
     shutil.copy2(project_dir / "malphas.project", proj_dst / "malphas.project")
     for mscene in sorted(project_dir.glob("*.mscene")):
         shutil.copy2(mscene, proj_dst / mscene.name)
-    assets_src = project_dir / "assets"
+    assets_src = project_dir / fields["assets"]
     if assets_src.is_dir():
-        shutil.copytree(assets_src, proj_dst / "assets", dirs_exist_ok=True)
+        shutil.copytree(assets_src, proj_dst / fields["assets"], dirs_exist_ok=True)
 
     launcher = out_dir / "bin" / "malphas-project-player"
     launcher.write_text(
@@ -92,7 +89,7 @@ def build_project_player_bundle(project_dir: Path, out_dir: Path) -> Path:
         '  --shaders "$ROOT/share/malphas/shaders" \\\n'
         '  --project "$ROOT/share/malphas/project" \\\n'
         f'  --systems-lib "$ROOT/lib/libmalphas_project_systems{lib_ext}" \\\n'
-        '  --pak @builtin \\\n'
+        f'  --pak "{pak}" \\\n'
         '  "$@"\n',
         encoding="utf-8",
     )

@@ -314,6 +314,7 @@ def test_230_readonly_install_and_document_saves(engine_tar: Path) -> None:
             print("SKIP GPU-ONLY #230 checks (no Vulkan GPU detected)")
             return
 
+        shipped = set(install_first.rglob("*.mscene"))
         _chmod_tree_ro(install_first)
         work = tmp / "user_docs"
         work.mkdir()
@@ -338,7 +339,7 @@ def test_230_readonly_install_and_document_saves(engine_tar: Path) -> None:
 
         doc_path = work / "user_scene.mscene"
         assert doc_path.is_file(), f"Document not saved outside installation at {doc_path}"
-        assert not list(install_first.rglob("*.mscene")), "Document must never be written inside install dir"
+        assert set(install_first.rglob("*.mscene")) == shipped, "Document must never be written inside install dir"
         saved_first = doc_path.read_bytes()
 
         # 2a. Replace application directory, reopen document, save again -> byte-for-byte identical
