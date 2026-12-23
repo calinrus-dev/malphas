@@ -7,7 +7,7 @@ and the 64-byte `MalphasAudioTable` C11 ABI. Zero heap allocations after init.
 """
 from std.memory import OpaquePointer
 
-from std.math import ceil, cos, exp, sin, sqrt
+from std.math import ceil, cos, exp, log, sin, sqrt
 from std.sys import size_of
 from std.utils import StaticTuple
 from abi.host import (
@@ -249,49 +249,20 @@ def audio_reset_playback(mut world: MalphasAudioWorld):
         world.modal_rem_frames = StaticTuple[Int32, 4](fill=Int32(0))
         world.last_peak_lin = Float32(0.0)
         return
-    var saved_base = world.arena_base
-    var saved_bytes = world.arena_bytes
-    var saved_sr = Int(world.sample_rate)
-    var saved_bf = Int(world.block_frames)
-    var saved_stream = world.stream_opened
-    var saved_probe = world.env_probe
-    var saved_fdtd_len = world.fdtd_ir_len
-    var saved_fdtd_gpu = world.fdtd_used_gpu
-    var saved_rt60 = world.fdtd_estimated_rt60
-    var saved_blocks = world.blocks_rendered
-
-    var arena = AudioArena(Int(saved_base), Int(saved_bytes))
-    world = MalphasAudioWorld()
-    world.arena_base = saved_base
-    world.arena_bytes = saved_bytes
-    world.sample_rate = Int32(saved_sr)
-    world.block_frames = Int32(saved_bf)
-    world.stream_opened = saved_stream
-    world.env_probe = saved_probe
-    world.fdtd_ir_len = saved_fdtd_len
-    world.fdtd_used_gpu = saved_fdtd_gpu
-    world.fdtd_estimated_rt60 = saved_rt60
-    world.blocks_rendered = saved_blocks
-
-    var rc = world.spatial.init_in_arena(arena, saved_sr, saved_bf)
-    if rc == PHX_AUD_OK:
-        rc = world.modal_metal.init_in_arena(arena, saved_sr, AUDIO_MODAL_MODES, MAT_METAL)
-    if rc == PHX_AUD_OK:
-        rc = world.modal_stone.init_in_arena(arena, saved_sr, AUDIO_MODAL_MODES, MAT_STONE)
-    if rc == PHX_AUD_OK:
-        rc = world.modal_wood.init_in_arena(arena, saved_sr, AUDIO_MODAL_MODES, MAT_WOOD)
-    if rc == PHX_AUD_OK:
-        rc = world.modal_glass.init_in_arena(arena, saved_sr, AUDIO_MODAL_MODES, MAT_GLASS)
-    if rc == PHX_AUD_OK:
-        rc = world.limiter.init_in_arena(arena, saved_sr, 2, -1.0, 3.0, 50.0)
-
-    world.voices_addr = arena.alloc_bytes(AUDIO_MAX_VOICES * size_of[AudioVoice3D](), AUDIO_ALIGN, True)
-    world.ir_buf_addr = arena.alloc_f32(FDTD_IR_MAX_LEN, False)
-    world.scratch_mono_addr = arena.alloc_f32(saved_bf, True)
-    world.er_feed_addr = arena.alloc_f32(saved_bf, True)
-    world.mix_l_addr = arena.alloc_f32(saved_bf, True)
-    world.mix_r_addr = arena.alloc_f32(saved_bf, True)
-    world.interleaved_addr = arena.alloc_f32(saved_bf * 2, True)
+    # The modal banks keep their loaded tables (FEM or procedural): only their state is cleared.
+    # The spatial processor is the arena's first block, so it is rebuilt in place.
+    var arena = AudioArena(Int(world.arena_base), Int(world.arena_bytes))
+    var rc = world.spatial.init_in_arena(arena, Int(world.sample_rate), Int(world.block_frames))
+    world.modal_metal.reset()
+    world.modal_stone.reset()
+    world.modal_wood.reset()
+    world.modal_glass.reset()
+    world.limiter.reset()
+    zero_bytes(world.voices_addr, AUDIO_MAX_VOICES * size_of[AudioVoice3D]())
+    world.modal_rem_frames = StaticTuple[Int32, 4](fill=Int32(0))
+    world.active_voice_count = 0
+    world.last_peak_lin = Float32(0.0)
+    world.telemetry = AudioTelemetry.empty()
     world.enabled = 1 if rc == PHX_AUD_OK else 0
 
 
@@ -333,6 +304,17 @@ def audio_spawn_voice_3d(
     return Int32(slot)
 
 
+def _modal_ring_frames(synth: ModalSynthSimd) -> Int32:
+    """Frames until the slowest mode of a struck bank has decayed by 60 dB."""
+    var a2 = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=synth.a2_addr)
+    var min_a2 = Float32(0.0)  # a2 = -r^2 per sample
+    for k in range(synth.num_modes):
+        min_a2 = min(min_a2, a2[unsafe_offset=k])
+    if min_a2 >= Float32(0.0):
+        return 0
+    return Int32(ceil(log(1000.0) / (-0.5 * log(-Float64(min_a2)))))
+
+
 def audio_trigger_modal_impact(
     mut world: MalphasAudioWorld,
     material_id: Int32,
@@ -360,18 +342,18 @@ def audio_trigger_modal_impact(
     world.modal_pos_x[mat] = pos.x
     world.modal_pos_y[mat] = pos.y
     world.modal_pos_z[mat] = pos.z
-    # Keep resonator active for ~1.5s (metal/glass) or ~0.6s (stone/wood)
-    var ring_ms = 1400 if (mat == Int(MAT_METAL) or mat == Int(MAT_GLASS)) else 600
-    world.modal_rem_frames[mat] = Int32((Int(world.sample_rate) * ring_ms) // 1000)
-
     if mat == Int(MAT_METAL):
         world.modal_metal.strike(vel, 0.31, ps)
+        world.modal_rem_frames[mat] = _modal_ring_frames(world.modal_metal)
     elif mat == Int(MAT_STONE):
         world.modal_stone.strike(vel, 0.41, ps)
+        world.modal_rem_frames[mat] = _modal_ring_frames(world.modal_stone)
     elif mat == Int(MAT_WOOD):
         world.modal_wood.strike(vel, 0.27, ps)
+        world.modal_rem_frames[mat] = _modal_ring_frames(world.modal_wood)
     else:
         world.modal_glass.strike(vel, 0.37, ps)
+        world.modal_rem_frames[mat] = _modal_ring_frames(world.modal_glass)
     return Int32(mat)
 
 
@@ -524,16 +506,28 @@ def _encode_modal_bank(
     listener_pos: Vec3f,
     er_feed: Pointer[Float32, MutUntrackedOrigin],
 ):
-    if world.modal_rem_frames[mat] <= 0:
+    var ring = Int(world.modal_rem_frames[mat])
+    if ring <= 0:
         return
+    # Stop on the exact frame, then clear the state so a later strike does not replay it.
+    var live = min(n, ring)
+    zero_bytes(world.scratch_mono_addr, n * 4)
     if mat == Int(MAT_METAL):
-        world.modal_metal.process_mono(world.scratch_mono_addr, n)
+        world.modal_metal.process_mono(world.scratch_mono_addr, live)
+        if live == ring:
+            world.modal_metal.reset()
     elif mat == Int(MAT_STONE):
-        world.modal_stone.process_mono(world.scratch_mono_addr, n)
+        world.modal_stone.process_mono(world.scratch_mono_addr, live)
+        if live == ring:
+            world.modal_stone.reset()
     elif mat == Int(MAT_WOOD):
-        world.modal_wood.process_mono(world.scratch_mono_addr, n)
+        world.modal_wood.process_mono(world.scratch_mono_addr, live)
+        if live == ring:
+            world.modal_wood.reset()
     else:
-        world.modal_glass.process_mono(world.scratch_mono_addr, n)
+        world.modal_glass.process_mono(world.scratch_mono_addr, live)
+        if live == ring:
+            world.modal_glass.reset()
 
     var dx = Float64(world.modal_pos_x[mat] - listener_pos.x)
     var dy = Float64(world.modal_pos_y[mat] - listener_pos.y)
@@ -548,7 +542,7 @@ def _encode_modal_bank(
     var a32 = Float32(att)
     for i in range(n):
         er_feed[unsafe_offset=i] = sanitize_f32_scalar(er_feed[unsafe_offset=i] + sm[unsafe_offset=i] * a32)
-    world.modal_rem_frames[mat] -= Int32(n)
+    world.modal_rem_frames[mat] = Int32(ring - live)
 
 
 def _render_spatial_voices(
