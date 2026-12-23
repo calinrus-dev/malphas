@@ -8,7 +8,7 @@ from .contact import MAX_PATCH_POINTS
 from .inertia import body_world_aabb_extents, compute_local_inv_inertia, world_inv_inertia_mul
 from .storage import PATCHES_PER_BODY, STATE_DQW, STATE_FLOATS, STATE_QW, SolverArrays, _align64
 from .types import (
-    BODY_COORD_LIMIT, BODY_DYNAMIC, BODY_FLAG_ALIVE, BODY_FLAG_DIRTY_OUT, BODY_FLAG_DYNAMIC,
+    ALL_LAYERS, BODY_COORD_LIMIT, BODY_DYNAMIC, BODY_FLAG_ALIVE, BODY_FLAG_DIRTY_OUT, BODY_FLAG_DYNAMIC,
     BODY_FLAG_KINEMATIC, BODY_FLAG_SLEEPING, BODY_KINEMATIC, INVALID_BODY, SHAPE_BOX, SHAPE_PLANE,
     BodyDesc, ColliderShape, ContactManifold, PhysicsAllocFn, PhysicsFreeFn, PhysicsStats,
     _quat_valid, _vec3_finite, _vec3_within, body_handle_gen, body_handle_index, body_handle_make,
@@ -84,9 +84,12 @@ struct PhysicsWorld(Copyable, Movable):
     var off_max_y: Int
     var off_max_z: Int
     var off_flags: Int
+    var off_layers: Int    # Bits of the layers a body is in, and of those it collides with
+    var off_mask: Int
     var off_shape: Int
     var off_gen: Int
     var off_entity: Int
+    var off_hull: Int      # u64 per body: address of the PhysicsHull of a SHAPE_HULL
     var off_free_stack: Int
     var off_planes: Int
     var off_contacts: Int
@@ -102,7 +105,7 @@ struct PhysicsWorld(Copyable, Movable):
             0.0, -9.81, 0.0, 8, 0.0025, 0.0025, 0.45,
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
             SolverArrays.empty(), PhysicsStats.zero(),
         )
 
@@ -170,7 +173,7 @@ def _column_bytes(cap: Int) -> Int:
 def physics_world_required_bytes(max_bodies: Int = 16384) -> UInt64:
     """Returns exact 4K-aligned backing bytes required for `physics_world_init_in_buffer`."""
     var cap = _round_tile(max(max_bodies, 64))
-    var cur = _column_bytes(cap) * 36 + _align64(cap * 8) * 2
+    var cur = _column_bytes(cap) * 38 + _align64(cap * 8) * 3
     cur += _align64(MAX_PLANE_BODIES * 4)
     cur += _align64(cap * CONTACTS_PER_BODY * size_of[ContactManifold]())
     cur += _align64(cap * CONTACTS_PER_BODY // 8)
@@ -232,9 +235,12 @@ def physics_world_init_in_buffer(
     world.off_max_y = cur; cur += f32_bytes
     world.off_max_z = cur; cur += f32_bytes
     world.off_flags = cur; cur += u32_bytes
+    world.off_layers = cur; cur += u32_bytes
+    world.off_mask = cur; cur += u32_bytes
     world.off_shape = cur; cur += u32_bytes
     world.off_gen = cur; cur += u32_bytes
     world.off_entity = cur; cur += u64_bytes
+    world.off_hull = cur; cur += u64_bytes
     world.off_free_stack = cur; cur += u32_bytes
     world.off_planes = cur; cur += _align64(MAX_PLANE_BODIES * 4)
     world.off_contacts = cur; cur += _align64(world.contact_cap * size_of[ContactManifold]())
@@ -331,6 +337,17 @@ def physics_is_alive(world: PhysicsWorld, handle: UInt64) -> Bool:
 
 
 @always_inline
+def layers_meet(world: PhysicsWorld, a: Int, b: Int) -> Bool:
+    """Whether each body is in a layer the other one collides with."""
+    var layers = world.u32_col(world.off_layers)
+    var mask = world.u32_col(world.off_mask)
+    return (
+        (layers[unsafe_offset=a] & mask[unsafe_offset=b]) != 0
+        and (layers[unsafe_offset=b] & mask[unsafe_offset=a]) != 0
+    )
+
+
+@always_inline
 def body_quat(world: PhysicsWorld, idx: Int) -> Quat:
     return Quat(
         world.f32_col(world.off_qx)[unsafe_offset=idx],
@@ -388,6 +405,13 @@ def _refresh_body_aabb(mut world: PhysicsWorld, idx: Int):
     world.f32_col(world.off_max_z)[unsafe_offset=idx] = pz + ext.z
 
 
+@always_inline
+def even_out_inertia(inv_i: Vec3f) -> Vec3f:
+    """Rounding would eat the small moments of a longer needle once it is turned."""
+    var most = min(inv_i.x, min(inv_i.y, inv_i.z)) * MAX_INERTIA_RATIO
+    return Vec3f(min(inv_i.x, most), min(inv_i.y, most), min(inv_i.z, most))
+
+
 def physics_spawn_body(mut world: PhysicsWorld, desc: BodyDesc) -> UInt64:
     if world.storage_ptr == 0 or not physics_body_desc_valid(desc):
         return INVALID_BODY
@@ -415,9 +439,7 @@ def physics_spawn_body(mut world: PhysicsWorld, desc: BodyDesc) -> UInt64:
         var m = max(desc.mass, Float32(1e-4))
         inv_m = Float32(1.0) / m
         inv_i = compute_local_inv_inertia(desc.shape_kind, desc.half_extents.x, desc.half_extents.y, desc.half_extents.z, m)
-        # Rounding would eat the small moments of a longer needle once it is turned.
-        var most = min(inv_i.x, min(inv_i.y, inv_i.z)) * MAX_INERTIA_RATIO
-        inv_i = Vec3f(min(inv_i.x, most), min(inv_i.y, most), min(inv_i.z, most))
+        inv_i = even_out_inertia(inv_i)
     elif desc.motion_type == BODY_KINEMATIC:
         flg |= BODY_FLAG_KINEMATIC
 
@@ -448,6 +470,8 @@ def physics_spawn_body(mut world: PhysicsWorld, desc: BodyDesc) -> UInt64:
     world.f32_col(world.off_ang_damp)[unsafe_offset=idx] = max(desc.angular_damping, Float32(0.0))
     world.f32_col(world.off_sleep_timer)[unsafe_offset=idx] = 0.0
     world.u32_col(world.off_flags)[unsafe_offset=idx] = flg
+    world.u32_col(world.off_layers)[unsafe_offset=idx] = 1
+    world.u32_col(world.off_mask)[unsafe_offset=idx] = ALL_LAYERS
     world.u32_col(world.off_shape)[unsafe_offset=idx] = desc.shape_kind
     world.u64_col(world.off_entity)[unsafe_offset=idx] = desc.user_entity_id
     _clear_state_row(world, idx)
@@ -697,6 +721,25 @@ def physics_get_velocity(world: PhysicsWorld, handle: UInt64) -> Vec3f:
         world.f32_col(world.off_vy)[unsafe_offset=idx],
         world.f32_col(world.off_vz)[unsafe_offset=idx],
     )
+
+
+def physics_set_layers(mut world: PhysicsWorld, handle: UInt64, layers: UInt32, mask: UInt32) -> Bool:
+    """Puts a body in the layers whose bits are set in `layers` and lets it touch those of `mask`.
+
+    Two bodies touch if each is in a layer of the other's mask. A body starts in layer 1 and touches
+    all. A change wakes the body and the ones next to it, which gain or lose a support.
+    """
+    if not physics_is_alive(world, handle):
+        return False
+    var idx = body_handle_index(handle)
+    ref old_layers = world.u32_col(world.off_layers)[unsafe_offset=idx]
+    ref old_mask = world.u32_col(world.off_mask)[unsafe_offset=idx]
+    if layers != old_layers or mask != old_mask:
+        old_layers = layers
+        old_mask = mask
+        _wake_neighbors(world, idx)
+        _wake_index(world, idx)
+    return True
 
 
 def physics_is_sleeping(world: PhysicsWorld, handle: UInt64) -> Bool:

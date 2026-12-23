@@ -52,8 +52,11 @@ def _root(parent: Pointer[UInt32, MutUntrackedOrigin], i: Int) -> Int:
 
 
 @always_inline
-def _join(world: PhysicsWorld, parent: Pointer[UInt32, MutUntrackedOrigin], a: Int, b: Int):
-    """Merges the islands of two bodies under the lower root. Fixed bodies do not connect islands."""
+def _join(
+    world: PhysicsWorld, parent: Pointer[UInt32, MutUntrackedOrigin], state: Pointer[UInt32, MutUntrackedOrigin], a: Int, b: Int
+):
+    """Merges the islands of two bodies under the lower root. Fixed bodies do not connect islands, but
+    hold them up."""
     var flags = world.u32_col(world.off_flags)
     var timer = world.f32_col(world.off_sleep_timer)
     var both = flags[unsafe_offset=a] & flags[unsafe_offset=b] & BODY_FLAG_DYNAMIC
@@ -62,48 +65,62 @@ def _join(world: PhysicsWorld, parent: Pointer[UInt32, MutUntrackedOrigin], a: I
             timer[unsafe_offset=b] = 0.0
         if is_driven(world, b):
             timer[unsafe_offset=a] = 0.0
+        state[unsafe_offset=a] |= HELD
+        state[unsafe_offset=b] |= HELD
         return
     var ra = _root(parent, a)
     var rb = _root(parent, b)
     parent[unsafe_offset=max(ra, rb)] = UInt32(min(ra, rb))
 
 
+# What is known of a body, gathered at the root of its island
+comptime RESTLESS: UInt32 = 1
+comptime HELD: UInt32 = 2
+
+
 def update_sleep(mut world: PhysicsWorld, bank: PhysicsJointBank, dt: Float32):
-    """Puts the islands to sleep whose bodies have all been slow for `sleep_delay_sec`."""
+    """Puts the islands to sleep whose bodies have all been slow for `sleep_delay_sec`.
+
+    With gravity, an island also has to touch something fixed or hang from it. What is slow without a
+    hold is at the top of a throw, which lasts longer the weaker the gravity.
+    """
     if not _advance_timers(world, dt):
         return
     var n = world.high_water
     var flags = world.u32_col(world.off_flags)
     var timer = world.f32_col(world.off_sleep_timer)
     var island = world.u32_col(world.arrays.island)
-    var restless = world.u32_col(world.arrays.mark)
+    var state = world.u32_col(world.arrays.mark)
     for i in range(0, n, TILE_WIDTH):
         # The island of a sleeping body stays: it names the group that wakes together.
         var self_index = TileU32(0, 1, 2, 3, 4, 5, 6, 7) + UInt32(i)
         var old = island.unsafe_load[width=TILE_WIDTH](i)
         island.unsafe_store[width=TILE_WIDTH](i, _awake_dynamic(world, i).select(self_index, old))
-        restless.unsafe_store[width=TILE_WIDTH](i, TileU32(0))
+        state.unsafe_store[width=TILE_WIDTH](i, TileU32(0))
     var cache = patches_at(world, world.arrays.cache_a)
     for i in range(world.arrays.patch_count):
         if (cache[unsafe_offset=i].flags & PATCH_TOUCHING) != 0:
-            _join(world, island, Int(cache[unsafe_offset=i].body_a), Int(cache[unsafe_offset=i].body_b))
+            _join(world, island, state, Int(cache[unsafe_offset=i].body_a), Int(cache[unsafe_offset=i].body_b))
     for k in range(bank.joint_count):
         var a, b, moves = joint_bodies(world, bank, k)
         if moves:
-            _join(world, island, a, b)
+            _join(world, island, state, a, b)
 
     var awake = BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC
     var kinds = awake | BODY_FLAG_SLEEPING
     for i in range(n):
-        if (flags[unsafe_offset=i] & kinds) == awake and timer[unsafe_offset=i] < world.sleep_delay_sec:
-            restless[unsafe_offset=_root(island, i)] = 1
+        if (flags[unsafe_offset=i] & kinds) == awake:
+            var own = state[unsafe_offset=i] | (RESTLESS if timer[unsafe_offset=i] < world.sleep_delay_sec else UInt32(0))
+            state[unsafe_offset=_root(island, i)] |= own
+    var falls = Vec3f(world.gravity_x, world.gravity_y, world.gravity_z).length_sq() > Float32(0.0)
+    var ready = HELD if falls else UInt32(0)
     var slept = False
     var still = Vec3f(0.0, 0.0, 0.0)
     for i in range(n):
         if (flags[unsafe_offset=i] & kinds) != awake:
             continue
         var r = _root(island, i)
-        if restless[unsafe_offset=r] != 0:
+        if (state[unsafe_offset=r] & (RESTLESS | ready)) != ready:
             continue
         # Roots are the lowest index, so the entry of a root is final before its members use it.
         island[unsafe_offset=i] = UInt32(r)

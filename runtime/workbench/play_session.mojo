@@ -1,5 +1,5 @@
 from std.memory import OpaquePointer
-from abi.host import AllocPagesFn, FrameState, FreePagesFn, HostIoTable
+from abi.host import AllocPagesFn, DispatchJobsFn, FrameState, FreePagesFn, HostIoTable
 from audio import audio_reset_playback
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.query import sincos_tile
@@ -99,13 +99,13 @@ def _pie_populate_physics(mut state: EditorWorldState, world: EcsWorld, alloc_fn
     return sim_build_physics(state.physics, world, alloc_fn, free_fn)
 
 
-def pie_step_physics(mut state: EditorWorldState, dt_sec: Float32):
+def pie_step_physics(mut state: EditorWorldState, dt_sec: Float32, dispatch_jobs: Optional[DispatchJobsFn] = None):
     """Steps Play-in-Editor SoA physics, triggers modal impact audio on contacts, and syncs awake bodies."""
     if state.mode != EDITOR_MODE_PLAY or state.pie_physics_enabled == 0 or state.physics.storage_ptr == 0:
         return
     _ = sim_step_physics_with_audio(
         state.ecs, state.physics, state.audio, state.pie_snapshot_ptr, state.pie_snapshot_cap,
-        dt_sec, state.materials.published, state.meshes.builtin_pool,
+        dt_sec, state.materials.published, state.meshes.builtin_pool, dispatch_jobs,
     )
 
 

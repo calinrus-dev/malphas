@@ -270,7 +270,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
         if not restarted and cur_running != 0 and dt > 0.0:
             wp[].last_collision_triggers = sim_step_physics_with_audio(
                 wp[].ecs, wp[].physics, wp[].audio,
-                wp[].contact_scratch_ptr, wp[].contact_scratch_cap, dt, False, True,
+                wp[].contact_scratch_ptr, wp[].contact_scratch_cap, dt, False, True, h[].dispatch_jobs_fn,
             )
             if (fp[].frame_flags & FRAME_FLAG_PROJECT) != 0 and fp[].io_table_ptr != 0:
                 sim_bind_host_swarm_resource(wp[].ecs, fp[].gpu_telemetry_ptr)

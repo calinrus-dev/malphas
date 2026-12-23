@@ -9,7 +9,7 @@ comptime PATCHES_PER_BODY: Int = 6  # Contact patches kept by the solver; packed
 
 comptime CONTACT_COLORS: Int = 23    # Body-disjoint batches; bodies with more contacts overflow
 comptime CONTACT_TILE_ROWS: Int = 100  # 8-lane rows of one contact tile (see contact_solver.mojo)
-comptime ARM_ROWS: Int = 7           # 8-lane rows of one point in `cache_a` while the solver runs
+comptime ARM_ROWS: Int = 4           # 8-lane rows of one point in `cache_a` while the solver runs
 comptime STATE_FLOATS: Int = 32      # Four 8-float rows per solver body (see dynamics.mojo)
 comptime STATE_DQW: Int = 15         # w of the turn since the start of the step
 comptime STATE_QW: Int = 27          # w of the current orientation

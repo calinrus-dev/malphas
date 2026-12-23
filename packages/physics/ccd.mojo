@@ -16,13 +16,15 @@ from .joint_bank import PhysicsJointBank, drop_joined_pairs, joint_bodies
 from .storage import COL_START
 from .types import (
     BODY_FLAG_ALIVE, BODY_FLAG_CCD, BODY_FLAG_DYNAMIC, BODY_FLAG_SLEEPING, BODY_FLAG_TRIGGER, SHAPE_BOX,
-    SHAPE_SPHERE,
+    SHAPE_HULL, SHAPE_SPHERE,
 )
-from .world import PhysicsWorld, _store_vec3, body_quat, load_vec3
+from .hull_bodies import body_core
+from .world import PhysicsWorld, _store_vec3, body_quat, layers_meet, load_vec3
 
 # Overlap a sweep looks for before it calls a touch: a body that slides over flush tiles does not
 # hit their edges.
 comptime SWEEP_SLOP: Float32 = 0.005
+comptime HULL_SLOP: Float32 = 0.01  # Share of the inner ball. A hull shrinks to its center, and a long one most at its ends
 comptime SWEEP_SLOP_SHARE: Float32 = 0.1  # Of the inner radius
 
 # Marks of the bodies being swept
@@ -91,17 +93,15 @@ def sweep_body(world: PhysicsWorld, a: Int, b: Int, t_max: Float64) -> TouchTime
     A body whose inner ball already overlaps that much at the start belongs to the contact solver.
     """
     var slop = _slop(world, a)
-    var shape = world.u32_col(world.off_shape)
-    var half = load_vec3(world, world.off_hx, world.off_hy, world.off_hz, a)
+    # A sharp body needs a round margin to measure an overlap with another one. It stays inside the body.
     var round_edge = Float32(0.0)
-    if shape[unsafe_offset=a] == SHAPE_BOX:
-        # A box needs a round margin to measure an overlap with another box. It stays inside the box.
+    if world.u32_col(world.off_shape)[unsafe_offset=a] == SHAPE_HULL:
+        slop = min(slop, HULL_SLOP * world.f32_col(world.off_inner)[unsafe_offset=a])
         round_edge = slop * Float32(2.0)
-        half = half - Vec3f(round_edge, round_edge, round_edge)
-    var core = ConvexCore.of(shape[unsafe_offset=a], half, body_quat(world, a))
-    var other = ConvexCore.of(
-        shape[unsafe_offset=b], load_vec3(world, world.off_hx, world.off_hy, world.off_hz, b), body_quat(world, b)
-    )
+    elif world.u32_col(world.off_shape)[unsafe_offset=a] == SHAPE_BOX:
+        round_edge = slop * Float32(2.0)
+    var core = body_core(world, a, round_edge)
+    var other = body_core(world, b)
     var from_a = _start(world, a)
     var from_b = _start(world, b)
     var way = _wide((_position(world, a) - from_a) - (_position(world, b) - from_b))
@@ -156,17 +156,15 @@ def _sweep_dynamic(world: PhysicsWorld, bank: PhysicsJointBank, a: Int):
         near = near & max_b.x.ge(TileF32(lo.x)) & max_b.y.ge(TileF32(lo.y)) & max_b.z.ge(TileF32(lo.z))
         if near.reduce_or():
             for k in range(TILE_WIDTH):
-                if near[k] and i + k != a and not _joined(world, bank, a, i + k):
+                if near[k] and i + k != a and layers_meet(world, a, i + k) and not _joined(world, bank, a, i + k):
                     _sweep_pair(world, a, i + k)
 
 
 def _sweep_plane(world: PhysicsWorld, a: Int, b: Int):
     """A body whose center started above a plane does not end the step under it."""
     var n = load_vec3(world, world.off_hx, world.off_hy, world.off_hz, b)
-    var shape = world.u32_col(world.off_shape)[unsafe_offset=a]
-    var half = load_vec3(world, world.off_hx, world.off_hy, world.off_hz, a)
-    var core = ConvexCore.of(shape, half, body_quat(world, a))
-    var reach = Float32(core.reach(_wide(n)) + core.radius)
+    var core = body_core(world, a)
+    var reach = Float32(core.reach(-_wide(n)) + core.radius)
     var before = (_start(world, a) - _start(world, b)).dot(n)
     var after = (_position(world, a) - _position(world, b)).dot(n)
     if before < Float32(0.0) or after - reach >= -_slop(world, a):
@@ -196,7 +194,7 @@ def stop_fast_bodies(mut world: PhysicsWorld, bank: PhysicsJointBank, dt: Float3
             continue
         for p in range(world.plane_count):
             var b = Int(world.u32_col(world.off_planes)[unsafe_offset=p])
-            if (flags[unsafe_offset=b] & BODY_FLAG_TRIGGER) == 0:
+            if (flags[unsafe_offset=b] & BODY_FLAG_TRIGGER) == 0 and layers_meet(world, i, b):
                 _sweep_plane(world, i, b)
         if (flags[unsafe_offset=i] & BODY_FLAG_CCD) != 0:
             _sweep_dynamic(world, bank, i)

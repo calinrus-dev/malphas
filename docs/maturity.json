@@ -140,7 +140,7 @@
         {
           "label": "Physics & Dynamics",
           "short_lines": ["Physics &", "Dynamics"],
-          "next": "Convex-hull colliders",
+          "next": "Static triangle-mesh colliders",
           "criteria": [
             {
               "id": "rigid_body_solver",
@@ -156,7 +156,7 @@
             {
               "id": "narrowphase_queries",
               "label": "Exact OBB/capsule/sphere casts & overlaps",
-              "weight": 25,
+              "weight": 20,
               "status": "verified",
               "checks": {
                 "file_exists": ["packages/physics/geometry.mojo", "packages/physics/narrowphase.mojo"],
@@ -166,7 +166,7 @@
             {
               "id": "joints_and_character",
               "label": "Joint constraints & capsule character controller",
-              "weight": 25,
+              "weight": 20,
               "status": "verified",
               "checks": {
                 "file_exists": ["packages/physics/joints.mojo", "packages/physics/character.mojo"],
@@ -186,6 +186,16 @@
             {
               "id": "convex_hulls",
               "label": "Convex-hull colliders",
+              "weight": 10,
+              "status": "verified",
+              "checks": {
+                "file_exists": ["packages/physics/hull.mojo", "packages/physics/hull_contact.mojo"],
+                "test_file": ["tests/test_physics_hull.mojo"]
+              }
+            },
+            {
+              "id": "static_meshes",
+              "label": "Static triangle-mesh colliders",
               "weight": 10,
               "status": "planned",
               "checks": {}

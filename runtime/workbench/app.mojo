@@ -689,7 +689,7 @@ def step_workbench_world(
         scene_set_sim_running(state.ecs, 1)
         state.mode = EDITOR_MODE_PLAY
     if state.mode == EDITOR_MODE_PLAY:
-        pie_step_physics(state, frame.dt_seconds)
+        pie_step_physics(state, frame.dt_seconds, dispatch_fn if has_dispatch else None)
         tick_project(state, frame)
         pie_mark_synced_positions(state)
     else:

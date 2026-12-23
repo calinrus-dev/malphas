@@ -73,6 +73,8 @@ struct _PairWriter(TrivialRegisterPassable):
     """
     var pairs: Pointer[UInt64, MutUntrackedOrigin]
     var role: Pointer[UInt32, MutUntrackedOrigin]
+    var layers: Pointer[UInt32, MutUntrackedOrigin]
+    var mask: Pointer[UInt32, MutUntrackedOrigin]
     var cap: Int
     var count: Int
     var next_victim: Int
@@ -96,6 +98,11 @@ struct _PairWriter(TrivialRegisterPassable):
 
     @always_inline
     def push(mut self, a: UInt32, b: UInt32, both_dynamic: Bool):
+        if (
+            (self.layers[unsafe_offset=Int(a)] & self.mask[unsafe_offset=Int(b)]) == 0
+            or (self.layers[unsafe_offset=Int(b)] & self.mask[unsafe_offset=Int(a)]) == 0
+        ):
+            return
         var at = self.count
         if at < self.cap:
             self.count += 1
@@ -634,7 +641,8 @@ def _find[fast: Bool](world: PhysicsWorld, mut dropped: UInt32) -> Int:
     var moving = 0
     _assign_roles[fast](world, present, moving)
     var out = _PairWriter(
-        world.u64_col(world.arrays.pairs), _scratch_u32(world, COL_ROLE), world.arrays.pair_cap, 0, 0, 0
+        world.u64_col(world.arrays.pairs), _scratch_u32(world, COL_ROLE), world.u32_col(world.off_layers),
+        world.u32_col(world.off_mask), world.arrays.pair_cap, 0, 0, 0,
     )
     comptime if not fast:
         _pairs_with_planes(world, out)
@@ -654,7 +662,8 @@ def find_pairs(world: PhysicsWorld, mut dropped: UInt32) -> Int:
     The bounds columns decide the overlap (touching counts). A pair needs a dynamic body and a
     moving one: awake dynamic, or kinematic with a velocity. `a` is the awake dynamic body, the
     lower index when both are, and the sleeping body when a kinematic one approaches it. `b` may
-    be a plane. Triggers take no part. Pairs that do not fit are counted in `dropped`.
+    be a plane. Triggers and bodies whose layers do not meet take no part. Pairs that do not fit are
+    counted in `dropped`.
     """
     return _find[False](world, dropped)
 
