@@ -56,16 +56,17 @@
 
 ### 30-Second CLI Flow (Release Bundle, No Pixi Required)
 
-Download a release bundle or follow the [2-Minute Getting Started Guide](docs/GETTING_STARTED.md) (Linux/macOS `./install.sh` or Windows [`scripts/install.ps1`](scripts/install.ps1)):
+Download the Linux x86-64 bundle from the [releases](https://github.com/calinrus-dev/malphas/releases) or follow the [2-Minute Getting Started Guide](docs/GETTING_STARTED.md) (Linux/macOS `./install.sh` or Windows [`scripts/install.ps1`](scripts/install.ps1)):
 
 ```bash
-tar -xzf malphas-0.1.0-linux-x86_64.tar.gz && cd malphas-0.1.0-linux-x86_64
+mkdir malphas-0.1.0 && tar -xzf malphas-engine-0.1.0-linux-x86_64.tar.gz -C malphas-0.1.0 --strip-components=1 && cd malphas-0.1.0
 ./install.sh                                           # links malphas, malphas-editor, malphas-player, malphas-baker, malphas-ctl
 malphas doctor                                         # verify Vulkan loader/ICDs, shaders, PAL & cores
 malphas new ~/games/my-game --template third-person    # blank | third-person | voxel
 malphas dev ~/games/my-game                            # open in Malphas Workbench (live Play + hot-reload)
-malphas pack ~/games/my-game --profile release         # zero-editor Player bundle + compressed MPAK + SHA256SUMS
 ```
+
+The release bundle does not compile a project's Mojo systems and cannot run `malphas pack`. Both need a [source checkout](docs/GETTING_STARTED.md#5-package-for-distribution-malphas-pack).
 
 ### Build & Verify from a Source Checkout (Linux x86-64)
 

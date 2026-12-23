@@ -64,7 +64,7 @@ External voxel games inherit the full engine stack without forking internals:
 2. **0.00 ms GPU Cursor Picking:** Visibility Resolve writes the hovered pixel's `entity_id` (`0x80000000 | inst_slot`) directly to coherent readback memory (`MalphasVkCaps.picked_entity_id`), enabling exact O(1) hovered-voxel identification alongside DDA raycasts.
 3. **Sirius RCPG Global Illumination & PBR Resolve:** Cook-Torrance GGX direct lighting, multi-light BDA (`1,024` dynamic lights), Sirius GI world cache, AgX/ACES/Neutral tonemapping, TAA, bloom, and atmospheric sky (`shaders/visibility_resolve.slang`).
 4. **Freestanding Mojo Simulation Packages:**
-   - `packages/ecs` (archetype ECS + deterministic FNV-64 state hashing & replay via `packages/ecs/replay.mojo`).
+   - `packages/ecs` (archetype ECS). Deterministic FNV-64 state hashing and replay live in `modules/sim_runtime/replay.mojo`.
    - `packages/physics` (rigid-body simulation for shattered voxel debris bursts & swept queries).
    - `packages/input`, `packages/math`, `packages/vfs`, `deps/stolas` (GPU SDF UI).
    - `deps/phoenix` (`phx_audio` real-time modal impact synthesis scaled by material hardness + Vulkan FDTD acoustic IR baking).
