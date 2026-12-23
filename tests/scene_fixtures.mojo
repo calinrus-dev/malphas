@@ -43,7 +43,8 @@ def _write(path: Pointer[UInt8, ImmAnyOrigin], data: OpaquePointer[ImmAnyOrigin]
 def _read(path: Pointer[UInt8, ImmAnyOrigin], dst: OpaquePointer[MutUntrackedOrigin], cap: UInt64, out_n: Pointer[UInt64, MutUntrackedOrigin]) abi("C") -> Int32:
     if path[] != 47:
         return -1
-    var fd = external_call["open", Int32](path, Int32(0))
+    # openat ignores the directory fd for an absolute path, and `open` clashes with the stdlib declaration.
+    var fd = external_call["openat", Int32](Int32(0), path, Int32(0))
     if fd < 0:
         return -1
     var got = external_call["read", Int](fd, dst, Int(cap))
