@@ -1,5 +1,8 @@
 """Top-level JSON argument lookup for Workbench commands."""
 
+from ui.ui import ui_parse_f32_bytes
+
+
 @always_inline
 def _is_ws(c: UInt8) -> Bool:
     return c == 32 or c == 9 or c == 10 or c == 13
@@ -120,3 +123,126 @@ def parse_opt_bool_arg(
         return 0
     var n = read_uint32(ptr, length, off)
     return n if n == 0 or n == 1 else -1
+
+
+def _json_hex4(ptr: Pointer[UInt8, ImmAnyOrigin], length: Int, at: Int) -> Int:
+    """Value of the four hexadecimal digits at `at`, or -1."""
+    if at + 4 > length:
+        return -1
+    var value = 0
+    for i in range(at, at + 4):
+        var c = Int(ptr[unsafe_offset=i])
+        if c >= 48 and c <= 57: value = value * 16 + c - 48
+        elif (c | 32) >= 97 and (c | 32) <= 102: value = value * 16 + (c | 32) - 87
+        else: return -1
+    return value
+
+
+def _json_get_str(
+    ptr: Pointer[UInt8, ImmAnyOrigin], length: Int, key: StringSpan,
+    out_buf: Pointer[UInt8, MutUntrackedOrigin], out_cap: Int, unique: Bool = False,
+) -> Int:
+    var p = find_argument(ptr, length, key, unique)
+    if p < 0 or p >= length or ptr[unsafe_offset=p] != 34:
+        return -1
+    p += 1
+    var w = 0
+    while p < length and ptr[unsafe_offset=p] != 34:
+        var ch = ptr[unsafe_offset=p]
+        if ch == 92 and p + 1 < length:
+            p += 1
+            var esc = ptr[unsafe_offset=p]
+            if esc == 110: ch = 10
+            elif esc == 114: ch = 13
+            elif esc == 116: ch = 9
+            elif esc == 117:
+                # Python's json.dumps writes every non-ASCII character this way.
+                var code = _json_hex4(ptr, length, p + 1)
+                p += 4
+                if (code >> 10) == 0x36:
+                    var low = -1
+                    if p + 2 < length and ptr[unsafe_offset=p + 1] == 92 and ptr[unsafe_offset=p + 2] == 117:
+                        low = _json_hex4(ptr, length, p + 3)
+                    if (low >> 10) != 0x37:
+                        return -1
+                    code = 0x10000 + ((code & 0x3FF) << 10) + (low & 0x3FF)
+                    p += 6
+                if code <= 0 or (code >> 11) == 0x1B:
+                    return -1
+                var extra = 0 if code < 0x80 else (1 if code < 0x800 else (2 if code < 0x10000 else 3))
+                ch = UInt8(code) if extra == 0 else UInt8(((0xFF00 >> (extra + 1)) & 0xFF) | (code >> (6 * extra)))
+                while extra > 0:
+                    if w + 1 < out_cap:
+                        out_buf[unsafe_offset=w] = ch
+                        w += 1
+                    extra -= 1
+                    ch = UInt8(0x80 | ((code >> (6 * extra)) & 0x3F))
+            else: ch = esc
+        if w + 1 < out_cap:
+            out_buf[unsafe_offset=w] = ch
+            w += 1
+        p += 1
+    if p >= length or ptr[unsafe_offset=p] != 34:
+        return -1
+    if out_cap > 0:
+        out_buf[unsafe_offset=w] = 0
+    return w
+
+
+def _json_get_f32(
+    ptr: Pointer[UInt8, ImmAnyOrigin], length: Int, key: StringSpan, mut out_val: Float32
+) -> Bool:
+    """Parses decimal or scientific notation (e.g. 1.5, -2.5e-3) into Float32."""
+    var p = find_argument(ptr, length, key)
+    if p < 0 or p >= length:
+        return False
+    var e = p
+    var exp_pos = -1
+    while e < length:
+        var c = ptr[unsafe_offset=e]
+        if (c >= 48 and c <= 57) or c == 45 or c == 43 or c == 46:
+            e += 1
+        elif (c == 101 or c == 69) and exp_pos < 0:
+            exp_pos = e
+            e += 1
+        else:
+            break
+    if e <= p:
+        return False
+    if exp_pos < 0:
+        return ui_parse_f32_bytes(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr) + p), e - p, out_val)
+    var mant: Float32 = 0.0
+    if not ui_parse_f32_bytes(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr) + p), exp_pos - p, mant):
+        return False
+    var ep = exp_pos + 1
+    var neg_e = False
+    if ep < e and ptr[unsafe_offset=ep] == 45:
+        neg_e = True; ep += 1
+    elif ep < e and ptr[unsafe_offset=ep] == 43:
+        ep += 1
+    var ex = 0
+    var dig = 0
+    while ep < e and ptr[unsafe_offset=ep] >= 48 and ptr[unsafe_offset=ep] <= 57:
+        ex = ex * 10 + Int(ptr[unsafe_offset=ep] - 48)
+        dig += 1; ep += 1
+    if dig == 0 or ex > 35:
+        return False
+    var v = Float64(mant)
+    for _ in range(ex):
+        v = v * 0.1 if neg_e else v * 10.0
+    out_val = Float32(v)
+    return True
+
+
+def _json_get_u32(
+    ptr: Pointer[UInt8, ImmAnyOrigin], length: Int, key: StringSpan, mut out_val: UInt32,
+    optional: Bool = False,
+) -> Bool:
+    var offset = find_argument(ptr, length, key, True)
+    if offset == -1:
+        return optional
+    var value = read_uint32(ptr, length, offset)
+    if value < 0:
+        return False
+    out_val = UInt32(value)
+    return True

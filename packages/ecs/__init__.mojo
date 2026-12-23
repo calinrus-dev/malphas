@@ -75,11 +75,8 @@ from .views import (
     ReadRow,
     ReadSlab,
     ReadTile,
-    add_col_4x,
-    copy_col_4x,
-    fma_col_4x,
-    scale_col_4x,
 )
+from .planar_views import add_col_4x, copy_col_4x, fma_col_4x, scale_col_4x
 from .archetype import (
     ENTITY_GEN_MASK,
     INVALID_ENTITY,
