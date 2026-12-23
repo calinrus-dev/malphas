@@ -1,6 +1,7 @@
 from std.builtin.rebind import downcast
 from std.reflection import reflect
 from std.sys import size_of, align_of
+from std.traits import is_trivially_copyable, is_trivially_deinitable
 from math.vec import TILE_WIDTH, TileF32
 from ecs.types import PlanarSchemaInfo
 from ecs.registry import (
@@ -179,6 +180,16 @@ def _name_contains_ptr_or_str(s: StringSpan) -> Bool:
         ):
             return True
     return False
+
+
+@always_inline
+def assert_pod_component[T: AnyType]():
+    """Components and resources are stored as bytes, so a `T` that owns memory would be read after it is freed."""
+    # Zero-size tags need not be `Copyable`: nothing of them is stored.
+    comptime assert size_of[T]() == 0 or (is_trivially_copyable[T] and is_trivially_deinitable[T]), (
+        "ECS components and resources are copied as bytes: the type must have a trivial copy and destructor, "
+        "so it cannot own memory"
+    )
 
 
 @always_inline

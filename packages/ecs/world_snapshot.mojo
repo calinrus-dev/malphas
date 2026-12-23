@@ -25,9 +25,10 @@ from ecs.world_storage import (
 )
 from ecs.world_spawn import ecs_spawn_dynamic_archetype_256, ecs_spawn_batch_dynamic_256
 from ecs.world_runtime import ecs_world_reset
+from ecs.snapshot_ids import _snapshot_match_schemas, _snapshot_register_schemas, _snapshot_write_schemas
 from ecs.world_snapshot_val import (
     SNAPSHOT_VERSION, SNAP_FLAG_HAS_BLOBS, SNAP_FLAG_HAS_SPARSE, SNAP_FLAG_HAS_RELATIONS,
-    SNAP_FLAG_EXACT_HANDLES, SNAP_FLAG_HAS_GENERATIONS, _align_up_4, _write_u64_align4, _read_u64_align4,
+    SNAP_FLAG_EXACT_HANDLES, SNAP_FLAG_HAS_GENERATIONS, SNAP_FLAG_HAS_SCHEMAS, _align_up_4, _write_u64_align4, _read_u64_align4,
     _write_u32, _read_u32, _write_u16, _read_u16, _write_u8, _read_u8,
     _snapshot_validate_pass1, _map_exact_handles, _rebuild_restored_hierarchy_buckets, _spawn_exact_handles_arch,
 )
@@ -385,6 +386,9 @@ def ecs_world_snapshot_save(
             _copy_raw_bytes(out_buf_addr + off, UInt64(Int(world.generations().unsafe_offset(1))), gen_cnt * 4)
             off += UInt64(gen_cnt) * 4
 
+    # Section 5: Schemas of the runtime components in use
+    if not _snapshot_write_schemas(world, out_buf_addr, buf_bytes, off):
+        return 0
     return off
 
 
@@ -403,7 +407,24 @@ def ecs_world_snapshot_load(
     - Pass 1 (_snapshot_validate_pass1) validates every header, schema parity, budget, and bound with ZERO mutation.
     - Pass 2 restores planar, hot blobs, cold blobs, SparsePools, Relations, Hierarchy depth buckets, and change_epoch.
     - Exact snapshots preserve empty archetypes and validated GPU slot identities.
+    - Components with a saved schema take the id that their hash has in the world.
     """
+    var addr = in_buf_addr
+    if in_buf_addr != 0 and buf_bytes >= 44 and (_read_u32(in_buf_addr + 24) & SNAP_FLAG_HAS_SCHEMAS) != 0:
+        var rc = _snapshot_match_schemas(world, alloc_fn, free_fn, addr, buf_bytes)
+        if rc < 0:
+            return rc
+    var restored = _snapshot_load_matched(world, alloc_fn, free_fn, addr, buf_bytes, migrate_add_mask, replace_existing)
+    if addr != in_buf_addr:
+        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(addr)), _round_page_4k(buf_bytes))
+    return restored
+
+
+def _snapshot_load_matched(
+    mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+    in_buf_addr: UInt64, buf_bytes: UInt64, migrate_add_mask: UInt64, replace_existing: Bool,
+) -> Int32:
+    """Loads a snapshot whose component ids are those of the world."""
     var val = _snapshot_validate_pass1(world, in_buf_addr, buf_bytes, migrate_add_mask, replace_existing)
     if val.rc < 0:
         return val.rc
@@ -432,6 +453,10 @@ def ecs_world_snapshot_load(
 
     if replace_existing:
         ecs_world_reset(world, free_fn)
+    if (val.section_flags & SNAP_FLAG_HAS_SCHEMAS) != 0 and not _snapshot_register_schemas(world, alloc_fn, free_fn, in_buf_addr):
+        if ent_map_ptr != 0:
+            free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(ent_map_ptr)), ent_map_bytes)
+        return -4
     if val.saved_epoch > world.change_epoch:
         world.change_epoch = val.saved_epoch
 

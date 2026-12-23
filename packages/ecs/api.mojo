@@ -14,25 +14,26 @@ from ecs.access import (
 from ecs.archetype import Archetype, DEFAULT_MAX_ENTITIES, INVALID_ENTITY, ObserverFn, QueryCache, archetype_matches
 from ecs.handle import (
     Commands, ComponentId, EcsError, Entity, EventIter, EventWriter, OnDeletePolicy,
-    Res, ResMut, SystemCtx, TriggerKind, WorldRef, _ensure_comp_id, _observer_trampoline, _owns_cid,
+    Res, ResMut, SystemCtx, TriggerKind, WorldRef, _ensure_comp_id, _is_child_of, _observer_trampoline, _owns_cid, _relation_id,
     _spawner_all_planar_or_zst, _spawner_nonzero_count, _spawner_nth_nonzero,
     _system_trampoline, _world_get_by_cid, is_sparse_type,
 )
-from ecs.planar_meta import PlanarSchema, schema_hash_of
+from ecs.planar_meta import PlanarSchema, assert_pod_component, schema_hash_of
 from ecs.planar_typed import ecs_get_inherited, ecs_set_typed
 from ecs.query import query_dispatch_arch_slabs
 from ecs.query_cursor import (
     _Q_CACHE_ARCHS, _Q_MATCH_WORDS, _QueryCursor, _changed_tiles, _has_sparse_filter, _mark_mut_from_slots,
-    _mark_mut_tile_from_slots, _prefetch_next_slab, _resolve_arch_slots, _resolve_slab_from_slots,
+    _prefetch_next_slab, _resolve_arch_slots, _resolve_slab_from_slots,
 )
+from ecs.query_iter import MutRowIter, MutSlabIter, MutTileIter, ReadRowIter, ReadSlabIter, ReadTileIter
 from ecs.registry import CompMask256, EcsSchedule, EventRecord, SystemRunFn, schedule_build
 from ecs.slab import COMP_DISABLED, COMP_PREFAB, slab_header
-from ecs.sparse_rel import WILDCARD_TARGET
+from ecs.sparse_rel import REL_FLAG_ON_DELETE_CASCADE, WILDCARD_TARGET
 from ecs.typed_views import StorageClass
 from ecs.types import AllocPagesFn, DispatchJobsFn, FreePagesFn
-from ecs.views import MutRow, MutSlab, MutTile, ReadRow, ReadSlab, ReadTile, _query_has_changed, _query_has_mut, _query_writes_cold
+from ecs.views import MutSlab, MutTile, _query_has_changed, _query_has_mut, _query_writes_cold
 from ecs.world_core import EcsWorld, ecs_advance_epoch, ecs_is_alive, ecs_register_observer_comp_id, ecs_world_destroy, ecs_world_init
-from ecs.world_hierarchy import ecs_propagate_planar_3f, ecs_reparent
+from ecs.world_hierarchy import ecs_propagate_planar_3f, ecs_remove_parent, ecs_reparent
 from ecs.world_despawn import ecs_despawn, ecs_despawn_recursive
 from ecs.world_mutate import ecs_insert_planar_fast, ecs_transition_comp_id
 from ecs.world_prefab import ecs_instantiate_prefab
@@ -111,123 +112,8 @@ struct Schedule(Movable):
 
 
 # =========================================================================
-# 3-Tier Iterators, `Query[*Ts]` & Cached `Spawner[*Ts]`
+# `Query[*Ts]` & Cached `Spawner[*Ts]`
 # =========================================================================
-struct ReadSlabIter[origin: ImmOrigin, *Ts: AccessMarker](Iterator, Movable):
-    comptime Element = ReadSlab[Self.origin, *Self.Ts]
-    var _cur: _QueryCursor[*Self.Ts]
-    @always_inline
-    def __init__(out self, var cur: _QueryCursor[*Self.Ts]): self._cur = cur^
-    @always_inline
-    def __iter__(var self) -> Self: return self^
-    @always_inline
-    def __next__(mut self) raises StopIteration -> Self.Element:
-        if not self._cur.next_slab(): raise StopIteration()
-        var bases = Array[UInt64, len(Self.Ts)](fill=0)
-        self._cur.resolve(False, bases)
-        return ReadSlab[Self.origin, *Self.Ts](self._cur.cur_slab, bases^, UInt32(self._cur.cur_count), UInt32(self._cur.cur_cap))
-
-
-struct MutSlabIter[origin: MutOrigin, *Ts: AccessMarker](Iterator, Movable):
-    comptime Element = MutSlab[Self.origin, *Self.Ts]
-    var _cur: _QueryCursor[*Self.Ts]
-    @always_inline
-    def __init__(out self, var cur: _QueryCursor[*Self.Ts]): self._cur = cur^
-    @always_inline
-    def __iter__(var self) -> Self: return self^
-    @always_inline
-    def __next__(mut self) raises StopIteration -> Self.Element:
-        if not self._cur.next_slab(): raise StopIteration()
-        var bases = Array[UInt64, len(Self.Ts)](fill=0)
-        self._cur.resolve(True, bases)
-        _mark_mut_from_slots[*Self.Ts](self._cur.cur_slab, self._cur.cur_slots, self._cur.cur_count, self._cur.cur_epoch)
-        return MutSlab[Self.origin, *Self.Ts](self._cur.cur_slab, bases^, UInt32(self._cur.cur_count), UInt32(self._cur.cur_cap))
-
-
-struct MutTileIter[origin: MutOrigin, *Ts: AccessMarker](Iterator, Movable):
-    comptime Element = MutTile[Self.origin, *Self.Ts]
-    var _cur: _QueryCursor[*Self.Ts]; var _slab: MutSlab[Self.origin, *Self.Ts]; var _last_slab: UInt64
-    @always_inline
-    def __init__(out self, var cur: _QueryCursor[*Self.Ts]):
-        self._cur = cur^; self._slab = MutSlab[Self.origin, *Self.Ts](0, Array[UInt64, len(Self.Ts)](fill=0), 0, 0); self._last_slab = 0
-    @always_inline
-    def __iter__(var self) -> Self: return self^
-    @always_inline
-    def __next__(mut self) raises StopIteration -> Self.Element:
-        if not self._cur.next_tile(): raise StopIteration()
-        if self._cur.cur_slab != self._last_slab:
-            var bases = Array[UInt64, len(Self.Ts)](fill=0); self._cur.resolve(True, bases)
-            self._slab = MutSlab[Self.origin, *Self.Ts](self._cur.cur_slab, bases^, UInt32(self._cur.cur_count), UInt32(self._cur.cur_cap))
-            self._last_slab = self._cur.cur_slab
-        var t = self._cur.tile_idx
-        _mark_mut_tile_from_slots[*Self.Ts](self._cur.cur_slab, self._cur.cur_slots, t, self._cur.cur_epoch)
-        return MutTile[Self.origin, *Self.Ts](self._slab, t, self._cur.row_end - self._cur.row_idx)
-
-
-struct ReadTileIter[origin: ImmOrigin, *Ts: AccessMarker](Iterator, Movable):
-    comptime Element = ReadTile[Self.origin, *Self.Ts]
-    var _cur: _QueryCursor[*Self.Ts]; var _slab: ReadSlab[Self.origin, *Self.Ts]; var _last_slab: UInt64
-    @always_inline
-    def __init__(out self, var cur: _QueryCursor[*Self.Ts]):
-        self._cur = cur^; self._slab = ReadSlab[Self.origin, *Self.Ts](0, Array[UInt64, len(Self.Ts)](fill=0), 0, 0); self._last_slab = 0
-    @always_inline
-    def __iter__(var self) -> Self: return self^
-    @always_inline
-    def __next__(mut self) raises StopIteration -> Self.Element:
-        if not self._cur.next_tile(): raise StopIteration()
-        if self._cur.cur_slab != self._last_slab:
-            var bases = Array[UInt64, len(Self.Ts)](fill=0); self._cur.resolve(False, bases)
-            self._slab = ReadSlab[Self.origin, *Self.Ts](self._cur.cur_slab, bases^, UInt32(self._cur.cur_count), UInt32(self._cur.cur_cap))
-            self._last_slab = self._cur.cur_slab
-        return ReadTile[Self.origin, *Self.Ts](self._slab, self._cur.tile_idx, self._cur.row_end - self._cur.row_idx)
-
-
-struct MutRowIter[origin: MutOrigin, *Ts: AccessMarker](Iterator, Movable):
-    comptime Element = MutRow[Self.origin, *Self.Ts]
-    var _cur: _QueryCursor[*Self.Ts]; var _slab: MutSlab[Self.origin, *Self.Ts]; var _last_slab: UInt64
-    @always_inline
-    def __init__(out self, var cur: _QueryCursor[*Self.Ts]):
-        self._cur = cur^; self._slab = MutSlab[Self.origin, *Self.Ts](0, Array[UInt64, len(Self.Ts)](fill=0), 0, 0); self._last_slab = 0
-    @always_inline
-    def __iter__(var self) -> Self: return self^
-    @always_inline
-    def __next__(mut self) raises StopIteration -> Self.Element:
-        while True:
-            while self._cur.row_idx >= self._cur.row_end:
-                if not self._cur.next_tile(): raise StopIteration()
-                if self._cur.cur_slab != self._last_slab:
-                    var bases = Array[UInt64, len(Self.Ts)](fill=0); self._cur.resolve(True, bases)
-                    self._slab = MutSlab[Self.origin, *Self.Ts](self._cur.cur_slab, bases^, UInt32(self._cur.cur_count), UInt32(self._cur.cur_cap))
-                    self._last_slab = self._cur.cur_slab
-            self._cur.row_idx += 1
-            if self._cur.row_in_pools(self._cur.row_idx - 1): break
-        var r = self._cur.row_idx - 1
-        return MutRow[Self.origin, *Self.Ts](self._slab, r, self._cur.world_addr, self._cur.comp_ids, self._cur.cur_slots, self._cur.cur_epoch)
-
-
-struct ReadRowIter[origin: ImmOrigin, *Ts: AccessMarker](Iterator, Movable):
-    comptime Element = ReadRow[Self.origin, *Self.Ts]
-    var _cur: _QueryCursor[*Self.Ts]; var _slab: ReadSlab[Self.origin, *Self.Ts]; var _last_slab: UInt64
-    @always_inline
-    def __init__(out self, var cur: _QueryCursor[*Self.Ts]):
-        self._cur = cur^; self._slab = ReadSlab[Self.origin, *Self.Ts](0, Array[UInt64, len(Self.Ts)](fill=0), 0, 0); self._last_slab = 0
-    @always_inline
-    def __iter__(var self) -> Self: return self^
-    @always_inline
-    def __next__(mut self) raises StopIteration -> Self.Element:
-        while True:
-            while self._cur.row_idx >= self._cur.row_end:
-                if not self._cur.next_tile(): raise StopIteration()
-                if self._cur.cur_slab != self._last_slab:
-                    var bases = Array[UInt64, len(Self.Ts)](fill=0); self._cur.resolve(False, bases)
-                    self._slab = ReadSlab[Self.origin, *Self.Ts](self._cur.cur_slab, bases^, UInt32(self._cur.cur_count), UInt32(self._cur.cur_cap))
-                    self._last_slab = self._cur.cur_slab
-            self._cur.row_idx += 1
-            if self._cur.row_in_pools(self._cur.row_idx - 1): break
-        var r = self._cur.row_idx - 1
-        return ReadRow[Self.origin, *Self.Ts](self._slab, r, self._cur.world_addr, self._cur.comp_ids)
-
-
 struct Query[*Ts: AccessMarker](Copyable, Movable):
     """Cached 256-bit ECS query with comptime aliasing proof, auto-dirty epochs, and 3 safe tiers.
 
@@ -679,6 +565,7 @@ struct World(Movable):
     def flush_commands(mut self) -> UInt32: return ecs_cmd_flush(self._raw, self._alloc, self._free)
 
     def insert_resource[T: Copyable & Deinitable](mut self, val: T) -> Bool:
+        assert_pod_component[T]()
         var h = schema_hash_of[T]()
         var rid = ecs_find_resource_by_hash(self._raw, h)
         if rid < 0:
@@ -741,34 +628,41 @@ struct World(Movable):
         return 0 if (lcid < 0 or wcid < 0) else ecs_propagate_planar_3f(self._raw, lcid, wcid)
 
     def add_relation[R: AnyType](mut self, src: Entity, dst: Entity, policy: OnDeletePolicy = OnDeletePolicy.remove, payload: UInt32 = 0) -> Bool:
-        var h = schema_hash_of[R](); var rid = ecs_find_relation_by_hash(self._raw, h)
-        if rid == 0:
-            rid = ecs_register_relation(self._raw, self._alloc, self._free, h, policy.to_flags())
+        comptime if _is_child_of[R]():
+            # The hierarchy orphans children on despawn and keeps no payload.
+            return payload == 0 and (policy.to_flags() & REL_FLAG_ON_DELETE_CASCADE) == 0 and self.reparent(src, dst)
+        else:
+            var h = schema_hash_of[R](); var rid = ecs_find_relation_by_hash(self._raw, h)
             if rid == 0:
-                return False
-        return ecs_add_relation(self._raw, self._alloc, self._free, src.raw(), rid, dst.raw(), payload)
+                rid = ecs_register_relation(self._raw, self._alloc, self._free, h, policy.to_flags())
+                if rid == 0:
+                    return False
+            return ecs_add_relation(self._raw, self._alloc, self._free, src.raw(), rid, dst.raw(), payload)
 
     @always_inline
     def remove_relation[R: AnyType](mut self, src: Entity, dst: Entity) -> Bool:
-        var rid = ecs_find_relation_by_hash(self._raw, schema_hash_of[R]())
-        return False if rid == 0 else ecs_remove_relation(self._raw, src.raw(), rid, dst.raw())
+        comptime if _is_child_of[R]():
+            return ecs_remove_parent(self._raw, self._alloc, self._free, src.raw(), dst.raw())
+        else:
+            var rid = ecs_find_relation_by_hash(self._raw, schema_hash_of[R]())
+            return False if rid == 0 else ecs_remove_relation(self._raw, src.raw(), rid, dst.raw())
     @always_inline
     def has_relation[R: AnyType](self, src: Entity, dst: Entity) -> Bool:
-        var rid = ecs_find_relation_by_hash(self._raw, schema_hash_of[R]())
+        var rid = _relation_id[R](self._raw)
         return False if rid == 0 else ecs_has_relation(self._raw, src.raw(), rid, dst.raw())
     @always_inline
     def has_any_relation[R: AnyType](self, src: Entity) -> Bool:
-        var rid = ecs_find_relation_by_hash(self._raw, schema_hash_of[R]())
+        var rid = _relation_id[R](self._raw)
         return False if rid == 0 else ecs_has_relation(self._raw, src.raw(), rid, WILDCARD_TARGET)
 
     def relation_targets[R: AnyType](self, src: Entity, out_buf: Span[Entity, _]) -> Int:
-        var rid = ecs_find_relation_by_hash(self._raw, schema_hash_of[R]())
+        var rid = _relation_id[R](self._raw)
         if rid == 0 or len(out_buf) == 0:
             return 0
         return ecs_query_relation_targets(self._raw, src.raw(), rid, Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(out_buf.unsafe_ptr())), len(out_buf))
 
     def relation_sources[R: AnyType](self, dst: Entity, out_buf: Span[Entity, _]) -> Int:
-        var rid = ecs_find_relation_by_hash(self._raw, schema_hash_of[R]())
+        var rid = _relation_id[R](self._raw)
         if rid == 0 or len(out_buf) == 0:
             return 0
         return ecs_query_relation_sources(self._raw, rid, dst.raw(), Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(out_buf.unsafe_ptr())), len(out_buf))

@@ -82,7 +82,7 @@ from ecs.world_storage import (
     ecs_remove_relation,
     ecs_remove_sparse_component,
 )
-from ecs.world_hierarchy import ecs_reparent
+from ecs.world_hierarchy import ecs_remove_parent, ecs_reparent
 from ecs.world_spawn import ecs_spawn_archetype
 from ecs.world_despawn import ecs_despawn, ecs_despawn_recursive
 from ecs.world_mutate import (
@@ -331,7 +331,10 @@ def ecs_cmd_flush(mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePage
             elif c.op == CMD_ADD_RELATION:
                 _ = ecs_add_relation(world, alloc_fn, free_fn, c.entity_id, c.comp_id, c.aux_u64, c.payload_len)
             elif c.op == CMD_REMOVE_RELATION:
-                _ = ecs_remove_relation(world, c.entity_id, c.comp_id, c.aux_u64)
+                if c.comp_id == 0:  # `unrelate[ChildOf]`; relation ids start at 1.
+                    _ = ecs_remove_parent(world, alloc_fn, free_fn, c.entity_id, c.aux_u64)
+                else:
+                    _ = ecs_remove_relation(world, c.entity_id, c.comp_id, c.aux_u64)
             elif c.op == CMD_SEND_EVENT:
                 _ = ecs_send_event(world, Int(c.comp_id), EventRecord(c.entity_id, c.aux_u64, c.extra_u64, c.x, c.y))
             total += 1
