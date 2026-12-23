@@ -619,7 +619,7 @@ def draw_inspector_panel(
             var ih = th.scaled(25.0)
             var items = 2
             for kind in range(1, 6):
-                var cid = attachment_id(cids, UInt32(kind))
+                var cid = attachment_id(state.ecs, eid, cids, UInt32(kind))
                 if cid >= 0 and not mask256.has(cid):
                     items += 1
             var mh = ih * Float32(items) + th.pad_xs * 2.0
@@ -631,7 +631,7 @@ def draw_inspector_panel(
             var iy = mr.y + th.pad_xs
             var iw = mr.w - th.pad_xs * 2.0
             for kind in range(1, 6):
-                var cid = attachment_id(cids, UInt32(kind))
+                var cid = attachment_id(state.ecs, eid, cids, UInt32(kind))
                 if cid < 0 or mask256.has(cid): continue
                 var label = String("Point light")
                 var icon = ICON_LIGHT

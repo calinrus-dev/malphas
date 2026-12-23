@@ -15,7 +15,7 @@ from test_core import (
 )
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.commands import (
-    CMD_DELETE, CMD_NEW_SCENE, CMD_REPLACE_MESH,
+    CMD_ATTACH_SCENE_COMP, CMD_DELETE, CMD_NEW_SCENE, CMD_REPLACE_MESH,
     CMD_SPAWN_PRIMITIVE, CMD_UNDO, EditorCommand, editor_dispatch_command,
 )
 from workbench.mesh_sources import object_mesh, floor_target, rebind_scene_meshes
@@ -88,6 +88,13 @@ def main() raises:
     # Match the starter project's light, camera and meshes alongside a named prefab.
     assert_true(tool(state, frame, String('{"tool":"spawn_primitive","kind":"point"}')))
     assert_true(tool(state, frame, String('{"tool":"spawn_primitive","kind":"camera"}')))
+    # A camera cannot use a surface, whichever client asks for it.
+    var attach = EditorCommand.make(CMD_ATTACH_SCENE_COMP)
+    attach.arg0 = 2
+    attach.entity_id = state.selected_entity_id
+    var surface_serial = state.undo.serial
+    assert_true(not editor_dispatch_command(state, frame, attach, _test_alloc_pages, _test_free_pages).ok)
+    assert_equal(state.undo.serial, surface_serial)
     var slot = 0
     for kind in ["cube", "sphere", "torus", "first", "second", "third"]:
         assert_true(tool(state, frame, String('{"tool":"spawn_primitive","kind":"') + kind + '"}'))

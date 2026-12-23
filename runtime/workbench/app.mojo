@@ -515,8 +515,10 @@ def step_workbench_world(
 
     # True 0.0% idle gate fast-path: skip UI rebuild when completely idle and drain finished
     _ = skin_runtime_sync(state.skin, frame, alloc_fn, free_fn)
-    _ = skin_runtime_sync_ecs(state.ecs, state.skin)
-    var skin_animated = skin_runtime_tick(state.skin, frame, frame.dt_seconds)
+    var skin_animated = 0
+    if state.mode != EDITOR_MODE_PAUSED:
+        _ = skin_runtime_sync_ecs(state.ecs, state.skin)
+        skin_animated = skin_runtime_tick(state.skin, frame, frame.dt_seconds)
     var can_try_idle = (
         (frame.frame_flags & FRAME_FLAG_CLOSE_REQUEST) == 0
         and scene_sim_running(state.ecs) == 0
@@ -678,6 +680,8 @@ def step_workbench_world(
     state.pie_step_once = False
     if single_step:
         frame.dt_seconds = 1.0 / 60.0
+        _ = skin_runtime_sync_ecs(state.ecs, state.skin)
+        _ = skin_runtime_tick(state.skin, frame, frame.dt_seconds)
         scene_set_sim_running(state.ecs, 1)
         state.mode = EDITOR_MODE_PLAY
     if state.mode == EDITOR_MODE_PLAY:
