@@ -691,7 +691,7 @@ int main(int argc, char** argv) {
         frame.input_events_ptr     = (uint64_t)(uintptr_t)g_win32.events;
         frame.io_table_ptr         = (uint64_t)(uintptr_t)&io_table;
         const uint32_t reload_ev = malphas_reloader_poll(&asset_reloader);
-        if (project.root && (systems_stage || systems_lib)) {
+        if (project.root) {
             if (systems_lib && (!project_sys.handle || (reload_ev & MALPHAS_RELOAD_SYSTEM) != 0u)) {
                 (void)win32_project_try_reload_library(&project, &project_sys, systems_lib, &host, &proj_ops, g_win32_systems_stem);
             } else if (systems_stage && ((reload_ev & MALPHAS_RELOAD_SYSTEM) != 0u || frame.frame_index % 12u == 0u)) {

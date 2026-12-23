@@ -1,5 +1,6 @@
 """Update a generated project against an independent copy of the engine template."""
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -84,6 +85,20 @@ class ProjectUpdate(unittest.TestCase):
         result = update_project(self.game, apply=True)
         self.assertEqual(result["changes"], [BASELINE])
         self.assertEqual(update_project(self.game)["status"], "current")
+
+    def test_other_templates_update_from_their_own_files(self):
+        for template in ("third-person", "voxel"):
+            with self.subTest(template=template):
+                self.game = self.game.with_name(template)
+                new_project.create_project(self.game, template)
+                self.assertEqual(update_project(self.game)["status"], "current")
+                record = self.game / BASELINE  # Older projects did not name their template.
+                record.write_bytes(new_project.template_baseline(json.loads(record.read_bytes())["files"]))
+                source = f"{template.replace('-', '_').upper()}_GAMEPLAY"
+                with patch.object(new_project, source, "updated controls"):
+                    self.assertEqual(update_project(self.game, apply=True)["changes"], [GAME, BASELINE])
+                    self.assertEqual((self.game / GAME).read_bytes(), b"updated controls")
+                    self.assertEqual(update_project(self.game)["status"], "current")
 
     def test_legacy_and_invalid_records(self):
         record = self.game / BASELINE

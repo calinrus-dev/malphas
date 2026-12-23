@@ -1,4 +1,4 @@
-"""The core and SDK builds name a compiler that is too old before lowering any IR."""
+"""The build scripts name a compiler that is too old, target a portable CPU and stay within free memory."""
 
 import contextlib
 import io
@@ -90,3 +90,15 @@ class HostCore(unittest.TestCase):
                 self.assertEqual(core.read_bytes(), b"old" if fails else b"new")
                 self.assertEqual(sorted(p.name for p in core.parent.glob("*.so*")), [core.name])
                 self.assertIn("--target-cpu x86-64-v3", (stub / "mojo.args").read_text())
+
+
+class WorkbenchShards(unittest.TestCase):
+    def test_only_shards_that_fit_in_memory_run_together(self):
+        with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
+            from run_workbench_tests import shards_in_memory
+        with tempfile.TemporaryDirectory() as directory:
+            meminfo = Path(directory) / "meminfo"
+            self.assertEqual(shards_in_memory(4, meminfo), 4)
+            for free_gib, shards in ((3, 1), (10, 2), (64, 4)):
+                meminfo.write_text(f"MemTotal: 65536000 kB\nMemAvailable:   {free_gib << 20} kB\n")
+                self.assertEqual(shards_in_memory(4, meminfo), shards, free_gib)
