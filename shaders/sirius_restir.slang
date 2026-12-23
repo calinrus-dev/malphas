@@ -336,7 +336,7 @@ bool trace_secondary_bounce(
         SdfClipmapHeader64* hdr = (SdfClipmapHeader64*)rpc.bda_sdf_clipmap;
         if (hdr[0].flags != 0u) {
             float v0 = max(hdr[0].base_voxel_size, 0.05f);
-            float t = 1.15f * sdf_voxel_size(hdr, ro);
+            float t = 1.65f * sdf_voxel_size(hdr, ro);
             for (uint step = 0u; step < 48u; ++step) {
                 float3 p = ro + rd * t;
                 uint cas;
