@@ -32,6 +32,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - **Audio:** impact sound banks load with the right layout, survive a reset and ring out. Rooms use their baked reverb time, and a full mixer drops the least audible voice.
 - **Hot reload:** scene hooks point at the new core. The watcher notices replaced directories and dropped events.
 - **Workbench:** Duplicate copies lights, materials and cameras, Undo keeps the edited object selected, the rotate ring follows the pointer, and a typed value survives a click on another row. Assets drop under the pointer. Pause holds the skeletal pose, and a surface needs a mesh. Animation commands change the entity and can be undone, and the last layout change is saved. Delete and Duplicate act on the whole selection, a second Environment is refused, and the AI panel shows only the settings its provider uses.
+- **Projects:** `malphas dev` and `malphas play` open the scene of the project. An update compares `third-person` and `voxel` projects with their own template.
 - **Scene files:** a load matches components by schema, so a scene edited over two sessions loads in the Player.
 - **Assistant tools:** escaped text is decoded, unknown names are refused, and `spatial_view` lists the entities in view first.
 - **Hosts:** the Linux host exits when the X server dies. The Win32 host asks before closing, keeps drags that leave the window, releases keys on focus loss, handles Alt+F4 and scales with the display.

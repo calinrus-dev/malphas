@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
+from new_project import create_project  # noqa: E402
 from visual_diff import (  # noqa: E402
     PpmImage,
     analyze_frame,
@@ -296,45 +297,30 @@ class VisualDiffUnitTests(unittest.TestCase):
 
 
 class LiveHeadlessVulkanTests(unittest.TestCase):
+    def _render(self, out_ppm: Path, env: dict[str, str], *args: str) -> PpmImage:
+        pal, core, shaders, _ = _live_render_assets()
+        cmd = [
+            str(pal), "--core", str(core), "--shaders", str(shaders), "--headless-render",
+            "--width", "640", "--height", "360", "--max-frames", "3", "--swarm", "0", "--hide-ui",
+            "--screenshot", str(out_ppm), *args,
+        ]
+        proc = subprocess.run(
+            cmd, env={**os.environ, **env}, capture_output=True, text=True, timeout=180, check=False
+        )
+        self.assertEqual(proc.returncode, 0, f"{out_ppm.stem} render failed:\n{proc.stdout}\n{proc.stderr}")
+        self.assertTrue(out_ppm.is_file(), f"no {out_ppm.name}")
+        return read_ppm(out_ppm)
+
     def _run_headless_consistency(self, extra_env: dict[str, str], label: str) -> None:
         assets = _live_render_assets()
         if assets is None:
             self.skipTest("build/verify/pal_posix, host-player core, shaders, or showcase.mpak not built")
-        pal, core, shaders, pak = assets
-
-        width, height = 640, 360
-        env = os.environ.copy()
-        env.update(extra_env)
-
         with tempfile.TemporaryDirectory() as tmp:
-            frame_a = Path(tmp) / f"{label}_a.ppm"
-            frame_b = Path(tmp) / f"{label}_b.ppm"
-            for out_ppm in (frame_a, frame_b):
-                cmd = [
-                    str(pal),
-                    "--core", str(core),
-                    "--shaders", str(shaders),
-                    "--pak", str(pak),
-                    "--headless-render",
-                    "--width", str(width),
-                    "--height", str(height),
-                    "--max-frames", "3",
-                    "--swarm", "0",
-                    "--hide-ui",
-                    "--screenshot", str(out_ppm),
-                ]
-                proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=180, check=False)
-                self.assertEqual(
-                    proc.returncode,
-                    0,
-                    f"{label} headless render failed (rc={proc.returncode}):\n{proc.stdout}\n{proc.stderr}",
-                )
-                self.assertTrue(out_ppm.is_file(), f"{label} did not emit {out_ppm}")
-
-            img_a = read_ppm(frame_a)
-            img_b = read_ppm(frame_b)
-            self.assertEqual((img_a.width, img_a.height), (width, height))
-            self.assertEqual((img_b.width, img_b.height), (width, height))
+            img_a, img_b = (
+                self._render(Path(tmp) / f"{label}_{run}.ppm", extra_env, "--pak", str(assets[3])) for run in "ab"
+            )
+            self.assertEqual((img_a.width, img_a.height), (640, 360))
+            self.assertEqual((img_b.width, img_b.height), (640, 360))
 
             stats_a = analyze_frame(img_a)
             self.assertGreaterEqual(
@@ -359,6 +345,16 @@ class LiveHeadlessVulkanTests(unittest.TestCase):
         if _live_render_assets() is None:
             self.skipTest("live headless Vulkan artifacts not present in build/")
         self._run_headless_consistency({}, "default_vk")
+
+    def test_live_project_without_built_systems_shows_its_scene(self) -> None:
+        if _live_render_assets() is None:
+            self.skipTest("live headless Vulkan artifacts not present in build/")
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "game"
+            create_project(project)
+            demo = self._render(Path(tmp) / "demo.ppm", {}, "--pak", "@builtin")
+            game = self._render(Path(tmp) / "game.ppm", {}, "--pak", "@builtin", "--project", str(project))
+            self.assertLess(compare_images(demo, game).psnr, 30.0, "the Player drew its own scene")
 
     def test_live_headless_vulkan_lavapipe(self) -> None:
         if _live_render_assets() is None:

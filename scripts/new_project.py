@@ -322,11 +322,12 @@ def system_hashes(contents: dict[str, bytes]) -> dict[str, str]:
     return {name: hashlib.sha256(contents[name]).hexdigest() for name in SYSTEM_FILES}
 
 
-def template_baseline(hashes: dict[str, str]) -> bytes:
-    return (json.dumps({"schema": 1, "files": hashes}, indent=2) + "\n").encode()
+def template_baseline(hashes: dict[str, str], template: str = "blank") -> bytes:
+    name = {} if template == "blank" else {"template": template}
+    return (json.dumps({"schema": 1, **name, "files": hashes}, indent=2) + "\n").encode()
 
 
-def _template_contents(template: str) -> dict[str, bytes]:
+def template_contents(template: str) -> dict[str, bytes]:
     if template not in TEMPLATES:
         raise ValueError(f"Unsupported template {template!r}; expected one of {', '.join(TEMPLATES)}")
 
@@ -345,7 +346,7 @@ def _template_contents(template: str) -> dict[str, bytes]:
             "systems/gameplay.mojo": THIRD_PERSON_GAMEPLAY.encode("utf-8"),
             "README.md": THIRD_PERSON_README.encode("utf-8"),
         }
-        contents[BASELINE] = template_baseline(system_hashes(contents))
+        contents[BASELINE] = template_baseline(system_hashes(contents), template)
         return contents
 
     contents = {
@@ -355,12 +356,12 @@ def _template_contents(template: str) -> dict[str, bytes]:
         "systems/gameplay.mojo": VOXEL_GAMEPLAY.encode("utf-8"),
         "README.md": VOXEL_README.encode("utf-8"),
     }
-    contents[BASELINE] = template_baseline(system_hashes(contents))
+    contents[BASELINE] = template_baseline(system_hashes(contents), template)
     return contents
 
 
 def create_project(path: Path, template: str = "blank") -> None:
-    contents = _template_contents(template)
+    contents = template_contents(template)
     with ExitStack() as cleanup:
         path.mkdir(parents=True)
         cleanup.callback(path.rmdir)
