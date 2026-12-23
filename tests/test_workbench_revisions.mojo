@@ -73,6 +73,25 @@ def test_origin_aware_agent_undo_protects_human_edits() raises:
     _trk_end(track)
 
 
+def test_undo_keeps_the_edited_object_selected() raises:
+    var state = EditorWorldState()
+    assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
+    var frame = _make_empty_frame()
+    var ids = Array[UInt64, 2](fill=INVALID_ENTITY)
+    for i in range(2):
+        ids[i] = editor_dispatch_command(state, frame, EditorCommand.make(CMD_SPAWN), _test_alloc_pages, _test_free_pages).entity_id
+    for i in range(2):
+        var move = EditorCommand.make(CMD_SET_TRANSFORM)
+        move.entity_id = ids[i]; move.flags = CMD_FLAG_HAS_X; move.f0 = Float32(3.0)
+        state.selected_entity_id = ids[i]
+        assert_true(editor_dispatch_command(state, frame, move, _test_alloc_pages, _test_free_pages).ok)
+    assert_true(command(state, frame, CMD_UNDO))
+    assert_equal(state.selected_entity_id, ids[1])
+    assert_true(command(state, frame, CMD_DELETE) and command(state, frame, CMD_UNDO))
+    assert_equal(state.selected_entity_id, ids[0])
+    editor_world_destroy(state, _test_free_pages)
+
+
 def test_monotonic_editor_id_never_recycled_and_excluded_from_state_hash() raises:
     var track = _trk_begin()
     var state = EditorWorldState()
@@ -198,4 +217,5 @@ def main() raises:
     _ = io.audio_table_ptr
     _trk_end(track)
     test_origin_aware_agent_undo_protects_human_edits()
+    test_undo_keeps_the_edited_object_selected()
     test_monotonic_editor_id_never_recycled_and_excluded_from_state_hash()
