@@ -78,6 +78,11 @@ int32_t  malphas_mtex_parse(const uint8_t* data, size_t size, MalphasMtexView* o
 
 /* Vulkan 1.3 TLSF + Bindless PBR texture loader (Linux Vulkan backend) */
 struct MalphasVkRenderer;
+/* Parses the emission entries of the first material_count materials, the ones the loader reads, so a malformed
+   one is rejected while the live pool is intact. Upload failures (memory, texture or bindless slots) still happen
+   after the pool is freed. */
+int32_t malphas_vk_tex_check_mpak(const MalphasMpakView* mpak, uint32_t material_count);
+
 int32_t malphas_vk_tex_load_from_mpak(
     struct MalphasVkRenderer* r,
     const MalphasMpakView*    mpak,

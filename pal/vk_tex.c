@@ -325,6 +325,26 @@ static uint32_t upload_mtex_batched(MalphasVkRenderer* r, TexUploadBatch* batch,
     return slot;
 }
 
+static int emission_slice_parse(const MalphasMpakSlice* sl, MalphasMtexView* tv) {
+    return malphas_ktx2_parse(sl->data, (size_t)sl->size, tv) == 0 &&
+           (tv->header.format == MALPHAS_MTEX_FMT_RGBA8_SRGB || tv->header.format == MALPHAS_MTEX_FMT_BC7_SRGB ||
+            tv->header.format == MALPHAS_MTEX_FMT_ASTC4X4_SRGB);
+}
+
+int32_t malphas_vk_tex_check_mpak(const MalphasMpakView* mpak, uint32_t material_count) {
+    for (uint32_t m = 0u; mpak && m < material_count && m < MALPHAS_MAX_GPU_MATERIALS; ++m) {
+        char path[64];
+        MalphasMpakSlice sl;
+        MalphasMtexView tv;
+        snprintf(path, sizeof(path), "tex/%u_emission.ktx2", m);
+        if (malphas_mpak_find_path(mpak, path, &sl) == 0 && !emission_slice_parse(&sl, &tv)) {
+            fprintf(stderr, "Cannot load sRGB emission texture %s\n", path);
+            return -1;
+        }
+    }
+    return 0;
+}
+
 int32_t malphas_vk_tex_load_from_mpak(
     MalphasVkRenderer*    r,
     const MalphasMpakView* mpak,
@@ -359,9 +379,7 @@ int32_t malphas_vk_tex_load_from_mpak(
 
         snprintf(path, sizeof(path), "tex/%u_emission.ktx2", m);
         if (malphas_mpak_find_path(mpak, path, &sl) == 0) {
-            if (malphas_ktx2_parse(sl.data, (size_t)sl.size, &tv) == 0 &&
-                (tv.header.format == MALPHAS_MTEX_FMT_RGBA8_SRGB || tv.header.format == MALPHAS_MTEX_FMT_BC7_SRGB ||
-                 tv.header.format == MALPHAS_MTEX_FMT_ASTC4X4_SRGB)) {
+            if (emission_slice_parse(&sl, &tv)) {
                 emission_slots[m] = upload_mtex_batched(r, &batch, &tv);
             }
             if (emission_slots[m] == MALPHAS_BINDLESS_INVALID_SLOT) {
@@ -546,7 +564,8 @@ uint32_t malphas_vk_ui_backdrop_record(struct MalphasVkRenderer* r, void* cb_ptr
     malphas_vk_fill_image_barrier2(
         &b1[0], (VkImage)swap_image, VK_IMAGE_ASPECT_COLOR_BIT,
         VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
-        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+        VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
     );
     malphas_vk_fill_image_barrier2(

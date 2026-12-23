@@ -181,6 +181,7 @@ static int32_t load_device_dispatch(MalphasVkRenderer* r, PFN_vkGetDeviceProcAdd
     LOAD_DEV(cmd_draw,              PFN_vkCmdDraw,                    "vkCmdDraw");
     LOAD_DEV(cmd_dispatch,          PFN_vkCmdDispatch,                "vkCmdDispatch");
     LOAD_DEV(cmd_fill_buffer,       PFN_vkCmdFillBuffer,              "vkCmdFillBuffer");
+    LOAD_DEV(cmd_copy_buf,          PFN_vkCmdCopyBuffer,              "vkCmdCopyBuffer");
     LOAD_DEV(cmd_copy_buf_to_img,   PFN_vkCmdCopyBufferToImage,       "vkCmdCopyBufferToImage");
     LOAD_DEV(cmd_copy_img_to_buf,   PFN_vkCmdCopyImageToBuffer,       "vkCmdCopyImageToBuffer");
     LOAD_DEV(cmd_blit_img,          PFN_vkCmdBlitImage,               "vkCmdBlitImage");
@@ -527,7 +528,7 @@ int32_t malphas_vk_alloc_renderer_buffers(MalphasVkRenderer* r, MalphasVkCaps* c
     if (!r->mesh_vcounts || !r->mesh_alpha_mask || !r->mesh_bounds || !r->rt_blas || !r->rt_blas_bda || !r->buf_rt_blas ||
         !r->pbr_tex_images || !r->pbr_tex_allocs || !r->pbr_tex_views || !r->pbr_tex_slots) return -15;
     const VkFlags ssbo       = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-    const VkFlags ssbo_clr   = ssbo | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    const VkFlags ssbo_clr   = ssbo | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     const VkFlags ind_usage  = ssbo_clr | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
     const VkFlags dev_local  = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     const VkFlags host_vis   = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;

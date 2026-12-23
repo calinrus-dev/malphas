@@ -30,6 +30,11 @@
 static uint64_t g_next_handle = 0x1000ULL;
 static uint32_t g_next_slot   = 1u;
 
+/* Lets a test follow a device address from push constants back to host memory. */
+static struct { VkDeviceAddress bda; void* mapped; } g_mapped[64];
+static uint32_t g_mapped_count = 0u;
+static VkDeviceAddress g_swarm_source = 0ULL;
+
 int32_t malphas_vk_create_bda_buffer_ex(
     MalphasVkRenderer* r, VkDeviceSize size, VkFlags usage,
     VkFlags pref, VkFlags req, uint32_t map_cpu, BdaBuffer* out
@@ -42,8 +47,16 @@ int32_t malphas_vk_create_bda_buffer_ex(
     if (map_cpu && size > 0ULL) {
         out->mapped = calloc(1u, (size_t)size);
         if (!out->mapped) return -1;
+        g_mapped[g_mapped_count % 64u].bda = out->bda;
+        g_mapped[g_mapped_count++ % 64u].mapped = out->mapped;
     }
     return 0;
+}
+
+static const MalphasVoxelInstance32* host_view(VkDeviceAddress bda) {
+    for (uint32_t i = 0u; i < 64u; ++i)
+        if (g_mapped[i].bda == bda) return (const MalphasVoxelInstance32*)g_mapped[i].mapped;
+    return NULL;
 }
 
 void malphas_vk_destroy_bda_buffer(MalphasVkRenderer* r, BdaBuffer* b) {
@@ -170,6 +183,7 @@ static void mock_cmd_bind_desc(VkCommandBuffer cb, uint32_t bp, VkPipelineLayout
 static void mock_cmd_push_const(VkCommandBuffer cb, VkPipelineLayout l, VkFlags st, uint32_t off, uint32_t sz, const void* v) {
     (void)cb; (void)l; (void)st; (void)off;
     if (sz == sizeof(g_ccap.sdf)) memcpy(&g_ccap.sdf, v, sizeof(g_ccap.sdf));
+    if (sz == sizeof(SwarmPushConstantsGPU)) g_swarm_source = ((const SwarmPushConstantsGPU*)v)->bda_pos_scale;
 }
 static void mock_cmd_fill_buffer(VkCommandBuffer cb, VkBuffer b, VkDeviceSize off, VkDeviceSize sz, uint32_t data) {
     (void)cb; (void)b; (void)off; (void)sz; (void)data;
@@ -705,6 +719,18 @@ static int test_voxel_gpu_swarm_hooks(void) {
     (void)malphas_vk_swarm_drain_events(r, 1u, NULL, 0u, &alive_f1);
     CHECK(alive_f1 == 2u, "static frame preserves exact visible voxel count across double-buffered slots");
 
+    /* A write for the next frame must not change what the frame still in flight reads. */
+    CHECK(swarm_tbl->write_voxels(swarm_tbl->ctx, 4u, v, 1u) == 0, "write before submit");
+    malphas_vk_swarm_record_pass(r, (void*)1, 0u, 2u, 0.016f, 0.032f);
+    const MalphasVoxelInstance32* in_flight = host_view(g_swarm_source);
+    CHECK(in_flight != NULL && in_flight[4].pos[0] == 1.0f, "submitted frame reads the written voxel");
+    MalphasVoxelInstance32 moved = v[0];
+    moved.pos[0] = 9.0f;
+    CHECK(swarm_tbl->write_voxels(swarm_tbl->ctx, 4u, &moved, 1u) == 0, "write while the frame is pending");
+    CHECK(in_flight[4].pos[0] == 1.0f, "pending frame's input is not overwritten");
+    malphas_vk_swarm_record_pass(r, (void*)1, 1u, 3u, 0.016f, 0.048f);
+    CHECK(host_view(g_swarm_source)[4].pos[0] == 9.0f, "the next frame reads the new voxel");
+
     /* Frame 2 (after hiding v[1] via MALPHAS_VOXEL_FLAG_HIDDEN): sub-range 1-workgroup dispatch, count drops to 1 */
     v[1].damage_u8_packed = 220u;
     v[1].flags = MALPHAS_VOXEL_FLAG_HIDDEN;
@@ -756,7 +782,73 @@ static int test_voxel_gpu_swarm_hooks(void) {
     return 0;
 }
 
+/* ---- Feature sType values and the scope of a color pass that loads its target ---- */
+static int test_load_scope_and_feature_stype(void) {
+    /* 1000000000 + (314 - 1) * 1000 + 7, extension VK_KHR_synchronization2 in the registry. */
+    CHECK(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR == 1000314007, "synchronization2 feature sType");
+
+    MalphasRgPlan plan;
+    malphas_rg_reset(&plan);
+    const uint32_t rid = malphas_rg_add_resource(
+        &plan, MALPHAS_RG_RES_IMAGE_COLOR, 1u, 4096ULL, 256ULL, 1ULL, 1u, 1u, VK_IMAGE_LAYOUT_UNDEFINED);
+    const uint32_t clear = malphas_rg_add_pass(&plan, "ClearPass", MALPHAS_RG_PASS_GRAPHICS, 1u);
+    CHECK(malphas_rg_pass_use(&plan, clear, rid, MALPHAS_RG_USAGE_COLOR_WRITE) == 0, "first color use");
+    const uint32_t load = malphas_rg_add_pass(&plan, "LoadPass", MALPHAS_RG_PASS_GRAPHICS, 1u);
+    CHECK(malphas_rg_pass_use(&plan, load, rid, MALPHAS_RG_USAGE_COLOR_WRITE) == 0, "second color use");
+    CHECK(malphas_rg_compile(&plan) == 0 && plan.passes[load].barrier_count == 1u, "compile color passes");
+    CHECK(plan.barriers[plan.passes[load].barrier_start].dst_access ==
+          (VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT),
+          "a loading color pass reads and writes its target");
+
+    printf("PASS RENDER GATE LOAD SCOPE | color load access & synchronization2 feature sType verified\n");
+    return 0;
+}
+
+/* ---- Growing the instance table keeps the rows that were uploaded once ---- */
+static struct { VkBuffer src, dst; VkDeviceSize size; } g_copies[3];
+static uint32_t g_copy_count = 0u;
+static void mock_cmd_copy_buf(VkCommandBuffer cb, VkBuffer src, VkBuffer dst, uint32_t n, const VkBufferCopy* rg) {
+    (void)cb; (void)n;
+    if (g_copy_count < 3u) { g_copies[g_copy_count].src = src; g_copies[g_copy_count].dst = dst; g_copies[g_copy_count].size = rg->size; }
+    ++g_copy_count;
+}
+static VkResult mock_reset_cmd_buf(VkCommandBuffer cb, VkFlags f) { (void)cb; (void)f; return VK_SUCCESS; }
+static VkResult mock_begin_cmd_buf(VkCommandBuffer cb, const VkCommandBufferBeginInfo* bi) { (void)cb; (void)bi; return VK_SUCCESS; }
+static VkResult mock_end_cmd_buf(VkCommandBuffer cb) { (void)cb; return VK_SUCCESS; }
+static VkResult mock_queue_submit(VkQueue q, uint32_t n, const VkSubmitInfo* si, VkFence f) { (void)q; (void)n; (void)si; (void)f; return VK_SUCCESS; }
+static VkResult mock_device_wait_idle(VkDevice d) { (void)d; return VK_SUCCESS; }
+
+static int test_instance_growth_keeps_rows(void) {
+    MalphasVkRenderer* r = (MalphasVkRenderer*)calloc(1u, sizeof(*r));
+    CHECK(r != NULL, "alloc growth renderer"); r->device = (VkDevice)0x1;
+    r->swarm_init_pipe = 0x8002ULL; r->swarm_step_pipe = 0x8003ULL;
+    r->cmd_barrier2 = mock_cmd_barrier2; r->cmd_fill_buffer = mock_cmd_fill_buffer; r->cmd_copy_buf = mock_cmd_copy_buf;
+    r->reset_cmd_buf = mock_reset_cmd_buf; r->begin_cmd_buf = mock_begin_cmd_buf; r->end_cmd_buf = mock_end_cmd_buf;
+    r->queue_submit = mock_queue_submit; r->device_wait_idle = mock_device_wait_idle;
+    r->instance_capacity = MAX_SCENE_INSTANCES;
+    r->scene_buffers_cleared = 1u; /* a frame already ran */
+    BdaBuffer* rows[3] = { &r->buf_inst_xform, &r->buf_inst_meta, &r->buf_vis_flags };
+    VkBuffer old_buf[3]; VkDeviceSize old_size[3];
+    for (uint32_t i = 0u; i < 3u; ++i) {
+        CHECK(malphas_vk_create_bda_buffer_ex(r, 1024u * (i + 1u), 0u, 0u, 0u, 0u, rows[i]) == 0, "old rows");
+        old_buf[i] = rows[i]->buf; old_size[i] = rows[i]->size;
+    }
+    CHECK(malphas_vk_swarm_configure(r, MAX_SCENE_INSTANCES, MALPHAS_SWARM_MODE_EXTERNAL_VOXEL) == 0, "grow table");
+    CHECK(r->instance_capacity > MAX_SCENE_INSTANCES && g_copy_count == 3u, "three tables copied");
+    for (uint32_t i = 0u; i < 3u; ++i) {
+        CHECK(g_copies[i].src == old_buf[i] && g_copies[i].dst == rows[i]->buf && g_copies[i].size == old_size[i],
+              "old rows land in the new table");
+    }
+    CHECK(r->scene_buffers_cleared == 1u, "the preamble must not zero the carried rows");
+
+    (void)malphas_vk_swarm_configure(r, 0u, MALPHAS_SWARM_MODE_EXTERNAL_VOXEL); free(r);
+    printf("PASS RENDER GATE INSTANCE GROWTH | uploaded rows survive a larger table\n");
+    return 0;
+}
+
 int main(void) {
+    if (test_instance_growth_keeps_rows() != 0) return 1;
+    if (test_load_scope_and_feature_stype() != 0) return 1;
     if (test_issue_220_barriers() != 0) return 1;
     if (test_issue_221_sirius_toggle_and_pipes() != 0) return 1;
     if (test_issue_222_timestamps() != 0) return 1;

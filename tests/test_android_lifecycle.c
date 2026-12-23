@@ -606,7 +606,45 @@ static void test_scoped_pak_selection(void) {
     puts("PASS ANDROID PAK | per-instance asset pack scoping, failed init safety and env isolation");
 }
 
+static VkResult VK_CALL reload_started(VkDevice dev) {
+    (void)dev;
+    fputs("FAIL ANDROID RELOAD | pipelines rebuilt while a ray tracing shader is missing\n", stderr);
+    exit(1);
+}
+
+static void test_reload_keeps_ray_tracing(void) {
+    static const char* const present[] = {
+        "visibility.vert.spv", "visibility.frag.spv", "visibility_resolve.vert.spv", "visibility_resolve.frag.spv",
+        "ui_sdf.vert.spv", "ui_sdf.frag.spv", "sirius_invalidate.comp.spv", "scene_scatter.comp.spv",
+        "hiz_build.comp.spv", "cull_hiz_p1.comp.spv", "cull_hiz_p2.comp.spv", "sirius_guide.comp.spv",
+    };
+    static const char* const rt[] = { "sirius_guide_rt.comp.spv", "rt_tlas_instances.comp.spv" };
+    const uint32_t spv[5] = { 0x07230203u, 0x00010500u, 0u, 1u, 0u };
+    char dir[] = "/tmp/malphas_reload_XXXXXX", path[128];
+    assert(mkdtemp(dir) != NULL);
+    MalphasVkRenderer r;
+    memset(&r, 0, sizeof(r));
+    r.device = (VkDevice)0x1; r.rt_enabled = 1u; r.device_wait_idle = reload_started;
+    for (size_t i = 0; i < sizeof(present) / sizeof(present[0]) + 2; ++i) {
+        const int is_rt = i >= sizeof(present) / sizeof(present[0]);
+        const char* name = is_rt ? rt[i - sizeof(present) / sizeof(present[0])] : present[i];
+        /* Each ray tracing shader is the only one missing once. */
+        if (is_rt) assert(malphas_vk_renderer_reload_shaders(&r, NULL, dir) == -2);
+        snprintf(path, sizeof(path), "%s/%s", dir, name);
+        FILE* f = fopen(path, "wb");
+        assert(f && fwrite(spv, sizeof(spv), 1, f) == 1 && fclose(f) == 0);
+    }
+    for (size_t i = 0; i < sizeof(present) / sizeof(present[0]) + 2; ++i) {
+        const int is_rt = i >= sizeof(present) / sizeof(present[0]);
+        snprintf(path, sizeof(path), "%s/%s", dir, is_rt ? rt[i - sizeof(present) / sizeof(present[0])] : present[i]);
+        (void)remove(path);
+    }
+    (void)rmdir(dir);
+    puts("PASS ANDROID RELOAD | a missing ray tracing shader keeps the old pipelines");
+}
+
 int main(void) {
+    test_reload_keeps_ray_tracing();
     assert(!malphas_android_create(NULL, 640, 360, NULL, NULL, "/dev/null/no-player.so"));
     assert(!malphas_android_create(NULL, 640, 360, NULL, NULL, "libc.so.6"));
     assert(init_count == 0);
