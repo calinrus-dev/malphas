@@ -1,10 +1,10 @@
 """One simulation step: pairs, contacts, sub-stepped solver, free flight, sleep.
 
 A step finds the pairs that can touch before it ends and builds one contact patch per pair. The
-bodies in a contact or a joint then run substeps of 1/480 s or less with soft constraints: velocities,
-warm start, a biased sweep, positions, and a relaxation sweep that removes the velocity the bias
-added. Restitution is applied once at the end, from the speeds the surfaces met with. All other
-bodies follow the closed-form solution of free flight, and fast ones are swept against the scene.
+bodies in a contact or a joint then run substeps of 1/480 s or less with soft constraints: impacts,
+velocities, warm start, a biased sweep, positions, and a relaxation sweep that removes the velocity
+the bias added. All other bodies follow the closed-form solution of free flight, and fast ones are
+swept against the scene.
 """
 
 from std.math import ceil
@@ -15,12 +15,11 @@ from .ccd import keep_start_positions, stop_fast_bodies
 from .coloring import MARK_CONSTRAINED, GroupStarts, color_patches
 from .contact import ContactPatch, ContactSet, PatchF32
 from .contact_cache import carry_impulses, index_cache, patches_at, thaw_patches
-from .contact_solver import (
-    RESTITUTION_SWEEPS, bounce_contacts, prepare_tiles, solve_contacts, store_patches, warm_start_contacts,
-)
+from .contact_solver import prepare_tiles, solve_contacts, store_patches, warm_start_contacts
 from .dynamics import (
     fly_free_bodies, integrate_positions, integrate_velocities, load_active_bodies, store_active_bodies,
 )
+from .impacts import resolve_impacts
 from .islands import update_sleep
 from .joint_bank import PhysicsJointBank, drop_joined_pairs, joint_bodies, wake_joined_bodies
 from .joints import joints_prepare, joints_solve, joints_warm_start
@@ -131,6 +130,7 @@ def _solve(mut world: PhysicsWorld, mut bank: PhysicsJointBank, patches: Int, h:
     var mark = world.u32_col(world.arrays.mark)
     for i in range(world.high_water):
         mark[unsafe_offset=i] = 0
+    mark[unsafe_offset=world.capacity] = 0  # The massless body in the unused lanes of a tile
     var joined = False
     for k in range(bank.joint_count):
         var a, b, moves = joint_bodies(world, bank, k)
@@ -146,7 +146,13 @@ def _solve(mut world: PhysicsWorld, mut bank: PhysicsJointBank, patches: Int, h:
     prepare_tiles(world, cache, patches, starts[CONTACT_COLORS + 1], h)
     if joined:
         joints_prepare(world, bank, h)
+    # The marks of the listed bodies become the times of their last blow, before any at 1
+    var listed = world.u32_col(world.arrays.active)
+    for i in range(active):
+        mark[unsafe_offset=Int(listed[unsafe_offset=i])] = 1
+    var clock = UInt32(1)
     for _ in range(substeps):
+        resolve_impacts(world, bank, starts, active, h, joined, clock)
         integrate_velocities(world, active, h)
         if joined:
             joints_warm_start(world, bank, h)
@@ -158,11 +164,6 @@ def _solve(mut world: PhysicsWorld, mut bank: PhysicsJointBank, patches: Int, h:
         if joined:
             joints_solve(world, bank, h, False)
         solve_contacts[False](world, starts, h)
-    for _ in range(RESTITUTION_SWEEPS):
-        if not bounce_contacts(world, starts):
-            break
-        if joined:
-            joints_solve(world, bank, h, False)
     store_patches(world, cache, patches)
     store_active_bodies(world, active)
 

@@ -3,18 +3,20 @@
 Contacts see gaps up to half the inner radius of a body. One that moved further is swept from its
 start position with its final orientation, and stops where it first touches a fixed body or a
 plane; BODY_FLAG_CCD adds the dynamic ones. It keeps its velocity, so the next step finds the
-contact and solves the impact. Rotation is not swept.
+contact and solves the impact. Rotation is not swept: a body that turned into its obstacle before
+it moved is swept as the ball inside it, which no rotation changes.
 """
 
 from math.vec import TILE_WIDTH, TileF32, Vec3f, Vec3Tile
-from math.xform import TileU32
+from math.xform import Quat, TileU32
 from .bounds import MARGIN_SHARE, body_extents, load_col3, load_start, scratch_column, store_bounds
 from .broadphase import find_fast_pairs
 from .distance import NEVER, ConvexCore, TouchTime, Vec3d, _wide, core_touch_time
-from .joint_bank import PhysicsJointBank, drop_joined_pairs
+from .joint_bank import PhysicsJointBank, drop_joined_pairs, joint_bodies
 from .storage import COL_START
 from .types import (
     BODY_FLAG_ALIVE, BODY_FLAG_CCD, BODY_FLAG_DYNAMIC, BODY_FLAG_SLEEPING, BODY_FLAG_TRIGGER, SHAPE_BOX,
+    SHAPE_SPHERE,
 )
 from .world import PhysicsWorld, _store_vec3, body_quat, load_vec3
 
@@ -86,7 +88,7 @@ def _slop(world: PhysicsWorld, i: Int) -> Float32:
 def sweep_body(world: PhysicsWorld, a: Int, b: Int, t_max: Float64) -> TouchTime:
     """First time in the step at which body `a` overlaps body `b` by the slop, both moving straight.
 
-    Bodies that already overlap that much at the start belong to the contact solver.
+    A body whose inner ball already overlaps that much at the start belongs to the contact solver.
     """
     var slop = _slop(world, a)
     var shape = world.u32_col(world.off_shape)
@@ -102,9 +104,13 @@ def sweep_body(world: PhysicsWorld, a: Int, b: Int, t_max: Float64) -> TouchTime
     )
     var from_a = _start(world, a)
     var from_b = _start(world, b)
-    var way = (_position(world, a) - from_a) - (_position(world, b) - from_b)
-    var gap = core.radius + Float64(round_edge) + other.radius - Float64(slop)
-    var touch = core_touch_time(core, other, _wide(from_b) - _wide(from_a), _wide(way), gap, t_max)
+    var way = _wide((_position(world, a) - from_a) - (_position(world, b) - from_b))
+    var apart = _wide(from_b) - _wide(from_a)
+    var room = other.radius - Float64(slop)
+    var touch = core_touch_time(core, other, apart, way, core.radius + Float64(round_edge) + room, t_max)
+    if touch.t <= 0.0:
+        var ball = ConvexCore.of(SHAPE_SPHERE, Vec3f(world.f32_col(world.off_inner)[unsafe_offset=a], 0.0, 0.0), Quat.identity())
+        touch = core_touch_time(ball, other, apart, way, ball.radius + room, t_max)
     if touch.t <= 0.0:
         touch.t = NEVER
     return touch
@@ -127,6 +133,31 @@ def _sweep_pair(world: PhysicsWorld, a: Int, b: Int):
     if touch.t < best:
         var n = Vec3f(Float32(touch.normal[0]), Float32(touch.normal[1]), Float32(touch.normal[2]))
         _stop_at(world, a, b, Float32(touch.t), n * -_slop(world, a))
+
+
+def _joined(world: PhysicsWorld, bank: PhysicsJointBank, a: Int, b: Int) -> Bool:
+    for k in range(bank.joint_count):
+        var i, j, moves = joint_bodies(world, bank, k)
+        if moves and ((i == a and j == b) or (i == b and j == a)):
+            return True
+    return False
+
+
+def _sweep_dynamic(world: PhysicsWorld, bank: PhysicsJointBank, a: Int):
+    """Sweeps body `a` against the dynamic ones near its way."""
+    var lo = load_vec3(world, world.off_min_x, world.off_min_y, world.off_min_z, a)
+    var hi = load_vec3(world, world.off_max_x, world.off_max_y, world.off_max_z, a)
+    for i in range(0, world.high_water, TILE_WIDTH):
+        var f = world.u32_col(world.off_flags).unsafe_load[width=TILE_WIDTH](i)
+        var near = (f & (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC | BODY_FLAG_TRIGGER)).eq(BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC)
+        var min_b = load_col3(world, world.off_min_x, world.off_min_y, world.off_min_z, i)
+        var max_b = load_col3(world, world.off_max_x, world.off_max_y, world.off_max_z, i)
+        near = near & min_b.x.le(TileF32(hi.x)) & min_b.y.le(TileF32(hi.y)) & min_b.z.le(TileF32(hi.z))
+        near = near & max_b.x.ge(TileF32(lo.x)) & max_b.y.ge(TileF32(lo.y)) & max_b.z.ge(TileF32(lo.z))
+        if near.reduce_or():
+            for k in range(TILE_WIDTH):
+                if near[k] and i + k != a and not _joined(world, bank, a, i + k):
+                    _sweep_pair(world, a, i + k)
 
 
 def _sweep_plane(world: PhysicsWorld, a: Int, b: Int):
@@ -160,7 +191,6 @@ def stop_fast_bodies(mut world: PhysicsWorld, bank: PhysicsJointBank, dt: Float3
     var keys = world.u64_col(world.arrays.pairs)
     for i in range(pairs):
         _sweep_pair(world, Int(keys[unsafe_offset=i] & 0xFFFFFFFF), Int(keys[unsafe_offset=i] >> 32))
-    var solid = BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC
     for i in range(world.high_water):
         if mark[unsafe_offset=i] == 0:
             continue
@@ -169,9 +199,7 @@ def stop_fast_bodies(mut world: PhysicsWorld, bank: PhysicsJointBank, dt: Float3
             if (flags[unsafe_offset=b] & BODY_FLAG_TRIGGER) == 0:
                 _sweep_plane(world, i, b)
         if (flags[unsafe_offset=i] & BODY_FLAG_CCD) != 0:
-            for b in range(world.high_water):
-                if b != i and (flags[unsafe_offset=b] & (solid | BODY_FLAG_TRIGGER)) == solid:
-                    _sweep_pair(world, i, b)
+            _sweep_dynamic(world, bank, i)
     var g = Vec3f(world.gravity_x, world.gravity_y, world.gravity_z)
     for i in range(world.high_water):
         if mark[unsafe_offset=i] == 0 or time[unsafe_offset=i] >= Float32(1.0):
