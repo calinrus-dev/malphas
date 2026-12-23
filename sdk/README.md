@@ -144,7 +144,9 @@ refer to the same entity if the velocity column is present.
 
 1. Pass two null callbacks to `mecs_world_create` for the built-in allocator,
    or supply a matching allocation and free pair that honors the requested
-   alignment. Keep the callbacks alive through `mecs_world_destroy`.
+   alignment. One callback alone returns `NULL`. The memory need not be zeroed,
+   sizes are multiples of the alignment and `free` receives the allocated size.
+   Keep the callbacks alive through `mecs_world_destroy`.
 2. Both spawn calls include a transform. Passing a velocity to `mecs_spawn`
    adds velocity storage. With `mecs_spawn_batch`, request
    `MECS_COMP_TRANSFORM | MECS_COMP_VELOCITY` explicitly. The return value
@@ -164,12 +166,52 @@ Rust slices or C pointers before a structural edit or world destruction.
 A NumPy view shares storage. Expressions such as `np.arange` can still
 allocate temporary arrays.
 
-For an ECS checkpoint, pass a writable buffer to `mecs_snapshot_save`.
-Keep the returned byte count. Zero indicates failure, including insufficient
-space. A null output returns zero and cannot size the buffer. Pass the exact
-saved length to `mecs_snapshot_load`. On success the world gets replacement
-storage and recovers the saved handles. A failed load leaves the current
-world in place. Save physics state separately if your application needs it.
+For an ECS checkpoint, size a buffer with `mecs_snapshot_bytes`, then pass it
+to `mecs_snapshot_save`. Zero indicates failure, including insufficient
+space. Pass the exact saved length to `mecs_snapshot_load`. On success the
+world gets replacement storage and recovers the saved handles. A failed load
+leaves the current world in place. Register the same components before loading
+into another world. Save physics state separately if your application needs it.
+
+## Add your own components, relations and commands
+
+`mecs_register_component` adds a type at run time. `MECS_STORAGE_TABLE` keeps
+one array of structs per slab, `MECS_STORAGE_PLANAR` one array per declared
+field, `MECS_STORAGE_SPARSE` a single dense array outside the slabs, and
+`MECS_STORAGE_TAG` no data.
+
+```c
+typedef struct Health { float hp; float armor; } Health;
+
+MecsComponentDesc desc = { "health", NULL, 0, sizeof(Health), 4, MECS_STORAGE_TABLE };
+int32_t health = mecs_register_component(world, &desc);
+Health full = { 100, 10 };
+mecs_set_component(world, entity, (uint32_t)health, &full);
+
+MecsQuery query = { 0 };
+query.all[health / 64] = 1ULL << (health % 64);
+MecsSlabView views[64];
+int32_t slabs = mecs_query_slabs(world, &query, views, 64);
+for (int32_t s = 0; s < slabs && s < 64; s++) {
+    Health *column = mecs_slab_column(world, &views[s], (uint32_t)health, 0);
+    for (uint32_t i = 0; i < views[s].count; i++) column[i].hp -= 1;
+    mecs_slab_mark_changed(world, &views[s], (uint32_t)health);
+}
+```
+
+Calls that write a component stamp the current epoch. Record `mecs_epoch`, call
+`mecs_advance_epoch`, and a later query with `changed_since` set to the recorded
+value returns only slabs written afterwards. Direct writes through a column are
+invisible to that filter until `mecs_slab_mark_changed`.
+
+Structural edits move rows, so do not make them while iterating a view. Queue
+them with `mecs_cmd_push` and apply them with `mecs_cmd_flush`. Call
+`mecs_cmd_reserve` once first; each thread then uses its own `worker` number.
+
+`mecs_set_parent` builds a hierarchy, and `mecs_update_world_positions` writes
+each `MECS_ID_WORLD` column as the sum of local positions up the chain. Only
+positions are composed. `mecs_register_relation` adds other links between
+entities.
 
 ## Manage physics memory and queries
 
@@ -229,7 +271,7 @@ for an unbounded floor.
 | Loader cannot find a library | Run `LD_LIBRARY_PATH="$PWD/lib" ldd ./test_c` and check both Malphas entries resolve inside this archive. |
 | ABI mismatch | Compare both runtime ABI functions against the matching header constants. On this target `sizeof(MecsSlabView)` is 72 bytes. The 64-byte alignment applies to data columns. |
 | Creation or spawn fails | Check for `NULL` worlds, `MECS_INVALID_ENTITY` and `MPHYS_INVALID_BODY`. Check allocation size and capacity. The physics world allows up to 32 planes. |
-| A position lookup fails | Both getters return `0` on success, `-1` for a null world or output and `-2` for a stale or invalid handle. Retain the full 64-bit handle. |
+| A call fails | `int32_t` results are `0` on success, `-1` for a null or invalid argument and `-2` for a stale handle; the headers list the rest. Retain the full 64-bit handle. |
 | A query appears to hit everything | Raycasts and sphere sweeps return `1` for a hit, `0` for a miss and `-1` for a missing required pointer. Read hit data only when the return value equals `1`. |
 
 ## Build from a source checkout
@@ -240,7 +282,7 @@ initialized. Choose the task that matches the artifact you need.
 | Task | Result |
 | --- | --- |
 | `pixi run build-sdk` | Build host libraries and pkg-config files in `build/sdk/`. Source headers live in `sdk/include/`. |
-| `pixi run test-sdk` | Build the host libraries and run C11 and Python clients. Rust runs when `rustc` is available. |
+| `pixi run test-sdk` | Build the host libraries, run the tests of every `mecs_*` export in `sdk/tests/` and the three example clients. Rust runs when `rustc` is available. |
 | `pixi run package-sdk` | Build the Linux x86-64-v3 archive, extract it, verify checksums and run all three installed clients. The archive and its checksum appear in `dist/`. |
 
 Packaging needs a C11 compiler, `pkg-config`, `rustc`, `readelf` and
