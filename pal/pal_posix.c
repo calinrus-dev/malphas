@@ -7,9 +7,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <dlfcn.h>
-#include <errno.h>
 #include <fcntl.h>
-#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -79,20 +77,7 @@ static int32_t wait_for_os_or_reload(
     if (use_wayland) {
         return pal_wl_prepare_and_poll(wl_win, (int32_t)inotify_fd, timeout_ms, out_reload_ready);
     }
-    if (xcb_win->flush) xcb_win->flush(xcb_win->conn);
-    struct pollfd pfds[2];
-    nfds_t nfds = 1;
-    pfds[0].fd = (int)xcb_win->fd; pfds[0].events = POLLIN; pfds[0].revents = 0;
-    if (inotify_fd >= 0) {
-        pfds[1].fd = inotify_fd; pfds[1].events = POLLIN; pfds[1].revents = 0;
-        nfds = 2;
-    }
-    int prc = poll(pfds, nfds, (int)timeout_ms);
-    if (prc < 0 && errno == EINTR) return 0;
-    if (out_reload_ready && prc > 0 && inotify_fd >= 0 && (pfds[1].revents & POLLIN)) {
-        *out_reload_ready = 1u;
-    }
-    return (int32_t)prc;
+    return malphas_xcb_wait(xcb_win, (int32_t)inotify_fd, timeout_ms, out_reload_ready);
 }
 
 #endif /* __linux__ */

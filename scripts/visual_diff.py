@@ -404,6 +404,12 @@ def run_check_frame(args: argparse.Namespace) -> int:
             f"excessive white clipping: clipped_white_pct={stats.clipped_white_pct:.3f}% > max_clipped_pct={args.max_clipped_pct:.3f}%"
         )
 
+    red_minus_blue = stats.mean_rgb[0] - stats.mean_rgb[2]
+    if args.min_red_minus_blue is not None and red_minus_blue < args.min_red_minus_blue:
+        errors.append(
+            f"swapped or inverted colors: mean red - blue={red_minus_blue:.4f} < {args.min_red_minus_blue:.4f}"
+        )
+
     passed = len(errors) == 0
     payload = {
         "mode": "check-frame",
@@ -566,6 +572,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--min-mean-luma", type=float, default=None, help="Minimum Rec.709 mean luma [0..255]")
     parser.add_argument("--max-mean-luma", type=float, default=None, help="Maximum Rec.709 mean luma [0..255]")
     parser.add_argument("--max-clipped-pct", type=float, default=None, help="Maximum clipped-white pixel percentage [0..100]")
+    parser.add_argument("--min-red-minus-blue", type=float, default=None,
+                        help="Minimum mean red minus mean blue [0..255] for a warm-toned frame")
     parser.add_argument("--diff-out", metavar="HEATMAP_PPM", default=None, help="Write amplified diff heatmap PPM")
     parser.add_argument("--json", action="store_true", help="Emit strict RFC 8259 JSON report")
     return parser

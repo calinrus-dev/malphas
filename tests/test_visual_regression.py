@@ -281,6 +281,19 @@ class VisualDiffUnitTests(unittest.TestCase):
             diff_ok = _run_cli("--compare", str(p_grad), str(p_bright), "--min-diff-mae", "2.0", "--json")
             self.assertEqual(diff_ok.returncode, 0, diff_ok.stdout + diff_ok.stderr)
 
+    def test_swapped_or_inverted_colors_fail_the_warm_frame_gate(self) -> None:
+        warm = (49, 44, 33)
+        cases = {"warm": (warm, 0), "swapped": (warm[::-1], 1), "inverted": (tuple(255 - c for c in warm), 1)}
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, (color, rc) in cases.items():
+                path = Path(tmp) / f"{name}.ppm"
+                write_ppm(path, _make_solid_image(color, 16, 16))
+                res = _run_cli(
+                    "--check-frame", str(path), "--min-stddev", "0.0", "--min-distinct", "1",
+                    "--min-red-minus-blue", "8.0",
+                )
+                self.assertEqual(res.returncode, rc, f"{name}: {res.stdout}{res.stderr}")
+
 
 class LiveHeadlessVulkanTests(unittest.TestCase):
     def _run_headless_consistency(self, extra_env: dict[str, str], label: str) -> None:
@@ -324,6 +337,9 @@ class LiveHeadlessVulkanTests(unittest.TestCase):
             self.assertEqual((img_b.width, img_b.height), (width, height))
 
             stats_a = analyze_frame(img_a)
+            self.assertGreaterEqual(
+                stats_a.mean_rgb[0] - stats_a.mean_rgb[2], 8.0, f"{label} swapped or inverted the showcase colors"
+            )
             self.assertGreaterEqual(stats_a.stddev, 5.0, f"{label} rendered a blank/uniform frame")
             self.assertGreaterEqual(stats_a.distinct_colors, 32, f"{label} rendered too few colors")
 

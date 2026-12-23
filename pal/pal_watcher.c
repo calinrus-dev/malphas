@@ -15,6 +15,7 @@
 #if defined(__linux__)
   #include <errno.h>
   #include <sys/inotify.h>
+  #include <sys/stat.h>
   #include <time.h>
   #include <unistd.h>
 #elif defined(_WIN32)
@@ -29,6 +30,7 @@
 #endif
 
 #define WATCH_PENDING_CAP 64u
+#define WATCH_RETRY_MS    500u /* a watched directory is gone and may be created again */
 
 typedef struct PendingWatchItem {
     MalphasWatchEvent ev;
@@ -39,6 +41,9 @@ typedef struct WatchCommon {
     uint32_t         dir_count;
     uint32_t         debounce_ms;
     uint32_t         pending_count;
+    uint32_t         lost_dirs;   /* bit per watch id that owes a RESCAN event */
+    uint32_t         broken_dirs; /* bit per watch id whose OS watch is gone */
+    uint64_t         lost_ms;
     uint32_t         dir_kinds[MALPHAS_WATCH_MAX_DIRS];
     char             dir_paths[MALPHAS_WATCH_MAX_DIRS][MALPHAS_WATCH_PATH_MAX];
     PendingWatchItem pending[WATCH_PENDING_CAP];
@@ -127,6 +132,11 @@ static int32_t find_existing_dir(const WatchCommon* c, const char* norm_path) {
     return -1;
 }
 
+static void mark_lost(WatchCommon* c, uint32_t dirs, uint64_t now_ms) {
+    c->lost_dirs |= dirs;
+    c->lost_ms = now_ms;
+}
+
 static uint32_t push_pending_event(
     WatchCommon* c,
     uint32_t     watch_id,
@@ -147,7 +157,10 @@ static uint32_t push_pending_event(
             return 1u;
         }
     }
-    if (c->pending_count >= WATCH_PENDING_CAP) return 0u;
+    if (c->pending_count >= WATCH_PENDING_CAP) {
+        mark_lost(c, 1u << watch_id, now_ms);
+        return 1u;
+    }
     PendingWatchItem* item = &c->pending[c->pending_count++];
     memset(item, 0, sizeof(*item));
     item->ev.mask     = mask;
@@ -160,6 +173,11 @@ static uint32_t push_pending_event(
     return 1u;
 }
 
+static uint64_t debounce_remaining(const WatchCommon* c, uint64_t seen_ms, uint64_t now_ms) {
+    const uint64_t deadline = seen_ms + (uint64_t)c->debounce_ms;
+    return now_ms >= deadline ? 0ULL : deadline - now_ms;
+}
+
 static uint32_t flush_pending_events(
     WatchCommon*       c,
     uint64_t           now_ms,
@@ -167,7 +185,7 @@ static uint32_t flush_pending_events(
     uint32_t           cap,
     int                force_all
 ) {
-    if (!c || !out_events || cap == 0u || c->pending_count == 0u) return 0u;
+    if (!c || !out_events || cap == 0u) return 0u;
     uint32_t emitted = 0u;
     uint32_t keep = 0u;
     for (uint32_t i = 0u; i < c->pending_count; ++i) {
@@ -185,6 +203,17 @@ static uint32_t flush_pending_events(
         }
     }
     c->pending_count = keep;
+    if (c->lost_dirs != 0u && (force_all || debounce_remaining(c, c->lost_ms, now_ms) == 0ULL)) {
+        for (uint32_t d = 0u; d < c->dir_count && emitted < cap; ++d) {
+            if ((c->lost_dirs & (1u << d)) == 0u) continue;
+            MalphasWatchEvent* ev = &out_events[emitted++];
+            memset(ev, 0, sizeof(*ev));
+            ev->mask     = MALPHAS_WATCH_RESCAN;
+            ev->kind     = c->dir_kinds[d];
+            ev->watch_id = d;
+            c->lost_dirs &= ~(1u << d);
+        }
+    }
     return emitted;
 }
 
@@ -197,7 +226,24 @@ struct MalphasAssetWatcher {
     WatchCommon common;
     int         fd;
     int         wds[MALPHAS_WATCH_MAX_DIRS];
+    struct stat ids[MALPHAS_WATCH_MAX_DIRS]; /* which directory each watch is on */
 };
+
+#define WATCH_ENTRY_MASK (IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO)
+#define WATCH_INOTIFY_MASK (WATCH_ENTRY_MASK | IN_CLOSE_WRITE | IN_MODIFY)
+
+/* A deleted or renamed directory can stay silent (another process may hold it open), so its parent is
+ * watched too: that wakes the idle wait, and drain_os then compares what the path names. */
+static int watch_dir(int fd, const char* dir, struct stat* id) {
+    char parent[MALPHAS_WATCH_PATH_MAX];
+    snprintf(parent, sizeof(parent), "%s", dir);
+    char* slash = strrchr(parent, '/');
+    if (!slash) strcpy(parent, ".");
+    else slash[slash == parent] = '\0';
+    (void)inotify_add_watch(fd, parent, WATCH_ENTRY_MASK | IN_MASK_ADD);
+    if (stat(dir, id) != 0) return -1;
+    return inotify_add_watch(fd, dir, WATCH_INOTIFY_MASK | IN_MASK_ADD);
+}
 
 const char* malphas_watcher_backend_name(void) { return "inotify"; }
 
@@ -236,8 +282,8 @@ int32_t malphas_watcher_add_dir_kind(MalphasAssetWatcher* w, const char* dir_pat
         return existing;
     }
     if (w->common.dir_count >= MALPHAS_WATCH_MAX_DIRS) return -1;
-    uint32_t mask = IN_CREATE | IN_CLOSE_WRITE | IN_MODIFY | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO;
-    int wd = inotify_add_watch(w->fd, norm, mask);
+    struct stat st;
+    int wd = watch_dir(w->fd, norm, &st);
     if (wd < 0) return -2;
     for (uint32_t d = 0u; d < w->common.dir_count; ++d) {
         if (w->wds[d] == wd) {
@@ -249,6 +295,7 @@ int32_t malphas_watcher_add_dir_kind(MalphasAssetWatcher* w, const char* dir_pat
     }
     uint32_t id = w->common.dir_count++;
     w->wds[id] = wd;
+    w->ids[id] = st;
     w->common.dir_kinds[id] = default_kind;
     memcpy(w->common.dir_paths[id], norm, strlen(norm) + 1u);
     return (int32_t)id;
@@ -257,6 +304,7 @@ int32_t malphas_watcher_add_dir_kind(MalphasAssetWatcher* w, const char* dir_pat
 uint32_t malphas_watcher_drain_os(MalphasAssetWatcher* w, uint64_t now_ms) {
     if (!w || w->fd < 0) return 0u;
     uint32_t ingested = 0u;
+    int woke = 0;
     union {
         struct inotify_event ev;
         uint8_t              raw[4096];
@@ -267,18 +315,26 @@ uint32_t malphas_watcher_drain_os(MalphasAssetWatcher* w, uint64_t now_ms) {
             if (n < 0 && errno == EINTR) continue;
             break;
         }
+        woke = 1;
         size_t off = 0u;
         while (off + sizeof(struct inotify_event) <= (size_t)n) {
             struct inotify_event ie;
             memcpy(&ie, buf.raw + off, sizeof(ie));
             size_t step = sizeof(struct inotify_event) + (size_t)ie.len;
             if (off + step > (size_t)n) break;
-            if (ie.len > 0u) {
+            if (ie.mask & IN_Q_OVERFLOW) {
+                mark_lost(&w->common, (1u << w->common.dir_count) - 1u, now_ms);
+                ++ingested;
+            } else {
                 uint32_t watch_id = UINT32_MAX;
                 for (uint32_t d = 0u; d < w->common.dir_count; ++d) {
                     if (w->wds[d] == ie.wd) { watch_id = d; break; }
                 }
-                if (watch_id != UINT32_MAX) {
+                if (watch_id != UINT32_MAX && (ie.mask & IN_IGNORED)) {
+                    /* Not left to the comparison below: a new directory can reuse the inode. */
+                    w->wds[watch_id] = -1;
+                    w->common.broken_dirs |= 1u << watch_id;
+                } else if (watch_id != UINT32_MAX && ie.len > 0u) {
                     uint32_t m = 0u;
                     if (ie.mask & IN_CREATE)                    m |= MALPHAS_WATCH_CREATED;
                     if (ie.mask & (IN_CLOSE_WRITE | IN_MODIFY)) m |= MALPHAS_WATCH_MODIFIED;
@@ -290,6 +346,23 @@ uint32_t malphas_watcher_drain_os(MalphasAssetWatcher* w, uint64_t now_ms) {
             }
             off += step;
         }
+    }
+    for (uint32_t d = 0u; woke && d < w->common.dir_count; ++d) {
+        struct stat st;
+        if (w->wds[d] < 0 || (stat(w->common.dir_paths[d], &st) == 0 &&
+                              st.st_ino == w->ids[d].st_ino && st.st_dev == w->ids[d].st_dev)) continue;
+        (void)inotify_rm_watch(w->fd, w->wds[d]);
+        w->wds[d] = -1;
+        w->common.broken_dirs |= 1u << d;
+    }
+    for (uint32_t d = 0u; d < w->common.dir_count; ++d) {
+        if ((w->common.broken_dirs & (1u << d)) == 0u) continue;
+        const int wd = watch_dir(w->fd, w->common.dir_paths[d], &w->ids[d]);
+        if (wd < 0) continue;
+        w->wds[d] = wd;
+        w->common.broken_dirs &= ~(1u << d);
+        mark_lost(&w->common, 1u << d, now_ms);
+        ++ingested;
     }
     return ingested;
 }
@@ -318,17 +391,37 @@ int32_t malphas_watcher_wake_fd(const MalphasAssetWatcher* w) {
     return -1;
 }
 
-static void win_arm_watch(WinWatchDir* d) {
+uint32_t malphas_watcher_wait_handles(const MalphasAssetWatcher* w, void* out[MALPHAS_WATCH_MAX_DIRS]) {
+    uint32_t n = 0u;
+    for (uint32_t i = 0u; w && i < w->common.dir_count; ++i) {
+        if (w->dirs[i].pending) out[n++] = w->dirs[i].ov.hEvent;
+    }
+    return n;
+}
+
+static void win_arm_watch(MalphasAssetWatcher* w, uint32_t id) {
+    WinWatchDir* d = &w->dirs[id];
     memset(&d->ov, 0, sizeof(d->ov));
     d->ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
-    if (!d->ov.hEvent) { d->pending = 0u; return; }
+    if (!d->ov.hEvent) { d->pending = 0u; w->common.broken_dirs |= 1u << id; return; }
     DWORD notify = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE;
     BOOL ok = ReadDirectoryChangesW(d->handle, d->buf, (DWORD)sizeof(d->buf), FALSE, notify, NULL, &d->ov, NULL);
     d->pending = ok ? 1u : 0u;
     if (!ok) {
         CloseHandle(d->ov.hEvent);
         d->ov.hEvent = NULL;
+        w->common.broken_dirs |= 1u << id;
     }
+}
+
+static HANDLE win_open_dir(const char* path) {
+    WCHAR wpath[1024];
+    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 1024) <= 0) return INVALID_HANDLE_VALUE;
+    return CreateFileW(
+        wpath, FILE_LIST_DIRECTORY,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, NULL
+    );
 }
 
 MalphasAssetWatcher* malphas_watcher_create(void) {
@@ -339,7 +432,11 @@ void malphas_watcher_destroy(MalphasAssetWatcher* w) {
     if (!w) return;
     for (uint32_t i = 0u; i < w->common.dir_count; ++i) {
         if (w->dirs[i].handle && w->dirs[i].handle != INVALID_HANDLE_VALUE) {
-            CancelIo(w->dirs[i].handle);
+            /* The kernel writes buf and ov until the cancellation completes, so wait before free. */
+            DWORD ignored = 0u;
+            if (w->dirs[i].pending && CancelIoEx(w->dirs[i].handle, &w->dirs[i].ov)) {
+                (void)GetOverlappedResult(w->dirs[i].handle, &w->dirs[i].ov, &ignored, TRUE);
+            }
             CloseHandle(w->dirs[i].handle);
         }
         if (w->dirs[i].ov.hEvent) CloseHandle(w->dirs[i].ov.hEvent);
@@ -359,21 +456,14 @@ int32_t malphas_watcher_add_dir_kind(MalphasAssetWatcher* w, const char* dir_pat
         return existing;
     }
     if (w->common.dir_count >= MALPHAS_WATCH_MAX_DIRS) return -1;
-    WCHAR wpath[1024];
-    int wn = MultiByteToWideChar(CP_UTF8, 0, norm, -1, wpath, 1024);
-    if (wn <= 0) return -2;
-    HANDLE h = CreateFileW(
-        wpath, FILE_LIST_DIRECTORY,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, NULL
-    );
+    HANDLE h = win_open_dir(norm);
     if (h == INVALID_HANDLE_VALUE) return -3;
     uint32_t id = w->common.dir_count++;
     memset(&w->dirs[id], 0, sizeof(w->dirs[id]));
     w->dirs[id].handle = h;
     w->common.dir_kinds[id] = default_kind;
     memcpy(w->common.dir_paths[id], norm, strlen(norm) + 1u);
-    win_arm_watch(&w->dirs[id]);
+    win_arm_watch(w, id);
     return (int32_t)id;
 }
 
@@ -382,12 +472,32 @@ uint32_t malphas_watcher_drain_os(MalphasAssetWatcher* w, uint64_t now_ms) {
     uint32_t ingested = 0u;
     for (uint32_t d = 0u; d < w->common.dir_count; ++d) {
         WinWatchDir* wd = &w->dirs[d];
+        if (!wd->pending) {
+            if (wd->handle != INVALID_HANDLE_VALUE) CloseHandle(wd->handle);
+            wd->handle = win_open_dir(w->common.dir_paths[d]);
+            if (wd->handle != INVALID_HANDLE_VALUE) win_arm_watch(w, d);
+            if (wd->pending) {
+                w->common.broken_dirs &= ~(1u << d);
+                mark_lost(&w->common, 1u << d, now_ms);
+                ++ingested;
+            }
+        }
         for (uint32_t iter = 0u; iter < 16u && wd->pending && wd->ov.hEvent; ++iter) {
             DWORD bytes = 0;
-            if (!GetOverlappedResult(wd->handle, &wd->ov, &bytes, FALSE)) break;
+            const BOOL done = GetOverlappedResult(wd->handle, &wd->ov, &bytes, FALSE);
+            if (!done && GetLastError() == ERROR_IO_INCOMPLETE) break;
             CloseHandle(wd->ov.hEvent);
             wd->ov.hEvent = NULL;
             wd->pending = 0u;
+            if (!done) {
+                /* The directory is gone or changes were lost: the next drain reopens it. */
+                w->common.broken_dirs |= 1u << d;
+                break;
+            }
+            if (bytes == 0u) { /* The kernel buffer overflowed. */
+                mark_lost(&w->common, 1u << d, now_ms);
+                ++ingested;
+            }
             size_t off = 0u;
             while (bytes >= sizeof(FILE_NOTIFY_INFORMATION) && off < (size_t)bytes) {
                 const FILE_NOTIFY_INFORMATION* fni = (const FILE_NOTIFY_INFORMATION*)(wd->buf + off);
@@ -410,7 +520,7 @@ uint32_t malphas_watcher_drain_os(MalphasAssetWatcher* w, uint64_t now_ms) {
                 if (fni->NextEntryOffset == 0u) break;
                 off += (size_t)fni->NextEntryOffset;
             }
-            win_arm_watch(wd);
+            win_arm_watch(w, d);
         }
     }
     return ingested;
@@ -604,15 +714,18 @@ uint32_t malphas_watcher_pending_count(const MalphasAssetWatcher* w) {
 }
 
 int32_t malphas_watcher_next_timeout_ms(const MalphasAssetWatcher* w, uint64_t now_ms) {
-    if (!w || w->common.pending_count == 0u) return -1;
-    if (w->common.debounce_ms == 0u) return 0;
-    uint64_t min_rem = UINT64_MAX;
-    for (uint32_t i = 0u; i < w->common.pending_count; ++i) {
-        const uint64_t deadline = w->common.pending[i].last_seen_ms + (uint64_t)w->common.debounce_ms;
-        if (now_ms >= deadline) return 0;
-        const uint64_t rem = deadline - now_ms;
+    if (!w) return -1;
+    const WatchCommon* c = &w->common;
+    uint64_t min_rem = c->broken_dirs != 0u ? WATCH_RETRY_MS : UINT64_MAX;
+    for (uint32_t i = 0u; i < c->pending_count; ++i) {
+        const uint64_t rem = debounce_remaining(c, c->pending[i].last_seen_ms, now_ms);
         if (rem < min_rem) min_rem = rem;
     }
+    if (c->lost_dirs != 0u) {
+        const uint64_t rem = debounce_remaining(c, c->lost_ms, now_ms);
+        if (rem < min_rem) min_rem = rem;
+    }
+    if (min_rem == UINT64_MAX) return -1;
     if (min_rem > (uint64_t)INT32_MAX) return INT32_MAX;
     return (int32_t)min_rem;
 }

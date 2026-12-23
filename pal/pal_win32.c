@@ -207,6 +207,7 @@ static const Win32CoreOps g_win32_core_ops = {
 
 typedef struct Win32InputState {
     int               running;
+    int               close_requested;
     float             mouse_x;
     float             mouse_y;
     float             dpi_scale;
@@ -273,8 +274,10 @@ static float win32_query_dpi_scale(HWND hwnd) {
 
 static LRESULT CALLBACK malphas_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+        case WM_CLOSE: /* The core decides: it may prompt to save before it approves. */
+            g_win32.close_requested = 1;
+            return 0;
         case WM_DESTROY:
-        case WM_CLOSE:
             g_win32.running = 0;
             PostQuitMessage(0);
             return 0;
@@ -686,7 +689,11 @@ int main(int argc, char** argv) {
 
     while (g_win32.running) {
         if (!use_headless && frame.request_idle_wait != 0u && frame.pick_drain_frames == 0u && loop.max_frames == 0u) {
-            WaitMessage(); /* 0.0% CPU & GPU idle block until OS event arrives */
+            /* 0.0% CPU & GPU idle block until an OS event, a watched file change or a watcher timer. */
+            void* changes[MALPHAS_WATCH_MAX_DIRS];
+            const uint32_t n = malphas_watcher_wait_handles(asset_reloader.watcher, changes);
+            const int32_t tmo = malphas_reloader_idle_timeout_ms(&asset_reloader, -1, malphas_watcher_now_ms());
+            (void)MsgWaitForMultipleObjects(n, (const HANDLE*)changes, FALSE, tmo < 0 ? INFINITE : (DWORD)tmo, QS_ALLINPUT);
         }
 
         g_win32.ev_count = 0u;
@@ -726,6 +733,7 @@ int main(int argc, char** argv) {
         frame.mouse_y              = g_win32.mouse_y;
         frame.key_modifiers        = g_win32.mod_bits;
         frame.input_count          = g_win32.ev_count;
+        if (g_win32.close_requested) { frame.frame_flags |= MALPHAS_FRAME_FLAG_CLOSE_REQUEST; g_win32.close_requested = 0; }
         frame.input_events_ptr     = (uint64_t)(uintptr_t)g_win32.events;
         frame.io_table_ptr         = (uint64_t)(uintptr_t)&io_table;
         const uint32_t reload_ev = malphas_reloader_poll(&asset_reloader);

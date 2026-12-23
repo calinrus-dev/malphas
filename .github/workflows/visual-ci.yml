@@ -110,18 +110,22 @@ jobs:
 
       - name: Validate frame non-uniformity, exposure bounds, camera response, and temporal consistency
         run: |
+          # The showcase is lit warm, so a red/blue swap or an inverted frame turns red minus blue negative.
           python3 scripts/visual_diff.py \
             --check-frame build/visual-ci/run_a.ppm \
             --width 640 --height 360 --min-stddev 5.0 \
-            --min-mean-luma 8.0 --max-mean-luma 240.0 --max-clipped-pct 25.0 --json
+            --min-mean-luma 8.0 --max-mean-luma 240.0 --max-clipped-pct 25.0 \
+            --min-red-minus-blue 8.0 --json
           python3 scripts/visual_diff.py \
             --check-frame build/visual-ci/run_b.ppm \
             --width 640 --height 360 --min-stddev 5.0 \
-            --min-mean-luma 8.0 --max-mean-luma 240.0 --max-clipped-pct 25.0 --json
+            --min-mean-luma 8.0 --max-mean-luma 240.0 --max-clipped-pct 25.0 \
+            --min-red-minus-blue 8.0 --json
           python3 scripts/visual_diff.py \
             --check-frame build/visual-ci/cam_alt.ppm \
             --width 640 --height 360 --min-stddev 5.0 \
-            --min-mean-luma 8.0 --max-mean-luma 240.0 --max-clipped-pct 25.0 --json
+            --min-mean-luma 8.0 --max-mean-luma 240.0 --max-clipped-pct 25.0 \
+            --min-red-minus-blue 8.0 --json
           python3 scripts/visual_diff.py \
             --compare build/visual-ci/run_a.ppm build/visual-ci/run_b.ppm \
             --min-psnr 35.0 --min-ssim 0.98 --max-mae 5.0 \
