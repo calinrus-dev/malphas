@@ -13,7 +13,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ### Changed
 - **Physics:** `physics_step` solves contacts and joints together in substeps, with friction cones, persistent contacts and sleeping islands. Most scenes cost 2.3 to 4 times more than before and dense piles of small bodies a fifth. `cell_size` is gone from `physics_world_init*`, and `PhysicsEvent.pad0` is now `began`.
-- **Animation:** `RootMotionDelta` is in the frame of the root at the start of the step. Transitions play only the target clip and decay the offset to the pose on screen.
+- **Animation:** `RootMotionDelta` is in the frame of the root at the start of the step. Transitions play only the target clip and decay the offset to the pose on screen. One with a trigger and an exit time needs both, and keeps the trigger until the exit.
 - **ECS:** `ecs_world_reset` keeps entity generations, so ids after a reset are not those of a new world. `Schedule` is movable and no longer trivially copyable. `add_system` registers a component that the world does not know. A component or resource type that owns memory no longer compiles, and `add_relation[ChildOf]` sets the parent of the hierarchy.
 - **Golden Master:** scenes are lit like their references, so the figures do not compare with those of 0.1.0.
 - **macOS:** CI no longer builds or tests it.
@@ -30,7 +30,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - **Tier 0:** walls thinner than a voxel block light in the SDF clipmap, at least one voxel thick. The Golden Master mean rises from 18.3 to 20.0 dB.
 - **Rendering:** invalid barriers, and entities or scene data lost when a table grows or a pack fails to reload. Hidden entities leave the image, and a small window no longer stops the renderer. The view reaches 1,000 m, and an imported mesh no longer vanishes while part of it is in view. The sun angles of the Environment turn the sun. Under an authored sky, fog density 0 draws no haze.
 - **Play:** scenes keep real time down to 4 fps, colliders follow the entities that a project moves, spawns or despawns, and a jump press is buffered once. The third-person camera and the direction of sounds match the view.
-- **Animation:** IK reach and chains, Hermite tangents, root motion over several cycles and clocks that stopped after days.
+- **Animation:** IK reach and chains, Hermite tangents, root motion over several cycles and clocks that stopped after days. Characters of 129 to 256 joints play the clip they are told to, where they always looped the first one.
 - **ECS:** observers that change entities, `Changed[T]` after a row moves, exact snapshots and incomplete hierarchies. A handle from before a reset stays dead, tile loads stay inside the column, and `add_tag` honours `CoreDisabled` and `CorePrefab`. A snapshot finds its runtime components by schema hash, whatever the order in which the world registered them.
 - **Audio:** impact sound banks load with the right layout, survive a reset and ring out. Rooms use their baked reverb time, and a full mixer drops the least audible voice.
 - **Hot reload:** scene hooks point at the new core. The watcher notices replaced directories and dropped events.

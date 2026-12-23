@@ -81,7 +81,7 @@ def anim_solve_two_bone_ik(
     ):
         return False
 
-    var wtrs = Array[BoneTransform, MAX_ANIM_BONES](fill=BoneTransform.identity())
+    var wtrs = Array[BoneTransform, MAX_ANIM_BONES](uninitialized=True)
     _compute_world_trs(skel, pose, wtrs)
 
     var p_root = wtrs.unsafe_ptr()[unsafe_offset=root_bone].pos
@@ -148,7 +148,7 @@ def anim_solve_look_at_ik(
     if skel.base_ptr == 0 or w <= Float32(1e-5) or bone_idx < 0 or bone_idx >= n or not _finite(target_pos):
         return False
 
-    var wtrs = Array[BoneTransform, MAX_ANIM_BONES](fill=BoneTransform.identity())
+    var wtrs = Array[BoneTransform, MAX_ANIM_BONES](uninitialized=True)
     _compute_world_trs(skel, pose, wtrs)
 
     var to_tgt = target_pos - wtrs.unsafe_ptr()[unsafe_offset=bone_idx].pos

@@ -6,7 +6,7 @@ from std.sys import size_of
 from math.vec import Vec3f
 from math.xform import Mat3x4, Quat
 
-comptime MAX_ANIM_BONES: Int = 128
+comptime MAX_ANIM_BONES: Int = 256
 
 comptime AnimAllocFn = def (UInt64, UInt32) thin abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]
 comptime AnimFreeFn = def (OpaquePointer[MutUntrackedOrigin], UInt64) thin abi("C") -> None
@@ -90,13 +90,14 @@ struct RootMotionDelta(Copyable, Movable, TrivialRegisterPassable):
 
 
 struct PoseBuffer(Copyable, Movable):
-    """Zero-heap fixed-capacity local bone pose buffer (up to 128 bones)."""
+    """Zero-heap fixed-capacity local bone pose buffer (up to `MAX_ANIM_BONES`)."""
     var bones: Array[BoneTransform, MAX_ANIM_BONES]
     var bone_count: Int
 
     def __init__(out self, bone_count: Int = 0):
-        self.bones = Array[BoneTransform, MAX_ANIM_BONES](fill=BoneTransform.identity())
-        self.bone_count = min(max(bone_count, 0), MAX_ANIM_BONES)
+        self.bones = Array[BoneTransform, MAX_ANIM_BONES](uninitialized=True)
+        self.bone_count = 0
+        self.reset_identity(bone_count)
 
     def reset_identity(mut self, bone_count: Int):
         self.bone_count = min(max(bone_count, 0), MAX_ANIM_BONES)
