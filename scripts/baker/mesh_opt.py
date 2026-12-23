@@ -11,6 +11,10 @@ from .constants import (
     MAT_FLAG_DOUBLE_SIDED,
     MAT_FLAG_TRANSMISSION,
     MAX_GPU_MATERIALS,
+    MAX_INSTANCES,
+    MAX_MESHLETS,
+    MAX_MESH_INDICES,
+    MAX_MESH_VERTICES,
     MBAK_MAGIC,
     MESHLET_MAX_TRIS,
     MESHLET_MAX_VERTS,
@@ -107,7 +111,8 @@ def compute_tangents(
             cy = n[2] * tn[0] - n[0] * tn[2]
             cz = n[0] * tn[1] - n[1] * tn[0]
             bx, by, bz = acc_b[i]
-            scale = 0.5 if (cx * bx + cy * by + cz * bz) < 0.0 else 1.0
+            # glTF V points down and green points up, so the encoded bitangent is -dP/dv.
+            scale = 0.5 if (cx * bx + cy * by + cz * bz) > 0.0 else 1.0
             out.append((tn[0] * scale, tn[1] * scale, tn[2] * scale))
     return out
 
@@ -163,6 +168,11 @@ def pack_mmesh(mesh: BakedMesh, flags: int = 0) -> bytes:
     ordered_idx, meshlets = build_meshlets(mesh.positions, mesh.indices)
     icount = len(ordered_idx)
     mcount = len(meshlets)
+    if vcount > MAX_MESH_VERTICES or icount > MAX_MESH_INDICES or mcount > MAX_MESHLETS:
+        raise ValueError(
+            f"Mesh {mesh.name} has {vcount} vertices, {icount} indices and {mcount} meshlets. The limits are "
+            f"{MAX_MESH_VERTICES}, {MAX_MESH_INDICES} and {MAX_MESHLETS}. Split the mesh."
+        )
 
     mn = [1e30, 1e30, 1e30]
     mx = [-1e30, -1e30, -1e30]
@@ -275,6 +285,8 @@ def pack_mat_flags(materials: list[BakedMaterial]) -> bytes:
 
 
 def pack_minst(instances: list[BakedInstance]) -> bytes:
+    if len(instances) > MAX_INSTANCES:
+        raise ValueError(f"Scene has {len(instances)} placements, exceeding the limit of {MAX_INSTANCES}")
     hdr = struct.pack("<QII4I", MINST_MAGIC, ASSET_VERSION, len(instances), 0, 0, 0, 0)
     body = bytearray(hdr)
     for inst in instances:

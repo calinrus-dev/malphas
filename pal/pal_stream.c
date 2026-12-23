@@ -412,7 +412,8 @@ int32_t malphas_stream_submit(MalphasStreamQueue* q, const MalphasStreamReadDesc
         atomic_store_explicit((_Atomic uint32_t*)q->sq_tail, tail + 1u, memory_order_release);
 
         long rc = syscall(__NR_io_uring_enter, q->ring_fd, 1u, 0u, 0u, NULL, 0u);
-        if (rc < 0) {
+        if (rc < 0) { /* not consumed: take the entry back */
+            atomic_store_explicit((_Atomic uint32_t*)q->sq_tail, tail, memory_order_release);
             close(fd);
             q->uring_fds[slot]  = -1;
             q->uring_used[slot] = 0u;

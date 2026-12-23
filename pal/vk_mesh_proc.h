@@ -51,7 +51,7 @@ static int32_t build_proc_cube(TempMesh* m) {
             for (int a = 0; a < 3; ++a) {
                 m->pos[vi * 3u + (uint32_t)a] = fn[f][a] * 0.5f + fu[f][a] * c[k][0] + fv[f][a] * c[k][1];
                 m->attr[vi].normal[a]  = fn[f][a];
-                m->attr[vi].tangent[a] = fu[f][a];
+                m->attr[vi].tangent[a] = fu[f][a] * 0.5f; /* Half length: V runs along +cross(N, T). */
             }
             m->attr[vi].uv[0] = c[k][0] + 0.5f;
             m->attr[vi].uv[1] = c[k][1] + 0.5f;
@@ -89,7 +89,7 @@ static int32_t build_proc_sphere(TempMesh* m, uint32_t slices, uint32_t stacks) 
             m->pos[vi * 3u + 2u] = nz * 0.5f;
             m->attr[vi].normal[0] = nx; m->attr[vi].normal[1] = ny; m->attr[vi].normal[2] = nz;
             m->attr[vi].uv[0] = u; m->attr[vi].uv[1] = v;
-            m->attr[vi].tangent[0] = -st; m->attr[vi].tangent[1] = 0.0f; m->attr[vi].tangent[2] = ct;
+            m->attr[vi].tangent[0] = -st * 0.5f; m->attr[vi].tangent[1] = 0.0f; m->attr[vi].tangent[2] = ct * 0.5f;
         }
     }
     uint32_t io = 0u;
@@ -134,7 +134,7 @@ static int32_t build_proc_torus(TempMesh* m, uint32_t maj_s, uint32_t min_s) {
             m->pos[vi * 3u + 2u] = r * sb;
             m->attr[vi].normal[0] = cb * ca; m->attr[vi].normal[1] = cb * sa; m->attr[vi].normal[2] = sb;
             m->attr[vi].uv[0] = u; m->attr[vi].uv[1] = v;
-            m->attr[vi].tangent[0] = -sa; m->attr[vi].tangent[1] = ca; m->attr[vi].tangent[2] = 0.0f;
+            m->attr[vi].tangent[0] = -sa * 0.5f; m->attr[vi].tangent[1] = ca * 0.5f; m->attr[vi].tangent[2] = 0.0f;
         }
     }
     uint32_t io = 0u;
