@@ -143,7 +143,9 @@ class Win64ZipPackagingTest(unittest.TestCase):
 class InstallScriptTest(unittest.TestCase):
     def _run(self, *args: object) -> subprocess.CompletedProcess[str]:
         cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ROOT / "scripts" / "install.ps1")]
-        return subprocess.run([*cmd, *map(str, args)], capture_output=True, text=True, check=False)
+        # Below PowerShell 7 this variable makes Windows PowerShell load that version's modules.
+        env = {name: value for name, value in os.environ.items() if name != "PSMODULEPATH"}
+        return subprocess.run([*cmd, *map(str, args)], env=env, capture_output=True, text=True, check=False)
 
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory(prefix="malphas_install_")
