@@ -12,7 +12,7 @@ from math.vec import TILE_WIDTH, Vec3f
 from .bounds import pair_margin, settle_bounds, stretch_bounds
 from .broadphase import find_pairs
 from .ccd import keep_start_positions, stop_fast_bodies
-from .coloring import MARK_CONSTRAINED, GroupStarts, color_patches
+from .coloring import GROUPS, MARK_CONSTRAINED, GroupStarts, color_patches
 from .contact import ContactPatch, ContactSet, PatchF32
 from .contact_cache import carry_impulses, index_cache, patches_at, thaw_patches
 from .contact_solver import solve_contacts, warm_start_contacts
@@ -23,13 +23,15 @@ from .dynamics import (
 from .impacts import resolve_impacts
 from .islands import update_sleep
 from .jobs import (
-    BODIES_PER_JOB, BODY_GRAIN, MAX_JOBS, PAIR_GRAIN, PATCHES_PER_JOB, TILE_GRAIN, CrewPtr, DispatchJobsFn, LoopArgs,
+    BODIES_PER_JOB, BODY_GRAIN, JOINTS_PER_JOB, MAX_JOBS, PAIR_GRAIN, PATCHES_PER_JOB, TILE_GRAIN, CrewPtr, DispatchJobsFn, LoopArgs,
     StepCrew, block_end, end_step, flush_subnormals, help_step, leads, run_loop, set_float_mode,
 )
 from .joint_bank import PhysicsJointBank, drop_joined_pairs, joint_bodies, wake_joined_bodies
 from .joints import joints_prepare, joints_solve, joints_warm_start
 from .narrowphase import collide_bodies
-from .storage import CONTACT_COLORS
+from .tree_contact import solve_tree_contacts
+from .tree_order import fill_tile, find_free_trees, is_in_free_tree, list_tree_runs
+from .tree_steps import step_free_trees
 from .types import BODY_FLAG_DYNAMIC, BODY_FLAG_SLEEPING, _f32_finite
 from .world import PhysicsWorld, _wake_index, load_vec3
 
@@ -176,19 +178,17 @@ def _build_patches(
     return count
 
 
-def _list_active(world: PhysicsWorld) -> Int:
-    """Lists the constrained bodies, padded with the massless one to whole tiles."""
+def _list_active(world: PhysicsWorld, bank: PhysicsJointBank) -> Int:
+    """Lists the constrained bodies but those of free trees, padded with the massless one to whole tiles."""
     var mark = world.u32_col(world.arrays.mark)
     var active = world.u32_col(world.arrays.active)
+    var trees = bank.loose_trees > 0
     var n = 0
     for i in range(world.high_water):
-        if mark[unsafe_offset=i] != 0:
+        if mark[unsafe_offset=i] != 0 and not (trees and is_in_free_tree(world, bank, i)):
             active[unsafe_offset=n] = UInt32(i)
             n += 1
-    while n % TILE_WIDTH != 0:
-        active[unsafe_offset=n] = UInt32(world.capacity)
-        n += 1
-    return n
+    return fill_tile(world, n, UInt32(world.capacity))
 
 
 def _solve(
@@ -199,21 +199,26 @@ def _solve(
     for i in range(world.high_water):
         mark[unsafe_offset=i] = 0
     mark[unsafe_offset=world.capacity] = 0  # The massless body in the unused lanes of a tile
-    var joined = False
+    var joints = 0
     for k in range(bank.joint_count):
         var a, b, moves = joint_bodies(world, bank, k)
         if moves and ((world.u32_col(world.off_flags)[unsafe_offset=a] | world.u32_col(world.off_flags)[unsafe_offset=b]) & BODY_FLAG_SLEEPING) == 0:
             mark[unsafe_offset=a] |= MARK_CONSTRAINED
             mark[unsafe_offset=b] |= MARK_CONSTRAINED
-            joined = True
-    var starts = GroupStarts(fill=0)
-    color_patches(world, patches_at(world, world.arrays.cache_b), patches, starts)
-    var active = _list_active(world) // TILE_WIDTH
-    var args = LoopArgs.of(h)
-    _ = run_loop[load_bodies](crew, world, active, BODY_GRAIN, args)
-    var bouncy = run_loop[prepare_tiles](crew, world, starts[CONTACT_COLORS + 1], 2 * TILE_GRAIN, args) > 0
-    if joined:
+            joints += 1
+    if joints > 0:
         joints_prepare(world, bank, h)
+    else:
+        bank.loose_trees = 0
+    var starts = GroupStarts(fill=0)
+    color_patches(world, bank, patches_at(world, world.arrays.cache_b), patches, starts)
+    var joined = joints > find_free_trees(world, bank)
+    var active = _list_active(world, bank) // TILE_WIDTH
+    var runs = 0
+    var all = list_tree_runs(world, bank, active * TILE_WIDTH, runs) // TILE_WIDTH
+    var args = LoopArgs.of(h)
+    _ = run_loop[load_bodies](crew, world, all, BODY_GRAIN, args)
+    var bouncy = run_loop[prepare_tiles](crew, world, starts[GROUPS], 2 * TILE_GRAIN, args) > 0
     # The marks of the listed bodies become the times of their last blow, before any at 1
     var listed = world.u32_col(world.arrays.active)
     for i in range(active * TILE_WIDTH):
@@ -229,12 +234,15 @@ def _solve(
         if joined:
             joints_solve(world, bank, h, True)
         solve_contacts[True](crew, world, starts, h)
+        solve_tree_contacts[True](world, bank, starts, h)
         _ = run_loop[integrate_positions](crew, world, active, BODY_GRAIN, args)
         if joined:
             joints_solve(world, bank, h, False)
         solve_contacts[False](crew, world, starts, h)
+        solve_tree_contacts[False](world, bank, starts, h)
+    _ = run_loop[step_free_trees](crew, world, runs, 1, LoopArgs.of(h, substeps, Int(crew[].bank_address)))
     store_patches(crew, world, patches)
-    _ = run_loop[store_bodies](crew, world, active, BODY_GRAIN, args)
+    _ = run_loop[store_bodies](crew, world, all, BODY_GRAIN, args)
 
 
 def _count_bodies(mut world: PhysicsWorld):
@@ -315,7 +323,8 @@ def physics_step(
     if world.storage_ptr == 0 or world.body_count == 0 or not _f32_finite(dt) or dt <= Float32(0.0):
         return
     var step = min(max(dt, MIN_STEP), MAX_STEP)
-    var jobs = min(world.arrays.patch_count // PATCHES_PER_JOB + world.body_count // BODIES_PER_JOB, MAX_JOBS)
+    var work = world.arrays.patch_count // PATCHES_PER_JOB + world.body_count // BODIES_PER_JOB + bank.joint_count // JOINTS_PER_JOB
+    var jobs = min(work, MAX_JOBS)
     var alone = jobs < 2 or not dispatch_jobs
     var crew = StepCrew(world, bank, step, alone)
     var at: CrewPtr = Pointer(to=crew)

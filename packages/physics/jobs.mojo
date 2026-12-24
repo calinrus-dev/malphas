@@ -17,6 +17,7 @@ comptime DispatchJobsFn = def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> N
 comptime MAX_JOBS: Int = 16
 comptime PATCHES_PER_JOB: Int = 32   # About 50 us of work, what it takes a sleeping thread to join
 comptime BODIES_PER_JOB: Int = 512
+comptime JOINTS_PER_JOB: Int = 16
 
 # Items of one block, 1 to 10 us of work
 comptime BODY_GRAIN: Int = 8   # Tiles of eight bodies
@@ -32,8 +33,8 @@ comptime NEXT_BLOCK: UInt64 = 0xFFFFFFFF
 struct LoopArgs(TrivialRegisterPassable):
     """What a loop body needs besides the world."""
     var h: Float32
-    var first: Int  # Tile, or pair, of item 0
-    var at: Int     # Patch slot of item 0, or a time of the impacts
+    var first: Int  # Tile, or pair, of item 0, or the number of substeps
+    var at: Int     # Patch slot of item 0, a time of the impacts, or the address of the joints
     var mask: Int   # Of the pair table
 
     @staticmethod

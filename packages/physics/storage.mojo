@@ -34,7 +34,7 @@ struct SolverArrays(TrivialRegisterPassable):
     var state: Int     # (capacity + 1) solver bodies; the last one is massless and never moves
     var mark: Int      # u32 per body: contact colors in use, nonzero for constrained bodies
     var island: Int    # u32 per body: union-find parent, and the island root while asleep
-    var active: Int    # u32 list of the constrained bodies of this step
+    var active: Int    # u32 list of the constrained bodies of this step, in whole tiles (see tree_order.mojo)
     var pairs: Int     # u64 candidate pairs, body_a << 32 | body_b
     var pairs_tmp: Int
     var sweep: Int     # SWEEP_COLUMNS 4-byte columns of (capacity + 8)
@@ -64,11 +64,11 @@ struct SolverArrays(TrivialRegisterPassable):
             table <<= 1
         a.table_mask = table - 1
         var patch_bytes = _align64(a.patch_cap * size_of[ContactPatch]())
-        var tile_count = a.patch_cap // TILE_WIDTH + CONTACT_COLORS + 1
+        var tile_count = a.patch_cap // TILE_WIDTH + CONTACT_COLORS + 2
         a.state = cur; cur += (capacity + 1) * STATE_FLOATS * 4
         a.mark = cur; cur += _align64((capacity + 1) * 4)
         a.island = cur; cur += _align64((capacity + 1) * 4)
-        a.active = cur; cur += _align64(capacity * 4)
+        a.active = cur; cur += _align64((capacity + capacity // 4 + 2 * TILE_WIDTH) * 4)
         a.pairs = cur; cur += _align64(a.pair_cap * 8)
         a.pairs_tmp = cur; cur += _align64(a.pair_cap * 8)
         a.sweep = cur; cur += _align64((capacity + TILE_WIDTH) * 4) * SWEEP_COLUMNS

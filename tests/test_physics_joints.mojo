@@ -153,6 +153,37 @@ def test_still_chain_does_not_stretch() raises:
         assert_almost_equal(physics_get_position(w, above).y, Float32(5.25), atol=1e-4)
 
 
+def test_a_light_chain_carries_a_thousand_times_its_links() raises:
+    """100 kg swing on links of 0.1 kg, by every kind of joint, and no anchor leaves its place."""
+    for kind in [JOINT_DISTANCE, JOINT_HINGE, JOINT_FIXED]:
+        var w, bank = rig(-9.81)
+        var last = physics_spawn_body(w, BodyDesc.static_box(Vec3f(0, 0.05, 0), Vec3f(0.05, 0.05, 0.05)))
+        for i in range(10):
+            var link = physics_spawn_body(w, box(Vec3f(0, -0.2 * Float32(i) - 0.1, 0), Vec3f(0.03, 0.1, 0.03), 0.1))
+            _ = physics_joint_add(bank, kind, last, link, Vec3f(0, -0.05 if i == 0 else Float32(-0.1), 0), Vec3f(0, 0.1, 0))
+            last = link
+        var load = physics_spawn_body(w, box(Vec3f(0, -2.3, 0), Vec3f(0.3, 0.3, 0.3), 100))
+        _ = physics_joint_add(bank, kind, last, load, Vec3f(0, -0.1, 0), Vec3f(0, 0.3, 0))
+        physics_set_velocity(w, load, Vec3f(3, 0, 0))
+        for _ in range(300):
+            physics_step(w, bank, DT)
+            for k in range(bank.joint_count):
+                assert_true(_gap(w, bank, k) < 1e-3)
+
+
+def test_joints_that_repeat_each_other_share_the_load() raises:
+    """A door on two fixed joints that ask for places 1 cm apart settles between them."""
+    var w, bank = rig(-9.81)
+    var frame = physics_spawn_body(w, BodyDesc.static_box(Vec3f(0, 0, 0), Vec3f(0.05, 1, 0.05)))
+    var door = physics_spawn_body(w, box(Vec3f(0.5, 0, 0), Vec3f(0.45, 0.9, 0.02), 20))
+    _ = physics_joint_add(bank, JOINT_FIXED, frame, door, Vec3f(0, 0.8, 0), Vec3f(-0.5, 0.8, 0))
+    _ = physics_joint_add(bank, JOINT_FIXED, frame, door, Vec3f(0.01, -0.8, 0), Vec3f(-0.5, -0.8, 0))
+    for _ in range(300):
+        physics_step(w, bank, DT)
+    assert_true(physics_get_velocity(w, door).length() < 1e-3)
+    assert_almost_equal(_gap(w, bank, 0), _gap(w, bank, 1), atol=1e-3)
+
+
 def test_fixed_joint_keeps_relative_orientation_under_load() raises:
     var w, bank = rig(-9.81)
     var wall = physics_spawn_body(w, BodyDesc.static_box(Vec3f(0, 2, 0), Vec3f(0.1, 0.1, 0.1)))

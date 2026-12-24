@@ -15,6 +15,7 @@ from .world import PhysicsWorld, _wake_index, physics_is_alive, physics_wake_bod
 comptime JOINT_FIXED: UInt32 = 0
 comptime JOINT_DISTANCE: UInt32 = 1
 comptime JOINT_HINGE: UInt32 = 2
+comptime JOINT_SLIDER: UInt32 = 3
 # A shorter gap has no direction: a distance joint pushes along +Y, and one this short is a ball joint.
 comptime MIN_LENGTH: Float32 = 1e-6
 comptime _JOINT_FREE: UInt32 = 0xFFFFFFFF  # Kind of a joint that lost a body, whose slot can be reused
@@ -22,7 +23,7 @@ comptime _JOINT_FREE: UInt32 = 0xFFFFFFFF  # Kind of a joint that lost a body, w
 
 @fieldwise_init
 struct PhysicsJoint(Copyable, Movable, TrivialRegisterPassable):
-    """72-byte freestanding joint constraint (Fixed, Distance, or Revolute/Hinge with 3D axis).
+    """72-byte freestanding joint constraint (Fixed, Distance, Hinge around an axis or Slider along it).
 
     Anchors are in the frame of their body and `axis` in the frame of body A. `flags` is 1 for an
     enabled joint; 0 disables it without losing its slot.
@@ -46,6 +47,33 @@ struct PhysicsJoint(Copyable, Movable, TrivialRegisterPassable):
 
 
 @fieldwise_init
+struct JointDrive(TrivialRegisterPassable):
+    """Limits and motor of the free axis of a hinge or slider, and the cone of a ball joint."""
+    var low: Float32    # Angle or way from where the joint was first solved. No limits while low > high
+    var high: Float32
+    var swing: Float32  # Largest angle between the axes of both bodies. 0 without a cone
+    var speed: Float32  # The motor turns or moves B against A at this speed, with `force` at most
+    var force: Float32
+
+    @staticmethod
+    def none() -> Self:
+        return Self(1.0, -1.0, 0.0, 0.0, 0.0)
+
+    @always_inline
+    def acts(self) -> Bool:
+        return self.low <= self.high or self.swing > Float32(0.0) or self.force > Float32(0.0)
+
+
+# What the free axis of a joint does in a substep
+comptime DRIVE_FREE: Int32 = 0
+comptime DRIVE_LOW: Int32 = 1    # Stopped at a limit
+comptime DRIVE_HIGH: Int32 = 2
+comptime DRIVE_TRACK: Int32 = 3  # The motor keeps its speed
+comptime DRIVE_PUSH: Int32 = 4   # The motor gives all it has to reach it, forwards or backwards
+comptime DRIVE_PULL: Int32 = 5
+
+
+@fieldwise_init
 struct JointState(TrivialRegisterPassable):
     """Warm start and per-step geometry of one joint, stored after the joints of the bank."""
 
@@ -54,10 +82,14 @@ struct JointState(TrivialRegisterPassable):
     var force: Vec3f      # Impulse of the last substep on B at its anchor; x alone for a distance
     var torque: Vec3f
     var captured: Bool    # `reference` is valid
-    var enabled: Bool     # The joint held its bodies in the last step
+    var enabled: Bool     # The joint held its bodies in the last step, with the drive it has now
+    var drive: Int32      # DRIVE_*
+    var travel: Float32   # Angle or way of the free axis
 
     # Set once per step
     var active: Bool
+    var direct: Bool      # Part of a tree, see `joint_tree.mojo`
+    var held: Bool        # The contacts of its tree met it with the drive as part of the joint
     var a: Int32
     var b: Int32
     var arm_a0: Vec3f     # World anchors from the body centers, and the gap between them
@@ -78,14 +110,15 @@ struct JointState(TrivialRegisterPassable):
     var bias_turn: Vec3f
     var bend: Vec3f       # What the curvature of the anchor paths adds to slip and spin in a substep
     var bend_turn: Vec3f
+    var axis: Vec3f       # Of the drive, in world axes
     var block: JointBlock
 
     @staticmethod
     def fresh() -> Self:
         var z = Vec3f(0.0, 0.0, 0.0)
         return Self(
-            Quat.identity(), z, z, False, False, False, -1, -1, z, z, z, z, z, 0.0, 0.0, 0.0,
-            z, z, z, z, z, z, z, z, JointBlock.empty(),
+            Quat.identity(), z, z, False, False, DRIVE_FREE, 0.0, False, False, False, -1, -1, z, z, z, z, z, 0.0, 0.0, 0.0,
+            z, z, z, z, z, z, z, z, z, JointBlock.empty(),
         )
 
 
@@ -121,6 +154,39 @@ struct JointBlock(TrivialRegisterPassable):
         return f, -(p + self.angular.mul(follow))
 
 
+comptime Row = SIMD[DType.float64, 8]  # Two vectors of four: velocity and spin, or impulse and torque
+comptime RowsPtr = Pointer[Row, MutUntrackedOrigin]
+comptime NODE_ROWS: Int = 15
+comptime TREE_ROWS: Int = 31
+
+
+@fieldwise_init
+struct TreeLink(TrivialRegisterPassable):
+    """A joint of a tree with the body it hangs from. The body below is fixed if its node is -1."""
+    var joint: Int32
+    var below: Int32
+    var above: Int32
+    var node_below: Int32
+    var node_above: Int32
+    var rows: Int32
+
+
+@fieldwise_init
+struct TreeSpan(TrivialRegisterPassable):
+    """Links and nodes of one tree, the root first."""
+    var link: Int32
+    var link_end: Int32
+    var node: Int32
+    var node_end: Int32
+    var folded: Bool   # Its rows are those of the current pose
+    var soft: Bool     # It has springs, which pull before the bodies move and not after
+    var driven: Bool   # It has limits or motors
+    var touched: Bool  # One of its bodies has a contact
+    var free: Bool     # It goes through the step on its own (see tree_order.mojo)
+    var stirred: Bool  # A contact pushed one since the tree was solved
+    var redo: Bool     # The sweep over its contacts starts again: a limit or a motor let go
+
+
 struct PhysicsJointBank(Copyable, Movable):
     """PAL-backed freestanding pool of joints + collision/trigger events (0 heap allocs/step)."""
     var joints_ptr: Int
@@ -132,6 +198,9 @@ struct PhysicsJointBank(Copyable, Movable):
     var event_cap: Int
     var event_count: Int
     var last_h: Float32    # Substep length the stored impulses belong to
+    var refreshed: Bool    # The states of the joints are those of the current pose
+    var tree_count: Int    # Trees of joints in this step, and after them the driven joints of loops
+    var loose_trees: Int   # Those before the joints of loops share no moving body
 
     @staticmethod
     def empty() -> Self:
@@ -157,6 +226,9 @@ struct PhysicsJointBank(Copyable, Movable):
         self.event_cap = event_cap
         self.event_count = event_count
         self.last_h = 0.0
+        self.refreshed = False
+        self.tree_count = 0
+        self.loose_trees = 0
 
     @always_inline
     def joints(self) -> Pointer[PhysicsJoint, MutUntrackedOrigin]:
@@ -169,6 +241,40 @@ struct PhysicsJointBank(Copyable, Movable):
         )
 
     @always_inline
+    def drives(self) -> Pointer[JointDrive, MutUntrackedOrigin]:
+        return Pointer[JointDrive, MutUntrackedOrigin](unsafe_from_address=self.joints_ptr + _drive_offset(self.joint_cap))
+
+    @always_inline
+    def links(self) -> Pointer[TreeLink, MutUntrackedOrigin]:
+        return Pointer[TreeLink, MutUntrackedOrigin](unsafe_from_address=self.joints_ptr + _tree_offset(self.joint_cap))
+
+    @always_inline
+    def trees(self) -> Pointer[TreeSpan, MutUntrackedOrigin]:
+        return self.links().unsafe_offset(self.joint_cap).unsafe_bitcast[TreeSpan]()
+
+    @always_inline
+    def node_bodies(self) -> Pointer[UInt32, MutUntrackedOrigin]:
+        return self.trees().unsafe_offset(self.joint_cap).unsafe_bitcast[UInt32]()
+
+    @always_inline
+    def node_links(self) -> Pointer[Int32, MutUntrackedOrigin]:
+        """The link that joins each node to the one above it, or -1."""
+        return self.node_bodies().unsafe_offset(2 * self.joint_cap).unsafe_bitcast[Int32]()
+
+    @always_inline
+    def node_lanes(self) -> Pointer[UInt32, MutUntrackedOrigin]:
+        """First contact lane of each node. That of the next one is the end."""
+        return self.node_bodies().unsafe_offset(4 * self.joint_cap)
+
+    @always_inline
+    def link(self, l: Int) -> RowsPtr:
+        return RowsPtr(unsafe_from_address=self.joints_ptr + _rows_offset(self.joint_cap)).unsafe_offset(l * TREE_ROWS)
+
+    @always_inline
+    def node(self, n: Int) -> RowsPtr:
+        return self.link(self.joint_cap).unsafe_offset(n * NODE_ROWS)
+
+    @always_inline
     def events(self) -> Pointer[PhysicsEvent, MutUntrackedOrigin]:
         return Pointer[PhysicsEvent, MutUntrackedOrigin](unsafe_from_address=self.events_ptr)
 
@@ -176,6 +282,22 @@ struct PhysicsJointBank(Copyable, Movable):
 @always_inline
 def _state_offset(joint_cap: Int) -> Int:
     return (joint_cap * size_of[PhysicsJoint]() + 63) & ~63
+
+
+@always_inline
+def _drive_offset(joint_cap: Int) -> Int:
+    return (_state_offset(joint_cap) + joint_cap * size_of[JointState]() + 63) & ~63
+
+
+@always_inline
+def _tree_offset(joint_cap: Int) -> Int:
+    return (_drive_offset(joint_cap) + joint_cap * size_of[JointDrive]() + 63) & ~63
+
+
+@always_inline
+def _rows_offset(joint_cap: Int) -> Int:
+    """Of the rows of the links. Those of the nodes follow, two for each joint at most."""
+    return (_tree_offset(joint_cap) + joint_cap * (size_of[TreeLink]() + size_of[TreeSpan]() + 6 * 4) + 4 + 63) & ~63
 
 
 def physics_joint_bank_init(
@@ -186,7 +308,7 @@ def physics_joint_bank_init(
 ) -> Int32:
     var jc = max(joint_cap, 16)
     var ec = max(event_cap, 16)
-    var jb = UInt64((_state_offset(jc) + jc * size_of[JointState]() + 4095) & ~4095)
+    var jb = UInt64((_rows_offset(jc) + jc * (TREE_ROWS + 2 * NODE_ROWS) * size_of[Row]() + 4095) & ~4095)
     var eb = UInt64(((ec * size_of[PhysicsEvent]()) + 4095) & ~4095)
     var jm = alloc_fn(jb, 64)
     if not jm:
@@ -218,16 +340,17 @@ def physics_joint_add(
     damping: Float32 = 0.25,
     axis: Vec3f = Vec3f(0.0, 0.0, 1.0),
 ) -> Int32:
-    """Adds a Fixed, Distance, or Hinge joint; returns its index, or -1 if full or invalid.
+    """Adds a Fixed, Distance, Hinge or Slider joint; returns its index, or -1 if full or invalid.
 
-    `JOINT_FIXED` and `JOINT_HINGE` keep the relative orientation the bodies have when the joint
-    is first solved. `axis` is the hinge axis in the frame of body A (+Z if zero-length). A
-    distance joint with `rest_length` 0 is a ball joint. Anchors, axis and rest length stay within
-    BODY_COORD_LIMIT. The index of a joint that lost a body is reused.
+    All but the distance joint keep the relative orientation the bodies have when the joint is first
+    solved. `axis` is the one a hinge turns around and a slider moves along, in the frame of body A
+    (+Z if zero-length), and the middle of the cone of a ball joint: a distance joint with
+    `rest_length` 0. Anchors, axis and rest length stay within BODY_COORD_LIMIT. The index of a joint
+    that lost a body is reused.
     """
     if (
         bank.joints_ptr == 0
-        or kind > JOINT_HINGE
+        or kind > JOINT_SLIDER
         or body_a == body_b
         or not (_vec3_within(anchor_a, BODY_COORD_LIMIT) and _vec3_within(anchor_b, BODY_COORD_LIMIT))
         or not (_vec3_within(axis, BODY_COORD_LIMIT) and abs(rest_length) <= BODY_COORD_LIMIT)
@@ -253,7 +376,70 @@ def physics_joint_add(
         u.x, u.y, u.z,
     )
     bank.states()[unsafe_offset=idx] = JointState.fresh()
+    bank.drives()[unsafe_offset=idx] = JointDrive.none()
     return Int32(idx)
+
+
+def _holds(bank: PhysicsJointBank, joint: Int32) -> Bool:
+    return joint >= 0 and Int(joint) < bank.joint_count and bank.joints()[unsafe_offset=Int(joint)].kind != _JOINT_FREE
+
+
+def _set_drive(mut bank: PhysicsJointBank, joint: Int32, d: JointDrive):
+    """The next step wakes the bodies of a joint whose drive changed, as if it had just been enabled, and finds
+    out anew what the drive does: the limit it stood at may be gone."""
+    ref now = bank.drives()[unsafe_offset=Int(joint)]
+    if d.low != now.low or d.high != now.high or d.swing != now.swing or d.speed != now.speed or d.force != now.force:
+        now = d
+        bank.states()[unsafe_offset=Int(joint)].enabled = False
+        bank.states()[unsafe_offset=Int(joint)].drive = DRIVE_FREE
+
+
+def physics_joint_set_limits(mut bank: PhysicsJointBank, joint: Int32, low: Float32, high: Float32) -> Bool:
+    """Keeps a hinge between two angles, within half a turn, or a slider between two places. Both count
+    from where the bodies were when the joint was first solved. `low > high` takes the limits away."""
+    if not _holds(bank, joint) or bank.joints()[unsafe_offset=Int(joint)].kind < JOINT_HINGE:
+        return False
+    if not (_f32_finite(low) and _f32_finite(high)):
+        return False
+    var d = bank.drives()[unsafe_offset=Int(joint)]
+    d.low = low
+    d.high = high
+    _set_drive(bank, joint, d)
+    return True
+
+
+def physics_joint_set_motor(mut bank: PhysicsJointBank, joint: Int32, speed: Float32, force: Float32) -> Bool:
+    """Turns or moves B against A at `speed` (rad/s or m/s) with a torque or force of `force` at most.
+    Speed 0 is a brake, and force 0 takes the motor away."""
+    if not _holds(bank, joint) or bank.joints()[unsafe_offset=Int(joint)].kind < JOINT_HINGE:
+        return False
+    if not (_f32_finite(speed) and _f32_finite(force)) or force < Float32(0.0):
+        return False
+    var d = bank.drives()[unsafe_offset=Int(joint)]
+    d.speed = speed
+    d.force = force
+    _set_drive(bank, joint, d)
+    return True
+
+
+def physics_joint_set_cone(mut bank: PhysicsJointBank, joint: Int32, swing: Float32) -> Bool:
+    """Keeps the axis of body B within the angle `swing` of that of body A. 0 takes the cone away. For
+    a ball joint, whose `axis` is where both point when the joint is first solved."""
+    if not _holds(bank, joint) or bank.joints()[unsafe_offset=Int(joint)].kind != JOINT_DISTANCE:
+        return False
+    if bank.joints()[unsafe_offset=Int(joint)].rest_length > Float32(0.0):
+        return False
+    if not _f32_finite(swing) or swing < Float32(0.0):
+        return False
+    var d = bank.drives()[unsafe_offset=Int(joint)]
+    d.swing = swing
+    _set_drive(bank, joint, d)
+    return True
+
+
+def physics_joint_travel(bank: PhysicsJointBank, joint: Int32) -> Float32:
+    """Angle of a hinge, or the way of a slider, at the end of the last step."""
+    return bank.states()[unsafe_offset=Int(joint)].travel if _holds(bank, joint) else Float32(0.0)
 
 
 def joint_bodies(world: PhysicsWorld, bank: PhysicsJointBank, k: Int) -> Tuple[Int, Int, Bool]:

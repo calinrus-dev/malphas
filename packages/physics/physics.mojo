@@ -92,11 +92,16 @@ from .joint_bank import (
     JOINT_FIXED,
     JOINT_DISTANCE,
     JOINT_HINGE,
+    JOINT_SLIDER,
     PhysicsJoint,
     PhysicsJointBank,
     physics_joint_bank_init,
     physics_joint_bank_destroy,
     physics_joint_add,
+    physics_joint_set_cone,
+    physics_joint_set_limits,
+    physics_joint_set_motor,
+    physics_joint_travel,
     verify_joint_layouts,
 )
 from .joints import physics_solve_joints
