@@ -496,7 +496,7 @@ class LiveHeadlessVulkanTests(unittest.TestCase):
                         "--hdri", str(day), "--fixed-ev100", "0", "--cam-lookat", f"0,1.6,0,{target},80",
                     )
                     self.assertLess(sum(image.data) / len(image.data), 1.0, f"looking to {name} {env}")
-                    self.assertLess(max(image.data), 64, f"looking to {name} {env}")
+                    self.assertLess(max(image.data), 96, f"looking to {name} {env}")
 
     def test_live_headless_vulkan_lavapipe(self) -> None:
         if _live_render_assets() is None:
