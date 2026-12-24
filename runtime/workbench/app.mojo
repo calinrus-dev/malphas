@@ -8,6 +8,7 @@ from abi.host import (
     FreePagesFn,
     InputEvent,
     VkCaps,
+    EVENT_FOCUS_LOST,
     EVENT_KEY,
     EVENT_KEY_UP,
     EVENT_RESIZE,
@@ -16,6 +17,7 @@ from abi.host import (
     KEY_DELETE,
     KEY_ESC,
     KEY_F1,
+    KEY_F5,
     KEY_F11,
     KEY_SPACE,
     MOD_CTRL,
@@ -100,7 +102,6 @@ from workbench.docking import (
     draw_status_bar,
     draw_topbar,
 )
-from workbench.ux_state import WORKBENCH_KEY_F5, WORKBENCH_X11_F5
 from workbench.welcome_banner import draw_welcome_banner, welcome_dismiss, welcome_should_show
 from workbench.workspace_io import workbench_layout_flush, workbench_workspace_tick
 from workbench.recovery import draw_recovery_banner, recovery_tick
@@ -273,6 +274,8 @@ def _update_held_keys_and_resize(mut state: EditorWorldState, frame: FrameState)
             var fb = _fly_key_bit(ev.code)
             if fb != 0:
                 state.keys_held_mask &= ~fb
+        elif ev.kind == EVENT_FOCUS_LOST:
+            state.keys_held_mask = 0
 
 
 def _process_shortcuts(
@@ -349,7 +352,7 @@ def _process_shortcuts(
         if c == KEY_F1:  # F1 Keyboard Shortcuts overlay
             state.shortcuts_open = 0 if state.shortcuts_open != 0 else 1
             state.layout_dirty = 1
-        elif c == WORKBENCH_KEY_F5 or c == WORKBENCH_X11_F5:  # F5 Play / Stop toggle
+        elif c == KEY_F5:  # F5 Play / Stop toggle
             var pcmd = CMD_PLAY_TOGGLE if state.mode == EDITOR_MODE_EDIT else CMD_PLAY_STOP
             _ = editor_dispatch_command(state, frame, EditorCommand.make(pcmd, CMD_SRC_HUMAN), alloc_fn, free_fn)
         elif c == KEY_F11 or ((c == KEY_SPACE or c == 32) and shift):  # F11 / Shift+Space Maximize Viewport

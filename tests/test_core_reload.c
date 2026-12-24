@@ -10,7 +10,6 @@
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "FAIL CORE RELOAD: %s\n", #expr); return 1; } } while (0)
 #define UI_CAPACITY 16384u
-#define KEY_F5 16u
 
 typedef struct Core {
     void* handle;
@@ -107,7 +106,7 @@ static int run(const char* path_a, const char* path_b, int workbench) {
     if (workbench) {
         /* Reload during Play, while the authored world is parked beside the sandbox. */
         const uint64_t edit_bytes = live_bytes;
-        CHECK(press(&a, &host, KEY_F5, 0u) == 0 && live_bytes > edit_bytes);
+        CHECK(press(&a, &host, MALPHAS_KEY_F5, 0u) == 0 && live_bytes > edit_bytes);
     }
 
     const uint64_t world = frame.world_state_ptr;
@@ -117,7 +116,7 @@ static int run(const char* path_a, const char* path_b, int workbench) {
 
     CHECK(press(&b, &host, 0u, 0u) == 0);
     if (workbench) {
-        CHECK(press(&b, &host, KEY_F5, 0u) == 0);             /* Stop: destroys the sandbox world */
+        CHECK(press(&b, &host, MALPHAS_KEY_F5, 0u) == 0);             /* Stop: destroys the sandbox world */
         const uint64_t selected = frame.selected_entity_id;
         /* Duplicate spawns in the authored world; Undo replaces that world. */
         CHECK(press(&b, &host, 'D', MALPHAS_MOD_CTRL) == 0 && frame.selected_entity_id != selected);

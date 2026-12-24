@@ -151,6 +151,7 @@ static uint32_t win32_vk_to_key(WPARAM wp) {
         case VK_HOME:   return MALPHAS_KEY_HOME;
         case VK_END:    return MALPHAS_KEY_END;
         case VK_F1:     return MALPHAS_KEY_F1;
+        case VK_F5:     return MALPHAS_KEY_F5;
         case VK_F11:    return MALPHAS_KEY_F11;
         case VK_F12:    return MALPHAS_KEY_F12;
         case VK_OEM_3:  return (uint32_t)'`';

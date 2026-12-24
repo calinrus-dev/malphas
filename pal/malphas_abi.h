@@ -50,7 +50,7 @@ extern "C" {
 #define MALPHAS_EVENT_TEXT_CHAR      STOLAS_EVENT_TEXT_CHAR
 #define MALPHAS_EVENT_POINTER_SCROLL STOLAS_EVENT_POINTER_SCROLL
 #define MALPHAS_EVENT_KEY_UP         STOLAS_EVENT_KEY_UP
-#define MALPHAS_EVENT_FOCUS_LOST     8u /* Releases held keys and buttons */
+#define MALPHAS_EVENT_FOCUS_LOST     STOLAS_EVENT_FOCUS_LOST
 
 /* Normalized cross-platform key codes (forwarded from Stolas ABI) */
 #define MALPHAS_KEY_NONE      STOLAS_KEY_NONE
@@ -69,6 +69,7 @@ extern "C" {
 #define MALPHAS_KEY_F1        STOLAS_KEY_F1
 #define MALPHAS_KEY_F11       STOLAS_KEY_F11
 #define MALPHAS_KEY_F12       STOLAS_KEY_F12
+#define MALPHAS_KEY_F5        STOLAS_KEY_F5
 
 /* Modifier bitmask (forwarded from Stolas ABI) */
 #define MALPHAS_MOD_SHIFT STOLAS_MOD_SHIFT

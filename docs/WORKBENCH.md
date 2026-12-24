@@ -100,7 +100,7 @@ Finish text entry with Enter or cancel with Escape before using shortcuts. F1 op
 | Duplicate or delete | Ctrl+D duplicates every selected entity, without its children. Delete or Backspace removes every selected subtree. Each is one Undo step. Inspect children before deleting. |
 | Inspect rendering | G toggles Sirius GI guiding. L toggles the guide lobes. Both affect the scene's saved settings. |
 | Add an object | N spawns the next prefab. |
-| Play | Space plays and pauses, and Escape stops. |
+| Play | F5 starts and stops Play. Space plays and pauses, and Escape stops. |
 | Restore panels | Ctrl+1 toggles Scene, Ctrl+2 Inspector, Ctrl+3 Assets and Ctrl+I the AI Assistant. B also toggles Assets. P toggles the profiler. The backtick key toggles Console. |
 | Change the theme | T switches between dark and light. |
 
