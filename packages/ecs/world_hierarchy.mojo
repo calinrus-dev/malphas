@@ -16,6 +16,7 @@ from ecs.archetype import (
 )
 from ecs.world_core import EcsWorld, _alloc_raw, _round_page_4k, _copy_raw_bytes, ecs_is_alive
 from ecs.world_storage import _ensure_relations_init, _ensure_wave_slots, ecs_has_relation
+from ecs.world_basis import BasisCols, BasisPass, orient_rows
 from ecs.world_wave_plan import _wave_plan_matches, _compile_wave_plan, _execute_wave_plan
 
 
@@ -464,8 +465,19 @@ def ecs_propagate_waves(mut world: EcsWorld, force_all: Bool = False) -> UInt32:
     """
     Propagates all active hierarchy waves (0..31) with self-healing depth_clean[d]
     and mathematically verified O(1) W=8 SIMD sibling coalescing.
+    A child adds the position of its parent. With a `WorldBasis` on both, it also takes the rotation and the scale.
     """
     _refresh_parent_wave_ptrs(world)
+    var bases = BasisPass.begin(world)
+    if bases.basis < 0:
+        return _propagate_waves[False](world, force_all, bases)
+    var updated = _propagate_waves[True](world, force_all, bases)
+    bases.end(world)
+    return updated
+
+
+def _propagate_waves[oriented: Bool](mut world: EcsWorld, force_all: Bool, bases: BasisPass) -> UInt32:
+    var upright = BasisCols.none().row(0)
     var d_ptrs = world.depth_level_ptrs()
     var d_cnts = world.depth_counts()
     var d_clean = world.depth_clean()
@@ -493,6 +505,7 @@ def ecs_propagate_waves(mut world: EcsWorld, force_all: Bool = False) -> UInt32:
                 var wx = slab_col_f32(s_addr, COL_WORLD_X)
                 var wy = slab_col_f32(s_addr, COL_WORLD_Y)
                 var wz = slab_col_f32(s_addr, COL_WORLD_Z)
+                var turn = BasisCols.of(arch_p, s_addr, bases.basis, bases.rotation) if oriented else BasisCols.none()
                 while mask != 0:
                     var tile = Int(count_trailing_zeros(mask))
                     mask &= mask - 1
@@ -500,13 +513,16 @@ def ecs_propagate_waves(mut world: EcsWorld, force_all: Bool = False) -> UInt32:
                     wx.unsafe_store(o, lx.unsafe_load[width=TILE_WIDTH](o))
                     wy.unsafe_store(o, ly.unsafe_load[width=TILE_WIDTH](o))
                     wz.unsafe_store(o, lz.unsafe_load[width=TILE_WIDTH](o))
+                    comptime if oriented:
+                        if turn.basis != 0:
+                            orient_rows(turn, upright, o, TILE_WIDTH)
                     updated += UInt32(TILE_WIDTH)
             if use_arr:
                 s_idx += 1
             else:
                 cur = hdr[].next_slab_ptr
 
-    if force_all:
+    if force_all and not oriented:
         if not _wave_plan_matches(world, 0, 2):
             for dh in range(MAX_DEPTH_LEVELS):
                 if d_clean[unsafe_offset=dh] == 0 and d_cnts[unsafe_offset=dh] > 0:
@@ -522,6 +538,7 @@ def ecs_propagate_waves(mut world: EcsWorld, force_all: Bool = False) -> UInt32:
     var c0_wx = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
     var c0_wy = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
     var c0_wz = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
+    var c0_turn = BasisCols.none()
 
     var d0_cnt = Int(d_cnts[unsafe_offset=0])
     if d0_cnt > 0 and d_ptrs[unsafe_offset=0] != 0:
@@ -542,7 +559,10 @@ def ecs_propagate_waves(mut world: EcsWorld, force_all: Bool = False) -> UInt32:
             if s != c0_s:
                 c0_s = s
                 _bind_core_lw_ptrs(s, c0_lx, c0_ly, c0_lz, c0_wx, c0_wy, c0_wz)
-            if i0 + TILE_WIDTH <= d0_cnt and b0[unsafe_offset=i0 + TILE_WIDTH - 1].flags >= UInt16(TILE_WIDTH):
+                comptime if oriented: c0_turn = bases.cols(world, s)
+            if oriented and c0_turn.basis != 0:
+                orient_rows(c0_turn, upright, r)
+            elif i0 + TILE_WIDTH <= d0_cnt and b0[unsafe_offset=i0 + TILE_WIDTH - 1].flags >= UInt16(TILE_WIDTH):
                 c0_wx.unsafe_store(r, c0_lx.unsafe_load[width=TILE_WIDTH](r))
                 c0_wy.unsafe_store(r, c0_ly.unsafe_load[width=TILE_WIDTH](r))
                 c0_wz.unsafe_store(r, c0_lz.unsafe_load[width=TILE_WIDTH](r))
@@ -566,6 +586,9 @@ def ecs_propagate_waves(mut world: EcsWorld, force_all: Bool = False) -> UInt32:
     var p_wx = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
     var p_wy = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
     var p_wz = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
+    var s_turn = BasisCols.none()
+    var p_turn = BasisCols.none()
+    var p_turn_slab: UInt64 = 0
 
     for d in range(1, MAX_DEPTH_LEVELS):
         var cnt = Int(d_cnts[unsafe_offset=d])
@@ -587,7 +610,33 @@ def ecs_propagate_waves(mut world: EcsWorld, force_all: Bool = False) -> UInt32:
             if s != cs:
                 cs = s
                 _bind_core_lw_ptrs(s, s_lx, s_ly, s_lz, s_wx, s_wy, s_wz)
+                comptime if oriented: s_turn = bases.cols(world, s)
             var self_dirty = force_all or (slab_header(s)[].dirty_pos.changed_sim_mask & (UInt64(1) << UInt64((r >> 3) & 63))) != 0
+            if oriented and s_turn.basis != 0:
+                var parent_moved = ps != 0 and (slab_header(ps)[].dirty_pos.changed_sim_mask & (UInt64(1) << UInt64((pr >> 3) & 63))) != 0
+                # Siblings in a row share the parent, so a whole tile of them takes one step.
+                var n = TILE_WIDTH if r & 7 == 0 and i + TILE_WIDTH <= cnt and bd[unsafe_offset=i + TILE_WIDTH - 1].flags >= UInt16(TILE_WIDTH) else 1
+                i += n
+                if not self_dirty and not parent_moved:
+                    continue
+                if ps != p_turn_slab:
+                    p_turn_slab = ps
+                    p_turn = bases.cols(world, ps) if ps != 0 else BasisCols.none()
+                var up = p_turn.rotation_row(pr) if s_turn.keeps_scale else p_turn.row(pr)
+                var at = Array[Float32, 3](fill=0.0)
+                if ps != 0 and (slab_header(ps)[].comp_mask & COMP_WORLD) != 0:
+                    comptime for k in range(3):
+                        at[k] = slab_col_f32(ps, COL_WORLD_X + k)[unsafe_offset=pr]
+                for row in range(r, r + n):
+                    var x = s_lx[unsafe_offset=row]; var y = s_ly[unsafe_offset=row]; var z = s_lz[unsafe_offset=row]
+                    s_wx[unsafe_offset=row] = at[0] + (up[0] * x + up[3] * y + up[6] * z)
+                    s_wy[unsafe_offset=row] = at[1] + (up[1] * x + up[4] * y + up[7] * z)
+                    s_wz[unsafe_offset=row] = at[2] + (up[2] * x + up[5] * y + up[8] * z)
+                orient_rows(s_turn, up, r, n)
+                if not self_dirty:
+                    slab_mark_row_epoch(s, r, world.change_epoch)
+                updated += UInt32(n)
+                continue
             if ps == 0 or (slab_header(ps)[].comp_mask & COMP_WORLD) == 0:
                 # No parent transform to follow: the node moves like a root.
                 if self_dirty or s_wx[unsafe_offset=r] != s_lx[unsafe_offset=r] or s_wy[unsafe_offset=r] != s_ly[unsafe_offset=r] or s_wz[unsafe_offset=r] != s_lz[unsafe_offset=r]:

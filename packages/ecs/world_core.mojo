@@ -106,6 +106,8 @@ struct EcsWorld(Copyable, Movable):
     var has_pending_cmds: UInt32
     # Query loops alive now. Rows must stay where they are for them, so the calls that would move or free one refuse.
     var readers: UInt32
+    # `ecs_propagate_waves` has seen every rotation written up to this epoch.
+    var rotation_epoch: UInt32
 
     @staticmethod
     @always_inline
@@ -116,7 +118,7 @@ struct EcsWorld(Copyable, Movable):
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
             1, 0, 1, 0, 0, 1, 0,
             0, 0, 0, 0, 0, 0, 0,
-            0, 0, 0, 0, 0, -1, 0, 0,
+            0, 0, 0, 0, 0, -1, 0, 0, 0,
         )
 
     @always_inline
@@ -445,7 +447,7 @@ def ecs_world_init(
         0, 0, UInt32(cap), 1, 0, 0, 0, 1, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         1, 0, 1, 0, 0, 1, 0,
         0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, -1, 0, 0,
+        0, 0, 0, 0, 0, -1, 0, 0, 0,
     )
 
     var ah = world.arch_hash()

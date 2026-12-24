@@ -1,10 +1,12 @@
 from std.benchmark import keep
+from std.math import cos, sin, sqrt
 from std.memory import OpaquePointer
 from std.ffi import external_call
 from std.sys import size_of
 from std.testing import assert_equal, assert_true, assert_almost_equal, TestSuite
 from ecs.types import DispatchJobsFn
-from math.vec import TILE_WIDTH, TileF32
+from math.vec import TILE_WIDTH, TileF32, Vec3f
+from math.xform import Quat
 from ecs.registry import (
     STORAGE_TABLE_BLOB,
     STORAGE_TABLE_COLD,
@@ -47,6 +49,7 @@ from ecs.slab import (
     COL_WORLD_Y,
     COL_WORLD_Z,
     COL_SCALE_X,
+    COL_YAW,
     COL_PACKED_META,
     COL_GPU_SLOT,
     COL_DATA_0,
@@ -107,8 +110,18 @@ from physics.spatial import (
 from scene.gpu_slots import COMP_RENDER_ID, scene_gpu_slot_count, scene_gpu_slot_owner, scene_gpu_slots_allocated
 from scene.scene_runtime import scene_rebind_world_hooks, scene_step_simulation, scene_world_init
 from scene.scene_state import scene_state_get
+from ecs.world_storage import _find_exclusive_target, ecs_find_component_by_hash
 from ecs.world import (
     EcsWorld,
+    KeepScale,
+    WorldBasis,
+    ecs_add_basis,
+    ecs_basis_component,
+    ecs_get_planar_fast,
+    ecs_get_rotation,
+    ecs_mark_all_sim_dirty,
+    ecs_set_rotation,
+    ecs_turn_children,
     SNAPSHOT_MAGIC,
     SNAPSHOT_VERSION,
     SNAP_FLAG_EXACT_HANDLES,
@@ -414,6 +427,189 @@ def test_incremental_reparent_updates_render_packets() raises:
             assert_equal(packet.sphere_x, packet.c3x)
     _stress_free(storage, bytes)
     ecs_world_destroy(w, _stress_free)
+
+
+def _expected_pose(w: EcsWorld, eid: UInt64) -> Array[Float64, 12]:
+    """Axes and origin of an entity in the world, from its own columns and its parents alone."""
+    var rec = w.entities()[unsafe_offset=Int(entity_index(eid))]
+    var row = Int(rec.row_in_slab)
+    var basis = ecs_basis_component(w)
+    var oriented = Bool(ecs_get_planar_fast[WorldBasis](w, eid, basis))
+    var turn = ecs_get_rotation(w, eid)
+    var yaw = Float64(slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=row])
+    var q = SIMD[DType.float64, 4](0.0, sin(yaw * 0.5), 0.0, cos(yaw * 0.5))
+    if oriented and turn:
+        var t = turn.value()
+        q = SIMD[DType.float64, 4](Float64(t.x), Float64(t.y), Float64(t.z), Float64(t.w))
+        var length = sqrt((q * q).reduce_add())
+        q = q / length if length > 0.0 else SIMD[DType.float64, 4](0.0, 0.0, 0.0, 1.0)
+    var up = Array[Float64, 12](fill=0.0)
+    var parent = _find_exclusive_target(w, eid, w.childof_rel_id)
+    var inherits = False
+    if parent != INVALID_ENTITY:
+        up = _expected_pose(w, parent)
+        inherits = oriented and Bool(ecs_get_planar_fast[WorldBasis](w, parent, basis))
+        var keep_scale = ecs_find_component_by_hash(w, schema_hash_of[KeepScale]())
+        if keep_scale >= 0 and w.archetypes()[unsafe_offset=Int(rec.archetype_idx)].mask256().has(keep_scale):
+            # Only the rotation: the first axis, and the second one square to it.
+            var n = sqrt(up[0] * up[0] + up[1] * up[1] + up[2] * up[2])
+            for k in range(3): up[k] /= n
+            var along = up[0] * up[3] + up[1] * up[4] + up[2] * up[5]
+            for k in range(3): up[3 + k] -= along * up[k]
+            n = sqrt(up[3] * up[3] + up[4] * up[4] + up[5] * up[5])
+            for k in range(3): up[3 + k] /= n
+            for k in range(3): up[6 + k] = up[(k + 1) % 3] * up[3 + (k + 2) % 3] - up[(k + 2) % 3] * up[3 + (k + 1) % 3]
+    if not inherits:
+        for k in range(9): up[k] = 1.0 if k % 4 == 0 else 0.0
+    var out = Array[Float64, 12](fill=0.0)
+    for axis in range(4):
+        var v = SIMD[DType.float64, 4](0.0)
+        if axis < 3:
+            # The scaled axis turned by the quaternion: v + 2 w (q x v) + 2 q x (q x v).
+            v[axis] = Float64(slab_col_f32(rec.slab_ptr, COL_SCALE_X + axis)[unsafe_offset=row])
+            var c = SIMD[DType.float64, 4](q[1] * v[2] - q[2] * v[1], q[2] * v[0] - q[0] * v[2], q[0] * v[1] - q[1] * v[0], 0.0)
+            var d = SIMD[DType.float64, 4](q[1] * c[2] - q[2] * c[1], q[2] * c[0] - q[0] * c[2], q[0] * c[1] - q[1] * c[0], 0.0)
+            v += c * (2.0 * q[3]) + d * 2.0
+        else:
+            for k in range(3): v[k] = Float64(slab_col_f32(rec.slab_ptr, COL_LOCAL_X + k)[unsafe_offset=row])
+        for k in range(3):
+            out[axis * 3 + k] = up[k] * v[0] + up[3 + k] * v[1] + up[6 + k] * v[2] + (up[9 + k] if axis == 3 else 0.0)
+    return out^
+
+
+def test_children_inherit_rotation_and_scale() raises:
+    """Random trees and edits. After each frame, the instances on the GPU must match a direct evaluation."""
+    from renderer.planner import DirtyXformPacket, rhi_pack_dirty_xform_packets
+
+    comptime SLOTS = 512
+    comptime CORE = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER
+
+    def roll(mut state: UInt64, n: Int) -> Int:
+        state ^= state << 13; state ^= state >> 7; state ^= state << 17
+        return Int(state % UInt64(n))
+
+    def value(mut state: UInt64) -> Float32:
+        return Float32(roll(state, 2001) - 1000) * 0.002
+
+    # The first world has no basis at all.
+    for seed in range(4):
+        var w = EcsWorld.empty()
+        assert_equal(scene_world_init(w, _stress_alloc, 0, 1024, _stress_free), Int32(0))
+        var bytes = UInt64(SLOTS * size_of[DirtyXformPacket]())
+        var storage = _stress_alloc(bytes, 64).value()
+        var ring = Pointer[DirtyXformPacket, MutUntrackedOrigin](unsafe_from_address=Int(storage))
+        var gpu = List[DirtyXformPacket](length=SLOTS, fill=DirtyXformPacket(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+        var state = UInt64(seed) * 7919 + 88172645463325252
+        var live = List[UInt64]()
+        var worst: Float64 = 0.0
+        for frame in range(60):
+            for _ in range(200 if frame == 0 else 12):
+                var op = roll(state, 9) if frame > 0 else 0
+                var eid = live[roll(state, len(live))] if len(live) > 0 else INVALID_ENTITY
+                if op == 0 and len(live) < SLOTS - 1:
+                    var mask = CORE | (COMP_HIERARCHY if roll(state, 4) > 0 else UInt64(0)) | (COMP_DATA if roll(state, 3) == 0 else UInt64(0))
+                    var parent = eid if roll(state, 5) > 0 and (mask & COMP_HIERARCHY) != 0 else INVALID_ENTITY
+                    var e = ecs_spawn_archetype(
+                        w, _stress_alloc, _stress_free, mask, 0, parent, value(state), value(state), value(state), 0, 0, 0,
+                        1.0 + 0.3 * value(state), 1.0 + 0.3 * value(state), 1.0 + 0.3 * value(state), value(state) * 3.0,
+                    )
+                    if e != INVALID_ENTITY:
+                        live.append(e)
+                        if seed > 0 and roll(state, 4) > 0:
+                            assert_true(ecs_add_basis(w, _stress_alloc, _stress_free, e, roll(state, 3) == 0))
+                elif op == 1:
+                    ecs_set_local_pos(w, eid, value(state), value(state), value(state))
+                elif op == 2:
+                    var rec = w.entities()[unsafe_offset=Int(entity_index(eid))]
+                    slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=Int(rec.row_in_slab)] = value(state)
+                    slab_col_f32(rec.slab_ptr, COL_SCALE_X + roll(state, 3))[unsafe_offset=Int(rec.row_in_slab)] = 1.0 + 0.3 * value(state)
+                    slab_mark_row_epoch(rec.slab_ptr, Int(rec.row_in_slab), w.change_epoch)
+                elif op == 3:
+                    var to = live[roll(state, len(live))] if roll(state, 4) > 0 else INVALID_ENTITY
+                    _ = ecs_reparent(w, _stress_alloc, _stress_free, eid, to)
+                elif op == 4 and roll(state, 4) == 0:
+                    var i = roll(state, len(live))
+                    assert_true(ecs_despawn(w, live.pop(i)))
+                elif op > 4 and seed > 0:
+                    # Only the first write moves the row. The second one reaches the component and its own epoch.
+                    for _ in range(2):
+                        assert_true(ecs_set_rotation(w, _stress_alloc, _stress_free, eid, Quat(value(state), value(state), value(state), value(state))))
+            _ = scene_step_simulation(w, 0.016, UInt64(frame + 1), None, False)
+            if roll(state, 4) == 0:
+                _ = ecs_propagate_waves(w, True)
+            var n = rhi_pack_dirty_xform_packets(w.archetypes(), Int(w.archetype_count), ring, SLOTS, SLOTS, ecs_basis_component(w))
+            for i in range(Int(n)):
+                gpu[Int(ring[unsafe_offset=i].gpu_slot)] = ring[unsafe_offset=i]
+            for eid in live:
+                var rec = w.entities()[unsafe_offset=Int(entity_index(eid))]
+                var p = gpu[Int(slab_col_u32(rec.slab_ptr, COL_GPU_SLOT)[unsafe_offset=Int(rec.row_in_slab)])]
+                assert_equal(p.entity_id, entity_index(eid))
+                var got = SIMD[DType.float32, 16](p.c0x, p.c0y, p.c0z, p.c1x, p.c1y, p.c1z, p.c2x, p.c2y, p.c2z, p.c3x, p.c3y, p.c3z, 0, 0, 0, 0)
+                var want = _expected_pose(w, eid)
+                for k in range(12):
+                    worst = max(worst, abs(Float64(got[k]) - want[k]) / max(1.0, abs(want[k])))
+                for corner in range(4):  # The bounding sphere holds every corner of the box.
+                    var reach: Float64 = 0.0
+                    for k in range(3):
+                        var d = 0.5 * (want[k] + (want[3 + k] if corner & 1 else -want[3 + k]) + (want[6 + k] if corner & 2 else -want[6 + k]))
+                        reach += d * d
+                    assert_true(sqrt(reach) <= Float64(p.sphere_r) * 1.0001 + 1e-4)
+        assert_true(len(live) > 100)
+        assert_true(worst < 2e-4, String("worst error ", worst))
+        _stress_free(storage, bytes)
+        ecs_world_destroy(w, _stress_free)
+
+
+def test_a_tree_turns_from_where_it_stands() raises:
+    from renderer.planner import DirtyXformPacket, rhi_pack_dirty_xform_packets
+
+    comptime TREE = COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY
+    comptime N = 8
+    var bytes = UInt64(N * size_of[DirtyXformPacket]())
+    var storage = _stress_alloc(bytes, 64).value()
+    var ring = Pointer[DirtyXformPacket, MutUntrackedOrigin](unsafe_from_address=Int(storage))
+
+    def draw(mut w: EcsWorld, ring: Pointer[DirtyXformPacket, MutUntrackedOrigin]) -> List[DirtyXformPacket]:
+        """The instance of each entity, by its index."""
+        ecs_mark_all_sim_dirty(w)
+        _ = ecs_propagate_waves(w)
+        var out = List[DirtyXformPacket](length=N, fill=DirtyXformPacket(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+        for i in range(Int(rhi_pack_dirty_xform_packets(w.archetypes(), Int(w.archetype_count), ring, N, 1024, ecs_basis_component(w)))):
+            out[Int(ring[unsafe_offset=i].entity_id)] = ring[unsafe_offset=i]
+        return out^
+
+    for tilt in range(3):
+        var yaw = Float32(0.0) if tilt == 0 else Float32(0.7)
+        var start = Quat.from_yaw(yaw) if tilt < 2 else Quat.from_axis_angle(Vec3f(1, 2, -1), 1.1)
+        var w = EcsWorld.empty()
+        assert_equal(scene_world_init(w, _stress_alloc, 0, 1024, _stress_free), Int32(0))
+        # A stretched table. Its leg holds a foot, and a group that is not drawn holds a vase. A body of its own stands on it.
+        var root = ecs_spawn_archetype(w, _stress_alloc, _stress_free, TREE | COMP_RENDER, 0, INVALID_ENTITY, 5, 1, -2, 0, 0, 0, 4, 0.2, 2, yaw)
+        var leg = ecs_spawn_archetype(w, _stress_alloc, _stress_free, TREE | COMP_RENDER, 0, root, 1.8, -0.5, 0.8, 0, 0, 0, 0.1, 1, 0.3, 0.3)
+        var group = ecs_spawn_archetype(w, _stress_alloc, _stress_free, TREE, 0, root, -1, 0.1, 0)
+        var foot = ecs_spawn_archetype(w, _stress_alloc, _stress_free, TREE | COMP_RENDER, 0, leg, 0, -0.5, 0.2, 0, 0, 0, 0.3, 0.1, 0.4, -1.2)
+        var vase = ecs_spawn_archetype(w, _stress_alloc, _stress_free, TREE | COMP_RENDER, 0, group, 0.2, 0.3, 0, 0, 0, 0, 0.2, 0.5, 0.2, 2)
+        var body = ecs_spawn_archetype(w, _stress_alloc, _stress_free, TREE | COMP_RENDER | COMP_VELOCITY, 0, root, 0, 0.6, 0)
+        if tilt == 2:
+            assert_true(ecs_set_rotation(w, _stress_alloc, _stress_free, root, start))
+        var before = draw(w, ring)
+        assert_true(ecs_set_rotation(w, _stress_alloc, _stress_free, root, start))
+        for _ in range(2):  # The second call finds every child done.
+            assert_true(ecs_turn_children(w, _stress_alloc, _stress_free, root, start, COMP_VELOCITY))
+        var turn = Quat.from_axis_angle(Vec3f(-2, 1, 0.5), 2.0)
+        for step in range(2):
+            if step == 1:
+                assert_true(ecs_set_rotation(w, _stress_alloc, _stress_free, root, turn.mul(start)))
+            var after = draw(w, ring)
+            for eid in [root, leg, foot, vase, body]:
+                var a = before[Int(entity_index(eid))]; var b = after[Int(entity_index(eid))]
+                var from_ = [Vec3f(a.c0x, a.c0y, a.c0z), Vec3f(a.c1x, a.c1y, a.c1z), Vec3f(a.c2x, a.c2y, a.c2z), Vec3f(a.c3x - 5, a.c3y - 1, a.c3z + 2)]
+                var to = [Vec3f(b.c0x, b.c0y, b.c0z), Vec3f(b.c1x, b.c1y, b.c1z), Vec3f(b.c2x, b.c2y, b.c2z), Vec3f(b.c3x - 5, b.c3y - 1, b.c3z + 2)]
+                for k in range(4):
+                    var want = turn.rotate_vec3(from_[k]) if step == 1 and eid != body else from_[k]
+                    assert_true((to[k] - want).length() < 1e-5)
+        ecs_world_destroy(w, _stress_free)
+    _stress_free(storage, bytes)
 
 
 def test_hidden_entity_empties_its_gpu_instance() raises:

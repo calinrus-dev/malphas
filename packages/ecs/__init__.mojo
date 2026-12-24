@@ -115,6 +115,8 @@ from .types import (
     FreePagesFn,
     PlanarSchemaInfo,
 )
+from .world_basis import KeepScale, LocalRotation, WorldBasis, ecs_basis_component
+from .world_rotation import ecs_add_basis, ecs_get_rotation, ecs_set_rotation, ecs_turn_children
 from .world import (
     ECS_WORLD_SCHEMA_HASH,
     SNAP_FLAG_EXACT_HANDLES,
