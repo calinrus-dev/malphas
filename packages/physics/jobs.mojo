@@ -109,6 +109,34 @@ def _pause():
 
 
 @always_inline
+def flush_subnormals() -> UInt64:
+    """Makes numbers below 1e-38 count as zero in this thread and returns the mode it had. The cores of a PC take over a
+    hundred cycles for each operation with one, and the speeds of boxes that land flat fade through them."""
+    comptime if CompilationTarget.is_x86():
+        var mode = UInt32(0)
+        llvm_intrinsic["llvm.x86.sse.stmxcsr", NoneType](Pointer(to=mode))
+        set_float_mode(UInt64(mode | 0x8040))
+        return UInt64(mode)
+    elif CompilationTarget.has_neon():
+        var mode = llvm_intrinsic["llvm.aarch64.get.fpcr", UInt64]()
+        set_float_mode(mode | (1 << 24))
+        return mode
+    else:
+        return 0
+
+
+@always_inline
+def set_float_mode(mode: UInt64):
+    """Restores what `flush_subnormals` returned."""
+    comptime if CompilationTarget.is_x86():
+        var bits = UInt32(mode)
+        llvm_intrinsic["llvm.x86.sse.ldmxcsr", NoneType](Pointer(to=bits))
+        _ = bits
+    elif CompilationTarget.has_neon():
+        llvm_intrinsic["llvm.aarch64.set.fpcr", NoneType](mode)
+
+
+@always_inline
 def _run_block(crew: CrewPtr, block: Int):
     var begin = block * crew[].grain
     var n = crew[].body(crew[].world()[], crew[].args, begin, min(begin + crew[].grain, crew[].count))
@@ -142,6 +170,13 @@ def run_loop[body: LoopBody](crew: CrewPtr, world: PhysicsWorld, count: Int, gra
     while Int(crew[].done.value.load[ordering=Ordering.acquire]()) != blocks - own:
         _pause()
     return Int(crew[].sum.value.load[ordering=Ordering.relaxed]())
+
+
+@always_inline
+def block_end(crew: CrewPtr, count: Int) -> Int:
+    """Where the blocks after the first one end in a loop over `count` items: a thread on its own takes
+    the whole loop as one block."""
+    return 0 if crew[].alone else count
 
 
 @always_inline
