@@ -350,5 +350,28 @@ def test_hulls_stand_carry_and_stop() raises:
     _ = table.inner
 
 
+def test_a_block_of_hulls_keeps_its_shape() raises:
+    """Its bodies touch 18 neighbors only along an edge or at a corner."""
+    var cloud = List[Vec3f]()
+    for i in range(8):
+        cloud.append(Vec3f(0.25 if i & 1 else Float32(-0.25), 0.25 if i & 2 else Float32(-0.25), 0.25 if i & 4 else Float32(-0.25)))
+    var cube = PhysicsHull()
+    assert_equal(build(cube, cloud), HULL_OK)
+    var w = PhysicsWorld.empty()
+    assert_equal(physics_world_init(w, alloc, 65), 0)
+    w.sleep_delay_sec = 1e9
+    _ = physics_spawn_body(w, BodyDesc.static_plane(Vec3f(0, 0, 0), Vec3f(0, 1, 0)))
+    var bodies = List[UInt64]()
+    var places = List[Vec3f]()
+    for i in range(64):
+        places.append(Vec3f(Float32(i % 4) * 0.5, 0.25 + 0.5 * Float32(i // 16), Float32((i // 4) % 4) * 0.5))
+        bodies.append(physics_spawn_hull(w, cube, places[i], restitution=0))
+    for _ in range(300):
+        physics_step(w, 1.0 / 60.0)
+    for i in range(64):
+        assert_true((physics_get_position(w, bodies[i]) - places[i]).length() < 0.01)
+    _ = cube.vertex_count
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
