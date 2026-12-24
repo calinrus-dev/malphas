@@ -17,6 +17,7 @@ def scene_attachment_command(
     elif bytes_eq(tool, length, "add_environment"): cmd.arg0 = 4
     elif bytes_eq(tool, length, "add_animation"): cmd.arg0 = 5
     elif bytes_eq(tool, length, "add_coverage"): cmd.arg0 = 6
+    elif bytes_eq(tool, length, "add_collider"): cmd.arg0 = 7
     else: return False
     cmd.kind = CMD_ATTACH_SCENE_COMP
     cmd.entity_id = target
@@ -27,7 +28,9 @@ def scene_choice_command(
     world: EcsWorld, name: Pointer[UInt8, ImmAnyOrigin], length: Int, value: UInt32, mut cmd: EditorCommand,
 ) -> Bool:
     var ids = rhi_lookup_scene_comp_ids(world)
-    var cid = ids.camera_cid if bytes_eq(name, length, "proj_kind") else ids.env_cid
+    var cid = ids.env_cid
+    if bytes_eq(name, length, "proj_kind"): cid = ids.camera_cid
+    if bytes_eq(name, length, "shape"): cid = ids.collider_cid
     var first = 0
     var count = 0
     if cid < 0 or length <= 0 or not ecs_get_component_field_range(world, cid, first, count):
