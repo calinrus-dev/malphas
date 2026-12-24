@@ -745,6 +745,28 @@ static int test_voxel_gpu_swarm_hooks(void) {
     (void)malphas_vk_swarm_drain_events(r, 1u, NULL, 0u, &alive_f1);
     CHECK(alive_f1 == 1u, "hidden flag decrements tracked visible voxel count to 1");
 
+    /* Writes far apart are copied and dispatched on their own. What lies between them stays as it was. */
+    CHECK(swarm_tbl->configure(swarm_tbl->ctx, 200000u, MALPHAS_SWARM_MODE_EXTERNAL_VOXEL) == 0, "configure a large voxel world");
+    malphas_vk_swarm_record_pass(r, (void*)1, 0u, 4u, 0.016f, 0.064f);
+    v[0].mesh_id = 7u;
+    for (uint32_t i = 0u; i < 3u; ++i)
+        CHECK(swarm_tbl->write_voxels(swarm_tbl->ctx, i * 90000u + 10u, v, 1u) == 0, "write far apart");
+    CHECK(swarm_tbl->write_voxels(swarm_tbl->ctx, 90200u, v, 1u) == 0, "write near the second one");
+    memset(&g_ccap, 0, sizeof(g_ccap));
+    malphas_vk_swarm_record_pass(r, (void*)1, 1u, 5u, 0.016f, 0.08f);
+    CHECK(g_ccap.dispatch_count == 3u, "one dispatch for each place");
+    CHECK(host_view(g_swarm_source)[180010].mesh_id == 7u && host_view(g_swarm_source)[90200].mesh_id == 7u, "each place is copied");
+    const uint32_t between = 50000u;
+    CHECK(swarm_tbl->write_voxels(swarm_tbl->ctx, between, v, 1u) == 0, "write between them");
+    malphas_vk_swarm_record_pass(r, (void*)1, 0u, 6u, 0.016f, 0.096f);
+    CHECK(host_view(g_swarm_source)[between].mesh_id == 7u, "the next frame copies it");
+    for (uint32_t i = 0u; i < 60u; ++i)
+        CHECK(swarm_tbl->write_voxels(swarm_tbl->ctx, (i * 37u % 60u) * 3000u, v, 1u) == 0, "write in more places than there are ranges");
+    memset(&g_ccap, 0, sizeof(g_ccap));
+    malphas_vk_swarm_record_pass(r, (void*)1, 1u, 7u, 0.016f, 0.112f);
+    CHECK(g_ccap.dispatch_count > 1u && g_ccap.dispatch_count <= 32u, "a bounded number of dispatches");
+    for (uint32_t i = 0u; i < 60u; ++i) CHECK(host_view(g_swarm_source)[i * 3000u].mesh_id == 7u, "no write is lost");
+
     /* Zero-count teardown leaves zero VRAM state */
     CHECK(malphas_vk_swarm_configure(r, 0u, MALPHAS_SWARM_MODE_EXTERNAL_VOXEL) == 0, "configure count=0 tears down");
     CHECK(r->swarm_count == 0u && r->swarm_ext == NULL, "zero-tax teardown complete");
