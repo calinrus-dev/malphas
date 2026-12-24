@@ -61,7 +61,7 @@ From `v0.2` through `v0.4`, the roadmap combines the strongest ideas from **Godo
 
 ### SDF coverage limits
 
-The [regional builder and GPU probe](../bench/SCENES.md#sdf-coverage) cover packed geometry beyond the original 48-instance limit. The clipmap still represents imported meshes with analytic proxies. Compare openings, thin occluders, and shadow boundaries with triangle visibility before claiming equivalent quality. Historical captures can predate the coverage change.
+The [regional builder and GPU probe](../bench/SCENES.md#sdf-coverage) cover packed geometry beyond the original 48-instance limit. The clipmap represents imported meshes with distance volumes, and boxes and spheres with their exact shape. Compare openings, thin occluders, and shadow boundaries with triangle visibility before claiming equivalent quality. Historical captures can predate the coverage change.
 
 ## External Library Policy
 

@@ -91,7 +91,7 @@ struct GpuMeshAsset {
     uint64_t vertex_pos_bda;
     uint64_t vertex_attr_bda;
     uint64_t index_bda;
-    uint64_t meshlet_desc_bda;
+    uint64_t volume_bda;
     uint64_t meshlet_bounds_bda;
     uint     index_count;
     uint     meshlet_count;
@@ -114,7 +114,7 @@ struct GpuMeshBounds32 {
     float3 min_p;
     uint   proxy_flags;
     float3 max_p;
-    float  pad1;
+    uint   open_faces; // bits -x +x -y +y -z +z
 };
 
 struct GpuMaterialTexInfo16 {

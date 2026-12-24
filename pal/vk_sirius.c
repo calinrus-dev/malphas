@@ -586,6 +586,7 @@ void malphas_vk_sirius_record_passes(
         /* On Tier-1 RT pass Light Tiles BDA in pad[1..2] for cache NEE; on Tier-0 keep guide BVH nodes. */
         FramePushConstants128GPU guide = *pc;
         guide.pad[0] = scene_instances;
+        guide.bda_sdf_clipmap = malphas_vk_sirius_sdf_bda(r);
         const uint64_t guide_aux = r->rt_enabled ? malphas_vk_sirius_light_tiles_bda(r) : r->buf_guide_nodes.bda;
         memcpy(guide.pad + 1, &guide_aux, sizeof(guide_aux));
         /* 16-lane cooperative update: 4 probe cells per 64-thread workgroup (rolling 256 anchors + 2304 probes from the screen). */

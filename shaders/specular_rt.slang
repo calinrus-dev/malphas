@@ -119,6 +119,20 @@ bool reconstruct_spec_primary(
     return true;
 }
 
+// Bounced light that the World Cache holds for a surface. False while it has no settled cell there.
+bool spec_cached_light(float3 p, float3 n, out float3 light) {
+    light = float3(0.0f, 0.0f, 0.0f);
+    if (spc.bda_light_guides == 0ULL || spc.bda_sirius_globals == nullptr) return false;
+    float bcell = max(spc.bda_sirius_globals[0].base_cell_size, 0.1f);
+    uint cas = select_sirius_cascade_vis(p, spc.bda_sirius_globals[0].origin, bcell, max(spc.bda_sirius_globals[0].cascade_count, 1u));
+    uint64_t key = make_spatial_guide_key_vis(p, n, bcell * float(1u << cas), cas);
+    LightGuideCellVis cell;
+    if (!probe_bucket_pair_vis((LightGuideBucketVis*)spc.bda_light_guides, spc.bda_sirius_globals[0].bucket_mask, key, cell)
+        || (cell.count_and_age & 0xFFFFu) < 4u) return false;
+    light = unpack_rgb9e5_vis(cell.radiance_rgb9e5);
+    return true;
+}
+
 #ifdef USE_HW_RAY_QUERY
 bool spec_sun_visible(float3 ro, float3 sun) {
     RayDesc ray;
@@ -187,19 +201,8 @@ float3 trace_specular_ray_rt(float3 ro, float3 rd, float3 sun, float sun_scale, 
         hn = resolved_n;
         float nds = max(dot(hn, sun), 0.0f);
         float svis = (nds > 0.02f) ? (spec_sun_visible(hp + hn * 0.03f, sun) ? 1.0f : 0.0f) : 0.0f;
-        float3 cache_rad = float3(0.0f, 0.0f, 0.0f);
-        bool has_cache = false;
-        if (spc.bda_light_guides != 0ULL && spc.bda_sirius_globals != nullptr) {
-            float bcell = max(spc.bda_sirius_globals[0].base_cell_size, 0.1f);
-            uint cas = select_sirius_cascade_vis(hp, spc.bda_sirius_globals[0].origin, bcell, max(spc.bda_sirius_globals[0].cascade_count, 1u));
-            uint64_t hkey = make_spatial_guide_key_vis(hp, hn, bcell * float(1u << cas), cas);
-            LightGuideCellVis hcell;
-            if (probe_bucket_pair_vis((LightGuideBucketVis*)spc.bda_light_guides, spc.bda_sirius_globals[0].bucket_mask, hkey, hcell)
-                && ((hcell.count_and_age & 0xFFFFu) >= 4u)) {
-                cache_rad = unpack_rgb9e5_vis(hcell.radiance_rgb9e5);
-                has_cache = true;
-            }
-        }
+        float3 cache_rad;
+        bool has_cache = spec_cached_light(hp, hn, cache_rad);
         // Only run noisy per-ray Light Tile NEE on uncached hits; converged World Cache cells already carry emissive irradiance.
         float3 em_nee = float3(0.0f, 0.0f, 0.0f);
         if (!has_cache && spc.bda_aux0 != 0ULL) {
@@ -234,17 +237,20 @@ float3 trace_specular_ssr(
             t += 0.12f * (1.0f + float(st) * 0.18f);
         }
     }
-    // Bound HDRI, as in the ray-query tier. Not one && chain: Lavapipe then loads pad through a null ext and crashes.
-    if (ext != nullptr) {
-        if (ext[0].pad.x < 4096u && ext[0].pad.y > 0u) {
-            return sdf_visible(spc.bda_sdf_clipmap, P, rd, 64.0f)
-                ? sirius_eval_miss_radiance(rd, sun, sun_scale, outdoor, sky_mode, spc.bda_sirius_globals, true)
-                : float3(0.0f, 0.0f, 0.0f);
+    // Off the screen, the distance field says whether a wall is in the way and the World Cache how bright it is.
+    float t;
+    if (spc.bda_sdf_clipmap != 0ULL && ((SdfClipmapHeader64*)spc.bda_sdf_clipmap)[0].flags != 0u
+        && sdf_trace(spc.bda_sdf_clipmap, P, rd, 64.0f, t)) {
+        float3 p = P + rd * t, n = sample_sdf_normal(spc.bda_sdf_clipmap, p), light;
+        if (dot(n, rd) > 0.0f) n = -n;
+        spec_cached_light(p, n, light);
+        float nds = max(dot(n, sun), 0.0f);
+        if (nds > 0.02f && sdf_visible(spc.bda_sdf_clipmap, p + n * 0.04f, sun, 64.0f)) {
+            light += SUN_RADIANCE * sun_scale * (nds * (1.0f / PI));
         }
+        return 0.72f * light;
     }
-    return (outdoor || sky_mode != 0u)
-        ? eval_physical_sky(rd, sun, sky_mode, sun_scale, true)
-        : lerp(float3(0.015f, 0.020f, 0.028f), float3(0.28f, 0.25f, 0.22f), saturate(rd.y * 0.5f + 0.5f));
+    return sirius_eval_miss_radiance(rd, sun, sun_scale, outdoor, sky_mode, spc.bda_sirius_globals, true);
 }
 #endif
 
