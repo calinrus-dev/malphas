@@ -411,13 +411,20 @@ uint64_t pack_guide_key_raw_vis(int3 c, uint cascade, uint nx, uint ny) {
     return (ux << 46u) | (uy << 28u) | (uz << 10u) | (uint64_t(cascade & 7u) << 7u) | (nb << 1u) | 1ULL;
 }
 
+// Normal bins of a key. The 8 x 8 grid has its borders on the axes, so noise would split a flat floor between two cells
+// and a wall that faces -Z between four. Within 11 degrees of an axis, a normal counts as the axis.
+uint2 guide_normal_bins_vis(float3 normal) {
+    float3 a = abs(normal);
+    float  m = max(a.x, max(a.y, a.z));
+    if (m * m > 0.96f * dot(normal, normal)) normal = select(a == m, sign(normal), float3(0.0f, 0.0f, 0.0f));
+    return min(uint2(clarberg_encode_vis(normal) * 8.0f), uint2(7u, 7u));
+}
+
 uint64_t make_spatial_guide_key_vis(float3 pos, float3 normal, float cell_size, uint cascade) {
     float inv = 1.0f / max(cell_size, 1e-4f);
     int3 cc = int3(floor_i32_18b_vis(pos.x * inv), floor_i32_18b_vis(pos.y * inv), floor_i32_18b_vis(pos.z * inv));
-    float2 nuv = clarberg_encode_vis(normal);
-    uint nx = min(uint(nuv.x * 8.0f), 7u);
-    uint ny = min(uint(nuv.y * 8.0f), 7u);
-    return pack_guide_key_raw_vis(cc, cascade, nx, ny);
+    uint2 bins = guide_normal_bins_vis(normal);
+    return pack_guide_key_raw_vis(cc, cascade, bins.x, bins.y);
 }
 
 uint2 sirius_hash_bucket_pair_vis(uint64_t key, uint bucket_mask) {
