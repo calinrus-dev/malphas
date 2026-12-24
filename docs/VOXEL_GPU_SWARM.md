@@ -89,9 +89,9 @@ Defined in [pal/malphas_abi.h](../pal/malphas_abi.h), verified in [pal/vk_swarm.
 ### 4.2 External Voxel Mode & Zero-Tax Static Frames
 
 - `malphas_vk_renderer_set_swarm(renderer, count, MALPHAS_SWARM_MODE_EXTERNAL_VOXEL)` (`mode = 2u`) allocates the ReBAR host-coherent `MalphasVoxelInstance32` input buffer (`buf_voxel_in`) and skips orbit SOA buffers.
-- `malphas_vk_swarm_write_voxels(r, first_slot, voxels_ptr, count)` (and public wrapper `malphas_vk_renderer_write_swarm_voxels`) validates bounds against overflow, copies the updated slice into coherent memory, and marks `voxel_dirty = 1`.
+- `malphas_vk_swarm_write_voxels(r, first_slot, voxels_ptr, count)` (and public wrapper `malphas_vk_renderer_write_swarm_voxels`) validates bounds against overflow, copies the updated slice into host memory, and adds it to the ranges of the next frame.
 - `shaders/gpu_swarm.slang` (`cs_swarm_step`) scatters active voxels directly into `GpuInstanceXform` (axis-aligned scale + exact bounding sphere) and `GpuInstanceMeta` (`material_id = color_argb`, `flags = 1 | INSTANCE_VOXEL_ARGB | (damage_u8 << 8)`), clearing `flags = 0` for hidden/empty slots so `cull_hiz.slang` skips them immediately.
-- When no voxels change between frames (`voxel_dirty == 0`), `malphas_vk_swarm_record_pass()` emits **0 compute dispatches** (`0.0 us` GPU scatter cost) while `DEVICE_LOCAL` instance buffers remain live for Hi-Z culling and rendering.
+- When no voxels change between frames, `malphas_vk_swarm_record_pass()` emits **0 compute dispatches** (`0.0 us` GPU scatter cost) while `DEVICE_LOCAL` instance buffers remain live for Hi-Z culling and rendering.
 
 ### 4.3 Visibility Buffer ARGB & Grayscale Damage Mask Shading
 
@@ -113,7 +113,7 @@ Defined in [pal/malphas_abi.h](../pal/malphas_abi.h), verified in [pal/vk_swarm.
 ### Implemented v0.2.0 Upgrades
 
 1. **Direct Core ABI `MalphasSwarmTable` (32B POD):** Exposed at `MalphasGpuTelemetry.swarm_table_ptr` (byte offset `120`, preserving the 128-byte telemetry layout and 64-byte `MalphasHostRenderTable`) and mirrored in `runtime/abi/host.mojo` (`SwarmTable`). External project `systems/` receive the active pointer via the generic ECS resource keyed by `RESOURCE_HOST_SWARM_HASH` (`0x4D4C50485357524D`), populated by `sim_bind_host_swarm_resource()` before `sim_tick_project_systems()` in both Workbench Play and standalone Player.
-2. **Sub-Range Compute Scatter:** `SwarmPushConstantsGPU` (`120 B <= 128 B`) now passes `(dirty_first, dirty_count)`. `malphas_vk_swarm_write_voxels()` accumulates a tight half-open `[dirty_min, dirty_max)` dirty span so single-block edits dispatch only `ceil(dirty_count / 64)` workgroups (`1` workgroup for a single edit), while `ctrl->alive_count` uses the exact CPU-cached visibility counter (zero write-combined BAR reads and zero global atomics).
+2. **Sub-Range Compute Scatter:** `SwarmPushConstantsGPU` (`120 B <= 128 B`) now passes `(dirty_first, dirty_count)`. `malphas_vk_swarm_write_voxels()` keeps up to 32 half-open ranges of written slots, joined when fewer than 1,024 slots lie between them. The next frame copies and dispatches each on its own, `ceil(dirty_count / 64)` workgroups, so two blocks edited at both ends of the world cost two workgroups. Meanwhile `ctrl->alive_count` uses the exact CPU-cached visibility counter (zero write-combined BAR reads and zero global atomics).
 3. **Live `VkCaps.max_gpu_instances` Sync & `maxDrawIndirectCount` Clamp:** `malphas_vk_renderer_begin_frame()` refreshes `caps->max_gpu_instances = r->instance_capacity` so dynamic buffer growth beyond `65,536` slots propagates cleanly to Mojo, and `malphas_vk_effective_max_draws()` clamps both Hi-Z cull dispatches and `vkCmdDrawIndexedIndirectCount` against `VkPhysicalDeviceLimits::maxDrawIndirectCount` (offset `560`).
 
 ### Optional Future Malphas Upgrades
