@@ -11,6 +11,7 @@ from .types import (
     SHAPE_BOX,
     SHAPE_CAPSULE,
     SHAPE_HULL,
+    SHAPE_MESH,
     SHAPE_PLANE,
     SHAPE_SPHERE,
     _f32_finite,
@@ -19,6 +20,7 @@ from .types import (
     body_handle_make,
 )
 from .hull_bodies import body_core, sweep_core_hull
+from .mesh_bodies import sweep_core_mesh
 from .inertia import is_identity_quat
 from .world import PhysicsWorld, body_quat, load_vec3
 from .geometry import ray_vs_oriented_capsule, ray_vs_rounded_box, ray_vs_rounded_obb, ray_vs_sphere, ray_vs_vertical_capsule
@@ -218,9 +220,15 @@ def physics_sweep_capsule(
             var n_hit = Vec3f(0.0, 1.0, 0.0)
             if sweep_core_hull(w, i, _upright_core(r, ch), start, delta, r, t_hit, n_hit):
                 best = SweepHit(1, handle, t_hit, start + delta * t_hit - n_hit * r, n_hit)
+        elif kind == SHAPE_MESH:
+            var t_hit = best.toi
+            var n_hit = Vec3f(0.0, 1.0, 0.0)
+            var on = Vec3f(0.0, 0.0, 0.0)
+            if sweep_core_mesh(w, i, _upright_core(r, ch), start, delta, r, t_hit, n_hit, on):
+                best = SweepHit(1, handle, t_hit, on, n_hit)
 
     var hit = body_handle_index(best.body)
-    if best.hit != 0 and ch > Float32(0.0) and shape_p[unsafe_offset=hit] != SHAPE_PLANE:
+    if best.hit != 0 and ch > Float32(0.0) and shape_p[unsafe_offset=hit] != SHAPE_PLANE and shape_p[unsafe_offset=hit] != SHAPE_MESH:
         # The touch lies off the point of the axis next to the body, which seldom is the center.
         var at = start + delta * best.toi
         var c = core_distance(

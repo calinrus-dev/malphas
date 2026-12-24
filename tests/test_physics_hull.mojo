@@ -91,12 +91,13 @@ def test_random_clouds_are_wrapped() raises:
 
 
 def test_a_sheet_is_wrapped_whole_or_refused() raises:
-    """Close to the slack of a face, both sides of a sheet can end on one plane. The hull then stays as it was."""
+    """Faces almost on one plane stay convex. A cloud within the slack of a face is refused, and the hull stays as
+    it was."""
     var tetrahedron: List[Vec3f] = [Vec3f(0, 0, 0), Vec3f(1, 0, 0), Vec3f(0, 1, 0), Vec3f(0, 0, 1)]
     var refused = 0
     for seed in range(100):
         var r = Random(UInt64(seed))
-        var thick = [Float32(7e-5), 3e-4, 1e-3][seed % 3]
+        var thick = [Float32(7e-5), 3e-4, 1e-3, 1e-2][seed % 4]
         var cloud = List[Vec3f]()
         for _ in range(40):
             cloud.append(Vec3f(r.between(-1, 1), r.between(-1, 1), r.between(-thick, thick)))
@@ -107,11 +108,9 @@ def test_a_sheet_is_wrapped_whole_or_refused() raises:
             refused += 1
             assert_true(hull.vertex_count == 4 and hull.face_count == 4 and hull.inner == inner)
             continue
-        assert_equal(hull.vertex_count - hull.edge_count + hull.face_count, 2)
         assert_true(hull.volume > 0)
-        for f in range(hull.face_count):
-            assert_true(hull.first[f + 1] - hull.first[f] >= 3)
-    assert_true(refused > 0 and refused < 100)
+        check(hull, cloud, 1.5e-3)
+    assert_true(refused > 0 and refused < 50)
 
 
 def test_a_rich_ball_keeps_its_size() raises:

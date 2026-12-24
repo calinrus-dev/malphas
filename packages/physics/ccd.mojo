@@ -17,9 +17,10 @@ from .joint_bank import PhysicsJointBank, drop_joined_pairs, joint_bodies
 from .storage import COL_START
 from .types import (
     BODY_FLAG_ALIVE, BODY_FLAG_CCD, BODY_FLAG_DYNAMIC, BODY_FLAG_JOINED, BODY_FLAG_SLEEPING, BODY_FLAG_TRIGGER,
-    SHAPE_BOX, SHAPE_HULL, SHAPE_SPHERE,
+    SHAPE_BOX, SHAPE_HULL, SHAPE_MESH, SHAPE_SPHERE,
 )
 from .hull_bodies import body_core
+from .mesh_bodies import mesh_touch_time
 from .world import PhysicsWorld, _store_vec3, body_quat, layers_meet, load_vec3
 
 # Overlap a sweep looks for before it calls a touch: a body that slides over flush tiles does not
@@ -102,10 +103,16 @@ def sweep_body(world: PhysicsWorld, a: Int, b: Int, t_max: Float64) -> TouchTime
     elif world.u32_col(world.off_shape)[unsafe_offset=a] == SHAPE_BOX:
         round_edge = slop * Float32(2.0)
     var core = body_core(world, a, round_edge)
-    var other = body_core(world, b)
     var from_a = _start(world, a)
     var from_b = _start(world, b)
-    var way = _wide((_position(world, a) - from_a) - (_position(world, b) - from_b))
+    var along = (_position(world, a) - from_a) - (_position(world, b) - from_b)
+    if world.u32_col(world.off_shape)[unsafe_offset=b] == SHAPE_MESH:
+        return mesh_touch_time(
+            world, b, from_b, core, from_a, along, core.radius + Float64(round_edge - slop), t_max,
+            Float64(world.f32_col(world.off_inner)[unsafe_offset=a] - slop),
+        )
+    var other = body_core(world, b)
+    var way = _wide(along)
     var apart = _wide(from_b) - _wide(from_a)
     var room = other.radius - Float64(slop)
     var touch = core_touch_time(core, other, apart, way, core.radius + Float64(round_edge) + room, t_max)

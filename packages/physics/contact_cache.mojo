@@ -2,7 +2,8 @@
 
 from math.vec import Vec3f
 from .contact import PATCH_TOUCHING, ContactPatch, PatchPtr, tangent_basis
-from .types import BODY_FLAG_SLEEPING
+from .mesh_contact import PARALLEL_COSINE
+from .types import BODY_FLAG_SLEEPING, SHAPE_MESH
 from .world import PhysicsWorld
 
 comptime TABLE_EMPTY: UInt32 = 0xFFFFFFFF
@@ -41,31 +42,39 @@ def index_cache(world: PhysicsWorld) -> Int:
 
 
 @always_inline
-def carry_impulses(world: PhysicsWorld, mask: Int, mut patch: ContactPatch, scale: Float32):
+def carry_impulses(world: PhysicsWorld, mask: Int, mut patch: ContactPatch, scale: Float32, several: Bool):
     """Starts a patch from the impulses its pair ended the last step with, times `scale`.
 
-    Points match by feature id. Points whose feature changed share what the lost ones carried,
-    so a face contact that swaps corners keeps its total load.
+    A pair with a mesh can have had several patches, and the one with the closest normal counts. If it has
+    `several` now, one with another normal is new, or the old load would count twice. Points match by feature
+    id. Points whose feature changed share what the lost ones carried, so a face contact that swaps corners
+    keeps its total load.
     """
     var table = world.u32_col(world.arrays.table)
     var cache = patches_at(world, world.arrays.cache_a)
+    var one_patch = world.u32_col(world.off_shape)[unsafe_offset=Int(patch.body_b)] != SHAPE_MESH
     var at = _pair_slot(patch.body_a, patch.body_b, mask)
+    var best = -1
+    var alike = PARALLEL_COSINE if several else CARRY_COS
     while True:
         var i = table[unsafe_offset=at]
         if i == TABLE_EMPTY:
-            return
-        var known = cache[unsafe_offset=Int(i)]
+            break
+        ref known = cache[unsafe_offset=Int(i)]
         if (
             known.body_a == patch.body_a and known.body_b == patch.body_b
             and known.gen_a == patch.gen_a and known.gen_b == patch.gen_b
         ):
-            at = Int(i)
-            break
+            patch.flags |= known.flags & PATCH_TOUCHING
+            if known.normal.dot(patch.normal) >= alike:
+                alike = known.normal.dot(patch.normal)
+                best = Int(i)
+            if one_patch:
+                break
         at = (at + 1) & mask
-    var old = cache[unsafe_offset=at]
-    patch.flags = old.flags & PATCH_TOUCHING
-    if old.normal.dot(patch.normal) < CARRY_COS:
+    if best < 0:
         return
+    var old = cache[unsafe_offset=best]
     var from_t, from_u = tangent_basis(old.normal)
     var to_t, to_u = tangent_basis(patch.normal)
     var lost_n = Float32(0.0)
