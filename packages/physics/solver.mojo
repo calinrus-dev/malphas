@@ -15,7 +15,8 @@ from .ccd import keep_start_positions, stop_fast_bodies
 from .coloring import MARK_CONSTRAINED, GroupStarts, color_patches
 from .contact import ContactPatch, ContactSet, PatchF32
 from .contact_cache import carry_impulses, index_cache, patches_at, thaw_patches
-from .contact_solver import prepare_tiles, solve_contacts, store_patches, warm_start_contacts
+from .contact_solver import solve_contacts, warm_start_contacts
+from .contact_tiles import prepare_tiles, store_patches
 from .dynamics import (
     body_tiles, fly_free_bodies, integrate_positions, integrate_velocities, load_bodies, store_bodies,
 )
@@ -23,7 +24,7 @@ from .impacts import resolve_impacts
 from .islands import update_sleep
 from .jobs import (
     BODIES_PER_JOB, BODY_GRAIN, MAX_JOBS, PAIR_GRAIN, PATCHES_PER_JOB, TILE_GRAIN, CrewPtr, DispatchJobsFn, LoopArgs,
-    StepCrew, end_step, help_step, leads, run_loop,
+    StepCrew, block_end, end_step, flush_subnormals, help_step, leads, run_loop, set_float_mode,
 )
 from .joint_bank import PhysicsJointBank, drop_joined_pairs, joint_bodies, wake_joined_bodies
 from .joints import joints_prepare, joints_solve, joints_warm_start
@@ -39,7 +40,7 @@ comptime MAX_STEP: Float32 = 0.05  # Longer steps are cut to this one
 # outside itself, and the second pass is almost always the last.
 comptime WAKE_PASSES: Int = 3
 
-comptime PAIR_ASLEEP: UInt32 = 0xFFFFFFFF  # In `count` of a patch: the pair waits for its turn to wake
+comptime PAIR_ASLEEP: Int = 1 << 32  # Counted above the contacts: a pair that waits for its turn to wake
 
 
 def _will_touch(world: PhysicsWorld, a: Int, b: Int, contact: ContactSet, dt: Float32) -> Bool:
@@ -63,34 +64,50 @@ def _will_touch(world: PhysicsWorld, a: Int, b: Int, contact: ContactSet, dt: Fl
     return False
 
 
-def _collide_pair(world: PhysicsWorld, key: UInt64, mask: Int, scale: Float32, mut patch: ContactPatch):
-    """Fills `patch` with the contact of a pair. `count` is 0 without one, PAIR_ASLEEP if a body sleeps."""
+@always_inline
+def _meet_pair(world: PhysicsWorld, key: UInt64, mut contact: ContactSet) -> Int:
+    """Fills `contact` and returns 1 if the pair has one, PAIR_ASLEEP if a body sleeps, else 0."""
     var a = Int(key >> 32)
     var b = Int(key & 0xFFFFFFFF)
     var flags = world.u32_col(world.off_flags)
     if ((flags[unsafe_offset=a] | flags[unsafe_offset=b]) & BODY_FLAG_SLEEPING) != 0:
-        patch.count = PAIR_ASLEEP
-        return
-    var contact = ContactSet.empty()
-    if not collide_bodies(world, a, b, pair_margin(world, a, b), contact):
-        patch.count = 0
-        return
+        return PAIR_ASLEEP
+    return Int(collide_bodies(world, a, b, pair_margin(world, a, b), contact))
+
+
+@always_inline
+def _start_patch(world: PhysicsWorld, key: UInt64, contact: ContactSet, mask: Int, scale: Float32) -> ContactPatch:
+    """The contact of a pair, with the impulses it ended the last step with. All in registers: it is read back while
+    it is built, and the slot it goes to is not in the cache."""
+    var a = Int(key >> 32)
+    var b = Int(key & 0xFFFFFFFF)
     var gen = world.u32_col(world.off_gen)
     var zero = PatchF32(0.0)
-    patch = ContactPatch(
+    var patch = ContactPatch(
         UInt32(a), UInt32(b), UInt32(contact.count), 0, contact.normal, 0,
         gen[unsafe_offset=a], gen[unsafe_offset=b], contact.radius_a, contact.radius_b,
         contact.id, contact.x, contact.y, contact.z, contact.sep, zero, zero, zero,
     )
     carry_impulses(world, mask, patch, scale)
+    return patch
 
 
 def _collide_block(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
+    """Writes the contacts of a block of pairs one after another, from the slot of its first pair on,
+    and leaves their number in `pairs_tmp`."""
     var keys = world.u64_col(world.arrays.pairs)
-    var out = patches_at(world, world.arrays.cache_b)
+    var out = patches_at(world, world.arrays.cache_b).unsafe_offset(args.at + begin)
+    var contact = ContactSet.empty()
+    var found = 0
     for i in range(begin, end):
-        _collide_pair(world, keys[unsafe_offset=args.first + i], args.mask, args.h, out[unsafe_offset=args.at + i])
-    return 0
+        var one = _meet_pair(world, keys[unsafe_offset=args.first + i], contact)
+        if one == 1:
+            out[unsafe_offset=found & (PAIR_ASLEEP - 1)] = _start_patch(
+                world, keys[unsafe_offset=args.first + i], contact, args.mask, args.h
+            )
+        found += one
+    world.u64_col(world.arrays.pairs_tmp)[unsafe_offset=begin // PAIR_GRAIN] = UInt64(found & (PAIR_ASLEEP - 1))
+    return found
 
 
 def _wake_touched(mut world: PhysicsWorld, key: UInt64, dt: Float32) -> Bool:
@@ -115,14 +132,15 @@ def _build_patches(
 ) -> Int:
     """Fills `cache_b` with the contacts of the candidate pairs, in pair order.
 
-    Every pair gets a slot of its own, and the empty ones are closed up afterwards. A pair with a
-    sleeping body gives no contact: if it is about to touch, its island is woken. When the array is
-    full, contacts with fixed bodies replace those between dynamic ones, so a crowded world loses
-    neighbors before it loses its floor.
+    Every block of pairs starts at a slot of its own, and the gaps between them are closed up
+    afterwards. A pair with a sleeping body gives no contact: if it is about to touch, its island is
+    woken. When the array is full, contacts with fixed bodies replace those between dynamic ones, so a
+    crowded world loses neighbors before it loses its floor.
     """
     var keys = world.u64_col(world.arrays.pairs)
     var inv_m = world.f32_col(world.off_inv_mass)
     var out = patches_at(world, world.arrays.cache_b)
+    var sizes = world.u64_col(world.arrays.pairs_tmp)
     var mask = index_cache(world)
     var cap = world.arrays.patch_cap
     var count = 0
@@ -130,30 +148,30 @@ def _build_patches(
     while next < pairs and count < cap:
         var slots = min(pairs - next, cap - count)
         var first = count
-        _ = run_loop[_collide_block](crew, world, slots, PAIR_GRAIN, LoopArgs(scale, next, first, mask))
-        for i in range(slots):
-            var points = out[unsafe_offset=first + i].count
-            if points == PAIR_ASLEEP:
-                woke = (wake and _wake_touched(world, keys[unsafe_offset=next + i], dt)) or woke
-            elif points != 0:
-                if count != first + i:
-                    out[unsafe_offset=count] = out[unsafe_offset=first + i]
+        var found = run_loop[_collide_block](crew, world, slots, PAIR_GRAIN, LoopArgs(scale, next, first, mask))
+        if wake and found >= PAIR_ASLEEP:
+            for i in range(next, next + slots):
+                woke = _wake_touched(world, keys[unsafe_offset=i], dt) or woke
+        count += Int(sizes[])
+        for at in range(PAIR_GRAIN, block_end(crew, slots), PAIR_GRAIN):
+            for i in range(first + at, first + at + Int(sizes[unsafe_offset=at // PAIR_GRAIN])):
+                out[unsafe_offset=count] = out[unsafe_offset=i]
                 count += 1
         next += slots
+    var contact = ContactSet.empty()
     var victim = 0
     for i in range(next, pairs):
-        var patch = out[]
-        _collide_pair(world, keys[unsafe_offset=i], mask, scale, patch)
-        if patch.count == PAIR_ASLEEP:
+        var found = _meet_pair(world, keys[unsafe_offset=i], contact)
+        if found == PAIR_ASLEEP:
             woke = (wake and _wake_touched(world, keys[unsafe_offset=i], dt)) or woke
-        elif patch.count != 0:
+        elif found != 0:
             world.stats.dropped_pairs += 1
-            if inv_m[unsafe_offset=Int(patch.body_b)] > Float32(0.0):
+            if inv_m[unsafe_offset=Int(keys[unsafe_offset=i] & 0xFFFFFFFF)] > Float32(0.0):
                 continue
             while victim < cap and inv_m[unsafe_offset=Int(out[unsafe_offset=victim].body_b)] == Float32(0.0):
                 victim += 1
             if victim < cap:
-                out[unsafe_offset=victim] = patch
+                out[unsafe_offset=victim] = _start_patch(world, keys[unsafe_offset=i], contact, mask, scale)
                 victim += 1
     return count
 
@@ -193,7 +211,7 @@ def _solve(
     var active = _list_active(world) // TILE_WIDTH
     var args = LoopArgs.of(h)
     _ = run_loop[load_bodies](crew, world, active, BODY_GRAIN, args)
-    _ = run_loop[prepare_tiles](crew, world, starts[CONTACT_COLORS + 1], 2 * TILE_GRAIN, args)
+    var bouncy = run_loop[prepare_tiles](crew, world, starts[CONTACT_COLORS + 1], 2 * TILE_GRAIN, args) > 0
     if joined:
         joints_prepare(world, bank, h)
     # The marks of the listed bodies become the times of their last blow, before any at 1
@@ -202,7 +220,8 @@ def _solve(
         mark[unsafe_offset=Int(listed[unsafe_offset=i])] = 1
     var clock = UInt32(1)
     for _ in range(substeps):
-        resolve_impacts(crew, world, bank, starts, active, h, joined, clock)
+        if bouncy:
+            resolve_impacts(crew, world, bank, starts, active, h, joined, clock)
         _ = run_loop[integrate_velocities](crew, world, active, BODY_GRAIN, args)
         if joined:
             joints_warm_start(world, bank, h)
@@ -272,11 +291,13 @@ def _advance(crew: CrewPtr, mut world: PhysicsWorld, mut bank: PhysicsJointBank,
 
 def _step_job(crew_address: UInt64, begin: UInt32, end: UInt32, worker: UInt32) abi("C"):
     var crew = CrewPtr(unsafe_from_address=Int(crew_address))
+    var mode = flush_subnormals()
     if leads(crew):
         _advance(crew, crew[].world()[], crew[].bank()[], crew[].dt)
         end_step(crew)
     else:
         help_step(crew)
+    set_float_mode(mode)
 
 
 def physics_step(
@@ -299,7 +320,9 @@ def physics_step(
     var crew = StepCrew(world, bank, step, alone)
     var at: CrewPtr = Pointer(to=crew)
     if alone:
+        var mode = flush_subnormals()
         _advance(at, world, bank, step)
+        set_float_mode(mode)
     else:
         var job: def(UInt64, UInt32, UInt32, UInt32) thin abi("C") -> None = _step_job
         dispatch_jobs.value()(Pointer(to=job).unsafe_bitcast[UInt64]()[], UInt64(Int(at)), UInt32(jobs), UInt32(1))

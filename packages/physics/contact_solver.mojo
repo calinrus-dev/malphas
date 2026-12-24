@@ -3,24 +3,23 @@
 Patches are colored so that no two of one color share a moving body, then packed into tiles of
 eight lanes (see coloring.mojo). A tile holds everything one sweep reads except the body rows and
 the arms. It is solved in the axes of its contacts, two tangents and the normal, where most products
-with a normal or a tangent vanish. Patches of bodies with more than CONTACT_COLORS contacts go to a
-last group that is solved lane by lane.
+with a normal or a tangent vanish. Tiles of contacts with a single point go through point_contact.mojo.
+Patches of bodies with more than CONTACT_COLORS contacts go to a last group that is solved lane by lane.
 """
 
 from std.math import sqrt
 from std.memory import bitcast
 from std.sys import size_of
-from math.vec import PI, TILE_WIDTH, TileF32, Vec3Lanes, Vec3Tile, Vec3f
+from math.vec import PI, TILE_WIDTH, TileF32, Vec3Lanes, Vec3Tile
 from math.xform import QuatTile, TileBool, TileU32
 from .coloring import GroupStarts
-from .contact import MAX_PATCH_POINTS, PATCH_BEGAN, PATCH_POINT_SHIFT, PATCH_TOUCHING, ContactPatch, tangent_basis
-from .contact_cache import TABLE_EMPTY, patches_at
-from .dynamics import WARM_ERROR, RowBlock, RowLanes, RowPtr, gather_row, load_displacement, scatter_motion, state_row
+from .contact import MAX_PATCH_POINTS, ContactPatch
+from .dynamics import WARM_ERROR, RowBlock, RowLanes, RowPtr, gather_row, scatter_motion, state_row
 from .inertia import SymMat3Lanes, SymMat3Tile
-from .jobs import PATCH_GRAIN, TILE_GRAIN, CrewPtr, LoopArgs, LoopBody, run_loop
+from .jobs import TILE_GRAIN, CrewPtr, LoopArgs, LoopBody, run_loop
+from .point_contact import is_point_tile, pose_point_tile, solve_point_tile, warm_point_tile
 from .storage import ARM_ROWS, CONTACT_COLORS, CONTACT_TILE_ROWS, PATCHES_PER_BODY
-from .types import SHAPE_PLANE, ContactManifold
-from .world import PhysicsWorld, load_vec3
+from .world import PhysicsWorld
 
 comptime CONTACT_HERTZ: Float32 = 60.0         # Stiffness between two moving bodies, twice as high against a fixed one
 # Highest stiffness times substep length. Twice as much leaves tall piles shaking.
@@ -125,13 +124,6 @@ def _get_inertia[W: SIMDLength](t: RowPtr, row: Int) -> SymMat3Lanes[W]:
     return SymMat3Lanes(d.x, d.y, d.z, o.x, o.y, o.z)
 
 
-@always_inline
-def _set3(t: RowPtr, row: Int, lane: Int, v: Vec3f):
-    t[unsafe_offset=row * TILE_WIDTH + lane] = v.x
-    t[unsafe_offset=(row + 1) * TILE_WIDTH + lane] = v.y
-    t[unsafe_offset=(row + 2) * TILE_WIDTH + lane] = v.z
-
-
 @fieldwise_init
 struct Softness(TrivialRegisterPassable):
     """Implicit spring-damper of a constraint: bias rate, mass scale and impulse scale."""
@@ -158,76 +150,36 @@ struct Softness(TrivialRegisterPassable):
         )
 
 
-def _center_offset(world: PhysicsWorld, a: Int, b: Int) -> Vec3f:
-    """From the center of A to that of B at the start of the step. A plane has no center to measure
-    from, and nothing reads the lever arm of a fixed body."""
-    if world.u32_col(world.off_shape)[unsafe_offset=b] == SHAPE_PLANE:
-        return Vec3f(0.0, 0.0, 0.0)
-    return load_vec3(world, world.off_px, world.off_py, world.off_pz, b) - load_vec3(
-        world, world.off_px, world.off_py, world.off_pz, a
-    )
-
-
-def prepare_tiles(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
-    """Copies patches into their lanes and computes effective masses. Needs the body rows."""
-    var patches = patches_at(world, world.arrays.cache_b)
-    var lanes = world.u32_col(world.arrays.table)
-    for tile in range(begin, end):
-        var t = _tile(world, tile)
-        for i in range(0, CONTACT_TILE_ROWS * TILE_WIDTH, TILE_WIDTH):
-            t.unsafe_store[width=TILE_WIDTH](i, TileF32(0.0))
-        var ints = t.unsafe_bitcast[UInt32]()
-        ints.unsafe_store[width=TILE_WIDTH](ROW_A * TILE_WIDTH, TileU32(UInt32(world.capacity)))
-        ints.unsafe_store[width=TILE_WIDTH](ROW_B * TILE_WIDTH, TileU32(UInt32(world.capacity)))
-        for lane in range(TILE_WIDTH):
-            var i = lanes[unsafe_offset=tile * TILE_WIDTH + lane]
-            if i != TABLE_EMPTY:
-                _fill_lane(world, t, lane, patches[unsafe_offset=Int(i)])
-        _pose_tile(world, tile)
-    return 0
-
-
-def _fill_lane(world: PhysicsWorld, t: RowPtr, lane: Int, p: ContactPatch):
-    var a = Int(p.body_a)
-    var b = Int(p.body_b)
-    var ints = t.unsafe_bitcast[UInt32]()
-    ints[unsafe_offset=ROW_A * TILE_WIDTH + lane] = p.body_a
-    ints[unsafe_offset=ROW_B * TILE_WIDTH + lane] = p.body_b
-    ints[unsafe_offset=ROW_COUNT * TILE_WIDTH + lane] = p.count
-    var tu = tangent_basis(p.normal)
-    _set3(t, ROW_N, lane, p.normal)
-    _set3(t, ROW_T, lane, tu[0])
-    _set3(t, ROW_U, lane, tu[1])
-    var friction = world.f32_col(world.off_friction)
-    var restitution = world.f32_col(world.off_restitution)
-    var both = world.f32_col(world.off_inv_mass)[unsafe_offset=b] > Float32(0.0)
-    var gravity = Vec3f(world.gravity_x, world.gravity_y, world.gravity_z)
-    t[unsafe_offset=ROW_FRICTION * TILE_WIDTH + lane] = sqrt(friction[unsafe_offset=a] * friction[unsafe_offset=b])
-    t[unsafe_offset=ROW_RESTITUTION * TILE_WIDTH + lane] = min(restitution[unsafe_offset=a], restitution[unsafe_offset=b])
-    t[unsafe_offset=ROW_ROUND_A * TILE_WIDTH + lane] = p.radius_a
-    t[unsafe_offset=ROW_ROUND_B * TILE_WIDTH + lane] = p.radius_b
-    t[unsafe_offset=ROW_GRAVITY_N * TILE_WIDTH + lane] = Float32(0.0) if both else -gravity.dot(p.normal)
-    var d = _center_offset(world, a, b)
-    _set3(t, ROW_APART, lane, Vec3f(d.dot(tu[0]), d.dot(tu[1]), d.dot(p.normal)))
-    for k in range(Int(p.count)):
-        var row = ROW_POINTS + k * POINT_ROWS
-        var ra = p.point(k)
-        _set3(t, row + PT_A, lane, Vec3f(ra.dot(tu[0]), ra.dot(tu[1]), ra.dot(p.normal)))
-        t[unsafe_offset=(row + PT_SEP) * TILE_WIDTH + lane] = p.sep[k]
-        t[unsafe_offset=(row + PT_JN) * TILE_WIDTH + lane] = p.jn[k]
-        t[unsafe_offset=(row + PT_JT) * TILE_WIDTH + lane] = p.jt[k]
-        t[unsafe_offset=(row + PT_JU) * TILE_WIDTH + lane] = p.ju[k]
-
-
 @always_inline
 def _normal_turn[W: SIMDLength, //](r: Vec3Lanes[W], i: SymMat3Lanes[W]) -> SIMD[DType.float32, W]:
     """Angular part of n . K . n: r x n = (r.y, -r.x, 0)."""
     return r.y * (i.xx * r.y - i.xy * r.x) + r.x * (i.yy * r.x - i.xy * r.y)
 
 
+@always_inline
+def _put_masses(t: RowPtr, row: Int, used: TileBool, kn: TileF32, ktt: TileF32, kuu: TileF32, ktu: TileF32):
+    """Effective masses of the point at `row`, from its compliance along the axes of the contact."""
+    var zero = TileF32(0.0)
+    var one = TileF32(1.0)
+    var tt = used.select(ktt, one)
+    var uu = used.select(kuu, one)
+    var tu = used.select(ktu, zero)
+    var inv_det = one / (tt * uu - tu * tu)
+    var mean = (tt + uu) * TileF32(0.5)
+    var half = (tt - uu) * TileF32(0.5)
+    _put(t, row + PT_MASS_N, used.select(one / used.select(kn, one), zero))
+    _put(t, row + PT_MASS_TT, used.select(uu * inv_det, zero))
+    _put(t, row + PT_MASS_TU, used.select(-tu * inv_det, zero))
+    _put(t, row + PT_MASS_UU, used.select(tt * inv_det, zero))
+    _put(t, row + PT_SLIP, used.select(one / (mean + sqrt(half * half + tu * tu)), zero))
+
+
 def _pose_tile(world: PhysicsWorld, tile: Int):
     """Inertia in the axes of the contacts, arms, separations and effective masses of the points at
     the current pose of the bodies."""
+    if is_point_tile(world, tile):
+        pose_point_tile(world, tile)
+        return
     var t = _tile(world, tile)
     var at = _arms(world, tile)
     var arms = _ArmTile.load(world, t)
@@ -240,7 +192,6 @@ def _pose_tile(world: PhysicsWorld, tile: Int):
     _put3(at, ARM_CENTERS, arms.centers)
     var counts = _get_u32(t, ROW_COUNT)
     var zero = TileF32(0.0)
-    var one = TileF32(1.0)
     for k in range(Int(counts.reduce_max())):
         var row = ROW_POINTS + k * POINT_ROWS
         var ra, sep = arms.at(t, row)
@@ -253,18 +204,12 @@ def _pose_tile(world: PhysicsWorld, tile: Int):
         var tb = ib.mul(Vec3Tile(zero, rb.z, -rb.y))
         var ua = ia.mul(Vec3Tile(-ra.z, zero, ra.x))
         var ub = ib.mul(Vec3Tile(-rb.z, zero, rb.x))
-        var kn = used.select(arms.linear + _normal_turn(ra, ia) + _normal_turn(rb, ib), one)
-        var ktt = used.select(arms.linear + (ra.z * ta.y - ra.y * ta.z) + (rb.z * tb.y - rb.y * tb.z), one)
-        var kuu = used.select(arms.linear + (ra.x * ua.z - ra.z * ua.x) + (rb.x * ub.z - rb.z * ub.x), one)
-        var ktu = used.select((ra.z * ua.y - ra.y * ua.z) + (rb.z * ub.y - rb.y * ub.z), zero)
-        var inv_det = one / (ktt * kuu - ktu * ktu)
-        var mean = (ktt + kuu) * TileF32(0.5)
-        var half = (ktt - kuu) * TileF32(0.5)
-        _put(t, row + PT_MASS_N, used.select(one / kn, zero))
-        _put(t, row + PT_MASS_TT, used.select(kuu * inv_det, zero))
-        _put(t, row + PT_MASS_TU, used.select(-ktu * inv_det, zero))
-        _put(t, row + PT_MASS_UU, used.select(ktt * inv_det, zero))
-        _put(t, row + PT_SLIP, used.select(one / (mean + sqrt(half * half + ktu * ktu)), zero))
+        _put_masses(
+            t, row, used, arms.linear + _normal_turn(ra, ia) + _normal_turn(rb, ib),
+            arms.linear + (ra.z * ta.y - ra.y * ta.z) + (rb.z * tb.y - rb.y * tb.z),
+            arms.linear + (ra.x * ua.z - ra.z * ua.x) + (rb.x * ub.z - rb.z * ub.x),
+            (ra.z * ua.y - ra.y * ua.z) + (rb.z * ub.y - rb.y * ub.z),
+        )
 
 
 @fieldwise_init
@@ -278,6 +223,18 @@ struct _Axes[W: SIMDLength](TrivialRegisterPassable):
     @always_inline
     def load(t: RowPtr) -> Self:
         return Self(_get3[Self.W](t, ROW_T), _get3[Self.W](t, ROW_U), _get3[Self.W](t, ROW_N))
+
+    @staticmethod
+    @always_inline
+    def around(n: Vec3Lanes[Self.W]) -> Self:
+        """The axes of `tangent_basis`."""
+        comptime F32W = SIMD[DType.float32, Self.W]
+        var s = n.z.ge(F32W(0.0)).select(F32W(1.0), F32W(-1.0))
+        var a = F32W(-1.0) / (s + n.z)
+        var b = n.x * n.y * a
+        return Self(
+            Vec3Lanes(F32W(1.0) + s * n.x * n.x * a, s * b, -s * n.x), Vec3Lanes(b, s + n.y * n.y * a, -n.y), n
+        )
 
     @always_inline
     def into(self, v: Vec3Lanes[Self.W]) -> Vec3Lanes[Self.W]:
@@ -351,17 +308,25 @@ struct _PairTile[W: SIMDLength](TrivialRegisterPassable):
         var push = self.axes.out(self.pushed)
         var a = self._moved(self.a, push * -self.a.d, self.wa)
         var b = self._moved(self.b, push * self.b.d, self.wb)
-        comptime if serial:
-            _store_lane(world, Int(self.ia_idx[lane]), a, lane)
-            _store_lane(world, Int(self.ib_idx[lane]), b, lane)
-        else:
-            scatter_motion(world, self.ia_idx, a)
-            scatter_motion(world, self.ib_idx, b)
+        _store_pair[serial](world, self.ia_idx, self.ib_idx, a, b, lane)
 
     @always_inline
     def _moved(self, r: RowLanes[Self.W], dv: Vec3Lanes[Self.W], w: Vec3Lanes[Self.W]) -> RowLanes[Self.W]:
         var dw = self.axes.out(w - self.axes.into(Vec3Lanes(r.e, r.f, r.g)))
         return RowLanes(r.a + dv.x, r.b + dv.y, r.c + dv.z, r.d, r.e + dw.x, r.f + dw.y, r.g + dw.z, r.h)
+
+
+@always_inline
+def _store_pair[W: SIMDLength, //, serial: Bool](
+    world: PhysicsWorld, a_idx: SIMD[DType.uint32, W], b_idx: SIMD[DType.uint32, W], a: RowLanes[W], b: RowLanes[W], lane: Int
+):
+    """Stores the velocities of both bodies of every lane, or of `lane` alone."""
+    comptime if serial:
+        _store_lane(world, Int(a_idx[lane]), a, lane)
+        _store_lane(world, Int(b_idx[lane]), b, lane)
+    else:
+        scatter_motion(world, a_idx, a)
+        scatter_motion(world, b_idx, b)
 
 
 @always_inline
@@ -637,6 +602,8 @@ def _solve_block[use_bias: Bool](world: PhysicsWorld, args: LoopArgs, begin: Int
                 _pose_tile(world, t + i)
         if tiles == 2:
             _solve_tile[use_bias, 2 * TILE_WIDTH, False](world, t, args.h, 0)
+        elif is_point_tile(world, t):
+            solve_point_tile[use_bias, False](world, t, args.h, 0)
         else:
             _solve_tile[use_bias, TILE_WIDTH, False](world, t, args.h, 0)
         t += tiles
@@ -650,7 +617,10 @@ def solve_contacts[use_bias: Bool](crew: CrewPtr, world: PhysicsWorld, starts: G
         comptime if not use_bias:
             _pose_tile(world, t)
         for lane in range(TILE_WIDTH):
-            _solve_tile[use_bias, TILE_WIDTH, True](world, t, h, lane)
+            if is_point_tile(world, t):
+                solve_point_tile[use_bias, True](world, t, h, lane)
+            else:
+                _solve_tile[use_bias, TILE_WIDTH, True](world, t, h, lane)
 
 
 @always_inline
@@ -703,6 +673,8 @@ def _warm_block(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> In
         var tiles = _tiles_at(world, args, t, last)
         if tiles == 2:
             _warm_tile[2 * TILE_WIDTH, False](world, t, args.h, 0)
+        elif is_point_tile(world, t):
+            warm_point_tile[False](world, t, args.h, 0)
         else:
             _warm_tile[TILE_WIDTH, False](world, t, args.h, 0)
         t += tiles
@@ -714,84 +686,7 @@ def warm_start_contacts(crew: CrewPtr, world: PhysicsWorld, starts: GroupStarts,
     _sweep_colors[_warm_block](crew, world, starts, h)
     for t in range(starts[CONTACT_COLORS], starts[CONTACT_COLORS + 1]):
         for lane in range(TILE_WIDTH):
-            _warm_tile[TILE_WIDTH, True](world, t, h, lane)
-
-
-def _store_block(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
-    """Moves impulses and end-of-step separations from the tiles back to the patches. The points
-    that carried an impulse or overlap go to `contacts_ptr`, those of each PATCH_GRAIN patches from
-    the slot of the first one on, and each patch keeps their number in its flags."""
-    var out = world.contacts_ptr()
-    var patches = patches_at(world, world.arrays.cache_b)
-    var n = 0
-    for i in range(begin, end):
-        if i % PATCH_GRAIN == 0:
-            n = i * MAX_PATCH_POINTS
-        var p = patches[unsafe_offset=i]
-        var a = Int(p.body_a)
-        var t = _tile(world, Int(p.slot) // TILE_WIDTH)
-        var lane = Int(p.slot) % TILE_WIDTH
-        var da = load_displacement(world, a)
-        var db = load_displacement(world, Int(p.body_b))
-        var shift = (db[0] - da[0]).dot(p.normal)
-        var center = load_vec3(world, world.off_px, world.off_py, world.off_pz, a) + da[0]
-        var apart = _center_offset(world, a, Int(p.body_b))
-        var first = n
-        for k in range(Int(p.count)):
-            var row = ROW_POINTS + k * POINT_ROWS
-            var ra = p.point(k)
-            var rb = ra - apart
-            var half = p.sep[k] * Float32(0.5)
-            var core_a = ra - p.normal * (p.radius_a + half)
-            var core_b = rb + p.normal * (p.radius_b + half)
-            var turned_a = da[1].rotate_vec3(core_a)
-            var turned = (db[1].rotate_vec3(core_b) - core_b) - (turned_a - core_a)
-            var sep = p.sep[k] + shift + turned.dot(p.normal)
-            p.sep[k] = sep
-            p.jn[k] = t[unsafe_offset=(row + PT_JN) * TILE_WIDTH + lane]
-            p.jt[k] = t[unsafe_offset=(row + PT_JT) * TILE_WIDTH + lane]
-            p.ju[k] = t[unsafe_offset=(row + PT_JU) * TILE_WIDTH + lane]
-            var impulse = t[unsafe_offset=(row + PT_SUM) * TILE_WIDTH + lane]
-            if impulse > Float32(0.0) or sep <= Float32(0.0):
-                var at = center + turned_a + p.normal * (p.radius_a + sep * Float32(0.5))
-                out[unsafe_offset=n] = ContactManifold(
-                    p.body_a, p.body_b, p.normal.x, p.normal.y, p.normal.z, max(-sep, Float32(0.0)),
-                    at.x, at.y, at.z, impulse,
-                    t[unsafe_offset=ROW_RESTITUTION * TILE_WIDTH + lane],
-                    t[unsafe_offset=ROW_FRICTION * TILE_WIDTH + lane],
-                )
-                n += 1
-        var before = (p.flags & PATCH_TOUCHING) != 0
-        p.flags = UInt32(n - first) << PATCH_POINT_SHIFT
-        if n > first:
-            p.flags |= PATCH_TOUCHING | (UInt32(0) if before else PATCH_BEGAN)
-        patches[unsafe_offset=i] = p
-    return 0
-
-
-def store_patches(crew: CrewPtr, mut world: PhysicsWorld, count: Int):
-    """Ends the solve for `count` patches and publishes their contacts, in pair order. Needs the poses
-    the step started from."""
-    _ = run_loop[_store_block](crew, world, count, PATCH_GRAIN, LoopArgs.of())
-    var out = world.contacts_ptr()
-    var patches = patches_at(world, world.arrays.cache_b)
-    var began = world.u64_col(world.off_began)
-    var n = 0
-    var at = 0
-    for i in range(count):
-        if i % PATCH_GRAIN == 0:
-            at = i * MAX_PATCH_POINTS
-        var flags = patches[unsafe_offset=i].flags
-        for _ in range(Int(flags >> PATCH_POINT_SHIFT)):
-            if at != n:
-                out[unsafe_offset=n] = out[unsafe_offset=at]
-            var bit = UInt64(1) << UInt64(n & 63)
-            var word = began[unsafe_offset=n >> 6]
-            began[unsafe_offset=n >> 6] = (word | bit) if (flags & PATCH_BEGAN) != 0 else (word & ~bit)
-            at += 1
-            n += 1
-    world.stats.contact_count = UInt32(n)
-    var entity = world.u64_col(world.off_entity)
-    var kept = world.u64_col(world.off_contact_entity)
-    for i in range(0, world.high_water, TILE_WIDTH):
-        kept.unsafe_store[width=TILE_WIDTH](i, entity.unsafe_load[width=TILE_WIDTH](i))
+            if is_point_tile(world, t):
+                warm_point_tile[True](world, t, h, lane)
+            else:
+                _warm_tile[TILE_WIDTH, True](world, t, h, lane)

@@ -137,6 +137,32 @@ def scrub_llvm_ir_for_win64(ir_text: str) -> str:
     return ir_text
 
 
+# The x86 float mode in terms of the ARM one. Bit 15 of MXCSR (flush to zero) is bit 24 of FPCR, whose other bits stay.
+ARM64_FLOAT_MODE_IR = """
+define internal void @store_float_mode(ptr %out) alwaysinline nounwind {
+  %fpcr = call i64 @llvm.aarch64.get.fpcr()
+  %shifted = lshr i64 %fpcr, 9
+  %flush = and i64 %shifted, 32768
+  %mode = trunc i64 %flush to i32
+  store i32 %mode, ptr %out, align 4
+  ret void
+}
+define internal void @load_float_mode(ptr %in) alwaysinline nounwind {
+  %mode = load i32, ptr %in, align 4
+  %wide = zext i32 %mode to i64
+  %shifted = shl i64 %wide, 9
+  %flush = and i64 %shifted, 16777216
+  %fpcr = call i64 @llvm.aarch64.get.fpcr()
+  %rest = and i64 %fpcr, -16777217
+  %next = or i64 %rest, %flush
+  call void @llvm.aarch64.set.fpcr(i64 %next)
+  ret void
+}
+declare i64 @llvm.aarch64.get.fpcr()
+declare void @llvm.aarch64.set.fpcr(i64)
+"""
+
+
 def scrub_llvm_ir_for_android_arm64(ir_text: str) -> str:
     """Rewrites freestanding LLVM IR to clean portable aarch64-linux-android31 without host x86 attributes."""
     if "@__gxx_personality" in ir_text:
@@ -147,6 +173,10 @@ def scrub_llvm_ir_for_android_arm64(ir_text: str) -> str:
     # The IR comes from an x86 host, which has already chosen its own hint for a spinning thread.
     ir_text = ir_text.replace("call void @llvm.x86.sse2.pause()", "call void @llvm.aarch64.hint(i32 1)")
     ir_text = ir_text.replace("declare void @llvm.x86.sse2.pause()", "declare void @llvm.aarch64.hint(i32 immarg)")
+    if "@llvm.x86.sse.ldmxcsr" in ir_text:
+        ir_text = re.sub(r"declare void @llvm\.x86\.sse\.(?:st|ld)mxcsr\([^\n]*\n", "", ir_text)
+        ir_text = ir_text.replace("@llvm.x86.sse.stmxcsr(", "@store_float_mode(")
+        ir_text = ir_text.replace("@llvm.x86.sse.ldmxcsr(", "@load_float_mode(") + ARM64_FLOAT_MODE_IR
     ir_text = re.sub(
         r'target triple\s*=\s*"[^"]+"',
         'target triple = "aarch64-unknown-linux-android31"',
