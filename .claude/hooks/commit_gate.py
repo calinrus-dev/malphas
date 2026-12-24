@@ -15,6 +15,7 @@ ROOT = Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path(__file__).resolve().par
 COMMIT_RE = re.compile(r"\bgit\b(?:\s+-{1,2}\S+(?:\s+[^\s-]\S*)?)*\s+commit\b")
 STAGE_RE = re.compile(r"\bgit\b[^;&|\n]*\s(?:add|stage)\b")
 STAGE_ALL_RE = re.compile(r"(?:^|\s)(?:--all\b|-[b-zA-Z]*a)")
+ATTRIBUTION_RE = re.compile(r"co-authored-by:|generated with\b.*claude|claude-session:", re.I)
 
 
 def run(*cmd: str) -> tuple[int, str]:
@@ -32,6 +33,8 @@ def main() -> int:
         return 2
     problems: list[str] = []
     notes: list[str] = []
+    if ATTRIBUTION_RE.search(command[match.end() :]):
+        problems.append("Remove `Co-Authored-By:` or Claude attribution trailers from the commit message.")
     # `git commit -a` stages at commit time, so its changes are only visible in the diff against HEAD.
     diff_args = ["HEAD"] if STAGE_ALL_RE.search(command[match.end() :]) else ["--cached"]
 

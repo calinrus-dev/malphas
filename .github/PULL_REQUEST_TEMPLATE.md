@@ -13,3 +13,5 @@ include comparable measurements or captures. List anything skipped and why. -->
 
 - [ ] I checked the base branch and removed unrelated changes.
 - [ ] I updated affected instructions and examples, or the documented behavior is unchanged.
+
+<!-- If an AI model materially contributed, end with one line: AI: <exact model> (e.g. AI: Claude Opus 5.6). No Co-Authored-By or Generated-with footers. -->
