@@ -11,6 +11,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - **ECS:** `ecs_set_rotation` turns an entity about any axis, and children with a basis (`ecs_add_basis`) inherit the rotation and the scale of their parent.
 - **C SDK:** 61 functions for components, change tracking, relations, prefabs, world settings, fixed steps and queries. Existing structs and ABI versions do not change.
 - **Colliders:** in Play and in the player, spheres roll as balls and tall spheres stand as capsules. A Collider component sets the shape, size, friction, restitution and mass of an object, or takes it out of the collisions.
+- **Workbench:** objects turn about their three axes, with rings in the viewport, degrees in the inspector and `set_rotation` for agents. What hangs from an object turns with it. Reparenting and grouping keep the rotation.
 - **Workbench:** a recovery copy beside each scene, offered in a banner after a crash.
 - **Projects:** `pak=` in `malphas.project` names a scene pack that `malphas pack` ships with the game.
 

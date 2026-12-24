@@ -9,7 +9,6 @@ from ecs.slab import (
     COL_SCALE_X,
     COL_SCALE_Y,
     COL_SCALE_Z,
-    COL_YAW,
     COMP_DATA,
     COMP_DISABLED,
     COMP_PREFAB,
@@ -28,13 +27,16 @@ from ecs.slab import (
 from ecs.world import (
     EcsWorld,
     ecs_despawn_recursive,
+    ecs_frame,
     ecs_get_component_field_range,
     ecs_get_telemetry,
     ecs_is_alive,
+    ecs_parent_frame,
     ecs_propagate_waves,
     ecs_set_local_pos,
     ecs_transition_component,
 )
+from math.xform import Quat
 from scene.scene_components import (
     LIGHT_FLAG_CAST_SHADOWS,
     LIGHT_FLAG_ENABLED,
@@ -70,6 +72,7 @@ from workbench.command_types import (
     CMD_SET_LIGHT_FLAG,
     CMD_SET_SCENE_CHOICE,
     CMD_SET_SELECTION,
+    CMD_SET_ROTATION,
     CMD_SET_TRANSFORM,
     CMD_SET_VISIBILITY,
     CMD_SPAWN,
@@ -98,6 +101,7 @@ from workbench.inspector_values import (
 )
 from workbench.mesh_edits import CMD_REPLACE_MESH, _cmd_duplicate_entity, replace_mesh
 from workbench.mesh_sources import change_mesh
+from workbench.rotation import turn_object, write_angle
 from workbench.scene_color import _rgb_location, write_scene_color
 from workbench.scene_icons import scene_symbol, symbol_name
 from workbench.state_fmt import fmt_str, fmt_u64
@@ -211,10 +215,10 @@ def _cmd_set_transform(
                 slab_col_f32(rec.slab_ptr, COL_SCALE_X)[unsafe_offset=r] = sv
                 slab_col_f32(rec.slab_ptr, COL_SCALE_Y)[unsafe_offset=r] = sv
                 slab_col_f32(rec.slab_ptr, COL_SCALE_Z)[unsafe_offset=r] = sv
-            if (cmd.flags & CMD_FLAG_HAS_YAW) != 0:
-                slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=r] = cmd.f4
             slab_mark_row_epoch(rec.slab_ptr, r, state.ecs.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
             state.ecs.waves_dirty = 1
+    if (cmd.flags & CMD_FLAG_HAS_YAW) != 0:
+        _ = write_angle(state.ecs, eid, 1, cmd.f4)
     if state.mode == EDITOR_MODE_EDIT:
         guard record_edit(state, eid, alloc_fn, free_fn, cmd.merge_key, cmd.kind) else:
             return CommandResult.fail(CMD_ERR_HISTORY)
@@ -224,6 +228,27 @@ def _cmd_set_transform(
             (cmd.flags & (CMD_FLAG_HAS_SCALE | CMD_FLAG_NON_UNIFORM_SCALE)) != 0,
             (cmd.flags & CMD_FLAG_HAS_YAW) != 0,
         )
+    state.layout_dirty = 1
+    return CommandResult.success(eid, entity_index(eid))
+
+
+def _cmd_set_rotation(
+    mut state: EditorWorldState, eid: UInt64, cmd: EditorCommand, alloc_fn: AllocPagesFn, free_fn: FreePagesFn
+) -> CommandResult:
+    """Turns an object to the quaternion f0..f3, in the axes of the world, or of its parent if arg0 is 1."""
+    guard finite_value(cmd.f0) and finite_value(cmd.f1) and finite_value(cmd.f2) and finite_value(cmd.f3) else:
+        return CommandResult.fail(CMD_ERR_NON_FINITE)
+    var turn = Quat(cmd.f0, cmd.f1, cmd.f2, cmd.f3)
+    guard ecs_is_alive(state.ecs, eid) and turn.dot(turn) > 1e-12 else:
+        return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
+    turn = turn.normalized()
+    if cmd.arg0 == 1:
+        turn = ecs_parent_frame(state.ecs, eid).turn.mul(turn)
+    guard turn_object(state.ecs, eid, turn) else:
+        return CommandResult.fail()
+    if state.mode == EDITOR_MODE_EDIT:
+        guard record_edit(state, eid, alloc_fn, free_fn, cmd.merge_key, cmd.kind) else:
+            return CommandResult.fail(CMD_ERR_HISTORY)
     state.layout_dirty = 1
     return CommandResult.success(eid, entity_index(eid))
 
@@ -324,6 +349,8 @@ def dispatch_scene_command(
         slab_col_f32(rec.slab_ptr, COL_SCALE_X)[unsafe_offset=r] = 0.55
         slab_col_f32(rec.slab_ptr, COL_SCALE_Y)[unsafe_offset=r] = 0.55
         slab_col_f32(rec.slab_ptr, COL_SCALE_Z)[unsafe_offset=r] = 0.55
+        # In place, so that it turns with its parent if that is turned.
+        _ = turn_object(state.ecs, child, ecs_frame(state.ecs, child).turn)
         editor_set_expanded(state, parent, True)
         state.selected_entity_id = child
         if state.mode == EDITOR_MODE_EDIT:
@@ -381,6 +408,8 @@ def dispatch_scene_command(
         state.layout_dirty = 1
         editor_set_status(state, "Deleted entity subtree" if picked == 1 else "Deleted selection")
         return CommandResult.success(state.selected_entity_id)
+    if cmd.kind == CMD_SET_ROTATION:
+        return _cmd_set_rotation(state, eid, cmd, alloc_fn, free_fn)
     if cmd.kind == CMD_SET_TRANSFORM:
         return _cmd_set_transform(state, eid, cmd, alloc_fn, free_fn)
     if cmd.kind == CMD_ALIGN or cmd.kind == CMD_DISTRIBUTE:

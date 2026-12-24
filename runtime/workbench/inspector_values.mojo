@@ -21,6 +21,7 @@ from scene.scene_components import (
 )
 from workbench.mesh_sources import object_mesh
 from workbench.property_names import field_named
+from workbench.rotation import DEGREES, ROTATION_ID, write_angle
 
 
 def attachment_id(world: EcsWorld, eid: UInt64, ids: SceneCompIds, kind: UInt32) -> Int:
@@ -240,6 +241,10 @@ def inspector_write_field_f32(
     """Only Escape may restore an exact pre-drag value from a legacy scene."""
     if not finite_value(new_val):
         return False
+    if comp_id == ROTATION_ID:
+        return write_angle(world, eid, field_idx, new_val / DEGREES)
+    if comp_id == 3 and field_idx == 3:
+        return write_angle(world, eid, 1, new_val)
     var start = 0
     var count = 0
     if not ecs_get_component_field_range(world, comp_id, start, count) or field_idx < 0 or field_idx >= count:
