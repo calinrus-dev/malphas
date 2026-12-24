@@ -221,7 +221,10 @@ from ecs.planar_meta import (
     ecs_arch_planar_view,
 )
 from ecs.world_basis import KeepScale, LocalRotation, WorldBasis, ecs_basis_component
-from ecs.world_rotation import ecs_add_basis, ecs_get_rotation, ecs_set_rotation, ecs_turn_children
+from ecs.world_rotation import (
+    EntityFrame, ecs_add_basis, ecs_frame, ecs_get_rotation, ecs_has_component, ecs_parent_frame, ecs_place_entity,
+    ecs_set_rotation, ecs_turn_children,
+)
 from ecs.planar_typed import (
     ecs_get_planar_fast,
     ecs_register_typed,
