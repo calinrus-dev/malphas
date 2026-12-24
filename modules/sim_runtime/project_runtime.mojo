@@ -19,7 +19,8 @@ from ecs.world_mutate import ecs_mark_position_synced
 from ecs.world_storage import ecs_find_component_by_hash
 from ecs.world import (
     EcsWorld, LocalRotation, WorldBasis, ecs_basis_component, ecs_get_planar_fast, ecs_get_planar_leaf_ptr,
-    ecs_get_telemetry, ecs_is_alive, ecs_mark_all_sim_dirty, ecs_propagate_waves, ecs_query_relation_targets, ecs_register_resource,
+    ecs_get_telemetry, ecs_has_component, ecs_is_alive, ecs_mark_all_sim_dirty, ecs_parent_frame, ecs_propagate_waves,
+    ecs_query_relation_targets, ecs_register_resource,
     ecs_set_local_pos, ecs_set_resource, ecs_set_rotation, ecs_turn_children, ecs_world_destroy,
     ecs_world_snapshot_load,
 )
@@ -387,11 +388,11 @@ def _same_build(physics: PhysicsWorld, b: Int, want: BodyDesc) -> Bool:
 
 
 def _sim_turn(world: EcsWorld, idx: Int, ids: _BodyIds) -> Quat:
-    """Rotation of an entity in the world. A body that turns has no parent with a basis, so its own is enough."""
+    """Rotation of an entity in the world."""
     var rec = world.entities()[unsafe_offset=idx]
     var eid = make_entity_id(UInt32(idx), world.generation_of(idx))
     var own = ecs_get_planar_fast[LocalRotation](world, eid, ids.turn)
-    if own and (slab_header(rec.slab_ptr)[].comp_mask & COMP_VELOCITY) != 0:
+    if own and _sim_parent(world, eid) == INVALID_ENTITY:
         return Quat(own.value().x, own.value().y, own.value().z, own.value().w)
     var axes = ecs_get_planar_fast[WorldBasis](world, eid, ids.basis)
     if axes:
@@ -415,15 +416,15 @@ def _sim_spawn_body(mut physics: PhysicsWorld, mut world: EcsWorld, idx: Int):
     physics_set_orientation(physics, body, _sim_turn(world, idx, ids))
     if desc.value().motion_type != BODY_DYNAMIC or world.free_fn_addr == 0:
         return
-    # One that hangs from another body, or from something that hands on its own axes, goes on showing its yaw.
+    # One that hangs from another body goes on showing its yaw.
     var eid = desc.value().user_entity_id
-    if _sim_carried(world, eid) or ecs_get_planar_fast[WorldBasis](world, _sim_parent(world, eid), ids.basis):
+    if _sim_carried(world, eid):
         return
     var alloc_fn = Pointer(to=world.alloc_fn_addr).unsafe_bitcast[AllocPagesFn]()[]
     var free_fn = Pointer(to=world.free_fn_addr).unsafe_bitcast[FreePagesFn]()[]
-    var q = body_quat(physics, body_handle_index(body))
-    if ecs_set_rotation(world, alloc_fn, free_fn, eid, q):
-        _ = ecs_turn_children(world, alloc_fn, free_fn, eid, q, COMP_VELOCITY)
+    if ecs_turn_children(world, alloc_fn, free_fn, eid, COMP_VELOCITY):
+        var up = ecs_parent_frame(world, eid).turn
+        _ = ecs_set_rotation(world, alloc_fn, free_fn, eid, up.conjugate().mul(body_quat(physics, body_handle_index(body))))
 
 
 def sim_build_physics(
@@ -560,16 +561,21 @@ def _sim_write_pose(mut ecs: EcsWorld, eid: UInt64, pos: Vec3f, q: Quat, ids: _B
         slab_col_f32(rec.slab_ptr, COL_WORLD_Z)[unsafe_offset=row] = pos.z
     if slab_has_col(hdr, COL_YAW):
         slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=row] = Float32(2.0) * atan2(q.y, q.w)
-    var turn = ecs_get_planar_leaf_ptr(ecs, eid, ids.turn, 0)
-    if turn != 0:
-        var leaves = SIMD[DType.float32, 4](q.x, q.y, q.z, q.w)
-        for k in range(4):
-            Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(turn) + k * (Int(hdr.col_stride_64) << 6))[] = leaves[k]
     var local = pos
+    var own = q
     var parent = _sim_parent(ecs, eid)
-    if parent != INVALID_ENTITY:
+    if ecs_has_component(ecs, parent, ids.basis) and ecs_has_component(ecs, eid, ids.basis):
+        var up = ecs_parent_frame(ecs, eid)
+        local = up.bring(pos - up.at)
+        own = up.turn.conjugate().mul(q)
+    elif parent != INVALID_ENTITY:
         var origin = ecs_get_telemetry(ecs, parent)
         local = pos - Vec3f(origin.world_x, origin.world_y, origin.world_z)
+    var turn = ecs_get_planar_leaf_ptr(ecs, eid, ids.turn, 0)
+    if turn != 0:
+        var leaves = SIMD[DType.float32, 4](own.x, own.y, own.z, own.w)
+        for k in range(4):
+            Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(turn) + k * (Int(hdr.col_stride_64) << 6))[] = leaves[k]
     ecs_set_local_pos(ecs, eid, local.x, local.y, local.z)
 
 

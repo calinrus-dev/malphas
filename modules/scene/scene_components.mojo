@@ -20,9 +20,14 @@ from ecs.slab import (
     slab_mark_row_epoch,
 )
 from ecs.planar_meta import PlanarSchema
+from math.vec import Vec3f
+from math.xform import Quat
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.world_storage import ecs_find_component_by_hash
 from ecs.world import (
+    WorldBasis,
+    ecs_basis_component,
+    ecs_get_planar_fast,
     EcsWorld,
     ecs_get_planar_leaf_ptr,
     ecs_get_typed,
@@ -594,6 +599,7 @@ def _pack_entity_light(
     eid: UInt64,
     rec: EntityRecord,
     lflags: UInt32,
+    basis_cid: Int,
 ) -> GpuLight64:
     var lkind = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 0)))[]
     var cr = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 1)))[]
@@ -604,6 +610,12 @@ def _pack_entity_light(
     var dx = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 6)))[]
     var dy = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 7)))[]
     var dz = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 8)))[]
+    var basis = ecs_get_planar_fast[WorldBasis](world, eid, basis_cid)
+    if basis:
+        # The direction is in the axes of the entity, so a lamp aims with what holds it.
+        var b = basis.value()
+        var aim = Quat.from_axes(Vec3f(b.xx, b.xy, b.xz), Vec3f(b.yx, b.yy, b.yz)).rotate_vec3(Vec3f(dx, dy, dz))
+        dx = aim.x; dy = aim.y; dz = aim.z
     var ic = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 9)))[]
     var oc = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 10)))[]
 
@@ -644,6 +656,7 @@ def _rhi_sync_lights_and_env[count_overflow: Bool](
         unsafe_from_address=Int(camera_gpu_ptr) + CAMERA_LIGHT_ARRAY_OFFSET
     )
     var n_lights: UInt32 = 0
+    var basis_cid = ecs_basis_component(world)
     var discarded: UInt32 = 0
     var ents = world.entities()
     var archs = world.archetypes()
@@ -680,7 +693,7 @@ def _rhi_sync_lights_and_env[count_overflow: Bool](
                 if Int(n_lights) >= MAX_GPU_LIGHTS:
                     discarded += 1
                     continue
-            out_lights[unsafe_offset=Int(n_lights)] = _pack_entity_light(world, cids, eid, rec, lflags)
+            out_lights[unsafe_offset=Int(n_lights)] = _pack_entity_light(world, cids, eid, rec, lflags, basis_cid)
             n_lights += 1
 
     hdr.light_count = n_lights
