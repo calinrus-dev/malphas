@@ -113,6 +113,20 @@ A probe sends one ray into each of 16 bins of directions, and its light is their
 
 At 128 frames the mean PSNR goes from 28.68 to 28.64 dB in Tier 1 and from 25.97 to 26.29 dB in Tier 0. `07_thin_wall_leak_test` gains 2.4 and 2.3 dB. In Tier 1, `11_white_furnace_room` loses 2.9 dB: many bounces build up its light, and after 128 frames they are not all there. Its energy is `0.92` then, `1.00` after 512 frames, and it was `1.08` before.
 
+### Constants of the Reuse and the Denoiser
+
+[`bench/autotune_sirius.py`](../bench/autotune_sirius.py) moves one number at a time: the three weight limits, both history lengths, the Jacobian limit, the search radius and two of the denoiser. The weight limit of item 4 above was chosen with a sun and a sky that the references do not have, so the sweep was repeated in the black environment, 128 frames and six scenes per run. Two runs of the same shaders differ by up to 0.03 dB.
+
+| | Tier 1 | Tier 0 |
+| --- | ---: | ---: |
+| As it is | 29.37 dB | 25.57 dB |
+| Any weight limit from 16 to 1024 | -0.05 to +0.06 dB | -0.04 to +0.03 dB |
+| History of 8 to 32 frames, neighbors of 6 to 20 | -0.06 to +0.02 dB | -0.07 to +0.09 dB |
+| Radius of 12 and 16 pixels instead of 8 | +0.07 and -0.01 dB | -0.54 and -0.98 dB |
+| Edge stop of the denoiser at 2 instead of 4 | +0.14 dB | +0.03 dB |
+
+The constants stay. A tighter edge stop leaves more grain, which a still image does not punish.
+
 ### Distance Volumes in Tier 0
 
 Tier 0 stood in for every imported mesh with its box, so the inside of a building was solid. A mesh now has a volume of distances to its surface. Measured without ray queries on the same GPU:
