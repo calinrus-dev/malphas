@@ -232,8 +232,9 @@ def _grow(mut b: _Builder, cloud: Pointer[Vec3f, ImmAnyOrigin], n: Int):
         b.add_point(_wide(cloud[unsafe_offset=best]), face)
 
 
-def _merge(b: _Builder, mut group: Array[UInt8, HULL_FACES]) -> Int:
-    """Gives the same number to the triangles that lie on one plane, from the largest one outwards."""
+def _merge(b: _Builder, flat: Float64, mut group: Array[UInt8, HULL_FACES]) -> Int:
+    """Gives the same number to the triangles that lie within `flat` of one plane, from the largest one
+    outwards."""
     var groups = 0
     while True:
         var seed = -1
@@ -258,10 +259,10 @@ def _merge(b: _Builder, mut group: Array[UInt8, HULL_FACES]) -> Int:
                     var g = Int(b.across[Int(b.corners[f][(k + 1) % 3]) * HULL_VERTICES + Int(b.corners[f][k])])
                     if group[g] != NO_FACE or _dot(b.normal[g], b.normal[seed]) < 0.0:
                         continue
-                    var flat = True
+                    var level = True
                     for m in range(3):
-                        flat = flat and abs(b.height(seed, b.points[Int(b.corners[g][m])])) <= 2.0 * b.slack
-                    if flat:
+                        level = level and abs(b.height(seed, b.points[Int(b.corners[g][m])])) <= flat
+                    if level:
                         group[g] = UInt8(groups)
                         grew = True
         groups += 1
@@ -323,6 +324,87 @@ def _quat_of(axes: Array[Vec3d, 3]) -> Quat:
     return Quat(Float32(q[0]), Float32(q[1]), Float32(q[2]), Float32(q[3]))
 
 
+def _join_faces(b: _Builder, flat: Float64, mut made: PhysicsHull, mut name: Array[UInt8, HULL_VERTICES]) -> Bool:
+    """Gives `made` its faces, each a polygon of the triangles within `flat` of one plane, and its vertices their
+    numbers. A vertex stays where three faces meet: others lie on an edge or inside a face. False if a polygon
+    cannot be a face."""
+    var group = Array[UInt8, HULL_FACES](fill=NO_FACE)
+    var groups = _merge(b, flat, group)
+    var follows = Array[UInt8, HULL_VERTICES * HULL_VERTICES](fill=NO_FACE)  # Face on the left of a -> b
+    var meet = Array[Int, HULL_VERTICES](fill=0)
+    for f in range(HULL_FACES):
+        if not b.alive[f]:
+            continue
+        for k in range(3):
+            var v = Int(b.corners[f][k])
+            var w = Int(b.corners[f][(k + 1) % 3])
+            if group[Int(b.across[w * HULL_VERTICES + v])] != group[f]:
+                follows[v * HULL_VERTICES + w] = group[f]
+                meet[v] += 1
+    for v in range(HULL_VERTICES):
+        name[v] = NO_FACE
+        if v < b.count and meet[v] >= 3:
+            name[v] = UInt8(made.vertex_count)
+            made.vertex_count += 1
+    var used = 0
+    for g in range(groups):
+        var start = -1
+        for v in range(b.count):
+            if start >= 0 or name[v] == NO_FACE:
+                continue
+            for w in range(b.count):
+                if follows[v * HULL_VERTICES + w] == UInt8(g):
+                    start = v
+        if start < 0:
+            return False
+        made.first[made.face_count] = UInt16(used)
+        var ring = Array[Int, HULL_VERTICES](fill=0)
+        var corners = 0
+        var v = start
+        for _ in range(b.count):
+            if name[v] != NO_FACE:
+                ring[corners] = v
+                corners += 1
+                made.loop[used] = name[v]
+                used += 1
+            for w in range(b.count):
+                if follows[v * HULL_VERTICES + w] == UInt8(g):
+                    v = w
+                    break
+            if v == start:
+                break
+        if not _is_face(b, ring, corners):
+            return False
+        made.face_count += 1
+    made.first[made.face_count] = UInt16(used)
+    return True
+
+
+def _is_face(b: _Builder, ring: Array[Int, HULL_VERTICES], n: Int) -> Bool:
+    """Whether a polygon is convex and no point of the hull stands out of its plane, but for the slack. Joining
+    triangles can leave a thin polygon, whose plane tilts away from theirs."""
+    var up = Vec3d(0.0)
+    for i in range(1, n - 1):
+        up = up + _cross(b.points[ring[i]] - b.points[ring[0]], b.points[ring[i + 1]] - b.points[ring[0]])
+    var area = sqrt(_dot(up, up))
+    if n < 3 or area == 0.0:
+        return False
+    var top = _dot(up, b.points[0])
+    for v in range(1, b.count):
+        top = max(top, _dot(up, b.points[v]))
+    for i in range(n):
+        var p = b.points[ring[i]]
+        if top - _dot(up, p) > 4.0 * b.slack * area:
+            return False
+        var way = b.points[ring[(i + 1) % n]] - p
+        var side = _cross(up, way)  # Points into the polygon
+        var limit = -b.slack * area * sqrt(_dot(way, way))
+        for k in range(n):
+            if _dot(b.points[ring[k]] - p, side) < limit:
+                return False
+    return True
+
+
 def physics_hull_build(mut hull: PhysicsHull, cloud: Pointer[Vec3f, ImmAnyOrigin], n: Int) -> Int32:
     """Fills `hull` with the convex hull of `n` points, or leaves it as it was if the result is not HULL_OK.
     The cost grows with `n`; it is meant for loading."""
@@ -342,53 +424,16 @@ def physics_hull_build(mut hull: PhysicsHull, cloud: Pointer[Vec3f, ImmAnyOrigin
         return HULL_FLAT
     _grow(b, cloud, n)
 
-    # Whole faces. A vertex stays where three of them meet: others lie on an edge or inside a face.
-    var group = Array[UInt8, HULL_FACES](fill=NO_FACE)
-    var groups = _merge(b, group)
-    var follows = Array[UInt8, HULL_VERTICES * HULL_VERTICES](fill=NO_FACE)  # Face on the left of a -> b
-    var meet = Array[Int, HULL_VERTICES](fill=0)
-    for f in range(HULL_FACES):
-        if not b.alive[f]:
-            continue
-        for k in range(3):
-            var v = Int(b.corners[f][k])
-            var w = Int(b.corners[f][(k + 1) % 3])
-            if group[Int(b.across[w * HULL_VERTICES + v])] != group[f]:
-                follows[v * HULL_VERTICES + w] = group[f]
-                meet[v] += 1
+    # Two faces almost on one plane can share a crooked border. Then less counts as one plane, until every
+    # polygon can be a face: at the latest when each triangle stands alone.
+    var flat = 2.0 * b.slack
     var name = Array[UInt8, HULL_VERTICES](fill=NO_FACE)
     var made = PhysicsHull()
-    for v in range(b.count):
-        if meet[v] >= 3:
-            name[v] = UInt8(made.vertex_count)
-            made.vertex_count += 1
-    var used = 0
-    for g in range(groups):
-        var start = -1
-        for v in range(b.count):
-            if start >= 0 or name[v] == NO_FACE:
-                continue
-            for w in range(b.count):
-                if follows[v * HULL_VERTICES + w] == UInt8(g):
-                    start = v
-        if start < 0:
+    while not _join_faces(b, flat, made, name):
+        if flat < 0.0:
             return HULL_FLAT
-        made.first[made.face_count] = UInt16(used)
-        var v = start
-        for _ in range(b.count):
-            if name[v] != NO_FACE:
-                made.loop[used] = name[v]
-                used += 1
-            for w in range(b.count):
-                if follows[v * HULL_VERTICES + w] == UInt8(g):
-                    v = w
-                    break
-            if v == start:
-                break
-        if used - Int(made.first[made.face_count]) < 3:
-            return HULL_FLAT
-        made.face_count += 1
-    made.first[made.face_count] = UInt16(used)
+        flat = flat * 0.25 if flat > 0.01 * b.slack else -1.0
+        made = PhysicsHull()
     var left = Array[UInt8, HULL_VERTICES * HULL_VERTICES](fill=NO_FACE)
     for f in range(made.face_count):
         for i in range(Int(made.first[f]), Int(made.first[f + 1])):

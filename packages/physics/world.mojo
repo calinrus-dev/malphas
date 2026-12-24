@@ -9,7 +9,7 @@ from .inertia import body_world_aabb_extents, compute_local_inv_inertia, world_i
 from .storage import PATCHES_PER_BODY, STATE_DQW, STATE_FLOATS, STATE_QW, SolverArrays, _align64
 from .types import (
     ALL_LAYERS, BODY_COORD_LIMIT, BODY_DYNAMIC, BODY_FLAG_ALIVE, BODY_FLAG_DIRTY_OUT, BODY_FLAG_DYNAMIC,
-    BODY_FLAG_KINEMATIC, BODY_FLAG_SLEEPING, BODY_KINEMATIC, INVALID_BODY, SHAPE_BOX, SHAPE_PLANE,
+    BODY_FLAG_KINEMATIC, BODY_FLAG_SLEEPING, BODY_KINEMATIC, INVALID_BODY, SHAPE_BOX, SHAPE_MESH, SHAPE_PLANE,
     BodyDesc, ColliderShape, ContactManifold, PhysicsAllocFn, PhysicsFreeFn, PhysicsStats,
     _quat_valid, _vec3_finite, _vec3_within, body_handle_gen, body_handle_index, body_handle_make,
     collider_shape_from_raw, physics_body_desc_valid,
@@ -40,6 +40,7 @@ struct PhysicsWorld(Copyable, Movable):
     var body_count: Int
     var free_count: Int
     var plane_count: Int
+    var mesh_count: Int
     var contact_cap: Int
 
     var gravity_x: Float32
@@ -89,7 +90,7 @@ struct PhysicsWorld(Copyable, Movable):
     var off_shape: Int
     var off_gen: Int
     var off_entity: Int
-    var off_hull: Int      # u64 per body: address of the PhysicsHull of a SHAPE_HULL
+    var off_hull: Int      # u64 per body: address of the PhysicsHull of a SHAPE_HULL or the PhysicsMesh of a SHAPE_MESH
     var off_free_stack: Int
     var off_planes: Int
     var off_contacts: Int
@@ -101,7 +102,7 @@ struct PhysicsWorld(Copyable, Movable):
     @staticmethod
     def empty() -> Self:
         return Self(
-            0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0,
             0.0, -9.81, 0.0, 8, 0.0025, 0.0025, 0.45,
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -312,6 +313,7 @@ def physics_world_reset(mut world: PhysicsWorld):
     world.body_count = 0
     world.free_count = 0
     world.plane_count = 0
+    world.mesh_count = 0
     _clear_state_row(world, world.capacity)
     world.arrays.forget_contacts()
     world.stats = PhysicsStats.zero()
@@ -501,6 +503,8 @@ def physics_despawn_body(mut world: PhysicsWorld, handle: UInt64) -> Bool:
                 world.plane_count -= 1
                 planes[unsafe_offset=p] = planes[unsafe_offset=world.plane_count]
                 break
+    elif world.u32_col(world.off_shape)[unsafe_offset=idx] == SHAPE_MESH:
+        world.mesh_count -= 1
     world.u32_col(world.off_flags)[unsafe_offset=idx] = 0
     var gen = world.u32_col(world.off_gen)
     gen[unsafe_offset=idx] = _next_generation(gen[unsafe_offset=idx])

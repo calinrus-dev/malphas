@@ -70,7 +70,29 @@ def on_threads[N: Int](function: UInt64, context: UInt64, items: UInt32, grain: 
     _ = list[0].end
 
 
-def scene(mut w: PhysicsWorld, mut bank: PhysicsJointBank, memory: PhysicsAllocFn) raises:
+def free(ptr: OpaquePointer[MutUntrackedOrigin], n: UInt64) abi("C") -> None:
+    external_call["free", NoneType](ptr)
+
+
+def uneven_field(mut mesh: PhysicsMesh) raises:
+    """72 triangles, steep enough for a body to have several contacts with them."""
+    var vertices = List[Vec3f]()
+    var corners = List[UInt32]()
+    for x in range(7):
+        for z in range(7):
+            vertices.append(Vec3f(Float32(x) * 0.5, Float32((x * 5 + z * 3) % 4) * 0.1, Float32(z) * 0.5))
+            if x < 6 and z < 6:
+                var a = UInt32(x * 7 + z)
+                for k in [a, a + 1, a + 7, a + 7, a + 1, a + 8]:
+                    corners.append(k)
+    assert_equal(physics_mesh_build(
+        mesh, alloc, free, Pointer[Vec3f, ImmAnyOrigin](unsafe_from_address=Int(vertices.unsafe_ptr())), len(vertices),
+        Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(corners.unsafe_ptr())), len(corners) // 3,
+    ), 0)
+    _ = (len(vertices), len(corners))
+
+
+def scene(mut w: PhysicsWorld, mut bank: PhysicsJointBank, mesh: PhysicsMesh, memory: PhysicsAllocFn) raises:
     """A pit that fills with bouncing bodies, a plate under many of them, six chains, a bullet, a trigger
     and a pile that falls asleep."""
     _ = physics_world_init(w, memory, 400)
@@ -102,6 +124,11 @@ def scene(mut w: PhysicsWorld, mut bank: PhysicsJointBank, memory: PhysicsAllocF
     physics_set_velocity(w, bullet, Vec3f(200, 0, 0))
     for i in range(5):
         _ = physics_spawn_body(w, BodyDesc.dynamic_box(Vec3f(20, 0.25 + 0.5 * Float32(i), 0), Vec3f(0.25, 0.25, 0.25), 1))
+    # They land after 0.6 s, too late to fall asleep
+    _ = physics_spawn_mesh(w, mesh, Vec3f(40, 0, 0))
+    for i in range(50):
+        var p = Vec3f(40.5 + 0.5 * Float32(i % 5), 2.4 + 0.5 * Float32(i // 25), 0.5 + 0.5 * Float32(i // 5 % 5))
+        _ = physics_spawn_body(w, BodyDesc.dynamic_box(p, Vec3f(0.2, 0.1, 0.15), 1) if i % 2 == 0 else BodyDesc.dynamic_capsule(p, 0.1, 0.1, 1))
 
 
 def digest(w: PhysicsWorld, bank: PhysicsJointBank) -> UInt64:
@@ -127,11 +154,13 @@ def test_any_number_of_threads_gives_the_same_bits() raises:
     var two: DispatchJobsFn = on_threads[2]
     var five: DispatchJobsFn = on_threads[5]
     var sixteen: DispatchJobsFn = on_threads[16]
+    var mesh = PhysicsMesh.empty()
+    uneven_field(mesh)
     var expected = List[UInt64]()
     for host in [Optional[DispatchJobsFn](None), Optional(serial), Optional(two), Optional(five), Optional(sixteen)]:
         var w = PhysicsWorld.empty()
         var bank = PhysicsJointBank.empty()
-        scene(w, bank, alloc)
+        scene(w, bank, mesh, alloc)
         var stepper = PhysicsFixedStepper.empty()
         _ = physics_stepper_init(stepper, alloc, 400)
         var stopped = UInt32(0)
@@ -144,17 +173,20 @@ def test_any_number_of_threads_gives_the_same_bits() raises:
                 else:
                     assert_equal(digest(w, bank), expected[i // 20])
         assert_true(w.stats.contact_count > 300 and w.stats.sleeping_count == 5 and stopped > 0)
+    physics_mesh_destroy(mesh, free)
 
 
 def test_what_the_memory_held_before_changes_nothing() raises:
     var expected = UInt64(0)
+    var mesh = PhysicsMesh.empty()
+    uneven_field(mesh)
     for used in [False, True]:
         var w = PhysicsWorld.empty()
         var bank = PhysicsJointBank.empty()
         if used:
-            scene(w, bank, used_memory)
+            scene(w, bank, mesh, used_memory)
         else:
-            scene(w, bank, alloc)
+            scene(w, bank, mesh, alloc)
         for _ in range(60):
             physics_step(w, bank, DT)
         _ = physics_collect_events(w, bank)
@@ -162,6 +194,7 @@ def test_what_the_memory_held_before_changes_nothing() raises:
             assert_equal(digest(w, bank), expected)
         else:
             expected = digest(w, bank)
+    physics_mesh_destroy(mesh, free)
 
 
 def main() raises:

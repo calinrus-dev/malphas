@@ -16,6 +16,7 @@ from .hull import HULL_EDGES, HullEdge, PhysicsHull
 from .types import HULL_VERTICES, SHAPE_CAPSULE
 
 comptime CLIP_POINTS: Int = 2 * HULL_VERTICES  # Of a face cut by the sides of another one
+comptime EDGE_TILES: Int = (HULL_EDGES + TILE_WIDTH - 1) // TILE_WIDTH
 comptime PARALLEL: Float32 = 1e-6  # Squared sine of the angle below which two edges give no axis
 
 # Names of a point, the same whichever shape cuts the other: a vertex, or a crossing of two edges by
@@ -51,6 +52,10 @@ struct Faces(TrivialRegisterPassable):
     @always_inline
     def normal(self, f: Int) -> Vec3f:
         return Vec3f(self.nx[unsafe_offset=f], self.ny[unsafe_offset=f], self.nz[unsafe_offset=f])
+
+    @always_inline
+    def vertex(self, i: Int) -> Vec3f:
+        return Vec3f(self.x[unsafe_offset=i], self.y[unsafe_offset=i], self.z[unsafe_offset=i])
 
     @always_inline
     def corner(self, f: Int, i: Int) -> Int:
@@ -152,53 +157,72 @@ def _best_face(f: Faces, other: _Placed, margin: Float32) -> Tuple[Int, Float32]
     return best, most
 
 
-def _best_edges(a: Faces, b: Faces, frame: _Frame, placed: _Placed, noise: Float32, margin: Float32) -> Tuple[Int, Int, Float32]:
-    """The pair of edges that separates most, in the frame of A."""
-    comptime ROOM = (HULL_EDGES + TILE_WIDTH - 1) // TILE_WIDTH
-    var from_b = Array[Vec3Tile, ROOM](uninitialized=True)
-    var along_b = Array[Vec3Tile, ROOM](uninitialized=True)
-    var left_b = Array[Vec3Tile, ROOM](uninitialized=True)   # Normals of B, turned inwards
-    var right_b = Array[Vec3Tile, ROOM](uninitialized=True)
-    var none = Vec3Tile(TileF32(0.0), TileF32(0.0), TileF32(0.0))
-    var tiles = (b.edge_count + TILE_WIDTH - 1) // TILE_WIDTH
-    for t in range(tiles):
-        var p = none; var e = none; var l = none; var r = none
-        for k in range(min(TILE_WIDTH, b.edge_count - t * TILE_WIDTH)):
-            var edge = b.edges[unsafe_offset=t * TILE_WIDTH + k]
-            var from_ = placed.vertex(Int(edge.a))
-            var way = placed.vertex(Int(edge.b)) - from_
-            var nl = -frame.turn(b.normal(Int(edge.left)))
-            var nr = -frame.turn(b.normal(Int(edge.right)))
-            p.x[k] = from_.x; p.y[k] = from_.y; p.z[k] = from_.z
-            e.x[k] = way.x; e.y[k] = way.y; e.z[k] = way.z
-            l.x[k] = nl.x; l.y[k] = nl.y; l.z[k] = nl.z
-            r.x[k] = nr.x; r.y[k] = nr.y; r.z[k] = nr.z
-        from_b[t] = p; along_b[t] = e; left_b[t] = l; right_b[t] = r
+struct _EdgeTiles:
+    """The edges of a polyhedron in the frame of the other one, eight at a time."""
+    var start: Array[Vec3Tile, EDGE_TILES]
+    var along: Array[Vec3Tile, EDGE_TILES]
+    var left: Array[Vec3Tile, EDGE_TILES]   # Normals beside each edge, turned inwards
+    var right: Array[Vec3Tile, EDGE_TILES]
+    var count: Int
+
+    def __init__(out self, f: Faces, frame: _Frame, placed: _Placed):
+        self.start = Array[Vec3Tile, EDGE_TILES](uninitialized=True)
+        self.along = Array[Vec3Tile, EDGE_TILES](uninitialized=True)
+        self.left = Array[Vec3Tile, EDGE_TILES](uninitialized=True)
+        self.right = Array[Vec3Tile, EDGE_TILES](uninitialized=True)
+        self.count = (f.edge_count + TILE_WIDTH - 1) // TILE_WIDTH
+        var none = Vec3Tile(TileF32(0.0), TileF32(0.0), TileF32(0.0))
+        for t in range(self.count):
+            var p = none; var e = none; var l = none; var r = none
+            for k in range(min(TILE_WIDTH, f.edge_count - t * TILE_WIDTH)):
+                var edge = f.edges[unsafe_offset=t * TILE_WIDTH + k]
+                var from_ = placed.vertex(Int(edge.a))
+                var way = placed.vertex(Int(edge.b)) - from_
+                var nl = -frame.turn(f.normal(Int(edge.left)))
+                var nr = -frame.turn(f.normal(Int(edge.right)))
+                p.x[k] = from_.x; p.y[k] = from_.y; p.z[k] = from_.z
+                e.x[k] = way.x; e.y[k] = way.y; e.z[k] = way.z
+                l.x[k] = nl.x; l.y[k] = nl.y; l.z[k] = nl.z
+                r.x[k] = nr.x; r.y[k] = nr.y; r.z[k] = nr.z
+            self.start[t] = p; self.along[t] = e; self.left[t] = l; self.right[t] = r
+
+
+def _best_edges[plate: Bool = False](
+    a: Faces, middle: Vec3f, b: _EdgeTiles, noise: Float32, margin: Float32
+) -> Tuple[Int, Int, Float32]:
+    """The pair of edges that separates most, in the frame of A, which has the point `middle` inside. If A is a
+    plate, pairs that only repeat its face do not count: which side they look to is up to the rounding."""
     var zero = TileF32(0.0)
     var best_a = 0
     var best_b = 0
     var most = Float32(-3e38)
     for i in range(a.edge_count):
         var edge = a.edges[unsafe_offset=i]
-        var pa = Vec3f(a.x[unsafe_offset=Int(edge.a)], a.y[unsafe_offset=Int(edge.a)], a.z[unsafe_offset=Int(edge.a)])
-        var ea = Vec3f(a.x[unsafe_offset=Int(edge.b)], a.y[unsafe_offset=Int(edge.b)], a.z[unsafe_offset=Int(edge.b)]) - pa
+        var pa = a.vertex(Int(edge.a))
+        var ea = a.vertex(Int(edge.b)) - pa
         var from_a = _eight(pa)
+        var arm = pa - middle
+        comptime if plate:
+            arm = arm - ea * (arm.dot(ea) / ea.dot(ea))
+        var out_a = _eight(arm)
         var along_a = _eight(ea)
         var left_a = _eight(a.normal(Int(edge.left)))
         var right_a = _eight(a.normal(Int(edge.right)))
-        for t in range(tiles):
-            var cba = left_b[t].dot(along_a)
-            var dba = right_b[t].dot(along_a)
-            var adc = left_a.dot(along_b[t])
-            var bdc = right_a.dot(along_b[t])
+        for t in range(b.count):
+            var cba = b.left[t].dot(along_a)
+            var dba = b.right[t].dot(along_a)
+            var adc = left_a.dot(b.along[t])
+            var bdc = right_a.dot(b.along[t])
             var arcs = (cba * dba).lt(zero) & (adc * bdc).lt(zero) & (cba * bdc).gt(zero)
             if not arcs.reduce_or():
                 continue
-            var n = along_a.cross(along_b[t])
+            var n = along_a.cross(b.along[t])
             var n2 = n.dot(n)
-            arcs = arcs & n2.gt(along_a.dot(along_a) * along_b[t].dot(along_b[t]) * PARALLEL)
-            var out = n.dot(from_a)
-            var sep = (from_b[t] - from_a).dot(n) * out.lt(zero).select(TileF32(-1.0), TileF32(1.0))
+            arcs = arcs & n2.gt(along_a.dot(along_a) * b.along[t].dot(b.along[t]) * PARALLEL)
+            var out = n.dot(out_a)
+            comptime if plate:
+                arcs = arcs & (out * out).gt(n2 * TileF32(Float32(1e-4) * arm.dot(arm)))
+            var sep = (b.start[t] - from_a).dot(n) * out.lt(zero).select(TileF32(-1.0), TileF32(1.0))
             sep = arcs.select(sep / sqrt(max(n2, TileF32(1e-38))), TileF32(-3e38))
             var top = sep.reduce_max()
             if top > most:
@@ -233,6 +257,15 @@ struct _Cut:
         self.side[self.count] = side
         self.count += 1
 
+    @always_inline
+    def take(mut self, other: _Cut):
+        """Copies the points of `other`, which has room for many more."""
+        self.count = other.count
+        for i in range(other.count):
+            self.p[i] = other.p[i]
+            self.name[i] = other.name[i]
+            self.side[i] = other.side[i]
+
 
 comptime CUT_BY_SIDE: UInt32 = 1 << 31
 
@@ -242,12 +275,12 @@ def _edge_name(a: Int, b: Int) -> UInt32:
     return UInt32(min(a, b) << 6 | max(a, b))
 
 
-def _collide_on_face(
+def _clip_on_face(
     ref_: Faces, other: Faces, frame: _Frame, placed: _Placed, f: Int, sep: Float32, margin: Float32, tie: Float32,
-    ref_is_a: Bool, mut points: Array[Vec3f, MAX_PATCH_POINTS], mut out: ContactSet,
-):
-    """Cuts the face of `other` that looks at face `f` by the sides of that one. Fills `points`, in the
-    frame of the reference, and the separations and names of `out`."""
+    ref_is_a: Bool, mut cut: _Cut, mut depth: Array[Float32, CLIP_POINTS],
+) -> Int:
+    """Cuts the face of `other` that looks at face `f` by the sides of that one. Leaves in `cut` the corners
+    of what is left that lie within the margin, in the frame of the reference, and returns their number."""
     var n = ref_.normal(f)
     var offset = ref_.offset[unsafe_offset=f]
     var facing = 0
@@ -260,13 +293,13 @@ def _collide_on_face(
             facing = i
     var corner_ref = ID_CORNER_A if ref_is_a else ID_CORNER_B
     var corner_other = ID_CORNER_B if ref_is_a else ID_CORNER_A
-    var cut = _Cut()
     var corners = other.corners(facing)
     for i in range(corners):
         var v = other.corner(facing, i)
         cut.push(placed.vertex(v), corner_other | UInt32(v), _edge_name(v, other.corner(facing, (i + 1) % corners)))
     var sides = ref_.corners(f)
     var slack = CLIP_SLACK * ref_.thin
+    var rest = _Cut()
     for s in range(sides):
         var va = ref_.corner(f, s)
         var vb = ref_.corner(f, (s + 1) % sides)
@@ -277,11 +310,15 @@ def _collide_on_face(
         # Like boxes, faces that meet only along an edge or at a corner carry nothing. One of a stacked
         # block has many such neighbors, and which way each would push is up to the rounding.
         var reach = Float32(3e38)
+        var most = Float32(-3e38)
         for i in range(cut.count):
             reach = min(reach, outward.dot(cut.p[i]))
+            most = max(most, outward.dot(cut.p[i]))
         if reach >= limit - Float32(2.0) * slack and sep > -(slack + tie):
-            return
-        var rest = _Cut()
+            return 0
+        if most <= limit:
+            continue
+        rest.count = 0
         for i in range(cut.count):
             var j = i + 1 if i + 1 < cut.count else 0
             var hi = outward.dot(cut.p[i]) - limit
@@ -300,9 +337,7 @@ def _collide_on_face(
                 cut.p[i] + (cut.p[j] - cut.p[i]) * (hi / (hi - hj)), name,
                 CUT_BY_SIDE | UInt32(s) if hi <= Float32(0.0) else cut.side[i],
             )
-        cut = rest^
-    # What is left under the margin
-    var depth = Array[Float32, CLIP_POINTS](uninitialized=True)
+        cut.take(rest)
     var kept = 0
     for i in range(cut.count):
         var h = n.dot(cut.p[i]) - offset
@@ -311,30 +346,42 @@ def _collide_on_face(
             cut.name[kept] = cut.name[i]
             depth[kept] = h
             kept += 1
-    if kept == 0:
-        if sep > Float32(0.0):
-            return
-        for i in range(placed.count):  # They overlap beside the face: the deepest vertex stands for all
-            var p = placed.vertex(i)
-            if n.dot(p) - offset <= sep + tie:
-                points[0] = p - n * (Float32(0.5) * sep)
-                out.push(points[0], sep, corner_other | UInt32(i))
-                return
-        return
+    if kept > 0 or sep > Float32(0.0):
+        return kept
+    for i in range(placed.count):  # They overlap beside the face: the deepest vertex stands for all
+        var p = placed.vertex(i)
+        if n.dot(p) - offset <= sep + tie:
+            cut.p[0] = p
+            cut.name[0] = corner_other | UInt32(i)
+            depth[0] = sep
+            return 1
+    return 0
+
+
+def _collide_on_face(
+    ref_: Faces, other: Faces, frame: _Frame, placed: _Placed, f: Int, sep: Float32, margin: Float32, tie: Float32,
+    ref_is_a: Bool, mut points: Array[Vec3f, MAX_PATCH_POINTS], mut out: ContactSet,
+):
+    """Fills `points`, in the frame of the reference, and the separations and names of `out` with the best
+    points of `other` on face `f`."""
+    var cut = _Cut()
+    var depth = Array[Float32, CLIP_POINTS](uninitialized=True)
+    var kept = _clip_on_face(ref_, other, frame, placed, f, sep, margin, tie, ref_is_a, cut, depth)
+    var n = ref_.normal(f)
     var chosen = Array[Int, MAX_PATCH_POINTS](fill=0)
     var count = kept
     if kept <= MAX_PATCH_POINTS:
         for i in range(kept):
             chosen[i] = i
     else:
-        count = _spread(cut, depth, kept, n, tie, chosen)
+        count = spread_points(cut, depth, kept, n, tie, chosen)
     for k in range(count):
         var i = chosen[k]
         points[k] = cut.p[i] - n * (Float32(0.5) * depth[i])
         out.push(points[k], depth[i], cut.name[i])
 
 
-def _spread(
+def spread_points(
     cut: _Cut, depth: Array[Float32, CLIP_POINTS], n: Int, normal: Vec3f, tie: Float32, mut chosen: Array[Int, MAX_PATCH_POINTS]
 ) -> Int:
     """The deepest point, the one furthest from it, and the ones that add the largest area on each side.
@@ -381,26 +428,32 @@ def _spread(
     return count
 
 
-def _collide_on_edges(a: Faces, b: Faces, placed: _Placed, i: Int, j: Int, sep: Float32, mut points: Array[Vec3f, MAX_PATCH_POINTS], mut out: ContactSet) -> Vec3f:
-    """One point where the two edges pass each other. Returns the normal, from A to B."""
+def _collide_on_edges(
+    a: Faces, middle: Vec3f, b: Faces, placed: _Placed, i: Int, j: Int, mut points: Array[Vec3f, MAX_PATCH_POINTS],
+    mut out: ContactSet,
+) -> Tuple[Vec3f, Bool]:
+    """One point where the two edges pass each other. Returns the normal, from A, which has the point
+    `middle` inside, to B, and whether they pass between their ends."""
     var ea = a.edges[unsafe_offset=i]
     var eb = b.edges[unsafe_offset=j]
-    var pa = Vec3f(a.x[unsafe_offset=Int(ea.a)], a.y[unsafe_offset=Int(ea.a)], a.z[unsafe_offset=Int(ea.a)])
-    var u = Vec3f(a.x[unsafe_offset=Int(ea.b)], a.y[unsafe_offset=Int(ea.b)], a.z[unsafe_offset=Int(ea.b)]) - pa
+    var pa = a.vertex(Int(ea.a))
+    var u = a.vertex(Int(ea.b)) - pa
     var pb = placed.vertex(Int(eb.a))
     var v = placed.vertex(Int(eb.b)) - pb
     var n = u.cross(v).normalized()
-    if n.dot(pa) < Float32(0.0):
+    if n.dot(pa - middle) < Float32(0.0):
         n = -n
     var d = pb - pa
     var uu = u.dot(u); var vv = v.dot(v); var uv = u.dot(v)
     var ud = u.dot(d); var vd = v.dot(d)
     var det = uu * vv - uv * uv
-    var s = min(max((ud * vv - vd * uv) / det, Float32(0.0)), Float32(1.0))
-    var t = min(max((ud * uv - vd * uu) / det, Float32(0.0)), Float32(1.0))
+    var far_s = (ud * vv - vd * uv) / det
+    var far_t = (ud * uv - vd * uu) / det
+    var s = min(max(far_s, Float32(0.0)), Float32(1.0))
+    var t = min(max(far_t, Float32(0.0)), Float32(1.0))
     points[0] = (pa + u * s + pb + v * t) * Float32(0.5)
     out.push(points[0], n.dot(d), ID_CROSS | _edge_name(Int(ea.a), Int(ea.b)) << 12 | _edge_name(Int(eb.a), Int(eb.b)))
-    return n
+    return n, s == far_s and t == far_t
 
 
 def collide_polyhedra(a: Faces, qa: Quat, b: Faces, qb: Quat, d: Vec3f, margin: Float32, mut out: ContactSet):
@@ -419,7 +472,8 @@ def collide_polyhedra(a: Faces, qa: Quat, b: Faces, qb: Quat, d: Vec3f, margin: 
     if sep_b > margin:
         return
     var noise = AXIS_NOISE * (a.size + b.size + b_in_a.at.length())
-    var i, j, sep_edges = _best_edges(a, b, b_in_a, placed_b, noise, margin)
+    var center = Vec3f(0.0, 0.0, 0.0)
+    var i, j, sep_edges = _best_edges(a, center, _EdgeTiles(b, b_in_a, placed_b), noise, margin)
     if sep_edges > margin:
         return
     var bias = AXIS_BIAS * min(a.thin, b.thin) + Float32(2.0) * noise
@@ -427,7 +481,7 @@ def collide_polyhedra(a: Faces, qa: Quat, b: Faces, qb: Quat, d: Vec3f, margin: 
     var points = Array[Vec3f, MAX_PATCH_POINTS](fill=Vec3f(0.0, 0.0, 0.0))
     var n: Vec3f
     if sep_edges > (sep_a if use_a else sep_b) + bias:
-        n = _collide_on_edges(a, b, placed_b, i, j, sep_edges, points, out)
+        n = _collide_on_edges(a, center, b, placed_b, i, j, points, out)[0]
         out.normal = _vec3(ax.to_world(PatchF32(n.x, n.y, n.z, 0.0)))
     elif use_a:
         _collide_on_face(a, b, b_in_a, placed_b, fa, sep_a, margin, bias, True, points, out)
@@ -609,7 +663,7 @@ def collide_plane_polyhedron(p: Faces, q: Quat, height: Float32, n: Vec3f, margi
         for i in range(count):
             chosen[i] = i
     else:
-        count = _spread(cut, depth, count, local, AXIS_BIAS * p.thin, chosen)
+        count = spread_points(cut, depth, count, local, AXIS_BIAS * p.thin, chosen)
     for k in range(count):
         var i = chosen[k]
         var v = cut.p[i]

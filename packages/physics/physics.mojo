@@ -8,6 +8,7 @@ from .types import (
     SHAPE_BOX,
     SHAPE_CAPSULE,
     SHAPE_HULL,
+    SHAPE_MESH,
     SHAPE_PLANE,
     BodyKind,
     ShapeKind,
@@ -119,6 +120,8 @@ from .events import (
 )
 from .hull import PhysicsHull, physics_hull_build
 from .hull_bodies import physics_spawn_hull
+from .mesh import PhysicsMesh, physics_mesh_build, physics_mesh_destroy, physics_mesh_raycast
+from .mesh_bodies import physics_spawn_mesh
 from .snapshot import physics_snapshot_bytes, physics_snapshot_load, physics_snapshot_save
 from .queries import (
     TriMeshTriangle,
