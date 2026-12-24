@@ -10,6 +10,7 @@ Player. A faster CPU staging loop alone says little about frame delivery.
 | What does a larger GPU swarm cost? | [Swarm and visibility](#swarm-and-visibility) | [GPU frame and pass timings](GPU_RESULTS.md) |
 | How do camera position and scene geometry affect frame time? | [Ten-camera suite](#ten-camera-scene-suite) · [Scene preparation and coverage](SCENES.md) | [Bistro](BISTRO_RESULTS.md) · [Sponza](SPONZA2022_RESULTS.md) · [Emissive hall](ZERODAY_RESULTS.md) |
 | What does the local light loop cost? | [Point lights](#point-lights) | [Light measurements and separate shadow checks](LIGHTS.md) |
+| How do the physics compare with other engines? | [Scenes, method and limits](PHYSICS.md) | One recorded run against Box3D, Jolt, Rapier, PhysX and MuJoCo |
 | Can an Android device render the showcase offscreen? | [Android device check](ANDROID.md) | One device and driver, with two rendering paths. This checks rendering and teardown only. |
 
 Run commands from the **repository root**. The recipes below keep new
