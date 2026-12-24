@@ -1,6 +1,7 @@
 /* GPU regression test: use the PAL's actual BDA and push-constant layouts. */
 #include "vk_internal.h"
 #include "probe_dispatch.h"
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -100,6 +101,28 @@ int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
                proxies[t].flags,center,bad?"FAIL":"PASS");
         failures += bad;
     }
+    // A box of 6 x 0.375 x 3 m, turned: every voxel holds its distance in metres, or as thick as a voxel if it is thinner.
+    s->xform[0] = (GpuInstanceXform){{4.8f,0,-6.4f, 0,.5f,0, 3.2f,0,2.4f, 0,0,0}, {0,0,0,3.4f}};
+    s->meta[0] = (GpuInstanceMeta){.entity_id=1, .flags=1};
+    push.active_instances = 1; push.slice_start = 0; push.slice_count = Dim;
+    dispatch(&push, 32, 16, 3 * Dim / 8);
+    unsigned off = 0;
+    for (int c = 0; c < 3; c++) for (int i = 0; i < Dim*Plane; i++) {
+        const float v = .125f * (float)(1 << c), half[3] = {3, fmaxf(.1875f, .5f * v), 1.5f};
+        const float p[3] = {((float)(i % Dim) - 63.5f) * v, ((float)(i / Dim % Dim) - 63.5f) * v, ((float)(i / Plane) - 63.5f) * v};
+        const float at[3] = {.6f * p[0] - .8f * p[2], p[1], .8f * p[0] + .6f * p[2]};
+        float out = 0, in = -1e9f;
+        for (int k = 0; k < 3; k++) {
+            const float q = fabsf(at[k]) - half[k];
+            out += fmaxf(q, 0) * fmaxf(q, 0);
+            in = fmaxf(in, q);
+        }
+        const float want = fminf(fmaxf((sqrtf(out) + fminf(in, 0)) / (8 * v), -1), 1) * 127;
+        off += fabsf((float)s->voxels[c][i] - want) > 1;
+    }
+    printf("stretched box: %u voxels off by more than a step %s\n", off, off ? "FAIL" : "PASS");
+    failures += off != 0;
+    push.slice_start = Start; push.slice_count = Slices;
     // Filling the slab that a 2 m move exposes must leave the same bytes as a rebuild around the new center.
     static int8_t moved[3][Dim*Plane];
     push.active_instances = N;
