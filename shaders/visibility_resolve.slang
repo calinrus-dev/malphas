@@ -258,7 +258,7 @@ bool sample_sirius_gi_smooth(
     float3 pw = saturate(fp - float3(p0));
 
     float2 ng = clarberg_encode_vis(N) * 8.0f;
-    uint qx = min(uint(ng.x), 7u), qy = min(uint(ng.y), 7u);
+    uint2 own = guide_normal_bins_vis(N);
     bool is_curved = max(abs(N.x), max(abs(N.y), abs(N.z))) < 0.96f;
     float2 ngb = ng - 0.5f;
     int2 n0 = clamp(int2(floor(ngb)), int2(0, 0), int2(7, 7));
@@ -277,7 +277,7 @@ bool sample_sirius_gi_smooth(
 
         int3 cc = p0 + int3(int(dx), int(dy), int(dz));
         float3 crad; float csl, cnl;
-        if (probe_sirius_corner(table, bucket_mask, cc, base_c, N, R, qx, qy, is_curved, n0, n1, nw, crad, csl, cnl)) {
+        if (probe_sirius_corner(table, bucket_mask, cc, base_c, N, R, own.x, own.y, is_curved, n0, n1, nw, crad, csl, cnl)) {
             rad_sum += crad * sw; sl_sum += csl * sw; nl_sum += cnl * sw; w_sum += sw;
         }
     }

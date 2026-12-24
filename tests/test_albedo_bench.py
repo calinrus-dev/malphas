@@ -40,6 +40,10 @@ export __extern_cpp float half_res_normal(float x, float y, float z, float round
     uint p = pack_half_gbuf_u32(n, 1.0f);
     return dot(n, clarberg_decode_vis(float2(p & 0xFFu, (p >> 8u) & 0xFFu) * (rounding / 255.0f)));
 }
+export __extern_cpp uint normal_bins(float x, float y, float z) {
+    uint2 b = guide_normal_bins_vis(float3(x, y, z));
+    return b.x * 10u + b.y;
+}
 export __extern_cpp uint visible_slot(SiriusGlobalsGPU* scene, GpuInstanceMeta* metas, uint id) {
     uint slot;
     return visibility_slot(scene, metas, id, slot) ? slot : 0xFFFFFFFFu;
@@ -92,6 +96,16 @@ export __extern_cpp uint covered(uint flags, uint slot, float texel) {
                 for y in (-1.0, -0.003, 0.0, 0.6):
                     for z in (-1.0, 1.0):
                         self.assertGreater(kept(x, y, z, rounding), 0.999, (x, y, z, rounding))
+
+    def test_noise_keeps_the_cache_key_of_an_axis(self):
+        """The Mojo encoder has the same table in test_sirius_standalone.mojo."""
+        bins = self.shader.normal_bins
+        bins.argtypes = [ctypes.c_float] * 3
+        bins.restype = ctypes.c_uint32
+        for a, b in ((0.0, 0.0), (1e-4, 1e-4), (-1e-4, 1e-4), (1e-4, -1e-4), (-1e-4, -1e-4), (-0.19, 0.0)):
+            got = [bins(*n) for n in ((1, a, b), (-1, a, b), (a, 1, b), (a, -1, b), (a, b, 1), (a, b, -1))]
+            self.assertEqual(got, [74, 4, 47, 40, 44, 77], (a, b))
+        self.assertEqual([bins(0.3, 1, 0), bins(-0.3, 1, 0), bins(-0.3, -0.3, -1)], [47, 37, 0])
 
     def test_visibility_uses_draw_slots_and_validates_ownership(self):
         resolve = self.shader.visible_slot

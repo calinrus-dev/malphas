@@ -125,6 +125,28 @@ def pack_spatial_guide_key(
 
 
 @always_inline
+def guide_normal_bins(normal: Vec3f) -> Tuple[UInt32, UInt32]:
+    """Normal bins of a key. The 8 x 8 grid has its borders on the axes, so within
+    11 degrees of an axis a normal counts as the axis."""
+    var x = abs(normal.x)
+    var y = abs(normal.y)
+    var z = abs(normal.z)
+    var m = max(x, max(y, z))
+    var n = normal
+    if m * m > Float32(0.96) * (x * x + y * y + z * z):
+        n = Vec3f(
+            normal.x if x == m else Float32(0.0),
+            normal.y if y == m else Float32(0.0),
+            normal.z if z == m else Float32(0.0),
+        )
+    var uv = clarberg_oct_encode(n)
+    return (
+        UInt32(min(max(Int(uv.x * 8.0), 0), 7)),
+        UInt32(min(max(Int(uv.y * 8.0), 0), 7)),
+    )
+
+
+@always_inline
 def make_spatial_guide_key(
     pos: Vec3f, normal: Vec3f, cell_size: Float32, cascade: UInt32
 ) -> UInt64:
@@ -133,10 +155,8 @@ def make_spatial_guide_key(
     var ix = _floor_i32_18b(pos.x * inv)
     var iy = _floor_i32_18b(pos.y * inv)
     var iz = _floor_i32_18b(pos.z * inv)
-    var nuv = clarberg_oct_encode(normal)
-    var nx = UInt32(min(max(Int(nuv.x * 8.0), 0), 7))
-    var ny = UInt32(min(max(Int(nuv.y * 8.0), 0), 7))
-    return pack_spatial_guide_key(ix, iy, iz, cascade, nx, ny)
+    var bins = guide_normal_bins(normal)
+    return pack_spatial_guide_key(ix, iy, iz, cascade, bins[0], bins[1])
 
 
 @always_inline

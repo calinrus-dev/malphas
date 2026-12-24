@@ -104,6 +104,10 @@ static uint64_t sirius_make_spatial_key(
     int32_t ix = floor_i32_18b(px * inv);
     int32_t iy = floor_i32_18b(py * inv);
     int32_t iz = floor_i32_18b(pz * inv);
+    float ax = fabsf(nx_d), ay = fabsf(ny_d), az = fabsf(nz_d), m = fmaxf(ax, fmaxf(ay, az));
+    if (m * m > 0.96f * (ax * ax + ay * ay + az * az)) {
+        nx_d = ax == m ? nx_d : 0.0f; ny_d = ay == m ? ny_d : 0.0f; nz_d = az == m ? nz_d : 0.0f;
+    }
     float nu, nv;
     clarberg_encode(nx_d, ny_d, nz_d, &nu, &nv);
     int nxi = (int)(nu * 8.0f); if (nxi < 0) nxi = 0; if (nxi > 7) nxi = 7;
