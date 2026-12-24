@@ -1,7 +1,7 @@
 #if defined(__ANDROID__)
 
-#ifndef _POSIX_C_SOURCE
-  #define _POSIX_C_SOURCE 200809L
+#ifndef _GNU_SOURCE
+  #define _GNU_SOURCE /* funopen */
 #endif
 
 #include <android/log.h>
@@ -44,6 +44,7 @@ struct MalphasAndroidApp {
     uint32_t           ev_count;
     MalphasInputEvent  events[ANDROID_EVENT_CAP];
     int32_t            renderer_status;
+    uint32_t           window_detached;
 };
 
 static void* android_alloc_pages(uint64_t size_bytes, uint32_t align_bytes) {
@@ -66,6 +67,22 @@ static void android_log_msg(uint32_t level, const char* utf8_ptr, uint32_t byte_
     if (utf8_ptr && byte_len > 0u) {
         __android_log_print(prio, "Malphas", "%.*s", (int)byte_len, utf8_ptr);
     }
+}
+
+static int android_log_stderr(void* cookie, const char* text, int byte_len) {
+    (void)cookie;
+    if (byte_len > 0) android_log_msg(1u, text, (uint32_t)byte_len);
+    return byte_len;
+}
+
+/* Android discards stderr, where the renderer and the core report failures. The stream stays for the process. */
+static void android_send_stderr_to_logcat(void) {
+    static FILE* log_stream;
+    if (log_stream) return;
+    log_stream = funopen(NULL, NULL, android_log_stderr, NULL, NULL);
+    if (!log_stream) return;
+    setvbuf(log_stream, NULL, _IOLBF, 1024u);
+    stderr = log_stream;
 }
 
 static int32_t android_read_file(const char* path, void* out_buf, uint64_t max_bytes, uint64_t* out_size) {
@@ -166,6 +183,7 @@ MALPHAS_EXPORT MalphasAndroidApp* malphas_android_create(
     const char* pak_path,
     const char* core_so_path
 ) {
+    if (anative_window) android_send_stderr_to_logcat();
     MalphasAndroidApp* app = NULL;
     if (posix_memalign((void**)&app, 64u, sizeof(MalphasAndroidApp)) != 0 || !app) return NULL;
     memset(app, 0, sizeof(*app));
@@ -186,6 +204,7 @@ MALPHAS_EXPORT MalphasAndroidApp* malphas_android_create(
     if (core_so_path && core_so_path[0] != '\0') {
         app->core_dl = dlopen(core_so_path, RTLD_NOW | RTLD_LOCAL);
         if (!app->core_dl) {
+            __android_log_print(ANDROID_LOG_ERROR, "Malphas", "Cannot load the core: %s", dlerror());
             malphas_android_destroy(app);
             return NULL;
         }
@@ -196,7 +215,16 @@ MALPHAS_EXPORT MalphasAndroidApp* malphas_android_create(
     void* p_shut = dlsym(sym_handle, "malphas_shutdown");
     memcpy(&app->init_fn, &p_init, sizeof(app->init_fn));
     memcpy(&app->tick_fn, &p_tick, sizeof(app->tick_fn));
-    if (!app->init_fn || !app->tick_fn || !p_shut || app->init_fn(&app->host) != 0) {
+    if (!app->init_fn || !app->tick_fn || !p_shut) {
+        __android_log_print(ANDROID_LOG_ERROR, "Malphas",
+            "No core: malphas_init, malphas_tick or malphas_shutdown is missing from %s",
+            app->core_dl ? core_so_path : "the linked library");
+        malphas_android_destroy(app);
+        return NULL;
+    }
+    const int32_t init_rc = app->init_fn(&app->host);
+    if (init_rc != 0) {
+        __android_log_print(ANDROID_LOG_ERROR, "Malphas", "malphas_init returned %d", init_rc);
         malphas_android_destroy(app);
         return NULL;
     }
@@ -217,10 +245,11 @@ MALPHAS_EXPORT MalphasAndroidApp* malphas_android_create(
     }
     if (!app->vk_renderer) {
         if (app->renderer_status == 0) app->renderer_status = -1;
+        __android_log_print(ANDROID_LOG_ERROR, "Malphas",
+            "Renderer unavailable: %s returned %d (window=%d android_surface=%u)",
+            probe_rc ? "Vulkan probe" : "renderer creation", app->renderer_status,
+            anative_window != NULL, app->vk_rt.has_android_surface);
         if (anative_window) {
-            __android_log_print(ANDROID_LOG_ERROR, "Malphas",
-                "Window renderer unavailable: %s returned %d (android_surface=%u)",
-                probe_rc ? "Vulkan probe" : "renderer creation", app->renderer_status, app->vk_rt.has_android_surface);
             malphas_android_destroy(app);
             return NULL;
         }
@@ -307,11 +336,39 @@ MALPHAS_EXPORT int32_t malphas_android_resize(MalphasAndroidApp* app, uint32_t w
     if (!app || width == 0u || height == 0u) return -1;
     app->width = width; app->height = height;
     (void)android_push_ev_priority(app, MALPHAS_EVENT_RESIZE, 0u, (float)width, (float)height);
-    return app->vk_renderer ? malphas_vk_renderer_resize(app->vk_renderer, width, height) : 0;
+    if (!app->vk_renderer || app->window_detached) return 0;
+    return malphas_vk_renderer_resize(app->vk_renderer, width, height);
+}
+
+MALPHAS_EXPORT int32_t malphas_android_detach_window(MalphasAndroidApp* app) {
+    if (!app || malphas_vk_renderer_detach_window(app->vk_renderer) != 0) return -1;
+    app->window_detached = 1u;
+    /* The finger that left the app never sends its release here. */
+    malphas_android_push_touch(app, MALPHAS_TOUCH_CANCEL, app->touch_pointer_id, app->mouse_x, app->mouse_y);
+    return 0;
+}
+
+MALPHAS_EXPORT int32_t malphas_android_attach_window(
+    MalphasAndroidApp* app, void* anative_window, uint32_t width, uint32_t height
+) {
+    if (!anative_window || width == 0u || height == 0u || malphas_android_detach_window(app) != 0) return -1;
+    const int32_t rc = malphas_vk_renderer_attach_android(app->vk_renderer, anative_window, width, height);
+    if (rc != 0) {
+        __android_log_print(ANDROID_LOG_ERROR, "Malphas", "Cannot attach the window: error %d", rc);
+        return rc;
+    }
+    app->window_detached = 0u;
+    if (width != app->width || height != app->height) {
+        app->width = width; app->height = height;
+        (void)android_push_ev_priority(app, MALPHAS_EVENT_RESIZE, 0u, (float)width, (float)height);
+    }
+    return 0;
 }
 
 MALPHAS_EXPORT int32_t malphas_android_step(MalphasAndroidApp* app, float dt_seconds) {
     if (!app) return -1;
+    /* A tick clears dirty flags, so its changes would never reach the GPU without a draw. */
+    if (app->window_detached) return 0;
     app->frame.dt_seconds       = dt_seconds > 0.0f ? dt_seconds : (1.0f / 60.0f);
     const float previous_time = app->frame.time_seconds;
     app->frame.time_seconds     = previous_time + app->frame.dt_seconds;

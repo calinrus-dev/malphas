@@ -55,4 +55,7 @@ target_link_libraries(malphas_android_pal PRIVATE log m dl)
 set(MALPHAS_CORE_OBJ "${MALPHAS_ROOT}/build/android-arm64-player/malphas_core_android.o")
 if(EXISTS "${MALPHAS_CORE_OBJ}")
     target_sources(malphas_android_pal PRIVATE "${MALPHAS_CORE_OBJ}")
+else()
+    message(WARNING "No core linked: ${MALPHAS_CORE_OBJ} is missing. Run `pixi run build-android` and configure again, "
+                    "or pass core_so_path to malphas_android_create. Otherwise it returns NULL.")
 endif()

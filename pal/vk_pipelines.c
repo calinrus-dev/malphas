@@ -215,7 +215,10 @@ VkShaderModule malphas_vk_load_spv_module(MalphasVkRenderer* r, const char* dir,
     char path[512];
     snprintf(path, sizeof(path), "%s/%s", dir, file);
     FILE* f = fopen(path, "rb");
-    if (!f) return 0;
+    if (!f) {
+        fprintf(stderr, "error: cannot open shader '%s'\n", path);
+        return 0;
+    }
     if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
     long sz = ftell(f);
     if (sz <= 0 || (sz & 3L) != 0L) { fclose(f); return 0; }
