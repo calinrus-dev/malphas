@@ -57,7 +57,8 @@ comptime MAX_ROWS: Int = 6  # Of a joint. The loops over them are unrolled for e
 
 # A drive passes its limit by this much, rad or m, before the limit takes part
 comptime LIMIT_SLACK: Float32 = 1e-6
-comptime DRIVE_PASSES: Int = 4  # Solutions of a tree per substep, at most, until its drives agree
+# Solutions of a tree per substep, at most, until its drives agree. In a round of impacts they only let go after these
+comptime DRIVE_PASSES: Int = 4
 
 # What drives may do while a tree is solved
 comptime CHANGE: Int = 0  # Take part and let go
@@ -407,6 +408,7 @@ def send_above(bank: PhysicsJointBank, l: Int, push: Row) -> Row:
 comptime AIM: Int = 0    # Before the bodies move: velocities that keep rigid joints closed, and the pull of springs
 comptime STOP: Int = 1   # Velocities that leave rigid joints at rest
 comptime CLOSE: Int = 2  # Displacements that close rigid joints
+comptime HIT: Int = 3    # The same as STOP in a round of impacts
 
 
 @always_inline
@@ -425,7 +427,7 @@ def capped(v: Vec3f, limit: Float32) -> Vec3f:
 def _wanted[stage: Int](world: PhysicsWorld, joint: PhysicsJoint, s: JointState, h: Float32) -> Tuple[Vec3f, Vec3f]:
     """What the joint adds to the slip and spin of B against A for them to be zero. Only x counts for a line."""
     var none = Vec3f(0.0, 0.0, 0.0)
-    comptime if stage == STOP:
+    comptime if stage == STOP or stage == HIT:
         return none, none
     var length = s.gap.length()
     comptime if stage == CLOSE:
@@ -451,7 +453,7 @@ def _wanted_drive[stage: Int](s: JointState, d: JointDrive, h: Float32) -> Float
     """The same along the axis of a drive that is held."""
     if s.drive == DRIVE_TRACK:
         return Float64(-d.speed) if stage != CLOSE else 0.0
-    comptime if stage == STOP:
+    comptime if stage == STOP or stage == HIT:
         return 0.0
     var high = d.swing if d.swing > Float32(0.0) else d.high
     var past = s.travel - (d.low if s.drive == DRIVE_LOW else high)
@@ -468,23 +470,27 @@ def _motion_row(world: PhysicsWorld, body: Int) -> Row:
     return m.cast[DType.float64]()
 
 
-def _push_motors(bank: PhysicsJointBank, tree: TreeSpan, h: Float32):
-    """Adds the motors that give all they have to the known impulses."""
+def _push_drives[stage: Int](bank: PhysicsJointBank, tree: TreeSpan, h: Float32):
+    """Adds the drives without a row to the known impulses: before the bodies move, motors that give all they have, and
+    in an impact, limits that let go and take back what they gave in the rounds before."""
     for l in range(Int(tree.link), Int(tree.link_end)):
         var link = bank.links()[unsafe_offset=l]
         ref s = bank.states()[unsafe_offset=Int(link.joint)]
-        if s.drive < DRIVE_PUSH:
+        if holds(s.drive) or (s.drive == DRIVE_FREE and s.limit_given == Float32(0.0)):
             continue
-        var most = Float64(bank.drives()[unsafe_offset=Int(link.joint)].force * h)
-        if (s.drive == DRIVE_PULL) != (s.a == link.below):
-            most = -most
+        var push = Float64(-s.limit_given)
+        comptime if stage == AIM:
+            var most = bank.drives()[unsafe_offset=Int(link.joint)].force * h
+            push = Float64((most if s.drive == DRIVE_PUSH else -most) - s.motor_given)
+        if s.a == link.below:
+            push = -push
         var row = _locked_rows(bank.joints()[unsafe_offset=Int(link.joint)])
         var rows = bank.link(l)
         var above = bank.node(Int(link.node_above))
-        above[unsafe_offset=NODE_PUSH] = above[unsafe_offset=NODE_PUSH] - rows[unsafe_offset=LINK_ABOVE + row] * most
+        above[unsafe_offset=NODE_PUSH] = above[unsafe_offset=NODE_PUSH] - rows[unsafe_offset=LINK_ABOVE + row] * push
         if link.node_below >= 0:
             var below = bank.node(Int(link.node_below))
-            below[unsafe_offset=NODE_PUSH] = below[unsafe_offset=NODE_PUSH] + rows[unsafe_offset=LINK_BELOW + row] * most
+            below[unsafe_offset=NODE_PUSH] = below[unsafe_offset=NODE_PUSH] + rows[unsafe_offset=LINK_BELOW + row] * push
 
 
 @always_inline
@@ -494,7 +500,7 @@ def _wanted_rows[stage: Int](world: PhysicsWorld, bank: PhysicsJointBank, l: Int
     ref joint = bank.joints()[unsafe_offset=Int(link.joint)]
     ref s = bank.states()[unsafe_offset=Int(link.joint)]
     var out = Row(0.0)
-    comptime if stage != STOP:
+    comptime if stage != STOP and stage != HIT:
         var at, turn = _wanted[stage](world, joint, s, h)
         var place = _row(at, turn)
         if joint.kind == JOINT_SLIDER or joint.kind == JOINT_HINGE:
@@ -557,10 +563,10 @@ def _pull_down[count: Int](bank: PhysicsJointBank, l: Int):
 def solve_tree[stage: Int](world: PhysicsWorld, bank: PhysicsJointBank, tree: TreeSpan, h: Float32, again: Bool = False):
     """Finds the impulse of every joint of a folded tree, and the motion of its bodies.
 
-    The node of each body keeps its velocity for AIM and STOP, and its displacement for CLOSE. `again`
+    The node of each body keeps its velocity for AIM, STOP and HIT, and its displacement for CLOSE. `again`
     starts from the same velocities as the last solution, with what the contacts did since.
     """
-    var known = again or (stage == AIM and tree.driven)  # Impulses, of contacts or motors
+    var known = again or ((stage == AIM or stage == HIT) and tree.driven)  # Impulses, of contacts or drives
     for n in range(Int(tree.node), Int(tree.node_end)):
         var node = bank.node(n)
         node[unsafe_offset=NODE_PULL] = Row(0.0)
@@ -573,8 +579,8 @@ def solve_tree[stage: Int](world: PhysicsWorld, bank: PhysicsJointBank, tree: Tr
                 node[unsafe_offset=NODE_STRUCK] = Row(0.0)
             node[unsafe_offset=NODE_MOTION] = node[unsafe_offset=NODE_START]
     if known:
-        comptime if stage == AIM:
-            _push_motors(bank, tree, h)
+        comptime if stage == AIM or stage == HIT:
+            _push_drives[stage](bank, tree, h)
         for n in range(Int(tree.node), Int(tree.node_end)):
             var node = bank.node(n)
             node[unsafe_offset=NODE_PUSH] = node[unsafe_offset=NODE_PUSH] + node[unsafe_offset=NODE_STRUCK]
@@ -620,33 +626,110 @@ def settle_drives[stage: Int](
 ):
     """Solves a tree until its drives agree, and gives its bodies their velocities.
 
-    AIM is for the time before the bodies move, and STOP for an impact. A spring pulls once per substep, with the
+    AIM is for the time before the bodies move, and HIT for an impact. A spring pulls once per substep, with the
     stretch and the arms it has at the start, and so does a motor that gives all it has.
     """
     if may == HOLD:
         for l in range(Int(tree.link), Int(tree.link_end)):
             ref s = bank.states()[unsafe_offset=Int(bank.links()[unsafe_offset=l].joint)]
             s.held = holds(s.drive)
-    for attempt in range(DRIVE_PASSES):
+    var attempt = 0
+    while True:
         if not tree.folded:
             fold_tree(world, bank, tree, stage == AIM)
         solve_tree[stage](world, bank, tree, h, again or attempt > 0)
-        if may == KEEP or not tree.driven or attempt + 1 == DRIVE_PASSES:
+        attempt += 1
+        if may == KEEP or not tree.driven or (stage == AIM and attempt == DRIVE_PASSES):
             break
-        if not _review_drives[stage](world, bank, tree, h, may):
+        if not _review_drives[stage](world, bank, tree, h, may, attempt < DRIVE_PASSES):
             break
         tree.folded = False
+    comptime if stage == HIT:
+        if tree.driven:
+            _add_up_drives(bank, tree)
     move_tree(world, bank, tree)
 
 
+def _add_up_drives(bank: PhysicsJointBank, tree: TreeSpan):
+    """Adds what limits and motors gave in a round of impacts. A limit only pushes: the motor gives what pulls."""
+    for l in range(Int(tree.link), Int(tree.link_end)):
+        ref s = bank.states()[unsafe_offset=Int(bank.links()[unsafe_offset=l].joint)]
+        var pull = _drive_pull(bank, l) + s.limit_given
+        s.limit_given = max(pull, 0.0) if s.drive == DRIVE_LOW else (min(pull, 0.0) if s.drive == DRIVE_HIGH else 0.0)
+        if holds(s.drive):
+            s.motor_given += pull - s.limit_given
+
+
+@always_inline
+def _drive_pull(bank: PhysicsJointBank, l: Int) -> Float32:
+    """Impulse on B along the axis of the drive of link `l`, if that has a row."""
+    var link = bank.links()[unsafe_offset=l]
+    var row = _locked_rows(bank.joints()[unsafe_offset=Int(link.joint)])
+    if Int(link.rows) <= row:
+        return 0.0
+    var pull = Float32(bank.link(l)[unsafe_offset=LINK_PULL][row])
+    return -pull if bank.states()[unsafe_offset=Int(link.joint)].a == link.below else pull
+
+
+@always_inline
+def _drive_rate(world: PhysicsWorld, bank: PhysicsJointBank, l: Int, below: Row, above: Row) -> Float32:
+    """Speed of B against A along the axis of the drive of link `l`, for these motions of its bodies."""
+    var link = bank.links()[unsafe_offset=l]
+    var row = _locked_rows(bank.joints()[unsafe_offset=Int(link.joint)])
+    var rows = bank.link(l)
+    var rate = Float32(_dot(rows[unsafe_offset=LINK_BELOW + row], below) - _dot(rows[unsafe_offset=LINK_ABOVE + row], above))
+    return -rate if bank.states()[unsafe_offset=Int(link.joint)].a == link.below else rate
+
+
+def close_limits(world: PhysicsWorld, bank: PhysicsJointBank, mut tree: TreeSpan, h: Float32) -> Bool:
+    """Stops the joints that the last impacts drive past a limit they are at, before the next ones are marked. Returns
+    whether there was one."""
+    var any = False
+    for l in range(Int(tree.link), Int(tree.link_end)):
+        var link = bank.links()[unsafe_offset=l]
+        var d = bank.drives()[unsafe_offset=Int(link.joint)]
+        ref s = bank.states()[unsafe_offset=Int(link.joint)]
+        s.limit_given = 0.0
+        s.stop = DRIVE_FREE
+        if not d.acts() or s.impulse_scale != Float32(0.0) or s.drive == DRIVE_LOW or s.drive == DRIVE_HIGH:
+            continue
+        var high = d.swing if d.swing > Float32(0.0) else d.high
+        var at_low = d.low <= d.high and s.travel <= d.low + LIMIT_SLACK
+        var at_high = (d.low <= d.high or d.swing > Float32(0.0)) and s.travel >= high - LIMIT_SLACK
+        if not (at_low or at_high):
+            continue
+        if not tree.folded:
+            fold_tree(world, bank, tree, False)
+        var rate = _drive_rate(
+            world, bank, l, _motion_row(world, Int(link.below)), _motion_row(world, Int(link.above))
+        )
+        if at_low and rate <= Float32(0.0):
+            s.drive = DRIVE_LOW
+        elif at_high and rate >= Float32(0.0):
+            s.drive = DRIVE_HIGH
+        else:
+            continue
+        any = True
+    if any:
+        tree.folded = False
+        settle_drives[HIT](world, bank, tree, h)
+    for l in range(Int(tree.link), Int(tree.link_end)):
+        ref s = bank.states()[unsafe_offset=Int(bank.links()[unsafe_offset=l].joint)]
+        s.limit_given = 0.0
+        if s.drive == DRIVE_LOW or s.drive == DRIVE_HIGH:
+            s.stop = s.drive
+    return any
+
+
 def _review_drives[stage: Int](
-    world: PhysicsWorld, bank: PhysicsJointBank, mut tree: TreeSpan, h: Float32, may: Int
+    world: PhysicsWorld, bank: PhysicsJointBank, mut tree: TreeSpan, h: Float32, may: Int, may_stop: Bool
 ) -> Bool:
     """Looks at what the solved tree asks of its limits and motors. Returns whether one changed its
     part, and the tree has to be solved again.
 
     A limit only pushes. A motor stays within its force and stops at a limit, unless it can lift
-    the joint off it. An impact takes no time, so it only makes them let go.
+    the joint off it. An impact takes no time, so it only makes them let go, and a limit takes part
+    again if the joint was at it before. `may_stop` allows that.
     """
     var changed = False
     for l in range(Int(tree.link), Int(tree.link_end)):
@@ -657,33 +740,32 @@ def _review_drives[stage: Int](
         ref s = bank.states()[unsafe_offset=Int(link.joint)]
         if may == HOLD and s.held:
             continue
-        var row = _locked_rows(bank.joints()[unsafe_offset=Int(link.joint)])
-        var rows = bank.link(l)
-        var sign = -1.0 if s.a == link.below else 1.0
         var below = _motion_row(world, Int(link.below))
         if link.node_below >= 0:
             below = bank.node(Int(link.node_below))[unsafe_offset=NODE_MOTION]
         var above = bank.node(Int(link.node_above))[unsafe_offset=NODE_MOTION]
-        var rate = Float32(
-            sign * (_dot(rows[unsafe_offset=LINK_BELOW + row], below) - _dot(rows[unsafe_offset=LINK_ABOVE + row], above))
-        )
-        var pull = Float32(sign * rows[unsafe_offset=LINK_PULL][row]) if Int(link.rows) > row else Float32(0.0)
-        var most = d.force * h
-        var lift = most if stage == AIM else Float32(0.0)
-        var motor = DRIVE_TRACK if most > Float32(0.0) else DRIVE_FREE
+        var rate = _drive_rate(world, bank, l, below, above)
+        var pull = _drive_pull(bank, l) + s.limit_given
+        var least = -d.force * h - s.motor_given  # What the motor has left
+        var most = d.force * h - s.motor_given
+        var motor = DRIVE_TRACK if d.force > Float32(0.0) else DRIVE_FREE
         var next = s.drive
         if next == DRIVE_LOW:
-            if pull < (lift if d.speed > Float32(0.0) else -most):
+            if pull < (least if d.speed <= Float32(0.0) else (most if stage == AIM else Float32(0.0))):
                 next = motor
         elif next == DRIVE_HIGH:
-            if pull > (-lift if d.speed < Float32(0.0) else most):
+            if pull > (most if d.speed >= Float32(0.0) else (least if stage == AIM else Float32(0.0))):
                 next = motor
-        elif next == DRIVE_TRACK and abs(pull) > most:
-            next = DRIVE_PUSH if pull > Float32(0.0) else DRIVE_PULL
+        elif next == DRIVE_TRACK and (pull > most or pull < least):
+            next = DRIVE_PUSH if pull > most else DRIVE_PULL
         elif stage == AIM and (
             next == DRIVE_FREE or (next == DRIVE_PUSH and rate > d.speed) or (next == DRIVE_PULL and rate < d.speed)
         ):
             next = motor
+        if stage == HIT and may_stop and s.stop != DRIVE_FREE and s.drive != DRIVE_LOW and s.drive != DRIVE_HIGH:
+            var side = DRIVE_LOW if rate < Float32(0.0) else DRIVE_HIGH
+            if rate != Float32(0.0) and (s.stop == side or d.low == d.high):  # Equal limits stop it both ways
+                next = side
         if stage == AIM and s.drive != DRIVE_LOW and s.drive != DRIVE_HIGH:
             var there = s.travel + h * rate
             var high = d.swing if d.swing > Float32(0.0) else d.high

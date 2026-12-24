@@ -101,6 +101,11 @@ struct JointState(TrivialRegisterPassable):
     var mass_scale: Float32
     var impulse_scale: Float32
 
+    # Set by the impacts of a substep
+    var motor_given: Float32  # Impulse of the motor in all impacts of the substep
+    var limit_given: Float32  # Impulse of the limit in the impacts marked last
+    var stop: Int32       # DRIVE_LOW or DRIVE_HIGH if the joint was at that limit when they were marked
+
     # Refreshed when the bodies move
     var arm_a: Vec3f
     var arm_b: Vec3f
@@ -117,8 +122,8 @@ struct JointState(TrivialRegisterPassable):
     def fresh() -> Self:
         var z = Vec3f(0.0, 0.0, 0.0)
         return Self(
-            Quat.identity(), z, z, False, False, DRIVE_FREE, 0.0, False, False, False, -1, -1, z, z, z, z, z, 0.0, 0.0, 0.0,
-            z, z, z, z, z, z, z, z, z, JointBlock.empty(),
+            Quat.identity(), z, z, False, False, DRIVE_FREE, 0.0, False, False, False, -1, -1,
+            z, z, z, z, z, 0.0, 0.0, 0.0, 0.0, 0.0, DRIVE_FREE, z, z, z, z, z, z, z, z, z, JointBlock.empty(),
         )
 
 

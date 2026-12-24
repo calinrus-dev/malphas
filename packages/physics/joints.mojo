@@ -22,9 +22,9 @@ from .dynamics import (
 from .inertia import SymMat3f, integrate_quat, rotation_vector
 from .joint_bank import (
     JOINT_DISTANCE, JOINT_FIXED, JOINT_HINGE, JOINT_SLIDER, MIN_LENGTH, _JOINT_FREE, JointBlock, JointState, PhysicsJoint,
-    PhysicsJointBank, joint_bodies,
+    PhysicsJointBank, TreeSpan, joint_bodies,
 )
-from .joint_tree import JOINT_MAX_PUSH, STOP, arc_share, capped, is_line, settle_drives
+from .joint_tree import HIT, JOINT_MAX_PUSH, arc_share, capped, close_limits, is_line, settle_drives
 from .tree_order import order_trees
 from .tree_steps import bend_tree, refresh_tree, solve_joint_tree
 from .types import BODY_FLAG_DIRTY_OUT, BODY_FLAG_DYNAMIC, BODY_FLAG_SLEEPING, _f32_finite
@@ -556,9 +556,27 @@ def joints_follow(world: PhysicsWorld, mut bank: PhysicsJointBank, h: Float32, n
             continue
         if not tree.folded:
             refresh_tree(world, bank, tree)
-        settle_drives[STOP](world, bank, tree, h)
-        for n in range(Int(tree.node), Int(tree.node_end)):
-            blow[unsafe_offset=Int(bank.node_bodies()[unsafe_offset=n])] = now
+        settle_drives[HIT](world, bank, tree, h)
+        _strike_tree(world, bank, tree, now)
+
+
+def joints_catch(world: PhysicsWorld, bank: PhysicsJointBank, h: Float32, now: UInt32):
+    """Lets limits stop what a round of impacts drives past them, which strikes the bodies of their trees."""
+    for t in range(bank.tree_count):
+        ref tree = bank.trees()[unsafe_offset=t]
+        if tree.free or not tree.driven:
+            continue
+        if not tree.folded:
+            refresh_tree(world, bank, tree)
+        if close_limits(world, bank, tree, h):
+            _strike_tree(world, bank, tree, now)
+
+
+@always_inline
+def _strike_tree(world: PhysicsWorld, bank: PhysicsJointBank, tree: TreeSpan, now: UInt32):
+    var blow = world.u32_col(world.arrays.mark)
+    for n in range(Int(tree.node), Int(tree.node_end)):
+        blow[unsafe_offset=Int(bank.node_bodies()[unsafe_offset=n])] = now
 
 
 @always_inline
