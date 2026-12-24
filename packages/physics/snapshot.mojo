@@ -9,7 +9,7 @@ world count from its own storage, so a snapshot also loads into another world of
 from std.memory import Pointer
 from std.sys import size_of
 from .contact import ContactPatch
-from .joint_bank import JointState, PhysicsJoint, PhysicsJointBank
+from .joint_bank import JointDrive, JointState, PhysicsJoint, PhysicsJointBank
 from .types import BODY_FLAG_DIRTY_OUT, BODY_FLAG_DYNAMIC, BODY_FLAG_KINEMATIC, ContactManifold
 from .world import PhysicsWorld, _clear_state_row
 
@@ -62,6 +62,7 @@ def _pass_joints(bank: PhysicsJointBank, mut tape: _Tape):
     if bank.joint_count > 0:
         tape.pass_over(bank.joints_ptr, bank.joint_count * size_of[PhysicsJoint]())
         tape.pass_over(Int(bank.states()), bank.joint_count * size_of[JointState]())
+        tape.pass_over(Int(bank.drives()), bank.joint_count * size_of[JointDrive]())
 
 
 def physics_snapshot_bytes(world: PhysicsWorld, bank: PhysicsJointBank) -> UInt64:
@@ -73,7 +74,7 @@ def physics_snapshot_bytes(world: PhysicsWorld, bank: PhysicsJointBank) -> UInt6
         size_of[_Header]() + size_of[PhysicsWorld]() + world.off_contacts
         + contacts * size_of[ContactManifold]() + (contacts + 63) // 64 * 8 + world.high_water * 12
         + (world.arrays.patch_count + world.arrays.frozen_count) * size_of[ContactPatch]()
-        + bank.joint_count * (size_of[PhysicsJoint]() + size_of[JointState]())
+        + bank.joint_count * (size_of[PhysicsJoint]() + size_of[JointState]() + size_of[JointDrive]())
     )
 
 

@@ -255,7 +255,7 @@ PACKAGES: tuple[StandalonePackage, ...] = (
         "malphas_physics", "physics", ("math", "physics"), "tests/test_physics_standalone.mojo",
         more_tests=tuple(
             f"tests/test_physics_{name}.mojo"
-            for name in ("solver", "joints", "queries", "hull", "snapshot", "threads")
+            for name in ("solver", "joints", "drives", "queries", "hull", "snapshot", "threads")
         ),
     ),
     StandalonePackage("malphas_animation", "animation", ("math", "animation"), "tests/test_animation_standalone.mojo"),

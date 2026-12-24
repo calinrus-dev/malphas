@@ -25,7 +25,7 @@ def rig(cap: Int, joints: Int) raises -> Tuple[PhysicsWorld, PhysicsJointBank]:
 
 
 def build(mut w: PhysicsWorld, mut bank: PhysicsJointBank):
-    """A pile that falls, a column that sleeps by then, and a hanging chain."""
+    """A pile that falls, a column that sleeps by then, and a hanging chain that a motor bends."""
     w.sleep_delay_sec = 0.3
     _ = physics_spawn_body(w, BodyDesc.static_plane(Vec3f(0, 0, 0), Vec3f(0, 1, 0)))
     for i in range(60):
@@ -37,7 +37,9 @@ def build(mut w: PhysicsWorld, mut bank: PhysicsJointBank):
     var last = physics_spawn_body(w, BodyDesc.static_box(Vec3f(5, 5, 0), Vec3f(0.1, 0.1, 0.1)))
     for i in range(6):
         var next = physics_spawn_body(w, BodyDesc.dynamic_box(Vec3f(5.25 + 0.5 * Float32(i), 5, 0), Vec3f(0.2, 0.05, 0.05)))
-        _ = physics_joint_add(bank, JOINT_HINGE, last, next, Vec3f(0.25 if i > 0 else Float32(0), 0, 0), Vec3f(-0.25, 0, 0))
+        var joint = physics_joint_add(bank, JOINT_HINGE, last, next, Vec3f(0.25 if i > 0 else Float32(0), 0, 0), Vec3f(-0.25, 0, 0))
+        _ = physics_joint_set_limits(bank, joint, -0.4, 0.4)
+        _ = physics_joint_set_motor(bank, joint, 1, 2)
         last = next
 
 

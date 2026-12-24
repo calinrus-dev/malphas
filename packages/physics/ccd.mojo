@@ -162,15 +162,15 @@ def _sweep_dynamic(world: PhysicsWorld, bank: PhysicsJointBank, a: Int):
 
 
 def _sweep_plane(world: PhysicsWorld, a: Int, b: Int):
-    """A body whose center started above a plane does not end the step under it. One that was in it already
-    belongs to the contact solver while its center stays above."""
+    """A body whose center started above a plane does not end the step under it. One that touched it already
+    belongs to the contact solver while its center stays above: going back would repeat the same step."""
     var n = load_vec3(world, world.off_hx, world.off_hy, world.off_hz, b)
     var core = body_core(world, a)
     var reach = Float32(core.reach(-_wide(n)) + core.radius)
     var before = (_start(world, a) - _start(world, b)).dot(n)
     var after = (_position(world, a) - _position(world, b)).dot(n)
     var slop = _slop(world, a)
-    if after - reach >= -slop or (before - reach < -slop and after >= Float32(0.0)):
+    if after - reach >= -slop or (before - reach <= slop and after >= Float32(0.0)):
         return
     var t = min(max((before - reach) / (before - after), Float32(0.0)), Float32(1.0))
     if t < world.f32_col(scratch_column(world, COL_TIME))[unsafe_offset=a]:
