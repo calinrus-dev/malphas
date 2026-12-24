@@ -40,6 +40,7 @@ def index_cache(world: PhysicsWorld) -> Int:
     return mask
 
 
+@always_inline
 def carry_impulses(world: PhysicsWorld, mask: Int, mut patch: ContactPatch, scale: Float32):
     """Starts a patch from the impulses its pair ended the last step with, times `scale`.
 

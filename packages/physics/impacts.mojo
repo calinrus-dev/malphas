@@ -20,12 +20,13 @@ from .contact_solver import (
     ARM_A, ARM_CENTERS, ARM_ROWS, ARM_SEP, ARM_TILE_ROWS, POINT_ROWS, PT_IMPACT_N, PT_IMPACT_T, PT_IMPACT_U, PT_MASS_N,
     PT_MASS_TT, PT_MASS_TU, PT_MASS_UU, PT_REBOUND, PT_SLIP, PT_SUM, RESTITUTION_THRESHOLD, ROW_COUNT, ROW_FRICTION,
     ROW_GRAVITY_N, ROW_POINTS, ROW_RESTITUTION, _arms, _cone, _EvenPush, _get, _get3, _get_u32, _only, _PairTile, _put,
-    _tile,
+    _tile, _tiles_at,
 )
 from .dynamics import active_tile, gather_row
 from .jobs import BODY_GRAIN, TILE_GRAIN, CrewPtr, LoopArgs, run_loop
 from .joint_bank import PhysicsJointBank
 from .joints import joints_follow
+from .point_contact import _PointPairs, bounce_point_tile, is_point_tile
 from .storage import CONTACT_COLORS
 from .world import PhysicsWorld
 
@@ -75,80 +76,86 @@ def _strike_fast_bodies(world: PhysicsWorld, args: LoopArgs, begin: Int, end: In
 def _mark_tile(world: PhysicsWorld, tile: Int, h: Float32) -> Bool:
     """Sets the speed at which every point has to leave, or -1 if it does not hit in this substep."""
     var t = _tile(world, tile)
-    var e = _get(t, ROW_RESTITUTION)
-    var zero = TileF32(0.0)
-    if not e.gt(zero).reduce_or():
-        return False
+    if is_point_tile(world, tile):
+        return _mark_point(world, tile, 0, _PointPairs.load(world, tile).slip().z, h)
     var at = _arms(world, tile)
     var centers = _get3[rows=ARM_TILE_ROWS](at, ARM_CENTERS)
     var pair = _PairTile[TILE_WIDTH].load(world, t)
-    var counts = _get_u32(t, ROW_COUNT)
     var any = False
-    for k in range(Int(counts.reduce_max())):
-        var row = ROW_POINTS + k * POINT_ROWS
+    for k in range(Int(_get_u32(t, ROW_COUNT).reduce_max())):
         var ra = _get3[rows=ARM_TILE_ROWS](at, k * ARM_ROWS + ARM_A)
-        var rb = ra - centers
-        var vn = pair.slip(ra, rb).z
-        var gap = max(_get[TILE_WIDTH, ARM_TILE_ROWS](at, k * ARM_ROWS + ARM_SEP), zero)
-        var hits = vn.lt(TileF32(-RESTITUTION_THRESHOLD)) & (gap + vn * h).lt(zero) & e.gt(zero)
-        hits = hits & counts.gt(TileU32(UInt32(k)))
-        # The body turns back at this height, short of the surface: with the speed it has here on
-        # its way up from a rebound at the surface.
-        var climb = TileF32(2.0) * _get(t, ROW_GRAVITY_N) * gap
-        var leave = sqrt(max(e * e * max(vn * vn - climb, zero) + climb, zero))
-        _put(t, row + PT_REBOUND, hits.select(leave, TileF32(-1.0)))
-        _put(t, row + PT_IMPACT_N, zero)
-        _put(t, row + PT_IMPACT_T, zero)
-        _put(t, row + PT_IMPACT_U, zero)
-        any = any or hits.reduce_or()
+        any = _mark_point(world, tile, k, pair.slip(ra, ra - centers).z, h) or any
     return any
 
 
 @always_inline
-def _bounce_lanes[serial: Bool](world: PhysicsWorld, tile: Int, lane: Int, now: UInt32) -> Bool:
-    """Drives the marked points to their speed. Returns whether one of them was still off, which
-    strikes its bodies."""
+def _mark_point(world: PhysicsWorld, tile: Int, k: Int, vn: TileF32, h: Float32) -> Bool:
     var t = _tile(world, tile)
+    var row = ROW_POINTS + k * POINT_ROWS
+    var e = _get(t, ROW_RESTITUTION)
     var zero = TileF32(0.0)
-    var points = Int(_get_u32(t, ROW_COUNT).reduce_max())
+    var gap = max(_get[TILE_WIDTH, ARM_TILE_ROWS](_arms(world, tile), k * ARM_ROWS + ARM_SEP), zero)
+    var hits = vn.lt(TileF32(-RESTITUTION_THRESHOLD)) & (gap + vn * h).lt(zero) & e.gt(zero)
+    hits = hits & _get_u32(t, ROW_COUNT).gt(TileU32(UInt32(k)))
+    # The body turns back at this height, short of the surface: with the speed it has here on
+    # its way up from a rebound at the surface.
+    var climb = TileF32(2.0) * _get(t, ROW_GRAVITY_N) * gap
+    var leave = sqrt(max(e * e * max(vn * vn - climb, zero) + climb, zero))
+    _put(t, row + PT_REBOUND, hits.select(leave, TileF32(-1.0)))
+    _put(t, row + PT_IMPACT_N, zero)
+    _put(t, row + PT_IMPACT_T, zero)
+    _put(t, row + PT_IMPACT_U, zero)
+    return hits.reduce_or()
+
+
+@always_inline
+def _bounce_lanes[W: SIMDLength, serial: Bool](
+    world: PhysicsWorld, tile: Int, lane: Int, now: UInt32
+) -> SIMD[DType.bool, W]:
+    """Drives the marked points of a tile, or of two, to their speed. Returns the lanes with one that was still
+    off, which strikes its bodies."""
+    comptime F32W = SIMD[DType.float32, W]
+    var t = _tile(world, tile)
+    var zero = F32W(0.0)
+    var points = Int(_get_u32[W](t, ROW_COUNT).reduce_max())
     var at = _arms(world, tile)
-    var pair = _PairTile[TILE_WIDTH].load(world, t)
-    var centers = _get3[rows=ARM_TILE_ROWS](at, ARM_CENTERS)
-    var mu = _get(t, ROW_FRICTION)
-    var on = _only(lane)
-    var even = _EvenPush[TILE_WIDTH].empty()
+    var pair = _PairTile[W].load(world, t)
+    var centers = _get3[W, ARM_TILE_ROWS](at, ARM_CENTERS)
+    var mu = _get[W](t, ROW_FRICTION)
+    var on = _only[W](lane)
+    var even = _EvenPush[W].empty()
     for k in range(points):
         var row = ROW_POINTS + k * POINT_ROWS
-        var leave = _get(t, row + PT_REBOUND)
-        var ra = _get3[rows=ARM_TILE_ROWS](at, k * ARM_ROWS + ARM_A)
+        var leave = _get[W](t, row + PT_REBOUND)
+        var ra = _get3[W, ARM_TILE_ROWS](at, k * ARM_ROWS + ARM_A)
         var rb = ra - centers
-        even.add(leave.ge(zero), ra, rb, _get(t, row + PT_IMPACT_N), -leave, zero)
-    var shared = even.apply(pair, on if serial else TileBool(fill=True)) if points > 1 else zero
+        even.add(leave.ge(zero), ra, rb, _get[W](t, row + PT_IMPACT_N), -leave, zero)
+    var shared = even.apply(pair, on if serial else SIMD[DType.bool, W](fill=True)) if points > 1 else zero
     var off = zero
     for k in range(points):
         var row = ROW_POINTS + k * POINT_ROWS
-        var ra = _get3[rows=ARM_TILE_ROWS](at, k * ARM_ROWS + ARM_A)
+        var ra = _get3[W, ARM_TILE_ROWS](at, k * ARM_ROWS + ARM_A)
         var rb = ra - centers
-        var leave = _get(t, row + PT_REBOUND)
+        var leave = _get[W](t, row + PT_REBOUND)
         var active = leave.ge(zero)
         comptime if serial:
             active = active & on
-        var mass = _get(t, row + PT_MASS_N)
-        var before = _get(t, row + PT_IMPACT_N)
+        var mass = _get[W](t, row + PT_MASS_N)
+        var before = _get[W](t, row + PT_IMPACT_N)
         var jn = active.select(before + shared, before)
         var vn = pair.slip(ra, rb).z
         var new = active.select(max(jn - mass * (vn - leave), zero), jn)
-        off = max(off, abs(new - before) - mass * max(leave, TileF32(RESTITUTION_THRESHOLD)) * TileF32(IMPACT_SETTLED))
+        off = max(off, abs(new - before) - mass * max(leave, F32W(RESTITUTION_THRESHOLD)) * F32W(IMPACT_SETTLED))
         _put(t, row + PT_IMPACT_N, new)
-        _put(t, row + PT_SUM, _get(t, row + PT_SUM) + (new - before))
+        _put(t, row + PT_SUM, _get[W](t, row + PT_SUM) + (new - before))
         pair.push_normal(ra, rb, new - jn)
-        var jt = _get(t, row + PT_IMPACT_T)
-        var ju = _get(t, row + PT_IMPACT_U)
+        var jt = _get[W](t, row + PT_IMPACT_T)
+        var ju = _get[W](t, row + PT_IMPACT_U)
         var dv = pair.slip(ra, rb)
         var j = _cone(
             jt, ju, dv.x, dv.y,
-            _get(t, row + PT_MASS_TT), _get(t, row + PT_MASS_TU), _get(t, row + PT_MASS_UU),
-            _get(t, row + PT_SLIP), mu * new,
+            _get[W](t, row + PT_MASS_TT), _get[W](t, row + PT_MASS_TU), _get[W](t, row + PT_MASS_UU),
+            _get[W](t, row + PT_SLIP), mu * new,
         )
         var nt = active.select(j[0], jt)
         var nu = active.select(j[1], ju)
@@ -156,28 +163,45 @@ def _bounce_lanes[serial: Bool](world: PhysicsWorld, tile: Int, lane: Int, now: 
         _put(t, row + PT_IMPACT_U, nu)
         pair.push_friction(ra, rb, nt - jt, nu - ju)
     pair.store[serial](world, lane)
-    var late = off.gt(zero)
-    if not late.reduce_or():
-        return False
-    var blow = world.u32_col(world.arrays.mark)
-    for k in range(TILE_WIDTH):
-        if late[k]:
-            blow[unsafe_offset=Int(pair.ia_idx[k])] = now
-            if pair.b.d[k] > Float32(0.0):
-                blow[unsafe_offset=Int(pair.ib_idx[k])] = now
-    return True
+    return _strike_late(world, off, pair.ia_idx, pair.ib_idx, now)
 
 
 @always_inline
-def _bounce_tile[serial: Bool](world: PhysicsWorld, tile: Int, now: UInt32) -> Int:
-    """Solves the tile unless it has settled and nothing struck it since. Returns the tiles solved."""
+def _strike_late[W: SIMDLength, //](
+    world: PhysicsWorld, miss: SIMD[DType.float32, W], a_idx: SIMD[DType.uint32, W], b_idx: SIMD[DType.uint32, W], now: UInt32
+) -> SIMD[DType.bool, W]:
+    var late = miss.gt(SIMD[DType.float32, W](0.0))
+    if not late.reduce_or():
+        return late
+    var blow = world.u32_col(world.arrays.mark)
+    var inv_m = world.f32_col(world.off_inv_mass)
+    for k in range(0, W):
+        if late[k]:
+            blow[unsafe_offset=Int(a_idx[k])] = now
+            if inv_m[unsafe_offset=Int(b_idx[k])] > Float32(0.0):
+                blow[unsafe_offset=Int(b_idx[k])] = now
+    return late
+
+
+@always_inline
+def _waits(world: PhysicsWorld, tile: Int) -> Bool:
+    """Whether a tile has not settled, or was struck since."""
     var last = _solve_time(world, tile)[]
-    if last == NO_HIT or (last != NOT_SOLVED and not _struck(world, tile, last)):
+    return last != NO_HIT and (last == NOT_SOLVED or _struck(world, tile, last))
+
+
+def _bounce_tile[serial: Bool](world: PhysicsWorld, tile: Int, now: UInt32) -> Int:
+    """Solves the tile if it waits for it. Returns the tiles solved."""
+    if not _waits(world, tile):
         return 0
-    var off = False
+    var off = TileBool(fill=False)
     for lane in range(TILE_WIDTH if serial else 1):
-        off = _bounce_lanes[serial](world, tile, lane, now) or off
-    _solve_time(world, tile)[] = NOT_SOLVED if off else now
+        if is_point_tile(world, tile):
+            var miss, a_idx, b_idx = bounce_point_tile[serial](world, tile, IMPACT_SETTLED, lane)
+            off = off | _strike_late(world, miss, a_idx, b_idx, now)
+        else:
+            off = off | _bounce_lanes[TILE_WIDTH, serial](world, tile, lane, now)
+    _solve_time(world, tile)[] = NOT_SOLVED if off.reduce_or() else now
     return 1
 
 
@@ -192,8 +216,19 @@ def _mark_block(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> In
 
 def _bounce_block(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
     var count = 0
-    for t in range(args.first + begin, args.first + end):
-        count += _bounce_tile[False](world, t, UInt32(args.at))
+    var t = args.first + begin
+    var last = args.first + end
+    while t < last:
+        if _tiles_at(world, args, t, last) == 2 and _waits(world, t) and _waits(world, t + 1):
+            var now = UInt32(args.at)
+            var off = _bounce_lanes[2 * TILE_WIDTH, False](world, t, 0, now)
+            _solve_time(world, t)[] = NOT_SOLVED if off.slice[TILE_WIDTH, offset=0]().reduce_or() else now
+            _solve_time(world, t + 1)[] = NOT_SOLVED if off.slice[TILE_WIDTH, offset=TILE_WIDTH]().reduce_or() else now
+            count += 2
+            t += 2
+        else:
+            count += _bounce_tile[False](world, t, UInt32(args.at))
+            t += 1
     return count
 
 
