@@ -10,6 +10,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - **Physics:** convex hulls, collision layers, and snapshots that go back to a moment with the same bits. A step splits over the threads of the host.
 - **ECS:** `ecs_set_rotation` turns an entity about any axis, and children with a basis (`ecs_add_basis`) inherit the rotation and the scale of their parent.
 - **C SDK:** 61 functions for components, change tracking, relations, prefabs, world settings, fixed steps and queries. Existing structs and ABI versions do not change.
+- **Colliders:** in Play and in the player, spheres roll as balls and tall spheres stand as capsules. A Collider component sets the shape, size, friction, restitution and mass of an object, or takes it out of the collisions.
 - **Workbench:** a recovery copy beside each scene, offered in a banner after a crash.
 - **Projects:** `pak=` in `malphas.project` names a scene pack that `malphas pack` ships with the game.
 

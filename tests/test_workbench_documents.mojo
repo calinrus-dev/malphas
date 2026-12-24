@@ -394,7 +394,7 @@ def check_reopened_scene() raises:
             assert_equal(ecs_get_authored_mesh(w, make_entity_id(UInt32(i + 1), w.generation_of(i + 1))), kinds[i])
         if shifted:
             var kept: UInt32 = 0
-            var cid = rhi_lookup_scene_comp_ids(w).light_cid + 8  # The first id after the scene components
+            var cid = rhi_lookup_scene_comp_ids(w).light_cid + 9  # The first id after the scene components
             assert_true(ecs_get_typed(w, scene_root(w), cid, kept))
             assert_equal(kept, UInt32(77))
         _test_free_pages(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(snap)), cap)
