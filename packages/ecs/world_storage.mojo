@@ -463,6 +463,8 @@ def ecs_set_sparse_component(
     var idx = Int(entity_index(entity_id))
     var sp_i = Int(desc.sparse_pool_idx)
     var existed = sparse_pool_get(world.sparse_pools()[unsafe_offset=sp_i], idx) != 0
+    if not existed and world.readers != 0:
+        return False
     var ok = sparse_pool_set(
         world.sparse_pools()[unsafe_offset=sp_i],
         alloc_fn,
@@ -499,7 +501,7 @@ def ecs_remove_sparse_component(mut world: EcsWorld, entity_id: UInt64, comp_id:
         return False
     var idx = Int(entity_index(entity_id))
     var sp_i = Int(desc.sparse_pool_idx)
-    if sparse_pool_get(world.sparse_pools()[unsafe_offset=sp_i], idx) == 0:
+    if world.readers != 0 or sparse_pool_get(world.sparse_pools()[unsafe_offset=sp_i], idx) == 0:
         return False
     if _has_comp_callbacks(world, comp_id):
         _fire_observers_comp_id(world, comp_id, OBS_ON_REMOVE, entity_id)

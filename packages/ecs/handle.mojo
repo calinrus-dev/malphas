@@ -204,6 +204,7 @@ enum EcsError(Copyable, Movable, Equatable):
     case capacity_exceeded
     case not_registered
     case corrupt_snapshot
+    case world_in_use
 
 
 enum TriggerKind(TrivialRegisterPassable, Equatable):

@@ -271,8 +271,9 @@ def ecs_cmd_push(
 
 
 def ecs_cmd_flush(mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> UInt32:
-    """Deterministic barrier merge across workers 0..63 in strict (worker_id, seq) order."""
-    if world.cmds_ptr == 0:
+    """Deterministic barrier merge across workers 0..63 in strict (worker_id, seq) order. Commands wait while a query
+    loop is alive."""
+    if world.cmds_ptr == 0 or world.readers != 0:
         return 0
     var total: UInt32 = 0
     for wid in range(MAX_WORKERS):
@@ -488,9 +489,9 @@ def ecs_world_reset(mut world: EcsWorld, free_fn: FreePagesFn):
     Resets all live entities, slabs, archetypes, hierarchy buckets, sparse entries, and relation edges
     with 0 PAL leaks while preserving registered component schemas, CompPlanarLayouts, CompNameEntries,
     FieldDescs, relation types, world hooks, resources and entity generations, so handles taken before
-    the reset stay dead. Slots are reused in index order.
+    the reset stay dead. Slots are reused in index order. Does nothing while a query loop is alive.
     """
-    if world.archetypes_ptr == 0:
+    if world.archetypes_ptr == 0 or world.readers != 0:
         return
     var archs = world.archetypes()
     for a in range(Int(world.archetype_count)):
