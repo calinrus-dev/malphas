@@ -168,7 +168,9 @@ This is an example of a test plan. Replace it with actual results when available
 
 ### Using an agent
 
-Give your agent the [project instructions](AGENTS.md), the issue or PR link and one result you can verify. Specify which branch it may edit and whether it may publish. Before submitting, inspect the diff and reproduce the result on the proposed commit. If you write the PR yourself, use the usual template.
+Give your agent the [project instructions](AGENTS.md), the issue or PR link and one result you can verify. Specify which branch it may edit and whether it may publish. Before submitting, inspect the diff and reproduce the result on the proposed commit.
+
+Do not add `Co-Authored-By:` trailers or `Generated with ...` footers to commits or PRs. When an AI model materially contributes to a PR, issue, or review, end it with one line naming the exact model (`AI: <exact model>`, e.g. `AI: Claude Opus 5.6`)—not just the vendor or family name, and no boilerplate prose.
 
 ### Before merging
 

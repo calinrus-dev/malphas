@@ -5,7 +5,7 @@
 - **Backlog = GitHub Issues.** Before editing, check existing issues and open PRs. Never open plan-only draft PRs or `queue/` branches; every PR targets `main` directly (squash-only) with working code, tests, and `Closes #N`.
 - Keep PRs focused (`<= 600` lines where practical) and at most **three open PRs** at once. [Fork contributors](CONTRIBUTING.md#send-a-change-from-a-fork) open PRs directly against `main`. Preserve others' changes.
 - Work locally within the contributor’s instructions. A task description alone does not grant permission to post, push, merge, close work or change repository settings. When handing off, give the tested revision, result and next open check.
-- **GitHub attribution.** When you author an issue, pull request description or review, end it with one short line identifying yourself as an AI agent. Include the model only if you know it. Omit activity logs. This applies only to your own GitHub submissions.
+- **AI disclosure.** Never add `Co-Authored-By:` trailers, `Generated with ...` footers, or session URLs to commits, PRs, issues, or reviews. When an AI model materially contributes to a PR, issue, or review, end it with one line naming the **exact model** (`AI: <exact model>`, e.g. `AI: Claude Opus 5.6`, `AI: Gemini 4 Neon`, `AI: GPT-6.3 Astra`)—not a vague family name (`Claude`, `Gemini`, `AI`) and no boilerplate summary. Omit it on routine follow-up comments.
 
 ## Engineering rules
 
