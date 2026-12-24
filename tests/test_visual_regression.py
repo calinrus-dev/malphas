@@ -86,7 +86,7 @@ def _lit_floor(emitter_normal: float, mirrored: bool, emission: float = 1.0) -> 
 
 
 def _closed_room() -> str:
-    """glTF of a room of 6 x 3 x 6 m with walls half a metre thick and no opening."""
+    """glTF of a room of 6 x 3 x 6 m with walls half a metre thick, no opening and a translucent panel on each wall."""
     data, normals, indices = b"", b"", b""
     for axis in range(3):
         for sign in (-1, 1):
@@ -100,12 +100,20 @@ def _closed_room() -> str:
             indices += struct.pack("<6H", *(first + i for i in (0, 1, 2, 0, 2, 3)))
     walls = [((0, -0.25, 0), (7, 0.5, 7)), ((0, 3.25, 0), (7, 0.5, 7))]
     walls += [((3.25 * s, 1.5, 0), (0.5, 4, 7)) for s in (-1, 1)] + [((0, 1.5, 3.25 * s), (7, 4, 0.5)) for s in (-1, 1)]
+    panels = [((2.95 * s, 1.5, 0), (0.02, 1, 1)) for s in (-1, 1)] + [((0, 1.5, 2.95 * s), (1, 1, 0.02)) for s in (-1, 1)]
     blob = data + normals + indices
     return json.dumps({
-        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": list(range(6))}],
-        "nodes": [{"mesh": 0, "translation": at, "scale": size} for at, size in walls],
-        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1}, "indices": 2, "material": 0}]}],
-        "materials": [{"pbrMetallicRoughness": {"baseColorFactor": [0.8, 0.8, 0.8, 1], "metallicFactor": 0}}],
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": list(range(10))}],
+        "nodes": [
+            {"mesh": mesh, "translation": at, "scale": size} for mesh, boxes in ((0, walls), (1, panels)) for at, size in boxes
+        ],
+        "meshes": [
+            {"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1}, "indices": 2, "material": m}]} for m in (0, 1)
+        ],
+        "materials": [
+            {"pbrMetallicRoughness": {"baseColorFactor": [0.8, 0.8, 0.8, 1], "metallicFactor": 0}},
+            {"pbrMetallicRoughness": {"baseColorFactor": [0.8, 0.8, 0.8, 0.5], "metallicFactor": 0}, "alphaMode": "BLEND"},
+        ],
         "accessors": [
             {"bufferView": 0, "componentType": 5126, "count": 24, "type": "VEC3", "min": [-0.5] * 3, "max": [0.5] * 3},
             {"bufferView": 1, "componentType": 5126, "count": 24, "type": "VEC3"},
@@ -470,7 +478,7 @@ class LiveHeadlessVulkanTests(unittest.TestCase):
         self.assertLess(luma[1 / 16], 0.9 * luma[1.0])
 
     def test_live_closed_room_stays_dark_under_a_bright_sky(self) -> None:
-        """Nothing lets the sky in, whichever way a wall faces and at every edge."""
+        """Nothing lets the sky or the sun in, whichever way a wall faces, at every edge and on translucent panels."""
         if _live_render_assets() is None:
             self.skipTest("live headless Vulkan artifacts not present in build/")
         with tempfile.TemporaryDirectory() as tmp:
@@ -484,10 +492,11 @@ class LiveHeadlessVulkanTests(unittest.TestCase):
             for env in [{}] if "MALPHAS_DISABLE_RT" in os.environ else [{}, {"MALPHAS_DISABLE_RT": "1"}]:
                 for name, target in {"+z": "0.4,1.2,3", "-z": "0.4,1.2,-3", "+x": "3,1.2,0.4", "-x": "-3,1.2,0.4"}.items():
                     image = self._render(
-                        Path(tmp) / "room.ppm", env, "--pak", f"{tmp}/room.mpak", "--no-sun", "--no-local-lights",
+                        Path(tmp) / "room.ppm", env, "--pak", f"{tmp}/room.mpak", "--sun", "0.5,0.7,0.5", "--no-local-lights",
                         "--hdri", str(day), "--fixed-ev100", "0", "--cam-lookat", f"0,1.6,0,{target},80",
                     )
-                    self.assertLess(max(image.data), 24, f"looking to {name} {env}")
+                    self.assertLess(sum(image.data) / len(image.data), 1.0, f"looking to {name} {env}")
+                    self.assertLess(max(image.data), 64, f"looking to {name} {env}")
 
     def test_live_headless_vulkan_lavapipe(self) -> None:
         if _live_render_assets() is None:
