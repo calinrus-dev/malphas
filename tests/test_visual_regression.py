@@ -85,6 +85,36 @@ def _lit_floor(emitter_normal: float, mirrored: bool, emission: float = 1.0) -> 
     })
 
 
+def _red_wall_behind_a_lamp() -> str:
+    """glTF of a lamp that faces a red wall. The floor behind the lamp gets only the light that the wall sends back."""
+    quads = [
+        ([(-1, 0, 2), (-1, 0, -2), (-1, 3, -2), (-1, 3, 2)], (1, 0, 0), [0.8, 0.04, 0.04], 0),
+        ([(-1, 0, 2), (2, 0, 2), (2, 0, -2), (-1, 0, -2)], (0, 1, 0), [0.8, 0.8, 0.8], 0),
+        ([(0, 0, -1), (0, 0, 1), (0, 1, 1), (0, 1, -1)], (-1, 0, 0), [0, 0, 0], 80),
+    ]
+    data = b"".join(struct.pack("<3f", *p) for corners, *_ in quads for p in corners)
+    data += b"".join(struct.pack("<3f", *normal) * 4 for _, normal, *_ in quads) + struct.pack("<6H", 0, 1, 2, 0, 2, 3)
+    return json.dumps({
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0, 1, 2]}], "nodes": [{"mesh": i} for i in range(3)],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": i, "NORMAL": 3 + i}, "indices": 6, "material": i}]} for i in range(3)],
+        "materials": [
+            {"pbrMetallicRoughness": {"baseColorFactor": [*color, 1], "metallicFactor": 0}, "emissiveFactor": [min(light, 1)] * 3,
+             "extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": max(light, 1)}}}
+            for _, _, color, light in quads
+        ],
+        "extensionsUsed": ["KHR_materials_emissive_strength"],
+        "accessors": [
+            {"bufferView": i, "componentType": 5126, "count": 4, "type": "VEC3",
+             "min": [min(p[k] for p in q[0]) for k in range(3)], "max": [max(p[k] for p in q[0]) for k in range(3)]}
+            for i, q in enumerate(quads)
+        ] + [{"bufferView": 3 + i, "componentType": 5126, "count": 4, "type": "VEC3"} for i in range(3)]
+        + [{"bufferView": 6, "componentType": 5123, "count": 6, "type": "SCALAR"}],
+        "bufferViews": [{"buffer": 0, "byteOffset": 48 * i, "byteLength": 48} for i in range(6)]
+        + [{"buffer": 0, "byteOffset": 288, "byteLength": 12}],
+        "buffers": [{"byteLength": len(data), "uri": "data:application/octet-stream;base64," + base64.b64encode(data).decode()}],
+    })
+
+
 def _closed_room() -> str:
     """glTF of a room of 6 x 3 x 6 m with walls half a metre thick, no opening and a translucent panel on each wall."""
     data, normals, indices = b"", b"", b""
@@ -490,6 +520,27 @@ class LiveHeadlessVulkanTests(unittest.TestCase):
                 )
                 for name, image in zip(list(panels)[1:], others):
                     self.assertGreater(compare_images(plain, image).psnr, 40.0, f"{name} {env}")
+
+    def test_live_bounced_light_takes_the_color_of_the_wall(self) -> None:
+        if _live_render_assets() is None:
+            self.skipTest("live headless Vulkan artifacts not present in build/")
+        with tempfile.TemporaryDirectory() as tmp:
+            night = Path(tmp) / "night.hdr"
+            night.write_bytes(b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4 +X 8\n" + bytes(4 * 8 * 4))
+            (Path(tmp) / "red.gltf").write_text(_red_wall_behind_a_lamp(), encoding="utf-8")
+            subprocess.run([
+                sys.executable, str(SCRIPTS_DIR / "malphas_baker.py"), "--instanced",
+                "--in", f"{tmp}/red.gltf", "--out", f"{tmp}/red.mpak",
+            ], check=True, capture_output=True)
+            for env in [{}] if "MALPHAS_DISABLE_RT" in os.environ else [{}, {"MALPHAS_DISABLE_RT": "1"}]:
+                floor = self._render(
+                    Path(tmp) / "red.ppm", env, "--pak", f"{tmp}/red.mpak", "--no-sun", "--no-local-lights", "--hdri", str(night),
+                    "--fixed-ev100", "0", "--cam-lookat", "1.2,1.5,0.01,1.2,0,0,40", "--width", "160", "--height", "90",
+                    "--max-frames", "16",
+                ).data
+                red, green = sum(floor[0::3]) / len(floor[0::3]), sum(floor[1::3]) / len(floor[1::3])
+                self.assertGreater(red, 16.0, str(env))
+                self.assertGreater(red, 2.0 * green, str(env))
 
     def test_live_dim_scene_is_shown_dimmer_and_visible(self) -> None:
         if _live_render_assets() is None:

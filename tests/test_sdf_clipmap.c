@@ -9,6 +9,7 @@ enum { N = 513, Dim = MALPHAS_SDF_CLIPMAP_DIM, Start = 64, Slices = 16, Plane = 
 typedef struct {
     uint32_t header[16];
     int8_t voxels[3][Dim*Plane];
+    uint16_t closest[3][Dim*Plane];
     GpuInstanceXform xform[N];
     GpuInstanceMeta meta[N];
     GpuMeshAsset asset[7];
@@ -71,11 +72,12 @@ int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
             }
         }
         const int8_t *p = &s->voxels[0][Start*Plane+84*Dim+64];
-        int bad = changed || invalid || s->header[4] != Dim || s->header[5] != 3 ||
+        const unsigned slot = s->closest[0][Start*Plane+84*Dim+64];
+        int bad = changed || invalid || slot != (index < 0 ? 0xFFFFu : (unsigned)index) || s->header[4] != Dim || s->header[5] != 3 ||
                   s->header[9] != push.active_instances || s->header[10] != 1;
         for (int j = 0; j < 3; ++j) bad |= p[-3*j] != cases[t].samples[j];
-        printf("%-11s x64,61,58=%4d,%4d,%4d  changed=%u/%zu unwritten=%u %s\n",
-               cases[t].name,p[0],p[-3],p[-6],changed,sizeof(reference),invalid,bad?"FAIL":"PASS");
+        printf("%-11s x64,61,58=%4d,%4d,%4d  slot=%u changed=%u/%zu unwritten=%u %s\n",
+               cases[t].name,p[0],p[-3],p[-6],slot,changed,sizeof(reference),invalid,bad?"FAIL":"PASS");
         failures += bad;
     }
     // Identical boxes must keep the same proxy at the former studio thresholds.
@@ -125,6 +127,7 @@ int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
     push.slice_start = Start; push.slice_count = Slices;
     // Filling the slab that a 2 m move exposes must leave the same bytes as a rebuild around the new center.
     static int8_t moved[3][Dim*Plane];
+    static uint16_t moved_closest[3][Dim*Plane];
     push.active_instances = N;
     for (unsigned i = 0; i < N; i++) {
         box(s,i,(float)(i % 17) * 4.f - 32.f);
@@ -142,11 +145,12 @@ int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
         groups[axis] = groups[axis] * Slices / Dim;
         dispatch(&push, groups[0], groups[1], 3 * groups[2]);
         memcpy(moved, s->voxels, sizeof(moved));
+        memcpy(moved_closest, s->closest, sizeof(moved_closest));
         push.slice_axis = 2; push.slice_start = 0; push.slice_count = Dim;
         dispatch(&push, 32, 16, 3 * Dim / 8);
         unsigned differ = 0, near = 0;
         for (int c = 0; c < 3; c++) for (int i = 0; i < Dim*Plane; i++) {
-            differ += moved[c][i] != s->voxels[c][i];
+            differ += moved[c][i] != s->voxels[c][i] || moved_closest[c][i] != s->closest[c][i];
             near += s->voxels[c][i] < 127;
         }
         printf("move axis=%d %+d m: %u voxels differ from a rebuild, %u near geometry %s\n",

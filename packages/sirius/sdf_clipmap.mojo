@@ -1,7 +1,7 @@
 """Standalone Tier 0 Global 128^3 3-Cascade SDF Clipmap layout & sphere-tracer for malphas_sirius.
 
 Binary-identical to `shaders/sdf_clipmap.slang` (`SdfClipmapHeader64`, `128^3 x 3` int8 SNORM
-voxels = 6.0 MiB total VRAM). Provides hardware-independent Tier 0 ray/cone tracing for non-RT
+distances, then the uint16 slot of the closest instance = 18.0 MiB total VRAM). Provides hardware-independent Tier 0 ray/cone tracing for non-RT
 and mobile TBDR GPUs when `SPEC_HW_RAY_QUERY == 0`.
 """
 
@@ -13,7 +13,7 @@ comptime SDF_CLIPMAP_DIM: Int = 128
 comptime SDF_CLIPMAP_CASCADES: Int = 3
 comptime SDF_CLIPMAP_VOXELS_PER_CASCADE: Int = 128 * 128 * 128  # 2,097,152
 comptime SDF_CLIPMAP_TOTAL_VOXELS: Int = SDF_CLIPMAP_VOXELS_PER_CASCADE * SDF_CLIPMAP_CASCADES  # 6,291,456
-comptime SDF_CLIPMAP_TOTAL_BYTES: Int = 64 + SDF_CLIPMAP_TOTAL_VOXELS  # ~6.00 MiB (1B SNORM/voxel)
+comptime SDF_CLIPMAP_TOTAL_BYTES: Int = 64 + 3 * SDF_CLIPMAP_TOTAL_VOXELS  # ~18.0 MiB (1B SNORM + 2B slot)
 comptime SDF_BASE_VOXEL_M: Float32 = Float32(0.125)  # C0: 16m, C1: 32m, C2: 64m
 comptime SDF_RANGE_VOXELS: Float32 = Float32(8.0)    # SNORM [-1,+1] spans [-8*vsize, +8*vsize]
 

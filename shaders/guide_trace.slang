@@ -1,96 +1,54 @@
 // Rays of the World Cache through the scene: hardware ray queries, or boxes, spheres and distance volumes without them.
-#include "mesh_volume.slang"
-#include "sdf_sample.slang"
+#include "sdf_surface.slang"
 
 #ifndef USE_HW_RAY_QUERY
-// Takes a ray to the space of an instance. Returns the scale of its axes, zero for a flattened one.
-float3 guide_local(SiriusInstanceXformGPU xf, float3 ro, float3 rd, out float3 lo, out float3 ld) {
-    float3 c0 = float3(xf.world_rel_cam[0][0], xf.world_rel_cam[1][0], xf.world_rel_cam[2][0]);
-    float3 c1 = float3(xf.world_rel_cam[0][1], xf.world_rel_cam[1][1], xf.world_rel_cam[2][1]);
-    float3 c2 = float3(xf.world_rel_cam[0][2], xf.world_rel_cam[1][2], xf.world_rel_cam[2][2]);
-    float3 dro = ro - float3(xf.world_rel_cam[0][3], xf.world_rel_cam[1][3], xf.world_rel_cam[2][3]);
-    float3 n0 = cross(c1, c2), n1 = cross(c2, c0), n2 = cross(c0, c1);
-    float det = dot(c0, n0);
-    float3 size2 = float3(dot(c0, c0), dot(c1, c1), dot(c2, c2));
-    lo = float3(0.0f);
-    ld = float3(0.0f);
-    if (det * det <= 1e-12f * size2.x * size2.y * size2.z) return float3(0.0f);
-    lo = float3(dot(n0, dro), dot(n1, dro), dot(n2, dro)) / det;
-    ld = float3(dot(n0, rd),  dot(n1, rd),  dot(n2, rd))  / det;
-    return sqrt(size2);
+SdfScene guide_scene() {
+    SdfScene s;
+    s.clipmap     = spc.bda_sdf_clipmap;
+    s.instances   = spc.bda_instances;
+    s.metas       = spc.bda_inst_meta;
+    s.mesh_assets = spc.bda_mesh_assets;
+    return s;
 }
 
-// Where a ray in mesh space meets the box of a mesh, with the outward normal: the front of the face where it enters or,
-// if it starts inside or the mesh lacks that face, the back of the one where it leaves.
-bool guide_box(uint mesh_id, float3 lo, float3 ld, out float t, out float3 n) {
-    float3 bmin = float3(-0.5f), bmax = float3(0.5f);
-    uint open_faces = 0u;
-    if (spc.bda_mesh_assets != 0ULL) {
-        SiriusMeshAssetGPU* mtbl = (SiriusMeshAssetGPU*)spc.bda_mesh_assets;
-        uint mid = (mesh_id < 2048u) ? mesh_id : 0u;
-        if (mtbl[mid].meshlet_bounds_bda != 0ULL) {
-            SiriusMeshBounds32* mb = (SiriusMeshBounds32*)mtbl[mid].meshlet_bounds_bda;
-            bmin = mb[0].min_p; bmax = mb[0].max_p; open_faces = mb[0].open_faces;
-        }
-    }
-    float3 inv = 1.0f / select(abs(ld) > 1e-7f, ld, float3(1e-7f));
-    float3 t0 = (bmin - lo) * inv, t1 = (bmax - lo) * inv;
-    float3 near_t = min(t0, t1), far_t = max(t0, t1);
-    float enter = max(near_t.x, max(near_t.y, near_t.z)), leave = min(far_t.x, min(far_t.y, far_t.z));
-    t = 0.0f;
-    n = float3(0.0f, 1.0f, 0.0f);
-    if (leave < max(enter, 0.008f)) return false;
-    for (uint end = 0u; end < 2u; ++end) {
-        float3 at = (end == 0u) ? near_t : far_t;
-        t = (end == 0u) ? enter : leave;
-        uint k = (at.x == t) ? 0u : ((at.y == t) ? 1u : 2u);
-        bool high = (inv[k] > 0.0f) == (end == 1u);
-        if (t <= 0.008f || (open_faces & (1u << (2u * k + (high ? 1u : 0u)))) != 0u) continue;
-        n = float3(0.0f);
-        n[k] = high ? 1.0f : -1.0f;
-        return true;
-    }
-    return false;
+// True if the ray reaches the bounding sphere of an instance that takes part in lighting before far_t.
+bool guide_reaches(uint j, float3 ro, float3 rd, float far_t) {
+    SiriusInstanceMetaGPU m = spc.bda_inst_meta[j];
+    if (m.flags == 0u || (m.flags & INSTANCE_EMPTY_COVERAGE) != 0u || (m.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u) return false;
+    float4 sphere = spc.bda_instances[j].bound_sphere;
+    float3 oc = ro - sphere.xyz;
+    float b = dot(oc, rd), r = max(sphere.w, 0.05f) + 0.04f, c = dot(oc, oc) - r * r, disc = b * b - c;
+    return (c <= 0.0f || b <= 0.0f) && disc >= 0.0f && max(0.0f, -b - sqrt(max(disc, 0.0f))) <= far_t;
 }
 
-// Distance volume of a mesh in an instance of this scale, 0 if its box stands for it.
-uint64_t guide_volume(uint mesh_id, float3 scale) {
-    if (spc.bda_mesh_assets == 0ULL || spc.bda_sdf_clipmap == 0ULL || !mesh_volume_fits(scale)) return 0ULL;
-    return ((SiriusMeshAssetGPU*)spc.bda_mesh_assets)[(mesh_id < 2048u) ? mesh_id : 0u].volume_bda;
+// A march for the meshes whose box says nothing: those with rooms, which can also shade themselves.
+bool guide_march(float3 ro, float3 rd, float t_end, out float t) {
+    t = 1.65f * sdf_voxel_size((SdfClipmapHeader64*)spc.bda_sdf_clipmap, ro);
+    return sdf_trace(spc.bda_sdf_clipmap, ro, rd, t_end, t);
 }
 
-// The mesh with a volume whose surface is closest to p, within two voxels of the distance field. Moves p onto it.
-uint guide_volume_at(inout float3 p, uint inst_cap, out float3 out_n) {
-    uint found = 0xFFFFFFFFu;
-    float near_d = 2.0f * sdf_voxel_size((SdfClipmapHeader64*)spc.bda_sdf_clipmap, p), reach = near_d, cell = 1.0f;
-    float3 at = float3(0.0f);
-    uint64_t surface = 0ULL;
+// Moves p onto the surface of the closest instance and gives its normal. False if its box stands for it, or if it is not
+// there.
+bool guide_volume_surface(uint j, inout float3 p, out float3 out_n) {
     out_n = float3(0.0f, 1.0f, 0.0f);
-    GuideRay ray = guide_ray(out_n, inst_cap);
-    while (ray.cursor < ray.end) {
-        uint j = guide_candidate_near(ray, p, reach);
-        if (j >= inst_cap) continue;
-        SiriusInstanceMetaGPU m = spc.bda_inst_meta[j];
-        if (m.flags == 0u || (m.flags & INSTANCE_EMPTY_COVERAGE) != 0u || (m.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u) continue;
-        float3 lp, unused, scale = guide_local(spc.bda_instances[j], p, out_n, lp, unused);
-        uint64_t volume = guide_volume(m.mesh_asset_id, scale);
-        if (volume == 0ULL) continue;
-        float c;
-        float d = mesh_volume_distance(volume, lp, c) * c * min(scale.x, min(scale.y, scale.z));
-        if (d < near_d) { near_d = d; found = j; at = lp; cell = c; surface = volume; }
-    }
-    if (found == 0xFFFFFFFFu) return found;
+    SiriusInstanceXformGPU xf = spc.bda_instances[j];
+    uint mesh = spc.bda_inst_meta[j].mesh_asset_id;
+    float3 at, unused, scale = instance_ray(xf, p, out_n, at, unused);
+    uint64_t volume = ((SiriusMeshAssetGPU*)spc.bda_mesh_assets)[(mesh < 2048u) ? mesh : 0u].volume_bda;
+    if (volume == 0ULL || !mesh_volume_fits(scale)) return false;
+    float cell, c;
+    float d = mesh_volume_distance(volume, at, cell) * cell * min(scale.x, min(scale.y, scale.z));
+    if (d > 2.0f * sdf_voxel_size((SdfClipmapHeader64*)spc.bda_sdf_clipmap, p)) return false;
     // The distance has no sign, but p is still in front of the surface, where it grows away from it.
     float3 n;
     for (uint k = 0u; k < 3u; ++k) {
         float3 o = float3(0.0f);
         o[k] = cell;
-        float c;
-        n[k] = mesh_volume_distance(surface, at + o, c) - mesh_volume_distance(surface, at - o, c);
+        n[k] = mesh_volume_distance(volume, at + o, c) - mesh_volume_distance(volume, at - o, c);
     }
-    out_n = sirius_xform_normal(spc.bda_instances[found], n);
-    p -= out_n * near_d;
-    return found;
+    out_n = sirius_xform_normal(xf, n);
+    p -= out_n * d;
+    return true;
 }
 #endif
 
@@ -107,40 +65,19 @@ bool test_shadow_ray_sirius(float3 ro, float3 rd, uint ignore_inst, uint inst_ca
     q.Proceed();
     return (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT);
 #else
+    SdfScene scene = guide_scene();
     bool volumes = false;
+    float t;
+    float3 n;
     GuideRay ray = guide_ray(rd, inst_cap);
     while (ray.cursor < ray.end) {
         uint j = guide_candidate(ray, ro, 1e20f);
-        if (j >= inst_cap) continue;
-        SiriusInstanceMetaGPU m = spc.bda_inst_meta[j];
-        if (m.flags == 0u || (m.flags & INSTANCE_EMPTY_COVERAGE) != 0u || (m.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u) continue;
-        if ((m.flags & MESH_SKYLIGHT) != 0u) continue;
-
-        SiriusInstanceXformGPU xf = spc.bda_instances[j];
-        float3 oc = ro - xf.bound_sphere.xyz;
-        float bs = dot(oc, rd);
-        float rs = max(xf.bound_sphere.w, 0.05f) + 0.04f;
-        float cs = dot(oc, oc) - rs * rs;
-        if (cs > 0.0f && bs > 0.0f) continue;
-        if (bs * bs - cs < 0.0f) continue;
-
-        float3 lo, ld, scale = guide_local(xf, ro, rd, lo, ld);
-        if (scale.x == 0.0f) continue;
-
-        if ((m.flags & MESH_SPHERE_PROXY) != 0u) {
-            float qa = dot(ld, ld), qb = dot(lo, ld), qc = dot(lo, lo) - 0.25f;
-            float disc = qb * qb - qa * qc;
-            if (j != ignore_inst && disc >= 0.0f && ((-qb + sqrt(disc)) / max(qa, 1e-8f)) > 0.008f) return true;
-        } else {
-            float t;
-            float3 n;
-            if (!guide_box(m.mesh_asset_id, lo, ld, t, n)) continue;
-            if (guide_volume(m.mesh_asset_id, scale) != 0ULL) volumes = true;
-            else if (j != ignore_inst) return true;
-        }
+        if (j >= inst_cap || !guide_reaches(j, ro, rd, 1e20f) || (spc.bda_inst_meta[j].flags & MESH_SKYLIGHT) != 0u) continue;
+        uint shape = instance_shape(scene, j, ro, rd, t, n);
+        if (shape == SHAPE_MET && j != ignore_inst) return true;
+        volumes = volumes || shape == SHAPE_VOLUME;
     }
-    // The box of a mesh with rooms says nothing, and the mesh can shade itself. Ask the distance field.
-    return volumes && !sdf_visible(spc.bda_sdf_clipmap, ro, rd, 64.0f);
+    return volumes && guide_march(ro, rd, 64.0f, t);
 #endif
 }
 
@@ -198,70 +135,38 @@ bool trace_scene_ray(
     }
     return true;
 #else
-    float best_t = 1e20f;
-    bool hit_any = false, volumes = false;
-
+    SdfScene scene = guide_scene();
+    float best_t = 1e20f, t;
+    float3 n;
+    bool volumes = false;
     GuideRay ray = guide_ray(rd, inst_cap);
     while (ray.cursor < ray.end) {
         uint j = guide_candidate(ray, ro, best_t);
-        if (j >= inst_cap) continue;
-        SiriusInstanceMetaGPU m = spc.bda_inst_meta[j];
-        if (m.flags == 0u || (m.flags & INSTANCE_EMPTY_COVERAGE) != 0u || (m.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u) continue;
-
-        SiriusInstanceXformGPU xf = spc.bda_instances[j];
-        float3 oc = ro - xf.bound_sphere.xyz;
-        float bs = dot(oc, rd);
-        float rs = max(xf.bound_sphere.w, 0.05f) + 0.04f;
-        float cs = dot(oc, oc) - rs * rs;
-        if (cs > 0.0f && bs > 0.0f) continue;
-        float ds = bs * bs - cs;
-        if (ds < 0.0f) continue;
-        if (max(0.0f, -bs - sqrt(ds)) > best_t) continue;
-
-        float3 lo, ld, scale = guide_local(xf, ro, rd, lo, ld);
-        if (scale.x == 0.0f) continue;
-
-        float t_hit = -1.0f;
-        float3 ln = float3(0.0f, 1.0f, 0.0f);
-        if ((m.flags & MESH_SPHERE_PROXY) != 0u) {
-            float qa = dot(ld, ld), qb = dot(lo, ld), qc = dot(lo, lo) - 0.25f;
-            float disc = qb * qb - qa * qc;
-            if (disc >= 0.0f && j != ignore_inst) {
-                float t = (-qb - sqrt(disc)) / max(qa, 1e-8f);
-                if (t > 0.008f && t <= best_t) {
-                    t_hit = t;
-                    ln = normalize(lo + ld * t);
-                }
-            }
-        } else {
-            float t;
-            if (!guide_box(m.mesh_asset_id, lo, ld, t, ln)) continue;
-            if (guide_volume(m.mesh_asset_id, scale) != 0ULL) volumes = true;
-            else if (j != ignore_inst) t_hit = t;
-        }
-
-        if (t_hit > 0.008f && (t_hit < best_t || (t_hit == best_t && j < out_hit_inst))) {
-            best_t = t_hit;
-            hit_any = true;
+        if (j >= inst_cap || !guide_reaches(j, ro, rd, best_t)) continue;
+        uint shape = instance_shape(scene, j, ro, rd, t, n);
+        volumes = volumes || shape == SHAPE_VOLUME;
+        if (shape == SHAPE_MET && j != ignore_inst && (t < best_t || (t == best_t && j < out_hit_inst))) {
+            best_t = t;
             out_hit_inst = j;
-            out_hit_p = ro + rd * t_hit;
-            out_hit_n = sirius_xform_normal(xf, ln);
-            out_hit_mat = (m.material_id != 0u) ? m.material_id : (j + 1u);
+            out_hit_n = n;
         }
     }
-    // Boxes are exact above. For meshes with rooms, the distance field tells how far the ray gets, and then which one it is.
-    float t;
-    if (volumes && sdf_trace(spc.bda_sdf_clipmap, ro, rd, min(best_t, 64.0f), t)) {
-        float3 p = ro + rd * t, n;
-        uint j = guide_volume_at(p, inst_cap, n);
-        if (j < inst_cap) {
-            hit_any = true;
+    bool found = best_t < 1e20f;
+    out_hit_p = ro + rd * (found ? best_t : 0.0f);
+    // Boxes are exact above. For meshes with rooms, the distance field tells how far the ray gets.
+    if (volumes && guide_march(ro, rd, min(best_t, 64.0f), t)) {
+        float3 p = ro + rd * t;
+        uint j = sdf_instance(spc.bda_sdf_clipmap, p);
+        if (j < inst_cap && guide_volume_surface(j, p, n)) {
+            found = true;
             out_hit_inst = j;
             out_hit_p = p;
             out_hit_n = (dot(n, rd) > 0.0f) ? -n : n;
-            out_hit_mat = (spc.bda_inst_meta[j].material_id != 0u) ? spc.bda_inst_meta[j].material_id : (j + 1u);
         }
     }
-    return hit_any;
+    if (!found) return false;
+    uint material = spc.bda_inst_meta[out_hit_inst].material_id;
+    out_hit_mat = (material != 0u) ? material : (out_hit_inst + 1u);
+    return true;
 #endif
 }

@@ -313,7 +313,7 @@ void cs_sirius_update(uint3 wg_id : SV_GroupID, uint ltid : SV_GroupIndex) {
                 trace_scene_ray(ray_orig, rd, self_inst, trace_cap, h_inst, h_p, h_n, h_mat_id, h_uv_lod)) {
                 uint h_ent = spc.bda_inst_meta[h_inst].entity_id;
                 SiriusSurfaceHit hm = sirius_load_secondary_surface(
-                    spc.bda_sirius_globals, h_ent, h_mat_id, h_uv_lod.xy, 2.0f, h_uv_lod.z
+                    spc.bda_sirius_globals, h_ent, h_mat_id, h_uv_lod.xy, max(h_uv_lod.z, 2.0f), h_uv_lod.z
                 );
                 float3 resolved_n;
                 if (sirius_resolve_hit_normal(h_n, rd, hm.mat_flags, resolved_n)) {
