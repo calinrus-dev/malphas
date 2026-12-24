@@ -14,7 +14,7 @@ static void free_temp_meshes(TempMesh* arr, uint32_t count) {
 static void fill_unit_bounds(GpuMeshBounds32* b, const float* pos, uint32_t vcount) {
     b->min_p[0] = b->min_p[1] = b->min_p[2] =  1e30f;
     b->max_p[0] = b->max_p[1] = b->max_p[2] = -1e30f;
-    b->proxy_flags = 0u; b->pad1 = 0.0f;
+    b->proxy_flags = 0u; b->open_faces = 0u;
     for (uint32_t i = 0u; i < vcount; ++i) {
         for (int k = 0; k < 3; ++k) {
             float v = pos[i * 3u + (uint32_t)k];

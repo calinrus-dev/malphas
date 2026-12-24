@@ -7,7 +7,7 @@ void cs_probe(uint3 tid : SV_DispatchThreadID) {
     float3 origin = float3(0, 0, -2);
     float3 dir = i == 0 ? float3(0, 0, 1)
         : normalize(float3(float(i % 17) - 8.0f, float(i / 17) - 7.0f, 9.0f));
-    uint* result = (uint*)spc.bda_pick_readback + i * 7u;
+    uint* result = (uint*)spc.bda_pick_readback + i * 8u;
     uint id, mat, slot;
     float3 p, n;
     float3 uv_lod;
@@ -27,4 +27,5 @@ void cs_probe(uint3 tid : SV_DispatchThreadID) {
         if (guide_candidate(ray, origin, 1e20f) < spc.scene_slots) ++candidates;
     }
     result[6] = candidates;
+    result[7] = bounce ? asuint(n.z) : 0u;
 }

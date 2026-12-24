@@ -50,21 +50,39 @@ float sdf_voxel_size(SdfClipmapHeader64* hdr, float3 p) {
     return hdr[0].base_voxel_size * float(1u << min(sdf_cascade(hdr, p), 2u));
 }
 
+// Where a ray meets the distance field. One that skims a wall runs out of steps beside it and ends there: past the loop it
+// would see the sky. False if it leaves the clipmap or gets to t_end.
+bool sdf_trace(uint64_t clipmap, float3 ro, float3 rd, float t_end, out float t) {
+    t = 1.65f * sdf_voxel_size((SdfClipmapHeader64*)clipmap, ro);
+    for (uint st = 0u; st < 72u && t < t_end; ++st) {
+        uint cas;
+        float d = sample_sdf(clipmap, ro + rd * t, cas);
+        if (cas >= 3u) return false;
+        float eps = 0.015f * float(1u << cas);
+        if (d <= eps) return true;
+        t += max(d * 0.90f, eps * 0.75f);
+    }
+    return t < t_end;
+}
+
 bool sdf_visible(uint64_t clipmap, float3 ro, float3 rd, float t_max) {
     SdfClipmapHeader64* hdr = (SdfClipmapHeader64*)clipmap;
     if (clipmap == 0ULL) return true;
     if (hdr[0].flags == 0u) return true;
-    float t     = 1.65f * sdf_voxel_size(hdr, ro);
     float t_end = t_max - 2.0f * sdf_voxel_size(hdr, ro + rd * t_max); // voxel rounding, proxy thickness and hit epsilon
-    if (t >= t_end) return true;
-    for (uint st = 0u; st < 48u; ++st) {
-        uint cas;
-        float d = sample_sdf(clipmap, ro + rd * t, cas);
-        if (cas >= 3u) return true;
-        float eps = 0.015f * float(1u << cas);
-        if (d <= eps) return false;
-        t += max(d * 0.90f, eps * 0.75f);
-        if (t >= t_end) return true;
-    }
-    return false;
+    float t;
+    return !sdf_trace(clipmap, ro, rd, t_end, t);
+}
+
+// Direction away from the nearest surface.
+float3 sample_sdf_normal(uint64_t clipmap, float3 p) {
+    float h = max(0.5f * sdf_voxel_size((SdfClipmapHeader64*)clipmap, p), 0.05f);
+    uint c;
+    float d0 = sample_sdf(clipmap, p + float3( h, -h, -h), c);
+    float d1 = sample_sdf(clipmap, p + float3(-h, -h,  h), c);
+    float d2 = sample_sdf(clipmap, p + float3(-h,  h, -h), c);
+    float d3 = sample_sdf(clipmap, p + float3( h,  h,  h), c);
+    float3 g = float3(d0 - d1 - d2 + d3, -d0 - d1 + d2 + d3, -d0 + d1 - d2 + d3);
+    float l2 = dot(g, g);
+    return (l2 > 1e-12f) ? (g * rsqrt(l2)) : float3(0.0f, 1.0f, 0.0f);
 }

@@ -102,6 +102,23 @@ The World Cache held light only for visible surfaces and for the faces of the bo
 - **The gallery (`04`) and the grazing floor (`09`) lose PSNR in Tier 1.** The references use a GGX metal without multiple scattering, which darkens as it gets rougher. The engine keeps that energy, and missing cache light used to hide the difference. In `09` the loss is bloom: without it the error falls.
 - **The references stop at 8 path segments.** The engine does not. A path without a limit carries 1 % more light in scenes `01` and `05`, 3 % in `03`, `06`, `07` and `10`, and 8 % in `11`.
 
+### Distance Volumes in Tier 0
+
+Tier 0 stood in for every imported mesh with its box, so the inside of a building was solid. A mesh now has a volume of distances to its surface. Measured without ray queries on the same GPU:
+
+| Scene | Before | After |
+| --- | ---: | ---: |
+| Golden Master, mean PSNR of 12 scenes | 21.61 dB | 24.29 dB |
+| Intel Sponza in plain grey under a sky of radiance 1, energy against a path tracer | 0.004 | 0.70 |
+| The same, relative rms error | 1.40 | 0.53 |
+| Intel Sponza, frame at 1280x720 | 4.1 ms | 6.3 ms |
+
+- The volumes of Sponza take 15 MB and those of Bistro (exterior) 42 MB. They are built on the job pool while the pack loads.
+- A reflection that leaves the screen now ends at the wall that the clipmap shows, lit by the World Cache. That gives `04_rough_metallic_gallery` 1.9 dB and `02_cornell_glossy_boxes` 1.2 dB.
+- World Cache rays took the normal of a box from where they hit it, and on a flat wall that gave a direction along the wall. They now take the face that they cross. `11_white_furnace_room` gains 10.8 dB, `07_thin_wall_leak_test` 8.0 dB and `10_double_sided_baffles` 5.4 dB.
+- `09_grazing_floor_reflections` loses 3.0 dB and `12_high_contrast_alcove` 2.7 dB. Every bounce in Tier 0 has an albedo of `0.72`, and the walls of those scenes are darker.
+- Openings below about two cells close. Beyond the clipmap, `30 m` from the camera, meshes with a volume block nothing.
+
 ## Headless NVIDIA L4 (24 GB Ada) Reference Benchmarks
 
 Measured on Colab NVIDIA L4 (`24 GB`, driver `580.82.07`, Vulkan `1.4.312` + `VK_KHR_ray_query`) via [`bench/colab_l4_aaa_suite.sh`](../bench/colab_l4_aaa_suite.sh) and [`bench/colab_l4_bistro.sh`](../bench/colab_l4_bistro.sh):
@@ -124,4 +141,4 @@ Measured on Colab NVIDIA L4 (`24 GB`, driver `580.82.07`, Vulkan `1.4.312` + `VK
 
 1. Wire `ltc_ggx_64.bin` (already uploaded via `LutBankHeaderGPU::bda_ltc_ggx`) into area-light specular evaluation in `shaders/visibility_resolve.slang` once rectangular/polygonal emitters are exposed as analytic area lights.
 2. Startup mounting of `assets/acoustics/phoenix_fem_modal_72.bin` and `phoenix_early_reflections.bin` is now live in `runtime/player/entry_player.mojo` and `runtime/workbench/app.mojo` via `audio_mount_default_acoustics` (`modules/audio/modal_synth.mojo`).
-3. Evaluate finer thin-occluder SDF proxies / `VK_KHR_opacity_micromap` for sub-voxel walls (`06_color_bleed_corridor` Tier-0 SDF).
+3. Evaluate finer cells for thin occluders in the distance volumes, or `VK_KHR_opacity_micromap` (`06_color_bleed_corridor` Tier-0 SDF).

@@ -72,7 +72,7 @@ typedef struct GpuMeshAsset {
     uint64_t vertex_pos_bda;
     uint64_t vertex_attr_bda;
     uint64_t index_bda;
-    uint64_t meshlet_desc_bda;
+    uint64_t volume_bda;
     uint64_t meshlet_bounds_bda;
     uint32_t index_count;
     uint32_t meshlet_count;
@@ -342,6 +342,7 @@ typedef struct MalphasVkRenderer {
     BdaBuffer         buf_indices;
     BdaBuffer         buf_mesh_bounds;
     BdaBuffer         buf_guide_nodes;
+    BdaBuffer         buf_mesh_volumes;
     BdaBuffer         buf_materials;
     BdaBuffer         buf_mesh_assets;
     uint32_t          mesh_count, material_count, pak_inst_count, pak_insts_seeded, outdoor_sky, sun_override_active, no_sun;

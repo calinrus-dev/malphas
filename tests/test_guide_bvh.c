@@ -2,11 +2,12 @@
 #include "vk_internal.h"
 #include "vk_guide_bvh.h"
 #include "probe_dispatch.h"
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
 enum { N = 4097, Rays = 256 };
-typedef uint32_t Results[Rays][7];
+typedef uint32_t Results[Rays][8];
 typedef struct {
     SiriusGlobalsGPU globals;
     InstanceSurfaces surfaces;
@@ -56,6 +57,24 @@ int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
         printf("ecs=%u owner=%u mapped=%u\n", push.fb_width, owner, s->results[0][4]);
         if (s->results[0][4] != (owner == Entity ? Slot : UINT32_MAX)) return 1;
     }
+
+    /* Ray 0 starts at z = -2 and goes to +z. Both sides of a wall, a box, and a box around the start. */
+    static const struct { float lo, hi, z; uint32_t open_faces, hit; float at, normal; } boxes[] = {
+        {0, 0, 0, 63u ^ 16u, 1, 0, -1}, {0, 0, 0, 63u ^ 32u, 1, 0, 1}, {-.5f, .5f, 0, 0, 1, -.35f, -1},
+        {-.5f, .5f, 0, 16u, 1, .35f, 1}, {-.5f, .5f, 0, 16u | 32u, 0, 0, 0}, {-.5f, .5f, -2, 0, 1, -1.65f, 1},
+    };
+    for (unsigned k = 0; k < sizeof(boxes)/sizeof(boxes[0]); ++k) {
+        s->bounds[0] = (GpuMeshBounds32){{-.5f,-.5f,boxes[k].lo},0,{.5f,.5f,boxes[k].hi},boxes[k].open_faces};
+        place(s, Slot, 0, 0, 0, boxes[k].z);
+        dispatch(&push, 1, 1, 1);
+        float at, normal;
+        memcpy(&at, &s->results[0][3], sizeof(at));
+        memcpy(&normal, &s->results[0][7], sizeof(normal));
+        printf("box=%u shadow=%u hit=%u at=%g normal=%g\n", k, s->results[0][0], s->results[0][1], at, normal);
+        if (s->results[0][0] != boxes[k].hit || s->results[0][1] != (boxes[k].hit ? Slot : UINT32_MAX)) return 1;
+        if (fabsf(at - boxes[k].at) > 1e-5f || fabsf(normal - boxes[k].normal) > 1e-5f) return 1;
+    }
+    s->bounds[0] = (GpuMeshBounds32){{-.5f,-.5f,-.5f},0,{.5f,.5f,.5f},0};
 
     s->globals.flags = 0;
     s->globals.active_instance_count = N;
