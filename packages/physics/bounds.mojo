@@ -6,14 +6,16 @@ from math.xform import QuatTile, TileBool, TileU32
 from .jobs import LoopArgs
 from .storage import COL_REACH, COL_START, _align64
 from .types import (
-    BODY_FLAG_ALIVE, BODY_FLAG_DIRTY_OUT, BODY_FLAG_DYNAMIC, BODY_FLAG_KINEMATIC, BODY_FLAG_SLEEPING,
+    BODY_FLAG_ALIVE, BODY_FLAG_DIRTY_OUT, BODY_FLAG_DYNAMIC, BODY_FLAG_JOINED, BODY_FLAG_KINEMATIC, BODY_FLAG_SLEEPING,
     BODY_SPEED_LIMIT, SHAPE_BOX, SHAPE_HULL, SHAPE_PLANE, SHAPE_SPHERE,
 )
 from .world import PhysicsWorld
 
 # Contacts exist from this gap on, so a resting body keeps all its points.
 comptime CONTACT_MARGIN: Float32 = 0.005
-# No margin is wider than this share of the inner radius. Faster motion belongs to the sweep tests.
+# No margin is wider than this share of the inner radius. Faster motion belongs to the sweep tests, which
+# stop a body on its own. They would tear a joined one off the others, so that one gets the whole way
+# against what does not move.
 comptime MARGIN_SHARE: Float32 = 0.5
 
 
@@ -176,7 +178,8 @@ def stretch_bounds(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) ->
         var reach = (sqrt(v.dot(v)) + sqrt(w.dot(w)) * sqrt(shape[0].dot(shape[0]))) * t + fall
         reach_col.unsafe_store[width=TILE_WIDTH](i, moves.select(reach, zero))
         var share = load_col(world, world.off_inner, i) * TileF32(MARGIN_SHARE)
-        var margin = min(TileF32(CONTACT_MARGIN), share) + min(reach, share)
+        var joined = (world.u32_col(world.off_flags).unsafe_load[width=TILE_WIDTH](i) & BODY_FLAG_JOINED).ne(0)
+        var margin = min(TileF32(CONTACT_MARGIN), share) + joined.select(reach, min(reach, share))
         var ext = body_extents(world, i)
         ext = Vec3Tile(ext.x + margin, ext.y + margin, ext.z + margin)
         var p = load_col3(world, world.off_px, world.off_py, world.off_pz, i)
@@ -189,8 +192,12 @@ def pair_margin(world: PhysicsWorld, a: Int, b: Int) -> Float32:
     """Gap below which a pair gets a contact: a fixed margin plus what the pair can close."""
     var inner = world.f32_col(world.off_inner)
     var reach = world.f32_col(scratch_column(world, COL_REACH))
+    var flags = world.u32_col(world.off_flags)
     var share = min(inner[unsafe_offset=a], inner[unsafe_offset=b]) * MARGIN_SHARE
-    return min(CONTACT_MARGIN, share) + min(reach[unsafe_offset=a] + reach[unsafe_offset=b], share)
+    var way = reach[unsafe_offset=a] + reach[unsafe_offset=b]
+    if (flags[unsafe_offset=a] & BODY_FLAG_JOINED) == 0 or (flags[unsafe_offset=b] & BODY_FLAG_DYNAMIC) != 0:
+        way = min(way, share)
+    return min(CONTACT_MARGIN, share) + way
 
 
 def settle_bounds(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:

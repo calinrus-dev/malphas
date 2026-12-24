@@ -261,5 +261,20 @@ def test_disabled_joint_wakes_its_bodies() raises:
     assert_almost_equal(physics_get_position(w, bob).y, Float32(-0.905), atol=0.1)
 
 
+def test_a_joint_holds_while_one_end_hits_the_floor() raises:
+    """A body that crosses the floor in one step goes back to it, but not without what it is joined to."""
+    for speed in [Float32(6), Float32(12), Float32(24)]:
+        var w, bank = rig(-9.81)
+        _ = physics_spawn_body(w, BodyDesc.static_box(Vec3f(0, -1, 0), Vec3f(10, 1, 10)))
+        var shin = physics_spawn_body(w, box(Vec3f(0, 1.3, 0), Vec3f(0.05, 0.2, 0.05), 4))
+        var foot = physics_spawn_body(w, box(Vec3f(0, 1.05, 0.05), Vec3f(0.05, 0.04, 0.12), 1))
+        _ = physics_joint_add(bank, JOINT_DISTANCE, shin, foot, Vec3f(0, -0.21, 0), Vec3f(0, 0.04, -0.05))
+        for body in [shin, foot]:
+            physics_set_velocity(w, body, Vec3f(1, -speed, 0))
+        for _ in range(60):
+            physics_step(w, bank, DT)
+            assert_true(_gap(w, bank, 0) < Float32(0.02))
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
