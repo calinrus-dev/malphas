@@ -719,6 +719,8 @@ struct World(Movable):
         return 0 if len(out_buf) == 0 else Int(ecs_world_snapshot_save(self._raw, UInt64(Int(out_buf.unsafe_ptr())), UInt64(len(out_buf)), exact_handles))
 
     def load_snapshot(mut self, data: ImmSpan[UInt8, _], replace_existing: Bool = True) raises EcsError -> Int:
+        if self._raw.readers != 0:
+            raise EcsError.world_in_use
         if len(data) == 0:
             raise EcsError.corrupt_snapshot
         var rc = ecs_world_snapshot_load(self._raw, self._alloc, self._free, UInt64(Int(data.unsafe_ptr())), UInt64(len(data)), 0, replace_existing)

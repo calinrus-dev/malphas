@@ -408,7 +408,10 @@ def ecs_world_snapshot_load(
     - Pass 2 restores planar, hot blobs, cold blobs, SparsePools, Relations, Hierarchy depth buckets, and change_epoch.
     - Exact snapshots preserve empty archetypes and validated GPU slot identities.
     - Components with a saved schema take the id that their hash has in the world.
+    - Returns -6 while a query loop is alive.
     """
+    if world.readers != 0:
+        return -6
     var addr = in_buf_addr
     if in_buf_addr != 0 and buf_bytes >= 44 and (_read_u32(in_buf_addr + 24) & SNAP_FLAG_HAS_SCHEMAS) != 0:
         var rc = _snapshot_match_schemas(world, alloc_fn, free_fn, addr, buf_bytes)

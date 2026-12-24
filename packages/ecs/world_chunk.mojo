@@ -166,7 +166,7 @@ def _promote_or_chain_fixed(
     var c_cols = Int(arch_p[].cold_blob_col_count)
     var cur_tiles = Int(hdr[].entity_capacity) >> 3
     var nxt_tiles = next_fixed_tile_tier(cur_tiles)
-    if nxt_tiles > 0 and arch_p[].slab_count == 1:
+    if nxt_tiles > 0 and arch_p[].slab_count == 1 and world.readers == 0:
         var need = slab_bytes_for_exact_blobs(
             nxt_tiles, Int(arch_p[].col_count), b_cols, arch_p[].blob_elem_sizes, arch_p[].blob_planar_mask
         )
@@ -239,7 +239,7 @@ def _promote_or_chain_adaptive(
 ) -> UInt64:
     var hdr = slab_header(tail)
     var next_bytes = next_slab_tier_bytes(Int(hdr[].capacity_bytes))
-    if next_bytes > 0 and arch_p[].slab_count == 1:
+    if next_bytes > 0 and arch_p[].slab_count == 1 and world.readers == 0:
         var new_slab = _arena_alloc_slab(world, alloc_fn, next_bytes)
         if new_slab == 0:
             return 0

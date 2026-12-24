@@ -104,6 +104,8 @@ struct EcsWorld(Copyable, Movable):
     var last_arch_prefab: UInt64
     var last_arch_idx: Int32
     var has_pending_cmds: UInt32
+    # Query loops alive now. Rows must stay where they are for them, so the calls that would move or free one refuse.
+    var readers: UInt32
 
     @staticmethod
     @always_inline
@@ -114,7 +116,7 @@ struct EcsWorld(Copyable, Movable):
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
             1, 0, 1, 0, 0, 1, 0,
             0, 0, 0, 0, 0, 0, 0,
-            0, 0, 0, 0, 0, -1, 0,
+            0, 0, 0, 0, 0, -1, 0, 0,
         )
 
     @always_inline
@@ -443,7 +445,7 @@ def ecs_world_init(
         0, 0, UInt32(cap), 1, 0, 0, 0, 1, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         1, 0, 1, 0, 0, 1, 0,
         0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, -1, 0,
+        0, 0, 0, 0, 0, -1, 0, 0,
     )
 
     var ah = world.arch_hash()
