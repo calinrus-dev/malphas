@@ -8,6 +8,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 ### Added
 - **Tier 0:** imported meshes light and shade with their own shape, stretched ones too. Without ray tracing every mesh stood in as a solid box, so the inside of a building was black. Reflections that leave the screen show the walls and their light. Flat walls pass on the light they get, and a flat lamp shines from its front only. Bounced light and reflections take the color of the surface they come from, where they took a fixed grey. The Golden Master mean rises from 21.6 to 26.3 dB. The distance field takes 18 MiB of video memory, 12 more.
 - **Physics:** convex hulls, collision layers, and snapshots that go back to a moment with the same bits. A step splits over the threads of the host.
+- **ECS:** `ecs_set_rotation` turns an entity about any axis, and children with a basis (`ecs_add_basis`) inherit the rotation and the scale of their parent.
 - **C SDK:** 61 functions for components, change tracking, relations, prefabs, world settings, fixed steps and queries. Existing structs and ABI versions do not change.
 - **Workbench:** a recovery copy beside each scene, offered in a banner after a crash.
 - **Projects:** `pak=` in `malphas.project` names a scene pack that `malphas pack` ships with the game.
