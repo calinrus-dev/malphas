@@ -11,6 +11,7 @@ from math.vec import (
     clarberg_oct_encode,
     pack_rgb9e5,
 )
+from sirius.light_guide import guide_normal_bins
 from sirius.sirius import (
     COORD_MAX_18B,
     COORD_MIN_18B,
@@ -149,6 +150,25 @@ def test_lossless_invertible_spatial_key_and_floor() raises:
     assert_equal(uc[1], COORD_MAX_18B)
     assert_equal(uc[2], Int32(0))
     assert_equal(uc[3], UInt32(7))
+
+
+def test_noise_keeps_the_key_of_an_axis() raises:
+    # The shader encoder has the same table in test_albedo_bench.py.
+    var noise = [
+        (Float32(0.0), Float32(0.0)), (Float32(1e-4), Float32(1e-4)), (Float32(-1e-4), Float32(1e-4)),
+        (Float32(1e-4), Float32(-1e-4)), (Float32(-1e-4), Float32(-1e-4)), (Float32(-0.19), Float32(0.0)),
+    ]
+    for i in range(len(noise)):
+        var a = noise[i][0]
+        var b = noise[i][1]
+        var normals = [
+            Vec3f(1, a, b), Vec3f(-1, a, b), Vec3f(a, 1, b), Vec3f(a, -1, b), Vec3f(a, b, 1), Vec3f(a, b, -1),
+            Vec3f(0.3, 1, 0), Vec3f(-0.3, 1, 0), Vec3f(-0.3, -0.3, -1),
+        ]
+        var expected = [74, 4, 47, 40, 44, 77, 47, 37, 0]
+        for k in range(len(normals)):
+            var bins = guide_normal_bins(normals[k])
+            assert_equal(Int(bins[0] * 10 + bins[1]), expected[k])
 
 
 def test_two_choice_hash_and_distribution() raises:

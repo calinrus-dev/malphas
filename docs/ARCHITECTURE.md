@@ -236,7 +236,7 @@ Sirius GI uses radiance-cached path guiding. Compare [the Mojo implementation](.
 ### 6.1. Lossless Invertible 64-Bit Spatial Key & 2-Choice `fmix64` Hashing
 - **Invertible Spatial Key (`64 bit`, `key == 0` reserved for empty):**
   - `bit 0`: `1` (occupied sentinel)
-  - `bits 1..6`: 6-bit quantized surface normal (`nx | (ny << 3)`)
+  - `bits 1..6`: 6-bit quantized surface normal (`nx | (ny << 3)`). The bins meet at the axes, so a normal within 11 degrees of an axis counts as the axis.
   - `bits 7..9`: 3-bit cascade index (`0..7`)
   - `bits 10..27`, `28..45`, `46..63`: signed 18-bit `iz`, `iy`, `ix` cell coordinates computed via true `floor()` (zero sign discontinuity across origin)
   - `unpack_spatial_guide_key` recovers exact `(ix, iy, iz, cascade)` on GPU so `cs_sirius_invalidate` can test cell bounds directly against `DirtyWorldAabb[]` with zero auxiliary coordinate storage.
