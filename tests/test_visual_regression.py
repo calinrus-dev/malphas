@@ -54,7 +54,7 @@ def _run_cli(*cli_args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def _lit_floor(emitter_normal: float, mirrored: bool) -> str:
+def _lit_floor(emitter_normal: float, mirrored: bool, emission: float = 1.0) -> str:
     """glTF of a floor under a panel that shines down. A mirrored node draws the same panel: its mesh is mirrored too."""
     side = -1.0 if mirrored else 1.0
     quads = [
@@ -74,7 +74,7 @@ def _lit_floor(emitter_normal: float, mirrored: bool) -> str:
         "nodes": [{"mesh": 0}, {"mesh": 1, "scale": [side, 1, 1]}], "meshes": meshes,
         "materials": [
             {"pbrMetallicRoughness": {"baseColorFactor": [0.7, 0.7, 0.7, 1], "metallicFactor": 0}},
-            {"pbrMetallicRoughness": {"baseColorFactor": [0, 0, 0, 1], "metallicFactor": 0}, "emissiveFactor": [1, 1, 1]},
+            {"pbrMetallicRoughness": {"baseColorFactor": [0, 0, 0, 1], "metallicFactor": 0}, "emissiveFactor": [emission] * 3},
         ],
         "accessors": [
             {"bufferView": i, "componentType": 5126, "count": 4, "type": "VEC3", "min": lo, "max": hi}
@@ -446,6 +446,28 @@ class LiveHeadlessVulkanTests(unittest.TestCase):
                 )
                 for name, image in zip(list(panels)[1:], others):
                     self.assertGreater(compare_images(plain, image).psnr, 40.0, f"{name} {env}")
+
+    def test_live_dim_scene_is_shown_dimmer_and_visible(self) -> None:
+        if _live_render_assets() is None:
+            self.skipTest("live headless Vulkan artifacts not present in build/")
+        luma = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            night = Path(tmp) / "night.hdr"
+            night.write_bytes(b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4 +X 8\n" + bytes(4 * 8 * 4))
+            for light in (1.0, 1 / 16):
+                (Path(tmp) / "floor.gltf").write_text(_lit_floor(-1.0, False, light), encoding="utf-8")
+                subprocess.run([
+                    sys.executable, str(SCRIPTS_DIR / "malphas_baker.py"), "--instanced",
+                    "--in", f"{tmp}/floor.gltf", "--out", f"{tmp}/floor.mpak",
+                ], check=True, capture_output=True)
+                image = self._render(
+                    Path(tmp) / "floor.ppm", {}, "--pak", f"{tmp}/floor.mpak", "--no-sun", "--no-local-lights",
+                    "--hdri", str(night), "--cam-lookat", "0,2.2,4.5,0,0,0,50",
+                    "--width", "160", "--height", "90", "--max-frames", "120",
+                )
+                luma[light] = analyze_frame(image).mean_luma
+        self.assertGreater(luma[1 / 16], 0.3 * luma[1.0])
+        self.assertLess(luma[1 / 16], 0.9 * luma[1.0])
 
     def test_live_closed_room_stays_dark_under_a_bright_sky(self) -> None:
         """Nothing lets the sky in, whichever way a wall faces and at every edge."""

@@ -760,7 +760,7 @@ float3 apply_tonemap_srgb(float3 hdr, uint mode) {
 }
 
 // Physical Rayleigh + Mie Atmospheric Sky & Sun Disc
-float3 eval_physical_sky(float3 ray_dir, float3 sun_dir, uint sky_mode, float sun_scale) {
+float3 eval_physical_sky(float3 ray_dir, float3 sun_dir, uint sky_mode, float sun_scale, bool sun_disc) {
     float3 d = normalize(ray_dir);
     float3 s = normalize(sun_dir);
     float h = saturate(d.y);
@@ -772,10 +772,10 @@ float3 eval_physical_sky(float3 ray_dir, float3 sun_dir, uint sky_mode, float su
         : lerp(horizon * 0.55f, ground, saturate(-d.y * 3.0f));
 
     float cos_t = max(dot(d, s), 0.0f);
-    float mie_halo = pow(cos_t, 8.0f) * 0.28f + pow(cos_t, 64.0f) * 0.65f;
-    float sun_disc = smoothstep(0.99935f, 0.99975f, cos_t) * 14.0f;
+    float glow = pow(cos_t, 8.0f) * 0.14f + pow(cos_t, 64.0f) * 0.325f;
+    if (sun_disc) glow += smoothstep(0.99935f, 0.99975f, cos_t) * 7.0f;
     float3 sun_tint = (sky_mode == 2u) ? float3(1.0f, 0.45f, 0.20f) : float3(1.0f, 0.92f, 0.78f);
-    return (sky * ((sky_mode == 2u) ? 0.85f : 1.38f)) + sun_tint * (mie_halo + sun_disc) * sun_scale;
+    return sky * ((sky_mode == 2u) ? 0.6f : 0.65f) + sun_tint * glow * sun_scale;
 }
 
 // Equirectangular UV projection for HDRI IBL sampling

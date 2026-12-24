@@ -404,7 +404,7 @@ bool try_shade_overlay_or_bg(
             float3 sky_hdr = has_ibl
                 ? g_bindless_textures[NonUniformResourceIndex(ext[0].pad.x)]
                       .SampleLevel(g_bindless_samplers[1], equirect_uv_from_dir(ray_d), 0.0f).rgb
-                : eval_physical_sky(ray_d, pc.sun_dir, lh.sky_mode, lh.sun_intensity);
+                : eval_physical_sky(ray_d, pc.sun_dir, lh.sky_mode, lh.sun_intensity, true);
             if (hdr_mode) out_col = float4(max(sky_hdr, float3(0.0f, 0.0f, 0.0f)), 1.0f);
             else out_col = float4(apply_tonemap_srgb(sky_hdr * (((lh.flags & ENV_FLAG_EXPOSURE) != 0u) ? exp2(-lh.exposure_ev100) : 1.0f), lh.tonemap_mode), 1.0f);
         } else {
@@ -653,7 +653,7 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
             ? g_bindless_textures[NonUniformResourceIndex(ext[0].pad.x)]
                   .SampleLevel(g_bindless_samplers[1], equirect_uv_from_dir(R), mat.roughness * ibl_max_mip).rgb
             : ((outdoor || lh.sky_mode != 0u)
-                ? eval_physical_sky(R, sun, lh.sky_mode, lh.sun_intensity) * 0.38f
+                ? eval_physical_sky(R, sun, lh.sky_mode, lh.sun_intensity, false)
                 : lerp(float3(0.015f, 0.020f, 0.030f), float3(0.72f, 0.64f, 0.52f), saturate(R.y * 0.5f + 0.5f)));
         float env_spec_w = (1.0f - mat.roughness) * (1.0f - mat.roughness);
         float spec_rt_blend = (spec_rt_sample.a > 0.01f) ? (spec_rt_sample.a * smoothstep(0.65f, 0.48f, mat.roughness)) : 0.0f;
@@ -688,7 +688,7 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
         if (lh.fog_density > 1e-5f) {
             float cam_d = length(P - cam_pos);
             float fog_f = 1.0f - exp(-cam_d * lh.fog_density);
-            float3 fog_c = eval_physical_sky(normalize(P - cam_pos), sun, lh.sky_mode, lh.sun_intensity) * 0.55f;
+            float3 fog_c = eval_physical_sky(normalize(P - cam_pos), sun, lh.sky_mode, lh.sun_intensity, false);
             hdr = lerp(hdr, fog_c, saturate(fog_f));
         }
         if (hdr_mode) {

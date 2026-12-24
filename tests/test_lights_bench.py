@@ -57,7 +57,7 @@ export __extern_cpp float scene_sun(uint64_t camera) {
 }
 export __extern_cpp float sky_glow(float scale) {
     float3 up = float3(0, 1, 0);
-    return eval_physical_sky(up, up, 1u, scale).x - eval_physical_sky(up, -up, 1u, scale).x;
+    return eval_physical_sky(up, up, 1u, scale, true).x - eval_physical_sky(up, -up, 1u, scale, true).x;
 }
 """)
             subprocess.run(["slangc", src, "-I", ROOT / "shaders", "-target", "shader-sharedlib", "-o", lib], check=True)
