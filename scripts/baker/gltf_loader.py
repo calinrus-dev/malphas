@@ -512,6 +512,15 @@ def load_gltf_or_glb_instanced(
             else:
                 tangents = compute_tangents(positions, normals, uvs, indices)
 
+            # Primitives often share one vertex buffer. With only its own vertices, a mesh also has only its own bounds.
+            used = sorted(set(indices))
+            if len(used) < len(positions) and not rig and not targets:
+                slots = {vertex: slot for slot, vertex in enumerate(used)}
+                indices = [slots[vertex] for vertex in indices]
+                positions, normals, uvs, tangents = (
+                    [values[vertex] for vertex in used] for values in (positions, normals, uvs, tangents)
+                )
+
             sub_name = mname if pi == 0 else f"{mname}_{pi}"
             new_id = len(meshes)
             skin_blob: bytes | None = None

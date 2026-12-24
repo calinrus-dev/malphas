@@ -42,7 +42,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - **Scene files:** a load matches components by schema, so a scene edited over two sessions loads in the Player.
 - **Assistant tools:** `read_file` refuses `.env*`, escaped text is decoded, unknown names are refused, and `spatial_view` lists the entities in view first.
 - **Hosts:** the Linux host exits when the X server dies. The Win32 host asks before closing, keeps drags that leave the window, releases keys on focus loss, handles Alt+F4 and scales with the display.
-- **glTF import:** normal maps without authored tangents are no longer inverted. Bake those packs again. Sparse accessors and shared texture transforms are applied, and a missing image or an oversized mesh stops the bake. A material without textures keeps its factors, and a skinned mesh stays under a moved armature.
+- **glTF import:** normal maps without authored tangents are no longer inverted. Bake those packs again. Sparse accessors and shared texture transforms are applied, and a missing image or an oversized mesh stops the bake. A material without textures keeps its factors, and a skinned mesh stays under a moved armature. A primitive keeps only the vertices it uses, so its bounds are its own.
 - **Android:** the library is linked with 16 KiB pages. The picture stays upright on a turned screen, a frame lost to an outdated swapchain is drawn again, and a new touch no longer jumps the camera.
 - **Window:** a failed swapchain rebuild is tried again on the next frame instead of drawing without one.
 - **Packaged games:** the bundles ship the acoustic tables.

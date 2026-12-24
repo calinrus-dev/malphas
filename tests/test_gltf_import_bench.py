@@ -378,6 +378,34 @@ class GltfImportComplianceTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     bake(broken)
 
+    def test_primitives_that_share_vertices_keep_their_own(self):
+        """Two triangles 100 m apart in one vertex buffer."""
+        corners = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (100, 0, 0), (101, 0, 0), (100, 1, 0)]
+        blob = b"".join(struct.pack("<3f", *p) for p in corners) + struct.pack("<6I", 0, 1, 2, 3, 4, 5)
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / "two.bin").write_bytes(blob)
+            (d / "two.gltf").write_text(json.dumps({
+                "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+                "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": i} for i in (1, 2)]}],
+                "accessors": [
+                    {"bufferView": 0, "componentType": 5126, "count": 6, "type": "VEC3"},
+                    {"bufferView": 1, "componentType": 5125, "count": 3, "type": "SCALAR"},
+                    {"bufferView": 1, "byteOffset": 12, "componentType": 5125, "count": 3, "type": "SCALAR"},
+                ],
+                "bufferViews": [
+                    {"buffer": 0, "byteOffset": 0, "byteLength": 72}, {"buffer": 0, "byteOffset": 72, "byteLength": 24},
+                ],
+                "buffers": [{"uri": "two.bin", "byteLength": len(blob)}],
+            }))
+            baker.bake_gltf_to_mpak(d / "two.gltf", d / "two.mpak", instanced=True)
+            entries = _read_mpak_entries(d / "two.mpak")
+            for i, x in enumerate((0.0, 100.0)):
+                mesh = _mpak_get(entries, f"mesh/{i}.mmesh")
+                vertices, indices = struct.unpack_from("<2I", mesh, 16)
+                lo, hi = struct.unpack_from("<3f", mesh, 32), struct.unpack_from("<3f", mesh, 48)
+                self.assertEqual((vertices, indices, lo, hi), (3, 3, (x, 0.0, 0.0), (x + 1.0, 1.0, 0.0)))
+
     def test_generated_tangents_match_an_authored_one(self):
         # A front quad with V down, as every glTF exporter writes it. Its authored tangent is (1, 0, 0, +1).
         points = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0), (0.0, 1.0, 0.0)]
