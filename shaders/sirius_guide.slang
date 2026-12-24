@@ -300,7 +300,7 @@ void cs_sirius_update(uint3 wg_id : SV_GroupID, uint ltid : SV_GroupIndex) {
         uint c = bin_idx & 3u;
         float ju = frac(rj_u + float(c * 5u + r * 3u) * 0.27182818f);
         float jv = frac(rj_v + float(r * 7u + c * 2u) * 0.31415926f);
-        float2 uv = float2((float(c) + 0.15f + 0.70f * ju) * 0.25f, (float(r) + 0.15f + 0.70f * jv) * 0.25f);
+        float2 uv = float2(float(c) + ju, float(r) + jv) * 0.25f; // the whole bin: the sum below weighs all directions alike
         float3 rd = clarberg_decode_vis(uv);
         float cos_w = max(dot(rd, world_n), 0.0f);
 
