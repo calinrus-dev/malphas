@@ -189,6 +189,7 @@ comptime BODY_FLAG_DIRTY_OUT: UInt32 = 1 << 4
 comptime BODY_FLAG_TRIGGER: UInt32 = 1 << 5
 comptime BODY_FLAG_CCD: UInt32 = 1 << 6
 comptime ALL_LAYERS: UInt32 = 0xFFFFFFFF
+comptime BODY_FLAG_JOINED: UInt32 = 1 << 7  # Held by a joint. Set by each step
 
 comptime INVALID_BODY: UInt64 = 0xFFFFFFFFFFFFFFFF
 

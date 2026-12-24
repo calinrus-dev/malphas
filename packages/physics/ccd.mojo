@@ -12,11 +12,12 @@ from math.xform import Quat, TileU32
 from .bounds import MARGIN_SHARE, body_extents, load_col3, load_start, scratch_column, store_bounds
 from .broadphase import find_fast_pairs
 from .distance import NEVER, ConvexCore, TouchTime, Vec3d, _wide, core_touch_time
+from .dynamics import load_displacement
 from .joint_bank import PhysicsJointBank, drop_joined_pairs, joint_bodies
 from .storage import COL_START
 from .types import (
-    BODY_FLAG_ALIVE, BODY_FLAG_CCD, BODY_FLAG_DYNAMIC, BODY_FLAG_SLEEPING, BODY_FLAG_TRIGGER, SHAPE_BOX,
-    SHAPE_HULL, SHAPE_SPHERE,
+    BODY_FLAG_ALIVE, BODY_FLAG_CCD, BODY_FLAG_DYNAMIC, BODY_FLAG_JOINED, BODY_FLAG_SLEEPING, BODY_FLAG_TRIGGER,
+    SHAPE_BOX, SHAPE_HULL, SHAPE_SPHERE,
 )
 from .hull_bodies import body_core
 from .world import PhysicsWorld, _store_vec3, body_quat, layers_meet, load_vec3
@@ -161,21 +162,57 @@ def _sweep_dynamic(world: PhysicsWorld, bank: PhysicsJointBank, a: Int):
 
 
 def _sweep_plane(world: PhysicsWorld, a: Int, b: Int):
-    """A body whose center started above a plane does not end the step under it."""
+    """A body whose center started above a plane does not end the step under it. One that was in it already
+    belongs to the contact solver while its center stays above."""
     var n = load_vec3(world, world.off_hx, world.off_hy, world.off_hz, b)
     var core = body_core(world, a)
     var reach = Float32(core.reach(-_wide(n)) + core.radius)
     var before = (_start(world, a) - _start(world, b)).dot(n)
     var after = (_position(world, a) - _position(world, b)).dot(n)
-    if before < Float32(0.0) or after - reach >= -_slop(world, a):
+    var slop = _slop(world, a)
+    if after - reach >= -slop or (before - reach < -slop and after >= Float32(0.0)):
         return
     var t = min(max((before - reach) / (before - after), Float32(0.0)), Float32(1.0))
     if t < world.f32_col(scratch_column(world, COL_TIME))[unsafe_offset=a]:
         _stop_at(world, a, b, t, Vec3f(0.0, 0.0, 0.0))
 
 
+def _hold_together(world: PhysicsWorld, bank: PhysicsJointBank):
+    """Gives joined bodies the earliest touch of any of them."""
+    var time = world.f32_col(scratch_column(world, COL_TIME))
+    var changed = True
+    while changed:
+        changed = False
+        for k in range(bank.joint_count):
+            var a, b, moves = joint_bodies(world, bank, k)
+            if not moves or time[unsafe_offset=a] == time[unsafe_offset=b]:
+                continue
+            var both = world.u32_col(world.off_flags)[unsafe_offset=a] & world.u32_col(world.off_flags)[unsafe_offset=b]
+            if (both & BODY_FLAG_DYNAMIC) != 0:
+                time[unsafe_offset=a] = min(time[unsafe_offset=a], time[unsafe_offset=b])
+                time[unsafe_offset=b] = time[unsafe_offset=a]
+                changed = True
+
+
+def _go_back(world: PhysicsWorld, i: Int, t: Float32):
+    """Puts a body where it was at share `t` of the step."""
+    var from_ = _start(world, i)
+    _store_vec3(world, i, world.off_px, world.off_py, world.off_pz, from_ + (_position(world, i) - from_) * t)
+    var turn = load_displacement(world, i)[1]
+    var back = turn.conjugate()
+    var part = Quat(turn.x * t, turn.y * t, turn.z * t, (Float32(1.0) - t) + abs(turn.w) * t)
+    if turn.w < Float32(0.0):
+        part = Quat(-part.x, -part.y, -part.z, part.w)
+    var q = part.normalized().mul(back.mul(body_quat(world, i))).normalized()
+    world.f32_col(world.off_qx)[unsafe_offset=i] = q.x
+    world.f32_col(world.off_qy)[unsafe_offset=i] = q.y
+    world.f32_col(world.off_qz)[unsafe_offset=i] = q.z
+    world.f32_col(world.off_qw)[unsafe_offset=i] = q.w
+
+
 def stop_fast_bodies(mut world: PhysicsWorld, bank: PhysicsJointBank, dt: Float32):
-    """Moves every body that crossed something in this step back to the first touch."""
+    """Moves every body that crossed something in this step back to the first touch, with all that are
+    joined to it."""
     if not _mark_fast_bodies(world):
         return
     var dropped = UInt32(0)
@@ -198,11 +235,18 @@ def stop_fast_bodies(mut world: PhysicsWorld, bank: PhysicsJointBank, dt: Float3
                 _sweep_plane(world, i, b)
         if (flags[unsafe_offset=i] & BODY_FLAG_CCD) != 0:
             _sweep_dynamic(world, bank, i)
+    for i in range(world.high_water):
+        world.stats.ccd_hits += UInt32(1) if time[unsafe_offset=i] < Float32(1.0) else UInt32(0)
+    if world.stats.ccd_hits == 0:
+        return
+    _hold_together(world, bank)
     var g = Vec3f(world.gravity_x, world.gravity_y, world.gravity_z)
     for i in range(world.high_water):
-        if mark[unsafe_offset=i] == 0 or time[unsafe_offset=i] >= Float32(1.0):
+        if time[unsafe_offset=i] >= Float32(1.0):
             continue
-        world.stats.ccd_hits += 1
+        if (flags[unsafe_offset=i] & BODY_FLAG_JOINED) != 0:
+            _go_back(world, i, time[unsafe_offset=i])
+            continue
         _store_vec3(world, i, world.off_px, world.off_py, world.off_pz, load_vec3(
             world, scratch_column(world, COL_STOP), scratch_column(world, COL_STOP + 1), scratch_column(world, COL_STOP + 2), i
         ))

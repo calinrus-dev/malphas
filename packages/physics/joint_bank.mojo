@@ -2,12 +2,12 @@
 
 from std.memory import OpaquePointer
 from std.sys import size_of
-from math.vec import Vec3f
+from math.vec import TILE_WIDTH, Vec3f
 from math.xform import Quat
 from .bounds import is_moving
 from .inertia import SymMat3f
 from .types import (
-    BODY_COORD_LIMIT, BODY_FLAG_DYNAMIC, BODY_FLAG_SLEEPING, INVALID_BODY,
+    BODY_COORD_LIMIT, BODY_FLAG_DYNAMIC, BODY_FLAG_JOINED, BODY_FLAG_SLEEPING, INVALID_BODY,
     PhysicsAllocFn, PhysicsEvent, PhysicsFreeFn, _f32_finite, _vec3_within, body_handle_index,
 )
 from .world import PhysicsWorld, _wake_index, physics_is_alive, physics_wake_body
@@ -319,6 +319,9 @@ def wake_joined_bodies(mut world: PhysicsWorld, mut bank: PhysicsJointBank):
     A moving kinematic body counts as awake, and so do the bodies of a joint that was just added,
     enabled or disabled.
     """
+    var flags = world.u32_col(world.off_flags)
+    for i in range(0, world.high_water, TILE_WIDTH):
+        flags.unsafe_store[width=TILE_WIDTH](i, flags.unsafe_load[width=TILE_WIDTH](i) & ~BODY_FLAG_JOINED)
     if bank.joint_count == 0:
         return
     var js = bank.joints()
@@ -344,7 +347,8 @@ def wake_joined_bodies(mut world: PhysicsWorld, mut bank: PhysicsJointBank):
             var a, b, moves = joint_bodies(world, bank, k)
             if not moves:
                 continue
-            var flags = world.u32_col(world.off_flags)
+            flags[unsafe_offset=a] |= BODY_FLAG_JOINED
+            flags[unsafe_offset=b] |= BODY_FLAG_JOINED
             var asleep = (flags[unsafe_offset=a] | flags[unsafe_offset=b]) & BODY_FLAG_SLEEPING
             if asleep != 0 and (is_moving(world, a) or is_moving(world, b)):
                 _wake_index(world, a)
