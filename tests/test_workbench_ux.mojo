@@ -3,16 +3,20 @@
 from std.testing import assert_almost_equal, assert_equal, assert_true
 from std.utils import StaticTuple
 from abi.host import (
+    EVENT_FOCUS_LOST,
     EVENT_KEY,
     EVENT_POINTER_BTN,
+    EVENT_POINTER_MOV,
     FrameState,
     GpuTelemetry,
     HostIoTable,
     InputEvent,
     KEY_ESC,
+    KEY_F5,
     KEY_SPACE,
     MOUSE_LEFT,
     MOUSE_RELEASE_BIT,
+    MOUSE_RIGHT,
     VK_CAP_REBAR,
     VkCaps,
 )
@@ -62,8 +66,6 @@ from workbench.ux_state import (
     LOG_FILTER_ERR,
     LOG_FILTER_INFO,
     LOG_FILTER_WARN,
-    WORKBENCH_KEY_F5,
-    WORKBENCH_X11_F5,
 )
 from workbench.welcome_banner import (
     welcome_banner_rect,
@@ -244,19 +246,13 @@ def test_welcome_banner(mut state: EditorWorldState, mut frame: FrameState) rais
 def test_shortcuts_f5_and_focus(mut state: EditorWorldState, mut frame: FrameState) raises:
     # 1. F5 Play/Stop toggle: Edit -> Play -> Edit
     assert_equal(state.mode, EDITOR_MODE_EDIT)
-    _ = _send(state, frame, EVENT_KEY, WORKBENCH_KEY_F5)
+    _ = _send(state, frame, EVENT_KEY, KEY_F5)
     assert_equal(state.mode, EDITOR_MODE_PLAY)
 
     # Space pauses, then F5 stops back to Edit (restoring authored state)
     _ = _send(state, frame, EVENT_KEY, KEY_SPACE)
     assert_equal(state.mode, EDITOR_MODE_PAUSED)
-    _ = _send(state, frame, EVENT_KEY, WORKBENCH_KEY_F5)
-    assert_equal(state.mode, EDITOR_MODE_EDIT)
-
-    # X11 keysym fallback also toggles Play/Stop
-    _ = _send(state, frame, EVENT_KEY, WORKBENCH_X11_F5)
-    assert_equal(state.mode, EDITOR_MODE_PLAY)
-    _ = _send(state, frame, EVENT_KEY, WORKBENCH_X11_F5)
+    _ = _send(state, frame, EVENT_KEY, KEY_F5)
     assert_equal(state.mode, EDITOR_MODE_EDIT)
 
     # 2. 'F' Focus camera on selected entity (smooth target update)
@@ -288,11 +284,26 @@ def test_shortcuts_f5_and_focus(mut state: EditorWorldState, mut frame: FrameSta
     st_after.cam_target_x = Float32(-9.0)
     scene_state_set(state.ecs, st_after)
     state.ui_ctx.input.text_edit.active = True
-    _ = _send(state, frame, EVENT_KEY, WORKBENCH_KEY_F5)
+    _ = _send(state, frame, EVENT_KEY, KEY_F5)
     assert_equal(state.mode, EDITOR_MODE_EDIT)
     _ = _send(state, frame, EVENT_KEY, UInt32(ord("f")))
     assert_equal(state.cam_anim_active, UInt32(0))
     state.ui_ctx.input.text_edit.active = False
+
+
+def test_focus_loss_stops_the_fly_camera(mut state: EditorWorldState, mut frame: FrameState) raises:
+    var x = Float32(frame.vp_x) + 0.5 * Float32(frame.vp_w)
+    var y = Float32(frame.vp_y) + 0.5 * Float32(frame.vp_h)
+    _ = _send(state, frame, EVENT_POINTER_BTN, MOUSE_RIGHT, x, y)
+    _ = _send(state, frame, EVENT_KEY, UInt32(ord("W")), x, y)
+    var start = scene_state_get(state.ecs).cam_target_z
+    _ = _send(state, frame, EVENT_POINTER_MOV, 0, x, y)
+    assert_true(scene_state_get(state.ecs).cam_target_z != start)
+    _ = _send(state, frame, EVENT_FOCUS_LOST, 0, x, y)
+    var stopped = scene_state_get(state.ecs).cam_target_z
+    _ = _send(state, frame, EVENT_POINTER_MOV, 0, x, y)
+    assert_equal(scene_state_get(state.ecs).cam_target_z, stopped)
+    _ = _send(state, frame, EVENT_POINTER_BTN, MOUSE_RIGHT | MOUSE_RELEASE_BIT, x, y)
 
 
 def test_profiler_gpu_swarm_hud(mut state: EditorWorldState, mut frame: FrameState) raises:
@@ -415,6 +426,7 @@ def main() raises:
     test_console_filtering_and_clear(state, frame)
     test_welcome_banner(state, frame)
     test_shortcuts_f5_and_focus(state, frame)
+    test_focus_loss_stops_the_fly_camera(state, frame)
     test_profiler_gpu_swarm_hud(state, frame)
     test_ai_panel_provider_controls(state, frame)
     test_status_bar_shows_a_long_message_whole(state, frame)

@@ -16,6 +16,7 @@ comptime EVENT_RESIZE: UInt32 = 4
 comptime EVENT_TEXT_CHAR: UInt32 = 5
 comptime EVENT_POINTER_SCROLL: UInt32 = 6
 comptime EVENT_KEY_UP: UInt32 = 7
+comptime EVENT_FOCUS_LOST: UInt32 = 8
 
 comptime KEY_NONE: UInt32 = 0
 comptime KEY_ESC: UInt32 = 1
@@ -33,6 +34,7 @@ comptime KEY_END: UInt32 = 12
 comptime KEY_F1: UInt32 = 13
 comptime KEY_F11: UInt32 = 14
 comptime KEY_F12: UInt32 = 15
+comptime KEY_F5: UInt32 = 16
 
 comptime MOD_SHIFT: UInt32 = 1
 comptime MOD_CTRL: UInt32 = 2

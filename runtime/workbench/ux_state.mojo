@@ -1,13 +1,9 @@
-"""Compact zero-allocation Workbench UX state and editor shortcut constants."""
+"""Compact zero-allocation Workbench UX state."""
 
 comptime LOG_FILTER_ALL: UInt32 = 0
 comptime LOG_FILTER_INFO: UInt32 = 1
 comptime LOG_FILTER_WARN: UInt32 = 2
 comptime LOG_FILTER_ERR: UInt32 = 3
-
-# Normalized F5 shortcut keycode (consecutive after KEY_F12 = 15, below ASCII 32).
-comptime WORKBENCH_KEY_F5: UInt32 = 16
-comptime WORKBENCH_X11_F5: UInt32 = 0xFFC2
 
 
 @fieldwise_init

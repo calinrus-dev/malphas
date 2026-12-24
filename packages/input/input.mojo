@@ -36,6 +36,7 @@ comptime INPUT_KEY_END: UInt32 = 12
 comptime INPUT_KEY_F1: UInt32 = 13
 comptime INPUT_KEY_F11: UInt32 = 14
 comptime INPUT_KEY_F12: UInt32 = 15
+comptime INPUT_KEY_F5: UInt32 = 16
 
 # Modifier bitmask
 comptime INPUT_MOD_SHIFT: UInt32 = 1
