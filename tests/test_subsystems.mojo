@@ -87,10 +87,13 @@ from ecs.world import (
     WorldBasis,
     ecs_basis_component,
     ecs_despawn,
+    ecs_frame,
     ecs_get_planar_fast,
     ecs_get_planar_leaf_ptr,
     ecs_get_telemetry,
+    ecs_has_component,
     ecs_is_alive,
+    ecs_place_entity,
     ecs_propagate_waves,
     ecs_set_local_pos,
     ecs_set_rotation,
@@ -1149,6 +1152,28 @@ def test_milestone9_scene_components_lights_camera_primitives_and_roundtrip() ra
     _tracker_end(tr)
 
 
+def test_a_spot_light_aims_with_its_entity() raises:
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _tracked_alloc, 64, _tracked_free), Int32(0))
+    var cids = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
+    var arm = ecs_spawn_archetype(
+        w, _tracked_alloc, _tracked_free, COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY, 0, INVALID_ENTITY, 0, 2, 0
+    )
+    var lamp = ecs_spawn_primitive(w, cids, PRIM_SPOT_LIGHT, 1, 0, 0, _tracked_alloc, _tracked_free, arm)
+    # It points down. Its arm turns a quarter about Z and carries it along.
+    assert_true(ecs_place_entity(w, _tracked_alloc, _tracked_free, arm, Vec3f(0, 2, 0), Quat.from_axis_angle(Vec3f(0, 0, 1), PI * 0.5)))
+    _ = ecs_propagate_waves(w)
+    comptime bytes = UInt64(CAMERA_LIGHT_ARRAY_OFFSET + 64)
+    var mem = _tracked_alloc(bytes, 64).value()
+    assert_equal(rhi_sync_world_lights_and_env(w, UInt64(Int(mem))), UInt32(1))
+    var light = Pointer[GpuLight64, ImmAnyOrigin](unsafe_from_address=Int(mem) + CAMERA_LIGHT_ARRAY_OFFSET)[]
+    assert_true((Vec3f(light.dir_x, light.dir_y, light.dir_z) - Vec3f(1, 0, 0)).length() < 1e-5)
+    assert_true((Vec3f(light.pos_x, light.pos_y, light.pos_z) - Vec3f(0, 3, 0)).length() < 1e-5)
+    assert_true(ecs_is_alive(w, lamp))
+    _tracked_free(mem, bytes)
+    ecs_world_destroy(w, _tracked_free)
+
+
 def test_scene_light_counts_and_gpu_capacity() raises:
     var tr = _tracker_begin()
     var w = EcsWorld.empty()
@@ -1460,6 +1485,17 @@ def test_scene_bodies_fall_over_with_their_parts() raises:
         var at = load_vec3(physics, physics.off_px, physics.off_py, physics.off_pz, 3)
         assert_true((at - Vec3f(10, 4, 0) - base.rotate_vec3(Vec3f(1, 0, 0))).length() < 1e-4)
         assert_true((load_vec3(physics, physics.off_hx, physics.off_hy, physics.off_hz, 3) - Vec3f(2, 0.25, 0.5)).length() < 1e-4)
+
+    # A body in the turned group moves in the world, and its local values are in the axes of the group.
+    var parcel = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN | COMP_VELOCITY, 0, group, 0, 3, 6, 0, 0, 0, 1, 2, 1)
+    _ = ecs_propagate_waves(w)
+    for _ in range(90):
+        _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, Float32(1.0 / 60.0))
+        _ = ecs_propagate_waves(w)
+        var at = ecs_get_telemetry(w, parcel)
+        assert_true((Vec3f(at.world_x, at.world_y, at.world_z) - load_vec3(physics, physics.off_px, physics.off_py, physics.off_pz, 4)).length() < 1e-4)
+        assert_true((ecs_frame(w, parcel).y - body_quat(physics, 4).rotate_vec3(Vec3f(0, 2, 0))).length() < 1e-4)
+    assert_true(ecs_has_component(w, parcel, ecs_basis_component(w)))
     keep(scratch)
     physics_world_destroy(physics, _tracked_free)
     ecs_world_destroy(w, _tracked_free)
