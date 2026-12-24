@@ -478,6 +478,12 @@ def test_xform_quat_and_mat3x4_parity() raises:
         var x = q.rotate_vec3(Vec3f(1, 0, 0)); var y = q.rotate_vec3(Vec3f(0, 1, 0))
         assert_almost_equal(abs(Quat.from_axes(x * 4.0, y * 0.1 + x * 0.3).dot(q)), Float32(1.0), atol=1e-5)
         assert_equal(Quat.from_axes(x, x * -2.0).w, Float32(1.0))
+        # Pitch, yaw and roll come back. Looking straight up or down, the rotation does.
+        var a = Vec3f((_lcg_f32(rng) - 0.5) * 3.1, (_lcg_f32(rng) - 0.5) * 6.2, (_lcg_f32(rng) - 0.5) * 6.2)
+        assert_true((Quat.from_angles(a.x, a.y, a.z).angles() - a).length() < 2e-3)
+        var up = Quat.from_angles(PI * Float32(0.5 if i % 2 == 0 else -0.5), a.y, a.z)
+        a = up.angles()
+        assert_almost_equal(abs(Quat.from_angles(a.x, a.y, a.z).dot(up)), Float32(1.0), atol=1e-5)
     var p_q = QuatTile(TileF32(0.0), TileF32(0.0), TileF32(0.0), TileF32(1.0))
     var c_q = QuatTile(TileF32(0.0), TileF32(0.0), TileF32(0.0), TileF32(1.0))
     var p_px = TileF32(0.0); var p_py = TileF32(0.0); var p_pz = TileF32(0.0)

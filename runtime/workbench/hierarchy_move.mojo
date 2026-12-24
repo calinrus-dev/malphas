@@ -4,9 +4,11 @@ from abi.host import AllocPagesFn, FreePagesFn
 from ecs.archetype import INVALID_ENTITY, MAX_DEPTH_LEVELS, entity_index
 from ecs.slab import COMP_HIERARCHY, COMP_PREFAB, COMP_TRANSFORM, COMP_WORLD
 from ecs.world import (
-    EcsWorld, ecs_get_telemetry, ecs_is_alive, ecs_propagate_waves,
-    ecs_query_relation_sources, ecs_query_relation_targets, ecs_reparent, ecs_set_local_pos,
+    EcsWorld, ecs_basis_component, ecs_frame, ecs_get_telemetry, ecs_has_component, ecs_is_alive, ecs_parent_frame,
+    ecs_place_entity, ecs_propagate_waves, ecs_query_relation_sources, ecs_query_relation_targets, ecs_reparent,
+    ecs_set_local_pos,
 )
+from math.vec import Vec3f
 from scene.scene_state import scene_root
 from workbench.state import EDITOR_MODE_EDIT, LOG_ERR, EditorWorldState, editor_set_expanded, editor_set_status
 from workbench.undo import undo_push
@@ -81,7 +83,8 @@ def scene_reparent(
     _ = ecs_propagate_waves(state.ecs, True)
     var before = ecs_get_telemetry(state.ecs, child)
     var target = ecs_get_telemetry(state.ecs, parent)
-    # The ECS composes translations additively, without parent scale or yaw.
+    var stood = ecs_frame(state.ecs, child)
+    var up = ecs_parent_frame(state.ecs, child)
     var x = before.world_x - target.world_x
     var y = before.world_y - target.world_y
     var z = before.world_z - target.world_z
@@ -94,12 +97,20 @@ def scene_reparent(
     var ok = tree_parent(state.ecs, child) == parent and _branch_fits(state.ecs, child, parent)
     if ok:
         if keep_world:
-            ecs_set_local_pos(state.ecs, child, x, y, z)
+            ok = ecs_place_entity(state.ecs, alloc_fn, free_fn, child, stood.at, stood.turn)
+        elif ecs_has_component(state.ecs, parent, ecs_basis_component(state.ecs)):
+            # The same local values, in the axes of the new parent.
+            var f = ecs_frame(state.ecs, parent)
+            var own = up.turn.conjugate().mul(stood.turn)
+            var local = Vec3f(before.local_x, before.local_y, before.local_z)
+            ok = ecs_place_entity(state.ecs, alloc_fn, free_fn, child, f.at + f.turn.rotate_vec3(local), f.turn.mul(own))
         _ = ecs_propagate_waves(state.ecs, True)
+    if ok:
         ok = undo_push(state.undo, state.ecs, child, alloc_fn, free_fn, 0, 42)
     if not ok:
         # A failed wave allocation or history capture must not leave a partial edit.
         _ = ecs_reparent(state.ecs, alloc_fn, free_fn, child, old)
+        _ = ecs_place_entity(state.ecs, alloc_fn, free_fn, child, stood.at, stood.turn)
         ecs_set_local_pos(state.ecs, child, before.local_x, before.local_y, before.local_z)
         _ = ecs_propagate_waves(state.ecs, True)
         editor_set_status(state, "Could not store branch move", LOG_ERR)

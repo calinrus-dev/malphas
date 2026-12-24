@@ -20,6 +20,7 @@ from test_workbench_inspector import main as check_inspector
 from test_workbench_asset_catalog import main as check_asset_catalog
 from test_workbench_asset_search import main as check_asset_search
 from test_workbench_position import main as check_position
+from test_workbench_rotation import main as check_rotation
 from test_workbench_skin_pause import main as check_skin_pause
 from test_workbench_ux import main as check_ux
 from test_workbench_session_metrics import main as check_session_metrics
@@ -47,6 +48,7 @@ def main() raises:
     check_asset_catalog()
     check_asset_search()
     check_position()
+    check_rotation()
     check_skin_pause()
     check_ux()
     check_session_metrics()

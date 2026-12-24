@@ -11,6 +11,8 @@ from workbench.commands import (
 )
 from workbench.state import EditorWorldState, LOG_WARN, editor_log, fmt_f32, fmt_str, ui_label_bytes
 from workbench.inspector_input import numeric_error_id
+from workbench.rotation import ROTATION_ID, turns_alone
+from workbench.undo import undo_restore_current
 from workbench.inspector_values import PropertyRange, inspector_write_field_f32, cone_cosine, cone_degrees
 
 
@@ -115,10 +117,13 @@ def draw_numeric_field(
             state.ui_ctx.input.drag_moved = False
             if dragging:
                 value = start
-                _ = inspector_write_field_f32(state.ecs, eid, cid, index, raw_start, restoring_preview=True)
+                # The first step of the drag may have given components to a whole tree.
+                var turned = cid == ROTATION_ID and not turns_alone(state.ecs, eid)
+                if not turned or not undo_restore_current(state.undo, state.ecs, alloc_fn, free_fn):
+                    _ = inspector_write_field_f32(state.ecs, eid, cid, index, raw_start, restoring_preview=True)
             dragging = False
     var result = ui_float_scrubber(state.ui_ctx, id, field, label, value, domain.step / th.dpi_scale,
-                                   domain.low, domain.high, accent, 3)
+                                   domain.low, domain.high, accent, 1 if cid == ROTATION_ID else 3)
     if cone and state.ui_ctx.input.active_id == id:
         state.ui_ctx.input.drag_start_val = raw_start if active else stored
     var commit = dragging and result.committed and stored != raw_start

@@ -7,7 +7,7 @@ from ecs.slab import (
     COL_PACKED_META, COL_SCALE_Y, DIRTY_CH_XFORM, DIRTY_CH_RENDER, DIRTY_CH_EDITOR,
     slab_col_f32, slab_col_u32, slab_header, slab_has_col, slab_mark_row_epoch, unpack_mesh_asset_id,
 )
-from ecs.world import EcsWorld, ecs_get_telemetry, ecs_is_alive
+from ecs.world import EcsWorld, ecs_frame, ecs_get_telemetry, ecs_is_alive, ecs_parent_frame
 from scene.scene_components import PRIM_CUBE, PRIM_SPHERE, PRIM_TORUS, PRIM_PLANE
 from scene.scene_refs import ecs_get_authored_mesh
 
@@ -122,13 +122,18 @@ def floor_target(src: MeshSources, world: EcsWorld, eid: UInt64, mut y: Float32)
     var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
     if not slab_has_col(slab_header(rec.slab_ptr)[], COL_SCALE_Y):
         return False
-    var sy = slab_col_f32(rec.slab_ptr, COL_SCALE_Y)[unsafe_offset=Int(rec.row_in_slab)]
-    if not (sy > 0):
+    var up = ecs_parent_frame(world, eid).y
+    var f = ecs_frame(world, eid)
+    # Only its local Y changes, so that has to be vertical.
+    if up.x != 0 or up.z != 0 or not (f.x.length() > 0 and f.y.length() > 0 and f.z.length() > 0):
         return False
     for i in range(6):
         if src.slots[i] == Int32(mesh):
             var t = ecs_get_telemetry(world, eid)
-            y = t.local_y - t.world_y - src.bottoms[i] * sy
+            var bottom = src.bottoms[i] * f.y.y
+            if f.y.x != 0 or f.y.z != 0:
+                bottom = (abs(f.x.y) + abs(f.y.y) + abs(f.z.y)) * Float32(-0.5)  # Tilted: the box around the mesh.
+            y = t.local_y - t.world_y - bottom
             return abs(y) < 1e20
     return False
 

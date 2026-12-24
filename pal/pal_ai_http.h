@@ -18,7 +18,7 @@ static void ai_run_http_or_cli(
         "Keep answers concise. To invoke an engine tool emit [[MALPHAS_TOOL:{\"tool\":\"NAME\",...}]]. "
         "Tools: open_project (path to folder), inspect_scene (optional limit 1-24, pass next_after as after until null, "
         "use nonzero parent_id with set_selection as entity_id), spatial_view, capture_viewport, spawn_entity, "
-        "delete_entity, set_transform, set_field, add_material, add_coverage, set_coverage, "
+        "delete_entity, set_transform, set_rotation (pitch, yaw, roll in degrees), set_field, add_material, add_coverage, set_coverage, "
         "add_light, add_camera, add_environment, add_animation, add_collider (optional entity_id), "
         "set_scene_choice (field, integer value, optional entity_id) supports proj_kind 0 perspective 1 orthographic, "
         "shape of a collider 0 from the mesh 1 box 2 sphere 3 capsule 4 none, "
