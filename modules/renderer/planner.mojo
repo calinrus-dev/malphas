@@ -33,6 +33,7 @@ from ecs.slab import (
 from ecs.archetype import Archetype
 from ecs.query import sincos_tile
 from ecs.world import EcsWorld
+from ecs.world_basis import BasisCols, ecs_basis_component
 from scene.scene_runtime import scene_step_simulation
 from scene.scene_state import scene_state_get
 
@@ -354,16 +355,20 @@ def project_world_to_screen(
 
 
 @always_inline
-def _pack_slab_dirty_tiles(
+def _pack_slab_dirty_tiles[turned: Bool](
     s_addr: UInt64,
     out_ring: Pointer[DirtyXformPacket, MutUntrackedOrigin],
     ring_capacity: UInt32,
     max_gpu_slots: UInt32,
     hidden: Bool,
+    turn: BasisCols,
     mut emitted: UInt32,
     mut flushed_tiles: UInt32,
 ) -> Bool:
-    """Write one packet per dirty row. A hidden row gets zero size, which empties its instance."""
+    """Write one packet per dirty row. A hidden row gets zero size, which empties its instance.
+
+    `turned` takes the axes from the basis columns of the slab.
+    """
     var hdr = slab_header(s_addr)
     var mask = hdr[].dirty_pos.changed_sim_mask | hdr[].dirty_ch2_render
     if mask == 0:
@@ -406,14 +411,31 @@ def _pack_slab_dirty_tiles(
             v_sy = 0.0
             v_sz = 0.0
 
-        var sc = sincos_tile(v_yw)
-        var v_s = sc[0]
-        var v_c = sc[1]
-        var v_c0x = v_c * v_sx
-        var v_c0z = -(v_s * v_sx)
-        var v_c2x = v_s * v_sz
-        var v_c2z = v_c * v_sz
-        var v_rad = sqrt(v_sx * v_sx + v_sy * v_sy + v_sz * v_sz) * TileF32(0.5)
+        var v_c0x: TileF32; var v_c0z: TileF32
+        var v_c1y = v_sy
+        var v_c2x: TileF32; var v_c2z: TileF32
+        var v_c0y = TileF32(0.0); var v_c1x = TileF32(0.0); var v_c1z = TileF32(0.0); var v_c2y = TileF32(0.0)
+        var v_len2: TileF32
+        comptime if turned:
+            v_c0x = turn.tile(turn.basis, 0, o); v_c0y = turn.tile(turn.basis, 1, o); v_c0z = turn.tile(turn.basis, 2, o)
+            v_c1x = turn.tile(turn.basis, 3, o); v_c1y = turn.tile(turn.basis, 4, o); v_c1z = turn.tile(turn.basis, 5, o)
+            v_c2x = turn.tile(turn.basis, 6, o); v_c2y = turn.tile(turn.basis, 7, o); v_c2z = turn.tile(turn.basis, 8, o)
+            # The farthest corner of the box. The dot products are zero unless a stretched parent shears it.
+            var d01 = abs(v_c0x * v_c1x + v_c0y * v_c1y + v_c0z * v_c1z)
+            var d02 = abs(v_c0x * v_c2x + v_c0y * v_c2y + v_c0z * v_c2z)
+            var d12 = abs(v_c1x * v_c2x + v_c1y * v_c2y + v_c1z * v_c2z)
+            v_len2 = v_c0x * v_c0x + v_c0y * v_c0y + v_c0z * v_c0z + v_c1x * v_c1x + v_c1y * v_c1y + v_c1z * v_c1z
+            v_len2 += v_c2x * v_c2x + v_c2y * v_c2y + v_c2z * v_c2z + TileF32(2.0) * (d01 + d02 + d12)
+        else:
+            var sc = sincos_tile(v_yw)
+            var v_s = sc[0]
+            var v_c = sc[1]
+            v_c0x = v_c * v_sx
+            v_c0z = -(v_s * v_sx)
+            v_c2x = v_s * v_sz
+            v_c2z = v_c * v_sz
+            v_len2 = v_sx * v_sx + v_sy * v_sy + v_sz * v_sz
+        var v_rad = sqrt(v_len2) * TileF32(0.5)
 
         for lane in range(count_in_tile):
             var r = o + lane
@@ -422,9 +444,9 @@ def _pack_slab_dirty_tiles(
                 var meta = mt[unsafe_offset=r]
                 var eid_low = UInt32(eids[unsafe_offset=r] & 0xFFFFFFFF)
                 out_ring[unsafe_offset=Int(emitted)] = DirtyXformPacket(
-                    v_c0x[lane], 0.0, v_c0z[lane],
-                    0.0, v_sy[lane], 0.0,
-                    v_c2x[lane], 0.0, v_c2z[lane],
+                    v_c0x[lane], v_c0y[lane], v_c0z[lane],
+                    v_c1x[lane], v_c1y[lane], v_c1z[lane],
+                    v_c2x[lane], v_c2y[lane], v_c2z[lane],
                     v_wx[lane], v_wy[lane], v_wz[lane],
                     v_wx[lane], v_wy[lane], v_wz[lane], v_rad[lane],
                     gpu_slot,
@@ -449,6 +471,7 @@ def _pack_dirty_xform_packets_impl(
     out_ring: Pointer[DirtyXformPacket, MutUntrackedOrigin],
     ring_capacity: UInt32,
     max_gpu_slots: UInt32,
+    basis_cid: Int,
     mut out_flushed_tiles: UInt32,
 ) -> UInt32:
     """
@@ -488,7 +511,13 @@ def _pack_dirty_xform_packets_impl(
             continue
         while (s_i < n_s) if use_arr else (cur != 0):
             var s_addr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))[unsafe_offset=s_i] if use_arr else cur
-            if _pack_slab_dirty_tiles(s_addr, out_ring, ring_capacity, max_gpu_slots, hidden, emitted, flushed_tiles):
+            var turn = BasisCols.of(archetypes.unsafe_offset(a), s_addr, basis_cid, -1)
+            var full: Bool
+            if turn.basis != 0 and not hidden:
+                full = _pack_slab_dirty_tiles[True](s_addr, out_ring, ring_capacity, max_gpu_slots, hidden, turn, emitted, flushed_tiles)
+            else:
+                full = _pack_slab_dirty_tiles[False](s_addr, out_ring, ring_capacity, max_gpu_slots, hidden, turn, emitted, flushed_tiles)
+            if full:
                 out_flushed_tiles = flushed_tiles
                 return emitted
             if use_arr:
@@ -506,15 +535,16 @@ def rhi_pack_dirty_xform_packets(
     out_ring: Pointer[DirtyXformPacket, MutUntrackedOrigin],
     ring_capacity: UInt32,
     max_gpu_slots: UInt32,
+    basis_cid: Int = -1,
 ) -> UInt32:
     """
     Packs all dirty renderable ECS tiles (COMP_WORLD | COMP_RENDER) sequentially and
     write-only into out_ring[0..ring_capacity-1] as 80-byte DirtyXformPackets.
-    Returns exact emitted packet count.
+    Returns exact emitted packet count. `basis_cid` is `ecs_basis_component(world)`.
     """
     var flushed_tiles: UInt32 = 0
     return _pack_dirty_xform_packets_impl(
-        archetypes, arch_count, out_ring, ring_capacity, max_gpu_slots, flushed_tiles
+        archetypes, arch_count, out_ring, ring_capacity, max_gpu_slots, basis_cid, flushed_tiles
     )
 
 
@@ -532,6 +562,7 @@ def system_flush_dirty_tiles_to_gpu_bda(
     vp_w: Float32,
     vp_h: Float32,
     sim_running: UInt32,
+    basis_cid: Int = -1,
 ) -> UInt32:
     """
     Zero-Extract Write-Only GPU UploadRing Flush via hardware CTZ + 8-wide SIMD sincos_tile.
@@ -546,7 +577,7 @@ def system_flush_dirty_tiles_to_gpu_bda(
         )
         var ring_cap = frame.upload_ring_capacity if frame.upload_ring_capacity != 0 else max_gpu_slots
         emitted_packets = _pack_dirty_xform_packets_impl(
-            archetypes, arch_count, out_ring, ring_cap, max_gpu_slots, flushed_tiles
+            archetypes, arch_count, out_ring, ring_cap, max_gpu_slots, basis_cid, flushed_tiles
         )
     frame.dirty_packet_count = emitted_packets
 
@@ -608,6 +639,7 @@ def rhi_step_and_sync(
         vp_w,
         vp_h,
         st.sim_running,
+        ecs_basis_component(world),
     )
     frame.active_entity_count = active_gpu
     frame.frame_flags |= FRAME_FLAG_SCENE_WRITTEN
