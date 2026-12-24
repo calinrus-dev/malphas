@@ -7,7 +7,6 @@
 // - Temporal and spatial reuse execute in dedicated low-register dispatches (shaders/sirius_reuse.slang).
 
 #include "scene_common.slang"
-#include "sdf_sample.slang"
 
 [[vk::constant_id(0)]] const uint SPEC_HW_RAY_QUERY   = 1u;
 [[vk::constant_id(1)]] const uint SPEC_SIRIUS_GUIDING = 1u;
@@ -18,6 +17,7 @@ Texture2D<uint2> g_vis_buffer;
 #include "alpha_mask.slang"
 #include "emission.slang"
 #include "sirius_common.slang"
+#include "sdf_surface.slang"
 
 #ifdef USE_HW_RAY_QUERY
 [[vk::binding(5, 0)]]
@@ -314,12 +314,17 @@ bool trace_secondary_bounce(
 #else
     if (rpc.bda_sdf_clipmap != 0ULL) {
         SdfClipmapHeader64* hdr = (SdfClipmapHeader64*)rpc.bda_sdf_clipmap;
-        float t;
+        float t = 0.0f;
         if (hdr[0].flags != 0u && sdf_trace(rpc.bda_sdf_clipmap, ro, rd, 32.0f, t)) {
-            float3 p = ro + rd * t;
+            SdfScene scene;
+            scene.clipmap     = rpc.bda_sdf_clipmap;
+            scene.instances   = rpc.bda_instances;
+            scene.metas       = rpc.bda_inst_meta;
+            scene.mesh_assets = rpc.bda_mesh_assets;
+            float3 p, raw_n, hn;
+            SiriusSurfaceHit surface = sdf_surface(scene, ro, rd, t, rpc.bda_sirius_globals, p, raw_n);
             out_dist = t;
-            float3 hn = sample_sdf_normal(rpc.bda_sdf_clipmap, p);
-            if (dot(hn, rd) > 0.0f) hn = -hn;
+            if (!sirius_resolve_hit_normal(raw_n, rd, surface.mat_flags, hn)) return true;
             out_hit_n = hn;
             float3 hit_irrad = float3(0.0f, 0.0f, 0.0f);
             bool got_cache = false;
@@ -338,15 +343,15 @@ bool trace_secondary_bounce(
                 float nee_dist;
                 if (sirius_pick_light_tile_nee4((SiriusLightSample32*)tiles_bda, wg_tile_seed % tile_count, p, hn, false, rng, nee_rad, nee_L, nee_dist)) {
                     float t_max;
-                    float3 shadow_d = sirius_shadow_dir(p + hn * 0.04f, p, nee_L, nee_dist, t_max);
-                    if (trace_visibility_ray(p + hn * 0.04f, shadow_d, t_max)) hit_irrad = sirius_sanitize_hdr(nee_rad, 32.0f);
+                    float3 up = sdf_origin(rpc.bda_sdf_clipmap, p, hn), shadow_d = sirius_shadow_dir(up, p, nee_L, nee_dist, t_max);
+                    if (trace_visibility_ray(up, shadow_d, t_max)) hit_irrad = sirius_sanitize_hdr(nee_rad, 32.0f);
                 }
             }
             float nds = max(dot(hn, sun), 0.0f);
-            if (sun_scale > 0.0f && nds > 0.02f && trace_visibility_ray(p + hn * 0.04f, sun, 64.0f)) {
+            if (sun_scale > 0.0f && nds > 0.02f && trace_visibility_ray(sdf_origin(rpc.bda_sdf_clipmap, p, hn), sun, 64.0f)) {
                 hit_irrad += SUN_RADIANCE * sun_scale * (nds * (1.0f / PI));
             }
-            out_rad = hit_irrad * 0.72f;
+            out_rad = hit_irrad * surface.albedo;
             return true;
         }
     }
@@ -438,7 +443,11 @@ void cs_sirius_restir(uint3 tid : SV_DispatchThreadID, uint3 wg_id : SV_GroupID)
     uint rng_seed = idx ^ (rpc.frame_index * 747796405u + 17u);
     uint rng = sirius_pcg_u32(rng_seed);
     float3 sun = normalize(float3(rpc.sun_x, rpc.sun_y, rpc.sun_z));
+#ifdef USE_HW_RAY_QUERY
     float3 ro = P + N * 0.03f;
+#else
+    float3 ro = (rpc.bda_sdf_clipmap != 0ULL) ? sdf_origin(rpc.bda_sdf_clipmap, P, N) : P;
+#endif
 
     uint64_t ext_bda = has_g ? rpc.bda_sirius_globals[0].bda_radiance_staging : 0ULL;
     FrameExt320* ext = (FrameExt320*)ext_bda;

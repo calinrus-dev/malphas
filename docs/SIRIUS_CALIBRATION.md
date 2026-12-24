@@ -116,8 +116,23 @@ Tier 0 stood in for every imported mesh with its box, so the inside of a buildin
 - The volumes of Sponza take 15 MB and those of Bistro (exterior) 42 MB. They are built on the job pool while the pack loads.
 - A reflection that leaves the screen now ends at the wall that the clipmap shows, lit by the World Cache. That gives `04_rough_metallic_gallery` 1.9 dB and `02_cornell_glossy_boxes` 1.2 dB.
 - World Cache rays took the normal of a box from where they hit it, and on a flat wall that gave a direction along the wall. They now take the face that they cross. `11_white_furnace_room` gains 10.8 dB, `07_thin_wall_leak_test` 8.0 dB and `10_double_sided_baffles` 5.4 dB.
-- `09_grazing_floor_reflections` loses 3.0 dB and `12_high_contrast_alcove` 2.7 dB. Every bounce in Tier 0 has an albedo of `0.72`, and the walls of those scenes are darker.
+- `09_grazing_floor_reflections` loses 3.0 dB and `12_high_contrast_alcove` 2.7 dB. Every bounce in Tier 0 had an albedo of `0.72`, and the walls of those scenes are darker. The [next section](#materials-in-tier-0-bounces) ends that.
 - Openings below about two cells close. Beyond the clipmap, `30 m` from the camera, meshes with a volume block nothing.
+
+### Materials in Tier 0 Bounces
+
+A voxel of the SDF clipmap now names its closest instance. Without ray queries, a bounce or a reflection takes the color of what it meets, where it took a grey of `0.72`. Measured on the same GPU, with cache keys that ignore noise in both columns:
+
+| Scene | Before | After |
+| --- | ---: | ---: |
+| Golden Master, mean PSNR of 12 scenes | 24.35 dB | 25.99 dB |
+| Golden Master, mean energy | 0.943 | 0.963 |
+| Intel Sponza in plain grey, relative rms error against a path tracer | 0.515 | 0.473 |
+| Intel Sponza, frame at 1280×720 | 6.3 ms | 6.2 ms |
+
+- The box or sphere that the voxel names gives the exact point and normal. The field rounds the corners of a room, so bounces there found no cell of the World Cache.
+- Rays start one and a half voxels above their surface, where they skipped the first `0.2 m`. A ray that starts beside a wall and leaves it is no longer stopped by it. Walls are no longer dark near their edges.
+- `12` gains 5.1 dB, `11` 4.3, `10` 4.1 and `09` 3.6. `07_thin_wall_leak_test` loses 4.1: more light gets to its brighter room, and some of it past the foot of the thin wall.
 
 ## Headless NVIDIA L4 (24 GB Ada) Reference Benchmarks
 

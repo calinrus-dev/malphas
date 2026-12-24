@@ -68,7 +68,7 @@ void bounce_probe(uint inst_cap, inout uint inst_idx, inout float3 p, inout floa
     float3 hit_p, hit_n, uv_lod;
     if (!trace_scene_ray(p + n * 0.032f, rd, inst_idx, inst_cap, hit_inst, hit_p, hit_n, hit_mat, uv_lod)) return;
     SiriusSurfaceHit hit = sirius_load_secondary_surface(
-        spc.bda_sirius_globals, spc.bda_inst_meta[hit_inst].entity_id, hit_mat, uv_lod.xy, 2.0f, uv_lod.z
+        spc.bda_sirius_globals, spc.bda_inst_meta[hit_inst].entity_id, hit_mat, uv_lod.xy, max(uv_lod.z, 2.0f), uv_lod.z
     );
     float3 front_n;
     if (!sirius_resolve_hit_normal(hit_n, rd, hit.mat_flags, front_n)) return;

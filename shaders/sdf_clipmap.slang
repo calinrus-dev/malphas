@@ -1,6 +1,6 @@
 // Tier 0 Global 128^3 3-Cascade SDF Clipmap Incremental Builder (Vulkan 1.3 BDA Compute).
 // Packs 4 int8 SNORM distance voxels per aligned uint32 word along X (zero atomic contention).
-// Total VRAM = 64B header + 3 * 128^3 bytes = 6.00 MiB for hardware-independent Tier 0 tracing.
+// Total VRAM = 64B header + 3 * 128^3 voxels of 3 bytes (a distance and the slot of the closest instance) = 18.0 MiB.
 
 #include "mesh_flags.slang"
 #include "sdf_sample.slang"
@@ -142,6 +142,7 @@ void cs_sdf_clipmap_update(uint3 tid : SV_DispatchThreadID, uint3 lane_id : SV_G
     float3 half_tile = float3(1.5f, 3.5f, 3.5f) * vsize;
     float3 tile_center = wp - float3(lane_id) * vsize + half_tile;
     float4 best = max_d;
+    uint4 closest = SDF_NONE;
 
     for (uint base = 0u; base < spc.active_instances; base += SDF_BATCH) {
         uint end = min(base + SDF_BATCH, spc.active_instances);
@@ -189,7 +190,11 @@ void cs_sdf_clipmap_update(uint3 tid : SV_DispatchThreadID, uint3 lane_id : SV_G
                 float3 p = wp + float3(float(lane) * vsize, 0.0f, 0.0f);
                 float3 delta = p - xf.bound_sphere.xyz;
                 if (dot(delta, delta) <= radius * radius) {
-                    best[lane] = min(best[lane], proxy_distance(p, xf, meta.mesh_asset_id, meta.flags, vsize, best[lane]));
+                    float d = proxy_distance(p, xf, meta.mesh_asset_id, meta.flags, vsize, best[lane]);
+                    if (d < best[lane]) {
+                        best[lane] = d;
+                        closest[lane] = min(safe_j, SDF_NONE);
+                    }
                 }
             }
         }
@@ -202,5 +207,9 @@ void cs_sdf_clipmap_update(uint3 tid : SV_DispatchThreadID, uint3 lane_id : SV_G
     }
 
     int3 origin_voxel = int3(round(spc.origin / vsize));
-    ((uint*)(spc.bda_sdf_clipmap + 64ULL))[sdf_voxel_slot(local + origin_voxel, cascade) >> 2u] = packed;
+    uint at = sdf_voxel_slot(local + origin_voxel, cascade);
+    ((uint*)(spc.bda_sdf_clipmap + 64ULL))[at >> 2u] = packed;
+    uint* instances = sdf_instances(spc.bda_sdf_clipmap) + (at >> 1u);
+    instances[0] = closest.x | (closest.y << 16u);
+    instances[1] = closest.z | (closest.w << 16u);
 }
