@@ -128,6 +128,7 @@ Tier 0 stood in for every imported mesh with its box, so the inside of a buildin
 - A reflection that leaves the screen now ends at the wall that the clipmap shows, lit by the World Cache. That gives `04_rough_metallic_gallery` 1.9 dB and `02_cornell_glossy_boxes` 1.2 dB.
 - World Cache rays took the normal of a box from where they hit it, and on a flat wall that gave a direction along the wall. They now take the face that they cross. `11_white_furnace_room` gains 10.8 dB, `07_thin_wall_leak_test` 8.0 dB and `10_double_sided_baffles` 5.4 dB.
 - `09_grazing_floor_reflections` loses 3.0 dB and `12_high_contrast_alcove` 2.7 dB. Every bounce in Tier 0 had an albedo of `0.72`, and the walls of those scenes are darker. The [next section](#materials-in-tier-0-bounces) ends that.
+- An instance can stretch its mesh, and then the point that was closest is another one. The volumes of stretched instances, and of meshes that only entities use, also hold how far the surface is along each axis. That gives a plane its distance at any scale. In the showcase, whose walls are meshes of one metre stretched up to 9 m, the sun now comes in through the window. Its frame at 1280x720 goes from 2.9 to 3.3 ms.
 - Openings below about two cells close. Beyond the clipmap, `30 m` from the camera, meshes with a volume block nothing.
 
 ### Materials in Tier 0 Bounces

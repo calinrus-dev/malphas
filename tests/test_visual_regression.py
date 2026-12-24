@@ -157,8 +157,9 @@ def _closed_room() -> str:
     })
 
 
-def _yard_in_one_mesh() -> str:
-    """glTF of a yard of 6 x 6 m with walls of 3 m, open to the sky. Its one mesh has a box that covers the inside."""
+def _yard_in_one_mesh(stretch: float) -> str:
+    """glTF of a yard of 6 x 6 m with walls of 3 m, open to the sky. Its one mesh has a box that covers the inside.
+    The mesh is `stretch` times lower than the yard, and its node makes up for it."""
     data, normals, indices = b"", b"", b""
     boxes = [((0, -0.25, 0), (7, 0.5, 7))]
     boxes += [((3.25 * s, 1.5, 0), (0.5, 3, 7)) for s in (-1, 1)] + [((0, 1.5, 3.25 * s), (6, 3, 0.5)) for s in (-1, 1)]
@@ -170,17 +171,18 @@ def _yard_in_one_mesh() -> str:
                 for a, b in corners if sign > 0 else corners[::-1]:
                     unit = [0.0, 0.0, 0.0]
                     unit[axis], unit[(axis + 1) % 3], unit[(axis + 2) % 3] = 0.5 * sign, 0.5 * a, 0.5 * b
-                    data += struct.pack("<3f", *(c + u * s for c, u, s in zip(at, unit, size)))
+                    data += struct.pack("<3f", *((c + u * s) / k for c, u, s, k in zip(at, unit, size, (1, stretch, 1))))
                     normals += struct.pack("<3f", *(float(sign) if i == axis else 0.0 for i in range(3)))
                 indices += struct.pack("<6H", *(count + i for i in (0, 1, 2, 0, 2, 3)))
                 count += 4
     blob = data + normals + indices
     return json.dumps({
-        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0, "scale": [1, stretch, 1]}],
         "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1}, "indices": 2, "material": 0}]}],
         "materials": [{"pbrMetallicRoughness": {"baseColorFactor": [0.8, 0.8, 0.8, 1], "metallicFactor": 0}}],
         "accessors": [
-            {"bufferView": 0, "componentType": 5126, "count": count, "type": "VEC3", "min": [-3.5, -0.5, -3.5], "max": [3.5, 3, 3.5]},
+            {"bufferView": 0, "componentType": 5126, "count": count, "type": "VEC3",
+             "min": [-3.5, -0.5 / stretch, -3.5], "max": [3.5, 3 / stretch, 3.5]},
             {"bufferView": 1, "componentType": 5126, "count": count, "type": "VEC3"},
             {"bufferView": 2, "componentType": 5123, "count": len(indices) // 2, "type": "SCALAR"},
         ],
@@ -592,17 +594,18 @@ class LiveHeadlessVulkanTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             day = Path(tmp) / "day.hdr"
             day.write_bytes(b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4 +X 8\n" + bytes([128, 128, 128, 129]) * 32)
-            (Path(tmp) / "yard.gltf").write_text(_yard_in_one_mesh(), encoding="utf-8")
-            subprocess.run([
-                sys.executable, str(SCRIPTS_DIR / "malphas_baker.py"), "--instanced",
-                "--in", f"{tmp}/yard.gltf", "--out", f"{tmp}/yard.mpak",
-            ], check=True, capture_output=True)
-            image = self._render(
-                Path(tmp) / "yard.ppm", {"MALPHAS_DISABLE_RT": "1"}, "--pak", f"{tmp}/yard.mpak", "--no-sun",
-                "--no-local-lights", "--hdri", str(day), "--fixed-ev100", "0", "--cam-lookat", "0,2.2,2.5,0,0,-2,60",
-                "--width", "160", "--height", "90", "--max-frames", "24",
-            )
-            self.assertGreater(analyze_frame(image).mean_luma, 60.0)
+            for stretch in (1.0, 10.0):
+                (Path(tmp) / "yard.gltf").write_text(_yard_in_one_mesh(stretch), encoding="utf-8")
+                subprocess.run([
+                    sys.executable, str(SCRIPTS_DIR / "malphas_baker.py"), "--instanced",
+                    "--in", f"{tmp}/yard.gltf", "--out", f"{tmp}/yard.mpak",
+                ], check=True, capture_output=True)
+                image = self._render(
+                    Path(tmp) / "yard.ppm", {"MALPHAS_DISABLE_RT": "1"}, "--pak", f"{tmp}/yard.mpak", "--no-sun",
+                    "--no-local-lights", "--hdri", str(day), "--fixed-ev100", "0", "--cam-lookat", "0,2.2,2.5,0,0,-2,60",
+                    "--width", "160", "--height", "90", "--max-frames", "24",
+                )
+                self.assertGreater(analyze_frame(image).mean_luma, 60.0, f"stretched {stretch} times")
 
     def test_live_headless_vulkan_lavapipe(self) -> None:
         if _live_render_assets() is None:

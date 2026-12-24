@@ -35,16 +35,16 @@ bool guide_volume_surface(uint j, inout float3 p, out float3 out_n) {
     uint mesh = spc.bda_inst_meta[j].mesh_asset_id;
     float3 at, unused, scale = instance_ray(xf, p, out_n, at, unused);
     uint64_t volume = ((SiriusMeshAssetGPU*)spc.bda_mesh_assets)[(mesh < 2048u) ? mesh : 0u].volume_bda;
-    if (volume == 0ULL || !mesh_volume_fits(scale)) return false;
-    float cell, c;
-    float d = mesh_volume_distance(volume, at, cell) * cell * min(scale.x, min(scale.y, scale.z));
+    if (volume == 0ULL) return false;
+    float cell, c, step = ((MeshVolumeHeader32*)volume)[0].cell;
+    float d = mesh_volume_metres(volume, at, scale, cell);
     if (d > 2.0f * sdf_voxel_size((SdfClipmapHeader64*)spc.bda_sdf_clipmap, p)) return false;
     // The distance has no sign, but p is still in front of the surface, where it grows away from it.
     float3 n;
     for (uint k = 0u; k < 3u; ++k) {
         float3 o = float3(0.0f);
-        o[k] = cell;
-        n[k] = mesh_volume_distance(volume, at + o, c) - mesh_volume_distance(volume, at - o, c);
+        o[k] = step;
+        n[k] = mesh_volume_metres(volume, at + o, scale, c) - mesh_volume_metres(volume, at - o, scale, c);
     }
     out_n = sirius_xform_normal(xf, n);
     p -= out_n * d;

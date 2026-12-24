@@ -144,12 +144,13 @@ float trace_rtao_rt(float3 ro, float3 rd, float max_dist) {
     return 1.0f;
 }
 #else
-float trace_sun_vis_sdf(float3 p, float3 n, float3 rd) {
+float trace_sun_vis_sdf(float3 p, float3 n, float3 rd, float3 u) {
     if (spc.bda_sdf_clipmap == 0ULL) return 1.0f;
     SdfClipmapHeader64* hdr = (SdfClipmapHeader64*)spc.bda_sdf_clipmap;
     // Nearest-voxel sampling is at most half a voxel diagonal off, and a thin proxy is up to half a voxel too thick:
     // one and a half voxels along the normal clear the surface at any sun angle.
-    float3 ro = p + n * (1.5f * sdf_voxel_size(hdr, p));
+    // A start anywhere within a voxel then blends the voxels over time, where one start would show their steps.
+    float3 ro = p + (n * 1.5f + u - 0.5f) * sdf_voxel_size(hdr, p);
     float t = 0.0f;
     float vis = 1.0f;
     for (uint s = 0u; s < 32u; ++s) {
@@ -251,7 +252,8 @@ void cs_shadow_ao_trace(uint3 tid : SV_DispatchThreadID) {
 #ifdef USE_HW_RAY_QUERY
             sun_vis = trace_sun_vis_rt(ro, sun_jit);
 #else
-            sun_vis = trace_sun_vis_sdf(P, N, sun_jit);
+            float u3 = float(pcg_sao(h1 + 1u) & 0x00FFFFFFu) * (1.0f / 16777216.0f), u4 = float(pcg_sao(h1 + 2u) & 0x00FFFFFFu) * (1.0f / 16777216.0f);
+            sun_vis = trace_sun_vis_sdf(P, N, sun_jit, float3(u2, u3, u4));
 #endif
         }
     }
