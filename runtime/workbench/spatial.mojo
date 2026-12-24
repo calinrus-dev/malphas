@@ -3,11 +3,12 @@
 from std.math import sqrt
 from ecs.archetype import make_entity_id
 from ecs.query import sincos_tile
-from ecs.world import ecs_get_telemetry, ecs_is_alive
+from ecs.world import ecs_frame, ecs_get_telemetry, ecs_is_alive
 from ecs.world_hierarchy import _is_ancestor_of
 from scene.scene_state import CAM_DIST_MAX, scene_set_camera, scene_state_get, scene_state_set
 from workbench.play_session import build_mscene_camera
 from workbench.inspector import inspector_read_field_f32
+from workbench.mesh_sources import object_mesh
 from math.vec import TileF32
 from ui.ui import (
     UI_BTN_LEFT, UI_CURSOR_POINTER, UI_MOD_CTRL, UiRect, rgba8_with_alpha,
@@ -83,15 +84,14 @@ def _frame_group(mut state: EditorWorldState, vp: UiRect):
         if not _is_ancestor_of(state.ecs, root, eid):
             continue
         var t = ecs_get_telemetry(state.ecs, eid)
-        var sx: Float32 = 0
-        var sy: Float32 = 0
-        var sz: Float32 = 0
-        var yaw: Float32 = 0
-        _ = read_render_transform(state, eid, sx, sy, sz, yaw)
-        var rot = sincos_tile(TileF32(yaw, 0, 0, 0, 0, 0, 0, 0))
-        var ex = (abs(rot[1][0] * sx) + abs(rot[0][0] * sz)) * Float32(0.5)
-        var ey = abs(sy) * Float32(0.5)
-        var ez = (abs(rot[1][0] * sz) + abs(rot[0][0] * sx)) * Float32(0.5)
+        var ex: Float32 = 0
+        var ey: Float32 = 0
+        var ez: Float32 = 0
+        if object_mesh(state.ecs, eid) >= 0:
+            var f = ecs_frame(state.ecs, eid)
+            ex = (abs(f.x.x) + abs(f.y.x) + abs(f.z.x)) * Float32(0.5)
+            ey = (abs(f.x.y) + abs(f.y.y) + abs(f.z.y)) * Float32(0.5)
+            ez = (abs(f.x.z) + abs(f.y.z) + abs(f.z.z)) * Float32(0.5)
         x0 = min(x0, t.world_x - ex)
         x1 = max(x1, t.world_x + ex)
         y0 = min(y0, t.world_y - ey)
@@ -137,7 +137,7 @@ def draw_spatial_controls(mut state: EditorWorldState, vp: UiRect):
     ui_tooltip(state.ui_ctx, r, String("Ground grid"))
     r.x += r.w + gap
     r.w = th.scaled(56.0)
-    if state.gizmo_mode == GIZMO_MODE_MOVE:
+    if state.gizmo_mode != GIZMO_MODE_SCALE:
         var space = String("Local") if state.gizmo_local else String("World")
         if ui_toggle_pill(state.ui_ctx, ui_id("vp_space"), r, space, state.gizmo_local):
             state.gizmo_local = not state.gizmo_local
@@ -146,8 +146,7 @@ def draw_spatial_controls(mut state: EditorWorldState, vp: UiRect):
         if ui_hit_test(state.ui_ctx, r):
             state.ui_ctx.input.hover_consumed = True
         ui_panel(state.ui_ctx, r, th.bg_overlay, th.border_subtle, th.radius_sm, 1)
-        var fixed = String("Yaw") if state.gizmo_mode == GIZMO_MODE_ROTATE else String("Local")
-        ui_label(state.ui_ctx, r, fixed, th.text_secondary, th.font_sm, False, True)
+        ui_label(state.ui_ctx, r, String("Local"), th.text_secondary, th.font_sm, False, True)
     r.x += r.w + gap
     r.w = th.scaled(48.0)
     if ui_toggle_pill(state.ui_ctx, ui_id("vp_snap"), r, String("Snap"), gizmo_step(state) > 0):

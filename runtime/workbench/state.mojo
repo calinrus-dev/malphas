@@ -3,7 +3,9 @@ from vfs.vfs import MsceneCamera, MSCENE_SIRIUS_GUIDING, MSCENE_SIRIUS_SHOW_LOBE
 from abi.host import AiStatus
 from ecs.archetype import INVALID_ENTITY, entity_index
 from input import InputActionMap
-from ecs.world import EcsWorld
+from ecs.world import EcsWorld, EntityFrame
+from math.vec import Vec3f
+from math.xform import Quat
 from audio import MalphasAudioWorld
 from physics import PhysicsWorld
 from renderer.planner import CameraDataGPU
@@ -182,6 +184,7 @@ struct EditorWorldState(Copyable, Movable):
     var gizmo_drag_start_y: Float32
     var gizmo_drag_start_z: Float32
     var gizmo_drag_start_yaw: Float32
+    var gizmo_drag_from: EntityFrame
     var gizmo_drag_angle: Float32
     var gizmo_drag_turn: Float32
     var gizmo_axis_sx: Float32
@@ -349,6 +352,7 @@ struct EditorWorldState(Copyable, Movable):
         self.gizmo_drag_start_y = 0.0
         self.gizmo_drag_start_z = 0.0
         self.gizmo_drag_start_yaw = 0.0
+        self.gizmo_drag_from = EntityFrame.turned(Vec3f(0, 0, 0), Quat.identity())
         self.gizmo_drag_angle = 0.0
         self.gizmo_drag_turn = 0.0
         self.gizmo_axis_sx = 1.0

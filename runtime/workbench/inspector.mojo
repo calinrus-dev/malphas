@@ -27,8 +27,12 @@ from ecs.slab import (
     COL_PACKED_META,
     unpack_material_id,
 )
+from ecs.planar_meta import schema_hash_of
+from ecs.world_storage import ecs_find_component_by_hash
 from ecs.world import (
     EcsWorld,
+    LocalRotation,
+    ecs_basis_component,
     ecs_get_comp_name,
     ecs_get_component_field_range,
     ecs_get_sparse_component,
@@ -37,9 +41,10 @@ from ecs.world import (
 )
 from scene.scene_components import SceneCompIds, rhi_lookup_scene_comp_ids, LIGHT_FLAG_ENABLED, LIGHT_FLAG_CAST_SHADOWS
 from anim_runtime.skin_runtime import skin_runtime_get_slot
+from scene.scene_state import scene_root
 from sirius.light_guide import LightGuideCell
 from ui.ui import (
-    ICON_CAMERA, ICON_CUBE,
+    ICON_CAMERA, ICON_CUBE, ICON_GIZMO_ROTATE,
     ICON_SEARCH,
     UI_KEY_ESC,
     ui_text_input,
@@ -100,16 +105,17 @@ from workbench.state import (
 from workbench.material_menu import draw_property_menu
 from workbench.color_dialog import draw_color_row
 from workbench.mesh_sources import object_mesh
-from workbench.inspector_sections import parent_link, section_bar, section_id, group_field
+from workbench.inspector_sections import parent_link, property_group, section_bar, section_id, group_field
 from workbench.material_preview import draw_material_preview
 from workbench.scene_color import COLOR_ALBEDO, COLOR_EMISSION, COLOR_LIGHT
 from workbench.state_fmt import ascii_contains_ci
 from workbench.inspector_values import (
     attachment_id,
-    field_address, mark_field_dirty, inspector_write_field_f32,
+    PropertyRange, field_address, mark_field_dirty, inspector_write_field_f32,
     choice_count, choice_default, has_numeric_defaults, numeric_default, numeric_range,
 )
 from workbench.property_names import field_named, inspector_field_name, inspector_section_title
+from workbench.rotation import DEGREES, ROTATION_ID, object_angles
 from workbench.position import draw_numeric_field, NumericTraversal, cancel_inspector_text
 from workbench.scene_tree import editor_entity_icon_and_name
 from workbench.selection_bar import draw_selection_bar
@@ -120,6 +126,12 @@ def inspector_read_field_f32(
     world: EcsWorld, eid: UInt64, comp_id: Int, field_idx: Int, mut out_val: Float32
 ) -> Bool:
     """Public FieldDesc-driven f32 reader (supports core cid 0..7 and registered user PlanarSchema[T])."""
+    if comp_id == ROTATION_ID:
+        if not ecs_is_alive(world, eid) or field_idx < 0 or field_idx > 2:
+            return False
+        var a = object_angles(world, eid) * DEGREES
+        out_val = a.x if field_idx == 0 else (a.y if field_idx == 1 else a.z)
+        return True
     var start = 0
     var count = 0
     if not ecs_get_component_field_range(world, comp_id, start, count) or field_idx < 0 or field_idx >= count:
@@ -229,6 +241,30 @@ def _field_changed(state: EditorWorldState, eid: UInt64, cid: Int, ids: SceneCom
     return value < UInt32(options) and value != choice_default(cid, ids)
 
 
+def _draw_rotation(
+    mut state: EditorWorldState, mut traversal: NumericTraversal, mut frame: FrameState, eid: UInt64,
+    alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+):
+    """Pitch, yaw and roll in degrees, on one row like the scale."""
+    var th = state.ui_ctx.theme
+    var r = ui_next_rect(state.ui_ctx, 0.0, th.scaled(22.0))
+    var width = max((r.w - th.pad_xs * 2) / 3, Float32(0))
+    var stacked = width < th.scaled(87)
+    for axis in range(3):
+        var part = UiRect(r.x + Float32(axis) * (width + th.pad_xs), r.y, width, r.h)
+        if stacked:
+            part = r if axis == 0 else ui_next_rect(state.ui_ctx, 0, th.scaled(22.0))
+        var degrees: Float32 = 0
+        _ = inspector_read_field_f32(state.ecs, eid, ROTATION_ID, axis, degrees)
+        var limit = Float32(90 if axis == 0 else 180)
+        draw_numeric_field(
+            state, frame, traversal, eid, ROTATION_ID, axis, ui_id_u64(ui_id("insp_turn"), UInt64(axis) ^ eid), part,
+            String("RX") if axis == 0 else (String("RY") if axis == 1 else String("RZ")),
+            th.axis_x if axis == 0 else (th.axis_y if axis == 1 else th.axis_z),
+            degrees, 0, PropertyRange(-limit, limit, 0.5), True, alloc_fn, free_fn,
+        )
+
+
 def _draw_component_fields(
     mut state: EditorWorldState, mut traversal: NumericTraversal, match_title: Bool,
     mut frame: FrameState,
@@ -331,6 +367,8 @@ def _draw_component_fields(
             i += 3
             continue
 
+        var turns = comp_id == 3 and field_named(fd, "yaw") and eid != scene_root(state.ecs)
+
         # Single FieldDesc entry (100% freestanding zero-alloc byte buffers)
         var fnbuf = Array[UInt8, 32](fill=0)
         var fnp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(fnbuf.unsafe_ptr()))
@@ -340,6 +378,10 @@ def _draw_component_fields(
         if (not match_title and not _matches(state, fn_im, fn_len)) or (
             state.inspector_input.changed_only and not _field_changed(state, eid, comp_id, cids, fd)
         ):
+            i += 1
+            continue
+        if turns:
+            _draw_rotation(state, traversal, frame, eid, alloc_fn, free_fn)
             i += 1
             continue
         if comp_id == cids.material_cid and field_named(fd, "albedo_r"):
@@ -535,11 +577,16 @@ def draw_inspector_panel(
         # Dynamic FieldDesc-driven Component Cards (core cid 0..7 + SceneLight/PbrMaterial/SceneCamera/SceneEnvironment)
         var descs = state.ecs.comp_descs()
         var lim = min(Int(state.ecs.comp_count), MAX_COMPONENTS)
+        var basis_cid = ecs_basis_component(state.ecs)
+        var rotation_cid = ecs_find_component_by_hash(state.ecs, schema_hash_of[LocalRotation]())
         for cid in range(lim):
             if section >= 0 and cid != section and not (section == cids.material_cid and cid == cids.coverage_cid):
                 continue
             var cd = descs[unsafe_offset=cid]
             if cd.name_hash == 0 or cd.field_desc_count == 0:
+                continue
+            # The three angles show these.
+            if state.profiler_open == 0 and (cid == basis_cid or cid == rotation_cid):
                 continue
             var present = mask256.has(cid)
             if not present and cd.storage_kind == STORAGE_SPARSE_SET:
@@ -593,6 +640,10 @@ def draw_inspector_panel(
                 if cid == cids.material_cid and not state.inspector_input.filtering:
                     draw_material_preview(state, frame, eid, alloc_fn, free_fn)
                 _draw_component_fields(state, traversal, match_title, frame, eid, cid, cids, alloc_fn, free_fn)
+        if section < 0 and not state.inspector_input.filtering and not mask256.has(3) and eid != scene_root(state.ecs):
+            # Groups and lights have no scale section. They turn what they hold, or aim.
+            property_group(state, String("Rotation"), ICON_GIZMO_ROTATE)
+            _draw_rotation(state, traversal, frame, eid, alloc_fn, free_fn)
         if section < 0 and not state.inspector_input.filtering and cids.material_cid >= 0:
             if not mask256.has(cids.material_cid) and object_mesh(state.ecs, eid) >= 0:
                 var row = ui_next_rect(state.ui_ctx, 0, th.scaled(28))

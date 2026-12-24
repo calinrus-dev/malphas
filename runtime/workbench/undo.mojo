@@ -311,6 +311,14 @@ def current_revision(stack: UndoStack) -> UInt64:
     return stack.entries[Int(stack.cursor)].revision
 
 
+def undo_restore_current(mut stack: UndoStack, mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> Bool:
+    """Takes back a preview: the world returns to the last edit, if the history holds it."""
+    if stack.failed or stack.cursor < 0:
+        return False
+    var entry = stack.entries[Int(stack.cursor)]
+    return restore_history(world, alloc_fn, free_fn, entry.buf_ptr, entry.byte_len)
+
+
 def undo_apply_undo(
     mut stack: UndoStack,
     mut world: EcsWorld,

@@ -54,6 +54,7 @@ comptime CMD_OPEN_PROJECT: UInt16 = 53
 comptime CMD_SET_SCENE_ICONS: UInt16 = 54
 comptime CMD_PLAY_STEP: UInt16 = 55
 comptime CMD_BIND_ROLE: UInt16 = 56
+comptime CMD_SET_ROTATION: UInt16 = 57
 
 comptime CMD_FLAG_CREATE_ONLY: UInt8 = 1  # CMD_SAVE_SCENE
 comptime CMD_FLAG_REPLACE: UInt8 = 2  # CMD_SAVE_SCENE: the user confirmed replacing the file
@@ -143,7 +144,7 @@ def cmd_is_scene_mutation(kind: UInt16) -> Bool:
         or kind == CMD_SET_SCENE_CHOICE or kind == CMD_RESET_PROPERTIES or kind == CMD_REPARENT
         or kind == CMD_GROUP or kind == CMD_UNGROUP or kind == CMD_SET_LIGHT_FLAG
         or kind == CMD_ALIGN or kind == CMD_DISTRIBUTE or kind == CMD_REPLACE_MESH or kind == CMD_BIND_ROLE
-        or kind == CMD_DELETE or kind == CMD_SET_TRANSFORM or kind == CMD_SET_FIELD_F32
+        or kind == CMD_DELETE or kind == CMD_SET_TRANSFORM or kind == CMD_SET_ROTATION or kind == CMD_SET_FIELD_F32
         or kind == CMD_TOGGLE_VELOCITY or kind == CMD_TOGGLE_DATA or kind == CMD_CYCLE_MATERIAL
         or kind == CMD_SET_VISIBILITY or kind == CMD_LOAD_SCENE or kind == CMD_SAVE_SCENE
         or kind == CMD_NEW_SCENE or kind == CMD_OPEN_PROJECT

@@ -61,6 +61,7 @@ from workbench.command_types import (
     CMD_SET_SELECTION,
     CMD_SET_SIRIUS_GI,
     CMD_SET_THEME,
+    CMD_SET_ROTATION,
     CMD_SET_TRANSFORM,
     CMD_SET_VIEW_MODE,
     CMD_SET_VISIBILITY,
