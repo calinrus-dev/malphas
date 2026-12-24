@@ -102,6 +102,17 @@ The World Cache held light only for visible surfaces and for the faces of the bo
 - **The gallery (`04`) and the grazing floor (`09`) lose PSNR in Tier 1.** The references use a GGX metal without multiple scattering, which darkens as it gets rougher. The engine keeps that energy, and missing cache light used to hide the difference. In `09` the loss is bloom: without it the error falls.
 - **The references stop at 8 path segments.** The engine does not. A path without a limit carries 1 % more light in scenes `01` and `05`, 3 % in `03`, `06`, `07` and `10`, and 8 % in `11`.
 
+### Whole Direction Bins
+
+A probe sends one ray into each of 16 bins of directions, and its light is their plain mean. The rays covered the middle 49 % of each bin, so light near a border was missed and light in the middle counted twice. They now cover the whole bin. Linear energy and relative rms error against the references after 700 frames, mean of 12 scenes:
+
+| Tier | Energy, before | Energy, after | Error, before | Error, after |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 1.031 | 0.994 | 0.323 | 0.319 |
+| 0 | 1.005 | 0.961 | 0.370 | 0.362 |
+
+At 128 frames the mean PSNR goes from 28.68 to 28.64 dB in Tier 1 and from 25.97 to 26.29 dB in Tier 0. `07_thin_wall_leak_test` gains 2.4 and 2.3 dB. In Tier 1, `11_white_furnace_room` loses 2.9 dB: many bounces build up its light, and after 128 frames they are not all there. Its energy is `0.92` then, `1.00` after 512 frames, and it was `1.08` before.
+
 ### Distance Volumes in Tier 0
 
 Tier 0 stood in for every imported mesh with its box, so the inside of a building was solid. A mesh now has a volume of distances to its surface. Measured without ray queries on the same GPU:
