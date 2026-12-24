@@ -266,13 +266,21 @@ def _collide_on_face(
         var v = other.corner(facing, i)
         cut.push(placed.vertex(v), corner_other | UInt32(v), _edge_name(v, other.corner(facing, (i + 1) % corners)))
     var sides = ref_.corners(f)
+    var slack = CLIP_SLACK * ref_.thin
     for s in range(sides):
         var va = ref_.corner(f, s)
         var vb = ref_.corner(f, (s + 1) % sides)
         var a = Vec3f(ref_.x[unsafe_offset=va], ref_.y[unsafe_offset=va], ref_.z[unsafe_offset=va])
         var way = Vec3f(ref_.x[unsafe_offset=vb], ref_.y[unsafe_offset=vb], ref_.z[unsafe_offset=vb]) - a
         var outward = way.cross(n).normalized()
-        var limit = outward.dot(a) + CLIP_SLACK * ref_.thin
+        var limit = outward.dot(a) + slack
+        # Like boxes, faces that meet only along an edge or at a corner carry nothing. One of a stacked
+        # block has many such neighbors, and which way each would push is up to the rounding.
+        var reach = Float32(3e38)
+        for i in range(cut.count):
+            reach = min(reach, outward.dot(cut.p[i]))
+        if reach >= limit - Float32(2.0) * slack and sep > -(slack + tie):
+            return
         var rest = _Cut()
         for i in range(cut.count):
             var j = i + 1 if i + 1 < cut.count else 0
