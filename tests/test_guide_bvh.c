@@ -105,7 +105,7 @@ int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
         printf("case=%u target=%u id=%u seeded=%u shadow=%u hit=%u mapped=%u leaves=%u\n",
                k,target,push.fb_width,push.pad[0],r[0],r[1],r[4],r[6]);
         if (r[0] != (expected != UINT32_MAX) || r[1] != expected || r[4] != (k == 5 ? UINT32_MAX : target)) return 1;
-        if (r[5] != (k == 5 ? 0u : 4096u) || reference[0][6] != push.pad[0]) return 1;
+        if (r[5] != 256u || reference[0][6] != push.pad[0]) return 1;
         if (k < 7 && r[6] != (k == 5 ? 0u : 1u)) return 1;
         for (unsigned i = 0; i < Rays; ++i) if (memcmp(reference[i],s->results[i],6*sizeof(uint32_t))) {
             fprintf(stderr,"mismatch at ray %u, linear=%u indexed=%u\n",i,reference[i][1],s->results[i][1]);

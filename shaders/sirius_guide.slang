@@ -174,7 +174,7 @@ void cs_sirius_update(uint3 wg_id : SV_GroupID, uint ltid : SV_GroupIndex) {
     SiriusGlobalsGPU g = has_g ? spc.bda_sirius_globals[0] : (SiriusGlobalsGPU)0;
     float base_cell  = (has_g && g.base_cell_size > 1e-4f) ? g.base_cell_size : 0.45f;
     float ema_min_a  = (has_g && g.ema_min_alpha > 0.0f) ? g.ema_min_alpha : 0.05f;
-    uint ema_warmup  = (has_g && g.ema_warmup_samples > 0u) ? min(g.ema_warmup_samples, 24u) : 24u;
+    uint ema_warmup  = (has_g && g.ema_warmup_samples > 0u) ? g.ema_warmup_samples : 32u;
     uint cascade_cnt = (has_g && g.cascade_count > 0u) ? g.cascade_count : 4u;
     uint bucket_mask = spc.light_guide_bucket_mask;
     uint trace_cap = spc.scene_slots;
@@ -183,7 +183,7 @@ void cs_sirius_update(uint3 wg_id : SV_GroupID, uint ltid : SV_GroupIndex) {
     uint cell_slot   = ltid >> 4u; // 0..3 cells per workgroup
     uint bin_idx     = ltid & 15u; // 0..15 Clarberg bin lane
     uint cell_global = wg_id.x * 4u + cell_slot;
-    uint anchor_total = min(trace_cap, 256u) * 6u;
+    uint anchor_total = min(trace_cap, GUIDE_ANCHORS) * 6u;
 
     // Reconstruct the surface probe once on lane 0 of each 16-lane cell group (16x fewer VisBuffer decodes).
     if (bin_idx == 0u) {
@@ -193,10 +193,10 @@ void cs_sirius_update(uint3 wg_id : SV_GroupID, uint ltid : SV_GroupIndex) {
         uint   self_inst = 0xFFFFFFFFu;
         uint   entity_id = 0u;
         uint   face_idx  = 0u;
-        bool   is_anchor = (cell_global < anchor_total);
+        uint   inst_idx  = guide_anchor(cell_global / 6u, spc.frame_index, trace_cap);
+        bool   is_anchor = cell_global < anchor_total && probe_box_sides(inst_idx);
 
         if (is_anchor) {
-            uint inst_idx = guide_anchor(cell_global / 6u, spc.frame_index, trace_cap);
             face_idx = cell_global % 6u;
             self_inst = inst_idx;
             if (spc.bda_instances == nullptr || spc.bda_inst_meta == nullptr) {
@@ -220,46 +220,41 @@ void cs_sirius_update(uint3 wg_id : SV_GroupID, uint ltid : SV_GroupIndex) {
                 }
             }
         } else {
+            // Of four pixels, the one whose cell has the fewest samples. One tile of the screen gives the first, and the
+            // others are random. A probe that the sides of a box do not need takes four random ones.
+            bool spare = cell_global < anchor_total;
             uint s_idx = cell_global - anchor_total;
-            if (s_idx >= 2304u) {
-                valid = false;
-            } else {
-                uint col = s_idx % 64u;
-                uint row = s_idx / 64u;
-                uint vp_x = has_g ? (g.pad.y & 0xFFFFu) : 0u;
-                uint vp_y = has_g ? ((g.pad.y >> 16u) & 0xFFFFu) : 0u;
-                uint vp_w = (has_g && (g.pad.z & 0xFFFFu) > 0u) ? (g.pad.z & 0xFFFFu) : spc.fb_width;
-                uint vp_h = (has_g && ((g.pad.z >> 16u) & 0xFFFFu) > 0u) ? ((g.pad.z >> 16u) & 0xFFFFu) : spc.fb_height;
-                if (vp_w == 0u || vp_h == 0u) {
-                    valid = false;
-                } else {
-                    float f_idx = float(spc.frame_index & 4095u);
-                    float jx = frac(0.5f + f_idx * 0.754877666f + float(row) * 0.318309886f);
-                    float jy = frac(0.5f + f_idx * 0.569840291f + float(col) * 0.618033989f);
-                    float2 uv_tile = float2((float(col) + jx) * (1.0f / 64.0f), (float(row) + jy) * (1.0f / 36.0f));
-                    int2 px = int2(int(vp_x) + clamp(int(uv_tile.x * float(vp_w)), 0, int(vp_w) - 1),
-                                   int(vp_y) + clamp(int(uv_tile.y * float(vp_h)), 0, int(vp_h) - 1));
-                    uint2 vis = g_vis_buffer.Load(int3(px, 0));
-                    entity_id = vis.x;
-                    uint prim_id = vis.y & 0x003FFFFFu;
-                    if (entity_id == 0u || (entity_id & (VIS_ENTITY_EDITOR_GIZMO_BIT | VIS_ENTITY_GPU_SWARM_BIT)) != 0u ||
-                        !visibility_slot(spc.bda_sirius_globals, spc.bda_inst_meta, entity_id, self_inst) ||
-                        self_inst >= trace_cap) {
-                        valid = false;
-                    } else {
-                        float2 ndc_p = ((float2(px) + 0.5f - float2(float(vp_x), float(vp_y))) / float2(float(vp_w), float(vp_h))) * 2.0f - 1.0f;
-                        valid = reconstruct_vis_probe(self_inst, prim_id, ndc_p, probe_pos, world_n);
-                        // Every other probe follows a path, half of them for one more bounce each time. So the surfaces
-                        // off the screen that secondary rays hit have cells too, and those that light them.
-                        if (valid && ((s_idx + spc.frame_index) & 1u) != 0u) {
-                            uint rng = s_idx * 1973u ^ (spc.frame_index * 26699u);
-                            for (uint k = 0u; k < 8u && (k == 0u || sirius_rand01(rng) < 0.5f); ++k) {
-                                bounce_probe(trace_cap, self_inst, probe_pos, world_n, rng);
-                            }
-                            entity_id = spc.bda_inst_meta[self_inst].entity_id;
-                        }
-                    }
+            uint least = 0xFFFFFFFFu;
+            valid = false;
+            for (uint pick = 0u; pick < 4u && (spare || s_idx < SCREEN_PROBES); ++pick) {
+                uint tile = s_idx;
+                uint turn = spc.frame_index;
+                if (spare || pick != 0u) {
+                    uint64_t h = fmix64((uint64_t(cell_global * 4u + pick) << 32u) | uint64_t(spc.frame_index));
+                    tile = uint(h & 0xFFFFFFFFULL) % SCREEN_PROBES;
+                    turn = uint(h >> 32u);
                 }
+                float3 p, n;
+                uint inst, entity;
+                if (!screen_probe(tile, turn, trace_cap, g, has_g, inst, entity, p, n)) continue;
+                uint cas = select_sirius_cascade_vis(p, g.origin, base_cell, cascade_cnt);
+                uint64_t pkey = make_spatial_guide_key_vis(p, n, base_cell * float(1u << cas), cas);
+                LightGuideCellGPU cell;
+                bool known = probe_bucket_pair_vis((LightGuideBucket128*)uint64_t(spc.bda_light_guides), bucket_mask, pkey, cell);
+                uint samples = known ? (cell.count_and_age & 0xFFFFu) : 0u;
+                if (samples < least) {
+                    least = samples; valid = true;
+                    probe_pos = p; world_n = n; self_inst = inst; entity_id = entity;
+                }
+            }
+            // Every other probe, and each spare one, follows a path, half of them for one more bounce each time. So the
+            // surfaces off the screen that secondary rays hit have cells too, and those that light them.
+            if (valid && (spare || ((s_idx + spc.frame_index) & 1u) != 0u)) {
+                uint rng = cell_global * 1973u ^ (spc.frame_index * 26699u);
+                for (uint k = 0u; k < 8u && (k == 0u || sirius_rand01(rng) < 0.5f); ++k) {
+                    bounce_probe(trace_cap, self_inst, probe_pos, world_n, rng);
+                }
+                entity_id = spc.bda_inst_meta[self_inst].entity_id;
             }
         }
 
@@ -425,7 +420,9 @@ void cs_sirius_update(uint3 wg_id : SV_GroupID, uint ltid : SV_GroupIndex) {
             prev_rad = unpack_rgb9e5_vis(prev_cell.radiance_rgb9e5);
             uint prev_n = prev_cell.count_and_age & 0xFFFFu;
             next_samples = min(prev_n + 4u, 65535u);
-            float base_a = max(1.0f / float(min(next_samples, ema_warmup)), ema_min_a);
+            // A running mean of the updates, four samples each. The limit on its step lets a cell that a moving object
+            // has reset keep most of its light.
+            float base_a = max(4.0f / float(max(next_samples, ema_warmup)), ema_min_a);
             float lum_prev = dot(prev_rad, float3(0.2126f, 0.7152f, 0.0722f));
             float lum_new  = dot(new_rad,  float3(0.2126f, 0.7152f, 0.0722f));
             float rel_diff = abs(lum_new - lum_prev) / max(max(lum_prev, lum_new), 0.1f);
@@ -474,8 +471,7 @@ void cs_sirius_update(uint3 wg_id : SV_GroupID, uint ltid : SV_GroupIndex) {
             uint entity_id = pmeta.z;
             uint face_idx  = pmeta.w & 0xFFFFu;
             uint self_inst = asuint(gs_probe_n_self[cell_slot].w);
-            bool is_sel = (g.selected_entity_id != 0u) ? (entity_id == g.selected_entity_id) : (self_inst == 0u);
-            if (is_sel) {
+            if (shown_in_editor(entity_id, self_inst)) {
                 LightGuideCellGPU* rb = (LightGuideCellGPU*)g.bda_guide_readback;
                 if (face_idx == 4u) rb[0] = out_cell;
                 else if (face_idx == 0u) rb[1] = out_cell;
