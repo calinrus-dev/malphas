@@ -69,6 +69,8 @@ def solve_joint_tree(world: PhysicsWorld, bank: PhysicsJointBank, mut tree: Tree
     if use_bias:
         settle_drives[AIM](world, bank, tree, h)
         return
+    for l in range(Int(tree.link), Int(tree.link_end)):
+        bank.states()[unsafe_offset=Int(bank.links()[unsafe_offset=l].joint)].motor_given = 0.0
     refresh_tree(world, bank, tree)
     fold_tree(world, bank, tree, False)
     solve_tree[CLOSE](world, bank, tree, h)

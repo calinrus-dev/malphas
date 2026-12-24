@@ -204,6 +204,27 @@ def test_a_blow_opens_a_limit_and_a_weak_brake() raises:
             assert_true(blow(3, bounce, swapped) < 1e-3)
 
 
+def test_a_motor_stays_within_its_force_in_a_bounce() raises:
+    """A ball of 50 kg bounces off a bar that a brake holds, one substep at a time. Only the brake changes their angular
+    momentum about the hinge."""
+    comptime H = DT / 8
+    for swapped in [False, True]:
+        for torque in [Float32(20000), Float32(40000)]:
+            var w, bank = rig(0)
+            var bar, k = arm(w, bank, swapped, 0.5)
+            assert_true(physics_joint_set_motor(bank, k, 0, torque))
+            var hit = physics_spawn_body(w, ball(Vec3f(0.9, -0.155, 0), 0.1, 50, 0.5))
+            physics_set_velocity(w, hit, Vec3f(0, 5, 0))
+            var before = Float32(50 * 0.9 * 5)
+            for _ in range(8):
+                physics_step(w, bank, H)
+                var turn = physics_get_position(w, hit).cross(physics_get_velocity(w, hit)).z * 50
+                turn += physics_get_angular_velocity(w, bar).z * 2 * (1.01 / 12 + 0.25)
+                assert_true(abs(turn - before) < torque * H * 1.001)
+                before = turn
+            assert_true(before < 0)  # It bounced
+
+
 def test_a_driven_crank_turns_a_loop() raises:
     """Four bars side by side: the motor sits in a loop, where every joint is solved on its own."""
     var w, bank = rig(0)

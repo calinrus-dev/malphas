@@ -90,6 +90,7 @@ struct JointState(TrivialRegisterPassable):
     var active: Bool
     var direct: Bool      # Part of a tree, see `joint_tree.mojo`
     var held: Bool        # The contacts of its tree met it with the drive as part of the joint
+    var motor_given: Float32  # Impulse of the motor in all impacts of the substep
     var a: Int32
     var b: Int32
     var arm_a0: Vec3f     # World anchors from the body centers, and the gap between them
@@ -117,8 +118,8 @@ struct JointState(TrivialRegisterPassable):
     def fresh() -> Self:
         var z = Vec3f(0.0, 0.0, 0.0)
         return Self(
-            Quat.identity(), z, z, False, False, DRIVE_FREE, 0.0, False, False, False, -1, -1, z, z, z, z, z, 0.0, 0.0, 0.0,
-            z, z, z, z, z, z, z, z, z, JointBlock.empty(),
+            Quat.identity(), z, z, False, False, DRIVE_FREE, 0.0, False, False, False, 0.0, -1, -1,
+            z, z, z, z, z, 0.0, 0.0, 0.0, z, z, z, z, z, z, z, z, z, JointBlock.empty(),
         )
 
 
