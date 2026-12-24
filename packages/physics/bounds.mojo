@@ -7,7 +7,7 @@ from .jobs import LoopArgs
 from .storage import COL_REACH, COL_START, _align64
 from .types import (
     BODY_FLAG_ALIVE, BODY_FLAG_DIRTY_OUT, BODY_FLAG_DYNAMIC, BODY_FLAG_JOINED, BODY_FLAG_KINEMATIC, BODY_FLAG_SLEEPING,
-    BODY_SPEED_LIMIT, SHAPE_BOX, SHAPE_HULL, SHAPE_PLANE, SHAPE_SPHERE,
+    BODY_SPEED_LIMIT, SHAPE_BOX, SHAPE_HULL, SHAPE_MESH, SHAPE_PLANE, SHAPE_SPHERE,
 )
 from .world import PhysicsWorld
 
@@ -90,10 +90,10 @@ def moving_lanes(world: PhysicsWorld, i: Int) -> TileBool:
 
 @always_inline
 def _core_and_round(world: PhysicsWorld, i: Int) -> Tuple[Vec3Tile, TileF32]:
-    """Half extents of the shape cores and the round margins around them. A hull takes its box."""
+    """Half extents of the shape cores and the round margins around them. A hull or a mesh takes its box."""
     var kind = world.u32_col(world.off_shape).unsafe_load[width=TILE_WIDTH](i)
     var h = load_col3(world, world.off_hx, world.off_hy, world.off_hz, i)
-    var box = kind.eq(TileU32(SHAPE_BOX)) | kind.eq(TileU32(SHAPE_HULL))
+    var box = kind.eq(TileU32(SHAPE_BOX)) | kind.eq(TileU32(SHAPE_HULL)) | kind.eq(TileU32(SHAPE_MESH))
     var zero = TileF32(0.0)
     return (
         Vec3Tile(box.select(h.x, zero), kind.eq(TileU32(SHAPE_SPHERE)).select(zero, h.y), box.select(h.z, zero)),

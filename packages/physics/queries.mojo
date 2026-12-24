@@ -9,8 +9,9 @@ from .geometry import (
     ray_vs_oriented_box, ray_vs_oriented_capsule, ray_vs_rounded_obb, ray_vs_sphere, sphere_overlaps_oriented_shape,
 )
 from .hull_bodies import body_core, ray_vs_hull, sweep_core_hull
+from .mesh_bodies import mesh_overlaps_ball, ray_vs_mesh, sweep_core_mesh
 from .types import (
-    ALL_LAYERS, BODY_FLAG_ALIVE, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PLANE, SHAPE_SPHERE,
+    ALL_LAYERS, BODY_FLAG_ALIVE, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_MESH, SHAPE_PLANE, SHAPE_SPHERE,
     RaycastHit, _f32_finite, _vec3_finite, body_handle_make,
 )
 from .world import PhysicsWorld, body_quat
@@ -99,6 +100,12 @@ def physics_raycast(
             if ray_vs_hull(world, idx, origin, d, best_t, t_tmp, n_tmp):
                 hit_t = t_tmp
                 hit_n = n_tmp
+        elif sk == SHAPE_MESH:
+            var t_tmp = Float32(0.0)
+            var n_tmp = Vec3f(0.0, 1.0, 0.0)
+            if ray_vs_mesh(world, idx, origin, d, best_t, t_tmp, n_tmp):
+                hit_t = t_tmp
+                hit_n = n_tmp
         else:
             var t_tmp = Float32(0.0)
             var n_tmp = Vec3f(0.0, 1.0, 0.0)
@@ -163,6 +170,10 @@ def physics_overlap_sphere(
         var bp = Vec3f(px[unsafe_offset=idx], py[unsafe_offset=idx], pz[unsafe_offset=idx])
         if sk == SHAPE_HULL:
             if core_distance(_point(), body_core(world, idx), _wide(bp) - _wide(center)).distance <= Float64(radius):
+                out_handles[unsafe_offset=count] = body_handle_make(UInt32(idx), gen[unsafe_offset=idx])
+                count += 1
+        elif sk == SHAPE_MESH:
+            if mesh_overlaps_ball(world, idx, center, radius):
                 out_handles[unsafe_offset=count] = body_handle_make(UInt32(idx), gen[unsafe_offset=idx])
                 count += 1
         elif sphere_overlaps_oriented_shape(
@@ -239,6 +250,11 @@ def physics_spherecast(
         elif sk == SHAPE_HULL:
             var share = Float32(1.0)
             ok = sweep_core_hull(world, i, _point(), origin, d * best_t, r, share, n_hit)
+            t_hit = share * best_t
+        elif sk == SHAPE_MESH:
+            var share = Float32(1.0)
+            var on = Vec3f(0.0, 0.0, 0.0)
+            ok = sweep_core_mesh(world, i, _point(), origin, d * best_t, r, share, n_hit, on)
             t_hit = share * best_t
         if ok and t_hit >= Float32(0.0) and t_hit < best_t:
             best_t = t_hit

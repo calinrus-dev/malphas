@@ -12,7 +12,8 @@ from .box_contact import (
 )
 from .contact import ContactSet, PatchF32, tangent_basis
 from .hull_bodies import collide_hull_bodies
-from .types import SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PLANE, SHAPE_SPHERE
+from .mesh_contact import collide_mesh_bodies
+from .types import SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_MESH, SHAPE_PLANE, SHAPE_SPHERE
 from .world import PhysicsWorld, body_quat, load_vec3
 
 # Two round shapes side by side touch along a line. Its half length is where the lateral offset of
@@ -385,13 +386,15 @@ def collide_plane(
 
 
 def collide_bodies(world: PhysicsWorld, a: Int, b: Int, margin: Float32, mut out: ContactSet) -> Bool:
-    """Contact points of two bodies. Only `b` may be a plane."""
+    """Contact points of two bodies. Only `b` may be a plane. A mesh gives its deepest patch."""
     var shape = world.u32_col(world.off_shape)
     var ha = load_vec3(world, world.off_hx, world.off_hy, world.off_hz, a)
     var hb = load_vec3(world, world.off_hx, world.off_hy, world.off_hz, b)
     var d = load_vec3(world, world.off_px, world.off_py, world.off_pz, b) - load_vec3(
         world, world.off_px, world.off_py, world.off_pz, a
     )
+    if shape[unsafe_offset=a] == SHAPE_MESH or shape[unsafe_offset=b] == SHAPE_MESH:
+        return collide_mesh_bodies(world, a, b, d, margin, out)
     if shape[unsafe_offset=a] == SHAPE_HULL or shape[unsafe_offset=b] == SHAPE_HULL:
         return collide_hull_bodies(world, a, b, d, margin, out)
     var qa = body_quat(world, a)

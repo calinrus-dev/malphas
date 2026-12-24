@@ -28,11 +28,12 @@ from .jobs import (
 )
 from .joint_bank import PhysicsJointBank, drop_joined_pairs, joint_bodies, wake_joined_bodies
 from .joints import joints_prepare, joints_solve, joints_warm_start
+from .mesh_contact import MeshContacts, repeat_mesh_pairs
 from .narrowphase import collide_bodies
 from .tree_contact import solve_tree_contacts
 from .tree_order import fill_tile, find_free_trees, is_in_free_tree, list_tree_runs
 from .tree_steps import step_free_trees
-from .types import BODY_FLAG_DYNAMIC, BODY_FLAG_SLEEPING, _f32_finite
+from .types import BODY_FLAG_DYNAMIC, BODY_FLAG_SLEEPING, SHAPE_MESH, _f32_finite
 from .world import PhysicsWorld, _wake_index, load_vec3
 
 comptime MIN_STEP: Float32 = 1e-4
@@ -67,18 +68,30 @@ def _will_touch(world: PhysicsWorld, a: Int, b: Int, contact: ContactSet, dt: Fl
 
 
 @always_inline
-def _meet_pair(world: PhysicsWorld, key: UInt64, mut contact: ContactSet) -> Int:
-    """Fills `contact` and returns 1 if the pair has one, PAIR_ASLEEP if a body sleeps, else 0."""
+def _find_contact(world: PhysicsWorld, i: Int, a: Int, b: Int, mut mesh: MeshContacts, mut out: ContactSet) -> Bool:
+    """The contact of entry `i` of `arrays.pairs`."""
+    var margin = pair_margin(world, a, b)
+    if world.u32_col(world.off_shape)[unsafe_offset=b] == SHAPE_MESH:
+        return mesh.find(world, i, margin, out)
+    return collide_bodies(world, a, b, margin, out)
+
+
+@always_inline
+def _meet_pair(world: PhysicsWorld, i: Int, mut mesh: MeshContacts, mut contact: ContactSet) -> Int:
+    """Fills `contact` and returns 1 if entry `i` of `arrays.pairs` has one, PAIR_ASLEEP if a body sleeps, else 0."""
+    var key = world.u64_col(world.arrays.pairs)[unsafe_offset=i]
     var a = Int(key >> 32)
     var b = Int(key & 0xFFFFFFFF)
     var flags = world.u32_col(world.off_flags)
     if ((flags[unsafe_offset=a] | flags[unsafe_offset=b]) & BODY_FLAG_SLEEPING) != 0:
         return PAIR_ASLEEP
-    return Int(collide_bodies(world, a, b, pair_margin(world, a, b), contact))
+    return Int(_find_contact(world, i, a, b, mesh, contact))
 
 
 @always_inline
-def _start_patch(world: PhysicsWorld, key: UInt64, contact: ContactSet, mask: Int, scale: Float32) -> ContactPatch:
+def _start_patch(
+    world: PhysicsWorld, key: UInt64, contact: ContactSet, mask: Int, scale: Float32, several: Bool
+) -> ContactPatch:
     """The contact of a pair, with the impulses it ended the last step with. All in registers: it is read back while
     it is built, and the slot it goes to is not in the cache."""
     var a = Int(key >> 32)
@@ -90,7 +103,7 @@ def _start_patch(world: PhysicsWorld, key: UInt64, contact: ContactSet, mask: In
         gen[unsafe_offset=a], gen[unsafe_offset=b], contact.radius_a, contact.radius_b,
         contact.id, contact.x, contact.y, contact.z, contact.sep, zero, zero, zero,
     )
-    carry_impulses(world, mask, patch, scale)
+    carry_impulses(world, mask, patch, scale, several)
     return patch
 
 
@@ -100,27 +113,30 @@ def _collide_block(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) ->
     var keys = world.u64_col(world.arrays.pairs)
     var out = patches_at(world, world.arrays.cache_b).unsafe_offset(args.at + begin)
     var contact = ContactSet.empty()
+    var mesh = MeshContacts()
     var found = 0
     for i in range(begin, end):
-        var one = _meet_pair(world, keys[unsafe_offset=args.first + i], contact)
+        var one = _meet_pair(world, args.first + i, mesh, contact)
         if one == 1:
+            var key = keys[unsafe_offset=args.first + i]
             out[unsafe_offset=found & (PAIR_ASLEEP - 1)] = _start_patch(
-                world, keys[unsafe_offset=args.first + i], contact, args.mask, args.h
+                world, key, contact, args.mask, args.h, mesh.has_several(key)
             )
         found += one
     world.u64_col(world.arrays.pairs_tmp)[unsafe_offset=begin // PAIR_GRAIN] = UInt64(found & (PAIR_ASLEEP - 1))
     return found
 
 
-def _wake_touched(mut world: PhysicsWorld, key: UInt64, dt: Float32) -> Bool:
-    """Wakes the islands of a pair with a sleeping body if it is about to touch."""
+def _wake_touched(mut world: PhysicsWorld, i: Int, dt: Float32, mut mesh: MeshContacts) -> Bool:
+    """Wakes the islands of entry `i` of `arrays.pairs` if a body of it sleeps and is about to be touched."""
+    var key = world.u64_col(world.arrays.pairs)[unsafe_offset=i]
     var a = Int(key >> 32)
     var b = Int(key & 0xFFFFFFFF)
     var flags = world.u32_col(world.off_flags)
     var contact = ContactSet.empty()
     if (
         ((flags[unsafe_offset=a] | flags[unsafe_offset=b]) & BODY_FLAG_SLEEPING) == 0
-        or not collide_bodies(world, a, b, pair_margin(world, a, b), contact)
+        or not _find_contact(world, i, a, b, mesh, contact)
         or not _will_touch(world, a, b, contact, dt)
     ):
         return False
@@ -139,8 +155,8 @@ def _build_patches(
     woken. When the array is full, contacts with fixed bodies replace those between dynamic ones, so a
     crowded world loses neighbors before it loses its floor.
     """
-    var keys = world.u64_col(world.arrays.pairs)
     var inv_m = world.f32_col(world.off_inv_mass)
+    var mesh = MeshContacts()
     var out = patches_at(world, world.arrays.cache_b)
     var sizes = world.u64_col(world.arrays.pairs_tmp)
     var mask = index_cache(world)
@@ -153,19 +169,20 @@ def _build_patches(
         var found = run_loop[_collide_block](crew, world, slots, PAIR_GRAIN, LoopArgs(scale, next, first, mask))
         if wake and found >= PAIR_ASLEEP:
             for i in range(next, next + slots):
-                woke = _wake_touched(world, keys[unsafe_offset=i], dt) or woke
+                woke = _wake_touched(world, i, dt, mesh) or woke
         count += Int(sizes[])
         for at in range(PAIR_GRAIN, block_end(crew, slots), PAIR_GRAIN):
             for i in range(first + at, first + at + Int(sizes[unsafe_offset=at // PAIR_GRAIN])):
                 out[unsafe_offset=count] = out[unsafe_offset=i]
                 count += 1
         next += slots
+    var keys = world.u64_col(world.arrays.pairs)
     var contact = ContactSet.empty()
     var victim = 0
     for i in range(next, pairs):
-        var found = _meet_pair(world, keys[unsafe_offset=i], contact)
+        var found = _meet_pair(world, i, mesh, contact)
         if found == PAIR_ASLEEP:
-            woke = (wake and _wake_touched(world, keys[unsafe_offset=i], dt)) or woke
+            woke = (wake and _wake_touched(world, i, dt, mesh)) or woke
         elif found != 0:
             world.stats.dropped_pairs += 1
             if inv_m[unsafe_offset=Int(keys[unsafe_offset=i] & 0xFFFFFFFF)] > Float32(0.0):
@@ -173,7 +190,8 @@ def _build_patches(
             while victim < cap and inv_m[unsafe_offset=Int(out[unsafe_offset=victim].body_b)] == Float32(0.0):
                 victim += 1
             if victim < cap:
-                out[unsafe_offset=victim] = _start_patch(world, keys[unsafe_offset=i], contact, mask, scale)
+                var key = keys[unsafe_offset=i]
+                out[unsafe_offset=victim] = _start_patch(world, key, contact, mask, scale, mesh.has_several(key))
                 victim += 1
     return count
 
@@ -277,14 +295,16 @@ def _advance(crew: CrewPtr, mut world: PhysicsWorld, mut bank: PhysicsJointBank,
             return
         var dropped = UInt32(0)
         pairs = drop_joined_pairs(world, bank, find_pairs(world, dropped))
+        world.stats.broadphase_pairs = UInt32(pairs)
         world.stats.dropped_pairs = dropped
+        if world.mesh_count > 0:
+            pairs = repeat_mesh_pairs(world, pairs)
         if world.arrays.thaw:
             thaw_patches(world)
         var woke = False
         patches = _build_patches(crew, world, pairs, step, scale, attempt + 1 < WAKE_PASSES, woke)
         if not woke:
             break
-    world.stats.broadphase_pairs = UInt32(pairs)
     keep_start_positions(world)
     _solve(crew, world, bank, patches, h, substeps)
     fly_free_bodies(world, crew, step, substeps)

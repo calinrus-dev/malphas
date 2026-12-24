@@ -18,6 +18,7 @@ comptime SHAPE_BOX: UInt32 = 1
 comptime SHAPE_CAPSULE: UInt32 = 2
 comptime SHAPE_PLANE: UInt32 = 3
 comptime SHAPE_HULL: UInt32 = 4      # Only through `physics_spawn_hull`
+comptime SHAPE_MESH: UInt32 = 5      # Only through `physics_spawn_mesh`
 
 comptime HULL_VERTICES: Int = 64     # At most. A richer cloud keeps the points that stand out most
 
@@ -142,9 +143,10 @@ def collider_shape_to_raw(shape: ColliderShape) -> Tuple[UInt32, Vec3f]:
 
 
 def collider_shape_from_raw(kind: UInt32, half_extents: Vec3f) -> ColliderShape:
-    """A hull gives the box around it."""
+    """A hull or a mesh gives the box around it."""
     match kind:
         case 4: return ColliderShape.box(BoxShape(half_extents))
+        case 5: return ColliderShape.box(BoxShape(half_extents))
         case 1: return ColliderShape.box(BoxShape(half_extents))
         case 2: return ColliderShape.capsule(CapsuleShape(half_extents.x, half_extents.y))
         case 3: return ColliderShape.plane(PlaneShape(half_extents))
