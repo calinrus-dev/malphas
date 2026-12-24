@@ -170,7 +170,7 @@ This is an example of a test plan. Replace it with actual results when available
 
 Give your agent the [project instructions](AGENTS.md), the issue or PR link and one result you can verify. Specify which branch it may edit and whether it may publish. Before submitting, inspect the diff and reproduce the result on the proposed commit.
 
-Do not add `Co-Authored-By:` trailers or `Generated with ...` footers to commits or PRs. When an AI model materially contributes to a PR, issue, or review, end it with one line naming the exact model (`AI: <exact model>`, e.g. `AI: Claude Opus 5.6`)—not just the vendor or family name, and no boilerplate prose.
+Do not add `Co-Authored-By:` trailers, `Generated with ...` footers, or session URLs to commits or PRs. When an AI model materially contributes to a PR, issue, or review, end it with one line naming the exact model (`AI: <exact model>`, e.g. `AI: Claude Opus 5.6`) - not just the vendor or family name, and no boilerplate prose. Write plain ASCII technical English with standard engineering terminology and imperative titles (validated by `scripts/check_pr_text.py` in CI).
 
 ### Before merging
 
