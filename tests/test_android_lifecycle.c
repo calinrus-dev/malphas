@@ -36,6 +36,18 @@ static int32_t test_draw_frame(
     return draw_rc[draw_calls++];
 }
 
+typedef int (*LogWriteFn)(void* cookie, const char* text, int byte_len);
+static LogWriteFn log_write;
+static ssize_t write_log_cookie(void* cookie, const char* text, size_t byte_len) {
+    return log_write(cookie, text, (int)byte_len);
+}
+/* glibc has fopencookie in place of the funopen of Android. */
+static FILE* funopen(const void* cookie, void* read_fn, LogWriteFn write_fn, void* seek_fn, void* close_fn) {
+    (void)cookie; (void)read_fn; (void)seek_fn; (void)close_fn;
+    log_write = write_fn;
+    return fopencookie(NULL, "w", (cookie_io_functions_t){ .write = write_log_cookie });
+}
+
 #define malphas_vk_renderer_create_headless_pak test_create_headless_pak
 #define malphas_vk_renderer_create_android_pak  test_create_android_pak
 #define malphas_vk_renderer_draw_frame          test_draw_frame
@@ -719,22 +731,82 @@ static VkResult VK_CALL fake_formats(VkPhysicalDevice phys, VkSurfaceKHR surface
     if (out) out[0] = (VkSurfaceFormatKHR){ VK_FORMAT_R8G8B8A8_UNORM, 0 };
     return VK_SUCCESS;
 }
+static uint32_t swapchains_left, live_swapchains, live_surfaces, live_semaphores;
+static const void* surface_window;
+
 static VkResult VK_CALL fake_swapchain(VkDevice dev, const VkSwapchainCreateInfoKHR* ci, const void* a, VkSwapchainKHR* out) {
-    (void)dev; (void)a; (void)out;
+    (void)dev; (void)a;
     used_transform = ci->preTransform;
-    return (VkResult)-3;
+    if (swapchains_left == 0u) return (VkResult)-3;
+    --swapchains_left;
+    assert(live_surfaces == 1u && ci->surface != 0);
+    *out = (VkSwapchainKHR)(uintptr_t)++live_swapchains;
+    return VK_SUCCESS;
+}
+static void VK_CALL fake_destroy_swapchain(VkDevice dev, VkSwapchainKHR swapchain, const void* a) {
+    (void)dev; (void)swapchain; (void)a;
+    --live_swapchains;
+}
+static VkResult VK_CALL fake_swap_images(VkDevice dev, VkSwapchainKHR swapchain, uint32_t* n, VkImage* out) {
+    (void)dev; (void)swapchain;
+    *n = 3u;
+    for (uint32_t i = 0u; i < 3u; ++i) out[i] = (VkImage)(uintptr_t)(1000u + i);
+    return VK_SUCCESS;
+}
+static VkResult VK_CALL fake_create_semaphore(VkDevice dev, const VkSemaphoreCreateInfo* ci, const void* a, VkSemaphore* out) {
+    (void)dev; (void)ci; (void)a;
+    *out = (VkSemaphore)(uintptr_t)++live_semaphores;
+    return VK_SUCCESS;
+}
+static void VK_CALL fake_destroy_semaphore(VkDevice dev, VkSemaphore semaphore, const void* a) {
+    (void)dev; (void)semaphore; (void)a;
+    --live_semaphores;
+}
+static void VK_CALL fake_update_sets(
+    VkDevice dev, uint32_t writes, const VkWriteDescriptorSet* w, uint32_t copies, const void* c
+) {
+    (void)dev; (void)writes; (void)w; (void)copies; (void)c;
+}
+static VkResult VK_CALL fake_create_surface(
+    VkInstance instance, const VkAndroidSurfaceCreateInfoKHR* ci, const void* a, VkSurfaceKHR* out
+) {
+    (void)instance; (void)a;
+    surface_window = ci->window;
+    if (surface_window == &surface_window) return (VkResult)-1000000001; /* VK_ERROR_NATIVE_WINDOW_IN_USE_KHR */
+    *out = (VkSurfaceKHR)(uintptr_t)++live_surfaces;
+    return VK_SUCCESS;
+}
+static void VK_CALL fake_destroy_surface(VkInstance instance, VkSurfaceKHR surface, const void* a) {
+    (void)instance; (void)surface; (void)a;
+    assert(live_swapchains == 0u);
+    --live_surfaces;
+}
+/* The renderer looks this up in the loader, which is this executable. */
+MALPHAS_EXPORT PFN_vkVoidFunction VK_CALL vkGetInstanceProcAddr(VkInstance instance, const char* name) {
+    (void)instance;
+    PFN_vkVoidFunction fn = NULL;
+    PFN_vkCreateAndroidSurfaceKHR create = fake_create_surface;
+    if (strcmp(name, "vkCreateAndroidSurfaceKHR") == 0) memcpy(&fn, &create, sizeof(fn));
+    return fn;
+}
+
+static void use_fake_swapchain(MalphasVkRenderer* r) {
+    r->depth_bindless_slot = MALPHAS_BINDLESS_INVALID_SLOT;
+    r->create_image = fake_create_image;             r->destroy_image = fake_destroy_image;
+    r->create_image_view = fake_create_view;         r->destroy_image_view = fake_destroy_view;
+    r->get_img_mem_req = fake_image_requirements;    r->bind_img_mem = fake_bind_image;
+    r->get_surf_caps = fake_caps;                    r->get_surf_fmts = fake_formats;
+    r->create_swapchain = fake_swapchain;            r->destroy_swapchain = fake_destroy_swapchain;
+    r->get_swap_images = fake_swap_images;           r->update_desc_sets = fake_update_sets;
+    r->create_semaphore = fake_create_semaphore;     r->destroy_semaphore = fake_destroy_semaphore;
+    r->destroy_surface = fake_destroy_surface;
 }
 
 static void test_failed_rebuild_leaves_no_half_built_swapchain(void) {
     void* renderer = NULL;
     assert(fake_create_mesh_renderer(NULL, &renderer) == 0);
     MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
-    r->depth_bindless_slot = MALPHAS_BINDLESS_INVALID_SLOT;
-    r->create_image = fake_create_image;             r->destroy_image = fake_destroy_image;
-    r->create_image_view = fake_create_view;         r->destroy_image_view = fake_destroy_view;
-    r->get_img_mem_req = fake_image_requirements;    r->bind_img_mem = fake_bind_image;
-    r->get_surf_caps = fake_caps;                    r->get_surf_fmts = fake_formats;
-    r->create_swapchain = fake_swapchain;
+    use_fake_swapchain(r);
 
     MalphasFrameState frame;
     memset(&frame, 0, sizeof(frame));
@@ -753,6 +825,90 @@ static void test_failed_rebuild_leaves_no_half_built_swapchain(void) {
     r->headless = 1u;
     malphas_vk_renderer_destroy(r);
     puts("PASS ANDROID SWAPCHAIN | outdated frames, failed rebuilds and rotated screens");
+}
+
+static void assert_no_window_resources(void) {
+    assert(live_surfaces == 0u && live_swapchains == 0u && live_images == 0u && live_semaphores == 0u);
+}
+
+/* Home destroys the window and coming back creates another one. */
+static void test_window_detach_keeps_the_core(void) {
+    int first_window = 0, second_window = 0;
+    probe_rc = 0; fake_renderer_mode = 1; init_rc = tick_rc = 0; tick_mode = 1;
+    const int inits = init_count, shutdowns = shutdown_count;
+
+    MalphasAndroidApp* app = malphas_android_create(NULL, 640u, 360u, NULL, NULL, NULL);
+    assert(app && malphas_android_detach_window(app) == -1); /* Created without a window */
+    assert(malphas_android_attach_window(app, &first_window, 640u, 360u) == -1);
+    draw_calls = 0u; draw_rc[0] = 0;
+    assert(malphas_android_step(app, 0.25f) == 0 && draw_calls == 1u);
+
+    MalphasVkRenderer* r = (MalphasVkRenderer*)app->vk_renderer;
+    use_fake_swapchain(r);
+    r->headless = 0u;
+    r->rt = &app->vk_rt;
+    app->vk_rt.loader_module = dlopen(NULL, RTLD_NOW);
+    images_left = 1000u; swapchains_left = 1u;
+    assert(malphas_android_attach_window(app, &first_window, 640u, 360u) == 0);
+    assert(live_surfaces == 1u && live_swapchains == 1u && r->swap_count == 3u);
+
+    malphas_android_push_touch(app, MALPHAS_TOUCH_DOWN, 4u, 10.0f, 20.0f);
+    draw_calls = 0u;
+    assert(malphas_android_step(app, 0.25f) == 0 && sim_left_held == 1u);
+    const float time = app->frame.time_seconds;
+
+    for (int i = 0; i < 2; ++i) { /* A second detach changes nothing. */
+        assert(malphas_android_detach_window(app) == 0);
+        assert_no_window_resources();
+    }
+    draw_calls = 0u;
+    assert(malphas_android_resize(app, 360u, 640u) == 0);
+    assert(malphas_android_step(app, 0.25f) == 0);
+    assert(draw_calls == 0u && app->frame.frame_index == 2u && app->frame.time_seconds == time);
+
+    /* A failed attach leaves nothing behind: first the surface fails, then the swapchain. */
+    swapchains_left = 0u;
+    assert(malphas_android_attach_window(app, &surface_window, 360u, 640u) == -5);
+    assert(strstr(android_log_last, "error -5") != NULL);
+    assert(malphas_android_attach_window(app, &second_window, 360u, 640u) == -16);
+    assert_no_window_resources();
+    assert(malphas_android_step(app, 0.25f) == 0 && app->frame.frame_index == 2u);
+
+    swapchains_left = 2u;
+    assert(malphas_android_attach_window(app, &second_window, 800u, 600u) == 0);
+    assert(surface_window == &second_window && live_surfaces == 1u && live_swapchains == 1u);
+    assert(malphas_android_step(app, 0.25f) == 0);
+    assert(last_releases == 1u && last_resizes == 2u && sim_left_held == 0u);
+    assert(draw_calls == 1u && app->frame.frame_index == 3u && app->frame.fb_width == 800u);
+    assert(app->vk_renderer == r && init_count == inits + 1 && shutdown_count == shutdowns);
+
+    /* A window that replaces the current one without a detach. */
+    assert(malphas_android_attach_window(app, &first_window, 800u, 600u) == 0);
+    assert(live_surfaces == 1u && live_swapchains == 1u);
+    malphas_android_destroy(app);
+    assert_no_window_resources();
+    assert(shutdown_count == shutdowns + 1);
+    puts("PASS ANDROID WINDOW | detach and attach keep the core, its time and its input");
+}
+
+static void test_failures_reach_the_log(void) {
+    int window = 0;
+    probe_rc = 0; fake_renderer_mode = 1; init_rc = tick_rc = 0;
+    assert(!malphas_android_create(&window, 640u, 360u, NULL, NULL, "/dev/null/no-player.so"));
+    assert(strstr(android_log_last, "no-player.so") != NULL);
+    assert(!malphas_android_create(&window, 640u, 360u, NULL, NULL, "libc.so.6"));
+    assert(strstr(android_log_last, "malphas_init") != NULL);
+    init_rc = -7;
+    assert(!malphas_android_create(&window, 640u, 360u, NULL, NULL, NULL));
+    assert(strstr(android_log_last, "returned -7") != NULL);
+    init_rc = 0;
+    /* The renderer writes this one to stderr. */
+    MalphasAndroidApp* app = malphas_android_create(&window, 640u, 360u, NULL, "/dev/null/no.mpak", NULL);
+    assert(app);
+    assert(malphas_vk_load_spv_module((MalphasVkRenderer*)app->vk_renderer, "/dev/null", "no.spv") == 0);
+    assert(strstr(android_log_last, "/dev/null/no.spv") != NULL);
+    malphas_android_destroy(app);
+    puts("PASS ANDROID LOG | core and renderer failures");
 }
 
 int main(void) {
@@ -791,5 +947,7 @@ int main(void) {
     test_scoped_pak_selection();
     test_step_draws_an_outdated_frame_again();
     test_failed_rebuild_leaves_no_half_built_swapchain();
+    test_window_detach_keeps_the_core();
+    test_failures_reach_the_log();
     return 0;
 }

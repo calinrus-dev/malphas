@@ -233,7 +233,7 @@ Static `KHR_lights_punctual` nodes replace the Player spot and default sun. Join
 | [`sdk/`](sdk/) | C11 headers, bindings, and [C / Python / Rust examples](sdk/README.md). |
 | [`assets/`](assets/) &amp; [`scripts/`](scripts/) | [Showcase GLB](assets/malphas_sanctum.glb), `malphas` CLI, baker, builds, and packaging. |
 | [`bench/`](bench/README.md) | Reproducible CPU/GPU/scene benchmarks and [regression checks](bench/checks/). |
-| Docs | [Getting Started](docs/GETTING_STARTED.md) · [Setup](docs/SETUP.md) · [Workbench](docs/WORKBENCH.md) · [Architecture](docs/ARCHITECTURE.md) · [Visual CI](docs/VISUAL_TESTING.md) · [Engine Updates](docs/UPDATE.md) · [Project Updates](docs/PROJECT_UPDATES.md) · [Workbench Updates](docs/WORKBENCH_UPDATE.md) · [Naming](docs/NAMING_GUIDE.md) · [Standards](docs/ENGINEERING_STANDARDS.md) · [CI](docs/CI.md) |
+| Docs | [Getting Started](docs/GETTING_STARTED.md) · [Setup](docs/SETUP.md) · [Workbench](docs/WORKBENCH.md) · [Architecture](docs/ARCHITECTURE.md) · [Android](docs/ANDROID.md) · [Visual CI](docs/VISUAL_TESTING.md) · [Engine Updates](docs/UPDATE.md) · [Project Updates](docs/PROJECT_UPDATES.md) · [Workbench Updates](docs/WORKBENCH_UPDATE.md) · [Naming](docs/NAMING_GUIDE.md) · [Standards](docs/ENGINEERING_STANDARDS.md) · [CI](docs/CI.md) |
 
 </details>
 

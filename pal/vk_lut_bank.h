@@ -85,7 +85,10 @@ static uint8_t* lut_read_validated_payload(
     const LutTableSpec* spec
 ) {
     FILE* f = lut_open_asset(shader_dir, spec->filename);
-    if (!f) return NULL;
+    if (!f) {
+        fprintf(stderr, "warn: lookup table '%s' not found (set MALPHAS_LUTS_DIR)\n", spec->filename);
+        return NULL;
+    }
     uint8_t hdr[24];
     if (spec->header_bytes > sizeof(hdr) || fread(hdr, 1u, spec->header_bytes, f) != spec->header_bytes) {
         fclose(f);

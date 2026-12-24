@@ -42,6 +42,12 @@ MALPHAS_EXPORT void    malphas_android_push_touch(MalphasAndroidApp* app, uint32
 MALPHAS_EXPORT void    malphas_android_push_scroll(MalphasAndroidApp* app, float dx, float dy);
 MALPHAS_EXPORT void    malphas_android_set_dpi(MalphasAndroidApp* app, float dpi_scale);
 MALPHAS_EXPORT int32_t malphas_android_resize(MalphasAndroidApp* app, uint32_t width, uint32_t height);
+/* Releases the surface and the swapchain. Call it before the window is destroyed. The core, its world and the
+ * GPU scene stay. Until the next attach, malphas_android_step does nothing and returns 0.
+ * Returns -1 if the app was created without a window. */
+MALPHAS_EXPORT int32_t malphas_android_detach_window(MalphasAndroidApp* app);
+/* Draws to a new window, and detaches the current one first. On failure the app stays detached and can try again. */
+MALPHAS_EXPORT int32_t malphas_android_attach_window(MalphasAndroidApp* app, void* anative_window, uint32_t width, uint32_t height);
 /* A failed tick returns its error without drawing, consuming input or advancing the frame. */
 MALPHAS_EXPORT int32_t malphas_android_step(MalphasAndroidApp* app, float dt_seconds);
 MALPHAS_EXPORT void    malphas_android_destroy(MalphasAndroidApp* app);
