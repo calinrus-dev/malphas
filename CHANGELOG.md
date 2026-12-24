@@ -24,6 +24,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - **Workbench:** Open refuses while the scene has unsaved changes, and Save refuses if the file changed on disk.
 
 ### Fixed
+- **Voxels:** edits far apart in one frame copy and update only what changed. Two in a world of a million took 0.7 ms of GPU time and a copy of 32 MiB.
 - **Physics:** long rays, rays at the shared edges of a mesh and capsule sweeps against turned boxes hit where they should. Spinning bodies stop at thin walls, a fast top stays up, and a crowd of impacts adds no energy. A thrown body no longer falls asleep in the air under weak gravity, and the spin of a ball no longer depends on what an empty slot of its world holds.
 - **Math:** octahedral, RGB9E5, inverse and projection helpers at small scales and range edges, equal on CPU and GPU.
 - **Input replay:** a modifier released without another event is recorded.
