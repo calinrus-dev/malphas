@@ -36,6 +36,7 @@ def eval_scene(
     frames: int,
     disable_rt: bool = False,
     save_heatmaps: bool = False,
+    shaders: Path = ROOT / "build/shaders",
 ) -> dict:
     sdir = suite_dir / "scenes" / name
     pak = sdir / f"{name}.mpak"
@@ -58,7 +59,7 @@ def eval_scene(
     cmd = [
         str(ROOT / "build/verify/pal_posix"),
         "--core", str(ROOT / "build/host-player/libmalphas_core.so"),
-        "--shaders", str(ROOT / "build/shaders"),
+        "--shaders", str(shaders),
         "--pak", str(pak),
         "--swarm", "0",
         "--width", str(w), "--height", str(h),
