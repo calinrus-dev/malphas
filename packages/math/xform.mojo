@@ -111,6 +111,24 @@ struct Quat(TrivialRegisterPassable):
         return Self(0.0, sin(half), 0.0, cos(half))
 
     @staticmethod
+    def from_axes(x: Vec3f, y: Vec3f) -> Self:
+        """Rotation that takes +X to `x` and +Y as near to `y` as it gets, at any length. Identity if they are parallel."""
+        var c = x.cross(y)
+        if c.dot(c) <= Float32(1e-10) * x.dot(x) * y.dot(y):  # Rounding leaves some of the product of parallel axes.
+            return Self.identity()
+        var a = x.normalized()
+        c = c.normalized()
+        var b = c.cross(a)
+        # Four expressions give the same rotation. The one with the largest divisor keeps the precision.
+        if a.x + b.y + c.z > 0.0:
+            return Self(b.z - c.y, c.x - a.z, a.y - b.x, 1.0 + a.x + b.y + c.z).normalized()
+        if a.x >= b.y and a.x >= c.z:
+            return Self(1.0 + a.x - b.y - c.z, a.y + b.x, a.z + c.x, b.z - c.y).normalized()
+        if b.y >= c.z:
+            return Self(a.y + b.x, 1.0 - a.x + b.y - c.z, b.z + c.y, c.x - a.z).normalized()
+        return Self(a.z + c.x, b.z + c.y, 1.0 - a.x - b.y + c.z, a.y - b.x).normalized()
+
+    @staticmethod
     @always_inline
     def from_euler_xyz(pitch_x: Float32, yaw_y: Float32, roll_z: Float32) -> Self:
         var sx = sin(pitch_x * Float32(0.5)); var cx = cos(pitch_x * Float32(0.5))

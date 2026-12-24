@@ -92,7 +92,7 @@ def pie_destroy(mut state: EditorWorldState, free_fn: FreePagesFn):
         state.pie_authored = EcsWorld.empty()
 
 
-def _pie_populate_physics(mut state: EditorWorldState, world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> Bool:
+def _pie_populate_physics(mut state: EditorWorldState, mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> Bool:
     physics_world_destroy(state.physics, free_fn)
     if state.pie_physics_enabled == 0:
         return True
