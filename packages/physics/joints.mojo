@@ -21,19 +21,19 @@ from .dynamics import (
 )
 from .inertia import SymMat3f, integrate_quat, rotation_vector
 from .joint_bank import (
-    JOINT_DISTANCE, JOINT_FIXED, JOINT_HINGE, MIN_LENGTH, _JOINT_FREE, JointBlock, JointState, PhysicsJoint,
+    JOINT_DISTANCE, JOINT_FIXED, JOINT_HINGE, JOINT_SLIDER, MIN_LENGTH, _JOINT_FREE, JointBlock, JointState, PhysicsJoint,
     PhysicsJointBank, joint_bodies,
 )
+from .joint_tree import JOINT_MAX_PUSH, STOP, arc_share, capped, is_line, settle_drives
+from .tree_order import order_trees
+from .tree_steps import bend_tree, refresh_tree, solve_joint_tree
 from .types import BODY_FLAG_DIRTY_OUT, BODY_FLAG_DYNAMIC, BODY_FLAG_SLEEPING, _f32_finite
 from .world import (
     PhysicsWorld, _refresh_body_aabb, _store_vec3, _wake_index, body_inv_inertia, body_quat, load_vec3,
 )
 
 comptime JOINT_HERTZ: Float32 = 30.0
-# A rigid joint closes a large gap, such as a badly placed anchor, no faster than this.
-comptime JOINT_MAX_PUSH: Float32 = 10.0  # m/s, and rad/s for the angular rows
-# The arc of an anchor is predicted to second order, up to this turn per substep (squared, rad).
-comptime ARC_TURN2: Float32 = 0.04
+comptime SPIN_KEPT2: Float32 = 1e-14  # A smaller turn (squared, rad) changes the spin by less than its rounding
 # `physics_solve_joints` leaves a sleeping body alone below these errors.
 comptime JOINT_REST_GAP: Float32 = 1e-3     # m, rad
 comptime JOINT_REST_SPEED: Float32 = 1e-2   # m/s, rad/s
@@ -83,6 +83,12 @@ def _across(axis: Vec3f, m: SymMat3f) -> SymMat3f:
     )
 
 
+@always_inline
+def _line_normal(gap: Vec3f) -> Vec3f:
+    var length = gap.length()
+    return gap * (Float32(1.0) / length) if length > MIN_LENGTH else Vec3f(0.0, 1.0, 0.0)
+
+
 def _joint_block(
     joint: PhysicsJoint, inv_ma: Float32, inv_mb: Float32, ia: SymMat3f, ib: SymMat3f,
     arm_a: Vec3f, arm_b: Vec3f, gap: Vec3f, axis: Vec3f,
@@ -90,8 +96,7 @@ def _joint_block(
     var out = JointBlock.empty()
     var m = inv_ma + inv_mb
     if joint.kind == JOINT_DISTANCE and joint.rest_length > Float32(0.0):
-        var length = gap.length()
-        out.normal = gap * (Float32(1.0) / length) if length > MIN_LENGTH else Vec3f(0.0, 1.0, 0.0)
+        out.normal = _line_normal(gap)
         var ta = arm_a.cross(out.normal)
         var tb = arm_b.cross(out.normal)
         out.line = Float32(1.0) / (m + ta.dot(ia.mul(ta)) + tb.dot(ib.mul(tb)))
@@ -150,28 +155,55 @@ def _turn_between(u: Vec3f, v: Vec3f) -> Vec3f:
 
 
 @always_inline
+def _turned_from(reference: Quat, qa: Quat, qb: Quat) -> Vec3f:
+    """Rotation vector of B away from its reference against A."""
+    return rotation_vector(qb.mul(qa.mul(reference).conjugate()))
+
+
+@always_inline
 def _angular_error(joint: PhysicsJoint, reference: Quat, qa: Quat, qb: Quat, axis_a: Vec3f, axis_b: Vec3f) -> Vec3f:
-    if joint.kind == JOINT_FIXED:
-        return rotation_vector(qb.mul(qa.mul(reference).conjugate()))
+    if joint.kind == JOINT_FIXED or joint.kind == JOINT_SLIDER:
+        return _turned_from(reference, qa, qb)
     if joint.kind == JOINT_HINGE:
         return _turn_between(axis_a, axis_b)
     return Vec3f(0.0, 0.0, 0.0)
 
 
-def _refresh(world: PhysicsWorld, joint: PhysicsJoint, mut s: JointState):
-    """Recomputes anchors, errors and effective mass at the current pose of the solver bodies."""
-    var a = Int(s.a)
-    var b = Int(s.b)
-    var da, ta = load_displacement(world, a)
-    var db, tb = load_displacement(world, b)
+@always_inline
+def _place_anchors(world: PhysicsWorld, mut s: JointState) -> Tuple[Quat, Quat]:
+    """Arms and gap at the current pose. Returns how far the bodies have turned in this step."""
+    var da, ta = load_displacement(world, Int(s.a))
+    var db, tb = load_displacement(world, Int(s.b))
     s.arm_a = ta.rotate_vec3(s.arm_a0)
     s.arm_b = tb.rotate_vec3(s.arm_b0)
     s.gap = s.gap0 + (db - da) + (s.arm_b - s.arm_b0) - (s.arm_a - s.arm_a0)
+    return ta, tb
+
+
+def _refresh(world: PhysicsWorld, joint: PhysicsJoint, mut s: JointState, driven: Bool = False):
+    """Recomputes anchors, errors and effective mass at the current pose of the solver bodies."""
+    var a = Int(s.a)
+    var b = Int(s.b)
+    var ta, tb = _place_anchors(world, s)
     var axis_a = ta.rotate_vec3(s.axis_a0)
     var axis_b = tb.rotate_vec3(s.axis_b0)
     s.turn = _angular_error(
         joint, s.reference, load_orientation(world, a), load_orientation(world, b), axis_a, axis_b
     )
+    if joint.kind == JOINT_HINGE:
+        s.travel = _turned_from(s.reference, load_orientation(world, a), load_orientation(world, b)).dot(axis_a)
+    if s.direct:
+        s.axis = axis_a
+        if is_line(joint):
+            s.block.normal = _line_normal(s.gap)
+        elif joint.kind == JOINT_SLIDER:
+            s.travel = s.gap.dot(axis_a)
+        elif driven and joint.kind == JOINT_DISTANCE:
+            var swing = _turn_between(axis_a, axis_b)
+            s.travel = swing.length()
+            if s.travel > Float32(1e-6):
+                s.axis = swing * (Float32(1.0) / s.travel)
+        return
     s.block = _joint_block(
         joint, load_motion(world, a).inv_m, load_motion(world, b).inv_m,
         load_inv_inertia(world, a), load_inv_inertia(world, b), s.arm_a, s.arm_b, s.gap, axis_a,
@@ -186,12 +218,6 @@ def _apply(
     ma.w = ma.w - ia.mul(arm_a.cross(f) + t)
     mb.v = mb.v + f * mb.inv_m
     mb.w = mb.w + ib.mul(arm_b.cross(f) + t)
-
-
-@always_inline
-def _capped(v: Vec3f, limit: Float32) -> Vec3f:
-    var l2 = v.length_sq()
-    return v * (limit / sqrt(l2)) if l2 > limit * limit else v
 
 
 def _softness(joint: PhysicsJoint, h: Float32) -> Tuple[Float32, Float32, Float32]:
@@ -215,7 +241,7 @@ def _capture_reference(joint: PhysicsJoint, mut s: JointState, qa: Quat, qb: Qua
 
 
 def joints_prepare(world: PhysicsWorld, mut bank: PhysicsJointBank, h: Float32):
-    """Sets up every joint for the substeps of one step, once the solver body rows are filled.
+    """Sets up every joint for the substeps of one step.
 
     `wake_joined_bodies` ran before, so the bodies of a joint are alive, and asleep only together.
     """
@@ -225,6 +251,7 @@ def joints_prepare(world: PhysicsWorld, mut bank: PhysicsJointBank, h: Float32):
     var px = world.f32_col(world.off_px); var py = world.f32_col(world.off_py); var pz = world.f32_col(world.off_pz)
     var rescale = h / bank.last_h if bank.last_h > Float32(0.0) else Float32(0.0)
     bank.last_h = h
+    bank.refreshed = False
     for k in range(bank.joint_count):
         var j = js[unsafe_offset=k]
         if j.kind == _JOINT_FREE:
@@ -255,12 +282,7 @@ def joints_prepare(world: PhysicsWorld, mut bank: PhysicsJointBank, h: Float32):
             if j.kind == JOINT_HINGE:
                 s.torque = s.torque - s.axis_a0 * s.torque.dot(s.axis_a0)
         ss[unsafe_offset=k] = s
-
-
-@always_inline
-def _arc_share(turn2: Float32) -> Float32:
-    """How much of the bend of an arc to follow when a substep turns by the root of `turn2`."""
-    return ARC_TURN2 / turn2 if turn2 > ARC_TURN2 else Float32(1.0)
+    order_trees(world, bank)
 
 
 @always_inline
@@ -283,8 +305,12 @@ def joints_warm_start(world: PhysicsWorld, bank: PhysicsJointBank, h: Float32):
     """
     var js = bank.joints()
     var ss = bank.states()
+    for t in range(bank.tree_count):
+        var tree = bank.trees()[unsafe_offset=t]
+        if not tree.free:
+            bend_tree(world, bank, tree, h, bank.refreshed)
     for k in range(bank.joint_count):
-        if js[unsafe_offset=k].kind == _JOINT_FREE or not ss[unsafe_offset=k].active:
+        if js[unsafe_offset=k].kind == _JOINT_FREE or not ss[unsafe_offset=k].active or ss[unsafe_offset=k].direct:
             continue
         var s = ss[unsafe_offset=k]
         _refresh(world, js[unsafe_offset=k], s)
@@ -305,17 +331,10 @@ def joints_warm_start(world: PhysicsWorld, bank: PhysicsJointBank, h: Float32):
         if error > room:
             s.force = s.force * (room / error)
             s.torque = s.torque * (room / error)
-        # Where the anchors will be: along an arc, with the spin changing as in `turn_free`.
-        var ga = _gyro_acceleration(world, Int(s.a), wa)
-        var gb = _gyro_acceleration(world, Int(s.b), wb)
-        var half = Float32(0.5) * h * _arc_share(max(wa.length_sq(), wb.length_sq()) * h * h)
-        s.bend = (
-            wb.cross(wb.cross(s.arm_b)) + gb.cross(s.arm_b) - wa.cross(wa.cross(s.arm_a)) - ga.cross(s.arm_a)
-        ) * half
-        s.bend_turn = (gb - ga) * half
+        _bend(s, wa, _gyro_acceleration(world, Int(s.a), wa), wb, _gyro_acceleration(world, Int(s.b), wb), h)
         ss[unsafe_offset=k] = s
     for k in range(bank.joint_count):
-        if js[unsafe_offset=k].kind == _JOINT_FREE or not ss[unsafe_offset=k].active:
+        if js[unsafe_offset=k].kind == _JOINT_FREE or not ss[unsafe_offset=k].active or ss[unsafe_offset=k].direct:
             continue
         var s = ss[unsafe_offset=k]
         var ma = load_motion(world, Int(s.a))
@@ -328,6 +347,34 @@ def joints_warm_start(world: PhysicsWorld, bank: PhysicsJointBank, h: Float32):
         store_motion(world, Int(s.b), mb)
 
 
+@always_inline
+def _bend(mut s: JointState, wa: Vec3f, ga: Vec3f, wb: Vec3f, gb: Vec3f, h: Float32):
+    """Where the anchors will be: along an arc, with the spin changing as in `turn_free`."""
+    var half = Float32(0.5) * h * arc_share(max(wa.length_sq(), wb.length_sq()) * h * h)
+    s.bend = (
+        wb.cross(wb.cross(s.arm_b)) + gb.cross(s.arm_b) - wa.cross(wa.cross(s.arm_a)) - ga.cross(s.arm_a)
+    ) * half
+    s.bend_turn = (gb - ga) * half
+
+
+@always_inline
+def _small_turn(v: Vec3f) -> Quat:
+    """Unit quaternion of a rotation vector, by its series up to 0.01 rad."""
+    var r2 = v.length_sq()
+    if r2 > Float32(1e-4):
+        return integrate_quat(Quat.identity(), v, Float32(1.0))
+    var s = Float32(0.5) - r2 * Float32(1.0 / 48.0)
+    return Quat(v.x * s, v.y * s, v.z * s, Float32(1.0) - r2 * Float32(0.125))
+
+
+@always_inline
+def _turned_by(by: Quat, q: Quat) -> Quat:
+    """Product of two quaternions that are unit but for rounding, which one Newton step takes out."""
+    var p = by.mul(q)
+    var k = Float32(1.5) - Float32(0.5) * p.dot(p)
+    return Quat(p.x * k, p.y * k, p.z * k, p.w * k)
+
+
 def _shift(world: PhysicsWorld, idx: Int, move: Vec3f, turn: Vec3f):
     """Displaces a solver body by a translation and a world rotation vector.
 
@@ -337,14 +384,14 @@ def _shift(world: PhysicsWorld, idx: Int, move: Vec3f, turn: Vec3f):
     a chain would gain some with every correction.
     """
     var d, t = load_displacement(world, idx)
-    var by = integrate_quat(Quat.identity(), turn, Float32(1.0))
+    var by = _small_turn(turn)
     d = d + move
-    t = by.mul(t).normalized()
+    t = _turned_by(by, t)
     var before = load_orientation(world, idx)
-    var q = by.mul(before).normalized()
+    var q = _turned_by(by, before)
     var turned = state_row(world, idx, 3)
     var inv = Vec3f(turned[unsafe_offset=4], turned[unsafe_offset=5], turned[unsafe_offset=6])
-    if not (inv.x == inv.y and inv.y == inv.z):
+    if turn.length_sq() > SPIN_KEPT2 and not (inv.x == inv.y and inv.y == inv.z):
         var m = load_motion(world, idx)
         var w = before.conjugate().rotate_vec3(m.w)
         var l = Vec3f(w.x / inv.x, w.y / inv.y, w.z / inv.z)
@@ -403,7 +450,7 @@ def _project(world: PhysicsWorld, joint: PhysicsJoint, mut s: JointState, h: Flo
     var gap = s.gap
     if s.block.line > Float32(0.0):
         gap = s.block.normal * (s.gap.length() - joint.rest_length)
-    var f, t = _impulse(s.block, _capped(gap, JOINT_MAX_PUSH * h), _capped(s.turn, JOINT_MAX_PUSH * h))
+    var f, t = _impulse(s.block, capped(gap, JOINT_MAX_PUSH * h), capped(s.turn, JOINT_MAX_PUSH * h))
     var a = Int(s.a)
     var b = Int(s.b)
     _shift(world, a, -(f * load_motion(world, a).inv_m), -load_inv_inertia(world, a).mul(s.arm_a.cross(f) + t))
@@ -412,7 +459,7 @@ def _project(world: PhysicsWorld, joint: PhysicsJoint, mut s: JointState, h: Flo
 
 
 def joints_solve(world: PhysicsWorld, mut bank: PhysicsJointBank, h: Float32, use_bias: Bool):
-    """One Gauss-Seidel sweep over the joints.
+    """One Gauss-Seidel sweep over the joints of loops, and the solution of the trees but the free ones.
 
     The biased sweep runs before the positions move and aims at a closed joint at the end of the
     substep: rigid joints include the curvature of the arcs their anchors describe, springs their
@@ -425,7 +472,7 @@ def joints_solve(world: PhysicsWorld, mut bank: PhysicsJointBank, h: Float32, us
     var n = bank.joint_count
     for i in range(n):
         var k = i if use_bias else n - 1 - i
-        if js[unsafe_offset=k].kind == _JOINT_FREE or not ss[unsafe_offset=k].active:
+        if js[unsafe_offset=k].kind == _JOINT_FREE or not ss[unsafe_offset=k].active or ss[unsafe_offset=k].direct:
             continue
         var j = js[unsafe_offset=k]
         var s = ss[unsafe_offset=k]
@@ -455,7 +502,7 @@ def joints_solve(world: PhysicsWorld, mut bank: PhysicsJointBank, h: Float32, us
                     var growth = (Float32(2.0) * s.gap.dot(slip) + h * slip.dot(slip)) / (
                         length + (s.gap + slip * h).length()
                     )
-                    speed += (growth - speed) * _arc_share(h * h * slip.dot(slip) / (length * length))
+                    speed += (growth - speed) * arc_share(h * h * slip.dot(slip) / (length * length))
             var dj = -s.block.line * s.mass_scale * (speed + s.bias.x) - s.impulse_scale * s.force.x
             s.force.x += dj
             f = s.block.normal * dj
@@ -474,16 +521,20 @@ def joints_solve(world: PhysicsWorld, mut bank: PhysicsJointBank, h: Float32, us
         store_motion(world, a, ma)
         store_motion(world, b, mb)
         ss[unsafe_offset=k] = s
+    for t in range(bank.tree_count):
+        if not bank.trees()[unsafe_offset=t].free:
+            solve_joint_tree(world, bank, bank.trees()[unsafe_offset=t], h, use_bias)
+    bank.refreshed = not use_bias
 
 
-def joints_follow(world: PhysicsWorld, mut bank: PhysicsJointBank, now: UInt32):
+def joints_follow(world: PhysicsWorld, mut bank: PhysicsJointBank, h: Float32, now: UInt32):
     """Takes the bodies of rigid joints along with an impact, which strikes them too. The joints do not
     keep that impulse: a warm start would repeat the blow."""
     var blow = world.u32_col(world.arrays.mark)
     for k in range(bank.joint_count):
         var j = bank.joints()[unsafe_offset=k]
         var s = bank.states()[unsafe_offset=k]
-        if j.kind == _JOINT_FREE or not s.active or s.impulse_scale != Float32(0.0):
+        if j.kind == _JOINT_FREE or not s.active or s.direct or s.impulse_scale != Float32(0.0):
             continue
         _refresh(world, j, s)
         var a = Int(s.a)
@@ -499,6 +550,15 @@ def joints_follow(world: PhysicsWorld, mut bank: PhysicsJointBank, now: UInt32):
         store_motion(world, b, mb)
         blow[unsafe_offset=a] = now
         blow[unsafe_offset=b] = now
+    for t in range(bank.tree_count):
+        ref tree = bank.trees()[unsafe_offset=t]
+        if tree.free:
+            continue
+        if not tree.folded:
+            refresh_tree(world, bank, tree)
+        settle_drives[STOP](world, bank, tree, h)
+        for n in range(Int(tree.node), Int(tree.node_end)):
+            blow[unsafe_offset=Int(bank.node_bodies()[unsafe_offset=n])] = now
 
 
 @always_inline
@@ -559,7 +619,8 @@ def physics_solve_joints(mut world: PhysicsWorld, bank: PhysicsJointBank, dt: Fl
 
     For assembling a mechanism, after teleports, or when bodies are stepped without their joint
     bank. `stiffness` is the fraction of the position error removed per iteration. Momentum is
-    conserved. A sleeping joint within JOINT_REST_GAP and JOINT_REST_SPEED is left asleep.
+    conserved. A sleeping joint within JOINT_REST_GAP and JOINT_REST_SPEED is left asleep. Sliders and
+    limits wait for the next step.
     """
     if world.storage_ptr == 0 or bank.joints_ptr == 0 or not _f32_finite(dt) or dt <= Float32(0.0):
         return
@@ -571,7 +632,7 @@ def physics_solve_joints(mut world: PhysicsWorld, bank: PhysicsJointBank, dt: Fl
             var k = i if it % 2 == 0 else bank.joint_count - 1 - i
             var j = js[unsafe_offset=k]
             var a, b, moves = joint_bodies(world, bank, k)
-            if not moves:
+            if not moves or j.kind == JOINT_SLIDER:
                 continue
             var pa = _read_pose(world, a)
             var pb = _read_pose(world, b)

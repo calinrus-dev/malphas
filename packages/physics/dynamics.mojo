@@ -467,8 +467,8 @@ def store_bodies(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> I
     var active = world.u32_col(world.arrays.active)
     for i in range(begin * TILE_WIDTH, end * TILE_WIDTH):
         var idx = Int(active[unsafe_offset=i])
-        if idx == world.capacity:
-            continue
+        if idx == world.capacity or (i > begin * TILE_WIDTH and idx == Int(active[unsafe_offset=i - 1])):
+            continue  # An empty lane
         var m = load_motion(world, idx)
         var d = load_displacement(world, idx)[0]
         var q = load_orientation(world, idx)

@@ -218,7 +218,9 @@ def warm_point_tile[serial: Bool](world: PhysicsWorld, tile: Int, h: Float32, la
 
 
 @always_inline
-def bounce_point_tile[serial: Bool](world: PhysicsWorld, tile: Int, settled: Float32, lane: Int) -> Tuple[TileF32, TileU32, TileU32]:
+def bounce_point_tile[serial: Bool](
+    world: PhysicsWorld, tile: Int, settled: Float32, lane: Int
+) -> Tuple[TileF32, TileU32, TileU32]:
     """As `_bounce_lanes`: the normal first, then friction at the slip that it leaves. Returns by how much
     each point missed its speed and the bodies."""
     var t = _tile(world, tile)

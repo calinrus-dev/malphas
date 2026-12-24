@@ -15,7 +15,7 @@ at rest. The clock ticks for every group of tiles that share no body, through th
 from std.math import sqrt
 from math.vec import TILE_WIDTH, TileF32
 from math.xform import TileBool, TileU32
-from .coloring import GroupStarts
+from .coloring import GROUPS, SERIAL_GROUP, GroupStarts
 from .contact_solver import (
     ARM_A, ARM_CENTERS, ARM_ROWS, ARM_SEP, ARM_TILE_ROWS, POINT_ROWS, PT_IMPACT_N, PT_IMPACT_T, PT_IMPACT_U, PT_MASS_N,
     PT_MASS_TT, PT_MASS_TU, PT_MASS_UU, PT_REBOUND, PT_SLIP, PT_SUM, RESTITUTION_THRESHOLD, ROW_COUNT, ROW_FRICTION,
@@ -237,7 +237,7 @@ def resolve_impacts(
     joined: Bool, mut clock: UInt32,
 ):
     """Bounces the bodies that hit within the substep. Needs the arms at the current pose."""
-    var tiles = starts[CONTACT_COLORS + 1]
+    var tiles = starts[GROUPS]
     var left = max(IMPACT_SOLVES * tiles, IMPACT_SOLVES_FEW)
     var since = clock
     clock += 1
@@ -252,7 +252,7 @@ def resolve_impacts(
                 clock += 1
                 var args = LoopArgs.of(first=starts[c], at=Int(clock))
                 left -= run_loop[_bounce_block](crew, world, starts[c + 1] - starts[c], TILE_GRAIN, args)
-            for t in range(starts[CONTACT_COLORS], tiles):
+            for t in range(starts[SERIAL_GROUP], tiles):
                 clock += 1
                 left -= _bounce_tile[True](world, t, clock)
             moved = False
@@ -260,4 +260,4 @@ def resolve_impacts(
                 moved = moved or _solve_time(world, t)[] == NOT_SOLVED
             if moved and joined:
                 clock += 1
-                joints_follow(world, bank, clock)
+                joints_follow(world, bank, h, clock)

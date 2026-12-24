@@ -71,10 +71,10 @@ def on_threads[N: Int](function: UInt64, context: UInt64, items: UInt32, grain: 
 
 
 def scene(mut w: PhysicsWorld, mut bank: PhysicsJointBank, memory: PhysicsAllocFn) raises:
-    """A pit that fills with bouncing bodies, a plate under many of them, a chain, a bullet, a trigger
+    """A pit that fills with bouncing bodies, a plate under many of them, six chains, a bullet, a trigger
     and a pile that falls asleep."""
     _ = physics_world_init(w, memory, 400)
-    _ = physics_joint_bank_init(bank, memory, 16, 4096)
+    _ = physics_joint_bank_init(bank, memory, 48, 4096)
     w.sleep_delay_sec = 0.3
     _ = physics_spawn_body(w, BodyDesc.static_plane(Vec3f(0, 0, 0), Vec3f(0, 1, 0), 0.5, 0.6))
     for side in [Vec3f(2, 0, 0), Vec3f(-2, 0, 0), Vec3f(0, 0, 2), Vec3f(0, 0, -2)]:
@@ -91,11 +91,13 @@ def scene(mut w: PhysicsWorld, mut bank: PhysicsJointBank, memory: PhysicsAllocF
         else:
             _ = physics_spawn_body(w, BodyDesc.dynamic_capsule(p, 0.15, 0.1, 1, e))
     _ = physics_set_trigger(w, physics_spawn_body(w, BodyDesc.static_box(Vec3f(0, 1, 0), Vec3f(1, 0.5, 1))), True)
-    var link = physics_spawn_body(w, BodyDesc.static_box(Vec3f(6, 5, 0), Vec3f(0.1, 0.1, 0.1)))
-    for i in range(8):
-        var next = physics_spawn_body(w, BodyDesc.dynamic_box(Vec3f(6.3 + 0.4 * Float32(i), 5, 0), Vec3f(0.18, 0.05, 0.05), 1))
-        _ = physics_joint_add(bank, JOINT_DISTANCE, link, next, Vec3f(0.2 if i > 0 else Float32(0.1), 0, 0), Vec3f(-0.2, 0, 0))
-        link = next
+    for c in range(6):
+        var at = Vec3f(6, 5, Float32(c))
+        var link = physics_spawn_body(w, BodyDesc.static_box(at, Vec3f(0.1, 0.1, 0.1)))
+        for i in range(8):
+            var next = physics_spawn_body(w, BodyDesc.dynamic_box(at + Vec3f(0.3 + 0.4 * Float32(i), 0, 0), Vec3f(0.18, 0.05, 0.05), 1))
+            _ = physics_joint_add(bank, JOINT_DISTANCE, link, next, Vec3f(0.2 if i > 0 else Float32(0.1), 0, 0), Vec3f(-0.2, 0, 0))
+            link = next
     var bullet = physics_spawn_body(w, BodyDesc.dynamic_sphere(Vec3f(-30, 1, 0), 0.05, 0.1))
     physics_set_velocity(w, bullet, Vec3f(200, 0, 0))
     for i in range(5):

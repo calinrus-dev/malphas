@@ -12,7 +12,7 @@ from std.memory import bitcast
 from std.sys import size_of
 from math.vec import PI, TILE_WIDTH, TileF32, Vec3Lanes, Vec3Tile
 from math.xform import QuatTile, TileBool, TileU32
-from .coloring import GroupStarts
+from .coloring import GROUPS, SERIAL_GROUP, TREE_GROUP, GroupStarts
 from .contact import MAX_PATCH_POINTS, ContactPatch
 from .dynamics import WARM_ERROR, RowBlock, RowLanes, RowPtr, gather_row, scatter_motion, state_row
 from .inertia import SymMat3Lanes, SymMat3Tile
@@ -81,7 +81,7 @@ def _arms(world: PhysicsWorld, t: Int) -> RowPtr:
     """Arms of a tile. They lie over the patches of the last step, which nothing reads any more and
     which take more room, even in the smallest world, of 64 bodies."""
     comptime PATCHES = 64 * PATCHES_PER_BODY
-    comptime assert (PATCHES // TILE_WIDTH + CONTACT_COLORS + 1) * ARM_TILE_ROWS * TILE_WIDTH * 4 <= PATCHES * size_of[ContactPatch]()
+    comptime assert (PATCHES // TILE_WIDTH + CONTACT_COLORS + 2) * ARM_TILE_ROWS * TILE_WIDTH * 4 <= PATCHES * size_of[ContactPatch]()
     return world.f32_col(world.arrays.cache_a + t * ARM_TILE_ROWS * TILE_WIDTH * 4)
 
 
@@ -611,9 +611,10 @@ def _solve_block[use_bias: Bool](world: PhysicsWorld, args: LoopArgs, begin: Int
 
 
 def solve_contacts[use_bias: Bool](crew: CrewPtr, world: PhysicsWorld, starts: GroupStarts, h: Float32):
-    """One Gauss-Seidel sweep over every contact, friction first so that non-penetration wins."""
+    """One Gauss-Seidel sweep over every contact but those of joint trees, friction first so that
+    non-penetration wins."""
     _sweep_colors[_solve_block[use_bias]](crew, world, starts, h)
-    for t in range(starts[CONTACT_COLORS], starts[CONTACT_COLORS + 1]):
+    for t in range(starts[SERIAL_GROUP], starts[TREE_GROUP]):
         comptime if not use_bias:
             _pose_tile(world, t)
         for lane in range(TILE_WIDTH):
@@ -684,7 +685,7 @@ def _warm_block(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> In
 def warm_start_contacts(crew: CrewPtr, world: PhysicsWorld, starts: GroupStarts, h: Float32):
     """Applies the impulses of the previous substep."""
     _sweep_colors[_warm_block](crew, world, starts, h)
-    for t in range(starts[CONTACT_COLORS], starts[CONTACT_COLORS + 1]):
+    for t in range(starts[SERIAL_GROUP], starts[GROUPS]):
         for lane in range(TILE_WIDTH):
             if is_point_tile(world, t):
                 warm_point_tile[True](world, t, h, lane)
