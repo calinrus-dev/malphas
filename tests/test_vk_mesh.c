@@ -75,7 +75,7 @@ static int check_mesh_volumes(void) {
 
     /* The distance to the walls, from both sides, edges and corners included. */
     MeshVolumeHeader32 h;
-    const uint64_t bytes = mesh_volume_layout(lo, hi, 0.125f, &h) - sizeof(h);
+    const uint64_t bytes = mesh_volume_layout(lo, hi, 0.125f, 0u, &h) - sizeof(h);
     CHECK(h.cell == 0.125f && h.dim[0] % 4u == 0u && bytes == (uint64_t)h.dim[0] * h.dim[1] * h.dim[2]);
     uint8_t* cells = (uint8_t*)malloc((size_t)bytes);
     CHECK(cells && mesh_volume_fill(pos, idx, n, &h, cells));
@@ -93,9 +93,26 @@ static int check_mesh_volumes(void) {
     }
     free(cells);
 
+    /* With cuts, each axis also tells how far the walls are along it. */
+    CHECK(mesh_volume_layout(lo, hi, 0.125f, 1u, &h) == sizeof(h) + 4u * bytes);
+    cells = (uint8_t*)malloc((size_t)(4u * bytes));
+    CHECK(cells && mesh_volume_fill(pos, idx, n, &h, cells));
+    for (uint32_t at = 0u; at < bytes; ++at) {
+        const uint32_t cell[3] = { at % h.dim[0], at / h.dim[0] % h.dim[1], at / h.dim[0] / h.dim[1] };
+        float p[3];
+        for (unsigned k = 0u; k < 3u; ++k) p[k] = h.origin[k] + (float)cell[k] * h.cell;
+        for (unsigned k = 0u; k < 3u; ++k) {
+            const unsigned a = (k + 1u) % 3u, b = (k + 2u) % 3u;
+            const int meets = p[a] >= 0.0f && p[a] <= size[a] && p[b] >= 0.0f && p[b] <= size[b];
+            const float want = fminf(fabsf(p[k]), fabsf(p[k] - size[k])) / h.cell, got = (float)cells[4u * at + 1u + k] / 8.0f;
+            CHECK(meets ? fabsf(got - want) < 0.07f : got > 31.8f);
+        }
+    }
+    free(cells);
+
     /* A plain of a kilometre gets larger cells, not more of them. */
     const float plain_lo[3] = { 0.0f, 0.0f, 0.0f }, plain_hi[3] = { 1000.0f, 1.0f, 1000.0f };
-    CHECK(mesh_volume_layout(plain_lo, plain_hi, 0.125f, &h) <= sizeof(h) + MESH_VOLUME_MAX_CELLS && h.cell > 0.5f);
+    CHECK(mesh_volume_layout(plain_lo, plain_hi, 0.125f, 0u, &h) <= sizeof(h) + MESH_VOLUME_MAX_CELLS && h.cell > 0.5f);
     pos[1] = NAN;
     CHECK(!mesh_volume_bounds(pos, idx, n, lo, hi));
     return 0;

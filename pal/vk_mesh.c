@@ -454,8 +454,16 @@ static void mesh_volume_fill_job(void* ctx, uint32_t begin, uint32_t end, uint32
         const TempMesh* m = &w->meshes[i];
         MeshVolumeHeader32* h = &w->headers[i];
         if (h->cell == 0.0f) continue;
-        memcpy(w->out + w->offsets[i], h, sizeof(*h));
-        if (!mesh_volume_fill(m->pos, m->idx, m->icount, h, w->out + w->offsets[i] + sizeof(*h))) h->cell = 0.0f;
+        /* The cuts are read back while they are built, which mapped memory would make slow. */
+        const size_t bytes = (size_t)h->dim[0] * h->dim[1] * h->dim[2] * (h->cuts ? 4u : 1u);
+        uint8_t* cells = (uint8_t*)malloc(bytes);
+        if (cells && mesh_volume_fill(m->pos, m->idx, m->icount, h, cells)) {
+            memcpy(w->out + w->offsets[i], h, sizeof(*h));
+            memcpy(w->out + w->offsets[i] + sizeof(*h), cells, bytes);
+        } else {
+            h->cell = 0.0f;
+        }
+        free(cells);
     }
 }
 
@@ -466,8 +474,9 @@ static void mesh_volume_dispatch(MalphasJobFn job, MeshVolumeWork* w, uint32_t c
 }
 
 /* Cells start at a voxel of the SDF clipmap and grow until all volumes fit the budget. A mesh that would need cells
- * above half a metre keeps its box. `scale` is the largest of its instances, 0 if only entities use the mesh. */
-static uint64_t mesh_volume_plan(MeshVolumeWork* w, const float* scale, uint32_t count) {
+ * above half a metre keeps its box. `scale` is the largest of its instances, 0 if only entities use the mesh. Those can
+ * have any scale, now or later, so their volumes have cuts, as those of meshes with a stretched instance do. */
+static uint64_t mesh_volume_plan(MeshVolumeWork* w, const float* scale, const uint8_t* stretched, uint32_t count) {
     uint64_t total = MESH_VOLUME_BUDGET + 1u;
     for (float cell = MALPHAS_SDF_BASE_VOXEL_M; total > MESH_VOLUME_BUDGET; cell *= 1.25f) {
         total = 0u;
@@ -477,9 +486,10 @@ static uint64_t mesh_volume_plan(MeshVolumeWork* w, const float* scale, uint32_t
             const float metres = scale[i] > 0.0f ? scale[i] : 1.0f;
             w->headers[i].cell = 0.0f;
             if (!(size > 0.0f)) continue;
-            /* Without an instance to tell its size, a small mesh still gets 32 cells across. */
-            const float local = scale[i] > 0.0f ? cell / metres : fminf(cell, size / 32.0f);
-            const uint64_t bytes = mesh_volume_layout(b, b + 3, local, &w->headers[i]);
+            /* Without an instance to tell its size, a small mesh still gets 48 cells across. */
+            const float local = scale[i] > 0.0f ? cell / metres : fminf(cell, size / 48.0f);
+            const uint32_t cuts = scale[i] == 0.0f || stretched[i];
+            const uint64_t bytes = mesh_volume_layout(b, b + 3, local, cuts, &w->headers[i]);
             if (w->headers[i].cell * metres > 0.5f) { w->headers[i].cell = 0.0f; continue; }
             w->offsets[i] = total;
             total += bytes;
@@ -493,19 +503,27 @@ static void build_mesh_volumes(MalphasVkRenderer* r, const TempMesh* meshes, uin
     if (r->rt_enabled) return;
     MeshVolumeWork w = { meshes, NULL, NULL, (GpuMeshBounds32*)r->buf_mesh_bounds.mapped, NULL, NULL };
     float* scale = (float*)calloc(count, sizeof(*scale));
+    uint8_t* stretched = (uint8_t*)calloc(count, sizeof(*stretched));
     w.headers    = (MeshVolumeHeader32*)calloc(count, sizeof(*w.headers));
     w.bounds     = (float(*)[6])calloc(count, sizeof(*w.bounds));
     w.offsets    = (uint64_t*)calloc(count, sizeof(*w.offsets));
     uint64_t total = 0u;
-    if (scale && w.headers && w.bounds && w.offsets) {
+    if (scale && stretched && w.headers && w.bounds && w.offsets) {
         for (uint32_t i = 0u; i < r->pak_inst_count; ++i) {
             const float* m = r->pak_insts[i].world;
             const uint32_t mid = r->pak_insts[i].mesh_id;
-            for (unsigned k = 0u; mid < count && k < 3u; ++k)
-                scale[mid] = fmaxf(scale[mid], sqrtf(m[k] * m[k] + m[4u + k] * m[4u + k] + m[8u + k] * m[8u + k]));
+            if (mid >= count) continue;
+            float lo = INFINITY, hi = 0.0f;
+            for (unsigned k = 0u; k < 3u; ++k) {
+                const float s = sqrtf(m[k] * m[k] + m[4u + k] * m[4u + k] + m[8u + k] * m[8u + k]);
+                lo = fminf(lo, s);
+                hi = fmaxf(hi, s);
+            }
+            scale[mid] = fmaxf(scale[mid], hi);
+            stretched[mid] |= hi > 1.1f * lo;
         }
         mesh_volume_dispatch(mesh_volume_measure_job, &w, count);
-        total = mesh_volume_plan(&w, scale, count);
+        total = mesh_volume_plan(&w, scale, stretched, count);
     }
     const VkFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     BdaBuffer* buf = &r->buf_mesh_volumes;
@@ -525,6 +543,7 @@ static void build_mesh_volumes(MalphasVkRenderer* r, const TempMesh* meshes, uin
     free(w.offsets);
     free(w.bounds);
     free(w.headers);
+    free(stretched);
     free(scale);
 }
 
