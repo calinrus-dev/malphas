@@ -35,6 +35,13 @@ def box(p: Vec3f, h: Vec3f, m: Float32) -> BodyDesc:
     return d
 
 
+def ball(p: Vec3f, r: Float32, m: Float32, bounce: Float32) -> BodyDesc:
+    var d = BodyDesc.dynamic_sphere(p, r, m, bounce, 0)
+    d.linear_damping = 0.0
+    d.angular_damping = 0.0
+    return d
+
+
 def arm(mut w: PhysicsWorld, mut bank: PhysicsJointBank, swapped: Bool, bounce: Float32 = 0.25) -> Tuple[UInt64, Int32]:
     """A bar of 2 kg and 1 m, level, on a hinge at its end. The hinge counts the turn of B against A."""
     var wall = physics_spawn_body(w, BodyDesc.static_box(Vec3f(0, 0, 0), Vec3f(0.05, 0.05, 0.05)))
@@ -218,6 +225,23 @@ def test_a_driven_crank_turns_a_loop() raises:
         if i < 20:  # Before all bars are in line
             var turn = physics_get_orientation(w, crank).conjugate().mul(physics_get_orientation(w, rod))
             assert_almost_equal(physics_joint_travel(bank, k + 1), 2 * atan2(turn.z, turn.w), atol=0.02)
+
+
+def test_a_foot_pressed_into_a_plane_slides_on() raises:
+    """The motor sinks the foot by a quarter of its radius. If the sweep then sent the bodies back to where it touched the
+    plane, they would repeat the same step for ever."""
+    var w, bank = rig(-9.81)
+    _ = physics_spawn_body(w, BodyDesc.static_plane(Vec3f(0, 0, 0), Vec3f(0, 1, 0)))
+    var rail = physics_spawn_body(w, BodyDesc.static_box(Vec3f(0, 5, 0), Vec3f(0.1, 0.1, 0.1)))
+    var cart = physics_spawn_body(w, box(Vec3f(0, 1, 0), Vec3f(0.1, 0.1, 0.1), 10))
+    var foot = physics_spawn_body(w, ball(Vec3f(0, 0.02, 0), 0.02, 0.1, 0))
+    var along = physics_joint_add(bank, JOINT_SLIDER, rail, cart, Vec3f(0, -4, 0), Vec3f(0, 0, 0), axis=Vec3f(1, 0, 0))
+    var down = physics_joint_add(bank, JOINT_SLIDER, cart, foot, Vec3f(0, -0.98, 0), Vec3f(0, 0, 0), axis=Vec3f(0, 1, 0))
+    assert_true(physics_joint_set_motor(bank, along, 1, 1000))
+    assert_true(physics_joint_set_motor(bank, down, -1, 300))
+    for _ in range(60):
+        physics_step(w, bank, DT)
+    assert_almost_equal(physics_get_position(w, cart).x, Float32(1), atol=0.01)
 
 
 def main() raises:
