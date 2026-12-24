@@ -74,9 +74,9 @@ float proxy_distance(float3 p, SdfInstanceXform xf, uint mesh_id, uint flags, fl
         float sx = length(c0), sy = length(c1), sz = length(c2);
         float min_s = max(min(sx, min(sy, sz)), 0.05f);
 
-        float d_local;
+        float d;
         if ((flags & MESH_SPHERE_PROXY) != 0u) {
-            d_local = length(lp) - 0.5f;
+            d = (length(lp) - 0.5f) * min_s;
         } else {
             float3 bmin = float3(-0.5f, -0.5f, -0.5f);
             float3 bmax = float3( 0.5f,  0.5f,  0.5f);
@@ -91,18 +91,18 @@ float proxy_distance(float3 p, SdfInstanceXform xf, uint mesh_id, uint flags, fl
                 }
                 volume = mtbl[mid].volume_bda;
             }
-            float3 center = 0.5f * (bmin + bmax);
-            float3 hext   = max(0.5f * (bmax - bmin), 0.5f * vsize / float3(sx, sy, sz));
-            float3 q = abs(lp - center) - hext;
-            d_local = length(max(q, float3(0.0f, 0.0f, 0.0f))) + min(max(q.x, max(q.y, q.z)), 0.0f);
+            // In metres: along each axis, one unit of mesh space is the height of the instance's parallelepiped there.
+            float3 height = abs(det) / float3(length(n0), length(n1), length(n2));
+            float3 q = abs(lp - 0.5f * (bmin + bmax)) * height - max(0.5f * (bmax - bmin) * height, 0.5f * vsize);
+            d = length(max(q, float3(0.0f, 0.0f, 0.0f))) + min(max(q.x, max(q.y, q.z)), 0.0f);
             // The surface is no closer than the box, so the volume matters only where the box beats the rest.
-            if (volume != 0ULL && d_local * min_s < max_d && mesh_volume_fits(float3(sx, sy, sz))) {
+            if (volume != 0ULL && d < max_d && mesh_volume_fits(float3(sx, sy, sz))) {
                 float cell;
-                float d = mesh_volume_distance(volume, lp, cell);
-                d_local = d * cell - 0.5f * max(vsize / min_s, cell);
+                d = mesh_volume_distance(volume, lp, cell);
+                d = d * cell * min_s - 0.5f * max(vsize, cell * min_s);
             }
         }
-        return d_local * min_s;
+        return d;
     }
     return max_d;
 }
