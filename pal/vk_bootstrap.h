@@ -89,6 +89,10 @@ int32_t malphas_vk_renderer_create_android_pak(
     const char*       pak_path,
     void**            out_renderer
 );
+/* Drops the surface and the swapchain. Do not draw or resize until malphas_vk_renderer_attach_android succeeds.
+ * Both return -1 for a headless renderer. */
+int32_t malphas_vk_renderer_detach_window(void* renderer);
+int32_t malphas_vk_renderer_attach_android(void* renderer, void* anative_window, uint32_t width, uint32_t height);
 int32_t malphas_vk_renderer_create_metal(
     MalphasVkRuntime* rt,
     MalphasVkCaps*    caps,
