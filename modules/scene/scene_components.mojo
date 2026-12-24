@@ -191,6 +191,29 @@ struct MaterialCoverage(Copyable, Movable, TrivialRegisterPassable):
         return flags
 
 
+comptime COLLIDER_MESH: UInt32 = 0
+comptime COLLIDER_BOX: UInt32 = 1
+comptime COLLIDER_SPHERE: UInt32 = 2
+comptime COLLIDER_CAPSULE: UInt32 = 3
+comptime COLLIDER_NONE: UInt32 = 4
+
+
+@fieldwise_init
+struct Collider(Copyable, Movable, TrivialRegisterPassable):
+    """How an entity collides while a project runs. Without one it takes the shape of its mesh."""
+    var shape: UInt32  # COLLIDER_*
+    var size_x: Float32  # Parts of the size of the entity
+    var size_y: Float32
+    var size_z: Float32
+    var friction: Float32
+    var restitution: Float32
+    var mass: Float32  # Only for an entity with a velocity
+
+    @staticmethod
+    def of_mesh() -> Self:
+        return Self(COLLIDER_MESH, 1, 1, 1, 0.6, 0.2, 1)
+
+
 @fieldwise_init
 struct SurfaceDraw(TrivialRegisterPassable):
     var flags: UInt32
@@ -325,22 +348,23 @@ struct GpuLight64(TrivialRegisterPassable):
 
 @fieldwise_init
 struct SceneCompIds(TrivialRegisterPassable):
-    """Cached dynamic ECS component IDs for SceneLight, PbrMaterial, SceneCamera, SceneEnvironment, SceneAnimator."""
+    """Ids of the scene components in one world, or -1."""
     var light_cid: Int
     var material_cid: Int
     var camera_cid: Int
     var env_cid: Int
     var animator_cid: Int
     var coverage_cid: Int
+    var collider_cid: Int
 
     @staticmethod
     @always_inline
     def empty() -> Self:
-        return Self(-1, -1, -1, -1, -1, -1)
+        return Self(-1, -1, -1, -1, -1, -1, -1)
 
 
 def rhi_lookup_scene_comp_ids(world: EcsWorld) -> SceneCompIds:
-    """Read-only O(N<=256) lookup of SceneLight, PbrMaterial, SceneCamera, SceneEnvironment & SceneAnimator IDs."""
+    """Finds the ids without registering anything."""
     return SceneCompIds(
         ecs_find_component_by_hash(world, PlanarSchema[SceneLight].SCHEMA_HASH),
         ecs_find_component_by_hash(world, PlanarSchema[PbrMaterial].SCHEMA_HASH),
@@ -348,6 +372,7 @@ def rhi_lookup_scene_comp_ids(world: EcsWorld) -> SceneCompIds:
         ecs_find_component_by_hash(world, PlanarSchema[SceneEnvironment].SCHEMA_HASH),
         ecs_find_component_by_hash(world, PlanarSchema[SceneAnimator].SCHEMA_HASH),
         ecs_find_component_by_hash(world, PlanarSchema[MaterialCoverage].SCHEMA_HASH),
+        ecs_find_component_by_hash(world, PlanarSchema[Collider].SCHEMA_HASH),
     )
 
 
@@ -365,7 +390,8 @@ def rhi_register_scene_components(
     var coverage = ecs_register_typed[MaterialCoverage](world, alloc_fn, free_fn)
     _ = ecs_ensure_authored_mesh_cid(world, alloc_fn, free_fn)
     _ = ecs_ensure_role_bindings_cid(world, alloc_fn, free_fn)
-    return SceneCompIds(l_cid, m_cid, c_cid, e_cid, a_cid, coverage)
+    var collider = ecs_register_typed[Collider](world, alloc_fn, free_fn)
+    return SceneCompIds(l_cid, m_cid, c_cid, e_cid, a_cid, coverage, collider)
 
 
 def rhi_seed_sanctum_lighting(

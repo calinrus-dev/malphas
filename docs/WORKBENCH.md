@@ -152,13 +152,14 @@ Click the color swatch for Albedo tint, Emission or Light color. Choose a color 
 
 Use **Create** or send `{"tool":"spawn_primitive","kind":"first","x":0,"y":1,"z":0}`. Positions are local to the root. The built-in pool provides **Cube**, **Sphere** and **Torus** in Create and the palette. Agents can use `cube`, `sphere` and `torus` or their existing aliases `first`, `second` and `third`. An asset pack without a shape catalog exposes only slot order. Use `inspect_scene` and read `mesh_kinds` for the current names. Light kinds are `point`, `spot` and `directional`. Both `camera` and `group` work independently of the catalog.
 
-Use **+ Components** to attach a point light, camera, environment or animation to an existing entity. Agents can send `{"tool":"add_light"}`, `add_camera`, `add_environment` or `add_animation`. These tools use the selection unless you supply `entity_id`. Repeating an attachment fails and preserves its values. A scene takes one Environment, so a second attachment fails and the status line names its owner. Attaching animation creates a `SceneAnimator` with default settings.
+Use **+ Components** to attach a point light, camera, environment, animation or collider to an existing entity. Agents can send `{"tool":"add_light"}`, `add_camera`, `add_environment`, `add_animation` or `add_collider`. These tools use the selection unless you supply `entity_id`. Repeating an attachment fails and preserves its values. A scene takes one Environment, so a second attachment fails and the status line names its owner. Attaching animation creates a `SceneAnimator` with default settings.
 
 For a camera, send `{"tool":"set_scene_choice","field":"proj_kind","value":1}` to choose orthographic projection. An optional `entity_id` targets a specific entity. Choose an integer from the table after attaching the component. Each change supports Undo and Redo. The Camera component does not drive any view yet: the viewport and the Player use the orbit camera saved with the scene.
 
 | Component | Field | Options |
 | --- | --- | --- |
 | Camera | `proj_kind` | 0 perspective, 1 orthographic |
+| Collider | `shape` | 0 from the mesh, 1 box, 2 sphere, 3 capsule, 4 none |
 | Environment | `sky_mode` | 0 studio, 1 atmosphere, 2 dusk |
 | Environment | `tonemap_mode` | 0 AgX, 1 ACES, 2 neutral |
 
@@ -175,6 +176,21 @@ Select a light or attach **Point light** using **+ Components**. **Enabled** inc
 Agents can issue `{"tool":"set_light","field":"intensity","value":35.5}` on the selection or supply `entity_id`. Fields include `enabled` (0 or 1), `kind` (0 directional, 1 point, 2 spot, 3 area), `color_r`, `color_g`, `color_b`, `intensity`, `range`, `dir_x`, `dir_y` and `dir_z`. Inspector and agent edits share the same validation, undo and redo.
 
 For a spot light, set **Inner cone (deg)** below **Outer cone (deg)** between 0 and 90 degrees. The inspector and `set_light` fields `inner_deg` and `outer_deg` use degrees. The ECS retains cosines. **Cast shadows** (`shadows` set to 0 or 1) requests a shadow ray when local RT shadows are enabled and the six-ray per-pixel budget permits it. The SDF path has no local shadows.
+
+## Colliders and bodies
+
+Every mesh collides in Play. **Velocity** (V) makes an object move, and without it the object is a fixed obstacle. Its shape comes from the mesh: a ball for a sphere, a capsule for a sphere stretched upwards and a box for the rest, never thinner than 0.3 units. Choose **+ Components -> Collider** to change that.
+
+| Property | Meaning |
+| --- | --- |
+| Shape | From the mesh, Box, Sphere, Capsule or None |
+| Width, Height, Depth | Parts of the size of the object. A sphere takes the largest one. A capsule stands along the height and takes the larger side as its diameter |
+| Friction, Restitution | From 0 to 1. Two bodies that touch use the geometric mean of their frictions and the lower restitution |
+| Mass | Kilograms, for an object with Velocity |
+
+A group with a collider is an invisible obstacle, 1 unit on each side before Width, Height and Depth. **None** lets everything pass, and with Velocity the object keeps moving at that speed. The parts of an object with Velocity do not collide, with a collider or without it.
+
+Agents send `{"tool":"add_collider"}` and then `{"tool":"set_scene_choice","field":"shape","value":2}`. `set_field` writes the numbers.
 
 ## Files and playback
 
@@ -207,9 +223,9 @@ Play stages another world in memory. Pause leaves that copy active. **Step One F
 To test physics on a scratch copy of `pedestal`, select the sphere in Edit, set Y to 2 and ensure it has Velocity. Use V once if the component is absent. Start Play and open Ctrl+K → **Toggle Physics Bounds in Play**. Pause and step to compare the collision box with the visible mesh. Stop and check the authored Y of 2. Keep any experiment you want under a separate scene name.
 
 - The built-in startup scene makes renderable objects with Velocity bob and turn during Play. Creating a scene or opening a saved scene disables this demo animation.
-- At Play startup the editor adds a ground plane at Y = 0. Eligible bodies with Velocity use dynamic boxes. Renderable objects without Velocity use static boxes when their world Y is above −0.2. Disabled entities, prefab definitions, transform-only groups and the parts of an object with Velocity are skipped.
+- At Play startup the editor adds a ground plane at Y = 0. Objects with Velocity are dynamic bodies. The rest are fixed obstacles when their world Y is above -0.2 or they have a [collider](#colliders-and-bodies). Disabled entities, prefab definitions, groups without a collider and the parts of an object with Velocity are skipped.
 - Bodies follow what the project does to its entities: a spawned, despawned, resized or moved entity has its new collider at the next physics step. A child with Velocity keeps the pose of its body, so moving its transform has no effect. The world holds 64 bodies more than the scene had entities at startup, and never fewer than 256.
-- Each box half-extent uses half the absolute scale with a minimum of 0.15 units per axis, and the box takes the rotation of the entity. The sphere and torus therefore have box-shaped collision bounds. A box with Velocity can tip over and roll. Its parts turn with it and keep their size. One that hangs from another object with Velocity shows only its yaw. The scene stores one yaw per entity, and Stop restores it. The overlay checks at most the first 96 body slots.
+- A collider takes the rotation of its entity. An object with Velocity can tip over and roll. Its parts turn with it and keep their size. One that hangs from another object with Velocity shows only its yaw. The scene stores one yaw per entity, and Stop restores it. The overlay checks at most the first 96 body slots.
 - Physics runs before the project's tick. While a text widget consumes the keyboard or the camera is being dragged, the project input map clears held keys. Release the drag or finish the edit, then press the movement key again.
 
 ### Closing the Linux window

@@ -3,7 +3,7 @@ from abi.host import AllocPagesFn, DispatchJobsFn, FrameState, FreePagesFn, Host
 from audio import audio_reset_playback
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.query import sincos_tile
-from ecs.registry import MAX_COMPONENTS
+from ecs.registry import STORAGE_SPARSE_SET, MAX_COMPONENTS
 from ecs.slab import (
     COMP_TRANSFORM, COMP_WORLD, COMP_HIERARCHY,
 )
@@ -11,6 +11,7 @@ from ecs.world import (
     EcsWorld, ecs_is_alive, ecs_mark_all_sim_dirty, ecs_propagate_waves,
     ecs_spawn_archetype, ecs_world_destroy, ecs_world_snapshot_save,
 )
+from scene.scene_components import rhi_lookup_scene_comp_ids
 from scene.scene_runtime import scene_world_init
 from scene.scene_state import (
     scene_root, scene_set_camera, scene_set_root, scene_set_sim_running, scene_state_get,
@@ -64,6 +65,16 @@ from workbench.state_fmt import fmt_str, fmt_bytes
 
 
 comptime OPEN_SCENE_ACTION: UInt16 = 23
+
+
+def _in_use(world: EcsWorld, cid: Int) -> Bool:
+    if world.comp_descs()[unsafe_offset=cid].storage_kind == STORAGE_SPARSE_SET:
+        return True  # The archetypes do not know these.
+    for i in range(Int(world.archetype_count)):
+        var arch = world.archetypes()[unsafe_offset=i]
+        if arch.entity_count != 0 and arch.mask256().has(cid):
+            return True
+    return False
 
 
 def scene_path(state: EditorWorldState) -> Array[UInt8, 40]:
@@ -452,8 +463,12 @@ def scene_save_mscene_path(
     var names = state.ecs.comp_names()
     var s_cnt: UInt32 = 0
     var lim = min(Int(state.ecs.comp_count), min(MAX_COMPONENTS, Int(MSCENE_MAX_SCHEMAS)))
+    var first = rhi_lookup_scene_comp_ids(state.ecs).light_cid
     for cid in range(lim):
         var cd = descs[unsafe_offset=cid]
+        # Beyond the core and the first scene components, a scene only lists what it uses.
+        if cid >= 8 and (cid < first or cid >= first + 8) and not _in_use(state.ecs, cid):
+            continue
         if cd.name_hash != 0:
             var ne = names[unsafe_offset=cid]
             s_arr[unsafe_offset=Int(s_cnt)] = MsceneSchemaEntry(

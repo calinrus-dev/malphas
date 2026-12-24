@@ -28,13 +28,17 @@ from math.vec import Vec3f
 from math.xform import Quat
 from physics import (
     DispatchJobsFn, BODY_FLAG_ALIVE, BODY_FLAG_DIRTY_OUT, BODY_FLAG_DYNAMIC,
-    BODY_DYNAMIC, INVALID_BODY, BodyDesc, PhysicsWorld, body_handle_make, physics_contact_began, physics_despawn_body,
+    BODY_DYNAMIC, BODY_STATIC, INVALID_BODY, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_SPHERE, BodyDesc, PhysicsWorld, body_handle_make, physics_contact_began, physics_despawn_body,
     physics_set_angular_velocity, physics_set_orientation, physics_set_position, physics_spawn_body, physics_step,
     physics_world_destroy, physics_world_init,
 )
 from physics.solver import MAX_STEP
 from physics.world import body_handle_index, body_quat, load_vec3
-from scene.scene_components import rhi_register_scene_components
+from scene.scene_components import (
+    COLLIDER_BOX, COLLIDER_CAPSULE, COLLIDER_MESH, COLLIDER_NONE, COLLIDER_SPHERE, PRIM_CAPSULE, PRIM_SPHERE, Collider,
+    rhi_register_scene_components,
+)
+from scene.scene_refs import AuthoredMeshRef
 from scene.scene_runtime import scene_world_init
 from scene.scene_state import CAM_DIST_MAX, scene_state_get, scene_state_set
 from sim_runtime.scene_ids import match_scene_components
@@ -263,14 +267,21 @@ def _sim_parent(world: EcsWorld, eid: UInt64) -> UInt64:
 
 
 @fieldwise_init
-struct _TurnIds(TrivialRegisterPassable):
-    """Components of the rotation in a world, or -1."""
+struct _BodyIds(TrivialRegisterPassable):
+    """Components that shape and turn a body, or -1."""
     var basis: Int
     var turn: Int
+    var collider: Int
+    var mesh: Int
 
     @staticmethod
     def of(world: EcsWorld) -> Self:
-        return Self(ecs_basis_component(world), ecs_find_component_by_hash(world, schema_hash_of[LocalRotation]()))
+        return Self(
+            ecs_basis_component(world),
+            ecs_find_component_by_hash(world, schema_hash_of[LocalRotation]()),
+            ecs_find_component_by_hash(world, schema_hash_of[Collider]()),
+            ecs_find_component_by_hash(world, schema_hash_of[AuthoredMeshRef]()),
+        )
 
 
 def _sim_carried(world: EcsWorld, eid: UInt64) -> Bool:
@@ -283,19 +294,38 @@ def _sim_carried(world: EcsWorld, eid: UInt64) -> Bool:
     return False
 
 
-def _sim_body_desc(world: EcsWorld, idx: Int, ids: _TurnIds) -> Optional[BodyDesc]:
-    """The body of an entity slot: dynamic with a velocity, static when it only renders, or none."""
+def _sim_shape(shape: UInt32, half: Vec3f, mesh: UInt32) -> Tuple[UInt32, Vec3f]:
+    """The `COLLIDER_*` shape inside a box of half extents `half`, as `BodyDesc` stores it."""
+    var radius = max(half.x, half.z)
+    var kind = shape
+    if kind == COLLIDER_MESH:
+        # The sphere mesh stands in for capsules too. Flattened or stretched sideways, a box is closer to it.
+        var ball = mesh == PRIM_SPHERE or mesh == PRIM_CAPSULE
+        kind = COLLIDER_CAPSULE if ball and min(half.x, half.z) > 0.95 * radius and half.y > 0.95 * radius else COLLIDER_BOX
+    if kind == COLLIDER_CAPSULE and half.y > 1.05 * radius:
+        return (SHAPE_CAPSULE, Vec3f(radius, half.y - radius, radius))
+    if kind == COLLIDER_CAPSULE or kind == COLLIDER_SPHERE:
+        radius = max(radius, half.y)
+        return (SHAPE_SPHERE, Vec3f(radius, radius, radius))
+    return (SHAPE_BOX, half)
+
+
+def _sim_body_desc(world: EcsWorld, idx: Int, ids: _BodyIds) -> Optional[BodyDesc]:
+    """The body of an entity slot: dynamic with a velocity, static with a mesh or a collider, or none."""
     var rec = world.entities()[unsafe_offset=idx]
     if not rec.is_alive() or rec.slab_ptr == 0:
         return None
     var s = rec.slab_ptr
     var r = Int(rec.row_in_slab)
     var hdr = slab_header(s)[]
-    if (hdr.comp_mask & (COMP_RENDER | COMP_VELOCITY)) == 0 or (hdr.comp_mask & (COMP_DISABLED | COMP_PREFAB)) != 0:
-        return None
-    if not slab_has_col(hdr, COL_LOCAL_X):
+    if (hdr.comp_mask & (COMP_DISABLED | COMP_PREFAB)) != 0 or not slab_has_col(hdr, COL_LOCAL_X):
         return None
     var eid = make_entity_id(UInt32(idx), world.generation_of(idx))
+    var own = ecs_get_planar_fast[Collider](world, eid, ids.collider)
+    if (hdr.comp_mask & (COMP_RENDER | COMP_VELOCITY)) == 0 and not own:
+        return None
+    if own and own.value().shape == COLLIDER_NONE:
+        return None
     var pose = ecs_get_telemetry(world, eid)
     var pos = Vec3f(pose.world_x, pose.world_y, pose.world_z)
     var size = Vec3f(1.0, 1.0, 1.0)
@@ -311,9 +341,22 @@ def _sim_body_desc(world: EcsWorld, idx: Int, ids: _TurnIds) -> Optional[BodyDes
         if axes:  # The size that its parents give it.
             var b = axes.value()
             size = Vec3f(Vec3f(b.xx, b.xy, b.xz).length(), Vec3f(b.yx, b.yy, b.yz).length(), Vec3f(b.zx, b.zy, b.zz).length())
-    var half = Vec3f(max(abs(size.x) * 0.5, Float32(0.15)), max(abs(size.y) * 0.5, Float32(0.15)), max(abs(size.z) * 0.5, Float32(0.15)))
+    var half = Vec3f(abs(size.x), abs(size.y), abs(size.z)) * 0.5
+    var look = Collider(COLLIDER_MESH, 1, 1, 1, 0.55, 0.35, 1.0) if moves else Collider(COLLIDER_MESH, 1, 1, 1, 0.7, 0.2, 0.0)
+    if own:
+        look = own.value()
+        half = Vec3f(half.x * look.size_x, half.y * look.size_y, half.z * look.size_z)
+    else:
+        half = Vec3f(max(half.x, Float32(0.15)), max(half.y, Float32(0.15)), max(half.z, Float32(0.15)))
+    var mesh = ecs_get_planar_fast[AuthoredMeshRef](world, eid, ids.mesh)
+    var shape = _sim_shape(look.shape, half, mesh.value().kind if mesh else UInt32(0))
+    var d = BodyDesc(
+        # The world clamps these too. A file may hold any value, and one that changes there would never match its body.
+        BODY_DYNAMIC if moves else BODY_STATIC, shape[0], pos, Vec3f(0.0, 0.0, 0.0), shape[1],
+        max(look.mass, Float32(0.001)) if moves else Float32(0.0),
+        min(max(look.restitution, Float32(0.0)), Float32(1.0)), max(look.friction, Float32(0.0)), Float32(0.05) if moves else Float32(0.0), Float32(0.08) if moves else Float32(0.0), eid,
+    )
     if moves:
-        var d = BodyDesc.dynamic_box(pos, half, 1.0, 0.35, 0.55, eid)
         if slab_has_col(hdr, COL_VEL_X):
             d.vel = Vec3f(
                 slab_col_f32(s, COL_VEL_X)[unsafe_offset=r],
@@ -321,11 +364,10 @@ def _sim_body_desc(world: EcsWorld, idx: Int, ids: _TurnIds) -> Optional[BodyDes
                 slab_col_f32(s, COL_VEL_Z)[unsafe_offset=r],
             )
         return d
-    if pos.y <= -0.2:
+    # A part of something that moves would push it from the inside.
+    if (pos.y <= -0.2 and not own) or _sim_carried(world, eid):
         return None
-    if _sim_carried(world, eid):  # A part of something that moves would push it from the inside.
-        return None
-    return BodyDesc.static_box(pos, half, 0.2, 0.7, eid)
+    return d
 
 
 @always_inline
@@ -333,7 +375,18 @@ def _same(a: Vec3f, b: Vec3f) -> Bool:
     return a.x == b.x and a.y == b.y and a.z == b.z
 
 
-def _sim_turn(world: EcsWorld, idx: Int, ids: _TurnIds) -> Quat:
+def _same_build(physics: PhysicsWorld, b: Int, want: BodyDesc) -> Bool:
+    """Whether a body still has the shape and the material that its entity asks for."""
+    return (
+        physics.u32_col(physics.off_shape)[unsafe_offset=b] == want.shape_kind
+        and _same(want.half_extents, load_vec3(physics, physics.off_hx, physics.off_hy, physics.off_hz, b))
+        and physics.f32_col(physics.off_friction)[unsafe_offset=b] == want.friction
+        and physics.f32_col(physics.off_restitution)[unsafe_offset=b] == want.restitution
+        and (want.motion_type != BODY_DYNAMIC or physics.f32_col(physics.off_inv_mass)[unsafe_offset=b] == Float32(1.0) / want.mass)
+    )
+
+
+def _sim_turn(world: EcsWorld, idx: Int, ids: _BodyIds) -> Quat:
     """Rotation of an entity in the world. A body that turns has no parent with a basis, so its own is enough."""
     var rec = world.entities()[unsafe_offset=idx]
     var eid = make_entity_id(UInt32(idx), world.generation_of(idx))
@@ -352,7 +405,7 @@ def _sim_turn(world: EcsWorld, idx: Int, ids: _TurnIds) -> Quat:
 
 def _sim_spawn_body(mut physics: PhysicsWorld, mut world: EcsWorld, idx: Int):
     """Adds the body of an entity slot, if it has one. A dynamic one can then turn about any axis, with its parts."""
-    var ids = _TurnIds.of(world)
+    var ids = _BodyIds.of(world)
     var desc = _sim_body_desc(world, idx, ids)
     if not desc:
         return
@@ -392,7 +445,7 @@ def _sim_sync_bodies(mut ecs: EcsWorld, mut physics: PhysicsWorld, scratch_ptr: 
     A child with a velocity keeps the pose of its body, which its parent also moves. The scratch buffer
     holds one bit per entity slot, and a slot beyond it gets no new body.
     """
-    var ids = _TurnIds.of(ecs)
+    var ids = _BodyIds.of(ecs)
     var slots = min(Int(ecs.next_entity_index), Int(scratch_cap) * 8)
     var has_body = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(scratch_ptr))
     for i in range((slots + 7) // 8):
@@ -409,7 +462,7 @@ def _sim_sync_bodies(mut ecs: EcsWorld, mut physics: PhysicsWorld, scratch_ptr: 
         var want = _sim_body_desc(ecs, idx, ids)
         var dynamic = (flags[unsafe_offset=b] & BODY_FLAG_DYNAMIC) != 0
         var same = Bool(want) and want.value().user_entity_id == eid and (want.value().motion_type == BODY_DYNAMIC) == dynamic
-        if not same or not _same(want.value().half_extents, load_vec3(physics, physics.off_hx, physics.off_hy, physics.off_hz, b)):
+        if not same or not _same_build(physics, b, want.value()):
             var vel = load_vec3(physics, physics.off_vx, physics.off_vy, physics.off_vz, b)
             var spin = load_vec3(physics, physics.off_wx, physics.off_wy, physics.off_wz, b)
             _ = physics_despawn_body(physics, body)
@@ -494,7 +547,7 @@ def _sim_strike_new_contacts(
     return triggered
 
 
-def _sim_write_pose(mut ecs: EcsWorld, eid: UInt64, pos: Vec3f, q: Quat, ids: _TurnIds):
+def _sim_write_pose(mut ecs: EcsWorld, eid: UInt64, pos: Vec3f, q: Quat, ids: _BodyIds):
     """Moves an entity to a world position and rotation. Without a `LocalRotation` it only takes the turn about +Y."""
     var rec = ecs.entities()[unsafe_offset=Int(entity_index(eid))]
     if rec.slab_ptr == 0:
@@ -546,7 +599,7 @@ def sim_step_physics_with_audio(
 
     var flags = physics.u32_col(physics.off_flags)
     var entities = physics.u64_col(physics.off_entity)
-    var ids = _TurnIds.of(ecs)
+    var ids = _BodyIds.of(ecs)
     comptime MOVED = BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC | BODY_FLAG_DIRTY_OUT
     for idx in range(physics.high_water):
         var flg = flags[unsafe_offset=idx]

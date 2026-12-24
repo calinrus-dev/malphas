@@ -39,7 +39,7 @@ from scene.scene_components import SceneCompIds, rhi_lookup_scene_comp_ids, LIGH
 from anim_runtime.skin_runtime import skin_runtime_get_slot
 from sirius.light_guide import LightGuideCell
 from ui.ui import (
-    ICON_CAMERA,
+    ICON_CAMERA, ICON_CUBE,
     ICON_SEARCH,
     UI_KEY_ESC,
     ui_text_input,
@@ -153,6 +153,8 @@ def _comp_icon(comp_id: Int, cids: SceneCompIds) -> UInt32:
         return ICON_SIRIUS
     if comp_id == cids.animator_cid:
         return ICON_VELOCITY
+    if comp_id == cids.collider_cid:
+        return ICON_CUBE
     return ICON_GPU_SLOT
 
 
@@ -631,7 +633,8 @@ def draw_inspector_panel(
             var mw = min(rect.w - pad * 2.0, th.scaled(232.0))
             var ih = th.scaled(25.0)
             var items = 2
-            for kind in range(1, 6):
+            for kind in range(1, 8):
+                if kind == 6: continue  # The material section adds it.
                 var cid = attachment_id(state.ecs, eid, cids, UInt32(kind))
                 if cid >= 0 and not mask256.has(cid):
                     items += 1
@@ -643,7 +646,8 @@ def draw_inspector_panel(
             var ix = mr.x + th.pad_xs
             var iy = mr.y + th.pad_xs
             var iw = mr.w - th.pad_xs * 2.0
-            for kind in range(1, 6):
+            for kind in range(1, 8):
+                if kind == 6: continue
                 var cid = attachment_id(state.ecs, eid, cids, UInt32(kind))
                 if cid < 0 or mask256.has(cid): continue
                 var label = String("Point light")
@@ -652,6 +656,7 @@ def draw_inspector_panel(
                 if kind == 3: label = String("Camera"); icon = ICON_CAMERA
                 if kind == 4: label = String("Environment"); icon = ICON_SIRIUS
                 if kind == 5: label = String("Animation"); icon = ICON_VELOCITY
+                if kind == 7: label = String("Collider"); icon = ICON_CUBE
                 if ui_context_menu_item(state.ui_ctx, ui_id_u64(ui_id("attach"), UInt64(kind)), UiRect(ix, iy, iw, ih), label, String(""), icon):
                     var c = EditorCommand.make(CMD_ATTACH_SCENE_COMP, CMD_SRC_HUMAN)
                     c.entity_id = eid

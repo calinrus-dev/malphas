@@ -687,7 +687,7 @@ def _check_agent_attachments_parent_and_ellipsis(
     assert_true(not _tool(state, frame, String('{"tool":"add_coverage"}')))
     assert_true(not _tool(state, frame, String('{"tool":"set_scene_choice","field":"proj_kind","value":1}')))
     assert_true(not _tool(state, frame, String('{"tool":"add_light","entity_id":999999}')))
-    for name in ["add_light", "add_camera", "add_environment", "add_animation"]:
+    for name in ["add_light", "add_camera", "add_environment", "add_animation", "add_collider"]:
         var body = String('{"tool":"') + String(name) + String('"}')
         assert_true(_tool(state, frame, body))
         var attached = state.undo.serial
@@ -697,6 +697,15 @@ def _check_agent_attachments_parent_and_ellipsis(
     assert_true(ecs_get_planar_leaf_ptr(state.ecs, group, ids.animator_cid, 0) != 0)
     assert_true(_tool(state, frame, String('{"tool":"set_scene_choice","field":"proj_kind","value":1}')))
     assert_true(_tool(state, frame, String('{"tool":"set_scene_choice","field":"sky_mode","value":2}')))
+    assert_true(_tool(state, frame, String('{"tool":"set_scene_choice","field":"shape","value":3}')))
+    assert_true(not _tool(state, frame, String('{"tool":"set_scene_choice","field":"shape","value":5}')))
+    assert_equal(_choice(state, group, ids.collider_cid, 0), UInt32(3))
+    var mass = String('{"tool":"set_field","comp_id":') + String(ids.collider_cid) + String(',"field_idx":6,"value":')
+    assert_true(_tool(state, frame, mass + String("20}")))
+    assert_true(not _tool(state, frame, mass + String("0}")))
+    assert_equal(_value(state, group, ids.collider_cid, 6), Float32(20))
+    assert_true(_command(state, frame, CMD_UNDO))
+    assert_equal(_value(state, group, ids.collider_cid, 6), Float32(1))
     assert_true(_tool(state, frame, String('{"tool":"set_selection","entity_id":2}')))
     var tone = String('{"tool":"set_scene_choice","field":"tonemap_mode","value":1,"entity_id":') + group_id + String('}')
     assert_true(_tool(state, frame, tone))
