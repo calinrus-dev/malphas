@@ -113,6 +113,34 @@ A probe sends one ray into each of 16 bins of directions, and its light is their
 
 At 128 frames the mean PSNR goes from 28.68 to 28.64 dB in Tier 1 and from 25.97 to 26.29 dB in Tier 0. `07_thin_wall_leak_test` gains 2.4 and 2.3 dB. In Tier 1, `11_white_furnace_room` loses 2.9 dB: many bounces build up its light, and after 128 frames they are not all there. Its energy is `0.92` then, `1.00` after 512 frames, and it was `1.08` before.
 
+### How Fast the World Cache Settles
+
+Three things held it back:
+
+- In a scene of imported meshes, 1,536 of the 3,840 probes of a frame sat on the sides of the boxes of the meshes, most of them in the air. They now follow paths from the screen. Built-in shapes and the selected object keep theirs.
+- An update counts as four samples, and its step was that of one. The first estimate of a cell, from 16 rays, weighed as much as the next 16 together. The step is now that of a running mean, and it weighs as much as the next 5.
+- A probe took any pixel. It now takes, of four, the one whose cell has the fewest samples.
+
+Same GPU, before -> after. Intel Sponza is in plain grey under a sky of radiance 1, against a path tracer:
+
+| Frames | Sponza, Tier 1 energy | Relative rms error | Sponza, Tier 0 energy | Relative rms error |
+| ---: | ---: | ---: | ---: | ---: |
+| 16 | 0.62 -> 0.68 | 0.53 -> 0.47 | 0.50 -> 0.53 | 0.67 -> 0.64 |
+| 32 | 0.71 -> 0.76 | 0.44 -> 0.39 | 0.57 -> 0.60 | 0.60 -> 0.56 |
+| 64 | 0.81 -> 0.87 | 0.36 -> 0.31 | 0.65 -> 0.69 | 0.53 -> 0.49 |
+| 128 | 0.88 -> 0.93 | 0.31 -> 0.29 | 0.70 -> 0.75 | 0.49 -> 0.45 |
+| 512 | 0.96 -> 0.99 | 0.28 -> 0.27 | 0.78 -> 0.80 | 0.43 -> 0.41 |
+
+| Golden Master, mean PSNR | Tier 1 | Tier 0 |
+| --- | ---: | ---: |
+| 16 frames | 25.75 -> 26.11 dB | 21.98 -> 22.38 dB |
+| 32 frames | 26.53 -> 27.00 dB | 23.43 -> 23.95 dB |
+| 128 frames | 28.65 -> 28.69 dB | 26.30 -> 26.32 dB |
+
+- At 128 frames, `07_thin_wall_leak_test` loses 0.6 dB in Tier 1 and 0.4 dB in Tier 0, and `03_slit_aperture_indirect` 0.2 and 0.5 dB. Both were already brighter than their references. At 512 frames the mean of the 12 scenes is 0.1 dB lower in both tiers, because `03` reaches its excess of light sooner. After 3,000 frames, `03`, `09`, `10` and `11` are within 0.4 dB of the earlier version.
+- The pass takes 1.60 ms in Sponza at 1280x720 in Tier 1, where it took 1.57, and 3.47 instead of 3.27 ms in Tier 0. In Bistro it goes from 2.54 to 2.57 and from 4.10 to 4.46 ms.
+- A cell still takes a longer step when an update differs much from it, to follow a light that is switched. In Sponza that adds about 3 % of energy.
+
 ### Constants of the Reuse and the Denoiser
 
 [`bench/autotune_sirius.py`](../bench/autotune_sirius.py) moves one number at a time: the three weight limits, both history lengths, the Jacobian limit, the search radius and two of the denoiser. The weight limit of item 4 above was chosen with a sun and a sky that the references do not have, so the sweep was repeated in the black environment, 128 frames and six scenes per run. Two runs of the same shaders differ by up to 0.03 dB.
