@@ -10,7 +10,7 @@ Texture2D<uint2> g_vis_buffer;
 #include "alpha_mask.slang"
 #include "emission.slang"
 #include "sirius_common.slang"
-#include "sdf_sample.slang"
+#include "sdf_surface.slang"
 
 [[vk::binding(4, 0)]]
 [[vk::image_format("rgba16f")]]
@@ -215,7 +215,7 @@ float3 trace_specular_ray_rt(float3 ro, float3 rd, float3 sun, float sun_scale, 
 }
 #else
 float3 trace_specular_ssr(
-    float3 P, float3 rd, float3 sun, float sun_scale, bool outdoor, uint sky_mode, FrameExt320* ext, float vp_x, float vp_y, float vp_w, float vp_h
+    float3 P, float3 N, float3 rd, float3 sun, float sun_scale, bool outdoor, uint sky_mode, FrameExt320* ext, float vp_x, float vp_y, float vp_w, float vp_h
 ) {
     if (spc.hiz_tex_slot < 4096u && ext != nullptr && ext[0].hdr_tex_slot < 4096u && spc.bda_camera != 0ULL) {
         float4x4 vp = ((CameraData*)spc.bda_camera)[0].view_proj;
@@ -238,17 +238,25 @@ float3 trace_specular_ssr(
         }
     }
     // Off the screen, the distance field says whether a wall is in the way and the World Cache how bright it is.
-    float t;
-    if (spc.bda_sdf_clipmap != 0ULL && ((SdfClipmapHeader64*)spc.bda_sdf_clipmap)[0].flags != 0u
-        && sdf_trace(spc.bda_sdf_clipmap, P, rd, 64.0f, t)) {
-        float3 p = P + rd * t, n = sample_sdf_normal(spc.bda_sdf_clipmap, p), light;
-        if (dot(n, rd) > 0.0f) n = -n;
-        spec_cached_light(p, n, light);
-        float nds = max(dot(n, sun), 0.0f);
-        if (nds > 0.02f && sdf_visible(spc.bda_sdf_clipmap, p + n * 0.04f, sun, 64.0f)) {
-            light += SUN_RADIANCE * sun_scale * (nds * (1.0f / PI));
+    if (spc.bda_sdf_clipmap != 0ULL) {
+        float3 ro = sdf_origin(spc.bda_sdf_clipmap, P, N);
+        float t = 0.0f;
+        if (((SdfClipmapHeader64*)spc.bda_sdf_clipmap)[0].flags != 0u && sdf_trace(spc.bda_sdf_clipmap, ro, rd, 64.0f, t)) {
+            SdfScene scene;
+            scene.clipmap     = spc.bda_sdf_clipmap;
+            scene.instances   = spc.bda_instances;
+            scene.metas       = spc.bda_inst_meta;
+            scene.mesh_assets = spc.bda_mesh_assets;
+            float3 p, raw_n, n, light;
+            SiriusSurfaceHit surface = sdf_surface(scene, ro, rd, t, spc.bda_sirius_globals, p, raw_n);
+            if (!sirius_resolve_hit_normal(raw_n, rd, surface.mat_flags, n)) return float3(0.0f, 0.0f, 0.0f);
+            spec_cached_light(p, n, light);
+            float nds = max(dot(n, sun), 0.0f);
+            if (nds > 0.02f && sdf_visible(spc.bda_sdf_clipmap, sdf_origin(spc.bda_sdf_clipmap, p, n), sun, 64.0f)) {
+                light += SUN_RADIANCE * sun_scale * (nds * (1.0f / PI));
+            }
+            return surface.emissive + surface.albedo * light;
         }
-        return 0.72f * light;
     }
     return sirius_eval_miss_radiance(rd, sun, sun_scale, outdoor, sky_mode, spc.bda_sirius_globals, true);
 }
@@ -347,7 +355,7 @@ void cs_specular_trace(uint3 tid : SV_DispatchThreadID) {
     uint spec_tile = (tid.x >> 3u) * 1973u ^ (tid.y >> 3u) * 9277u ^ (spc.frame_index * 26699u);
     float3 refl = sanitize_spec(trace_specular_ray_rt(ro, R, sun, lh.sun_intensity, outdoor, lh.sky_mode, spec_tile, spec_rng));
 #else
-    float3 refl = sanitize_spec(trace_specular_ssr(ro, R, sun, lh.sun_intensity, outdoor, lh.sky_mode, ext, float(vp_x), float(vp_y), float(vp_w), float(vp_h)));
+    float3 refl = sanitize_spec(trace_specular_ssr(ro, N_geom, R, sun, lh.sun_intensity, outdoor, lh.sky_mode, ext, float(vp_x), float(vp_y), float(vp_w), float(vp_h)));
 #endif
 
     // Temporal EMA reprojection against spec_img[0] (prior frame denoised output)

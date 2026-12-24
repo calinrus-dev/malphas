@@ -3,7 +3,7 @@
 
 /*
  * Sirius Vulkan 1.3 Compute Backend:
- *   - Tier 0 incremental 128^3 3-cascade Global SDF Clipmap (6.0 MiB SNORM8 BDA buffer)
+ *   - Tier 0 incremental 128^3 3-cascade Global SDF Clipmap (18.0 MiB BDA buffer: SNORM8 distances and instance slots)
  *   - Half-res ReSTIR DI + Guided ReSTIR PT ping-pong 32B reservoir buffers
  *   - Half-res spatiotemporal variance-guided bilateral denoiser -> global bindless GI texture
  */
@@ -16,7 +16,8 @@ extern "C" {
 
 #define MALPHAS_SDF_CLIPMAP_DIM        128u
 #define MALPHAS_SDF_BASE_VOXEL_M       0.125f
-#define MALPHAS_SDF_CLIPMAP_BYTES      (64ULL + 3ULL * 128ULL * 128ULL * 128ULL)
+#define MALPHAS_SDF_CLIPMAP_VOXELS     (3ULL * 128ULL * 128ULL * 128ULL)
+#define MALPHAS_SDF_CLIPMAP_BYTES      (64ULL + 3ULL * MALPHAS_SDF_CLIPMAP_VOXELS) /* a distance byte and a 16-bit slot */
 #define MALPHAS_MAX_EMISSIVE_TRIS      65536u
 #define MALPHAS_SIRIUS_LIGHT_TILES     128u
 #define MALPHAS_SIRIUS_LIGHT_TILE_SIZE 512u

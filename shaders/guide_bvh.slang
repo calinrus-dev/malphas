@@ -53,18 +53,3 @@ uint guide_candidate(inout GuideRay ray, float3 ro, float far_t) {
     }
     return node.slot;
 }
-
-// The same walk for the boxes within `reach` of a point.
-uint guide_candidate_near(inout GuideRay ray, float3 p, float reach) {
-    uint64_t raw = uint64_t(spc.guide_nodes);
-    uint64_t fallback = (uint64_t(spc.bda_sirius_globals) != 0ULL)
-        ? uint64_t(spc.bda_sirius_globals) : spc.bda_pick_readback;
-    uint idx = ray.cursor++;
-    GuideNode32 node = ((GuideNode32*)((raw != 0ULL) ? raw : fallback))[(raw != 0ULL) ? idx : 0u];
-    if (raw == 0ULL) return idx;
-    if (any(p < node.lo - reach) || any(p > node.hi + reach)) {
-        ray.cursor = node.escape;
-        return 0xFFFFFFFFu;
-    }
-    return node.slot;
-}
