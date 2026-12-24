@@ -225,6 +225,38 @@ def test_a_motor_stays_within_its_force_in_a_bounce() raises:
             assert_true(before < 0)  # It bounced
 
 
+def test_a_limit_stops_a_bar_struck_from_both_sides() raises:
+    """A light ball opens the limit from below and a heavy one closes it from above in the same substep. The bar cannot go
+    further down, so each ball leaves with half its speed, as from a wall."""
+    for swapped in [False, True]:
+        for gravity in [Float32(0), Float32(-1)]:  # The bar is only at its limit, or pressed on it
+            for speed in [Float32(10), Float32(20)]:
+                var w, bank = rig(gravity)
+                var bar, k = arm(w, bank, swapped, 0.5)
+                _ = physics_joint_set_limits(bank, k, -3, 0) if swapped else physics_joint_set_limits(bank, k, 0, 3)
+                physics_step(w, bank, DT)
+                var below = physics_spawn_body(w, ball(Vec3f(0.9, -0.151, 0), 0.1, 0.3, 0.5))
+                physics_set_velocity(w, below, Vec3f(0, speed, 0))
+                var above = physics_spawn_body(w, ball(Vec3f(0.3, 0.151, 0), 0.1, 30, 0.5))
+                physics_set_velocity(w, above, Vec3f(0, -4, 0))
+                physics_step(w, bank, DT / 8)
+                assert_almost_equal(physics_get_velocity(w, below).y, -speed / 2, atol=0.05)
+                assert_almost_equal(physics_get_velocity(w, above).y, Float32(2), atol=0.05)
+                assert_true(physics_get_angular_velocity(w, bar).length() < 0.01)
+
+
+def test_equal_limits_hold_a_bar_against_a_ball_from_either_side() raises:
+    for side in [Float32(-1), Float32(1)]:
+        var w, bank = rig(0)
+        var _, k = arm(w, bank, False, 0.5)
+        assert_true(physics_joint_set_limits(bank, k, 0, 0))
+        physics_step(w, bank, DT)
+        var hit = physics_spawn_body(w, ball(Vec3f(0.9, 0.16 * side, 0), 0.1, 1, 0.5))
+        physics_set_velocity(w, hit, Vec3f(0, -10 * side, 0))
+        physics_step(w, bank, DT)
+        assert_almost_equal(physics_get_velocity(w, hit).y, 5 * side, atol=0.1)
+
+
 def test_a_driven_crank_turns_a_loop() raises:
     """Four bars side by side: the motor sits in a loop, where every joint is solved on its own."""
     var w, bank = rig(0)

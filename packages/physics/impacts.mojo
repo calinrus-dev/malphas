@@ -25,7 +25,7 @@ from .contact_solver import (
 from .dynamics import active_tile, gather_row
 from .jobs import BODY_GRAIN, TILE_GRAIN, CrewPtr, LoopArgs, run_loop
 from .joint_bank import PhysicsJointBank
-from .joints import joints_follow
+from .joints import joints_catch, joints_follow
 from .point_contact import _PointPairs, bounce_point_tile, is_point_tile
 from .storage import CONTACT_COLORS
 from .world import PhysicsWorld
@@ -242,6 +242,8 @@ def resolve_impacts(
     var since = clock
     clock += 1
     _ = run_loop[_strike_fast_bodies](crew, world, bodies, BODY_GRAIN, LoopArgs.of(at=Int(clock)))
+    if joined:
+        joints_catch(world, bank, h, clock)
     while left > 0:
         if run_loop[_mark_block](crew, world, tiles, 4 * TILE_GRAIN, LoopArgs.of(h, at=Int(since))) == 0:
             return
@@ -261,3 +263,6 @@ def resolve_impacts(
             if moved and joined:
                 clock += 1
                 joints_follow(world, bank, h, clock)
+        if joined:
+            clock += 1
+            joints_catch(world, bank, h, clock)
