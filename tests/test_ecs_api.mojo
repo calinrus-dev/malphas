@@ -519,11 +519,12 @@ struct _Check:
 
     @staticmethod
     def touch(mut q: Query[Mut[DataVal], Changed[DataVal]], mut world: World, other: Entity) -> Int:
-        """Rewrites every row of `q` and, before the first, sets `other`."""
+        """Rewrites every row of `q` and, before the first, sets `other` as an observer would."""
         var n = 0
+        var observer = WorldRef(UInt64(Int(Pointer(to=world.raw()))))
         for row in q.iter(world):
             if n == 0:
-                _ = world.set(other, DataVal(-1.0))
+                _ = observer.set(other, DataVal(-1.0))
             row.set(DataVal(Float32(n)))
             n += 1
         return n
@@ -597,7 +598,7 @@ def _nested_scan(mut world: World) -> Tuple[Int, Int]:
     var wrong = 0
     var outer = world.query[Read[Pos], Read[Vel]]()
     for s1 in outer.read_slabs(world):     # last use of `outer`: the iterator must not point into it
-        var inner = world.query[Read[DataVal], Read[Pos]]()
+        var inner = Query[Read[DataVal], Read[Pos]]()
         for s2 in inner.read_slabs(world):
             rows += len(s2) & 0
         var xs = s1.col[Pos, "x"]()
@@ -1002,64 +1003,6 @@ def test_changed_starts_over_in_another_world() raises:
     assert_equal(_Check.rows(q1, other), 3)
     assert_equal(_Check.rows(q2, other), 3)
     assert_equal(_Check.rows(q1, other) + _Check.rows(q2, other), 0)
-
-
-def test_a_query_loop_keeps_its_rows() raises:
-    var world = _make_world()
-    var q = world.query[Mut[Pos], Without[FrozenTag]]()
-    for i in range(20):
-        _ = world.spawn(Pos(Float32(i), 0.0, 0.0), Sparse(Shield(1.0)))
-    var snap = List[UInt8](length=1 << 20, fill=0)
-    var saved = world.save_snapshot(snap, exact_handles=True)
-    assert_true(saved > 0)
-
-    var seen = 0
-    for row in q.iter(world):
-        var e = row.entity()
-        # Each of these would move a row, free its slab or shift a pool under the loop.
-        assert_false(world.despawn(e))
-        assert_equal(world.despawn_recursive(e), 0)
-        assert_false(world.insert(e, Vel(1.0, 0.0, 0.0)))
-        assert_false(world.add_tag[FrozenTag](e))
-        assert_false(world.remove[Pos](e))
-        assert_false(world.remove[Sparse[Shield]](e))
-        var refused = False
-        try:
-            _ = world.load_snapshot(Span(snap)[0:saved])
-        except err:
-            refused = err == EcsError.world_in_use
-        assert_true(refused)
-        # A value in place and new entities leave the rows where they are, also when the slab is full.
-        assert_true(world.insert(e, Pos(row.get[Pos]().x + 100.0, 0.0, 0.0)))
-        for _ in range(40):
-            _ = world.spawn(Pos(-1.0, 0.0, 0.0))
-        if seen % 2 == 0:
-            _ = world.commands().despawn(e)
-        assert_equal(world.flush_commands(), 0)
-        seen += 1
-    assert_equal(seen, 20)
-
-    # The loop is over: the commands that waited run, and so does everything else.
-    assert_equal(world.flush_commands(), 10)
-    var kept: Float32 = 0.0
-    var fresh = 0
-    for row in q.iter(world):
-        var x = row.get[Pos]().x
-        if x < 0.0:
-            fresh += 1
-        else:
-            kept += x
-    assert_equal(fresh, 800)
-    assert_almost_equal(kept, Float32(1100.0), atol=1e-3)  # 101 + 103 + ... + 119
-    for row in q.iter(world):
-        if row.get[Pos]().x > 100.0:
-            break
-    var restored: Int
-    try:
-        restored = world.load_snapshot(Span(snap)[0:saved])
-    except err:
-        raise Error("the loop still counts after a break")
-    assert_equal(restored, 20)
 
 
 def test_changed_survives_the_end_of_the_epoch_counter() raises:

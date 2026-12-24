@@ -114,6 +114,16 @@ struct Schedule(Movable):
 # =========================================================================
 # `Query[*Ts]` & Cached `Spawner[*Ts]`
 # =========================================================================
+def _world_place[o: Origin]() -> ref [o] World:
+    """Names a `World` inside `origin_of`, which never runs it."""
+    return Pointer[World, o](unsafe_from_address=64)[]
+
+
+# Origin of the rows of a world. A call that may change the world invalidates it, so views used after one do not compile.
+# `Commands`, `EventWriter` and `ResMut` borrow sibling fields of `EcsWorld`, so their writes leave views valid.
+comptime StorageOrigin[o: Origin] = origin_of(_world_place[o]()._raw.archetypes_ptr)._get_owned_interior["storage"]
+
+
 struct Query[*Ts: AccessMarker](Copyable, Movable):
     """Cached 256-bit ECS query with comptime aliasing proof, auto-dirty epochs, and 3 safe tiers.
 
@@ -213,32 +223,34 @@ struct Query[*Ts: AccessMarker](Copyable, Movable):
         comptime assert not _has_sparse_filter[*Self.Ts](), "Sparse[T] markers filter rows; use iter or read_iter"
         return self._begin(world)
 
+    # The mutable tiers take `Origin` with `where o.mut`: a `MutOrigin` argument counts as a change of the world, so an
+    # inner loop would end the views of the outer one.
     @always_inline
-    def iter[o: MutOrigin, //](mut self, ref [o] world: World) -> MutRowIter[o, *Self.Ts]:
-        return MutRowIter[o, *Self.Ts](self._begin(world))
+    def iter[o: Origin, //](mut self, ref [o] world: World) -> MutRowIter[StorageOrigin[o.unsafe_mut_cast[True]()], *Self.Ts] where o.mut:
+        return MutRowIter[StorageOrigin[o.unsafe_mut_cast[True]()], *Self.Ts](self._begin(world))
 
     @always_inline
-    def read_iter[o: Origin, //](mut self, ref [o] world: World) -> ReadRowIter[ImmOrigin(o), *Self.Ts]:
+    def read_iter[o: Origin, //](mut self, ref [o] world: World) -> ReadRowIter[ImmOrigin(StorageOrigin[o]), *Self.Ts]:
         comptime assert not _query_has_mut[*Self.Ts](), "Query has Mut[T]; use iter(mut world)"
-        return ReadRowIter[ImmOrigin(o), *Self.Ts](self._begin(world))
+        return ReadRowIter[ImmOrigin(StorageOrigin[o]), *Self.Ts](self._begin(world))
 
     @always_inline
-    def slabs[o: MutOrigin, //](mut self, ref [o] world: World) -> MutSlabIter[o, *Self.Ts]:
-        return MutSlabIter[o, *Self.Ts](self._begin_slabs(world))
+    def slabs[o: Origin, //](mut self, ref [o] world: World) -> MutSlabIter[StorageOrigin[o.unsafe_mut_cast[True]()], *Self.Ts] where o.mut:
+        return MutSlabIter[StorageOrigin[o.unsafe_mut_cast[True]()], *Self.Ts](self._begin_slabs(world))
 
     @always_inline
-    def read_slabs[o: Origin, //](mut self, ref [o] world: World) -> ReadSlabIter[ImmOrigin(o), *Self.Ts]:
+    def read_slabs[o: Origin, //](mut self, ref [o] world: World) -> ReadSlabIter[ImmOrigin(StorageOrigin[o]), *Self.Ts]:
         comptime assert not _query_has_mut[*Self.Ts](), "Query has Mut[T]; use slabs(mut world)"
-        return ReadSlabIter[ImmOrigin(o), *Self.Ts](self._begin_slabs(world))
+        return ReadSlabIter[ImmOrigin(StorageOrigin[o]), *Self.Ts](self._begin_slabs(world))
 
     @always_inline
-    def tiles[o: MutOrigin, //](mut self, ref [o] world: World) -> MutTileIter[o, *Self.Ts]:
-        return MutTileIter[o, *Self.Ts](self._begin_slabs(world))
+    def tiles[o: Origin, //](mut self, ref [o] world: World) -> MutTileIter[StorageOrigin[o.unsafe_mut_cast[True]()], *Self.Ts] where o.mut:
+        return MutTileIter[StorageOrigin[o.unsafe_mut_cast[True]()], *Self.Ts](self._begin_slabs(world))
 
     @always_inline
-    def read_tiles[o: Origin, //](mut self, ref [o] world: World) -> ReadTileIter[ImmOrigin(o), *Self.Ts]:
+    def read_tiles[o: Origin, //](mut self, ref [o] world: World) -> ReadTileIter[ImmOrigin(StorageOrigin[o]), *Self.Ts]:
         comptime assert not _query_has_mut[*Self.Ts](), "Query has Mut[T]; use tiles(mut world)"
-        return ReadTileIter[ImmOrigin(o), *Self.Ts](self._begin_slabs(world))
+        return ReadTileIter[ImmOrigin(StorageOrigin[o]), *Self.Ts](self._begin_slabs(world))
 
     def each_slab[func: def[o: MutOrigin](MutSlab[o, *Self.Ts]) thin -> None](mut self, mut world: World):
         var cur = self._begin_slabs(world)
@@ -589,9 +601,9 @@ struct World(Movable):
         self._register_components[*Ts]()
         return Query[*Ts]()
 
-    def commands(mut self, worker_id: Int = 0) -> Commands[origin_of(self._raw)]:
+    def commands(mut self, worker_id: Int = 0) -> Commands[origin_of(self._raw.cmds_ptr)]:
         _ = ecs_ensure_cmd_buffers(self._raw, self._alloc)
-        return Commands[origin_of(self._raw)](Pointer(to=self._raw), worker_id)
+        return Commands(Pointer(to=self._raw).unsafe_origin_cast[origin_of(self._raw.cmds_ptr)](), worker_id)
 
     @always_inline
     def flush_commands(mut self) -> UInt32: return ecs_cmd_flush(self._raw, self._alloc, self._free)
@@ -616,21 +628,21 @@ struct World(Movable):
             return None
         return Res[T, origin_of(self)](Pointer[T, origin_of(self)](unsafe_from_address=Int(addr)), self._raw.resources()[unsafe_offset=rid].changed_epoch)
 
-    def resource_mut[T: AnyType](mut self) -> Optional[ResMut[T, origin_of(self)]]:
+    def resource_mut[T: AnyType](mut self) -> Optional[ResMut[T, origin_of(self._raw.resource_arena_used)]]:
         var rid = ecs_find_resource_by_hash(self._raw, schema_hash_of[T]())
         var addr = ecs_get_resource(self._raw, rid) if rid >= 0 else UInt64(0)
         if addr == 0:
             return None
         var slots = self._raw.resources(); var slot = slots[unsafe_offset=rid]
         slot.changed_epoch = self._raw.change_epoch; slots[unsafe_offset=rid] = slot
-        return ResMut[T, origin_of(self)](Pointer[T, origin_of(self)](unsafe_from_address=Int(addr)), slot.changed_epoch)
+        return ResMut(Pointer[T, origin_of(self._raw.resource_arena_used)](unsafe_from_address=Int(addr)), slot.changed_epoch)
 
-    def event_writer[E: TrivialRegisterPassable](mut self) -> EventWriter[E, origin_of(self._raw)]:
+    def event_writer[E: TrivialRegisterPassable](mut self) -> EventWriter[E, origin_of(self._raw.events_ptr)]:
         comptime assert size_of[E]() <= size_of[EventRecord](), "Event type must fit in 32-byte EventRecord"
         var h = schema_hash_of[E](); var ch = ecs_find_event_channel_by_hash(self._raw, h)
         if ch < 0:
             ch = ecs_register_event_channel(self._raw, self._alloc, h)
-        return EventWriter[E, origin_of(self._raw)](Pointer(to=self._raw), Int32(ch))
+        return EventWriter[E](Pointer(to=self._raw).unsafe_origin_cast[origin_of(self._raw.events_ptr)](), Int32(ch))
 
     def event_reader[E: TrivialRegisterPassable](mut self) -> EventReader[E]:
         var h = schema_hash_of[E](); var ch = ecs_find_event_channel_by_hash(self._raw, h)

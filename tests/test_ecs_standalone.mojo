@@ -58,6 +58,9 @@ from ecs.registry import (
     FieldDesc,
     schedule_build,
 )
+from ecs.access import Mut, Without
+from ecs.api import World
+from ecs.handle import EcsError, Sparse
 from ecs.snapshot_ids import ecs_snapshot_renumber
 from ecs.slab import (
     COMP_TRANSFORM,
@@ -1498,6 +1501,90 @@ def test_synced_rows_keep_their_flag_when_they_move() raises:
         for i in range(3):
             assert_equal(ecs_get_telemetry(w, rows[i]).local_x, Float32(step))
     ecs_world_destroy(w, _standalone_free)
+
+
+@fieldwise_init
+struct LoopPos(TrivialRegisterPassable):
+    var x: Float32
+
+
+@fieldwise_init
+struct LoopVel(TrivialRegisterPassable):
+    var x: Float32
+
+
+@fieldwise_init
+struct LoopShield(TrivialRegisterPassable):
+    var hp: Float32
+
+
+@fieldwise_init
+struct LoopTag(TrivialRegisterPassable):
+    pass
+
+
+def test_a_query_loop_refuses_changes_that_escape_its_borrow() raises:
+    var world: World
+    try:
+        world = World.create(_standalone_alloc, _standalone_free)
+    except e:
+        raise Error("World.create failed")
+    var q = world.query[Mut[LoopPos], Without[LoopTag]]()
+    for i in range(20):
+        _ = world.spawn(LoopPos(Float32(i)), Sparse(LoopShield(1.0)))
+    var snap = List[UInt8](length=1 << 20, fill=0)
+    var saved = world.save_snapshot(snap, exact_handles=True)
+    assert_true(saved > 0)
+
+    # Code that reaches the world through an address escapes the borrow of the views, so these calls refuse at run time.
+    ref hidden = Pointer(to=world).unsafe_origin_cast[MutUntrackedOrigin]()[]
+    var seen = 0
+    for row in q.iter(world):
+        var e = row.entity()
+        # Each of these would move a row, free its slab or shift a pool under the loop.
+        assert_false(hidden.despawn(e))
+        assert_equal(hidden.despawn_recursive(e), 0)
+        assert_false(hidden.insert(e, LoopVel(1.0)))
+        assert_false(hidden.add_tag[LoopTag](e))
+        assert_false(hidden.remove[LoopPos](e))
+        assert_false(hidden.remove[Sparse[LoopShield]](e))
+        var refused = False
+        try:
+            _ = hidden.load_snapshot(Span(snap)[0:saved])
+        except err:
+            refused = err == EcsError.world_in_use
+        assert_true(refused)
+        # A value in place and new entities leave the rows where they are, also when the slab is full.
+        assert_true(hidden.insert(e, LoopPos(row.get[LoopPos]().x + 100.0)))
+        for _ in range(40):
+            _ = hidden.spawn(LoopPos(-1.0))
+        if seen % 2 == 0:
+            _ = hidden.commands().despawn(e)
+        assert_equal(hidden.flush_commands(), 0)
+        seen += 1
+    assert_equal(seen, 20)
+
+    # The loop is over: the commands that waited run, and so does everything else.
+    assert_equal(world.flush_commands(), 10)
+    var kept: Float32 = 0.0
+    var fresh = 0
+    for row in q.iter(world):
+        var x = row.get[LoopPos]().x
+        if x < 0.0:
+            fresh += 1
+        else:
+            kept += x
+    assert_equal(fresh, 800)
+    assert_almost_equal(kept, Float32(1100.0), atol=1e-3)  # 101 + 103 + ... + 119
+    for row in q.iter(world):
+        if row.get[LoopPos]().x > 100.0:
+            break
+    var restored: Int
+    try:
+        restored = world.load_snapshot(Span(snap)[0:saved])
+    except err:
+        raise Error("the loop still counts after a break")
+    assert_equal(restored, 20)
 
 
 def main() raises:
