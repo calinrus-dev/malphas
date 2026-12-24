@@ -201,12 +201,12 @@ def sirius_hash_bucket_pair(
 @always_inline
 def sirius_ema_alpha(
     next_samples: UInt32,
+    added_samples: UInt32 = 4,
     warmup_samples: UInt32 = EMA_WARMUP_SAMPLES,
     min_alpha: Float32 = EMA_MIN_ALPHA,
 ) -> Float32:
-    """Adaptive temporal EMA step alpha_N = max(1 / min(N, warmup), min_alpha)."""
-    var denom = min(max(next_samples, UInt32(1)), max(warmup_samples, UInt32(1)))
-    return max(Float32(1.0) / Float32(denom), min_alpha)
+    """Step of a running mean, the share of the k added samples: max(k / max(N, warmup), min_alpha)."""
+    return max(Float32(added_samples) / Float32(max(next_samples, warmup_samples)), min_alpha)
 
 
 @always_inline
@@ -214,11 +214,11 @@ def sirius_luminance_adaptive_ema_alpha(
     next_samples: UInt32,
     prev_lum: Float32,
     new_lum: Float32,
-    warmup_samples: UInt32 = UInt32(24),
+    warmup_samples: UInt32 = EMA_WARMUP_SAMPLES,
     min_alpha: Float32 = EMA_MIN_ALPHA,
 ) -> Float32:
     """Luminance-reactive EMA step (matches shaders/sirius_guide.slang): smooth in steady state, fast on light toggles."""
-    var base_a = sirius_ema_alpha(next_samples, warmup_samples, min_alpha)
+    var base_a = sirius_ema_alpha(next_samples, 4, warmup_samples, min_alpha)
     var rel_diff = abs(new_lum - prev_lum) / max(max(prev_lum, new_lum), Float32(0.1))
     var t = min(max((rel_diff - Float32(0.35)) * Float32(0.6), Float32(0.0)), Float32(1.0))
     return min(max(base_a + t * Float32(0.25), min_alpha), Float32(0.35))
@@ -467,7 +467,9 @@ struct LightGuideCell(TrivialRegisterPassable):
         var next_n = min(
             UInt32(self.sample_count) + UInt32(added_samples), UInt32(65535)
         )
-        var alpha = sirius_ema_alpha(next_n, warmup_samples, min_alpha)
+        var alpha = Float32(1.0)
+        if self.sample_count != 0:
+            alpha = sirius_ema_alpha(next_n, UInt32(added_samples), warmup_samples, min_alpha)
         var inv_a = Float32(1.0) - alpha
 
         var blended = SIMD[DType.uint8, 16](1)

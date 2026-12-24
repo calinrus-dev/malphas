@@ -6,10 +6,12 @@ struct GuideNode32 {
     uint slot;
 };
 
-// Six face probes per anchor. Rotate the budget independently of the ray candidate count.
+// Instances that get six probes in a frame. The budget rotates over a larger scene.
+static const uint GUIDE_ANCHORS = 256u;
+
 uint guide_anchor(uint ordinal, uint frame, uint count) {
-    if (count <= 4096u) return ordinal;
-    return (ordinal + (frame % count) * 4096u) % count;
+    if (count <= GUIDE_ANCHORS) return ordinal;
+    return (ordinal + (frame % count) * GUIDE_ANCHORS) % count;
 }
 
 struct GuideRay {

@@ -59,6 +59,55 @@ bool reconstruct_vis_probe(
     return true;
 }
 
+static const uint SCREEN_PROBES = 64u * 36u;
+
+// The surface behind a pixel of one tile of a 64x36 grid over the viewport. `turn` chooses the pixel.
+bool screen_probe(
+    uint tile, uint turn, uint inst_cap, SiriusGlobalsGPU g, bool has_g,
+    out uint inst_idx, out uint entity_id, out float3 p, out float3 n
+) {
+    inst_idx = 0u; entity_id = 0u; p = float3(0.0f, 0.0f, 0.0f); n = float3(0.0f, 1.0f, 0.0f);
+    uint col = tile % 64u;
+    uint row = tile / 64u;
+    uint vp_x = has_g ? (g.pad.y & 0xFFFFu) : 0u;
+    uint vp_y = has_g ? ((g.pad.y >> 16u) & 0xFFFFu) : 0u;
+    uint vp_w = (has_g && (g.pad.z & 0xFFFFu) > 0u) ? (g.pad.z & 0xFFFFu) : spc.fb_width;
+    uint vp_h = (has_g && ((g.pad.z >> 16u) & 0xFFFFu) > 0u) ? ((g.pad.z >> 16u) & 0xFFFFu) : spc.fb_height;
+    if (vp_w == 0u || vp_h == 0u) return false;
+    float f_idx = float(turn & 4095u);
+    float jx = frac(0.5f + f_idx * 0.754877666f + float(row) * 0.318309886f);
+    float jy = frac(0.5f + f_idx * 0.569840291f + float(col) * 0.618033989f);
+    float2 uv_tile = float2((float(col) + jx) * (1.0f / 64.0f), (float(row) + jy) * (1.0f / 36.0f));
+    int2 px = int2(int(vp_x) + clamp(int(uv_tile.x * float(vp_w)), 0, int(vp_w) - 1),
+                   int(vp_y) + clamp(int(uv_tile.y * float(vp_h)), 0, int(vp_h) - 1));
+    uint2 vis = g_vis_buffer.Load(int3(px, 0));
+    entity_id = vis.x;
+    if (entity_id == 0u || (entity_id & (VIS_ENTITY_EDITOR_GIZMO_BIT | VIS_ENTITY_GPU_SWARM_BIT)) != 0u ||
+        !visibility_slot(spc.bda_sirius_globals, spc.bda_inst_meta, entity_id, inst_idx) || inst_idx >= inst_cap) {
+        return false;
+    }
+    float2 ndc_p = ((float2(px) + 0.5f - float2(float(vp_x), float(vp_y))) / float2(float(vp_w), float(vp_h))) * 2.0f - 1.0f;
+    return reconstruct_vis_probe(inst_idx, vis.y & 0x003FFFFFu, ndc_p, p, n);
+}
+
+// The editor shows the cells of the selected object, or of the first instance.
+bool shown_in_editor(uint entity_id, uint inst_idx) {
+    uint selected = (spc.bda_sirius_globals != nullptr) ? spc.bda_sirius_globals[0].selected_entity_id : 0u;
+    return (selected != 0u) ? (entity_id == selected) : (inst_idx == 0u);
+}
+
+// Whether to put a probe in the middle of each side of the box of an instance. Those points lie on a built-in shape,
+// whose box is the unit cube, and far from most imported meshes.
+bool probe_box_sides(uint inst_idx) {
+    if (spc.bda_inst_meta == nullptr || spc.bda_mesh_assets == 0ULL) return true;
+    uint mid = spc.bda_inst_meta[inst_idx].mesh_asset_id;
+    if (mid >= 2048u || shown_in_editor(spc.bda_inst_meta[inst_idx].entity_id, inst_idx)) return true;
+    uint64_t box = ((SiriusMeshAssetGPU*)spc.bda_mesh_assets)[mid].meshlet_bounds_bda;
+    if (box == 0ULL) return true;
+    SiriusMeshBounds32 b = ((SiriusMeshBounds32*)box)[0];
+    return all(abs(b.min_p + 0.5f) < 0.01f) && all(abs(b.max_p - 0.5f) < 0.01f);
+}
+
 // Moves a probe from a visible point to where a cosine-distributed bounce from it lands. ReSTIR and the cache look
 // cells up at such hits, so within a cell the probes that fill it follow the density of the lookups that read it.
 // A bounce that leaves the scene, or meets the back of a single-sided surface, leaves the probe where it was.

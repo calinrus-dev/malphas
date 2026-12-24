@@ -318,14 +318,23 @@ def test_ema_soft_invalidation_rgb9e5_and_rr_detachment() raises:
     assert_true(not cell.is_valid_for_guiding(key))
     assert_equal(cell.bin_weight(0, 0), Int32(200))
 
-    # Fast re-convergence: EMA alpha at N=8 is 0.125, at N>=32 floors at 0.04
+    # Fast re-convergence: the step of an update of 4 samples goes from 1/8 at N <= 32 down to 0.04 at N >= 100
     assert_almost_equal(sirius_ema_alpha(8), Float32(0.125), atol=1e-6)
-    assert_almost_equal(sirius_ema_alpha(64), Float32(0.04), atol=1e-6)
+    assert_almost_equal(sirius_ema_alpha(64), Float32(0.0625), atol=1e-6)
+    assert_almost_equal(sirius_ema_alpha(128), Float32(0.04), atol=1e-6)
+
+    # A first update that was far off weighs less than a fifth after 24 more
+    var fresh = LightGuideCell.empty()
+    fresh.accumulate_ema(init_bins, Vec3f(4.0, 4.0, 4.0), 16, 1)
+    assert_almost_equal(unpack_rgb9e5(fresh.radiance_rgb9e5).x, Float32(4.0), atol=0.02)
+    for step in range(24):
+        fresh.accumulate_ema(init_bins, Vec3f(1.0, 1.0, 1.0), 4, UInt16(2 + step))
+    assert_true(unpack_rgb9e5(fresh.radiance_rgb9e5).x < Float32(1.6))
 
     # Luminance-adaptive EMA stays smooth in steady state and accelerates on dynamic lighting changes
     var steady_a = sirius_luminance_adaptive_ema_alpha(64, Float32(1.0), Float32(1.05))
     var toggle_a = sirius_luminance_adaptive_ema_alpha(64, Float32(0.1), Float32(2.5))
-    assert_almost_equal(steady_a, Float32(0.04166667), atol=1e-4)
+    assert_almost_equal(steady_a, Float32(0.0625), atol=1e-4)
     assert_true(toggle_a >= Float32(0.12) and toggle_a <= Float32(0.35))
 
     # Accumulate 3 updates of +4 samples (4 -> 16) with zero input bins: strict >= 1 floor holds!
