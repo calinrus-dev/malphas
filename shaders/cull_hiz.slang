@@ -31,7 +31,7 @@ struct GpuMeshAsset {
     uint64_t vertex_pos_bda;
     uint64_t vertex_attr_bda;
     uint64_t index_bda;
-    uint64_t meshlet_desc_bda;
+    uint64_t volume_bda;
     uint64_t meshlet_bounds_bda;
     uint     index_count;
     uint     meshlet_count;

@@ -158,7 +158,7 @@ struct GpuMeshAsset(TrivialRegisterPassable):
     var vertex_pos_bda: UInt64
     var vertex_attr_bda: UInt64
     var index_bda: UInt64
-    var meshlet_desc_bda: UInt64
+    var volume_bda: UInt64
     var meshlet_bounds_bda: UInt64
     var index_count: UInt32
     var meshlet_count: UInt32

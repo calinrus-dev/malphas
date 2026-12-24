@@ -101,17 +101,6 @@ bool reconstruct_primary_bary(
     return true;
 }
 
-float3 sample_sdf_normal(float3 p, float h) {
-    uint c0, c1, c2, c3;
-    float d0 = sample_sdf(rpc.bda_sdf_clipmap, p + float3( h, -h, -h), c0);
-    float d1 = sample_sdf(rpc.bda_sdf_clipmap, p + float3(-h, -h,  h), c1);
-    float d2 = sample_sdf(rpc.bda_sdf_clipmap, p + float3(-h,  h, -h), c2);
-    float d3 = sample_sdf(rpc.bda_sdf_clipmap, p + float3( h,  h,  h), c3);
-    float3 g = float3(d0 - d1 - d2 + d3, -d0 - d1 + d2 + d3, -d0 + d1 - d2 + d3);
-    float l2 = dot(g, g);
-    return (l2 > 1e-12f) ? (g * rsqrt(l2)) : float3(0.0f, 1.0f, 0.0f);
-}
-
 bool trace_visibility_ray(float3 ro, float3 rd, float t_max_ray) {
 #ifdef USE_HW_RAY_QUERY
     RayDesc ray;
@@ -325,56 +314,40 @@ bool trace_secondary_bounce(
 #else
     if (rpc.bda_sdf_clipmap != 0ULL) {
         SdfClipmapHeader64* hdr = (SdfClipmapHeader64*)rpc.bda_sdf_clipmap;
-        if (hdr[0].flags != 0u) {
-            float v0 = max(hdr[0].base_voxel_size, 0.05f);
-            float t = 1.65f * sdf_voxel_size(hdr, ro);
-            for (uint step = 0u; step < 48u; ++step) {
-                float3 p = ro + rd * t;
-                uint cas;
-                float d = sample_sdf(rpc.bda_sdf_clipmap, p, cas);
-                if (cas >= 3u) break;
-                float eps = 0.015f * float(1u << cas);
-                // A ray that skims a wall runs out of steps beside it. It ends there: past the loop it would see the sky.
-                if (d <= eps || step == 47u) {
-                    out_dist = t;
-                    float3 hn = sample_sdf_normal(p, max(v0 * 0.5f * float(1u << cas), 0.05f));
-                    if (dot(hn, rd) > 0.0f) hn = -hn;
-                    out_hit_n = hn;
-                    float3 hit_irrad = float3(0.0f, 0.0f, 0.0f);
-                    bool got_cache = false;
-                    if (rpc.bda_light_guides != 0ULL && rpc.bda_sirius_globals != nullptr) {
-                        float bcell = max(rpc.bda_sirius_globals[0].base_cell_size, 0.1f);
-                        uint ccnt = max(rpc.bda_sirius_globals[0].cascade_count, 1u);
-                        uint gcas = select_sirius_cascade_vis(p, rpc.bda_sirius_globals[0].origin, bcell, ccnt);
-                        uint64_t hkey = make_spatial_guide_key_vis(p, hn, bcell * float(1u << gcas), gcas);
-                        LightGuideCellVis hcell;
-                        got_cache = probe_bucket_pair_vis((LightGuideBucketVis*)rpc.bda_light_guides, rpc.bucket_mask, hkey, hcell)
-                                    && ((hcell.count_and_age & 0xFFFFu) >= 1u);
-                        if (got_cache) {
-                            hit_irrad = unpack_rgb9e5_vis(hcell.radiance_rgb9e5);
-                        }
-                    }
-                    if (!got_cache && tiles_bda != 0ULL && tile_count > 0u && inv_em_total_power > 0.0f) {
-                        float3 nee_rad, nee_L;
-                        float nee_dist;
-                        if (sirius_pick_light_tile_nee4((SiriusLightSample32*)tiles_bda, wg_tile_seed % tile_count, p, hn, false, rng, nee_rad, nee_L, nee_dist)) {
-                            float t_max;
-                            float3 shadow_d = sirius_shadow_dir(p + hn * 0.04f, p, nee_L, nee_dist, t_max);
-                            if (trace_visibility_ray(p + hn * 0.04f, shadow_d, t_max)) {
-                                hit_irrad = sirius_sanitize_hdr(nee_rad, 32.0f);
-                            }
-                        }
-                    }
-                    float nds = max(dot(hn, sun), 0.0f);
-                    if (sun_scale > 0.0f && nds > 0.02f && trace_visibility_ray(p + hn * 0.04f, sun, 64.0f)) {
-                        hit_irrad += SUN_RADIANCE * sun_scale * (nds * (1.0f / PI));
-                    }
-                    out_rad = hit_irrad * 0.72f;
-                    return true;
-                }
-                t += max(d * 0.90f, eps * 0.75f);
-                if (t > 32.0f) break;
+        float t;
+        if (hdr[0].flags != 0u && sdf_trace(rpc.bda_sdf_clipmap, ro, rd, 32.0f, t)) {
+            float3 p = ro + rd * t;
+            out_dist = t;
+            float3 hn = sample_sdf_normal(rpc.bda_sdf_clipmap, p);
+            if (dot(hn, rd) > 0.0f) hn = -hn;
+            out_hit_n = hn;
+            float3 hit_irrad = float3(0.0f, 0.0f, 0.0f);
+            bool got_cache = false;
+            if (rpc.bda_light_guides != 0ULL && rpc.bda_sirius_globals != nullptr) {
+                float bcell = max(rpc.bda_sirius_globals[0].base_cell_size, 0.1f);
+                uint ccnt = max(rpc.bda_sirius_globals[0].cascade_count, 1u);
+                uint gcas = select_sirius_cascade_vis(p, rpc.bda_sirius_globals[0].origin, bcell, ccnt);
+                uint64_t hkey = make_spatial_guide_key_vis(p, hn, bcell * float(1u << gcas), gcas);
+                LightGuideCellVis hcell;
+                got_cache = probe_bucket_pair_vis((LightGuideBucketVis*)rpc.bda_light_guides, rpc.bucket_mask, hkey, hcell)
+                            && ((hcell.count_and_age & 0xFFFFu) >= 1u);
+                if (got_cache) hit_irrad = unpack_rgb9e5_vis(hcell.radiance_rgb9e5);
             }
+            if (!got_cache && tiles_bda != 0ULL && tile_count > 0u && inv_em_total_power > 0.0f) {
+                float3 nee_rad, nee_L;
+                float nee_dist;
+                if (sirius_pick_light_tile_nee4((SiriusLightSample32*)tiles_bda, wg_tile_seed % tile_count, p, hn, false, rng, nee_rad, nee_L, nee_dist)) {
+                    float t_max;
+                    float3 shadow_d = sirius_shadow_dir(p + hn * 0.04f, p, nee_L, nee_dist, t_max);
+                    if (trace_visibility_ray(p + hn * 0.04f, shadow_d, t_max)) hit_irrad = sirius_sanitize_hdr(nee_rad, 32.0f);
+                }
+            }
+            float nds = max(dot(hn, sun), 0.0f);
+            if (sun_scale > 0.0f && nds > 0.02f && trace_visibility_ray(p + hn * 0.04f, sun, 64.0f)) {
+                hit_irrad += SUN_RADIANCE * sun_scale * (nds * (1.0f / PI));
+            }
+            out_rad = hit_irrad * 0.72f;
+            return true;
         }
     }
 #endif

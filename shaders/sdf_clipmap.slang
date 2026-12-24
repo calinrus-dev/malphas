@@ -4,6 +4,7 @@
 
 #include "mesh_flags.slang"
 #include "sdf_sample.slang"
+#include "mesh_volume.slang"
 
 static const uint VIS_ENTITY_EDITOR_GIZMO_BIT = 0x40000000u;
 
@@ -23,7 +24,7 @@ struct SdfMeshAsset {
     uint64_t vertex_pos_bda;
     uint64_t vertex_attr_bda;
     uint64_t index_bda;
-    uint64_t meshlet_desc_bda;
+    uint64_t volume_bda;
     uint64_t meshlet_bounds_bda;
     uint     index_count;
     uint     meshlet_count;
@@ -58,6 +59,7 @@ groupshared uint candidate_flags[SDF_BATCH];
 groupshared uint candidates[SDF_BATCH];
 groupshared uint candidate_count;
 
+// Distance to an instance, or `max_d` if it has no shape.
 float proxy_distance(float3 p, SdfInstanceXform xf, uint mesh_id, uint flags, float vsize, float max_d) {
     float3 c0 = float3(xf.world_rel_cam[0][0], xf.world_rel_cam[1][0], xf.world_rel_cam[2][0]);
     float3 c1 = float3(xf.world_rel_cam[0][1], xf.world_rel_cam[1][1], xf.world_rel_cam[2][1]);
@@ -70,7 +72,7 @@ float proxy_distance(float3 p, SdfInstanceXform xf, uint mesh_id, uint flags, fl
         float3 dp = p - tr;
         float3 lp = float3(dot(n0, dp), dot(n1, dp), dot(n2, dp)) * inv_det;
         float sx = length(c0), sy = length(c1), sz = length(c2);
-        float min_s = min(sx, min(sy, sz));
+        float min_s = max(min(sx, min(sy, sz)), 0.05f);
 
         float d_local;
         if ((flags & MESH_SPHERE_PROXY) != 0u) {
@@ -78,6 +80,7 @@ float proxy_distance(float3 p, SdfInstanceXform xf, uint mesh_id, uint flags, fl
         } else {
             float3 bmin = float3(-0.5f, -0.5f, -0.5f);
             float3 bmax = float3( 0.5f,  0.5f,  0.5f);
+            uint64_t volume = 0ULL;
             uint mid = (mesh_id < 2048u) ? mesh_id : 0u;
             if (spc.bda_mesh_assets != 0ULL) {
                 SdfMeshAsset* mtbl = (SdfMeshAsset*)spc.bda_mesh_assets;
@@ -86,13 +89,20 @@ float proxy_distance(float3 p, SdfInstanceXform xf, uint mesh_id, uint flags, fl
                 if (mb_bda != 0ULL) {
                     bmin = mb0.min_p; bmax = mb0.max_p;
                 }
+                volume = mtbl[mid].volume_bda;
             }
             float3 center = 0.5f * (bmin + bmax);
             float3 hext   = max(0.5f * (bmax - bmin), 0.5f * vsize / float3(sx, sy, sz));
             float3 q = abs(lp - center) - hext;
             d_local = length(max(q, float3(0.0f, 0.0f, 0.0f))) + min(max(q.x, max(q.y, q.z)), 0.0f);
+            // The surface is no closer than the box, so the volume matters only where the box beats the rest.
+            if (volume != 0ULL && d_local * min_s < max_d && mesh_volume_fits(float3(sx, sy, sz))) {
+                float cell;
+                float d = mesh_volume_distance(volume, lp, cell);
+                d_local = d * cell - 0.5f * max(vsize / min_s, cell);
+            }
         }
-        return d_local * max(min_s, 0.05f);
+        return d_local * min_s;
     }
     return max_d;
 }
@@ -179,7 +189,7 @@ void cs_sdf_clipmap_update(uint3 tid : SV_DispatchThreadID, uint3 lane_id : SV_G
                 float3 p = wp + float3(float(lane) * vsize, 0.0f, 0.0f);
                 float3 delta = p - xf.bound_sphere.xyz;
                 if (dot(delta, delta) <= radius * radius) {
-                    best[lane] = min(best[lane], proxy_distance(p, xf, meta.mesh_asset_id, meta.flags, vsize, max_d));
+                    best[lane] = min(best[lane], proxy_distance(p, xf, meta.mesh_asset_id, meta.flags, vsize, best[lane]));
                 }
             }
         }

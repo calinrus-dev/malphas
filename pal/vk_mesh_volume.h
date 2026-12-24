@@ -1,0 +1,183 @@
+#ifndef MALPHAS_VK_MESH_VOLUME_H
+#define MALPHAS_VK_MESH_VOLUME_H
+
+#include "vk_mesh.h"
+#include <math.h>
+#include <stddef.h>
+#include <stdlib.h>
+
+/* Distance to the surface of a mesh, for tracing without ray queries. The box around a building is solid, while its
+ * volume leaves the rooms empty. A cell holds 1/32 of its size per step, and 255 stands for 8 cells or more. */
+typedef struct MeshVolumeHeader32 {
+    float    origin[3]; /* center of the first cell, in mesh space */
+    float    cell;
+    uint32_t dim[3];    /* dim[0] is a multiple of 4, so that every row starts on a word */
+    uint32_t reserved;
+} MeshVolumeHeader32;
+MALPHAS_STATIC_ASSERT(sizeof(MeshVolumeHeader32) == 32, "MeshVolumeHeader32 layout");
+
+#define MESH_VOLUME_MARGIN    2u /* empty cells around the bounds: a ray outside them never reads a surface */
+#define MESH_VOLUME_MAX_CELLS (96u * 96u * 96u)
+
+/* Bounds of the vertices that the triangles use. Returns 0 if one of them is not finite. */
+static int mesh_volume_bounds(const float* pos, const uint32_t* idx, uint32_t icount, float lo[3], float hi[3]) {
+    for (unsigned k = 0u; k < 3u; ++k) { lo[k] = INFINITY; hi[k] = -INFINITY; }
+    for (uint32_t i = 0u; i < icount; ++i) {
+        const float* p = pos + (size_t)idx[i] * 3u;
+        for (unsigned k = 0u; k < 3u; ++k) {
+            if (!isfinite(p[k])) return 0;
+            lo[k] = fminf(lo[k], p[k]);
+            hi[k] = fmaxf(hi[k], p[k]);
+        }
+    }
+    return icount >= 3u;
+}
+
+/* True if the triangles cover whole faces of the bounds and face outward, so that the box and the faces it lacks say it
+ * all. */
+static int mesh_volume_is_box(const float* pos, const uint32_t* idx, uint32_t icount, const float lo[3], const float hi[3],
+                              uint32_t* open_faces) {
+    const float size[3] = { hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2] };
+    const float eps = 1e-3f * fmaxf(size[0], fmaxf(size[1], size[2]));
+    float covered[6] = { 0 };
+    for (uint32_t t = 0u; t + 2u < icount; t += 3u) {
+        const float* a = pos + (size_t)idx[t] * 3u;
+        const float* b = pos + (size_t)idx[t + 1u] * 3u;
+        const float* c = pos + (size_t)idx[t + 2u] * 3u;
+        unsigned face = 0u;
+        float area = 0.0f;
+        for (; face < 6u; ++face) {
+            const unsigned k = face / 2u, u = (k + 1u) % 3u, v = (k + 2u) % 3u;
+            const float at = (face & 1u) ? hi[k] : lo[k];
+            if (fabsf(a[k] - at) > eps || fabsf(b[k] - at) > eps || fabsf(c[k] - at) > eps) continue;
+            area = 0.5f * ((b[u] - a[u]) * (c[v] - a[v]) - (b[v] - a[v]) * (c[u] - a[u]));
+            if (!(face & 1u)) area = -area;
+            if (area >= 0.0f) break;
+        }
+        if (face == 6u) return 0;
+        covered[face] += area;
+    }
+    uint32_t open = 0u;
+    for (unsigned face = 0u; face < 6u; ++face) {
+        const float whole = size[(face / 2u + 1u) % 3u] * size[(face / 2u + 2u) % 3u];
+        if (covered[face] == 0.0f) open |= 1u << face;
+        else if (covered[face] < 0.98f * whole) return 0;
+    }
+    *open_faces = open;
+    return 1;
+}
+
+/* Lays out a volume with cells of `cell` or, if they are too many, larger ones. Returns its bytes with the header. */
+static uint64_t mesh_volume_layout(const float lo[3], const float hi[3], float cell, MeshVolumeHeader32* out) {
+    float n[3];
+    for (;; cell *= 1.1f) {
+        for (unsigned k = 0u; k < 3u; ++k) n[k] = ceilf((hi[k] - lo[k]) / cell) + 1.0f + 2.0f * (float)MESH_VOLUME_MARGIN;
+        n[0] = 4.0f * ceilf(0.25f * n[0]);
+        if (n[0] * n[1] * n[2] <= (float)MESH_VOLUME_MAX_CELLS) break;
+    }
+    for (unsigned k = 0u; k < 3u; ++k) {
+        out->origin[k] = lo[k] - (float)MESH_VOLUME_MARGIN * cell;
+        out->dim[k]    = (uint32_t)n[k];
+    }
+    out->cell     = cell;
+    out->reserved = 0u;
+    return sizeof(*out) + (uint64_t)out->dim[0] * out->dim[1] * out->dim[2];
+}
+
+static float mesh_volume_dot(const float a[3], const float b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+
+/* Squared distance from p to the triangle a, a + ab, a + ac (Ericson, Real-Time Collision Detection, 5.1.5). */
+static float mesh_volume_triangle_sq(const float p[3], const float a[3], const float ab[3], const float ac[3]) {
+    const float ap[3] = { p[0] - a[0], p[1] - a[1], p[2] - a[2] };
+    const float bp[3] = { ap[0] - ab[0], ap[1] - ab[1], ap[2] - ab[2] };
+    const float cp[3] = { ap[0] - ac[0], ap[1] - ac[1], ap[2] - ac[2] };
+    const float d1 = mesh_volume_dot(ab, ap), d2 = mesh_volume_dot(ac, ap);
+    const float d3 = mesh_volume_dot(ab, bp), d4 = mesh_volume_dot(ac, bp);
+    const float d5 = mesh_volume_dot(ab, cp), d6 = mesh_volume_dot(ac, cp);
+    const float va = d3 * d6 - d5 * d4, vb = d5 * d2 - d1 * d6, vc = d1 * d4 - d3 * d2;
+    float v, w;
+    if (d1 <= 0.0f && d2 <= 0.0f) { v = 0.0f; w = 0.0f; }
+    else if (d3 >= 0.0f && d4 <= d3) { v = 1.0f; w = 0.0f; }
+    else if (d6 >= 0.0f && d5 <= d6) { v = 0.0f; w = 1.0f; }
+    else if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) { v = d1 / (d1 - d3); w = 0.0f; }
+    else if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) { v = 0.0f; w = d2 / (d2 - d6); }
+    else if (va <= 0.0f && d4 - d3 >= 0.0f && d5 - d6 >= 0.0f) { w = (d4 - d3) / ((d4 - d3) + (d5 - d6)); v = 1.0f - w; }
+    else { const float s = 1.0f / (va + vb + vc); v = vb * s; w = vc * s; }
+    const float q[3] = { ap[0] - ab[0] * v - ac[0] * w, ap[1] - ab[1] * v - ac[1] * w, ap[2] - ab[2] * v - ac[2] * w };
+    return mesh_volume_dot(q, q);
+}
+
+/* Shortest way through the 12 neighbors of a row in the row and slice before it (step -1) or after it (step 1), then
+ * along the row itself. */
+static void mesh_volume_sweep_row(float* d, uint32_t n, ptrdiff_t row, ptrdiff_t slice, int step) {
+    static const float side = 1.0f, edge = 1.41421356f, corner = 1.73205081f;
+    const float* r0 = d + step * row;
+    const float* s0 = d + step * slice;
+    const float* s1 = s0 - row;
+    const float* s2 = s0 + row;
+    for (uint32_t x = 0u; x < n; ++x) {
+        float m = fminf(r0[x], s0[x]) + side;
+        m = fminf(m, fminf(fminf(r0[(ptrdiff_t)x - 1], r0[x + 1u]), fminf(s0[(ptrdiff_t)x - 1], s0[x + 1u])) + edge);
+        m = fminf(m, fminf(s1[x], s2[x]) + edge);
+        m = fminf(m, fminf(fminf(s1[(ptrdiff_t)x - 1], s1[x + 1u]), fminf(s2[(ptrdiff_t)x - 1], s2[x + 1u])) + corner);
+        d[x] = fminf(d[x], m);
+    }
+    if (step < 0) for (uint32_t x = 0u; x < n; ++x) d[x] = fminf(d[x], d[(ptrdiff_t)x - 1] + side);
+    else          for (uint32_t x = n; x-- > 0u;)    d[x] = fminf(d[x], d[x + 1u] + side);
+}
+
+/* Writes the cells of a layout made from the bounds of these triangles. Returns 0 without memory. */
+static int mesh_volume_fill(const float* pos, const uint32_t* idx, uint32_t icount, const MeshVolumeHeader32* h, uint8_t* cells) {
+    const uint32_t nx = h->dim[0], ny = h->dim[1], nz = h->dim[2];
+    /* One more layer on every side, never written, spares the sweeps a test at the border. */
+    const ptrdiff_t row = (ptrdiff_t)nx + 2, slice = row * ((ptrdiff_t)ny + 2);
+    const size_t total = (size_t)slice * (nz + 2u);
+    float* grid = (float*)malloc(total * sizeof(float));
+    if (!grid) return 0;
+    for (size_t i = 0u; i < total; ++i) grid[i] = 1e9f;
+    float* first = grid + slice + row + 1;
+
+    const float inv = 1.0f / h->cell;
+    for (uint32_t t = 0u; t + 2u < icount; t += 3u) {
+        float v[3][3], lo[3], hi[3];
+        for (unsigned c = 0u; c < 3u; ++c) {
+            const float* p = pos + (size_t)idx[t + c] * 3u;
+            for (unsigned k = 0u; k < 3u; ++k) v[c][k] = (p[k] - h->origin[k]) * inv;
+        }
+        float ab[3], ac[3], wide = 0.0f;
+        for (unsigned k = 0u; k < 3u; ++k) {
+            lo[k] = fminf(v[0][k], fminf(v[1][k], v[2][k]));
+            hi[k] = fmaxf(v[0][k], fmaxf(v[1][k], v[2][k]));
+            wide  = fmaxf(wide, hi[k] - lo[k]);
+            ab[k] = v[1][k] - v[0][k];
+            ac[k] = v[2][k] - v[0][k];
+        }
+        /* A triangle much smaller than a cell is as good as its center. */
+        const int point = wide < 0.25f;
+        const float mid[3] = { 0.5f * (lo[0] + hi[0]), 0.5f * (lo[1] + hi[1]), 0.5f * (lo[2] + hi[2]) };
+        for (int z = (int)lo[2]; z <= (int)hi[2] + 1; ++z)
+            for (int y = (int)lo[1]; y <= (int)hi[1] + 1; ++y)
+                for (int x = (int)lo[0]; x <= (int)hi[0] + 1; ++x) {
+                    const float p[3] = { (float)x, (float)y, (float)z };
+                    const float q[3] = { p[0] - mid[0], p[1] - mid[1], p[2] - mid[2] };
+                    const float d = sqrtf(point ? mesh_volume_dot(q, q) : mesh_volume_triangle_sq(p, v[0], ab, ac));
+                    float* at = first + z * slice + y * row + x;
+                    *at = fminf(*at, d);
+                }
+    }
+
+    for (uint32_t z = 0u; z < nz; ++z)
+        for (uint32_t y = 0u; y < ny; ++y) mesh_volume_sweep_row(first + z * slice + y * row, nx, row, slice, -1);
+    for (uint32_t z = nz; z-- > 0u;)
+        for (uint32_t y = ny; y-- > 0u;) mesh_volume_sweep_row(first + z * slice + y * row, nx, row, slice, 1);
+
+    for (uint32_t z = 0u; z < nz; ++z)
+        for (uint32_t y = 0u; y < ny; ++y) {
+            const float* from = first + z * slice + y * row;
+            for (uint32_t x = 0u; x < nx; ++x) *cells++ = (uint8_t)fminf(from[x] * 32.0f + 0.5f, 255.0f);
+        }
+    free(grid);
+    return 1;
+}
+
+#endif /* MALPHAS_VK_MESH_VOLUME_H */

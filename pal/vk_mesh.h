@@ -57,7 +57,7 @@ typedef struct GpuMeshBounds32 {
     float min_p[3];
     uint32_t proxy_flags;
     float max_p[3];
-    float pad1;
+    uint32_t open_faces; /* faces of the bounds that a flat or open box lacks, as bits -x +x -y +y -z +z */
 } GpuMeshBounds32;
 MALPHAS_STATIC_ASSERT(sizeof(GpuMeshBounds32) == 32, "GpuMeshBounds32 must be 32 bytes");
 

@@ -1,4 +1,4 @@
-/* Mesh pool totals: crafted packs must not wrap the 32-bit vertex and index offsets. */
+/* Mesh pool totals: crafted packs must not wrap the 32-bit vertex and index offsets. Distance volumes of meshes. */
 #include "../pal/vk_mesh.c"
 
 #define CHECK(cond)                                                               \
@@ -38,8 +38,71 @@ int32_t malphas_vk_skin_load_from_mpak(MalphasVkRenderer* r, const MalphasMpakVi
 void malphas_vk_skin_unload(MalphasVkRenderer* r) { (void)r; }
 void malphas_vk_sirius_rebuild_emissive_table(MalphasVkRenderer* r) { (void)r; }
 int32_t malphas_vk_rt_rebuild_blas(MalphasVkRenderer* r) { (void)r; return -1; }
+int32_t stolas_job_pool_init_with_threads(uint32_t threads) { (void)threads; return 0; }
+uint32_t stolas_job_pool_worker_count(void) { return 1u; }
+void stolas_job_pool_dispatch(void* fn, void* ctx, uint32_t count, uint32_t grain) { (void)fn; (void)ctx; (void)count; (void)grain; }
+
+/* Two triangles for each face of a box, facing outward or into the room. */
+static uint32_t box_shell(const float size[3], int inward, float pos[72], uint32_t idx[36]) {
+    for (uint32_t face = 0u; face < 6u; ++face) {
+        const uint32_t k = face / 2u, side = face & 1u, flip = side ^ (uint32_t)inward;
+        for (uint32_t c = 0u; c < 4u; ++c) {
+            float* p = pos + (face * 4u + c) * 3u;
+            p[k]             = side ? size[k] : 0.0f;
+            p[(k + 1u) % 3u] = (c == 1u || c == 2u) ? size[(k + 1u) % 3u] : 0.0f;
+            p[(k + 2u) % 3u] = c >= 2u ? size[(k + 2u) % 3u] : 0.0f;
+        }
+        const uint32_t corner[6] = { 0u, flip ? 1u : 2u, flip ? 2u : 1u, 0u, flip ? 2u : 3u, flip ? 3u : 2u };
+        for (uint32_t i = 0u; i < 6u; ++i) idx[face * 6u + i] = face * 4u + corner[i];
+    }
+    return 36u;
+}
+
+static int check_mesh_volumes(void) {
+    const float size[3] = { 4.0f, 3.0f, 5.0f };
+    float pos[72], lo[3], hi[3];
+    uint32_t idx[36], open;
+    uint32_t n = box_shell(size, 0, pos, idx);
+    for (uint32_t face = 0u; face < 6u; ++face) { /* a wall has one side */
+        CHECK(mesh_volume_bounds(pos, idx + face * 6u, 6u, lo, hi));
+        CHECK(mesh_volume_is_box(pos, idx + face * 6u, 6u, lo, hi, &open) && open == (63u ^ (1u << face)));
+    }
+    CHECK(mesh_volume_bounds(pos, idx, n, lo, hi) && hi[2] == 5.0f);
+    CHECK(mesh_volume_is_box(pos, idx, n, lo, hi, &open) && open == 0u);
+    CHECK(!mesh_volume_is_box(pos, idx, n - 3u, lo, hi, &open)); /* half of one face is open */
+    n = box_shell(size, 1, pos, idx);
+    CHECK(!mesh_volume_is_box(pos, idx, n, lo, hi, &open)); /* a room, seen from inside */
+
+    /* The distance to the walls, from both sides, edges and corners included. */
+    MeshVolumeHeader32 h;
+    const uint64_t bytes = mesh_volume_layout(lo, hi, 0.125f, &h) - sizeof(h);
+    CHECK(h.cell == 0.125f && h.dim[0] % 4u == 0u && bytes == (uint64_t)h.dim[0] * h.dim[1] * h.dim[2]);
+    uint8_t* cells = (uint8_t*)malloc((size_t)bytes);
+    CHECK(cells && mesh_volume_fill(pos, idx, n, &h, cells));
+    for (uint32_t at = 0u; at < bytes; ++at) {
+        const uint32_t cell[3] = { at % h.dim[0], at / h.dim[0] % h.dim[1], at / h.dim[0] / h.dim[1] };
+        float inside = -INFINITY, outside = 0.0f;
+        for (unsigned k = 0u; k < 3u; ++k) {
+            const float p = h.origin[k] + (float)cell[k] * h.cell, q = fabsf(p - 0.5f * size[k]) - 0.5f * size[k];
+            inside = fmaxf(inside, q);
+            outside += fmaxf(q, 0.0f) * fmaxf(q, 0.0f);
+        }
+        const float want = (inside > 0.0f ? sqrtf(outside) : -inside) / h.cell, got = (float)cells[at] / 32.0f;
+        /* Steps between neighbors overrate a slanted distance, by an eighth at most. A march covers 0.9 of it. */
+        CHECK(want >= 7.0f ? got > 6.9f : got > want - 0.05f && got < want * 1.13f + 0.05f);
+    }
+    free(cells);
+
+    /* A plain of a kilometre gets larger cells, not more of them. */
+    const float plain_lo[3] = { 0.0f, 0.0f, 0.0f }, plain_hi[3] = { 1000.0f, 1.0f, 1000.0f };
+    CHECK(mesh_volume_layout(plain_lo, plain_hi, 0.125f, &h) <= sizeof(h) + MESH_VOLUME_MAX_CELLS && h.cell > 0.5f);
+    pos[1] = NAN;
+    CHECK(!mesh_volume_bounds(pos, idx, n, lo, hi));
+    return 0;
+}
 
 int main(void) {
+    CHECK(check_mesh_volumes() == 0);
     static MalphasVkRenderer r;
     static uint32_t vcounts[MAX_MESH_ASSETS];
     static TempMesh meshes[MAX_MESH_ASSETS];
