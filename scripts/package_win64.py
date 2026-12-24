@@ -74,7 +74,8 @@ def verify_win64_player_zip(
     req_shaders = required_shaders if required_shaders is not None else _required_win64_shaders()
     run_runtime = (os.name == "nt") if verify_runtime is None else verify_runtime
 
-    with tempfile.TemporaryDirectory(prefix="malphas_win64_verify_") as td:
+    # Letters outside the ANSI code page: the player has to open its core, shaders and assets from such a folder.
+    with tempfile.TemporaryDirectory(prefix="malphas_żółć_") as td:
         tmp = Path(td)
         with zipfile.ZipFile(zip_path, "r") as zf:
             for member in zf.namelist():
