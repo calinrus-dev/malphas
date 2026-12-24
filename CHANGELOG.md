@@ -16,6 +16,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - **Animation:** `RootMotionDelta` is in the frame of the root at the start of the step. Transitions play only the target clip and decay the offset to the pose on screen. One with a trigger and an exit time needs both, and keeps the trigger until the exit.
 - **ECS:** `ecs_world_reset` keeps entity generations, so ids after a reset are not those of a new world. `Schedule` is movable and no longer trivially copyable. `add_system` registers a component that the world does not know. A component or resource type that owns memory no longer compiles, and `add_relation[ChildOf]` sets the parent of the hierarchy.
 - **Golden Master:** scenes are lit like their references, so the figures do not compare with those of 0.1.0.
+- **Sky and exposure:** the sky on screen is the one that lights and reflects. It was twice as bright as its light, so it is now darker and lit surfaces stay as they were. Automatic exposure follows dim scenes up to 4 stops, where it stopped after 1.
 - **macOS:** CI no longer builds or tests it.
 - **Builds:** host cores and packed projects target `x86-64-v3`. `clang` and `llvm-tools` need version 23.
 - **C SDK:** `mecs_despawn` and `mphys_despawn_body` return -2 for a stale handle, a failed `mecs_spawn` returns `MECS_INVALID_ENTITY`, and invalid physics queries return -1.

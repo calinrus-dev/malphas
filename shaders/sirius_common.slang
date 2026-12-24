@@ -324,23 +324,7 @@ float3 sirius_eval_miss_radiance(
                 .SampleLevel(g_bindless_samplers[1], equirect_uv_from_dir(rd), mip).rgb;
         }
     }
-    if (outdoor || sky_mode != 0u) {
-        if (include_sun_disc) {
-            return eval_physical_sky(rd, sun, sky_mode, sun_scale) * 0.62f;
-        }
-        float3 d = normalize(rd);
-        float h = saturate(d.y);
-        float3 zenith  = (sky_mode == 2u) ? float3(0.025f, 0.045f, 0.11f) : float3(0.14f, 0.34f, 0.72f);
-        float3 horizon = (sky_mode == 2u) ? float3(0.32f, 0.17f, 0.11f)   : float3(0.56f, 0.66f, 0.78f);
-        float3 ground  = (sky_mode == 2u) ? float3(0.02f, 0.02f, 0.03f)   : float3(0.11f, 0.10f, 0.09f);
-        float3 sky = (d.y >= 0.0f)
-            ? lerp(horizon, zenith, pow(h, 0.52f))
-            : lerp(horizon * 0.45f, ground, saturate(-d.y * 3.0f));
-        float cos_t = max(dot(d, normalize(sun)), 0.0f);
-        float mie = pow(cos_t, 6.0f) * 0.12f;
-        float3 tint = (sky_mode == 2u) ? float3(0.85f, 0.40f, 0.18f) : float3(0.95f, 0.88f, 0.75f);
-        return sky * ((sky_mode == 2u) ? 0.65f : 0.82f) + tint * mie * sun_scale;
-    }
+    if (outdoor || sky_mode != 0u) return eval_physical_sky(rd, sun, sky_mode, sun_scale, include_sun_disc);
     float up_t = saturate(rd.y * 0.5f + 0.5f);
     return include_sun_disc
         ? lerp(float3(0.015f, 0.020f, 0.028f), float3(0.28f, 0.25f, 0.22f), up_t)
