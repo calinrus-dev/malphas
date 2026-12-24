@@ -5,14 +5,20 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* Distance to the surface of a mesh, for tracing without ray queries. The box around a building is solid, while its
- * volume leaves the rooms empty. A cell holds 1/32 of its size per step, and 255 stands for 8 cells or more. */
+ * volume leaves the rooms empty. A cell holds 1/32 of its size per step, and 255 stands for 8 cells or more.
+ *
+ * An instance can stretch the mesh, and then the closest point is another one. A volume with cuts holds three more bytes
+ * per cell: how far the surface is along each axis, in 1/8 of a cell and up to 32 cells, because the thin side of a
+ * stretched wall has cells of a few millimetres. A plane keeps its distance under any stretch as
+ * 1 / sqrt(sum of 1 / (cut * scale)^2). */
 typedef struct MeshVolumeHeader32 {
     float    origin[3]; /* center of the first cell, in mesh space */
     float    cell;
     uint32_t dim[3];    /* dim[0] is a multiple of 4, so that every row starts on a word */
-    uint32_t reserved;
+    uint32_t cuts;      /* 1 if a cell is a word with the three cuts, 0 if it is a byte */
 } MeshVolumeHeader32;
 MALPHAS_STATIC_ASSERT(sizeof(MeshVolumeHeader32) == 32, "MeshVolumeHeader32 layout");
 
@@ -68,7 +74,7 @@ static int mesh_volume_is_box(const float* pos, const uint32_t* idx, uint32_t ic
 }
 
 /* Lays out a volume with cells of `cell` or, if they are too many, larger ones. Returns its bytes with the header. */
-static uint64_t mesh_volume_layout(const float lo[3], const float hi[3], float cell, MeshVolumeHeader32* out) {
+static uint64_t mesh_volume_layout(const float lo[3], const float hi[3], float cell, uint32_t cuts, MeshVolumeHeader32* out) {
     float n[3];
     for (;; cell *= 1.1f) {
         for (unsigned k = 0u; k < 3u; ++k) n[k] = ceilf((hi[k] - lo[k]) / cell) + 1.0f + 2.0f * (float)MESH_VOLUME_MARGIN;
@@ -79,9 +85,9 @@ static uint64_t mesh_volume_layout(const float lo[3], const float hi[3], float c
         out->origin[k] = lo[k] - (float)MESH_VOLUME_MARGIN * cell;
         out->dim[k]    = (uint32_t)n[k];
     }
-    out->cell     = cell;
-    out->reserved = 0u;
-    return sizeof(*out) + (uint64_t)out->dim[0] * out->dim[1] * out->dim[2];
+    out->cell = cell;
+    out->cuts = cuts;
+    return sizeof(*out) + (uint64_t)out->dim[0] * out->dim[1] * out->dim[2] * (cuts ? 4u : 1u);
 }
 
 static float mesh_volume_dot(const float a[3], const float b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
@@ -124,6 +130,31 @@ static void mesh_volume_sweep_row(float* d, uint32_t n, ptrdiff_t row, ptrdiff_t
     }
     if (step < 0) for (uint32_t x = 0u; x < n; ++x) d[x] = fminf(d[x], d[(ptrdiff_t)x - 1] + side);
     else          for (uint32_t x = n; x-- > 0u;)    d[x] = fminf(d[x], d[x + 1u] + side);
+}
+
+/* Shortens the cut along axis k of the cells within reach of a triangle, given in cells. */
+static void mesh_volume_cut(const float v[3][3], unsigned k, const uint32_t dim[3], uint8_t* cells) {
+    const unsigned a = (k + 1u) % 3u, b = (k + 2u) % 3u;
+    const uint32_t stride[3] = { 1u, dim[0], dim[0] * dim[1] };
+    const float ab[2] = { v[1][a] - v[0][a], v[1][b] - v[0][b] }, ac[2] = { v[2][a] - v[0][a], v[2][b] - v[0][b] };
+    const float area = ab[0] * ac[1] - ab[1] * ac[0], slack = 1e-3f;
+    if (fabsf(area) < 1e-9f) return;
+    const int a0 = (int)ceilf(fminf(v[0][a], fminf(v[1][a], v[2][a])) - slack), a1 = (int)floorf(fmaxf(v[0][a], fmaxf(v[1][a], v[2][a])) + slack);
+    const int b0 = (int)ceilf(fminf(v[0][b], fminf(v[1][b], v[2][b])) - slack), b1 = (int)floorf(fmaxf(v[0][b], fmaxf(v[1][b], v[2][b])) + slack);
+    for (int j = b0; j <= b1; ++j)
+        for (int i = a0; i <= a1; ++i) {
+            const float p[2] = { (float)i - v[0][a], (float)j - v[0][b] };
+            const float s = (p[0] * ac[1] - p[1] * ac[0]) / area, t = (ab[0] * p[1] - ab[1] * p[0]) / area;
+            if (s < -slack || t < -slack || s + t > 1.0f + slack) continue;
+            const float at = v[0][k] + s * (v[1][k] - v[0][k]) + t * (v[2][k] - v[0][k]);
+            const int from = (int)fmaxf(ceilf(at - 32.0f), 0.0f), to = (int)fminf(floorf(at + 32.0f), (float)(dim[k] - 1u));
+            uint8_t* cut = cells + 4u * ((size_t)i * stride[a] + (size_t)j * stride[b]) + 1u + k;
+            for (int c = from; c <= to; ++c) {
+                uint8_t* out = cut + 4u * (size_t)c * stride[k];
+                const uint8_t step = (uint8_t)fminf(fabsf((float)c - at) * 8.0f + 0.5f, 255.0f);
+                if (step < *out) *out = step;
+            }
+        }
 }
 
 /* Writes the cells of a layout made from the bounds of these triangles. Returns 0 without memory. */
@@ -174,9 +205,19 @@ static int mesh_volume_fill(const float* pos, const uint32_t* idx, uint32_t icou
     for (uint32_t z = 0u; z < nz; ++z)
         for (uint32_t y = 0u; y < ny; ++y) {
             const float* from = first + z * slice + y * row;
-            for (uint32_t x = 0u; x < nx; ++x) *cells++ = (uint8_t)fminf(from[x] * 32.0f + 0.5f, 255.0f);
+            uint8_t* to = cells + ((size_t)z * ny + y) * nx * (h->cuts ? 4u : 1u);
+            for (uint32_t x = 0u; x < nx; ++x) {
+                *to++ = (uint8_t)fminf(from[x] * 32.0f + 0.5f, 255.0f);
+                if (h->cuts) { memset(to, 255, 3u); to += 3u; }
+            }
         }
     free(grid);
+    for (uint32_t t = 0u; h->cuts && t + 2u < icount; t += 3u) {
+        float v[3][3];
+        for (unsigned c = 0u; c < 3u; ++c)
+            for (unsigned k = 0u; k < 3u; ++k) v[c][k] = (pos[(size_t)idx[t + c] * 3u + k] - h->origin[k]) * inv;
+        for (unsigned k = 0u; k < 3u; ++k) mesh_volume_cut(v, k, h->dim, cells);
+    }
     return 1;
 }
 

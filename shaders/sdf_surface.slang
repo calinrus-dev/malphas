@@ -78,7 +78,7 @@ uint instance_shape(SdfScene s, uint slot, float3 ro, float3 rd, out float t, ou
             volume = mesh[0].volume_bda;
         }
         if (!mesh_box(box, lo, ld, t, n)) return SHAPE_MISSED;
-        if (volume != 0ULL && s.clipmap != 0ULL && mesh_volume_fits(scale)) return SHAPE_VOLUME;
+        if (volume != 0ULL && s.clipmap != 0ULL) return SHAPE_VOLUME;
     }
     n = sirius_xform_normal(xf, n);
     return SHAPE_MET;

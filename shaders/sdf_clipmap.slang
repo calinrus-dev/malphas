@@ -96,10 +96,10 @@ float proxy_distance(float3 p, SdfInstanceXform xf, uint mesh_id, uint flags, fl
             float3 q = abs(lp - 0.5f * (bmin + bmax)) * height - max(0.5f * (bmax - bmin) * height, 0.5f * vsize);
             d = length(max(q, float3(0.0f, 0.0f, 0.0f))) + min(max(q.x, max(q.y, q.z)), 0.0f);
             // The surface is no closer than the box, so the volume matters only where the box beats the rest.
-            if (volume != 0ULL && d < max_d && mesh_volume_fits(float3(sx, sy, sz))) {
+            if (volume != 0ULL && d < max_d) {
                 float cell;
-                d = mesh_volume_distance(volume, lp, cell);
-                d = d * cell * min_s - 0.5f * max(vsize, cell * min_s);
+                d = mesh_volume_metres(volume, lp, float3(sx, sy, sz), cell);
+                d -= 0.5f * max(vsize, cell);
             }
         }
         return d;
