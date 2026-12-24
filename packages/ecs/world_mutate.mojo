@@ -201,6 +201,8 @@ def _ecs_transition_comp_id_slow(
     var dst_m = src_m.without_bit(comp_id) if is_remove != 0 else src_m.with_bit(comp_id)
     if dst_m.equals(src_m):
         return True
+    if world.readers != 0:
+        return False
 
     var dst_arch_idx = Int(src_arch_p[].find_edge(UInt32(comp_id), is_remove))
     if dst_arch_idx < 0:
@@ -328,6 +330,7 @@ def _try_inline_transition(
     var dst_arch_idx = Int(src_arch_p[].find_edge(UInt32(comp_id), is_remove))
     if (
         dst_arch_idx < 0
+        or world.readers != 0
         or (world.observer_mask | world.comp_hook_mask_lo) != 0
         or (comp_id < 64 and (UInt64(1) << UInt64(comp_id)) == COMP_RENDER)
         or (src_arch_p[].comp_mask & COMP_HIERARCHY) != 0

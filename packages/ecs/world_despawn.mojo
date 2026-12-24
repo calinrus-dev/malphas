@@ -241,7 +241,7 @@ def _drop_done_victims(q: Pointer[UInt64, MutUntrackedOrigin], base: Int, head: 
 
 
 def _ecs_despawn_bfs(mut world: EcsWorld, entity_id: UInt64, include_childof: Bool) -> UInt32:
-    if not ecs_is_alive(world, entity_id):
+    if world.readers != 0 or not ecs_is_alive(world, entity_id):
         return 0
     if world.relations.edges_ptr == 0 or world.relations.worklist_ptr == 0:
         if (world.entities()[unsafe_offset=Int(entity_index(entity_id))].depth_and_alive & ENTITY_FLAG_QUEUED) != 0:
