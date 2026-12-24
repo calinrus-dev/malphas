@@ -12,6 +12,7 @@ Texture2D g_bindless_textures[];
 [[vk::binding(3, 0)]]
 SamplerState g_bindless_samplers[16];
 #include "emission.slang"
+#include "half_res_lighting.slang"
 
 struct AlphaVSOut {
     float4 sv_pos  : SV_Position;
@@ -118,7 +119,25 @@ float4 fs_forward_alpha(AlphaVSOut input, float4 frag_coord : SV_Position) : SV_
               .SampleLevel(g_bindless_samplers[1], equirect_uv_from_dir(R), rough * float(ext[0].pad.y - 1u)).rgb
         : eval_physical_sky(R, sun, 1u, sun_scale, false);
 
-    float3 diffuse = albedo * (0.22f + SUN_RADIANCE * sun_scale * saturate(dot(N, sun)) / PI);
+    // Take the light of the opaque surface behind: exact for a decal, close for a pane near a wall.
+    float3 ambient = 0.22f;
+    float  sun_vis = 1.0f;
+    if (ext_bda != 0ULL) {
+        SiriusGlobalsGPU g = pc.bda_sirius_globals[0];
+        float2 vp_xy = float2(float(g.pad.y & 0xFFFFu), float((g.pad.y >> 16u) & 0xFFFFu));
+        float4 gi, spec_rt; float2 sao; float sao_valid;
+        sample_bilateral_half_bundle(
+            pc.sirius_guiding_enabled != 0u ? g.staging_count : 0xFFFFFFFFu, 0xFFFFFFFFu, ext, frag_coord.xy - vp_xy, N,
+            length(input.world_p - cam_pos), gi, sao, sao_valid, spec_rt
+        );
+        if (gi.a > 0.0f) {
+            ambient = gi.rgb;
+            env = lerp(env, gi.rgb, smoothstep(0.48f, 0.65f, rough));
+        }
+        if (sao_valid > 0.5f) sun_vis = sao.x;
+    }
+    float3 sun_light = SUN_RADIANCE * (sun_scale * sun_vis);
+    float3 diffuse = albedo * (ambient + sun_light * saturate(dot(N, sun)) / PI);
 
     // Screen-space IOR 1.5 refraction with subtle RGB chromatic dispersion over half-res HDR background
     if (transmission > 0.0f && pc.pad.z < 4096u && pc.fb_width > 0u && pc.fb_height > 0u) {
@@ -136,6 +155,6 @@ float4 fs_forward_alpha(AlphaVSOut input, float4 frag_coord : SV_Position) : SV_
         float3 refr_col = float3(bg_r, bg_g, bg_b) * absorb;
         diffuse = lerp(diffuse, refr_col, transmission);
     }
-    float3 col = emission + diffuse * (1.0f - fresnel) + env * fresnel + SUN_RADIANCE * sun_scale * spec;
+    float3 col = emission + diffuse * (1.0f - fresnel) + env * fresnel + sun_light * spec;
     return float4(max(col, float3(0.0f, 0.0f, 0.0f)), alpha);
 }
