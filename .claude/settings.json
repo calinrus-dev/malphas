@@ -90,6 +90,12 @@
             "if": "Bash(git *)",
             "command": "python3 \"${CLAUDE_PROJECT_DIR}/.claude/hooks/commit_gate.py\"",
             "timeout": 60
+          },
+          {
+            "type": "command",
+            "if": "Bash(gh pr *)",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR}/.claude/hooks/commit_gate.py\"",
+            "timeout": 30
           }
         ]
       }

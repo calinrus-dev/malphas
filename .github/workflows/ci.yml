@@ -31,6 +31,9 @@ jobs:
       - name: Check whitespace in the proposed changes
         if: github.event_name == 'pull_request'
         run: git diff --check HEAD^1 HEAD
+      - name: Check PR title, body, commits, and diff comments
+        if: github.event_name == 'pull_request'
+        run: python3 scripts/check_pr_text.py --ci
       - name: Check documentation, naming and layers
         run: python3 scripts/check_hygiene.py
       - name: Test contribution rules, project generator, and Win64 archive gate
