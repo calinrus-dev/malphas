@@ -96,7 +96,7 @@ Finish text entry with Enter or cancel with Escape before using shortcuts. F1 op
 | Fly in 3D | Start a right-button orbit drag, then hold W/S to move forward/back, A/D to strafe or Q/E to move down/up. Hold Shift during flight for more speed. |
 | Frame a selection | F centers the orbit target. **Fit** estimates framing for the selection and its children. |
 | Change view | 2 selects orthographic view and 3 returns to perspective. F11 or Shift+Space toggles the enlarged viewport. |
-| Transform in Edit | W selects Move, E rotates yaw and R scales. Release the camera drag first. V toggles the selected entity's Velocity component. |
+| Transform in Edit | W selects Move, E rotates and R scales. Release the camera drag first. V toggles the selected entity's Velocity component. |
 | Duplicate or delete | Ctrl+D duplicates every selected entity, without its children. Delete or Backspace removes every selected subtree. Each is one Undo step. Inspect children before deleting. |
 | Inspect rendering | G toggles Sirius GI guiding. L toggles the guide lobes. Both affect the scene's saved settings. |
 | Add an object | N spawns the next prefab. |
@@ -107,7 +107,7 @@ Finish text entry with Enter or cancel with Escape before using shortcuts. F1 op
 ## Select and edit
 
 1. Select an object in Scene or in the viewport. Click **Parent** in the inspector header to select the immediate parent and return to **All**. The scene root has no parent link. Search Scene by name or by an ID such as `#4`. Clear filters if they hide the selection. With focus in the tree, use arrow keys to navigate, Left and Right to collapse or expand, and Home and End to jump.
-2. Drag a value to preview a change. Enter a signed number for exact placement. Enter accepts valid input and Escape cancels. An unchanged field preserves the stored precision. Local position uses scene units, yaw uses radians and camera and sun angle labels indicate degrees. World values are read-only.
+2. Drag a value to preview a change. Enter a signed number for exact placement. Enter accepts valid input and Escape cancels. An unchanged field preserves the stored precision. Local position uses scene units, and the rotation (**RX**, **RY**, **RZ**) and the camera and sun angles use degrees. World values are read-only.
 3. Use the inspector search icon to filter properties. **Changed** compares supported fields with their component defaults. Use Tab and Shift+Tab between numeric inputs. A curved arrow beside a changed number restores its default. **Reset** affects the indicated section. Use named light, projection, sky and tone map choices. Unknown enum values stay intact until explicitly replaced.
 4. Ctrl-click to toggle members and Shift-click to select a range of visible rows. Mixed position and alignment controls appear above the primary object's properties. Individual property edits still affect the primary object. Select siblings for **Group**, **Align** or **Space**. Use **Ungroup** on the group to release the children. Drag a row onto another object to change its parent. Drop preserves world position by default. Hold Shift to retain local coordinates. Cycles are rejected.
 5. Check the History tab after an edit. Ctrl+Z undoes and Ctrl+Shift+Z or Ctrl+Y redoes. History stores up to 32 snapshots including the starting state. A new edit branches from the current revision. If an edit runs out of history memory the editor warns you, keeps the change and discards incompatible redo entries. Save to preserve it. Undo returns to the last complete snapshot.
@@ -152,18 +152,20 @@ Click the color swatch for Albedo tint, Emission or Light color. Choose a color 
 
 Use **Create** or send `{"tool":"spawn_primitive","kind":"first","x":0,"y":1,"z":0}`. Positions are local to the root. The built-in pool provides **Cube**, **Sphere** and **Torus** in Create and the palette. Agents can use `cube`, `sphere` and `torus` or their existing aliases `first`, `second` and `third`. An asset pack without a shape catalog exposes only slot order. Use `inspect_scene` and read `mesh_kinds` for the current names. Light kinds are `point`, `spot` and `directional`. Both `camera` and `group` work independently of the catalog.
 
-Use **+ Components** to attach a point light, camera, environment or animation to an existing entity. Agents can send `{"tool":"add_light"}`, `add_camera`, `add_environment` or `add_animation`. These tools use the selection unless you supply `entity_id`. Repeating an attachment fails and preserves its values. A scene takes one Environment, so a second attachment fails and the status line names its owner. Attaching animation creates a `SceneAnimator` with default settings.
+Use **+ Components** to attach a point light, camera, environment, animation or collider to an existing entity. Agents can send `{"tool":"add_light"}`, `add_camera`, `add_environment`, `add_animation` or `add_collider`. These tools use the selection unless you supply `entity_id`. Repeating an attachment fails and preserves its values. A scene takes one Environment, so a second attachment fails and the status line names its owner. Attaching animation creates a `SceneAnimator` with default settings.
 
 For a camera, send `{"tool":"set_scene_choice","field":"proj_kind","value":1}` to choose orthographic projection. An optional `entity_id` targets a specific entity. Choose an integer from the table after attaching the component. Each change supports Undo and Redo. The Camera component does not drive any view yet: the viewport and the Player use the orbit camera saved with the scene.
 
 | Component | Field | Options |
 | --- | --- | --- |
 | Camera | `proj_kind` | 0 perspective, 1 orthographic |
+| Collider | `shape` | 0 from the mesh, 1 box, 2 sphere, 3 capsule, 4 none |
 | Environment | `sky_mode` | 0 studio, 1 atmosphere, 2 dusk |
 | Environment | `tonemap_mode` | 0 AgX, 1 ACES, 2 neutral |
 
 - **Grid** toggles the perspective floor reference. **Fit** estimates framing from the selection and its children. The grid emphasizes every fifth division and fades toward the edges. Select an axis for a front, top or side view. **Back** restores the orbit from before the first axis change. **Home** restores the starting orbit. F11 or Shift+Space toggles the enlarged viewport.
-- Move along world axes or the object's yaw-aligned local axes. Rotation edits yaw. Scale uses local axes and clamps each value to 0.08–100. With a cataloged mesh selected, Ctrl+K → **Drop to Floor** places the mesh bottom at world Y = 0. The calculation uses the mesh minimum, scale and parent translation. Scene parenting currently propagates translation. A parent's yaw or non-uniform scale does not define a full inherited transform.
+- **World** and **Local** choose the axes for Move and Rotate. The rings turn the object about X, Y or Z, and the arrows and squares move it. Scale uses the axes of the object and clamps each value to 0.08-100. With a cataloged mesh selected, Ctrl+K -> **Drop to Floor** places the lowest point at world Y = 0. For a tilted object that is the lowest corner of the box around the mesh.
+- Everything below an object turns and moves with it, and each part keeps its own size: the scale of a parent does not reach its children. **RX**, **RY** and **RZ** are the pitch, yaw and roll in the parent. The roll applies first and the yaw last. Agents send `{"tool":"set_rotation","pitch":0,"yaw":90,"roll":0}` in degrees, and an angle that they leave out stays. The scene root does not turn. Spot and directional lights aim with their object.
 - Toggle **Snap** or hold Ctrl to snap temporarily. Click the interval to cycle move increments of 0.1, 0.5 or 1 unit, rotation increments of 5, 15 or 45 degrees and scale increments of 0.05, 0.1 or 0.25. Escape cancels the gesture.
 - B opens Assets. Filter by type, search a title and click or drag a card. Pin a card for the session. Recent keeps eight distinct prefab IDs. Use a wide drawer for favorites and recent filters. Ctrl+1, Ctrl+2 and Ctrl+3 toggle Scene, Inspector and Assets. Use the application menu to reset the layout.
 - P docks the profiler. On a wide display it can share the drawer with Assets. The 90-sample history shows reported GPU times and UI counts. A combined GPU pass includes other work. It cannot isolate UI rendering time.
@@ -175,6 +177,21 @@ Select a light or attach **Point light** using **+ Components**. **Enabled** inc
 Agents can issue `{"tool":"set_light","field":"intensity","value":35.5}` on the selection or supply `entity_id`. Fields include `enabled` (0 or 1), `kind` (0 directional, 1 point, 2 spot, 3 area), `color_r`, `color_g`, `color_b`, `intensity`, `range`, `dir_x`, `dir_y` and `dir_z`. Inspector and agent edits share the same validation, undo and redo.
 
 For a spot light, set **Inner cone (deg)** below **Outer cone (deg)** between 0 and 90 degrees. The inspector and `set_light` fields `inner_deg` and `outer_deg` use degrees. The ECS retains cosines. **Cast shadows** (`shadows` set to 0 or 1) requests a shadow ray when local RT shadows are enabled and the six-ray per-pixel budget permits it. The SDF path has no local shadows.
+
+## Colliders and bodies
+
+Every mesh collides in Play. **Velocity** (V) makes an object move, and without it the object is a fixed obstacle. Its shape comes from the mesh: a ball for a sphere, a capsule for a sphere stretched upwards and a box for the rest, never thinner than 0.3 units. Choose **+ Components -> Collider** to change that.
+
+| Property | Meaning |
+| --- | --- |
+| Shape | From the mesh, Box, Sphere, Capsule or None |
+| Width, Height, Depth | Parts of the size of the object. A sphere takes the largest one. A capsule stands along the height and takes the larger side as its diameter |
+| Friction, Restitution | From 0 to 1. Two bodies that touch use the geometric mean of their frictions and the lower restitution |
+| Mass | Kilograms, for an object with Velocity |
+
+A group with a collider is an invisible obstacle, 1 unit on each side before Width, Height and Depth. **None** lets everything pass, and with Velocity the object keeps moving at that speed. The parts of an object with Velocity do not collide, with a collider or without it.
+
+Agents send `{"tool":"add_collider"}` and then `{"tool":"set_scene_choice","field":"shape","value":2}`. `set_field` writes the numbers.
 
 ## Files and playback
 
@@ -207,9 +224,9 @@ Play stages another world in memory. Pause leaves that copy active. **Step One F
 To test physics on a scratch copy of `pedestal`, select the sphere in Edit, set Y to 2 and ensure it has Velocity. Use V once if the component is absent. Start Play and open Ctrl+K → **Toggle Physics Bounds in Play**. Pause and step to compare the collision box with the visible mesh. Stop and check the authored Y of 2. Keep any experiment you want under a separate scene name.
 
 - The built-in startup scene makes renderable objects with Velocity bob and turn during Play. Creating a scene or opening a saved scene disables this demo animation.
-- At Play startup the editor adds a ground plane at Y = 0. Eligible bodies with Velocity use dynamic boxes. Renderable objects without Velocity use static boxes when their world Y is above −0.2. Disabled entities, prefab definitions, transform-only groups and the parts of an object with Velocity are skipped.
+- At Play startup the editor adds a ground plane at Y = 0. Objects with Velocity are dynamic bodies. The rest are fixed obstacles when their world Y is above -0.2 or they have a [collider](#colliders-and-bodies). Disabled entities, prefab definitions, groups without a collider and the parts of an object with Velocity are skipped.
 - Bodies follow what the project does to its entities: a spawned, despawned, resized or moved entity has its new collider at the next physics step. A child with Velocity keeps the pose of its body, so moving its transform has no effect. The world holds 64 bodies more than the scene had entities at startup, and never fewer than 256.
-- Each box half-extent uses half the absolute scale with a minimum of 0.15 units per axis, and the box takes the rotation of the entity. The sphere and torus therefore have box-shaped collision bounds. A box with Velocity can tip over and roll. Its parts turn with it and keep their size. One that hangs from another object with Velocity shows only its yaw. The scene stores one yaw per entity, and Stop restores it. The overlay checks at most the first 96 body slots.
+- A collider takes the rotation of its entity. An object with Velocity can tip over and roll. Its parts turn with it and keep their size. One that hangs from another object with Velocity shows only its yaw. The overlay checks at most the first 96 body slots.
 - Physics runs before the project's tick. While a text widget consumes the keyboard or the camera is being dragged, the project input map clears held keys. Release the drag or finish the edit, then press the movement key again.
 
 ### Closing the Linux window

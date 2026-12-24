@@ -1,6 +1,6 @@
-from std.math import acos, cos, round, sin, sqrt
+from std.math import acos, asin, atan2, cos, round, sin, sqrt
 from std.sys import size_of
-from math.vec import TILE_WIDTH, TileF32, Vec3f
+from math.vec import PI, TILE_WIDTH, TileF32, Vec3f
 
 comptime TileBool = SIMD[DType.bool, TILE_WIDTH]
 comptime TileI32 = SIMD[DType.int32, TILE_WIDTH]
@@ -140,6 +140,22 @@ struct Quat(TrivialRegisterPassable):
             cx * cy * sz + sx * sy * cz,
             cx * cy * cz - sx * sy * sz,
         ).normalized()
+
+    @staticmethod
+    def from_angles(pitch: Float32, yaw: Float32, roll: Float32) -> Self:
+        """Radians about X, Y and Z: the roll first, then the pitch and then the yaw, all about the axes of the parent."""
+        return Self.from_yaw(yaw).mul(
+            Self(sin(pitch * 0.5), 0.0, 0.0, cos(pitch * 0.5)).mul(Self(0.0, 0.0, sin(roll * 0.5), cos(roll * 0.5)))
+        )
+
+    def angles(self) -> Vec3f:
+        """The pitch, yaw and roll of `from_angles`. Looking straight up or down, all the turn counts as yaw."""
+        var x = self.rotate_vec3(Vec3f(1.0, 0.0, 0.0))
+        var y = self.rotate_vec3(Vec3f(0.0, 1.0, 0.0))
+        var z = self.rotate_vec3(Vec3f(0.0, 0.0, 1.0))
+        if abs(z.y) > 0.999999:
+            return Vec3f(PI * Float32(-0.5 if z.y > 0.0 else 0.5), atan2(-x.z, x.x), 0.0)
+        return Vec3f(asin(-z.y), atan2(z.x, z.z), atan2(x.y, y.y))
 
     @always_inline
     def dot(self, b: Self) -> Float32:

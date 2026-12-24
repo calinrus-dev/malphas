@@ -89,31 +89,25 @@ struct RowLanes[W: SIMDLength](TrivialRegisterPassable):
 comptime RowBlock = RowLanes[TILE_WIDTH]
 
 
+comptime RowHalf = SIMD[DType.float32, 4]
+
+
 @always_inline
-def _transposed(r: RowBlock) -> RowBlock:
-    """Turns eight rows into eight components, and back."""
-    var ab0 = r.a.shuffle[0, 8, 1, 9, 4, 12, 5, 13](r.b)
-    var ab1 = r.a.shuffle[2, 10, 3, 11, 6, 14, 7, 15](r.b)
-    var cd0 = r.c.shuffle[0, 8, 1, 9, 4, 12, 5, 13](r.d)
-    var cd1 = r.c.shuffle[2, 10, 3, 11, 6, 14, 7, 15](r.d)
-    var ef0 = r.e.shuffle[0, 8, 1, 9, 4, 12, 5, 13](r.f)
-    var ef1 = r.e.shuffle[2, 10, 3, 11, 6, 14, 7, 15](r.f)
-    var gh0 = r.g.shuffle[0, 8, 1, 9, 4, 12, 5, 13](r.h)
-    var gh1 = r.g.shuffle[2, 10, 3, 11, 6, 14, 7, 15](r.h)
-    var p0 = ab0.shuffle[0, 1, 8, 9, 4, 5, 12, 13](cd0)
-    var p1 = ab0.shuffle[2, 3, 10, 11, 6, 7, 14, 15](cd0)
-    var p2 = ab1.shuffle[0, 1, 8, 9, 4, 5, 12, 13](cd1)
-    var p3 = ab1.shuffle[2, 3, 10, 11, 6, 7, 14, 15](cd1)
-    var q0 = ef0.shuffle[0, 1, 8, 9, 4, 5, 12, 13](gh0)
-    var q1 = ef0.shuffle[2, 3, 10, 11, 6, 7, 14, 15](gh0)
-    var q2 = ef1.shuffle[0, 1, 8, 9, 4, 5, 12, 13](gh1)
-    var q3 = ef1.shuffle[2, 3, 10, 11, 6, 7, 14, 15](gh1)
-    return RowBlock(
-        p0.shuffle[0, 1, 2, 3, 8, 9, 10, 11](q0), p1.shuffle[0, 1, 2, 3, 8, 9, 10, 11](q1),
-        p2.shuffle[0, 1, 2, 3, 8, 9, 10, 11](q2), p3.shuffle[0, 1, 2, 3, 8, 9, 10, 11](q3),
-        p0.shuffle[4, 5, 6, 7, 12, 13, 14, 15](q0), p1.shuffle[4, 5, 6, 7, 12, 13, 14, 15](q1),
-        p2.shuffle[4, 5, 6, 7, 12, 13, 14, 15](q2), p3.shuffle[4, 5, 6, 7, 12, 13, 14, 15](q3),
+def turned_halves(a: TileF32, b: TileF32, c: TileF32, d: TileF32) -> Tuple[TileF32, TileF32, TileF32, TileF32]:
+    """Turns the rows of the 4 x 4 block in each half into its columns, and back."""
+    var ab0 = a.shuffle[0, 8, 1, 9, 4, 12, 5, 13](b)
+    var ab1 = a.shuffle[2, 10, 3, 11, 6, 14, 7, 15](b)
+    var cd0 = c.shuffle[0, 8, 1, 9, 4, 12, 5, 13](d)
+    var cd1 = c.shuffle[2, 10, 3, 11, 6, 14, 7, 15](d)
+    return (
+        ab0.shuffle[0, 1, 8, 9, 4, 5, 12, 13](cd0), ab0.shuffle[2, 3, 10, 11, 6, 7, 14, 15](cd0),
+        ab1.shuffle[0, 1, 8, 9, 4, 5, 12, 13](cd1), ab1.shuffle[2, 3, 10, 11, 6, 7, 14, 15](cd1),
     )
+
+
+@always_inline
+def two_halves(p: RowPtr, q: RowPtr) -> TileF32:
+    return TileF32(0.0).insert[offset=0](p.unsafe_load[width=4](0)).insert[offset=4](q.unsafe_load[width=4](0))
 
 
 @always_inline
@@ -123,33 +117,38 @@ def gather_row[W: SIMDLength, //](world: PhysicsWorld, idx: SIMD[DType.uint32, W
     var none = SIMD[DType.float32, W](0.0)
     var out = RowLanes[W](none, none, none, none, none, none, none, none)
     comptime for i in range(0, W, TILE_WIDTH):
-        var r = _transposed(RowBlock(
-            base.unsafe_load[width=TILE_WIDTH](Int(idx[i + 0]) * STATE_FLOATS),
-            base.unsafe_load[width=TILE_WIDTH](Int(idx[i + 1]) * STATE_FLOATS),
-            base.unsafe_load[width=TILE_WIDTH](Int(idx[i + 2]) * STATE_FLOATS),
-            base.unsafe_load[width=TILE_WIDTH](Int(idx[i + 3]) * STATE_FLOATS),
-            base.unsafe_load[width=TILE_WIDTH](Int(idx[i + 4]) * STATE_FLOATS),
-            base.unsafe_load[width=TILE_WIDTH](Int(idx[i + 5]) * STATE_FLOATS),
-            base.unsafe_load[width=TILE_WIDTH](Int(idx[i + 6]) * STATE_FLOATS),
-            base.unsafe_load[width=TILE_WIDTH](Int(idx[i + 7]) * STATE_FLOATS),
-        ))
-        out.a = out.a.insert[offset=i](r.a)
-        out.b = out.b.insert[offset=i](r.b)
-        out.c = out.c.insert[offset=i](r.c)
-        out.d = out.d.insert[offset=i](r.d)
-        out.e = out.e.insert[offset=i](r.e)
-        out.f = out.f.insert[offset=i](r.f)
-        out.g = out.g.insert[offset=i](r.g)
-        out.h = out.h.insert[offset=i](r.h)
+        var p0 = base.unsafe_offset(Int(idx[i + 0]) * STATE_FLOATS)
+        var p1 = base.unsafe_offset(Int(idx[i + 1]) * STATE_FLOATS)
+        var p2 = base.unsafe_offset(Int(idx[i + 2]) * STATE_FLOATS)
+        var p3 = base.unsafe_offset(Int(idx[i + 3]) * STATE_FLOATS)
+        var p4 = base.unsafe_offset(Int(idx[i + 4]) * STATE_FLOATS)
+        var p5 = base.unsafe_offset(Int(idx[i + 5]) * STATE_FLOATS)
+        var p6 = base.unsafe_offset(Int(idx[i + 6]) * STATE_FLOATS)
+        var p7 = base.unsafe_offset(Int(idx[i + 7]) * STATE_FLOATS)
+        var a, b, c, d = turned_halves(two_halves(p0, p4), two_halves(p1, p5), two_halves(p2, p6), two_halves(p3, p7))
+        var e, f, g, h = turned_halves(
+            two_halves(p0.unsafe_offset(4), p4.unsafe_offset(4)), two_halves(p1.unsafe_offset(4), p5.unsafe_offset(4)),
+            two_halves(p2.unsafe_offset(4), p6.unsafe_offset(4)), two_halves(p3.unsafe_offset(4), p7.unsafe_offset(4)),
+        )
+        out.a = out.a.insert[offset=i](a)
+        out.b = out.b.insert[offset=i](b)
+        out.c = out.c.insert[offset=i](c)
+        out.d = out.d.insert[offset=i](d)
+        out.e = out.e.insert[offset=i](e)
+        out.f = out.f.insert[offset=i](f)
+        out.g = out.g.insert[offset=i](g)
+        out.h = out.h.insert[offset=i](h)
     return out
 
 
 @always_inline
-def _store_row[only_moving: Bool](base: RowPtr, idx: UInt32, r: TileF32):
+def _store_row[only_moving: Bool](base: RowPtr, idx: UInt32, low: RowHalf, high: RowHalf):
     comptime if only_moving:
-        if r[3] == Float32(0.0):
+        if low[3] == Float32(0.0):
             return
-    base.unsafe_store[width=TILE_WIDTH](Int(idx) * STATE_FLOATS, r)
+    var row = base.unsafe_offset(Int(idx) * STATE_FLOATS)
+    row.unsafe_store[width=4](0, low)
+    row.unsafe_store[width=4](4, high)
 
 
 @always_inline
@@ -168,19 +167,22 @@ def scatter_row[W: SIMDLength, //, only_moving: Bool = False](
 ):
     var base = state_row(world, 0, row)
     comptime for i in range(0, W, TILE_WIDTH):
-        var r = _transposed(RowBlock(
-            block.a.slice[TILE_WIDTH, offset=i](), block.b.slice[TILE_WIDTH, offset=i](), block.c.slice[TILE_WIDTH, offset=i](),
-            block.d.slice[TILE_WIDTH, offset=i](), block.e.slice[TILE_WIDTH, offset=i](), block.f.slice[TILE_WIDTH, offset=i](),
+        var p0, p1, p2, p3 = turned_halves(
+            block.a.slice[TILE_WIDTH, offset=i](), block.b.slice[TILE_WIDTH, offset=i](),
+            block.c.slice[TILE_WIDTH, offset=i](), block.d.slice[TILE_WIDTH, offset=i](),
+        )
+        var q0, q1, q2, q3 = turned_halves(
+            block.e.slice[TILE_WIDTH, offset=i](), block.f.slice[TILE_WIDTH, offset=i](),
             block.g.slice[TILE_WIDTH, offset=i](), block.h.slice[TILE_WIDTH, offset=i](),
-        ))
-        _store_row[only_moving](base, idx[i + 0], r.a)
-        _store_row[only_moving](base, idx[i + 1], r.b)
-        _store_row[only_moving](base, idx[i + 2], r.c)
-        _store_row[only_moving](base, idx[i + 3], r.d)
-        _store_row[only_moving](base, idx[i + 4], r.e)
-        _store_row[only_moving](base, idx[i + 5], r.f)
-        _store_row[only_moving](base, idx[i + 6], r.g)
-        _store_row[only_moving](base, idx[i + 7], r.h)
+        )
+        _store_row[only_moving](base, idx[i + 0], p0.slice[4, offset=0](), q0.slice[4, offset=0]())
+        _store_row[only_moving](base, idx[i + 1], p1.slice[4, offset=0](), q1.slice[4, offset=0]())
+        _store_row[only_moving](base, idx[i + 2], p2.slice[4, offset=0](), q2.slice[4, offset=0]())
+        _store_row[only_moving](base, idx[i + 3], p3.slice[4, offset=0](), q3.slice[4, offset=0]())
+        _store_row[only_moving](base, idx[i + 4], p0.slice[4, offset=4](), q0.slice[4, offset=4]())
+        _store_row[only_moving](base, idx[i + 5], p1.slice[4, offset=4](), q1.slice[4, offset=4]())
+        _store_row[only_moving](base, idx[i + 6], p2.slice[4, offset=4](), q2.slice[4, offset=4]())
+        _store_row[only_moving](base, idx[i + 7], p3.slice[4, offset=4](), q3.slice[4, offset=4]())
 
 
 @always_inline

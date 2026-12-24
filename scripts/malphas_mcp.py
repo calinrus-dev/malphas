@@ -32,7 +32,7 @@ MAX_FRAME_BYTES = 1 << 20
 # Top-level arguments read by the Workbench command parser and the PAL read tools.
 SCENE_ARG_KEYS = frozenset(
     """accent_hex action after axis blend bone comp_id confirm dist enabled entity_id field field_idx hex id keep_world
-    kind label light limit max_w mode name ortho_zoom parent_id path pitch prefab role scale scope section slot target
+    kind label light limit max_w mode name ortho_zoom parent_id path pitch prefab role roll scale scope section slot target
     target_x target_y target_z value visible weight x y yaw z""".split()
 )
 # Writes and their approval stay with the editor's user.

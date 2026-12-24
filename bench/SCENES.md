@@ -73,9 +73,7 @@ The probe reads back 16 slices in each cascade. It requires every sampled byte t
 
 ### Guide BVH comparison
 
-The [guide comparison](../tests/check_guide.sh) is currently blocked at shader compilation. The [probe](../tests/guide_probe.slang) calls the removed `resolve_inst_sirius` helper. The [production shader](../shaders/sirius_guide.slang) uses `visibility_slot`. Until the probe and its entity mapping match the shader, record this check as blocked.
-
-After that repair, run `pixi run bash tests/check_guide.sh` on the same GPU. The [fixture](../tests/test_guide_bvh.c) compares a full scan and the software guide BVH for 256 rays in each of ten arrangements. Check shadow and bounce hits, material, depth and entity lookup, including late instances, partial upload, self-exclusion, equal distances, rotating anchors and empty coverage. The guide uses mesh proxies. Triangle and alpha-mask coverage need separate checks.
+Run `pixi run bash tests/check_guide.sh`. The [fixture](../tests/test_guide_bvh.c) compares a full scan and the software guide BVH for 256 rays in each of ten arrangements. It checks shadow and bounce hits, material, depth and entity lookup, including late instances, partial upload, self-exclusion, equal distances, rotating anchors and empty coverage. The guide uses mesh proxies. Triangle and alpha-mask coverage need separate checks.
 
 Use [the separate light test](LIGHTS.md) for 0–1024 unshadowed points. A count of emissive triangles is neither a count of local lights nor a measure of samples per pixel.
 

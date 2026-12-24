@@ -15,6 +15,7 @@ from ecs.slab import (
     slab_col_f32, slab_has_col, slab_header,
 )
 from ecs.world import ecs_get_telemetry, ecs_is_alive
+from math.xform import Quat
 from scene.scene_prefabs import (
     PREFAB_AMBER, PREFAB_CHROME_ORB, PREFAB_COLUMN, PREFAB_EMERALD, PREFAB_GOLD_ORB,
     PREFAB_LIGHT_CANOPY, PREFAB_MONOLITH, PREFAB_PEDESTAL, PREFAB_WALL_BACK,
@@ -25,6 +26,7 @@ from scene.scene_state import scene_root, scene_state_get
 from renderer.planner import project_world_to_screen
 from workbench.state_fmt import bytes_eq as _bytes_eq
 from workbench.light_properties import light_property_command
+from workbench.rotation import DEGREES, object_angles
 from ui.ui import ui_parse_hex_color
 from workbench.documents import agent_file_action
 from scene.scene_components import rhi_lookup_scene_comp_ids
@@ -42,7 +44,7 @@ from workbench.commands import (
     CMD_ALIGN, CMD_BIND_ROLE, CMD_DISTRIBUTE, CMD_GROUP, CMD_UNGROUP, CMD_REPARENT,
     CMD_PLAY_STEP, CMD_PLAY_STOP, CMD_PLAY_TOGGLE, CMD_REDO, CMD_UNDO,
     CMD_SET_ANIM, CMD_SET_CAMERA, CMD_SET_COLOR, CMD_SET_FIELD_F32, CMD_SET_SELECTION,
-    CMD_SET_SIRIUS_GI, CMD_SET_THEME, CMD_SET_TRANSFORM, CMD_SET_VIEW_MODE, CMD_SET_VISIBILITY,
+    CMD_SET_ROTATION, CMD_SET_SIRIUS_GI, CMD_SET_THEME, CMD_SET_TRANSFORM, CMD_SET_VIEW_MODE, CMD_SET_VISIBILITY,
     CMD_SPAWN, CMD_SPAWN_PRIMITIVE, CMD_SPAWN_CHILD, CMD_SRC_AGENT,
     CMD_TOGGLE_DATA, CMD_TOGGLE_VELOCITY, CommandResult, EditorCommand, editor_dispatch_command,
 )
@@ -373,6 +375,19 @@ def ai_execute_tool_json(
         if _json_get_f32(req_ptr, req_len, "scale", cmd.f3): cmd.flags |= CMD_FLAG_HAS_SCALE
         if _json_get_f32(req_ptr, req_len, "yaw", cmd.f4): cmd.flags |= CMD_FLAG_HAS_YAW
         known = cmd.flags != 0
+    elif _bytes_eq(tim, tlen, "set_rotation"):
+        # Degrees in the parent. An angle that the request leaves out keeps its value.
+        known = ecs_is_alive(state.ecs, target)
+        if known:
+            var a = object_angles(state.ecs, target) * DEGREES
+            known = _json_get_f32(req_ptr, req_len, "pitch", a.x)
+            known |= _json_get_f32(req_ptr, req_len, "yaw", a.y)
+            known |= _json_get_f32(req_ptr, req_len, "roll", a.z)
+            var q = Quat.from_angles(a.x / DEGREES, a.y / DEGREES, a.z / DEGREES)
+            cmd.kind = CMD_SET_ROTATION
+            cmd.entity_id = target
+            cmd.arg0 = 1
+            cmd.f0 = q.x; cmd.f1 = q.y; cmd.f2 = q.z; cmd.f3 = q.w
     elif _bytes_eq(tim, tlen, "set_inspector_section"):
         cmd.kind = CMD_SET_INSPECTOR_SECTION
         known = _json_get_u32(req_ptr, req_len, "section", cmd.arg0)

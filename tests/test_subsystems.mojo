@@ -87,10 +87,13 @@ from ecs.world import (
     WorldBasis,
     ecs_basis_component,
     ecs_despawn,
+    ecs_frame,
     ecs_get_planar_fast,
     ecs_get_planar_leaf_ptr,
     ecs_get_telemetry,
+    ecs_has_component,
     ecs_is_alive,
+    ecs_place_entity,
     ecs_propagate_waves,
     ecs_set_local_pos,
     ecs_set_rotation,
@@ -102,11 +105,17 @@ from ecs.world import (
     ecs_world_snapshot_load,
     ecs_world_snapshot_save,
 )
+from scene.scene_refs import ecs_set_authored_mesh
+from scene.scene_runtime import scene_world_init
 from scene.scene_components import (
     CAMERA_LIGHT_ARRAY_OFFSET,
     CAMERA_LIGHT_HEADER_OFFSET,
     CAMERA_SUN_AZIMUTH_OFFSET,
     CAMERA_SUN_ELEVATION_OFFSET,
+    COLLIDER_BOX,
+    COLLIDER_CAPSULE,
+    COLLIDER_NONE,
+    Collider,
     ENV_FLAG_AMBIENT,
     GpuLight64,
     GpuLightEnvHeader32,
@@ -141,7 +150,7 @@ from scene.scene_components import (
 from renderer.planner import build_camera_from_component
 from audio import MalphasAudioWorld
 from math.vec import Vec3f
-from physics import PhysicsWorld, physics_raycast, physics_world_destroy
+from physics import SHAPE_BOX, SHAPE_CAPSULE, SHAPE_SPHERE, PhysicsWorld, physics_raycast, physics_world_destroy
 from physics.world import body_quat, load_vec3
 from sim_runtime import sim_build_physics, sim_step_physics_with_audio
 
@@ -469,6 +478,12 @@ def test_xform_quat_and_mat3x4_parity() raises:
         var x = q.rotate_vec3(Vec3f(1, 0, 0)); var y = q.rotate_vec3(Vec3f(0, 1, 0))
         assert_almost_equal(abs(Quat.from_axes(x * 4.0, y * 0.1 + x * 0.3).dot(q)), Float32(1.0), atol=1e-5)
         assert_equal(Quat.from_axes(x, x * -2.0).w, Float32(1.0))
+        # Pitch, yaw and roll come back. Looking straight up or down, the rotation does.
+        var a = Vec3f((_lcg_f32(rng) - 0.5) * 3.1, (_lcg_f32(rng) - 0.5) * 6.2, (_lcg_f32(rng) - 0.5) * 6.2)
+        assert_true((Quat.from_angles(a.x, a.y, a.z).angles() - a).length() < 2e-3)
+        var up = Quat.from_angles(PI * Float32(0.5 if i % 2 == 0 else -0.5), a.y, a.z)
+        a = up.angles()
+        assert_almost_equal(abs(Quat.from_angles(a.x, a.y, a.z).dot(up)), Float32(1.0), atol=1e-5)
     var p_q = QuatTile(TileF32(0.0), TileF32(0.0), TileF32(0.0), TileF32(1.0))
     var c_q = QuatTile(TileF32(0.0), TileF32(0.0), TileF32(0.0), TileF32(1.0))
     var p_px = TileF32(0.0); var p_py = TileF32(0.0); var p_pz = TileF32(0.0)
@@ -1143,6 +1158,28 @@ def test_milestone9_scene_components_lights_camera_primitives_and_roundtrip() ra
     _tracker_end(tr)
 
 
+def test_a_spot_light_aims_with_its_entity() raises:
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _tracked_alloc, 64, _tracked_free), Int32(0))
+    var cids = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
+    var arm = ecs_spawn_archetype(
+        w, _tracked_alloc, _tracked_free, COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY, 0, INVALID_ENTITY, 0, 2, 0
+    )
+    var lamp = ecs_spawn_primitive(w, cids, PRIM_SPOT_LIGHT, 1, 0, 0, _tracked_alloc, _tracked_free, arm)
+    # It points down. Its arm turns a quarter about Z and carries it along.
+    assert_true(ecs_place_entity(w, _tracked_alloc, _tracked_free, arm, Vec3f(0, 2, 0), Quat.from_axis_angle(Vec3f(0, 0, 1), PI * 0.5)))
+    _ = ecs_propagate_waves(w)
+    comptime bytes = UInt64(CAMERA_LIGHT_ARRAY_OFFSET + 64)
+    var mem = _tracked_alloc(bytes, 64).value()
+    assert_equal(rhi_sync_world_lights_and_env(w, UInt64(Int(mem))), UInt32(1))
+    var light = Pointer[GpuLight64, ImmAnyOrigin](unsafe_from_address=Int(mem) + CAMERA_LIGHT_ARRAY_OFFSET)[]
+    assert_true((Vec3f(light.dir_x, light.dir_y, light.dir_z) - Vec3f(1, 0, 0)).length() < 1e-5)
+    assert_true((Vec3f(light.pos_x, light.pos_y, light.pos_z) - Vec3f(0, 3, 0)).length() < 1e-5)
+    assert_true(ecs_is_alive(w, lamp))
+    _tracked_free(mem, bytes)
+    ecs_world_destroy(w, _tracked_free)
+
+
 def test_scene_light_counts_and_gpu_capacity() raises:
     var tr = _tracker_begin()
     var w = EcsWorld.empty()
@@ -1454,6 +1491,84 @@ def test_scene_bodies_fall_over_with_their_parts() raises:
         var at = load_vec3(physics, physics.off_px, physics.off_py, physics.off_pz, 3)
         assert_true((at - Vec3f(10, 4, 0) - base.rotate_vec3(Vec3f(1, 0, 0))).length() < 1e-4)
         assert_true((load_vec3(physics, physics.off_hx, physics.off_hy, physics.off_hz, 3) - Vec3f(2, 0.25, 0.5)).length() < 1e-4)
+
+    # A body in the turned group moves in the world, and its local values are in the axes of the group.
+    var parcel = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN | COMP_VELOCITY, 0, group, 0, 3, 6, 0, 0, 0, 1, 2, 1)
+    _ = ecs_propagate_waves(w)
+    for _ in range(90):
+        _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, Float32(1.0 / 60.0))
+        _ = ecs_propagate_waves(w)
+        var at = ecs_get_telemetry(w, parcel)
+        assert_true((Vec3f(at.world_x, at.world_y, at.world_z) - load_vec3(physics, physics.off_px, physics.off_py, physics.off_pz, 4)).length() < 1e-4)
+        assert_true((ecs_frame(w, parcel).y - body_quat(physics, 4).rotate_vec3(Vec3f(0, 2, 0))).length() < 1e-4)
+    assert_true(ecs_has_component(w, parcel, ecs_basis_component(w)))
+    keep(scratch)
+    physics_world_destroy(physics, _tracked_free)
+    ecs_world_destroy(w, _tracked_free)
+
+
+def test_scene_colliders_take_the_shape_of_the_mesh() raises:
+    comptime DRAWN = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
+    comptime DT = Float32(1.0 / 60.0)
+    var w = EcsWorld.empty()
+    assert_equal(scene_world_init(w, _tracked_alloc, 0, 1024, _tracked_free), Int32(0))
+    var ids = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
+
+    def spawn(mut w: EcsWorld, mask: UInt64, mesh: UInt32, x: Float32, y: Float32, size: Vec3f) raises -> UInt64:
+        var eid = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, mask, 0, INVALID_ENTITY, x, y, 0, 0, 0, 0, size.x, size.y, size.z)
+        if mesh != 0:
+            assert_true(ecs_set_authored_mesh(w, _tracked_alloc, _tracked_free, eid, mesh))
+        return eid
+
+    # The kind of each mesh, its size, and the shape and half extents of its body.
+    var ball = spawn(w, DRAWN | COMP_VELOCITY, PRIM_SPHERE, 0, 5, Vec3f(1, 1, 1))
+    _ = spawn(w, DRAWN, PRIM_CAPSULE, 10, 5, Vec3f(0.7, 1.7, 0.7))
+    _ = spawn(w, DRAWN, PRIM_SPHERE, 20, 5, Vec3f(2, 0.5, 2))
+    _ = spawn(w, DRAWN, PRIM_CUBE, 30, 5, Vec3f(1, 2, 0.1))
+    var wall = spawn(w, DRAWN & ~COMP_RENDER, 0, 40, -3, Vec3f(1, 1, 1))
+    var ghost = spawn(w, DRAWN, PRIM_CUBE, 50, 5, Vec3f(1, 1, 1))
+    _ = spawn(w, DRAWN & ~COMP_RENDER, 0, 60, 5, Vec3f(1, 1, 1))  # A group without a collider
+    var ramp = spawn(w, DRAWN, PRIM_CUBE, 0, 4, Vec3f(20, 0.4, 4))
+    assert_true(ecs_set_rotation(w, _tracked_alloc, _tracked_free, ramp, Quat.from_axis_angle(Vec3f(0, 0, 1), -0.3)))
+    var look = Collider(COLLIDER_BOX, 6, 4, 0.1, 0.9, 0.0, 1.0)
+    assert_true(ecs_set_typed(w, _tracked_alloc, _tracked_free, wall, ids.collider_cid, look))
+    look.shape = COLLIDER_NONE
+    assert_true(ecs_set_typed(w, _tracked_alloc, _tracked_free, ghost, ids.collider_cid, look))
+    _ = ecs_propagate_waves(w)
+    var physics = PhysicsWorld.empty()
+    var audio = MalphasAudioWorld.empty()
+    var scratch = Array[UInt8, 64](fill=255)
+    var sp = UInt64(Int(scratch.unsafe_ptr()))
+    assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
+    assert_equal(physics.body_count, 7)  # With the ground
+    var kinds = [SHAPE_SPHERE, SHAPE_CAPSULE, SHAPE_BOX, SHAPE_BOX, SHAPE_BOX]
+    var halves = [Vec3f(0.5, 0.5, 0.5), Vec3f(0.35, 0.5, 0.35), Vec3f(1, 0.25, 1), Vec3f(0.5, 1, 0.15), Vec3f(3, 2, 0.05)]
+    for i in range(5):
+        assert_equal(physics.u32_col(physics.off_shape)[unsafe_offset=i + 1], kinds[i])
+        assert_true((load_vec3(physics, physics.off_hx, physics.off_hy, physics.off_hz, i + 1) - halves[i]).length() < 1e-5)
+
+    # The ball rolls down the ramp without slipping: it turns as fast as it advances.
+    for _ in range(100):
+        _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, DT)
+        _ = ecs_propagate_waves(w)
+    var vel = load_vec3(physics, physics.off_vx, physics.off_vy, physics.off_vz, 1)
+    var spin = load_vec3(physics, physics.off_wx, physics.off_wy, physics.off_wz, 1)
+    assert_true(vel.x > 1.0)
+    assert_almost_equal(-spin.z * 0.5, vel.length(), atol=0.05)
+
+    # An edit while it runs takes effect at the next step, and the body keeps its motion.
+    var heavy = Collider(COLLIDER_CAPSULE, 1, 2, 1, 0.3, 0.4, 5.0)
+    assert_true(ecs_set_typed(w, _tracked_alloc, _tracked_free, ball, ids.collider_cid, heavy))
+    for _ in range(3):
+        _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, DT)
+    var hit = -1
+    for b in range(physics.high_water):
+        if physics.u64_col(physics.off_entity)[unsafe_offset=b] == ball and (physics.u32_col(physics.off_flags)[unsafe_offset=b] & 1) != 0:
+            hit = b
+    assert_equal(physics.u32_col(physics.off_shape)[unsafe_offset=hit], SHAPE_CAPSULE)
+    assert_almost_equal(physics.f32_col(physics.off_inv_mass)[unsafe_offset=hit], Float32(0.2), atol=1e-6)
+    assert_almost_equal(physics.f32_col(physics.off_friction)[unsafe_offset=hit], Float32(0.3), atol=1e-6)
+    assert_true(load_vec3(physics, physics.off_vx, physics.off_vy, physics.off_vz, hit).length() > 0.7 * vel.length())
     keep(scratch)
     physics_world_destroy(physics, _tracked_free)
     ecs_world_destroy(w, _tracked_free)

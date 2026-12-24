@@ -2,10 +2,11 @@ from std.math import atan2, sqrt
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from ecs.archetype import INVALID_ENTITY, make_entity_id
 from ecs.query import sincos_tile
-from ecs.world import EcsWorld, ecs_get_telemetry
-from math.vec import TileF32
+from ecs.world import EcsWorld, EntityFrame, ecs_frame, ecs_get_telemetry
+from math.vec import TileF32, Vec3f
+from math.xform import Quat
 from renderer.planner import CameraDataGPU, ScreenProj, project_world_to_screen
-from scene.scene_state import CAM_DIST_MAX, scene_state_get, scene_state_set
+from scene.scene_state import CAM_DIST_MAX, scene_root, scene_state_get, scene_state_set
 from ui.ui import (
     UI_BTN_LEFT,
     UI_BTN_MIDDLE,
@@ -23,6 +24,7 @@ from ui.ui import (
     ui_panel,
     ui_push_prim,
 )
+from workbench.rotation import turns_alone
 from workbench.spatial import draw_ground_grid, draw_spatial_controls, read_render_transform
 from workbench.spatial_drag import finish_drag, preview_drag
 from workbench.state import (
@@ -264,24 +266,36 @@ def _sincos_f32(ang: Float32, mut out_s: Float32, mut out_c: Float32):
     out_c = sc[1][0]
 
 
+def _project(cam: CameraDataGPU, vp: UiRect, f: EntityFrame, x: Float32, y: Float32, z: Float32) -> ScreenProj:
+    """A point given along the axes of `f`, on the screen."""
+    var at = f.at + f.carry(Vec3f(x, y, z))
+    return project_world_to_screen(cam, at.x, at.y, at.z, vp.x, vp.y, vp.w, vp.h)
+
+
+@always_inline
+def _ring_point(
+    cam: CameraDataGPU, vp: UiRect, f: EntityFrame, axis: UInt32, rad: Float32, angle: Float32
+) -> ScreenProj:
+    """A point of the ring that turns about one axis of `f`."""
+    var sa: Float32 = 0.0
+    var ca: Float32 = 1.0
+    _sincos_f32(angle, sa, ca)
+    if axis == GIZMO_AXIS_X: return _project(cam, vp, f, 0, rad * ca, rad * sa)
+    if axis == GIZMO_AXIS_Y: return _project(cam, vp, f, rad * ca, 0, rad * sa)
+    return _project(cam, vp, f, rad * ca, rad * sa, 0)
+
+
 def _dist_to_rotate_ring(
-    cam: CameraDataGPU, vp: UiRect,
-    ox: Float32, oy: Float32, oz: Float32, rad: Float32,
-    mx: Float32, my: Float32,
+    cam: CameraDataGPU, vp: UiRect, f: EntityFrame, axis: UInt32, rad: Float32, mx: Float32, my: Float32
 ) -> Float32:
     comptime SEGS: Int = 28
     comptime STEP: Float32 = 6.283185307179586 / Float32(SEGS)
     var best: Float32 = 1e9
-    var prev = project_world_to_screen(cam, ox + rad, oy, oz, vp.x, vp.y, vp.w, vp.h)
+    var prev = _ring_point(cam, vp, f, axis, rad, 0)
     for i in range(1, SEGS + 1):
-        var ang = Float32(i) * STEP
-        var sa: Float32 = 0.0; var ca: Float32 = 1.0
-        _sincos_f32(ang, sa, ca)
-        var cur = project_world_to_screen(cam, ox + rad * ca, oy, oz + rad * sa, vp.x, vp.y, vp.w, vp.h)
+        var cur = _ring_point(cam, vp, f, axis, rad, Float32(i) * STEP)
         if prev.visible and cur.visible:
-            var d = _dist_point_to_seg(mx, my, prev.sx, prev.sy, cur.sx, cur.sy)
-            if d < best:
-                best = d
+            best = min(best, _dist_point_to_seg(mx, my, prev.sx, prev.sy, cur.sx, cur.sy))
         prev = cur
     return best
 
@@ -330,9 +344,7 @@ def _draw_plane_handle(
 
 
 def _draw_rotate_gizmo(
-    mut state: EditorWorldState, vp: UiRect,
-    ox: Float32, oy: Float32, oz: Float32,
-    p_o: ScreenProj, axis_len: Float32, active_ax: UInt32,
+    mut state: EditorWorldState, vp: UiRect, f: EntityFrame, p_o: ScreenProj, axis_len: Float32, active_ax: UInt32,
 ):
     comptime SEGS: Int = 64
     comptime STEP: Float32 = 6.283185307179586 / Float32(SEGS)
@@ -344,7 +356,7 @@ def _draw_rotate_gizmo(
     var gold = state.ui_ctx.theme.sirius_gold
 
     # Subtle outer trackball silhouette circle around pivot in screen space
-    var p_ref = project_world_to_screen(state.last_cam, ox + rad, oy, oz, vp.x, vp.y, vp.w, vp.h)
+    var p_ref = project_world_to_screen(state.last_cam, f.at.x + rad, f.at.y, f.at.z, vp.x, vp.y, vp.w, vp.h)
     var screen_r = max(sqrt((p_ref.sx - p_o.sx) * (p_ref.sx - p_o.sx) + (p_ref.sy - p_o.sy) * (p_ref.sy - p_o.sy)), state.ui_ctx.theme.scaled(42.0)) * Float32(1.14)
     var rim_col = rgba8_with_alpha(state.ui_ctx.theme.border, 110)
     var rim_px = p_o.sx + screen_r; var rim_py = p_o.sy
@@ -357,50 +369,40 @@ def _draw_rotate_gizmo(
         ui_line_2d(state.ui_ctx, rim_px, rim_py, rx, ry, UInt8(1), rim_col)
         rim_px = rx; rim_py = ry
 
-    # Render supports only yaw around Y.
-    var is_hot = active_ax == GIZMO_AXIS_Y
-    var base_col = state.ui_ctx.theme.axis_y
-    var front_col = gold if is_hot else rgba8_with_alpha(base_col, 242)
-    var back_col = rgba8_with_alpha(gold if is_hot else base_col, 88)
-    var prev = project_world_to_screen(state.last_cam, ox + rad, oy, oz, vp.x, vp.y, vp.w, vp.h)
-    for i in range(1, SEGS + 1):
-        var ang = Float32(i) * STEP
-        var sa: Float32 = 0.0; var ca: Float32 = 1.0
-        _sincos_f32(ang, sa, ca)
-        var cur = project_world_to_screen(state.last_cam, ox + rad * ca, oy, oz + rad * sa, vp.x, vp.y, vp.w, vp.h)
-        if prev.visible and cur.visible:
-            var mid_z = (prev.ndc_z + cur.ndc_z) * Float32(0.5)
-            var is_front = mid_z <= p_o.ndc_z + Float32(0.0015)
-            var lw = (th_hot if is_hot else th_front) if is_front else th_back
-            ui_line_2d(state.ui_ctx, prev.sx, prev.sy, cur.sx, cur.sy, lw, front_col if is_front else back_col)
-        prev = cur
-    # Tick marks every 45 degrees on the yaw ring.
-    for tk in range(8):
-        var tang = Float32(tk) * Float32(0.78539816)
-        var sa: Float32 = 0.0
-        var ca: Float32 = 1.0
-        _sincos_f32(tang, sa, ca)
-        var inner = rad * Float32(0.90)
-        var outer = rad * Float32(1.06)
-        var pi = project_world_to_screen(state.last_cam, ox + inner * ca, oy, oz + inner * sa, vp.x, vp.y, vp.w, vp.h)
-        var po = project_world_to_screen(state.last_cam, ox + outer * ca, oy, oz + outer * sa, vp.x, vp.y, vp.w, vp.h)
-        if pi.visible and po.visible and pi.ndc_z <= p_o.ndc_z + Float32(0.002):
-            ui_line_2d(state.ui_ctx, pi.sx, pi.sy, po.sx, po.sy, UInt8(2), front_col)
-    var bsa: Float32 = 0.0
-    var bca: Float32 = 1.0
-    _sincos_f32(0.55, bsa, bca)
-    var badge_r = rad * Float32(1.06)
-    var pb_lbl = project_world_to_screen(state.last_cam, ox + badge_r * bca, oy, oz + badge_r * bsa, vp.x, vp.y, vp.w, vp.h)
-    if pb_lbl.visible:
-        var lbl = String("Y")
-        var ls = state.ui_ctx.theme.scaled(16.0)
-        var cl = state.ui_ctx.clip.current()
-        var br = state.ui_ctx.theme.scaled(8.5)
-        ui_push_prim(state.ui_ctx, UIPrimitive.panel_clipped(
-            pb_lbl.sx - br, pb_lbl.sy - br, pb_lbl.sx + br, pb_lbl.sy + br,
-            cl.x, cl.y, cl.x1(), cl.y1(), state.ui_ctx.theme.bg_overlay, front_col, UInt8(min(Int(br), 16)), 1,
-        ))
-        ui_label(state.ui_ctx, UiRect(pb_lbl.sx - ls * 0.5, pb_lbl.sy - ls * 0.5, ls, ls), lbl, front_col, state.ui_ctx.theme.font_sm, False, True)
+    for axis in range(1, 4):
+        var ax = UInt32(axis)
+        var is_hot = active_ax == ax
+        var th = state.ui_ctx.theme
+        var base_col = th.axis_x if ax == GIZMO_AXIS_X else (th.axis_y if ax == GIZMO_AXIS_Y else th.axis_z)
+        var front_col = gold if is_hot else rgba8_with_alpha(base_col, 242)
+        var back_col = rgba8_with_alpha(gold if is_hot else base_col, 88)
+        var prev = _ring_point(state.last_cam, vp, f, ax, rad, 0)
+        for i in range(1, SEGS + 1):
+            var cur = _ring_point(state.last_cam, vp, f, ax, rad, Float32(i) * STEP)
+            if prev.visible and cur.visible:
+                var mid_z = (prev.ndc_z + cur.ndc_z) * Float32(0.5)
+                var is_front = mid_z <= p_o.ndc_z + Float32(0.0015)
+                var lw = (th_hot if is_hot else th_front) if is_front else th_back
+                ui_line_2d(state.ui_ctx, prev.sx, prev.sy, cur.sx, cur.sy, lw, front_col if is_front else back_col)
+            prev = cur
+        # Tick marks every 45 degrees.
+        for tk in range(8):
+            var tang = Float32(tk) * Float32(0.78539816)
+            var pi = _ring_point(state.last_cam, vp, f, ax, rad * Float32(0.90), tang)
+            var po = _ring_point(state.last_cam, vp, f, ax, rad * Float32(1.06), tang)
+            if pi.visible and po.visible and pi.ndc_z <= p_o.ndc_z + Float32(0.002):
+                ui_line_2d(state.ui_ctx, pi.sx, pi.sy, po.sx, po.sy, UInt8(2), front_col)
+        var pb_lbl = _ring_point(state.last_cam, vp, f, ax, rad * Float32(1.06), 0.55)
+        if pb_lbl.visible:
+            var lbl = String("X") if ax == GIZMO_AXIS_X else (String("Y") if ax == GIZMO_AXIS_Y else String("Z"))
+            var ls = state.ui_ctx.theme.scaled(16.0)
+            var cl = state.ui_ctx.clip.current()
+            var br = state.ui_ctx.theme.scaled(8.5)
+            ui_push_prim(state.ui_ctx, UIPrimitive.panel_clipped(
+                pb_lbl.sx - br, pb_lbl.sy - br, pb_lbl.sx + br, pb_lbl.sy + br,
+                cl.x, cl.y, cl.x1(), cl.y1(), state.ui_ctx.theme.bg_overlay, front_col, UInt8(min(Int(br), 16)), 1,
+            ))
+            ui_label(state.ui_ctx, UiRect(pb_lbl.sx - ls * 0.5, pb_lbl.sy - ls * 0.5, ls, ls), lbl, front_col, state.ui_ctx.theme.font_sm, False, True)
 
 
 def gizmo_interact_and_draw(
@@ -458,36 +460,37 @@ def gizmo_interact_and_draw(
     var sz: Float32 = 1
     var yaw: Float32 = 0
     var renderable = tel.alive != 0 and read_render_transform(state, eid, sx, sy, sz, yaw)
-    if tel.alive != 0 and (state.gizmo_mode == GIZMO_MODE_MOVE or renderable):
-        var sa: Float32 = 0
-        var ca: Float32 = 1
+    # The whole scene hangs from its root, which can move but not turn.
+    var turnable = state.gizmo_mode == GIZMO_MODE_ROTATE and eid != scene_root(state.ecs)
+    if tel.alive != 0 and (state.gizmo_mode == GIZMO_MODE_MOVE or turnable or (renderable and state.gizmo_mode == GIZMO_MODE_SCALE)):
+        var stands = ecs_frame(state.ecs, eid)
+        var axes = EntityFrame.turned(Vec3f(tel.world_x, tel.world_y, tel.world_z), Quat.identity())
         if state.view_mode == VIEW_MODE_3D and (state.gizmo_local or state.gizmo_mode == GIZMO_MODE_SCALE):
-            _sincos_f32(yaw, sa, ca)
-        var ox = tel.world_x
-        var oy = tel.world_y
-        var oz = tel.world_z
+            # A drag keeps the axes that it began with.
+            var dragging = state.gizmo_drag_axis != GIZMO_AXIS_NONE and state.gizmo_mode == GIZMO_MODE_ROTATE
+            axes = EntityFrame.turned(axes.at, state.gizmo_drag_from.turn if dragging else stands.turn)
         var axis_len = max(scene_state_get(state.ecs).cam_dist * Float32(0.18), Float32(0.45))
 
-        var p_o = project_world_to_screen(state.last_cam, ox, oy, oz, vp.x, vp.y, vp.w, vp.h)
-        var p_x = project_world_to_screen(state.last_cam, ox + ca * axis_len, oy, oz - sa * axis_len, vp.x, vp.y, vp.w, vp.h)
-        var p_y = project_world_to_screen(state.last_cam, ox, oy + axis_len, oz, vp.x, vp.y, vp.w, vp.h)
-        var p_z = project_world_to_screen(state.last_cam, ox + sa * axis_len, oy, oz + ca * axis_len, vp.x, vp.y, vp.w, vp.h)
+        var p_o = _project(state.last_cam, vp, axes, 0, 0, 0)
+        var p_x = _project(state.last_cam, vp, axes, axis_len, 0, 0)
+        var p_y = _project(state.last_cam, vp, axes, 0, axis_len, 0)
+        var p_z = _project(state.last_cam, vp, axes, 0, 0, axis_len)
 
         # Dual-axis plane quad corners for Move mode (0.24..0.46 of axis_len)
         var pa = axis_len * Float32(0.24)
         var pb = axis_len * Float32(0.46)
-        var p_xy0 = project_world_to_screen(state.last_cam, ox + ca * pa, oy + pa, oz - sa * pa, vp.x, vp.y, vp.w, vp.h)
-        var p_xy1 = project_world_to_screen(state.last_cam, ox + ca * pb, oy + pa, oz - sa * pb, vp.x, vp.y, vp.w, vp.h)
-        var p_xy2 = project_world_to_screen(state.last_cam, ox + ca * pb, oy + pb, oz - sa * pb, vp.x, vp.y, vp.w, vp.h)
-        var p_xy3 = project_world_to_screen(state.last_cam, ox + ca * pa, oy + pb, oz - sa * pa, vp.x, vp.y, vp.w, vp.h)
-        var p_xz0 = project_world_to_screen(state.last_cam, ox + ca * pa + sa * pa, oy, oz - sa * pa + ca * pa, vp.x, vp.y, vp.w, vp.h)
-        var p_xz1 = project_world_to_screen(state.last_cam, ox + ca * pb + sa * pa, oy, oz - sa * pb + ca * pa, vp.x, vp.y, vp.w, vp.h)
-        var p_xz2 = project_world_to_screen(state.last_cam, ox + ca * pb + sa * pb, oy, oz - sa * pb + ca * pb, vp.x, vp.y, vp.w, vp.h)
-        var p_xz3 = project_world_to_screen(state.last_cam, ox + ca * pa + sa * pb, oy, oz - sa * pa + ca * pb, vp.x, vp.y, vp.w, vp.h)
-        var p_yz0 = project_world_to_screen(state.last_cam, ox + sa * pa, oy + pa, oz + ca * pa, vp.x, vp.y, vp.w, vp.h)
-        var p_yz1 = project_world_to_screen(state.last_cam, ox + sa * pa, oy + pb, oz + ca * pa, vp.x, vp.y, vp.w, vp.h)
-        var p_yz2 = project_world_to_screen(state.last_cam, ox + sa * pb, oy + pb, oz + ca * pb, vp.x, vp.y, vp.w, vp.h)
-        var p_yz3 = project_world_to_screen(state.last_cam, ox + sa * pb, oy + pa, oz + ca * pb, vp.x, vp.y, vp.w, vp.h)
+        var p_xy0 = _project(state.last_cam, vp, axes, pa, pa, 0)
+        var p_xy1 = _project(state.last_cam, vp, axes, pb, pa, 0)
+        var p_xy2 = _project(state.last_cam, vp, axes, pb, pb, 0)
+        var p_xy3 = _project(state.last_cam, vp, axes, pa, pb, 0)
+        var p_xz0 = _project(state.last_cam, vp, axes, pa, 0, pa)
+        var p_xz1 = _project(state.last_cam, vp, axes, pb, 0, pa)
+        var p_xz2 = _project(state.last_cam, vp, axes, pb, 0, pb)
+        var p_xz3 = _project(state.last_cam, vp, axes, pa, 0, pb)
+        var p_yz0 = _project(state.last_cam, vp, axes, 0, pa, pa)
+        var p_yz1 = _project(state.last_cam, vp, axes, 0, pb, pa)
+        var p_yz2 = _project(state.last_cam, vp, axes, 0, pb, pb)
+        var p_yz3 = _project(state.last_cam, vp, axes, 0, pa, pb)
 
         if p_o.visible:
             var mx = state.ui_ctx.input.mouse_x
@@ -498,9 +501,13 @@ def gizmo_interact_and_draw(
 
             if vp.contains(mx, my) and not state.ui_ctx.input.hover_consumed and state.vp_drag_mode == VP_DRAG_NONE:
                 if state.gizmo_mode == GIZMO_MODE_ROTATE:
-                    var rad = axis_len * Float32(0.92)
-                    if _dist_to_rotate_ring(state.last_cam, vp, ox, oy, oz, rad, mx, my) < best_d:
-                        best_axis = GIZMO_AXIS_Y
+                    # Two rings cross at each axis. The upright one wins there.
+                    for k in range(3):
+                        var axis = GIZMO_AXIS_Y if k == 0 else (GIZMO_AXIS_X if k == 1 else GIZMO_AXIS_Z)
+                        var dr = _dist_to_rotate_ring(state.last_cam, vp, axes, axis, axis_len * Float32(0.92), mx, my)
+                        if dr < best_d - Float32(0 if best_axis == GIZMO_AXIS_NONE else 1):
+                            best_d = dr
+                            best_axis = axis
                 else:
                     # Scale center uniform-scale cube handle gets priority near pivot
                     if state.gizmo_mode == GIZMO_MODE_SCALE:
@@ -548,6 +555,7 @@ def gizmo_interact_and_draw(
                     state.gizmo_drag_start_my = my
                     state.gizmo_drag_angle = atan2(my - p_o.sy, mx - p_o.sx)
                     state.gizmo_drag_turn = 0
+                    state.gizmo_drag_from = stands
                     if state.gizmo_mode == GIZMO_MODE_MOVE:
                         state.gizmo_drag_start_x = tel.local_x
                         state.gizmo_drag_start_y = tel.local_y
@@ -556,7 +564,7 @@ def gizmo_interact_and_draw(
                         state.gizmo_drag_start_x = sx
                         state.gizmo_drag_start_y = sy
                         state.gizmo_drag_start_z = sz
-                        state.gizmo_drag_start_yaw = yaw
+                        state.gizmo_drag_start_yaw = yaw if turns_alone(state.ecs, eid) else stands.turn.angles().y
                     if best_axis == GIZMO_AXIS_XY:
                         state.gizmo_axis_sx = (p_x.sx - p_o.sx) / axis_len; state.gizmo_axis_sy = (p_x.sy - p_o.sy) / axis_len
                         state.gizmo_axis2_sx = (p_y.sx - p_o.sx) / axis_len; state.gizmo_axis2_sy = (p_y.sy - p_o.sy) / axis_len
@@ -578,9 +586,9 @@ def gizmo_interact_and_draw(
             if drag_readout_active:
                 state.ui_ctx.input.hover_consumed = True
                 state.ui_ctx.input.cursor_shape = UI_CURSOR_GRABBING
-                drag_val = preview_drag(state, tel, p_o, sa, ca)
+                drag_val = preview_drag(state, p_o, axes)
 
-            # Draw mode-distinct 3D Gizmo: Move (arrows + planes) | Rotate (yaw ring) | Scale (stems + cubes)
+            # Draw mode-distinct 3D Gizmo: Move (arrows + planes) | Rotate (rings) | Scale (stems + cubes)
             var active_ax = state.gizmo_drag_axis if state.gizmo_drag_axis != GIZMO_AXIS_NONE else state.gizmo_hover_axis
             var s = state.ui_ctx.theme.dpi_scale
             var th_idle = UInt8(min(max(Int(Float32(2.6) * s + 0.5), 2), 12))
@@ -589,7 +597,7 @@ def gizmo_interact_and_draw(
             var gold = state.ui_ctx.theme.sirius_gold
 
             if state.gizmo_mode == GIZMO_MODE_ROTATE:
-                _draw_rotate_gizmo(state, vp, ox, oy, oz, p_o, axis_len, active_ax)
+                _draw_rotate_gizmo(state, vp, axes, p_o, axis_len, active_ax)
             else:
                 if state.gizmo_mode == GIZMO_MODE_MOVE:
                     _draw_plane_handle(state, p_xy0, p_xy1, p_xy2, p_xy3, gold if active_ax == GIZMO_AXIS_XY else state.ui_ctx.theme.axis_z, active_ax == GIZMO_AXIS_XY)
@@ -643,7 +651,10 @@ def gizmo_interact_and_draw(
                 if state.gizmo_mode == GIZMO_MODE_MOVE:
                     fmt_str(rptr, rn, 32, "MOVE "); fmt_f32(rptr, rn, 32, drag_val, 2); fmt_str(rptr, rn, 32, " u")
                 elif state.gizmo_mode == GIZMO_MODE_ROTATE:
-                    fmt_str(rptr, rn, 32, "YAW "); fmt_f32(rptr, rn, 32, drag_val, 1); fmt_str(rptr, rn, 32, " deg")
+                    if active_ax == GIZMO_AXIS_X: fmt_str(rptr, rn, 32, "TURN X ")
+                    elif active_ax == GIZMO_AXIS_Y: fmt_str(rptr, rn, 32, "TURN Y ")
+                    else: fmt_str(rptr, rn, 32, "TURN Z ")
+                    fmt_f32(rptr, rn, 32, drag_val, 1); fmt_str(rptr, rn, 32, " deg")
                 else:
                     fmt_str(rptr, rn, 32, "SCALE "); fmt_f32(rptr, rn, 32, drag_val, 2); fmt_str(rptr, rn, 32, "x")
                 var pill = UiRect(

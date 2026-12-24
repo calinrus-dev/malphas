@@ -5,7 +5,7 @@ from ui.ui import UiRect, ui_scroll_begin, ui_scroll_end, ui_id, ui_next_rect
 from workbench.arrange import CMD_ALIGN, CMD_DISTRIBUTE
 from workbench.commands import (
     CMD_SPAWN, CMD_SPAWN_CHILD, CMD_SPAWN_PRIMITIVE, CMD_DUPLICATE, CMD_DELETE,
-    CMD_SET_TRANSFORM, CMD_SET_FIELD_F32, CMD_SET_SCENE_CHOICE, CMD_RESET_PROPERTIES,
+    CMD_SET_TRANSFORM, CMD_SET_ROTATION, CMD_SET_FIELD_F32, CMD_SET_SCENE_CHOICE, CMD_RESET_PROPERTIES,
     CMD_SET_COLOR, CMD_CYCLE_MATERIAL, CMD_TOGGLE_VELOCITY, CMD_TOGGLE_DATA, CMD_SET_VISIBILITY,
     CMD_CHECKPOINT_RESTORE, CMD_LOAD_SCENE, CMD_NEW_SCENE, CMD_ATTACH_SCENE_COMP, CMD_REPARENT,
     CMD_GROUP, CMD_UNGROUP, CMD_REPLACE_MESH, CMD_SET_LIGHT_FLAG,
@@ -25,7 +25,7 @@ def describe_edit(action: UInt16) -> StaticString:
         return "Duplicate"
     if action == CMD_DELETE:
         return "Delete"
-    if action == CMD_SET_TRANSFORM:
+    if action == CMD_SET_TRANSFORM or action == CMD_SET_ROTATION:
         return "Transform"
     if action == CMD_SET_FIELD_F32 or action == CMD_SET_SCENE_CHOICE:
         return "Edit property"

@@ -4,12 +4,14 @@ from std.memory import OpaquePointer
 from abi.host import AllocPagesFn, FreePagesFn
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.slab import COMP_HIERARCHY, COMP_PREFAB, COMP_TRANSFORM, COMP_WORLD
+from ecs.planar_meta import schema_hash_of
 from ecs.sparse_rel import sparse_pool_get
 from ecs.world import (
-    EcsWorld, ecs_despawn, ecs_get_telemetry, ecs_is_alive, ecs_propagate_waves,
-    ecs_query_relation_sources, ecs_query_relation_targets, ecs_reparent, ecs_set_local_pos, ecs_spawn_archetype,
+    EcsWorld, KeepScale, LocalRotation, WorldBasis, ecs_despawn, ecs_frame, ecs_get_telemetry, ecs_is_alive,
+    ecs_place_entity, ecs_propagate_waves, ecs_query_relation_sources, ecs_query_relation_targets, ecs_reparent, ecs_spawn_archetype,
     ecs_transition_component, ecs_world_destroy,
 )
+from ecs.world_storage import ecs_find_component_by_hash
 from scene.scene_state import scene_root, scene_set_root
 from workbench.hierarchy_move import _branch_fits, tree_parent
 from workbench.state import EDITOR_MODE_EDIT, LOG_ERR, TREE_FILTER_ALL, EditorWorldState, editor_set_expanded, editor_set_status
@@ -25,6 +27,10 @@ def can_ungroup(world: EcsWorld, eid: UInt64) -> Bool:
     var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
     var arch = world.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
     var mask = arch.mask256()
+    # A turned group has these, and its children keep their place without it.
+    for hash in [schema_hash_of[WorldBasis](), schema_hash_of[LocalRotation](), schema_hash_of[KeepScale]()]:
+        var cid = ecs_find_component_by_hash(world, hash)
+        if cid >= 0: mask = mask.without_bit(cid)
     if mask.w0 != GROUP_MASK or (mask.w1 | mask.w2 | mask.w3 | arch.prefab_pair) != 0:
         return False
     # Only remove pure containers. Preserve objects with extra data or links.
@@ -59,6 +65,7 @@ def _attach(
     if (mask & (COMP_TRANSFORM | COMP_WORLD | COMP_PREFAB)) != (COMP_TRANSFORM | COMP_WORLD):
         return False
     var before = ecs_get_telemetry(world, eid)
+    var stood = ecs_frame(world, eid)
     var parent = ecs_get_telemetry(world, target)
     if not (abs(before.world_x - parent.world_x) < 1e20 and abs(before.world_y - parent.world_y) < 1e20 and abs(before.world_z - parent.world_z) < 1e20):
         return False
@@ -69,8 +76,7 @@ def _attach(
         return False
     if tree_parent(world, eid) != target or not _branch_fits(world, eid, target):
         return False
-    ecs_set_local_pos(world, eid, before.world_x - parent.world_x, before.world_y - parent.world_y, before.world_z - parent.world_z)
-    return True
+    return ecs_place_entity(world, alloc_fn, free_fn, eid, stood.at, stood.turn)
 
 
 def _edit_group(
@@ -109,6 +115,10 @@ def _edit_group(
         x / Float32(count) - base.world_x, y / Float32(count) - base.world_y, z / Float32(count) - base.world_z,
     )
     if group == INVALID_ENTITY or tree_parent(world, group) != parent or not _branch_fits(world, group, parent):
+        return INVALID_ENTITY
+    # In place, so that it turns with its parent if that is turned.
+    var f = ecs_frame(world, group)
+    if not ecs_place_entity(world, alloc_fn, free_fn, group, f.at, f.turn):
         return INVALID_ENTITY
     _ = ecs_propagate_waves(world, True)
     for i in range(count):

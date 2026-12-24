@@ -646,5 +646,18 @@ def test_blows_pass_along_and_crowds_never_gain_energy() raises:
     physics_world_destroy(w, free)
 
 
+def test_subnormal_speeds_end_and_the_caller_keeps_its_own() raises:
+    """Operations with them are a hundred times slower. Outside the step they still count."""
+    var w = PhysicsWorld.empty()
+    _ = physics_world_init(w, alloc, 64)
+    w.gravity_y = 0
+    var b = physics_spawn_body(w, BodyDesc.dynamic_sphere(Vec3f(0, 0, 0), 0.5, 1))
+    physics_set_velocity(w, b, Vec3f(1e-39, 1, 0))
+    physics_step(w, 1.0 / 60.0)
+    assert_equal(physics_get_velocity(w, b).x, Float32(0))
+    assert_true(physics_get_velocity(w, b).y * Float32(1e-39) > 0)
+    physics_world_destroy(w, free)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

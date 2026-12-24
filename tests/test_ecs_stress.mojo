@@ -113,13 +113,17 @@ from scene.scene_state import scene_state_get
 from ecs.world_storage import _find_exclusive_target, ecs_find_component_by_hash
 from ecs.world import (
     EcsWorld,
+    EntityFrame,
     KeepScale,
     WorldBasis,
     ecs_add_basis,
     ecs_basis_component,
     ecs_get_planar_fast,
+    ecs_frame,
     ecs_get_rotation,
+    ecs_has_component,
     ecs_mark_all_sim_dirty,
+    ecs_place_entity,
     ecs_set_rotation,
     ecs_turn_children,
     SNAPSHOT_MAGIC,
@@ -593,9 +597,9 @@ def test_a_tree_turns_from_where_it_stands() raises:
         if tilt == 2:
             assert_true(ecs_set_rotation(w, _stress_alloc, _stress_free, root, start))
         var before = draw(w, ring)
-        assert_true(ecs_set_rotation(w, _stress_alloc, _stress_free, root, start))
         for _ in range(2):  # The second call finds every child done.
-            assert_true(ecs_turn_children(w, _stress_alloc, _stress_free, root, start, COMP_VELOCITY))
+            assert_true(ecs_turn_children(w, _stress_alloc, _stress_free, root, COMP_VELOCITY))
+        assert_true(ecs_set_rotation(w, _stress_alloc, _stress_free, root, start))
         var turn = Quat.from_axis_angle(Vec3f(-2, 1, 0.5), 2.0)
         for step in range(2):
             if step == 1:
@@ -610,6 +614,71 @@ def test_a_tree_turns_from_where_it_stands() raises:
                     assert_true((to[k] - want).length() < 1e-5)
         ecs_world_destroy(w, _stress_free)
     _stress_free(storage, bytes)
+
+
+def test_a_placed_entity_takes_its_tree_along() raises:
+    """Random moves, turns and changes of parent, all in world terms. Whatever hangs from an entity keeps its place in it."""
+    comptime TREE = COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY
+    comptime N = 40
+    var state = UInt64(0x2545F4914F6CDD1D)
+
+    def roll(mut state: UInt64, n: Int) -> Int:
+        state ^= state << 13; state ^= state >> 7; state ^= state << 17
+        return Int(state % UInt64(n))
+
+    def value(mut state: UInt64) -> Float32:
+        return Float32(roll(state, 2001) - 1000) * 0.002
+
+    def below(w: EcsWorld, eid: UInt64, root: UInt64) -> Bool:
+        var cur = eid
+        while cur != root and cur != INVALID_ENTITY:
+            cur = _find_exclusive_target(w, cur, w.childof_rel_id)
+        return cur == root
+
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _stress_alloc, 1024, _stress_free), Int32(0))
+    var ids = List[UInt64]()
+    for i in range(N):
+        var parent = ids[roll(state, i)] if i > 0 and roll(state, 6) > 0 else INVALID_ENTITY
+        ids.append(ecs_spawn_archetype(
+            w, _stress_alloc, _stress_free, TREE | (COMP_RENDER if roll(state, 5) > 0 else UInt64(0)), 0, parent, value(state), value(state), value(state),
+            0, 0, 0, 1.0 + 0.4 * value(state), 1.0 + 0.4 * value(state), 1.0 + 0.4 * value(state), value(state),
+        ))
+    var plain = 0
+    for step in range(300):
+        var before = List[EntityFrame]()
+        for eid in ids: before.append(ecs_frame(w, eid))
+        var k = roll(state, N)
+        var was = before[k]
+        var to = was
+        var kind = roll(state, 4)
+        if kind == 0:
+            # Another parent, in place. The hierarchy refuses a loop.
+            if not ecs_reparent(w, _stress_alloc, _stress_free, ids[k], ids[roll(state, N)] if roll(state, 5) > 0 else INVALID_ENTITY):
+                continue
+        else:
+            to.at = Vec3f(value(state), value(state), value(state)) * 3.0
+            if kind == 1: to.turn = Quat.from_yaw(value(state))
+            if kind == 2: to.turn = Quat(value(state), value(state), value(state), value(state)).normalized()
+        assert_true(ecs_place_entity(w, _stress_alloc, _stress_free, ids[k], to.at, to.turn))
+        var turn = to.turn.mul(was.turn.conjugate())
+        for i in range(N):
+            var a = before[i]
+            var moved = below(w, ids[i], ids[k])
+            var now = ecs_frame(w, ids[i])
+            var at = to.at + turn.rotate_vec3(a.at - was.at) if moved else a.at
+            assert_true((now.at - at).length() < 1e-4)
+            for pair in [(now.x, a.x), (now.y, a.y), (now.z, a.z)]:
+                assert_true((pair[0] - (turn.rotate_vec3(pair[1]) if moved else pair[1])).length() < 1e-4)
+        if step == 20:
+            for eid in ids: plain += 0 if ecs_has_component(w, eid, ecs_basis_component(w)) else 1
+    assert_true(plain > 5)  # An entity that only needs a yaw gets no component.
+    # The propagation agrees with the frames.
+    _ = ecs_propagate_waves(w, True)
+    for eid in ids:
+        var t = ecs_get_telemetry(w, eid)
+        assert_true((Vec3f(t.world_x, t.world_y, t.world_z) - ecs_frame(w, eid).at).length() < 1e-4)
+    ecs_world_destroy(w, _stress_free)
 
 
 def test_hidden_entity_empties_its_gpu_instance() raises:

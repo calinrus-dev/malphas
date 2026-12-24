@@ -4,7 +4,7 @@ from ecs.registry import FieldDesc
 from ui.ui import UiContext, UiRect, ui_measure_bytes_ctx, ui_measure_text_ctx, ui_tooltip
 from workbench.state_fmt import fmt_str, ui_label_bytes
 from scene.scene_components import (
-    SceneCompIds, LIGHT_KIND_AREA, LIGHT_KIND_DIRECTIONAL, LIGHT_KIND_POINT, LIGHT_KIND_SPOT,
+    COLLIDER_BOX, COLLIDER_CAPSULE, COLLIDER_MESH, COLLIDER_NONE, COLLIDER_SPHERE, SceneCompIds, LIGHT_KIND_AREA, LIGHT_KIND_DIRECTIONAL, LIGHT_KIND_POINT, LIGHT_KIND_SPOT,
     PROJ_ORTHOGRAPHIC, PROJ_PERSPECTIVE, SKY_MODE_ATMOSPHERE, SKY_MODE_DUSK,
     SKY_MODE_STUDIO, TONEMAP_ACES, TONEMAP_AGX, TONEMAP_NEUTRAL,
 )
@@ -22,6 +22,12 @@ def field_named(fd: FieldDesc, name: StringSpan) -> Bool:
 
 @always_inline
 def scene_choice(fd: FieldDesc, value: UInt32) -> String:
+    if field_named(fd, "shape"):
+        if value == COLLIDER_MESH: return String("From the mesh")
+        if value == COLLIDER_BOX: return String("Box")
+        if value == COLLIDER_SPHERE: return String("Sphere")
+        if value == COLLIDER_CAPSULE: return String("Capsule")
+        if value == COLLIDER_NONE: return String("None")
     if field_named(fd, "alpha_mode"):
         if value == 0: return String("Opaque")
         if value == 1: return String("Mask")
@@ -93,7 +99,7 @@ def inspector_field_name(fd: FieldDesc, out_buf: Pointer[UInt8, MutUntrackedOrig
     elif field_named(fd, "exposure_ev100"): fmt_str(out_buf, written, 31, "Exposure (EV100)")
     elif field_named(fd, "sun_elevation_deg"): fmt_str(out_buf, written, 31, "Sun height (deg)")
     elif field_named(fd, "sun_azimuth_deg"): fmt_str(out_buf, written, 31, "Sun angle (deg)")
-    elif field_named(fd, "yaw"): fmt_str(out_buf, written, 31, "Yaw (rad)")
+    elif field_named(fd, "yaw"): fmt_str(out_buf, written, 31, "Rotation yaw pitch roll")
     elif field_named(fd, "pitch"): fmt_str(out_buf, written, 31, "Pitch (rad)")
     elif light and field_named(fd, "flags"): fmt_str(out_buf, written, 31, "Enabled Cast shadows")
     elif light and field_named(fd, "inner_cos"): fmt_str(out_buf, written, 31, "Inner cone (deg)")
@@ -104,6 +110,10 @@ def inspector_field_name(fd: FieldDesc, out_buf: Pointer[UInt8, MutUntrackedOrig
     elif field_named(fd, "ortho_height"): fmt_str(out_buf, written, 31, "Ortho height (units)")
     elif field_named(fd, "dist"): fmt_str(out_buf, written, 31, "Distance (units)")
     elif field_named(fd, "sky_mode"): fmt_str(out_buf, written, 31, "Sky")
+    elif field_named(fd, "size_x"): fmt_str(out_buf, written, 31, "Width (x size)")
+    elif field_named(fd, "size_y"): fmt_str(out_buf, written, 31, "Height (x size)")
+    elif field_named(fd, "size_z"): fmt_str(out_buf, written, 31, "Depth (x size)")
+    elif field_named(fd, "mass"): fmt_str(out_buf, written, 31, "Mass (kg)")
     if written > 0:
         return written
     var n = min(Int(fd.name_len), 24)
@@ -123,11 +133,12 @@ def inspector_section_title(cid: Int, cids: SceneCompIds) -> String:
     if cid == 0: return String("Local position (units)")
     if cid == 1: return String("Velocity (units/s)")
     if cid == 2: return String("World (read only)")
-    if cid == 3: return String("Scale / appearance")
+    if cid == 3: return String("Scale / rotation")
     if cid == cids.light_cid: return String("Light")
     if cid == cids.material_cid: return String("Surface properties")
     if cid == cids.coverage_cid: return String("Alpha and transmission")
     if cid == cids.camera_cid: return String("Camera")
     if cid == cids.env_cid: return String("Environment")
     if cid == cids.animator_cid: return String("Animation")
+    if cid == cids.collider_cid: return String("Collider")
     return String("")

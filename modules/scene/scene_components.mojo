@@ -20,9 +20,14 @@ from ecs.slab import (
     slab_mark_row_epoch,
 )
 from ecs.planar_meta import PlanarSchema
+from math.vec import Vec3f
+from math.xform import Quat
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.world_storage import ecs_find_component_by_hash
 from ecs.world import (
+    WorldBasis,
+    ecs_basis_component,
+    ecs_get_planar_fast,
     EcsWorld,
     ecs_get_planar_leaf_ptr,
     ecs_get_typed,
@@ -191,6 +196,29 @@ struct MaterialCoverage(Copyable, Movable, TrivialRegisterPassable):
         return flags
 
 
+comptime COLLIDER_MESH: UInt32 = 0
+comptime COLLIDER_BOX: UInt32 = 1
+comptime COLLIDER_SPHERE: UInt32 = 2
+comptime COLLIDER_CAPSULE: UInt32 = 3
+comptime COLLIDER_NONE: UInt32 = 4
+
+
+@fieldwise_init
+struct Collider(Copyable, Movable, TrivialRegisterPassable):
+    """How an entity collides while a project runs. Without one it takes the shape of its mesh."""
+    var shape: UInt32  # COLLIDER_*
+    var size_x: Float32  # Parts of the size of the entity
+    var size_y: Float32
+    var size_z: Float32
+    var friction: Float32
+    var restitution: Float32
+    var mass: Float32  # Only for an entity with a velocity
+
+    @staticmethod
+    def of_mesh() -> Self:
+        return Self(COLLIDER_MESH, 1, 1, 1, 0.6, 0.2, 1)
+
+
 @fieldwise_init
 struct SurfaceDraw(TrivialRegisterPassable):
     var flags: UInt32
@@ -325,22 +353,23 @@ struct GpuLight64(TrivialRegisterPassable):
 
 @fieldwise_init
 struct SceneCompIds(TrivialRegisterPassable):
-    """Cached dynamic ECS component IDs for SceneLight, PbrMaterial, SceneCamera, SceneEnvironment, SceneAnimator."""
+    """Ids of the scene components in one world, or -1."""
     var light_cid: Int
     var material_cid: Int
     var camera_cid: Int
     var env_cid: Int
     var animator_cid: Int
     var coverage_cid: Int
+    var collider_cid: Int
 
     @staticmethod
     @always_inline
     def empty() -> Self:
-        return Self(-1, -1, -1, -1, -1, -1)
+        return Self(-1, -1, -1, -1, -1, -1, -1)
 
 
 def rhi_lookup_scene_comp_ids(world: EcsWorld) -> SceneCompIds:
-    """Read-only O(N<=256) lookup of SceneLight, PbrMaterial, SceneCamera, SceneEnvironment & SceneAnimator IDs."""
+    """Finds the ids without registering anything."""
     return SceneCompIds(
         ecs_find_component_by_hash(world, PlanarSchema[SceneLight].SCHEMA_HASH),
         ecs_find_component_by_hash(world, PlanarSchema[PbrMaterial].SCHEMA_HASH),
@@ -348,6 +377,7 @@ def rhi_lookup_scene_comp_ids(world: EcsWorld) -> SceneCompIds:
         ecs_find_component_by_hash(world, PlanarSchema[SceneEnvironment].SCHEMA_HASH),
         ecs_find_component_by_hash(world, PlanarSchema[SceneAnimator].SCHEMA_HASH),
         ecs_find_component_by_hash(world, PlanarSchema[MaterialCoverage].SCHEMA_HASH),
+        ecs_find_component_by_hash(world, PlanarSchema[Collider].SCHEMA_HASH),
     )
 
 
@@ -365,7 +395,8 @@ def rhi_register_scene_components(
     var coverage = ecs_register_typed[MaterialCoverage](world, alloc_fn, free_fn)
     _ = ecs_ensure_authored_mesh_cid(world, alloc_fn, free_fn)
     _ = ecs_ensure_role_bindings_cid(world, alloc_fn, free_fn)
-    return SceneCompIds(l_cid, m_cid, c_cid, e_cid, a_cid, coverage)
+    var collider = ecs_register_typed[Collider](world, alloc_fn, free_fn)
+    return SceneCompIds(l_cid, m_cid, c_cid, e_cid, a_cid, coverage, collider)
 
 
 def rhi_seed_sanctum_lighting(
@@ -568,6 +599,7 @@ def _pack_entity_light(
     eid: UInt64,
     rec: EntityRecord,
     lflags: UInt32,
+    basis_cid: Int,
 ) -> GpuLight64:
     var lkind = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 0)))[]
     var cr = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 1)))[]
@@ -578,6 +610,12 @@ def _pack_entity_light(
     var dx = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 6)))[]
     var dy = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 7)))[]
     var dz = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 8)))[]
+    var basis = ecs_get_planar_fast[WorldBasis](world, eid, basis_cid)
+    if basis:
+        # The direction is in the axes of the entity, so a lamp aims with what holds it.
+        var b = basis.value()
+        var aim = Quat.from_axes(Vec3f(b.xx, b.xy, b.xz), Vec3f(b.yx, b.yy, b.yz)).rotate_vec3(Vec3f(dx, dy, dz))
+        dx = aim.x; dy = aim.y; dz = aim.z
     var ic = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 9)))[]
     var oc = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.light_cid, 10)))[]
 
@@ -618,6 +656,7 @@ def _rhi_sync_lights_and_env[count_overflow: Bool](
         unsafe_from_address=Int(camera_gpu_ptr) + CAMERA_LIGHT_ARRAY_OFFSET
     )
     var n_lights: UInt32 = 0
+    var basis_cid = ecs_basis_component(world)
     var discarded: UInt32 = 0
     var ents = world.entities()
     var archs = world.archetypes()
@@ -654,7 +693,7 @@ def _rhi_sync_lights_and_env[count_overflow: Bool](
                 if Int(n_lights) >= MAX_GPU_LIGHTS:
                     discarded += 1
                     continue
-            out_lights[unsafe_offset=Int(n_lights)] = _pack_entity_light(world, cids, eid, rec, lflags)
+            out_lights[unsafe_offset=Int(n_lights)] = _pack_entity_light(world, cids, eid, rec, lflags, basis_cid)
             n_lights += 1
 
     hdr.light_count = n_lights

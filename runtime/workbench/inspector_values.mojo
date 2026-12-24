@@ -15,12 +15,13 @@ from ecs.world import (
     ecs_get_sparse_component, ecs_get_telemetry, ecs_is_alive, ecs_set_local_pos,
 )
 from scene.scene_components import (
-    SceneAnimator, MaterialCoverage, rhi_register_scene_components,
+    Collider, SceneAnimator, MaterialCoverage, rhi_register_scene_components,
     SceneCompIds, SceneLight, SceneCamera, SceneEnvironment, PbrMaterial, LIGHT_KIND_POINT,
     LIGHT_FLAG_ENABLED, LIGHT_FLAG_CAST_SHADOWS, rhi_lookup_scene_comp_ids,
 )
 from workbench.mesh_sources import object_mesh
 from workbench.property_names import field_named
+from workbench.rotation import DEGREES, ROTATION_ID, write_angle
 
 
 def attachment_id(world: EcsWorld, eid: UInt64, ids: SceneCompIds, kind: UInt32) -> Int:
@@ -30,6 +31,7 @@ def attachment_id(world: EcsWorld, eid: UInt64, ids: SceneCompIds, kind: UInt32)
     if kind == 4: return ids.env_cid
     if kind == 5: return ids.animator_cid
     if kind == 6: return ids.coverage_cid
+    if kind == 7: return ids.collider_cid
     return -1
 
 
@@ -51,6 +53,8 @@ def attach_scene_component(
         return ecs_set_typed[SceneEnvironment](world, alloc_fn, free_fn, eid, cid, SceneEnvironment.studio_default())
     if kind == 5:
         return ecs_set_typed[SceneAnimator](world, alloc_fn, free_fn, eid, cid, SceneAnimator.default(0))
+    if kind == 7:
+        return ecs_set_typed[Collider](world, alloc_fn, free_fn, eid, cid, Collider.of_mesh())
     if ids.material_cid < 0 or ecs_get_planar_leaf_ptr(world, eid, ids.material_cid, 0) == 0:
         return False
     return ecs_set_typed[MaterialCoverage](world, alloc_fn, free_fn, eid, cid, MaterialCoverage.opaque())
@@ -61,6 +65,8 @@ def choice_count(cid: Int, ids: SceneCompIds, fd: FieldDesc) -> Int:
         return 0
     if cid == ids.coverage_cid and field_named(fd, "alpha_mode"):
         return 3
+    if cid == ids.collider_cid:
+        return 5
     if cid == ids.light_cid and field_named(fd, "kind"):
         return 4
     if cid == ids.camera_cid and field_named(fd, "proj_kind"):
@@ -109,6 +115,7 @@ def cone_cosine(degrees: Float32) -> Float32:
 def has_numeric_defaults(cid: Int, ids: SceneCompIds) -> Bool:
     return cid == 0 or cid == 1 or cid == 3 or cid == 7 or (
         cid == ids.light_cid or cid == ids.camera_cid or cid == ids.env_cid or cid == ids.material_cid or cid == ids.coverage_cid
+        or cid == ids.collider_cid
     )
 
 
@@ -128,6 +135,9 @@ def numeric_default(cid: Int, ids: SceneCompIds, fd: FieldDesc) -> Float32:
     if cid == ids.env_cid:
         var env = SceneEnvironment.studio_default()
         return Pointer(to=env).unsafe_bitcast[Float32]()[unsafe_offset=index]
+    if cid == ids.collider_cid:
+        var collider = Collider.of_mesh()
+        return Pointer(to=collider).unsafe_bitcast[Float32]()[unsafe_offset=index]
     if cid == ids.coverage_cid:
         if index == 1: return 1
         if index == 2: return 0.5
@@ -150,6 +160,9 @@ def numeric_range(cid: Int, ids: SceneCompIds, fd: FieldDesc) -> PropertyRange:
     var positive = PropertyRange(0, 100000, 0.02)
     if cid == 3 and fd.byte_offset < 12:
         return PropertyRange(0.08, 100, 0.01)
+    if cid == ids.collider_cid:
+        if fd.byte_offset < 16: return PropertyRange(0.01, 100, 0.01)
+        return unit if fd.byte_offset < 24 else PropertyRange(0.01, 100000, 0.1)
     if cid == ids.camera_cid:
         if field_named(fd, "fov_deg"):
             return PropertyRange(1, 179, 0.25)
@@ -228,6 +241,10 @@ def inspector_write_field_f32(
     """Only Escape may restore an exact pre-drag value from a legacy scene."""
     if not finite_value(new_val):
         return False
+    if comp_id == ROTATION_ID:
+        return write_angle(world, eid, field_idx, new_val / DEGREES)
+    if comp_id == 3 and field_idx == 3:
+        return write_angle(world, eid, 1, new_val)
     var start = 0
     var count = 0
     if not ecs_get_component_field_range(world, comp_id, start, count) or field_idx < 0 or field_idx >= count:
@@ -252,7 +269,7 @@ def inspector_write_field_f32(
         var scene = rhi_lookup_scene_comp_ids(world)
         if not restoring_preview and (
             comp_id == scene.material_cid or comp_id == scene.coverage_cid or comp_id == scene.light_cid
-            or comp_id == scene.camera_cid or comp_id == scene.env_cid
+            or comp_id == scene.camera_cid or comp_id == scene.env_cid or comp_id == scene.collider_cid
         ):
             var domain = numeric_range(comp_id, scene, fd)
             if new_val < domain.low or new_val > domain.high:
