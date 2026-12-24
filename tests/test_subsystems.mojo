@@ -2,13 +2,14 @@ from std.benchmark import keep
 from std.memory import OpaquePointer
 from std.ffi import external_call
 from std.math import cos, sin, sqrt
-from std.testing import assert_almost_equal, assert_equal, assert_true, TestSuite
+from std.testing import assert_almost_equal, assert_equal, assert_false, assert_true, TestSuite
 from math.vec import PI, TILE_WIDTH, TileF32
 from math.xform import (
     AabbTile,
     FrustumSIMD,
     Mat3x4,
     Mat3x4Tile,
+    Quat,
     QuatTile,
     aabb_overlap_tile,
     aabb_sphere_overlap_tile,
@@ -83,12 +84,16 @@ from ecs.slab import (
 )
 from ecs.world import (
     EcsWorld,
+    WorldBasis,
+    ecs_basis_component,
     ecs_despawn,
+    ecs_get_planar_fast,
     ecs_get_planar_leaf_ptr,
     ecs_get_telemetry,
     ecs_is_alive,
     ecs_propagate_waves,
     ecs_set_local_pos,
+    ecs_set_rotation,
     ecs_set_typed,
     ecs_spawn_archetype,
     ecs_world_destroy,
@@ -137,6 +142,7 @@ from renderer.planner import build_camera_from_component
 from audio import MalphasAudioWorld
 from math.vec import Vec3f
 from physics import PhysicsWorld, physics_raycast, physics_world_destroy
+from physics.world import body_quat, load_vec3
 from sim_runtime import sim_build_physics, sim_step_physics_with_audio
 
 
@@ -457,6 +463,12 @@ def test_xform_quat_and_mat3x4_parity() raises:
 
     # quat_mul_tile + quat_rotate_vec3_tile consistency with matrix rotation
     var rng: UInt64 = 0x123456789ABCDEF
+    # Two axes of any length give the quaternion back, in each of its four quadrants. Parallel ones give the identity.
+    for i in range(200):
+        var q = Quat(_lcg_f32(rng) - 0.5, _lcg_f32(rng) - 0.5, _lcg_f32(rng) - 0.5, (_lcg_f32(rng) - 0.5) * Float32(0.0 if i % 4 == 0 else 1.0)).normalized()
+        var x = q.rotate_vec3(Vec3f(1, 0, 0)); var y = q.rotate_vec3(Vec3f(0, 1, 0))
+        assert_almost_equal(abs(Quat.from_axes(x * 4.0, y * 0.1 + x * 0.3).dot(q)), Float32(1.0), atol=1e-5)
+        assert_equal(Quat.from_axes(x, x * -2.0).w, Float32(1.0))
     var p_q = QuatTile(TileF32(0.0), TileF32(0.0), TileF32(0.0), TileF32(1.0))
     var c_q = QuatTile(TileF32(0.0), TileF32(0.0), TileF32(0.0), TileF32(1.0))
     var p_px = TileF32(0.0); var p_py = TileF32(0.0); var p_pz = TileF32(0.0)
@@ -1372,6 +1384,76 @@ def test_scene_colliders_follow_what_the_project_changes() raises:
     for x in [0, 5, 10, 20, 30, 40]:
         var hit = physics_raycast(physics, Vec3f(Float32(x), 5, 0), Vec3f(0, -1, 0), 4.5)
         assert_equal(hit.hit != 0, x == 5 or x == 30 or x == 40)
+    keep(scratch)
+    physics_world_destroy(physics, _tracked_free)
+    ecs_world_destroy(w, _tracked_free)
+
+
+def test_scene_bodies_fall_over_with_their_parts() raises:
+    comptime DRAWN = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _tracked_alloc, 64, _tracked_free), Int32(0))
+    # A post pushed at its foot, with a lamp on top. Nothing in the scene has a basis yet.
+    var post = ecs_spawn_archetype(
+        w, _tracked_alloc, _tracked_free, DRAWN | COMP_VELOCITY, 0, INVALID_ENTITY, 0, 1.5, 0, 6, 0, 1.5, 0.4, 3, 0.4, 0.5
+    )
+    var lamp = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN, 0, post, 0.1, 1.6, 0, 0, 0, 0, 0.3, 0.2, 0.3, 0.9)
+    # A body that hangs from another one is drawn at its own pose, also asleep while the other moves, and only turns by its yaw.
+    var rider = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN | COMP_VELOCITY, 0, post, 20, -1, 0)
+    _ = ecs_propagate_waves(w)
+    var physics = PhysicsWorld.empty()
+    var audio = MalphasAudioWorld.empty()
+    var scratch = Array[UInt8, 64](fill=255)
+    var sp = UInt64(Int(scratch.unsafe_ptr()))
+    assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
+    var start = body_quat(physics, 1)
+    var away = start.conjugate().rotate_vec3(Vec3f(0.1, 1.6, 0))
+    var leaning = Quat.from_axis_angle(Vec3f(1, 0, 0), -0.3)
+    for i in range(361):
+        # The project stands it up again. Then it falls the other way.
+        if i == 180:
+            assert_true(ecs_set_rotation(w, _tracked_alloc, _tracked_free, post, leaning))
+            ecs_set_local_pos(w, post, 0, 1.6, 0)
+        _ = ecs_propagate_waves(w)
+        var basis = ecs_basis_component(w)
+        if i > 0 and i != 180:
+            var q = body_quat(physics, 1)
+            var pos = load_vec3(physics, physics.off_px, physics.off_py, physics.off_pz, 1)
+            for part in range(2):
+                var b = ecs_get_planar_fast[WorldBasis](w, lamp if part else post, basis).value()
+                var at = ecs_get_telemetry(w, lamp if part else post)
+                var turn = q.mul(start.conjugate()).mul(Quat.from_yaw(0.9)) if part else q
+                var size = Vec3f(0.3, 0.2, 0.3) if part else Vec3f(0.4, 3, 0.4)
+                assert_true((Vec3f(b.xx, b.xy, b.xz) - turn.rotate_vec3(Vec3f(size.x, 0, 0))).length() < 1e-4)
+                assert_true((Vec3f(b.yx, b.yy, b.yz) - turn.rotate_vec3(Vec3f(0, size.y, 0))).length() < 1e-4)
+                assert_true((Vec3f(b.zx, b.zy, b.zz) - turn.rotate_vec3(Vec3f(0, 0, size.z))).length() < 1e-4)
+                assert_true((Vec3f(at.world_x, at.world_y, at.world_z) - pos - (q.rotate_vec3(away) if part else Vec3f(0, 0, 0))).length() < 1e-4)
+        if i == 179 or i == 360:
+            # It lies on the floor, and it is drawn there.
+            assert_almost_equal(ecs_get_telemetry(w, post).world_y, Float32(0.2), atol=0.01)
+            assert_true(abs(ecs_get_planar_fast[WorldBasis](w, post, basis).value().yy) < 0.1)
+            var own = load_vec3(physics, physics.off_px, physics.off_py, physics.off_pz, 2)
+            var drawn = ecs_get_telemetry(w, rider)
+            assert_true((Vec3f(drawn.world_x, drawn.world_y, drawn.world_z) - own).length() < 1e-4)
+            assert_false(Bool(ecs_get_planar_fast[WorldBasis](w, rider, basis)))
+        _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, Float32(1.0 / 60.0))
+        if i == 180:
+            assert_true(abs(body_quat(physics, 1).dot(leaning)) > 0.999)
+
+    # A static ramp in a turned group: its collider has the rotation that it shows, also after the project turns it.
+    var group = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN & ~COMP_RENDER, 0, INVALID_ENTITY, 10, 4, 0)
+    var ramp = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN, 0, group, 1, 0, 0, 0, 0, 0, 4, 0.5, 1)
+    var base = Quat.from_yaw(0.6)
+    assert_true(ecs_set_rotation(w, _tracked_alloc, _tracked_free, group, base))
+    for k in range(2):
+        var own = Quat.from_axis_angle(Vec3f(1, 0, 0) if k == 0 else Vec3f(0, 0, 1), 0.9)
+        assert_true(ecs_set_rotation(w, _tracked_alloc, _tracked_free, ramp, own))
+        _ = ecs_propagate_waves(w)
+        _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, Float32(1.0 / 60.0))
+        assert_almost_equal(abs(body_quat(physics, 3).dot(base.mul(own))), Float32(1), atol=1e-5)
+        var at = load_vec3(physics, physics.off_px, physics.off_py, physics.off_pz, 3)
+        assert_true((at - Vec3f(10, 4, 0) - base.rotate_vec3(Vec3f(1, 0, 0))).length() < 1e-4)
+        assert_true((load_vec3(physics, physics.off_hx, physics.off_hy, physics.off_hz, 3) - Vec3f(2, 0.25, 0.5)).length() < 1e-4)
     keep(scratch)
     physics_world_destroy(physics, _tracked_free)
     ecs_world_destroy(w, _tracked_free)
