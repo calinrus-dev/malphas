@@ -204,6 +204,7 @@ def compile_and_run_c_gates() -> bool:
                 "user32.lib",
                 f"/Fe:{exe_pal}",
                 f"/Fo:{build_dir}\\",
+                "/link", "/MANIFEST:EMBED", f"/MANIFESTINPUT:{ROOT / 'pal' / 'pal_win32.manifest'}",
             ],
             check=True,
         )
@@ -341,7 +342,8 @@ def compile_and_run_c_gates() -> bool:
             f'"{ROOT / "pal" / "vk_pipelines.c"}" '
             f'"{ROOT / "pal" / "vk_renderer.c"}" '
             f'"{ROOT / "pal" / "vk_frame_passes.c"}" user32.lib '
-            f'/Fe:"{exe_pal}" /Fo:"{build_dir}\\\\" || exit /b 1\r\n'
+            f'/Fe:"{exe_pal}" /Fo:"{build_dir}\\\\" '
+            f'/link /MANIFEST:EMBED /MANIFESTINPUT:"{ROOT / "pal" / "pal_win32.manifest"}" || exit /b 1\r\n'
             f'cl /nologo /std:c11 /W4 /WX /O2 /DMALPHAS_RG_STANDALONE /D_CRT_SECURE_NO_WARNINGS '
             f'/I"{ROOT / "pal"}" /I"{stolas_pal}" '
             f'"{ROOT / "tests" / "test_pal_stream.c"}" '
