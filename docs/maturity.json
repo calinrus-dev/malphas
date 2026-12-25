@@ -621,8 +621,16 @@
               "id": "native_mcp_capture",
               "label": "Native MCP server with reduced-res viewport capture",
               "weight": 15,
-              "status": "planned",
-              "checks": {}
+              "status": "partial",
+              "earned": 10,
+              "checks": {
+                "file_exists": ["scripts/malphas_mcp.py"],
+                "symbol_regex": [
+                  {"path": "scripts/malphas_mcp.py", "pattern": "def _capture\\("},
+                  {"path": "scripts/malphas_mcp.py", "pattern": "def _journal\\("}
+                ],
+                "test_file": ["tests/test_malphas_mcp.py"]
+              }
             }
           ]
         },
