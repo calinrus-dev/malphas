@@ -1,11 +1,5 @@
 from std.testing import TestSuite, assert_equal, assert_true
-from render_graph import (
-    RgPassKind,
-    RgResourceKind,
-    RgUsage,
-    rg_usage_enum_to_vk,
-    rg_usage_to_vk,
-)
+from render_graph import RgResourceKind, RgUsage, RgUsageState, rg_usage_to_vk
 from renderer.graph import (
     RenderGraph,
     RG_RES_BUFFER,
@@ -98,7 +92,7 @@ def test_dead_pass_culling_and_transient_aliasing() raises:
     assert_equal(pres_b.new_layout, VK_LAYOUT_PRESENT_SRC)
 
 
-def _add_buffer_readers(mut rg: RenderGraph, second: UInt32) raises -> UInt32:
+def _add_buffer_readers(mut rg: RenderGraph, second: RgUsage) raises -> UInt32:
     var buf = rg_add_resource(rg, RG_RES_BUFFER, True, 1024, 256)
     for usage in [RG_USAGE_COMPUTE_WRITE, RG_USAGE_COMPUTE_READ, second]:
         var kind = RG_PASS_GRAPHICS if usage == RG_USAGE_VERTEX_READ else RG_PASS_COMPUTE
@@ -215,31 +209,29 @@ def test_canonical_malphas_11pass_frame_graph_and_non_overlap() raises:
     assert_true(rg.barrier_count <= b_f0)
 
 
-def test_render_graph_enums_and_vk_parity() raises:
-    for r in range(5):
-        var rk = RgResourceKind.from_u32(UInt32(r))
-        assert_equal(rk.to_u32(), UInt32(r))
-        assert_true(RgResourceKind.from_u32(rk.to_u32()) == rk)
-    for p in range(3):
-        var pk = RgPassKind.from_u32(UInt32(p))
-        assert_equal(pk.to_u32(), UInt32(p))
-        assert_true(RgPassKind.from_u32(pk.to_u32()) == pk)
-    for u in range(13):
-        var ug = RgUsage.from_u32(UInt32(u))
-        assert_equal(ug.to_u32(), UInt32(u))
-        assert_true(RgUsage.from_u32(ug.to_u32()) == ug)
-        var s_buf = rg_usage_enum_to_vk(ug, RgResourceKind.buffer)
-        var t_buf = rg_usage_to_vk(UInt32(u), RgResourceKind.buffer.to_u32())
-        assert_equal(s_buf.stage, t_buf.stage)
-        assert_equal(s_buf.access, t_buf.access)
-        assert_equal(s_buf.layout, t_buf.layout)
-        assert_equal(s_buf.is_write, t_buf.is_write)
-        var s_img = rg_usage_enum_to_vk(ug, RgResourceKind.image_color)
-        var t_img = rg_usage_to_vk(UInt32(u), RgResourceKind.image_color.to_u32())
-        assert_equal(s_img.stage, t_img.stage)
-        assert_equal(s_img.access, t_img.access)
-        assert_equal(s_img.layout, t_img.layout)
-        assert_equal(s_img.is_write, t_img.is_write)
+def test_usage_states_match_vk_graph_c() raises:
+    """Literals are the Vulkan values that `usage_to_vk` in `pal/vk_graph.c` returns."""
+    def check(usage: RgUsage, buffer: RgUsageState, image_access: UInt64) raises:
+        for kind in [RgResourceKind.buffer, RgResourceKind.image_color]:
+            var got = rg_usage_to_vk(usage, kind)
+            assert_equal(got.stage, buffer.stage)
+            assert_equal(got.access, buffer.access if kind == RgResourceKind.buffer else image_access)
+            assert_equal(got.layout, buffer.layout)
+            assert_equal(got.is_write, buffer.is_write)
+
+    check(RgUsage.none, RgUsageState(0, 0, 0, 0), 0)
+    check(RgUsage.transfer_src, RgUsageState(0x1000, 0x800, 6, 0), 0x800)
+    check(RgUsage.transfer_dst, RgUsageState(0x1000, 0x1000, 7, 1), 0x1000)
+    check(RgUsage.compute_read, RgUsageState(0x800, 0x200000000, 5, 0), 0x100000000)
+    check(RgUsage.compute_write, RgUsageState(0x800, 0x400000000, 1, 1), 0x400000000)
+    check(RgUsage.compute_rw, RgUsageState(0x800, 0x600000000, 1, 1), 0x600000000)
+    check(RgUsage.indirect_read, RgUsageState(0x2, 0x1, 0, 0), 0x1)
+    check(RgUsage.vertex_read, RgUsageState(0x1000000008, 0x200000002, 0, 0), 0x200000002)
+    check(RgUsage.fragment_sampled, RgUsageState(0x80, 0x200000000, 5, 0), 0x100000000)
+    check(RgUsage.color_write, RgUsageState(0x400, 0x180, 2, 1), 0x180)
+    check(RgUsage.depth_write, RgUsageState(0x300, 0x600, 3, 1), 0x600)
+    check(RgUsage.depth_read, RgUsageState(0x300, 0x200, 1000241001, 0), 0x200)
+    check(RgUsage.present, RgUsageState(0, 0, 1000001002, 1), 0)
 
 
 def main() raises:

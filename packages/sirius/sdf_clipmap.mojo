@@ -117,12 +117,13 @@ def sdf_sphere_signed_distance(p: Vec3f, center: Vec3f, radius: Float32) -> Floa
 
 
 def sdf_clipmap_sample_cascade(
-    voxels: Pointer[Int8, ImmAnyOrigin],
+    voxels: Span[Int8, _],
     hdr: SdfClipmapHeader,
     cascade: Int,
     pos: Vec3f,
 ) -> Float32:
     """Trilinearly samples a single cascade of the 128^3 SNORM8 SDF clipmap."""
+    var vox = voxels.unsafe_ptr()
     var dim = Int(hdr.dim)
     var vsize = hdr.base_voxel_size * Float32(1 << cascade)
     var max_d = vsize * hdr.range_voxels
@@ -138,14 +139,14 @@ def sdf_clipmap_sample_cascade(
     var fy = min(max(gy - Float32(y0), Float32(0.0)), Float32(1.0))
     var fz = min(max(gz - Float32(z0), Float32(0.0)), Float32(1.0))
 
-    var d000 = sdf_dequantize_snorm8(voxels[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0, y0, z0)], max_d)
-    var d100 = sdf_dequantize_snorm8(voxels[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0 + 1, y0, z0)], max_d)
-    var d010 = sdf_dequantize_snorm8(voxels[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0, y0 + 1, z0)], max_d)
-    var d110 = sdf_dequantize_snorm8(voxels[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0 + 1, y0 + 1, z0)], max_d)
-    var d001 = sdf_dequantize_snorm8(voxels[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0, y0, z0 + 1)], max_d)
-    var d101 = sdf_dequantize_snorm8(voxels[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0 + 1, y0, z0 + 1)], max_d)
-    var d011 = sdf_dequantize_snorm8(voxels[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0, y0 + 1, z0 + 1)], max_d)
-    var d111 = sdf_dequantize_snorm8(voxels[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0 + 1, y0 + 1, z0 + 1)], max_d)
+    var d000 = sdf_dequantize_snorm8(vox[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0, y0, z0)], max_d)
+    var d100 = sdf_dequantize_snorm8(vox[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0 + 1, y0, z0)], max_d)
+    var d010 = sdf_dequantize_snorm8(vox[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0, y0 + 1, z0)], max_d)
+    var d110 = sdf_dequantize_snorm8(vox[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0 + 1, y0 + 1, z0)], max_d)
+    var d001 = sdf_dequantize_snorm8(vox[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0, y0, z0 + 1)], max_d)
+    var d101 = sdf_dequantize_snorm8(vox[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0 + 1, y0, z0 + 1)], max_d)
+    var d011 = sdf_dequantize_snorm8(vox[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0, y0 + 1, z0 + 1)], max_d)
+    var d111 = sdf_dequantize_snorm8(vox[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0 + 1, y0 + 1, z0 + 1)], max_d)
 
     var c00 = d000 + fx * (d100 - d000)
     var c10 = d010 + fx * (d110 - d010)
@@ -157,7 +158,7 @@ def sdf_clipmap_sample_cascade(
 
 
 def sdf_clipmap_sphere_trace(
-    voxels: Pointer[Int8, ImmAnyOrigin],
+    voxels: Span[Int8, _],
     hdr: SdfClipmapHeader,
     ro: Vec3f,
     rd: Vec3f,

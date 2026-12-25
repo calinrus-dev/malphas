@@ -113,26 +113,26 @@ def fnv1a_64_mix_f32(h_in: UInt64, v: Float32) -> UInt64:
     return fnv1a_64_mix_u32(h_in, bits)
 
 
-def fnv1a_64_bytes(ptr: Pointer[UInt8, ImmAnyOrigin], byte_len: Int) -> UInt64:
+def fnv1a_64_bytes(data: Span[UInt8, _]) -> UInt64:
     var h = FNV64_OFFSET_BASIS
-    for i in range(byte_len):
-        h = fnv1a_64_mix_u8(h, ptr[unsafe_offset=i])
+    for b in data:
+        h = fnv1a_64_mix_u8(h, b)
     return h
 
 
-def _put_u32_le(dst: Pointer[UInt8, MutUntrackedOrigin], off: Int, v: UInt32):
+def _put_u32_le[o: MutOrigin](dst: Pointer[UInt8, o], off: Int, v: UInt32):
     dst[unsafe_offset=off + 0] = UInt8(v & 0xFF)
     dst[unsafe_offset=off + 1] = UInt8((v >> 8) & 0xFF)
     dst[unsafe_offset=off + 2] = UInt8((v >> 16) & 0xFF)
     dst[unsafe_offset=off + 3] = UInt8((v >> 24) & 0xFF)
 
 
-def _put_u64_le(dst: Pointer[UInt8, MutUntrackedOrigin], off: Int, v: UInt64):
+def _put_u64_le[o: MutOrigin](dst: Pointer[UInt8, o], off: Int, v: UInt64):
     _put_u32_le(dst, off, UInt32(v & 0xFFFFFFFF))
     _put_u32_le(dst, off + 4, UInt32((v >> 32) & 0xFFFFFFFF))
 
 
-def _get_u32_le(src: Pointer[UInt8, ImmAnyOrigin], off: Int) -> UInt32:
+def _get_u32_le(src: Pointer[UInt8, _], off: Int) -> UInt32:
     return (
         UInt32(src[unsafe_offset=off + 0])
         | (UInt32(src[unsafe_offset=off + 1]) << 8)
@@ -141,7 +141,7 @@ def _get_u32_le(src: Pointer[UInt8, ImmAnyOrigin], off: Int) -> UInt32:
     )
 
 
-def _get_u64_le(src: Pointer[UInt8, ImmAnyOrigin], off: Int) -> UInt64:
+def _get_u64_le(src: Pointer[UInt8, _], off: Int) -> UInt64:
     var lo = UInt64(_get_u32_le(src, off))
     var hi = UInt64(_get_u32_le(src, off + 4))
     return lo | (hi << 32)
@@ -295,7 +295,7 @@ struct ReplayStream(Copyable, Movable):
     def encoded_size_bytes(self) -> Int:
         return 40 + Int(self.event_count) * 24 + Int(self.checkpoint_count) * 16
 
-    def encode_binary(self, dst: Pointer[UInt8, MutUntrackedOrigin], cap: Int) -> Int:
+    def encode_binary[o: MutOrigin](self, dst: Pointer[UInt8, o], cap: Int) -> Int:
         """Encodes header + events + checkpoints in canonical little-endian format."""
         var total = self.encoded_size_bytes()
         guard total <= cap else:
@@ -329,7 +329,7 @@ struct ReplayStream(Copyable, Movable):
 
     @staticmethod
     def decode_binary(
-        src: Pointer[UInt8, ImmAnyOrigin], byte_len: Int, mut out_stream: ReplayStream
+        src: Pointer[UInt8, _], byte_len: Int, mut out_stream: ReplayStream
     ) -> ReplayStatus:
         """Decodes and FNV-64-verifies a binary replay buffer."""
         guard byte_len >= 40 else:

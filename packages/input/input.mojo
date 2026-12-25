@@ -55,17 +55,27 @@ comptime INPUT_CTX_UI: UInt32 = 1
 comptime INPUT_CTX_MENU: UInt32 = 2
 comptime MAX_INPUT_CONTEXTS: Int = 8
 
-# Binding device kinds
-comptime INPUT_DEV_KEY: UInt8 = 0
-comptime INPUT_DEV_MOUSE_BTN: UInt8 = 1
-comptime INPUT_DEV_MOUSE_DX: UInt8 = 2
-comptime INPUT_DEV_MOUSE_DY: UInt8 = 3
-comptime INPUT_DEV_SCROLL_Y: UInt8 = 4
-
 comptime MAX_INPUT_ACTIONS: Int = 32
 comptime MAX_INPUT_ACTION_BINDINGS: Int = 64
 comptime MAX_INPUT_AXES: Int = 16
 comptime MAX_INPUT_AXIS_BINDINGS: Int = 48
+
+
+enum InputDevice(TrivialRegisterPassable, Equatable):
+    """Source that a binding reads."""
+
+    case key
+    case mouse_btn
+    case mouse_dx
+    case mouse_dy
+    case scroll_y
+
+
+comptime INPUT_DEV_KEY = InputDevice.key
+comptime INPUT_DEV_MOUSE_BTN = InputDevice.mouse_btn
+comptime INPUT_DEV_MOUSE_DX = InputDevice.mouse_dx
+comptime INPUT_DEV_MOUSE_DY = InputDevice.mouse_dy
+comptime INPUT_DEV_SCROLL_Y = InputDevice.scroll_y
 
 
 @fieldwise_init
@@ -82,7 +92,7 @@ struct RawInputEvent(Copyable, Movable, TrivialRegisterPassable):
 struct ActionBinding(Copyable, Movable, TrivialRegisterPassable):
     var action_id: UInt16
     var context_id: UInt8
-    var device: UInt8
+    var device: InputDevice
     var code: UInt32
     var req_mods: UInt8
     var forbid_mods: UInt8
@@ -91,7 +101,7 @@ struct ActionBinding(Copyable, Movable, TrivialRegisterPassable):
 
     @staticmethod
     def empty() -> Self:
-        return Self(0, 0, 0, 0, 0, 0, 0, 0)
+        return Self(0, 0, INPUT_DEV_KEY, 0, 0, 0, 0, 0)
 
     def matches_modifiers(self, mods: UInt32) -> Bool:
         return (mods & UInt32(self.req_mods)) == UInt32(self.req_mods) and (mods & UInt32(self.forbid_mods)) == 0
@@ -101,7 +111,7 @@ struct ActionBinding(Copyable, Movable, TrivialRegisterPassable):
 struct AxisBinding(Copyable, Movable, TrivialRegisterPassable):
     var axis_id: UInt16
     var context_id: UInt8
-    var device: UInt8
+    var device: InputDevice
     var pos_code: UInt32
     var neg_code: UInt32
     var scale: Float32
@@ -112,7 +122,7 @@ struct AxisBinding(Copyable, Movable, TrivialRegisterPassable):
 
     @staticmethod
     def empty() -> Self:
-        return Self(0, 0, 0, 0, 0, 1.0, 0.0, 0, 0, 0)
+        return Self(0, 0, INPUT_DEV_KEY, 0, 0, 1.0, 0.0, 0, 0, 0)
 
 
 def input_normalize_key_code(code: UInt32) -> UInt32:
@@ -320,7 +330,7 @@ struct InputActionMap(Copyable, Movable):
     def bind_pointer_axis(
         mut self,
         axis_id: Int,
-        device: UInt8,
+        device: InputDevice,
         ctx_id: UInt32 = INPUT_CTX_GAMEPLAY,
         scale: Float32 = 1.0,
         deadzone: Float32 = 0.0,
@@ -452,7 +462,7 @@ struct InputActionMap(Copyable, Movable):
 
     def ingest_events(
         mut self,
-        events: Pointer[RawInputEvent, ImmAnyOrigin],
+        events: Pointer[RawInputEvent, _],
         count: Int,
     ):
         for i in range(count):
@@ -519,17 +529,20 @@ struct InputActionMap(Copyable, Movable):
             if ab.active == 0 or not self.is_context_enabled(UInt32(ab.context_id)):
                 continue
             var raw: Float32 = 0.0
-            if ab.device == INPUT_DEV_KEY:
-                if self._axis_key_down(ab.pos_code, ab.context_id):
-                    raw += 1.0
-                if self._axis_key_down(ab.neg_code, ab.context_id):
-                    raw -= 1.0
-            elif ab.device == INPUT_DEV_MOUSE_DX:
-                raw = self.mouse_dx
-            elif ab.device == INPUT_DEV_MOUSE_DY:
-                raw = self.mouse_dy
-            elif ab.device == INPUT_DEV_SCROLL_Y:
-                raw = self.scroll_y
+            match ab.device:
+                case InputDevice.key:
+                    if self._axis_key_down(ab.pos_code, ab.context_id):
+                        raw += 1.0
+                    if self._axis_key_down(ab.neg_code, ab.context_id):
+                        raw -= 1.0
+                case InputDevice.mouse_dx:
+                    raw = self.mouse_dx
+                case InputDevice.mouse_dy:
+                    raw = self.mouse_dy
+                case InputDevice.scroll_y:
+                    raw = self.scroll_y
+                case InputDevice.mouse_btn:
+                    pass
 
             var mag = abs(raw)
             if mag <= ab.deadzone:

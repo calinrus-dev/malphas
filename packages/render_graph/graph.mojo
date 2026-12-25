@@ -11,59 +11,20 @@ comptime RG_MAX_ACCESSES: Int = 128
 comptime RG_MAX_BARRIERS: Int = 128
 comptime RG_NONE: UInt32 = 0xFFFFFFFF
 
-# Resource kinds (ABI-aligned with pal/vk_graph.h)
-comptime RG_RES_BUFFER: UInt32 = 0
-comptime RG_RES_IMAGE_COLOR: UInt32 = 1
-comptime RG_RES_IMAGE_DEPTH: UInt32 = 2
-comptime RG_RES_IMAGE_HIZ: UInt32 = 3
-comptime RG_RES_SWAPCHAIN: UInt32 = 4
 
-# Resource usage states (ABI-aligned with pal/vk_graph.h)
-comptime RG_USAGE_NONE: UInt32 = 0
-comptime RG_USAGE_TRANSFER_SRC: UInt32 = 1
-comptime RG_USAGE_TRANSFER_DST: UInt32 = 2
-comptime RG_USAGE_COMPUTE_READ: UInt32 = 3
-comptime RG_USAGE_COMPUTE_WRITE: UInt32 = 4
-comptime RG_USAGE_COMPUTE_RW: UInt32 = 5
-comptime RG_USAGE_INDIRECT_READ: UInt32 = 6
-comptime RG_USAGE_VERTEX_READ: UInt32 = 7
-comptime RG_USAGE_FRAGMENT_SAMPLED: UInt32 = 8
-comptime RG_USAGE_COLOR_WRITE: UInt32 = 9
-comptime RG_USAGE_DEPTH_WRITE: UInt32 = 10
-comptime RG_USAGE_DEPTH_READ: UInt32 = 11
-comptime RG_USAGE_PRESENT: UInt32 = 12
+enum RgResourceKind(TrivialRegisterPassable, Equatable):
+    """What a graph resource is, in the order of `MALPHAS_RG_RES_*` in `pal/vk_graph.h`."""
 
-# Pass kinds
-comptime RG_PASS_TRANSFER: UInt32 = 0
-comptime RG_PASS_COMPUTE: UInt32 = 1
-comptime RG_PASS_GRAPHICS: UInt32 = 2
-
-
-enum RgResourceKind(Copyable, Movable, Equatable):
     case buffer
     case image_color
     case image_depth
     case image_hiz
     case swapchain
 
-    def to_u32(self) -> UInt32:
-        match self:
-            case RgResourceKind.buffer: return RG_RES_BUFFER
-            case RgResourceKind.image_color: return RG_RES_IMAGE_COLOR
-            case RgResourceKind.image_depth: return RG_RES_IMAGE_DEPTH
-            case RgResourceKind.image_hiz: return RG_RES_IMAGE_HIZ
-            case RgResourceKind.swapchain: return RG_RES_SWAPCHAIN
 
-    @staticmethod
-    def from_u32(v: UInt32) -> Self:
-        if v == RG_RES_IMAGE_COLOR: return RgResourceKind.image_color
-        if v == RG_RES_IMAGE_DEPTH: return RgResourceKind.image_depth
-        if v == RG_RES_IMAGE_HIZ: return RgResourceKind.image_hiz
-        if v == RG_RES_SWAPCHAIN: return RgResourceKind.swapchain
-        return RgResourceKind.buffer
+enum RgUsage(TrivialRegisterPassable, Equatable):
+    """How a pass uses a resource, in the order of `MALPHAS_RG_USAGE_*` in `pal/vk_graph.h`."""
 
-
-enum RgUsage(Copyable, Movable, Equatable):
     case none
     case transfer_src
     case transfer_dst
@@ -78,56 +39,38 @@ enum RgUsage(Copyable, Movable, Equatable):
     case depth_read
     case present
 
-    def to_u32(self) -> UInt32:
-        match self:
-            case RgUsage.none: return RG_USAGE_NONE
-            case RgUsage.transfer_src: return RG_USAGE_TRANSFER_SRC
-            case RgUsage.transfer_dst: return RG_USAGE_TRANSFER_DST
-            case RgUsage.compute_read: return RG_USAGE_COMPUTE_READ
-            case RgUsage.compute_write: return RG_USAGE_COMPUTE_WRITE
-            case RgUsage.compute_rw: return RG_USAGE_COMPUTE_RW
-            case RgUsage.indirect_read: return RG_USAGE_INDIRECT_READ
-            case RgUsage.vertex_read: return RG_USAGE_VERTEX_READ
-            case RgUsage.fragment_sampled: return RG_USAGE_FRAGMENT_SAMPLED
-            case RgUsage.color_write: return RG_USAGE_COLOR_WRITE
-            case RgUsage.depth_write: return RG_USAGE_DEPTH_WRITE
-            case RgUsage.depth_read: return RG_USAGE_DEPTH_READ
-            case RgUsage.present: return RG_USAGE_PRESENT
 
-    @staticmethod
-    def from_u32(v: UInt32) -> Self:
-        if v == RG_USAGE_TRANSFER_SRC: return RgUsage.transfer_src
-        if v == RG_USAGE_TRANSFER_DST: return RgUsage.transfer_dst
-        if v == RG_USAGE_COMPUTE_READ: return RgUsage.compute_read
-        if v == RG_USAGE_COMPUTE_WRITE: return RgUsage.compute_write
-        if v == RG_USAGE_COMPUTE_RW: return RgUsage.compute_rw
-        if v == RG_USAGE_INDIRECT_READ: return RgUsage.indirect_read
-        if v == RG_USAGE_VERTEX_READ: return RgUsage.vertex_read
-        if v == RG_USAGE_FRAGMENT_SAMPLED: return RgUsage.fragment_sampled
-        if v == RG_USAGE_COLOR_WRITE: return RgUsage.color_write
-        if v == RG_USAGE_DEPTH_WRITE: return RgUsage.depth_write
-        if v == RG_USAGE_DEPTH_READ: return RgUsage.depth_read
-        if v == RG_USAGE_PRESENT: return RgUsage.present
-        return RgUsage.none
+enum RgPassKind(TrivialRegisterPassable, Equatable):
+    """Queue work of a pass, in the order of `MALPHAS_RG_PASS_*` in `pal/vk_graph.h`."""
 
-
-enum RgPassKind(Copyable, Movable, Equatable):
     case transfer
     case compute
     case graphics
 
-    def to_u32(self) -> UInt32:
-        match self:
-            case RgPassKind.transfer: return RG_PASS_TRANSFER
-            case RgPassKind.compute: return RG_PASS_COMPUTE
-            case RgPassKind.graphics: return RG_PASS_GRAPHICS
 
-    @staticmethod
-    def from_u32(v: UInt32) -> Self:
-        if v == RG_PASS_COMPUTE: return RgPassKind.compute
-        if v == RG_PASS_GRAPHICS: return RgPassKind.graphics
-        return RgPassKind.transfer
+comptime RG_RES_BUFFER = RgResourceKind.buffer
+comptime RG_RES_IMAGE_COLOR = RgResourceKind.image_color
+comptime RG_RES_IMAGE_DEPTH = RgResourceKind.image_depth
+comptime RG_RES_IMAGE_HIZ = RgResourceKind.image_hiz
+comptime RG_RES_SWAPCHAIN = RgResourceKind.swapchain
 
+comptime RG_USAGE_NONE = RgUsage.none
+comptime RG_USAGE_TRANSFER_SRC = RgUsage.transfer_src
+comptime RG_USAGE_TRANSFER_DST = RgUsage.transfer_dst
+comptime RG_USAGE_COMPUTE_READ = RgUsage.compute_read
+comptime RG_USAGE_COMPUTE_WRITE = RgUsage.compute_write
+comptime RG_USAGE_COMPUTE_RW = RgUsage.compute_rw
+comptime RG_USAGE_INDIRECT_READ = RgUsage.indirect_read
+comptime RG_USAGE_VERTEX_READ = RgUsage.vertex_read
+comptime RG_USAGE_FRAGMENT_SAMPLED = RgUsage.fragment_sampled
+comptime RG_USAGE_COLOR_WRITE = RgUsage.color_write
+comptime RG_USAGE_DEPTH_WRITE = RgUsage.depth_write
+comptime RG_USAGE_DEPTH_READ = RgUsage.depth_read
+comptime RG_USAGE_PRESENT = RgUsage.present
+
+comptime RG_PASS_TRANSFER = RgPassKind.transfer
+comptime RG_PASS_COMPUTE = RgPassKind.compute
+comptime RG_PASS_GRAPHICS = RgPassKind.graphics
 
 # Vulkan 1.3 synchronization2 stage / access / layout constants
 comptime VK_STAGE2_NONE: UInt64 = 0
@@ -174,7 +117,7 @@ struct RgUsageState(TrivialRegisterPassable):
 
 
 @always_inline
-def rg_usage_enum_to_vk(usage: RgUsage, res_kind: RgResourceKind) -> RgUsageState:
+def rg_usage_to_vk(usage: RgUsage, res_kind: RgResourceKind) -> RgUsageState:
     match usage:
         case RgUsage.transfer_src:
             return RgUsageState(VK_STAGE2_TRANSFER, VK_ACCESS2_TRANSFER_READ, VK_LAYOUT_TRANSFER_SRC, 0)
@@ -229,11 +172,6 @@ def rg_usage_enum_to_vk(usage: RgUsage, res_kind: RgResourceKind) -> RgUsageStat
 
 
 @always_inline
-def rg_usage_to_vk(usage: UInt32, res_kind: UInt32) -> RgUsageState:
-    return rg_usage_enum_to_vk(RgUsage.from_u32(usage), RgResourceKind.from_u32(res_kind))
-
-
-@always_inline
 def _rg_align_up(v: UInt64, a: UInt64) -> UInt64:
     var eff = a if a >= 256 else UInt64(256)
     return (v + (eff - 1)) & ~(eff - 1)
@@ -241,7 +179,7 @@ def _rg_align_up(v: UInt64, a: UInt64) -> UInt64:
 
 @fieldwise_init
 struct RgResourceDesc(TrivialRegisterPassable):
-    var kind: UInt32
+    var kind: RgResourceKind
     var imported: UInt32
     var size_bytes: UInt64
     var alignment: UInt64
@@ -258,18 +196,18 @@ struct RgResourceDesc(TrivialRegisterPassable):
     @staticmethod
     @always_inline
     def empty() -> Self:
-        return Self(0, 0, 0, 256, 0, 0, 1, 0, RG_NONE, 0, 0, 0, 0)
+        return Self(RG_RES_BUFFER, 0, 0, 256, 0, 0, 1, 0, RG_NONE, 0, 0, 0, 0)
 
 
 @fieldwise_init
 struct RgAccessDesc(TrivialRegisterPassable):
     var resource_id: UInt32
-    var usage: UInt32
+    var usage: RgUsage
 
     @staticmethod
     @always_inline
     def empty() -> Self:
-        return Self(0, 0)
+        return Self(0, RG_USAGE_NONE)
 
 
 @fieldwise_init
@@ -292,7 +230,7 @@ struct RgBarrierDesc(TrivialRegisterPassable):
 @fieldwise_init
 struct RgPassDesc(TrivialRegisterPassable):
     var tag_id: UInt32
-    var kind: UInt32
+    var kind: RgPassKind
     var side_effect: UInt32
     var access_start: UInt32
     var access_count: UInt32
@@ -305,7 +243,7 @@ struct RgPassDesc(TrivialRegisterPassable):
     @staticmethod
     @always_inline
     def empty() -> Self:
-        return Self(0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        return Self(0, RG_PASS_TRANSFER, 0, 0, 0, 0, 0, 0, 0, 0)
 
 
 @fieldwise_init
@@ -383,7 +321,7 @@ def rg_reset(mut rg: RenderGraph):
 
 def rg_add_resource(
     mut rg: RenderGraph,
-    kind: UInt32,
+    kind: RgResourceKind,
     imported: Bool,
     size_bytes: UInt64,
     alignment: UInt64 = 65536,
@@ -420,7 +358,7 @@ def rg_add_resource(
 def rg_add_pass(
     mut rg: RenderGraph,
     tag_id: UInt32,
-    kind: UInt32,
+    kind: RgPassKind,
     side_effect: Bool = False,
 ) -> UInt32:
     if Int(rg.pass_count) >= RG_MAX_PASSES:
@@ -443,7 +381,7 @@ def rg_add_pass(
     return pid
 
 
-def rg_pass_use(mut rg: RenderGraph, pass_id: UInt32, resource_id: UInt32, usage: UInt32) -> Int32:
+def rg_pass_use(mut rg: RenderGraph, pass_id: UInt32, resource_id: UInt32, usage: RgUsage) -> Int32:
     if pass_id >= rg.pass_count or resource_id >= rg.resource_count or Int(rg.access_count) >= RG_MAX_ACCESSES:
         return -1
     var p_ptr = rg.passes.unsafe_ptr()

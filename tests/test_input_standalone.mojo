@@ -19,6 +19,7 @@ from input import (
     INPUT_MOUSE_LEFT,
     INPUT_MOUSE_RELEASE_BIT,
     InputActionMap,
+    InputDevice,
     RawInputEvent,
     verify_input_layouts,
 )
@@ -70,13 +71,12 @@ def test_input_actions_chords_and_buffering() raises:
 
     # Frame 1: Space down + Ctrl+S down + LMB down
     inp.begin_frame(0.016, INPUT_MOD_CTRL)
-    var evs = StaticTuple[RawInputEvent, 3](
+    var evs: List[RawInputEvent] = [
         RawInputEvent(INPUT_EVENT_KEY, 32, 0.0, 0.0),
         RawInputEvent(INPUT_EVENT_KEY, UInt32(ord("S")), 0.0, 0.0),
         RawInputEvent(INPUT_EVENT_POINTER_BTN, INPUT_MOUSE_LEFT, 10.0, 20.0),
-    )
-    var ev_ptr = Pointer[RawInputEvent, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=evs)))
-    inp.ingest_events(ev_ptr, 3)
+    ]
+    inp.ingest_events(evs.unsafe_ptr(), len(evs))
     inp.evaluate(0.016)
 
     assert_true(inp.action_down(ACT_JUMP))
@@ -180,6 +180,22 @@ def test_input_context_priority_and_axes() raises:
     inp.push_event(INPUT_EVENT_POINTER_MOV, 0, 110.5, 50.0)
     inp.evaluate(0.016)
     assert_almost_equal(inp.axis(AXIS_LOOK_X), Float32(0.0), atol=1e-6)
+
+
+def test_pointer_axis_reads_its_device() raises:
+    var inp = InputActionMap.empty()
+    var devices = [InputDevice.mouse_dx, InputDevice.mouse_dy, InputDevice.scroll_y, InputDevice.mouse_btn]
+    for i in range(len(devices)):
+        assert_true(inp.bind_pointer_axis(i, devices[i]))
+    inp.begin_frame(0.016, 0)
+    inp.push_event(INPUT_EVENT_POINTER_MOV, 0, 10.0, 20.0)
+    inp.push_event(INPUT_EVENT_POINTER_MOV, 0, 13.0, 25.0)
+    inp.push_event(INPUT_EVENT_POINTER_SCROLL, 0, 0.0, 2.0)
+    inp.push_event(INPUT_EVENT_POINTER_BTN, INPUT_MOUSE_LEFT, 13.0, 25.0)
+    inp.evaluate(0.016)
+    var expected: List[Float32] = [3.0, 5.0, 2.0, 0.0]
+    for i in range(len(expected)):
+        assert_equal(inp.axis(i), expected[i])
 
 
 def test_taps_keep_both_edges_and_respect_context_priority() raises:
