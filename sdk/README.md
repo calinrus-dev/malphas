@@ -289,7 +289,8 @@ initialized. Choose the task that matches the artifact you need.
 | Task | Result |
 | --- | --- |
 | `pixi run build-sdk` | Build host libraries and pkg-config files in `build/sdk/`. Source headers live in `sdk/include/`. |
-| `pixi run test-sdk` | Build the host libraries, run the tests of every export in `sdk/tests/` and the three example clients. Rust runs when `rustc` is available. |
+| `pixi run test-sdk` | Build the host libraries, run the tests of every export in `sdk/tests/` and the three example clients. Rust runs when `rustc` is available. Ends with a 200-cycle soak. |
+| `pixi run python3 scripts/build_sdk.py --soak [CYCLES]` | Build the host libraries, copy them out of the checkout and repeat world lifetimes from C11 and Python (2000 cycles by default). Fails on stale handles that resolve, diverging results or, on Linux, growing resident memory. |
 | `pixi run package-sdk` | Build the Linux x86-64-v3 archive, extract it, verify checksums and run all three installed clients. The archive and its checksum appear in `dist/`. |
 
 Packaging needs a C11 compiler, `pkg-config`, `rustc`, `readelf` and
