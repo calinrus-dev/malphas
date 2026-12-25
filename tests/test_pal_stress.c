@@ -19,6 +19,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdalign.h>
@@ -904,10 +905,83 @@ static int test_ai_runtime_and_ipc(void) {
     return 0;
 }
 
+static int poll_capture(MalphasAiRuntime* rt, char* path, uint32_t cap) {
+    for (int i = 0; i < 200; ++i) {
+        if (pal_ai_poll_capture_req(rt, path, cap, NULL, NULL)) return 1;
+        sleep_ms(10u);
+    }
+    return 0;
+}
+
+static int write_text(const char* path, const char* text) {
+    FILE* f = fopen(path, "wb");
+    return f != NULL && fputs(text, f) >= 0 && fclose(f) == 0;
+}
+
+/* Capture files are exclusive to one editor and none outlives a failed, late or abandoned request. */
+static int test_ai_capture_files(void) {
+    char dir[] = "/tmp/malphas_ai_cap_XXXXXX", planted[192], late[192], path[192], want[192];
+    CHECK(mkdtemp(dir) != NULL && setenv("XDG_RUNTIME_DIR", dir, 1) == 0, "private capture dir");
+    IpcClientReq req;
+    memset(&req, 0, sizeof(req));
+    snprintf(req.sock_path, sizeof(req.sock_path), "%s/ai.sock", dir);
+    snprintf(req.req_line, sizeof(req.req_line), "{\"tool\":\"capture_viewport\"}\n");
+    MalphasAiRuntime* rt = pal_ai_create(dir, req.sock_path);
+    CHECK(rt != NULL, "create capture runtime");
+
+    /* A file already holding the first name survives; the request takes the next one. It then times out. */
+    snprintf(planted, sizeof(planted), "%s/malphas-vp-%u%010u.ppm", dir, (unsigned)getpid(), 1u);
+    CHECK(write_text(planted, "other"), "plant capture file");
+    pthread_t tid;
+    CHECK(pthread_create(&tid, NULL, ipc_client_thread, &req) == 0, "spawn capture client");
+    CHECK(poll_capture(rt, late, (uint32_t)sizeof(late)), "poll first capture");
+    snprintf(want, sizeof(want), "%s/malphas-vp-%u%010u.ppm", dir, (unsigned)getpid(), 2u);
+    struct stat st;
+    CHECK(strcmp(late, want) == 0 && stat(late, &st) == 0 && (st.st_mode & 0777) == 0600, "private PID-scoped name");
+    CHECK(stat(planted, &st) == 0 && st.st_size == 5 && unlink(planted) == 0, "existing capture kept");
+    pthread_join(tid, NULL);
+    CHECK(strstr(req.resp_line, "capture_timeout") != NULL && access(late, F_OK) != 0, "timeout removes its file");
+
+    /* The late frame lands while the next request waits: it is deleted and does not answer that request. */
+    pal_ai_drain_wake(rt);
+    CHECK(pthread_create(&tid, NULL, ipc_client_thread, &req) == 0, "spawn second client");
+    struct pollfd wake = { pal_ai_wake_fd(rt), POLLIN, 0 };
+    CHECK(poll(&wake, 1, 2000) == 1, "second capture pending");
+    CHECK(write_text(late, "late"), "write late frame");
+    pal_ai_complete_capture(rt, 1, 8u, 8u, "");
+    CHECK(access(late, F_OK) != 0, "late frame removed");
+    CHECK(poll_capture(rt, path, (uint32_t)sizeof(path)) && strcmp(path, late) != 0, "second capture still pending");
+    pal_ai_complete_capture(rt, 1, 64u, 32u, "");
+    pthread_join(tid, NULL);
+    CHECK(strstr(req.resp_line, path) != NULL && strstr(req.resp_line, "\"w\":64") != NULL, "second capture answered");
+    CHECK(unlink(path) == 0, "client owns a delivered capture");
+
+    CHECK(pthread_create(&tid, NULL, ipc_client_thread, &req) == 0, "spawn third client");
+    CHECK(poll_capture(rt, path, (uint32_t)sizeof(path)), "poll failing capture");
+    pal_ai_complete_capture(rt, 0, 0u, 0u, "swapchain_capture_failed");
+    pthread_join(tid, NULL);
+    CHECK(strstr(req.resp_line, "swapchain_capture_failed") != NULL && access(path, F_OK) != 0, "failure removes its file");
+
+    /* A client that hangs up before the reply cannot delete its capture. */
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", req.sock_path);
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    CHECK(fd >= 0 && connect(fd, (struct sockaddr*)&addr, sizeof(addr)) == 0, "connect");
+    CHECK(write(fd, req.req_line, strlen(req.req_line)) > 0 && close(fd) == 0, "hang up");
+    CHECK(poll_capture(rt, path, (uint32_t)sizeof(path)), "poll abandoned capture");
+    pal_ai_complete_capture(rt, 1, 64u, 32u, "");
+    pal_ai_destroy(rt);
+    CHECK(rmdir(dir) == 0, "no capture file left behind");
+    return 0;
+}
+
 int main(void) {
     if (test_abi_layouts() != 0) return 1;
     if (test_keys_and_io_table() != 0) return 4;
     if (test_ai_runtime_and_ipc() != 0) return 5;
+    if (test_ai_capture_files() != 0) return 6;
     uint64_t total_jobs = 0ULL;
     uint32_t parked_wakeups = 0u;
     uint32_t workers_seen = 0u;
