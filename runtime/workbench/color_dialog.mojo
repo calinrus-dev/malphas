@@ -34,13 +34,16 @@ def _ink(color: UInt32) -> UInt32:
     return UInt32(0x000000FF) if light > 0.179 else UInt32(0xFFFFFFFF)
 
 
+def _format_hex(rgba: UInt32, into: Pointer[UInt8, MutAnyOrigin]) -> Int:
+    """Takes an any-origin pointer: Mojo 1.3 marks a call with only untracked ones `tail call`, unsafe for a stack buffer."""
+    return ui_format_hex_color(rgba, into.unsafe_origin_cast[MutUntrackedOrigin](), 8)
+
+
 def _hex(mut ctx: UiContext, rect: UiRect, rgba: UInt32, ink: UInt32):
     var buf = Array[UInt8, 8](fill=0)
-    var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
-    var n = ui_format_hex_color(rgba, ptr, 8)
-    ui_label_bytes(ctx, rect, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr)),
-                   n, ink, ctx.theme.font_md, False, True)
-    _ = buf.unsafe_ptr()
+    var ptr = buf.unsafe_ptr().as_unsafe_any_origin()
+    var n = _format_hex(rgba, ptr)
+    ui_label_bytes(ctx, rect, ptr, n, ink, ctx.theme.font_md, False, True)
 
 
 def _sample(mut ctx: UiContext, rect: UiRect, color: UInt32, border: UInt32):
@@ -98,13 +101,16 @@ def _preview(mut ctx: UiContext, rect: UiRect, color: UInt32, title: String, hov
     _hex(ctx, rect, color, _ink(color))
 
 
+def _format_number(value: Float32, digits: Int, into: Pointer[UInt8, MutAnyOrigin]) -> Int:
+    """Any-origin for the same reason as `_format_hex`."""
+    return ui_format_f32_into(value, digits, into.unsafe_origin_cast[MutUntrackedOrigin](), 24)
+
+
 def _number(mut ctx: UiContext, rect: UiRect, value: Float32, digits: Int):
     var buf = Array[UInt8, 24](fill=0)
-    var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
-    var n = ui_format_f32_into(value, digits, ptr, 24)
-    ui_label_bytes(ctx, rect, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr)),
-                   n, ctx.theme.text_primary, ctx.theme.font_md, True)
-    _ = buf.unsafe_ptr()
+    var ptr = buf.unsafe_ptr().as_unsafe_any_origin()
+    var n = _format_number(value, digits, ptr)
+    ui_label_bytes(ctx, rect, ptr, n, ctx.theme.text_primary, ctx.theme.font_md, True)
 
 
 def _channels(mut state: EditorWorldState, x: Float32, y: Float32, ids: SceneCompIds, previous: UInt32):

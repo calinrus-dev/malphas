@@ -15,12 +15,12 @@ from ecs.slab import (
 )
 from ecs.planar_meta import schema_hash_of
 from ecs.world_mutate import ecs_mark_position_synced
+from ecs.world_rotation import _parent_of
 from ecs.world_storage import ecs_find_component_by_hash
 from ecs.world import (
     EcsWorld, LocalRotation, WorldBasis, ecs_basis_component, ecs_get_planar_fast, ecs_get_planar_leaf_ptr,
     ecs_get_telemetry, ecs_has_component, ecs_is_alive, ecs_mark_all_sim_dirty, ecs_parent_frame, ecs_propagate_waves,
-    ecs_query_relation_targets, ecs_register_resource,
-    ecs_set_local_pos, ecs_set_resource, ecs_set_rotation, ecs_turn_children, ecs_world_destroy,
+    ecs_register_resource, ecs_set_local_pos, ecs_set_resource, ecs_set_rotation, ecs_turn_children, ecs_world_destroy,
     ecs_world_snapshot_load,
 )
 from input import InputActionMap
@@ -61,14 +61,7 @@ def make_gameplay_input_map() -> InputActionMap:
 
 
 def _sim_parent(world: EcsWorld, eid: UInt64) -> UInt64:
-    if world.childof_rel_id == 0 or not ecs_is_alive(world, eid):
-        return INVALID_ENTITY
-    var par_arr = Array[UInt64, 2](fill=INVALID_ENTITY)
-    var par_ptr = par_arr.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-    var cnt = ecs_query_relation_targets(world, eid, world.childof_rel_id, par_ptr, 2)
-    var out = par_arr[0] if cnt > 0 and ecs_is_alive(world, par_arr[0]) else INVALID_ENTITY
-    keep(par_arr)
-    return out
+    return _parent_of(world, eid)
 
 
 @fieldwise_init

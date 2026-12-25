@@ -69,6 +69,7 @@ test-subsystems = "mojo run -I packages -I modules -I runtime -I deps/stolas/src
 test-replay = "mojo run -I packages -I modules -I runtime tests/test_replay.mojo && mojo run -I packages -I modules -I runtime tests/test_replay_deterministic.mojo"
 test-audio = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_audio_integration.mojo"
 test-modal-synth = "mojo run -O3 -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_modal_synth.mojo"
+test-outparam-safety = "mojo run -O0 --Werror -I packages -I modules -I runtime -I sdk/capi -I deps/stolas/src -I deps/phoenix/src tests/test_o3_outparam_safety.mojo && mojo run -O3 --Werror -I packages -I modules -I runtime -I sdk/capi -I deps/stolas/src -I deps/phoenix/src tests/test_o3_outparam_safety.mojo"
 test-audio-host = """
 mkdir -p build && cc -std=c11 -O2 -shared -fPIC -Ipal -Ideps/stolas/pal -Ideps/phoenix/pal \
 pal/pal_audio.c deps/stolas/pal/stolas_os.c deps/stolas/pal/stolas_jobs.c \
@@ -87,7 +88,7 @@ build/verify/test_core_reload editor build/host-editor/libmalphas_core.*""", dep
 test-sdk = "python3 scripts/build_sdk.py --test"
 # CI runs the two halves of `test` on separate machines.
 test-tools = { depends-on = ["test-hygiene", "test-contributions", "test-mcp", "test-footprint", "test-project", "test-project-systems", "test-project-parity", "test-bench", "test-abi", "test-standalone", "test-baker", "test-packages", "test-sdk", "test-core-reload"] }
-test-engine = { depends-on = ["test-ecs-api", "test-mojo", "test-workbench", "test-render-graph", "test-stress", "test-subsystems", "test-replay", "test-audio", "test-modal-synth", "test-skin-runtime"] }
+test-engine = { depends-on = ["test-ecs-api", "test-mojo", "test-workbench", "test-render-graph", "test-stress", "test-subsystems", "test-replay", "test-audio", "test-modal-synth", "test-outparam-safety", "test-skin-runtime"] }
 test = { depends-on = ["test-tools", "test-engine"] }
 
 [dependencies]

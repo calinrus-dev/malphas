@@ -26,8 +26,6 @@ from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.world_core import EcsWorld, ecs_is_alive
 from ecs.world_storage import (
     ecs_get_sparse_component,
-    ecs_query_relation_sources,
-    ecs_query_relation_targets,
     ecs_register_component,
     ecs_register_component_at_id,
     ecs_remove_sparse_component,
@@ -41,6 +39,7 @@ from ecs.world_mutate import (
     ecs_set_local_pos,
     ecs_transition_comp_id,
 )
+from ecs.world_rotation import _first_child, _parent_of
 
 comptime MECS_OK: Int32 = 0
 comptime MECS_ERR_INVALID_ARGUMENT: Int32 = -1
@@ -227,25 +226,12 @@ def add_component(h: Handle, entity: UInt64, cid: Int) -> Int32:
 
 
 def has_children(w: EcsWorld, entity: UInt64) -> Bool:
-    if w.childof_rel_id == 0:
-        return False
-    var one = Array[UInt64, 1](fill=0)
-    var out = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(one.unsafe_ptr()))
-    var n = ecs_query_relation_sources(w, w.childof_rel_id, entity, out, 1)
-    _ = one.unsafe_ptr()
-    return n != 0
+    return _first_child(w, entity) >= 0
 
 
 def parent_of(w: EcsWorld, child: UInt64) -> UInt64:
     """Parent of a live entity, or 0 for a root."""
-    if w.childof_rel_id == 0:
-        return 0
-    var one = Array[UInt64, 1](fill=0)
-    var out = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(one.unsafe_ptr()))
-    var n = ecs_query_relation_targets(w, child, w.childof_rel_id, out, 1)
-    var parent = one[0] if n > 0 else UInt64(0)
-    _ = one.unsafe_ptr()
-    return parent
+    return _parent_of(w, child)
 
 
 def remove_component(h: Handle, entity: UInt64, cid: Int) -> Int32:
