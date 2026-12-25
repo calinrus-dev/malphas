@@ -85,6 +85,7 @@ from physics import (
 )
 from physics.spatial import (
     Aabb32,
+    INVALID_SPATIAL_SLOT,
     SpatialGrid,
     spatial_destroy,
     spatial_init,
@@ -989,6 +990,50 @@ def test_spatial_packed_aabb32_parity() raises:
             if dx * dx + dy * dy + dz * dz <= r2:
                 exp_sph += 1
     assert_equal(got_sph, UInt32(exp_sph))
+    spatial_destroy(g, _test_free)
+
+
+def test_spatial_crowded_buckets() raises:
+    # Hundreds of entities per cell, under moves, removals and reinserts, against the ids a full scan finds
+    comptime N = 300
+    var g = SpatialGrid.empty()
+    assert_true(spatial_init(g, _test_alloc, N + 1, Float32(4.0)))
+    var x = List[Float32](length=N, fill=0.0)
+    var out = List[UInt64](length=N + 1, fill=0)
+    var out_p = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(out.unsafe_ptr()))
+    for i in range(N):
+        x[i] = Float32(i % 60) * 0.1 - 3.0
+        assert_true(spatial_insert_entity(g, UInt64(i), x[i], 0.0, 0.0, x[i] + 0.5, 1.0, 1.0) != INVALID_SPATIAL_SLOT)
+    for step in range(1, 9):
+        for i in range(step, N, step + 2):
+            if i % 3 == 0:
+                assert_true(spatial_remove_entity(g, UInt64(i)))
+                assert_true(spatial_insert_entity(g, UInt64(i), x[i], 0.0, 0.0, x[i] + 0.5, 1.0, 1.0) != INVALID_SPATIAL_SLOT)
+            else:
+                x[i] = -x[i] if i % 2 == 0 else x[i] + 0.2
+                assert_true(spatial_update_entity(g, UInt64(i), x[i], 0.0, 0.0, x[i] + 0.5, 1.0, 1.0))
+        var lo = Float32(step) * 0.5 - 3.0
+        var expected = 0
+        for i in range(N):
+            expected += Int(x[i] <= lo + 1.0 and x[i] + 0.5 >= lo)
+        var n = Int(spatial_query_aabb_simd(g, lo, 0.0, 0.0, lo + 1.0, 1.0, 1.0, out_p, N))
+        assert_equal(n, expected)
+        var seen = List[Bool](length=N, fill=False)
+        for k in range(n):
+            var i = Int(out[k])
+            assert_true(not seen[i] and x[i] <= lo + 1.0 and x[i] + 0.5 >= lo)
+            seen[i] = True
+
+    # The cells of this box do not fit in Int32
+    var nodes = g.free_node_count
+    assert_true(spatial_insert_entity(g, UInt64(N), -1e30, 0.0, 0.0, 1e30, 1.0, 1.0) != INVALID_SPATIAL_SLOT)
+    assert_equal(g.large_count, 1)
+    assert_equal(spatial_query_aabb_simd(g, 50.0, 0.0, 0.0, 51.0, 1.0, 1.0, out_p, N), 1)
+    assert_true(spatial_remove_entity(g, UInt64(N)))
+    assert_equal(g.free_node_count, nodes)
+    for i in range(N):
+        assert_true(spatial_remove_entity(g, UInt64(i)))
+    assert_equal(g.free_node_count, g.node_capacity)
     spatial_destroy(g, _test_free)
 
 
