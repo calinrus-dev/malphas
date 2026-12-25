@@ -1,0 +1,77 @@
+"""Beacons to collect and the checkpoint pad. The scene places them, and a role names each one."""
+
+from std.bit import count_trailing_zeros
+from std.math import sin
+from ecs.world import EcsWorld, ecs_despawn, ecs_get_pos_checked, ecs_set_local_pos
+from gameplay import CheckpointTracker, CollectibleSet, RespawnPose, TriggerContacts, TriggerSystem
+from math.vec import Vec3f
+from scene.scene_refs import ecs_resolve_role, ecs_role_hash_bytes
+
+from .effects import CHECKPOINT, PICKUP, emit_burst
+
+comptime ROLES: Array[StaticString, 4] = ["beacon_0", "beacon_1", "beacon_2", "checkpoint"]
+comptime PAD: Int = 3  # Trigger ID of the checkpoint. The beacons come before it.
+comptime BEACON_RADIUS: Float32 = 0.35
+comptime PAD_SINK: Float32 = 0.06
+
+
+struct SliceArena(Copyable, Movable):
+    """Triggers of the room, one per entry of `ROLES`, and what the player has reached."""
+
+    var triggers: TriggerSystem
+    var contacts: TriggerContacts
+    var beacons: CollectibleSet
+    var checkpoints: CheckpointTracker
+    var centers: Array[Vec3f, 4]
+    var phase: Float32
+
+    def __init__(out self, world: EcsWorld, spawn: Vec3f):
+        self.triggers = TriggerSystem()
+        self.contacts = TriggerContacts.none()
+        self.beacons = CollectibleSet()
+        self.checkpoints = CheckpointTracker(RespawnPose(spawn, 0.0))
+        self.centers = Array[Vec3f, 4](fill=Vec3f(0.0, 0.0, 0.0))
+        self.phase = 0.0
+        for i in range(PAD + 1):
+            var at = Vec3f(0.0, 0.0, 0.0)
+            _ = ecs_get_pos_checked(world, _entity(world, i), at.x, at.y, at.z)
+            self.centers[i] = at
+            if i == PAD:
+                _ = self.triggers.add_box(at + Vec3f(0.0, 1.0, 0.0), Vec3f(0.35, 1.0, 0.35))
+                self.checkpoints.add(i, RespawnPose(at + Vec3f(0.0, 1.4, 0.0), 0.0))
+            else:
+                _ = self.triggers.add_sphere(at, BEACON_RADIUS)
+                self.beacons.add(i)
+
+    def touch(mut self, position: Vec3f, radius: Float32, swarm: UInt64) -> Bool:
+        """Moves the player to `position` and returns whether it collected a beacon or reached the checkpoint."""
+        self.triggers.update(self.contacts, position, radius)
+        var fresh = self.beacons.collect(self.contacts.entered)
+        var reached = self.checkpoints.visit(self.contacts.entered)
+        var changed = fresh != 0 or reached
+        while fresh != 0:
+            emit_burst(swarm, PICKUP, self.centers[Int(count_trailing_zeros(fresh))], 0.0)
+            fresh &= fresh - 1
+        if reached:
+            emit_burst(swarm, CHECKPOINT, self.centers[PAD], 0.0)
+        return changed
+
+    def show(mut self, mut world: EcsWorld, dt: Float32):
+        """Bobs the beacons that are left, removes the collected ones and sinks the pad once it is active."""
+        self.phase += dt
+        for i in range(PAD + 1):
+            var entity = _entity(world, i)
+            var at = self.centers[i]
+            if i == PAD:
+                at.y -= PAD_SINK if self.checkpoints.active else Float32(0.0)
+            elif self.beacons.is_collected(i):
+                _ = ecs_despawn(world, entity)
+                continue
+            else:
+                at.y += Float32(0.08) * sin(Float32(2.5) * self.phase + Float32(i))
+            ecs_set_local_pos(world, entity, at.x, at.y, at.z)
+
+
+def _entity(world: EcsWorld, trigger: Int) -> UInt64:
+    var role = materialize[ROLES]()[trigger]
+    return ecs_resolve_role(world, ecs_role_hash_bytes(role.unsafe_ptr(), role.byte_length()))

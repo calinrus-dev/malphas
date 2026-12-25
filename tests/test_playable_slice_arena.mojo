@@ -1,0 +1,98 @@
+"""Respawn at full trauma and beacon entity slot reuse for samples/playable_slice."""
+
+from std.ffi import external_call
+from std.memory import OpaquePointer
+from std.testing import TestSuite, assert_equal, assert_false, assert_true
+
+from ecs.archetype import INVALID_ENTITY, entity_index
+from ecs.slab import COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_WORLD
+from ecs.world import EcsWorld, ecs_get_pos_checked, ecs_is_alive, ecs_spawn_archetype, ecs_world_destroy
+from gameplay import SpringArmCamera
+from math import Vec3f
+from physics import (
+    BodyDesc, PhysicsWorld, physics_overlap_sphere, physics_spawn_body, physics_world_destroy, physics_world_init,
+)
+from renderer.planner import build_orbit_camera_gpu
+from scene.scene_refs import ecs_bind_role, ecs_role_hash_bytes
+from scene.scene_runtime import scene_world_init
+from scene.scene_state import scene_set_root
+from sim_runtime import ThirdPersonController, ThirdPersonInput
+from systems.arena import PAD, ROLES
+from systems.character import SlicePlayer
+
+comptime DT: Float32 = 1.0 / 60.0
+
+
+def _alloc(size: UInt64, align: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
+    var bytes = (size + 63) & ~63
+    var p = external_call["aligned_alloc", OpaquePointer[MutUntrackedOrigin]](UInt64(max(align, UInt32(64))), bytes)
+    _ = external_call["memset", Int](p, Int32(0), bytes)
+    return p
+
+
+def _free(ptr: OpaquePointer[MutUntrackedOrigin], size: UInt64) abi("C"):
+    external_call["free", NoneType](ptr)
+
+
+def _walls(boxes: List[Tuple[Vec3f, Vec3f]]) raises -> PhysicsWorld:
+    var world = PhysicsWorld.empty()
+    assert_equal(physics_world_init(world, _alloc, 64), Int32(0))
+    for box in boxes:
+        _ = physics_spawn_body(world, BodyDesc.static_box(box[0], box[1]))
+    return world^
+
+
+def _check_eye(world: PhysicsWorld, cam: SpringArmCamera) raises:
+    var hit = Array[UInt64, 1](fill=0)
+    var out = hit.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    assert_equal(physics_overlap_sphere(world, cam.eye, 0.2, out, 1), 0)
+    var focus, distance = cam.orbit_view()
+    var gpu = build_orbit_camera_gpu(1.0, cam.view_yaw, cam.view_pitch, distance, focus.x, focus.y, focus.z)
+    assert_true(Vec3f(gpu.cam_local_x, gpu.cam_local_y, gpu.cam_local_z).distance(cam.eye) < 1e-4)
+
+
+def _entity(mut world: EcsWorld, x: Float32) -> UInt64:
+    var mask = COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY | COMP_RENDER
+    return ecs_spawn_archetype(world, _alloc, _free, mask, 0, 1, x, 0.0, 0.0, mesh_asset_id=0)
+
+
+def test_respawn_at_full_trauma_and_beacon_entity_reuse() raises:
+    var world = EcsWorld.empty()
+    assert_equal(scene_world_init(world, _alloc, 1, 1024, _free), Int32(0))
+    var root = ecs_spawn_archetype(world, _alloc, _free, COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY, 0, INVALID_ENTITY, 0, 0, 0)
+    scene_set_root(world, root)
+    var placed = List[UInt64]()
+    for i in range(PAD + 1):
+        var role = materialize[ROLES]()[i]
+        placed.append(_entity(world, Float32(3 * (PAD - i))))
+        assert_true(ecs_bind_role(world, _alloc, _free, ecs_role_hash_bytes(role.unsafe_ptr(), role.byte_length()), placed[i]))
+    var player = SlicePlayer(world, Vec3f(-3.0, 0.9, 0.0))
+    assert_true(player.arena.touch(Vec3f(0.0, 0.9, 0.0), 0.35, 0))
+
+    var room = _walls([(Vec3f(0.0, -0.5, 0.0), Vec3f(9.0, 0.5, 9.0)), (Vec3f(0.0, 2.0, 1.6), Vec3f(9.0, 2.0, 0.1))])
+    player.controller = ThirdPersonController.spawn(Vec3f(6.0, 0.9, 0.0))
+    player.camera.add_trauma(1.0)
+    for tick in range(60):
+        player.step(room, ThirdPersonInput.idle(), DT, 0)
+        _check_eye(room, player.camera)
+        assert_true(abs(player.controller.body.position.x) < 0.01 and player.camera.eye.distance(Vec3f(0.0, 1.4, 0.0)) < 2.0)
+        assert_true(tick > 0 or player.camera.trauma > 0.9)
+    assert_equal(player.camera.trauma, 0.0)
+
+    assert_true(player.arena.touch(Vec3f(9.0, 0.0, 0.0), 0.35, 0))
+    player.arena.show(world, DT)
+    assert_false(ecs_is_alive(world, placed[0]))
+    var reused = _entity(world, 20.0)
+    assert_equal(entity_index(reused), entity_index(placed[0]))
+    player.arena.show(world, DT)
+    var at = Vec3f(0.0, 1.0, 0.0)
+    assert_true(ecs_get_pos_checked(world, reused, at.x, at.y, at.z))
+    assert_equal(at.distance(Vec3f(20.0, 0.0, 0.0)), 0.0)
+    assert_true(ecs_is_alive(world, placed[1]))
+    assert_equal(player.arena.beacons.score, 1)
+    physics_world_destroy(room, _free)
+    ecs_world_destroy(world, _free)
+
+
+def main() raises:
+    TestSuite.discover_tests[__functions_in_module()]().run()

@@ -30,6 +30,15 @@ BOXES = (
     ((1.8, 0.9, -2.6), (0.8, 1.8, 0.8), CLAY),
 )
 
+# Role, primitive, center, size, color and emissive strength. The test walks along z = 0 over the pad and into beacon_0.
+VIOLET, GREEN = (0.80, 0.03, 0.75), (0.05, 0.75, 0.20)
+REACTIVE = (
+    ("beacon_0", "sphere", (3.0, 0.9, 0), (0.4, 0.4, 0.4), VIOLET, 3.0),
+    ("beacon_1", "sphere", (-1.9, 1.2, -1.8), (0.4, 0.4, 0.4), VIOLET, 3.0),
+    ("beacon_2", "sphere", (1.8, 0.9, -3.9), (0.4, 0.4, 0.4), VIOLET, 3.0),
+    ("checkpoint", "cube", (1.2, 0.05, 0), (1.1, 0.1, 1.1), GREEN, 0.5),
+)
+
 
 def author(ipc: str) -> None:
     def send(tool, **args):
@@ -62,6 +71,14 @@ def author(ipc: str) -> None:
     send("add_collider", entity_id=avatar)
     send("set_scene_choice", entity_id=avatar, field="shape", value=COLLIDER_NONE)
     send("bind_role", entity_id=avatar, role="move")
+
+    # systems/arena.mojo finds these by role. They have no collider, so the player walks into them.
+    for role, kind, at, size, color, strength in REACTIVE:
+        entity = solid(kind, at, size, color)
+        fields(entity, MATERIAL, dict(zip(range(6, 10), (*color, strength))))
+        send("add_collider", entity_id=entity)
+        send("set_scene_choice", entity_id=entity, field="shape", value=COLLIDER_NONE)
+        send("bind_role", entity_id=entity, role=role)
 
     camera = spawn("camera", (0, 2.3, 4.1))
     fields(camera, CAMERA, {1: 55, 7: 0.22, 8: 4.2})
