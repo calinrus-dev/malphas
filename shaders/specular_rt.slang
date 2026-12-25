@@ -220,7 +220,10 @@ bool spec_on_screen(float3 p, float3 n, FrameExt320* ext, float vp_x, float vp_y
     // Separate guards keep Lavapipe SIMD lanes from loading ext[0] when history is off.
     if ((spc.flags & 4u) == 0u) return false;
     if (ext == nullptr) return false;
-    if (ext[0].hdr_tex_slot >= 4096u || ext[0].bda_half_gbuf_curr == 0ULL || ext[0].bda_half_gbuf_prev == 0ULL) return false;
+    // Read every field here: Lavapipe also runs a later read when each lane has returned, and ext is then null.
+    uint64_t gbuf_curr = ext[0].bda_half_gbuf_curr, gbuf_prev = ext[0].bda_half_gbuf_prev;
+    uint hdr_slot = ext[0].hdr_tex_slot, motion_slot = ext[0].motion_tex_slot;
+    if (hdr_slot >= 4096u || gbuf_curr == 0ULL || gbuf_prev == 0ULL) return false;
     CameraData* cam = (CameraData*)spc.bda_camera;
     float4 clip = mul(cam[0].view_proj, float4(p, 1.0f));
     if (clip.w <= 1e-4f || clip.z < 0.0f || clip.z > clip.w || any(abs(clip.xy) >= clip.w)) return false;
@@ -229,13 +232,13 @@ bool spec_on_screen(float3 p, float3 n, FrameExt320* ext, float vp_x, float vp_y
     uint2 at = min(uint2(uv * float2(vp_w, vp_h) * 0.5f), uint2(hw, hh) - 1u);
     float3 seen_n;
     float seen_z, z = length(p - cam[0].cam_local_m);
-    if (!unpack_half_gbuf_u32(((uint*)ext[0].bda_half_gbuf_curr)[at.y * hw + at.x], seen_n, seen_z)) return false;
+    if (!unpack_half_gbuf_u32(((uint*)gbuf_curr)[at.y * hw + at.x], seen_n, seen_z)) return false;
     if (dot(seen_n, n) < 0.9f || abs(seen_z - z) > 0.03f * z) return false;
     float2 fb_inv = 1.0f / float2(max(float(spc.fb_width), 1.0f), max(float(spc.fb_height), 1.0f));
     float2 prev_uv = uv;
-    if (ext[0].motion_tex_slot < 4096u) {
+    if (motion_slot < 4096u) {
         float2 fb_uv = (float2(vp_x, vp_y) + uv * float2(vp_w, vp_h)) * fb_inv;
-        float2 vel = g_bindless_textures[NonUniformResourceIndex(ext[0].motion_tex_slot)]
+        float2 vel = g_bindless_textures[NonUniformResourceIndex(motion_slot)]
             .SampleLevel(g_bindless_samplers[2], saturate(fb_uv), 0.0f).rg;
         prev_uv = uv - vel;
         if (!(prev_uv.x >= 0.0f && prev_uv.x < 1.0f && prev_uv.y >= 0.0f && prev_uv.y < 1.0f)) return false;
@@ -243,10 +246,10 @@ bool spec_on_screen(float3 p, float3 n, FrameExt320* ext, float vp_x, float vp_y
     uint2 prev_at = min(uint2(prev_uv * float2(vp_w, vp_h) * 0.5f), uint2(hw, hh) - 1u);
     float3 prev_n;
     float prev_z;
-    if (!unpack_half_gbuf_u32(((uint*)ext[0].bda_half_gbuf_prev)[prev_at.y * hw + prev_at.x], prev_n, prev_z)) return false;
+    if (!unpack_half_gbuf_u32(((uint*)gbuf_prev)[prev_at.y * hw + prev_at.x], prev_n, prev_z)) return false;
     if (dot(prev_n, n) < 0.9f || abs(prev_z - z) > 0.10f * max(z, 0.1f)) return false;
     float2 suv = (float2(vp_x, vp_y) + prev_uv * float2(vp_w, vp_h)) * fb_inv;
-    light = g_bindless_textures[NonUniformResourceIndex(ext[0].hdr_tex_slot)].SampleLevel(g_bindless_samplers[0], suv, 0.0f).rgb;
+    light = g_bindless_textures[NonUniformResourceIndex(hdr_slot)].SampleLevel(g_bindless_samplers[0], suv, 0.0f).rgb;
     return true;
 }
 

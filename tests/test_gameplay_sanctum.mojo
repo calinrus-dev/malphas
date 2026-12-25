@@ -277,6 +277,27 @@ def _test_coyote_time_and_input_map() raises:
     assert_equal(phys.storage_ptr, 0)
 
 
+def _test_rest_height_and_jump_at_any_frame_rate() raises:
+    var phys = PhysicsWorld.empty()
+    assert_equal(physics_world_init(phys, _alloc_pages, 16), Int32(0))
+    _ = physics_spawn_body(phys, BodyDesc.static_box(Vec3f(0.0, Float32(-0.5), 0.0), Vec3f(Float32(5.0), Float32(0.5), Float32(5.0))))
+    var fwd = Vec3f(0.0, 0.0, -1.0)
+    var right = Vec3f(1.0, 0.0, 0.0)
+    for hz in [30, 60, 144, 240]:
+        var dt = Float32(1.0) / Float32(hz)
+        var ctrl = ThirdPersonController.spawn(Vec3f(0.0, Float32(0.915), 0.0), True)
+        for _ in range(20):
+            ctrl.step(phys, fwd, right, ThirdPersonInput(0.0, 0.0, 0.0, 0.0, False, False), dt)
+            assert_almost_equal(ctrl.body.position.y, Float32(0.915), atol=1e-3)
+        var top = Float32(0.0)
+        for i in range(hz):
+            ctrl.step(phys, fwd, right, ThirdPersonInput(0.0, 0.0, 0.0, 0.0, i == 0, False), dt)
+            top = max(top, ctrl.body.position.y)
+        assert_true(top > Float32(1.8))
+        assert_almost_equal(ctrl.body.position.y, Float32(0.915), atol=1e-3)
+    physics_world_destroy(phys, _free_pages)
+
+
 def _test_rig_moves_along_the_drawn_view() raises:
     var phys = PhysicsWorld.empty()
     assert_equal(physics_world_init(phys, _alloc_pages, 16), Int32(0))
@@ -344,6 +365,7 @@ def main() raises:
     var trk = _trk_begin()
     _test_sanctum_manifest_parsers()
     _test_coyote_time_and_input_map()
+    _test_rest_height_and_jump_at_any_frame_rate()
     _test_rig_moves_along_the_drawn_view()
 
     var run_a = _run_sanctum_session()

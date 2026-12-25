@@ -348,7 +348,12 @@ struct ThirdPersonController(Copyable, Movable):
 
         # Kinematic collide-and-slide + auto-step
         var prev_pos = self.body.position
-        physics_move_character(physics, self.cfg.char_cfg, self.body, self.body.velocity * dt, ignore_body)
+        var move = self.body.velocity * dt
+        if self.body.grounded != 0 and not jumped:
+            move.y = Float32(-1.2) * self.cfg.char_cfg.skin_width  # Reach the floor every step, or the height oscillates.
+        physics_move_character(physics, self.cfg.char_cfg, self.body, move, ignore_body)
+        if self.body.velocity.y > Float32(0.0):
+            self.body.grounded = 0  # A short step leaves a rising jump within reach of the ground probe.
 
         if self.body.grounded != 0 and not jumped:
             if not was_grounded and abs(prev_vy) >= Float32(1.5):

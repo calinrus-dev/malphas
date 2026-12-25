@@ -85,6 +85,7 @@ pixi run --frozen test-baker
 | Author a project | `pixi run project-editor` | Opens Workbench for external projects ([guide](docs/WORKBENCH.md)). |
 | Explore Sanctum showcase | `pixi run run-editor` | Loads packed [Malphas Sanctum](assets/malphas_sanctum.glb) in Workbench. |
 | Run zero-editor Player | `pixi run run-player` | Standalone runtime with zero editor symbols. |
+| Play the vertical slice | `pixi run play-slice` | Walk, run and jump in a physics room. [Controls, Xvfb smoke test and extension points](samples/README.md). |
 | Run C11 / Python / Rust SDK | `pixi run test-sdk` | Maps 2,048 entities zero-copy via NumPy/ctypes ([SDK guide](sdk/README.md)). |
 | Build 10 isolated Mojo packages | `pixi run test-standalone` | Verifies strict layer isolation across all 10 packages. |
 | Validate a contribution | `pixi run test` && `pixi run dist` | Full suite + relocatable archives ([CONTRIBUTING.md](CONTRIBUTING.md), [setup](docs/SETUP.md)). |
@@ -230,6 +231,7 @@ Static `KHR_lights_punctual` nodes replace the Player spot and default sun. Join
 | [`modules/`](modules/) | Scene, renderer, animation, audio, and freestanding gameplay adapters (`sim_runtime`). |
 | [`runtime/`](runtime/) | Host binary ABI, [Player](runtime/player/), and [Workbench](runtime/workbench/). |
 | [`pal/`](pal/) &amp; [`shaders/`](shaders/) | C11 platform hosts, Vulkan 1.3 renderer, native `AssetWatcher`, Slang shaders, and [submodules](.gitmodules) (Stolas &amp; Phoenix). |
+| [`samples/`](samples/) | [Playable vertical slice](samples/README.md), run by an Xvfb smoke test. |
 | [`sdk/`](sdk/) | C11 headers, bindings, and [C / Python / Rust examples](sdk/README.md). |
 | [`assets/`](assets/) &amp; [`scripts/`](scripts/) | [Showcase GLB](assets/malphas_sanctum.glb), `malphas` CLI, baker, builds, and packaging. |
 | [`bench/`](bench/README.md) | Reproducible CPU/GPU/scene benchmarks and [regression checks](bench/checks/). |

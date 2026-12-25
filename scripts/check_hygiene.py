@@ -45,14 +45,14 @@ LAYER_ALLOWED_DEPS: dict[str, frozenset[str]] = {
 
 # Tokens are split so this file never matches its own rules.
 LEGACY_GI_RE = re.compile("sol" + "ari|ser" + "ius", re.IGNORECASE)
-NOMENCLATURE_DIRS: tuple[str, ...] = ("packages", "modules", "runtime", "sdk", "pal", "shaders", "scripts", "docs", "tests", "examples", ".github")
+NOMENCLATURE_DIRS: tuple[str, ...] = ("packages", "modules", "runtime", "sdk", "pal", "shaders", "scripts", "docs", "tests", "examples", "samples", ".github")
 NOMENCLATURE_ROOT_FILES: tuple[str, ...] = (
     "AGENTS.md", "CONTRIBUTING.md", "README.md", "bench/README.md", "bench/RESULTS.md", "bench/run_all.py",
 )
 # No-versioning rules apply everywhere except .github/. External versions such as
 # `Vulkan 1.3`, `SPIR-V 1.5`, `Mojo 1.3`, `glTF 2.0`, `Flecs v4.2.0`, and `Bevy 0.20.1`
 # never match because each rule requires an engine subsystem prefix or a devlog label.
-VERSIONING_DIRS: tuple[str, ...] = ("packages", "modules", "runtime", "sdk", "pal", "shaders", "scripts", "docs", "tests", "examples")
+VERSIONING_DIRS: tuple[str, ...] = ("packages", "modules", "runtime", "sdk", "pal", "shaders", "scripts", "docs", "tests", "examples", "samples")
 VERSIONING_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("internal version label", re.compile(
         r"\b(?:malphas|ecs|snapshot|planar|sirius|rcpg|ui|vfs|pal|rhi|workbench|editor|engine|scene|archive|mpak|mscene|"
@@ -71,7 +71,7 @@ VERSIONING_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     )),
     ("Rust ecosystem term (use Mojo package)", re.compile(r"\bcra" + r"te(?:s(?!\.io\b))?\b", re.IGNORECASE)),
 )
-OPAQUE_CODE_DIRS: frozenset[str] = frozenset({"packages", "modules", "runtime", "pal", "shaders", "scripts", "examples"})
+OPAQUE_CODE_DIRS: frozenset[str] = frozenset({"packages", "modules", "runtime", "pal", "shaders", "scripts", "examples", "samples"})
 OPAQUE_CODE_SUFFIXES: frozenset[str] = frozenset({".mojo", ".c", ".h", ".m", ".slang", ".py"})
 OPAQUE_PASCAL_RE = re.compile(
     r"\b[A-Za-z0-9_]*(?:Hel" + r"per|Hel" + r"pers|Ut" + r"il|Ut" + r"ils|M" + r"gr|Mana" + r"ger|Mi" + r"sc)(?![a-z])"
@@ -82,7 +82,7 @@ OPAQUE_DECL_RE = re.compile(
 OPAQUE_CALL_DECL_RE = re.compile(
     r"\b[a-z][a-z0-9_]*_(?:hel" + r"per|hel" + r"pers|ut" + r"il|ut" + r"ils|m" + r"gr|mana" + r"ger|mi" + r"sc)(?:_[a-z0-9_]+)?\s*\("
 )
-SAFE_USER_MOJO_DIRS: tuple[str, ...] = ("examples",)
+SAFE_USER_MOJO_DIRS: tuple[str, ...] = ("examples", "samples")
 SAFE_USER_FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("untracked mutable origin", re.compile(r"\bMutUntracked" + r"Origin\b")),
     ("raw address pointer escape", re.compile(r"\bunsafe_from_" + r"address\b")),
