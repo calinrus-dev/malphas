@@ -88,6 +88,14 @@ int main(int argc, char** argv) {
     CHECK(strstr(res, "\"diff_truncated\":true") != NULL && strstr(res, "\\n[truncated]\"}") != NULL, "expanded diff stays whole");
     pal_ai_file_ring_destroy(ring);
 
+    /* A key at the top level wins over an earlier nested one, which only answers when the top has none. */
+    char val[32];
+    CHECK(pal_ai_json_find_str("{\"a\":{\"k\":\"in\"},\"k\":\"top\"}", "k", val, sizeof(val)) == 1 && strcmp(val, "top") == 0, "top-level key wins");
+    CHECK(pal_ai_json_find_str("{\"a\":{\"k\":\"in\"},\"b", "k", val, sizeof(val)) == 1 && strcmp(val, "in") == 0, "nested key found");
+    CHECK(!pal_ai_json_has_top_key("{\"a\":{\"k\":1}}", "k"), "nested key is not a top key");
+    CHECK(pal_ai_json_find_str("{\"k\":\"0123456789\"}", "k", val, 11u) == 1 && !pal_ai_json_find_str("{\"k\":\"0123456789\"}", "k", val, 10u), "value limit");
+    CHECK(pal_ai_json_append_escaped(val, 14u, 0u, "01234567\x01" "9\"tail", 15u) == 12u && strcmp(val, "012345679\\\"t") == 0, "escape stops at the capacity");
+
     /* A link planted at the former fixed staging name must not receive the core bytes. */
     char planted[256], victim[256], kept[16] = {0};
     snprintf(victim, sizeof(victim), "%s/victim", ws);

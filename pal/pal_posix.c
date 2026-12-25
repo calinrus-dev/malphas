@@ -8,6 +8,7 @@
 
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -174,6 +175,11 @@ int main(int argc, char** argv) {
     frame.io_table_ptr  = (uint64_t)(uintptr_t)&io_table;
     frame.dpi_scale     = 1.0f;
 
+    CoreBoot core_boot = { core_lib, {0}, 0 };
+    pthread_t core_boot_tid;
+    const int load_core = !headless || check_player;
+    const int core_boot_async = load_core && pthread_create(&core_boot_tid, NULL, core_boot_load, &core_boot) == 0;
+
     const int32_t vk_rc = malphas_vk_probe(&vk_rt, &vk_caps);
 
     host.abi_version     = MALPHAS_ABI_VERSION;
@@ -186,7 +192,7 @@ int main(int argc, char** argv) {
     host.vk_caps         = &vk_caps;
     host.frame_state     = &frame;
 
-    if (headless && !check_player) {
+    if (!load_core) {
         printf("PAL=posix(%u) ABI=%u VK_RC=%d GPU=\"%s\" TIER=%u SUBGROUP=%u VRAM=%lluMiB XFER=0x%x MAX_INST=%u WL=%u XCB=%u\n",
                plat, host.abi_version, vk_rc,
                vk_rc == 0 ? vk_rt.device_name : "none",
@@ -199,12 +205,14 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    CoreModule core;
-    if (core_load_staged(core_lib, 0u, &core) != 0) {
+    if (core_boot_async) (void)pthread_join(core_boot_tid, NULL);
+    else (void)core_boot_load(&core_boot);
+    if (core_boot.rc != 0) {
         fprintf(stderr, "error: failed to load freestanding core '%s'\n", core_lib);
         pal_audio_detach(audio_host); malphas_vk_unload(&vk_rt);
         return 1;
     }
+    CoreModule core = core_boot.module;
 
     if (core.init_fn(&host) != 0) {
         fprintf(stderr, "error: malphas_init failed\n");
@@ -374,6 +382,9 @@ int main(int argc, char** argv) {
         double t_prev = t_start;
         uint32_t rendered_frames = 0u, idle_entries = 0u, last_sel_id = 0u;
         int running = 1, idle_verified = 0, screenshot_written = 0;
+        int core_changed = 1;
+        uint32_t loop_count = 0u;
+        const char* init_keys = getenv("MALPHAS_INIT_KEYS");
 
         while (running) {
             uint32_t need_resize = 0u, closed = 0u, ev_count = 0u;
@@ -420,7 +431,6 @@ int main(int argc, char** argv) {
             if (spawn_n > 0u && rendered_frames == 1u) {
                 while (spawn_n > 0u && ev_count < 64u) { events[ev_count++] = (MalphasInputEvent){ MALPHAS_EVENT_KEY, (uint32_t)'N', 0.0f, 0.0f }; --spawn_n; }
             }
-            const char* init_keys = getenv("MALPHAS_INIT_KEYS");
             if (init_keys && rendered_frames == 1u) {
                 for (const char* kp = init_keys; *kp && ev_count < 63u; ++kp) {
                     events[ev_count++] = (MalphasInputEvent){ MALPHAS_EVENT_KEY, (uint32_t)(unsigned char)*kp, 0.0f, 0.0f };
@@ -428,7 +438,10 @@ int main(int argc, char** argv) {
                 }
             }
 
-            const int reloaded = core_try_hot_reload(core_lib, &core, &host);
+            /* The periodic stat catches what the watch cannot: a replaced directory or a symlinked core. */
+            if (drain_inotify(inotify_fd) || inotify_fd < 0 || (loop_count++ & 63u) == 0u) core_changed = 1;
+            const int reloaded = core_changed ? core_try_hot_reload(core_lib, &core, &host) : 0;
+            core_changed = reloaded == -1; /* A half-written library loads on a later try. */
             const uint32_t asset_reloaded = malphas_reloader_poll(&asset_reloader);
             if ((reloaded > 0 || asset_reloaded != MALPHAS_RELOAD_NONE) && ev_count < 64u) {
                 events[ev_count++] = (MalphasInputEvent){ MALPHAS_EVENT_RESIZE, 0u, (float)win_w, (float)win_h };
@@ -540,7 +553,7 @@ int main(int argc, char** argv) {
                     const double wall_ms   = (now_monotonic_sec() - w0) * 1000.0;
                     const double cpu_pct   = wall_ms > 0.0 ? (cpu_delta / wall_ms) * 100.0 : 0.0;
                     if (prc > 0) {
-                        if (reload_ready) { drain_inotify(inotify_fd); pal_ai_drain_wake(ai_rt); malphas_reloader_note_wake(&asset_reloader); }
+                        if (reload_ready) { core_changed |= drain_inotify(inotify_fd); pal_ai_drain_wake(ai_rt); malphas_reloader_note_wake(&asset_reloader); }
                         continue;
                     }
                     printf("IDLE_VERIFY | wall=%.1fms cpu=%.3fms (%.3f%%) gpu_frames_during_idle=%u poll_rc=%d\n",
@@ -559,7 +572,7 @@ int main(int argc, char** argv) {
                 );
                 t_prev = now_monotonic_sec() - 1.0 / 60.0; /* The wait counts as one frame at 60 Hz. */
                 if (prc < 0) { running = 0; break; }
-                if (reload_ready) { drain_inotify(inotify_fd); pal_ai_drain_wake(ai_rt); malphas_reloader_note_wake(&asset_reloader); }
+                if (reload_ready) { core_changed |= drain_inotify(inotify_fd); pal_ai_drain_wake(ai_rt); malphas_reloader_note_wake(&asset_reloader); }
                 continue;
             }
 
