@@ -1,7 +1,8 @@
 """Skeleton hierarchy (bind pose + inverse bind matrices), SoA animation clips, and FK skinning."""
+from std.math import sqrt
 from std.memory import OpaquePointer
 
-from math.vec import Vec3f
+from math.vec import TILE_WIDTH, TileF32, Vec3f
 from math.xform import Mat3x4, Quat
 from .types import (
     MAX_ANIM_BONES,
@@ -351,10 +352,9 @@ def anim_clip_set_keyframe(
     return True
 
 
-def anim_clip_sample_bone(clip: AnimClipAsset, bone_idx: Int, time_s: Float32) -> BoneTransform:
-    """Samples a single bone from `clip` at `time_s` with shortest-path NLERP."""
-    if clip.base_ptr == 0 or bone_idx < 0 or bone_idx >= Int(clip.bone_count):
-        return BoneTransform.identity()
+@always_inline
+def _clip_segment(clip: AnimClipAsset, time_s: Float32) -> Tuple[Int, Float32]:
+    """Keyframe before `time_s` and the fraction of the way to the next one."""
     var u = time_s * clip.inv_duration
     if clip.looping != 0:
         var fl = Float32(Int32(u) - Int32(1 if Float32(Int32(u)) > u else 0))
@@ -365,11 +365,17 @@ def anim_clip_sample_bone(clip: AnimClipAsset, bone_idx: Int, time_s: Float32) -
     var max_seg = Int(clip.keyframe_count) - 1
     var seg_f = u * Float32(max_seg)
     var k0 = min(max(Int(seg_f), 0), max_seg - 1)
-    var k1 = k0 + 1
-    var alpha = min(max(seg_f - Float32(k0), Float32(0.0)), Float32(1.0))
+    return (k0, min(max(seg_f - Float32(k0), Float32(0.0)), Float32(1.0)))
+
+
+def anim_clip_sample_bone(clip: AnimClipAsset, bone_idx: Int, time_s: Float32) -> BoneTransform:
+    """Samples a single bone from `clip` at `time_s` with shortest-path NLERP."""
+    if clip.base_ptr == 0 or bone_idx < 0 or bone_idx >= Int(clip.bone_count):
+        return BoneTransform.identity()
+    var seg = _clip_segment(clip, time_s)
     var stride = Int(clip.kf_stride_floats)
-    var o0 = k0 * stride + bone_idx
-    var o1 = k1 * stride + bone_idx
+    var o0 = seg[0] * stride + bone_idx
+    var o1 = o0 + stride
 
     var t0 = BoneTransform(
         Vec3f(clip.channel(0).unsafe_get(o0), clip.channel(1).unsafe_get(o0), clip.channel(2).unsafe_get(o0)),
@@ -381,15 +387,104 @@ def anim_clip_sample_bone(clip: AnimClipAsset, bone_idx: Int, time_s: Float32) -
         Quat(clip.channel(3).unsafe_get(o1), clip.channel(4).unsafe_get(o1), clip.channel(5).unsafe_get(o1), clip.channel(6).unsafe_get(o1)),
         Vec3f(clip.channel(7).unsafe_get(o1), clip.channel(8).unsafe_get(o1), clip.channel(9).unsafe_get(o1)),
     )
-    return t0.lerp(t1, alpha)
+    return t0.lerp(t1, seg[1])
 
 
 def anim_clip_sample_pose(clip: AnimClipAsset, time_s: Float32, mut out_pose: PoseBuffer):
     """Direct sampling uses `clip.looping`. The state machine uses each state's looping flag."""
     var n = min(Int(clip.bone_count), MAX_ANIM_BONES)
     out_pose.bone_count = n
-    for b in range(n):
-        out_pose.bones.unsafe_ptr()[unsafe_offset=b] = anim_clip_sample_bone(clip, b, time_s)
+    var seg = _clip_segment(clip, time_s)
+    var t = TileF32(seg[1])
+    var om = TileF32(1.0) - t
+    var stride = Int(clip.kf_stride_floats)
+    # Keyframe rows are padded to 16 bones, so the last tile reads zeros past `n`.
+    for base in range(0, n, TILE_WIDTH):
+        var o0 = seg[0] * stride + base
+        var v = Array[TileF32, 10](fill=TileF32(0.0))
+        var w = Array[TileF32, 10](fill=TileF32(0.0))
+        comptime for ch in range(10):
+            var keys = clip.channel(ch).unsafe_ptr()
+            v[ch] = keys.unsafe_load[width=TILE_WIDTH](o0)
+            w[ch] = keys.unsafe_load[width=TILE_WIDTH](o0 + stride)
+        var d = v[3] * w[3] + v[4] * w[4] + v[5] * w[5] + v[6] * w[6]
+        var s = d.lt(TileF32(0.0)).select(TileF32(-1.0), TileF32(1.0))
+        comptime for ch in range(10):
+            comptime if ch >= 3 and ch < 7:
+                v[ch] = v[ch] * om + (w[ch] * s) * t
+            else:
+                v[ch] = v[ch] + (w[ch] - v[ch]) * t
+        var l2 = v[3] * v[3] + v[4] * v[4] + v[5] * v[5] + v[6] * v[6]
+        var degenerate = l2.le(TileF32(1e-20))
+        var inv = TileF32(1.0) / sqrt(l2)
+        comptime for ch in range(3, 7):
+            v[ch] = degenerate.select(TileF32(1.0 if ch == 6 else 0.0), v[ch] * inv)
+        for lane in range(min(TILE_WIDTH, n - base)):
+            out_pose.bones.unsafe_ptr()[unsafe_offset=base + lane] = BoneTransform(
+                Vec3f(v[0][lane], v[1][lane], v[2][lane]),
+                Quat(v[3][lane], v[4][lane], v[5][lane], v[6][lane]),
+                Vec3f(v[7][lane], v[8][lane], v[9][lane]),
+            )
+
+
+@fieldwise_init
+struct _MatLanes(TrivialRegisterPassable):
+    """Mat3x4 with one column per 128-bit lane. The fourth element of each lane is unused."""
+    var c01: TileF32
+    var c23: TileF32
+
+    @staticmethod
+    @always_inline
+    def load[o: ImmOrigin](m: Pointer[Mat3x4, o]) -> Self:
+        var p = m.unsafe_bitcast[Float32]()
+        var lo = p.unsafe_load[width=8]()
+        var hi = p.unsafe_load[width=4](8)
+        return Self(lo.shuffle[0, 1, 2, 2, 3, 4, 5, 5](), lo.shuffle[6, 7, 8, 8, 9, 10, 11, 11](hi.join(hi)))
+
+    @always_inline
+    def store[o: MutOrigin](self, m: Pointer[Mat3x4, o]):
+        var p = m.unsafe_bitcast[Float32]()
+        p.unsafe_store(self.c01.shuffle[0, 1, 2, 4, 5, 6, 8, 9](self.c23))
+        p.unsafe_store(8, self.c23.shuffle[2, 4, 5, 6, 2, 4, 5, 6]().slice[4]())
+
+    @staticmethod
+    @always_inline
+    def from_bone(b: BoneTransform) -> Self:
+        """The products of `Quat.to_mat3x4`, one column per lane."""
+        var q = SIMD[DType.float32, 4](b.rot.x, b.rot.y, b.rot.z, b.rot.w)
+        var qq = q.join(q)
+        var t01 = (
+            qq.shuffle[1, 0, 0, 0, 4, 4, 5, 4]() * qq.shuffle[1, 1, 2, 0, 5, 4, 6, 4]()
+            + qq.shuffle[2, 3, 3, 3, 7, 6, 7, 7]() * qq.shuffle[2, 2, 1, 0, 6, 6, 4, 4]()
+            * TileF32(1.0, 1.0, -1.0, 1.0, -1.0, 1.0, 1.0, 1.0)
+        )
+        var t2 = (
+            q.shuffle[0, 1, 0, 0]() * q.shuffle[2, 2, 0, 0]()
+            + q.shuffle[3, 3, 1, 3]() * q.shuffle[1, 0, 1, 0]() * SIMD[DType.float32, 4](1.0, -1.0, 1.0, 1.0)
+        )
+        var c01 = TileF32(1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0) + t01 * TileF32(-2.0, 2.0, 2.0, 0.0, 2.0, -2.0, 2.0, 0.0)
+        var c2 = SIMD[DType.float32, 4](0.0, 0.0, 1.0, 0.0) + t2 * SIMD[DType.float32, 4](2.0, 2.0, -2.0, 0.0)
+        var sx = SIMD[DType.float32, 4](b.scale.x)
+        return Self(
+            c01 * sx.join(SIMD[DType.float32, 4](b.scale.y)),
+            (c2 * b.scale.z).join(SIMD[DType.float32, 4](b.pos.x, b.pos.y, b.pos.z, 0.0)),
+        )
+
+    @always_inline
+    def mul(self, b: Self) -> Self:
+        var a0 = self.c01.shuffle[0, 1, 2, 3, 0, 1, 2, 3]()
+        var a1 = self.c01.shuffle[4, 5, 6, 7, 4, 5, 6, 7]()
+        var a2 = self.c23.shuffle[0, 1, 2, 3, 0, 1, 2, 3]()
+        var a3 = TileF32(0.0).shuffle[0, 1, 2, 3, 12, 13, 14, 15](self.c23)
+        # Starting from the translation keeps the parent to child dependency at three FMAs.
+        var m01 = a0 * b.c01.shuffle[0, 0, 0, 0, 4, 4, 4, 4]()
+        var m23 = a0.fma(b.c23.shuffle[0, 0, 0, 0, 4, 4, 4, 4](), a3)
+        m01 = a1.fma(b.c01.shuffle[1, 1, 1, 1, 5, 5, 5, 5](), m01)
+        m23 = a1.fma(b.c23.shuffle[1, 1, 1, 1, 5, 5, 5, 5](), m23)
+        return Self(
+            a2.fma(b.c01.shuffle[2, 2, 2, 2, 6, 6, 6, 6](), m01),
+            a2.fma(b.c23.shuffle[2, 2, 2, 2, 6, 6, 6, 6](), m23),
+        )
 
 
 def anim_compute_skin_palette[mo: MutOrigin, so: MutOrigin](
@@ -404,10 +499,15 @@ def anim_compute_skin_palette[mo: MutOrigin, so: MutOrigin](
     if skel.base_ptr == 0 or n <= 0:
         return
     var ibms = skel.inv_binds()
+    var parents = skel.parents()
+    # Parents stay in lane form: reading them back from `out_model_mats` lengthens the dependency chain.
+    var models = Array[_MatLanes, MAX_ANIM_BONES](uninitialized=True)
     for b in range(n):
         var local = local_pose.bones.unsafe_ptr()[unsafe_offset=b] if b < local_pose.bone_count else skel.bind_transform(b)
-        var local_m = local.to_mat3x4()
-        var p = skel.parent_of(b)
-        var model_m = out_model_mats[p].mul(local_m) if (p >= 0 and p < b) else local_m
-        out_model_mats[b] = model_m
-        out_skin_mats[b] = model_m.mul(ibms[b])
+        var model = _MatLanes.from_bone(local)
+        var p = Int(parents.unsafe_get(b))
+        if p >= 0 and p < b:
+            model = models.unsafe_ptr()[unsafe_offset=p].mul(model)
+        models.unsafe_ptr()[unsafe_offset=b] = model
+        model.store(Pointer(to=out_model_mats[b]))
+        model.mul(_MatLanes.load(Pointer(to=ibms[b]))).store(Pointer(to=out_skin_mats[b]))
