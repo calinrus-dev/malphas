@@ -137,7 +137,7 @@ def main() -> int:
     for item in check_text(diff_text, mode="diff"):
         problems.append(f"diff comments: {item}")
 
-    for script, args in (("check_hygiene.py", []), ("repo_footprint.py", ["--check"]), ("update_status_charts.py", ["--check"])):
+    for script, args in (("check_hygiene.py", []), ("check_invariants.py", []), ("repo_footprint.py", ["--check"]), ("update_status_charts.py", ["--check"])):
         code, out = run(sys.executable, f"scripts/{script}", *args)
         if code:
             failures = [ln for ln in out.splitlines() if "FAIL" in ln or "drift" in ln.lower()] or out.splitlines()[-8:]

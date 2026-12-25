@@ -8,14 +8,17 @@ From the repository root with Python 3.11 or later, run the following without a 
 
 ```bash
 python3 scripts/check_hygiene.py
+python3 scripts/check_invariants.py
 python3 -m unittest discover -s tests -p 'test_contribution*.py'
 python3 -m unittest discover -s tests -p test_hygiene_metrics.py
+python3 -m unittest discover -s tests -p test_check_invariants.py
 python3 -m unittest discover -s tests -p test_new_project.py
 python3 -m unittest discover -s tests -p test_malphas_mcp.py
 python3 -m unittest discover -s tests -p test_win64_zip.py
 python3 -m unittest discover -s tests -p test_compare_traces.py
 python3 -m unittest discover -s tests -p test_native_core_launch.py
 python3 -m unittest discover -s tests -p test_malphas_cli.py
+python3 -m unittest discover -s tests -p test_mutation_check.py
 python3 scripts/update_status_charts.py --check
 python3 -m unittest discover -s tests -p test_status_charts.py
 python3 scripts/repo_footprint.py --check
@@ -24,7 +27,18 @@ python3 -m unittest discover -s tests -p test_repo_footprint.py
 
 Hygiene checks source budgets, import direction, freestanding code, names and documentation, and prints non-blocking code line and density metrics by module/area (`[6/6]`; pass `--metrics-json <path>` for machine-readable JSON). Run `python3 scripts/check_docs.py` to isolate a documentation failure. Fix the file and line in the diagnostic and rerun. In a configured checkout `pixi run test-contributions` runs the contribution tests alone.
 
+[check_invariants.py](../scripts/check_invariants.py) compares hot-reload and C ABI layouts with the merge base of `origin/main` (CI passes `--base HEAD^1`) and requires a new schema hash or `MALPHAS_ABI_VERSION` when one changes. It also rejects a stack local passed as an untracked Mojo pointer, directly or through an alias, and read on a path without `keep`, a PAL CPU count that ignores affinity, and a package outside the core list. Its allowlists hold sites that predate the rules. Remove an entry when its site is fixed.
+
 The [offline checker](../scripts/check_docs.py) reads root Markdown and guides under `docs/`, `bench/`, `sdk/` and `.github/`. It checks local destinations, ATX heading fragments, HTML anchors and simple `pixi run` examples in inline code and shell blocks. It skips external URLs, absent submodule contents, generated benchmark caches and commands for another manifest. It never runs examples. Follow the edited instructions yourself, including the first recovery step. Initialize submodules before checking links into their contents.
+
+To see whether a test covers the lines you changed, commit them and run the mutation check with that test. It is not a CI gate.
+
+```bash
+python3 scripts/mutation_check.py --base origin/main \
+  --test-cmd "python3 -m unittest discover -s tests -p test_pack_project.py"
+```
+
+It changes up to ten added lines, one at a time, in temporary clones of `HEAD` and prints the `file:line` of each change the test misses. Some survivors are equivalent code. `--min-kill-rate 80` turns the result into an exit code; mutants that do not fit in `--budget`, or whose run something else ends with SIGKILL, count against it. Submodules and `.pixi` are linked into the clones, so do not pass a command that writes to them.
 
 ## Which checks should run?
 
