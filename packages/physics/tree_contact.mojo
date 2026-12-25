@@ -21,10 +21,8 @@ from .contact_solver import (
 )
 from .dynamics import Motion, RowPtr, load_motion, store_motion
 from .joint_bank import PhysicsJointBank, Row, TreeSpan
-from .joint_tree import (
-    AIM, CHANGE, HOLD, KEEP, NODE_CHANGE, NODE_MOTION, NODE_SENT, NODE_STRUCK, STOP, _dot, _give, _give_alone, _row,
-    ease, follow_above, move_tree, send_above, settle_drives, solve_tree,
-)
+from .joint_rows import NODE_CHANGE, NODE_MOTION, NODE_SENT, NODE_STRUCK, _dot, _give, _give_alone, _row, ease
+from .joint_tree import AIM, CHANGE, HOLD, KEEP, STOP, follow_above, move_tree, send_above, settle_drives, solve_tree
 from .point_contact import ARM_B, is_point_tile
 from .tree_order import NODE_COLUMN, NONE, TREE_COLUMN
 from .world import PhysicsWorld

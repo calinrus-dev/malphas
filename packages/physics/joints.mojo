@@ -24,7 +24,8 @@ from .joint_bank import (
     JOINT_DISTANCE, JOINT_FIXED, JOINT_HINGE, JOINT_SLIDER, MIN_LENGTH, _JOINT_FREE, JointBlock, JointState, PhysicsJoint,
     PhysicsJointBank, TreeSpan, joint_bodies,
 )
-from .joint_tree import HIT, JOINT_MAX_PUSH, arc_share, capped, close_limits, is_line, settle_drives
+from .joint_rows import is_line
+from .joint_tree import HIT, JOINT_MAX_PUSH, arc_share, capped, close_limits, settle_drives
 from .tree_order import order_trees
 from .tree_steps import bend_tree, refresh_tree, solve_joint_tree
 from .types import BODY_FLAG_DIRTY_OUT, BODY_FLAG_DYNAMIC, BODY_FLAG_SLEEPING, _f32_finite

@@ -2,7 +2,7 @@
 
 from math.vec import Vec3f
 from .contact import PATCH_TOUCHING, ContactPatch, PatchPtr, tangent_basis
-from .mesh_contact import PARALLEL_COSINE
+from .mesh_patches import PARALLEL_COSINE
 from .types import BODY_FLAG_SLEEPING, SHAPE_MESH
 from .world import PhysicsWorld
 

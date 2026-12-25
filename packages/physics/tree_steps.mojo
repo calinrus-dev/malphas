@@ -5,9 +5,8 @@ from math.vec import Vec3f
 from .dynamics import integrate_positions, integrate_velocities, load_motion
 from .jobs import LoopArgs
 from .joint_bank import JOINT_DISTANCE, PhysicsJointBank, TreeSpan
-from .joint_tree import (
-    AIM, CLOSE, NODE_MOTION, NODE_SENT, STOP, _row, fold_tree, is_line, move_tree, settle_drives, solve_tree,
-)
+from .joint_rows import NODE_MOTION, NODE_SENT, _row, is_line
+from .joint_tree import AIM, CLOSE, STOP, fold_tree, move_tree, settle_drives, solve_tree
 from .joints import _bend, _gyro_acceleration, _line_normal, _place_anchors, _refresh, _shift
 from .tree_order import tree_runs
 from .world import PhysicsWorld

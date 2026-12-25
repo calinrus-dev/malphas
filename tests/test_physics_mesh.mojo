@@ -230,11 +230,34 @@ def test_bad_lists_are_refused() raises:
     assert_equal(mesh.triangle_count, 1)
     assert_equal(physics_mesh_raycast(mesh, Vec3f(0.2, 1, 0.2), Vec3f(0, -1, 0), 5).body_handle, 1)
     physics_mesh_destroy(mesh, free)
-    soup.indices[4] = 99
-    assert_equal(soup.build(mesh), MESH_INVALID)
-    soup.indices[4] = 4
-    soup.vertices[4].y = Float32(1.0) / Float32(0.0)
-    assert_equal(soup.build(mesh), MESH_INVALID)
+    for index in [UInt32(6), UInt32(0xFFFFFFFF)]:  # There are six vertices
+        soup.indices[5] = index
+        assert_equal(soup.build(mesh), MESH_INVALID)
+    soup.indices[5] = 5
+    var inf = Float32(1.0) / Float32(0.0)
+    for y in [inf, -inf, inf - inf, Float32(2e6)]:
+        soup.vertices[4].y = y
+        assert_equal(soup.build(mesh), MESH_INVALID)
+    assert_equal(mesh.storage_ptr, 0)
+    assert_equal(physics_mesh_raycast(mesh, Vec3f(0.2, 1, 0.2), Vec3f(0, -1, 0), 5).hit, 0)
+    var w = world()
+    assert_equal(physics_spawn_mesh(w, mesh, Vec3f(0, 0, 0)), INVALID_BODY)
+    physics_world_destroy(w, free)
+
+
+def test_slivers_are_left_out_at_any_scale() raises:
+    for size in [Float32(1e-3), Float32(1), Float32(1e4)]:
+        var soup = Soup()
+        soup.add(Vec3f(0, 0, 0), Vec3f(size, 0, 0), Vec3f(size / 2, 0, size * 5e-7))
+        soup.add(Vec3f(size, 0, 0), Vec3f(size, 0, 0), Vec3f(0, size, 0))  # Two corners in one place
+        var mesh = PhysicsMesh.empty()
+        assert_equal(soup.build(mesh), MESH_INVALID)
+        soup.add(Vec3f(0, 0, 0), Vec3f(size, 0, 0), Vec3f(size / 2, 0, size * 2e-6))
+        assert_equal(soup.build(mesh), MESH_OK)
+        assert_equal(mesh.triangle_count, 1)
+        assert_equal(mesh.triangles()[].over[3], 2)  # Its place in the list
+        assert_almost_equal(mesh.triangles()[].normal.y, -1, atol=1e-6)
+        physics_mesh_destroy(mesh, free)
 
 
 def world(cap: Int = 64) -> PhysicsWorld:
@@ -291,9 +314,8 @@ def depth(w: PhysicsWorld, a: UInt64, b: UInt64) -> Float32:
     return least
 
 
-def test_a_box_of_triangles_is_as_deep_as_a_box() raises:
-    """For bodies on its faces, over its edges and at its corners, where most triangles have no way out of their own."""
-    var half = Vec3f(0.6, 0.4, 0.5)
+def triangle_box(half: Vec3f) -> Soup:
+    """A box of 108 triangles."""
     var soup = Soup()
     for axis in range(3):
         for side in [Float32(-1), Float32(1)]:
@@ -308,6 +330,13 @@ def test_a_box_of_triangles_is_as_deep_as_a_box() raises:
                     quad(soup, p[0], p[1], p[2], p[3])
                 else:
                     quad(soup, p[1], p[2], p[3], p[0])
+    return soup^
+
+
+def test_a_box_of_triangles_is_as_deep_as_a_box() raises:
+    """For bodies on its faces, over its edges and at its corners, where most triangles have no way out of their own."""
+    var half = Vec3f(0.6, 0.4, 0.5)
+    var soup = triangle_box(half)
     var mesh = PhysicsMesh.empty()
     assert_equal(soup.build(mesh), MESH_OK)
     var w = world()
@@ -340,6 +369,62 @@ def test_a_box_of_triangles_is_as_deep_as_a_box() raises:
     physics_mesh_destroy(mesh, free)
 
 
+def test_a_turned_mesh_is_met_like_a_turned_box() raises:
+    var half = Vec3f(0.6, 0.4, 0.5)
+    var soup = triangle_box(half)
+    var mesh = PhysicsMesh.empty()
+    assert_equal(soup.build(mesh), MESH_OK)
+    var r = Random(17)
+    var hits = 0
+    var touches = 0
+    for _ in range(40):
+        var at = r.point(50)
+        var q = Quat(r.between(-1, 1), r.between(-1, 1), r.between(-1, 1), r.between(-1, 1)).normalized()
+        var a = world()
+        var b = world()
+        var solid = physics_spawn_body(a, BodyDesc.static_box(at, half))
+        physics_set_orientation(a, solid, q)
+        var hollow = physics_spawn_mesh(b, mesh, at, q)
+        for _ in range(50):
+            var start = at + r.point(1).normalized() * 3
+            var way = (at + r.point(0.7) - start).normalized()
+            for kind in range(2):
+                var want = physics_raycast(a, start, way, 9) if kind == 0 else physics_spherecast(a, start, way, 0.2, 9)
+                var got = physics_raycast(b, start, way, 9) if kind == 0 else physics_spherecast(b, start, way, 0.2, 9)
+                assert_equal(got.hit, want.hit)
+                if want.hit != 0:
+                    assert_almost_equal(got.distance, want.distance, atol=1e-3)
+                    assert_true(got.normal.dot(want.normal) > 0.999)
+                    hits += 1
+            var want = physics_sweep_capsule(a, start, start + way * 6, 0.1, 0.2)
+            var got = physics_sweep_capsule(b, start, start + way * 6, 0.1, 0.2)
+            assert_equal(got.hit, want.hit)
+            if want.hit != 0:
+                assert_almost_equal(got.toi, want.toi, atol=2e-4)
+        # A ball over each face, its overlap and normal known
+        var ball_in_a = physics_spawn_body(a, BodyDesc.dynamic_sphere(at, 0.1, 1, 0, 0))
+        var ball_in_b = physics_spawn_body(b, BodyDesc.dynamic_sphere(at, 0.1, 1, 0, 0))
+        for axis in range(3):
+            var out = turned(Vec3f(0, 0, 1), axis)
+            var side = q.rotate_vec3(out)
+            var p = at + side * (abs(out.dot(half)) + 0.095) + q.rotate_vec3(turned(Vec3f(0.13, 0.07, 0), axis))
+            physics_set_position(a, ball_in_a, p)
+            physics_set_position(b, ball_in_b, p)
+            assert_almost_equal(depth(b, ball_in_b, hollow), depth(a, ball_in_a, solid), atol=1e-4)
+            for swapped in [False, True]:
+                var contact = ContactSet.empty()
+                var first = hollow if swapped else ball_in_b
+                var second = ball_in_b if swapped else hollow
+                assert_true(collide_bodies(b, body_handle_index(first), body_handle_index(second), 0.01, contact))
+                assert_almost_equal(contact.normal.dot(side), Float32(1) if swapped else Float32(-1), atol=1e-4)
+                assert_almost_equal(contact.sep[0], -0.005, atol=1e-4)
+                touches += 1
+        physics_world_destroy(a, free)
+        physics_world_destroy(b, free)
+    assert_true(hits > 2000 and touches == 240)
+    physics_mesh_destroy(mesh, free)
+
+
 def test_a_box_slides_a_hundred_meters_without_a_jump() raises:
     """Over one surface, and over cells with a gap of 0.1 mm around each."""
     for run in range(4):
@@ -368,6 +453,43 @@ def test_a_box_slides_a_hundred_meters_without_a_jump() raises:
         assert_true(physics_get_angular_velocity(w, b).length() < 1e-2)
         physics_world_destroy(w, free)
         physics_mesh_destroy(mesh, free)
+
+
+def test_bodies_slide_down_a_turned_floor_of_strips() raises:
+    """The cells of one strip end where those of the next go on, with slivers in the seams. Without friction every
+    shape gains g sin(0.3) and never leaves the slope."""
+    var soup = Soup()
+    var r = Random(21)
+    var seams: List[Float32] = [-2, -0.13, 0.08, 2]
+    for i in range(3):
+        field(soup, r, -1, 16, seams[i], seams[i + 1], 0.3)
+    var whole = len(soup.indices) // 3
+    for i in range(16):
+        var p = Vec3f(Float32(i), 0, seams[1 + i % 2])
+        soup.add(p, p + Vec3f(1, 0, 0), p + Vec3f(0.5, 5e-7, 0))  # A wall, were it let in
+    var mesh = PhysicsMesh.empty()
+    assert_equal(soup.build(mesh), MESH_OK)
+    assert_equal(mesh.triangle_count, whole)
+    var q = Quat.from_axis_angle(Vec3f(0, 1, 0), 0.7).mul(Quat.from_axis_angle(Vec3f(0, 0, 1), -0.3))
+    var at = Vec3f(12, -7, 30)
+    for kind in range(3):
+        var w = world()
+        _ = physics_spawn_mesh(w, mesh, at, q, restitution=0, friction=0)
+        var start = at + q.rotate_vec3(Vec3f(0, 0.1, 0))
+        var b = physics_spawn_body(w, undamped([
+            BodyDesc.dynamic_sphere(start, 0.1, 1, 0, 0), BodyDesc.dynamic_capsule(start, 0.1, 0.3, 1, 0, 0),
+            BodyDesc.dynamic_box(start, Vec3f(0.3, 0.1, 0.25), 1, 0, 0),
+        ][kind]))
+        physics_set_orientation(w, b, q.mul(Quat.from_axis_angle(Vec3f(1, 0, 0), 1.5707963)) if kind == 1 else q)
+        for _ in range(180):
+            physics_step(w, DT)
+            assert_almost_equal(q.conjugate().rotate_vec3(physics_get_position(w, b) - at).y, 0.1, atol=2e-3)
+        var p = q.conjugate().rotate_vec3(physics_get_position(w, b) - at)
+        assert_almost_equal(p.x, 0.5 * 9.81 * sin(Float32(0.3)) * 9, atol=0.03)
+        assert_almost_equal(p.z, 0, atol=2e-3)
+        assert_true(physics_get_angular_velocity(w, b).length() < 1e-2)
+        physics_world_destroy(w, free)
+    physics_mesh_destroy(mesh, free)
 
 
 def test_a_ball_stands_on_a_tip_far_from_the_origin() raises:
