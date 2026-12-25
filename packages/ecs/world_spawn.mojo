@@ -32,7 +32,8 @@ from ecs.world_arena import _find_or_create_archetype_256, _find_or_create_arche
 from ecs.world_chunk import _ensure_cold_slab, _ensure_slab_capacity
 from ecs.world_storage import _ensure_relations_init
 from ecs.world_hierarchy import _depth_bucket_add, _ensure_root_in_wave0
-from ecs.planar_views import planar_write_slot_val
+from ecs.planar_views import planar_is_all_4b, planar_scatter_uniform_4b, planar_write_slot_val
+from ecs.world_despawn import RowSite
 from ecs.world_spawn_simd import (
     _fire_batch_on_add, _write_ents_8wide, _transpose_vec3_aos_to_soa, _spawn_pv_fused_8wide,
     ecs_spawn_batch_planar_1, ecs_spawn_batch_planar_2, ecs_spawn_batch_planar_3,
@@ -603,15 +604,33 @@ def _spawn_planar_alloc_arch(
 
 
 @always_inline
+def _write_new_slot[T: AnyType](
+    val: T, slab: UInt64, hdr_p: Pointer[SlabHeader, MutUntrackedOrigin],
+    arch_p: Pointer[Archetype, MutUntrackedOrigin], slot: Int, stride_4b: Int, col0_bytes: Int, row: Int,
+):
+    """`planar_write_slot_val` that finds a uniform 4-byte slot through `blob_elem_sizes` in place, not a stack copy."""
+    comptime if planar_is_all_4b[T]():
+        if arch_p[].uniform_4b_leaf_count > 0 and hdr_p[].active_col_mask == 0:
+            var sizes = Pointer(to=arch_p[].blob_elem_sizes).unsafe_bitcast[UInt16]()
+            var leaves = 0
+            for s in range(slot):
+                leaves += (Int(sizes[unsafe_offset=s]) >> 12) + 1
+            planar_scatter_uniform_4b[T](val, Int(slab) + col0_bytes + leaves * stride_4b, stride_4b, row)
+            return
+    planar_write_slot_val[T](val, slab, hdr_p, arch_p, slot, stride_4b, col0_bytes, row)
+
+
+@always_inline
 def _spawn_planar_commit_arch(
     mut world: EcsWorld, arch_idx: Int, arch_p: Pointer[Archetype, MutUntrackedOrigin],
     slab: UInt64, col0_bytes: Int, row: Int, eid: UInt64,
 ):
-    slab_mark_row_all_slots(slab, row, world.change_epoch)
+    RowSite.of(slab, row).mark(world.change_epoch, Int(arch_p[].blob_col_count))
     arch_p[].entity_count += 1
-    world.entities()[unsafe_offset=Int(entity_index(eid))] = EntityRecord(
-        slab, UInt16(arch_idx), UInt16(row), UInt16(0), UInt8(col0_bytes >> 6), make_depth_alive(0, 1)
-    )
+    # One 8-byte store for the packed fields: later whole-record loads forward from it.
+    var rec = world.entities().unsafe_offset(Int(entity_index(eid))).unsafe_bitcast[UInt64]()
+    rec[unsafe_offset=0] = slab
+    rec[unsafe_offset=1] = UInt64(arch_idx) | (UInt64(row) << 16) | (UInt64(col0_bytes >> 6) << 48) | (UInt64(make_depth_alive(0, 1)) << 56)
     world.alive_entity_count += 1
     if _has_callbacks(world, arch_p[].mask256()):
         _fire_entity_callbacks(world, arch_p[].mask256(), OBS_ON_ADD, eid)
@@ -644,7 +663,7 @@ def ecs_spawn_planar_arch_1[T1: Copyable & Deinitable](
     var hdr_p = slab_header(slab); var arch_p = world.archetypes().unsafe_offset(arch_idx)
     var col0_bytes = SLAB_HEADER_BYTES + Int(hdr_p[].epoch_col_bytes) + Int(hdr_p[].ent_col_bytes)
     var stride_4b = Int(hdr_p[].col_stride_64) << 6
-    planar_write_slot_val[T1](v1, slab, hdr_p, arch_p, slot1, stride_4b, col0_bytes, row)
+    _write_new_slot[T1](v1, slab, hdr_p, arch_p, slot1, stride_4b, col0_bytes, row)
     _spawn_planar_commit_arch(world, arch_idx, arch_p, slab, col0_bytes, row, eid)
     return eid
 
@@ -662,8 +681,8 @@ def ecs_spawn_planar_arch_2[T1: Copyable & Deinitable, T2: Copyable & Deinitable
     var hdr_p = slab_header(slab); var arch_p = world.archetypes().unsafe_offset(arch_idx)
     var col0_bytes = SLAB_HEADER_BYTES + Int(hdr_p[].epoch_col_bytes) + Int(hdr_p[].ent_col_bytes)
     var stride_4b = Int(hdr_p[].col_stride_64) << 6
-    planar_write_slot_val[T1](v1, slab, hdr_p, arch_p, slot1, stride_4b, col0_bytes, row)
-    planar_write_slot_val[T2](v2, slab, hdr_p, arch_p, slot2, stride_4b, col0_bytes, row)
+    _write_new_slot[T1](v1, slab, hdr_p, arch_p, slot1, stride_4b, col0_bytes, row)
+    _write_new_slot[T2](v2, slab, hdr_p, arch_p, slot2, stride_4b, col0_bytes, row)
     _spawn_planar_commit_arch(world, arch_idx, arch_p, slab, col0_bytes, row, eid)
     return eid
 
@@ -681,9 +700,9 @@ def ecs_spawn_planar_arch_3[T1: Copyable & Deinitable, T2: Copyable & Deinitable
     var hdr_p = slab_header(slab); var arch_p = world.archetypes().unsafe_offset(arch_idx)
     var col0_bytes = SLAB_HEADER_BYTES + Int(hdr_p[].epoch_col_bytes) + Int(hdr_p[].ent_col_bytes)
     var stride_4b = Int(hdr_p[].col_stride_64) << 6
-    planar_write_slot_val[T1](v1, slab, hdr_p, arch_p, slot1, stride_4b, col0_bytes, row)
-    planar_write_slot_val[T2](v2, slab, hdr_p, arch_p, slot2, stride_4b, col0_bytes, row)
-    planar_write_slot_val[T3](v3, slab, hdr_p, arch_p, slot3, stride_4b, col0_bytes, row)
+    _write_new_slot[T1](v1, slab, hdr_p, arch_p, slot1, stride_4b, col0_bytes, row)
+    _write_new_slot[T2](v2, slab, hdr_p, arch_p, slot2, stride_4b, col0_bytes, row)
+    _write_new_slot[T3](v3, slab, hdr_p, arch_p, slot3, stride_4b, col0_bytes, row)
     _spawn_planar_commit_arch(world, arch_idx, arch_p, slab, col0_bytes, row, eid)
     return eid
 
