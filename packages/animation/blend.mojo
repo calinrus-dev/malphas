@@ -1,8 +1,8 @@
 """Pose blending: two-pose mix, masked partial-body layers, additive poses, and root motion."""
 
 from std.math import floor
-from math.vec import Vec3f
-from math.xform import Quat
+from math.vec import TILE_WIDTH, TileF32, Vec3f, Vec3Tile
+from math.xform import QuatTile, quat_mul_tile, quat_nlerp_tile, quat_normalize_tile
 from .skeleton import AnimClipAsset, anim_clip_sample_bone
 from .types import (
     MAX_ANIM_BONES,
@@ -11,6 +11,73 @@ from .types import (
     PoseBuffer,
     RootMotionDelta,
 )
+
+
+@always_inline
+def _transpose_4x4_pairs(
+    r0: TileF32, r1: TileF32, r2: TileF32, r3: TileF32
+) -> Tuple[TileF32, TileF32, TileF32, TileF32]:
+    """Transpose the 4x4 block in the low lanes and the one in the high lanes. It is its own inverse."""
+    var ab_lo = r0.shuffle[0, 8, 1, 9, 4, 12, 5, 13](r1)
+    var ab_hi = r0.shuffle[2, 10, 3, 11, 6, 14, 7, 15](r1)
+    var cd_lo = r2.shuffle[0, 8, 1, 9, 4, 12, 5, 13](r3)
+    var cd_hi = r2.shuffle[2, 10, 3, 11, 6, 14, 7, 15](r3)
+    return (
+        ab_lo.shuffle[0, 1, 8, 9, 4, 5, 12, 13](cd_lo),
+        ab_lo.shuffle[2, 3, 10, 11, 6, 7, 14, 15](cd_lo),
+        ab_hi.shuffle[0, 1, 8, 9, 4, 5, 12, 13](cd_hi),
+        ab_hi.shuffle[2, 3, 10, 11, 6, 7, 14, 15](cd_hi),
+    )
+
+
+@fieldwise_init
+struct BoneTile(TrivialRegisterPassable):
+    """Eight bone transforms in SoA form."""
+    var pos: Vec3Tile
+    var rot: QuatTile
+    var scale: Vec3Tile
+
+    @staticmethod
+    @always_inline
+    def load(pose: PoseBuffer, base: Int, n: Int) -> Self:
+        """Bones from `base` on. Lanes at or past bone `n` repeat bone `n - 1`."""
+        var p = pose.bones.unsafe_ptr().unsafe_bitcast[Float32]()
+        var c = Array[TileF32, 12](uninitialized=True)
+        # Floats 0..3, 4..7 and 6..9 of each bone. Lanes l and l + 4 share a row, so no shuffle crosses 128 bits.
+        comptime for g in range(3):
+            comptime first = min(g * 4, 6)
+            var r = Array[TileF32, 4](uninitialized=True)
+            comptime for l in range(4):
+                r[l] = p.unsafe_load[width=4](min(base + l, n - 1) * 10 + first).join(
+                    p.unsafe_load[width=4](min(base + l + 4, n - 1) * 10 + first)
+                )
+            var t = _transpose_4x4_pairs(r[0], r[1], r[2], r[3])
+            comptime for l in range(4):
+                c[g * 4 + l] = t[l]
+        return Self(Vec3Tile(c[0], c[1], c[2]), QuatTile(c[3], c[4], c[5], c[6]), Vec3Tile(c[7], c[10], c[11]))
+
+    @always_inline
+    def store(self, mut pose: PoseBuffer, base: Int, n: Int):
+        """Write the lanes below bone `n`."""
+        var p = pose.bones.unsafe_ptr().unsafe_bitcast[Float32]()
+        var lo = _transpose_4x4_pairs(self.pos.x, self.pos.y, self.pos.z, self.rot.x)
+        var hi = _transpose_4x4_pairs(self.rot.y, self.rot.z, self.rot.w, self.scale.x)
+        comptime for l in range(TILE_WIDTH):
+            if base + l < n:
+                var o = (base + l) * 10
+                p.unsafe_store(o, lo[l & 3].slice[4, offset=l & 4]())
+                p.unsafe_store(o + 4, hi[l & 3].slice[4, offset=l & 4]())
+                p[unsafe_offset=o + 8] = self.scale.y[l]
+                p[unsafe_offset=o + 9] = self.scale.z[l]
+
+    @always_inline
+    def lerp(self, other: Self, t: TileF32) -> Self:
+        """`BoneTransform.lerp` per lane, for `t` in [0, 1]."""
+        return Self(
+            self.pos + (other.pos - self.pos) * t,
+            quat_nlerp_tile(self.rot, other.rot, t),
+            self.scale + (other.scale - self.scale) * t,
+        )
 
 
 def anim_pose_blend(
@@ -23,8 +90,8 @@ def anim_pose_blend(
     var n = min(min(a.bone_count, b.bone_count), MAX_ANIM_BONES)
     var t = min(max(alpha, Float32(0.0)), Float32(1.0))
     out_pose.bone_count = n
-    for i in range(n):
-        out_pose.bones.unsafe_ptr()[unsafe_offset=i] = a.bones.unsafe_ptr()[unsafe_offset=i].lerp(b.bones.unsafe_ptr()[unsafe_offset=i], t)
+    for i in range(0, n, TILE_WIDTH):
+        BoneTile.load(a, i, n).lerp(BoneTile.load(b, i, n), TileF32(t)).store(out_pose, i, n)
 
 
 def anim_pose_blend_masked(
@@ -38,14 +105,19 @@ def anim_pose_blend_masked(
     var n = min(min(base.bone_count, overlay.bone_count), MAX_ANIM_BONES)
     var lw = min(max(layer_weight, Float32(0.0)), Float32(1.0))
     out_pose.bone_count = n
-    for i in range(n):
-        var w = min(max(mask.get_weight(i) * lw, Float32(0.0)), Float32(1.0))
-        if w <= Float32(1e-5):
-            out_pose.bones.unsafe_ptr()[unsafe_offset=i] = base.bones.unsafe_ptr()[unsafe_offset=i]
-        elif w >= Float32(0.99999):
-            out_pose.bones.unsafe_ptr()[unsafe_offset=i] = overlay.bones.unsafe_ptr()[unsafe_offset=i]
-        else:
-            out_pose.bones.unsafe_ptr()[unsafe_offset=i] = base.bones.unsafe_ptr()[unsafe_offset=i].lerp(overlay.bones.unsafe_ptr()[unsafe_offset=i], w)
+    var weights = mask.weights.unsafe_ptr()
+    for i in range(0, n, TILE_WIDTH):
+        var w = weights.unsafe_load[width=TILE_WIDTH](i) * lw
+        w = min(max(w, TileF32(0.0)), TileF32(1.0))
+        var mixed = w.gt(TileF32(1e-5)) & w.lt(TileF32(0.99999))
+        var blended = mixed.reduce_or()
+        if blended:
+            BoneTile.load(base, i, n).lerp(BoneTile.load(overlay, i, n), w).store(out_pose, i, n)
+        # `blended` spares tiles of zeros and ones the lane test.
+        for b in range(i, min(i + TILE_WIDTH, n)):
+            if not (blended and mixed[b - i]):
+                var kept = overlay.bones.unsafe_ptr() if weights[unsafe_offset=b] * lw > 0.5 else base.bones.unsafe_ptr()
+                out_pose.bones.unsafe_ptr()[unsafe_offset=b] = kept[unsafe_offset=b]
 
 
 def anim_pose_make_additive(
@@ -79,17 +151,20 @@ def anim_pose_apply_additive(
     var n = min(min(base.bone_count, delta.bone_count), MAX_ANIM_BONES)
     var w = min(max(weight, Float32(0.0)), Float32(1.0))
     out_pose.bone_count = n
-    var id_q = Quat.identity()
-    for i in range(n):
-        var b = base.bones.unsafe_ptr()[unsafe_offset=i]
-        var d = delta.bones.unsafe_ptr()[unsafe_offset=i]
-        var add_q = id_q.nlerp(d.rot, w)
-        var add_s = Vec3f(1.0, 1.0, 1.0).lerp(d.scale, w)
-        out_pose.bones.unsafe_ptr()[unsafe_offset=i] = BoneTransform(
+    var one = TileF32(1.0)
+    for i in range(0, n, TILE_WIDTH):
+        var b = BoneTile.load(base, i, n)
+        var d = BoneTile.load(delta, i, n)
+        var add_q = quat_nlerp_tile(QuatTile.identity(), d.rot, w)
+        BoneTile(
             b.pos + d.pos * w,
-            add_q.mul(b.rot).normalized(),
-            Vec3f(b.scale.x * add_s.x, b.scale.y * add_s.y, b.scale.z * add_s.z),
-        )
+            quat_normalize_tile(quat_mul_tile(add_q, b.rot)),
+            Vec3Tile(
+                b.scale.x * (one + (d.scale.x - one) * w),
+                b.scale.y * (one + (d.scale.y - one) * w),
+                b.scale.z * (one + (d.scale.z - one) * w),
+            ),
+        ).store(out_pose, i, n)
 
 
 @always_inline

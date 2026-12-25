@@ -39,13 +39,22 @@ def _is_descendant(skel: SkeletonAsset, bone: Int, ancestor: Int) -> Bool:
     return b == ancestor
 
 
-def _compute_world_trs(
+def _compute_chain_world_trs(
     skel: SkeletonAsset,
     pose: PoseBuffer,
+    bone: Int,
     mut world_trs: Array[BoneTransform, MAX_ANIM_BONES],
 ):
-    var n = min(min(Int(skel.bone_count), pose.bone_count), MAX_ANIM_BONES)
-    for b in range(n):
+    """World transforms of `bone` and its ancestors. The other entries stay unset."""
+    var in_chain = Array[Bool, MAX_ANIM_BONES](fill=False)
+    var link = bone
+    while link >= 0:
+        in_chain.unsafe_ptr()[unsafe_offset=link] = True
+        var p = skel.parent_of(link)
+        link = p if p < link else -1
+    for b in range(bone + 1):
+        if not in_chain.unsafe_ptr()[unsafe_offset=b]:
+            continue
         var p = skel.parent_of(b)
         if p >= 0 and p < b:
             world_trs.unsafe_ptr()[unsafe_offset=b] = world_trs.unsafe_ptr()[unsafe_offset=p].mul(pose.bones.unsafe_ptr()[unsafe_offset=b])
@@ -82,7 +91,7 @@ def anim_solve_two_bone_ik(
         return False
 
     var wtrs = Array[BoneTransform, MAX_ANIM_BONES](uninitialized=True)
-    _compute_world_trs(skel, pose, wtrs)
+    _compute_chain_world_trs(skel, pose, end_bone, wtrs)
 
     var p_root = wtrs.unsafe_ptr()[unsafe_offset=root_bone].pos
     var p_mid = wtrs.unsafe_ptr()[unsafe_offset=mid_bone].pos
@@ -149,7 +158,7 @@ def anim_solve_look_at_ik(
         return False
 
     var wtrs = Array[BoneTransform, MAX_ANIM_BONES](uninitialized=True)
-    _compute_world_trs(skel, pose, wtrs)
+    _compute_chain_world_trs(skel, pose, bone_idx, wtrs)
 
     var to_tgt = target_pos - wtrs.unsafe_ptr()[unsafe_offset=bone_idx].pos
     if to_tgt.length_sq() < Float32(1e-8):
