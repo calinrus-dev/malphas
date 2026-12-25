@@ -14,6 +14,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - **Workbench:** objects turn about their three axes, with rings in the viewport, degrees in the inspector and `set_rotation` for agents. What hangs from an object turns with it. Reparenting and grouping keep the rotation.
 - **Workbench:** a recovery copy beside each scene, offered in a banner after a crash.
 - **Projects:** `pak=` in `malphas.project` names a scene pack that `malphas pack` ships with the game.
+- **Navigation:** `packages/nav` bakes a walkable grid from boxes, finds paths and steers crowds around each other. It depends only on `math` and works in memory that the caller owns.
 
 ### Changed
 - **Physics:** `physics_step` solves contacts and joints together in substeps, with friction cones, persistent contacts and sleeping islands. Most scenes cost 2.3 to 4 times more than before and dense piles of small bodies a fifth. `cell_size` is gone from `physics_world_init*`, and `PhysicsEvent.pad0` is now `began`.

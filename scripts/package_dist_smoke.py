@@ -29,6 +29,7 @@ from physics import (
     verify_physics_layouts,
 )
 from animation import AnimStateMachine, PoseBuffer, verify_anim_core_layouts
+from nav import NavAgentShape
 
 
 def main() raises:
@@ -84,5 +85,5 @@ def main() raises:
     if mpak_read_slice(rdr, "mesh/0.mmesh", sl) != VFS_OK or sl.size < 64:
         raise Error("missing mesh/0.mmesh in bundled showcase.mpak")
     external_call["free", NoneType](OpaquePointer[MutUntrackedOrigin](unsafe_from_address=buf))
-    print("PASS EXTERNAL PACKAGE CONSUMER | imported 10 .mojoc packages & verified bundled showcase.mpak")
+    print("PASS EXTERNAL PACKAGE CONSUMER | imported 11 .mojoc packages & verified bundled showcase.mpak")
 """
