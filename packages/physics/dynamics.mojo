@@ -333,11 +333,19 @@ def turn_free(mut q: QuatTile, mut w: Vec3Tile, inv_i: Vec3Tile, h: TileF32):
         var half = h * TileF32(0.5)
         var start = l
         var rolled = q
-        _spin_axis[0](q, l, dx * half)
-        _spin_axis[1](q, l, dy * half)
-        _spin_axis[2](q, l, dz * h)
-        _spin_axis[1](q, l, dy * half)
-        _spin_axis[0](q, l, dx * half)
+        # The axis of the middle moment has no term, and a tile of one shape skips it.
+        var about_x = dx.ne(zero).reduce_or()
+        var about_y = dy.ne(zero).reduce_or()
+        if about_x:
+            _spin_axis[0](q, l, dx * half)
+        if about_y:
+            _spin_axis[1](q, l, dy * half)
+        if dz.ne(zero).reduce_or():
+            _spin_axis[2](q, l, dz * h)
+        if about_y:
+            _spin_axis[1](q, l, dy * half)
+        if about_x:
+            _spin_axis[0](q, l, dx * half)
         _restore_energy(q, l, start, i)
         var r = _rotate(q, Vec3Tile(i.x * l.x, i.y * l.y, i.z * l.z))
         # A round body keeps its bits whatever lies in the other lanes, even an empty slot.

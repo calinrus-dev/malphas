@@ -4,7 +4,7 @@ from std.memory import Pointer
 from math.vec import Vec3f
 from .dynamics import integrate_positions, integrate_velocities, load_motion
 from .jobs import LoopArgs
-from .joint_bank import JOINT_DISTANCE, PhysicsJointBank, TreeSpan
+from .joint_bank import JOINT_DISTANCE, JOINT_SLIDER, PhysicsJointBank, TreeSpan
 from .joint_tree import (
     AIM, CLOSE, NODE_MOTION, NODE_SENT, STOP, _row, fold_tree, is_line, move_tree, settle_drives, solve_tree,
 )
@@ -59,6 +59,20 @@ def refresh_tree(world: PhysicsWorld, bank: PhysicsJointBank, tree: TreeSpan):
             s.block.normal = _line_normal(s.gap)
 
 
+def _is_open(bank: PhysicsJointBank, tree: TreeSpan) -> Bool:
+    """Whether a joint is so far from closed that closing it should move one of its bodies by more than SHIFTED.
+    A wrong guess only costs time. The gap of a line or a slider is not its error, so those do not count."""
+    for l in range(Int(tree.link), Int(tree.link_end)):
+        var k = Int(bank.links()[unsafe_offset=l].joint)
+        ref joint = bank.joints()[unsafe_offset=k]
+        ref s = bank.states()[unsafe_offset=k]
+        if is_line(joint) or joint.kind == JOINT_SLIDER:
+            continue
+        if max(s.gap.length_sq(), s.turn.length_sq()) > Float32(4.0 * SHIFTED * SHIFTED):
+            return True
+    return False
+
+
 def solve_joint_tree(world: PhysicsWorld, bank: PhysicsJointBank, mut tree: TreeSpan, h: Float32, use_bias: Bool):
     """The same as `joints_solve` for the joints of a tree.
 
@@ -72,7 +86,11 @@ def solve_joint_tree(world: PhysicsWorld, bank: PhysicsJointBank, mut tree: Tree
     for l in range(Int(tree.link), Int(tree.link_end)):
         bank.states()[unsafe_offset=Int(bank.links()[unsafe_offset=l].joint)].motor_given = 0.0
     refresh_tree(world, bank, tree)
+    # Only the last fold before the contacts has to serve them
+    var again = not tree.soft and tree.touched and _is_open(bank, tree)
+    tree.touched = tree.touched and not again
     fold_tree(world, bank, tree, False)
+    tree.touched = tree.touched or again
     solve_tree[CLOSE](world, bank, tree, h)
     var most = 0.0
     for n in range(Int(tree.node), Int(tree.node_end)):
@@ -87,8 +105,9 @@ def solve_joint_tree(world: PhysicsWorld, bank: PhysicsJointBank, mut tree: Tree
         )
     if tree.soft or most > SHIFTED * SHIFTED:
         refresh_tree(world, bank, tree)
-        if not tree.soft:
-            fold_tree(world, bank, tree, False)
+        again = not tree.soft
+    if again:
+        fold_tree(world, bank, tree, False)
     solve_tree[STOP](world, bank, tree, h)
     move_tree(world, bank, tree)
 

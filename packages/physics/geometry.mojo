@@ -1,6 +1,8 @@
 """Freestanding analytical narrowphase geometry for rays, sweeps, capsules, rounded boxes, and overlaps."""
 
+from std.bit import count_trailing_zeros
 from std.math import sqrt
+from std.memory import pack_bits
 from math.vec import Vec3f
 from math.xform import Quat
 from .types import SHAPE_BOX, SHAPE_CAPSULE, SHAPE_PLANE, SHAPE_SPHERE
@@ -29,47 +31,26 @@ def ray_vs_aabb(
     mut out_n: Vec3f,
 ) -> Bool:
     """Exact ray/segment intersection against axis-aligned box [lo, hi] for t in [0, max_t)."""
-    var tmin = Float32(0.0)
-    var tmax = max_t
-    var hit_axis = -1
-    var hit_sign = Float32(1.0)
-
-    for ax in range(3):
-        var ro = origin.x if ax == 0 else (origin.y if ax == 1 else origin.z)
-        var rd = delta.x if ax == 0 else (delta.y if ax == 1 else delta.z)
-        var b0 = lo.x if ax == 0 else (lo.y if ax == 1 else lo.z)
-        var b1 = hi.x if ax == 0 else (hi.y if ax == 1 else hi.z)
-        if abs(rd) < Float32(1e-7):
-            if ro < b0 or ro > b1:
-                return False
-        else:
-            var inv_d = Float32(1.0) / rd
-            var t1 = (b0 - ro) * inv_d
-            var t2 = (b1 - ro) * inv_d
-            var s = Float32(-1.0)
-            if t1 > t2:
-                var tmp = t1
-                t1 = t2
-                t2 = tmp
-                s = Float32(1.0)
-            if t1 > tmin:
-                tmin = t1
-                hit_axis = ax
-                hit_sign = s
-            if t2 < tmax:
-                tmax = t2
-            if tmin > tmax:
-                return False
-
-    if tmin < Float32(0.0) or tmin >= max_t:
+    var o = SIMD[DType.float32, 4](origin.x, origin.y, origin.z, 0.0)
+    var d = SIMD[DType.float32, 4](delta.x, delta.y, delta.z, 0.0)
+    var b0 = SIMD[DType.float32, 4](lo.x, lo.y, lo.z, 0.0)
+    var b1 = SIMD[DType.float32, 4](hi.x, hi.y, hi.z, 0.0)
+    var flat = abs(d).lt(1e-7)  # Along these axes the ray stays where it starts
+    var inv_d = Float32(1.0) / d
+    var t1 = (b0 - o) * inv_d
+    var t2 = (b1 - o) * inv_d
+    var back = t1.gt(t2)
+    var enter = back.select(t2, t1)
+    enter = (~flat & enter.gt(0.0)).select(enter, 0.0)
+    var leave = flat.select(SIMD[DType.float32, 4](max_t), back.select(t1, t2))
+    var tmin = enter.reduce_max()
+    if (flat & (o.lt(b0) | o.gt(b1))).reduce_or() or tmin > leave.reduce_min() or tmin >= max_t:
         return False
     out_t = tmin
-    if hit_axis == 0:
-        out_n = Vec3f(hit_sign, 0.0, 0.0)
-    elif hit_axis == 1:
-        out_n = Vec3f(0.0, hit_sign, 0.0)
-    elif hit_axis == 2:
-        out_n = Vec3f(0.0, 0.0, hit_sign)
+    if tmin > Float32(0.0):
+        var axis = Int(count_trailing_zeros(pack_bits(enter.eq(tmin))))
+        var sign = Float32(1.0) if back[axis] else Float32(-1.0)
+        out_n = Vec3f(sign if axis == 0 else Float32(0.0), sign if axis == 1 else Float32(0.0), sign if axis == 2 else Float32(0.0))
     elif allow_inside:
         # Origin starts inside box: pick outward normal of shallowest face
         var dx0 = abs(origin.x - lo.x)

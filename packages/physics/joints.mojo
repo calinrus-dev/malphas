@@ -548,11 +548,10 @@ def joints_follow(world: PhysicsWorld, mut bank: PhysicsJointBank, h: Float32, n
     keep that impulse: a warm start would repeat the blow."""
     var blow = world.u32_col(world.arrays.mark)
     for k in range(bank.joint_count):
-        var j = bank.joints()[unsafe_offset=k]
-        var s = bank.states()[unsafe_offset=k]
-        if j.kind == _JOINT_FREE or not s.active or s.direct or s.impulse_scale != Float32(0.0):
+        ref s = bank.states()[unsafe_offset=k]
+        if not s.active or s.direct or s.impulse_scale != Float32(0.0):
             continue
-        _refresh(world, j, s)
+        _refresh(world, bank.joints()[unsafe_offset=k], s)
         var a = Int(s.a)
         var b = Int(s.b)
         var ma = load_motion(world, a)

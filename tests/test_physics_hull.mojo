@@ -337,7 +337,7 @@ def test_hulls_stand_carry_and_stop() raises:
     var shot = physics_spawn_hull(w, small, Vec3f(20, 1, 0))
     physics_set_velocity(w, shot, Vec3f(200, 0, 0))
     physics_set_angular_velocity(w, shot, Vec3f(5, 9, 3))
-    for i in range(600):
+    for _ in range(600):
         physics_step(w, 1.0 / 60.0)
         assert_true(physics_get_position(w, shot).x < 30 or physics_get_position(w, shot).y < 0.5)
     for i in range(6):

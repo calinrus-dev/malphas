@@ -66,7 +66,7 @@ def test_a_hinge_stops_at_its_limits_from_both_sides() raises:
         assert_true(physics_joint_set_limits(bank, k, -0.5, 0.5))
         for turn in range(2):
             var past = Float32(0)
-            for i in range(240):
+            for _ in range(240):
                 physics_step(w, bank, DT)
                 past = max(past, abs(physics_joint_travel(bank, k)) - 0.5)
             # It falls on the limit without passing it, stays, and shows the angle with the sign of B against A
@@ -123,11 +123,11 @@ def test_a_slider_lifts_a_load_and_stops_at_the_top() raises:
         var k = physics_joint_add(bank, JOINT_SLIDER, rail, cabin, Vec3f(0, 5, 0), Vec3f(0, 0, 0), axis=Vec3f(0, 1, 0))
         assert_true(physics_joint_set_limits(bank, k, 0, 2))
         assert_true(physics_joint_set_motor(bank, k, 1, force))
-        for i in range(60):
+        for _ in range(60):
             physics_step(w, bank, DT)
         # 30 kg weigh 294.3 N, more than the second motor gives. The first one speeds up at 3.52 m/s^2
         assert_almost_equal(physics_get_position(w, cabin).y, Float32(0.858) if force > 294 else Float32(0), atol=5e-3)
-        for i in range(180):
+        for _ in range(180):
             physics_step(w, bank, DT)
         assert_almost_equal(physics_get_position(w, cabin).y, Float32(2) if force > 294 else Float32(0), atol=2e-3)
         assert_almost_equal(physics_get_position(w, rider).x, Float32(0.7), atol=0.03)  # It hops when the lift stops

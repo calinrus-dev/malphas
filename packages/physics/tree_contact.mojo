@@ -20,7 +20,7 @@ from .contact_solver import (
     ROW_RESTITUTION, ROW_T, ROW_U, Softness, _arms, _cone, _get, _pose_tile, _put, _tile,
 )
 from .dynamics import Motion, RowPtr, load_motion, store_motion
-from .joint_bank import PhysicsJointBank, Row, TreeSpan
+from .joint_bank import PhysicsJointBank, Row, RowsPtr, TreeSpan
 from .joint_tree import (
     AIM, CHANGE, HOLD, KEEP, NODE_CHANGE, NODE_MOTION, NODE_SENT, NODE_STRUCK, STOP, _dot, _give, _give_alone, _row,
     ease, follow_above, move_tree, send_above, settle_drives, solve_tree,
@@ -39,6 +39,7 @@ struct _Side(TrivialRegisterPassable):
     """One body of a contact: its velocity, and what an impulse on it does."""
     var body: Int
     var node: Int     # In a tree, or -1
+    var rows: RowsPtr  # Of that node
     var free: Bool    # In no tree, and with a mass
     var motion: Row
     var push: Row     # Of this contact so far
@@ -50,14 +51,26 @@ struct _Side(TrivialRegisterPassable):
         if node != NONE:
             var rows = bank.node(Int(node))
             var motion = rows[unsafe_offset=NODE_MOTION] + rows[unsafe_offset=NODE_CHANGE]
-            return Self(body, Int(node), False, motion, Row(0.0), ease(world, body) * HELD_SHARE)
+            return Self(body, Int(node), rows, False, motion, Row(0.0), ease(world, body) * HELD_SHARE)
         var m = load_motion(world, body)
-        return Self(body, -1, m.inv_m > Float32(0.0), _row(m.v, m.w), Row(0.0), Row(0.0))
+        return Self(body, -1, bank.node(0), m.inv_m > Float32(0.0), _row(m.v, m.w), Row(0.0), Row(0.0))
 
     @always_inline
-    def give(self, world: PhysicsWorld, bank: PhysicsJointBank, push: Row) -> Row:
+    def yield_to(self, e: Vec3f) -> Row:
+        """The part of `give` that a force along `e` has at any point. A body in no tree leaves all of it to `give`."""
+        if self.node < 0:
+            return Row(0.0)
+        var out = Row(0.0) + self.rows[unsafe_offset=0] * Float64(e.x)
+        out = out + self.rows[unsafe_offset=1] * Float64(e.y)
+        return out + self.rows[unsafe_offset=2] * Float64(e.z)
+
+    @always_inline
+    def give(self, world: PhysicsWorld, yields: Row, push: Row) -> Row:
+        """The same sum as `_give`, from what `yield_to` returned for the force on."""
         if self.node >= 0:
-            return _give(bank.node(self.node), push)
+            var out = yields + self.rows[unsafe_offset=3] * push[4]
+            out = out + self.rows[unsafe_offset=4] * push[5]
+            return out + self.rows[unsafe_offset=5] * push[6]
         return _give_alone(world, self.body, push) if self.free else Row(0.0)
 
     @always_inline
@@ -71,7 +84,7 @@ struct _Side(TrivialRegisterPassable):
 
     def store(self, world: PhysicsWorld, bank: PhysicsJointBank):
         if self.node >= 0:
-            var rows = bank.node(self.node)
+            var rows = self.rows
             rows[unsafe_offset=NODE_CHANGE] = self.motion - rows[unsafe_offset=NODE_MOTION]
             rows[unsafe_offset=NODE_SENT] = rows[unsafe_offset=NODE_SENT] + self.push
             rows[unsafe_offset=NODE_STRUCK] = rows[unsafe_offset=NODE_STRUCK] + self.push
@@ -86,6 +99,19 @@ struct _Side(TrivialRegisterPassable):
 
 
 @fieldwise_init
+struct _Way(TrivialRegisterPassable):
+    """A direction of a contact, and what a force along it does to its bodies wherever it acts."""
+    var e: Vec3f
+    var yields_a: Row
+    var yields_b: Row
+
+    @staticmethod
+    @always_inline
+    def of(a: _Side, b: _Side, e: Vec3f) -> Self:
+        return Self(e, a.yield_to(-e), b.yield_to(e))
+
+
+@fieldwise_init
 struct _Push(TrivialRegisterPassable):
     """A unit impulse on B at a point of a contact, its opposite on A, and what they do."""
     var on_a: Row
@@ -95,10 +121,10 @@ struct _Push(TrivialRegisterPassable):
 
     @staticmethod
     @always_inline
-    def along(world: PhysicsWorld, bank: PhysicsJointBank, a: _Side, b: _Side, e: Vec3f, ra: Vec3f, rb: Vec3f) -> Self:
-        var on_a = _row(-e, e.cross(ra))
-        var on_b = _row(e, rb.cross(e))
-        return Self(on_a, on_b, a.give(world, bank, on_a), b.give(world, bank, on_b))
+    def along(world: PhysicsWorld, a: _Side, b: _Side, way: _Way, ra: Vec3f, rb: Vec3f) -> Self:
+        var on_a = _row(-way.e, way.e.cross(ra))
+        var on_b = _row(way.e, rb.cross(way.e))
+        return Self(on_a, on_b, a.give(world, way.yields_a, on_a), b.give(world, way.yields_b, on_b))
 
     @always_inline
     def speed(self, a: _Side, b: _Side) -> Float64:
@@ -143,17 +169,17 @@ def _solve_contact[use_bias: Bool](world: PhysicsWorld, bank: PhysicsJointBank, 
     var points = Int(ints[unsafe_offset=ROW_COUNT * TILE_WIDTH])
     var a = _Side.load(world, bank, Int(ints[unsafe_offset=ROW_A * TILE_WIDTH]))
     var b = _Side.load(world, bank, Int(ints[unsafe_offset=ROW_B * TILE_WIDTH]))
-    var tt = _vec(t, ROW_T)
-    var uu = _vec(t, ROW_U)
-    var n = _vec(t, ROW_N)
+    var along_t = _Way.of(a, b, _vec(t, ROW_T))
+    var along_u = _Way.of(a, b, _vec(t, ROW_U))
+    var along_n = _Way.of(a, b, _vec(t, ROW_N))
     var mu = t[unsafe_offset=ROW_FRICTION * TILE_WIDTH]
     var arm_a = Array[Vec3f, MAX_PATCH_POINTS](fill=Vec3f(0.0, 0.0, 0.0))
     var arm_b = Array[Vec3f, MAX_PATCH_POINTS](fill=Vec3f(0.0, 0.0, 0.0))
     for k in range(points):
         var row = (ROW_POINTS + k * POINT_ROWS) * TILE_WIDTH
         arm_a[k], arm_b[k] = _arms_at(world, lane, k)
-        var pt = _Push.along(world, bank, a, b, tt, arm_a[k], arm_b[k])
-        var pu = _Push.along(world, bank, a, b, uu, arm_a[k], arm_b[k])
+        var pt = _Push.along(world, a, b, along_t, arm_a[k], arm_b[k])
+        var pu = _Push.along(world, a, b, along_u, arm_a[k], arm_b[k])
         var ktt = pt.compliance(a, b)
         var kuu = pu.compliance(a, b)
         var ktu = _dot(pt.on_a, pu.gives_a) + _dot(pt.on_b, pu.gives_b)
@@ -190,7 +216,7 @@ def _solve_contact[use_bias: Bool](world: PhysicsWorld, bank: PhysicsJointBank, 
     for k in range(points):
         var jn = Float64(t[unsafe_offset=(ROW_POINTS + k * POINT_ROWS + PT_JN) * TILE_WIDTH])
         var sep = at[unsafe_offset=(k * ARM_ROWS + ARM_SEP) * TILE_WIDTH]
-        push[k] = _Push.along(world, bank, a, b, n, arm_a[k], arm_b[k])
+        push[k] = _Push.along(world, a, b, along_n, arm_a[k], arm_b[k])
         stiff[k] = 1.0
         used[k] = True
         bias[k] = Float64(sep / h) if sep > Float32(0.0) else 0.0
@@ -310,7 +336,7 @@ def _take_back(world: PhysicsWorld, bank: PhysicsJointBank, lane: Int):
             var now = (row + (PT_JN if way == 0 else (PT_JT if way == 1 else PT_JU))) * TILE_WIDTH
             var kept = (row + (PT_IMPACT_N if way == 0 else (PT_IMPACT_T if way == 1 else PT_IMPACT_U))) * TILE_WIDTH
             var old = t[unsafe_offset=kept]
-            _Push.along(world, bank, a, b, e, ra, rb).apply(a, b, Float64(old) - Float64(t[unsafe_offset=now]))
+            _Push.along(world, a, b, _Way.of(a, b, e), ra, rb).apply(a, b, Float64(old) - Float64(t[unsafe_offset=now]))
             t[unsafe_offset=now] = old
     a.store(world, bank)
     b.store(world, bank)

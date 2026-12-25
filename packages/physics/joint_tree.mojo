@@ -289,6 +289,7 @@ def fold_tree(world: PhysicsWorld, bank: PhysicsJointBank, mut tree: TreeSpan, m
             if count == rows:
                 _fold_link[rows](world, bank, l, tree.touched)
     tree.folded = moving or not tree.soft
+    tree.still = False
     if not tree.touched:
         return
     # From the root down, the compliance of each body with the whole tree attached
@@ -621,6 +622,15 @@ def move_tree(world: PhysicsWorld, bank: PhysicsJointBank, tree: TreeSpan):
         row.unsafe_store[width=TILE_WIDTH](0, motion)
 
 
+def _is_unmoved(world: PhysicsWorld, bank: PhysicsJointBank, tree: TreeSpan) -> Bool:
+    """Whether the bodies of a tree have the velocities from which its last solution started, to the bit."""
+    for n in range(Int(tree.node), Int(tree.node_end)):
+        var now = _motion_row(world, Int(bank.node_bodies()[unsafe_offset=n]))
+        if now.ne(bank.node(n)[unsafe_offset=NODE_START]).reduce_or():
+            return False
+    return True
+
+
 def settle_drives[stage: Int](
     world: PhysicsWorld, bank: PhysicsJointBank, mut tree: TreeSpan, h: Float32, again: Bool = False, may: Int = CHANGE
 ):
@@ -628,36 +638,43 @@ def settle_drives[stage: Int](
 
     AIM is for the time before the bodies move, and HIT for an impact. A spring pulls once per substep, with the
     stretch and the arms it has at the start, and so does a motor that gives all it has.
+    Every round of impacts comes back to all trees. One that has not moved since keeps the solution in its nodes.
     """
+    var solved = stage == HIT and tree.folded and tree.still and _is_unmoved(world, bank, tree)
     if may == HOLD:
         for l in range(Int(tree.link), Int(tree.link_end)):
             ref s = bank.states()[unsafe_offset=Int(bank.links()[unsafe_offset=l].joint)]
             s.held = holds(s.drive)
     var attempt = 0
     while True:
-        if not tree.folded:
-            fold_tree(world, bank, tree, stage == AIM)
-        solve_tree[stage](world, bank, tree, h, again or attempt > 0)
+        if not solved or attempt > 0:
+            if not tree.folded:
+                fold_tree(world, bank, tree, stage == AIM)
+            solve_tree[stage](world, bank, tree, h, again or attempt > 0)
         attempt += 1
         if may == KEEP or not tree.driven or (stage == AIM and attempt == DRIVE_PASSES):
             break
         if not _review_drives[stage](world, bank, tree, h, may, attempt < DRIVE_PASSES):
             break
         tree.folded = False
-    comptime if stage == HIT:
-        if tree.driven:
-            _add_up_drives(bank, tree)
     move_tree(world, bank, tree)
+    comptime if stage == HIT:
+        var took_back = tree.driven and _add_up_drives(bank, tree)
+        tree.still = attempt == 1 and not took_back and _is_unmoved(world, bank, tree)
 
 
-def _add_up_drives(bank: PhysicsJointBank, tree: TreeSpan):
-    """Adds what limits and motors gave in a round of impacts. A limit only pushes: the motor gives what pulls."""
+def _add_up_drives(bank: PhysicsJointBank, tree: TreeSpan) -> Bool:
+    """Adds what limits and motors gave in a round of impacts. A limit only pushes: the motor gives what pulls.
+    Returns whether a limit that let go took back what it gave, which the next solution must not repeat."""
+    var took_back = False
     for l in range(Int(tree.link), Int(tree.link_end)):
         ref s = bank.states()[unsafe_offset=Int(bank.links()[unsafe_offset=l].joint)]
         var pull = _drive_pull(bank, l) + s.limit_given
+        took_back = took_back or (not holds(s.drive) and s.limit_given != Float32(0.0))
         s.limit_given = max(pull, 0.0) if s.drive == DRIVE_LOW else (min(pull, 0.0) if s.drive == DRIVE_HIGH else 0.0)
         if holds(s.drive):
             s.motor_given += pull - s.limit_given
+    return took_back
 
 
 @always_inline

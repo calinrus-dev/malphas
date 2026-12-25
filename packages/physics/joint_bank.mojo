@@ -177,7 +177,6 @@ struct TreeLink(TrivialRegisterPassable):
     var rows: Int32
 
 
-@fieldwise_init
 struct TreeSpan(TrivialRegisterPassable):
     """Links and nodes of one tree, the root first."""
     var link: Int32
@@ -191,6 +190,24 @@ struct TreeSpan(TrivialRegisterPassable):
     var free: Bool     # It goes through the step on its own (see tree_order.mojo)
     var stirred: Bool  # A contact pushed one since the tree was solved
     var redo: Bool     # The sweep over its contacts starts again: a limit or a motor let go
+    var still: Bool    # Its last solution, in an impact, gave back the velocities it started from
+
+    def __init__(
+        out self, link: Int32, link_end: Int32, node: Int32, node_end: Int32, folded: Bool, soft: Bool, driven: Bool,
+        touched: Bool, free: Bool, stirred: Bool, redo: Bool,
+    ):
+        self.link = link
+        self.link_end = link_end
+        self.node = node
+        self.node_end = node_end
+        self.folded = folded
+        self.soft = soft
+        self.driven = driven
+        self.touched = touched
+        self.free = free
+        self.stirred = stirred
+        self.redo = redo
+        self.still = False
 
 
 struct PhysicsJointBank(Copyable, Movable):
