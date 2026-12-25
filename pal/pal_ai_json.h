@@ -10,17 +10,39 @@ uint32_t pal_ai_json_append_str(char* dst, uint32_t cap, uint32_t pos, const cha
     return pos;
 }
 
+/* First byte in [p, end) that ends a run copied verbatim: a quote, a backslash or a control byte. */
+static const char* json_plain_end(const char* p, const char* end) {
+    const uint64_t ones = 0x0101010101010101ULL;
+    while (end - p >= 8) {
+        uint64_t x;
+        memcpy(&x, p, sizeof(x));
+        const uint64_t quote = x ^ (ones * '"');
+        const uint64_t slash = x ^ (ones * '\\');
+        const uint64_t stop = ((x - ones * 32u) & ~x) | ((quote - ones) & ~quote) | ((slash - ones) & ~slash);
+        if (stop & (ones * 0x80u)) break;
+        p += 8;
+    }
+    while (p < end && (unsigned char)*p >= 32u && *p != '"' && *p != '\\') ++p;
+    return p;
+}
+
 uint32_t pal_ai_json_append_escaped(
     char* dst, uint32_t cap, uint32_t pos, const char* src, uint32_t len
 ) {
     if (!dst || !src || pos >= cap) return pos;
-    for (uint32_t i = 0u; i < len && pos + 2u < cap; ++i) {
-        const unsigned char c = (unsigned char)src[i];
+    const char* const end = src + len;
+    while (src < end && pos + 2u < cap) {
+        const size_t room = (size_t)(cap - 2u - pos);
+        const size_t run = (size_t)(json_plain_end(src, (size_t)(end - src) < room ? end : src + room) - src);
+        memcpy(dst + pos, src, run);
+        pos += (uint32_t)run;
+        src += run;
+        if (src == end || pos + 2u >= cap) break;
+        const unsigned char c = (unsigned char)*src++;
         if (c == '"' || c == '\\') { dst[pos++] = '\\'; dst[pos++] = (char)c; }
         else if (c == '\n')        { dst[pos++] = '\\'; dst[pos++] = 'n'; }
         else if (c == '\r')        { dst[pos++] = '\\'; dst[pos++] = 'r'; }
         else if (c == '\t')        { dst[pos++] = '\\'; dst[pos++] = 't'; }
-        else if (c >= 32u)         { dst[pos++] = (char)c; }
     }
     dst[pos] = '\0';
     return pos;
@@ -31,27 +53,27 @@ static const char* json_skip_ws(const char* p) {
     return p;
 }
 
-/* Walks JSON objects tracking quotes & escapes; matches key at depth 1 (or any object key if nested=1). */
+/* Walks JSON objects tracking quotes & escapes. Returns the value of key at depth 1, or with allow_nested the first
+   deeper one when depth 1 has none. */
 static const char* json_scan_key(const char* json, const char* key, int allow_nested) {
     if (!json || !key || !key[0]) return NULL;
     const size_t klen = strlen(key);
     const char* p = json;
+    const char* nested = NULL;
     int depth = 0;
     while (*p) {
         if (*p == '"') {
-            const char* ks = p + 1;
-            ++p;
-            while (*p && *p != '"') {
-                if (*p == '\\' && p[1]) p += 2;
-                else ++p;
+            const char* ks = ++p;
+            for (; *p != '"'; ++p) {
+                if (*p == '\\' && p[1]) ++p;
+                else if (*p == '\0') return nested;
             }
-            if (*p != '"') return NULL;
             const size_t slen = (size_t)(p - ks);
             ++p;
-            const char* after = json_skip_ws(p);
-            if (*after == ':' && (depth == 1 || (allow_nested && depth >= 1)) &&
-                slen == klen && memcmp(ks, key, klen) == 0) {
-                return json_skip_ws(after + 1);
+            if (slen == klen && memcmp(ks, key, klen) == 0) {
+                const char* after = json_skip_ws(p);
+                if (*after == ':' && depth == 1) return json_skip_ws(after + 1);
+                if (*after == ':' && depth > 1 && allow_nested && !nested) nested = json_skip_ws(after + 1);
             }
             continue;
         }
@@ -59,7 +81,7 @@ static const char* json_scan_key(const char* json, const char* key, int allow_ne
         else if ((*p == '}' || *p == ']') && depth > 0) --depth;
         ++p;
     }
-    return NULL;
+    return nested;
 }
 
 static int32_t json_hex4(const char* p, uint32_t* out) {
@@ -107,13 +129,19 @@ int32_t pal_ai_json_has_top_key(const char* json, const char* key) {
 int32_t pal_ai_json_find_str(const char* json, const char* key, char* out, uint32_t cap) {
     if (!out || cap == 0u) return 0;
     out[0] = '\0';
-    const char* p = json_scan_key(json, key, 0);
-    if (!p) p = json_scan_key(json, key, 1);
+    const char* p = json_scan_key(json, key, 1);
     if (!p || *p != '"') return 0;
     ++p;
+    const char* const end = p + strlen(p);
     uint32_t w = 0u;
     while (*p && *p != '"') {
+        const size_t run = (size_t)(json_plain_end(p, end) - p);
+        if (run >= (size_t)(cap - w)) { out[0] = '\0'; return 0; } /* reject silent truncation */
+        memcpy(out + w, p, run);
+        w += (uint32_t)run;
+        p += run;
         char ch = *p;
+        if (ch == '\0' || ch == '"') break;
         if (ch == '\\') {
             if (p[1] == '\0') { out[0] = '\0'; return 0; }
             ++p;
@@ -141,7 +169,7 @@ int32_t pal_ai_json_find_str(const char* json, const char* key, char* out, uint3
             else if (ch == 'f') ch = '\f';
             else if (ch != '"' && ch != '\\' && ch != '/') { out[0] = '\0'; return 0; }
         }
-        if (w + 1u >= cap) { out[0] = '\0'; return 0; } /* reject silent truncation */
+        if (w + 1u >= cap) { out[0] = '\0'; return 0; }
         out[w++] = ch;
         ++p;
     }
@@ -151,8 +179,7 @@ int32_t pal_ai_json_find_str(const char* json, const char* key, char* out, uint3
 }
 
 int32_t pal_ai_json_find_u32(const char* json, const char* key, uint32_t* out_val) {
-    const char* p = json_scan_key(json, key, 0);
-    if (!p) p = json_scan_key(json, key, 1);
+    const char* p = json_scan_key(json, key, 1);
     if (!p || !isdigit((unsigned char)*p)) return 0;
     char* end = NULL;
     uint64_t v = (uint64_t)strtoull(p, &end, 10);
@@ -162,8 +189,7 @@ int32_t pal_ai_json_find_u32(const char* json, const char* key, uint32_t* out_va
 }
 
 int32_t pal_ai_json_find_f32(const char* json, const char* key, float* out_val) {
-    const char* p = json_scan_key(json, key, 0);
-    if (!p) p = json_scan_key(json, key, 1);
+    const char* p = json_scan_key(json, key, 1);
     if (!p || (!isdigit((unsigned char)*p) && *p != '-' && *p != '+')) return 0;
     char* end = NULL;
     double v = strtod(p, &end);

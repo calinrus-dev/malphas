@@ -201,6 +201,19 @@ static int core_load_staged(const char* src_path, uint32_t gen, CoreModule* out)
     return 0;
 }
 
+/* First load of the core, on its own thread while the Vulkan driver loads. */
+typedef struct CoreBoot {
+    const char* path;
+    CoreModule  module;
+    int         rc;
+} CoreBoot;
+
+static void* core_boot_load(void* arg) {
+    CoreBoot* boot = (CoreBoot*)arg;
+    boot->rc = core_load_staged(boot->path, 0u, &boot->module);
+    return NULL;
+}
+
 static void core_unload(CoreModule* m) {
     if (!m) return;
     if (m->handle) dlclose(m->handle);
@@ -252,14 +265,18 @@ static int setup_inotify_watch(const char* core_path) {
     } else {
         strcpy(dir, ".");
     }
-    inotify_add_watch(ifd, dir, IN_CLOSE_WRITE | IN_MOVED_TO | IN_ATTRIB);
+    if (inotify_add_watch(ifd, dir, IN_CLOSE_WRITE | IN_MOVED_TO | IN_ATTRIB) < 0) {
+        close(ifd);
+        return -1;
+    }
     return ifd;
 }
 
-static void drain_inotify(int ifd) {
-    if (ifd < 0) return;
+static int drain_inotify(int ifd) {
     char buf[1024];
-    while (read(ifd, buf, sizeof(buf)) > 0) {}
+    int changed = 0;
+    while (ifd >= 0 && read(ifd, buf, sizeof(buf)) > 0) changed = 1;
+    return changed;
 }
 
 #endif /* __linux__ */

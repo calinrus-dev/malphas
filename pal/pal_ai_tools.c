@@ -679,8 +679,12 @@ int32_t pal_ai_crop_downsample_ppm(
             const uint32_t sy0 = crop_y + (uint32_t)(((uint64_t)y * (uint64_t)crop_h) / (uint64_t)dh);
             const uint32_t sy1 = crop_y + (uint32_t)(((uint64_t)(y + 1u) * (uint64_t)crop_h) / (uint64_t)dh);
             const uint32_t y_end = (sy1 > sy0) ? sy1 : (sy0 + 1u);
+            if (dw == crop_w) {
+                (void)fwrite(raw + ((size_t)sy0 * (size_t)sw + crop_x) * 3u, 1u, (size_t)dw * 3u, fo);
+                continue;
+            }
+            uint32_t sx0 = crop_x;
             for (uint32_t x = 0u; x < dw; ++x) {
-                const uint32_t sx0 = crop_x + (uint32_t)(((uint64_t)x * (uint64_t)crop_w) / (uint64_t)dw);
                 const uint32_t sx1 = crop_x + (uint32_t)(((uint64_t)(x + 1u) * (uint64_t)crop_w) / (uint64_t)dw);
                 const uint32_t x_end = (sx1 > sx0) ? sx1 : (sx0 + 1u);
                 uint32_t r = 0u, g = 0u, b = 0u, cnt = 0u;
@@ -695,6 +699,7 @@ int32_t pal_ai_crop_downsample_ppm(
                 row[x * 3u + 0u] = (uint8_t)(r / cnt);
                 row[x * 3u + 1u] = (uint8_t)(g / cnt);
                 row[x * 3u + 2u] = (uint8_t)(b / cnt);
+                sx0 = sx1;
             }
             (void)fwrite(row, 1u, (size_t)dw * 3u, fo);
         }

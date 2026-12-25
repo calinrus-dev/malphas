@@ -51,6 +51,13 @@ PFN_vkGetInstanceProcAddr malphas_vk_load_gipa(void* mod) {
 #endif
 }
 
+static uint32_t has_extension(const VkExtensionProperties* exts, uint32_t count, const char* name) {
+    for (uint32_t i = 0u; i < count; ++i) {
+        if (strcmp(exts[i].extensionName, name) == 0) return 1u;
+    }
+    return 0u;
+}
+
 int32_t malphas_vk_probe(MalphasVkRuntime* out_rt, MalphasVkCaps* out_caps) {
     memset(out_rt, 0, sizeof(*out_rt));
     memset(out_caps, 0, sizeof(*out_caps));
@@ -98,100 +105,39 @@ int32_t malphas_vk_probe(MalphasVkRuntime* out_rt, MalphasVkCaps* out_caps) {
     ci.sType            = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     ci.pApplicationInfo = &app_info;
 
-#if defined(__APPLE__)
     PFN_vkEnumerateInstanceExtensionProperties enum_iexts =
         (PFN_vkEnumerateInstanceExtensionProperties)gipa(NULL, "vkEnumerateInstanceExtensionProperties");
-    uint32_t avail_iext_count = 0u, has_khr_surface = 0u, has_ext_metal = 0u, has_port_enum = 0u;
-    if (enum_iexts && enum_iexts(NULL, &avail_iext_count, NULL) == VK_SUCCESS && avail_iext_count > 0u) {
-        VkExtensionProperties* iexts =
-            (VkExtensionProperties*)malloc((size_t)avail_iext_count * sizeof(VkExtensionProperties));
-        if (iexts) {
-            if (enum_iexts(NULL, &avail_iext_count, iexts) == VK_SUCCESS) {
-                for (uint32_t i = 0; i < avail_iext_count; ++i) {
-                    if (strcmp(iexts[i].extensionName, "VK_KHR_surface") == 0) has_khr_surface = 1u;
-                    else if (strcmp(iexts[i].extensionName, "VK_EXT_metal_surface") == 0) has_ext_metal = 1u;
-                    else if (strcmp(iexts[i].extensionName, "VK_KHR_portability_enumeration") == 0) has_port_enum = 1u;
-                }
-            }
-            free(iexts);
-        }
-    }
-    if (has_port_enum) {
+    VkExtensionProperties iexts[256];
+    uint32_t iext_count = 256u;
+    /* One call: the loader merges the lists of every driver and layer again on each. */
+    if (!enum_iexts || enum_iexts(NULL, &iext_count, iexts) < 0) iext_count = 0u;
+    const uint32_t has_khr_surface = has_extension(iexts, iext_count, "VK_KHR_surface");
+
+#if defined(__APPLE__)
+    if (has_extension(iexts, iext_count, "VK_KHR_portability_enumeration")) {
         inst_exts[inst_ext_count++] = "VK_KHR_portability_enumeration";
         ci.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
     }
-    if (has_khr_surface && has_ext_metal) {
+    if (has_khr_surface && has_extension(iexts, iext_count, "VK_EXT_metal_surface")) {
         inst_exts[inst_ext_count++] = "VK_KHR_surface";
         inst_exts[inst_ext_count++] = "VK_EXT_metal_surface";
         out_rt->has_metal_surface = 1u;
     }
 #elif defined(__ANDROID__)
-    PFN_vkEnumerateInstanceExtensionProperties enum_iexts =
-        (PFN_vkEnumerateInstanceExtensionProperties)gipa(NULL, "vkEnumerateInstanceExtensionProperties");
-    uint32_t avail_iext_count = 0u, has_khr_surface = 0u, has_khr_android = 0u;
-    if (enum_iexts && enum_iexts(NULL, &avail_iext_count, NULL) == VK_SUCCESS && avail_iext_count > 0u) {
-        VkExtensionProperties* iexts =
-            (VkExtensionProperties*)malloc((size_t)avail_iext_count * sizeof(VkExtensionProperties));
-        if (iexts) {
-            if (enum_iexts(NULL, &avail_iext_count, iexts) == VK_SUCCESS) {
-                for (uint32_t i = 0; i < avail_iext_count; ++i) {
-                    if (strcmp(iexts[i].extensionName, "VK_KHR_surface") == 0) has_khr_surface = 1u;
-                    else if (strcmp(iexts[i].extensionName, "VK_KHR_android_surface") == 0) has_khr_android = 1u;
-                }
-            }
-            free(iexts);
-        }
-    }
-    if (has_khr_surface && has_khr_android) {
+    if (has_khr_surface && has_extension(iexts, iext_count, "VK_KHR_android_surface")) {
         inst_exts[inst_ext_count++] = "VK_KHR_surface";
         inst_exts[inst_ext_count++] = "VK_KHR_android_surface";
         out_rt->has_android_surface = 1u;
     }
 #elif defined(_WIN32)
-    PFN_vkEnumerateInstanceExtensionProperties enum_iexts =
-        (PFN_vkEnumerateInstanceExtensionProperties)gipa(NULL, "vkEnumerateInstanceExtensionProperties");
-    uint32_t avail_iext_count = 0u;
-    uint32_t has_khr_surface = 0u;
-    uint32_t has_khr_win32 = 0u;
-    if (enum_iexts && enum_iexts(NULL, &avail_iext_count, NULL) == VK_SUCCESS && avail_iext_count > 0u) {
-        VkExtensionProperties* iexts =
-            (VkExtensionProperties*)malloc((size_t)avail_iext_count * sizeof(VkExtensionProperties));
-        if (iexts) {
-            if (enum_iexts(NULL, &avail_iext_count, iexts) == VK_SUCCESS) {
-                for (uint32_t i = 0; i < avail_iext_count; ++i) {
-                    if (strcmp(iexts[i].extensionName, "VK_KHR_surface") == 0) has_khr_surface = 1u;
-                    else if (strcmp(iexts[i].extensionName, "VK_KHR_win32_surface") == 0) has_khr_win32 = 1u;
-                }
-            }
-            free(iexts);
-        }
-    }
-    if (has_khr_surface && has_khr_win32) {
+    if (has_khr_surface && has_extension(iexts, iext_count, "VK_KHR_win32_surface")) {
         inst_exts[inst_ext_count++] = "VK_KHR_surface";
         inst_exts[inst_ext_count++] = "VK_KHR_win32_surface";
         out_rt->has_win32_surface = 1u;
     }
-#elif !defined(__ANDROID__)
-    PFN_vkEnumerateInstanceExtensionProperties enum_iexts =
-        (PFN_vkEnumerateInstanceExtensionProperties)gipa(NULL, "vkEnumerateInstanceExtensionProperties");
-    uint32_t avail_iext_count = 0u;
-    uint32_t has_khr_surface = 0u;
-    uint32_t has_khr_xcb = 0u;
-    uint32_t has_khr_wayland = 0u;
-    if (enum_iexts && enum_iexts(NULL, &avail_iext_count, NULL) == VK_SUCCESS && avail_iext_count > 0u) {
-        VkExtensionProperties* iexts =
-            (VkExtensionProperties*)malloc((size_t)avail_iext_count * sizeof(VkExtensionProperties));
-        if (iexts) {
-            if (enum_iexts(NULL, &avail_iext_count, iexts) == VK_SUCCESS) {
-                for (uint32_t i = 0; i < avail_iext_count; ++i) {
-                    if (strcmp(iexts[i].extensionName, "VK_KHR_surface") == 0) has_khr_surface = 1u;
-                    else if (strcmp(iexts[i].extensionName, "VK_KHR_xcb_surface") == 0) has_khr_xcb = 1u;
-                    else if (strcmp(iexts[i].extensionName, "VK_KHR_wayland_surface") == 0) has_khr_wayland = 1u;
-                }
-            }
-            free(iexts);
-        }
-    }
+#else
+    const uint32_t has_khr_xcb     = has_extension(iexts, iext_count, "VK_KHR_xcb_surface");
+    const uint32_t has_khr_wayland = has_extension(iexts, iext_count, "VK_KHR_wayland_surface");
     if (has_khr_surface && (has_khr_wayland || has_khr_xcb)) {
         inst_exts[inst_ext_count++] = "VK_KHR_surface";
         if (has_khr_wayland) {
@@ -228,15 +174,12 @@ int32_t malphas_vk_probe(MalphasVkRuntime* out_rt, MalphasVkCaps* out_caps) {
     PFN_vkGetPhysicalDeviceQueueFamilyProperties get_qfp =
         (PFN_vkGetPhysicalDeviceQueueFamilyProperties)gipa(inst, "vkGetPhysicalDeviceQueueFamilyProperties");
 
-    uint32_t dev_count = 0;
-    if (!enum_devs || enum_devs(inst, &dev_count, NULL) != VK_SUCCESS || dev_count == 0) {
+    VkPhysicalDevice devs[16];
+    uint32_t dev_count = 16u;
+    if (!enum_devs || enum_devs(inst, &dev_count, devs) < 0 || dev_count == 0u) {
         malphas_vk_unload(out_rt);
         return -5;
     }
-
-    VkPhysicalDevice devs[16];
-    if (dev_count > 16u) dev_count = 16u;
-    enum_devs(inst, &dev_count, devs);
 
     /* Prefer discrete GPU (deviceType == 2), fallback to integrated (deviceType == 1) */
     VkPhysicalDevice best_dev = devs[0];
