@@ -31,7 +31,6 @@ from workbench.state import (
     BOTTOM_TAB_HISTORY,
     LOG_CAP,
     LOG_ERR,
-    LOG_INFO,
     LOG_WARN,
     EditorWorldState,
     LogLine,
@@ -43,12 +42,7 @@ from workbench.state import (
     fmt_u64,
     ui_label_bytes,
 )
-from workbench.ux_state import (
-    LOG_FILTER_ALL,
-    LOG_FILTER_ERR,
-    LOG_FILTER_INFO,
-    LOG_FILTER_WARN,
-)
+from workbench.ux_state import LogFilter
 
 
 @always_inline
@@ -58,10 +52,9 @@ def _console_hairline(mut state: EditorWorldState, x0: Float32, y0: Float32, x1:
 
 
 @always_inline
-def console_set_level_filter(mut state: EditorWorldState, level_filter: UInt32):
+def console_set_level_filter(mut state: EditorWorldState, level_filter: LogFilter):
     """Updates the active Console log-level filter (ALL / INFO / WARN / ERR)."""
-    var clamped = level_filter if level_filter <= LOG_FILTER_ERR else LOG_FILTER_ALL
-    state.ux.log_filter = clamped
+    state.ux.log_filter = level_filter
     state.console_scroll.scroll_y = 0.0
     state.layout_dirty = 1
 
@@ -74,27 +67,14 @@ def console_clear_log(mut state: EditorWorldState):
     state.layout_dirty = 1
 
 
-@always_inline
-def console_level_matches(level: UInt8, level_filter: UInt32) -> Bool:
-    if level_filter == LOG_FILTER_ALL:
-        return True
-    if level_filter == LOG_FILTER_INFO:
-        return level == LOG_INFO
-    if level_filter == LOG_FILTER_WARN:
-        return level == LOG_WARN
-    if level_filter == LOG_FILTER_ERR:
-        return level == LOG_ERR
-    return True
-
-
 def console_line_matches(
     line: LogLine,
-    level_filter: UInt32,
+    level_filter: LogFilter,
     query_ptr: Pointer[UInt8, ImmAnyOrigin],
     query_len: Int,
 ) -> Bool:
     """Returns True when a log entry satisfies both the level filter and substring search."""
-    if not console_level_matches(line.level, level_filter):
+    if not level_filter.accepts(line.level):
         return False
     if query_len <= 0:
         return True
@@ -153,27 +133,27 @@ def _draw_console_filter_bar(
     var counts = console_level_counts(state)
 
     var w_all = th.scaled(38.0)
-    if ui_toggle_pill(state.ui_ctx, ui_id("con_flt_all"), UiRect(x, by, w_all, bh), String("ALL"), state.ux.log_filter == LOG_FILTER_ALL):
-        console_set_level_filter(state, LOG_FILTER_ALL)
+    if ui_toggle_pill(state.ui_ctx, ui_id("con_flt_all"), UiRect(x, by, w_all, bh), String("ALL"), state.ux.log_filter == LogFilter.all):
+        console_set_level_filter(state, LogFilter.all)
     x += w_all + th.pad_xs
 
     var w_info = th.scaled(44.0)
-    if ui_toggle_pill(state.ui_ctx, ui_id("con_flt_info"), UiRect(x, by, w_info, bh), String("INFO"), state.ux.log_filter == LOG_FILTER_INFO):
-        console_set_level_filter(state, LOG_FILTER_INFO)
+    if ui_toggle_pill(state.ui_ctx, ui_id("con_flt_info"), UiRect(x, by, w_info, bh), String("INFO"), state.ux.log_filter == LogFilter.info):
+        console_set_level_filter(state, LogFilter.info)
     x += w_info + th.pad_xs
 
     var w_warn = th.scaled(52.0)
-    var warn_active = state.ux.log_filter == LOG_FILTER_WARN
+    var warn_active = state.ux.log_filter == LogFilter.warn
     var warn_col = th.warning if (warn_active or counts[1] > 0) else UInt32(0)
     if ui_toggle_pill(state.ui_ctx, ui_id("con_flt_warn"), UiRect(x, by, w_warn, bh), String("WARN"), warn_active, 0, warn_col):
-        console_set_level_filter(state, LOG_FILTER_WARN)
+        console_set_level_filter(state, LogFilter.warn)
     x += w_warn + th.pad_xs
 
     var w_err = th.scaled(44.0)
-    var err_active = state.ux.log_filter == LOG_FILTER_ERR
+    var err_active = state.ux.log_filter == LogFilter.err
     var err_col = th.danger if (err_active or counts[2] > 0) else UInt32(0)
     if ui_toggle_pill(state.ui_ctx, ui_id("con_flt_err"), UiRect(x, by, w_err, bh), String("ERR"), err_active, 0, err_col):
-        console_set_level_filter(state, LOG_FILTER_ERR)
+        console_set_level_filter(state, LogFilter.err)
     x += w_err + pad
 
     var clear_w = th.scaled(64.0)

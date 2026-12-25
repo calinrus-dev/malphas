@@ -16,7 +16,7 @@ from ui.ui import (
 )
 from workbench.state import (
     EDITOR_MODE_EDIT, GIZMO_AXIS_NONE, GIZMO_MODE_MOVE, GIZMO_MODE_ROTATE,
-    GIZMO_MODE_SCALE, VIEW_MODE_3D, VP_DRAG_NONE, EditorWorldState,
+    GIZMO_MODE_SCALE, VIEW_MODE_3D, EditorWorldState, ViewportDrag,
 )
 
 
@@ -205,7 +205,7 @@ def draw_spatial_controls(mut state: EditorWorldState, vp: UiRect):
             state.ui_ctx.input.hover_consumed = True
             state.ui_ctx.input.cursor_shape = UI_CURSOR_POINTER
             ui_tooltip(state.ui_ctx, tag, String("Side view") if k == 0 else (String("Top view") if k == 1 else String("Front view")))
-            if state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT) and state.gizmo_drag_axis == GIZMO_AXIS_NONE and state.vp_drag_mode == VP_DRAG_NONE:
+            if state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT) and state.gizmo_drag_axis == GIZMO_AXIS_NONE and state.vp_drag_mode == ViewportDrag.none:
                 if not state.has_previous_orbit:
                     var orbit = build_mscene_camera(state)
                     state.previous_orbit = orbit

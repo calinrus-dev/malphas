@@ -67,7 +67,7 @@ from workbench.ai_bridge import ai_poll_and_sync
 from workbench.ai_panel import draw_ai_panel
 from workbench.asset_browser import asset_drag_interact_and_draw
 from workbench.font_atlas import _try_upgrade_baked_ui_atlas
-from workbench.window_close import FILE_CLOSE, FILE_CLOSE_FAILED, CLOSE_WAIT, draw_close_dialog, handle_close
+from workbench.window_close import FILE_CLOSE, FILE_CLOSE_FAILED, draw_close_dialog, handle_close
 from workbench.documents import run_file_action, FILE_SAVE_AS, FILE_OPEN, begin_file_dialog, draw_file_dialog
 from workbench.command_palette import (
     draw_app_file_menu,
@@ -104,7 +104,7 @@ from workbench.docking import (
 )
 from workbench.welcome_banner import draw_welcome_banner, welcome_dismiss, welcome_should_show
 from workbench.workspace_io import workbench_layout_flush, workbench_workspace_tick
-from workbench.recovery import draw_recovery_banner, recovery_tick
+from workbench.recovery import CloseChoice, draw_recovery_banner, recovery_tick
 from workbench.gizmos import (
     gizmo_interact_and_draw,
     resolve_picked_entity,
@@ -141,7 +141,7 @@ from workbench.state import (
     HIERARCHY_SCHEMA_HASH,
     VIEW_MODE_2D,
     VIEW_MODE_3D,
-    VP_DRAG_NONE,
+    ViewportDrag,
     WORKBENCH_SCHEMA_HASH,
     EditorWorldState,
     editor_set_status,
@@ -389,12 +389,12 @@ def _process_shortcuts(
                 editor_set_status(state, "Layout restored")
             elif state.mode != EDITOR_MODE_EDIT:
                 _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_STOP, CMD_SRC_HUMAN), alloc_fn, free_fn)
-        elif (c == 70 or c == 102) and state.vp_drag_mode == VP_DRAG_NONE:  # 'F' Focus selected entity
+        elif (c == 70 or c == 102) and state.vp_drag_mode == ViewportDrag.none:  # 'F' Focus selected entity
             _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_FOCUS_SELECTED, CMD_SRC_HUMAN), alloc_fn, free_fn)
-        elif (c == 87 or c == 119) and state.vp_drag_mode == VP_DRAG_NONE and state.mode == EDITOR_MODE_EDIT:  # 'W' Move
+        elif (c == 87 or c == 119) and state.vp_drag_mode == ViewportDrag.none and state.mode == EDITOR_MODE_EDIT:  # 'W' Move
             state.gizmo_mode = GIZMO_MODE_MOVE
             state.layout_dirty = 1
-        elif (c == 69 or c == 101) and state.vp_drag_mode == VP_DRAG_NONE:  # 'E' Rotate
+        elif (c == 69 or c == 101) and state.vp_drag_mode == ViewportDrag.none:  # 'E' Rotate
             state.gizmo_mode = GIZMO_MODE_ROTATE
             state.layout_dirty = 1
         elif c == 82 or c == 114:  # 'R' Scale
@@ -536,7 +536,7 @@ def step_workbench_world(
         and state.pending_pick_click == 0
         and state.keys_held_mask == 0
         and state.gizmo_drag_axis == GIZMO_AXIS_NONE
-        and state.vp_drag_mode == VP_DRAG_NONE
+        and state.vp_drag_mode == ViewportDrag.none
         and state.asset_drag_active == 0
         and not ecs_any_dirty_channel(state.ecs, 3)
         and frame.frame_index > 1
@@ -585,7 +585,7 @@ def step_workbench_world(
     # The uppermost menu owns the click, wheel and keyboard for this frame.
     var modal = state.file_mode != 0 or state.cmd_palette_open != 0 or state.app_menu_open != 0 or state.shortcuts_open != 0
     modal |= state.inspector_input.picker.open
-    var close_choice = CLOSE_WAIT
+    var close_choice = CloseChoice.wait
     var live = state.ui_ctx.input.copy()
     if modal:
         state.ui_ctx.input.mouse_x = -10000
@@ -666,7 +666,7 @@ def step_workbench_world(
     if (
         not state.ui_ctx.input.hover_consumed
         and state.gizmo_drag_axis == GIZMO_AXIS_NONE
-        and state.vp_drag_mode == VP_DRAG_NONE
+        and state.vp_drag_mode == ViewportDrag.none
         and state.asset_drag_active == 0
         and vp.contains(state.ui_ctx.input.mouse_x, state.ui_ctx.input.mouse_y)
         and state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT)
@@ -782,7 +782,7 @@ def _theme_key(state: EditorWorldState) -> UInt64:
     bits |= UInt64(state.cmd_palette_open & 1) << 19
     bits |= UInt64(state.tree_filter_chip & 7) << 20
     bits |= UInt64(state.custom_accent_rgba) << 24
-    bits |= UInt64(state.ux.log_filter & 3) << 56
+    bits |= UInt64(state.ux.log_filter.to_u32()) << 56
     bits |= (UInt64(1) if welcome_should_show(state) else UInt64(0)) << 58
     bits |= UInt64(state.bottom_tab & 3) << 59
     return bits

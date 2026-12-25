@@ -17,7 +17,7 @@ from workbench.commands import (
     EditorCommand, editor_dispatch_command,
 )
 from workbench.scene_icons import draw_scene_symbol, scene_symbol, symbol_name
-from workbench.state import EDITOR_MODE_EDIT, GIZMO_AXIS_NONE, VIEW_MODE_3D, VP_DRAG_NONE, EditorWorldState
+from workbench.state import EDITOR_MODE_EDIT, GIZMO_AXIS_NONE, VIEW_MODE_3D, EditorWorldState, ViewportDrag
 
 
 def draw_viewport_icons(
@@ -26,7 +26,7 @@ def draw_viewport_icons(
     var th = state.ui_ctx.theme
     if state.mode != EDITOR_MODE_EDIT or state.view_mode != VIEW_MODE_3D or vp.w < th.scaled(96) or vp.h < th.scaled(120):
         return
-    if state.gizmo_drag_axis != GIZMO_AXIS_NONE or state.vp_drag_mode != VP_DRAG_NONE or state.asset_drag_active != 0:
+    if state.gizmo_drag_axis != GIZMO_AXIS_NONE or state.vp_drag_mode != ViewportDrag.none or state.asset_drag_active != 0:
         return
     if state.ctx_menu_open != 0 or state.create_menu_open != 0 or state.add_comp_open != 0 or state.mat_picker.open:
         return

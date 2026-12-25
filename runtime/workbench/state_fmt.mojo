@@ -146,6 +146,46 @@ def ui_label_bytes(
     _ = ui_emit_bytes_ctx(ctx, tx, ty, bytes_ptr, length, fs, col, cl)
 
 
+struct LabelText[cap: Int](Movable):
+    """Inline ASCII text for one label, truncated at `cap` bytes."""
+
+    var bytes: Array[UInt8, Self.cap]
+    var length: Int
+
+    def __init__(out self):
+        self.bytes = Array[UInt8, Self.cap](fill=0)
+        self.length = 0
+
+    def buffer(mut self) -> Pointer[UInt8, MutUntrackedOrigin]:
+        return Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(self.bytes.unsafe_ptr()))
+
+    def span(self) -> Span[UInt8, origin_of(self.bytes)]:
+        return Span(self.bytes)[:self.length]
+
+    def text(mut self, value: StringSpan):
+        fmt_str(self.buffer(), self.length, Self.cap, value)
+
+    def text(mut self, value: Span[UInt8, _]):
+        var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(value.unsafe_ptr()))
+        fmt_bytes(self.buffer(), self.length, Self.cap, src, len(value))
+
+    def u64(mut self, value: UInt64):
+        fmt_u64(self.buffer(), self.length, Self.cap, value)
+
+    def i32(mut self, value: Int32):
+        fmt_i32(self.buffer(), self.length, Self.cap, value)
+
+    def f32(mut self, value: Float32, decimals: Int = 2):
+        fmt_f32(self.buffer(), self.length, Self.cap, value, decimals)
+
+
+def ui_label_span(
+    mut ctx: UiContext, rect: UiRect, text: Span[UInt8, _], color_rgba8: UInt32 = 0, font_size: Float32 = 0.0,
+):
+    var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(text.unsafe_ptr()))
+    ui_label_bytes(ctx, rect, src, len(text), color_rgba8, font_size)
+
+
 @always_inline
 def prefab_display_name(prefab_id: UInt32) -> StaticString:
     if prefab_id == PREFAB_MONOLITH:

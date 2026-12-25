@@ -61,12 +61,7 @@ from workbench.state import (
     editor_log_count,
     editor_set_status,
 )
-from workbench.ux_state import (
-    LOG_FILTER_ALL,
-    LOG_FILTER_ERR,
-    LOG_FILTER_INFO,
-    LOG_FILTER_WARN,
-)
+from workbench.ux_state import LogFilter
 from workbench.welcome_banner import (
     welcome_banner_rect,
     welcome_dismiss,
@@ -127,24 +122,24 @@ def test_console_filtering_and_clear(mut state: EditorWorldState, mut frame: Fra
     assert_equal(counts[2], UInt32(1))
 
     var idx = StaticTuple[Int, LOG_CAP](fill=0)
-    console_set_level_filter(state, LOG_FILTER_ALL)
+    console_set_level_filter(state, LogFilter.all)
     assert_equal(console_collect_filtered(state, idx), 5)
 
-    console_set_level_filter(state, LOG_FILTER_INFO)
+    console_set_level_filter(state, LogFilter.info)
     assert_equal(console_collect_filtered(state, idx), 2)
     assert_equal(editor_log_at(state, idx[0]).level, LOG_INFO)
 
-    console_set_level_filter(state, LOG_FILTER_WARN)
+    console_set_level_filter(state, LogFilter.warn)
     assert_equal(console_collect_filtered(state, idx), 2)
     assert_equal(editor_log_at(state, idx[0]).level, LOG_WARN)
     assert_equal(editor_log_at(state, idx[1]).level, LOG_WARN)
 
-    console_set_level_filter(state, LOG_FILTER_ERR)
+    console_set_level_filter(state, LogFilter.err)
     assert_equal(console_collect_filtered(state, idx), 1)
     assert_equal(editor_log_at(state, idx[0]).level, LOG_ERR)
 
     # Combine level filter + text query
-    console_set_level_filter(state, LOG_FILTER_WARN)
+    console_set_level_filter(state, LogFilter.warn)
     var q = String("reload").as_bytes()
     for i in range(len(q)):
         state.log_query[i] = q[i]
@@ -175,7 +170,7 @@ def test_console_filtering_and_clear(mut state: EditorWorldState, mut frame: Fra
     draw_console_panel(state, frame, drawer, _test_alloc_pages, _test_free_pages)
     var drawn_err = ui_end_frame(state.ui_ctx)
     assert_true(drawn_err > 15)
-    assert_equal(state.ux.log_filter, LOG_FILTER_ERR)
+    assert_true(state.ux.log_filter == LogFilter.err)
 
     # Click Clear button on the right of the filter bar (x = 1280 - 12 - 32 = 1236, y = 564)
     ui_begin_frame(state.ui_ctx, 1280.0, 720.0, 1.0, prims, 16384, None, 0, 1.1)
@@ -194,7 +189,7 @@ def test_console_filtering_and_clear(mut state: EditorWorldState, mut frame: Fra
     _ = ui_end_frame(state.ui_ctx)
     assert_equal(editor_log_count(state), 0)
 
-    console_set_level_filter(state, LOG_FILTER_ALL)
+    console_set_level_filter(state, LogFilter.all)
     state.console_open = 0
 
 

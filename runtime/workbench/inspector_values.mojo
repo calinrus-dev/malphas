@@ -21,7 +21,7 @@ from scene.scene_components import (
 )
 from workbench.mesh_sources import object_mesh
 from workbench.property_names import field_named
-from workbench.rotation import DEGREES, ROTATION_ID, write_angle
+from workbench.rotation import DEGREES, ROTATION_ID, object_angles, write_angle
 
 
 def attachment_id(world: EcsWorld, eid: UInt64, ids: SceneCompIds, kind: UInt32) -> Int:
@@ -222,6 +222,37 @@ def field_address(world: EcsWorld, eid: UInt64, comp_id: Int, fd: FieldDesc) -> 
         return sp + UInt64(fd.byte_offset) if sp != 0 else 0
     var base = ecs_get_dynamic_blob(world, eid, comp_id)
     return base + UInt64(fd.byte_offset) if base != 0 else 0
+
+
+def field_value[T: DType](world: EcsWorld, eid: UInt64, comp_id: Int, fd: FieldDesc) -> Optional[Scalar[T]]:
+    """Read a leaf whose `dtype_code` the caller has matched to `T`."""
+    var addr = field_address(world, eid, comp_id, fd)
+    if addr == 0:
+        return None
+    return Pointer[Scalar[T], ImmAnyOrigin](unsafe_from_address=Int(addr))[]
+
+
+def inspector_read_field_f32(
+    world: EcsWorld, eid: UInt64, comp_id: Int, field_idx: Int, mut out_val: Float32
+) -> Bool:
+    """Public FieldDesc-driven f32 reader (supports core cid 0..7 and registered user PlanarSchema[T])."""
+    if comp_id == ROTATION_ID:
+        if not ecs_is_alive(world, eid) or field_idx < 0 or field_idx > 2:
+            return False
+        var a = object_angles(world, eid) * DEGREES
+        out_val = a.x if field_idx == 0 else (a.y if field_idx == 1 else a.z)
+        return True
+    var start = 0
+    var count = 0
+    if not ecs_get_component_field_range(world, comp_id, start, count) or field_idx < 0 or field_idx >= count:
+        return False
+    var fd = world.field_descs()[unsafe_offset=start + field_idx]
+    if fd.dtype_code != DTYPE_F32:
+        return False
+    var value = field_value[DType.float32](world, eid, comp_id, fd)
+    if value:
+        out_val = value.value()
+    return Bool(value)
 
 
 def mark_field_dirty(mut world: EcsWorld, eid: UInt64, comp_id: Int):

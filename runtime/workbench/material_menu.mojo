@@ -9,6 +9,7 @@ from ui.ui import (
 )
 from workbench.commands import CMD_CYCLE_MATERIAL, CMD_SET_SCENE_CHOICE, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command
 from workbench.state import EditorWorldState, fmt_str, fmt_u64, ui_label_bytes
+from workbench.state_fmt import ui_label_span
 
 
 @always_inline
@@ -42,14 +43,14 @@ def _show_name(mut state: EditorWorldState, row: UiRect, index: Int):
 def draw_property_menu(
     mut state: EditorWorldState, mut frame: FrameState, eid: UInt64,
     fid: UInt64, row: UiRect, slot: UInt32, cid: Int, index: Int, fd: FieldDesc,
-    options: Int, name: Pointer[UInt8, ImmAnyOrigin], length: Int,
+    options: Int, name: Span[UInt8, _],
     alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ):
     var th = state.ui_ctx.theme
     var material = cid == 3
     var label_w = min(row.w * Float32(0.39), th.scaled(105.0))
     var label = UiRect(row.x, row.y, label_w, row.h)
-    ui_label_bytes(state.ui_ctx, label, name, length, th.text_secondary, th.font_sm)
+    ui_label_span(state.ui_ctx, label, name, th.text_secondary, th.font_sm)
     if material and not state.mat_picker.open:
         ui_tooltip(state.ui_ctx, label, String("Changing the base keeps your surface edits."))
     var button = UiRect(row.x + label_w, row.y, row.w - label_w, row.h)
