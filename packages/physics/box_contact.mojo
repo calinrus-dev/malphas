@@ -15,6 +15,9 @@ comptime AXIS_BIAS: Float32 = 2e-3
 comptime AXIS_NOISE: Float32 = 1e-6
 # Side planes sit this share outside the reference face, so flush faces keep their own vertices.
 comptime CLIP_SLACK: Float32 = 1e-3
+# Faces that share less than this part of the reference face graze each other. As the levels of a stacked
+# block sink, each box overlaps its diagonal neighbors by such a sliver.
+comptime GRAZE: Float32 = 1e-2
 
 # Feature ids name the geometry, not the algorithm: a point keeps its id when the reference
 # changes sides or when a face clip turns into an edge crossing.
@@ -222,7 +225,7 @@ def _finite_divisor(v: PatchF32) -> PatchF32:
 def _collide_faces(
     frame: ShapeAxes, origin: PatchF32, half: PatchF32,
     inc_half: PatchF32, c: PatchF32, m0: PatchF32, m1: PatchF32, m2: PatchF32,
-    i: Int, sep: Float32, margin: Float32, tie: Float32, reference_is_a: Bool, mut out: ContactSet,
+    i: Int, sep: Float32, margin: Float32, tie: Float32, least: Float32, reference_is_a: Bool, mut out: ContactSet,
 ):
     """Clips the incident box against face `i` of the reference box.
 
@@ -250,9 +253,11 @@ def _collide_faces(
     var slack_y = h[1] * CLIP_SLACK
 
     # Faces that meet only along an edge or at a corner carry nothing, and a box inside a stacked
-    # block has 18 such neighbors. They touch once they overlap by more than the slack.
+    # block has 18 such neighbors. They touch once they share `least` of the face or overlap by more than the slack.
     var gap = abs(f) - abs(u) - abs(v) - h
-    if (gap[0] >= -slack_x and sep > -(slack_x + tie)) or (gap[1] >= -slack_y and sep > -(slack_y + tie)):
+    if (gap[0] >= -h[0] * least and sep > -(slack_x + tie)) or (gap[1] >= -h[1] * least and sep > -(slack_y + tie)):
+        out.grazes = gap[0] < -slack_x and gap[1] < -slack_y
+        out.normal = _vec3(frame.axis(i) * (s if reference_is_a else -s))
         return
 
     var x = _U_SIGN * u[0] + (_V_SIGN * v[0] + f[0])
@@ -433,8 +438,11 @@ def _collide_edges(
     )
 
 
-def collide_boxes(ha: Vec3f, qa: Quat, hb: Vec3f, qb: Quat, d: Vec3f, margin: Float32, mut out: ContactSet):
-    """Fills an empty `out` with the contact of box A at the origin and box B at `d`."""
+def collide_boxes(
+    ha: Vec3f, qa: Quat, hb: Vec3f, qb: Quat, d: Vec3f, margin: Float32, mut out: ContactSet, least: Float32 = CLIP_SLACK
+):
+    """Fills an empty `out` with the contact of box A at the origin and box B at `d`. Faces that share less than
+    `least` of the reference face have none."""
     var a = ShapeAxes.of(qa)
     var b = ShapeAxes.of(qb)
     var ea = PatchF32(ha.x, ha.y, ha.z, 0.0)
@@ -493,11 +501,11 @@ def collide_boxes(ha: Vec3f, qa: Quat, hb: Vec3f, qb: Quat, d: Vec3f, margin: Fl
     if edge > face + bias:
         _collide_edges(a, ea, eb, t, r0, r1, r2, ex, j, margin, out)
     elif use_a:
-        _collide_faces(a, PatchF32(0.0), ea, eb, t, r0, r1, r2, ia, face_a, margin, bias, True, out)
+        _collide_faces(a, PatchF32(0.0), ea, eb, t, r0, r1, r2, ia, face_a, margin, bias, least, True, out)
     else:
         # A in the frame of B: the transposed rotation and the opposite offset.
         _collide_faces(
             b, shift, eb, ea, -tb,
             PatchF32(r0[0], r1[0], r2[0], 0.0), PatchF32(r0[1], r1[1], r2[1], 0.0), PatchF32(r0[2], r1[2], r2[2], 0.0),
-            ib, face_b, margin, bias, False, out,
+            ib, face_b, margin, bias, least, False, out,
         )

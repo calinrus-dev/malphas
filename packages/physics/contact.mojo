@@ -17,13 +17,14 @@ struct ContactSet(TrivialRegisterPassable):
     `normal` (negative when they overlap), and each point lies halfway between them. `radius_a`
     and `radius_b` are the round margins around the shape cores: that part of an anchor does not
     turn with its body. `id` names the features that made the point, so a contact keeps its
-    impulse from one step to the next.
+    impulse from one step to the next. `grazes` tells that faces with a sliver in common were left out.
     """
 
     var normal: Vec3f
     var radius_a: Float32
     var radius_b: Float32
     var count: Int
+    var grazes: Bool
     var x: PatchF32
     var y: PatchF32
     var z: PatchF32
@@ -34,7 +35,7 @@ struct ContactSet(TrivialRegisterPassable):
     @always_inline
     def empty() -> Self:
         return Self(
-            Vec3f(0.0, 1.0, 0.0), 0.0, 0.0, 0,
+            Vec3f(0.0, 1.0, 0.0), 0.0, 0.0, 0, False,
             PatchF32(0.0), PatchF32(0.0), PatchF32(0.0), PatchF32(0.0), PatchU32(0),
         )
 

@@ -351,6 +351,44 @@ def test_solid_block_does_not_move() raises:
     physics_world_destroy(w, free)
 
 
+def test_grazing_boxes_meet_only_under_load() raises:
+    # The levels of a stack sink, and each box then overlaps its diagonal neighbors by a sliver that holds nothing
+    var w = world()
+    for i in range(40):
+        _ = physics_spawn_body(
+            w, solid(SHAPE_BOX, Vec3f(Float32(i % 2) * 0.5, 0.25 + Float32(i // 4) * 0.5, Float32((i // 2) % 2) * 0.5), 0.25)
+        )
+    steps(w, 120)
+    assert_equal(w.arrays.patch_count, 80)  # Four sides and four bases per level
+    physics_world_destroy(w, free)
+
+    # A plank held by 2 mm at each end, on fixed supports and on others that stand on the floor
+    for mass in [Float32(0), Float32(5)]:
+        w = world()
+        for side in [Float32(-1), Float32(1)]:
+            var support = solid(SHAPE_BOX, Vec3f(side * 0.998, 0.5, 0), 0.5, max(mass, Float32(1)))
+            if mass == 0:
+                support.motion_type = BODY_STATIC
+            _ = physics_spawn_body(w, support)
+        var plank = physics_spawn_body(w, solid(SHAPE_BOX, Vec3f(0, 1.5, 0)))
+        for _ in range(120):
+            physics_step(w, DT)
+            assert_almost_equal(physics_get_position(w, plank).y, Float32(1.5), atol=5e-4)
+        physics_world_destroy(w, free)
+
+    # A ball between a wall and a box presses the box against a step 3 mm high
+    w = world(mu=0)
+    _ = physics_spawn_body(w, BodyDesc.static_box(Vec3f(1, -0.497, 0), Vec3f(0.5, 0.5, 0.5), 0, 0))
+    _ = physics_spawn_body(w, BodyDesc.static_plane(Vec3f(-1.1, 0, 0), Vec3f(1, 0, 0), 0, 0))
+    var box = physics_spawn_body(w, solid(SHAPE_BOX, Vec3f(0, 0.5, 0), m=20, mu=0))
+    _ = physics_spawn_body(w, solid(SHAPE_SPHERE, Vec3f(-0.7, 1.35, 0), 0.4, mu=0))
+    steps(w, 60)
+    for _ in range(120):
+        physics_step(w, DT)
+        assert_almost_equal(physics_get_position(w, box).x, Float32(0), atol=3e-4)
+    physics_world_destroy(w, free)
+
+
 def test_extreme_state_stays_with_its_body() raises:
     # An impulse past the float range moves neither the plane nor the other bodies
     var w = world()
