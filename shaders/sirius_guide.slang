@@ -162,7 +162,7 @@ float3 sirius_guide_emissive_nee(
 
 // Stage-2 16-lane cooperative surface-probe ray-traced multi-bounce Sirius RCPG update.
 // 4 probe cells per 64-thread workgroup (1 Clarberg bin ray per thread) -> 16x lower register pressure,
-// real Light Tile NEE + BRDF MIS in cache updates, and luminance-adaptive temporal EMA.
+// real Light Tile NEE + BRDF MIS in cache updates, and a running mean over recent updates.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void cs_sirius_update(uint3 wg_id : SV_GroupID, uint ltid : SV_GroupIndex) {
@@ -171,11 +171,16 @@ void cs_sirius_update(uint3 wg_id : SV_GroupID, uint ltid : SV_GroupIndex) {
     }
 
     bool has_g = (spc.bda_sirius_globals != nullptr);
-    SiriusGlobalsGPU g = has_g ? spc.bda_sirius_globals[0] : (SiriusGlobalsGPU)0;
-    float base_cell  = (has_g && g.base_cell_size > 1e-4f) ? g.base_cell_size : 0.45f;
-    float ema_min_a  = (has_g && g.ema_min_alpha > 0.0f) ? g.ema_min_alpha : 0.05f;
-    uint ema_warmup  = (has_g && g.ema_warmup_samples > 0u) ? g.ema_warmup_samples : 32u;
-    uint cascade_cnt = (has_g && g.cascade_count > 0u) ? g.cascade_count : 4u;
+    SiriusGlobalsGPU g = (SiriusGlobalsGPU)0;
+    float base_cell  = 0.45f;
+    uint ema_warmup  = 32u;
+    uint cascade_cnt = 4u;
+    if (has_g) {
+        g = spc.bda_sirius_globals[0];
+        if (g.base_cell_size > 1e-4f) base_cell = g.base_cell_size;
+        if (g.ema_warmup_samples > 0u) ema_warmup = g.ema_warmup_samples;
+        if (g.cascade_count > 0u) cascade_cnt = g.cascade_count;
+    }
     uint bucket_mask = spc.light_guide_bucket_mask;
     uint trace_cap = spc.scene_slots;
     if (trace_cap == 0u) return;
@@ -367,7 +372,7 @@ void cs_sirius_update(uint3 wg_id : SV_GroupID, uint ltid : SV_GroupIndex) {
             }
         }
 
-        l_dir = sirius_sanitize_hdr(l_dir, 64.0f);
+        l_dir = sirius_sanitize_hdr(l_dir, 1024.0f); // well above small area lights, which a lower limit dims
         float lum = dot(l_dir, float3(0.2126f, 0.7152f, 0.0722f));
         gs_bin_irrad_e[ltid] = float4(l_dir * cos_w, lum * (0.10f + 0.90f * cos_w));
     } else {
@@ -376,7 +381,7 @@ void cs_sirius_update(uint3 wg_id : SV_GroupID, uint ltid : SV_GroupIndex) {
 
     GroupMemoryBarrierWithGroupSync();
 
-    // Reduce the 16 bins on lane 0 of each cell, apply luminance-adaptive EMA, and store the 32B cell.
+    // Reduce the 16 bins on lane 0 of each cell, apply the running mean, and store the 32B cell.
     if (bin_idx == 0u && p_v.w > 0.5f) {
         uint base = cell_slot * 16u;
         float max_e = 0.001f;
@@ -420,14 +425,10 @@ void cs_sirius_update(uint3 wg_id : SV_GroupID, uint ltid : SV_GroupIndex) {
             prev_rad = unpack_rgb9e5_vis(prev_cell.radiance_rgb9e5);
             uint prev_n = prev_cell.count_and_age & 0xFFFFu;
             next_samples = min(prev_n + 4u, 65535u);
-            // A running mean of the updates, four samples each. The limit on its step lets a cell that a moving object
-            // has reset keep most of its light.
-            float base_a = max(4.0f / float(max(next_samples, ema_warmup)), ema_min_a);
-            float lum_prev = dot(prev_rad, float3(0.2126f, 0.7152f, 0.0722f));
-            float lum_new  = dot(new_rad,  float3(0.2126f, 0.7152f, 0.0722f));
-            float rel_diff = abs(lum_new - lum_prev) / max(max(lum_prev, lum_new), 0.1f);
-            float adapt_boost = saturate((rel_diff - 0.35f) * 0.6f) * 0.25f;
-            alpha = clamp(base_a + adapt_boost, ema_min_a, 0.35f);
+            // A running mean of the last ten updates, four samples each. The limit on its step lets a cell that a moving
+            // object has reset keep most of its light. The step must not depend on the new light: a longer one for
+            // updates that differ would favor the rare bright rays that pass a slit.
+            alpha = 4.0f / float(clamp(next_samples, min(ema_warmup, 40u), 40u));
         }
 
         uint4 packed_rows = uint4(0u, 0u, 0u, 0u);
@@ -467,7 +468,8 @@ void cs_sirius_update(uint3 wg_id : SV_GroupID, uint ltid : SV_GroupIndex) {
         }
 
         bool is_anchor = ((pmeta.w >> 16u) != 0u);
-        if (is_anchor && has_g && g.bda_guide_readback != 0ULL) {
+        if (is_anchor && has_g) {
+            if (g.bda_guide_readback != 0ULL) {
             uint entity_id = pmeta.z;
             uint face_idx  = pmeta.w & 0xFFFFu;
             uint self_inst = asuint(gs_probe_n_self[cell_slot].w);
@@ -477,6 +479,7 @@ void cs_sirius_update(uint3 wg_id : SV_GroupID, uint ltid : SV_GroupIndex) {
                 else if (face_idx == 0u) rb[1] = out_cell;
                 else if (face_idx == 2u) rb[2] = out_cell;
                 else if (face_idx == 1u) rb[3] = out_cell;
+            }
             }
         }
     }

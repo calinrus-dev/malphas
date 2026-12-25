@@ -139,7 +139,7 @@ Same GPU, before -> after. Intel Sponza is in plain grey under a sky of radiance
 
 - At 128 frames, `07_thin_wall_leak_test` loses 0.6 dB in Tier 1 and 0.4 dB in Tier 0, and `03_slit_aperture_indirect` 0.2 and 0.5 dB. Both were already brighter than their references. At 512 frames the mean of the 12 scenes is 0.1 dB lower in both tiers, because `03` reaches its excess of light sooner. After 3,000 frames, `03`, `09`, `10` and `11` are within 0.4 dB of the earlier version.
 - The pass takes 1.60 ms in Sponza at 1280x720 in Tier 1, where it took 1.57, and 3.47 instead of 3.27 ms in Tier 0. In Bistro it goes from 2.54 to 2.57 and from 4.10 to 4.46 ms.
-- A cell still takes a longer step when an update differs much from it, to follow a light that is switched. In Sponza that adds about 3 % of energy.
+- A cell took a longer step when an update differed much from it, to follow a light that is switched. In Sponza that added about 3 % of energy. [Slits and Baffles](#slits-and-baffles) ends that.
 
 ### Constants of the Reuse and the Denoiser
 
@@ -187,6 +187,57 @@ A voxel of the SDF clipmap now names its closest instance. Without ray queries, 
 - The box or sphere that the voxel names gives the exact point and normal. The field rounds the corners of a room, so bounces there found no cell of the World Cache.
 - Rays start one and a half voxels above their surface, where they skipped the first `0.2 m`. A ray that starts beside a wall and leaves it is no longer stopped by it. Walls are no longer dark near their edges.
 - `12` gains 5.1 dB, `11` 4.3, `10` 4.1 and `09` 3.6. `07_thin_wall_leak_test` loses 4.1: more light gets to its brighter room, and some of it past the foot of the thin wall.
+
+### Slits and Baffles
+
+Light that arrives through a slit or past a baffle is rare and bright, and three steps answered to that noise. They now do not:
+
+- **World Cache.** A cell took a longer step for an update that differed much from it, which favored rare bright rays. The step no longer looks at the light: it is a running mean of the last ten updates.
+- **Denoiser.** Every dark sample counted as a change of the light and shortened the history, which lost energy. A change now has to exceed three standard deviations. The filter also took the variance of one sample for that of a mean of 12 frames, and blurred the edges of shadows.
+- **Spatial reuse.** A sample gave MIS weight to neighbors whose shift back was rejected. A shift must now exist both ways. Tier 0 has no ray to check a reused sample, so it no longer takes samples from neighbors.
+
+In Tier 0, rays of ReSTIR also stopped at voxels. A box in the scene pack now decides itself where a ray meets it. Voxels of `0.125 m` had widened the `0.22 m` slit of `03`, darkened walls near a ceiling light and let light past the thin wall of `07`. Direct light in Tier 0 has `0.97` of the energy of the reference in `10`, where it had `0.80`, and Tier 1 has `0.97`. Cache rays keep emitters up to a radiance of 1,024 instead of 64, which dimmed `05`.
+
+RTX PRO 6000 Blackwell, `--frames 128`, mean of three runs, before -> after:
+
+| Scene | Tier 1 PSNR (dB) | Tier 1 energy | Tier 1 FLIP | Tier 0 PSNR (dB) | Tier 0 energy | Tier 0 FLIP |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `01_cornell_classic` | 29.18 -> 29.26 | 1.006 -> 1.025 | 0.093 -> 0.082 | 24.94 -> 27.71 | 0.897 -> 0.976 | 0.178 -> 0.118 |
+| `02_cornell_glossy_boxes` | 27.41 -> 27.39 | 1.014 -> 1.032 | 0.127 -> 0.127 | 23.19 -> 25.30 | 0.892 -> 0.988 | 0.220 -> 0.160 |
+| `03_slit_aperture_indirect` | 24.56 -> 24.38 | 1.143 -> 1.165 | 0.117 -> 0.115 | 23.22 -> 23.97 | 1.238 -> 1.185 | 0.180 -> 0.154 |
+| `04_rough_metallic_gallery` | 23.84 -> 23.29 | 1.118 -> 1.139 | 0.160 -> 0.169 | 22.24 -> 21.70 | 1.024 -> 1.054 | 0.162 -> 0.174 |
+| `05_small_area_contact` | 34.09 -> 34.14 | 0.981 -> 1.001 | 0.078 -> 0.074 | 23.76 -> 28.86 | 0.718 -> 0.926 | 0.242 -> 0.123 |
+| `06_color_bleed_corridor` | 31.35 -> 31.27 | 0.586 -> 0.563 | 0.043 -> 0.045 | 29.77 -> 30.85 | 0.382 -> 0.482 | 0.057 -> 0.050 |
+| `07_thin_wall_leak_test` | 33.42 -> 33.31 | 1.051 -> 1.057 | 0.116 -> 0.102 | 31.36 -> 33.77 | 1.033 -> 1.049 | 0.124 -> 0.102 |
+| `08_emissive_grid_16` | 25.55 -> 25.67 | 0.992 -> 1.003 | 0.148 -> 0.138 | 24.45 -> 25.43 | 0.939 -> 0.982 | 0.189 -> 0.154 |
+| `09_grazing_floor_reflections` | 26.75 -> 26.06 | 1.031 -> 1.046 | 0.188 -> 0.193 | 25.54 -> 25.49 | 0.973 -> 1.043 | 0.216 -> 0.201 |
+| `10_double_sided_baffles` | 27.22 -> 27.57 | 0.966 -> 1.005 | 0.115 -> 0.080 | 25.54 -> 27.57 | 0.950 -> 0.989 | 0.138 -> 0.089 |
+| `11_white_furnace_room` | 34.14 -> 37.62 | 0.957 -> 0.999 | 0.095 -> 0.055 | 30.32 -> 34.03 | 0.955 -> 0.961 | 0.112 -> 0.093 |
+| `12_high_contrast_alcove` | 26.94 -> 26.88 | 1.039 -> 1.048 | 0.111 -> 0.115 | 25.54 -> 27.27 | 0.992 -> 1.042 | 0.150 -> 0.107 |
+| **Mean, 12 scenes** | 28.71 -> 28.90 | 0.991 -> 1.007 | 0.116 -> 0.108 | 25.82 -> 27.66 | 0.916 -> 0.973 | 0.164 -> 0.127 |
+
+The references have no bloom. Without it, on the same GPU, mean of two runs:
+
+| Scene, PSNR without bloom | Tier 1 | Tier 0 |
+| --- | ---: | ---: |
+| `03_slit_aperture_indirect` | 32.10 -> 32.21 dB | 26.70 -> 29.15 dB |
+| `07_thin_wall_leak_test` | 35.86 -> 39.71 dB | 32.33 -> 39.46 dB |
+| `10_double_sided_baffles` | 31.63 -> 33.31 dB | 28.06 -> 33.67 dB |
+| `11_white_furnace_room` | 34.59 -> 40.24 dB | 30.69 -> 34.35 dB |
+| Mean, 12 scenes | 30.88 -> 31.83 dB | 26.66 -> 29.99 dB |
+
+Bistro at 1920x1080, median frame of four interleaved runs per camera:
+
+| Camera | Tier 1 | Tier 0 |
+| --- | ---: | ---: |
+| `cam1_street` | 3.236 -> 3.237 ms | 3.837 -> 3.834 ms |
+| `cam2_boulevard` | 2.634 -> 2.633 ms | 2.939 -> 2.926 ms |
+| `cam3_intersection` | 3.460 -> 3.461 ms | 3.819 -> 3.811 ms |
+
+- `03` in Tier 1 gains nothing with bloom, which adds to an image that is already bright enough.
+- `06_color_bleed_corridor` in Tier 1 goes from `0.72` to `0.65` of the linear energy after 400 to 680 frames. The longer steps had hidden part of a loss in the World Cache that remains.
+- `04` and `09` lose PSNR for the reason given [above](#world-cache-probes-off-the-screen): their references darken rough metal.
+- In Tier 0, `03` starts darker: after 32 frames it has `0.65` of the energy without bloom, where it had `0.79`. It still ends too bright, `1.14` after 2,500 frames, because its turned box is a distance volume that rounds the normals at its edges.
 
 ## Headless NVIDIA L4 (24 GB Ada) Reference Benchmarks
 
