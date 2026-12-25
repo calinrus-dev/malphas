@@ -3,12 +3,35 @@
 #include "mesh_volume.slang"
 #include "sdf_sample.slang"
 
+// Match GuideNode32. Packed transforms stay fixed until the mesh pool is replaced.
+struct GuideNode32 {
+    float3 lo;
+    uint escape;
+    float3 hi;
+    uint slot;
+};
+
 struct SdfScene {
     uint64_t          clipmap;
+    uint64_t          nodes; // BVH of the instances that a box or a sphere describes in full
     GpuInstanceXform* instances;
     GpuInstanceMeta*  metas;
     uint64_t          mesh_assets;
 };
+
+SdfScene sdf_scene(uint64_t clipmap, GpuInstanceXform* instances, GpuInstanceMeta* metas, uint64_t mesh_assets, SiriusGlobalsGPU* globals) {
+    SdfScene s;
+    s.clipmap     = clipmap;
+    s.nodes       = 0ULL;
+    s.instances   = instances;
+    s.metas       = metas;
+    s.mesh_assets = mesh_assets;
+    if (globals != nullptr) {
+        FrameExt320* ext = (FrameExt320*)globals[0].bda_radiance_staging;
+        if (ext != nullptr) s.nodes = ext[0].bda_solid_nodes;
+    }
+    return s;
+}
 
 // Takes a ray to the space of an instance. Returns the scale of its axes, zero for a flattened one.
 float3 instance_ray(GpuInstanceXform xf, float3 ro, float3 rd, out float3 lo, out float3 ld) {
@@ -84,17 +107,82 @@ uint instance_shape(SdfScene s, uint slot, float3 ro, float3 rd, out float t, ou
     return SHAPE_MET;
 }
 
-// The surface where a march through the distance field ended, t along the ray. The field is a voxel off and rounds the
-// corners of a room, which the World Cache does not know: ask the instance there for the exact point.
-SiriusSurfaceHit sdf_surface(SdfScene s, float3 ro, float3 rd, float t, SiriusGlobalsGPU* scene, out float3 p, out float3 n) {
+static const uint BVH_NONE = 0xFFFFFFFFu;
+
+// Closest instance that a ray meets before `to`, or any of them. Boxes that end before `from` are skipped.
+uint bvh_trace(SdfScene s, float3 ro, float3 rd, float from, inout float to, bool any_hit, out float3 n) {
+    uint found = BVH_NONE;
+    float last = to;
+    n = -rd;
+    if (s.nodes != 0ULL) {
+        GuideNode32* nodes = (GuideNode32*)s.nodes;
+        float3 inv = 1.0f / select(abs(rd) > 1e-7f, rd, float3(1e-7f));
+        uint end = nodes[0].escape;
+        for (uint i = 0u; i < end;) {
+            GuideNode32 node = nodes[i];
+            float3 a = (node.lo - ro) * inv, b = (node.hi - ro) * inv, lo = min(a, b), hi = max(a, b);
+            float enter = max(max(from, lo.x), max(lo.y, lo.z)), leave = min(min(to, hi.x), min(hi.y, hi.z));
+            if (enter > leave) { i = node.escape; continue; }
+            ++i;
+            if (node.slot == BVH_NONE) continue;
+            GpuInstanceMeta m = s.metas[node.slot];
+            if (m.flags == 0u || (m.flags & (MESH_SKYLIGHT | INSTANCE_EMPTY_COVERAGE)) != 0u || (m.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u) continue;
+            float t;
+            float3 at_n;
+            if (instance_shape(s, node.slot, ro, rd, t, at_n) == SHAPE_MET && t < to) {
+                if ((m.flags & MESH_SPHERE_PROXY) != 0u) {
+                    // The triangles of a sphere lie inside it. A sphere around an end of the ray is the surface there.
+                    float3 first, step;
+                    instance_ray(s.instances[node.slot], ro, rd, first, step);
+                    float3 end_p = first + step * last;
+                    if (min(dot(first, first), dot(end_p, end_p)) < 0.25f) continue;
+                }
+                to = t;
+                n = at_n;
+                found = node.slot;
+                if (any_hit) break;
+            }
+        }
+    }
+    return found;
+}
+
+// Where a ray meets the scene: the distance field up to the border of the clipmap, the instances beyond it. The field
+// leaves `slot` at BVH_NONE.
+bool scene_trace(SdfScene s, float3 ro, float3 rd, float t_end, inout float t, out uint slot, out float3 n) {
+    slot = BVH_NONE;
+    n = -rd;
+    if (sdf_trace(s.clipmap, ro, rd, t_end, t)) return true;
+    if (t >= t_end) return false;
+    float to = t_end;
+    slot = bvh_trace(s, ro, rd, t, to, false, n);
+    t = to;
+    return slot != BVH_NONE;
+}
+
+// The field ends two voxels before t_max, where a surface at the end of the ray would count. A thin wall there needs the BVH.
+bool scene_visible(SdfScene s, float3 ro, float3 rd, float t_max) {
+    SdfClipmapHeader64* hdr = (SdfClipmapHeader64*)s.clipmap;
+    if (s.clipmap == 0ULL) return true;
+    if (hdr[0].flags == 0u) return true;
+    float t_end = t_max - 2.0f * sdf_voxel_size(hdr, ro + rd * t_max);
+    float t = 0.0f, to = t_max - 0.01f;
+    float3 n;
+    return !sdf_trace(s.clipmap, ro, rd, t_end, t) && bvh_trace(s, ro, rd, min(t, max(t_end, 0.0f)), to, true, n) == BVH_NONE;
+}
+
+// The surface where scene_trace ended, t along the ray. The BVH gives the instance and the normal. The field is a voxel
+// off and rounds the corners of a room, which the World Cache does not know: ask the instance there for the exact point.
+SiriusSurfaceHit sdf_surface(SdfScene s, float3 ro, float3 rd, float t, uint slot, SiriusGlobalsGPU* scene, out float3 p, inout float3 n) {
     p = ro + rd * t;
-    uint slot = sdf_instance(s.clipmap, p);
+    bool exact = slot != BVH_NONE;
+    if (!exact) slot = sdf_instance(s.clipmap, p);
     bool known = slot < scene[0].pad.w;
     slot = known ? slot : 0u;
     float at;
-    if (known && instance_shape(s, slot, ro, rd, at, n) == SHAPE_MET && abs(at - t) < 2.0f * sdf_voxel_size((SdfClipmapHeader64*)s.clipmap, p)) {
+    if (!exact && known && instance_shape(s, slot, ro, rd, at, n) == SHAPE_MET && abs(at - t) < 2.0f * sdf_voxel_size((SdfClipmapHeader64*)s.clipmap, p)) {
         p = ro + rd * at;
-    } else {
+    } else if (!exact) {
         n = sample_sdf_normal(s.clipmap, p);
         if (dot(n, rd) > 0.0f) n = -n;
     }

@@ -2,12 +2,14 @@
 // + 1-Ray 1.75m RTAO (Tier-1 HW RT) / 4-Dir Hi-Z Horizon GTAO (Tier-0) + Motion-Reprojected EMA + 3x3 Bilateral Filter.
 
 #include "scene_common.slang"
-#include "sdf_sample.slang"
 
 [[vk::binding(0, 0)]]
 Texture2D<uint2> g_vis_buffer;
 
 #include "alpha_mask.slang"
+#include "emission.slang"
+#include "sirius_common.slang"
+#include "sdf_surface.slang"
 
 #ifdef USE_HW_RAY_QUERY
 [[vk::binding(5, 0)]]
@@ -150,7 +152,7 @@ float trace_sun_vis_sdf(float3 p, float3 n, float3 rd, float3 u) {
     // Nearest-voxel sampling is at most half a voxel diagonal off, and a thin proxy is up to half a voxel too thick:
     // one and a half voxels along the normal clear the surface at any sun angle.
     // A start anywhere within a voxel then blends the voxels over time, where one start would show their steps.
-    float3 ro = p + (n * 1.5f + u - 0.5f) * sdf_voxel_size(hdr, p);
+    float3 ro = (sdf_cascade(hdr, p) < 3u) ? p + (n * 1.5f + u - 0.5f) * sdf_voxel_size(hdr, p) : p + n * 0.02f;
     float t = 0.0f;
     float vis = 1.0f;
     for (uint s = 0u; s < 32u; ++s) {
@@ -165,7 +167,10 @@ float trace_sun_vis_sdf(float3 p, float3 n, float3 rd, float3 u) {
         t += max(d, eps);
         if (t > 40.0f) break;
     }
-    return vis;
+    float to = 256.0f;
+    float3 at_n;
+    SdfScene scene = sdf_scene(spc.bda_sdf_clipmap, spc.bda_instances, spc.bda_inst_meta, spc.bda_mesh_assets, spc.bda_sirius_globals);
+    return (bvh_trace(scene, ro, rd, t, to, true, at_n) == BVH_NONE) ? vis : 0.0f;
 }
 
 float eval_hiz_gtao(float2 fb_uv, float curr_z, float angle0) {

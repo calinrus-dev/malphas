@@ -47,7 +47,7 @@ typedef struct FrameExt320GPU {
     uint64_t bda_half_gbuf_prev;        /* +248 */
     uint64_t bda_shadow_ao_hist;        /* +256 */
     uint64_t bda_shadow_ao_scratch;     /* +264 */
-    uint64_t bda_spec_hist;             /* +272 */
+    uint64_t bda_solid_nodes;           /* +272 */
     uint64_t bda_emissive_tris;         /* +280 */
     uint64_t bda_auto_exposure;         /* +288 */
     uint64_t bda_prev_inst_xform;       /* +296 */

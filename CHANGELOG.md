@@ -27,6 +27,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - **Workbench:** Open refuses while the scene has unsaved changes, and Save refuses if the file changed on disk.
 
 ### Fixed
+- **Tier 0:** walls and floors made of boxes and spheres keep out the sky, the sun and lamps at any distance. Without ray tracing they stopped nothing beyond 30 m from the camera, and a thin wall close to a lamp let its light through. Imported meshes of other shapes and objects outside the scene pack still block nothing beyond 30 m.
 - **Play and player:** bodies tip over and roll on screen, and the parts of an object turn with it. They were drawn upright whatever the simulation did.
 - **Voxels:** edits far apart in one frame copy and update only what changed. Two in a world of a million took 0.7 ms of GPU time and a copy of 32 MiB.
 - **Physics:** long rays, rays at the shared edges of a mesh and capsule sweeps against turned boxes hit where they should. Spinning bodies stop at thin walls, a fast top stays up, and a crowd of impacts adds no energy. Joined bodies stay together when one of them hits the floor. A thrown body no longer falls asleep in the air under weak gravity, and the spin of a ball no longer depends on what an empty slot of its world holds.

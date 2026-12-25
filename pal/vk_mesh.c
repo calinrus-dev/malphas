@@ -399,6 +399,7 @@ void malphas_vk_mesh_pool_destroy(MalphasVkRenderer* r) {
     malphas_vk_destroy_bda_buffer(r, &r->buf_indices);
     malphas_vk_destroy_bda_buffer(r, &r->buf_mesh_bounds);
     malphas_vk_destroy_bda_buffer(r, &r->buf_guide_nodes);
+    malphas_vk_destroy_bda_buffer(r, &r->buf_solid_nodes);
     malphas_vk_destroy_bda_buffer(r, &r->buf_mesh_volumes);
     malphas_vk_destroy_bda_buffer(r, &r->buf_materials);
     free(r->pak_lights);
@@ -410,18 +411,18 @@ void malphas_vk_mesh_pool_destroy(MalphasVkRenderer* r) {
     malphas_vk_sirius_rebuild_emissive_table(r);
 }
 
-static void build_guide_index(MalphasVkRenderer* r) {
+/* `solid` marks the meshes to keep, all without it. */
+static void build_guide_index(MalphasVkRenderer* r, BdaBuffer* buf, const uint8_t* solid) {
     if (!r->pak_inst_count || r->rt_enabled) return;
     const VkDeviceSize bytes = (2u * r->pak_inst_count - 1u) * sizeof(GuideNode32);
     const VkFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    BdaBuffer* buf = &r->buf_guide_nodes;
     if (malphas_vk_create_bda_buffer_ex(r, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                                         host | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, host, 1u, buf) == 0) {
         if (!malphas_guide_build((GuideNode32*)buf->mapped, r->pak_insts, r->pak_inst_count,
-                                 r->mesh_bounds, r->mesh_count)) malphas_vk_destroy_bda_buffer(r, buf);
+                                 r->mesh_bounds, r->mesh_count, solid)) malphas_vk_destroy_bda_buffer(r, buf);
     }
-    fprintf(stderr, "SIRIUS GUIDE | slots=%u index=%s bytes=%llu\n", r->pak_inst_count,
-            buf->bda ? "bvh" : "linear", (unsigned long long)(buf->bda ? bytes : 0u));
+    if (!solid) fprintf(stderr, "SIRIUS GUIDE | slots=%u index=%s bytes=%llu\n", r->pak_inst_count,
+                        buf->bda ? "bvh" : "linear", (unsigned long long)(buf->bda ? bytes : 0u));
 }
 
 #define MESH_VOLUME_BUDGET (64ULL * 1024ULL * 1024ULL)
@@ -504,11 +505,12 @@ static void build_mesh_volumes(MalphasVkRenderer* r, const TempMesh* meshes, uin
     MeshVolumeWork w = { meshes, NULL, NULL, (GpuMeshBounds32*)r->buf_mesh_bounds.mapped, NULL, NULL };
     float* scale = (float*)calloc(count, sizeof(*scale));
     uint8_t* stretched = (uint8_t*)calloc(count, sizeof(*stretched));
+    uint8_t* solid = (uint8_t*)calloc(count, sizeof(*solid));
     w.headers    = (MeshVolumeHeader32*)calloc(count, sizeof(*w.headers));
     w.bounds     = (float(*)[6])calloc(count, sizeof(*w.bounds));
     w.offsets    = (uint64_t*)calloc(count, sizeof(*w.offsets));
     uint64_t total = 0u;
-    if (scale && stretched && w.headers && w.bounds && w.offsets) {
+    if (scale && stretched && solid && w.headers && w.bounds && w.offsets) {
         for (uint32_t i = 0u; i < r->pak_inst_count; ++i) {
             const float* m = r->pak_insts[i].world;
             const uint32_t mid = r->pak_insts[i].mesh_id;
@@ -524,6 +526,9 @@ static void build_mesh_volumes(MalphasVkRenderer* r, const TempMesh* meshes, uin
         }
         mesh_volume_dispatch(mesh_volume_measure_job, &w, count);
         total = mesh_volume_plan(&w, scale, stretched, count);
+        /* The measure clears the bounds of a mesh whose box or sphere is its shape. */
+        for (uint32_t i = 0u; i < count; ++i) solid[i] = memcmp(w.bounds[i], (const float[6]){ 0.0f }, sizeof(w.bounds[i])) == 0;
+        build_guide_index(r, &r->buf_solid_nodes, solid);
     }
     const VkFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     BdaBuffer* buf = &r->buf_mesh_volumes;
@@ -543,6 +548,7 @@ static void build_mesh_volumes(MalphasVkRenderer* r, const TempMesh* meshes, uin
     free(w.offsets);
     free(w.bounds);
     free(w.headers);
+    free(solid);
     free(stretched);
     free(scale);
 }
@@ -663,7 +669,7 @@ static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
                 r->pak_inst_count = icnt;
             }
         }
-        build_guide_index(r);
+        build_guide_index(r, &r->buf_guide_nodes, NULL);
         build_mesh_volumes(r, loaded, count);
         malphas_vk_sirius_rebuild_emissive_table(r);
         (void)malphas_vk_skin_load_from_mpak(r, &mpak);

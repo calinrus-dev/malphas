@@ -241,18 +241,16 @@ float3 trace_specular_ssr(
     if (spc.bda_sdf_clipmap != 0ULL) {
         float3 ro = sdf_origin(spc.bda_sdf_clipmap, P, N);
         float t = 0.0f;
-        if (((SdfClipmapHeader64*)spc.bda_sdf_clipmap)[0].flags != 0u && sdf_trace(spc.bda_sdf_clipmap, ro, rd, 64.0f, t)) {
-            SdfScene scene;
-            scene.clipmap     = spc.bda_sdf_clipmap;
-            scene.instances   = spc.bda_instances;
-            scene.metas       = spc.bda_inst_meta;
-            scene.mesh_assets = spc.bda_mesh_assets;
-            float3 p, raw_n, n, light;
-            SiriusSurfaceHit surface = sdf_surface(scene, ro, rd, t, spc.bda_sirius_globals, p, raw_n);
+        SdfScene scene = sdf_scene(spc.bda_sdf_clipmap, spc.bda_instances, spc.bda_inst_meta, spc.bda_mesh_assets, spc.bda_sirius_globals);
+        uint slot;
+        float3 raw_n;
+        if (((SdfClipmapHeader64*)spc.bda_sdf_clipmap)[0].flags != 0u && scene_trace(scene, ro, rd, 64.0f, t, slot, raw_n)) {
+            float3 p, n, light;
+            SiriusSurfaceHit surface = sdf_surface(scene, ro, rd, t, slot, spc.bda_sirius_globals, p, raw_n);
             if (!sirius_resolve_hit_normal(raw_n, rd, surface.mat_flags, n)) return float3(0.0f, 0.0f, 0.0f);
             spec_cached_light(p, n, light);
             float nds = max(dot(n, sun), 0.0f);
-            if (nds > 0.02f && sdf_visible(spc.bda_sdf_clipmap, sdf_origin(spc.bda_sdf_clipmap, p, n), sun, 64.0f)) {
+            if (nds > 0.02f && scene_visible(scene, sdf_origin(spc.bda_sdf_clipmap, p, n), sun, 64.0f)) {
                 light += SUN_RADIANCE * sun_scale * (nds * (1.0f / PI));
             }
             return surface.emissive + surface.albedo * light;
