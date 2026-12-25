@@ -6,6 +6,7 @@ and pointer-free deterministic FNV-1a 64-bit world hashing in entity slot order.
 
 from std.memory import bitcast
 from std.sys import size_of
+from std.sys.intrinsics import unlikely
 from ecs.archetype import make_entity_id
 from ecs.slab import (
     COL_DATA_0, COL_LOCAL_X, COL_LOCAL_Y, COL_LOCAL_Z, COL_PACKED_META,
@@ -22,6 +23,7 @@ comptime REPLAY_EVENT_BYTES: Int = 32
 comptime REPLAY_CHECKPOINT_BYTES: Int = 24
 comptime REPLAY_FNV64_OFFSET: UInt64 = 0xCBF29CE484222325
 comptime REPLAY_FNV64_PRIME: UInt64 = 0x100000001B3
+comptime REPLAY_FNV64_PRIME_POW4: UInt64 = REPLAY_FNV64_PRIME * REPLAY_FNV64_PRIME * REPLAY_FNV64_PRIME * REPLAY_FNV64_PRIME
 
 
 enum ReplayStatus(Copyable, Movable, Equatable):
@@ -98,6 +100,8 @@ def replay_fnv64_mix_u8(h: UInt64, b: UInt8) -> UInt64:
 
 @always_inline
 def replay_fnv64_mix_u32(h_in: UInt64, v: UInt32) -> UInt64:
+    if unlikely(v < 256):  # A zero byte only multiplies, so the three high ones fold into the first.
+        return (h_in ^ UInt64(v)) * REPLAY_FNV64_PRIME_POW4
     var h = replay_fnv64_mix_u8(h_in, UInt8(v & 0xFF))
     h = replay_fnv64_mix_u8(h, UInt8((v >> 8) & 0xFF))
     h = replay_fnv64_mix_u8(h, UInt8((v >> 16) & 0xFF))
@@ -121,10 +125,11 @@ def replay_fnv64_mix_f32(h_in: UInt64, v: Float32) -> UInt64:
 
 
 @always_inline
-def _fnv64_bytes(data: Span[UInt8, _]) -> UInt64:
+def _fnv64_records(data: Span[UInt8, _]) -> UInt64:
+    """FNV-1a over the bytes of records whose fields are all 4-byte words."""
     var h = REPLAY_FNV64_OFFSET
-    for i in range(len(data)):
-        h = replay_fnv64_mix_u8(h, data[i])
+    for off in range(0, len(data), 4):
+        h = replay_fnv64_mix_u32(h, _get_u32_le(data, off))
     return h
 
 
@@ -243,7 +248,7 @@ def replay_encode[o: MutOrigin, //](
         _put_u64_le(dst, off + 8, cp.state_hash); _put_f32_le(dst, off + 16, cp.sim_time)
         _put_u32_le(dst, off + 20, cp.pad)
         off += REPLAY_CHECKPOINT_BYTES
-    var payload_hash = _fnv64_bytes(dst[REPLAY_HEADER_BYTES:total])
+    var payload_hash = _fnv64_records(dst[REPLAY_HEADER_BYTES:total])
     _put_u64_le(dst, 0, REPLAY_MAGIC); _put_u32_le(dst, 8, REPLAY_VERSION)
     _put_f32_le(dst, 12, header.fixed_dt); _put_u64_le(dst, 16, header.seed)
     _put_u32_le(dst, 24, header.tick_count); _put_u32_le(dst, 28, header.checkpoint_interval)
@@ -278,7 +283,7 @@ def replay_decode[eo: MutOrigin, co: MutOrigin, //](
     guard total >= REPLAY_HEADER_BYTES and len(src) >= total else:
         return ReplayStatus.err_corrupt
 
-    var actual_payload_hash = _fnv64_bytes(src[REPLAY_HEADER_BYTES:total])
+    var actual_payload_hash = _fnv64_records(src[REPLAY_HEADER_BYTES:total])
     guard actual_payload_hash == _get_u64_le(src, 56) else:
         return ReplayStatus.err_corrupt
 

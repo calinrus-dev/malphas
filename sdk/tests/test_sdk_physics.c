@@ -284,6 +284,35 @@ static void test_fixed_step(void)
     mphys_world_destroy(w);
 }
 
+static void test_interpolation_after_substeps(void)
+{
+    /* Eleven bodies end inside a tile of eight. `one` takes the same two steps one at a time. */
+    enum { BODIES = 11 };
+    MphysWorld *two = mphys_world_create(64, NULL, 0), *one = mphys_world_create(64, NULL, 0);
+    uint64_t b[BODIES];
+    float before[BODIES][3], after[3], p[3], q[4];
+    OK(mphys_set_fixed_step(two, 0.01f, 4));
+    OK(mphys_set_fixed_step(one, 0.01f, 4));
+    for (int i = 0; i < BODIES; i++) {
+        MphysBodyDesc d = ball(3.0f * (float)i, 10, (float)i);
+        d.vel[0] = 1.0f + (float)i;
+        b[i] = mphys_spawn_body(two, &d);
+        CHECK(mphys_spawn_body(one, &d) == b[i]);
+    }
+    CHECK(mphys_advance(one, 0.0101f, NULL) == 1);
+    for (int i = 0; i < BODIES; i++) OK(mphys_get_pos(one, b[i], before[i]));
+    CHECK(mphys_advance(one, 0.0101f, NULL) == 1);
+    CHECK(mphys_advance(two, 0.025f, NULL) == 2);
+    for (int i = 0; i < BODIES; i++) {
+        OK(mphys_get_pos(one, b[i], after));
+        OK(mphys_get_interpolated_pose(two, b[i], p, q));
+        for (int k = 0; k < 3; k++) CHECK(fabsf(p[k] - 0.5f * (before[i][k] + after[k])) < 1e-4f);
+        CHECK(fabsf(q[3] - 1) < 1e-5f);
+    }
+    mphys_world_destroy(two);
+    mphys_world_destroy(one);
+}
+
 static void test_queries(void)
 {
     MphysWorld* w = mphys_world_create(64, NULL, 0);
@@ -378,6 +407,7 @@ int main(void)
     test_capacity_and_stats();
     test_sleep_and_gravity();
     test_fixed_step();
+    test_interpolation_after_substeps();
     test_queries();
     if (failures) {
         fprintf(stderr, "%d checks failed\n", failures);

@@ -86,7 +86,7 @@ def _sim_carried(world: EcsWorld, eid: UInt64) -> Bool:
     """Whether an entity hangs from one that moves."""
     var parent = _sim_parent(world, eid)
     while parent != INVALID_ENTITY:
-        if ecs_get_telemetry(world, parent).has_velocity != 0:
+        if (slab_header(world.entities()[unsafe_offset=Int(entity_index(parent))].slab_ptr)[].comp_mask & COMP_VELOCITY) != 0:
             return True
         parent = _sim_parent(world, parent)
     return False
@@ -124,8 +124,10 @@ def _sim_body_desc(world: EcsWorld, idx: Int, ids: _BodyIds) -> Optional[BodyDes
         return None
     if own and own.value().shape == COLLIDER_NONE:
         return None
-    var pose = ecs_get_telemetry(world, eid)
-    var pos = Vec3f(pose.world_x, pose.world_y, pose.world_z)
+    var at = COL_WORLD_X if slab_has_col(hdr, COL_WORLD_X) else COL_LOCAL_X
+    var pos = Vec3f(
+        slab_col_f32(s, at)[unsafe_offset=r], slab_col_f32(s, at + 1)[unsafe_offset=r], slab_col_f32(s, at + 2)[unsafe_offset=r]
+    )
     var size = Vec3f(1.0, 1.0, 1.0)
     if slab_has_col(hdr, COL_SCALE_X):
         size = Vec3f(
@@ -198,12 +200,13 @@ def _sim_turn(world: EcsWorld, idx: Int, ids: _BodyIds) -> Quat:
     if not slab_has_col(slab_header(rec.slab_ptr)[], COL_YAW):
         return Quat.identity()
     var yaw = slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=Int(rec.row_in_slab)]
+    if yaw == 0.0:  # Most of a level: no sine and cosine per static body and tick.
+        return Quat.identity()
     return Quat.from_axis_angle(Vec3f(0.0, 1.0, 0.0), yaw)
 
 
-def _sim_spawn_body(mut physics: PhysicsWorld, mut world: EcsWorld, idx: Int):
+def _sim_spawn_body(mut physics: PhysicsWorld, mut world: EcsWorld, idx: Int, mut ids: _BodyIds):
     """Adds the body of an entity slot, if it has one. A dynamic one can then turn about any axis, with its parts."""
-    var ids = _BodyIds.of(world)
     var desc = _sim_body_desc(world, idx, ids)
     if not desc:
         return
@@ -222,6 +225,8 @@ def _sim_spawn_body(mut physics: PhysicsWorld, mut world: EcsWorld, idx: Int):
     if ecs_turn_children(world, alloc_fn, free_fn, eid, COMP_VELOCITY):
         var up = ecs_parent_frame(world, eid).turn
         _ = ecs_set_rotation(world, alloc_fn, free_fn, eid, up.conjugate().mul(body_quat(physics, body_handle_index(body))))
+    if ids.basis < 0 or ids.turn < 0:  # The first body that turns registers these.
+        ids = _BodyIds.of(world)
 
 
 def sim_build_physics(
@@ -232,8 +237,9 @@ def sim_build_physics(
     if physics_world_init(physics, alloc_fn, max(Int(world.alive_entity_count) + 64, 256)) != 0:
         return False
     _ = physics_spawn_body(physics, BodyDesc.static_plane(Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 1.0, 0.0), 0.25, 0.7))
+    var ids = _BodyIds.of(world)
     for idx in range(1, Int(world.next_entity_index)):
-        _sim_spawn_body(physics, world, idx)
+        _sim_spawn_body(physics, world, idx, ids)
     return True
 
 
@@ -291,7 +297,7 @@ def _sim_sync_bodies[o: MutOrigin, //](mut ecs: EcsWorld, mut physics: PhysicsWo
                 physics_set_orientation(physics, body, turn)
     for idx in range(1, slots):
         if (has_body[idx >> 3] >> UInt8(idx & 7)) & 1 == 0:
-            _sim_spawn_body(physics, ecs, idx)
+            _sim_spawn_body(physics, ecs, idx, ids)
 
 
 def _sim_impact_material(

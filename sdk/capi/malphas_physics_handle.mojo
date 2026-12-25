@@ -245,13 +245,36 @@ def remember_pose(h: PhysicsHandle, slot: Int):
     rot[unsafe_offset=3] = h.world.f32_col(h.world.off_qw)[unsafe_offset=slot]
 
 
+def remember_poses(h: PhysicsHandle):
+    """`remember_pose` for every slot. Storage holds whole tiles of 8 slots, so the last tile stays inside it."""
+    var px = h.world.f32_col(h.world.off_px)
+    var py = h.world.f32_col(h.world.off_py)
+    var pz = h.world.f32_col(h.world.off_pz)
+    var qx = h.world.f32_col(h.world.off_qx)
+    var qy = h.world.f32_col(h.world.off_qy)
+    var qz = h.world.f32_col(h.world.off_qz)
+    var qw = h.world.f32_col(h.world.off_qw)
+    var pos = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=h.prev_pos)
+    var rot = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=h.prev_rot)
+    for i in range(0, h.world.high_water, 8):
+        var xy = px.unsafe_load[width=8](i).join(py.unsafe_load[width=8](i))
+        var z = pz.unsafe_load[width=8](i)
+        var zz = z.join(z)
+        pos.unsafe_store(i * 3, xy.shuffle[0, 8, 16, 1, 9, 17, 2, 10, 18, 3, 11, 19, 4, 12, 20, 5](zz))
+        pos.unsafe_store(i * 3 + 16, xy.shuffle[13, 21, 6, 14, 22, 7, 15, 23, 0, 0, 0, 0, 0, 0, 0, 0](zz).slice[8]())
+        var xz = qx.unsafe_load[width=8](i).interleave(qz.unsafe_load[width=8](i))
+        var yw = qy.unsafe_load[width=8](i).interleave(qw.unsafe_load[width=8](i))
+        rot.unsafe_store(i * 4, xz.interleave(yw))
+
+
 def advance(mut h: PhysicsHandle, frame_dt: Float32) -> Int32:
     """Runs the fixed steps that `frame_dt` completes. Time beyond `max_substeps` steps is dropped."""
     h.accumulator += frame_dt
     var steps: UInt32 = 0
     while h.accumulator >= h.fixed_dt and steps < h.max_substeps:
-        for slot in range(h.world.high_water):
-            remember_pose(h, slot)
+        # Only the poses before the last step are read back.
+        if h.accumulator - h.fixed_dt < h.fixed_dt or steps + 1 == h.max_substeps:
+            remember_poses(h)
         physics_step(h.world, h.fixed_dt)
         h.accumulator -= h.fixed_dt
         h.direct_step = 0

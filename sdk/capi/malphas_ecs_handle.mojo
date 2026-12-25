@@ -1,4 +1,5 @@
 """World handle, C structure mirrors and entity and component operations behind `MecsWorld*`."""
+from std.bit import count_trailing_zeros
 from std.memory import OpaquePointer
 from std.ffi import external_call
 from std.sys import size_of
@@ -19,7 +20,9 @@ from ecs.slab import (
     COL_LOCAL_X,
     COL_VEL_X,
     COL_WORLD_X,
+    align_up_64,
     slab_col_f32,
+    slab_header,
     slab_mark_row_epoch,
 )
 from ecs.types import AllocPagesFn, FreePagesFn
@@ -129,10 +132,10 @@ def default_alloc(size_bytes: UInt64, align_bytes: UInt32) abi("C") -> Optional[
     var sz = (size_bytes + UInt64(al - 1)) & ~UInt64(al - 1)
     if sz == 0:
         sz = UInt64(al)
+    # Left as is: the ECS initializes what it reads, because caller allocators need not zero either.
     var p = external_call["KGEN_CompilerRT_AlignedAlloc", Int](Int(al), Int(sz))
     if p == 0:
         return None
-    zero_bytes(UInt64(p), Int(sz))
     return OpaquePointer[MutUntrackedOrigin](unsafe_from_address=p)
 
 
@@ -155,6 +158,26 @@ def copy_bytes(dst: UInt64, src: UInt64, n: Int):
 
 
 @always_inline
+def _copy_scalar[T: DType](dst: UInt64, src: UInt64):
+    var value = Pointer[Scalar[T], ImmAnyOrigin](unsafe_from_address=Int(src))[]
+    # The caller's buffer can have any alignment.
+    Pointer[Scalar[T], MutUntrackedOrigin](unsafe_from_address=Int(dst)).unsafe_store[alignment=1](0, value)
+
+
+@always_inline
+def copy_leaf(dst: UInt64, src: UInt64, size: Int):
+    """Copies one planar field of 1, 2, 4 or 8 bytes."""
+    if size == 4:
+        _copy_scalar[DType.uint32](dst, src)
+    elif size == 8:
+        _copy_scalar[DType.uint64](dst, src)
+    elif size == 2:
+        _copy_scalar[DType.uint16](dst, src)
+    else:
+        _copy_scalar[DType.uint8](dst, src)
+
+
+@always_inline
 def is_finite(x: Float32) -> Bool:
     return x == x and (x - x) == Float32(0.0)
 
@@ -170,6 +193,28 @@ def finite3(p: Pointer[Float32, ImmAnyOrigin]) -> Bool:
 @always_inline
 def registered(w: EcsWorld, cid: Int) -> Bool:
     return cid >= 0 and cid < MAX_COMPONENTS and w.comp_descs()[unsafe_offset=cid].name_hash != 0
+
+
+@always_inline
+def pop_component(mut mask: CompMask256) -> Int:
+    """Clears and returns the lowest id in `mask`, or -1 when it is empty."""
+    if mask.w0 != 0:
+        var bit = Int(count_trailing_zeros(mask.w0))
+        mask.w0 &= mask.w0 - 1
+        return bit
+    if mask.w1 != 0:
+        var bit = Int(count_trailing_zeros(mask.w1))
+        mask.w1 &= mask.w1 - 1
+        return 64 + bit
+    if mask.w2 != 0:
+        var bit = Int(count_trailing_zeros(mask.w2))
+        mask.w2 &= mask.w2 - 1
+        return 128 + bit
+    if mask.w3 != 0:
+        var bit = Int(count_trailing_zeros(mask.w3))
+        mask.w3 &= mask.w3 - 1
+        return 192 + bit
+    return -1
 
 
 def entity_mask(w: EcsWorld, entity: UInt64) -> CompMask256:
@@ -275,6 +320,12 @@ def builtin_lanes(cid: Int) -> Int:
     return 1 if cid == ID_DATA else 3
 
 
+@always_inline
+def lane_stride(slab: UInt64) -> Int:
+    """Floats between consecutive planar columns. The lanes of one built-in are adjacent columns."""
+    return Int(slab_header(slab)[].col_stride_64) << 4
+
+
 def set_component(h: Handle, entity: UInt64, cid: Int, data: UInt64) -> Int32:
     """Writes one component value, adding the component first when it is missing."""
     if data == 0:
@@ -300,8 +351,10 @@ def set_component(h: Handle, entity: UInt64, cid: Int, data: UInt64) -> Int32:
         if rc != MECS_OK:
             return rc
         var rec = h[].world.entities()[unsafe_offset=Int(entity_index(entity))]
+        var col = slab_col_f32(rec.slab_ptr, builtin_column(cid)).unsafe_offset(Int(rec.row_in_slab))
+        var stride = lane_stride(rec.slab_ptr)
         for k in range(builtin_lanes(cid)):
-            slab_col_f32(rec.slab_ptr, builtin_column(cid) + k)[unsafe_offset=Int(rec.row_in_slab)] = src[unsafe_offset=k]
+            col[unsafe_offset=k * stride] = src[unsafe_offset=k]
         slab_mark_row_epoch(rec.slab_ptr, Int(rec.row_in_slab), h[].world.change_epoch)
         return MECS_OK
     var d = h[].world.comp_descs()[unsafe_offset=cid]
@@ -344,16 +397,22 @@ def get_component(h: Handle, entity: UInt64, cid: Int, out_addr: UInt64) -> Int3
     if cid < 64:
         var rec = h[].world.entities()[unsafe_offset=Int(entity_index(entity))]
         var dst = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(out_addr))
+        var col = slab_col_f32(rec.slab_ptr, builtin_column(cid)).unsafe_offset(Int(rec.row_in_slab))
+        var stride = lane_stride(rec.slab_ptr)
         for k in range(builtin_lanes(cid)):
-            dst[unsafe_offset=k] = slab_col_f32(rec.slab_ptr, builtin_column(cid) + k)[unsafe_offset=Int(rec.row_in_slab)]
+            dst[unsafe_offset=k] = col[unsafe_offset=k * stride]
         return MECS_OK
     var d = h[].world.comp_descs()[unsafe_offset=cid]
     if d.storage_kind == STORAGE_TABLE_PLANAR_SOA:
         zero_bytes(out_addr, size)
-        var lay = h[].world.comp_planar_layouts()[unsafe_offset=cid]
-        for k in range(Int(lay.leaf_count)):
-            var leaf = ecs_get_planar_leaf_ptr(h[].world, entity, cid, k)
-            copy_bytes(out_addr + UInt64(lay.leaf_struct_offsets[k]), leaf, Int(lay.leaf_sizes[k]))
+        var rec = h[].world.entities()[unsafe_offset=Int(entity_index(entity))]
+        var lay = h[].world.comp_planar_layouts().unsafe_offset(cid)
+        var capacity = Int(slab_header(rec.slab_ptr)[].entity_capacity)
+        var leaf = ecs_get_planar_leaf_ptr(h[].world, entity, cid, 0) - UInt64(Int(rec.row_in_slab) * Int(lay[].leaf_sizes[0]))
+        for k in range(Int(lay[].leaf_count)):
+            var leaf_bytes = Int(lay[].leaf_sizes[k])
+            copy_leaf(out_addr + UInt64(lay[].leaf_struct_offsets[k]), leaf + UInt64(Int(rec.row_in_slab) * leaf_bytes), leaf_bytes)
+            leaf += UInt64(align_up_64(capacity * leaf_bytes))
         return MECS_OK
     var src_addr: UInt64
     if d.storage_kind == STORAGE_SPARSE_SET:
