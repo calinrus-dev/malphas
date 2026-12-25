@@ -33,6 +33,7 @@ LAYER_ALLOWED_DEPS: dict[str, frozenset[str]] = {
     "animation": frozenset({"math", "animation"}),
     "nav": frozenset({"math", "nav"}),
     "hud": frozenset({"math", "hud"}),
+    "tween": frozenset({"math", "tween"}),
     # runtime/abi (Host binary ABI mirror)
     "abi": frozenset({"abi"}),
     # modules/ (Opt-in engine modules — zero workbench dependency)

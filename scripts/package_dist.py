@@ -53,6 +53,7 @@ STANDALONE_PACKAGES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("animation", "packages", ("math",)),
     ("nav", "packages", ("math",)),
     ("hud", "packages", ("math",)),
+    ("tween", "packages", ("math",)),
 )
 
 

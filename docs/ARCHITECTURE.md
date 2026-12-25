@@ -44,7 +44,7 @@ Run tasks from the repository root with recursive submodules. [pixi.toml](../pix
 
 The SDK builds independently of the editor and Player cores.
 
-- **`packages/`**: Ten standalone Mojo libraries (`math`, `vfs`, `input`, `render_graph`, `sirius`, `ecs`, `physics`, `animation`, `nav`, `hud`) plus external **`stolas_ui`** (`deps/stolas/src/ui/`) and **`phoenix_audio`** (`deps/phoenix/src/phx_audio/`), all precompiled to `.mojoc` via `pixi run build-packages` with strictly `0` engine, ABI, or workbench imports.
+- **`packages/`**: Eleven standalone Mojo libraries (`math`, `vfs`, `input`, `render_graph`, `sirius`, `ecs`, `physics`, `animation`, `nav`, `hud`, `tween`) plus external **`stolas_ui`** (`deps/stolas/src/ui/`) and **`phoenix_audio`** (`deps/phoenix/src/phx_audio/`), all precompiled to `.mojoc` via `pixi run build-packages` with strictly `0` engine, ABI, or workbench imports.
 - **`sdk/`** — Two C interfaces for Planar ECS and physics. The public headers cover borrowed storage views, snapshots, raycasts, sphere sweeps and character movement.
 - **`modules/`** — Opt-in engine integration modules (`scene/`, `renderer/`, `anim_runtime/`, `audio/`) wiring standalone packages to ECS and the host ABI (`modules/scene/` depends only on `packages/{math,ecs}`, enabling headless servers without renderer/audio).
 - **`runtime/`** — Final composition (`abi/` host C-ABI mirror, `runtime/player/entry_player.mojo` standalone Player, `workbench/` Malphas Workbench SDF editor & bilingual command bus). Offline asset baking (`scripts/malphas_baker.py`) and release bundling (`scripts/package_dist.py`) are never linked into runtime binaries.
@@ -73,7 +73,7 @@ sdk/include/malphas_physics.h  <--> sdk/capi/malphas_physics_capi.mojo  --> pack
 
 ### Package and module matrix
 
-The matrix lists permitted imports, including the package itself. For the twelve standalone libraries, [check_standalone_packages.py](../scripts/check_standalone_packages.py) runs one isolated program per entry. The math check uses an inline smoke test. [check_hygiene.py](../scripts/check_hygiene.py) defines the module and runtime import rules.
+The matrix lists permitted imports, including the package itself. For the thirteen standalone libraries, [check_standalone_packages.py](../scripts/check_standalone_packages.py) runs one isolated program per entry. The math check uses an inline smoke test. [check_hygiene.py](../scripts/check_hygiene.py) defines the module and runtime import rules.
 
 | Package / Module | Path | Allowed Engine Imports | Isolation Contract |
 | :--- | :--- | :--- | :--- |
@@ -89,6 +89,7 @@ The matrix lists permitted imports, including the package itself. For the twelve
 | **`malphas_animation`** *(Standalone)* | `packages/animation/` | `math`, `animation` | Depends only on `math`. `SkeletonAsset` + `Mat3x4` Inverse Bind Matrices, SoA clips, Hermite/Ease/Linear curves, `PoseBuffer`, `BoneMask` partial-body/additive layers, root motion, `AnimStateMachine`, Two-Bone & LookAt IK. |
 | **`malphas_nav`** *(Standalone)* | `packages/nav/` | `math`, `nav` | Depends only on `math`. Grid baked from AABB obstacles, integer A* with string pulling over caller-owned storage, and crowd steering with reciprocal velocity obstacles. |
 | **`malphas_hud`** *(Standalone)* | `packages/hud/` | `math`, `hud` | Depends only on `math`. 32B clipped `HudQuad` list in caller storage, nine-point anchors, bars, minimap, world markers held at the screen edge, built-in 5x7 ASCII font. No I/O and no allocation. |
+| **`malphas_tween`** *(Standalone)* | `packages/tween/` | `math`, `tween` | Depends only on `math`. 25 easing curves and cubic Bezier timing, closed-form damped springs for floats, vectors and rotations, inline `TweenPool[CAPACITY]` with generational handles and completion events, `Timeline`, `TimeScaleController`. Same bits at `-O0` and `-O3`. |
 | **Platform ABI** | `runtime/abi/` | `abi` only | Binary ABI mirrors (`MalphasHostTable`, `MalphasHostIoTable`, `MalphasAudioTable`, `MalphasHostRenderTable`, `MalphasSkinDesc`, `MalphasAnimClipDesc`, `MalphasFrameState`, `MalphasVkCaps`, `MalphasInputEvent`) and `comptime` assertions. |
 | **Scene Module** | `modules/scene/` | `math`, `ecs`, `scene` | 48B/64B Planar SoA scene components (`SceneLight`, `PbrMaterial`, `SceneCamera`, `SceneEnvironment`, `SceneAnimator`). Zero renderer/ABI dependency. |
 | **Renderer Module** | `modules/renderer/` | `abi`, `math`, `ecs`, `sirius`, `render_graph`, `scene`, `renderer` | Zero-extract GPU scene mirror (`UploadRing[2]`), `FramePushConstants128`, camera projection, Visibility Buffer & 3D gizmo projection. Never imports `workbench`. |

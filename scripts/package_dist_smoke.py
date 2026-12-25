@@ -31,6 +31,7 @@ from physics import (
 from animation import AnimStateMachine, PoseBuffer, verify_anim_core_layouts
 from nav import NavAgentShape
 from hud import verify_hud_layouts
+from tween import TweenDesc, TweenPool
 
 
 def main() raises:
@@ -57,6 +58,8 @@ def main() raises:
     var fsm = AnimStateMachine()
     var pose = PoseBuffer(4)
     _ = fsm.state_count + pose.bone_count
+    var tweens = TweenPool[8]()
+    _ = tweens.play(TweenDesc(0.0, 1.0, 0.5))
     var probe = AcousticEnvProbe.default_room()
     _ = imap.axis(0)
     _ = pworld.body_count
@@ -87,5 +90,5 @@ def main() raises:
     if mpak_read_slice(rdr, "mesh/0.mmesh", sl) != VFS_OK or sl.size < 64:
         raise Error("missing mesh/0.mmesh in bundled showcase.mpak")
     external_call["free", NoneType](OpaquePointer[MutUntrackedOrigin](unsafe_from_address=buf))
-    print("PASS EXTERNAL PACKAGE CONSUMER | imported 12 .mojoc packages & verified bundled showcase.mpak")
+    print("PASS EXTERNAL PACKAGE CONSUMER | imported 13 .mojoc packages & verified bundled showcase.mpak")
 """
