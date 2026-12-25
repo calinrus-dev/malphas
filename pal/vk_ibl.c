@@ -4,6 +4,7 @@
 
 #include "vk_ibl.h"
 #include "vk_internal.h"
+#include "pal_jobs.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,6 +59,65 @@ static void ibl_rgbe_to_rgb(const uint8_t rgbe[4], float out[3]) {
     out[2] = (float)rgbe[2] * f;
 }
 
+typedef struct IblRows {
+    const uint8_t* rgbe;
+    uint16_t*      dst;
+    uint32_t       w;
+} IblRows;
+
+static void ibl_convert_rows(void* ctx, uint32_t begin, uint32_t end, uint32_t worker_id) {
+    const IblRows* rows = (const IblRows*)ctx;
+    (void)worker_id;
+    for (size_t i = (size_t)begin * rows->w; i < (size_t)end * rows->w; ++i) {
+        float rgb[3];
+        ibl_rgbe_to_rgb(rows->rgbe + i * 4u, rgb);
+        uint16_t* p = rows->dst + i * 4u;
+        p[0] = ibl_f32_to_f16(rgb[0]);
+        p[1] = ibl_f32_to_f16(rgb[1]);
+        p[2] = ibl_f32_to_f16(rgb[2]);
+        p[3] = 0x3C00u; /* 1.0h */
+    }
+}
+
+/* Decodes one scanline at `src` and returns the bytes it takes, or 0 if it is damaged. */
+static size_t ibl_decode_scanline(const uint8_t* src, size_t size, uint8_t* scan, uint32_t w) {
+    if (size < 4u) return 0u;
+    if (src[0] != 2u || src[1] != 2u || (((uint32_t)src[2] << 8u) | src[3]) != w) {
+        /* Uncompressed scanline */
+        const size_t bytes = (size_t)w * 4u;
+        if (size < bytes) return 0u;
+        memcpy(scan, src, bytes);
+        return bytes;
+    }
+    /* New-style adaptive RLE scanline */
+    size_t at = 4u;
+    for (uint32_t ch = 0u; ch < 4u; ++ch) {
+        for (uint32_t x = 0u; x < w;) {
+            if (size - at < 2u) return 0u;
+            const uint32_t b    = src[at++];
+            const uint32_t run  = b > 128u;
+            const uint32_t cnt  = run ? b - 128u : b;
+            const size_t   take = run ? 1u : cnt;
+            if (cnt == 0u || cnt > w - x || take > size - at) return 0u;
+            for (uint32_t k = 0u; k < cnt; ++k) scan[(size_t)(x + k) * 4u + ch] = src[at + (run ? 0u : k)];
+            at += take;
+            x  += cnt;
+        }
+    }
+    return at;
+}
+
+static uint8_t* ibl_read_tail(FILE* fp, size_t* out_size) {
+    const long begin = ftell(fp);
+    if (begin < 0 || fseek(fp, 0, SEEK_END) != 0) return NULL;
+    const long end = ftell(fp);
+    if (end <= begin || fseek(fp, begin, SEEK_SET) != 0) return NULL;
+    *out_size = (size_t)(end - begin);
+    uint8_t* data = (uint8_t*)malloc(*out_size);
+    if (data && fread(data, 1u, *out_size, fp) != *out_size) { free(data); return NULL; }
+    return data;
+}
+
 static int32_t ibl_parse_radiance_hdr(const char* path, uint16_t** out_rgba16f, uint32_t* out_w, uint32_t* out_h) {
     FILE* fp = fopen(path, "rb");
     if (!fp) return -1;
@@ -82,65 +142,32 @@ static int32_t ibl_parse_radiance_hdr(const char* path, uint16_t** out_rgba16f, 
         return -2;
     }
 
-    uint16_t* dst = (uint16_t*)malloc((size_t)w * (size_t)h * 4u * sizeof(uint16_t));
-    uint8_t*  scan = (uint8_t*)malloc((size_t)w * 4u);
-    if (!dst || !scan) {
-        free(dst); free(scan); fclose(fp);
-        return -3;
-    }
-
-    for (uint32_t y = 0u; y < h; ++y) {
-        uint8_t hdr4[4];
-        if (fread(hdr4, 1u, 4u, fp) != 4u) { free(dst); free(scan); fclose(fp); return -4; }
-        if (hdr4[0] == 2u && hdr4[1] == 2u && (((uint32_t)hdr4[2] << 8u) | hdr4[3]) == w) {
-            /* New-style adaptive RLE scanline */
-            for (uint32_t ch = 0u; ch < 4u; ++ch) {
-                uint32_t x = 0u;
-                while (x < w) {
-                    int b = fgetc(fp);
-                    if (b == EOF) { free(dst); free(scan); fclose(fp); return -5; }
-                    if (b > 128) {
-                        uint32_t cnt = (uint32_t)(b - 128);
-                        int val = fgetc(fp);
-                        if (val == EOF || cnt > w - x) { free(dst); free(scan); fclose(fp); return -6; }
-                        for (uint32_t k = 0u; k < cnt; ++k) scan[(x + k) * 4u + ch] = (uint8_t)val;
-                        x += cnt;
-                    } else {
-                        uint32_t cnt = (uint32_t)b;
-                        if (cnt == 0u || cnt > w - x) { free(dst); free(scan); fclose(fp); return -7; }
-                        for (uint32_t k = 0u; k < cnt; ++k) {
-                            int val = fgetc(fp);
-                            if (val == EOF) { free(dst); free(scan); fclose(fp); return -8; }
-                            scan[(x + k) * 4u + ch] = (uint8_t)val;
-                        }
-                        x += cnt;
-                    }
-                }
-            }
-        } else {
-            /* Uncompressed scanline */
-            scan[0] = hdr4[0]; scan[1] = hdr4[1]; scan[2] = hdr4[2]; scan[3] = hdr4[3];
-            if (w > 1u && fread(scan + 4u, 4u, (size_t)(w - 1u), fp) != (size_t)(w - 1u)) {
-                free(dst); free(scan); fclose(fp); return -9;
-            }
-        }
-        uint16_t* row = dst + (size_t)y * (size_t)w * 4u;
-        for (uint32_t x = 0u; x < w; ++x) {
-            float rgb[3];
-            ibl_rgbe_to_rgb(scan + (size_t)x * 4u, rgb);
-            row[x * 4u + 0u] = ibl_f32_to_f16(rgb[0]);
-            row[x * 4u + 1u] = ibl_f32_to_f16(rgb[1]);
-            row[x * 4u + 2u] = ibl_f32_to_f16(rgb[2]);
-            row[x * 4u + 3u] = 0x3C00u; /* 1.0h */
-        }
-    }
-
-    free(scan);
+    size_t    size = 0u, at = 0u;
+    uint8_t*  data = ibl_read_tail(fp, &size);
+    uint16_t* dst  = (uint16_t*)malloc((size_t)w * (size_t)h * 4u * sizeof(uint16_t));
+    uint8_t*  rgbe = (uint8_t*)malloc((size_t)w * (size_t)h * 4u);
+    int32_t   rc   = data && dst && rgbe ? 0 : -3;
     fclose(fp);
-    *out_rgba16f = dst;
-    *out_w = w;
-    *out_h = h;
-    return 0;
+    for (uint32_t y = 0u; rc == 0 && y < h; ++y) {
+        const size_t used = ibl_decode_scanline(data + at, size - at, rgbe + (size_t)y * w * 4u, w);
+        if (used == 0u) rc = -4;
+        at += used;
+    }
+    if (rc == 0) {
+        IblRows rows = { rgbe, dst, w };
+        MalphasJobFn job = ibl_convert_rows;
+        void* fn = NULL;
+        memcpy(&fn, &job, sizeof(fn));
+        malphas_job_pool_dispatch(fn, &rows, h, 16u);
+        *out_rgba16f = dst;
+        *out_w = w;
+        *out_h = h;
+    } else {
+        free(dst);
+    }
+    free(rgbe);
+    free(data);
+    return rc;
 }
 
 static int32_t ibl_generate_studio_hdri(uint16_t** out_rgba16f, uint32_t* out_w, uint32_t* out_h) {
