@@ -266,7 +266,11 @@ def _promote_or_chain_adaptive(
     var chained = _arena_alloc_slab(world, alloc_fn, SLAB_LARGE_BYTES)
     if chained == 0:
         return 0
-    _init_adaptive_slab(chained, SLAB_LARGE_BYTES, arch_p)
+    var b_cols = Int(arch_p[].blob_col_count)
+    if b_cols > 0 and Int(hdr[].capacity_bytes) == SLAB_LARGE_BYTES:
+        slab_init_tiles(chained, SLAB_LARGE_BYTES, Int(hdr[].entity_capacity) >> 3, arch_p[].comp_mask, b_cols, 0, 0)
+    else:
+        _init_adaptive_slab(chained, SLAB_LARGE_BYTES, arch_p)
     slab_header(chained)[].prev_slab_ptr = tail
     hdr[].next_slab_ptr = chained
     arch_p[].tail_slab_ptr = chained

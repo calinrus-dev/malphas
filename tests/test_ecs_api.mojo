@@ -863,6 +863,29 @@ def test_hierarchy_skips_ancestors_without_the_columns() raises:
     assert_equal(world.get[WorldPos](grand).value().x, Float32(2.0))
 
 
+def test_hierarchy_runs_down_chains_of_consecutive_rows() raises:
+    comptime N = 60
+    var world = _make_world()
+    var ents = List[Entity](capacity=N)
+    var parents = List[Int](capacity=N)
+    for i in range(N):
+        # Ten rows per tree: a chain with one branch at its seventh node.
+        parents.append(-1 if i % 10 == 0 else (i - 3 if i % 10 == 6 else i - 1))
+        ents.append(world.spawn(Pos(Float32(i), 0.0, 0.0), WorldPos(0.0, 0.0, 0.0)))
+        if parents[i] >= 0:
+            assert_true(world.reparent(ents[i], ents[parents[i]]))
+    parents[24] = 13
+    assert_true(world.reparent(ents[24], ents[13]))
+    assert_equal(world.propagate_hierarchy[Pos, WorldPos](), UInt32(N))
+    for i in range(N):
+        var expected: Float32 = 0.0
+        var j = i
+        while j >= 0:
+            expected += Float32(j)
+            j = parents[j]
+        assert_equal(world.get[WorldPos](ents[i]).value().x, expected)
+
+
 def test_hierarchy_with_more_than_65535_slab_pairs() raises:
     comptime KIDS = 70000
     var world = _make_world(KIDS + 8)
