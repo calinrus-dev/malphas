@@ -44,7 +44,8 @@ from renderer.planner import (
     rhi_step_and_sync, rhi_sync_frame_inputs,
     write_ortho_2d_camera_gpu,
 )
-from anim_runtime.skin_runtime import skin_runtime_sync, skin_runtime_sync_ecs, skin_runtime_tick
+from anim_runtime.skin_runtime import skin_runtime_sync, skin_runtime_sync_ecs
+from workbench.anim_cues import anim_cues_tick_with_skin
 from scene.scene_components import (
     rhi_register_scene_components,
     rhi_seed_sanctum_lighting,
@@ -222,6 +223,7 @@ def editor_world_destroy(mut state: EditorWorldState, free_fn: FreePagesFn):
     """Releases all PAL memory owned by EditorWorldState (0 leaks)."""
     state.editor_ids.release(free_fn)
     state.prefab_overrides.release(free_fn)
+    state.anim_cues.release(free_fn)
     state.tree_selection.release(free_fn)
     if state.tree_rows_ptr != 0:
         free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(state.tree_rows_ptr)), state.tree_rows_bytes)
@@ -523,7 +525,7 @@ def step_workbench_world(
     var skin_animated = 0
     if state.mode != EDITOR_MODE_PAUSED:
         _ = skin_runtime_sync_ecs(state.ecs, state.skin)
-        skin_animated = skin_runtime_tick(state.skin, frame, frame.dt_seconds)
+        skin_animated = anim_cues_tick_with_skin(state.anim_cues, state.skin, frame, frame.dt_seconds)
     var can_try_idle = (
         (frame.frame_flags & FRAME_FLAG_CLOSE_REQUEST) == 0
         and scene_sim_running(state.ecs) == 0
@@ -689,7 +691,7 @@ def step_workbench_world(
     if single_step:
         frame.dt_seconds = 1.0 / 60.0
         _ = skin_runtime_sync_ecs(state.ecs, state.skin)
-        _ = skin_runtime_tick(state.skin, frame, frame.dt_seconds)
+        _ = anim_cues_tick_with_skin(state.anim_cues, state.skin, frame, frame.dt_seconds)
         scene_set_sim_running(state.ecs, 1)
         state.mode = EDITOR_MODE_PLAY
     if state.mode == EDITOR_MODE_PLAY:

@@ -17,8 +17,11 @@ from scene_fixtures import (
 )
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from workbench.app import editor_world_destroy, editor_world_init
+from animation.cues import AnimCue
+from animation.curves import WRAP_CLAMP, WRAP_LOOP
+from workbench.anim_cues import ANIM_CUE_MAX_PER_SLOT, ANIM_CUE_MAX_SLOTS, anim_cues_tick_with_skin
 from workbench.commands import (
-    CMD_CHECKPOINT_RESTORE, CMD_CHECKPOINT_SAVE, CMD_LOAD_SCENE, CMD_NEW_SCENE, CMD_SAVE_SCENE,
+    CMD_ANIM_CUE, CMD_CHECKPOINT_RESTORE, CMD_CHECKPOINT_SAVE, CMD_LOAD_SCENE, CMD_NEW_SCENE, CMD_SAVE_SCENE,
     CMD_SRC_AGENT, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command,
 )
 from workbench.documents import FILE_OPEN, FILE_SAVE_AS, document_dirty, submit_filename
@@ -27,6 +30,88 @@ from workbench.state import (
     EditorWorldState, editor_overrides_clear, editor_overrides_set, editor_overrides_span,
 )
 from workbench.workspace_io import workbench_workspace_tick
+
+
+def check_anim_cues(mut frame: FrameState) raises:
+    var state = EditorWorldState()
+    assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
+
+    # Add cues out of order (0.9 before 0.1) via CMD_ANIM_CUE; track must keep sorted order.
+    var c0 = EditorCommand.make(CMD_ANIM_CUE, CMD_SRC_HUMAN)
+    c0.arg0 = 0; c0.arg1 = 0; c0.f0 = Float32(0.9); c0.f1 = Float32(0); c0.merge_key = 0xAA01
+    assert_true(editor_dispatch_command(state, frame, c0, _test_alloc_pages, _test_free_pages).ok)
+    var c1 = EditorCommand.make(CMD_ANIM_CUE, CMD_SRC_HUMAN)
+    c1.arg0 = 0; c1.arg1 = 0; c1.f0 = Float32(0.1); c1.f1 = Float32(1); c1.merge_key = 0xAA02
+    assert_true(editor_dispatch_command(state, frame, c1, _test_alloc_pages, _test_free_pages).ok)
+    var c2 = EditorCommand.make(CMD_ANIM_CUE, CMD_SRC_HUMAN)
+    c2.arg0 = 0; c2.arg1 = 0; c2.f0 = Float32(1.0); c2.f1 = Float32(2); c2.merge_key = 0xAA03
+    assert_true(editor_dispatch_command(state, frame, c2, _test_alloc_pages, _test_free_pages).ok)
+    assert_equal(state.anim_cues.slot_count(0), 3)
+    assert_equal(state.anim_cues.get(0, 0).tag_hash, UInt64(0xAA02))
+    assert_equal(state.anim_cues.get(0, 1).tag_hash, UInt64(0xAA01))
+    assert_equal(state.anim_cues.get(0, 2).tag_hash, UInt64(0xAA03))
+
+    # Reject bad slot, negative time, NaN, and out-of-range removal.
+    var bad = EditorCommand.make(CMD_ANIM_CUE, CMD_SRC_HUMAN)
+    bad.arg0 = UInt32(ANIM_CUE_MAX_SLOTS); bad.arg1 = 0; bad.f0 = Float32(0.2)
+    assert_false(editor_dispatch_command(state, frame, bad, _test_alloc_pages, _test_free_pages).ok)
+    bad.arg0 = 0; bad.f0 = Float32(-0.1)
+    assert_false(editor_dispatch_command(state, frame, bad, _test_alloc_pages, _test_free_pages).ok)
+    bad.f0 = Float32(0.0) / Float32(0.0)
+    assert_false(editor_dispatch_command(state, frame, bad, _test_alloc_pages, _test_free_pages).ok)
+    bad.arg1 = 0; bad.f0 = Float32(0.2); bad.f1 = Float32(0.0); bad.f3 = Float32(1e20)
+    assert_false(editor_dispatch_command(state, frame, bad, _test_alloc_pages, _test_free_pages).ok)
+    bad.arg1 = 1; bad.f0 = Float32(1e20)
+    assert_false(editor_dispatch_command(state, frame, bad, _test_alloc_pages, _test_free_pages).ok)
+    bad.arg1 = 1; bad.f0 = Float32(9.0)
+    assert_false(editor_dispatch_command(state, frame, bad, _test_alloc_pages, _test_free_pages).ok)
+
+    # Unattached skin / missing render table must not fire authored cues.
+    state.anim_cues.last_fired_count = 0
+    state.anim_cues.last_fired_hash = 0
+    assert_equal(anim_cues_tick_with_skin(state.anim_cues, state.skin, frame, Float32(0.5)), 0)
+    assert_equal(state.anim_cues.last_fired_count, UInt32(0))
+    assert_equal(state.anim_cues.last_fired_hash, UInt64(0))
+
+    # Pre-wrap loop crossing from 0.9 to 1.1 over 1.0 s fires 0.9, 1.0, then 0.1 in playback order.
+    var fired = Array[AnimCue, 8](fill=AnimCue(0, 0.0, 0, 0, 0.0))
+    var n_loop = state.anim_cues.step_slot(0, Float32(0.9), Float32(1.1), Float32(1.0), WRAP_LOOP, Span(fired))
+    assert_equal(n_loop, 3)
+    assert_equal(fired[0].tag_hash, UInt64(0xAA01))
+    assert_equal(fired[1].tag_hash, UInt64(0xAA03))
+    assert_equal(fired[2].tag_hash, UInt64(0xAA02))
+    assert_equal(state.anim_cues.last_fired_count, UInt32(3))
+    assert_equal(state.anim_cues.last_fired_hash, UInt64(0xAA02))
+
+    # Clamped clip fires end cue (1.0) on arrival.
+    var n_clamp = state.anim_cues.step_slot(0, Float32(0.85), Float32(1.2), Float32(1.0), WRAP_CLAMP, Span(fired))
+    assert_equal(n_clamp, 2)
+    assert_equal(fired[0].tag_hash, UInt64(0xAA01))
+    assert_equal(fired[1].tag_hash, UInt64(0xAA03))
+
+    # Remove cue 1 (0.9) and verify capacity cap rejection at ANIM_CUE_MAX_PER_SLOT.
+    var rm = EditorCommand.make(CMD_ANIM_CUE, CMD_SRC_HUMAN)
+    rm.arg0 = 0; rm.arg1 = 1; rm.f0 = Float32(1.0)
+    assert_true(editor_dispatch_command(state, frame, rm, _test_alloc_pages, _test_free_pages).ok)
+    assert_equal(state.anim_cues.slot_count(0), 2)
+    assert_equal(state.anim_cues.get(0, 1).tag_hash, UInt64(0xAA03))
+    for k in range(ANIM_CUE_MAX_PER_SLOT - 2):
+        var fill = EditorCommand.make(CMD_ANIM_CUE, CMD_SRC_HUMAN)
+        fill.arg0 = 0; fill.arg1 = 0; fill.f0 = Float32(0.01) * Float32(k + 1); fill.merge_key = UInt64(100 + k)
+        assert_true(editor_dispatch_command(state, frame, fill, _test_alloc_pages, _test_free_pages).ok)
+    var over = EditorCommand.make(CMD_ANIM_CUE, CMD_SRC_HUMAN)
+    over.arg0 = 0; over.arg1 = 0; over.f0 = Float32(0.5); over.merge_key = 999
+    assert_false(editor_dispatch_command(state, frame, over, _test_alloc_pages, _test_free_pages).ok)
+
+    # Clear slot and destroy; PAL tracker must return to zero net bytes.
+    var clr = EditorCommand.make(CMD_ANIM_CUE, CMD_SRC_HUMAN)
+    clr.arg0 = 0; clr.arg1 = 2
+    assert_true(editor_dispatch_command(state, frame, clr, _test_alloc_pages, _test_free_pages).ok)
+    assert_equal(state.anim_cues.slot_count(0), 0)
+    assert_true(state.anim_cues.ptr != 0)
+    editor_world_destroy(state, _test_free_pages)
+    assert_equal(state.anim_cues.ptr, UInt64(0))
+    assert_equal(state.anim_cues.cap, UInt64(0))
 
 
 def ticks(mut state: EditorWorldState, mut frame: FrameState, count: Int):
@@ -289,6 +374,8 @@ def main() raises:
     except e: failed += "\n  player: " + String(e)
     try: check_prefab_overrides_roundtrip(frame, dir)
     except e: failed += "\n  prefab overrides: " + String(e)
+    try: check_anim_cues(frame)
+    except e: failed += "\n  anim cues: " + String(e)
     if failed:
         raise Error("Scene safety failures:" + failed)
 

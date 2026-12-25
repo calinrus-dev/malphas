@@ -26,6 +26,7 @@ from ecs.world import (
 )
 from scene.scene_components import SceneCompIds, rhi_lookup_scene_comp_ids
 from anim_runtime.skin_runtime import skin_runtime_get_slot
+from workbench.anim_cues import anim_cues_card_extra_h, anim_cues_draw_section
 from scene.scene_state import scene_root
 from sirius.light_guide import LightGuideCell
 from ui.ui import (
@@ -418,7 +419,7 @@ def draw_inspector_panel(
         var n_clips = min(Int(sl.desc.clip_count) if sl.desc.clip_count > 0 else 1, 4)
         var n_morphs = min(Int(sl.desc.morph_target_count), 4)
         var row_h = state.ui_ctx.theme.scaled(22.0)
-        var card_h = state.ui_ctx.theme.scaled(56.0) + (row_h + gap if n_clips > 1 else Float32(0.0)) + Float32(n_morphs) * (row_h + gap)
+        var card_h = state.ui_ctx.theme.scaled(56.0) + (row_h + gap if n_clips > 1 else Float32(0.0)) + Float32(n_morphs) * (row_h + gap) + anim_cues_card_extra_h(state.anim_cues, 0, row_h, gap)
         var ar = ui_next_rect(state.ui_ctx, 0.0, card_h)
         ui_panel(state.ui_ctx, ar, state.ui_ctx.theme.bg_card, state.ui_ctx.theme.border_subtle, state.ui_ctx.theme.radius_md, 1)
         var ay = ar.y + state.ui_ctx.theme.scaled(5.0)
@@ -454,6 +455,9 @@ def draw_inspector_panel(
                 mc.arg0 = 0; mc.arg1 = 3; mc.f0 = Float32(mi); mc.f1 = mw
                 _ = editor_dispatch_command(state, frame, mc, alloc_fn, free_fn)
             ay += row_h + gap
+        var cue_cmd = anim_cues_draw_section(state.anim_cues, state.ui_ctx, 0, sl.time_s, UiRect(ar.x + pad, ay, aw, row_h), gap)
+        if cue_cmd:
+            _ = editor_dispatch_command(state, frame, cue_cmd.value(), alloc_fn, free_fn)
 
     if state.profiler_open == 0:
         ui_scroll_end(state.ui_ctx, state.insp_scroll)

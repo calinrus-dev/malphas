@@ -7,6 +7,7 @@ from ecs.archetype import INVALID_ENTITY
 from vfs.vfs import VFS_ERR_DUPLICATE, VFS_OK
 from workbench.arrange import CMD_ALIGN, CMD_DISTRIBUTE
 from workbench.command_types import (
+    CMD_ANIM_CUE,
     CMD_ATTACH_SCENE_COMP,
     CMD_AUDIO_BAKE_FDTD,
     CMD_AUDIO_IMPACT,
@@ -149,7 +150,7 @@ def editor_dispatch_command(
         if state.ai.writes_locked != 0 and (
             is_mut or cmd.kind == CMD_SET_THEME or cmd.kind == CMD_SET_SCENE_ICONS
             or cmd.kind == CMD_SET_MATERIAL_PREVIEW or cmd.kind == CMD_SET_INSPECTOR_SECTION
-            or cmd.kind == CMD_SET_CAMERA or cmd.kind == CMD_SET_VIEW_MODE or cmd.kind == CMD_SET_ANIM
+            or cmd.kind == CMD_SET_CAMERA or cmd.kind == CMD_SET_VIEW_MODE or cmd.kind == CMD_SET_ANIM or cmd.kind == CMD_ANIM_CUE
             or cmd.kind == CMD_PLAY_TOGGLE or cmd.kind == CMD_PLAY_STEP
         ):
             return CommandResult.fail(CMD_ERR_WRITES_LOCKED)

@@ -22,7 +22,10 @@ from math.vec import Vec3f
 from scene.scene_components import ANIM_COMP_FLAG_LAYER_ADDITIVE, SceneAnimator, rhi_lookup_scene_comp_ids
 from scene.scene_state import CAM_DIST_MAX, scene_state_get, scene_state_set
 from ui.ui import ui_set_theme
+from animation.cues import AnimCue
+from workbench.anim_cues import ANIM_CUE_MAX_PER_SLOT, ANIM_CUE_MAX_SLOTS
 from workbench.command_types import (
+    CMD_ANIM_CUE,
     CMD_AUDIO_BAKE_FDTD,
     CMD_AUDIO_IMPACT,
     CMD_ERR_FAILED,
@@ -147,6 +150,36 @@ def _cmd_set_anim(
     return CommandResult.success(owner, cmd.arg0)
 
 
+def _cmd_anim_cue(mut state: EditorWorldState, cmd: EditorCommand, alloc_fn: AllocPagesFn) -> CommandResult:
+    var slot = Int(cmd.arg0)
+    guard slot >= 0 and slot < ANIM_CUE_MAX_SLOTS else:
+        return CommandResult.fail(CMD_ERR_FAILED)
+    if cmd.arg1 == 0:
+        guard finite_value(cmd.f0) and finite_value(cmd.f1) and finite_value(cmd.f2) and finite_value(cmd.f3) else:
+            return CommandResult.fail(CMD_ERR_NON_FINITE)
+        guard cmd.f0 >= Float32(0.0) and cmd.f1 >= Float32(0.0) and cmd.f1 <= Float32(3.0) and cmd.f3 >= Float32(0.0) and cmd.f3 <= Float32(2147483520.0) else:
+            return CommandResult.fail(CMD_ERR_FAILED)
+        var cue = AnimCue(cmd.merge_key, cmd.f0, UInt32(Int(cmd.f1)), UInt32(Int(cmd.f3)), cmd.f2)
+        guard state.anim_cues.add(alloc_fn, slot, cue) else:
+            return CommandResult.fail(CMD_ERR_FAILED)
+        editor_set_status(state, "Animation: Cue added")
+        return CommandResult.success(INVALID_ENTITY, UInt32(state.anim_cues.slot_count(slot)))
+    if cmd.arg1 == 1:
+        guard finite_value(cmd.f0) and cmd.f0 >= Float32(0.0) else:
+            return CommandResult.fail(CMD_ERR_NON_FINITE)
+        guard cmd.f0 < Float32(ANIM_CUE_MAX_PER_SLOT) else:
+            return CommandResult.fail(CMD_ERR_FAILED)
+        guard state.anim_cues.remove_at(slot, Int(cmd.f0)) else:
+            return CommandResult.fail(CMD_ERR_FAILED)
+        editor_set_status(state, "Animation: Cue removed")
+        return CommandResult.success(INVALID_ENTITY, UInt32(state.anim_cues.slot_count(slot)))
+    if cmd.arg1 == 2:
+        state.anim_cues.clear_slot(slot)
+        editor_set_status(state, "Animation: Cues cleared")
+        return CommandResult.success(INVALID_ENTITY, 0)
+    return CommandResult.fail(CMD_ERR_FAILED)
+
+
 def dispatch_media_command(
     mut state: EditorWorldState,
     mut frame: FrameState,
@@ -262,4 +295,6 @@ def dispatch_media_command(
         return CommandResult.success(INVALID_ENTITY, state.audio.fdtd_ir_len)
     if cmd.kind == CMD_SET_ANIM:
         return _cmd_set_anim(state, cmd, alloc_fn, free_fn)
+    if cmd.kind == CMD_ANIM_CUE:
+        return _cmd_anim_cue(state, cmd, alloc_fn)
     return None

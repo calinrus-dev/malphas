@@ -55,6 +55,7 @@ comptime CMD_SET_SCENE_ICONS: UInt16 = 54
 comptime CMD_PLAY_STEP: UInt16 = 55
 comptime CMD_BIND_ROLE: UInt16 = 56
 comptime CMD_SET_ROTATION: UInt16 = 57
+comptime CMD_ANIM_CUE: UInt16 = 58
 
 comptime CMD_FLAG_CREATE_ONLY: UInt8 = 1  # CMD_SAVE_SCENE
 comptime CMD_FLAG_REPLACE: UInt8 = 2  # CMD_SAVE_SCENE: the user confirmed replacing the file

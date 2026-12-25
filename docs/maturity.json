@@ -629,7 +629,7 @@
         {
           "label": "UX, Setup & Hot-Reload",
           "short_lines": ["UX, Setup &", "Hot-Reload"],
-          "next": "Windows zero-Python ProjectIo hot-reload wiring and dock layout persistence",
+          "next": "100% verified (Win32 ProjectIo hot-reload, AssetWatcher, and dock layout persistence complete)",
           "criteria": [
             {
               "id": "shell_ux_shortcuts",
@@ -670,8 +670,31 @@
               "id": "win_hot_reload_dock_persist",
               "label": "Windows zero-Python ProjectIo & dock layout persistence",
               "weight": 15,
-              "status": "planned",
-              "checks": {}
+              "status": "verified",
+              "checks": {
+                "file_exists": [
+                  "pal/pal_win32.c",
+                  "pal/pal_win32_project.h",
+                  "runtime/workbench/workspace_io.mojo"
+                ],
+                "symbol_regex": [
+                  {
+                    "path": "pal/pal_win32_project.h",
+                    "pattern": "win32_project_refresh_stage"
+                  },
+                  {
+                    "path": "runtime/workbench/workspace_io.mojo",
+                    "pattern": "workbench_layout_save"
+                  }
+                ],
+                "test_file": [
+                  "tests/test_win32_pal_gates.c",
+                  "tests/test_workbench_ux.mojo"
+                ],
+                "ci_gate": [
+                  "verify-win64-pal"
+                ]
+              }
             }
           ]
         }
