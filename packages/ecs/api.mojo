@@ -8,50 +8,41 @@ types by `PlanarSchema[T]`, proves access disjointness at comptime, and exposes
 from std.benchmark import keep
 from std.sys import align_of, size_of
 from std.sys.intrinsics import llvm_intrinsic
-from ecs.access import (
-    ACCESS_CHANGED, ACCESS_MUT_RES, ACCESS_OPT_READ, ACCESS_READ_RES, ACCESS_WITHOUT,
-    AccessMarker, assert_disjoint_access, ecs_schedule_add_typed,
-)
-from ecs.archetype import Archetype, DEFAULT_MAX_ENTITIES, INVALID_ENTITY, ObserverFn, QueryCache, archetype_matches
+from ecs.access import ACCESS_CHANGED, ACCESS_MUT_RES, ACCESS_READ_RES, AccessMarker, ecs_schedule_add_typed
+from ecs.api_query import _EPOCH_LIMIT, _world_place, StorageOrigin, Query
+from ecs.api_spawner import Spawner
+from ecs.archetype import DEFAULT_MAX_ENTITIES, INVALID_ENTITY, ObserverFn
 from ecs.handle import (
-    Commands, ComponentId, EcsError, Entity, EventIter, EventWriter, OnDeletePolicy,
-    Res, ResMut, SystemCtx, TriggerKind, WorldRef, _ensure_comp_id, _is_child_of, _observer_trampoline, _owns_cid, _relation_id,
-    _spawner_all_planar_or_zst, _spawner_nonzero_count, _spawner_nth_nonzero,
+    Commands, ComponentId, EcsError, Entity, EventIter, EventWriter, OnDeletePolicy, Res, ResMut, SystemCtx,
+    TriggerKind, WorldRef, _ensure_comp_id, _is_child_of, _observer_trampoline, _owns_cid, _relation_id,
     _system_trampoline, _world_get_by_cid, is_sparse_type,
 )
 from ecs.planar_meta import PlanarSchema, assert_pod_component, schema_hash_of
 from ecs.planar_typed import ecs_get_inherited, ecs_set_typed
-from ecs.query import query_dispatch_arch_slabs
-from ecs.query_cursor import (
-    _Q_CACHE_ARCHS, _Q_MATCH_WORDS, _QueryCursor, _changed_tiles, _has_change_column, _has_sparse_filter,
-    _mark_mut_from_slots, _prefetch_next_slab, _resolve_arch_slots, _resolve_slab_from_slots,
-)
-from ecs.query_iter import MutRowIter, MutSlabIter, MutTileIter, ReadRowIter, ReadSlabIter, ReadTileIter
+from ecs.query_cursor import _has_change_column
 from ecs.registry import CompMask256, EcsSchedule, EventRecord, SystemRunFn, schedule_build
-from ecs.slab import COMP_DISABLED, COMP_PREFAB, slab_header
 from ecs.sparse_rel import REL_FLAG_ON_DELETE_CASCADE, WILDCARD_TARGET
 from ecs.typed_views import StorageClass
 from ecs.types import AllocPagesFn, DispatchJobsFn, FreePagesFn
-from ecs.views import MutSlab, MutTile, _query_has_changed, _query_has_mut, _query_writes_cold
-from ecs.world_core import EcsWorld, ecs_advance_epoch, ecs_is_alive, ecs_register_observer_comp_id, ecs_world_destroy, ecs_world_init
+from ecs.world_core import (
+    EcsWorld, ecs_advance_epoch, ecs_is_alive, ecs_register_observer_comp_id, ecs_world_destroy, ecs_world_init,
+)
 from ecs.world_hierarchy import ecs_propagate_planar_3f, ecs_remove_parent, ecs_reparent
 from ecs.world_despawn import ecs_despawn, ecs_despawn_recursive
 from ecs.world_mutate import ecs_insert_planar_fast, ecs_transition_comp_id
 from ecs.world_prefab import ecs_instantiate_prefab
-from ecs.world_runtime import ecs_cmd_flush, ecs_ensure_cmd_buffers, ecs_restart_epochs, ecs_schedule_run
+from ecs.world_runtime import ecs_cmd_flush, ecs_ensure_cmd_buffers, ecs_schedule_run
 from ecs.world_snapshot import ecs_world_snapshot_load, ecs_world_snapshot_save
 from ecs.world_spawn import (
-    ecs_resolve_archetype_256, ecs_spawn_batch_dynamic_256, ecs_spawn_batch_planar_1,
-    ecs_spawn_batch_planar_2, ecs_spawn_batch_planar_3, ecs_spawn_dynamic_archetype_256,
-    ecs_spawn_planar_1, ecs_spawn_planar_2, ecs_spawn_planar_3, ecs_spawn_planar_arch_0,
-    ecs_spawn_planar_arch_1, ecs_spawn_planar_arch_2, ecs_spawn_planar_arch_3,
+    ecs_resolve_archetype_256, ecs_spawn_batch_dynamic_256, ecs_spawn_batch_planar_1, ecs_spawn_batch_planar_2,
+    ecs_spawn_batch_planar_3, ecs_spawn_dynamic_archetype_256, ecs_spawn_planar_1, ecs_spawn_planar_2,
+    ecs_spawn_planar_3,
 )
 from ecs.world_storage import (
-    ecs_add_relation, ecs_events_swap_frame, ecs_find_component_by_hash,
-    ecs_find_event_channel_by_hash, ecs_find_relation_by_hash, ecs_find_resource_by_hash,
-    ecs_get_resource, ecs_get_sparse_component, ecs_has_relation, ecs_query_relation_sources,
-    ecs_query_relation_targets, ecs_register_event_channel, ecs_register_relation,
-    ecs_register_resource, ecs_remove_relation, ecs_remove_sparse_component, ecs_set_resource,
+    ecs_add_relation, ecs_events_swap_frame, ecs_find_component_by_hash, ecs_find_event_channel_by_hash,
+    ecs_find_relation_by_hash, ecs_find_resource_by_hash, ecs_get_resource, ecs_get_sparse_component,
+    ecs_has_relation, ecs_query_relation_sources, ecs_query_relation_targets, ecs_register_event_channel,
+    ecs_register_relation, ecs_register_resource, ecs_remove_relation, ecs_remove_sparse_component, ecs_set_resource,
 )
 
 
@@ -113,276 +104,8 @@ struct Schedule(Movable):
 
 
 # =========================================================================
-# `Query[*Ts]` & Cached `Spawner[*Ts]`
-# =========================================================================
-def _world_place[o: Origin]() -> ref [o] World:
-    """Names a `World` inside `origin_of`, which never runs it."""
-    return Pointer[World, o](unsafe_from_address=64)[]
-
-
-# Origin of the rows of a world. A call that may change the world invalidates it, so views used after one do not compile.
-# `Commands`, `EventWriter` and `ResMut` borrow sibling fields of `EcsWorld`, so their writes leave views valid.
-comptime StorageOrigin[o: Origin] = origin_of(_world_place[o]()._raw.archetypes_ptr)._get_owned_interior["storage"]
-
-
-struct Query[*Ts: AccessMarker](Copyable, Movable):
-    """Cached 256-bit ECS query with comptime aliasing proof, auto-dirty epochs, and 3 safe tiers.
-
-    `Sparse[T]` components live outside the archetype, so their markers need the row tier (`iter`/`read_iter`).
-    A query with `Changed[T]` closes the epoch that it reads, so every tier of it needs a mutable `World`. It does not
-    see what it writes itself through `Mut[T]`. Its first read in a world sees every row.
-    """
-
-    var _comp_ids: Array[Int16, len(Self.Ts)]
-    var _matches: SIMD[DType.uint64, _Q_MATCH_WORDS]
-    var _match_count: Int
-    var _arch_slots: Array[SIMD[DType.int8, _Q_CACHE_ARCHS], max(len(Self.Ts), 1)]
-    var _last_epoch: UInt32
-    var _epoch_world: UInt64    # world and clock that `_last_epoch` belongs to
-    var _epoch_clock: UInt32
-    var _synced_gen: UInt32
-    var _synced_world: UInt64
-
-    @always_inline
-    def __init__(out self):
-        assert_disjoint_access[*Self.Ts]()
-        self._comp_ids = Array[Int16, len(Self.Ts)](fill=-1)
-        self._matches = 0; self._match_count = 0
-        self._arch_slots = Array[SIMD[DType.int8, _Q_CACHE_ARCHS], max(len(Self.Ts), 1)](fill=-1)
-        self._last_epoch = 0; self._epoch_world = 0; self._epoch_clock = 0; self._synced_gen = 0; self._synced_world = 0
-
-    def _sync(mut self, world: World):
-        """Resolves component ids, matching archetypes and their slots for this world."""
-        comptime N = len(Self.Ts)
-        self._synced_gen = world._raw.archetype_generation; self._synced_world = world._id
-        self._matches = 0
-        var inc = CompMask256.zero(); var exc = CompMask256.from_lo(COMP_DISABLED | COMP_PREFAB)
-        var no_match = False
-        comptime for i in range(N):
-            comptime k = Self.Ts[i].ACCESS_KIND
-            var cid = Self.Ts[i].BUILTIN_CID if Self.Ts[i].BUILTIN_CID >= 0 else ecs_find_component_by_hash(world._raw, Self.Ts[i].TARGET_HASH)
-            self._comp_ids[i] = Int16(cid)
-            if cid < 0:
-                self._synced_world = 0      # another world: look again, it may register the type later
-                comptime if k != ACCESS_WITHOUT and k != ACCESS_OPT_READ:
-                    no_match = True
-            comptime if not is_sparse_type[Self.Ts[i].Target]():
-                if cid >= 0:
-                    comptime if k == ACCESS_WITHOUT:
-                        exc = exc.with_bit(cid)
-                    elif k != ACCESS_OPT_READ:
-                        inc = inc.with_bit(cid)
-                        if cid == 5 or cid == 6:
-                            exc = exc.without_bit(cid)
-        self._match_count = 0
-        if no_match:
-            return
-        var masks = QueryCache.create_256(inc, exc, CompMask256.zero(), 0)
-        var archs = world._raw.archetypes(); var m = 0
-        for a in range(Int(world._raw.archetype_count)):
-            if not archetype_matches(archs[unsafe_offset=a], masks):
-                continue
-            self._matches[a >> 6] |= UInt64(1) << UInt64(a & 63)
-            if m < _Q_CACHE_ARCHS:
-                var ap = Pointer[Archetype, ImmAnyOrigin](unsafe_from_address=Int(archs.unsafe_offset(a)))
-                var sl = _resolve_arch_slots[*Self.Ts](ap, self._comp_ids)
-                comptime for i in range(N):
-                    self._arch_slots[i][m] = sl[i]
-            m += 1
-        self._match_count = m
-
-    @always_inline
-    def _begin[o: Origin, //](mut self, ref [o] world: World) -> _QueryCursor[*Self.Ts]:
-        if self._synced_gen != world._raw.archetype_generation or self._synced_world != world._id:
-            self._sync(world)
-        var since = self._last_epoch; var cur = world._raw.change_epoch
-        comptime if _query_has_changed[*Self.Ts]():
-            comptime assert o.mut, "Changed[T] advances the epoch of the world that it reads; pass a mutable World"
-            ref live = Pointer(to=world).unsafe_mut_cast[True]()[]
-            if cur >= _EPOCH_LIMIT:
-                ecs_restart_epochs(live._raw); live._clock += 1
-                cur = live._raw.change_epoch
-            # A new world id or epoch restart opens a fresh window even if the allocator reuses a freed arena address.
-            var first_read = self._epoch_world != live._id or self._epoch_clock != live._clock or since >= cur
-            comptime for i in range(len(Self.Ts)):
-                comptime if Self.Ts[i].ACCESS_KIND == ACCESS_CHANGED:
-                    var cid = Int(self._comp_ids[i])
-                    if cid >= 0 and not live._watched.has(cid):
-                        first_read = True
-                        live._watched = live._watched.with_bit(cid)
-            if first_read:
-                since = 0; self._epoch_world = live._id; self._epoch_clock = live._clock
-            # A later write in this epoch would carry the stamp that this read has already consumed.
-            live._raw.change_epoch = cur + 1
-        self._last_epoch = cur
-        return _QueryCursor[*Self.Ts](
-            UInt64(Int(Pointer(to=world._raw))), self._matches, self._match_count, self._arch_slots, self._comp_ids, world._alloc, since, cur,
-        )
-
-    @always_inline
-    def _begin_slabs[o: Origin, //](mut self, ref [o] world: World) -> _QueryCursor[*Self.Ts]:
-        comptime assert not _has_sparse_filter[*Self.Ts](), "Sparse[T] markers filter rows; use iter or read_iter"
-        return self._begin(world)
-
-    # The mutable tiers take `Origin` with `where o.mut`: a `MutOrigin` argument counts as a change of the world, so an
-    # inner loop would end the views of the outer one.
-    @always_inline
-    def iter[o: Origin, //](mut self, ref [o] world: World) -> MutRowIter[StorageOrigin[o.unsafe_mut_cast[True]()], *Self.Ts] where o.mut:
-        return MutRowIter[StorageOrigin[o.unsafe_mut_cast[True]()], *Self.Ts](self._begin(world))
-
-    @always_inline
-    def read_iter[o: Origin, //](mut self, ref [o] world: World) -> ReadRowIter[ImmOrigin(StorageOrigin[o]), *Self.Ts]:
-        comptime assert not _query_has_mut[*Self.Ts](), "Query has Mut[T]; use iter(mut world)"
-        return ReadRowIter[ImmOrigin(StorageOrigin[o]), *Self.Ts](self._begin(world))
-
-    @always_inline
-    def slabs[o: Origin, //](mut self, ref [o] world: World) -> MutSlabIter[StorageOrigin[o.unsafe_mut_cast[True]()], *Self.Ts] where o.mut:
-        return MutSlabIter[StorageOrigin[o.unsafe_mut_cast[True]()], *Self.Ts](self._begin_slabs(world))
-
-    @always_inline
-    def read_slabs[o: Origin, //](mut self, ref [o] world: World) -> ReadSlabIter[ImmOrigin(StorageOrigin[o]), *Self.Ts]:
-        comptime assert not _query_has_mut[*Self.Ts](), "Query has Mut[T]; use slabs(mut world)"
-        return ReadSlabIter[ImmOrigin(StorageOrigin[o]), *Self.Ts](self._begin_slabs(world))
-
-    @always_inline
-    def tiles[o: Origin, //](mut self, ref [o] world: World) -> MutTileIter[StorageOrigin[o.unsafe_mut_cast[True]()], *Self.Ts] where o.mut:
-        return MutTileIter[StorageOrigin[o.unsafe_mut_cast[True]()], *Self.Ts](self._begin_slabs(world))
-
-    @always_inline
-    def read_tiles[o: Origin, //](mut self, ref [o] world: World) -> ReadTileIter[ImmOrigin(StorageOrigin[o]), *Self.Ts]:
-        comptime assert not _query_has_mut[*Self.Ts](), "Query has Mut[T]; use tiles(mut world)"
-        return ReadTileIter[ImmOrigin(StorageOrigin[o]), *Self.Ts](self._begin_slabs(world))
-
-    def each_slab[func: def[o: MutOrigin](MutSlab[o, *Self.Ts]) thin -> None](mut self, mut world: World):
-        var cur = self._begin_slabs(world)
-        while cur.next_slab():
-            var bases = Array[UInt64, len(Self.Ts)](fill=0)
-            cur.resolve(True, bases)
-            _mark_mut_from_slots[*Self.Ts](cur.cur_slab, cur.cur_slots, cur.cur_count, cur.cur_epoch)
-            func(MutSlab[MutAnyOrigin, *Self.Ts](cur.cur_slab, bases^, UInt32(cur.cur_count), UInt32(cur.cur_cap)))
-
-    def each_slab_ctx[Ctx: AnyType, func: def[o: MutOrigin](MutSlab[o, *Self.Ts], mut Ctx) thin -> None](mut self, mut world: World, mut ctx: Ctx):
-        var cur = self._begin_slabs(world)
-        while cur.next_slab():
-            var bases = Array[UInt64, len(Self.Ts)](fill=0)
-            cur.resolve(True, bases)
-            _mark_mut_from_slots[*Self.Ts](cur.cur_slab, cur.cur_slots, cur.cur_count, cur.cur_epoch)
-            func(MutSlab[MutAnyOrigin, *Self.Ts](cur.cur_slab, bases^, UInt32(cur.cur_count), UInt32(cur.cur_cap)), ctx)
-
-    def each_tiles[func: def[o: MutOrigin](MutTile[o, *Self.Ts]) thin -> None](mut self, mut world: World):
-        for tile in self.tiles(world):
-            func(tile)
-
-    def each_tiles_ctx[Ctx: AnyType, func: def[o: MutOrigin](MutTile[o, *Self.Ts], mut Ctx) thin -> None](mut self, mut world: World, mut ctx: Ctx):
-        for tile in self.tiles(world):
-            func(tile, ctx)
-
-    def par_each_slab[Ctx: AnyType, func: def[o: MutOrigin](MutSlab[o, *Self.Ts], Ctx) thin -> None](mut self, mut world: World, ctx: Ctx) -> UInt32:
-        var cur = self._begin_slabs(world); var comp_ids = self._comp_ids.copy()
-        # Workers must not allocate: commit the cold chunks they will write first.
-        comptime if _query_writes_cold[*Self.Ts]():
-            var warm = cur.copy(); var bases = Array[UInt64, len(Self.Ts)](fill=0)
-            while warm.next_slab(): warm.resolve(True, bases)
-
-        def _run_one(arch_addr: UInt64, s_addr: UInt64, nxt_addr: UInt64, payload_addr: UInt64) abi("C"):
-            var pp = Pointer[Tuple[UInt64, UInt64, UInt64, UInt32, UInt32], ImmAnyOrigin](unsafe_from_address=Int(payload_addr))
-            var wp = Pointer[EcsWorld, MutAnyOrigin](unsafe_from_address=Int(pp[][0]))
-            var cp = Pointer[Array[Int16, len(Self.Ts)], ImmAnyOrigin](unsafe_from_address=Int(pp[][1]))
-            var up = Pointer[Ctx, ImmAnyOrigin](unsafe_from_address=Int(pp[][2]))
-            var ap = Pointer[Archetype, ImmAnyOrigin](unsafe_from_address=Int(arch_addr))
-            var hp = slab_header(s_addr); var cnt = Int(hp[].entity_count)
-            if cnt == 0:
-                return
-            var slots = _resolve_arch_slots[*Self.Ts](ap, cp[])
-            comptime if _query_has_changed[*Self.Ts]():
-                if _changed_tiles[*Self.Ts](s_addr, slots, pp[][4]) == 0:
-                    return
-            var bases = Array[UInt64, len(Self.Ts)](fill=0)
-            var af = Pointer(to=wp[].alloc_fn_addr).unsafe_bitcast[AllocPagesFn]()[]
-            _resolve_slab_from_slots[*Self.Ts](wp[], af, ap, s_addr, slots, False, bases)
-            _prefetch_next_slab[*Self.Ts](s_addr, nxt_addr, bases)
-            func(MutSlab[MutAnyOrigin, *Self.Ts](s_addr, bases^, UInt32(cnt), UInt32(hp[].entity_capacity)), up[])
-            _mark_mut_from_slots[*Self.Ts](s_addr, slots, cnt, pp[][3])
-
-        var pack = Tuple[UInt64, UInt64, UInt64, UInt32, UInt32](
-            cur.world_addr, UInt64(Int(Pointer(to=comp_ids))), UInt64(Int(Pointer(to=ctx))), cur.cur_epoch, cur.since_epoch
-        )
-        var visited: UInt32 = 0
-        while cur.next_arch():
-            visited += query_dispatch_arch_slabs(cur.arch_ptr(), _run_one, UInt64(Int(Pointer(to=pack))), world._dispatch)
-        keep(pack); keep(comp_ids)
-        return visited
-
-
-struct Spawner[*Ts: Copyable & Deinitable](Copyable, Movable):
-    """Cached-archetype O(1) entity spawner (`world.spawner[Pos, Vel]()`).
-
-    The cache is checked on every spawn: after `load_snapshot`, or in another world, it is resolved again.
-    """
-
-    var _arch_idx: Int32
-    var _mask: CompMask256
-    var _cids: Array[Int16, max(len(Self.Ts), 1)]
-    var _slots: Array[Int8, max(len(Self.Ts), 1)]
-
-    @always_inline
-    def __init__(out self, arch_idx: Int32, mask: CompMask256, var cids: Array[Int16, max(len(Self.Ts), 1)], var slots: Array[Int8, max(len(Self.Ts), 1)]):
-        self._arch_idx = arch_idx; self._mask = mask; self._cids = cids^; self._slots = slots^
-
-    @always_inline
-    def is_valid(self) -> Bool: return self._arch_idx >= 0
-
-    @always_inline
-    def _in_world(self, mut world: World) -> Self:
-        var hit = 0 <= self._arch_idx < Int32(world._raw.archetype_count)
-        if hit:
-            var ap = world._raw.archetypes().unsafe_offset(Int(self._arch_idx))
-            hit = ap[].mask256().equals(self._mask) and ap[].prefab_pair == 0
-        comptime for i in range(len(Self.Ts)):
-            hit = hit and _owns_cid(world._raw, ComponentId[Self.Ts[i]](Int32(self._cids[i])))
-        return self.copy() if hit else world.spawner[*Self.Ts]()
-
-    @always_inline
-    def spawn_empty(self, mut world: World) -> Entity:
-        var cached = self._in_world(world)
-        if cached._arch_idx < 0: return Entity.INVALID
-        return Entity.from_raw(ecs_spawn_planar_arch_0(world._raw, world._alloc, world._free, Int(cached._arch_idx)))
-
-    @always_inline
-    def spawn(self, mut world: World, *comps: *Self.Ts) -> Entity:
-        var cached = self._in_world(world)
-        if cached._arch_idx < 0: return Entity.INVALID
-        comptime all_p = _spawner_all_planar_or_zst[*Self.Ts]()
-        comptime nd = _spawner_nonzero_count[*Self.Ts]()
-        comptime if all_p and nd == 0:
-            return Entity.from_raw(ecs_spawn_planar_arch_0(world._raw, world._alloc, world._free, Int(cached._arch_idx)))
-        elif all_p and nd == 1:
-            comptime i0 = _spawner_nth_nonzero[0, *Self.Ts]()
-            return Entity.from_raw(ecs_spawn_planar_arch_1[Self.Ts[i0]](world._raw, world._alloc, world._free, Int(cached._arch_idx), Int(cached._slots[i0]), comps[i0]))
-        elif all_p and nd == 2:
-            comptime i0 = _spawner_nth_nonzero[0, *Self.Ts](); comptime i1 = _spawner_nth_nonzero[1, *Self.Ts]()
-            return Entity.from_raw(ecs_spawn_planar_arch_2[Self.Ts[i0], Self.Ts[i1]](world._raw, world._alloc, world._free, Int(cached._arch_idx), Int(cached._slots[i0]), comps[i0], Int(cached._slots[i1]), comps[i1]))
-        elif all_p and nd == 3:
-            comptime i0 = _spawner_nth_nonzero[0, *Self.Ts](); comptime i1 = _spawner_nth_nonzero[1, *Self.Ts](); comptime i2 = _spawner_nth_nonzero[2, *Self.Ts]()
-            return Entity.from_raw(ecs_spawn_planar_arch_3[Self.Ts[i0], Self.Ts[i1], Self.Ts[i2]](world._raw, world._alloc, world._free, Int(cached._arch_idx), Int(cached._slots[i0]), comps[i0], Int(cached._slots[i1]), comps[i1], Int(cached._slots[i2]), comps[i2]))
-        else:
-            var eid = ecs_spawn_dynamic_archetype_256(world._raw, world._alloc, world._free, cached._mask.w0, cached._mask.w1, cached._mask.w2, cached._mask.w3)
-            if eid == INVALID_ENTITY: return Entity.INVALID
-            comptime for i in range(len(Self.Ts)):
-                comptime if size_of[Self.Ts[i]]() > 0:
-                    comptime if PlanarSchema[Self.Ts[i]].IS_PLANAR_ELIGIBLE and not is_sparse_type[Self.Ts[i]]():
-                        _ = ecs_insert_planar_fast[Self.Ts[i]](world._raw, world._alloc, world._free, eid, Int(cached._cids[i]), comps[i])
-                    else:
-                        _ = ecs_set_typed[Self.Ts[i]](world._raw, world._alloc, world._free, eid, Int(cached._cids[i]), comps[i])
-            return Entity.from_raw(eid)
-
-
-# =========================================================================
 # Owned Non-Copyable `World`
 # =========================================================================
-comptime _EPOCH_LIMIT: UInt32 = 0xF0000000   # leaves room for `advance_epoch` between two `Changed` reads
-
-
 @always_inline
 def _next_world_id(arch_ptr: UInt64, ent_ptr: UInt64, stack_addr: UInt64) -> UInt64:
     # Mix cycle counter with pool and stack addresses so a world at a freed arena address gets a distinct id.
