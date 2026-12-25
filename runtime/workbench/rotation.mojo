@@ -1,7 +1,7 @@
 """Rotation of an object for the gizmo, the inspector and the agent tools."""
 
 from abi.host import AllocPagesFn, FreePagesFn
-from ecs.archetype import INVALID_ENTITY, entity_index
+from ecs.archetype import entity_index
 from ecs.registry import MAX_COMPONENTS
 from ecs.slab import (
     COL_YAW, DIRTY_CH_EDITOR, DIRTY_CH_RENDER, DIRTY_CH_XFORM, slab_col_f32, slab_has_col, slab_header,
@@ -9,8 +9,9 @@ from ecs.slab import (
 )
 from ecs.world import (
     EcsWorld, ecs_basis_component, ecs_frame, ecs_get_rotation, ecs_has_component, ecs_is_alive, ecs_parent_frame,
-    ecs_place_entity, ecs_query_relation_sources,
+    ecs_place_entity,
 )
+from ecs.world_rotation import _first_child
 from math.vec import Vec3f
 from math.xform import Quat
 from scene.scene_state import scene_root
@@ -33,9 +34,7 @@ def turns_alone(world: EcsWorld, eid: UInt64) -> Bool:
     var basis = ecs_basis_component(world)
     if ecs_has_component(world, eid, basis) or ecs_has_component(world, tree_parent(world, eid), basis):
         return False
-    var child = INVALID_ENTITY
-    var ptr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=child)))
-    if world.childof_rel_id != 0 and ecs_query_relation_sources(world, world.childof_rel_id, eid, ptr, 1) != 0:
+    if _first_child(world, eid) >= 0:
         return False
     return slab_has_col(slab_header(world.entities()[unsafe_offset=Int(entity_index(eid))].slab_ptr)[], COL_YAW)
 
