@@ -11,13 +11,13 @@
   <a href="docs/MOJO_1_3_MIGRATION.md"><img src="https://img.shields.io/badge/Mojo-1.3.0-f59e0b?style=flat-square&labelColor=0b0e13" alt="Mojo 1.3.0" /></a>
   <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/Vulkan-1.3-0ea5e9?style=flat-square&labelColor=0b0e13" alt="Vulkan 1.3" /></a>
   <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/PAL-C11_Freestanding-334155?style=flat-square&labelColor=0b0e13" alt="C11 PAL" /></a>
-  <a href="#standalone-mojo-libraries--sdk"><img src="https://img.shields.io/badge/packages-16_Standalone-10b981?style=flat-square&labelColor=0b0e13" alt="16 Standalone Packages" /></a>
+  <a href="#standalone-mojo-libraries--sdk"><img src="https://img.shields.io/badge/packages-17_Standalone-10b981?style=flat-square&labelColor=0b0e13" alt="17 Standalone Packages" /></a>
   <a href="https://github.com/calinrus-dev/malphas/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/calinrus-dev/malphas/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0b0e13" alt="CI status on main" /></a>
   <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT_%2F_Apache--2.0-475569?style=flat-square&labelColor=0b0e13" alt="Dual MIT / Apache-2.0" /></a>
 </p>
 
 <p align="center">
-  <strong>Malphas</strong> is a data-oriented game engine built with a freestanding <strong>Mojo 1.3.0</strong> simulation core, a thin <strong>C11 Vulkan 1.3</strong> platform layer, <a href="https://github.com/calinrus-dev/stolas">Stolas</a> SDF UI/platform code, and <a href="https://github.com/calinrus-dev/phoenix">Phoenix</a> spatial audio. Author and playtest scenes in <strong>Malphas Workbench</strong>, ship zero-editor builds with <strong>Malphas Player</strong>, or embed any of the <strong>16 standalone Mojo packages and C11/Python/Rust SDK</strong> directly in your own process.
+  <strong>Malphas</strong> is a data-oriented game engine built with a freestanding <strong>Mojo 1.3.0</strong> simulation core, a thin <strong>C11 Vulkan 1.3</strong> platform layer, <a href="https://github.com/calinrus-dev/stolas">Stolas</a> SDF UI/platform code, and <a href="https://github.com/calinrus-dev/phoenix">Phoenix</a> spatial audio. Author and playtest scenes in <strong>Malphas Workbench</strong>, ship zero-editor builds with <strong>Malphas Player</strong>, or embed any of the <strong>17 standalone Mojo packages and C11/Python/Rust SDK</strong> directly in your own process.
 </p>
 
 <p align="center">
@@ -47,7 +47,7 @@
 
 | **Planar ECS** | **Vulkan 1.3 &amp; Sirius GI** | **Physics &amp; Standalone SDK** | **Platforms &amp; CI** |
 | :---: | :---: | :---: | :---: |
-| **18/22** vs Flecs / **22/22** vs Bevy | **1M** GPU Swarm / **4K** VisBuffer | **6-DOF** Physics / **16** Standalone Packages | **4** Platforms / **7** CI Gates |
+| **18/22** vs Flecs / **22/22** vs Bevy | **1M** GPU Swarm / **4K** VisBuffer | **6-DOF** Physics / **17** Standalone Packages | **4** Platforms / **7** CI Gates |
 | <sub>3,329.1 MB/s snapshots · 45.71 µs GPU mirror</sub> | <sub>Bindless Hi-Z · ReSTIR/SDF + HW RT</sub> | <sub>C11 / Python / Rust zero-copy SDK</sub> | <sub>Linux · Win64 · macOS ARM64 · Android</sub> |
 
 ---
@@ -87,7 +87,7 @@ pixi run --frozen test-baker
 | Run zero-editor Player | `pixi run run-player` | Standalone runtime with zero editor symbols. |
 | Play the vertical slice | `pixi run play-slice` | Walk, run and jump in a physics room. [Controls, Xvfb smoke test and extension points](samples/README.md). |
 | Run C11 / Python / Rust SDK | `pixi run test-sdk` | Maps 2,048 entities zero-copy via NumPy/ctypes ([SDK guide](sdk/README.md)). |
-| Build 16 isolated Mojo packages | `pixi run test-standalone` | Verifies strict layer isolation across all 16 packages. |
+| Build 17 isolated Mojo packages | `pixi run test-standalone` | Verifies strict layer isolation across all 17 packages. |
 | Validate a contribution | `pixi run test` && `pixi run dist` | Full suite + relocatable archives ([CONTRIBUTING.md](CONTRIBUTING.md), [setup](docs/SETUP.md)). |
 
 ---
@@ -145,7 +145,7 @@ Every number below comes from reproducible harnesses with checksum verification 
 
 ## Standalone Mojo Libraries & SDK
 
-All 16 Mojo packages compile independently with zero dependency on the editor or engine ABI (`pixi run test-standalone`). Use them directly in Mojo, or consume `libmalphas_ecs.so` and `libmalphas_physics.so` from **C11, Python (NumPy/ctypes), or Rust** via [`sdk/`](sdk/README.md).
+All 17 Mojo packages compile independently with zero dependency on the editor or engine ABI (`pixi run test-standalone`). Use them directly in Mojo, or consume `libmalphas_ecs.so` and `libmalphas_physics.so` from **C11, Python (NumPy/ctypes), or Rust** via [`sdk/`](sdk/README.md).
 
 | Import | Source | Requires | Capabilities |
 | --- | --- | --- | --- |
@@ -165,6 +165,7 @@ All 16 Mojo packages compile independently with zero dependency on the editor or
 | `audio_spatial` | [`packages/audio_spatial/`](packages/audio_spatial/) | `math` | Zero-heap 64-voice mixer: procedural footsteps, jumps, impacts & chimes with rolloff, panning, Doppler & wall occlusion |
 | `behavior` | [`packages/behavior/`](packages/behavior/) | `math` | Flat behavior trees with per-agent state, typed blackboards & utility scoring with hysteresis |
 | `net` | [`packages/net/`](packages/net/) | `math` | Bit packing, entity delta snapshots, interest areas & input rollback |
+| `procgen` | [`packages/procgen/`](packages/procgen/) | `math` | SIMD noise & fractals, terrain heightfields, Catmull-Rom splines & Poisson-disk scatter |
 
 ### Consuming Standalone Libraries
 
@@ -233,7 +234,7 @@ To look at a `.glb` without a bake, drop it on the Workbench window. Static `KHR
 
 | Path | Contents |
 | --- | --- |
-| [`packages/`](packages/) | 16 standalone Mojo libraries with zero engine ABI or editor dependency. |
+| [`packages/`](packages/) | 17 standalone Mojo libraries with zero engine ABI or editor dependency. |
 | [`modules/`](modules/) | Scene, renderer, animation, audio, and freestanding gameplay adapters (`sim_runtime`). |
 | [`runtime/`](runtime/) | Host binary ABI, [Player](runtime/player/), and [Workbench](runtime/workbench/). |
 | [`pal/`](pal/) &amp; [`shaders/`](shaders/) | C11 platform hosts, Vulkan 1.3 renderer, native `AssetWatcher`, Slang shaders, and [submodules](.gitmodules) (Stolas &amp; Phoenix). |

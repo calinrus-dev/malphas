@@ -35,6 +35,7 @@ from tween import TweenDesc, TweenPool
 from audio_spatial import SpatialMixer
 from behavior import Blackboard
 from net import RollbackSession
+from procgen import ValueNoise
 
 
 def main() raises:
@@ -65,6 +66,7 @@ def main() raises:
     _ = tweens.play(TweenDesc(0.0, 1.0, 0.5))
     _ = SpatialMixer(48000).active_voices()
     _ = Blackboard[]().scalar(0)
+    _ = ValueNoise.eval(1, v.x, v.y)
     var probe = AcousticEnvProbe.default_room()
     _ = imap.axis(0)
     _ = pworld.body_count
@@ -95,5 +97,5 @@ def main() raises:
     if mpak_read_slice(rdr, "mesh/0.mmesh", sl) != VFS_OK or sl.size < 64:
         raise Error("missing mesh/0.mmesh in bundled showcase.mpak")
     external_call["free", NoneType](OpaquePointer[MutUntrackedOrigin](unsafe_from_address=buf))
-    print("PASS EXTERNAL PACKAGE CONSUMER | imported 16 .mojoc packages & verified bundled showcase.mpak")
+    print("PASS EXTERNAL PACKAGE CONSUMER | imported 17 .mojoc packages & verified bundled showcase.mpak")
 """
