@@ -25,6 +25,10 @@ from vfs.vfs import (
     MsceneCamera, MsceneSchemaEntry, MsceneView,
     mscene_required_size, mscene_save, mscene_save_span, mscene_load, mscene_load_span,
     mscene_read_schema, mscene_save_io, mscene_load_io, verify_vfs_layouts,
+    MSCENE_FLAG_PREFAB_OVERRIDES, MSCENE_OVERRIDE_MAGIC, MSCENE_MAX_OVERRIDES, MSCENE_MAX_SCHEMAS,
+    MsceneOverrideOp, MscenePrefabOverride, MsceneOverrideTable,
+    mscene_overrides_required_size, mscene_encode_overrides_span,
+    mscene_open_overrides_span, mscene_load_overrides_span,
 )
 from vfs.archive import vfs_wr_u32_le, vfs_wr_u64_le, vfs_fnv1a_64_bytes
 
@@ -496,6 +500,20 @@ def test_mscene_roundtrip_io_and_fuzz() raises:
     assert_equal(io_view.payload_size, UInt64(512))
     mpak_unload_io(_mock_free, io_ap, io_ab)
 
+    var records = _nested_overrides()
+    var section = List[UInt8](length=Int(mscene_overrides_required_size(Span(records))), fill=0)
+    var section_bytes: UInt64 = 0
+    assert_true(mscene_encode_overrides_span(Span(records), Span(section), section_bytes).is_ok())
+    assert_equal(mscene_save_io(
+        _mock_write, _mock_alloc, _mock_free, cpath_p, cam, 1, 1, sp, 3, pp, 512, overrides=Span(section).as_imm(),
+    ), VFS_OK)
+    assert_equal(blk[unsafe_offset=6], mscene_required_size(3, 512, section_bytes))
+    var io_file = Span(io_store)[0:Int(blk[unsafe_offset=6])].as_imm()
+    var table = MsceneOverrideTable(io_file, 0)
+    assert_true(mscene_load_span(io_file, io_view).is_ok())
+    assert_true(mscene_load_overrides_span(io_file, io_view, table).is_ok())
+    assert_equal(table.count, UInt32(4))
+
     assert_equal(blk[unsafe_offset=0], blk[unsafe_offset=1])
     assert_equal(blk[unsafe_offset=2], blk[unsafe_offset=3])
     keep(schemas)
@@ -584,6 +602,183 @@ def test_vfs_span_and_enum_api() raises:
     assert_equal(blk[unsafe_offset=0], blk[unsafe_offset=1])
     assert_equal(blk[unsafe_offset=2], blk[unsafe_offset=3])
     _tracker_end(blk)
+
+
+def _bytes(text: StaticString) -> Span[UInt8, ImmAnyOrigin]:
+    return text.as_bytes()
+
+
+def _nested_overrides() -> List[MscenePrefabOverride[ImmAnyOrigin]]:
+    """A squad scene whose soldier prefab nests a rifle prefab, which nests a scope."""
+    var none = Span[UInt8, ImmAnyOrigin]()
+    return [
+        MscenePrefabOverride.from_paths(MsceneOverrideOp.modify, _bytes("squad.mscene"), _bytes("Squad"), 0xA1, _bytes("pos0"), 4),
+        MscenePrefabOverride.from_paths(MsceneOverrideOp.add, _bytes("rifle.mscene"), _bytes("Squad/Soldier/Rifle"), 0xB2, _bytes("ammo=30")),
+        MscenePrefabOverride.from_paths(MsceneOverrideOp.remove, _bytes("scope.mscene"), _bytes("Squad/Soldier/Rifle/Scope"), 0xC3, none),
+        MscenePrefabOverride.from_paths(MsceneOverrideOp.modify, _bytes("rifle.mscene"), _bytes("Squad/Soldier/Rifle"), 0xB2, _bytes("12"), 5),
+    ]
+
+
+def test_mscene_legacy_bytes_without_overrides() raises:
+    # Dumped from the writer as of 9452a8e, before override sections: one schema, payload "ECS!".
+    var legacy = List[UInt8](length=148, fill=0)
+    var p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(legacy.unsafe_ptr()))
+    var words: List[UInt32] = [
+        0x4543534D, 0x3130454E, 1, 0, 0, 0x4019999A, 0x40A66666, 0, 0x3F3851EC, 0, 0, 0xBEA3D70A,
+        0x40B00000, 0x42700000, 1, 1, 1, 0, 144, 0, 4, 0, 0, 0, 0x000C0040, 5, 0x11223344, 0, 0x00736F50,
+    ]
+    for i in range(len(words)):
+        vfs_wr_u32_le(p, i * 4, words[i])
+    vfs_wr_u32_le(p, 144, 0x21534345)
+    vfs_wr_u64_le(p, 88, 0xE000FE5058599012)
+
+    var view = MsceneView.empty()
+    assert_true(mscene_load_span(Span(legacy), view).is_ok())
+    assert_true(view.schema_at(0).value().name_equals(String("Pos")))
+    assert_equal(view.payload_span(Span(legacy))[3], UInt8(ord("!")))
+    var table = MsceneOverrideTable(Span(legacy).as_imm(), 0)
+    assert_true(mscene_load_overrides_span(Span(legacy).as_imm(), view, table).is_ok())
+    assert_equal(table.count, UInt32(0))
+    assert_true(not table.at(0))
+
+    # Saving the same scene with no overrides reproduces the file, even if the caller passes the flag.
+    var schemas = [MsceneSchemaEntry.from_name(64, 12, 5, 0x11223344, String("Pos"))]
+    var saved = List[UInt8](length=148, fill=0xEE)
+    var written: UInt64 = 0
+    assert_true(mscene_save_span(
+        MsceneCamera.default(), 1, 1, Span(schemas), _bytes("ECS!"), Span(saved), written, MSCENE_FLAG_PREFAB_OVERRIDES,
+    ).is_ok())
+    assert_equal(written, UInt64(148))
+    for i in range(148):
+        assert_equal(saved[i], legacy[i])
+
+
+def test_mscene_prefab_override_roundtrip() raises:
+    var records = _nested_overrides()
+    var schemas = [MsceneSchemaEntry.from_name(64, 12, 5, 0xA1, String("Pos"))]
+    for count in [1, 4]:
+        var subset = Span(records)[0:count]
+        var section = List[UInt8](length=Int(mscene_overrides_required_size(subset)), fill=0xEE)
+        var section_bytes: UInt64 = 0
+        assert_true(mscene_encode_overrides_span(subset, Span(section), section_bytes).is_ok())
+        assert_equal(section_bytes, UInt64(len(section)))
+        var scene = List[UInt8](length=Int(mscene_required_size(1, 4, section_bytes)), fill=0xEE)
+        var written: UInt64 = 0
+        assert_true(mscene_save_span(
+            MsceneCamera.default(), 0, 0, Span(schemas), _bytes("ECS!"), Span(scene), written, overrides=Span(section).as_imm(),
+        ).is_ok())
+        assert_equal(written, UInt64(len(scene)))
+
+        var file = Span(scene).as_imm()
+        var view = MsceneView.empty()
+        assert_true(mscene_load_span(file, view).is_ok())
+        assert_equal(view.header.payload_offset % 16, UInt64(0))
+        assert_equal(view.payload_span(file)[0], UInt8(ord("E")))
+        var table = MsceneOverrideTable(file, 0)
+        assert_true(mscene_load_overrides_span(file, view, table).is_ok())
+        assert_equal(table.count, UInt32(count))
+        for i in range(count):
+            var got = table.at(UInt32(i)).value()
+            var want = records[i]
+            assert_true(got.op == want.op)
+            assert_equal(got.field_offset, want.field_offset)
+            assert_equal(got.prefab_hash, vfs_fnv1a_64_span(want.prefab_path))
+            assert_equal(got.target_hash, vfs_fnv1a_64_span(want.target_path))
+            assert_equal(got.schema_hash, want.schema_hash)
+            assert_true(got.prefab_path == want.prefab_path and got.target_path == want.target_path)
+            assert_true(got.payload == want.payload)
+        assert_true(not table.at(UInt32(count)))
+        if count == 4:
+            var rifle = vfs_fnv1a_64(String("Squad/Soldier/Rifle"))
+            assert_equal(table.find(rifle, 0xB2).value(), UInt32(1))
+            assert_equal(table.find(rifle, 0xB2, 2).value(), UInt32(3))
+            assert_true(not table.find(rifle, 0xB2, 4))
+            assert_true(not table.find(rifle, 0xA1))
+
+        # Re-encoding the decoded records gives the same bytes.
+        var decoded = [table.at(UInt32(i)).value() for i in range(count)]
+        var again = List[UInt8](length=len(section), fill=0x11)
+        assert_true(mscene_encode_overrides_span(Span(decoded), Span(again), section_bytes).is_ok())
+        assert_true(Span(again) == Span(section))
+
+
+def test_mscene_corrupt_override_rejection() raises:
+    var records = _nested_overrides()
+    var section = List[UInt8](length=Int(mscene_overrides_required_size(Span(records))), fill=0)
+    var size: UInt64 = 0
+    assert_true(mscene_encode_overrides_span(Span(records), Span(section), size).is_ok())
+    for n in range(len(section)):
+        var cut = Span(section)[0:n].as_imm()
+        var table = MsceneOverrideTable(cut, 0)
+        assert_true(mscene_open_overrides_span(cut, table) == VfsStatus.truncated)
+
+    # (byte offset, u32 value, status). Records start at 16 and take 48 bytes each.
+    var cases = [
+        (0, UInt32(0), VfsStatus.bad_magic),
+        (8, UInt32(MSCENE_MAX_OVERRIDES + 1), VfsStatus.overflow),
+        (8, UInt32(3), VfsStatus.corrupt),
+        (12, UInt32(0xFFFFFFFF), VfsStatus.truncated),
+        (12, UInt32(0), VfsStatus.corrupt),
+        (16, UInt32(0), VfsStatus.corrupt),            # unknown op
+        (20, UInt32(0xFFFFFFFF), VfsStatus.overflow),  # field_offset + payload_size
+        (24, UInt32(0), VfsStatus.corrupt),            # prefab hash
+        (32, UInt32(0), VfsStatus.corrupt),            # target hash
+        (48, UInt32(0xFFFFFFF0), VfsStatus.corrupt),   # data offset
+        (52, UInt32(0), VfsStatus.corrupt),            # empty prefab path
+        (52, UInt32(0xFFFFFFFF), VfsStatus.overflow),
+        (56, UInt32(0xFFFFFFFF), VfsStatus.overflow),
+        (60, UInt32(0xFFFF), VfsStatus.overflow),
+        (68, UInt32(1), VfsStatus.corrupt),            # add with a field offset
+        (156, UInt32(1), VfsStatus.corrupt),           # remove with a payload
+        (len(section) - 4, UInt32(0x01000000), VfsStatus.corrupt),  # padding
+    ]
+    for case_ in cases:
+        var bad = section.copy()
+        assert_true(vfs_wr_u32_span(Span(bad), case_[0], case_[1]))
+        var bytes = Span(bad).as_imm()
+        var table = MsceneOverrideTable(bytes, 9)
+        assert_true(mscene_open_overrides_span(bytes, table) == case_[2], String("offset ", case_[0]))
+        assert_equal(table.count, UInt32(0))
+        # The writer refuses the same section.
+        var scene = List[UInt8](length=1024, fill=0)
+        var rejected: UInt64 = 0
+        assert_true(mscene_save_span(
+            MsceneCamera.default(), 0, 0, Span[MsceneSchemaEntry, ImmAnyOrigin](), _bytes("ECS!"), Span(scene), rejected,
+            overrides=bytes,
+        ) == case_[2])
+        assert_equal(rejected, UInt64(0))
+
+    # A scene file with a valid checksum over a damaged section fails only when overrides are opened.
+    var scene = List[UInt8](length=1024, fill=0)
+    var written: UInt64 = 0
+    assert_true(mscene_save_span(
+        MsceneCamera.default(), 0, 0, Span[MsceneSchemaEntry, ImmAnyOrigin](), _bytes("ECS!"), Span(scene), written,
+        overrides=Span(section).as_imm(),
+    ).is_ok())
+    scene[96 + 16] = 9
+    var view = MsceneView.empty()
+    assert_true(mscene_load_span(Span(scene)[0:Int(written)], view) == VfsStatus.corrupt)
+    _ = vfs_wr_u64_span(Span(scene), 88, vfs_fnv1a_64_span(Span(scene)[96:Int(written)].as_imm()))
+    var file = Span(scene)[0:Int(written)].as_imm()
+    assert_true(mscene_load_span(file, view).is_ok())
+    var table = MsceneOverrideTable(file, 0)
+    assert_true(mscene_load_overrides_span(file, view, table) == VfsStatus.corrupt)
+    assert_true(mscene_load_overrides_span(file[0:100], view, table) == VfsStatus.truncated)
+
+    # Crafted headers must not invert the override slice or overflow schema_count.
+    var bad_schema_view = view
+    bad_schema_view.header.schema_count = MSCENE_MAX_SCHEMAS + 1
+    assert_true(mscene_load_overrides_span(file, bad_schema_view, table) == VfsStatus.corrupt)
+    assert_equal(table.count, UInt32(0))
+    var bad_offset_view = view
+    bad_offset_view.header.schema_count = 1
+    bad_offset_view.header.payload_offset = 100
+    assert_true(mscene_load_overrides_span(file, bad_offset_view, table) == VfsStatus.corrupt)
+    assert_equal(table.count, UInt32(0))
+
+    var small = List[UInt8](length=len(section) - 1, fill=0)
+    assert_true(mscene_encode_overrides_span(Span(records), Span(small), size) == VfsStatus.capacity)
+    assert_equal(size, UInt64(0))
 
 
 def main() raises:
