@@ -342,6 +342,7 @@ typedef struct MalphasVkRenderer {
     BdaBuffer         buf_indices;
     BdaBuffer         buf_mesh_bounds;
     BdaBuffer         buf_guide_nodes;
+    BdaBuffer         buf_solid_nodes;
     BdaBuffer         buf_mesh_volumes;
     BdaBuffer         buf_materials;
     BdaBuffer         buf_mesh_assets;

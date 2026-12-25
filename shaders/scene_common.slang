@@ -330,7 +330,7 @@ struct FrameExt320 {
     uint64_t bda_half_gbuf_prev;
     uint64_t bda_shadow_ao_hist;
     uint64_t bda_shadow_ao_scratch;
-    uint64_t bda_spec_hist;
+    uint64_t bda_solid_nodes;
     uint64_t bda_emissive_tris;
     uint64_t bda_auto_exposure;
     uint64_t bda_prev_inst_xform;

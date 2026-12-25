@@ -115,8 +115,9 @@ def _red_wall_behind_a_lamp() -> str:
     })
 
 
-def _closed_room() -> str:
-    """glTF of a room of 6 x 3 x 6 m with walls half a metre thick, no opening and a translucent panel on each wall."""
+def _closed_room(stretch: float = 1.0) -> str:
+    """glTF of a room of 6 x 3 x 6 m with walls half a metre thick, no opening and a translucent panel on each wall.
+    `stretch` multiplies its length along Z and leaves the panels out."""
     data, normals, indices = b"", b"", b""
     for axis in range(3):
         for sign in (-1, 1):
@@ -133,9 +134,10 @@ def _closed_room() -> str:
     panels = [((2.95 * s, 1.5, 0), (0.02, 1, 1)) for s in (-1, 1)] + [((0, 1.5, 2.95 * s), (1, 1, 0.02)) for s in (-1, 1)]
     blob = data + normals + indices
     return json.dumps({
-        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": list(range(10))}],
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": list(range(10 if stretch == 1.0 else 6))}],
         "nodes": [
-            {"mesh": mesh, "translation": at, "scale": size} for mesh, boxes in ((0, walls), (1, panels)) for at, size in boxes
+            {"mesh": mesh, "translation": (*at[:2], at[2] * stretch), "scale": (*size[:2], size[2] * stretch)}
+            for mesh, boxes in ((0, walls), (1, panels)) for at, size in boxes
         ],
         "meshes": [
             {"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1}, "indices": 2, "material": m}]} for m in (0, 1)
@@ -573,19 +575,26 @@ class LiveHeadlessVulkanTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             day = Path(tmp) / "day.hdr"
             day.write_bytes(b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4 +X 8\n" + bytes([128, 128, 128, 129]) * 32)
-            (Path(tmp) / "room.gltf").write_text(_closed_room(), encoding="utf-8")
-            subprocess.run([
-                sys.executable, str(SCRIPTS_DIR / "malphas_baker.py"), "--instanced",
-                "--in", f"{tmp}/room.gltf", "--out", f"{tmp}/room.mpak",
-            ], check=True, capture_output=True)
+            for name, stretch in {"room": 1.0, "hall": 15.0}.items():
+                (Path(tmp) / f"{name}.gltf").write_text(_closed_room(stretch), encoding="utf-8")
+                subprocess.run([
+                    sys.executable, str(SCRIPTS_DIR / "malphas_baker.py"), "--instanced",
+                    "--in", f"{tmp}/{name}.gltf", "--out", f"{tmp}/{name}.mpak",
+                ], check=True, capture_output=True)
             for env in [{}] if "MALPHAS_DISABLE_RT" in os.environ else [{}, {"MALPHAS_DISABLE_RT": "1"}]:
-                for name, target in {"+z": "0.4,1.2,3", "-z": "0.4,1.2,-3", "+x": "3,1.2,0.4", "-x": "-3,1.2,0.4"}.items():
+                # The far half of the hall lies beyond the 30 m that the distance field covers.
+                for name, pack, view in (
+                    ("+z", "room", "0,1.6,0,0.4,1.2,3,80"), ("-z", "room", "0,1.6,0,0.4,1.2,-3,80"),
+                    ("+x", "room", "0,1.6,0,3,1.2,0.4,80"), ("-x", "room", "0,1.6,0,-3,1.2,0.4,80"),
+                    ("the end of the hall", "hall", "0,1.6,40,0,1.5,-40,30"),
+                ):
                     image = self._render(
-                        Path(tmp) / "room.ppm", env, "--pak", f"{tmp}/room.mpak", "--sun", "0.5,0.7,0.5", "--no-local-lights",
-                        "--hdri", str(day), "--fixed-ev100", "0", "--cam-lookat", f"0,1.6,0,{target},80",
+                        Path(tmp) / "room.ppm", env, "--pak", f"{tmp}/{pack}.mpak", "--sun", "0.5,0.7,0.5", "--no-local-lights",
+                        "--hdri", str(day), "--fixed-ev100", "0", "--cam-lookat", view,
                     )
                     self.assertLess(sum(image.data) / len(image.data), 1.0, f"looking to {name} {env}")
-                    self.assertLess(max(image.data), 64, f"looking to {name} {env}")
+                    if pack == "room":  # a pixel of the far edges can fall outside the hall
+                        self.assertLess(max(image.data), 64, f"looking to {name} {env}")
 
     def test_live_yard_in_one_mesh_is_lit_without_ray_tracing(self) -> None:
         """The box of the mesh covers the yard, and only its distance volume says that the sky gets in."""

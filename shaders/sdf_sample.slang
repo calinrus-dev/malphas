@@ -72,7 +72,8 @@ float sdf_voxel_size(SdfClipmapHeader64* hdr, float3 p) {
 // up to half a voxel too thick: from one and a half voxels up, the surface does not end its own rays at any angle, and a
 // wall beside it still does.
 float3 sdf_origin(uint64_t clipmap, float3 p, float3 n) {
-    return p + n * (1.5f * sdf_voxel_size((SdfClipmapHeader64*)clipmap, p));
+    SdfClipmapHeader64* hdr = (SdfClipmapHeader64*)clipmap;
+    return p + n * ((sdf_cascade(hdr, p) < 3u) ? 1.5f * sdf_voxel_size(hdr, p) : 0.02f);
 }
 
 // Where a ray meets the distance field from t on. One that skims a wall runs out of steps beside it and ends there: past
@@ -96,15 +97,6 @@ bool sdf_trace(uint64_t clipmap, float3 ro, float3 rd, float t_end, inout float 
         }
     }
     return t < t_end;
-}
-
-bool sdf_visible(uint64_t clipmap, float3 ro, float3 rd, float t_max) {
-    SdfClipmapHeader64* hdr = (SdfClipmapHeader64*)clipmap;
-    if (clipmap == 0ULL) return true;
-    if (hdr[0].flags == 0u) return true;
-    float t_end = t_max - 2.0f * sdf_voxel_size(hdr, ro + rd * t_max); // voxel rounding, proxy thickness and hit epsilon
-    float t = 0.0f;
-    return !sdf_trace(clipmap, ro, rd, t_end, t);
 }
 
 // Points away from the nearest surface, zero out of its range.

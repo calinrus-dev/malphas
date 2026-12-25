@@ -1,11 +1,3 @@
-// Match GuideNode32. Packed transforms stay fixed until the mesh pool is replaced.
-struct GuideNode32 {
-    float3 lo;
-    uint escape;
-    float3 hi;
-    uint slot;
-};
-
 // Instances that get six probes in a frame. The budget rotates over a larger scene.
 static const uint GUIDE_ANCHORS = 256u;
 

@@ -88,7 +88,7 @@ int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
         place(s, target, k%2, 0, 0, 0);
         if (k == 9) s->meta[target].flags |= 16u; /* INSTANCE_EMPTY_COVERAGE */
         if (k == 7) place(s, 48, 1, 0, 0, 0);
-        if (!malphas_guide_build(s->nodes, s->records, N, s->bounds, 2)) return 1;
+        if (!malphas_guide_build(s->nodes, s->records, N, s->bounds, 2, NULL)) return 1;
         push.pad[0] = k == 5 ? N-1 : N;
         push.cursor_packed_xy = k == 6 ? target : UINT32_MAX;
         push.fb_width = target + 1;
@@ -112,8 +112,19 @@ int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
             return 1;
         }
     }
+    // A mesh that is not solid leaves the tree, and its slots with it.
+    if (!malphas_guide_build(s->nodes, s->records, N, s->bounds, 2, (const uint8_t[]){0, 1})) return 1;
+    unsigned leaves = 0, solid = 0;
+    for (unsigned i = 0; i < N; ++i) solid += s->records[i].mesh_id == 1;
+    for (unsigned i = 0; i < s->nodes[0].escape; ++i) {
+        if (s->nodes[i].slot == UINT32_MAX) continue;
+        ++leaves;
+        if (s->records[s->nodes[i].slot].mesh_id != 1) return 1;
+    }
+    printf("solid=%u leaves=%u\n", solid, leaves);
+    if (!solid || leaves != solid) return 1;
     s->records[N-1].world[0] = NAN;
-    if (malphas_guide_build(s->nodes, s->records, N, s->bounds, 2)) return 1;
+    if (malphas_guide_build(s->nodes, s->records, N, s->bounds, 2, NULL)) return 1;
     puts("PASS guide BVH vs full scan");
     return 0;
 }

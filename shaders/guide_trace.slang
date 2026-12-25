@@ -5,6 +5,7 @@
 SdfScene guide_scene() {
     SdfScene s;
     s.clipmap     = spc.bda_sdf_clipmap;
+    s.nodes       = 0ULL;
     s.instances   = spc.bda_instances;
     s.metas       = spc.bda_inst_meta;
     s.mesh_assets = spc.bda_mesh_assets;

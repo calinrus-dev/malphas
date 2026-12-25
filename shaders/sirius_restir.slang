@@ -113,7 +113,7 @@ bool trace_visibility_ray(float3 ro, float3 rd, float t_max_ray) {
     commit_masked_hits(q, rpc.bda_inst_meta, rpc.bda_mesh_assets, rpc.bda_sirius_globals);
     return (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT);
 #else
-    return sdf_visible(rpc.bda_sdf_clipmap, ro, rd, t_max_ray);
+    return scene_visible(sdf_scene(rpc.bda_sdf_clipmap, rpc.bda_instances, rpc.bda_inst_meta, rpc.bda_mesh_assets, rpc.bda_sirius_globals), ro, rd, t_max_ray);
 #endif
 }
 
@@ -315,14 +315,12 @@ bool trace_secondary_bounce(
     if (rpc.bda_sdf_clipmap != 0ULL) {
         SdfClipmapHeader64* hdr = (SdfClipmapHeader64*)rpc.bda_sdf_clipmap;
         float t = 0.0f;
-        if (hdr[0].flags != 0u && sdf_trace(rpc.bda_sdf_clipmap, ro, rd, 32.0f, t)) {
-            SdfScene scene;
-            scene.clipmap     = rpc.bda_sdf_clipmap;
-            scene.instances   = rpc.bda_instances;
-            scene.metas       = rpc.bda_inst_meta;
-            scene.mesh_assets = rpc.bda_mesh_assets;
-            float3 p, raw_n, hn;
-            SiriusSurfaceHit surface = sdf_surface(scene, ro, rd, t, rpc.bda_sirius_globals, p, raw_n);
+        SdfScene scene = sdf_scene(rpc.bda_sdf_clipmap, rpc.bda_instances, rpc.bda_inst_meta, rpc.bda_mesh_assets, rpc.bda_sirius_globals);
+        uint slot;
+        float3 raw_n;
+        if (hdr[0].flags != 0u && scene_trace(scene, ro, rd, 64.0f, t, slot, raw_n)) {
+            float3 p, hn;
+            SiriusSurfaceHit surface = sdf_surface(scene, ro, rd, t, slot, rpc.bda_sirius_globals, p, raw_n);
             out_dist = t;
             if (!sirius_resolve_hit_normal(raw_n, rd, surface.mat_flags, hn)) return true;
             out_hit_n = hn;
