@@ -110,7 +110,7 @@ pixi run --frozen mojo --version
 | Change | First check | Compare |
 | --- | --- | --- |
 | Importer or archive | `pixi run test-baker` | Source and output counts, plus the old file after a rejected import. |
-| Standalone package | `pixi run test-standalone` then `pixi run test-packages` | Thirteen isolated imports, compiled packages and external consumption. |
+| Standalone package | `pixi run test-standalone` then `pixi run test-packages` | Fourteen isolated imports, compiled packages and external consumption. |
 | SDK or C ABI | `pixi run test-abi`, `pixi run test-sdk` and `pixi run package-sdk` | Layout, installed examples and the language paths that ran. |
 | Projects or Workbench | `pixi run test-project`, `pixi run test-project-systems` and `pixi run test-workbench` | Save, reopen, Play, failed reload and Stop. |
 | Buffered input example | `pixi run test-standalone` | Read the result of `tests/test_input_standalone.mojo` in the isolated input package. |
