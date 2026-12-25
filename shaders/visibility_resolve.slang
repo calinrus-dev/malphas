@@ -23,8 +23,20 @@ float4 sample_bindless_pbr(uint slot, float2 uv, float2 ddx_uv, float2 ddy_uv) {
         .SampleGrad(g_bindless_samplers[1], uv, ddx_uv, ddy_uv);
 }
 
+// Frame constants. The vertex shader reads them once instead of every pixel.
 struct ResolveVSOut {
     float4 sv_pos : SV_Position;
+    nointerpolation float4 clip_x : FRAME0;  // rows of the view projection
+    nointerpolation float4 clip_y : FRAME1;
+    nointerpolation float4 clip_w : FRAME2;
+    nointerpolation float4 grid   : FRAME3;  // Sirius origin, base cell
+    nointerpolation float4 view   : FRAME4;  // viewport origin, size
+    nointerpolation float4 eye    : FRAME5;  // camera, ambient scale
+    nointerpolation float4 sun    : FRAME6;  // unit direction, intensity
+    nointerpolation uint4  mats   : FRAME7;  // address, count, HDR output
+    nointerpolation uint4  slots  : FRAME8;  // GI, reflections, environment, its mips
+    nointerpolation uint4  sky    : FRAME9;  // mode, Sirius flags, cascades, fog density
+    nointerpolation uint   lights : FRAME10; // count
 };
 
 [shader("vertex")]
@@ -32,16 +44,47 @@ ResolveVSOut vs_resolve(uint vid : SV_VertexID) {
     float2 uv = float2((vid << 1u) & 2u, vid & 2u);
     ResolveVSOut o;
     o.sv_pos = float4(uv * 2.0f - 1.0f, 0.0f, 1.0f);
+
+    o.clip_x = o.clip_y = o.clip_w = float4(0.0f);
+    o.eye = float4(0.0f, 2.5f, 6.5f, 1.0f);
+    if (pc.bda_camera != nullptr) {
+        float4x4 vp = pc.bda_camera->view_proj;
+        o.clip_x = vp[0]; o.clip_y = vp[1]; o.clip_w = vp[3];
+        o.eye.xyz = pc.bda_camera->cam_local_m;
+    }
+    GpuLightEnvHeader32 lh = load_light_environment(uint64_t(pc.bda_camera));
+    if ((lh.flags & ENV_FLAG_AMBIENT) != 0u && lh.ambient_intensity >= 0.0f) o.eye.w = lh.ambient_intensity;
+    o.sun   = float4(normalize(pc.sun_dir), lh.sun_intensity);
+    o.sky   = uint4(lh.sky_mode, 0u, 4u, asuint(lh.fog_density));
+    o.grid  = float4(0.0f, 0.0f, 0.0f, 0.45f);
+    o.view  = float4(0.0f, 0.0f, max(float(pc.fb_width), 1.0f), max(float(pc.fb_height), 1.0f));
+    o.mats  = uint4(0u, 0u, 1u, 0u);
+    o.slots = uint4(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0u);
+    o.lights = lh.light_count;
+    if (pc.bda_sirius_globals != nullptr) {
+        SiriusGlobalsGPU g = pc.bda_sirius_globals[0];
+        o.grid.xyz = g.origin;
+        if (g.base_cell_size > 1e-4f) o.grid.w = g.base_cell_size;
+        o.sky.y = g.flags;
+        if (g.cascade_count > 0u) o.sky.z = g.cascade_count;
+        o.view.xy = float2(uint2(g.pad.y, g.pad.y >> 16u) & 0xFFFFu);
+        uint2 size = uint2(g.pad.z, g.pad.z >> 16u) & 0xFFFFu;
+        if (size.x > 0u) o.view.z = float(size.x);
+        if (size.y > 0u) o.view.w = float(size.y);
+        o.mats.xyz = uint3(uint(g.bda_materials), uint(g.bda_materials >> 32u), max(g.pad.x, 1u));
+        if (pc.sirius_guiding_enabled != 0u) o.slots.x = g.staging_count;
+        if (g.bda_radiance_staging != 0ULL) {
+            FrameExt320* ext = (FrameExt320*)g.bda_radiance_staging;
+            o.mats.w = ext[0].hdr_tex_slot < 4096u ? 1u : 0u;
+            o.slots.y = ext[0].spec_tex_slot;
+            if (ext[0].pad.x < 4096u && ext[0].pad.y > 0u) o.slots.zw = ext[0].pad;
+        }
+    }
     return o;
 }
 
-GpuMaterial32 load_pbr_material(uint material_id) {
-    if (pc.bda_sirius_globals != nullptr && pc.bda_sirius_globals[0].bda_materials != 0ULL) {
-        uint mcnt = max(pc.bda_sirius_globals[0].pad.x, 1u);
-        uint idx = (material_id > 0u) ? ((material_id - 1u) % mcnt) : 0u;
-        GpuMaterial32* mats = (GpuMaterial32*)pc.bda_sirius_globals[0].bda_materials;
-        return mats[idx];
-    }
+GpuMaterial32 load_pbr_material(uint64_t materials, uint material_index, uint material_id) {
+    if (materials != 0ULL) return loadAligned<16>((GpuMaterial32*)materials + material_index);
     GpuMaterial32 fallback;
     uint idx = material_id % 6u;
     fallback.albedo = (idx == 1u) ? float3(0.42f, 0.62f, 0.92f)
@@ -76,8 +119,8 @@ bool resolve_instance_full(
     out_meta = (GpuInstanceMeta)0;
     if (pc.bda_instances == nullptr ||
         !visibility_slot(pc.bda_sirius_globals, pc.bda_inst_meta, entity_id, out_inst_idx)) return false;
-    out_xf = pc.bda_instances[out_inst_idx];
-    out_meta = pc.bda_inst_meta[out_inst_idx];
+    out_xf = loadAligned<16>(pc.bda_instances + out_inst_idx);
+    out_meta = loadAligned<16>(pc.bda_inst_meta + out_inst_idx);
     return true;
 }
 
@@ -88,6 +131,9 @@ void reconstruct_barycentric_surface(
     uint             prim_id,
     float2           ndc_p,
     float2           inv_vp_size,
+    float4           clip_x,
+    float4           clip_y,
+    float4           clip_w,
     out float3       out_world_p,
     out float3       out_world_n,
     out float3       out_world_t,
@@ -112,26 +158,24 @@ void reconstruct_barycentric_surface(
 
     uint*   indices   = (uint*)mesh.index_bda;
     float3* positions = (float3*)mesh.vertex_pos_bda;
-    uint i0 = indices[tri_base + 0u];
-    uint i1 = indices[tri_base + 1u];
-    uint i2 = indices[tri_base + 2u];
+    uint3 tri = *(uint3*)(indices + tri_base);
 
-    float3 wp0 = mul(xf.world_rel_cam, float4(positions[i0], 1.0f));
-    float3 wp1 = mul(xf.world_rel_cam, float4(positions[i1], 1.0f));
-    float3 wp2 = mul(xf.world_rel_cam, float4(positions[i2], 1.0f));
+    float3 wp0 = mul(xf.world_rel_cam, float4(positions[tri.x], 1.0f));
+    float3 wp1 = mul(xf.world_rel_cam, float4(positions[tri.y], 1.0f));
+    float3 wp2 = mul(xf.world_rel_cam, float4(positions[tri.z], 1.0f));
 
-    float4x4 vp = pc.bda_camera->view_proj;
-    float4 c0 = mul(vp, float4(wp0, 1.0f));
-    float4 c1 = mul(vp, float4(wp1, 1.0f));
-    float4 c2 = mul(vp, float4(wp2, 1.0f));
+    float3x4 clip = float3x4(clip_x, clip_y, clip_w);
+    float3 c0 = mul(clip, float4(wp0, 1.0f));  // x, y, w
+    float3 c1 = mul(clip, float4(wp1, 1.0f));
+    float3 c2 = mul(clip, float4(wp2, 1.0f));
 
     float3 b = float3(1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f);
     float2 dl1 = float2(0.0f, 0.0f);
     float2 dl2 = float2(0.0f, 0.0f);
     float inv_w0 = 1.0f, inv_w1 = 1.0f, inv_w2 = 1.0f;
     float inv_psum = 0.0f;
-    if (c0.w > 0.01f && c1.w > 0.01f && c2.w > 0.01f) {
-        inv_w0 = 1.0f / c0.w; inv_w1 = 1.0f / c1.w; inv_w2 = 1.0f / c2.w;
+    if (c0.z > 0.01f && c1.z > 0.01f && c2.z > 0.01f) {
+        inv_w0 = 1.0f / c0.z; inv_w1 = 1.0f / c1.z; inv_w2 = 1.0f / c2.z;
         float2 s0 = c0.xy * inv_w0, s1 = c1.xy * inv_w1, s2 = c2.xy * inv_w2;
         float2 e1 = s1 - s0, e2 = s2 - s0, ep = ndc_p - s0;
         float det = e1.x * e2.y - e1.y * e2.x;
@@ -154,13 +198,15 @@ void reconstruct_barycentric_surface(
         }
     } else {
         uint64_t ext_b = (pc.bda_sirius_globals != nullptr) ? pc.bda_sirius_globals[0].bda_radiance_staging : 0ULL;
-        b = compute_vis_bary_safe(wp0, wp1, wp2, vp, ext_b, ndc_p);
+        b = compute_vis_bary_safe(wp0, wp1, wp2, pc.bda_camera->view_proj, ext_b, ndc_p);
     }
 
     out_world_p = wp0 * b.x + wp1 * b.y + wp2 * b.z;
     if (mesh.vertex_attr_bda != 0ULL) {
         GpuVertexAttr32* attrs = (GpuVertexAttr32*)mesh.vertex_attr_bda;
-        GpuVertexAttr32 a0 = attrs[i0], a1 = attrs[i1], a2 = attrs[i2];
+        GpuVertexAttr32 a0 = loadAligned<16>(attrs + tri.x);
+        GpuVertexAttr32 a1 = loadAligned<16>(attrs + tri.y);
+        GpuVertexAttr32 a2 = loadAligned<16>(attrs + tri.z);
         interpolate_frame(xf.world_rel_cam, a0, a1, a2, b, out_world_n, out_world_t, out_bitan_sign);
         out_uv = a0.uv * b.x + a1.uv * b.y + a2.uv * b.z;
         if (inv_psum > 0.0f) {
@@ -223,8 +269,9 @@ bool find_guide_cell(
 }
 
 // Continuous C1 trilinear spatial + adaptive bilinear normal Sirius GI lookup
-bool sample_sirius_gi_smooth(
-    LightGuideBucketVis* table, uint bucket_mask, float3 P, float3 N, bool want_lobe,
+// The overlay alone wants the lobe. Its code would slow the probe loop of every other pixel.
+bool sample_sirius_gi_smooth<let want_lobe : bool>(
+    LightGuideBucketVis* table, uint bucket_mask, float3 P, float3 N,
     float3 origin, float base_cell, uint cascade_cnt,
     out float3 out_irrad, out float out_norm_lobe
 ) {
@@ -456,27 +503,15 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
     uint vp_bottom_y = (pc.pad.z >> 16u) & 0xFFFFu;
 
     bool has_g = (pc.bda_sirius_globals != nullptr);
-    uint sflags = has_g ? pc.bda_sirius_globals[0].flags : 0u;
-    bool outdoor = (sflags & SIRIUS_FLAG_OUTDOOR_SKY) != 0u;
-
-    float base_cell = (has_g && pc.bda_sirius_globals[0].base_cell_size > 1e-4f)
-        ? pc.bda_sirius_globals[0].base_cell_size : 0.45f;
-    float3 sirius_origin = has_g ? pc.bda_sirius_globals[0].origin : float3(0.0f, 0.0f, 0.0f);
-    uint cascade_cnt = (has_g && pc.bda_sirius_globals[0].cascade_count > 0u)
-        ? pc.bda_sirius_globals[0].cascade_count : 4u;
     uint active_inst = (has_g && pc.bda_sirius_globals[0].active_instance_count > 0u)
         ? min(pc.bda_sirius_globals[0].active_instance_count, 48u) : 4u;
-
-    float vp_x = has_g ? float(pc.bda_sirius_globals[0].pad.y & 0xFFFFu) : 0.0f;
-    float vp_y = has_g ? float((pc.bda_sirius_globals[0].pad.y >> 16u) & 0xFFFFu) : 0.0f;
-    float vp_w = (has_g && (pc.bda_sirius_globals[0].pad.z & 0xFFFFu) > 0u)
-        ? float(pc.bda_sirius_globals[0].pad.z & 0xFFFFu) : max(float(pc.fb_width), 1.0f);
-    float vp_h = (has_g && ((pc.bda_sirius_globals[0].pad.z >> 16u) & 0xFFFFu) > 0u)
-        ? float((pc.bda_sirius_globals[0].pad.z >> 16u) & 0xFFFFu) : max(float(pc.fb_height), 1.0f);
-
-    uint64_t ext_bda = has_g ? pc.bda_sirius_globals[0].bda_radiance_staging : 0ULL;
+    uint sky_mode = input.sky.x;
+    bool outdoor = (input.sky.y & SIRIUS_FLAG_OUTDOOR_SKY) != 0u;
+    float vp_x = input.view.x, vp_y = input.view.y, vp_w = input.view.z, vp_h = input.view.w;
+    uint64_t ext_bda = 0ULL;
+    if (has_g) ext_bda = pc.bda_sirius_globals[0].bda_radiance_staging;
     FrameExt320* ext = (FrameExt320*)ext_bda;
-    bool hdr_mode = (ext_bda != 0ULL && ext[0].hdr_tex_slot < 4096u);
+    bool hdr_mode = input.mats.w != 0u;
 
     float2 vp_uv = (frag_coord.xy - float2(vp_x, vp_y)) / float2(vp_w, vp_h);
     float4 final_col = float4(0.0f, 0.0f, 0.0f, 1.0f);
@@ -498,12 +533,14 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
             float2 ndc_p = vp_uv * 2.0f - 1.0f;
             reconstruct_barycentric_surface(
                 inst_xf, inst_meta, prim_id, ndc_p, float2(1.0f / vp_w, 1.0f / vp_h),
+                input.clip_x, input.clip_y, input.clip_w,
                 P, N, T, bitan_sign, surf_uv, duv_dx, duv_dy
             );
         }
 
         float3 N_geom = N;
-        SurfaceOverride surface = load_surface(pc.bda_sirius_globals, entity_id);
+        SurfaceOverride surface = (SurfaceOverride)0;
+        if ((input.sky.y & 4u) != 0u) surface = load_surface(pc.bda_sirius_globals, entity_id);
         float uv_scale = surface_uv_scale(surface);
         surf_uv *= uv_scale;
         duv_dx *= uv_scale;
@@ -513,13 +550,13 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
         if (is_voxel) {
             mat = eval_voxel_material(inst_meta.material_id, inst_meta.flags, surf_uv);
         } else {
-            mat = load_pbr_material(material_id);
-            if (has_g && pc.bda_sirius_globals[0].bda_materials != 0ULL) {
-                uint mcnt = max(pc.bda_sirius_globals[0].pad.x, 1u);
-                uint midx = (material_id > 0u) ? ((material_id - 1u) % mcnt) : 0u;
-                GpuMaterialTexInfo16* tinfos = (GpuMaterialTexInfo16*)(pc.bda_sirius_globals[0].bda_materials + uint64_t(MAX_GPU_MATERIALS_GPU) * 32ULL);
-                GpuMaterialTexInfo16 ti = tinfos[midx];
-                uint slot = emission_slot(pc.bda_sirius_globals[0].bda_materials, midx);
+            uint64_t materials = (uint64_t(input.mats.y) << 32u) | uint64_t(input.mats.x);
+            uint midx = (material_id > 0u) ? ((material_id - 1u) % input.mats.z) : 0u;
+            mat = load_pbr_material(materials, midx, material_id);
+            if (materials != 0ULL) {
+                GpuMaterialTexInfo16* tinfos = (GpuMaterialTexInfo16*)(materials + uint64_t(MAX_GPU_MATERIALS_GPU) * 32ULL);
+                GpuMaterialTexInfo16 ti = loadAligned<16>(tinfos + midx);
+                uint slot = emission_slot(materials, midx);
                 if (slot < 4096u) mat.emissive *= sample_bindless_pbr(slot, surf_uv, duv_dx, duv_dy).rgb;
                 float2 suv = surf_uv * ti.uv_scale;
                 float2 sdx = duv_dx  * ti.uv_scale;
@@ -540,11 +577,11 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
             }
         }
 
-        float3 cam_pos = (pc.bda_camera != nullptr) ? pc.bda_camera->cam_local_m : float3(0.0f, 2.5f, 6.5f);
+        float3 cam_pos = input.eye.xyz;
         apply_surface(surface, mat);
         float  cam_z = max(length(P - cam_pos), 0.01f);
-        uint gi_slot   = (has_g && pc.sirius_guiding_enabled != 0u) ? pc.bda_sirius_globals[0].staging_count : 0xFFFFFFFFu;
-        uint spec_slot = (ext_bda != 0ULL && mat.roughness <= 0.65f) ? ext[0].spec_tex_slot : 0xFFFFFFFFu;
+        uint gi_slot   = input.slots.x;
+        uint spec_slot = (mat.roughness <= 0.65f) ? input.slots.y : 0xFFFFFFFFu;
         float4 gi_den_sample, spec_rt_sample;
         float2 sao_sample;
         float  sao_valid;
@@ -558,47 +595,57 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
         bool   has_cache = false;
         if (pc.sirius_guiding_enabled != 0u && pc.bda_light_guides != 0ULL
             && (gi_den_sample.a < 0.75f || show_guides_overlay != 0u)) {
-            has_cache = sample_sirius_gi_smooth(
-                (LightGuideBucketVis*)pc.bda_light_guides, pc.light_guide_bucket_mask, P, N_geom,
-                show_guides_overlay != 0u, sirius_origin, base_cell, cascade_cnt, cache_irrad, norm_lobe
-            );
+            LightGuideBucketVis* table = (LightGuideBucketVis*)pc.bda_light_guides;
+            uint mask = pc.light_guide_bucket_mask;
+            float3 origin = input.grid.xyz;
+            float base_cell = input.grid.w;
+            uint cascades = input.sky.z;
+            if (show_guides_overlay != 0u) {
+                has_cache = sample_sirius_gi_smooth<true>(table, mask, P, N_geom, origin, base_cell, cascades, cache_irrad, norm_lobe);
+            } else {
+                has_cache = sample_sirius_gi_smooth<false>(table, mask, P, N_geom, origin, base_cell, cascades, cache_irrad, norm_lobe);
+            }
         }
         float3 V = normalize(cam_pos - P);
         float3 R = reflect(-V, N);
-        float3 sun = normalize(pc.sun_dir);
+        float3 sun = input.sun.xyz;
 
-        GpuLightEnvHeader32 lh = load_light_environment(uint64_t(pc.bda_camera));
+        // Only local lights and the LDR output need the rest of the header.
+        GpuLightEnvHeader32 lh = (GpuLightEnvHeader32)0;
+        if (!hdr_mode || input.lights != 0u) lh = load_light_environment(uint64_t(pc.bda_camera));
         uint64_t bda_lights = (pc.bda_camera != nullptr) ? uint64_t(pc.bda_camera) + 128ULL : 0ULL;
-        float amb_scale = ((lh.flags & ENV_FLAG_AMBIENT) != 0u && lh.ambient_intensity >= 0.0f) ? lh.ambient_intensity : 1.0f;
+        float sun_intensity = input.sun.w, amb_scale = input.eye.w, fog_density = asfloat(input.sky.w);
         float exp_mul   = ((lh.flags & ENV_FLAG_EXPOSURE) != 0u) ? exp2(-lh.exposure_ev100) : 1.0f;
 
         float sun_vis = (sao_valid > 0.5f) ? sao_sample.x : ((dot(N_geom, sun) > 0.0f) ? 1.0f : 0.0f);
         float ao = (sao_valid > 0.5f) ? sao_sample.y : 1.0f;
         if (surface.active) ao = lerp(1.0f, ao, saturate(surface.data.ao_strength));
         float ao_diff = lerp(0.28f, 1.0f, ao);
-        float3 sun_rad = SUN_RADIANCE * lh.sun_intensity;
+        float3 sun_rad = SUN_RADIANCE * sun_intensity;
+        // Computed after the sun, these make the driver spill.
+        float3 F0 = lerp(float3(0.04f, 0.04f, 0.04f), mat.albedo, mat.metallic);
+        float ndv = max(dot(N, V), 0.02f);
+        float3 ms_comp = eval_ggx_ms_compensation(ndv, mat.roughness, F0);
         float3 hdr = eval_ggx_direct(N, V, sun, mat.albedo, mat.roughness, mat.metallic, sun_rad * sun_vis);
         hdr += eval_multi_lights_bda(
             lh, bda_lights, P, N, N_geom, V, mat.albedo, mat.roughness, mat.metallic,
             inst_idx, active_inst, entity_id
         );
 
-        float3 F0 = lerp(float3(0.04f, 0.04f, 0.04f), mat.albedo, mat.metallic);
-        float ndv = max(dot(N, V), 0.02f);
         float r_inv = 1.0f - mat.roughness;
         float3 F_env = F0 + (max(float3(r_inv, r_inv, r_inv), F0) - F0) * pow(1.0f - ndv, 5.0f);
         float3 kD_env = (float3(1.0f, 1.0f, 1.0f) - F_env) * (1.0f - mat.metallic);
-        float3 ms_comp = eval_ggx_ms_compensation(ndv, mat.roughness, F0);
 
         // The sky and the reflected environment below know nothing of occlusion. Use them only without other data.
         float unlit_w = (has_cache || gi_den_sample.a > 0.0f) ? 0.0f : 1.0f;
 
-        bool has_ibl = (ext_bda != 0ULL && ext[0].pad.x < 4096u && ext[0].pad.y > 0u);
-        float ibl_max_mip = has_ibl ? float(ext[0].pad.y - 1u) : 0.0f;
+        uint ibl_slot = input.slots.z;
+        bool has_ibl = ibl_slot < 4096u;
+        float ibl_max_mip = has_ibl ? float(input.slots.w - 1u) : 0.0f;
         float3 base_sky = has_ibl
-            ? g_bindless_textures[NonUniformResourceIndex(ext[0].pad.x)]
+            ? g_bindless_textures[NonUniformResourceIndex(ibl_slot)]
                   .SampleLevel(g_bindless_samplers[1], equirect_uv_from_dir(N), ibl_max_mip).rgb * 0.65f
-            : ((outdoor || lh.sky_mode != 0u)
+            : ((outdoor || sky_mode != 0u)
                 ? lerp(float3(0.14f, 0.12f, 0.10f), float3(0.24f, 0.38f, 0.66f), N.y * 0.5f + 0.5f)
                 : lerp(float3(0.022f, 0.026f, 0.036f), float3(0.055f, 0.072f, 0.105f), N.y * 0.5f + 0.5f) * 0.38f);
         hdr += kD_env * mat.albedo * base_sky * (amb_scale * unlit_w * ao_diff);
@@ -606,10 +653,10 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
         float3 env_refl = float3(0.0f, 0.0f, 0.0f);
         if (unlit_w > 0.0f || (surface.active && surface.data.clearcoat > 0.0f)) {
             env_refl = has_ibl
-                ? g_bindless_textures[NonUniformResourceIndex(ext[0].pad.x)]
+                ? g_bindless_textures[NonUniformResourceIndex(ibl_slot)]
                       .SampleLevel(g_bindless_samplers[1], equirect_uv_from_dir(R), mat.roughness * ibl_max_mip).rgb
-                : ((outdoor || lh.sky_mode != 0u)
-                    ? eval_physical_sky(R, sun, lh.sky_mode, lh.sun_intensity, false)
+                : ((outdoor || sky_mode != 0u)
+                    ? eval_physical_sky(R, sun, sky_mode, sun_intensity, false)
                     : lerp(float3(0.015f, 0.020f, 0.030f), float3(0.72f, 0.64f, 0.52f), saturate(R.y * 0.5f + 0.5f)));
         }
         float env_spec_w = (1.0f - mat.roughness) * (1.0f - mat.roughness);
@@ -642,10 +689,10 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
             hdr = hdr * (1.0f - weight * fresnel) + weight * (coat + env_refl * fresnel * amb_scale);
         }
         hdr += mat.emissive;
-        if (lh.fog_density > 1e-5f) {
+        if (fog_density > 1e-5f) {
             float cam_d = length(P - cam_pos);
-            float fog_f = 1.0f - exp(-cam_d * lh.fog_density);
-            float3 fog_c = eval_physical_sky(normalize(P - cam_pos), sun, lh.sky_mode, lh.sun_intensity, false);
+            float fog_f = 1.0f - exp(-cam_d * fog_density);
+            float3 fog_c = eval_physical_sky(normalize(P - cam_pos), sun, sky_mode, sun_intensity, false);
             hdr = lerp(hdr, fog_c, saturate(fog_f));
         }
         if (hdr_mode) {
