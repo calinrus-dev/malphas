@@ -10,6 +10,7 @@ from ui.ui import (
     ICON_UNDO,
     UIPrimitive,
     UiRect,
+    UiTheme,
     ui_icon_button,
     ui_id,
     ui_label,
@@ -37,12 +38,50 @@ from workbench.state import (
     ascii_contains_ci,
     editor_log_at,
     editor_log_count,
-    fmt_f32,
-    fmt_str,
-    fmt_u64,
     ui_label_bytes,
 )
+from workbench.state_fmt import LabelText, ui_label_span
 from workbench.ux_state import LogFilter
+
+
+enum BottomTab(TrivialRegisterPassable, Equatable):
+    """Decoded `BOTTOM_TAB_*`. `EditorWorldState` keeps the integer."""
+
+    case console
+    case assets
+    case history
+
+    @staticmethod
+    def from_u32(raw: UInt32) -> Self:
+        if raw == BOTTOM_TAB_ASSETS: return BottomTab.assets
+        if raw == BOTTOM_TAB_HISTORY: return BottomTab.history
+        return BottomTab.console
+
+
+enum LogLevel(TrivialRegisterPassable, Equatable):
+    """Decoded `LOG_*` severity of a log entry."""
+
+    case info
+    case warn
+    case err
+
+    @staticmethod
+    def from_u8(raw: UInt8) -> Self:
+        if raw == LOG_ERR: return LogLevel.err
+        if raw == LOG_WARN: return LogLevel.warn
+        return LogLevel.info
+
+    def title(self) -> String:
+        match self:
+            case LogLevel.info: return String("INFO")
+            case LogLevel.warn: return String("WARN")
+            case LogLevel.err: return String("ERR")
+
+    def color(self, th: UiTheme, info: UInt32) -> UInt32:
+        match self:
+            case LogLevel.info: return info
+            case LogLevel.warn: return th.warning
+            case LogLevel.err: return th.danger
 
 
 @always_inline
@@ -79,7 +118,7 @@ def console_line_matches(
     if query_len <= 0:
         return True
     return ascii_contains_ci(
-        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=line.text))),
+        Pointer(to=line.text).unsafe_bitcast[UInt8]().as_unsafe_any_origin(),
         Int(line.length),
         query_ptr,
         query_len,
@@ -92,7 +131,7 @@ def console_collect_filtered(
 ) -> Int:
     """Collects ring-buffer indices matching state.ux.log_filter and state.log_query."""
     var total = editor_log_count(state)
-    var q_ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.log_query)))
+    var q_ptr = Pointer(to=state.log_query).unsafe_bitcast[UInt8]().as_unsafe_any_origin()
     var q_len = Int(state.log_query_len)
     var hits = 0
     for i in range(total):
@@ -108,13 +147,10 @@ def console_level_counts(state: EditorWorldState) -> StaticTuple[UInt32, 3]:
     var counts = StaticTuple[UInt32, 3](fill=0)
     var total = editor_log_count(state)
     for i in range(total):
-        var lv = editor_log_at(state, i).level
-        if lv == LOG_ERR:
-            counts[2] += 1
-        elif lv == LOG_WARN:
-            counts[1] += 1
-        else:
-            counts[0] += 1
+        match LogLevel.from_u8(editor_log_at(state, i).level):
+            case LogLevel.info: counts[0] += 1
+            case LogLevel.warn: counts[1] += 1
+            case LogLevel.err: counts[2] += 1
     return counts
 
 
@@ -159,7 +195,7 @@ def _draw_console_filter_bar(
     var clear_w = th.scaled(64.0)
     var clear_r = UiRect(rect.x1() - th.pad_md - clear_w, by, clear_w, bh)
     var right_limit = clear_r.x - pad
-    var qp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.log_query)))
+    var qp = Pointer(to=state.log_query).unsafe_bitcast[UInt8]().unsafe_origin_cast[MutUntrackedOrigin]()
     var qw = min(th.scaled(220.0), right_limit - x)
     if qw >= th.scaled(72.0):
         var search = ui_text_input(state.ui_ctx, ui_id("log_search"), UiRect(x, by, qw, bh), qp, state.log_query_len, 64, String("Find in console"))
@@ -215,11 +251,12 @@ def draw_console_panel(
         state.bottom_tab = BOTTOM_TAB_HISTORY
         state.layout_dirty = 1
     tx += tab_w + pad
+    var tab = BottomTab.from_u32(state.bottom_tab)
 
     var bsz = th.scaled(22.0)
     var bx = rect.x1() - th.pad_md - bsz * 2.0 - th.pad_xs
     var by = rect.y + (hdr_h - bsz) * 0.5
-    if state.bottom_tab == BOTTOM_TAB_CONSOLE:
+    if tab == BottomTab.console:
         if ui_icon_button(state.ui_ctx, ui_id("con_clear"), UiRect(bx, by, bsz, bsz), ICON_TRASH, False, 0, String("Clear console")):
             console_clear_log(state)
     if ui_icon_button(state.ui_ctx, ui_id("con_hide"), UiRect(bx + bsz + th.pad_xs, by, bsz, bsz), ICON_CARET_DOWN, False, 0, String("Hide drawer")):
@@ -230,42 +267,38 @@ def draw_console_panel(
     var indices = StaticTuple[Int, LOG_CAP](fill=0)
     var n = 0
     var list_y = rect.y + hdr_h + 1.0
-    if state.bottom_tab == BOTTOM_TAB_CONSOLE:
+    if tab == BottomTab.console:
         var flt_h = th.scaled(26.0)
         n = _draw_console_filter_bar(state, UiRect(rect.x, list_y, rect.w, flt_h), indices)
         list_y += flt_h
 
-    var cbuf = Array[UInt8, 40](fill=0)
-    var cp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(cbuf.unsafe_ptr()))
-    var cn = 0
-    if state.bottom_tab == BOTTOM_TAB_ASSETS:
-        fmt_str(cp, cn, 40, "Click to place or drag")
-    elif state.bottom_tab == BOTTOM_TAB_HISTORY:
-        fmt_u64(cp, cn, 40, UInt64(max(0, Int(state.undo.cursor))))
-        fmt_str(cp, cn, 40, " undo   ")
-        fmt_u64(cp, cn, 40, UInt64(max(0, Int(state.undo.count - state.undo.cursor - 1))))
-        fmt_str(cp, cn, 40, " redo")
-    else:
-        var total = editor_log_count(state)
-        fmt_u64(cp, cn, 40, UInt64(n))
-        if n != total:
-            fmt_str(cp, cn, 40, "/")
-            fmt_u64(cp, cn, 40, UInt64(total))
-        fmt_str(cp, cn, 40, " events")
-    if bx - tx > (th.scaled(160.0) if state.bottom_tab == BOTTOM_TAB_ASSETS else th.scaled(80.0)):
-        ui_label_bytes(
-            state.ui_ctx, UiRect(tx, rect.y, max(bx - tx - pad, Float32(0.0)), hdr_h),
-            Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(cp)), cn, th.text_muted, th.font_sm,
-        )
-    _ = cbuf.unsafe_ptr()
+    var summary = LabelText[40]()
+    match tab:
+        case BottomTab.assets: summary.text("Click to place or drag")
+        case BottomTab.history:
+            summary.u64(UInt64(max(0, Int(state.undo.cursor))))
+            summary.text(" undo   ")
+            summary.u64(UInt64(max(0, Int(state.undo.count - state.undo.cursor - 1))))
+            summary.text(" redo")
+        case BottomTab.console:
+            var total = editor_log_count(state)
+            summary.u64(UInt64(n))
+            if n != total:
+                summary.text("/")
+                summary.u64(UInt64(total))
+            summary.text(" events")
+    if bx - tx > (th.scaled(160.0) if tab == BottomTab.assets else th.scaled(80.0)):
+        ui_label_span(state.ui_ctx, UiRect(tx, rect.y, max(bx - tx - pad, Float32(0.0)), hdr_h), summary.span(), th.text_muted, th.font_sm)
 
     var list_vp = UiRect(rect.x, list_y, rect.w, max(rect.y1() - list_y, Float32(0.0)))
-    if state.bottom_tab == BOTTOM_TAB_ASSETS:
-        draw_asset_browser_body(state, frame, list_vp, alloc_fn, free_fn)
-        return
-    if state.bottom_tab == BOTTOM_TAB_HISTORY:
-        draw_history(state, list_vp)
-        return
+    match tab:
+        case BottomTab.assets:
+            draw_asset_browser_body(state, frame, list_vp, alloc_fn, free_fn)
+            return
+        case BottomTab.history:
+            draw_history(state, list_vp)
+            return
+        case BottomTab.console: pass
     if n == 0:
         var empty_msg = String("No matching log entries") if editor_log_count(state) > 0 else String("Console empty")
         ui_label(state.ui_ctx, list_vp, empty_msg, th.text_muted, th.font_sm, False, True)
@@ -282,27 +315,22 @@ def draw_console_panel(
     for i in range(first_vis, last_vis):
         var ln = editor_log_at(state, indices[i])
         var r = ui_next_rect(state.ui_ctx, 0.0, line_h)
-        var dot = th.danger if ln.level == LOG_ERR else (th.warning if ln.level == LOG_WARN else th.border)
+        var level = LogLevel.from_u8(ln.level)
         var ds = th.scaled(6.0)
-        ui_panel(state.ui_ctx, UiRect(r.x + 2.0, r.y + (r.h - ds) * 0.5, ds, ds), dot, 0, UInt8(Int(ds * 0.5)), 0)
-        var tbuf = Array[UInt8, 24](fill=0)
-        var tp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(tbuf.unsafe_ptr()))
-        var tn = 0
-        fmt_f32(tp, tn, 24, ln.time_s, 2); fmt_str(tp, tn, 24, "s")
+        ui_panel(state.ui_ctx, UiRect(r.x + 2.0, r.y + (r.h - ds) * 0.5, ds, ds), level.color(th, th.border), 0, UInt8(Int(ds * 0.5)), 0)
+        var time = LabelText[24]()
+        time.f32(ln.time_s, 2); time.text("s")
         var t_x = r.x + ds + pad
         var t_w = th.scaled(64.0)
-        ui_label_bytes(state.ui_ctx, UiRect(t_x, r.y, t_w, r.h), Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(tp)), tn, th.text_muted, th.font_sm, True, False)
-        _ = tbuf.unsafe_ptr()
-        var lvl = String("ERR") if ln.level == LOG_ERR else (String("WARN") if ln.level == LOG_WARN else String("INFO"))
-        var lvl_col = th.danger if ln.level == LOG_ERR else (th.warning if ln.level == LOG_WARN else th.text_muted)
-        var l_x = t_x + t_w + pad
-        ui_label(state.ui_ctx, UiRect(l_x, r.y, th.scaled(40.0), r.h), lvl, lvl_col, th.font_sm)
-        var m_x = l_x + th.scaled(40.0)
         ui_label_bytes(
-            state.ui_ctx, UiRect(m_x, r.y, max(r.x1() - m_x, Float32(0.0)), r.h),
-            Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=ln.text))), Int(ln.length),
-            th.text_primary, th.font_sm,
+            state.ui_ctx, UiRect(t_x, r.y, t_w, r.h), time.span().unsafe_ptr().as_unsafe_any_origin(), time.length,
+            th.text_muted, th.font_sm, align_right=True,
         )
+        var l_x = t_x + t_w + pad
+        ui_label(state.ui_ctx, UiRect(l_x, r.y, th.scaled(40.0), r.h), level.title(), level.color(th, th.text_muted), th.font_sm)
+        var m_x = l_x + th.scaled(40.0)
+        var message = Span(unsafe_ptr=Pointer(to=ln.text).unsafe_bitcast[UInt8](), length=Int(ln.length))
+        ui_label_span(state.ui_ctx, UiRect(m_x, r.y, max(r.x1() - m_x, Float32(0.0)), r.h), message, th.text_primary, th.font_sm)
     if last_vis < n:
         _ = ui_next_rect(state.ui_ctx, 0.0, Float32(n - last_vis) * line_h)
     ui_scroll_end(state.ui_ctx, state.console_scroll)

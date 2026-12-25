@@ -1,6 +1,5 @@
 """Single Authoritative Bilingual Human + Agent Command Bus router."""
 
-from std.benchmark import keep
 from std.sys import size_of
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from ecs.archetype import INVALID_ENTITY
@@ -112,6 +111,37 @@ from workbench.undo import (
 )
 
 
+enum SessionCommand(TrivialRegisterPassable, Equatable):
+    """History, checkpoint, Play and document commands, handled by the router itself."""
+
+    case undo
+    case redo
+    case checkpoint_save
+    case checkpoint_restore
+    case play_toggle
+    case play_stop
+    case play_step
+    case new_scene
+    case save_scene
+    case open_project
+    case load_scene
+
+    @staticmethod
+    def from_kind(kind: UInt16) -> Optional[Self]:
+        if kind == CMD_UNDO: return SessionCommand.undo
+        if kind == CMD_REDO: return SessionCommand.redo
+        if kind == CMD_CHECKPOINT_SAVE: return SessionCommand.checkpoint_save
+        if kind == CMD_CHECKPOINT_RESTORE: return SessionCommand.checkpoint_restore
+        if kind == CMD_PLAY_TOGGLE: return SessionCommand.play_toggle
+        if kind == CMD_PLAY_STOP: return SessionCommand.play_stop
+        if kind == CMD_PLAY_STEP: return SessionCommand.play_step
+        if kind == CMD_NEW_SCENE: return SessionCommand.new_scene
+        if kind == CMD_SAVE_SCENE: return SessionCommand.save_scene
+        if kind == CMD_OPEN_PROJECT: return SessionCommand.open_project
+        if kind == CMD_LOAD_SCENE: return SessionCommand.load_scene
+        return None
+
+
 def _swap_open_document(mut state: EditorWorldState, mut frame: FrameState, i: Int):
     # Cross the boundary only after the world restore succeeds. Ordinary edits
     # keep the current destination, including a later Save As.
@@ -203,112 +233,103 @@ def editor_dispatch_command(
         return out_media
 
     # 3. History, checkpoints, Play session, and document lifecycle
-    if cmd.kind == CMD_UNDO:
-        if cmd.source == CMD_SRC_AGENT and not undo_is_top_agent(state.undo):
-            editor_set_status(state, "Agent undo blocked: human edit protected", LOG_WARN)
-            return CommandResult.fail(CMD_ERR_WRITES_LOCKED)
-        var before = Int(state.undo.cursor)
-        if state.mode == EDITOR_MODE_EDIT and undo_apply_undo(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn):
-            if before != Int(state.undo.cursor):
-                _swap_open_document(state, frame, before)
-            state.layout_dirty = 1
-            state.tree_selection.clear()
-            state.editor_ids.reconcile(state.ecs)
-            editor_set_status(state, "Undo")
-            return CommandResult.success(state.selected_entity_id)
+    var command = SessionCommand.from_kind(cmd.kind)
+    guard command else:
         return CommandResult.fail(CMD_ERR_FAILED)
-
-    if cmd.kind == CMD_REDO:
-        if state.mode == EDITOR_MODE_EDIT and undo_apply_redo(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn):
-            _swap_open_document(state, frame, Int(state.undo.cursor))
+    match command.value():
+        case SessionCommand.undo:
+            if cmd.source == CMD_SRC_AGENT and not undo_is_top_agent(state.undo):
+                editor_set_status(state, "Agent undo blocked: human edit protected", LOG_WARN)
+                return CommandResult.fail(CMD_ERR_WRITES_LOCKED)
+            var before = Int(state.undo.cursor)
+            if state.mode == EDITOR_MODE_EDIT and undo_apply_undo(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn):
+                if before != Int(state.undo.cursor):
+                    _swap_open_document(state, frame, before)
+                state.layout_dirty = 1
+                state.tree_selection.clear()
+                state.editor_ids.reconcile(state.ecs)
+                editor_set_status(state, "Undo")
+                return CommandResult.success(state.selected_entity_id)
+            return CommandResult.fail(CMD_ERR_FAILED)
+        case SessionCommand.redo:
+            if state.mode == EDITOR_MODE_EDIT and undo_apply_redo(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn):
+                _swap_open_document(state, frame, Int(state.undo.cursor))
+                state.layout_dirty = 1
+                state.tree_selection.clear()
+                state.editor_ids.reconcile(state.ecs)
+                editor_set_status(state, "Redo")
+                return CommandResult.success(state.selected_entity_id)
+            return CommandResult.fail(CMD_ERR_FAILED)
+        case SessionCommand.checkpoint_save:
+            var tlen = min(Int(cmd.tag_len), 8)
+            var tbuf = cmd.tag
+            var cid = checkpoint_save_named(
+                state.checkpoints, state.ecs, state.selected_entity_id, state.view_mode, state.now_s,
+                Pointer(to=tbuf).unsafe_bitcast[UInt8]().as_unsafe_any_origin(), tlen,
+                alloc_fn, free_fn,
+            )
+            guard cid != 0 else:
+                return CommandResult.fail(CMD_ERR_FAILED)
             state.layout_dirty = 1
-            state.tree_selection.clear()
+            editor_set_status(state, "Saved RAM checkpoint")
+            return CommandResult.success(state.selected_entity_id, cid)
+        case SessionCommand.checkpoint_restore:
+            guard state.mode == EDITOR_MODE_EDIT else:
+                return CommandResult.fail(CMD_ERR_PIE_ACTIVE)
+            if cmd.source == CMD_SRC_AGENT and cmd.arg0 == 0 and state.undo.human_edit_after_agent:
+                editor_set_status(state, "Agent checkpoint restore blocked: later human edit protected", LOG_WARN)
+                return CommandResult.fail(CMD_ERR_WRITES_LOCKED)
+            guard checkpoint_restore_by_id(state.checkpoints, cmd.arg0, state.ecs, state.selected_entity_id, state.view_mode, alloc_fn, free_fn) else:
+                editor_set_status(state, "Checkpoint is unavailable for this scene", LOG_WARN)
+                return CommandResult.fail(CMD_ERR_FAILED)
+            guard record_edit(state, state.selected_entity_id, alloc_fn, free_fn, 0, cmd.kind) else:
+                return CommandResult.fail(CMD_ERR_HISTORY)
+            state.ai.agent_burst_armed = 1
+            state.layout_dirty = 1
             state.editor_ids.reconcile(state.ecs)
-            editor_set_status(state, "Redo")
-            return CommandResult.success(state.selected_entity_id)
-        return CommandResult.fail(CMD_ERR_FAILED)
-
-    if cmd.kind == CMD_CHECKPOINT_SAVE:
-        var tlen = min(Int(cmd.tag_len), 8)
-        var tbuf = cmd.tag
-        var cid = checkpoint_save_named(
-            state.checkpoints, state.ecs, state.selected_entity_id, state.view_mode, state.now_s,
-            Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=tbuf))), tlen,
-            alloc_fn, free_fn,
-        )
-        keep(tbuf)
-        guard cid != 0 else:
-            return CommandResult.fail(CMD_ERR_FAILED)
-        state.layout_dirty = 1
-        editor_set_status(state, "Saved RAM checkpoint")
-        return CommandResult.success(state.selected_entity_id, cid)
-
-    if cmd.kind == CMD_CHECKPOINT_RESTORE:
-        guard state.mode == EDITOR_MODE_EDIT else:
-            return CommandResult.fail(CMD_ERR_PIE_ACTIVE)
-        if cmd.source == CMD_SRC_AGENT and cmd.arg0 == 0 and state.undo.human_edit_after_agent:
-            editor_set_status(state, "Agent checkpoint restore blocked: later human edit protected", LOG_WARN)
-            return CommandResult.fail(CMD_ERR_WRITES_LOCKED)
-        guard checkpoint_restore_by_id(state.checkpoints, cmd.arg0, state.ecs, state.selected_entity_id, state.view_mode, alloc_fn, free_fn) else:
-            editor_set_status(state, "Checkpoint is unavailable for this scene", LOG_WARN)
-            return CommandResult.fail(CMD_ERR_FAILED)
-        guard record_edit(state, state.selected_entity_id, alloc_fn, free_fn, 0, cmd.kind) else:
-            return CommandResult.fail(CMD_ERR_HISTORY)
-        state.ai.agent_burst_armed = 1
-        state.layout_dirty = 1
-        state.editor_ids.reconcile(state.ecs)
-        editor_set_status(state, "Restored pre-agent checkpoint" if cmd.arg0 == 0 else "Restored RAM checkpoint")
-        return CommandResult.success(state.selected_entity_id, cmd.arg0)
-
-    if cmd.kind == CMD_PLAY_TOGGLE:
-        if state.mode == EDITOR_MODE_EDIT:
-            guard pie_enter(state, alloc_fn, free_fn) else:
+            editor_set_status(state, "Restored pre-agent checkpoint" if cmd.arg0 == 0 else "Restored RAM checkpoint")
+            return CommandResult.success(state.selected_entity_id, cmd.arg0)
+        case SessionCommand.play_toggle:
+            if state.mode == EDITOR_MODE_EDIT:
+                guard pie_enter(state, alloc_fn, free_fn) else:
+                    return CommandResult.fail()
+            else:
+                pie_toggle_pause(state)
+            return CommandResult.success()
+        case SessionCommand.play_stop:
+            guard pie_stop(state, alloc_fn, free_fn) else:
                 return CommandResult.fail()
-        else:
-            pie_toggle_pause(state)
-        return CommandResult.success()
-
-    if cmd.kind == CMD_PLAY_STOP:
-        guard pie_stop(state, alloc_fn, free_fn) else:
-            return CommandResult.fail()
-        state.editor_ids.reconcile(state.ecs)
-        return CommandResult.success()
-
-    if cmd.kind == CMD_PLAY_STEP:
-        guard state.mode == EDITOR_MODE_PAUSED else:
-            return CommandResult.fail(CMD_ERR_FAILED)
-        state.pie_step_once = True
-        state.layout_dirty = 1
-        return CommandResult.success()
-
-    if cmd.kind == CMD_NEW_SCENE:
-        guard scene_create_empty(state, frame, cmd.kind, alloc_fn, free_fn) else:
-            editor_set_status(state, "New scene failed. Current scene kept", LOG_WARN)
-            return CommandResult.fail()
-        state.editor_ids.reconcile(state.ecs)
-        return CommandResult.success(state.selected_entity_id)
-
-    if cmd.kind == CMD_SAVE_SCENE:
-        var rc = scene_save_default(
-            state, frame, alloc_fn, free_fn,
-            (cmd.flags & CMD_FLAG_CREATE_ONLY) != 0, (cmd.flags & CMD_FLAG_REPLACE) != 0,
-        )
-        if rc == VFS_ERR_DUPLICATE:
-            return CommandResult.fail(CMD_ERR_FILE_EXISTS)
-        if rc == VFS_OK:
-            state.layout_dirty = 1
-        return CommandResult.success() if rc == VFS_OK else CommandResult.fail()
-
-    if cmd.kind == CMD_OPEN_PROJECT:
-        if open_project(state, frame, Int(cmd.arg0), alloc_fn, free_fn):
-            return CommandResult.success(state.selected_entity_id)
-        return CommandResult.fail(CMD_ERR_FAILED)
-
-    if cmd.kind == CMD_LOAD_SCENE:
-        var loaded = scene_load_default(state, frame, alloc_fn, free_fn) == VFS_OK
-        if loaded:
             state.editor_ids.reconcile(state.ecs)
+            return CommandResult.success()
+        case SessionCommand.play_step:
+            guard state.mode == EDITOR_MODE_PAUSED else:
+                return CommandResult.fail(CMD_ERR_FAILED)
+            state.pie_step_once = True
             state.layout_dirty = 1
-        return CommandResult.success() if loaded else CommandResult.fail(CMD_ERR_FAILED)
-
-    return CommandResult.fail(CMD_ERR_FAILED)
+            return CommandResult.success()
+        case SessionCommand.new_scene:
+            guard scene_create_empty(state, frame, cmd.kind, alloc_fn, free_fn) else:
+                editor_set_status(state, "New scene failed. Current scene kept", LOG_WARN)
+                return CommandResult.fail()
+            state.editor_ids.reconcile(state.ecs)
+            return CommandResult.success(state.selected_entity_id)
+        case SessionCommand.save_scene:
+            var rc = scene_save_default(
+                state, frame, alloc_fn, free_fn,
+                (cmd.flags & CMD_FLAG_CREATE_ONLY) != 0, (cmd.flags & CMD_FLAG_REPLACE) != 0,
+            )
+            if rc == VFS_ERR_DUPLICATE:
+                return CommandResult.fail(CMD_ERR_FILE_EXISTS)
+            if rc == VFS_OK:
+                state.layout_dirty = 1
+            return CommandResult.success() if rc == VFS_OK else CommandResult.fail()
+        case SessionCommand.open_project:
+            if open_project(state, frame, Int(cmd.arg0), alloc_fn, free_fn):
+                return CommandResult.success(state.selected_entity_id)
+            return CommandResult.fail(CMD_ERR_FAILED)
+        case SessionCommand.load_scene:
+            var loaded = scene_load_default(state, frame, alloc_fn, free_fn) == VFS_OK
+            if loaded:
+                state.editor_ids.reconcile(state.ecs)
+                state.layout_dirty = 1
+            return CommandResult.success() if loaded else CommandResult.fail(CMD_ERR_FAILED)

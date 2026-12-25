@@ -85,11 +85,43 @@ from workbench.state import (
     TREE_FILTER_MESH,
     EditorWorldState,
     editor_toggle_expanded,
-    fmt_str,
-    fmt_u64,
     prefab_display_name,
-    ui_label_bytes,
 )
+from workbench.state_fmt import LabelText, ui_label_span
+
+
+enum TreeChip(TrivialRegisterPassable, Equatable):
+    """Component filter chip above the tree. `EditorWorldState` keeps the `TREE_FILTER_*` integer."""
+
+    case all
+    case mesh
+    case light
+    case camera
+    case dynamic
+
+    def filter(self) -> UInt32:
+        match self:
+            case TreeChip.all: return TREE_FILTER_ALL
+            case TreeChip.mesh: return TREE_FILTER_MESH
+            case TreeChip.light: return TREE_FILTER_LIGHT
+            case TreeChip.camera: return TREE_FILTER_CAM
+            case TreeChip.dynamic: return TREE_FILTER_DYN
+
+    def title(self) -> String:
+        match self:
+            case TreeChip.all: return String("All")
+            case TreeChip.mesh: return String("Mesh")
+            case TreeChip.light: return String("Light")
+            case TreeChip.camera: return String("Cam")
+            case TreeChip.dynamic: return String("Dyn")
+
+    def widget_id(self) -> UInt64:
+        match self:
+            case TreeChip.all: return ui_id("tf_all")
+            case TreeChip.mesh: return ui_id("tf_mesh")
+            case TreeChip.light: return ui_id("tf_light")
+            case TreeChip.camera: return ui_id("tf_cam")
+            case TreeChip.dynamic: return ui_id("tf_dyn")
 
 
 def scene_is_hidden(state: EditorWorldState, eid: UInt64) -> Bool:
@@ -99,23 +131,21 @@ def scene_is_hidden(state: EditorWorldState, eid: UInt64) -> Bool:
     return (state.ecs.archetypes()[unsafe_offset=Int(rec.archetype_idx)].comp_mask & COMP_DISABLED) != 0
 
 
-def _draw_filter_chip(
-    mut state: EditorWorldState, id: UInt64, r: UiRect, label: String, active: Bool
-) -> Bool:
+def _draw_filter_chip(mut state: EditorWorldState, chip: TreeChip, r: UiRect):
     var th = state.ui_ctx.theme
+    var active = state.tree_filter_chip == chip.filter()
     var hov = ui_hit_test(state.ui_ctx, r)
-    var clicked = False
-    if hov:
-        state.ui_ctx.input.hot_id = id
-        state.ui_ctx.input.hover_consumed = True
-        state.ui_ctx.input.cursor_shape = UI_CURSOR_POINTER
-        if state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT):
-            clicked = True
     var bg = th.accent if active else (th.bg_hover if hov else th.bg_input)
     var fg = th.text_on_accent if active else (th.text_primary if hov else th.text_secondary)
     ui_panel(state.ui_ctx, r, bg, th.accent if active else th.border_subtle, th.radius_sm, 1)
-    ui_label(state.ui_ctx, r, label, fg, th.font_sm, False, True)
-    return clicked
+    ui_label(state.ui_ctx, r, chip.title(), fg, th.font_sm, False, True)
+    if hov:
+        state.ui_ctx.input.hot_id = chip.widget_id()
+        state.ui_ctx.input.hover_consumed = True
+        state.ui_ctx.input.cursor_shape = UI_CURSOR_POINTER
+        if state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT):
+            state.tree_filter_chip = chip.filter()
+            state.layout_dirty = 1
 
 
 def _draw_quick_create_popover(
@@ -184,6 +214,10 @@ def _draw_quick_create_popover(
     ui_overlay_end(state.ui_ctx)
 
 
+def _text_width(state: EditorWorldState, text: Span[UInt8, _]) -> Float32:
+    return ui_measure_bytes_ctx(state.ui_ctx, text.unsafe_ptr().as_unsafe_any_origin(), len(text), state.ui_ctx.theme.font_sm)
+
+
 def _move_branch(
     mut state: EditorWorldState, mut frame: FrameState,
     child: UInt64, parent: UInt64, keep_world: Bool,
@@ -205,6 +239,20 @@ def draw_scene_tree_panel(
     free_fn: FreePagesFn,
 ):
     """Left docked panel: DFS Scene Tree emitting EditorCommands + right-click Z-overlay context menu."""
+    # The rows live in this frame because Mojo 1.3 emits `tail call` for calls that take an untracked pointer to
+    # a local, which lets -O3 assume that the callee does not touch it.
+    var local_rows = Array[TreeRow, 64](fill=TreeRow.empty())
+    _draw_scene_tree(state, frame, rect, local_rows, alloc_fn, free_fn)
+
+
+def _draw_scene_tree(
+    mut state: EditorWorldState,
+    mut frame: FrameState,
+    rect: UiRect,
+    mut local_rows: Array[TreeRow, 64],
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+):
     state.tree_selection.sync(state.ecs, state.selected_entity_id)
     # An open overlay owns the pointer before the underlying search, filters and rows.
     if state.create_menu_open != 0 or state.ctx_menu_open != 0:
@@ -225,22 +273,16 @@ def draw_scene_tree_panel(
     var bsz = th.scaled(24.0)
     var bx = rect.x1() - th.pad_sm - bsz * 5.0 - gap * 4.0
     var hdr_r = UiRect(rect.x + th.pad_md, rect.y, max(bx - rect.x - th.pad_md - gap, Float32(0)), hdr_h)
-    var hbuf = Array[UInt8, 32](fill=0)
-    var hp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(hbuf.unsafe_ptr()))
-    var hn = 0
-    fmt_str(hp, hn, 32, "Scene")
-    var title_len = hn
-    fmt_str(hp, hn, 32, "  ")
-    fmt_u64(hp, hn, 32, UInt64(state.ecs.alive_entity_count))
-    var title = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(hp))
-    if ui_measure_bytes_ctx(state.ui_ctx, title, hn, th.font_sm) > hdr_r.w:
-        hn = title_len if ui_measure_bytes_ctx(state.ui_ctx, title, title_len, th.font_sm) <= hdr_r.w else 0
-    ui_label_bytes(
-        state.ui_ctx, hdr_r,
-        title,
-        hn, th.text_secondary, th.font_sm,
-    )
-    _ = hbuf.unsafe_ptr()
+    var title = LabelText[32]()
+    title.text("Scene")
+    var title_len = title.length
+    title.text("  ")
+    title.u64(UInt64(state.ecs.alive_entity_count))
+    if _text_width(state, title.span()) > hdr_r.w:
+        title.length = title_len
+        if _text_width(state, title.span()) > hdr_r.w:
+            title.length = 0
+    ui_label_span(state.ui_ctx, hdr_r, title.span(), th.text_secondary, th.font_sm)
     var by = rect.y + (hdr_h - bsz) * 0.5
     if ui_icon_button(state.ui_ctx, ui_id("tree_add_ent"), UiRect(bx, by, bsz, bsz), ICON_PLUS, state.create_menu_open != 0, 0, String("Create Primitive / Light / Camera")):
         state.create_menu_open = 0 if state.create_menu_open != 0 else 1
@@ -263,7 +305,7 @@ def draw_scene_tree_panel(
     # Search filter input
     var body = UiRect(rect.x, rect.y + hdr_h, rect.w, max(rect.h - hdr_h, Float32(0.0)))
     var search_r = UiRect(body.x + pad, body.y, max(body.w - pad * 2.0, Float32(0.0)), th.scaled(26.0))
-    var s_ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.tree_search_buf)))
+    var s_ptr = Pointer(to=state.tree_search_buf).unsafe_bitcast[UInt8]().unsafe_origin_cast[MutUntrackedOrigin]()
     var s_res = ui_text_input(
         state.ui_ctx, ui_id("tree_search"), search_r, s_ptr, state.tree_search_len, 64, String("Search")
     )
@@ -277,29 +319,18 @@ def draw_scene_tree_panel(
     var chip_gap = th.scaled(3.0)
     var cw = max((search_r.w - chip_gap * 4.0) * 0.20, Float32(28.0))
     var cx = search_r.x
-    if _draw_filter_chip(state, ui_id("tf_all"), UiRect(cx, chip_y, cw, chip_h), String("All"), state.tree_filter_chip == TREE_FILTER_ALL):
-        state.tree_filter_chip = TREE_FILTER_ALL; state.layout_dirty = 1
-    cx += cw + chip_gap
-    if _draw_filter_chip(state, ui_id("tf_mesh"), UiRect(cx, chip_y, cw, chip_h), String("Mesh"), state.tree_filter_chip == TREE_FILTER_MESH):
-        state.tree_filter_chip = TREE_FILTER_MESH; state.layout_dirty = 1
-    cx += cw + chip_gap
-    if _draw_filter_chip(state, ui_id("tf_light"), UiRect(cx, chip_y, cw, chip_h), String("Light"), state.tree_filter_chip == TREE_FILTER_LIGHT):
-        state.tree_filter_chip = TREE_FILTER_LIGHT; state.layout_dirty = 1
-    cx += cw + chip_gap
-    if _draw_filter_chip(state, ui_id("tf_cam"), UiRect(cx, chip_y, cw, chip_h), String("Cam"), state.tree_filter_chip == TREE_FILTER_CAM):
-        state.tree_filter_chip = TREE_FILTER_CAM; state.layout_dirty = 1
-    cx += cw + chip_gap
-    if _draw_filter_chip(state, ui_id("tf_dyn"), UiRect(cx, chip_y, max(search_r.x1() - cx, cw), chip_h), String("Dyn"), state.tree_filter_chip == TREE_FILTER_DYN):
-        state.tree_filter_chip = TREE_FILTER_DYN; state.layout_dirty = 1
+    for chip in [TreeChip.all, TreeChip.mesh, TreeChip.light, TreeChip.camera]:
+        _draw_filter_chip(state, chip, UiRect(cx, chip_y, cw, chip_h))
+        cx += cw + chip_gap
+    _draw_filter_chip(state, TreeChip.dynamic, UiRect(cx, chip_y, max(search_r.x1() - cx, cw), chip_h))
 
     # Remaining height -> virtualized scroll list
     var list_y = chip_y + chip_h + gap
     var list_vp = UiRect(body.x + pad * 0.5, list_y, max(body.w - pad, Float32(0.0)), max(body.y1() - list_y - pad * 0.5, Float32(24.0)))
 
-    # Small trees use local rows. Larger trees reuse a PAL buffer.
+    # Small trees use the rows of the caller. Larger trees reuse a PAL buffer.
     var cids = rhi_lookup_scene_comp_ids(state.ecs)
-    var rows_arr = Array[TreeRow, 64](fill=TreeRow.empty())
-    var rows_ptr = Pointer[TreeRow, MutUntrackedOrigin](unsafe_from_address=Int(rows_arr.unsafe_ptr()))
+    var rows_ptr = local_rows.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     var capacity = Int(state.ecs.alive_entity_count)
     if capacity > 64:
         if not ensure_tree_rows(state, capacity, alloc_fn, free_fn):
@@ -313,7 +344,7 @@ def draw_scene_tree_panel(
         state.tree_scroll.scroll_y = 0
     if not filtered and (filter_changed or state.tree_last_selection != state.selected_entity_id):
         reveal_tree_ancestors(state)
-    var s_im = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.tree_search_buf)))
+    var s_im = Pointer(to=state.tree_search_buf).unsafe_bitcast[UInt8]().as_unsafe_any_origin()
     var total_rows = build_scene_tree_dfs(
         state.ecs, state.collapsed_bits, s_im, Int(state.tree_search_len), rows_ptr, capacity, state.tree_filter_chip, state.meshes,
     )
@@ -422,13 +453,10 @@ def draw_scene_tree_panel(
             hidden,
         )
         # Freestanding zero-alloc #id label, left of the visibility toggle
-        var bbuf = Array[UInt8, 16](fill=0)
-        var bp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(bbuf.unsafe_ptr()))
-        var bn = 0
-        fmt_str(bp, bn, 16, "#")
-        fmt_u64(bp, bn, 16, UInt64(entity_index(tr.entity_id)))
-        var im_bp = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(bp))
-        var bw_px = ui_measure_bytes_ctx(state.ui_ctx, im_bp, bn, th.font_sm)
+        var badge = LabelText[16]()
+        badge.text("#")
+        badge.u64(UInt64(entity_index(tr.entity_id)))
+        var bw_px = _text_width(state, badge.span())
         var trail_w = r_rect.h - th.scaled(6.0) + th.pad_xs * 2.0
         var br = UiRect(r_rect.x1() - trail_w - bw_px - th.pad_xs, r_rect.y, bw_px, r_rect.h)
         var fg = th.text_muted if hidden else (th.text_primary if tr.entity_id == state.selected_entity_id else th.text_secondary)
@@ -455,8 +483,7 @@ def draw_scene_tree_panel(
                     ui_tooltip(state.ui_ctx, chip, String("Inspect Light") if light else String("Inspect Material"))
         var label = UiRect(r_rect.x, r_rect.y, name_end - r_rect.x, r_rect.h)
         draw_tree_name(state.ui_ctx, label, depth, name_end, name, fg)
-        ui_label_bytes(state.ui_ctx, br, im_bp, bn, th.text_muted, th.font_sm, True, False)
-        _ = bbuf.unsafe_ptr()
+        ui_label_span(state.ui_ctx, br, badge.span(), th.text_muted, th.font_sm)
         if destination == tr.entity_id:
             var marker = UiRect(r_rect.x, r_rect.y1() - 2, r_rect.w, 2)
             ui_panel(state.ui_ctx, marker, th.accent if allowed else th.danger, 0, 0, 0)
@@ -493,7 +520,6 @@ def draw_scene_tree_panel(
     if last_vis < total_rows:
         _ = ui_next_rect(state.ui_ctx, 0.0, max(Float32(total_rows - last_vis) * stride - row_gap, Float32(0.0)))
 
-    _ = rows_arr.unsafe_ptr()
     ui_scroll_end(state.ui_ctx, state.tree_scroll)
     if controls.w > 0.0:
         draw_selection_controls(state, frame, controls, ungroup, alloc_fn, free_fn)

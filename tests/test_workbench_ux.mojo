@@ -34,7 +34,11 @@ from test_core import (
 from ui.ui import UI_FLAG_CLIP_ACTIVE, UI_KIND_GLYPH_MTSDF, UIPrimitive, UiRect, ui_begin_frame, ui_end_frame
 from workbench.ai_panel import draw_ai_panel
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
-from workbench.commands import CMD_NEW_SCENE, CMD_PLAY_TOGGLE, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command
+from workbench.commands import (
+    CMD_NEW_SCENE, CMD_PLAY_TOGGLE, CMD_SET_ROTATION, CMD_SRC_HUMAN, EditorCommand, SessionCommand, editor_dispatch_command,
+)
+from workbench.commands_media import MediaCommand
+from workbench.commands_scene import SceneCommand
 from workbench.console_ux import (
     console_clear_log,
     console_collect_filtered,
@@ -104,6 +108,16 @@ def _set_recent_project(mut state: EditorWorldState, slot: Int, path: String):
     for i in range(n):
         state.recent_projects.folders[slot].path[i] = b[i]
     state.recent_projects.folders[slot].length = n
+
+
+def test_command_kinds_have_one_router(mut state: EditorWorldState, mut frame: FrameState) raises:
+    for i in range(Int(CMD_SET_ROTATION) + 2):
+        var kind = UInt16(i)
+        var routers = Int(Bool(SceneCommand.from_kind(kind))) + Int(Bool(MediaCommand.from_kind(kind))) + Int(Bool(SessionCommand.from_kind(kind)))
+        var defined = (i >= 1 and i <= 29) or (i >= 40 and i <= Int(CMD_SET_ROTATION))
+        assert_equal(routers, Int(defined))
+        if not defined:
+            assert_true(not editor_dispatch_command(state, frame, EditorCommand.make(kind), _test_alloc_pages, _test_free_pages).ok)
 
 
 def test_console_filtering_and_clear(mut state: EditorWorldState, mut frame: FrameState) raises:
@@ -418,6 +432,7 @@ def main() raises:
     var mem = _test_alloc_pages(16384 * 64, 64).value()
     frame.ui_primitives_ptr = UInt64(Int(mem))
 
+    test_command_kinds_have_one_router(state, frame)
     test_console_filtering_and_clear(state, frame)
     test_welcome_banner(state, frame)
     test_shortcuts_f5_and_focus(state, frame)
