@@ -320,8 +320,8 @@ def render_markdown(results: list[dict], args: argparse.Namespace) -> str:
         "",
         "## Per-Pass Render Graph GPU Breakdown (Last Completed Sample, us)",
         "",
-        "| Camera Pose | Tier | TlasBuild | HiZCull P1+P2 | VisRaster P1+P2 | HiZBuild P1+P2 | Sirius GI | Shadow/Spec | Resolve | Post (TAA/Bloom/Vol) |",
-        "| :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Camera Pose | Tier | TlasBuild | HiZCull P1+P2 | VisRaster P1+P2 | HiZBuild P1+P2 | Lighting (GI/Shadow/Spec/Vol) | Resolve | Post (TAA/Bloom) |",
+        "| :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ])
     for r in results:
         p = r["passes_us"]
@@ -329,15 +329,14 @@ def render_markdown(results: list[dict], args: argparse.Namespace) -> str:
         vis = p.get("VisRasterP1", 0.0) + p.get("VisRasterP2", 0.0)
         hiz = p.get("HiZBuildP1", 0.0) + p.get("HiZBuildP2", 0.0)
         sir = p.get("SiriusInvalidate", 0.0) + p.get("SiriusUpdate", 0.0) + p.get("SiriusReSTIR", 0.0) + p.get("SiriusDenoise", 0.0)
-        sspec = p.get("ShadowAndRTAO", 0.0) + p.get("SpecularRT", 0.0)
         res_us = p.get("ResolveOpaque", p.get("ResolveAndUI", 0.0))
         post_us = (
-            p.get("MotionVecs", 0.0) + p.get("HalfGBuf", 0.0) + p.get("Volumetrics", 0.0) +
+            p.get("MotionVecs", 0.0) + p.get("HalfGBuf", 0.0) +
             p.get("TemporalAA", 0.0) + p.get("Bloom", 0.0) + p.get("AutoExposure", 0.0) + p.get("TonemapAndUI", 0.0)
         )
         lines.append(
             f"| `{r['label']}` | T{r['tier']} | {p.get('TlasBuild', 0.0):.1f} us | {cull:.1f} us | "
-            f"{vis:.1f} us | {hiz:.1f} us | {sir:.1f} us | {sspec:.1f} us | {res_us:.1f} us | {post_us:.1f} us |"
+            f"{vis:.1f} us | {hiz:.1f} us | {sir:.1f} us | {res_us:.1f} us | {post_us:.1f} us |"
         )
 
     lines.extend([
