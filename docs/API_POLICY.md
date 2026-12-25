@@ -1,0 +1,44 @@
+# Public API policy
+
+## What is public
+
+- Mojo: every name without a leading `_` that a `packages/*/__init__.mojo` re-exports or defines. A signature is the parameter count, conventions and types, whether each parameter has a default, `raises` and the return type. For a struct it also covers the public methods, and the fields that callers pass to a `@fieldwise_init` constructor.
+- C: the functions, types and integer constants in [`sdk/include/*.h`](../sdk/include/), and in `sdk/capi/*.h` if a header is added there. A struct is its `sizeof` and its fields in order. [verify_abi.py](../scripts/verify_abi.py) requires a `sizeof` assertion for each SDK struct, so a compiler checks the number.
+
+## What is internal
+
+- Names that start with `_`, and methods and fields that do.
+- Submodules. `from ecs.slab import COL_YAW` works today and can break in any release. Import from the package.
+- Fields of a struct without `@fieldwise_init`, or with an `empty()` factory such as `EcsWorld` and `PhysicsWorld`. The library fills them. Use its functions.
+- Everything in `modules/`, `runtime/` and `pal/`. The host and the core are built together, and `MALPHAS_ABI_VERSION` and the schema hashes reject a mismatch.
+
+## Versions
+
+Releases follow [Semantic Versioning](https://semver.org/). From 1.0.0 a breaking change needs a new major version. Before that, a minor version (`0.1` to `0.2`) can break the API and a patch version cannot. Every break has a migration note.
+
+These are compatible: a new export, overload, method, package, C function or C struct, and a new last parameter with a default. These are breaking: removing or renaming an export, and changing a signature, a C prototype, a C struct or the value of a C constant. A field appended to a C struct is breaking because the caller allocates it.
+
+To deprecate a symbol, keep it for one minor release. Have it call its replacement, and name the replacement and the release that removes it in the docstring or header comment and under `Changed` in the [changelog](../CHANGELOG.md). A symbol that returns wrong results or corrupts memory can go at once, with a note.
+
+A break in a C library also raises its `MECS_ABI_VERSION` or `MPHYS_ABI_VERSION`.
+
+## Add a migration note
+
+A pull request that breaks the API adds one file, `docs/migration.d/<slug>.md`, copied from [_TEMPLATE.md](migration.d/_TEMPLATE.md). Name the slug after the change, such as `physics-cell-size`. Each pull request writes its own file, so parallel ones do not conflict.
+
+`python3 scripts/check_invariants.py` compares the public API with the merge base of `origin/main`. It fails with `API-001` when something is removed or changed and the diff neither adds nor edits a note. It reads the sources without a compiler, so some breaks need a note that it does not ask for:
+
+- a renamed parameter, for callers that pass it by keyword;
+- a trait that a type no longer implements, or a new method that a trait requires;
+- other behavior behind the same signature, including a changed default or Mojo constant.
+
+It can also ask for a note when existing calls still compile, for example after a pointer parameter becomes generic over its origin. State that in the note.
+
+## Cut a release
+
+In the release commit, move the notes to `docs/MIGRATION.md` under a heading with the version, above the older ones, and delete the fragments:
+
+```bash
+cat docs/migration.d/[!_]*.md
+git rm docs/migration.d/[!_]*.md
+```

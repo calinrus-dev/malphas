@@ -136,7 +136,6 @@ from ecs.world_spawn import (
     ecs_spawn_batch_dynamic_256,
     ecs_spawn_archetype,
     ecs_spawn_batch_from_buffers,
-    ecs_spawn_batch_pos_vel,
 )
 from ecs.world_despawn import ecs_despawn, ecs_despawn_recursive
 from ecs.world_mutate import (

@@ -123,7 +123,7 @@ from ecs.world import (
     ecs_set_sparse_component,
     ecs_set_typed,
     ecs_spawn_archetype,
-    ecs_spawn_batch_pos_vel,
+    ecs_spawn_batch_from_buffers,
     ecs_spawn_dynamic_archetype,
     ecs_transition_comp_id,
     ecs_transition_component,
@@ -358,6 +358,25 @@ def _test_free_pages(ptr: OpaquePointer[MutUntrackedOrigin], size_bytes: UInt64)
     external_call["free", NoneType](ptr)
 
 
+def _spawn_spread(mut world: EcsWorld, count: Int, mask: UInt64, velocity: Vec3f, mut first: UInt64) -> Int:
+    """Spawns a row of entities with distinct positions and one velocity."""
+    var positions = List[Float32](capacity=count * 3)
+    var velocities = List[Float32](capacity=count * 3)
+    var ids = List[UInt64](length=count, fill=0)
+    for i in range(count):
+        positions.extend([Float32(i) * 0.01, Float32(i) * 0.02, Float32(i) * 0.03])
+        velocities.extend([velocity.x, velocity.y, velocity.z])
+    var spawned = ecs_spawn_batch_from_buffers(
+        world, _test_alloc_pages, _test_free_pages, count, mask, UInt64(Int(positions.unsafe_ptr())),
+        UInt64(Int(velocities.unsafe_ptr())), UInt64(Int(ids.unsafe_ptr())),
+    )
+    keep(positions)
+    keep(velocities)
+    keep(ids)
+    first = ids[0]
+    return spawned
+
+
 # Pure in-memory mock file I/O backed by _trk_begin block[64..64+256KiB] (zero disk / zero fopen)
 def _is_recovery_copy(path_cstr: Pointer[UInt8, ImmAnyOrigin]) -> Bool:
     """The one-file mocks model the scene file only, never its recovery copy."""
@@ -575,7 +594,7 @@ def test_ecs_slabs_edge_transitions_and_rhi_192b() raises:
     var ecs_big = EcsWorld.empty()
     assert_equal(scene_world_init(ecs_big, _test_alloc_pages, 0, 70000, _test_free_pages), Int32(0))
     var first_big: UInt64 = 0
-    assert_equal(ecs_spawn_batch_pos_vel(ecs_big, _test_alloc_pages, _test_free_pages, 66000, COMP_TRANSFORM | COMP_WORLD | COMP_RENDER, 0.0, 0.0, 0.0, first_big), 66000)
+    assert_equal(_spawn_spread(ecs_big, 66000, COMP_TRANSFORM | COMP_WORLD | COMP_RENDER, Vec3f(0.0, 0.0, 0.0), first_big), 66000)
     var big_ring = List[DirtyXformPacket](capacity=66000)
     for _ in range(66000):
         big_ring.append(DirtyXformPacket(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
@@ -885,7 +904,7 @@ def test_undo_snapshot_growth_oom_keeps_prior_entry() raises:
     var ecs = EcsWorld.empty()
     assert_equal(ecs_world_init(ecs, _test_alloc_pages, 8192, _test_free_pages), Int32(0))
     var first: UInt64 = 0
-    _ = ecs_spawn_batch_pos_vel(ecs, _test_alloc_pages, _test_free_pages, 16, COMP_TRANSFORM | COMP_VELOCITY, 1.0, 0.0, 0.0, first)
+    _ = _spawn_spread(ecs, 16, COMP_TRANSFORM | COMP_VELOCITY, Vec3f(1.0, 0.0, 0.0), first)
     var stack = UndoStack()
 
     # Baseline OOM: nothing leaks, stack stays empty
@@ -900,7 +919,7 @@ def test_undo_snapshot_growth_oom_keeps_prior_entry() raises:
 
     # Grow world past the 64 KiB slot, then fail the 128 KiB coalesce resize
     var more: UInt64 = 0
-    _ = ecs_spawn_batch_pos_vel(ecs, _test_alloc_pages, _test_free_pages, 4000, COMP_TRANSFORM | COMP_VELOCITY, 2.0, 0.0, 0.0, more)
+    _ = _spawn_spread(ecs, 4000, COMP_TRANSFORM | COMP_VELOCITY, Vec3f(2.0, 0.0, 0.0), more)
     trk[unsafe_offset=5] = 131072
     assert_true(not undo_push(stack, ecs, more, _test_alloc_pages, _test_free_pages, 0xD1))
     var e1b = stack.entries[1]
@@ -940,7 +959,7 @@ def test_planar_ecs_sincos_arena_queries_commands_and_observers() raises:
     var ecs = EcsWorld.empty()
     assert_equal(ecs_world_init(ecs, _test_alloc_pages, 4096), Int32(0))
     var first_id: UInt64 = 0
-    assert_equal(ecs_spawn_batch_pos_vel(ecs, _test_alloc_pages, _test_free_pages, 1000, COMP_TRANSFORM | COMP_VELOCITY, 2.0, -1.0, 0.5, first_id), 1000)
+    assert_equal(_spawn_spread(ecs, 1000, COMP_TRANSFORM | COMP_VELOCITY, Vec3f(2.0, -1.0, 0.5), first_id), 1000)
     var qc_int = ecs_make_query_cache(ecs, 0, COMP_TRANSFORM | COMP_VELOCITY)
     query_integrate_pos_vel_simd(qc_int, ecs.archetypes(), Int(ecs.archetype_count), ecs.archetype_generation, 0.5)
     assert_almost_equal(ecs_get_local_x_fast(ecs, first_id), Float32(1.0), atol=1e-5)
@@ -979,7 +998,7 @@ def test_planar_ecs_sincos_arena_queries_commands_and_observers() raises:
     assert_equal(ecs_cmd_flush(ecs, _test_alloc_pages, _test_free_pages), UInt32(1))
 
     var s_first: UInt64 = 0
-    _ = ecs_spawn_batch_pos_vel(ecs, _test_alloc_pages, _test_free_pages, 64, COMP_TRANSFORM | COMP_WORLD, 0, 0, 0, s_first)
+    _ = _spawn_spread(ecs, 64, COMP_TRANSFORM | COMP_WORLD, Vec3f(0.0, 0.0, 0.0), s_first)
     var qc_sp = ecs_make_query_cache(ecs, 2, COMP_TRANSFORM | COMP_WORLD)
     var ep_r1: UInt32 = 0; var ep_r2: UInt32 = 0
     _ = query_changed_since_epoch(qc_sp, ecs.archetypes(), Int(ecs.archetype_count), ecs.archetype_generation, ep_r1, ecs.change_epoch)
