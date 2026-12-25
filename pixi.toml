@@ -57,7 +57,7 @@ test-abi = "python3 scripts/verify_abi.py --compile-pal"
 test-standalone = "python3 scripts/check_standalone_packages.py"
 test-baker = "python3 scripts/malphas_baker.py --self-test && python3 scripts/malphas_baker.py --generate-showcase && python3 scripts/malphas_baker.py --inspect build/assets/showcase.mpak"
 test-packages = { cmd = "python3 scripts/package_dist.py --packages", depends-on = ["test-baker"] }
-test-ecs-api = "mojo run -O3 -I packages tests/test_ecs_api.mojo && python3 -m unittest discover -s tests -p 'test_ecs_rejects.py'"
+test-ecs-api = "mojo run -O3 -I packages tests/test_ecs_api.mojo && mojo run -O3 -I packages tests/test_ecs_plugins_states.mojo && python3 -m unittest discover -s tests -p 'test_ecs_rejects.py'"
 test-mojo = "mojo run -O0 -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_core.mojo"
 test-workbench = "python3 scripts/run_workbench_tests.py"
 test-workbench-monolith = "mojo run -O0 -I packages -I modules -I runtime -I tests -I deps/stolas/src -I deps/phoenix/src tests/test_workbench.mojo"
