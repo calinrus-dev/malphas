@@ -4,6 +4,7 @@ A cursor copies the match set and slot table it needs, so an iterator stays vali
 """
 
 from std.sys import size_of
+from std.sys.intrinsics import likely
 from math.vec import TILE_WIDTH
 from ecs.access import (
     ACCESS_CHANGED, ACCESS_MUT, ACCESS_OPT_READ, ACCESS_READ, ACCESS_WITH, ACCESS_WITHOUT, AccessMarker,
@@ -185,7 +186,22 @@ def _changed_tiles[*Ts: AccessMarker](
     return mask
 
 
+@always_inline
+def _reads_column[M: AccessMarker]() -> Bool:
+    return M.ACCESS_KIND == ACCESS_READ or M.ACCESS_KIND == ACCESS_MUT or M.ACCESS_KIND == ACCESS_OPT_READ
+
+
+@no_inline
+def _resolve_uncached_slots[*Ts: AccessMarker](
+    arch_p: Pointer[Archetype, ImmAnyOrigin], comp_ids: Array[Int16, len(Ts)]
+) -> Array[Int8, len(Ts)]:
+    """Out of line: only queries that match more than `_Q_CACHE_ARCHS` archetypes get here."""
+    return _resolve_arch_slots[*Ts](arch_p, comp_ids)
+
+
 struct _QueryCursor[*Ts: AccessMarker](Copyable, Movable):
+    # Read-only queries keep the plain slot walk: the extra state spilled registers in the caller's own loops.
+    comptime SHARES_OFFSETS = _first_marker_kind[ACCESS_MUT, *Self.Ts]() >= 0 or _first_marker_kind[ACCESS_CHANGED, *Self.Ts]() >= 0
     var world_addr: UInt64
     var matches: SIMD[DType.uint64, _Q_MATCH_WORDS]; var match_count: Int; var slots_cache: Array[SIMD[DType.int8, _Q_CACHE_ARCHS], max(len(Self.Ts), 1)]
     var bits: UInt64; var word: Int; var m_idx: Int; var s_idx: Int; var s_count: Int; var cur_arch_idx: Int
@@ -193,6 +209,7 @@ struct _QueryCursor[*Ts: AccessMarker](Copyable, Movable):
     var tile_mask: UInt64; var tile_idx: Int; var row_idx: Int; var row_end: Int
     var since_epoch: UInt32; var cur_epoch: UInt32
     var comp_ids: Array[Int16, len(Self.Ts)]; var cur_slots: Array[Int8, len(Self.Ts)]; var alloc: AllocPagesFn
+    var col_offs: Array[UInt64, len(Self.Ts)]; var offs_cap: Int  # Hot column offsets of this archetype at capacity `offs_cap`
 
     @always_inline
     def __init__(
@@ -206,6 +223,7 @@ struct _QueryCursor[*Ts: AccessMarker](Copyable, Movable):
         self.tile_mask = 0; self.tile_idx = 0; self.row_idx = 0; self.row_end = 0
         self.since_epoch = since_epoch; self.cur_epoch = cur_epoch
         self.comp_ids = comp_ids.copy(); self.cur_slots = Array[Int8, len(Self.Ts)](fill=-1); self.alloc = alloc
+        self.col_offs = Array[UInt64, len(Self.Ts)](fill=0); self.offs_cap = 0
 
     @always_inline
     def arch_ptr(self) -> Pointer[Archetype, ImmAnyOrigin]:
@@ -223,11 +241,12 @@ struct _QueryCursor[*Ts: AccessMarker](Copyable, Movable):
             self.bits = self.matches[self.word]
         self.cur_arch_idx = self.word * 64 + pop_next_dirty_tile(self.bits)
         var ap = self.arch_ptr()
-        self.s_idx = 0; self.s_count = Int(ap[].slab_count)
-        if self.m_idx < _Q_CACHE_ARCHS:
+        self.s_idx = 0; self.s_count = Int(ap[].slab_count); self.offs_cap = 0
+        if likely(self.m_idx < _Q_CACHE_ARCHS):
             comptime for i in range(N): self.cur_slots[i] = self.slots_cache[i][self.m_idx]
         else:
-            self.cur_slots = _resolve_arch_slots[*Self.Ts](ap, self.comp_ids)
+            comptime if Self.SHARES_OFFSETS: self.cur_slots = _resolve_uncached_slots[*Self.Ts](ap, self.comp_ids)
+            else: self.cur_slots = _resolve_arch_slots[*Self.Ts](ap, self.comp_ids)
         self.m_idx += 1
         return True
 
@@ -274,7 +293,19 @@ struct _QueryCursor[*Ts: AccessMarker](Copyable, Movable):
         return True
 
     @always_inline
-    def resolve(self, ensure_cold: Bool, mut bases: Array[UInt64, len(Self.Ts)]):
-        var wp = Pointer[EcsWorld, MutAnyOrigin](unsafe_from_address=Int(self.world_addr))
-        _resolve_slab_from_slots[*Self.Ts](wp[], self.alloc, self.arch_ptr(), self.cur_slab, self.cur_slots, ensure_cold, bases)
+    def resolve(mut self, ensure_cold: Bool, mut bases: Array[UInt64, len(Self.Ts)]):
+        """Slabs of one archetype with equal capacity share hot column offsets, so only the first one walks the slots."""
+        if Self.SHARES_OFFSETS and self.cur_cap == self.offs_cap:
+            comptime for i in range(len(Self.Ts)):
+                comptime if _reads_column[Self.Ts[i]](): bases[i] = self.cur_slab + self.col_offs[i]
+        else:
+            var wp = Pointer[EcsWorld, MutAnyOrigin](unsafe_from_address=Int(self.world_addr))
+            _resolve_slab_from_slots[*Self.Ts](wp[], self.alloc, self.arch_ptr(), self.cur_slab, self.cur_slots, ensure_cold, bases)
+            comptime if Self.SHARES_OFFSETS:
+                var all_hot = True
+                comptime for i in range(len(Self.Ts)):
+                    comptime if _reads_column[Self.Ts[i]]():
+                        self.col_offs[i] = bases[i] - self.cur_slab
+                        all_hot = all_hot and self.cur_slots[i] >= 0
+                self.offs_cap = self.cur_cap if all_hot else 0
         _prefetch_next_slab[*Self.Ts](self.cur_slab, self.nxt_slab, bases)

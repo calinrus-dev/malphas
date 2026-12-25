@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 446" width="920" height="446" role="img" aria-label="Malphas categorized repository disk and AI token footprint">
-  <title>Repository Footprint — 32.91 MiB / ~2,127,071 tokens</title>
+  <title>Repository Footprint — 32.91 MiB / ~2,127,489 tokens</title>
   <defs>
     <linearGradient id="fp-bg" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#0b0e13"/><stop offset="100%" stop-color="#11161f"/></linearGradient>
     <linearGradient id="fp-bar" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stop-color="#10b981"/><stop offset="55%" stop-color="#38bdf8"/><stop offset="100%" stop-color="#f59e0b"/></linearGradient>
@@ -8,7 +8,7 @@
   <rect x="0" y="0" width="920" height="2.5" rx="1" fill="url(#fp-bar)"/>
   <text x="24" y="25" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="600" letter-spacing="1.2" fill="#38bdf8">MALPHAS · 9-CATEGORY WEIGHT &amp; TOKEN AUDIT</text>
   <text x="24" y="49" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="19" font-weight="700" fill="#f0f6fc">Repository Footprint</text>
-  <text x="24" y="68" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="11.5" fill="#8b949e">Root: 697 files · 32.91 MiB · ~2,127,071 tok  |  Authored: 7.84 MiB · Non-authored/locks/bin: 25.07 MiB</text>
+  <text x="24" y="68" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="11.5" fill="#8b949e">Root: 697 files · 32.91 MiB · ~2,127,489 tok  |  Authored: 7.84 MiB · Non-authored/locks/bin: 25.07 MiB</text>
   <line x1="20" y1="82" x2="900" y2="82" stroke="#1e242e" stroke-width="1"/>
   <text x="24" y="106" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#38bdf8">DISK SIZE BY CATEGORY</text>
   <g id="disk-bars">
@@ -39,7 +39,7 @@
     <text x="24.0" y="312.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.2" fill="#cbd5e1">docs_prose</text>
     <rect x="126.0" y="302.0" width="210.0" height="14" rx="4" fill="#17202b"/>
     <rect x="126.0" y="302.0" width="3.4" height="14" rx="4" fill="#10b981" fill-opacity="0.88"/>
-    <text x="344.0" y="312.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#94a3b8">405.6 KiB</text>
+    <text x="344.0" y="312.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#94a3b8">405.5 KiB</text>
     <text x="24.0" y="342.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.2" fill="#cbd5e1">gen_locks</text>
     <rect x="126.0" y="332.0" width="210.0" height="14" rx="4" fill="#17202b"/>
     <rect x="126.0" y="332.0" width="2.3" height="14" rx="4" fill="#f59e0b" fill-opacity="0.88"/>
@@ -54,7 +54,7 @@
     <text x="800.0" y="132.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#94a3b8">~915k</text>
     <text x="484.0" y="162.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.2" fill="#cbd5e1">tests</text>
     <rect x="586.0" y="152.0" width="206.0" height="14" rx="4" fill="#17202b"/>
-    <rect x="586.0" y="152.0" width="116.1" height="14" rx="4" fill="#38bdf8" fill-opacity="0.88"/>
+    <rect x="586.0" y="152.0" width="116.0" height="14" rx="4" fill="#38bdf8" fill-opacity="0.88"/>
     <text x="800.0" y="162.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#94a3b8">~515k</text>
     <text x="484.0" y="192.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.2" fill="#cbd5e1">workbench_ui</text>
     <rect x="586.0" y="182.0" width="206.0" height="14" rx="4" fill="#17202b"/>
@@ -66,7 +66,7 @@
     <text x="800.0" y="222.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#94a3b8">~183k</text>
     <text x="484.0" y="252.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.2" fill="#cbd5e1">benchmarks</text>
     <rect x="586.0" y="242.0" width="206.0" height="14" rx="4" fill="#17202b"/>
-    <rect x="586.0" y="242.0" width="32.7" height="14" rx="4" fill="#38bdf8" fill-opacity="0.88"/>
+    <rect x="586.0" y="242.0" width="32.6" height="14" rx="4" fill="#38bdf8" fill-opacity="0.88"/>
     <text x="800.0" y="252.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#94a3b8">~145k</text>
     <text x="484.0" y="282.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.2" fill="#cbd5e1">docs_prose</text>
     <rect x="586.0" y="272.0" width="206.0" height="14" rx="4" fill="#17202b"/>

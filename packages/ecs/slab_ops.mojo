@@ -1,4 +1,5 @@
 from std.bit import pop_count
+from std.memory import pack_bits
 from math.vec import TILE_WIDTH
 from ecs.registry import CompPlanarLayout
 from ecs.slab import (
@@ -85,23 +86,13 @@ def slab_slot_changed_mask(slab_addr: UInt64, h: SlabHeader, slot: Int, since_ep
         return 1
     if slab_slot_uniform_epoch(slab_addr, h, slot) > since_epoch:
         return tile_bitmask_all(n_ent)
-    var n_tiles = (n_ent + TILE_WIDTH - 1) >> 3
     var ep = slab_slot_tile_epochs(slab_addr, h, slot)
-    var v_ep = SIMD[DType.uint32, 8](since_epoch)
+    var v_since = SIMD[DType.uint32, 16](since_epoch)
     var mask: UInt64 = 0
-    var t = 0
-    while t + 8 <= n_tiles:
-        var cmp = ep.unsafe_load[width=8](t).gt(v_ep)
-        if cmp.reduce_or():
-            comptime for k in range(8):
-                if cmp[k]:
-                    mask |= UInt64(1) << UInt64(t + k)
-        t += 8
-    while t < n_tiles:
-        if ep[unsafe_offset=t] > since_epoch:
-            mask |= UInt64(1) << UInt64(t)
-        t += 1
-    return mask
+    # Epoch lanes are padded to 64 bytes, so a 16-tile load never leaves the lane.
+    for t in range(0, (n_ent + TILE_WIDTH - 1) >> 3, 16):
+        mask |= UInt64(pack_bits[DType.uint16](ep.unsafe_load[width=16](t).gt(v_since))) << UInt64(t)
+    return mask & tile_bitmask_all(n_ent)
 
 
 @always_inline
