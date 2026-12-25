@@ -1,5 +1,6 @@
 """Stage the visual or hexadecimal choice until the user applies it."""
 
+from std.benchmark import keep
 from std.utils import StaticTuple
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from scene.scene_components import SceneCompIds, rhi_lookup_scene_comp_ids
@@ -38,6 +39,7 @@ def _hex(mut ctx: UiContext, rect: UiRect, rgba: UInt32, ink: UInt32):
     var buf = Array[UInt8, 8](fill=0)
     var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
     var n = ui_format_hex_color(rgba, ptr, 8)
+    keep(buf)
     ui_label_bytes(ctx, rect, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr)),
                    n, ink, ctx.theme.font_md, False, True)
     _ = buf.unsafe_ptr()
@@ -102,6 +104,7 @@ def _number(mut ctx: UiContext, rect: UiRect, value: Float32, digits: Int):
     var buf = Array[UInt8, 24](fill=0)
     var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
     var n = ui_format_f32_into(value, digits, ptr, 24)
+    keep(buf)
     ui_label_bytes(ctx, rect, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr)),
                    n, ctx.theme.text_primary, ctx.theme.font_md, True)
     _ = buf.unsafe_ptr()

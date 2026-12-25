@@ -9,10 +9,11 @@ from ecs.slab import (
     slab_has_col, unpack_material_id, unpack_mesh_asset_id,
 )
 from ecs.world import (
-    EcsWorld, ecs_get_planar_leaf_ptr, ecs_is_alive, ecs_query_relation_targets, ecs_spawn_archetype,
+    EcsWorld, ecs_get_planar_leaf_ptr, ecs_is_alive, ecs_spawn_archetype,
 )
 from ecs.world_core import _copy_raw_bytes
 from ecs.world_mutate import ecs_get_dynamic_blob, ecs_set_dynamic_blob
+from ecs.world_rotation import _parent_of
 from scene.scene_components import rhi_lookup_scene_comp_ids
 from scene.scene_refs import ecs_get_authored_mesh, ecs_set_authored_mesh
 from workbench.state import EDITOR_MODE_EDIT, EditorWorldState
@@ -76,13 +77,8 @@ def _cmd_duplicate_entity(mut state: EditorWorldState, src: UInt64, alloc_fn: Al
     var arch = state.ecs.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
     var hdr = slab_header(rec.slab_ptr)[]
     var r = Int(rec.row_in_slab)
-    var par_arr = Array[UInt64, 2](fill=INVALID_ENTITY)
-    var par_ptr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(par_arr.unsafe_ptr()))
-    var parent = INVALID_ENTITY
-    if state.ecs.childof_rel_id != 0 and ecs_query_relation_targets(state.ecs, src, state.ecs.childof_rel_id, par_ptr, 2) > 0:
-        if ecs_is_alive(state.ecs, par_ptr[unsafe_offset=0]):
-            parent = par_ptr[unsafe_offset=0]
-    _ = par_arr.unsafe_ptr()
+    # Read it by value: Mojo 1.3 emits `tail call` for an untracked pointer to a local, and -O1 drops the result.
+    var parent = _parent_of(state.ecs, src)
     var lx = slab_col_f32(rec.slab_ptr, COL_LOCAL_X)[unsafe_offset=r] if slab_has_col(hdr, COL_LOCAL_X) else Float32(0.0)
     var ly = slab_col_f32(rec.slab_ptr, COL_LOCAL_Y)[unsafe_offset=r] if slab_has_col(hdr, COL_LOCAL_Y) else Float32(0.0)
     var lz = slab_col_f32(rec.slab_ptr, COL_LOCAL_Z)[unsafe_offset=r] if slab_has_col(hdr, COL_LOCAL_Z) else Float32(0.0)
