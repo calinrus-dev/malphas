@@ -67,6 +67,7 @@ void malphas_vk_rt_destroy_pipeline(MalphasVkRenderer* r) {
     if (!r || !r->device) return;
     if (r->rt_tlas_inst_pipe)   { r->destroy_pipe(r->device, r->rt_tlas_inst_pipe, NULL); r->rt_tlas_inst_pipe = 0; }
     if (r->rt_tlas_inst_layout) { r->destroy_pipe_layout(r->device, r->rt_tlas_inst_layout, NULL); r->rt_tlas_inst_layout = 0; }
+    r->rt_tlas_built = 0u; /* the shaders reloaded after this may write other rows */
 }
 
 void malphas_vk_rt_destroy_blas(MalphasVkRenderer* r) {
@@ -82,6 +83,7 @@ void malphas_vk_rt_destroy_blas(MalphasVkRenderer* r) {
         }
     }
     r->rt_blas_count = 0u;
+    r->rt_tlas_built = 0u;
     malphas_vk_destroy_bda_buffer(r, &r->buf_rt_blas_table);
     if (r->rt_omm) { r->omm.vkDestroyMicromapEXT(r->device, r->rt_omm, NULL); r->rt_omm = 0; }
     malphas_vk_destroy_bda_buffer(r, &r->buf_rt_omm);
@@ -442,6 +444,7 @@ void malphas_vk_rt_refit_blas(MalphasVkRenderer* r, VkCommandBuffer cb, uint32_t
     VkAccelerationStructureBuildRangeInfoKHR range = { tri_cnt, 0u, 0u, 0u };
     const VkAccelerationStructureBuildRangeInfoKHR* p_range = &range;
     r->cmd_build_as(cb, 1u, &bgi, &p_range);
+    r->rt_blas_refitted = 1u;
 
     VkMemoryBarrier2 mb = {
         VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, NULL,
@@ -540,34 +543,56 @@ int32_t malphas_vk_rt_ensure_tlas(MalphasVkRenderer* r, uint32_t max_instances) 
     return 0;
 }
 
+/* An update keeps the tree of the last full build, so trace cost can grow with each one. */
+#define TLAS_MAX_UPDATES 64u
+
+/* Whether the instance rows of the last TLAS build are still current. Only the scatter and the swarm write
+ * the tables behind them. The CPU cannot tell a move from a despawn without reading the write-combined
+ * upload ring, and an update must not toggle an instance between active and inactive, so any packet counts. */
+static uint32_t tlas_rows_current(const MalphasVkRenderer* r, uint32_t fi, uint32_t cnt) {
+    /* A command buffer that was never submitted built nothing. */
+    if (r->rt_tlas_built != cnt || r->rt_tlas_slot == fi || !r->frame_submitted[r->rt_tlas_slot]) return 0u;
+    if (r->swarm_count > 0u && r->swarm_base_slot < cnt) return 0u;
+    return ((const SiriusGlobalsGPU*)r->buf_sirius_globals[fi].mapped)->dirty_aabb_count == 0u;
+}
+
 void malphas_vk_rt_record_tlas_build(MalphasVkRenderer* r, VkCommandBuffer cb, uint32_t active_instances) {
     if (!r || !r->rt_enabled || !r->rt_tlas || !r->rt_tlas_inst_pipe) return;
     uint32_t cnt = active_instances;
     if (cnt == 0u) cnt = 1u;
     if (cnt > r->rt_tlas_capacity) cnt = r->rt_tlas_capacity;
 
-    /* Step 1: Assemble VkAccelerationStructureInstanceKHR[cnt] directly on GPU from scene BDA tables */
-    TlasBuildPushConstantsGPU pc;
-    pc.bda_inst_xform     = r->buf_inst_xform.bda;
-    pc.bda_inst_meta      = r->buf_inst_meta.bda;
-    pc.bda_blas_table     = r->buf_rt_blas_table.bda;
-    pc.bda_tlas_instances = r->buf_rt_tlas_instances.bda;
-    pc.instance_count     = cnt;
-    pc.mesh_count         = r->rt_blas_count;
-    pc.pad0               = 0u;
-    pc.pad1               = 0u;
+    const uint32_t fi      = cb == r->cmd_buf[1] ? 1u : 0u;
+    const uint32_t current = tlas_rows_current(r, fi, cnt);
+    r->rt_tlas_slot      = fi;
+    r->rt_tlas_instances = cnt;
+    if (current && !r->rt_blas_refitted) return;
+    const uint32_t update = current && r->rt_tlas_updates < TLAS_MAX_UPDATES;
 
-    r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->rt_tlas_inst_pipe);
-    r->cmd_push_constants(cb, r->rt_tlas_inst_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(pc), &pc);
-    r->cmd_dispatch(cb, (cnt + 63u) / 64u, 1u, 1u);
+    if (!update) {
+        /* Step 1: Assemble VkAccelerationStructureInstanceKHR[cnt] directly on GPU from scene BDA tables */
+        TlasBuildPushConstantsGPU pc;
+        pc.bda_inst_xform     = r->buf_inst_xform.bda;
+        pc.bda_inst_meta      = r->buf_inst_meta.bda;
+        pc.bda_blas_table     = r->buf_rt_blas_table.bda;
+        pc.bda_tlas_instances = r->buf_rt_tlas_instances.bda;
+        pc.instance_count     = cnt;
+        pc.mesh_count         = r->rt_blas_count;
+        pc.pad0               = 0u;
+        pc.pad1               = 0u;
 
-    VkMemoryBarrier2 mb_inst = {
-        VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, NULL,
-        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-        VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_2_SHADER_READ_BIT
-    };
-    VkDependencyInfo dep_inst = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 1u, &mb_inst, 0u, NULL, 0u, NULL };
-    r->cmd_barrier2(cb, &dep_inst);
+        r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->rt_tlas_inst_pipe);
+        r->cmd_push_constants(cb, r->rt_tlas_inst_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(pc), &pc);
+        r->cmd_dispatch(cb, (cnt + 63u) / 64u, 1u, 1u);
+
+        VkMemoryBarrier2 mb_inst = {
+            VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, NULL,
+            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_2_SHADER_READ_BIT
+        };
+        VkDependencyInfo dep_inst = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 1u, &mb_inst, 0u, NULL, 0u, NULL };
+        r->cmd_barrier2(cb, &dep_inst);
+    }
 
     /* Step 2: Hardware GPU TLAS build (fast for <= 4096 instances: ~15-30 us on RTX 3070 Ti) */
     VkAccelerationStructureGeometryKHR geo;
@@ -584,7 +609,9 @@ void malphas_vk_rt_record_tlas_build(MalphasVkRenderer* r, VkCommandBuffer cb, u
     bgi.type                     = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
     bgi.flags                    = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR |
                                    VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
-    bgi.mode                     = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+    bgi.mode                     = update ? VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR
+                                          : VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+    bgi.srcAccelerationStructure = update ? r->rt_tlas : 0;
     bgi.dstAccelerationStructure = r->rt_tlas;
     bgi.geometryCount            = 1u;
     bgi.pGeometries              = &geo;
@@ -602,7 +629,9 @@ void malphas_vk_rt_record_tlas_build(MalphasVkRenderer* r, VkCommandBuffer cb, u
     };
     VkDependencyInfo dep_rd = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 1u, &mb_rd, 0u, NULL, 0u, NULL };
     r->cmd_barrier2(cb, &dep_rd);
-    r->rt_tlas_instances = cnt;
+    r->rt_tlas_built    = cnt;
+    r->rt_tlas_updates  = update ? r->rt_tlas_updates + 1u : 0u;
+    r->rt_blas_refitted = 0u;
 }
 
 #else

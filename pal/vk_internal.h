@@ -360,6 +360,10 @@ typedef struct MalphasVkRenderer {
     uint32_t          rt_blas_count;
     uint32_t          rt_tlas_capacity;
     uint32_t          rt_tlas_instances;
+    uint32_t          rt_tlas_built;    /* instances of the last full TLAS build, 0 when the next one must be full */
+    uint32_t          rt_tlas_updates;  /* in-place updates since that build */
+    uint32_t          rt_tlas_slot;     /* frame slot that last recorded the TLAS pass */
+    uint32_t          rt_blas_refitted; /* a BLAS moved after the TLAS last read it */
     uint32_t          sdf_instances, scene_frames, last_partial_frame;
     uint32_t          no_local_lights, last_light_count, local_shadow_rt;
     MalphasBenchExposure exposure;
