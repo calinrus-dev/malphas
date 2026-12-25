@@ -19,6 +19,8 @@ from ecs.world_storage import _ensure_relations_init, _ensure_wave_slots, ecs_ha
 from ecs.world_basis import BasisCols, BasisPass, orient_rows
 from ecs.world_wave_plan import _wave_plan_matches, _compile_wave_plan, _execute_wave_plan
 
+comptime WAVE_COMPS = COMP_TRANSFORM | COMP_WORLD
+
 
 # =========================================================================
 # 32-Level Dynamic Hierarchy Wave Buckets (Pay-for-What-You-Use + Self-Heal)
@@ -440,25 +442,59 @@ def ecs_remove_parent(
     )
 
 
+@fieldwise_init
+struct CoreCols(TrivialRegisterPassable):
+    """Local and world position columns of one slab."""
+    var lx: Pointer[Float32, MutUntrackedOrigin]
+    var ly: Pointer[Float32, MutUntrackedOrigin]
+    var lz: Pointer[Float32, MutUntrackedOrigin]
+    var wx: Pointer[Float32, MutUntrackedOrigin]
+    var wy: Pointer[Float32, MutUntrackedOrigin]
+    var wz: Pointer[Float32, MutUntrackedOrigin]
+
+    @staticmethod
+    @always_inline
+    def unbound() -> Self:
+        var p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
+        return Self(p, p, p, p, p, p)
+
+    @staticmethod
+    @always_inline
+    def of(s: UInt64) -> Self:
+        var sh = slab_header(s)[]
+        if sh.active_col_mask == 0x1C7:
+            var p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=slab_planar_base(s, sh))
+            var n = (Int(sh.col_stride_64) << 6) // size_of[Float32]()
+            return Self(
+                p, p.unsafe_offset(n), p.unsafe_offset(n * 2),
+                p.unsafe_offset(n * 3), p.unsafe_offset(n * 4), p.unsafe_offset(n * 5),
+            )
+        return Self(
+            slab_col_f32(s, COL_LOCAL_X), slab_col_f32(s, COL_LOCAL_Y), slab_col_f32(s, COL_LOCAL_Z),
+            slab_col_f32(s, COL_WORLD_X), slab_col_f32(s, COL_WORLD_Y), slab_col_f32(s, COL_WORLD_Z),
+        )
+
+    @always_inline
+    def copy_row(self, r: Int):
+        self.wx[unsafe_offset=r] = self.lx[unsafe_offset=r]
+        self.wy[unsafe_offset=r] = self.ly[unsafe_offset=r]
+        self.wz[unsafe_offset=r] = self.lz[unsafe_offset=r]
+
+    @always_inline
+    def copy_tile(self, r: Int):
+        self.wx.unsafe_store(r, self.lx.unsafe_load[width=TILE_WIDTH](r))
+        self.wy.unsafe_store(r, self.ly.unsafe_load[width=TILE_WIDTH](r))
+        self.wz.unsafe_store(r, self.lz.unsafe_load[width=TILE_WIDTH](r))
+
+
 @always_inline
-def _bind_core_lw_ptrs(
-    s: UInt64,
-    mut lx: Pointer[Float32, MutUntrackedOrigin], mut ly: Pointer[Float32, MutUntrackedOrigin], mut lz: Pointer[Float32, MutUntrackedOrigin],
-    mut wx: Pointer[Float32, MutUntrackedOrigin], mut wy: Pointer[Float32, MutUntrackedOrigin], mut wz: Pointer[Float32, MutUntrackedOrigin],
-):
-    var sh = slab_header(s)[]
-    if sh.active_col_mask == 0x1C7:
-        var sb = slab_planar_base(s, sh)
-        var st = Int(sh.col_stride_64) << 6
-        lx = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb)
-        ly = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st)
-        lz = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st * 2)
-        wx = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st * 3)
-        wy = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st * 4)
-        wz = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=sb + st * 5)
-    else:
-        lx = slab_col_f32(s, COL_LOCAL_X); ly = slab_col_f32(s, COL_LOCAL_Y); lz = slab_col_f32(s, COL_LOCAL_Z)
-        wx = slab_col_f32(s, COL_WORLD_X); wy = slab_col_f32(s, COL_WORLD_Y); wz = slab_col_f32(s, COL_WORLD_Z)
+def _row_tile_dirty(s: UInt64, r: Int) -> Bool:
+    return (slab_header(s)[].dirty_pos.changed_sim_mask & (UInt64(1) << UInt64((r >> 3) & 63))) != 0
+
+
+@always_inline
+def _starts_sibling_tile(bucket: Pointer[HierarchyNode, MutUntrackedOrigin], i: Int, cnt: Int) -> Bool:
+    return i + TILE_WIDTH <= cnt and bucket[unsafe_offset=i + TILE_WIDTH - 1].flags >= UInt16(TILE_WIDTH)
 
 
 def ecs_propagate_waves(mut world: EcsWorld, force_all: Bool = False) -> UInt32:
@@ -477,18 +513,23 @@ def ecs_propagate_waves(mut world: EcsWorld, force_all: Bool = False) -> UInt32:
 
 
 def _propagate_waves[oriented: Bool](mut world: EcsWorld, force_all: Bool, bases: BasisPass) -> UInt32:
-    var upright = BasisCols.none().row(0)
-    var d_ptrs = world.depth_level_ptrs()
-    var d_cnts = world.depth_counts()
-    var d_clean = world.depth_clean()
-    var updated: UInt32 = 0
+    var updated = _propagate_flat_slabs[oriented](world, bases)
+    if force_all and not oriented and _ensure_wave_plan(world, 0, 2):
+        return updated + _execute_wave_plan[False](world)
+    updated += _propagate_roots[oriented](world, force_all, bases)
+    updated += _propagate_children[oriented](world, force_all, bases)
+    return updated
 
-    var non_h_req = COMP_TRANSFORM | COMP_WORLD
+
+def _propagate_flat_slabs[oriented: Bool](world: EcsWorld, bases: BasisPass) -> UInt32:
+    """Copies the dirty tiles of archetypes that have a transform but no hierarchy component."""
+    var upright = BasisCols.none().row(0)
+    var updated: UInt32 = 0
     var archs = world.archetypes()
     for a in range(Int(world.archetype_count)):
         var arch_p = archs.unsafe_offset(a)
         var amask = arch_p[].comp_mask
-        if (amask & non_h_req) != non_h_req or (amask & COMP_HIERARCHY) != 0:
+        if (amask & WAVE_COMPS) != WAVE_COMPS or (amask & COMP_HIERARCHY) != 0:
             continue
         var n_slabs = Int(arch_p[].slab_count)
         var cur = arch_p[].head_slab_ptr
@@ -499,20 +540,13 @@ def _propagate_waves[oriented: Bool](mut world: EcsWorld, force_all: Bool, bases
             var hdr = slab_header(s_addr)
             var mask = hdr[].dirty_pos.changed_sim_mask
             if mask != 0:
-                var lx = slab_col_f32(s_addr, COL_LOCAL_X)
-                var ly = slab_col_f32(s_addr, COL_LOCAL_Y)
-                var lz = slab_col_f32(s_addr, COL_LOCAL_Z)
-                var wx = slab_col_f32(s_addr, COL_WORLD_X)
-                var wy = slab_col_f32(s_addr, COL_WORLD_Y)
-                var wz = slab_col_f32(s_addr, COL_WORLD_Z)
+                var cols = CoreCols.of(s_addr)
                 var turn = BasisCols.of(arch_p, s_addr, bases.basis, bases.rotation) if oriented else BasisCols.none()
                 while mask != 0:
                     var tile = Int(count_trailing_zeros(mask))
                     mask &= mask - 1
                     var o = tile * TILE_WIDTH
-                    wx.unsafe_store(o, lx.unsafe_load[width=TILE_WIDTH](o))
-                    wy.unsafe_store(o, ly.unsafe_load[width=TILE_WIDTH](o))
-                    wz.unsafe_store(o, lz.unsafe_load[width=TILE_WIDTH](o))
+                    cols.copy_tile(o)
                     comptime if oriented:
                         if turn.basis != 0:
                             orient_rows(turn, upright, o, TILE_WIDTH)
@@ -521,74 +555,95 @@ def _propagate_waves[oriented: Bool](mut world: EcsWorld, force_all: Bool, bases
                 s_idx += 1
             else:
                 cur = hdr[].next_slab_ptr
+    return updated
 
-    if force_all and not oriented:
-        if not _wave_plan_matches(world, 0, 2):
-            for dh in range(MAX_DEPTH_LEVELS):
-                if d_clean[unsafe_offset=dh] == 0 and d_cnts[unsafe_offset=dh] > 0:
-                    _heal_depth_bucket(world, dh)
-            _ = _compile_wave_plan(world, 0, 2)
-        if _wave_plan_matches(world, 0, 2):
-            return updated + _execute_wave_plan[False](world)
 
-    var c0_s: UInt64 = 0
-    var c0_lx = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
-    var c0_ly = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
-    var c0_lz = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
-    var c0_wx = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
-    var c0_wy = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
-    var c0_wz = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
-    var c0_turn = BasisCols.none()
+def _propagate_roots[oriented: Bool](mut world: EcsWorld, force_all: Bool, bases: BasisPass) -> UInt32:
+    """Copies local to world position for the nodes of wave 0."""
+    var cnt = Int(world.depth_counts()[unsafe_offset=0])
+    if cnt == 0 or world.depth_level_ptrs()[unsafe_offset=0] == 0:
+        return 0
+    if world.depth_clean()[unsafe_offset=0] == 0:
+        _heal_depth_bucket(world, 0)
+    var upright = BasisCols.none().row(0)
+    var updated: UInt32 = 0
+    var cs: UInt64 = 0
+    var cols = CoreCols.unbound()
+    var turn = BasisCols.none()
+    var b0 = world.depth_bucket_at(0)
+    var i = 0
+    while i < cnt:
+        var node = b0[unsafe_offset=i]
+        var s = node.self_slab
+        if s == 0 or (slab_header(s)[].comp_mask & WAVE_COMPS) != WAVE_COMPS:
+            i += 1
+            continue
+        var r = Int(node.self_row)
+        if not force_all and not _row_tile_dirty(s, r):
+            i += 1
+            continue
+        if s != cs:
+            cs = s
+            cols = CoreCols.of(s)
+            comptime if oriented: turn = bases.cols(world, s)
+        if oriented and turn.basis != 0:
+            orient_rows(turn, upright, r)
+        elif _starts_sibling_tile(b0, i, cnt):
+            cols.copy_tile(r)
+            updated += UInt32(TILE_WIDTH)
+            i += TILE_WIDTH
+            continue
+        cols.copy_row(r)
+        updated += 1
+        i += 1
+    return updated
 
-    var d0_cnt = Int(d_cnts[unsafe_offset=0])
-    if d0_cnt > 0 and d_ptrs[unsafe_offset=0] != 0:
-        if d_clean[unsafe_offset=0] == 0:
-            _heal_depth_bucket(world, 0)
-        var b0 = world.depth_bucket_at(0)
-        var i0 = 0
-        while i0 < d0_cnt:
-            var node = b0[unsafe_offset=i0]
-            var s = node.self_slab
-            if s == 0 or (slab_header(s)[].comp_mask & non_h_req) != non_h_req:
-                i0 += 1
-                continue
-            var r = Int(node.self_row)
-            if not force_all and (slab_header(s)[].dirty_pos.changed_sim_mask & (UInt64(1) << UInt64((r >> 3) & 63))) == 0:
-                i0 += 1
-                continue
-            if s != c0_s:
-                c0_s = s
-                _bind_core_lw_ptrs(s, c0_lx, c0_ly, c0_lz, c0_wx, c0_wy, c0_wz)
-                comptime if oriented: c0_turn = bases.cols(world, s)
-            if oriented and c0_turn.basis != 0:
-                orient_rows(c0_turn, upright, r)
-            elif i0 + TILE_WIDTH <= d0_cnt and b0[unsafe_offset=i0 + TILE_WIDTH - 1].flags >= UInt16(TILE_WIDTH):
-                c0_wx.unsafe_store(r, c0_lx.unsafe_load[width=TILE_WIDTH](r))
-                c0_wy.unsafe_store(r, c0_ly.unsafe_load[width=TILE_WIDTH](r))
-                c0_wz.unsafe_store(r, c0_lz.unsafe_load[width=TILE_WIDTH](r))
-                updated += UInt32(TILE_WIDTH)
-                i0 += TILE_WIDTH
-                continue
-            c0_wx[unsafe_offset=r] = c0_lx[unsafe_offset=r]
-            c0_wy[unsafe_offset=r] = c0_ly[unsafe_offset=r]
-            c0_wz[unsafe_offset=r] = c0_lz[unsafe_offset=r]
-            updated += 1
-            i0 += 1
 
+@always_inline
+def _orient_siblings(cols: CoreCols, turn: BasisCols, p_turn: BasisCols, ps: UInt64, pr: Int, r: Int, n: Int):
+    """Places and orients `n` sibling rows from `r` in the basis of parent row `pr`."""
+    var up = p_turn.rotation_row(pr) if turn.keeps_scale else p_turn.row(pr)
+    var at = Array[Float32, 3](fill=0.0)
+    if ps != 0 and (slab_header(ps)[].comp_mask & COMP_WORLD) != 0:
+        comptime for k in range(3):
+            at[k] = slab_col_f32(ps, COL_WORLD_X + k)[unsafe_offset=pr]
+    for row in range(r, r + n):
+        var x = cols.lx[unsafe_offset=row]; var y = cols.ly[unsafe_offset=row]; var z = cols.lz[unsafe_offset=row]
+        cols.wx[unsafe_offset=row] = at[0] + (up[0] * x + up[3] * y + up[6] * z)
+        cols.wy[unsafe_offset=row] = at[1] + (up[1] * x + up[4] * y + up[7] * z)
+        cols.wz[unsafe_offset=row] = at[2] + (up[2] * x + up[5] * y + up[8] * z)
+    orient_rows(turn, up, r, n)
+
+
+@always_inline
+def _follow_local(cols: CoreCols, s: UInt64, r: Int, self_dirty: Bool, epoch: UInt32) -> UInt32:
+    """Moves a node without a parent transform like a root. Returns the number of rows written."""
+    if not (
+        self_dirty or cols.wx[unsafe_offset=r] != cols.lx[unsafe_offset=r]
+        or cols.wy[unsafe_offset=r] != cols.ly[unsafe_offset=r] or cols.wz[unsafe_offset=r] != cols.lz[unsafe_offset=r]
+    ):
+        return 0
+    cols.copy_row(r)
+    if not self_dirty:
+        slab_mark_row_epoch(s, r, epoch)
+    return 1
+
+
+def _propagate_children[oriented: Bool](mut world: EcsWorld, force_all: Bool, bases: BasisPass) -> UInt32:
+    """Propagates waves 1..31 in depth order, so that a parent is final before its children read it."""
+    var d_ptrs = world.depth_level_ptrs()
+    var d_cnts = world.depth_counts()
+    var d_clean = world.depth_clean()
+    var updated: UInt32 = 0
     var cs: UInt64 = 0
     var cps: UInt64 = 0
-    var s_lx = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
-    var s_ly = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
-    var s_lz = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
-    var s_wx = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
-    var s_wy = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
-    var s_wz = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
-    var p_wx = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
-    var p_wy = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
-    var p_wz = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
-    var s_turn = BasisCols.none()
-    var p_turn = BasisCols.none()
     var p_turn_slab: UInt64 = 0
+    var cols = CoreCols.unbound()
+    var p_wx = cols.wx
+    var p_wy = cols.wy
+    var p_wz = cols.wz
+    var turn = BasisCols.none()
+    var p_turn = BasisCols.none()
 
     for d in range(1, MAX_DEPTH_LEVELS):
         var cnt = Int(d_cnts[unsafe_offset=d])
@@ -602,55 +657,35 @@ def _propagate_waves[oriented: Bool](mut world: EcsWorld, force_all: Bool, bases
             var node = bd[unsafe_offset=i]
             var s = node.self_slab
             var ps = node.parent_slab
-            if s == 0 or (slab_header(s)[].comp_mask & non_h_req) != non_h_req:
+            if s == 0 or (slab_header(s)[].comp_mask & WAVE_COMPS) != WAVE_COMPS:
                 i += 1
                 continue
             var r = Int(node.self_row)
             var pr = Int(node.parent_row)
             if s != cs:
                 cs = s
-                _bind_core_lw_ptrs(s, s_lx, s_ly, s_lz, s_wx, s_wy, s_wz)
-                comptime if oriented: s_turn = bases.cols(world, s)
-            var self_dirty = force_all or (slab_header(s)[].dirty_pos.changed_sim_mask & (UInt64(1) << UInt64((r >> 3) & 63))) != 0
-            if oriented and s_turn.basis != 0:
-                var parent_moved = ps != 0 and (slab_header(ps)[].dirty_pos.changed_sim_mask & (UInt64(1) << UInt64((pr >> 3) & 63))) != 0
+                cols = CoreCols.of(s)
+                comptime if oriented: turn = bases.cols(world, s)
+            var self_dirty = force_all or _row_tile_dirty(s, r)
+            if oriented and turn.basis != 0:
                 # Siblings in a row share the parent, so a whole tile of them takes one step.
-                var n = TILE_WIDTH if r & 7 == 0 and i + TILE_WIDTH <= cnt and bd[unsafe_offset=i + TILE_WIDTH - 1].flags >= UInt16(TILE_WIDTH) else 1
+                var n = TILE_WIDTH if r & 7 == 0 and _starts_sibling_tile(bd, i, cnt) else 1
                 i += n
-                if not self_dirty and not parent_moved:
+                if not self_dirty and not (ps != 0 and _row_tile_dirty(ps, pr)):
                     continue
                 if ps != p_turn_slab:
                     p_turn_slab = ps
                     p_turn = bases.cols(world, ps) if ps != 0 else BasisCols.none()
-                var up = p_turn.rotation_row(pr) if s_turn.keeps_scale else p_turn.row(pr)
-                var at = Array[Float32, 3](fill=0.0)
-                if ps != 0 and (slab_header(ps)[].comp_mask & COMP_WORLD) != 0:
-                    comptime for k in range(3):
-                        at[k] = slab_col_f32(ps, COL_WORLD_X + k)[unsafe_offset=pr]
-                for row in range(r, r + n):
-                    var x = s_lx[unsafe_offset=row]; var y = s_ly[unsafe_offset=row]; var z = s_lz[unsafe_offset=row]
-                    s_wx[unsafe_offset=row] = at[0] + (up[0] * x + up[3] * y + up[6] * z)
-                    s_wy[unsafe_offset=row] = at[1] + (up[1] * x + up[4] * y + up[7] * z)
-                    s_wz[unsafe_offset=row] = at[2] + (up[2] * x + up[5] * y + up[8] * z)
-                orient_rows(s_turn, up, r, n)
+                _orient_siblings(cols, turn, p_turn, ps, pr, r, n)
                 if not self_dirty:
                     slab_mark_row_epoch(s, r, world.change_epoch)
                 updated += UInt32(n)
                 continue
+            i += 1
             if ps == 0 or (slab_header(ps)[].comp_mask & COMP_WORLD) == 0:
-                # No parent transform to follow: the node moves like a root.
-                if self_dirty or s_wx[unsafe_offset=r] != s_lx[unsafe_offset=r] or s_wy[unsafe_offset=r] != s_ly[unsafe_offset=r] or s_wz[unsafe_offset=r] != s_lz[unsafe_offset=r]:
-                    s_wx[unsafe_offset=r] = s_lx[unsafe_offset=r]
-                    s_wy[unsafe_offset=r] = s_ly[unsafe_offset=r]
-                    s_wz[unsafe_offset=r] = s_lz[unsafe_offset=r]
-                    if not self_dirty:
-                        slab_mark_row_epoch(s, r, world.change_epoch)
-                    updated += 1
-                i += 1
+                updated += _follow_local(cols, s, r, self_dirty, world.change_epoch)
                 continue
-            var parent_dirty = (slab_header(ps)[].dirty_pos.changed_sim_mask & (UInt64(1) << UInt64((pr >> 3) & 63))) != 0
-            if not self_dirty and not parent_dirty:
-                i += 1
+            if not self_dirty and not _row_tile_dirty(ps, pr):
                 continue
             if ps != cps:
                 cps = ps
@@ -660,14 +695,26 @@ def _propagate_waves[oriented: Bool](mut world: EcsWorld, force_all: Bool, bases
             var px = p_wx[unsafe_offset=pr]
             var py = p_wy[unsafe_offset=pr]
             var pz = p_wz[unsafe_offset=pr]
-            s_wx[unsafe_offset=r] = px + s_lx[unsafe_offset=r]
-            s_wy[unsafe_offset=r] = py + s_ly[unsafe_offset=r]
-            s_wz[unsafe_offset=r] = pz + s_lz[unsafe_offset=r]
-            if parent_dirty and not self_dirty:
+            cols.wx[unsafe_offset=r] = px + cols.lx[unsafe_offset=r]
+            cols.wy[unsafe_offset=r] = py + cols.ly[unsafe_offset=r]
+            cols.wz[unsafe_offset=r] = pz + cols.lz[unsafe_offset=r]
+            if not self_dirty:
                 slab_mark_row_epoch(s, r, world.change_epoch)
             updated += 1
-            i += 1
     return updated
+
+
+def _ensure_wave_plan(mut world: EcsWorld, local_cid: Int, world_cid: Int) -> Bool:
+    """Heals the depth buckets and compiles the plan when the cached one does not match."""
+    if _wave_plan_matches(world, local_cid, world_cid):
+        return True
+    var d_cnts = world.depth_counts()
+    var d_clean = world.depth_clean()
+    for d in range(MAX_DEPTH_LEVELS):
+        if d_clean[unsafe_offset=d] == 0 and d_cnts[unsafe_offset=d] > 0:
+            _heal_depth_bucket(world, d)
+    _ = _compile_wave_plan(world, local_cid, world_cid)
+    return _wave_plan_matches(world, local_cid, world_cid)
 
 
 def ecs_propagate_planar_3f(
@@ -680,13 +727,6 @@ def ecs_propagate_planar_3f(
     """Propagates 32-level ChildOf hierarchy over arbitrary 3xF32 STORAGE_TABLE_PLANAR_SOA [LocalT, WorldT] via AVX2 WavePlan."""
     _ = force_all
     _refresh_parent_wave_ptrs(world)
-    if not _wave_plan_matches(world, local_cid, world_cid):
-        var d_cnts = world.depth_counts()
-        var d_clean = world.depth_clean()
-        for dh in range(MAX_DEPTH_LEVELS):
-            if d_clean[unsafe_offset=dh] == 0 and d_cnts[unsafe_offset=dh] > 0:
-                _heal_depth_bucket(world, dh)
-        _ = _compile_wave_plan(world, local_cid, world_cid)
-    if _wave_plan_matches(world, local_cid, world_cid):
+    if _ensure_wave_plan(world, local_cid, world_cid):
         return _execute_wave_plan[True](world) if mark_moved else _execute_wave_plan[False](world)
     return 0
