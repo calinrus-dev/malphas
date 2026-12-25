@@ -18,6 +18,7 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 | `malphas_sirius` | `packages/sirius/` | **Sirius GI** | `sirius_*`, `sdf_*` | Radiance cache, ReSTIR DI/PT, denoiser, Global SDF Clipmap. |
 | `malphas_physics` | `packages/physics/` | **SoA Physics** | `physics_*` | SoA rigid bodies, sleeping islands, sub-stepped soft contacts, raycasts. |
 | `malphas_animation` | `packages/animation/` | **Skeletal Animation & IK** | `skeleton_*`, `anim_*` | Bind/IBM skeletons, SoA clips, pose blending, root motion, state machine, Two-Bone & LookAt IK. |
+| `malphas_nav` | `packages/nav/` | **Navigation** | `nav_*` | Walkable grid, A* paths, crowd steering. |
 | `malphas_audio` | `modules/audio/` | **Audio Bridge** | `audio_*` | 64-voice spatial audio world, PIE modal contacts, FDTD room IR calibration. |
 | `malphas_rhi` | `modules/renderer/` | Malphas RHI | `rhi_*` | Vulkan command planning, GPU scene mirror. |
 | `malphas_pal` | `pal/` | Malphas PAL | `malphas_*` (exported ABI), `pal_*`, `vk_*` (internal) | OS windowing, input, threads, file I/O, Vulkan backend. |

@@ -344,9 +344,9 @@ def render_summary_md(tracked: dict[str, Any]) -> str:
     auth = tracked["authored"]
     nauth = tracked["non_authored"]
     lines = [
-        f"**Root repo (`git ls-files`)**: `{tot['files']}` files · **{fmt_bytes(tot['disk_bytes'])}** "
+        f"**Root repo (`git ls-files`)**: `{tot['files']}` files / **{fmt_bytes(tot['disk_bytes'])}** "
         f"(`{tot['loc']:,}` LOC, **~`{tot['est_tokens']:,}` AI tokens**). "
-        f"First-party authored: `{auth['files']}` files (**{fmt_bytes(auth['disk_bytes'])}**, `~{auth['est_tokens']:,}` tok) · "
+        f"First-party authored: `{auth['files']}` files (**{fmt_bytes(auth['disk_bytes'])}**, `~{auth['est_tokens']:,}` tok) / "
         f"Non-authored/locks/binaries: `{nauth['files']}` files (**{fmt_bytes(nauth['disk_bytes'])}**, `~{nauth['est_tokens']:,}` tok).",
         "",
         "| Category | Group | Files | Disk | % Disk | LOC | Est. Tokens | % Tokens |",
@@ -378,7 +378,7 @@ def render_modules_md(tracked: dict[str, Any]) -> str:
     tot_tok = sum(r["est_tokens"] for r in tracked["modules"])
     tot_disk = sum(r["disk_bytes"] for r in tracked["modules"])
     lines = [
-        f"Engine core & runtime modules (`packages/*`, `modules/*`, `runtime/*`, `pal`, `shaders`, `sdk`): **{fmt_bytes(tot_disk)}** · **~`{tot_tok:,}` AI tokens**.",
+        f"Engine core & runtime modules (`packages/*`, `modules/*`, `runtime/*`, `pal`, `shaders`, `sdk`): **{fmt_bytes(tot_disk)}** / **~`{tot_tok:,}` AI tokens**.",
         "",
         "| Module | Files | Disk | LOC | Est. Tokens | % Module Tokens |",
         "| --- | ---: | ---: | ---: | ---: | ---: |",
@@ -421,16 +421,16 @@ def render_footprint_svg(tracked: dict[str, Any]) -> str:
     tok_cats = sorted([c for c in tracked["categories"] if c["est_tokens"] > 0], key=lambda r: (-r["est_tokens"], r["name"]))
     lines = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {CARD_W} {CARD_H}" width="{CARD_W}" height="{CARD_H}" role="img" aria-label="Malphas categorized repository disk and AI token footprint">',
-        f"  <title>Repository Footprint — {fmt_bytes(tot['disk_bytes'])} / ~{tot['est_tokens']:,} tokens</title>",
+        f"  <title>Repository Footprint - {fmt_bytes(tot['disk_bytes'])} / ~{tot['est_tokens']:,} tokens</title>",
         "  <defs>",
         '    <linearGradient id="fp-bg" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#0b0e13"/><stop offset="100%" stop-color="#11161f"/></linearGradient>',
         '    <linearGradient id="fp-bar" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stop-color="#10b981"/><stop offset="55%" stop-color="#38bdf8"/><stop offset="100%" stop-color="#f59e0b"/></linearGradient>',
         "  </defs>",
         f'  <rect x="0.5" y="0.5" width="{CARD_W - 1}" height="{CARD_H - 1}" rx="14" fill="url(#fp-bg)" stroke="#272e3a" stroke-width="1"/>',
         f'  <rect x="0" y="0" width="{CARD_W}" height="2.5" rx="1" fill="url(#fp-bar)"/>',
-        '  <text x="24" y="25" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="600" letter-spacing="1.2" fill="#38bdf8">MALPHAS · 9-CATEGORY WEIGHT &amp; TOKEN AUDIT</text>',
+        '  <text x="24" y="25" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="600" letter-spacing="1.2" fill="#38bdf8">MALPHAS / 9-CATEGORY WEIGHT &amp; TOKEN AUDIT</text>',
         '  <text x="24" y="49" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="19" font-weight="700" fill="#f0f6fc">Repository Footprint</text>',
-        f'  <text x="24" y="68" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="11.5" fill="#8b949e">Root: {tot["files"]} files · {fmt_bytes(tot["disk_bytes"])} · ~{tot["est_tokens"]:,} tok  |  Authored: {fmt_bytes(auth["disk_bytes"])} · Non-authored/locks/bin: {fmt_bytes(nauth["disk_bytes"])}</text>',
+        f'  <text x="24" y="68" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="11.5" fill="#8b949e">Root: {tot["files"]} files / {fmt_bytes(tot["disk_bytes"])} / ~{tot["est_tokens"]:,} tok  |  Authored: {fmt_bytes(auth["disk_bytes"])} / Non-authored/locks/bin: {fmt_bytes(nauth["disk_bytes"])}</text>',
         '  <line x1="20" y1="82" x2="900" y2="82" stroke="#1e242e" stroke-width="1"/>',
         '  <text x="24" y="106" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#38bdf8">DISK SIZE BY CATEGORY</text>',
         '  <g id="disk-bars">',
@@ -442,7 +442,7 @@ def render_footprint_svg(tracked: dict[str, Any]) -> str:
         *_bar_rows(tok_cats, 484.0, 120.0, 206.0, 102.0, "est_tokens", "#38bdf8", "#f59e0b", lambda v: f"~{v // 1000}k" if v >= 1000 else f"~{v}", 9),
         "  </g>",
         '  <line x1="20" y1="410" x2="900" y2="410" stroke="#1e242e" stroke-width="1"/>',
-        '  <text x="24" y="431" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#8b949e">Green/Blue = first-party authored · Amber = vendored / locks / binaries · run --with-submodules for deps/</text>',
+        '  <text x="24" y="431" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#8b949e">Green/Blue = first-party authored / Amber = vendored / locks / binaries / run --with-submodules for deps/</text>',
         '  <rect x="774" y="418" width="122" height="19" rx="9.5" fill="#38bdf8" fill-opacity="0.11" stroke="#38bdf8" stroke-opacity="0.42" stroke-width="1"/>',
         '  <text x="835" y="430.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="8.2" font-weight="700" fill="#7dd3fc">9 CATEGORIES</text>',
         "</svg>",
