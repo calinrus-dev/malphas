@@ -6,6 +6,7 @@ import json
 import math
 import struct
 import tempfile
+import zlib
 from pathlib import Path
 from .constants import (
     GLB_CHUNK_BIN,
@@ -31,9 +32,28 @@ from .constants import (
 )
 from .gltf_loader import load_gltf_or_glb, load_gltf_or_glb_instanced
 from .mpak_writer import bake_gltf_to_mpak, inspect_mpak
-from .texture_bc import _encode_png_rgba, pack_ktx2
+from .texture_bc import _SRGB_THRESHOLDS, _decode_png_rgba, _encode_png_rgba, _encode_srgb, _lin_to_srgb_u8, pack_ktx2
+
+def _check_texture_codecs() -> None:
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + bytes(4)
+
+    # One 3x1 gray row per PNG filter, all with the same filtered bytes.
+    rows = b"".join(bytes([kind, 10, 20, 250]) for kind in range(5))
+    png = (
+        b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 3, 5, 8, 0, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+    )
+    w, h, rgba = _decode_png_rgba(png)
+    assert (w, h) == (3, 5)
+    assert list(rgba[0::4]) == [10, 20, 250, 10, 30, 24, 20, 50, 18, 20, 55, 30, 30, 75, 49]
+
+    edges = [x for t in _SRGB_THRESHOLDS for x in (math.nextafter(t, 0.0), t, math.nextafter(t, 1.0))]
+    assert list(_encode_srgb([-1.0, 0.0, 2.0, *edges])) == [_lin_to_srgb_u8(x) for x in (-1.0, 0.0, 2.0, *edges)]
+
 
 def run_baker_self_test() -> int:
+    _check_texture_codecs()
     """Roundtrips a multi-node hierarchical glTF 2.0 .glb with real embedded PNG PBR textures."""
     with tempfile.TemporaryDirectory(prefix="malphas_baker_selftest_") as td:
         tmp = Path(td)

@@ -23,13 +23,18 @@ from .constants import (
     MPAK_VERSION,
     SHOWCASE_MESH_FLAGS,
     BakedInstance,
+    BakedMaterial,
     align_up,
     fnv1a_64,
 )
 from .gltf_loader import load_gltf_or_glb_instanced
 from .gltf_math import _mat4_ident, _mat4_to_row3x4
 from .mesh_opt import pack_manifest, pack_mat_flags, pack_minst, pack_mmat, pack_mmesh
-from .texture_bc import synthesize_pbr_mtex_pair
+from .texture_bc import map_processes, synthesize_pbr_mtex_pair
+
+def _synthesize_showcase_maps(job: tuple[int, BakedMaterial]) -> tuple[bytes, bytes]:
+    return synthesize_pbr_mtex_pair(*job, size=256)
+
 
 def write_mpak(entries: list[tuple[str, int, bytes]], out_path: Path) -> int:
     """Writes a bit-identical MPAK0001 archive verified by packages/vfs/archive.mojo and pal/vk_mesh.c."""
@@ -131,6 +136,13 @@ def bake_gltf_to_mpak(
     for a_idx, ab in enumerate(anim_blobs):
         entries.append((f"anim/{a_idx}.manim", MPAK_KIND_MANIM, ab))
 
+    plain = [
+        (midx, mat) for midx, mat in enumerate(materials)
+        if (mat.albedo_ktx2 is None and mat.albedo_mtex is None)
+        or (mat.nrm_arm_ktx2 is None and mat.nrm_arm_mtex is None)
+    ] if showcase else []
+    synthesized = dict(zip([midx for midx, _ in plain], map_processes(_synthesize_showcase_maps, plain)))
+
     embedded_tex = 0
     ktx2_pass = 0
     for midx, mat in enumerate(materials):
@@ -138,11 +150,7 @@ def bake_gltf_to_mpak(
             entries.append((f"tex/{midx}_emission.ktx2", MPAK_KIND_MTEX, mat.emission_ktx2))
             embedded_tex += 1
             ktx2_pass += int(mat.emission_passthrough)
-        has_alb = (mat.albedo_ktx2 is not None) or (mat.albedo_mtex is not None)
-        has_nrm = (mat.nrm_arm_ktx2 is not None) or (mat.nrm_arm_mtex is not None)
-        synth_alb = synth_nrm = None
-        if showcase and not (has_alb and has_nrm):
-            synth_alb, synth_nrm = synthesize_pbr_mtex_pair(midx, mat, size=256)
+        synth_alb, synth_nrm = synthesized.get(midx, (None, None))
 
         if mat.albedo_ktx2 is not None:
             entries.append((f"tex/{midx}_albedo.ktx2", MPAK_KIND_MTEX, mat.albedo_ktx2))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import itertools
 import json
 import math
 import struct
@@ -34,19 +35,20 @@ from .constants import (
     BakedMesh,
 )
 from .gltf_math import (
+    _accessor_components,
     _apply_uv_transform,
     _collect_material_texcoords,
     _decode_accessor,
     _decode_joint_keys,
     _gltf_default_material,
     _is_identity_mat4,
+    _mat4_cofactor_normals,
     _mat4_from_node,
     _mat4_ident,
     _mat4_mul,
-    _mat4_normal_cofactor,
-    _mat4_pos,
+    _mat4_points,
     _mat4_to_row3x4,
-    _mat4_vector,
+    _mat4_vectors,
     _normalize_scene,
     _pack_light,
     _read_gltf_buffers,
@@ -57,9 +59,8 @@ from .gltf_math import (
 from .mesh_opt import (
     compute_smooth_normals,
     compute_tangents,
-    ortho_tangent,
+    normalize_all,
     validate_material_count,
-    vec_norm,
 )
 from .texture_bc import (
     _SRGB_TO_LIN,
@@ -69,6 +70,7 @@ from .texture_bc import (
     _resize_rgba,
     pack_ktx2,
     pack_mtex,
+    remap_channel,
 )
 
 def load_gltf_or_glb_instanced(
@@ -191,11 +193,8 @@ def load_gltf_or_glb_instanced(
                 # A no-op resize returns the decoded image shared by other materials.
                 if px is irgba:
                     px = px.copy()
-                s2l = _SRGB_TO_LIN
-                for i in range(0, len(px), 4):
-                    px[i] = _lin_to_srgb_u8(s2l[px[i]] * fr)
-                    px[i + 1] = _lin_to_srgb_u8(s2l[px[i + 1]] * fg)
-                    px[i + 2] = _lin_to_srgb_u8(s2l[px[i + 2]] * fb)
+                for ch, factor in enumerate((fr, fg, fb)):
+                    px[ch::4] = remap_channel(px[ch::4], lambda v: _lin_to_srgb_u8(_SRGB_TO_LIN[v] * factor))
             albedo_mtex = pack_mtex(tw, th, MTEX_FMT_RGBA8_SRGB, px)
 
         nrm_arm_mtex: bytes | None = None
@@ -215,25 +214,22 @@ def load_gltf_or_glb_instanced(
             nrm_px = _resize_rgba(nrm_img[0], nrm_img[1], nrm_img[2], tw, th) if nrm_img else None
             mr_px = _resize_rgba(mr_img[0], mr_img[1], mr_img[2], tw, th) if mr_img else None
             nscale = float(nrm_info.get("scale", 1.0)) if nrm_info else 1.0
-            out_na = bytearray(tw * th * 4)
-            def_r = _clamp_u8(max(0.06, min(0.98, rough)))
-            def_m = _clamp_u8(max(0.0, min(1.0, metal)))
-            for i in range(0, tw * th * 4, 4):
-                if nrm_px is not None:
-                    nx = ((nrm_px[i] / 255.0) * 2.0 - 1.0) * nscale
-                    ny = ((nrm_px[i + 1] / 255.0) * 2.0 - 1.0) * nscale
-                    out_na[i] = _clamp_u8(nx * 0.5 + 0.5)
-                    out_na[i + 1] = _clamp_u8(ny * 0.5 + 0.5)
-                else:
-                    out_na[i] = 128
-                    out_na[i + 1] = 128
-                if mr_px is not None:
-                    # glTF 2.0 spec: metallicRoughnessTexture G = roughness, B = metallic
-                    out_na[i + 2] = _clamp_u8(max(0.06, min(0.98, (mr_px[i + 1] / 255.0) * rough)))
-                    out_na[i + 3] = _clamp_u8(max(0.0, min(1.0, (mr_px[i + 2] / 255.0) * metal)))
-                else:
-                    out_na[i + 2] = def_r
-                    out_na[i + 3] = def_m
+            texels = tw * th
+            out_na = bytearray(texels * 4)
+            if nrm_px is not None:
+                for ch in range(2):
+                    out_na[ch::4] = remap_channel(
+                        nrm_px[ch::4], lambda v: _clamp_u8(((v / 255.0) * 2.0 - 1.0) * nscale * 0.5 + 0.5)
+                    )
+            else:
+                out_na[0::4] = out_na[1::4] = b"\x80" * texels
+            if mr_px is not None:
+                # glTF 2.0 spec: metallicRoughnessTexture G = roughness, B = metallic
+                out_na[2::4] = remap_channel(mr_px[1::4], lambda v: _clamp_u8(max(0.06, min(0.98, (v / 255.0) * rough))))
+                out_na[3::4] = remap_channel(mr_px[2::4], lambda v: _clamp_u8(max(0.0, min(1.0, (v / 255.0) * metal))))
+            else:
+                out_na[2::4] = bytes([_clamp_u8(max(0.06, min(0.98, rough)))]) * texels
+                out_na[3::4] = bytes([_clamp_u8(max(0.0, min(1.0, metal)))]) * texels
             nrm_arm_mtex = pack_mtex(tw, th, MTEX_FMT_RGBA8_UNORM, out_na)
 
         materials.append(
@@ -389,6 +385,11 @@ def load_gltf_or_glb_instanced(
             buf.extend(struct.pack("<8H", *j4, *wu))
         return bytes(buf)
 
+    # Primitives of one mesh, and nodes that repeat it, often read the same vertex buffer.
+    @functools.lru_cache(maxsize=8)
+    def decode(acc_idx: int) -> list[tuple[float, ...]]:
+        return _decode_accessor(gltf, buffers, acc_idx)
+
     gltf_meshes = gltf.get("meshes", [])
     meshes: list[BakedMesh] = []
     instances: list[BakedInstance] = []
@@ -430,16 +431,25 @@ def load_gltf_or_glb_instanced(
             if "POSITION" not in attrs:
                 continue
             require_mesh_slot(len(meshes), instanced=instanced)
-            pos_raw = _decode_accessor(gltf, buffers, int(attrs["POSITION"]))
-            positions = [(p[0], p[1], p[2]) for p in pos_raw]
-            if apply_xf:
-                positions = [_mat4_pos(world_m, p) for p in positions]
-
+            positions = decode(int(attrs["POSITION"]))
             if "indices" in prim:
-                idx_raw = _decode_accessor(gltf, buffers, int(prim["indices"]))
-                indices = [int(v[0]) for v in idx_raw]
+                indices = list(map(int, _accessor_components(gltf, buffers, int(prim["indices"]))))
             else:
                 indices = list(range(len(positions)))
+
+            # Primitives often share one vertex buffer. With only its own vertices, a mesh also has only its own bounds.
+            used = sorted(set(indices))
+            pruned = len(used) < len(positions) and not rig and not targets
+
+            def own(values: list) -> list:
+                return [values[vertex] for vertex in used] if pruned else values
+
+            if pruned:
+                slots = {vertex: slot for slot, vertex in enumerate(used)}
+                indices = [slots[vertex] for vertex in indices]
+            positions = own(positions)
+            if apply_xf:
+                positions = _mat4_points(world_m, positions)
 
             if det_flip < 0:
                 # A flattened mirror no longer has an instance transform to correct winding.
@@ -447,10 +457,10 @@ def load_gltf_or_glb_instanced(
                     indices[i + 1], indices[i + 2] = indices[i + 2], indices[i + 1]
 
             if "NORMAL" in attrs:
-                nrm_raw = _decode_accessor(gltf, buffers, int(attrs["NORMAL"]))
+                nrm_raw = own(decode(int(attrs["NORMAL"])))
                 if apply_xf:
-                    nrm_raw = [_mat4_normal_cofactor(world_m, n, det_flip) for n in nrm_raw]
-                normals = [vec_norm(*n) for n in nrm_raw]
+                    nrm_raw = _mat4_cofactor_normals(world_m, nrm_raw, det_flip)
+                normals = normalize_all(nrm_raw)
             else:
                 normals = compute_smooth_normals(positions, indices)
 
@@ -483,12 +493,12 @@ def load_gltf_or_glb_instanced(
             want_tc = next(iter(tc_sets)) if tc_sets else 0
             uv_attr = f"TEXCOORD_{want_tc}"
             if uv_attr in attrs:
-                uv_raw = _decode_accessor(gltf, buffers, int(attrs[uv_attr]))
-                uvs = [(u[0], u[1]) for u in uv_raw]
+                uvs = decode(int(attrs[uv_attr]))
                 if uv_transforms:
                     uvs = _apply_uv_transform(uvs, next(iter(uv_transforms)))
                 if mat_idx in clamped and any(not -1e-3 <= c <= 1.001 for uv in uvs for c in uv):
                     ignored.add("clamped and mirrored textures repeat")
+                uvs = own(uvs)
             elif want_tc != 0 or explicit_tc:
                 raise ValueError(
                     f"Mesh {mi}, primitive {pi} (material {mat_idx - 1}) requests missing attribute {uv_attr}."
@@ -502,24 +512,17 @@ def load_gltf_or_glb_instanced(
                 ignored.add("vertex colors are not read")
 
             if "TANGENT" in attrs:
-                tan_raw = _decode_accessor(gltf, buffers, int(attrs["TANGENT"]))
+                tan_raw = own(decode(int(attrs["TANGENT"])))
+                directions = [t[:3] for t in tan_raw]
+                if apply_xf:
+                    directions = _mat4_vectors(world_m, directions)
                 tangents = []
-                for t in tan_raw:
-                    td = vec_norm(*_mat4_vector(world_m, t[:3])) if apply_xf else vec_norm(*t[:3])
+                for (x, y, z), t in zip(normalize_all(directions), tan_raw):
                     tw = (float(t[3]) if len(t) >= 4 else 1.0) * det_flip
                     sc = 0.5 if tw < 0.0 else 1.0
-                    tangents.append((td[0] * sc, td[1] * sc, td[2] * sc))
+                    tangents.append((x * sc, y * sc, z * sc))
             else:
                 tangents = compute_tangents(positions, normals, uvs, indices)
-
-            # Primitives often share one vertex buffer. With only its own vertices, a mesh also has only its own bounds.
-            used = sorted(set(indices))
-            if len(used) < len(positions) and not rig and not targets:
-                slots = {vertex: slot for slot, vertex in enumerate(used)}
-                indices = [slots[vertex] for vertex in indices]
-                positions, normals, uvs, tangents = (
-                    [values[vertex] for vertex in used] for values in (positions, normals, uvs, tangents)
-                )
 
             sub_name = mname if pi == 0 else f"{mname}_{pi}"
             new_id = len(meshes)
@@ -569,17 +572,19 @@ def load_gltf_or_glb_instanced(
                     mb.extend(bytes(12 * vcount))
                     continue
                 deltas = _decode_accessor(gltf, buffers, int(tgt[attr]))
-                for k in range(vcount):
-                    v = deltas[k] if k < len(deltas) else (0.0, 0.0, 0.0)
-                    if attr == "POSITION":
-                        if transform is not None:
-                            v = _mat4_vector(transform, v)
-                        # Instanced morphs inherit the scene scale from their placement matrix.
-                        if not instances and extent != 1.0:
-                            v = tuple(x / extent for x in v)
-                    elif transform is not None:
-                        v = tuple(x / lengths[k] for x in _mat4_normal_cofactor(transform, v, det_flip))
-                    mb.extend(struct.pack("<3f", *v))
+                deltas = (deltas + [(0.0, 0.0, 0.0)] * (vcount - len(deltas)))[:vcount]
+                if attr == "POSITION":
+                    if transform is not None:
+                        deltas = _mat4_vectors(transform, deltas)
+                    # Instanced morphs inherit the scene scale from their placement matrix.
+                    if not instances and extent != 1.0:
+                        deltas = [(x / extent, y / extent, z / extent) for x, y, z in deltas]
+                elif transform is not None:
+                    deltas = [
+                        (x / length, y / length, z / length)
+                        for (x, y, z), length in zip(_mat4_cofactor_normals(transform, deltas, det_flip), lengths)
+                    ]
+                mb += struct.pack(f"<{3 * vcount}f", *itertools.chain.from_iterable(deltas))
         mesh.morph_blob = bytes(mb)
 
     for what in sorted(ignored):

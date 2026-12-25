@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import math
 import struct
+from itertools import chain
 from pathlib import Path
 from urllib.parse import unquote
 from .constants import (
@@ -16,7 +17,10 @@ from .constants import (
     BakedMaterial,
     BakedMesh,
 )
-from .texture_bc import _decode_image_rgba
+from .texture_bc import _decode_image_rgba, map_processes
+
+# Smaller sets of compressed images decode faster than the worker processes start.
+PARALLEL_DECODE_BYTES = 1 << 20
 
 def triangle_primitives(mesh_index: int, mesh: dict) -> list[dict]:
     primitives = mesh.get("primitives", [])
@@ -47,43 +51,50 @@ def _read_gltf_buffers(gltf: dict, base_dir: Path, glb_bin: bytes | None) -> lis
     return buffers
 
 
-def _decode_accessor(gltf: dict, buffers: list[bytes], acc_idx: int) -> list[tuple[float, ...]]:
+def _accessor_components(gltf: dict, buffers: list[bytes], acc_idx: int) -> list[int] | list[float]:
+    """Stored components of every element, one after another, with sparse values applied."""
     acc = gltf["accessors"][acc_idx]
-    norm_div = COMPONENT_FORMATS[acc["componentType"]][2]
     num_comp = TYPE_COUNTS[acc["type"]]
-    count = int(acc["count"])
-    normalized = bool(acc.get("normalized", False))
 
-    def read(src: dict, component_type: int, components: int, n: int) -> list[tuple]:
+    def read(src: dict, component_type: int, components: int, n: int) -> tuple:
         bv = gltf["bufferViews"][src["bufferView"]]
         fmt_char, comp_sz, _ = COMPONENT_FORMATS[component_type]
-        elem = struct.Struct(f"<{components}{fmt_char}")
         off = int(bv.get("byteOffset", 0)) + int(src.get("byteOffset", 0))
-        stride = int(bv.get("byteStride", comp_sz * components))
-        return [elem.unpack_from(buffers[bv["buffer"]], off + i * stride) for i in range(n)]
+        size = comp_sz * components
+        stride = int(bv.get("byteStride", size))
+        data = buffers[bv["buffer"]]
+        if stride == size:
+            return struct.unpack_from(f"<{n * components}{fmt_char}", data, off)
+        elem = struct.Struct(f"<{components}{fmt_char}")
+        return tuple(chain.from_iterable([elem.unpack_from(data, off + i * stride) for i in range(n)]))
 
-    raw = read(acc, acc["componentType"], num_comp, count) if "bufferView" in acc else [(0,) * num_comp] * count
+    count = int(acc["count"])
+    raw = list(read(acc, acc["componentType"], num_comp, count)) if "bufferView" in acc else [0] * (num_comp * count)
     if "sparse" in acc:
         sparse = acc["sparse"]
         n = int(sparse["count"])
         slots = read(sparse["indices"], sparse["indices"]["componentType"], 1, n)
-        for (slot,), vals in zip(slots, read(sparse["values"], acc["componentType"], num_comp, n)):
-            raw[slot] = vals
+        values = read(sparse["values"], acc["componentType"], num_comp, n)
+        for i, slot in enumerate(slots):
+            for ch in range(num_comp):
+                raw[slot * num_comp + ch] = values[i * num_comp + ch]
+    return raw
 
-    out: list[tuple[float, ...]] = []
-    for vals in raw:
-        if normalized and acc["componentType"] != 5126:
-            vals = tuple(max(-1.0, float(v) / norm_div) for v in vals)
-        else:
-            vals = tuple(float(v) for v in vals)
-        out.append(vals)
-    return out
+
+def _decode_accessor(gltf: dict, buffers: list[bytes], acc_idx: int) -> list[tuple[float, ...]]:
+    acc = gltf["accessors"][acc_idx]
+    raw = _accessor_components(gltf, buffers, acc_idx)
+    if acc.get("normalized", False) and acc["componentType"] != 5126:
+        norm_div = COMPONENT_FORMATS[acc["componentType"]][2]
+        raw = [max(-1.0, v / norm_div) for v in raw]
+    components = map(float, raw)
+    return list(zip(*[components] * TYPE_COUNTS[acc["type"]]))
 
 
 def _read_gltf_images(
     gltf: dict, buffers: list[bytes], base_dir: Path
 ) -> tuple[list[tuple[int, int, bytearray] | None], list[bytes | None]]:
-    decoded: list[tuple[int, int, bytearray] | None] = []
+    encoded: list[bytes | None] = []
     ktx2_raw: list[bytes | None] = []
     for img in gltf.get("images", []):
         raw_bytes: bytes | None = None
@@ -103,12 +114,15 @@ def _read_gltf_images(
                 if p.is_file():
                     raw_bytes = p.read_bytes()
         if raw_bytes and len(raw_bytes) >= 80 and raw_bytes[:12] == KTX2_IDENTIFIER:
-            decoded.append(None)
+            encoded.append(None)
             ktx2_raw.append(raw_bytes)
         else:
-            decoded.append(_decode_image_rgba(raw_bytes) if raw_bytes else None)
+            encoded.append(raw_bytes)
             ktx2_raw.append(None)
-    return decoded, ktx2_raw
+    jobs = [raw_bytes for raw_bytes in encoded if raw_bytes]
+    parallel = sum(map(len, jobs)) >= PARALLEL_DECODE_BYTES
+    decoded = iter(map_processes(_decode_image_rgba, jobs) if parallel else map(_decode_image_rgba, jobs))
+    return [next(decoded) if raw_bytes else None for raw_bytes in encoded], ktx2_raw
 
 
 def _mat4_ident() -> list[float]:
@@ -145,37 +159,39 @@ def _mat4_from_node(node: dict) -> list[float]:
     ]
 
 
-def _mat4_pos(m: list[float], p: tuple[float, float, float]) -> tuple[float, float, float]:
-    x, y, z = p
-    return (
-        m[0] * x + m[4] * y + m[8] * z + m[12],
-        m[1] * x + m[5] * y + m[9] * z + m[13],
-        m[2] * x + m[6] * y + m[10] * z + m[14],
-    )
+def _mat4_points(m: list[float], points: list[tuple[float, float, float]]) -> list[tuple[float, float, float]]:
+    m0, m1, m2, _, m4, m5, m6, _, m8, m9, m10, _, m12, m13, m14, _ = m
+    return [
+        (m0 * x + m4 * y + m8 * z + m12, m1 * x + m5 * y + m9 * z + m13, m2 * x + m6 * y + m10 * z + m14)
+        for x, y, z in points
+    ]
 
 
-def _mat4_vector(m: list[float], d: tuple[float, float, float]) -> tuple[float, float, float]:
-    x, y, z = d
-    return (
-        m[0] * x + m[4] * y + m[8] * z,
-        m[1] * x + m[5] * y + m[9] * z,
-        m[2] * x + m[6] * y + m[10] * z,
-    )
+def _mat4_vectors(m: list[float], vectors: list[tuple[float, float, float]]) -> list[tuple[float, float, float]]:
+    m0, m1, m2, _, m4, m5, m6, _, m8, m9, m10, *_ = m
+    return [
+        (m0 * x + m4 * y + m8 * z, m1 * x + m5 * y + m9 * z, m2 * x + m6 * y + m10 * z)
+        for x, y, z in vectors
+    ]
 
 
-def _mat4_normal_cofactor(m: list[float], n: tuple[float, float, float], det_sign: float) -> tuple[float, float, float]:
+def _mat4_cofactor_normals(
+    m: list[float], normals: list[tuple[float, float, float]], det_sign: float
+) -> list[tuple[float, float, float]]:
     c0 = (m[0], m[1], m[2])
     c1 = (m[4], m[5], m[6])
     c2 = (m[8], m[9], m[10])
-    r0 = (c1[1] * c2[2] - c1[2] * c2[1], c1[2] * c2[0] - c1[0] * c2[2], c1[0] * c2[1] - c1[1] * c2[0])
-    r1 = (c2[1] * c0[2] - c2[2] * c0[1], c2[2] * c0[0] - c2[0] * c0[2], c2[0] * c0[1] - c2[1] * c0[0])
-    r2 = (c0[1] * c1[2] - c0[2] * c1[1], c0[2] * c1[0] - c0[0] * c1[2], c0[0] * c1[1] - c0[1] * c1[0])
-    n = (n[0] * det_sign, n[1] * det_sign, n[2] * det_sign)
-    return (
-        r0[0] * n[0] + r1[0] * n[1] + r2[0] * n[2],
-        r0[1] * n[0] + r1[1] * n[1] + r2[1] * n[2],
-        r0[2] * n[0] + r1[2] * n[1] + r2[2] * n[2],
-    )
+    r00, r01, r02 = c1[1] * c2[2] - c1[2] * c2[1], c1[2] * c2[0] - c1[0] * c2[2], c1[0] * c2[1] - c1[1] * c2[0]
+    r10, r11, r12 = c2[1] * c0[2] - c2[2] * c0[1], c2[2] * c0[0] - c2[0] * c0[2], c2[0] * c0[1] - c2[1] * c0[0]
+    r20, r21, r22 = c0[1] * c1[2] - c0[2] * c1[1], c0[2] * c1[0] - c0[0] * c1[2], c0[0] * c1[1] - c0[1] * c1[0]
+    # The sign only flips the operands, so it can move from the normal to the matrix without rounding.
+    r00, r01, r02 = r00 * det_sign, r01 * det_sign, r02 * det_sign
+    r10, r11, r12 = r10 * det_sign, r11 * det_sign, r12 * det_sign
+    r20, r21, r22 = r20 * det_sign, r21 * det_sign, r22 * det_sign
+    return [
+        (r00 * x + r10 * y + r20 * z, r01 * x + r11 * y + r21 * z, r02 * x + r12 * y + r22 * z)
+        for x, y, z in normals
+    ]
 
 
 def _is_identity_mat4(m: list[float]) -> bool:
@@ -267,25 +283,22 @@ def require_mesh_slot(mesh_count: int, *, instanced: bool) -> None:
 
 def _normalize_scene(meshes: list[BakedMesh], instances: list[BakedInstance]) -> tuple[tuple[float, ...], float]:
     """Fit the world-space base geometry and return the same transform for punctual lights."""
-    def world_positions():
+    def world_axes():
         if not instances:
             for mesh in meshes:
-                yield from mesh.positions
+                yield from enumerate(zip(*mesh.positions))
         # A rotated local bounding box can overestimate the bounds of the actual vertices.
         for inst in instances:
             m = inst.world_3x4
-            for x, y, z in meshes[inst.mesh_id].positions:
-                yield (m[0] * x + m[1] * y + m[2] * z + m[3],
-                       m[4] * x + m[5] * y + m[6] * z + m[7],
-                       m[8] * x + m[9] * y + m[10] * z + m[11])
+            positions = meshes[inst.mesh_id].positions
+            for axis in range(3):
+                a, b, c, d = m[4 * axis : 4 * axis + 4]
+                yield axis, [a * x + b * y + c * z + d for x, y, z in positions]
 
     mn, mx = [math.inf] * 3, [-math.inf] * 3
-    for p in world_positions():
-        for k in range(3):
-            if p[k] < mn[k]:
-                mn[k] = p[k]
-            if p[k] > mx[k]:
-                mx[k] = p[k]
+    for axis, values in world_axes():
+        mn[axis] = min(chain((mn[axis],), values))
+        mx[axis] = max(chain((mx[axis],), values))
     if mn[0] == math.inf:
         return (0.0, 0.0, 0.0), 1.0
     center = tuple((mn[k] + mx[k]) * 0.5 for k in range(3))

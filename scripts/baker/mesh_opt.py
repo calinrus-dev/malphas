@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import math
 import struct
+from collections.abc import Iterable
+from itertools import chain, islice
 from .constants import (
     ASSET_VERSION,
     MAT_FLAG_ALPHA_BLEND,
@@ -35,6 +37,20 @@ def vec_norm(x: float, y: float, z: float) -> tuple[float, float, float]:
     return (x * inv, y * inv, z * inv)
 
 
+def normalize_all(vectors: Iterable[tuple[float, float, float]]) -> list[tuple[float, float, float]]:
+    """`vec_norm` over a list."""
+    sqrt = math.sqrt
+    out = []
+    for x, y, z in vectors:
+        l2 = x * x + y * y + z * z
+        if l2 <= 1e-20:
+            out.append((0.0, 1.0, 0.0))
+        else:
+            inv = 1.0 / sqrt(l2)
+            out.append((x * inv, y * inv, z * inv))
+    return out
+
+
 def ortho_tangent(n: tuple[float, float, float]) -> tuple[float, float, float]:
     nx, ny, nz = n
     up = (1.0, 0.0, 0.0) if abs(ny) > 0.92 else (0.0, 1.0, 0.0)
@@ -48,20 +64,21 @@ def compute_smooth_normals(
     positions: list[tuple[float, float, float]],
     indices: list[int],
 ) -> list[tuple[float, float, float]]:
-    acc = [[0.0, 0.0, 0.0] for _ in positions]
-    for t in range(0, len(indices) - 2, 3):
-        i0, i1, i2 = indices[t], indices[t + 1], indices[t + 2]
-        p0, p1, p2 = positions[i0], positions[i1], positions[i2]
-        e1x, e1y, e1z = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
-        e2x, e2y, e2z = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+    ax, ay, az = ([0.0] * len(positions) for _ in range(3))
+    corners = iter(indices)
+    for i0, i1, i2 in zip(corners, corners, corners):
+        x0, y0, z0 = positions[i0]
+        x1, y1, z1 = positions[i1]
+        x2, y2, z2 = positions[i2]
+        e1x = x1 - x0; e1y = y1 - y0; e1z = z1 - z0
+        e2x = x2 - x0; e2y = y2 - y0; e2z = z2 - z0
         fnx = e1y * e2z - e1z * e2y
         fny = e1z * e2x - e1x * e2z
         fnz = e1x * e2y - e1y * e2x
-        for idx in (i0, i1, i2):
-            acc[idx][0] += fnx
-            acc[idx][1] += fny
-            acc[idx][2] += fnz
-    return [vec_norm(v[0], v[1], v[2]) for v in acc]
+        ax[i0] += fnx; ay[i0] += fny; az[i0] += fnz
+        ax[i1] += fnx; ay[i1] += fny; az[i1] += fnz
+        ax[i2] += fnx; ay[i2] += fny; az[i2] += fnz
+    return normalize_all(zip(ax, ay, az))
 
 
 def compute_tangents(
@@ -70,50 +87,51 @@ def compute_tangents(
     uvs: list[tuple[float, float]],
     indices: list[int],
 ) -> list[tuple[float, float, float]]:
-    acc_t = [[0.0, 0.0, 0.0] for _ in positions]
-    acc_b = [[0.0, 0.0, 0.0] for _ in positions]
-    for t in range(0, len(indices) - 2, 3):
-        i0, i1, i2 = indices[t], indices[t + 1], indices[t + 2]
-        p0, p1, p2 = positions[i0], positions[i1], positions[i2]
-        uv0, uv1, uv2 = uvs[i0], uvs[i1], uvs[i2]
-        du1, dv1 = uv1[0] - uv0[0], uv1[1] - uv0[1]
-        du2, dv2 = uv2[0] - uv0[0], uv2[1] - uv0[1]
+    atx, aty, atz, abx, aby, abz = ([0.0] * len(positions) for _ in range(6))
+    corners = iter(indices)
+    for i0, i1, i2 in zip(corners, corners, corners):
+        u0, v0 = uvs[i0]
+        u1, v1 = uvs[i1]
+        u2, v2 = uvs[i2]
+        du1 = u1 - u0; dv1 = v1 - v0
+        du2 = u2 - u0; dv2 = v2 - v0
         det = du1 * dv2 - du2 * dv1
         if abs(det) <= 1e-12:
             continue
+        x0, y0, z0 = positions[i0]
+        x1, y1, z1 = positions[i1]
+        x2, y2, z2 = positions[i2]
         inv_det = 1.0 / det
-        e1x, e1y, e1z = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
-        e2x, e2y, e2z = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+        e1x = x1 - x0; e1y = y1 - y0; e1z = z1 - z0
+        e2x = x2 - x0; e2y = y2 - y0; e2z = z2 - z0
         tx = (e1x * dv2 - e2x * dv1) * inv_det
         ty = (e1y * dv2 - e2y * dv1) * inv_det
         tz = (e1z * dv2 - e2z * dv1) * inv_det
         bx = (e2x * du1 - e1x * du2) * inv_det
         by = (e2y * du1 - e1y * du2) * inv_det
         bz = (e2z * du1 - e1z * du2) * inv_det
-        for idx in (i0, i1, i2):
-            acc_t[idx][0] += tx
-            acc_t[idx][1] += ty
-            acc_t[idx][2] += tz
-            acc_b[idx][0] += bx
-            acc_b[idx][1] += by
-            acc_b[idx][2] += bz
+        for i in (i0, i1, i2):
+            atx[i] += tx; aty[i] += ty; atz[i] += tz
+            abx[i] += bx; aby[i] += by; abz[i] += bz
     out: list[tuple[float, float, float]] = []
-    for i, n in enumerate(normals):
-        tx, ty, tz = acc_t[i]
+    sqrt = math.sqrt
+    for n, tx, ty, tz, bx, by, bz in zip(normals, atx, aty, atz, abx, aby, abz):
+        nx, ny, nz = n
         # Gram-Schmidt orthogonalize against normal; encode negative bitangent sign via 0.5x length (0B ABI cost)
-        d = tx * n[0] + ty * n[1] + tz * n[2]
-        ox, oy, oz = tx - n[0] * d, ty - n[1] * d, tz - n[2] * d
-        if ox * ox + oy * oy + oz * oz <= 1e-12:
+        d = tx * nx + ty * ny + tz * nz
+        ox = tx - nx * d; oy = ty - ny * d; oz = tz - nz * d
+        l2 = ox * ox + oy * oy + oz * oz
+        if l2 <= 1e-12:
             out.append(ortho_tangent(n))
         else:
-            tn = vec_norm(ox, oy, oz)
-            cx = n[1] * tn[2] - n[2] * tn[1]
-            cy = n[2] * tn[0] - n[0] * tn[2]
-            cz = n[0] * tn[1] - n[1] * tn[0]
-            bx, by, bz = acc_b[i]
+            inv = 1.0 / sqrt(l2)
+            ox *= inv; oy *= inv; oz *= inv
+            cx = ny * oz - nz * oy
+            cy = nz * ox - nx * oz
+            cz = nx * oy - ny * ox
             # glTF V points down and green points up, so the encoded bitangent is -dP/dv.
             scale = 0.5 if (cx * bx + cy * by + cz * bz) > 0.0 else 1.0
-            out.append((tn[0] * scale, tn[1] * scale, tn[2] * scale))
+            out.append((ox * scale, oy * scale, oz * scale))
     return out
 
 
@@ -122,44 +140,40 @@ def build_meshlets(
     indices: list[int],
 ) -> tuple[list[int], list[tuple[int, int, int, int]]]:
     """Spatially orders triangles and groups into 64-vertex / 124-triangle meshlet clusters."""
-    tri_count = len(indices) // 3
-    if tri_count == 0:
+    if len(indices) < 3:
         return list(indices), []
 
     # Sort triangles by Morton-like centroid grid for spatial + vertex-cache locality
-    tris: list[tuple[tuple[float, float, float], tuple[int, int, int]]] = []
-    for t in range(tri_count):
-        i0, i1, i2 = indices[t * 3], indices[t * 3 + 1], indices[t * 3 + 2]
-        p0, p1, p2 = positions[i0], positions[i1], positions[i2]
-        cx = (p0[0] + p1[0] + p2[0]) / 3.0
-        cy = (p0[1] + p1[1] + p2[1]) / 3.0
-        cz = (p0[2] + p1[2] + p2[2]) / 3.0
-        tris.append(((round(cy * 4.0), round(cx * 4.0), round(cz * 4.0)), (i0, i1, i2)))
-    tris.sort(key=lambda item: item[0])
+    corners = iter(indices)
+    tris = list(zip(corners, corners, corners))
+    keys = []
+    for i0, i1, i2 in tris:
+        x0, y0, z0 = positions[i0]
+        x1, y1, z1 = positions[i1]
+        x2, y2, z2 = positions[i2]
+        keys.append((
+            round((y0 + y1 + y2) / 3.0 * 4.0), round((x0 + x1 + x2) / 3.0 * 4.0), round((z0 + z1 + z2) / 3.0 * 4.0)
+        ))
+    tris = [tris[t] for t in sorted(range(len(tris)), key=keys.__getitem__)]
 
-    ordered_indices: list[int] = []
     meshlets: list[tuple[int, int, int, int]] = []
     cur_verts: set[int] = set()
-    cur_tri_start = 0
-    cur_tri_count = 0
-
-    for _, (i0, i1, i2) in tris:
-        new_verts = {i0, i1, i2} - cur_verts
-        if cur_tri_count > 0 and (
-            cur_tri_count >= MESHLET_MAX_TRIS
-            or len(cur_verts) + len(new_verts) > MESHLET_MAX_VERTS
+    start = 0
+    for t, tri in enumerate(tris):
+        if t - start >= MESHLET_MAX_TRIS or (
+            len(cur_verts) > MESHLET_MAX_VERTS - 3 and len(cur_verts.union(tri)) > MESHLET_MAX_VERTS
         ):
-            meshlets.append((min(cur_verts), cur_tri_start, len(cur_verts), cur_tri_count))
+            meshlets.append((min(cur_verts), start, len(cur_verts), t - start))
             cur_verts = set()
-            cur_tri_start = len(ordered_indices) // 3
-            cur_tri_count = 0
-        ordered_indices.extend((i0, i1, i2))
-        cur_verts.update((i0, i1, i2))
-        cur_tri_count += 1
+            start = t
+        cur_verts.update(tri)
+    meshlets.append((min(cur_verts), start, len(cur_verts), len(tris) - start))
+    return list(chain.from_iterable(tris)), meshlets
 
-    if cur_tri_count > 0:
-        meshlets.append((min(cur_verts), cur_tri_start, len(cur_verts), cur_tri_count))
-    return ordered_indices, meshlets
+
+def _pack_section(fmt: str, values: Iterable, count: int) -> bytes:
+    data = struct.pack(f"<{count}{fmt}", *values)
+    return data.ljust(align_up(len(data), 64), b"\x00")
 
 
 def pack_mmesh(mesh: BakedMesh, flags: int = 0) -> bytes:
@@ -174,23 +188,14 @@ def pack_mmesh(mesh: BakedMesh, flags: int = 0) -> bytes:
             f"{MAX_MESH_VERTICES}, {MAX_MESH_INDICES} and {MAX_MESHLETS}. Split the mesh."
         )
 
-    mn = [1e30, 1e30, 1e30]
-    mx = [-1e30, -1e30, -1e30]
-    for p in mesh.positions:
-        for k in range(3):
-            if p[k] < mn[k]:
-                mn[k] = p[k]
-            if p[k] > mx[k]:
-                mx[k] = p[k]
+    axes = list(zip(*mesh.positions))
+    mn = [min(chain((1e30,), axis)) for axis in axes]
+    mx = [max(chain((-1e30,), axis)) for axis in axes]
     if vcount == 0:
         mn = [-0.5, -0.5, -0.5]
         mx = [0.5, 0.5, 0.5]
     cx, cy, cz = (mn[0] + mx[0]) * 0.5, (mn[1] + mx[1]) * 0.5, (mn[2] + mx[2]) * 0.5
-    rad = 0.0
-    for p in mesh.positions:
-        d = math.sqrt((p[0] - cx) ** 2 + (p[1] - cy) ** 2 + (p[2] - cz) ** 2)
-        if d > rad:
-            rad = d
+    rad = math.sqrt(max(chain((0.0,), ((x - cx) ** 2 + (y - cy) ** 2 + (z - cz) ** 2 for x, y, z in mesh.positions))))
 
     header = struct.pack(
         "<QIIIIII4f3fI",
@@ -207,30 +212,14 @@ def pack_mmesh(mesh: BakedMesh, flags: int = 0) -> bytes:
     )
     assert len(header) == 64
 
-    pos_buf = bytearray()
-    for p in mesh.positions:
-        pos_buf.extend(struct.pack("<3f", p[0], p[1], p[2]))
-    pos_buf.extend(b"\x00" * (align_up(len(pos_buf), 64) - len(pos_buf)))
-
-    attr_buf = bytearray()
-    for i in range(vcount):
-        n = mesh.normals[i]
-        uv = mesh.uvs[i]
-        tg = mesh.tangents[i]
-        attr_buf.extend(struct.pack("<3f2f3f", n[0], n[1], n[2], uv[0], uv[1], tg[0], tg[1], tg[2]))
-    attr_buf.extend(b"\x00" * (align_up(len(attr_buf), 64) - len(attr_buf)))
-
-    idx_buf = bytearray()
-    for idx in ordered_idx:
-        idx_buf.extend(struct.pack("<I", idx))
-    idx_buf.extend(b"\x00" * (align_up(len(idx_buf), 64) - len(idx_buf)))
-
-    ml_buf = bytearray()
-    for vo, to, vc, tc in meshlets:
-        ml_buf.extend(struct.pack("<4I", vo, to, vc, tc))
-    ml_buf.extend(b"\x00" * (align_up(len(ml_buf), 64) - len(ml_buf)))
-
-    return bytes(header + pos_buf + attr_buf + idx_buf + ml_buf)
+    attributes = islice(zip(mesh.normals, mesh.uvs, mesh.tangents), vcount)
+    return b"".join((
+        header,
+        _pack_section("f", chain.from_iterable(mesh.positions), vcount * 3),
+        _pack_section("f", chain.from_iterable(chain.from_iterable(attributes)), vcount * 8),
+        _pack_section("I", ordered_idx, icount),
+        _pack_section("I", chain.from_iterable(meshlets), mcount * 4),
+    ))
 
 
 def validate_material_count(count: int) -> None:
