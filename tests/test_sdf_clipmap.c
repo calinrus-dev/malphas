@@ -14,6 +14,8 @@ typedef struct {
     GpuInstanceMeta meta[N];
     GpuMeshAsset asset[7];
     GpuMeshBounds32 bounds;
+    uint32_t vol_header[8];
+    uint8_t vol_cells[512];
 } Scene;
 _Static_assert(offsetof(Scene, xform) == MALPHAS_SDF_CLIPMAP_BYTES, "clipmap layout");
 const uint32_t push_bytes = sizeof(SdfUpdatePush64GPU);
@@ -157,5 +159,28 @@ int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
                axis, forward ? 2 : -2, differ, near, differ || !near ? "FAIL" : "PASS");
         failures += differ || !near;
     }
+    // Mesh volume whose box is farther than a competing box (0.12 m > 0.10 m) still wins after -0.5*max(vsize, cell).
+    memset(s->vol_header, 0, sizeof(s->vol_header));
+    const float vol_origin[3] = {-1.0f, -1.0f, -1.0f};
+    const float vol_cell = 0.25f;
+    memcpy(&s->vol_header[0], vol_origin, sizeof(vol_origin));
+    memcpy(&s->vol_header[3], &vol_cell, sizeof(vol_cell));
+    s->vol_header[4] = 8u; s->vol_header[5] = 8u; s->vol_header[6] = 8u; s->vol_header[7] = 0u;
+    memset(s->vol_cells, 16, sizeof(s->vol_cells));
+    s->asset[0].volume_bda = 0ULL;
+    s->asset[1].volume_bda = address + offsetof(Scene, vol_header);
+    // Voxel (64,64,64) at origin 0 is at (0.0625, 0.0625, 0.0625). Box 0 is at d=0.10 m, box 1 at d=0.12 m.
+    s->xform[0] = (GpuInstanceXform){{1,0,0, 0,1,0, 0,0,1, 0.5375f,0.0625f,0.0625f}, {0.5375f,0.0625f,0.0625f,0.8f}};
+    s->meta[0]  = (GpuInstanceMeta){.mesh_asset_id=0u, .entity_id=1u, .flags=1u};
+    s->xform[1] = (GpuInstanceXform){{1,0,0, 0,1,0, 0,0,1, -0.4325f,0.0625f,0.0625f}, {-0.4325f,0.0625f,0.0625f,1.0f}};
+    s->meta[1]  = (GpuInstanceMeta){.mesh_asset_id=1u, .entity_id=2u, .flags=1u};
+    push.origin[0] = 0.f; push.origin[1] = 0.f; push.origin[2] = 0.f;
+    push.active_instances = 2u; push.slice_axis = 2u; push.slice_start = Start; push.slice_count = Slices;
+    dispatch(&push, 32, 16, 3 * Slices / 8);
+    const int8_t v_q = s->voxels[0][Start*Plane+64*Dim+64];
+    const unsigned v_slot = s->closest[0][Start*Plane+64*Dim+64];
+    const int vol_bad = (v_slot != 1u || v_q >= 10);
+    printf("mesh-vol shift: q=%d slot=%u %s\n", v_q, v_slot, vol_bad ? "FAIL" : "PASS");
+    failures += vol_bad;
     return failures != 0;
 }
