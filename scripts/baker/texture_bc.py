@@ -4,8 +4,15 @@ from __future__ import annotations
 
 import io
 import math
+import os
 import struct
+import sys
+import threading
 import zlib
+from array import array
+from bisect import bisect_right
+from collections.abc import Callable
+from itertools import accumulate, repeat
 from pathlib import Path
 from .constants import (
     ASSET_VERSION,
@@ -20,7 +27,6 @@ from .constants import (
     BakedMaterial,
     align_up,
 )
-from .mesh_opt import vec_norm
 
 _SRGB_TO_LIN: tuple[float, ...] = tuple(
     (c / 12.92) if c <= 0.04045 else (((c + 0.055) / 1.055) ** 2.4)
@@ -34,6 +40,41 @@ def _lin_to_srgb_u8(val: float) -> int:
     return int(s * 255.0 + 0.5)
 
 
+def map_processes(fn: Callable, jobs: list) -> list:
+    """`[fn(job) for job in jobs]` across the available cores, with results in job order."""
+    # Forking is unsafe with other threads running, and spawning would import the caller's main module again.
+    can_fork = sys.platform == "linux" and threading.active_count() == 1
+    workers = min(len(jobs), len(os.sched_getaffinity(0))) if can_fork else 1
+    if workers < 2:
+        return [fn(job) for job in jobs]
+    from concurrent.futures import ProcessPoolExecutor
+    from multiprocessing import get_context
+    with ProcessPoolExecutor(workers, mp_context=get_context("fork")) as pool:
+        return list(pool.map(fn, jobs))
+
+
+def _srgb_thresholds() -> tuple[float, ...]:
+    """Smallest linear value that `_lin_to_srgb_u8` maps to each code from 1 to 255."""
+    out = []
+    for code in range(1, 256):
+        c = (code - 0.5) / 255.0
+        x = (c / 12.92) if c <= 0.04045 else (((c + 0.055) / 1.055) ** 2.4)
+        while _lin_to_srgb_u8(x) >= code:
+            x = math.nextafter(x, 0.0)
+        while _lin_to_srgb_u8(x) < code:
+            x = math.nextafter(x, 1.0)
+        out.append(x)
+    return tuple(out)
+
+
+_SRGB_THRESHOLDS = _srgb_thresholds()
+
+
+def _encode_srgb(values: list[float]) -> bytes:
+    """`_lin_to_srgb_u8` over a whole channel."""
+    return bytes(map(bisect_right, repeat(_SRGB_THRESHOLDS), values))
+
+
 def _clamp_u8(val: float) -> int:
     if val <= 0.0:
         return 0
@@ -42,59 +83,72 @@ def _clamp_u8(val: float) -> int:
     return int(val * 255.0 + 0.5)
 
 
+def _quad_planes(w: int, h: int, rgba: bytes | bytearray, nw: int, nh: int) -> list[bytes]:
+    """The upper left, upper right, lower left and lower right texel at the center of each reduced footprint."""
+    kx, ky = w // nw, h // nh
+    x0, y0 = max(0, kx // 2 - 1), max(0, ky // 2 - 1)
+    stride, span = w * 4, nw * kx * 4
+    src = memoryview(rgba)
+    planes = []
+    for y in (y0, min(y0 + 1, h - 1)):
+        starts = range(y * stride, (y + nh * ky) * stride, ky * stride)
+        rows = array("I", b"".join([src[i : i + span] for i in starts]))
+        planes += [rows[x0::kx].tobytes(), rows[min(x0 + 1, w - 1)::kx].tobytes()]
+    return planes
+
+
+def _average_planes(planes: list[bytes]) -> bytes:
+    """(a + b + c + d + 2) >> 2 for every byte, in 16-bit lanes of one integer."""
+    size = len(planes[0])
+    mask = int.from_bytes(b"\xff\x00" * (size // 2), "little")
+    even = odd = int.from_bytes(b"\x02\x00" * (size // 2), "little")
+    for plane in planes:
+        lanes = int.from_bytes(plane, "little")
+        even += lanes & mask
+        odd += (lanes >> 8) & mask
+    return (((even >> 2) & mask) | (((odd >> 2) & mask) << 8)).to_bytes(size, "little")
+
+
+def _mip_chain(
+    width: int, height: int, rgba: bytes | bytearray, is_srgb: bool
+) -> list[tuple[int, int, bytes | bytearray]]:
+    """Box-filtered RGBA8 mips down to 1x1, with sRGB color averaged in linear space."""
+    mips: list[tuple[int, int, bytes | bytearray]] = [(width, height, rgba)]
+    w, h, cur = width, height, rgba
+    s2l = _SRGB_TO_LIN
+    while w > 1 or h > 1:
+        nw, nh = max(1, w >> 1), max(1, h >> 1)
+        planes = _quad_planes(w, h, cur, nw, nh)
+        cur = bytearray(_average_planes(planes))
+        if is_srgb:
+            for ch in range(3):
+                quads = zip(*(plane[ch::4] for plane in planes))
+                cur[ch::4] = _encode_srgb([0.25 * (s2l[a] + s2l[b] + s2l[c] + s2l[d]) for a, b, c, d in quads])
+        w, h = nw, nh
+        mips.append((w, h, cur))
+    return mips
+
+
+def remap_channel(channel: bytes | bytearray, fn: Callable[[int], int]) -> bytes | bytearray:
+    """`fn` over every byte, evaluated once per value. Channels under 256 texels only need the values they hold."""
+    table = bytearray(256)
+    for value in set(channel) if len(channel) < 256 else range(256):
+        table[value] = fn(value)
+    return channel.translate(table)
+
+
 def pack_mtex(width: int, height: int, fmt: int, mip0_rgba: bytes | bytearray, flags: int = 0) -> bytes:
     """Packs a full mipmapped RGBA8 texture into the 64B-header MTEX0001 binary layout."""
     assert len(mip0_rgba) == width * height * 4
-    is_srgb = (fmt == MTEX_FMT_RGBA8_SRGB)
-    mip_buf = bytearray(mip0_rgba)
-    cur = mip0_rgba
-    w, h = width, height
-    mip_count = 1
-    s2l = _SRGB_TO_LIN
-
-    while w > 1 or h > 1:
-        nw = max(1, w >> 1)
-        nh = max(1, h >> 1)
-        nxt = bytearray(nw * nh * 4)
-        row_stride = w * 4
-        for y in range(nh):
-            y0 = (y * 2) * row_stride
-            y1 = (min(y * 2 + 1, h - 1)) * row_stride
-            dst_row = y * nw * 4
-            for x in range(nw):
-                x0 = (x * 2) * 4
-                x1 = (min(x * 2 + 1, w - 1)) * 4
-                i00 = y0 + x0
-                i10 = y0 + x1
-                i01 = y1 + x0
-                i11 = y1 + x1
-                d = dst_row + x * 4
-                if is_srgb:
-                    r = 0.25 * (s2l[cur[i00]] + s2l[cur[i10]] + s2l[cur[i01]] + s2l[cur[i11]])
-                    g = 0.25 * (s2l[cur[i00 + 1]] + s2l[cur[i10 + 1]] + s2l[cur[i01 + 1]] + s2l[cur[i11 + 1]])
-                    b = 0.25 * (s2l[cur[i00 + 2]] + s2l[cur[i10 + 2]] + s2l[cur[i01 + 2]] + s2l[cur[i11 + 2]])
-                    a = (cur[i00 + 3] + cur[i10 + 3] + cur[i01 + 3] + cur[i11 + 3] + 2) >> 2
-                    nxt[d] = _lin_to_srgb_u8(r)
-                    nxt[d + 1] = _lin_to_srgb_u8(g)
-                    nxt[d + 2] = _lin_to_srgb_u8(b)
-                    nxt[d + 3] = a
-                else:
-                    nxt[d] = (cur[i00] + cur[i10] + cur[i01] + cur[i11] + 2) >> 2
-                    nxt[d + 1] = (cur[i00 + 1] + cur[i10 + 1] + cur[i01 + 1] + cur[i11 + 1] + 2) >> 2
-                    nxt[d + 2] = (cur[i00 + 2] + cur[i10 + 2] + cur[i01 + 2] + cur[i11 + 2] + 2) >> 2
-                    nxt[d + 3] = (cur[i00 + 3] + cur[i10 + 3] + cur[i01 + 3] + cur[i11 + 3] + 2) >> 2
-        mip_buf.extend(nxt)
-        cur = nxt
-        w, h = nw, nh
-        mip_count += 1
-
+    mips = _mip_chain(width, height, mip0_rgba, fmt == MTEX_FMT_RGBA8_SRGB)
+    mip_buf = b"".join([px for _, _, px in mips])
     hdr = struct.pack(
         "<QIIIIIIQ6I",
-        MTEX_MAGIC, ASSET_VERSION, width, height, mip_count, fmt, flags, len(mip_buf),
+        MTEX_MAGIC, ASSET_VERSION, width, height, len(mips), fmt, flags, len(mip_buf),
         0, 0, 0, 0, 0, 0,
     )
     assert len(hdr) == 64
-    return bytes(hdr + mip_buf)
+    return hdr + mip_buf
 
 
 _BC7_W4: tuple[int, ...] = (0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64)
@@ -102,89 +156,60 @@ _BC7_W4: tuple[int, ...] = (0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55,
 
 def encode_bc7_mode6_block(rgba4x4: list[tuple[int, int, int, int]]) -> bytes:
     """Encodes a 4x4 RGBA block into a Khronos-spec 16-byte BC7 Mode 6 block (7.1-bit RGBA + 4-bit idx)."""
+    return _encode_mode6(*zip(*rgba4x4))
+
+
+def _encode_mode6(rs, gs, bs, as_) -> bytes:
     # Bounding-box endpoints along principal luminance-weighted diagonal
-    r0 = min(p[0] for p in rgba4x4); r1 = max(p[0] for p in rgba4x4)
-    g0 = min(p[1] for p in rgba4x4); g1 = max(p[1] for p in rgba4x4)
-    b0 = min(p[2] for p in rgba4x4); b1 = max(p[2] for p in rgba4x4)
-    a0 = min(p[3] for p in rgba4x4); a1 = max(p[3] for p in rgba4x4)
+    r0 = min(rs); r1 = max(rs)
+    g0 = min(gs); g1 = max(gs)
+    b0 = min(bs); b1 = max(bs)
+    a0 = min(as_); a1 = max(as_)
     dr = r1 - r0; dg = g1 - g0; db = b1 - b0; da = a1 - a0
-    denom = float(dr * dr + dg * dg + db * db + da * da)
-    idxs = [0] * 16
-    if denom > 1e-6:
+    denom = dr * dr + dg * dg + db * db + da * da
+    idxs = bytes(16)
+    if denom:
         inv_d = 15.0 / denom
-        for i, (r, g, b, a) in enumerate(rgba4x4):
-            t = ((r - r0) * dr + (g - g0) * dg + (b - b0) * db + (a - a0) * da) * inv_d
-            idxs[i] = 0 if t <= 0.0 else (15 if t >= 15.0 else int(t + 0.5))
+        base = r0 * dr + g0 * dg + b0 * db + a0 * da
+        idxs = bytes([
+            int((r * dr + g * dg + b * db + a * da - base) * inv_d + 0.5) for r, g, b, a in zip(rs, gs, bs, as_)
+        ])
     # BC7 Mode 6 anchor pixel 0 omits MSB -> ensure idxs[0] < 8 by swapping endpoints if needed
     if idxs[0] >= 8:
         r0, r1 = r1, r0; g0, g1 = g1, g0; b0, b1 = b1, b0; a0, a1 = a1, a0
-        idxs = [15 - v for v in idxs]
-    p0 = (r0 + g0 + b0 + a0) & 1
-    p1 = (r1 + g1 + b1 + a1) & 1
-    bits = 0x40  # Mode 6 = 0b1000000 (7 bits)
-    pos = 7
-    for val in (r0 >> 1, r1 >> 1, g0 >> 1, g1 >> 1, b0 >> 1, b1 >> 1, a0 >> 1, a1 >> 1):
-        bits |= (val & 0x7F) << pos
-        pos += 7
-    bits |= (p0 & 1) << 63
-    bits |= (p1 & 1) << 64
-    bits |= (idxs[0] & 7) << 65
-    pos = 68
-    for i in range(1, 16):
-        bits |= (idxs[i] & 0xF) << pos
-        pos += 4
-    return bits.to_bytes(16, "little")
+        idxs = bytes([15 - v for v in idxs])
+    lo = (
+        0x40  # Mode 6 = 0b1000000 (7 bits)
+        | (r0 >> 1) << 7 | (r1 >> 1) << 14 | (g0 >> 1) << 21 | (g1 >> 1) << 28
+        | (b0 >> 1) << 35 | (b1 >> 1) << 42 | (a0 >> 1) << 49 | (a1 >> 1) << 56
+        | ((r0 + g0 + b0 + a0) & 1) << 63
+    )
+    # One hex digit per index, pixel 15 first. The 3-bit anchor sits above the second P-bit.
+    nibbles = int(idxs[::-1].hex()[1::2], 16)
+    return struct.pack("<QQ", lo, (nibbles & ~0xF) | idxs[0] << 1 | ((r1 + g1 + b1 + a1) & 1))
 
 
 def encode_bc7_mip(width: int, height: int, rgba: bytes | bytearray) -> bytes:
     """Encodes an RGBA8 mip level into tightly packed 16-byte BC7 Mode 6 4x4 blocks."""
-    bx_cnt = max(1, (width + 3) >> 2)
-    by_cnt = max(1, (height + 3) >> 2)
-    out = bytearray(bx_cnt * by_cnt * 16)
-    o = 0
-    for by in range(by_cnt):
-        for bx in range(bx_cnt):
-            blk: list[tuple[int, int, int, int]] = []
-            for py in range(4):
-                sy = min(by * 4 + py, height - 1)
-                row = sy * width * 4
-                for px in range(4):
-                    sx = min(bx * 4 + px, width - 1)
-                    p = row + sx * 4
-                    blk.append((rgba[p], rgba[p + 1], rgba[p + 2], rgba[p + 3]))
-            out[o : o + 16] = encode_bc7_mode6_block(blk)
-            o += 16
-    return bytes(out)
+    stride = width * 4
+    pad = -width % 4
+    rows = [bytes(rgba[y * stride : (y + 1) * stride]) for y in range(height)]
+    if pad:
+        rows = [row + row[-4:] * pad for row in rows]
+    rows += rows[-1:] * (-height % 4)
+    out = []
+    for y in range(0, len(rows), 4):
+        t0, t1, t2, t3 = rows[y : y + 4]
+        for x in range(0, len(t0), 16):
+            e = x + 16
+            blk = t0[x:e] + t1[x:e] + t2[x:e] + t3[x:e]
+            out.append(_encode_mode6(blk[0::4], blk[1::4], blk[2::4], blk[3::4]))
+    return b"".join(out)
 
 
 def pack_ktx2(width: int, height: int, is_srgb: bool, mip0_rgba: bytes | bytearray, compress_bc7: bool = True) -> bytes:
     """Builds a standard Khronos KTX2 container (BC7 Mode 6 or RGBA8) with full mip chain."""
-    mips_rgba: list[tuple[int, int, bytes]] = [(width, height, bytes(mip0_rgba))]
-    cur = mip0_rgba
-    w, h = width, height
-    s2l = _SRGB_TO_LIN
-    while w > 1 or h > 1:
-        nw = max(1, w >> 1); nh = max(1, h >> 1)
-        nxt = bytearray(nw * nh * 4)
-        stride = w * 4
-        for y in range(nh):
-            y0 = (y * 2) * stride; y1 = min(y * 2 + 1, h - 1) * stride
-            dst_r = y * nw * 4
-            for x in range(nw):
-                x0 = (x * 2) * 4; x1 = min(x * 2 + 1, w - 1) * 4
-                i00, i10, i01, i11 = y0 + x0, y0 + x1, y1 + x0, y1 + x1
-                d = dst_r + x * 4
-                if is_srgb:
-                    nxt[d]     = _lin_to_srgb_u8(0.25 * (s2l[cur[i00]] + s2l[cur[i10]] + s2l[cur[i01]] + s2l[cur[i11]]))
-                    nxt[d + 1] = _lin_to_srgb_u8(0.25 * (s2l[cur[i00 + 1]] + s2l[cur[i10 + 1]] + s2l[cur[i01 + 1]] + s2l[cur[i11 + 1]]))
-                    nxt[d + 2] = _lin_to_srgb_u8(0.25 * (s2l[cur[i00 + 2]] + s2l[cur[i10 + 2]] + s2l[cur[i01 + 2]] + s2l[cur[i11 + 2]]))
-                    nxt[d + 3] = (cur[i00 + 3] + cur[i10 + 3] + cur[i01 + 3] + cur[i11 + 3] + 2) >> 2
-                else:
-                    for ch in range(4):
-                        nxt[d + ch] = (cur[i00 + ch] + cur[i10 + ch] + cur[i01 + ch] + cur[i11 + ch] + 2) >> 2
-        mips_rgba.append((nw, nh, bytes(nxt)))
-        cur = nxt; w, h = nw, nh
-
+    mips_rgba = _mip_chain(width, height, mip0_rgba, is_srgb)
     mip_blobs = [encode_bc7_mip(mw, mh, raw) if compress_bc7 else raw for mw, mh, raw in mips_rgba]
     vk_fmt = (
         (VK_FORMAT_BC7_SRGB_BLOCK if is_srgb else VK_FORMAT_BC7_UNORM_BLOCK)
@@ -257,6 +282,26 @@ def _sample_tile_noise(grid: list[float], period: int, u: float, v: float) -> fl
     return v0 * (1.0 - ty) + v1 * ty
 
 
+def _tile_noise_rows(grid: list[float], period: int, us: list[float], vs: list[float]) -> list[list[float]]:
+    """`_sample_tile_noise` at every (u, v), one list per v. Each grid row is interpolated along u only once."""
+    def cells(coords: list[float]) -> list[tuple[int, int, float, float]]:
+        out = []
+        for c in coords:
+            f = (c * period) % period
+            i = int(f)
+            t = f - i
+            t = t * t * (3.0 - 2.0 * t)
+            out.append((i, (i + 1) % period, 1.0 - t, t))
+        return out
+
+    columns = cells(us)
+    lerped = [
+        [row[x0] * s + row[x1] * t for x0, x1, s, t in columns]
+        for row in (grid[i : i + period] for i in range(0, period * period, period))
+    ]
+    return [[a * s + b * t for a, b in zip(lerped[y0], lerped[y1])] for y0, y1, s, t in cells(vs)]
+
+
 def synthesize_pbr_mtex_pair(mat_idx: int, mat: BakedMaterial, size: int = 128) -> tuple[bytes, bytes]:
     """Synthesizes seamless tileable mipmapped PBR albedo (sRGB) + nrm_arm (UNORM) .mtex maps."""
     g8 = _tile_noise_grid(8, 17 + mat_idx * 31)
@@ -267,165 +312,176 @@ def synthesize_pbr_mtex_pair(mat_idx: int, mat: BakedMaterial, size: int = 128) 
     base_rough = max(min(mat.roughness, 0.96), 0.06)
     base_metal = max(min(mat.metallic, 1.0), 0.0)
 
-    albedo_px = bytearray(size * size * 4)
-    heights = [0.0] * (size * size)
-    rough_map = [base_rough] * (size * size)
-    metal_map = [base_metal] * (size * size)
     inv_sz = 1.0 / float(size)
     tau = 2.0 * math.pi
+    sin = math.sin
+    coords = [i * inv_sz for i in range(size)]
+    rows8 = _tile_noise_rows(g8, 8, coords, coords)
+    rows16 = _tile_noise_rows(g16, 16, coords, coords)
+    rows32 = _tile_noise_rows(g32, 32, coords, coords)
+    # Grain stretched along u and v by material: (u scale, v scale).
+    grain_scale = {0: (0.25, 2.8), 1: (0.35, 3.0), 4: (2.0, 0.5), 5: (2.0, 0.5), 8: (0.4, 2.2)}.get(mat_idx)
+    if grain_scale:
+        su, sv = grain_scale
+        grain_rows = _tile_noise_rows(g32, 32, [u * su for u in coords], [v * sv for v in coords])
 
-    for y in range(size):
-        v = y * inv_sz
-        row = y * size
-        for x in range(size):
-            u = x * inv_sz
-            n1 = _sample_tile_noise(g8, 8, u, v)
-            n2 = _sample_tile_noise(g16, 16, u, v)
-            n3 = _sample_tile_noise(g32, 32, u, v)
-            fbm = 0.55 * n1 + 0.30 * n2 + 0.15 * n3
+    texels: list[tuple[float, float, float, float, float]] = []  # Linear RGB, height, roughness
+    metals: list[float] = []  # Only for materials with a metallic pattern
+    emit = texels.append
+    for y, v in enumerate(coords):
+        n1s, n2s, n3s = rows8[y], rows16[y], rows32[y]
+        fbms = [0.55 * n1 + 0.30 * n2 + 0.15 * n3 for n1, n2, n3 in zip(n1s, n2s, n3s)]
 
-            r, g, b = br, bg, bb
-            h = fbm
-            rg = base_rough
-            mt = base_metal
-
-            if mat_idx == 0:
-                # Anodized brushed gunmetal titanium (fine horizontal machining grain + subtle metallic sheen)
-                streak = _sample_tile_noise(g32, 32, u * 0.25, v * 2.8) * 0.72 + n3 * 0.28
-                fine = 0.5 + 0.5 * math.sin(tau * (v * 42.0 + n1 * 0.20))
-                mval = 0.91 + 0.14 * streak + 0.04 * fine
-                r, g, b = br * mval, bg * mval, bb * mval
-                h = 0.65 * streak + 0.35 * fine
-                rg = base_rough + (0.045 - 0.065 * streak)
-            elif mat_idx == 9:
-                # Ultra-smooth liquid-black polished obsidian mirror glass (zero tiles, zero brush streaks!)
-                ripple = 0.5 + 0.5 * (fbm - 0.5) * 0.12
-                mval = 0.98 + 0.04 * fbm
-                r, g, b = br * mval, bg * mval, bb * mval
-                h = ripple
-                rg = 0.035
-            elif mat_idx == 1:
-                # Machined satin amber brass with micro-lathe turning marks
-                grain = _sample_tile_noise(g32, 32, u * 0.35, v * 3.0)
-                turn = 0.5 + 0.5 * math.sin(tau * (v * 28.0 + n2 * 0.18))
+        if mat_idx == 0:
+            # Anodized brushed gunmetal titanium (fine horizontal machining grain + subtle metallic sheen)
+            v_lines = v * 42.0
+            for grain, n1, n3 in zip(grain_rows[y], n1s, n3s):
+                streak = grain * 0.72 + n3 * 0.28
+                fine = 0.5 + 0.5 * sin(tau * (v_lines + n1 * 0.20))
+                m = 0.91 + 0.14 * streak + 0.04 * fine
+                emit((br * m, bg * m, bb * m, 0.65 * streak + 0.35 * fine, base_rough + (0.045 - 0.065 * streak)))
+        elif mat_idx == 9:
+            # Ultra-smooth liquid-black polished obsidian mirror glass (zero tiles, zero brush streaks!)
+            for fbm in fbms:
+                m = 0.98 + 0.04 * fbm
+                emit((br * m, bg * m, bb * m, 0.5 + 0.5 * (fbm - 0.5) * 0.12, 0.035))
+        elif mat_idx == 1:
+            # Machined satin amber brass with micro-lathe turning marks
+            v_lines = v * 28.0
+            for grain, n1, n2 in zip(grain_rows[y], n1s, n2s):
+                turn = 0.5 + 0.5 * sin(tau * (v_lines + n2 * 0.18))
                 patina = 0.93 + 0.11 * (0.65 * grain + 0.35 * turn)
-                r = br * patina
-                g = bg * (patina * (0.98 + 0.04 * n1))
-                b = bb * (patina * (0.95 + 0.06 * n2))
-                h = 0.60 * grain + 0.40 * turn
-                rg = base_rough + (0.04 - 0.07 * grain)
-            elif mat_idx == 2:
-                # Deep polished veined Imperial Emerald Jade stone
-                vein = abs(math.sin(tau * (u * 2.0 + v * 1.0 + 0.42 * fbm)))
-                vein_mask = vein ** 0.36
-                r = br * (0.62 + 0.42 * vein_mask)
-                g = bg * (0.68 + 0.36 * vein_mask)
-                b = bb * (0.66 + 0.38 * vein_mask)
-                h = 0.55 * vein_mask + 0.45 * n2
-                rg = base_rough + 0.06 * (1.0 - vein_mask)
-            elif mat_idx == 3:
-                # Monolithic dark honed architectural black basalt slabs (wide 2x2 subtle joints, zero busy grid!)
+                emit((
+                    br * patina,
+                    bg * (patina * (0.98 + 0.04 * n1)),
+                    bb * (patina * (0.95 + 0.06 * n2)),
+                    0.60 * grain + 0.40 * turn,
+                    base_rough + (0.04 - 0.07 * grain),
+                ))
+        elif mat_idx == 2:
+            # Deep polished veined Imperial Emerald Jade stone
+            for u, n2, fbm in zip(coords, n2s, fbms):
+                vein_mask = abs(sin(tau * (u * 2.0 + v * 1.0 + 0.42 * fbm))) ** 0.36
+                emit((
+                    br * (0.62 + 0.42 * vein_mask),
+                    bg * (0.68 + 0.36 * vein_mask),
+                    bb * (0.66 + 0.38 * vein_mask),
+                    0.55 * vein_mask + 0.45 * n2,
+                    base_rough + 0.06 * (1.0 - vein_mask),
+                ))
+        elif mat_idx == 3:
+            # Monolithic dark honed architectural black basalt slabs (wide 2x2 subtle joints, zero busy grid!)
+            ty = (v * 2.0) % 1.0
+            edge_y = min(ty, 1.0 - ty)
+            v_lines = v * 3.0
+            for u, fbm in zip(coords, fbms):
                 tx = (u * 2.0) % 1.0
-                ty = (v * 2.0) % 1.0
                 tile_id = int(u * 2.0) * 5 + int(v * 2.0) * 11
                 tile_tint = 0.96 + 0.06 * (((tile_id * 37) & 15) / 15.0)
-                grout_d = min(min(tx, 1.0 - tx), min(ty, 1.0 - ty))
+                grout_d = min(tx, 1.0 - tx, edge_y)
                 grout = 1.0 if grout_d > 0.010 else (grout_d / 0.010)
-                strata = 0.5 + 0.5 * math.sin(tau * (v * 3.0 + 0.25 * fbm))
+                strata = 0.5 + 0.5 * sin(tau * (v_lines + 0.25 * fbm))
                 stone = tile_tint * (0.92 + 0.10 * fbm + 0.04 * strata)
                 mix_g = 0.84 + 0.16 * grout
-                r = br * stone * mix_g
-                g = bg * stone * mix_g
-                b = bb * stone * mix_g * 1.02
-                h = grout * (0.84 + 0.10 * fbm + 0.06 * strata)
-                rg = base_rough + 0.10 * (1.0 - grout) + 0.04 * (0.5 - strata)
-            elif mat_idx in (4, 5):
-                # Board-formed architectural dark basalt concrete (columns & brise-soleil louvers)
+                emit((
+                    br * stone * mix_g,
+                    bg * stone * mix_g,
+                    bb * stone * mix_g * 1.02,
+                    grout * (0.84 + 0.10 * fbm + 0.06 * strata),
+                    base_rough + 0.10 * (1.0 - grout) + 0.04 * (0.5 - strata),
+                ))
+        elif mat_idx in (4, 5):
+            # Board-formed architectural dark basalt concrete (columns & brise-soleil louvers)
+            for u, grain, fbm in zip(coords, grain_rows[y], fbms):
                 plank = (u * 6.0) % 1.0
                 seam_d = min(plank, 1.0 - plank)
                 seam = 1.0 if seam_d > 0.032 else (0.76 + 0.24 * (seam_d / 0.032))
-                grain = _sample_tile_noise(g32, 32, u * 2.0, v * 0.5)
-                cast = 0.90 + 0.14 * (0.55 * grain + 0.45 * fbm)
-                r = br * cast * seam
-                g = bg * cast * seam
-                b = bb * cast * seam
-                h = seam * (0.55 * grain + 0.45 * fbm)
-                rg = base_rough + 0.08 * (1.0 - seam) + 0.06 * (0.5 - grain)
-            elif mat_idx == 6:
-                # Warm fluted ochre Mediterranean travertine stone (organic strata + warm Sirius GI reflector)
+                mix = 0.55 * grain + 0.45 * fbm
+                cast = 0.90 + 0.14 * mix
+                emit((
+                    br * cast * seam,
+                    bg * cast * seam,
+                    bb * cast * seam,
+                    seam * mix,
+                    base_rough + 0.08 * (1.0 - seam) + 0.06 * (0.5 - grain),
+                ))
+        elif mat_idx == 6:
+            # Warm fluted ochre Mediterranean travertine stone (organic strata + warm Sirius GI reflector)
+            ashlar_y = (v * 3.0) % 1.0
+            sd = min(ashlar_y, 1.0 - ashlar_y)
+            seam = 1.0 if sd > 0.015 else (0.86 + 0.14 * (sd / 0.015))
+            v_lines = v * 9.0
+            for u, n1, n2, fbm in zip(coords, n1s, n2s, fbms):
                 trowel = _sample_tile_noise(g8, 8, u + 0.14 * n1, v + 0.10 * n2)
-                strata = 0.5 + 0.5 * math.sin(tau * (v * 9.0 + 0.30 * fbm))
-                ashlar_y = (v * 3.0) % 1.0
-                sd = min(ashlar_y, 1.0 - ashlar_y)
-                seam = 1.0 if sd > 0.015 else (0.86 + 0.14 * (sd / 0.015))
+                strata = 0.5 + 0.5 * sin(tau * (v_lines + 0.30 * fbm))
                 mottle = (0.91 + 0.12 * trowel + 0.06 * strata) * seam
-                r = br * mottle
-                g = bg * mottle * (0.98 + 0.03 * strata)
-                b = bb * mottle * 0.96
-                h = (0.55 * strata + 0.45 * trowel) * seam
-                rg = base_rough + 0.08 * (0.5 - strata)
-            elif mat_idx == 7:
-                # Warm 3000K alabaster skylight diffuser ribs
-                rib = 0.5 + 0.5 * math.sin(tau * u * 8.0)
+                emit((
+                    br * mottle,
+                    bg * mottle * (0.98 + 0.03 * strata),
+                    bb * mottle * 0.96,
+                    (0.55 * strata + 0.45 * trowel) * seam,
+                    base_rough + 0.08 * (0.5 - strata),
+                ))
+        elif mat_idx == 7:
+            # Warm 3000K alabaster skylight diffuser ribs
+            for u, n2 in zip(coords, n2s):
+                rib = 0.5 + 0.5 * sin(tau * u * 8.0)
                 m = 0.95 + 0.07 * rib
-                r, g, b = br * m, bg * m, bb * m
-                h = 0.8 * rib + 0.2 * n2
-            elif mat_idx == 8:
-                # Patinated dark emerald architectural bronze (brushed metal + subtle verdigris veins)
-                brush = _sample_tile_noise(g32, 32, u * 0.4, v * 2.2)
+                emit((br * m, bg * m, bb * m, 0.8 * rib + 0.2 * n2, base_rough))
+        elif mat_idx == 8:
+            # Patinated dark emerald architectural bronze (brushed metal + subtle verdigris veins)
+            for brush, fbm in zip(grain_rows[y], fbms):
                 patina_m = max(0.0, (fbm - 0.45) * 1.8)
-                r = br * (0.88 + 0.18 * brush) * (1.0 - 0.18 * patina_m)
-                g = bg * (0.92 + 0.16 * brush + 0.22 * patina_m)
-                b = bb * (0.90 + 0.16 * brush + 0.18 * patina_m)
-                h = 0.65 * brush + 0.35 * fbm
-                rg = base_rough + 0.22 * patina_m - 0.06 * brush
-                mt = max(0.0, base_metal - 0.28 * patina_m)
-            else:
+                emit((
+                    br * (0.88 + 0.18 * brush) * (1.0 - 0.18 * patina_m),
+                    bg * (0.92 + 0.16 * brush + 0.22 * patina_m),
+                    bb * (0.90 + 0.16 * brush + 0.18 * patina_m),
+                    0.65 * brush + 0.35 * fbm,
+                    base_rough + 0.22 * patina_m - 0.06 * brush,
+                ))
+                metals.append(max(0.0, base_metal - 0.28 * patina_m))
+        else:
+            for fbm in fbms:
                 m = 0.90 + 0.18 * fbm
-                r, g, b = br * m, bg * m, bb * m
-                h = fbm
+                emit((br * m, bg * m, bb * m, fbm, base_rough))
 
-            idx = row + x
-            heights[idx] = h
-            rough_map[idx] = max(0.06, min(0.98, rg))
-            metal_map[idx] = max(0.0, min(1.0, mt))
-            p = idx * 4
-            albedo_px[p] = _lin_to_srgb_u8(r)
-            albedo_px[p + 1] = _lin_to_srgb_u8(g)
-            albedo_px[p + 2] = _lin_to_srgb_u8(b)
-            albedo_px[p + 3] = 255
+    reds, greens, blues, heights, roughs = zip(*texels)
+    albedo_px = bytearray(b"\xff" * (size * size * 4))
+    albedo_px[0::4] = _encode_srgb(reds)
+    albedo_px[1::4] = _encode_srgb(greens)
+    albedo_px[2::4] = _encode_srgb(blues)
 
     # Periodic Sobel tangent-space normal map + roughness (B) + metallic (A)
     # Normalized by Sobel weight sum (4.0) for crisp, physically-plausible architectural micro-relief
-    nrm_px = bytearray(size * size * 4)
     strength = (
         0.34 if mat_idx == 3 else (
         0.26 if mat_idx in (4, 5, 6) else (
         0.16 if mat_idx in (2, 8) else 0.09))
     ) * 0.25
-    mask = size - 1
-    for y in range(size):
-        ym = ((y - 1) & mask) * size
-        yc = y * size
-        yp = ((y + 1) & mask) * size
-        for x in range(size):
-            xm = (x - 1) & mask
-            xp = (x + 1) & mask
-            gx = (
-                (heights[ym + xp] + 2.0 * heights[yc + xp] + heights[yp + xp])
-                - (heights[ym + xm] + 2.0 * heights[yc + xm] + heights[yp + xm])
-            ) * strength
-            gy = (
-                (heights[yp + xm] + 2.0 * heights[yp + x] + heights[yp + xp])
-                - (heights[ym + xm] + 2.0 * heights[ym + x] + heights[ym + xp])
-            ) * strength
-            nx, ny, nz = vec_norm(-gx, gy, 1.0)  # Rows grow down, green points up.
-            idx = yc + x
-            p = idx * 4
-            nrm_px[p] = _clamp_u8(nx * 0.5 + 0.5)
-            nrm_px[p + 1] = _clamp_u8(ny * 0.5 + 0.5)
-            nrm_px[p + 2] = _clamp_u8(rough_map[idx])
-            nrm_px[p + 3] = _clamp_u8(metal_map[idx])
+    height_rows = [heights[i : i + size] for i in range(0, size * size, size)]
+    # Both Sobel kernels are separable, so neighboring texels share the 1-2-1 sums.
+    row_sums = [
+        [a + 2.0 * b + c for a, b, c in zip(row[-1:] + row[:-1], row, row[1:] + row[:1])] for row in height_rows
+    ]
+    normal_x = bytearray()
+    normal_y = bytearray()
+    for y, row in enumerate(height_rows):
+        yp = (y + 1) % size
+        col = [a + 2.0 * b + c for a, b, c in zip(height_rows[y - 1], row, height_rows[yp])]
+        for left, right, up, down in zip(col[-1:] + col[:-1], col[1:] + col[:1], row_sums[y - 1], row_sums[yp]):
+            gx = (right - left) * strength
+            gy = (down - up) * strength
+            inv = 1.0 / math.sqrt(gx * gx + gy * gy + 1.0)
+            # Rows grow down, green points up.
+            normal_x.append(int((-gx * inv * 0.5 + 0.5) * 255.0 + 0.5))
+            normal_y.append(int((gy * inv * 0.5 + 0.5) * 255.0 + 0.5))
+    nrm_px = bytearray(size * size * 4)
+    nrm_px[0::4] = normal_x
+    nrm_px[1::4] = normal_y
+    nrm_px[2::4] = bytes([
+        int((0.06 if rough < 0.06 else 0.98 if rough > 0.98 else rough) * 255.0 + 0.5) for rough in roughs
+    ])
+    nrm_px[3::4] = bytes(map(_clamp_u8, metals)) if metals else bytes([_clamp_u8(base_metal)]) * (size * size)
 
     return (
         pack_mtex(size, size, MTEX_FMT_RGBA8_SRGB, albedo_px, flags=1),
@@ -471,71 +527,61 @@ def _decode_png_rgba(raw: bytes) -> tuple[int, int, bytearray] | None:
     if len(decomp) < h * (stride + 1):
         return None
 
-    prev = bytearray(stride)
-    recon = bytearray(h * stride)
-    src = 0
-    for y in range(h):
+    prev = bytes(stride)
+    recon = bytearray()
+    low7 = int.from_bytes(b"\x7f" * stride, "little")
+    high = int.from_bytes(b"\x80" * stride, "little")
+    for src in range(0, h * (stride + 1), stride + 1):
         ftype = decomp[src]
-        src += 1
-        row = bytearray(decomp[src : src + stride])
-        src += stride
-        if ftype == 1:  # Sub
-            for i in range(bpp, stride):
-                row[i] = (row[i] + row[i - bpp]) & 0xFF
-        elif ftype == 2:  # Up
-            for i in range(stride):
-                row[i] = (row[i] + prev[i]) & 0xFF
-        elif ftype == 3:  # Average
-            for i in range(stride):
-                a = row[i - bpp] if i >= bpp else 0
-                row[i] = (row[i] + ((a + prev[i]) >> 1)) & 0xFF
-        elif ftype == 4:  # Paeth
-            for i in range(stride):
-                a = row[i - bpp] if i >= bpp else 0
-                b = prev[i]
-                c = prev[i - bpp] if i >= bpp else 0
-                p = a + b - c
-                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
-                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-                row[i] = (row[i] + pr) & 0xFF
-        recon[y * stride : (y + 1) * stride] = row
-        prev = row
+        line = decomp[src + 1 : src + 1 + stride]
+        if ftype == 2:  # Up: bytewise addition without carries between bytes
+            a, b = int.from_bytes(line, "little"), int.from_bytes(prev, "little")
+            line = (((a & low7) + (b & low7)) ^ ((a ^ b) & high)).to_bytes(stride, "little")
+        elif ftype in (1, 3, 4):
+            row = bytearray(stride)
+            for ch in range(bpp):
+                deltas = line[ch::bpp]
+                a = 0
+                if ftype == 1:  # Sub
+                    row[ch::bpp] = bytes([v & 0xFF for v in accumulate(deltas)])
+                elif ftype == 3:  # Average
+                    row[ch::bpp] = bytes([a := (d + ((a + b) >> 1)) & 0xFF for d, b in zip(deltas, prev[ch::bpp])])
+                else:  # Paeth
+                    c = 0
+                    vals = []
+                    for d, b in zip(deltas, prev[ch::bpp]):
+                        pa = b - c
+                        pb = a - c
+                        pc = pa + pb
+                        if pa < 0:
+                            pa = -pa
+                        if pb < 0:
+                            pb = -pb
+                        if pc < 0:
+                            pc = -pc
+                        a = (d + (a if (pa <= pb and pa <= pc) else (b if pb <= pc else c))) & 0xFF
+                        vals.append(a)
+                        c = b
+                    row[ch::bpp] = bytes(vals)
+            line = bytes(row)
+        recon += line
+        prev = line
 
     if color_type == 6:
         return w, h, recon
-    out = bytearray(w * h * 4)
+    out = bytearray(b"\xff" * (w * h * 4))
     if color_type == 2:
-        for i in range(w * h):
-            s = i * 3
-            d = i * 4
-            out[d] = recon[s]
-            out[d + 1] = recon[s + 1]
-            out[d + 2] = recon[s + 2]
-            out[d + 3] = 255
+        out[0::4], out[1::4], out[2::4] = recon[0::3], recon[1::3], recon[2::3]
     elif color_type == 0:
-        for i in range(w * h):
-            g = recon[i]
-            d = i * 4
-            out[d] = out[d + 1] = out[d + 2] = g
-            out[d + 3] = 255
+        out[0::4] = out[1::4] = out[2::4] = recon
     elif color_type == 4:
-        for i in range(w * h):
-            g = recon[i * 2]
-            d = i * 4
-            out[d] = out[d + 1] = out[d + 2] = g
-            out[d + 3] = recon[i * 2 + 1]
-    elif color_type == 3:
-        plen = len(palette) // 3
-        for i in range(w * h):
-            pi = recon[i]
-            d = i * 4
-            if pi < plen:
-                out[d] = palette[pi * 3]
-                out[d + 1] = palette[pi * 3 + 1]
-                out[d + 2] = palette[pi * 3 + 2]
-                out[d + 3] = trns[pi] if pi < len(trns) else 255
-            else:
-                out[d + 3] = 255
+        out[0::4] = out[1::4] = out[2::4] = recon[0::2]
+        out[3::4] = recon[1::2]
+    else:
+        colors = palette[: min(len(palette) // 3, 256) * 3]
+        for ch in range(3):
+            out[ch::4] = recon.translate(colors[ch::3].ljust(256, b"\x00"))
+        out[3::4] = recon.translate(trns[: len(colors) // 3].ljust(256, b"\xff"))
     return w, h, out
 
 
@@ -563,34 +609,33 @@ def _nearest_pot(n: int, max_dim: int) -> int:
 def _resize_rgba(w: int, h: int, rgba: bytearray, nw: int, nh: int) -> bytearray:
     if w == nw and h == nh:
         return rgba
+    if w % (2 * nw) == 0 and h % (2 * nh) == 0:
+        # Every sample falls halfway between two texels on both axes, so all four weights are 0.25.
+        return bytearray(_average_planes(_quad_planes(w, h, rgba, nw, nh)))
+
+    def taps(n: int, count: int) -> list[tuple[int, int, float]]:
+        scale = float(n) / float(count)
+        out = []
+        for i in range(count):
+            f = (i + 0.5) * scale - 0.5
+            i0 = max(0, min(n - 1, int(math.floor(f))))
+            out.append((i0, min(n - 1, i0 + 1), max(0.0, min(1.0, f - i0))))
+        return out
+
+    columns = taps(w, nw)
+    stride = w * 4
     out = bytearray(nw * nh * 4)
-    sx = float(w) / float(nw)
-    sy = float(h) / float(nh)
-    for y in range(nh):
-        fy = (y + 0.5) * sy - 0.5
-        y0 = max(0, min(h - 1, int(math.floor(fy))))
-        y1 = min(h - 1, y0 + 1)
-        ty = max(0.0, min(1.0, fy - y0))
-        r0 = y0 * w * 4
-        r1 = y1 * w * 4
-        dst_r = y * nw * 4
-        for x in range(nw):
-            fx = (x + 0.5) * sx - 0.5
-            x0 = max(0, min(w - 1, int(math.floor(fx))))
-            x1 = min(w - 1, x0 + 1)
-            tx = max(0.0, min(1.0, fx - x0))
-            i00 = r0 + x0 * 4
-            i10 = r0 + x1 * 4
-            i01 = r1 + x0 * 4
-            i11 = r1 + x1 * 4
-            d = dst_r + x * 4
-            w00 = (1.0 - tx) * (1.0 - ty)
-            w10 = tx * (1.0 - ty)
-            w01 = (1.0 - tx) * ty
-            w11 = tx * ty
-            for c in range(4):
-                v = rgba[i00 + c] * w00 + rgba[i10 + c] * w10 + rgba[i01 + c] * w01 + rgba[i11 + c] * w11
-                out[d + c] = int(v + 0.5)
+    for y, (y0, y1, ty) in enumerate(taps(h, nh)):
+        cells = [
+            (x0, x1, (1.0 - tx) * (1.0 - ty), tx * (1.0 - ty), (1.0 - tx) * ty, tx * ty) for x0, x1, tx in columns
+        ]
+        for ch in range(4):
+            top = rgba[y0 * stride + ch : (y0 + 1) * stride : 4]
+            bottom = rgba[y1 * stride + ch : (y1 + 1) * stride : 4]
+            out[y * nw * 4 + ch : (y + 1) * nw * 4 : 4] = bytes([
+                int(top[x0] * w00 + top[x1] * w10 + bottom[x0] * w01 + bottom[x1] * w11 + 0.5)
+                for x0, x1, w00, w10, w01, w11 in cells
+            ])
     return out
 
 
