@@ -180,7 +180,9 @@ uint evaluate_instance_visibility(GpuInstanceXform xf, GpuInstanceMeta meta) {
 
     float span_x = max((u1 - u0) * float(pc.hiz_width),  1.0f);
     float span_y = max((v1 - v0) * float(pc.hiz_height), 1.0f);
-    uint  mip    = min(uint(ceil(log2(max(span_x, span_y)))), pc.hiz_mip_count - 1u);
+    // Two mips finer than a 2x2 footprint. The rect then covers at most 5x5 texels and rejects more hidden boxes.
+    int   level  = int(ceil(log2(max(span_x, span_y)))) - 2;
+    uint  mip    = min(uint(max(level, 0)), pc.hiz_mip_count - 1u);
 
     uint mip_w = max(pc.hiz_width  >> mip, 1u);
     uint mip_h = max(pc.hiz_height >> mip, 1u);
@@ -190,11 +192,12 @@ uint evaluate_instance_visibility(GpuInstanceXform xf, GpuInstanceMeta meta) {
     int  ty1   = clamp(int(floor(v1 * float(mip_h))), 0, int(mip_h - 1u));
 
     Texture2D<float> hiz = g_bindless_textures[NonUniformResourceIndex(pc.hiz_tex_slot)];
-    float z00 = hiz.Load(int3(tx0, ty0, int(mip)));
-    float z10 = hiz.Load(int3(tx1, ty0, int(mip)));
-    float z01 = hiz.Load(int3(tx0, ty1, int(mip)));
-    float z11 = hiz.Load(int3(tx1, ty1, int(mip)));
-    float hiz_max_z = max(max(z00, z10), max(z01, z11));
+    float hiz_max_z = 0.0f;
+    [unroll]
+    for (int i = 0; i < 25; ++i) {
+        int2 texel = int2(min(tx0 + i % 5, tx1), min(ty0 + i / 5, ty1));
+        hiz_max_z  = max(hiz_max_z, hiz.Load(int3(texel, int(mip))));
+    }
 
     if (min_ndc_z > hiz_max_z + 1e-4f) {
         return 2u;
