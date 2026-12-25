@@ -140,15 +140,21 @@ bool gi_trace(
     if (s.clipmap != 0ULL) {
         SdfClipmapHeader64* hdr = (SdfClipmapHeader64*)s.clipmap;
         if (hdr[0].flags != 0u && field_end > 0.0f) {
+            SdfField f = sdf_field(s.clipmap);
             bool beside = true;
             bool exited = false;
             for (uint st = 0u; st < 72u && t < field_end; ++st) {
                 float3 p = ro + rd * t;
-                uint cas;
-                float d = sample_sdf(s.clipmap, p, cas);
-                if (cas >= 3u) { exited = true; break; }
-                float eps = 0.015f * float(1u << cas);
-                float voxel = hdr[0].base_voxel_size * float(1u << cas);
+                // sample_sdf by hand. The call makes this loop slower.
+                float3 rel = abs(p - f.origin);
+                float far = max(rel.x, max(rel.y, rel.z)), half0 = f.base_voxel * 61.0f;
+                if (far >= half0 * 4.0f) { exited = true; break; }
+                uint cas = (far < half0) ? 0u : ((far < half0 * 2.0f) ? 1u : 2u);
+                float scale = float(1u << cas);
+                float eps = 0.015f * scale;
+                float voxel = f.base_voxel * scale;
+                uint at = sdf_voxel_slot(int3(round(p / voxel + 63.5f)), cas);
+                float d = float(int(f.distances[at >> 2u] << (24u - (at & 3u) * 8u)) >> 24) * (voxel * f.range_voxels * (1.0f / 127.0f));
                 if (d <= eps) {
                     if (!beside || d < -0.6f * voxel || dot(sdf_gradient(s.clipmap, p), rd) <= 0.0f) {
                         uint near = sdf_instance(s.clipmap, p);
@@ -257,7 +263,7 @@ float3 eval_light_tile_emissive_di(
     float win_dist = 1e4f;
 
     for (uint s = 0u; s < 8u; ++s) {
-        SiriusLightSample32 ls = tiles[tile_base + ((start_off + s) & size_mask)];
+        SiriusLightSample32 ls = sirius_load_light_sample(tiles + (tile_base + ((start_off + s) & size_mask)));
         if ((ls.flags & 1u) == 0u) continue;
 
         float3 to_e = ls.pos - P;
@@ -386,12 +392,7 @@ bool trace_secondary_bounce(
             uint ccnt = max(rpc.bda_sirius_globals[0].cascade_count, 1u);
             uint cas = select_sirius_cascade_vis(hp, rpc.bda_sirius_globals[0].origin, bcell, ccnt);
             uint64_t hkey = make_spatial_guide_key_vis(hp, hn, bcell * float(1u << cas), cas);
-            LightGuideCellVis hcell;
-            got_cache = probe_bucket_pair_vis((LightGuideBucketVis*)rpc.bda_light_guides, rpc.bucket_mask, hkey, hcell)
-                        && ((hcell.count_and_age & 0xFFFFu) >= 1u);
-            if (got_cache) {
-                cache_rad = unpack_rgb9e5_vis(hcell.radiance_rgb9e5);
-            }
+            got_cache = sirius_cell_radiance((LightGuideBucketVis*)rpc.bda_light_guides, rpc.bucket_mask, hkey, cache_rad);
         }
         if (!got_cache && tiles_bda != 0ULL && tile_count > 0u && inv_em_total_power > 0.0f) {
             float3 nee_rad, nee_L;
@@ -433,10 +434,7 @@ bool trace_secondary_bounce(
                 uint ccnt = max(rpc.bda_sirius_globals[0].cascade_count, 1u);
                 uint gcas = select_sirius_cascade_vis(p, rpc.bda_sirius_globals[0].origin, bcell, ccnt);
                 uint64_t hkey = make_spatial_guide_key_vis(p, hn, bcell * float(1u << gcas), gcas);
-                LightGuideCellVis hcell;
-                got_cache = probe_bucket_pair_vis((LightGuideBucketVis*)rpc.bda_light_guides, rpc.bucket_mask, hkey, hcell)
-                            && ((hcell.count_and_age & 0xFFFFu) >= 1u);
-                if (got_cache) hit_irrad = unpack_rgb9e5_vis(hcell.radiance_rgb9e5);
+                got_cache = sirius_cell_radiance((LightGuideBucketVis*)rpc.bda_light_guides, rpc.bucket_mask, hkey, hit_irrad);
               }
             }
             if (!got_cache && tiles_bda != 0ULL && tile_count > 0u && inv_em_total_power > 0.0f) {
@@ -497,12 +495,12 @@ void cs_sirius_restir(uint3 tid : SV_DispatchThreadID, uint3 wg_id : SV_GroupID)
     SiriusReservoir32 res = (SiriusReservoir32)0;
     if (vis.x == 0u || (vis.x & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u ||
         rpc.bda_instances == nullptr || rpc.bda_inst_meta == nullptr || rpc.bda_camera == 0ULL) {
-        rpc.bda_res_curr[idx] = res;
+        sirius_store_reservoir(rpc.bda_res_curr + idx, res);
         return;
     }
 
     uint inst_idx;
-    if (!visibility_slot(rpc.bda_sirius_globals, rpc.bda_inst_meta, vis.x, inst_idx)) { rpc.bda_res_curr[idx] = res; return; }
+    if (!visibility_slot(rpc.bda_sirius_globals, rpc.bda_inst_meta, vis.x, inst_idx)) { sirius_store_reservoir(rpc.bda_res_curr + idx, res); return; }
 
     bool has_g = (rpc.bda_sirius_globals != nullptr);
     GpuInstanceMeta prim_meta = rpc.bda_inst_meta[inst_idx];
@@ -523,7 +521,7 @@ void cs_sirius_restir(uint3 tid : SV_DispatchThreadID, uint3 wg_id : SV_GroupID)
             SurfaceOverride pov = load_surface(rpc.bda_sirius_globals, vis.x);
             apply_surface(pov, pm);
             if (pm.metallic >= 0.95f && pm.roughness <= 0.30f) {
-                rpc.bda_res_curr[idx] = res;
+                sirius_store_reservoir(rpc.bda_res_curr + idx, res);
                 return;
             }
         }
@@ -533,7 +531,7 @@ void cs_sirius_restir(uint3 tid : SV_DispatchThreadID, uint3 wg_id : SV_GroupID)
     float3 P, N;
     if (!reconstruct_primary_bary(rpc.bda_instances[inst_idx], prim_meta,
                                   vis.y & 0x003FFFFFu, vp_uv * 2.0f - 1.0f, P, N)) {
-        rpc.bda_res_curr[idx] = res;
+        sirius_store_reservoir(rpc.bda_res_curr + idx, res);
         return;
     }
 
@@ -651,5 +649,5 @@ void cs_sirius_restir(uint3 tid : SV_DispatchThreadID, uint3 wg_id : SV_GroupID)
         res.weight_W          = (tp_gi > 1e-12f) ? clamp(w_tot / tp_gi, 0.0f, 64.0f) : 0.0f;
     }
     if (!(res.weight_W >= 0.0f && res.weight_W < 1e20f)) res.weight_W = 0.0f;
-    rpc.bda_res_curr[idx] = res;
+    sirius_store_reservoir(rpc.bda_res_curr + idx, res);
 }
