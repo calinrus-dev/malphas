@@ -1,5 +1,6 @@
 """Freestanding Continuous Collision Detection (CCD) sphere/capsule sweeps & 3D Kinematic Character Controller."""
 
+from std.math import sqrt
 from math.vec import Vec3f
 from math.xform import Quat
 from .distance import ConvexCore, Vec3d, _wide, core_distance, core_touch_time
@@ -22,8 +23,13 @@ from .types import (
 from .hull_bodies import body_core, sweep_core_hull
 from .mesh_bodies import sweep_core_mesh
 from .inertia import is_identity_quat
-from .world import PhysicsWorld, body_quat, load_vec3
+from .world import PhysicsWorld, body_quat, load_vec3, physics_is_alive
 from .geometry import ray_vs_oriented_capsule, ray_vs_rounded_box, ray_vs_rounded_obb, ray_vs_sphere, ray_vs_vertical_capsule
+
+comptime SLIDE_ITERATIONS: Int = 6
+comptime PROBE_RADIUS: Float32 = 0.005  # Ball that reads the surface under one point
+comptime EDGE_INSET: Float32 = 0.02     # How far past the edge of a step its top is read
+comptime STEP_TOLERANCE: Float32 = 1e-3
 
 
 @fieldwise_init
@@ -41,14 +47,25 @@ struct SweepHit(TrivialRegisterPassable):
         return Self(0, INVALID_BODY, Float32(1.0), Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 1.0, 0.0))
 
 
-@fieldwise_init
 struct CharacterConfig(TrivialRegisterPassable):
     """Configuration for a 3D kinematic collide-and-slide character controller."""
     var radius: Float32
     var half_height: Float32
-    var step_height: Float32
-    var max_slope_cos: Float32
-    var skin_width: Float32
+    var step_height: Float32         # Highest riser that a grounded character climbs
+    var max_slope_cos: Float32       # Surfaces with a lower normal.y are neither ground nor climbed
+    var skin_width: Float32          # Gap kept to every surface
+    var snap_down_distance: Float32  # How far a grounded character follows ground that falls away; 0 turns it off
+
+    def __init__(
+        out self, radius: Float32, half_height: Float32, step_height: Float32, max_slope_cos: Float32,
+        skin_width: Float32, snap_down_distance: Float32 = 0.0,
+    ):
+        self.radius = radius
+        self.half_height = half_height
+        self.step_height = step_height
+        self.max_slope_cos = max_slope_cos
+        self.skin_width = skin_width
+        self.snap_down_distance = snap_down_distance
 
     @staticmethod
     @always_inline
@@ -56,7 +73,6 @@ struct CharacterConfig(TrivialRegisterPassable):
         return Self(Float32(0.35), Float32(0.55), Float32(0.35), Float32(0.70710678), Float32(0.015))
 
 
-@fieldwise_init
 struct CharacterState(TrivialRegisterPassable):
     """Mutable state of a kinematic 3D character controller."""
     var position: Vec3f
@@ -64,11 +80,41 @@ struct CharacterState(TrivialRegisterPassable):
     var grounded: UInt32
     var ground_normal: Vec3f
     var ground_body: UInt64
+    var ground_position: Vec3f  # Pose of `ground_body` at the end of the last move
+    var ground_turn: Quat       # All zero before the first one
+
+    def __init__(
+        out self, position: Vec3f, velocity: Vec3f, grounded: UInt32, ground_normal: Vec3f, ground_body: UInt64,
+        ground_position: Vec3f = Vec3f(0.0, 0.0, 0.0), ground_turn: Quat = Quat(0.0, 0.0, 0.0, 0.0),
+    ):
+        self.position = position
+        self.velocity = velocity
+        self.grounded = grounded
+        self.ground_normal = ground_normal
+        self.ground_body = ground_body
+        self.ground_position = ground_position
+        self.ground_turn = ground_turn
 
     @staticmethod
     @always_inline
     def at(pos: Vec3f) -> Self:
         return Self(pos, Vec3f(0.0, 0.0, 0.0), 0, Vec3f(0.0, 1.0, 0.0), INVALID_BODY)
+
+    def can_stand_up(
+        self, w: PhysicsWorld, cfg: CharacterConfig, standing_half_height: Float32,
+        ignore_body: UInt64 = INVALID_BODY, mask: UInt32 = ALL_LAYERS,
+    ) -> Bool:
+        """Whether a capsule of `standing_half_height` fits over the feet of the crouched one in `cfg`.
+
+        On True the caller raises `position.y` and `cfg.half_height` by the same difference.
+        """
+        # The crouched capsule moving up by twice the difference fills the standing one.
+        var rise = Float32(2.0) * (standing_half_height - cfg.half_height)
+        if rise <= Float32(0.0):
+            return True
+        var start = self.position + Vec3f(0.0, cfg.skin_width, 0.0)
+        var end = self.position + Vec3f(0.0, rise + cfg.skin_width, 0.0)
+        return physics_sweep_capsule(w, start, end, cfg.radius, cfg.half_height, ignore_body, mask).hit == 0
 
 
 def _sweep_upright(
@@ -117,6 +163,7 @@ def physics_sweep_capsule(
     half_height: Float32,
     ignore_body: UInt64 = INVALID_BODY,
     mask: UInt32 = ALL_LAYERS,
+    also_ignore: UInt64 = INVALID_BODY,
 ) -> SweepHit:
     """Exact continuous sweep of a vertical capsule (radius, half_height) from start to end."""
     var best = SweepHit.none()
@@ -150,7 +197,7 @@ def physics_sweep_capsule(
         if (fl & BODY_FLAG_ALIVE) == 0 or (fl & BODY_FLAG_TRIGGER) != 0 or (layers_p[unsafe_offset=i] & mask) == 0:
             continue
         var handle = body_handle_make(UInt32(i), gen_p[unsafe_offset=i])
-        if handle == ignore_body:
+        if handle == ignore_body or handle == also_ignore:
             continue
 
         var kind = shape_p[unsafe_offset=i]
@@ -252,6 +299,162 @@ def physics_sweep_sphere(
     return physics_sweep_capsule(w, start, end, radius, Float32(0.0), ignore_body, mask)
 
 
+@fieldwise_init
+struct _Mover(TrivialRegisterPassable):
+    """What the sweeps of one character move have in common."""
+    var cfg: CharacterConfig
+    var ignore_body: UInt64
+    var also_ignore: UInt64
+    var mask: UInt32
+
+    def advance(self, w: PhysicsWorld, pos: Vec3f, delta: Vec3f, mut hit: SweepHit) -> Float32:
+        """Share of `delta` the capsule can go and still keep the skin to what it meets. Sets `hit`."""
+        hit = SweepHit.none()
+        var length = delta.length()
+        if length <= Float32(1e-6):
+            return Float32(1.0)
+        var ahead = delta * ((length + self.cfg.skin_width) / length)
+        hit = physics_sweep_capsule(
+            w, pos, pos + ahead, self.cfg.radius, self.cfg.half_height, self.ignore_body, self.mask, self.also_ignore
+        )
+        if hit.hit == 0:
+            return Float32(1.0)
+        var closing = -ahead.dot(hit.normal)
+        if closing <= Float32(0.0):
+            return Float32(0.0)
+        return min(max(hit.toi - self.cfg.skin_width / closing, Float32(0.0)) * (length + self.cfg.skin_width) / length, Float32(1.0))
+
+    def surface_below(self, w: PhysicsWorld, start: Vec3f, depth: Float32) -> SweepHit:
+        """Walkable surface within `depth` under a point, or no hit."""
+        var at = start
+        for _ in range(2):
+            var hit = physics_sweep_capsule(
+                w, at, at - Vec3f(0.0, depth, 0.0), PROBE_RADIUS, Float32(0.0), self.ignore_body, self.mask
+            )
+            if hit.toi <= Float32(0.0):
+                break
+            if hit.normal.y >= self.cfg.max_slope_cos:
+                return hit
+            # The ball may have met the edge of a step it just left, so look once more beside it.
+            at = at + Vec3f(hit.normal.x, 0.0, hit.normal.z).normalized() * (Float32(2.0) * PROBE_RADIUS)
+        return SweepHit.none()
+
+    def step_top(self, w: PhysicsWorld, pos: Vec3f, edge: SweepHit, move: Vec3f) -> SweepHit:
+        """Surface behind the riser or edge that `move` leads into, or no hit if it is too high to climb."""
+        var out = Vec3f(edge.normal.x, 0.0, edge.normal.z).normalized()
+        if move.x * out.x + move.z * out.z >= Float32(-1e-6):
+            return SweepHit.none()
+        var floor = pos.y - self.cfg.half_height - self.cfg.radius - self.cfg.skin_width
+        var inside = edge.point - out * EDGE_INSET
+        var over = self.cfg.step_height + EDGE_INSET
+        var top = self.surface_below(w, Vec3f(inside.x, floor + over, inside.z), over)
+        return top if top.point.y - floor <= self.cfg.step_height + STEP_TOLERANCE else SweepHit.none()
+
+    def step_up(self, w: PhysicsWorld, wall: SweepHit, mut pos: Vec3f, mut rem: Vec3f, mut top: SweepHit) -> Bool:
+        """Climbs the step whose riser is `wall`, spends `rem` over it and sets `top` to its surface."""
+        var found = self.step_top(w, pos, wall, rem)
+        if found.hit == 0:
+            return False
+        var out = Vec3f(wall.normal.x, 0.0, wall.normal.z).normalized()
+        var along = Vec3f(rem.x, 0.0, rem.z)
+        var feet = pos.y - self.cfg.half_height - self.cfg.radius
+        var lift = Vec3f(0.0, found.point.y + self.cfg.skin_width + PROBE_RADIUS - feet, 0.0)
+        var hit = SweepHit.none()
+        if lift.y <= Float32(0.0) or self.advance(w, pos, lift, hit) < Float32(1.0):
+            return False
+        # A short move ends on the edge, where the round bottom meets a steep normal. The step counts
+        # when there is room to go on to where that normal is walkable, and no ceiling before its top.
+        var lean = self.cfg.radius * sqrt(max(Float32(1.0) - self.cfg.max_slope_cos * self.cfg.max_slope_cos, Float32(0.0)))
+        var onto = (pos - wall.point).dot(out) + EDGE_INSET
+        var share = self.advance(w, pos + lift, out * -onto, hit)
+        if share < Float32(1.0) and (share * onto < onto - lean or hit.normal.y < Float32(-0.01)):
+            return False
+        share = self.advance(w, pos + lift, along, hit)
+        if share <= Float32(0.0):
+            return False
+        pos = pos + lift + along * share
+        pos = pos - lift * self.advance(w, pos, -lift, hit)
+        rem = along * (Float32(1.0) - share)
+        top = found
+        return True
+
+    def slide(self, w: PhysicsWorld, mut pos: Vec3f, move: Vec3f, can_step: Bool) -> SweepHit:
+        """Moves `pos` by `move` along what it meets. Returns the top of the last step it climbed."""
+        var top = SweepHit.none()
+        var rem = move
+        var planes = Array[Vec3f, SLIDE_ITERATIONS](fill=Vec3f(0.0, 0.0, 0.0))
+        var count = 0
+        for _ in range(SLIDE_ITERATIONS):
+            if rem.length_sq() <= Float32(1e-10):
+                break
+            var hit = SweepHit.none()
+            var share = self.advance(w, pos, rem, hit)
+            pos = pos + rem * share
+            rem = rem * (Float32(1.0) - share)
+            if hit.hit == 0 or share >= Float32(1.0):
+                break
+            if hit.toi <= Float32(0.0):
+                pos = pos + hit.normal * self.cfg.skin_width  # It starts inside the body
+            elif can_step and hit.normal.y < self.cfg.max_slope_cos and self.step_up(w, hit, pos, rem, top):
+                count = 0
+                continue
+            rem = self.deflect(rem, hit.normal, planes, count)
+            planes[count] = hit.normal
+            count += 1
+        return top
+
+    def deflect(self, rem: Vec3f, n: Vec3f, planes: Array[Vec3f, SLIDE_ITERATIONS], count: Int) -> Vec3f:
+        """Part of `rem` that leads into neither the surface `n` nor the ones met before it."""
+        var steep = n.y < self.cfg.max_slope_cos
+        var highest = max(rem.y, Float32(0.0))
+        var level = Vec3f(rem.x, highest, rem.z)
+        var slid = _along_plane(rem, n)
+        if not steep and level.dot(n) <= Float32(0.0):
+            slid = _along_plane(level, n)  # Ground takes up the fall, which would pull a climb back
+        elif steep and n.y > Float32(0.0) and slid.y > highest:
+            # Pushing into a steep slope does not lead up it: it stops the way in as a wall does.
+            slid = _along_plane(_along_plane(rem, Vec3f(n.x, 0.0, n.z).normalized()), n)
+        var tolerance = rem.length() * Float32(-1e-5)
+        for i in range(count):
+            if slid.dot(planes[i]) >= tolerance:
+                continue
+            var crease = n.cross(planes[i])
+            if crease.length_sq() <= Float32(1e-8):
+                return Vec3f(0.0, 0.0, 0.0)
+            crease = crease.normalized()
+            slid = crease * rem.dot(crease)
+            if steep and planes[i].y < self.cfg.max_slope_cos and slid.y > highest:
+                return Vec3f(0.0, 0.0, 0.0)
+            for k in range(count):
+                if slid.dot(planes[k]) < tolerance:
+                    return Vec3f(0.0, 0.0, 0.0)
+            break
+        return slid
+
+
+@always_inline
+def _along_plane(v: Vec3f, n: Vec3f) -> Vec3f:
+    return v - n * min(v.dot(n), Float32(0.0))
+
+
+def _ground_shift(w: PhysicsWorld, cfg: CharacterConfig, state: CharacterState) -> Vec3f:
+    """How far the point the character stands on has moved with its body since the last move."""
+    var still = Vec3f(0.0, 0.0, 0.0)
+    if state.grounded == 0 or not physics_is_alive(w, state.ground_body):
+        return still
+    var i = body_handle_index(state.ground_body)
+    var at = load_vec3(w, w.off_px, w.off_py, w.off_pz, i)
+    var q = body_quat(w, i)
+    var before = state.ground_turn
+    if before.dot(before) == Float32(0.0):
+        return still
+    if q.x == before.x and q.y == before.y and q.z == before.z and q.w == before.w:
+        return at - state.ground_position
+    var foot = state.position - Vec3f(0.0, cfg.half_height, 0.0) - state.ground_normal * cfg.radius
+    var arm = foot - state.ground_position
+    return at - state.ground_position + q.mul(before.conjugate()).normalized().rotate_vec3(arm) - arm
+
+
 def physics_move_character(
     w: PhysicsWorld,
     cfg: CharacterConfig,
@@ -260,7 +463,11 @@ def physics_move_character(
     ignore_body: UInt64 = INVALID_BODY,
     mask: UInt32 = ALL_LAYERS,
 ):
-    """Moves a kinematic 3D character with exact full-capsule collide-and-slide, auto-step, and ground detection."""
+    """Moves a kinematic 3D character with exact full-capsule collide-and-slide, auto-step, and ground detection.
+
+    A grounded character first goes along with the motion of `ground_body` since the last move, so keep the
+    state between moves and call this after the step that moves the platforms.
+    """
     if (
         not (_vec3_finite(state.position) and _vec3_finite(desired_move))
         or not (
@@ -269,59 +476,54 @@ def physics_move_character(
             and _f32_finite(cfg.step_height)
             and _f32_finite(cfg.max_slope_cos)
             and _f32_finite(cfg.skin_width)
+            and _f32_finite(cfg.snap_down_distance)
         )
         or cfg.radius < Float32(0.0)
         or cfg.half_height < Float32(0.0)
     ):
         return
     var pos = state.position
-    var rem = desired_move
     var was_grounded = state.grounded != 0
 
-    for _ in range(4):
-        if rem.length_sq() <= Float32(1e-10):
-            break
-        var hit = physics_sweep_capsule(w, pos, pos + rem, cfg.radius, cfg.half_height, ignore_body, mask)
-        if hit.hit == 0:
-            pos = pos + rem
-            break
+    var shift = _ground_shift(w, cfg, state)
+    _ = _Mover(cfg, ignore_body, state.ground_body, mask).slide(w, pos, shift, False)
 
-        # Auto-step over low obstacles when grounded and hitting a steep wall
-        var is_wall = hit.normal.y < cfg.max_slope_cos
-        if was_grounded and is_wall and cfg.step_height > Float32(0.01):
-            var up_pos = pos + Vec3f(0.0, cfg.step_height, 0.0)
-            var up_hit = physics_sweep_capsule(w, pos, up_pos, cfg.radius, cfg.half_height, ignore_body, mask)
-            if up_hit.hit == 0:
-                var horiz_rem = Vec3f(rem.x, 0.0, rem.z)
-                var fwd_hit = physics_sweep_capsule(w, up_pos, up_pos + horiz_rem, cfg.radius, cfg.half_height, ignore_body, mask)
-                if fwd_hit.hit == 0 or fwd_hit.toi > hit.toi + Float32(0.05):
-                    var moved_up = up_pos + horiz_rem * (Float32(1.0) if fwd_hit.hit == 0 else max(Float32(0.0), fwd_hit.toi - Float32(0.01)))
-                    var dn_hit = physics_sweep_capsule(w, moved_up, moved_up - Vec3f(0.0, cfg.step_height + Float32(0.05), 0.0), cfg.radius, cfg.half_height, ignore_body, mask)
-                    if dn_hit.hit != 0 and dn_hit.normal.y >= cfg.max_slope_cos:
-                        pos = moved_up - Vec3f(0.0, (cfg.step_height + Float32(0.05)) * dn_hit.toi, 0.0) + dn_hit.normal * cfg.skin_width
-                        break
-
-        var safe_t = max(Float32(0.0), hit.toi - Float32(0.002))
-        pos = pos + rem * safe_t + hit.normal * cfg.skin_width
-        rem = rem * (Float32(1.0) - safe_t)
-        var into = rem.dot(hit.normal)
-        if into < Float32(0.0):
-            rem = rem - hit.normal * into
+    var mover = _Mover(cfg, ignore_body, INVALID_BODY, mask)
+    var steps = was_grounded and cfg.step_height > Float32(0.01)
+    var top = mover.slide(w, pos, desired_move, steps)
 
     # Ground probe below feet
-    var probe = physics_sweep_capsule(
-        w,
-        pos,
-        pos - Vec3f(0.0, cfg.skin_width * Float32(4.0) + Float32(0.04), 0.0),
-        cfg.radius,
-        cfg.half_height,
-        ignore_body,
-        mask,
-    )
-    if probe.hit != 0 and probe.normal.y >= cfg.max_slope_cos:
+    var snaps = was_grounded and desired_move.y <= Float32(0.0) and cfg.snap_down_distance > Float32(0.0)
+    var depth = cfg.skin_width * Float32(4.0) + Float32(0.04)
+    if snaps:
+        depth = max(depth, cfg.snap_down_distance)
+    var ground = SweepHit.none()
+    var share = mover.advance(w, pos, Vec3f(0.0, -depth, 0.0), ground)
+    if ground.hit != 0 and ground.normal.y < cfg.max_slope_cos:
+        # On the edge of a step the surface next to it decides: the one it climbs to, or the one it goes down to.
+        var lowered = pos - Vec3f(0.0, depth * share, 0.0)
+        if top.hit == 0 and steps:
+            top = mover.step_top(w, lowered, ground, desired_move)
+        ground = top
+        if snaps and top.hit == 0:
+            ground = mover.surface_below(
+                w, lowered - Vec3f(0.0, cfg.half_height, 0.0), cfg.radius + cfg.skin_width + cfg.snap_down_distance
+            )
+    elif ground.hit != 0:
+        # Moves that end between a wall and the ground can use up part of the skin.
+        var gap = ground.toi * (depth + cfg.skin_width) * ground.normal.y
+        var short = max(cfg.skin_width - gap, Float32(0.0))
+        var hit = SweepHit.none()
+        pos.y += short * mover.advance(w, pos, Vec3f(0.0, short, 0.0), hit)
+    if ground.hit != 0:
+        if snaps:
+            pos.y -= depth * share
+        var i = body_handle_index(ground.body)
         state.grounded = 1
-        state.ground_normal = probe.normal
-        state.ground_body = probe.body
+        state.ground_normal = ground.normal
+        state.ground_body = ground.body
+        state.ground_position = load_vec3(w, w.off_px, w.off_py, w.off_pz, i)
+        state.ground_turn = body_quat(w, i)
     else:
         state.grounded = 0
         state.ground_normal = Vec3f(0.0, 1.0, 0.0)
