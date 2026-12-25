@@ -11,10 +11,12 @@ on:
       - "modules/**"
       - "runtime/**"
       - "deps/**"
+      - "samples/**"
       - "scripts/**"
       - "pixi.toml"
       - "pixi.lock"
       - "tests/golden/**"
+      - "tests/test_playable_slice.py"
       - "tests/test_visual_regression.py"
       - ".github/workflows/visual-ci.yml"
   pull_request:
@@ -26,10 +28,12 @@ on:
       - "modules/**"
       - "runtime/**"
       - "deps/**"
+      - "samples/**"
       - "scripts/**"
       - "pixi.toml"
       - "pixi.lock"
       - "tests/golden/**"
+      - "tests/test_playable_slice.py"
       - "tests/test_visual_regression.py"
       - ".github/workflows/visual-ci.yml"
 
@@ -56,7 +60,7 @@ jobs:
       - name: Install Mesa Lavapipe Vulkan software ICD
         run: |
           sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers vulkan-tools spirv-tools
+          sudo apt-get install -y mesa-vulkan-drivers vulkan-tools spirv-tools xvfb libxcb1
           LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json /etc/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n 1 || true)"
           if [ -z "$LVP_ICD" ] || [ ! -f "$LVP_ICD" ]; then
             echo "error: Lavapipe ICD manifest not found" >&2
@@ -83,6 +87,9 @@ jobs:
 
       - name: Run visual regression unit and live Lavapipe tests
         run: python3 -m unittest -v tests/test_visual_regression.py
+
+      - name: Play the vertical slice in an Xvfb window with real key events
+        run: python3 -m unittest -v tests/test_playable_slice.py
 
       - name: Render consecutive headless showcase frames over Lavapipe
         run: |

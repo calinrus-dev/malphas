@@ -28,6 +28,7 @@ dist = { cmd = "python3 scripts/package_dist.py", depends-on = ["build-shaders",
 project-editor = { cmd = "python3 scripts/project_editor.py", depends-on = ["build-shaders", "build-editor", "build-pal"] }
 run-editor = { cmd = "python3 scripts/run_host.py editor --shaders build/shaders --pak build/assets/showcase.mpak", depends-on = ["build-shaders", "build-editor", "build-pal", "bake-showcase"] }
 run-player = { cmd = "python3 scripts/run_host.py player --shaders build/shaders --pak build/assets/showcase.mpak", depends-on = ["build-shaders", "build-player", "build-pal", "bake-showcase"] }
+play-slice = { cmd = "python3 scripts/package_project_player.py samples/playable_slice --out build/playable_slice && build/playable_slice/bin/malphas-project-player --width 1280 --height 720", depends-on = ["build-shaders", "build-player", "build-pal"] }
 baker = "python3 scripts/malphas_baker.py"
 ctl = "python3 scripts/malphas_ctl.py"
 mcp = "python3 scripts/malphas_mcp.py"
@@ -52,6 +53,7 @@ test-mcp = "python3 -m unittest discover -s tests -p 'test_malphas_mcp.py'"
 test-project-systems = "python3 scripts/test_project_systems.py"
 test-project-parity = "python3 scripts/test_project_player_parity.py"
 test-project = "python3 -m unittest discover -s tests -p 'test_*project*.py'"
+test-slice = "python3 -m unittest -v tests/test_playable_slice.py"
 test-bench = "python3 -m unittest discover -s tests -p 'test_*_bench.py'"
 test-abi = "python3 scripts/verify_abi.py --compile-pal"
 test-standalone = "python3 scripts/check_standalone_packages.py"

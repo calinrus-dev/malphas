@@ -24,6 +24,7 @@ from .gameplay import (
     sanctum_demo_step,
     third_person_input_from_map,
 )
+from .physics_resource import sim_bind_physics_resource, sim_physics
 from .project_manifest import (
     ProjectIo,
     ProjectManifest,

@@ -37,7 +37,7 @@ from scene.scene_components import (
 from sim_runtime import (
     ProjectIo, ProjectManifest, make_gameplay_input_map, project_first_scene_path,
     read_project_manifest, sim_build_physics, sim_load_mscene, sim_mark_synced_positions,
-    sim_bind_host_swarm_resource,
+    sim_bind_host_swarm_resource, sim_bind_physics_resource,
     sim_restart_authored, sim_step_physics_with_audio, sim_tick_project_systems,
 )
 from sirius.light_guide import verify_sirius_layouts
@@ -274,6 +274,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
             )
             if (fp[].frame_flags & FRAME_FLAG_PROJECT) != 0 and fp[].io_table_ptr != 0:
                 sim_bind_host_swarm_resource(wp[].ecs, fp[].gpu_telemetry_ptr)
+                sim_bind_physics_resource(wp[].ecs, wp[].physics)
                 var svc = Pointer[ProjectIo, ImmAnyOrigin](unsafe_from_address=Int(fp[].io_table_ptr))[]
                 _ = sim_tick_project_systems(wp[].ecs, wp[].play_keys, dt, svc.tick)
             sim_mark_synced_positions(wp[].ecs, wp[].physics)

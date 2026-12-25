@@ -116,6 +116,7 @@ pixi run --frozen mojo --version
 | Buffered input example | `pixi run test-standalone` | Read the result of `tests/test_input_standalone.mojo` in the isolated input package. |
 | Physics, animation or audio | `pixi run test-subsystems` and `pixi run test-audio` | Public outputs over multiple steps, ordering, limits and restart. |
 | Renderer or shader | `pixi run test-render-graph` and `pixi run build-shaders` | Barrier coverage, compiler and validator. Check a frame on a device separately. |
+| Playable slice, character controller or X11 input | `pixi run test-slice` | Positions, wall contact and the captured frames in `build/visual-ci`. |
 | Benchmark harness | `pixi run test-bench` | Fixture behavior. Follow the [benchmark protocol](bench/README.md) for measurements. |
 
 For a fix, make the smallest regression test fail on the original code and pass on the patch. Cover a boundary case and a normal case. If you lack hardware or a toolchain, submit the partial result as a draft and identify the missing check. A Windows build, an extracted archive and a rendered frame answer different questions.
