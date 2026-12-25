@@ -114,7 +114,7 @@ int32_t malphas_vk_create_bda_buffer(
     MalphasVkRenderer* r, VkDeviceSize size, VkFlags usage, BdaBuffer* out
 ) {
     const VkFlags host_vis = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    return malphas_vk_create_bda_buffer_ex(r, size, usage, host_vis, host_vis, 1u, out);
+    return malphas_vk_create_bda_buffer_ex(r, size, usage, host_vis | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, host_vis, 1u, out);
 }
 
 static int32_t load_device_dispatch(MalphasVkRenderer* r, PFN_vkGetDeviceProcAddr gdpa, uint32_t chosen_q) {
@@ -558,7 +558,7 @@ int32_t malphas_vk_alloc_renderer_buffers(MalphasVkRenderer* r, MalphasVkCaps* c
             malphas_vk_create_bda_buffer_ex(r, UI_FRAME_HEADER_BYTES + sizeof(MalphasUIPrimitive) * UI_BUFFER_CAPACITY, ssbo, host_vis, host_vis, 1u, &r->buf_ui[i]) != 0 ||
             malphas_vk_create_bda_buffer_ex(r, sizeof(DirtyXformPacket) * UPLOAD_RING_CAPACITY, ssbo, host_rebar, host_vis, 1u, &r->buf_upload_ring[i]) != 0 ||
             malphas_vk_create_bda_buffer_ex(r, 64u, ssbo, host_read, host_vis, 1u, &r->buf_pick[i]) != 0 ||
-            malphas_vk_create_bda_buffer_ex(r, sizeof(SiriusGlobalsGPU) + sizeof(InstanceSurfaces), ssbo, host_vis, host_vis, 1u, &r->buf_sirius_globals[i]) != 0 ||
+            malphas_vk_create_bda_buffer_ex(r, sizeof(SiriusGlobalsGPU) + sizeof(InstanceSurfaces), ssbo, host_read, host_vis, 1u, &r->buf_sirius_globals[i]) != 0 ||
             malphas_vk_create_bda_buffer_ex(r, sizeof(MalphasLightGuideCell) * GUIDE_READBACK_CAP, ssbo, host_read, host_vis, 1u, &r->buf_guide_readback[i]) != 0 ||
             malphas_vk_create_bda_buffer_ex(r, 64u, ind_usage, host_read, host_vis, 1u, &r->buf_draw_counts[i]) != 0) {
             return -15;
