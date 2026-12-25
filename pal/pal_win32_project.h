@@ -12,6 +12,8 @@
 #include <stdio.h>
 #include <string.h>
 #include "malphas_abi.h"
+#include "pal_asset_reload.h"
+#include "vk_bootstrap.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -43,6 +45,31 @@ typedef struct Win32ProjectIo {
 
 _Static_assert(offsetof(Win32ProjectIo, request) == 136, "Win32 ProjectIo prefix mismatch");
 _Static_assert(sizeof(Win32ProjectUpdateResult) == 402 && sizeof(Win32ProjectIo) == 544, "Win32 ProjectIo layout mismatch");
+
+typedef struct Win32AssetReloadCtx {
+    void*                vk_renderer;
+    const MalphasVkCaps* vk_caps;
+} Win32AssetReloadCtx;
+
+static inline int32_t win32_reload_shaders_cb(void* user, const char* shader_dir, const char* changed_file) {
+    (void)changed_file;
+    const Win32AssetReloadCtx* ctx = (const Win32AssetReloadCtx*)user;
+    return malphas_vk_renderer_reload_shaders(ctx->vk_renderer, ctx->vk_caps, shader_dir);
+}
+
+static inline int32_t win32_reload_pak_cb(void* user, const char* pak_path) {
+    const Win32AssetReloadCtx* ctx = (const Win32AssetReloadCtx*)user;
+    return malphas_vk_renderer_load_pak(ctx->vk_renderer, pak_path);
+}
+
+static inline MalphasAssetReloadCallbacks win32_asset_reload_callbacks(Win32AssetReloadCtx* ctx) {
+    MalphasAssetReloadCallbacks cbs;
+    cbs.user           = ctx;
+    cbs.reload_shaders = win32_reload_shaders_cb;
+    cbs.reload_pak     = win32_reload_pak_cb;
+    cbs.on_event       = NULL;
+    return cbs;
+}
 
 typedef struct Win32ProjectOps {
     int32_t (*stat_file)(void* ctx, const char* path, uint64_t* out_mtime, uint64_t* out_size);
@@ -193,9 +220,9 @@ static inline int32_t win32_project_refresh_stage(
         io->status = -2;
         return -2;
     }
-    const uint32_t prev_gen = io->generation;
+    io->status = -2; /* A missing DLL returns before load_library sets a status. */
     const int32_t rc = win32_project_load_library(io, sys, path, host, ops, ops_ctx);
-    io->generation = (rc == 0) ? generation : (generation > prev_gen ? generation : prev_gen);
+    io->generation = generation;
     return (rc == 0) ? 1 : rc;
 }
 
