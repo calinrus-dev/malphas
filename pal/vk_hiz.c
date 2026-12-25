@@ -172,7 +172,7 @@ void malphas_vk_hiz_record_cull(
     pc.hiz_height        = r->hiz_h;
     pc.hiz_mip_count     = r->hiz_mips;
     pc.hiz_valid         = (phase == 0u) ? r->hiz_valid : 1u;
-    pc.phase             = phase;
+    pc.phase             = phase | (malphas_vk_skin_active_count(r) > 0u ? 2u : 0u); /* CULL_DEFORMED_MESHES */
     pc.vp_x              = vp_x;
     pc.vp_y              = vp_y;
     pc.vp_w              = vp_w;
