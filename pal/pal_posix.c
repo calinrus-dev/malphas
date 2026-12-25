@@ -23,6 +23,7 @@
   #include <sys/inotify.h>
   #include "pal_wayland.h"
   #include "pal_xcb.h"
+  #include "pal_xcb_drop.h"
 #endif
 
 #include "malphas_abi.h"
@@ -131,6 +132,9 @@ int main(int argc, char** argv) {
         } else if (strcmp(argv[i], "--click-at") == 0 && i + 1 < argc) {
             if (sscanf(argv[++i], "%f,%f", &click_at_x, &click_at_y) == 2) has_click_at = 1;
         } else if (strcmp(argv[i], "--guides-overlay") == 0) { force_guides = 1;
+#if defined(__linux__)
+        } else if (strcmp(argv[i], "--import") == 0 && i + 1 < argc) { ++i; pal_import_push(argv[i], strlen(argv[i]));
+#endif
         } else if (strcmp(argv[i], "--ai-open") == 0) { force_ai_open = 1;
         } else if (strcmp(argv[i], "--ai-ipc") == 0 && i + 1 < argc) { ai_ipc_path = argv[++i];
         } else if (strcmp(argv[i], "--spawn-n") == 0 && i + 1 < argc) { spawn_n = (uint32_t)strtoul(argv[++i], NULL, 10);
@@ -317,6 +321,9 @@ int main(int argc, char** argv) {
         memset(&ai_bridge, 0, sizeof(ai_bridge));
         if (ai_rt) {
             pal_ai_fill_bridge(ai_rt, &ai_bridge);
+            ai_bridge.import_glb = pal_import_glb;
+            g_imports.renderer = vk_renderer;
+            if (!use_headless && !use_wayland) malphas_xcb_accept_drops(&xcb_win);
             frame.ai_bridge_ptr = (uint64_t)(uintptr_t)&ai_bridge;
         }
         int wake_mux_fd = epoll_create1(EPOLL_CLOEXEC);

@@ -192,6 +192,7 @@ def compile_and_run_c_gates() -> bool:
                 str(ROOT / "pal" / "vk_win32.c"),
                 str(ROOT / "pal" / "vk_surfaces.c"),
                 str(ROOT / "pal" / "vk_mesh.c"),
+                str(ROOT / "pal" / "vk_mesh_import.c"), str(ROOT / "pal" / "pal_glb.c"),
                 str(ROOT / "pal" / "vk_tex.c"),
                 str(ROOT / "pal" / "vk_rt.c"),
                 str(ROOT / "pal" / "vk_sirius.c"),
@@ -204,7 +205,7 @@ def compile_and_run_c_gates() -> bool:
                 str(ROOT / "pal" / "vk_pipelines.c"),
                 str(ROOT / "pal" / "vk_renderer.c"),
                 str(ROOT / "pal" / "vk_frame_passes.c"),
-                "user32.lib",
+                "user32.lib", "shell32.lib",
                 f"/Fe:{exe_pal}",
                 f"/Fo:{build_dir}\\",
                 "/link", "/MANIFEST:EMBED", f"/MANIFESTINPUT:{ROOT / 'pal' / 'pal_win32.manifest'}",
@@ -333,6 +334,7 @@ def compile_and_run_c_gates() -> bool:
             f'"{ROOT / "pal" / "vk_win32.c"}" '
             f'"{ROOT / "pal" / "vk_surfaces.c"}" '
             f'"{ROOT / "pal" / "vk_mesh.c"}" '
+            f'"{ROOT / "pal" / "vk_mesh_import.c"}" "{ROOT / "pal" / "pal_glb.c"}" '
             f'"{ROOT / "pal" / "vk_tex.c"}" '
             f'"{ROOT / "pal" / "vk_rt.c"}" '
             f'"{ROOT / "pal" / "vk_sirius.c"}" '
@@ -344,7 +346,7 @@ def compile_and_run_c_gates() -> bool:
             f'"{ROOT / "pal" / "vk_swarm.c"}" '
             f'"{ROOT / "pal" / "vk_pipelines.c"}" '
             f'"{ROOT / "pal" / "vk_renderer.c"}" '
-            f'"{ROOT / "pal" / "vk_frame_passes.c"}" user32.lib '
+            f'"{ROOT / "pal" / "vk_frame_passes.c"}" user32.lib shell32.lib '
             f'/Fe:"{exe_pal}" /Fo:"{build_dir}\\\\" '
             f'/link /MANIFEST:EMBED /MANIFESTINPUT:"{ROOT / "pal" / "pal_win32.manifest"}" || exit /b 1\r\n'
             f'cl /nologo /std:c11 /W4 /WX /O2 /DMALPHAS_RG_STANDALONE /D_CRT_SECURE_NO_WARNINGS '
@@ -455,6 +457,7 @@ def compile_and_run_c_gates() -> bool:
                 str(ROOT / "pal" / "vk_win32.c"),
                 str(ROOT / "pal" / "vk_surfaces.c"),
                 str(ROOT / "pal" / "vk_mesh.c"),
+                str(ROOT / "pal" / "vk_mesh_import.c"), str(ROOT / "pal" / "pal_glb.c"),
                 str(ROOT / "pal" / "vk_tex.c"),
                 str(ROOT / "pal" / "vk_rt.c"),
                 str(ROOT / "pal" / "vk_sirius.c"),
@@ -581,6 +584,7 @@ def compile_and_run_c_gates() -> bool:
                 f"-I{ROOT / 'pal'}",
                 f"-I{stolas_pal}",
                 str(ROOT / "tests" / "test_vk_mesh.c"),
+                str(ROOT / "pal" / "vk_mesh_import.c"), str(ROOT / "pal" / "pal_glb.c"),
                 *extra_libs,
                 "-o", str(exe_mesh),
             ],

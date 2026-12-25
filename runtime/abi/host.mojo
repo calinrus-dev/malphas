@@ -1,5 +1,6 @@
 from std.memory import OpaquePointer
 from std.sys import size_of
+from std.utils import StaticTuple
 
 comptime MALPHAS_ABI_VERSION: UInt32 = 1
 comptime MESH_POOL_BUILTIN: UInt32 = 1  # GpuTelemetry.reserved0, independent of telemetry_valid
@@ -141,6 +142,7 @@ comptime AiPublishCtxFn = def(
     UInt32,
     UInt32,
 ) thin abi("C") -> Int32
+comptime ImportGlbFn = def(OpaquePointer[MutUntrackedOrigin], UInt32, OpaquePointer[MutUntrackedOrigin]) thin abi("C") -> Int32
 comptime AudioOpenFn = def(
     OpaquePointer[MutUntrackedOrigin],
     UInt32,
@@ -394,7 +396,31 @@ struct AiBridgeTable(TrivialRegisterPassable):
     var poll_tool_req: AiPollToolFn
     var submit_tool_result: AiToolResultFn
     var publish_scene_ctx: AiPublishCtxFn
-    var reserved0: UInt64
+    var import_glb: ImportGlbFn
+
+
+@fieldwise_init
+struct GlbInstance(TrivialRegisterPassable):
+    var position: StaticTuple[Float32, 3]
+    var size: Float32
+    var base_color: StaticTuple[Float32, 4]
+    var emissive: StaticTuple[Float32, 3]
+    var emissive_strength: Float32
+    var roughness: Float32
+    var metallic: Float32
+    var alpha_cutoff: Float32
+    var alpha_mode: UInt32
+    var mesh: UInt32
+
+
+@fieldwise_init
+struct GlbImport(TrivialRegisterPassable):
+    var instances_ptr: UInt64
+    var instance_count: UInt32
+    var first_mesh_id: UInt32
+    var material_id: UInt32
+    var reserved0: UInt32
+    var message: StaticTuple[UInt8, 104]
 
 
 @fieldwise_init
@@ -522,6 +548,8 @@ def verify_abi_sizes():
     comptime assert size_of[AudioTable]() == 64, "AudioTable must be 64 bytes"
     comptime assert size_of[AiStatus]() == 64, "AiStatus must be 64 bytes"
     comptime assert size_of[AiBridgeTable]() == 64, "AiBridgeTable must be 64 bytes"
+    comptime assert size_of[GlbInstance]() == 68, "GlbInstance must be 68 bytes"
+    comptime assert size_of[GlbImport]() == 128, "GlbImport must be 128 bytes"
     comptime assert size_of[VkCaps]() == 64, "VkCaps must be 64 bytes"
     comptime assert size_of[GpuTelemetry]() == 128, "GpuTelemetry must be 128 bytes"
     comptime assert size_of[FrameState]() == 192, "FrameState must be 192 bytes"

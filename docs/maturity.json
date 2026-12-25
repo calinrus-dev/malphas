@@ -314,7 +314,7 @@
         {
           "label": "Tooling, CLI & CI",
           "short_lines": ["Tooling, CLI", "& CI"],
-          "next": "Native in-engine glTF/GLB importer and signed release binaries",
+          "next": "Signed release binaries",
           "criteria": [
             {
               "id": "unified_cli_install",
@@ -492,7 +492,7 @@
         {
           "label": "Assets & glTF/MPAK",
           "short_lines": ["Assets &", "glTF / MPAK"],
-          "next": "Native drag-and-drop .glb importer & async typed AssetServer",
+          "next": "Textures of dropped .glb files and .mscene scenes that keep imported meshes",
           "criteria": [
             {
               "id": "gltf_mpak_baker",
@@ -519,8 +519,11 @@
               "id": "native_glb_drop",
               "label": "Native in-engine drag-and-drop .glb importer",
               "weight": 20,
-              "status": "planned",
-              "checks": {}
+              "status": "verified",
+              "checks": {
+                "file_exists": ["pal/vk_mesh_import.c", "pal/pal_xcb_drop.h", "runtime/workbench/glb_import.mojo"],
+                "test_file": ["tests/test_vk_mesh.c", "tests/test_pal_xcb.c", "tests/test_workbench_glb_import.mojo"]
+              }
             }
           ]
         },

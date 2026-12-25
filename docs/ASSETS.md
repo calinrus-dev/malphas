@@ -54,6 +54,10 @@ pixi run build-pal
 
 Use a Vulkan desktop. Repeat with `instanced.mpak` from the same camera. Check silhouettes, mirrored faces, materials, UV seams, shadows and animation. Static `KHR_lights_punctual` nodes can replace the default sun and Player spot. Compare lighting with matched inputs. The showcase task uses dedicated mesh flags, so a direct import may look different even when the object counts match.
 
+## Drop a file on Workbench
+
+Drop a `.glb` on the Workbench window (X11 or Windows), or start the host with `--import <file.glb>`. Its meshes join the live pool without a bake, and its objects arrive in one group that Undo removes. Node rotations are baked into the meshes. Textures, skins, animations and lights are not imported, and a saved scene does not keep the meshes. Bake the file to keep them.
+
 ## Diagnose the first mismatch
 
 | Symptom | Next check |

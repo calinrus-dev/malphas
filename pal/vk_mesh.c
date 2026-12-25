@@ -207,20 +207,6 @@ uint32_t malphas_default_pbr_materials(GpuMaterial32* out_mats, uint32_t max_cou
 #define MALPHAS_MPAK_MAX_FILE_BYTES (2048ULL * 1024ULL * 1024ULL)
 #define MALPHAS_PI_F 3.14159265358979323846f
 
-typedef struct TempMesh {
-    float*           pos;
-    GpuVertexAttr32* attr;
-    uint32_t*        idx;
-    uint32_t         vcount;
-    uint32_t         icount;
-    uint32_t         meshlet_count;
-    uint32_t         mat_index;
-    uint32_t         v_offset; /* first vertex and index in the pool */
-    uint32_t         i_offset;
-    uint32_t         in_host;  /* copied for the emissive table */
-    GpuMeshBounds32  bounds;
-} TempMesh;
-
 #include "vk_mesh_proc.h"
 
 static void mesh_dispatch(MalphasJobFn job, void* ctx, uint32_t count) {
@@ -247,7 +233,7 @@ static void file_read_job(void* ctx, uint32_t begin, uint32_t end, uint32_t work
 }
 #endif
 
-static uint8_t* read_file_bounded(const char* path, size_t* out_size) {
+uint8_t* malphas_vk_read_file(const char* path, size_t* out_size) {
     FILE* f = fopen(path, "rb");
     if (!f) return NULL;
     void* buf = NULL;
@@ -346,6 +332,10 @@ static int32_t upload_mesh_pool(MalphasVkRenderer* r, TempMesh* meshes, uint32_t
         const uint32_t copy_n = mat_count < MALPHAS_MAX_GPU_MATERIALS ? mat_count : MALPHAS_MAX_GPU_MATERIALS;
         memcpy(dst_mats, mats, (size_t)copy_n * sizeof(GpuMaterial32));
         final_mats = copy_n > def_n ? copy_n : def_n;
+    }
+    if (r->imports && final_mats < MALPHAS_MAX_GPU_MATERIALS) { /* entity materials multiply this one, so it is white */
+        dst_mats[final_mats++] = (GpuMaterial32){ { 1.0f, 1.0f, 1.0f }, 1.0f, { 0.0f, 0.0f, 0.0f }, 0.0f };
+        for (uint32_t i = 0u; i < mesh_count; ++i) if (meshes[i].mat_index == UINT32_MAX) meshes[i].mat_index = final_mats;
     }
     for (uint32_t i = final_mats; i < MALPHAS_MAX_GPU_MATERIALS; ++i) dst_mats[i] = dst_mats[i % final_mats];
 
@@ -573,7 +563,7 @@ static void rebuild_emissive_table(MalphasVkRenderer* r, TempMesh* meshes) {
 
 static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
     size_t raw_sz = 0u;
-    uint8_t* raw = read_file_bounded(path, &raw_sz);
+    uint8_t* raw = malphas_vk_read_file(path, &raw_sz);
     if (!raw) return -1;
 
     MalphasMpakView mpak;
@@ -596,8 +586,7 @@ static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
         (void)malphas_mmat_parse(mat_sl.data, (size_t)mat_sl.size, &mats, &mat_count);
     }
 
-    const uint32_t loaded_cap = want_meshes > 6u ? want_meshes : 6u;
-    TempMesh* loaded = (TempMesh*)calloc(loaded_cap, sizeof(TempMesh));
+    TempMesh* loaded = (TempMesh*)calloc(MAX_MESH_ASSETS, sizeof(TempMesh));
     if (!loaded) { free(raw); return -3; }
     uint32_t count = 0u, total_verts = 0u, total_tris = 0u;
 
@@ -635,9 +624,12 @@ static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
         while (count < 6u && build_proc_cube(&loaded[count]) == 0) count++;
     }
 
+    const uint32_t own = count;
+    count = append_imports(r, loaded, count);
+
     GpuLight64* lights = NULL;
     MalphasMpakSlice light_sl = {0};
-    int32_t rc = count ? 0 : -4;
+    int32_t rc = own ? 0 : -4;
     if (!rc && malphas_mpak_find_path(&mpak, "lights.bin", &light_sl) == 0) {
         if (light_sl.kind != MALPHAS_MPAK_KIND_LIGHTS || !light_sl.size || light_sl.size % sizeof(GpuLight64) ||
             light_sl.size > MAX_GPU_LIGHTS * sizeof(GpuLight64)) {
@@ -672,8 +664,9 @@ static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
         build_mesh_volumes(r, loaded, count);
         rebuild_emissive_table(r, loaded);
         (void)malphas_vk_skin_load_from_mpak(r, &mpak);
+        if (path != r->pack_path) snprintf(r->pack_path, sizeof(r->pack_path), "%s", path);
     }
-    free_temp_meshes(loaded + packed, count - packed);
+    free_temp_meshes(loaded + packed, own - packed);
     free(loaded);
     free(raw);
     if (rc == 0) {
@@ -764,14 +757,15 @@ int32_t malphas_vk_mesh_pool_init(MalphasVkRenderer* r, const char* pak_path) {
     }
 
     /* Built-in procedural smooth fallback meshes (Cube, Smooth Sphere, Smooth Torus, Plinth) */
-    TempMesh proc[4];
+    static TempMesh proc[MAX_MESH_ASSETS]; /* leaves room for the imports */
     memset(proc, 0, sizeof(proc));
     int32_t rc = build_proc_cube(&proc[0]);
     if (rc == 0) rc = build_proc_sphere(&proc[1], 24u, 14u);
     if (rc == 0) rc = build_proc_torus(&proc[2], 24u, 12u);
     if (rc == 0) rc = build_proc_cube(&proc[3]);
     if (rc == 0) {
-        rc = upload_mesh_pool(r, proc, 4u, NULL, 0u, NULL);
+        rc = upload_mesh_pool(r, proc, append_imports(r, proc, 4u), NULL, 0u, NULL);
+        if (rc == 0 && r->imports) build_mesh_volumes(r, proc, r->mesh_count);
         /* Only this complete built-in pool has a known ordering. Small packs can mix sources. */
         if (rc == 0) r->gpu_telemetry.reserved0 = MALPHAS_MESH_POOL_BUILTIN;
     }

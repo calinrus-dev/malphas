@@ -1,5 +1,6 @@
 /* Mesh pool totals: crafted packs must not wrap the 32-bit vertex and index offsets. Distance volumes of meshes. */
 #include "../pal/vk_mesh.c"
+#include "pal_glb.h"
 
 #define CHECK(cond)                                                               \
     do {                                                                          \
@@ -11,28 +12,36 @@
 
 static VkDeviceSize g_sizes[5];
 static uint32_t g_requests;
+static int g_backed; /* host memory stands in for the GPU buffers */
 
 /* Record the vertex, attribute and index requests, then fail before anything is mapped. */
 int32_t malphas_vk_create_bda_buffer_ex(
     MalphasVkRenderer* r, VkDeviceSize size, VkFlags usage, VkFlags preferred_props,
     VkFlags fallback_props, uint32_t map_it, BdaBuffer* out
 ) {
-    (void)r; (void)usage; (void)preferred_props; (void)fallback_props; (void)map_it; (void)out;
+    (void)r; (void)usage; (void)preferred_props; (void)fallback_props; (void)map_it;
+    if (g_backed) {
+        out->mapped = calloc(1u, (size_t)size);
+        out->bda = (uint64_t)(uintptr_t)out->mapped;
+        out->size = size;
+        return out->mapped ? 0 : -1;
+    }
     g_sizes[g_requests++] = size;
     return g_requests < 3u ? 0 : -1;
 }
-void malphas_vk_destroy_bda_buffer(MalphasVkRenderer* r, BdaBuffer* b) { (void)r; (void)b; }
+void malphas_vk_destroy_bda_buffer(MalphasVkRenderer* r, BdaBuffer* b) { (void)r; free(b->mapped); memset(b, 0, sizeof(*b)); }
 int32_t malphas_vk_tex_load_from_mpak(
     MalphasVkRenderer* r, const MalphasMpakView* mpak, uint32_t material_count,
     GpuMaterialTexInfo16* out_tex_info, uint32_t* out_emission
 ) {
     (void)r; (void)mpak; (void)material_count; (void)out_tex_info; (void)out_emission;
-    return -1;
+    return g_backed ? 0 : -1;
 }
 int32_t malphas_vk_tex_check_mpak(const MalphasMpakView* mpak, uint32_t material_count) {
     (void)mpak; (void)material_count;
     return 0;
 }
+int32_t malphas_mtex_parse(const uint8_t* data, size_t size, MalphasMtexView* out) { (void)data; (void)size; (void)out; return -1; }
 void malphas_vk_tex_destroy_all(MalphasVkRenderer* r) { (void)r; }
 int32_t malphas_vk_skin_load_from_mpak(MalphasVkRenderer* r, const MalphasMpakView* mpak) { (void)r; (void)mpak; return -1; }
 void malphas_vk_skin_unload(MalphasVkRenderer* r) { (void)r; }
@@ -40,7 +49,10 @@ void malphas_vk_sirius_rebuild_emissive_table(MalphasVkRenderer* r) { (void)r; }
 int32_t malphas_vk_rt_rebuild_blas(MalphasVkRenderer* r) { (void)r; return -1; }
 int32_t stolas_job_pool_init_with_threads(uint32_t threads) { (void)threads; return 0; }
 uint32_t stolas_job_pool_worker_count(void) { return 1u; }
-void stolas_job_pool_dispatch(void* fn, void* ctx, uint32_t count, uint32_t grain) { (void)fn; (void)ctx; (void)count; (void)grain; }
+void stolas_job_pool_dispatch(void* fn, void* ctx, uint32_t count, uint32_t grain) {
+    MalphasJobFn job; memcpy(&job, &fn, sizeof(job));
+    job(ctx, 0u, count, grain);
+}
 
 /* Two triangles for each face of a box, facing outward or into the room. */
 static uint32_t box_shell(const float size[3], int inward, float pos[72], uint32_t idx[36]) {
@@ -118,8 +130,51 @@ static int check_mesh_volumes(void) {
     return 0;
 }
 
+/* Two nodes share one triangle: a plain one, and one that mirrors, stretches and shears it. */
+static int check_glb_import(void) {
+    static const float positions[9] = { 1.0f, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 1.0f, 4.0f, 1.0f };
+    char json[1024];
+    const int n = snprintf(json, sizeof(json), "%-1020s", "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":36}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,"
+        "\"type\":\"VEC3\",\"min\":[1,0,0],\"max\":[3,4,1]}],\"materials\":[{\"alphaMode\":\"BLEND\",\"pbrMetallicRoughness\":"
+        "{\"baseColorFactor\":[1,0.5,0,0.25]}}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":0}]}],"
+        "\"nodes\":[{\"mesh\":0},{\"mesh\":0,\"matrix\":[-2,0,0,0,1,3,0,0,0,0,1,0,5,6,7,1]},{\"mesh\":0,\"translation\":[9,0,0]}]}");
+    const uint32_t head[5] = { 0x46546C67u, 2u, 20u + 1020u + 8u + 36u, 1020u, 0x4E4F534Au }, bin[2] = { 36u, 0x004E4942u };
+    const char* path = "build/test_import.glb";
+    FILE* f = fopen(path, "wb");
+    CHECK(n == 1020 && f && fwrite(head, 20u, 1u, f) && fwrite(json, 1020u, 1u, f) && fwrite(bin, 8u, 1u, f) && fwrite(positions, 36u, 1u, f)
+          && fclose(f) == 0);
+    static uint32_t vcounts[MAX_MESH_ASSETS];
+    static GpuMeshAsset assets[MAX_MESH_ASSETS];
+    static MalphasVkRenderer r = { .mesh_vcounts = vcounts, .buf_mesh_assets.mapped = assets };
+    g_backed = 1;
+    MalphasGlbImport got, again;
+    CHECK(malphas_vk_mesh_pool_init(&r, "@builtin") == 0 && r.mesh_count == 4u);
+    CHECK(malphas_vk_renderer_import_glb(&r, "tests/test_vk_mesh.c", &got) == -1 && got.message[0] && r.mesh_count == 4u && !r.imports);
+    CHECK(malphas_vk_renderer_import_glb(&r, path, &got) == 0 && got.instance_count == 3u && got.first_mesh_id == 4u && r.mesh_count == 6u);
+    CHECK(malphas_vk_renderer_import_glb(&r, path, &again) == 0 && again.instances_ptr == got.instances_ptr && r.mesh_count == 6u);
+    CHECK(((const GpuMaterial32*)r.buf_materials.mapped)[got.material_id - 1u].albedo[1] == 1.0f);
+    const float node[3][12] = { { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 }, { -2, 0, 0, 1, 3, 0, 0, 0, 1, 5, 6, 7 }, { 1, 0, 0, 0, 1, 0, 0, 0, 1, 9, 0, 0 } };
+    for (uint32_t i = 0u; i < 3u; ++i) {
+        const MalphasGlbInstance* it = (const MalphasGlbInstance*)(uintptr_t)got.instances_ptr + i;
+        const GpuMeshAsset* mesh = &assets[got.first_mesh_id + it->mesh];
+        const float *pos = (const float*)(uintptr_t)mesh->vertex_pos_bda, *m = node[i];
+        CHECK(it->mesh == i % 2u && it->alpha_mode == 2u && it->base_color[3] == 0.25f && ((const uint32_t*)(uintptr_t)mesh->index_bda)[1] == (i == 1u ? 2u : 1u));
+        for (uint32_t k = 0u; k < 9u; ++k) {
+            const float* p = positions + k / 3u * 3u;
+            const float want = m[k % 3u] * p[0] + m[3u + k % 3u] * p[1] + m[6u + k % 3u] * p[2] + m[9u + k % 3u];
+            CHECK(fabsf(pos[k]) <= 0.5f && fabsf(pos[k] * it->size + it->position[k % 3u] - want) < 1e-5f);
+        }
+    }
+    malphas_vk_mesh_pool_destroy(&r);
+    malphas_vk_imports_free(r.imports);
+    g_backed = 0;
+    return remove(path);
+}
+
 int main(void) {
     CHECK(check_mesh_volumes() == 0);
+    CHECK(check_glb_import() == 0);
     static MalphasVkRenderer r;
     static uint32_t vcounts[MAX_MESH_ASSETS];
     static TempMesh meshes[MAX_MESH_ASSETS];
@@ -143,6 +198,6 @@ int main(void) {
         CHECK(g_requests == cases[c].requests);
         if (g_requests) CHECK(g_sizes[2] == 1023ULL * 4194304ULL * sizeof(uint32_t));
     }
-    puts("PASS VK MESH | 32-bit pool totals rejected before allocation");
+    puts("PASS VK MESH | 32-bit pool totals rejected before allocation, .glb imports match their nodes");
     return 0;
 }

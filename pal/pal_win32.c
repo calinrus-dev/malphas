@@ -10,6 +10,7 @@
 #include "pal_audio.h"
 #include "pal_file.h"
 #include "pal_bench.h"
+#include "pal_import.h"
 #include "pal_asset_reload.h"
 #include "pal_win32_core.h"
 #include "pal_win32_host.h"
@@ -195,6 +196,10 @@ static LRESULT CALLBACK malphas_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         case WM_DESTROY:
             g_win32.running = 0;
             PostQuitMessage(0);
+            return 0;
+
+        case WM_DROPFILES:
+            pal_import_push_hdrop((HDROP)wp);
             return 0;
 
         case WM_SIZE: {
@@ -434,6 +439,7 @@ int main(int argc, char** argv) {
         else if (strcmp(argv[i], "--pak") == 0 && i + 1 < argc) pak_path = argv[++i];
         else if (strcmp(argv[i], "--resource-dir") == 0 && i + 1 < argc) resource_dir = argv[++i];
         else if (strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) screenshot_ppm = argv[++i];
+        else if (strcmp(argv[i], "--import") == 0 && i + 1 < argc) { ++i; pal_import_push(argv[i], strlen(argv[i])); }
         else if (strcmp(argv[i], "--max-frames") == 0 && i + 1 < argc) max_frames = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--swarm") == 0 && i + 1 < argc) swarm_n = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--swarm-mode") == 0 && i + 1 < argc) swarm_mode = (uint32_t)strtoul(argv[++i], NULL, 10);
@@ -626,6 +632,9 @@ int main(int argc, char** argv) {
     memset(&ai_bridge, 0, sizeof(ai_bridge));
     if (ai_rt) {
         pal_ai_fill_bridge(ai_rt, &ai_bridge);
+        ai_bridge.import_glb = pal_import_glb;
+        g_imports.renderer = vk_renderer;
+        if (hwnd) DragAcceptFiles(hwnd, TRUE);
         frame.ai_bridge_ptr = (uint64_t)(uintptr_t)&ai_bridge;
     }
 

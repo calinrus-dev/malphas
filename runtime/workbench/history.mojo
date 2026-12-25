@@ -4,7 +4,7 @@ from ecs.archetype import entity_index, INVALID_ENTITY
 from ui.ui import UiRect, ui_scroll_begin, ui_scroll_end, ui_id, ui_next_rect
 from workbench.arrange import CMD_ALIGN, CMD_DISTRIBUTE
 from workbench.commands import (
-    CMD_SPAWN, CMD_SPAWN_CHILD, CMD_SPAWN_PRIMITIVE, CMD_DUPLICATE, CMD_DELETE,
+    CMD_SPAWN, CMD_SPAWN_CHILD, CMD_SPAWN_PRIMITIVE, CMD_DUPLICATE, CMD_DELETE, CMD_IMPORT_GLB,
     CMD_SET_TRANSFORM, CMD_SET_ROTATION, CMD_SET_FIELD_F32, CMD_SET_SCENE_CHOICE, CMD_RESET_PROPERTIES,
     CMD_SET_COLOR, CMD_CYCLE_MATERIAL, CMD_TOGGLE_VELOCITY, CMD_TOGGLE_DATA, CMD_SET_VISIBILITY,
     CMD_CHECKPOINT_RESTORE, CMD_LOAD_SCENE, CMD_NEW_SCENE, CMD_ATTACH_SCENE_COMP, CMD_REPARENT,
@@ -17,6 +17,8 @@ from workbench.state import EditorWorldState, UndoEntry, fmt_str, fmt_u64, ui_la
 def describe_edit(action: UInt16) -> StaticString:
     if action == CMD_SPAWN or action == CMD_SPAWN_PRIMITIVE:
         return "Create object"
+    if action == CMD_IMPORT_GLB:
+        return "Import .glb"
     if action == CMD_SPAWN_CHILD:
         return "Create child"
     if action == CMD_REPLACE_MESH:

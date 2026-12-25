@@ -153,6 +153,8 @@ int32_t  malphas_vk_renderer_draw_frame(
     const char*        capture_ppm_path
 );
 int32_t  malphas_vk_renderer_load_pak(void* renderer, const char* pak_path);
+/* Adds the meshes of a .glb to the live pool. Returns 0, or -1 with the pool unchanged and a message in out->message. */
+int32_t  malphas_vk_renderer_import_glb(void* renderer, const char* path, MalphasGlbImport* out);
 int32_t  malphas_vk_renderer_reload_shaders(void* renderer, const MalphasVkCaps* caps, const char* shader_dir);
 int32_t  malphas_vk_renderer_set_swarm(void* renderer, uint32_t count, uint32_t mode);
 int32_t  malphas_vk_renderer_write_swarm_voxels(

@@ -204,6 +204,29 @@ typedef struct BdaBuffer {
     VkDeviceSize     size;
 } BdaBuffer;
 
+typedef struct TempMesh {
+    float*           pos;
+    GpuVertexAttr32* attr;
+    uint32_t*        idx;
+    uint32_t         vcount;
+    uint32_t         icount;
+    uint32_t         meshlet_count;
+    uint32_t         mat_index;
+    uint32_t         v_offset; /* first vertex and index in the pool */
+    uint32_t         i_offset;
+    uint32_t         in_host;  /* copied for the emissive table */
+    GpuMeshBounds32  bounds;
+} TempMesh;
+
+/* An imported .glb. Its meshes stay in host memory, because every load of the pool rebuilds the GPU copies. */
+typedef struct MeshImport {
+    struct MeshImport* next;
+    uint64_t           content_hash;
+    uint32_t           mesh_count;
+    TempMesh*          meshes; /* attr is the block of all three streams */
+    MalphasGlbImport   result;
+} MeshImport;
+
 #define FRAMES_IN_FLIGHT     2u
 #define MAX_SWAPCHAIN_IMAGES 8u
 #define UI_BUFFER_CAPACITY   16384u
@@ -350,6 +373,8 @@ typedef struct MalphasVkRenderer {
     uint32_t          mesh_count, material_count, pak_inst_count, pak_insts_seeded, outdoor_sky, sun_override_active, no_sun;
     uint32_t*         mesh_vcounts;
     uint8_t*          mesh_alpha_mask;
+    MeshImport*       imports;
+    char              pack_path[1024]; /* pack of the live pool, empty for the built-in meshes */
     GpuMeshBounds32*  mesh_bounds;
     MinstRecord64*    pak_insts;
     GpuLight64*       pak_lights;
@@ -552,6 +577,8 @@ void malphas_vk_fill_image_barrier2(
 );
 int32_t malphas_vk_device_init_common(MalphasVkRenderer* r, MalphasVkCaps* caps, PFN_vkGetInstanceProcAddr gipa);
 int32_t malphas_vk_renderer_create_finish(MalphasVkRenderer* r, MalphasVkCaps* caps, uint32_t width, uint32_t height, const char* shader_dir, const char* pak_path, void** out_renderer);
+uint8_t* malphas_vk_read_file(const char* path, size_t* out_size); /* free() the result */
+void    malphas_vk_imports_free(MeshImport* first);
 void    malphas_vk_mesh_apply_lights(const MalphasVkRenderer* r, GpuLightEnvHeader32* env);
 void    malphas_vk_mesh_seed_pak_instances(MalphasVkRenderer* r, uint32_t fi, uint32_t* io_dirty, uint32_t* io_draw);
 uint32_t malphas_vk_find_mem_type(const VkPhysicalDeviceMemoryProperties* mp, uint32_t type_bits, VkFlags req);

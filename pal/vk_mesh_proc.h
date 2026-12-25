@@ -1,7 +1,7 @@
 #ifndef MALPHAS_VK_MESH_PROC_H
 #define MALPHAS_VK_MESH_PROC_H
 
-/* Internal procedural fallback geometry builders included only by pal/vk_mesh.c. */
+/* Internal procedural fallback geometry and imported mesh lists, included only by pal/vk_mesh.c. */
 
 static void free_temp_meshes(TempMesh* arr, uint32_t count) {
     for (uint32_t i = 0u; i < count; ++i) {
@@ -9,6 +9,26 @@ static void free_temp_meshes(TempMesh* arr, uint32_t count) {
         free(arr[i].attr);
         free(arr[i].idx);
     }
+}
+
+void malphas_vk_imports_free(MeshImport* first) {
+    for (MeshImport* next; first; first = next) {
+        next = first->next;
+        for (uint32_t i = 0u; i < first->mesh_count; ++i) free(first->meshes[i].attr);
+        free(first->meshes);
+        free((void*)(uintptr_t)first->result.instances_ptr);
+        free(first);
+    }
+}
+
+/* Imported meshes take the slots after the pool's own. Those that no longer fit after a larger pack show mesh 0. */
+static uint32_t append_imports(const MalphasVkRenderer* r, TempMesh* meshes, uint32_t count) {
+    for (MeshImport* it = r->imports; it && count + it->mesh_count <= MAX_MESH_ASSETS; it = it->next) {
+        memcpy(meshes + count, it->meshes, it->mesh_count * sizeof(*meshes));
+        it->result.first_mesh_id = count;
+        count += it->mesh_count;
+    }
+    return count;
 }
 
 static void fill_unit_bounds(GpuMeshBounds32* b, const float* pos, uint32_t vcount) {

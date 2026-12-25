@@ -40,6 +40,7 @@ from workbench.command_types import (
     CMD_FOCUS_SELECTED,
     CMD_GROUP,
     CMD_LOAD_SCENE,
+    CMD_IMPORT_GLB,
     CMD_NEW_SCENE,
     CMD_NONE,
     CMD_OPEN_PROJECT,
@@ -82,6 +83,7 @@ from workbench.command_types import (
 )
 from workbench.commands_media import dispatch_media_command
 from workbench.commands_scene import dispatch_scene_command
+from workbench.glb_import import import_glb
 from workbench.mesh_edits import CMD_REPLACE_MESH
 from workbench.play_session import (
     build_mscene_camera,
@@ -158,7 +160,7 @@ def editor_dispatch_command(
             return CommandResult.fail(CMD_ERR_PIE_ACTIVE)
     if state.mode != EDITOR_MODE_EDIT and (
         cmd.kind == CMD_SAVE_SCENE or cmd.kind == CMD_LOAD_SCENE
-        or cmd.kind == CMD_NEW_SCENE or cmd.kind == CMD_OPEN_PROJECT
+        or cmd.kind == CMD_NEW_SCENE or cmd.kind == CMD_OPEN_PROJECT or cmd.kind == CMD_IMPORT_GLB
     ):
         editor_set_status(state, "Stop playback first", LOG_WARN)
         return CommandResult.fail(CMD_ERR_PIE_ACTIVE)
@@ -299,6 +301,9 @@ def editor_dispatch_command(
         if rc == VFS_OK:
             state.layout_dirty = 1
         return CommandResult.success() if rc == VFS_OK else CommandResult.fail()
+
+    if cmd.kind == CMD_IMPORT_GLB:
+        return import_glb(state, frame, UInt32(cmd.arg0) + 1, alloc_fn, free_fn)
 
     if cmd.kind == CMD_OPEN_PROJECT:
         if open_project(state, frame, Int(cmd.arg0), alloc_fn, free_fn):

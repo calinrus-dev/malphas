@@ -88,7 +88,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C7068617321
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C7068617322
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x6869657261726304
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
@@ -389,6 +389,7 @@ struct EditorWorldState(Copyable, Movable):
     var recovery: RecoverySession
     var layout_save_timer_s: Float32
     var layout_last_hash: UInt64
+    var glb_imported: Bool
 
     def __init__(out self):
         self.schema_hash = WORKBENCH_SCHEMA_HASH
@@ -555,6 +556,7 @@ struct EditorWorldState(Copyable, Movable):
         self.recovery = RecoverySession()
         self.layout_save_timer_s = 0.0
         self.layout_last_hash = 0
+        self.glb_imported = False
 
 
 @always_inline

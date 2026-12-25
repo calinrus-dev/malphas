@@ -183,6 +183,38 @@ typedef struct MALPHAS_ALIGN(8) MalphasAiStatus {
 
 MALPHAS_STATIC_ASSERT(sizeof(MalphasAiStatus) == 64, "MalphasAiStatus must be 64 bytes");
 
+/* One object of an imported .glb: a mesh that fits a unit cube around its origin, and its glTF material factors */
+typedef struct MalphasGlbInstance {
+    float    position[3];
+    float    size;
+    float    base_color[4];
+    float    emissive[3];
+    float    emissive_strength;
+    float    roughness;
+    float    metallic;
+    float    alpha_cutoff;
+    uint32_t alpha_mode; /* 0 = opaque, 1 = mask, 2 = blend */
+    uint32_t mesh;       /* added to first_mesh_id */
+} MalphasGlbInstance;
+
+MALPHAS_STATIC_ASSERT(sizeof(MalphasGlbInstance) == 68, "MalphasGlbInstance must be 68 bytes");
+
+/* The host owns the instances until the renderer is destroyed. */
+typedef struct MALPHAS_ALIGN(8) MalphasGlbImport {
+    uint64_t instances_ptr; /* const MalphasGlbInstance[instance_count] */
+    uint32_t instance_count;
+    uint32_t first_mesh_id;
+    uint32_t material_id;   /* neutral pool material that the instance factors multiply */
+    uint32_t reserved0;
+    char     message[104];  /* what was imported, or why the import failed */
+} MalphasGlbImport;
+
+MALPHAS_STATIC_ASSERT(sizeof(MalphasGlbImport) == 128, "MalphasGlbImport must be 128 bytes");
+
+/* The host queues the dropped files. Op 0 returns how many wait. Op 1 imports the next one and op 2 the last one again:
+ * 0 on success, -1 with a message on failure. */
+typedef int32_t (*MalphasImportGlbFn)(void* ctx, uint32_t op, void* out_import_128b);
+
 /* 64-byte Host AI Bridge vtable (pointed to by frame_state->ai_bridge_ptr; NULL in Player) */
 typedef struct MALPHAS_ALIGN(8) MalphasAiBridgeTable {
     void*                 ctx;
@@ -192,7 +224,7 @@ typedef struct MALPHAS_ALIGN(8) MalphasAiBridgeTable {
     MalphasAiPollToolFn   poll_tool_req;
     MalphasAiToolResultFn submit_tool_result;
     MalphasAiPublishCtxFn publish_scene_ctx;
-    uint64_t              reserved0;
+    MalphasImportGlbFn    import_glb;
 } MalphasAiBridgeTable;
 
 MALPHAS_STATIC_ASSERT(sizeof(MalphasAiBridgeTable) == 64 || sizeof(void*) != 8,
