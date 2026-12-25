@@ -1,4 +1,5 @@
 from std.bit import pop_count
+from std.memory import pack_bits
 from math.vec import TILE_WIDTH
 from ecs.registry import CompPlanarLayout
 from ecs.slab import (
@@ -66,16 +67,6 @@ def slab_slot_all_changed(slab_addr: UInt64, h: SlabHeader, slot: Int, since_epo
 
 
 @always_inline
-def slab_slot_tile_changed(slab_addr: UInt64, h: SlabHeader, slot: Int, tile: Int, since_epoch: UInt32) -> Bool:
-    if Int(h.entity_capacity) <= TILE_WIDTH:
-        return slab_slot_max_epoch(slab_addr, h, slot) > since_epoch
-    var te = slab_slot_tile_epochs(slab_addr, h, slot)[unsafe_offset=tile]
-    var uni = slab_slot_uniform_epoch(slab_addr, h, slot)
-    var eff = te if te >= uni else uni
-    return eff > since_epoch
-
-
-@always_inline
 def slab_slot_changed_mask(slab_addr: UInt64, h: SlabHeader, slot: Int, since_epoch: UInt32) -> UInt64:
     """Returns exact 64-bit changed-tile bitmask for hot blob slot `slot` since `since_epoch` (multi-reader safe)."""
     var n_ent = Int(h.entity_count)
@@ -85,23 +76,13 @@ def slab_slot_changed_mask(slab_addr: UInt64, h: SlabHeader, slot: Int, since_ep
         return 1
     if slab_slot_uniform_epoch(slab_addr, h, slot) > since_epoch:
         return tile_bitmask_all(n_ent)
-    var n_tiles = (n_ent + TILE_WIDTH - 1) >> 3
     var ep = slab_slot_tile_epochs(slab_addr, h, slot)
-    var v_ep = SIMD[DType.uint32, 8](since_epoch)
+    var v_since = SIMD[DType.uint32, 16](since_epoch)
     var mask: UInt64 = 0
-    var t = 0
-    while t + 8 <= n_tiles:
-        var cmp = ep.unsafe_load[width=8](t).gt(v_ep)
-        if cmp.reduce_or():
-            comptime for k in range(8):
-                if cmp[k]:
-                    mask |= UInt64(1) << UInt64(t + k)
-        t += 8
-    while t < n_tiles:
-        if ep[unsafe_offset=t] > since_epoch:
-            mask |= UInt64(1) << UInt64(t)
-        t += 1
-    return mask
+    # Epoch lanes are padded to 64 bytes, so a 16-tile load never leaves the lane.
+    for t in range(0, (n_ent + TILE_WIDTH - 1) >> 3, 16):
+        mask |= UInt64(pack_bits[DType.uint16](ep.unsafe_load[width=16](t).gt(v_since))) << UInt64(t)
+    return mask & tile_bitmask_all(n_ent)
 
 
 @always_inline
@@ -161,30 +142,6 @@ def slab_mark_all_slots(
     var n_blobs = Int(slab_header(slab_addr)[].blob_col_count)
     for s in range(1, n_blobs):
         slab_slot_mark_all(slab_addr, s, entity_count, epoch)
-
-
-@always_inline
-def slab_carry_row_epochs(src_slab: UInt64, src_row: Int, dst_slab: UInt64, dst_row: Int):
-    """After a row moves, its new tile keeps every per-slot epoch and dirty channel that the old tile had."""
-    ref sh = slab_header(src_slab)[]
-    var dh = slab_header(dst_slab)
-    var s_tile = (src_row >> 3) & 63
-    var d_bit = UInt64(1) << UInt64((dst_row >> 3) & 63)
-    dh[].slab_flags |= sh.slab_flags & SLAB_FLAG_HAS_SYNCED_ENTS
-    if ((sh.dirty_ch1_kinematics >> UInt64(s_tile)) & 1) != 0:
-        dh[].dirty_ch1_kinematics |= d_bit
-    if ((sh.dirty_ch2_render >> UInt64(s_tile)) & 1) != 0:
-        dh[].dirty_ch2_render |= d_bit
-    if ((sh.dirty_cold_mask >> UInt64(s_tile)) & 1) != 0:
-        dh[].dirty_cold_mask |= d_bit
-    if sh.cold_max_epoch > dh[].cold_max_epoch:
-        dh[].cold_max_epoch = sh.cold_max_epoch
-    for s in range(1, Int(sh.blob_col_count)):
-        var epoch = slab_slot_max_epoch(src_slab, sh, s)
-        if Int(sh.entity_capacity) > TILE_WIDTH:
-            epoch = max(slab_slot_tile_epochs(src_slab, sh, s)[unsafe_offset=s_tile], slab_slot_uniform_epoch(src_slab, sh, s))
-        if epoch != 0 and not slab_slot_tile_changed(dst_slab, dh[], s, (dst_row >> 3) & 63, epoch - 1):
-            slab_slot_mark_row(dst_slab, s, dst_row, epoch)
 
 
 @always_inline
@@ -411,7 +368,6 @@ def slab_copy_row_same_mask(
     blob_planar_mask: UInt32 = 0,
     blob_comp_ids: SIMD[DType.uint8, 32] = SIMD[DType.uint8, 32](0),
     planar_layouts_addr: UInt64 = 0,
-    uniform_4b_leaves: Int = 0,
 ):
     """General O(active_cols + hot_blob/planar_cols) row copy between chunks with identical schema."""
     var sh = slab_header(src_slab)[]
@@ -421,12 +377,6 @@ def slab_copy_row_same_mask(
     var d_base = slab_planar_base(dst_slab, dh)
     var s_stride = Int(sh.col_stride_64) << 6
     var d_stride = Int(dh.col_stride_64) << 6
-    if uniform_4b_leaves > 0 and sh.active_col_mask == 0:
-        for c in range(uniform_4b_leaves):
-            Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=d_base + c * d_stride)[unsafe_offset=dst_row] = (
-                Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=s_base + c * s_stride)[unsafe_offset=src_row]
-            )
-        return
     var n_cols = Int(pop_count(sh.active_col_mask))
     for c in range(n_cols):
         Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=d_base + c * d_stride)[unsafe_offset=dst_row] = (

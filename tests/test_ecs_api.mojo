@@ -886,6 +886,57 @@ def test_hierarchy_runs_down_chains_of_consecutive_rows() raises:
         assert_equal(world.get[WorldPos](ents[i]).value().x, expected)
 
 
+def test_hierarchy_row_layouts_reach_every_node() raises:
+    var layouts: List[List[Int]] = [[1, -1, -1, 2], [-1, 0, 1, -1, -1, 4, 5, 6, 7, 8, 3]]
+    for fan in range(1, 10):                # nine roots, then `fan` consecutive children under each row
+        var tree = List[Int]()
+        for i in range(9 + 27 * fan):
+            tree.append(-1 if i < 9 else (i - 9) // fan)
+        layouts.append(tree^)
+    for parents in layouts:
+        var n = len(parents)
+        var world = _make_world()
+        var in_place = _make_world()        # local and world positions share one column
+        var ents = List[Entity]()
+        var alone = List[Entity]()
+        for i in range(n):
+            var pos = Pos(Float32(i + 1), Float32(2 * i), -1.0)
+            ents.append(world.spawn(pos, WorldPos(0.0, 0.0, 0.0)))
+            alone.append(in_place.spawn(pos))
+        for i in range(n):
+            if parents[i] >= 0:
+                assert_true(world.reparent(ents[i], ents[parents[i]]))
+                assert_true(in_place.reparent(alone[i], alone[parents[i]]))
+        assert_equal(in_place.propagate_hierarchy[Pos, Pos](), UInt32(n))
+        var moved = world.query[Read[WorldPos], Changed[WorldPos]]()
+        for watched in range(2):            # the second pass moves the first row and all below it, and stamps them
+            _ = world.set(ents[0], Pos(Float32(1 + 50 * watched), 0.0, -1.0))
+            assert_equal(world.propagate_hierarchy[Pos, WorldPos](), UInt32(n))
+            var moves = 0
+            for i in range(n):
+                var x = 0
+                var y = 0
+                var z = 0
+                var below = False
+                var j = i
+                while j >= 0:
+                    x += j + 1
+                    y += 2 * j
+                    z -= 1
+                    below = below or j == 0
+                    j = parents[j]
+                moves += Int(below)
+                var w = world.get[WorldPos](ents[i]).value()
+                assert_true(w.x == Float32(x + (50 * watched if below else 0)) and w.y == Float32(y) and w.z == Float32(z))
+                var p = in_place.get[Pos](alone[i]).value()
+                assert_true(p.x == Float32(x) and p.y == Float32(y) and p.z == Float32(z))
+            var stamped = _Check.rows(moved, world)
+            assert_true(moves <= stamped <= n)
+            _ = world.advance_epoch()
+        _ = world.propagate_hierarchy[Pos, WorldPos]()
+        assert_equal(_Check.rows(moved, world), 0)
+
+
 def test_hierarchy_with_more_than_65535_slab_pairs() raises:
     comptime KIDS = 70000
     var world = _make_world(KIDS + 8)

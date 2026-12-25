@@ -23,6 +23,8 @@ comptime WAVE_SAME_PARENT: UInt32 = 1
 comptime WAVE_FANOUT_1: UInt32 = 2
 comptime WAVE_FANOUT_2: UInt32 = 3
 comptime WAVE_ROOT_COPY: UInt32 = 4
+comptime WAVE_ROOT_CHAIN: UInt32 = 5
+comptime WAVE_FANOUT_K: UInt32 = 6
 
 
 @always_inline
@@ -68,7 +70,8 @@ struct WaveOp(TrivialRegisterPassable):
 
     var self_row: UInt16
     var parent_row: UInt16
-    var count: UInt32
+    var count: UInt16
+    var fan: UInt16
 
 
 @always_inline
@@ -91,7 +94,8 @@ def _resolve_3f_cols(world: EcsWorld, s: UInt64, cid: Int) -> Tuple[UInt64, UInt
     return (slab_blob_col_addr(s, sh, slot, arch_p[].blob_elem_sizes, arch_p[].blob_planar_mask), UInt64(slot))
 
 
-@always_inline
+# Out of line: a scan needs it once per slab pair, and inlined it takes registers from the loop over the nodes.
+@no_inline
 def _resolve_batch(world: EcsWorld, s: UInt64, ps: UInt64, local_cid: Int, world_cid: Int) -> WaveBatch:
     var lc = _resolve_3f_cols(world, s, local_cid)
     var wc = _resolve_3f_cols(world, s, world_cid)
@@ -133,137 +137,179 @@ def _entity_continues_parent(world: EcsWorld, entity_id: UInt64) -> Bool:
     return _continues_parent(world.depth_bucket_at(d), Int(ws1) - 1, Int(world.depth_counts()[unsafe_offset=d]))
 
 
+@always_inline
+def _depth_at(world: EcsWorld, s: UInt64, row: Int) -> Int:
+    if row >= Int(slab_header(s)[].entity_count):
+        return 0
+    return world.entities()[unsafe_offset=Int(entity_index(slab_col_entity_ids(s)[unsafe_offset=row]))].depth()
+
+
+@no_inline
+def _root_chain_rows(world: EcsWorld, s: UInt64, root_row: Int) -> Int:
+    """Rows of the chain that a root heads, or 0 if its first child does not continue it."""
+    var eids = slab_col_entity_ids(s)
+    var rows = Int(slab_header(s)[].entity_count)
+    var end = root_row + 1
+    while end < rows and _entity_continues_parent(world, eids[unsafe_offset=end]):
+        end += 1
+    return end - root_row if end > root_row + 1 else 0
+
+
+@always_inline
+def _parent_chain_covers(world: EcsWorld, n: HierarchyNode, d: Int) -> Bool:
+    """True if the chain that holds the parent of `n` runs through `n`, which continues that parent."""
+    if d == 1:
+        # Same test as at depth 0: a root heads a chain if it has a node and the row after its child is at depth 2.
+        return (
+            _depth_at(world, n.self_slab, Int(n.self_row) + 1) == 2
+            and world.wave_slot_of(Int(entity_index(n.parent_entity))) != 0
+        )
+    return _entity_continues_parent(world, n.parent_entity)
+
+
+@always_inline
+def _is_child(n0: HierarchyNode, nk: HierarchyNode, parent: Int, child: Int) -> Bool:
+    """True if `nk` lies `child` rows below `n0` and its parent `parent` rows below the parent of `n0`."""
+    return (
+        Int(nk.parent_row) == Int(n0.parent_row) + parent
+        and Int(nk.self_row) == Int(n0.self_row) + child
+        and nk.self_slab == n0.self_slab
+        and nk.parent_slab == n0.parent_slab
+    )
+
+
+@fieldwise_init
+struct WavePlanWriter(TrivialRegisterPassable):
+    """Appends ops and batches to the plan buffer. Counts what does not fit."""
+
+    var op_at: Int
+    var batch_at: Int
+    var batch_cnt: Int
+    var op_cnt: Int
+    var upd: Int
+
+    @always_inline
+    def add_batch(mut self, batch: WaveBatch):
+        self.batch_at -= size_of[WaveBatch]()
+        self.batch_cnt += 1
+        if self.op_at <= self.batch_at:
+            Pointer[WaveBatch, MutUntrackedOrigin](unsafe_from_address=self.batch_at)[] = batch
+
+    @always_inline
+    def add_op(mut self, op: WaveOp):
+        if self.op_at + size_of[WaveOp]() <= self.batch_at:
+            Pointer[WaveOp, MutUntrackedOrigin](unsafe_from_address=self.op_at)[] = op
+            Pointer[WaveBatch, MutUntrackedOrigin](unsafe_from_address=self.batch_at)[].op_count += 1
+        self.op_at += size_of[WaveOp]()
+        self.op_cnt += 1
+
+
+@no_inline
+def _scan_depth[roots: Bool](world: EcsWorld, mut plan: WavePlanWriter, d: Int, local_cid: Int, world_cid: Int):
+    """Compiles one depth bucket. Apart for the roots, so that neither loop keeps the state of the other in registers."""
+    var cnt = Int(world.depth_counts()[unsafe_offset=d])
+    var bd = world.depth_bucket_at(d)
+    var last_s: UInt64 = 0
+    var last_ps: UInt64 = 0
+    var batch = WaveBatch(0, 0, 0, 0, 0, 0, 0, 0, 0)
+    var new_pair = True
+    var i = 0
+    while i < cnt:
+        var n0 = bd[unsafe_offset=i]
+        var s = n0.self_slab
+        if s == 0:
+            i += 1
+            continue
+        var ps = n0.parent_slab
+        var chained = not roots and _continues_parent(bd, i, cnt)
+        # The chain that holds the parent already runs through this row.
+        if chained and _parent_chain_covers(world, n0, d):
+            i += 1
+            continue
+        if s != last_s or ps != last_ps:
+            batch = _resolve_batch(world, s, ps, local_cid, world_cid)
+            last_s = s
+            last_ps = ps
+            new_pair = True
+        if batch.s_local == 0 or batch.s_world == 0:
+            i += 1
+            continue
+        var r0 = Int(n0.self_row)
+        var pr0 = Int(n0.parent_row)
+        var mode = WAVE_CHAIN
+        var run = 1
+        var nodes = 1
+        var fan = 1
+        # A parent without the world component contributes nothing, as if the child were a root.
+        if roots or ps == 0 or batch.p_world == 0:
+            mode = WAVE_ROOT_COPY
+            pr0 = 0
+            while i + run < cnt:
+                var nk = bd[unsafe_offset=i + run]
+                if nk.self_slab != s or nk.parent_slab != ps or Int(nk.self_row) != r0 + run:
+                    break
+                run += 1
+            nodes = run
+            comptime if roots:
+                var chain = 0
+                if _depth_at(world, s, r0 + run + 1) == 2:
+                    chain = _root_chain_rows(world, s, r0 + run - 1)
+                if chain > 0 and run > 1:
+                    # The last root heads a chain: leave it for the next op.
+                    run -= 1
+                    nodes = run
+                elif chain > 0 or (run == 1 and batch.mode == WAVE_ROOT_CHAIN and not new_pair):
+                    mode = WAVE_ROOT_CHAIN
+                    run = max(chain, 1)
+        elif chained:
+            var eids = slab_col_entity_ids(s)
+            var rows = Int(slab_header(s)[].entity_count)
+            while r0 + run < rows and _entity_continues_parent(world, eids[unsafe_offset=r0 + run]):
+                run += 1
+        else:
+            while i + run < cnt and _is_child(n0, bd[unsafe_offset=i + run], 0, run):
+                run += 1
+            nodes = run
+            if run > 1 or (batch.mode == WAVE_SAME_PARENT and not new_pair):
+                mode = WAVE_SAME_PARENT
+            if run <= TILE_WIDTH:
+                # Whole parents that follow with as many children each.
+                var parents = 1
+                var end = run
+                var k = 0
+                while i + end < cnt and _is_child(n0, bd[unsafe_offset=i + end], parents, end):
+                    end += 1
+                    k += 1
+                    if k == run:
+                        k = 0
+                        parents += 1
+                if parents >= (3 if run == 1 else 2 if run == 2 else 4):
+                    mode = WAVE_FANOUT_1 if run == 1 else WAVE_FANOUT_2 if run == 2 else WAVE_FANOUT_K
+                    fan = run
+                    run = parents
+                    nodes = parents * fan
+        if new_pair or mode != batch.mode:
+            new_pair = False
+            batch.mode = mode
+            plan.add_batch(batch)
+        plan.add_op(WaveOp(UInt16(r0), UInt16(pr0), UInt16(run), UInt16(fan)))
+        plan.upd += max(nodes, run)
+        i += nodes
+
+
 def _scan_wave_plan(world: EcsWorld, buf: Int, buf_bytes: Int, local_cid: Int, world_cid: Int) -> WavePlanHeader:
     """Compiles the depth buckets into the buffer. Counts what does not fit, so the caller can size a new one."""
-    var d_cnts = world.depth_counts()
-    var d_ptrs = world.depth_level_ptrs()
-    var op_at = buf + size_of[WavePlanHeader]()
-    var batch_at = buf + buf_bytes
-    var batch_cnt = 0
-    var op_cnt = 0
-    var upd: UInt32 = 0
-
+    var plan = WavePlanWriter(buf + size_of[WavePlanHeader](), buf + buf_bytes, 0, 0, 0)
     for d in range(MAX_DEPTH_LEVELS):
-        var cnt = Int(d_cnts[unsafe_offset=d])
-        if cnt == 0 or d_ptrs[unsafe_offset=d] == 0:
+        if world.depth_counts()[unsafe_offset=d] == 0 or world.depth_level_ptrs()[unsafe_offset=d] == 0:
             continue
-        var last_s: UInt64 = 0
-        var last_ps: UInt64 = 0
-        var batch = WaveBatch(0, 0, 0, 0, 0, 0, 0, 0, 0)
-        var new_pair = True
-        var bd = world.depth_bucket_at(d)
-        var i = 0
-        while i < cnt:
-            var n0 = bd[unsafe_offset=i]
-            var s = n0.self_slab
-            if s == 0:
-                i += 1
-                continue
-            var ps = n0.parent_slab
-            var chained = _continues_parent(bd, i, cnt)
-            # The chain that holds the parent already runs through this row.
-            if chained and _entity_continues_parent(world, n0.parent_entity):
-                i += 1
-                continue
-            if s != last_s or ps != last_ps:
-                batch = _resolve_batch(world, s, ps, local_cid, world_cid)
-                last_s = s
-                last_ps = ps
-                new_pair = True
-            if batch.s_local == 0 or batch.s_world == 0:
-                i += 1
-                continue
-            var r0 = Int(n0.self_row)
-            var pr0 = Int(n0.parent_row)
-            var mode = WAVE_CHAIN
-            var run = 1
-            var nodes = 1
-            var updated = 0
-            # A parent without the world component contributes nothing, as if the child were a root.
-            if ps == 0 or batch.p_world == 0:
-                mode = WAVE_ROOT_COPY
-                pr0 = 0
-                while i + run < cnt:
-                    var nk = bd[unsafe_offset=i + run]
-                    if nk.self_slab != s or nk.parent_slab != ps or Int(nk.self_row) != r0 + run:
-                        break
-                    run += 1
-                nodes = run
-            elif chained:
-                var eids = slab_col_entity_ids(s)
-                var rows = Int(slab_header(s)[].entity_count)
-                while r0 + run < rows and _entity_continues_parent(world, eids[unsafe_offset=r0 + run]):
-                    run += 1
-                updated = run
-            else:
-                while i + run < cnt:
-                    var nk = bd[unsafe_offset=i + run]
-                    if (
-                        nk.self_slab != s
-                        or nk.parent_slab != ps
-                        or Int(nk.parent_row) != pr0
-                        or Int(nk.self_row) != r0 + run
-                    ):
-                        break
-                    run += 1
-                nodes = run
-                if run > 1 or (batch.mode == WAVE_SAME_PARENT and not new_pair):
-                    mode = WAVE_SAME_PARENT
-                if run == 2:
-                    var f2 = 1
-                    while i + (f2 + 1) * 2 <= cnt:
-                        var na = bd[unsafe_offset=i + f2 * 2]
-                        var nb = bd[unsafe_offset=i + f2 * 2 + 1]
-                        if (
-                            na.self_slab != s
-                            or na.parent_slab != ps
-                            or nb.self_slab != s
-                            or nb.parent_slab != ps
-                            or Int(na.self_row) != r0 + f2 * 2
-                            or Int(nb.self_row) != r0 + f2 * 2 + 1
-                            or Int(na.parent_row) != pr0 + f2
-                            or Int(nb.parent_row) != pr0 + f2
-                        ):
-                            break
-                        f2 += 1
-                    if f2 >= 2:
-                        mode = WAVE_FANOUT_2
-                        run = f2
-                        nodes = f2 * 2
-                elif run == 1:
-                    var f1 = 1
-                    while i + f1 < cnt:
-                        var nk = bd[unsafe_offset=i + f1]
-                        if (
-                            nk.self_slab != s
-                            or nk.parent_slab != ps
-                            or Int(nk.self_row) != r0 + f1
-                            or Int(nk.parent_row) != pr0 + f1
-                        ):
-                            break
-                        f1 += 1
-                    if f1 >= 3:
-                        mode = WAVE_FANOUT_1
-                        run = f1
-                        nodes = f1
-            if new_pair or mode != batch.mode:
-                new_pair = False
-                batch.mode = mode
-                batch_at -= size_of[WaveBatch]()
-                batch_cnt += 1
-                if op_at <= batch_at:
-                    Pointer[WaveBatch, MutUntrackedOrigin](unsafe_from_address=batch_at)[] = batch
-            if op_at + size_of[WaveOp]() <= batch_at:
-                Pointer[WaveOp, MutUntrackedOrigin](unsafe_from_address=op_at)[] = WaveOp(
-                    UInt16(r0), UInt16(pr0), UInt32(run)
-                )
-                Pointer[WaveBatch, MutUntrackedOrigin](unsafe_from_address=batch_at)[].op_count += 1
-            op_at += size_of[WaveOp]()
-            op_cnt += 1
-            upd += UInt32(max(nodes, updated))
-            i += nodes
-
-    return WavePlanHeader(UInt32(batch_cnt), UInt32(op_cnt), upd, _pack_wave_cids(local_cid, world_cid))
+        if d == 0:
+            _scan_depth[True](world, plan, d, local_cid, world_cid)
+        else:
+            _scan_depth[False](world, plan, d, local_cid, world_cid)
+    return WavePlanHeader(
+        UInt32(plan.batch_cnt), UInt32(plan.op_cnt), UInt32(plan.upd), _pack_wave_cids(local_cid, world_cid)
+    )
 
 
 @always_inline
@@ -379,30 +425,104 @@ def _run_chains[mark: Bool](b: WaveBatch, ops: Pointer[WaveOp, MutUntrackedOrigi
 
 
 @no_inline
+def _run_root_chains[mark: Bool](b: WaveBatch, ops: Pointer[WaveOp, MutUntrackedOrigin]) -> UInt64:
+    """Chains that start at a root. With no parent columns to hold, there are registers left to store four rows at once."""
+    var c = WaveColumns[mark](b)
+    for i in range(Int(b.op_count)):
+        var op = ops[unsafe_offset=i]
+        # -0.0 is the additive identity: a root keeps the exact bits of its local position.
+        var x: Float32 = -0.0
+        var y: Float32 = -0.0
+        var z: Float32 = -0.0
+        var r = Int(op.self_row)
+        var end = r + Int(op.count)
+        while r + 4 <= end:
+            var x0 = x + c.lx[unsafe_offset=r]
+            var y0 = y + c.ly[unsafe_offset=r]
+            var z0 = z + c.lz[unsafe_offset=r]
+            var x1 = x0 + c.lx[unsafe_offset=r + 1]
+            var y1 = y0 + c.ly[unsafe_offset=r + 1]
+            var z1 = z0 + c.lz[unsafe_offset=r + 1]
+            var x2 = x1 + c.lx[unsafe_offset=r + 2]
+            var y2 = y1 + c.ly[unsafe_offset=r + 2]
+            var z2 = z1 + c.lz[unsafe_offset=r + 2]
+            x = x2 + c.lx[unsafe_offset=r + 3]
+            y = y2 + c.ly[unsafe_offset=r + 3]
+            z = z2 + c.lz[unsafe_offset=r + 3]
+            c.store(
+                r,
+                SIMD[DType.float32, 4](x0, x1, x2, x),
+                SIMD[DType.float32, 4](y0, y1, y2, y),
+                SIMD[DType.float32, 4](z0, z1, z2, z),
+            )
+            r += 4
+        while r < end:
+            x += c.lx[unsafe_offset=r]
+            y += c.ly[unsafe_offset=r]
+            z += c.lz[unsafe_offset=r]
+            c.store(r, x, y, z)
+            r += 1
+    return c.moved
+
+
+@always_inline
+def _add_to_run[mark: Bool](mut c: WaveColumns[mark], first: Int, end: Int, px: Float32, py: Float32, pz: Float32):
+    var row = first
+    while row + 8 <= end:
+        c.add(row, SIMD[DType.float32, 8](px), SIMD[DType.float32, 8](py), SIMD[DType.float32, 8](pz))
+        row += 8
+    if row + 4 <= end:
+        c.add(row, SIMD[DType.float32, 4](px), SIMD[DType.float32, 4](py), SIMD[DType.float32, 4](pz))
+        row += 4
+    if row + 2 <= end:
+        c.add(row, SIMD[DType.float32, 2](px), SIMD[DType.float32, 2](py), SIMD[DType.float32, 2](pz))
+        row += 2
+    if row < end:
+        c.add(row, px, py, pz)
+
+
+@no_inline
 def _run_siblings[mark: Bool](b: WaveBatch, ops: Pointer[WaveOp, MutUntrackedOrigin]) -> UInt64:
     var c = WaveColumns[mark](b)
-    var wpx = _column(b.p_world, b.p_stride, 0)
-    var wpy = _column(b.p_world, b.p_stride, 1)
-    var wpz = _column(b.p_world, b.p_stride, 2)
+    var px = _column(b.p_world, b.p_stride, 0)
+    var py = _column(b.p_world, b.p_stride, 1)
+    var pz = _column(b.p_world, b.p_stride, 2)
     for i in range(Int(b.op_count)):
         var op = ops[unsafe_offset=i]
         var pr = Int(op.parent_row)
-        var px = wpx[unsafe_offset=pr]
-        var py = wpy[unsafe_offset=pr]
-        var pz = wpz[unsafe_offset=pr]
         var row = Int(op.self_row)
-        var end = row + Int(op.count)
-        while row + 8 <= end:
-            c.add(row, SIMD[DType.float32, 8](px), SIMD[DType.float32, 8](py), SIMD[DType.float32, 8](pz))
-            row += 8
-        if row + 4 <= end:
-            c.add(row, SIMD[DType.float32, 4](px), SIMD[DType.float32, 4](py), SIMD[DType.float32, 4](pz))
-            row += 4
-        if row + 2 <= end:
-            c.add(row, SIMD[DType.float32, 2](px), SIMD[DType.float32, 2](py), SIMD[DType.float32, 2](pz))
-            row += 2
-        if row < end:
-            c.add(row, px, py, pz)
+        _add_to_run(c, row, row + Int(op.count), px[unsafe_offset=pr], py[unsafe_offset=pr], pz[unsafe_offset=pr])
+    return c.moved
+
+
+@no_inline
+def _run_fanout_k[mark: Bool](b: WaveBatch, ops: Pointer[WaveOp, MutUntrackedOrigin]) -> UInt64:
+    var c = WaveColumns[mark](b)
+    var px = _column(b.p_world, b.p_stride, 0)
+    var py = _column(b.p_world, b.p_stride, 1)
+    var pz = _column(b.p_world, b.p_stride, 2)
+    for i in range(Int(b.op_count)):
+        var op = ops[unsafe_offset=i]
+        var fan = Int(op.fan)
+        var row = Int(op.self_row)
+        var pr = Int(op.parent_row)
+        var end = row + Int(op.count) * fan
+        # Eight rows per parent: the children of the next one overwrite the excess. `mark` would see it as a move, and
+        # a column that is both local and world would add it.
+        if not mark and b.s_local != b.s_world:
+            while row + 8 <= end:
+                c.add(
+                    row,
+                    SIMD[DType.float32, 8](px[unsafe_offset=pr]),
+                    SIMD[DType.float32, 8](py[unsafe_offset=pr]),
+                    SIMD[DType.float32, 8](pz[unsafe_offset=pr]),
+                )
+                row += fan
+                pr += 1
+        while row < end:
+            _add_to_run(c, row, row + fan, px[unsafe_offset=pr], py[unsafe_offset=pr], pz[unsafe_offset=pr])
+            row += fan
+            pr += 1
     return c.moved
 
 
@@ -494,8 +614,12 @@ def _execute_wave_plan[mark: Bool](world: EcsWorld) -> UInt32:
         var moved: UInt64
         if b.mode == WAVE_CHAIN:
             moved = _run_chains[mark](b, ops)
+        elif b.mode == WAVE_ROOT_CHAIN:
+            moved = _run_root_chains[mark](b, ops)
         elif b.mode == WAVE_SAME_PARENT:
             moved = _run_siblings[mark](b, ops)
+        elif b.mode == WAVE_FANOUT_K:
+            moved = _run_fanout_k[mark](b, ops)
         elif b.mode == WAVE_FANOUT_1:
             moved = _run_fanout_1[mark](b, ops)
         elif b.mode == WAVE_FANOUT_2:
