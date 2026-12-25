@@ -116,6 +116,14 @@ void malphas_vk_renderer_set_env(void* renderer, const MalphasBenchConfig* bench
     r->exposure = bench->exposure;
     r->sun_override_active = bench->sun_override;
     if (bench->sun_override) memcpy(r->sun_override_dir, bench->sun_dir, sizeof(r->sun_override_dir));
+    if (bench->particle_burst) {
+        const MalphasParticleEmitter burst = {
+            .pos = { 0.0f, 1.8f, 0.0f }, .radius = 0.05f, .dir = { 0.0f, 1.0f, 0.0f }, .speed = 5.0f,
+            .color = { 9.0f, 3.6f, 0.9f }, .size = 0.012f, .spread = 0.6f, .lifetime = 4.0f, .gravity = 9.81f,
+            .drag = 0.4f, .restitution = 0.5f, .floor_y = 0.0f, .stretch = 0.02f, .count = bench->particle_burst
+        };
+        if (malphas_vk_particles_emit(r, &burst) != 0) fprintf(stderr, "warn: --particles %u rejected\n", burst.count);
+    }
 }
 int32_t malphas_vk_renderer_load_hdri(void* renderer, const char* shader_dir, const char* hdri_path) { return malphas_vk_ibl_load((MalphasVkRenderer*)renderer, shader_dir, hdri_path); }
 int32_t malphas_vk_renderer_set_skin_palette(void* renderer, uint32_t skin_slot, const float* mat3x4_12f, uint32_t bone_count) { return malphas_vk_skin_set_external_palette((MalphasVkRenderer*)renderer, skin_slot, mat3x4_12f, bone_count); }
@@ -492,6 +500,7 @@ void malphas_vk_renderer_destroy(void* renderer) {
         fprintf(stderr, "LOCAL_SHADOWS | resolve_rt=%u\n", r->local_shadow_rt);
         fprintf(stderr, "SCENE_COVERAGE | sdf=%u frames=%u last_partial=%u\n",
                 r->sdf_instances, r->scene_frames, r->last_partial_frame);
+        if (malphas_vk_particles_active(r)) fprintf(stderr, "GPU_PARTICLES | alive=%u\n", malphas_vk_particles_alive(r));
         fprintf(stderr, "RT_SCENE | packed=%u seeded=%u tlas=%u capacity=%u\n",
                 r->pak_inst_count, r->pak_insts_seeded, r->rt_tlas_instances, r->rt_tlas_capacity);
         fprintf(stderr,

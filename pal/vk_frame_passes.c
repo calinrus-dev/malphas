@@ -27,6 +27,7 @@ static void add_post_and_resolve_passes(
     uint32_t              r_motion,
     uint32_t              r_hdr,
     uint32_t              r_swap,
+    uint32_t              r_particles,
     MalphasVkFramePasses* out
 ) {
     out->p_resolve = malphas_rg_add_pass(
@@ -36,6 +37,10 @@ static void add_post_and_resolve_passes(
     malphas_rg_pass_use(rg, out->p_resolve, r_hiz, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
     malphas_rg_pass_use(rg, out->p_resolve, r_sirius, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
     malphas_rg_pass_use(rg, out->p_resolve, out->post_ready ? r_hdr : r_swap, MALPHAS_RG_USAGE_COLOR_WRITE);
+    if (r_particles != UINT32_MAX) {
+        malphas_rg_pass_use(rg, out->p_resolve, r_particles, MALPHAS_RG_USAGE_INDIRECT_READ);
+        malphas_rg_pass_use(rg, out->p_resolve, r_particles, MALPHAS_RG_USAGE_VERTEX_READ);
+    }
 
     if (out->post_ready) {
         if (out->taa_ready) {
@@ -148,7 +153,15 @@ void malphas_vk_build_frame_graph(
     if (out->spec_ready) malphas_rg_pass_use(rg, out->p_sir_upd, r_hiz, MALPHAS_RG_USAGE_COMPUTE_READ);
     malphas_rg_pass_use(rg, out->p_sir_upd, r_sirius, MALPHAS_RG_USAGE_COMPUTE_RW);
 
-    add_post_and_resolve_passes(r, rg, r_vis, r_depth, r_hiz, r_sirius, r_motion, r_hdr, r_swap, out);
+    uint32_t r_particles = UINT32_MAX;
+    if (out->post_ready && malphas_vk_particles_active(r)) {
+        /* The SDF clipmap needs no edge: the barrier after its update already covers every later compute pass. */
+        r_particles = malphas_rg_add_resource(rg, MALPHAS_RG_RES_BUFFER, 1u, 0ULL, 256ULL, 0, 0u, 1u, VK_IMAGE_LAYOUT_UNDEFINED);
+        out->p_particles = malphas_rg_add_pass(rg, "ParticleStep", MALPHAS_RG_PASS_COMPUTE, 1u);
+        malphas_rg_pass_use(rg, out->p_particles, r_particles, MALPHAS_RG_USAGE_COMPUTE_RW);
+    }
+
+    add_post_and_resolve_passes(r, rg, r_vis, r_depth, r_hiz, r_sirius, r_motion, r_hdr, r_swap, r_particles, out);
 
     out->p_present = malphas_rg_add_pass(rg, "Present", MALPHAS_RG_PASS_TRANSFER, 1u);
     malphas_rg_pass_use(
@@ -336,6 +349,7 @@ static void record_post_passes(
 ) {
     const MalphasRgPlan* rg = &r->rg_plan;
     malphas_vk_spec_record_forward_alpha(r, cb, pc, vp_x, vp_y, vp_w, vp_h);
+    if (fp->p_particles != UINT32_MAX) malphas_vk_particles_record_draw(r, cb, fi, vp_x, vp_y, vp_w, vp_h);
     malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[fp->p_resolve].ts_end, 1u);
     if (fp->taa_ready) {
         malphas_vk_rg_emit_pass_barriers(r, cb, rg, fp->p_taa);
@@ -408,6 +422,13 @@ void malphas_vk_record_shading_and_ui_passes(
     const MalphasRgPlan* rg = &r->rg_plan;
 
     malphas_vk_sirius_record_passes(r, cb, fi, pc, frame, dirty_count, ray_slots, fp);
+
+    if (fp->p_particles != UINT32_MAX) {
+        malphas_vk_rg_emit_pass_barriers(r, cb, rg, fp->p_particles);
+        malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[fp->p_particles].ts_begin, 0u);
+        malphas_vk_particles_record_step(r, cb, fi, frame->dt_seconds);
+        malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[fp->p_particles].ts_end, 1u);
+    }
 
     malphas_vk_rg_emit_pass_barriers(r, cb, rg, fp->p_resolve);
     malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[fp->p_resolve].ts_begin, 0u);

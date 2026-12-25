@@ -180,6 +180,14 @@ typedef struct VkQueryPoolCreateInfo {
 } VkQueryPoolCreateInfo;
 MALPHAS_STATIC_ASSERT(sizeof(VkQueryPoolCreateInfo) == 32, "QueryPoolCreateInfo size");
 
+typedef struct VkDrawIndirectCommand {
+    uint32_t vertexCount;
+    uint32_t instanceCount;
+    uint32_t firstVertex;
+    uint32_t firstInstance;
+} VkDrawIndirectCommand;
+MALPHAS_STATIC_ASSERT(sizeof(VkDrawIndirectCommand) == 16, "DrawIndirectCommand size");
+
 typedef struct VkDrawIndexedIndirectCommand {
     uint32_t indexCount;
     uint32_t instanceCount;

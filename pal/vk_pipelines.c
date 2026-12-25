@@ -413,7 +413,7 @@ int32_t malphas_vk_build_gfx_pipeline(
     return r->create_gfx_pipes(r->device, 0, 1u, &gp, NULL, out_pipe) == VK_SUCCESS ? 0 : -1;
 }
 
-enum { CORE_COMPUTE_PIPES = 8u, PIPELINE_JOBS = CORE_COMPUTE_PIPES + 9u };
+enum { CORE_COMPUTE_PIPES = 8u, PIPELINE_JOBS = CORE_COMPUTE_PIPES + 10u };
 
 typedef struct PipelineWork {
     MalphasVkRenderer*          r;
@@ -450,6 +450,7 @@ static void pipeline_job(void* ctx, uint32_t begin, uint32_t end, uint32_t worke
         case 6u: if (malphas_vk_build_gfx_pipeline(r, w->ui_vs, w->ui_fs, r->ui_layout, r->swap_format, 0, 0u, 1u, &r->ui_pipe) != 0) rc = -21; break;
         case 7u: if (malphas_vk_swarm_create_pipelines(r, w->shader_dir) != 0) rc = -29; break;
         case 8u: (void)malphas_vk_skin_create_pipeline(r, w->shader_dir); break;
+        case 9u: (void)malphas_vk_particles_create_pipelines(r, w->shader_dir); break;
         default: {
             const uint32_t c = i - (PIPELINE_JOBS - CORE_COMPUTE_PIPES);
             if (w->comp[c].stage.module &&
@@ -619,6 +620,7 @@ void malphas_vk_destroy_pipelines(MalphasVkRenderer* r) {
     malphas_vk_sirius_destroy_pipelines(r);
     malphas_vk_rt_destroy_pipeline(r);
     malphas_vk_swarm_destroy_pipelines(r);
+    malphas_vk_particles_destroy_pipelines(r);
     if (r->vis_pipe)               { r->destroy_pipe(r->device, r->vis_pipe, NULL);               r->vis_pipe = 0; }
     if (r->resolve_pipe)           { r->destroy_pipe(r->device, r->resolve_pipe, NULL);           r->resolve_pipe = 0; }
     if (r->resolve_rt_pipe)        { r->destroy_pipe(r->device, r->resolve_rt_pipe, NULL);        r->resolve_rt_pipe = 0; }

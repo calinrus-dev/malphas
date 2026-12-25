@@ -215,7 +215,7 @@ pixi run baker --in assets/malphas_sanctum.glb --out build/assets/example.mpak
 pixi run baker --inspect build/assets/example.mpak
 ```
 
-To look at a `.glb` without a bake, drop it on the Workbench window. Static `KHR_lights_punctual` nodes replace the Player spot and default sun. Joint animation accepts dense `LINEAR` keys. See [the import guide](docs/ASSETS.md), [external voxel GPU Swarm contract](docs/VOXEL_GPU_SWARM.md), and [native hot-reload](docs/HOT_RELOAD.md).
+To look at a `.glb` without a bake, drop it on the Workbench window. Static `KHR_lights_punctual` nodes replace the Player spot and default sun. Joint animation accepts dense `LINEAR` keys. See [the import guide](docs/ASSETS.md), [external voxel GPU Swarm contract](docs/VOXEL_GPU_SWARM.md), [GPU particles](docs/ARCHITECTURE.md#36-gpu-particles), and [native hot-reload](docs/HOT_RELOAD.md).
 
 ### SDK Memory &amp; Player Lifecycle Contracts
 
