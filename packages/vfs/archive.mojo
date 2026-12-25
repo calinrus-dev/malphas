@@ -1,4 +1,4 @@
-from std.memory import OpaquePointer
+from std.memory import OpaquePointer, bitcast, unsafe_memcpy
 from std.sys import size_of
 
 # Standalone VFS callbacks & error codes (zero engine dependencies).
@@ -127,8 +127,7 @@ def vfs_copy_bytes(dst_addr: UInt64, src_addr: UInt64, byte_len: UInt64):
         return
     var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(dst_addr))
     var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(src_addr))
-    for i in range(Int(byte_len)):
-        dst[unsafe_offset=i] = src[unsafe_offset=i]
+    unsafe_memcpy(dest=dst, src=src, count=Int(byte_len))
 @always_inline
 def vfs_zero_bytes(dst_addr: UInt64, byte_len: UInt64):
     if byte_len == 0 or dst_addr == 0:
@@ -136,25 +135,26 @@ def vfs_zero_bytes(dst_addr: UInt64, byte_len: UInt64):
     var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(dst_addr))
     for i in range(Int(byte_len)):
         dst[unsafe_offset=i] = 0
+# One unaligned little-endian load or store per field. Byte-wise forms stay byte-wise in the editor core,
+# which is lowered at -O0.
 @always_inline
 def vfs_rd_u16_le(base: Pointer[UInt8, ImmAnyOrigin], off: Int) -> UInt16:
-    return UInt16(base[unsafe_offset=off]) | (UInt16(base[unsafe_offset=off + 1]) << 8)
+    return bitcast[DType.uint16, 1](base.unsafe_load[width=2](off))
 @always_inline
 def vfs_rd_u32_le(base: Pointer[UInt8, ImmAnyOrigin], off: Int) -> UInt32:
-    return UInt32(base[unsafe_offset=off]) | (UInt32(base[unsafe_offset=off + 1]) << 8) | (UInt32(base[unsafe_offset=off + 2]) << 16) | (UInt32(base[unsafe_offset=off + 3]) << 24)
+    return bitcast[DType.uint32, 1](base.unsafe_load[width=4](off))
 @always_inline
 def vfs_rd_u64_le(base: Pointer[UInt8, ImmAnyOrigin], off: Int) -> UInt64:
-    return UInt64(vfs_rd_u32_le(base, off)) | (UInt64(vfs_rd_u32_le(base, off + 4)) << 32)
+    return bitcast[DType.uint64, 1](base.unsafe_load[width=8](off))
 @always_inline
 def vfs_wr_u16_le(base: Pointer[UInt8, MutUntrackedOrigin], off: Int, val: UInt16):
-    base[unsafe_offset=off] = UInt8(val & 0xFF); base[unsafe_offset=off + 1] = UInt8((val >> 8) & 0xFF)
+    base.unsafe_store(off, bitcast[DType.uint8, 2](val))
 @always_inline
 def vfs_wr_u32_le(base: Pointer[UInt8, MutUntrackedOrigin], off: Int, val: UInt32):
-    base[unsafe_offset=off] = UInt8(val & 0xFF); base[unsafe_offset=off + 1] = UInt8((val >> 8) & 0xFF)
-    base[unsafe_offset=off + 2] = UInt8((val >> 16) & 0xFF); base[unsafe_offset=off + 3] = UInt8((val >> 24) & 0xFF)
+    base.unsafe_store(off, bitcast[DType.uint8, 4](val))
 @always_inline
 def vfs_wr_u64_le(base: Pointer[UInt8, MutUntrackedOrigin], off: Int, val: UInt64):
-    vfs_wr_u32_le(base, off, UInt32(val & 0xFFFFFFFF)); vfs_wr_u32_le(base, off + 4, UInt32((val >> 32) & 0xFFFFFFFF))
+    base.unsafe_store(off, bitcast[DType.uint8, 8](val))
 @always_inline
 def vfs_fnv1a_64_bytes[o: Origin](ptr: Pointer[UInt8, o], byte_len: Int) -> UInt64:
     var h: UInt64 = 0xCBF29CE484222325
@@ -174,36 +174,28 @@ def vfs_fnv1a_64_span[o: ImmOrigin](data: Span[UInt8, o]) -> UInt64:
 def vfs_rd_u16_span[o: ImmOrigin](data: Span[UInt8, o], off: Int) -> Optional[UInt16]:
     if off < 0 or off + 2 > len(data):
         return None
-    return UInt16(data[off]) | (UInt16(data[off + 1]) << 8)
+    return bitcast[DType.uint16, 1](data.unsafe_ptr().unsafe_load[width=2](off))
 
 
 @always_inline
 def vfs_rd_u32_span[o: ImmOrigin](data: Span[UInt8, o], off: Int) -> Optional[UInt32]:
     if off < 0 or off + 4 > len(data):
         return None
-    return (
-        UInt32(data[off])
-        | (UInt32(data[off + 1]) << 8)
-        | (UInt32(data[off + 2]) << 16)
-        | (UInt32(data[off + 3]) << 24)
-    )
+    return bitcast[DType.uint32, 1](data.unsafe_ptr().unsafe_load[width=4](off))
 
 
 @always_inline
 def vfs_rd_u64_span[o: ImmOrigin](data: Span[UInt8, o], off: Int) -> Optional[UInt64]:
-    var lo = vfs_rd_u32_span(data, off)
-    var hi = vfs_rd_u32_span(data, off + 4)
-    if not lo or not hi:
+    if off < 0 or off > len(data) - 8:
         return None
-    return UInt64(lo.value()) | (UInt64(hi.value()) << 32)
+    return bitcast[DType.uint64, 1](data.unsafe_ptr().unsafe_load[width=8](off))
 
 
 @always_inline
 def vfs_wr_u16_span[o: MutOrigin](data: Span[UInt8, o], off: Int, val: UInt16) -> Bool:
     if off < 0 or off + 2 > len(data):
         return False
-    data[off] = UInt8(val & 0xFF)
-    data[off + 1] = UInt8((val >> 8) & 0xFF)
+    data.unsafe_ptr().unsafe_store(off, bitcast[DType.uint8, 2](val))
     return True
 
 
@@ -211,10 +203,7 @@ def vfs_wr_u16_span[o: MutOrigin](data: Span[UInt8, o], off: Int, val: UInt16) -
 def vfs_wr_u32_span[o: MutOrigin](data: Span[UInt8, o], off: Int, val: UInt32) -> Bool:
     if off < 0 or off + 4 > len(data):
         return False
-    data[off] = UInt8(val & 0xFF)
-    data[off + 1] = UInt8((val >> 8) & 0xFF)
-    data[off + 2] = UInt8((val >> 16) & 0xFF)
-    data[off + 3] = UInt8((val >> 24) & 0xFF)
+    data.unsafe_ptr().unsafe_store(off, bitcast[DType.uint8, 4](val))
     return True
 
 
@@ -222,8 +211,7 @@ def vfs_wr_u32_span[o: MutOrigin](data: Span[UInt8, o], off: Int, val: UInt32) -
 def vfs_wr_u64_span[o: MutOrigin](data: Span[UInt8, o], off: Int, val: UInt64) -> Bool:
     if off < 0 or off + 8 > len(data):
         return False
-    _ = vfs_wr_u32_span(data, off, UInt32(val & 0xFFFFFFFF))
-    _ = vfs_wr_u32_span(data, off + 4, UInt32((val >> 32) & 0xFFFFFFFF))
+    data.unsafe_ptr().unsafe_store(off, bitcast[DType.uint8, 8](val))
     return True
 
 
@@ -446,14 +434,7 @@ def mpak_write_finish(mut w: MpakWriter, free_fn: VfsFreeFn, mut out_total_bytes
             if toc[unsafe_offset=i].path_hash == toc[unsafe_offset=i - 1].path_hash:
                 mpak_write_abort(w, free_fn)
                 return VFS_ERR_DUPLICATE
-        for i in range(count):
-            var e = toc[unsafe_offset=i]
-            var off = Int(toc_offset) + i * Int(MPAK_TOC_ENTRY_BYTES)
-            vfs_wr_u64_le(out_u8, off, e.path_hash)
-            vfs_wr_u64_le(out_u8, off + 8, e.data_offset)
-            vfs_wr_u64_le(out_u8, off + 16, e.data_size)
-            vfs_wr_u32_le(out_u8, off + 24, e.kind)
-            vfs_wr_u32_le(out_u8, off + 28, e.flags)
+        vfs_copy_bytes(w.out_buf_ptr + toc_offset, w.toc_scratch_ptr, toc_bytes)
     var total_size = toc_offset + toc_bytes
     var toc_csum = vfs_fnv1a_64_bytes(out_u8.unsafe_offset(Int(toc_offset)), Int(toc_bytes))
     vfs_wr_u64_le(out_u8, 0, MPAK_MAGIC)

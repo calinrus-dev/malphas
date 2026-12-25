@@ -124,37 +124,37 @@ def sdf_clipmap_sample_cascade(
 ) -> Float32:
     """Trilinearly samples a single cascade of the 128^3 SNORM8 SDF clipmap."""
     var vox = voxels.unsafe_ptr()
-    var dim = Int(hdr.dim)
+    comptime F4 = SIMD[DType.float32, 4]
+    comptime I4 = SIMD[DType.int32, 4]
+    var dim = Int32(hdr.dim)
     var vsize = hdr.base_voxel_size * Float32(1 << cascade)
     var max_d = vsize * hdr.range_voxels
-    var half = Float32(dim) * Float32(0.5)
-    var gx = (pos.x - hdr.origin_x) / vsize + half - Float32(0.5)
-    var gy = (pos.y - hdr.origin_y) / vsize + half - Float32(0.5)
-    var gz = (pos.z - hdr.origin_z) / vsize + half - Float32(0.5)
+    var origin = F4(hdr.origin_x, hdr.origin_y, hdr.origin_z, 0.0)
+    var g = (F4(pos.x, pos.y, pos.z, 0.0) - origin) / vsize + Float32(dim) * Float32(0.5) - Float32(0.5)
+    var lo = g.clamp(0.0, Float32(dim - 2)).cast[DType.int32]()
+    var f = (g - lo.cast[DType.float32]()).clamp(0.0, 1.0)
 
-    var x0 = min(max(Int(gx), 0), dim - 2)
-    var y0 = min(max(Int(gy), 0), dim - 2)
-    var z0 = min(max(Int(gz), 0), dim - 2)
-    var fx = min(max(gx - Float32(x0), Float32(0.0)), Float32(1.0))
-    var fy = min(max(gy - Float32(y0), Float32(0.0)), Float32(1.0))
-    var fz = min(max(gz - Float32(z0), Float32(0.0)), Float32(1.0))
-
-    var d000 = sdf_dequantize_snorm8(vox[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0, y0, z0)], max_d)
-    var d100 = sdf_dequantize_snorm8(vox[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0 + 1, y0, z0)], max_d)
-    var d010 = sdf_dequantize_snorm8(vox[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0, y0 + 1, z0)], max_d)
-    var d110 = sdf_dequantize_snorm8(vox[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0 + 1, y0 + 1, z0)], max_d)
-    var d001 = sdf_dequantize_snorm8(vox[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0, y0, z0 + 1)], max_d)
-    var d101 = sdf_dequantize_snorm8(vox[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0 + 1, y0, z0 + 1)], max_d)
-    var d011 = sdf_dequantize_snorm8(vox[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0, y0 + 1, z0 + 1)], max_d)
-    var d111 = sdf_dequantize_snorm8(vox[unsafe_offset=sdf_voxel_slot(hdr, cascade, x0 + 1, y0 + 1, z0 + 1)], max_d)
-
-    var c00 = d000 + fx * (d100 - d000)
-    var c10 = d010 + fx * (d110 - d010)
-    var c01 = d001 + fx * (d101 - d001)
-    var c11 = d011 + fx * (d111 - d011)
-    var c0 = c00 + fy * (c10 - c00)
-    var c1 = c01 + fy * (c11 - c01)
-    return c0 + fz * (c1 - c0)
+    # Slots as in sdf_voxel_slot, wrapped once per axis for the eight corners.
+    var w0 = lo + round(origin / vsize).cast[DType.int32]()
+    w0 = I4(w0[0] % dim, w0[1] % dim, w0[2] % dim, 0)
+    var w1 = (w0 + 1).eq(dim).select(I4(0), w0 + 1)
+    var stride = Int(dim)
+    var z0 = (cascade * stride + Int(w0[2])) * stride
+    var z1 = (cascade * stride + Int(w1[2])) * stride
+    var y0 = Int(w0[1])
+    var y1 = Int(w1[1])
+    var rows = SIMD[DType.int, 4]((z0 + y0) * stride, (z0 + y1) * stride, (z1 + y0) * stride, (z1 + y1) * stride)
+    var near = SIMD[DType.int8, 4](0)
+    var far = SIMD[DType.int8, 4](0)
+    comptime for k in range(4):
+        near[k] = vox[unsafe_offset=Int(rows[k]) + Int(w0[0])]
+        far[k] = vox[unsafe_offset=Int(rows[k]) + Int(w1[0])]
+    var dn = near.cast[DType.float32]() * Float32(1.0 / 127.0) * max_d
+    var df = far.cast[DType.float32]() * Float32(1.0 / 127.0) * max_d
+    var cx = dn + f[0] * (df - dn)
+    var c0 = cx[0] + f[1] * (cx[1] - cx[0])
+    var c1 = cx[2] + f[1] * (cx[3] - cx[2])
+    return c0 + f[2] * (c1 - c0)
 
 
 def sdf_clipmap_sphere_trace(

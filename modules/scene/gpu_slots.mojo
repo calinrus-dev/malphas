@@ -2,7 +2,7 @@
 
 from std.memory import OpaquePointer
 from std.sys import size_of
-from ecs.archetype import INVALID_ENTITY, WorldHookFn, entity_index, make_entity_id
+from ecs.archetype import INVALID_ENTITY, WorldHookFn, entity_index
 from ecs.registry import LifecycleFn
 from ecs.slab import (
     COL_GPU_SLOT,
@@ -11,6 +11,7 @@ from ecs.slab import (
     DIRTY_CH_RENDER,
     DIRTY_CH_XFORM,
     INVALID_GPU_SLOT,
+    slab_col_entity_ids,
     slab_col_u32,
     slab_has_col,
     slab_header,
@@ -97,6 +98,12 @@ def _ensure_owners_backing(mut table: GpuSlotTable, alloc_fn_addr: UInt64, max_e
     return True
 
 
+def _clear_owners(mut table: GpuSlotTable):
+    """Drops every owner. The entries from `active_count` on are always 0."""
+    table.owners()[: Int(table.active_count)].fill(0)
+    table.active_count = 0
+
+
 def _gpu_slot_on_add(world_addr: UInt64, hook_ctx: UInt64, entity_id: UInt64, comp_id: UInt32) abi("C"):
     _ = hook_ctx
     _ = comp_id
@@ -174,8 +181,7 @@ def scene_gpu_slots_on_reset(world_addr: UInt64, free_fn_addr: UInt64) abi("C"):
     if not found:
         return
     ref table = found.value()[]
-    table.owners().fill(0)
-    table.active_count = 0
+    _clear_owners(table)
 
 
 def scene_gpu_slots_on_destroy(world_addr: UInt64, free_fn_addr: UInt64) abi("C"):
@@ -203,30 +209,30 @@ def scene_gpu_slots_rebuild(mut world: EcsWorld) -> Bool:
     if not found:
         return False
     ref table = found.value()[]
-    table.owners().fill(0)
-    table.active_count = 0
+    _clear_owners(table)
 
-    var ents = world.entities()
-    var lim = min(Int(world.next_entity_index), Int(world.max_entities))
+    var archs = world.archetypes()
     var max_slot_plus_one: UInt32 = 0
     var count: UInt32 = 0
-    for idx in range(1, lim):
-        var rec = ents[unsafe_offset=idx]
-        if not rec.is_alive() or rec.slab_ptr == 0:
-            continue
-        var hdr = slab_header(rec.slab_ptr)[]
-        if (hdr.comp_mask & COMP_RENDER) == 0 or not slab_has_col(hdr, COL_GPU_SLOT):
+    for a in range(Int(world.archetype_count)):
+        ref arch = archs[unsafe_offset=a]
+        if (arch.comp_mask & COMP_RENDER) == 0 or arch.entity_count == 0:
             continue
         if not _ensure_owners_backing(table, world.alloc_fn_addr, world.max_entities):
             return False
-        var slot = slab_col_u32(rec.slab_ptr, COL_GPU_SLOT)[unsafe_offset=Int(rec.row_in_slab)]
-        if slot == INVALID_GPU_SLOT or slot >= table.capacity:
-            continue
-        var eid = make_entity_id(UInt32(idx), world.generation_of(idx))
-        table.owners()[Int(slot)] = eid
-        count += 1
-        if slot + 1 > max_slot_plus_one:
-            max_slot_plus_one = slot + 1
+        var owners = table.owners()
+        var cur = arch.head_slab_ptr
+        while cur != 0:
+            var ids = slab_col_entity_ids(cur)
+            var slots = slab_col_u32(cur, COL_GPU_SLOT)
+            for row in range(Int(slab_header(cur)[].entity_count)):
+                var slot = slots[unsafe_offset=row]
+                if slot == INVALID_GPU_SLOT or slot >= table.capacity:
+                    continue
+                owners[Int(slot)] = ids[unsafe_offset=row]
+                count += 1
+                max_slot_plus_one = max(max_slot_plus_one, slot + 1)
+            cur = slab_header(cur)[].next_slab_ptr
     table.active_count = max_slot_plus_one if max_slot_plus_one >= count else count
     return True
 
@@ -302,6 +308,8 @@ def scene_restore_draw_order(src: EcsWorld, mut dst: EcsWorld) -> Bool:
     var n = Int(min(st.active_count, dt.active_count))
     for i in range(n):
         var eid = src_owners[i]
+        if eid == dst_owners[i] and eid != INVALID_ENTITY:
+            continue
         if not ecs_is_alive(dst, eid):
             exact = False
             continue

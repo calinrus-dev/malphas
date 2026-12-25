@@ -5,6 +5,8 @@ dead-pass culling, minimal Vulkan 1.3 synchronization2 barriers, and
 disjoint-lifetime transient VRAM aliasing offsets with zero heap allocation.
 """
 
+from std.bit import count_trailing_zeros
+
 comptime RG_MAX_PASSES: Int = 32
 comptime RG_MAX_RESOURCES: Int = 48
 comptime RG_MAX_ACCESSES: Int = 128
@@ -415,120 +417,75 @@ def rg_compile(mut rg: RenderGraph) -> Int32:
         rg.compiled = 1
         return 0
 
-    var adj_arr = Array[UInt32, RG_MAX_PASSES](fill=UInt32(0))
-    var rev_arr = Array[UInt32, RG_MAX_PASSES](fill=UInt32(0))
-    var indeg_arr = Array[UInt32, RG_MAX_PASSES](fill=UInt32(0))
-    var lw_arr = Array[UInt32, RG_MAX_RESOURCES](fill=RG_NONE)
-    var lr_arr = Array[UInt32, RG_MAX_RESOURCES](fill=UInt32(0))
+    # Bit q of preds[p] is set when pass p must run after pass q.
+    var preds_arr = Array[UInt32, RG_MAX_PASSES](fill=UInt32(0))
+    var writer_arr = Array[UInt32, RG_MAX_RESOURCES](fill=UInt32(0))
+    var readers_arr = Array[UInt32, RG_MAX_RESOURCES](fill=UInt32(0))
 
-    var adj = adj_arr.unsafe_ptr()
-    var rev = rev_arr.unsafe_ptr()
-    var indeg = indeg_arr.unsafe_ptr()
-    var lw = lw_arr.unsafe_ptr()
-    var lr = lr_arr.unsafe_ptr()
+    var preds = preds_arr.unsafe_ptr()
+    var writer = writer_arr.unsafe_ptr()
+    var readers = readers_arr.unsafe_ptr()
     var p_ptr = rg.passes.unsafe_ptr()
     var r_ptr = rg.resources.unsafe_ptr()
     var a_ptr = rg.accesses.unsafe_ptr()
     var ee_ptr = rg.explicit_edges.unsafe_ptr()
 
-    # 1. Explicit edges + implicit RAW/WAR/WAW hazard edges
-    for p in range(np):
-        var mask = ee_ptr[unsafe_offset=p]
-        for q in range(np):
-            if (mask & (UInt32(1) << UInt32(q))) != 0:
-                if p == q:
-                    return -3
-                if (adj[unsafe_offset=p] & (UInt32(1) << UInt32(q))) == 0:
-                    adj[unsafe_offset=p] |= (UInt32(1) << UInt32(q))
-                    rev[unsafe_offset=q] |= (UInt32(1) << UInt32(p))
-                    indeg[unsafe_offset=q] += 1
-
-    for p in range(np):
-        var pass_d = p_ptr[unsafe_offset=p]
-        for ai in range(Int(pass_d.access_count)):
-            var ac = a_ptr[unsafe_offset=Int(pass_d.access_start) + ai]
-            var rid = Int(ac.resource_id)
-            var us = rg_usage_to_vk(ac.usage, r_ptr[unsafe_offset=rid].kind)
-            var prev_w = lw[unsafe_offset=rid]
-            if prev_w != RG_NONE and Int(prev_w) != p:
-                if (adj[unsafe_offset=Int(prev_w)] & (UInt32(1) << UInt32(p))) == 0:
-                    adj[unsafe_offset=Int(prev_w)] |= (UInt32(1) << UInt32(p))
-                    rev[unsafe_offset=p] |= (UInt32(1) << prev_w)
-                    indeg[unsafe_offset=p] += 1
-            if us.is_write != 0:
-                var rmask = lr[unsafe_offset=rid]
-                for q in range(np):
-                    if (rmask & (UInt32(1) << UInt32(q))) != 0 and q != p:
-                        if (adj[unsafe_offset=q] & (UInt32(1) << UInt32(p))) == 0:
-                            adj[unsafe_offset=q] |= (UInt32(1) << UInt32(p))
-                            rev[unsafe_offset=p] |= (UInt32(1) << UInt32(q))
-                            indeg[unsafe_offset=p] += 1
-                lw[unsafe_offset=rid] = UInt32(p)
-                lr[unsafe_offset=rid] = 0
-            else:
-                lr[unsafe_offset=rid] |= (UInt32(1) << UInt32(p))
-
-    # 2. Reverse reachability from side-effect & imported-write roots (dead-pass culling)
+    # 1. Explicit edges + implicit RAW/WAR/WAW hazard edges. Side effects and imported writes are the live roots.
     var live_mask: UInt32 = 0
-    var q_arr = Array[UInt32, RG_MAX_PASSES](fill=UInt32(0))
-    var q_ptr = q_arr.unsafe_ptr()
-    var qh: Int = 0
-    var qt: Int = 0
     for p in range(np):
-        var pass_d = p_ptr[unsafe_offset=p]
-        var is_root = pass_d.side_effect != 0
-        if not is_root:
-            for ai in range(Int(pass_d.access_count)):
-                var ac = a_ptr[unsafe_offset=Int(pass_d.access_start) + ai]
-                var rs = r_ptr[unsafe_offset=Int(ac.resource_id)]
-                var us = rg_usage_to_vk(ac.usage, rs.kind)
-                if us.is_write != 0 and rs.imported != 0:
-                    is_root = True
-                    break
+        var bit = UInt32(1) << UInt32(p)
+        var outs = ee_ptr[unsafe_offset=p]
+        if (outs & bit) != 0:
+            return -3
+        while outs != 0:
+            preds[unsafe_offset=Int(count_trailing_zeros(outs))] |= bit
+            outs &= outs - 1
+
+        var is_root = p_ptr[unsafe_offset=p].side_effect != 0
+        var start = Int(p_ptr[unsafe_offset=p].access_start)
+        var before: UInt32 = 0
+        for ai in range(start, start + Int(p_ptr[unsafe_offset=p].access_count)):
+            var ac = a_ptr[unsafe_offset=ai]
+            var rid = Int(ac.resource_id)
+            before |= writer[unsafe_offset=rid]
+            if rg_usage_to_vk(ac.usage, r_ptr[unsafe_offset=rid].kind).is_write != 0:
+                before |= readers[unsafe_offset=rid]
+                writer[unsafe_offset=rid] = bit
+                readers[unsafe_offset=rid] = 0
+                is_root = is_root or r_ptr[unsafe_offset=rid].imported != 0
+            else:
+                readers[unsafe_offset=rid] |= bit
+        preds[unsafe_offset=p] |= before & ~bit
         if is_root:
-            live_mask |= (UInt32(1) << UInt32(p))
-            q_ptr[unsafe_offset=qt] = UInt32(p)
-            qt += 1
+            live_mask |= bit
 
-    while qh < qt:
-        var cur = Int(q_ptr[unsafe_offset=qh])
-        qh += 1
-        var deps = rev[unsafe_offset=cur]
-        for d in range(np):
-            if (deps & (UInt32(1) << UInt32(d))) != 0 and (live_mask & (UInt32(1) << UInt32(d))) == 0:
-                live_mask |= (UInt32(1) << UInt32(d))
-                q_ptr[unsafe_offset=qt] = UInt32(d)
-                qt += 1
+    # 2. Reverse reachability from the roots (dead-pass culling)
+    var pending = live_mask
+    while pending != 0:
+        var found = preds[unsafe_offset=Int(count_trailing_zeros(pending))] & ~live_mask
+        live_mask |= found
+        pending = (pending & (pending - 1)) | found
 
-    # 3. Kahn topological sort preserving declaration order among ready passes
-    var done_mask: UInt32 = 0
-    var placed: Int = 0
+    # 3. Topological sort preserving declaration order among ready passes
+    var todo = UInt32.max >> UInt32(RG_MAX_PASSES - np)
     var live_pass_count: UInt32 = 0
     var eo_ptr = rg.exec_order.unsafe_ptr()
-    while placed < np:
-        var pick: Int = -1
-        for p in range(np):
-            if (done_mask & (UInt32(1) << UInt32(p))) == 0 and indeg[unsafe_offset=p] == 0:
-                pick = p
-                break
-        if pick < 0:
+    while todo != 0:
+        var waiting = todo
+        while waiting != 0 and (preds[unsafe_offset=Int(count_trailing_zeros(waiting))] & todo) != 0:
+            waiting &= waiting - 1
+        if waiting == 0:
             return -3
-        done_mask |= (UInt32(1) << UInt32(pick))
-        placed += 1
-        var pd = p_ptr[unsafe_offset=pick]
-        if (live_mask & (UInt32(1) << UInt32(pick))) != 0:
-            var eo = live_pass_count
+        var pick = Int(count_trailing_zeros(waiting))
+        var bit = UInt32(1) << UInt32(pick)
+        todo ^= bit
+        if (live_mask & bit) != 0:
+            eo_ptr[unsafe_offset=Int(live_pass_count)] = UInt32(pick)
+            p_ptr[unsafe_offset=pick].exec_order = live_pass_count
+            p_ptr[unsafe_offset=pick].is_live = 1
             live_pass_count += 1
-            eo_ptr[unsafe_offset=Int(eo)] = UInt32(pick)
-            pd.exec_order = eo
-            pd.is_live = 1
         else:
-            pd.is_live = 0
-        p_ptr[unsafe_offset=pick] = pd
-        var outs = adj[unsafe_offset=pick]
-        for nxt in range(np):
-            if (outs & (UInt32(1) << UInt32(nxt))) != 0:
-                indeg[unsafe_offset=nxt] -= 1
+            p_ptr[unsafe_offset=pick].is_live = 0
 
     # 4. Lifetime analysis
     var track_arr = Array[RgResTrack, RG_MAX_RESOURCES](fill=RgResTrack.empty())
@@ -600,6 +557,7 @@ def rg_compile(mut rg: RenderGraph) -> Int32:
 
     # 6. Minimal Vulkan 1.3 synchronization2 barrier synthesis
     var barrier_count: UInt32 = 0
+    var used_transients: UInt64 = 0
     var b_ptr = rg.barriers.unsafe_ptr()
     for eo in range(Int(live_pass_count)):
         var pid = Int(eo_ptr[unsafe_offset=eo])
@@ -619,10 +577,14 @@ def rg_compile(mut rg: RenderGraph) -> Int32:
             var reuse_stage = VK_STAGE2_NONE
             var reuse_access = VK_ACCESS2_NONE
             if tr.used == 0 and rd.imported == 0:
-                for o in range(nr):
+                var others = used_transients
+                used_transients |= UInt64(1) << UInt64(rid)
+                while others != 0:
+                    var o = Int(count_trailing_zeros(others))
+                    others &= others - 1
                     var od = r_ptr[unsafe_offset=o]
                     if (
-                        od.imported == 0 and track[unsafe_offset=o].used != 0 and od.last_exec < rd.first_exec
+                        od.last_exec < rd.first_exec
                         and rd.alias_offset < od.alias_offset + od.size_bytes and od.alias_offset < rd.alias_offset + rd.size_bytes
                     ):
                         reuse_stage |= track[unsafe_offset=o].stage
@@ -681,5 +643,5 @@ def rg_compile(mut rg: RenderGraph) -> Int32:
 
 
 def verify_render_graph_layouts():
-    comptime assert RG_MAX_PASSES >= 16 and RG_MAX_RESOURCES >= 32 and RG_MAX_BARRIERS >= 64
+    comptime assert RG_MAX_PASSES >= 16 and 32 <= RG_MAX_RESOURCES <= 64 and RG_MAX_BARRIERS >= 64
 

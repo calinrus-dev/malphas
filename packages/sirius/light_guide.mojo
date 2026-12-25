@@ -53,16 +53,8 @@ struct PathThroughput(TrivialRegisterPassable):
 @always_inline
 def unpack_rgb9e5(packed: UInt32) -> Vec3f:
     """Unpacks shared-exponent 32-bit RGB9E5 into linear non-negative HDR RGB."""
-    if packed == 0:
-        return Vec3f(0.0, 0.0, 0.0)
-    var exp_bias = Int((packed >> 27) & 0x1F) - 15 - 9
-    var scale: Float32 = 1.0
-    if exp_bias >= 0:
-        for _ in range(exp_bias):
-            scale *= 2.0
-    else:
-        for _ in range(-exp_bias):
-            scale *= 0.5
+    # 2^(e - 15 - 9), built from its exponent bits: 127 - 24 = 103.
+    var scale = bitcast[DType.float32, 1](((packed >> 27) + 103) << 23)
     var r = Float32(packed & 0x1FF) * scale
     var g = Float32((packed >> 9) & 0x1FF) * scale
     var b = Float32((packed >> 18) & 0x1FF) * scale
@@ -133,14 +125,15 @@ def guide_normal_bins(normal: Vec3f) -> Tuple[UInt32, UInt32]:
     var y = abs(normal.y)
     var z = abs(normal.z)
     var m = max(x, max(y, z))
-    var n = normal
     if m * m > Float32(0.96) * (x * x + y * y + z * z):
-        n = Vec3f(
-            normal.x if x == m else Float32(0.0),
-            normal.y if y == m else Float32(0.0),
-            normal.z if z == m else Float32(0.0),
-        )
-    var uv = clarberg_oct_encode(n)
+        # Bins of clarberg_oct_encode for the six axes.
+        if x == m:
+            return (UInt32(7) if normal.x > 0.0 else UInt32(0), UInt32(4))
+        if y == m:
+            return (UInt32(4), UInt32(7) if normal.y > 0.0 else UInt32(0))
+        var pole = UInt32(4) if normal.z > 0.0 else UInt32(7)
+        return (pole, pole)
+    var uv = clarberg_oct_encode(normal)
     return (
         UInt32(min(max(Int(uv.x * 8.0), 0), 7)),
         UInt32(min(max(Int(uv.y * 8.0), 0), 7)),
@@ -284,30 +277,11 @@ struct LightGuideCell(TrivialRegisterPassable):
         self.key = key
         self.sample_count = sample_count
         self.frame_age = frame_age
-        self.bins_r0 = (
-            UInt32(bins[0])
-            | (UInt32(bins[1]) << 8)
-            | (UInt32(bins[2]) << 16)
-            | (UInt32(bins[3]) << 24)
-        )
-        self.bins_r1 = (
-            UInt32(bins[4])
-            | (UInt32(bins[5]) << 8)
-            | (UInt32(bins[6]) << 16)
-            | (UInt32(bins[7]) << 24)
-        )
-        self.bins_r2 = (
-            UInt32(bins[8])
-            | (UInt32(bins[9]) << 8)
-            | (UInt32(bins[10]) << 16)
-            | (UInt32(bins[11]) << 24)
-        )
-        self.bins_r3 = (
-            UInt32(bins[12])
-            | (UInt32(bins[13]) << 8)
-            | (UInt32(bins[14]) << 16)
-            | (UInt32(bins[15]) << 24)
-        )
+        var rows = bitcast[DType.uint32, 4](bins)
+        self.bins_r0 = rows[0]
+        self.bins_r1 = rows[1]
+        self.bins_r2 = rows[2]
+        self.bins_r3 = rows[3]
         self.radiance_rgb9e5 = radiance_rgb9e5
 
     @staticmethod

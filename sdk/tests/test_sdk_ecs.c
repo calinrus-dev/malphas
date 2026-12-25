@@ -61,6 +61,22 @@ static void test_lifecycle(void)
     CHECK(full >= 4096 && full < 5000);
     CHECK(mecs_entity_count(w) == full);
     CHECK(mecs_spawn(w, 0, NULL, NULL) == MECS_INVALID_ENTITY);
+    uint32_t archetypes = mecs_archetype_count(w);
+    CHECK(mecs_spawn_batch(w, MECS_COMP_DATA, 2, NULL) == 0 && mecs_archetype_count(w) == archetypes);
+
+    /* Every view of a chain resolves, and the released tail does not. */
+    MecsSlabView views[64];
+    uint32_t slabs = mecs_iter_slabs(w, MECS_COMP_VELOCITY, views, 64);
+    CHECK(slabs > 2 && slabs <= 64);
+    for (uint32_t i = 0; i < slabs; i++) {
+        CHECK(views[i].slab_index == i && views[i].vel_z == mecs_slab_column(w, &views[i], MECS_ID_VELOCITY, 2));
+    }
+    MecsSlabView tail = views[slabs - 1], moved = views[1];
+    moved.slab_index = 2;
+    CHECK(mecs_slab_column(w, &moved, MECS_ID_VELOCITY, 0) == NULL);
+    for (uint32_t i = full - tail.count; i < full; i++) CHECK(mecs_despawn(w, ids[i]) == MECS_OK);
+    CHECK(mecs_slab_column(w, &tail, MECS_ID_VELOCITY, 0) == NULL);
+    CHECK(mecs_spawn_batch(w, MECS_COMP_VELOCITY, tail.count, ids + full - tail.count) == tail.count);
     CHECK(mecs_despawn(w, ids[7]) == MECS_OK);
     CHECK(mecs_despawn(w, ids[7]) == MECS_ERR_STALE_HANDLE);
     CHECK(mecs_is_alive(w, ids[7]) == 0);

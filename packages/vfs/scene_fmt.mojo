@@ -411,20 +411,9 @@ def mscene_save(
     if payload_size > out_cap or payload_offset > out_cap - payload_size:
         return VFS_ERR_CAPACITY
     if schema_count > 0:
-        var sp = schemas_ptr.value()
-        for i in range(Int(schema_count)):
-            var s = sp[unsafe_offset=i]
-            var off = Int(MSCENE_HEADER_BYTES) + i * Int(MSCENE_SCHEMA_ENTRY_BYTES)
-            vfs_wr_u16_le(out_buf, off, s.comp_id)
-            vfs_wr_u16_le(out_buf, off + 2, s.size)
-            vfs_wr_u32_le(out_buf, off + 4, s.flags)
-            vfs_wr_u64_le(out_buf, off + 8, s.schema_hash)
-            vfs_wr_u64_le(out_buf, off + 16, s.name0)
-            vfs_wr_u64_le(out_buf, off + 24, s.name1)
-            vfs_wr_u64_le(out_buf, off + 32, s.name2)
-            vfs_wr_u64_le(out_buf, off + 40, s.name3)
-    for i in range(len(overrides)):
-        out_buf[unsafe_offset=Int(overrides_offset) + i] = overrides[i]
+        vfs_copy_bytes(out_addr + MSCENE_HEADER_BYTES, UInt64(Int(schemas_ptr.value())), schema_bytes)
+    if len(overrides) > 0:
+        vfs_copy_bytes(out_addr + overrides_offset, UInt64(Int(overrides.unsafe_ptr())), UInt64(len(overrides)))
     if payload_size > 0:
         vfs_copy_bytes(out_addr + payload_offset, UInt64(Int(payload_ptr.value())), payload_size)
     var csum = vfs_fnv1a_64_bytes(out_buf.unsafe_offset(Int(MSCENE_HEADER_BYTES)), Int(payload_offset - MSCENE_HEADER_BYTES + payload_size))

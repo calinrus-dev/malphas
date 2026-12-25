@@ -77,9 +77,12 @@ def scene_animate_demo_slabs(world: EcsWorld, sim_time: Float32, dt: Float32):
     comptime EXCL_MASK = COMP_DISABLED | COMP_PREFAB
     var phase_base = TileF32(0.0, 0.7, 1.4, 2.1, 2.8, 3.5, 4.2, 4.9)
     var yaw_rate = TileF32(0.45, -0.55, 0.65, -0.40, 0.50, -0.60, 0.35, -0.48) * TileF32(dt)
+    # Every slab repeats the same bob, so each of the at most 64 tiles needs one sine.
+    var bob = Array[TileF32, 64](uninitialized=True)
+    var bob_tiles = 0
     var archs = world.archetypes()
     for a in range(Int(world.archetype_count)):
-        var arch = archs[unsafe_offset=a]
+        ref arch = archs[unsafe_offset=a]
         if arch.residency != RESIDENCY_CPU_HOT or (arch.comp_mask & REQ_MASK) != REQ_MASK or (arch.comp_mask & EXCL_MASK) != 0:
             continue
         var use_arr = arch.slab_ptrs_ptr != 0
@@ -92,10 +95,14 @@ def scene_animate_demo_slabs(world: EcsWorld, sim_time: Float32, dt: Float32):
             if hdr.entity_count > 0 and (hdr.slab_flags & SLAB_FLAG_HAS_SYNCED_ENTS) == 0 and slab_has_col(hdr, COL_YAW):
                 var vy_p = slab_col_f32(s_addr, COL_VEL_Y)
                 var yw_p = slab_col_f32(s_addr, COL_YAW)
-                for tile in range((Int(hdr.entity_count) + TILE_WIDTH - 1) >> 3):
-                    var o = tile * TILE_WIDTH
+                var tiles = (Int(hdr.entity_count) + TILE_WIDTH - 1) >> 3
+                for tile in range(bob_tiles, tiles):
                     var sc = sincos_tile(TileF32(sim_time * 2.1 + Float32(tile) * 0.4) + phase_base)
-                    vy_p.unsafe_store(o, sc[0] * TileF32(0.28))
+                    bob[tile] = sc[0] * TileF32(0.28)
+                bob_tiles = max(bob_tiles, tiles)
+                for tile in range(tiles):
+                    var o = tile * TILE_WIDTH
+                    vy_p.unsafe_store(o, bob[tile])
                     yw_p.unsafe_store(o, yw_p.unsafe_load[width=TILE_WIDTH](o) + yaw_rate)
             if use_arr:
                 s_i += 1

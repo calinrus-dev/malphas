@@ -1,39 +1,23 @@
+from std.bit import count_trailing_zeros
 from std.math import cos, sin, sqrt
 from std.memory import bitcast
 from std.sys import size_of
-from ecs.archetype import Archetype, EntityRecord, INVALID_ENTITY, entity_index
+from ecs.archetype import Archetype, EntityRecord, INVALID_ENTITY, entity_index, make_entity_id
 from ecs.slab import (
-    COL_GPU_SLOT, COL_PACKED_META, slab_col_u32, unpack_mesh_asset_id,
-    COL_WORLD_X,
-    COL_WORLD_Y,
-    COL_WORLD_Z,
-    COMP_DISABLED, COMP_HIERARCHY,
-    COMP_PREFAB,
-    COMP_RENDER,
-    COMP_TRANSFORM,
-    COMP_WORLD,
-    DIRTY_CH_EDITOR,
-    DIRTY_CH_RENDER,
-    DIRTY_CH_XFORM,
-    slab_col_f32,
-    slab_has_col,
-    slab_header,
-    slab_mark_row_epoch,
+    COL_GPU_SLOT, COL_PACKED_META, COL_WORLD_X, COL_WORLD_Y, COL_WORLD_Z,
+    COMP_DISABLED, COMP_HIERARCHY, COMP_PREFAB, COMP_RENDER, COMP_TRANSFORM, COMP_WORLD,
+    DIRTY_CH_EDITOR, DIRTY_CH_RENDER, DIRTY_CH_XFORM,
+    slab_blob_col_addr, slab_col_entity_ids, slab_col_f32, slab_col_u32, slab_has_col, slab_header, slab_mark_row_epoch,
+    unpack_mesh_asset_id,
 )
 from ecs.planar_meta import PlanarSchema
+from ecs.planar_views import planar_gather_uniform_4b
 from math.vec import Vec3f
 from math.xform import Quat
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.world_storage import ecs_find_component_by_hash
 from ecs.world import (
-    WorldBasis,
-    ecs_basis_component,
-    ecs_get_planar_fast,
-    EcsWorld,
-    ecs_get_typed,
-    ecs_is_alive,
-    ecs_register_typed,
-    ecs_set_typed,
+    EcsWorld, WorldBasis, ecs_basis_component, ecs_get_planar_fast, ecs_is_alive, ecs_register_typed, ecs_set_typed,
     ecs_spawn_archetype,
 )
 from scene.gpu_slots import scene_gpu_slot_count
@@ -556,80 +540,85 @@ def rhi_sync_lights_and_env(
     camera_gpu_ptr: UInt64,
 ) -> UInt32:
     """Pack the first active environment and up to MAX_GPU_LIGHTS enabled lights."""
-    return _rhi_sync_lights_and_env[False](world, cids, camera_gpu_ptr).packed
-
-
-def rhi_sync_lights_and_env_counts(
-    world: EcsWorld,
-    cids: SceneCompIds,
-    camera_gpu_ptr: UInt64,
-) -> SceneLightCounts:
-    """Pack the same buffer and count enabled overflow. A null buffer skips the sync."""
-    return _rhi_sync_lights_and_env[True](world, cids, camera_gpu_ptr)
+    return rhi_sync_lights_and_env_counts(world, cids, camera_gpu_ptr).packed
 
 
 @always_inline
-def _sync_entity_surface(
-    world: EcsWorld,
-    cids: SceneCompIds,
-    mut surfaces: InstanceSurfaces,
-    idx: Int,
-    rec: EntityRecord,
-    arch: Archetype,
-):
-    var slot = slab_col_u32(rec.slab_ptr, COL_GPU_SLOT)[unsafe_offset=Int(rec.row_in_slab)]
-    surfaces.draws[idx].slot = slot
-    if cids.material_cid < 0 or not arch.mask256().has(cids.material_cid):
-        return
-    var surface = PbrMaterial.default_dielectric()
-    var entity = UInt64(idx) | (UInt64(world.generation_of(idx)) << 32)
-    if not ecs_get_typed[PbrMaterial](world, entity, cids.material_cid, surface):
-        return
-    surfaces.materials[idx] = surface
-    var draw = SurfaceDraw(0, slot, 0, 0, 0, 0)
-    if cids.coverage_cid >= 0 and arch.mask256().has(cids.coverage_cid):
-        var options = MaterialCoverage.opaque()
-        if (arch.comp_mask & COMP_WORLD) != 0 and ecs_get_typed[MaterialCoverage](world, entity, cids.coverage_cid, options):
-            var row = Int(rec.row_in_slab)
+def _planar_column(arch: Pointer[Archetype, MutUntrackedOrigin], slab: UInt64, cid: Int) -> Int:
+    """Address of the first leaf of a planar component, or 0. Leaves of 4 bytes are one column stride apart."""
+    var slot = arch[].find_blob_slot(UInt8(cid)) if cid >= 0 else -1
+    if slot < 0 or ((arch[].blob_planar_mask >> UInt32(slot)) & 1) == 0:
+        return 0
+    return Int(slab_blob_col_addr(slab, slab_header(slab)[], slot, arch[].blob_elem_sizes, arch[].blob_planar_mask))
+
+
+@fieldwise_init
+struct SurfaceCols(TrivialRegisterPassable):
+    """Columns that a slab gives to the surface buffer. An address of 0 is a column that it does not have."""
+    var slab: UInt64
+    var material: Int
+    var coverage: Int
+    var stride: Int
+    var drawn: Bool
+
+    @staticmethod
+    def of(world: EcsWorld, cids: SceneCompIds, rec: EntityRecord) -> Self:
+        var arch = world.archetypes().unsafe_offset(Int(rec.archetype_idx))
+        var mask = arch[].comp_mask
+        return Self(
+            rec.slab_ptr,
+            _planar_column(arch, rec.slab_ptr, cids.material_cid),
+            _planar_column(arch, rec.slab_ptr, cids.coverage_cid) if (mask & COMP_WORLD) != 0 else 0,
+            Int(slab_header(rec.slab_ptr)[].col_stride_64) << 6,
+            (mask & (COMP_RENDER | COMP_DISABLED | COMP_PREFAB)) == COMP_RENDER,
+        )
+
+
+def _sync_surfaces(world: EcsWorld, cids: SceneCompIds, mut surfaces: InstanceSurfaces):
+    """Write the slot and the material of every drawn entity that the host buffer has room for."""
+    surfaces.draws[0].slot = scene_gpu_slot_count(world)
+    var ents = world.entities()
+    var lim = min(Int(world.next_entity_index), Int(world.max_entities), SURFACE_CAPACITY)
+    # Entities of different archetypes alternate in index order.
+    var by_arch = Array[SurfaceCols, 8](fill=SurfaceCols(0, 0, 0, 0, False))
+    for word in range((lim + 31) // 32):
+        # The buffer is mapped memory, so the mask is read once per word.
+        var bits: UInt32 = 0
+        for idx in range(max(word * 32, 1), min(word * 32 + 32, lim)):
+            var rec = ents[unsafe_offset=idx]
+            if not rec.is_alive():
+                continue
+            ref cols = by_arch[Int(rec.archetype_idx) & 7]
+            if rec.slab_ptr != cols.slab:
+                cols = SurfaceCols.of(world, cids, rec)
+            if not cols.drawn:
+                continue
             var slab = rec.slab_ptr
-            var meta = slab_col_u32(slab, COL_PACKED_META)[unsafe_offset=row]
-            draw = SurfaceDraw(
-                options.packed(), slot, unpack_mesh_asset_id(meta),
-                slab_col_f32(slab, COL_WORLD_X)[unsafe_offset=row], slab_col_f32(slab, COL_WORLD_Y)[unsafe_offset=row],
-                slab_col_f32(slab, COL_WORLD_Z)[unsafe_offset=row],
-            )
-    surfaces.draws[idx] = draw
-    surfaces.mask[idx // 32] |= UInt32(1) << UInt32(idx % 32)
+            var row = Int(rec.row_in_slab)
+            var slot = slab_col_u32(slab, COL_GPU_SLOT)[unsafe_offset=row]
+            if cols.material == 0:
+                surfaces.draws[idx].slot = slot
+                continue
+            surfaces.materials[idx] = planar_gather_uniform_4b[PbrMaterial](cols.material, cols.stride, row)
+            var draw = SurfaceDraw(0, slot, 0, 0, 0, 0)
+            if cols.coverage != 0:
+                var options = planar_gather_uniform_4b[MaterialCoverage](cols.coverage, cols.stride, row)
+                draw = SurfaceDraw(
+                    options.packed(), slot, unpack_mesh_asset_id(slab_col_u32(slab, COL_PACKED_META)[unsafe_offset=row]),
+                    slab_col_f32(slab, COL_WORLD_X)[unsafe_offset=row], slab_col_f32(slab, COL_WORLD_Y)[unsafe_offset=row],
+                    slab_col_f32(slab, COL_WORLD_Z)[unsafe_offset=row],
+                )
+            surfaces.draws[idx] = draw
+            bits |= UInt32(1) << UInt32(idx % 32)
+        if bits != 0:
+            surfaces.mask[word] |= bits
 
 
 @always_inline
-def _sync_entity_env(
-    world: EcsWorld, cids: SceneCompIds, eid: UInt64, camera_gpu_ptr: UInt64, mut hdr: GpuLightEnvHeader32,
-) -> Bool:
-    var found = ecs_get_planar_fast[SceneEnvironment](world, eid, cids.env_cid)
-    if not found:
-        return False
-    var env = found.value()
-    hdr.sky_mode = env.sky_mode
-    hdr.sun_intensity = env.sun_intensity
-    hdr.exposure_ev100 = env.exposure_ev100
-    hdr.ambient_intensity = env.ambient_intensity
-    hdr.tonemap_mode = env.tonemap_mode
-    hdr.fog_density = env.fog_density
-    Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(camera_gpu_ptr) + CAMERA_SUN_AZIMUTH_OFFSET)[] = env.sun_azimuth_deg
-    Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(camera_gpu_ptr) + CAMERA_SUN_ELEVATION_OFFSET)[] = env.sun_elevation_deg
-    hdr.flags |= ENV_FLAG_EXPOSURE | ENV_FLAG_AMBIENT | ENV_FLAG_SUN_ANGLES
-    return True
-
-
-@always_inline
-def _pack_entity_light(
-    world: EcsWorld,
-    light: SceneLight,
-    eid: UInt64,
-    rec: EntityRecord,
-    basis_cid: Int,
-) -> GpuLight64:
+def _pack_entity_light(world: EcsWorld, light_cid: Int, idx: UInt32, basis_cid: Int) -> GpuLight64:
+    var rec = world.entities()[unsafe_offset=Int(idx)]
+    var eid = make_entity_id(idx, world.generation_of(Int(idx)))
+    var light = ecs_get_planar_fast[SceneLight](world, eid, light_cid).value()
     var aim = Vec3f(light.dir_x, light.dir_y, light.dir_z)
     var basis = ecs_get_planar_fast[WorldBasis](world, eid, basis_cid)
     if basis:
@@ -655,65 +644,78 @@ def _pack_entity_light(
     )
 
 
-@always_inline
-def _rhi_sync_lights_and_env[count_overflow: Bool](
+def rhi_sync_lights_and_env_counts(
     world: EcsWorld,
     cids: SceneCompIds,
     camera_gpu_ptr: UInt64,
-    surfaces: UInt64 = 0,
 ) -> SceneLightCounts:
+    """Pack the same buffer and count enabled overflow. A null buffer skips the sync."""
     if camera_gpu_ptr == 0:
         return SceneLightCounts(0, 0, 0)
 
-    var hdr = GpuLightEnvHeader32(0, SKY_MODE_STUDIO, TONEMAP_AGX, ENV_FLAG_LOCAL_RT_SHADOWS, 0.0, 1.0, 1.0, 0.0)
-    var light_ptr = Pointer[GpuLight64, MutUntrackedOrigin](
-        unsafe_from_address=Int(camera_gpu_ptr) + CAMERA_LIGHT_ARRAY_OFFSET
-    )
+    var light_ptr = Pointer[GpuLight64, MutUntrackedOrigin](unsafe_from_address=Int(camera_gpu_ptr) + CAMERA_LIGHT_ARRAY_OFFSET)
     var out_lights = Span(unsafe_ptr=light_ptr, length=MAX_GPU_LIGHTS)
-    var n_lights: UInt32 = 0
     var basis_cid = ecs_basis_component(world)
-    var discarded: UInt32 = 0
-    var ents = world.entities()
-    var archs = world.archetypes()
-    var lim = min(Int(world.next_entity_index), Int(world.max_entities))
-
-    var table: Optional[Pointer[InstanceSurfaces, MutUntrackedOrigin]] = None
-    if surfaces != 0:
-        table = Pointer[InstanceSurfaces, MutUntrackedOrigin](unsafe_from_address=Int(surfaces))
-        table.value()[].draws[0].slot = scene_gpu_slot_count(world)
-
-    var found_env = False
-    for idx in range(1, lim):
-        var rec = ents[unsafe_offset=idx]
-        if not rec.is_alive():
-            continue
-        var arch = archs[unsafe_offset=Int(rec.archetype_idx)]
-        if (arch.comp_mask & (COMP_DISABLED | COMP_PREFAB)) != 0:
-            continue
-        if table and idx < SURFACE_CAPACITY and (arch.comp_mask & COMP_RENDER) != 0:
-            _sync_entity_surface(world, cids, table.value()[], idx, rec, arch)
-        var eid = UInt64(idx) | (UInt64(world.generation_of(idx)) << 32)
-        if not found_env and cids.env_cid >= 0 and arch.mask256().has(cids.env_cid):
-            found_env = _sync_entity_env(world, cids, eid, camera_gpu_ptr, hdr)
-        comptime if not count_overflow:
-            if Int(n_lights) >= MAX_GPU_LIGHTS:
+    var lim = Int(world.next_entity_index)
+    var requested = 0
+    var packed = 0
+    var env_idx = UInt32.max
+    var env = SceneEnvironment.studio_default()
+    # Rows of a slab are in any order. One bit per entity index sorts the lights of a window of indices.
+    comptime WINDOW = 1 << 16
+    for first in range(0, lim, WINDOW):
+        var enabled = Array[UInt64, WINDOW // 64](fill=0)
+        requested = 0
+        for a in range(Int(world.archetype_count)):
+            var arch = world.archetypes().unsafe_offset(a)
+            var mask = arch[].mask256()
+            if (mask.w0 & (COMP_DISABLED | COMP_PREFAB)) != 0 or not (mask.has(cids.env_cid) or mask.has(cids.light_cid)):
                 continue
-        if cids.light_cid >= 0 and arch.mask256().has(cids.light_cid):
-            var light = ecs_get_planar_fast[SceneLight](world, eid, cids.light_cid)
-            if not light or (light.value().flags & LIGHT_FLAG_ENABLED) == 0:
-                continue
-            comptime if count_overflow:
-                if Int(n_lights) >= MAX_GPU_LIGHTS:
-                    discarded += 1
-                    continue
-            out_lights[Int(n_lights)] = _pack_entity_light(world, light.value(), eid, rec, basis_cid)
-            n_lights += 1
+            var slab = arch[].head_slab_ptr
+            while slab != 0:
+                var hdr = slab_header(slab)
+                var ids = slab_col_entity_ids(slab)
+                var env_col = _planar_column(arch, slab, cids.env_cid)
+                var light_col = _planar_column(arch, slab, cids.light_cid)
+                var stride = Int(hdr[].col_stride_64) << 6
+                for row in range(Int(hdr[].entity_count)):
+                    var idx = entity_index(ids[unsafe_offset=row])
+                    if env_col != 0 and idx < env_idx:
+                        env_idx = idx
+                        env = planar_gather_uniform_4b[SceneEnvironment](env_col, stride, row)
+                    if light_col == 0 or (planar_gather_uniform_4b[SceneLight](light_col, stride, row).flags & LIGHT_FLAG_ENABLED) == 0:
+                        continue
+                    requested += 1
+                    if Int(idx) // WINDOW == first // WINDOW:
+                        enabled[Int(idx) % WINDOW // 64] |= UInt64(1) << UInt64(idx % 64)
+                slab = hdr[].next_slab_ptr
+        var want = min(requested, MAX_GPU_LIGHTS)
+        for word in range((min(lim - first, WINDOW) + 63) // 64):
+            while enabled[word] != 0 and packed < want:
+                var idx = first + word * 64 + Int(count_trailing_zeros(enabled[word]))
+                enabled[word] &= enabled[word] - 1
+                out_lights[packed] = _pack_entity_light(world, cids.light_cid, UInt32(idx), basis_cid)
+                packed += 1
+        if packed == want:
+            break
 
-    hdr.light_count = n_lights
+    var header = GpuLightEnvHeader32(0, SKY_MODE_STUDIO, TONEMAP_AGX, ENV_FLAG_LOCAL_RT_SHADOWS, 0.0, 1.0, 1.0, 0.0)
+    if env_idx != UInt32.max:
+        header.sky_mode = env.sky_mode
+        header.sun_intensity = env.sun_intensity
+        header.exposure_ev100 = env.exposure_ev100
+        header.ambient_intensity = env.ambient_intensity
+        header.tonemap_mode = env.tonemap_mode
+        header.fog_density = env.fog_density
+        Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(camera_gpu_ptr) + CAMERA_SUN_AZIMUTH_OFFSET)[] = env.sun_azimuth_deg
+        Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(camera_gpu_ptr) + CAMERA_SUN_ELEVATION_OFFSET)[] = env.sun_elevation_deg
+        header.flags |= ENV_FLAG_EXPOSURE | ENV_FLAG_AMBIENT | ENV_FLAG_SUN_ANGLES
+
+    header.light_count = UInt32(packed)
     Pointer[GpuLightEnvHeader32, MutUntrackedOrigin](
         unsafe_from_address=Int(camera_gpu_ptr) + CAMERA_LIGHT_HEADER_OFFSET
-    )[] = hdr
-    return SceneLightCounts(n_lights + discarded, n_lights, discarded)
+    )[] = header
+    return SceneLightCounts(UInt32(requested), UInt32(packed), UInt32(requested - packed))
 
 
 comptime SURFACE_CAPACITY = 4096
@@ -726,7 +728,10 @@ def rhi_sync_world_lights_and_env(world: EcsWorld, camera_gpu_ptr: UInt64, surfa
     """Convenience one-call sync looking up SceneCompIds read-only and packing lights/env to GPU BDA."""
     if camera_gpu_ptr == 0:
         return 0
-    return _rhi_sync_lights_and_env[False](world, rhi_lookup_scene_comp_ids(world), camera_gpu_ptr, surfaces).packed
+    var cids = rhi_lookup_scene_comp_ids(world)
+    if surfaces != 0:
+        _sync_surfaces(world, cids, Pointer[InstanceSurfaces, MutUntrackedOrigin](unsafe_from_address=Int(surfaces))[])
+    return rhi_sync_lights_and_env(world, cids, camera_gpu_ptr)
 
 
 def verify_scene_component_layouts():

@@ -3,7 +3,8 @@
 from std.sys import size_of
 from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
 from ecs.planar_meta import PlanarSchema, UiReadOnlyTag
-from ecs.planar_typed import ecs_get_typed, ecs_register_typed, ecs_set_typed
+from ecs.planar_typed import ecs_get_planar_fast, ecs_get_typed, ecs_register_typed, ecs_set_typed
+from ecs.registry import MAX_COMPONENTS, STORAGE_TABLE_PLANAR_SOA
 from ecs.slab import COMP_DISABLED, COMP_PREFAB, COMP_RENDER, slab_header
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.world_core import EcsWorld
@@ -122,6 +123,23 @@ def ecs_role_hash_bytes(ptr: Pointer[UInt8, ImmAnyOrigin], length: Int) -> UInt6
     return h if h != 0 else UInt64(1)
 
 
+def _typed_component[T: Copyable & Deinitable](world: EcsWorld, eid: UInt64, mut out_val: T) -> Bool:
+    """Reads the component of `eid` whose schema is `T`. Typed components take ids from 64 up."""
+    var descs = world.comp_descs()
+    for cid in range(64, min(Int(world.comp_count), MAX_COMPONENTS)):
+        ref desc = descs[unsafe_offset=cid]
+        if desc.name_hash != PlanarSchema[T].SCHEMA_HASH:
+            continue
+        if desc.storage_kind != STORAGE_TABLE_PLANAR_SOA or Int(desc.size_bytes) != size_of[T]():
+            return ecs_get_typed[T](world, eid, cid, out_val)
+        var found = ecs_get_planar_fast[T](world, eid, cid)
+        if not found:
+            return False
+        out_val = found.value().copy()
+        return True
+    return False
+
+
 def ecs_ensure_authored_mesh_cid(mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> Int:
     var cid = ecs_find_component_by_hash(world, PlanarSchema[AuthoredMeshRef].SCHEMA_HASH)
     if cid >= 0:
@@ -148,11 +166,8 @@ def ecs_set_authored_mesh(
 
 
 def ecs_get_authored_mesh(world: EcsWorld, eid: UInt64) -> UInt32:
-    var cid = ecs_find_component_by_hash(world, PlanarSchema[AuthoredMeshRef].SCHEMA_HASH)
-    guard cid >= 0 and ecs_is_alive(world, eid) else:
-        return 0
     var ref_val = AuthoredMeshRef.of(0)
-    return ref_val.kind if ecs_get_typed[AuthoredMeshRef](world, eid, cid, ref_val) else 0
+    return ref_val.kind if _typed_component(world, eid, ref_val) else 0
 
 
 def _scene_root(world: EcsWorld) -> UInt64:
@@ -185,24 +200,16 @@ def ecs_bind_role(
 
 def ecs_has_role_binding(world: EcsWorld, role: UInt64) -> Bool:
     """Returns True if the scene root records an entry for `role` (even if its target was deleted)."""
-    var cid = ecs_find_component_by_hash(world, PlanarSchema[SceneRoleBindings].SCHEMA_HASH)
-    var root = _scene_root(world)
-    guard cid >= 0 and root != INVALID_ENTITY else:
-        return False
     var tbl = SceneRoleBindings.empty()
-    guard ecs_get_typed[SceneRoleBindings](world, root, cid, tbl) else:
+    guard _typed_component(world, _scene_root(world), tbl) else:
         return False
     return tbl.find_slot(role) >= 0
 
 
 def ecs_resolve_role(world: EcsWorld, role: UInt64) -> UInt64:
     """Resolves a scene role to its live generation-exact entity, or INVALID_ENTITY if absent/stale."""
-    var cid = ecs_find_component_by_hash(world, PlanarSchema[SceneRoleBindings].SCHEMA_HASH)
-    var root = _scene_root(world)
-    guard cid >= 0 and root != INVALID_ENTITY else:
-        return INVALID_ENTITY
     var tbl = SceneRoleBindings.empty()
-    guard ecs_get_typed[SceneRoleBindings](world, root, cid, tbl) else:
+    guard _typed_component(world, _scene_root(world), tbl) else:
         return INVALID_ENTITY
     var slot = tbl.find_slot(role)
     guard slot >= 0 else:
