@@ -3,9 +3,6 @@ from std.bit import count_trailing_zeros
 from std.sys import size_of
 from ecs.types import AllocPagesFn, FreePagesFn, verify_types_layouts
 from ecs.registry import (
-    STORAGE_PLANAR_SOA, STORAGE_TAG_ZERO, DTYPE_F32, DTYPE_U32,
-    FIELD_FLAG_GPU_POD, FIELD_FLAG_PLANAR_SOA, FIELD_FLAG_UI_SLIDER,
-    FIELD_FLAG_UI_ANGLE, FIELD_FLAG_UI_READONLY, FIELD_FLAG_UI_VEC3_GROUP, FIELD_LEAF_SHIFT,
     MAX_COMPONENTS, MAX_FIELD_DESCS, MAX_EVENT_CHANNELS, EVENT_CHANNEL_CAP,
     CompMask256, LifecycleFn, FieldDesc, CompPlanarLayout, CompNameEntry,
     ComponentDesc, ResourceSlot, EventChannel, verify_registry_layouts,
@@ -16,9 +13,7 @@ from ecs.sparse_rel import (
 from ecs.slab import (
     SLAB_FLAG_DIRECT_PAL, SLAB_FLAG_COLD_DIRECT_PAL,
     COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD, COMP_RENDER, COMP_HIERARCHY, COMP_PREFAB, COMP_DISABLED,
-    COL_LOCAL_X, COL_LOCAL_Y, COL_LOCAL_Z, COL_VEL_X, COL_VEL_Y, COL_VEL_Z,
-    COL_WORLD_X, COL_WORLD_Y, COL_WORLD_Z, COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z,
-    COL_YAW, COL_PACKED_META, COL_GPU_SLOT, COL_DATA_0, slab_header, verify_slab_layouts,
+    slab_header, verify_slab_layouts,
 )
 from ecs.archetype import (
     INVALID_ENTITY, DEFAULT_MAX_ENTITIES, MAX_ARCHETYPES, ARCH_HASH_SLOTS, MAX_WORLD_HOOKS,
@@ -29,6 +24,7 @@ from ecs.archetype import (
     DeferredCommand, ObserverEntry, QueryCache, make_entity_id, entity_index,
     entity_generation, verify_archetype_layouts,
 )
+from ecs.core_components import CORE_FIELD_COUNT, _init_core_comp_metadata
 from ecs.query import IntegrateJobCtx
 from ecs.world_layout import (
     ECS_WORLD_SCHEMA_HASH, SNAPSHOT_MAGIC,
@@ -40,6 +36,10 @@ from ecs.world_layout import (
     POOL_ARCHETYPES_BYTES, POOL_CMDS_BYTES, POOL_CMD_PAYLOAD_BYTES, POOL_EVENTS_BYTES,
     MAX_SLAB_SCRATCH, SLAB_ARENA_BLOCK_BYTES, MAX_ARENA_BLOCKS,
     fnv1a_64, EntityTelemetry,
+)
+from ecs.world_memory import (
+    _alloc_raw, _fn_alloc_to_u64, _fn_free_to_u64, _round_page_4k,
+    _zero_u64_aligned, _copy_raw_bytes, _zero_raw_bytes,
 )
 
 @fieldwise_init
@@ -263,149 +263,12 @@ struct EcsWorld(Copyable, Movable):
         return Pointer[DeferredCommand, MutUntrackedOrigin](unsafe_from_address=base)
 
 
-def _alloc_raw(alloc_fn: AllocPagesFn, size_bytes: UInt64) -> UInt64:
-    var p = alloc_fn(size_bytes, 64)
-    if not p:
-        return 0
-    return UInt64(Int(p.value()))
-
-
-@always_inline
-def _fn_alloc_to_u64(alloc_fn: AllocPagesFn) -> UInt64:
-    var f = alloc_fn
-    return Pointer(to=f).unsafe_bitcast[UInt64]()[]
-
-
-@always_inline
-def _fn_free_to_u64(free_fn: FreePagesFn) -> UInt64:
-    var f = free_fn
-    return Pointer(to=f).unsafe_bitcast[UInt64]()[]
-
-
 @always_inline
 def _record_pal_fns(mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn):
     if world.alloc_fn_addr == 0:
         world.alloc_fn_addr = _fn_alloc_to_u64(alloc_fn)
     if world.free_fn_addr == 0:
         world.free_fn_addr = _fn_free_to_u64(free_fn)
-
-
-@always_inline
-def _round_page_4k(n: UInt64) -> UInt64:
-    return (n + 4095) & ~UInt64(4095)
-
-
-@always_inline
-def _zero_u64_aligned(addr: UInt64, size_bytes: UInt64):
-    """Freestanding 256-bit SIMD zero-fill for PAL allocations."""
-    var p = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(addr))
-    var n_u64 = Int(size_bytes >> 3)
-    var z = SIMD[DType.uint64, 4](0)
-    var i = 0
-    while i + 4 <= n_u64:
-        p.unsafe_store(i, z)
-        i += 4
-    while i < n_u64:
-        p[unsafe_offset=i] = 0
-        i += 1
-
-
-@always_inline
-def _copy_raw_bytes(dst_addr: UInt64, src_addr: UInt64, n: Int):
-    var i = 0
-    while i + 8 <= n:
-        Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(dst_addr) + i)[] = (
-            Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(src_addr) + i)[]
-        )
-        i += 8
-    while i + 4 <= n:
-        Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(dst_addr) + i)[] = (
-            Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(src_addr) + i)[]
-        )
-        i += 4
-    while i < n:
-        Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(dst_addr) + i)[] = (
-            Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(src_addr) + i)[]
-        )
-        i += 1
-
-
-@always_inline
-def _zero_raw_bytes(dst_addr: UInt64, n: Int):
-    var i = 0
-    while i + 8 <= n:
-        Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(dst_addr) + i)[] = 0
-        i += 8
-    while i + 4 <= n:
-        Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(dst_addr) + i)[] = 0
-        i += 4
-    while i < n:
-        Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(dst_addr) + i)[] = 0
-        i += 1
-
-
-def _make_core_field_desc(
-    name: StringSpan, comp_id: UInt32, byte_off: UInt16, dtype: UInt8, col_id: Int, ui_flags: UInt32
-) -> FieldDesc:
-    var b = name.as_bytes()
-    var n = min(len(b), 24)
-    var w0: UInt64 = 0; var w1: UInt64 = 0; var w2: UInt64 = 0
-    var h: UInt64 = 14695981039346656037
-    for i in range(n):
-        var c = UInt64(b[i])
-        h = (h ^ c) * 1099511628211
-        if i < 8:
-            w0 |= c << UInt64(i * 8)
-        elif i < 16:
-            w1 |= c << UInt64((i - 8) * 8)
-        else:
-            w2 |= c << UInt64((i - 16) * 8)
-    var fl = FIELD_FLAG_PLANAR_SOA | FIELD_FLAG_GPU_POD | ui_flags | (UInt32(col_id) << FIELD_LEAF_SHIFT)
-    return FieldDesc(h, w0, w1, w2, byte_off, 4, 4, dtype, UInt8(n), fl, comp_id)
-
-
-def _init_core_comp_metadata(mut world: EcsWorld):
-    """Registers CompNameEntry and FieldDesc metadata for core planar components cid 0..7."""
-    var names = world.comp_names()
-    names[unsafe_offset=0] = CompNameEntry.from_slice("Transform")
-    names[unsafe_offset=1] = CompNameEntry.from_slice("Velocity")
-    names[unsafe_offset=2] = CompNameEntry.from_slice("WorldTransform")
-    names[unsafe_offset=3] = CompNameEntry.from_slice("Render")
-    names[unsafe_offset=4] = CompNameEntry.from_slice("Hierarchy")
-    names[unsafe_offset=5] = CompNameEntry.from_slice("Prefab")
-    names[unsafe_offset=6] = CompNameEntry.from_slice("Disabled")
-    names[unsafe_offset=7] = CompNameEntry.from_slice("Data")
-
-    var fds = world.field_descs()
-    var vec_rw = FIELD_FLAG_UI_SLIDER | FIELD_FLAG_UI_VEC3_GROUP
-    var vec_ro = FIELD_FLAG_UI_READONLY | FIELD_FLAG_UI_VEC3_GROUP
-    fds[unsafe_offset=0] = _make_core_field_desc("local_x", 0, 0, DTYPE_F32, COL_LOCAL_X, vec_rw)
-    fds[unsafe_offset=1] = _make_core_field_desc("local_y", 0, 4, DTYPE_F32, COL_LOCAL_Y, vec_rw)
-    fds[unsafe_offset=2] = _make_core_field_desc("local_z", 0, 8, DTYPE_F32, COL_LOCAL_Z, vec_rw)
-    fds[unsafe_offset=3] = _make_core_field_desc("vel_x", 1, 0, DTYPE_F32, COL_VEL_X, vec_rw)
-    fds[unsafe_offset=4] = _make_core_field_desc("vel_y", 1, 4, DTYPE_F32, COL_VEL_Y, vec_rw)
-    fds[unsafe_offset=5] = _make_core_field_desc("vel_z", 1, 8, DTYPE_F32, COL_VEL_Z, vec_rw)
-    fds[unsafe_offset=6] = _make_core_field_desc("world_x", 2, 0, DTYPE_F32, COL_WORLD_X, vec_ro)
-    fds[unsafe_offset=7] = _make_core_field_desc("world_y", 2, 4, DTYPE_F32, COL_WORLD_Y, vec_ro)
-    fds[unsafe_offset=8] = _make_core_field_desc("world_z", 2, 8, DTYPE_F32, COL_WORLD_Z, vec_ro)
-    fds[unsafe_offset=9] = _make_core_field_desc("scale_x", 3, 0, DTYPE_F32, COL_SCALE_X, vec_rw)
-    fds[unsafe_offset=10] = _make_core_field_desc("scale_y", 3, 4, DTYPE_F32, COL_SCALE_Y, vec_rw)
-    fds[unsafe_offset=11] = _make_core_field_desc("scale_z", 3, 8, DTYPE_F32, COL_SCALE_Z, vec_rw)
-    fds[unsafe_offset=12] = _make_core_field_desc("yaw", 3, 12, DTYPE_F32, COL_YAW, FIELD_FLAG_UI_SLIDER | FIELD_FLAG_UI_ANGLE)
-    fds[unsafe_offset=13] = _make_core_field_desc("packed_meta", 3, 16, DTYPE_U32, COL_PACKED_META, 0)
-    fds[unsafe_offset=14] = _make_core_field_desc("gpu_slot", 3, 20, DTYPE_U32, COL_GPU_SLOT, FIELD_FLAG_UI_READONLY)
-    fds[unsafe_offset=15] = _make_core_field_desc("data_0", 7, 0, DTYPE_F32, COL_DATA_0, FIELD_FLAG_UI_SLIDER)
-
-    var descs = world.comp_descs()
-    descs[unsafe_offset=0] = ComponentDesc(0x1001, 0, 0, 0, 0, 0, 0, 12, 64, STORAGE_PLANAR_SOA, 0, -1, 0, 3)
-    descs[unsafe_offset=1] = ComponentDesc(0x1002, 0, 0, 0, 0, 0, 1, 12, 64, STORAGE_PLANAR_SOA, 0, -1, 3, 3)
-    descs[unsafe_offset=2] = ComponentDesc(0x1003, 0, 0, 0, 0, 0, 2, 12, 64, STORAGE_PLANAR_SOA, 0, -1, 6, 3)
-    descs[unsafe_offset=3] = ComponentDesc(0x1004, 0, 0, 0, 0, 0, 3, 24, 64, STORAGE_PLANAR_SOA, 0, -1, 9, 6)
-    descs[unsafe_offset=4] = ComponentDesc(0x1005, 0, 0, 0, 0, 0, 4, 0, 1, STORAGE_TAG_ZERO, 0, -1, 0, 0)
-    descs[unsafe_offset=5] = ComponentDesc(0x1006, 0, 0, 0, 0, 0, 5, 0, 1, STORAGE_TAG_ZERO, 0, -1, 0, 0)
-    descs[unsafe_offset=6] = ComponentDesc(0x1007, 0, 0, 0, 0, 0, 6, 0, 1, STORAGE_TAG_ZERO, 0, -1, 0, 0)
-    descs[unsafe_offset=7] = ComponentDesc(0x1008, 0, 0, 0, 0, 0, 7, 4, 64, STORAGE_PLANAR_SOA, 0, -1, 15, 1)
-    world.field_desc_count = 16
 
 
 def ecs_world_init(
@@ -458,7 +321,8 @@ def ecs_world_init(
     for d in range(MAX_DEPTH_LEVELS):
         dc[unsafe_offset=d] = 1
 
-    _init_core_comp_metadata(world)
+    _init_core_comp_metadata(world.comp_names(), world.field_descs(), world.comp_descs())
+    world.field_desc_count = CORE_FIELD_COUNT
     return 0
 
 
