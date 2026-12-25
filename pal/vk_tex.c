@@ -180,7 +180,8 @@ static int32_t mtex_to_vk_format(uint32_t fmt) {
     return VK_FORMAT_R8G8B8A8_UNORM;
 }
 
-#define MALPHAS_TEX_BATCH_STAGING_BYTES (32ULL * 1024ULL * 1024ULL)
+/* Every slot is cleared when it is created, so a larger one costs more than the submits it saves. */
+#define MALPHAS_TEX_BATCH_STAGING_BYTES (8ULL * 1024ULL * 1024ULL)
 
 #define MALPHAS_TEX_BATCH_COPIES        512u
 

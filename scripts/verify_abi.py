@@ -639,7 +639,8 @@ def compile_and_run_c_gates() -> bool:
         subprocess.run([str(exe_mesh)], check=True)
         subprocess.run([str(exe_render)], check=True)
         subprocess.run([str(exe_watcher)], check=True)
-        subprocess.run([str(exe_stream)], check=True)
+        for fallback in ({}, {"MALPHAS_DISABLE_IO_URING": "1"}):
+            subprocess.run([str(exe_stream)], env={**os.environ, **fallback}, check=True)
         subprocess.run([str(exe_win32_gates)], check=True)
         if sys.platform == "linux":
             exe_xcb = build_dir / "test_pal_xcb"

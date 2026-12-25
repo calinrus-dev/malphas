@@ -47,6 +47,9 @@ int32_t  malphas_vk_spec_resize(struct MalphasVkRenderer* r, uint32_t fb_w, uint
 void     malphas_vk_spec_destroy_screen(struct MalphasVkRenderer* r);
 void     malphas_vk_spec_destroy(struct MalphasVkRenderer* r);
 
+/* Drops what the forward pass remembers of the mesh pool. */
+void     malphas_vk_spec_forget_pool(struct MalphasVkRenderer* r);
+
 uint32_t malphas_vk_spec_is_ready(const struct MalphasVkRenderer* r);
 uint64_t malphas_vk_spec_shadow_hist_bda(const struct MalphasVkRenderer* r, uint64_t frame_index);
 uint64_t malphas_vk_spec_shadow_out_bda(const struct MalphasVkRenderer* r);

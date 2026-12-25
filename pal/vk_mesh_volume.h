@@ -25,6 +25,10 @@ MALPHAS_STATIC_ASSERT(sizeof(MeshVolumeHeader32) == 32, "MeshVolumeHeader32 layo
 #define MESH_VOLUME_MARGIN    2u /* empty cells around the bounds: a ray outside them never reads a surface */
 #define MESH_VOLUME_MAX_CELLS (96u * 96u * 96u)
 
+/* For values that are never NaN. Unlike fminf() and fmaxf(), they compile to one instruction. */
+static float mesh_volume_min(float a, float b) { return a < b ? a : b; }
+static float mesh_volume_max(float a, float b) { return a > b ? a : b; }
+
 /* Bounds of the vertices that the triangles use. Returns 0 if one of them is not finite. */
 static int mesh_volume_bounds(const float* pos, const uint32_t* idx, uint32_t icount, float lo[3], float hi[3]) {
     for (unsigned k = 0u; k < 3u; ++k) { lo[k] = INFINITY; hi[k] = -INFINITY; }
@@ -32,8 +36,8 @@ static int mesh_volume_bounds(const float* pos, const uint32_t* idx, uint32_t ic
         const float* p = pos + (size_t)idx[i] * 3u;
         for (unsigned k = 0u; k < 3u; ++k) {
             if (!isfinite(p[k])) return 0;
-            lo[k] = fminf(lo[k], p[k]);
-            hi[k] = fmaxf(hi[k], p[k]);
+            lo[k] = mesh_volume_min(p[k], lo[k]);
+            hi[k] = mesh_volume_max(p[k], hi[k]);
         }
     }
     return icount >= 3u;
@@ -90,46 +94,53 @@ static uint64_t mesh_volume_layout(const float lo[3], const float hi[3], float c
     return sizeof(*out) + (uint64_t)out->dim[0] * out->dim[1] * out->dim[2] * (cuts ? 4u : 1u);
 }
 
-static float mesh_volume_dot(const float a[3], const float b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
-
-/* Squared distance from p to the triangle a, a + ab, a + ac (Ericson, Real-Time Collision Detection, 5.1.5). */
-static float mesh_volume_triangle_sq(const float p[3], const float a[3], const float ab[3], const float ac[3]) {
-    const float ap[3] = { p[0] - a[0], p[1] - a[1], p[2] - a[2] };
-    const float bp[3] = { ap[0] - ab[0], ap[1] - ab[1], ap[2] - ab[2] };
-    const float cp[3] = { ap[0] - ac[0], ap[1] - ac[1], ap[2] - ac[2] };
-    const float d1 = mesh_volume_dot(ab, ap), d2 = mesh_volume_dot(ac, ap);
-    const float d3 = mesh_volume_dot(ab, bp), d4 = mesh_volume_dot(ac, bp);
-    const float d5 = mesh_volume_dot(ab, cp), d6 = mesh_volume_dot(ac, cp);
-    const float va = d3 * d6 - d5 * d4, vb = d5 * d2 - d1 * d6, vc = d1 * d4 - d3 * d2;
-    float v, w;
-    if (d1 <= 0.0f && d2 <= 0.0f) { v = 0.0f; w = 0.0f; }
-    else if (d3 >= 0.0f && d4 <= d3) { v = 1.0f; w = 0.0f; }
-    else if (d6 >= 0.0f && d5 <= d6) { v = 0.0f; w = 1.0f; }
-    else if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) { v = d1 / (d1 - d3); w = 0.0f; }
-    else if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) { v = 0.0f; w = d2 / (d2 - d6); }
-    else if (va <= 0.0f && d4 - d3 >= 0.0f && d5 - d6 >= 0.0f) { w = (d4 - d3) / ((d4 - d3) + (d5 - d6)); v = 1.0f - w; }
-    else { const float s = 1.0f / (va + vb + vc); v = vb * s; w = vc * s; }
-    const float q[3] = { ap[0] - ab[0] * v - ac[0] * w, ap[1] - ab[1] * v - ac[1] * w, ap[2] - ab[2] * v - ac[2] * w };
-    return mesh_volume_dot(q, q);
+/* Distances from the cells p, p + x, p + 2x and p + 3x to the triangle a, a + ab, a + ac (Ericson, Real-Time Collision
+ * Detection, 5.1.5). Selects instead of branches let compilers use vectors. */
+static void mesh_volume_triangle_row(const float p[3], const float a[3], const float ab[3], const float ac[3], float out[4]) {
+    const float apy = p[1] - a[1], apz = p[2] - a[2], bpy = apy - ab[1], bpz = apz - ab[2], cpy = apy - ac[1], cpz = apz - ac[2];
+    const float ab_ap[2] = { ab[1] * apy, ab[2] * apz }, ac_ap[2] = { ac[1] * apy, ac[2] * apz };
+    const float ab_bp[2] = { ab[1] * bpy, ab[2] * bpz }, ac_bp[2] = { ac[1] * bpy, ac[2] * bpz };
+    const float ab_cp[2] = { ab[1] * cpy, ab[2] * cpz }, ac_cp[2] = { ac[1] * cpy, ac[2] * cpz };
+    const float abx = ab[0], aby = ab[1], abz = ab[2], acx = ac[0], acy = ac[1], acz = ac[2];
+    for (int i = 0; i < 4; ++i) {
+        const float apx = p[0] + (float)i - a[0], bpx = apx - abx, cpx = apx - acx;
+        const float d1 = abx * apx + ab_ap[0] + ab_ap[1], d2 = acx * apx + ac_ap[0] + ac_ap[1];
+        const float d3 = abx * bpx + ab_bp[0] + ab_bp[1], d4 = acx * bpx + ac_bp[0] + ac_bp[1];
+        const float d5 = abx * cpx + ab_cp[0] + ab_cp[1], d6 = acx * cpx + ac_cp[0] + ac_cp[1];
+        const float va = d3 * d6 - d5 * d4, vb = d5 * d2 - d1 * d6, vc = d1 * d4 - d3 * d2, d43 = d4 - d3, d56 = d5 - d6;
+        /* The closest feature is the first of these that holds, or else the face. */
+        const int at_a = (d1 <= 0.0f) & (d2 <= 0.0f), at_b = (d3 >= 0.0f) & (d4 <= d3), at_c = (d6 >= 0.0f) & (d5 <= d6);
+        const int on_ab = (vc <= 0.0f) & (d1 >= 0.0f) & (d3 <= 0.0f), on_ac = (vb <= 0.0f) & (d2 >= 0.0f) & (d6 <= 0.0f);
+        const int on_bc = (va <= 0.0f) & (d43 >= 0.0f) & (d56 >= 0.0f);
+        const float num = on_ab ? d1 : on_ac ? d2 : on_bc ? d43 : 1.0f;
+        const float den = on_ab ? d1 - d3 : on_ac ? d2 - d6 : on_bc ? d43 + d56 : va + vb + vc;
+        const float s = num / den;
+        const float v = at_a ? 0.0f : at_b ? 1.0f : at_c ? 0.0f : on_ab ? s : on_ac ? 0.0f : on_bc ? 1.0f - s : vb * s;
+        const float w = at_a ? 0.0f : at_b ? 0.0f : at_c ? 1.0f : on_ab ? 0.0f : on_ac ? s : on_bc ? s : vc * s;
+        const float x = apx - abx * v - acx * w, y = apy - aby * v - acy * w, z = apz - abz * v - acz * w;
+        out[i] = sqrtf(x * x + y * y + z * z);
+    }
 }
 
 /* Shortest way through the 12 neighbors of a row in the row and slice before it (step -1) or after it (step 1), then
  * along the row itself. */
-static void mesh_volume_sweep_row(float* d, uint32_t n, ptrdiff_t row, ptrdiff_t slice, int step) {
+static void mesh_volume_sweep_row(float* restrict d, uint32_t n, ptrdiff_t row, ptrdiff_t slice, int step) {
     static const float side = 1.0f, edge = 1.41421356f, corner = 1.73205081f;
-    const float* r0 = d + step * row;
-    const float* s0 = d + step * slice;
-    const float* s1 = s0 - row;
-    const float* s2 = s0 + row;
-    for (uint32_t x = 0u; x < n; ++x) {
-        float m = fminf(r0[x], s0[x]) + side;
-        m = fminf(m, fminf(fminf(r0[(ptrdiff_t)x - 1], r0[x + 1u]), fminf(s0[(ptrdiff_t)x - 1], s0[x + 1u])) + edge);
-        m = fminf(m, fminf(s1[x], s2[x]) + edge);
-        m = fminf(m, fminf(fminf(s1[(ptrdiff_t)x - 1], s1[x + 1u]), fminf(s2[(ptrdiff_t)x - 1], s2[x + 1u])) + corner);
-        d[x] = fminf(d[x], m);
+    const float* restrict r0 = d + step * row;
+    const float* restrict s0 = d + step * slice;
+    const float* restrict s1 = s0 - row;
+    const float* restrict s2 = s0 + row;
+    for (uint32_t i = 0u; i < n; ++i) {
+        const ptrdiff_t x = (ptrdiff_t)i;
+        float m = mesh_volume_min(r0[x], s0[x]) + side;
+        m = mesh_volume_min(m, mesh_volume_min(mesh_volume_min(r0[x - 1], r0[x + 1]), mesh_volume_min(s0[x - 1], s0[x + 1])) + edge);
+        m = mesh_volume_min(m, mesh_volume_min(s1[x], s2[x]) + edge);
+        m = mesh_volume_min(m, mesh_volume_min(mesh_volume_min(s1[x - 1], s1[x + 1]), mesh_volume_min(s2[x - 1], s2[x + 1])) + corner);
+        d[x] = mesh_volume_min(d[x], m);
     }
-    if (step < 0) for (uint32_t x = 0u; x < n; ++x) d[x] = fminf(d[x], d[(ptrdiff_t)x - 1] + side);
-    else          for (uint32_t x = n; x-- > 0u;)    d[x] = fminf(d[x], d[x + 1u] + side);
+    float last = 1e9f;
+    if (step < 0) for (uint32_t x = 0u; x < n; ++x) d[x] = last = mesh_volume_min(d[x], last + side);
+    else          for (uint32_t x = n; x-- > 0u;)   d[x] = last = mesh_volume_min(d[x], last + side);
 }
 
 /* Shortens the cut along axis k of the cells within reach of a triangle, given in cells. */
@@ -177,24 +188,33 @@ static int mesh_volume_fill(const float* pos, const uint32_t* idx, uint32_t icou
         }
         float ab[3], ac[3], wide = 0.0f;
         for (unsigned k = 0u; k < 3u; ++k) {
-            lo[k] = fminf(v[0][k], fminf(v[1][k], v[2][k]));
-            hi[k] = fmaxf(v[0][k], fmaxf(v[1][k], v[2][k]));
-            wide  = fmaxf(wide, hi[k] - lo[k]);
+            lo[k] = mesh_volume_min(v[0][k], mesh_volume_min(v[1][k], v[2][k]));
+            hi[k] = mesh_volume_max(v[0][k], mesh_volume_max(v[1][k], v[2][k]));
+            wide  = mesh_volume_max(wide, hi[k] - lo[k]);
             ab[k] = v[1][k] - v[0][k];
             ac[k] = v[2][k] - v[0][k];
         }
         /* A triangle much smaller than a cell is as good as its center. */
         const int point = wide < 0.25f;
         const float mid[3] = { 0.5f * (lo[0] + hi[0]), 0.5f * (lo[1] + hi[1]), 0.5f * (lo[2] + hi[2]) };
+        const int from = (int)lo[0], to = (int)hi[0] + 1;
         for (int z = (int)lo[2]; z <= (int)hi[2] + 1; ++z)
-            for (int y = (int)lo[1]; y <= (int)hi[1] + 1; ++y)
-                for (int x = (int)lo[0]; x <= (int)hi[0] + 1; ++x) {
-                    const float p[3] = { (float)x, (float)y, (float)z };
-                    const float q[3] = { p[0] - mid[0], p[1] - mid[1], p[2] - mid[2] };
-                    const float d = sqrtf(point ? mesh_volume_dot(q, q) : mesh_volume_triangle_sq(p, v[0], ab, ac));
-                    float* at = first + z * slice + y * row + x;
-                    *at = fminf(*at, d);
+            for (int y = (int)lo[1]; y <= (int)hi[1] + 1; ++y) {
+                float* cell = first + z * slice + y * row;
+                const float q[2] = { (float)y - mid[1], (float)z - mid[2] };
+                for (int x = from; x <= to; x += 4) {
+                    float d[4];
+                    if (point) {
+                        for (int i = 0; i < 4; ++i) {
+                            const float at = (float)(x + i) - mid[0];
+                            d[i] = sqrtf(at * at + q[0] * q[0] + q[1] * q[1]);
+                        }
+                    } else {
+                        mesh_volume_triangle_row((const float[3]){ (float)x, (float)y, (float)z }, v[0], ab, ac, d);
+                    }
+                    for (int i = 0; i < 4 && x + i <= to; ++i) cell[x + i] = d[i] < cell[x + i] ? d[i] : cell[x + i];
                 }
+            }
     }
 
     for (uint32_t z = 0u; z < nz; ++z)
@@ -206,10 +226,9 @@ static int mesh_volume_fill(const float* pos, const uint32_t* idx, uint32_t icou
         for (uint32_t y = 0u; y < ny; ++y) {
             const float* from = first + z * slice + y * row;
             uint8_t* to = cells + ((size_t)z * ny + y) * nx * (h->cuts ? 4u : 1u);
-            for (uint32_t x = 0u; x < nx; ++x) {
-                *to++ = (uint8_t)fminf(from[x] * 32.0f + 0.5f, 255.0f);
-                if (h->cuts) { memset(to, 255, 3u); to += 3u; }
-            }
+            const uint32_t stride = h->cuts ? 4u : 1u;
+            if (h->cuts) memset(to, 255, nx * 4u);
+            for (uint32_t x = 0u; x < nx; ++x) to[x * stride] = (uint8_t)mesh_volume_min(from[x] * 32.0f + 0.5f, 255.0f);
         }
     free(grid);
     for (uint32_t t = 0u; h->cuts && t + 2u < icount; t += 3u) {

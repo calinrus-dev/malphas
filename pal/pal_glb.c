@@ -349,7 +349,7 @@ static int glb_bind_primitive(GlbLoader* l, uint32_t object, GlbBinding* b, PalG
         } else if (i != GLB_NORMAL) {
             continue;
         }
-        *targets[i] = (float*)glb_alloc(j, p->vertex_count, specs[i].width * sizeof(float));
+        *targets[i] = (float*)glb_alloc_uninitialized(j, p->vertex_count, specs[i].width * sizeof(float));
         if (!*targets[i]) return 0;
     }
     if (b->indices >= 0) {
@@ -360,20 +360,57 @@ static int glb_bind_primitive(GlbLoader* l, uint32_t object, GlbBinding* b, PalG
         }
     }
     if (p->index_count % 3u != 0u) return glb_fail(j, "%u indices do not form whole triangles", p->index_count);
-    p->indices = (uint32_t*)glb_alloc(j, p->index_count, sizeof(uint32_t));
+    p->indices = (uint32_t*)glb_alloc_uninitialized(j, p->index_count, sizeof(uint32_t));
     return p->indices != NULL;
+}
+
+/* Blocks give the loops the constant trip count that GCC -O2 needs to vectorize them. */
+#define GLB_COPY_BLOCK 256u
+
+static inline uint32_t glb_is_non_finite(uint32_t bits) {
+    return (uint32_t)((bits & 0x7F800000u) == 0x7F800000u);
+}
+
+/* Both float copies return 0 on a NaN or Inf. */
+static int glb_copy_packed_floats(const uint8_t* data, size_t count, float* out) {
+    uint32_t bits[GLB_COPY_BLOCK] = {0u};
+    uint32_t invalid = 0u;
+    for (size_t i = 0u; i < count; i += GLB_COPY_BLOCK) {
+        const size_t bytes = (count - i < GLB_COPY_BLOCK ? count - i : GLB_COPY_BLOCK) * 4u;
+        memcpy(bits, data + i * 4u, bytes);
+        memcpy(out + i, bits, bytes);
+        for (uint32_t k = 0u; k < GLB_COPY_BLOCK; ++k) invalid |= glb_is_non_finite(bits[k]);
+    }
+    return invalid == 0u;
+}
+
+/* Inlined with a constant width. */
+static inline int glb_copy_floats(const uint8_t* data, uint32_t count, uint32_t stride, uint32_t width, float* out) {
+    uint32_t invalid = 0u;
+    for (size_t i = 0u; i < count; ++i) {
+        for (uint32_t k = 0u; k < width; ++k) {
+            uint32_t bits;
+            memcpy(&bits, data + i * stride + k * 4u, sizeof(bits));
+            memcpy(&out[i * width + k], &bits, sizeof(bits));
+            invalid |= glb_is_non_finite(bits);
+        }
+    }
+    return invalid == 0u;
 }
 
 static int glb_decode_floats(GlbLoader* l, int32_t accessor, float* out) {
     const GlbAccessor* a = &l->accessors[accessor];
+    if (a->component == GLB_COMPONENT_F32) {
+        const int finite = a->stride == a->width * 4u ? glb_copy_packed_floats(a->data, (size_t)a->count * a->width, out)
+            : a->width == 2u ? glb_copy_floats(a->data, a->count, a->stride, 2u, out)
+            : a->width == 3u ? glb_copy_floats(a->data, a->count, a->stride, 3u, out)
+                             : glb_copy_floats(a->data, a->count, a->stride, 4u, out);
+        return finite ? 1 : glb_fail(&l->json, "accessor %d has a NaN or Inf", accessor);
+    }
     for (uint32_t i = 0u; i < a->count; ++i) {
         const uint8_t* element = a->data + (size_t)i * a->stride;
         for (uint32_t k = 0u; k < a->width; ++k, ++out) {
-            if (a->component == GLB_COMPONENT_F32) {
-                const uint32_t bits = glb_u32(element + k * 4u);
-                if ((bits & 0x7F800000u) == 0x7F800000u) return glb_fail(&l->json, "accessor %d has a NaN or Inf", accessor);
-                memcpy(out, &bits, sizeof(bits));
-            } else if (a->component == GLB_COMPONENT_U16) {
+            if (a->component == GLB_COMPONENT_U16) {
                 *out = (float)((uint32_t)element[k * 2u] | ((uint32_t)element[k * 2u + 1u] << 8u)) / 65535.0f;
             } else {
                 *out = (float)element[k] / 255.0f;
@@ -383,20 +420,52 @@ static int glb_decode_floats(GlbLoader* l, int32_t accessor, float* out) {
     return 1;
 }
 
+/* Returns the largest index. bytes is the size of one little-endian index. */
+static inline uint32_t glb_copy_indices(
+    const uint8_t* restrict data, size_t count, uint32_t stride, uint32_t bytes, uint32_t* restrict out
+) {
+    uint32_t largest = 0u;
+    for (size_t i = 0u; i < count; ++i) {
+        const uint8_t* element = data + i * stride;
+        uint32_t       value   = element[0];
+        if (bytes == 2u) {
+            uint16_t half;
+            memcpy(&half, element, sizeof(half));
+            value = half;
+        }
+        if (bytes == 4u) memcpy(&value, element, sizeof(value));
+        out[i]  = value;
+        largest = value > largest ? value : largest;
+    }
+    return largest;
+}
+
+static inline uint32_t glb_copy_packed_indices(const uint8_t* data, size_t count, uint32_t bytes, uint32_t* out) {
+    uint32_t largest = 0u;
+    size_t   i       = 0u;
+    for (; count - i >= GLB_COPY_BLOCK; i += GLB_COPY_BLOCK) {
+        const uint32_t value = glb_copy_indices(data + i * bytes, GLB_COPY_BLOCK, bytes, bytes, out + i);
+        largest = value > largest ? value : largest;
+    }
+    const uint32_t value = glb_copy_indices(data + i * bytes, count - i, bytes, bytes, out + i);
+    return value > largest ? value : largest;
+}
+
 static int glb_decode_indices(GlbLoader* l, int32_t accessor, PalGlbPrimitive* p) {
     if (accessor < 0) {
         for (uint32_t i = 0u; i < p->index_count; ++i) p->indices[i] = i;
         return 1;
     }
     const GlbAccessor* a = &l->accessors[accessor];
-    for (uint32_t i = 0u; i < a->count; ++i) {
-        const uint8_t* element = a->data + (size_t)i * a->stride;
-        uint32_t       value   = element[0];
-        if (a->component == GLB_COMPONENT_U16) value |= (uint32_t)element[1] << 8u;
-        if (a->component == GLB_COMPONENT_U32) value = glb_u32(element);
-        if (value >= p->vertex_count) return glb_fail(&l->json, "accessor %d has an index past the last vertex", accessor);
-        p->indices[i] = value;
+    uint32_t largest;
+    if (a->component == GLB_COMPONENT_U32 && a->stride == 4u) {
+        largest = glb_copy_packed_indices(a->data, a->count, 4u, p->indices);
+    } else if (a->component == GLB_COMPONENT_U16 && a->stride == 2u) {
+        largest = glb_copy_packed_indices(a->data, a->count, 2u, p->indices);
+    } else {
+        largest = glb_copy_indices(a->data, a->count, a->stride, glb_component_bytes(a->component), p->indices);
     }
+    if (largest >= p->vertex_count) return glb_fail(&l->json, "accessor %d has an index past the last vertex", accessor);
     return 1;
 }
 
@@ -413,11 +482,14 @@ static int glb_generate_normals(GlbLoader* l, PalGlbPrimitive* p) {
             u[k] = (double)b[k] - (double)a[k];
             v[k] = (double)c[k] - (double)a[k];
         }
+        const double x = u[1] * v[2] - u[2] * v[1];
+        const double y = u[2] * v[0] - u[0] * v[2];
+        const double z = u[0] * v[1] - u[1] * v[0];
         for (uint32_t corner = 0u; corner < 3u; ++corner) {
             double* sum = &sums[(size_t)p->indices[t + corner] * 3u];
-            sum[0] += u[1] * v[2] - u[2] * v[1];
-            sum[1] += u[2] * v[0] - u[0] * v[2];
-            sum[2] += u[0] * v[1] - u[1] * v[0];
+            sum[0] += x;
+            sum[1] += y;
+            sum[2] += z;
         }
     }
     for (size_t i = 0u; i < p->vertex_count; ++i) {
@@ -541,7 +613,7 @@ static int glb_read_nodes(GlbLoader* l) {
     if (!nodes) return 0;
     l->scene->nodes      = nodes;
     l->scene->node_count = table->count;
-    l->worlds     = (double*)glb_alloc(j, table->count, 16u * sizeof(double));
+    l->worlds     = (double*)glb_alloc_uninitialized(j, table->count, 16u * sizeof(double));
     l->node_queue = (uint32_t*)glb_alloc(j, table->count, sizeof(uint32_t));
     if (!l->worlds || !l->node_queue) return 0;
     for (uint32_t i = 0u; i < table->count; ++i) nodes[i].parent_index = -1;

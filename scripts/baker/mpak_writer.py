@@ -23,7 +23,6 @@ from .constants import (
     MPAK_VERSION,
     SHOWCASE_MESH_FLAGS,
     BakedInstance,
-    BakedMaterial,
     align_up,
     fnv1a_64,
 )
@@ -32,8 +31,13 @@ from .gltf_math import _mat4_ident, _mat4_to_row3x4
 from .mesh_opt import pack_manifest, pack_mat_flags, pack_minst, pack_mmat, pack_mmesh
 from .texture_bc import map_processes, synthesize_pbr_mtex_pair
 
-def _synthesize_showcase_maps(job: tuple[int, BakedMaterial]) -> tuple[bytes, bytes]:
-    return synthesize_pbr_mtex_pair(*job, size=256)
+# Smaller scenes pack faster than the worker processes start.
+PARALLEL_PACK_INDICES = 1 << 17
+
+
+def _call(job: tuple):
+    fn, *args = job
+    return fn(*args)
 
 
 def write_mpak(entries: list[tuple[str, int, bytes]], out_path: Path) -> int:
@@ -118,13 +122,24 @@ def bake_gltf_to_mpak(
     if instances:
         entries.append(("instances.minst", MPAK_KIND_MINST, pack_minst(instances)))
 
+    plain = [
+        (midx, mat) for midx, mat in enumerate(materials)
+        if (mat.albedo_ktx2 is None and mat.albedo_mtex is None)
+        or (mat.nrm_arm_ktx2 is None and mat.nrm_arm_mtex is None)
+    ] if showcase else []
+    jobs = [(synthesize_pbr_mtex_pair, midx, mat, 256) for midx, mat in plain]
+    jobs += [(pack_mmesh, mesh, SHOWCASE_MESH_FLAGS.get(mesh.name, 0) if showcase else 0) for mesh in meshes]
+    parallel = plain or sum(len(mesh.indices) for mesh in meshes) >= PARALLEL_PACK_INDICES
+    packed = map_processes(_call, jobs) if parallel else [_call(job) for job in jobs]
+    synthesized = dict(zip([midx for midx, _ in plain], packed))
+    mesh_blobs = packed[len(plain):]
+
     total_verts = 0
     total_tris = 0
     skin_count = 0
     morph_count = 0
     for idx, mesh in enumerate(meshes):
-        flags = SHOWCASE_MESH_FLAGS.get(mesh.name, 0) if showcase else 0
-        entries.append((f"mesh/{idx}.mmesh", MPAK_KIND_MMESH, pack_mmesh(mesh, flags)))
+        entries.append((f"mesh/{idx}.mmesh", MPAK_KIND_MMESH, mesh_blobs[idx]))
         if mesh.skin_blob is not None:
             entries.append((f"skin/{idx}.mskin", MPAK_KIND_MSKIN, mesh.skin_blob))
             skin_count += 1
@@ -135,13 +150,6 @@ def bake_gltf_to_mpak(
         total_tris += len(mesh.indices) // 3
     for a_idx, ab in enumerate(anim_blobs):
         entries.append((f"anim/{a_idx}.manim", MPAK_KIND_MANIM, ab))
-
-    plain = [
-        (midx, mat) for midx, mat in enumerate(materials)
-        if (mat.albedo_ktx2 is None and mat.albedo_mtex is None)
-        or (mat.nrm_arm_ktx2 is None and mat.nrm_arm_mtex is None)
-    ] if showcase else []
-    synthesized = dict(zip([midx for midx, _ in plain], map_processes(_synthesize_showcase_maps, plain)))
 
     embedded_tex = 0
     ktx2_pass = 0

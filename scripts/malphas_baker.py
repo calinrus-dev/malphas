@@ -7,6 +7,7 @@ Thin CLI entry point and backwards-compatible facade re-exporting `scripts/baker
 from __future__ import annotations
 
 import argparse
+import gc
 import sys
 from pathlib import Path
 
@@ -61,6 +62,8 @@ def main() -> int:
     parser.add_argument("--inspect", type=Path, help="Verify and inspect an existing .mpak archive")
     parser.add_argument("--self-test", action="store_true", help="Run glTF 2.0 node hierarchy + embedded PNG texture roundtrip test")
     args = parser.parse_args()
+    # A bake holds millions of vertex tuples and no cycles worth collecting.
+    gc.disable()
 
     if args.self_test:
         return run_baker_self_test()

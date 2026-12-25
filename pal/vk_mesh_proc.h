@@ -1,7 +1,23 @@
 #ifndef MALPHAS_VK_MESH_PROC_H
 #define MALPHAS_VK_MESH_PROC_H
 
-/* Internal procedural fallback geometry and imported mesh lists, included only by pal/vk_mesh.c. */
+/* Internal TempMesh upload copies, procedural fallback geometry and imported mesh lists, included only by pal/vk_mesh.c. */
+
+static void mesh_copy_stream(void* pool, uint32_t offset, const void* src, uint32_t count, size_t stride) {
+    memcpy((uint8_t*)pool + offset * stride, src, count * stride);
+}
+
+typedef struct PoolCopy { const TempMesh* meshes; void* verts; void* attrs; void* indices; } PoolCopy;
+
+static void pool_copy_job(void* ctx, uint32_t begin, uint32_t end, uint32_t worker) {
+    const PoolCopy* c = (const PoolCopy*)ctx;
+    (void)worker;
+    for (const TempMesh* m = c->meshes + begin; m < c->meshes + end; ++m) {
+        mesh_copy_stream(c->verts, m->v_offset, m->pos, m->vcount, 12u);
+        mesh_copy_stream(c->attrs, m->v_offset, m->attr, m->vcount, sizeof(GpuVertexAttr32));
+        mesh_copy_stream(c->indices, m->i_offset, m->idx, m->icount, sizeof(uint32_t));
+    }
+}
 
 static void free_temp_meshes(TempMesh* arr, uint32_t count) {
     for (uint32_t i = 0u; i < count; ++i) {

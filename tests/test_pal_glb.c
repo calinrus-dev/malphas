@@ -307,6 +307,38 @@ static int test_numbers(void) {
     return 0;
 }
 
+/* The packed copies work in blocks, so every element of a longer accessor is corrupted in turn. */
+static int test_packed_accessors(void) {
+    enum { VERTICES = 300, FLOATS = VERTICES * 3 };
+    uint8_t bin[(FLOATS + VERTICES) * 4];
+    for (uint32_t i = 0u; i < FLOATS; ++i) {
+        const float value = (float)i;
+        memcpy(bin + i * 4u, &value, sizeof(value));
+    }
+    for (uint32_t i = 0u; i < VERTICES; ++i) put(bin + (FLOATS + i) * 4u, VERTICES - 1u - i, 4u);
+    Bytes file = make_glb(
+        "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":4800}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteLength\":3600},{\"buffer\":0,\"byteOffset\":3600,\"byteLength\":1200}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":300,\"type\":\"VEC3\"},"
+        "{\"bufferView\":1,\"componentType\":5125,\"count\":300,\"type\":\"SCALAR\"}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}]}",
+        bin, sizeof(bin)
+    );
+    uint8_t*    payload = file.data + file.size - sizeof(bin);
+    PalGlbScene scene;
+    CHECK(parse(file, &scene), "long accessors parse");
+    CHECK(memcmp(scene.primitives[0].positions, bin, FLOATS * 4u) == 0, "every position is copied");
+    CHECK(memcmp(scene.primitives[0].indices, bin + FLOATS * 4u, VERTICES * 4u) == 0, "every index is copied");
+    pal_glb_free(&scene);
+    for (uint32_t i = 0u; i < FLOATS + VERTICES; ++i) {
+        put(payload + i * 4u, i < FLOATS ? 0x7FC00000u : VERTICES, 4u);
+        CHECK(!parse(file, &scene), "an invalid element is rejected at any position");
+        memcpy(payload + i * 4u, bin + i * 4u, 4u);
+    }
+    free(file.data);
+    return 0;
+}
+
 static int test_sanctum(Bytes* out) {
     Bytes       file = {NULL, 935792u};
     FILE*       f    = fopen("assets/malphas_sanctum.glb", "rb");
@@ -578,7 +610,8 @@ static int test_mutations(Bytes asset) {
 
 int main(void) {
     Bytes asset = {NULL, 0u};
-    if (test_triangle() || test_cube() || test_hierarchy() || test_material() || test_numbers() || test_sanctum(&asset)
+    if (test_triangle() || test_cube() || test_hierarchy() || test_material() || test_numbers()
+        || test_packed_accessors() || test_sanctum(&asset)
         || test_rejected_documents() || test_limits() || test_containers() || test_mutations(asset)) return 1;
     printf("PASS pal_glb\n");
     return 0;

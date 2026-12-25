@@ -6,6 +6,7 @@
 /* Builds O(N) Vose Alias Table of world-space emissive triangles (32B EmissiveTri32GPU each). */
 void malphas_vk_sirius_rebuild_emissive_table(MalphasVkRenderer* r) {
     if (!r || !r->device) return;
+    malphas_vk_spec_forget_pool(r); /* Every load and unload of the pool comes through here. */
     struct MalphasVkSirius* s = sirius_ensure(r);
     if (!s) return;
 
