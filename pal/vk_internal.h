@@ -10,6 +10,7 @@
 #include "vk_graph.h"
 #include "vk_mesh.h"
 #include "vk_rt.h"
+#include "vk_omm.h"
 #include "vk_sirius.h"
 #include "vk_post.h"
 #include "vk_specular.h"
@@ -490,6 +491,7 @@ typedef struct MalphasVkRenderer {
     PFN_vkGetAccelerationStructureBuildSizesKHR  get_as_sizes;
     PFN_vkGetAccelerationStructureDeviceAddressKHR get_as_bda;
     PFN_vkCmdBuildAccelerationStructuresKHR      cmd_build_as;
+    PalVkOmmCaps                                 omm;
 } MalphasVkRenderer;
 #if defined(_MSC_VER)
 #pragma warning(pop)
