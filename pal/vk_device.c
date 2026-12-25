@@ -316,6 +316,7 @@ int32_t malphas_vk_device_init_common(
                         else if (strcmp(exts[i].extensionName, "VK_KHR_ray_query") == 0) h_rq = 1u;
                         else if (strcmp(exts[i].extensionName, "VK_KHR_deferred_host_operations") == 0) h_dh = 1u;
                     }
+                    if (h_as && h_rq && h_dh) malphas_vk_omm_probe(gipa, r->instance, r->phys, exts, cnt, &r->omm);
                 }
                 free(exts);
             }
@@ -334,7 +335,11 @@ int32_t malphas_vk_device_init_common(
     f_as.pNext = &f_rq;
     f_as.accelerationStructure = VK_TRUE;
     f_as.descriptorBindingAccelerationStructureUpdateAfterBind = VK_TRUE;
+    VkPhysicalDeviceOpacityMicromapFeaturesEXT f_omm = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPACITY_MICROMAP_FEATURES_EXT, 0u, NULL, VK_TRUE, VK_FALSE, VK_FALSE, 0u
+    };
     if (want_rt) {
+        if (r->omm.supported) f_rq.pNext = &f_omm;
         if (is_vk13) f13.pNext = &f_as;
         else f_dynren.pNext = &f_as;
         r->rt_enabled = 1u;
@@ -402,6 +407,7 @@ int32_t malphas_vk_device_init_common(
         dev_exts[dev_ext_cnt++] = "VK_KHR_acceleration_structure";
         dev_exts[dev_ext_cnt++] = "VK_KHR_ray_query";
         dev_exts[dev_ext_cnt++] = "VK_KHR_deferred_host_operations";
+        if (r->omm.supported) dev_exts[dev_ext_cnt++] = VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME;
     }
     VkDeviceCreateInfo dci;
     memset(&dci, 0, sizeof(dci));
@@ -418,6 +424,7 @@ int32_t malphas_vk_device_init_common(
     int32_t rc = load_device_dispatch(r, gdpa, chosen_q);
     if (rc != 0) return rc;
     if (r->rt_enabled) (void)malphas_vk_rt_load_dispatch(r, gdpa);
+    if (r->omm.supported) malphas_vk_omm_load_dispatch(gdpa, r->device, &r->omm);
 
     MalphasVkMemBackend vram_be = { vk_vram_alloc_cb, vk_vram_free_cb, vk_vram_map_cb, vk_vram_unmap_cb, r };
     if (malphas_vram_init(&r->vram, &vram_be, MALPHAS_VRAM_DEFAULT_DEVICE_BLOCK, MALPHAS_VRAM_DEFAULT_HOST_BLOCK) != 0) {
