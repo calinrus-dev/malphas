@@ -33,14 +33,13 @@ from scene.scene_components import (
 )
 from anim_runtime.skin_anim_graph import (
     SKIN_BONE_AUTO,
-    SKIN_IK_LOOK_AT,
-    SKIN_IK_NONE,
-    SKIN_IK_TWO_BONE,
     SkinChannel,
     SkinGraphSlot,
     SkinIkConfig,
+    SkinIkMode,
     SkinLayerConfig,
     skin_advance_clip_time,
+    skin_desc_span,
     skin_get_clip_desc,
     skin_graph_apply_post_base,
     skin_graph_inertialize,
@@ -141,35 +140,37 @@ comptime _BLOCK_BYTES: Int = ((_OFF_GRAPH + _GRAPH_BYTES) + 4095) & ~4095
 
 
 @always_inline
-def _slots(rt: SkinRuntime) -> Pointer[SkinSlot, MutUntrackedOrigin]:
-    return Pointer[SkinSlot, MutUntrackedOrigin](unsafe_from_address=Int(rt.block_ptr))
+def _block_span[T: AnyType, o: Origin](ref [o] rt: SkinRuntime, off: Int, count: Int) -> Span[T, o]:
+    """`count` values at one of the `_OFF_*` offsets of an allocated block."""
+    return Span(unsafe_ptr=Pointer[T, o](unsafe_from_address=Int(rt.block_ptr) + off), length=count)
 
 
 @always_inline
-def _graph_at(rt: SkinRuntime, slot: Int) -> Pointer[SkinGraphSlot, MutUntrackedOrigin]:
-    return Pointer[SkinGraphSlot, MutUntrackedOrigin](
-        unsafe_from_address=Int(rt.block_ptr) + _OFF_GRAPH + slot * size_of[SkinGraphSlot]()
-    )
+def _slots(ref rt: SkinRuntime) -> Span[SkinSlot, origin_of(rt)]:
+    return _block_span[SkinSlot](rt, 0, SKIN_RUNTIME_MAX_SLOTS)
 
 
 @always_inline
-def _f32(addr: UInt64) -> Pointer[Float32, ImmAnyOrigin]:
-    return Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(addr))
+def _graph_at(ref rt: SkinRuntime, slot: Int) -> Pointer[SkinGraphSlot, origin_of(rt)]:
+    return Pointer(to=_block_span[SkinGraphSlot](rt, _OFF_GRAPH, SKIN_RUNTIME_MAX_SLOTS)[slot])
 
 
-def _render_table_addr(frame: FrameState) -> UInt64:
+def _render_table(frame: FrameState) -> Optional[HostRenderTable]:
     if frame.io_table_ptr == 0:
-        return 0
-    return Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[].render_table_ptr
+        return None
+    var addr = Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[].render_table_ptr
+    if addr == 0:
+        return None
+    return Pointer[HostRenderTable, ImmAnyOrigin](unsafe_from_address=Int(addr))[]
 
 
 @always_inline
-def _mat_from_rows(m: Pointer[Float32, ImmAnyOrigin], base: Int) -> Mat3x4:
+def _mat_from_rows[o: ImmOrigin](m: Span[Float32, o], base: Int) -> Mat3x4:
     return Mat3x4(
-        m[unsafe_offset=base + 0], m[unsafe_offset=base + 4], m[unsafe_offset=base + 8],
-        m[unsafe_offset=base + 1], m[unsafe_offset=base + 5], m[unsafe_offset=base + 9],
-        m[unsafe_offset=base + 2], m[unsafe_offset=base + 6], m[unsafe_offset=base + 10],
-        m[unsafe_offset=base + 3], m[unsafe_offset=base + 7], m[unsafe_offset=base + 11],
+        m[base + 0], m[base + 4], m[base + 8],
+        m[base + 1], m[base + 5], m[base + 9],
+        m[base + 2], m[base + 6], m[base + 10],
+        m[base + 3], m[base + 7], m[base + 11],
     )
 
 
@@ -178,10 +179,10 @@ def _free_slots(mut rt: SkinRuntime, free_fn: FreePagesFn):
         return
     var slots = _slots(rt)
     for i in range(SKIN_RUNTIME_MAX_SLOTS):
-        var s = slots[unsafe_offset=i]
+        var s = slots[i]
         if s.skel.base_ptr != 0:
             skeleton_destroy(s.skel, free_fn)
-        slots[unsafe_offset=i] = SkinSlot.empty()
+        slots[i] = SkinSlot.empty()
         _graph_at(rt, i)[] = SkinGraphSlot.empty()
     rt.slot_count = 0
 
@@ -198,17 +199,17 @@ def _build_slot(alloc_fn: AllocPagesFn, d: SkinDesc, mut out: SkinSlot) -> Bool:
     var skel = SkeletonAsset.empty()
     if not skeleton_init(skel, alloc_fn, jc):
         return False
-    var parents = Pointer[Int32, ImmAnyOrigin](unsafe_from_address=Int(d.parents_ptr))
-    var trs = _f32(d.bind_trs_ptr)
-    var ibm = _f32(d.inv_bind_ptr)
+    var parents = skin_desc_span[Int32](d, d.parents_ptr, jc)
+    var trs = skin_desc_span[Float32](d, d.bind_trs_ptr, jc * 10)
+    var ibm = skin_desc_span[Float32](d, d.inv_bind_ptr, jc * 12)
     var ok = True
     for b in range(jc):
         var t = b * 10
         var placed = skeleton_set_bone(
-            skel, b, Int16(parents[unsafe_offset=b]),
-            trs[unsafe_offset=t + 0], trs[unsafe_offset=t + 1], trs[unsafe_offset=t + 2],
-            trs[unsafe_offset=t + 3], trs[unsafe_offset=t + 4], trs[unsafe_offset=t + 5], trs[unsafe_offset=t + 6],
-            trs[unsafe_offset=t + 7], trs[unsafe_offset=t + 8], trs[unsafe_offset=t + 9],
+            skel, b, Int16(parents[b]),
+            trs[t + 0], trs[t + 1], trs[t + 2],
+            trs[t + 3], trs[t + 4], trs[t + 5], trs[t + 6],
+            trs[t + 7], trs[t + 8], trs[t + 9],
         )
         ok = ok and placed and skeleton_set_inv_bind(skel, b, _mat_from_rows(ibm, b * 12))
     out = SkinSlot(
@@ -226,13 +227,13 @@ def skin_runtime_sync(
     free_fn: FreePagesFn,
 ) -> Int:
     """Attaches to the host render table and rebuilds slots & default FSMs whenever skins reload."""
-    var tbl_addr = _render_table_addr(frame)
-    if tbl_addr == 0:
+    var host = _render_table(frame)
+    if not host:
         if rt.attached != 0:
             _free_slots(rt, free_fn)
             rt.attached = 0
         return 0
-    var tbl = Pointer[HostRenderTable, ImmAnyOrigin](unsafe_from_address=Int(tbl_addr))[]
+    var tbl = host.value()
     if rt.attached != 0 and tbl.skin_generation == rt.generation:
         return Int(rt.slot_count)
 
@@ -244,20 +245,20 @@ def skin_runtime_sync(
         rt.block_bytes = UInt64(_BLOCK_BYTES)
         var slots0 = _slots(rt)
         for i in range(SKIN_RUNTIME_MAX_SLOTS):
-            slots0[unsafe_offset=i] = SkinSlot.empty()
+            slots0[i] = SkinSlot.empty()
             _graph_at(rt, i)[] = SkinGraphSlot.empty()
 
     _free_slots(rt, free_fn)
     var n = min(Int(tbl.skin_slot_count(tbl.ctx)), SKIN_RUNTIME_MAX_SLOTS)
-    var desc_addr = rt.block_ptr + UInt64(_OFF_DESC)
+    var desc = _block_span[SkinDesc](rt, _OFF_DESC, 1).unsafe_ptr()
     var slots = _slots(rt)
     for i in range(n):
-        if tbl.skin_describe(tbl.ctx, UInt32(i), OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(desc_addr))) != 0:
+        if tbl.skin_describe(tbl.ctx, UInt32(i), OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(desc))) != 0:
             continue
-        var d = Pointer[SkinDesc, ImmAnyOrigin](unsafe_from_address=Int(desc_addr))[]
+        var d = desc[]
         var slot = SkinSlot.empty()
         _ = _build_slot(alloc_fn, d, slot)
-        slots[unsafe_offset=i] = slot
+        slots[i] = slot
         skin_graph_init_default_fsm(_graph_at(rt, i)[], d.clip_count)
     rt.slot_count = UInt32(n)
     rt.generation = tbl.skin_generation
@@ -269,7 +270,7 @@ def skin_runtime_sample_pose(rt: SkinRuntime, slot: Int, mut pose: PoseBuffer) -
     """Samples active clip/FSM plus its transition offset, applies BoneMask/additive layer & IK into `pose`."""
     if rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count):
         return False
-    var s = _slots(rt)[unsafe_offset=slot]
+    var s = _slots(rt)[slot]
     if s.valid == 0 or s.skel.bone_count == 0:
         return False
     var gp = _graph_at(rt, slot)
@@ -289,30 +290,30 @@ def skin_runtime_sample_pose(rt: SkinRuntime, slot: Int, mut pose: PoseBuffer) -
 
 def skin_runtime_submit_pose(mut rt: SkinRuntime, frame: FrameState, slot: Int, pose: PoseBuffer) -> Bool:
     """Evaluates FK + inverse bind for `pose` and uploads the palette; the slot becomes core-driven."""
-    var tbl_addr = _render_table_addr(frame)
-    if tbl_addr == 0 or rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count):
+    var host = _render_table(frame)
+    if not host or rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count):
         return False
     var slots = _slots(rt)
-    var s = slots[unsafe_offset=slot]
+    var s = slots[slot]
     if s.valid == 0 or s.skel.bone_count == 0:
         return False
-    var model = Pointer[Mat3x4, MutUntrackedOrigin](unsafe_from_address=Int(rt.block_ptr + UInt64(_OFF_MODEL)))
-    var skin = Pointer[Mat3x4, MutUntrackedOrigin](unsafe_from_address=Int(rt.block_ptr + UInt64(_OFF_SKIN)))
-    anim_compute_skin_palette(s.skel, pose, model, skin)
     var jc = Int(s.skel.bone_count)
-    var rows_addr = rt.block_ptr + UInt64(_OFF_ROWS)
-    var rows = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(rows_addr))
+    # Two mutable spans of `rt` cannot share a call, so the scratch range drops its origin.
+    var model = _block_span[Mat3x4](rt, _OFF_MODEL, jc).unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var skin = _block_span[Mat3x4](rt, _OFF_SKIN, jc)
+    anim_compute_skin_palette(s.skel, pose, Span(unsafe_ptr=model, length=jc), skin)
+    var rows = _block_span[Float32](rt, _OFF_ROWS, jc * 12)
     for b in range(jc):
-        var m = skin[unsafe_offset=b]
+        var m = skin[b]
         var o = b * 12
-        rows[unsafe_offset=o + 0] = m.c0x; rows[unsafe_offset=o + 1] = m.c1x; rows[unsafe_offset=o + 2] = m.c2x; rows[unsafe_offset=o + 3] = m.c3x
-        rows[unsafe_offset=o + 4] = m.c0y; rows[unsafe_offset=o + 5] = m.c1y; rows[unsafe_offset=o + 6] = m.c2y; rows[unsafe_offset=o + 7] = m.c3y
-        rows[unsafe_offset=o + 8] = m.c0z; rows[unsafe_offset=o + 9] = m.c1z; rows[unsafe_offset=o + 10] = m.c2z; rows[unsafe_offset=o + 11] = m.c3z
-    var tbl = Pointer[HostRenderTable, ImmAnyOrigin](unsafe_from_address=Int(tbl_addr))[]
-    if tbl.skin_set_palette(tbl.ctx, UInt32(slot), _f32(rows_addr), UInt32(jc)) != 0:
+        rows[o + 0] = m.c0x; rows[o + 1] = m.c1x; rows[o + 2] = m.c2x; rows[o + 3] = m.c3x
+        rows[o + 4] = m.c0y; rows[o + 5] = m.c1y; rows[o + 6] = m.c2y; rows[o + 7] = m.c3y
+        rows[o + 8] = m.c0z; rows[o + 9] = m.c1z; rows[o + 10] = m.c2z; rows[o + 11] = m.c3z
+    var tbl = host.value()
+    if tbl.skin_set_palette(tbl.ctx, UInt32(slot), rows.as_imm().unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin](), UInt32(jc)) != 0:
         return False
     s.driven = 1
-    slots[unsafe_offset=slot] = s
+    slots[slot] = s
     return True
 
 
@@ -320,12 +321,12 @@ def skin_runtime_set_playback(mut rt: SkinRuntime, slot: Int, speed: Float32, pl
     if rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count):
         return
     var slots = _slots(rt)
-    var s = slots[unsafe_offset=slot]
+    var s = slots[slot]
     s.speed = min(max(speed, Float32(0.0)), Float32(8.0))
     s.playing = UInt32(1) if playing else UInt32(0)
     if time_s >= 0.0:
         s.time_s = time_s
-    slots[unsafe_offset=slot] = s
+    slots[slot] = s
 
 
 def skin_runtime_crossfade_clip(
@@ -336,7 +337,7 @@ def skin_runtime_crossfade_clip(
     if rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count):
         return False
     var slots = _slots(rt)
-    var s = slots[unsafe_offset=slot]
+    var s = slots[slot]
     var max_c = s.desc.clip_count if s.desc.clip_count > 0 else UInt32(1)
     var gp = _graph_at(rt, slot)
     if target_clip >= max_c or gp[].fsm_enabled != 0:
@@ -354,7 +355,7 @@ def skin_runtime_crossfade_clip(
     s.active_clip = target_clip
     s.time_s = 0.0
     gp[].fsm.holding = False
-    slots[unsafe_offset=slot] = s
+    slots[slot] = s
     return True
 
 
@@ -362,9 +363,9 @@ def skin_runtime_set_morph_weight(mut rt: SkinRuntime, slot: Int, target_idx: In
     if rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count) or target_idx < 0 or target_idx >= SKIN_RUNTIME_MAX_MORPHS:
         return
     var slots = _slots(rt)
-    var s = slots[unsafe_offset=slot]
+    var s = slots[slot]
     s.set_morph(target_idx, weight)
-    slots[unsafe_offset=slot] = s
+    slots[slot] = s
 
 
 def _start_fsm(mut rt: SkinRuntime, slot: Int):
@@ -373,7 +374,7 @@ def _start_fsm(mut rt: SkinRuntime, slot: Int):
     if gp[].fsm_enabled != 0:
         return
     gp[].fsm_enabled = 1
-    var s = _slots(rt)[unsafe_offset=slot]
+    var s = _slots(rt)[slot]
     for i in range(gp[].fsm.state_count):
         if UInt32(gp[].fsm.states.unsafe_ptr()[unsafe_offset=i].clip_idx) == s.active_clip:
             gp[].fsm.current_state = i
@@ -455,7 +456,7 @@ def skin_runtime_set_look_at_ik(
         return
     var gp = _graph_at(rt, slot)
     var w = min(max(weight, Float32(0.0)), Float32(1.0))
-    gp[].ik.mode = SKIN_IK_LOOK_AT if w > Float32(1e-4) else SKIN_IK_NONE
+    gp[].ik.mode = SkinIkMode.look_at if w > Float32(1e-4) else SkinIkMode.none
     gp[].ik.end_bone = bone_idx
     gp[].ik.weight = w
     gp[].ik.max_angle_rad = max(max_angle_rad, Float32(0.01))
@@ -476,7 +477,7 @@ def skin_runtime_set_two_bone_ik(
         return
     var gp = _graph_at(rt, slot)
     var w = min(max(weight, Float32(0.0)), Float32(1.0))
-    gp[].ik.mode = SKIN_IK_TWO_BONE if w > Float32(1e-4) else SKIN_IK_NONE
+    gp[].ik.mode = SkinIkMode.two_bone if w > Float32(1e-4) else SkinIkMode.none
     gp[].ik.root_bone = root_bone
     gp[].ik.mid_bone = mid_bone
     gp[].ik.end_bone = end_bone
@@ -494,7 +495,7 @@ def skin_runtime_clear_ik(mut rt: SkinRuntime, slot: Int):
 def skin_runtime_get_slot(rt: SkinRuntime, slot: Int) -> SkinSlot:
     if rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count):
         return SkinSlot.empty()
-    return _slots(rt)[unsafe_offset=slot]
+    return _slots(rt)[slot]
 
 
 def skin_runtime_owner(world: EcsWorld, slot: Int) -> UInt64:
@@ -524,6 +525,7 @@ def skin_runtime_sync_ecs(mut world: EcsWorld, mut rt: SkinRuntime) -> Int:
     if cids.animator_cid < 0:
         return 0
     var synced = 0
+    var a = SceneAnimator.default(0)
     var ents = world.entities()
     var archs = world.archetypes()
     var lim = min(Int(world.next_entity_index), Int(world.max_entities))
@@ -535,71 +537,58 @@ def skin_runtime_sync_ecs(mut world: EcsWorld, mut rt: SkinRuntime) -> Int:
         if (arch.comp_mask & (COMP_DISABLED | COMP_PREFAB)) != 0 or not arch.mask256().has(cids.animator_cid):
             continue
         var eid = UInt64(idx) | (UInt64(world.generation_of(idx)) << 32)
-        var p0 = ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 0)
-        if p0 == 0:
+        if not ecs_get_typed[SceneAnimator](world, eid, cids.animator_cid, a):
             continue
-        var slot = Int(Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(p0))[])
-        if slot < 0 or slot >= Int(rt.slot_count):
+        var slot = Int(a.skin_slot)
+        if slot >= Int(rt.slot_count):
             continue
-        var clip_idx = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 1)))[]
-        var spd = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 2)))[]
-        var bdur = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 3)))[]
-        var play = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 4)))[]
-        var p_trig = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 5)))
-        var l_clip = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 6)))[]
-        var l_root = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 7)))[]
-        var l_w = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 8)))[]
-        var ik_m = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 9)))[]
-        var ik_b = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 10)))[]
-        var ik_w = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 11)))[]
-        var tx = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 12)))[]
-        var ty = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 13)))[]
-        var tz = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 14)))[]
-        var flg = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 15)))[]
 
-        skin_runtime_set_playback(rt, slot, spd, play != 0)
-        if (flg & ANIM_COMP_FLAG_FSM) != 0:
+        skin_runtime_set_playback(rt, slot, a.speed, a.playing != 0)
+        if (a.flags & ANIM_COMP_FLAG_FSM) != 0:
             skin_runtime_enable_fsm(rt, slot, True)
-            if p_trig[] != ANIM_COMP_TRIGGER_NONE:
-                skin_runtime_fsm_trigger(rt, slot, p_trig[])
-                p_trig[] = ANIM_COMP_TRIGGER_NONE
+            if a.fsm_trigger != ANIM_COMP_TRIGGER_NONE:
+                skin_runtime_fsm_trigger(rt, slot, a.fsm_trigger)
+                var trigger_addr = ecs_get_planar_leaf_ptr(world, eid, cids.animator_cid, 5)
+                Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(trigger_addr))[] = ANIM_COMP_TRIGGER_NONE
         else:
             skin_runtime_enable_fsm(rt, slot, False)
-            _ = skin_runtime_crossfade_clip(rt, slot, clip_idx, bdur)
+            _ = skin_runtime_crossfade_clip(rt, slot, a.clip_index, a.blend_duration)
 
-        skin_runtime_set_layer(rt, slot, l_clip, l_root, l_w, (flg & ANIM_COMP_FLAG_LAYER_ADDITIVE) != 0)
-        if ik_m == SKIN_IK_LOOK_AT and ik_w > Float32(1e-4):
-            skin_runtime_set_look_at_ik(rt, slot, ik_b, Vec3f(tx, ty, tz), ik_w)
-        elif ik_m == SKIN_IK_TWO_BONE and ik_w > Float32(1e-4):
-            skin_runtime_set_two_bone_ik(rt, slot, SKIN_BONE_AUTO, SKIN_BONE_AUTO, ik_b, Vec3f(tx, ty, tz), Vec3f(0.0, 0.0, 1.0), ik_w)
-        else:
-            skin_runtime_clear_ik(rt, slot)
+        var additive = (a.flags & ANIM_COMP_FLAG_LAYER_ADDITIVE) != 0
+        skin_runtime_set_layer(rt, slot, a.layer_clip, a.layer_root_bone, a.layer_weight, additive)
+        var target = Vec3f(a.ik_target_x, a.ik_target_y, a.ik_target_z)
+        match SkinIkMode.from_u32(a.ik_mode) if a.ik_weight > Float32(1e-4) else SkinIkMode.none:
+            case SkinIkMode.none: skin_runtime_clear_ik(rt, slot)
+            case SkinIkMode.look_at: skin_runtime_set_look_at_ik(rt, slot, a.ik_bone, target, a.ik_weight)
+            case SkinIkMode.two_bone:
+                skin_runtime_set_two_bone_ik(
+                    rt, slot, SKIN_BONE_AUTO, SKIN_BONE_AUTO, a.ik_bone, target, weight=a.ik_weight
+                )
         synced += 1
     return synced
 
 
 def skin_runtime_tick(mut rt: SkinRuntime, frame: FrameState, dt: Float32) -> Int:
     """Advances playing slots, steps FSM/layers, applies IK, uploads palettes & dirty morphs."""
-    var tbl_addr = _render_table_addr(frame)
-    if rt.attached == 0 or rt.block_ptr == 0 or tbl_addr == 0:
+    var host = _render_table(frame)
+    if rt.attached == 0 or rt.block_ptr == 0 or not host:
         return 0
-    var tbl = Pointer[HostRenderTable, ImmAnyOrigin](unsafe_from_address=Int(tbl_addr))[]
+    var tbl = host.value()
     var animated = 0
     var pose = PoseBuffer(0)
     var slots = _slots(rt)
-    var morph_addr = rt.block_ptr + UInt64(_OFF_MORPH)
-    var morph_buf = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(morph_addr))
+    var morph_buf = _block_span[Float32](rt, _OFF_MORPH, SKIN_RUNTIME_MAX_MORPHS)
 
     for i in range(Int(rt.slot_count)):
-        var s = slots[unsafe_offset=i]
+        var s = slots[i]
         if s.valid == 0:
             continue
         var updated = False
         if s.morph_dirty != 0 and s.desc.morph_target_count > 0:
             var mc = min(Int(s.desc.morph_target_count), SKIN_RUNTIME_MAX_MORPHS)
             for t in range(mc):
-                morph_buf[unsafe_offset=t] = s.get_morph(t)
-            _ = tbl.skin_set_morph_weights(tbl.ctx, UInt32(i), _f32(morph_addr), UInt32(mc))
+                morph_buf[t] = s.get_morph(t)
+            _ = tbl.skin_set_morph_weights(tbl.ctx, UInt32(i), morph_buf.as_imm().unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin](), UInt32(mc))
             s.morph_dirty = 0
             updated = True
         if s.playing != 0 and s.skel.bone_count > 0:
@@ -618,11 +607,11 @@ def skin_runtime_tick(mut rt: SkinRuntime, frame: FrameState, dt: Float32) -> In
                 gp[].fsm.track_hold(s.time_s, s.speed, cur_c.duration, cur_c.looping != 0, dt)
                 s.time_s = skin_advance_clip_time(s.time_s, dt, s.speed, cur_c)
                 gp[].fsm.inertia.advance(dt)
-            slots[unsafe_offset=i] = s
+            slots[i] = s
             if skin_runtime_sample_pose(rt, i, pose) and skin_runtime_submit_pose(rt, frame, i, pose):
                 updated = True
         else:
-            slots[unsafe_offset=i] = s
+            slots[i] = s
         if updated:
             animated += 1
     return animated
@@ -630,13 +619,13 @@ def skin_runtime_tick(mut rt: SkinRuntime, frame: FrameState, dt: Float32) -> In
 
 def skin_runtime_release(mut rt: SkinRuntime, frame: FrameState, free_fn: FreePagesFn):
     """Hands every core-driven slot back to the PAL clip and frees all runtime memory."""
-    var tbl_addr = _render_table_addr(frame)
-    if rt.block_ptr != 0 and tbl_addr != 0 and rt.attached != 0:
-        var tbl = Pointer[HostRenderTable, ImmAnyOrigin](unsafe_from_address=Int(tbl_addr))[]
+    var host = _render_table(frame)
+    if rt.block_ptr != 0 and host and rt.attached != 0:
+        var tbl = host.value()
         if tbl.skin_generation == rt.generation:
             var slots = _slots(rt)
             for i in range(Int(rt.slot_count)):
-                if slots[unsafe_offset=i].driven != 0:
+                if slots[i].driven != 0:
                     _ = tbl.skin_set_palette(tbl.ctx, UInt32(i), None, 0)
     _free_slots(rt, free_fn)
     if rt.block_ptr != 0:

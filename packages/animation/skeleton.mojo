@@ -51,28 +51,36 @@ struct SkeletonAsset(Copyable, Movable, TrivialRegisterPassable):
         return Self(0, 0, 0, 0, 0, 0, 0)
 
     @always_inline
-    def bind_col(self, col: Int) -> Pointer[Float32, MutUntrackedOrigin]:
-        return Pointer[Float32, MutUntrackedOrigin](
+    def bind_col(ref self, col: Int) -> Span[Float32, origin_of(self)]:
+        """Bind-pose column of an initialized skeleton, one value per bone."""
+        var p = Pointer[Float32, origin_of(self)](
             unsafe_from_address=Int(self.bind_base_ptr + UInt64(col) * self.bind_col_stride)
         )
+        return Span(unsafe_ptr=p, length=Int(self.bone_count))
+
+    @always_inline
+    def parents(ref self) -> Span[Int16, origin_of(self)]:
+        var p = Pointer[Int16, origin_of(self)](unsafe_from_address=Int(self.parent_idx_ptr))
+        return Span(unsafe_ptr=p, length=Int(self.bone_count))
 
     @always_inline
     def parent_of(self, bone_idx: Int) -> Int:
         if self.base_ptr == 0 or bone_idx < 0 or bone_idx >= Int(self.bone_count):
             return -1
-        return Int(Pointer[Int16, ImmAnyOrigin](unsafe_from_address=Int(self.parent_idx_ptr))[unsafe_offset=bone_idx])
+        return Int(self.parents().unsafe_get(bone_idx))
 
     @always_inline
-    def inv_bind_ptr_typed(self) -> Pointer[Mat3x4, MutUntrackedOrigin]:
-        return Pointer[Mat3x4, MutUntrackedOrigin](unsafe_from_address=Int(self.inv_bind_ptr))
+    def inv_binds(ref self) -> Span[Mat3x4, origin_of(self)]:
+        var p = Pointer[Mat3x4, origin_of(self)](unsafe_from_address=Int(self.inv_bind_ptr))
+        return Span(unsafe_ptr=p, length=Int(self.bone_count))
 
     def bind_transform(self, bone_idx: Int) -> BoneTransform:
         if self.base_ptr == 0 or bone_idx < 0 or bone_idx >= Int(self.bone_count):
             return BoneTransform.identity()
         return BoneTransform(
-            Vec3f(self.bind_col(0)[unsafe_offset=bone_idx], self.bind_col(1)[unsafe_offset=bone_idx], self.bind_col(2)[unsafe_offset=bone_idx]),
-            Quat(self.bind_col(3)[unsafe_offset=bone_idx], self.bind_col(4)[unsafe_offset=bone_idx], self.bind_col(5)[unsafe_offset=bone_idx], self.bind_col(6)[unsafe_offset=bone_idx]),
-            Vec3f(self.bind_col(7)[unsafe_offset=bone_idx], self.bind_col(8)[unsafe_offset=bone_idx], self.bind_col(9)[unsafe_offset=bone_idx]),
+            Vec3f(self.bind_col(0).unsafe_get(bone_idx), self.bind_col(1).unsafe_get(bone_idx), self.bind_col(2).unsafe_get(bone_idx)),
+            Quat(self.bind_col(3).unsafe_get(bone_idx), self.bind_col(4).unsafe_get(bone_idx), self.bind_col(5).unsafe_get(bone_idx), self.bind_col(6).unsafe_get(bone_idx)),
+            Vec3f(self.bind_col(7).unsafe_get(bone_idx), self.bind_col(8).unsafe_get(bone_idx), self.bind_col(9).unsafe_get(bone_idx)),
         )
 
 
@@ -103,22 +111,20 @@ def skeleton_init_in_buffer(
     var col_stride = _align64(UInt64(bone_count * 4))
     _zero_u64_bytes(base, req)
 
-    var parents = Pointer[Int16, MutUntrackedOrigin](unsafe_from_address=Int(base))
-    for b in range(bone_count):
-        parents[unsafe_offset=b] = Int16(-1)
-
     var bind_base = base + p_bytes
     var ibm_base = bind_base + col_stride * 10
     skel = SkeletonAsset(base, req, base, bind_base, ibm_base, col_stride, UInt32(bone_count))
     var qw = skel.bind_col(6)
     var sx = skel.bind_col(7); var sy = skel.bind_col(8); var sz = skel.bind_col(9)
-    var ibms = skel.inv_bind_ptr_typed()
+    var parents = skel.parents()
+    var ibms = skel.inv_binds()
     for b in range(bone_count):
-        qw[unsafe_offset=b] = 1.0
-        sx[unsafe_offset=b] = 1.0
-        sy[unsafe_offset=b] = 1.0
-        sz[unsafe_offset=b] = 1.0
-        ibms[unsafe_offset=b] = Mat3x4.identity()
+        parents[b] = -1
+        qw[b] = 1.0
+        sx[b] = 1.0
+        sy[b] = 1.0
+        sz[b] = 1.0
+        ibms[b] = Mat3x4.identity()
     return True
 
 
@@ -158,24 +164,24 @@ def skeleton_set_bone(
         return False
     if Int(parent_idx) < -1 or Int(parent_idx) >= bone_idx:
         return False
-    Pointer[Int16, MutUntrackedOrigin](unsafe_from_address=Int(skel.parent_idx_ptr))[unsafe_offset=bone_idx] = parent_idx
-    skel.bind_col(0)[unsafe_offset=bone_idx] = px
-    skel.bind_col(1)[unsafe_offset=bone_idx] = py
-    skel.bind_col(2)[unsafe_offset=bone_idx] = pz
-    skel.bind_col(3)[unsafe_offset=bone_idx] = qx
-    skel.bind_col(4)[unsafe_offset=bone_idx] = qy
-    skel.bind_col(5)[unsafe_offset=bone_idx] = qz
-    skel.bind_col(6)[unsafe_offset=bone_idx] = qw
-    skel.bind_col(7)[unsafe_offset=bone_idx] = sx
-    skel.bind_col(8)[unsafe_offset=bone_idx] = sy
-    skel.bind_col(9)[unsafe_offset=bone_idx] = sz
+    skel.parents()[bone_idx] = parent_idx
+    skel.bind_col(0)[bone_idx] = px
+    skel.bind_col(1)[bone_idx] = py
+    skel.bind_col(2)[bone_idx] = pz
+    skel.bind_col(3)[bone_idx] = qx
+    skel.bind_col(4)[bone_idx] = qy
+    skel.bind_col(5)[bone_idx] = qz
+    skel.bind_col(6)[bone_idx] = qw
+    skel.bind_col(7)[bone_idx] = sx
+    skel.bind_col(8)[bone_idx] = sy
+    skel.bind_col(9)[bone_idx] = sz
     return True
 
 
 def skeleton_set_inv_bind(mut skel: SkeletonAsset, bone_idx: Int, ibm: Mat3x4) -> Bool:
     if skel.base_ptr == 0 or bone_idx < 0 or bone_idx >= Int(skel.bone_count):
         return False
-    skel.inv_bind_ptr_typed()[unsafe_offset=bone_idx] = ibm
+    skel.inv_binds()[bone_idx] = ibm
     return True
 
 
@@ -185,13 +191,13 @@ def skeleton_compute_inv_bind_from_bind_pose(mut skel: SkeletonAsset):
     if skel.base_ptr == 0 or n <= 0:
         return
     var model = Array[Mat3x4, MAX_ANIM_BONES](fill=Mat3x4.identity())
-    var ibms = skel.inv_bind_ptr_typed()
+    var ibms = skel.inv_binds()
     for b in range(n):
         var local_m = skel.bind_transform(b).to_mat3x4()
         var p = skel.parent_of(b)
         var m = model.unsafe_ptr()[unsafe_offset=p].mul(local_m) if (p >= 0 and p < b) else local_m
         model.unsafe_ptr()[unsafe_offset=b] = m
-        ibms[unsafe_offset=b] = m.inverse_affine()
+        ibms[b] = m.inverse_affine()
 
 
 def skeleton_build_branch_mask(
@@ -236,10 +242,12 @@ struct AnimClipAsset(Copyable, Movable, TrivialRegisterPassable):
         return Self(0, 0, 0, 0, 0, 0, 1, 1.0, 1.0)
 
     @always_inline
-    def ch_ptr(self, ch: Int) -> Pointer[Float32, MutUntrackedOrigin]:
-        return Pointer[Float32, MutUntrackedOrigin](
+    def channel(ref self, ch: Int) -> Span[Float32, origin_of(self)]:
+        """Channel `ch` of an initialized clip, `kf_stride_floats` values per keyframe."""
+        var p = Pointer[Float32, origin_of(self)](
             unsafe_from_address=Int(self.base_ptr + UInt64(ch) * self.ch_stride_bytes)
         )
+        return Span(unsafe_ptr=p, length=Int(self.keyframe_count) * Int(self.kf_stride_floats))
 
 
 def anim_clip_required_bytes(bone_count: Int, keyframe_count: Int = 2) -> UInt64:
@@ -275,16 +283,16 @@ def anim_clip_init_in_buffer(
         UInt32(bone_count), UInt32(keyframe_count), UInt32(kf_stride),
         UInt32(1 if looping else 0), duration, Float32(1.0) / duration,
     )
-    var qw = clip.ch_ptr(6)
-    var sx = clip.ch_ptr(7); var sy = clip.ch_ptr(8); var sz = clip.ch_ptr(9)
+    var qw = clip.channel(6)
+    var sx = clip.channel(7); var sy = clip.channel(8); var sz = clip.channel(9)
     for k in range(keyframe_count):
         var kb = k * kf_stride
         for b in range(bone_count):
             var o = kb + b
-            qw[unsafe_offset=o] = 1.0
-            sx[unsafe_offset=o] = 1.0
-            sy[unsafe_offset=o] = 1.0
-            sz[unsafe_offset=o] = 1.0
+            qw[o] = 1.0
+            sx[o] = 1.0
+            sy[o] = 1.0
+            sz[o] = 1.0
     return True
 
 
@@ -330,16 +338,16 @@ def anim_clip_set_keyframe(
     ):
         return False
     var o = kf_idx * Int(clip.kf_stride_floats) + bone_idx
-    clip.ch_ptr(0)[unsafe_offset=o] = px
-    clip.ch_ptr(1)[unsafe_offset=o] = py
-    clip.ch_ptr(2)[unsafe_offset=o] = pz
-    clip.ch_ptr(3)[unsafe_offset=o] = qx
-    clip.ch_ptr(4)[unsafe_offset=o] = qy
-    clip.ch_ptr(5)[unsafe_offset=o] = qz
-    clip.ch_ptr(6)[unsafe_offset=o] = qw
-    clip.ch_ptr(7)[unsafe_offset=o] = sx
-    clip.ch_ptr(8)[unsafe_offset=o] = sy
-    clip.ch_ptr(9)[unsafe_offset=o] = sz
+    clip.channel(0)[o] = px
+    clip.channel(1)[o] = py
+    clip.channel(2)[o] = pz
+    clip.channel(3)[o] = qx
+    clip.channel(4)[o] = qy
+    clip.channel(5)[o] = qz
+    clip.channel(6)[o] = qw
+    clip.channel(7)[o] = sx
+    clip.channel(8)[o] = sy
+    clip.channel(9)[o] = sz
     return True
 
 
@@ -364,14 +372,14 @@ def anim_clip_sample_bone(clip: AnimClipAsset, bone_idx: Int, time_s: Float32) -
     var o1 = k1 * stride + bone_idx
 
     var t0 = BoneTransform(
-        Vec3f(clip.ch_ptr(0)[unsafe_offset=o0], clip.ch_ptr(1)[unsafe_offset=o0], clip.ch_ptr(2)[unsafe_offset=o0]),
-        Quat(clip.ch_ptr(3)[unsafe_offset=o0], clip.ch_ptr(4)[unsafe_offset=o0], clip.ch_ptr(5)[unsafe_offset=o0], clip.ch_ptr(6)[unsafe_offset=o0]),
-        Vec3f(clip.ch_ptr(7)[unsafe_offset=o0], clip.ch_ptr(8)[unsafe_offset=o0], clip.ch_ptr(9)[unsafe_offset=o0]),
+        Vec3f(clip.channel(0).unsafe_get(o0), clip.channel(1).unsafe_get(o0), clip.channel(2).unsafe_get(o0)),
+        Quat(clip.channel(3).unsafe_get(o0), clip.channel(4).unsafe_get(o0), clip.channel(5).unsafe_get(o0), clip.channel(6).unsafe_get(o0)),
+        Vec3f(clip.channel(7).unsafe_get(o0), clip.channel(8).unsafe_get(o0), clip.channel(9).unsafe_get(o0)),
     )
     var t1 = BoneTransform(
-        Vec3f(clip.ch_ptr(0)[unsafe_offset=o1], clip.ch_ptr(1)[unsafe_offset=o1], clip.ch_ptr(2)[unsafe_offset=o1]),
-        Quat(clip.ch_ptr(3)[unsafe_offset=o1], clip.ch_ptr(4)[unsafe_offset=o1], clip.ch_ptr(5)[unsafe_offset=o1], clip.ch_ptr(6)[unsafe_offset=o1]),
-        Vec3f(clip.ch_ptr(7)[unsafe_offset=o1], clip.ch_ptr(8)[unsafe_offset=o1], clip.ch_ptr(9)[unsafe_offset=o1]),
+        Vec3f(clip.channel(0).unsafe_get(o1), clip.channel(1).unsafe_get(o1), clip.channel(2).unsafe_get(o1)),
+        Quat(clip.channel(3).unsafe_get(o1), clip.channel(4).unsafe_get(o1), clip.channel(5).unsafe_get(o1), clip.channel(6).unsafe_get(o1)),
+        Vec3f(clip.channel(7).unsafe_get(o1), clip.channel(8).unsafe_get(o1), clip.channel(9).unsafe_get(o1)),
     )
     return t0.lerp(t1, alpha)
 
@@ -384,22 +392,22 @@ def anim_clip_sample_pose(clip: AnimClipAsset, time_s: Float32, mut out_pose: Po
         out_pose.bones.unsafe_ptr()[unsafe_offset=b] = anim_clip_sample_bone(clip, b, time_s)
 
 
-def anim_compute_skin_palette(
+def anim_compute_skin_palette[mo: MutOrigin, so: MutOrigin](
     skel: SkeletonAsset,
     local_pose: PoseBuffer,
-    out_model_mats: Pointer[Mat3x4, MutUntrackedOrigin],
-    out_skin_mats: Pointer[Mat3x4, MutUntrackedOrigin],
+    out_model_mats: Span[Mat3x4, mo],
+    out_skin_mats: Span[Mat3x4, so],
 ):
     """Evaluates topological FK model matrices and GPU skinning palette (`model * inv_bind`).
     Bones the pose does not cover take their bind transform."""
     var n = min(Int(skel.bone_count), MAX_ANIM_BONES)
     if skel.base_ptr == 0 or n <= 0:
         return
-    var ibms = skel.inv_bind_ptr_typed()
+    var ibms = skel.inv_binds()
     for b in range(n):
         var local = local_pose.bones.unsafe_ptr()[unsafe_offset=b] if b < local_pose.bone_count else skel.bind_transform(b)
         var local_m = local.to_mat3x4()
         var p = skel.parent_of(b)
-        var model_m = out_model_mats[unsafe_offset=p].mul(local_m) if (p >= 0 and p < b) else local_m
-        out_model_mats[unsafe_offset=b] = model_m
-        out_skin_mats[unsafe_offset=b] = model_m.mul(ibms[unsafe_offset=b])
+        var model_m = out_model_mats[p].mul(local_m) if (p >= 0 and p < b) else local_m
+        out_model_mats[b] = model_m
+        out_skin_mats[b] = model_m.mul(ibms[b])

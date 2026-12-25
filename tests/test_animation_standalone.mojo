@@ -72,6 +72,12 @@ def test_skeleton_ibm_skinning_and_curves() raises:
     assert_true(skeleton_set_bone(skel, 2, 1, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0))
     assert_true(skeleton_set_bone(skel, 3, 2, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0))
     skeleton_compute_inv_bind_from_bind_pose(skel)
+    assert_equal(len(skel.parents()), 4)
+    assert_equal(skel.parents()[3], Int16(2))
+    assert_almost_equal(skel.inv_binds()[3].c3y, Float32(-2.5), atol=1e-4)
+    skel.bind_col(1)[3] = 0.75
+    assert_almost_equal(skel.bind_transform(3).pos.y, Float32(0.75), atol=1e-6)
+    skel.bind_col(1)[3] = 0.5
 
     # Bind pose skinning must produce identity skinning matrices (model * inv_bind == I)
     var pose = PoseBuffer(4)
@@ -82,8 +88,8 @@ def test_skeleton_ibm_skinning_and_curves() raises:
     anim_compute_skin_palette(
         skel,
         pose,
-        Pointer[Mat3x4, MutUntrackedOrigin](unsafe_from_address=Int(model_mats.unsafe_ptr())),
-        Pointer[Mat3x4, MutUntrackedOrigin](unsafe_from_address=Int(skin_mats.unsafe_ptr())),
+        Span(model_mats),
+        Span(skin_mats),
     )
     assert_almost_equal(model_mats[3].c3y, Float32(2.5), atol=1e-4)
     assert_almost_equal(skin_mats[3].c3y, Float32(0.0), atol=1e-4)
@@ -510,8 +516,8 @@ def test_short_pose_skins_to_bind() raises:
     var skin = Array[Mat3x4, 3](fill=Mat3x4(9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0))
     anim_compute_skin_palette(
         skel, pose,
-        Pointer[Mat3x4, MutUntrackedOrigin](unsafe_from_address=Int(model.unsafe_ptr())),
-        Pointer[Mat3x4, MutUntrackedOrigin](unsafe_from_address=Int(skin.unsafe_ptr())),
+        Span(model),
+        Span(skin),
     )
     assert_almost_equal(skin[2].c1y, Float32(1.0), atol=1e-6)
     assert_almost_equal(skin[2].c3y, Float32(0.0), atol=1e-6)
