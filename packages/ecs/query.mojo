@@ -258,7 +258,8 @@ def _job_integrate_slabs(
     for s_idx in range(Int(begin_idx), Int(end_idx)):
         var s_addr = slabs[unsafe_offset=s_idx]
         if s_addr != 0:
-            _integrate_slab_pure_avx2(s_addr, vdt, epoch, ents_ptr)
+            var nxt: UInt64 = slabs[unsafe_offset=s_idx + 1] if s_idx + 1 < Int(end_idx) else 0
+            _integrate_slab_pure_avx2(s_addr, vdt, epoch, ents_ptr, nxt)
 
 
 @always_inline

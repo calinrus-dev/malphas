@@ -289,32 +289,13 @@ struct Archetype(TrivialRegisterPassable):
         return -1
 
     @always_inline
-    def find_edge(self, comp_id: UInt32, is_remove: UInt32) -> Int32:
-        var n = Int(self.edge_count)
-        if n > 0 and self.edge0.comp_id == comp_id and self.edge0.is_remove == is_remove:
-            return self.edge0.target_arch
-        if n > 1 and self.edge1.comp_id == comp_id and self.edge1.is_remove == is_remove:
-            return self.edge1.target_arch
-        if n > 2 and self.edge2.comp_id == comp_id and self.edge2.is_remove == is_remove:
-            return self.edge2.target_arch
-        if n > 3 and self.edge3.comp_id == comp_id and self.edge3.is_remove == is_remove:
-            return self.edge3.target_arch
-        if n > 4 and self.edge4.comp_id == comp_id and self.edge4.is_remove == is_remove:
-            return self.edge4.target_arch
-        if n > 5 and self.edge5.comp_id == comp_id and self.edge5.is_remove == is_remove:
-            return self.edge5.target_arch
-        if n > 6 and self.edge6.comp_id == comp_id and self.edge6.is_remove == is_remove:
-            return self.edge6.target_arch
-        if n > 7 and self.edge7.comp_id == comp_id and self.edge7.is_remove == is_remove:
-            return self.edge7.target_arch
-        if n > 8 and self.edge8.comp_id == comp_id and self.edge8.is_remove == is_remove:
-            return self.edge8.target_arch
-        if n > 9 and self.edge9.comp_id == comp_id and self.edge9.is_remove == is_remove:
-            return self.edge9.target_arch
-        if n > 10 and self.edge10.comp_id == comp_id and self.edge10.is_remove == is_remove:
-            return self.edge10.target_arch
-        if n > 11 and self.edge11.comp_id == comp_id and self.edge11.is_remove == is_remove:
-            return self.edge11.target_arch
+    def find_edge(ref self, comp_id: UInt32, is_remove: UInt32) -> Int32:
+        # By reference: a by-value 512-byte self makes LLVM load all 12 edges on every call.
+        var edges = Pointer(to=self.edge0)
+        for i in range(Int(self.edge_count)):
+            ref e = edges[unsafe_offset=i]
+            if e.comp_id == comp_id and e.is_remove == is_remove:
+                return e.target_arch
         return -1
 
     @always_inline
