@@ -1,6 +1,13 @@
+from std.memory import OpaquePointer
 from std.utils import StaticTuple
-from vfs.vfs import MsceneCamera, MSCENE_SIRIUS_GUIDING, MSCENE_SIRIUS_SHOW_LOBES
-from abi.host import AiStatus
+from vfs.vfs import (
+    MsceneCamera,
+    MsceneOverrideTable,
+    MSCENE_SIRIUS_GUIDING,
+    MSCENE_SIRIUS_SHOW_LOBES,
+    mscene_open_overrides_span,
+)
+from abi.host import AiStatus, AllocPagesFn, FreePagesFn
 from ecs.archetype import INVALID_ENTITY, entity_index
 from input import InputActionMap
 from ecs.world import EcsWorld, EntityFrame
@@ -80,7 +87,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C706861731F
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C7068617320
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x6869657261726304
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
@@ -139,6 +146,74 @@ comptime FLY_KEY_E: UInt32 = 1 << 5
 comptime VIS_ENTITY_GPU_SWARM_BIT: UInt32 = 0x80000000
 comptime VIS_ENTITY_EDITOR_GIZMO_BIT: UInt32 = 0x40000000
 comptime VIS_ENTITY_ID_MASK: UInt32 = 0x3FFFFFFF
+
+
+comptime WORKBENCH_MAX_OVERRIDE_BYTES: UInt64 = 1048576
+
+
+struct SceneOverrideBuffer(Copyable, Movable):
+    """PAL-backed validated MSCNOVR1 override section retained outside SceneDocument."""
+
+    var ptr: UInt64
+    var cap: UInt64
+    var length: UInt64
+
+    def __init__(out self):
+        self.ptr = 0
+        self.cap = 0
+        self.length = 0
+
+    def clear(mut self):
+        self.length = 0
+
+    def release(mut self, free_fn: FreePagesFn):
+        if self.ptr != 0 and self.cap > 0:
+            free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(self.ptr)), self.cap)
+        self.ptr = 0
+        self.cap = 0
+        self.length = 0
+
+    def span(self) -> Span[UInt8, ImmAnyOrigin]:
+        if self.ptr == 0 or self.length == 0:
+            return Span[UInt8, ImmAnyOrigin]()
+        return Span[UInt8, ImmAnyOrigin](
+            unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(self.ptr)),
+            length=Int(self.length),
+        )
+
+    def set(
+        mut self,
+        alloc_fn: AllocPagesFn,
+        free_fn: FreePagesFn,
+        section: Span[UInt8, ImmAnyOrigin],
+    ) -> Bool:
+        if len(section) == 0:
+            self.length = 0
+            return True
+        var size = UInt64(len(section))
+        if size > WORKBENCH_MAX_OVERRIDE_BYTES:
+            return False
+        var table = MsceneOverrideTable(section, 0)
+        if not mscene_open_overrides_span(section, table).is_ok():
+            return False
+        var next_ptr = self.ptr
+        var next_cap = self.cap
+        if size > self.cap:
+            var need = (size + 4095) & ~UInt64(4095)
+            var mem = alloc_fn(need, 64)
+            if not mem:
+                return False
+            next_ptr = UInt64(Int(mem.value()))
+            next_cap = need
+        var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(next_ptr))
+        for i in range(len(section)):
+            dst[unsafe_offset=i] = section[i]
+        if next_ptr != self.ptr and self.ptr != 0 and self.cap > 0:
+            free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(self.ptr)), self.cap)
+        self.ptr = next_ptr
+        self.cap = next_cap
+        self.length = size
+        return True
 
 
 struct EditorWorldState(Copyable, Movable):
@@ -306,6 +381,7 @@ struct EditorWorldState(Copyable, Movable):
     var tree_keyboard: Bool
     var ux: WorkbenchUxState
     var editor_ids: EditorIdTable
+    var prefab_overrides: SceneOverrideBuffer
     var acoustics_mounted: UInt8
     var workspace_loaded: UInt8
     var recovery: RecoverySession
@@ -439,6 +515,7 @@ struct EditorWorldState(Copyable, Movable):
         self.asset_shelf = AssetShelf()
         self.recent_projects = RecentProjects.empty()
         self.editor_ids = EditorIdTable()
+        self.prefab_overrides = SceneOverrideBuffer()
         self.project_request = StaticTuple[UInt8, 256](fill=0)
         self.document = SceneDocument.empty()
         self.file_mode = 0
@@ -614,3 +691,24 @@ def ai_chat_count(state: EditorWorldState) -> Int:
 def ai_chat_at(state: EditorWorldState, i: Int) -> AiChatMessage:
     var first = Int(state.ai.msg_total) - ai_chat_count(state)
     return state.ai.messages[(first + i) % AI_CHAT_CAP]
+
+
+def editor_overrides_set(
+    mut state: EditorWorldState,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+    section: Span[UInt8, ImmAnyOrigin],
+) -> Bool:
+    """Validates and retains an encoded MSCNOVR1 override section for subsequent saves."""
+    return state.prefab_overrides.set(alloc_fn, free_fn, section)
+
+
+def editor_overrides_clear(mut state: EditorWorldState):
+    """Clears any retained prefab overrides without changing SceneDocument layout."""
+    state.prefab_overrides.clear()
+
+
+@always_inline
+def editor_overrides_span(state: EditorWorldState) -> Span[UInt8, ImmAnyOrigin]:
+    """Returns the retained MSCNOVR1 override section, or an empty span when none exist."""
+    return state.prefab_overrides.span()

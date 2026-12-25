@@ -4,7 +4,12 @@ from abi.host import FrameState, HostIoTable
 from ecs.world import EcsWorld, ecs_world_destroy
 from scene.scene_runtime import scene_world_init
 from sim_runtime import sim_load_mscene
-from vfs.scene_fmt import MsceneView, mscene_load, mscene_save
+from vfs.archive import vfs_fnv1a_64_span, vfs_wr_u64_span
+from vfs.scene_fmt import (
+    MSCENE_FLAG_PREFAB_OVERRIDES, MSCENE_HEADER_BYTES, MsceneOverrideOp, MsceneOverrideTable,
+    MscenePrefabOverride, MsceneView, mscene_encode_overrides_span, mscene_load,
+    mscene_load_overrides_span, mscene_open_overrides_span, mscene_overrides_required_size, mscene_required_size, mscene_save,
+)
 from vfs.vfs import MsceneCamera, VFS_OK
 from scene_fixtures import (
     WRITE_ATTEMPTS, WRITE_FAILS, disk_counter, disk_io, disk_read, disk_remove_dir, disk_temp_dir, disk_write,
@@ -17,7 +22,10 @@ from workbench.commands import (
     CMD_SRC_AGENT, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command,
 )
 from workbench.documents import FILE_OPEN, FILE_SAVE_AS, document_dirty, submit_filename
-from workbench.state import EditorWorldState
+from workbench.play_session import scene_load_mscene_path, scene_save_mscene_path
+from workbench.state import (
+    EditorWorldState, editor_overrides_clear, editor_overrides_set, editor_overrides_span,
+)
 from workbench.workspace_io import workbench_workspace_tick
 
 
@@ -156,6 +164,105 @@ def check_player_rejects_scene(mut state: EditorWorldState, mut frame: FrameStat
     ecs_world_destroy(world, _test_free_pages)
 
 
+
+
+def check_prefab_overrides_roundtrip(mut frame: FrameState, dir: String) raises:
+    var state = EditorWorldState()
+    assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
+    use_project(state, dir)
+    name_scene(state, "prefab")
+    assert_equal(len(editor_overrides_span(state)), 0)
+
+    # Zero-override save stays byte-identical to legacy .mscene without the override flag.
+    var legacy_path = dir + "/prefab_legacy.mscene\0"
+    var legacy_ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(legacy_path.as_bytes().unsafe_ptr()))
+    assert_equal(scene_save_mscene_path(state, frame, _test_alloc_pages, _test_free_pages, legacy_ptr), VFS_OK)
+    var legacy_bytes = disk_read(dir + "/prefab_legacy.mscene")
+    var legacy_view = MsceneView.empty()
+    assert_equal(mscene_load(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(legacy_bytes.unsafe_ptr())), UInt64(len(legacy_bytes)), legacy_view), VFS_OK)
+    assert_equal(legacy_view.header.flags & MSCENE_FLAG_PREFAB_OVERRIDES, UInt32(0))
+    _ = legacy_path.as_bytes()[0]
+
+    # Encode a nested prefab override section and retain it across save/load roundtrip.
+    var prefab_p = StaticString("prefabs/tower.mscene").as_bytes()
+    var target_p = StaticString("root/courtyard/tower_01/lantern").as_bytes()
+    var payload = List[UInt8](length=4, fill=0)
+    payload[0] = 0x11; payload[1] = 0x22; payload[2] = 0x33; payload[3] = 0x44
+    var rec = MscenePrefabOverride.from_paths(
+        MsceneOverrideOp.modify,
+        Span[UInt8, ImmAnyOrigin](unsafe_ptr=prefab_p.unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin](), length=len(prefab_p)),
+        Span[UInt8, ImmAnyOrigin](unsafe_ptr=target_p.unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin](), length=len(target_p)),
+        UInt64(0xCAFEBABE12345678),
+        Span[UInt8, ImmAnyOrigin](unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(payload.unsafe_ptr())), length=len(payload)),
+        field_offset=12,
+    )
+    var records = List[MscenePrefabOverride[ImmAnyOrigin]]()
+    records.append(rec)
+    var section = List[UInt8](length=Int(mscene_overrides_required_size(Span(records))), fill=0)
+    var encoded_len: UInt64 = 0
+    assert_true(mscene_encode_overrides_span(Span(records), Span(section), encoded_len).is_ok())
+    var sec_span = Span[UInt8, ImmAnyOrigin](
+        unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(section.unsafe_ptr())), length=Int(encoded_len)
+    )
+    assert_true(editor_overrides_set(state, _test_alloc_pages, _test_free_pages, sec_span))
+    move_x(state, frame, 42)
+    var p_ok = dir + "/prefab.mscene\0"
+    var p_ok_ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p_ok.as_bytes().unsafe_ptr()))
+    assert_equal(scene_save_mscene_path(state, frame, _test_alloc_pages, _test_free_pages, p_ok_ptr), VFS_OK)
+
+    # Clear live buffer, reload from disk, and verify exact override records survive.
+    editor_overrides_clear(state)
+    assert_equal(len(editor_overrides_span(state)), 0)
+    assert_equal(scene_load_mscene_path(state, frame, _test_alloc_pages, _test_free_pages, p_ok_ptr), VFS_OK)
+    var saved_bytes = disk_read(dir + "/prefab.mscene")
+    var saved_view = MsceneView.empty()
+    var saved_span = Span[UInt8, ImmAnyOrigin](
+        unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(saved_bytes.unsafe_ptr())), length=len(saved_bytes)
+    )
+    assert_equal(mscene_load(saved_span.unsafe_ptr(), UInt64(len(saved_bytes)), saved_view), VFS_OK)
+    assert_true((saved_view.header.flags & MSCENE_FLAG_PREFAB_OVERRIDES) != 0)
+    var loaded_tbl = MsceneOverrideTable(saved_span, 0)
+    assert_true(mscene_load_overrides_span(saved_span, saved_view, loaded_tbl).is_ok())
+    assert_equal(loaded_tbl.count, UInt32(1))
+    var retained_span = editor_overrides_span(state)
+    assert_equal(len(retained_span), len(loaded_tbl.section))
+    var retained_tbl = MsceneOverrideTable(retained_span, 0)
+    assert_true(mscene_open_overrides_span(retained_span, retained_tbl).is_ok())
+    var got_idx = retained_tbl.find(rec.target_hash, rec.schema_hash)
+    assert_true(Bool(got_idx))
+    var got = retained_tbl.at(got_idx.value()).value()
+    assert_true(got.op == MsceneOverrideOp.modify)
+    assert_equal(got.field_offset, UInt32(12))
+    assert_equal(len(got.payload), 4)
+    assert_equal(got.payload[3], UInt8(0x44))
+
+    # Corrupt a byte inside MSCNOVR1 and recompute body checksum: loader must reject and keep live scene.
+    var bad_bytes = saved_bytes.copy()
+    var ovr_start = Int(mscene_required_size(saved_view.header.schema_count, 0))
+    bad_bytes[ovr_start + 16] ^= 0xFF
+    var bad_body = Span[UInt8, ImmAnyOrigin](
+        unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(bad_bytes.unsafe_ptr()) + Int(MSCENE_HEADER_BYTES)),
+        length=len(bad_bytes) - Int(MSCENE_HEADER_BYTES),
+    )
+    _ = vfs_wr_u64_span(Span(bad_bytes), 88, vfs_fnv1a_64_span(bad_body))
+    disk_write(dir + "/prefab_bad.mscene", bad_bytes)
+    var prev_x = x_of(state)
+    var prev_ovr_len = len(editor_overrides_span(state))
+    var p_bad = dir + "/prefab_bad.mscene\0"
+    var p_bad_ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p_bad.as_bytes().unsafe_ptr()))
+    assert_true(scene_load_mscene_path(state, frame, _test_alloc_pages, _test_free_pages, p_bad_ptr) != VFS_OK)
+    assert_equal(x_of(state), prev_x)
+    assert_equal(len(editor_overrides_span(state)), prev_ovr_len)
+
+    # New scene clears retained overrides cleanly, and destroy frees the PAL buffer.
+    assert_true(run(state, frame, CMD_SAVE_SCENE))
+    assert_true(run(state, frame, CMD_NEW_SCENE))
+    assert_equal(len(editor_overrides_span(state)), 0)
+    _ = p_ok.as_bytes()[0]
+    _ = p_bad.as_bytes()[0]
+    editor_world_destroy(state, _test_free_pages)
+
+
 def main() raises:
     var tracker = _trk_begin()
     var dir = disk_temp_dir()
@@ -180,6 +287,8 @@ def main() raises:
     except e: failed += "\n  recovery writes: " + String(e)
     try: check_player_rejects_scene(state, frame, dir, io)
     except e: failed += "\n  player: " + String(e)
+    try: check_prefab_overrides_roundtrip(frame, dir)
+    except e: failed += "\n  prefab overrides: " + String(e)
     if failed:
         raise Error("Scene safety failures:" + failed)
 
@@ -189,5 +298,5 @@ def main() raises:
     _trk_end(tracker)
     disk_remove_dir(dir, [
         "hall.mscene", "yard.mscene", "bad.mscene", "hall.mscene.recovery", "yard.mscene.recovery",
-        "+untitled.mscene.recovery",
+        "+untitled.mscene.recovery", "prefab_legacy.mscene", "prefab.mscene", "prefab_bad.mscene",
     ])
