@@ -644,6 +644,7 @@ static void test_reload_keeps_ray_tracing(void) {
         "visibility.vert.spv", "visibility.frag.spv", "visibility_resolve.vert.spv", "visibility_resolve.frag.spv",
         "ui_sdf.vert.spv", "ui_sdf.frag.spv", "sirius_invalidate.comp.spv", "scene_scatter.comp.spv",
         "hiz_build.comp.spv", "cull_hiz_p1.comp.spv", "cull_hiz_p2.comp.spv", "sirius_guide.comp.spv",
+        "sirius_guide_commit.comp.spv",
     };
     static const char* const rt[] = { "sirius_guide_rt.comp.spv", "rt_tlas_instances.comp.spv" };
     const uint32_t spv[5] = { 0x07230203u, 0x00010500u, 0u, 1u, 0u };

@@ -547,7 +547,7 @@ int32_t malphas_vk_alloc_renderer_buffers(MalphasVkRenderer* r, MalphasVkCaps* c
         malphas_vk_create_bda_buffer_ex(r, sizeof(GpuInstanceXform) * MAX_SCENE_INSTANCES, ssbo_clr, dev_local, dev_local, 0u, &r->buf_inst_xform) != 0 ||
         malphas_vk_create_bda_buffer_ex(r, sizeof(GpuInstanceMeta) * MAX_SCENE_INSTANCES, ssbo_clr, dev_local, dev_local, 0u, &r->buf_inst_meta) != 0 ||
         malphas_vk_create_bda_buffer_ex(r, sizeof(DirtyWorldAabb) * DIRTY_AABB_CAPACITY, ssbo_clr, dev_local, dev_local, 0u, &r->buf_dirty_aabbs) != 0 ||
-        malphas_vk_create_bda_buffer_ex(r, sizeof(MalphasLightGuideCell) * GUIDE_BUFFER_CAP, ssbo_clr, dev_local, dev_local, 0u, &r->buf_guides) != 0 ||
+        malphas_vk_create_bda_buffer_ex(r, sizeof(MalphasLightGuideCell) * GUIDE_BUFFER_CAP + GUIDE_STAGE_BYTES, ssbo_clr, dev_local, dev_local, 0u, &r->buf_guides) != 0 ||
         malphas_vk_create_bda_buffer_ex(r, sizeof(VkDrawIndexedIndirectCommand) * MAX_SCENE_INSTANCES, ind_usage, dev_local, dev_local, 0u, &r->buf_indirect_p1) != 0 ||
         malphas_vk_create_bda_buffer_ex(r, sizeof(VkDrawIndexedIndirectCommand) * MAX_SCENE_INSTANCES, ind_usage, dev_local, dev_local, 0u, &r->buf_indirect_p2) != 0 ||
         malphas_vk_create_bda_buffer_ex(r, sizeof(uint32_t) * MAX_SCENE_INSTANCES, ssbo_clr, dev_local, dev_local, 0u, &r->buf_vis_flags) != 0) {

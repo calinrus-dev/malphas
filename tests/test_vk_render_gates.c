@@ -122,6 +122,7 @@ static VkShaderModule g_mod_restir   = 0x3002ULL;
 static VkShaderModule g_mod_temporal = 0x3005ULL;
 static VkShaderModule g_mod_spatial  = 0x3003ULL;
 static VkShaderModule g_mod_denoise  = 0x3004ULL;
+static VkShaderModule g_mod_commit   = 0x3007ULL;
 
 VkShaderModule malphas_vk_load_spv_module(MalphasVkRenderer* r, const char* dir, const char* file) {
     (void)r; (void)dir;
@@ -131,6 +132,7 @@ VkShaderModule malphas_vk_load_spv_module(MalphasVkRenderer* r, const char* dir,
     if (strcmp(file, "sirius_temporal.comp.spv") == 0) return g_mod_temporal;
     if (strcmp(file, "sirius_spatial.comp.spv") == 0) return g_mod_spatial;
     if (strcmp(file, "sirius_denoise.comp.spv") == 0) return g_mod_denoise;
+    if (strcmp(file, "sirius_guide_commit.comp.spv") == 0) return g_mod_commit;
     return 0;
 }
 
@@ -340,6 +342,7 @@ static int test_issue_221_sirius_toggle_and_pipes(void) {
     r->sirius_layout        = 0x9003ULL;
     r->desc_layout          = 0x9004ULL;
     r->desc_set             = 0x9005ULL;
+    r->buf_guides.buf       = 0x9006ULL;
     r->cmd_barrier2         = mock_cmd_barrier2;
     r->cmd_bind_pipe        = mock_cmd_bind_pipe;
     r->cmd_bind_desc        = mock_cmd_bind_desc;
@@ -389,8 +392,8 @@ static int test_issue_221_sirius_toggle_and_pipes(void) {
     memset(&g_ccap, 0, sizeof(g_ccap));
     malphas_vk_sirius_record_passes(r, (void*)1, 0u, &pc, &fr, 0u, 12u, &fp);
     CHECK(g_ccap.null_binds == 0u, "ON f0 zero null binds");
-    CHECK(g_ccap.guide_dispatches == 1u && g_ccap.half_dispatches == 7u, "ON f0: 1 guide + 7 half-res 120x68");
-    CHECK(g_ccap.fill_count == 4u, "ON f0 clears initial history buffers");
+    CHECK(g_ccap.guide_dispatches == 2u && g_ccap.half_dispatches == 7u, "ON f0: guide stage+commit + 7 half-res 120x68");
+    CHECK(g_ccap.fill_count == 5u, "ON f0 clears stage_claim + initial history buffers");
 
     /* Frame 1: GI OFF */
     fr.frame_index = 1u; fr.sirius_guiding_enabled = 0u;
@@ -404,11 +407,11 @@ static int test_issue_221_sirius_toggle_and_pipes(void) {
     memset(&g_ccap, 0, sizeof(g_ccap));
     malphas_vk_sirius_record_passes(r, (void*)1, 0u, &pc, &fr, 0u, 12u, &fp);
     CHECK(g_ccap.null_binds == 0u, "ON f2 zero null binds");
-    CHECK(g_ccap.guide_dispatches == 1u && g_ccap.half_dispatches == 7u, "ON f2: 1 guide + 7 half-res 120x68");
-    CHECK(g_ccap.fill_count == 4u, "ON f2 clears history on reactivation");
+    CHECK(g_ccap.guide_dispatches == 2u && g_ccap.half_dispatches == 7u, "ON f2: guide stage+commit + 7 half-res 120x68");
+    CHECK(g_ccap.fill_count == 5u, "ON f2 clears stage_claim + history on reactivation");
 
     /* Fog, shadow and specular share barrier intervals with GI but not with the guide update; filters wait for traces */
-    static const char* const order[2] = { "||TS|VFD", "|d|TdS|dF|VdD|d|d|d|d|" };
+    static const char* const order[2] = { "||TS|VFD", "|d|d|TdS|dF|VdD|d|d|d|d|" };
     fp.spec_ready = fp.taa_ready = 1u;
     for (uint32_t on = 2u; on-- > 0u;) {
         fr.frame_index += 1u; fr.sirius_guiding_enabled = on;
