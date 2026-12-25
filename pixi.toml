@@ -68,6 +68,7 @@ test-sim-batch = "mojo run -O0 --Werror -I packages examples/sim_batch/main.mojo
 test-mojo = "mojo run -O0 -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_core.mojo"
 test-workbench = "python3 scripts/run_workbench_tests.py"
 test-workbench-monolith = "mojo run -O0 -I packages -I modules -I runtime -I tests -I deps/stolas/src -I deps/phoenix/src tests/test_workbench.mojo"
+test-export-profiles = "mojo run -O0 --Werror -I packages -I runtime tests/test_workbench_export_profiles.mojo && mojo run -O3 --Werror -I packages -I runtime tests/test_workbench_export_profiles.mojo"
 test-render-graph = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_render_graph.mojo"
 test-stress = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_ecs_stress.mojo"
 test-subsystems = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_subsystems.mojo && mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_gameplay_sanctum.mojo"
@@ -94,7 +95,7 @@ build/verify/test_core_reload editor build/host-editor/libmalphas_core.*""", dep
 test-sdk = "python3 scripts/build_sdk.py --test"
 # CI runs the two halves of `test` on separate machines.
 test-tools = { depends-on = ["test-hygiene", "test-invariants", "test-contributions", "test-mcp", "test-footprint", "test-project", "test-project-systems", "test-project-parity", "test-bench", "test-abi", "test-standalone", "test-baker", "test-packages", "test-sdk", "test-core-reload"] }
-test-engine = { depends-on = ["test-ecs-api", "test-physics-batch", "test-sim-batch", "test-audio-spatial", "test-behavior", "test-mojo", "test-workbench", "test-render-graph", "test-stress", "test-subsystems", "test-gameplay", "test-replay", "test-audio", "test-modal-synth", "test-outparam-safety", "test-skin-runtime"] }
+test-engine = { depends-on = ["test-ecs-api", "test-physics-batch", "test-sim-batch", "test-audio-spatial", "test-behavior", "test-mojo", "test-workbench", "test-export-profiles", "test-render-graph", "test-stress", "test-subsystems", "test-gameplay", "test-replay", "test-audio", "test-modal-synth", "test-outparam-safety", "test-skin-runtime"] }
 test = { depends-on = ["test-tools", "test-engine"] }
 
 [dependencies]
