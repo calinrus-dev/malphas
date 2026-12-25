@@ -187,24 +187,27 @@ void malphas_vk_skin_destroy_pipeline(MalphasVkRenderer* r) {
     if (r->skin->pipe_layout) { r->destroy_pipe_layout(r->device, r->skin->pipe_layout, NULL); r->skin->pipe_layout = 0; }
 }
 
+static void skin_destroy_slot(MalphasVkRenderer* r, SkinnedMeshSlot* m) {
+    free(m->parents);
+    free(m->inv_bind);
+    free(m->bind_trs);
+    free(m->ext_palette);
+    malphas_vk_destroy_bda_buffer(r, &m->buf_rest_pos);
+    malphas_vk_destroy_bda_buffer(r, &m->buf_rest_attr);
+    malphas_vk_destroy_bda_buffer(r, &m->buf_skin_verts);
+    malphas_vk_destroy_bda_buffer(r, &m->buf_morph_pos);
+    malphas_vk_destroy_bda_buffer(r, &m->buf_morph_nrm);
+    for (uint32_t f = 0u; f < FRAMES_IN_FLIGHT; ++f) {
+        malphas_vk_destroy_bda_buffer(r, &m->buf_palette[f]);
+    }
+    memset(m, 0, sizeof(*m));
+}
+
 void malphas_vk_skin_unload(MalphasVkRenderer* r) {
     if (!r || !r->skin) return;
     struct MalphasVkSkin* sk = r->skin;
     for (uint32_t i = 0u; i < sk->mesh_count; ++i) {
-        SkinnedMeshSlot* m = &sk->meshes[i];
-        free(m->parents);
-        free(m->inv_bind);
-        free(m->bind_trs);
-        free(m->ext_palette);
-        malphas_vk_destroy_bda_buffer(r, &m->buf_rest_pos);
-        malphas_vk_destroy_bda_buffer(r, &m->buf_rest_attr);
-        malphas_vk_destroy_bda_buffer(r, &m->buf_skin_verts);
-        malphas_vk_destroy_bda_buffer(r, &m->buf_morph_pos);
-        malphas_vk_destroy_bda_buffer(r, &m->buf_morph_nrm);
-        for (uint32_t f = 0u; f < FRAMES_IN_FLIGHT; ++f) {
-            malphas_vk_destroy_bda_buffer(r, &m->buf_palette[f]);
-        }
-        memset(m, 0, sizeof(*m));
+        skin_destroy_slot(r, &sk->meshes[i]);
     }
     sk->mesh_count = 0u;
     for (uint32_t c = 0u; c < sk->clip_count; ++c) {
@@ -226,14 +229,79 @@ void malphas_vk_skin_destroy(MalphasVkRenderer* r) {
     r->skin = NULL;
 }
 
+/* Strictly picks a host-visible coherent type without DEVICE_LOCAL so ReBAR exhaustion reaches system RAM. */
+static int32_t skin_create_sysram_buffer(MalphasVkRenderer* r, VkDeviceSize size, VkFlags usage, BdaBuffer* out) {
+    const VkFlags host_vis = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    memset(out, 0, sizeof(*out));
+    out->size = size;
+
+    VkBufferCreateInfo bci;
+    memset(&bci, 0, sizeof(bci));
+    bci.sType       = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bci.size        = size;
+    bci.usage       = usage | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+    bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (r->create_buffer(r->device, &bci, NULL, &out->buf) != VK_SUCCESS) {
+        out->size = 0ULL;
+        return -1;
+    }
+
+    VkMemoryRequirements req;
+    r->get_buf_mem_req(r->device, out->buf, &req);
+    uint32_t mtype = UINT32_MAX;
+    for (uint32_t i = 0u; i < r->mem_props.memoryTypeCount; ++i) {
+        const VkFlags flags = r->mem_props.memoryTypes[i].propertyFlags;
+        if ((req.memoryTypeBits & (1u << i)) &&
+            ((flags & host_vis) == host_vis) &&
+            ((flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) == 0u)) {
+            mtype = i;
+            break;
+        }
+    }
+    if (mtype == UINT32_MAX) {
+        malphas_vk_destroy_bda_buffer(r, out);
+        return -2;
+    }
+    const uint32_t aflags = MALPHAS_VRAM_ALLOC_FLAG_BDA | MALPHAS_VRAM_ALLOC_FLAG_HOST_VIS;
+    if (malphas_vram_alloc(&r->vram, mtype, MALPHAS_VRAM_CLASS_LINEAR_HOST, req.size, req.alignment, aflags, &out->alloc) != 0) {
+        malphas_vk_destroy_bda_buffer(r, out);
+        return -3;
+    }
+    if (r->bind_buf_mem(r->device, out->buf, (VkDeviceMemory)out->alloc.device_memory, out->alloc.offset) != VK_SUCCESS) {
+        malphas_vk_destroy_bda_buffer(r, out);
+        return -4;
+    }
+    out->mapped = out->alloc.mapped;
+    if (!out->mapped) {
+        malphas_vk_destroy_bda_buffer(r, out);
+        return -5;
+    }
+    memset(out->mapped, 0, (size_t)size);
+
+    VkBufferDeviceAddressInfo bdai = { VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, NULL, out->buf };
+    out->bda = r->get_buf_bda(r->device, &bdai);
+    if (out->bda == 0ULL) {
+        malphas_vk_destroy_bda_buffer(r, out);
+        return -6;
+    }
+    return 0;
+}
+
+/* Prefers mapped VRAM so the dispatch avoids PCIe; a full BAR heap falls back strictly to non-DEVICE_LOCAL RAM. */
+static int32_t skin_create_buffer(MalphasVkRenderer* r, VkDeviceSize size, BdaBuffer* out) {
+    const VkFlags ssbo       = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    const VkFlags host_vis   = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    const VkFlags host_rebar = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | host_vis;
+    if (malphas_vk_create_bda_buffer_ex(r, size, ssbo, host_rebar, host_vis, 1u, out) == 0) return 0;
+    return skin_create_sysram_buffer(r, size, ssbo, out);
+}
+
 int32_t malphas_vk_skin_load_from_mpak(MalphasVkRenderer* r, const MalphasMpakView* mpak) {
     if (!r || !mpak || !r->buf_mesh_assets.mapped || !r->buf_verts.mapped || !r->buf_attrs.mapped) return 0;
     struct MalphasVkSkin* sk = skin_ensure(r);
     if (!sk) return -1;
     malphas_vk_skin_unload(r);
 
-    const VkFlags ssbo = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-    const VkFlags host_vis = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     const GpuMeshAsset* assets = (const GpuMeshAsset*)r->buf_mesh_assets.mapped;
 
     for (uint32_t mi = 0u; mi < r->mesh_count && sk->mesh_count < MALPHAS_SKIN_MAX_MESHES; ++mi) {
@@ -272,9 +340,10 @@ int32_t malphas_vk_skin_load_from_mpak(MalphasVkRenderer* r, const MalphasMpakVi
                     slot->bind_trs    = (float*)malloc(sz_trs);
                     const VkDeviceSize pal_bytes = (VkDeviceSize)hdr.joint_count * 48ULL;
                     if (!slot->parents || !slot->inv_bind || !slot->bind_trs ||
-                        malphas_vk_create_bda_buffer_ex(r, (VkDeviceSize)sz_sv, ssbo, host_vis, host_vis, 1u, &slot->buf_skin_verts) != 0 ||
-                        malphas_vk_create_bda_buffer_ex(r, pal_bytes, ssbo, host_vis, host_vis, 1u, &slot->buf_palette[0]) != 0 ||
-                        malphas_vk_create_bda_buffer_ex(r, pal_bytes, ssbo, host_vis, host_vis, 1u, &slot->buf_palette[1]) != 0) {
+                        skin_create_buffer(r, (VkDeviceSize)sz_sv, &slot->buf_skin_verts) != 0 ||
+                        skin_create_buffer(r, pal_bytes, &slot->buf_palette[0]) != 0 ||
+                        skin_create_buffer(r, pal_bytes, &slot->buf_palette[1]) != 0) {
+                        skin_destroy_slot(r, slot);
                         malphas_vk_skin_unload(r);
                         return -2;
                     }
@@ -301,8 +370,9 @@ int32_t malphas_vk_skin_load_from_mpak(MalphasVkRenderer* r, const MalphasMpakVi
                 const size_t sz_w = (size_t)mh.target_count * sizeof(float);
                 const size_t sz_d = (size_t)mh.target_count * (size_t)vc * 12u;
                 if ((size_t)msl.size >= sizeof(MmorphHeader32) + sz_w + sz_d * 2u) {
-                    if (malphas_vk_create_bda_buffer_ex(r, (VkDeviceSize)sz_d, ssbo, host_vis, host_vis, 1u, &slot->buf_morph_pos) != 0 ||
-                        malphas_vk_create_bda_buffer_ex(r, (VkDeviceSize)sz_d, ssbo, host_vis, host_vis, 1u, &slot->buf_morph_nrm) != 0) {
+                    if (skin_create_buffer(r, (VkDeviceSize)sz_d, &slot->buf_morph_pos) != 0 ||
+                        skin_create_buffer(r, (VkDeviceSize)sz_d, &slot->buf_morph_nrm) != 0) {
+                        skin_destroy_slot(r, slot);
                         malphas_vk_skin_unload(r);
                         return -3;
                     }
@@ -317,12 +387,14 @@ int32_t malphas_vk_skin_load_from_mpak(MalphasVkRenderer* r, const MalphasMpakVi
         }
         if (!loaded_any) continue;
 
-        if (malphas_vk_create_bda_buffer_ex(r, pos_bytes, ssbo, host_vis, host_vis, 1u, &slot->buf_rest_pos) != 0 ||
-            malphas_vk_create_bda_buffer_ex(r, attr_bytes, ssbo, host_vis, host_vis, 1u, &slot->buf_rest_attr) != 0) {
+        if (skin_create_buffer(r, pos_bytes, &slot->buf_rest_pos) != 0 ||
+            skin_create_buffer(r, attr_bytes, &slot->buf_rest_attr) != 0) {
+            skin_destroy_slot(r, slot);
             malphas_vk_skin_unload(r);
             return -4;
         }
         if (assets[mi].vertex_pos_bda < r->buf_verts.bda || assets[mi].vertex_attr_bda < r->buf_attrs.bda) {
+            skin_destroy_slot(r, slot);
             malphas_vk_skin_unload(r);
             return -5;
         }
@@ -330,6 +402,7 @@ int32_t malphas_vk_skin_load_from_mpak(MalphasVkRenderer* r, const MalphasMpakVi
         const VkDeviceSize attr_off = (VkDeviceSize)(assets[mi].vertex_attr_bda - r->buf_attrs.bda);
         if (pos_off > r->buf_verts.size || pos_bytes > r->buf_verts.size - pos_off ||
             attr_off > r->buf_attrs.size || attr_bytes > r->buf_attrs.size - attr_off) {
+            skin_destroy_slot(r, slot);
             malphas_vk_skin_unload(r);
             return -5;
         }
