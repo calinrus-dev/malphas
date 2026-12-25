@@ -11,6 +11,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -117,6 +118,36 @@ def run_sdk_tests(sdk_dir: Path, cc: str, env: dict[str, str]) -> None:
         "-C", f"link-arg={rpath_flag}", "-o", str(rs_bin),
     ], env=dict(env, SDK_FFI_RS=str(ffi)))
     _run([str(rs_bin)], env=env, cwd=sdk_dir)
+
+
+def run_sdk_soak(sdk_dir: Path, cycles: int) -> None:
+    """Repeat world lifetimes from C11 and Python in a copy of the SDK outside the repository."""
+    cc = shutil.which("clang") or shutil.which("cc") or shutil.which("gcc")
+    rustc = shutil.which("rustc")
+    with tempfile.TemporaryDirectory(prefix="malphas-sdk-") as directory:
+        stage = Path(directory).resolve()
+        for sub in ("include", "examples", "tests"):
+            shutil.copytree(ROOT / "sdk" / sub, stage / sub, ignore=shutil.ignore_patterns("__pycache__"))
+        lib = stage / "lib"
+        lib.mkdir()
+        for name, _, _ in SDK_LIBS:
+            shutil.copy2(sdk_dir / f"lib{name}{'.dylib' if platform.system() == 'Darwin' else '.so'}", lib)
+        rpath_flag = f"-Wl,-rpath,{lib}"
+        _run([
+            cc, *host_link_flags(cc), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
+            "-I", "include", "tests/test_sdk_soak.c", "-L", "lib", "-lmalphas_ecs", "-lmalphas_physics", "-lm",
+            rpath_flag, "-o", "soak_c11",
+        ], cwd=stage)
+        _run([str(stage / "soak_c11"), str(cycles)], cwd=stage)
+        _run([sys.executable, "tests/test_sdk_soak.py", str(lib), str(cycles)], cwd=stage)
+        if not rustc:
+            print("INFO SDK RUST | rustc not in PATH (skipping the staged Rust consumer)")
+            return
+        _run([
+            rustc, "-O", "examples/example_rust.rs", "-L", "native=lib", "-l", "dylib=malphas_ecs",
+            "-l", "dylib=malphas_physics", "-C", f"link-arg={rpath_flag}", "-o", "consumer_rust",
+        ], cwd=stage)
+        _run([str(stage / "consumer_rust")], cwd=stage)
 
 
 def export_flags(out_dir: Path, lib_name: str, symbols: list[str]) -> list[str]:
@@ -276,11 +307,17 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Build & verify Malphas C11 ABI SDK shared libraries.")
     parser.add_argument("--out", type=Path, default=ROOT / "build" / "sdk", help="Output directory")
     parser.add_argument("--test", action="store_true", help="Compile and execute C11, Python, and Rust consumers")
+    parser.add_argument("--soak", type=int, nargs="?", const=2000, metavar="CYCLES",
+                        help="Repeat world lifetimes from a staged copy (default 2000 cycles; --test runs 200)")
     args = parser.parse_args()
+    if args.soak is not None and args.soak < 10:
+        parser.error("--soak needs at least 10 cycles")
 
     build_sdk(args.out)
     if args.test:
         run_sdk_consumers(args.out)
+    if args.test or args.soak:
+        run_sdk_soak(args.out, args.soak or 200)
     return 0
 
 
