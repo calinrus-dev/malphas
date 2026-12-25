@@ -234,6 +234,8 @@ typedef struct MeshImport {
 /* Keep the scene address ahead of the UI stream, outside Core-owned primitives. */
 #define UI_FRAME_HEADER_BYTES 64u
 #define GUIDE_BUFFER_CAP     65536u
+#define GUIDE_MAX_PROBES     4096u
+#define GUIDE_STAGE_BYTES    (sizeof(MalphasLightGuideCell) * GUIDE_MAX_PROBES + sizeof(uint32_t) * (GUIDE_MAX_PROBES + GUIDE_BUFFER_CAP))
 #define GUIDE_READBACK_CAP   4u
 #define MALPHAS_VK_CAPTURE_IDLE      0u
 #define MALPHAS_VK_CAPTURE_REQUESTED 1u

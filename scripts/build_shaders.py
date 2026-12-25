@@ -40,6 +40,7 @@ TARGETS = (
     ("shaders/cull_hiz.slang", "cs_cull_phase2", "compute", "cull_hiz_p2.comp.spv", (), False),
     ("shaders/sirius_guide.slang", "cs_sirius_update", "compute", "sirius_guide.comp.spv", (), False),
     ("shaders/sirius_guide.slang", "cs_sirius_update", "compute", "sirius_guide_rt.comp.spv", ("-DUSE_HW_RAY_QUERY=1",), True),
+    ("shaders/sirius_guide.slang", "cs_sirius_commit", "compute", "sirius_guide_commit.comp.spv", (), False),
     ("shaders/sirius_guide.slang", "cs_sirius_invalidate", "compute", "sirius_invalidate.comp.spv", (), False),
     ("shaders/sdf_clipmap.slang", "cs_sdf_clipmap_update", "compute", "sdf_clipmap.comp.spv", (), False),
     ("shaders/sirius_light_tiles.slang", "cs_sirius_light_tiles", "compute", "sirius_light_tiles.comp.spv", (), False),

@@ -673,6 +673,7 @@ int32_t malphas_vk_renderer_reload_shaders(void* renderer, const MalphasVkCaps* 
         "ui_sdf.vert.spv",
         "ui_sdf.frag.spv",
         "sirius_invalidate.comp.spv",
+        "sirius_guide_commit.comp.spv",
         "scene_scatter.comp.spv",
         "hiz_build.comp.spv",
         "cull_hiz_p1.comp.spv",

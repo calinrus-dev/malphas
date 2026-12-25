@@ -27,6 +27,7 @@ struct MalphasVkSirius {
     VkPipeline       temporal_pipe;
     VkPipeline       spatial_pipe;
     VkPipeline       denoise_pipe;
+    VkPipeline       guide_commit_pipe;
 
     BdaBuffer        buf_sdf_clipmap;
     uint32_t         sdf_initialized;
@@ -115,6 +116,7 @@ int32_t malphas_vk_sirius_create_pipelines(MalphasVkRenderer* r, const MalphasVk
     VkShaderModule spa_cs = r->rt_enabled ? malphas_vk_load_spv_module(r, shader_dir, "sirius_spatial_rt.comp.spv") : 0;
     if (!spa_cs) spa_cs = malphas_vk_load_spv_module(r, shader_dir, "sirius_spatial.comp.spv");
     VkShaderModule den_cs = malphas_vk_load_spv_module(r, shader_dir, "sirius_denoise.comp.spv");
+    VkShaderModule gcm_cs = malphas_vk_load_spv_module(r, shader_dir, "sirius_guide_commit.comp.spv");
 
     const VkSpecializationMapEntry spec_entries[2] = {
         { 0u, 0u, sizeof(uint32_t) },
@@ -185,7 +187,21 @@ int32_t malphas_vk_sirius_create_pipelines(MalphasVkRenderer* r, const MalphasVk
     if (rst_cs) r->destroy_shader_module(r->device, rst_cs, NULL);
     if (tmp_cs) r->destroy_shader_module(r->device, tmp_cs, NULL);
     if (spa_cs) r->destroy_shader_module(r->device, spa_cs, NULL);
+    if (!gcm_cs) {
+        fprintf(stderr, "malphas_vk_sirius: missing sirius_guide_commit.comp.spv\n");
+        pipe_err = -6;
+    } else if (r->sirius_layout) {
+        cpci.stage.module = gcm_cs; cpci.layout = r->sirius_layout;
+        cpci.stage.pSpecializationInfo = &si_on;
+        if (r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &s->guide_commit_pipe) != VK_SUCCESS) {
+            s->guide_commit_pipe = 0;
+            fprintf(stderr, "malphas_vk_sirius: failed to create guide commit pipeline\n");
+            pipe_err = -6;
+        }
+    }
+
     if (den_cs) r->destroy_shader_module(r->device, den_cs, NULL);
+    if (gcm_cs) r->destroy_shader_module(r->device, gcm_cs, NULL);
     return pipe_err;
 }
 
@@ -199,6 +215,7 @@ void malphas_vk_sirius_destroy_pipelines(MalphasVkRenderer* r) {
     if (s->temporal_pipe)   { r->destroy_pipe(r->device, s->temporal_pipe, NULL);   s->temporal_pipe = 0; }
     if (s->spatial_pipe)    { r->destroy_pipe(r->device, s->spatial_pipe, NULL);    s->spatial_pipe = 0; }
     if (s->denoise_pipe)    { r->destroy_pipe(r->device, s->denoise_pipe, NULL);    s->denoise_pipe = 0; }
+    if (s->guide_commit_pipe) { r->destroy_pipe(r->device, s->guide_commit_pipe, NULL); s->guide_commit_pipe = 0; }
     if (s->sdf_layout)      { r->destroy_pipe_layout(r->device, s->sdf_layout, NULL);     s->sdf_layout = 0; }
     if (s->restir_layout)   { r->destroy_pipe_layout(r->device, s->restir_layout, NULL);  s->restir_layout = 0; }
     if (s->denoise_layout)  { r->destroy_pipe_layout(r->device, s->denoise_layout, NULL); s->denoise_layout = 0; }
@@ -357,11 +374,17 @@ void malphas_vk_sirius_record_passes(
         r->cmd_push_constants(cb, s->denoise_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(ltp), &ltp);
         r->cmd_dispatch(cb, (MALPHAS_SIRIUS_LIGHT_SAMPLES + 63u) / 64u, 1u, 1u);
     }
+    /* Clear stage_claim before cs_sirius_update so cs_sirius_commit reads it strictly read-only. */
+    if (guiding && r->sirius_pipe_on != 0 && scene_instances > 0u && r->buf_guides.buf != 0 && r->cmd_fill_buffer != NULL) {
+        const VkDeviceSize claim_off = (VkDeviceSize)(sizeof(MalphasLightGuideCell) * (GUIDE_BUFFER_CAP + GUIDE_MAX_PROBES) +
+                                                      sizeof(uint32_t) * GUIDE_MAX_PROBES);
+        r->cmd_fill_buffer(cb, r->buf_guides.buf, claim_off, (VkDeviceSize)(sizeof(uint32_t) * GUIDE_BUFFER_CAP), 0u);
+    }
     emit_compute_mem_barrier(r, cb);
 
-    /* The guide update runs alone. Probes race for cache slots, and a dispatch beside it shifts which ones win. */
+    /* Two-phase guide update: stage against a frozen cache snapshot, then commit deterministic slot winners. */
     VkPipeline sir_pipe = r->sirius_pipe_on;
-    if (guiding && sir_pipe != 0) {
+    if (guiding && sir_pipe != 0 && scene_instances > 0u) {
         /* On Tier-1 RT pass Light Tiles BDA in pad[1..2] for cache NEE; on Tier-0 keep guide BVH nodes. */
         FramePushConstants128GPU guide = *pc;
         guide.pad[0] = scene_instances;
@@ -371,10 +394,18 @@ void malphas_vk_sirius_record_passes(
         /* 16-lane cooperative update: 4 probe cells per 64-thread workgroup (rolling 256 anchors + 2304 probes from the screen). */
         uint32_t probe_inst = scene_instances > 256u ? 256u : scene_instances;
         uint32_t guide_wg   = (probe_inst * 6u + 2304u + 3u) / 4u;
+        guide.ui_primitive_count = guide_wg * 4u;
         r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sir_pipe);
         r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->sirius_layout, 0u, 1u, &r->desc_set, 0u, NULL);
         r->cmd_push_constants(cb, r->sirius_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u, &guide);
         r->cmd_dispatch(cb, guide_wg, 1u, 1u);
+        if (s && s->guide_commit_pipe != 0) {
+            emit_compute_mem_barrier(r, cb);
+            r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, s->guide_commit_pipe);
+            r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->sirius_layout, 0u, 1u, &r->desc_set, 0u, NULL);
+            r->cmd_push_constants(cb, r->sirius_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u, &guide);
+            r->cmd_dispatch(cb, (guide.ui_primitive_count + 63u) / 64u, 1u, 1u);
+        }
     }
 
     VkPipeline rp_pipe = s ? s->restir_pipe_on : 0;

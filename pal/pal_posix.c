@@ -475,8 +475,8 @@ int main(int argc, char** argv) {
             }
 
             const double t_now = now_monotonic_sec();
-            frame.dt_seconds   = (float)(t_now - t_prev);
-            frame.time_seconds = (float)(t_now - t_start);
+            frame.dt_seconds   = use_headless ? (1.0f / 60.0f) : (float)(t_now - t_prev);
+            frame.time_seconds = use_headless ? ((float)rendered_frames * (1.0f / 60.0f)) : (float)(t_now - t_start);
             frame.input_count  = ev_count;
             t_prev = t_now;
 

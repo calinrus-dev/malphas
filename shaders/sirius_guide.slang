@@ -49,6 +49,8 @@ struct PathThroughputGPU {
 
 #include "guide_bvh.slang"
 
+static const uint GUIDE_MAX_PROBES = 4096u;
+
 struct SiriusPushConstants128 {
     uint64_t                bda_camera;
     SiriusInstanceXformGPU* bda_instances;
@@ -189,6 +191,13 @@ void cs_sirius_update(uint3 wg_id : SV_GroupID, uint ltid : SV_GroupIndex) {
     uint bin_idx     = ltid & 15u; // 0..15 Clarberg bin lane
     uint cell_global = wg_id.x * 4u + cell_slot;
     uint anchor_total = min(trace_cap, GUIDE_ANCHORS) * 6u;
+    uint cell_count = (bucket_mask + 1u) * 4u;
+    LightGuideCellGPU* stage_cells = spc.bda_light_guides + cell_count;
+    uint* stage_dst   = (uint*)(stage_cells + GUIDE_MAX_PROBES);
+    uint* stage_claim = stage_dst + GUIDE_MAX_PROBES;
+    if (bin_idx == 0u && cell_global < GUIDE_MAX_PROBES) {
+        stage_dst[cell_global] = 0xFFFFFFFFu;
+    }
 
     // Reconstruct the surface probe once on lane 0 of each 16-lane cell group (16x fewer VisBuffer decodes).
     if (bin_idx == 0u) {
@@ -454,16 +463,15 @@ void cs_sirius_update(uint3 wg_id : SV_GroupID, uint ltid : SV_GroupIndex) {
         out_cell.count_and_age    = next_samples | (frame_age16 << 16u);
         out_cell.bins_packed_rows = packed_rows;
         out_cell.radiance_rgb9e5  = sirius_pack_rgb9e5(final_rad);
-        // Probes that want the same slot must not mix their cells: one could leave its key and another its light.
-        // The first to stamp this frame on the count and age writes the cell, and the others wait for the next frame.
-        uint before = existing ? prev_cell.count_and_age : spc.bda_light_guides[dst_flat].count_and_age;
-        if (before == 0u || (before >> 16u) != frame_age16) {
-            uint seen;
-            InterlockedCompareExchange(spc.bda_light_guides[dst_flat].count_and_age, before, out_cell.count_and_age, seen);
-            if (seen == before) {
-                spc.bda_light_guides[dst_flat].bins_packed_rows = out_cell.bins_packed_rows;
-                spc.bda_light_guides[dst_flat].radiance_rgb9e5  = out_cell.radiance_rgb9e5;
-                spc.bda_light_guides[dst_flat].key              = out_cell.key;
+        // Stage updates without writing the live table so secondary rays and slot selection see a frozen snapshot.
+        // Commit pass resolves collisions deterministically by lowest probe index (anchors before screen probes).
+        if (cell_global < GUIDE_MAX_PROBES) {
+            uint before = existing ? prev_cell.count_and_age : spc.bda_light_guides[dst_flat].count_and_age;
+            if (before == 0u || (before >> 16u) != frame_age16) {
+                stage_cells[cell_global] = out_cell;
+                stage_dst[cell_global]   = dst_flat;
+                uint prev_claim;
+                InterlockedMax(stage_claim[dst_flat], 0xFFFFFFFFu - cell_global, prev_claim);
             }
         }
 
@@ -482,6 +490,24 @@ void cs_sirius_update(uint3 wg_id : SV_GroupID, uint ltid : SV_GroupIndex) {
             }
             }
         }
+    }
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void cs_sirius_commit(uint3 tid : SV_DispatchThreadID) {
+    if (SPEC_SIRIUS_GUIDING == 0u || spc.bda_light_guides == nullptr || spc.scene_slots == 0u) return;
+    uint probe_id = tid.x;
+    uint probe_count = spc.ui_primitive_count;
+    if (probe_id >= probe_count || probe_id >= GUIDE_MAX_PROBES) return;
+    uint cell_count = (spc.light_guide_bucket_mask + 1u) * 4u;
+    LightGuideCellGPU* stage_cells = spc.bda_light_guides + cell_count;
+    uint* stage_dst   = (uint*)(stage_cells + GUIDE_MAX_PROBES);
+    uint* stage_claim = stage_dst + GUIDE_MAX_PROBES;
+    uint dst = stage_dst[probe_id];
+    if (dst >= cell_count) return;
+    if (stage_claim[dst] == 0xFFFFFFFFu - probe_id) {
+        spc.bda_light_guides[dst] = stage_cells[probe_id];
     }
 }
 
