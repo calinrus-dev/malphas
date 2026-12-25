@@ -303,12 +303,13 @@ def skin_runtime_submit_pose(mut rt: SkinRuntime, frame: FrameState, slot: Int, 
     var skin = _block_span[Mat3x4](rt, _OFF_SKIN, jc)
     anim_compute_skin_palette(s.skel, pose, Span(unsafe_ptr=model, length=jc), skin)
     var rows = _block_span[Float32](rt, _OFF_ROWS, jc * 12)
-    for b in range(jc):
-        var m = skin[b]
-        var o = b * 12
-        rows[o + 0] = m.c0x; rows[o + 1] = m.c1x; rows[o + 2] = m.c2x; rows[o + 3] = m.c3x
-        rows[o + 4] = m.c0y; rows[o + 5] = m.c1y; rows[o + 6] = m.c2y; rows[o + 7] = m.c3y
-        rows[o + 8] = m.c0z; rows[o + 9] = m.c1z; rows[o + 10] = m.c2z; rows[o + 11] = m.c3z
+    var columns = skin.unsafe_ptr().unsafe_bitcast[Float32]()
+    for o in range(0, jc * 12, 12):
+        var lo = columns.unsafe_load[width=8](o)
+        var hi = columns.unsafe_load[width=4](o + 8)
+        var hi2 = hi.join(hi)
+        rows.unsafe_ptr().unsafe_store(o, lo.shuffle[0, 3, 6, 9, 1, 4, 7, 10](hi2))
+        rows.unsafe_ptr().unsafe_store(o + 8, lo.shuffle[2, 5, 8, 11, 2, 5, 8, 11](hi2).slice[4]())
     var tbl = host.value()
     if tbl.skin_set_palette(tbl.ctx, UInt32(slot), rows.as_imm().unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin](), UInt32(jc)) != 0:
         return False
