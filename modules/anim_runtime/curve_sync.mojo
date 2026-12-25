@@ -11,8 +11,6 @@ from animation.curves import (
 from ecs.archetype import entity_index
 from ecs.slab import (
     COL_SCALE_X,
-    COL_SCALE_Y,
-    COL_SCALE_Z,
     COL_YAW,
     DIRTY_CH_EDITOR,
     DIRTY_CH_RENDER,
@@ -42,11 +40,13 @@ def ecs_apply_transform_curve(
     ecs_set_local_pos(world, entity_id, k.px, k.py, k.pz)
     var rec = world.entities()[unsafe_offset=Int(entity_index(entity_id))]
     var row = Int(rec.row_in_slab)
-    var hdr = slab_header(rec.slab_ptr)[]
+    ref hdr = slab_header(rec.slab_ptr)[]
     if slab_has_col(hdr, COL_SCALE_X):
-        slab_col_f32(rec.slab_ptr, COL_SCALE_X)[unsafe_offset=row] = k.sx
-        slab_col_f32(rec.slab_ptr, COL_SCALE_Y)[unsafe_offset=row] = k.sy
-        slab_col_f32(rec.slab_ptr, COL_SCALE_Z)[unsafe_offset=row] = k.sz
+        var scale = slab_col_f32(rec.slab_ptr, COL_SCALE_X).unsafe_offset(row)
+        var stride = Int(hdr.col_stride_64) << 4
+        scale[] = k.sx
+        scale[unsafe_offset=stride] = k.sy
+        scale[unsafe_offset=2 * stride] = k.sz
     if slab_has_col(hdr, COL_YAW):
         slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=row] = k.yaw
     slab_mark_row_epoch(rec.slab_ptr, row, world.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
