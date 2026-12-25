@@ -14,6 +14,7 @@ on:
       - "scripts/**"
       - "pixi.toml"
       - "pixi.lock"
+      - "tests/golden/**"
       - "tests/test_visual_regression.py"
       - ".github/workflows/visual-ci.yml"
   pull_request:
@@ -28,6 +29,7 @@ on:
       - "scripts/**"
       - "pixi.toml"
       - "pixi.lock"
+      - "tests/golden/**"
       - "tests/test_visual_regression.py"
       - ".github/workflows/visual-ci.yml"
 
@@ -134,10 +136,31 @@ jobs:
             --compare build/visual-ci/run_a.ppm build/visual-ci/cam_alt.ppm \
             --min-diff-mae 2.0 --json
 
+      - name: Compare converged frames with the committed golden references
+        run: |
+          # A fixed exposure keeps the adaptation speed of the runner out of the comparison.
+          render() {
+            ./build/verify/pal_posix \
+              --core build/host-player/libmalphas_core.so \
+              --shaders build/shaders \
+              --pak build/assets/showcase.mpak \
+              --headless-render --width 640 --height 360 --max-frames 16 \
+              --fixed-ev100 0 --swarm 0 --hide-ui "$@"
+          }
+          render --screenshot build/visual-ci/golden_front.ppm
+          render --cam-lookat "3.5,2.2,4.5,0.0,0.8,0.0" --screenshot build/visual-ci/golden_side.ppm
+          status=0
+          for view in front side; do
+            python3 scripts/visual_diff.py \
+              --golden "build/visual-ci/golden_${view}.ppm" "tests/golden/showcase_${view}.png" \
+              --diff-out "build/visual-ci/golden_${view}_diff.ppm" --json || status=1
+          done
+          exit "$status"
+
       - name: Export PNG previews for artifact inspection
         if: always()
         run: |
-          for name in run_a run_b cam_alt diff; do
+          for name in run_a run_b cam_alt diff golden_front golden_side golden_front_diff golden_side_diff; do
             if [ -f "build/visual-ci/${name}.ppm" ]; then
               python3 scripts/visual_diff.py \
                 --to-png "build/visual-ci/${name}.ppm" "build/visual-ci/${name}.png"

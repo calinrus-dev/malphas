@@ -18,6 +18,14 @@ SSIM_C1 = (0.01 * 255.0) ** 2
 SSIM_C2 = (0.03 * 255.0) ** 2
 _ASCII_WS = frozenset(b" \t\r\n\v\f")
 
+# Golden limits sit between the drift across Mesa 25.2 and 26.3, vector widths and core counts
+# (MAE 0.75, tile 4.8, SSIM 0.985) and the mildest shading fault they must catch (MAE 1.27).
+GOLDEN_SCALE = 4
+GOLDEN_TILE = 10
+GOLDEN_MAX_MAE = 1.1
+GOLDEN_MAX_TILE_MAE = 8.0
+GOLDEN_MIN_SSIM = 0.975
+
 
 @dataclass(frozen=True)
 class PpmImage:
@@ -191,6 +199,63 @@ def write_png(path: Path, image: PpmImage) -> None:
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(png)
+
+
+def read_png(path: Path) -> PpmImage:
+    """Read back the unfiltered 8-bit RGB PNG that write_png produces."""
+    raw = path.read_bytes()
+    if raw[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError(f"{path}: not a PNG file")
+    chunks: dict[bytes, bytes] = {}
+    pos = 8
+    while pos + 12 <= len(raw):
+        size = struct.unpack_from(">I", raw, pos)[0]
+        tag = raw[pos + 4 : pos + 8]
+        chunks[tag] = chunks.get(tag, b"") + raw[pos + 8 : pos + 8 + size]
+        pos += size + 12
+    try:
+        width, height, *fmt = struct.unpack(">IIBBBBB", chunks[b"IHDR"])
+        rows = zlib.decompress(chunks[b"IDAT"])
+    except (KeyError, struct.error, zlib.error) as exc:
+        raise ValueError(f"{path}: corrupt PNG ({exc!r})") from exc
+    stride = width * 3 + 1
+    if fmt != [8, 2, 0, 0, 0] or len(rows) != stride * height or any(rows[::stride]):
+        raise ValueError(f"{path}: not an unfiltered 8-bit RGB PNG, write it with --update-golden")
+    data = b"".join(rows[y * stride + 1 : (y + 1) * stride] for y in range(height))
+    return PpmImage(width=width, height=height, maxval=255, data=data)
+
+
+def downsample(image: PpmImage, scale: int) -> PpmImage:
+    """Average scale x scale pixel boxes, which removes most of the per-pixel GI noise."""
+    if image.width % scale or image.height % scale:
+        raise ValueError(f"{image.width}x{image.height} is not a multiple of {scale}")
+    width, height = image.width // scale, image.height // scale
+    stride = image.width * 3
+    area = scale * scale
+    out = bytearray(width * height * 3)
+    for y in range(height):
+        rows = [image.data[(y * scale + dy) * stride :][:stride] for dy in range(scale)]
+        columns = list(map(sum, zip(*rows)))
+        for ch in range(3):
+            line = columns[ch::3]
+            start = y * width * 3
+            out[start + ch : start + width * 3 : 3] = bytes(
+                (sum(line[x : x + scale]) + area // 2) // area for x in range(0, image.width, scale)
+            )
+    return PpmImage(width=width, height=height, maxval=255, data=bytes(out))
+
+
+def worst_tile_mae(actual: PpmImage, reference: PpmImage, tile: int = GOLDEN_TILE) -> float:
+    """Return the MAE of the worst tile, so that a small missing object is not averaged away."""
+    diffs = list(map(abs, map(operator.sub, actual.data, reference.data)))
+    stride = actual.width * 3
+    worst = 0.0
+    for y in range(0, actual.height, tile):
+        rows = [diffs[row * stride : (row + 1) * stride] for row in range(y, min(y + tile, actual.height))]
+        for x in range(0, stride, tile * 3):
+            block = [value for row in rows for value in row[x : x + tile * 3]]
+            worst = max(worst, sum(block) / len(block))
+    return worst
 
 
 def analyze_frame(image: PpmImage) -> FrameStats:
@@ -437,22 +502,26 @@ def run_check_frame(args: argparse.Namespace) -> int:
 
 
 def run_compare(args: argparse.Namespace) -> int:
-    """Compare two PPM frames against perceptual PSNR/SSIM/MAE thresholds."""
-    actual_path = Path(args.compare[0])
-    ref_path = Path(args.compare[1])
+    """Compare a PPM frame with another one, or with a golden PNG, against PSNR/SSIM/MAE thresholds."""
+    mode = "golden" if args.golden else "compare"
+    actual_path, ref_path = map(Path, args.golden or args.compare)
     try:
         actual = read_ppm(actual_path)
-        reference = read_ppm(ref_path)
+        if args.golden:
+            actual = downsample(actual, GOLDEN_SCALE)
+            reference = read_png(ref_path)
+        else:
+            reference = read_ppm(ref_path)
         metrics = compare_images(actual, reference)
     except (OSError, ValueError) as exc:
         payload = {
-            "mode": "compare",
+            "mode": mode,
             "passed": False,
             "actual_path": str(actual_path),
             "reference_path": str(ref_path),
             "errors": [str(exc)],
         }
-        _emit(payload, args.json, f"FAIL COMPARE | {exc}")
+        _emit(payload, args.json, f"FAIL {mode.upper()} | {exc}")
         return 1
 
     diff_out_str: str | None = None
@@ -473,6 +542,9 @@ def run_compare(args: argparse.Namespace) -> int:
         errors.append(f"SSIM {metrics.ssim:.5f} < min_ssim {args.min_ssim:.5f}")
     if args.max_mae is not None and metrics.mae > args.max_mae:
         errors.append(f"MAE {metrics.mae:.4f} > max_mae {args.max_mae:.4f}")
+    tile_mae = worst_tile_mae(actual, reference)
+    if args.max_tile_mae is not None and tile_mae > args.max_tile_mae:
+        errors.append(f"worst tile MAE {tile_mae:.4f} > max_tile_mae {args.max_tile_mae:.4f}")
     if args.min_diff_mae is not None and metrics.mae < args.min_diff_mae:
         errors.append(f"frames unexpectedly identical: MAE {metrics.mae:.4f} < min_diff_mae {args.min_diff_mae:.4f}")
     if args.min_stddev is not None and metrics.actual_stats.stddev < args.min_stddev:
@@ -482,16 +554,17 @@ def run_compare(args: argparse.Namespace) -> int:
 
     passed = len(errors) == 0
     payload = {
-        "mode": "compare",
+        "mode": mode,
         "passed": passed,
         "actual_path": str(actual_path),
         "reference_path": str(ref_path),
         "diff_out": diff_out_str,
-        "metrics": metrics.to_dict(),
+        "metrics": {**metrics.to_dict(), "worst_tile_mae": round(tile_mae, 4)},
         "thresholds": {
             "min_psnr": args.min_psnr,
             "min_ssim": args.min_ssim,
             "max_mae": args.max_mae,
+            "max_tile_mae": args.max_tile_mae,
             "min_stddev": args.min_stddev,
         },
         "errors": errors,
@@ -499,8 +572,8 @@ def run_compare(args: argparse.Namespace) -> int:
     status = "PASS" if passed else "FAIL"
     psnr_str = "inf" if math.isinf(metrics.psnr) else f"{metrics.psnr:.2f}"
     summary = (
-        f"{status} COMPARE | {metrics.width}x{metrics.height} "
-        f"PSNR={psnr_str}dB SSIM={metrics.ssim:.5f} MAE={metrics.mae:.4f} "
+        f"{status} {mode.upper()} | {metrics.width}x{metrics.height} "
+        f"PSNR={psnr_str}dB SSIM={metrics.ssim:.5f} MAE={metrics.mae:.4f} tile={tile_mae:.4f} "
         f"RMSE={metrics.rmse:.4f} max_diff={metrics.max_abs_diff}"
     )
     if errors:
@@ -532,6 +605,30 @@ def run_to_png(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_update_golden(args: argparse.Namespace) -> int:
+    """Replace a golden PNG with a reduced P6 PPM frame."""
+    src_path, dst_path = map(Path, args.update_golden)
+    try:
+        img = downsample(read_ppm(src_path), GOLDEN_SCALE)
+        write_png(dst_path, img)
+    except (OSError, ValueError) as exc:
+        payload = {"mode": "update-golden", "passed": False, "source": str(src_path), "errors": [str(exc)]}
+        _emit(payload, args.json, f"FAIL UPDATE-GOLDEN | {exc}")
+        return 1
+    size = dst_path.stat().st_size
+    payload = {
+        "mode": "update-golden",
+        "passed": True,
+        "source": str(src_path),
+        "output": str(dst_path),
+        "width": img.width,
+        "height": img.height,
+        "bytes": size,
+    }
+    _emit(payload, args.json, f"PASS UPDATE-GOLDEN | {src_path} -> {dst_path} ({img.width}x{img.height}, {size} bytes)")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Stdlib-only P6 PPM visual sanity checker and perceptual regression gate."
@@ -549,6 +646,18 @@ def build_parser() -> argparse.ArgumentParser:
         nargs=2,
         metavar=("INPUT_PPM", "OUTPUT_PNG"),
         help="Convert a P6 PPM frame into a lossless RGB PNG",
+    )
+    mode.add_argument(
+        "--golden",
+        nargs=2,
+        metavar=("ACTUAL_PPM", "GOLDEN_PNG"),
+        help="Compare a P6 PPM frame, reduced to a quarter per axis, with a committed golden PNG",
+    )
+    mode.add_argument(
+        "--update-golden",
+        nargs=2,
+        metavar=("INPUT_PPM", "GOLDEN_PNG"),
+        help="Write the golden PNG from a P6 PPM frame",
     )
 
     parser.add_argument("--width", type=int, default=None, help="Expected frame width in pixels")
@@ -568,6 +677,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--min-psnr", type=float, default=None, help="Minimum PSNR in dB")
     parser.add_argument("--min-ssim", type=float, default=None, help="Minimum mean 8x8 SSIM [0..1]")
     parser.add_argument("--max-mae", type=float, default=None, help="Maximum MAE [0..255]")
+    parser.add_argument("--max-tile-mae", type=float, default=None,
+                        help=f"Maximum MAE [0..255] of any {GOLDEN_TILE}x{GOLDEN_TILE} tile")
     parser.add_argument("--min-diff-mae", type=float, default=None, help="Minimum MAE [0..255] proving distinct renders")
     parser.add_argument("--min-mean-luma", type=float, default=None, help="Minimum Rec.709 mean luma [0..255]")
     parser.add_argument("--max-mean-luma", type=float, default=None, help="Maximum Rec.709 mean luma [0..255]")
@@ -586,8 +697,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.min_stddev is None:
             args.min_stddev = 1.0
         return run_check_frame(args)
-    if args.compare is not None:
+    if args.golden is not None:
+        args.min_ssim = GOLDEN_MIN_SSIM if args.min_ssim is None else args.min_ssim
+        args.max_mae = GOLDEN_MAX_MAE if args.max_mae is None else args.max_mae
+        args.max_tile_mae = GOLDEN_MAX_TILE_MAE if args.max_tile_mae is None else args.max_tile_mae
+    if args.golden is not None or args.compare is not None:
         return run_compare(args)
+    if args.update_golden is not None:
+        return run_update_golden(args)
     return run_to_png(args)
 
 
