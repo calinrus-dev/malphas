@@ -328,8 +328,9 @@ void malphas_vk_sirius_record_passes(
     malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_sir_inv].ts_end, 1u);
 
     /* Pass 8: Sirius World Cache + Guided ReSTIR GI + Spatial Reuse + 3-Pass SVGF À-Trous. Fog, shadow/AO and specular
-     * share only inputs with that chain, so each runs beside one of its steps. A timestamp between them would wait for
-     * the first to finish, so SiriusUpdate times them all. */
+     * share only inputs with that chain, so each runs beside one of its steps. Fog and the specular trace start with a
+     * layout transition that waits for earlier dispatches, so they come first in their interval. A timestamp between
+     * them would wait for the first to finish, so SiriusUpdate times them all. */
     malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_sir_upd);
     malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_sir_upd].ts_begin, 0u);
 
@@ -339,9 +340,6 @@ void malphas_vk_sirius_record_passes(
     const uint32_t vp_w = frame->vp_w > 0u ? frame->vp_w : r->width;
     const uint32_t vp_h = frame->vp_h > 0u ? frame->vp_h : r->height;
     if (s && guiding == 0u) s->gi_initialized = 0u;
-    if (fp->taa_ready) malphas_vk_taa_record_volumetrics(r, cb, pc, frame, vp_x, vp_y, vp_w, vp_h);
-    if (fp->spec_ready) malphas_vk_spec_record_shadow_trace(r, cb, pc, frame);
-
     if (guiding && s && s->light_tiles_pipe != 0 && s->emissive_tri_count > 0u && s->buf_light_tiles.bda != 0ULL) {
         SiriusLightTilePush64GPU ltp;
         memset(&ltp, 0, sizeof(ltp));
@@ -389,10 +387,7 @@ void malphas_vk_sirius_record_passes(
         r->cmd_fill_buffer(cb, s->buf_moments[1].buf,    0ULL, VK_WHOLE_SIZE, 0u);
     }
     emit_compute_mem_barrier(r, cb);
-    if (fp->spec_ready) {
-        malphas_vk_spec_record_shadow_filter(r, cb, pc, frame);
-        malphas_vk_spec_record_specular_trace(r, cb, pc, frame);
-    }
+    if (fp->spec_ready) malphas_vk_spec_record_specular_trace(r, cb, pc, frame);
     if (restir) {
         const uint32_t wg_x = (s->half_w + 7u) / 8u;
         const uint32_t wg_y = (s->half_h + 7u) / 8u;
@@ -434,6 +429,7 @@ void malphas_vk_sirius_record_passes(
         r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_COMPUTE, s->restir_layout, 0u, 1u, &r->desc_set, 0u, NULL);
         r->cmd_push_constants(cb, s->restir_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(rp), &rp);
         r->cmd_dispatch(cb, wg_x, wg_y, 1u);
+        if (fp->spec_ready) malphas_vk_spec_record_shadow_trace(r, cb, pc, frame);
 
         emit_compute_mem_barrier(r, cb);
         if (s->temporal_pipe != 0) {
@@ -442,13 +438,12 @@ void malphas_vk_sirius_record_passes(
             r->cmd_push_constants(cb, s->restir_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(rp), &rp);
             r->cmd_dispatch(cb, wg_x, wg_y, 1u);
         }
-
-        /* After the temporal dispatch, so that its layout transition meets the next barrier. */
-        if (fp->spec_ready) malphas_vk_spec_record_specular_denoise(r, cb, pc, frame);
+        if (fp->spec_ready) malphas_vk_spec_record_shadow_filter(r, cb, pc, frame);
 
         uint64_t denoise_res_bda = s->buf_reservoirs[curr_slot].bda;
+        if (use_spatial) emit_compute_mem_barrier(r, cb);
+        if (fp->taa_ready) malphas_vk_taa_record_volumetrics(r, cb, pc, frame, vp_x, vp_y, vp_w, vp_h);
         if (use_spatial) {
-            emit_compute_mem_barrier(r, cb);
             /* Spatial reuse reads buf[0] (bda_res_prev) and writes spatially-boosted buf[1] (bda_res_curr) */
             rp.bda_res_prev = s->buf_reservoirs[0].bda;
             rp.bda_res_curr = s->buf_reservoirs[1].bda;
@@ -458,6 +453,8 @@ void malphas_vk_sirius_record_passes(
             r->cmd_dispatch(cb, wg_x, wg_y, 1u);
             denoise_res_bda = s->buf_reservoirs[1].bda;
         }
+        /* Last, so that its layout transition meets the next barrier. */
+        if (fp->spec_ready) malphas_vk_spec_record_specular_denoise(r, cb, pc, frame);
 
         /* Transition gi_img[0] & gi_img[1] -> GENERAL + wait for reservoir writes */
         VkImageMemoryBarrier2 ib_gen[2];
@@ -525,9 +522,14 @@ void malphas_vk_sirius_record_passes(
         VkDependencyInfo dep_ro = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 0u, NULL, 0u, NULL, 1u, &ib_ro };
         r->cmd_barrier2(cb, &dep_ro);
         s->gi_initialized = 1u;
-    } else if (fp->spec_ready) {
+    } else {
+        if (fp->spec_ready) malphas_vk_spec_record_shadow_trace(r, cb, pc, frame);
         emit_compute_mem_barrier(r, cb);
-        malphas_vk_spec_record_specular_denoise(r, cb, pc, frame);
+        if (fp->taa_ready) malphas_vk_taa_record_volumetrics(r, cb, pc, frame, vp_x, vp_y, vp_w, vp_h);
+        if (fp->spec_ready) {
+            malphas_vk_spec_record_shadow_filter(r, cb, pc, frame);
+            malphas_vk_spec_record_specular_denoise(r, cb, pc, frame);
+        }
     }
 
     malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_sir_upd].ts_end, 1u);

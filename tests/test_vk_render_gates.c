@@ -407,7 +407,7 @@ static int test_issue_221_sirius_toggle_and_pipes(void) {
     CHECK(g_ccap.fill_count == 4u, "ON f2 clears history on reactivation");
 
     /* Fog, shadow and specular share barrier intervals with GI but not with the guide update; filters wait for traces */
-    static const char* const order[2] = { "VS||FT|D", "VS|d|FTd|dD|d|d|d|d|d|" };
+    static const char* const order[2] = { "||TS|VFD", "|d|TdS|dF|VdD|d|d|d|d|" };
     fp.spec_ready = fp.taa_ready = 1u;
     for (uint32_t on = 2u; on-- > 0u;) {
         fr.frame_index += 1u; fr.sirius_guiding_enabled = on;
