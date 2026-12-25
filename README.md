@@ -85,7 +85,7 @@ pixi run --frozen test-baker
 | Author a project | `pixi run project-editor` | Opens Workbench for external projects ([guide](docs/WORKBENCH.md)). |
 | Explore Sanctum showcase | `pixi run run-editor` | Loads packed [Malphas Sanctum](assets/malphas_sanctum.glb) in Workbench. |
 | Run zero-editor Player | `pixi run run-player` | Standalone runtime with zero editor symbols. |
-| Play the vertical slice | `pixi run play-slice` | Walk, run and jump in a physics room, collect beacons and reach a checkpoint, with a spring-arm camera and GPU particle bursts. [Controls, Xvfb smoke test and extension points](samples/README.md). |
+| Play the vertical slice | `pixi run play-slice` | Walk, run and jump in a physics room, collect beacons, reach a checkpoint and meet a patrol drone, with a HUD, a spring-arm camera and GPU particle bursts. [Controls, Xvfb smoke test and extension points](samples/README.md). |
 | Run C11 / Python / Rust SDK | `pixi run test-sdk` | Maps 2,048 entities zero-copy via NumPy/ctypes ([SDK guide](sdk/README.md)). |
 | Build 17 isolated Mojo packages | `pixi run test-standalone` | Verifies strict layer isolation across all 17 packages. |
 | Validate a contribution | `pixi run test` && `pixi run dist` | Full suite + relocatable archives ([CONTRIBUTING.md](CONTRIBUTING.md), [setup](docs/SETUP.md)). |

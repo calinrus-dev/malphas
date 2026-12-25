@@ -29,12 +29,16 @@ from visual_diff import PpmImage, compare_images, write_png  # noqa: E402
 
 WIDTH, HEIGHT = 640, 360
 FRAMES = ROOT / "build" / "visual-ci"
-KEY_W, KEY_A, KEY_S, KEY_D, KEY_J = 25, 38, 39, 40, 44  # X keycodes: evdev + 8.
+KEY_W, KEY_A, KEY_S, KEY_D, KEY_J, KEY_SHIFT = 25, 38, 39, 40, 44, 50  # X keycodes: evdev + 8.
 KEY_PRESS, KEY_RELEASE, MOTION = 2, 3, 6
 WALL_X, RADIUS, REST_Y = 4.8, 0.35, 0.915  # build_scene.py and CharacterConfig.humanoid().
 PROBE, ARM = 0.22, 4.2  # SpringArmConfig.default().
 PAD_X, SPAWN_X = 1.2, 0.0
-TIMEOUT = 40.0  # For all the waits of one test, so the two tests stay under 90 s.
+POSTS = ((-4.1, -3.0), (0.0, -2.9), (4.1, -2.8))  # systems/drone.mojo, as (x, z).
+DRONE_RADIUS, FOLLOW_DISTANCE, TOO_CLOSE = 0.29, 1.8, 1.2
+PILLARS = ((-3.1, -3.4, -2.1, -2.4), (1.4, -3.0, 2.2, -2.2))  # build_scene.py, as (x0, z0, x1, z1).
+SCORE, RESPAWN, STAMINA = (12, 12, 180, 56), (12, 290, 180, 314), (12, 328, 180, 348)  # HUD areas, as (x0, y0, x1, y1).
+TIMEOUT = 40.0  # For all the waits of one test, so the three tests stay under 120 s.
 
 
 class X11:
@@ -128,6 +132,16 @@ class Sample(NamedTuple):
     checkpoint: bool
 
 
+class Drone(NamedTuple):
+    """A DRONE line of samples/playable_slice/systems/drone.mojo."""
+
+    mode: str
+    x: float
+    z: float
+    post: int
+    turns: int
+
+
 class Player:
     """The packaged Player, and the samples that it prints."""
 
@@ -141,6 +155,7 @@ class Player:
         self.log: list[str] = []
         self.samples: list[Sample] = []
         self.bursts: list[str] = []
+        self.drones: list[Drone] = []
         self.deadline = time.monotonic() + TIMEOUT
         self.unread: queue.Queue[str | None] = queue.Queue()
         threading.Thread(target=self._pump, daemon=True).start()
@@ -152,25 +167,47 @@ class Player:
 
     def until(self, what: str, accept: Callable[[Sample], bool]) -> Sample:
         """The next sample that `accept` takes."""
+        while not (self._read(what) == "PLAYER" and accept(self.samples[-1])):
+            pass
+        return self.samples[-1]
+
+    def until_drone(self, what: str, accept: Callable[[Drone, float], bool]) -> Drone:
+        """The drone once `accept` takes it and its distance to the player, asked whenever either of them reports."""
         while True:
-            try:
-                line = self.unread.get(timeout=max(self.deadline - time.monotonic(), 0.0))
-            except queue.Empty:
-                line = None
-            if line is None:
-                raise AssertionError(f"the Player never reported: {what}\n{''.join(self.log[-30:])}")
-            self.log.append(line)
-            if line.startswith("BURST "):
-                self.bursts.append(line.split()[1])
-            if line.startswith("PLAYER "):
-                gait, x, y, z, grounded, blocked, *camera, score, checkpoint = line.split()[1:]
-                sample = Sample(
-                    gait, float(x), float(y), float(z), grounded == "1", blocked == "1", *map(float, camera),
-                    int(score), checkpoint == "1",
-                )
-                self.samples.append(sample)
-                if accept(sample):
-                    return sample
+            self._read(what)
+            if self.drones and self.samples and accept(self.drones[-1], self.gap()):
+                return self.drones[-1]
+
+    def gap(self) -> float:
+        return math.dist(self.drones[-1][1:3], (self.samples[-1].x, self.samples[-1].z))
+
+    def _read(self, what: str) -> str:
+        """Records the next line and returns its first word."""
+        try:
+            line = self.unread.get(timeout=max(self.deadline - time.monotonic(), 0.0))
+        except queue.Empty:
+            line = None
+        if line is None:
+            raise AssertionError(f"the Player never reported: {what}\n{''.join(self.log[-30:])}")
+        self.log.append(line)
+        kind, *fields = line.split() or [""]
+        if kind == "BURST":
+            self.bursts.append(fields[0])
+        elif kind == "DRONE":
+            self.drones.append(Drone(fields[0], float(fields[1]), float(fields[2]), int(fields[3]), int(fields[4])))
+        elif kind == "PLAYER":
+            gait, x, y, z, grounded, blocked, *camera, score, checkpoint = fields
+            self.samples.append(Sample(
+                gait, float(x), float(y), float(z), grounded == "1", blocked == "1", *map(float, camera),
+                int(score), checkpoint == "1",
+            ))
+        return kind
+
+
+def crop(image: PpmImage, area: tuple[int, int, int, int]) -> PpmImage:
+    x0, y0, x1, y1 = area
+    rows = (image.data[(y * image.width + x0) * 3:(y * image.width + x1) * 3] for y in range(y0, y1))
+    return PpmImage(x1 - x0, y1 - y0, 255, b"".join(rows))
 
 
 def pixels(image: PpmImage, accept: Callable[[int, int, int], bool]) -> list[int]:
@@ -191,6 +228,32 @@ def violet(image: PpmImage) -> list[int]:
 def warm_dust(image: PpmImage) -> list[int]:
     """Columns of the landing burst. The takeoff burst is bluish."""
     return pixels(image, lambda r, g, b: r > 190 and r >= b > 0.6 * r and g > 0.75 * r)
+
+
+def turned(image: PpmImage) -> PpmImage:
+    """The image with rows and columns swapped, so that a column of `pixels` is a row of `image`."""
+    w, h, data = image.width, image.height, image.data
+    return PpmImage(h, w, 255, b"".join(data[(y * w + x) * 3:(y * w + x) * 3 + 3] for x in range(w) for y in range(h)))
+
+
+def blue(image: PpmImage) -> list[int]:
+    """Columns of the drone."""
+    return pixels(image, lambda r, g, b: b > 140 and b > 1.5 * max(r, g))
+
+
+def amber(image: PpmImage) -> int:
+    """HUD color of what the player has collected."""
+    return len(pixels(image, lambda r, g, b: r > 220 and 0.7 * r < g < 0.85 * r and 0.3 * r < b < 0.5 * r))
+
+
+def green(image: PpmImage) -> list[int]:
+    """Columns in the HUD color of the stamina bar and of a checkpoint that is active."""
+    return pixels(image, lambda r, g, b: g > 180 and 0.45 * g < r < 0.65 * g and 0.4 * g < b < 0.6 * g)
+
+
+def stamina_bar(image: PpmImage) -> int:
+    """Length of the bar in the HUD."""
+    return len(set(green(crop(image, STAMINA))))
 
 
 class PlayableSliceTest(unittest.TestCase):
@@ -257,7 +320,9 @@ class PlayableSliceTest(unittest.TestCase):
         x11.key(KEY_PRESS, KEY_D)
         pad = player.until("the checkpoint", lambda s: s.checkpoint)
         walking = player.until("a step to the right", lambda s: s.gait == "walk" and s.x > 1.0)
-        moving = self.capture("walk")
+        noise = compare_images(idle, still)
+        moving = self.capture_until("walk", lambda image: teal(image) > 1.2 * teal(idle)
+                                    and compare_images(idle, image).mae > max(3.0, 3.0 * noise.mae))
         pickup = player.until("a pickup", lambda s: s.score == 1)
         x11.key(KEY_RELEASE, KEY_D)
         burst = self.capture_until("pickup", lambda image: len(violet(image)) > 2000)
@@ -303,11 +368,19 @@ class PlayableSliceTest(unittest.TestCase):
         self.assertEqual({"footstep", "takeoff", "landing", "pickup", "checkpoint"}, set(player.bursts))
         self.assertEqual((player.bursts.count("pickup"), player.bursts.count("checkpoint")), (1, 1))
 
+        # The HUD counts the beacon and names the pad once each of them is reached.
+        pips = [amber(crop(image, SCORE)) for image in (idle, after, wall)]
+        pad_label = [len(green(crop(image, RESPAWN))) for image in (idle, wall)]
+        print(f"HUD amber pixels {pips}, pad label {pad_label}")
+        self.assertEqual(pips[0], 0)
+        self.assertGreater(min(pips[1:]), 30)
+        self.assertEqual(pad_label[0], 0)
+        self.assertGreater(pad_label[1], 100)
+
         columns = [violet(image) for image in (moving, burst, after)]
         print(f"violet pixels {[len(c) for c in columns]}, burst {min(columns[1])}..{max(columns[1])}, "
               f"dust {len(warm_dust(wall))} -> {len(warm_dust(dust))}")
         self.assertGreater(len(columns[1]), 2.0 * len(columns[2]))
-        noise = compare_images(idle, still)
         for name, pair in {"idle-walk": (idle, moving), "walk-wall": (moving, wall)}.items():
             change = compare_images(*pair)
             print(f"{name} MAE={change.mae:.2f} PSNR={change.psnr:.1f} dB (still: MAE={noise.mae:.3f} PSNR={noise.psnr:.1f} dB)")
@@ -379,6 +452,79 @@ class PlayableSliceTest(unittest.TestCase):
         self.assertIn("on purpose", result.failures[0][1])
         self.assertNotIn(None, (case.player.process.returncode, case.server.returncode))
         self.assertFalse(Path(f"/tmp/.X11-unix/X{case.display}").exists())
+
+    def test_beacon_tween_drone_patrol_chase_and_evade(self) -> None:
+        x11, player = self.x11, self.player
+        self.start()
+        player.until("a camera at rest", lambda s: s.trauma == 0.0)
+        time.sleep(1.0)  # The arm still follows the fall for a moment, which moves the beacon on screen.
+        views = [x11.screenshot(self.window)]
+        # A whole bob takes 2.4 s and a whole pulse 1.6 s. The slice counts at most 0.25 s for a frame.
+        end = time.monotonic() + 2.5
+        while time.monotonic() < end or len(views) < 12:
+            time.sleep(0.05)
+            view = x11.screenshot(self.window)
+            if view.data != views[-1].data:
+                views.append(view)
+        # Only beacon_0 is there, in front of the teal wall. Its core is too bright for `violet`.
+        beacon = [pixels(turned(crop(view, (490, 130, 640, 290))), lambda r, g, b: min(r, b) > 200) for view in views]
+        rows = [sum(at) / len(at) for at in beacon]
+        sizes = [len(at) for at in beacon]
+        rest = self.capture("patrol")
+
+        player.until_drone("a patrol past both pillars", lambda drone, _: drone.post == 0)
+        patrol = list(player.drones)
+        x11.key(KEY_PRESS, KEY_W)
+        player.until_drone("a chase", lambda drone, _: drone.mode == "chase")
+        x11.key(KEY_RELEASE, KEY_W)
+        near = player.until_drone("a drone close behind", lambda _, gap: gap < FOLLOW_DISTANCE + 0.2)
+        near_gap = player.gap()
+        self.capture("chase")
+
+        toward = KEY_D if near.x > player.samples[-1].x else KEY_A
+        x11.key(KEY_PRESS, toward)
+        flee = player.until_drone("an evasion", lambda drone, _: drone.mode == "evade")
+        x11.key(KEY_RELEASE, toward)
+        away = player.until_drone("the end of the evasion", lambda drone, _: drone.mode != "evade")
+        away_gap = player.gap()
+
+        x11.key(KEY_PRESS, KEY_SHIFT)
+        x11.key(KEY_PRESS, KEY_S)
+        player.until("a run", lambda s: s.gait == "run")
+        tired = self.capture_until("stamina", lambda image: 0 < stamina_bar(image) < 0.8 * stamina_bar(rest))
+        x11.key(KEY_RELEASE, KEY_S)
+        x11.key(KEY_RELEASE, KEY_SHIFT)
+        self.finish()
+
+        travel = max(rows) - min(rows)
+        between = {row for row in rows if 0.2 * travel < row - min(rows) < 0.8 * travel}
+        print("beacon rows", " ".join(f"{row:.1f}" for row in rows))
+        print(f"beacon rows {min(rows):.1f}..{max(rows):.1f}, {len(between)} positions between, pixels {min(sizes)}..{max(sizes)}")
+        self.assertGreater(travel, 12.0)
+        self.assertGreater(len(between), 1)  # It glides from end to end, a frame at a time.
+        self.assertGreater(max(sizes), 1.3 * min(sizes))
+
+        print("patrol", " ".join(f"({d.x:.2f},{d.z:.2f})" for d in patrol))
+        self.assertGreater(max(d.turns for d in patrol), 1)
+        self.assertLess(min(d.x for d in patrol), PILLARS[0][0])
+        self.assertGreater(max(d.x for d in patrol), PILLARS[1][2])
+        for (x0, z0, x1, z1), (a, b) in zip(PILLARS, zip(POSTS, POSTS[1:])):
+            middle = a[1] + (b[1] - a[1]) * ((x0 + x1) / 2 - a[0]) / (b[0] - a[0])
+            self.assertTrue(z0 < middle < z1, "the straight line between the posts has to cross the pillar")
+        for drone in player.drones:
+            self.assertLess(max(abs(drone.x), abs(drone.z)), WALL_X - DRONE_RADIUS + 0.01, drone)
+            for x0, z0, x1, z1 in PILLARS:
+                outside = math.hypot(max(x0 - drone.x, drone.x - x1, 0.0), max(z0 - drone.z, drone.z - z1, 0.0))
+                self.assertGreater(outside, DRONE_RADIUS - 0.01, drone)
+        sightings = [sum(at) / len(at) for at in map(blue, views[::3]) if len(at) > 40]  # A pillar can hide it.
+        print("drone columns", " ".join(f"{column:.0f}" for column in sightings))
+        self.assertGreater(max(sightings) - min(sightings), 40)
+
+        print(f"chase {near} at {near_gap:.2f} m, evade {flee}, away {away} at {away_gap:.2f} m")
+        self.assertGreater(near_gap, TOO_CLOSE)
+        self.assertGreater(away_gap, FOLLOW_DISTANCE)
+
+        print(f"stamina bar {stamina_bar(rest)} -> {stamina_bar(tired)} pixels")
 
 
 if __name__ == "__main__":
