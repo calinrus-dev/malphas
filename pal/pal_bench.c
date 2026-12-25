@@ -93,6 +93,11 @@ int32_t malphas_bench_parse_arg(MalphasBenchConfig* cfg, int argc, char** argv, 
     if (strcmp(a, "--no-local-lights") == 0) { cfg->no_local_lights = 1u; return 1; }
     if (strcmp(a, "--outdoor-sky") == 0) { cfg->outdoor_sky = 1u; return 1; }
     if (strcmp(a, "--hide-ui") == 0) { cfg->hide_ui = 1u; return 1; }
+    if (strcmp(a, "--particles") == 0 && i + 1 < argc) {
+        cfg->particle_burst = (uint32_t)strtoul(argv[++i], NULL, 10);
+        *io_idx = i;
+        return 1;
+    }
     if (strcmp(a, "--bench-frames") == 0 && i + 1 < argc) {
         cfg->bench_frames = (uint32_t)strtoul(argv[++i], NULL, 10);
         *io_idx = i;

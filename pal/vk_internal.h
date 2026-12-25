@@ -16,6 +16,7 @@
 #include "vk_specular.h"
 #include "vk_taa_post.h"
 #include "vk_swarm.h"
+#include "vk_particles.h"
 #include "vk_tex.h"
 #include "vk_ibl.h"
 #include "vk_skin.h"
@@ -441,7 +442,9 @@ typedef struct MalphasVkRenderer {
     struct MalphasVkIbl*      ibl;
     struct MalphasVkSkin*     skin;
     MalphasHostRenderTable    render_table;
+    struct MalphasVkParticles* particles;
     MalphasSwarmTable         swarm_table;
+    MalphasParticleTable      particle_table;
     PFN_vkDestroySurfaceKHR                      destroy_surface;
     PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR get_surf_caps;
     PFN_vkGetPhysicalDeviceSurfaceFormatsKHR     get_surf_fmts;
@@ -504,6 +507,7 @@ typedef struct MalphasVkRenderer {
     PFN_vkCmdSetViewport                         cmd_set_viewport;
     PFN_vkCmdSetScissor                          cmd_set_scissor;
     PFN_vkCmdDraw                                cmd_draw;
+    PFN_vkCmdDrawIndirectCount                   cmd_draw_indirect_count;
     PFN_vkCmdDispatch                            cmd_dispatch;
     PFN_vkCmdFillBuffer                          cmd_fill_buffer;
     PFN_vkCmdCopyBuffer                          cmd_copy_buf;
@@ -606,6 +610,7 @@ typedef struct MalphasVkFramePasses {
     uint32_t p_sir_upd;
     uint32_t p_shadow_ao;
     uint32_t p_specular;
+    uint32_t p_particles;
     uint32_t p_resolve;
     uint32_t p_vol;
     uint32_t p_taa;

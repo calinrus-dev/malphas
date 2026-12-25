@@ -484,7 +484,6 @@ void* malphas_vk_renderer_swarm_table_ptr(void* renderer) {
     r->swarm_table.configure    = swarm_table_configure;
     r->swarm_table.write_voxels = swarm_table_write_voxels;
     r->swarm_table.max_entities = MALPHAS_SWARM_MAX_ENTITIES;
-    r->swarm_table.reserved0    = 0u;
     return &r->swarm_table;
 }
 

@@ -51,6 +51,7 @@ ANDROID_C_SOURCES = (
     ROOT / "pal" / "vk_skin.c",
     ROOT / "pal" / "vk_taa_post.c",
     ROOT / "pal" / "vk_swarm.c",
+    ROOT / "pal" / "vk_particles.c",
     ROOT / "pal" / "vk_pipelines.c",
     ROOT / "pal" / "vk_renderer.c",
     ROOT / "pal" / "vk_frame_passes.c",

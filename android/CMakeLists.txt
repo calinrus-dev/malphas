@@ -36,6 +36,7 @@ set(MALPHAS_ANDROID_SOURCES
     "${MALPHAS_ROOT}/pal/vk_skin.c"
     "${MALPHAS_ROOT}/pal/vk_taa_post.c"
     "${MALPHAS_ROOT}/pal/vk_swarm.c"
+    "${MALPHAS_ROOT}/pal/vk_particles.c"
     "${MALPHAS_ROOT}/pal/vk_pipelines.c"
     "${MALPHAS_ROOT}/pal/vk_renderer.c"
     "${MALPHAS_ROOT}/pal/vk_frame_passes.c"

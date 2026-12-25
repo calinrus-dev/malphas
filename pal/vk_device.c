@@ -179,6 +179,7 @@ static int32_t load_device_dispatch(MalphasVkRenderer* r, PFN_vkGetDeviceProcAdd
     LOAD_DEV(cmd_set_viewport,      PFN_vkCmdSetViewport,             "vkCmdSetViewport");
     LOAD_DEV(cmd_set_scissor,       PFN_vkCmdSetScissor,              "vkCmdSetScissor");
     LOAD_DEV(cmd_draw,              PFN_vkCmdDraw,                    "vkCmdDraw");
+    LOAD_DEV(cmd_draw_indirect_count, PFN_vkCmdDrawIndirectCount,     "vkCmdDrawIndirectCount");
     LOAD_DEV(cmd_dispatch,          PFN_vkCmdDispatch,                "vkCmdDispatch");
     LOAD_DEV(cmd_fill_buffer,       PFN_vkCmdFillBuffer,              "vkCmdFillBuffer");
     LOAD_DEV(cmd_copy_buf,          PFN_vkCmdCopyBuffer,              "vkCmdCopyBuffer");
@@ -578,6 +579,7 @@ int32_t malphas_vk_alloc_renderer_buffers(MalphasVkRenderer* r, MalphasVkCaps* c
 void malphas_vk_destroy_renderer_buffers(MalphasVkRenderer* r) {
     malphas_vk_rt_destroy(r);
     malphas_vk_swarm_destroy(r);
+    malphas_vk_particles_destroy(r);
     malphas_vk_mesh_pool_destroy(r);
     malphas_vk_imports_free(r->imports);
     malphas_vk_destroy_bda_buffer(r, &r->buf_mesh_assets);

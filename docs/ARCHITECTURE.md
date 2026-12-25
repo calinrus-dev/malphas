@@ -190,6 +190,15 @@ The Player stores the owning world pointer in the host frame state. Initializati
 - [vk_bootstrap.c](../pal/vk_bootstrap.c) reports UMA, ReBAR and dedicated transfer capability. [vk_device.c](../pal/vk_device.c) prefers coherent, host-visible device-local memory for the upload ring and falls back to coherent host-visible memory. The transfer capability flag alone does not establish asynchronous DMA.
 - The high bit of the visibility ID distinguishes a swarm slot from a CPU entity. Check the [swarm protocol](../bench/README.md#swarm-and-visibility) before interpreting a pick or comparing the pass cost.
 
+### 3.6. GPU particles
+
+[vk_particles.c](../pal/vk_particles.c) and [particles_vfx.slang](../shaders/particles_vfx.slang) run bursts of additive billboards. One compute pass emits, applies gravity and drag, bounces the particles and lists the live ones for an indirect draw after the forward alpha pass, before TAA. The first burst allocates a ring of 131,072 particles, 8.5 MiB. A frame without live particles records no pass.
+
+- A project system calls `host_emit_particles` ([host.mojo](../runtime/abi/host.mojo)) with the address in `RESOURCE_HOST_SWARM_HASH` and a `ParticleEmitter`. The host finds `MalphasParticleTable` at `particle_table_offset` bytes from `MalphasSwarmTable`. It takes 32 bursts per frame.
+- Every particle bounces on the `floor_y` plane of its emitter. Particles collide with the rest of the scene only where the SDF clipmap exists: without ray tracing, or with `MALPHAS_FORCE_SDF_CLIPMAP=1`.
+- Particles write no motion vectors, so TAA can blur the fast ones. There is no sorting, so there is no smoke or other opaque particle.
+- `--particles N` fires one burst above the origin, and `MALPHAS_GPU_TELEMETRY=1` prints the live count at exit. [test_particles.py](../tests/test_particles.py) renders that burst in a dark scene and checks that it is visible and spreads.
+
 ---
 
 ## 4. Pack & Scene Archive (`packages/vfs/`, `malphas_vfs`)
@@ -225,7 +234,7 @@ Zero-dependency freestanding binary asset & scene layer communicating exclusivel
   - `bit 31 = 1`: `GPU_SWARM` handle (opt-in Vulkan compute swarm)
   - `bit 30 = 1`: `EDITOR_GIZMO` overlay (unlit axis tint bypassing filmic tonemapping in `tonemap_post.slang`)
   - `bits 0..29`: `CPU_HOT` ECS entity index
-- **Shader builds.** [build_shaders.py](../scripts/build_shaders.py) defines 50 SPIR-V targets, including the IBL prefilter, skinning, UI and ray-query variants. Follow `TARGETS` for each source, entry point, stage, output name and capability flag. The compiler requests SPIR-V 1.5 with scalar layout. If Slang cannot load its downstream optimizer, the script retries at `-O0` and runs external `spirv-opt -O` when available. It runs `spirv-val` only when found on the build path.
+- **Shader builds.** [build_shaders.py](../scripts/build_shaders.py) defines 54 SPIR-V targets, including the IBL prefilter, skinning, UI and ray-query variants. Follow `TARGETS` for each source, entry point, stage, output name and capability flag. The compiler requests SPIR-V 1.5 with scalar layout. If Slang cannot load its downstream optimizer, the script retries at `-O0` and runs external `spirv-opt -O` when available. It runs `spirv-val` only when found on the build path.
 - **Post-processing.** [vk_taa_post.c](../pal/vk_taa_post.c) sizes the volumetric target to a quarter of the framebuffer width and height, rounded up. TAA runs at framebuffer resolution. The bloom chain uses five levels. The exposure stage supports automatic exposure and [fixed-exposure runs](../bench/README.md#ten-camera-scene-suite).
 - **Exposure and sky.** [exposure.slang](../shaders/exposure.slang) measures the image and covers 70 % of the stops to its target, from 0.25 to 16 times, so a dim place is shown dimmer than a bright one. `exposure_ev100` shifts the result, and `--fixed-ev100` turns the measurement off. `eval_physical_sky` gives the background, the bounces, the reflections and the fog the same sky. Only the background and mirror reflections add the disc of the sun, which has its own shadow ray elsewhere.
 

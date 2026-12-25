@@ -25,6 +25,7 @@ typedef struct MalphasBenchConfig {
     MalphasBenchExposure exposure;
     uint32_t bench_frames;     /* 0 = disabled, >0 = measured frames after warmup */
     uint32_t warmup_frames;    /* frames skipped before recording stats */
+    uint32_t particle_burst;   /* particles of one test burst above the origin */
     uint32_t hide_ui;          /* 1 = force ui_primitive_count = 0 (pure 3D viewport) */
     const char* bench_label;
     const char* hdri_path;     /* NULL = disabled, "studio" or path to Radiance .hdr */

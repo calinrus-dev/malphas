@@ -162,6 +162,7 @@ typedef int32_t  (*MalphasSkinSetPaletteFn)(void* ctx, uint32_t slot, const floa
 typedef int32_t  (*MalphasSkinSetMorphFn)(void* ctx, uint32_t slot, const float* weights, uint32_t target_count);
 typedef int32_t  (*MalphasSwarmConfigureFn)(void* ctx, uint32_t count, uint32_t mode);
 typedef int32_t  (*MalphasSwarmWriteVoxelsFn)(void* ctx, uint32_t first_slot, const void* voxels_ptr, uint32_t count);
+typedef int32_t  (*MalphasParticleEmitFn)(void* ctx, const void* emitter_80b);
 
 /* 64-byte live AI runtime telemetry block */
 typedef struct MALPHAS_ALIGN(8) MalphasAiStatus {
@@ -318,11 +319,43 @@ typedef struct MALPHAS_ALIGN(8) MalphasSwarmTable {
     MalphasSwarmConfigureFn   configure;
     MalphasSwarmWriteVoxelsFn write_voxels;
     uint32_t                  max_entities;
-    uint32_t                  reserved0;
+    uint32_t                  particle_table_offset; /* bytes from this table to MalphasParticleTable, 0 = no particles */
 } MalphasSwarmTable;
 
 MALPHAS_STATIC_ASSERT(sizeof(MalphasSwarmTable) == 32 || sizeof(void*) != 8,
                       "MalphasSwarmTable must be 32 bytes on 64-bit targets");
+
+/* 80-byte burst of GPU particles in world space: meters, seconds and linear HDR radiance. A particle takes 0.5 to 1.0
+ * of speed and lifetime at random, fades out over its life and adds its light to the scene. */
+typedef struct MalphasParticleEmitter {
+    float    pos[3];
+    float    radius;      /* particles start inside this sphere */
+    float    dir[3];
+    float    speed;
+    float    color[3];
+    float    size;        /* billboard and collision radius */
+    float    spread;      /* 0 = along dir, 1 = every direction */
+    float    lifetime;
+    float    gravity;     /* downward acceleration, negative to rise */
+    float    drag;        /* fraction of the velocity lost per second, exponential */
+    float    restitution; /* 0 = stops at a surface, 1 = keeps its speed */
+    float    floor_y;     /* plane that always bounces, besides the SDF scene of the renderer without ray tracing */
+    float    stretch;     /* seconds of motion that the billboard covers */
+    uint32_t count;
+} MalphasParticleEmitter;
+
+MALPHAS_STATIC_ASSERT(sizeof(MalphasParticleEmitter) == 80, "MalphasParticleEmitter must be 80 bytes");
+
+/* 24-byte host GPU particle table (at MalphasSwarmTable.particle_table_offset) */
+typedef struct MALPHAS_ALIGN(8) MalphasParticleTable {
+    void*                 ctx;
+    MalphasParticleEmitFn emit;      /* queues a burst for the next frame; < 0 when it is invalid or does not fit */
+    uint32_t              capacity;  /* the oldest particles make room past this count */
+    uint32_t              max_emits; /* bursts per frame */
+} MalphasParticleTable;
+
+MALPHAS_STATIC_ASSERT(sizeof(MalphasParticleTable) == 24 || sizeof(void*) != 8,
+                      "MalphasParticleTable must be 24 bytes on 64-bit targets");
 
 /* 64-byte host render service table (pointed to by io_table->render_table_ptr; NULL when headless-check) */
 typedef struct MALPHAS_ALIGN(8) MalphasHostRenderTable {

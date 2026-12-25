@@ -199,6 +199,10 @@ comptime SwarmWriteVoxelsFn = def(
     OpaquePointer[ImmAnyOrigin],
     UInt32,
 ) thin abi("C") -> Int32
+comptime ParticleEmitFn = def(
+    OpaquePointer[MutUntrackedOrigin],
+    Pointer[ParticleEmitter, ImmAnyOrigin],
+) thin abi("C") -> Int32
 
 
 @fieldwise_init
@@ -294,7 +298,53 @@ struct SwarmTable(TrivialRegisterPassable):
     var configure: SwarmConfigureFn
     var write_voxels: SwarmWriteVoxelsFn
     var max_entities: UInt32
-    var reserved0: UInt32
+    var particle_table_offset: UInt32
+
+
+@fieldwise_init
+struct ParticleEmitter(TrivialRegisterPassable):
+    """80-byte burst of GPU particles (mirrors MalphasParticleEmitter, which gives the units)."""
+    var pos_x: Float32
+    var pos_y: Float32
+    var pos_z: Float32
+    var radius: Float32
+    var dir_x: Float32
+    var dir_y: Float32
+    var dir_z: Float32
+    var speed: Float32
+    var color_r: Float32
+    var color_g: Float32
+    var color_b: Float32
+    var size: Float32
+    var spread: Float32
+    var lifetime: Float32
+    var gravity: Float32
+    var drag: Float32
+    var restitution: Float32
+    var floor_y: Float32
+    var stretch: Float32
+    var count: UInt32
+
+
+@fieldwise_init
+struct ParticleTable(TrivialRegisterPassable):
+    """24-byte host GPU particle table (mirrors MalphasParticleTable)."""
+    var ctx: OpaquePointer[MutUntrackedOrigin]
+    var emit: ParticleEmitFn
+    var capacity: UInt32
+    var max_emits: UInt32
+
+
+def host_emit_particles(swarm_table_addr: UInt64, emitter: ParticleEmitter) -> Int32:
+    """Queues a burst for the next frame. Project systems read the address from RESOURCE_HOST_SWARM_HASH."""
+    guard swarm_table_addr != 0 else:
+        return -1
+    var swarm = Pointer[SwarmTable, ImmAnyOrigin](unsafe_from_address=Int(swarm_table_addr))
+    var offset = Int(swarm[].particle_table_offset)
+    guard offset != 0 else:
+        return -1
+    var table = Pointer[ParticleTable, ImmAnyOrigin](unsafe_from_address=Int(swarm_table_addr) + offset)
+    return table[].emit(table[].ctx, Pointer(to=emitter))
 
 
 @fieldwise_init
@@ -542,6 +592,8 @@ def verify_abi_sizes():
     comptime assert size_of[SkinDesc]() == 96, "SkinDesc must be 96 bytes"
     comptime assert size_of[VoxelInstance32]() == 32, "VoxelInstance32 must be 32 bytes"
     comptime assert size_of[SwarmTable]() == 32, "SwarmTable must be 32 bytes"
+    comptime assert size_of[ParticleEmitter]() == 80, "ParticleEmitter must be 80 bytes"
+    comptime assert size_of[ParticleTable]() == 24, "ParticleTable must be 24 bytes"
     comptime assert size_of[HostRenderTable]() == 64, "HostRenderTable must be 64 bytes"
     comptime assert size_of[AudioTelemetry]() == 64, "AudioTelemetry must be 64 bytes"
     comptime assert size_of[FdtdBakeDesc]() == 64, "FdtdBakeDesc must be 64 bytes"
