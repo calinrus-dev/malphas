@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""Reject layout edits without a schema bump, untracked out-params, unbounded CPU counts and unapproved packages."""
+
+from __future__ import annotations
+
+import argparse
+import re
+import subprocess
+import sys
+from collections.abc import Iterator
+from pathlib import Path
+
+from check_hygiene import strip_c_comments_and_strings, strip_mojo_comments_and_strings
+
+ROOT = Path(__file__).resolve().parent.parent
+MOJO_ROOTS = ("packages", "modules", "runtime", "sdk")
+ABI_HEADER = "pal/malphas_abi.h"
+
+# Structs whose bytes survive a hot reload, with the constant that rejects an old layout. These are the entries of
+# build_editor_schemas(). Every struct in ABI_HEADER is guarded by MALPHAS_ABI_VERSION in the same way.
+SCHEMA_GUARDS = {
+    "EditorWorldState": "WORKBENCH_SCHEMA_HASH",
+    "EcsWorld": "ECS_WORLD_SCHEMA_HASH",
+    "HierarchyNode": "HIERARCHY_SCHEMA_HASH",
+}
+
+CORE_PACKAGES = frozenset({
+    "math", "ecs", "physics", "animation", "input", "render_graph", "sirius", "vfs",
+    "nav", "net", "procgen", "behavior", "audio_spatial", "tween", "hud",
+})
+
+# Enclosing function of each raw CPU count that predates the affinity rule.
+CPU_COUNT_ALLOWED: set[tuple[str, str]] = set()
+
+# `function:local` sites that predate MOJO-001. Most pass an any-origin argument in the same call or only write
+# through the pointer. `_cmd_duplicate_entity`, `_sim_parent` and `parent_of` read a stale value under
+# `mojo run -O3` and are listed only until they are fixed. Remove entries as sites are fixed; do not add new ones.
+OUT_PARAM_ALLOWED = {
+    "modules/audio/modal_synth.mojo": "audio_mount_default_acoustics:out_sz",
+    "modules/sim_runtime/gameplay.mojo": "_detect_triggers:hits",
+    "modules/sim_runtime/project_manifest.mojo": "read_project_manifest:path read_project_manifest:bytes",
+    "modules/sim_runtime/project_runtime.mojo": "_sim_parent:par_arr",
+    "packages/ecs/snapshot_ids.mojo": "_snapshot_match_schemas:ids",
+    "packages/ecs/world_snapshot_val.mojo": (
+        "_snapshot_validate_pass1:p1_kind_arr _snapshot_validate_pass1:p1_size_arr "
+        "_snapshot_validate_pass1:p1_sparse_arr _snapshot_validate_pass1:arch_hdr_arr "
+        "_snapshot_validate_pass1:seen_nh_arr"
+    ),
+    "packages/physics/contact_tiles.mojo": "prepare_tiles:blank",
+    "packages/vfs/archive.mojo": "mpak_load_via_io:out_size",
+    "runtime/workbench/ai_bridge.mojo": (
+        "ai_execute_tool_json:tname_arr ai_execute_tool_json:pbuf ai_execute_tool_json:name "
+        "ai_execute_tool_json:field ai_execute_tool_json:buf ai_execute_tool_json:field_buf "
+        "ai_execute_tool_json:mbuf ai_execute_tool_json:hbuf ai_execute_tool_json:lbuf ai_poll_and_sync:st "
+        "ai_poll_and_sync:rid"
+    ),
+    "runtime/workbench/ai_panel.mojo": "draw_ai_panel:tbuf",
+    "runtime/workbench/asset_browser.mojo": (
+        "_try_scan_pak_path:pbuf _try_scan_pak_path:dummy _try_scan_pak_path:fsz draw_asset_browser_body:vis_idx "
+        "draw_asset_browser_body:count_buf draw_asset_browser_body:ibuf asset_drag_interact_and_draw:lbuf"
+    ),
+    "runtime/workbench/color_dialog.mojo": "_hex:buf _number:buf",
+    "runtime/workbench/commands_scene.mojo": "dispatch_scene_command:text",
+    "runtime/workbench/console_ux.mojo": "draw_console_panel:cbuf draw_console_panel:tbuf",
+    "runtime/workbench/docking.mojo": "draw_status_bar:sbuf",
+    "runtime/workbench/entry_editor.mojo": "_register_schemas:table",
+    "runtime/workbench/font_atlas.mojo": (
+        "_try_load_baked_atlas_path:pbuf _try_load_baked_atlas_path:dummy _try_load_baked_atlas_path:fsz "
+        "_try_load_baked_atlas_path:got"
+    ),
+    "runtime/workbench/gizmos.mojo": "gizmo_interact_and_draw:rb",
+    "runtime/workbench/glb_import.mojo": "dropped_files:unused import_glb:res",
+    "runtime/workbench/hierarchy.mojo": "draw_selection_controls:buf",
+    "runtime/workbench/history.mojo": "draw_history:buf",
+    "runtime/workbench/inspector_sections.mojo": "parent_link:sbuf",
+    "runtime/workbench/material_menu.mojo": "draw_property_menu:buf",
+    "runtime/workbench/mesh_edits.mojo": "_cmd_duplicate_entity:par_arr",
+    "runtime/workbench/play_session.mojo": "scene_path:path read_file_hash:size",
+    "runtime/workbench/position.mojo": "draw_numeric_field:buf",
+    "runtime/workbench/profiler_overlay.mojo": (
+        "_draw_pass_bar_row:nb _draw_pass_bar_row:vb _draw_history:buf _draw_memory_stats:vbuf "
+        "_draw_memory_stats:mbuf _draw_memory_stats:abuf _draw_memory_stats:swbuf _draw_memory_stats:cbuf "
+        "_draw_scene_stats:ebuf _draw_scene_stats:ubuf _draw_scene_stats:dbuf _draw_scene_stats:wb "
+        "_draw_scene_stats:rt draw_profiler_overlay:footer"
+    ),
+    "runtime/workbench/project.mojo": "path:out_buf read_project:bytes read_project:length",
+    "runtime/workbench/project_recents.mojo": "sync:path sync:buf sync:size",
+    "runtime/workbench/property_names.mojo": "draw_tree_name:buf",
+    "runtime/workbench/rotation.mojo": "turns_alone:child",
+    "runtime/workbench/scene_tree.mojo": (
+        "draw_scene_tree_panel:hbuf draw_scene_tree_panel:rows_arr draw_scene_tree_panel:bbuf"
+    ),
+    "runtime/workbench/selection_bar.mojo": "draw_selection_bar:buf",
+    "sdk/capi/malphas_ecs_handle.mojo": "has_children:one parent_of:one",
+}
+
+IDENT_RE = re.compile(r"[A-Za-z_]\w*")
+STRUCT_RE = re.compile(r"struct\s+(\w+)")
+COMPTIME_RE = re.compile(r"comptime\s+(\w+)[^=]*=\s*(.+)")
+C_AGGREGATE_RE = re.compile(r"\btypedef\s+(?:struct|union)\b[^{};]*\{")
+C_NAME_RE = re.compile(r"\s*(\w+)\s*;")
+C_DEFINE_RE = re.compile(r"^#\s*define\s+(\w+)[ \t]+(\S.*)$", re.MULTILINE)
+DEF_RE = re.compile(r"(?:def|fn)\s+(\w+)")
+LOCAL_ADDRESS_RE = re.compile(r"\(\s*to=(\w+)\s*\)|\b(\w+)\.unsafe_ptr\(\)")
+LOCAL_RE = re.compile(r"\bvar\s+(\w+)")
+COPIED_RE = re.compile(r"\b(\w+)\b(?!\s*[\[=])")
+UNTRACKED_ALIAS_RE = re.compile(r"^\s*comptime\s+(\w+)[^=\n]*=(?!\s*def\b).*\bMutUntrackedOrigin\b", re.MULTILINE)
+BRANCH_RE = re.compile(r"\b(?:if|elif|else|for|while|try|except|finally|guard|and|or)\b")
+COVERAGE_RE = re.compile(r"#\s*MOJO-001:\s*(tests/\w+\.mojo)")
+CPU_COUNT_RE = re.compile(r"\bsysconf\s*\(\s*_SC_NPROCESSORS_(?:ONLN|CONF)\s*\)|\bget_nprocs(?:_conf)?\s*\(")
+C_FUNCTION_RE = re.compile(r"^\w[^;={}#]*?\b(\w+)\s*\([^;{}]*\)\s*\{", re.MULTILINE)
+
+
+def statements(text: str) -> Iterator[tuple[int, int, int, str]]:
+    """Yields (first line, next line, indent, text) with bracketed continuations joined. Lines count from 0."""
+    lines = strip_mojo_comments_and_strings(text).splitlines()
+    i = 0
+    while i < len(lines):
+        start, depth = i, 0
+        while i < len(lines):
+            depth += sum(lines[i].count(c) for c in "([{") - sum(lines[i].count(c) for c in ")]}")
+            i += 1
+            if depth <= 0:
+                break
+        if lines[start].strip():
+            indent = len(lines[start]) - len(lines[start].lstrip())
+            yield start, i, indent, " ".join(" ".join(lines[start:i]).split())
+
+
+def c_aggregates(text: str) -> Iterator[tuple[str, str]]:
+    """Yields the name and text of each typedef struct or union, with nested ones as part of the text."""
+    for match in C_AGGREGATE_RE.finditer(text):
+        depth, end = 1, match.end()
+        while depth and end < len(text):
+            depth += (text[end] == "{") - (text[end] == "}")
+            end += 1
+        if name := C_NAME_RE.match(text, end):
+            yield name[1], " ".join(text[match.start():end].split())
+
+
+def layout_definitions(files: dict[str, str]) -> dict[str, set[str]]:
+    """Maps each struct to its fields in order, and each constant to its value."""
+    found: dict[str, set[str]] = {}
+    for path, text in files.items():
+        if path.endswith(".h"):
+            clean = strip_c_comments_and_strings(text)
+            for name, body in c_aggregates(clean):
+                found.setdefault(name, set()).add(body)
+            for name, value in C_DEFINE_RE.findall(clean):
+                found.setdefault(name, set()).add(value.strip())
+            continue
+        fields: dict[str, list[str]] = {}
+        struct = ""
+        for _, _, indent, line in statements(text):
+            if indent == 0:
+                match = STRUCT_RE.match(line)
+                struct = match[1] if match else ""
+                if struct:
+                    fields[struct] = []
+                elif constant := COMPTIME_RE.match(line):
+                    found.setdefault(constant[1], set()).add(constant[2])
+            elif struct and indent == 4 and line.startswith("var "):
+                fields[struct].append(line)
+        for name, body in fields.items():
+            found.setdefault(name, set()).add("; ".join(body))
+    return found
+
+
+def layout_of(name: str, defs: dict[str, set[str]], stop: frozenset[str]) -> dict[str, set[str]]:
+    """Collects `name` and every struct or constant its fields refer to, except types with their own guard."""
+    layout: dict[str, set[str]] = {}
+    pending = [name]
+    while pending:
+        item = pending.pop()
+        if item in defs and item not in layout and (item == name or item not in stop):
+            layout[item] = defs[item]
+            pending += (ref for body in defs[item] for ref in IDENT_RE.findall(body))
+    return layout
+
+
+def git(root: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout
+
+
+def check_schema_bumps(root: Path, base: str) -> list[str]:
+    """Compares guarded layouts in the working tree with the merge base of `base` and HEAD."""
+    scope = ("--", "packages", "modules", "runtime", ABI_HEADER)
+    base = git(root, "merge-base", base, "HEAD").strip()
+    changed = [p for p in git(root, "diff", "--name-only", "--no-renames", "-z", base, *scope).split("\0")
+               if p.endswith((".mojo", ".h"))]
+    if not changed:
+        return []
+    before = set(git(root, "ls-tree", "-r", "--name-only", "-z", base, *scope).split("\0"))
+    paths = [p for p in git(root, "ls-files", "-co", "--exclude-standard", "-z", *scope).split("\0") if p.endswith((".mojo", ".h"))]
+    new_files = {p: (root / p).read_text(encoding="utf-8") for p in paths if (root / p).is_file()}
+    old_files = {p: t for p, t in new_files.items() if p not in changed}
+    old_files |= {p: git(root, "show", f"{base}:{p}") for p in changed if p in before}
+    old, new = layout_definitions(old_files), layout_definitions(new_files)
+
+    abi_structs = {name for name, _ in c_aggregates(strip_c_comments_and_strings(old_files.get(ABI_HEADER, "")))}
+    guards = SCHEMA_GUARDS | dict.fromkeys(sorted(abi_structs), "MALPHAS_ABI_VERSION")
+    stop = frozenset(SCHEMA_GUARDS)
+    errors = []
+    for struct, constant in guards.items():
+        was, now = layout_of(struct, old, stop), layout_of(struct, new, stop)
+        if struct in old and was != now and old.get(constant) == new.get(constant):
+            edited = sorted(name for name in was.keys() | now.keys() if was.get(name) != now.get(name))
+            errors.append(f"ABI-001 {struct}: layout changed ({', '.join(edited)}). Bump {constant} in the same change.")
+    return errors
+
+
+def _has_o3_coverage(root: Path, source: str, function: str) -> bool:
+    """Whether `source` names a test that mentions `function` and that a pixi.toml command compiles at -O3."""
+    marker = COVERAGE_RE.search(source)
+    if not marker or not (root / marker[1]).is_file():
+        return False
+    commands = re.split(r"&&|\n", (root / "pixi.toml").read_text(encoding="utf-8").replace("\\\n", " "))
+    return any("-O3" in c and marker[1] in c for c in commands) and re.search(
+        rf"\b{function}\b", (root / marker[1]).read_text(encoding="utf-8")) is not None
+
+
+def _reads_only_after_keep(local: str, indent: int, later: list[tuple[int, str]]) -> bool:
+    """Whether a `keep(local)` runs before every later use. A keep inside a branch covers only that branch."""
+    use = re.compile(rf"(\bkeep\(\s*)?\b{local}\b")
+    kept_at, kept = None, False
+    for level, line in later:
+        indent = min(indent, level)
+        if kept_at is not None and level < kept_at:
+            kept_at = None
+        first = use.search(line)
+        if not first or kept_at is not None:
+            continue
+        if not first[1]:
+            return False
+        if not BRANCH_RE.search(line[:first.start()]):
+            kept = True
+            if level <= indent:
+                return True
+            kept_at = level
+    return kept
+
+
+def check_out_params(root: Path, allowed: dict[str, str] = OUT_PARAM_ALLOWED) -> tuple[list[str], list[str]]:
+    """Requires `keep(local)` before the first use of a local whose address escaped as an untracked pointer."""
+    errors, used = [], set()
+    sources = {p: p.read_text(encoding="utf-8") for top in MOJO_ROOTS for p in sorted((root / top).rglob("*.mojo"))}
+    aliases = {name for text in sources.values() for name in UNTRACKED_ALIAS_RE.findall(text)}
+    untracked = re.compile(rf"\b(?:{'|'.join(sorted({'MutUntrackedOrigin'} | aliases))})\b")
+    for path, text in sources.items():
+        rel = path.relative_to(root).as_posix()
+        if not untracked.search(text):
+            continue
+        raw, body = text.splitlines(), list(statements(text))
+        # Each function holds the declaration of its locals and the locals that each pointer or address refers to.
+        scopes: list[tuple[int, str, dict[str, str], dict[str, set[str]]]] = []
+        for at, (start, end, indent, line) in enumerate(body):
+            while scopes and indent <= scopes[-1][0]:
+                scopes.pop()
+            if definition := DEF_RE.match(line):
+                scopes.append((indent, definition[1], {}, {}))
+                continue
+            if not scopes:
+                continue
+            level, function, local_vars, pointers = scopes[-1]
+            # `unsafe_ptr()` on a Span or List points outside this frame.
+            escaped = {
+                scalar or array for scalar, array in LOCAL_ADDRESS_RE.findall(line)
+                if scalar in local_vars or re.search(r"Array\b|StaticTuple\b", local_vars.get(array, ""))
+            }
+            copied = {name for name in COPIED_RE.findall(line) if name in pointers}
+            declared = LOCAL_RE.findall(line)
+            local_vars |= dict.fromkeys(declared, line)
+            # `[]` loads the value, so the new local does not hold an address.
+            if "[]" not in line:
+                pointers |= dict.fromkeys(declared, escaped.union(*(pointers[name] for name in copied)))
+            if not untracked.search(line):
+                continue
+            # The line can cast another argument. The pointer is cast when no comma separates it from the origin.
+            for name in copied:
+                if re.search(rf"\b{name}\b[^,]*{untracked.pattern}|{untracked.pattern}[^,]*\b{name}\b", line):
+                    escaped |= pointers[name]
+            rest = []
+            for _, _, later_indent, later in body[at + 1:]:
+                if later_indent <= level:
+                    break
+                rest.append((later_indent, later))
+            for local in sorted(escaped):
+                if _reads_only_after_keep(local, indent, rest):
+                    continue
+                if f"{function}:{local}" in allowed.get(rel, "").split():
+                    used.add((rel, f"{function}:{local}"))
+                elif not _has_o3_coverage(root, "\n".join(raw[max(start - 1, 0):end]), function):
+                    errors.append(
+                        f"MOJO-001 {rel}:{start + 1}: {function} passes the address of `{local}` as an untracked pointer. "
+                        "Return by value, pass a MutAnyOrigin parameter, or name a test that pixi.toml runs at "
+                        "-O3 with `# MOJO-001: tests/<file>.mojo`."
+                    )
+    stale = [f"{rel} {site}" for rel, sites in allowed.items() for site in sites.split() if (rel, site) not in used]
+    return errors, stale
+
+
+def check_cpu_counts(root: Path, allowed: set[tuple[str, str]] = CPU_COUNT_ALLOWED) -> tuple[list[str], list[str]]:
+    """Requires sched_getaffinity in any PAL function that reads the CPU count. Cocoa sources (.m) are exempt."""
+    errors, used = [], set()
+    for path in sorted(p for p in (root / "pal").rglob("*") if p.suffix in {".c", ".h"}):
+        rel = path.relative_to(root).as_posix()
+        text = strip_c_comments_and_strings(path.read_text(encoding="utf-8"))
+        functions = list(C_FUNCTION_RE.finditer(text))
+        for call in CPU_COUNT_RE.finditer(text):
+            owner = next((f for f in reversed(functions) if f.start() < call.start()), None)
+            begin = owner.start() if owner else 0
+            closing = re.compile(r"^\}", re.MULTILINE).search(text, call.end())
+            if re.search(r"\bsched_getaffinity\s*\(", text[begin:closing.start() if closing else len(text)]):
+                continue
+            site = (rel, owner[1] if owner else "")
+            if site in allowed:
+                used.add(site)
+                continue
+            errors.append(
+                f"PAL-001 {rel}:{text.count(chr(10), 0, call.start()) + 1}: raw CPU count ignores cpusets. "
+                "Use sched_getaffinity and CPU_COUNT first, with sysconf as the fallback in the same function."
+            )
+    return errors, [" ".join(site) for site in sorted(allowed - used)]
+
+
+def check_packages(root: Path) -> list[str]:
+    names = {p.stem for p in (root / "packages").glob("*") if p.suffix == ".mojo" or any(p.rglob("*.mojo"))}
+    return [
+        f"PKG-001 packages/{name}: not an approved core library. Put genre and gameplay code under samples/."
+        for name in sorted(names - CORE_PACKAGES)
+    ]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=ROOT, help="Repository root directory")
+    parser.add_argument("--base", help="Git ref to compare layouts with (default: origin/main when it exists)")
+    args = parser.parse_args()
+    root = args.root.resolve()
+
+    out_params, stale_params = check_out_params(root)
+    cpu_counts, stale_counts = check_cpu_counts(root)
+    errors = [*out_params, *cpu_counts, *check_packages(root)]
+    base = args.base or "origin/main"
+    try:
+        git(root, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}")
+    except subprocess.CalledProcessError:
+        if args.base:
+            parser.error(f"unknown base {base!r}")
+        print(f"SKIP ABI-001: {base} is not available; pass --base <ref>")
+    else:
+        errors += check_schema_bumps(root, base)
+
+    for entry in (*stale_params, *stale_counts):
+        print(f"WARN: allowlist entry no longer needed: {entry}")
+    for error in errors:
+        print(f"FAIL {error}")
+    print(f"{'FAIL' if errors else 'PASS'} INVARIANTS | failures={len(errors)} base={base}")
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
