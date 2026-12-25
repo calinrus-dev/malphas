@@ -615,8 +615,9 @@ int main(int argc, char** argv) {
         win32_stat_module_file, win32_stage_and_load_module, win32_resolve_module_sym, win32_unload_module
     };
     MalphasAssetReloader asset_reloader;
-    const MalphasAssetReloaderConfig reload_cfg = { shader_dir, resource_dir, g_resources.pak, project_root, NULL, MALPHAS_WATCH_DEFAULT_DEBOUNCE_MS, 0u };
-    const MalphasAssetReloadCallbacks reload_cbs = { NULL, NULL, NULL, NULL };
+    const MalphasAssetReloaderConfig reload_cfg = { shader_dir, resource_dir, g_resources.pak, project_root, NULL, MALPHAS_WATCH_DEFAULT_DEBOUNCE_MS, 1u };
+    Win32AssetReloadCtx reload_ctx = { vk_renderer, &vk_caps };
+    const MalphasAssetReloadCallbacks reload_cbs = win32_asset_reload_callbacks(&reload_ctx);
     (void)malphas_reloader_init(&asset_reloader, &reload_cfg, &reload_cbs);
     malphas_reloader_watch_project_stage(&asset_reloader, systems_stage, systems_lib);
 
@@ -675,6 +676,9 @@ int main(int argc, char** argv) {
             }
         }
 
+        const uint32_t reload_ev = malphas_reloader_poll(&asset_reloader);
+        if (reload_ev != MALPHAS_RELOAD_NONE) win32_push_ev(MALPHAS_EVENT_RESIZE, 0u, (float)cur_w, (float)cur_h);
+
         LARGE_INTEGER now;
         QueryPerformanceCounter(&now);
         const double now_sec       = (double)(now.QuadPart - t_start.QuadPart) / (double)freq.QuadPart;
@@ -691,7 +695,6 @@ int main(int argc, char** argv) {
         if (g_win32.close_requested) { frame.frame_flags |= MALPHAS_FRAME_FLAG_CLOSE_REQUEST; g_win32.close_requested = 0; }
         frame.input_events_ptr     = (uint64_t)(uintptr_t)g_win32.events;
         frame.io_table_ptr         = (uint64_t)(uintptr_t)&io_table;
-        const uint32_t reload_ev = malphas_reloader_poll(&asset_reloader);
         if (project.root) {
             if (systems_lib && (!project_sys.handle || (reload_ev & MALPHAS_RELOAD_SYSTEM) != 0u)) {
                 (void)win32_project_try_reload_library(&project, &project_sys, systems_lib, &host, &proj_ops, g_win32_systems_stem);

@@ -7,6 +7,10 @@
 #if defined(_WIN32) && !defined(_CRT_SECURE_NO_WARNINGS)
   #define _CRT_SECURE_NO_WARNINGS
 #endif
+#if defined(__GNUC__) && !defined(__clang__)
+  /* pal_asset_reload.h truncates long paths into last_action on purpose. */
+  #pragma GCC diagnostic ignored "-Wformat-truncation"
+#endif
 
 #include "malphas_abi.h"
 #include "pal_bench.h"
@@ -593,17 +597,20 @@ typedef struct MockProjEnv {
     uint64_t size;
     int32_t  version;
     int32_t  unloads;
+    char     src[64]; /* Last path handed to stage_and_load. */
 } MockProjEnv;
 
 static int32_t mock_proj_stat(void* ctx, const char* path, uint64_t* mt, uint64_t* sz) {
     (void)path;
     MockProjEnv* e = (MockProjEnv*)ctx;
+    if (e->version == 0) return -1;
     *mt = e->mtime; *sz = e->size;
     return 0;
 }
 static int32_t mock_proj_load(void* ctx, const char* src, uint32_t gen, void** out_h, char* staged, uint32_t cap) {
-    (void)src; (void)gen;
+    (void)gen;
     MockProjEnv* e = (MockProjEnv*)ctx;
+    (void)snprintf(e->src, sizeof(e->src), "%s", src);
     *out_h = (void*)(uintptr_t)(0x1000u + (uint32_t)e->version);
     snprintf(staged, cap, "staged_proj_%d.dll", e->version);
     return 0;
@@ -631,7 +638,7 @@ static int test_win32_project_io_reload(void) {
     MalphasHostTable host; memset(&host, 0, sizeof(host)); host.frame_state = &fs;
     Win32ProjectIo io; memset(&io, 0, sizeof(io)); io.root = "/tmp/demo_proj";
     Win32ProjectSystems sys; memset(&sys, 0, sizeof(sys));
-    MockProjEnv env = { 100ULL, 4096ULL, 1, 0 };
+    MockProjEnv env = { 100ULL, 4096ULL, 1, 0, "" };
     const Win32ProjectOps ops = { mock_proj_stat, mock_proj_load, mock_proj_sym, mock_proj_unload };
     g_proj_reload_ok_calls = 0;
 
@@ -649,6 +656,153 @@ static int test_win32_project_io_reload(void) {
     CHECK(env.unloads == 2 && g_proj_reload_ok_calls == 2, "previous v1 unloaded cleanly");
     win32_project_unload(&io, &sys, &ops, &env);
     CHECK(io.tick == NULL && env.unloads == 3, "clean project shutdown");
+    return 0;
+}
+
+/* Writes <stage>/ready and refreshes. */
+static int32_t refresh_stage_with(
+    const char* ready, Win32ProjectIo* io, Win32ProjectSystems* sys,
+    MalphasHostTable* host, const Win32ProjectOps* ops, MockProjEnv* env
+) {
+    FILE* f = fopen("./ready", "wb");
+    if (!f) return -100;
+    const int wrote = fputs(ready, f) >= 0;
+    if (fclose(f) != 0 || !wrote) return -100;
+    const int32_t rc = win32_project_refresh_stage(io, sys, ".", host, ops, env);
+    (void)remove("./ready");
+    return rc;
+}
+
+static int test_win32_project_refresh_stage(void) {
+    /* One stage directory over time. version 3 rejects malphas_reload; version 0 is a DLL missing from disk. */
+    static const struct {
+        const char* name;
+        const char* ready;
+        int32_t     version, rc, status, tick;
+        uint32_t    generation;
+        int32_t     unloads;
+        const char* message;
+        const char* path;
+    } cases[] = {
+        { "empty ready",       "",                     1,  0,  0,  0, 0u, 0, "",           "" },
+        { "garbage ready",     "pending\n",            1,  0,  0,  0, 0u, 0, "",           "" },
+        { "truncated ready",   "4",                    1,  0,  0,  0, 0u, 0, "",           "" },
+        { "first generation",  "4 0 built\r\n",        1,  1,  0, 11, 4u, 0, "built",      "./systems-4.dll" },
+        { "same generation",   "4 0 again\n",          2,  0,  0, 11, 4u, 0, "built",      "" },
+        { "older generation",  "3 0 stale\n",          2,  0,  0, 11, 4u, 0, "built",      "" },
+        { "missing DLL",       "5 0 gone\n",           0, -1, -2, 11, 5u, 0, "gone",       "" },
+        { "rejected reload",   "6 0 bad\n",            3, -4, -2, 11, 6u, 1, "bad",        "./systems-6.dll" },
+        { "failed build",      "7 -1 syntax error\n",  2, -1, -1, 11, 7u, 1, "syntax error", "" },
+        { "failure not retried", "7 -1 syntax error\n", 2, 0, -1, 11, 7u, 1, "syntax error", "" },
+        { "recovered",         "9 0\n",                2,  1,  0, 22, 9u, 2, "",           "./systems-9.dll" },
+    };
+    MalphasFrameState fs; memset(&fs, 0, sizeof(fs));
+    MalphasHostTable host; memset(&host, 0, sizeof(host)); host.frame_state = &fs;
+    Win32ProjectIo io; memset(&io, 0, sizeof(io));
+    Win32ProjectSystems sys; memset(&sys, 0, sizeof(sys));
+    MockProjEnv env; memset(&env, 0, sizeof(env)); env.mtime = 100ULL; env.size = 4096ULL;
+    const Win32ProjectOps ops = { mock_proj_stat, mock_proj_load, mock_proj_sym, mock_proj_unload };
+
+    (void)remove("./ready");
+    CHECK(win32_project_refresh_stage(&io, &sys, ".", &host, &ops, &env) == 0 && io.generation == 0u, "missing ready");
+    for (size_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        env.version = cases[i].version;
+        env.src[0] = '\0';
+        const int32_t rc = refresh_stage_with(cases[i].ready, &io, &sys, &host, &ops, &env);
+        CHECK(rc == cases[i].rc && io.status == cases[i].status && io.generation == cases[i].generation, cases[i].name);
+        CHECK((io.tick ? io.tick(0, 0, 0, 0) : 0) == cases[i].tick && env.unloads == cases[i].unloads, cases[i].name);
+        CHECK(strcmp(io.message, cases[i].message) == 0 && strcmp(env.src, cases[i].path) == 0, cases[i].name);
+    }
+    win32_project_unload(&io, &sys, &ops, &env);
+    CHECK(env.unloads == 3, "stage shutdown unloads the live generation");
+    return 0;
+}
+
+/* =========================================================================
+ * Asset Reload Dispatch: scripted watcher and renderer behind the real reloader
+ * ========================================================================= */
+static MalphasWatchEvent g_watch_event;
+static struct { void* renderer; const MalphasVkCaps* caps; char path[64]; int32_t shaders, paks, rc; } g_vk_spy;
+
+MalphasAssetWatcher* malphas_watcher_create(void) { return (MalphasAssetWatcher*)(void*)&g_watch_event; }
+void malphas_watcher_destroy(MalphasAssetWatcher* w) { (void)w; }
+void malphas_watcher_set_debounce_ms(MalphasAssetWatcher* w, uint32_t debounce_ms) { (void)w; (void)debounce_ms; }
+int32_t malphas_watcher_add_dir_kind(MalphasAssetWatcher* w, const char* dir_path, uint32_t default_kind) {
+    (void)w; (void)dir_path; (void)default_kind;
+    return 0;
+}
+int32_t malphas_watcher_join_path(
+    const MalphasAssetWatcher* w, const MalphasWatchEvent* ev, char* out_path, uint32_t out_cap
+) {
+    (void)w;
+    return (int32_t)snprintf(out_path, out_cap, "./%s", ev->name);
+}
+uint32_t malphas_watcher_poll_at(MalphasAssetWatcher* w, uint64_t now_ms, MalphasWatchEvent* out_events, uint32_t cap) {
+    (void)w; (void)now_ms; (void)cap;
+    out_events[0] = g_watch_event;
+    return 1u;
+}
+
+int32_t malphas_vk_renderer_reload_shaders(void* renderer, const MalphasVkCaps* caps, const char* shader_dir) {
+    g_vk_spy.renderer = renderer; g_vk_spy.caps = caps; g_vk_spy.shaders++;
+    (void)snprintf(g_vk_spy.path, sizeof(g_vk_spy.path), "%s", shader_dir);
+    return g_vk_spy.rc;
+}
+int32_t malphas_vk_renderer_load_pak(void* renderer, const char* pak_path) {
+    g_vk_spy.renderer = renderer; g_vk_spy.paks++;
+    (void)snprintf(g_vk_spy.path, sizeof(g_vk_spy.path), "%s", pak_path);
+    return g_vk_spy.rc;
+}
+
+static uint32_t dispatch_asset(MalphasAssetReloader* r, uint32_t kind, const char* name, const void* data, size_t size) {
+    FILE* f = fopen(name, "wb");
+    if (!f) return ~0u;
+    const size_t wrote = fwrite(data, 1u, size, f);
+    if (fclose(f) != 0 || wrote != size) return ~0u;
+    memset(&g_watch_event, 0, sizeof(g_watch_event));
+    g_watch_event.mask = MALPHAS_WATCH_MODIFIED;
+    g_watch_event.kind = kind;
+    (void)snprintf(g_watch_event.name, sizeof(g_watch_event.name), "%s", name);
+    const uint32_t actions = malphas_reloader_poll_at(r, 0ULL);
+    (void)remove(name);
+    return actions;
+}
+
+static int test_win32_asset_reload_dispatch(void) {
+    const char* spv = "win32_gate.spv";
+    const char* mpak = "win32_gate.mpak";
+    const uint32_t spirv[5] = { MALPHAS_RELOADER_SPV_MAGIC, 0x00010600u, 0u, 1u, 0u };
+    uint32_t pak[16]; memset(pak, 0, sizeof(pak)); /* An empty archive: header only. */
+    const uint64_t magic = MALPHAS_RELOADER_MPAK_MAGIC;
+    memcpy(pak, &magic, sizeof(magic));
+    pak[2] = 1u; pak[6] = 64u; pak[10] = 64u;
+
+    int renderer = 0;
+    MalphasVkCaps caps; memset(&caps, 0, sizeof(caps));
+    Win32AssetReloadCtx ctx = { &renderer, &caps };
+    const MalphasAssetReloadCallbacks cbs = win32_asset_reload_callbacks(&ctx);
+    MalphasAssetReloaderConfig cfg; memset(&cfg, 0, sizeof(cfg));
+    cfg.shader_dir = "shaders"; cfg.pak_path = mpak;
+    MalphasAssetReloader r;
+    memset(&g_vk_spy, 0, sizeof(g_vk_spy));
+    CHECK(malphas_reloader_init(&r, &cfg, &cbs) == 0, "reloader init");
+
+    CHECK(dispatch_asset(&r, MALPHAS_WATCH_KIND_SHADER, spv, spirv, 8u) == MALPHAS_RELOAD_NONE &&
+          g_vk_spy.shaders == 0, "partial SPIR-V never reaches the renderer");
+    CHECK(dispatch_asset(&r, MALPHAS_WATCH_KIND_SHADER, spv, spirv, sizeof(spirv)) == MALPHAS_RELOAD_SHADERS &&
+          g_vk_spy.shaders == 1 && g_vk_spy.renderer == &renderer && g_vk_spy.caps == &caps &&
+          strcmp(g_vk_spy.path, "shaders") == 0, "SPIR-V change rebuilds pipelines from the shader directory");
+    CHECK(dispatch_asset(&r, MALPHAS_WATCH_KIND_ASSET, mpak, pak, 32u) == MALPHAS_RELOAD_NONE &&
+          g_vk_spy.paks == 0, "partial pak never reaches the renderer");
+    CHECK(dispatch_asset(&r, MALPHAS_WATCH_KIND_ASSET, mpak, pak, sizeof(pak)) == MALPHAS_RELOAD_PAK &&
+          g_vk_spy.paks == 1 && g_vk_spy.renderer == &renderer &&
+          strcmp(g_vk_spy.path, "./win32_gate.mpak") == 0, "pak change reloads the mesh pool");
+    g_vk_spy.rc = -2;
+    CHECK(dispatch_asset(&r, MALPHAS_WATCH_KIND_SHADER, spv, spirv, sizeof(spirv)) == MALPHAS_RELOAD_NONE &&
+          r.stats.shader_reloads_failed == 1u, "renderer shader failure is reported");
+    CHECK(dispatch_asset(&r, MALPHAS_WATCH_KIND_ASSET, mpak, pak, sizeof(pak)) == MALPHAS_RELOAD_NONE &&
+          r.stats.pak_reloads_failed == 1u, "renderer pak failure is reported");
+    malphas_reloader_destroy(&r);
     return 0;
 }
 
@@ -709,10 +863,12 @@ int main(void) {
     if (test_issue_226_reload_validation() != 0) return 1;
     if (test_issue_227_bench_budget_and_retries() != 0) return 1;
     if (test_win32_project_io_reload() != 0) return 1;
+    if (test_win32_project_refresh_stage() != 0) return 1;
+    if (test_win32_asset_reload_dispatch() != 0) return 1;
     if (test_resource_candidates() != 0) return 1;
 #if defined(_WIN32)
     if (test_win32_reads_from_the_resource_folder() != 0) return 1;
 #endif
-    puts("PASS WIN32 PAL GATES | #226 validate-before-replace/errors, #227 2-frame-lag bench/retry, ProjectIo reload & #328 resource lookup OK");
+    puts("PASS WIN32 PAL GATES | #226 validate-before-replace/errors, #227 2-frame-lag bench/retry, ProjectIo reload/stage, asset reload dispatch & #328 resource lookup OK");
     return 0;
 }
