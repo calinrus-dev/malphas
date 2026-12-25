@@ -127,3 +127,14 @@ from .vfs import (
     vfs_wr_u32_span,
     vfs_wr_u64_span,
 )
+from vfs.asset_server import (
+    ASSET_TAG_ANY,
+    AnyAssetHandle,
+    AssetEvent,
+    AssetEventKind,
+    AssetInfo,
+    AssetServer,
+    LoadState,
+    PendingLoad,
+    TypedAssetHandle,
+)
