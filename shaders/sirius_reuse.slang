@@ -51,6 +51,8 @@ bool sirius_reconnection_shift(
         return true;
     }
 
+    // A shift must exist both ways: a sample that takes MIS weight for a neighbor that cannot return it loses energy.
+    if (dist_src * dist_src < 0.0025f || dot(n_src, dir_src) <= 0.01f) return false;
     float3 xs = x_src + dir_src * dist_src;
     float3 v_dst = xs - x_dst;
     float d2_dst = dot(v_dst, v_dst);
@@ -66,7 +68,7 @@ bool sirius_reconnection_shift(
     if (cos_phi_src <= 0.02f || cos_phi_dst <= 0.02f) return false;
 
     float jac = (cos_phi_dst / cos_phi_src) * ((dist_src * dist_src) / d2_dst);
-    if (!(jac >= 0.05f && jac <= 10.0f)) return false;
+    if (!(jac >= 0.1f && jac <= 10.0f)) return false;
 
     out_dir_dst     = dir_dst;
     out_dist_dst    = d_dst;
@@ -119,9 +121,11 @@ void cs_sirius_temporal(uint3 tid : SV_DispatchThreadID) {
     float3 N = sirius_unpack_oct_u16x2(curr.normal_oct_packed);
     float curr_z = max(curr.hit_dist, 0.05f);
     bool has_cz = false;
-    if (has_ext && ext[0].bda_half_gbuf_curr != 0ULL) {
+    if (has_ext) {
+        if (ext[0].bda_half_gbuf_curr != 0ULL) {
         uint* curr_gb = (uint*)ext[0].bda_half_gbuf_curr;
-        has_cz = unpack_half_gbuf_u32(curr_gb[idx], N, curr_z);
+            has_cz = unpack_half_gbuf_u32(curr_gb[idx], N, curr_z);
+        }
     }
 
     uint vp_x = rpc.vp_xy_packed & 0xFFFFu;
@@ -133,26 +137,30 @@ void cs_sirius_temporal(uint3 tid : SV_DispatchThreadID) {
 
     int2 prev_hp = int2(int(tid.x), int(tid.y));
     bool valid_reproj = true;
-    if (has_ext && ext[0].motion_tex_slot < 4096u) {
+    if (has_ext) {
+      if (ext[0].motion_tex_slot < 4096u) {
         float2 fb_uv = (float2(fpx) + 0.5f) / float2(max(float(rpc.fb_width), 1.0f), max(float(rpc.fb_height), 1.0f));
         float2 vel = g_bindless_textures[NonUniformResourceIndex(ext[0].motion_tex_slot)]
             .SampleLevel(g_bindless_samplers[2], saturate(fb_uv), 0.0f).rg;
         float2 prev_vp_uv = vp_uv - vel;
-        if (prev_vp_uv.x < 0.0f || prev_vp_uv.x >= 1.0f || prev_vp_uv.y < 0.0f || prev_vp_uv.y >= 1.0f) {
+        if (!(prev_vp_uv.x >= 0.0f && prev_vp_uv.x < 1.0f && prev_vp_uv.y >= 0.0f && prev_vp_uv.y < 1.0f)) {
             valid_reproj = false;
         } else {
             prev_hp = int2(int(prev_vp_uv.x * float(vp_w) * 0.5f), int(prev_vp_uv.y * float(vp_h) * 0.5f));
             prev_hp = clamp(prev_hp, int2(0, 0), int2(int(hw) - 1, int(hh) - 1));
         }
+      }
     }
     float3 prev_n = N;
-    if (valid_reproj && has_ext && ext[0].bda_half_gbuf_prev != 0ULL) {
+    if (valid_reproj && has_ext) {
+      if (ext[0].bda_half_gbuf_prev != 0ULL) {
         uint* prev_gb = (uint*)ext[0].bda_half_gbuf_prev;
         float prev_z;
         if (!unpack_half_gbuf_u32(prev_gb[uint(prev_hp.y) * hw + uint(prev_hp.x)], prev_n, prev_z) ||
             dot(prev_n, N) < 0.85f || (has_cz && abs(prev_z - curr_z) / max(curr_z, 0.1f) > 0.12f)) {
             valid_reproj = false;
         }
+      }
     }
     if (!valid_reproj) return;
 
@@ -229,6 +237,10 @@ void cs_sirius_spatial(uint3 tid : SV_DispatchThreadID) {
     uint idx = tid.y * hw + tid.x;
 
     SiriusReservoir32 center = rpc.bda_res_prev[idx];
+#ifndef USE_HW_RAY_QUERY
+    // Without a ray to check them, samples from neighbors spread light over the edges of shadows.
+    rpc.bda_res_curr[idx] = center;
+#else
     uint cm = min(center.m_and_flags & 0xFFFFu, 20u);
     if (cm == 0u) { rpc.bda_res_curr[idx] = center; return; }
 
@@ -246,10 +258,14 @@ void cs_sirius_spatial(uint3 tid : SV_DispatchThreadID) {
 
     float3 cn = sirius_unpack_oct_u16x2(center.normal_oct_packed);
     float cz = 1.0f;
-    bool has_cz = (gb_bda != 0ULL) && unpack_half_gbuf_u32(half_gb[idx], cn, cz);
-    float3 xc = has_world_recon
-        ? sirius_reconstruct_half_pos(cam_pos, ext[0].inv_unjit_view_proj, int2(tid.xy), vp_w, vp_h, cz)
-        : float3(0.0f, 0.0f, 0.0f);
+    bool has_cz = false;
+    if (gb_bda != 0ULL) {
+        has_cz = unpack_half_gbuf_u32(half_gb[idx], cn, cz);
+    }
+    float3 xc = float3(0.0f, 0.0f, 0.0f);
+    if (has_world_recon) {
+        xc = sirius_reconstruct_half_pos(cam_pos, ext[0].inv_unjit_view_proj, int2(tid.xy), vp_w, vp_h, cz);
+    }
 
     float3 c_dir   = sirius_unpack_oct_u16x2(center.dir_oct_packed);
     float3 c_hit_n = sirius_unpack_oct_u8x2(center.m_and_flags >> 16u);
@@ -304,9 +320,10 @@ void cs_sirius_spatial(uint3 tid : SV_DispatchThreadID) {
         }
         if (dot(cn, nn) < 0.90f) { m_c_total += inv_K; continue; }
 
-        float3 xn = has_world_recon
-            ? sirius_reconstruct_half_pos(cam_pos, ext[0].inv_unjit_view_proj, int2(nx, ny), vp_w, vp_h, nz)
-            : float3(0.0f, 0.0f, 0.0f);
+        float3 xn = float3(0.0f, 0.0f, 0.0f);
+        if (has_world_recon) {
+            xn = sirius_reconstruct_half_pos(cam_pos, ext[0].inv_unjit_view_proj, int2(nx, ny), vp_w, vp_h, nz);
+        }
 
         float nm_f = float(nm);
         total_m   += nm;
@@ -359,11 +376,9 @@ void cs_sirius_spatial(uint3 tid : SV_DispatchThreadID) {
         }
     }
 
-#ifdef USE_HW_RAY_QUERY
     if (shared > 0.0f && has_world_recon && !sirius_spatial_vis_unoccluded(share_x, share_n, share_dir, share_dist)) {
         shared = 0.0f;
     }
-#endif
     m_c_total -= shared;
 
     // 3. Stream canonical center sample with accumulated Pairwise MIS weight m_c_total
@@ -381,14 +396,13 @@ void cs_sirius_spatial(uint3 tid : SV_DispatchThreadID) {
     if (!(acc.weight_W >= 0.0f && acc.weight_W < 1e20f)) acc.weight_W = 0.0f;
     acc.m_and_flags = min(total_m, 20u) | (acc.m_and_flags & 0xFFFF0000u);
 
-#ifdef USE_HW_RAY_QUERY
     // Winner-only RT visibility validation: eliminates light/shadow leaking across corners with <= 1 ray/px.
     if (selected_neighbor && acc.weight_W > 0.0f && has_world_recon) {
         if (!sirius_spatial_vis_unoccluded(xc, cn, win_dir, win_dist)) {
             acc.weight_W = 0.0f;
         }
     }
-#endif
 
     rpc.bda_res_curr[idx] = acc;
+#endif
 }

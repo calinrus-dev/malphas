@@ -88,7 +88,10 @@ void cs_sirius_denoise(uint3 tid : SV_DispatchThreadID) {
 
     float3 c_n = float3(0.0f, 1.0f, 0.0f);
     float  c_z = 1.0f;
-    bool   has_cgb = (gb_bda != 0ULL) && unpack_half_gbuf_u32(gb_curr[idx], c_n, c_z);
+    bool   has_cgb = false;
+    if (gb_bda != 0ULL) {
+        has_cgb = unpack_half_gbuf_u32(gb_curr[idx], c_n, c_z);
+    }
 
     static const float K3[3] = { 0.25f, 0.5f, 0.25f };
     int step = int(max(dpc.step_size, 1u));
@@ -116,7 +119,8 @@ void cs_sirius_denoise(uint3 tid : SV_DispatchThreadID) {
         if (dpc.bda_moments_prev != nullptr && dpc.frame_index > 0u) {
             int2 prev_hp = int2(int(tid.x), int(tid.y));
             bool valid_prev = true;
-            if (has_ext && has_g && ext[0].motion_tex_slot < 4096u) {
+            if (has_ext && has_g) {
+              if (ext[0].motion_tex_slot < 4096u) {
                 uint vp_x = dpc.bda_sirius_globals[0].pad.y & 0xFFFFu;
                 uint vp_y = (dpc.bda_sirius_globals[0].pad.y >> 16u) & 0xFFFFu;
                 uint vp_w = max(dpc.bda_sirius_globals[0].pad.z & 0xFFFFu, 1u);
@@ -127,26 +131,31 @@ void cs_sirius_denoise(uint3 tid : SV_DispatchThreadID) {
                 float2 vel = g_bindless_textures[NonUniformResourceIndex(ext[0].motion_tex_slot)]
                     .SampleLevel(g_bindless_samplers[2], saturate(fb_uv), 0.0f).rg;
                 float2 prev_uv = vp_uv - vel;
-                if (prev_uv.x < 0.0f || prev_uv.x >= 1.0f || prev_uv.y < 0.0f || prev_uv.y >= 1.0f) {
+                if (!(prev_uv.x >= 0.0f && prev_uv.x < 1.0f && prev_uv.y >= 0.0f && prev_uv.y < 1.0f)) {
                     valid_prev = false;
                 } else {
                     prev_hp = clamp(int2(int(prev_uv.x * float(vp_w) * 0.5f), int(prev_uv.y * float(vp_h) * 0.5f)),
                                     int2(0, 0), int2(int(dpc.half_w) - 1, int(dpc.half_h) - 1));
                 }
+              }
             }
-            if (valid_prev && has_ext && ext[0].bda_half_gbuf_prev != 0ULL) {
+            if (valid_prev && has_ext) {
+              if (ext[0].bda_half_gbuf_prev != 0ULL) {
                 float3 pn; float pz;
                 uint* gb_prev = (uint*)ext[0].bda_half_gbuf_prev;
                 if (!unpack_half_gbuf_u32(gb_prev[uint(prev_hp.y) * dpc.half_w + uint(prev_hp.x)], pn, pz) ||
                     dot(pn, c_n) < 0.85f || abs(pz - c_z) / max(c_z, 0.1f) > 0.12f) {
                     valid_prev = false;
                 }
+              }
             }
             if (valid_prev) {
                 float4 pm = unpack_moment8(dpc.bda_moments_prev[uint(prev_hp.y) * dpc.half_w + uint(prev_hp.x)]);
                 if (pm.z >= 0.5f) {
-                    float rel_diff = abs(c_lum - pm.x) / max(max(c_lum, pm.x), 0.1f);
-                    float adapt = saturate((rel_diff - 0.50f) * 0.5f) * 0.25f;
+                    // Only a change beyond the noise speeds up the history. Relative to the mean, every dark sample
+                    // would count as one, and noisy light would lose energy.
+                    float sigma = max(sqrt(max(pm.w, 0.0f)), max(0.05f * pm.x + 0.005f, 1e-4f));
+                    float adapt = saturate((abs(c_lum - pm.x) / sigma - 3.0f) * 0.5f) * 0.25f;
                     float hlen = min(pm.z + 1.0f, 20.0f);
                     float alpha = clamp(max(1.0f / hlen, 0.08f) + adapt, 0.08f, 0.35f);
                     float m1 = lerp(pm.x, c_lum, alpha);
@@ -208,7 +217,9 @@ void cs_sirius_denoise(uint3 tid : SV_DispatchThreadID) {
         float out_var = (mom.z < 4.0f) ? max(mom.w, spatial_var) : mom.w;
         mom.w = out_var;
         if (dpc.bda_moments_curr != nullptr) dpc.bda_moments_curr[idx] = pack_moment8(mom);
-        g_storage_images[NonUniformResourceIndex(dpc.dst_img_slot)][int2(tid.xy)] = float4(out_gi, out_var);
+        // The filter compares means of up to 12 frames, whose variance is that much lower than that of a sample.
+        float mean_var = out_var / clamp(mom.z, 1.0f, 12.0f);
+        g_storage_images[NonUniformResourceIndex(dpc.dst_img_slot)][int2(tid.xy)] = float4(out_gi, mean_var);
         return;
     }
 
@@ -239,7 +250,9 @@ void cs_sirius_denoise(uint3 tid : SV_DispatchThreadID) {
             uint nidx = uint(ny) * dpc.half_w + uint(nx);
             float3 tn = c_n;
             float tz = c_z;
-            if (gb_bda != 0ULL && !unpack_half_gbuf_u32(gb_curr[nidx], tn, tz)) continue;
+            if (gb_bda != 0ULL) {
+                if (!unpack_half_gbuf_u32(gb_curr[nidx], tn, tz)) continue;
+            }
 
             float4 t_val = g_storage_images[NonUniformResourceIndex(dpc.src_img_slot)][int2(nx, ny)];
             float3 t_rgb = sanitize_rgb(t_val.rgb);

@@ -101,6 +101,95 @@ bool reconstruct_primary_bary(
     return true;
 }
 
+#ifndef USE_HW_RAY_QUERY
+// Whether the box of an instance is its exact shape. The triangles of a sphere lie inside it, so spheres do not count.
+bool instance_is_box(SdfScene s, uint slot) {
+    // Separate guards prevent llvmpipe SIMD from speculating on nullable BDA pointers.
+    if (slot == SDF_NONE) return false;
+    if (s.mesh_assets == 0ULL) return false;
+    if (s.instances == nullptr) return false;
+    if (s.metas == nullptr) return false;
+    if (rpc.bda_sirius_globals == nullptr) return false;
+    if (slot >= rpc.bda_sirius_globals[0].pad.w) return false;
+    GpuInstanceMeta m = s.metas[slot];
+    if (m.flags == 0u) return false;
+    GpuMeshAsset mesh = ((GpuMeshAsset*)s.mesh_assets)[(m.mesh_asset_id < MAX_MESH_ASSETS_GPU) ? m.mesh_asset_id : 0u];
+    return (m.flags & MESH_SPHERE_PROXY) == 0u && mesh.volume_bda == 0ULL;
+}
+
+// Exact boxes do not end their own rays, so these start 2 cm above the surface instead of one and a half voxels.
+float3 gi_origin(SdfScene s, float3 p, float3 n) {
+    if (s.clipmap == 0ULL) return p;
+    if (((SdfClipmapHeader64*)s.clipmap)[0].flags == 0u) return p;
+    if (instance_is_box(s, sdf_instance(s.clipmap, p))) return p + n * 0.02f;
+    return sdf_origin(s.clipmap, p, n);
+}
+
+// Closest surface up to solid_end, or any with any_hit. The distance field shows meshes up to field_end. Nearest-voxel
+// sampling moves a face by up to 0.87 voxels, which widens a slit and closes the gap between a light and its ceiling. So
+// where the field meets a box, the box decides, and the BVH tests every box and sphere of the scene pack along the ray.
+// One flat loop avoids nesting sdf_trace inside a box-skip loop across inlined call sites.
+bool gi_trace(
+    SdfScene s, float3 ro, float3 rd, float solid_end, float field_end, bool any_hit,
+    out float t, out uint slot, out float3 n
+) {
+    t = 0.0f;
+    slot = BVH_NONE;
+    n = -rd;
+    bool met = false;
+    if (s.clipmap != 0ULL) {
+        SdfClipmapHeader64* hdr = (SdfClipmapHeader64*)s.clipmap;
+        if (hdr[0].flags != 0u && field_end > 0.0f) {
+            bool beside = true;
+            bool exited = false;
+            for (uint st = 0u; st < 72u && t < field_end; ++st) {
+                float3 p = ro + rd * t;
+                uint cas;
+                float d = sample_sdf(s.clipmap, p, cas);
+                if (cas >= 3u) { exited = true; break; }
+                float eps = 0.015f * float(1u << cas);
+                float voxel = hdr[0].base_voxel_size * float(1u << cas);
+                if (d <= eps) {
+                    if (!beside || d < -0.6f * voxel || dot(sdf_gradient(s.clipmap, p), rd) <= 0.0f) {
+                        uint near = sdf_instance(s.clipmap, p);
+                        if (!instance_is_box(s, near)) {
+                            met = true;
+                            break;
+                        }
+                        float box_t;
+                        float3 box_n;
+                        if (instance_shape(s, near, ro, rd, box_t, box_n) == SHAPE_MET && box_t <= min(t + voxel, field_end)) {
+                            t = box_t;
+                            slot = near;
+                            n = box_n;
+                            met = true;
+                            break;
+                        }
+                    }
+                    t += 0.5f * voxel;
+                } else {
+                    beside = false;
+                    t += max(d * 0.90f, eps * 0.75f);
+                }
+            }
+            if (!met && !exited && t < field_end) met = true;
+        }
+    }
+    if (met && any_hit) return true;
+    float to = met ? t : solid_end;
+    float3 solid_n;
+    uint solid = bvh_trace(s, ro, rd, 0.0f, to, any_hit, solid_n);
+    if (solid != BVH_NONE) {
+        slot = solid;
+        n = solid_n;
+        t = to;
+        return true;
+    }
+    t = to;
+    return met;
+}
+#endif
+
 bool trace_visibility_ray(float3 ro, float3 rd, float t_max_ray) {
 #ifdef USE_HW_RAY_QUERY
     RayDesc ray;
@@ -113,7 +202,15 @@ bool trace_visibility_ray(float3 ro, float3 rd, float t_max_ray) {
     commit_masked_hits(q, rpc.bda_inst_meta, rpc.bda_mesh_assets, rpc.bda_sirius_globals);
     return (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT);
 #else
-    return scene_visible(sdf_scene(rpc.bda_sdf_clipmap, rpc.bda_instances, rpc.bda_inst_meta, rpc.bda_mesh_assets, rpc.bda_sirius_globals), ro, rd, t_max_ray);
+    if (rpc.bda_sdf_clipmap == 0ULL) return true;
+    SdfClipmapHeader64* hdr = (SdfClipmapHeader64*)rpc.bda_sdf_clipmap;
+    if (hdr[0].flags == 0u) return true;
+    SdfScene scene = sdf_scene(rpc.bda_sdf_clipmap, rpc.bda_instances, rpc.bda_inst_meta, rpc.bda_mesh_assets, rpc.bda_sirius_globals);
+    // The field ends two voxels before a surface at the end of the ray, which would count.
+    float field_end = t_max_ray - 2.0f * sdf_voxel_size(hdr, ro + rd * t_max_ray), t;
+    uint slot;
+    float3 n;
+    return !gi_trace(scene, ro, rd, t_max_ray - 0.01f, field_end, true, t, slot, n);
 #endif
 }
 
@@ -318,7 +415,11 @@ bool trace_secondary_bounce(
         SdfScene scene = sdf_scene(rpc.bda_sdf_clipmap, rpc.bda_instances, rpc.bda_inst_meta, rpc.bda_mesh_assets, rpc.bda_sirius_globals);
         uint slot;
         float3 raw_n;
-        if (hdr[0].flags != 0u && scene_trace(scene, ro, rd, 64.0f, t, slot, raw_n)) {
+        bool hit_sdf = false;
+        if (hdr[0].flags != 0u) {
+            hit_sdf = gi_trace(scene, ro, rd, 64.0f, 64.0f, false, t, slot, raw_n);
+        }
+        if (hit_sdf) {
             float3 p, hn;
             SiriusSurfaceHit surface = sdf_surface(scene, ro, rd, t, slot, rpc.bda_sirius_globals, p, raw_n);
             out_dist = t;
@@ -326,7 +427,8 @@ bool trace_secondary_bounce(
             out_hit_n = hn;
             float3 hit_irrad = float3(0.0f, 0.0f, 0.0f);
             bool got_cache = false;
-            if (rpc.bda_light_guides != 0ULL && rpc.bda_sirius_globals != nullptr) {
+            if (rpc.bda_light_guides != 0ULL) {
+              if (rpc.bda_sirius_globals != nullptr) {
                 float bcell = max(rpc.bda_sirius_globals[0].base_cell_size, 0.1f);
                 uint ccnt = max(rpc.bda_sirius_globals[0].cascade_count, 1u);
                 uint gcas = select_sirius_cascade_vis(p, rpc.bda_sirius_globals[0].origin, bcell, ccnt);
@@ -335,18 +437,19 @@ bool trace_secondary_bounce(
                 got_cache = probe_bucket_pair_vis((LightGuideBucketVis*)rpc.bda_light_guides, rpc.bucket_mask, hkey, hcell)
                             && ((hcell.count_and_age & 0xFFFFu) >= 1u);
                 if (got_cache) hit_irrad = unpack_rgb9e5_vis(hcell.radiance_rgb9e5);
+              }
             }
             if (!got_cache && tiles_bda != 0ULL && tile_count > 0u && inv_em_total_power > 0.0f) {
                 float3 nee_rad, nee_L;
                 float nee_dist;
                 if (sirius_pick_light_tile_nee4((SiriusLightSample32*)tiles_bda, wg_tile_seed % tile_count, p, hn, false, rng, nee_rad, nee_L, nee_dist)) {
                     float t_max;
-                    float3 up = sdf_origin(rpc.bda_sdf_clipmap, p, hn), shadow_d = sirius_shadow_dir(up, p, nee_L, nee_dist, t_max);
+                    float3 up = gi_origin(scene, p, hn), shadow_d = sirius_shadow_dir(up, p, nee_L, nee_dist, t_max);
                     if (trace_visibility_ray(up, shadow_d, t_max)) hit_irrad = sirius_sanitize_hdr(nee_rad, 32.0f);
                 }
             }
             float nds = max(dot(hn, sun), 0.0f);
-            if (sun_scale > 0.0f && nds > 0.02f && trace_visibility_ray(sdf_origin(rpc.bda_sdf_clipmap, p, hn), sun, 64.0f)) {
+            if (sun_scale > 0.0f && nds > 0.02f && trace_visibility_ray(gi_origin(scene, p, hn), sun, 64.0f)) {
                 hit_irrad += SUN_RADIANCE * sun_scale * (nds * (1.0f / PI));
             }
             out_rad = hit_irrad * surface.albedo;
@@ -405,7 +508,11 @@ void cs_sirius_restir(uint3 tid : SV_DispatchThreadID, uint3 wg_id : SV_GroupID)
     GpuInstanceMeta prim_meta = rpc.bda_inst_meta[inst_idx];
 
     // Smooth-metal diffuse GI bypass: diffuse reflectance (1 - metallic) is ~0; SiriusSpecular shades reflections.
-    if (has_g && rpc.bda_sirius_globals[0].bda_materials != 0ULL && (prim_meta.flags & INSTANCE_VOXEL_ARGB) == 0u) {
+    uint64_t mats_bda = 0ULL;
+    if (has_g) {
+        mats_bda = rpc.bda_sirius_globals[0].bda_materials;
+    }
+    if (mats_bda != 0ULL && (prim_meta.flags & INSTANCE_VOXEL_ARGB) == 0u) {
         uint material_id = (vis.y >> 22u) & 0x3FFu;
         if (material_id == 0u) material_id = vis.x & VIS_ENTITY_ID_MASK;
         uint mcnt = max(rpc.bda_sirius_globals[0].pad.x, 1u);
@@ -444,7 +551,7 @@ void cs_sirius_restir(uint3 tid : SV_DispatchThreadID, uint3 wg_id : SV_GroupID)
 #ifdef USE_HW_RAY_QUERY
     float3 ro = P + N * 0.03f;
 #else
-    float3 ro = (rpc.bda_sdf_clipmap != 0ULL) ? sdf_origin(rpc.bda_sdf_clipmap, P, N) : P;
+    float3 ro = gi_origin(sdf_scene(rpc.bda_sdf_clipmap, rpc.bda_instances, rpc.bda_inst_meta, rpc.bda_mesh_assets, rpc.bda_sirius_globals), P, N);
 #endif
 
     uint64_t ext_bda = has_g ? rpc.bda_sirius_globals[0].bda_radiance_staging : 0ULL;
