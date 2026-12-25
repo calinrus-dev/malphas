@@ -78,7 +78,7 @@ float3 karis_inv(float3 c) {
 
 float3 sanitize_hdr(float3 c) {
     float s = c.r + c.g + c.b;
-    if (isnan(s) || isinf(s)) return float3(0.0f, 0.0f, 0.0f);
+    if (!(s < 1e30f)) return float3(0.0f, 0.0f, 0.0f);  // Also catches NaN and Inf.
     return clamp(c, float3(0.0f, 0.0f, 0.0f), float3(65000.0f, 65000.0f, 65000.0f));
 }
 
@@ -154,16 +154,35 @@ float4 fs_taa(TaaVSOut input, float4 frag_coord : SV_Position) : SV_Target0 {
     int2 odd = px & 1;
     int2 away = odd * 2 - 1;
     float2 across = float2(1 - odd * 2);
-    float3 curr_hdr = load_hdr(clamp(px, vp_min, vp_max));
+    int2 p_c = clamp(px, vp_min, vp_max);
+    int2 p_d = clamp(px + away, vp_min, vp_max);
+    int2 p_x = int2(p_d.x, p_c.y);
+    int2 p_y = int2(p_c.x, p_d.y);
+    float3 curr_hdr = load_hdr(p_c);
     float4 sc = clip_sample(curr_hdr);
-    float4 sx = clip_sample(load_hdr(clamp(px + int2(away.x, 0), vp_min, vp_max)));
-    float4 sy = clip_sample(load_hdr(clamp(px + int2(0, away.y), vp_min, vp_max)));
-    float4 sd = clip_sample(load_hdr(clamp(px + away, vp_min, vp_max)));
+    float4 sx = clip_sample(load_hdr(p_x));
+    float4 sy = clip_sample(load_hdr(p_y));
+    float4 sd = clip_sample(load_hdr(p_d));
     float4 qx = sc + ddx_fine(sc) * across.x;
     float4 box[9] = {
         sc, sx, sy, sd, qx,
         sy + ddx_fine(sy) * across.x, sc + ddy_fine(sc) * across.y,
         sx + ddy_fine(sx) * across.y, qx + ddy_fine(qx) * across.y
+    };
+
+    float zc = 1.1f, zx = 1.1f, zy = 1.1f, zd = 1.1f;
+    if (tpc.depth_tex_slot < 4096u) {
+        Texture2D depth_tex = g_bindless_textures[NonUniformResourceIndex(tpc.depth_tex_slot)];
+        zc = depth_tex.Load(int3(p_c, 0)).x;
+        zx = depth_tex.Load(int3(p_x, 0)).x;
+        zy = depth_tex.Load(int3(p_y, 0)).x;
+        zd = depth_tex.Load(int3(p_d, 0)).x;
+    }
+    float zq = zc + ddx_fine(zc) * across.x;
+    float depth[9] = {
+        zc, zx, zy, zd, zq,
+        zy + ddx_fine(zy) * across.x, zc + ddy_fine(zc) * across.y,
+        zx + ddy_fine(zx) * across.y, zq + ddy_fine(zq) * across.y
     };
 
     uint2 vis = g_vis_buffer.Load(int3(px, 0));
@@ -182,20 +201,21 @@ float4 fs_taa(TaaVSOut input, float4 frag_coord : SV_Position) : SV_Target0 {
     }
 
     // 3x3 Closest-Depth Velocity Dilation (Vulkan Z in [0, 1], smaller Z = closer to camera)
-    int2 best_px = px;
+    int2 best_offset = int2(0, 0);
     if (tpc.depth_tex_slot < 4096u) {
+        // Same order as depth[]; the last five point into the quad.
+        const int2 offsets[9] = {
+            int2(0, 0), int2(1, 0), int2(0, 1), int2(1, 1), int2(-1, 0),
+            int2(-1, 1), int2(0, -1), int2(1, -1), int2(-1, -1)
+        };
         float best_d = 1.1f;
-        for (int dy = -1; dy <= 1; ++dy) {
-            for (int dx = -1; dx <= 1; ++dx) {
-                int2 sp = clamp(px + int2(dx, dy), vp_min, vp_max);
-                float d = g_bindless_textures[NonUniformResourceIndex(tpc.depth_tex_slot)].Load(int3(sp, 0)).x;
-                if (d < best_d) { best_d = d; best_px = sp; }
-            }
+        [unroll] for (uint i = 0u; i < 9u; ++i) {
+            if (depth[i] < best_d) { best_d = depth[i]; best_offset = offsets[i]; }
         }
     }
 
-    float2 vel = g_bindless_textures[NonUniformResourceIndex(tpc.motion_tex_slot)].Load(int3(best_px, 0)).xy;
-    if (any(isnan(vel)) || any(isinf(vel))) vel = float2(0.0f, 0.0f);
+    float2 vel = g_bindless_textures[NonUniformResourceIndex(tpc.motion_tex_slot)].Load(int3(clamp(px + best_offset * away, vp_min, vp_max), 0)).xy;
+    if (!(abs(vel.x) + abs(vel.y) < 1e30f)) vel = float2(0.0f, 0.0f);
 
     float2 curr_vp_uv = (frag_coord.xy - float2(float(vp_x), float(vp_y))) / float2(float(vp_w), float(vp_h));
     float2 prev_vp_uv = curr_vp_uv - vel;
@@ -209,15 +229,22 @@ float4 fs_taa(TaaVSOut input, float4 frag_coord : SV_Position) : SV_Target0 {
     float2 uv_max    = (float2(float(vp_x + vp_w), float(vp_y + vp_h)) - 0.5f) * inv_fb_sz;
     float2 prev_fb_uv = (float2(float(vp_x), float(vp_y)) + prev_vp_uv * float2(float(vp_w), float(vp_h))) * inv_fb_sz;
 
-    float3 hist_hdr = sample_catmull_rom_5tap(tpc.aux_tex_slot, prev_fb_uv, fb_sz, inv_fb_sz, uv_min, uv_max);
+    // On a texel center, as for a pixel that did not move, the kernel is that texel.
+    float2 hist_px = prev_fb_uv * fb_sz;
+    float3 hist_hdr;
+    if (all(abs(frac(hist_px) - 0.5f) < 1e-3f)) {
+        hist_hdr = g_bindless_textures[NonUniformResourceIndex(tpc.aux_tex_slot)].Load(int3(int2(hist_px), 0)).rgb;
+    } else {
+        hist_hdr = sample_catmull_rom_5tap(tpc.aux_tex_slot, prev_fb_uv, fb_sz, inv_fb_sz, uv_min, uv_max);
+    }
 
     // Karis-Weighted YCoCg 3x3 Variance Clipping
-    float3 m1 = float3(0.0f, 0.0f, 0.0f);
-    float3 m2 = float3(0.0f, 0.0f, 0.0f);
-    float3 c_min = float3(1e6f, 1e6f, 1e6f);
-    float3 c_max = float3(-1e6f, -1e6f, -1e6f);
-    float  wsum = 0.0f;
-    for (uint i = 0u; i < 9u; ++i) {
+    float3 m1 = sc.xyz * sc.w;
+    float3 m2 = sc.xyz * sc.xyz * sc.w;
+    float3 c_min = sc.xyz;
+    float3 c_max = sc.xyz;
+    float  wsum = sc.w;
+    [unroll] for (uint i = 1u; i < 9u; ++i) {
         float3 s = box[i].xyz;
         float  w = box[i].w;
         m1 += s * w;

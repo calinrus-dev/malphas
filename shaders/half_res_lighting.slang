@@ -51,6 +51,9 @@ void sample_bilateral_half_bundle(
         if (h0.x > pair_x) { gb = gb.yy; sao = sao.yy; }
         [unroll] for (int dx = 0; dx <= 1; ++dx) {
             int2 hp = clamp(h0 + int2(dx, dy), int2(0, 0), h_max);
+            // Fetched ahead of the weight: behind the continue it costs more than the skipped loads save.
+            float4 g = float4(0.0f, 0.0f, 0.0f, 0.0f);
+            if (gi_slot < 4096u) g = g_bindless_textures[NonUniformResourceIndex(gi_slot)].Load(int3(hp, 0));
             float bw = ((dx != 0) ? fr.x : (1.0f - fr.x)) * ((dy != 0) ? fr.y : (1.0f - fr.y));
             float gw = 1.0f;
             if (gb_bda != 0ULL) {
@@ -63,7 +66,6 @@ void sample_bilateral_half_bundle(
             if (w <= 0.0f) continue;
 
             if (gi_slot < 4096u) {
-                float4 g = g_bindless_textures[NonUniformResourceIndex(gi_slot)].Load(int3(hp, 0));
                 if (g.a > 0.01f) { gi_sum += max(g.rgb, float3(0.0f, 0.0f, 0.0f)) * w; gi_w += w; }
             }
             if (sao_bda != 0ULL) {
