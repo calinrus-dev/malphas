@@ -1,4 +1,5 @@
 from std.bit import count_trailing_zeros
+from std.memory import pack_bits
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.registry import (
     STORAGE_TABLE_BLOB, STORAGE_TABLE_COLD, STORAGE_TABLE_PLANAR_SOA, MAX_COMPONENTS,
@@ -13,7 +14,7 @@ from ecs.slab import (
     slab_mark_cold_row_epoch, pack_render_meta,
 )
 from ecs.slab_ops import (
-    slab_carry_row_epochs, slab_copy_row_same_mask, slab_copy_row_shared, slab_slot_mark_row,
+    slab_copy_row_shared, slab_slot_mark_row,
     slab_mark_row_all_slots, cold_slab_copy_row_shared,
 )
 from ecs.planar_views import planar_is_all_4b, planar_scatter_strided, planar_scatter_uniform_4b, planar_write_slot_val
@@ -27,7 +28,7 @@ from ecs.world_core import (
 )
 from ecs.world_arena import _find_or_create_archetype_256
 from ecs.world_chunk import _ensure_slab_capacity, _ensure_cold_slab
-from ecs.world_despawn import _hdr_col0_bytes, _slab_swap_remove_row
+from ecs.world_despawn import RowSite, _backfill_row, _slab_swap_remove_row
 from ecs.world_hierarchy import _detach_hierarchy_node, _sync_node_self_ptr, ecs_reparent
 from ecs.world_storage import _find_exclusive_target
 
@@ -47,6 +48,7 @@ def _init_render_defaults(slab: UInt64, row: Int):
 # =========================================================================
 # Hot & Cold Dynamic Blobs + 256-Bit Archetype Graph Transitions
 # =========================================================================
+@no_inline
 def ecs_set_dynamic_blob(
     mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
     entity_id: UInt64, comp_id: Int, data_addr: UInt64, size_bytes: Int,
@@ -297,23 +299,37 @@ def _ecs_transition_comp_id_slow(
 
 
 @always_inline
-def _copy_uniform_4b_prefix(
-    src_slab: UInt64, src_row: Int, dst_slab: UInt64, dst_row: Int, copy_cols: Int, zero_cols: Int,
+def _blob_slot(arch_p: Pointer[Archetype, MutUntrackedOrigin], comp_id: Int) -> Int:
+    """`Archetype.find_blob_slot` as one 32-lane compare."""
+    var hits = pack_bits(arch_p[].blob_comp_ids.eq(UInt8(comp_id))) & UInt32((UInt64(1) << UInt64(arch_p[].blob_col_count)) - 1)
+    return Int(count_trailing_zeros(hits)) if hits != 0 else -1
+
+
+@always_inline
+def _cached_edge(arch_p: Pointer[Archetype, MutUntrackedOrigin], comp_id: Int, is_remove: UInt32) -> Int:
+    """`Archetype.find_edge` with an early exit: LLVM turns the unrolled scan into a load of all 12 edges."""
+    var key = UInt64(comp_id) | (UInt64(is_remove) << 32)
+    var edge = Pointer(to=arch_p[].edge0)
+    for _ in range(Int(arch_p[].edge_count)):
+        if edge.unsafe_bitcast[UInt64]()[] == key:
+            return Int(edge[].target_arch)
+        edge = edge.unsafe_offset(1)
+    return -1
+
+
+@no_inline
+def _copy_row_across(
+    world: EcsWorld, src_arch_p: Pointer[Archetype, MutUntrackedOrigin], dst_arch_p: Pointer[Archetype, MutUntrackedOrigin],
+    src_slab: UInt64, src_row: Int, dst_slab: UInt64, dst_row: Int,
 ):
-    var sh_p = slab_header(src_slab)
-    var dh_p = slab_header(dst_slab)
-    slab_col_entity_ids(dst_slab)[unsafe_offset=dst_row] = slab_col_entity_ids(src_slab)[unsafe_offset=src_row]
-    var s_bp = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(src_slab) + _hdr_col0_bytes(sh_p))
-    var d_bp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(dst_slab) + _hdr_col0_bytes(dh_p))
-    var s_st = Int(sh_p[].col_stride_64) << 6
-    var d_st = Int(dh_p[].col_stride_64) << 6
-    for _ in range(copy_cols):
-        d_bp.unsafe_bitcast[UInt32]()[unsafe_offset=dst_row] = s_bp.unsafe_bitcast[UInt32]()[unsafe_offset=src_row]
-        s_bp = s_bp.unsafe_offset(s_st)
-        d_bp = d_bp.unsafe_offset(d_st)
-    for _ in range(zero_cols):
-        d_bp.unsafe_bitcast[UInt32]()[unsafe_offset=dst_row] = 0
-        d_bp = d_bp.unsafe_offset(d_st)
+    """Out of line, like `_copy_row_any_layout`."""
+    slab_copy_row_shared(
+        src_slab, src_row, dst_slab, dst_row,
+        src_arch_p[].blob_comp_ids, src_arch_p[].blob_elem_sizes,
+        dst_arch_p[].blob_comp_ids, dst_arch_p[].blob_elem_sizes,
+        src_arch_p[].blob_planar_mask, dst_arch_p[].blob_planar_mask,
+        world.comp_planar_layouts_addr(),
+    )
 
 
 @always_inline
@@ -327,12 +343,12 @@ def _try_inline_transition(
     zero_new_cols: Bool,
 ) -> Int:
     """Returns -1 if slow path needed, 0 if transitioned generically, or >0 dst byte offset of appended prefix slot."""
-    var dst_arch_idx = Int(src_arch_p[].find_edge(UInt32(comp_id), is_remove))
+    var dst_arch_idx = _cached_edge(src_arch_p, comp_id, is_remove)
     if (
         dst_arch_idx < 0
         or world.readers != 0
         or (world.observer_mask | world.comp_hook_mask_lo) != 0
-        or (comp_id < 64 and (UInt64(1) << UInt64(comp_id)) == COMP_RENDER)
+        or comp_id == Int(count_trailing_zeros(COMP_RENDER))
         or (src_arch_p[].comp_mask & COMP_HIERARCHY) != 0
         or src_arch_p[].cold_blob_col_count != 0
     ):
@@ -343,17 +359,20 @@ def _try_inline_transition(
     var dst_slab = dst_arch_p[].tail_slab_ptr
     if dst_slab == 0 or dst_arch_p[].cold_blob_col_count != 0:
         return -1
+    var s_u4 = Int(src_arch_p[].uniform_4b_leaf_count)
+    var d_u4 = Int(dst_arch_p[].uniform_4b_leaf_count)
+    var s_slots = Int(src_arch_p[].blob_col_count)
+    var d_slots = Int(dst_arch_p[].blob_col_count)
+    var is_planar_fast = s_u4 > 0 and d_u4 > 0 and (src_arch_p[].active_col_mask | dst_arch_p[].active_col_mask) == 0
+    if not is_planar_fast and (s_slots | d_slots) != 0:
+        return -1
     var dst_hdr = slab_header(dst_slab)
     var dst_row = Int(dst_hdr[].entity_count)
     var src_slab = rec.slab_ptr
     var src_tail = src_arch_p[].tail_slab_ptr
     var src_tail_hdr = slab_header(src_tail)
     var src_tail_last = Int(src_tail_hdr[].entity_count) - 1
-    var is_core_fast = src_arch_p[].blob_col_count == 0 and dst_arch_p[].blob_col_count == 0
-    var s_u4 = Int(src_arch_p[].uniform_4b_leaf_count)
-    var d_u4 = Int(dst_arch_p[].uniform_4b_leaf_count)
-    var is_planar_fast = s_u4 > 0 and d_u4 > 0 and src_arch_p[].active_col_mask == 0 and dst_arch_p[].active_col_mask == 0
-    if dst_row >= Int(dst_hdr[].entity_capacity) or src_tail_last <= 0 or not (is_core_fast or is_planar_fast):
+    if dst_row >= Int(dst_hdr[].entity_capacity) or src_tail_last <= 0:
         return -1
     var src_row = Int(rec.row_in_slab)
     var need_swap = src_slab != src_tail or src_row != src_tail_last
@@ -362,58 +381,33 @@ def _try_inline_transition(
         if world.wave_slot_of(mv_idx) != 0:
             return -1
     dst_hdr[].entity_count = UInt16(dst_row + 1)
-    var dst_col0_bytes = _hdr_col0_bytes(dst_hdr)
+    var dst = RowSite.of(dst_slab, dst_row)
     var ret_off = 0
-    if is_core_fast:
-        slab_copy_row_shared(src_slab, src_row, dst_slab, dst_row)
-        slab_mark_row_epoch(dst_slab, dst_row, world.change_epoch)
+    # The changed component is the last slot of the wider archetype: the rest is a shared leaf prefix.
+    var wide_p = dst_arch_p if is_remove == 0 else src_arch_p
+    var last = s_slots if is_remove == 0 else d_slots
+    if (
+        is_planar_fast and Int(wide_p[].blob_col_count) == last + 1
+        and Int(Pointer(to=wide_p[].blob_comp_ids).unsafe_bitcast[UInt8]()[unsafe_offset=last]) == comp_id
+    ):
+        dst.copy_uniform_4b(RowSite.of(src_slab, src_row), min(s_u4, d_u4), d_u4 - s_u4 if zero_new_cols else 0)
+        if not zero_new_cols:
+            ret_off = dst.col0_bytes + s_u4 * dst.stride
     else:
-        var sb_n = Int(src_arch_p[].blob_col_count)
-        var db_n = Int(dst_arch_p[].blob_col_count)
-        var is_prefix = (
-            (is_remove == 0 and db_n == sb_n + 1 and Int(dst_arch_p[].blob_comp_ids[sb_n]) == comp_id)
-            or (is_remove != 0 and sb_n == db_n + 1 and Int(src_arch_p[].blob_comp_ids[db_n]) == comp_id)
-        )
-        if is_prefix:
-            var c_cols = s_u4 if s_u4 < d_u4 else d_u4
-            var z_cols = (d_u4 - c_cols) if zero_new_cols else 0
-            _copy_uniform_4b_prefix(src_slab, src_row, dst_slab, dst_row, c_cols, z_cols)
-            if not zero_new_cols and is_remove == 0:
-                ret_off = dst_col0_bytes + s_u4 * (Int(dst_hdr[].col_stride_64) << 6)
-        else:
-            slab_copy_row_shared(
-                src_slab, src_row, dst_slab, dst_row,
-                src_arch_p[].blob_comp_ids, src_arch_p[].blob_elem_sizes,
-                dst_arch_p[].blob_comp_ids, dst_arch_p[].blob_elem_sizes,
-                src_arch_p[].blob_planar_mask, dst_arch_p[].blob_planar_mask,
-                world.comp_planar_layouts_addr(),
-            )
-        slab_mark_row_all_slots(dst_slab, dst_row, world.change_epoch)
+        _copy_row_across(world, src_arch_p, dst_arch_p, src_slab, src_row, dst_slab, dst_row)
+    dst.mark(world.change_epoch, d_slots)
     dst_arch_p[].entity_count += 1
     if (rec.depth_and_alive & ENTITY_FLAG_POSITION_SYNCED) != 0:
         dst_hdr[].slab_flags |= SLAB_FLAG_HAS_SYNCED_ENTS
-    var ents = world.entities()
     if need_swap:
-        slab_copy_row_same_mask(
-            src_tail, src_tail_last, src_slab, src_row,
-            src_arch_p[].blob_elem_sizes, src_arch_p[].blob_planar_mask,
-            src_arch_p[].blob_comp_ids, world.comp_planar_layouts_addr(), s_u4,
-        )
-        var moved_idx = Int(entity_index(slab_col_entity_ids(src_slab)[unsafe_offset=src_row]))
-        var mrec = ents[unsafe_offset=moved_idx]
-        mrec.slab_ptr = src_slab
-        mrec.row_in_slab = UInt16(src_row)
-        mrec.col0_block = UInt8(_hdr_col0_bytes(slab_header(src_slab)) >> 6)
-        ents[unsafe_offset=moved_idx] = mrec
-        slab_mark_row_epoch(src_slab, src_row, world.change_epoch)
-        slab_carry_row_epochs(src_tail, src_tail_last, src_slab, src_row)
+        _ = _backfill_row(world, src_arch_p, src_tail, src_tail_last, src_slab, src_row)
     src_tail_hdr[].entity_count = UInt16(src_tail_last)
     src_arch_p[].entity_count -= 1
     rec.slab_ptr = dst_slab
     rec.archetype_idx = UInt16(dst_arch_idx)
     rec.row_in_slab = UInt16(dst_row)
-    rec.col0_block = UInt8(dst_col0_bytes >> 6)
-    ents[unsafe_offset=idx] = rec
+    rec.col0_block = UInt8(dst.col0_bytes >> 6)
+    world.entities()[unsafe_offset=idx] = rec
     return ret_off
 
 
@@ -432,7 +426,7 @@ def ecs_insert_planar_fast[T: Copyable & Deinitable](
         return False
     var archs = world.archetypes()
     var src_arch_p = archs.unsafe_offset(Int(rec.archetype_idx))
-    var b_slot = src_arch_p[].find_blob_slot(UInt8(comp_id))
+    var b_slot = _blob_slot(src_arch_p, comp_id)
     if b_slot >= 0:
         if ((src_arch_p[].blob_planar_mask >> UInt32(b_slot)) & 1) == 0:
             return False
