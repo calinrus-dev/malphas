@@ -10,6 +10,9 @@ Few bodies of a crowd are struck at a time. `arrays.mark` holds the time of the 
 body and `_solve_time` the time each tile was solved, so a tile waits until one of its bodies is
 struck again. A substep starts with a blow to all bodies fast enough to hit, which leaves out those
 at rest. The clock ticks for every group of tiles that share no body, through the whole step.
+
+A few hundred solves can take a hundred rounds. The rounds go through a list of the tiles that hit, and the
+threads only join while enough of them are solved per round to pay for one loop per color.
 """
 
 from std.math import sqrt
@@ -33,6 +36,7 @@ from .world import PhysicsWorld
 comptime IMPACT_SOLVES: Int = 8          # Per tile and substep. What is left over is lost to the contacts
 comptime IMPACT_SOLVES_FEW: Int = 512    # The least in a substep: a short row costs little and may need many
 comptime IMPACT_SETTLED: Float32 = 0.01  # Share of its speed by which a point may miss it
+comptime CROWDED: Int = 24               # Tiles solved in a round, one per color, from which on threads share it
 
 # Instead of the time a tile was solved
 comptime NOT_SOLVED: UInt32 = 0
@@ -43,6 +47,13 @@ comptime NO_HIT: UInt32 = 0xFFFFFFFF
 def _solve_time(world: PhysicsWorld, tile: Int) -> Pointer[UInt32, MutUntrackedOrigin]:
     """From the end of the table, whose front holds the patches of the lanes."""
     return world.u32_col(world.arrays.table).unsafe_offset(world.arrays.table_mask - tile)
+
+
+@always_inline
+def _hit_list(world: PhysicsWorld, tiles: Int) -> Pointer[UInt32, MutUntrackedOrigin]:
+    """Tiles with a point that hits, times two. Plus one if the next tile is solved along with it. Lies in front of
+    the times of all `tiles`."""
+    return world.u32_col(world.arrays.table).unsafe_offset(world.arrays.table_mask + 1 - 2 * tiles)
 
 
 @always_inline
@@ -58,19 +69,21 @@ def _struck(world: PhysicsWorld, tile: Int, since: UInt32) -> Bool:
 
 def _strike_fast_bodies(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
     """One of two bodies that hit has half their speed or more: |v| + r |w|, with v^2 + (r w)^2 of half
-    its square at least."""
+    its square at least. Returns how many tiles of bodies have one."""
     var blow = world.u32_col(world.arrays.mark)
     var least = TileF32(RESTITUTION_THRESHOLD * RESTITUTION_THRESHOLD / 8)
+    var struck = 0
     for t in range(begin, end):
         var idx = active_tile(world, t * TILE_WIDTH)
         var m = gather_row(world, idx, 0)
         var r2 = gather_row(world, idx, 3).h
         var fast = (m.a * m.a + m.b * m.b + m.c * m.c + (m.e * m.e + m.f * m.f + m.g * m.g) * r2).gt(least)
         if fast.reduce_or():
+            struck += 1
             for k in range(TILE_WIDTH):
                 if fast[k]:
                     blow[unsafe_offset=Int(idx[k])] = UInt32(args.at)
-    return 0
+    return struck
 
 
 def _mark_tile(world: PhysicsWorld, tile: Int, h: Float32) -> Bool:
@@ -185,9 +198,9 @@ def _strike_late[W: SIMDLength, //](
 
 @always_inline
 def _waits(world: PhysicsWorld, tile: Int) -> Bool:
-    """Whether a tile has not settled, or was struck since."""
+    """Whether a tile that hits has not settled, or was struck since."""
     var last = _solve_time(world, tile)[]
-    return last != NO_HIT and (last == NOT_SOLVED or _struck(world, tile, last))
+    return last == NOT_SOLVED or _struck(world, tile, last)
 
 
 def _bounce_tile[serial: Bool](world: PhysicsWorld, tile: Int, now: UInt32) -> Int:
@@ -214,22 +227,61 @@ def _mark_block(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> In
     return hits
 
 
+def _list_hits(world: PhysicsWorld, starts: GroupStarts, mut spans: Array[Int, CONTACT_COLORS + 2]):
+    """Lists the tiles that hit. Those of color c are entries `spans[c]` to `spans[c + 1]`, and the tiles solved lane
+    by lane come after the colors."""
+    var hits = _hit_list(world, starts[GROUPS])
+    var n = 0
+    for c in range(CONTACT_COLORS + 1):
+        spans[c] = n
+        var t = starts[c]
+        var end = starts[c + 1] if c < CONTACT_COLORS else starts[GROUPS]
+        while t < end:
+            if _solve_time(world, t)[] == NO_HIT:
+                t += 1
+                continue
+            var both = (
+                c < CONTACT_COLORS and _tiles_at(world, LoopArgs.of(first=starts[c]), t, end) == 2
+                and _solve_time(world, t + 1)[] != NO_HIT
+            )
+            hits[unsafe_offset=n] = UInt32(2 * t + Int(both))
+            n += 1
+            t += 2 if both else 1
+    spans[CONTACT_COLORS + 1] = n
+
+
 def _bounce_block(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
+    """Solves the tiles of a block of list entries that wait for it. Returns their number.
+
+    `args.mask` is the number of all tiles.
+    """
+    var hits = _hit_list(world, args.mask)
+    var now = UInt32(args.at)
     var count = 0
-    var t = args.first + begin
-    var last = args.first + end
-    while t < last:
-        if _tiles_at(world, args, t, last) == 2 and _waits(world, t) and _waits(world, t + 1):
-            var now = UInt32(args.at)
+    for i in range(args.first + begin, args.first + end):
+        var t = Int(hits[unsafe_offset=i] >> 1)
+        var both = hits[unsafe_offset=i] & 1 != 0
+        if both and _waits(world, t) and _waits(world, t + 1):
             var off = _bounce_lanes[2 * TILE_WIDTH, False](world, t, 0, now)
             _solve_time(world, t)[] = NOT_SOLVED if off.slice[TILE_WIDTH, offset=0]().reduce_or() else now
             _solve_time(world, t + 1)[] = NOT_SOLVED if off.slice[TILE_WIDTH, offset=TILE_WIDTH]().reduce_or() else now
             count += 2
-            t += 2
         else:
-            count += _bounce_tile[False](world, t, UInt32(args.at))
-            t += 1
+            count += _bounce_tile[False](world, t, now)
+            if both:
+                count += _bounce_tile[False](world, t + 1, now)
     return count
+
+
+def _any_unsolved(world: PhysicsWorld, tiles: Int, count: Int) -> Bool:
+    var hits = _hit_list(world, tiles)
+    for i in range(count):
+        var t = Int(hits[unsafe_offset=i] >> 1)
+        if _solve_time(world, t)[] == NOT_SOLVED:
+            return True
+        if hits[unsafe_offset=i] & 1 != 0 and _solve_time(world, t + 1)[] == NOT_SOLVED:
+            return True
+    return False
 
 
 def resolve_impacts(
@@ -241,25 +293,36 @@ def resolve_impacts(
     var left = max(IMPACT_SOLVES * tiles, IMPACT_SOLVES_FEW)
     var since = clock
     clock += 1
-    _ = run_loop[_strike_fast_bodies](crew, world, bodies, BODY_GRAIN, LoopArgs.of(at=Int(clock)))
+    var struck = run_loop[_strike_fast_bodies](crew, world, bodies, BODY_GRAIN, LoopArgs.of(at=Int(clock)))
     if joined:
         joints_catch(world, bank, h, clock)
+    elif struck == 0:
+        return
+    var spans = Array[Int, CONTACT_COLORS + 2](fill=0)
     while left > 0:
-        if run_loop[_mark_block](crew, world, tiles, 4 * TILE_GRAIN, LoopArgs.of(h, at=Int(since))) == 0:
+        var solved = run_loop[_mark_block](crew, world, tiles, 4 * TILE_GRAIN, LoopArgs.of(h, at=Int(since)))
+        if solved == 0:
             return
+        _list_hits(world, starts, spans)
         since = clock
         var moved = True
         while moved and left > 0:
+            var before = left
             for c in range(CONTACT_COLORS):
+                var count = spans[c + 1] - spans[c]
+                if count == 0:
+                    continue
                 clock += 1
-                var args = LoopArgs.of(first=starts[c], at=Int(clock))
-                left -= run_loop[_bounce_block](crew, world, starts[c + 1] - starts[c], TILE_GRAIN, args)
-            for t in range(starts[SERIAL_GROUP], tiles):
+                var args = LoopArgs(0.0, spans[c], Int(clock), tiles)
+                if solved < CROWDED:
+                    left -= _bounce_block(world, args, 0, count)
+                else:
+                    left -= run_loop[_bounce_block](crew, world, count, TILE_GRAIN, args)
+            for i in range(spans[CONTACT_COLORS], spans[CONTACT_COLORS + 1]):
                 clock += 1
-                left -= _bounce_tile[True](world, t, clock)
-            moved = False
-            for t in range(tiles):
-                moved = moved or _solve_time(world, t)[] == NOT_SOLVED
+                left -= _bounce_tile[True](world, Int(_hit_list(world, tiles)[unsafe_offset=i] >> 1), clock)
+            solved = before - left
+            moved = _any_unsolved(world, tiles, spans[CONTACT_COLORS + 1])
             if moved and joined:
                 clock += 1
                 joints_follow(world, bank, h, clock)
