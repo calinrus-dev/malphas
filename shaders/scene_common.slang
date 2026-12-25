@@ -392,10 +392,10 @@ float2 clarberg_encode_vis(float3 dir) {
     float poly = 0.05656052f + s * (-0.0352493f + s * (0.0150439f + s * -0.00307272f));
     poly = 0.27323939f + s * (-0.15116404f + s * (0.10329859f + s * (-0.07696706f + s * poly)));
     float v = 0.5f * r * (t + t * (1.0f - s) * poly);
-    float u = r - v;
-    if (d.z < 0.0f) { float tmp = u; u = 1.0f - v; v = 1.0f - tmp; }
-    if (ax < ay) { float tmp = u; u = v; v = tmp; }
-    return saturate(float2((d.x >= 0.0f) ? u : -u, (d.y >= 0.0f) ? v : -v) * 0.5f + 0.5f);
+    // Sum and difference instead of two swaps, which NVIDIA 580.82 miscompiles after spirv-opt.
+    float sum = (d.z < 0.0f) ? 2.0f - r : r, skew = (ax < ay) ? 2.0f * v - r : r - 2.0f * v;
+    float2 uv = 0.5f * float2(sum + skew, sum - skew);
+    return saturate(float2((d.x >= 0.0f) ? uv.x : -uv.x, (d.y >= 0.0f) ? uv.y : -uv.y) * 0.5f + 0.5f);
 }
 
 int floor_i32_18b_vis(float x) {
