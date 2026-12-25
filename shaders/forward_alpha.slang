@@ -66,6 +66,9 @@ float4 fs_forward_alpha(AlphaVSOut input, float4 frag_coord : SV_Position) : SV_
     float3 sun = normalize(pc.sun_dir);
     float sun_scale = load_light_environment(uint64_t(pc.bda_camera)).sun_intensity;
 
+    // Load before the discard: llvmpipe still runs later loads with every lane killed, and a pointer read there is garbage.
+    uint64_t ext_bda = (pc.bda_sirius_globals != nullptr) ? pc.bda_sirius_globals[0].bda_radiance_staging : 0ULL;
+
     float3 albedo = float3(0.85f, 0.92f, 0.96f);
     float  rough  = 0.08f;
     float  alpha  = 1.0f;
@@ -83,7 +86,12 @@ float4 fs_forward_alpha(AlphaVSOut input, float4 frag_coord : SV_Position) : SV_
         }
         albedo = mat.albedo;
         rough  = clamp(mat.roughness, 0.04f, 0.90f);
-        GpuMaterialTexInfo16 ti = surface_coverage(pc.bda_sirius_globals, input.mat_id, input.entity_id);
+        GpuMaterialTexInfo16 ti = mask_material(pc.bda_sirius_globals, input.mat_id);
+        if (surface.active) {
+            ti.uv_scale *= surface_uv_scale(surface);
+            uint draw_flags = surface_draw_words(pc.bda_sirius_globals)[input.entity_id * 6u];
+            if ((draw_flags & 1u) != 0u) ti.flags = (ti.flags & 0xABu) | (draw_flags & ~1u);
+        }
         float texel_alpha = 1.0f;
         if ((ti.flags & 1u) != 0u && ti.albedo_slot < 4096u) {
             float4 s = g_bindless_textures[NonUniformResourceIndex(ti.albedo_slot)]
@@ -97,7 +105,7 @@ float4 fs_forward_alpha(AlphaVSOut input, float4 frag_coord : SV_Position) : SV_
         }
         apply_surface_color(surface, albedo, emission);
         rough = surface_roughness(surface, rough);
-        if (!mask_passes(ti.flags, texel_alpha)) discard;
+        if (!coverage_solid(ti.flags, texel_alpha)) discard;
         alpha = forward_coverage(ti.flags, texel_alpha);
         transmission = forward_transmission(ti.flags);
     }
@@ -111,7 +119,6 @@ float4 fs_forward_alpha(AlphaVSOut input, float4 frag_coord : SV_Position) : SV_
     float d_den = ndh * ndh * (a2 - 1.0f) + 1.0f;
     float spec = (a2 / max(PI * d_den * d_den, 1e-5f)) * fresnel * max(dot(N, sun), 0.0f);
 
-    uint64_t ext_bda = (pc.bda_sirius_globals != nullptr) ? pc.bda_sirius_globals[0].bda_radiance_staging : 0ULL;
     FrameExt320* ext = (FrameExt320*)ext_bda;
     bool has_ibl = (ext_bda != 0ULL && ext[0].pad.x < 4096u && ext[0].pad.y > 0u);
     float3 env = has_ibl
@@ -125,9 +132,12 @@ float4 fs_forward_alpha(AlphaVSOut input, float4 frag_coord : SV_Position) : SV_
     if (ext_bda != 0ULL) {
         SiriusGlobalsGPU g = pc.bda_sirius_globals[0];
         float2 vp_xy = float2(float(g.pad.y & 0xFFFFu), float((g.pad.y >> 16u) & 0xFFFFu));
+        // Full transmission replaces the diffuse term, and env takes no GI at or below this roughness.
+        bool gi_unused = transmission >= 1.0f && rough <= 0.48f && pc.pad.z < 4096u;
+        uint gi_slot = (pc.sirius_guiding_enabled != 0u && !gi_unused) ? g.staging_count : 0xFFFFFFFFu;
         float4 gi, spec_rt; float2 sao; float sao_valid;
         sample_bilateral_half_bundle(
-            pc.sirius_guiding_enabled != 0u ? g.staging_count : 0xFFFFFFFFu, 0xFFFFFFFFu, ext, frag_coord.xy - vp_xy, N,
+            gi_slot, 0xFFFFFFFFu, ext, frag_coord.xy - vp_xy, N,
             length(input.world_p - cam_pos), gi, sao, sao_valid, spec_rt
         );
         if (gi.a > 0.0f) {

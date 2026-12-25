@@ -54,28 +54,24 @@ float2 dir_to_equirect_uv(float3 d) {
     return float2(u, v);
 }
 
-float3 importance_sample_ggx(float2 xi, float3 N, float roughness) {
+// Reflection of N about half vector i of the GGX lobe, in tangent space. It is the same for every texel.
+float3 lobe_direction(uint i, uint n, float roughness) {
+    float2 xi = hammersley(i, n);
     float a = max(roughness * roughness, 0.002f);
     float phi = TWO_PI * xi.x;
-    float cos_theta = sqrt(max((1.0f - xi.y) / max(1.0f + (a * a - 1.0f) * xi.y, 1e-6f), 0.0f));
-    float sin_theta = sqrt(max(1.0f - cos_theta * cos_theta, 0.0f));
-
-    float3 H_local = float3(cos(phi) * sin_theta, sin(phi) * sin_theta, cos_theta);
-    float3 up = (abs(N.y) < 0.995f) ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
-    float3 T = normalize(cross(up, N));
-    float3 B = cross(N, T);
-    return normalize(T * H_local.x + B * H_local.y + N * H_local.z);
+    float cos2 = saturate((1.0f - xi.y) / max(1.0f + (a * a - 1.0f) * xi.y, 1e-6f));
+    float r = 2.0f * sqrt(cos2 * (1.0f - cos2));
+    return float3(cos(phi) * r, sin(phi) * r, 2.0f * cos2 - 1.0f);
 }
+
+groupshared float3 g_lobe[64];
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void cs_ibl_prefilter(uint3 tid : SV_DispatchThreadID) {
-    if (tid.x >= pc.dst_w || tid.y >= pc.dst_h) return;
-
+void cs_ibl_prefilter(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
     float2 uv = (float2(tid.xy) + 0.5f) / float2(float(pc.dst_w), float(pc.dst_h));
-    float3 N  = equirect_uv_to_dir(uv);
-
     if (pc.roughness <= 0.01f || pc.sample_count <= 1u) {
+        if (tid.x >= pc.dst_w || tid.y >= pc.dst_h) return;
         float3 c = g_bindless_textures[NonUniformResourceIndex(pc.src_tex_slot)]
             .SampleLevel(g_bindless_samplers[1], uv, 0.0f).rgb;
         c = min(max(c, float3(0.0f, 0.0f, 0.0f)), float3(64.0f, 64.0f, 64.0f));
@@ -83,23 +79,26 @@ void cs_ibl_prefilter(uint3 tid : SV_DispatchThreadID) {
         return;
     }
 
-    float3 V = N;
+    uint n_samples = clamp(pc.sample_count, 8u, 64u);
+    g_lobe[lane] = lobe_direction(lane, n_samples, pc.roughness);
+    GroupMemoryBarrierWithGroupSync();
+    if (tid.x >= pc.dst_w || tid.y >= pc.dst_h) return;
+
+    float3 N = equirect_uv_to_dir(uv);
+    float3 up = (abs(N.y) < 0.995f) ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
+    float3 T = normalize(cross(up, N));
+    float3 B = cross(N, T);
     float3 acc = float3(0.0f, 0.0f, 0.0f);
     float  w_sum = 0.0f;
-    uint   n_samples = max(pc.sample_count, 8u);
-
     for (uint i = 0u; i < n_samples; ++i) {
-        float2 xi = hammersley(i, n_samples);
-        float3 H  = importance_sample_ggx(xi, N, pc.roughness);
-        float3 L  = normalize(2.0f * dot(V, H) * H - V);
-        float ndl = max(dot(N, L), 0.0f);
-        if (ndl > 0.0f) {
-            float2 suv = dir_to_equirect_uv(L);
+        float3 l = g_lobe[i];
+        if (l.z > 0.0f) {
+            float2 suv = dir_to_equirect_uv(T * l.x + B * l.y + N * l.z);
             float3 rad = g_bindless_textures[NonUniformResourceIndex(pc.src_tex_slot)]
                 .SampleLevel(g_bindless_samplers[1], suv, 0.0f).rgb;
             rad = min(max(rad, float3(0.0f, 0.0f, 0.0f)), float3(32.0f, 32.0f, 32.0f));
-            acc   += rad * ndl;
-            w_sum += ndl;
+            acc   += rad * l.z;
+            w_sum += l.z;
         }
     }
 

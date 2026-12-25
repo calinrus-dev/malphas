@@ -14,34 +14,6 @@ static const uint VOXEL_FLAG_EMISSIVE         = 2u;
 static const uint INSTANCE_VOXEL_ARGB         = 64u;
 static const uint INSTANCE_VOXEL_EMISSIVE     = 128u;
 
-struct GpuVoxelInstance32 {
-    float3 pos;
-    float  scale;
-    uint   color_argb;
-    uint   damage_u8_packed;
-    uint   mesh_id;
-    uint   flags;
-};
-
-struct GpuInstanceXform {
-    float3x4 world_rel_cam;
-    float4   bound_sphere;
-};
-
-struct GpuInstanceMeta {
-    uint mesh_asset_id;
-    uint material_id;
-    uint entity_id;
-    uint flags;
-};
-
-struct GpuMeshBounds32 {
-    float3 min_p;
-    float  pad0;
-    float3 max_p;
-    float  pad1;
-};
-
 struct GpuSwarmEvent32 {
     uint   entity_id;
     uint   event_kind;
@@ -67,8 +39,8 @@ struct SwarmPushConstants {
     float4*            bda_pos_scale;   // xyz = world pos, w = uniform scale
     float4*            bda_vel_phase;   // xyz = velocity,  w = yaw phase
     float4*            bda_orbit_meta;  // x = orbit_r, y = orbit_y, z = omega, w = asfloat(mesh | (mat << 16))
-    GpuInstanceXform*  bda_inst_xform;
-    GpuInstanceMeta*   bda_inst_meta;
+    float4*            bda_inst_xform;  // GpuInstanceXform: 3x4 matrix by columns, then the bounding sphere
+    uint4*             bda_inst_meta;   // GpuInstanceMeta: mesh, material, entity, flags
     uint64_t           bda_mesh_bounds;
     uint*              bda_alive_bitset;
     uint*              bda_free_stack;
@@ -82,7 +54,7 @@ struct SwarmPushConstants {
     float              sim_time;
     uint               seed;
     uint               mode;            // 0 = Orbit Halo, 1 = Volumetric Bench Field, 2 = External Voxel Instances
-    uint               dirty_first;
+    uint               dirty_first;     // Frame index outside External Voxel mode
     uint               dirty_count;
 };
 
@@ -119,6 +91,24 @@ void push_swarm_event(uint entity_id, uint kind, uint payload, float3 pos, float
     }
 }
 
+// Scalar layout only promises 4-byte alignment. These tables start on 16 bytes and keep a 16-byte
+// stride, and saying so lets one access move four words.
+void store_instance(uint slot, float3 c0, float3 c1, float3 c2, float3 pos, float radius, uint4 meta) {
+    float4* xform = pc.bda_inst_xform + slot * 4u;
+    storeAligned<16>(xform,      float4(c0, c1.x));
+    storeAligned<16>(xform + 1u, float4(c1.yz, c2.xy));
+    storeAligned<16>(xform + 2u, float4(c2.z, pos));
+    storeAligned<16>(xform + 3u, float4(pos, radius));
+    storeAligned<16>(pc.bda_inst_meta + slot, meta);
+}
+
+float mesh_radius(uint mesh_id, float fallback) {
+    if (pc.bda_mesh_bounds == 0ULL || mesh_id >= 2048u) return fallback;
+    float4* bounds = (float4*)pc.bda_mesh_bounds + mesh_id * 2u;
+    float3 ext = max(abs(loadAligned<16>(bounds).xyz), abs(loadAligned<16>(bounds + 1u).xyz));
+    return max(length(ext), 0.1f);
+}
+
 void write_swarm_instance(uint id, float4 ps, float yaw, uint packed_mm, uint active_flag) {
     uint inst_slot = pc.inst_base_slot + id;
     uint mesh_id   = packed_mm & 0xFFFFu;
@@ -128,42 +118,23 @@ void write_swarm_instance(uint id, float4 ps, float yaw, uint packed_mm, uint ac
     float s  = sin(yaw);
     float sc = ps.w;
 
-    GpuInstanceXform xf;
-    xf.world_rel_cam[0] = float4( c * sc, 0.0f,  s * sc, ps.x);
-    xf.world_rel_cam[1] = float4( 0.0f,    sc,   0.0f,    ps.y);
-    xf.world_rel_cam[2] = float4(-s * sc, 0.0f,  c * sc, ps.z);
-
-    float local_r = 0.88f;
-    if (pc.bda_mesh_bounds != 0ULL && mesh_id < 2048u) {
-        GpuMeshBounds32* bnds = (GpuMeshBounds32*)pc.bda_mesh_bounds;
-        GpuMeshBounds32 mb = bnds[mesh_id];
-        float3 ext = max(abs(mb.min_p), abs(mb.max_p));
-        local_r = max(length(ext), 0.1f);
-    }
-    xf.bound_sphere = float4(ps.xyz, local_r * sc);
-
-    GpuInstanceMeta meta;
-    meta.mesh_asset_id = mesh_id;
-    meta.material_id   = mat_id;
-    meta.entity_id     = VIS_ENTITY_GPU_SWARM_BIT | inst_slot;
-    meta.flags         = active_flag;
-
-    pc.bda_inst_xform[inst_slot] = xf;
-    pc.bda_inst_meta[inst_slot]  = meta;
+    store_instance(inst_slot, float3(c * sc, 0.0f, -s * sc), float3(0.0f, sc, 0.0f), float3(s * sc, 0.0f, c * sc),
+                   ps.xyz, mesh_radius(mesh_id, 0.88f) * sc,
+                   uint4(mesh_id, mat_id, VIS_ENTITY_GPU_SWARM_BIT | inst_slot, active_flag));
 }
 
 void write_voxel_instance(uint id) {
     if (pc.bda_pos_scale == nullptr) return;
-    GpuVoxelInstance32* voxels = (GpuVoxelInstance32*)pc.bda_pos_scale;
-    GpuVoxelInstance32  v = voxels[id];
-    uint inst_slot = pc.inst_base_slot + id;
-    uint word_idx  = id >> 5u;
-    uint bit_mask  = 1u << (id & 31u);
+    float4* voxel     = pc.bda_pos_scale + id * 2u; // GpuVoxelInstance32
+    float4  pos_scale = loadAligned<16>(voxel);
+    uint4   look      = asuint(loadAligned<16>(voxel + 1u)); // color_argb, damage_u8_packed, mesh_id, flags
+    uint    inst_slot = pc.inst_base_slot + id;
+    uint    word_idx  = id >> 5u;
+    uint    bit_mask  = 1u << (id & 31u);
+    float   sc        = pos_scale.w;
 
-    bool visible = (v.scale > 0.0f) && ((v.flags & VOXEL_FLAG_HIDDEN) == 0u);
-    if (!visible) {
-        pc.bda_inst_xform[inst_slot] = (GpuInstanceXform)0;
-        pc.bda_inst_meta[inst_slot]  = (GpuInstanceMeta)0;
+    if (!(sc > 0.0f) || (look.w & VOXEL_FLAG_HIDDEN) != 0u) {
+        store_instance(inst_slot, float3(0.0f), float3(0.0f), float3(0.0f), float3(0.0f), 0.0f, uint4(0u));
         if (pc.bda_alive_bitset != nullptr) {
             uint old_w;
             InterlockedAnd(pc.bda_alive_bitset[word_idx], ~bit_mask, old_w);
@@ -171,37 +142,15 @@ void write_voxel_instance(uint id) {
         return;
     }
 
-    uint m_cnt   = max(pc.mesh_count, 1u);
-    uint mesh_id = (v.mesh_id < m_cnt) ? v.mesh_id : 0u;
-    float sc     = v.scale;
+    uint mesh_id   = (look.z < max(pc.mesh_count, 1u)) ? look.z : 0u;
+    uint damage_u8 = look.y & 0xFFu;
+    uint mat_hint  = (look.x >> 24u) & 0xFFu;
+    uint emissive  = ((look.w & VOXEL_FLAG_EMISSIVE) != 0u) ? INSTANCE_VOXEL_EMISSIVE : 0u;
+    uint flags     = 1u | INSTANCE_VOXEL_ARGB | emissive | (damage_u8 << 8u) | (mat_hint << 16u);
 
-    GpuInstanceXform xf;
-    xf.world_rel_cam[0] = float4(sc,   0.0f, 0.0f, v.pos.x);
-    xf.world_rel_cam[1] = float4(0.0f, sc,   0.0f, v.pos.y);
-    xf.world_rel_cam[2] = float4(0.0f, 0.0f, sc,   v.pos.z);
-
-    float local_r = 0.8660254f;
-    if (pc.bda_mesh_bounds != 0ULL && mesh_id < 2048u) {
-        GpuMeshBounds32* bnds = (GpuMeshBounds32*)pc.bda_mesh_bounds;
-        GpuMeshBounds32 mb = bnds[mesh_id];
-        float3 ext = max(abs(mb.min_p), abs(mb.max_p));
-        local_r = max(length(ext), 0.1f);
-    }
-    xf.bound_sphere = float4(v.pos, local_r * sc);
-
-    uint damage_u8 = v.damage_u8_packed & 0xFFu;
-    uint mat_hint  = (v.color_argb >> 24u) & 0xFFu;
-    uint emissive  = ((v.flags & VOXEL_FLAG_EMISSIVE) != 0u) ? INSTANCE_VOXEL_EMISSIVE : 0u;
-
-    GpuInstanceMeta meta;
-    meta.mesh_asset_id = mesh_id;
-    meta.material_id   = v.color_argb;
-    meta.entity_id     = VIS_ENTITY_GPU_SWARM_BIT | inst_slot;
-    meta.flags         = 1u | INSTANCE_VOXEL_ARGB | emissive | (damage_u8 << 8u) | (mat_hint << 16u);
-
-    pc.bda_inst_xform[inst_slot] = xf;
-    pc.bda_inst_meta[inst_slot]  = meta;
-
+    store_instance(inst_slot, float3(sc, 0.0f, 0.0f), float3(0.0f, sc, 0.0f), float3(0.0f, 0.0f, sc),
+                   pos_scale.xyz, mesh_radius(mesh_id, 0.8660254f) * sc,
+                   uint4(mesh_id, look.x, VIS_ENTITY_GPU_SWARM_BIT | inst_slot, flags));
     if (pc.bda_alive_bitset != nullptr) {
         uint old_w;
         InterlockedOr(pc.bda_alive_bitset[word_idx], bit_mask, old_w);
@@ -251,9 +200,9 @@ void cs_swarm_init(uint3 gid : SV_DispatchThreadID) {
     uint packed_mm = (mesh_id & 0xFFFFu) | ((mat_id & 0xFFFFu) << 16u);
 
     float4 ps = float4(pos, scale);
-    pc.bda_pos_scale[id]  = ps;
-    pc.bda_vel_phase[id]  = float4(vel, phase);
-    pc.bda_orbit_meta[id] = float4(orbit_r, orbit_y, omega, asfloat(packed_mm));
+    storeAligned<16>(pc.bda_pos_scale + id,  ps);
+    storeAligned<16>(pc.bda_vel_phase + id,  float4(vel, phase));
+    storeAligned<16>(pc.bda_orbit_meta + id, float4(orbit_r, orbit_y, omega, asfloat(packed_mm)));
 
     write_swarm_instance(id, ps, phase, packed_mm, 1u);
 }
@@ -275,11 +224,11 @@ void cs_swarm_step(uint3 gid : SV_DispatchThreadID) {
     uint bit_mask = 1u << (id & 31u);
     uint alive = (pc.bda_alive_bitset != nullptr) ? ((pc.bda_alive_bitset[word_idx] & bit_mask) != 0u ? 1u : 0u) : 1u;
 
-    float4 ps = pc.bda_pos_scale[id];
-    float4 vp = pc.bda_vel_phase[id];
-    float4 om = pc.bda_orbit_meta[id];
+    float4 ps = loadAligned<16>(pc.bda_pos_scale + id);
+    float4 vp = loadAligned<16>(pc.bda_vel_phase + id);
+    float4 om = loadAligned<16>(pc.bda_orbit_meta + id);
     uint packed_mm = asuint(om.w);
-    uint frame_idx = (pc.bda_control != nullptr) ? pc.bda_control[0].frame_index : 0u;
+    uint frame_idx = pc.dirty_first; // The control block is in system memory
     uint ent_id = VIS_ENTITY_GPU_SWARM_BIT | (pc.inst_base_slot + id);
 
     // Frame-budgeted atomic free-list recycle & incremental compaction (bounded <= 32 slots/frame)
@@ -292,7 +241,7 @@ void cs_swarm_step(uint3 gid : SV_DispatchThreadID) {
             uint a_old;
             InterlockedAdd(pc.bda_control[0].alive_count, 1u, a_old);
             ps.xyz = float3(cos(vp.w) * om.x, om.y, sin(vp.w) * om.x - 0.6f);
-            pc.bda_pos_scale[id] = ps;
+            storeAligned<16>(pc.bda_pos_scale + id, ps);
             write_swarm_instance(id, ps, vp.w, packed_mm, 1u);
             push_swarm_event(ent_id, SWARM_EVT_RESPAWN, id, ps.xyz, om.x);
         }
@@ -345,7 +294,7 @@ void cs_swarm_step(uint3 gid : SV_DispatchThreadID) {
         push_swarm_event(ent_id, SWARM_EVT_BOUNDARY, id, ps.xyz, r_xz);
     }
 
-    pc.bda_pos_scale[id] = ps;
-    pc.bda_vel_phase[id] = vp;
+    storeAligned<16>(pc.bda_pos_scale + id, ps);
+    storeAligned<16>(pc.bda_vel_phase + id, vp);
     write_swarm_instance(id, ps, vp.w, packed_mm, 1u);
 }
