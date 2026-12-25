@@ -369,6 +369,9 @@ typedef struct MalphasVkRenderer {
     uint64_t*         rt_blas_bda;
     BdaBuffer*        buf_rt_blas;
     BdaBuffer         buf_rt_blas_table;
+    VkMicromapEXT     rt_omm;     /* shared by the masked BLASes, which it outlives */
+    BdaBuffer         buf_rt_omm;
+    const MalphasOmmSet* rt_omm_set; /* set by the mesh loader only while it rebuilds the BLASes */
     VkAccelerationStructureKHR rt_tlas;
     BdaBuffer         buf_rt_tlas;
     BdaBuffer         buf_rt_tlas_scratch;

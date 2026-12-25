@@ -231,6 +231,24 @@ static uint8_t* read_file_bounded(const char* path, size_t* out_size) {
     return buf;
 }
 
+static int32_t build_mesh_blas(MalphasVkRenderer* r, const TempMesh* meshes, const GpuMaterialTexInfo16* infos, const MalphasMpakView* mpak) {
+    MalphasOmmSet set;
+    memset(&set, 0, sizeof(set));
+    MalphasOmmMesh* in = r->omm.supported && mpak ? (MalphasOmmMesh*)calloc(r->mesh_count, sizeof(*in)) : NULL;
+    for (uint32_t i = 0u; in && i < r->mesh_count; ++i) {
+        in[i] = (MalphasOmmMesh){ meshes[i].attr, meshes[i].idx, meshes[i].icount, r->mesh_alpha_mask[i] & 2u };
+    }
+    if (in && malphas_omm_set_gather(&set, mpak, in, r->mesh_count, infos, r->material_count, r->omm.max_4state_subdiv)) {
+        malphas_omm_set_bake(&set, malphas_job_pool_dispatch);
+        r->rt_omm_set = &set;
+    }
+    const int32_t rc = malphas_vk_rt_rebuild_blas(r);
+    r->rt_omm_set = NULL;
+    malphas_omm_set_free(&set);
+    free(in);
+    return rc;
+}
+
 static int32_t upload_mesh_pool(
     MalphasVkRenderer*     r,
     const TempMesh*        meshes,
@@ -268,12 +286,8 @@ static int32_t upload_mesh_pool(
     const VkFlags host_vis   = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     const VkFlags host_rebar = dev_local | host_vis;
 
-    BdaBuffer n_verts, n_attrs, n_indices, n_bounds, n_mats;
-    memset(&n_verts, 0, sizeof(n_verts));
-    memset(&n_attrs, 0, sizeof(n_attrs));
-    memset(&n_indices, 0, sizeof(n_indices));
-    memset(&n_bounds, 0, sizeof(n_bounds));
-    memset(&n_mats, 0, sizeof(n_mats));
+    int32_t rc = -2;
+    BdaBuffer n_verts = {0}, n_attrs = {0}, n_indices = {0}, n_bounds = {0}, n_mats = {0};
 
     const VkDeviceSize v_bytes = (VkDeviceSize)total_verts * 12ULL;
     const VkDeviceSize a_bytes = (VkDeviceSize)total_verts * sizeof(GpuVertexAttr32);
@@ -285,16 +299,7 @@ static int32_t upload_mesh_pool(
         malphas_vk_create_bda_buffer_ex(r, a_bytes, ssbo, host_rebar, host_vis, 1u, &n_attrs) != 0 ||
         malphas_vk_create_bda_buffer_ex(r, i_bytes, idx_usage, host_rebar, host_vis, 1u, &n_indices) != 0 ||
         malphas_vk_create_bda_buffer_ex(r, b_bytes, ssbo, host_rebar, host_vis, 1u, &n_bounds) != 0 ||
-        malphas_vk_create_bda_buffer_ex(r, m_bytes, ssbo, host_rebar, host_vis, 1u, &n_mats) != 0) {
-        malphas_vk_destroy_bda_buffer(r, &n_verts);
-        malphas_vk_destroy_bda_buffer(r, &n_attrs);
-        malphas_vk_destroy_bda_buffer(r, &n_indices);
-        malphas_vk_destroy_bda_buffer(r, &n_bounds);
-        malphas_vk_destroy_bda_buffer(r, &n_mats);
-        free(v_offsets);
-        free(i_offsets);
-        return -2;
-    }
+        malphas_vk_create_bda_buffer_ex(r, m_bytes, ssbo, host_rebar, host_vis, 1u, &n_mats) != 0) goto fail;
 
     memset(n_verts.mapped, 0, (size_t)v_bytes);
     memset(n_attrs.mapped, 0, (size_t)a_bytes);
@@ -324,16 +329,8 @@ static int32_t upload_mesh_pool(
         dst_mats[i] = dst_mats[i % (final_mats > 0u ? final_mats : 1u)];
     }
 
-    if (malphas_vk_tex_check_mpak(mpak, final_mats) != 0) {
-        malphas_vk_destroy_bda_buffer(r, &n_verts);
-        malphas_vk_destroy_bda_buffer(r, &n_attrs);
-        malphas_vk_destroy_bda_buffer(r, &n_indices);
-        malphas_vk_destroy_bda_buffer(r, &n_bounds);
-        malphas_vk_destroy_bda_buffer(r, &n_mats);
-        free(v_offsets);
-        free(i_offsets);
-        return -5;
-    }
+    rc = -5;
+    if (malphas_vk_tex_check_mpak(mpak, final_mats) != 0) goto fail;
 
     if (r->device && r->device_wait_idle && r->buf_verts.buf) {
         r->device_wait_idle(r->device);
@@ -344,14 +341,7 @@ static int32_t upload_mesh_pool(
     uint32_t* emission = (uint32_t*)(dst_tex + MALPHAS_MAX_GPU_MATERIALS);
     if (malphas_vk_tex_load_from_mpak(r, mpak, final_mats, dst_tex, emission) < 0) {
         malphas_vk_tex_destroy_all(r);
-        malphas_vk_destroy_bda_buffer(r, &n_verts);
-        malphas_vk_destroy_bda_buffer(r, &n_attrs);
-        malphas_vk_destroy_bda_buffer(r, &n_indices);
-        malphas_vk_destroy_bda_buffer(r, &n_bounds);
-        malphas_vk_destroy_bda_buffer(r, &n_mats);
-        free(v_offsets);
-        free(i_offsets);
-        return -5;
+        goto fail;
     }
 
     r->buf_verts       = n_verts;
@@ -385,9 +375,19 @@ static int32_t upload_mesh_pool(
     }
     free(v_offsets);
     free(i_offsets);
-    if (r->rt_enabled && malphas_vk_rt_rebuild_blas(r) != 0)
+    if (r->rt_enabled && build_mesh_blas(r, meshes, dst_tex, mpak) != 0)
         fprintf(stderr, "error: BLAS build failed; ray queries see no mesh geometry\n");
     return 0;
+
+fail:
+    malphas_vk_destroy_bda_buffer(r, &n_verts);
+    malphas_vk_destroy_bda_buffer(r, &n_attrs);
+    malphas_vk_destroy_bda_buffer(r, &n_indices);
+    malphas_vk_destroy_bda_buffer(r, &n_bounds);
+    malphas_vk_destroy_bda_buffer(r, &n_mats);
+    free(v_offsets);
+    free(i_offsets);
+    return rc;
 }
 
 void malphas_vk_mesh_pool_destroy(MalphasVkRenderer* r) {
