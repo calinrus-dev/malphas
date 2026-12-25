@@ -246,6 +246,7 @@ void cs_sirius_denoise(uint3 tid : SV_DispatchThreadID) {
     float  sum_var = c_var;
     float  sum_w   = 1.0f;
     float  sum_w2  = 1.0f;
+    float  inv_z = 1.0f / (0.12f * c_z + 0.05f), inv_l = 1.0f / (4.0f * sigma_l + 0.015f);
 
     [unroll]
     for (int dy = -1; dy <= 1; ++dy) {
@@ -265,9 +266,9 @@ void cs_sirius_denoise(uint3 tid : SV_DispatchThreadID) {
             float3 t_rgb = t_val.rgb;
             float  t_lum = dot(t_rgb, float3(0.2126f, 0.7152f, 0.0722f));
             float  wn = (gb_bda != 0ULL) ? normal_weight(dot(c_n, tn)) : 1.0f;
-            float  wz = (gb_bda != 0ULL) ? exp(-min(abs(c_z - tz) / (0.12f * c_z + 0.05f), 16.0f)) : 1.0f;
-            float  wl = exp(-min(abs(c_lum - t_lum) / (4.0f * sigma_l + 0.015f), 16.0f));
-            float  w  = K3[dx + 1] * K3[dy + 1] * wn * wz * wl;
+            float  dz = (gb_bda != 0ULL) ? min(abs(c_z - tz) * inv_z, 16.0f) : 0.0f;
+            float  dl = min(abs(c_lum - t_lum) * inv_l, 16.0f);
+            float  w  = K3[dx + 1] * K3[dy + 1] * wn * exp(-dz - dl);
             if (w > 1e-5f) {
                 sum_rgb += t_rgb * w;
                 sum_var += max(t_val.a, 0.0f) * (w * w);

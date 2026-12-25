@@ -46,6 +46,9 @@ typedef struct SkinnedMeshSlot {
     float     morph_weights[MALPHAS_SKIN_MAX_MORPHS];
     float*    ext_palette;      /* optional Mojo malphas_animation Mat3x4[joint_count] override */
     uint32_t  ext_palette_bones;
+    uint64_t  dst_pos_bda;
+    uint64_t  dst_attr_bda;
+    uint32_t  pose_changed;     /* the vertex buffers do not hold the current palette and morph weights */
 } SkinnedMeshSlot;
 
 typedef struct SkinClipData {
@@ -66,6 +69,7 @@ struct MalphasVkSkin {
     SkinClipData        clips[MALPHAS_SKIN_MAX_CLIPS];
     MalphasAnimClipDesc clip_descs[MALPHAS_SKIN_MAX_CLIPS];
     uint32_t            clip_count;
+    uint32_t            recorded_fi; /* frame slot of the last recording */
 };
 
 static void mat3x4_from_trs(const float trs[10], float out[12]) {
@@ -156,6 +160,7 @@ int32_t malphas_vk_skin_create_pipeline(MalphasVkRenderer* r, const char* shader
     struct MalphasVkSkin* sk = skin_ensure(r);
     if (!sk) return -2;
     malphas_vk_skin_destroy_pipeline(r);
+    for (uint32_t i = 0u; i < sk->mesh_count; ++i) sk->meshes[i].pose_changed = 1u;
 
     VkShaderModule cs = malphas_vk_load_spv_module(r, shader_dir, "skinning.comp.spv");
     if (!cs) return 0;
@@ -319,6 +324,9 @@ int32_t malphas_vk_skin_load_from_mpak(MalphasVkRenderer* r, const MalphasMpakVi
         memset(slot, 0, sizeof(*slot));
         slot->mesh_index   = mi;
         slot->vertex_count = vc;
+        slot->pose_changed = 1u;
+        slot->dst_pos_bda  = assets[mi].vertex_pos_bda;
+        slot->dst_attr_bda = assets[mi].vertex_attr_bda;
 
         const VkDeviceSize pos_bytes  = (VkDeviceSize)vc * 12ULL;
         const VkDeviceSize attr_bytes = (VkDeviceSize)vc * (VkDeviceSize)sizeof(GpuVertexAttr32);
@@ -544,16 +552,21 @@ int32_t malphas_vk_skin_set_morph_weights(
 ) {
     if (!r || !r->skin || skin_slot >= r->skin->mesh_count) return -1;
     SkinnedMeshSlot* m = &r->skin->meshes[skin_slot];
-    if (!weights || target_count == 0u) {
-        memset(m->morph_weights, 0, sizeof(m->morph_weights));
-        return 0;
+    float next[MALPHAS_SKIN_MAX_MORPHS];
+    memset(next, 0, sizeof(next));
+    if (weights && target_count > 0u) {
+        const uint32_t lim = target_count < MALPHAS_SKIN_MAX_MORPHS ? target_count : MALPHAS_SKIN_MAX_MORPHS;
+        memcpy(next, m->morph_weights, sizeof(next));
+        for (uint32_t t = 0u; t < lim; ++t) {
+            float w = weights[t];
+            if (w < -2.0f) w = -2.0f;
+            if (w >  2.0f) w =  2.0f;
+            next[t] = w;
+        }
     }
-    const uint32_t lim = target_count < MALPHAS_SKIN_MAX_MORPHS ? target_count : MALPHAS_SKIN_MAX_MORPHS;
-    for (uint32_t t = 0u; t < lim; ++t) {
-        float w = weights[t];
-        if (w < -2.0f) w = -2.0f;
-        if (w >  2.0f) w =  2.0f;
-        m->morph_weights[t] = w;
+    if (memcmp(next, m->morph_weights, sizeof(next)) != 0) {
+        memcpy(m->morph_weights, next, sizeof(next));
+        m->pose_changed = 1u;
     }
     return 0;
 }
@@ -567,6 +580,7 @@ int32_t malphas_vk_skin_set_external_palette(
     if (!r || !r->skin || skin_slot >= r->skin->mesh_count) return -1;
     SkinnedMeshSlot* m = &r->skin->meshes[skin_slot];
     if (!mat3x4_12f || bone_count == 0u) {
+        if (m->ext_palette_bones > 0u) m->pose_changed = 1u;
         m->ext_palette_bones = 0u;
         return 0;
     }
@@ -575,12 +589,45 @@ int32_t malphas_vk_skin_set_external_palette(
         m->ext_palette = (float*)malloc((size_t)m->joint_count * 12u * sizeof(float));
         if (!m->ext_palette) return -2;
     }
-    memcpy(m->ext_palette, mat3x4_12f, (size_t)nb * 12u * sizeof(float));
+    const size_t bytes = (size_t)nb * 12u * sizeof(float);
+    if (nb == m->ext_palette_bones && memcmp(m->ext_palette, mat3x4_12f, bytes) == 0) return 0;
+    memcpy(m->ext_palette, mat3x4_12f, bytes);
+    m->pose_changed = 1u;
     if (m->ext_palette_bones == 0u) {
         fprintf(stderr, "malphas-skin: slot %u now driven by the core (%u bones)\n", skin_slot, nb);
     }
     m->ext_palette_bones = nb;
     return 0;
+}
+
+static void skin_eval_palette(const SkinnedMeshSlot* m, const SkinClipData* clip, float t, float* pal_out) {
+    float local_trs[MALPHAS_SKIN_MAX_BONES * 10u];
+    float global_mat[MALPHAS_SKIN_MAX_BONES * 12u];
+    float palette[MALPHAS_SKIN_MAX_BONES * 12u];
+    const uint32_t nb = m->joint_count;
+    memcpy(local_trs, m->bind_trs, (size_t)nb * 10u * sizeof(float));
+    for (uint32_t c = 0u; clip && c < clip->channel_count; ++c) {
+        const ManimChannel16* ch = &clip->channels[c];
+        if (ch->joint_index >= nb) continue;
+        float v[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+        sample_clip_channel(clip, ch, t, v);
+        float* dst = local_trs + (size_t)ch->joint_index * 10u;
+        if (ch->target_path == 0u)      { dst[0] = v[0]; dst[1] = v[1]; dst[2] = v[2]; }
+        else if (ch->target_path == 1u) { dst[3] = v[0]; dst[4] = v[1]; dst[5] = v[2]; dst[6] = v[3]; }
+        else if (ch->target_path == 2u) { dst[7] = v[0]; dst[8] = v[1]; dst[9] = v[2]; }
+    }
+    for (uint32_t b = 0u; b < nb; ++b) {
+        float lmat[12];
+        mat3x4_from_trs(local_trs + (size_t)b * 10u, lmat);
+        const int32_t par = m->parents[b];
+        if (par >= 0 && (uint32_t)par < b) {
+            mat3x4_mul(global_mat + (size_t)par * 12u, lmat, global_mat + (size_t)b * 12u);
+        } else {
+            memcpy(global_mat + (size_t)b * 12u, lmat, 12u * sizeof(float));
+        }
+        mat3x4_mul(global_mat + (size_t)b * 12u, m->inv_bind + (size_t)b * 12u, palette + (size_t)b * 12u);
+    }
+    memcpy(pal_out, palette, (size_t)nb * 12u * sizeof(float)); /* mapped VRAM is write-combined */
 }
 
 void malphas_vk_skin_record(MalphasVkRenderer* r, void* cb_ptr, uint32_t fi, float time_sec) {
@@ -589,7 +636,6 @@ void malphas_vk_skin_record(MalphasVkRenderer* r, void* cb_ptr, uint32_t fi, flo
     }
     struct MalphasVkSkin* sk = r->skin;
     VkCommandBuffer cb = (VkCommandBuffer)cb_ptr;
-    const GpuMeshAsset* assets = (const GpuMeshAsset*)r->buf_mesh_assets.mapped;
 
     const SkinClipData* clip0 = (sk->clip_count > 0u) ? &sk->clips[0] : NULL;
     float t_eval = time_sec;
@@ -598,41 +644,25 @@ void malphas_vk_skin_record(MalphasVkRenderer* r, void* cb_ptr, uint32_t fi, flo
         if (t_eval < 0.0f) t_eval += clip0->duration;
     }
 
-    r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sk->pipe);
+    /* The vertex buffers keep the pose of the previous frame unless its command buffer was never submitted. */
+    const uint32_t held = sk->recorded_fi != fi && r->frame_submitted[sk->recorded_fi];
+    uint32_t posed[MALPHAS_SKIN_MAX_MESHES];
+    uint32_t posed_count = 0u;
+    sk->recorded_fi = fi;
     for (uint32_t i = 0u; i < sk->mesh_count; ++i) {
         SkinnedMeshSlot* m = &sk->meshes[i];
         const uint32_t nb = m->joint_count;
-        if (nb > 0u && m->buf_palette[fi].mapped) {
+        const uint32_t clip_driven = nb > 0u && m->ext_palette_bones == 0u && clip0;
+        if (held && !m->pose_changed && !clip_driven) continue;
+        m->pose_changed = 0u;
+        if (posed_count == 0u) r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sk->pipe);
+        posed[posed_count++] = m->mesh_index;
+        if (nb > 0u) {
             float* pal_out = (float*)m->buf_palette[fi].mapped;
-            if (m->ext_palette && m->ext_palette_bones > 0u) {
+            if (m->ext_palette_bones > 0u) {
                 memcpy(pal_out, m->ext_palette, (size_t)m->ext_palette_bones * 12u * sizeof(float));
             } else {
-                float local_trs[MALPHAS_SKIN_MAX_BONES * 10u];
-                float global_mat[MALPHAS_SKIN_MAX_BONES * 12u];
-                memcpy(local_trs, m->bind_trs, (size_t)nb * 10u * sizeof(float));
-                if (clip0) {
-                    for (uint32_t c = 0u; c < clip0->channel_count; ++c) {
-                        const ManimChannel16* ch = &clip0->channels[c];
-                        if (ch->joint_index >= nb) continue;
-                        float v[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
-                        sample_clip_channel(clip0, ch, t_eval, v);
-                        float* dst = local_trs + (size_t)ch->joint_index * 10u;
-                        if (ch->target_path == 0u)      { dst[0] = v[0]; dst[1] = v[1]; dst[2] = v[2]; }
-                        else if (ch->target_path == 1u) { dst[3] = v[0]; dst[4] = v[1]; dst[5] = v[2]; dst[6] = v[3]; }
-                        else if (ch->target_path == 2u) { dst[7] = v[0]; dst[8] = v[1]; dst[9] = v[2]; }
-                    }
-                }
-                for (uint32_t b = 0u; b < nb; ++b) {
-                    float lmat[12];
-                    mat3x4_from_trs(local_trs + (size_t)b * 10u, lmat);
-                    const int32_t par = m->parents[b];
-                    if (par >= 0 && (uint32_t)par < b) {
-                        mat3x4_mul(global_mat + (size_t)par * 12u, lmat, global_mat + (size_t)b * 12u);
-                    } else {
-                        memcpy(global_mat + (size_t)b * 12u, lmat, 12u * sizeof(float));
-                    }
-                    mat3x4_mul(global_mat + (size_t)b * 12u, m->inv_bind + (size_t)b * 12u, pal_out + (size_t)b * 12u);
-                }
+                skin_eval_palette(m, clip0, t_eval, pal_out);
             }
         }
 
@@ -642,8 +672,8 @@ void malphas_vk_skin_record(MalphasVkRenderer* r, void* cb_ptr, uint32_t fi, flo
         push.bda_rest_attr    = m->buf_rest_attr.bda;
         push.bda_skin_verts   = m->buf_skin_verts.bda;
         push.bda_bone_palette = nb > 0u ? m->buf_palette[fi].bda : 0ULL;
-        push.bda_dst_pos      = assets[m->mesh_index].vertex_pos_bda;
-        push.bda_dst_attr     = assets[m->mesh_index].vertex_attr_bda;
+        push.bda_dst_pos      = m->dst_pos_bda;
+        push.bda_dst_attr     = m->dst_attr_bda;
         push.bda_morph_pos    = m->buf_morph_pos.bda;
         push.bda_morph_nrm    = m->buf_morph_nrm.bda;
         push.vertex_count     = m->vertex_count;
@@ -653,6 +683,7 @@ void malphas_vk_skin_record(MalphasVkRenderer* r, void* cb_ptr, uint32_t fi, flo
         r->cmd_push_constants(cb, sk->pipe_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, sizeof(push), &push);
         r->cmd_dispatch(cb, (m->vertex_count + 63u) / 64u, 1u, 1u);
     }
+    if (posed_count == 0u) return;
 
     VkMemoryBarrier2 mb = {
         VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, NULL,
@@ -669,11 +700,7 @@ void malphas_vk_skin_record(MalphasVkRenderer* r, void* cb_ptr, uint32_t fi, flo
     r->cmd_barrier2(cb, &dep);
 
     /* Dynamic GPU BLAS refit so HW RT shadows, RTAO, and reflections see live deformed vertices */
-    if (r->rt_enabled) {
-        for (uint32_t i = 0u; i < sk->mesh_count; ++i) {
-            malphas_vk_rt_refit_blas(r, cb, sk->meshes[i].mesh_index);
-        }
-    }
+    malphas_vk_rt_refit_blases(r, cb, posed, posed_count);
 }
 
 #else

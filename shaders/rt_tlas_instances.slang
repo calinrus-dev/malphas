@@ -4,7 +4,8 @@
 
 #include "mesh_flags.slang"
 
-static const uint VIS_ENTITY_EDITOR_GIZMO_BIT = 0x40000000u;
+static const uint  VIS_ENTITY_EDITOR_GIZMO_BIT = 0x40000000u;
+static const float HIDDEN_SCALE = 1e-6f;
 
 struct GpuInstanceXform {
     float3x4 world_rel_cam;
@@ -48,11 +49,9 @@ void cs_build_tlas_instances(uint3 gid : SV_DispatchThreadID) {
     uint i = gid.x;
     if (i >= pc.instance_count) return;
 
-    GpuInstanceMeta m = pc.bda_inst_meta[i];
     VkAsInstance64 dst;
-
-    if (m.flags == 0u || (m.flags & INSTANCE_EMPTY_COVERAGE) != 0u || (m.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u || pc.mesh_count == 0u) {
-        // Inactive or editor gizmo: mask = 0 & null BLAS -> skipped natively by RT hardware
+    if (pc.mesh_count == 0u) {
+        // Without a BLAS every instance is inactive.
         dst.row0 = float4(0.0f, 0.0f, 0.0f, 0.0f);
         dst.row1 = float4(0.0f, 0.0f, 0.0f, 0.0f);
         dst.row2 = float4(0.0f, 0.0f, 0.0f, 0.0f);
@@ -63,21 +62,26 @@ void cs_build_tlas_instances(uint3 gid : SV_DispatchThreadID) {
         return;
     }
 
-    GpuInstanceXform xf = pc.bda_inst_xform[i];
-    uint mid = (m.mesh_asset_id < pc.mesh_count) ? m.mesh_asset_id : 0u;
-    uint64_t blas = pc.bda_blas_table[mid];
-
+    GpuInstanceMeta m = pc.bda_inst_meta[i];
+    float3x4 xf = pc.bda_inst_xform[i].world_rel_cam;
     // Mask bit 0 (0x01) = sun shadow caster; bit 1 (0x02) = Sirius GI surface (Sanctum skylight canopy = 0x02 only)
     uint mask = (m.flags & MESH_SKYLIGHT) != 0u ? 0x02u : 0x03u;
-    if (blas == 0ULL) mask = 0u;
+    if (m.flags == 0u || (m.flags & INSTANCE_EMPTY_COVERAGE) != 0u || (m.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u) {
+        // Hidden or editor gizmo. A null BLAS would make the instance inactive, and a TLAS update must not
+        // toggle that, so it stays active behind an empty mask, shrunk to a point with an invertible matrix.
+        mask = 0u;
+        xf[0] = float4(HIDDEN_SCALE, 0.0f, 0.0f, xf[0].w);
+        xf[1] = float4(0.0f, HIDDEN_SCALE, 0.0f, xf[1].w);
+        xf[2] = float4(0.0f, 0.0f, HIDDEN_SCALE, xf[2].w);
+    }
 
-    dst.row0 = xf.world_rel_cam[0];
-    dst.row1 = xf.world_rel_cam[1];
-    dst.row2 = xf.world_rel_cam[2];
+    dst.row0 = xf[0];
+    dst.row1 = xf[1];
+    dst.row2 = xf[2];
     dst.custom_index_and_mask = (i & 0x00FFFFFFu) | (mask << 24u);
     uint flags = 0x01u; // VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR
     if ((m.flags & INSTANCE_ALPHA_TEST) != 0u) flags |= 0x08u; // VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR
     dst.sbt_offset_and_flags = flags << 24u;
-    dst.blas_address          = blas;
-    pc.bda_tlas_instances[i]  = dst;
+    dst.blas_address         = pc.bda_blas_table[m.mesh_asset_id < pc.mesh_count ? m.mesh_asset_id : 0u];
+    pc.bda_tlas_instances[i] = dst;
 }
