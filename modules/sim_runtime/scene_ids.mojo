@@ -1,6 +1,5 @@
 """Component ids of a scene file."""
 
-from std.benchmark import keep
 from ecs.registry import MAX_COMPONENTS, CompMask256
 from ecs.snapshot_ids import ecs_snapshot_renumber
 from ecs.world import EcsWorld
@@ -15,10 +14,9 @@ def match_scene_components(world: EcsWorld, view: MsceneView) -> Bool:
     before the snapshot loads. Returns False if the file is damaged or holds too many components.
     """
     var ids = Array[UInt8, MAX_COMPONENTS](fill=0)
-    var id_of = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(ids.unsafe_ptr()))
     var used = CompMask256.zero()
     for cid in range(MAX_COMPONENTS):
-        id_of[unsafe_offset=cid] = UInt8(cid)
+        ids[cid] = UInt8(cid)
         if world.comp_descs()[unsafe_offset=cid].name_hash != 0:
             used = used.with_bit(cid)
     for i in range(view.header.schema_count):
@@ -35,9 +33,5 @@ def match_scene_components(world: EcsWorld, view: MsceneView) -> Bool:
             if cid == MAX_COMPONENTS:
                 return False
             used = used.with_bit(cid)
-        id_of[unsafe_offset=saved] = UInt8(cid)
-    var ok = ecs_snapshot_renumber(
-        view.payload_ptr, view.payload_size, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ids.unsafe_ptr()))
-    )
-    keep(ids)
-    return ok
+        ids[saved] = UInt8(cid)
+    return ecs_snapshot_renumber(view.payload_ptr, view.payload_size, ids.unsafe_ptr().as_imm())

@@ -2,10 +2,6 @@ from .audio import (
     AUDIO_BACKEND_AUTO,
     AUDIO_BACKEND_NULL,
     AUDIO_BLOCK_FRAMES,
-    AUDIO_MAT_GLASS,
-    AUDIO_MAT_METAL,
-    AUDIO_MAT_STONE,
-    AUDIO_MAT_WOOD,
     AUDIO_MAX_VOICES,
     AUDIO_SAMPLE_RATE,
     FDTD_IR_MAX_LEN,
@@ -21,6 +17,7 @@ from .audio import (
     audio_world_init,
     verify_audio_layouts,
 )
+from .impact_material import AUDIO_MAT_GLASS, AUDIO_MAT_METAL, AUDIO_MAT_STONE, AUDIO_MAT_WOOD
 from .modal_synth import (
     GEOM_BAR_BEAM,
     GEOM_DISK_GONG,
@@ -62,6 +59,7 @@ from .modal_synth import (
     ZONE_CORNER,
     ZONE_EDGE,
     ZONE_MID_SPAN,
+    ContactZone,
     EarlyReflectionBank,
     ModalBank,
     ModalImpactVoice,

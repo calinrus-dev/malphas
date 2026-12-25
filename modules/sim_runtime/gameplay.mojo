@@ -2,7 +2,6 @@
 
 from std.benchmark import keep
 from std.math import atan2, cos, sin, sqrt
-from std.utils import StaticTuple
 from abi.host import AllocPagesFn, FreePagesFn
 from audio import (
     AUDIO_MAT_METAL, AUDIO_MAT_STONE, MalphasAudioWorld,
@@ -256,10 +255,10 @@ struct ThirdPersonController(Copyable, Movable):
         self.entered_trigger = GameplayTriggerKind.none
         guard physics.storage_ptr != 0 else:
             return
-        var hits = StaticTuple[UInt64, 8](fill=INVALID_BODY)
+        var hits = Array[UInt64, 8](fill=INVALID_BODY)
         var n = physics_overlap_sphere(
             physics, self.body.position, self.cfg.char_cfg.radius + Float32(0.15),
-            Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=hits))), 8,
+            hits.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), 8,
         )
         var flags = physics.u32_col(physics.off_flags)
         var entities = physics.u64_col(physics.off_entity)

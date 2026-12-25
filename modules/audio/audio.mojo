@@ -42,6 +42,7 @@ from phx_audio.physics_synth import (
     MAT_WOOD,
     ModalSynthSimd,
 )
+from .impact_material import AUDIO_MAT_STONE, ImpactMaterial
 
 comptime AUDIO_SAMPLE_RATE: Int = 48000
 comptime AUDIO_BLOCK_FRAMES: Int = 128
@@ -54,12 +55,15 @@ comptime AUDIO_TWO_PI: Float32 = Float32(6.28318530717958647692)
 comptime AUDIO_BACKEND_AUTO: UInt32 = 0
 comptime AUDIO_BACKEND_NULL: UInt32 = 1
 
-comptime AUDIO_MAT_METAL: Int32 = MAT_METAL
-comptime AUDIO_MAT_STONE: Int32 = MAT_STONE
-comptime AUDIO_MAT_WOOD: Int32 = MAT_WOOD
-comptime AUDIO_MAT_GLASS: Int32 = MAT_GLASS
-
 comptime VOICE_FLAG_LOOPING: UInt32 = 1 << 0
+
+
+@always_inline
+def arena_span[Owner: AnyType, //, T: AnyType = Float32](
+    ref owner: Owner, addr: Int, count: Int
+) -> Span[T, origin_of(owner)]:
+    """Views `count` elements at a nonzero arena address that `owner` holds."""
+    return Span(unsafe_ptr=Pointer[T, origin_of(owner)](unsafe_from_address=addr), length=count)
 
 
 @fieldwise_init
@@ -161,6 +165,14 @@ struct MalphasAudioWorld(Copyable, Movable):
     @staticmethod
     def empty() -> Self:
         return Self()
+
+    @always_inline
+    def modal_bank(mut self, material: ImpactMaterial) -> ref [self] ModalSynthSimd:
+        match material:
+            case ImpactMaterial.metal: return self.modal_metal
+            case ImpactMaterial.stone: return self.modal_stone
+            case ImpactMaterial.wood: return self.modal_wood
+            case ImpactMaterial.glass: return self.modal_glass
 
 
 def verify_audio_layouts():
@@ -288,12 +300,12 @@ def audio_spawn_voice_3d(
     """Allocates a voice slot (0..63), recycling the quietest slot if all 64 voices are busy."""
     if world.voices_addr == 0:
         return -1
-    var voices = Pointer[AudioVoice3D, MutUntrackedOrigin](unsafe_from_address=world.voices_addr)
+    var voices = arena_span[AudioVoice3D](world, world.voices_addr, AUDIO_MAX_VOICES)
     var slot = -1
     var quietest = 0
     var min_level = Float64(1e9)
     for i in range(AUDIO_MAX_VOICES):
-        var v = voices[unsafe_offset=i]
+        var v = voices[i]
         if v.active == 0:
             slot = i
             break
@@ -308,7 +320,7 @@ def audio_spawn_voice_3d(
     var g = gain if (gain >= Float32(0.0) and gain <= Float32(2.0)) else Float32(0.25)
     var d = decay_per_sec if decay_per_sec >= Float32(0.0) else Float32(1.8)
     var flg: UInt32 = VOICE_FLAG_LOOPING if looping else UInt32(0)
-    voices[unsafe_offset=slot] = AudioVoice3D(
+    voices[slot] = AudioVoice3D(
         entity_id, pos.x, pos.y, pos.z, f, Float32(0.0), g, Float32(1.0), d, Float32(0.0),
         UInt32(1), flg, AUDIO_MAT_STONE, UInt32(0), UInt32(0),
     )
@@ -317,10 +329,10 @@ def audio_spawn_voice_3d(
 
 def _modal_ring_frames(synth: ModalSynthSimd) -> Int32:
     """Frames until the slowest mode of a struck bank has decayed by 60 dB."""
-    var a2 = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=synth.a2_addr)
+    var a2 = arena_span(synth, synth.a2_addr, synth.num_modes)
     var min_a2 = Float32(0.0)  # a2 = -r^2 per sample
     for k in range(synth.num_modes):
-        min_a2 = min(min_a2, a2[unsafe_offset=k])
+        min_a2 = min(min_a2, a2[k])
     if min_a2 >= Float32(0.0):
         return 0
     return Int32(ceil(log(1000.0) / (-0.5 * log(-Float64(min_a2)))))
@@ -336,9 +348,8 @@ def audio_trigger_modal_impact(
     """Strikes the physically modeled W=8 SIMD modal resonator bank for Metal/Stone/Wood/Glass."""
     if world.arena_base == 0:
         return -1
-    var mat = Int(material_id)
-    if mat < 0 or mat > 3:
-        mat = Int(MAT_STONE)
+    var material = ImpactMaterial.from_i32(material_id)
+    var mat = Int(material.to_i32())
     var vel = Float64(velocity)
     if vel < 0.05:
         vel = 0.05
@@ -353,18 +364,9 @@ def audio_trigger_modal_impact(
     world.modal_pos_x[mat] = pos.x
     world.modal_pos_y[mat] = pos.y
     world.modal_pos_z[mat] = pos.z
-    if mat == Int(MAT_METAL):
-        world.modal_metal.strike(vel, 0.31, ps)
-        world.modal_rem_frames[mat] = _modal_ring_frames(world.modal_metal)
-    elif mat == Int(MAT_STONE):
-        world.modal_stone.strike(vel, 0.41, ps)
-        world.modal_rem_frames[mat] = _modal_ring_frames(world.modal_stone)
-    elif mat == Int(MAT_WOOD):
-        world.modal_wood.strike(vel, 0.27, ps)
-        world.modal_rem_frames[mat] = _modal_ring_frames(world.modal_wood)
-    else:
-        world.modal_glass.strike(vel, 0.37, ps)
-        world.modal_rem_frames[mat] = _modal_ring_frames(world.modal_glass)
+    ref bank = world.modal_bank(material)
+    bank.strike(vel, material.hit_position(), ps)
+    world.modal_rem_frames[mat] = _modal_ring_frames(bank)
     return Int32(mat)
 
 
@@ -372,7 +374,7 @@ def _calibrate_probe_from_ir(mut world: MalphasAudioWorld, sample_rate: Int, num
     """Extracts physical early reflections and RT60 decay from baked FDTD room impulse response."""
     if world.ir_buf_addr == 0 or num_steps < 32 or sample_rate <= 0:
         return
-    var ir = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=world.ir_buf_addr)
+    var ir = arena_span(world, world.ir_buf_addr, num_steps)
     var total_e: Float64 = 0.0
     var early_e: Float64 = 0.0
     var early_lim = min(num_steps, max(16, (sample_rate * 25) // 1000))
@@ -380,7 +382,7 @@ def _calibrate_probe_from_ir(mut world: MalphasAudioWorld, sample_rate: Int, num
     var peak_idx = 0
 
     for t in range(num_steps):
-        var s = ir[unsafe_offset=t]
+        var s = ir[t]
         var a = -s if s < Float32(0.0) else s
         if a > peak_val:
             peak_val = a
@@ -449,7 +451,7 @@ def audio_bake_room_fdtd(
         var vox_bytes = UInt64((vox_count + 4095) & ~4095)
         var vox_mem = alloc_fn(vox_bytes, 64)
         if vox_mem:
-            var vox = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(vox_mem.value()))
+            var vox = Span(unsafe_ptr=vox_mem.value().unsafe_bitcast[UInt8](), length=vox_count)
             zero_bytes(Int(vox_mem.value()), vox_count)
             var m = pml + 2
             for z in range(nz):
@@ -461,7 +463,7 @@ def audio_bake_room_fdtd(
                             (y == m or y == ny - 1 - m) and x >= m and x <= nx - 1 - m
                         )
                         if on_wall:
-                            vox[unsafe_offset=(z * ny + y) * nx + x] = UInt8(1)
+                            vox[(z * ny + y) * nx + x] = UInt8(1)
             var desc = FdtdBakeDesc(
                 UInt32(nx), UInt32(ny), UInt32(nz),
                 UInt32(sample_rate), UInt32(steps), UInt32(pml),
@@ -470,16 +472,12 @@ def audio_bake_room_fdtd(
                 Float32(dx), Float32(343.0), UInt32(1), UInt32(0),
             )
             var tbl = Pointer[AudioTable, ImmAnyOrigin](unsafe_from_address=Int(audio_tbl_ptr))[]
-            var ir_ptr = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=world.ir_buf_addr)
-            var vox_opt = Optional[Pointer[UInt8, ImmAnyOrigin]](
-                Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(vox_mem.value()))
-            )
             var d_ref = Pointer(to=desc)
             var g_rc = tbl.bake_fdtd_ir(
                 tbl.ctx,
-                OpaquePointer[ImmAnyOrigin](unsafe_from_address=Int(d_ref)),
-                vox_opt,
-                ir_ptr,
+                d_ref.unsafe_bitcast[NoneType]().as_imm(),
+                Optional[Pointer[UInt8, ImmAnyOrigin]](vox.unsafe_ptr().as_imm()),
+                arena_span(world, world.ir_buf_addr, steps).unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
             )
             _ = d_ref[].nx
             free_fn(vox_mem.value(), vox_bytes)
@@ -512,33 +510,21 @@ def audio_bake_room_fdtd(
 
 def _encode_modal_bank(
     mut world: MalphasAudioWorld,
-    mat: Int,
+    material: ImpactMaterial,
     n: Int,
     listener_pos: Vec3f,
-    er_feed: Pointer[Float32, MutUntrackedOrigin],
 ):
+    var mat = Int(material.to_i32())
     var ring = Int(world.modal_rem_frames[mat])
     if ring <= 0:
         return
     # Stop on the exact frame, then clear the state so a later strike does not replay it.
     var live = min(n, ring)
     zero_bytes(world.scratch_mono_addr, n * 4)
-    if mat == Int(MAT_METAL):
-        world.modal_metal.process_mono(world.scratch_mono_addr, live)
-        if live == ring:
-            world.modal_metal.reset()
-    elif mat == Int(MAT_STONE):
-        world.modal_stone.process_mono(world.scratch_mono_addr, live)
-        if live == ring:
-            world.modal_stone.reset()
-    elif mat == Int(MAT_WOOD):
-        world.modal_wood.process_mono(world.scratch_mono_addr, live)
-        if live == ring:
-            world.modal_wood.reset()
-    else:
-        world.modal_glass.process_mono(world.scratch_mono_addr, live)
-        if live == ring:
-            world.modal_glass.reset()
+    ref bank = world.modal_bank(material)
+    bank.process_mono(world.scratch_mono_addr, live)
+    if live == ring:
+        bank.reset()
 
     var dx = Float64(world.modal_pos_x[mat] - listener_pos.x)
     var dy = Float64(world.modal_pos_y[mat] - listener_pos.y)
@@ -549,10 +535,11 @@ def _encode_modal_bank(
     world.spatial.foa.encode_source_add(
         world.scratch_mono_addr, n, -dz * inv_d, -dx * inv_d, dy * inv_d, att
     )
-    var sm = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=world.scratch_mono_addr)
+    var sm = arena_span(world, world.scratch_mono_addr, n)
+    var er_feed = arena_span(world, world.er_feed_addr, n)
     var a32 = Float32(att)
     for i in range(n):
-        er_feed[unsafe_offset=i] = sanitize_f32_scalar(er_feed[unsafe_offset=i] + sm[unsafe_offset=i] * a32)
+        er_feed[i] = sanitize_f32_scalar(er_feed[i] + sm[i] * a32)
     world.modal_rem_frames[mat] = Int32(ring - live)
 
 
@@ -561,13 +548,13 @@ def _render_spatial_voices(
     n: Int,
     inv_sr: Float32,
     listener_pos: Vec3f,
-    er_feed: Pointer[Float32, MutUntrackedOrigin],
 ) -> UInt32:
-    var voices = Pointer[AudioVoice3D, MutUntrackedOrigin](unsafe_from_address=world.voices_addr)
-    var sm = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=world.scratch_mono_addr)
+    var voices = arena_span[AudioVoice3D](world, world.voices_addr, AUDIO_MAX_VOICES)
+    var sm = arena_span(world, world.scratch_mono_addr, n)
+    var er_feed = arena_span(world, world.er_feed_addr, n)
     var active_cnt: UInt32 = 0
     for vi in range(AUDIO_MAX_VOICES):
-        var v = voices[unsafe_offset=vi]
+        var v = voices[vi]
         if v.active == 0:
             continue
         active_cnt += 1
@@ -584,7 +571,7 @@ def _render_spatial_voices(
         var g = v.gain
         for i in range(n):
             var s = (sin(ph) + Float32(0.25) * sin(ph * Float32(2.0))) * g * env
-            sm[unsafe_offset=i] = sanitize_f32_scalar(s)
+            sm[i] = sanitize_f32_scalar(s)
             ph += dphi
             if ph >= AUDIO_TWO_PI:
                 ph -= AUDIO_TWO_PI
@@ -593,13 +580,13 @@ def _render_spatial_voices(
         v.env = env
         if (v.flags & VOICE_FLAG_LOOPING) == 0 and env < Float32(1e-4):
             v.active = 0
-        voices[unsafe_offset=vi] = v
+        voices[vi] = v
         world.spatial.foa.encode_source_add(
             world.scratch_mono_addr, n, -dz * inv_d, -dx * inv_d, dy * inv_d, att
         )
         var a32 = Float32(att)
         for i in range(n):
-            er_feed[unsafe_offset=i] = sanitize_f32_scalar(er_feed[unsafe_offset=i] + sm[unsafe_offset=i] * a32)
+            er_feed[i] = sanitize_f32_scalar(er_feed[i] + sm[i] * a32)
     return active_cnt
 
 
@@ -608,14 +595,14 @@ def _render_room_reflections_and_reverb(
     n: Int,
     listener_yaw: Float32,
     listener_pitch: Float32,
-    er_feed: Pointer[Float32, MutUntrackedOrigin],
 ):
-    var sm = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=world.scratch_mono_addr)
-    var er_buf = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=world.spatial.er_buf_addr)
+    var sm = arena_span(world, world.scratch_mono_addr, n)
+    var er_feed = arena_span(world, world.er_feed_addr, n)
+    var er_buf = arena_span(world.spatial, world.spatial.er_buf_addr, world.spatial.er_cap)
     var er_mask = world.spatial.er_mask
     var er_w = world.spatial.er_write
     for i in range(n):
-        er_buf[unsafe_offset=(er_w + i) & er_mask] = er_feed[unsafe_offset=i]
+        er_buf[(er_w + i) & er_mask] = er_feed[i]
 
     var probe = world.env_probe
     var sr_ms = Float64(world.sample_rate) * 0.001
@@ -634,7 +621,7 @@ def _render_room_reflections_and_reverb(
             elif ds >= world.spatial.er_cap - n:
                 ds = world.spatial.er_cap - n - 1
             for i in range(n):
-                sm[unsafe_offset=i] = er_buf[unsafe_offset=(er_w + i - ds) & er_mask]
+                sm[i] = er_buf[(er_w + i - ds) & er_mask]
             var az = Float64(azims[t])
             world.spatial.foa.encode_source_add(world.scratch_mono_addr, n, cos(az), sin(az), 0.0, er_g)
     world.spatial.er_write = (er_w + n) & er_mask
@@ -647,19 +634,19 @@ def _render_room_reflections_and_reverb(
 
     var late_g = probe.late_gain
     if late_g > Float32(1e-5):
-        var ml = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=world.mix_l_addr)
-        var mr = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=world.mix_r_addr)
+        var ml = arena_span(world, world.mix_l_addr, n)
+        var mr = arena_span(world, world.mix_r_addr, n)
         world.spatial.fdn.set_rt60(Float64(probe.rt60_low), Float64(probe.rt60_mid), Float64(probe.rt60_high))
-        var sl = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=world.spatial.scratch_l_addr)
-        var sr_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=world.spatial.scratch_r_addr)
+        var sl = arena_span(world.spatial, world.spatial.scratch_l_addr, n)
+        var sr_p = arena_span(world.spatial, world.spatial.scratch_r_addr, n)
         for i in range(n):
-            var s = er_feed[unsafe_offset=i]
-            sl[unsafe_offset=i] = s
-            sr_p[unsafe_offset=i] = s
+            var s = er_feed[i]
+            sl[i] = s
+            sr_p[i] = s
         world.spatial.fdn.process_planar_stereo(world.spatial.scratch_l_addr, world.spatial.scratch_r_addr, n)
         for i in range(n):
-            ml[unsafe_offset=i] = sanitize_f32_scalar(ml[unsafe_offset=i] + sl[unsafe_offset=i] * late_g)
-            mr[unsafe_offset=i] = sanitize_f32_scalar(mr[unsafe_offset=i] + sr_p[unsafe_offset=i] * late_g)
+            ml[i] = sanitize_f32_scalar(ml[i] + sl[i] * late_g)
+            mr[i] = sanitize_f32_scalar(mr[i] + sr_p[i] * late_g)
 
 
 def audio_render_block(
@@ -682,25 +669,24 @@ def audio_render_block(
     zero_bytes(world.mix_l_addr, n * 4)
     zero_bytes(world.mix_r_addr, n * 4)
 
-    var er_feed = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=world.er_feed_addr)
-    var active_cnt = _render_spatial_voices(world, n, inv_sr, listener_pos, er_feed)
+    var active_cnt = _render_spatial_voices(world, n, inv_sr, listener_pos)
     for mat in range(4):
-        _encode_modal_bank(world, mat, n, listener_pos, er_feed)
+        _encode_modal_bank(world, ImpactMaterial.from_i32(Int32(mat)), n, listener_pos)
         if world.modal_rem_frames[mat] > 0:
             active_cnt += 1
-    _render_room_reflections_and_reverb(world, n, listener_yaw, listener_pitch, er_feed)
+    _render_room_reflections_and_reverb(world, n, listener_yaw, listener_pitch)
 
-    var ml = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=world.mix_l_addr)
-    var mr = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=world.mix_r_addr)
-    var out = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=out_interleaved_addr)
+    var ml = arena_span(world, world.mix_l_addr, n)
+    var mr = arena_span(world, world.mix_r_addr, n)
+    var out = Span(unsafe_ptr=Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=out_interleaved_addr), length=n * 2)
     for i in range(n):
-        out[unsafe_offset=i * 2 + 0] = ml[unsafe_offset=i]
-        out[unsafe_offset=i * 2 + 1] = mr[unsafe_offset=i]
+        out[i * 2 + 0] = ml[i]
+        out[i * 2 + 1] = mr[i]
     _ = world.limiter.process_interleaved(out_interleaved_addr, out_interleaved_addr, n)
 
     var pk: Float32 = 0.0
     for i in range(n * 2):
-        var a = out[unsafe_offset=i]
+        var a = out[i]
         if a < Float32(0.0):
             a = -a
         if a > pk:
@@ -742,10 +728,10 @@ def audio_tick_host(
             return 0
 
     # Read the C result from arena scratch before rendering overwrites it.
-    var tel_ref = OpaquePointer[MutUntrackedOrigin](unsafe_from_address=world.interleaved_addr)
-    if tbl.get_telemetry(tbl.ctx, tel_ref) != 0:
+    var tel = arena_span[AudioTelemetry](world, world.interleaved_addr, 1).unsafe_ptr()
+    if tbl.get_telemetry(tbl.ctx, tel.unsafe_bitcast[NoneType]().unsafe_origin_cast[MutUntrackedOrigin]()) != 0:
         return 0
-    world.telemetry = tel_ref.unsafe_bitcast[AudioTelemetry]()[]
+    world.telemetry = tel[]
 
     # Cover the next graphics interval plus one PAL callback. Only enqueue complete blocks.
     var dt = frame.dt_seconds if frame.dt_seconds > 0 else Float32(1.0 / 30.0)
@@ -761,7 +747,7 @@ def audio_tick_host(
             break
         var p = tbl.push_pcm(
             tbl.ctx,
-            Pointer[Float32, ImmAnyOrigin](unsafe_from_address=world.interleaved_addr),
+            arena_span(world, world.interleaved_addr, blk_n * 2).unsafe_ptr().as_imm(),
             UInt32(blk_n),
         )
         pushed_total += p

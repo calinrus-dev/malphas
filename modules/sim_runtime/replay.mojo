@@ -27,7 +27,6 @@ comptime REPLAY_FNV64_PRIME: UInt64 = 0x100000001B3
 enum ReplayStatus(Copyable, Movable, Equatable):
     """Typed status codes for freestanding replay encode, decode, and verification."""
     case ok
-    case err_null
     case err_magic
     case err_version
     case err_overflow
@@ -122,47 +121,47 @@ def replay_fnv64_mix_f32(h_in: UInt64, v: Float32) -> UInt64:
 
 
 @always_inline
-def _fnv64_bytes(ptr: Pointer[UInt8, ImmAnyOrigin], byte_len: Int) -> UInt64:
+def _fnv64_bytes(data: Span[UInt8, _]) -> UInt64:
     var h = REPLAY_FNV64_OFFSET
-    for i in range(byte_len):
-        h = replay_fnv64_mix_u8(h, ptr[unsafe_offset=i])
+    for i in range(len(data)):
+        h = replay_fnv64_mix_u8(h, data[i])
     return h
 
 
 @always_inline
-def _put_u32_le(dst: Pointer[UInt8, MutUntrackedOrigin], off: Int, v: UInt32):
-    dst[unsafe_offset=off + 0] = UInt8(v & 0xFF)
-    dst[unsafe_offset=off + 1] = UInt8((v >> 8) & 0xFF)
-    dst[unsafe_offset=off + 2] = UInt8((v >> 16) & 0xFF)
-    dst[unsafe_offset=off + 3] = UInt8((v >> 24) & 0xFF)
+def _put_u32_le[o: MutOrigin, //](dst: Span[UInt8, o], off: Int, v: UInt32):
+    dst[off + 0] = UInt8(v & 0xFF)
+    dst[off + 1] = UInt8((v >> 8) & 0xFF)
+    dst[off + 2] = UInt8((v >> 16) & 0xFF)
+    dst[off + 3] = UInt8((v >> 24) & 0xFF)
 
 
 @always_inline
-def _put_u64_le(dst: Pointer[UInt8, MutUntrackedOrigin], off: Int, v: UInt64):
+def _put_u64_le[o: MutOrigin, //](dst: Span[UInt8, o], off: Int, v: UInt64):
     _put_u32_le(dst, off, UInt32(v & 0xFFFFFFFF))
     _put_u32_le(dst, off + 4, UInt32((v >> 32) & 0xFFFFFFFF))
 
 
 @always_inline
-def _put_f32_le(dst: Pointer[UInt8, MutUntrackedOrigin], off: Int, v: Float32):
+def _put_f32_le[o: MutOrigin, //](dst: Span[UInt8, o], off: Int, v: Float32):
     _put_u32_le(dst, off, bitcast[DType.uint32, 1](v))
 
 
 @always_inline
-def _get_u32_le(src: Pointer[UInt8, ImmAnyOrigin], off: Int) -> UInt32:
+def _get_u32_le(src: Span[UInt8, _], off: Int) -> UInt32:
     return (
-        UInt32(src[unsafe_offset=off + 0]) | (UInt32(src[unsafe_offset=off + 1]) << 8)
-        | (UInt32(src[unsafe_offset=off + 2]) << 16) | (UInt32(src[unsafe_offset=off + 3]) << 24)
+        UInt32(src[off + 0]) | (UInt32(src[off + 1]) << 8)
+        | (UInt32(src[off + 2]) << 16) | (UInt32(src[off + 3]) << 24)
     )
 
 
 @always_inline
-def _get_u64_le(src: Pointer[UInt8, ImmAnyOrigin], off: Int) -> UInt64:
+def _get_u64_le(src: Span[UInt8, _], off: Int) -> UInt64:
     return UInt64(_get_u32_le(src, off)) | (UInt64(_get_u32_le(src, off + 4)) << 32)
 
 
 @always_inline
-def _get_f32_le(src: Pointer[UInt8, ImmAnyOrigin], off: Int) -> Float32:
+def _get_f32_le(src: Span[UInt8, _], off: Int) -> Float32:
     return bitcast[DType.float32, 1](_get_u32_le(src, off))
 
 
@@ -218,76 +217,52 @@ def replay_encoded_size(event_count: Int, checkpoint_count: Int) -> Int:
     return REPLAY_HEADER_BYTES + event_count * REPLAY_EVENT_BYTES + checkpoint_count * REPLAY_CHECKPOINT_BYTES
 
 
-def replay_encode(
+def replay_encode[o: MutOrigin, //](
     header: ReplayHeader,
-    events_ptr: Optional[Pointer[ReplayTickEvent, ImmAnyOrigin]],
-    event_count: Int,
-    checkpoints_ptr: Optional[Pointer[ReplayCheckpoint, ImmAnyOrigin]],
-    checkpoint_count: Int,
-    out_buf: Optional[Pointer[UInt8, MutUntrackedOrigin]],
-    out_cap: Int,
+    events: Span[ReplayTickEvent, _],
+    checkpoints: Span[ReplayCheckpoint, _],
+    dst: Span[UInt8, o],
     mut out_written: Int,
 ) -> ReplayStatus:
     """Serializes header, tick events, and checkpoints into a caller-provided byte buffer."""
     out_written = 0
-    guard out_buf else:
-        return ReplayStatus.err_null
-    var dst = out_buf.value()
-    guard event_count >= 0 and checkpoint_count >= 0 else:
-        return ReplayStatus.err_corrupt
-    guard event_count == 0 or Bool(events_ptr) else:
-        return ReplayStatus.err_null
-    guard checkpoint_count == 0 or Bool(checkpoints_ptr) else:
-        return ReplayStatus.err_null
-
-    var total = replay_encoded_size(event_count, checkpoint_count)
-    guard total >= REPLAY_HEADER_BYTES and total <= out_cap else:
+    var total = replay_encoded_size(len(events), len(checkpoints))
+    guard total <= len(dst) else:
         return ReplayStatus.err_overflow
     var off = REPLAY_HEADER_BYTES
-    if event_count > 0:
-        var evs = events_ptr.value()
-        for i in range(event_count):
-            var ev = evs[unsafe_offset=i]
-            _put_u32_le(dst, off + 0, ev.tick); _put_u32_le(dst, off + 4, ev.action_mask)
-            _put_f32_le(dst, off + 8, ev.axis_x); _put_f32_le(dst, off + 12, ev.axis_y)
-            _put_f32_le(dst, off + 16, ev.pointer_x); _put_f32_le(dst, off + 20, ev.pointer_y)
-            _put_u32_le(dst, off + 24, ev.buttons); _put_u32_le(dst, off + 28, ev.pad)
-            off += REPLAY_EVENT_BYTES
-    if checkpoint_count > 0:
-        var cps = checkpoints_ptr.value()
-        for i in range(checkpoint_count):
-            var cp = cps[unsafe_offset=i]
-            _put_u32_le(dst, off + 0, cp.tick); _put_u32_le(dst, off + 4, cp.alive_count)
-            _put_u64_le(dst, off + 8, cp.state_hash); _put_f32_le(dst, off + 16, cp.sim_time)
-            _put_u32_le(dst, off + 20, cp.pad)
-            off += REPLAY_CHECKPOINT_BYTES
-    var pay_ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(dst) + REPLAY_HEADER_BYTES)
-    var payload_hash = _fnv64_bytes(pay_ptr, total - REPLAY_HEADER_BYTES)
+    for i in range(len(events)):
+        var ev = events[i]
+        _put_u32_le(dst, off + 0, ev.tick); _put_u32_le(dst, off + 4, ev.action_mask)
+        _put_f32_le(dst, off + 8, ev.axis_x); _put_f32_le(dst, off + 12, ev.axis_y)
+        _put_f32_le(dst, off + 16, ev.pointer_x); _put_f32_le(dst, off + 20, ev.pointer_y)
+        _put_u32_le(dst, off + 24, ev.buttons); _put_u32_le(dst, off + 28, ev.pad)
+        off += REPLAY_EVENT_BYTES
+    for i in range(len(checkpoints)):
+        var cp = checkpoints[i]
+        _put_u32_le(dst, off + 0, cp.tick); _put_u32_le(dst, off + 4, cp.alive_count)
+        _put_u64_le(dst, off + 8, cp.state_hash); _put_f32_le(dst, off + 16, cp.sim_time)
+        _put_u32_le(dst, off + 20, cp.pad)
+        off += REPLAY_CHECKPOINT_BYTES
+    var payload_hash = _fnv64_bytes(dst[REPLAY_HEADER_BYTES:total])
     _put_u64_le(dst, 0, REPLAY_MAGIC); _put_u32_le(dst, 8, REPLAY_VERSION)
     _put_f32_le(dst, 12, header.fixed_dt); _put_u64_le(dst, 16, header.seed)
     _put_u32_le(dst, 24, header.tick_count); _put_u32_le(dst, 28, header.checkpoint_interval)
-    _put_u32_le(dst, 32, UInt32(event_count)); _put_u32_le(dst, 36, UInt32(checkpoint_count))
+    _put_u32_le(dst, 32, UInt32(len(events))); _put_u32_le(dst, 36, UInt32(len(checkpoints)))
     _put_u64_le(dst, 40, header.initial_hash); _put_u64_le(dst, 48, header.final_hash)
     _put_u64_le(dst, 56, payload_hash)
     out_written = total
     return ReplayStatus.ok
 
 
-def replay_decode(
-    in_buf: Optional[Pointer[UInt8, ImmAnyOrigin]],
-    in_len: Int,
+def replay_decode[eo: MutOrigin, co: MutOrigin, //](
+    src: Span[UInt8, _],
     mut out_header: ReplayHeader,
-    out_events: Optional[Pointer[ReplayTickEvent, MutUntrackedOrigin]],
-    event_cap: Int,
-    out_checkpoints: Optional[Pointer[ReplayCheckpoint, MutUntrackedOrigin]],
-    checkpoint_cap: Int,
+    out_events: Span[ReplayTickEvent, eo],
+    out_checkpoints: Span[ReplayCheckpoint, co],
 ) -> ReplayStatus:
     """Deserializes and FNV-64-verifies a canonical replay buffer into caller storage."""
     out_header = ReplayHeader.empty()
-    guard in_buf else:
-        return ReplayStatus.err_null
-    var src = in_buf.value()
-    guard in_len >= REPLAY_HEADER_BYTES else:
+    guard len(src) >= REPLAY_HEADER_BYTES else:
         return ReplayStatus.err_corrupt
 
     var magic = _get_u64_le(src, 0)
@@ -300,42 +275,33 @@ def replay_decode(
     var ev_cnt = Int(_get_u32_le(src, 32))
     var cp_cnt = Int(_get_u32_le(src, 36))
     var total = replay_encoded_size(ev_cnt, cp_cnt)
-    guard total >= REPLAY_HEADER_BYTES and in_len >= total else:
+    guard total >= REPLAY_HEADER_BYTES and len(src) >= total else:
         return ReplayStatus.err_corrupt
 
-    var pay_ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(src) + REPLAY_HEADER_BYTES)
-    var actual_payload_hash = _fnv64_bytes(pay_ptr, total - REPLAY_HEADER_BYTES)
+    var actual_payload_hash = _fnv64_bytes(src[REPLAY_HEADER_BYTES:total])
     guard actual_payload_hash == _get_u64_le(src, 56) else:
         return ReplayStatus.err_corrupt
 
-    guard ev_cnt <= event_cap and cp_cnt <= checkpoint_cap else:
+    guard ev_cnt <= len(out_events) and cp_cnt <= len(out_checkpoints) else:
         return ReplayStatus.err_overflow
-    guard ev_cnt == 0 or Bool(out_events) else:
-        return ReplayStatus.err_null
-    guard cp_cnt == 0 or Bool(out_checkpoints) else:
-        return ReplayStatus.err_null
 
     var off = REPLAY_HEADER_BYTES
-    if ev_cnt > 0:
-        var dst_evs = out_events.value()
-        for i in range(ev_cnt):
-            dst_evs[unsafe_offset=i] = ReplayTickEvent(
-                _get_u32_le(src, off + 0), _get_u32_le(src, off + 4),
-                _get_f32_le(src, off + 8), _get_f32_le(src, off + 12),
-                _get_f32_le(src, off + 16), _get_f32_le(src, off + 20),
-                _get_u32_le(src, off + 24), _get_u32_le(src, off + 28),
-            )
-            off += REPLAY_EVENT_BYTES
+    for i in range(ev_cnt):
+        out_events[i] = ReplayTickEvent(
+            _get_u32_le(src, off + 0), _get_u32_le(src, off + 4),
+            _get_f32_le(src, off + 8), _get_f32_le(src, off + 12),
+            _get_f32_le(src, off + 16), _get_f32_le(src, off + 20),
+            _get_u32_le(src, off + 24), _get_u32_le(src, off + 28),
+        )
+        off += REPLAY_EVENT_BYTES
 
-    if cp_cnt > 0:
-        var dst_cps = out_checkpoints.value()
-        for i in range(cp_cnt):
-            dst_cps[unsafe_offset=i] = ReplayCheckpoint(
-                _get_u32_le(src, off + 0), _get_u32_le(src, off + 4),
-                _get_u64_le(src, off + 8), _get_f32_le(src, off + 16),
-                _get_u32_le(src, off + 20),
-            )
-            off += REPLAY_CHECKPOINT_BYTES
+    for i in range(cp_cnt):
+        out_checkpoints[i] = ReplayCheckpoint(
+            _get_u32_le(src, off + 0), _get_u32_le(src, off + 4),
+            _get_u64_le(src, off + 8), _get_f32_le(src, off + 16),
+            _get_u32_le(src, off + 20),
+        )
+        off += REPLAY_CHECKPOINT_BYTES
 
     out_header = ReplayHeader(
         magic, version, _get_f32_le(src, 12), _get_u64_le(src, 16),
@@ -346,38 +312,20 @@ def replay_decode(
 
 
 def replay_verify_checkpoints(
-    recorded_ptr: Optional[Pointer[ReplayCheckpoint, ImmAnyOrigin]],
-    recorded_count: Int,
-    replayed_ptr: Optional[Pointer[ReplayCheckpoint, ImmAnyOrigin]],
-    replayed_count: Int,
-    mut out_first_mismatch_tick: UInt32,
+    recorded: Span[ReplayCheckpoint, _], replayed: Span[ReplayCheckpoint, _], mut out_first_mismatch_tick: UInt32
 ) -> ReplayStatus:
     """Compares recorded vs replayed tick checkpoints and reports the first diverging tick."""
     out_first_mismatch_tick = 0
-    guard recorded_count >= 0 and replayed_count >= 0 else:
-        return ReplayStatus.err_corrupt
-    guard recorded_count == 0 or Bool(recorded_ptr) else:
-        return ReplayStatus.err_null
-    guard replayed_count == 0 or Bool(replayed_ptr) else:
-        return ReplayStatus.err_null
+    var shared = min(len(recorded), len(replayed))
+    for i in range(shared):
+        var rec = recorded[i]
+        var rep = replayed[i]
+        if rec.tick != rep.tick or rec.alive_count != rep.alive_count or rec.state_hash != rep.state_hash:
+            out_first_mismatch_tick = rec.tick
+            return ReplayStatus.err_mismatch
 
-    var shared = recorded_count if recorded_count < replayed_count else replayed_count
-    if shared > 0:
-        var recs = recorded_ptr.value()
-        var reps = replayed_ptr.value()
-        for i in range(shared):
-            var rec = recs[unsafe_offset=i]
-            var rep = reps[unsafe_offset=i]
-            if rec.tick != rep.tick or rec.alive_count != rep.alive_count or rec.state_hash != rep.state_hash:
-                out_first_mismatch_tick = rec.tick
-                return ReplayStatus.err_mismatch
-
-    if recorded_count != replayed_count:
-        out_first_mismatch_tick = (
-            recorded_ptr.value()[unsafe_offset=shared].tick
-            if recorded_count > shared
-            else replayed_ptr.value()[unsafe_offset=shared].tick
-        )
+    if len(recorded) != len(replayed):
+        out_first_mismatch_tick = recorded[shared].tick if len(recorded) > shared else replayed[shared].tick
         return ReplayStatus.err_mismatch
 
     return ReplayStatus.ok
