@@ -139,7 +139,7 @@ bool spec_sun_visible(float3 ro, float3 sun) {
     ray.Origin = ro; ray.Direction = sun; ray.TMin = 0.02f; ray.TMax = 128.0f;
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
     q.TraceRayInline(g_tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0x01u, ray);
-    commit_masked_hits(q, spc.bda_inst_meta, spc.bda_mesh_assets, spc.bda_sirius_globals);
+    commit_masked_run(q, spc.bda_inst_meta, spc.bda_mesh_assets, spc.bda_sirius_globals);
     return (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT);
 }
 
@@ -164,7 +164,7 @@ float3 trace_specular_ray_rt(float3 ro, float3 rd, float3 sun, float sun_scale, 
     ray.Origin = ro; ray.Direction = rd; ray.TMin = 0.02f; ray.TMax = 64.0f;
     RayQuery<RAY_FLAG_NONE> q;
     q.TraceRayInline(g_tlas, RAY_FLAG_NONE, 0x01u, ray);
-    commit_masked_hits(q, spc.bda_inst_meta, spc.bda_mesh_assets, spc.bda_sirius_globals);
+    commit_masked_run(q, spc.bda_inst_meta, spc.bda_mesh_assets, spc.bda_sirius_globals);
     if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
         float3 hp = ro + rd * q.CommittedRayT();
         uint hi = q.CommittedInstanceID();
@@ -412,64 +412,94 @@ void cs_specular_trace(uint3 tid : SV_DispatchThreadID) {
     g_storage_images[NonUniformResourceIndex(spc.dst_img_slot)][int2(tid.xy)] = float4(refl, max(1.0f - roughness, 0.05f));
 }
 
+// The group's 8x8 pixels and a border of two, decoded once instead of once per neighbour.
+groupshared float4 tile_spec[144]; // zero alpha for none
+groupshared float4 tile_gbuf[144]; // normal and depth, zero depth for none
+groupshared uint   tile_live;
+
 // Roughness-adaptive 5x5 bilateral reflection denoiser (sharp mirrors, smooth glossy lobes)
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void cs_specular_denoise(uint3 tid : SV_DispatchThreadID) {
+void cs_specular_denoise(uint3 tid : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID, uint3 group : SV_GroupID, uint gi : SV_GroupIndex) {
     uint hw = spc.half_wh_packed & 0xFFFFu;
     uint hh = spc.half_wh_packed >> 16u;
-    if (tid.x >= hw || tid.y >= hh || spc.src_img_slot >= 64u || spc.dst_img_slot >= 64u) return;
+    if (hw == 0u || hh == 0u || spc.src_img_slot >= 64u || spc.dst_img_slot >= 64u) return;
 
-    float4 cv = g_storage_images[NonUniformResourceIndex(spc.src_img_slot)][int2(tid.xy)];
-    if (cv.a <= 0.01f) {
-        g_storage_images[NonUniformResourceIndex(spc.dst_img_slot)][int2(tid.xy)] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    // Most of the screen reflects nothing. A group without a reflection reads only its own pixels.
+    if (gi == 0u) tile_live = 0u;
+    GroupMemoryBarrierWithGroupSync();
+    bool inside = tid.x < hw && tid.y < hh;
+    if (inside) {
+        if (g_storage_images[NonUniformResourceIndex(spc.src_img_slot)][int2(tid.xy)].a > 0.01f) InterlockedOr(tile_live, 1u);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (tile_live == 0u) {
+        if (inside) g_storage_images[NonUniformResourceIndex(spc.dst_img_slot)][int2(tid.xy)] = float4(0.0f, 0.0f, 0.0f, 0.0f);
         return;
     }
 
+    uint64_t gb_bda = 0ULL;
+    if (spc.bda_sirius_globals != nullptr) {
+        FrameExt320* ext = (FrameExt320*)spc.bda_sirius_globals[0].bda_radiance_staging;
+        if (ext != nullptr) gb_bda = ext[0].bda_half_gbuf_curr;
+    }
+    int2 first = int2(group.xy * 8u) - 2;
+    for (uint k = gi; k < 144u; k += 64u) {
+        int2 px = clamp(first + int2(int(k % 12u), int(k / 12u)), int2(0, 0), int2(int(hw) - 1, int(hh) - 1));
+        float4 c = g_storage_images[NonUniformResourceIndex(spc.src_img_slot)][px];
+        float3 n = float3(0.0f, 1.0f, 0.0f);
+        float  z = 0.0f;
+        if (c.a > 0.01f) {
+            c.rgb = sanitize_spec(c.rgb);
+            if (gb_bda != 0ULL) {
+                if (!unpack_half_gbuf_u32(((uint*)gb_bda)[uint(px.y) * hw + uint(px.x)], n, z)) z = 0.0f;
+            }
+        } else {
+            c = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        }
+        tile_spec[k] = c;
+        tile_gbuf[k] = float4(n, z);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (!inside) return;
+
+    uint at = (lane.y + 2u) * 12u + lane.x + 2u;
+    float4 cv = tile_spec[at];
     float rough = saturate(1.0f - cv.a);
     // Pure mirrors (roughness < 0.07) bypass spatial blur to preserve razor-sharp mirror reflections
-    if (rough < 0.07f) {
-        g_storage_images[NonUniformResourceIndex(spc.dst_img_slot)][int2(tid.xy)] = float4(sanitize_spec(cv.rgb), cv.a);
+    if (cv.a <= 0.01f || rough < 0.07f) {
+        g_storage_images[NonUniformResourceIndex(spc.dst_img_slot)][int2(tid.xy)] = cv;
         return;
     }
 
-    uint idx = tid.y * hw + tid.x;
-    uint64_t ext_bda = (spc.bda_sirius_globals != nullptr) ? spc.bda_sirius_globals[0].bda_radiance_staging : 0ULL;
-    FrameExt320* ext = (FrameExt320*)ext_bda;
-    uint64_t gb_bda = (ext_bda != 0ULL) ? ext[0].bda_half_gbuf_curr : 0ULL;
-    uint* gb = (uint*)gb_bda;
-    float3 cn = float3(0.0f, 1.0f, 0.0f); float cz = 1.0f;
-    bool has_gb = (gb_bda != 0ULL) && unpack_half_gbuf_u32(gb[idx], cn, cz);
-
+    float4 cg = tile_gbuf[at];
     int rad = (rough > 0.28f) ? 2 : 1;
-    float3 c_rgb = sanitize_spec(cv.rgb);
-    float  c_lum = dot(c_rgb, float3(0.2126f, 0.7152f, 0.0722f));
-    float3 sum_rgb = c_rgb;
+    float  c_lum = dot(cv.rgb, float3(0.2126f, 0.7152f, 0.0722f));
+    float  inv_z = 1.0f / (0.08f * cg.w + 0.04f);
+    float  inv_l = 1.0f / (max(c_lum * 0.8f, 0.15f) + rough * 1.5f);
+    float  inv_k = 1.0f / (0.8f + rough * 6.0f);
+    float3 sum_rgb = cv.rgb;
     float  sum_w   = 1.0f;
 
     for (int dy = -rad; dy <= rad; ++dy) {
         for (int dx = -rad; dx <= rad; ++dx) {
             if (dx == 0 && dy == 0) continue;
-            int nx = clamp(int(tid.x) + dx, 0, int(hw) - 1);
-            int ny = clamp(int(tid.y) + dy, 0, int(hh) - 1);
-            float4 tv = g_storage_images[NonUniformResourceIndex(spc.src_img_slot)][int2(nx, ny)];
+            uint n = uint(int(at) + dy * 12 + dx);
+            float4 tv = tile_spec[n];
             if (tv.a <= 0.01f) continue;
-            float gw = 1.0f;
-            if (has_gb) {
-                float3 tn; float tz;
-                if (!unpack_half_gbuf_u32(gb[uint(ny) * hw + uint(nx)], tn, tz)) continue;
-                gw = pow(max(dot(cn, tn), 0.0f), 48.0f) * exp(-min(abs(cz - tz) / (0.08f * cz + 0.04f), 16.0f));
+            float gw = 1.0f, ez = 0.0f;
+            if (cg.w > 0.0f) {
+                float4 tg = tile_gbuf[n];
+                if (tg.w <= 0.0f) continue;
+                gw = pow(max(dot(cg.xyz, tg.xyz), 0.0f), 48.0f);
+                ez = min(abs(cg.w - tg.w) * inv_z, 16.0f);
             }
-            float3 t_rgb = sanitize_spec(tv.rgb);
-            float t_lum = dot(t_rgb, float3(0.2126f, 0.7152f, 0.0722f));
-            float wl = exp(-min(abs(c_lum - t_lum) / (max(c_lum * 0.8f, 0.15f) + rough * 1.5f), 16.0f));
-            float wr = exp(-abs(cv.a - tv.a) * 8.0f);
-            float ks = exp(-float(dx * dx + dy * dy) / max(0.8f + rough * 6.0f, 0.8f));
-            float w  = ks * gw * wl * wr;
-            sum_rgb += t_rgb * w;
+            float t_lum = dot(tv.rgb, float3(0.2126f, 0.7152f, 0.0722f));
+            float w = gw * exp(-(ez + min(abs(c_lum - t_lum) * inv_l, 16.0f) + abs(cv.a - tv.a) * 8.0f + float(dx * dx + dy * dy) * inv_k));
+            sum_rgb += tv.rgb * w;
             sum_w   += w;
         }
     }
 
-    g_storage_images[NonUniformResourceIndex(spc.dst_img_slot)][int2(tid.xy)] = float4(sanitize_spec(sum_rgb / max(sum_w, 1e-5f)), cv.a);
+    g_storage_images[NonUniformResourceIndex(spc.dst_img_slot)][int2(tid.xy)] = float4(sum_rgb / sum_w, cv.a);
 }

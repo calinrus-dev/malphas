@@ -23,8 +23,16 @@ Texture2D g_bindless_textures[];
 [[vk::binding(3, 0)]]
 SamplerState g_bindless_samplers[16];
 
+static const uint TONEMAP_SKY = 1u, TONEMAP_SRGB = 2u;
+
+// Constant over the frame, so the vertex shader reads the host-written tables once instead of once per pixel.
+// The exposure history stays in the fragment shader: its barrier covers no earlier stage.
 struct TonemapVSOut {
     float4 sv_pos : SV_Position;
+    nointerpolation uint4  slots : SLOTS; // hdr, volumetrics, bloom, tonemap mode
+    nointerpolation float4 to_uv : TO_UV; // viewport uv = xy * to_uv.xy + to_uv.zw
+    nointerpolation uint3  flags_exposure : FLAGS; // flags, address of the exposure history
+    nointerpolation float  exposure : EXPOSURE;
 };
 
 [shader("vertex")]
@@ -32,6 +40,29 @@ TonemapVSOut vs_tonemap(uint vid : SV_VertexID) {
     float2 uv = float2((vid << 1u) & 2u, vid & 2u);
     TonemapVSOut o;
     o.sv_pos = float4(uv * 2.0f - 1.0f, 0.0f, 1.0f);
+    o.slots = uint4(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0u);
+    o.to_uv = float4(1.0f / float2(max(float(pc.fb_width), 1.0f), max(float(pc.fb_height), 1.0f)), 0.0f, 0.0f);
+    o.flags_exposure = uint3(0u, 0u, 0u);
+    o.exposure = 1.0f;
+    if (pc.bda_sirius_globals != nullptr) {
+        uint4 pad = pc.bda_sirius_globals[0].pad;
+        float2 vp_wh = max(float2(float(pad.z & 0xFFFFu), float(pad.z >> 16u)), 1.0f);
+        o.to_uv = float4(1.0f / vp_wh, -float2(float(pad.y & 0xFFFFu), float(pad.y >> 16u)) / vp_wh);
+        if ((pc.bda_sirius_globals[0].flags & SIRIUS_FLAG_OUTDOOR_SKY) != 0u) o.flags_exposure.x |= TONEMAP_SKY;
+        FrameExt320* ext = (FrameExt320*)pc.bda_sirius_globals[0].bda_radiance_staging;
+        if (ext != nullptr) {
+            o.slots.xyz = uint3(ext[0].hdr_tex_slot, ext[0].vol_tex_slot, ext[0].bloom_tex_slot);
+            if (ext[0].swap_is_srgb != 0u) o.flags_exposure.x |= TONEMAP_SRGB;
+            uint64_t history = ext[0].bda_auto_exposure;
+            o.flags_exposure.yz = uint2(uint(history), uint(history >> 32u));
+        }
+    }
+    if (pc.bda_camera != nullptr) {
+        GpuLightEnvHeader32 lh = ((GpuLightEnvHeader32*)(uint64_t(pc.bda_camera) + 96ULL))[0];
+        if (lh.sky_mode != 0u) o.flags_exposure.x |= TONEMAP_SKY;
+        if ((lh.flags & ENV_FLAG_EXPOSURE) != 0u) o.exposure = exp2(-lh.exposure_ev100);
+        o.slots.w = lh.tonemap_mode;
+    }
     return o;
 }
 
@@ -46,25 +77,12 @@ bool is_sel_edge_post(int2 px, uint entity_id) {
 [shader("fragment")]
 float4 fs_tonemap(TonemapVSOut input, float4 frag_coord : SV_Position) : SV_Target0 {
     int2 px = int2(frag_coord.xy);
-    bool has_g = (pc.bda_sirius_globals != nullptr);
-    uint64_t ext_bda = has_g ? pc.bda_sirius_globals[0].bda_radiance_staging : 0ULL;
-    FrameExt320* ext = (FrameExt320*)ext_bda;
-    bool has_ext = (ext_bda != 0ULL);
-
+    bool swap_is_srgb = (input.flags_exposure.x & TONEMAP_SRGB) != 0u;
     float2 fb_uv = frag_coord.xy / float2(max(float(pc.fb_width), 1.0f), max(float(pc.fb_height), 1.0f));
-    float2 vp_uv = fb_uv;
-    if (has_g) {
-        float vp_x = float(pc.bda_sirius_globals[0].pad.y & 0xFFFFu);
-        float vp_y = float((pc.bda_sirius_globals[0].pad.y >> 16u) & 0xFFFFu);
-        float vp_w = max(float(pc.bda_sirius_globals[0].pad.z & 0xFFFFu), 1.0f);
-        float vp_h = max(float((pc.bda_sirius_globals[0].pad.z >> 16u) & 0xFFFFu), 1.0f);
-        vp_uv = saturate((frag_coord.xy - float2(vp_x, vp_y)) / float2(vp_w, vp_h));
-    }
 
     float3 hdr = float3(0.0f, 0.0f, 0.0f);
-    if (has_ext && ext[0].hdr_tex_slot < 4096u) {
-        hdr = g_bindless_textures[NonUniformResourceIndex(ext[0].hdr_tex_slot)]
-            .SampleLevel(g_bindless_samplers[0], saturate(fb_uv), 0.0f).rgb;
+    if (input.slots.x < 4096u) {
+        hdr = g_bindless_textures[input.slots.x].SampleLevel(g_bindless_samplers[0], saturate(fb_uv), 0.0f).rgb;
     }
 
     uint2 vis = g_vis_buffer.Load(int3(px, 0));
@@ -87,17 +105,19 @@ float4 fs_tonemap(TonemapVSOut input, float4 frag_coord : SV_Position) : SV_Targ
             uint cell_col = min((rel_x * 4u) / uint(gsize), 3u);
             uint cell_row = min((rel_y * 4u) / uint(gsize), 3u);
             float w_norm = 0.05f;
-            if (has_g && pc.bda_sirius_globals[0].bda_guide_readback != 0ULL) {
+            if (pc.bda_sirius_globals != nullptr) {
                 LightGuideCellVis* rb = (LightGuideCellVis*)pc.bda_sirius_globals[0].bda_guide_readback;
-                LightGuideCellVis icell = rb[0];
-                if ((icell.key & 1ULL) != 0ULL) {
-                    w_norm = float(guide_bin_u8(icell, cell_row, cell_col)) * (1.0f / 255.0f);
+                if (rb != nullptr) {
+                    LightGuideCellVis icell = rb[0];
+                    if ((icell.key & 1ULL) != 0ULL) {
+                        w_norm = float(guide_bin_u8(icell, cell_row, cell_col)) * (1.0f / 255.0f);
+                    }
                 }
             }
             float3 hc = heatmap_sirius(w_norm);
             if (((rel_x * 4u) % uint(gsize)) < 4u || ((rel_y * 4u) % uint(gsize)) < 4u) hc = float3(0.08f, 0.10f, 0.14f);
             if (rel_x < 2u || rel_y < 2u || rel_x >= uint(gsize - 2) || rel_y >= uint(gsize - 2)) hc = float3(0.23f, 0.51f, 0.96f);
-            return float4((has_ext && ext[0].swap_is_srgb != 0u) ? srgb_to_linear(hc) : hc, 1.0f);
+            return float4(swap_is_srgb ? srgb_to_linear(hc) : hc, 1.0f);
         }
     }
 
@@ -114,49 +134,38 @@ float4 fs_tonemap(TonemapVSOut input, float4 frag_coord : SV_Position) : SV_Targ
             bool edge = is_sel_edge_post(px, entity_id);
             gcol = edge ? float3(1.0f, 0.96f, 0.72f) : lerp(gcol, float3(1.0f, 0.96f, 0.85f), 0.30f);
         }
-        return float4((has_ext && ext[0].swap_is_srgb != 0u) ? srgb_to_linear(gcol) : gcol, 1.0f);
+        return float4(swap_is_srgb ? srgb_to_linear(gcol) : gcol, 1.0f);
     }
 
-    GpuLightEnvHeader32 lh = (GpuLightEnvHeader32)0;
-    if (pc.bda_camera != nullptr) {
-        lh = ((GpuLightEnvHeader32*)(uint64_t(pc.bda_camera) + 96ULL))[0];
-    }
-
-    float exp_mul = 1.0f;
-    uint64_t ae_bda = has_ext ? ext[0].bda_auto_exposure : 0ULL;
-    uint64_t ae_safe = (ae_bda != 0ULL) ? (ae_bda + 1024ULL) : ext_bda;
-    if (ae_safe != 0ULL) {
-        AutoExposureTail16 ae_val = ((AutoExposureTail16*)ae_safe)[0];
-        if (ae_bda != 0ULL && ae_val.initialized > 0.5f && !isnan(ae_val.exp_mul) && !isinf(ae_val.exp_mul)) {
-            exp_mul = ae_val.exp_mul;
+    float exp_mul = input.exposure;
+    uint64_t history = uint64_t(input.flags_exposure.y) | (uint64_t(input.flags_exposure.z) << 32u);
+    if (history != 0ULL) {
+        AutoExposureTail16 ae_val = ((AutoExposureTail16*)(history + 1024ULL))[0];
+        if (ae_val.initialized > 0.5f && !isnan(ae_val.exp_mul) && !isinf(ae_val.exp_mul)) {
+            exp_mul *= ae_val.exp_mul;
         }
-    }
-    if ((lh.flags & ENV_FLAG_EXPOSURE) != 0u) {
-        exp_mul *= exp2(-lh.exposure_ev100);
     }
 
     // Studio grid background bypasses filmic curve for exact Workbench obsidian chrome match
-    bool want_sky = (has_g && ((pc.bda_sirius_globals[0].flags & SIRIUS_FLAG_OUTDOOR_SKY) != 0u)) || (lh.sky_mode != 0u);
     float3 col;
-    if (entity_id == 0u && !want_sky) {
+    if (entity_id == 0u && (input.flags_exposure.x & TONEMAP_SKY) == 0u) {
         col = saturate(hdr);
     } else {
         float3 lit = max(hdr, float3(0.0f, 0.0f, 0.0f));
-        if (has_ext && ext[0].vol_tex_slot < 4096u) {
-            float4 vol = g_bindless_textures[NonUniformResourceIndex(ext[0].vol_tex_slot)]
-                .SampleLevel(g_bindless_samplers[0], vp_uv, 0.0f);
-            if (!any(isnan(vol)) && !any(isinf(vol))) {
+        if (input.slots.y < 4096u) {
+            float2 vp_uv = saturate(frag_coord.xy * input.to_uv.xy + input.to_uv.zw);
+            float4 vol = g_bindless_textures[input.slots.y].SampleLevel(g_bindless_samplers[0], vp_uv, 0.0f);
+            if (all(abs(vol) <= 3.402823466e38f)) {
                 lit = lit * saturate(vol.a) + max(vol.rgb, float3(0.0f, 0.0f, 0.0f));
             }
         }
-        if (has_ext && ext[0].bloom_tex_slot < 4096u) {
-            float3 bloom = g_bindless_textures[NonUniformResourceIndex(ext[0].bloom_tex_slot)]
-                .SampleLevel(g_bindless_samplers[0], saturate(fb_uv), 0.0f).rgb;
-            if (!any(isnan(bloom)) && !any(isinf(bloom))) {
+        if (input.slots.z < 4096u) {
+            float3 bloom = g_bindless_textures[input.slots.z].SampleLevel(g_bindless_samplers[0], saturate(fb_uv), 0.0f).rgb;
+            if (all(abs(bloom) <= 3.402823466e38f)) {
                 lit += max(bloom, float3(0.0f, 0.0f, 0.0f)) * 0.048f;
             }
         }
-        col = apply_tonemap_srgb(lit * exp_mul, lh.tonemap_mode);
+        col = apply_tonemap_srgb(lit * exp_mul, input.slots.w);
         // R2 quasi-random dither eliminates 8-bit banding in skies & soft shafts
         float2 r2p = float2(px) + float2(float(pc.frame_index & 63u) * 1.6180339f, float((pc.frame_index * 3u) & 63u) * 1.3247179f);
         float dither = (frac(dot(r2p, float2(0.7548776662f, 0.5698402909f))) - 0.5f) * (1.0f / 255.0f);
@@ -168,7 +177,7 @@ float4 fs_tonemap(TonemapVSOut input, float4 frag_coord : SV_Position) : SV_Targ
         col = edge ? float3(0.10f, 0.78f, 0.56f) : lerp(col, float3(0.85f, 1.0f, 0.94f), 0.02f);
     }
 
-    if (has_ext && ext[0].swap_is_srgb != 0u) {
+    if (swap_is_srgb) {
         col = srgb_to_linear(col);
     }
     return float4(saturate(col), 1.0f);
