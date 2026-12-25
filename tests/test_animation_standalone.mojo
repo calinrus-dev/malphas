@@ -9,10 +9,15 @@ from animation import (
     CURVE_LINEAR,
     WRAP_CLAMP,
     WRAP_LOOP,
+    WRAP_PING_PONG,
     AnimClipAsset,
+    AnimCue,
+    AnimCueTrack,
     AnimStateMachine,
     BoneMask,
     BoneTransform,
+    CueKind,
+    CurveWrap,
     PoseBuffer,
     ScalarKeyframe,
     SkeletonAsset,
@@ -29,6 +34,7 @@ from animation import (
     anim_pose_make_additive,
     anim_solve_look_at_ik,
     anim_solve_two_bone_ik,
+    collect_cues_in_step,
     eval_scalar_curve,
     eval_transform_curve,
     skeleton_build_branch_mask,
@@ -37,6 +43,7 @@ from animation import (
     skeleton_required_bytes,
     skeleton_set_bone,
     verify_anim_core_layouts,
+    verify_cue_layouts,
     verify_curve_layouts,
 )
 from animation.rig_pool import verify_anim_layouts
@@ -522,6 +529,107 @@ def test_short_pose_skins_to_bind() raises:
     assert_almost_equal(skin[2].c1y, Float32(1.0), atol=1e-6)
     assert_almost_equal(skin[2].c3y, Float32(0.0), atol=1e-6)
     _ = buf.unsafe_ptr()
+
+
+def _cue(tag: Int, time_s: Float32) -> AnimCue:
+    return AnimCue(UInt64(tag), time_s, CueKind.audio.to_u32(), UInt32(tag), time_s)
+
+
+def _fired(times: List[Float32], wrap: CurveWrap) raises -> String:
+    """Tags fired by the steps between consecutive `times` on a 1 s clip, with `|` after each step."""
+    var storage = Array[AnimCue, 5](fill=_cue(0, 0.0))
+    var track = AnimCueTrack(Span(storage))
+    # Out of order: 1 at the start, 2 and 3 together, 4 at the end, 5 past it.
+    for cue in [_cue(4, 1.0), _cue(2, 0.5), _cue(5, 1.5), _cue(1, 0.0), _cue(3, 0.5)]:
+        assert_true(track.insert(cue))
+    var hits = Array[AnimCue, 32](fill=_cue(0, 0.0))
+    var text = String()
+    for i in range(1, len(times)):
+        var n = collect_cues_in_step(track, times[i - 1], times[i], 1.0, wrap, Span(hits))
+        for h in range(n):
+            text += String(hits[h].tag_hash)
+        text += "|"
+    return text
+
+
+def test_cue_track_insertion() raises:
+    verify_cue_layouts()
+    for kind in [CueKind.audio, CueKind.vfx, CueKind.gameplay, CueKind.custom]:
+        assert_true(CueKind.from_u32(kind.to_u32()) == kind)
+    assert_true(CueKind.from_u32(77) == CueKind.custom)
+
+    var storage = Array[AnimCue, 4](fill=_cue(0, 0.0))
+    var track = AnimCueTrack(Span(storage))
+    var inf = Float32(1e38) * Float32(10.0)
+    for bad in [Float32(-0.1), inf, inf - inf]:
+        assert_true(not track.insert(_cue(9, bad)))
+    for cue in [_cue(3, 0.75), _cue(1, 0.25), _cue(4, 0.75), _cue(2, 0.5)]:
+        assert_true(track.insert(cue))
+    assert_true(not track.insert(_cue(9, 0.1)))
+    for i in range(4):
+        assert_equal(track.storage[i].tag_hash, UInt64(i + 1))
+
+
+def test_cue_steps_by_wrap_mode() raises:
+    # Clamp: both ends fire once, also when the clock stops at the end or runs past it.
+    assert_equal(_fired([0.25, 0.75], WRAP_CLAMP), "23|")
+    assert_equal(_fired([0.0, 0.0, 0.5, 0.75, 1.0, 1.0, 1.25], WRAP_CLAMP), "|1|23|4|||")
+    assert_equal(_fired([-0.5, 0.0, 1.25, 2.0], WRAP_CLAMP), "|1234||")
+    assert_equal(_fired([1.0, 0.5, 0.0, -1.0], WRAP_CLAMP), "4|321||")
+
+    # Loop: the end of a cycle fires before the start of the next one.
+    assert_equal(_fired([0.75, 1.25], WRAP_LOOP), "41|")
+    assert_equal(_fired([0.75, 1.0, 1.25], WRAP_LOOP), "4|1|")
+    assert_equal(_fired([0.25, 3.25], WRAP_LOOP), "234123412341|")
+    assert_equal(_fired([1.25, 1.0, 0.75], WRAP_LOOP), "1|4|")
+    assert_equal(_fired([-0.25, 0.25], WRAP_LOOP), "41|")
+
+    # Ping-pong: each turn fires once and the way back runs in reverse order.
+    assert_equal(_fired([0.25, 1.75], WRAP_PING_PONG), "23432|")
+    assert_equal(_fired([0.75, 1.0, 1.25, 2.0, 2.25], WRAP_PING_PONG), "|4|32|1|")
+    assert_equal(_fired([0.0, 4.0], WRAP_PING_PONG), "123432123432|")
+    assert_equal(_fired([2.25, 1.75, 0.75], WRAP_PING_PONG), "1|234|")
+
+
+def test_cue_steps_split_without_loss() raises:
+    """Any split of a playback range fires the same cues as one step over it."""
+    var seed: UInt64 = 7
+    for wrap in [WRAP_CLAMP, WRAP_LOOP, WRAP_PING_PONG]:
+        for start in [Float32(-2.0), 0.0, 1000.0]:
+            for direction in [Float32(1.0), -1.0]:
+                var times: List[Float32] = [start]
+                var now = start
+                while abs(now - start) < 4.0:
+                    # Quarter steps land on the cues and on the seams, zero ones repeat a time.
+                    now += direction * Float32(Int(_random(seed) * 4.0)) * 0.25
+                    times.append(now)
+                var whole = _fired([start, now], wrap)
+                assert_equal(_fired(times, wrap).replace("|", ""), whole.replace("|", ""))
+
+
+def test_cue_output_and_time_bounds() raises:
+    var storage = Array[AnimCue, 2](fill=_cue(0, 0.0))
+    var track = AnimCueTrack(Span(storage))
+    var hits = Array[AnimCue, 4](fill=_cue(9, 0.0))
+    assert_equal(collect_cues_in_step(track, 0.0, 1e30, 1.0, WRAP_LOOP, Span(hits)), 0)
+    assert_true(track.insert(_cue(2, 1.0)))
+    var inf = Float32(1e38) * Float32(10.0)
+    # Only cues past the clip: a long step has nothing to fire.
+    assert_equal(collect_cues_in_step(track, 0.0, 1e30, 0.5, WRAP_LOOP, Span(hits)), 0)
+    for bad in [inf, inf - inf]:
+        assert_equal(collect_cues_in_step(track, 0.0, bad, 1.0, WRAP_LOOP, Span(hits)), 0)
+    assert_equal(collect_cues_in_step(track, 0.0, 1.0, 0.0, WRAP_CLAMP, Span(hits)), 0)
+    assert_equal(collect_cues_in_step(track, 0.0, 1e30, 1.0, WRAP_PING_PONG, Span(hits)), 4)
+
+    assert_true(track.insert(_cue(1, 0.0)))
+    hits[3] = _cue(9, 0.0)
+    assert_equal(collect_cues_in_step(track, 0.0, 9.0, 1.0, WRAP_LOOP, Span(hits)[:3]), 3)
+    # The earliest cues are kept and nothing is written past the span.
+    assert_equal(hits[0].tag_hash, 1)
+    assert_equal(hits[1].tag_hash, 2)
+    assert_equal(hits[2].tag_hash, 1)
+    assert_equal(hits[3].tag_hash, 9)
+    assert_equal(collect_cues_in_step(track, 0.0, 9.0, 1.0, WRAP_LOOP, Span(hits)[:0]), 0)
 
 
 def main() raises:
