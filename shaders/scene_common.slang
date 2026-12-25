@@ -6,7 +6,6 @@
 
 static const float PI          = 3.14159265358979323846f;
 static const float INV_FOUR_PI = 0.07957747154594766788f;
-static const float QUARTER_PI  = 0.78539816339744830962f;
 
 static const uint VIS_ENTITY_GPU_SWARM_BIT    = 0x80000000u;
 static const uint VIS_ENTITY_EDITOR_GIZMO_BIT = 0x40000000u;
@@ -527,9 +526,7 @@ float3 heatmap_sirius(float t) {
     return (t < 0.5f) ? lerp(a, b, t * 2.0f) : lerp(b, c, (t - 0.5f) * 2.0f);
 }
 
-// =========================================================================
 // Filmic Tone Mapping (AgX Punchy Default, ACES Filmic, Khronos Neutral)
-// =========================================================================
 float3 linear_to_srgb(float3 c) {
     float3 x = saturate(c);
     float3 lo = x * 12.92f;
@@ -661,8 +658,7 @@ float3 compute_vis_bary_safe(
     return float3(1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f);
 }
 
-// Turquin (2019) analytic multi-scattering GGX energy compensation factor (0 LUTs).
-// Exact Kulla-Conty / Turquin GGX multi-scattering energy compensation fitted to our
+// Kulla-Conty / Turquin (2019) GGX multi-scattering energy compensation fitted to our
 // 2,097,152-spp/texel CUDA Monte Carlo LUT (assets/luts/ggx_kulla_conty_128.bin, RMSE=0.00397).
 float3 eval_ggx_ms_compensation(float ndv, float roughness, float3 F0) {
     float r = saturate(roughness);
@@ -689,18 +685,17 @@ uint pack_half_gbuf_u32(float3 normal_w, float linear_depth) {
 float3 clarberg_decode_vis(float2 uv) {
     float2 s = uv * 2.0f - 1.0f;
     // A GPU that fuses 255 * (1 / 255) * 2 - 1 gets just over 1, and r below would be negative at the -Z pole.
-    float u = min(abs(s.x), 1.0f), v = min(abs(s.y), 1.0f);
-    bool lower = u + v > 1.0f;
-    if (lower) { float tmp = u; u = 1.0f - v; v = 1.0f - tmp; }
-    float r = u + v;
+    float2 a = min(abs(s), 1.0f);
+    // The fold at the diagonal keeps a.x - a.y. NVIDIA 580.82 miscompiles a swap of the two after spirv-opt.
+    float sum = a.x + a.y, skew = a.x - a.y;
+    bool lower = sum > 1.0f;
+    float r = lower ? 2.0f - sum : sum;
     // phi = t pi / 2 with t in [0, 1/2], mirrored about the diagonal.
-    float t = min(u, v) / max(r, 1e-30f);
-    float t2 = t * t;
+    float t = saturate(0.5f * (r - abs(skew)) / max(r, 1e-30f)), t2 = t * t;
     float sin_phi = t * (1.57079631f + t2 * (-0.64596294f + t2 * (0.0796759f + t2 * -0.00459229f)));
     float cos_phi = 1.0f - t2 * (1.23370054f + t2 * (-0.253669244f + t2 * (0.0208602885f + t2 * -9.04021671e-4f)));
-    float2 xy = (u >= v ? float2(cos_phi, sin_phi) : float2(sin_phi, cos_phi)) * (r * sqrt(max(0.0f, 2.0f - r * r)));
-    float z = 1.0f - r * r;
-    return normalize(float3((s.x < 0.0f) ? -xy.x : xy.x, (s.y < 0.0f) ? -xy.y : xy.y, lower ? -z : z));
+    float2 xy = (skew >= 0.0f ? float2(cos_phi, sin_phi) : float2(sin_phi, cos_phi)) * (r * sqrt(max(0.0f, 2.0f - r * r)));
+    return normalize(float3((s.x < 0.0f) ? -xy.x : xy.x, (s.y < 0.0f) ? -xy.y : xy.y, lower ? r * r - 1.0f : 1.0f - r * r));
 }
 
 bool unpack_half_gbuf_u32(uint packed, out float3 out_n, out float out_depth) {
