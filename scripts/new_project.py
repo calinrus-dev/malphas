@@ -26,112 +26,110 @@ PROJECT_MANIFEST = (
     b"height=720\n"
 )
 
-THIRD_PERSON_INIT = '''"""Third-person gameplay systems wired to sim_runtime.gameplay patterns."""
+THIRD_PERSON_INIT = '''"""Third-person character controller and spring-arm camera."""
 
-from .gameplay import (
-    ThirdPersonRuntimeState,
-    sync_camera_and_avatar,
-    tick,
-)
+from .gameplay import ThirdPersonPlayer, tick
 '''
 
-THIRD_PERSON_GAMEPLAY = '''"""Third-person starter systems following the Sanctum vertical-slice pattern."""
+THIRD_PERSON_GAMEPLAY = '''"""Third-person starter: a kinematic character controller and a spring-arm camera swept against the physics world."""
 
+from std.math import cos, sin
+from std.sys import size_of
 from ecs.archetype import INVALID_ENTITY, entity_index
-from scene.scene_refs import ROLE_MOVE, ROLE_SPIN, ecs_resolve_role
-from scene.scene_state import scene_state_get
-from ecs.slab import (
-    COL_YAW,
-    DIRTY_CH_EDITOR,
-    DIRTY_CH_RENDER,
-    DIRTY_CH_XFORM,
-    slab_col_f32,
-    slab_mark_row_epoch,
-)
-from ecs.world import EcsWorld, ecs_get_pos_checked, ecs_is_alive, ecs_set_local_pos
+from ecs.slab import COL_YAW, DIRTY_CH_EDITOR, DIRTY_CH_RENDER, DIRTY_CH_XFORM, slab_col_f32, slab_mark_row_epoch
+from ecs.world import EcsWorld, ecs_get_pos_checked, ecs_is_alive, ecs_register_resource, ecs_set_local_pos
+from gameplay import SpringArmCamera
 from input import InputActionMap
 from math.vec import Vec3f
-from sim_runtime import (
-    ThirdPersonCameraRig,
-    ThirdPersonController,
-    third_person_input_from_map,
-)
+from scene.gpu_slots import scene_resource
+from scene.scene_refs import ROLE_MOVE, ROLE_SPIN, ecs_has_role_binding, ecs_resolve_role
+from scene.scene_state import scene_set_camera
+from sim_runtime import ThirdPersonController, sim_body_of, sim_physics, third_person_input_from_map
+
+# Used while the scene binds no `spin` or `move` role. main.mscene ships without bindings.
+comptime STARTER_RELIC: UInt64 = 2
+comptime STARTER_AVATAR: UInt64 = 3
+# Character capsule, sized for the starter sphere. `CharacterConfig.humanoid()` uses 0.35 and 0.55.
+comptime AVATAR_RADIUS: Float32 = 0.65
+comptime AVATAR_HALF_HEIGHT: Float32 = 0.0
+comptime RELIC_TURN_RATE: Float32 = 0.85  # rad/s
+comptime PLAYER_RESOURCE_HASH: UInt64 = 0x5448495244504552  # "THIRDPER"
 
 
-struct ThirdPersonRuntimeState(Copyable, Movable):
-    """Lightweight handle holding third-person camera rig and avatar controller."""
+struct ThirdPersonPlayer(Copyable, Movable):
+    """Controller and camera state between ticks. Stored as a world resource, so a restart resets it."""
 
-    var camera: ThirdPersonCameraRig
     var controller: ThirdPersonController
+    var camera: SpringArmCamera
 
-    def __init__(out self):
-        self.camera = ThirdPersonCameraRig.default()
-        self.controller = ThirdPersonController.spawn(Vec3f(0.0, Float32(0.915), 0.0), True)
+    def __init__(out self, position: Vec3f):
+        self.controller = ThirdPersonController.spawn(position, grounded=False)
+        self.controller.cfg.char_cfg.radius = AVATAR_RADIUS
+        self.controller.cfg.char_cfg.half_height = AVATAR_HALF_HEIGHT
+        self.camera = SpringArmCamera(position)
 
 
-def sync_camera_and_avatar(
-    mut world: EcsWorld,
-    controller: ThirdPersonController,
-    camera: ThirdPersonCameraRig,
-):
-    """Applies controller position/facing and spring-arm camera state to the ECS world."""
-    var avatar = ecs_resolve_role(world, ROLE_MOVE)
-    if avatar != INVALID_ENTITY and ecs_is_alive(world, avatar):
-        var p = controller.body.position
-        ecs_set_local_pos(world, avatar, p.x, p.y, p.z)
-        var rec = world.entities()[unsafe_offset=Int(entity_index(avatar))]
-        if rec.slab_ptr != 0:
-            var row = Int(rec.row_in_slab)
-            slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=row] = controller.facing_yaw
-            slab_mark_row_epoch(
-                rec.slab_ptr, row, world.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR
-            )
-    camera.sync_to_ecs_camera(world)
+def _resolve(world: EcsWorld, role: UInt64, starter: UInt64) -> UInt64:
+    if ecs_has_role_binding(world, role):
+        return ecs_resolve_role(world, role)
+    return starter if ecs_is_alive(world, starter) else INVALID_ENTITY
+
+
+def _yaw(world: EcsWorld, entity: UInt64) -> Float32:
+    var rec = world.entities()[unsafe_offset=Int(entity_index(entity))]
+    return slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=Int(rec.row_in_slab)]
+
+
+def _set_yaw(mut world: EcsWorld, entity: UInt64, yaw: Float32):
+    var rec = world.entities()[unsafe_offset=Int(entity_index(entity))]
+    var row = Int(rec.row_in_slab)
+    slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=row] = yaw
+    slab_mark_row_epoch(rec.slab_ptr, row, world.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
 
 
 def tick(mut world: EcsWorld, keys: InputActionMap, dt: Float32):
-    """Fixed-step third-person tick entrypoint for Workbench Play and standalone Player."""
-    if dt <= Float32(0.0):
+    """Runs after the physics step of each frame, in Workbench Play and in the Player."""
+    if dt <= 0.0:
         return
+    var relic = _resolve(world, ROLE_SPIN, STARTER_RELIC)
+    if relic != INVALID_ENTITY:
+        comptime turn = Float32(6.28318530718)
+        var yaw = _yaw(world, relic) + dt * RELIC_TURN_RATE
+        _set_yaw(world, relic, yaw - turn if yaw >= turn else yaw)
+
+    var avatar = _resolve(world, ROLE_MOVE, STARTER_AVATAR)
+    var physics = sim_physics(world)
+    guard avatar != INVALID_ENTITY and physics else:
+        return
+    if not scene_resource[ThirdPersonPlayer](world, PLAYER_RESOURCE_HASH):
+        var start = Vec3f(0.0, 0.0, 0.0)
+        _ = ecs_get_pos_checked(world, avatar, start.x, start.y, start.z)
+        _ = ecs_register_resource(world, PLAYER_RESOURCE_HASH, size_of[ThirdPersonPlayer]())
+        scene_resource[ThirdPersonPlayer](world, PLAYER_RESOURCE_HASH).value()[] = ThirdPersonPlayer(start)
+
+    var player = scene_resource[ThirdPersonPlayer](world, PLAYER_RESOURCE_HASH).value()[].copy()
     var inp = third_person_input_from_map(keys)
-    var rig = ThirdPersonCameraRig.default()
-    var cam_st = scene_state_get(world)
-    rig.set_orbit_target(cam_st.cam_yaw + inp.orbit_yaw, cam_st.cam_pitch + inp.orbit_pitch)
-    rig.yaw = rig.target_yaw
-    rig.pitch = rig.target_pitch
+    player.camera.orbit(inp.orbit_yaw, inp.orbit_pitch)
+    var s = sin(player.camera.yaw)
+    var c = cos(player.camera.yaw)
+    # The host spawns a body for the avatar too, and both sweeps start inside it.
+    var own = sim_body_of(physics.value()[], avatar)
+    player.controller.step(physics.value()[], Vec3f(-s, 0.0, -c), Vec3f(c, 0.0, -s), inp, dt, own)
+    var at = player.controller.body.position
+    player.camera.update(physics.value()[], at, dt, own)
 
-    var avatar = ecs_resolve_role(world, ROLE_MOVE)
-    if avatar != INVALID_ENTITY and ecs_is_alive(world, avatar):
-        var x: Float32 = 0.0
-        var y: Float32 = 0.0
-        var z: Float32 = 0.0
-        if ecs_get_pos_checked(world, avatar, x, y, z):
-            var fwd = rig.forward_xz()
-            var right = rig.right_xz()
-            var speed = Float32(6.5) if inp.sprint else Float32(3.5)
-            var nx = x + (right.x * inp.move_x + fwd.x * inp.move_y) * speed * dt
-            var nz = z + (right.z * inp.move_x + fwd.z * inp.move_y) * speed * dt
-            ecs_set_local_pos(world, avatar, nx, y, nz)
-            rig.pivot = Vec3f(nx, y, nz) + rig.pivot_offset
-            rig.sync_to_ecs_camera(world)
-
-    var relic = ecs_resolve_role(world, ROLE_SPIN)
-    if relic != INVALID_ENTITY and ecs_is_alive(world, relic):
-        var rec = world.entities()[unsafe_offset=Int(entity_index(relic))]
-        if rec.slab_ptr != 0:
-            var row = Int(rec.row_in_slab)
-            var angles = slab_col_f32(rec.slab_ptr, COL_YAW)
-            var yaw = angles[unsafe_offset=row] + dt * Float32(0.85)
-            comptime turn = Float32(6.28318530718)
-            angles[unsafe_offset=row] = yaw - turn if yaw >= turn else yaw
-            slab_mark_row_epoch(
-                rec.slab_ptr, row, world.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR
-            )
+    ecs_set_local_pos(world, avatar, at.x, at.y, at.z)
+    _set_yaw(world, avatar, player.controller.facing_yaw)
+    var focus, distance = player.camera.orbit_view()
+    scene_set_camera(world, player.camera.view_yaw, player.camera.view_pitch, distance, focus.x, focus.y, focus.z)
+    scene_resource[ThirdPersonPlayer](world, PLAYER_RESOURCE_HASH).value()[] = player^
 '''
 
 THIRD_PERSON_README = """# Malphas Third-Person Project
 
-Scaffolded with the `third-person` template (following the `sanctum_demo` architecture).
+Scaffolded with the `third-person` template: a kinematic character controller and a spring-arm camera, both swept against the physics world. The [playable slice](https://github.com/calinrus-dev/malphas/tree/main/samples/playable_slice) builds a small game on the same controller and camera.
+
+WASD moves, Shift sprints, J jumps and the mouse orbits the camera. Space pauses.
 
 ## Quick Commands
 
@@ -142,12 +140,14 @@ malphas play .
 malphas pack . --profile release --out dist/game
 ```
 
+`dev` and `play` open the scene without compiling the systems. To run them in Workbench Play, launch `pixi run project-editor <this folder>` from a source checkout.
+
 ## Layout
 
-- `malphas.project` — Project manifest (`schema=1`).
-- `main.mscene` — Authored scene with `ROLE_MOVE` avatar and `ROLE_SPIN` relic.
-- `systems/gameplay.mojo` — Freestanding third-person controller & spring-arm camera rig wired to `sim_runtime`.
-- `assets/` — Project meshes, textures, and audio assets.
+- `malphas.project`: project manifest (`schema=1`).
+- `main.mscene`: starter scene. Its sphere is the avatar and its cube the relic until you bind the `move` and `spin` roles to other entities.
+- `systems/gameplay.mojo`: `ThirdPersonController` and `SpringArmCamera`, stepped against the host physics world.
+- `assets/`: project meshes, textures and audio.
 """
 
 VOXEL_INIT = '''"""GPU-first voxel gameplay systems for external Malphas projects."""
@@ -293,8 +293,9 @@ Point `MALPHAS_HOME` to an installed Malphas release bundle (or source checkout)
 
 ```bash
 export MALPHAS_HOME="$HOME/.local/lib/malphas"
-mojo run -I "$MALPHAS_HOME/packages" -I systems systems/gameplay.mojo
 ```
+
+The systems module has no `main` and imports engine modules outside those packages. To run it in Workbench Play, launch `pixi run project-editor <this folder>` from a source checkout.
 
 ## Layout
 

@@ -58,11 +58,9 @@ test-slice = "python3 -m unittest -v tests/test_playable_slice.py"
 test-bench = "python3 -m unittest discover -s tests -p 'test_*_bench.py'"
 test-abi = "python3 scripts/verify_abi.py --compile-pal"
 test-standalone = "python3 scripts/check_standalone_packages.py"
-test-audio-spatial = "mojo run --Werror -O0 -I packages tests/test_audio_spatial_standalone.mojo && mojo run --Werror -O3 -I packages tests/test_audio_spatial_standalone.mojo"
-test-behavior = "mojo run --Werror -O0 -I packages tests/test_behavior_standalone.mojo && mojo run --Werror -O3 -I packages tests/test_behavior_standalone.mojo"
 test-baker = "python3 scripts/malphas_baker.py --self-test && python3 scripts/malphas_baker.py --generate-showcase && python3 scripts/malphas_baker.py --inspect build/assets/showcase.mpak"
 test-packages = { cmd = "python3 scripts/package_dist.py --packages", depends-on = ["test-baker"] }
-test-ecs-api = "mojo run -O3 -I packages tests/test_ecs_api.mojo && mojo run -O3 -I packages tests/test_ecs_plugins_states.mojo && python3 -m unittest discover -s tests -p 'test_ecs_rejects.py'"
+test-ecs-api = "mojo run -O3 -I packages tests/test_ecs_api.mojo && mojo run -O3 -I packages tests/test_ecs_plugins_states.mojo && mojo run -O3 --Werror -I packages tests/test_ecs_signals.mojo && mojo run -O0 -I packages -I tests tests/test_ecs_differential.mojo && mojo run -O3 -I packages -I tests tests/test_ecs_differential.mojo && python3 -m unittest discover -s tests -p 'test_ecs_rejects.py'"
 test-physics-batch = "mojo run -O0 --Werror -I packages tests/test_physics_batch.mojo && mojo run -O3 --Werror -I packages tests/test_physics_batch.mojo && python3 -m unittest discover -s tests -p 'test_physics_batch_parity.py'"
 test-sim-batch = "mojo run -O0 --Werror -I packages examples/sim_batch/main.mojo && mojo run -O3 --Werror -I packages examples/sim_batch/main.mojo && mkdir -p build/sim_batch && mojo build -O3 --Werror --emit shared-lib -I packages examples/sim_batch/sim_batch.mojo -o build/sim_batch/libsim_batch.so && python3 examples/sim_batch/sim_batch.py build/sim_batch/libsim_batch.so"
 test-mojo = "mojo run -O0 -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_core.mojo"
@@ -72,7 +70,7 @@ test-export-profiles = "mojo run -O0 --Werror -I packages -I runtime tests/test_
 test-render-graph = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_render_graph.mojo"
 test-stress = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_ecs_stress.mojo"
 test-subsystems = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_subsystems.mojo && mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_gameplay_sanctum.mojo"
-test-gameplay = "mojo run -O0 --Werror --fp-mode contract=off -I packages -I modules -I runtime tests/test_gameplay_kit.mojo && mojo run -O3 --Werror --fp-mode contract=off -I packages -I modules -I runtime tests/test_gameplay_kit.mojo"
+test-gameplay = "mojo run -O0 --Werror --fp-mode contract=off -I packages -I modules -I runtime tests/test_gameplay_kit.mojo && mojo run -O3 --Werror --fp-mode contract=off -I packages -I modules -I runtime tests/test_gameplay_kit.mojo && mojo run -O3 --Werror -I packages -I modules -I runtime -I samples/playable_slice tests/test_playable_slice_arena.mojo"
 test-replay = "mojo run -I packages -I modules -I runtime tests/test_replay.mojo && mojo run -I packages -I modules -I runtime tests/test_replay_deterministic.mojo"
 test-audio = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_audio_integration.mojo"
 test-modal-synth = "mojo run -O3 -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_modal_synth.mojo"
@@ -95,7 +93,7 @@ build/verify/test_core_reload editor build/host-editor/libmalphas_core.*""", dep
 test-sdk = "python3 scripts/build_sdk.py --test"
 # CI runs the two halves of `test` on separate machines.
 test-tools = { depends-on = ["test-hygiene", "test-invariants", "test-contributions", "test-mcp", "test-footprint", "test-project", "test-project-systems", "test-project-parity", "test-bench", "test-abi", "test-standalone", "test-baker", "test-packages", "test-sdk", "test-core-reload"] }
-test-engine = { depends-on = ["test-ecs-api", "test-physics-batch", "test-sim-batch", "test-audio-spatial", "test-behavior", "test-mojo", "test-workbench", "test-export-profiles", "test-render-graph", "test-stress", "test-subsystems", "test-gameplay", "test-replay", "test-audio", "test-modal-synth", "test-outparam-safety", "test-skin-runtime"] }
+test-engine = { depends-on = ["test-ecs-api", "test-physics-batch", "test-sim-batch", "test-mojo", "test-workbench", "test-export-profiles", "test-render-graph", "test-stress", "test-subsystems", "test-gameplay", "test-replay", "test-audio", "test-modal-synth", "test-outparam-safety", "test-skin-runtime"] }
 test = { depends-on = ["test-tools", "test-engine"] }
 
 [dependencies]

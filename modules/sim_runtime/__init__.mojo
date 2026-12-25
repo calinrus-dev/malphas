@@ -25,7 +25,7 @@ from .gameplay import (
     third_person_input_from_map,
 )
 from .hud_resource import HUD_OVERLAY_QUADS, HudOverlay, sim_bind_hud_resource, sim_hud
-from .physics_resource import sim_bind_physics_resource, sim_physics
+from .physics_resource import sim_bind_physics_resource, sim_body_of, sim_physics
 from .project_manifest import (
     ProjectIo,
     ProjectManifest,

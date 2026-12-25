@@ -12,9 +12,16 @@ import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from itertools import product
 from pathlib import Path
 
+from run_workbench_tests import shards_in_memory
+
 ROOT = Path(__file__).resolve().parent.parent
+# Release builds use -O3. Lifetime and rounding defects can show at only one level.
+OPT_LEVELS = ("-O0", "-O3")
+# Peak memory of the largest suite at -O0 on Linux x86-64.
+SUITE_MIB = 2100
 
 MATH_SMOKE_MOJO = """\"\"\"Standalone smoke test for malphas_math (compiles with ONLY math/).\"\"\"
 
@@ -246,7 +253,10 @@ class StandalonePackage:
 
 PACKAGES: tuple[StandalonePackage, ...] = (
     StandalonePackage("malphas_math", "math", ("math",), None),
-    StandalonePackage("malphas_vfs", "vfs", ("vfs",), "tests/test_vfs_standalone.mojo"),
+    StandalonePackage(
+        "malphas_vfs", "vfs", ("vfs",), "tests/test_vfs_standalone.mojo",
+        more_tests=("tests/test_vfs_asset_server.mojo",),
+    ),
     StandalonePackage("malphas_input", "input", ("input",), "tests/test_input_standalone.mojo"),
     StandalonePackage("stolas_ui", "ui", ("ui",), "deps/stolas/tests/test_ui_standalone.mojo", "deps/stolas/src"),
     StandalonePackage("phoenix_audio", "phx_audio", ("phx_audio",), "deps/phoenix/tests/test_audio.mojo", "deps/phoenix/src"),
@@ -257,11 +267,11 @@ PACKAGES: tuple[StandalonePackage, ...] = (
     ),
     StandalonePackage(
         "malphas_physics", "physics", ("math", "physics"), "tests/test_physics_standalone.mojo",
-        more_tests=tuple(
-            f"tests/test_physics_{name}.mojo"
-            for name in (
-                "solver", "joints", "drives", "queries", "hull", "mesh", "snapshot", "threads", "character", "batch"
-            )
+        more_tests=(
+            "tests/test_physics_solver.mojo", "tests/test_physics_joints.mojo", "tests/test_physics_drives.mojo",
+            "tests/test_physics_queries.mojo", "tests/test_physics_hull.mojo", "tests/test_physics_mesh.mojo",
+            "tests/test_physics_snapshot.mojo", "tests/test_physics_threads.mojo", "tests/test_physics_character.mojo",
+            "tests/test_physics_batch.mojo",
         ),
     ),
     StandalonePackage("malphas_animation", "animation", ("math", "animation"), "tests/test_animation_standalone.mojo"),
@@ -322,9 +332,10 @@ def verify_package(root: Path, mojo_cmd: list[str], pkg_spec: StandalonePackage,
                 entries.append(run_dir / src_test.name)
                 shutil.copy2(src_test, entries[-1])
 
-        def run_entry(entry: Path) -> subprocess.CompletedProcess[str]:
+        def run_entry(job: tuple[Path, str]) -> subprocess.CompletedProcess[str]:
+            entry, level = job
             return subprocess.run(
-                [*mojo_cmd, "run", "-I", str(inc_dir), str(entry)],
+                [*mojo_cmd, "run", level, "--Werror", "-I", str(inc_dir), str(entry)],
                 cwd=str(tmp_root),
                 capture_output=True,
                 text=True,
@@ -332,9 +343,9 @@ def verify_package(root: Path, mojo_cmd: list[str], pkg_spec: StandalonePackage,
             )
 
         output = []
-        for res in list(pool.map(run_entry, entries)):  # No run may outlive its directory
+        for res in list(pool.map(run_entry, product(entries, OPT_LEVELS))):  # No run may outlive its directory
             if res.returncode != 0:
-                detail = (res.stdout + "\n" + res.stderr).strip()
+                detail = "\n".join((" ".join(res.args), res.stdout, res.stderr)).strip()
                 return False, time.perf_counter() - t0, detail
             output.append(res.stdout.strip())
         return True, time.perf_counter() - t0, ("\n".join(output).strip() or "ok")
@@ -358,8 +369,9 @@ def main() -> int:
     passed = 0
     failed_names: list[str] = []
 
-    # Each package has a thread that waits for its runs. The runs share one slot per CPU.
-    runs = ThreadPoolExecutor(getattr(os, "process_cpu_count", os.cpu_count)())
+    # Each package has a thread that waits for its runs. The runs share one slot per CPU, limited by free memory.
+    cpus = getattr(os, "process_cpu_count", os.cpu_count)()
+    runs = ThreadPoolExecutor(shards_in_memory(cpus, mib=SUITE_MIB))
     results = ThreadPoolExecutor(len(PACKAGES)).map(lambda spec: verify_package(root, mojo_cmd, spec, runs), PACKAGES)
     for idx, (pkg_spec, (ok, elapsed, detail)) in enumerate(zip(PACKAGES, results), start=1):
         deps_str = ", ".join(pkg_spec.allowed_pkgs)
