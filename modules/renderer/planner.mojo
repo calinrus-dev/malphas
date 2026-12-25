@@ -1,4 +1,5 @@
 from std.math import cos, sin, sqrt, tan
+from std.memory import pack_bits
 from std.sys import size_of
 from abi.host import (
     DispatchJobsFn,
@@ -21,13 +22,10 @@ from ecs.slab import (
     COL_YAW,
     COL_PACKED_META,
     COL_GPU_SLOT,
-    INVALID_GPU_SLOT,
     slab_header,
     slab_col_entity_ids,
     slab_col_f32,
     slab_col_u32,
-    unpack_material_id,
-    unpack_mesh_asset_id,
     pop_next_dirty_tile,
 )
 from ecs.archetype import Archetype
@@ -338,6 +336,23 @@ def project_world_to_screen(
 
 
 @always_inline
+def _quads_of_rows[dt: DType](
+    a: SIMD[dt, TILE_WIDTH], b: SIMD[dt, TILE_WIDTH], c: SIMD[dt, TILE_WIDTH], d: SIMD[dt, TILE_WIDTH]
+) -> Array[SIMD[dt, TILE_WIDTH], 4]:
+    """Transpose four columns. Element k holds (a, b, c, d) of row k in its low half and of row k + 4 in its high half."""
+    var ab_lo = a.shuffle[0, 8, 1, 9, 4, 12, 5, 13](b)
+    var ab_hi = a.shuffle[2, 10, 3, 11, 6, 14, 7, 15](b)
+    var cd_lo = c.shuffle[0, 8, 1, 9, 4, 12, 5, 13](d)
+    var cd_hi = c.shuffle[2, 10, 3, 11, 6, 14, 7, 15](d)
+    return [
+        ab_lo.shuffle[0, 1, 8, 9, 4, 5, 12, 13](cd_lo),
+        ab_lo.shuffle[2, 3, 10, 11, 6, 7, 14, 15](cd_lo),
+        ab_hi.shuffle[0, 1, 8, 9, 4, 5, 12, 13](cd_hi),
+        ab_hi.shuffle[2, 3, 10, 11, 6, 7, 14, 15](cd_hi),
+    ]
+
+
+@always_inline
 def _pack_slab_dirty_tiles[turned: Bool, ring_origin: MutOrigin](
     s_addr: UInt64,
     ring: Span[DirtyXformPacket, ring_origin],
@@ -353,8 +368,6 @@ def _pack_slab_dirty_tiles[turned: Bool, ring_origin: MutOrigin](
     """
     var hdr = slab_header(s_addr)
     var mask = hdr[].dirty_pos.changed_sim_mask | hdr[].dirty_ch2_render
-    if mask == 0:
-        return False
     var n_ent = Int(hdr[].entity_count)
     var eids = slab_col_entity_ids(s_addr)
     var wx = slab_col_f32(s_addr, COL_WORLD_X)
@@ -419,23 +432,28 @@ def _pack_slab_dirty_tiles[turned: Bool, ring_origin: MutOrigin](
             v_len2 = v_sx * v_sx + v_sy * v_sy + v_sz * v_sz
         var v_rad = sqrt(v_len2) * TileF32(0.5)
 
-        for lane in range(count_in_tile):
-            var r = o + lane
-            var gpu_slot = gs[unsafe_offset=r]
-            if gpu_slot != INVALID_GPU_SLOT and gpu_slot < max_gpu_slots:
-                var meta = mt[unsafe_offset=r]
-                var eid_low = UInt32(eids[unsafe_offset=r] & 0xFFFFFFFF)
-                ring[Int(emitted)] = DirtyXformPacket(
-                    v_c0x[lane], v_c0y[lane], v_c0z[lane],
-                    v_c1x[lane], v_c1y[lane], v_c1z[lane],
-                    v_c2x[lane], v_c2y[lane], v_c2z[lane],
-                    v_wx[lane], v_wy[lane], v_wz[lane],
-                    v_wx[lane], v_wy[lane], v_wz[lane], v_rad[lane],
-                    gpu_slot,
-                    unpack_mesh_asset_id(meta),
-                    unpack_material_id(meta),
-                    eid_low,
-                )
+        # INVALID_GPU_SLOT is the largest UInt32, so the bound rejects it too.
+        var v_gs = gs.unsafe_load[width=TILE_WIDTH](o)
+        var writes = UInt32(pack_bits(v_gs.lt(max_gpu_slots))) & ((UInt32(1) << UInt32(count_in_tile)) - 1)
+        var v_mt = mt.unsafe_load[width=TILE_WIDTH](o)
+        var v_eid = eids.unsafe_load[width=TILE_WIDTH](o).cast[DType.uint32]()
+        var q0 = _quads_of_rows(v_c0x, v_c0y, v_c0z, v_c1x)
+        var q1 = _quads_of_rows(v_c1y, v_c1z, v_c2x, v_c2y)
+        var q2 = _quads_of_rows(v_c2z, v_wx, v_wy, v_wz)
+        var q3 = _quads_of_rows(v_wx, v_wy, v_wz, v_rad)
+        var q4 = _quads_of_rows(v_gs, (v_mt >> 16) & 0xFFF, v_mt & 0xFFFF, v_eid)
+        comptime for lane in range(TILE_WIDTH):
+            if (writes >> UInt32(lane)) & 1 != 0:
+                comptime k = lane & 3
+                comptime half = lane & 4
+                var row = Pointer(to=ring[Int(emitted)]).unsafe_bitcast[Float32]()
+                comptime if half == 0:
+                    row.unsafe_store(0, q0[k].shuffle[0, 1, 2, 3, 8, 9, 10, 11](q1[k]))
+                    row.unsafe_store(8, q2[k].shuffle[0, 1, 2, 3, 8, 9, 10, 11](q3[k]))
+                else:
+                    row.unsafe_store(0, q0[k].shuffle[4, 5, 6, 7, 12, 13, 14, 15](q1[k]))
+                    row.unsafe_store(8, q2[k].shuffle[4, 5, 6, 7, 12, 13, 14, 15](q3[k]))
+                row.unsafe_bitcast[UInt32]().unsafe_store(16, q4[k].slice[4, offset=half]())
                 emitted += 1
         cleared_bits |= bit
         flushed_tiles += 1
@@ -470,7 +488,7 @@ def _pack_dirty_xform_packets_impl[ring_origin: MutOrigin](
         return 0
 
     for a in range(arch_count):
-        var arch = archetypes[unsafe_offset=a]
+        ref arch = archetypes[unsafe_offset=a]
         var renderable = (arch.comp_mask & req_mask) == req_mask
         var hidden = (arch.comp_mask & COMP_DISABLED) != 0
         var use_arr = arch.slab_ptrs_ptr != 0
@@ -492,19 +510,21 @@ def _pack_dirty_xform_packets_impl[ring_origin: MutOrigin](
             continue
         while (s_i < n_s) if use_arr else (cur != 0):
             var s_addr = arch_slab_ptrs(arch)[s_i] if use_arr else cur
-            var turn = BasisCols.of(archetypes.unsafe_offset(a), s_addr, basis_cid, -1)
-            var full: Bool
-            if turn.basis != 0 and not hidden:
-                full = _pack_slab_dirty_tiles[True](s_addr, ring, max_gpu_slots, hidden, turn, emitted, flushed_tiles)
-            else:
-                full = _pack_slab_dirty_tiles[False](s_addr, ring, max_gpu_slots, hidden, turn, emitted, flushed_tiles)
-            if full:
-                out_flushed_tiles = flushed_tiles
-                return emitted
+            var hdr = slab_header(s_addr)
+            if (hdr[].dirty_pos.changed_sim_mask | hdr[].dirty_ch2_render) != 0:
+                var turn = BasisCols.of(archetypes.unsafe_offset(a), s_addr, basis_cid, -1)
+                var full: Bool
+                if turn.basis != 0 and not hidden:
+                    full = _pack_slab_dirty_tiles[True](s_addr, ring, max_gpu_slots, hidden, turn, emitted, flushed_tiles)
+                else:
+                    full = _pack_slab_dirty_tiles[False](s_addr, ring, max_gpu_slots, hidden, turn, emitted, flushed_tiles)
+                if full:
+                    out_flushed_tiles = flushed_tiles
+                    return emitted
             if use_arr:
                 s_i += 1
             else:
-                cur = slab_header(s_addr)[].next_slab_ptr
+                cur = hdr[].next_slab_ptr
 
     out_flushed_tiles = flushed_tiles
     return emitted
