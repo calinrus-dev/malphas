@@ -1,8 +1,8 @@
-# Malphas ECS and Physics SDK for Linux
+# Malphas ECS, Physics and Navigation SDK for Linux
 
 Use the entity component system (ECS) to work directly with position and velocity
-arrays, the physics library to simulate bodies and query collisions, or both in
-one application. Each library exposes a C11 ABI. Applications using the binary
+arrays, the physics library to simulate bodies and query collisions, and the
+navigation library to find paths and steer crowds, alone or in one application. Each library exposes a C11 ABI. Applications using the binary
 archive run without Mojo, Vulkan, the editor or an engine checkout.
 
 **Target** · Linux with glibc and an x86-64-v3 CPU. This is an alpha SDK.
@@ -23,7 +23,7 @@ sha256sum --check SHA256SUMS
 ```
 
 Continue from the extracted directory containing `include/`, `lib/` and
-`examples/`. Pick any of the following clients. Each exercises both libraries.
+`examples/`. Pick any of the following clients. Each exercises ECS and physics.
 
 ### Python 3
 
@@ -74,6 +74,7 @@ destroy the underlying storage.
 | --- | --- | --- | --- |
 | ECS | `include/malphas/malphas_ecs.h` | `malphas-ecs` | `libmalphas_ecs.so` |
 | Physics | `include/malphas/malphas_physics.h` | `malphas-physics` | `libmalphas_physics.so` |
+| Navigation | `include/malphas/malphas_nav.h` | `malphas-nav` | `libmalphas_nav.so` |
 
 Link only the modules you use. Each world owns its own state.
 `user_entity_id` stores an application tag. Your application keeps the
@@ -269,6 +270,37 @@ factor. A few very wide bodies cost one bounds test per body and step. A world
 holds 16 candidate pairs and 24 contacts per body of its capacity; beyond that,
 pairs between moving bodies are dropped before pairs with fixed ones. Use a plane
 for an unbounded floor.
+
+## Find paths and steer a crowd
+
+The navigation library never allocates. Ask for the size of a grid or a crowd,
+create it inside your own buffer and free the buffer when you are done.
+
+```c
+const float corner[3] = {0, 0, 0}, lo[3] = {15, 0, 0}, hi[3] = {17, 2, 24};
+const float from[3] = {4, 0, 4}, to[3] = {28, 0, 4};
+MnavAgentShape agent = {.radius = 0.4f, .height = 1.8f, .step_height = 0.3f};
+uint64_t bytes = mnav_grid_required_bytes(64, 64);
+void *buffer = malloc(bytes);
+MnavGrid *grid = mnav_grid_create(64, 64, corner, 0.5f, buffer, bytes);
+mnav_grid_block_aabb(grid, lo, hi, &agent);
+mnav_grid_build(grid);
+
+float points[16][3];
+uint32_t count;
+if (mnav_find_path(grid, from, to, points[0], 16, &count) == MNAV_PATH_FOUND)
+    printf("%u turns\n", count);
+free(buffer);
+```
+
+Obstacles only add up. To remove one, create the grid again in the same buffer.
+After `mnav_grid_block_aabb`, searches and crowd steps return
+`MNAV_ERR_NOT_BUILT` until the next `mnav_grid_build`. A search returns how it
+ended: `MNAV_PATH_TRUNCATED` still leaves a usable prefix in the points.
+
+A crowd stores a path per agent. `mnav_crowd_set_goal` searches it,
+`mnav_crowd_step` moves every agent around the others and `mnav_crowd_view`
+borrows the position and velocity columns, which keep their address.
 
 ## Diagnose an integration
 

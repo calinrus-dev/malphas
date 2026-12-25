@@ -1,4 +1,4 @@
-//! Calls every declared export of both SDK libraries. `scripts/build_sdk.py` generates the
+//! Calls every declared export of the SDK libraries. `scripts/build_sdk.py` generates the
 //! `extern` block from the headers; the `repr(C)` mirrors below are checked against them by size.
 #![allow(non_camel_case_types, dead_code)]
 
@@ -42,6 +42,10 @@ struct MphysStats { body_count: u32, awake_count: u32, sleeping_count: u32, pair
 struct MphysCapsuleSweep { start: [f32; 3], end: [f32; 3], radius: f32, half_height: f32, ignore_body: u64 }
 #[repr(C)]
 struct MphysBodyColumns { columns: [*mut c_void; 16], high_water: u32, body_count: u32 }
+#[repr(C)]
+struct MnavAgentShape { radius: f32, height: f32, step_height: f32 }
+#[repr(C)]
+struct MnavCrowdView { pos_xz: *const f32, vel_xz: *const f32, path_count: *const i32, path_cursor: *const i32, count: u32, max_agents: u32 }
 
 include!(env!("SDK_FFI_RS"));
 
@@ -252,10 +256,30 @@ unsafe fn physics() {
     mphys_world_destroy(w);
 }
 
+unsafe fn nav() {
+    assert_eq!(mnav_abi_version(), 1);
+    let mut grid_buf = vec![0xA5u8; mnav_grid_required_bytes(32, 32) as usize];
+    let g = mnav_grid_create(32, 32, [0.0; 3].as_ptr(), 1.0, grid_buf.as_mut_ptr().cast(), grid_buf.len() as u64);
+    let (start, goal) = ([4.5f32, 0.0, 4.5], [28.5f32, 0.0, 4.5]);
+    assert_eq!(mnav_grid_block_aabb(g, [15.5, 0.0, 0.0].as_ptr(), [16.5, 2.0, 24.0].as_ptr(), &MnavAgentShape { radius: 0.4, height: 1.8, step_height: 0.3 }), 0);
+    assert!(mnav_grid_build(g) == 0 && *mnav_grid_cells(g).add(16) == 0xFFFF_FF00);
+    let (mut points, mut count) = ([[0.0f32; 3]; 8], 0);
+    assert_eq!(mnav_find_path(g, start.as_ptr(), goal.as_ptr(), points[0].as_mut_ptr(), 8, &mut count), 0);
+    assert_eq!(points[count as usize - 1], goal);
+    let mut crowd_buf = vec![0xA5u8; mnav_crowd_required_bytes(2, 8) as usize];
+    let c = mnav_crowd_create(2, 8, 2.5, 2.0, crowd_buf.as_mut_ptr().cast(), crowd_buf.len() as u64);
+    assert!(mnav_crowd_add(c, start.as_ptr(), 0.4, 4.0) == 0 && mnav_crowd_set_goal(c, g, 0, goal.as_ptr()) == 0);
+    assert!((0..1200).all(|_| mnav_crowd_step(c, g, 1.0 / 60.0) == 0));
+    let mut view: MnavCrowdView = zeroed();
+    assert_eq!(mnav_crowd_view(c, &mut view), 0);
+    assert!((*view.pos_xz - goal[0]).abs() < 0.1 && *view.path_cursor == *view.path_count);
+}
+
 fn main() {
     unsafe {
         ecs();
         physics();
+        nav();
     }
-    println!("PASS SDK RUST | every export of both libraries");
+    println!("PASS SDK RUST | every export of the three libraries");
 }

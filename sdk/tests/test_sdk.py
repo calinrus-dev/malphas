@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Calls every declared export of both SDK libraries through ctypes."""
+"""Calls every declared export of the SDK libraries through ctypes."""
 
 from __future__ import annotations
 
@@ -212,13 +212,38 @@ def test_physics(m: dict) -> None:
     m["mphys_world_destroy"](w)
 
 
+AgentShape = struct("AgentShape", ("radius", F32), ("height", F32), ("step_height", F32))
+CrowdView = struct("CrowdView", *[(n, PTR) for n in ("pos_xz", "vel_xz", "path_count", "path_cursor")],
+                   ("count", U32), ("max_agents", U32))
+
+
+def test_nav(m: dict, steps: int = 600) -> tuple[float, ...]:
+    """Two agents swap places around a wall. Returns where they end."""
+    grid_buf = C.create_string_buffer(m["mnav_grid_required_bytes"](32, 32))
+    crowd_buf = C.create_string_buffer(m["mnav_crowd_required_bytes"](2, 8))
+    g = m["mnav_grid_create"](32, 32, floats(0, 0, 0), 1, grid_buf, len(grid_buf))
+    c = m["mnav_crowd_create"](2, 8, 2.5, 2, crowd_buf, len(crowd_buf))
+    ends, shape = (floats(4.5, 0, 20.5), floats(28.5, 0, 20.5)), AgentShape(0.4, 1.8, 0.3)
+    assert m["mnav_grid_block_aabb"](g, floats(15.5, 0, 0), floats(16.5, 2, 24), C.byref(shape)) == 0
+    assert m["mnav_abi_version"]() == 1 and m["mnav_crowd_step"](c, g, 1 / 60) == -30 and m["mnav_grid_build"](g) == 0
+    assert (U32 * 1024).from_address(m["mnav_grid_cells"](g))[16] == 0xFFFFFF00
+    count, points, view = U32(), (F32 * 24)(), CrowdView()
+    assert m["mnav_find_path"](g, *ends, points, 8, C.byref(count)) == 0
+    assert points[3 * count.value - 3 : 3 * count.value] == list(ends[1])
+    for i in range(2):
+        assert m["mnav_crowd_add"](c, ends[i], 0.4, 4) == i and m["mnav_crowd_set_goal"](c, g, i, ends[1 - i]) == 0
+    assert all(m["mnav_crowd_step"](c, g, 1 / 60) == 0 for _ in range(steps))
+    assert m["mnav_crowd_view"](c, C.byref(view)) == 0 and view.count == 2
+    return tuple((F32 * 4).from_address(view.pos_xz))
+
+
 def main() -> int:
     sdk_dir = Path(sys.argv[1])
     ext = ".dylib" if platform.system() == "Darwin" else ".so"
     called: set[str] = set()
     declared: list[str] = []
-    for stem, header, test in (("ecs", "malphas_ecs.h", test_ecs), ("physics", "malphas_physics.h", test_physics)):
-        functions, names = bind(sdk_dir / f"libmalphas_{stem}{ext}", header, called)
+    for stem, test in (("ecs", test_ecs), ("physics", test_physics), ("nav", test_nav)):
+        functions, names = bind(sdk_dir / f"libmalphas_{stem}{ext}", f"malphas_{stem}.h", called)
         declared += names
         test(functions)
     assert set(declared) == called, f"never called: {sorted(set(declared) - called)}"
