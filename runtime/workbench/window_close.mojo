@@ -8,18 +8,17 @@ from ui.ui import UiRect, ui_id, ui_label, ui_overlay_begin, ui_overlay_end, ui_
 from workbench.commands import CMD_PLAY_STOP, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command
 from workbench.documents import FILE_SAVE_AS, begin_file_dialog, document_can_close, finish_file_dialog
 from workbench.play_session import content_dirty
-from workbench.recovery import CLOSE_CANCEL, CLOSE_DISCARD, CLOSE_SAVE, resolve_close
+from workbench.recovery import CloseChoice, resolve_close
 from workbench.state import EDITOR_MODE_EDIT, LOG_WARN, EditorWorldState, editor_set_status
 
 comptime FILE_CLOSE: UInt8 = 6
 comptime FILE_CLOSE_FAILED: UInt8 = 7
-comptime CLOSE_WAIT: UInt8 = 255
 comptime CLOSE_AFTER_SAVE_AS: UInt32 = 256
 
 
-def draw_close_dialog(mut state: EditorWorldState, w: Float32, h: Float32) -> UInt8:
+def draw_close_dialog(mut state: EditorWorldState, w: Float32, h: Float32) -> CloseChoice:
     if state.ui_ctx.input.key_pressed(UI_KEY_ESC):
-        return CLOSE_CANCEL
+        return CloseChoice.cancel
     var th = state.ui_ctx.theme
     var width = min(th.scaled(468), w - 2 * th.pad_md)
     var height = min(th.scaled(142), h - 2 * th.pad_md)
@@ -30,7 +29,7 @@ def draw_close_dialog(mut state: EditorWorldState, w: Float32, h: Float32) -> UI
     var row = (height - 2 * th.pad_sm) / 3
     var bw = (inner - 2 * th.pad_sm) / 3
     var failed = state.file_mode == FILE_CLOSE_FAILED
-    var choice = CLOSE_WAIT
+    var choice = CloseChoice.wait
     ui_overlay_begin(state.ui_ctx)
     ui_panel(state.ui_ctx, panel, th.bg_overlay, th.border, th.radius_lg, th.border_px, th.shadow_px)
     ui_label(state.ui_ctx, UiRect(x, y, inner, row), String("Save changes before closing?"), th.text_primary, th.font_md)
@@ -38,17 +37,17 @@ def draw_close_dialog(mut state: EditorWorldState, w: Float32, h: Float32) -> UI
     ui_label(state.ui_ctx, UiRect(x, y + row, inner, row), hint, th.warning if failed else th.text_secondary, th.font_sm)
     y += 2 * row
     if ui_toggle_pill(state.ui_ctx, ui_id("close_cancel"), UiRect(x, y, bw, row), String("Cancel"), False):
-        choice = CLOSE_CANCEL
+        choice = CloseChoice.cancel
     elif ui_toggle_pill(state.ui_ctx, ui_id("close_discard"), UiRect(x + bw + th.pad_sm, y, bw, row), String("Discard"), False):
-        choice = CLOSE_DISCARD
+        choice = CloseChoice.discard
     elif ui_toggle_pill(state.ui_ctx, ui_id("close_save"), UiRect(x + inner - bw, y, bw, row), String("Save"), True):
-        choice = CLOSE_SAVE
+        choice = CloseChoice.save
     ui_overlay_end(state.ui_ctx)
     return choice
 
 
 def _negotiate_close(
-    mut state: EditorWorldState, mut frame: FrameState, choice: UInt8,
+    mut state: EditorWorldState, mut frame: FrameState, choice: CloseChoice,
     alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ):
     var requested = (frame.frame_flags & FRAME_FLAG_CLOSE_REQUEST) != 0
@@ -60,14 +59,14 @@ def _negotiate_close(
                 frame.frame_flags |= FRAME_FLAG_CLOSE_APPROVED
         return
     if state.file_mode == FILE_CLOSE or state.file_mode == FILE_CLOSE_FAILED:
-        if choice == CLOSE_WAIT: return
+        if choice == CloseChoice.wait: return
         finish_file_dialog(state)
-        if choice == CLOSE_SAVE and state.document.untitled:
+        if choice == CloseChoice.save and state.document.untitled:
             begin_file_dialog(state, FILE_SAVE_AS)
             frame.frame_flags |= CLOSE_AFTER_SAVE_AS
         elif resolve_close(state, frame, choice, alloc_fn, free_fn):
             frame.frame_flags |= FRAME_FLAG_CLOSE_APPROVED
-        elif choice == CLOSE_SAVE:
+        elif choice == CloseChoice.save:
             state.file_mode = FILE_CLOSE_FAILED
         return
     if not requested: return
@@ -92,7 +91,7 @@ def _negotiate_close(
 
 
 def handle_close(
-    mut state: EditorWorldState, mut frame: FrameState, choice: UInt8,
+    mut state: EditorWorldState, mut frame: FrameState, choice: CloseChoice,
     alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ):
     _negotiate_close(state, frame, choice, alloc_fn, free_fn)

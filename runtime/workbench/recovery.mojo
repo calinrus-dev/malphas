@@ -13,9 +13,14 @@ from workbench.play_session import (
 from workbench.state import EDITOR_MODE_EDIT, LOG_WARN, EditorWorldState, editor_set_status
 from workbench.undo import current_revision
 
-comptime CLOSE_CANCEL: UInt8 = 0
-comptime CLOSE_SAVE: UInt8 = 1
-comptime CLOSE_DISCARD: UInt8 = 2
+
+enum CloseChoice(TrivialRegisterPassable, Equatable):
+    """Answer to the native close prompt. `wait` means the prompt has no answer yet."""
+
+    case wait
+    case cancel
+    case save
+    case discard
 
 
 struct RecoverySession(Copyable, Movable):
@@ -213,16 +218,14 @@ def draw_recovery_banner(
 
 
 def resolve_close(
-    mut state: EditorWorldState, frame: FrameState, choice: UInt8,
+    mut state: EditorWorldState, frame: FrameState, choice: CloseChoice,
     alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ) -> Bool:
     """Return permission to close. The host keeps ownership of the window and the prompt."""
-    if choice == CLOSE_CANCEL or state.mode != EDITOR_MODE_EDIT or state.file_mode != 0:
+    if state.mode != EDITOR_MODE_EDIT or state.file_mode != 0:
         return False
-    if choice == CLOSE_DISCARD:
-        return True
-    if choice != CLOSE_SAVE:
-        return False
-    if document_can_close(state):
-        return True
-    return scene_save_default(state, frame, alloc_fn, free_fn) == VFS_OK
+    match choice:
+        case CloseChoice.wait | CloseChoice.cancel: return False
+        case CloseChoice.discard: return True
+        case CloseChoice.save:
+            return document_can_close(state) or scene_save_default(state, frame, alloc_fn, free_fn) == VFS_OK

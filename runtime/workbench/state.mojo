@@ -119,9 +119,14 @@ comptime ASSET_FILTER_GEOM: UInt32 = 1
 comptime ASSET_FILTER_ORBS: UInt32 = 2
 comptime ASSET_FILTER_ARCH: UInt32 = 3
 
-comptime VP_DRAG_NONE: UInt32 = 0
-comptime VP_DRAG_ORBIT: UInt32 = 1
-comptime VP_DRAG_PAN: UInt32 = 2
+
+enum ViewportDrag(TrivialRegisterPassable, Equatable):
+    """Camera drag that owns the pointer in the viewport."""
+
+    case none
+    case orbit
+    case pan
+
 
 comptime FLY_KEY_W: UInt32 = 1 << 0
 comptime FLY_KEY_S: UInt32 = 1 << 1
@@ -191,7 +196,7 @@ struct EditorWorldState(Copyable, Movable):
     var gizmo_axis_sy: Float32
     var gizmo_axis2_sx: Float32
     var gizmo_axis2_sy: Float32
-    var vp_drag_mode: UInt32
+    var vp_drag_mode: ViewportDrag
     var vp_drag_last_x: Float32
     var vp_drag_last_y: Float32
     var systems_generation: UInt32
@@ -359,7 +364,7 @@ struct EditorWorldState(Copyable, Movable):
         self.gizmo_axis_sy = 0.0
         self.gizmo_axis2_sx = 0.0
         self.gizmo_axis2_sy = 1.0
-        self.vp_drag_mode = VP_DRAG_NONE
+        self.vp_drag_mode = ViewportDrag.none
         self.vp_drag_last_x = 0.0
         self.vp_drag_last_y = 0.0
         self.systems_generation = 0

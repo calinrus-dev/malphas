@@ -52,9 +52,7 @@ from workbench.state import (
     VIS_ENTITY_EDITOR_GIZMO_BIT,
     VIS_ENTITY_GPU_SWARM_BIT,
     VIS_ENTITY_ID_MASK,
-    VP_DRAG_NONE,
-    VP_DRAG_ORBIT,
-    VP_DRAG_PAN,
+    ViewportDrag,
     EditorWorldState,
     editor_set_status,
     fmt_f32,
@@ -153,28 +151,31 @@ def viewport_update_camera(mut state: EditorWorldState, vp: UiRect, dt_seconds: 
         if state.ui_ctx.input.mouse_pressed(UI_BTN_MIDDLE) or (
             state.ui_ctx.input.mouse_pressed(UI_BTN_RIGHT) and ((mods & UI_MOD_SHIFT) != 0 or is_2d)
         ):
-            state.vp_drag_mode = VP_DRAG_PAN
+            state.vp_drag_mode = ViewportDrag.pan
             state.vp_drag_last_x = mx
             state.vp_drag_last_y = my
             state.layout_dirty = 1
         elif state.ui_ctx.input.mouse_pressed(UI_BTN_RIGHT) or (
             state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT) and (mods & UI_MOD_ALT) != 0
         ):
-            state.vp_drag_mode = VP_DRAG_PAN if is_2d else VP_DRAG_ORBIT
+            state.vp_drag_mode = ViewportDrag.pan if is_2d else ViewportDrag.orbit
             state.vp_drag_last_x = mx
             state.vp_drag_last_y = my
             state.layout_dirty = 1
 
     # End drag on button release
-    if state.vp_drag_mode == VP_DRAG_ORBIT:
-        if not (state.ui_ctx.input.mouse_down(UI_BTN_RIGHT) or state.ui_ctx.input.mouse_down(UI_BTN_LEFT)):
-            state.vp_drag_mode = VP_DRAG_NONE
-    elif state.vp_drag_mode == VP_DRAG_PAN:
-        if not (state.ui_ctx.input.mouse_down(UI_BTN_MIDDLE) or state.ui_ctx.input.mouse_down(UI_BTN_RIGHT) or state.ui_ctx.input.mouse_down(UI_BTN_LEFT)):
-            state.vp_drag_mode = VP_DRAG_NONE
+    var held = state.ui_ctx.input.mouse_down(UI_BTN_RIGHT) or state.ui_ctx.input.mouse_down(UI_BTN_LEFT)
+    match state.vp_drag_mode:
+        case ViewportDrag.none: pass
+        case ViewportDrag.orbit:
+            if not held:
+                state.vp_drag_mode = ViewportDrag.none
+        case ViewportDrag.pan:
+            if not held and not state.ui_ctx.input.mouse_down(UI_BTN_MIDDLE):
+                state.vp_drag_mode = ViewportDrag.none
 
     # Apply active orbit / pan mouse delta
-    if state.vp_drag_mode != VP_DRAG_NONE:
+    if state.vp_drag_mode != ViewportDrag.none:
         var dx = mx - state.vp_drag_last_x
         var dy = my - state.vp_drag_last_y
         state.vp_drag_last_x = mx
@@ -186,7 +187,7 @@ def viewport_update_camera(mut state: EditorWorldState, vp: UiRect, dt_seconds: 
                 var units_per_px = (state.ortho_zoom * Float32(2.0)) / max(vp.h, Float32(1.0))
                 state.ortho_pan_x -= dx * units_per_px
                 state.ortho_pan_y += dy * units_per_px
-            elif state.vp_drag_mode == VP_DRAG_ORBIT:
+            elif state.vp_drag_mode == ViewportDrag.orbit:
                 var st = scene_state_get(state.ecs)
                 st.cam_yaw -= dx * Float32(0.0075)
                 st.cam_pitch = min(
@@ -220,7 +221,7 @@ def viewport_update_camera(mut state: EditorWorldState, vp: UiRect, dt_seconds: 
 
     # WASD + QE fly camera when RMB held (Godot/Unreal style)
     if (
-        state.vp_drag_mode == VP_DRAG_ORBIT
+        state.vp_drag_mode == ViewportDrag.orbit
         and state.keys_held_mask != 0
         and not state.ui_ctx.input.keyboard_consumed
     ):
@@ -499,7 +500,7 @@ def gizmo_interact_and_draw(
             var best_d = hit_thresh
             var best_axis = GIZMO_AXIS_NONE
 
-            if vp.contains(mx, my) and not state.ui_ctx.input.hover_consumed and state.vp_drag_mode == VP_DRAG_NONE:
+            if vp.contains(mx, my) and not state.ui_ctx.input.hover_consumed and state.vp_drag_mode == ViewportDrag.none:
                 if state.gizmo_mode == GIZMO_MODE_ROTATE:
                     # Two rings cross at each axis. The upright one wins there.
                     for k in range(3):

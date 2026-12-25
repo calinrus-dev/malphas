@@ -5,7 +5,7 @@ from abi.host import FRAME_FLAG_PROJECT, AllocPagesFn, FrameState, FreePagesFn
 from input import RawInputEvent
 from sim_runtime import ProjectIo, SystemsTick, sim_bind_host_swarm_resource, sim_tick_project_systems
 from workbench.commands import CMD_OPEN_PROJECT, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command
-from workbench.state import EditorWorldState, LOG_ERR, LOG_TEXT_CAP, LogLine, append_log_line, editor_set_status
+from workbench.state import EditorWorldState, LOG_ERR, LOG_TEXT_CAP, LogLine, ViewportDrag, append_log_line, editor_set_status
 
 
 def sync_project(mut state: EditorWorldState, mut frame: FrameState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn):
@@ -64,7 +64,7 @@ def tick_project(mut state: EditorWorldState, frame: FrameState):
     var service = matched.value()
     var dt = frame.dt_seconds
     state.play_keys.begin_frame(dt, frame.key_modifiers)
-    if state.ui_ctx.input.keyboard_consumed or state.vp_drag_mode != 0:
+    if state.ui_ctx.input.keyboard_consumed or state.vp_drag_mode != ViewportDrag.none:
         state.play_keys.release_all()
     elif frame.input_count > 0 and frame.input_events_ptr != 0:
         var raw = Pointer[RawInputEvent, ImmAnyOrigin](unsafe_from_address=Int(frame.input_events_ptr))

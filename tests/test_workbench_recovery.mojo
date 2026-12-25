@@ -12,8 +12,8 @@ from workbench.documents import (
     FILE_SAVE_AS, document_can_close, document_dirty, finish_file_dialog, submit_filename,
 )
 from workbench.play_session import pie_enter, scene_load_default
-from workbench.window_close import CLOSE_WAIT, FILE_CLOSE, FILE_CLOSE_FAILED, handle_close
-from workbench.recovery import CLOSE_CANCEL, CLOSE_DISCARD, CLOSE_SAVE, RecoverySession, resolve_close
+from workbench.window_close import FILE_CLOSE, FILE_CLOSE_FAILED, handle_close
+from workbench.recovery import CloseChoice, RecoverySession, resolve_close
 from workbench.state import EditorWorldState, editor_cycle_accent, editor_set_custom_accent
 from workbench.undo import undo_push
 from workbench.recovery import recovery_tick
@@ -26,9 +26,9 @@ from workbench.workspace_io import (
 
 
 def check_native_close(mut state: EditorWorldState, mut frame: FrameState) raises:
-    def request(mut s: EditorWorldState, mut f: FrameState, choice: UInt8 = CLOSE_WAIT) -> Bool:
+    def request(mut s: EditorWorldState, mut f: FrameState, choice: CloseChoice = CloseChoice.wait) -> Bool:
         f.frame_flags &= ~FRAME_FLAG_CLOSE_APPROVED
-        if choice == CLOSE_WAIT: f.frame_flags |= FRAME_FLAG_CLOSE_REQUEST
+        if choice == CloseChoice.wait: f.frame_flags |= FRAME_FLAG_CLOSE_REQUEST
         handle_close(s, f, choice, _test_alloc_pages, _test_free_pages)
         return (f.frame_flags & FRAME_FLAG_CLOSE_APPROVED) != 0
 
@@ -42,7 +42,7 @@ def check_native_close(mut state: EditorWorldState, mut frame: FrameState) raise
     state.ui_ctx.input.active_id = 0
     assert_true(not request(state, frame))
     assert_equal(state.file_mode, FILE_CLOSE)
-    assert_true(not request(state, frame, CLOSE_CANCEL))
+    assert_true(not request(state, frame, CloseChoice.cancel))
     assert_true(document_dirty(state))
     assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(24))
 
@@ -58,17 +58,17 @@ def check_native_close(mut state: EditorWorldState, mut frame: FrameState) raise
     assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(24))
     var writer = frame.io_table_ptr
     frame.io_table_ptr = 0
-    assert_true(not request(state, frame, CLOSE_SAVE))
+    assert_true(not request(state, frame, CloseChoice.save))
     assert_equal(state.file_mode, FILE_CLOSE_FAILED)
     assert_true(document_dirty(state))
     frame.io_table_ptr = writer
-    assert_true(request(state, frame, CLOSE_SAVE))
+    assert_true(request(state, frame, CloseChoice.save))
     assert_true(document_can_close(state))
 
     ecs_set_local_pos(state.ecs, eid, 42, 0, 0)
     assert_true(undo_push(state.undo, state.ecs, eid, _test_alloc_pages, _test_free_pages))
     assert_true(not request(state, frame))
-    assert_true(request(state, frame, CLOSE_DISCARD))
+    assert_true(request(state, frame, CloseChoice.discard))
     assert_equal(scene_load_default(state, frame, _test_alloc_pages, _test_free_pages), Int32(0))
     assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(24))
 
@@ -78,7 +78,7 @@ def check_native_close(mut state: EditorWorldState, mut frame: FrameState) raise
     scene_state_set(state.ecs, st_cam)
     for save in [False, True]:
         assert_true(not request(state, frame))
-        assert_true(not request(state, frame, CLOSE_SAVE))
+        assert_true(not request(state, frame, CloseChoice.save))
         assert_equal(state.file_mode, FILE_SAVE_AS)
         if save:
             state.cmd_palette_buf[0] = 65
@@ -87,7 +87,7 @@ def check_native_close(mut state: EditorWorldState, mut frame: FrameState) raise
             assert_true(submit_filename(state, frame, _test_alloc_pages, _test_free_pages))
         else:
             finish_file_dialog(state)
-        handle_close(state, frame, CLOSE_WAIT, _test_alloc_pages, _test_free_pages)
+        handle_close(state, frame, CloseChoice.wait, _test_alloc_pages, _test_free_pages)
         assert_equal((frame.frame_flags & FRAME_FLAG_CLOSE_APPROVED) != 0, save)
 
 
@@ -152,8 +152,8 @@ def check_crash_copy() raises:
     tick(next, frame, 200)
     assert_true(len(disk_read(copy)) > 0)
     frame.frame_flags |= FRAME_FLAG_CLOSE_REQUEST
-    handle_close(next, frame, CLOSE_WAIT, _test_alloc_pages, _test_free_pages)
-    handle_close(next, frame, CLOSE_SAVE, _test_alloc_pages, _test_free_pages)
+    handle_close(next, frame, CloseChoice.wait, _test_alloc_pages, _test_free_pages)
+    handle_close(next, frame, CloseChoice.save, _test_alloc_pages, _test_free_pages)
     assert_true((frame.frame_flags & FRAME_FLAG_CLOSE_APPROVED) != 0)
     assert_equal(len(disk_read(copy)), 0)
     editor_world_destroy(next, _test_free_pages)
@@ -193,12 +193,12 @@ def main() raises:
     assert_true(session.recover(state, frame, io, ptr, _test_alloc_pages, _test_free_pages))
     assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(-8))
     assert_true(document_dirty(state))
-    assert_true(not resolve_close(state, frame, CLOSE_CANCEL, _test_alloc_pages, _test_free_pages))
-    assert_true(not resolve_close(state, frame, CLOSE_SAVE, _test_alloc_pages, _test_free_pages))
-    assert_true(resolve_close(state, frame, CLOSE_DISCARD, _test_alloc_pages, _test_free_pages))
+    assert_true(not resolve_close(state, frame, CloseChoice.cancel, _test_alloc_pages, _test_free_pages))
+    assert_true(not resolve_close(state, frame, CloseChoice.save, _test_alloc_pages, _test_free_pages))
+    assert_true(resolve_close(state, frame, CloseChoice.discard, _test_alloc_pages, _test_free_pages))
     frame.io_table_ptr = UInt64(Int(Pointer(to=io)))
     tracker[unsafe_offset=4] = 0  # The one-file mock holds the recovery copy. No scene file exists yet.
-    assert_true(resolve_close(state, frame, CLOSE_SAVE, _test_alloc_pages, _test_free_pages))
+    assert_true(resolve_close(state, frame, CloseChoice.save, _test_alloc_pages, _test_free_pages))
     assert_true(document_can_close(state))
     check_native_close(state, frame)
 

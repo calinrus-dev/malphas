@@ -7,7 +7,8 @@ from abi.host import (
     FrameState, GpuTelemetry, HostIoTable, InputEvent, MESH_POOL_BUILTIN, VkCaps,
 )
 from ecs.archetype import entity_index
-from ecs.world import ecs_get_planar_leaf_ptr
+from ecs.world import ecs_get_component_field_range, ecs_get_planar_leaf_ptr, ecs_register_typed
+from math.vec import Vec3f
 from scene.scene_components import PRIM_CAMERA, PRIM_CUBE, PRIM_POINT_LIGHT, SceneCompIds, rhi_lookup_scene_comp_ids
 from scene.scene_state import scene_root, scene_state_get
 from test_core import (
@@ -24,6 +25,7 @@ from workbench.commands import (
     EditorCommand, editor_dispatch_command,
 )
 from workbench.inspector import inspector_read_field_f32
+from workbench.inspector_fields import FieldWidget, field_widget
 from workbench.state import EditorWorldState
 from workbench.ai_bridge import ai_execute_tool_json
 from workbench.scene_color import COLOR_ALBEDO, COLOR_EMISSION, COLOR_LIGHT, linear_channel, scene_color, srgb_byte
@@ -766,6 +768,31 @@ def _check_agent_attachments_parent_and_ellipsis(
                 assert_equal(glyph.glyph_or_tex_id, UInt32(46 - 32))
 
 
+@fieldwise_init
+struct ReflectedFields(Copyable, Movable):
+    var offset: Vec3f
+    var speed: Float32
+    var on: Bool
+    var hits: UInt32
+    var delta: Int32
+    var mask: UInt64
+
+
+def _check_reflected_widgets(mut state: EditorWorldState) raises:
+    var cid = ecs_register_typed[ReflectedFields](state.ecs, _test_alloc_pages, _test_free_pages)
+    var start = 0
+    var count = 0
+    assert_true(ecs_get_component_field_range(state.ecs, cid, start, count))
+    # Only the first axis starts a vector.
+    var expected = [
+        FieldWidget.vector, FieldWidget.number, FieldWidget.number, FieldWidget.number,
+        FieldWidget.checkbox, FieldWidget.integer, FieldWidget.integer, FieldWidget.unsupported,
+    ]
+    assert_equal(count, len(expected))
+    for i in range(count):
+        assert_true(field_widget(state.ecs, start, count, i) == expected[i])
+
+
 def main() raises:
     var track = _trk_begin()
     var state = EditorWorldState()
@@ -782,6 +809,7 @@ def main() raises:
     _check_tool_color_and_camera(state, frame, ids, cube_start[0], cube_start[1])
     _check_invalid_targets_and_prefab(state, frame, ids)
     _check_agent_attachments_parent_and_ellipsis(state, frame, ids, Int(mem))
+    _check_reflected_widgets(state)
     editor_world_destroy(state, _test_free_pages)
     _test_free_pages(mem, 16384 * 64)
     assert_equal(track[], track[unsafe_offset=1])
