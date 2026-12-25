@@ -132,14 +132,25 @@ static int glb_json_code_point(const GlbJson* j, uint32_t* pos, uint32_t* out) {
     return value >= smallest[extra] && value <= 0x10FFFFu && (value < 0xD800u || value > 0xDFFFu);
 }
 
+/* Printable ASCII that neither ends a string nor starts an escape. */
+static inline int glb_json_is_plain(char ch) {
+    return ch >= ' ' && ch <= '~' && ch != '"' && ch != '\\';
+}
+
 static int glb_json_string(GlbJson* j, GlbJsonToken* token) {
     uint32_t code = 0u;
+    uint32_t pos  = j->pos + 1u;
     token->type  = GLB_JSON_STRING;
-    token->start = ++j->pos;
-    while (j->pos < j->size && j->text[j->pos] != '"') {
-        if (!glb_json_code_point(j, &j->pos, &code)) return glb_json_fail(j, "invalid string");
+    token->start = pos;
+    for (;;) {
+        while (pos < j->size && glb_json_is_plain(j->text[pos])) ++pos;
+        j->pos = pos;
+        if (pos == j->size) return glb_json_fail(j, "unterminated string");
+        if (j->text[pos] == '"') break;
+        const int valid = glb_json_code_point(j, &pos, &code);
+        j->pos = pos;
+        if (!valid) return glb_json_fail(j, "invalid string");
     }
-    if (j->pos == j->size) return glb_json_fail(j, "unterminated string");
     token->end = j->pos++;
     return 1;
 }
@@ -281,13 +292,22 @@ static int glb_json_value(GlbJson* j, uint32_t depth) {
     return ok;
 }
 
+/* Every token but the root follows one of these characters. */
+static inline uint8_t glb_json_precedes_token(uint8_t ch) {
+    return (uint8_t)((ch == '[') | (ch == '{') | (ch == ',') | (ch == ':'));
+}
+
 /* Fills a zeroed *j. The caller frees j->tokens after success and failure alike. */
 static int glb_json_parse(GlbJson* j, const uint8_t* text, uint32_t size) {
-    /* Every token but the root follows one of these characters. */
     uint32_t capacity = 1u;
-    for (uint32_t i = 0u; i < size; ++i) {
-        capacity += text[i] == '[' || text[i] == '{' || text[i] == ',' || text[i] == ':';
+    uint32_t i        = 0u;
+    for (; size - i >= 64u; i += 64u) { /* GCC -O2 vectorizes only a constant trip count over a plain pointer */
+        const uint8_t* block = text + i;
+        uint8_t        found = 0u;
+        for (uint32_t k = 0u; k < 64u; ++k) found = (uint8_t)(found + glb_json_precedes_token(block[k]));
+        capacity += found;
     }
+    for (; i < size; ++i) capacity += glb_json_precedes_token(text[i]);
     j->text   = (const char*)text;
     j->size   = size;
     j->tokens = (GlbJsonToken*)glb_alloc(j, capacity, sizeof(GlbJsonToken));
@@ -305,9 +325,13 @@ static int glb_json_equals(const GlbJson* j, uint32_t token, const char* text) {
 
 /* Value token of key in an object, or 0 when absent. glTF gives a duplicated key its last value. */
 static uint32_t glb_json_get(const GlbJson* j, uint32_t object, const char* key) {
-    uint32_t found = 0u;
-    for (uint32_t t = object + 1u; t < j->tokens[object].next; t = j->tokens[t + 1u].next) {
-        if (glb_json_equals(j, t, key)) found = t + 1u;
+    const size_t   length = strlen(key);
+    const uint32_t end    = j->tokens[object].next;
+    uint32_t       found  = 0u;
+    for (uint32_t t = object + 1u; t < end; t = j->tokens[t + 1u].next) {
+        const GlbJsonToken* name = &j->tokens[t];
+        if ((size_t)(name->end - name->start) == length && j->text[name->start] == key[0]
+            && memcmp(j->text + name->start, key, length) == 0) found = t + 1u;
     }
     return found;
 }
