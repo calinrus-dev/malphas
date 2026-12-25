@@ -3,6 +3,7 @@
 // packets consumed by vkCmdDrawIndexedIndirectCount (<= 2 CPU draws per frame).
 
 static const uint VIS_ENTITY_EDITOR_GIZMO_BIT = 0x40000000u;
+static const uint CULL_DEFORMED_MESHES        = 2u; // CullHizPush.phase bit set by malphas_vk_hiz_record_cull
 
 [[vk::binding(2, 0)]]
 Texture2D<float> g_bindless_textures[];
@@ -35,6 +36,13 @@ struct GpuMeshAsset {
     uint64_t meshlet_bounds_bda;
     uint     index_count;
     uint     meshlet_count;
+};
+
+struct GpuMeshBounds32 {
+    float3 min_p;
+    uint   proxy_flags;
+    float3 max_p;
+    uint   open_faces;
 };
 
 struct DrawIndexedIndirectCmd {
@@ -83,9 +91,36 @@ uint evaluate_instance_visibility(GpuInstanceXform xf, GpuInstanceMeta meta) {
         return 1u;
     }
 
-    float3 center = xf.bound_sphere.xyz;
-    float  radius = max(xf.bound_sphere.w, 0.05f);
-    float4x4 vp   = pc.bda_camera->view_proj;
+    uint mesh_id = (meta.mesh_asset_id < 2048u) ? meta.mesh_asset_id : 0u;
+    uint64_t mb_bda = pc.bda_mesh_assets[mesh_id].meshlet_bounds_bda;
+    float4x4 vp = pc.bda_camera->view_proj;
+
+    // Clip-space center and half axes of the instance box. Skinning moves vertices out of the
+    // rest-pose box, so scenes with deformed meshes keep the looser cube around the sphere.
+    float4 center;
+    float4 axis_x;
+    float4 axis_y;
+    float4 axis_z;
+    bool use_box = false;
+    GpuMeshBounds32 box;
+    if ((pc.phase & CULL_DEFORMED_MESHES) == 0u && mb_bda != 0ULL) {
+        box = ((GpuMeshBounds32*)mb_bda)[0];
+        use_box = all(box.max_p >= box.min_p) && any(box.max_p > box.min_p);
+    }
+    if (use_box) {
+        float3 mid  = 0.5f * (box.min_p + box.max_p);
+        float3 ext  = 0.5f * (box.max_p - box.min_p);
+        center = mul(vp, float4(mul(xf.world_rel_cam, float4(mid, 1.0f)), 1.0f));
+        axis_x = mul(vp, float4(mul(xf.world_rel_cam, float4(ext.x, 0.0f, 0.0f, 0.0f)), 0.0f));
+        axis_y = mul(vp, float4(mul(xf.world_rel_cam, float4(0.0f, ext.y, 0.0f, 0.0f)), 0.0f));
+        axis_z = mul(vp, float4(mul(xf.world_rel_cam, float4(0.0f, 0.0f, ext.z, 0.0f)), 0.0f));
+    } else {
+        float radius = max(xf.bound_sphere.w, 0.05f);
+        center = mul(vp, float4(xf.bound_sphere.xyz, 1.0f));
+        axis_x = mul(vp, float4(radius, 0.0f, 0.0f, 0.0f));
+        axis_y = mul(vp, float4(0.0f, radius, 0.0f, 0.0f));
+        axis_z = mul(vp, float4(0.0f, 0.0f, radius, 0.0f));
+    }
 
     uint out_left   = 0u;
     uint out_right  = 0u;
@@ -103,12 +138,10 @@ uint evaluate_instance_visibility(GpuInstanceXform xf, GpuInstanceMeta meta) {
 
     [unroll]
     for (uint c = 0u; c < 8u; ++c) {
-        float3 ofs = float3(
-            ((c & 1u) != 0u) ? radius : -radius,
-            ((c & 2u) != 0u) ? radius : -radius,
-            ((c & 4u) != 0u) ? radius : -radius
-        );
-        float4 clip = mul(vp, float4(center + ofs, 1.0f));
+        float4 clip = center
+            + (((c & 1u) != 0u) ? axis_x : -axis_x)
+            + (((c & 2u) != 0u) ? axis_y : -axis_y)
+            + (((c & 4u) != 0u) ? axis_z : -axis_z);
         if (clip.x < -clip.w) out_left   += 1u;
         if (clip.x >  clip.w) out_right  += 1u;
         if (clip.y < -clip.w) out_bottom += 1u;
