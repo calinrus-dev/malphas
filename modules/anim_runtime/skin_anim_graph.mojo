@@ -4,9 +4,11 @@ from std.math import sqrt
 from std.sys import size_of
 from abi.host import AnimClipDesc, SkinDesc
 from math import Quat, Vec3f
+from math.vec import TILE_WIDTH, TileF32
 from animation import (
     ANIM_TRIGGER_NONE,
     ANIM_VELOCITY_STEP_S,
+    MAX_ANIM_BONES,
     MAX_ANIM_STATES,
     AnimStateMachine,
     BoneMask,
@@ -14,13 +16,15 @@ from animation import (
     PoseBuffer,
     SkeletonAsset,
     anim_pose_apply_additive,
-    anim_pose_blend_masked,
     anim_pose_make_additive,
     anim_solve_look_at_ik,
     anim_solve_two_bone_ik,
     anim_velocity_sample,
     skeleton_build_branch_mask,
 )
+from animation.skeleton import transpose_lanes
+
+comptime Float4 = SIMD[DType.float32, 4]
 
 comptime SKIN_PATH_TRANSLATION: UInt32 = 0
 comptime SKIN_PATH_ROTATION: UInt32 = 1
@@ -154,74 +158,91 @@ def skin_advance_clip_time(t: Float32, dt: Float32, speed: Float32, c: AnimClipD
     return _skin_sample_time(t, t + dt * speed, c)
 
 
-def _sample_channel(c: AnimClipDesc, ch: SkinChannel, t: Float32, mut out_v: SIMD[DType.float32, 4]):
-    var n = Int(ch.key_count)
-    if n <= 0 or c.times_ptr == 0 or c.values_ptr == 0:
-        return
-    var times = skin_desc_span[Float32](c, c.times_ptr, Int(c.keyframe_count)).unsafe_ptr()
-    var vals = skin_desc_span[Float32](c, c.values_ptr, Int(c.keyframe_count) * 4).unsafe_ptr()
-    var base = Int(ch.key_offset)
-    var i0 = base
-    var i1 = base
-    var alpha: Float32 = 0.0
-    if n > 1 and t > times[unsafe_offset=base]:
-        if t >= times[unsafe_offset=base + n - 1]:
-            i0 = base + n - 1
-            i1 = i0
-        else:
-            var lo = 0
-            var hi = n - 1
-            while lo + 1 < hi:
-                var mid = (lo + hi) >> 1
-                if times[unsafe_offset=base + mid] <= t:
-                    lo = mid
-                else:
-                    hi = mid
-            i0 = base + lo
-            i1 = base + hi
-            var dt = times[unsafe_offset=i1] - times[unsafe_offset=i0]
-            if dt > Float32(1e-6):
-                alpha = (t - times[unsafe_offset=i0]) / dt
-    var a0 = i0 * 4
-    var a1 = i1 * 4
-    var va = SIMD[DType.float32, 4](
-        vals[unsafe_offset=a0 + 0], vals[unsafe_offset=a0 + 1], vals[unsafe_offset=a0 + 2], vals[unsafe_offset=a0 + 3]
-    )
-    var vb = SIMD[DType.float32, 4](
-        vals[unsafe_offset=a1 + 0], vals[unsafe_offset=a1 + 1], vals[unsafe_offset=a1 + 2], vals[unsafe_offset=a1 + 3]
-    )
-    if ch.target_path == SKIN_PATH_ROTATION:
-        var dot = va[0] * vb[0] + va[1] * vb[1] + va[2] * vb[2] + va[3] * vb[3]
-        if dot < 0.0:
-            vb = -vb
-        var q = va * (Float32(1.0) - alpha) + vb * alpha
-        var nrm = sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3])
-        out_v = q * (Float32(1.0) / nrm) if nrm > Float32(1e-6) else SIMD[DType.float32, 4](0.0, 0.0, 0.0, 1.0)
-    else:
-        out_v = va * (Float32(1.0) - alpha) + vb * alpha
+@always_inline
+def _key_before[o: ImmOrigin](times: Pointer[Float32, o], n: Int, t: Float32) -> Int:
+    """Last key at or before `t`, which lies between the first and last of the `n` keys."""
+    var lo = 0
+    var left = n - 1
+    while left > 1:
+        var half = left >> 1
+        # Adding a product keeps the loop free of a branch that depends on the key times.
+        lo += half * Int(times[unsafe_offset=lo + half] <= t)
+        left -= half
+    return lo
+
+
+def _copy_bind_pose(skel: SkeletonAsset, mut pose: PoseBuffer):
+    pose.bone_count = min(Int(skel.bone_count), MAX_ANIM_BONES)
+    var dst = pose.bones.unsafe_ptr().unsafe_bitcast[Float32]()
+    # Bind columns are padded to 64 bytes and the pose holds a multiple of 8 bones, so the last tile fits in both.
+    for base in range(0, pose.bone_count, TILE_WIDTH):
+        var c = Array[TileF32, 10](fill=TileF32(0.0))
+        comptime for col in range(10):
+            c[col] = skel.bind_col(col).unsafe_ptr().unsafe_load[width=TILE_WIDTH](base)
+        var rows = Array[TileF32, TILE_WIDTH](uninitialized=True)
+        comptime for col in range(TILE_WIDTH):
+            rows[col] = c[col]
+        transpose_lanes[TILE_WIDTH](rows)
+        var scale_yz = c[8].interleave(c[9])
+        comptime for lane in range(TILE_WIDTH):
+            var o = (base + lane) * 10
+            dst.unsafe_store(o, rows.unsafe_ptr()[unsafe_offset=lane])
+            dst.unsafe_store(o + 8, scale_yz.slice[2, offset=lane * 2]())
 
 
 def skin_sample_clip_pose(skel: SkeletonAsset, c: AnimClipDesc, time_s: Float32, mut pose: PoseBuffer):
-    var jc = Int(skel.bone_count)
-    pose.reset_identity(jc)
-    for b in range(jc):
-        pose.set_bone(b, skel.bind_transform(b))
-    if c.channel_count == 0 or c.channels_ptr == 0:
+    _copy_bind_pose(skel, pose)
+    if c.channel_count == 0 or c.channels_ptr == 0 or c.times_ptr == 0 or c.values_ptr == 0:
         return
+    var all_times = skin_desc_span[Float32](c, c.times_ptr, Int(c.keyframe_count)).unsafe_ptr()
+    var vals = skin_desc_span[Float32](c, c.values_ptr, Int(c.keyframe_count) * 4).unsafe_ptr()
+    var bones = pose.bones.unsafe_ptr()
+    var prev_n = 0
+    var prev_k0 = 0
     for ch in skin_desc_span[SkinChannel](c, c.channels_ptr, Int(c.channel_count)):
         var j = Int(ch.joint_index)
-        if j >= jc:
+        if j >= pose.bone_count:
             continue
-        var v = SIMD[DType.float32, 4](0.0, 0.0, 0.0, 1.0)
-        _sample_channel(c, ch, time_s, v)
-        var bt = pose.get_bone(j)
+        var n = Int(ch.key_count)
+        var rotation = ch.target_path == SKIN_PATH_ROTATION
+        var v = Float4(0.0, 0.0, 0.0, 1.0)
+        if n > 0:
+            var times = all_times.unsafe_offset(Int(ch.key_offset))
+            var k0 = 0
+            var k1 = 0
+            var alpha: Float32 = 0.0
+            if n > 1 and time_s > times[]:
+                if time_s >= times[unsafe_offset=n - 1]:
+                    k0 = n - 1
+                    k1 = k0
+                else:
+                    # Channels of one clip often share their key times: try the segment of the previous one.
+                    k0 = prev_k0
+                    if n != prev_n or times[unsafe_offset=k0] > time_s or times[unsafe_offset=k0 + 1] <= time_s:
+                        k0 = _key_before(times, n, time_s)
+                    k1 = k0 + 1
+                    prev_n = n
+                    prev_k0 = k0
+                    var dt = times[unsafe_offset=k1] - times[unsafe_offset=k0]
+                    alpha = (time_s - times[unsafe_offset=k0]) / dt if dt > Float32(1e-6) else Float32(0.0)
+            var keys = vals.unsafe_offset(Int(ch.key_offset) * 4)
+            var va = keys.unsafe_load[width=4](k0 * 4)
+            var vb = keys.unsafe_load[width=4](k1 * 4)
+            if rotation:
+                vb = Float4((va * vb).reduce_add()).lt(Float4(0.0)).select(-vb, vb)
+            # A transition divides the difference of two samples by 1/1024 s, which amplifies a change in the
+            # rounding of this product or of the norm.
+            v = vb.fma(Float4(alpha), va * (Float32(1.0) - alpha))
+            if rotation:
+                var sq = v * v
+                var nrm = sqrt(sq[0] + sq[1] + sq[2] + sq[3])
+                v = v * (Float32(1.0) / nrm) if nrm > Float32(1e-6) else Float4(0.0, 0.0, 0.0, 1.0)
         if ch.target_path == SKIN_PATH_TRANSLATION:
-            bt.pos = Vec3f(v[0], v[1], v[2])
-        elif ch.target_path == SKIN_PATH_ROTATION:
-            bt.rot = Quat(v[0], v[1], v[2], v[3])
+            bones[unsafe_offset=j].pos = Vec3f(v[0], v[1], v[2])
+        elif rotation:
+            bones[unsafe_offset=j].rot = Quat(v[0], v[1], v[2], v[3])
         elif ch.target_path == SKIN_PATH_SCALE:
-            bt.scale = Vec3f(v[0], v[1], v[2])
-        pose.set_bone(j, bt)
+            bones[unsafe_offset=j].scale = Vec3f(v[0], v[1], v[2])
 
 
 def skin_graph_init_default_fsm(mut g: SkinGraphSlot, clip_count: UInt32):
@@ -312,7 +333,8 @@ def skin_graph_apply_post_base(skel: SkeletonAsset, d: SkinDesc, g: SkinGraphSlo
         skin_sample_clip_pose(skel, lc, g.layer.time_s, layer_pose)
         var mask = BoneMask(jc)
         skeleton_build_branch_mask(skel, Int(g.layer.root_bone), mask)
-        var out_pose = PoseBuffer(0)
+        var weights = mask.weights.unsafe_ptr()
+        var bones = pose.bones.unsafe_ptr()
         if g.layer.additive != 0:
             var ref_pose = PoseBuffer(0)
             skin_sample_clip_pose(skel, lc, Float32(0.0), ref_pose)
@@ -320,10 +342,15 @@ def skin_graph_apply_post_base(skel: SkeletonAsset, d: SkinDesc, g: SkinGraphSlo
             anim_pose_make_additive(layer_pose, ref_pose, delta)
             var add_full = PoseBuffer(0)
             anim_pose_apply_additive(pose, delta, g.layer.weight, add_full)
-            anim_pose_blend_masked(pose, add_full, mask, Float32(1.0), out_pose)
+            for b in range(add_full.bone_count):
+                if weights[unsafe_offset=b] > 0.0:
+                    bones[unsafe_offset=b] = add_full.bones.unsafe_ptr()[unsafe_offset=b]
         else:
-            anim_pose_blend_masked(pose, layer_pose, mask, g.layer.weight, out_pose)
-        pose = out_pose^
+            var full = g.layer.weight >= Float32(0.99999)
+            for b in range(min(pose.bone_count, layer_pose.bone_count)):
+                if weights[unsafe_offset=b] > 0.0:
+                    var top = layer_pose.bones.unsafe_ptr()[unsafe_offset=b]
+                    bones[unsafe_offset=b] = top if full else bones[unsafe_offset=b].lerp(top, g.layer.weight)
 
     guard g.ik.weight > Float32(1e-4) else:
         return
