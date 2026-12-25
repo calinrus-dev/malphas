@@ -1,5 +1,5 @@
 // SiriusPost: Quarter-Res (270p @ 1080p) Volumetric Sun Shafts.
-// 8-step blue-noise jittered ray-march with a shadow ray per pair of steps + Henyey-Greenstein phase (g = 0.72) +
+// Blue-noise jittered ray-march of 8 steps (from 2 on Tier-1) with a shadow ray per pair of steps + Henyey-Greenstein phase (g = 0.72) +
 // Tier-1 HW RayQuery / Tier-0 SDF Clipmap visibility + motion-reprojected temporal EMA.
 
 #include "scene_common.slang"
@@ -73,10 +73,12 @@ float trace_vol_sun_vis(float3 p, float3 sun_dir) {
     return (rq.CommittedStatus() == COMMITTED_NOTHING) ? 1.0f : 0.0f;
 #else
     if (tpc.bda_sdf_clipmap == 0ULL) return 1.0f;
+    if (((SdfClipmapHeader64*)tpc.bda_sdf_clipmap)[0].flags == 0u) return 1.0f;
+    SdfField field = sdf_field(tpc.bda_sdf_clipmap);
     float t = 0.25f;
     for (uint s = 0u; s < 12u; ++s) {
         uint cas;
-        float d = sample_sdf(tpc.bda_sdf_clipmap, p + sun_dir * t, cas);
+        float d = sample_sdf(field, p + sun_dir * t, cas);
         if (d < 0.08f) return 0.0f;
         t += max(d, 0.35f);
         if (t > 48.0f) break;
@@ -148,10 +150,17 @@ void cs_volumetrics(uint3 tid : SV_DispatchThreadID) {
     float  base_den  = (lh.fog_density > 1e-5f) ? clamp(lh.fog_density, 0.001f, 0.08f) : max(tpc.param0, 0.0038f);
     float  phase     = henyey_greenstein(dot(rd, sun_dir), clamp(tpc.param1, 0.2f, 0.88f));
 
-    const uint STEPS = 8u;
+    const uint MAX_STEPS = 8u;
     float t_start  = 0.65f;
     float march_len = max(max_dist - t_start, 0.0f);
-    float step_len  = march_len / float(STEPS);
+    uint  steps     = MAX_STEPS;
+#ifdef USE_HW_RAY_QUERY
+    // Away from the sun, take as many pairs as keep each no longer than on a sky ray. Toward the sun the phase
+    // amplifies the noise of a short march, so it keeps every step.
+    float max_pair  = (38.0f - t_start) * 2.0f / float(MAX_STEPS);
+    if (phase < 0.04f) steps = 2u * clamp(uint(ceil(march_len / max_pair)), 1u, MAX_STEPS / 2u);
+#endif
+    float step_len  = march_len / float(steps);
     float jitter    = lut_stbn_scalar(ext_bda, tid.xy, tpc.frame_index, 2u, ign_vol(float2(tid.xy), tpc.frame_index));
     float vol_time  = float(tpc.frame_index) * max(tpc.dt_seconds, 0.004f);
 
@@ -162,7 +171,8 @@ void cs_volumetrics(uint3 tid : SV_DispatchThreadID) {
         // upsampling average both.
         float traced = float((tid.x + tid.y + tpc.frame_index) & 1u) * step_len;
         float vis    = 0.0f;
-        for (uint i = 0u; i < STEPS; ++i) {
+        [unroll] for (uint i = 0u; i < MAX_STEPS; ++i) {
+            if (i >= steps) break;
             float t = t_start + (float(i) + jitter) * step_len;
             float3 ps = cam_pos + rd * t;
             if ((i & 1u) == 0u) vis = trace_vol_sun_vis(ps + rd * traced, sun_dir);
