@@ -1,9 +1,12 @@
-"""Standalone isolated verification test for `malphas_animation` (depends ONLY on `math`, zero FFI)."""
+"""Standalone isolated verification test for `malphas_animation` (depends ONLY on `math`)."""
 
 from std.collections import List
+from std.ffi import external_call
 from std.math import cos, sin
+from std.memory import OpaquePointer
 from std.testing import TestSuite, assert_almost_equal, assert_equal, assert_true
 from math import HALF_PI, Mat3x4, Quat, Vec3f
+from math.xform import FrustumSIMD
 from animation import (
     CURVE_CUBIC_HERMITE,
     CURVE_LINEAR,
@@ -46,7 +49,18 @@ from animation import (
     verify_cue_layouts,
     verify_curve_layouts,
 )
-from animation.rig_pool import verify_anim_layouts
+from animation.rig_pool import (
+    AnimRigPool,
+    anim_cull_rigs_frustum_simd,
+    anim_evaluate_visible_rigs_simd,
+    anim_pool_destroy,
+    anim_pool_init,
+    anim_pool_palettes,
+    anim_pool_set_rig,
+    anim_rig_palette_slot,
+    verify_anim_layouts,
+)
+from animation.skeleton import anim_clip_destroy, anim_clip_init, skeleton_destroy, skeleton_init
 
 
 def _angle_between(a: Quat, b: Quat) -> Float32:
@@ -630,6 +644,93 @@ def test_cue_output_and_time_bounds() raises:
     assert_equal(hits[2].tag_hash, 1)
     assert_equal(hits[3].tag_hash, 9)
     assert_equal(collect_cues_in_step(track, 0.0, 9.0, 1.0, WRAP_LOOP, Span(hits)[:0]), 0)
+
+
+def _alloc(size_bytes: UInt64, align_bytes: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
+    return OpaquePointer[MutUntrackedOrigin](
+        unsafe_from_address=external_call["aligned_alloc", Int](UInt64(align_bytes), size_bytes)
+    )
+
+
+def _free(ptr: OpaquePointer[MutUntrackedOrigin], size_bytes: UInt64) abi("C"):
+    external_call["free", NoneType](ptr)
+
+
+def _check_rig_pool(n_bones: Int, n_keys: Int, n_rigs: Int, looping: Bool) raises:
+    """The batched pool against one `anim_clip_sample_pose` and FK pass per rig."""
+    var rng: UInt64 = 7
+    var skel = SkeletonAsset.empty()
+    assert_true(skeleton_init(skel, _alloc, n_bones))
+    var clip = AnimClipAsset.empty()
+    assert_true(anim_clip_init(clip, _alloc, n_bones, n_keys, 1.5, looping))
+    for b in range(n_bones):
+        var parent = -1 if b % 9 == 0 else b - 1 - b % 2
+        assert_true(skeleton_set_bone(skel, b, Int16(parent), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0))
+        for k in range(n_keys):
+            var q = Quat(_random(rng) - 0.5, _random(rng) - 0.5, _random(rng) - 0.5, _random(rng) - 0.5).normalized()
+            assert_true(anim_clip_set_keyframe(
+                clip, k, b, _random(rng), _random(rng), _random(rng), q.x, q.y, q.z, q.w,
+                0.9 + _random(rng) * 0.2, 0.9 + _random(rng) * 0.2, 0.9 + _random(rng) * 0.2,
+            ))
+    var pool = AnimRigPool.empty()
+    assert_true(anim_pool_init(pool, _alloc, n_rigs, n_bones))
+    var times = List[Float32]()
+    for r in range(n_rigs):
+        times.append(_random(rng) * 4.0 - 1.0)
+        var x = Float32(100.0 if r % 3 == 1 else 0.0)
+        assert_true(anim_pool_set_rig(pool, r, times[r], 0, x - 1.0, -1.0, -1.0, x + 1.0, 1.0, 1.0))
+    var box = FrustumSIMD.from_planes(
+        1.0, 0.0, 0.0, 9.0, -1.0, 0.0, 0.0, 9.0, 0.0, 1.0, 0.0, 9.0,
+        0.0, -1.0, 0.0, 9.0, 0.0, 0.0, 1.0, 9.0, 0.0, 0.0, -1.0, 9.0,
+    )
+    var visible = anim_cull_rigs_frustum_simd(pool, box)
+    assert_equal(Int(visible), n_rigs - (n_rigs + 1) // 3)
+    assert_equal(anim_evaluate_visible_rigs_simd(pool, skel, clip, anim_pool_palettes(pool)), visible)
+
+    var pose = PoseBuffer(0)
+    var model = List[Mat3x4](length=n_bones, fill=Mat3x4.identity())
+    var skin = List[Mat3x4](length=n_bones, fill=Mat3x4.identity())
+    var got = anim_pool_palettes(pool).unsafe_bitcast[Float32]()
+    var next_slot = 0
+    for r in range(n_rigs):
+        if r % 3 == 1:
+            assert_equal(anim_rig_palette_slot(pool, r), -1)
+            continue
+        assert_equal(anim_rig_palette_slot(pool, r), Int32(next_slot))
+        anim_clip_sample_pose(clip, times[r], pose)
+        anim_compute_skin_palette(skel, pose, Span(model), Span(skin))
+        var want = model.unsafe_ptr().unsafe_bitcast[Float32]()
+        for i in range(n_bones * 12):
+            assert_almost_equal(got[unsafe_offset=next_slot * n_bones * 12 + i], want[unsafe_offset=i], atol=2e-5)
+        next_slot += 1
+    anim_pool_destroy(pool, _free)
+    anim_clip_destroy(clip, _free)
+    skeleton_destroy(skel, _free)
+
+
+def test_rig_pool_matches_single_rig_path() raises:
+    # Bone counts around the four-bone emission and 16-bone sampling blocks, rig counts with a partial last batch.
+    for n_bones in [1, 3, 4, 17, 64]:
+        _check_rig_pool(n_bones, 2, 50, True)
+        _check_rig_pool(n_bones, 5, 29, False)
+
+
+def test_one_shot_clock_stops_at_the_last_exit_of_its_state() raises:
+    var fsm = AnimStateMachine()
+    for _ in range(3):
+        _ = fsm.add_state(0, 1.0, False)
+    _ = fsm.add_transition(0, 1, trigger_id=1, exit_time_norm=3.0)
+    _ = fsm.add_transition(1, 2, trigger_id=2, exit_time_norm=5.0)
+    for _ in range(10):
+        assert_true(not fsm.step(1.0, 1.0, 1.0, False))
+    assert_almost_equal(fsm.current_time_s, Float32(3.0))
+    _ = fsm.add_transition(-1, 2, trigger_id=3, exit_time_norm=4.0)
+    assert_true(not fsm.step(0.5, 1.0, 1.0, False))
+    assert_true(not fsm.step(0.5, 1.0, 1.0, False))
+    assert_almost_equal(fsm.current_time_s, Float32(4.0))
+    fsm.trigger(3)
+    assert_true(fsm.step(0.5, 1.0, 1.0, False))
+    assert_equal(fsm.current_state, 2)
 
 
 def main() raises:

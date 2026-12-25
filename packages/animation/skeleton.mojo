@@ -31,6 +31,62 @@ def _zero_u64_bytes(addr: UInt64, n_bytes: UInt64):
         p[unsafe_offset=i] = 0
 
 
+@always_inline
+def _zip_mask[W: Int, run: Int, half: Int]() -> Array[SIMDLength, W]:
+    """Interleaves runs of `run` floats from one half of each 128-bit lane of two vectors."""
+    var m = Array[SIMDLength, W](fill=0)
+    for i in range(W):
+        var k = i & 3
+        var from_b = (k // run) & 1
+        var pos = k // 2 if run == 1 else k % 2
+        m[i] = SIMDLength((i & ~3) + half * 2 + pos + from_b * W)
+    return m^
+
+
+@always_inline
+def _lane_mask[W: Int, odd: Int]() -> Array[SIMDLength, W]:
+    """Concatenates the even or the odd 128-bit lanes of two vectors."""
+    var m = Array[SIMDLength, W](fill=0)
+    for i in range(W):
+        m[i] = SIMDLength(((i // 4) * 2 + odd) * 4 + (i & 3))
+    return m^
+
+
+@always_inline
+def transpose_lanes[W: Int](mut m: Array[SIMD[DType.float32, W], W]):
+    """In-place transpose of 8x8 or 16x16 floats."""
+    comptime assert W == 8 or W == 16
+    var p = m.unsafe_ptr()
+    comptime for g in range(0, W, 4):
+        var a = p[unsafe_offset=g]
+        var b = p[unsafe_offset=g + 1]
+        var c = p[unsafe_offset=g + 2]
+        var d = p[unsafe_offset=g + 3]
+        var ab0 = a.shuffle[mask=_zip_mask[W, 1, 0]()](b)
+        var ab1 = a.shuffle[mask=_zip_mask[W, 1, 1]()](b)
+        var cd0 = c.shuffle[mask=_zip_mask[W, 1, 0]()](d)
+        var cd1 = c.shuffle[mask=_zip_mask[W, 1, 1]()](d)
+        p[unsafe_offset=g] = ab0.shuffle[mask=_zip_mask[W, 2, 0]()](cd0)
+        p[unsafe_offset=g + 1] = ab0.shuffle[mask=_zip_mask[W, 2, 1]()](cd0)
+        p[unsafe_offset=g + 2] = ab1.shuffle[mask=_zip_mask[W, 2, 0]()](cd1)
+        p[unsafe_offset=g + 3] = ab1.shuffle[mask=_zip_mask[W, 2, 1]()](cd1)
+    comptime for k in range(4):
+        comptime if W == 8:
+            var a = p[unsafe_offset=k]
+            var b = p[unsafe_offset=4 + k]
+            p[unsafe_offset=k] = a.shuffle[mask=_lane_mask[W, 0]()](b)
+            p[unsafe_offset=4 + k] = a.shuffle[mask=_lane_mask[W, 1]()](b)
+        else:
+            var even0 = p[unsafe_offset=k].shuffle[mask=_lane_mask[W, 0]()](p[unsafe_offset=4 + k])
+            var odd0 = p[unsafe_offset=k].shuffle[mask=_lane_mask[W, 1]()](p[unsafe_offset=4 + k])
+            var even1 = p[unsafe_offset=8 + k].shuffle[mask=_lane_mask[W, 0]()](p[unsafe_offset=12 + k])
+            var odd1 = p[unsafe_offset=8 + k].shuffle[mask=_lane_mask[W, 1]()](p[unsafe_offset=12 + k])
+            p[unsafe_offset=k] = even0.shuffle[mask=_lane_mask[W, 0]()](even1)
+            p[unsafe_offset=4 + k] = odd0.shuffle[mask=_lane_mask[W, 0]()](odd1)
+            p[unsafe_offset=8 + k] = even0.shuffle[mask=_lane_mask[W, 1]()](even1)
+            p[unsafe_offset=12 + k] = odd0.shuffle[mask=_lane_mask[W, 1]()](odd1)
+
+
 @fieldwise_init
 struct SkeletonAsset(Copyable, Movable, TrivialRegisterPassable):
     """
@@ -419,72 +475,75 @@ def anim_clip_sample_pose(clip: AnimClipAsset, time_s: Float32, mut out_pose: Po
         var inv = TileF32(1.0) / sqrt(l2)
         comptime for ch in range(3, 7):
             v[ch] = degenerate.select(TileF32(1.0 if ch == 6 else 0.0), v[ch] * inv)
-        for lane in range(min(TILE_WIDTH, n - base)):
-            out_pose.bones.unsafe_ptr()[unsafe_offset=base + lane] = BoneTransform(
-                Vec3f(v[0][lane], v[1][lane], v[2][lane]),
-                Quat(v[3][lane], v[4][lane], v[5][lane], v[6][lane]),
-                Vec3f(v[7][lane], v[8][lane], v[9][lane]),
-            )
+        # `BoneTransform` holds the ten channels in order.
+        var rows = Array[TileF32, TILE_WIDTH](uninitialized=True)
+        comptime for ch in range(TILE_WIDTH):
+            rows[ch] = v[ch]
+        transpose_lanes[TILE_WIDTH](rows)
+        var scale_yz = v[8].interleave(v[9])
+        var dst = out_pose.bones.unsafe_ptr().unsafe_offset(base).unsafe_bitcast[Float32]()
+        comptime for lane in range(TILE_WIDTH):
+            if lane < n - base:
+                dst.unsafe_store(lane * 10, rows.unsafe_ptr()[unsafe_offset=lane])
+                dst.unsafe_store(lane * 10 + 8, scale_yz.slice[2, offset=lane * 2]())
 
 
 @fieldwise_init
 struct _MatLanes(TrivialRegisterPassable):
     """Mat3x4 with one column per 128-bit lane. The fourth element of each lane is unused."""
-    var c01: TileF32
-    var c23: TileF32
+    var m: SIMD[DType.float32, 16]
 
     @staticmethod
     @always_inline
     def load[o: ImmOrigin](m: Pointer[Mat3x4, o]) -> Self:
         var p = m.unsafe_bitcast[Float32]()
-        var lo = p.unsafe_load[width=8]()
         var hi = p.unsafe_load[width=4](8)
-        return Self(lo.shuffle[0, 1, 2, 2, 3, 4, 5, 5](), lo.shuffle[6, 7, 8, 8, 9, 10, 11, 11](hi.join(hi)))
+        return Self(
+            p.unsafe_load[width=8]().join(hi.join(hi)).shuffle[0, 1, 2, 2, 3, 4, 5, 5, 6, 7, 8, 8, 9, 10, 11, 11]()
+        )
 
     @always_inline
     def store[o: MutOrigin](self, m: Pointer[Mat3x4, o]):
         var p = m.unsafe_bitcast[Float32]()
-        p.unsafe_store(self.c01.shuffle[0, 1, 2, 4, 5, 6, 8, 9](self.c23))
-        p.unsafe_store(8, self.c23.shuffle[2, 4, 5, 6, 2, 4, 5, 6]().slice[4]())
+        var packed = self.m.shuffle[0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 10, 12, 13, 14]()
+        p.unsafe_store(packed.slice[8]())
+        p.unsafe_store(8, packed.slice[4, offset=8]())
 
     @staticmethod
     @always_inline
-    def from_bone(b: BoneTransform) -> Self:
+    def from_bone[o: ImmOrigin](bone: Pointer[BoneTransform, o]) -> Self:
         """The products of `Quat.to_mat3x4`, one column per lane."""
-        var q = SIMD[DType.float32, 4](b.rot.x, b.rot.y, b.rot.z, b.rot.w)
-        var qq = q.join(q)
-        var t01 = (
-            qq.shuffle[1, 0, 0, 0, 4, 4, 5, 4]() * qq.shuffle[1, 1, 2, 0, 5, 4, 6, 4]()
-            + qq.shuffle[2, 3, 3, 3, 7, 6, 7, 7]() * qq.shuffle[2, 2, 1, 0, 6, 6, 4, 4]()
-            * TileF32(1.0, 1.0, -1.0, 1.0, -1.0, 1.0, 1.0, 1.0)
+        var p = bone.unsafe_bitcast[Float32]()
+        var q = p.unsafe_load[width=4](3)
+        var qq = q.join(q).join(q.join(q))
+        var t0 = (
+            qq.shuffle[1, 0, 0, 3, 4, 4, 5, 7, 8, 9, 8, 11, 12, 13, 14, 15]()
+            * qq.shuffle[1, 1, 2, 3, 5, 4, 6, 7, 10, 10, 8, 11, 12, 13, 14, 15]()
         )
-        var t2 = (
-            q.shuffle[0, 1, 0, 0]() * q.shuffle[2, 2, 0, 0]()
-            + q.shuffle[3, 3, 1, 3]() * q.shuffle[1, 0, 1, 0]() * SIMD[DType.float32, 4](1.0, -1.0, 1.0, 1.0)
+        var t1 = (
+            qq.shuffle[2, 3, 3, 3, 7, 6, 7, 7, 11, 11, 9, 11, 12, 13, 14, 15]()
+            * qq.shuffle[2, 2, 1, 3, 6, 6, 4, 7, 9, 8, 9, 11, 12, 13, 14, 15]()
         )
-        var c01 = TileF32(1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0) + t01 * TileF32(-2.0, 2.0, 2.0, 0.0, 2.0, -2.0, 2.0, 0.0)
-        var c2 = SIMD[DType.float32, 4](0.0, 0.0, 1.0, 0.0) + t2 * SIMD[DType.float32, 4](2.0, 2.0, -2.0, 0.0)
-        var sx = SIMD[DType.float32, 4](b.scale.x)
-        return Self(
-            c01 * sx.join(SIMD[DType.float32, 4](b.scale.y)),
-            (c2 * b.scale.z).join(SIMD[DType.float32, 4](b.pos.x, b.pos.y, b.pos.z, 0.0)),
-        )
+        comptime K0 = SIMD[DType.float32, 16](-2.0, 2.0, 2.0, 0.0, 2.0, -2.0, 2.0, 0.0, 2.0, 2.0, -2.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        comptime K1 = SIMD[DType.float32, 16](-2.0, 2.0, -2.0, 0.0, -2.0, -2.0, 2.0, 0.0, 2.0, -2.0, -2.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        comptime DIAG = SIMD[DType.float32, 16](1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        var scale = p.unsafe_load[width=4](6)
+        var ss = scale.join(scale).join(scale.join(scale))
+        var rot = t1.fma(K1, t0.fma(K0, DIAG)) * ss.shuffle[1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3]()
+        var pos = p.unsafe_load[width=4]()
+        var pp = pos.join(pos)
+        return Self(rot.shuffle[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 28, 29, 30, 31](pp.join(pp)))
 
     @always_inline
     def mul(self, b: Self) -> Self:
-        var a0 = self.c01.shuffle[0, 1, 2, 3, 0, 1, 2, 3]()
-        var a1 = self.c01.shuffle[4, 5, 6, 7, 4, 5, 6, 7]()
-        var a2 = self.c23.shuffle[0, 1, 2, 3, 0, 1, 2, 3]()
-        var a3 = TileF32(0.0).shuffle[0, 1, 2, 3, 12, 13, 14, 15](self.c23)
+        var a0 = self.m.shuffle[0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3]()
+        var a1 = self.m.shuffle[4, 5, 6, 7, 4, 5, 6, 7, 4, 5, 6, 7, 4, 5, 6, 7]()
+        var a2 = self.m.shuffle[8, 9, 10, 11, 8, 9, 10, 11, 8, 9, 10, 11, 8, 9, 10, 11]()
+        var a3 = SIMD[DType.float32, 16](0.0).shuffle[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 28, 29, 30, 31](self.m)
         # Starting from the translation keeps the parent to child dependency at three FMAs.
-        var m01 = a0 * b.c01.shuffle[0, 0, 0, 0, 4, 4, 4, 4]()
-        var m23 = a0.fma(b.c23.shuffle[0, 0, 0, 0, 4, 4, 4, 4](), a3)
-        m01 = a1.fma(b.c01.shuffle[1, 1, 1, 1, 5, 5, 5, 5](), m01)
-        m23 = a1.fma(b.c23.shuffle[1, 1, 1, 1, 5, 5, 5, 5](), m23)
-        return Self(
-            a2.fma(b.c01.shuffle[2, 2, 2, 2, 6, 6, 6, 6](), m01),
-            a2.fma(b.c23.shuffle[2, 2, 2, 2, 6, 6, 6, 6](), m23),
-        )
+        var m = a0.fma(b.m.shuffle[0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8, 12, 12, 12, 12](), a3)
+        m = a1.fma(b.m.shuffle[1, 1, 1, 1, 5, 5, 5, 5, 9, 9, 9, 9, 13, 13, 13, 13](), m)
+        return Self(a2.fma(b.m.shuffle[2, 2, 2, 2, 6, 6, 6, 6, 10, 10, 10, 10, 14, 14, 14, 14](), m))
 
 
 def anim_compute_skin_palette[mo: MutOrigin, so: MutOrigin](
@@ -503,8 +562,12 @@ def anim_compute_skin_palette[mo: MutOrigin, so: MutOrigin](
     # Parents stay in lane form: reading them back from `out_model_mats` lengthens the dependency chain.
     var models = Array[_MatLanes, MAX_ANIM_BONES](uninitialized=True)
     for b in range(n):
-        var local = local_pose.bones.unsafe_ptr()[unsafe_offset=b] if b < local_pose.bone_count else skel.bind_transform(b)
-        var model = _MatLanes.from_bone(local)
+        var model: _MatLanes
+        if b < local_pose.bone_count:
+            model = _MatLanes.from_bone(local_pose.bones.unsafe_ptr().unsafe_offset(b))
+        else:
+            var bind = skel.bind_transform(b)
+            model = _MatLanes.from_bone(Pointer(to=bind))
         var p = Int(parents.unsafe_get(b))
         if p >= 0 and p < b:
             model = models.unsafe_ptr()[unsafe_offset=p].mul(model)

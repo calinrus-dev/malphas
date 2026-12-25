@@ -1,5 +1,6 @@
 """Freestanding scalar & transform keyframe property curves (Step, Linear, EaseInOut, Cubic Hermite)."""
 
+from std.math import floor
 from std.sys import size_of
 
 
@@ -59,7 +60,7 @@ def curve_wrap_time(time_s: Float32, duration_s: Float32, wrap_mode: CurveWrap) 
     if wrap_mode == WRAP_CLAMP:
         return min(max(time_s, Float32(0.0)), duration_s)
     var cycles = time_s / duration_s
-    var fl = Float32(Int32(cycles) - Int32(1 if Float32(Int32(cycles)) > cycles else 0))
+    var fl = floor(cycles)
     var frac = min(max(cycles - fl, Float32(0.0)), Float32(1.0))
     if wrap_mode == WRAP_PING_PONG:
         if (Int32(fl) & 1) != 0:
@@ -68,8 +69,7 @@ def curve_wrap_time(time_s: Float32, duration_s: Float32, wrap_mode: CurveWrap) 
 
 
 @always_inline
-def _smoothstep_t(t: Float32) -> Float32:
-    var u = min(max(t, Float32(0.0)), Float32(1.0))
+def _smoothstep_t(u: Float32) -> Float32:
     return u * u * (Float32(3.0) - Float32(2.0) * u)
 
 
