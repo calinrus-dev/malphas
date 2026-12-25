@@ -485,8 +485,8 @@ def _ui_annotation_flags[T: AnyType]() -> UInt32:
     return fl
 
 
-def _emit_field_descs_rec[T: AnyType](
-    out_buf: Pointer[FieldDesc, MutUntrackedOrigin],
+def _emit_field_descs_rec[T: AnyType, origin: MutOrigin](
+    out_buf: Pointer[FieldDesc, origin],
     max_out: Int,
     comp_id: UInt32,
     base_flags: UInt32,
@@ -625,8 +625,8 @@ struct PlanarSchema[T: AnyType]:
         )
 
     @staticmethod
-    def emit_field_descs(
-        out_buf: Pointer[FieldDesc, MutUntrackedOrigin],
+    def emit_field_descs[origin: MutOrigin](
+        out_buf: Pointer[FieldDesc, origin],
         max_out: Int,
         comp_id: UInt32,
         is_cold_override: Bool = False,

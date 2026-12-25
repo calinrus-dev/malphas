@@ -251,7 +251,10 @@ PACKAGES: tuple[StandalonePackage, ...] = (
     StandalonePackage("stolas_ui", "ui", ("ui",), "deps/stolas/tests/test_ui_standalone.mojo", "deps/stolas/src"),
     StandalonePackage("phoenix_audio", "phx_audio", ("phx_audio",), "deps/phoenix/tests/test_audio.mojo", "deps/phoenix/src"),
     StandalonePackage("malphas_sirius", "sirius", ("math", "sirius"), "tests/test_sirius_standalone.mojo"),
-    StandalonePackage("malphas_ecs", "ecs", ("math", "ecs"), "tests/test_ecs_standalone.mojo"),
+    StandalonePackage(
+        "malphas_ecs", "ecs", ("math", "ecs"), "tests/test_ecs_standalone.mojo",
+        more_tests=("tests/test_ecs_reflect_ui.mojo",),
+    ),
     StandalonePackage(
         "malphas_physics", "physics", ("math", "physics"), "tests/test_physics_standalone.mojo",
         more_tests=tuple(
