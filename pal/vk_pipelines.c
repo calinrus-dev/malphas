@@ -3,6 +3,7 @@
 #endif
 
 #include "vk_internal.h"
+#include "pal_jobs.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -412,6 +413,55 @@ int32_t malphas_vk_build_gfx_pipeline(
     return r->create_gfx_pipes(r->device, 0, 1u, &gp, NULL, out_pipe) == VK_SUCCESS ? 0 : -1;
 }
 
+enum { CORE_COMPUTE_PIPES = 8u, PIPELINE_JOBS = CORE_COMPUTE_PIPES + 9u };
+
+typedef struct PipelineWork {
+    MalphasVkRenderer*          r;
+    const MalphasVkCaps*        caps;
+    const char*                 shader_dir;
+    VkShaderModule              vis_vs, vis_fs, res_vs, res_fs, ui_vs, ui_fs;
+    int32_t                     res_fmt;
+    VkComputePipelineCreateInfo comp[CORE_COMPUTE_PIPES];
+    VkPipeline*                 comp_out[CORE_COMPUTE_PIPES];
+    int32_t                     rc[PIPELINE_JOBS];
+} PipelineWork;
+
+/* Vulkan needs no lock around pipeline creation. Each job writes only its own pipelines, layouts and result. */
+static void pipeline_job(void* ctx, uint32_t begin, uint32_t end, uint32_t worker_id) {
+    PipelineWork* w = (PipelineWork*)ctx;
+    MalphasVkRenderer* r = w->r;
+    (void)worker_id;
+    for (uint32_t i = begin; i < end; ++i) {
+        int32_t rc = 0;
+        switch (i) {
+        case 0u: (void)malphas_vk_sirius_create_pipelines(r, w->caps, w->shader_dir); break;
+        case 1u: (void)malphas_vk_spec_create_pipelines(r, w->shader_dir); break;
+        case 2u: (void)malphas_vk_taa_create_pipelines(r, w->shader_dir); break;
+        case 3u:
+            if (r->rt_enabled) {
+                VkShaderModule fs = malphas_vk_load_spv_module(r, w->shader_dir, "visibility_resolve_rt.frag.spv");
+                if (!fs || malphas_vk_build_gfx_pipeline(r, w->res_vs, fs, r->resolve_layout, w->res_fmt,
+                                                          0, 0u, 0u, &r->resolve_rt_pipe) != 0) rc = -31;
+                if (fs) r->destroy_shader_module(r->device, fs, NULL);
+            }
+            break;
+        case 4u: if (malphas_vk_build_gfx_pipeline(r, w->res_vs, w->res_fs, r->resolve_layout, w->res_fmt, 0, 0u, 0u, &r->resolve_pipe) != 0) rc = -20; break;
+        case 5u: if (malphas_vk_build_gfx_pipeline(r, w->vis_vs, w->vis_fs, r->vis_layout, VK_FORMAT_R32G32_UINT, VK_FORMAT_D32_SFLOAT, 1u, 0u, &r->vis_pipe) != 0) rc = -19; break;
+        case 6u: if (malphas_vk_build_gfx_pipeline(r, w->ui_vs, w->ui_fs, r->ui_layout, r->swap_format, 0, 0u, 1u, &r->ui_pipe) != 0) rc = -21; break;
+        case 7u: if (malphas_vk_swarm_create_pipelines(r, w->shader_dir) != 0) rc = -29; break;
+        case 8u: (void)malphas_vk_skin_create_pipeline(r, w->shader_dir); break;
+        default: {
+            const uint32_t c = i - (PIPELINE_JOBS - CORE_COMPUTE_PIPES);
+            if (w->comp[c].stage.module &&
+                r->create_comp_pipes(r->device, 0, 1u, &w->comp[c], NULL, w->comp_out[c]) != VK_SUCCESS &&
+                w->comp_out[c] != &r->ui_blur_pipe) rc = -22 - (int32_t)c;
+            break;
+        }
+        }
+        w->rc[i] = rc;
+    }
+}
+
 int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* caps, const char* shader_dir) {
     VkPushConstantRange pcr128  = { VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0u, 128u };
     VkPushConstantRange pcr128c = { VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u };
@@ -497,71 +547,50 @@ int32_t malphas_vk_create_pipelines(MalphasVkRenderer* r, const MalphasVkCaps* c
         !sir_cs || !inv_cs || !scat_cs || !hiz_cs || !cull1_cs || !cull2_cs) {
         pipe_ok = -18;
     } else {
-        if (malphas_vk_build_gfx_pipeline(r, vis_vs, vis_fs, r->vis_layout, VK_FORMAT_R32G32_UINT, VK_FORMAT_D32_SFLOAT, 1u, 0u, &r->vis_pipe) != 0) pipe_ok = -19;
-        if (pipe_ok == 0) (void)malphas_vk_post_create_pipelines(r, shader_dir);
-        const int32_t res_fmt = malphas_vk_post_is_ready(r) ? malphas_vk_post_hdr_format(r) : r->swap_format;
-        if (pipe_ok == 0 && malphas_vk_build_gfx_pipeline(r, res_vs, res_fs, r->resolve_layout, res_fmt, 0, 0u, 0u, &r->resolve_pipe) != 0) pipe_ok = -20;
-        if (pipe_ok == 0 && r->rt_enabled) {
-            VkShaderModule fs = malphas_vk_load_spv_module(r, shader_dir, "visibility_resolve_rt.frag.spv");
-            if (!fs || malphas_vk_build_gfx_pipeline(r, res_vs, fs, r->resolve_layout, res_fmt,
-                                                      0, 0u, 0u, &r->resolve_rt_pipe) != 0) pipe_ok = -31;
-            if (fs) r->destroy_shader_module(r->device, fs, NULL);
+        const VkSpecializationMapEntry spec_entries[2] = {
+            { 0u, 0u, sizeof(uint32_t) },
+            { 1u, sizeof(uint32_t), sizeof(uint32_t) },
+        };
+        const uint32_t spec_on[2]  = { caps ? caps->hw_ray_query : 0u, 1u };
+        const uint32_t spec_off[2] = { caps ? caps->hw_ray_query : 0u, 0u };
+        const VkSpecializationInfo si_on  = { 2u, 0u, spec_entries, sizeof(spec_on),  spec_on };
+        const VkSpecializationInfo si_off = { 2u, 0u, spec_entries, sizeof(spec_off), spec_off };
+        const struct {
+            VkShaderModule cs; const VkSpecializationInfo* spec; VkPipelineLayout layout; VkPipeline* out;
+        } core[CORE_COMPUTE_PIPES] = {
+            { sir_cs,   &si_on,  r->sirius_layout,    &r->sirius_pipe_on },
+            { sir_cs,   &si_off, r->sirius_layout,    &r->sirius_pipe_off },
+            { scat_cs,  NULL,    r->scatter_layout,   &r->scatter_pipe },
+            { inv_cs,   &si_on,  r->sirius_layout,    &r->sirius_invalidate_pipe },
+            { hiz_cs,   NULL,    r->hiz_build_layout, &r->hiz_build_pipe },
+            { cull1_cs, NULL,    r->cull_hiz_layout,  &r->cull_hiz_p1_pipe },
+            { cull2_cs, NULL,    r->cull_hiz_layout,  &r->cull_hiz_p2_pipe },
+            { ublur_cs, NULL,    r->ui_blur_layout,   &r->ui_blur_pipe },
+        };
+        PipelineWork w;
+        memset(&w, 0, sizeof(w));
+        w.r = r; w.caps = caps; w.shader_dir = shader_dir;
+        w.vis_vs = vis_vs; w.vis_fs = vis_fs; w.res_vs = res_vs; w.res_fs = res_fs; w.ui_vs = ui_vs; w.ui_fs = ui_fs;
+        for (uint32_t i = 0u; i < CORE_COMPUTE_PIPES; ++i) {
+            w.comp[i].sType        = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+            w.comp[i].stage.sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            w.comp[i].stage.stage  = VK_SHADER_STAGE_COMPUTE_BIT;
+            w.comp[i].stage.module = core[i].cs;
+            w.comp[i].stage.pName  = "main";
+            w.comp[i].stage.pSpecializationInfo = core[i].spec;
+            w.comp[i].layout       = core[i].layout;
+            w.comp_out[i]          = core[i].out;
         }
-        if (pipe_ok == 0 && malphas_vk_build_gfx_pipeline(r, ui_vs, ui_fs, r->ui_layout, r->swap_format, 0, 0u, 1u, &r->ui_pipe) != 0) pipe_ok = -21;
-
+        /* These two run first: the jobs read the HDR format and rt_enabled that they settle. */
+        (void)malphas_vk_post_create_pipelines(r, shader_dir);
+        if (malphas_vk_rt_create_pipeline(r, shader_dir) != 0) pipe_ok = -30;
+        w.res_fmt = malphas_vk_post_is_ready(r) ? malphas_vk_post_hdr_format(r) : r->swap_format;
         if (pipe_ok == 0) {
-            const VkSpecializationMapEntry spec_entries[2] = {
-                { 0u, 0u, sizeof(uint32_t) },
-                { 1u, sizeof(uint32_t), sizeof(uint32_t) },
-            };
-            const uint32_t spec_on[2]  = { caps ? caps->hw_ray_query : 0u, 1u };
-            const uint32_t spec_off[2] = { caps ? caps->hw_ray_query : 0u, 0u };
-            VkSpecializationInfo si_on  = { 2u, 0u, spec_entries, sizeof(spec_on),  spec_on };
-            VkSpecializationInfo si_off = { 2u, 0u, spec_entries, sizeof(spec_off), spec_off };
-
-            VkComputePipelineCreateInfo cpci;
-            memset(&cpci, 0, sizeof(cpci));
-            cpci.sType        = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
-            cpci.stage.sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-            cpci.stage.stage  = VK_SHADER_STAGE_COMPUTE_BIT;
-            cpci.stage.module = sir_cs;
-            cpci.stage.pName  = "main";
-            cpci.layout       = r->sirius_layout;
-
-            cpci.stage.pSpecializationInfo = &si_on;
-            if (r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &r->sirius_pipe_on) != VK_SUCCESS) pipe_ok = -22;
-            cpci.stage.pSpecializationInfo = &si_off;
-            if (pipe_ok == 0 && r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &r->sirius_pipe_off) != VK_SUCCESS) pipe_ok = -23;
-
-            cpci.stage.module              = inv_cs;
-            cpci.stage.pSpecializationInfo = &si_on;
-            if (pipe_ok == 0 && r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &r->sirius_invalidate_pipe) != VK_SUCCESS) pipe_ok = -25;
-
-            cpci.stage.module              = scat_cs;
-            cpci.stage.pSpecializationInfo = NULL;
-            cpci.layout                    = r->scatter_layout;
-            if (pipe_ok == 0 && r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &r->scatter_pipe) != VK_SUCCESS) pipe_ok = -24;
-
-            cpci.stage.module = hiz_cs;
-            cpci.layout       = r->hiz_build_layout;
-            if (pipe_ok == 0 && r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &r->hiz_build_pipe) != VK_SUCCESS) pipe_ok = -26;
-
-            cpci.stage.module = cull1_cs;
-            cpci.layout       = r->cull_hiz_layout;
-            if (pipe_ok == 0 && r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &r->cull_hiz_p1_pipe) != VK_SUCCESS) pipe_ok = -27;
-
-            cpci.stage.module = cull2_cs;
-            if (pipe_ok == 0 && r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &r->cull_hiz_p2_pipe) != VK_SUCCESS) pipe_ok = -28;
-            if (pipe_ok == 0 && ublur_cs) {
-                cpci.stage.module = ublur_cs; cpci.layout = r->ui_blur_layout;
-                (void)r->create_comp_pipes(r->device, 0, 1u, &cpci, NULL, &r->ui_blur_pipe);
-            }
-            if (pipe_ok == 0 && malphas_vk_swarm_create_pipelines(r, shader_dir) != 0) pipe_ok = -29;
-            if (pipe_ok == 0 && malphas_vk_rt_create_pipeline(r, shader_dir) != 0) pipe_ok = -30;
-            if (pipe_ok == 0) (void)malphas_vk_sirius_create_pipelines(r, caps, shader_dir);
-            if (pipe_ok == 0) (void)malphas_vk_spec_create_pipelines(r, shader_dir);
-            if (pipe_ok == 0) (void)malphas_vk_skin_create_pipeline(r, shader_dir);
-            if (pipe_ok == 0) (void)malphas_vk_taa_create_pipelines(r, shader_dir);
+            MalphasJobFn job = pipeline_job;
+            void* fn = NULL;
+            memcpy(&fn, &job, sizeof(fn));
+            malphas_job_pool_dispatch(fn, &w, PIPELINE_JOBS, 1u);
+            for (uint32_t i = 0u; pipe_ok == 0 && i < PIPELINE_JOBS; ++i) pipe_ok = w.rc[i];
         }
     }
 
