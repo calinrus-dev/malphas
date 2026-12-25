@@ -33,6 +33,7 @@ from vfs.vfs import (
     MSCENE_SIRIUS_GUIDING,
     MSCENE_SIRIUS_SHOW_LOBES,
     MsceneCamera,
+    MsceneOverrideTable,
     MsceneSchemaEntry,
     MsceneView,
     VFS_ERR_ALLOC,
@@ -42,6 +43,7 @@ from vfs.vfs import (
     VFS_ERR_OVERFLOW,
     VFS_OK,
     mscene_load_io,
+    mscene_load_overrides_span,
     mscene_required_size,
     mscene_save_io,
 )
@@ -56,7 +58,10 @@ from workbench.state import (
     LOG_WARN,
     PIE_DEFAULT_SNAP_BYTES,
     UNDO_MAX_SNAP_BYTES,
-    EditorWorldState, SceneDocument,
+    WORKBENCH_MAX_OVERRIDE_BYTES,
+    EditorWorldState, SceneDocument, SceneOverrideBuffer,
+    editor_overrides_clear,
+    editor_overrides_span,
     editor_set_status,
 )
 from workbench.hierarchy_move import tree_parent
@@ -402,6 +407,7 @@ def scene_create_empty(
     state.tree_selection.clear()
     state.selected_entity_id = root
     state.hovered_entity_id = INVALID_ENTITY
+    editor_overrides_clear(state)
     _mark_saved(state, 0)
     state.layout_dirty = 1
     editor_set_status(state, "New scene")
@@ -490,6 +496,7 @@ def scene_save_mscene_path(
         io_tbl.write_file_fn, alloc_fn, free_fn, path_cstr,
         build_mscene_camera(state), sirius_flags, MSCENE_ENV_SKY_ENABLED,
         s_opt, s_cnt, p_opt, snap_len, create_only,
+        overrides=editor_overrides_span(state),
     )
     free_fn(schema_mem.value(), schema_bytes)
     free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(snap_ptr)), snap_cap)
@@ -521,33 +528,52 @@ def scene_load_mscene_path(
     var alloc_bytes: UInt64 = 0
     var rc = mscene_load_io(
         io_tbl.read_file_fn, alloc_fn, free_fn, path_cstr,
-        mscene_required_size(MSCENE_MAX_SCHEMAS, UNDO_MAX_SNAP_BYTES), view, alloc_ptr, alloc_bytes,
+        mscene_required_size(MSCENE_MAX_SCHEMAS, UNDO_MAX_SNAP_BYTES, WORKBENCH_MAX_OVERRIDE_BYTES),
+        view, alloc_ptr, alloc_bytes,
     )
     if rc != VFS_OK:
         editor_set_status(state, "Load failed (missing/corrupt)", LOG_WARN)
         return rc
-    # The scene container also holds the camera and component schemas.
+    # The scene container also holds the camera, component schemas, and optional prefab overrides.
     if view.payload_size > UNDO_MAX_SNAP_BYTES:
         free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(alloc_ptr)), alloc_bytes)
         editor_set_status(state, "Load failed: snapshot overflow", LOG_ERR)
+        return VFS_ERR_OVERFLOW
+    var file_span = Span[UInt8, ImmAnyOrigin](
+        unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(alloc_ptr)),
+        length=Int(view.header.payload_offset),
+    )
+    var ovr_table = MsceneOverrideTable(file_span, 0)
+    if not mscene_load_overrides_span(file_span, view, ovr_table).is_ok():
+        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(alloc_ptr)), alloc_bytes)
+        editor_set_status(state, "Load failed: invalid prefab overrides", LOG_ERR)
+        return VFS_ERR_CORRUPT
+    if UInt64(len(ovr_table.section)) > WORKBENCH_MAX_OVERRIDE_BYTES:
+        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(alloc_ptr)), alloc_bytes)
+        editor_set_status(state, "Load failed: prefab overrides overflow", LOG_ERR)
         return VFS_ERR_OVERFLOW
 
     if state.mode != EDITOR_MODE_EDIT and not pie_stop(state, alloc_fn, free_fn):
         free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(alloc_ptr)), alloc_bytes)
         return VFS_ERR_CORRUPT
 
-    # Do not destroy the live scene until the entire incoming world and
-    # the undo entry for reopening it are ready.
+    # Do not destroy the live scene until the incoming world, undo entry,
+    # and validated prefab override buffer are all ready.
+    var staged_overrides = SceneOverrideBuffer()
+    var ok = staged_overrides.set(alloc_fn, free_fn, ovr_table.section)
     var incoming = EcsWorld.empty()
-    var ok = match_scene_components(state.ecs, view) and stage_snapshot(
-        state.ecs, incoming, alloc_fn, free_fn, view.payload_ptr, view.payload_size
-    )
+    if ok:
+        ok = match_scene_components(state.ecs, view) and stage_snapshot(
+            state.ecs, incoming, alloc_fn, free_fn, view.payload_ptr, view.payload_size
+        )
     if ok:
         _ = rebind_scene_meshes(incoming, state.meshes)
         ok = undo_push(state.undo, incoming, scene_root(incoming), alloc_fn, free_fn, 0, OPEN_SCENE_ACTION)
         if not ok:
             ecs_world_destroy(incoming, free_fn)
     if ok:
+        state.prefab_overrides.release(free_fn)
+        state.prefab_overrides = staged_overrides^
         ecs_world_destroy(state.ecs, free_fn)
         state.ecs = incoming^
         var i = Int(state.undo.cursor)
@@ -569,6 +595,7 @@ def scene_load_mscene_path(
         state.layout_dirty = 1
         editor_set_status(state, "Scene opened")
     else:
+        staged_overrides.release(free_fn)
         editor_set_status(state, "Load failed: invalid snapshot", LOG_ERR)
 
     if alloc_ptr != 0 and alloc_bytes > 0:

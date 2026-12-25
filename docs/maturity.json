@@ -1,6 +1,6 @@
 {
   "release": "0.2.0-dev",
-  "updated": "2026-12-21",
+  "updated": "2026-12-25",
   "scale": "0-100 verified maturity; each verified criterion requires an executable check (test_file, ci_gate, or pixi_task).",
   "charts": [
     {
@@ -140,7 +140,7 @@
         {
           "label": "Physics & Dynamics",
           "short_lines": ["Physics &", "Dynamics"],
-          "next": "Static triangle-mesh colliders",
+          "next": "100% verified (static meshes, convex hulls, CCD and joints complete)",
           "criteria": [
             {
               "id": "rigid_body_solver",
@@ -197,8 +197,11 @@
               "id": "static_meshes",
               "label": "Static triangle-mesh colliders",
               "weight": 10,
-              "status": "planned",
-              "checks": {}
+              "status": "verified",
+              "checks": {
+                "file_exists": ["packages/physics/mesh.mojo", "packages/physics/mesh_bodies.mojo", "packages/physics/mesh_contact.mojo"],
+                "test_file": ["tests/test_physics_mesh.mojo"]
+              }
             }
           ]
         },
@@ -379,7 +382,7 @@
         {
           "label": "Scene & Hierarchy",
           "short_lines": ["Scene & Hierarchy"],
-          "next": "Nested .mscene prefab overrides and metadata-reflected Inspector",
+          "next": "Metadata-reflected Inspector ranges and prefab diff authoring",
           "criteria": [
             {
               "id": "mscene_lossless",
@@ -428,8 +431,17 @@
               "id": "nested_prefab_overrides",
               "label": "Nested .mscene prefab overrides & stable EditorId",
               "weight": 15,
-              "status": "planned",
-              "checks": {}
+              "status": "verified",
+              "checks": {
+                "file_exists": ["packages/vfs/scene_fmt.mojo", "runtime/workbench/play_session.mojo", "runtime/workbench/state.mojo", "runtime/workbench/editor_ids.mojo"],
+                "symbol_regex": [
+                  {"path": "packages/vfs/scene_fmt.mojo", "pattern": "mscene_load_overrides_span"},
+                  {"path": "runtime/workbench/play_session.mojo", "pattern": "mscene_load_overrides_span"},
+                  {"path": "runtime/workbench/state.mojo", "pattern": "def editor_overrides_set"},
+                  {"path": "runtime/workbench/editor_ids.mojo", "pattern": "struct EditorIdTable"}
+                ],
+                "test_file": ["tests/test_vfs_standalone.mojo", "tests/test_workbench_scene_safety.mojo", "tests/test_workbench_revisions.mojo"]
+              }
             }
           ]
         },
