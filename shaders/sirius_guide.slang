@@ -352,9 +352,9 @@ void cs_sirius_update(uint3 wg_id : SV_GroupID, uint ltid : SV_GroupIndex) {
 
                     uint hc = select_sirius_cascade_vis(h_p, g.origin, base_cell, cascade_cnt);
                     uint64_t hkey = make_spatial_guide_key_vis(h_p, resolved_n, base_cell * float(1u << hc), hc);
-                    LightGuideCellGPU hcell;
-                    if (probe_bucket_pair_vis(table, bucket_mask, hkey, hcell) && ((hcell.count_and_age & 0xFFFFu) >= 1u)) {
-                        l_dir += safe_alb * unpack_rgb9e5_vis(hcell.radiance_rgb9e5);
+                    float3 cache_rad;
+                    if (sirius_cell_radiance(table, bucket_mask, hkey, cache_rad)) {
+                        l_dir += safe_alb * cache_rad;
                     }
 #ifdef USE_HW_RAY_QUERY
                     else if (tiles_bda != 0ULL && ext_bda != 0ULL && ((FrameExt320*)ext_bda)[0].emissive_tri_count > 0u) {

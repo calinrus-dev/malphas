@@ -56,6 +56,13 @@ float3 sanitize_rgb(float3 c) {
     return r;
 }
 
+// pow(max(d, 0), 32), the weight of two normals.
+float normal_weight(float d) {
+    d = max(d, 0.0f);
+    d *= d; d *= d; d *= d; d *= d;
+    return d * d;
+}
+
 uint2 pack_moment8(float4 m) {
     uint x0 = f32tof16(clamp(m.x, 0.0f, 65000.0f)) & 0xFFFFu;
     uint x1 = f32tof16(clamp(m.y, 0.0f, 65000.0f)) & 0xFFFFu;
@@ -198,7 +205,7 @@ void cs_sirius_denoise(uint3 tid : SV_DispatchThreadID) {
                     }
                     float3 t_rad = sanitize_rgb(unpack_rgb9e5_vis(tap.radiance_rgb9e5) * tap.weight_W);
                     float  t_lum = dot(t_rad, float3(0.2126f, 0.7152f, 0.0722f));
-                    float  wn = pow(max(dot(c_n, tn), 0.0f), 32.0f);
+                    float  wn = normal_weight(dot(c_n, tn));
                     float  wz = exp(-min(abs(c_z - tz) / (0.12f * c_z + 0.05f), 16.0f));
                     float  wl = exp(-min(abs(c_lum - t_lum) / (4.0f * sigma_l + 0.02f), 16.0f));
                     float  w  = K3[dx + 1] * K3[dy + 1] * wn * wz * wl;
@@ -230,7 +237,7 @@ void cs_sirius_denoise(uint3 tid : SV_DispatchThreadID) {
         g_storage_images[NonUniformResourceIndex(dpc.dst_img_slot)][int2(tid.xy)] = float4(0.0f, 0.0f, 0.0f, 0.0f);
         return;
     }
-    float3 c_rgb = sanitize_rgb(c_val.rgb);
+    float3 c_rgb = c_val.rgb;
     float  c_var = max(c_val.a, 0.0f);
     float  c_lum = dot(c_rgb, float3(0.2126f, 0.7152f, 0.0722f));
     float  sigma_l = max(sqrt(c_var), 0.025f);
@@ -255,9 +262,9 @@ void cs_sirius_denoise(uint3 tid : SV_DispatchThreadID) {
             }
 
             float4 t_val = g_storage_images[NonUniformResourceIndex(dpc.src_img_slot)][int2(nx, ny)];
-            float3 t_rgb = sanitize_rgb(t_val.rgb);
+            float3 t_rgb = t_val.rgb;
             float  t_lum = dot(t_rgb, float3(0.2126f, 0.7152f, 0.0722f));
-            float  wn = (gb_bda != 0ULL) ? pow(max(dot(c_n, tn), 0.0f), 32.0f) : 1.0f;
+            float  wn = (gb_bda != 0ULL) ? normal_weight(dot(c_n, tn)) : 1.0f;
             float  wz = (gb_bda != 0ULL) ? exp(-min(abs(c_z - tz) / (0.12f * c_z + 0.05f), 16.0f)) : 1.0f;
             float  wl = exp(-min(abs(c_lum - t_lum) / (4.0f * sigma_l + 0.015f), 16.0f));
             float  w  = K3[dx + 1] * K3[dy + 1] * wn * wz * wl;
@@ -271,7 +278,7 @@ void cs_sirius_denoise(uint3 tid : SV_DispatchThreadID) {
     }
 
     float inv_w = 1.0f / max(sum_w, 1e-5f);
-    float3 out_rgb = sanitize_rgb(sum_rgb * inv_w);
+    float3 out_rgb = sum_rgb * inv_w;
     float out_a = (dpc.pass_idx >= 3u) ? 1.0f : (sum_var / max(sum_w * sum_w, 1e-5f));
     g_storage_images[NonUniformResourceIndex(dpc.dst_img_slot)][int2(tid.xy)] = float4(out_rgb, out_a);
 }

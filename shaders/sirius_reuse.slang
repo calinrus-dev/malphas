@@ -109,7 +109,7 @@ void cs_sirius_temporal(uint3 tid : SV_DispatchThreadID) {
     if (rpc.frame_index == 0u) return;
     uint idx = tid.y * hw + tid.x;
 
-    SiriusReservoir32 curr = rpc.bda_res_curr[idx];
+    SiriusReservoir32 curr = sirius_load_reservoir(rpc.bda_res_curr + idx);
     uint curr_m = curr.m_and_flags & 0xFFFFu;
     if (curr_m == 0u) return;
 
@@ -164,7 +164,7 @@ void cs_sirius_temporal(uint3 tid : SV_DispatchThreadID) {
     }
     if (!valid_reproj) return;
 
-    SiriusReservoir32 prev = rpc.bda_res_prev[uint(prev_hp.y) * hw + uint(prev_hp.x)];
+    SiriusReservoir32 prev = sirius_load_reservoir(rpc.bda_res_prev + (uint(prev_hp.y) * hw + uint(prev_hp.x)));
     uint pm = min(prev.m_and_flags & 0xFFFFu, 16u);
     if (pm == 0u) return; // zero weight still counts: the history looked and found no light
 
@@ -223,7 +223,7 @@ void cs_sirius_temporal(uint3 tid : SV_DispatchThreadID) {
 
     curr.weight_W = (curr.target_p > 1e-12f) ? clamp(w_sum / curr.target_p, 0.0f, 32.0f) : 0.0f;
     if (!(curr.weight_W >= 0.0f && curr.weight_W < 1e20f)) curr.weight_W = 0.0f;
-    rpc.bda_res_curr[idx] = curr;
+    sirius_store_reservoir(rpc.bda_res_curr + idx, curr);
 }
 
 // 4-Tap R2 Spatial Reuse with Exact Solid-Angle Jacobian |J|, Generalized Pairwise MIS,
@@ -236,13 +236,13 @@ void cs_sirius_spatial(uint3 tid : SV_DispatchThreadID) {
     if (tid.x >= hw || tid.y >= hh || rpc.bda_res_curr == nullptr || rpc.bda_res_prev == nullptr) return;
     uint idx = tid.y * hw + tid.x;
 
-    SiriusReservoir32 center = rpc.bda_res_prev[idx];
+    SiriusReservoir32 center = sirius_load_reservoir(rpc.bda_res_prev + idx);
 #ifndef USE_HW_RAY_QUERY
     // Without a ray to check them, samples from neighbors spread light over the edges of shadows.
-    rpc.bda_res_curr[idx] = center;
+    sirius_store_reservoir(rpc.bda_res_curr + idx, center);
 #else
     uint cm = min(center.m_and_flags & 0xFFFFu, 20u);
-    if (cm == 0u) { rpc.bda_res_curr[idx] = center; return; }
+    if (cm == 0u) { sirius_store_reservoir(rpc.bda_res_curr + idx, center); return; }
 
     bool has_g = (rpc.bda_sirius_globals != nullptr);
     uint64_t ext_bda = has_g ? rpc.bda_sirius_globals[0].bda_radiance_staging : 0ULL;
@@ -308,7 +308,7 @@ void cs_sirius_spatial(uint3 tid : SV_DispatchThreadID) {
         uint nidx = uint(ny) * hw + uint(nx);
         if (nidx == idx) { m_c_total += inv_K; continue; }
 
-        SiriusReservoir32 nb = rpc.bda_res_prev[nidx];
+        SiriusReservoir32 nb = sirius_load_reservoir(rpc.bda_res_prev + nidx);
         uint nm = min(nb.m_and_flags & 0xFFFFu, 12u);
         if (nm == 0u) { m_c_total += inv_K; continue; }
 
@@ -403,6 +403,6 @@ void cs_sirius_spatial(uint3 tid : SV_DispatchThreadID) {
         }
     }
 
-    rpc.bda_res_curr[idx] = acc;
+    sirius_store_reservoir(rpc.bda_res_curr + idx, acc);
 #endif
 }

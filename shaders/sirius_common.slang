@@ -31,6 +31,39 @@ struct SiriusReservoir32 {
     uint  normal_oct_packed;
 };
 
+// Reservoir and light sample buffers start on 256 bytes. The scalar layout alone promises the driver 4, and it splits
+// the loads.
+SiriusReservoir32 sirius_load_reservoir(SiriusReservoir32* at) {
+    uint4 a = loadAligned<16>((uint4*)at), b = loadAligned<16>((uint4*)at + 1);
+    SiriusReservoir32 r;
+    r.dir_oct_packed    = a.x;
+    r.radiance_rgb9e5   = a.y;
+    r.w_sum             = asfloat(a.z);
+    r.weight_W          = asfloat(a.w);
+    r.target_p          = asfloat(b.x);
+    r.m_and_flags       = b.y;
+    r.hit_dist          = asfloat(b.z);
+    r.normal_oct_packed = b.w;
+    return r;
+}
+
+void sirius_store_reservoir(SiriusReservoir32* at, SiriusReservoir32 r) {
+    storeAligned<16>((uint4*)at, uint4(r.dir_oct_packed, r.radiance_rgb9e5, asuint(r.w_sum), asuint(r.weight_W)));
+    storeAligned<16>((uint4*)at + 1, uint4(asuint(r.target_p), r.m_and_flags, asuint(r.hit_dist), r.normal_oct_packed));
+}
+
+SiriusLightSample32 sirius_load_light_sample(SiriusLightSample32* at) {
+    uint4 a = loadAligned<16>((uint4*)at), b = loadAligned<16>((uint4*)at + 1);
+    SiriusLightSample32 s;
+    s.pos          = asfloat(a.xyz);
+    s.normal_oct   = a.w;
+    s.rad_rgb9e5   = b.x;
+    s.inv_pdf_area = asfloat(b.y);
+    s.pdf_area     = asfloat(b.z);
+    s.flags        = b.w;
+    return s;
+}
+
 struct SiriusRestirPush128 {
     uint64_t           bda_camera;
     GpuInstanceXform*  bda_instances;
@@ -56,6 +89,35 @@ struct SiriusRestirPush128 {
     uint               light_tiles_hi;
     uint               light_tile_cfg; // low16 = tile_count, high16 = tile_size
 };
+
+// Finds the World Cache cell of a key. `cell` counts cells from the start of the table, `samples` is zero without one.
+// Reads the four keys of a bucket together, because a chain of early exits waits for each load.
+bool sirius_find_cell(LightGuideBucketVis* table, uint bucket_mask, uint64_t key, out uint cell, out uint samples) {
+    cell = 0u;
+    samples = 0u;
+    uint2 want = uint2(uint(key), uint(key >> 32u));
+    uint2 bp = sirius_hash_bucket_pair_vis(key, bucket_mask);
+    [unroll] for (uint i = 0u; i < 2u; ++i) {
+        uint4* at = (uint4*)(table + bp[i]);
+        uint4 a = loadAligned<16>(at), b = loadAligned<16>(at + 2), c = loadAligned<16>(at + 4), d = loadAligned<16>(at + 6);
+        bool4 hit = bool4(all(a.xy == want), all(b.xy == want), all(c.xy == want), all(d.xy == want));
+        if (any(hit)) {
+            cell = bp[i] * 4u + (hit.x ? 0u : hit.y ? 1u : hit.z ? 2u : 3u);
+            samples = (hit.x ? a.z : hit.y ? b.z : hit.z ? c.z : d.z) & 0xFFFFu;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Light that a cell holds. False without samples.
+bool sirius_cell_radiance(LightGuideBucketVis* table, uint bucket_mask, uint64_t key, out float3 radiance) {
+    radiance = float3(0.0f, 0.0f, 0.0f);
+    uint cell, samples;
+    if (!sirius_find_cell(table, bucket_mask, key, cell, samples) || samples == 0u) return false;
+    radiance = unpack_rgb9e5_vis(((LightGuideCellVis*)table)[cell].radiance_rgb9e5);
+    return true;
+}
 
 uint sirius_pcg_u32(inout uint state) {
     state = state * 747796405u + 2891336453u;
@@ -173,7 +235,7 @@ bool sirius_pick_light_tile_nee4(
 
     [unroll]
     for (uint s = 0u; s < 4u; ++s) {
-        SiriusLightSample32 ls = tiles[tile_base + ((start_off + s) & size_mask)];
+        SiriusLightSample32 ls = sirius_load_light_sample(tiles + (tile_base + ((start_off + s) & size_mask)));
         if ((ls.flags & 1u) == 0u) continue;
         float3 to_e = ls.pos - P;
         float d2 = dot(to_e, to_e);
