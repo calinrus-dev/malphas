@@ -1,0 +1,34 @@
+"""Built-in 5x7 bitmap font for printable ASCII."""
+
+from std.builtin.globals import global_constant
+
+# Glyphs 32 to 126. Bit `row * 5 + column` is set where the glyph has ink, from the top left.
+comptime _GLYPHS: Array[UInt64, 95] = [
+    0x000000000, 0x100421084, 0x00000294A, 0x295F57D4A, 0x11F4717C4,  # space ! " # $
+    0x632222263, 0x593511526, 0x000001084, 0x208210888, 0x088842082,  # % & ' ( )
+    0x009575480, 0x0084F9080, 0x088C00000, 0x0000F8000, 0x18C000000,  # * + , - .
+    0x002222200, 0x3A33AE62E, 0x3884210C4, 0x7C444422E, 0x3A304111F,  # / 0 1 2 3
+    0x211F4A988, 0x3A3083C3F, 0x3A317844C, 0x08422221F, 0x3A317462E,  # 4 5 6 7 8
+    0x1910F462E, 0x00C6018C0, 0x0886018C0, 0x208208888, 0x001F07C00,  # 9 : ; < =
+    0x088882082, 0x10044422E, 0x3AB5B422E, 0x4631FC62E, 0x3E317C62F,  # > ? @ A B
+    0x3A210862E, 0x1D318C527, 0x7C217843F, 0x04217843F, 0x7A31E862E,  # C D E F G
+    0x4631FC631, 0x38842108E, 0x19284211C, 0x452519531, 0x7C2108421,  # H I J K L
+    0x4631AD771, 0x4639ACE31, 0x3A318C62E, 0x04217C62F, 0x59358C62E,  # M N O P Q
+    0x45257C62F, 0x3E107043E, 0x10842109F, 0x3A318C631, 0x11518C631,  # R S T U V
+    0x2AB5AC631, 0x462A22A31, 0x108454631, 0x7C222221F, 0x38421084E,  # W X Y Z [
+    0x020820820, 0x39084210E, 0x000004544, 0x7C0000000, 0x000002082,  # \ ] ^ _ `
+    0x7A3E83800, 0x3E319B421, 0x3A210B800, 0x7A31CDA10, 0x383F8B800,  # a b c d e
+    0x084238A4C, 0x3A1E8C7C0, 0x46319B421, 0x388421804, 0x192843008,  # f g h i j
+    0x24A32A421, 0x388421086, 0x4635AAC00, 0x46319B400, 0x3A318B800,  # k l m n o
+    0x042F8BC00, 0x421ECD800, 0x04219B400, 0x3E0E0B800, 0x324211C42,  # p q r s t
+    0x5B318C400, 0x11518C400, 0x2AB58C400, 0x454454400, 0x3A1E8C400,  # u v w x y
+    0x7C4447C00, 0x208411088, 0x108421084, 0x088441082, 0x0008A8800,  # z { | } ~
+]
+
+
+@always_inline
+def hud_glyph_bits(code: UInt8) -> UInt64:
+    """The 35 bits of a glyph, row by row from the top left. `code` must be printable ASCII."""
+    if code < 32 or code > 126:
+        return 0
+    return global_constant[_GLYPHS]()[Int(code) - 32]

@@ -30,6 +30,7 @@ from physics import (
 )
 from animation import AnimStateMachine, PoseBuffer, verify_anim_core_layouts
 from nav import NavAgentShape
+from hud import verify_hud_layouts
 
 
 def main() raises:
@@ -42,6 +43,7 @@ def main() raises:
     verify_ecs_layouts()
     verify_physics_layouts()
     verify_anim_core_layouts()
+    verify_hud_layouts()
     var v = Vec3f(1.0, 2.0, 3.0) + Vec3f(0.5, 0.0, -0.5)
     var imap = InputActionMap.empty()
     var pbuf = List[UInt8](length=Int(physics_world_required_bytes(64)) + 64, fill=0)
@@ -85,5 +87,5 @@ def main() raises:
     if mpak_read_slice(rdr, "mesh/0.mmesh", sl) != VFS_OK or sl.size < 64:
         raise Error("missing mesh/0.mmesh in bundled showcase.mpak")
     external_call["free", NoneType](OpaquePointer[MutUntrackedOrigin](unsafe_from_address=buf))
-    print("PASS EXTERNAL PACKAGE CONSUMER | imported 11 .mojoc packages & verified bundled showcase.mpak")
+    print("PASS EXTERNAL PACKAGE CONSUMER | imported 12 .mojoc packages & verified bundled showcase.mpak")
 """
