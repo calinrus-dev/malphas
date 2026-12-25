@@ -12,8 +12,11 @@
  */
 #include "vk_pipeline_types.h"
 #include "vk_rt.h"
+#include "vk_tex.h"
 #include <math.h>
 #include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #ifdef __cplusplus
@@ -27,11 +30,15 @@ extern "C" {
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPACITY_MICROMAP_PROPERTIES_EXT   1000396006
 #define VK_STRUCTURE_TYPE_MICROMAP_CREATE_INFO_EXT                          1000396007
 #define VK_STRUCTURE_TYPE_MICROMAP_BUILD_SIZES_INFO_EXT                     1000396008
+#define VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_TRIANGLES_OPACITY_MICROMAP_EXT 1000396009
 #define VK_BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT_EXT              0x00800000u
 #define VK_BUFFER_USAGE_MICROMAP_STORAGE_BIT_EXT                            0x01000000u
 #define VK_MICROMAP_TYPE_OPACITY_MICROMAP_EXT                               0u
 #define VK_BUILD_MICROMAP_MODE_BUILD_EXT                                    0u
 #define VK_BUILD_MICROMAP_PREFER_FAST_TRACE_BIT_EXT                         0x00000001u
+#define VK_PIPELINE_STAGE_2_MICROMAP_BUILD_BIT_EXT                          0x40000000ULL
+#define VK_ACCESS_2_MICROMAP_READ_BIT_EXT                                   0x100000000000ULL
+#define VK_ACCESS_2_MICROMAP_WRITE_BIT_EXT                                  0x200000000000ULL
 #define VK_OPACITY_MICROMAP_FORMAT_2_STATE_EXT                              1u
 #define VK_OPACITY_MICROMAP_FORMAT_4_STATE_EXT                              2u
 #define VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_TRANSPARENT_EXT             (-1)
@@ -121,6 +128,22 @@ typedef struct VkMicromapBuildSizesInfoEXT {
 } VkMicromapBuildSizesInfoEXT;
 MALPHAS_STATIC_ASSERT(sizeof(VkMicromapBuildSizesInfoEXT) == 40, "MicromapBuildSizesInfoEXT must be 40B");
 
+typedef struct VkAccelerationStructureTrianglesOpacityMicromapEXT {
+    int32_t                          sType;
+    uint32_t                         pad0;
+    void*                            pNext;
+    uint32_t                         indexType;
+    uint32_t                         pad1;
+    VkDeviceOrHostAddressConstKHR    indexBuffer;
+    VkDeviceSize                     indexStride;
+    uint32_t                         baseTriangle;
+    uint32_t                         usageCountsCount;
+    const VkMicromapUsageEXT*        pUsageCounts;
+    const VkMicromapUsageEXT* const* ppUsageCounts;
+    VkMicromapEXT                    micromap;
+} VkAccelerationStructureTrianglesOpacityMicromapEXT;
+MALPHAS_STATIC_ASSERT(sizeof(VkAccelerationStructureTrianglesOpacityMicromapEXT) == 72, "ASTrianglesOmmEXT must be 72B");
+
 typedef void (VK_CALL *PFN_vkGetPhysicalDeviceFeatures2)(VkPhysicalDevice, VkPhysicalDeviceFeatures2*);
 typedef VkResult (VK_CALL *PFN_vkCreateMicromapEXT)(
     VkDevice, const VkMicromapCreateInfoEXT*, const void*, VkMicromapEXT*
@@ -202,6 +225,7 @@ static inline void malphas_vk_omm_load_dispatch(PFN_vkGetDeviceProcAddr gdpa, Vk
 
 #define MALPHAS_OMM_MAX_LEVEL             5u
 #define MALPHAS_OMM_MAX_MICRO_TRIS        1024u
+#define MALPHAS_OMM_TEXELS                8.0
 /* A micro-triangle over more bilinear cells than this stays unknown. */
 #define MALPHAS_OMM_MAX_CELLS             (1 << 20)
 
@@ -255,9 +279,10 @@ static inline uint32_t malphas_omm_micro_tri_index(uint32_t iu, uint32_t iv, uin
 
 static inline uint32_t malphas_omm_texel(const MalphasOmmAlphaMask* mask, int64_t x, int64_t y) {
     const int64_t w = (int64_t)mask->width, h = (int64_t)mask->height;
-    x %= w;
-    y %= h;
-    return mask->alpha_u8[(size_t)((y < 0 ? y + h : y) * w + (x < 0 ? x + w : x))];
+    /* Most samples stay inside the first repeat, where the divisions would dominate the bake. */
+    if (x < 0 || x >= w) { x %= w; x += x < 0 ? w : 0; }
+    if (y < 0 || y >= h) { y %= h; y += y < 0 ? h : 0; }
+    return mask->alpha_u8[(size_t)(y * w + x)];
 }
 
 /* Classifies one triangle given in texel units with texel centers on integers. */
@@ -369,6 +394,290 @@ static inline uint32_t malphas_omm_pack_subdivision(
         out[bit >> 3u] = (uint8_t)(out[bit >> 3u] | (uint32_t)states[i] << (bit & 7u));
     }
     return bytes;
+}
+
+/* ---- Mask decoding and triangle sets ---- */
+
+static inline uint32_t malphas_omm_bits(const uint8_t b[16], uint32_t pos, uint32_t count) {
+    const uint32_t i = pos >> 3u, v = b[i] | (i < 15u ? (uint32_t)b[i + 1u] << 8u : 0u);
+    return (v >> (pos & 7u)) & ((1u << count) - 1u);
+}
+
+/* Alpha of a BC7 block, bit exact. Modes 0 to 3 store no alpha and decode as opaque. */
+static inline void malphas_omm_bc7_alpha(const uint8_t b[16], uint8_t out[16]) {
+    static const uint8_t weights[3][16] = {
+        { 0, 21, 43, 64 }, { 0, 9, 18, 27, 37, 46, 55, 64 },
+        { 0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64 }
+    };
+    /* Texels of the second subset, and the second texel whose index drops its top bit. */
+    static const uint16_t subset[64] = {
+        0xcccc, 0x8888, 0xeeee, 0xecc8, 0xc880, 0xfeec, 0xfec8, 0xec80, 0xc800, 0xffec, 0xfe80, 0xe800, 0xffe8, 0xff00, 0xfff0, 0xf000,
+        0xf710, 0x008e, 0x7100, 0x08ce, 0x008c, 0x7310, 0x3100, 0x8cce, 0x088c, 0x3110, 0x6666, 0x366c, 0x17e8, 0x0ff0, 0x718e, 0x399c,
+        0xaaaa, 0xf0f0, 0x5a5a, 0x33cc, 0x3c3c, 0x55aa, 0x9696, 0xa55a, 0x73ce, 0x13c8, 0x324c, 0x3bdc, 0x6996, 0xc33c, 0x9966, 0x0660,
+        0x0272, 0x04e4, 0x4e40, 0x2720, 0xc936, 0x936c, 0x39c6, 0x639c, 0x9336, 0x9cc6, 0x817e, 0xe718, 0xccf0, 0x0fcc, 0x7744, 0xee22
+    };
+    static const uint8_t anchor[64] = {
+        15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 2, 8, 2, 2, 8, 8, 15, 2, 8, 2, 2, 8, 8, 2, 2,
+        15, 15, 6, 8, 2, 8, 15, 15, 2, 8, 2, 2, 2, 15, 15, 6, 6, 2, 6, 8, 15, 15, 2, 2, 15, 15, 15, 15, 15, 2, 2, 15
+    };
+    uint32_t mode = 0u;
+    while (mode < 8u && !(b[0] >> mode & 1u)) ++mode;
+    if (mode < 4u || mode == 8u) {
+        memset(out, mode < 4u ? 255 : 0, 16u); /* a block without a mode decodes to zero */
+        return;
+    }
+    /* Endpoint position, stored width and index plane. A rotated block keeps alpha in a color channel. */
+    uint32_t pos, width, index_pos, index_bits = 2u, part = 0u, second = 0u;
+    if (mode == 4u) {
+        const uint32_t rotation = malphas_omm_bits(b, 5u, 2u);
+        pos = rotation ? 8u + 10u * (rotation - 1u) : 38u;
+        width = rotation ? 5u : 6u;
+        if (malphas_omm_bits(b, 7u, 1u) == (rotation ? 1u : 0u)) index_bits = 3u;
+        index_pos = index_bits == 3u ? 81u : 50u;
+    } else if (mode == 5u) {
+        const uint32_t rotation = malphas_omm_bits(b, 6u, 2u);
+        pos = rotation ? 8u + 14u * (rotation - 1u) : 50u;
+        width = rotation ? 7u : 8u;
+        index_pos = rotation ? 66u : 97u;
+    } else if (mode == 6u) {
+        pos = 49u; width = 7u; index_pos = 65u; index_bits = 4u;
+    } else {
+        pos = 74u; width = 5u; index_pos = 98u;
+        part = subset[malphas_omm_bits(b, 8u, 6u)];
+        second = anchor[malphas_omm_bits(b, 8u, 6u)];
+    }
+    uint32_t ends[4] = { 0u, 0u, 0u, 0u };
+    for (uint32_t e = 0u; e < (mode == 7u ? 4u : 2u); ++e) {
+        uint32_t v = malphas_omm_bits(b, pos + e * width, width), n = width;
+        if (mode >= 6u) { v = v << 1u | malphas_omm_bits(b, (mode == 6u ? 63u : 94u) + e, 1u); ++n; }
+        v <<= 8u - n;
+        ends[e] = v | v >> n;
+    }
+    for (uint32_t i = 0u; i < 16u; ++i) {
+        const uint32_t n = i == 0u || (second && i == second) ? index_bits - 1u : index_bits;
+        const uint32_t w = weights[index_bits - 2u][malphas_omm_bits(b, index_pos, n)];
+        const uint32_t* e = ends + 2u * (part >> i & 1u);
+        out[i] = (uint8_t)((e[0] * (64u - w) + e[1] * w + 32u) >> 6u);
+        index_pos += n;
+    }
+}
+
+typedef struct MalphasOmmMaterial {
+    MalphasOmmAlphaMask mask;
+    const uint8_t*      mip;
+    uint8_t*            alpha; /* mask.alpha_u8 while it is decoded */
+    uint32_t            bc7;
+    float               uv_scale;
+} MalphasOmmMaterial;
+
+/* Job over the rows of 4x4 blocks of one material. RGBA8 also goes four rows at a time. */
+static inline void malphas_omm_decode_job(void* ctx, uint32_t begin, uint32_t end, uint32_t worker) {
+    const MalphasOmmMaterial* m = (const MalphasOmmMaterial*)ctx;
+    const uint32_t w = m->mask.width, h = m->mask.height;
+    (void)worker;
+    for (uint32_t y0 = begin * 4u; y0 < h && y0 < end * 4u; y0 += 4u) {
+        const uint32_t rows = h - y0 < 4u ? h - y0 : 4u;
+        uint8_t* out = m->alpha + (size_t)y0 * w;
+        if (!m->bc7) {
+            const uint8_t* in = m->mip + (size_t)y0 * w * 4u + 3u;
+            for (size_t i = 0u; i < (size_t)rows * w; ++i) out[i] = in[i * 4u];
+            continue;
+        }
+        const uint8_t* block = m->mip + (size_t)(y0 / 4u) * ((w + 3u) / 4u) * 16u;
+        for (uint32_t x = 0u; x < w; x += 4u, block += 16u) {
+            uint8_t texels[16];
+            malphas_omm_bc7_alpha(block, texels);
+            for (uint32_t y = 0u; y < rows; ++y) memcpy(out + (size_t)y * w + x, texels + 4u * y, w - x < 4u ? w - x : 4u);
+        }
+    }
+}
+
+typedef struct MalphasOmmTriangle {
+    const MalphasOmmAlphaMask* mask;
+    float    uv[6];
+    uint32_t level;
+    uint32_t data_offset;
+    int32_t  index; /* position in the micromap or a special index */
+} MalphasOmmTriangle;
+
+/* Distinct triangles of all masked meshes. Foliage repeats a few cards, so most triangles share one. */
+typedef struct MalphasOmmSet {
+    MalphasOmmMaterial* materials;
+    MalphasOmmTriangle* triangles;
+    uint32_t*           slots;      /* open addressing, triangle + 1 */
+    uint32_t*           prims;      /* triangle of each primitive, mesh after mesh */
+    uint32_t*           mesh_first; /* first entry of a mesh in prims, plus 1. 0 leaves the mesh without a micromap. */
+    uint8_t*            data;
+    uint32_t            material_count, slot_mask, triangle_count, prim_count, data_bytes;
+} MalphasOmmSet;
+
+typedef struct MalphasOmmMesh {
+    const GpuVertexAttr32* attrs;
+    const uint32_t*        indices;
+    uint32_t               index_count;
+    uint32_t               forward; /* drawn by the forward pass, which owns its coverage */
+} MalphasOmmMesh;
+
+static inline void malphas_omm_set_free(MalphasOmmSet* set) {
+    for (uint32_t i = 0u; i < set->material_count; ++i) free(set->materials[i].alpha);
+    free(set->materials);
+    free(set->triangles);
+    free(set->slots);
+    free(set->prims);
+    free(set->mesh_first);
+    free(set->data);
+    memset(set, 0, sizeof(*set));
+}
+
+/* Finest level whose micro-triangles still cover MALPHAS_OMM_TEXELS texels on average. */
+static inline uint32_t malphas_omm_pick_level(const MalphasOmmAlphaMask* mask, const float uv[6], uint32_t max_level) {
+    const double ax = (double)uv[2] - uv[0], ay = (double)uv[3] - uv[1], bx = (double)uv[4] - uv[0], by = (double)uv[5] - uv[1];
+    double texels = 0.5 * fabs(ax * by - ay * bx) * mask->width * mask->height;
+    uint32_t level = 0u;
+    while (level < max_level && texels >= 4.0 * MALPHAS_OMM_TEXELS) { texels *= 0.25; ++level; }
+    return level;
+}
+
+static inline void malphas_omm_set_add(MalphasOmmSet* set, const MalphasOmmAlphaMask* mask, const float uv[6], uint32_t max_level) {
+    uint32_t bits[6], h = (uint32_t)((uintptr_t)mask >> 3u);
+    memcpy(bits, uv, sizeof(bits));
+    for (uint32_t k = 0u; k < 6u; ++k) { h = (h ^ bits[k]) * 0x9e3779b1u; h ^= h >> 15u; }
+    for (h &= set->slot_mask; set->slots[h]; h = (h + 1u) & set->slot_mask) {
+        const MalphasOmmTriangle* t = &set->triangles[set->slots[h] - 1u];
+        if (t->mask == mask && memcmp(t->uv, uv, sizeof(t->uv)) == 0) break;
+    }
+    if (!set->slots[h]) {
+        MalphasOmmTriangle* t = &set->triangles[set->triangle_count++];
+        t->mask = mask;
+        memcpy(t->uv, uv, sizeof(t->uv));
+        t->level = malphas_omm_pick_level(mask, uv, max_level);
+        t->data_offset = set->data_bytes;
+        t->index = MALPHAS_OMM_MIXED;
+        set->data_bytes += malphas_omm_packed_bytes(t->level, VK_OPACITY_MICROMAP_FORMAT_4_STATE_EXT);
+        set->slots[h] = set->triangle_count;
+    }
+    set->prims[set->prim_count++] = set->slots[h] - 1u;
+}
+
+/* Job over the triangles of a gathered set, after all its materials are decoded. */
+static inline void malphas_omm_bake_job(void* ctx, uint32_t begin, uint32_t end, uint32_t worker) {
+    MalphasOmmSet* set = (MalphasOmmSet*)ctx;
+    (void)worker;
+    for (uint32_t i = begin; i < end; ++i) {
+        MalphasOmmTriangle* t = &set->triangles[i];
+        uint8_t states[MALPHAS_OMM_MAX_MICRO_TRIS];
+        t->index = malphas_omm_classify_triangle(t->mask, t->uv, t->level, VK_OPACITY_MICROMAP_FORMAT_4_STATE_EXT, states);
+        (void)malphas_omm_pack_subdivision(states, t->level, VK_OPACITY_MICROMAP_FORMAT_4_STATE_EXT,
+                                           set->data + t->data_offset, set->data_bytes - t->data_offset);
+    }
+}
+
+/* malphas_job_pool_dispatch, or a serial stand-in. */
+typedef void (*MalphasOmmDispatch)(void* job, void* ctx, uint32_t count, uint32_t grain);
+
+static inline void malphas_omm_set_bake(MalphasOmmSet* set, MalphasOmmDispatch dispatch) {
+    const MalphasJobFn decode = malphas_omm_decode_job, bake = malphas_omm_bake_job;
+    void* fn = NULL;
+    memcpy(&fn, &decode, sizeof(fn));
+    for (uint32_t i = 0u; i < set->material_count; ++i) {
+        if (set->materials[i].alpha) dispatch(fn, &set->materials[i], (set->materials[i].mask.height + 3u) / 4u, 1u);
+    }
+    memcpy(&fn, &bake, sizeof(fn));
+    dispatch(fn, set, set->triangle_count, 1u);
+}
+
+/* Finds the texture that mask_solid() samples, in the order of the texture loader. */
+static inline int malphas_omm_load_material(
+    const MalphasMpakView* mpak, uint32_t index, const GpuMaterialTexInfo16* info, MalphasOmmMaterial* out
+) {
+    MalphasMpakSlice sl;
+    MalphasMtexView tv;
+    char path[64];
+    if ((info->flags & (MALPHAS_MAT_FLAG_ALPHA_MASK | MALPHAS_MAT_FORWARD)) != MALPHAS_MAT_FLAG_ALPHA_MASK ||
+        !(info->flags & MALPHAS_MAT_FLAG_HAS_ALBEDO)) return 0;
+    snprintf(path, sizeof(path), "tex/%u_albedo.ktx2", index);
+    if (malphas_mpak_find_path(mpak, path, &sl) != 0) {
+        snprintf(path, sizeof(path), "tex/%u_albedo.mtex", index);
+        if (malphas_mpak_find_path(mpak, path, &sl) != 0) return 0;
+    }
+    if (malphas_mtex_parse(sl.data, (size_t)sl.size, &tv) != 0 || tv.header.format > MALPHAS_MTEX_FMT_BC7_UNORM) return 0;
+    out->alpha             = (uint8_t*)malloc((size_t)tv.header.width * tv.header.height);
+    out->mip               = tv.mip_data + tv.mip_offsets[0];
+    out->bc7               = tv.header.format >= MALPHAS_MTEX_FMT_BC7_SRGB ? 1u : 0u;
+    out->uv_scale          = info->uv_scale;
+    out->mask.alpha_u8     = out->alpha;
+    out->mask.width        = tv.header.width;
+    out->mask.height       = tv.header.height;
+    out->mask.alpha_base   = info->flags >> 16u & 255u;
+    out->mask.alpha_cutoff = info->flags >> 8u & 255u;
+    return out->alpha != NULL;
+}
+
+/* Collects the meshes whose packed instances all use one masked material. Entities and surfaces could change the
+ * material of a mesh later, but the renderer ignores them while the pack has instances. Returns 0 with an empty set
+ * when there is nothing to bake. */
+static inline int malphas_omm_set_gather(
+    MalphasOmmSet* set, const MalphasMpakView* mpak, const MalphasOmmMesh* meshes, uint32_t mesh_count,
+    const GpuMaterialTexInfo16* infos, uint32_t material_count, uint32_t device_max_level
+) {
+    const uint32_t max_level = device_max_level < MALPHAS_OMM_MAX_LEVEL ? device_max_level : MALPHAS_OMM_MAX_LEVEL;
+    const MinstRecord64* insts = NULL;
+    MalphasMpakSlice sl;
+    uint32_t inst_count = 0u, prims = 0u, slots = 16u;
+    memset(set, 0, sizeof(*set));
+    if (mesh_count == 0u || material_count == 0u) return 0;
+    if (malphas_mpak_find_path(mpak, "instances.minst", &sl) != 0 ||
+        malphas_minst_parse(sl.data, (size_t)sl.size, &insts, &inst_count) != 0) return 0;
+    uint32_t* mat = (uint32_t*)calloc(mesh_count, sizeof(*mat)); /* material + 1, or UINT32_MAX when they differ */
+    set->mesh_first = (uint32_t*)calloc(mesh_count, sizeof(*set->mesh_first));
+    set->materials  = (MalphasOmmMaterial*)calloc(material_count, sizeof(*set->materials));
+    if (!mat || !set->mesh_first || !set->materials) goto fail;
+    set->material_count = material_count;
+    for (uint32_t i = 0u; i < inst_count; ++i) {
+        const uint32_t mesh = insts[i].mesh_id < mesh_count ? insts[i].mesh_id : 0u;
+        const uint32_t m = (insts[i].material_id > 0u ? (insts[i].material_id - 1u) % material_count : 0u) + 1u;
+        mat[mesh] = mat[mesh] && mat[mesh] != m ? UINT32_MAX : m;
+    }
+    for (uint32_t i = 0u; i < mesh_count; ++i) {
+        const uint32_t m = mat[i] - 1u;
+        char skin[64], morph[64];
+        mat[i] = 0u;
+        if (m >= material_count || meshes[i].forward) continue;
+        /* A refit has to repeat the micromap of the build, so deformed meshes keep the shader test. */
+        snprintf(skin, sizeof(skin), "skin/%u.mskin", i);
+        snprintf(morph, sizeof(morph), "morph/%u.mmorph", i);
+        if (malphas_mpak_find_path(mpak, skin, &sl) == 0 || malphas_mpak_find_path(mpak, morph, &sl) == 0) continue;
+        if (!set->materials[m].alpha && !malphas_omm_load_material(mpak, m, &infos[m], &set->materials[m])) continue;
+        mat[i] = m + 1u;
+        prims += meshes[i].index_count / 3u;
+    }
+    /* An entry takes up to 256 bytes, so 2^24 of them would overflow data_bytes. */
+    if (prims == 0u || prims >= 1u << 24u) goto fail;
+    while (slots / 2u < prims) slots *= 2u;
+    set->slot_mask = slots - 1u;
+    set->triangles = (MalphasOmmTriangle*)malloc((size_t)prims * sizeof(*set->triangles));
+    set->prims     = (uint32_t*)malloc((size_t)prims * sizeof(*set->prims));
+    set->slots     = (uint32_t*)calloc(slots, sizeof(*set->slots));
+    if (!set->triangles || !set->prims || !set->slots) goto fail;
+    for (uint32_t i = 0u; i < mesh_count; ++i) {
+        if (!mat[i]) continue;
+        const MalphasOmmMaterial* m = &set->materials[mat[i] - 1u];
+        set->mesh_first[i] = set->prim_count + 1u;
+        for (uint32_t c = 0u; c + 2u < meshes[i].index_count; c += 3u) {
+            float uv[6];
+            for (uint32_t k = 0u; k < 6u; ++k) uv[k] = meshes[i].attrs[meshes[i].indices[c + k / 2u]].uv[k & 1u] * m->uv_scale;
+            malphas_omm_set_add(set, &m->mask, uv, max_level);
+        }
+    }
+    set->data = (uint8_t*)malloc(set->data_bytes);
+    if (!set->data) goto fail;
+    free(mat);
+    return 1;
+
+fail:
+    free(mat);
+    malphas_omm_set_free(set);
+    return 0;
 }
 
 #ifdef __cplusplus

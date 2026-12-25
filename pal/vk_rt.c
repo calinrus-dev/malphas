@@ -83,6 +83,8 @@ void malphas_vk_rt_destroy_blas(MalphasVkRenderer* r) {
     }
     r->rt_blas_count = 0u;
     malphas_vk_destroy_bda_buffer(r, &r->buf_rt_blas_table);
+    if (r->rt_omm) { r->omm.vkDestroyMicromapEXT(r->device, r->rt_omm, NULL); r->rt_omm = 0; }
+    malphas_vk_destroy_bda_buffer(r, &r->buf_rt_omm);
 }
 
 void malphas_vk_rt_destroy(MalphasVkRenderer* r) {
@@ -102,6 +104,138 @@ void malphas_vk_rt_destroy(MalphasVkRenderer* r) {
 
 static uint32_t blas_geometry_flags(const MalphasVkRenderer* r, uint32_t mesh) {
     return (r->mesh_alpha_mask && r->mesh_alpha_mask[mesh]) ? 0u : VK_GEOMETRY_OPAQUE_BIT_KHR;
+}
+
+#define OMM_LEVELS (MALPHAS_OMM_MAX_LEVEL + 1u)
+
+/* Build inputs of the shared micromap. They stay alive until the queue is idle. */
+typedef struct OmmBuild {
+    BdaBuffer              input;
+    BdaBuffer              scratch;
+    VkMicromapUsageEXT*    usage; /* OMM_LEVELS per mesh */
+    VkAccelerationStructureTrianglesOpacityMicromapEXT* geometry;
+    VkMicromapUsageEXT     totals[OMM_LEVELS];
+    VkMicromapBuildInfoEXT info;
+} OmmBuild;
+
+static void omm_build_free(MalphasVkRenderer* r, OmmBuild* b) {
+    malphas_vk_destroy_bda_buffer(r, &b->input);
+    malphas_vk_destroy_bda_buffer(r, &b->scratch);
+    free(b->usage);
+    free(b->geometry);
+    memset(b, 0, sizeof(*b));
+}
+
+/* Creates the micromap of r->rt_omm_set. Without one the BLASes are built with the shader test alone. */
+static int omm_build_prepare(MalphasVkRenderer* r, uint32_t mesh_count, OmmBuild* b) {
+    const MalphasOmmSet* set = r->rt_omm_set;
+    const GpuMeshAsset* assets = (const GpuMeshAsset*)r->buf_mesh_assets.mapped;
+    memset(b, 0, sizeof(*b));
+    if (!set) return 0;
+    const VkFlags dev_loc  = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    const VkFlags host_vis = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    /* Both micromap inputs start on 256 bytes. The extra 256 bytes make up for the alignment of the buffer. */
+    const uint64_t data_off = align_up_u64((uint64_t)set->triangle_count * sizeof(VkMicromapTriangleEXT), 256ULL);
+    const uint64_t prim_off = align_up_u64(data_off + set->data_bytes, 256ULL);
+    int32_t* index = (int32_t*)malloc((size_t)set->triangle_count * sizeof(*index));
+    b->usage    = (VkMicromapUsageEXT*)calloc((size_t)mesh_count * OMM_LEVELS, sizeof(*b->usage));
+    b->geometry = (VkAccelerationStructureTrianglesOpacityMicromapEXT*)calloc(mesh_count, sizeof(*b->geometry));
+    if (!index || !b->usage || !b->geometry ||
+        malphas_vk_create_bda_buffer_ex(
+            r, 256ULL + prim_off + (uint64_t)set->prim_count * sizeof(int32_t),
+            VK_BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT_EXT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
+            dev_loc | host_vis, host_vis, 1u, &b->input) != 0) goto fail;
+
+    const VkDeviceAddress base = align_up_u64(b->input.bda, 256ULL);
+    uint8_t* mapped = (uint8_t*)b->input.mapped + (base - b->input.bda);
+    VkMicromapTriangleEXT* tris = (VkMicromapTriangleEXT*)mapped;
+    int32_t* prims = (int32_t*)(mapped + prim_off);
+    int32_t mixed = 0;
+    for (uint32_t l = 0u; l < OMM_LEVELS; ++l) {
+        b->totals[l].subdivisionLevel = l;
+        b->totals[l].format = VK_OPACITY_MICROMAP_FORMAT_4_STATE_EXT;
+    }
+    for (uint32_t i = 0u; i < set->triangle_count; ++i) {
+        const MalphasOmmTriangle* t = &set->triangles[i];
+        index[i] = t->index;
+        if (t->index != MALPHAS_OMM_MIXED) continue;
+        const VkMicromapTriangleEXT tri = { t->data_offset, (uint16_t)t->level, VK_OPACITY_MICROMAP_FORMAT_4_STATE_EXT };
+        tris[mixed] = tri;
+        index[i] = mixed++;
+        ++b->totals[t->level].count;
+    }
+    if (mixed == 0) goto fail;
+    memcpy(mapped + data_off, set->data, set->data_bytes);
+    for (uint32_t i = 0u; i < set->prim_count; ++i) prims[i] = index[set->prims[i]];
+
+    b->info.sType = VK_STRUCTURE_TYPE_MICROMAP_BUILD_INFO_EXT;
+    b->info.type  = VK_MICROMAP_TYPE_OPACITY_MICROMAP_EXT;
+    b->info.flags = VK_BUILD_MICROMAP_PREFER_FAST_TRACE_BIT_EXT;
+    b->info.mode  = VK_BUILD_MICROMAP_MODE_BUILD_EXT;
+    b->info.usageCountsCount = OMM_LEVELS;
+    b->info.pUsageCounts     = b->totals;
+    b->info.data.deviceAddress          = base + data_off;
+    b->info.triangleArray.deviceAddress = base;
+    b->info.triangleArrayStride         = sizeof(VkMicromapTriangleEXT);
+    VkMicromapBuildSizesInfoEXT sizes;
+    memset(&sizes, 0, sizeof(sizes));
+    sizes.sType = VK_STRUCTURE_TYPE_MICROMAP_BUILD_SIZES_INFO_EXT;
+    r->omm.vkGetMicromapBuildSizesEXT(r->device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &b->info, &sizes);
+    VkMicromapCreateInfoEXT mci;
+    memset(&mci, 0, sizeof(mci));
+    mci.sType = VK_STRUCTURE_TYPE_MICROMAP_CREATE_INFO_EXT;
+    mci.size  = sizes.micromapSize;
+    mci.type  = VK_MICROMAP_TYPE_OPACITY_MICROMAP_EXT;
+    if (malphas_vk_create_bda_buffer_ex(r, sizes.micromapSize, VK_BUFFER_USAGE_MICROMAP_STORAGE_BIT_EXT,
+                                        dev_loc, dev_loc, 0u, &r->buf_rt_omm) != 0 ||
+        malphas_vk_create_bda_buffer_ex(r, sizes.buildScratchSize + 256ULL, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                        dev_loc, dev_loc, 0u, &b->scratch) != 0) goto fail;
+    mci.buffer = r->buf_rt_omm.buf;
+    if (r->omm.vkCreateMicromapEXT(r->device, &mci, NULL, &r->rt_omm) != VK_SUCCESS) { r->rt_omm = 0; goto fail; }
+    b->info.dstMicromap = r->rt_omm;
+    b->info.scratchData.deviceAddress = align_up_u64(b->scratch.bda, 256ULL);
+
+    for (uint32_t m = 0u; m < mesh_count; ++m) {
+        if (!set->mesh_first[m]) continue;
+        const uint32_t first = set->mesh_first[m] - 1u;
+        VkMicromapUsageEXT* usage = &b->usage[(size_t)m * OMM_LEVELS];
+        for (uint32_t l = 0u; l < OMM_LEVELS; ++l) {
+            usage[l].subdivisionLevel = l;
+            usage[l].format = VK_OPACITY_MICROMAP_FORMAT_4_STATE_EXT;
+        }
+        for (uint32_t p = first; p < first + assets[m].index_count / 3u; ++p) {
+            const MalphasOmmTriangle* t = &set->triangles[set->prims[p]];
+            if (t->index == MALPHAS_OMM_MIXED) ++usage[t->level].count;
+        }
+        b->geometry[m].sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_TRIANGLES_OPACITY_MICROMAP_EXT;
+        b->geometry[m].indexType = VK_INDEX_TYPE_UINT32;
+        b->geometry[m].indexBuffer.deviceAddress = base + prim_off + (uint64_t)first * sizeof(int32_t);
+        b->geometry[m].indexStride = sizeof(int32_t);
+        b->geometry[m].usageCountsCount = OMM_LEVELS;
+        b->geometry[m].pUsageCounts = usage;
+        b->geometry[m].micromap = r->rt_omm;
+    }
+    free(index);
+    fprintf(stderr, "VK_RT OMM | %u masked triangles share %d micromap entries (%.2f KiB)\n",
+            set->prim_count, mixed, (double)sizes.micromapSize / 1024.0);
+    return 1;
+
+fail:
+    free(index);
+    omm_build_free(r, b);
+    malphas_vk_destroy_bda_buffer(r, &r->buf_rt_omm);
+    return 0;
+}
+
+static void omm_build_record(MalphasVkRenderer* r, VkCommandBuffer cb, const OmmBuild* b) {
+    r->omm.vkCmdBuildMicromapsEXT(cb, 1u, &b->info);
+    VkMemoryBarrier2 mb = {
+        VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, NULL,
+        VK_PIPELINE_STAGE_2_MICROMAP_BUILD_BIT_EXT, VK_ACCESS_2_MICROMAP_WRITE_BIT_EXT,
+        VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_2_MICROMAP_READ_BIT_EXT
+    };
+    VkDependencyInfo dep = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 1u, &mb, 0u, NULL, 0u, NULL };
+    r->cmd_barrier2(cb, &dep);
 }
 
 int32_t malphas_vk_rt_rebuild_blas(MalphasVkRenderer* r) {
@@ -132,6 +266,8 @@ int32_t malphas_vk_rt_rebuild_blas(MalphasVkRenderer* r) {
         free(geos); free(bgi); free(ranges); free(p_ranges); free(scratch_offs);
         return -1;
     }
+    OmmBuild omm;
+    const int use_omm = omm_build_prepare(r, n, &omm);
     uint64_t total_scratch = 0ULL;
     uint64_t total_blas_bytes = 0ULL;
     int32_t  err = 0;
@@ -151,6 +287,7 @@ int32_t malphas_vk_rt_rebuild_blas(MalphasVkRenderer* r) {
         geos[i].geometry.triangles.maxVertex         = v_cnt - 1u;
         geos[i].geometry.triangles.indexType         = VK_INDEX_TYPE_UINT32;
         geos[i].geometry.triangles.indexData.deviceAddress = assets[i].index_bda;
+        if (use_omm && omm.geometry[i].micromap) geos[i].geometry.triangles.pNext = &omm.geometry[i];
 
         bgi[i].sType         = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
         bgi[i].type          = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
@@ -201,6 +338,7 @@ int32_t malphas_vk_rt_rebuild_blas(MalphasVkRenderer* r) {
     }
 
     if (err != 0) {
+        omm_build_free(r, &omm);
         free(geos); free(bgi); free(ranges); free(p_ranges); free(scratch_offs);
         malphas_vk_rt_destroy_blas(r);
         return err;
@@ -210,6 +348,7 @@ int32_t malphas_vk_rt_rebuild_blas(MalphasVkRenderer* r) {
     memset(&scratch, 0, sizeof(scratch));
     const uint64_t scratch_alloc = total_scratch > 256ULL ? total_scratch : 256ULL;
     if (malphas_vk_create_bda_buffer_ex(r, scratch_alloc, ssbo, dev_loc, dev_loc, 0u, &scratch) != 0) {
+        omm_build_free(r, &omm);
         free(geos); free(bgi); free(ranges); free(p_ranges); free(scratch_offs);
         malphas_vk_rt_destroy_blas(r);
         return -5;
@@ -225,6 +364,7 @@ int32_t malphas_vk_rt_rebuild_blas(MalphasVkRenderer* r) {
         VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL
     };
     r->begin_cmd_buf(cb, &cbbi);
+    if (use_omm) omm_build_record(r, cb, &omm);
     r->cmd_build_as(cb, n, bgi, p_ranges);
     r->end_cmd_buf(cb);
 
@@ -236,6 +376,7 @@ int32_t malphas_vk_rt_rebuild_blas(MalphasVkRenderer* r) {
     r->queue_submit(r->queue, 1u, &si, 0);
     r->device_wait_idle(r->device);
     malphas_vk_destroy_bda_buffer(r, &scratch);
+    omm_build_free(r, &omm);
     free(geos); free(bgi); free(ranges); free(p_ranges); free(scratch_offs);
 
     /* Upload 64-entry BLAS BDA lookup table for GPU-driven TLAS instance assembly */

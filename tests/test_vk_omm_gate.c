@@ -1,9 +1,10 @@
-/* Opacity micromap baker: curve order, packing, conservative alpha classification, and a live device probe. */
+/* Opacity micromap baker: curve order, packing, conservative alpha classification, scene gathering, BLAS lifetime
+ * and a live device probe. */
 #if !defined(_POSIX_C_SOURCE) && !defined(_WIN32)
   #define _POSIX_C_SOURCE 200809L
 #endif
 
-#include "vk_omm.h"
+#include "../pal/vk_rt.c"
 #include <stdio.h>
 #include <stdlib.h>
 #if defined(_WIN32)
@@ -89,10 +90,11 @@ static int sample_solid(const MalphasOmmAlphaMask* m, const float uv[6], float b
 }
 
 /* The spec's recursion: the child at vertex 0, the middle one flipped, vertex 1, then vertex 2 flipped.
- * Corners are in units of 1/32 along u and v. Returns the leaves whose index disagrees. */
+ * Corners are in units of 1/UNIT along u and v. Returns the leaves whose index disagrees. */
+enum { UNIT = 1 << MALPHAS_OMM_MAX_LEVEL };
 static uint32_t walk_curve(const int a[2], const int b[2], const int c[2], uint32_t depth, uint32_t level, uint32_t* next) {
     if (depth == 0u) {
-        const int cell = 32 >> level, u = a[0] + b[0] + c[0], v = a[1] + b[1] + c[1];
+        const int cell = UNIT >> level, u = a[0] + b[0] + c[0], v = a[1] + b[1] + c[1];
         const int iu = u / (3 * cell), iv = v / (3 * cell);
         const uint32_t upper = u % (3 * cell) + v % (3 * cell) >= 3 * cell ? 1u : 0u;
         return malphas_omm_micro_tri_index((uint32_t)iu, (uint32_t)iv, upper, level) != (*next)++ ? 1u : 0u;
@@ -107,7 +109,7 @@ static uint32_t walk_curve(const int a[2], const int b[2], const int c[2], uint3
 }
 
 static int test_curve(void) {
-    static const int v0[2] = { 0, 0 }, v1[2] = { 32, 0 }, v2[2] = { 0, 32 };
+    static const int v0[2] = { 0, 0 }, v1[2] = { UNIT, 0 }, v2[2] = { 0, UNIT };
     for (uint32_t level = 0u; level <= MALPHAS_OMM_MAX_LEVEL; ++level) {
         uint32_t next = 0u;
         CHECK(walk_curve(v0, v1, v2, level, level, &next) == 0u, "the index follows the recursive curve");
@@ -119,7 +121,9 @@ static int test_curve(void) {
 
 /* Heap buffers have the exact size, so ASan sees any write past the packed range. */
 static int test_packing(void) {
-    static const uint32_t bytes[2][6] = { { 1u, 1u, 2u, 8u, 32u, 128u }, { 1u, 1u, 4u, 16u, 64u, 256u } };
+    static const uint32_t bytes[2][8] = {
+        { 1u, 1u, 2u, 8u, 32u, 128u, 512u, 2048u }, { 1u, 1u, 4u, 16u, 64u, 256u, 1024u, 4096u }
+    };
     static const uint8_t order[4] = { 1u, 0u, 3u, 2u };
     uint8_t one = 0u;
     CHECK(malphas_omm_pack_subdivision(order, 1u, FMT4, &one, 1u) == 1u && one == 0xb1u, "element 0 is in the low bits");
@@ -190,9 +194,9 @@ static int test_conservative(void) {
     CHECK(resolved > 0u, "some elements are resolved");
 
     /* A vertical alpha step makes the columns around u = 0, 0.5 and 1 unknown and resolves the rest. */
-    uint8_t half[64 * 64];
-    for (uint32_t i = 0u; i < sizeof(half); ++i) half[i] = i % 64u < 32u ? 255u : 0u;
-    const MalphasOmmAlphaMask step = { half, 64u, 64u, 255u, 128u };
+    uint8_t half[4 * UNIT];
+    for (uint32_t i = 0u; i < sizeof(half); ++i) half[i] = i < sizeof(half) / 2u ? 255u : 0u;
+    const MalphasOmmAlphaMask step = { half, 4u * UNIT, 1u, 255u, 128u };
     for (uint32_t level = 1u; level <= MALPHAS_OMM_MAX_LEVEL; ++level) {
         const uint32_t n = 1u << level;
         uint8_t states[MALPHAS_OMM_MAX_MICRO_TRIS];
@@ -267,6 +271,196 @@ static int test_leaf_rates(void) {
                100.0 * c[1] / total, 100.0 * c[0] / total, 100.0 * (c[2] + c[3]) / total);
         CHECK(level < 5u || c[0] + c[1] > c[2] + c[3], "level 5 resolves most of the leaf quad");
     }
+    return 0;
+}
+
+/* The expected hash comes from Pillow's BC7 decoder, one block at a time, over the same blocks. */
+static int test_bc7(void) {
+    uint32_t state = 0x2545F491u, hash = 0x811c9dc5u;
+    for (uint32_t i = 0u; i < 4096u; ++i) {
+        uint8_t block[16], alpha[16];
+        for (uint32_t b = 0u; b < 16u; ++b) {
+            if (b % 4u == 0u) { state ^= state << 13u; state ^= state >> 17u; state ^= state << 5u; }
+            block[b] = (uint8_t)(state >> (b % 4u * 8u));
+        }
+        block[0] = (uint8_t)((block[0] & ~((2u << (i & 7u)) - 1u)) | 1u << (i & 7u));
+        malphas_omm_bc7_alpha(block, alpha);
+        for (uint32_t t = 0u; t < 16u; ++t) hash = (hash ^ alpha[t]) * 0x01000193u;
+    }
+    CHECK(hash == 0x143db538u, "alpha matches the reference decoder in modes 0 to 7");
+    printf("PASS OMM BC7 | 4096 blocks over all modes\n");
+    return 0;
+}
+
+/* ---- A pack with a leaf material, and a device that only counts objects ---- */
+
+enum { MESHES = 6 };
+static const MinstRecord64 g_insts[7] = {
+    { .mesh_id = 0u, .material_id = 1u }, { .mesh_id = 1u, .material_id = 1u }, { .mesh_id = 2u, .material_id = 1u },
+    { .mesh_id = 2u, .material_id = 2u }, { .mesh_id = 3u, .material_id = 1u }, { .mesh_id = 4u, .material_id = 1u },
+    { .mesh_id = 5u, .material_id = 2u }
+};
+static uint8_t g_leaf_rgba[DIM * DIM * 4];
+
+int32_t malphas_mpak_find_path(const MalphasMpakView* view, const char* path, MalphasMpakSlice* out) {
+    (void)view;
+    memset(out, 0, sizeof(*out));
+    return strcmp(path, "instances.minst") && strcmp(path, "skin/3.mskin") && strcmp(path, "tex/0_albedo.mtex") ? -1 : 0;
+}
+int32_t malphas_minst_parse(const uint8_t* data, size_t size, const MinstRecord64** insts, uint32_t* count) {
+    (void)data; (void)size;
+    *insts = g_insts;
+    *count = 7u;
+    return 0;
+}
+int32_t malphas_mtex_parse(const uint8_t* data, size_t size, MalphasMtexView* out) {
+    (void)data; (void)size;
+    memset(out, 0, sizeof(*out));
+    out->header.width = out->header.height = DIM;
+    out->header.format = MALPHAS_MTEX_FMT_RGBA8_SRGB;
+    out->mip_data = g_leaf_rgba;
+    return 0;
+}
+static void run_serial(void* job, void* ctx, uint32_t count, uint32_t grain) {
+    MalphasJobFn fn;
+    memcpy(&fn, &job, sizeof(fn));
+    for (uint32_t i = 0u; i < count; i += grain) fn(ctx, i, i + grain, 0u);
+}
+
+static int g_live, g_fail_micromap, g_fail_blas, g_attached, g_micromap_builds;
+static uint32_t g_usage;
+int32_t malphas_vk_create_bda_buffer_ex(MalphasVkRenderer* r, VkDeviceSize size, VkFlags usage, VkFlags pref, VkFlags req,
+                                        uint32_t map_cpu, BdaBuffer* out) {
+    (void)r; (void)usage; (void)pref; (void)req;
+    memset(out, 0, sizeof(*out));
+    out->size = size;
+    out->buf = (VkBuffer)++g_live;
+    out->bda = 0x1040u; /* aligned to 64 bytes only */
+    if (map_cpu) out->mapped = calloc(1u, (size_t)size);
+    return map_cpu && !out->mapped ? -1 : 0;
+}
+void malphas_vk_destroy_bda_buffer(MalphasVkRenderer* r, BdaBuffer* b) {
+    (void)r;
+    if (b->buf) --g_live;
+    free(b->mapped);
+    memset(b, 0, sizeof(*b));
+}
+VkShaderModule malphas_vk_load_spv_module(MalphasVkRenderer* r, const char* dir, const char* file) {
+    (void)r; (void)dir; (void)file; return 0;
+}
+static VkResult VK_CALL mock_create_as(VkDevice d, const VkAccelerationStructureCreateInfoKHR* ci, const void* a, VkAccelerationStructureKHR* out) {
+    (void)d; (void)a;
+    if (g_fail_blas && ci->type == VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR) return -1;
+    *out = 7u; ++g_live;
+    return VK_SUCCESS;
+}
+static void VK_CALL mock_destroy_as(VkDevice d, VkAccelerationStructureKHR as, const void* a) { (void)d; (void)as; (void)a; --g_live; }
+static void VK_CALL mock_as_sizes(VkDevice d, uint32_t type, const VkAccelerationStructureBuildGeometryInfoKHR* info,
+                                  const uint32_t* count, VkAccelerationStructureBuildSizesInfoKHR* out) {
+    (void)d; (void)type; (void)info; (void)count;
+    out->accelerationStructureSize = out->buildScratchSize = out->updateScratchSize = 256u;
+}
+static VkDeviceAddress VK_CALL mock_as_bda(VkDevice d, const VkAccelerationStructureDeviceAddressInfoKHR* i) { (void)d; (void)i; return 256u; }
+static void VK_CALL mock_build_as(VkCommandBuffer cb, uint32_t n, const VkAccelerationStructureBuildGeometryInfoKHR* info,
+                                  const VkAccelerationStructureBuildRangeInfoKHR* const* ranges) {
+    (void)cb; (void)ranges;
+    for (uint32_t i = 0u; i < n; ++i) {
+        const VkAccelerationStructureTrianglesOpacityMicromapEXT* omm =
+            (const VkAccelerationStructureTrianglesOpacityMicromapEXT*)info[i].pGeometries->geometry.triangles.pNext;
+        if (!omm) continue;
+        g_attached |= 1 << i;
+        for (uint32_t u = 0u; u < omm->usageCountsCount; ++u) g_usage += omm->pUsageCounts[u].count;
+    }
+}
+static void VK_CALL mock_update_sets(VkDevice d, uint32_t n, const VkWriteDescriptorSet* w, uint32_t c, const void* p) {
+    (void)d; (void)n; (void)w; (void)c; (void)p;
+}
+static VkResult VK_CALL mock_reset(VkCommandBuffer cb, VkFlags f) { (void)cb; (void)f; return VK_SUCCESS; }
+static VkResult VK_CALL mock_begin(VkCommandBuffer cb, const VkCommandBufferBeginInfo* i) { (void)cb; (void)i; return VK_SUCCESS; }
+static VkResult VK_CALL mock_end(VkCommandBuffer cb) { (void)cb; return VK_SUCCESS; }
+static VkResult VK_CALL mock_submit(VkQueue q, uint32_t n, const VkSubmitInfo* s, VkFence f) { (void)q; (void)n; (void)s; (void)f; return VK_SUCCESS; }
+static VkResult VK_CALL mock_idle(VkDevice d) { (void)d; return VK_SUCCESS; }
+static void VK_CALL mock_barrier(VkCommandBuffer cb, const VkDependencyInfo* d) { (void)cb; (void)d; }
+static VkResult VK_CALL mock_create_micromap(VkDevice d, const VkMicromapCreateInfoEXT* i, const void* a, VkMicromapEXT* out) {
+    (void)d; (void)i; (void)a;
+    if (g_fail_micromap) return -1;
+    *out = 9u; ++g_live;
+    return VK_SUCCESS;
+}
+static void VK_CALL mock_destroy_micromap(VkDevice d, VkMicromapEXT m, const void* a) { (void)d; (void)m; (void)a; --g_live; }
+static void VK_CALL mock_build_micromap(VkCommandBuffer cb, uint32_t n, const VkMicromapBuildInfoEXT* i) {
+    (void)cb;
+    if (!((i->data.deviceAddress | i->triangleArray.deviceAddress | i->scratchData.deviceAddress) & 255u)) g_micromap_builds += (int)n;
+}
+static void VK_CALL mock_micromap_sizes(VkDevice d, uint32_t t, const VkMicromapBuildInfoEXT* i, VkMicromapBuildSizesInfoEXT* out) {
+    (void)d; (void)t; (void)i;
+    out->micromapSize = out->buildScratchSize = 256u;
+}
+
+static int test_scene(void) {
+    static const uint32_t indices[6] = { 0u, 1u, 2u, 3u, 4u, 5u };
+    const uint32_t leaf_flags = MALPHAS_MAT_FLAG_HAS_ALBEDO | MALPHAS_MAT_FLAG_ALPHA_MASK | 128u << 8u | 255u << 16u;
+    const GpuMaterialTexInfo16 infos[2] = { { 1u, 0u, 1.0f, leaf_flags }, { 2u, 0u, 1.0f, MALPHAS_MAT_FLAG_HAS_ALBEDO } };
+    const MalphasMpakView mpak = { 0 };
+    GpuVertexAttr32 attrs[6];
+    MalphasOmmMesh meshes[MESHES];
+    memset(attrs, 0, sizeof(attrs));
+    for (uint32_t v = 0u; v < 6u; ++v) memcpy(attrs[v].uv, &g_quad[v / 3u][v % 3u * 2u], 8u);
+    for (uint32_t i = 0u; i < DIM * DIM; ++i) g_leaf_rgba[i * 4u + 3u] = g_leaf[i];
+    for (uint32_t m = 0u; m < MESHES; ++m) meshes[m] = (MalphasOmmMesh){ attrs, indices, 6u, m == 4u };
+
+    MalphasOmmSet set;
+    CHECK(malphas_omm_set_gather(&set, &mpak, meshes, MESHES, infos, 2u, 12u), "the leaf meshes are gathered");
+    malphas_omm_set_bake(&set, run_serial);
+    /* Mesh 2 has two materials, 3 has a skin, 4 is drawn by the forward pass and 5 is opaque. */
+    CHECK(set.mesh_first[0] == 1u && set.mesh_first[1] == 3u, "both leaf meshes take part");
+    for (uint32_t m = 2u; m < MESHES; ++m) CHECK(set.mesh_first[m] == 0u, "the other meshes keep the shader test");
+    CHECK(set.triangle_count == 2u && set.prim_count == 4u && set.prims[1] == set.prims[3], "equal triangles share an entry");
+    uint8_t states[MALPHAS_OMM_MAX_MICRO_TRIS], packed[MALPHAS_OMM_MAX_MICRO_TRIS / 4u];
+    const MalphasOmmAlphaMask leaf = { g_leaf, DIM, DIM, 255u, 128u };
+    const MalphasOmmTriangle* t = &set.triangles[1];
+    (void)malphas_omm_classify_triangle(&leaf, g_quad[1], t->level, FMT4, states);
+    CHECK(memcmp(packed, set.data + t->data_offset, malphas_omm_pack_subdivision(states, t->level, FMT4, packed, sizeof(packed))) == 0,
+          "the set holds the bake of the decoded texture");
+
+    MalphasVkRenderer* r = (MalphasVkRenderer*)calloc(1u, sizeof(*r));
+    GpuMeshAsset assets[MESHES];
+    VkAccelerationStructureKHR blas[MESHES] = { 0 };
+    uint64_t blas_bda[MESHES] = { 0 };
+    BdaBuffer blas_buf[MESHES];
+    uint32_t vcounts[MESHES];
+    CHECK(r, "alloc");
+    memset(assets, 0, sizeof(assets));
+    memset(blas_buf, 0, sizeof(blas_buf));
+    for (uint32_t m = 0u; m < MESHES; ++m) assets[m].index_count = vcounts[m] = 6u;
+    r->device = (VkDevice)0x1; r->rt_enabled = 1u; r->mesh_count = MESHES; r->mesh_vcounts = vcounts;
+    r->rt_blas = blas; r->rt_blas_bda = blas_bda; r->buf_rt_blas = blas_buf; r->buf_mesh_assets.mapped = assets;
+    r->create_as = mock_create_as; r->destroy_as = mock_destroy_as; r->get_as_sizes = mock_as_sizes; r->get_as_bda = mock_as_bda;
+    r->cmd_build_as = mock_build_as; r->update_desc_sets = mock_update_sets; r->reset_cmd_buf = mock_reset;
+    r->begin_cmd_buf = mock_begin; r->end_cmd_buf = mock_end; r->queue_submit = mock_submit; r->device_wait_idle = mock_idle;
+    r->cmd_barrier2 = mock_barrier;
+    r->omm.vkCreateMicromapEXT = mock_create_micromap; r->omm.vkDestroyMicromapEXT = mock_destroy_micromap;
+    r->omm.vkCmdBuildMicromapsEXT = mock_build_micromap; r->omm.vkGetMicromapBuildSizesEXT = mock_micromap_sizes;
+
+    /* TLAS with 3 buffers, then each BLAS with its buffer, the table, and the micromap with its buffer. */
+    const int plain = 4 + 2 * MESHES + 1;
+    CHECK(malphas_vk_rt_rebuild_blas(r) == 0 && g_live == plain && g_attached == 0, "no set, no micromap");
+    r->rt_omm_set = &set;
+    for (int i = 0; i < 2; ++i) {
+        CHECK(malphas_vk_rt_rebuild_blas(r) == 0 && g_live == plain + 2, "a rebuild replaces the micromap");
+    }
+    CHECK(g_attached == 3 && g_usage == 8u && g_micromap_builds == 2, "only the leaf meshes use it, with aligned inputs");
+    g_attached = 0; g_fail_micromap = 1;
+    CHECK(malphas_vk_rt_rebuild_blas(r) == 0 && g_live == plain && g_attached == 0, "a failed micromap leaves plain BLASes");
+    g_fail_micromap = 0; g_fail_blas = 1;
+    CHECK(malphas_vk_rt_rebuild_blas(r) != 0 && g_live == 4, "a failed BLAS releases the micromap");
+    g_fail_blas = 0;
+    CHECK(malphas_vk_rt_rebuild_blas(r) == 0 && g_live == plain + 2, "the next build recovers");
+    malphas_vk_rt_destroy(r);
+    CHECK(g_live == 0, "destroy releases every object");
+    free(r);
+    malphas_omm_set_free(&set);
+    printf("PASS OMM SCENE | material filter, shared entries, BLAS attachment and lifetime\n");
     return 0;
 }
 
@@ -436,9 +630,21 @@ static int test_live_device(void) {
     return rc;
 }
 
+static int test_empty_gather(void) {
+    MalphasOmmSet s;
+    MalphasMpakView empty_pak;
+    memset(&empty_pak, 0, sizeof(empty_pak));
+    CHECK(malphas_omm_set_gather(&s, &empty_pak, NULL, 0u, NULL, 0u, 3u) == 0, "empty mesh/mat counts");
+    CHECK(malphas_omm_set_gather(&s, &empty_pak, NULL, 1u, NULL, 0u, 3u) == 0, "zero material count");
+    CHECK(malphas_omm_set_gather(&s, &empty_pak, NULL, 0u, NULL, 1u, 3u) == 0, "zero mesh count");
+    malphas_omm_set_free(&s);
+    return 0;
+}
+
 int main(void) {
     make_masks();
-    if (test_curve() || test_packing() || test_conservative() || test_special_indices() || test_leaf_rates()) return 1;
+    if (test_curve() || test_packing() || test_conservative() || test_special_indices() || test_leaf_rates() ||
+        test_bc7() || test_scene() || test_empty_gather()) return 1;
     DRIVER_LEAKS_BEGIN();
     const int rc = test_live_device();
     DRIVER_LEAKS_END();
