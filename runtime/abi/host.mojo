@@ -8,15 +8,43 @@ comptime PLATFORM_LINUX: UInt32 = 2
 comptime PLATFORM_MACOS: UInt32 = 3
 comptime PLATFORM_ANDROID: UInt32 = 4
 
-comptime EVENT_NONE: UInt32 = 0
-comptime EVENT_POINTER_MOV: UInt32 = 1
-comptime EVENT_POINTER_BTN: UInt32 = 2
-comptime EVENT_KEY: UInt32 = 3
-comptime EVENT_RESIZE: UInt32 = 4
-comptime EVENT_TEXT_CHAR: UInt32 = 5
-comptime EVENT_POINTER_SCROLL: UInt32 = 6
-comptime EVENT_KEY_UP: UInt32 = 7
-comptime EVENT_FOCUS_LOST: UInt32 = 8
+
+enum HostEventKind(TrivialRegisterPassable, Equatable):
+    """Kind of an `InputEvent`, with the `MALPHAS_EVENT_*` codes."""
+
+    case none
+    case pointer_mov
+    case pointer_btn
+    case key
+    case resize
+    case text_char
+    case pointer_scroll
+    case key_up
+    case focus_lost
+
+    @always_inline
+    def to_u32(self) -> UInt32:
+        match self:
+            case HostEventKind.none: return 0
+            case HostEventKind.pointer_mov: return 1
+            case HostEventKind.pointer_btn: return 2
+            case HostEventKind.key: return 3
+            case HostEventKind.resize: return 4
+            case HostEventKind.text_char: return 5
+            case HostEventKind.pointer_scroll: return 6
+            case HostEventKind.key_up: return 7
+            case HostEventKind.focus_lost: return 8
+
+
+comptime EVENT_NONE: UInt32 = HostEventKind.none.to_u32()
+comptime EVENT_POINTER_MOV: UInt32 = HostEventKind.pointer_mov.to_u32()
+comptime EVENT_POINTER_BTN: UInt32 = HostEventKind.pointer_btn.to_u32()
+comptime EVENT_KEY: UInt32 = HostEventKind.key.to_u32()
+comptime EVENT_RESIZE: UInt32 = HostEventKind.resize.to_u32()
+comptime EVENT_TEXT_CHAR: UInt32 = HostEventKind.text_char.to_u32()
+comptime EVENT_POINTER_SCROLL: UInt32 = HostEventKind.pointer_scroll.to_u32()
+comptime EVENT_KEY_UP: UInt32 = HostEventKind.key_up.to_u32()
+comptime EVENT_FOCUS_LOST: UInt32 = HostEventKind.focus_lost.to_u32()
 
 comptime KEY_NONE: UInt32 = 0
 comptime KEY_ESC: UInt32 = 1
@@ -54,11 +82,31 @@ comptime CURSOR_GRAB: UInt32 = 5
 comptime CURSOR_GRABBING: UInt32 = 6
 comptime CURSOR_CROSSHAIR: UInt32 = 7
 
-comptime AI_STATE_IDLE: UInt32 = 0
-comptime AI_STATE_THINKING: UInt32 = 1
-comptime AI_STATE_STREAMING: UInt32 = 2
-comptime AI_STATE_TOOL_WAIT: UInt32 = 3
-comptime AI_STATE_ERROR: UInt32 = 4
+
+enum AiState(TrivialRegisterPassable, Equatable):
+    """State reported in `AiStatus.state`, with the `MALPHAS_AI_STATE_*` codes."""
+
+    case idle
+    case thinking
+    case streaming
+    case tool_wait
+    case error
+
+    @always_inline
+    def to_u32(self) -> UInt32:
+        match self:
+            case AiState.idle: return 0
+            case AiState.thinking: return 1
+            case AiState.streaming: return 2
+            case AiState.tool_wait: return 3
+            case AiState.error: return 4
+
+
+comptime AI_STATE_IDLE: UInt32 = AiState.idle.to_u32()
+comptime AI_STATE_THINKING: UInt32 = AiState.thinking.to_u32()
+comptime AI_STATE_STREAMING: UInt32 = AiState.streaming.to_u32()
+comptime AI_STATE_TOOL_WAIT: UInt32 = AiState.tool_wait.to_u32()
+comptime AI_STATE_ERROR: UInt32 = AiState.error.to_u32()
 
 comptime AI_SUBMIT_QUEUE: UInt32 = 0
 comptime AI_SUBMIT_STEER: UInt32 = 1
@@ -197,6 +245,14 @@ comptime SwarmWriteVoxelsFn = def(
     OpaquePointer[ImmAnyOrigin],
     UInt32,
 ) thin abi("C") -> Int32
+
+
+@always_inline
+def host_ref[T: AnyType](ref owner: Some[AnyType], addr: UInt64) -> Optional[Pointer[T, origin_of(owner)]]:
+    """Types an address stored in `owner`, which must keep the target alive. Address 0 is `None`."""
+    if addr == 0:
+        return None
+    return Pointer[T, origin_of(owner)](unsafe_from_address=Int(addr))
 
 
 @fieldwise_init
@@ -494,6 +550,14 @@ struct FrameState(TrivialRegisterPassable):
     var ai_bridge_ptr: UInt64
     var gpu_telemetry_ptr: UInt64
 
+    @always_inline
+    def input_events(ref self) -> Span[InputEvent, origin_of(self)]:
+        """Events the host queued for this frame. Empty when the host passes no buffer."""
+        var events = host_ref[InputEvent](self, self.input_events_ptr)
+        if not events:
+            return Span[InputEvent, origin_of(self)]()
+        return Span[InputEvent, origin_of(self)](unsafe_ptr=events.value(), length=Int(self.input_count))
+
 
 @fieldwise_init
 struct HostTable(TrivialRegisterPassable):
@@ -506,6 +570,12 @@ struct HostTable(TrivialRegisterPassable):
     var log_msg_fn: LogMsgFn
     var vk_caps: Pointer[VkCaps, MutUntrackedOrigin]
     var frame_state: Pointer[FrameState, MutUntrackedOrigin]
+
+    @always_inline
+    def free_pages_at(self, addr: UInt64, bytes: UInt64):
+        """Returns pages recorded by address to the host. An empty record is ignored."""
+        if addr != 0 and bytes > 0:
+            self.free_pages_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(addr)), bytes)
 
 
 def verify_abi_sizes():

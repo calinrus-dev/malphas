@@ -1,12 +1,11 @@
 from std.benchmark import keep
-from std.memory import OpaquePointer
 from std.math import sqrt
 from std.sys import size_of
 from std.utils.numerics import isfinite
 from abi.host import (
-    ComponentSchema, HostTable, InputEvent, MALPHAS_ABI_VERSION,
+    ComponentSchema, HostTable, MALPHAS_ABI_VERSION,
     CURSOR_DEFAULT, FRAME_FLAG_CLOSE_APPROVED, FRAME_FLAG_CLOSE_REQUEST,
-    FRAME_FLAG_PROJECT, FRAME_FLAG_SHOW_GUIDES_OVERLAY, verify_abi_sizes,
+    FRAME_FLAG_PROJECT, FRAME_FLAG_SHOW_GUIDES_OVERLAY, host_ref, verify_abi_sizes,
 )
 from input import (
     INPUT_CTX_GAMEPLAY, INPUT_DEV_MOUSE_DX, INPUT_DEV_MOUSE_DY, INPUT_DEV_SCROLL_Y,
@@ -46,18 +45,48 @@ from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, VFS_OK, verify_vfs_layo
 # Standalone game runtime entrypoint (zero editor dependencies).
 comptime PLAYER_PAGE_BYTES: UInt64 = 16384
 comptime PLAYER_CONTACT_SCRATCH_BYTES: UInt64 = 4096
-comptime ACT_TOGGLE_SIM: Int = 0
-comptime ACT_TOGGLE_SIRIUS: Int = 1
-comptime ACT_TOGGLE_GUIDES: Int = 2
-comptime ACT_ORBIT: Int = 3
-comptime ACT_PAN: Int = 4
-comptime ACT_RESTART_PROJECT: Int = 5
-comptime AXIS_MOVE_X: Int = 0
-comptime AXIS_MOVE_Z: Int = 1
-comptime AXIS_MOVE_Y: Int = 2
-comptime AXIS_LOOK_X: Int = 3
-comptime AXIS_LOOK_Y: Int = 4
-comptime AXIS_ZOOM: Int = 5
+
+
+enum PlayerAction(TrivialRegisterPassable, Equatable):
+    """Buttons of the Player `input_map`."""
+
+    case toggle_sim
+    case toggle_sirius
+    case toggle_guides
+    case orbit
+    case pan
+    case restart_project
+
+    @always_inline
+    def id(self) -> Int:
+        match self:
+            case PlayerAction.toggle_sim: return 0
+            case PlayerAction.toggle_sirius: return 1
+            case PlayerAction.toggle_guides: return 2
+            case PlayerAction.orbit: return 3
+            case PlayerAction.pan: return 4
+            case PlayerAction.restart_project: return 5
+
+
+enum PlayerAxis(TrivialRegisterPassable, Equatable):
+    """Analog axes of the Player `input_map`."""
+
+    case move_x
+    case move_z
+    case move_y
+    case look_x
+    case look_y
+    case zoom
+
+    @always_inline
+    def id(self) -> Int:
+        match self:
+            case PlayerAxis.move_x: return 0
+            case PlayerAxis.move_z: return 1
+            case PlayerAxis.move_y: return 2
+            case PlayerAxis.look_x: return 3
+            case PlayerAxis.look_y: return 4
+            case PlayerAxis.zoom: return 5
 
 
 @fieldwise_init
@@ -82,32 +111,35 @@ struct PlayerWorldState(Copyable, Movable):
 
 def _make_player_input_map() -> InputActionMap:
     var m = InputActionMap.empty()
-    _ = m.bind_key_action(ACT_TOGGLE_SIM, INPUT_KEY_SPACE)
-    _ = m.bind_key_action(ACT_TOGGLE_SIRIUS, UInt32(ord("G")))
-    _ = m.bind_key_action(ACT_TOGGLE_GUIDES, UInt32(ord("L")))
-    _ = m.bind_key_action(ACT_RESTART_PROJECT, UInt32(ord("R")))
-    _ = m.bind_mouse_action(ACT_PAN, INPUT_MOUSE_MIDDLE, INPUT_CTX_GAMEPLAY, 0, 0, True)
-    _ = m.bind_mouse_action(ACT_PAN, INPUT_MOUSE_LEFT, INPUT_CTX_GAMEPLAY, INPUT_MOD_SHIFT, 0, True)
-    _ = m.bind_mouse_action(ACT_PAN, INPUT_MOUSE_RIGHT, INPUT_CTX_GAMEPLAY, INPUT_MOD_SHIFT, 0, True)
-    _ = m.bind_mouse_action(ACT_ORBIT, INPUT_MOUSE_LEFT, INPUT_CTX_GAMEPLAY, 0, INPUT_MOD_SHIFT, True)
-    _ = m.bind_mouse_action(ACT_ORBIT, INPUT_MOUSE_RIGHT, INPUT_CTX_GAMEPLAY, 0, INPUT_MOD_SHIFT, True)
-    _ = m.bind_key_axis(AXIS_MOVE_X, UInt32(ord("D")), UInt32(ord("A")))
-    _ = m.bind_key_axis(AXIS_MOVE_Z, UInt32(ord("W")), UInt32(ord("S")))
-    _ = m.bind_key_axis(AXIS_MOVE_Y, UInt32(ord("E")), UInt32(ord("Q")))
-    _ = m.bind_pointer_axis(AXIS_LOOK_X, INPUT_DEV_MOUSE_DX)
-    _ = m.bind_pointer_axis(AXIS_LOOK_Y, INPUT_DEV_MOUSE_DY)
-    _ = m.bind_pointer_axis(AXIS_ZOOM, INPUT_DEV_SCROLL_Y)
+    _ = m.bind_key_action(PlayerAction.toggle_sim.id(), INPUT_KEY_SPACE)
+    _ = m.bind_key_action(PlayerAction.toggle_sirius.id(), UInt32(ord("G")))
+    _ = m.bind_key_action(PlayerAction.toggle_guides.id(), UInt32(ord("L")))
+    _ = m.bind_key_action(PlayerAction.restart_project.id(), UInt32(ord("R")))
+    _ = m.bind_mouse_action(PlayerAction.pan.id(), INPUT_MOUSE_MIDDLE, INPUT_CTX_GAMEPLAY, 0, 0, True)
+    _ = m.bind_mouse_action(PlayerAction.pan.id(), INPUT_MOUSE_LEFT, INPUT_CTX_GAMEPLAY, INPUT_MOD_SHIFT, 0, True)
+    _ = m.bind_mouse_action(PlayerAction.pan.id(), INPUT_MOUSE_RIGHT, INPUT_CTX_GAMEPLAY, INPUT_MOD_SHIFT, 0, True)
+    _ = m.bind_mouse_action(PlayerAction.orbit.id(), INPUT_MOUSE_LEFT, INPUT_CTX_GAMEPLAY, 0, INPUT_MOD_SHIFT, True)
+    _ = m.bind_mouse_action(PlayerAction.orbit.id(), INPUT_MOUSE_RIGHT, INPUT_CTX_GAMEPLAY, 0, INPUT_MOD_SHIFT, True)
+    _ = m.bind_key_axis(PlayerAxis.move_x.id(), UInt32(ord("D")), UInt32(ord("A")))
+    _ = m.bind_key_axis(PlayerAxis.move_z.id(), UInt32(ord("W")), UInt32(ord("S")))
+    _ = m.bind_key_axis(PlayerAxis.move_y.id(), UInt32(ord("E")), UInt32(ord("Q")))
+    _ = m.bind_pointer_axis(PlayerAxis.look_x.id(), INPUT_DEV_MOUSE_DX)
+    _ = m.bind_pointer_axis(PlayerAxis.look_y.id(), INPUT_DEV_MOUSE_DY)
+    _ = m.bind_pointer_axis(PlayerAxis.zoom.id(), INPUT_DEV_SCROLL_Y)
     return m^
 
 
 def _try_boot_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOrigin]) -> Bool:
     var fp = h[].frame_state
-    guard (fp[].frame_flags & FRAME_FLAG_PROJECT) != 0 and fp[].io_table_ptr != 0 else:
+    guard (fp[].frame_flags & FRAME_FLAG_PROJECT) != 0 else:
         return False
-    var service = Pointer[ProjectIo, ImmAnyOrigin](unsafe_from_address=Int(fp[].io_table_ptr))[]
-    guard service.root != 0 else:
+    var service = host_ref[ProjectIo](fp[], fp[].io_table_ptr)
+    guard service else:
         return False
-    var root = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(service.root))
+    var folder = host_ref[UInt8](fp[], service.value()[].root)
+    guard folder else:
+        return False
+    var root = folder.value().as_unsafe_any_origin().as_imm()
     var n = 0
     while n <= 240 and root[unsafe_offset=n] != 0:
         n += 1
@@ -119,7 +151,7 @@ def _try_boot_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrack
     var sirius_flags = UInt32(0)
     var rc = sim_load_mscene(
         wp.ecs, fp[].io_table_ptr,
-        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(scene_path.unsafe_ptr())),
+        scene_path.unsafe_ptr().as_unsafe_any_origin().as_imm(),
         h[].alloc_pages_fn, h[].free_pages_fn, cam, sirius_flags,
         wp.authored_snap_ptr, wp.authored_snap_cap, wp.authored_snap_len,
     )
@@ -130,7 +162,7 @@ def _try_boot_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrack
     fp[].sirius_guiding_enabled = 1 if (sirius_flags & MSCENE_SIRIUS_GUIDING) != 0 else 0
     if wp.audio.arena_base == 0:
         _ = audio_world_init(wp.audio, h[].alloc_pages_fn, h[].free_pages_fn)
-    if wp.acoustics_mounted == 0 and wp.audio.arena_base != 0 and fp[].io_table_ptr != 0:
+    if wp.acoustics_mounted == 0 and wp.audio.arena_base != 0:
         _ = audio_mount_default_acoustics(wp.audio, fp[].io_table_ptr, h[].alloc_pages_fn, h[].free_pages_fn, ROOM_SANCTUM_CHAMBER)
         wp.acoustics_mounted = 1
     if wp.contact_scratch_ptr == 0:
@@ -147,9 +179,7 @@ def _try_boot_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrack
 
 def _register_player_schema(host: Pointer[HostTable, MutUntrackedOrigin]) -> Int32:
     var schema = ComponentSchema(ECS_WORLD_SCHEMA_HASH, 1, UInt32(size_of[PlayerWorldState]()), 64, 1, 0)
-    var sref = Pointer(to=schema)
-    var rc = host[].register_schema_fn(OpaquePointer[ImmAnyOrigin](unsafe_from_address=Int(sref)), 1)
-    return -4 if sref[].schema_hash == 0 else rc
+    return host[].register_schema_fn(Pointer(to=schema).unsafe_bitcast[NoneType]().as_unsafe_any_origin().as_imm(), 1)
 
 
 def _pan_player_camera(mut ecs: EcsWorld, dx: Float32, dy: Float32):
@@ -200,7 +230,7 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     _ = scene_populate_default_scene(ecs, h[].alloc_pages_fn, h[].free_pages_fn, 8)
     var sc_cids = rhi_register_scene_components(ecs, h[].alloc_pages_fn, h[].free_pages_fn)
     rhi_seed_sanctum_lighting(ecs, sc_cids, h[].alloc_pages_fn, h[].free_pages_fn)
-    var world_ptr = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(mem.value()))
+    var world_ptr = mem.value().unsafe_bitcast[PlayerWorldState]()
     world_ptr[] = PlayerWorldState(
         ecs^, _make_player_input_map(), make_gameplay_input_map(),
         PhysicsWorld.empty(), MalphasAudioWorld(), 0, SkinRuntime.empty(),
@@ -222,14 +252,15 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
         return -1
     var h = host.value()
     var fp = h[].frame_state
-    if fp[].world_state_ptr == 0:
+    var world = host_ref[PlayerWorldState](fp[], fp[].world_state_ptr)
+    if not world:
         return -2
     if (fp[].frame_flags & FRAME_FLAG_CLOSE_REQUEST) != 0:
         fp[].frame_flags &= ~FRAME_FLAG_CLOSE_REQUEST
         fp[].frame_flags |= FRAME_FLAG_CLOSE_APPROVED
         return 0
 
-    var wp = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(fp[].world_state_ptr))
+    var wp = world.value()
     if wp[].project_mode == 0 and fp[].frame_index == 0 and (fp[].frame_flags & FRAME_FLAG_PROJECT) != 0:
         _ = _try_boot_project(wp[], h)
 
@@ -237,22 +268,23 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     if not (dt > 0.0 and isfinite(dt)):
         dt = 0.0
     wp[].input_map.begin_frame(dt, fp[].key_modifiers)
-    if fp[].input_count > 0 and fp[].input_events_ptr != 0:
-        var raw_ptr = Pointer[RawInputEvent, ImmAnyOrigin](unsafe_from_address=Int(fp[].input_events_ptr))
-        wp[].input_map.ingest_events(raw_ptr, min(Int(fp[].input_count), 64))
+    var events = fp[].input_events()
+    var raw_events = events.unsafe_ptr().unsafe_bitcast[RawInputEvent]().as_unsafe_any_origin().as_imm()
+    var event_count = min(len(events), 64)
+    wp[].input_map.ingest_events(raw_events, event_count)
     wp[].input_map.evaluate(dt)
 
-    if wp[].input_map.action_just_pressed(ACT_TOGGLE_SIM):
+    if wp[].input_map.action_just_pressed(PlayerAction.toggle_sim.id()):
         scene_set_sim_running(wp[].ecs, UInt32(0) if scene_sim_running(wp[].ecs) != 0 else UInt32(1))
-    if wp[].input_map.action_just_pressed(ACT_TOGGLE_SIRIUS):
+    if wp[].input_map.action_just_pressed(PlayerAction.toggle_sirius.id()):
         fp[].sirius_guiding_enabled = 0 if fp[].sirius_guiding_enabled != 0 else 1
-    if wp[].input_map.action_just_pressed(ACT_TOGGLE_GUIDES):
+    if wp[].input_map.action_just_pressed(PlayerAction.toggle_guides.id()):
         wp[].show_guides = 0 if wp[].show_guides != 0 else 1
 
     var moving = False
     var restarted = False
     if wp[].project_mode != 0:
-        if wp[].input_map.action_just_pressed(ACT_RESTART_PROJECT):
+        if wp[].input_map.action_just_pressed(PlayerAction.restart_project.id()):
             _ = sim_restart_authored(
                 wp[].ecs, wp[].physics, wp[].audio,
                 wp[].authored_snap_ptr, wp[].authored_snap_len, wp[].authored_cam,
@@ -262,9 +294,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
             wp[].last_collision_triggers = 0
             restarted = True
         wp[].play_keys.begin_frame(dt, fp[].key_modifiers)
-        if fp[].input_count > 0 and fp[].input_events_ptr != 0:
-            var raw_p = Pointer[RawInputEvent, ImmAnyOrigin](unsafe_from_address=Int(fp[].input_events_ptr))
-            wp[].play_keys.ingest_events(raw_p, min(Int(fp[].input_count), 64))
+        wp[].play_keys.ingest_events(raw_events, event_count)
         wp[].play_keys.evaluate(dt)
         var cur_running = scene_sim_running(wp[].ecs)
         if not restarted and cur_running != 0 and dt > 0.0:
@@ -272,10 +302,10 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
                 wp[].ecs, wp[].physics, wp[].audio,
                 wp[].contact_scratch_ptr, wp[].contact_scratch_cap, dt, False, True, h[].dispatch_jobs_fn,
             )
-            if (fp[].frame_flags & FRAME_FLAG_PROJECT) != 0 and fp[].io_table_ptr != 0:
+            var service = host_ref[ProjectIo](fp[], fp[].io_table_ptr)
+            if (fp[].frame_flags & FRAME_FLAG_PROJECT) != 0 and service:
                 sim_bind_host_swarm_resource(wp[].ecs, fp[].gpu_telemetry_ptr)
-                var svc = Pointer[ProjectIo, ImmAnyOrigin](unsafe_from_address=Int(fp[].io_table_ptr))[]
-                _ = sim_tick_project_systems(wp[].ecs, wp[].play_keys, dt, svc.tick)
+                _ = sim_tick_project_systems(wp[].ecs, wp[].play_keys, dt, service.value()[].tick)
             sim_mark_synced_positions(wp[].ecs, wp[].physics)
         var audio_active = (
             (not restarted and cur_running != 0)
@@ -293,24 +323,24 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
                 paused=restarted or cam_st.sim_running == 0 or not audio_active,
             )
     else:
-        var zoom = wp[].input_map.axis(AXIS_ZOOM)
+        var zoom = wp[].input_map.axis(PlayerAxis.zoom.id())
         if abs(zoom) > 1e-4:
             var zst = scene_state_get(wp[].ecs)
             zst.cam_dist = min(max(zst.cam_dist - zoom * Float32(0.55), Float32(2.0)), CAM_DIST_MAX)
             scene_state_set(wp[].ecs, zst)
 
-        var dx = wp[].input_map.axis(AXIS_LOOK_X)
-        var dy = wp[].input_map.axis(AXIS_LOOK_Y)
-        if wp[].input_map.action_down(ACT_PAN) and (abs(dx) > 0.0 or abs(dy) > 0.0):
+        var dx = wp[].input_map.axis(PlayerAxis.look_x.id())
+        var dy = wp[].input_map.axis(PlayerAxis.look_y.id())
+        if wp[].input_map.action_down(PlayerAction.pan.id()) and (abs(dx) > 0.0 or abs(dy) > 0.0):
             _pan_player_camera(wp[].ecs, dx, dy)
-        elif wp[].input_map.action_down(ACT_ORBIT) and (abs(dx) > 0.0 or abs(dy) > 0.0):
+        elif wp[].input_map.action_down(PlayerAction.orbit.id()) and (abs(dx) > 0.0 or abs(dy) > 0.0):
             var ost = scene_state_get(wp[].ecs)
             ost.cam_yaw -= dx * Float32(0.008)
             ost.cam_pitch = min(max(ost.cam_pitch + dy * Float32(0.006), Float32(-1.2)), Float32(1.35))
             scene_state_set(wp[].ecs, ost)
 
-        var move = wp[].input_map.axis_2d(AXIS_MOVE_X, AXIS_MOVE_Z, True)
-        var up_down = wp[].input_map.axis(AXIS_MOVE_Y)
+        var move = wp[].input_map.axis_2d(PlayerAxis.move_x.id(), PlayerAxis.move_z.id(), True)
+        var up_down = wp[].input_map.axis(PlayerAxis.move_y.id())
         moving = abs(move[0]) > 1e-4 or abs(move[1]) > 1e-4 or abs(up_down) > 1e-4
         if moving:
             var mst = scene_state_get(wp[].ecs)
@@ -363,14 +393,15 @@ def malphas_reload(host: Optional[Pointer[HostTable, MutUntrackedOrigin]], prev_
     var h = host.value()
     if h[].abi_version != MALPHAS_ABI_VERSION:
         return -2
-    if prev_world_ptr == 0:
+    var world = host_ref[PlayerWorldState](h[].frame_state[], prev_world_ptr)
+    if not world:
         return malphas_init(host)
     var current = h[].frame_state[].world_state_ptr
     if current != 0 and current != prev_world_ptr:
         return -5
     if _register_player_schema(h) < 0:
         return -2
-    var wp = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(prev_world_ptr))
+    var wp = world.value()
     if wp[].ecs.schema_hash != ECS_WORLD_SCHEMA_HASH:
         return -3
     scene_rebind_world_hooks(wp[].ecs)
@@ -384,23 +415,16 @@ def malphas_shutdown(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi
     if not host:
         return
     var h = host.value()
-    var ptr = h[].frame_state[].world_state_ptr
-    if ptr != 0:
-        var wp = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(ptr))
+    var addr = h[].frame_state[].world_state_ptr
+    var world = host_ref[PlayerWorldState](h[].frame_state[], addr)
+    if world:
+        var wp = world.value()
         skin_runtime_release(wp[].skin, h[].frame_state[], h[].free_pages_fn)
         audio_reset_playback(wp[].audio)
         audio_world_destroy(wp[].audio, h[].free_pages_fn)
         physics_world_destroy(wp[].physics, h[].free_pages_fn)
-        if wp[].authored_snap_ptr != 0 and wp[].authored_snap_cap > 0:
-            h[].free_pages_fn(
-                OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(wp[].authored_snap_ptr)),
-                wp[].authored_snap_cap,
-            )
-        if wp[].contact_scratch_ptr != 0 and wp[].contact_scratch_cap > 0:
-            h[].free_pages_fn(
-                OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(wp[].contact_scratch_ptr)),
-                wp[].contact_scratch_cap,
-            )
+        h[].free_pages_at(wp[].authored_snap_ptr, wp[].authored_snap_cap)
+        h[].free_pages_at(wp[].contact_scratch_ptr, wp[].contact_scratch_cap)
         ecs_world_destroy(wp[].ecs, h[].free_pages_fn)
-        h[].free_pages_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(ptr)), PLAYER_PAGE_BYTES)
+        h[].free_pages_at(addr, PLAYER_PAGE_BYTES)
         h[].frame_state[].world_state_ptr = 0
