@@ -454,7 +454,9 @@ class MalphasPalIpcTests(unittest.TestCase):
         cls.lib.pal_ai_create.restype = ctypes.c_void_p
         cls.lib.pal_ai_create.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
         cls.lib.pal_ai_destroy.argtypes = [ctypes.c_void_p]
-        cls.lib.pal_ai_poll_capture_req.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p]
+        cls.lib.pal_ai_poll_capture_req.restype = ctypes.c_uint32
+        cls.lib.pal_ai_poll_capture_req.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        cls.lib.pal_ai_complete_capture.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_char_p] + [ctypes.c_uint32] * 3
 
     def setUp(self) -> None:
         self.ws = Path(tempfile.mkdtemp(prefix="ws-", dir=self.build))
@@ -577,6 +579,13 @@ class MalphasPalIpcTests(unittest.TestCase):
         finally:
             self.lib.pal_ai_destroy(third)
 
+    def _ticket(self, rt: int) -> tuple[int, int]:
+        window = ctypes.c_uint32()
+        deadline = time.monotonic() + 3
+        while not (ticket := self.lib.pal_ai_poll_capture_req(rt, window)) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return ticket, window.value
+
     def test_capture_without_runtime_dir_uses_a_private_directory(self) -> None:
         saved = os.environ.pop("XDG_RUNTIME_DIR", None)
         if saved is not None:
@@ -586,15 +595,37 @@ class MalphasPalIpcTests(unittest.TestCase):
         client = threading.Thread(target=lambda: replies.append(self._ask({"tool": "capture_viewport"})))
         client.start()
         try:
-            path = ctypes.create_string_buffer(192)
-            deadline = time.monotonic() + 3
-            while not self.lib.pal_ai_poll_capture_req(rt, path, 192, None, None) and time.monotonic() < deadline:
-                time.sleep(0.01)
-            parent = os.stat(Path(path.value.decode()).parent)
+            ticket, _ = self._ticket(rt)
+            self.lib.pal_ai_complete_capture(rt, ticket, bytes(4 * 4 * 2), 4, 2, 1)
+            client.join()
+            path = Path(replies[0]["path"])
+            self.addCleanup(path.unlink, True)
+            parent = os.stat(path.parent)
             self.assertEqual((parent.st_uid, parent.st_mode & 0o077), (os.getuid(), 0))
         finally:
             client.join()
             self.lib.pal_ai_destroy(rt)
+
+    def test_a_late_frame_does_not_answer_the_next_capture(self) -> None:
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.ws)}):
+            rt = self._start()
+            replies: list[dict] = []
+            request = {"tool": "capture_viewport", "scope": "window", "max_w": 64}
+            client = threading.Thread(target=lambda: replies.append(self._ask(request)))
+            client.start()
+            try:
+                ticket, window = self._ticket(rt)
+                self.lib.pal_ai_complete_capture(rt, ticket - 1, bytes([9]) * (4 * 8 * 8), 8, 8, 0)
+                self.assertEqual(self._ticket(rt), (ticket, 1))
+                self.lib.pal_ai_complete_capture(rt, ticket, bytes([30, 20, 10, 255]) * (128 * 64), 128, 64, 1)
+                client.join()
+            finally:
+                client.join()
+                self.lib.pal_ai_destroy(rt)
+        self.assertEqual((window, replies[0]["w"], replies[0]["h"]), (1, 64, 32))
+        name = f"malphas-vp-{os.getpid()}{ticket:010d}.ppm"
+        self.assertEqual(Path(replies[0]["path"]).name, name)
+        self.assertEqual((self.ws / name).read_bytes(), b"P6\n64 32\n255\n" + bytes([10, 20, 30]) * (64 * 32))
 
 
 if __name__ == "__main__":

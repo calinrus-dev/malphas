@@ -377,24 +377,28 @@ static void record_present_capture(
     VkCommandBuffer             cb,
     uint32_t                    img_idx,
     const MalphasVkFramePasses* fp,
-    VkBuffer                    capture_buf
+    VkBuffer                    capture_buf,
+    uint32_t                    capture_region
 ) {
     malphas_vk_rg_emit_pass_barriers(r, cb, &r->rg_plan, fp->p_present);
-    if (!capture_buf) return;
-    VkBufferImageCopy bic;
-    memset(&bic, 0, sizeof(bic));
-    bic.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    bic.imageSubresource.layerCount = 1u;
-    bic.imageExtent.width           = r->width;
-    bic.imageExtent.height          = r->height;
-    bic.imageExtent.depth           = 1u;
-    r->cmd_copy_img_to_buf(cb, r->swap_images[img_idx], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, capture_buf, 1u, &bic);
+    if (!capture_buf && !capture_region) return;
+    if (capture_region) malphas_vk_capture_record(r, cb, r->swap_images[img_idx]);
+    if (capture_buf) {
+        VkBufferImageCopy bic;
+        memset(&bic, 0, sizeof(bic));
+        bic.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        bic.imageSubresource.layerCount = 1u;
+        bic.imageExtent.width           = r->width;
+        bic.imageExtent.height          = r->height;
+        bic.imageExtent.depth           = 1u;
+        r->cmd_copy_img_to_buf(cb, r->swap_images[img_idx], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, capture_buf, 1u, &bic);
+    }
     if (!r->headless) {
         VkImageMemoryBarrier2 bc;
         malphas_vk_fill_image_barrier2(
             &bc, r->swap_images[img_idx], VK_IMAGE_ASPECT_COLOR_BIT,
             VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
-            VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+            VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_NONE, /* The present semaphore signals after this stage. */
             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
         );
         VkDependencyInfo depc = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 0u, NULL, 0u, NULL, 1u, &bc };
@@ -417,7 +421,8 @@ void malphas_vk_record_shading_and_ui_passes(
     uint32_t                        vp_y,
     uint32_t                        vp_w,
     uint32_t                        vp_h,
-    VkBuffer                        capture_buf
+    VkBuffer                        capture_buf,
+    uint32_t                        capture_region
 ) {
     const MalphasRgPlan* rg = &r->rg_plan;
 
@@ -501,5 +506,5 @@ void malphas_vk_record_shading_and_ui_passes(
     }
     malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[fp->post_ready ? fp->p_tonemap : fp->p_resolve].ts_end, 1u);
 
-    record_present_capture(r, cb, img_idx, fp, capture_buf);
+    record_present_capture(r, cb, img_idx, fp, capture_buf, capture_region);
 }

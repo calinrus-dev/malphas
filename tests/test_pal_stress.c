@@ -22,7 +22,6 @@
 
 #include <errno.h>
 #include <fcntl.h>
-#include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdalign.h>
@@ -843,18 +842,25 @@ static int test_ai_runtime_and_ipc(void) {
     CHECK(pal_ai_exec_workspace_tool_ex(ring, ws_dir, "{\"tool\":\"list_files\",\"path\":\".\"}", 0u, res, (uint32_t)sizeof(res)) == 1 && strstr(res, "hello.mojo") != NULL, "list_files entry");
     pal_ai_file_ring_destroy(ring);
 
-    /* PPM crop + box-downsample test */
-    char ppm_in[256], ppm_out[256];
-    snprintf(ppm_in, sizeof(ppm_in), "%s/in.ppm", ws_dir);
+    /* Box downsample: two texels per output pixel and axis, BGRA swizzle, rounded mean */
+    char ppm_out[256];
     snprintf(ppm_out, sizeof(ppm_out), "%s/out.ppm", ws_dir);
-    FILE* pf = fopen(ppm_in, "wb");
-    CHECK(pf != NULL, "open test ppm");
-    fprintf(pf, "P6\n160 80\n255\n");
-    for (int k = 0; k < 160 * 80; ++k) { uint8_t rgb[3] = { 60u, 140u, 220u }; (void)fwrite(rgb, 1u, 3u, pf); }
-    fclose(pf);
+    uint8_t bgra[128 * 64 * 4];
+    for (uint32_t k = 0u; k < 128u * 64u; ++k) {
+        const uint8_t texel[4] = { 220u, 140u, (k & 1u) ? 61u : 60u, 255u };
+        memcpy(&bgra[k * 4u], texel, 4u);
+    }
     uint32_t dw = 0u, dh = 0u;
-    CHECK(pal_ai_crop_downsample_ppm(ppm_in, ppm_out, 20u, 10u, 128u, 64u, 64u, &dw, &dh) == 1 && dw == 64u && dh == 32u, "crop downsample ppm");
-    (void)unlink(ppm_in); (void)unlink(ppm_out);
+    CHECK(pal_ai_write_reduced_ppm(ppm_out, bgra, 128u, 64u, 1u, 64u, &dw, &dh) == 1 && dw == 64u && dh == 32u, "reduced ppm size");
+    char ppm[64 * 32 * 3 + 32];
+    FILE* pf = fopen(ppm_out, "rb");
+    CHECK(pf != NULL, "open reduced ppm");
+    const size_t ppm_len = fread(ppm, 1u, sizeof(ppm), pf);
+    fclose(pf);
+    const uint8_t rgb[3] = { 61u, 140u, 220u };
+    CHECK(ppm_len == 13u + 64u * 32u * 3u && memcmp(ppm, "P6\n64 32\n255\n", 13u) == 0, "reduced ppm header");
+    CHECK(memcmp(ppm + 13, rgb, 3u) == 0 && memcmp(ppm + ppm_len - 3u, rgb, 3u) == 0, "reduced ppm mean");
+    (void)unlink(ppm_out);
 
     /* 2. Background AI runtime: configure + queue/steer + Antigravity IPC response + live socket tool round-trip */
     MalphasAiRuntime* rt = pal_ai_create(ws_dir, sock_path);
@@ -933,12 +939,10 @@ static int test_ai_runtime_and_ipc(void) {
     return 0;
 }
 
-static int poll_capture(MalphasAiRuntime* rt, char* path, uint32_t cap) {
-    for (int i = 0; i < 200; ++i) {
-        if (pal_ai_poll_capture_req(rt, path, cap, NULL, NULL)) return 1;
-        sleep_ms(10u);
-    }
-    return 0;
+static uint32_t poll_capture(MalphasAiRuntime* rt) {
+    uint32_t ticket = 0u, window = 0u;
+    for (int i = 0; i < 200 && (ticket = pal_ai_poll_capture_req(rt, &window)) == 0u; ++i) sleep_ms(10u);
+    return ticket;
 }
 
 static int write_text(const char* path, const char* text) {
@@ -948,12 +952,13 @@ static int write_text(const char* path, const char* text) {
 
 /* Capture files are exclusive to one editor and none outlives a failed, late or abandoned request. */
 static int test_ai_capture_files(void) {
-    char dir[] = "/tmp/malphas_ai_cap_XXXXXX", planted[192], late[192], path[192], want[192];
+    char dir[] = "/tmp/malphas_ai_cap_XXXXXX", planted[192], path[192];
+    static const uint8_t texels[128 * 64 * 4];
     CHECK(mkdtemp(dir) != NULL && setenv("XDG_RUNTIME_DIR", dir, 1) == 0, "private capture dir");
     IpcClientReq req;
     memset(&req, 0, sizeof(req));
     snprintf(req.sock_path, sizeof(req.sock_path), "%s/ai.sock", dir);
-    snprintf(req.req_line, sizeof(req.req_line), "{\"tool\":\"capture_viewport\"}\n");
+    snprintf(req.req_line, sizeof(req.req_line), "{\"tool\":\"capture_viewport\",\"max_w\":64}\n");
     MalphasAiRuntime* rt = pal_ai_create(dir, req.sock_path);
     CHECK(rt != NULL, "create capture runtime");
 
@@ -962,33 +967,31 @@ static int test_ai_capture_files(void) {
     CHECK(write_text(planted, "other"), "plant capture file");
     pthread_t tid;
     CHECK(pthread_create(&tid, NULL, ipc_client_thread, &req) == 0, "spawn capture client");
-    CHECK(poll_capture(rt, late, (uint32_t)sizeof(late)), "poll first capture");
-    snprintf(want, sizeof(want), "%s/malphas-vp-%u%010u.ppm", dir, (unsigned)getpid(), 2u);
+    const uint32_t late = poll_capture(rt);
+    CHECK(late == 2u, "poll first capture");
+    snprintf(path, sizeof(path), "%s/malphas-vp-%u%010u.ppm", dir, (unsigned)getpid(), late);
     struct stat st;
-    CHECK(strcmp(late, want) == 0 && stat(late, &st) == 0 && (st.st_mode & 0777) == 0600, "private PID-scoped name");
+    CHECK(stat(path, &st) == 0 && (st.st_mode & 0777) == 0600, "private PID-scoped name");
     CHECK(stat(planted, &st) == 0 && st.st_size == 5 && unlink(planted) == 0, "existing capture kept");
     pthread_join(tid, NULL);
-    CHECK(strstr(req.resp_line, "capture_timeout") != NULL && access(late, F_OK) != 0, "timeout removes its file");
+    CHECK(strstr(req.resp_line, "capture_timeout") != NULL && access(path, F_OK) != 0, "timeout removes its file");
 
-    /* The late frame lands while the next request waits: it is deleted and does not answer that request. */
-    pal_ai_drain_wake(rt);
+    /* The late frame lands while the next request waits and does not answer it. */
     CHECK(pthread_create(&tid, NULL, ipc_client_thread, &req) == 0, "spawn second client");
-    struct pollfd wake = { pal_ai_wake_fd(rt), POLLIN, 0 };
-    CHECK(poll(&wake, 1, 2000) == 1, "second capture pending");
-    CHECK(write_text(late, "late"), "write late frame");
-    pal_ai_complete_capture(rt, 1, 8u, 8u, "");
-    CHECK(access(late, F_OK) != 0, "late frame removed");
-    CHECK(poll_capture(rt, path, (uint32_t)sizeof(path)) && strcmp(path, late) != 0, "second capture still pending");
-    pal_ai_complete_capture(rt, 1, 64u, 32u, "");
+    const uint32_t second = poll_capture(rt);
+    CHECK(second != 0u && second != late, "second capture pending");
+    pal_ai_complete_capture(rt, late, texels, 64u, 64u, 0u);
+    CHECK(poll_capture(rt) == second, "second capture still pending");
+    pal_ai_complete_capture(rt, second, texels, 128u, 64u, 0u);
     pthread_join(tid, NULL);
-    CHECK(strstr(req.resp_line, path) != NULL && strstr(req.resp_line, "\"w\":64") != NULL, "second capture answered");
+    snprintf(path, sizeof(path), "%s/malphas-vp-%u%010u.ppm", dir, (unsigned)getpid(), second);
+    CHECK(strstr(req.resp_line, path) != NULL && strstr(req.resp_line, "\"w\":64,\"h\":32") != NULL, "second capture answered");
     CHECK(unlink(path) == 0, "client owns a delivered capture");
 
     CHECK(pthread_create(&tid, NULL, ipc_client_thread, &req) == 0, "spawn third client");
-    CHECK(poll_capture(rt, path, (uint32_t)sizeof(path)), "poll failing capture");
-    pal_ai_complete_capture(rt, 0, 0u, 0u, "swapchain_capture_failed");
+    pal_ai_complete_capture(rt, poll_capture(rt), NULL, 0u, 0u, 0u);
     pthread_join(tid, NULL);
-    CHECK(strstr(req.resp_line, "swapchain_capture_failed") != NULL && access(path, F_OK) != 0, "failure removes its file");
+    CHECK(strstr(req.resp_line, "swapchain_capture_failed") != NULL, "failed capture reported");
 
     /* A client that hangs up before the reply cannot delete its capture. */
     struct sockaddr_un addr;
@@ -998,8 +1001,9 @@ static int test_ai_capture_files(void) {
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     CHECK(fd >= 0 && connect(fd, (struct sockaddr*)&addr, sizeof(addr)) == 0, "connect");
     CHECK(write(fd, req.req_line, strlen(req.req_line)) > 0 && close(fd) == 0, "hang up");
-    CHECK(poll_capture(rt, path, (uint32_t)sizeof(path)), "poll abandoned capture");
-    pal_ai_complete_capture(rt, 1, 64u, 32u, "");
+    const uint32_t abandoned = poll_capture(rt);
+    CHECK(abandoned != 0u, "poll abandoned capture");
+    pal_ai_complete_capture(rt, abandoned, texels, 128u, 64u, 0u);
     pal_ai_destroy(rt);
     CHECK(rmdir(dir) == 0, "no capture file left behind");
     return 0;

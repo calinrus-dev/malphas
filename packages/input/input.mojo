@@ -4,9 +4,9 @@ Zero internal engine dependencies (Layer 0): compiles in strict isolation and
 consumes the 16-byte Stolas/Malphas InputEvent ABI layout directly.
 """
 
+from std.bit import count_leading_zeros
 from std.math import sqrt
 from std.sys import size_of
-from std.utils import StaticTuple
 
 # Wire-compatible event kinds (matches Stolas / Malphas C11 ABI)
 comptime INPUT_EVENT_NONE: UInt32 = 0
@@ -141,10 +141,13 @@ def verify_input_layouts():
 
 
 struct InputActionMap(Copyable, Movable):
-    """Zero-allocation context-layered input map with chords, axes, deadzones, and buffering."""
+    """Zero-allocation context-layered input map with chords, axes, deadzones, and buffering.
 
-    var keys_down: StaticTuple[UInt64, 4]
-    var keys_prev: StaticTuple[UInt64, 4]
+    The tables are `Array` because a runtime index into a `StaticTuple` copies the whole tuple.
+    """
+
+    var keys_down: Array[UInt64, 4]
+    var keys_prev: Array[UInt64, 4]
     var mouse_down: UInt32
     var mouse_prev: UInt32
     var modifiers: UInt32
@@ -157,24 +160,24 @@ struct InputActionMap(Copyable, Movable):
     var scroll_x: Float32
     var scroll_y: Float32
 
-    var action_bindings: StaticTuple[ActionBinding, MAX_INPUT_ACTION_BINDINGS]
+    var action_bindings: Array[ActionBinding, MAX_INPUT_ACTION_BINDINGS]
     var action_consumed_mask: UInt32
     var action_binding_count: Int
-    var axis_bindings: StaticTuple[AxisBinding, MAX_INPUT_AXIS_BINDINGS]
+    var axis_bindings: Array[AxisBinding, MAX_INPUT_AXIS_BINDINGS]
     var axis_binding_count: Int
 
     var action_down_mask: UInt32
     var action_prev_mask: UInt32
     var action_edge_pressed_mask: UInt32
     var action_edge_released_mask: UInt32
-    var action_hold_sec: StaticTuple[Float32, MAX_INPUT_ACTIONS]
-    var action_buffer_window: StaticTuple[Float32, MAX_INPUT_ACTIONS]
-    var action_buffer_rem: StaticTuple[Float32, MAX_INPUT_ACTIONS]
-    var axis_values: StaticTuple[Float32, MAX_INPUT_AXES]
+    var action_hold_sec: Array[Float32, MAX_INPUT_ACTIONS]
+    var action_buffer_window: Array[Float32, MAX_INPUT_ACTIONS]
+    var action_buffer_rem: Array[Float32, MAX_INPUT_ACTIONS]
+    var axis_values: Array[Float32, MAX_INPUT_AXES]
 
     def __init__(out self):
-        self.keys_down = StaticTuple[UInt64, 4](UInt64(0))
-        self.keys_prev = StaticTuple[UInt64, 4](UInt64(0))
+        self.keys_down = Array[UInt64, 4](fill=UInt64(0))
+        self.keys_prev = Array[UInt64, 4](fill=UInt64(0))
         self.mouse_down = 0
         self.mouse_prev = 0
         self.modifiers = 0
@@ -186,23 +189,19 @@ struct InputActionMap(Copyable, Movable):
         self.mouse_dy = 0.0
         self.scroll_x = 0.0
         self.scroll_y = 0.0
-        self.action_bindings = StaticTuple[ActionBinding, MAX_INPUT_ACTION_BINDINGS](
-            ActionBinding.empty()
-        )
+        self.action_bindings = Array[ActionBinding, MAX_INPUT_ACTION_BINDINGS](fill=ActionBinding.empty())
         self.action_consumed_mask = 0
         self.action_binding_count = 0
-        self.axis_bindings = StaticTuple[AxisBinding, MAX_INPUT_AXIS_BINDINGS](
-            AxisBinding.empty()
-        )
+        self.axis_bindings = Array[AxisBinding, MAX_INPUT_AXIS_BINDINGS](fill=AxisBinding.empty())
         self.axis_binding_count = 0
         self.action_down_mask = 0
         self.action_prev_mask = 0
         self.action_edge_pressed_mask = 0
         self.action_edge_released_mask = 0
-        self.action_hold_sec = StaticTuple[Float32, MAX_INPUT_ACTIONS](Float32(0.0))
-        self.action_buffer_window = StaticTuple[Float32, MAX_INPUT_ACTIONS](Float32(0.0))
-        self.action_buffer_rem = StaticTuple[Float32, MAX_INPUT_ACTIONS](Float32(0.0))
-        self.axis_values = StaticTuple[Float32, MAX_INPUT_AXES](Float32(0.0))
+        self.action_hold_sec = Array[Float32, MAX_INPUT_ACTIONS](fill=Float32(0.0))
+        self.action_buffer_window = Array[Float32, MAX_INPUT_ACTIONS](fill=Float32(0.0))
+        self.action_buffer_rem = Array[Float32, MAX_INPUT_ACTIONS](fill=Float32(0.0))
+        self.axis_values = Array[Float32, MAX_INPUT_AXES](fill=Float32(0.0))
 
     @staticmethod
     def empty() -> Self:
@@ -370,7 +369,7 @@ struct InputActionMap(Copyable, Movable):
 
     def release_all(mut self):
         """Release held keys and buttons. The next pointer event starts a new delta."""
-        self.keys_down = StaticTuple[UInt64, 4](fill=0)
+        self.keys_down = Array[UInt64, 4](fill=0)
         self.mouse_down = 0
         self.pointer_valid = 0
         self._resolve_actions()
@@ -472,37 +471,33 @@ struct InputActionMap(Copyable, Movable):
     def _resolve_actions(mut self):
         """Accumulate edges of the combined action across all bindings in priority order."""
         var next_down: UInt32 = 0
-        var consumed_keys = StaticTuple[UInt64, 4](UInt64(0))
-        var consumed_mouse: UInt32 = 0
-
-        for rev in range(MAX_INPUT_CONTEXTS):
-            var ctx = UInt32(MAX_INPUT_CONTEXTS - 1 - rev)
-            if not self.is_context_enabled(ctx):
-                continue
+        # Consuming bindings clear their input here, so lower contexts and later bindings do not see it.
+        var keys = self.keys_down.copy()
+        var mouse = self.mouse_down
+        var contexts = self.active_ctx_mask if (keys[0] | keys[1] | keys[2] | keys[3] | UInt64(mouse)) != 0 else UInt32(0)
+        while contexts != 0:
+            var ctx = 31 - count_leading_zeros(contexts)
+            contexts ^= UInt32(1) << ctx
             for bi in range(self.action_binding_count):
-                var b = self.action_bindings[bi]
-                if b.active == 0 or UInt32(b.context_id) != ctx:
+                ref b = self.action_bindings[bi]
+                if b.active == 0 or UInt32(b.context_id) != ctx or not b.matches_modifiers(self.modifiers):
                     continue
-                if not b.matches_modifiers(self.modifiers):
-                    continue
-
-                var matched = False
                 if b.device == INPUT_DEV_KEY and b.code < 256:
                     var w = Int(b.code >> 6)
                     var bit = UInt64(1) << UInt64(b.code & 63)
-                    if (self.keys_down[w] & bit) != 0 and (consumed_keys[w] & bit) == 0:
-                        matched = True
-                        if b.consume != 0:
-                            consumed_keys[w] |= bit
+                    if (keys[w] & bit) == 0:
+                        continue
+                    if b.consume != 0:
+                        keys[w] &= ~bit
                 elif b.device == INPUT_DEV_MOUSE_BTN and b.code < 32:
                     var bit = UInt32(1) << b.code
-                    if (self.mouse_down & bit) != 0 and (consumed_mouse & bit) == 0:
-                        matched = True
-                        if b.consume != 0:
-                            consumed_mouse |= bit
-
-                if matched:
-                    next_down |= UInt32(1) << UInt32(b.action_id)
+                    if (mouse & bit) == 0:
+                        continue
+                    if b.consume != 0:
+                        mouse &= ~bit
+                else:
+                    continue
+                next_down |= UInt32(1) << UInt32(b.action_id)
 
         self.action_edge_pressed_mask |= next_down & ~self.action_down_mask
         self.action_edge_released_mask |= self.action_down_mask & ~next_down

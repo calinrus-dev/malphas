@@ -588,7 +588,7 @@
         {
           "label": "Profiler & AI IPC",
           "short_lines": ["Profiler &", "AI IPC"],
-          "next": "Native MCP server with reduced-res viewport capture and session isolation",
+          "next": "Win32 assistant IPC and viewport capture",
           "criteria": [
             {
               "id": "profiler_hud_memory",
@@ -624,15 +624,15 @@
               "id": "native_mcp_capture",
               "label": "Native MCP server with reduced-res viewport capture",
               "weight": 15,
-              "status": "partial",
-              "earned": 10,
+              "status": "verified",
               "checks": {
-                "file_exists": ["scripts/malphas_mcp.py"],
+                "file_exists": ["scripts/malphas_mcp.py", "pal/vk_capture.c"],
                 "symbol_regex": [
                   {"path": "scripts/malphas_mcp.py", "pattern": "def _capture\\("},
-                  {"path": "scripts/malphas_mcp.py", "pattern": "def _journal\\("}
+                  {"path": "scripts/malphas_mcp.py", "pattern": "def _journal\\("},
+                  {"path": "pal/pal_posix.c", "pattern": "malphas_vk_renderer_request_capture\\("}
                 ],
-                "test_file": ["tests/test_malphas_mcp.py"]
+                "test_file": ["tests/test_malphas_mcp.py", "tests/test_viewport_capture.py"]
               }
             }
           ]

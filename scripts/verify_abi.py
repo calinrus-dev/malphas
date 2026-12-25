@@ -191,6 +191,7 @@ def compile_and_run_c_gates() -> bool:
                 str(ROOT / "pal" / "vk_swapchain.c"),
                 str(ROOT / "pal" / "vk_win32.c"),
                 str(ROOT / "pal" / "vk_surfaces.c"),
+                str(ROOT / "pal" / "vk_capture.c"),
                 str(ROOT / "pal" / "vk_mesh.c"),
                 str(ROOT / "pal" / "vk_mesh_import.c"), str(ROOT / "pal" / "pal_glb.c"),
                 str(ROOT / "pal" / "vk_tex.c"),
@@ -334,6 +335,7 @@ def compile_and_run_c_gates() -> bool:
             f'"{ROOT / "pal" / "vk_swapchain.c"}" '
             f'"{ROOT / "pal" / "vk_win32.c"}" '
             f'"{ROOT / "pal" / "vk_surfaces.c"}" '
+            f'"{ROOT / "pal" / "vk_capture.c"}" '
             f'"{ROOT / "pal" / "vk_mesh.c"}" '
             f'"{ROOT / "pal" / "vk_mesh_import.c"}" "{ROOT / "pal" / "pal_glb.c"}" '
             f'"{ROOT / "pal" / "vk_tex.c"}" '
@@ -458,6 +460,7 @@ def compile_and_run_c_gates() -> bool:
                 str(ROOT / "pal" / "vk_swapchain.c"),
                 str(ROOT / "pal" / "vk_win32.c"),
                 str(ROOT / "pal" / "vk_surfaces.c"),
+                str(ROOT / "pal" / "vk_capture.c"),
                 str(ROOT / "pal" / "vk_mesh.c"),
                 str(ROOT / "pal" / "vk_mesh_import.c"), str(ROOT / "pal" / "pal_glb.c"),
                 str(ROOT / "pal" / "vk_tex.c"),

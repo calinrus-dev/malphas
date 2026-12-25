@@ -8,6 +8,7 @@ verification, and tick-level desync detection without requiring a GPU.
 
 from std.memory import bitcast
 from std.sys import size_of
+from std.sys.intrinsics import likely
 from .input import INPUT_EVENT_NONE, RawInputEvent, InputActionMap
 
 comptime REPLAY_MAGIC: UInt32 = 0x504C524D  # "MRLP"
@@ -98,6 +99,18 @@ def fnv1a_64_mix_u32(h_in: UInt64, v: UInt32) -> UInt64:
     h = fnv1a_64_mix_u8(h, UInt8((v >> 8) & 0xFF))
     h = fnv1a_64_mix_u8(h, UInt8((v >> 16) & 0xFF))
     return fnv1a_64_mix_u8(h, UInt8((v >> 24) & 0xFF))
+
+
+def _mix_short_u32(h: UInt64, v: UInt32) -> UInt64:
+    """`fnv1a_64_mix_u32` for fields that are mostly one or two bytes: a zero byte only multiplies.
+
+    `likely` keeps the branches. As selects, every field would wait for the four-byte chain.
+    """
+    if likely(v <= 0xFF):
+        return (h ^ UInt64(v)) * (FNV64_PRIME * FNV64_PRIME * FNV64_PRIME * FNV64_PRIME)
+    if likely(v <= 0xFFFF):
+        return (fnv1a_64_mix_u8(h, UInt8(v & 0xFF)) ^ UInt64(v >> 8)) * (FNV64_PRIME * FNV64_PRIME * FNV64_PRIME)
+    return fnv1a_64_mix_u32(h, v)
 
 
 def fnv1a_64_mix_u64(h_in: UInt64, v: UInt64) -> UInt64:
@@ -224,15 +237,15 @@ struct ReplayStream(Copyable, Movable):
         h = fnv1a_64_mix_u32(h, self.checkpoint_count)
         for i in range(Int(self.event_count)):
             var rec = self.events[i]
-            h = fnv1a_64_mix_u32(h, rec.tick)
-            h = fnv1a_64_mix_u32(h, rec.modifiers)
-            h = fnv1a_64_mix_u32(h, rec.event.kind)
-            h = fnv1a_64_mix_u32(h, rec.event.code)
+            h = _mix_short_u32(h, rec.tick)
+            h = _mix_short_u32(h, rec.modifiers)
+            h = _mix_short_u32(h, rec.event.kind)
+            h = _mix_short_u32(h, rec.event.code)
             h = fnv1a_64_mix_f32(h, rec.event.x)
             h = fnv1a_64_mix_f32(h, rec.event.y)
         for i in range(Int(self.checkpoint_count)):
             var cp = self.checkpoints[i]
-            h = fnv1a_64_mix_u32(h, cp.tick)
+            h = _mix_short_u32(h, cp.tick)
             h = fnv1a_64_mix_u64(h, cp.state_hash)
         return h
 

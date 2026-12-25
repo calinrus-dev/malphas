@@ -41,6 +41,7 @@ ANDROID_C_SOURCES = (
     ROOT / "pal" / "vk_device.c",
     ROOT / "pal" / "vk_swapchain.c",
     ROOT / "pal" / "vk_surfaces.c",
+    ROOT / "pal" / "vk_capture.c",
     ROOT / "pal" / "vk_mesh.c",
     ROOT / "pal" / "vk_tex.c",
     ROOT / "pal" / "vk_rt.c",

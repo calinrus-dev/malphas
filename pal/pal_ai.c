@@ -86,18 +86,15 @@ struct MalphasAiRuntime {
     char            tool_req_json[AI_TOOL_JSON_MAX];
     char            tool_res_json[AI_TOOL_JSON_MAX];
 
-    /* On-demand downsampled viewport capture handshake (0.00 ms when idle) */
+    /* Viewport capture handshake. While cap_pending is set after cap_ready, the requesting thread reads cap_px. */
     int             cap_pending;
     int             cap_ready;
-    int32_t         cap_ok;
+    uint32_t        cap_ticket;
     uint32_t        cap_scope_window;
-    uint32_t        cap_max_w;
-    uint32_t        cap_out_w;
-    uint32_t        cap_out_h;
-    uint32_t        cap_seq;
-    char            cap_path[192];
-    char            cap_polled_path[192]; /* handed to the renderer and not completed yet */
-    char            cap_err[64];
+    const uint8_t*  cap_px;
+    uint32_t        cap_w;
+    uint32_t        cap_h;
+    uint32_t        cap_bgra;
 };
 
 static void ai_signal_wake(MalphasAiRuntime* rt) {
@@ -198,11 +195,11 @@ static int ai_capture_dir(char* out, size_t cap) {
 }
 
 /* Creates the capture file, which keeps its name from other editors and from files a crashed one left behind.
-   The name is all digits because clients accept only malphas-vp-<digits>.ppm; the fixed width separates PID and sequence. */
-static int ai_capture_reserve_locked(MalphasAiRuntime* rt, const char* dir) {
+   The name is all digits because clients accept only malphas-vp-<digits>.ppm; the fixed width separates PID and ticket. */
+static int ai_capture_reserve_locked(MalphasAiRuntime* rt, const char* dir, char* path, size_t cap) {
     for (;;) {
-        snprintf(rt->cap_path, sizeof(rt->cap_path), "%s/malphas-vp-%u%010u.ppm", dir, (unsigned)getpid(), ++rt->cap_seq);
-        int fd = open(rt->cap_path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        snprintf(path, cap, "%s/malphas-vp-%u%010u.ppm", dir, (unsigned)getpid(), ++rt->cap_ticket);
+        int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
         if (fd >= 0) { close(fd); return 1; }
         if (errno != EEXIST) return 0;
     }
@@ -243,42 +240,49 @@ static int32_t dispatch_capture_viewport(
         (void)pthread_cond_timedwait(&rt->tool_cv, &rt->mu, &ts);
     }
     if (rt->shutdown) { pthread_mutex_unlock(&rt->mu); snprintf(out_res_json, out_cap, "{\"ok\":false,\"error\":\"shutdown\"}"); return -1; }
-    char dir[152];
+    char dir[152], path[192];
     if (!ai_capture_dir(dir, sizeof(dir))) {
         pthread_mutex_unlock(&rt->mu);
         snprintf(out_res_json, out_cap, "{\"ok\":false,\"error\":\"no_private_capture_dir\"}");
         return -1;
     }
-    if (!ai_capture_reserve_locked(rt, dir)) {
+    if (!ai_capture_reserve_locked(rt, dir, path, sizeof(path))) {
         pthread_mutex_unlock(&rt->mu);
         snprintf(out_res_json, out_cap, "{\"ok\":false,\"error\":\"capture_file_create_failed\"}");
         return -1;
     }
-    rt->cap_scope_window = scope_win; rt->cap_max_w = max_w;
-    rt->cap_ok = 0; rt->cap_out_w = 0u; rt->cap_out_h = 0u; rt->cap_err[0] = '\0';
+    rt->cap_scope_window = scope_win;
     rt->cap_ready = 0; rt->cap_pending = 1;
     ai_signal_wake(rt);
 
-    struct timespec dl; timespec_add_ms(&dl, 3000u);
+    /* The readback spans three frames, which take seconds on a software rasterizer. Clients give up after 6 s. */
+    struct timespec dl; timespec_add_ms(&dl, 5000u);
     while (!rt->cap_ready && !rt->shutdown) {
         if (pthread_cond_timedwait(&rt->tool_cv, &rt->mu, &dl) == ETIMEDOUT) break;
     }
-    int32_t rc = -1;
-    if (rt->cap_ready && rt->cap_ok) {
-        uint32_t pos = 0u; char hdr[160];
-        snprintf(hdr, sizeof(hdr), "{\"ok\":true,\"tool\":\"capture_viewport\",\"w\":%u,\"h\":%u,\"format\":\"ppm\",\"path\":\"", rt->cap_out_w, rt->cap_out_h);
-        pos = pal_ai_json_append_str(out_res_json, (uint32_t)out_cap, pos, hdr);
-        pos = pal_ai_json_append_escaped(out_res_json, (uint32_t)out_cap, pos, rt->cap_path, (uint32_t)strlen(rt->cap_path));
-        (void)pal_ai_json_append_str(out_res_json, (uint32_t)out_cap, pos, "\"}");
-        rc = 0;
-    } else {
-        snprintf(out_res_json, out_cap, "{\"ok\":false,\"tool\":\"capture_viewport\",\"error\":\"%s\"}", (rt->cap_ready && rt->cap_err[0]) ? rt->cap_err : "capture_timeout");
-        (void)unlink(rt->cap_path);
-    }
-    rt->cap_pending = 0; rt->cap_ready = 0;
+    const uint8_t* px = rt->cap_ready ? rt->cap_px : NULL;
+    const char* err = rt->cap_ready ? "swapchain_capture_failed" : "capture_timeout";
+    const uint32_t src_w = rt->cap_w, src_h = rt->cap_h, bgra = rt->cap_bgra;
+    pthread_mutex_unlock(&rt->mu);
+
+    uint32_t w = 0u, h = 0u;
+    if (px) err = pal_ai_write_reduced_ppm(path, px, src_w, src_h, bgra, max_w, &w, &h) ? NULL : "capture_write_failed";
+
+    pthread_mutex_lock(&rt->mu);
+    rt->cap_pending = 0;
     pthread_cond_broadcast(&rt->tool_cv);
     pthread_mutex_unlock(&rt->mu);
-    return rc;
+    if (err) {
+        (void)unlink(path);
+        snprintf(out_res_json, out_cap, "{\"ok\":false,\"tool\":\"capture_viewport\",\"error\":\"%s\"}", err);
+        return -1;
+    }
+    char hdr[160];
+    snprintf(hdr, sizeof(hdr), "{\"ok\":true,\"tool\":\"capture_viewport\",\"w\":%u,\"h\":%u,\"format\":\"ppm\",\"path\":\"", w, h);
+    uint32_t pos = pal_ai_json_append_str(out_res_json, (uint32_t)out_cap, 0u, hdr);
+    pos = pal_ai_json_append_escaped(out_res_json, (uint32_t)out_cap, pos, path, (uint32_t)strlen(path));
+    (void)pal_ai_json_append_str(out_res_json, (uint32_t)out_cap, pos, "\"}");
+    return 0;
 }
 
 static int32_t dispatch_editor_tool(
@@ -581,37 +585,25 @@ static void* ai_ipc_main(void* arg) {
     return NULL;
 }
 
-int32_t pal_ai_poll_capture_req(
-    MalphasAiRuntime* rt, char* out_path, uint32_t path_cap,
-    uint32_t* out_scope_window, uint32_t* out_max_w
-) {
-    if (!rt) return 0;
+uint32_t pal_ai_poll_capture_req(MalphasAiRuntime* rt, uint32_t* out_scope_window) {
+    if (!rt) return 0u;
     pthread_mutex_lock(&rt->mu);
-    if (!rt->cap_pending || rt->cap_ready) { pthread_mutex_unlock(&rt->mu); return 0; }
-    memcpy(rt->cap_polled_path, rt->cap_path, sizeof(rt->cap_path));
-    if (out_path && path_cap > 0u) snprintf(out_path, (size_t)path_cap, "%s", rt->cap_path);
-    if (out_scope_window) *out_scope_window = rt->cap_scope_window;
-    if (out_max_w) *out_max_w = rt->cap_max_w;
+    const uint32_t ticket = (rt->cap_pending && !rt->cap_ready) ? rt->cap_ticket : 0u;
+    *out_scope_window = rt->cap_scope_window;
     pthread_mutex_unlock(&rt->mu);
-    return 1;
+    return ticket;
 }
 
 void pal_ai_complete_capture(
-    MalphasAiRuntime* rt, int32_t ok, uint32_t out_w, uint32_t out_h, const char* err_msg
+    MalphasAiRuntime* rt, uint32_t ticket, const uint8_t* px, uint32_t w, uint32_t h, uint32_t bgra
 ) {
     if (!rt) return;
     pthread_mutex_lock(&rt->mu);
-    if (rt->cap_pending && strcmp(rt->cap_polled_path, rt->cap_path) == 0) {
-        rt->cap_ok = ok;
-        rt->cap_out_w = out_w;
-        rt->cap_out_h = out_h;
-        snprintf(rt->cap_err, sizeof(rt->cap_err), "%s", err_msg ? err_msg : "");
+    if (rt->cap_pending && !rt->cap_ready && rt->cap_ticket == ticket) {
+        rt->cap_px = px; rt->cap_w = w; rt->cap_h = h; rt->cap_bgra = bgra;
         rt->cap_ready = 1;
         pthread_cond_broadcast(&rt->tool_cv);
-    } else if (rt->cap_polled_path[0]) {
-        (void)unlink(rt->cap_polled_path); /* its request timed out while the frame was drawn */
     }
-    rt->cap_polled_path[0] = '\0';
     pthread_mutex_unlock(&rt->mu);
 }
 
@@ -741,8 +733,8 @@ static int32_t win_ai_ptool(void* c, uint32_t* r, char* b, uint32_t n) { (void)c
 static int32_t win_ai_tres(void* c, uint32_t r, int32_t o, const char* s) { (void)c; (void)r; (void)o; (void)s; return 0; }
 static int32_t win_ai_pctx(void* c, const char* j, uint32_t l, uint32_t f) { (void)c; (void)j; (void)l; (void)f; return 0; }
 
-int32_t pal_ai_poll_capture_req(MalphasAiRuntime* r, char* p, uint32_t c, uint32_t* s, uint32_t* m) { (void)r; (void)p; (void)c; (void)s; (void)m; return 0; }
-void pal_ai_complete_capture(MalphasAiRuntime* r, int32_t o, uint32_t w, uint32_t h, const char* e) { (void)r; (void)o; (void)w; (void)h; (void)e; }
+uint32_t pal_ai_poll_capture_req(MalphasAiRuntime* r, uint32_t* s) { (void)r; (void)s; return 0u; }
+void pal_ai_complete_capture(MalphasAiRuntime* r, uint32_t t, const uint8_t* p, uint32_t w, uint32_t h, uint32_t b) { (void)r; (void)t; (void)p; (void)w; (void)h; (void)b; }
 MalphasAiRuntime* pal_ai_create(const char* w, const char* p) { (void)w; (void)p; return (MalphasAiRuntime*)calloc(1u, sizeof(MalphasAiRuntime)); }
 void pal_ai_fill_bridge(MalphasAiRuntime* rt, MalphasAiBridgeTable* b) {
     if (!b) return;
