@@ -151,6 +151,7 @@ def _sparse_pool_grow(mut pool: SparsePoolHeader, alloc_fn: AllocPagesFn, free_f
     return True
 
 
+@always_inline
 def sparse_pool_set(
     mut pool: SparsePoolHeader,
     alloc_fn: AllocPagesFn,
@@ -195,6 +196,7 @@ def sparse_pool_get(pool: SparsePoolHeader, entity_idx: Int) -> UInt64:
     return pool.dense_data_ptr + UInt64(slot * Int(pool.elem_bytes))
 
 
+@always_inline
 def sparse_pool_remove(mut pool: SparsePoolHeader, entity_idx: Int) -> Bool:
     if pool.active == 0:
         return False
@@ -382,43 +384,48 @@ def relation_type_flags(store: RelationStore, rel_id: UInt32) -> UInt32:
     return Pointer[RelationTypeDesc, MutUntrackedOrigin](unsafe_from_address=Int(store.types_ptr))[unsafe_offset=idx].flags
 
 
-def relation_unlink_edge(mut store: RelationStore, edge_idx: Int):
-    var edges = Pointer[RelationEdge, MutUntrackedOrigin](unsafe_from_address=Int(store.edges_ptr))
+@no_inline
+def _detach_edge(
+    edges: Pointer[RelationEdge, MutUntrackedOrigin],
+    src_heads: Pointer[Int32, MutUntrackedOrigin],
+    tgt_heads: Pointer[Int32, MutUntrackedOrigin],
+    edge_idx: Int,
+):
     var e = edges[unsafe_offset=edge_idx]
-    if e.alive == 0:
-        return
     var s_idx = Int(e.source_entity & 0xFFFFFFFF)
     var t_idx = Int(e.target_entity & 0xFFFFFFFF)
-    var src_heads = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(store.src_head_ptr))
-    var tgt_heads = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(store.tgt_head_ptr))
 
     # Unlink from source list
     if e.prev_src_edge >= 0:
-        var pe = edges[unsafe_offset=Int(e.prev_src_edge)]
-        pe.next_src_edge = e.next_src_edge
-        edges[unsafe_offset=Int(e.prev_src_edge)] = pe
+        edges[unsafe_offset=Int(e.prev_src_edge)].next_src_edge = e.next_src_edge
     else:
         src_heads[unsafe_offset=s_idx] = e.next_src_edge
     if e.next_src_edge >= 0:
-        var ne = edges[unsafe_offset=Int(e.next_src_edge)]
-        ne.prev_src_edge = e.prev_src_edge
-        edges[unsafe_offset=Int(e.next_src_edge)] = ne
+        edges[unsafe_offset=Int(e.next_src_edge)].prev_src_edge = e.prev_src_edge
 
     # Unlink from target list
     if e.prev_tgt_edge >= 0:
-        var pt = edges[unsafe_offset=Int(e.prev_tgt_edge)]
-        pt.next_tgt_edge = e.next_tgt_edge
-        edges[unsafe_offset=Int(e.prev_tgt_edge)] = pt
+        edges[unsafe_offset=Int(e.prev_tgt_edge)].next_tgt_edge = e.next_tgt_edge
     else:
         tgt_heads[unsafe_offset=t_idx] = e.next_tgt_edge
     if e.next_tgt_edge >= 0:
-        var nt = edges[unsafe_offset=Int(e.next_tgt_edge)]
-        nt.prev_tgt_edge = e.prev_tgt_edge
-        edges[unsafe_offset=Int(e.next_tgt_edge)] = nt
+        edges[unsafe_offset=Int(e.next_tgt_edge)].prev_tgt_edge = e.prev_tgt_edge
 
-    e.alive = 0
-    e.next_src_edge = store.free_edge_head
-    edges[unsafe_offset=edge_idx] = e
+
+@always_inline
+def relation_unlink_edge(mut store: RelationStore, edge_idx: Int):
+    """Frees one edge. Only `_detach_edge` is out of line: a `mut store` argument would copy the whole store."""
+    var edges = Pointer[RelationEdge, MutUntrackedOrigin](unsafe_from_address=Int(store.edges_ptr))
+    if edges[unsafe_offset=edge_idx].alive == 0:
+        return
+    _detach_edge(
+        edges,
+        Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(store.src_head_ptr)),
+        Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(store.tgt_head_ptr)),
+        edge_idx,
+    )
+    edges[unsafe_offset=edge_idx].alive = 0
+    edges[unsafe_offset=edge_idx].next_src_edge = store.free_edge_head
     store.free_edge_head = Int32(edge_idx)
     if store.active_edge_count > 0:
         store.active_edge_count -= 1
@@ -450,8 +457,7 @@ def relation_add_pair(
         var nxt = Int(ce.next_src_edge)
         if ce.rel_id == rel_id:
             if ce.target_entity == target_entity:
-                ce.payload_u32 = payload_u32
-                edges[unsafe_offset=cur] = ce
+                edges[unsafe_offset=cur].payload_u32 = payload_u32
                 return True
             if exclusive:
                 relation_unlink_edge(store, cur)
@@ -474,15 +480,11 @@ def relation_add_pair(
         old_sh, -1, old_th, -1, 1, 0,
     )
     if old_sh >= 0:
-        var osh = edges[unsafe_offset=Int(old_sh)]
-        osh.prev_src_edge = Int32(slot)
-        edges[unsafe_offset=Int(old_sh)] = osh
+        edges[unsafe_offset=Int(old_sh)].prev_src_edge = Int32(slot)
     src_heads[unsafe_offset=s_idx] = Int32(slot)
 
     if old_th >= 0:
-        var oth = edges[unsafe_offset=Int(old_th)]
-        oth.prev_tgt_edge = Int32(slot)
-        edges[unsafe_offset=Int(old_th)] = oth
+        edges[unsafe_offset=Int(old_th)].prev_tgt_edge = Int32(slot)
     tgt_heads[unsafe_offset=t_idx] = Int32(slot)
 
     store.active_edge_count += 1
