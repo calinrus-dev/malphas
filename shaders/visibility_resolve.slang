@@ -200,54 +200,35 @@ bool test_shadow_ray(float3 ro, float3 rd, float t_max_ray, uint ignore_inst, ui
 #endif
 }
 
-bool probe_sirius_corner(
-    LightGuideBucketVis* table, uint bucket_mask, int3 cc, uint base_c, float3 N, float3 R,
-    uint qx, uint qy, bool is_curved, int2 n0, int2 n1, float2 nw,
-    out float3 out_rad, out float out_sl, out float out_nl
+// Finds the cell of a key that holds samples. cell counts cells from the start of the table.
+// Reads the four keys of a bucket together, because a chain of early exits waits for each load.
+bool find_guide_cell(
+    LightGuideBucketVis* table, uint bucket_mask, uint64_t key, out uint radiance, out uint cell
 ) {
-    out_rad = float3(0.0f, 0.0f, 0.0f); out_sl = 0.0f; out_nl = 0.0f;
-    if (!is_curved) {
-        uint64_t key = pack_guide_key_raw_vis(cc, base_c, qx, qy);
-        LightGuideCellVis cell;
-        if (probe_bucket_pair_vis(table, bucket_mask, key, cell) && ((cell.count_and_age & 0xFFFFu) >= 1u)) {
-            out_rad = unpack_rgb9e5_vis(cell.radiance_rgb9e5);
-            out_sl  = eval_guide_lobe_norm(cell, R);
-            out_nl  = eval_guide_lobe_norm(cell, N);
-            return true;
-        }
-        return false;
-    }
-    float3 crad = float3(0.0f, 0.0f, 0.0f);
-    float csl = 0.0f, cnl = 0.0f, cw = 0.0f;
-    for (uint ni = 0u; ni < 4u; ++ni) {
-        uint nxs = ni & 1u, nys = (ni >> 1u) & 1u;
-        uint bqx = uint((nxs != 0u) ? n1.x : n0.x);
-        uint bqy = uint((nys != 0u) ? n1.y : n0.y);
-        float nwt = ((nxs != 0u) ? nw.x : (1.0f - nw.x)) * ((nys != 0u) ? nw.y : (1.0f - nw.y));
-        if (nwt < 0.05f) continue;
-        uint64_t key = pack_guide_key_raw_vis(cc, base_c, bqx, bqy);
-        LightGuideCellVis cell;
-        if (probe_bucket_pair_vis(table, bucket_mask, key, cell) && ((cell.count_and_age & 0xFFFFu) >= 1u)) {
-            crad += unpack_rgb9e5_vis(cell.radiance_rgb9e5) * nwt;
-            csl  += eval_guide_lobe_norm(cell, R) * nwt;
-            cnl  += eval_guide_lobe_norm(cell, N) * nwt;
-            cw   += nwt;
+    radiance = 0u; cell = 0u;
+    uint2 bp = sirius_hash_bucket_pair_vis(key, bucket_mask);
+    [unroll] for (uint i = 0u; i < 2u; ++i) {
+        uint b = bp[i];
+        bool4 hit = bool4(table[b].slots[0].key == key, table[b].slots[1].key == key,
+                          table[b].slots[2].key == key, table[b].slots[3].key == key);
+        if (any(hit)) {
+            uint slot = hit.x ? 0u : hit.y ? 1u : hit.z ? 2u : 3u;
+            uint count = table[b].slots[slot].count_and_age & 0xFFFFu;
+            radiance = table[b].slots[slot].radiance_rgb9e5;
+            cell = b * 4u + slot;
+            return count != 0u;
         }
     }
-    if (cw <= 0.0f) return false;
-    float icw = 1.0f / cw;
-    out_rad = crad * icw; out_sl = csl * icw; out_nl = cnl * icw;
-    return true;
+    return false;
 }
 
 // Continuous C1 trilinear spatial + adaptive bilinear normal Sirius GI lookup
 bool sample_sirius_gi_smooth(
-    LightGuideBucketVis* table, uint bucket_mask, float3 P, float3 N, float3 R,
+    LightGuideBucketVis* table, uint bucket_mask, float3 P, float3 N, bool want_lobe,
     float3 origin, float base_cell, uint cascade_cnt,
-    out float3 out_irrad, out float out_spec_lobe, out float out_norm_lobe
+    out float3 out_irrad, out float out_norm_lobe
 ) {
-    out_irrad = float3(0.0f, 0.0f, 0.0f); out_spec_lobe = 0.5f; out_norm_lobe = 0.5f;
-    if (table == nullptr) return false;
+    out_irrad = float3(0.0f, 0.0f, 0.0f); out_norm_lobe = 0.5f;
 
     uint base_c = select_sirius_cascade_vis(P, origin, base_cell, cascade_cnt);
     float csz = base_cell * float(1u << base_c);
@@ -257,48 +238,75 @@ bool sample_sirius_gi_smooth(
     int3 p0 = int3(floor_i32_18b_vis(fp.x), floor_i32_18b_vis(fp.y), floor_i32_18b_vis(fp.z));
     float3 pw = saturate(fp - float3(p0));
 
-    float2 ng = clarberg_encode_vis(N) * 8.0f;
-    uint2 own = guide_normal_bins_vis(N);
-    bool is_curved = max(abs(N.x), max(abs(N.y), abs(N.z))) < 0.96f;
-    float2 ngb = ng - 0.5f;
-    int2 n0 = clamp(int2(floor(ngb)), int2(0, 0), int2(7, 7));
+    // A normal near an axis takes one bin at full weight. Others blend four.
+    int2 n0;
+    float2 nw = float2(0.0f, 0.0f);
+    if (max(abs(N.x), max(abs(N.y), abs(N.z))) < 0.96f) {
+        float2 ngb = clarberg_encode_vis(N) * 8.0f - 0.5f;
+        n0 = clamp(int2(floor(ngb)), int2(0, 0), int2(7, 7));
+        nw = saturate(ngb - float2(n0));
+    } else {
+        n0 = int2(guide_normal_bins_vis(N));
+    }
     int2 n1 = min(n0 + int2(1, 1), int2(7, 7));
-    float2 nw = saturate(ngb - float2(n0));
 
-    float3 rad_sum = float3(0.0f, 0.0f, 0.0f);
-    float sl_sum = 0.0f, nl_sum = 0.0f, w_sum = 0.0f;
+    // Bit 4 * corner + bin marks a probe with enough weight. One flat loop over the bits keeps the pixels of a wave
+    // together, whatever corners and bins each one skips.
+    uint bins = 0u, pending = 0u;
+    [unroll] for (uint ni = 0u; ni < 4u; ++ni) {
+        float nwt = (((ni & 1u) != 0u) ? nw.x : (1.0f - nw.x)) * (((ni & 2u) != 0u) ? nw.y : (1.0f - nw.y));
+        if (nwt >= 0.05f) bins |= 1u << ni;
+    }
+    [unroll] for (uint ci = 0u; ci < 8u; ++ci) {
+        float sw = (((ci & 1u) != 0u) ? pw.x : (1.0f - pw.x))
+                 * (((ci & 2u) != 0u) ? pw.y : (1.0f - pw.y))
+                 * (((ci & 4u) != 0u) ? pw.z : (1.0f - pw.z));
+        if (sw >= 0.02f) pending |= bins << (ci * 4u);
+    }
 
-    for (uint ci = 0u; ci < 8u; ++ci) {
-        uint dx = ci & 1u, dy = (ci >> 1u) & 1u, dz = (ci >> 2u) & 1u;
-        float sw = ((dx != 0u) ? pw.x : (1.0f - pw.x))
-                 * ((dy != 0u) ? pw.y : (1.0f - pw.y))
-                 * ((dz != 0u) ? pw.z : (1.0f - pw.z));
-        if (sw < 0.02f) continue;
-
-        int3 cc = p0 + int3(int(dx), int(dy), int(dz));
-        float3 crad; float csl, cnl;
-        if (probe_sirius_corner(table, bucket_mask, cc, base_c, N, R, own.x, own.y, is_curved, n0, n1, nw, crad, csl, cnl)) {
-            rad_sum += crad * sw; sl_sum += csl * sw; nl_sum += cnl * sw; w_sum += sw;
+    float3 rad_sum = float3(0.0f, 0.0f, 0.0f), crad = float3(0.0f, 0.0f, 0.0f);
+    float nl_sum = 0.0f, w_sum = 0.0f, cnl = 0.0f, cw = 0.0f;
+    uint radiance, cell;
+    while (pending != 0u) {
+        uint bit = firstbitlow(pending);
+        pending &= pending - 1u;
+        bool2 nd = (uint2(bit) & uint2(1u, 2u)) != 0u;
+        bool3 cd = (uint3(bit) & uint3(4u, 8u, 16u)) != 0u;
+        uint2 bin = uint2(select(nd, n1, n0));
+        uint64_t key = pack_guide_key_raw_vis(p0 + int3(cd), base_c, bin.x, bin.y);
+        if (find_guide_cell(table, bucket_mask, key, radiance, cell)) {
+            float2 bw = select(nd, nw, 1.0f - nw);
+            float nwt = bw.x * bw.y;
+            crad += unpack_rgb9e5_vis(radiance) * nwt;
+            if (want_lobe) cnl += eval_guide_lobe_norm(table[cell >> 2u].slots[cell & 3u], N) * nwt;
+            cw += nwt;
+        }
+        // Close the corner after its last bin.
+        if ((pending & (0xFu << (bit & ~3u))) == 0u) {
+            if (cw > 0.0f) {
+                float3 aw = select(cd, pw, 1.0f - pw);
+                float sw = aw.x * aw.y * aw.z;
+                float icw = 1.0f / cw;
+                rad_sum += crad * icw * sw; nl_sum += cnl * icw * sw; w_sum += sw;
+            }
+            crad = float3(0.0f, 0.0f, 0.0f); cnl = 0.0f; cw = 0.0f;
         }
     }
 
     if (w_sum <= 1e-4f) {
-        uint64_t fkey = make_spatial_guide_key_vis(P, N, csz, base_c);
-        LightGuideCellVis fcell;
-        bool ok = probe_bucket_pair_vis(table, bucket_mask, fkey, fcell) && ((fcell.count_and_age & 0xFFFFu) >= 1u);
+        bool ok = find_guide_cell(table, bucket_mask, make_spatial_guide_key_vis(P, N, csz, base_c), radiance, cell);
         if (!ok && base_c + 1u < cascade_cnt) {
             uint64_t ckey = make_spatial_guide_key_vis(P, N, csz * 2.0f, base_c + 1u);
-            ok = probe_bucket_pair_vis(table, bucket_mask, ckey, fcell) && ((fcell.count_and_age & 0xFFFFu) >= 1u);
+            ok = find_guide_cell(table, bucket_mask, ckey, radiance, cell);
         }
         if (!ok) return false;
-        out_irrad = unpack_rgb9e5_vis(fcell.radiance_rgb9e5);
-        out_spec_lobe = eval_guide_lobe_norm(fcell, R);
-        out_norm_lobe = eval_guide_lobe_norm(fcell, N);
+        out_irrad = unpack_rgb9e5_vis(radiance);
+        if (want_lobe) out_norm_lobe = eval_guide_lobe_norm(table[cell >> 2u].slots[cell & 3u], N);
         return true;
     }
 
     float inv_w = 1.0f / w_sum;
-    out_irrad = rad_sum * inv_w; out_spec_lobe = sl_sum * inv_w; out_norm_lobe = nl_sum * inv_w;
+    out_irrad = rad_sum * inv_w; out_norm_lobe = nl_sum * inv_w;
     return true;
 }
 
@@ -544,6 +552,17 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
             gi_slot, spec_slot, ext, frag_coord.xy - float2(vp_x, vp_y), N_geom, cam_z,
             gi_den_sample, sao_sample, sao_valid, spec_rt_sample
         );
+        // Probe the cache before the shading terms exist. Values that live across its loop cost registers in every pixel.
+        float3 cache_irrad = float3(0.0f, 0.0f, 0.0f);
+        float  norm_lobe = 0.5f;
+        bool   has_cache = false;
+        if (pc.sirius_guiding_enabled != 0u && pc.bda_light_guides != 0ULL
+            && (gi_den_sample.a < 0.75f || show_guides_overlay != 0u)) {
+            has_cache = sample_sirius_gi_smooth(
+                (LightGuideBucketVis*)pc.bda_light_guides, pc.light_guide_bucket_mask, P, N_geom,
+                show_guides_overlay != 0u, sirius_origin, base_cell, cascade_cnt, cache_irrad, norm_lobe
+            );
+        }
         float3 V = normalize(cam_pos - P);
         float3 R = reflect(-V, N);
         float3 sun = normalize(pc.sun_dir);
@@ -571,13 +590,6 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
         float3 kD_env = (float3(1.0f, 1.0f, 1.0f) - F_env) * (1.0f - mat.metallic);
         float3 ms_comp = eval_ggx_ms_compensation(ndv, mat.roughness, F0);
 
-        float3 cache_irrad = float3(0.0f, 0.0f, 0.0f);
-        float  spec_lobe = 0.5f, norm_lobe = 0.5f;
-        bool has_cache = pc.sirius_guiding_enabled != 0u && pc.bda_light_guides != 0ULL
-            && (gi_den_sample.a < 0.75f || show_guides_overlay != 0u) && sample_sirius_gi_smooth(
-                (LightGuideBucketVis*)pc.bda_light_guides, pc.light_guide_bucket_mask, P, N_geom, R,
-                sirius_origin, base_cell, cascade_cnt, cache_irrad, spec_lobe, norm_lobe
-            );
         // The sky and the reflected environment below know nothing of occlusion. Use them only without other data.
         float unlit_w = (has_cache || gi_den_sample.a > 0.0f) ? 0.0f : 1.0f;
 
@@ -591,12 +603,15 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
                 : lerp(float3(0.022f, 0.026f, 0.036f), float3(0.055f, 0.072f, 0.105f), N.y * 0.5f + 0.5f) * 0.38f);
         hdr += kD_env * mat.albedo * base_sky * (amb_scale * unlit_w * ao_diff);
 
-        float3 env_refl = has_ibl
-            ? g_bindless_textures[NonUniformResourceIndex(ext[0].pad.x)]
-                  .SampleLevel(g_bindless_samplers[1], equirect_uv_from_dir(R), mat.roughness * ibl_max_mip).rgb
-            : ((outdoor || lh.sky_mode != 0u)
-                ? eval_physical_sky(R, sun, lh.sky_mode, lh.sun_intensity, false)
-                : lerp(float3(0.015f, 0.020f, 0.030f), float3(0.72f, 0.64f, 0.52f), saturate(R.y * 0.5f + 0.5f)));
+        float3 env_refl = float3(0.0f, 0.0f, 0.0f);
+        if (unlit_w > 0.0f || (surface.active && surface.data.clearcoat > 0.0f)) {
+            env_refl = has_ibl
+                ? g_bindless_textures[NonUniformResourceIndex(ext[0].pad.x)]
+                      .SampleLevel(g_bindless_samplers[1], equirect_uv_from_dir(R), mat.roughness * ibl_max_mip).rgb
+                : ((outdoor || lh.sky_mode != 0u)
+                    ? eval_physical_sky(R, sun, lh.sky_mode, lh.sun_intensity, false)
+                    : lerp(float3(0.015f, 0.020f, 0.030f), float3(0.72f, 0.64f, 0.52f), saturate(R.y * 0.5f + 0.5f)));
+        }
         float env_spec_w = (1.0f - mat.roughness) * (1.0f - mat.roughness);
         float spec_rt_blend = (spec_rt_sample.a > 0.01f) ? (spec_rt_sample.a * smoothstep(0.65f, 0.48f, mat.roughness)) : 0.0f;
         float3 final_spec_env = lerp(env_refl * (0.12f + 0.88f * env_spec_w) * amb_scale * unlit_w, spec_rt_sample.rgb, spec_rt_blend);
