@@ -1,5 +1,5 @@
 // SiriusPost: Quarter-Res (270p @ 1080p) Volumetric Sun Shafts.
-// 8-step blue-noise jittered ray-march + Henyey-Greenstein phase (g = 0.72) +
+// 8-step blue-noise jittered ray-march with a shadow ray per pair of steps + Henyey-Greenstein phase (g = 0.72) +
 // Tier-1 HW RayQuery / Tier-0 SDF Clipmap visibility + motion-reprojected temporal EMA.
 
 #include "scene_common.slang"
@@ -158,13 +158,17 @@ void cs_volumetrics(uint3 tid : SV_DispatchThreadID) {
     float3 inscatter = float3(0.0f, 0.0f, 0.0f);
     float  trans     = 1.0f;
     if (step_len > 0.02f && sun_dir.y > 0.02f) {
+        // Neighbours and consecutive frames trace the other step of each pair, so the history and the bilinear
+        // upsampling average both.
+        float traced = float((tid.x + tid.y + tpc.frame_index) & 1u) * step_len;
+        float vis    = 0.0f;
         for (uint i = 0u; i < STEPS; ++i) {
             float t = t_start + (float(i) + jitter) * step_len;
             float3 ps = cam_pos + rd * t;
+            if ((i & 1u) == 0u) vis = trace_vol_sun_vis(ps + rd * traced, sun_dir);
             float h_atten = exp(-max(ps.y + 2.0f, 0.0f) * 0.035f);
             float cw_mod  = lut_curl_worley_density(ext_bda, ps, vol_time);
             float sigma_t = base_den * h_atten * cw_mod;
-            float vis = trace_vol_sun_vis(ps, sun_dir);
             float3 scatter = sun_col * (vis * phase * sigma_t * step_len);
             inscatter += trans * scatter;
             trans *= exp(-sigma_t * step_len);

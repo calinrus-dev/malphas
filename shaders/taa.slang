@@ -68,8 +68,7 @@ float3 ycocg_to_rgb(float3 ycc) {
 }
 
 float3 karis_fwd(float3 c) {
-    float l = dot(max(c, float3(0.0f, 0.0f, 0.0f)), float3(0.2126f, 0.7152f, 0.0722f));
-    return max(c, float3(0.0f, 0.0f, 0.0f)) / (1.0f + l);
+    return c / (1.0f + dot(c, float3(0.2126f, 0.7152f, 0.0722f)));
 }
 
 float3 karis_inv(float3 c) {
@@ -78,7 +77,8 @@ float3 karis_inv(float3 c) {
 }
 
 float3 sanitize_hdr(float3 c) {
-    if (any(isnan(c)) || any(isinf(c))) return float3(0.0f, 0.0f, 0.0f);
+    float s = c.r + c.g + c.b;
+    if (isnan(s) || isinf(s)) return float3(0.0f, 0.0f, 0.0f);
     return clamp(c, float3(0.0f, 0.0f, 0.0f), float3(65000.0f, 65000.0f, 65000.0f));
 }
 
@@ -112,11 +112,12 @@ float3 sample_catmull_rom_5tap(uint slot, float2 uv, float2 tex_size, float2 inv
     float2 tc3  = clamp((tc1 + 2.0f) * inv_tex_size, uv_min, uv_max);
     float2 tc12 = clamp((tc1 + offset12) * inv_tex_size, uv_min, uv_max);
 
-    float3 s0 = sanitize_hdr(g_bindless_textures[NonUniformResourceIndex(slot)].SampleLevel(g_bindless_samplers[0], float2(tc12.x, tc0.y),  0.0f).rgb);
-    float3 s1 = sanitize_hdr(g_bindless_textures[NonUniformResourceIndex(slot)].SampleLevel(g_bindless_samplers[0], float2(tc0.x,  tc12.y), 0.0f).rgb);
-    float3 s2 = sanitize_hdr(g_bindless_textures[NonUniformResourceIndex(slot)].SampleLevel(g_bindless_samplers[0], float2(tc12.x, tc12.y), 0.0f).rgb);
-    float3 s3 = sanitize_hdr(g_bindless_textures[NonUniformResourceIndex(slot)].SampleLevel(g_bindless_samplers[0], float2(tc3.x,  tc12.y), 0.0f).rgb);
-    float3 s4 = sanitize_hdr(g_bindless_textures[NonUniformResourceIndex(slot)].SampleLevel(g_bindless_samplers[0], float2(tc12.x, tc3.y),  0.0f).rgb);
+    // This pass wrote the history, so it is finite and not negative.
+    float3 s0 = g_bindless_textures[NonUniformResourceIndex(slot)].SampleLevel(g_bindless_samplers[0], float2(tc12.x, tc0.y),  0.0f).rgb;
+    float3 s1 = g_bindless_textures[NonUniformResourceIndex(slot)].SampleLevel(g_bindless_samplers[0], float2(tc0.x,  tc12.y), 0.0f).rgb;
+    float3 s2 = g_bindless_textures[NonUniformResourceIndex(slot)].SampleLevel(g_bindless_samplers[0], float2(tc12.x, tc12.y), 0.0f).rgb;
+    float3 s3 = g_bindless_textures[NonUniformResourceIndex(slot)].SampleLevel(g_bindless_samplers[0], float2(tc3.x,  tc12.y), 0.0f).rgb;
+    float3 s4 = g_bindless_textures[NonUniformResourceIndex(slot)].SampleLevel(g_bindless_samplers[0], float2(tc12.x, tc3.y),  0.0f).rgb;
 
     float wt0 = w12.x * w0.y;
     float wt1 = w0.x  * w12.y;
@@ -127,14 +128,43 @@ float3 sample_catmull_rom_5tap(uint slot, float2 uv, float2 tex_size, float2 inv
     return max((s0 * wt0 + s1 * wt1 + s2 * wt2 + s3 * wt3 + s4 * wt4) / wsum, float3(0.0f, 0.0f, 0.0f));
 }
 
+float3 load_hdr(int2 px) {
+    return sanitize_hdr(g_bindless_textures[NonUniformResourceIndex(tpc.src_tex_slot)].Load(int3(px, 0)).rgb);
+}
+
+// YCoCg color and weight of one sample of the clipping box.
+float4 clip_sample(float3 s) {
+    return float4(rgb_to_ycocg(karis_fwd(s)), 1.0f / (1.0f + max(s.r, max(s.g, s.b))));
+}
+
 [shader("fragment")]
 float4 fs_taa(TaaVSOut input, float4 frag_coord : SV_Position) : SV_Target0 {
     int2 px = int2(frag_coord.xy);
     if (tpc.src_tex_slot >= 4096u) return float4(0.0f, 0.0f, 0.0f, 1.0f);
 
-    float3 curr_hdr = sanitize_hdr(
-        g_bindless_textures[NonUniformResourceIndex(tpc.src_tex_slot)].Load(int3(px, 0)).rgb
-    );
+    int vp_x = int(tpc.vp_xy_packed & 0xFFFFu);
+    int vp_y = int((tpc.vp_xy_packed >> 16u) & 0xFFFFu);
+    int vp_w = max(int(tpc.vp_wh_packed & 0xFFFFu), 1);
+    int vp_h = max(int((tpc.vp_wh_packed >> 16u) & 0xFFFFu), 1);
+    int2 vp_min = int2(vp_x, vp_y);
+    int2 vp_max = int2(vp_x + vp_w - 1, vp_y + vp_h - 1);
+
+    // Each pixel loads itself and the three texels that point out of its 2x2 quad. The fine derivatives fetch the
+    // other five from the quad, so every lane has to get here before the first pixel returns.
+    int2 odd = px & 1;
+    int2 away = odd * 2 - 1;
+    float2 across = float2(1 - odd * 2);
+    float3 curr_hdr = load_hdr(clamp(px, vp_min, vp_max));
+    float4 sc = clip_sample(curr_hdr);
+    float4 sx = clip_sample(load_hdr(clamp(px + int2(away.x, 0), vp_min, vp_max)));
+    float4 sy = clip_sample(load_hdr(clamp(px + int2(0, away.y), vp_min, vp_max)));
+    float4 sd = clip_sample(load_hdr(clamp(px + away, vp_min, vp_max)));
+    float4 qx = sc + ddx_fine(sc) * across.x;
+    float4 box[9] = {
+        sc, sx, sy, sd, qx,
+        sy + ddx_fine(sy) * across.x, sc + ddy_fine(sc) * across.y,
+        sx + ddy_fine(sx) * across.y, qx + ddy_fine(qx) * across.y
+    };
 
     uint2 vis = g_vis_buffer.Load(int3(px, 0));
     bool want_sky = (tpc.flags & 2u) != 0u;
@@ -150,13 +180,6 @@ float4 fs_taa(TaaVSOut input, float4 frag_coord : SV_Position) : SV_Target0 {
     if ((tpc.flags & 4u) == 0u || tpc.aux_tex_slot >= 4096u || tpc.motion_tex_slot >= 4096u) {
         return float4(curr_hdr, 1.0f);
     }
-
-    int vp_x = int(tpc.vp_xy_packed & 0xFFFFu);
-    int vp_y = int((tpc.vp_xy_packed >> 16u) & 0xFFFFu);
-    int vp_w = max(int(tpc.vp_wh_packed & 0xFFFFu), 1);
-    int vp_h = max(int((tpc.vp_wh_packed >> 16u) & 0xFFFFu), 1);
-    int2 vp_min = int2(vp_x, vp_y);
-    int2 vp_max = int2(vp_x + vp_w - 1, vp_y + vp_h - 1);
 
     // 3x3 Closest-Depth Velocity Dilation (Vulkan Z in [0, 1], smaller Z = closer to camera)
     int2 best_px = px;
@@ -194,24 +217,14 @@ float4 fs_taa(TaaVSOut input, float4 frag_coord : SV_Position) : SV_Target0 {
     float3 c_min = float3(1e6f, 1e6f, 1e6f);
     float3 c_max = float3(-1e6f, -1e6f, -1e6f);
     float  wsum = 0.0f;
-    float3 curr_ycc = float3(0.0f, 0.0f, 0.0f);
-
-    for (int dy = -1; dy <= 1; ++dy) {
-        for (int dx = -1; dx <= 1; ++dx) {
-            int2 sp = clamp(px + int2(dx, dy), vp_min, vp_max);
-            float3 s = (dx == 0 && dy == 0)
-                ? curr_hdr
-                : sanitize_hdr(g_bindless_textures[NonUniformResourceIndex(tpc.src_tex_slot)].Load(int3(sp, 0)).rgb);
-            float3 sk = karis_fwd(s);
-            float3 sy = rgb_to_ycocg(sk);
-            float  w  = 1.0f / (1.0f + max(s.r, max(s.g, s.b)));
-            m1 += sy * w;
-            m2 += sy * sy * w;
-            wsum += w;
-            c_min = min(c_min, sy);
-            c_max = max(c_max, sy);
-            if (dx == 0 && dy == 0) curr_ycc = sy;
-        }
+    for (uint i = 0u; i < 9u; ++i) {
+        float3 s = box[i].xyz;
+        float  w = box[i].w;
+        m1 += s * w;
+        m2 += s * s * w;
+        wsum += w;
+        c_min = min(c_min, s);
+        c_max = max(c_max, s);
     }
 
     float  inv_w = 1.0f / max(wsum, 1e-5f);
@@ -226,7 +239,7 @@ float4 fs_taa(TaaVSOut input, float4 frag_coord : SV_Position) : SV_Target0 {
 
     float vel_px = length(vel * float2(float(vp_w), float(vp_h)));
     float alpha  = clamp(0.08f + vel_px * 0.035f, 0.08f, 0.24f);
-    float3 out_ycc = lerp(clipped_ycc, curr_ycc, alpha);
+    float3 out_ycc = lerp(clipped_ycc, sc.xyz, alpha);
     float3 out_hdr = sanitize_hdr(karis_inv(max(ycocg_to_rgb(out_ycc), float3(0.0f, 0.0f, 0.0f))));
     return float4(out_hdr, 1.0f);
 }

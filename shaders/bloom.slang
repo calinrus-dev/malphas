@@ -56,8 +56,7 @@ BloomVSOut vs_bloom(uint vid : SV_VertexID) {
 }
 
 float3 prefilter_bloom(float3 c, float threshold, float knee) {
-    if (any(isnan(c)) || any(isinf(c))) return float3(0.0f, 0.0f, 0.0f);
-    c = clamp(c, float3(0.0f, 0.0f, 0.0f), float3(24.0f, 24.0f, 24.0f));
+    c = min(c, float3(24.0f, 24.0f, 24.0f));
     float br   = max(c.r, max(c.g, c.b));
     float soft = clamp(br - threshold + knee, 0.0f, 2.0f * knee);
     soft = (soft * soft) / max(4.0f * knee + 1e-5f, 1e-5f);
@@ -74,8 +73,14 @@ float3 sample_src(float2 uv, float2 uv_min, float2 uv_max) {
     float2 suv = clamp(uv, uv_min, uv_max);
     float3 c = g_bindless_textures[NonUniformResourceIndex(tpc.src_tex_slot)]
         .SampleLevel(g_bindless_samplers[0], suv, 0.0f).rgb;
-    if (any(isnan(c)) || any(isinf(c))) return float3(0.0f, 0.0f, 0.0f);
+    float s = c.r + c.g + c.b;
+    if (isnan(s) || isinf(s)) return float3(0.0f, 0.0f, 0.0f);
     return max(c, float3(0.0f, 0.0f, 0.0f));
+}
+
+float3 tap(float2 uv, float2 uv_min, float2 uv_max) {
+    float3 c = sample_src(uv, uv_min, uv_max);
+    return (tpc.pass_idx == 0u) ? prefilter_bloom(c, max(tpc.param0, 0.1f), max(tpc.param1, 0.05f)) : c;
 }
 
 [shader("fragment")]
@@ -88,47 +93,41 @@ float4 fs_bloom_down(BloomVSOut input) : SV_Target0 {
 
     float2 uv_min = tx * 0.5f;
     float2 uv_max = float2(1.0f, 1.0f) - tx * 0.5f;
+    bool   outside = false;
     if (tpc.pass_idx == 0u) {
         float vp_x = float(tpc.vp_xy_packed & 0xFFFFu);
         float vp_y = float((tpc.vp_xy_packed >> 16u) & 0xFFFFu);
         float vp_w = max(float(tpc.vp_wh_packed & 0xFFFFu), 1.0f);
         float vp_h = max(float((tpc.vp_wh_packed >> 16u) & 0xFFFFu), 1.0f);
         float2 px_src = input.uv * float2(src_w, src_h);
-        if (px_src.x < vp_x || px_src.x >= vp_x + vp_w || px_src.y < vp_y || px_src.y >= vp_y + vp_h) {
-            return float4(0.0f, 0.0f, 0.0f, 1.0f);
-        }
+        outside = px_src.x < vp_x || px_src.x >= vp_x + vp_w || px_src.y < vp_y || px_src.y >= vp_y + vp_h;
         uv_min = float2((vp_x + 0.5f) / src_w, (vp_y + 0.5f) / src_h);
         uv_max = float2((vp_x + vp_w - 0.5f) / src_w, (vp_y + vp_h - 0.5f) / src_h);
     }
 
+    // Pixels are about two source texels apart, so a 2x2 quad shares the outer taps.
+    int2   odd    = int2(input.sv_pos.xy) & 1;
+    float2 across = float2(1 - odd * 2);
+    float2 away   = -across * tx;
     float2 uv = input.uv;
-    float3 a = sample_src(uv + float2(-2.0f * tx.x,  2.0f * tx.y), uv_min, uv_max);
-    float3 b = sample_src(uv + float2( 0.0f,         2.0f * tx.y), uv_min, uv_max);
-    float3 c = sample_src(uv + float2( 2.0f * tx.x,  2.0f * tx.y), uv_min, uv_max);
+    float3 e = tap(uv, uv_min, uv_max);
+    float3 d = tap(uv + float2(2.0f * away.x, 0.0f), uv_min, uv_max);
+    float3 b = tap(uv + float2(0.0f, 2.0f * away.y), uv_min, uv_max);
+    float3 a = tap(uv + 2.0f * away, uv_min, uv_max);
+    float3 f = e + ddx_fine(e) * across.x;
+    float3 c = b + ddx_fine(b) * across.x;
+    float3 h = e + ddy_fine(e) * across.y;
+    float3 g = d + ddy_fine(d) * across.y;
+    float3 i = f + ddy_fine(f) * across.y;
+    if (outside) return float4(0.0f, 0.0f, 0.0f, 1.0f);
 
-    float3 d = sample_src(uv + float2(-2.0f * tx.x,  0.0f),        uv_min, uv_max);
-    float3 e = sample_src(uv,                                      uv_min, uv_max);
-    float3 f = sample_src(uv + float2( 2.0f * tx.x,  0.0f),        uv_min, uv_max);
-
-    float3 g = sample_src(uv + float2(-2.0f * tx.x, -2.0f * tx.y), uv_min, uv_max);
-    float3 h = sample_src(uv + float2( 0.0f,        -2.0f * tx.y), uv_min, uv_max);
-    float3 i = sample_src(uv + float2( 2.0f * tx.x, -2.0f * tx.y), uv_min, uv_max);
-
-    float3 j = sample_src(uv + float2(-tx.x,  tx.y), uv_min, uv_max);
-    float3 k = sample_src(uv + float2( tx.x,  tx.y), uv_min, uv_max);
-    float3 l = sample_src(uv + float2(-tx.x, -tx.y), uv_min, uv_max);
-    float3 m = sample_src(uv + float2( tx.x, -tx.y), uv_min, uv_max);
+    float3 j = tap(uv + float2(-tx.x,  tx.y), uv_min, uv_max);
+    float3 k = tap(uv + float2( tx.x,  tx.y), uv_min, uv_max);
+    float3 l = tap(uv + float2(-tx.x, -tx.y), uv_min, uv_max);
+    float3 m = tap(uv + float2( tx.x, -tx.y), uv_min, uv_max);
 
     float3 out_c;
     if (tpc.pass_idx == 0u) {
-        float thr  = max(tpc.param0, 0.1f);
-        float knee = max(tpc.param1, 0.05f);
-        a = prefilter_bloom(a, thr, knee); b = prefilter_bloom(b, thr, knee); c = prefilter_bloom(c, thr, knee);
-        d = prefilter_bloom(d, thr, knee); e = prefilter_bloom(e, thr, knee); f = prefilter_bloom(f, thr, knee);
-        g = prefilter_bloom(g, thr, knee); h = prefilter_bloom(h, thr, knee); i = prefilter_bloom(i, thr, knee);
-        j = prefilter_bloom(j, thr, knee); k = prefilter_bloom(k, thr, knee);
-        l = prefilter_bloom(l, thr, knee); m = prefilter_bloom(m, thr, knee);
-
         // Karis average over 5 overlapping 2x2 sub-quads eliminates specular fireflies
         float3 g0 = (a + b + d + e) * 0.25f;
         float3 g1 = (b + c + e + f) * 0.25f;
@@ -158,20 +157,15 @@ float4 fs_bloom_up(BloomVSOut input) : SV_Target0 {
     float src_w = max(float(tpc.src_wh_packed & 0xFFFFu), 1.0f);
     float src_h = max(float((tpc.src_wh_packed >> 16u) & 0xFFFFu), 1.0f);
     float2 tx = float2(1.0f / src_w, 1.0f / src_h);
-    float2 uv_min = tx * 0.5f;
-    float2 uv_max = float2(1.0f, 1.0f) - tx * 0.5f;
-    float2 uv = input.uv;
-
-    float3 a = sample_src(uv + float2(-tx.x,  tx.y), uv_min, uv_max);
-    float3 b = sample_src(uv + float2( 0.0f,  tx.y), uv_min, uv_max);
-    float3 c = sample_src(uv + float2( tx.x,  tx.y), uv_min, uv_max);
-    float3 d = sample_src(uv + float2(-tx.x,  0.0f), uv_min, uv_max);
-    float3 e = sample_src(uv,                        uv_min, uv_max);
-    float3 f = sample_src(uv + float2( tx.x,  0.0f), uv_min, uv_max);
-    float3 g = sample_src(uv + float2(-tx.x, -tx.y), uv_min, uv_max);
-    float3 h = sample_src(uv + float2( 0.0f, -tx.y), uv_min, uv_max);
-    float3 i = sample_src(uv + float2( tx.x, -tx.y), uv_min, uv_max);
-
-    float3 tent = (e * 4.0f + (b + d + f + h) * 2.0f + (a + c + g + i)) * (1.0f / 16.0f);
-    return float4(max(tent, float3(0.0f, 0.0f, 0.0f)), 1.0f);
+    // The 3x3 tent of bilinear taps weighs 4x4 texels, which four taps cover.
+    float2 pos = input.uv * float2(src_w, src_h) - 0.5f;
+    float2 f   = frac(pos);
+    float2 w1  = 0.25f + 0.5f * f;
+    float2 w0  = 1.0f - w1;
+    float2 p0  = (floor(pos) - 0.5f + (2.0f - f) / (3.0f - 2.0f * f)) * tx;
+    float2 p1  = (floor(pos) + 1.5f + f / (1.0f + 2.0f * f)) * tx;
+    float2 lo  = float2(0.0f, 0.0f), hi = float2(1.0f, 1.0f);
+    float3 tent = (sample_src(p0, lo, hi) * w0.x + sample_src(float2(p1.x, p0.y), lo, hi) * w1.x) * w0.y
+                + (sample_src(float2(p0.x, p1.y), lo, hi) * w0.x + sample_src(p1, lo, hi) * w1.x) * w1.y;
+    return float4(tent, 1.0f);
 }
