@@ -73,48 +73,16 @@ float4 unpack_sao_u32(uint p) {
     );
 }
 
-float3 xform_normal_sao(GpuInstanceXform xf, float3 ln) {
-    float3 c0 = float3(xf.world_rel_cam[0][0], xf.world_rel_cam[1][0], xf.world_rel_cam[2][0]);
-    float3 c1 = float3(xf.world_rel_cam[0][1], xf.world_rel_cam[1][1], xf.world_rel_cam[2][1]);
-    float3 c2 = float3(xf.world_rel_cam[0][2], xf.world_rel_cam[1][2], xf.world_rel_cam[2][2]);
-    float3 n0 = cross(c1, c2), n1 = cross(c2, c0), n2 = cross(c0, c1);
-    float sgn = (dot(c0, n0) < 0.0f) ? -1.0f : 1.0f;
-    float3 wn = (n0 * ln.x + n1 * ln.y + n2 * ln.z) * sgn;
-    float l2 = dot(wn, wn);
-    return (l2 > 1e-30f) ? (wn * rsqrt(l2)) : float3(0.0f, 1.0f, 0.0f);
-}
-
-bool reconstruct_sao_primary(
-    GpuInstanceXform xf, GpuInstanceMeta meta, uint prim, float2 ndc_p,
-    out float3 out_p, out float3 out_n
-) {
-    out_p = float3(xf.world_rel_cam[0][3], xf.world_rel_cam[1][3], xf.world_rel_cam[2][3]);
-    out_n = float3(0.0f, 1.0f, 0.0f);
-    if (spc.bda_mesh_assets == 0ULL || spc.bda_camera == 0ULL) return false;
-    uint mid = (meta.mesh_asset_id < MAX_MESH_ASSETS_GPU) ? meta.mesh_asset_id : 0u;
-    GpuMeshAsset mesh = ((GpuMeshAsset*)spc.bda_mesh_assets)[mid];
-    uint tb = prim * 3u;
-    if (mesh.index_bda == 0ULL || mesh.vertex_pos_bda == 0ULL || tb + 2u >= mesh.index_count) return false;
-
-    uint* idxs = (uint*)mesh.index_bda;
-    float3* verts = (float3*)mesh.vertex_pos_bda;
-    uint i0 = idxs[tb + 0u], i1 = idxs[tb + 1u], i2 = idxs[tb + 2u];
-    float3 wp0 = mul(xf.world_rel_cam, float4(verts[i0], 1.0f));
-    float3 wp1 = mul(xf.world_rel_cam, float4(verts[i1], 1.0f));
-    float3 wp2 = mul(xf.world_rel_cam, float4(verts[i2], 1.0f));
-
-    uint64_t ext_b = (spc.bda_sirius_globals != nullptr) ? spc.bda_sirius_globals[0].bda_radiance_staging : 0ULL;
-    float3 b = compute_vis_bary_safe(wp0, wp1, wp2, ((CameraData*)spc.bda_camera)[0].view_proj, ext_b, ndc_p);
-    out_p = wp0 * b.x + wp1 * b.y + wp2 * b.z;
-    if (mesh.vertex_attr_bda != 0ULL) {
-        GpuVertexAttr32* attrs = (GpuVertexAttr32*)mesh.vertex_attr_bda;
-        out_n = xform_normal_sao(xf, attrs[i0].normal * b.x + attrs[i1].normal * b.y + attrs[i2].normal * b.z);
-    } else {
-        float3 fn = cross(wp1 - wp0, wp2 - wp0);
-        float l2 = dot(fn, fn);
-        out_n = (l2 > 1e-30f) ? (fn * rsqrt(l2)) : float3(0.0f, 1.0f, 0.0f);
-    }
-    return true;
+// Primary surface of a half-res pixel from the G-buffer of this frame: where the view ray leaves the sphere of radius
+// dist around the camera, which covers orthographic cameras too. The half float in dist moves a perspective point by less
+// than 0.001 of the distance, below the offset of the ray origins. An orthographic one can move more far off the axis.
+float3 half_gbuf_position(FrameExt320* ext, float3 cam_pos, float2 ndc_p, float dist) {
+    float2 ndc = ndc_p - ext[0].jitter_ndc;
+    float4 near_p = mul(ext[0].inv_unjit_view_proj, float4(ndc, 0.0f, 1.0f));
+    float3 rd = unproject_camera_ray(ext[0].inv_unjit_view_proj, ndc * 0.5f + 0.5f);
+    float3 at = near_p.xyz / (abs(near_p.w) > 1e-6f ? near_p.w : 1.0f) - cam_pos;
+    float3 side = at - rd * dot(at, rd);
+    return cam_pos + side + rd * sqrt(max(dist * dist - dot(side, side), 0.0f));
 }
 
 #ifdef USE_HW_RAY_QUERY
@@ -217,25 +185,20 @@ void cs_shadow_ao_trace(uint3 tid : SV_DispatchThreadID) {
     int2 fpx = int2(int(vp_x + min(tid.x * 2u, vp_w - 1u)), int(vp_y + min(tid.y * 2u, vp_h - 1u)));
     uint2 vis = g_vis_buffer.Load(int3(fpx, 0));
 
-    if (vis.x == 0u || (vis.x & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u ||
-        spc.bda_instances == nullptr || spc.bda_inst_meta == nullptr || spc.bda_camera == 0ULL) {
-        dst_buf[idx] = pack_sao_u32(1.0f, 1.0f, 0.0f, 0.0f);
-        return;
+    uint packed = 0u;
+    FrameExt320* ext = nullptr;
+    if (spc.bda_sirius_globals != nullptr) {
+        ext = (FrameExt320*)spc.bda_sirius_globals[0].bda_radiance_staging;
+        if (ext != nullptr) {
+            if (ext[0].bda_half_gbuf_curr != 0ULL) packed = ((uint*)ext[0].bda_half_gbuf_curr)[idx];
+        }
     }
-
-    uint inst_idx;
-    if (!visibility_slot(spc.bda_sirius_globals, spc.bda_inst_meta, vis.x, inst_idx)) { dst_buf[idx] = pack_sao_u32(1.0f, 1.0f, 0.0f, 0.0f); return; }
+    float3 N;
+    float curr_z;
+    if (!unpack_half_gbuf_u32(packed, N, curr_z)) { dst_buf[idx] = pack_sao_u32(1.0f, 1.0f, 0.0f, 0.0f); return; }
 
     float2 vp_uv = (float2(float(tid.x * 2u) + 0.5f, float(tid.y * 2u) + 0.5f)) / float2(float(vp_w), float(vp_h));
-    float3 P, N;
-    if (!reconstruct_sao_primary(spc.bda_instances[inst_idx], spc.bda_inst_meta[inst_idx],
-                                 vis.y & 0x003FFFFFu, vp_uv * 2.0f - 1.0f, P, N)) {
-        dst_buf[idx] = pack_sao_u32(1.0f, 1.0f, 0.0f, 0.0f);
-        return;
-    }
-
-    float3 cam_pos = ((CameraData*)spc.bda_camera)[0].cam_local_m;
-    float curr_z = max(length(P - cam_pos), 0.01f);
+    float3 P = half_gbuf_position(ext, ((CameraData*)spc.bda_camera)[0].cam_local_m, vp_uv * 2.0f - 1.0f, curr_z);
     float3 sun = normalize(float3(spc.sun_x, spc.sun_y, spc.sun_z));
     float3 ro = P + N * (0.020f + 0.0012f * curr_z);
 
@@ -244,6 +207,31 @@ void cs_shadow_ao_trace(uint3 tid : SV_DispatchThreadID) {
     uint  h1 = pcg_sao(idx ^ (spc.frame_index * 747796405u + 31u));
     float u1 = float(h1 & 0x00FFFFFFu) * (1.0f / 16777216.0f);
     float u2 = float(pcg_sao(h1) & 0x00FFFFFFu) * (1.0f / 16777216.0f);
+
+    // Motion-reprojected temporal EMA with half_gbuf normal/depth disocclusion guard
+    uint history = 0u;
+    if (spc.bda_aux1 != 0ULL && (spc.flags & 4u) != 0u) {
+        int2 prev_hp = int2(int(tid.x), int(tid.y));
+        bool valid_prev = true;
+        if (ext[0].motion_tex_slot < 4096u) {
+            float2 fb_uv = (float2(fpx) + 0.5f) / float2(max(float(spc.fb_width), 1.0f), max(float(spc.fb_height), 1.0f));
+            float2 vel = g_bindless_textures[NonUniformResourceIndex(ext[0].motion_tex_slot)]
+                .SampleLevel(g_bindless_samplers[2], saturate(fb_uv), 0.0f).rg;
+            float2 prev_uv = vp_uv - vel;
+            if (prev_uv.x < 0.0f || prev_uv.x >= 1.0f || prev_uv.y < 0.0f || prev_uv.y >= 1.0f) valid_prev = false;
+            else prev_hp = clamp(int2(int(prev_uv.x * float(vp_w) * 0.5f), int(prev_uv.y * float(vp_h) * 0.5f)),
+                                 int2(0, 0), int2(int(hw) - 1, int(hh) - 1));
+        }
+        if (valid_prev && ext[0].bda_half_gbuf_prev != 0ULL) {
+            float3 pn; float pz;
+            uint* prev_gb = (uint*)ext[0].bda_half_gbuf_prev;
+            if (!unpack_half_gbuf_u32(prev_gb[uint(prev_hp.y) * hw + uint(prev_hp.x)], pn, pz) ||
+                dot(pn, N) < 0.88f || abs(pz - curr_z) / max(curr_z, 0.1f) > 0.10f) {
+                valid_prev = false;
+            }
+        }
+        if (valid_prev) history = ((uint*)spc.bda_aux1)[uint(prev_hp.y) * hw + uint(prev_hp.x)];
+    }
 
     // 1-ray 1.75m cosine-hemisphere RTAO (Tier-1) or Hi-Z Horizon GTAO (Tier-0). Measures faster ahead of the sun ray.
     float ao = 1.0f;
@@ -280,41 +268,15 @@ void cs_shadow_ao_trace(uint3 tid : SV_DispatchThreadID) {
         }
     }
 
-    // Motion-reprojected temporal EMA with half_gbuf normal/depth disocclusion guard
     float out_s = sun_vis;
     float out_a = ao;
     float out_h = 1.0f;
-    uint64_t ext_bda = (spc.bda_sirius_globals != nullptr) ? spc.bda_sirius_globals[0].bda_radiance_staging : 0ULL;
-    FrameExt320* ext = (FrameExt320*)ext_bda;
-    if (spc.bda_aux1 != 0ULL && (spc.flags & 4u) != 0u && ext_bda != 0ULL) {
-        int2 prev_hp = int2(int(tid.x), int(tid.y));
-        bool valid_prev = true;
-        if (ext[0].motion_tex_slot < 4096u) {
-            float2 fb_uv = (float2(fpx) + 0.5f) / float2(max(float(spc.fb_width), 1.0f), max(float(spc.fb_height), 1.0f));
-            float2 vel = g_bindless_textures[NonUniformResourceIndex(ext[0].motion_tex_slot)]
-                .SampleLevel(g_bindless_samplers[2], saturate(fb_uv), 0.0f).rg;
-            float2 prev_uv = vp_uv - vel;
-            if (prev_uv.x < 0.0f || prev_uv.x >= 1.0f || prev_uv.y < 0.0f || prev_uv.y >= 1.0f) valid_prev = false;
-            else prev_hp = clamp(int2(int(prev_uv.x * float(vp_w) * 0.5f), int(prev_uv.y * float(vp_h) * 0.5f)),
-                                 int2(0, 0), int2(int(hw) - 1, int(hh) - 1));
-        }
-        if (valid_prev && ext[0].bda_half_gbuf_prev != 0ULL) {
-            float3 pn; float pz;
-            uint* prev_gb = (uint*)ext[0].bda_half_gbuf_prev;
-            if (!unpack_half_gbuf_u32(prev_gb[uint(prev_hp.y) * hw + uint(prev_hp.x)], pn, pz) ||
-                dot(pn, N) < 0.88f || abs(pz - curr_z) / max(curr_z, 0.1f) > 0.10f) {
-                valid_prev = false;
-            }
-        }
-        if (valid_prev) {
-            float4 prev_v = unpack_sao_u32(((uint*)spc.bda_aux1)[uint(prev_hp.y) * hw + uint(prev_hp.x)]);
-            if (prev_v.w > 0.5f && prev_v.z >= 1.0f) {
-                out_h = min(prev_v.z + 1.0f, 16.0f);
-                float alpha = max(1.0f / out_h, 0.08f);
-                out_s = lerp(prev_v.x, sun_vis, alpha);
-                out_a = lerp(prev_v.y, ao,      alpha);
-            }
-        }
+    float4 prev_v = unpack_sao_u32(history);
+    if (prev_v.w > 0.5f && prev_v.z >= 1.0f) {
+        out_h = min(prev_v.z + 1.0f, 16.0f);
+        float alpha = max(1.0f / out_h, 0.08f);
+        out_s = lerp(prev_v.x, sun_vis, alpha);
+        out_a = lerp(prev_v.y, ao,      alpha);
     }
 
     dst_buf[idx] = pack_sao_u32(out_s, out_a, out_h, 1.0f);
